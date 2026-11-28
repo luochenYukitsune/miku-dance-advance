@@ -101,7 +101,8 @@ public sealed class SceneDeformation
     public SceneMorphDeltas? Morphs { get; }
     /// <summary>Process-wide count of CPU reference evaluations, for diagnostics of consumers that still read vertices.</summary>
     public static long CpuMaterializations => Interlocked.Read(ref cpuMaterializations);
-    internal bool IsMaterialized => reference.IsValueCreated;
+    /// <summary>Whether this deformation instance has materialized its CPU reference vertices.</summary>
+    public bool IsMaterialized => reference.IsValueCreated;
 
     /// <summary>The reference delegate must return a fresh private array; it is called at most once.</summary>
     public SceneDeformation(SceneSkinningModel model, ReadOnlySpan<Matrix4x4> skinMatrices, ReadOnlySpan<Quaternion> sdefRotations,
