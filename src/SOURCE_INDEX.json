@@ -1,6 +1,6 @@
 ﻿{
     "schemaVersion":  1,
-    "generatedAtUtc":  "2026-11-28T16:14:09.8659519Z",
+    "generatedAtUtc":  "2026-11-28T20:08:28.3734859Z",
     "repositoryRoot":  "D:/desktop/mmopensource/MMD932_modern",
     "productModules":  [
                            "MMD核心",
@@ -17556,8 +17556,8 @@
                                                     "GUI"
                                                 ],
                       "kind":  "csharp",
-                      "bytes":  62400,
-                      "sha256":  "308196f749463c066e259f80dcab85451c7f5a7712277c91e016eb999ec9af50",
+                      "bytes":  62478,
+                      "sha256":  "4dbcad021cf37561dc02799d25795b2ea7cc681cdfae56786b5a9063becc5a25",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {

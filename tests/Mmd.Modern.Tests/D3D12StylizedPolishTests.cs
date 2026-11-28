@@ -666,8 +666,8 @@ public sealed class D3D12StylizedPolishGpuTests
         // triggers predInvZ <= 0; verify DepthRim falls back to centerDist delta and detects the silhouette rim.
         var sandwich = D3D12StylizedPolishTestScenes.SandwichDepthRimScene();
         var sandwichBase = session.Capture(sandwich, 96, 96);
-        var sandwichRim = session.Capture(sandwich, 96, 96, depthRim: rimStandard with { WidthPixels = 4f });
-        int stripRimDelta = MaxRegionDelta(sandwichBase.Rgba, sandwichRim.Rgba, 96, 42, 54, 16, 80);
+        var sandwichRim = session.Capture(sandwich, 96, 96, depthRim: rimStandard with { WidthPixels = 6f });
+        int stripRimDelta = MaxRegionDelta(sandwichBase.Rgba, sandwichRim.Rgba, 96, 47, 49, 16, 80);
         Assert.True(stripRimDelta > 10, $"Expected DepthRim fallback to preserve silhouette rim when predInvZ <= 0, got delta={stripRimDelta}.");
         Assert.Empty(session.LastDebugMessages);
     }
@@ -1071,16 +1071,16 @@ file static class D3D12StylizedPolishTestScenes
         // right backdrop geometry at z = 12 (view z = 16).
         var vertices = new SceneVertex[]
         {
-            // Left foreground [-2, -0.04] at z = -2
+            // Left foreground [-2, -0.015] at z = -2 (covers pixel centers x <= 46)
             new(new(-2.0f, -2f, -2f), -Vector3.UnitZ, Vector2.Zero),
-            new(new(-0.04f, -2f, -2f), -Vector3.UnitZ, Vector2.UnitX),
-            new(new(-0.04f,  2f, -2f), -Vector3.UnitZ, Vector2.One),
+            new(new(-0.015f, -2f, -2f), -Vector3.UnitZ, Vector2.UnitX),
+            new(new(-0.015f,  2f, -2f), -Vector3.UnitZ, Vector2.One),
             new(new(-2.0f,  2f, -2f), -Vector3.UnitZ, Vector2.UnitY),
-            // Narrow center strip [-0.08, 0.08] at z = 0
-            new(new(-0.08f, -3f, 0f), -Vector3.UnitZ, Vector2.Zero),
-            new(new( 0.08f, -3f, 0f), -Vector3.UnitZ, Vector2.UnitX),
-            new(new( 0.08f,  3f, 0f), -Vector3.UnitZ, Vector2.One),
-            new(new(-0.08f,  3f, 0f), -Vector3.UnitZ, Vector2.UnitY),
+            // Narrow center strip [-0.04, 0.03] at z = 0 (visible pixel centers strictly x = 47, 48)
+            new(new(-0.04f, -3f, 0f), -Vector3.UnitZ, Vector2.Zero),
+            new(new( 0.03f, -3f, 0f), -Vector3.UnitZ, Vector2.UnitX),
+            new(new( 0.03f,  3f, 0f), -Vector3.UnitZ, Vector2.One),
+            new(new(-0.04f,  3f, 0f), -Vector3.UnitZ, Vector2.UnitY),
             // Backdrop geometry [-8, 8] at z = 12
             new(new(-8f, -8f, 12f), -Vector3.UnitZ, Vector2.Zero),
             new(new( 8f, -8f, 12f), -Vector3.UnitZ, Vector2.UnitX),
