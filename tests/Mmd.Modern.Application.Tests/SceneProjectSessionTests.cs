@@ -101,19 +101,20 @@ public sealed class SceneProjectSessionTests : IDisposable
     {
         var f = Fixture();
         using var project = new SceneProjectSession(f.Layout, f.Lights, [f.Motion], new NoPhysics());
-        long matBefore = SceneDeformation.CpuMaterializations;
         project.DeferVertexSkinningToRenderer = true;
         project.Seek(30, Token);
         Assert.True(project.Frame.Surface.Snapshot.HasDeferredDeformation);
         Assert.True(project.DeferVertexSkinningToRenderer);
-        Assert.Equal(matBefore, SceneDeformation.CpuMaterializations);
+        Assert.NotEmpty(project.Frame.Surface.Snapshot.DeformationRanges);
+        Assert.All(project.Frame.Surface.Snapshot.DeformationRanges, range => Assert.False(range.Deformation.IsMaterialized));
 
         var previewReq = project.CapturePosePreviewRequest(new Dictionary<Guid, VmdMotion>());
         using var cloned = previewReq.CreateSession(new NoPhysics(), Token);
         Assert.True(cloned.DeferVertexSkinningToRenderer);
         cloned.Seek(30, Token);
         Assert.True(cloned.Frame.Surface.Snapshot.HasDeferredDeformation);
-        Assert.Equal(matBefore, SceneDeformation.CpuMaterializations);
+        Assert.NotEmpty(cloned.Frame.Surface.Snapshot.DeformationRanges);
+        Assert.All(cloned.Frame.Surface.Snapshot.DeformationRanges, range => Assert.False(range.Deformation.IsMaterialized));
     }
     private sealed class NoPhysics : IProjectPhysicsBackendProvider
     {

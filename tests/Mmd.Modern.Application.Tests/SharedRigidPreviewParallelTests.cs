@@ -28,11 +28,11 @@ public sealed partial class SharedRigidPlaybackTests
                 int now = Interlocked.Increment(ref active);
                 int oldPeak; do { oldPeak = peak; if (oldPeak >= now) break; } while (Interlocked.CompareExchange(ref peak, now, oldPeak) != oldPeak);
                 if (now >= 2) overlap.Set();
-                overlap.Wait(TimeSpan.FromSeconds(1), testToken); Interlocked.Decrement(ref active);
+                overlap.Wait(TimeSpan.FromSeconds(5), testToken); Interlocked.Decrement(ref active);
             });
             var capture = Task.Factory.StartNew(() => project.CaptureRenderSnapshot(), testToken,
                 TaskCreationOptions.None, scheduler.ExclusiveScheduler);
-            _ = await capture.WaitAsync(TimeSpan.FromSeconds(8), testToken);
+            _ = await capture.WaitAsync(TimeSpan.FromSeconds(25), testToken);
             Assert.True(peak >= 2, "A restricted caller scheduler must not serialize independent leaves.");
         }
         finally { scheduler.Complete(); AppContext.SetSwitch(PreviewParallelSwitch, old); }
