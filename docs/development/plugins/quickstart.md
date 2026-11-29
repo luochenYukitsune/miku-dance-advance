@@ -176,7 +176,7 @@ dotnet publish -c Release -o ./publish-out
 
 ### 发布官方三个示例试试手
 
-在仓库根目录运行下面任意一条命令，就能打出完整示例包并拖进 MDA 的“帮助 → 插件”窗口试用：
+在仓库根目录运行下面任意一条发布命令，把生成的 `./pub-*` 目录内容压缩成 `.zip`（保留 `mda-plugin.json` 在压缩包根目录或唯一顶层目录内），再拖进 MDA 的“帮助 → 插件”窗口就能导入试用：
 
 ```powershell
 dotnet publish examples/Mda.HelloPlugin/Mda.HelloPlugin.csproj -c Release -o ./pub-hello

@@ -145,7 +145,7 @@ await settings.WriteAsync(data with { LastPreset = "Warm" }, ct);
 
 1. **命名空间锁死**：你传入短键名（例如 `"mood-note"`），宿主会自动补成 `plugin.<plugin-id>.mood-note`，二进制资源路径则自动锁在 `render-resources/plugins/<plugin-id>/...` 下。插件之间互相隔离，也没法改写宿主核心字段或 `RequiredExtensions`。
 2. **未装插件时无损保留**：任何通过它存进工程的数据都属于可选扩展，别人没装你的插件一样能打开工程；如果他改了别的动作并保存工程，你的扩展键和资源会被原封不动写回新包。
-3. **现代/传统互转控制**：调用 `WriteExtensionJsonAsync` 或 `WriteResourceAsync` 时，最后一个参数 `isModernExclusive` 很有用：
+3. **现代/传统互转控制**：调用 `WriteExtensionJsonAsync` 或 `WriteResourceAsync` 时，记得留意 `isModernExclusive` 参数：
    - 如果设为 `false`（默认），这段数据在 `.pma` 和 `.pmc` 之间转换时会一直留在包内可见。
    - 如果设为 `true`，宿主会把该扩展标记在 `org.mda.modern-plugin-extensions` 下；当用户把 `.pma` 转为传统工程 `.pmc` 时，它会被暂存进 `org.mda.project-conversion` 归档区不污染传统模式，等将来转回 `.pma` 且身份匹配时再自动还原。
 

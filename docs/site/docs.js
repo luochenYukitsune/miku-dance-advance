@@ -136,17 +136,22 @@
   var scriptEl = document.querySelector('script[data-search-url]');
   var searchUrl = scriptEl ? scriptEl.getAttribute('data-search-url') : '';
   var searchDocs = null;
+  var searchPromise = null;
   var searchLoadFailed = false;
   var activeResultIdx = -1;
 
   function loadIndex() {
-    if (searchDocs) return Promise.resolve(searchDocs);
+    if (searchDocs) {
+      searchLoadFailed = false;
+      return Promise.resolve(searchDocs);
+    }
+    if (searchPromise) return searchPromise;
     if (!searchUrl) {
       searchLoadFailed = true;
       return Promise.resolve([]);
     }
     searchLoadFailed = false;
-    return fetch(searchUrl)
+    searchPromise = fetch(searchUrl)
       .then(function (r) {
         if (!r.ok) throw new Error('HTTP ' + r.status);
         return r.json();
@@ -154,12 +159,16 @@
       .then(function (data) {
         if (!Array.isArray(data)) throw new Error('Invalid search index');
         searchDocs = data;
+        searchLoadFailed = false;
+        searchPromise = null;
         return searchDocs;
       })
       .catch(function () {
+        searchPromise = null;
         searchLoadFailed = true;
         return [];
       });
+    return searchPromise;
   }
 
   function escapeHtml(s) {
