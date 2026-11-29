@@ -1,0 +1,20 @@
+---
+layout: null
+---
+[
+{% assign doc_pages = site.pages | where_exp: "p", "p.title != nil" %}
+{% assign first = true %}
+{% for p in doc_pages %}
+  {% assign p_ext = p.url | slice: -5, 5 %}
+  {% assign p_tail = p.url | slice: -1, 1 %}
+  {% if p_ext == '.html' or p_tail == '/' %}
+    {% unless first %},{% endunless %}
+    {% assign first = false %}
+    {
+      "title": {{ p.title | jsonify }},
+      "url": {{ p.url | replace: 'index.html', '' | relative_url | jsonify }},
+      "content": {{ p.content | strip_html | normalize_whitespace | truncate: 3600 | jsonify }}
+    }
+  {% endif %}
+{% endfor %}
+]
