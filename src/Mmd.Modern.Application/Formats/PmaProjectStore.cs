@@ -62,17 +62,44 @@ public static partial class PmaProjectStore
                 p => p.Value ?? throw new ArgumentException("PMX override cannot be null."));
             var objectIds = captured.Composition.Objects.Select(o => o.Id).ToHashSet();
             if (modelOverrides.Keys.Any(id => !objectIds.Contains(id))) throw new ArgumentException("PMX override refers to an unknown actor.");
+            HashSet<string>? removedResources = null;
+            if (options.RemovedAdditionalResources is { Count: > 0 })
+            {
+                removedResources = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                foreach (string resourcePath in options.RemovedAdditionalResources)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    PmaAdditionalResources.ValidatePath(resourcePath);
+                    removedResources.Add(resourcePath);
+                }
+            }
+            HashSet<string>? removedExtensions = null;
+            if (options.RemovedOptionalExtensions is { Count: > 0 })
+            {
+                removedExtensions = new HashSet<string>(StringComparer.Ordinal);
+                foreach (string extKey in options.RemovedOptionalExtensions)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    ValidateExtensionName(extKey);
+                    removedExtensions.Add(extKey);
+                }
+            }
             var frozenOptions = options with
             {
                 ModelOverrides = modelOverrides,
                 ContentSelection = selection,
                 ValidationOptions = options.ValidationOptions with { ContentSelection = options.ValidationOptions.ContentSelection?.Copy() },
                 OptionalExtensions = new Dictionary<string, JsonElement>(),
+                RemovedOptionalExtensions = removedExtensions,
                 AdditionalResources = new Dictionary<string, ReadOnlyMemory<byte>>(),
+                RemovedAdditionalResources = removedResources,
                 AccessoryPersistence = null,
             };
-            var additionalResources = PmaAdditionalResources.Snapshot(options with { ContentSelection = selection }, captured.Retained, cancellationToken);
-            var extensions = captured.Retained?.Extensions.Where(p => selection?.ExcludesExtension(p.Key) != true)
+            var additionalResources = PmaAdditionalResources.Snapshot(
+                options with { ContentSelection = selection, RemovedAdditionalResources = removedResources },
+                captured.Retained, cancellationToken);
+            var extensions = captured.Retained?.Extensions
+                .Where(p => selection?.ExcludesExtension(p.Key) != true && removedExtensions?.Contains(p.Key) != true)
                 .ToDictionary(p => p.Key, p => p.Value.Clone(), StringComparer.Ordinal) ?? [];
             extensions.Remove(SceneRenderingStyles.ExtensionName);
             if (selection?.ExcludesExtension(SceneRenderingStyles.ExtensionName) != true && captured.RenderingStyles.Serialize() is { } styles)
@@ -115,7 +142,7 @@ public static partial class PmaProjectStore
         try
         {
             var models = SceneProjectSession.StagePma(stage, project, options, cancellationToken);
-            PmaAdditionalResources.Stage(stage, project.Retained, captured.AdditionalResources, options.ContentSelection, cancellationToken);
+            PmaAdditionalResources.Stage(stage, project.Retained, captured.AdditionalResources, options.ContentSelection, cancellationToken, options.RemovedAdditionalResources);
             var files = new List<FileData>();
             var sources = new Dictionary<string, string>(StringComparer.Ordinal);
             long logicalBytes = 0;

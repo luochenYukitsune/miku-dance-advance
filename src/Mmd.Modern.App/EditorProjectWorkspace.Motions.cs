@@ -1,6 +1,7 @@
 using System.Numerics;
 using Mmd.Modern.Application;
 using Mmd.Modern.Formats;
+using Mmd.Modern.Plugins.Contracts;
 
 namespace Mmd.Modern.App;
 
@@ -11,23 +12,60 @@ public sealed partial class EditorProjectWorkspace
     {
         var session = Session ?? throw new InvalidOperationException(EditorLocalization.Text("请先载入模型。"));
         var old = Motions.Single(actor => actor.ObjectId == objectId);
-        var writeOptions = new VmdWriteOptions
-        {
-            AnsiCodePage = MotionCodePage(old),
-            // A user-confirmed short header belongs to this binding and survives subsequent edits.
-            ModelNameOverride = old.Asset is { } previous && motion.ModelName != previous.Motion.ModelName
-                ? previous.Motion.ModelName : null
-        };
-        var asset = CaptureMotion(motion, old.Asset?.Name ?? "motion.vmd", writeOptions);
+        var captured = CaptureActorMotion(old, motion);
         Edit(edit =>
         {
             int index = edit.Motions.FindIndex(actor => actor.ObjectId == objectId);
             if (index < 0) throw new InvalidOperationException(EditorLocalization.Text("选中的模型已被移除。"));
-            edit.Motions[index] = edit.Motions[index] with { Motion = asset?.Motion ?? motion, Asset = asset };
+            edit.Motions[index] = edit.Motions[index] with
+            {
+                Motion = captured.Motion,
+                Asset = captured.Asset,
+                BindingMetadata = captured.BindingMetadata
+            };
         }, null, poseDraftHistory: poseDraftHistory);
+        PluginService?.EventBus.Publish(new AnimationChangedEvent(DateTimeOffset.UtcNow, DocumentId, objectId, "commit-motion"));
     }
 
-    private static SceneMotionAsset? CaptureMotion(VmdMotion motion, string name, VmdWriteOptions options)
+    internal SceneActorMotion CaptureActorMotion(SceneActorMotion actor, VmdMotion motion, string defaultName = "motion.vmd")
+    {
+        var fallback = actor.Asset is { } previous
+            ? new SceneMotionBindingMetadata(
+                previous.AnsiCodePage,
+                previous.Name,
+                previous.Motion.ModelName,
+                previous.Motion.OriginalModelName)
+            : actor.BindingMetadata;
+        int codePage = fallback?.AnsiCodePage ?? importedMotionCodePages.GetValueOrDefault(actor.ObjectId, 932);
+        string assetName = fallback?.AssetName ?? defaultName;
+        var candidateMotion = fallback is { ConfirmedModelName: { } confirmedName }
+            && (!string.Equals(motion.ModelName, confirmedName, StringComparison.Ordinal)
+                || !ReferenceEquals(motion.OriginalModelName, fallback.ConfirmedOriginalModelName))
+            ? WithModelHeader(motion, confirmedName, fallback.ConfirmedOriginalModelName)
+            : motion;
+        var asset = CaptureMotion(candidateMotion, assetName, new VmdWriteOptions { AnsiCodePage = codePage });
+        return actor with
+        {
+            Motion = asset?.Motion ?? candidateMotion,
+            Asset = asset,
+            BindingMetadata = asset is null ? fallback : null
+        };
+    }
+
+    internal static VmdMotion WithModelHeader(VmdMotion motion, string modelName, VmdEncodedName? originalModelName) => new()
+    {
+        ModelName = modelName,
+        OriginalModelName = originalModelName,
+        BoneKeyframes = motion.BoneKeyframes,
+        MorphKeyframes = motion.MorphKeyframes,
+        CameraKeyframes = motion.CameraKeyframes,
+        LightKeyframes = motion.LightKeyframes,
+        SelfShadowKeyframes = motion.SelfShadowKeyframes,
+        IkKeyframes = motion.IkKeyframes,
+        Diagnostics = motion.Diagnostics
+    };
+
+    internal static SceneMotionAsset? CaptureMotion(VmdMotion motion, string name, VmdWriteOptions options)
     {
         try { return SceneMotionAsset.FromMotion(motion, name, options); }
         catch (ArgumentException error) when (error.ParamName == "header.modelName" && options.ModelNameOverride is null)
@@ -51,17 +89,21 @@ public sealed partial class EditorProjectWorkspace
         var source = Session ?? throw new InvalidOperationException(EditorLocalization.Text("请先载入模型。"));
         var authored = source.CaptureAuthoredContent();
         var actors = authored.Motions.ToDictionary(actor => actor.ObjectId);
-        var replacements = motions.ToDictionary(pair => pair.Key, pair =>
-        {
-            var actor = actors[pair.Key];
-            var asset = CaptureMotion(pair.Value, actor.Asset?.Name ?? "motion.vmd", new()
-            { AnsiCodePage = MotionCodePage(actor), ModelNameOverride = actor.Asset?.Motion.ModelName });
-            return actor with { Motion = asset?.Motion ?? pair.Value, Asset = asset };
-        });
+        var replacements = motions.ToDictionary(pair => pair.Key, pair => CaptureActorMotion(actors[pair.Key], pair.Value));
         var oldScene = authored.SceneMotion;
         var sceneAsset = sceneMotion is null ? null : SceneMotionAsset.FromMotion(sceneMotion, oldScene?.Name ?? "scene.vmd",
             new() { AnsiCodePage = oldScene?.AnsiCodePage ?? 932 });
         if (replacements.Count == 0 && sceneAsset is null) return;
+        bool clearCamera = sceneAsset is not null
+            && (cameraPose is not null || !EditorSceneInspectorViewModel.CameraTracksEqual(oldScene?.Motion.CameraKeyframes ?? [], sceneAsset.Motion.CameraKeyframes));
+        bool clearLight = sceneAsset is not null
+            && (!EditorSceneInspectorViewModel.LightTracksEqual(oldScene?.Motion.LightKeyframes ?? [], sceneAsset.Motion.LightKeyframes)
+                || (HostBridge?.CaptureMainLightDraft() is { } ld
+                    && sceneAsset.Motion.LightKeyframes.Any(k => k.Color == ld.Color && k.Direction == ld.Direction)));
+        var applyClearSceneDrafts = (clearCamera || clearLight) && HostBridge is not null
+            ? HostBridge.PrepareClearSceneDrafts(clearCamera, clearLight)
+            : null;
+        Action<bool>? postRefresh = null;
         Edit(edit =>
         {
             for (int index = 0; index < edit.Motions.Count; index++)
@@ -70,7 +112,9 @@ public sealed partial class EditorProjectWorkspace
             if (cameraPose is { } camera && edit.PmmControls is { } controls)
                 edit.PmmControls = controls.WithCameraParent(cameraFrame,
                     RegisteredCamera(sceneAsset?.Motion, cameraFrame, camera));
-        });
+        }, null, postRefreshDraftHistory: applyClearSceneDrafts is null ? null : undoing => postRefresh?.Invoke(undoing));
+        if (applyClearSceneDrafts is not null)
+            postRefresh = applyClearSceneDrafts();
     }
 
     /// <summary>Bindings whose complete authored motion needs an explicit VMD model header before
@@ -89,7 +133,10 @@ public sealed partial class EditorProjectWorkspace
         {
             token.ThrowIfCancellationRequested();
             if (actor.Asset is not null) continue;
-            try { _ = VmdWriter.ToBytes(actor.Motion, new() { AnsiCodePage = MotionCodePage(actor) }); }
+            var inspectedMotion = actor.BindingMetadata is { ConfirmedModelName: { } confirmedName }
+                ? WithModelHeader(actor.Motion, confirmedName, actor.BindingMetadata.ConfirmedOriginalModelName)
+                : actor.Motion;
+            try { _ = VmdWriter.ToBytes(inspectedMotion, new() { AnsiCodePage = MotionCodePage(actor) }); }
             catch (ArgumentException error) when (error.ParamName == "header.modelName") { missingHeaders.Add(actor); }
             catch (ArgumentException error) { errors.Add(actor.Model.Name + ": " + error.Message); }
         }
@@ -97,7 +144,10 @@ public sealed partial class EditorProjectWorkspace
     }
 
     private int MotionCodePage(SceneActorMotion actor)
-        => actor.Asset?.AnsiCodePage ?? importedMotionCodePages.GetValueOrDefault(actor.ObjectId, 932);
+        => actor.Asset?.AnsiCodePage ?? actor.BindingMetadata?.AnsiCodePage ?? importedMotionCodePages.GetValueOrDefault(actor.ObjectId, 932);
+
+    private static string MotionAssetName(SceneActorMotion actor, string defaultName = "motion.vmd")
+        => actor.Asset?.Name ?? actor.BindingMetadata?.AssetName ?? defaultName;
 
     /// <summary>Captures a user-supplied header as one undoable motion edit. Model display names and
     /// source files are unchanged; an invalid header fails before publication.</summary>
@@ -105,24 +155,25 @@ public sealed partial class EditorProjectWorkspace
     {
         ArgumentNullException.ThrowIfNull(modelNameOverride);
         var old = Motions.Single(actor => actor.ObjectId == objectId);
-        var asset = SceneMotionAsset.FromMotion(old.Motion, old.Asset?.Name ?? "motion.vmd", new()
+        var asset = SceneMotionAsset.FromMotion(old.Motion, MotionAssetName(old), new()
         { AnsiCodePage = MotionCodePage(old), ModelNameOverride = modelNameOverride });
         Edit(edit =>
         {
             int index = edit.Motions.FindIndex(actor => actor.ObjectId == objectId);
             if (index < 0) throw new InvalidOperationException(EditorLocalization.Text("选中的模型已被移除。"));
-            edit.Motions[index] = edit.Motions[index] with { Motion = asset.Motion, Asset = asset };
+            edit.Motions[index] = edit.Motions[index] with { Motion = asset.Motion, Asset = asset, BindingMetadata = null };
         });
     }
 
     public void BindMotion(Guid objectId, SceneMotionAsset asset)
     {
+        ArgumentNullException.ThrowIfNull(asset);
         var session = Session ?? throw new InvalidOperationException(EditorLocalization.Text("请先载入模型。"));
         Edit(edit =>
         {
             int index = edit.Motions.FindIndex(actor => actor.ObjectId == objectId);
             if (index < 0) throw new InvalidOperationException(EditorLocalization.Text("请选择动作所属的模型。"));
-            edit.Motions[index] = edit.Motions[index] with { Motion = asset.Motion, Asset = asset };
+            edit.Motions[index] = edit.Motions[index] with { Motion = asset.Motion, Asset = asset, BindingMetadata = null };
         });
     }
 
@@ -141,6 +192,7 @@ public sealed partial class EditorProjectWorkspace
                 edit.PmmControls = controls.WithCameraParent(cameraFrame,
                     RegisteredCamera(asset.Motion, cameraFrame, camera));
         });
+        PluginService?.EventBus.Publish(new AnimationChangedEvent(DateTimeOffset.UtcNow, DocumentId, null, "commit-scene-motion"));
     }
 
     private static PmmCameraPose RegisteredCamera(VmdMotion? motion, uint frame, PmmCameraPose parent)

@@ -45,6 +45,8 @@ public sealed class D3D12FrameRenderer : IDisposable
     private D3D12BloomPass? bloomPass;
     private D3D12ToneCurvePass? toneCurvePass;
     private D3D12ExposurePass? exposurePass;
+    private D3D12PostProcessPass? postProcessPass;
+    private D3D12SkyEnvironmentPass? skyEnvironmentPass;
     private D3D12SpatialAccumulationPass? spatialPass;
     private D3D12AlphaResolvePass? alphaResolvePass;
     private D3D12LightGizmoPass? lightGizmoPass;
@@ -131,26 +133,26 @@ public sealed class D3D12FrameRenderer : IDisposable
     }
 
     public RenderedFrame Render(OriginalFrameScene frame,int width,int height,
-        RayGiOptions? rayGiOptions=null,D3D12SpatialUpscalingOptions? upscaling=null,D3D12TemporalUpscalingOptions? temporalUpscaling=null,D3D12SurfaceStyleMap? surfaceStyles=null,D3D12DiffusionOptions? diffusion=null,D3D12CaptureMemoryOptions? captureMemory=null,D3D12SharpeningOptions? sharpening=null,D3D12DepthRimOptions? depthRim=null,D3D12BloomOptions? bloom=null,D3D12ToneCurveOptions? toneCurve=null)
-        =>RenderCore(frame,width,height,true,null,rayGiOptions,upscaling,temporalUpscaling,surfaceStyles,diffusion,captureMemory,null,sharpening,depthRim,bloom,toneCurve);
+        RayGiOptions? rayGiOptions=null,D3D12SpatialUpscalingOptions? upscaling=null,D3D12TemporalUpscalingOptions? temporalUpscaling=null,D3D12SurfaceStyleMap? surfaceStyles=null,D3D12DiffusionOptions? diffusion=null,D3D12CaptureMemoryOptions? captureMemory=null,D3D12SharpeningOptions? sharpening=null,D3D12DepthRimOptions? depthRim=null,D3D12BloomOptions? bloom=null,D3D12ToneCurveOptions? toneCurve=null,D3D12PostProcessStackDescriptor? postProcess=null,D3D12SkyEnvironmentDescriptor? skyEnvironment=null)
+        =>RenderCore(frame,width,height,true,null,rayGiOptions,upscaling,temporalUpscaling,surfaceStyles,diffusion,captureMemory,null,sharpening,depthRim,bloom,toneCurve,postProcess,skyEnvironment);
     internal RenderedFrame RenderInto(Memory<byte> destination,OriginalFrameScene frame,int width,int height,
-        RayGiOptions? rayGiOptions=null,D3D12SpatialUpscalingOptions? upscaling=null,D3D12TemporalUpscalingOptions? temporalUpscaling=null,D3D12SurfaceStyleMap? surfaceStyles=null,D3D12DiffusionOptions? diffusion=null,D3D12CaptureMemoryOptions? captureMemory=null,D3D12SharpeningOptions? sharpening=null,D3D12DepthRimOptions? depthRim=null,D3D12BloomOptions? bloom=null,D3D12ToneCurveOptions? toneCurve=null)
+        RayGiOptions? rayGiOptions=null,D3D12SpatialUpscalingOptions? upscaling=null,D3D12TemporalUpscalingOptions? temporalUpscaling=null,D3D12SurfaceStyleMap? surfaceStyles=null,D3D12DiffusionOptions? diffusion=null,D3D12CaptureMemoryOptions? captureMemory=null,D3D12SharpeningOptions? sharpening=null,D3D12DepthRimOptions? depthRim=null,D3D12BloomOptions? bloom=null,D3D12ToneCurveOptions? toneCurve=null,D3D12PostProcessStackDescriptor? postProcess=null,D3D12SkyEnvironmentDescriptor? skyEnvironment=null)
     {
         if(width is < 1 or > 4096 || height is < 1 or > 4096) throw new ArgumentOutOfRangeException(nameof(width));
         if(destination.Length<checked(width*height*4)) throw new ArgumentException("Destination must hold width*height*4 RGBA bytes.",nameof(destination));
-        return RenderCore(frame,width,height,true,null,rayGiOptions,upscaling,temporalUpscaling,surfaceStyles,diffusion,captureMemory,destination,sharpening,depthRim,bloom,toneCurve);
+        return RenderCore(frame,width,height,true,null,rayGiOptions,upscaling,temporalUpscaling,surfaceStyles,diffusion,captureMemory,destination,sharpening,depthRim,bloom,toneCurve,postProcess,skyEnvironment);
     }
 
     internal D3D12FrameOutput RecordGpu(OriginalFrameScene frame,int width,int height,RayGiOptions? rayGiOptions,
-        Action<D3D12RecordingContext,D3D12GpuTarget>? appendPresent,D3D12SpatialUpscalingOptions? upscaling=null,D3D12TemporalUpscalingOptions? temporalUpscaling=null,D3D12SurfaceStyleMap? surfaceStyles=null,D3D12DiffusionOptions? diffusion=null,D3D12SharpeningOptions? sharpening=null,D3D12DepthRimOptions? depthRim=null,D3D12BloomOptions? bloom=null,D3D12ToneCurveOptions? toneCurve=null)
+        Action<D3D12RecordingContext,D3D12GpuTarget>? appendPresent,D3D12SpatialUpscalingOptions? upscaling=null,D3D12TemporalUpscalingOptions? temporalUpscaling=null,D3D12SurfaceStyleMap? surfaceStyles=null,D3D12DiffusionOptions? diffusion=null,D3D12SharpeningOptions? sharpening=null,D3D12DepthRimOptions? depthRim=null,D3D12BloomOptions? bloom=null,D3D12ToneCurveOptions? toneCurve=null,D3D12PostProcessStackDescriptor? postProcess=null,D3D12SkyEnvironmentDescriptor? skyEnvironment=null)
     {
         LastGpuOutput=null;
-        RenderCore(frame,width,height,false,appendPresent,rayGiOptions,upscaling,temporalUpscaling,surfaceStyles,diffusion,null,null,sharpening,depthRim,bloom,toneCurve);
+        RenderCore(frame,width,height,false,appendPresent,rayGiOptions,upscaling,temporalUpscaling,surfaceStyles,diffusion,null,null,sharpening,depthRim,bloom,toneCurve,postProcess,skyEnvironment);
         return LastGpuOutput!;
     }
 
     private RenderedFrame RenderCore(OriginalFrameScene frame,int width,int height,bool capture,
-        Action<D3D12RecordingContext,D3D12GpuTarget>? appendPresent,RayGiOptions? rayGiOptions=null,D3D12SpatialUpscalingOptions? upscaling=null,D3D12TemporalUpscalingOptions? temporalUpscaling=null,D3D12SurfaceStyleMap? surfaceStyles=null,D3D12DiffusionOptions? diffusion=null,D3D12CaptureMemoryOptions? captureMemory=null,Memory<byte>? destination=null,D3D12SharpeningOptions? sharpening=null,D3D12DepthRimOptions? depthRim=null,D3D12BloomOptions? bloom=null,D3D12ToneCurveOptions? toneCurve=null)
+        Action<D3D12RecordingContext,D3D12GpuTarget>? appendPresent,RayGiOptions? rayGiOptions=null,D3D12SpatialUpscalingOptions? upscaling=null,D3D12TemporalUpscalingOptions? temporalUpscaling=null,D3D12SurfaceStyleMap? surfaceStyles=null,D3D12DiffusionOptions? diffusion=null,D3D12CaptureMemoryOptions? captureMemory=null,Memory<byte>? destination=null,D3D12SharpeningOptions? sharpening=null,D3D12DepthRimOptions? depthRim=null,D3D12BloomOptions? bloom=null,D3D12ToneCurveOptions? toneCurve=null,D3D12PostProcessStackDescriptor? postProcess=null,D3D12SkyEnvironmentDescriptor? skyEnvironment=null)
     {
         ObjectDisposedException.ThrowIf(disposed, this); ArgumentNullException.ThrowIfNull(frame);
         if (rendering) throw new InvalidOperationException("Reentrant/concurrent rendering is unsupported.");
@@ -163,6 +165,8 @@ public sealed class D3D12FrameRenderer : IDisposable
         depthRim?.ValidateFrame(frame);
         bloom?.ValidateFrame(frame);
         toneCurve?.Validate();
+        postProcess?.Validate(frame);
+        skyEnvironment?.Validate(frame.Materials.Count);
         bool diffusionActive=diffusion?.IsActive==true;
         bool bloomActive=bloom is { IsActive: true };
         bool toneCurveActive=toneCurve is { IsActive: true };
@@ -196,7 +200,7 @@ public sealed class D3D12FrameRenderer : IDisposable
             rayGiOptions=rayGiOptions with {ResetTemporalHistory=true};
         D3D12OriginalStyleRenderer.ValidateSubTexture(frame,rayGiOptions,temporalUpscaling);
         if(rayGiOptions is not null)D3D12RayGiRenderer.Validate(frame,rayGiOptions);
-        if((rayGiOptions?.Enabled==true||D3D12OriginalStyleRenderer.HasNativeLights(frame)||frame.UsesSceneLighting)&&frame.Options is null)
+        if((rayGiOptions?.Enabled==true||D3D12OriginalStyleRenderer.HasNativeLights(frame)||frame.UsesSceneLighting||skyEnvironment is { IsActive: true })&&frame.Options is null)
             frame=new OriginalFrameScene(frame.Surface,frame.Outline,frame.OutlineOptions,new(OriginalAlphaBlendMode.Normal,true,false),frame.Materials,frame.Lighting,frame.EditorOverlay);
         bool emptyScene=scene.Indices.Length==0;
         bool retainTriangleScratch=!emptyScene&&D3D12RayGiRenderer.UsesTriangleScratch(scene,rayGiOptions,capture);
@@ -222,7 +226,7 @@ public sealed class D3D12FrameRenderer : IDisposable
             ? new D3D12SpatialUpscalingDimensions(width,height,width,height) : temporalUpscaling.GetDimensions(width,height);
         bool temporal=temporalUpscaling.Mode!=D3D12TemporalUpscalingMode.Off;
         float renderScale=frame.Options?.RenderScale??1f;
-        ValidateOutputModes(frame, capture, upscaling.Mode, temporalUpscaling.Mode, rayGiOptions, renderScale, depthRim);
+        ValidateOutputModes(frame, capture, upscaling.Mode, temporalUpscaling.Mode, rayGiOptions, renderScale, depthRim, postProcess);
         if (temporal) dimensions = temporalDimensions;
         bool upscale=upscaling.Mode==D3D12SpatialUpscalingMode.Fsr1;
         bool useRenderScale=!upscale&&!temporal&&renderScale!=1f;
@@ -387,7 +391,9 @@ public sealed class D3D12FrameRenderer : IDisposable
             nativeTaaHistory.Invalidate("ModeChanged");
         }
         depthRimReservation=D3D12DepthRimPass.Measure(runtime,width,height,depthRimActive,alphaCoverage:straightAlpha,msaaResolve:msaaSamples>1&&!ssaoActive);
-        additionalReservation=checked(displayReservation+depthRimReservation);
+        ulong postProcessReservation=D3D12PostProcessPass.Measure(runtime,width,height,displayWidth,displayHeight,colorFormat,colorFormat,postProcess,scene);
+        ulong skyReservation=D3D12SkyEnvironmentPass.Measure(runtime,skyEnvironment);
+        additionalReservation=checked(displayReservation+depthRimReservation+postProcessReservation+skyReservation);
         var effectiveShadowFilter=frame.Options?.SelfShadow is { } shadowSpec
             ? frame.Options.ResolveShadowFilter(shadowSpec)
             : (frame.Options?.ShadowFilter ?? ShadowFilterMode.Linear);
@@ -417,7 +423,7 @@ public sealed class D3D12FrameRenderer : IDisposable
         double geometryMilliseconds=0,textureMilliseconds=0,sceneMilliseconds=0,submitMilliseconds=0;
         double frameTargetMilliseconds=0,antialiasingMilliseconds=0,editorVisibilityMilliseconds=0,editorOverlayMilliseconds=0,appendPresentMilliseconds=0;
         long sceneAllocatedBytes=0,editorVisibilityAllocatedBytes=0;
-        int antialiasingDrawCalls=0,spatialResolveDrawCalls=0,upscalingDrawCalls=0,ssaoPassDrawCalls=0,depthRimPassDrawCalls=0,bloomPassDrawCalls=0,toneCurvePassDrawCalls=0,sharpeningPassDrawCalls=0;
+        int antialiasingDrawCalls=0,spatialResolveDrawCalls=0,upscalingDrawCalls=0,ssaoPassDrawCalls=0,depthRimPassDrawCalls=0,bloomPassDrawCalls=0,toneCurvePassDrawCalls=0,sharpeningPassDrawCalls=0,pluginPostProcessDrawCalls=0,skyBackgroundDrawCalls=0;
         var recordingRecords=new List<D3D12RecordingRecord>();
         void Recorded(string channel,D3D12GpuTarget color,D3D12GpuTarget depth)=>recordingRecords.Add(new(runtime.FrameId,channel,color.Name,color.Format.ToString(),depth.Format.ToString(),runtime.DeviceIdentity,runtime.CommandListIdentity));
         try
@@ -430,14 +436,16 @@ public sealed class D3D12FrameRenderer : IDisposable
             int nativeDescriptors=D3D12OriginalStyleRenderer.HasNativeLights(frame)?2:0;
             int pluginSlotBase=checked(textureSlots+scene.Textures.Count+4+nativeDescriptors);
             int[]? pluginTableSlots=D3D12OriginalStyleRenderer.ComputePluginTextureTableSlots(surfaceStyles,pluginSlotBase,out int pluginDescriptors);
-            int giNextSlot=checked(pluginSlotBase+pluginDescriptors);
+            int skySlotBase=checked(pluginSlotBase+pluginDescriptors);
+            int skyDescriptors=skyEnvironment is { IsActive: true } ? 2 : 0;
+            int giNextSlot=checked(skySlotBase+skyDescriptors);
             // Each recorded GI receiver keeps its own SRV pair for the whole submission. Later
             // SSAA samples must not overwrite descriptors referenced by earlier queued work.
             int giRecordings=spatialSamples;
             int giDescriptors=rayGiOptions?.Enabled==true?checked(2*giRecordings):0;
             int descriptorCount=checked(giNextSlot+giDescriptors);
             var heaps=frameDescriptors.Get(descriptorCount);
-            heaps.UseLayout((scene.Textures.Count,nativeDescriptors,pluginDescriptors));
+            heaps.UseLayout((scene.Textures.Count,nativeDescriptors,pluginDescriptors,skyDescriptors));
             var rtvHeap=heaps.Rtv;var dsvHeap=heaps.Dsv;var srvHeap=heaps.Srv;
             runtime.DescriptorHighWater=Math.Max(runtime.DescriptorHighWater,descriptorCount);
             int srvStride = device.GetDescriptorHandleIncrementSize(DescriptorHeapType.ConstantBufferViewShaderResourceViewUnorderedAccessView);
@@ -485,7 +493,8 @@ public sealed class D3D12FrameRenderer : IDisposable
                 targetRecorder.Add(name, w, h, dsvFormat);
                 return target;
             }
-            bool needsDepthSrv=ssaoActive||depthRimActive;
+            bool postProcessNeedsDepth=postProcess is { NeedsSceneDepthAtBeforePostProcess: true };
+            bool needsDepthSrv=ssaoActive||depthRimActive||postProcessNeedsDepth;
             var output = Allocate("$output", width, height, colorFormat, false);
             var defaultDepth = AllocateDepthTarget("$depth", width, height, depthFormat, needsDepthSrv && msaaSamples == 1, 1);
             D3D12GpuTarget? msaaColor = null;
@@ -556,6 +565,13 @@ public sealed class D3D12FrameRenderer : IDisposable
                 }
             }
             textureMilliseconds=stageTimer.Elapsed.TotalMilliseconds;
+            var preparedSky=skyEnvironment is { IsActive: true } ? (skyEnvironmentPass??=new(runtime,cache)).Prepare(context,frame,skyEnvironment) : null;
+            if(preparedSky is not null)
+            {
+                Counted(heaps.WriteCubemapSrv(device,skySlotBase,preparedSky.IrradianceCube,srvStride,Format.R16G16B16A16_Float));
+                Counted(heaps.WriteCubemapSrv(device,skySlotBase+1,preparedSky.RadianceCube,srvStride,preparedSky.RadianceFormat));
+                commands.SetDescriptorHeaps(srvHeap);
+            }
             D3D12OriginalStyleRenderer.PreparedFrame? preparedFrame=null;
             D3D12RayGiWorkspace? sharedGiWorkspace=null;
             D3D12GpuTarget current = output, currentDepth = defaultDepth;
@@ -590,7 +606,7 @@ public sealed class D3D12FrameRenderer : IDisposable
                 if(pathTracing)
                 {
                     originalRecorder.ResetNativeLightStatistics();
-                    (pathTracingRenderer??=new(runtime,cache)).Record(context,frame,current,currentDepth,vb,ib,capture);
+                    (pathTracingRenderer??=new(runtime,cache)).Record(context,frame,current,currentDepth,vb,ib,capture,preparedSky,skyEnvironmentPass);
                     Recorded("path-tracing",current,currentDepth);
                     var ptOptions=frame.Options?.PathTracing??PathTracingOptions.Default;
                     if(!emptyScene&&ptOptions.ShadingMode==PathTracingShadingMode.ToonHybrid
@@ -623,10 +639,10 @@ public sealed class D3D12FrameRenderer : IDisposable
                         LastSceneDrawCalls+=originalRecorder.PrepareGiFrame(context,frame,currentDepth.Format,vb!,ib!,cache,ref preparedFrame);
                     rayGiRenderer??=new(runtime,cache);
                     if(captureLowMemory)sharedGiWorkspace??=new(context,current.Width,current.Height);
-                    gi=rayGiRenderer.Record(context,frame,current,currentDepth,rayGiOptions,originalRecorder,vb!,ib!,srvHeap,srvStride,textureSlots,giNextSlot,capture,preparedFrame,sampleIndex,spatialSamples,sharedGiWorkspace);
+                    gi=rayGiRenderer.Record(context,frame,current,currentDepth,rayGiOptions,originalRecorder,vb!,ib!,srvHeap,srvStride,textureSlots,giNextSlot,capture,preparedFrame,sampleIndex,spatialSamples,sharedGiWorkspace,preparedSky);
                     giNextSlot+=2;
                 }
-                LastSceneDrawCalls+=originalRecorder.RecordBorrowed(context,current,currentDepth,frame,vb!,ib!,srvHeap,srvStride,textureSlots,cache,ref preparedFrame,gi,surfaceStyles);
+                LastSceneDrawCalls+=originalRecorder.RecordBorrowed(context,current,currentDepth,frame,vb!,ib!,srvHeap,srvStride,textureSlots,cache,ref preparedFrame,gi,surfaceStyles,preparedSky);
             }
             var background=frame.Options?.BackgroundColor??new Vector4(20f/255,24f/255,32f/255,1);
             if(straightAlpha)background=new(background.X*background.W,background.Y*background.W,background.Z*background.W,background.W);
@@ -658,6 +674,18 @@ public sealed class D3D12FrameRenderer : IDisposable
                 LastPassDrawCalls++;
                 return rimResult;
             }
+            D3D12GpuTarget sceneDepth1x = defaultDepth;
+            void RecordSkyBackgroundIfNeeded(D3D12GpuTarget targetColor, D3D12GpuTarget targetDepth, OriginalFrameScene activeFrame)
+            {
+                if (!pathTracing && preparedSky is { Descriptor.RenderBackground: true } && !(straightAlpha && background.W < 0.999f))
+                {
+                    skyEnvironmentPass!.RecordBackground(context, targetColor, activeFrame, preparedSky);
+                    skyBackgroundDrawCalls++;
+                    LastPassDrawCalls++;
+                    Recorded("sky:background", targetColor, targetDepth);
+                    commands.SetDescriptorHeaps(srvHeap);
+                }
+            }
             if(msaaSamples>1)
             {
                 current=msaaColor!;
@@ -666,6 +694,7 @@ public sealed class D3D12FrameRenderer : IDisposable
                 commands.ClearDepthStencilView(msaaDepth!.Handle,ClearFlags.Depth|(msaaDepth.Format==Format.D24_UNorm_S8_UInt?ClearFlags.Stencil:0),1,0);
                 msaaColor.Initialized=true;msaaDepth.Initialized=true;
                 msaaDepth.StencilInitialized=msaaDepth.Format==Format.D24_UNorm_S8_UInt;
+                RecordSkyBackgroundIfNeeded(msaaColor,msaaDepth,frame);
                 Scene();
                 commands.UnsetRenderTargets();
                 Transition(msaaColor,ResourceStates.ResolveSource);
@@ -673,14 +702,15 @@ public sealed class D3D12FrameRenderer : IDisposable
                 commands.ResolveSubresource(output.Resource,0,msaaColor.Resource,0,output.Format);
                 output.Initialized=true;
                 Recorded("msaa:resolve",output,defaultDepth);
-                if(ssaoActive||depthRimActive)
+                if(ssaoActive||depthRimActive||postProcessNeedsDepth)
                 {
                     var depth1x=(ssaoPass??=new(runtime,cache)).ResolveMsaaDepth(context,msaaDepth,msaaSamples);
                     Recorded("msaa:depth-resolve",output,depth1x);
                     targetRecorder.Add(depth1x);
                     if(ssaoActive)ssaoPassDrawCalls++;
-                    else depthRimPassDrawCalls++;
+                    else if(depthRimActive)depthRimPassDrawCalls++;
                     LastPassDrawCalls++;
+                    sceneDepth1x=depth1x;
                     if(ssaoActive)output=RunSsao(output,depth1x,frame);
                     if(depthRimActive)output=RunDepthRim(output,depth1x,frame);
                 }
@@ -693,6 +723,7 @@ public sealed class D3D12FrameRenderer : IDisposable
                 defaultDepth.StencilInitialized=defaultDepth.Format==Format.D24_UNorm_S8_UInt;
                 if(spatialSamples==1)
                 {
+                    RecordSkyBackgroundIfNeeded(output,defaultDepth,frame);
                     Scene();
                     if(ssaoActive)output=RunSsao(output,defaultDepth,frame);
                     if(depthRimActive)output=RunDepthRim(output,defaultDepth,frame);
@@ -716,6 +747,7 @@ public sealed class D3D12FrameRenderer : IDisposable
                             sourceOptions with {CameraOverride=camera with {ProjectionJitterPixels=camera.ProjectionJitterPixels+SpatialSampling.JitterPixels(spatialSamples,sample)}},
                             sourceFrame.Materials,sourceFrame.Lighting,sourceFrame.EditorOverlay);
                         commands.SetDescriptorHeaps(srvHeap);
+                        RecordSkyBackgroundIfNeeded(output,defaultDepth,frame);
                         Scene(sample);
                         var sampleColor=ssaoActive?RunSsao(output,defaultDepth,frame,reuseAcrossSamples:true):output;
                         if(depthRimActive)sampleColor=RunDepthRim(sampleColor,defaultDepth,frame,reuseAcrossSamples:true);
@@ -729,6 +761,15 @@ public sealed class D3D12FrameRenderer : IDisposable
                     targetRecorder.Add(output.Name,width,height,output.Format);
                 }
             }
+            D3D12GpuTarget RunPostProcessHook(D3D12GpuTarget currentColor,D3D12GpuTarget? hookDepth,D3D12PostProcessHookPoint hookPoint)
+            {
+                if(postProcess is null||!postProcess.HasActiveAt(hookPoint))return currentColor;
+                var next=(postProcessPass??=new(runtime,cache)).RecordHook(context,frame,currentColor,hookDepth,hookPoint,postProcess,straightAlpha,out int ppDraws,Recorded,targetRecorder.Add);
+                pluginPostProcessDrawCalls+=ppDraws;
+                LastPassDrawCalls+=ppDraws;
+                return next;
+            }
+            output=RunPostProcessHook(output,sceneDepth1x,D3D12PostProcessHookPoint.BeforePostProcess);
             if(antialiasing==FrameAntialiasing.Smaa1X)
             {
                 long antialiasingStart=System.Diagnostics.Stopwatch.GetTimestamp();
@@ -819,6 +860,7 @@ public sealed class D3D12FrameRenderer : IDisposable
                 targetRecorder.Add(filtered.Output);
                 output=filtered.Output;LastPassDrawCalls+=2;
             }
+            output=RunPostProcessHook(output,null,D3D12PostProcessHookPoint.BeforeBloom);
             if(bloomActive)
             {
                 var bloomResult=(bloomPass??=new(runtime,cache)).Record(context,output,bloom!);
@@ -842,6 +884,7 @@ public sealed class D3D12FrameRenderer : IDisposable
                 Recorded("tone-curve:apply",output,defaultDepth);
                 targetRecorder.Add(output);
             }
+            output=RunPostProcessHook(output,null,D3D12PostProcessHookPoint.AfterToneCurve);
             if(sharpening is { IsActive: true })
             {
                 output=(rcasPass??=new(runtime,cache)).Record(context,output,sharpening,alphaCoverage:straightAlpha);
@@ -855,6 +898,7 @@ public sealed class D3D12FrameRenderer : IDisposable
                 LastPassDrawCalls++;Recorded("lighting:exposure",output,defaultDepth);
                 targetRecorder.Add(output);
             }
+            output=RunPostProcessHook(output,null,D3D12PostProcessHookPoint.FinalOutput);
             if(!capture&&frame.EditorOverlay is {Lines.Count:>0} overlay)
             {
                 D3D12GpuTarget? guideDepth=null;
@@ -934,7 +978,7 @@ public sealed class D3D12FrameRenderer : IDisposable
                 RecordAllocatedBytes=recordAllocatedBytes,SceneRecordAllocatedBytes=sceneAllocatedBytes,EditorVisibilityAllocatedBytes=editorVisibilityAllocatedBytes,
                 Antialiasing=antialiasing,AntialiasingPassDrawCalls=antialiasingDrawCalls,MsaaSampleCount=msaaSamples,
                 AnisotropicFiltering=frame.Options?.AnisotropicFiltering??1,ShadowFilter=effectiveShadowFilter,
-                ScreenSpaceAoPassDrawCalls=ssaoPassDrawCalls,DepthRimPassDrawCalls=depthRimPassDrawCalls,BloomPassDrawCalls=bloomPassDrawCalls,ToneCurvePassDrawCalls=toneCurvePassDrawCalls,SharpeningPassDrawCalls=sharpeningPassDrawCalls,SmaaQuality=smaaQuality,
+                ScreenSpaceAoPassDrawCalls=ssaoPassDrawCalls,DepthRimPassDrawCalls=depthRimPassDrawCalls,BloomPassDrawCalls=bloomPassDrawCalls,ToneCurvePassDrawCalls=toneCurvePassDrawCalls,SharpeningPassDrawCalls=sharpeningPassDrawCalls,PluginPostProcessDrawCalls=pluginPostProcessDrawCalls,SkyBackgroundDrawCalls=skyBackgroundDrawCalls,SmaaQuality=smaaQuality,
                 SpatialSamples=spatialSamples,SpatialAccumulationDispatches=spatialSamples>1?spatialSamples:0,SpatialResolveDrawCalls=spatialResolveDrawCalls,
                 SpatialUpscaling=upscaling.Mode,UpscalingInputWidth=width,UpscalingInputHeight=height,
                 UpscalingOutputWidth=displayWidth,UpscalingOutputHeight=displayHeight,UpscalingPassDrawCalls=upscalingDrawCalls,
@@ -984,7 +1028,8 @@ public sealed class D3D12FrameRenderer : IDisposable
 
     private static void ValidateOutputModes(OriginalFrameScene frame, bool capture,
         D3D12SpatialUpscalingMode spatialMode, D3D12TemporalUpscalingMode temporalMode,
-        RayGiOptions? rayGiOptions = null, float renderScale = 1f, D3D12DepthRimOptions? depthRim = null)
+        RayGiOptions? rayGiOptions = null, float renderScale = 1f, D3D12DepthRimOptions? depthRim = null,
+        D3D12PostProcessStackDescriptor? postProcess = null)
     {
         var antialiasing = frame.Options?.Antialiasing ?? FrameAntialiasing.Off;
         bool pathTracing = frame.Options?.PipelineMode == RenderPipelineMode.PathTracing;
@@ -1002,6 +1047,8 @@ public sealed class D3D12FrameRenderer : IDisposable
             throw new NotSupportedException("Screen-space ambient occlusion requires surface depth writes (WriteDepth = true).");
         if (!pathTracing && depthRim is { Enabled: true } && !(frame.Options?.WriteDepth ?? true))
             throw new NotSupportedException("Screen-space depth rim requires surface depth writes (WriteDepth = true).");
+        if (!pathTracing && postProcess is { NeedsSceneDepthAtBeforePostProcess: true } && !(frame.Options?.WriteDepth ?? true))
+            throw new NotSupportedException("Post-process effects with NeedsSceneDepth require surface depth writes (WriteDepth = true).");
         if (!pathTracing && frame.Options?.ScreenSpaceAo is { Enabled: true } && rayGiOptions is { Enabled: true, OcclusionStrength: > 0f })
             throw new NotSupportedException("Screen-space ambient occlusion cannot be enabled together with Ray GI occlusion (OcclusionStrength > 0).");
         if (frame.Options?.AlphaOutput == FrameAlphaOutput.Straight)

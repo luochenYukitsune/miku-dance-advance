@@ -22,6 +22,10 @@ public sealed class FrameBufferLease : IDisposable
     {
         get { ObjectDisposedException.ThrowIf(IsDisposed, this); return pixels; }
     }
+    internal Memory<byte> MutablePixels
+    {
+        get { ObjectDisposedException.ThrowIf(IsDisposed, this); return pixels; }
+    }
 
     public FrameBufferLease(int width, int height, int stride, Memory<byte> pixels, Action? release = null)
     {

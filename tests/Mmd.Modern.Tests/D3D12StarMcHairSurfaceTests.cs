@@ -4,6 +4,8 @@ using Mmd.Modern.Plugins.Contracts;
 using Mmd.Modern.Rendering.D3D12;
 using Xunit;
 
+using SceneSnapshot = Mmd.Modern.Core.SceneSnapshot;
+
 namespace Mmd.Modern.Tests;
 
 /// <summary>Independent numerical fixtures for the explicitly selected Star A / MC

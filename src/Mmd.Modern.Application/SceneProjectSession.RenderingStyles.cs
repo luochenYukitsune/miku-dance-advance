@@ -13,7 +13,7 @@ public sealed partial class SceneProjectSession
         => CaptureRenderSnapshotWithCancellation(sceneInputRequests, default);
 
     internal SceneProjectRenderSnapshot CaptureRenderSnapshotWithCancellation(IEnumerable<SceneObjectRenderRequest>? sceneInputRequests,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken, bool includeExportMetadata = false)
     {
         RequireIdle();
         cancellationToken.ThrowIfCancellationRequested();
@@ -106,11 +106,35 @@ public sealed partial class SceneProjectSession
             throw new InvalidOperationException("Project rendering material ranges do not cover the current combined frame exactly.");
         var camera = animation.CameraPose;
         var accessories = CaptureAccessories(requests, actors);
+        IReadOnlyList<OfflineExportModelPose> exportPoses = Array.Empty<OfflineExportModelPose>();
+        Guid? cameraParentObjectId = null;
+        int? cameraParentBoneIndex = null;
+        if (includeExportMetadata)
+        {
+            exportPoses = animation.CaptureExportModelPoses(content.Lighting.ModelRoles);
+            (cameraParentObjectId, cameraParentBoneIndex) = animation.ResolveCameraParentIdentity();
+        }
         return new(animation.CurrentFrame, scene, camera, animation.LightPose, animation.SelfShadowPose,
             animation.Camera ?? scene.Options?.CameraOverride,
             new System.Collections.ObjectModel.ReadOnlyDictionary<Guid, CharacterMorphChannels>(channels), Array.AsReadOnly(bindings), sceneInputs,
             animation.CameraParentTransform, accessories.Accessories, accessories.DrawOrder, accessories.Split,
-            accessories.Diagnostics, UnpreparedAccessoryIndices, accessories.ParentBones, materialInputs);
+            accessories.Diagnostics, UnpreparedAccessoryIndices, accessories.ParentBones, materialInputs)
+        {
+            ExportModelPoses = exportPoses,
+            CameraParentObjectId = cameraParentObjectId,
+            CameraParentBoneIndex = cameraParentBoneIndex
+        };
+    }
+
+    public bool TryCaptureActorPluginEvaluation(Guid objectId, out SceneAnimationSession.ActorPluginEvaluation evaluation)
+    {
+        RequireAlive();
+        if (editing || animation.IsFaulted)
+        {
+            evaluation = default;
+            return false;
+        }
+        return animation.TryCaptureActorPluginEvaluation(objectId, out evaluation);
     }
 
     /// <summary>Whether this reader understands the retained selection schema. Custom references remain supported

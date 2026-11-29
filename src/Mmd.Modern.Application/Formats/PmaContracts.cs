@@ -15,9 +15,13 @@ public sealed record PmaSaveOptions
     /// <summary>Save-only extension overrides, defensively cloned and validated. The rendering-styles extension,
     /// when supplied here, affects only the saved package; use the session's typed edit API to change the live selection.</summary>
     public IReadOnlyDictionary<string, JsonElement> OptionalExtensions { get; init; } = new Dictionary<string, JsonElement>();
+    /// <summary>Optional retained optional-extension keys to omit from this saved package (unless re-supplied in <see cref="OptionalExtensions"/>).</summary>
+    public IReadOnlySet<string>? RemovedOptionalExtensions { get; init; }
     /// <summary>Save-only renderer-neutral files under render-resources/. Contents are snapshotted before staging.
     /// Existing loaded resources are preserved by default; a matching logical path replaces only this save's copy.</summary>
     public IReadOnlyDictionary<string, ReadOnlyMemory<byte>> AdditionalResources { get; init; } = new Dictionary<string, ReadOnlyMemory<byte>>();
+    /// <summary>Optional retained render-resources logical paths to omit from this saved package (unless re-supplied in <see cref="AdditionalResources"/>).</summary>
+    public IReadOnlySet<string>? RemovedAdditionalResources { get; init; }
     /// <summary>Classic-only opt-in supplied by a trusted accessory adapter after complete asset/dependency
     /// capture. Must cover every live accessory and match the final selected extension and resource bytes.
     /// Null preserves the explicit rejection of independent accessory saves.</summary>

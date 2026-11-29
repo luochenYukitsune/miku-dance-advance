@@ -8,6 +8,14 @@ namespace Mmd.Modern.Application;
 public sealed record SceneRenderingStyleBinding(Guid ObjectId, RenderingPresetReference Preset, ModelRole Role,
     int MaterialStart, int MaterialCount, bool Visible);
 
+/// <summary>Opt-in per-model evaluated bone world matrices and morph weights captured for offline export processors.</summary>
+public sealed record OfflineExportModelPose(
+    Guid ObjectId,
+    string Name,
+    ModelRole Role,
+    IReadOnlyDictionary<string, Matrix4x4> BoneWorldMatrices,
+    IReadOnlyDictionary<string, float> MorphWeights);
+
 /// <summary>One already evaluated project frame and detached rendering metadata from the same animation clock.
 /// Preset definitions, capability resolution and renderer handles remain outside the project owner.</summary>
 public sealed class SceneProjectRenderSnapshot
@@ -20,6 +28,9 @@ public sealed class SceneProjectRenderSnapshot
     public SceneCamera? ResolvedCamera { get; }
     /// <summary>Current solved parent transform for the local camera fields, captured with this exact scene sample.</summary>
     public Matrix4x4? CameraParentTransform { get; }
+    public Guid? CameraParentObjectId { get; init; }
+    public int? CameraParentBoneIndex { get; init; }
+    public IReadOnlyList<OfflineExportModelPose> ExportModelPoses { get; init; } = Array.Empty<OfflineExportModelPose>();
     public IReadOnlyDictionary<Guid, CharacterMorphChannels> MorphChannels { get; }
     /// <summary>All project instances in composition order. Visible ranges cover Scene.Materials exactly.</summary>
     public IReadOnlyList<SceneRenderingStyleBinding> RenderingStyles { get; }

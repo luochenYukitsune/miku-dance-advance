@@ -67,6 +67,13 @@ public sealed partial class SceneCompositionEditor
         int index=Index(id);if(objects.Count==1)throw new InvalidOperationException("The scene must keep at least one object.");
         Save();objects.RemoveAt(index);if(SelectedId==id)SelectedId=objects[Math.Min(index,objects.Count-1)].Id;cached=null;
     }
+    public void ReplaceObjectWithExactIdentity(Guid currentId, EditableSceneObject target)
+    {
+        int index=Index(currentId);
+        objects[index]=target;
+        if(SelectedId==currentId)SelectedId=target.Id;
+        cached=null;
+    }
     public void Undo(){if(undo.Count==0)return;redo.Push(Snapshot());Restore(undo.Pop());}
     public void Redo(){if(redo.Count==0)return;undo.Push(Snapshot());Restore(redo.Pop());}
     public void ClearHistory(){undo.Clear();redo.Clear();}

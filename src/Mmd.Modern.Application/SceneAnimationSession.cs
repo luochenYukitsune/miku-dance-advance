@@ -7,10 +7,17 @@ using Mmd.Modern.Physics;
 
 namespace Mmd.Modern.Application;
 
+public sealed record SceneMotionBindingMetadata(
+    int AnsiCodePage,
+    string AssetName,
+    string? ConfirmedModelName = null,
+    VmdEncodedName? ConfirmedOriginalModelName = null);
+
 public sealed record SceneActorMotion(Guid ObjectId, PmxModel Model, VmdMotion Motion,
     bool IkEnabled = true, bool MorphsEnabled = true, bool PhysicsEnabled = true, SceneMotionAsset? Asset = null)
 {
     public SceneMotionDetachment? Detachment { get; init; }
+    public SceneMotionBindingMetadata? BindingMetadata { get; init; }
     internal VmdMotion RuntimeMotion => Detachment?.Filter(Motion) ?? Motion;
 }
 public sealed record SceneActorPlaybackState(Guid ObjectId, bool HasMotion, uint DurationFrames, double LocalFrame,

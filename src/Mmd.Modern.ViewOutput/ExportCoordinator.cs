@@ -64,7 +64,13 @@ public sealed class ExportCoordinator
 
     /// <summary>Takes ownership of sink once started, including validation, factory, cancellation and Begin failures.
     /// Cleanup always runs with a usable token; secondary cleanup errors remain on the original exception's Data.</summary>
-    public async Task<ExportResult> RunAsync(ExportRequest request, IFrameSink sink,
+    public Task<ExportResult> RunAsync(ExportRequest request, IFrameSink sink,
+        IProgress<ExportTaskProgress>? progress = null, CancellationToken cancellationToken = default)
+        => RunAsync(request, sink, hooks: null, progress, cancellationToken);
+
+    /// <summary>Takes ownership of sink once started, executing optional <see cref="ExportRunHooks"/> frame processors
+    /// in deterministic order after each capture and before writing to <paramref name="sink"/>.</summary>
+    public async Task<ExportResult> RunAsync(ExportRequest request, IFrameSink sink, ExportRunHooks? hooks,
         IProgress<ExportTaskProgress>? progress = null, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(request); ArgumentNullException.ThrowIfNull(sink);
@@ -74,6 +80,8 @@ public sealed class ExportCoordinator
         OfflineFrameRunResult? result = null; string backendId = "";
         Exception? failure = null; var cleanupErrors = new List<Exception>();
         var tracker = new ProgressTracker(progress);
+        bool hasProcessors = hooks?.FrameProcessors is { Count: > 0 };
+        byte[]? packedScratch = null;
         string phase = "request.validate";
         try
         {
@@ -110,11 +118,57 @@ public sealed class ExportCoordinator
                     if (pixels.Width != frame.Width || pixels.Height != frame.Height)
                         throw new InvalidOperationException("Captured dimensions differ from the requested output dimensions.");
                     _ = pixels.Pixels; // Validate the lease is still alive before handing it to a consumer.
+                    if (hasProcessors)
+                    {
+                        step = "frame_processor.process";
+                        int tightRowBytes = checked(pixels.Width * 4);
+                        bool tight = pixels.Stride == tightRowBytes;
+                        Memory<byte> editableRgba;
+                        if (tight)
+                        {
+                            editableRgba = pixels.MutablePixels;
+                        }
+                        else
+                        {
+                            int totalBytes = checked(tightRowBytes * pixels.Height);
+                            if (packedScratch is null || packedScratch.Length < totalBytes)
+                                packedScratch = new byte[totalBytes];
+                            var src = pixels.Pixels.Span;
+                            var dst = packedScratch.AsSpan(0, totalBytes);
+                            for (int y = 0; y < pixels.Height; y++)
+                                src.Slice(y * pixels.Stride, tightRowBytes).CopyTo(dst.Slice(y * tightRowBytes, tightRowBytes));
+                            editableRgba = packedScratch.AsMemory(0, totalBytes);
+                        }
+
+                        var processors = hooks!.FrameProcessors;
+                        for (int i = 0; i < processors.Count; i++)
+                        {
+                            token.ThrowIfCancellationRequested();
+                            var ctx = new ExportFrameContext(
+                                frame.Sample.Index,
+                                request.Plan.FrameCount,
+                                frame.Sample,
+                                frame,
+                                frame.Width,
+                                frame.Height,
+                                editableRgba,
+                                hooks.OutputDirectory);
+                            await processors[i].ProcessFrameAsync(ctx, token).ConfigureAwait(false);
+                        }
+
+                        if (!tight)
+                        {
+                            var src = editableRgba.Span;
+                            var dst = pixels.MutablePixels.Span;
+                            for (int y = 0; y < pixels.Height; y++)
+                                src.Slice(y * tightRowBytes, tightRowBytes).CopyTo(dst.Slice(y * pixels.Stride, tightRowBytes));
+                        }
+                    }
                     step = "sink.write";
                     await sink.WriteAsync(frame.Sample, pixels, token).ConfigureAwait(false);
                 }
                 catch (Exception error) { AddFailurePhase(error, step); throw; }
-            }, tracker, cancellationToken, sceneInputRequests, OverlapCapture).ConfigureAwait(false);
+            }, tracker, cancellationToken, sceneInputRequests, OverlapCapture, includeExportMetadata: hasProcessors).ConfigureAwait(false);
             phase = "sink.complete";
             cancellationToken.ThrowIfCancellationRequested();
             await sink.CompleteAsync(cancellationToken).ConfigureAwait(false);

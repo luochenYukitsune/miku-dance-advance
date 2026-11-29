@@ -4,6 +4,8 @@ using Mmd.Modern.Plugins.Contracts;
 using Mmd.Modern.Rendering.D3D12;
 using Xunit;
 
+using SceneSnapshot = Mmd.Modern.Core.SceneSnapshot;
+
 namespace Mmd.Modern.Tests;
 
 // Supplemental actual-draw fixtures; root copies into tests only after the active run.

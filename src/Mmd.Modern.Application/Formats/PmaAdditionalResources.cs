@@ -47,6 +47,17 @@ internal static class PmaAdditionalResources
     internal static Dictionary<string, byte[]> Snapshot(PmaSaveOptions options, PmaRetainedState? retained, CancellationToken token)
     {
         ArgumentNullException.ThrowIfNull(options.AdditionalResources);
+        HashSet<string>? removed = null;
+        if (options.RemovedAdditionalResources is { Count: > 0 })
+        {
+            removed = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (string path in options.RemovedAdditionalResources)
+            {
+                token.ThrowIfCancellationRequested();
+                ValidatePath(path);
+                removed.Add(path);
+            }
+        }
         var supplied = new Dictionary<string, ReadOnlyMemory<byte>>(StringComparer.OrdinalIgnoreCase);
         foreach (var pair in options.AdditionalResources)
         {
@@ -55,7 +66,7 @@ internal static class PmaAdditionalResources
             if (!supplied.TryAdd(pair.Key, pair.Value)) throw new InvalidDataException("Duplicate PMA additional resource paths.");
         }
         ValidateBudget(supplied.ToDictionary(pair => pair.Key, pair => (long)pair.Value.Length, StringComparer.OrdinalIgnoreCase),
-            retained, options.ValidationOptions, options.ContentSelection);
+            retained, options.ValidationOptions, options.ContentSelection, removed);
         var snapshot = new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase);
         foreach (var pair in supplied)
         { token.ThrowIfCancellationRequested(); snapshot.Add(pair.Key, pair.Value.ToArray()); }
@@ -63,7 +74,7 @@ internal static class PmaAdditionalResources
     }
 
     internal static void ValidateBudget(IReadOnlyDictionary<string, long> lengths, PmaRetainedState? retained, PmaLoadOptions limits,
-        PmaContentSelection? selection = null)
+        PmaContentSelection? selection = null, IReadOnlySet<string>? removedResources = null)
     {
         limits.Validate();
         var supplied = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
@@ -75,7 +86,8 @@ internal static class PmaAdditionalResources
         }
         long total = 0; int count = 0;
         foreach (var resource in retained?.Resources ?? [])
-            if (selection?.ExcludesResource(resource.Path) != true && !supplied.ContainsKey(resource.Path)) AddBudget(resource.Length);
+            if (selection?.ExcludesResource(resource.Path) != true && !supplied.ContainsKey(resource.Path)
+                && removedResources?.Contains(resource.Path) != true) AddBudget(resource.Length);
         foreach (long length in supplied.Values) AddBudget(length);
         void AddBudget(long length)
         {
@@ -87,11 +99,12 @@ internal static class PmaAdditionalResources
     }
 
     internal static void Stage(string destination, PmaRetainedState? retained, Dictionary<string, byte[]> supplied,
-        PmaContentSelection? selection, CancellationToken token)
+        PmaContentSelection? selection, CancellationToken token, IReadOnlySet<string>? removedResources = null)
     {
         foreach (var resource in retained?.Resources ?? [])
         {
-            if (selection?.ExcludesResource(resource.Path) == true || supplied.ContainsKey(resource.Path)) continue;
+            if (selection?.ExcludesResource(resource.Path) == true || supplied.ContainsKey(resource.Path)
+                || removedResources?.Contains(resource.Path) == true) continue;
             token.ThrowIfCancellationRequested();
             string target = Target(resource.Path);
             using var output = new FileStream(target, FileMode.CreateNew, FileAccess.Write, FileShare.None);

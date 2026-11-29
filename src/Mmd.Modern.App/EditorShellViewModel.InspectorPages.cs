@@ -1,12 +1,13 @@
 namespace Mmd.Modern.App;
 
-/// <summary>The four compact right-rail editor pages. The page is user intent, not a selection mirror.</summary>
+/// <summary>The compact right-rail editor pages. The page is user intent, not a selection mirror.</summary>
 public enum EditorInspectorPage
 {
     Animation = 0,
     Style = 1,
     Material = 2,
     Lighting = 3,
+    Plugins = 4,
 }
 
 /// <summary>Independent right-inspector page state. Selection, frame, theme, language and workspace refreshes
@@ -17,6 +18,7 @@ public sealed partial class EditorShellViewModel
 
     public EditorStyleInspectorViewModel StyleInspector { get; } = new();
     public EditorMaterialInspectorViewModel MaterialInspector { get; } = new();
+    public EditorPluginPanelsViewModel PluginPanels { get; } = new();
     internal EditorPluginService? PluginService { get; private set; }
 
     internal void AttachPluginService(EditorPluginService? service)
@@ -26,12 +28,15 @@ public sealed partial class EditorShellViewModel
         StyleInspector.AttachWorkspace(Workspace);
         StyleInspector.AttachPluginService(service);
         MaterialInspector.AttachPluginService(service);
+        PluginPanels.AttachShell(this);
+        PluginPanels.SyncWithPluginService(service);
         RefreshInspectorPages();
     }
 
     internal void OnPluginsChanged()
     {
         RenderBindingRevision++;
+        PluginPanels.SyncWithPluginService(PluginService);
         RefreshInspectorPages();
         ViewStateChanged?.Invoke(this, EventArgs.Empty);
     }
@@ -44,9 +49,10 @@ public sealed partial class EditorShellViewModel
         {
             // Older recovery files and shortcuts use index zero for the former animation page.
             if (value == (int)EditorInspectorPage.Animation ||
-                value == (int)EditorInspectorPage.Material && !SupportsModernLightingWorkspace)
+                (value == (int)EditorInspectorPage.Material && !SupportsModernLightingWorkspace) ||
+                (value == (int)EditorInspectorPage.Plugins && !PluginPanels.HasDockedPluginPanels))
                 value = (int)EditorInspectorPage.Style;
-            if (value < (int)EditorInspectorPage.Animation || value > (int)EditorInspectorPage.Lighting
+            if (value < (int)EditorInspectorPage.Animation || value > (int)EditorInspectorPage.Plugins
                 || (int)inspectorPage == value) return;
             inspectorPage = (EditorInspectorPage)value;
             OnPropertyChanged(nameof(InspectorPage));
@@ -55,6 +61,7 @@ public sealed partial class EditorShellViewModel
             OnPropertyChanged(nameof(IsStylePage));
             OnPropertyChanged(nameof(IsMaterialPage));
             OnPropertyChanged(nameof(IsLightingPage));
+            OnPropertyChanged(nameof(IsPluginsPage));
             OnPropertyChanged(nameof(IsModernLightingPage));
             OnPropertyChanged(nameof(WorkspacePageIndex));
         }
@@ -63,6 +70,7 @@ public sealed partial class EditorShellViewModel
     public bool IsStylePage => inspectorPage == EditorInspectorPage.Style;
     public bool IsMaterialPage => inspectorPage == EditorInspectorPage.Material;
     public bool IsLightingPage => inspectorPage == EditorInspectorPage.Lighting;
+    public bool IsPluginsPage => inspectorPage == EditorInspectorPage.Plugins && PluginPanels.HasDockedPluginPanels;
     public bool SupportsModernLightingWorkspace => Workspace.ProjectFormat == EditorProjectFormat.Modern;
     public bool IsModernLightingPage => IsLightingPage && SupportsModernLightingWorkspace;
     public int WorkspacePageIndex => IsModernLightingPage ? 1 : 0;

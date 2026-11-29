@@ -240,7 +240,7 @@
         <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
           <StackPanel Spacing="22" Margin="24,20,24,24">
             <StackPanel Spacing="10">
-              <Grid ColumnDefinitions="104,*"><TextBlock Text="{DynamicResource Mda.Text.836f2584c39f}" Classes="label" /><ComboBox Name="MediaKindBox" Grid.Column="1" ItemsSource="{Binding MediaKinds}" SelectedIndex="{Binding MediaKindIndex}" /></Grid>
+              <Grid ColumnDefinitions="104,*"><TextBlock Text="{DynamicResource Mda.Text.836f2584c39f}" Classes="label" /><ComboBox Name="MediaKindBox" Grid.Column="1" ItemsSource="{Binding MediaKinds}" SelectedIndex="{Binding MediaKindIndex}" IsEnabled="{Binding IsBuiltInSink}" /></Grid>
               <Grid ColumnDefinitions="104,*,8,Auto"><TextBlock Text="{Binding DestinationLabel}" Classes="label" /><TextBox Name="DestinationBox" Grid.Column="1" Text="{Binding Destination}" Watermark="{DynamicResource Mda.Text.207f20a67722}" /><Button Grid.Column="3" Content="{DynamicResource Mda.Text.0617557e7bbc}" Click="BrowseDestination" /></Grid>
               <TextBlock Text="{Binding DestinationHint}" Classes="caption" Margin="104,0,0,0" />
             </StackPanel>
@@ -363,6 +363,27 @@
                 </StackPanel>
               </Grid>
             </Expander>
+          </StackPanel>
+        </ScrollViewer>
+      </TabItem>
+      <TabItem Name="PluginHooksTab" Header="{DynamicResource Mda.Text.Output.PluginsTab}" IsVisible="{Binding HasPluginExportExtensions}">
+        <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+          <StackPanel Spacing="18" Margin="24,20,24,24">
+            <StackPanel Spacing="10" IsVisible="{Binding HasCustomPluginSinks}">
+              <TextBlock Text="{DynamicResource Mda.Text.Output.Sink.Section}" Classes="section" />
+              <Grid ColumnDefinitions="128,*">
+                <TextBlock Text="{DynamicResource Mda.Text.Output.Sink.Label}" Classes="label" />
+                <ComboBox Name="ExportSinkBox" Grid.Column="1" ItemsSource="{Binding ExportSinks}" SelectedIndex="{Binding SelectedSinkIndex}" />
+              </Grid>
+              <ContentControl Name="PluginSinkOptionsHost" />
+            </StackPanel>
+            <Separator IsVisible="{Binding HasCustomPluginSinks}" />
+            <StackPanel Spacing="10">
+              <TextBlock Text="{DynamicResource Mda.Text.Output.Processors.Section}" Classes="section" />
+              <TextBlock Text="{DynamicResource Mda.Text.Output.Processors.Hint}" Classes="caption" />
+              <TextBlock Text="{DynamicResource Mda.Text.Output.Processors.Empty}" Classes="caption" IsVisible="{Binding !HasFrameProcessors}" />
+              <StackPanel Name="FrameProcessorsHost" Spacing="8" />
+            </StackPanel>
           </StackPanel>
         </ScrollViewer>
       </TabItem>

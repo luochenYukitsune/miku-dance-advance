@@ -1,10 +1,99 @@
+using System.Diagnostics.CodeAnalysis;
+
 namespace Mmd.Modern.Plugins.Contracts;
+
+/// <summary>Standard capability identifiers defined by the API 2 host contracts.</summary>
+public static class PluginCapabilities
+{
+    // Domain 1: Workspace & Project (6)
+    public const string WorkspaceRead = "workspace.read";
+    public const string WorkspaceScene = "workspace.scene";
+    public const string WorkspaceMaterials = "workspace.materials";
+    public const string WorkspaceAnimation = "workspace.animation";
+    public const string WorkspaceLighting = "workspace.lighting";
+    public const string WorkspaceSettings = "workspace.settings";
+
+    // Domain 2: Editor UI & Commands (4)
+    public const string EditorCommands = "editor.commands";
+    public const string EditorMenus = "editor.menus";
+    public const string EditorPanels = "editor.panels";
+    public const string EditorUi = "editor.ui";
+
+    // Domain 3: D3D12 Rendering (3)
+    public const string RenderingStyles = "rendering.styles";
+    public const string RenderingPostProcess = "rendering.postprocess";
+    public const string RenderingEnvironment = "rendering.environment";
+
+    // Domain 4: IO & Offline Export (4)
+    public const string IoImporters = "io.importers";
+    public const string IoExporters = "io.exporters";
+    public const string ExportFrameProcessors = "export.frame_processors";
+    public const string ExportSinks = "export.sinks";
+
+    // Domain 5: Events & Persistence (3)
+    public const string EditorEvents = "editor.events";
+    public const string StorageSettings = "storage.settings";
+    public const string StorageProject = "storage.project";
+
+    /// <summary>All 20 standard API 2 capabilities across Domains 1–5.</summary>
+    public static IReadOnlyList<string> All { get; } = Array.AsReadOnly([
+        WorkspaceRead,
+        WorkspaceScene,
+        WorkspaceMaterials,
+        WorkspaceAnimation,
+        WorkspaceLighting,
+        WorkspaceSettings,
+        EditorCommands,
+        EditorMenus,
+        EditorPanels,
+        EditorUi,
+        RenderingStyles,
+        RenderingPostProcess,
+        RenderingEnvironment,
+        IoImporters,
+        IoExporters,
+        ExportFrameProcessors,
+        ExportSinks,
+        EditorEvents,
+        StorageSettings,
+        StorageProject
+    ]);
+}
 
 /// <summary>Immutable information about the host supplied when a plugin starts.</summary>
 /// <param name="ApplicationVersion">The running application's version.</param>
 /// <param name="ApiVersion">The plugin contract API version supported by the host.</param>
 /// <param name="Language">The host language at startup.</param>
 public sealed record PluginHostInfo(Version ApplicationVersion, int ApiVersion, string Language);
+
+/// <summary>Severity levels for host-managed plugin diagnostics.</summary>
+public enum PluginLogLevel
+{
+    Trace = 0,
+    Debug = 1,
+    Info = 2,
+    Warning = 3,
+    Error = 4
+}
+
+/// <summary>Host-managed diagnostic sink that never retains plugin exception objects.</summary>
+public interface IPluginLog
+{
+    void Write(PluginLogLevel level, string message, Exception? exception = null);
+}
+
+/// <summary>Capability-gated host service locator scoped to a single plugin instance.</summary>
+public interface IPluginServiceRegistry
+{
+    /// <summary>Returns whether the running plugin declared the given capability in its manifest.</summary>
+    bool IsCapabilityGranted(string capabilityId);
+
+    /// <summary>Returns the capability-gated host service, throwing <see cref="UnauthorizedAccessException"/> if undeclared.</summary>
+    T GetService<T>() where T : class;
+
+    /// <summary>Attempts to resolve the capability-gated host service, returning <c>false</c> when unavailable or undeclared.</summary>
+    bool TryGetService<T>([NotNullWhen(true)] out T? service) where T : class;
+}
 
 /// <summary>The lifecycle of a plugin instance owned by the host.</summary>
 /// <remarks>
@@ -29,6 +118,12 @@ public interface IPluginContext
     /// <summary>The host information captured for this instance.</summary>
     PluginHostInfo Host { get; }
 
+    /// <summary>Capability-gated host services scoped to this plugin instance.</summary>
+    IPluginServiceRegistry Services { get; }
+
+    /// <summary>Host-managed diagnostic log sink scoped to this plugin instance.</summary>
+    IPluginLog Log { get; }
+
     /// <summary>Registers an extension during <see cref="IMdaPlugin.StartAsync"/>.</summary>
     /// <remarks>
     /// The host validates the declared capability and registration identifier and owns
@@ -51,16 +146,3 @@ public interface IPluginExtensionRegistry
 
 /// <summary>An extension and its stable identity within a plugin.</summary>
 public sealed record PluginExtension<T>(string PluginId, string RegistrationId, T Value) where T : class;
-
-/// <summary>A host-invoked action exposed by a plugin without a GUI dependency.</summary>
-public interface IPluginCommand
-{
-    string Title { get; }
-
-    string? Description { get; }
-
-    ValueTask<PluginCommandResult> ExecuteAsync(CancellationToken cancellationToken);
-}
-
-/// <summary>The user-facing result of a completed plugin command.</summary>
-public sealed record PluginCommandResult(string Message);

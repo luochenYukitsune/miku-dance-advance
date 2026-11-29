@@ -203,6 +203,28 @@ public sealed class RenderingStyleContractsTests
         Assert.Null(style.GetBoneTransformRequest(bindingContext));
         Assert.Empty(style.GetShaderModules());
         Assert.Equal(4, style.DefaultRoleTreatments.Count);
+        Assert.Empty(style.StyleParameters);
+        Assert.Empty(style.MaterialModes);
+        Assert.True(style.SupportsMaterialRoleGuessing);
+        Assert.False(style.RequiresSourceGeometry(bindingContext));
+        Assert.Null(style.BuildMaterialDrawData(new StyleDrawContext(
+            Guid.NewGuid(), 0, "hair", StyleMaterialRole.Hair, [],
+            Vector4.One, Vector3.Zero, 5f, Vector3.Zero,
+            0, -1, 0, -1, -1, false, -Vector3.UnitZ, Vector3.One, Vector3.UnitZ,
+            null, null, null)));
+
+        Assert.Equal(0f, style.DefaultStylizedShading.Contrast);
+        Assert.InRange(style.DefaultStylizedShading.Contrast, -0.5f, 0.5f);
+        Assert.InRange(style.DefaultStylizedShading.Saturation, 0f, 2f);
+        Assert.InRange(style.DefaultStylizedShading.Brightness, 0.5f, 2f);
+        Assert.InRange(style.DefaultStylizedShading.OutlineValue, 0.05f, 1f);
+        Assert.InRange(style.DefaultStylizedShading.OutlineSaturation, 0f, 2f);
+        Assert.True(style.DefaultOutline.Width >= 0f);
+        Assert.InRange(style.DefaultToonResponse.Threshold, 0f, 1f);
+        Assert.True(style.DefaultToonResponse.TransitionWidth > 0f);
+        Assert.InRange(style.DefaultFaceEye.FaceNormalShadeStrength, 0f, 1f);
+        Assert.InRange(style.DefaultFaceEye.FaceGeometricShadowStrength, 0f, 1f);
+        Assert.InRange(style.DefaultFaceEye.EyeGeometricShadowStrength, 0f, 1f);
     }
 
     private sealed class MinimalStyle : RenderingStyleDefinitionBase

@@ -29,6 +29,7 @@
     <Project Path="src/Mda.StylePlugin.Endfield/Mda.StylePlugin.Endfield.csproj" />
     <Project Path="examples/Mda.CustomStylePlugin/Mda.CustomStylePlugin.csproj" />
     <Project Path="examples/Mda.HelloPlugin/Mda.HelloPlugin.csproj" />
+    <Project Path="examples/Mda.Api2ShowcasePlugin/Mda.Api2ShowcasePlugin.csproj" />
   </Folder>
   <Folder Name="/ViewOutput/">
     <Project Path="src/Mmd.Modern.ViewOutput/Mmd.Modern.ViewOutput.csproj" />
@@ -55,5 +56,6 @@
     <Project Path="tests/Mmd.Modern.Formats.Tests/Mmd.Modern.Formats.Tests.csproj" />
     <Project Path="tests/Mmd.Modern.Scheduling.Tests/Mmd.Modern.Scheduling.Tests.csproj" />
     <Project Path="tests/Mmd.Modern.Tests/Mmd.Modern.Tests.csproj" />
+    <Project Path="tests/Mmd.Modern.PluginApi2.E2E.Tests/Mmd.Modern.PluginApi2.E2E.Tests.csproj" />
   </Folder>
 </Solution>

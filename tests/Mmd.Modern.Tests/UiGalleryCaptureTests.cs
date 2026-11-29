@@ -136,7 +136,7 @@ public sealed class UiGalleryCaptureTests : IAsyncDisposable
                 workspace.Dispose();
                 await Shot("14-plugins", async owner =>
                 {
-                    var service = new EditorPluginService(Path.Combine(scratch, "plugins"), Path.Combine(scratch, "enabled.json"), new(new(0, 1, 29), 1, language));
+                    var service = new EditorPluginService(Path.Combine(scratch, "plugins"), Path.Combine(scratch, "enabled.json"), new(new(0, 1, 29), 2, language));
                     await service.InitializeAsync(Token);
                     return new EditorPluginsWindow(owner, service);
                 }, true);

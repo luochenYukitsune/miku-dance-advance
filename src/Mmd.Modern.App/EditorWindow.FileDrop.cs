@@ -19,7 +19,7 @@ public partial class EditorWindow
 
     private bool CanReceiveFileDrop => !processingFileDrop && !_closingConfirmed && !_closingPrompt
         && !_outputSettingsOpen && _shell is { IsBusy: false }
-        && !OwnedWindows.Any(window => window.IsVisible);
+        && !OwnedWindows.Any(window => window.IsVisible && window is not EditorPluginToolWindow);
 
     private void OnEditorFilesDragged(object? sender, DragEventArgs args)
     {

@@ -48,6 +48,8 @@ internal sealed class EditorPluginsWindow : Window
     private readonly TextBlock noCommands = new() { Name = "NoPluginCommands", TextWrapping = TextWrapping.Wrap, FontSize = 12 };
     private readonly Expander locationExpander = new() { Name = "PluginDirectoryExpander" };
     private bool busy;
+    private Func<string>? resultTextResolver;
+    private Func<string>? pendingResultResolver;
 
     internal EditorPluginsWindow(Window owner, EditorPluginService service, EditorProjectWorkspace? workspace = null)
     {
@@ -175,11 +177,19 @@ internal sealed class EditorPluginsWindow : Window
                     Title = Text("Import"), AllowMultiple = true,
                     FileTypeFilter = [new FilePickerFileType(Text("PackageType")) { Patterns = ["*.zip"] }]
                 });
-                if (files.Count == 0) return new(true, Text("ImportHint"));
+                if (files.Count == 0)
+                {
+                    pendingResultResolver = static () => Text("ImportHint");
+                    return new(true, pendingResultResolver());
+                }
                 string?[] paths;
                 try { paths = files.Select(file => file.TryGetLocalPath()).ToArray(); }
                 finally { foreach (var file in files) file.Dispose(); }
-                if (paths.Any(path => path is null)) return new(false, Text("InvalidPackage"));
+                if (paths.Any(path => path is null))
+                {
+                    pendingResultResolver = static () => Text("InvalidPackage");
+                    return new(false, pendingResultResolver());
+                }
                 return await ImportPackagesCoreAsync(paths.Select(path => path!).ToArray());
             });
         };
@@ -192,19 +202,20 @@ internal sealed class EditorPluginsWindow : Window
             if (commands.SelectedItem is not CommandChoice choice) return;
             await PerformAsync(async () =>
             {
-                var output = await service.RunCommandAsync(choice.PluginId, choice.RegistrationId);
+                var context = service.CreateCommandContext(choice.PluginId, workspace);
+                var output = await service.RunCommandAsync(choice.PluginId, choice.RegistrationId, context);
                 return new(true, output.Message);
             });
         };
         directory.Click += (_, _) =>
         {
             try { Directory.CreateDirectory(service.InstallationDirectory); Process.Start(new ProcessStartInfo(service.InstallationDirectory) { UseShellExecute = true }); }
-            catch (Exception error) { result.Text = error.Message; }
+            catch (Exception error) { SetLiteralResult(error.Message); }
         };
         close.Click += (_, _) => Close();
-        Closing += (_, args) => { if (busy) { args.Cancel = true; result.Text = Text("Wait"); } };
+        Closing += (_, args) => { if (busy) { args.Cancel = true; SetLocalizedResult(static () => Text("Wait")); } };
         EditorLocalization.Observe(this, static window => window.Refresh());
-        result.Text = service.Diagnostic ?? "";
+        SetLiteralResult(service.Diagnostic ?? "");
         Refresh();
     }
 
@@ -224,6 +235,8 @@ internal sealed class EditorPluginsWindow : Window
         directory.Content = Text("OpenDirectory"); enable.Content = Text("Enable"); disable.Content = Text("Disable");
         rescan.Content = Text("Rescan"); commandLabel.Text = Text("Commands"); run.Content = Text("Run"); close.Content = Text("Close");
         providedStylesHeader.Text = Text("ProvidedStylesLabel");
+        if (resultTextResolver is not null)
+            result.Text = resultTextResolver();
         string selected = SelectedId();
         var items = service.Manager.Plugins.ToArray();
         plugins.ItemsSource = items;
@@ -291,11 +304,17 @@ internal sealed class EditorPluginsWindow : Window
         {
             var prior = commands.SelectedItem as CommandChoice;
             var choices = service.Commands.Where(extension => extension.PluginId == selected?.Id)
-                .Select(extension => new CommandChoice(extension.PluginId, extension.RegistrationId, extension.Value.Title)).ToArray();
+                .Select(extension =>
+                {
+                    string? resolvedTitle = extension.Value.Title?.Resolve(lang);
+                    string title = string.IsNullOrWhiteSpace(resolvedTitle) ? extension.RegistrationId : resolvedTitle;
+                    string? commandDescription = extension.Value.Description?.Resolve(lang);
+                    return new CommandChoice(extension.PluginId, extension.RegistrationId, title, commandDescription);
+                }).ToArray();
             commands.ItemsSource = choices;
             commands.SelectedItem = choices.FirstOrDefault(choice => choice.RegistrationId == prior?.RegistrationId) ?? choices.FirstOrDefault();
         }
-        catch (Exception error) { commands.ItemsSource = Array.Empty<CommandChoice>(); result.Text = error.Message; }
+        catch (Exception error) { commands.ItemsSource = Array.Empty<CommandChoice>(); SetLiteralResult(error.Message); }
         bool hasCommands = commands.ItemCount > 0;
         noCommands.Text = Text(selected?.State == PluginState.Active ? "NoCommands" : "EnableForCommands");
         noCommands.IsVisible = !hasCommands;
@@ -353,8 +372,26 @@ internal sealed class EditorPluginsWindow : Window
 
     private static string CapabilityLabel(string capability) => capability switch
     {
-        PluginCapabilities.RenderingStyles => Text("Capability.RenderingStyles"),
+        PluginCapabilities.WorkspaceRead => Text("Capability.WorkspaceRead"),
+        PluginCapabilities.WorkspaceScene => Text("Capability.WorkspaceScene"),
+        PluginCapabilities.WorkspaceMaterials => Text("Capability.WorkspaceMaterials"),
+        PluginCapabilities.WorkspaceAnimation => Text("Capability.WorkspaceAnimation"),
+        PluginCapabilities.WorkspaceLighting => Text("Capability.WorkspaceLighting"),
+        PluginCapabilities.WorkspaceSettings => Text("Capability.WorkspaceSettings"),
         PluginCapabilities.EditorCommands => Text("Capability.EditorCommands"),
+        PluginCapabilities.EditorMenus => Text("Capability.EditorMenus"),
+        PluginCapabilities.EditorPanels => Text("Capability.EditorPanels"),
+        PluginCapabilities.EditorUi => Text("Capability.EditorUi"),
+        PluginCapabilities.RenderingStyles => Text("Capability.RenderingStyles"),
+        PluginCapabilities.RenderingPostProcess => Text("Capability.RenderingPostProcess"),
+        PluginCapabilities.RenderingEnvironment => Text("Capability.RenderingEnvironment"),
+        PluginCapabilities.IoImporters => Text("Capability.IoImporters"),
+        PluginCapabilities.IoExporters => Text("Capability.IoExporters"),
+        PluginCapabilities.ExportFrameProcessors => Text("Capability.ExportFrameProcessors"),
+        PluginCapabilities.ExportSinks => Text("Capability.ExportSinks"),
+        PluginCapabilities.EditorEvents => Text("Capability.EditorEvents"),
+        PluginCapabilities.StorageSettings => Text("Capability.StorageSettings"),
+        PluginCapabilities.StorageProject => Text("Capability.StorageProject"),
         _ => capability
     };
 
@@ -365,6 +402,7 @@ internal sealed class EditorPluginsWindow : Window
         enable.IsEnabled = !busy && selected is not null && selected.State is PluginState.Disabled or PluginState.Failed;
         disable.IsEnabled = !busy && selected?.State == PluginState.Active;
         rescan.IsEnabled = import.IsEnabled = !busy; run.IsEnabled = !busy && commands.SelectedItem is CommandChoice;
+        ToolTip.SetTip(commands, (commands.SelectedItem as CommandChoice)?.Description);
     }
 
     private void OnDragOver(object? sender, DragEventArgs args)
@@ -397,34 +435,59 @@ internal sealed class EditorPluginsWindow : Window
     private async Task<PluginOperationResult> ImportPackagesCoreAsync(IReadOnlyList<string> paths)
     {
         if (paths.Count is 0 or > 32 || paths.Any(path => !Path.GetExtension(path).Equals(".zip", StringComparison.OrdinalIgnoreCase)))
-            return new(false, Text("InvalidPackage"));
-        var messages = new List<string>();
+        {
+            pendingResultResolver = static () => Text("InvalidPackage");
+            return new(false, pendingResultResolver());
+        }
+        var items = new List<(string FileName, bool Succeeded, string? Diagnostic)>();
         bool succeeded = true;
         foreach (string path in paths)
         {
             var priorIds = service.Manager.Plugins.Select(plugin => plugin.Id).ToHashSet(StringComparer.Ordinal);
             var output = await service.ImportAsync(path);
             succeeded &= output.Succeeded;
-            messages.Add($"{Path.GetFileName(path)}: {output.Diagnostic ?? Text(output.Succeeded ? "Imported" : "Failed")}");
+            items.Add((Path.GetFileName(path), output.Succeeded, output.Diagnostic));
             var added = service.Manager.Plugins.FirstOrDefault(plugin => !priorIds.Contains(plugin.Id));
             if (added is not null) { Refresh(); plugins.SelectedItem = added; }
         }
-        return new(succeeded, string.Join(Environment.NewLine, messages));
+        pendingResultResolver = () => string.Join(Environment.NewLine, items.Select(i =>
+            $"{i.FileName}: {i.Diagnostic ?? Text(i.Succeeded ? "Imported" : "Failed")}"));
+        return new(succeeded, pendingResultResolver());
+    }
+
+    private void SetLiteralResult(string text)
+    {
+        resultTextResolver = null;
+        result.Text = text;
+    }
+
+    private void SetLocalizedResult(Func<string> resolver)
+    {
+        resultTextResolver = resolver;
+        result.Text = resolver();
     }
 
     private async Task PerformAsync(Func<Task<PluginOperationResult>> operation)
     {
         if (busy) return;
-        busy = true; result.Text = Text("Working"); RefreshAvailability();
+        busy = true;
+        pendingResultResolver = null;
+        SetLocalizedResult(static () => Text("Working"));
+        RefreshAvailability();
         try
         {
             var output = await operation();
-            result.Text = output.Diagnostic ?? Text(output.Succeeded ? "Done" : "Failed");
+            if (pendingResultResolver is not null)
+                SetLocalizedResult(pendingResultResolver);
+            else if (output.Diagnostic is not null)
+                SetLiteralResult(output.Diagnostic);
+            else
+                SetLocalizedResult(output.Succeeded ? static () => Text("Done") : static () => Text("Failed"));
         }
-        catch (Exception error) { result.Text = error.Message; }
-        finally { busy = false; Refresh(); }
+        catch (Exception error) { SetLiteralResult(error.Message); }
+        finally { pendingResultResolver = null; busy = false; Refresh(); }
     }
 
-    private sealed record CommandChoice(string PluginId, string RegistrationId, string Title)
+    private sealed record CommandChoice(string PluginId, string RegistrationId, string Title, string? Description = null)
     { public override string ToString() => Title; }
 }

@@ -30,8 +30,8 @@ public sealed partial class SceneProjectEdit
         {
             var model = document.Models.Single(m => m.Index == state.ModelIndices[binding.ObjectId]);
             var motion = PmmMotionAdapter.Convert(model, binding.Model);
-            var asset = SceneMotionAsset.FromMotion(motion, binding.Asset?.Name ?? "pmm-motion.vmd", new() { AnsiCodePage = document.AnsiCodePage });
-            return binding with { Motion = asset.Motion, Asset = asset };
+            var asset = SceneMotionAsset.FromMotion(motion, binding.Asset?.Name ?? binding.BindingMetadata?.AssetName ?? "pmm-motion.vmd", new() { AnsiCodePage = document.AnsiCodePage });
+            return binding with { Motion = asset.Motion, Asset = asset, BindingMetadata = null };
         }).ToArray();
         Motions.Clear(); Motions.AddRange(next); PmmControls = state;
     }

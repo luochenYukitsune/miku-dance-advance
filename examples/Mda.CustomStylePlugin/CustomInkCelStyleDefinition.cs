@@ -15,6 +15,7 @@ public sealed class CustomInkCelStyleDefinition : RenderingStyleDefinitionBase
 
     private const string DefaultModuleId = "default";
     private const string AccentModeId = "ink-rim-accent";
+    private const string OutlineTintModeId = "ink-outline-tint";
 
     private const string InkEdgeStrengthKey = "InkEdgeStrength";
     private const string InkWarmTintKey = "InkWarmTint";
@@ -147,7 +148,18 @@ public sealed class CustomInkCelStyleDefinition : RenderingStyleDefinitionBase
                 "Adds an accented cel rim highlight and crisper grazing ink edge to selected materials.",
                 zhCn: "为指定材质追加赛璐璐边缘强调高光并强化掠射墨边。",
                 en: "Adds an accented cel rim highlight and crisper grazing ink edge to selected materials.",
-                ja: "指定マテリアルに強調セルリムライトと鋭い墨輪郭を追加します。"))
+                ja: "指定マテリアルに強調セルリムライトと鋭い墨輪郭を追加します。")),
+        new(
+            ModeId: OutlineTintModeId,
+            DisplayName: LocalizedText.From("Ink Outline Tint", zhCn: "水墨描边染色", en: "Ink Outline Tint", ja: "墨輪郭ティント"),
+            AllowedRoles: [StyleMaterialRole.Body, StyleMaterialRole.Hair, StyleMaterialRole.Face, StyleMaterialRole.Eye],
+            Parameters: Array.Empty<StyleParameterDescriptor>(),
+            TextureInputs: Array.Empty<StyleTextureSlotDescriptor>(),
+            Description: LocalizedText.From(
+                "Opt-in API 2 outline color hook that tints material outlines toward sumi ink.",
+                zhCn: "可选 API 2 描边颜色钩子：将材质描边向暖墨色调染色。",
+                en: "Opt-in API 2 outline color hook that tints material outlines toward sumi ink.",
+                ja: "選択式 API 2 輪郭カラーフック：マテリアル輪郭を墨色へティントします。"))
     ];
 
     // Custom HLSL implementing MDA's documented style hooks:
@@ -173,6 +185,7 @@ public sealed class CustomInkCelStyleDefinition : RenderingStyleDefinitionBase
             return lenSq > 1e-8 ? value * rsqrt(lenSq) : fallback;
         }
 
+        #ifdef MDA_STYLE_TARGET_PS
         float MdaStyleLightResponse(SurfaceOutput v, float3 n, float3 l, float visibility) {
             float halfLambert = saturate(dot(n, l) * 0.5 + 0.5);
             float threshold = ShadowOptions.w;
@@ -231,6 +244,14 @@ public sealed class CustomInkCelStyleDefinition : RenderingStyleDefinitionBase
 
             return float4(max(result, 0.0), color.a);
         }
+        #endif
+
+        #ifdef MDA_STYLE_HOOK_OUTLINE_COLOR
+        float4 MdaStyleOutlineColor(SurfaceOutput v, float4 outlineColor) {
+            float3 inkTint = lerp(outlineColor.rgb, InkPaperTintParams.rgb * float3(0.24, 0.20, 0.26), saturate(InkEdgeAndRimParams.x));
+            return float4(max(inkTint, 0.0), outlineColor.a);
+        }
+        #endif
         """;
 
     private static readonly IReadOnlyList<StyleShaderModule> ShaderModules =
@@ -259,7 +280,19 @@ public sealed class CustomInkCelStyleDefinition : RenderingStyleDefinitionBase
             {
                 ["INK_RIM_ACCENT"] = "1"
             }),
-            CacheKeySuffix: "accent")
+            CacheKeySuffix: "accent"),
+        new(
+            ModuleId: OutlineTintModeId,
+            HlslSource: InkCelShaderSource,
+            Hooks: StyleShaderHookMask.LightResponse
+                | StyleShaderHookMask.PrimarySurfacePost
+                | StyleShaderHookMask.FinalEntryPost
+                | StyleShaderHookMask.AllowStylizedShadingWrapper
+                | StyleShaderHookMask.HasStyleShaderCode
+                | StyleShaderHookMask.RequiresSkinShadeBlend
+                | StyleShaderHookMask.OutlineColor,
+            GeometryRequirements: StyleGeometryRequirements.FrontFace | StyleGeometryRequirements.PrimitiveId,
+            CacheKeySuffix: "outline-tint")
     ];
 
     public override string StyleId => CanonicalStyleId;
@@ -296,7 +329,9 @@ public sealed class CustomInkCelStyleDefinition : RenderingStyleDefinitionBase
         }
 
         var binding = active[0];
-        if (!string.Equals(binding.ModeId, AccentModeId, StringComparison.Ordinal))
+        bool isAccentMode = string.Equals(binding.ModeId, AccentModeId, StringComparison.Ordinal);
+        bool isOutlineTintMode = string.Equals(binding.ModeId, OutlineTintModeId, StringComparison.Ordinal);
+        if (!isAccentMode && !isOutlineTintMode)
         {
             return StyleValidationResult.Error(LocalizedText.From(
                 $"Unsupported material mode '{binding.ModeId}'.",
@@ -305,7 +340,8 @@ public sealed class CustomInkCelStyleDefinition : RenderingStyleDefinitionBase
                 ja: $"未対応のマテリアルモード '{binding.ModeId}' です。"));
         }
 
-        if (binding.NumberValues is not null
+        if (isAccentMode
+            && binding.NumberValues is not null
             && binding.NumberValues.TryGetValue(AccentBoostKey, out double boost)
             && (!double.IsFinite(boost) || boost < 0.0 || boost > 3.0))
         {
@@ -327,6 +363,10 @@ public sealed class CustomInkCelStyleDefinition : RenderingStyleDefinitionBase
             b => b is not null
                 && string.Equals(b.StyleId, CanonicalStyleId, StringComparison.Ordinal)
                 && string.Equals(b.ModeId, AccentModeId, StringComparison.Ordinal));
+        var outlineTintBinding = context.Bindings.FirstOrDefault(
+            b => b is not null
+                && string.Equals(b.StyleId, CanonicalStyleId, StringComparison.Ordinal)
+                && string.Equals(b.ModeId, OutlineTintModeId, StringComparison.Ordinal));
 
         float inkEdgeStrength = ClampFinite(
             ReadNumber(context.StyleGlobalParameters, InkEdgeStrengthKey, DefaultInkEdgeStrength), 0f, 1f);
@@ -347,8 +387,14 @@ public sealed class CustomInkCelStyleDefinition : RenderingStyleDefinitionBase
             .PadTo16()
             .ToArray();
 
+        string moduleId = accentBinding is not null
+            ? AccentModeId
+            : outlineTintBinding is not null
+                ? OutlineTintModeId
+                : DefaultModuleId;
+
         return new StyleDrawData(
-            ShaderModuleId: accentBinding is not null ? AccentModeId : DefaultModuleId,
+            ShaderModuleId: moduleId,
             ConstantBufferData: cbuffer,
             TextureBindings: SharedTextureBindings);
     }

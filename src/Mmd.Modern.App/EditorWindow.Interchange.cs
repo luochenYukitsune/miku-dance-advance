@@ -141,7 +141,7 @@ public partial class EditorWindow
         await ExecuteAsync(Text("正在导出…"), token => Task.Run(() =>
         {
             var actor = shell.Workspace.Motions.Single(value => value.ObjectId == selected.ObjectId);
-            EditorProjectInterchange.ExportVmd(path, actor.Motion, actor.Asset?.AnsiCodePage ?? 932, token: token);
+            EditorProjectInterchange.ExportVmd(path, actor.Motion, actor.Asset?.AnsiCodePage ?? actor.BindingMetadata?.AnsiCodePage ?? 932, token: token);
         }, token));
     }
 

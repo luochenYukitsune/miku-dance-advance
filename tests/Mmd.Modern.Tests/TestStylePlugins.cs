@@ -9,6 +9,8 @@ using Mmd.Modern.Plugins.Contracts;
 using Mmd.Modern.Rendering.D3D12;
 using Mmd.Modern.ViewOutput.D3D12;
 
+using SceneSnapshot = Mmd.Modern.Core.SceneSnapshot;
+
 namespace Mmd.Modern.Tests;
 
 /// <summary>
@@ -360,7 +362,7 @@ internal static class TestStylePlugins
         }
 
         var manager = new PluginManager(
-            new PluginHostInfo(new Version(0, 1, 22), 1, language),
+            new PluginHostInfo(new Version(0, 1, 22), 2, language),
             [
                 new PluginCapability(PluginCapabilities.EditorCommands, typeof(IPluginCommand)),
                 new PluginCapability(PluginCapabilities.RenderingStyles, typeof(IRenderingStyleProvider)),

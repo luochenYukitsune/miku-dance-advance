@@ -36,12 +36,21 @@ public sealed class HelloPlugin : IMdaPlugin
 
     private sealed record HostInfoCommand(PluginHostInfo Host) : IPluginCommand
     {
-        public string Title => "插件信息";
+        public LocalizedText Title { get; } = LocalizedText.From(
+            "插件信息",
+            zhCn: "插件信息",
+            en: "Plugin Info",
+            ja: "プラグイン情報");
 
-        public string Description => "查看此插件使用的宿主版本与接口版本。";
+        public LocalizedText? Description { get; } = LocalizedText.From(
+            "查看此插件使用的宿主版本与接口版本。",
+            zhCn: "查看此插件使用的宿主版本与接口版本。",
+            en: "View the host and plugin API version used by this plugin.",
+            ja: "このプラグインが使用するホストとAPIバージョンを表示します。");
 
-        public ValueTask<PluginCommandResult> ExecuteAsync(CancellationToken cancellationToken)
+        public ValueTask<PluginCommandResult> ExecuteAsync(PluginCommandContext context, CancellationToken cancellationToken)
         {
+            ArgumentNullException.ThrowIfNull(context);
             cancellationToken.ThrowIfCancellationRequested();
             return ValueTask.FromResult(new PluginCommandResult(
                 $"MDA 宿主版本：{Host.ApplicationVersion}\n插件接口版本：{Host.ApiVersion}"));

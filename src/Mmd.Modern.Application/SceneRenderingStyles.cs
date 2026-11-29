@@ -38,6 +38,7 @@ public sealed class SceneRenderingStyles
 {
     public const string ExtensionName = "org.mmd-modern.rendering-styles";
     public const int ExtensionVersion = 1;
+    public static SceneRenderingStyles Default => PmaRenderingStyleState.Default.Known;
     public RenderingPresetReference DefaultStyle { get; }
     public IReadOnlyDictionary<Guid, RenderingPresetReference> ModelOverrides { get; }
     internal bool IsDefault => DefaultStyle == RenderingPresetReference.BuiltIn(RenderingStyleId.Mmd) && ModelOverrides.Count == 0;

@@ -1,3 +1,5 @@
+using Mmd.Modern.Application;
+using Mmd.Modern.Plugins.Contracts;
 using Mmd.Modern.ViewOutput;
 using Mmd.Modern.ViewOutput.FFmpeg;
 using Mmd.Modern.ViewOutput.Images;
@@ -35,21 +37,37 @@ public static partial class EditorExportService
             // Await on the caller's UI context: project binding below still belongs to that owner.
             // A retained native owner must be destroyed before any new detached session is created.
             cleanupLease = await workspace.RenderCleanup.EnterExportAsync(token);
-            var source = workspace.Session ?? throw new InvalidOperationException(EditorLocalization.Text("请先载入模型。"));
-            if (draft.Request.Plan.EndFrame > source.DurationFrames)
-                throw new ArgumentOutOfRangeException(nameof(draft), EditorLocalization.Text("输出区间超出工程的最后关键帧。"));
-            // Resolve tools before preparing the solver graph. Never install tools or search PATH.
-            FfmpegToolchain? tools = draft.MediaKind == OutputMediaKind.Video
-                ? new(RequireToolPath(ffmpegPath, "FFmpeg"), RequireToolPath(ffprobePath, "FFprobe")) : null;
-            var binding = workspace.CaptureRenderBinding();
-            var effectiveRequest = binding.PrepareExport(draft.Request);
-            diagnostics.ReportEffectiveRequest(effectiveRequest);
-            diagnostics.ReportPhase("snapshot.freeze");
-            var snapshot = source.CapturePosePreviewRequestWithCancellation(new Dictionary<Guid, Mmd.Modern.Formats.VmdMotion>(), token);
-            // Freeze the immutable selected track on its UI owner. PCM parsing and the private
-            // range crop stay on the export worker; PNG outputs never consume audio.
-            var audioTrack = draft.MediaKind == OutputMediaKind.Video
-                ? EditorSceneAudioInputs.CaptureEnabled(source.Media) : null;
+            var (tools, binding, effectiveRequest, snapshot, audioTrack, runHooks, pluginSinkProvider, pluginService) =
+                await workspace.CaptureExportInputsAsync(() =>
+                {
+                    var source = workspace.Session ?? throw new InvalidOperationException(EditorLocalization.Text("请先载入模型。"));
+                    if (draft.Request.Plan.EndFrame > source.DurationFrames)
+                        throw new ArgumentOutOfRangeException(nameof(draft), EditorLocalization.Text("输出区间超出工程的最后关键帧。"));
+                    // Resolve tools before preparing the solver graph. Never install tools or search PATH.
+                    FfmpegToolchain? resolvedTools = draft.MediaKind == OutputMediaKind.Video
+                        ? new(RequireToolPath(ffmpegPath, "FFmpeg"), RequireToolPath(ffprobePath, "FFprobe")) : null;
+                    var capturedBinding = workspace.CaptureRenderBinding();
+                    var preparedRequest = capturedBinding.PrepareExport(draft.Request);
+                    diagnostics.ReportEffectiveRequest(preparedRequest);
+                    diagnostics.ReportPhase("snapshot.freeze");
+                    var capturedSnapshot = source.CapturePosePreviewRequestWithCancellation(new Dictionary<Guid, Mmd.Modern.Formats.VmdMotion>(), token);
+                    // Freeze the immutable selected track on its UI owner. PCM parsing and the private
+                    // range crop stay on the export worker; PNG outputs never consume audio.
+                    var capturedAudio = draft.MediaKind == OutputMediaKind.Video
+                        ? EditorSceneAudioInputs.CaptureEnabled(source.Media) : null;
+                    var modelRoles = source.Objects.ToDictionary(
+                        obj => obj.Id,
+                        obj => (WorkspaceModelRole)source.GetModelPurpose(obj.Id).Role);
+                    var activePluginService = workspace.PluginService;
+                    var sinkProvider = ResolvePluginSinkProvider(draft, activePluginService);
+                    var hooks = BuildExportRunHooks(draft, activePluginService, modelRoles, sinkProvider is not null);
+                    return (resolvedTools, capturedBinding, preparedRequest, capturedSnapshot, capturedAudio, hooks, sinkProvider, activePluginService);
+                }, token);
+            pluginService?.EventBus.Publish(new ExportLifecycleEvent(
+                DateTimeOffset.UtcNow,
+                PluginExportStage.Started,
+                draft.Destination,
+                effectiveRequest.Plan.FrameCount));
             // The owner suspends editing/preview capture while an independent solver graph is prepared.
             // Immutable model/texture assets can be shared; authored motions, physics and playback clocks cannot.
             // This also permits rendering a valid PMM motion whose names do not fit VMD serialization fields.
@@ -93,27 +111,56 @@ public static partial class EditorExportService
                         throw;
                     }
                 });
-                IFrameSink sink = draft.MediaKind switch
+                IFrameSink sink;
+                if (pluginSinkProvider is not null)
                 {
-                    OutputMediaKind.PngImage => new PngFrameSink(draft.Destination),
-                    OutputMediaKind.PngSequence => new PngSequenceSink(draft.Destination),
-                    OutputMediaKind.Video => new FfmpegFrameSink(tools!, videoOptions!),
-                    _ => throw new ArgumentOutOfRangeException(nameof(draft))
-                };
+                    var sinkOpts = draft.PluginOptions;
+                    var pluginSink = pluginSinkProvider.CreateSink(new ExportSinkCreateContext(draft.Destination, sinkOpts?.SinkOptions));
+                    sink = new PluginExportSinkAdapter(
+                        pluginSink,
+                        draft.Destination,
+                        sinkOpts?.HasAudio ?? false,
+                        sinkOpts?.AudioSampleRate ?? 0,
+                        sinkOpts?.AudioChannels ?? 0);
+                }
+                else
+                {
+                    sink = draft.MediaKind switch
+                    {
+                        OutputMediaKind.PngImage => new PngFrameSink(draft.Destination),
+                        OutputMediaKind.PngSequence => new PngSequenceSink(draft.Destination),
+                        OutputMediaKind.Video => new FfmpegFrameSink(tools!, videoOptions!),
+                        _ => throw new ArgumentOutOfRangeException(nameof(draft))
+                    };
+                }
                 var recordedProgress = new ExportDiagnosticProgress(diagnostics, progress);
                 diagnostics.ReportPhase("export.run");
                 try
                 {
-                    return await coordinator.RunAsync(effectiveRequest, new ExportDiagnosticSink(sink, diagnostics), recordedProgress, token).ConfigureAwait(false);
+                    return await coordinator.RunAsync(effectiveRequest, new ExportDiagnosticSink(sink, diagnostics), runHooks, recordedProgress, token).ConfigureAwait(false);
                 }
                 finally { diagnostics.CaptureFinalNativeModules(); }
             }, token).ConfigureAwait(false);
+            pluginService?.EventBus.Publish(new ExportLifecycleEvent(
+                DateTimeOffset.UtcNow,
+                PluginExportStage.Completed,
+                draft.Destination,
+                result.CompletedFrames));
             return result;
         }
         catch (Exception error)
         {
             failure = error;
             diagnostics.RecordFailure(error);
+            var stage = error is OperationCanceledException && token.IsCancellationRequested
+                ? PluginExportStage.Canceled
+                : PluginExportStage.Failed;
+            workspace.PluginService?.EventBus.Publish(new ExportLifecycleEvent(
+                DateTimeOffset.UtcNow,
+                stage,
+                draft.Destination,
+                draft.Request.Plan.FrameCount,
+                error.Message));
             throw;
         }
         finally
@@ -178,6 +225,83 @@ public static partial class EditorExportService
         { diagnostics.ReportPhase("sink.abort"); return inner.AbortAsync(error, token); }
         public ValueTask DisposeAsync()
         { diagnostics.ReportPhase("sink.dispose"); return inner.DisposeAsync(); }
+    }
+
+    private static ExportRunHooks? BuildExportRunHooks(
+        OutputSettingsDraft draft,
+        EditorPluginService? pluginService,
+        IReadOnlyDictionary<Guid, WorkspaceModelRole> modelRoles,
+        bool hasPluginSink = false)
+    {
+        var opts = draft.PluginOptions;
+        var adapters = new List<IExportFrameProcessor>();
+
+        if (opts?.DirectFrameProcessors is { Count: > 0 } direct)
+        {
+            foreach (var proc in direct)
+            {
+                if (proc is null) continue;
+                StyleMaterialBindingData? paramOverride = null;
+                opts.FrameProcessorParameters?.TryGetValue(proc.ProcessorId, out paramOverride);
+                adapters.Add(new PluginExportFrameProcessorAdapter(new ExportFrameProcessorBinding(proc, paramOverride), modelRoles));
+            }
+        }
+
+        if (pluginService is not null)
+        {
+            var registered = pluginService.ExportFrameProcessors;
+            HashSet<string>? filter = opts?.FrameProcessorRegistrationIds is { Count: > 0 } ids
+                ? new HashSet<string>(ids, StringComparer.Ordinal)
+                : null;
+            foreach (var ext in registered)
+            {
+                if (filter is not null
+                    && !filter.Contains(ext.RegistrationId)
+                    && !filter.Contains($"{ext.PluginId}:{ext.RegistrationId}"))
+                    continue;
+                if (opts?.FrameProcessorRegistrationIds is { Count: 0 })
+                    continue;
+                StyleMaterialBindingData? paramOverride = null;
+                opts?.FrameProcessorParameters?.TryGetValue(ext.Value.ProcessorId, out paramOverride);
+                adapters.Add(new PluginExportFrameProcessorAdapter(new ExportFrameProcessorBinding(ext.Value, paramOverride), modelRoles));
+            }
+        }
+
+        if (adapters.Count == 0)
+            return null;
+
+        string fullDest = Path.GetFullPath(draft.Destination);
+        string outputDir = !hasPluginSink && draft.MediaKind == OutputMediaKind.PngSequence
+            ? Path.TrimEndingDirectorySeparator(fullDest)
+            : (hasPluginSink && Directory.Exists(fullDest)
+                ? Path.TrimEndingDirectorySeparator(fullDest)
+                : (Path.GetDirectoryName(fullDest) ?? string.Empty));
+        return new ExportRunHooks(adapters, outputDir);
+    }
+
+    private static IPluginExportSinkProvider? ResolvePluginSinkProvider(
+        OutputSettingsDraft draft,
+        EditorPluginService? pluginService)
+    {
+        var opts = draft.PluginOptions;
+        if (opts?.DirectSinkProvider is { } direct)
+            return direct;
+        if (opts is null || (string.IsNullOrWhiteSpace(opts.SinkPluginId) && string.IsNullOrWhiteSpace(opts.SinkRegistrationId)))
+            return null;
+        if (pluginService is null)
+            throw new InvalidOperationException("Plugin export sink requested but no EditorPluginService is attached.");
+
+        foreach (var ext in pluginService.ExportSinkProviders)
+        {
+            bool pluginMatch = string.IsNullOrWhiteSpace(opts.SinkPluginId)
+                || string.Equals(ext.PluginId, opts.SinkPluginId, StringComparison.Ordinal);
+            bool regMatch = string.IsNullOrWhiteSpace(opts.SinkRegistrationId)
+                || string.Equals(ext.RegistrationId, opts.SinkRegistrationId, StringComparison.Ordinal)
+                || string.Equals(ext.Value.Metadata.SinkId, opts.SinkRegistrationId, StringComparison.Ordinal);
+            if (pluginMatch && regMatch)
+                return ext.Value;
+        }
+        throw new InvalidOperationException($"Export sink provider '{opts.SinkPluginId ?? opts.SinkRegistrationId}' is not active.");
     }
 
     private static string RequireToolPath(string? path, string name)

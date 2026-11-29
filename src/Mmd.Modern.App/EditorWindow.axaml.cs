@@ -61,6 +61,9 @@ public partial class EditorWindow : Window
         modelBrowser.OpenModelPropertiesRequested += (_, _) => OpenModelProperties(this, new Avalonia.Interactivity.RoutedEventArgs());
         InitializeOutlineContextMenus();
         this.FindControl<MenuItem>("PluginsMenuItem")!.IsEnabled = persistPreferences;
+        if (this.FindControl<MenuItem>("PluginsTopMenuItem") is { } pluginsTopMenu)
+            pluginsTopMenu.IsEnabled = persistPreferences;
+        EnsureTopBarMenuHooks();
         InitializeRecovery();
         DataContextChanged += (_, _) => AttachShell(DataContext as EditorShellViewModel);
         Closed += async (_, _) =>
@@ -97,6 +100,8 @@ public partial class EditorWindow : Window
     {
         if (_shell is not null)
         {
+            _shell.PluginPanels.ActiveDockedPanelContentInvalidated -= OnDockedPluginPanelInvalidated;
+            _shell.StyleInspector.RenderingSectionsInvalidated -= OnStyleRenderingSectionsInvalidated;
             _shell.SceneInspector.PropertyChanged -= OnDockSceneTrackChanged;
             _shell.Animation.PropertyChanged -= OnCurveSelectionChanged;
             _shell.Workspace.Changed -= OnDockWorkspaceChanged;
@@ -118,7 +123,9 @@ public partial class EditorWindow : Window
         viewport.SnapshotProvider = null; viewport.FrameDecorator = null; viewport.PoseInputPending = null; viewport.PlaybackAdvance = null;
         viewport.MainLightViewport = null; viewport.LightController = null; viewport.BoneController = null;
         DetachCameraController(viewport);
-        if (shell is null || _shell is null) { _lightParentContextKey = null; return; }
+        if (shell is null || _shell is null) { _lightParentContextKey = null; RefreshDockedPluginPanelHost(); RefreshStyleRenderingHosts(); return; }
+        shell.PluginPanels.ActiveDockedPanelContentInvalidated += OnDockedPluginPanelInvalidated;
+        shell.StyleInspector.RenderingSectionsInvalidated += OnStyleRenderingSectionsInvalidated;
         shell.SceneInspector.PropertyChanged += OnDockSceneTrackChanged;
         shell.Animation.PropertyChanged += OnCurveSelectionChanged;
         shell.Workspace.Changed += OnDockWorkspaceChanged;
@@ -166,6 +173,8 @@ public partial class EditorWindow : Window
         }
         else if (_recoveryEnabled) ApplyPreferences(_preferences);
         if (Plugins is not null) _shell.AttachPluginService(Plugins);
+        RefreshPluginUiSurfaces();
+        RefreshStyleRenderingHosts();
         ApplyTheme(_shell);
         RefreshViewport(this, EventArgs.Empty);
     }
@@ -370,7 +379,7 @@ public partial class EditorWindow : Window
                 {
                     viewport.SetRenderBinding(shell.Workspace.CaptureRenderBinding());
                 }
-                catch (NotSupportedException error)
+                catch (Exception error) when (error is NotSupportedException or ArgumentException or InvalidDataException or InvalidOperationException)
                 {
                     viewport.SetRenderBinding(shell.Workspace.RenderEngine.EmptyBinding);
                     shell.ReportActivityFailure(error, previewUnavailable: true);
@@ -380,6 +389,10 @@ public partial class EditorWindow : Window
             _mappedRevision = shell.ContentRevision; _mappedSession = shell.Workspace.Session;
             viewport.InvalidateTemporalHistory();
         }
+        if (shell.Workspace.RenderEngine is EditorModernRenderEngine)
+            viewport.SetPluginRenderState(shell.Workspace.CapturePluginRenderState());
+        else
+            viewport.SetPluginRenderState(null);
         // Authored lighting does not depend on the frame; a pure playback advance leaves it unchanged.
         if (!ReferenceEquals(args, EditorShellViewModel.PlaybackFrameAdvanced)) RefreshLightingInspector();
         viewport.RequestRender();

@@ -328,6 +328,23 @@ public static class D3D12ShaderPrewarmer
                     bool st = spec.SubTexture;
                     Add($"charOutline:{st}", () => OriginalFrameShaders.CompileCharacterOutline(st));
                 }
+                foreach (var v in spec.StylizedVariants)
+                {
+                    if (v.Module is null || string.IsNullOrWhiteSpace(v.StyleId)
+                        || string.Equals(v.StyleId, D3D12SurfaceStyleMap.DefaultStyleId, StringComparison.Ordinal))
+                        continue;
+                    var module = v.Module;
+                    var hooks = v.EffectiveHooksOverride ?? module.EffectiveHooks;
+                    if ((hooks & D3D12StyleShaderAssembler.OutlineHookFlags) == 0) continue;
+                    var geom = v.EffectiveGeometryOverride ?? D3D12StyleShaderAssembler.ResolveEffectiveGeometry(module, spec.SubTexture);
+                    var captured = v;
+                    if (spec.CharacterOutline)
+                        Add($"styCharOutline:{captured.StyleId}:{module.ModuleId}:{module.EffectiveContentHash}:{hooks}:{geom}:{spec.SubTexture}",
+                            () => D3D12StyleShaderAssembler.CompileCharacterOutline(captured.StyleId, module, hooks, geom, spec.SubTexture));
+                    if (spec.Outline)
+                        Add($"styOrigOutline:{captured.StyleId}:{module.ModuleId}:{module.EffectiveContentHash}:{hooks}:{geom}",
+                            () => D3D12StyleShaderAssembler.CompileOriginalOutline(captured.StyleId, module, hooks, geom));
+                }
             }
             return actions;
         }
@@ -433,14 +450,27 @@ public static class D3D12ShaderPrewarmer
                 | D3D12StyleGeometryRequirements.ModelSpacePosition
                 | D3D12StyleGeometryRequirements.ModelSpaceNormal);
 
-            string vsKey = $"styVs:{maskedVsGeom}:{n}:{g}:{st}";
-            Add(vsKey, () => D3D12StyleShaderAssembler.CompileVertex(module, geom, n, g, st));
-
+            var vsHooks = hooks & D3D12StyleShaderAssembler.VertexHookFlags;
             var captured = v;
+            string vsKey = vsHooks != 0
+                ? $"styVs:{captured.StyleId}:{module.ModuleId}:{module.EffectiveContentHash}:{vsHooks}:{maskedVsGeom}:{n}:{g}:{st}"
+                : $"styVs:{maskedVsGeom}:{n}:{g}:{st}";
+            Add(vsKey, () => D3D12StyleShaderAssembler.CompileVertex(captured.StyleId, module, hooks, geom, n, g, st));
+
             string styleKey = $"styPs:{captured.StyleId}:{module.ModuleId}:{module.EffectiveContentHash}:{hooks}:{geom}:{surfacePixel}:{n}:{g}:{tm}:{st}:{captured.CharacterToon}:{captured.PreserveDirectLightPalette}:{clustered}";
             Add(styleKey, () => D3D12StyleShaderAssembler.CompilePixel(
                 captured.StyleId, surfacePixel, module, hooks, geom,
                 n, g, tm, st, captured.CharacterToon, captured.PreserveDirectLightPalette, clustered));
+
+            if ((hooks & D3D12StyleShaderAssembler.OutlineHookFlags) != 0)
+            {
+                if (spec.CharacterOutline)
+                    Add($"styCharOutline:{captured.StyleId}:{module.ModuleId}:{module.EffectiveContentHash}:{hooks}:{geom}:{st}",
+                        () => D3D12StyleShaderAssembler.CompileCharacterOutline(captured.StyleId, module, hooks, geom, st));
+                if (spec.Outline)
+                    Add($"styOrigOutline:{captured.StyleId}:{module.ModuleId}:{module.EffectiveContentHash}:{hooks}:{geom}",
+                        () => D3D12StyleShaderAssembler.CompileOriginalOutline(captured.StyleId, module, hooks, geom));
+            }
         }
 
         return actions;

@@ -36,7 +36,9 @@ internal sealed class PluginExtensionRegistry : IPluginExtensionRegistry
 internal sealed class PluginStartContext(
     PluginManifest manifest,
     PluginHostInfo host,
-    IReadOnlyDictionary<string, PluginCapability> capabilities) : IPluginContext
+    IReadOnlyDictionary<string, PluginCapability> capabilities,
+    PluginServiceRegistry services,
+    PluginDiagnosticLog log) : IPluginContext
 {
     private readonly object _sync = new();
     private readonly List<ExtensionRegistration> _registrations = [];
@@ -44,6 +46,8 @@ internal sealed class PluginStartContext(
 
     public string PluginId => manifest.Id;
     public PluginHostInfo Host => host;
+    public IPluginServiceRegistry Services => services;
+    public IPluginLog Log => log;
 
     public void RegisterExtension(string capabilityId, string registrationId, object extension)
     {
@@ -56,6 +60,8 @@ internal sealed class PluginStartContext(
                 throw new InvalidOperationException("Extensions may only be registered during StartAsync.");
             if (!manifest.Capabilities.Contains(capabilityId) || !capabilities.TryGetValue(capabilityId, out var capability))
                 throw new InvalidOperationException($"The plugin did not declare a supported capability '{capabilityId}'.");
+            if (capability.ContractType is null)
+                throw new InvalidOperationException($"Capability '{capabilityId}' is a host service capability and does not accept RegisterExtension.");
             if (!capability.ContractType.IsInstanceOfType(extension))
                 throw new InvalidOperationException($"The extension for '{capabilityId}' does not implement its shared contract.");
             if (_registrations.Count >= 256)

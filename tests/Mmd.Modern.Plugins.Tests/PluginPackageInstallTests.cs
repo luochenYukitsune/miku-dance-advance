@@ -255,7 +255,7 @@ public sealed class PluginPackageInstallTests
         workspace.AssertNoStagingDirectories();
     }
 
-    private static PluginManager CreateManager() => new(new(new Version(0, 1, 22), 1, "zh-CN"),
+    private static PluginManager CreateManager() => new(new(new Version(0, 1, 22), 2, "zh-CN"),
         [new("editor.commands", typeof(IPluginCommand))]);
 
     private static void WriteEntry(ZipArchive archive, string name, string content)
@@ -286,7 +286,7 @@ public sealed class PluginPackageInstallTests
             return path;
         }
 
-        internal string CreateFixtureArchive(int schemaVersion = 1, string? extraEntry = null)
+        internal string CreateFixtureArchive(int schemaVersion = 1, int apiVersion = 2, string? extraEntry = null)
         {
             var archivePath = CreateArchive(Path.Combine(AppContext.BaseDirectory, "PluginFixtures"));
             using var archive = ZipFile.Open(archivePath, ZipArchiveMode.Update);
@@ -298,7 +298,7 @@ public sealed class PluginPackageInstallTests
                 version = "1.0.0",
                 entryAssembly = "Mmd.Modern.PluginFixture.dll",
                 entryType = "Mmd.Modern.PluginFixture.CommandPlugin",
-                apiVersion = 1,
+                apiVersion,
                 minimumHostVersion = "0.1.0",
                 capabilities = new[] { "editor.commands" },
             }));

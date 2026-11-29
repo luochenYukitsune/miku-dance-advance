@@ -137,6 +137,77 @@ public sealed class EditorStyleInspectorChoice : INotifyPropertyChanged
     public override string ToString() => Label;
 }
 
+public sealed class EditorPostProcessEffectChoice
+{
+    public EditorPostProcessEffectChoice(string effectId, string label, PostProcessHookPoint hookPoint)
+    {
+        EffectId = effectId;
+        Label = label;
+        HookPoint = hookPoint;
+    }
+
+    public string EffectId { get; }
+    public string Label { get; }
+    public PostProcessHookPoint HookPoint { get; }
+    public override string ToString() => Label;
+}
+
+public sealed class EditorPostProcessStackItemViewModel
+{
+    internal EditorPostProcessStackItemViewModel(
+        int index,
+        int totalCount,
+        string effectId,
+        bool enabled,
+        bool isPluginMissing,
+        string displayName,
+        string hookPointLabel,
+        IReadOnlyList<StyleParameterDescriptor> parameters,
+        StyleMaterialBindingData? parameterData)
+    {
+        Index = index;
+        EffectId = effectId;
+        Enabled = enabled;
+        IsPluginMissing = isPluginMissing;
+        DisplayName = displayName;
+        HookPointLabel = hookPointLabel;
+        Parameters = parameters;
+        ParameterData = parameterData;
+        CanMoveUp = index > 0;
+        CanMoveDown = index >= 0 && index + 1 < totalCount;
+    }
+
+    public int Index { get; }
+    public string EffectId { get; }
+    public bool Enabled { get; }
+    public bool IsPluginMissing { get; }
+    public string DisplayName { get; }
+    public string HookPointLabel { get; }
+    public IReadOnlyList<StyleParameterDescriptor> Parameters { get; }
+    public StyleMaterialBindingData? ParameterData { get; }
+    public bool CanMoveUp { get; }
+    public bool CanMoveDown { get; }
+    public bool HasParameters => !IsPluginMissing && Parameters.Count > 0;
+}
+
+public sealed class EditorSkyEnvironmentChoice
+{
+    public EditorSkyEnvironmentChoice(string environmentId, string label, SkyEnvironmentSourceKind? sourceKind, bool isMissing)
+    {
+        EnvironmentId = environmentId;
+        Label = label;
+        SourceKind = sourceKind;
+        IsMissing = isMissing;
+    }
+
+    public string EnvironmentId { get; }
+    public string Label { get; }
+    public SkyEnvironmentSourceKind? SourceKind { get; }
+    public bool IsMissing { get; }
+    public double RowOpacity => IsMissing ? 0.6 : 1.0;
+    public override string ToString() => Label;
+}
+
 /// <summary>Project-default style metadata page. It reads the live style plugins and session selection;
 /// switching pages never dirties a project, while explicit selection executes one workspace transaction.</summary>
 public sealed class EditorStyleInspectorViewModel : INotifyPropertyChanged
@@ -164,11 +235,30 @@ public sealed class EditorStyleInspectorViewModel : INotifyPropertyChanged
     private string missingStylePluginName = "";
     private int missingStyleCount;
     private bool hasStatus, hasNotice, canEnableMissingStylePlugin;
+    private readonly ObservableCollection<EditorPostProcessEffectChoice> availablePostProcessEffects = [];
+    private readonly ObservableCollection<EditorPostProcessStackItemViewModel> postProcessEntries = [];
+    private readonly ObservableCollection<EditorSkyEnvironmentChoice> availableSkyEnvironments = [];
+    private EditorPostProcessEffectChoice? selectedAddPostProcessEffect;
+    private EditorSkyEnvironmentChoice? selectedSkyChoice;
+    private D3D12ViewPostProcessCatalog activePostProcessCatalog = D3D12ViewPostProcessCatalog.Empty;
+    private D3D12ViewSkyCatalog activeSkyCatalog = D3D12ViewSkyCatalog.Empty;
+    private bool updatingInlineParameters;
+    private long lastSyncedPluginRenderRevision = -1;
+    private string? lastSyncedPipelineId;
+    private string? lastSyncedRenderLang;
+    private D3D12ViewStyleCatalog? lastSyncedStyleCatalog;
+    private D3D12ViewPostProcessCatalog? lastSyncedPostCatalog;
+    private D3D12ViewSkyCatalog? lastSyncedSkyCatalog;
+    private bool lastSyncedHasProject, lastSyncedAllowEdit, lastSyncedIsModern;
 
     public EditorStyleInspectorViewModel() => Observe(this, static model => model.RefreshLocalization());
 
     public event PropertyChangedEventHandler? PropertyChanged;
+    internal event EventHandler? RenderingSectionsInvalidated;
     public IReadOnlyList<EditorStyleInspectorChoice> Options => options;
+    public IReadOnlyList<EditorPostProcessEffectChoice> AvailablePostProcessEffects => availablePostProcessEffects;
+    public IReadOnlyList<EditorPostProcessStackItemViewModel> PostProcessEntries => postProcessEntries;
+    public IReadOnlyList<EditorSkyEnvironmentChoice> AvailableSkyEnvironments => availableSkyEnvironments;
     internal bool IsRefreshing => refreshing;
 
     internal void AttachWorkspace(EditorProjectWorkspace? owner)
@@ -280,6 +370,231 @@ public sealed class EditorStyleInspectorViewModel : INotifyPropertyChanged
     public bool CanEnableMissingStylePlugin => isModernEngine && canEnableMissingStylePlugin;
     public bool CanOpenStyleReplacementDialog => allowEdit && hasProject && isModernEngine && !unsupported && missingStyleCount > 0;
 
+    // --- Project-level StyleGlobalParameters ---
+    internal EditorProjectWorkspace? Workspace => workspace;
+    internal string ActiveDefaultStylePipelineId => ResolveActivePipelineId();
+    internal IReadOnlyList<StyleParameterDescriptor> ActiveStyleParameterDescriptors
+        => activeCatalog.FindStyle(ActiveDefaultStylePipelineId)?.StyleParameters ?? [];
+    internal StyleMaterialBindingData? CurrentStyleGlobalParameters
+    {
+        get
+        {
+            string id = ActiveDefaultStylePipelineId;
+            return workspace is not null && !string.IsNullOrEmpty(id)
+                && workspace.StyleGlobalParameters.TryGetValue(id, out var data)
+                ? data
+                : null;
+        }
+    }
+    public bool HasStyleGlobalParameters
+        => isModernEngine && hasProject && !unsupported && ActiveStyleParameterDescriptors.Count > 0;
+    public bool CanEditStyleGlobalParameters => HasStyleGlobalParameters && allowEdit;
+
+    public void UpdateStyleGlobalParameters(StyleMaterialBindingData? data)
+        => UpdateStyleGlobalParametersCore(data, fromInlineEditor: false);
+
+    internal void UpdateStyleGlobalParametersFromInline(StyleMaterialBindingData? data)
+        => UpdateStyleGlobalParametersCore(data, fromInlineEditor: true);
+
+    private void UpdateStyleGlobalParametersCore(StyleMaterialBindingData? data, bool fromInlineEditor)
+    {
+        if (workspace is null || !HasStyleGlobalParameters || !allowEdit) return;
+        string id = ActiveDefaultStylePipelineId;
+        if (string.IsNullOrWhiteSpace(id)) return;
+        updatingInlineParameters = fromInlineEditor;
+        try
+        {
+            workspace.SetStyleGlobalParameters(id, data, Text("Mda.Text.Context.Inspector.Style.GlobalParamsUndo"));
+        }
+        finally
+        {
+            updatingInlineParameters = false;
+        }
+    }
+
+    public void ResetStyleGlobalParameters()
+    {
+        if (workspace is null || !HasStyleGlobalParameters || !allowEdit) return;
+        string id = ActiveDefaultStylePipelineId;
+        if (string.IsNullOrWhiteSpace(id)) return;
+        workspace.SetStyleGlobalParameters(id, null, Text("Mda.Text.Context.Inspector.Style.GlobalParamsResetUndo"));
+    }
+
+    // --- Screen-Space Post-Process Stack ---
+    public EditorPostProcessEffectChoice? SelectedAddPostProcessEffect
+    {
+        get => selectedAddPostProcessEffect;
+        set
+        {
+            if (ReferenceEquals(selectedAddPostProcessEffect, value)) return;
+            selectedAddPostProcessEffect = value;
+            Changed();
+            Changed(nameof(CanAddPostProcessEffect));
+        }
+    }
+    public bool HasAvailablePostProcessEffects => availablePostProcessEffects.Count > 0;
+    public bool HasPostProcessEntries => postProcessEntries.Count > 0;
+    public bool CanEditPostProcessStack => allowEdit && hasProject && isModernEngine && !unsupported;
+    public bool CanAddPostProcessEffect => CanEditPostProcessStack && selectedAddPostProcessEffect is not null;
+
+    public void AddPostProcessEffect(string? effectId = null)
+    {
+        if (workspace is null || !CanEditPostProcessStack) return;
+        string? targetId = effectId ?? selectedAddPostProcessEffect?.EffectId;
+        if (string.IsNullOrWhiteSpace(targetId)) return;
+        var next = workspace.PostProcessStack.ToList();
+        next.Add(new PostProcessEntryConfig(targetId, Enabled: true, Parameters: null));
+        workspace.SetPostProcessStack(next, Text("Mda.Text.Context.Inspector.Style.PostProcessUndo"));
+    }
+
+    public void RemovePostProcessEntry(int index)
+    {
+        if (workspace is null || !CanEditPostProcessStack) return;
+        var next = workspace.PostProcessStack.ToList();
+        if ((uint)index >= (uint)next.Count) return;
+        next.RemoveAt(index);
+        workspace.SetPostProcessStack(next, Text("Mda.Text.Context.Inspector.Style.PostProcessUndo"));
+    }
+
+    public void MovePostProcessEntry(int index, int delta)
+    {
+        if (workspace is null || !CanEditPostProcessStack) return;
+        var next = workspace.PostProcessStack.ToList();
+        int target = index + delta;
+        if ((uint)index >= (uint)next.Count || (uint)target >= (uint)next.Count || delta == 0) return;
+        (next[index], next[target]) = (next[target], next[index]);
+        workspace.SetPostProcessStack(next, Text("Mda.Text.Context.Inspector.Style.PostProcessUndo"));
+    }
+
+    public void SetPostProcessEntryEnabled(int index, bool enabled)
+    {
+        if (workspace is null || !CanEditPostProcessStack) return;
+        var next = workspace.PostProcessStack.ToList();
+        if ((uint)index >= (uint)next.Count || next[index].Enabled == enabled) return;
+        next[index] = next[index] with { Enabled = enabled };
+        workspace.SetPostProcessStack(next, Text("Mda.Text.Context.Inspector.Style.PostProcessUndo"));
+    }
+
+    public void UpdatePostProcessEntryParameters(int index, StyleMaterialBindingData parameters)
+        => UpdatePostProcessEntryParametersCore(index, parameters, fromInlineEditor: false);
+
+    internal void UpdatePostProcessEntryParametersFromInline(int index, StyleMaterialBindingData parameters)
+        => UpdatePostProcessEntryParametersCore(index, parameters, fromInlineEditor: true);
+
+    private void UpdatePostProcessEntryParametersCore(int index, StyleMaterialBindingData parameters, bool fromInlineEditor)
+    {
+        if (workspace is null || !CanEditPostProcessStack) return;
+        var next = workspace.PostProcessStack.ToList();
+        if ((uint)index >= (uint)next.Count) return;
+        next[index] = next[index] with { Parameters = parameters };
+        updatingInlineParameters = fromInlineEditor;
+        try
+        {
+            workspace.SetPostProcessStack(next, Text("Mda.Text.Context.Inspector.Style.PostProcessUndo"));
+        }
+        finally
+        {
+            updatingInlineParameters = false;
+        }
+    }
+
+    // --- Sky / Environment IBL ---
+    public bool CanEditSky => allowEdit && hasProject && isModernEngine && !unsupported;
+
+    public bool SkyEnabled
+    {
+        get => workspace?.SkyEnvironment.Enabled ?? false;
+        set
+        {
+            if (refreshing || workspace is null || !CanEditSky) return;
+            var current = workspace.SkyEnvironment;
+            if (current.Enabled == value) return;
+            string? envId = current.EnvironmentId;
+            if (value && string.IsNullOrWhiteSpace(envId))
+                envId = availableSkyEnvironments.FirstOrDefault(static c => !c.IsMissing)?.EnvironmentId;
+            workspace.SetSkyEnvironment(
+                current with { Enabled = value, EnvironmentId = envId },
+                Text("Mda.Text.Context.Inspector.Style.SkyUndo"));
+        }
+    }
+
+    public EditorSkyEnvironmentChoice? SelectedSkyChoice
+    {
+        get => selectedSkyChoice;
+        set
+        {
+            if (refreshing || workspace is null || !CanEditSky || value is null || value.IsMissing) return;
+            var current = workspace.SkyEnvironment;
+            if (string.Equals(current.EnvironmentId, value.EnvironmentId, StringComparison.Ordinal))
+                return;
+            workspace.SetSkyEnvironment(
+                current with { EnvironmentId = value.EnvironmentId, Parameters = null },
+                Text("Mda.Text.Context.Inspector.Style.SkyUndo"));
+        }
+    }
+
+    public bool HasSkyEnvironments => availableSkyEnvironments.Count > 0;
+    public bool IsSkyPluginMissing
+    {
+        get
+        {
+            if (!isModernEngine || !hasProject || workspace is null) return false;
+            var sky = workspace.SkyEnvironment;
+            return !string.IsNullOrWhiteSpace(sky.EnvironmentId)
+                && activeSkyCatalog.FindEnvironment(sky.EnvironmentId) is null;
+        }
+    }
+    public string SkyMissingNotice
+        => IsSkyPluginMissing && workspace?.SkyEnvironment.EnvironmentId is { Length: > 0 } envId
+            ? Format("Mda.Text.Context.Inspector.Style.SkyMissingNotice", envId)
+            : "";
+    public string SkyModeLabel
+    {
+        get
+        {
+            if (workspace?.SkyEnvironment.EnvironmentId is not { Length: > 0 } envId) return "";
+            var def = activeSkyCatalog.FindEnvironment(envId);
+            if (def is null) return "";
+            return def.SourceKind switch
+            {
+                SkyEnvironmentSourceKind.Equirectangular => Text("Mda.Text.Context.Inspector.Style.SkyKind.Equirectangular"),
+                SkyEnvironmentSourceKind.Cubemap => Text("Mda.Text.Context.Inspector.Style.SkyKind.Cubemap"),
+                SkyEnvironmentSourceKind.Procedural => Text("Mda.Text.Context.Inspector.Style.SkyKind.Procedural"),
+                _ => def.SourceKind.ToString()
+            };
+        }
+    }
+    public bool HasSkyModeLabel => !string.IsNullOrWhiteSpace(SkyModeLabel);
+    internal ISkyEnvironmentDefinition? ActiveSkyDefinition
+        => workspace?.SkyEnvironment.EnvironmentId is { Length: > 0 } envId
+            ? activeSkyCatalog.FindEnvironment(envId)
+            : null;
+    internal bool HasSkyParameters
+        => isModernEngine && hasProject && !unsupported && ActiveSkyDefinition is { Parameters.Count: > 0 };
+
+    public void UpdateSkyParameters(StyleMaterialBindingData parameters)
+        => UpdateSkyParametersCore(parameters, fromInlineEditor: false);
+
+    internal void UpdateSkyParametersFromInline(StyleMaterialBindingData parameters)
+        => UpdateSkyParametersCore(parameters, fromInlineEditor: true);
+
+    private void UpdateSkyParametersCore(StyleMaterialBindingData parameters, bool fromInlineEditor)
+    {
+        if (workspace is null || !CanEditSky || !HasSkyParameters) return;
+        var current = workspace.SkyEnvironment;
+        updatingInlineParameters = fromInlineEditor;
+        try
+        {
+            workspace.SetSkyEnvironment(
+                current with { Parameters = parameters },
+                Text("Mda.Text.Context.Inspector.Style.SkyUndo"));
+        }
+        finally
+        {
+            updatingInlineParameters = false;
+        }
+    }
+
     public Task<PluginOperationResult> EnablePluginForStyleAsync(string styleId, CancellationToken cancellationToken = default)
         => pluginService is null
             ? Task.FromResult(new PluginOperationResult(false, Text("Mda.Text.Context.Inspector.Style.PluginServiceNotReady")))
@@ -309,11 +624,18 @@ public sealed class EditorStyleInspectorViewModel : INotifyPropertyChanged
             isModernEngine = workspace is null || EditorRenderEngineOptions.UsesModernQualityPreferences(workspace.RenderEngine);
             guessMaterialRoles = workspace?.GuessMaterialRoles ?? true;
             activeCatalog = pluginService?.CurrentStyleCatalog ?? D3D12ViewStyleCatalog.Empty;
+            activePostProcessCatalog = pluginService?.CurrentPostProcessCatalog ?? D3D12ViewPostProcessCatalog.Empty;
+            activeSkyCatalog = pluginService?.CurrentSkyCatalog ?? D3D12ViewSkyCatalog.Empty;
             if (NeedsBuild(selectedModel))
             {
                 // A new project/selection/default invalidates an older apply message; a commit reports its own after.
-                status = "";
-                hasStatus = false;
+                if (!ReferenceEquals(builtSession, session)
+                    || builtModelId != selectedModel
+                    || builtHasProject != hasProject)
+                {
+                    status = "";
+                    hasStatus = false;
+                }
                 Build(selectedModel);
                 foreach (var choice in options)
                     UpdateChoiceMetadata(choice, activeCatalog, CurrentLanguage);
@@ -512,6 +834,7 @@ public sealed class EditorStyleInspectorViewModel : INotifyPropertyChanged
             Changed(nameof(HasMissingStyle)); Changed(nameof(HasInformationNotice)); Changed(nameof(HasMissingStylePlugin));
             Changed(nameof(CanEnableMissingStylePlugin)); Changed(nameof(CanOpenStyleReplacementDialog));
             Changed(nameof(CanManagePlugins));
+            SyncRenderingSections();
             NotifySelectedStyleMetadata();
         }
         finally { refreshing = wasRefreshing; }
@@ -659,6 +982,154 @@ public sealed class EditorStyleInspectorViewModel : INotifyPropertyChanged
         string? resolved = definition.DisplayName?.Resolve(lang);
         return string.IsNullOrWhiteSpace(resolved) ? definition.StyleId : resolved;
     }
+
+    private string ResolveActivePipelineId()
+    {
+        if (defaultStyle is not { } def) return "";
+        var merged = D3D12ViewRenderingStyles.MergePresetCatalog(
+            pluginService?.CurrentPresetCatalog ?? activeCatalog.ToD3D12PresetCatalog(),
+            activeCatalog);
+        var resolved = merged.Find(def.StableId);
+        return resolved.IsAvailable && resolved.Definition is not null
+            ? resolved.Definition.PipelineId
+            : def.StableId;
+    }
+
+    private void SyncRenderingSections()
+    {
+        string lang = CurrentLanguage;
+        long renderRev = workspace?.PluginRenderRevision ?? -1;
+        string pipelineId = ResolveActivePipelineId();
+        bool structuralDiff = !string.Equals(lastSyncedPipelineId, pipelineId, StringComparison.Ordinal)
+            || !string.Equals(lastSyncedRenderLang, lang, StringComparison.Ordinal)
+            || !ReferenceEquals(lastSyncedStyleCatalog, activeCatalog)
+            || !ReferenceEquals(lastSyncedPostCatalog, activePostProcessCatalog)
+            || !ReferenceEquals(lastSyncedSkyCatalog, activeSkyCatalog)
+            || lastSyncedHasProject != hasProject
+            || lastSyncedAllowEdit != allowEdit
+            || lastSyncedIsModern != isModernEngine;
+        bool revisionChanged = lastSyncedPluginRenderRevision != renderRev;
+
+        if (!revisionChanged && !structuralDiff)
+            return;
+
+        if (updatingInlineParameters && !structuralDiff)
+        {
+            lastSyncedPluginRenderRevision = renderRev;
+            return;
+        }
+
+        lastSyncedPluginRenderRevision = renderRev;
+        lastSyncedPipelineId = pipelineId;
+        lastSyncedRenderLang = lang;
+        lastSyncedStyleCatalog = activeCatalog;
+        lastSyncedPostCatalog = activePostProcessCatalog;
+        lastSyncedSkyCatalog = activeSkyCatalog;
+        lastSyncedHasProject = hasProject;
+        lastSyncedAllowEdit = allowEdit;
+        lastSyncedIsModern = isModernEngine;
+
+        // 1. Available post-process effects
+        string? prevAddId = selectedAddPostProcessEffect?.EffectId;
+        availablePostProcessEffects.Clear();
+        foreach (var eff in activePostProcessCatalog.Effects.OrderBy(static e => e.HookPoint).ThenBy(static e => e.EffectId, StringComparer.Ordinal))
+        {
+            string effLabel = eff.DisplayName?.Resolve(lang) is { Length: > 0 } n ? n : eff.EffectId;
+            string hookLabel = FormatHookPoint(eff.HookPoint);
+            availablePostProcessEffects.Add(new EditorPostProcessEffectChoice(eff.EffectId, $"{effLabel} [{hookLabel}]", eff.HookPoint));
+        }
+        selectedAddPostProcessEffect = (prevAddId is not null
+            ? availablePostProcessEffects.FirstOrDefault(e => string.Equals(e.EffectId, prevAddId, StringComparison.Ordinal))
+            : null) ?? availablePostProcessEffects.FirstOrDefault();
+
+        // 2. Active post-process stack entries
+        postProcessEntries.Clear();
+        if (workspace is not null && isModernEngine && hasProject)
+        {
+            var stack = workspace.PostProcessStack;
+            for (int i = 0; i < stack.Count; i++)
+            {
+                var entry = stack[i];
+                var def = activePostProcessCatalog.FindEffect(entry.EffectId);
+                bool missing = def is null;
+                string displayName = def?.DisplayName?.Resolve(lang) is { Length: > 0 } dn
+                    ? dn
+                    : Format("Mda.Text.Context.Inspector.Style.MissingEffectLabel", entry.EffectId);
+                string hookLabel = def is not null
+                    ? FormatHookPoint(def.HookPoint)
+                    : Text("Mda.Text.Plugins.MissingBadge");
+                postProcessEntries.Add(new EditorPostProcessStackItemViewModel(
+                    i,
+                    stack.Count,
+                    entry.EffectId,
+                    entry.Enabled,
+                    missing,
+                    displayName,
+                    hookLabel,
+                    def?.Parameters ?? [],
+                    entry.Parameters));
+            }
+        }
+
+        // 3. Available sky environments (+ retained missing choice if saved)
+        availableSkyEnvironments.Clear();
+        foreach (var env in activeSkyCatalog.Environments.OrderBy(static e => e.EnvironmentId, StringComparer.Ordinal))
+        {
+            string envName = env.DisplayName?.Resolve(lang) is { Length: > 0 } en ? en : env.EnvironmentId;
+            string kindTag = FormatSkyKind(env.SourceKind);
+            availableSkyEnvironments.Add(new EditorSkyEnvironmentChoice(env.EnvironmentId, $"{envName} ({kindTag})", env.SourceKind, isMissing: false));
+        }
+        string? savedSkyId = workspace?.SkyEnvironment.EnvironmentId;
+        if (!string.IsNullOrWhiteSpace(savedSkyId) && activeSkyCatalog.FindEnvironment(savedSkyId) is null)
+        {
+            availableSkyEnvironments.Add(new EditorSkyEnvironmentChoice(
+                savedSkyId,
+                Format("Mda.Text.Context.Inspector.Style.MissingSkyOption", savedSkyId),
+                null,
+                isMissing: true));
+        }
+        selectedSkyChoice = !string.IsNullOrWhiteSpace(savedSkyId)
+            ? availableSkyEnvironments.FirstOrDefault(s => string.Equals(s.EnvironmentId, savedSkyId, StringComparison.Ordinal))
+            : null;
+
+        Changed(nameof(HasStyleGlobalParameters));
+        Changed(nameof(CanEditStyleGlobalParameters));
+        Changed(nameof(AvailablePostProcessEffects));
+        Changed(nameof(SelectedAddPostProcessEffect));
+        Changed(nameof(HasAvailablePostProcessEffects));
+        Changed(nameof(HasPostProcessEntries));
+        Changed(nameof(CanEditPostProcessStack));
+        Changed(nameof(CanAddPostProcessEffect));
+        Changed(nameof(PostProcessEntries));
+        Changed(nameof(CanEditSky));
+        Changed(nameof(SkyEnabled));
+        Changed(nameof(AvailableSkyEnvironments));
+        Changed(nameof(SelectedSkyChoice));
+        Changed(nameof(HasSkyEnvironments));
+        Changed(nameof(IsSkyPluginMissing));
+        Changed(nameof(SkyMissingNotice));
+        Changed(nameof(SkyModeLabel));
+        Changed(nameof(HasSkyModeLabel));
+
+        RenderingSectionsInvalidated?.Invoke(this, EventArgs.Empty);
+    }
+
+    private static string FormatHookPoint(PostProcessHookPoint hook) => hook switch
+    {
+        PostProcessHookPoint.BeforePostProcess => Text("Mda.Text.Context.Inspector.Style.Hook.BeforePostProcess"),
+        PostProcessHookPoint.BeforeBloom => Text("Mda.Text.Context.Inspector.Style.Hook.BeforeBloom"),
+        PostProcessHookPoint.AfterToneCurve => Text("Mda.Text.Context.Inspector.Style.Hook.AfterToneCurve"),
+        PostProcessHookPoint.FinalOutput => Text("Mda.Text.Context.Inspector.Style.Hook.FinalOutput"),
+        _ => hook.ToString()
+    };
+
+    private static string FormatSkyKind(SkyEnvironmentSourceKind kind) => kind switch
+    {
+        SkyEnvironmentSourceKind.Equirectangular => Text("Mda.Text.Context.Inspector.Style.SkyKind.Equirectangular"),
+        SkyEnvironmentSourceKind.Cubemap => Text("Mda.Text.Context.Inspector.Style.SkyKind.Cubemap"),
+        SkyEnvironmentSourceKind.Procedural => Text("Mda.Text.Context.Inspector.Style.SkyKind.Procedural"),
+        _ => kind.ToString()
+    };
 
     private static string StyleLabel(RenderingPresetReference? reference, D3D12ViewStyleCatalog catalog, string language)
     {

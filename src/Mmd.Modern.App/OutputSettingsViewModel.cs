@@ -1,9 +1,11 @@
+using System.Collections.ObjectModel;
 using System.ComponentModel;
 using System.Globalization;
 using System.Numerics;
 using System.Runtime.CompilerServices;
 using Mmd.Modern.Application;
 using Mmd.Modern.Core;
+using Mmd.Modern.Plugins.Contracts;
 using Mmd.Modern.ViewOutput;
 using Mmd.Modern.ViewOutput.FFmpeg;
 using static Mmd.Modern.App.EditorLocalization;
@@ -12,10 +14,24 @@ namespace Mmd.Modern.App;
 
 public enum OutputMediaKind { PngImage, PngSequence, Video }
 
+/// <summary>Optional plugin frame-processor and custom-sink configuration for an offline export run.</summary>
+public sealed record EditorExportPluginOptions(
+    string? SinkPluginId = null,
+    string? SinkRegistrationId = null,
+    StyleMaterialBindingData? SinkOptions = null,
+    IReadOnlyList<string>? FrameProcessorRegistrationIds = null,
+    IReadOnlyDictionary<string, StyleMaterialBindingData>? FrameProcessorParameters = null,
+    IPluginExportSinkProvider? DirectSinkProvider = null,
+    IReadOnlyList<IPluginExportFrameProcessor>? DirectFrameProcessors = null,
+    bool HasAudio = false,
+    int AudioSampleRate = 0,
+    int AudioChannels = 0);
+
 /// <summary>A detached host configuration. Applying it does not start an export or change the live scene.</summary>
 public sealed record OutputSettingsDraft(ViewOutputPresetDefinition Preset, ExportRequest Request,
     OutputMediaKind MediaKind, string Destination, bool TransparentBackground, Vector4 BackgroundColor,
-    FfmpegOutputOptions? VideoOptions, bool EndFrameFollowsAnimation = false)
+    FfmpegOutputOptions? VideoOptions, bool EndFrameFollowsAnimation = false,
+    EditorExportPluginOptions? PluginOptions = null)
 {
     public void Validate()
     {
@@ -25,11 +41,15 @@ public sealed record OutputSettingsDraft(ViewOutputPresetDefinition Preset, Expo
         if (!Enum.IsDefined(MediaKind)) throw Error("请选择输出类型。");
         ArgumentException.ThrowIfNullOrWhiteSpace(Destination);
         _ = Path.GetFullPath(Destination);
-        if (MediaKind == OutputMediaKind.PngImage && Request.Plan.FrameCount != 1)
+        bool usesPluginSink = PluginOptions is not null
+            && (PluginOptions.DirectSinkProvider is not null
+                || !string.IsNullOrWhiteSpace(PluginOptions.SinkPluginId)
+                || !string.IsNullOrWhiteSpace(PluginOptions.SinkRegistrationId));
+        if (!usesPluginSink && MediaKind == OutputMediaKind.PngImage && Request.Plan.FrameCount != 1)
             throw Error("单张图片只能包含一帧。");
-        if (MediaKind == OutputMediaKind.PngImage && !Path.GetExtension(Destination).Equals(".png", StringComparison.OrdinalIgnoreCase))
+        if (!usesPluginSink && MediaKind == OutputMediaKind.PngImage && !Path.GetExtension(Destination).Equals(".png", StringComparison.OrdinalIgnoreCase))
             throw Error("图片路径需要以 .png 结尾。");
-        if (MediaKind == OutputMediaKind.Video)
+        if (!usesPluginSink && MediaKind == OutputMediaKind.Video)
         {
             if (TransparentBackground) throw Error("当前视频格式不保留透明度，请使用 PNG 图片或序列。");
             if (VideoOptions is null) throw Error("请设置视频编码参数。");
@@ -49,9 +69,67 @@ public sealed record OutputSettingsDraft(ViewOutputPresetDefinition Preset, Expo
     }
 }
 
+public sealed class OutputPluginSinkChoice(
+    string? pluginId,
+    string? registrationId,
+    ExportSinkMetadata? metadata,
+    Func<string> labelProvider) : INotifyPropertyChanged
+{
+    public string? PluginId { get; } = pluginId;
+    public string? RegistrationId { get; } = registrationId;
+    public ExportSinkMetadata? Metadata { get; } = metadata;
+    public bool IsBuiltIn => Metadata is null;
+    public string Label => labelProvider();
+    public event PropertyChangedEventHandler? PropertyChanged;
+    internal void RefreshLabel() => PropertyChanged?.Invoke(this, new(nameof(Label)));
+    public override string ToString() => Label;
+}
+
+public sealed class OutputFrameProcessorChoice(
+    string pluginId,
+    string registrationId,
+    IPluginExportFrameProcessor processor,
+    bool isEnabled,
+    StyleMaterialBindingData? parametersData) : INotifyPropertyChanged
+{
+    private bool _isEnabled = isEnabled;
+    private StyleMaterialBindingData? _parametersData = parametersData;
+
+    public string PluginId { get; } = pluginId;
+    public string RegistrationId { get; } = registrationId;
+    public IPluginExportFrameProcessor Processor { get; } = processor;
+    public string DisplayName => Processor.DisplayName.Resolve(CurrentLanguage) is { Length: > 0 } n ? n : Processor.ProcessorId;
+    public int Order => Processor.Order;
+    public bool IsEnabled
+    {
+        get => _isEnabled;
+        set
+        {
+            if (_isEnabled == value) return;
+            _isEnabled = value;
+            PropertyChanged?.Invoke(this, new(nameof(IsEnabled)));
+        }
+    }
+    public StyleMaterialBindingData? ParametersData
+    {
+        get => _parametersData;
+        set
+        {
+            _parametersData = value;
+            PropertyChanged?.Invoke(this, new(nameof(ParametersData)));
+        }
+    }
+    public event PropertyChangedEventHandler? PropertyChanged;
+    internal void RefreshLabel() => PropertyChanged?.Invoke(this, new(nameof(DisplayName)));
+}
+
 /// <summary>Editable presentation copy, validated by the existing ViewOutput and FFmpeg contracts.</summary>
 public sealed class OutputSettingsViewModel : INotifyPropertyChanged
 {
+    private readonly EditorPluginService? _pluginService;
+    private readonly EditorExportPluginOptions? _preservedPluginOptions;
+    private int _selectedSinkIndex;
+    private StyleMaterialBindingData? _sinkOptionsData;
     private readonly ViewOutputPresetDefinition _sourcePreset;
     private readonly ViewQualityOptions _sourceQuality;
     private readonly FfmpegOutputOptions _sourceEncoding;
@@ -85,7 +163,16 @@ public sealed class OutputSettingsViewModel : INotifyPropertyChanged
 
     public OutputSettingsViewModel(OutputSettingsDraft? current = null, uint currentFrame = 0, uint lastKeyframe = 0,
         bool hasPaletteReceiver = false, ViewQualityOptions? defaultQuality = null, bool supportsCaptureMemory = true)
+        : this(current, currentFrame, lastKeyframe, hasPaletteReceiver, defaultQuality, supportsCaptureMemory, null)
     {
+    }
+
+    internal OutputSettingsViewModel(OutputSettingsDraft? current, uint currentFrame, uint lastKeyframe,
+        bool hasPaletteReceiver, ViewQualityOptions? defaultQuality, bool supportsCaptureMemory,
+        EditorPluginService? pluginService)
+    {
+        _pluginService = pluginService;
+        _preservedPluginOptions = current?.PluginOptions;
         _hasPaletteReceiver = hasPaletteReceiver;
         _supportsCaptureMemory = supportsCaptureMemory;
         _sourcePreset = current?.Preset ?? new("local.editor-output", Text("编辑器输出"), new(1280, 720),
@@ -156,6 +243,71 @@ public sealed class OutputSettingsViewModel : INotifyPropertyChanged
         _giStrength = (decimal)gi.Strength; _giSamples = gi.SamplesPerPixel;
         _giCompositionIndex = (int)gi.Composition; _giDenoiserIndex = (int)gi.Denoiser;
         GiModes = GiValues.Select(mode => new OutputSettingsChoice(() => GiModeChoiceLabel(mode))).ToArray();
+
+        var sinks = new List<OutputPluginSinkChoice>
+        {
+            new(null, null, null, () => Text("Mda.Text.Output.Sink.BuiltIn"))
+        };
+        if (_pluginService is not null)
+        {
+            foreach (var ext in _pluginService.ExportSinkProviders)
+            {
+                var meta = ext.Value.Metadata;
+                sinks.Add(new OutputPluginSinkChoice(
+                    ext.PluginId,
+                    ext.RegistrationId,
+                    meta,
+                    () =>
+                    {
+                        string name = meta.DisplayName.Resolve(CurrentLanguage) is { Length: > 0 } n ? n : meta.SinkId;
+                        string normExt = NormalizeSinkExtension(meta.FileExtension);
+                        return string.IsNullOrEmpty(normExt) ? name : $"{name} ({normExt})";
+                    }));
+            }
+        }
+        ExportSinks = sinks.AsReadOnly();
+        if (current?.PluginOptions is { } prevOpts)
+        {
+            int matched = sinks.FindIndex(s => !s.IsBuiltIn
+                && (string.IsNullOrWhiteSpace(prevOpts.SinkPluginId) || string.Equals(s.PluginId, prevOpts.SinkPluginId, StringComparison.Ordinal))
+                && (string.Equals(s.RegistrationId, prevOpts.SinkRegistrationId, StringComparison.Ordinal)
+                    || string.Equals(s.Metadata?.SinkId, prevOpts.SinkRegistrationId, StringComparison.Ordinal)));
+            _selectedSinkIndex = matched > 0 ? matched : 0;
+            if (_selectedSinkIndex > 0)
+                _sinkOptionsData = prevOpts.SinkOptions;
+        }
+
+        if (_pluginService is not null)
+        {
+            var prevIds = current?.PluginOptions?.FrameProcessorRegistrationIds;
+            var prevOrder = new Dictionary<string, int>(StringComparer.Ordinal);
+            if (prevIds is not null)
+            {
+                for (int i = 0; i < prevIds.Count; i++)
+                    prevOrder.TryAdd(prevIds[i], i);
+            }
+            var prevParams = current?.PluginOptions?.FrameProcessorParameters;
+            var orderedProcs = _pluginService.ExportFrameProcessors
+                .OrderBy(ext => prevOrder.TryGetValue(ext.RegistrationId, out int idx)
+                    ? idx
+                    : (prevOrder.TryGetValue(ext.Value.ProcessorId, out int pidx) ? pidx : int.MaxValue))
+                .ThenBy(static ext => ext.Value.Order)
+                .ThenBy(static ext => ext.RegistrationId, StringComparer.Ordinal);
+
+            foreach (var ext in orderedProcs)
+            {
+                bool enabled = prevOrder.ContainsKey(ext.RegistrationId) || prevOrder.ContainsKey(ext.Value.ProcessorId);
+                StyleMaterialBindingData? paramData = null;
+                prevParams?.TryGetValue(ext.Value.ProcessorId, out paramData);
+                FrameProcessors.Add(new OutputFrameProcessorChoice(
+                    ext.PluginId,
+                    ext.RegistrationId,
+                    ext.Value,
+                    enabled,
+                    paramData));
+            }
+        }
+
         Observe(this, static model => model.RefreshLocalization());
     }
 
@@ -207,6 +359,54 @@ public sealed class OutputSettingsViewModel : INotifyPropertyChanged
     public IReadOnlyList<OutputSettingsChoice> GiModes { get; }
     public IReadOnlyList<OutputSettingsChoice> GiCompositions { get; } = [new(() => Text("原色叠加")), new(() => Text("卡通色阶"))];
     public IReadOnlyList<OutputSettingsChoice> GiDenoisers { get; } = [new(() => Text("Mda.Text.Context.OptionOff")), new(() => Text("空间降噪")), new(() => Text("时空降噪"))];
+    public IReadOnlyList<OutputPluginSinkChoice> ExportSinks { get; }
+    public ObservableCollection<OutputFrameProcessorChoice> FrameProcessors { get; } = [];
+    public bool HasCustomPluginSinks => ExportSinks.Count > 1;
+    public bool HasFrameProcessors => FrameProcessors.Count > 0;
+    public bool HasPluginExportExtensions => HasCustomPluginSinks || HasFrameProcessors;
+    public OutputPluginSinkChoice? SelectedPluginSink => _selectedSinkIndex > 0 && _selectedSinkIndex < ExportSinks.Count ? ExportSinks[_selectedSinkIndex] : null;
+    public bool IsCustomPluginSink => SelectedPluginSink is not null;
+    public bool IsBuiltInSink => !IsCustomPluginSink;
+    public int SelectedSinkIndex
+    {
+        get => _selectedSinkIndex;
+        set
+        {
+            if (value < 0 || value >= ExportSinks.Count) return;
+            if (!Set(ref _selectedSinkIndex, value)) return;
+            _sinkOptionsData = null;
+            if (IsCustomPluginSink) TransparentBackground = false;
+            UpdateDestinationExtension();
+            PropertyChanged?.Invoke(this, new(nameof(SelectedPluginSink)));
+            PropertyChanged?.Invoke(this, new(nameof(IsCustomPluginSink)));
+            PropertyChanged?.Invoke(this, new(nameof(IsBuiltInSink)));
+            PropertyChanged?.Invoke(this, new(nameof(SinkOptionsData)));
+        }
+    }
+    public StyleMaterialBindingData? SinkOptionsData
+    {
+        get => _sinkOptionsData;
+        set
+        {
+            _sinkOptionsData = value;
+            PropertyChanged?.Invoke(this, new(nameof(SinkOptionsData)));
+        }
+    }
+
+    public void MoveFrameProcessor(int index, int delta)
+    {
+        int target = index + delta;
+        if ((uint)index >= (uint)FrameProcessors.Count || (uint)target >= (uint)FrameProcessors.Count || delta == 0)
+            return;
+        FrameProcessors.Move(index, target);
+    }
+
+    private static string NormalizeSinkExtension(string? ext)
+    {
+        if (string.IsNullOrWhiteSpace(ext)) return ".out";
+        string trimmed = ext.Trim();
+        return trimmed.StartsWith('.') ? trimmed : "." + trimmed;
+    }
 
     private static string PreservedAntialiasingLabel(FrameAntialiasing aa) => aa switch
     {
@@ -307,19 +507,24 @@ public sealed class OutputSettingsViewModel : INotifyPropertyChanged
         }
     }
     public bool HasValidationMessage => !string.IsNullOrEmpty(ValidationMessage);
-    public bool IsVideo => MediaKindIndex == 2;
-    public bool IsImage => !IsVideo;
-    public bool IsSequence => MediaKindIndex == 1;
-    public bool IsInterval => MediaKindIndex != 0;
+    public bool IsVideo => !IsCustomPluginSink && MediaKindIndex == 2;
+    public bool IsImage => !IsCustomPluginSink && !IsVideo;
+    public bool IsSequence => !IsCustomPluginSink && MediaKindIndex == 1;
+    public bool IsInterval => IsCustomPluginSink || MediaKindIndex != 0;
     public bool IsCompressed => IsVideo && EncoderIndex > 0;
     public bool IsConstantQuality => IsCompressed && RateControlIndex == 0;
     public bool IsTargetBitrate => IsCompressed && RateControlIndex == 1;
     public bool IsLimitedBitrate => IsCompressed && LimitBitrate;
     public bool IsCustomKeyframeInterval => IsCompressed && CustomKeyframeInterval;
     public bool IsSmaa => AntialiasingIndex == 2;
-    public string RequiredExtension => IsVideo ? EncoderIndex == 0 ? ".avi" : ".mp4" : ".png";
+    public string RequiredExtension => SelectedPluginSink is { Metadata: { } meta }
+        ? NormalizeSinkExtension(meta.FileExtension)
+        : IsVideo ? EncoderIndex == 0 ? ".avi" : ".mp4" : ".png";
     public string DestinationLabel => Text(IsSequence ? "新序列文件夹" : "输出文件");
-    public string DestinationHint => IsSequence ? Text("每帧一个 PNG；使用新文件夹。")
+    public string DestinationHint => SelectedPluginSink is { Metadata: { } meta }
+        ? Format("Mda.Text.Output.Sink.DestinationHint", RequiredExtension,
+            Text(meta.SupportsAudio ? "Mda.Text.Output.Sink.AudioSupported" : "Mda.Text.Output.Sink.AudioNone"))
+        : IsSequence ? Text("每帧一个 PNG；使用新文件夹。")
         : IsVideo ? Format("{0} · 无音轨", RequiredExtension) : "PNG · sRGB";
     public string QualityHint => Text(EncoderIndex is 3 or 4 or 7 ? "0–63，数值越小画质越高。" : EncoderIndex is >= 5 ? "1–51，数值越小画质越高。" : "0–51，数值越小画质越高。");
     public string Summary
@@ -421,10 +626,46 @@ public sealed class OutputSettingsViewModel : INotifyPropertyChanged
             // Preview is kept exactly as supplied; the preset constructor also detaches mutable runtime history markers.
             var preset = new ViewOutputPresetDefinition(_sourcePreset.StableId, _sourcePreset.Name, _sourcePreset.Preview,
                 export, video is null ? _sourcePreset.Encoding : FfmpegEncodingPreset.FromOptions(video));
+            EditorExportPluginOptions pluginOptions;
+            if (_pluginService is not null)
+            {
+                string[] enabledProcessorIds = FrameProcessors
+                    .Where(static p => p.IsEnabled)
+                    .Select(static p => p.RegistrationId)
+                    .ToArray(); // Explicit [] when none checked so BuildExportRunHooks never treats null as "run all".
+                Dictionary<string, StyleMaterialBindingData>? procParams = null;
+                foreach (var proc in FrameProcessors)
+                {
+                    if (proc.IsEnabled && proc.ParametersData is { } pdata)
+                    {
+                        procParams ??= new Dictionary<string, StyleMaterialBindingData>(StringComparer.Ordinal);
+                        procParams[proc.Processor.ProcessorId] = pdata;
+                    }
+                }
+                var sink = SelectedPluginSink;
+                pluginOptions = new EditorExportPluginOptions(
+                    SinkPluginId: sink?.PluginId,
+                    SinkRegistrationId: sink?.RegistrationId,
+                    SinkOptions: sink is not null ? _sinkOptionsData : null,
+                    FrameProcessorRegistrationIds: enabledProcessorIds,
+                    FrameProcessorParameters: procParams);
+            }
+            else if (_preservedPluginOptions is not null)
+            {
+                pluginOptions = _preservedPluginOptions.FrameProcessorRegistrationIds is null
+                    && (_preservedPluginOptions.DirectFrameProcessors is null or { Count: 0 })
+                    ? _preservedPluginOptions with { FrameProcessorRegistrationIds = [] }
+                    : _preservedPluginOptions;
+            }
+            else
+            {
+                pluginOptions = new EditorExportPluginOptions(FrameProcessorRegistrationIds: []);
+            }
+
             // A hidden background must round-trip exactly, without quantizing the source RGB to codec bytes.
             var draft = new OutputSettingsDraft(preset, request, kind, destination, TransparentBackground,
                 new(_sourceBackground.X, _sourceBackground.Y, _sourceBackground.Z, TransparentBackground ? 0 : 1), video,
-                _endFrameFollowsAnimation);
+                _endFrameFollowsAnimation, pluginOptions);
             draft.Validate(); result = draft; ValidationMessage = string.Empty; return true;
         }
         catch (Exception error) when (error is ArgumentException or NotSupportedException or OverflowException)
@@ -550,6 +791,8 @@ public sealed class OutputSettingsViewModel : INotifyPropertyChanged
     {
         foreach (var choice in SurfaceOrders) choice.RefreshLocalization();
         foreach (var choice in CaptureMemoryChoices) choice.RefreshLocalization();
+        foreach (var sink in ExportSinks) sink.RefreshLabel();
+        foreach (var proc in FrameProcessors) proc.RefreshLabel();
         foreach (var choices in new[] { MediaKinds, Encoders, RateControls, Speeds, Profiles, Levels,
             AntialiasingModes, SmaaQualities, SpatialSamples, GiModes, GiCompositions, GiDenoisers })
             foreach (var choice in choices) choice.RefreshLabel();

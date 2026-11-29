@@ -23,7 +23,7 @@ internal static class D3D12PathTracingShaders
         yield return new(ResolveSource, "PSResolve", "pathtrace-resolve.hlsl", "ps_5_1", flags);
     }
 
-    internal static string TraceShaderSource(bool hardware, bool textureMorph, bool subTexture)
+    internal static string TraceShaderSource(bool hardware, bool textureMorph, bool subTexture, bool skyEnv = false)
     {
         string shared = SharedHeader;
         if (textureMorph)
@@ -36,6 +36,7 @@ internal static class D3D12PathTracingShaders
         else
             shared = shared.Replace("// PT_SUBTEXTURE_HOOK", DefaultSubTextureUvHook, StringComparison.Ordinal);
 
+        _ = skyEnv;
         return shared
             + (hardware ? D3D12HardwareRayGi.TraceSource : D3D12SoftwareRayGi.TraceSource)
             + NativeLightModel.Hlsl
@@ -86,6 +87,19 @@ internal static class D3D12PathTracingShaders
         StructuredBuffer<PtSubTextureUv> PtSubTextureUvs : register(t8);
         #ifdef PT_HARDWARE
         RaytracingAccelerationStructure GiHardwareScene : register(t9);
+        #endif
+        #ifdef PT_SKY_ENV
+        cbuffer PtSkyConstants : register(b0, space2) {
+            float4 PtSkyTintIntensity; // rgb=ambientTint, w=intensity
+            float4 PtSkyParams;        // x=rotationRadians, y=renderBackground, z=allowCharacterDiffuseAmbient, w=0
+        };
+        TextureCube<float4> PtSkyRadianceCube : register(t0, space2);
+        SamplerState PtSkySampler : register(s0, space2);
+        float3 PtSampleSky(float3 dir) {
+            float s = sin(PtSkyParams.x), c = cos(PtSkyParams.x);
+            float3 d = float3(dir.x * c - dir.z * s, dir.y, dir.x * s + dir.z * c);
+            return max(PtSkyRadianceCube.SampleLevel(PtSkySampler, normalize(d), 0).rgb, 0.0) * PtSkyTintIntensity.rgb * PtSkyTintIntensity.w;
+        }
         #endif
 
         RWStructuredBuffer<float4> PtAccumulation : register(u0);
@@ -434,6 +448,13 @@ internal static class D3D12PathTracingShaders
                 GiHit primaryHit;
                 if (!TraceClosest(ray, primaryHit)) {
                     bool straightBg = (PtConfig.w & 8u) != 0u;
+                #ifdef PT_SKY_ENV
+                    if (PtSkyParams.y > 0.5 && (!straightBg || PtBackground.a >= 0.999)) {
+                        radianceSum += PtSampleSky(ray.Direction);
+                        alphaSum += 1.0;
+                        continue;
+                    }
+                #endif
                     radianceSum += straightBg ? (PtBackground.rgb * PtBackground.a) : PtBackground.rgb;
                     alphaSum += PtBackground.a;
                     continue;
@@ -518,7 +539,15 @@ internal static class D3D12PathTracingShaders
                         [loop] for (uint b = 1u; b < maxBounces; b++) {
                             GiHit hit;
                             if (!TraceClosest(bounceRay, hit)) {
+                            #ifdef PT_SKY_ENV
+                                bool charMat0 = extra0.RoughnessMetallic.z > 0.5;
+                                if (!charMat0 || PtSkyParams.z > 0.5)
+                                    indirect += throughput * PtSampleSky(bounceRay.Direction);
+                                else
+                                    indirect += throughput * PtSkyRadiance(bounceRay.Direction);
+                            #else
                                 indirect += throughput * PtSkyRadiance(bounceRay.Direction);
+                            #endif
                                 break;
                             }
                             GiTriangle tri = GiTriangles[hit.TriangleIndex];
@@ -576,11 +605,19 @@ internal static class D3D12PathTracingShaders
                     GiHit hit = primaryHit;
                     GiRay curRay = ray;
                     float3 lMain = normalize(PtLightDirDist.xyz);
+                    bool prevWasSpecular = false;
+                    bool prevIsCharacter = extra0.RoughnessMetallic.z > 0.5;
 
                     [loop] for (uint b = 0u; b < maxBounces; b++) {
                         if (b > 0u) {
                             if (!TraceClosest(curRay, hit)) {
+                            #ifdef PT_SKY_ENV
+                                bool allowEnv = !prevIsCharacter || (!prevWasSpecular && PtSkyParams.z > 0.5);
+                                if (allowEnv)
+                                    sampleRadiance += throughput * PtSampleSky(curRay.Direction);
+                            #else
                                 sampleRadiance += throughput * PtSkyRadiance(curRay.Direction);
+                            #endif
                                 break;
                             }
                         }
@@ -588,6 +625,7 @@ internal static class D3D12PathTracingShaders
                         uint mIdx = tri.Meta.x;
                         GiMaterial mat = GiMaterials[mIdx];
                         PtMaterialExtra extra = PtMaterials[mIdx];
+                        prevIsCharacter = extra.RoughnessMetallic.z > 0.5;
                         float3 hp = PtHitPosition(tri, hit.Barycentrics);
                         float3 gN = PtGeometricNormal(tri);
                         float3 hn = PtShadingNormal(tri, hit.Barycentrics, curRay.Direction);
@@ -641,6 +679,7 @@ internal static class D3D12PathTracingShaders
                         float pSpec = clamp(max(F.x, max(F.y, F.z)), 0.05, 0.95);
                         float3 nextDir;
                         if (PtRand(rng) < pSpec) {
+                            prevWasSpecular = true;
                             float3 h = PtSampleGgxHalfVector(hn, roughness, PtRand(rng), PtRand(rng));
                             nextDir = reflect(-hv, h);
                             float nDotL = dot(hn, nextDir);
@@ -654,6 +693,7 @@ internal static class D3D12PathTracingShaders
                             float3 Fh = PtFresnelSchlick(vDotH, f0);
                             throughput *= (Fh * G * vDotH) / max(nDotV * nDotH * pSpec, 1e-4);
                         } else {
+                            prevWasSpecular = false;
                             nextDir = PtSampleCosineHemisphere(hn, PtRand(rng), PtRand(rng));
                             float3 hSum = hv + nextDir;
                             float3 hDiff = dot(hSum, hSum) > 1e-12 ? normalize(hSum) : hn;

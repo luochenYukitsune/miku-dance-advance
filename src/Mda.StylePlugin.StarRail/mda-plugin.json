@@ -17,7 +17,7 @@
   "version": "1.0.0",
   "entryAssembly": "Mda.StylePlugin.StarRail.dll",
   "entryType": "Mda.StylePlugin.StarRail.StarRailStylePlugin",
-  "apiVersion": 1,
+  "apiVersion": 2,
   "minimumHostVersion": "0.1.0",
   "dependencies": [],
   "capabilities": [

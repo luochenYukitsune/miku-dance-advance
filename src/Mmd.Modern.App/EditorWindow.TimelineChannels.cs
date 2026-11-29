@@ -67,6 +67,28 @@ public partial class EditorWindow
 
     private Control[] TimelineMenuItems(EditorShellViewModel shell, EditorTimeline timeline, TimelineContextTarget target)
     {
+        var hostItems = BuildTimelineHostItems(shell, timeline, target);
+        var metadata = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["frame"] = target.Frame.ToString(System.Globalization.CultureInfo.InvariantCulture),
+            ["area"] = target.Area.ToString()
+        };
+        if (target.Row?.Track is { } track)
+        {
+            metadata["trackKind"] = track.Kind.ToString();
+            metadata["trackName"] = track.Name;
+        }
+        return EditorPluginMenuBuilder.AppendContextMenuItems(
+            hostItems,
+            Mmd.Modern.Plugins.Contracts.PluginMenuLocation.TimelineContextMenu,
+            Plugins,
+            shell,
+            metadata,
+            error => ShowErrorAsync(error));
+    }
+
+    private Control[] BuildTimelineHostItems(EditorShellViewModel shell, EditorTimeline timeline, TimelineContextTarget target)
+    {
         var animation = shell.Animation;
         var row = target.Row;
         if (target.Area == TimelineContextArea.GroupHeader && row?.Group is { } group)

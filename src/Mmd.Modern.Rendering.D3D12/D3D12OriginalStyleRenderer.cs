@@ -118,7 +118,7 @@ public sealed partial class D3D12OriginalStyleRenderer : IDisposable
         return captureRecorder.Render(frame??new OriginalFrameScene(style),width,height) with {Backend="Direct3D12OriginalSurface"};
     }
     internal int RecordBorrowed(D3D12RecordingContext context,D3D12GpuTarget color,D3D12GpuTarget depth,OriginalFrameScene frame,
-        ID3D12Resource vb,ID3D12Resource ib,ID3D12DescriptorHeap srvHeap,int srvStride,int slotBase,D3D12GpuCache cache,ref PreparedFrame? prepared,D3D12RayGiRenderer.Prepared? gi=null,D3D12SurfaceStyleMap? surfaceStyles=null)
+        ID3D12Resource vb,ID3D12Resource ib,ID3D12DescriptorHeap srvHeap,int srvStride,int slotBase,D3D12GpuCache cache,ref PreparedFrame? prepared,D3D12RayGiRenderer.Prepared? gi=null,D3D12SurfaceStyleMap? surfaceStyles=null,D3D12SkyEnvironmentPass.PreparedSky? sky=null)
     {
         using var recorderCpu=MeasureSceneCpu(SceneCpuStage.OriginalRecorder);
         var preflightCpu=MeasureSceneCpu(SceneCpuStage.Preflight);
@@ -149,7 +149,7 @@ public sealed partial class D3D12OriginalStyleRenderer : IDisposable
         }
         preflightCpu.Dispose();
         if(frame.Options is not null)
-            return RecordFrame(device,commands,GetFramePipelines(frame,depth.Format,gi is not null,surfaceStyles?.HasAnyPluginSpace2==true,color.SampleCount),frame,width,height,vb,ib,srvHeap,srvStride,color.Handle,depth.Handle,depth.Format,UploadBuffer,Own,value=>context.Own(value),ref prepared,slotBase,context,cache,gi,surfaceStyles);
+            return RecordFrame(device,commands,GetFramePipelines(frame,depth.Format,gi is not null,surfaceStyles?.HasAnyPluginSpace2==true,color.SampleCount,sky is not null),frame,width,height,vb,ib,srvHeap,srvStride,color.Handle,depth.Handle,depth.Format,UploadBuffer,Own,value=>context.Own(value),ref prepared,slotBase,context,cache,gi,surfaceStyles,sky);
         ResetClusteredLightStatistics();
         var selected=GetPipelines(style.Profile.TextureSampling,depth.Format,textureMorph,subTexture,D3D12RasterWinding.FrontCounterClockwise(frame));var root=selected.Root;
         commands.SetGraphicsRootSignature(root);commands.SetDescriptorHeaps(srvHeap);commands.OMSetRenderTargets(color.Handle,depth.Handle);
@@ -200,8 +200,21 @@ public sealed partial class D3D12OriginalStyleRenderer : IDisposable
         commands.SetDescriptorHeaps(srvHeap);
         BeginVisibility(frame);
         ID3D12Resource UploadBuffer(D3D12ExpandedPositions positions)=>cache.ExpandedPositionBuffer("original-edge",positions);
+        int nativeDescriptors=HasNativeLights(frame)?2:0;
+        int pluginBaseSlot=slotBase+scene.Textures.Count+4+nativeDescriptors;
+        int[]? pluginSlots=ComputePluginTextureTableSlots(surfaceStyles,pluginBaseSlot,out _);
+        ulong dummyPluginCbv=0;
+        ulong dummyStructuredBuffer=0;
+        if(surfaceStyles?.HasAnyPluginSpace2==true)
+        {
+            Span<byte> zero=stackalloc byte[256];
+            zero.Clear();
+            dummyPluginCbv=context.UploadConstants(zero);
+            dummyStructuredBuffer=cache.BufferByIdentity("plugin-dummy-structured-v1",new byte[256],ResourceStates.PixelShaderResource|ResourceStates.NonPixelShaderResource,"plugin-dummy-structured-v1").GPUVirtualAddress;
+        }
         return RecordCombinedOutline(device,commands,GetOutlinePipeline(depth.Format,frame),frame,color.Width,color.Height,vb,ib,
-            UploadBuffer,resource=>context.Own(resource),context,srvHeap,srvStride,slotBase,depth.Format,cache,surfaceStyles);
+            UploadBuffer,resource=>context.Own(resource),context,srvHeap,srvStride,slotBase,depth.Format,cache,surfaceStyles,
+            pluginSlots:pluginSlots,pluginBaseSlot:pluginBaseSlot,dummyPluginCbv:dummyPluginCbv,dummyStructuredBuffer:dummyStructuredBuffer);
     }
     public void Dispose()
     {

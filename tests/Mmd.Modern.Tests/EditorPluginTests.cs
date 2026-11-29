@@ -118,12 +118,12 @@ public sealed class EditorPluginTests : IAsyncDisposable
                 File.Copy(path, Path.Combine(plugin, Path.GetFileName(path)), true);
             File.WriteAllBytes(Path.Combine(plugin, "mda-plugin.json"), JsonSerializer.SerializeToUtf8Bytes(new
             {
-                schemaVersion = 1, id = "probe", name = "插件加载测试", version = "1.0.0", apiVersion = 1,
+                schemaVersion = 1, id = "probe", name = "插件加载测试", version = "1.0.0", apiVersion = 2,
                 minimumHostVersion = "0.1.0", entryAssembly = "Mmd.Modern.PluginFixture.dll",
                 entryType = "Mmd.Modern.PluginFixture.CommandPlugin", capabilities = new[] { "editor.commands" }
             }));
         }
-        return new(root, Path.Combine(directory, "enabled.json"), new(new(0, 1, 21), 1, "zh-CN"));
+        return new(root, Path.Combine(directory, "enabled.json"), new(new(0, 1, 21), 2, "zh-CN"));
     }
 
     private static T Find<T>(Window window, string name) where T : Control

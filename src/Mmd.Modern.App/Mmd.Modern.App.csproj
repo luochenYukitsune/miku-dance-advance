@@ -1,5 +1,5 @@
 ﻿<Project Sdk="Microsoft.NET.Sdk">
-  <PropertyGroup><OutputType>WinExe</OutputType><AvaloniaUseCompiledBindingsByDefault>true</AvaloniaUseCompiledBindingsByDefault><ApplicationManifest>app.manifest</ApplicationManifest><ApplicationIcon>Assets/Branding/mda.ico</ApplicationIcon></PropertyGroup>
+  <PropertyGroup><OutputType>WinExe</OutputType><AvaloniaUseCompiledBindingsByDefault>true</AvaloniaUseCompiledBindingsByDefault><ApplicationManifest>app.manifest</ApplicationManifest><ApplicationIcon>Assets/Branding/mda.ico</ApplicationIcon><MdaStageBundledStylePlugins Condition="'$(MdaStageBundledStylePlugins)' == ''">true</MdaStageBundledStylePlugins></PropertyGroup>
   <PropertyGroup Condition="'$(MdaAppVersion)' != ''">
     <MdaAppNumericVersion Condition="'$(MdaAppNumericVersion)' == ''">$(MdaAppVersion.Split('-')[0])</MdaAppNumericVersion>
     <Version>$(MdaAppVersion)</Version>
@@ -50,7 +50,7 @@
                          ProjectName="Mda.StylePlugin.Endfield" />
   </ItemGroup>
   <Target Name="_BuildBundledStylePlugins"
-          Condition="'$(DesignTimeBuild)' != 'true'">
+          Condition="'$(DesignTimeBuild)' != 'true' and '$(MdaStageBundledStylePlugins)' == 'true'">
     <PropertyGroup>
       <_PluginPlatformSegment Condition="'$(Platform)' != '' and '$(Platform)' != 'AnyCPU' and '$(Platform)' != 'Any CPU'">$(Platform)/</_PluginPlatformSegment>
       <_PluginCacheRoot Condition="'$(RuntimeIdentifier)' == ''">$(ModernCacheRoot)</_PluginCacheRoot>
@@ -77,7 +77,7 @@
   <Target Name="StageBundledStylePlugins"
           AfterTargets="Build"
           DependsOnTargets="_BuildBundledStylePlugins"
-          Condition="'$(DesignTimeBuild)' != 'true'">
+          Condition="'$(DesignTimeBuild)' != 'true' and '$(MdaStageBundledStylePlugins)' == 'true'">
     <PropertyGroup>
       <_StageTargetDir>$([MSBuild]::EnsureTrailingSlash('$(TargetDir)'))</_StageTargetDir>
     </PropertyGroup>
@@ -92,7 +92,7 @@
   <Target Name="StageBundledStylePluginsForPublish"
           AfterTargets="Publish"
           DependsOnTargets="_BuildBundledStylePlugins"
-          Condition="'$(DesignTimeBuild)' != 'true' and '$(PublishDir)' != ''">
+          Condition="'$(DesignTimeBuild)' != 'true' and '$(PublishDir)' != '' and '$(MdaStageBundledStylePlugins)' == 'true'">
     <PropertyGroup>
       <_StagePublishDir>$([MSBuild]::EnsureTrailingSlash('$(PublishDir)'))</_StagePublishDir>
     </PropertyGroup>

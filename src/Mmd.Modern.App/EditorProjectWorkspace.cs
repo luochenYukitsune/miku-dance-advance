@@ -13,10 +13,11 @@ namespace Mmd.Modern.App;
 
 /// <summary>A native-light transaction changes no authored pose source, so its refresh and Undo/Redo
 /// retain unregistered animation input. All ordinary project changes keep their invalidation policy.</summary>
-internal sealed class EditorWorkspaceChangedEventArgs(bool preservePoseDrafts, bool preserveRenderBinding = false) : EventArgs
+internal sealed class EditorWorkspaceChangedEventArgs(bool preservePoseDrafts, bool preserveRenderBinding = false, bool suppressSelectionEvent = false) : EventArgs
 {
     public bool PreservePoseDrafts { get; } = preservePoseDrafts;
     public bool PreserveRenderBinding { get; } = preserveRenderBinding;
+    public bool SuppressSelectionEvent { get; } = suppressSelectionEvent;
 }
 
 /// <summary>Single UI-thread owner of the editable project. Preview borrows snapshots; export opens
@@ -31,6 +32,7 @@ public sealed partial class EditorProjectWorkspace : IDisposable
         if (string.IsNullOrWhiteSpace(renderEngine.Id)) throw new ArgumentException("A render engine requires a stable identity.", nameof(renderEngine));
         RenderEngine = renderEngine;
         persistence = EditorProjectPersistence.Require(renderEngine, renderEngine.Persistence);
+        PluginStorageBackend.OnMutated = () => { lock (dirtySync) { editVersion++; IsDirty = true; } };
     }
 
     internal IEditorRenderEngine RenderEngine { get; }
@@ -72,7 +74,17 @@ public sealed partial class EditorProjectWorkspace : IDisposable
         IEditorProjectMetadata? BeforeMetadata, IEditorProjectMetadata? AfterMetadata,
         bool PreservePoseDrafts = false, bool PreserveRenderBinding = false,
         (bool Before, bool After)? GuessMaterialRolesChange = null, Action<bool>? PoseDraftHistory = null,
-        EditorNumberHistory? NumberEdit = null);
+        EditorNumberHistory? NumberEdit = null,
+        Dictionary<string, StyleMaterialBindingData>? BeforeStyleGlobals = null,
+        Dictionary<string, StyleMaterialBindingData>? AfterStyleGlobals = null,
+        IReadOnlyList<PostProcessEntryConfig>? BeforePostProcessStack = null,
+        IReadOnlyList<PostProcessEntryConfig>? AfterPostProcessStack = null,
+        SkyEnvironmentConfig? BeforeSkyEnvironment = null,
+        SkyEnvironmentConfig? AfterSkyEnvironment = null,
+        string? UndoDescription = null,
+        Action? ExtraUndo = null,
+        Action? ExtraRedo = null,
+        Action<bool>? PostRefreshDraftHistory = null);
     private readonly Stack<HistoryStep> undo = [], redo = [];
     private readonly HashSet<SceneProjectSession> standaloneSessions = [];
     private readonly Dictionary<Guid, int> importedMotionCodePages = [];
@@ -99,8 +111,160 @@ public sealed partial class EditorProjectWorkspace : IDisposable
     internal EditorPluginService? PluginService { get; private set; }
     internal D3D12ViewStyleCatalog StyleCatalog => PluginService?.CurrentStyleCatalog ?? D3D12ViewStyleCatalog.Empty;
     internal D3D12StylePresetCatalog PresetCatalog => PluginService?.CurrentPresetCatalog ?? D3D12StylePresetCatalog.BuiltIn;
+    internal D3D12ViewPostProcessCatalog PostProcessCatalog => PluginService?.CurrentPostProcessCatalog ?? D3D12ViewPostProcessCatalog.Empty;
+    internal D3D12ViewSkyCatalog SkyCatalog => PluginService?.CurrentSkyCatalog ?? D3D12ViewSkyCatalog.Empty;
+    private long pluginRenderRevision;
+    internal long PluginRenderRevision => pluginRenderRevision;
     public Dictionary<string, StyleMaterialBindingData> StyleGlobalParameters { get; } = new(StringComparer.Ordinal);
-    internal void AttachPluginService(EditorPluginService? service) => PluginService = service;
+
+    internal PostProcessEntrySnapshot[] CapturePostProcessEntrySnapshots()
+    {
+        var pluginSvc = PluginService;
+        if (postProcessStack.Count == 0)
+            return [];
+        var result = new PostProcessEntrySnapshot[postProcessStack.Count];
+        for (int i = 0; i < postProcessStack.Count; i++)
+        {
+            var entry = postProcessStack[i];
+            bool missing = !string.IsNullOrWhiteSpace(entry.EffectId)
+                && (pluginSvc is null || !pluginSvc.HasPostProcessEffect(entry.EffectId));
+            result[i] = new PostProcessEntrySnapshot(
+                entry.EffectId,
+                entry.Enabled,
+                entry.Parameters is null ? null : D3D12StylePluginAdapter.DetachBindingData(entry.Parameters),
+                missing);
+        }
+        return result;
+    }
+
+    internal SkyEnvironmentStateSnapshot CaptureSkyEnvironmentSnapshot()
+    {
+        var pluginSvc = PluginService;
+        var sky = skyEnvironment;
+        bool missing = sky.Enabled && !string.IsNullOrWhiteSpace(sky.EnvironmentId)
+            && (pluginSvc is null || !pluginSvc.HasSkyEnvironment(sky.EnvironmentId));
+        return new SkyEnvironmentStateSnapshot(
+            sky.Enabled,
+            sky.EnvironmentId,
+            sky.Parameters is null ? null : D3D12StylePluginAdapter.DetachBindingData(sky.Parameters),
+            missing);
+    }
+
+    internal EditorModernPluginRenderState CapturePluginRenderState()
+        => new(
+            pluginRenderRevision,
+            SnapshotStyleGlobals(),
+            PostProcessCatalog,
+            CapturePostProcessEntrySnapshots(),
+            SkyCatalog,
+            CaptureSkyEnvironmentSnapshot());
+
+    public void SetStyleGlobalParameters(string styleId, StyleMaterialBindingData? parameters, string? undoDescription = null)
+    {
+        ObjectDisposedException.ThrowIf(disposed, this);
+        if (ProjectFormat != EditorProjectFormat.Modern)
+            throw new NotSupportedException("Style global parameters are only supported in Modern engine projects.");
+        ArgumentException.ThrowIfNullOrWhiteSpace(styleId);
+        var before = SnapshotStyleGlobals();
+        if (parameters is null)
+            StyleGlobalParameters.Remove(styleId);
+        else
+            StyleGlobalParameters[styleId] = D3D12StylePluginAdapter.DetachBindingData(parameters);
+        var after = SnapshotStyleGlobals();
+        pluginRenderRevision++;
+        RecordHistory(new HistoryStep(
+            Session,
+            Session,
+            false,
+            SnapshotMappings(),
+            SnapshotMappings(),
+            ProjectMetadata,
+            ProjectMetadata,
+            PreservePoseDrafts: true,
+            PreserveRenderBinding: true,
+            BeforeStyleGlobals: before,
+            AfterStyleGlobals: after,
+            UndoDescription: undoDescription));
+        MarkChanged(preservePoseDrafts: true, preserveRenderBinding: true);
+        PluginService?.EventBus.Publish(new MaterialChangedEvent(
+            DateTimeOffset.UtcNow,
+            DocumentId,
+            Guid.Empty,
+            null,
+            styleId));
+    }
+
+    public void SetPostProcessStack(IReadOnlyList<PostProcessEntryConfig> entries, string? undoDescription = null)
+    {
+        ObjectDisposedException.ThrowIf(disposed, this);
+        if (ProjectFormat != EditorProjectFormat.Modern)
+            throw new NotSupportedException("Post-process stack is only supported in Modern engine projects.");
+        ArgumentNullException.ThrowIfNull(entries);
+        var before = postProcessStack.Select(DetachPostProcessEntry).ToArray();
+        RestorePostProcessStack(entries);
+        var after = postProcessStack.Select(DetachPostProcessEntry).ToArray();
+        pluginRenderRevision++;
+        RecordHistory(new HistoryStep(
+            Session,
+            Session,
+            false,
+            SnapshotMappings(),
+            SnapshotMappings(),
+            ProjectMetadata,
+            ProjectMetadata,
+            PreservePoseDrafts: true,
+            PreserveRenderBinding: true,
+            BeforePostProcessStack: before,
+            AfterPostProcessStack: after,
+            UndoDescription: undoDescription));
+        MarkChanged(preservePoseDrafts: true, preserveRenderBinding: true);
+        PluginService?.EventBus.Publish(new MaterialChangedEvent(
+            DateTimeOffset.UtcNow,
+            DocumentId,
+            Guid.Empty,
+            null,
+            null));
+    }
+
+    public void SetSkyEnvironment(SkyEnvironmentConfig config, string? undoDescription = null)
+    {
+        ObjectDisposedException.ThrowIf(disposed, this);
+        ArgumentNullException.ThrowIfNull(config);
+        if (ProjectFormat != EditorProjectFormat.Modern
+            && (config.Enabled || !string.IsNullOrWhiteSpace(config.EnvironmentId) || config.Parameters is not null))
+            throw new NotSupportedException("Sky environment is only supported in Modern engine projects.");
+        var before = DetachSkyEnvironment(skyEnvironment);
+        skyEnvironment = DetachSkyEnvironment(config);
+        var after = DetachSkyEnvironment(skyEnvironment);
+        pluginRenderRevision++;
+        RecordHistory(new HistoryStep(
+            Session,
+            Session,
+            false,
+            SnapshotMappings(),
+            SnapshotMappings(),
+            ProjectMetadata,
+            ProjectMetadata,
+            PreservePoseDrafts: true,
+            PreserveRenderBinding: true,
+            BeforeSkyEnvironment: before,
+            AfterSkyEnvironment: after,
+            UndoDescription: undoDescription));
+        MarkChanged(preservePoseDrafts: true, preserveRenderBinding: true);
+        PluginService?.EventBus.Publish(new LightingChangedEvent(
+            DateTimeOffset.UtcNow,
+            DocumentId,
+            null,
+            null));
+    }
+    internal void AttachPluginService(EditorPluginService? service)
+    {
+        if (ReferenceEquals(PluginService, service)) return;
+        PluginService?.DetachWorkspace(this);
+        PluginService = service;
+        service?.AttachWorkspace(this);
+        InvalidateWorkspaceSnapshot();
+    }
     public event EventHandler? Changed;
     public static IProjectPhysicsBackendProvider CreatePhysicsProvider() => ProjectPhysicsRuntime.CreateProjectProvider();
     internal Func<IProjectPhysicsBackendProvider> PhysicsProviderFactory { get; set; } = CreatePhysicsProvider;
@@ -223,9 +387,10 @@ public sealed partial class EditorProjectWorkspace : IDisposable
             Session = candidate; ProjectMetadata = metadata;
             standaloneSessions.Add(Session);
             RecordHistory(new(null, Session, false, [], SnapshotMappings(), beforeMetadata, metadata));
+            MarkChanged();
         }
-        else { Edit(edit => Add(edit.Composition, edit.Lighting, edit.Motions)); return id; }
-        MarkChanged();
+        else { Edit(edit => Add(edit.Composition, edit.Lighting, edit.Motions)); }
+        PluginService?.EventBus.Publish(new SceneChangedEvent(DateTimeOffset.UtcNow, DocumentId, "add-model", id));
         return id;
     }
 
@@ -244,10 +409,11 @@ public sealed partial class EditorProjectWorkspace : IDisposable
         // Other engines retain their existing binding invalidation contract.
         Edit(edit => draft.ApplyTo(edit.Lighting), null, preservePoseDrafts: true,
             preserveRenderBinding: ReferenceEquals(RenderEngine, EditorModernRenderEngine.Instance));
+        PluginService?.EventBus.Publish(new LightingChangedEvent(DateTimeOffset.UtcNow, DocumentId, draft.SelectedLightId));
     }
 
     private void Edit(Action<SceneProjectEdit> edit, Action? commitMappings, IReadOnlyList<(Guid ObjectId, int BoneIndex)>? preserveWorld = null,
-        bool preservePoseDrafts = false, bool preserveRenderBinding = false, Action<bool>? poseDraftHistory = null)
+        bool preservePoseDrafts = false, bool preserveRenderBinding = false, Action<bool>? poseDraftHistory = null, Action<bool>? postRefreshDraftHistory = null)
     {
         var session = Session ?? throw new InvalidOperationException(EditorLocalization.Text("请先载入模型。"));
         var before = SnapshotMappings();
@@ -263,7 +429,7 @@ public sealed partial class EditorProjectWorkspace : IDisposable
         commitMappings?.Invoke();
         ProjectMetadata = preparedMetadata;
         RecordHistory(new(session, session, true, before, SnapshotMappings(), beforeMetadata, preparedMetadata,
-            preservePoseDrafts, preserveRenderBinding, PoseDraftHistory: poseDraftHistory));
+            preservePoseDrafts, preserveRenderBinding, PoseDraftHistory: poseDraftHistory, PostRefreshDraftHistory: postRefreshDraftHistory));
         MarkChanged(preservePoseDrafts, preserveRenderBinding);
     }
 
@@ -271,8 +437,7 @@ public sealed partial class EditorProjectWorkspace : IDisposable
     {
         if (draft.OutsideParents.Count == 0 && draft.Motion is null) return;
         var actor = Motions.Single(item => item.ObjectId == draft.ObjectId);
-        var asset = draft.Motion is null ? actor.Asset : CaptureMotion(draft.Motion, actor.Asset?.Name ?? "motion.vmd", new()
-        { AnsiCodePage = MotionCodePage(actor), ModelNameOverride = actor.Asset?.Motion.ModelName });
+        var captured = draft.Motion is null ? null : CaptureActorMotion(actor, draft.Motion);
         Edit(edit =>
         {
             foreach (var change in draft.OutsideParents)
@@ -280,10 +445,15 @@ public sealed partial class EditorProjectWorkspace : IDisposable
                 edit.OutsideParents.RemoveAll(binding => binding.ObjectId == draft.ObjectId && binding.BoneIndex == change.BoneIndex);
                 if (change.Binding is { } binding) edit.OutsideParents.Add(binding);
             }
-            if (draft.Motion is not null)
+            if (captured is not null)
             {
                 int index = edit.Motions.FindIndex(item => item.ObjectId == draft.ObjectId);
-                edit.Motions[index] = actor with { Motion = asset?.Motion ?? draft.Motion, Asset = asset };
+                edit.Motions[index] = edit.Motions[index] with
+                {
+                    Motion = captured.Motion,
+                    Asset = captured.Asset,
+                    BindingMetadata = captured.BindingMetadata
+                };
             }
         }, null, draft.OutsideParents.Where(change => change.Binding is not null && change.KeepWorld)
             .Select(change => (draft.ObjectId, change.BoneIndex)).ToArray());
@@ -337,6 +507,7 @@ public sealed partial class EditorProjectWorkspace : IDisposable
         if (previous == style) return false;
         ValidateStyleForModels(style, session.Objects.Where(item => !session.RenderingStyles.ModelOverrides.ContainsKey(item.Id)));
         CommitStyleChange(session, () => session.SetDefaultRenderingStyle(style));
+        PluginService?.EventBus.Publish(new MaterialChangedEvent(DateTimeOffset.UtcNow, DocumentId, Guid.Empty, StyleId: style.StableId));
         return true;
     }
 
@@ -352,6 +523,7 @@ public sealed partial class EditorProjectWorkspace : IDisposable
         if (previous == style) return false;
         ValidateStyleForModels(style ?? session.RenderingStyles.DefaultStyle, [model]);
         CommitStyleChange(session, () => session.SetModelRenderingStyle(objectId, style));
+        PluginService?.EventBus.Publish(new MaterialChangedEvent(DateTimeOffset.UtcNow, DocumentId, objectId, StyleId: style?.StableId));
         return true;
     }
 
@@ -451,15 +623,37 @@ public sealed partial class EditorProjectWorkspace : IDisposable
         if (!session.Objects.Any(item => item.Id == id)) throw new ArgumentException(EditorLocalization.Text("选中的模型已不存在。"));
         if (session.Objects.Count > 1)
         {
-            Edit(edit => edit.RemoveObject(id), () => MaterialBindings.Remove(id)); return;
+            Edit(edit => edit.RemoveObject(id), () => MaterialBindings.Remove(id));
+            PluginService?.EventBus.Publish(new SceneChangedEvent(DateTimeOffset.UtcNow, DocumentId, "remove-model", id));
+            return;
         }
         var before = SnapshotMappings();
         var beforeMetadata = ProjectMetadata;
         bool beforeGuess = GuessMaterialRoles;
+        var beforeCamDraft = headlessCameraDraft;
+        var beforeLightDraft = headlessMainLightDraft;
+        var beforeShadowDraft = headlessSelfShadowDraft;
+        // Project-level StyleGlobalParameters, postProcessStack, and skyEnvironment intentionally persist across
+        // empty-scene transitions (matching EditAsync RemoveAllModels); only CloseContent() resets them.
         Session = null; MaterialBindings.Clear(); ProjectMetadata = null; GuessMaterialRoles = true;
+        ClearHeadlessSceneDrafts();
         RecordHistory(new(session, null, false, before, [], beforeMetadata, null,
-            GuessMaterialRolesChange: (beforeGuess, true)));
+            GuessMaterialRolesChange: (beforeGuess, true),
+            PostRefreshDraftHistory: undoing =>
+            {
+                if (undoing)
+                {
+                    headlessCameraDraft = beforeCamDraft;
+                    headlessMainLightDraft = beforeLightDraft;
+                    headlessSelfShadowDraft = beforeShadowDraft;
+                }
+                else
+                {
+                    ClearHeadlessSceneDrafts();
+                }
+            }));
         MarkChanged();
+        PluginService?.EventBus.Publish(new SceneChangedEvent(DateTimeOffset.UtcNow, DocumentId, "remove-model", id));
     }
 
     public void Save(string path, CancellationToken token = default)
@@ -485,14 +679,22 @@ public sealed partial class EditorProjectWorkspace : IDisposable
 
     private void PublishCommittedSave(string destination, PmaSaveSnapshot snapshot)
     {
+        Guid savedDocId;
         lock (dirtySync)
         {
             // A detached writer may finish after New/Open replaced the active document.
             if (!snapshotOrigins.TryGetValue(snapshot, out var origin) || documentId != origin.DocumentId) return;
+            savedDocId = documentId;
             ProjectPath = destination;
             IsDirty = editVersion != origin.EditVersion;
         }
+        InvalidateWorkspaceSnapshot();
         Changed?.Invoke(this, EventArgs.Empty);
+        PluginService?.EventBus.Publish(new ProjectSavedEvent(
+            DateTimeOffset.UtcNow,
+            savedDocId,
+            destination,
+            ProjectFormat == EditorProjectFormat.Modern ? "Modern" : "Classic"));
     }
 
     internal EditorProjectFormat ConversionFormat =>
@@ -548,9 +750,27 @@ public sealed partial class EditorProjectWorkspace : IDisposable
             throw new InvalidOperationException(EditorLocalization.Text("以下模型的动作需要明确填写可编码且不超过 20 字节的 VMD 模型头，才可保存或导出：")
                 + string.Join("、", missingHeaders.Select(actor => session.Objects.Single(item => item.Id == actor.ObjectId).Name)));
         var options = new PmaSaveOptions { ValidationOptions = PackageLimits, CacheDirectory = PackageCacheDirectory };
+        var extensions = new Dictionary<string, System.Text.Json.JsonElement>(StringComparer.Ordinal);
+        var removedExtensions = new HashSet<string>(StringComparer.Ordinal);
+        var resources = new Dictionary<string, ReadOnlyMemory<byte>>(StringComparer.OrdinalIgnoreCase);
+        var removedResources = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
         var drafts = CapturePoseDrafts?.Invoke(actors) ?? OpenedPoseDrafts.ForModels(actors);
-        if (drafts.Actors.Length == 0 && package?.OptionalExtensions.ContainsKey(EditorPoseDraftPackage.Extension) != true) return options;
-        return options with { OptionalExtensions = new Dictionary<string, System.Text.Json.JsonElement> { [EditorPoseDraftPackage.Extension] = drafts.Encode() } };
+        if (drafts.Actors.Length > 0 || package?.OptionalExtensions.ContainsKey(EditorPoseDraftPackage.Extension) == true)
+            extensions[EditorPoseDraftPackage.Extension] = drafts.Encode();
+
+        PluginStorageBackend.ApplyToSaveOptions(extensions, removedExtensions, resources, removedResources);
+
+        if (extensions.Count == 0 && removedExtensions.Count == 0 && resources.Count == 0 && removedResources.Count == 0)
+            return options;
+
+        return options with
+        {
+            OptionalExtensions = extensions,
+            RemovedOptionalExtensions = removedExtensions.Count == 0 ? null : removedExtensions,
+            AdditionalResources = resources,
+            RemovedAdditionalResources = removedResources.Count == 0 ? null : removedResources
+        };
     }
 
     public void Open(string path, CancellationToken token = default) => OpenCore(path, null, false, token);
@@ -614,9 +834,18 @@ public sealed partial class EditorProjectWorkspace : IDisposable
         ProjectPath = recovered ? null : fullPath;
         MaterialBindings = loaded.MaterialBindings; ProjectMetadata = loaded.Metadata;
         GuessMaterialRoles = loaded.MaterialBindings.Count == 0 || loaded.MaterialBindings.Values.All(static p => p.GuessMaterialRoles);
+        PluginStorageBackend.LoadFromPackage(loaded.Package);
+        if (loaded.Metadata is EditorModernProjectMetadata modernMetadata)
+            SetPluginRenderingState(modernMetadata.StyleGlobalParameters, modernMetadata.PostProcessStack, modernMetadata.SkyEnvironment);
         lock (dirtySync) { editVersion++; IsDirty = recovered; }
+        InvalidateWorkspaceSnapshot();
         StartShaderPrewarm();
         if (notifyChanged) Changed?.Invoke(this, EventArgs.Empty);
+        PluginService?.EventBus.Publish(new ProjectOpenedEvent(
+            DateTimeOffset.UtcNow,
+            DocumentId,
+            ProjectPath,
+            ProjectFormat == EditorProjectFormat.Modern ? "Modern" : "Classic"));
     }
 
     /// <summary>Publishes a completely prepared PMM candidate and transfers its session ownership.
@@ -636,8 +865,14 @@ public sealed partial class EditorProjectWorkspace : IDisposable
         foreach (var id in candidate.ModelObjects.Values)
             importedMotionCodePages.Add(id, candidate.Plan.Document.AnsiCodePage);
         ProjectPath = null; lock (dirtySync) { editVersion++; IsDirty = true; }
+        InvalidateWorkspaceSnapshot();
         StartShaderPrewarm();
         Changed?.Invoke(this, EventArgs.Empty);
+        PluginService?.EventBus.Publish(new ProjectOpenedEvent(
+            DateTimeOffset.UtcNow,
+            DocumentId,
+            null,
+            ProjectFormat == EditorProjectFormat.Modern ? "Modern" : "Classic"));
     }
 
     private void RecordHistory(HistoryStep step)
@@ -672,8 +907,24 @@ public sealed partial class EditorProjectWorkspace : IDisposable
         ProjectMetadata = undoing ? step.BeforeMetadata : step.AfterMetadata;
         if (step.GuessMaterialRolesChange is { } change) GuessMaterialRoles = undoing ? change.Before : change.After;
         RestoreMappings(undoing ? step.BeforeMappings : step.AfterMappings);
+        if ((undoing ? step.BeforeStyleGlobals : step.AfterStyleGlobals) is { } styleGlobals)
+        { RestoreStyleGlobals(styleGlobals); pluginRenderRevision++; }
+        if ((undoing ? step.BeforePostProcessStack : step.AfterPostProcessStack) is { } postStack)
+        { RestorePostProcessStack(postStack); pluginRenderRevision++; }
+        if ((undoing ? step.BeforeSkyEnvironment : step.AfterSkyEnvironment) is { } skyEnv)
+        { skyEnvironment = DetachSkyEnvironment(skyEnv); pluginRenderRevision++; }
         step.PoseDraftHistory?.Invoke(undoing);
-        MarkChanged(step.PreservePoseDrafts, step.PreserveRenderBinding);
+        MarkChanged(step.PreservePoseDrafts, step.PreserveRenderBinding, suppressSelectionEvent: step.ExtraUndo is not null);
+        step.PostRefreshDraftHistory?.Invoke(undoing);
+        if (undoing) step.ExtraUndo?.Invoke();
+        else step.ExtraRedo?.Invoke();
+        if (step.Before is not null || step.After is not null)
+        {
+            PluginService?.EventBus.Publish(new SceneChangedEvent(
+                DateTimeOffset.UtcNow,
+                DocumentId,
+                undoing ? "undo" : "redo"));
+        }
         return true;
     }
     private void ValidateProjectMetadata(IEditorProjectMetadata? metadata, SceneProjectSession session)
@@ -687,8 +938,12 @@ public sealed partial class EditorProjectWorkspace : IDisposable
     private void RestoreMappings(Dictionary<Guid, D3D12MaterialBindingProfile> values)
     { MaterialBindings.Clear(); foreach (var value in values) MaterialBindings.Add(value.Key, value.Value); }
     public void MarkChanged() => MarkChanged(false);
-    private void MarkChanged(bool preservePoseDrafts, bool preserveRenderBinding = false)
-    { lock (dirtySync) { editVersion++; IsDirty = true; } Changed?.Invoke(this, new EditorWorkspaceChangedEventArgs(preservePoseDrafts, preserveRenderBinding)); }
+    private void MarkChanged(bool preservePoseDrafts, bool preserveRenderBinding = false, bool suppressSelectionEvent = false)
+    {
+        lock (dirtySync) { editVersion++; IsDirty = true; }
+        InvalidateWorkspaceSnapshot();
+        Changed?.Invoke(this, new EditorWorkspaceChangedEventArgs(preservePoseDrafts, preserveRenderBinding, suppressSelectionEvent));
+    }
     public void New()
     {
         ObjectDisposedException.ThrowIf(disposed, this);
@@ -724,6 +979,13 @@ public sealed partial class EditorProjectWorkspace : IDisposable
 
     private void CloseContent()
     {
+        Guid closingDocId;
+        bool hadOpenDocument;
+        lock (dirtySync)
+        {
+            closingDocId = documentId;
+            hadOpenDocument = Session is not null || package is not null;
+        }
         CancelShaderPrewarm(wait: false);
         foreach (var retained in standaloneSessions)
             if (!ReferenceEquals(retained, package?.Session)) retained.Dispose();
@@ -734,9 +996,21 @@ public sealed partial class EditorProjectWorkspace : IDisposable
         standaloneSessions.Clear();
         undo.Clear(); redo.Clear();
         OpenedPoseDrafts = EditorPoseDraftPackage.Empty;
-        package = null; Session = null; MaterialBindings.Clear(); StyleGlobalParameters.Clear(); ProjectMetadata = null; importedMotionCodePages.Clear();
+        package = null; Session = null; MaterialBindings.Clear(); StyleGlobalParameters.Clear();
+        postProcessStack.Clear();
+        skyEnvironment = new SkyEnvironmentConfig(Enabled: false);
+        pluginRenderRevision++;
+        PluginStorageBackend.Reset();
+        headlessCurrentFrame = 0;
+        headlessIsPlaying = false;
+        ClearHeadlessSceneDrafts();
+        headlessSelection = new(null, Array.Empty<int>(), null, null, Array.Empty<Guid>(), Array.Empty<Guid>(), "Style");
+        ProjectMetadata = null; importedMotionCodePages.Clear();
         GuessMaterialRoles = true;
         lock (dirtySync) documentId = Guid.NewGuid();
+        InvalidateWorkspaceSnapshot();
+        if (hadOpenDocument)
+            PluginService?.EventBus.Publish(new ProjectClosedEvent(DateTimeOffset.UtcNow, closingDocId));
     }
     public static string CacheDirectory => EditorUserDataPaths.Current.ProjectCacheDirectory;
     public void Dispose()
@@ -746,6 +1020,9 @@ public sealed partial class EditorProjectWorkspace : IDisposable
         // content alive until no detached renderer still depends on the export lifetime.
         RenderCleanup.DrainAsync().AsTask().ConfigureAwait(false).GetAwaiter().GetResult();
         CancelShaderPrewarm(wait: true);
-        CloseContent(); CancelShaderPrewarm(wait: true); disposed = true;
+        CloseContent(); CancelShaderPrewarm(wait: true);
+        PluginService?.DetachWorkspace(this);
+        editGate.Dispose();
+        disposed = true;
     }
 }

@@ -113,5 +113,58 @@
   <Style Selector="ComboBox">
     <Setter Property="Background" Value="{DynamicResource EditorInputSurface}" /><Setter Property="BorderBrush" Value="{DynamicResource EditorBorder}" />
     <Setter Property="Foreground" Value="{DynamicResource EditorText}" /><Setter Property="CornerRadius" Value="5" />
+    <Setter Property="MinHeight" Value="28" /><Setter Property="Padding" Value="8,2" />
+  </Style>
+  <Style Selector="TextBox">
+    <Setter Property="Background" Value="{DynamicResource EditorInputSurface}" /><Setter Property="BorderBrush" Value="{DynamicResource EditorBorder}" />
+    <Setter Property="Foreground" Value="{DynamicResource EditorText}" /><Setter Property="CornerRadius" Value="5" />
+    <Setter Property="BorderThickness" Value="1" /><Setter Property="Padding" Value="8,4" />
+    <Setter Property="CaretBrush" Value="{DynamicResource EditorText}" /><Setter Property="SelectionBrush" Value="{DynamicResource EditorSelectedSurface}" />
+  </Style>
+  <Style Selector="TextBox:focus"><Setter Property="BorderBrush" Value="{DynamicResource EditorSelection}" /></Style>
+  <Style Selector="TextBox:disabled"><Setter Property="Opacity" Value="1" /><Setter Property="Foreground" Value="{DynamicResource EditorDisabledText}" /></Style>
+  <Style Selector="NumericUpDown.editorNumber">
+    <Setter Property="Height" Value="28" /><Setter Property="MinHeight" Value="28" /><Setter Property="Margin" Value="0" />
+    <Setter Property="Padding" Value="7,2" /><Setter Property="FontSize" Value="13" />
+    <Setter Property="Background" Value="{DynamicResource EditorInputSurface}" /><Setter Property="BorderBrush" Value="{DynamicResource EditorBorder}" />
+    <Setter Property="BorderThickness" Value="1" /><Setter Property="CornerRadius" Value="5" /><Setter Property="ShowButtonSpinner" Value="False" />
+    <Setter Property="TextAlignment" Value="Right" /><Setter Property="VerticalContentAlignment" Value="Center" />
+    <Setter Property="Template"><ControlTemplate>
+      <ButtonSpinner Name="PART_Spinner" AllowSpin="{TemplateBinding AllowSpin}" ShowButtonSpinner="False" HorizontalContentAlignment="Stretch" Padding="0">
+        <ButtonSpinner.Template><ControlTemplate><ContentPresenter Content="{TemplateBinding Content}" HorizontalContentAlignment="Stretch" /></ControlTemplate></ButtonSpinner.Template>
+        <TextBox Name="PART_TextBox" Text="{TemplateBinding Text}" Watermark="{TemplateBinding Watermark}"
+                 IsReadOnly="{TemplateBinding IsReadOnly}" TextAlignment="{TemplateBinding TextAlignment}"
+                 FontFamily="{TemplateBinding FontFamily}" FontSize="{TemplateBinding FontSize}" Foreground="{TemplateBinding Foreground}"
+                 Height="28" MinHeight="28" Padding="{TemplateBinding Padding}" VerticalContentAlignment="Center"
+                 Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
+                 BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="{TemplateBinding CornerRadius}" />
+      </ButtonSpinner>
+    </ControlTemplate></Setter>
+  </Style>
+  <Style Selector="NumericUpDown.editorNumber:focus-within"><Setter Property="BorderBrush" Value="{DynamicResource EditorSelection}" /></Style>
+  <Style Selector="NumericUpDown.editorNumber:disabled"><Setter Property="Opacity" Value="1" /><Setter Property="Foreground" Value="{DynamicResource EditorDisabledText}" /></Style>
+  <Style Selector="ProgressBar">
+    <Setter Property="Foreground" Value="{DynamicResource MdaAccent}" /><Setter Property="Background" Value="{DynamicResource EditorBorder}" />
+    <Setter Property="Transitions"><Transitions /></Setter>
+    <Setter Property="Template"><ControlTemplate>
+      <Border Background="{TemplateBinding Background}" CornerRadius="4" ClipToBounds="True">
+        <Panel>
+          <Border Name="PART_Indicator" Background="{TemplateBinding Foreground}" HorizontalAlignment="Left"
+                  IsVisible="{Binding !IsIndeterminate, RelativeSource={RelativeSource TemplatedParent}}" />
+          <Border Name="PART_IndeterminateIndicator" Background="{TemplateBinding Foreground}" HorizontalAlignment="Left"
+                  IsVisible="{Binding IsIndeterminate, RelativeSource={RelativeSource TemplatedParent}}" />
+        </Panel>
+      </Border>
+    </ControlTemplate></Setter>
+  </Style>
+  <Style Selector="ProgressBar:horizontal"><Setter Property="MinHeight" Value="6" /></Style>
+  <Style Selector="ProgressBar:horizontal:indeterminate /template/ Border#PART_IndeterminateIndicator">
+    <Setter Property="Width" Value="{Binding TemplateSettings.ContainerWidth, RelativeSource={RelativeSource TemplatedParent}}" />
+    <Style.Animations>
+      <Animation Duration="0:0:2" Easing="LinearEasing" IterationCount="Infinite">
+        <KeyFrame Cue="0%"><Setter Property="TranslateTransform.X" Value="{Binding $parent[ProgressBar].TemplateSettings.IndeterminateStartingOffset}" /></KeyFrame>
+        <KeyFrame Cue="100%"><Setter Property="TranslateTransform.X" Value="{Binding $parent[ProgressBar].TemplateSettings.IndeterminateEndingOffset}" /></KeyFrame>
+      </Animation>
+    </Style.Animations>
   </Style>
 </Styles>

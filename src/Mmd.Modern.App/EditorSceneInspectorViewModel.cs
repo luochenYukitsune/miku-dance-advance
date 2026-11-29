@@ -18,6 +18,7 @@ public sealed partial class EditorSceneInspectorViewModel : INotifyPropertyChang
     private static readonly PmmLightPose DefaultLight = new(new(.6f), new(-.5f, -1, .5f));
     private PmmCameraPose baseCamera, cameraPose;
     private PmmLightPose baseLight, lightPose;
+    private VmdSelfShadowPose selfShadowPose;
     private VmdMotion motion = new();
     private bool primaryLightTrackActive = true;
     private EditorSceneTimelineTrack cameraTimeline = new(SceneTrackKind.Camera, []);
@@ -44,7 +45,7 @@ public sealed partial class EditorSceneInspectorViewModel : INotifyPropertyChang
     private int sceneSelectionIndex, currentFrame;
     private long contextRevision;
     private SceneTrackKind? committingTrack;
-    private bool isBusy, cameraDraft, lightDraft, refreshingLocalization;
+    private bool isBusy, cameraDraft, lightDraft, selfShadowDraft, refreshingLocalization;
     private string status = "调整参数后，登记到当前帧";
     private object?[] statusArguments = [];
     private decimal? centerX, centerY, centerZ, rotationX, rotationY, rotationZ, distance, fov;
@@ -92,6 +93,8 @@ public sealed partial class EditorSceneInspectorViewModel : INotifyPropertyChang
     public bool HasCameraDraft => cameraDraft;
     internal long PoseRevision => contextRevision;
     public bool HasLightDraft => lightDraft;
+    internal VmdSelfShadowPose SelfShadowPose => selfShadowPose;
+    internal bool HasSelfShadowDraft => selfShadowDraft;
     public bool HasDraft => IsCameraInspector ? HasCameraDraft : IsLightInspector && HasLightDraft;
     public bool CanRevertDraft => !IsBusy && HasDraft;
     public bool CanRevertLightDraft => !IsBusy && HasLightDraft;
@@ -205,10 +208,13 @@ public sealed partial class EditorSceneInspectorViewModel : INotifyPropertyChang
     public void SetSceneMotion(SceneMotionAsset? asset)
     {
         if (ReferenceEquals(source, asset)) return;
+        bool hadSource = source is not null;
+        var previousMotion = motion;
         var candidate = new SceneTrackEditor(asset?.Motion ?? new VmdMotion()).ExportMotion();
         var evaluator = new VmdSceneTracks(candidate);
         source = asset; motion = candidate; tracks = evaluator; contextRevision++;
-        LoadRegisteredOrAllPoses(); RebuildSceneTimeline();
+        LoadRegisteredOrAllPoses(hadSource, asset is not null, previousMotion, candidate);
+        RebuildSceneTimeline();
     }
 
     public Task RegisterCameraKeyframeAsync()
@@ -294,14 +300,92 @@ public sealed partial class EditorSceneInspectorViewModel : INotifyPropertyChang
         finally { isBusy = false; RefreshAvailability(); }
     }
 
-    private void LoadPoses() { LoadCamera(); LoadLight(); DraftChanged(); }
+    private void LoadPoses() { LoadCamera(); LoadLight(); LoadSelfShadow(); DraftChanged(); }
     private void LoadRegisteredOrAllPoses()
     {
         // The project's synchronous Changed callback can refresh during CommitSceneMotion.
         // Registering a camera must not discard an unrelated, unregistered light draft (or vice versa).
         if (committingTrack == SceneTrackKind.Camera) { LoadCamera(); DraftChanged(); }
         else if (committingTrack == SceneTrackKind.Light) { LoadLight(); DraftChanged(); }
+        else if (committingTrack == SceneTrackKind.SelfShadow) { LoadSelfShadow(); DraftChanged(); }
         else LoadPoses();
+    }
+    private void LoadRegisteredOrAllPoses(bool hadSource, bool hasAsset, VmdMotion previousMotion, VmdMotion nextMotion)
+    {
+        if (committingTrack.HasValue)
+        {
+            LoadRegisteredOrAllPoses();
+            return;
+        }
+        if (!hasAsset)
+        {
+            LoadPoses();
+            return;
+        }
+        if (!hadSource)
+        {
+            if (!cameraDraft) LoadCamera();
+            if (!lightDraft) LoadLight();
+            if (!selfShadowDraft) LoadSelfShadow();
+            DraftChanged();
+            return;
+        }
+        bool reloadCamera = !cameraDraft && !CameraTracksEqual(previousMotion.CameraKeyframes, nextMotion.CameraKeyframes);
+        bool reloadLight = !lightDraft && !LightTracksEqual(previousMotion.LightKeyframes, nextMotion.LightKeyframes);
+        bool reloadShadow = !selfShadowDraft && !SelfShadowTracksEqual(previousMotion.SelfShadowKeyframes, nextMotion.SelfShadowKeyframes);
+        if (reloadCamera) LoadCamera();
+        if (reloadLight) LoadLight();
+        if (reloadShadow) LoadSelfShadow();
+        if (reloadCamera || reloadLight) DraftChanged();
+    }
+    internal static bool CameraTracksEqual(IReadOnlyList<VmdCameraKeyframe> a, IReadOnlyList<VmdCameraKeyframe> b)
+    {
+        if (ReferenceEquals(a, b)) return true;
+        if (a.Count != b.Count) return false;
+        for (int i = 0; i < a.Count; i++)
+        {
+            var x = a[i];
+            var y = b[i];
+            if (x.Frame != y.Frame
+                || !x.Distance.Equals(y.Distance)
+                || !x.Interest.Equals(y.Interest)
+                || !x.Rotation.Equals(y.Rotation)
+                || x.ViewAngle != y.ViewAngle
+                || x.Perspective != y.Perspective
+                || !x.Interpolation.SequenceEqual(y.Interpolation))
+                return false;
+        }
+        return true;
+    }
+    internal static bool LightTracksEqual(IReadOnlyList<VmdLightKeyframe> a, IReadOnlyList<VmdLightKeyframe> b)
+    {
+        if (ReferenceEquals(a, b)) return true;
+        if (a.Count != b.Count) return false;
+        for (int i = 0; i < a.Count; i++)
+        {
+            var x = a[i];
+            var y = b[i];
+            if (x.Frame != y.Frame
+                || !x.Color.Equals(y.Color)
+                || !x.Direction.Equals(y.Direction))
+                return false;
+        }
+        return true;
+    }
+    internal static bool SelfShadowTracksEqual(IReadOnlyList<VmdSelfShadowKeyframe> a, IReadOnlyList<VmdSelfShadowKeyframe> b)
+    {
+        if (ReferenceEquals(a, b)) return true;
+        if (a.Count != b.Count) return false;
+        for (int i = 0; i < a.Count; i++)
+        {
+            var x = a[i];
+            var y = b[i];
+            if (x.Frame != y.Frame
+                || x.Mode != y.Mode
+                || !x.Distance.Equals(y.Distance))
+                return false;
+        }
+        return true;
     }
     private void LoadCamera()
     {
@@ -335,12 +419,76 @@ public sealed partial class EditorSceneInspectorViewModel : INotifyPropertyChang
     public void SetLightDraft(PmmLightPose pose)
     {
         if (IsBusy || lightPose == pose) return;
+        ApplyLightState(pose, draft: true);
+    }
+    public void RestoreLightPoseWithoutDraft(PmmLightPose pose)
+    {
+        if (IsBusy) return;
+        if (lightPose == pose && !lightDraft) return;
+        ApplyLightState(pose, draft: false);
+    }
+    internal void SetCameraDraftFromPlugin(PmmCameraPose pose)
+    {
+        _ = pose.CreateCamera().ViewProjection(1, 1);
+        cameraPose = pose; ReadCameraFields(); cameraDraft = true;
+        contextRevision++; DraftChanged(); PublishCamera();
+    }
+    internal void RestoreCameraPoseWithoutDraftFromPlugin(PmmCameraPose pose)
+    {
+        _ = pose.CreateCamera().ViewProjection(1, 1);
+        cameraPose = pose; ReadCameraFields(); cameraDraft = false;
+        contextRevision++; DraftChanged(); PublishCamera();
+    }
+    internal void ClearCameraDraftFromPlugin()
+    {
+        contextRevision++;
+        LoadCamera();
+        DraftChanged();
+    }
+    internal void SetLightDraftFromPlugin(PmmLightPose pose) => ApplyLightState(pose, draft: true);
+    internal void RestoreLightPoseWithoutDraftFromPlugin(PmmLightPose pose) => ApplyLightState(pose, draft: false);
+    internal void ClearLightDraftFromPlugin()
+    {
+        contextRevision++;
+        LoadLight();
+        DraftChanged();
+    }
+    private void ApplyLightState(PmmLightPose pose, bool draft)
+    {
         lightPose = pose;
         colorR = Number(pose.Color.X); colorG = Number(pose.Color.Y); colorB = Number(pose.Color.Z); intensity = 1;
         directionX = Number(pose.Direction.X); directionY = Number(pose.Direction.Y); directionZ = Number(pose.Direction.Z);
-        lightDraft = true; contextRevision++;
+        lightDraft = draft; contextRevision++;
         foreach (string name in new[] { nameof(LightColorR), nameof(LightColorG), nameof(LightColorB), nameof(LightIntensity), nameof(LightDirectionX), nameof(LightDirectionY), nameof(LightDirectionZ) }) Changed(name);
         DraftChanged(); PublishLight();
+    }
+    internal void SetSelfShadowDraft(VmdSelfShadowPose pose)
+    {
+        selfShadowPose = pose;
+        selfShadowDraft = true;
+        contextRevision++;
+        Changed(nameof(SelfShadowPose));
+        Changed(nameof(HasSelfShadowDraft));
+    }
+    internal void RestoreSelfShadowPoseWithoutDraft(VmdSelfShadowPose pose)
+    {
+        selfShadowPose = pose;
+        selfShadowDraft = false;
+        contextRevision++;
+        Changed(nameof(SelfShadowPose));
+        Changed(nameof(HasSelfShadowDraft));
+    }
+    internal void ClearSelfShadowDraftFromPlugin()
+    {
+        contextRevision++;
+        LoadSelfShadow();
+    }
+    private void LoadSelfShadow()
+    {
+        selfShadowPose = tracks.SelfShadowAt(CurrentFrame) ?? new VmdSelfShadowPose(0, 0f);
+        selfShadowDraft = false;
+        Changed(nameof(SelfShadowPose));
+        Changed(nameof(HasSelfShadowDraft));
     }
     private void ReadCameraFields()
     {

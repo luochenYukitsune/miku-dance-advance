@@ -1,4 +1,5 @@
 using Mmd.Modern.Application;
+using Mmd.Modern.Plugins.Contracts;
 using Mmd.Modern.Rendering.D3D12;
 using Mmd.Modern.ViewOutput;
 using Mmd.Modern.ViewOutput.D3D12;
@@ -21,9 +22,22 @@ internal interface IEditorViewportRenderer : IRealtimeViewRenderer
     bool SupportsRecordingAhead => false;
     ValueTask PresentAheadAsync(PreviewFrame frame, CancellationToken cancellationToken) => throw new NotSupportedException();
     ValueTask UpdateQualityAsync(ViewQualityOptions quality, CancellationToken cancellationToken = default);
+    ValueTask UpdateStyleGlobalParametersAsync(
+        IReadOnlyDictionary<string, StyleMaterialBindingData>? styleGlobalParameters,
+        CancellationToken cancellationToken = default) => ValueTask.CompletedTask;
+    ValueTask UpdatePostProcessStackAsync(
+        IEnumerable<PostProcessEntrySnapshot>? postProcessStack,
+        D3D12ViewPostProcessCatalog? postProcessCatalog,
+        CancellationToken cancellationToken = default) => ValueTask.CompletedTask;
+    ValueTask UpdateSkyEnvironmentAsync(
+        SkyEnvironmentStateSnapshot? skyEnvironment,
+        D3D12ViewSkyCatalog? skyCatalog,
+        CancellationToken cancellationToken = default) => ValueTask.CompletedTask;
 }
 
-internal sealed class EditorViewportRenderer(D3D12RealtimeViewRenderer native) : IEditorViewportRenderer
+internal sealed class EditorViewportRenderer(
+    D3D12RealtimeViewRenderer native,
+    D3D12StylePresetCatalog? fallbackStylePresets = null) : IEditorViewportRenderer
 {
     public string AdapterName => native.AdapterName;
     public long AdapterLuid => native.AdapterLuid;
@@ -38,14 +52,38 @@ internal sealed class EditorViewportRenderer(D3D12RealtimeViewRenderer native) :
         => native.WaitForNextFrameAsync(cancellationToken);
     public bool PacesPresentation => true;
     public ValueTask PresentAsync(PreviewFrame frame, CancellationToken cancellationToken = default)
-        => native.PresentAsync(frame, cancellationToken);
+        => native.PresentAsync(NormalizeFrame(frame), cancellationToken);
     public bool SupportsRecordingAhead => true;
     public ValueTask PresentAheadAsync(PreviewFrame frame, CancellationToken cancellationToken)
-        => native.PresentRecordedAheadAsync(frame, cancellationToken);
+        => native.PresentRecordedAheadAsync(NormalizeFrame(frame), cancellationToken);
+
+    private PreviewFrame NormalizeFrame(PreviewFrame frame)
+    {
+        if (fallbackStylePresets is null || frame.RenderingStyles.Count == 0)
+            return frame;
+        var normalized = EditorModernRenderEngine.NormalizeRenderingStyles(frame.RenderingStyles, fallbackStylePresets);
+        return ReferenceEquals(normalized, frame.RenderingStyles)
+            ? frame
+            : frame with { RenderingStyles = normalized };
+    }
     public ValueTask ResizeAsync(int width, int height, CancellationToken cancellationToken = default)
         => native.ResizeAsync(width, height, cancellationToken);
     public ValueTask UpdateQualityAsync(ViewQualityOptions quality, CancellationToken cancellationToken = default)
         => native.UpdateQualityAsync(quality, cancellationToken);
+    public ValueTask UpdateStyleGlobalParametersAsync(
+        IReadOnlyDictionary<string, StyleMaterialBindingData>? styleGlobalParameters,
+        CancellationToken cancellationToken = default)
+        => native.UpdateStyleGlobalParametersAsync(styleGlobalParameters, cancellationToken);
+    public ValueTask UpdatePostProcessStackAsync(
+        IEnumerable<PostProcessEntrySnapshot>? postProcessStack,
+        D3D12ViewPostProcessCatalog? postProcessCatalog,
+        CancellationToken cancellationToken = default)
+        => native.UpdatePostProcessStackAsync(postProcessStack, postProcessCatalog, cancellationToken);
+    public ValueTask UpdateSkyEnvironmentAsync(
+        SkyEnvironmentStateSnapshot? skyEnvironment,
+        D3D12ViewSkyCatalog? skyCatalog,
+        CancellationToken cancellationToken = default)
+        => native.UpdateSkyEnvironmentAsync(skyEnvironment, skyCatalog, cancellationToken);
     public ValueTask DisposeAsync() => native.DisposeAsync();
 
     internal static EditorViewportPresentationStatistics ToPresentationStatistics(D3D12PresentationStatistics statistics)

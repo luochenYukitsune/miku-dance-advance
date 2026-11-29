@@ -33,6 +33,10 @@ public enum D3D12StyleShaderHookMask
     RequiresOutlineColorScale = 1 << 10,
     RequiresSkinShadeBlend = 1 << 11,
     PreserveDirectLightPalette = 1 << 12,
+    VertexDeform = 1 << 13,
+    VertexCustomData = 1 << 14,
+    OutlineVertex = 1 << 15,
+    OutlineColor = 1 << 16,
 }
 
 /// <summary>Optional vertex/pixel geometry streams and system-value inputs requested by a plugin shader.</summary>
@@ -302,7 +306,11 @@ public sealed record D3D12PluginShaderModule(
             D3D12StyleShaderHookMask.PrimarySurfacePost |
             D3D12StyleShaderHookMask.FinalEntryPre |
             D3D12StyleShaderHookMask.FinalEntryPost |
-            D3D12StyleShaderHookMask.HasStyleShaderCode)) != 0;
+            D3D12StyleShaderHookMask.HasStyleShaderCode |
+            D3D12StyleShaderHookMask.VertexDeform |
+            D3D12StyleShaderHookMask.VertexCustomData |
+            D3D12StyleShaderHookMask.OutlineVertex |
+            D3D12StyleShaderHookMask.OutlineColor)) != 0;
         if (needsCode && string.IsNullOrWhiteSpace(HlslSource))
             throw new ArgumentException($"Shader module '{ModuleId}' declares shader hooks without HlslSource.", nameof(HlslSource));
         if (Defines is not null)

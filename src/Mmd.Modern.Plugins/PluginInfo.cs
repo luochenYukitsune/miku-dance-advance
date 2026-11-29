@@ -2,8 +2,8 @@ using Mmd.Modern.Plugins.Contracts;
 
 namespace Mmd.Modern.Plugins;
 
-/// <summary>A capability that the host accepts through a shared neutral contract.</summary>
-public sealed record PluginCapability(string Id, Type ContractType);
+/// <summary>A capability that the host accepts, either via an extension contract or a scoped host service.</summary>
+public sealed record PluginCapability(string Id, Type? ContractType = null);
 
 public enum PluginState
 {

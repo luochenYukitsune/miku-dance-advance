@@ -4,6 +4,7 @@ using Mmd.Modern.Application;
 using Mmd.Modern.Core;
 using Mmd.Modern.Plugins.Contracts;
 using Mmd.Modern.Rendering.D3D12;
+using SceneSnapshot = Mmd.Modern.Core.SceneSnapshot;
 
 namespace Mmd.Modern.ViewOutput.D3D12;
 
@@ -51,6 +52,33 @@ internal sealed class D3D12ViewRenderingStylesCache
             styleGlobalParameters,
             guessMaterialRoles,
             boneIndicesByObject);
+    }
+
+    public void UpdateStyleGlobalParameters(IReadOnlyDictionary<string, StyleMaterialBindingData>? styleGlobalParameters)
+    {
+        var detachedGlobals = D3D12ViewPluginMaterialBindings.DetachGlobalParameters(styleGlobalParameters);
+        lock (gate)
+        {
+            if (config is null)
+                return;
+            if (MatchesGlobals(detachedGlobals, config.Globals, config.GlobalKeys))
+                return;
+            config = BuildConfigFromDetached(
+                config.EffectiveCatalog,
+                config.StyleCatalog,
+                config.Materials,
+                config.PluginBindings,
+                config.OutlineWidths,
+                detachedGlobals,
+                config.GuessMaterialRoles,
+                config.BoneIndices,
+                config.RawCatalog,
+                config.BoneSnapshot);
+            bindingsState = null;
+            pluginFrame = null;
+            lastExactScene = null;
+            lastExactResult = null;
+        }
     }
 
     public D3D12ViewRenderingStylesResult Resolve(

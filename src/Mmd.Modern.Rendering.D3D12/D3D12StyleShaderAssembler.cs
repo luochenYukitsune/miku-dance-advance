@@ -14,7 +14,17 @@ internal static class D3D12StyleShaderAssembler
 {
     private const ShaderFlags CompileFlags = ShaderFlags.EnableStrictness | ShaderFlags.IeeeStrictness;
 
+    internal const D3D12StyleShaderHookMask VertexHookFlags =
+        D3D12StyleShaderHookMask.VertexDeform | D3D12StyleShaderHookMask.VertexCustomData;
+
+    internal const D3D12StyleShaderHookMask OutlineHookFlags =
+        D3D12StyleShaderHookMask.OutlineVertex | D3D12StyleShaderHookMask.OutlineColor;
+
     private readonly record struct VertexCacheKey(
+        string StyleId,
+        string ModuleId,
+        string ContentHash,
+        D3D12StyleShaderHookMask VertexHooks,
         D3D12StyleGeometryRequirements Geometry,
         bool NativeLights,
         bool Gi,
@@ -33,10 +43,29 @@ internal static class D3D12StyleShaderAssembler
         bool SubTexture,
         bool CharacterToon,
         bool PreserveDirectLightPalette,
-        bool ClusteredLights);
+        bool ClusteredLights,
+        bool SkyEnvironment);
+
+    private readonly record struct CharacterOutlineCacheKey(
+        string StyleId,
+        string ModuleId,
+        string ContentHash,
+        D3D12StyleShaderHookMask EffectiveHooks,
+        D3D12StyleGeometryRequirements EffectiveGeometry,
+        bool SubTexture,
+        bool SkyEnvironment);
+
+    private readonly record struct OriginalOutlineCacheKey(
+        string StyleId,
+        string ModuleId,
+        string ContentHash,
+        D3D12StyleShaderHookMask EffectiveHooks,
+        D3D12StyleGeometryRequirements EffectiveGeometry);
 
     private static readonly ConcurrentDictionary<VertexCacheKey, byte[]> VertexCache = new();
     private static readonly ConcurrentDictionary<PixelCacheKey, byte[]> PixelCache = new();
+    private static readonly ConcurrentDictionary<CharacterOutlineCacheKey, (byte[] Vertex, byte[] Pixel)> CharacterOutlineCache = new();
+    private static readonly ConcurrentDictionary<OriginalOutlineCacheKey, (byte[] Vertex, byte[] Pixel)> OriginalOutlineCache = new();
 
     internal static D3D12PluginShaderModule DefaultStylizedHostModule { get; } = new(
         ModuleId: "__host_stylized",
@@ -86,10 +115,26 @@ internal static class D3D12StyleShaderAssembler
         bool nativeLights,
         bool gi,
         bool subTexture)
+        => CompileVertex("", module, D3D12StyleShaderHookMask.None, effectiveGeometry, nativeLights, gi, subTexture);
+
+    internal static byte[] CompileVertex(
+        string styleId,
+        D3D12PluginShaderModule module,
+        D3D12StyleShaderHookMask effectiveHooks,
+        D3D12StyleGeometryRequirements effectiveGeometry,
+        bool nativeLights,
+        bool gi,
+        bool subTexture)
     {
         ArgumentNullException.ThrowIfNull(module);
         if (subTexture) effectiveGeometry |= D3D12StyleGeometryRequirements.SubTextureUv;
+        var vertexHooks = effectiveHooks & VertexHookFlags;
+        bool hasVsHooks = vertexHooks != 0;
         var key = new VertexCacheKey(
+            hasVsHooks ? styleId : "",
+            hasVsHooks ? module.ModuleId : "",
+            hasVsHooks ? module.EffectiveContentHash : "",
+            vertexHooks,
             effectiveGeometry & (D3D12StyleGeometryRequirements.SubTextureUv
                 | D3D12StyleGeometryRequirements.RawRadialSeeds
                 | D3D12StyleGeometryRequirements.ModelSpacePosition
@@ -97,10 +142,13 @@ internal static class D3D12StyleShaderAssembler
             nativeLights,
             gi,
             subTexture);
-        return VertexCache.GetOrAdd(key, static k =>
+        return VertexCache.GetOrAdd(key, k =>
         {
-            string source = AssembleVertexSource(k.Geometry, k.NativeLights, k.Gi, k.SubTexture);
-            return D3D12FxcShaderCache.Compile(source, "VSSurface", "PluginStyleVertex.hlsl", "vs_5_1", CompileFlags);
+            string source = AssembleVertexSource(module, k.VertexHooks, k.Geometry, k.NativeLights, k.Gi, k.SubTexture);
+            string fileName = k.VertexHooks != 0
+                ? $"PluginStyleVs_{SanitizeFileToken(k.StyleId)}_{SanitizeFileToken(k.ModuleId)}.hlsl"
+                : "PluginStyleVertex.hlsl";
+            return D3D12FxcShaderCache.Compile(source, "VSSurface", fileName, "vs_5_1", CompileFlags);
         });
     }
 
@@ -116,7 +164,8 @@ internal static class D3D12StyleShaderAssembler
         bool subTexture,
         bool characterToon,
         bool preserveDirectLightPalette,
-        bool clusteredLights = false)
+        bool clusteredLights = false,
+        bool skyEnvironment = false)
     {
         ArgumentNullException.ThrowIfNull(module);
         if (entryPoint is not ("PSSurface" or "PSSurfaceGi" or "PSSurfaceNative" or "PSSurfaceGiNative"))
@@ -141,7 +190,8 @@ internal static class D3D12StyleShaderAssembler
             subTexture,
             characterToon,
             directPalette,
-            useClustered);
+            useClustered,
+            skyEnvironment);
 
         return PixelCache.GetOrAdd(key, k =>
         {
@@ -156,9 +206,63 @@ internal static class D3D12StyleShaderAssembler
                 k.SubTexture,
                 k.CharacterToon,
                 k.PreserveDirectLightPalette,
-                k.ClusteredLights);
+                k.ClusteredLights,
+                k.SkyEnvironment);
             string fileName = $"PluginStyle_{SanitizeFileToken(k.StyleId)}_{SanitizeFileToken(k.ModuleId)}.hlsl";
             return D3D12FxcShaderCache.Compile(source, k.EntryPoint, fileName, "ps_5_1", CompileFlags);
+        });
+    }
+
+    internal static (byte[] Vertex, byte[] Pixel) CompileCharacterOutline(
+        string styleId,
+        D3D12PluginShaderModule module,
+        D3D12StyleShaderHookMask effectiveHooks,
+        D3D12StyleGeometryRequirements effectiveGeometry,
+        bool subTexture,
+        bool skyEnvironment = false)
+    {
+        ArgumentNullException.ThrowIfNull(module);
+        if (subTexture) effectiveGeometry |= D3D12StyleGeometryRequirements.SubTextureUv;
+        var key = new CharacterOutlineCacheKey(
+            styleId,
+            module.ModuleId,
+            module.EffectiveContentHash,
+            effectiveHooks,
+            effectiveGeometry,
+            subTexture,
+            skyEnvironment);
+        return CharacterOutlineCache.GetOrAdd(key, k =>
+        {
+            string fileToken = $"PluginCharacterOutline_{SanitizeFileToken(k.StyleId)}_{SanitizeFileToken(k.ModuleId)}.hlsl";
+            string vsSource = AssembleCharacterOutlineSource(module, k.EffectiveHooks, k.EffectiveGeometry, k.SubTexture, k.SkyEnvironment, vertexTarget: true);
+            string psSource = AssembleCharacterOutlineSource(module, k.EffectiveHooks, k.EffectiveGeometry, k.SubTexture, k.SkyEnvironment, vertexTarget: false);
+            return (
+                D3D12FxcShaderCache.Compile(vsSource, "VSCharacterOutline", fileToken, "vs_5_1", CompileFlags),
+                D3D12FxcShaderCache.Compile(psSource, "PSCharacterOutline", fileToken, "ps_5_1", CompileFlags));
+        });
+    }
+
+    internal static (byte[] Vertex, byte[] Pixel) CompileOriginalOutline(
+        string styleId,
+        D3D12PluginShaderModule module,
+        D3D12StyleShaderHookMask effectiveHooks,
+        D3D12StyleGeometryRequirements effectiveGeometry)
+    {
+        ArgumentNullException.ThrowIfNull(module);
+        var key = new OriginalOutlineCacheKey(
+            styleId,
+            module.ModuleId,
+            module.EffectiveContentHash,
+            effectiveHooks,
+            effectiveGeometry);
+        return OriginalOutlineCache.GetOrAdd(key, k =>
+        {
+            string fileToken = $"PluginOriginalOutline_{SanitizeFileToken(k.StyleId)}_{SanitizeFileToken(k.ModuleId)}.hlsl";
+            string vsSource = AssembleOriginalOutlineSource(module, k.EffectiveHooks, k.EffectiveGeometry, vertexTarget: true);
+            string psSource = AssembleOriginalOutlineSource(module, k.EffectiveHooks, k.EffectiveGeometry, vertexTarget: false);
+            return (
+                D3D12FxcShaderCache.Compile(vsSource, "VSOriginalOutline", fileToken, "vs_5_1", CompileFlags),
+                D3D12FxcShaderCache.Compile(psSource, "PSOriginalOutline", fileToken, "ps_5_1", CompileFlags));
         });
     }
 
@@ -175,15 +279,43 @@ internal static class D3D12StyleShaderAssembler
         bool nativeLights,
         bool gi,
         bool subTexture)
+        => AssembleVertexSource(DefaultStylizedHostModule, D3D12StyleShaderHookMask.None, geometry, nativeLights, gi, subTexture);
+
+    internal static string AssembleVertexSource(
+        D3D12PluginShaderModule module,
+        D3D12StyleShaderHookMask hooks,
+        D3D12StyleGeometryRequirements geometry,
+        bool nativeLights,
+        bool gi,
+        bool subTexture)
     {
-        var sb = new StringBuilder(2048);
+        var vertexHooks = hooks & VertexHookFlags;
+        bool hasVsHooks = vertexHooks != 0;
+        var sb = new StringBuilder(hasVsHooks ? 4096 : 2048);
         sb.AppendLine("#define MDA_STYLE_TARGET_VS 1");
+        if (hasVsHooks)
+        {
+            sb.AppendLine("#define MDA_STYLE_ACTIVE 1");
+            AppendHookDefines(sb, vertexHooks);
+        }
         AppendGeometryDefines(sb, geometry, gi);
         if (subTexture) sb.AppendLine("#define MDA_HAS_SUB_TEXTURE 1");
         if (nativeLights) sb.AppendLine("#define MDA_HAS_NATIVE_LIGHTS 1");
         if (gi) sb.AppendLine("#define MDA_ENTRY_GI 1");
-        AppendCommonHeader(sb);
-        AppendVertexDefinitions(sb);
+        if (hasVsHooks && module.Defines is not null)
+        {
+            foreach (var (macro, val) in module.Defines.OrderBy(static p => p.Key, StringComparer.Ordinal))
+                sb.Append("#define ").Append(macro).Append(' ').AppendLine(val);
+        }
+        AppendCommonHeader(sb, skyEnvironment: false);
+        AppendVertexStructs(sb);
+        if (hasVsHooks && !string.IsNullOrWhiteSpace(module.HlslSource))
+        {
+            sb.AppendLine("// --- Begin Plugin Shader Module (VS): " + module.ModuleId + " ---");
+            sb.AppendLine(module.HlslSource.ReplaceLineEndings("\n"));
+            sb.AppendLine("// --- End Plugin Shader Module (VS) ---");
+        }
+        AppendVertexEntry(sb);
         return PruneInactivePreprocessorBranches(sb.ToString());
     }
 
@@ -198,7 +330,8 @@ internal static class D3D12StyleShaderAssembler
         bool subTexture,
         bool characterToon,
         bool preserveDirectLightPalette,
-        bool clusteredLights = false)
+        bool clusteredLights = false,
+        bool skyEnvironment = false)
     {
         var sb = new StringBuilder(8192);
         sb.AppendLine("#define MDA_STYLE_TARGET_PS 1");
@@ -210,6 +343,7 @@ internal static class D3D12StyleShaderAssembler
         if (subTexture) sb.AppendLine("#define MDA_HAS_SUB_TEXTURE 1");
         if (characterToon) sb.AppendLine("#define MDA_HAS_CHARACTER_TOON 1");
         if (preserveDirectLightPalette && nativeLights) sb.AppendLine("#define MDA_PRESERVE_DIRECT_LIGHT_PALETTE 1");
+        if (skyEnvironment) sb.AppendLine("#define MDA_HAS_SKY_ENVIRONMENT 1");
 
         AppendHookDefines(sb, hooks);
         AppendGeometryDefines(sb, geometry, gi);
@@ -220,7 +354,7 @@ internal static class D3D12StyleShaderAssembler
                 sb.Append("#define ").Append(macro).Append(' ').AppendLine(val);
         }
 
-        AppendCommonHeader(sb);
+        AppendCommonHeader(sb, skyEnvironment);
         AppendGiAndNativeHeaders(sb, gi || nativeLights, nativeLights);
         AppendTextureMorphHeader(sb, textureMorph || subTexture);
         AppendVertexDefinitions(sb);
@@ -234,6 +368,251 @@ internal static class D3D12StyleShaderAssembler
         }
 
         AppendPixelHostPostPlugin(sb, entryPoint, hooks, geometry, gi, nativeLights, preserveDirectLightPalette, clusteredLights);
+        return PruneInactivePreprocessorBranches(sb.ToString());
+    }
+
+    internal static string AssembleCharacterOutlineSource(
+        D3D12PluginShaderModule module,
+        D3D12StyleShaderHookMask hooks,
+        D3D12StyleGeometryRequirements geometry,
+        bool subTexture,
+        bool skyEnvironment,
+        bool vertexTarget)
+    {
+        var sb = new StringBuilder(8192);
+        sb.AppendLine(vertexTarget ? "#define MDA_STYLE_TARGET_VS 1" : "#define MDA_STYLE_TARGET_PS 1");
+        sb.AppendLine(vertexTarget ? "#define MDA_STYLE_TARGET_OUTLINE_VS 1" : "#define MDA_STYLE_TARGET_OUTLINE_PS 1");
+        sb.AppendLine("#define MDA_STYLE_TARGET_OUTLINE 1");
+        sb.AppendLine("#define MDA_STYLE_ACTIVE 1");
+        sb.AppendLine("#define MDA_HAS_TEXTURE_MORPH 1");
+        if (subTexture) sb.AppendLine("#define MDA_HAS_SUB_TEXTURE 1");
+        if (skyEnvironment) sb.AppendLine("#define MDA_HAS_SKY_ENVIRONMENT 1");
+
+        AppendHookDefines(sb, hooks);
+        AppendGeometryDefines(sb, geometry, gi: false);
+
+        if (module.Defines is not null)
+        {
+            foreach (var (macro, val) in module.Defines.OrderBy(static p => p.Key, StringComparer.Ordinal))
+                sb.Append("#define ").Append(macro).Append(' ').AppendLine(val);
+        }
+
+        AppendCommonHeader(sb, skyEnvironment);
+        AppendTextureMorphHeader(sb, hasTextureMorph: true);
+        AppendVertexStructs(sb);
+        sb.AppendLine("""
+            cbuffer CharacterOutlineConstants : register(b4) {
+                row_major float4x4 OutlineWorldViewProjection;
+                float4 CharacterOutlineColor;
+                float4 CharacterOutlineOptions;
+            };
+            struct CharacterOutlineInput {
+                float3 Expanded : POSITION0;
+                float3 Position : POSITION1;
+                float3 Normal : NORMAL;
+                float2 Uv : TEXCOORD0;
+                float2 AdditionalUv : TEXCOORD1;
+                float4 WidthSource : TEXCOORD2;
+            };
+            struct MdaOutlineVertexInput {
+                float3 OriginalPosition;
+                float3 Normal;
+                float2 Uv;
+                float2 AdditionalUv;
+                float4 WidthSource;
+            };
+            """);
+        if (!vertexTarget)
+            AppendPixelHostPrePlugin(sb);
+
+        if (!string.IsNullOrWhiteSpace(module.HlslSource))
+        {
+            sb.AppendLine("// --- Begin Plugin Shader Module (Outline): " + module.ModuleId + " ---");
+            sb.AppendLine(module.HlslSource.ReplaceLineEndings("\n"));
+            sb.AppendLine("// --- End Plugin Shader Module (Outline) ---");
+        }
+
+        if (vertexTarget)
+        {
+            AppendVertexEntry(sb);
+            sb.AppendLine("""
+                SurfaceOutput VSCharacterOutline(CharacterOutlineInput v) {
+                    Input original = (Input)0;
+                    original.Position = v.Position;
+                    original.Normal = v.Normal;
+                    original.Uv = v.Uv;
+                #ifdef MDA_STYLE_GEOM_SUB_TEXTURE_UV
+                    original.AdditionalUv = float4(v.AdditionalUv, 0, 0);
+                #endif
+                    SurfaceOutput o = VSSurface(original);
+                    float3 expanded = v.Expanded;
+                    if (CharacterOutlineOptions.y != 1 && v.WidthSource.w > 0) {
+                        precise float3 scaled = v.WidthSource.xyz + (expanded - v.WidthSource.xyz) * CharacterOutlineOptions.y;
+                        expanded = scaled;
+                    }
+                #ifdef MDA_STYLE_HOOK_OUTLINE_VERTEX
+                    MdaOutlineVertexInput ov = (MdaOutlineVertexInput)0;
+                    ov.OriginalPosition = v.Position;
+                    ov.Normal = v.Normal;
+                    ov.Uv = v.Uv;
+                    ov.AdditionalUv = v.AdditionalUv;
+                    ov.WidthSource = v.WidthSource;
+                    MdaStyleOutlineVertex(ov, expanded);
+                #endif
+                    precise float4 projected = mul(float4(expanded, 1), OutlineWorldViewProjection);
+                    o.Position = projected;
+                    return o;
+                }
+                """);
+        }
+        else
+        {
+            AppendPixelHostPostPlugin(sb, "PSSurface", hooks, geometry, gi: false, nativeLights: false, preserveDirectLightPalette: false, clusteredLights: false, emitSurfaceEntryPoint: false);
+            sb.AppendLine("""
+                float4 PSCharacterOutline(SurfaceOutput v) : SV_Target {
+                    float alpha = MdaPSSurface(v).a;
+                    float3 color = CharacterOutlineColor.rgb;
+                    if (CharacterOutlineOptions.x > 0) {
+                        float3 diffuse = DiffuseMap.Sample(SelectedSampler, v.Uv).rgb;
+                        color = saturate(EgColor.rgb * MorphDiffuse(diffuse));
+                        if (CharacterOutlineOptions.z > 0) {
+                            float luma = dot(color, float3(.2126, .7152, .0722));
+                            color = saturate(luma + (color - luma) * CharacterOutlineOptions.w) * CharacterOutlineOptions.z;
+                        }
+                        else color = color * .55 + .025;
+                    }
+                    float4 outlineColor = float4(color, alpha * CharacterOutlineColor.a);
+                #ifdef MDA_STYLE_HOOK_OUTLINE_COLOR
+                    outlineColor = MdaStyleOutlineColor(v, outlineColor);
+                #endif
+                    return outlineColor;
+                }
+                """);
+        }
+
+        return PruneInactivePreprocessorBranches(sb.ToString());
+    }
+
+    internal static string AssembleOriginalOutlineSource(
+        D3D12PluginShaderModule module,
+        D3D12StyleShaderHookMask hooks,
+        D3D12StyleGeometryRequirements geometry,
+        bool vertexTarget)
+    {
+        var sb = new StringBuilder(4096);
+        sb.AppendLine(vertexTarget ? "#define MDA_STYLE_TARGET_OUTLINE_VS 1" : "#define MDA_STYLE_TARGET_OUTLINE_PS 1");
+        sb.AppendLine("#define MDA_STYLE_TARGET_OUTLINE 1");
+        sb.AppendLine("#define MDA_STYLE_TARGET_ORIGINAL_OUTLINE 1");
+        sb.AppendLine("#define MDA_STYLE_ACTIVE 1");
+
+        AppendHookDefines(sb, hooks);
+        AppendGeometryDefines(sb, geometry, gi: false);
+
+        if (module.Defines is not null)
+        {
+            foreach (var (macro, val) in module.Defines.OrderBy(static p => p.Key, StringComparer.Ordinal))
+                sb.Append("#define ").Append(macro).Append(' ').AppendLine(val);
+        }
+
+        sb.AppendLine("""
+            cbuffer OutlineConstants : register(b0) {
+                row_major float4x4 WorldViewProjection;
+                float4 Color;
+                float4 WidthScale;
+            };
+            SamplerState MdaLinearWrapSampler : register(s0, space2);
+            SamplerState MdaLinearClampSampler : register(s1, space2);
+            SamplerState MdaPointWrapSampler : register(s2, space2);
+            SamplerState MdaPointClampSampler : register(s3, space2);
+            struct MdaTangentCorner {
+                float4 WorldPosition;
+                float4 WorldNormal;
+                float4 Tangent;
+                float4 UvParity;
+            };
+            struct MdaOutlineVertexInput {
+                float3 OriginalPosition;
+                float3 Normal;
+                float2 Uv;
+                float2 AdditionalUv;
+                float4 WidthSource;
+            };
+            struct SurfaceOutput {
+                float4 Position : SV_POSITION;
+                float3 Normal : NORMAL;
+                float2 Uv : TEXCOORD0;
+                float3 WorldPosition : TEXCOORD1;
+                float2 SphereProjection : TEXCOORD2;
+                float4 LightClip : TEXCOORD3;
+            #ifdef MDA_STYLE_GEOM_SUB_TEXTURE_UV
+                float2 AdditionalUv : TEXCOORD4;
+            #endif
+            #ifdef MDA_STYLE_GEOM_RAW_RADIAL_SEEDS
+                float3 RawSeed : TEXCOORD5;
+            #endif
+            #ifdef MDA_STYLE_GEOM_MODEL_POSITION
+                float3 ModelPosition : TEXCOORD6;
+            #endif
+            #ifdef MDA_STYLE_GEOM_MODEL_NORMAL
+                float3 ModelNormal : TEXCOORD7;
+            #endif
+            #ifdef MDA_STYLE_HOOK_VERTEX_CUSTOM_DATA
+                float4 MdaCustom0 : TEXCOORD8;
+                float4 MdaCustom1 : TEXCOORD9;
+            #endif
+            };
+            """);
+
+        if (!string.IsNullOrWhiteSpace(module.HlslSource))
+        {
+            sb.AppendLine("// --- Begin Plugin Shader Module (Original Outline): " + module.ModuleId + " ---");
+            sb.AppendLine(module.HlslSource.ReplaceLineEndings("\n"));
+            sb.AppendLine("// --- End Plugin Shader Module (Original Outline) ---");
+        }
+
+        if (vertexTarget)
+        {
+            sb.AppendLine("""
+                SurfaceOutput VSOriginalOutline(float3 position : POSITION, float4 widthSource : TEXCOORD2) {
+                    if (WidthScale.x != 1 && widthSource.w > 0) {
+                        precise float3 scaled = widthSource.xyz + (position - widthSource.xyz) * WidthScale.x;
+                        position = scaled;
+                    }
+                    float3 origPos = widthSource.w > 0 ? widthSource.xyz : position;
+                    float3 delta = position - origPos;
+                    float deltaLenSq = dot(delta, delta);
+                    float3 nrm = deltaLenSq > 1e-12 ? delta * rsqrt(deltaLenSq) : float3(0, 0, 0);
+                #ifdef MDA_STYLE_HOOK_OUTLINE_VERTEX
+                    MdaOutlineVertexInput ov = (MdaOutlineVertexInput)0;
+                    ov.OriginalPosition = origPos;
+                    ov.Normal = nrm;
+                    ov.Uv = float2(0, 0);
+                    ov.AdditionalUv = float2(0, 0);
+                    ov.WidthSource = widthSource;
+                    MdaStyleOutlineVertex(ov, position);
+                #endif
+                    SurfaceOutput o = (SurfaceOutput)0;
+                    precise float4 projected = mul(float4(position, 1), WorldViewProjection);
+                    o.Position = projected;
+                    o.Normal = nrm;
+                    o.WorldPosition = position;
+                    return o;
+                }
+                """);
+        }
+        else
+        {
+            sb.AppendLine("""
+                float4 PSOriginalOutline(SurfaceOutput v) : SV_Target {
+                    float4 outlineColor = Color;
+                #ifdef MDA_STYLE_HOOK_OUTLINE_COLOR
+                    outlineColor = MdaStyleOutlineColor(v, outlineColor);
+                #endif
+                    return outlineColor;
+                }
+                """);
+        }
+
         return PruneInactivePreprocessorBranches(sb.ToString());
     }
 
@@ -496,6 +875,10 @@ internal static class D3D12StyleShaderAssembler
         if (hooks.HasFlag(D3D12StyleShaderHookMask.AllowStylizedShadingWrapper)) sb.AppendLine("#define MDA_STYLE_ALLOW_STYLIZED_WRAPPER 1");
         if (hooks.HasFlag(D3D12StyleShaderHookMask.DisableStylizedSphereMaps)) sb.AppendLine("#define MDA_DISABLE_STYLIZED_SPHERE_MAPS 1");
         if (hooks.HasFlag(D3D12StyleShaderHookMask.HasStyleShaderCode)) sb.AppendLine("#define MDA_HAS_STYLE_SHADER_CODE 1");
+        if (hooks.HasFlag(D3D12StyleShaderHookMask.VertexDeform)) sb.AppendLine("#define MDA_STYLE_HOOK_VERTEX_DEFORM 1");
+        if (hooks.HasFlag(D3D12StyleShaderHookMask.VertexCustomData)) sb.AppendLine("#define MDA_STYLE_HOOK_VERTEX_CUSTOM_DATA 1");
+        if (hooks.HasFlag(D3D12StyleShaderHookMask.OutlineVertex)) sb.AppendLine("#define MDA_STYLE_HOOK_OUTLINE_VERTEX 1");
+        if (hooks.HasFlag(D3D12StyleShaderHookMask.OutlineColor)) sb.AppendLine("#define MDA_STYLE_HOOK_OUTLINE_COLOR 1");
     }
 
     private static void AppendGeometryDefines(StringBuilder sb, D3D12StyleGeometryRequirements geometry, bool gi)
@@ -509,7 +892,7 @@ internal static class D3D12StyleShaderAssembler
         if (geometry.HasFlag(D3D12StyleGeometryRequirements.ModelSpaceNormal)) sb.AppendLine("#define MDA_STYLE_GEOM_MODEL_NORMAL 1");
     }
 
-    private static void AppendCommonHeader(StringBuilder sb)
+    private static void AppendCommonHeader(StringBuilder sb, bool skyEnvironment = false)
     {
         sb.AppendLine("""
             cbuffer FrameConstants : register(b0) {
@@ -553,6 +936,14 @@ internal static class D3D12StyleShaderAssembler
                 float4 UvParity;
             };
             """);
+        if (skyEnvironment)
+        {
+            sb.AppendLine(OriginalSkyEnvironmentShader.Space4BindingsHlsl);
+        }
+        else
+        {
+            sb.AppendLine("float3 MdaSampleSkyDiffuse(float3 worldNormal) { return float3(0, 0, 0); }");
+        }
     }
 
     private static void AppendGiAndNativeHeaders(StringBuilder sb, bool hasGiResources, bool hasNative)
@@ -606,6 +997,12 @@ internal static class D3D12StyleShaderAssembler
 
     private static void AppendVertexDefinitions(StringBuilder sb)
     {
+        AppendVertexStructs(sb);
+        AppendVertexEntry(sb);
+    }
+
+    private static void AppendVertexStructs(StringBuilder sb)
+    {
         sb.AppendLine("""
             struct Input {
                 float3 Position : POSITION;
@@ -637,9 +1034,24 @@ internal static class D3D12StyleShaderAssembler
             #ifdef MDA_STYLE_GEOM_MODEL_NORMAL
                 float3 ModelNormal : TEXCOORD7;
             #endif
+            #ifdef MDA_STYLE_HOOK_VERTEX_CUSTOM_DATA
+                float4 MdaCustom0 : TEXCOORD8;
+                float4 MdaCustom1 : TEXCOORD9;
+            #endif
             };
+            """);
+    }
+
+    private static void AppendVertexEntry(StringBuilder sb)
+    {
+        sb.AppendLine("""
             SurfaceOutput VSSurface(Input v) {
-                SurfaceOutput o;
+            #ifdef MDA_STYLE_TARGET_VS
+            #ifdef MDA_STYLE_HOOK_VERTEX_DEFORM
+                MdaStyleVertexDeform(v);
+            #endif
+            #endif
+                SurfaceOutput o = (SurfaceOutput)0;
                 float4 p = mul(float4(v.Position, 1), World);
                 o.Position = mul(p, ViewProjection);
                 o.WorldPosition = p.xyz;
@@ -658,6 +1070,13 @@ internal static class D3D12StyleShaderAssembler
             #endif
             #ifdef MDA_STYLE_GEOM_MODEL_NORMAL
                 o.ModelNormal = v.Normal;
+            #endif
+            #ifdef MDA_STYLE_HOOK_VERTEX_CUSTOM_DATA
+                o.MdaCustom0 = float4(0, 0, 0, 0);
+                o.MdaCustom1 = float4(0, 0, 0, 0);
+            #ifdef MDA_STYLE_TARGET_VS
+                MdaStyleVertexCustomData(v, o);
+            #endif
             #endif
                 return o;
             }
@@ -763,7 +1182,8 @@ internal static class D3D12StyleShaderAssembler
         bool gi,
         bool nativeLights,
         bool preserveDirectLightPalette,
-        bool clusteredLights)
+        bool clusteredLights,
+        bool emitSurfaceEntryPoint = true)
     {
         if (!hooks.HasFlag(D3D12StyleShaderHookMask.LightResponse))
         {
@@ -871,6 +1291,9 @@ internal static class D3D12StyleShaderAssembler
                 if (inShadowMap && Options.w > 0) alpha = .5;
                 clip(alpha - Options.x);
                 if (inShadowMap) hairBand *= originalC;
+            #ifdef MDA_HAS_SKY_ENVIRONMENT
+                color += MdaApplySceneSkyDiffuse(baseColor, n);
+            #endif
                 return float4(color, alpha);
             }
             float4 MdaPSSurfaceCore(SurfaceOutput v) {
@@ -1231,6 +1654,8 @@ internal static class D3D12StyleShaderAssembler
                     """);
             }
         }
+
+        if (!emitSurfaceEntryPoint) return;
 
         // Emit the selected final entry point with optional SV_PrimitiveID, SV_IsFrontFace, FinalEntryPre, and FinalEntryPost.
         bool passPrimitive = gi || geometry.HasFlag(D3D12StyleGeometryRequirements.PrimitiveId);

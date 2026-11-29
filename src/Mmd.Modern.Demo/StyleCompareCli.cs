@@ -368,7 +368,7 @@ internal static class StyleCompareCli
     {
         string pluginRoot = Path.Combine(AppContext.BaseDirectory, "plugins");
         var manager = new PluginManager(
-            new PluginHostInfo(new Version(0, 1, 0), 1, "en"),
+            new PluginHostInfo(new Version(0, 1, 0), 2, "en"),
             [
                 new(PluginCapabilities.EditorCommands, typeof(IPluginCommand)),
                 new(PluginCapabilities.RenderingStyles, typeof(IRenderingStyleProvider))

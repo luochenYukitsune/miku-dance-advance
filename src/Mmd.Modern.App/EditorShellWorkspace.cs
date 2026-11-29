@@ -18,7 +18,7 @@ public sealed partial class EditorShellViewModel : IDisposable
     // pause, seek and stop publish immediately.
     private static readonly long PanelPresentationInterval = Stopwatch.Frequency / 10;
     internal static readonly EventArgs PlaybackFrameAdvanced = new();
-    private bool refreshingFrame, playbackPacedSinceTick;
+    private bool refreshingFrame, playbackPacedSinceTick, suppressSyncSeekInOnFrameChanged, suppressSelectionEventInRefresh;
     private long lastPlaybackTimestamp, panelPresentationTimestamp;
     internal Func<long> PlaybackClock { get; set; } = Stopwatch.GetTimestamp;
     private bool advancing, refreshing, playing, busy, preparingPreview, canCancelOperation;
@@ -78,6 +78,7 @@ public sealed partial class EditorShellViewModel : IDisposable
         set
         {
             operationStatusSource = null; operationStatus = value; operationMessageRevision++;
+            PluginNotificationSeverity = null;
             if (!IsBusy) { activityState = EditorActivityState.Idle; activityError = null; }
             OnPropertyChanged(); OnPropertyChanged(nameof(LoadingStatus)); OnPropertyChanged(nameof(Status));
             NotifyActivityChanged();
@@ -87,6 +88,7 @@ public sealed partial class EditorShellViewModel : IDisposable
 
     private void InitializeWorkspace()
     {
+        draftDocument = Workspace.DocumentId;
         ImportModelCommand = new WorkspaceCommand(() => Request(ImportModelRequested), () => !IsBusy);
         ImportMotionCommand = new WorkspaceCommand(() => Request(ImportMotionRequested), () => !IsBusy && Browser.SelectedModel is not null);
         OpenProjectCommand = new WorkspaceCommand(() => Request(OpenProjectRequested), () => !IsBusy);
@@ -140,10 +142,12 @@ public sealed partial class EditorShellViewModel : IDisposable
         {
             bool preservePoseDrafts = args is EditorWorkspaceChangedEventArgs { PreservePoseDrafts: true };
             bool preserveRenderBinding = args is EditorWorkspaceChangedEventArgs { PreserveRenderBinding: true };
-            if (Dispatcher.UIThread.CheckAccess()) RefreshWorkspace(preservePoseDrafts: preservePoseDrafts, preserveRenderBinding: preserveRenderBinding);
-            else Dispatcher.UIThread.Post(() => RefreshWorkspace(preservePoseDrafts: preservePoseDrafts, preserveRenderBinding: preserveRenderBinding));
+            bool suppressSelectionEvent = args is EditorWorkspaceChangedEventArgs { SuppressSelectionEvent: true };
+            if (Dispatcher.UIThread.CheckAccess()) RefreshWorkspace(preservePoseDrafts: preservePoseDrafts, preserveRenderBinding: preserveRenderBinding, suppressSelectionEvent: suppressSelectionEvent);
+            else Dispatcher.UIThread.Post(() => RefreshWorkspace(preservePoseDrafts: preservePoseDrafts, preserveRenderBinding: preserveRenderBinding, suppressSelectionEvent: suppressSelectionEvent));
         };
         playbackTimer.Tick += PlaybackTick;
+        AttachWorkspaceHostBridge();
         RefreshInspectorPages();
     }
 
@@ -180,16 +184,19 @@ public sealed partial class EditorShellViewModel : IDisposable
         finally { CanCancelOperation = false; IsBusy = false; }
     }
 
-    public void RefreshWorkspace(Guid? preferredId = null, bool preservePoseDrafts = false, bool preserveRenderBinding = false)
+    public void RefreshWorkspace(Guid? preferredId = null, bool preservePoseDrafts = false, bool preserveRenderBinding = false, bool suppressSelectionEvent = false)
     {
         scrubSeek.Cancel();
         RefreshAudioWorkspace();
         using var measure = InteractionDiagnostics.Measure("shell.refresh-workspace");
-        bool sameDocument = draftDocument == Workspace.DocumentId;
+        Guid previousDoc = draftDocument;
+        bool sameDocument = previousDoc == Workspace.DocumentId;
         if (!sameDocument)
         {
             ViewportPickedLightId = null;
             draftDocument = Workspace.DocumentId;
+            if (previousDoc != Guid.Empty)
+                SceneInspector.DiscardAllDrafts();
             Animation.RestoreNativeDrafts(Workspace.OpenedPoseDrafts.Actors, Workspace.Motions);
         }
         else Animation.SynchronizeDraftActors(Workspace.Motions);
@@ -198,7 +205,7 @@ public sealed partial class EditorShellViewModel : IDisposable
         refreshing = true;
         try { Browser.Refresh(Workspace.Motions, Workspace.Session?.Objects ?? [], preferredId ?? Browser.SelectedModel?.ObjectId); }
         finally { refreshing = false; }
-        RefreshSelection(preserveSceneContext: sameDocument && preferredId is null && SceneSelectionIndex >= 0);
+        RefreshSelection(preserveSceneContext: sameDocument && preferredId is null && SceneSelectionIndex >= 0, suppressSelectionEvent: suppressSelectionEvent);
         SceneInspector.SetPmmCameraContext(Workspace.Session);
         SceneInspector.RefreshInputValidation();
         SceneInspector.SetSceneMotion(Workspace.Session?.CaptureAuthoredContent().SceneMotion);
@@ -207,7 +214,7 @@ public sealed partial class EditorShellViewModel : IDisposable
         RefreshCommands(); ViewStateChanged?.Invoke(this, EventArgs.Empty);
     }
 
-    private void RefreshSelection(bool preserveSceneContext = false)
+    private void RefreshSelection(bool preserveSceneContext = false, bool suppressSelectionEvent = false)
     {
         if (refreshing) return;
         var actor = Workspace.Motions.FirstOrDefault(value => value.ObjectId == Browser.SelectedModel?.ObjectId);
@@ -231,6 +238,8 @@ public sealed partial class EditorShellViewModel : IDisposable
         else if (!preserveSceneContext && Browser.SelectedModel is not null) SceneSelectionIndex = -1;
         RefreshInspectorPages();
         RefreshCommands(); ViewStateChanged?.Invoke(this, EventArgs.Empty);
+        if (!suppressSelectionEvent && !suppressSelectionEventInRefresh)
+            PublishPluginSelectionChanged();
     }
 
     public void BeginScrub() => scrubSeek.BeginScrub();
@@ -275,7 +284,7 @@ public sealed partial class EditorShellViewModel : IDisposable
 
     private void OnFrameChanged()
     {
-        if (!advancing)
+        if (!advancing && !suppressSyncSeekInOnFrameChanged)
         {
             if (scrubSeek.IsScrubbing)
             {
@@ -294,6 +303,7 @@ public sealed partial class EditorShellViewModel : IDisposable
             }
         }
         PublishPanelFrame();
+        PublishPluginFrameChanged();
         ViewStateChanged?.Invoke(this, advancing ? PlaybackFrameAdvanced : EventArgs.Empty);
     }
 
@@ -348,6 +358,7 @@ public sealed partial class EditorShellViewModel : IDisposable
         if (CurrentFrame >= session.DurationFrames) CurrentFrame = 0;
         audioBlocked = false; reportedAudioFailure = null;
         lastPlaybackTimestamp = PlaybackClock(); playbackPacedSinceTick = false; IsPlaying = true; Animation.SetPlayback(true); playbackTimer.Start();
+        PublishPluginPlaybackStateChanged();
         ViewStateChanged?.Invoke(this, EventArgs.Empty);
         SynchronizeAudioPlayback();
     }
@@ -358,6 +369,7 @@ public sealed partial class EditorShellViewModel : IDisposable
         {
             IsPlaying = false;
             Animation.SetPlayback(false);
+            PublishPluginPlaybackStateChanged();
             ViewStateChanged?.Invoke(this, EventArgs.Empty);
         }
         SynchronizeAudioPlayback();
@@ -429,7 +441,7 @@ public sealed partial class EditorShellViewModel : IDisposable
     {
         StopPlayback(); playbackTimer.Tick -= PlaybackTick;
         scrubSeek.Dispose();
-        DisposeAudioPlayback(); PosePreview.Dispose(); Workspace.Dispose();
+        DisposeAudioPlayback(); PosePreview.Dispose(); PluginPanels.Dispose(); Workspace.Dispose();
         StyleInspector.Detach();
     }
 }

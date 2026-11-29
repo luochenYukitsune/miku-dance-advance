@@ -5,7 +5,7 @@
   "version": "1.0.0",
   "entryAssembly": "Mda.StylePlugin.Endfield.dll",
   "entryType": "Mda.StylePlugin.Endfield.EndfieldStylePlugin",
-  "apiVersion": 1,
+  "apiVersion": 2,
   "minimumHostVersion": "0.1.0",
   "dependencies": [],
   "capabilities": ["rendering.styles"],

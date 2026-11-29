@@ -13,11 +13,20 @@ public sealed record PmaConversionReport(int OmittedLights, int OmittedGroups, b
 public static partial class PmaProjectStore
 {
     public const string ConversionExtensionName = "org.mda.project-conversion";
+    public const string StyleGlobalParametersExtensionName = "org.mda.style-global-parameters";
+    public const string PostProcessStackExtensionName = "org.mda.postprocess-stack";
+    public const string SkyEnvironmentExtensionName = "org.mda.sky-environment";
+    public const string ModernPluginExtensionsName = "org.mda.modern-plugin-extensions";
+    private const string ModernPluginResourcesPrefix = "render-resources/plugins/_modern/";
+    private const string PluginResourcesPrefix = "render-resources/plugins/";
     private const string ClassicToonExtension = "org.mda.classic-toons";
     private const string ClassicToonResources = "render-resources/classic-toons/";
     private static readonly PmaContentSelection ModernFeatures = new(
-        ["org.mda.model-material-bindings"], ["render-resources/material-bindings/", "render-resources/generated-materials/",
-            "render-resources/generated-styles/"], retainNativeLighting: false, retainModelPurposes: false, retainRenderingStyles: false);
+        ["org.mda.model-material-bindings", StyleGlobalParametersExtensionName,
+            PostProcessStackExtensionName, SkyEnvironmentExtensionName, ModernPluginExtensionsName],
+        ["render-resources/material-bindings/", "render-resources/generated-materials/",
+            "render-resources/generated-styles/", ModernPluginResourcesPrefix],
+        retainNativeLighting: false, retainModelPurposes: false, retainRenderingStyles: false);
     private static readonly PmaContentSelection ClassicFeatures = new(
         ["org.mda.traditional-accessory-assets", "org.mda.traditional-effect-tree", "org.mda.traditional-effect-project",
             "org.mda.traditional-emm", ClassicToonExtension], ["render-resources/traditional/accessory-assets/",
@@ -86,6 +95,8 @@ public static partial class PmaProjectStore
             var files = sourceManifest.Files.ToDictionary(file => file.Path, StringComparer.OrdinalIgnoreCase);
             var manifest = sourceManifest with { Format = PackageFormat(targetKind),
                 OptionalExtensions = new(sourceManifest.OptionalExtensions, StringComparer.Ordinal) };
+            var effectiveModern = sourceKind == PmaPackageKind.Modern
+                ? BuildEffectiveModernSelection(sourceManifest.OptionalExtensions) : null;
             var report = ProjectEngineData(manifest, files, project["layout"]!.AsObject(), stage, sourceKind, targetKind, limits, cancellationToken);
             var convertedDocument = JsonSerializer.SerializeToElement(project);
             int accessories = SceneAnimationProjectStore.ValidatePackageDocument(convertedDocument, projectPath);
@@ -99,7 +110,7 @@ public static partial class PmaProjectStore
             manifest = manifest with { Files = files.Values.ToArray() };
             ValidateProjectReferences(stage, manifest, limits);
             if (targetKind == PmaPackageKind.Classic)
-                ValidateContentSelection(convertedDocument, manifest, ModernFeatures);
+                ValidateContentSelection(convertedDocument, manifest, effectiveModern ?? ModernFeatures);
             var sources = files.Values.DistinctBy(file => file.Sha256)
                 .ToDictionary(file => file.Sha256, file => Path.Combine(stage, file.Path), StringComparer.Ordinal);
             WriteArchive(temporary, manifest, sources, limits, targetKind, cancellationToken);
@@ -155,8 +166,8 @@ public static partial class PmaProjectStore
         string stage, PmaPackageKind sourceKind, PmaPackageKind targetKind, PmaLoadOptions limits, CancellationToken token)
     {
         bool modern = sourceKind == PmaPackageKind.Modern;
-        var excluded = modern ? ModernFeatures : ClassicFeatures;
         var extensions = manifest.OptionalExtensions;
+        var excluded = modern ? BuildEffectiveModernSelection(extensions) : ClassicFeatures;
         var archiveIds = new List<Guid>();
         if (extensions.Remove(ConversionExtensionName, out var indexElement))
         {
@@ -214,7 +225,7 @@ public static partial class PmaProjectStore
                 archive.Extensions is null || archive.Resources is null || archive.Format != Format && archive.Format != PmcProjectStore.Format)
                 throw new InvalidDataException("Invalid project conversion archive.");
             if (archive.Format != PackageFormat(targetKind)) continue;
-            var feature = targetKind == PmaPackageKind.Modern ? ModernFeatures : ClassicFeatures;
+            var feature = targetKind == PmaPackageKind.Modern ? BuildEffectiveModernSelection(archive.Extensions) : ClassicFeatures;
             if (archive.Extensions.Keys.Any(key => !feature.ExcludesExtension(key)) || archive.Resources.Any(p => !feature.ExcludesResource(p))
                 || (targetKind == PmaPackageKind.Classic && (archive.Lighting is not null || archive.Purposes.Count != 0)))
                 throw new InvalidDataException("Project archive contains data outside its engine profile.");
@@ -223,7 +234,7 @@ public static partial class PmaProjectStore
             bool overlapsLayout = (archive.Lighting is not null && hasLighting) || actors.Any(actor =>
                 archive.Purposes.ContainsKey(actor["id"]!.GetValue<Guid>()) && HasAuthoredPurpose(actor["purpose"]!.AsObject()));
             if (restored || overlapsLayout || archive.Models.Length != signature.Count || !signature.SetEquals(archive.Models)
-                || archive.Extensions.Keys.Any(extensions.ContainsKey) || archive.Resources.Any(files.ContainsKey))
+                || archive.Extensions.Keys.Any(extensions.ContainsKey) || archive.Resources.Any(p => HasPluginResourceCollision(p, files)))
             { deferred = true; continue; }
             if (archive.Lighting is { } previous)
             {
@@ -271,6 +282,23 @@ public static partial class PmaProjectStore
         extensions.Add(ConversionExtensionName, JsonSerializer.SerializeToElement(new ArchiveIndex(1, archiveIds.ToArray()), Json));
         return new(lights, groups, settings, purposes.Count, archivedExtensions.Keys.Order(StringComparer.Ordinal).ToArray(), resourceNames, restored, deferred);
 
+        static bool HasPluginResourceCollision(string archivedPath, IReadOnlyDictionary<string, FileData> currentFiles)
+        {
+            if (currentFiles.ContainsKey(archivedPath))
+                return true;
+            if (archivedPath.StartsWith(ModernPluginResourcesPrefix, StringComparison.OrdinalIgnoreCase))
+            {
+                string neutralPath = PluginResourcesPrefix + archivedPath[ModernPluginResourcesPrefix.Length..];
+                return currentFiles.ContainsKey(neutralPath);
+            }
+            if (archivedPath.StartsWith(PluginResourcesPrefix, StringComparison.OrdinalIgnoreCase))
+            {
+                string modernPath = ModernPluginResourcesPrefix + archivedPath[PluginResourcesPrefix.Length..];
+                return currentFiles.ContainsKey(modernPath);
+            }
+            return false;
+        }
+
         void RenameResource(string from, string to)
         {
             token.ThrowIfCancellationRequested();
@@ -281,6 +309,77 @@ public static partial class PmaProjectStore
             File.Move(Path.Combine(stage, file.Path), target);
             files.Add(to, file with { Path = to });
         }
+    }
+
+    private static PmaContentSelection BuildEffectiveModernSelection(IReadOnlyDictionary<string, JsonElement> extensions)
+    {
+        var (extraKeys, extraPrefixes) = ParseModernPluginExtensions(extensions);
+        if (extraKeys.Length == 0 && extraPrefixes.Length == 0)
+            return ModernFeatures;
+        return new PmaContentSelection(
+            ModernFeatures.ExcludedExtensionNames.Concat(extraKeys),
+            ModernFeatures.ExcludedResourcePrefixes.Concat(extraPrefixes),
+            retainNativeLighting: false, retainModelPurposes: false, retainRenderingStyles: false);
+    }
+
+    private static (string[] ExtensionKeys, string[] ResourcePrefixes) ParseModernPluginExtensions(
+        IReadOnlyDictionary<string, JsonElement> extensions)
+    {
+        if (!extensions.TryGetValue(ModernPluginExtensionsName, out var element))
+            return ([], []);
+        if (element.ValueKind != JsonValueKind.Object)
+            throw new InvalidDataException("org.mda.modern-plugin-extensions must be a JSON object.");
+        int? version = null;
+        var keys = new List<string>();
+        var prefixes = new List<string>();
+        foreach (var property in element.EnumerateObject())
+        {
+            switch (property.Name)
+            {
+                case "version":
+                    if (property.Value.ValueKind != JsonValueKind.Number || !property.Value.TryGetInt32(out var v) || v != 1)
+                        throw new InvalidDataException("Unsupported org.mda.modern-plugin-extensions version; expected 1.");
+                    version = v;
+                    break;
+                case "extensionKeys":
+                    if (property.Value.ValueKind != JsonValueKind.Array || property.Value.GetArrayLength() > 4096)
+                        throw new InvalidDataException("org.mda.modern-plugin-extensions.extensionKeys must be an array of at most 4096 items.");
+                    foreach (var item in property.Value.EnumerateArray())
+                    {
+                        if (item.ValueKind != JsonValueKind.String)
+                            throw new InvalidDataException("Modern plugin extension key must be a string.");
+                        var key = item.GetString()!;
+                        var firstDot = key.IndexOf('.', 7);
+                        if (!key.StartsWith("plugin.", StringComparison.Ordinal) ||
+                            firstDot <= 7 ||
+                            key.EndsWith('.'))
+                            throw new InvalidDataException($"Modern plugin extension key '{key}' must use 'plugin.<plugin-id>.<key>' format.");
+                        ValidateExtensionName(key);
+                        keys.Add(key);
+                    }
+                    break;
+                case "resourcePrefixes":
+                    if (property.Value.ValueKind != JsonValueKind.Array || property.Value.GetArrayLength() > 4096)
+                        throw new InvalidDataException("org.mda.modern-plugin-extensions.resourcePrefixes must be an array of at most 4096 items.");
+                    foreach (var item in property.Value.EnumerateArray())
+                    {
+                        if (item.ValueKind != JsonValueKind.String)
+                            throw new InvalidDataException("Modern plugin resource prefix must be a string.");
+                        var prefix = item.GetString()!;
+                        if (!prefix.StartsWith(PluginResourcesPrefix, StringComparison.Ordinal) ||
+                            prefix.Length <= PluginResourcesPrefix.Length || !prefix.EndsWith('/'))
+                            throw new InvalidDataException($"Modern plugin resource prefix '{prefix}' must stay under 'render-resources/plugins/' and end with '/'.");
+                        PmaAdditionalResources.ValidatePath(prefix + "_");
+                        prefixes.Add(prefix);
+                    }
+                    break;
+                default:
+                    throw new InvalidDataException($"Unknown property '{property.Name}' in org.mda.modern-plugin-extensions.");
+            }
+        }
+        if (version != 1)
+            throw new InvalidDataException("org.mda.modern-plugin-extensions requires version 1.");
+        return (keys.ToArray(), prefixes.ToArray());
     }
 
     private static bool HasAuthoredPurpose(JsonObject purpose) => purpose["environmentIndoor"] is not null
