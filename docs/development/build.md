@@ -71,7 +71,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/verify-bundled-plugi
 ### 3.2 测试并行与串行约定
 
 - **非 GPU 单元测试（可多项目并行）**：不带 `Category=Gpu` 的测试（如 `Mmd.Modern.Plugins.Tests`、`Mmd.Modern.Application.Tests`、`Mmd.Modern.ViewOutput.Tests` 以及 `Mmd.Modern.PluginApi2.E2E.Tests` 的 `--filter "Category!=Gpu"`）支持多项目并行跑，能大幅缩短回归时间。
-- **GPU 测试（必须静默串行）**：新增或修改任何涉及 D3D12 设备的测试都须标注 `[Trait("Category", "Gpu")]`（避免无显卡 CI 运行器报错）。本地跑 GPU 测试（如 `Mmd.Modern.PluginApi2.E2E.Tests` 的 `--filter "Category=Gpu"` 或 `Mmd.Modern.Tests` 的 GPU 套件）时请保持单进程串行，不要多个进程同时抢同一张显卡。若本机未配置可选厂商超分运行库（FSR／XeSS／DLSS）或无 Windows 符号链接权限，对应已知基线项会在结果中单独报错，可与基线对比确认。
+- **GPU 测试（必须静默串行）**：新增或修改任何涉及 D3D12 设备的测试都须标注 `[Trait("Category", "Gpu")]`（避免无显卡 CI 运行器报错）。注意 `Mmd.Modern.Tests` 中部分 GPU 测试类未加入串行集合，本地直接跑 `Mmd.Modern.Tests` 的 GPU 套件时须显式传 `-parallel none`（如 `Mmd.Modern.Tests.exe -parallel none -trait "Category=Gpu"`），同时不要多个进程同时抢同一张显卡。若本机未配置可选厂商超分运行库（FSR／XeSS／DLSS）或无 Windows 符号链接权限，对应已知基线项会在结果中单独报错，可与基线对比确认。
 
 ---
 
@@ -79,11 +79,11 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/verify-bundled-plugi
 
 ### 4.1 Bullet 刚体与软体物理库
 
-两个 Bullet 原生库使用 [Zig](https://ziglang.org/download/) `0.16.0` 通过仓库内的 Python 脚本编译。调用时请显式传入 `--compiler` 指向本机 `zig.exe`（`--compiler` 专门接收 `zig.exe`，不要传成 `cl.exe` 或 `clang++.exe`）：
+两个 Bullet 原生库使用 [Zig](https://ziglang.org/download/) `0.16.0` 通过仓库内的 Python 脚本编译。调用时请显式传入 `--compiler` 指向本机 `zig.exe`（`--compiler` 专门接收 `zig.exe`，不要传成 `cl.exe` 或 `clang++.exe`）；输出路径与 `src/Mmd.Modern.Physics.Bullet/Mmd.Modern.Physics.Bullet.csproj` 默认查找路径一致，也可用 `-p:BulletNativeLibrary=...` 和 `-p:SoftBodyNativeLibrary=...` 在构建时覆盖：
 
 ```powershell
-python scripts/build-bullet.py --compiler C:/tools/zig/zig.exe --output ../.dev-cache/bullet-rigid/mmd_bullet.dll
-python scripts/build-bullet-soft.py --compiler C:/tools/zig/zig.exe --output ../.dev-cache/bullet-soft/mmd_bullet_soft.dll
+python scripts/build-bullet.py --compiler C:/tools/zig/zig.exe --output ../.dev-cache/bullet-opt-20261120/rigid/mmd_bullet.dll
+python scripts/build-bullet-soft.py --compiler C:/tools/zig/zig.exe --output ../.dev-cache/bullet-opt-20261120/soft/mmd_bullet_soft.dll
 ```
 
 两个脚本固定传入 `-target x86_64-windows-gnu -mcpu=baseline`，避免编译机开启高级指令集导致其他 CPU 加载报错 `0x8007045A`。DLL 生成后重新执行一次托管构建，项目会自动把它们复制到程序输出目录。

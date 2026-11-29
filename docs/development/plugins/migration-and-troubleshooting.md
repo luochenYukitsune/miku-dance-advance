@@ -50,10 +50,10 @@ public sealed class NewCommand : IPluginCommand
 
 ### 加载阶段
 
-- **“Plugin API version 1 is incompatible with host API version 2.”**
-  `mda-plugin.json` 还是 `"apiVersion": 1`，或者插件程序集链接了旧版 `Contracts`。把清单改成 `"apiVersion": 2`，补充必填 `"capabilities"` 并重新编译。
-- **插件列表报错 `InvalidCastException` / `MissingMethodException` / 找不到 `IMdaPlugin`**
-  90% 是发布目录里带上了重复的 `Mmd.Modern.Plugins.Contracts.dll`。打开插件 `.csproj`，确认 `<ProjectReference ... Private="false" />` 已设置，删掉发布目录里多余的契约 DLL 后重新打包。
+- **“Unsupported plugin apiVersion; expected 2 (API 1 is not supported).”**
+  `mda-plugin.json` 还是 `"apiVersion": 1`。把清单改成 `"apiVersion": 2`，补充必填 `"capabilities"` 并重新编译至 `Contracts 2.0.0.0`。
+- **插件启用报错 `FileLoadException: Plugin contract assembly 'Mmd.Modern.Plugins.Contracts' has an incompatible identity.` 或 `InvalidDataException: entryType ...`**
+  宿主加载器 `PluginLoadContext` 会优先返回默认上下文里共享的 `Mmd.Modern.Plugins.Contracts` 并核对版本与公钥标记；如果插件是用旧版 `1.0.0.0` 契约编出来的，或入口类型不是 `public`、非抽象、带无参构造函数的 `IMdaPlugin`，启用就会直接失败。检查插件项目引用是否指向 `2.0.0.0` 契约并保持 `Private="false"`，再核对插件管理窗口详情框里的实际异常与 `entryType` 拼写。
 - **ZIP 导入直接提示格式或结构无效**
   检查三件事：`mda-plugin.json` 是否为 UTF-8 无 BOM；ZIP 里是否只有一个顶层文件夹（或者直接放根目录），不要在顶层文件夹外面再放 `README.txt`；ZIP 内不能包含 `..` 路径穿越或超过 2048 个条目。
 - **声明了 `providesStyles` 却校验失败**

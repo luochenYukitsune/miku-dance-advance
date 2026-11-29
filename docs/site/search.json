@@ -13,7 +13,7 @@ layout: null
     {
       "title": {{ p.title | jsonify }},
       "url": {{ p.url | replace: 'index.html', '' | relative_url | jsonify }},
-      "content": {{ p.content | strip_html | normalize_whitespace | truncate: 3600 | jsonify }}
+      "content": {{ p.content | strip_html | normalize_whitespace | jsonify }}
     }
   {% endif %}
 {% endfor %}

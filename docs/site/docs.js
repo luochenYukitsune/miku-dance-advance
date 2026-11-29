@@ -136,18 +136,30 @@
   var scriptEl = document.querySelector('script[data-search-url]');
   var searchUrl = scriptEl ? scriptEl.getAttribute('data-search-url') : '';
   var searchDocs = null;
+  var searchLoadFailed = false;
   var activeResultIdx = -1;
 
   function loadIndex() {
     if (searchDocs) return Promise.resolve(searchDocs);
-    if (!searchUrl) return Promise.resolve([]);
+    if (!searchUrl) {
+      searchLoadFailed = true;
+      return Promise.resolve([]);
+    }
+    searchLoadFailed = false;
     return fetch(searchUrl)
-      .then(function (r) { return r.json(); })
+      .then(function (r) {
+        if (!r.ok) throw new Error('HTTP ' + r.status);
+        return r.json();
+      })
       .then(function (data) {
-        searchDocs = Array.isArray(data) ? data : [];
+        if (!Array.isArray(data)) throw new Error('Invalid search index');
+        searchDocs = data;
         return searchDocs;
       })
-      .catch(function () { return []; });
+      .catch(function () {
+        searchLoadFailed = true;
+        return [];
+      });
   }
 
   function escapeHtml(s) {
@@ -158,6 +170,11 @@
 
   function renderResults(query) {
     if (!searchResults) return;
+    if (searchLoadFailed) {
+      searchResults.innerHTML = '<p class="search-empty">搜索索引加载失败，请刷新页面后再试。</p>';
+      activeResultIdx = -1;
+      return;
+    }
     var q = (query || '').trim().toLowerCase();
     activeResultIdx = -1;
     if (!q) {
@@ -210,9 +227,9 @@
     document.body.style.overflow = 'hidden';
     searchInput.value = '';
     searchResults.innerHTML = '<p class="search-empty">正在加载索引…</p>';
+    searchInput.focus();
     loadIndex().then(function () {
-      renderResults('');
-      searchInput.focus();
+      renderResults(searchInput.value);
     });
   }
 

@@ -13,27 +13,27 @@ title: 插件开发总览（API 2）
 如果你是第一次写 MDA 插件，建议先看“快速上手与打包”，跑通一个最小插件，再按需要查阅对应能力域的专题：
 
 <div class="card-grid">
-  <a class="doc-card" href="plugins/quickstart.md">
+  <a class="doc-card" href="plugins/quickstart.html">
     <strong>1. 快速上手与打包</strong>
     <span>建立项目、配置共享契约、编写入口与命令、publish 打包 ZIP 以及日志调试。</span>
   </a>
-  <a class="doc-card" href="plugins/workspace-and-storage.md">
+  <a class="doc-card" href="plugins/workspace-and-storage.html">
     <strong>2. 工程操控、事件与存储</strong>
     <span>不可变快照、UI 线程撤销事务、11 类事件订阅、独立设置与工程扩展存储。</span>
   </a>
-  <a class="doc-card" href="plugins/ui-and-menus.md">
+  <a class="doc-card" href="plugins/ui-and-menus.html">
     <strong>3. 命令、菜单与界面控件</strong>
     <span>13 个菜单挂点、19 种声明式控件、右栏聚合页签、弹出工具窗与宿主交互弹窗。</span>
   </a>
-  <a class="doc-card" href="plugins/rendering-d3d12.md">
+  <a class="doc-card" href="plugins/rendering-d3d12.html">
     <strong>4. D3D12 渲染扩展</strong>
     <span>表面画风与顶点/描边钩子、4 挂点后处理效果栈、可选天空与环境光 IBL。</span>
   </a>
-  <a class="doc-card" href="plugins/io-and-export.md">
+  <a class="doc-card" href="plugins/io-and-export.html">
     <strong>5. 导入导出与离线渲染</strong>
     <span>自定义格式读写、离线逐帧像素缓冲与骨骼元数据钩子、自定义输出封装器。</span>
   </a>
-  <a class="doc-card" href="plugins/migration-and-troubleshooting.md">
+  <a class="doc-card" href="plugins/migration-and-troubleshooting.html">
     <strong>6. 从 API 1 迁移与排错</strong>
     <span>API 1 到 API 2 逐项变更对照，以及加载失败、权限异常与着色器报错排查。</span>
   </a>

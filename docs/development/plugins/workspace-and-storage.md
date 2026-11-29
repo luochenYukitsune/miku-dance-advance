@@ -10,7 +10,7 @@ title: 工程操控、事件与存储
 
 ## 1. 读取工程与场景：不可变快照
 
-在清单中声明 `"workspace.read"` 后，就可以通过 `context.Services.GetService<IWorkspaceService>()` 获取工作区服务。
+在清单中声明 `"workspace.read"` 后，就可以在 `StartAsync(IPluginContext context, ...)` 里通过 `context.Services.GetService<IWorkspaceService>()` 获取工作区服务（并在插件或命令里保存下来，不要在 `ExecuteAsync` 的 `PluginCommandContext` 上访问 `Services` 或 `Log`）。
 
 读取端提供三个异步方法，返回全部都是线程安全的不可变 `record` 快照，拿出来后可以在任何后台线程安全遍历，不用担心播放或用户操作时集合被改乱：
 
@@ -19,7 +19,9 @@ title: 工程操控、事件与存储
 - `Task<SceneTracksSnapshot> GetSceneTracksAsync(CancellationToken ct = default)`：按需读取场景级的相机、主光和自阴影关键帧轨道。
 
 ```csharp
-var workspace = context.Services.GetService<IWorkspaceService>();
+// 在 StartAsync 中通过 IPluginContext 解析并传入命令或面板实例：
+// var workspace = pluginContext.Services.GetService<IWorkspaceService>();
+// var log = pluginContext.Log;
 WorkspaceSnapshot snap = await workspace.GetSnapshotAsync(ct);
 
 if (!snap.HasProject)
@@ -29,7 +31,7 @@ foreach (ModelSnapshot model in snap.Scene.Models)
 {
     // 只读遍历骨骼、材质、当前姿态草稿与关键帧数量
     int totalBoneKeys = model.Bones.Sum(b => b.KeyframeCount);
-    context.Log.Write(PluginLogLevel.Info, $"{model.Name}: 材质 {model.Materials.Count}，骨骼关键帧 {totalBoneKeys}");
+    log.Write(PluginLogLevel.Info, $"{model.Name}: 材质 {model.Materials.Count}，骨骼关键帧 {totalBoneKeys}");
 }
 ```
 

@@ -10,16 +10,17 @@ title: 快速上手与打包
 
 ## 1. 创建项目并配置共享契约
 
-先准备一个类库项目（目标框架与宿主一致，当前为 `net10.0`），并引用仓库里的 `Mmd.Modern.Plugins.Contracts`。
+先在仓库的 `examples/Example.HelloApi2/` 目录下建立 `Example.HelloApi2.csproj`（目标框架与宿主一致，当前为 `net10.0`；项目文件名保持与 `mda-plugin.json` 中 `entryAssembly` 同名，或显式设置 `<AssemblyName>Example.HelloApi2</AssemblyName>`），并引用仓库里的 `Mmd.Modern.Plugins.Contracts`。如果你在仓库外部建立独立解决方案开发插件，请把下方 `<ProjectReference>` 的相对路径改为指向本机检出的 `Mmd.Modern.Plugins.Contracts.csproj` 实际路径。
 
-**最重要的一条 `.csproj` 规则**：引用 `Mmd.Modern.Plugins.Contracts` 时必须加上 `Private="false"`（或 `<ExcludeAssets>runtime</ExcludeAssets>`），并且开启 `<GenerateDependencyFile>true</GenerateDependencyFile>`。原因在于宿主和插件必须共享默认加载上下文里的同一份契约类型身份——如果发布目录里多复制了一份 `Mmd.Modern.Plugins.Contracts.dll`，CLR 会把两边视为不同程序集里的两个同名接口，导致加载失败。
+**最重要的一条 `.csproj` 规则**：引用 `Mmd.Modern.Plugins.Contracts` 时必须加上 `Private="false"`（或 `<ExcludeAssets>runtime</ExcludeAssets>`），并且开启 `<GenerateDependencyFile>true</GenerateDependencyFile>`。原因在于宿主和插件必须共享默认加载上下文里的同一份契约类型身份——确保输出目录与宿主共享契约版本。
 
-如果你在仓库外部建立独立解决方案开发插件，不想受仓库根目录 NuGet 锁文件检查约束，可以把 `<RestorePackagesWithLockFile>false</RestorePackagesWithLockFile>` 一并加上：
+如果独立项目不想受仓库根目录 NuGet 锁文件检查约束，可以把 `<RestorePackagesWithLockFile>false</RestorePackagesWithLockFile>` 一并加上：
 
 ```xml
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <TargetFramework>net10.0</TargetFramework>
+    <AssemblyName>Example.HelloApi2</AssemblyName>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <Version>1.0.0</Version>
@@ -28,7 +29,7 @@ title: 快速上手与打包
   </PropertyGroup>
 
   <ItemGroup>
-    <ProjectReference Include="..\..\src\Mmd.Modern.Plugins.Contracts\Mmd.Modern.Plugins.Contracts.csproj"
+    <ProjectReference Include="../../src/Mmd.Modern.Plugins.Contracts/Mmd.Modern.Plugins.Contracts.csproj"
                       Private="false" />
     <None Update="mda-plugin.json"
           CopyToOutputDirectory="PreserveNewest"
