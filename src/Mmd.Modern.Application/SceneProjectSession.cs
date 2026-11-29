@@ -33,6 +33,9 @@ public sealed partial class SceneProjectEdit
         OutsideParents.RemoveAll(p => p.ObjectId == id || p.ParentObjectId == id);
         RenderingStyleState = RenderingStyleState.RemoveObject(id);
     }
+
+    public static SceneProjectEdit CreateEmpty(ProjectSettings? settings = null)
+        => new(new SceneCompositionEditor(), new SceneLightingEditor(), [], [], null, settings ?? new ProjectSettings(), []);
 }
 
 /// <summary>Single-owner project transaction boundary. Layout, lighting, animation, media and settings
@@ -164,6 +167,44 @@ public sealed partial class SceneProjectSession : IDisposable
         }
         finally { editing = false; }
     }
+    public sealed class EditRollbackToken
+    {
+        internal EditRollbackToken(object snapshot) => Snapshot = snapshot;
+        internal object Snapshot { get; }
+    }
+
+    public EditRollbackToken CaptureEditRollbackToken()
+    {
+        RequireIdle();
+        return new(redo.ToArray());
+    }
+
+    public void RollbackLastEdit(EditRollbackToken rollbackToken, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(rollbackToken);
+        if (rollbackToken.Snapshot is not Content[] redoSnapshot)
+            throw new ArgumentException("Invalid edit rollback token.", nameof(rollbackToken));
+        RequireIdle();
+        cancellationToken.ThrowIfCancellationRequested();
+        if (!undo.TryPeek(out var previous)) return;
+        if (ReferenceEquals(previous.AnimationIdentity, content.AnimationIdentity))
+        {
+            animation.UpdateLighting(previous.Lighting.Snapshot, cancellationToken);
+            undo.Pop();
+            content = previous;
+        }
+        else
+        {
+            var candidate = Prepare(previous, animation.CurrentFrame, cancellationToken);
+            undo.Pop();
+            Publish(previous, candidate);
+        }
+        redo.Clear();
+        for (int i = redoSnapshot.Length - 1; i >= 0; i--)
+            redo.Push(redoSnapshot[i]);
+        stateEpoch++;
+    }
+
     public bool Undo(CancellationToken cancellationToken = default) => Restore(undo, redo, cancellationToken);
     public bool Redo(CancellationToken cancellationToken = default) => Restore(redo, undo, cancellationToken);
     private bool Restore(Stack<Content> source, Stack<Content> destination, CancellationToken token)
@@ -278,6 +319,11 @@ public sealed partial class SceneProjectSession : IDisposable
     }
     private static SceneProjectEdit ToEdit(Content state) => new(Clone(state.Composition), Clone(state.Lighting),
         state.Motions, state.Parents, state.SceneMotion, state.Settings, state.Media, state.PmmControls, state.Accessories) { RenderingStyleState = state.RenderingStyles };
+    public SceneProjectEdit CreateDetachedEdit()
+    {
+        RequireIdle();
+        return ToEdit(content);
+    }
     private static Content Freeze(SceneProjectEdit edit)
     {
         ArgumentNullException.ThrowIfNull(edit.Settings); edit.Settings.Validate();

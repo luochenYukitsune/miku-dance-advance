@@ -1,0 +1,112 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <IsTestProject>true</IsTestProject>
+    <OutputType>Exe</OutputType>
+    <RestorePackagesWithLockFile>false</RestorePackagesWithLockFile>
+    <MdaStageBundledStylePlugins Condition="'$(MdaStageBundledStylePlugins)' == ''">true</MdaStageBundledStylePlugins>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../src/Mmd.Modern.Core/Mmd.Modern.Core.csproj" />
+    <ProjectReference Include="../../src/Mmd.Modern.Formats/Mmd.Modern.Formats.csproj" />
+    <ProjectReference Include="../../src/Mmd.Modern.Animation/Mmd.Modern.Animation.csproj" />
+    <ProjectReference Include="../../src/Mmd.Modern.Physics/Mmd.Modern.Physics.csproj" />
+    <ProjectReference Include="../../src/Mmd.Modern.Application/Mmd.Modern.Application.csproj" />
+    <ProjectReference Include="../../src/Mmd.Modern.Plugins.Contracts/Mmd.Modern.Plugins.Contracts.csproj" />
+    <ProjectReference Include="../../src/Mmd.Modern.Plugins/Mmd.Modern.Plugins.csproj" />
+    <ProjectReference Include="../../src/Mmd.Modern.Rendering.D3D12/Mmd.Modern.Rendering.D3D12.csproj" />
+    <ProjectReference Include="../../src/Mmd.Modern.ViewOutput/Mmd.Modern.ViewOutput.csproj" />
+    <ProjectReference Include="../../src/Mmd.Modern.ViewOutput.D3D12/Mmd.Modern.ViewOutput.D3D12.csproj" />
+    <ProjectReference Include="../../src/Mmd.Modern.Rendering.D3D9.Compatibility/Mmd.Modern.Rendering.D3D9.Compatibility.csproj" />
+    <ProjectReference Include="../../src/Mmd.Modern.ViewOutput.D3D9.Compatibility/Mmd.Modern.ViewOutput.D3D9.Compatibility.csproj" />
+    <ProjectReference Include="../../src/Mmd.Modern.App/Mmd.Modern.App.csproj" />
+    <PackageReference Include="Avalonia.Headless" Version="$(AvaloniaVersion)" />
+    <PackageReference Include="xunit.v3" Version="3.2.2" />
+    <PackageReference Include="xunit.runner.visualstudio" Version="3.1.5" PrivateAssets="all" />
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="18.0.1" />
+  </ItemGroup>
+  <ItemGroup>
+    <Content Include="xunit.runner.json" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+  <ItemGroup>
+    <_TestStylePlugin Include="../../src/Mda.StylePlugin.Genshin/Mda.StylePlugin.Genshin.csproj"
+                      PluginId="mda.style.genshin"
+                      ProjectName="Mda.StylePlugin.Genshin"
+                      StageDir="plugins"
+                      HasLockFile="true" />
+    <_TestStylePlugin Include="../../src/Mda.StylePlugin.StarRail/Mda.StylePlugin.StarRail.csproj"
+                      PluginId="mda.style.star-rail"
+                      ProjectName="Mda.StylePlugin.StarRail"
+                      StageDir="plugins"
+                      HasLockFile="true" />
+    <_TestStylePlugin Include="../../src/Mda.StylePlugin.WutheringWaves/Mda.StylePlugin.WutheringWaves.csproj"
+                      PluginId="mda.style.wuthering-waves"
+                      ProjectName="Mda.StylePlugin.WutheringWaves"
+                      StageDir="plugins"
+                      HasLockFile="true" />
+    <_TestStylePlugin Include="../../src/Mda.StylePlugin.Endfield/Mda.StylePlugin.Endfield.csproj"
+                      PluginId="mda.style.endfield"
+                      ProjectName="Mda.StylePlugin.Endfield"
+                      StageDir="plugins"
+                      HasLockFile="true" />
+    <_TestStylePlugin Include="../../examples/Mda.HelloPlugin/Mda.HelloPlugin.csproj"
+                      PluginId="mda.hello"
+                      ProjectName="Mda.HelloPlugin"
+                      StageDir="ExampleHelloPlugins"
+                      HasLockFile="true" />
+    <_TestStylePlugin Include="../../examples/Mda.CustomStylePlugin/Mda.CustomStylePlugin.csproj"
+                      PluginId="mda.style.custom-ink-cel"
+                      ProjectName="Mda.CustomStylePlugin"
+                      StageDir="ExampleStylePlugins"
+                      HasLockFile="true" />
+    <_TestStylePlugin Include="../../examples/Mda.Api2ShowcasePlugin/Mda.Api2ShowcasePlugin.csproj"
+                      PluginId="mda.examples.api2-showcase"
+                      ProjectName="Mda.Api2ShowcasePlugin"
+                      StageDir="ExampleShowcasePlugins"
+                      HasLockFile="false" />
+  </ItemGroup>
+  <Target Name="_BuildStylePluginsForTests"
+          Condition="'$(DesignTimeBuild)' != 'true' and '$(MdaStageBundledStylePlugins)' == 'true'">
+    <PropertyGroup>
+      <_PluginPlatformSegment Condition="'$(Platform)' != '' and '$(Platform)' != 'AnyCPU' and '$(Platform)' != 'Any CPU'">$(Platform)/</_PluginPlatformSegment>
+    </PropertyGroup>
+    <ItemGroup>
+      <_TestStylePluginToRestoreLocked Include="@(_TestStylePlugin)"
+                                       Condition="'%(HasLockFile)' == 'true' and !Exists('$(ModernCacheRoot)/obj/%(ProjectName)/project.assets.json')" />
+      <_TestStylePluginToRestoreUnlocked Include="@(_TestStylePlugin)"
+                                         Condition="'%(HasLockFile)' != 'true' and !Exists('$(ModernCacheRoot)/obj/%(ProjectName)/project.assets.json')" />
+    </ItemGroup>
+    <MSBuild Condition="'@(_TestStylePluginToRestoreLocked)' != ''"
+             Projects="@(_TestStylePluginToRestoreLocked)"
+             Targets="Restore"
+             Properties="Configuration=$(Configuration);Platform=$(Platform);ModernCacheRoot=$(ModernCacheRoot);RestoreLockedMode=true"
+             RemoveProperties="RuntimeIdentifier;SelfContained;PublishSingleFile;PublishReadyToRun;PublishDir;OutDir;OutputPath;TargetDir"
+             BuildInParallel="false" />
+    <MSBuild Condition="'@(_TestStylePluginToRestoreUnlocked)' != ''"
+             Projects="@(_TestStylePluginToRestoreUnlocked)"
+             Targets="Restore"
+             Properties="Configuration=$(Configuration);Platform=$(Platform);ModernCacheRoot=$(ModernCacheRoot);RestoreLockedMode=false"
+             RemoveProperties="RuntimeIdentifier;SelfContained;PublishSingleFile;PublishReadyToRun;PublishDir;OutDir;OutputPath;TargetDir"
+             BuildInParallel="false" />
+    <MSBuild Projects="@(_TestStylePlugin)"
+             Targets="Build"
+             Properties="Configuration=$(Configuration);Platform=$(Platform);ModernCacheRoot=$(ModernCacheRoot)"
+             RemoveProperties="RuntimeIdentifier;SelfContained;PublishSingleFile;PublishReadyToRun;PublishDir;OutDir;OutputPath;TargetDir"
+             BuildInParallel="false" />
+  </Target>
+  <Target Name="_StageStylePluginsForTests"
+          AfterTargets="Build"
+          DependsOnTargets="_BuildStylePluginsForTests"
+          Condition="'$(DesignTimeBuild)' != 'true' and '$(MdaStageBundledStylePlugins)' == 'true'">
+    <PropertyGroup>
+      <_PluginPlatformSegment Condition="'$(Platform)' != '' and '$(Platform)' != 'AnyCPU' and '$(Platform)' != 'Any CPU'">$(Platform)/</_PluginPlatformSegment>
+      <_StageTargetDir>$([MSBuild]::EnsureTrailingSlash('$(TargetDir)'))</_StageTargetDir>
+    </PropertyGroup>
+    <Copy SourceFiles="$(ModernCacheRoot)/bin/%(_TestStylePlugin.ProjectName)/$(_PluginPlatformSegment)$(Configuration)/$(TargetFramework)/%(_TestStylePlugin.ProjectName).dll;$(ModernCacheRoot)/bin/%(_TestStylePlugin.ProjectName)/$(_PluginPlatformSegment)$(Configuration)/$(TargetFramework)/%(_TestStylePlugin.ProjectName).deps.json;$(ModernCacheRoot)/bin/%(_TestStylePlugin.ProjectName)/$(_PluginPlatformSegment)$(Configuration)/$(TargetFramework)/mda-plugin.json"
+          DestinationFolder="$(_StageTargetDir)%(_TestStylePlugin.StageDir)/%(_TestStylePlugin.PluginId)"
+          SkipUnchangedFiles="true" />
+    <ItemGroup>
+      <_StrayTestPluginFiles Include="$(_StageTargetDir)plugins/*/*.pdb;$(_StageTargetDir)plugins/*/Mmd.Modern.Plugins.Contracts.dll;$(_StageTargetDir)ExampleHelloPlugins/*/*.pdb;$(_StageTargetDir)ExampleHelloPlugins/*/Mmd.Modern.Plugins.Contracts.dll;$(_StageTargetDir)ExampleStylePlugins/*/*.pdb;$(_StageTargetDir)ExampleStylePlugins/*/Mmd.Modern.Plugins.Contracts.dll;$(_StageTargetDir)ExampleShowcasePlugins/*/*.pdb;$(_StageTargetDir)ExampleShowcasePlugins/*/Mmd.Modern.Plugins.Contracts.dll" />
+    </ItemGroup>
+    <Delete Files="@(_StrayTestPluginFiles)" />
+  </Target>
+</Project>

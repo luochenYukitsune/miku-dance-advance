@@ -29,13 +29,18 @@ public static class D3D9ClassicProjectStore
     private static readonly string[] ExcludedExtensionNames =
     [
         "org.mmd-modern.rendering-styles",
-        "org.mda.model-material-bindings"
+        "org.mda.model-material-bindings",
+        PmaProjectStore.StyleGlobalParametersExtensionName,
+        PmaProjectStore.PostProcessStackExtensionName,
+        PmaProjectStore.SkyEnvironmentExtensionName,
+        PmaProjectStore.ModernPluginExtensionsName
     ];
     private static readonly string[] ExcludedResourcePrefixes =
     [
         "render-resources/material-bindings/",
         "render-resources/generated-materials/",
-        "render-resources/generated-styles/"
+        "render-resources/generated-styles/",
+        "render-resources/plugins/_modern/"
     ];
 
     /// <summary>Prepares save options before renderer codecs perform their resource-budget checks. Additional

@@ -14,9 +14,12 @@ namespace Mmd.Modern.Plugins;
 public sealed class PluginManager : IAsyncDisposable
 {
     private const int MaximumPlugins = 1024;
+    private static readonly HashSet<string> KnownCapabilities = new(PluginCapabilities.All, StringComparer.Ordinal);
     private readonly PluginHostInfo _host;
     private readonly IReadOnlyDictionary<string, PluginCapability> _capabilities;
+    private readonly IReadOnlyDictionary<Type, PluginServiceRegistration> _serviceRegistrations;
     private readonly IReadOnlyDictionary<string, Assembly> _sharedAssemblies;
+    private readonly Action<PluginLogEntry>? _logSink;
     private readonly SemaphoreSlim _gate = new(1, 1);
     private readonly PluginExtensionRegistry _registry = new();
     private readonly List<Entry> _activationOrder = [];
@@ -26,28 +29,68 @@ public sealed class PluginManager : IAsyncDisposable
     private bool _disposed;
 
     public PluginManager(PluginHostInfo host, IEnumerable<PluginCapability> capabilities)
+        : this(host, capabilities, services: null, logSink: null)
+    {
+    }
+
+    public PluginManager(
+        PluginHostInfo host,
+        IEnumerable<PluginCapability> capabilities,
+        IEnumerable<PluginServiceRegistration>? services,
+        Action<PluginLogEntry>? logSink = null)
     {
         ArgumentNullException.ThrowIfNull(host);
         ArgumentNullException.ThrowIfNull(host.ApplicationVersion);
         ArgumentNullException.ThrowIfNull(capabilities);
-        if (host.ApiVersion < 1)
-            throw new ArgumentOutOfRangeException(nameof(host), "The host API version must be positive.");
+        if (host.ApiVersion != 2)
+            throw new ArgumentOutOfRangeException(nameof(host), "The host API version must be 2.");
         _host = host;
+        _logSink = logSink;
+
         var capabilityMap = new Dictionary<string, PluginCapability>(StringComparer.Ordinal);
         var sharedAssemblies = new Dictionary<string, Assembly>(StringComparer.OrdinalIgnoreCase);
         AddSharedAssembly(typeof(IMdaPlugin).Assembly, sharedAssemblies);
         foreach (var capability in capabilities)
         {
             ArgumentNullException.ThrowIfNull(capability);
-            ArgumentNullException.ThrowIfNull(capability.ContractType);
             PluginManifest.RequireIdentifier(capability.Id, "host capability id");
-            if (capability.ContractType.IsValueType || capability.ContractType.ContainsGenericParameters)
-                throw new ArgumentException("Capability contracts must be closed reference types.", nameof(capabilities));
+            if (capability.ContractType is not null)
+            {
+                if (capability.ContractType.IsValueType || capability.ContractType.ContainsGenericParameters)
+                    throw new ArgumentException("Capability contracts must be closed reference types.", nameof(capabilities));
+                AddSharedAssembly(capability.ContractType.Assembly, sharedAssemblies);
+            }
             if (!capabilityMap.TryAdd(capability.Id, capability))
                 throw new ArgumentException($"Duplicate host capability '{capability.Id}'.", nameof(capabilities));
-            AddSharedAssembly(capability.ContractType.Assembly, sharedAssemblies);
         }
+
+        var serviceMap = new Dictionary<Type, PluginServiceRegistration>();
+        if (services is not null)
+        {
+            foreach (var registration in services)
+            {
+                ArgumentNullException.ThrowIfNull(registration);
+                ArgumentNullException.ThrowIfNull(registration.ServiceType);
+                ArgumentNullException.ThrowIfNull(registration.RequiredCapabilities);
+                ArgumentNullException.ThrowIfNull(registration.Factory);
+                if (registration.ServiceType.IsValueType || registration.ServiceType.ContainsGenericParameters)
+                    throw new ArgumentException("Service contracts must be closed reference types.", nameof(services));
+                if (registration.RequiredCapabilities.Count == 0)
+                    throw new ArgumentException($"Service '{registration.ServiceType.Name}' must require at least one capability.", nameof(services));
+                foreach (var cap in registration.RequiredCapabilities)
+                {
+                    PluginManifest.RequireIdentifier(cap, "service capability id");
+                    if (!KnownCapabilities.Contains(cap))
+                        throw new ArgumentException($"Unknown plugin capability '{cap}' on service '{registration.ServiceType.Name}'.", nameof(services));
+                }
+                if (!serviceMap.TryAdd(registration.ServiceType, registration))
+                    throw new ArgumentException($"Duplicate host service registration '{registration.ServiceType.FullName}'.", nameof(services));
+                AddSharedAssembly(registration.ServiceType.Assembly, sharedAssemblies);
+            }
+        }
+
         _capabilities = capabilityMap;
+        _serviceRegistrations = serviceMap;
         _sharedAssemblies = sharedAssemblies;
     }
 
@@ -378,6 +421,7 @@ public sealed class PluginManager : IAsyncDisposable
         PluginLoadContext? loadContext = null;
         IMdaPlugin? plugin = null;
         PluginStartContext? context = null;
+        PluginServiceRegistry? services = null;
         try
         {
             var manifest = entry.Manifest!;
@@ -390,11 +434,15 @@ public sealed class PluginManager : IAsyncDisposable
                 throw new InvalidDataException("entryType must be a public, concrete IMdaPlugin implementation.");
             plugin = Activator.CreateInstance(type) as IMdaPlugin
                 ?? throw new InvalidDataException("entryType requires a public parameterless constructor.");
-            context = new PluginStartContext(manifest, _host, _capabilities);
+            services = new PluginServiceRegistry(
+                new PluginServiceScope(manifest.Id, _host, manifest.Capabilities),
+                _serviceRegistrations);
+            var log = new PluginDiagnosticLog(manifest.Id, _logSink);
+            context = new PluginStartContext(manifest, _host, _capabilities, services, log);
             await plugin.StartAsync(context, cancellationToken).ConfigureAwait(false);
             cancellationToken.ThrowIfCancellationRequested();
             _registry.Commit(context.Close(keepRegistrations: true));
-            entry.Runtime = new Runtime(plugin, loadContext);
+            entry.Runtime = new Runtime(plugin, loadContext, services);
             entry.State = PluginState.Active;
             entry.Diagnostic = null;
             _activationOrder.Add(entry);
@@ -406,7 +454,7 @@ public sealed class PluginManager : IAsyncDisposable
             _registry.Remove(entry.Id);
             var diagnostic = exception is OperationCanceledException && cancellationToken.IsCancellationRequested
                 ? "Plugin activation was canceled." : Describe(exception);
-            var cleanup = await CleanupAsync(plugin, loadContext).ConfigureAwait(false);
+            var cleanup = await CleanupAsync(plugin, loadContext, services).ConfigureAwait(false);
             entry.State = PluginState.Failed;
             entry.Diagnostic = Combine(diagnostic, cleanup);
             return Failure(entry.Diagnostic);
@@ -427,13 +475,18 @@ public sealed class PluginManager : IAsyncDisposable
         entry.Runtime = null;
         _activationOrder.Remove(entry);
         _registry.Remove(entry.Id);
-        var diagnostic = runtime is null ? null : await CleanupAsync(runtime.Plugin, runtime.LoadContext).ConfigureAwait(false);
+        var diagnostic = runtime is null
+            ? null
+            : await CleanupAsync(runtime.Plugin, runtime.LoadContext, runtime.Services).ConfigureAwait(false);
         entry.State = diagnostic is null ? PluginState.Disabled : PluginState.Failed;
         entry.Diagnostic = diagnostic;
         return diagnostic;
     }
 
-    private static async Task<string?> CleanupAsync(IMdaPlugin? plugin, PluginLoadContext? loadContext)
+    private static async Task<string?> CleanupAsync(
+        IMdaPlugin? plugin,
+        PluginLoadContext? loadContext,
+        PluginServiceRegistry? services)
     {
         string? diagnostic = null;
         if (plugin is not null)
@@ -442,6 +495,11 @@ public sealed class PluginManager : IAsyncDisposable
             catch (Exception exception) { diagnostic = $"StopAsync failed: {Describe(exception)}"; }
             try { await plugin.DisposeAsync().ConfigureAwait(false); }
             catch (Exception exception) { diagnostic = Combine(diagnostic, $"DisposeAsync failed: {Describe(exception)}"); }
+        }
+        if (services is not null)
+        {
+            try { await services.DisposeAsync().ConfigureAwait(false); }
+            catch (Exception exception) { diagnostic = Combine(diagnostic, $"Service cleanup failed: {Describe(exception)}"); }
         }
         try { loadContext?.Unload(); }
         catch (Exception exception) { diagnostic = Combine(diagnostic, $"Unload request failed: {Describe(exception)}"); }
@@ -493,7 +551,7 @@ public sealed class PluginManager : IAsyncDisposable
     private static PluginOperationResult Success() => new(true);
     private static PluginOperationResult Failure(string? diagnostic) => new(false, diagnostic);
 
-    private sealed record Runtime(IMdaPlugin Plugin, PluginLoadContext LoadContext);
+    private sealed record Runtime(IMdaPlugin Plugin, PluginLoadContext LoadContext, PluginServiceRegistry Services);
 
     private sealed class Entry(string directory, PluginManifest? manifest)
     {

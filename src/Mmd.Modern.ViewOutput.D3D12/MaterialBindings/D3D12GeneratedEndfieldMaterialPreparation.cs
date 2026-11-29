@@ -4,6 +4,7 @@ using System.Text.Json;
 using Mmd.Modern.Core;
 using Mmd.Modern.Plugins.Contracts;
 using Mmd.Modern.Rendering.D3D12;
+using SceneSnapshot = Mmd.Modern.Core.SceneSnapshot;
 
 namespace Mmd.Modern.ViewOutput.D3D12;
 

@@ -1,0 +1,487 @@
+using System.Diagnostics;
+using System.Reflection;
+using System.Runtime.CompilerServices;
+using System.Security.Cryptography;
+using System.Text.Json;
+using Mmd.Modern.Core;
+using Mmd.Modern.Rendering.D3D12;
+using Mmd.Modern.Rendering.D3D9.Compatibility;
+using Mmd.Modern.ViewOutput.D3D12;
+using Mmd.Modern.ViewOutput.D3D9.Compatibility;
+using Xunit;
+
+namespace Mmd.Modern.PluginApi2.E2E.Tests.Harness;
+
+public sealed record SourceIndexVerificationResult(
+    int ExpectedFileCount,
+    int IndexedFileCount,
+    IReadOnlyList<string> CoverageMissing,
+    IReadOnlyList<string> CoverageExtra,
+    IReadOnlyList<string> MissingFromIndex,
+    IReadOnlyList<string> ExtraInIndex,
+    IReadOnlyList<string> MismatchedHashes)
+{
+    public bool IsInSync =>
+        CoverageMissing.Count == 0
+        && CoverageExtra.Count == 0
+        && MissingFromIndex.Count == 0
+        && ExtraInIndex.Count == 0
+        && MismatchedHashes.Count == 0;
+}
+
+public static class RepoGateRunner
+{
+    public static string FindRepoRoot() => FindRepoRootCore();
+
+    private static string FindRepoRootCore([CallerFilePath] string callerFile = "")
+    {
+        var seeds = new[]
+        {
+            AppContext.BaseDirectory,
+            Directory.GetCurrentDirectory(),
+            Path.GetDirectoryName(callerFile) ?? string.Empty
+        };
+        foreach (string seed in seeds)
+        {
+            if (string.IsNullOrWhiteSpace(seed))
+                continue;
+            var dir = new DirectoryInfo(seed);
+            while (dir is not null)
+            {
+                if (File.Exists(Path.Combine(dir.FullName, "Mmd.Modern.slnx")))
+                    return dir.FullName;
+                dir = dir.Parent;
+            }
+        }
+        throw new DirectoryNotFoundException("Could not locate repository root containing Mmd.Modern.slnx.");
+    }
+
+    public static string ResolveAppOutputDirectory(string? configuration = null)
+    {
+        string repoRoot = FindRepoRoot();
+        var configs = new List<string>();
+        if (!string.IsNullOrWhiteSpace(configuration))
+        {
+            configs.Add(configuration);
+        }
+        else
+        {
+            string baseNormalized = AppContext.BaseDirectory.Replace('\\', '/');
+            if (baseNormalized.Contains("/Debug/", StringComparison.OrdinalIgnoreCase))
+            {
+                configs.Add("Debug");
+                configs.Add("Release");
+            }
+            else
+            {
+                configs.Add("Release");
+                configs.Add("Debug");
+            }
+        }
+
+        var cacheRoots = new List<string>();
+        if (Environment.GetEnvironmentVariable("ModernCacheRoot") is { Length: > 0 } envCache)
+            cacheRoots.Add(envCache);
+
+        var inferredCache = TryInferCacheRootFromBaseDirectory();
+        if (!string.IsNullOrWhiteSpace(inferredCache))
+            cacheRoots.Add(inferredCache);
+
+        cacheRoots.Add(Path.GetFullPath(Path.Combine(repoRoot, "..", ".dev-cache", "modern-dotnet")));
+        cacheRoots.Add(Path.GetFullPath(Path.Combine(repoRoot, "..", ".dev-cache", "plugin-api2")));
+
+        var candidates = new List<string>();
+        foreach (string root in cacheRoots.Distinct(StringComparer.OrdinalIgnoreCase))
+        {
+            foreach (string cfg in configs)
+                candidates.Add(Path.Combine(root, "bin", "Mmd.Modern.App", cfg, "net10.0"));
+        }
+
+        foreach (string cfg in configs)
+            candidates.Add(Path.Combine(repoRoot, "src", "Mmd.Modern.App", "bin", cfg, "net10.0"));
+
+        candidates.Add(AppContext.BaseDirectory);
+
+        foreach (string dir in candidates)
+        {
+            if (File.Exists(Path.Combine(dir, "Mmd.Modern.App.dll"))
+                && File.Exists(Path.Combine(dir, "Mmd.Modern.App.runtimeconfig.json")))
+            {
+                return dir;
+            }
+        }
+
+        throw new DirectoryNotFoundException(
+            $"Could not locate built Mmd.Modern.App output directory with Mmd.Modern.App.runtimeconfig.json. Probed: {string.Join("; ", candidates)}");
+    }
+
+    private static string? TryInferCacheRootFromBaseDirectory()
+    {
+        string normalized = Path.GetFullPath(AppContext.BaseDirectory).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        var dir = new DirectoryInfo(normalized);
+        while (dir is not null)
+        {
+            if (string.Equals(dir.Name, "bin", StringComparison.OrdinalIgnoreCase) && dir.Parent is not null)
+                return dir.Parent.FullName;
+            dir = dir.Parent;
+        }
+        return null;
+    }
+
+    public static SourceIndexVerificationResult InspectSourceIndex(bool verifyHashes = true)
+    {
+        string repoRoot = FindRepoRoot();
+        string indexPath = Path.Combine(repoRoot, "src", "SOURCE_INDEX.json");
+        Assert.True(File.Exists(indexPath), $"SOURCE_INDEX.json not found at '{indexPath}'.");
+
+        using var stream = File.OpenRead(indexPath);
+        using var doc = JsonDocument.Parse(stream);
+        var root = doc.RootElement;
+
+        var coverageMissing = new List<string>();
+        var coverageExtra = new List<string>();
+        if (root.TryGetProperty("coverage", out var coverage))
+        {
+            if (coverage.TryGetProperty("missing", out var missingArr) && missingArr.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var item in missingArr.EnumerateArray())
+                    coverageMissing.Add(item.GetString() ?? string.Empty);
+            }
+            if (coverage.TryGetProperty("extra", out var extraArr) && extraArr.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var item in extraArr.EnumerateArray())
+                    coverageExtra.Add(item.GetString() ?? string.Empty);
+            }
+        }
+
+        var diskFiles = EnumerateTrackedSourceFiles(repoRoot);
+        var diskSet = new HashSet<string>(diskFiles, StringComparer.Ordinal);
+        var indexed = new Dictionary<string, (long Bytes, string Sha256)>(StringComparer.Ordinal);
+        foreach (var entry in root.GetProperty("files").EnumerateArray())
+        {
+            string relPath = entry.GetProperty("path").GetString() ?? string.Empty;
+            long bytes = entry.GetProperty("bytes").GetInt64();
+            string sha = entry.GetProperty("sha256").GetString() ?? string.Empty;
+            indexed[relPath] = (bytes, sha);
+        }
+
+        var missingFromIndex = diskFiles.Where(p => !indexed.ContainsKey(p)).ToArray();
+        var extraInIndex = indexed.Keys.Where(p => !diskSet.Contains(p)).OrderBy(static p => p, StringComparer.Ordinal).ToArray();
+        var mismatchedHashes = new List<string>();
+
+        if (verifyHashes)
+        {
+            foreach (string relPath in diskFiles)
+            {
+                if (!indexed.TryGetValue(relPath, out var recorded))
+                    continue;
+
+                string fullPath = Path.Combine(repoRoot, relPath.Replace('/', Path.DirectorySeparatorChar));
+                var info = new FileInfo(fullPath);
+                byte[] hashBytes = SHA256.HashData(File.ReadAllBytes(fullPath));
+                string actualSha = Convert.ToHexStringLower(hashBytes);
+                if (info.Length != recorded.Bytes
+                    || !string.Equals(actualSha, recorded.Sha256, StringComparison.OrdinalIgnoreCase))
+                {
+                    mismatchedHashes.Add(relPath);
+                }
+            }
+        }
+
+        return new SourceIndexVerificationResult(
+            diskFiles.Count,
+            indexed.Count,
+            coverageMissing,
+            coverageExtra,
+            missingFromIndex,
+            extraInIndex,
+            mismatchedHashes);
+    }
+
+    public static void VerifySourceIndex(bool verifyHashes = true)
+    {
+        var result = InspectSourceIndex(verifyHashes);
+        Assert.True(result.CoverageMissing.Count == 0,
+            $"SOURCE_INDEX.json coverage.missing is non-empty: {string.Join(", ", result.CoverageMissing)}");
+        Assert.True(result.CoverageExtra.Count == 0,
+            $"SOURCE_INDEX.json coverage.extra is non-empty: {string.Join(", ", result.CoverageExtra)}");
+        Assert.True(result.MissingFromIndex.Count == 0,
+            $"Files missing from SOURCE_INDEX.json: {string.Join(", ", result.MissingFromIndex)}");
+        Assert.True(result.ExtraInIndex.Count == 0,
+            $"Stale entries in SOURCE_INDEX.json: {string.Join(", ", result.ExtraInIndex)}");
+        Assert.True(result.MismatchedHashes.Count == 0,
+            $"Hash/size mismatches in SOURCE_INDEX.json: {string.Join(", ", result.MismatchedHashes)}");
+    }
+
+    private static IReadOnlyList<string> EnumerateTrackedSourceFiles(string repoRoot)
+    {
+        var results = new List<string>();
+        foreach (string topDir in new[] { "src", "tests", "tools", "examples" })
+        {
+            string rootPath = Path.Combine(repoRoot, topDir);
+            if (!Directory.Exists(rootPath))
+                continue;
+
+            var pending = new Stack<string>();
+            pending.Push(rootPath);
+            while (pending.Count > 0)
+            {
+                string current = pending.Pop();
+                foreach (string subDir in Directory.EnumerateDirectories(current))
+                {
+                    string name = Path.GetFileName(subDir);
+                    if (name.StartsWith('.')
+                        || string.Equals(name, "bin", StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(name, "obj", StringComparison.OrdinalIgnoreCase))
+                    {
+                        continue;
+                    }
+                    string relDir = Path.GetRelativePath(repoRoot, subDir).Replace('\\', '/');
+                    if (string.Equals(relDir, "tools/perf", StringComparison.OrdinalIgnoreCase)
+                        || relDir.StartsWith("tools/perf/", StringComparison.OrdinalIgnoreCase))
+                    {
+                        continue;
+                    }
+                    pending.Push(subDir);
+                }
+
+                foreach (string file in Directory.EnumerateFiles(current))
+                {
+                    string ext = Path.GetExtension(file);
+                    if (!string.Equals(ext, ".cs", StringComparison.OrdinalIgnoreCase)
+                        && !string.Equals(ext, ".csproj", StringComparison.OrdinalIgnoreCase))
+                    {
+                        continue;
+                    }
+                    string rel = Path.GetRelativePath(repoRoot, file).Replace('\\', '/');
+                    if (rel.StartsWith("tools/perf/", StringComparison.OrdinalIgnoreCase))
+                        continue;
+                    results.Add(rel);
+                }
+            }
+        }
+
+        results.Sort(StringComparer.Ordinal);
+        return results;
+    }
+
+    public static bool IsConcretePluginAssemblyName(string name)
+        => name.StartsWith("Mda.StylePlugin.", StringComparison.OrdinalIgnoreCase)
+           || name.StartsWith("Mda.CustomStylePlugin", StringComparison.OrdinalIgnoreCase)
+           || name.StartsWith("Mda.HelloPlugin", StringComparison.OrdinalIgnoreCase)
+           || name.StartsWith("Mda.Api2ShowcasePlugin", StringComparison.OrdinalIgnoreCase);
+
+    public static bool IsForbiddenPluginOrHostAssembly(string name)
+        => name.StartsWith("Mmd.Modern.Plugins", StringComparison.Ordinal)
+           || string.Equals(name, "Mmd.Modern.App", StringComparison.Ordinal)
+           || IsConcretePluginAssemblyName(name);
+
+    public static void VerifyCoreNeutrality()
+    {
+        var coreAssembly = typeof(SceneSnapshot).Assembly;
+        var visited = WalkModernClosure(coreAssembly);
+        foreach (string asmName in visited)
+        {
+            Assert.False(IsForbiddenPluginOrHostAssembly(asmName),
+                $"Mmd.Modern.Core closure must not include '{asmName}'.");
+            Assert.False(asmName.StartsWith("Mmd.Modern.Rendering", StringComparison.Ordinal),
+                $"Mmd.Modern.Core closure must not include rendering assembly '{asmName}'.");
+            Assert.False(asmName.StartsWith("Mmd.Modern.ViewOutput", StringComparison.Ordinal),
+                $"Mmd.Modern.Core closure must not include ViewOutput assembly '{asmName}'.");
+        }
+
+        foreach (var reference in coreAssembly.GetReferencedAssemblies())
+        {
+            string refName = reference.Name ?? "";
+            Assert.False(
+                IsForbiddenPluginOrHostAssembly(refName)
+                || refName.StartsWith("Mmd.Modern.Rendering", StringComparison.Ordinal)
+                || refName.StartsWith("Mmd.Modern.ViewOutput", StringComparison.Ordinal)
+                || refName.StartsWith("Vortice", StringComparison.Ordinal)
+                || refName.StartsWith("Avalonia", StringComparison.Ordinal),
+                $"Mmd.Modern.Core must not reference '{refName}'.");
+        }
+
+        AssertExportedSignaturesExclude(coreAssembly, static asm =>
+            IsForbiddenPluginOrHostAssembly(asm)
+            || asm.StartsWith("Mmd.Modern.Rendering", StringComparison.Ordinal)
+            || asm.StartsWith("Vortice", StringComparison.Ordinal)
+            || asm.StartsWith("Avalonia", StringComparison.Ordinal));
+    }
+
+    public static void VerifyD3D12RenderingDecoupling()
+    {
+        var d3d12Assembly = typeof(D3D12FrameSession).Assembly;
+        var visited = WalkModernClosure(d3d12Assembly);
+        Assert.Contains("Mmd.Modern.Rendering.D3D12", visited);
+
+        foreach (string asmName in visited)
+        {
+            Assert.False(IsForbiddenPluginOrHostAssembly(asmName),
+                $"Mmd.Modern.Rendering.D3D12 closure must not reference '{asmName}'.");
+        }
+
+        AssertExportedSignaturesExclude(d3d12Assembly, IsForbiddenPluginOrHostAssembly);
+    }
+
+    public static void VerifyD3D12ViewOutputBoundary()
+    {
+        var viewRefs = typeof(D3D12ViewRenderer).Assembly
+            .GetReferencedAssemblies()
+            .Select(static a => a.Name ?? "")
+            .ToArray();
+
+        Assert.Contains("Mmd.Modern.Plugins.Contracts", viewRefs);
+        Assert.DoesNotContain("Mmd.Modern.Plugins", viewRefs);
+        Assert.DoesNotContain("Mmd.Modern.App", viewRefs);
+        Assert.DoesNotContain(viewRefs, IsConcretePluginAssemblyName);
+    }
+
+    public static void VerifyClassicIsolation()
+    {
+        var classicRendering = typeof(D3D9SurfaceIsolation).Assembly;
+        var classicViewOutput = typeof(D3D9ClassicProjectStore).Assembly;
+
+        foreach (var asm in new[] { classicRendering, classicViewOutput })
+        {
+            var closure = WalkModernClosure(asm);
+            foreach (string name in closure)
+            {
+                Assert.False(IsForbiddenPluginOrHostAssembly(name),
+                    $"Classic assembly '{asm.GetName().Name}' closure must not include '{name}'.");
+                Assert.False(name.Contains("D3D12", StringComparison.OrdinalIgnoreCase),
+                    $"Classic assembly '{asm.GetName().Name}' closure must not include D3D12 assembly '{name}'.");
+            }
+        }
+    }
+
+    public static void VerifyAppDepsJsonZeroPluginCoupling(string? appDepsPath = null)
+    {
+        appDepsPath ??= Path.Combine(AppContext.BaseDirectory, "Mmd.Modern.App.deps.json");
+        Assert.True(File.Exists(appDepsPath), $"Expected Mmd.Modern.App.deps.json at '{appDepsPath}'.");
+
+        using var stream = File.OpenRead(appDepsPath);
+        using var deps = JsonDocument.Parse(stream);
+        if (deps.RootElement.TryGetProperty("libraries", out var libraries))
+        {
+            foreach (var lib in libraries.EnumerateObject())
+                Assert.False(IsConcretePluginAssemblyName(lib.Name),
+                    $"Mmd.Modern.App.deps.json must not reference plugin library '{lib.Name}'.");
+        }
+        if (deps.RootElement.TryGetProperty("targets", out var targets))
+        {
+            foreach (var target in targets.EnumerateObject())
+            {
+                foreach (var entry in target.Value.EnumerateObject())
+                    Assert.False(IsConcretePluginAssemblyName(entry.Name),
+                        $"Mmd.Modern.App.deps.json target '{target.Name}' must not reference '{entry.Name}'.");
+            }
+        }
+    }
+
+    public static async Task<(int ExitCode, string StdOut, string StdErr)> RunCheckLocalizationAsync(CancellationToken cancellationToken = default)
+    {
+        string repoRoot = FindRepoRoot();
+        string scriptPath = Path.Combine(repoRoot, "scripts", "check-localization.py");
+        return await RunProcessAsync("python", $"\"{scriptPath}\"", repoRoot, cancellationToken).ConfigureAwait(false);
+    }
+
+    public static async Task<(int ExitCode, string StdOut, string StdErr)> RunVerifyBundledPluginsAsync(
+        string appDirectory,
+        bool skipRuntimeLoad = false,
+        string? workDirectory = null,
+        CancellationToken cancellationToken = default)
+    {
+        string repoRoot = FindRepoRoot();
+        string scriptPath = Path.Combine(repoRoot, "scripts", "verify-bundled-plugins.ps1");
+        string args = $"-NoProfile -ExecutionPolicy Bypass -File \"{scriptPath}\" -AppDirectory \"{appDirectory}\"";
+        if (skipRuntimeLoad)
+            args += " -SkipRuntimeLoad";
+        if (!string.IsNullOrWhiteSpace(workDirectory))
+            args += $" -WorkDirectory \"{workDirectory}\"";
+        return await RunProcessAsync("powershell", args, repoRoot, cancellationToken).ConfigureAwait(false);
+    }
+
+    private static HashSet<string> WalkModernClosure(Assembly root)
+    {
+        var pending = new Queue<Assembly>([root]);
+        var visited = new HashSet<string>(StringComparer.Ordinal);
+        while (pending.Count > 0)
+        {
+            var assembly = pending.Dequeue();
+            string name = assembly.GetName().Name ?? "";
+            if (!visited.Add(name))
+                continue;
+
+            foreach (var reference in assembly.GetReferencedAssemblies())
+            {
+                string refName = reference.Name ?? "";
+                if (IsForbiddenPluginOrHostAssembly(refName))
+                    visited.Add(refName);
+                else if (refName.StartsWith("Mmd.Modern.", StringComparison.Ordinal))
+                    pending.Enqueue(Assembly.Load(reference));
+            }
+        }
+        return visited;
+    }
+
+    private static void AssertExportedSignaturesExclude(Assembly assembly, Func<string, bool> isForbiddenAssembly)
+    {
+        foreach (var type in assembly.GetExportedTypes())
+        {
+            CheckType(type, isForbiddenAssembly);
+            foreach (var method in type.GetMethods(BindingFlags.Public | BindingFlags.Instance | BindingFlags.Static | BindingFlags.DeclaredOnly))
+            {
+                CheckType(method.ReturnType, isForbiddenAssembly);
+                foreach (var param in method.GetParameters())
+                    CheckType(param.ParameterType, isForbiddenAssembly);
+            }
+            foreach (var ctor in type.GetConstructors())
+            {
+                foreach (var param in ctor.GetParameters())
+                    CheckType(param.ParameterType, isForbiddenAssembly);
+            }
+            foreach (var prop in type.GetProperties())
+                CheckType(prop.PropertyType, isForbiddenAssembly);
+            foreach (var field in type.GetFields())
+                CheckType(field.FieldType, isForbiddenAssembly);
+        }
+
+        static void CheckType(Type type, Func<string, bool> isForbidden)
+        {
+            string asmName = type.Assembly.GetName().Name ?? "";
+            Assert.False(isForbidden(asmName),
+                $"Public type '{type.FullName}' leaks forbidden assembly '{asmName}'.");
+            if (type.HasElementType && type.GetElementType() is { } elem)
+                CheckType(elem, isForbidden);
+            if (type.IsGenericType)
+            {
+                foreach (var arg in type.GetGenericArguments())
+                    CheckType(arg, isForbidden);
+            }
+        }
+    }
+
+    private static async Task<(int ExitCode, string StdOut, string StdErr)> RunProcessAsync(
+        string fileName,
+        string arguments,
+        string workingDirectory,
+        CancellationToken cancellationToken)
+    {
+        var psi = new ProcessStartInfo
+        {
+            FileName = fileName,
+            Arguments = arguments,
+            WorkingDirectory = workingDirectory,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            UseShellExecute = false,
+            CreateNoWindow = true
+        };
+        using var proc = Process.Start(psi) ?? throw new InvalidOperationException($"Failed to start '{fileName}'.");
+        var stdoutTask = proc.StandardOutput.ReadToEndAsync(cancellationToken);
+        var stderrTask = proc.StandardError.ReadToEndAsync(cancellationToken);
+        await proc.WaitForExitAsync(cancellationToken).ConfigureAwait(false);
+        return (proc.ExitCode, await stdoutTask.ConfigureAwait(false), await stderrTask.ConfigureAwait(false));
+    }
+}

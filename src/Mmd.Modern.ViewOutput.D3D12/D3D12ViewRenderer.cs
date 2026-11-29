@@ -18,10 +18,14 @@ public sealed class D3D12ViewRenderer : IViewRenderer, IViewRenderingStylePrefli
     private readonly D3D12StylePresetCatalog stylePresets;
     private readonly IReadOnlyList<D3D12ViewCharacterMaterial> characterMaterials;
     private readonly IReadOnlyList<D3D12ViewPluginMaterialBinding> pluginBindings;
-    private readonly IReadOnlyDictionary<string, StyleMaterialBindingData>? styleGlobalParameters;
+    private IReadOnlyDictionary<string, StyleMaterialBindingData>? styleGlobalParameters;
     private readonly IReadOnlyDictionary<Guid, IReadOnlyDictionary<string, int>>? boneIndicesByObject;
     private readonly IReadOnlyList<D3D12ViewOutlineWidthBinding> outlineWidths;
     private readonly bool enableStylizedPolish;
+    private D3D12ViewPostProcessCatalog postProcessCatalog;
+    private IReadOnlyList<PostProcessEntrySnapshot> postProcessStack;
+    private D3D12ViewSkyCatalog skyCatalog;
+    private SkyEnvironmentStateSnapshot? skyEnvironment;
     public IReadOnlyList<SceneObjectRenderRequest> SceneInputRequests { get; }
     private readonly D3D12ViewTemporalClock temporalClock = new();
     private readonly SemaphoreSlim gate = new(1, 1);
@@ -51,7 +55,11 @@ public sealed class D3D12ViewRenderer : IViewRenderer, IViewRenderingStylePrefli
         D3D12ViewStyleCatalog? styleCatalog = null,
         IReadOnlyDictionary<string, StyleMaterialBindingData>? styleGlobalParameters = null,
         IReadOnlyDictionary<Guid, IReadOnlyDictionary<string, int>>? boneIndicesByObject = null,
-        bool enableStylizedPolish = false)
+        bool enableStylizedPolish = false,
+        D3D12ViewPostProcessCatalog? postProcessCatalog = null,
+        IEnumerable<PostProcessEntrySnapshot>? postProcessStack = null,
+        D3D12ViewSkyCatalog? skyCatalog = null,
+        SkyEnvironmentStateSnapshot? skyEnvironment = null)
     {
         ArgumentNullException.ThrowIfNull(request); request.Validate();
         // These are the existing recorder's actual limits, even though D3D12 hardware permits larger textures.
@@ -78,6 +86,10 @@ public sealed class D3D12ViewRenderer : IViewRenderer, IViewRenderingStylePrefli
         this.styleGlobalParameters = D3D12ViewPluginMaterialBindings.DetachGlobalParameters(styleGlobalParameters);
         this.boneIndicesByObject = D3D12RealtimeViewRenderer.DetachBoneIndices(boneIndicesByObject);
         this.enableStylizedPolish = enableStylizedPolish;
+        this.postProcessCatalog = postProcessCatalog ?? D3D12ViewPostProcessCatalog.Empty;
+        this.postProcessStack = D3D12PostProcessPluginAdapter.ToSnapshots(D3D12PostProcessPluginAdapter.DetachEntries(postProcessStack));
+        this.skyCatalog = skyCatalog ?? D3D12ViewSkyCatalog.Empty;
+        this.skyEnvironment = D3D12SkyPluginAdapter.DetachState(skyEnvironment);
 
         D3D12ViewPluginMaterialBindings.Validate(this.characterMaterials, this.pluginBindings, this.styleCatalog);
         SceneInputRequests = D3D12ViewPluginMaterialBindings.CreateRequests(
@@ -132,6 +144,16 @@ public sealed class D3D12ViewRenderer : IViewRenderer, IViewRenderingStylePrefli
                 scene = new(scene.Surface, scene.Outline, scene.OutlineOptions, scene.Options with { PathTracing = pathTracing },
                     scene.Materials, scene.Lighting, scene.EditorOverlay);
             var temporal = D3D12ViewQuality.Temporal(request.EffectiveQuality, state, fsrLoaderPath, xessLibraryPath, dlssBridgePath, dlssSdkDirectory);
+            var upscaling = D3D12ViewQuality.Upscaling(request.EffectiveQuality);
+            var (renderWidth, renderHeight) = D3D12PostProcessPluginAdapter.ResolveRenderDimensions(
+                scene, request.Width, request.Height, upscaling, temporal);
+            float timeSeconds = (float)frame.Sample.PresentationTime.ToDouble();
+            uint frameIndex = frame.Sample.Index > 0 ? (uint)Math.Min(frame.Sample.Index, uint.MaxValue) : 0u;
+            var postProcessDesc = D3D12PostProcessPluginAdapter.BuildStack(
+                scene, renderWidth, renderHeight, request.Width, request.Height,
+                timeSeconds, frameIndex, postProcessCatalog, postProcessStack, ToCameraSnapshot(frame.Camera));
+            var skyDesc = D3D12SkyPluginAdapter.BuildDescriptor(
+                scene, timeSeconds, frameIndex, skyCatalog, skyEnvironment, style.SurfaceStyles);
             int requiredBytes = checked(request.Width * request.Height * 4);
             byte[]? pixels = null;
             lock (freePixels)
@@ -154,13 +176,15 @@ public sealed class D3D12ViewRenderer : IViewRenderer, IViewRenderingStylePrefli
             try
             {
                 session.CaptureInto(pixels, scene, request.Width, request.Height, rayGiOptions: D3D12ViewQuality.Gi(request.EffectiveQuality, state),
-                    upscaling: D3D12ViewQuality.Upscaling(request.EffectiveQuality), temporalUpscaling: temporal,
+                    upscaling: upscaling, temporalUpscaling: temporal,
                     surfaceStyles: style.SurfaceStyles, diffusion: D3D12ViewQuality.Diffusion(request.EffectiveQuality),
                     captureMemory: D3D12ViewCaptureMemory.Map(request.CaptureMemory),
                     sharpening: D3D12ViewQuality.Sharpening(request.EffectiveQuality),
                     depthRim: polish.DepthRim,
                     bloom: polish.Bloom,
-                    toneCurve: polish.ToneCurve);
+                    toneCurve: polish.ToneCurve,
+                    postProcess: postProcessDesc,
+                    skyEnvironment: skyDesc);
                 temporalClock.Commit(frame.Sample);
                 cancellationToken.ThrowIfCancellationRequested();
             }
@@ -198,6 +222,73 @@ public sealed class D3D12ViewRenderer : IViewRenderer, IViewRenderingStylePrefli
             ? new(scene.Surface, scene.Outline, scene.OutlineOptions,
                 options with { AlphaOutput = FrameAlphaOutput.Straight }, scene.Materials, scene.Lighting, scene.EditorOverlay)
             : scene;
+
+    internal static Mmd.Modern.Plugins.Contracts.CameraSnapshot? ToCameraSnapshot(PmmCameraPose? cam)
+        => cam is { } c
+            ? new Mmd.Modern.Plugins.Contracts.CameraSnapshot(
+                c.LookAt, c.Angle, c.Distance, c.Fov, c.Perspective,
+                null, c.ParentBoneIndex >= 0 ? c.ParentBoneIndex : null,
+                c.IgnoreParentRotation, c.ViewOffset)
+            : null;
+
+    public async ValueTask UpdateStyleGlobalParametersAsync(
+        IReadOnlyDictionary<string, StyleMaterialBindingData>? styleGlobalParameters,
+        CancellationToken cancellationToken = default)
+    {
+        await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            ObjectDisposedException.ThrowIf(disposed, this);
+            cancellationToken.ThrowIfCancellationRequested();
+            this.styleGlobalParameters = D3D12ViewPluginMaterialBindings.DetachGlobalParameters(styleGlobalParameters);
+        }
+        finally { gate.Release(); }
+    }
+
+    public ValueTask UpdatePostProcessStackAsync(
+        IEnumerable<PostProcessEntrySnapshot>? postProcessStack,
+        CancellationToken cancellationToken = default)
+        => UpdatePostProcessStackAsync(postProcessStack, null, cancellationToken);
+
+    public async ValueTask UpdatePostProcessStackAsync(
+        IEnumerable<PostProcessEntrySnapshot>? postProcessStack,
+        D3D12ViewPostProcessCatalog? postProcessCatalog,
+        CancellationToken cancellationToken = default)
+    {
+        await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            ObjectDisposedException.ThrowIf(disposed, this);
+            cancellationToken.ThrowIfCancellationRequested();
+            if (postProcessCatalog is not null)
+                this.postProcessCatalog = postProcessCatalog;
+            this.postProcessStack = D3D12PostProcessPluginAdapter.ToSnapshots(
+                D3D12PostProcessPluginAdapter.DetachEntries(postProcessStack));
+        }
+        finally { gate.Release(); }
+    }
+
+    public ValueTask UpdateSkyEnvironmentAsync(
+        SkyEnvironmentStateSnapshot? skyEnvironment,
+        CancellationToken cancellationToken = default)
+        => UpdateSkyEnvironmentAsync(skyEnvironment, null, cancellationToken);
+
+    public async ValueTask UpdateSkyEnvironmentAsync(
+        SkyEnvironmentStateSnapshot? skyEnvironment,
+        D3D12ViewSkyCatalog? skyCatalog,
+        CancellationToken cancellationToken = default)
+    {
+        await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            ObjectDisposedException.ThrowIf(disposed, this);
+            cancellationToken.ThrowIfCancellationRequested();
+            if (skyCatalog is not null)
+                this.skyCatalog = skyCatalog;
+            this.skyEnvironment = D3D12SkyPluginAdapter.DetachState(skyEnvironment);
+        }
+        finally { gate.Release(); }
+    }
 
     public async ValueTask DisposeAsync()
     {

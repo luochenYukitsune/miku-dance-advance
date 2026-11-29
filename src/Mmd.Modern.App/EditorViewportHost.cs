@@ -66,6 +66,8 @@ public sealed partial class EditorViewportHost : NativeControlHost, IDisposable
     private ViewQualityOptions quality = EditorPreferences.DefaultPreviewQuality;
     private IEditorRenderEngine renderEngine = EditorModernRenderEngine.Instance;
     private IEditorRenderBinding renderBinding = EditorModernRenderEngine.Instance.EmptyBinding;
+    private EditorModernPluginRenderState? pluginRenderState;
+    private long appliedPluginRenderRevision = -1;
     private uint dragButton;
     private readonly ViewportContextGesture rightClick;
     internal event Action<Avalonia.Point>? ContextClick;
@@ -417,6 +419,21 @@ public sealed partial class EditorViewportHost : NativeControlHost, IDisposable
         RestartRenderer();
     }
 
+    internal void SetPluginRenderState(EditorModernPluginRenderState? state)
+    {
+        Dispatcher.UIThread.VerifyAccess();
+        if (state is null)
+        {
+            pluginRenderState = null;
+            return;
+        }
+        if (pluginRenderState?.Revision == state.Revision)
+            return;
+        pluginRenderState = state;
+        lock (workerGate) InvalidateRecordingAheadLocked();
+        RequestRender();
+    }
+
     /// <summary>Null returns to the project's sampled camera. PMM parented drafts retain local
     /// camera-space values and resolve against the target's currently evaluated world transform.</summary>
     public void SetCameraPose(PmmCameraPose? pose)
@@ -707,7 +724,7 @@ public sealed partial class EditorViewportHost : NativeControlHost, IDisposable
                 diagnosticSession == 0 ? null : new(captureStartedAt, captureCompletedAt,
                     timeline.SessionId == diagnosticSession && timeline.Revision == version ? timeline.SourceFrame : null,
                     timeline.SessionId == diagnosticSession && timeline.Revision == version ? timeline.InputId : 0))
-            { RecordingEpoch = epoch, RecordAhead = recordAhead };
+            { RecordingEpoch = epoch, RecordAhead = recordAhead, PluginRenderState = pluginRenderState };
             if (frame is not null) RecordWorkStage("capture.snapshot", work,
                 elapsedTicks: captureStartedAt == 0 ? 0 : captureCompletedAt - captureStartedAt);
             QueueWork(work);
@@ -884,6 +901,13 @@ public sealed partial class EditorViewportHost : NativeControlHost, IDisposable
                 }
                 if (work.Frame is not { } frame) return;
                 await renderer.UpdateQualityAsync(work.Quality).ConfigureAwait(false);
+                if (work.PluginRenderState is { } prs && appliedPluginRenderRevision != prs.Revision)
+                {
+                    await renderer.UpdateStyleGlobalParametersAsync(prs.StyleGlobalParameters).ConfigureAwait(false);
+                    await renderer.UpdatePostProcessStackAsync(prs.PostProcessStack, prs.PostProcessCatalog).ConfigureAwait(false);
+                    await renderer.UpdateSkyEnvironmentAsync(prs.SkyEnvironment, prs.SkyCatalog).ConfigureAwait(false);
+                    appliedPluginRenderRevision = prs.Revision;
+                }
                 if (rendererWidth != work.Width || rendererHeight != work.Height)
                 {
                     await renderer.ResizeAsync(work.Width, work.Height).ConfigureAwait(false);
@@ -1082,6 +1106,7 @@ public sealed partial class EditorViewportHost : NativeControlHost, IDisposable
             renderer = null;
         }
         rendererRevision = -1;
+        appliedPluginRenderRevision = -1;
     }
 
     private void StopRenderer()
@@ -1526,6 +1551,7 @@ public sealed partial class EditorViewportHost : NativeControlHost, IDisposable
         internal long DiagnosticInputId => InputSessionId == InteractionDiagnostics.SessionId ? InputId : 0;
         internal long RecordingEpoch { get; init; }
         internal bool RecordAhead { get; init; }
+        internal EditorModernPluginRenderState? PluginRenderState { get; init; }
     }
     [UnmanagedFunctionPointer(CallingConvention.Winapi)] private delegate nint WindowProcedure(nint window, uint message, nint wParam, nint lParam);
     [StructLayout(LayoutKind.Sequential)] private struct NativeRectangle { public int Left, Top, Right, Bottom; }

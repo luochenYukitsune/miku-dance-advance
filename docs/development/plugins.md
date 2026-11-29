@@ -1,31 +1,30 @@
 ---
-title: 插件 API 1 开发规范
+title: 插件 API 2 开发规范
 ---
 
 [文档首页](../index.md)
 
-# MDA 插件 API 1 开发规范
+# MDA 插件 API 2 开发规范
 
 调试插件前可从 [GitHub Releases](https://github.com/luochenYukitsune/miku-dance-advance/releases) 下载安装对应版本的 MDA，插件接口行为以目标宿主版本为准。
 
-## 1. 适用范围与运行方式
+## 1. 适用范围、架构中立与无插件强依赖原则
 
-当前插件契约版本为 `API 1`（`apiVersion: 1`），通过零外部依赖的中立契约程序集 `Mmd.Modern.Plugins.Contracts`（仅依赖 BCL 与 `System.Numerics`）开放以下能力：
+MDA 当前插件契约版本为 **API 2**（`apiVersion: 2`，不保留 API 1 兼容），通过零外部依赖的中立契约程序集 `Mmd.Modern.Plugins.Contracts`（`AssemblyVersion` 为 `2.0.0.0`，仅依赖 BCL 与 `System.Numerics`，绝不引用或暴露 Avalonia、D3D12 或 Vortice 类型）向插件开放五大能力域。
 
-- `editor.commands`（`PluginCapabilities.EditorCommands`）：编辑器命令扩展点，可在插件管理窗口中触发操作并返回状态提示；
-- `rendering.styles`（`PluginCapabilities.RenderingStyles`）：现代 Direct3D 12 渲染引擎风格插件扩展点，允许插件注册完整风格化管线（含自定义材质模式、动态参数描述符、程序化／场景贴图绑定、骨骼追踪与 `space2` HLSL 着色器钩子）。
-
-经典渲染引擎（Direct3D 9）保持原版 MMD／MME 着色行为，不加载或执行现代渲染风格插件。插件只声明并注册中立契约对象，暂不提供任意 WinUI／Avalonia 自定义 UI 控件或物理引擎扩展。
-
-插件启用后与 MDA 主程序在同一进程、相同系统权限下运行，不设安全沙箱。受 .NET 可卸载程序集收集上下文与资源绑定限制，停用插件时宿主会撤回其注册的扩展（含命令与渲染风格，工程中仍在使用的风格将安全回退到基线渲染并可随时重新启用或批量替换）并调用生命周期释放方法。
-
-目录与默认启用约定：随附官方画风插件默认位于程序安装目录 `plugins/<plugin-id>/` 并默认启用（用户停用或重启用状态记录在个人目录 `Plugins/enabled.json`）；用户通过“帮助 → 插件”导入的第三方 `.zip` 插件包解包至个人目录 `Plugins/`，默认处于停用状态，需手动启用。
+1. **引擎边界**：现代 Direct3D 12 渲染管线按声明的渲染扩展接入风格、后处理与天空环境；经典渲染引擎（Direct3D 9 / MME）保持原版 MMD／MME 着色与光照行为，不加载或执行现代渲染插件。`Mmd.Modern.Core` 保持完全中立。
+2. **进程内可收集生命周期**：插件启用后在独立可收集的 `PluginLoadContext` 中加载（与主程序同进程、同权限，不设安全沙箱）。停用或卸载插件时，宿主撤回其注册扩展并调用 `StopAsync` / `DisposeAsync`。
+3. **无强依赖原则（工程可迁移与安全回退）**：
+   - 插件在工程中产生的所有自定义数据、全局画风参数、后处理栈与天空环境配置，一律写入 `.pma`/`.pmc` 原生的 `OptionalExtensions`（及内容寻址 `AdditionalResources`），**绝不使用 `RequiredExtensions`**。
+   - 未安装对应插件的用户必须能无障碍打开工程：缺失的画风安全回退至基线渲染并支持一键启用/替换，缺失的后处理效果在界面中标灰跳过，缺失的天空环境安全回退至默认关闭态；未修改的扩展数据在工程保存时自动无损往返保留。
+   - 资产导入器（`io.importers`）必须产出标准中立工程数据（网格、动作、姿势、灯光包），导入完成后工程完全脱离插件依赖。
+4. **目录与默认启用约定**：随附官方画风插件位于程序安装目录 `plugins/<plugin-id>/` 并默认启用（启用状态记录于 `Plugins/enabled.json`）；通过“帮助 → 插件”导入或拖放的第三方 `.zip` 插件包解包至 `Plugins/`，默认处于停用状态，需用户手动启用。
 
 ---
 
-## 2. 清单文件 `mda-plugin.json`
+## 2. 清单文件 `mda-plugin.json` 与能力授权（20 项）
 
-每个插件包根目录必须提供 `mda-plugin.json`（UTF-8 JSON，无 BOM，文件大小上限 `64 KiB`，嵌套深度上限 `12`）。清单解析严格校验字段白名单，不允许出现未定义字段或重复字段。
+每个插件包根目录必须提供 `mda-plugin.json`（UTF-8 JSON，无 BOM，上限 `64 KiB`，最大嵌套深度 `12`）。解析器执行严格白名单校验，不允许未定义字段、重复字段或未声明 `capabilities`。
 
 ### 2.1 字段定义
 
@@ -36,217 +35,251 @@ title: 插件 API 1 开发规范
 | `name` | 字符串 | 是 | 默认显示名称，最长 `200` 个字符 |
 | `version` | 字符串 | 是 | `2` 至 `4` 段纯数字版本号（如 `1.0.0`） |
 | `entryAssembly` | 字符串 | 是 | 入口 `.dll` 在插件目录内的相对路径（不能为绝对路径或带盘符） |
-| `entryType` | 字符串 | 是 | 实现 `IMdaPlugin` 的完整类型名（含命名空间） |
-| `apiVersion` | 整数 | 是 | 目标插件 API 版本，当前为 `1` |
+| `entryType` | 字符串 | 是 | 实现 `IMdaPlugin` 的完整类型名（含命名空间，须具公共无参构造函数） |
+| `apiVersion` | 整数 | 是 | 固定为 `2`（`apiVersion: 1` 将直接被宿主拒绝） |
 | `minimumHostVersion` | 字符串 | 是 | 最低兼容的 MDA 版本号（`2` 至 `4` 段数字，如 `0.1.0`） |
-| `dependencies` | 对象数组 | 否 | 最多 `64` 项；每项包含必填 `id`、`minimumVersion` 和选填 `maximumVersion`；无依赖时可传 `[]` 或省略 |
-| `capabilities` | 字符串数组 | 否 | 最多 `64` 项；API 1 支持 `"editor.commands"` 与 `"rendering.styles"` |
-| `description` | 字符串 | 否 | 默认描述说明，最长 `2048` 个字符，允许换行 |
+| `capabilities` | 字符串数组 | **是** | **API 2 必填**，最多 `64` 项，每项须为 `PluginCapabilities.All` 中定义的标准能力 ID |
+| `dependencies` | 对象数组 | 否 | 最多 `64` 项；每项含必填 `id`、`minimumVersion` 与选填 `maximumVersion`；无依赖可传 `[]` |
+| `description` | 字符串 | 否 | 默认描述说明，最长 `2048` 个字符 |
 | `author` | 字符串 | 否 | 作者或维护团队名称，最长 `200` 个字符，不允许换行 |
-| `localizedNames` | 语言映射对象 | 否 | 最多 `64` 个语言键（如 `"zh-CN"`、`"en"`、`"ja"`）；值须为非空单行文本，最长 `200` 个字符 |
-| `localizedDescriptions` | 语言映射对象 | 否 | 最多 `64` 个语言键；值为对应语言描述，最长 `2048` 个字符，允许换行 |
-| `providesStyles` | 字符串数组 | 否 | 最多 `64` 项；声明该插件提供的风格标识（slug），供宿主在停用状态识别并提示“一键启用” |
+| `localizedNames` | 语言映射对象 | 否 | 最多 `64` 个语言键（推荐 `"zh-CN"`、`"en"`、`"ja"`）；单行非空，最长 `200` 字符 |
+| `localizedDescriptions` | 语言映射对象 | 否 | 最多 `64` 个语言键；最长 `2048` 字符 |
+| `providesStyles` | 字符串数组 | 否 | 最多 `64` 项；声明风格标识（slug），**声明该字段时 `capabilities` 必须包含 `"rendering.styles"`** |
 
-### 2.2 示例清单
+### 2.2 五大能力域与全部 20 项标准能力
 
-#### 命令插件示例
+宿主通过 `IPluginContext.Services` 对以下能力实施严格门控；插件管理窗口亦会按域展示对应能力徽章：
+
+| 能力域 | 能力标识 (`PluginCapabilities.*`) | 开放宿主服务 / 允许注册的扩展接口 |
+|---|---|---|
+| **Domain 1：场景/工程操控** | `workspace.read` | `IWorkspaceService.GetSnapshotAsync` / `GetActorMotionAsync` / `GetSceneTracksAsync` |
+| | `workspace.scene` | `IWorkspaceTransaction` 模型增删、变换、重命名、用途与显隐 |
+| | `workspace.materials` | `IWorkspaceTransaction` 默认画风、模型覆写、全局参数、材质角色/模式绑定、后处理栈 |
+| | `workspace.animation` | `IWorkspaceTransaction` IK/表情/物理开关、姿态草稿、骨骼/表情/IK/相机/主光/自阴影关键帧与 `IWorkspaceService.SeekAsync` |
+| | `workspace.lighting` | `IWorkspaceTransaction` 现代原生多光源、灯光分组、环境/曝光参数、天空环境（走 `TryFreezeLightingOnly` 热更新不重置物理） |
+| | `workspace.settings` | `IWorkspaceTransaction.UpdateProjectSettings` 与 `SetSelection` |
+| **Domain 2：声明式 UI 与交互** | `editor.commands` | 注册 `IPluginCommand`（`PluginCommandContext` 含语言、选中摘要、宿主 UI 服务） |
+| | `editor.menus` | 注册 `IPluginMenuContributor`（挂入顶栏“插件”主菜单、现有菜单及右键菜单） |
+| | `editor.panels` | 注册 `IPluginPanelProvider`（双形态工具面板：右侧“插件”聚合页签 + 独立弹出窗口） |
+| | `editor.ui` | 获取 `IEditorUiService`（参数表单弹窗、文件/目录选择器、可取消进度条、状态通知） |
+| **Domain 3：D3D12 渲染管线** | `rendering.styles` | 注册 `IRenderingStyleProvider`（表面画风 + 可选 VS/描边着色器钩子） |
+| | `rendering.postprocess` | 注册 `IPostProcessEffectProvider`（屏幕空间多 Pass 后处理） |
+| | `rendering.environment` | 注册 `ISkyEnvironmentProvider`（可选天空/IBL 环境光） |
+| **Domain 4：导入导出与离线钩子** | `io.importers` | 注册 `IPluginAssetImporter`（产出中立网格/动作/姿势/灯光包） |
+| | `io.exporters` | 注册 `IPluginAssetExporter`（消费只读 `WorkspaceSnapshot` / 轨道快照） |
+| | `export.frame_processors` | 注册 `IPluginExportFrameProcessor`（离线逐帧像素缓冲 + 有理数时间戳 + 场景元数据） |
+| | `export.sinks` | 注册 `IPluginExportSinkProvider`（自定义离线封装输出 `IPluginExportSink`） |
+| **Domain 5：事件总线与持久化** | `editor.events` | 获取 `IPluginEventBus`（非阻塞有序事件订阅，播放期 `FrameChangedEvent` 最新帧合批） |
+| | `storage.settings` | 获取 `IPluginSettingsStorage`（`Plugins/settings/<plugin-id>.json` 原子持久化） |
+| | `storage.project` | 获取 `IPluginProjectStorage`（锁死 `plugin.<plugin-id>.*` 可选扩展与内容寻址资源） |
+
+### 2.3 清单示例
 
 ```json
 {
   "schemaVersion": 1,
-  "id": "mda.hello",
-  "name": "示例插件",
+  "id": "mda.examples.api2-showcase",
+  "name": "API 2 全域能力展示（示例）",
   "version": "1.0.0",
-  "entryAssembly": "Mda.HelloPlugin.dll",
-  "entryType": "Mda.HelloPlugin.HelloPlugin",
-  "apiVersion": 1,
+  "entryAssembly": "Mda.Api2ShowcasePlugin.dll",
+  "entryType": "Mda.Api2ShowcasePlugin.Api2ShowcasePlugin",
+  "apiVersion": 2,
   "minimumHostVersion": "0.1.0",
   "dependencies": [],
   "capabilities": [
-    "editor.commands"
+    "workspace.read",
+    "workspace.lighting",
+    "editor.commands",
+    "editor.menus",
+    "editor.panels",
+    "editor.ui",
+    "rendering.postprocess",
+    "rendering.environment",
+    "io.importers",
+    "io.exporters",
+    "export.frame_processors",
+    "export.sinks",
+    "editor.events",
+    "storage.settings",
+    "storage.project"
   ]
 }
 ```
 
-#### 渲染风格插件示例（参考 `examples/Mda.CustomStylePlugin/mda-plugin.json`）
+---
 
-```json
-{
-  "schemaVersion": 1,
-  "id": "mda.style.custom-ink-cel",
-  "name": "水墨赛璐璐（示例）",
-  "version": "1.0.0",
-  "entryAssembly": "Mda.CustomStylePlugin.dll",
-  "entryType": "Mda.CustomStylePlugin.CustomInkCelPlugin",
-  "apiVersion": 1,
-  "minimumHostVersion": "0.1.0",
-  "dependencies": [],
-  "capabilities": [
-    "rendering.styles"
-  ],
-  "providesStyles": [
-    "custom-ink-cel"
-  ],
-  "author": "MDA",
-  "description": "Official example rendering style plugin.",
-  "localizedNames": {
-    "zh-CN": "水墨赛璐璐（示例）",
-    "en": "Ink Cel (Example)",
-    "ja": "水墨セル（例）"
-  },
-  "localizedDescriptions": {
-    "zh-CN": "演示程序化 LUT 纹理、材质模式与自定义 HLSL 钩子。",
-    "en": "Demonstrates procedural LUT textures, material modes, and custom HLSL hooks.",
-    "ja": "プロシージャル LUT テクスチャ、マテリアルモード、HLSL フックの例。"
-  }
-}
-```
+## 3. 插件入口、服务门控与五大能力域接口
+
+### 3.1 插件入口 `IMdaPlugin` 与 `IPluginContext`
+
+`entryType` 实现 `IMdaPlugin`（继承 `IAsyncDisposable`）：
+
+- `StartAsync(IPluginContext context, CancellationToken cancellationToken)`：
+  - 通过 `context.Services.GetService<T>()` / `TryGetService<T>(out T?)` / `IsCapabilityGranted(cap)` 获取能力门控宿主服务；未在清单中声明对应能力时 `GetService<T>()` 抛出 `UnauthorizedAccessException`。
+  - 通过 `context.Log.Write(level, message, ex)` 写入宿主托管诊断日志（宿主不长期持有插件异常对象）。
+  - 仅在 `StartAsync` 期间调用 `context.RegisterExtension(capabilityId, registrationId, extension)` 注册扩展。`registrationId` 须符合标识符规范（小写字母开头，仅含 `[a-z0-9._-]`）。
+- `StopAsync` / `DisposeAsync`：释放订阅与托管状态；插件停用或 `StartAsync` 异常时宿主自动撤回全部扩展并释放作用域服务。
+
+### 3.2 Domain 1 — 场景与工程事务 (`IWorkspaceService`)
+
+- **线程安全只读快照**：`GetSnapshotAsync`、`GetActorMotionAsync(objectId)`、`GetSceneTracksAsync()` 返回完全不可变快照（`WorkspaceSnapshot`、`SceneSnapshot`、`ModelSnapshot`、`MaterialSnapshot`、`BoneSnapshot`、`MorphSnapshot`、`PoseDraftSnapshot`、`NativeLightSnapshot`、`LightGroupSnapshot`、`PostProcessEntrySnapshot`、`SkyEnvironmentStateSnapshot`、`SelectionSnapshot`、`PlaybackSnapshot`）。
+- **单步原子撤销事务**：所有修改一律通过 `await workspace.EditAsync("撤销说明", tx => ..., ct)` 提交。宿主自动将回调调度至 UI 线程并在单个 `EditorProjectWorkspace` 撤销步骤中执行；回调内抛出异常（含权限不足）会触发完整回滚，成功后支持 `Ctrl+Z` 一步撤销。
+- **时间跳转**：`await workspace.SeekAsync(frame, runPhysicsPreRoll: true, ct)`（需 `workspace.animation`）。
+
+### 3.3 Domain 2 — 声明式 UI、菜单与双形态面板
+
+1. **命令与菜单**：
+   - `IPluginCommand` 使用 `LocalizedText Title` / `Description` 与 `ExecuteAsync(PluginCommandContext context, CancellationToken ct)`；`context` 携带当前语言 `Language`、选中摘要 `Selection` 与可选 `IEditorUiService? Ui`。
+   - `IPluginMenuContributor` 返回 `PluginMenuContribution` 列表，可挂入 `PluginMenuLocation` 的全部 13 个目标位置：`PluginsMainMenu`（顶栏“插件”主菜单）、`FileMenu`、`EditMenu`、`ModelMenu`、`MotionMenu`、`ViewMenu`、`ExportMenu`、`HelpMenu` 以及 5 类右键菜单（`ModelContextMenu`、`BoneContextMenu`、`LightContextMenu`、`ViewportContextMenu`、`TimelineContextMenu`），支持 `IsEnabled` / `IsVisible` 动态谓词与多级 `SubItems`。
+2. **19 种声明式 UI 节点 (`PluginUiNode`)**：
+   自动响应深/浅主题与 `zh-CN`/`en`/`ja` 三语实时切换：
+   - 布局与展示：`PluginUiColumn`、`PluginUiRow`、`PluginUiSection`、`PluginUiText`、`PluginUiSeparator`、`PluginUiStatusCard`、`PluginUiList`
+   - 基础输入：`PluginUiButton`、`PluginUiToggle`、`PluginUiSlider`、`PluginUiNumberBox`、`PluginUiDropdown`、`PluginUiColorPicker`、`PluginUiVectorInput`、`PluginUiTextInput`
+   - 场景选择器：`PluginUiTextureSlotPicker`、`PluginUiModelPicker`、`PluginUiMaterialPicker`、`PluginUiBonePicker`
+3. **双形态工具面板 (`IPluginPanelProvider` / `IPluginPanelDefinition`)**：
+   - 仅当至少存在一个已启用的停靠面板时，右侧检查器才会显示统一的 **“插件”聚合页签**；无活跃面板时不占检查器空间。
+   - 设置 `CanPopOut = true` 时，用户可将面板弹出为独立非模态工具窗口（`EditorPluginToolWindow`），并在需要时重新停靠；面板通过 `OnActionAsync` 持久化内部状态并按需触发 `StateChanged` 重建节点树。
+4. **宿主交互服务 (`IEditorUiService`)**：
+   - `ShowFormAsync(PluginFormRequest)`（模态参数表单弹窗）
+   - `PickOpenFilesAsync` / `PickSaveFileAsync` / `PickFolderAsync`
+   - `RunWithProgressAsync(title, work, isCancellable)`（可取消进度对话框）
+   - `NotifyStatus(message, severity)`（状态栏通知）
 
 ---
 
-## 3. 插件入口、生命周期与扩展点
+## 4. Domain 3 — Direct3D 12 渲染管线 (`space2` ABI)
 
-### 3.1 插件入口 `IMdaPlugin`
+### 4.1 表面画风、`StyleParameters` 与 VS / 描边着色器钩子
 
-`entryType` 指定的类型需实现 `Mmd.Modern.Plugins.Contracts.IMdaPlugin`（继承 `IAsyncDisposable`）：
+注册 `IRenderingStyleProvider` 推荐继承 `RenderingStyleDefinitionBase`（其 `DefaultStylizedShading.Contrast` 已默认为中性 `0f`，可直接通过 D3D12 参数校验）。
 
-- `ValueTask StartAsync(IPluginContext context, CancellationToken cancellationToken)`：插件启用时调用。可通过 `context.PluginId` 与 `context.Host`（含 `ApplicationVersion`、`ApiVersion`、`Language`）读取宿主环境信息，并按能力注册扩展：
-  ```csharp
-  context.RegisterExtension(PluginCapabilities.EditorCommands, "hello", command);
-  context.RegisterExtension(PluginCapabilities.RenderingStyles, "custom-ink-cel", styleProvider);
-  ```
-- `ValueTask StopAsync(CancellationToken cancellationToken)`：插件停用时调用，用于停止后台任务。
-- `ValueTask DisposeAsync()`：在 `StopAsync` 之后释放插件持有的资源。
+- **工程级全局参数 (`StyleParameters`)**：在风格定义中声明 `StyleParameterDescriptor` 列表后，检查器自动生成参数控件并将值保存至工程 `OptionalExtensions["org.mda.style-global-parameters"]`，在 `BuildMaterialDrawData(StyleDrawContext)` 中通过 `context.StyleGlobalParameters` 读取。
+- **统一 `space2` 资源绑定 ABI**（受 `StyleResourceLimits` 限制）：
+  - `b0, space2`：常量缓冲区（上限 `4096` 字节），使用 `StyleConstantBufferBuilder` 按 16 字节对齐打包；
+  - `t0..t11, space2`：最多 `12` 个 `Texture2D<float4>`（场景纹理或内联 `StyleInlineTexture`）；
+  - `t12..t15, space2`：最多 `4` 个 `StructuredBuffer<T>`（`MikkTangentCorners` 或 `CustomStructured`）；
+  - `s0..s3, space2`：内置采样器 `MdaLinearWrapSampler`、`MdaLinearClampSampler`、`MdaPointWrapSampler`、`MdaPointClampSampler`。
+- **几何需求标志 (`StyleGeometryRequirements`)**：`SubTextureUv`、`FrontFace`、`PrimitiveId`、`MikkTangentCorners`、`RawRadialSeeds`、`ModelSpacePosition`、`ModelSpaceNormal`。
+- **着色器钩子掩码 (`StyleShaderHookMask`)**：
+  除表面像素钩子（`LightResponse`、`PaletteFactor`、`Specular`、`AlbedoTransform`、`PrimarySurfacePost`、`FinalEntryPre`、`FinalEntryPost`）外，API 2 新增 4 个 opt-in 顶点与描边钩子（未启用零额外编译与运行开销，启用后纳入 FXC SM 5.1 缓存）：
 
-当插件停用，或在 `StartAsync` 执行期间抛出异常时，宿主会自动撤回该插件已注册的全部扩展项。
-
-### 3.2 命令接口 `IPluginCommand`
-
-注册到 `PluginCapabilities.EditorCommands`（`"editor.commands"`）的对象需实现 `IPluginCommand`：
-
-- `string Title`：在插件窗口命令列表中显示的标题；
-- `string? Description`：可选的命令说明；
-- `ValueTask<PluginCommandResult> ExecuteAsync(CancellationToken cancellationToken)`：点击执行命令时调用，返回 `new PluginCommandResult("执行结果提示")` 向界面反馈消息。
-
-### 3.3 渲染风格接口 `IRenderingStyleProvider` 与 `IRenderingStyleDefinition`
-
-注册到 `PluginCapabilities.RenderingStyles`（`"rendering.styles"`）的对象需实现 `IRenderingStyleProvider`：
-
-```csharp
-public interface IRenderingStyleProvider
-{
-    IReadOnlyList<IRenderingStyleDefinition> GetStyles();
-}
-```
-
-每个风格定义需实现 `IRenderingStyleDefinition`，**强烈推荐直接继承抽象基类 `RenderingStyleDefinitionBase`**（内置日语／中文／英语角色名自动识别、默认轮廓线、卡通响应与材质处理参数基线）：
-
-- **基础元数据**：`StyleId`、`DisplayName`、`Description`（`LocalizedText?`）、`Author`、`Version`、`SupportsMaterialRoleGuessing`。
-- **多语言文本 `LocalizedText`**：支持 `LocalizedText.From(defaultText, zhCn: ..., en: ..., ja: ...)`；宿主面板、模型属性窗口和校验错误会根据界面语言调用 `.Resolve(language)` 自动切换，必要时回退到 `DefaultText`。
-- **动态可组合材质模式 `MaterialModes`（`IReadOnlyList<StyleMaterialModeDescriptor>`）**：
-  - `ModeId`、`DisplayName`、`Description`、`AllowedRoles`（限定适配 `Body`/`Face`/`Eye`/`Hair`）、`LegacyAliases`；
-  - 专用模式可在描述器上设置 `ReplacesOrdinaryPmxTreatment = true`。当模式启用且与材质部位匹配时，编辑器会隐藏普通 PMX 微调，保留已保存的参数。会按参数切换回普通着色的模式应保留默认值 `false`。
-  - `Parameters`（`IReadOnlyList<StyleParameterDescriptor>`）：模型属性窗口根据 `StyleParameterKind`（`Float`、`Int`、`Bool`、`Enum` + `StyleEnumOption`、`Color3`、`Color4`、`Vector2`、`Vector3`、`Vector4`、`TextureSlot`、`BoneName`）动态生成对应控件与重置默认值能力；
-  - `TextureInputs`（`IReadOnlyList<StyleTextureSlotDescriptor>`）：声明局部贴图槽位（`SlotKey`、`DisplayName`、`Required`、`Encoding`、`MipRule`、可选 `SupportsSecondaryTexture` / `SecondaryDisplayName`），宿主按槽位生成模型贴图选择器并在保存时记录纹理指纹保护；
-  - `SupportsBoneTracking` + `StyleBoneAxisDefaults`：启用后 UI 自动呈现“固定世界方向采样（`FixedWorld`）”与“绑定骨骼每帧实时跟随（`SelectedBone`）”切换。
-- **全局参数 `StyleParameters`** 与默认角色参数：`DefaultOutline`、`DefaultToonResponse`、`DefaultStylizedShading`、`DefaultFaceEye`、`DefaultRoleTreatments`。
-- **关键生命周期回调**：
-  - `GetShaderModules()`：返回本风格使用的全部 `StyleShaderModule`；
-  - `ClassifyMaterial(StyleMaterialInspectionContext)`：返回 `StyleMaterialClassification`（解析材质角色与基础参数覆盖）；
-  - `ValidateMaterial(StyleMaterialValidationContext)`：校验当前材质绑定、必填槽位、参数范围或源纹理尺寸要求，失败时通过 `StyleValidationResult.Error(string message, LocalizedText? localizedError)` 返回局部诊断信息，模型属性界面会立即展示多语言校验提示；
-  - `GetSceneTextureRequests(StyleMaterialBindingContext)` / `RequiresSourceGeometry(StyleMaterialBindingContext)` / `GetBoneTransformRequest(StyleMaterialBindingContext)`：声明需要解析的场内贴图（含 `StyleTextureEncoding`、`StyleTextureMipRule`、`ExpectedWidth`/`Height` 与区分必填/可选槽位的 `StyleSceneTextureRequest.IsOptional`）、是否需要宿主提取源几何与 MikkTSpace 切线数据（`RequiresSourceGeometry`，默认 `false`），以及需按帧求值的骨骼本地前向／上方向；
-  - `BuildMaterialDrawData(StyleDrawContext)`：构建逐材质 `StyleDrawData`（目标 `ShaderModuleId`、常量缓冲区字节、贴图绑定、结构化缓冲区绑定与按需覆盖参数）。
-
----
-
-## 4. Direct3D 12 `space2` 着色器契约与 HLSL 钩子
-
-为确保自定义画风可以无损融入宿主 MMD 原版着色、GI 间接光、原生灯光阴影及风格化调节管线，D3D12 渲染器为插件分配了独立的根签名空间 **`space2`** 与预处理宏注入机制（详见 `D3D12StyleShaderAssembler` 与 `StyleResourceLimits`）。
-
-### 4.1 统一 `space2` 资源绑定 ABI
-
-单个 Draw 的资源配额受 `StyleResourceLimits` 约束：
-
-| 寄存器 / 空间 | 契约类型与上限 | 说明与规则 |
-|---|---|---|
-| `b0, space2` | 常量缓冲区 `ConstantBufferData`（上限 `4096` 字节） | 在 HLSL 中声明为 `cbuffer ... : register(b0, space2)`；C# 端使用 `StyleConstantBufferBuilder` 按 HLSL `cbuffer` 16 字节寄存器对齐规则序列化标量、向量与 `Matrix4x4`（建议末尾调用 `.PadTo16()`） |
-| `t0..t11, space2` | 最多 `12` 个 `Texture2D<float4>`（`StyleResourceLimits.MaxTextureSlots = 12`） | 通过 `StyleTextureBinding(SlotIndex, SceneTextureIndex, InlineTexture, Encoding, MipRule)` 绑定；支持引用场景内模型纹理（`SceneTextureIndex >= 0`）或内嵌 CPU 纹理资产 `StyleInlineTexture`（支持 `Rgba8Unorm`、`Rgba8UnormSrgb`、`Rgba16Float`、`Rgba32Float`、`R8Unorm`），可分别配置 `StyleTextureEncoding`（`Linear` / `SrgbColor`）与 `StyleTextureMipRule`（`FromSource` / `PreserveMips` / `PointNoMip` / `GenerateMips`） |
-| `t12..t15, space2` | 最多 `4` 个 `StructuredBuffer<T>`（`StyleResourceLimits.MaxStructuredBufferSlots = 4`） | 通过 `StyleBufferBinding(SlotIndex 0..3, Kind, ...)` 绑定到 `t(12 + SlotIndex), space2`；`StyleBufferKind.MikkTangentCorners` 由宿主自动计算并上传 `StructuredBuffer<MdaTangentCorner>`（含 `WorldPosition`、`WorldNormal`、`Tangent`、`UvParity`），`StyleBufferKind.CustomStructured` 用于自定义结构化缓冲区（如 LUT 表格） |
-| `s0..s3, space2` | `4` 个内置静态采样器 | 宿主预声明可直接调用：`MdaLinearWrapSampler`（`s0, space2`）、`MdaLinearClampSampler`（`s1, space2`）、`MdaPointWrapSampler`（`s2, space2`）、`MdaPointClampSampler`（`s3, space2`） |
-
-### 4.2 几何需求标志 `StyleGeometryRequirements`
-
-在 `StyleShaderModule.GeometryRequirements` 中按位组合声明所需几何输入，汇编器将自动开启顶点着色器输入/输出成员与对应宏定义：
-
-| 标志位 | HLSL 宏定义 | 注入行为与可用字段 |
-|---|---|---|
-| `SubTextureUv` | `#define MDA_STYLE_GEOM_SUB_TEXTURE_UV 1` | 读取顶点 `TEXCOORD1`，写入 `SurfaceOutput.AdditionalUv : TEXCOORD4` |
-| `FrontFace` | `#define MDA_STYLE_GEOM_FRONT_FACE 1` | 向像素入口注入 `bool mdaFront : SV_IsFrontFace` 并传入 `FinalEntry*` 钩子 |
-| `PrimitiveId` | `#define MDA_STYLE_GEOM_PRIMITIVE_ID 1` | 向像素入口注入 `uint mdaPrimitive : SV_PrimitiveID`（启用 GI 时宿主也会自动提供） |
-| `MikkTangentCorners` | `#define MDA_STYLE_GEOM_MIKK_TANGENT_CORNERS 1` | 标记该着色器消费 MikkTSpace 角点切线结构化缓冲区 |
-| `RawRadialSeeds` | `#define MDA_STYLE_GEOM_RAW_RADIAL_SEEDS 1` | 读取扩展顶点流 `RAW_RADIAL`，经世界矩阵变换后提供 `SurfaceOutput.RawSeed : TEXCOORD5` |
-| `ModelSpacePosition` | `#define MDA_STYLE_GEOM_MODEL_POSITION 1` | 提供模型局部空间顶点位置 `SurfaceOutput.ModelPosition : TEXCOORD6` |
-| `ModelSpaceNormal` | `#define MDA_STYLE_GEOM_MODEL_NORMAL 1` | 提供模型局部空间顶点法线 `SurfaceOutput.ModelNormal : TEXCOORD7` |
-
-### 4.3 着色器钩子与掩码 `StyleShaderHookMask`
-
-当 `StyleShaderModule.Hooks` 启用相应标志时，汇编器会定义对应宏并调用插件 HLSL 中实现的同名函数（宿主常量如 `FrameConstants (b0)`、`SurfaceOutput` 以及 `MdaComputeBaseColor`、`MdaComputeAlbedo`、`MdaComputeDiffuseLit`、`MdaPrimaryShadowVisibility` 等辅助函数均在插件源码之前前置声明，可直接调用）：
-
-| `StyleShaderHookMask` 标志 | HLSL 宏定义 | 需实现的 HLSL 函数签名 | 作用阶段 |
+| `StyleShaderHookMask` 标志 | HLSL 条件宏 | 需实现的 HLSL 函数签名 | 作用阶段 |
 |---|---|---|---|
-| `LightResponse` | `MDA_STYLE_HOOK_LIGHT_RESPONSE` | `float MdaStyleLightResponse(SurfaceOutput v, float3 n, float3 l, float visibility)` | 计算主光源明暗响应系数 `[0,1]`；未启用时使用宿主 `MdaLightResponseDefault` |
-| `PaletteFactor` | `MDA_STYLE_HOOK_PALETTE_FACTOR` | `float3 MdaStylePaletteFactor(SurfaceOutput v, float blend, float nDotL, float visibility)` | 返回调色板阴影衰减系数；未启用时使用 `MdaPaletteFactorDefault` |
-| `Specular` | `MDA_STYLE_HOOK_SPECULAR` | `float3 MdaStyleSpecular(SurfaceOutput v, float3 n, float3 h, float3 l, float3 baseColor)` | 替换基础高光计算 |
-| `AlbedoTransform` | `MDA_STYLE_HOOK_ALBEDO_TRANSFORM` | `float3 MdaStyleAlbedoTransform(SurfaceOutput v, float3 color)` | 在主纹理采样、PMX 饱和度调节后变换基础反照率 |
-| `PrimarySurfacePost` | `MDA_STYLE_HOOK_PRIMARY_SURFACE_POST` | `float4 MdaStylePrimarySurfacePost(SurfaceOutput v, float4 color)` | 主表面光照（含可选风格化包装器）完成后的逐像素后处理 |
-| `FinalEntryPre` | `MDA_STYLE_HOOK_FINAL_ENTRY_PRE` | `void MdaStyleFinalEntryPre(SurfaceOutput v, uint mdaPrimitive, bool mdaFront)` | 在 GI / 原生多光源合成之前执行前置状态准备 |
-| `FinalEntryPost` | `MDA_STYLE_HOOK_FINAL_ENTRY_POST` | `float4 MdaStyleFinalEntryPost(SurfaceOutput v, uint mdaPrimitive, bool mdaFront, float4 color)` | 在所有光照与间接光叠加完成后的最终像素输出修正 |
+| `VertexDeform` | `MDA_STYLE_HOOK_VERTEX_DEFORM` | `void MdaStyleVertexDeform(inout Input v)` | 表面顶点变换前变形（仅 `MDA_STYLE_TARGET_VS`） |
+| `VertexCustomData` | `MDA_STYLE_HOOK_VERTEX_CUSTOM_DATA` | `void MdaStyleVertexCustomData(Input v, inout SurfaceOutput o)` | 写入自定义插值 `o.MdaCustom0`（`TEXCOORD8`）与 `o.MdaCustom1`（`TEXCOORD9`） |
+| `OutlineVertex` | `MDA_STYLE_HOOK_OUTLINE_VERTEX` | `void MdaStyleOutlineVertex(MdaOutlineVertexInput ov, inout float3 expanded)` | 描边顶点外扩位置微调（`MDA_STYLE_TARGET_OUTLINE_VS`） |
+| `OutlineColor` | `MDA_STYLE_HOOK_OUTLINE_COLOR` | `float4 MdaStyleOutlineColor(SurfaceOutput v, float4 outlineColor)` | 描边像素输出染色/透明度调节（`MDA_STYLE_TARGET_OUTLINE_PS`） |
 
-其他常用管线控制标志：`AllowStylizedShadingWrapper`（允许宿主风格化包装）、`DisableStylizedSphereMaps`（禁用通用风格化环境球叠加）、`HasStyleShaderCode`（有自定义 HLSL 代码时由汇编器自动或显式置位）、`RequiresOutlineColorScale`、`RequiresSkinShadeBlend`、`PreserveDirectLightPalette`（在逐 Draw 覆写时也可通过 `StyleDrawData` 调整）。
+常用目标区分宏：`MDA_STYLE_TARGET_VS`、`MDA_STYLE_TARGET_PS`、`MDA_STYLE_TARGET_OUTLINE`、`MDA_STYLE_TARGET_OUTLINE_VS`、`MDA_STYLE_TARGET_OUTLINE_PS`、`MDA_STYLE_TARGET_ORIGINAL_OUTLINE`。编写多目标共用的风格 HLSL 时，建议用 `#ifdef MDA_STYLE_HOOK_*` 包裹可选钩子函数；若同一个 `StyleShaderModule` 将引用 `FrameConstants`（如 `ShadowOptions`、`IncomingLight`、`EyePosition`、`GroundDirection`）的表面像素钩子与描边钩子（`OutlineVertex` / `OutlineColor`）合并在同一个源码中，必须用 `#ifdef MDA_STYLE_TARGET_PS` ... `#endif` 包裹仅用于表面像素阶段的钩子（因为 `CompileOriginalOutline` 会设置 `MDA_STYLE_TARGET_ORIGINAL_OUTLINE` 并保留各 `MDA_STYLE_HOOK_*` 宏，但既不定义 `MDA_STYLE_TARGET_PS` 也不注入 `FrameConstants`；`#ifdef MDA_STYLE_TARGET_PS` 可同时覆盖表面像素着色器与 `CharacterOutline` 像素着色器，并安全排除顶点着色器与 `OriginalOutline`）。
+
+### 4.2 屏幕空间后处理管线 (`IPostProcessEffectProvider`)
+
+- **4 个合成挂点 (`PostProcessHookPoint`)**：
+  - `BeforePostProcess`（可设置 `NeedsSceneDepth = true` 读取深度缓冲 `MdaSceneDepth`）
+  - `BeforeBloom`
+  - `AfterToneCurve`
+  - `FinalOutput`
+- **1–4 串行子 Pass (`PostProcessSubPassDefinition`)**：
+  复用 `space2`（`b0`、`t0..t11`、`t12..t15`、`s0..s3`），同时宿主在 `space0` 提供全屏上下文：
+  - `MdaPostProcessConstants`（`b0, space0`）：`MdaViewport`、`MdaTiming`、`MdaAlphaAndDepth`、`MdaCameraPosition`、`MdaViewProjection`、`MdaInvViewProjection`；
+  - `MdaSceneColor`（`t0, space0`）、`MdaPrevPassColor`（`t1, space0`）、`MdaSceneDepth`（`t2, space0`）；
+  - 辅助函数：`MdaSampleSceneColor(uv)`、`MdaSamplePrevPassColor(uv)`、`MdaLoadSceneDepth(pixel)`、`MdaSampleSceneDepth(uv)`；
+  - 预处理器宏：`MDA_PP_HOOK_POINT`、`MDA_PP_HAS_SCENE_DEPTH`、`MDA_PP_STRAIGHT_ALPHA`。
+- **工程无依赖保存**：后处理效果栈（顺序、开关与声明式参数）写入 `OptionalExtensions["org.mda.postprocess-stack"]`；缺少对应插件时在 UI 列表标灰跳过并保留参数。
+
+### 4.3 天空与环境光 IBL (`ISkyEnvironmentProvider`)
+
+- **默认关闭基线**：工程未显式开启天空环境时，系统处于 `Off` 状态，100% 保持 MMD 原版配色、背景与场景光行为。
+- **三种来源 (`SkyEnvironmentSourceKind`)**：
+  - `Equirectangular`：单张全景图（支持 `Rgba16Float` / `Rgba32Float` / `Rgba8Unorm*`）；
+  - `Cubemap`：6 张立方体贴图面（`+X, -X, +Y, -Y, +Z, -Z`）；
+  - `Procedural`：提供 `ProceduralHlslSource` 实现 `float3 MdaSampleProceduralSky(float3 dir)`，可直接访问宿主 `MdaPrimaryLightDirection`、`MdaPrimaryLightColor`（`b0, space0`）与插件 `b0, space2` 常量缓冲区。
+- **角色材质隔离红线**：宿主将 `UseSceneLighting` 材质映射为 `Environment` 角色（参与天空采样），而将 `Character` 角色材质默认隔离，**绝不接入无关写实环境镜面反射**；仅当插件在天空结果显式设置 `AllowCharacterDiffuseAmbient = true` 时，才向支持环境光的风格着色器提供漫反射球光采样函数 `MdaSampleSkyDiffuse(float3 worldNormal)`。
 
 ---
 
-## 5. 项目配置、构建与 ZIP 打包
+## 5. Domain 4 — 格式导入导出与离线渲染钩子
 
-### 5.1 共享契约引用与项目文件（关键）
+1. **自定义资产导入器 (`IPluginAssetImporter`)**：
+   声明支持的扩展名与 `ImportedAssetKind`（`Mesh` / `Motion` / `Pose` / `LightPack`），在 `ImportAsync` 中返回纯中立 DTO（`ImportedMeshAsset`、`ImportedMotionAsset`、`ImportedPoseAsset`、`ImportedLightPackAsset`）。宿主通过可撤销事务将结果写入工程标准节点，**导入后工程完全不依赖导入插件**。
+2. **自定义资产导出器 (`IPluginAssetExporter`)**：
+   消费只读 `PluginAssetExportRequest`（含 `DestinationPath`、`WorkspaceSnapshot`、可选 `ActorMotionSnapshot` / `SceneTracksSnapshot` 与参数），写出自定义格式文件。
+3. **离线逐帧处理器 (`IPluginExportFrameProcessor`)**：
+   由 `ExportCoordinator` 按 `Order` 依次调用 `ProcessFrameAsync(ExportFrameProcessorContext)`；上下文提供可变 RGBA8 像素缓冲 `Memory<byte> RgbaPixels`、精确 `BigInteger` 有理数时间戳、当前相机、主光、自阴影、现代多光源及各模型求值后骨骼世界矩阵/表情权重（`ExportModelPoseMetadata`），支持逐帧画面滤镜修改或旁路元数据导出。
+4. **自定义离线输出封装器 (`IPluginExportSinkProvider` / `IPluginExportSink`)**：
+   声明 `ExportSinkMetadata`（格式扩展名、是否支持音频、自定义选项）并实现 `BeginAsync` / `WriteFrameAsync` / `CompleteAsync` / `AbortAsync` / `DisposeAsync`，直接接入宿主导出流程并确保异常时清理临时文件。
 
-插件项目引用 `Mmd.Modern.Plugins.Contracts` 时，必须在 `.csproj` 中将引用设为 `<Private>false</Private>`（并且不打包其他冲突的宿主程序集），同时启用 `<GenerateDependencyFile>true</GenerateDependencyFile>` 并将 `mda-plugin.json` 复制到输出与发布目录，这样插件在独立加载上下文中运行后，才能与宿主共享同一个契约类型身份（也可写作内联属性 `Private="false"`，参见 `examples/Mda.CustomStylePlugin/Mda.CustomStylePlugin.csproj`）：
+---
+
+## 6. Domain 5 — 事件总线与持久化
+
+1. **非阻塞异步事件总线 (`IPluginEventBus`)**：
+   支持订阅全部 11 类不可变 `PluginEvent` 记录：`ProjectOpenedEvent`、`ProjectSavedEvent`、`ProjectClosedEvent`、`SceneChangedEvent`、`MaterialChangedEvent`、`LightingChangedEvent`、`AnimationChangedEvent`、`SelectionChangedEvent`、`PlaybackStateChangedEvent`、`FrameChangedEvent`、`ExportLifecycleEvent`。
+   - 宿主保证有序非阻塞分发与全链路异常隔离（单个插件处理器抛错不会中断其他插件或编辑器主流程）；
+   - 连续播放期间，未消费的 `FrameChangedEvent` 会自动按最新帧覆盖合批，避免拖卡实时预览。
+2. **全局设置持久化 (`IPluginSettingsStorage`)**：
+   宿主以原子写替换（写临时文件后替换）保存在 `Plugins/settings/<plugin-id>.json`，默认单插件配额上限 `1 MiB`（`IPluginSettingsStorage.DefaultMaxBytes`）。
+3. **工程内可选扩展持久化 (`IPluginProjectStorage`)**：
+   - 键名自动锁定并校验 `plugin.<plugin-id>.*` 命名空间，只写入 `.pma`/`.pmc` 的 `OptionalExtensions`，**绝不写入 `RequiredExtensions`**；
+   - 附加二进制资源自动锁定至 `render-resources/plugins/[_modern/]<plugin-id>/...` 并按内容寻址管理；
+   - 将 `isModernExclusive` 设为 `true` 时，宿主通过 `org.mda.modern-plugin-extensions` 标记该扩展：在 `.pma ↔ .pmc` 转换期间由 `PmaProjectStore.Conversion` 自动归档至 `org.mda.project-conversion` 并在切回现代工程时无损还原。
+
+---
+
+## 7. 项目配置、构建、ZIP 打包与 API 1 → API 2 迁移清单
+
+### 7.1 共享契约引用与项目文件（关键）
+
+插件 `.csproj` 必须对 `Mmd.Modern.Plugins.Contracts` 设置 `Private="false"`（或 `<ExcludeAssets>runtime</ExcludeAssets>`），开启 `<GenerateDependencyFile>true</GenerateDependencyFile>`，并将 `mda-plugin.json` 复制到输出与发布目录。若外置项目脱离仓库默认锁文件构建，可显式设置 `<RestorePackagesWithLockFile>false</RestorePackagesWithLockFile>`：
 
 ```xml
-<PropertyGroup>
-  <Version>1.0.0</Version>
-  <GenerateDependencyFile>true</GenerateDependencyFile>
-</PropertyGroup>
-<ItemGroup>
-  <ProjectReference Include="..\..\src\Mmd.Modern.Plugins.Contracts\Mmd.Modern.Plugins.Contracts.csproj">
-    <Private>false</Private>
-    <ExcludeAssets>runtime</ExcludeAssets>
-  </ProjectReference>
-  <None Update="mda-plugin.json" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
-</ItemGroup>
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <Version>1.0.0</Version>
+    <GenerateDependencyFile>true</GenerateDependencyFile>
+    <RestorePackagesWithLockFile>false</RestorePackagesWithLockFile>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\Mmd.Modern.Plugins.Contracts\Mmd.Modern.Plugins.Contracts.csproj" Private="false" />
+    <None Update="mda-plugin.json" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>
 ```
 
-### 5.2 发布构建与参考实现
+### 7.2 官方示例与发布命令
 
-仓库内置了官方示例与完整风格插件实现，开发时可直接对照：
+仓库内提供了覆盖从极简到全域能力的官方参考实现：
 
-- **命令插件示例**：`examples/Mda.HelloPlugin`
-- **第三方纯契约风格插件示例**：`examples/Mda.CustomStylePlugin`（仅依赖 `Mmd.Modern.Plugins.Contracts`，完整演示清单多语言字段、内联 LUT 纹理、材质模式、参数校验与 `space2` HLSL 钩子）
-- **随附风格插件参考实现**：`src/Mda.StylePlugin.Genshin`、`src/Mda.StylePlugin.StarRail`、`src/Mda.StylePlugin.WutheringWaves`、`src/Mda.StylePlugin.Endfield`
+- **极简命令插件**：`examples/Mda.HelloPlugin`
+- **纯契约自定义画风插件（含内联 LUT、全局参数、材质模式与可选描边钩子）**：`examples/Mda.CustomStylePlugin`
+- **API 2 五大能力域综合展示插件**：`examples/Mda.Api2ShowcasePlugin`
+- **随附官方画风插件**：`src/Mda.StylePlugin.Genshin`、`src/Mda.StylePlugin.StarRail`、`src/Mda.StylePlugin.WutheringWaves`、`src/Mda.StylePlugin.Endfield`
 
-在仓库根目录执行发布命令构建示例插件：
+发布示例插件（确保产物目录中**不包含**重复的 `Mmd.Modern.Plugins.Contracts.dll`）：
 
 ```powershell
-dotnet publish examples/Mda.HelloPlugin/Mda.HelloPlugin.csproj -c Release -o ./plugin-output
-dotnet publish examples/Mda.CustomStylePlugin/Mda.CustomStylePlugin.csproj -c Release -o ./style-plugin-output
+dotnet publish examples/Mda.HelloPlugin/Mda.HelloPlugin.csproj -c Release -o ./pub-hello
+dotnet publish examples/Mda.CustomStylePlugin/Mda.CustomStylePlugin.csproj -c Release -o ./pub-style
+dotnet publish examples/Mda.Api2ShowcasePlugin/Mda.Api2ShowcasePlugin.csproj -c Release -o ./pub-showcase
 ```
 
-构建完成后，确保输出目录中包含 `mda-plugin.json`、`Mda.CustomStylePlugin.dll` 与 `.deps.json`（请勿附带重复的 `Mmd.Modern.Plugins.Contracts.dll`），压缩为 `.zip` 即可导入 MDA。
+### 7.3 ZIP 包结构与安全限制
 
-### 5.3 ZIP 包结构与安全限制
+- **目录结构**：在 ZIP 根目录直接放置 `mda-plugin.json` 和插件程序集，或用单层顶层目录包住全部插件文件（勿在顶层目录外混放散落文件）。
+- **体积与数量限制**：ZIP 内最多 `2048` 个条目，单个文件解压后不超过 `64 MiB`，总解压体积不超过 `512 MiB`，`mda-plugin.json` 不超过 `64 KiB`。
+- **导入、停用与回退**：导入/拖放仅做校验与解包，不立即执行插件代码；重名 ID 拒绝覆盖。工程中缺失插件时安全跳过/标灰/回退并保留原数据。
 
-- **目录结构**：可以在 ZIP 根目录直接放置 `mda-plugin.json` 和插件文件，也可以用一个顶层文件夹包住全部插件文件；采用单顶层文件夹时，文件夹外不要再混放其他同级文件。
-- **体积与数量限制**：ZIP 内最多 `2048` 个条目，单个文件解压后不超过 `64 MiB`，全部文件解压总大小不超过 `512 MiB`，`mda-plugin.json` 不超过 `64 KiB`。
-- **导入、停用与工程兼容性**：在“帮助 → 插件”中选择 `.zip` 或把 `.zip` 直接拖进窗口时，宿主只做结构校验与解包，不执行任何插件代码，导入后需在列表中手动启用。若本地已存在相同 `id` 的插件，导入会直接拒绝，不会覆盖已有版本。打开引用了已停用插件风格的工程时，界面不会丢失原工程数据，而是允许一键启用本地插件或通过风格替换弹窗迁移到当前可用的风格。
+### 7.4 API 1 → API 2 迁移核对清单
 
-[查看自定义风格插件示例](https://github.com/luochenYukitsune/miku-dance-advance/tree/main/examples/Mda.CustomStylePlugin) · [查看命令示例插件源码](https://github.com/luochenYukitsune/miku-dance-advance/tree/main/examples/Mda.HelloPlugin) · [查看插件契约定义](https://github.com/luochenYukitsune/miku-dance-advance/tree/main/src/Mmd.Modern.Plugins.Contracts)
+将旧版 API 1 插件升级至 API 2 时，按以下 6 项逐一核对：
+
+1. **升级契约引用**：重新编译链接至 `Mmd.Modern.Plugins.Contracts` `v2.0.0.0`（确认 `Private="false"`，输出目录不携带 `Contracts.dll`）。
+2. **更新清单版本**：`mda-plugin.json` 中 `"apiVersion": 1` 改为 `"apiVersion": 2`。
+3. **显式声明 `capabilities`**：API 2 强制要求存在 `"capabilities"` 数组；使用了 `providesStyles` 时必须包含 `"rendering.styles"`。
+4. **更新 `IPluginCommand` 签名**：
+   - `Title` / `Description` 类型由 `string` / `string?` 改为 `LocalizedText` / `LocalizedText?`；
+   - `ExecuteAsync(CancellationToken)` 改为 `ExecuteAsync(PluginCommandContext context, CancellationToken cancellationToken)`。
+5. **改用 `IPluginContext.Services` 获取宿主能力**：通过 `context.Services.GetService<T>()` / `TryGetService<T>()` 按权限访问工程事务、UI、事件总线与持久化服务。
+6. **遵守无强依赖持久化规范**：所有工程级扩展数据通过 `IPluginProjectStorage` 写入 `OptionalExtensions`（禁止使用 `RequiredExtensions`）。
+
+[查看 API 2 全域展示示例](https://github.com/luochenYukitsune/miku-dance-advance/tree/main/examples/Mda.Api2ShowcasePlugin) · [查看自定义风格插件示例](https://github.com/luochenYukitsune/miku-dance-advance/tree/main/examples/Mda.CustomStylePlugin) · [查看命令示例插件源码](https://github.com/luochenYukitsune/miku-dance-advance/tree/main/examples/Mda.HelloPlugin) · [查看插件契约定义](https://github.com/luochenYukitsune/miku-dance-advance/tree/main/src/Mmd.Modern.Plugins.Contracts)

@@ -14,6 +14,8 @@ using Mmd.Modern.ViewOutput;
 using Mmd.Modern.ViewOutput.D3D12;
 using Xunit;
 
+using SceneSnapshot = Mmd.Modern.Core.SceneSnapshot;
+
 namespace Mmd.Modern.Tests;
 
 [Collection(RayGiTimingEnvironmentCollection.Name)]

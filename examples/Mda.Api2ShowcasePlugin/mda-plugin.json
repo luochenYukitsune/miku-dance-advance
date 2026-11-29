@@ -1,0 +1,43 @@
+{
+  "schemaVersion": 1,
+  "id": "mda.examples.api2-showcase",
+  "name": "API 2 全域能力展示（示例）",
+  "version": "1.0.0",
+  "entryAssembly": "Mda.Api2ShowcasePlugin.dll",
+  "entryType": "Mda.Api2ShowcasePlugin.Api2ShowcasePlugin",
+  "apiVersion": 2,
+  "minimumHostVersion": "0.1.0",
+  "dependencies": [],
+  "capabilities": [
+    "workspace.read",
+    "workspace.scene",
+    "workspace.materials",
+    "workspace.lighting",
+    "workspace.settings",
+    "editor.commands",
+    "editor.menus",
+    "editor.panels",
+    "editor.ui",
+    "rendering.postprocess",
+    "rendering.environment",
+    "io.importers",
+    "io.exporters",
+    "export.frame_processors",
+    "export.sinks",
+    "editor.events",
+    "storage.settings",
+    "storage.project"
+  ],
+  "description": "Official API 2 multi-domain showcase plugin demonstrating workspace undo transactions, declarative menus and dual-mode panels, D3D12 post-processing and procedural sky, custom asset IO/export sinks, and event bus + settings/project storage using Mmd.Modern.Plugins.Contracts only.",
+  "author": "MDA",
+  "localizedNames": {
+    "zh-CN": "API 2 全域能力展示（示例）",
+    "en": "API 2 Full-Domain Showcase (Example)",
+    "ja": "API 2 全ドメインショーケース（例）"
+  },
+  "localizedDescriptions": {
+    "zh-CN": "官方 API 2 多域能力示例插件：演示可撤销工程事务、主菜单/右键菜单与双形态工具面板、D3D12 多 Pass 后处理与程序化天空、自定义导入导出与离线帧处理器/输出封装、以及事件总线和持久化存储。",
+    "en": "Official API 2 showcase plugin demonstrating undoable workspace transactions, menus and dual-mode panels, D3D12 multi-pass post-process and procedural sky, asset importers/exporters, offline frame processors/sinks, and event bus + storage.",
+    "ja": "公式 API 2 ショーケースプラグイン：取り消し可能なワークスペース編集、メニューとデュアルモードパネル、D3D12 ポストプロセスとプロシージャル空、アセット入出力、フレーム処理／シンク、イベントバスと永続化を実演します。"
+  }
+}

@@ -41,7 +41,13 @@ public partial class EditorWindow
         items.Add(EditorContextMenu.Item("Mda.Text.926a50b98ece", shell.UndoCommand, "Ctrl+Z"));
         items.Add(EditorContextMenu.Item("Mda.Text.03717b6f1070", shell.RedoCommand, "Ctrl+Y"));
         items.Add(EditorContextMenu.Item("Mda.Text.cafed7fda215", () => OpenPreviewSettings(this, new RoutedEventArgs()), !shell.IsBusy));
-        return EditorContextMenu.VisibleItems(items);
+        return EditorPluginMenuBuilder.AppendContextMenuItems(
+            items,
+            Mmd.Modern.Plugins.Contracts.PluginMenuLocation.ViewportContextMenu,
+            Plugins,
+            shell,
+            null,
+            error => ShowErrorAsync(error));
     }
 
     private bool HasViewportLightTarget(EditorShellViewModel shell) =>

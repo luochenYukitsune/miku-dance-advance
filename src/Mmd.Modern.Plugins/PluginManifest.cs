@@ -1,6 +1,7 @@
 using System.Collections.ObjectModel;
 using System.Security.Cryptography;
 using System.Text.Json;
+using Mmd.Modern.Plugins.Contracts;
 
 namespace Mmd.Modern.Plugins;
 
@@ -25,6 +26,7 @@ internal sealed record PluginManifest(
 {
     internal const string FileName = "mda-plugin.json";
     private const int MaximumBytes = 65536;
+    private static readonly HashSet<string> KnownCapabilities = new(PluginCapabilities.All, StringComparer.Ordinal);
 
     internal static async Task<PluginManifest> ReadAsync(string directory, CancellationToken cancellationToken)
     {
@@ -48,9 +50,11 @@ internal sealed record PluginManifest(
         if (!File.Exists(entryPath))
             throw new InvalidDataException("The entryAssembly file does not exist.");
         var entryType = RequireString(root, "entryType", 512);
+        if (entryType.Any(char.IsWhiteSpace))
+            throw new InvalidDataException("Manifest property 'entryType' must not contain whitespace.");
         var apiVersion = RequireInt(root, "apiVersion");
-        if (apiVersion < 1)
-            throw new InvalidDataException("apiVersion must be positive.");
+        if (apiVersion != 2)
+            throw new InvalidDataException("Unsupported plugin apiVersion; expected 2 (API 1 is not supported).");
         var minimumHostVersion = RequireVersion(root, "minimumHostVersion");
         var dependencies = new List<PluginDependency>();
         var dependencyIds = new HashSet<string>(StringComparer.Ordinal);
@@ -71,18 +75,19 @@ internal sealed record PluginManifest(
                 dependencies.Add(new PluginDependency(dependencyId, minimum, maximum));
             }
         }
+        if (!root.TryGetProperty("capabilities", out var capabilityArray))
+            throw new InvalidDataException("Manifest property 'capabilities' is required.");
         var capabilities = new HashSet<string>(StringComparer.Ordinal);
-        if (root.TryGetProperty("capabilities", out var capabilityArray))
+        RequireArray(capabilityArray, "capabilities");
+        foreach (var capability in capabilityArray.EnumerateArray())
         {
-            RequireArray(capabilityArray, "capabilities");
-            foreach (var capability in capabilityArray.EnumerateArray())
-            {
-                if (capability.ValueKind != JsonValueKind.String)
-                    throw new InvalidDataException("Capability identifiers must be strings.");
-                var capabilityId = RequireIdentifier(capability.GetString()!, "capability id");
-                if (!capabilities.Add(capabilityId))
-                    throw new InvalidDataException($"Duplicate capability '{capabilityId}'.");
-            }
+            if (capability.ValueKind != JsonValueKind.String)
+                throw new InvalidDataException("Capability identifiers must be strings.");
+            var capabilityId = RequireIdentifier(capability.GetString()!, "capability id");
+            if (!KnownCapabilities.Contains(capabilityId))
+                throw new InvalidDataException($"Unknown plugin capability '{capabilityId}'.");
+            if (!capabilities.Add(capabilityId))
+                throw new InvalidDataException($"Duplicate capability '{capabilityId}'.");
         }
         var description = ReadOptionalString(root, "description", maximumLength: 2048, allowNewlines: true);
         var author = ReadOptionalString(root, "author", maximumLength: 200, allowNewlines: false);
@@ -91,6 +96,8 @@ internal sealed record PluginManifest(
         var localizedDescriptions = ReadOptionalLocalizedMap(root, "localizedDescriptions", maximumLength: 2048,
             requireNonEmptyValue: false, allowNewlines: true);
         var providedStyles = ReadOptionalStyleSlugs(root, "providesStyles");
+        if (providedStyles is { Count: > 0 } && !capabilities.Contains(PluginCapabilities.RenderingStyles))
+            throw new InvalidDataException("Manifest property 'providesStyles' requires the 'rendering.styles' capability.");
         return new PluginManifest(id, name, version, entryPath, entryType, apiVersion,
             minimumHostVersion, dependencies.AsReadOnly(), capabilities, SHA256.HashData(bytes),
             description, author, providedStyles, localizedNames, localizedDescriptions);

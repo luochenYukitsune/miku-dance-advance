@@ -4,7 +4,7 @@ namespace Mmd.Modern.Rendering.D3D12;
 /// <summary>Independent SM5 implementation of the documented SM3 mathematical contract, with selected state.</summary>
 internal static partial class OriginalFrameShaders
 {
-    private const string Source="""
+    internal const string Source="""
         cbuffer FrameConstants:register(b0) {
             row_major float4x4 World; row_major float4x4 NormalWorld;
             row_major float4x4 ViewProjection; row_major float4x4 SphereRotation;
@@ -57,7 +57,7 @@ internal static partial class OriginalFrameShaders
         float4 PSColor():SV_Target { return EgColor; }
         """;
     // Kept separate so Off compiles exactly the accepted source and entry points.
-    private const string GiSource="""
+    internal const string GiSource="""
         cbuffer GiSurfaceConstants:register(b1) {
             uint GiTriangleBase; uint GiSurfaceWidth; float GiSurfaceStrength; float GiOcclusionStrength;
             // xyz is the experimental AO allocation; w: additive 0, continuous palette 1, palette bands 2.
@@ -139,7 +139,7 @@ internal static partial class OriginalFrameShaders
     internal static byte[] CompileGi(string entry,bool vertex)=>D3D12FxcShaderCache.Compile(Source+GiSource,entry,"OriginalFrameGi.hlsl",vertex?"vs_5_1":"ps_5_1",ShaderFlags.EnableStrictness|ShaderFlags.IeeeStrictness);
     // Native direct lights are a separate variant. Their shadow atlas never changes the
     // primary MMD shadow map or the independently optional GI transport/composition.
-    private static readonly string NativeSource=NativeSourceTemplate.Replace("NATIVE_LIGHT_MODEL",NativeLightModel.Hlsl,StringComparison.Ordinal);
+    internal static readonly string NativeSource=NativeSourceTemplate.Replace("NATIVE_LIGHT_MODEL",NativeLightModel.Hlsl,StringComparison.Ordinal);
     private const string NativeSourceTemplate="""
         struct NativeLight {
             float4 PositionKind; float4 DirectionRange; float4 ColorIntensity; float4 ConeShadow; float4 AreaRightTile;

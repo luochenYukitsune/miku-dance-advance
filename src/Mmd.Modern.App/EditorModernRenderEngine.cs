@@ -8,6 +8,14 @@ using Mmd.Modern.ViewOutput.D3D12;
 
 namespace Mmd.Modern.App;
 
+internal sealed record EditorModernPluginRenderState(
+    long Revision,
+    IReadOnlyDictionary<string, StyleMaterialBindingData>? StyleGlobalParameters,
+    D3D12ViewPostProcessCatalog PostProcessCatalog,
+    IReadOnlyList<PostProcessEntrySnapshot> PostProcessStack,
+    D3D12ViewSkyCatalog SkyCatalog,
+    SkyEnvironmentStateSnapshot SkyEnvironment);
+
 /// <summary>Owns all modern material, runtime and renderer construction policy. Bind on the
 /// workspace owner; the resulting immutable inputs can then be consumed by a render worker.</summary>
 internal sealed class EditorModernRenderEngine : IEditorRenderEngine
@@ -25,13 +33,28 @@ internal sealed class EditorModernRenderEngine : IEditorRenderEngine
         D3D12ViewStyleCatalog? styleCatalog = null,
         D3D12StylePresetCatalog? stylePresets = null,
         IReadOnlyDictionary<string, StyleMaterialBindingData>? styleGlobalParameters = null,
-        IReadOnlyDictionary<Guid, IReadOnlyDictionary<string, int>>? boneIndicesByObject = null)
+        IReadOnlyDictionary<Guid, IReadOnlyDictionary<string, int>>? boneIndicesByObject = null,
+        D3D12ViewPostProcessCatalog? postProcessCatalog = null,
+        IEnumerable<PostProcessEntrySnapshot>? postProcessStack = null,
+        D3D12ViewSkyCatalog? skyCatalog = null,
+        SkyEnvironmentStateSnapshot? skyEnvironment = null)
     {
         ArgumentNullException.ThrowIfNull(bindings);
         var detached = bindings.ToArray();
         if (detached.Any(value => value is null))
             throw new ArgumentException("Material mappings cannot contain null entries.", nameof(bindings));
-        return new ModernBinding(detached, false, styleCatalog, stylePresets, styleGlobalParameters, boneIndicesByObject);
+        return new ModernBinding(
+            detached,
+            false,
+            styleCatalog,
+            stylePresets,
+            styleGlobalParameters,
+            boneIndicesByObject,
+            overrideCharacterMaterials: null,
+            postProcessCatalog,
+            postProcessStack,
+            skyCatalog,
+            skyEnvironment);
     }
 
     public IEditorRenderBinding Bind(EditorProjectWorkspace workspace)
@@ -52,7 +75,11 @@ internal sealed class EditorModernRenderEngine : IEditorRenderEngine
             stylePresets,
             workspace.StyleGlobalParameters,
             BuildBoneIndicesByObject(source),
-            overrideCharacterMaterials);
+            overrideCharacterMaterials,
+            workspace.PostProcessCatalog,
+            workspace.CapturePostProcessEntrySnapshots(),
+            workspace.SkyCatalog,
+            workspace.CaptureSkyEnvironmentSnapshot());
     }
 
     internal static IReadOnlyDictionary<Guid, IReadOnlyDictionary<string, int>>? BuildBoneIndicesByObject(SceneProjectSession session)
@@ -291,26 +318,55 @@ internal sealed class EditorModernRenderEngine : IEditorRenderEngine
         var effectivePresets = D3D12ViewRenderingStyles.MergePresetCatalog(
             stylePresets ?? effectiveStyleCatalog.ToD3D12PresetCatalog(),
             effectiveStyleCatalog);
-        _ = RequirePipeline(session.RenderingStyles.DefaultStyle);
+        _ = ResolvePipelineOrFallback(session.RenderingStyles.DefaultStyle);
         var objects = session.Objects.ToDictionary(value => value.Id);
         if (mappings.Keys.Any(id => !objects.ContainsKey(id)))
             throw new ArgumentException(EditorLocalization.Text("材质映射引用了不存在的模型。"), nameof(mappings));
         List<D3D12ResolvedMaterialBindingProfile> result = [];
         foreach (var item in session.Objects)
         {
-            string pipeline = RequirePipeline(session.GetRenderingStyle(item.Id));
+            string pipeline = ResolvePipelineOrFallback(session.GetRenderingStyle(item.Id));
             if (mappings.TryGetValue(item.Id, out var profile))
                 result.Add(D3D12MaterialBindingProfileResolver.Resolve(profile, item.Source, item.Id, pipeline, effectiveStyleCatalog));
         }
         return result.AsReadOnly();
 
-        string RequirePipeline(RenderingPresetReference reference)
+        string ResolvePipelineOrFallback(RenderingPresetReference reference)
         {
             var resolved = effectivePresets.Find(reference.StableId);
-            if (!resolved.IsAvailable || resolved.Definition is null)
-                throw new NotSupportedException(EditorLocalization.Format("画风预设“{0}”不可用。{1}", reference.StableId, resolved.Diagnostic));
-            return resolved.Definition.PipelineId;
+            if (resolved.IsAvailable && resolved.Definition is not null)
+                return resolved.Definition.PipelineId;
+            return D3D12SurfaceStyleMap.DefaultStyleId;
         }
+    }
+
+    internal static IReadOnlyList<SceneRenderingStyleBinding> NormalizeRenderingStyles(
+        IReadOnlyList<SceneRenderingStyleBinding> bindings,
+        D3D12StylePresetCatalog stylePresets)
+    {
+        if (bindings.Count == 0)
+            return bindings;
+
+        SceneRenderingStyleBinding[]? updated = null;
+        for (int i = 0; i < bindings.Count; i++)
+        {
+            var binding = bindings[i];
+            if (stylePresets.Find(binding.Preset.StableId).IsAvailable)
+            {
+                if (updated is not null)
+                    updated[i] = binding;
+                continue;
+            }
+
+            if (updated is null)
+            {
+                updated = new SceneRenderingStyleBinding[bindings.Count];
+                for (int j = 0; j < i; j++)
+                    updated[j] = bindings[j];
+            }
+            updated[i] = binding with { Preset = RenderingPresetReference.BuiltIn(RenderingStyleId.Mmd) };
+        }
+        return updated is null ? bindings : Array.AsReadOnly(updated);
     }
 
     private static D3D12ViewCharacterMaterial[]? BuildEffectiveCharacterMaterials(
@@ -415,6 +471,10 @@ internal sealed class EditorModernRenderEngine : IEditorRenderEngine
         private readonly D3D12ViewOutlineWidthBinding[] outlineWidths;
         private readonly IReadOnlyDictionary<string, StyleMaterialBindingData>? styleGlobalParameters;
         private readonly IReadOnlyDictionary<Guid, IReadOnlyDictionary<string, int>>? boneIndicesByObject;
+        private readonly D3D12ViewPostProcessCatalog postProcessCatalog;
+        private readonly IReadOnlyList<PostProcessEntrySnapshot> postProcessStack;
+        private readonly D3D12ViewSkyCatalog skyCatalog;
+        private readonly SkyEnvironmentStateSnapshot? skyEnvironment;
         private readonly bool hasPaletteReceiver;
         private readonly EditorOptionalRuntimePaths paths;
         public IEditorRenderEngine Engine => Instance;
@@ -426,7 +486,11 @@ internal sealed class EditorModernRenderEngine : IEditorRenderEngine
             D3D12StylePresetCatalog? stylePresets = null,
             IReadOnlyDictionary<string, StyleMaterialBindingData>? styleGlobalParameters = null,
             IReadOnlyDictionary<Guid, IReadOnlyDictionary<string, int>>? boneIndicesByObject = null,
-            D3D12ViewCharacterMaterial[]? overrideCharacterMaterials = null)
+            D3D12ViewCharacterMaterial[]? overrideCharacterMaterials = null,
+            D3D12ViewPostProcessCatalog? postProcessCatalog = null,
+            IEnumerable<PostProcessEntrySnapshot>? postProcessStack = null,
+            D3D12ViewSkyCatalog? skyCatalog = null,
+            SkyEnvironmentStateSnapshot? skyEnvironment = null)
         {
             this.styleCatalog = styleCatalog ?? D3D12ViewStyleCatalog.Empty;
             this.stylePresets = D3D12ViewRenderingStyles.MergePresetCatalog(
@@ -437,6 +501,10 @@ internal sealed class EditorModernRenderEngine : IEditorRenderEngine
             outlineWidths = bindings.SelectMany(value => value.OutlineWidths).ToArray();
             this.styleGlobalParameters = styleGlobalParameters;
             this.boneIndicesByObject = boneIndicesByObject;
+            this.postProcessCatalog = postProcessCatalog ?? D3D12ViewPostProcessCatalog.Empty;
+            this.postProcessStack = D3D12PostProcessPluginAdapter.ToSnapshots(D3D12PostProcessPluginAdapter.DetachEntries(postProcessStack));
+            this.skyCatalog = skyCatalog ?? D3D12ViewSkyCatalog.Empty;
+            this.skyEnvironment = D3D12SkyPluginAdapter.DetachState(skyEnvironment);
             this.hasPaletteReceiver = hasPaletteReceiver;
             paths = EditorOptionalRuntimePaths.Resolve();
         }
@@ -452,7 +520,11 @@ internal sealed class EditorModernRenderEngine : IEditorRenderEngine
                 pluginBindings: pluginBindings, outlineWidths: outlineWidths,
                 styleCatalog: styleCatalog, styleGlobalParameters: styleGlobalParameters,
                 boneIndicesByObject: boneIndicesByObject,
-                enableStylizedPolish: true));
+                enableStylizedPolish: true,
+                postProcessCatalog: postProcessCatalog,
+                postProcessStack: postProcessStack,
+                skyCatalog: skyCatalog,
+                skyEnvironment: skyEnvironment), stylePresets);
 
         public IViewRenderer CreateCapture(ViewRenderRequest request, Vector4 background)
             => new OutputRenderer(new D3D12ViewRenderer(request,
@@ -462,21 +534,37 @@ internal sealed class EditorModernRenderEngine : IEditorRenderEngine
                 pluginBindings: pluginBindings, outlineWidths: outlineWidths,
                 styleCatalog: styleCatalog, styleGlobalParameters: styleGlobalParameters,
                 boneIndicesByObject: boneIndicesByObject,
-                enableStylizedPolish: true), background);
+                enableStylizedPolish: true,
+                postProcessCatalog: postProcessCatalog,
+                postProcessStack: postProcessStack,
+                skyCatalog: skyCatalog,
+                skyEnvironment: skyEnvironment), background, stylePresets);
     }
 
-    private sealed class OutputRenderer(D3D12ViewRenderer renderer, Vector4 background) : IViewRenderer,
+    private sealed class OutputRenderer(D3D12ViewRenderer renderer, Vector4 background, D3D12StylePresetCatalog stylePresets) : IViewRenderer,
         IViewRenderingStylePreflight, IViewSceneInputRequests, IViewSceneInputPreflight, IViewRendererDeviceInfoProvider
     {
         public ViewRendererCapabilities Capabilities => renderer.Capabilities;
         public ViewRendererDeviceInfo DeviceInfo => renderer.DeviceInfo;
         public IReadOnlyList<SceneObjectRenderRequest> SceneInputRequests => renderer.SceneInputRequests;
         public ValueTask<FrameBufferLease> CaptureAsync(OfflineFrame frame, CancellationToken cancellationToken = default)
-            => renderer.CaptureAsync(frame with { Scene = ApplyBackground(frame.Scene) }, cancellationToken);
+        {
+            var normalized = NormalizeRenderingStyles(frame.RenderingStyles, stylePresets);
+            var effective = ReferenceEquals(normalized, frame.RenderingStyles)
+                ? frame with { Scene = ApplyBackground(frame.Scene) }
+                : frame with { Scene = ApplyBackground(frame.Scene), RenderingStyles = normalized };
+            return renderer.CaptureAsync(effective, cancellationToken);
+        }
         public void ValidateRenderingStyles(OriginalFrameScene scene, IReadOnlyList<SceneRenderingStyleBinding> bindings)
-            => renderer.ValidateRenderingStyles(ApplyBackground(scene), bindings);
+            => renderer.ValidateRenderingStyles(ApplyBackground(scene), NormalizeRenderingStyles(bindings, stylePresets));
         public void ValidateSceneInputs(PreviewFrame frame)
-            => renderer.ValidateSceneInputs(frame with { Scene = ApplyBackground(frame.Scene) });
+        {
+            var normalized = NormalizeRenderingStyles(frame.RenderingStyles, stylePresets);
+            var effective = ReferenceEquals(normalized, frame.RenderingStyles)
+                ? frame with { Scene = ApplyBackground(frame.Scene) }
+                : frame with { Scene = ApplyBackground(frame.Scene), RenderingStyles = normalized };
+            renderer.ValidateSceneInputs(effective);
+        }
         public ValueTask DisposeAsync() => renderer.DisposeAsync();
         private OriginalFrameScene ApplyBackground(OriginalFrameScene scene)
         {

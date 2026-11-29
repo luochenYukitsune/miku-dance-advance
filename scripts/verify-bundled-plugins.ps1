@@ -25,8 +25,8 @@ foreach ($hostFile in @('Mmd.Modern.App.dll', 'Mmd.Modern.App.deps.json', 'Mmd.M
 }
 
 $contractsVersion = [Reflection.AssemblyName]::GetAssemblyName((Join-Path $appDir 'Mmd.Modern.Plugins.Contracts.dll')).Version
-if ($contractsVersion -ne [version]'1.0.0.0') {
-    throw "Mmd.Modern.Plugins.Contracts.dll 版本被意外修改为 $contractsVersion（必须保持 1.0.0.0，否则外部插件将不兼容）。"
+if ($contractsVersion -ne [version]'2.0.0.0') {
+    throw "Mmd.Modern.Plugins.Contracts.dll 版本被意外修改为 $contractsVersion（必须保持 2.0.0.0，否则外部插件将不兼容）。"
 }
 
 if ($ExpectedVersion) {
@@ -87,7 +87,7 @@ foreach ($item in $bundled) {
     if ($manifest.schemaVersion -ne 1 -or
         $manifest.id -cne $item.Id -or
         $manifest.entryAssembly -cne "$($item.Project).dll" -or
-        $manifest.apiVersion -ne 1 -or
+        $manifest.apiVersion -ne 2 -or
         @($manifest.capabilities) -notcontains 'rendering.styles' -or
         @($manifest.providesStyles) -notcontains $item.Style) {
         throw "随附画风插件清单校验失败：plugins/$($item.Id)/mda-plugin.json"

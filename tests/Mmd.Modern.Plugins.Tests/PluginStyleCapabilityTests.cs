@@ -180,7 +180,7 @@ public sealed class PluginStyleCapabilityTests
     }
 
     private static PluginManager CreateManager() => new(
-        new PluginHostInfo(new Version(0, 1, 22), 1, "zh-CN"),
+        new PluginHostInfo(new Version(0, 1, 22), 2, "zh-CN"),
         [
             new PluginCapability(PluginCapabilities.EditorCommands, typeof(IPluginCommand)),
             new PluginCapability(PluginCapabilities.RenderingStyles, typeof(IRenderingStyleProvider)),
@@ -215,7 +215,7 @@ public sealed class PluginStyleCapabilityTests
                     version = "1.0.0",
                     entryAssembly = "Mmd.Modern.PluginFixture.dll",
                     entryType = "Mmd.Modern.PluginFixture.CommandPlugin",
-                    apiVersion = 1,
+                    apiVersion = 2,
                     minimumHostVersion = "0.1.0",
                     dependencies = Array.Empty<object>(),
                     capabilities = new[] { PluginCapabilities.RenderingStyles },
@@ -231,7 +231,7 @@ public sealed class PluginStyleCapabilityTests
                     version = "1.2.0",
                     entryAssembly = "Mmd.Modern.PluginFixture.dll",
                     entryType = "Mmd.Modern.PluginFixture.CommandPlugin",
-                    apiVersion = 1,
+                    apiVersion = 2,
                     minimumHostVersion = "0.1.0",
                     dependencies = Array.Empty<object>(),
                     capabilities = new[] { PluginCapabilities.RenderingStyles },
@@ -266,7 +266,7 @@ public sealed class PluginStyleCapabilityTests
                 ["version"] = "1.0.0",
                 ["entryAssembly"] = "Mmd.Modern.PluginFixture.dll",
                 ["entryType"] = "Mmd.Modern.PluginFixture.CommandPlugin",
-                ["apiVersion"] = 1,
+                ["apiVersion"] = 2,
                 ["minimumHostVersion"] = "0.1.0",
                 ["dependencies"] = Array.Empty<object>(),
                 ["capabilities"] = new[] { PluginCapabilities.RenderingStyles },
@@ -308,7 +308,7 @@ public sealed class PluginStyleCapabilityTests
                 version = "1.0.0",
                 entryAssembly = dllName,
                 entryType = DynamicEntryType,
-                apiVersion = 1,
+                apiVersion = 2,
                 minimumHostVersion = "0.1.0",
                 dependencies = Array.Empty<object>(),
                 capabilities = new[] { PluginCapabilities.RenderingStyles },

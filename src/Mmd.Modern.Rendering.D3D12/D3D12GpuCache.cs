@@ -411,6 +411,56 @@ internal sealed class D3D12GpuCache:IDisposable
         runtime.OnAbort(()=>{if(objects.Remove(key,out var aborted))aborted.Dispose();});
         return gpu;
     }
+    internal ID3D12Resource PluginCubemapTexture(IReadOnlyList<D3D12PluginInlineTexture> faces)
+    {
+        ArgumentNullException.ThrowIfNull(faces);
+        if(faces.Count!=6)throw new ArgumentException("Cubemap requires exactly 6 faces.",nameof(faces));
+        int size=faces[0].Width;
+        var srcFormat=faces[0].Format;
+        for(int i=0;i<6;i++)
+        {
+            faces[i].Validate();
+            if(faces[i].Width!=size||faces[i].Height!=size||faces[i].Format!=srcFormat)
+                throw new ArgumentException("All 6 cubemap faces must have identical square dimensions and format.",nameof(faces));
+        }
+        Format format=srcFormat switch
+        {
+            D3D12PluginTexturePixelFormat.Rgba8Unorm=>Format.R8G8B8A8_UNorm,
+            D3D12PluginTexturePixelFormat.Rgba8UnormSrgb=>Format.R8G8B8A8_UNorm_SRgb,
+            D3D12PluginTexturePixelFormat.Rgba16Float=>Format.R16G16B16A16_Float,
+            D3D12PluginTexturePixelFormat.Rgba32Float=>Format.R32G32B32A32_Float,
+            D3D12PluginTexturePixelFormat.R8Unorm=>Format.R8_UNorm,
+            _=>throw new ArgumentOutOfRangeException(nameof(faces))
+        };
+        using var keyHash=IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        for(int i=0;i<6;i++)
+            keyHash.AppendData(SHA256.HashData(faces[i].Pixels.Span));
+        string key=$"plugin-cubemap:{format}:{size}:{Convert.ToHexString(keyHash.GetHashAndReset())}";
+        if(objects.TryGetValue(key,out var found))return (ID3D12Resource)found;
+        int bpp=D3D12PluginInlineTexture.BytesPerPixel(srcFormat);
+        var desc=ResourceDescription.Texture2D(format,(uint)size,(uint)size,arraySize:6,mipLevels:1);
+        var gpu=runtime.Device.CreateCommittedResource(HeapType.Default,desc,ResourceStates.CopyDest);
+        try
+        {
+            var layouts=new PlacedSubresourceFootPrint[6];var rows=new int[6];var sizes=new ulong[6];
+            runtime.Device.GetCopyableFootprints(desc,0,6,0,layouts,rows,sizes,out ulong totalSize);
+            var upload=runtime.Own(runtime.Device.CreateCommittedResource(HeapType.Upload,ResourceDescription.Buffer(totalSize),ResourceStates.GenericRead));
+            var mapped=upload.Map<byte>(0,checked((int)totalSize));
+            try
+            {
+                for(int face=0;face<6;face++)
+                    CopyMipLevel(size,size,bpp,faces[face].Pixels.Span,mapped,layouts[face]);
+            }
+            finally{upload.Unmap(0);}
+            for(int face=0;face<6;face++)
+                runtime.Commands.CopyTextureRegion(new TextureCopyLocation(gpu,face),0,0,0,new TextureCopyLocation(upload,layouts[face]));
+            runtime.Commands.ResourceBarrierTransition(gpu,ResourceStates.CopyDest,ResourceStates.PixelShaderResource|ResourceStates.NonPixelShaderResource);
+            objects.Add(key,gpu);runtime.TextureUploads++;
+            runtime.OnAbort(()=>{if(objects.Remove(key,out var aborted))aborted.Dispose();});
+            return gpu;
+        }
+        catch{gpu.Dispose();throw;}
+    }
     private ID3D12Resource UploadTexture2D(int width,int height,int bytesPerPixel,Format format,ReadOnlySpan<byte> pixels,bool useMips,bool canBoxDownsample)
     {
         ushort mipCount=useMips&&canBoxDownsample?checked((ushort)D3D12TextureMipmaps.MipLevelCount(width,height)):(ushort)1;

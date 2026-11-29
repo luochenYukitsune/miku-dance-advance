@@ -8,6 +8,7 @@
     <ProjectReference Include="../../src/Mmd.Modern.Plugins/Mmd.Modern.Plugins.csproj" />
     <ProjectReference Include="../Mmd.Modern.PluginFixture/Mmd.Modern.PluginFixture.csproj" ReferenceOutputAssembly="false" />
     <ProjectReference Include="../../examples/Mda.HelloPlugin/Mda.HelloPlugin.csproj" ReferenceOutputAssembly="false" />
+    <ProjectReference Include="../../examples/Mda.Api2ShowcasePlugin/Mda.Api2ShowcasePlugin.csproj" ReferenceOutputAssembly="false" />
     <PackageReference Include="xunit.v3" Version="3.2.2" />
     <PackageReference Include="xunit.runner.visualstudio" Version="3.1.5" PrivateAssets="all" />
     <PackageReference Include="Microsoft.NET.Test.Sdk" Version="18.0.1" />
@@ -22,5 +23,7 @@
   <Target Name="CopyExamplePlugin" AfterTargets="Build">
     <ItemGroup><ExamplePluginFiles Include="$(ModernCacheRoot)/bin/Mda.HelloPlugin/$(Configuration)/$(TargetFramework)/*.dll;$(ModernCacheRoot)/bin/Mda.HelloPlugin/$(Configuration)/$(TargetFramework)/*.deps.json;$(ModernCacheRoot)/bin/Mda.HelloPlugin/$(Configuration)/$(TargetFramework)/mda-plugin.json" /></ItemGroup>
     <Copy SourceFiles="@(ExamplePluginFiles)" DestinationFolder="$(TargetDir)ExamplePlugin" SkipUnchangedFiles="true" />
+    <ItemGroup><ShowcasePluginFiles Include="$(ModernCacheRoot)/bin/Mda.Api2ShowcasePlugin/$(Configuration)/$(TargetFramework)/*.dll;$(ModernCacheRoot)/bin/Mda.Api2ShowcasePlugin/$(Configuration)/$(TargetFramework)/*.deps.json;$(ModernCacheRoot)/bin/Mda.Api2ShowcasePlugin/$(Configuration)/$(TargetFramework)/mda-plugin.json" /></ItemGroup>
+    <Copy SourceFiles="@(ShowcasePluginFiles)" DestinationFolder="$(TargetDir)Api2ShowcasePlugin" SkipUnchangedFiles="true" />
   </Target>
 </Project>

@@ -112,8 +112,8 @@ public sealed class D3D12SwapchainPresenter : IDisposable
     public ValueTask WaitForNextFrameAsync(CancellationToken cancellationToken = default)
         => framePermit.WaitAsync(cancellationToken);
 
-    public bool Present(OriginalFrameScene frame, int width, int height, RayGiOptions? rayGiOptions = null,D3D12SpatialUpscalingOptions? upscaling=null,D3D12TemporalUpscalingOptions? temporalUpscaling=null,D3D12SurfaceStyleMap? surfaceStyles=null,D3D12DiffusionOptions? diffusion=null,D3D12SharpeningOptions? sharpening=null,D3D12DepthRimOptions? depthRim=null,D3D12BloomOptions? bloom=null,D3D12ToneCurveOptions? toneCurve=null)
-        => PresentCore(frame, width, height, rayGiOptions, upscaling, temporalUpscaling, surfaceStyles, diffusion, sharpening, null, depthRim, bloom, toneCurve);
+    public bool Present(OriginalFrameScene frame, int width, int height, RayGiOptions? rayGiOptions = null,D3D12SpatialUpscalingOptions? upscaling=null,D3D12TemporalUpscalingOptions? temporalUpscaling=null,D3D12SurfaceStyleMap? surfaceStyles=null,D3D12DiffusionOptions? diffusion=null,D3D12SharpeningOptions? sharpening=null,D3D12DepthRimOptions? depthRim=null,D3D12BloomOptions? bloom=null,D3D12ToneCurveOptions? toneCurve=null,D3D12PostProcessStackDescriptor? postProcess=null,D3D12SkyEnvironmentDescriptor? skyEnvironment=null)
+        => PresentCore(frame, width, height, rayGiOptions, upscaling, temporalUpscaling, surfaceStyles, diffusion, sharpening, null, depthRim, bloom, toneCurve, postProcess, skyEnvironment);
 
     /// <summary>Record CPU commands for offscreen targets while the last frame is on the GPU.
     /// Wait for both gates before accessing the swapchain or executing this list.</summary>
@@ -121,17 +121,19 @@ public sealed class D3D12SwapchainPresenter : IDisposable
         D3D12SpatialUpscalingOptions upscaling, D3D12SurfaceStyleMap? surfaceStyles, D3D12DiffusionOptions diffusion,
         CancellationToken cancellationToken, D3D12SharpeningOptions? sharpening = null,
         D3D12TemporalUpscalingOptions? temporalUpscaling = null,
-        D3D12DepthRimOptions? depthRim = null, D3D12BloomOptions? bloom = null, D3D12ToneCurveOptions? toneCurve = null)
+        D3D12DepthRimOptions? depthRim = null, D3D12BloomOptions? bloom = null, D3D12ToneCurveOptions? toneCurve = null,
+        D3D12PostProcessStackDescriptor? postProcess = null, D3D12SkyEnvironmentDescriptor? skyEnvironment = null)
     {
         if (temporalUpscaling is { Mode: not D3D12TemporalUpscalingMode.Off })
             throw new NotSupportedException("Recording ahead does not support vendor temporal upscaling.");
-        return PresentCore(frame, width, height, rayGiOptions, upscaling, temporalUpscaling, surfaceStyles, diffusion, sharpening, cancellationToken, depthRim, bloom, toneCurve);
+        return PresentCore(frame, width, height, rayGiOptions, upscaling, temporalUpscaling, surfaceStyles, diffusion, sharpening, cancellationToken, depthRim, bloom, toneCurve, postProcess, skyEnvironment);
     }
 
     private bool PresentCore(OriginalFrameScene frame, int width, int height, RayGiOptions? rayGiOptions,
         D3D12SpatialUpscalingOptions? upscaling, D3D12TemporalUpscalingOptions? temporalUpscaling,
         D3D12SurfaceStyleMap? surfaceStyles, D3D12DiffusionOptions? diffusion, D3D12SharpeningOptions? sharpening, CancellationToken? recordAhead,
-        D3D12DepthRimOptions? depthRim = null, D3D12BloomOptions? bloom = null, D3D12ToneCurveOptions? toneCurve = null)
+        D3D12DepthRimOptions? depthRim = null, D3D12BloomOptions? bloom = null, D3D12ToneCurveOptions? toneCurve = null,
+        D3D12PostProcessStackDescriptor? postProcess = null, D3D12SkyEnvironmentDescriptor? skyEnvironment = null)
     {
         ObjectDisposedException.ThrowIf(disposed, this);
         ArgumentNullException.ThrowIfNull(frame);
@@ -139,6 +141,8 @@ public sealed class D3D12SwapchainPresenter : IDisposable
         depthRim?.ValidateFrame(frame);
         bloom?.ValidateFrame(frame);
         toneCurve?.Validate();
+        postProcess?.Validate(frame);
+        skyEnvironment?.Validate(frame.Materials.Count);
         surfaceStyles?.Validate(frame,rayGiOptions??frame.Options?.RayGi);
         if (width == 0 || height == 0) return false;
         ValidateDimensions(width, height);
@@ -169,7 +173,7 @@ public sealed class D3D12SwapchainPresenter : IDisposable
             context.Commands.CopyResource(backbuffer, target.Resource);
             context.Commands.ResourceBarrierTransition(backbuffer, ResourceStates.CopyDest, ResourceStates.Present);
             recordAhead?.ThrowIfCancellationRequested();
-        },upscaling,temporalUpscaling,surfaceStyles,diffusion,sharpening,depthRim,bloom,toneCurve);
+        },upscaling,temporalUpscaling,surfaceStyles,diffusion,sharpening,depthRim,bloom,toneCurve,postProcess,skyEnvironment);
         double recordAndSubmit = totalWatch.Elapsed.TotalMilliseconds;
         var presentWatch = Stopwatch.StartNew();
         var result = swapchain.Present(1, PresentFlags.None);
@@ -185,10 +189,10 @@ public sealed class D3D12SwapchainPresenter : IDisposable
         return true;
     }
 
-    public RenderedFrame Capture(OriginalFrameScene frame, RayGiOptions? rayGiOptions = null,D3D12SpatialUpscalingOptions? upscaling=null,D3D12TemporalUpscalingOptions? temporalUpscaling=null,D3D12SurfaceStyleMap? surfaceStyles=null,D3D12DiffusionOptions? diffusion=null,D3D12SharpeningOptions? sharpening=null,D3D12DepthRimOptions? depthRim=null,D3D12BloomOptions? bloom=null,D3D12ToneCurveOptions? toneCurve=null)
+    public RenderedFrame Capture(OriginalFrameScene frame, RayGiOptions? rayGiOptions = null,D3D12SpatialUpscalingOptions? upscaling=null,D3D12TemporalUpscalingOptions? temporalUpscaling=null,D3D12SurfaceStyleMap? surfaceStyles=null,D3D12DiffusionOptions? diffusion=null,D3D12SharpeningOptions? sharpening=null,D3D12DepthRimOptions? depthRim=null,D3D12BloomOptions? bloom=null,D3D12ToneCurveOptions? toneCurve=null,D3D12PostProcessStackDescriptor? postProcess=null,D3D12SkyEnvironmentDescriptor? skyEnvironment=null)
     {
         ObjectDisposedException.ThrowIf(disposed, this);
-        var result = session.Capture(frame, width, height, rayGiOptions,upscaling,temporalUpscaling,surfaceStyles,diffusion,sharpening:sharpening,depthRim:depthRim,bloom:bloom,toneCurve:toneCurve);
+        var result = session.Capture(frame, width, height, rayGiOptions,upscaling,temporalUpscaling,surfaceStyles,diffusion,sharpening:sharpening,depthRim:depthRim,bloom:bloom,toneCurve:toneCurve,postProcess:postProcess,skyEnvironment:skyEnvironment);
         captures++;
         return result;
     }

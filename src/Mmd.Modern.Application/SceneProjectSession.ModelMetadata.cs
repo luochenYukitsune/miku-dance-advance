@@ -17,6 +17,27 @@ public sealed partial class SceneCompositionEditor
 
 public sealed partial class SceneProjectEdit
 {
+    public bool HasSupportedRenderingStyles => RenderingStyleState.IsSupported;
+    public SceneRenderingStyles RenderingStyles => RenderingStyleState.Known;
+
+    public void SetRenderingStyles(SceneRenderingStyles styles)
+    {
+        ArgumentNullException.ThrowIfNull(styles);
+        var edit = new SceneRenderingStylesEdit(styles);
+        RenderingStyleState = new(edit.Freeze(Composition.Objects.Select(item => item.Id).ToHashSet()));
+    }
+
+    /// <summary>Combines a default style selection with an ordinary project edit in one Undo transaction.</summary>
+    public void SetDefaultRenderingStyle(RenderingPresetReference style)
+    {
+        style.Validate();
+        var edit = new SceneRenderingStylesEdit(RenderingStyleState.Known)
+        {
+            DefaultStyle = style
+        };
+        RenderingStyleState = new(edit.Freeze(Composition.Objects.Select(item => item.Id).ToHashSet()));
+    }
+
     /// <summary>Combines a style selection with an ordinary project edit in one Undo transaction.</summary>
     public void SetModelRenderingStyle(Guid objectId, RenderingPresetReference? style)
     {

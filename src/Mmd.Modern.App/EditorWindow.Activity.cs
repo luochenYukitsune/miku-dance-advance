@@ -3,6 +3,7 @@ using Avalonia.Controls;
 using Avalonia.Interactivity;
 using Avalonia.Layout;
 using Avalonia.Media;
+using Mmd.Modern.Plugins.Contracts;
 
 namespace Mmd.Modern.App;
 
@@ -12,27 +13,44 @@ public partial class EditorWindow
     {
         if (_shell is not { } shell) return;
         var state = shell.ActivityState;
-        string icon = state switch
+        var pluginSeverity = state == EditorActivityState.Idle ? shell.PluginNotificationSeverity : null;
+        string icon = pluginSeverity switch
         {
-            EditorActivityState.Busy or EditorActivityState.Cancelling => "dot-outline",
-            EditorActivityState.Committing => "lock-simple",
-            EditorActivityState.Completed => "check-circle",
-            EditorActivityState.Cancelled => "prohibit",
-            EditorActivityState.Failed => "warning-circle",
-            _ => "circle"
+            PluginNotificationSeverity.Success => "check-circle",
+            PluginNotificationSeverity.Warning or PluginNotificationSeverity.Error => "warning-circle",
+            PluginNotificationSeverity.Info => "circle",
+            _ => state switch
+            {
+                EditorActivityState.Busy or EditorActivityState.Cancelling => "dot-outline",
+                EditorActivityState.Committing => "lock-simple",
+                EditorActivityState.Completed => "check-circle",
+                EditorActivityState.Cancelled => "prohibit",
+                EditorActivityState.Failed => "warning-circle",
+                _ => "circle"
+            }
         };
-        string brushKey = state switch
+        string brushKey = pluginSeverity switch
         {
-            EditorActivityState.Busy or EditorActivityState.Completed => "EditorLoadingAccent",
-            EditorActivityState.Committing => "EditorSelection",
-            EditorActivityState.Failed => "EditorErrorAccent",
-            _ => "EditorMuted"
+            PluginNotificationSeverity.Success => "EditorLoadingAccent",
+            PluginNotificationSeverity.Warning => "MdaWarning",
+            PluginNotificationSeverity.Error => "EditorErrorAccent",
+            PluginNotificationSeverity.Info => "EditorMuted",
+            _ => state switch
+            {
+                EditorActivityState.Busy or EditorActivityState.Completed => "EditorLoadingAccent",
+                EditorActivityState.Committing => "EditorSelection",
+                EditorActivityState.Failed => "EditorErrorAccent",
+                _ => "EditorMuted"
+            }
         };
         var statusIcon = this.FindControl<PathIcon>("OperationStatusIcon")!;
         if (this.TryFindResource("Phosphor." + icon, out var geometry) && geometry is Geometry data) statusIcon.Data = data;
         if (this.TryFindResource(brushKey, out var value) && value is IBrush brush) statusIcon.Foreground = brush;
-        if (this.TryFindResource(state == EditorActivityState.Failed ? "EditorErrorAccent" : "EditorMuted", out var textValue)
-            && textValue is IBrush textBrush) this.FindControl<TextBlock>("OperationStatusText")!.Foreground = textBrush;
+        string textKey = state == EditorActivityState.Failed || pluginSeverity == PluginNotificationSeverity.Error
+            ? "EditorErrorAccent"
+            : "EditorMuted";
+        if (this.TryFindResource(textKey, out var textValue) && textValue is IBrush textBrush)
+            this.FindControl<TextBlock>("OperationStatusText")!.Foreground = textBrush;
         // LoadingDots observes the desktop preference while attached, including
         // settings changes during an operation and minimize/restore.
     }

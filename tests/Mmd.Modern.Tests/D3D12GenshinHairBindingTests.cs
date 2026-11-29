@@ -6,6 +6,8 @@ using Mmd.Modern.Rendering.D3D12;
 using Mmd.Modern.ViewOutput.D3D12;
 using Xunit;
 
+using SceneSnapshot = Mmd.Modern.Core.SceneSnapshot;
+
 namespace Mmd.Modern.Tests;
 
 public sealed class D3D12GenshinHairBindingTests

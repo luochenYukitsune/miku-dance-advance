@@ -3,13 +3,6 @@ using System.Numerics;
 
 namespace Mmd.Modern.Plugins.Contracts;
 
-/// <summary>Standard capability identifiers defined by the host contracts.</summary>
-public static class PluginCapabilities
-{
-    public const string EditorCommands = "editor.commands";
-    public const string RenderingStyles = "rendering.styles";
-}
-
 /// <summary>Text with optional language-tagged translations.</summary>
 public sealed record LocalizedText(
     string DefaultText,
@@ -174,7 +167,11 @@ public enum StyleShaderHookMask
     HasStyleShaderCode = 1 << 9,
     RequiresOutlineColorScale = 1 << 10,
     RequiresSkinShadeBlend = 1 << 11,
-    PreserveDirectLightPalette = 1 << 12
+    PreserveDirectLightPalette = 1 << 12,
+    VertexDeform = 1 << 13,
+    VertexCustomData = 1 << 14,
+    OutlineVertex = 1 << 15,
+    OutlineColor = 1 << 16
 }
 
 /// <summary>Additional per-vertex or per-primitive geometry inputs required by a style shader module.</summary>
@@ -661,7 +658,7 @@ public abstract class RenderingStyleDefinitionBase : IRenderingStyleDefinition
         RimEdge: 0.5f,
         RimStrength: 0f,
         Saturation: 1f,
-        Contrast: 1f,
+        Contrast: 0f,
         Brightness: 1f);
 
     private static readonly IReadOnlyDictionary<StyleMaterialRole, StyleMaterialTreatmentParameters> DefaultRoleTreatmentsValue =

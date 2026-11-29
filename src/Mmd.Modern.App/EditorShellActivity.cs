@@ -1,3 +1,5 @@
+using Mmd.Modern.Plugins.Contracts;
+
 namespace Mmd.Modern.App;
 
 /// <summary>Presentation states follow operation outcomes, never translated status text.</summary>
@@ -9,6 +11,7 @@ public sealed partial class EditorShellViewModel
     private Exception? activityError;
     private bool previewFailure;
     private long operationMessageRevision;
+    internal PluginNotificationSeverity? PluginNotificationSeverity { get; private set; }
 
     public EditorActivityState ActivityState => IsBusy
         ? activityState == EditorActivityState.Busy && !CanCancelOperation ? EditorActivityState.Committing : activityState
@@ -43,6 +46,13 @@ public sealed partial class EditorShellViewModel
         OnPropertyChanged(nameof(ActivityState)); OnPropertyChanged(nameof(ActivitySummary));
         OnPropertyChanged(nameof(HasActivityDetails)); OnPropertyChanged(nameof(ActivityDetails));
         OnPropertyChanged(nameof(ActivityFailureSummary)); OnPropertyChanged(nameof(CancelOperationHint));
+    }
+
+    internal void SetPluginStatus(string message, PluginNotificationSeverity severity)
+    {
+        OperationStatus = message;
+        PluginNotificationSeverity = severity;
+        NotifyActivityChanged();
     }
 
     internal void ReportActivityFailure(Exception error, bool previewUnavailable = false)

@@ -68,6 +68,29 @@ internal sealed class D3D12FrameDescriptorHeaps : IDisposable
             srvViews[slot] = new(resource, effectiveFormat, effectiveMips, SrvGeneration);
             return true;
         }
+        internal bool WriteCubemapSrv(ID3D12Device device, int slot, ID3D12Resource resource, int stride, Format viewFormat = Format.Unknown)
+        {
+            if (srvViews.Length < SrvCapacity) Array.Resize(ref srvViews, SrvCapacity);
+            var resourceDesc = resource.Description;
+            Format effectiveFormat = viewFormat != Format.Unknown ? viewFormat : resourceDesc.Format;
+            var current = srvViews[slot];
+            if (ReferenceEquals(current.Resource, resource) && current.ViewFormat == effectiveFormat && current.MipLevels == -99 && current.HeapGeneration == SrvGeneration)
+                return false;
+            var srv = new ShaderResourceViewDescription
+            {
+                Format = effectiveFormat,
+                ViewDimension = ShaderResourceViewDimension.TextureCube,
+                Shader4ComponentMapping = ShaderComponentMapping.Default,
+                TextureCube = new TextureCubeShaderResourceView
+                {
+                    MostDetailedMip = 0,
+                    MipLevels = resourceDesc.MipLevels,
+                },
+            };
+            device.CreateShaderResourceView(resource, srv, Srv.GetCPUDescriptorHandleForHeapStart().Offset(slot, stride));
+            srvViews[slot] = new(resource, effectiveFormat, -99, SrvGeneration);
+            return true;
+        }
         internal bool WriteTarget(ID3D12Device device, ID3D12Resource resource, bool depth)
         {
             if (ReferenceEquals(depth ? dsvView : rtvView, resource)) return false;

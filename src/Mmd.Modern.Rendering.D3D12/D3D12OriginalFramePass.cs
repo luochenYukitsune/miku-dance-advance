@@ -34,7 +34,8 @@ public sealed partial class D3D12OriginalStyleRenderer
         bool ClusteredLights = false,
         int SampleCount = 1,
         int AnisotropicFiltering = 1,
-        bool PcfSoftShadow = false);
+        bool PcfSoftShadow = false,
+        bool HasSkyEnvironment = false);
 
     private sealed record FramePipelines(
         ID3D12RootSignature Root,
@@ -51,7 +52,12 @@ public sealed partial class D3D12OriginalStyleRenderer
         int PluginSrvTableRoot = -1,
         int PluginStructuredRoot = -1,
         FramePipelineKey Key = default,
-        int ClusteredRoot = -1);
+        int ClusteredRoot = -1,
+        int SkyCbvRoot = -1,
+        int SkySrvTableRoot = -1);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private readonly record struct SkyFrameConstants(Vector4 TintAndIntensity, Vector4 Flags);
 
     [StructLayout(LayoutKind.Sequential)]
     private readonly record struct FrameConstants(
@@ -165,7 +171,7 @@ public sealed partial class D3D12OriginalStyleRenderer
     /// Caller owns shared heap, targets and all retained resources until its fence completes.</summary>
     private int RecordFrame(ID3D12Device device, ID3D12GraphicsCommandList commands, FramePipelines pipeline, OriginalFrameScene frame,
         int width, int height, ID3D12Resource vertexBuffer, ID3D12Resource indexBuffer, ID3D12DescriptorHeap srvHeap, int srvStride,
-        CpuDescriptorHandle rtv, CpuDescriptorHandle dsv, Format depthFormat, FrameBufferUpload upload, Func<ID3D12Resource, ID3D12Resource> own, Action<IDisposable> retain, ref PreparedFrame? prepared, int slotBase, D3D12RecordingContext context, D3D12GpuCache cache, D3D12RayGiRenderer.Prepared? gi = null, D3D12SurfaceStyleMap? surfaceStyles = null)
+        CpuDescriptorHandle rtv, CpuDescriptorHandle dsv, Format depthFormat, FrameBufferUpload upload, Func<ID3D12Resource, ID3D12Resource> own, Action<IDisposable> retain, ref PreparedFrame? prepared, int slotBase, D3D12RecordingContext context, D3D12GpuCache cache, D3D12RayGiRenderer.Prepared? gi = null, D3D12SurfaceStyleMap? surfaceStyles = null, D3D12SkyEnvironmentPass.PreparedSky? sky = null)
     {
         var options = frame.Options!; var style = frame.Surface; var scene = style.Snapshot;
         if (options.GroundShadow is { UseStencil: true } && depthFormat != Format.D24_UNorm_S8_UInt) throw new ArgumentException("Stencil ground requires D24S8 target.");
@@ -284,17 +290,22 @@ public sealed partial class D3D12OriginalStyleRenderer
         }
 
         int pluginBaseSlot = slotBase + scene.Textures.Count + 4 + (nativeLights ? 2 : 0);
-        int[]? pluginSlots = ComputePluginTextureTableSlots(surfaceStyles, pluginBaseSlot, out _);
+        int[]? pluginSlots = ComputePluginTextureTableSlots(surfaceStyles, pluginBaseSlot, out int pluginDescriptors);
+        int skySlotBase = pluginBaseSlot + pluginDescriptors;
         ulong dummyPluginCbv = 0;
         ulong dummyStructuredBuffer = 0;
-        Span<byte> pluginCbvStaging = pipeline.PluginCbvRoot >= 0
+        bool needPluginDummies = pipeline.PluginCbvRoot >= 0
+            || (surfaceStyles?.HasAnyPluginSpace2 == true
+                && frame.Outline is not null
+                && frame.OutlineOptions is { Eligible: true, ModelWidth: > 0 });
+        Span<byte> pluginCbvStaging = needPluginDummies
             ? stackalloc byte[D3D12PluginResourceLimits.MaxConstantBufferBytes]
             : default;
-        if (pipeline.PluginCbvRoot >= 0)
+        if (needPluginDummies)
         {
             pluginCbvStaging[..256].Clear();
             dummyPluginCbv = context.UploadConstants(pluginCbvStaging[..256]);
-            dummyStructuredBuffer = cache.BufferByIdentity("plugin-dummy-structured-v1", new byte[256], ResourceStates.PixelShaderResource, "plugin-dummy-structured-v1").GPUVirtualAddress;
+            dummyStructuredBuffer = cache.BufferByIdentity("plugin-dummy-structured-v1", new byte[256], ResourceStates.PixelShaderResource | ResourceStates.NonPixelShaderResource, "plugin-dummy-structured-v1").GPUVirtualAddress;
         }
         bool hasFrameSubTexture = HasSubTexture(frame);
         bool hasPrimaryLight = HasPrimaryLight(style.Profile);
@@ -376,38 +387,20 @@ public sealed partial class D3D12OriginalStyleRenderer
 
                 if (pipeline.PluginCbvRoot >= 0)
                 {
-                    if (drawData?.ConstantBufferData is { IsEmpty: false } cb)
-                    {
-                        int paddedLen = (cb.Length + 255) & ~255;
-                        var staged = pluginCbvStaging[..paddedLen];
-                        cb.Span.CopyTo(staged);
-                        staged[cb.Length..].Clear();
-                        commands.SetGraphicsRootConstantBufferView(pipeline.PluginCbvRoot, context.UploadConstants(staged));
-                    }
-                    else
-                    {
-                        commands.SetGraphicsRootConstantBufferView(pipeline.PluginCbvRoot, dummyPluginCbv);
-                    }
+                    BindPluginSpace2Resources(commands, scene, i, drawData, srvHeap, srvStride, pluginSlots, pluginBaseSlot,
+                        pipeline.PluginCbvRoot, pipeline.PluginSrvTableRoot, pipeline.PluginStructuredRoot,
+                        dummyPluginCbv, dummyStructuredBuffer, pluginCbvStaging, context, cache);
+                }
 
-                    int tableSlot = pluginSlots is not null ? pluginSlots[i] : pluginBaseSlot;
-                    commands.SetGraphicsRootDescriptorTable(pipeline.PluginSrvTableRoot,
-                        srvHeap.GetGPUDescriptorHandleForHeapStart().Offset(tableSlot, srvStride));
-
-                    for (int slot = 0; slot < D3D12PluginResourceLimits.MaxStructuredBufferSlots; slot++)
-                    {
-                        ulong bufferAddr = dummyStructuredBuffer;
-                        if (drawData?.BufferBindings is { Count: > 0 } buffers)
-                        {
-                            D3D12PluginBufferBinding? foundBuffer = null;
-                            for (int b = 0; b < buffers.Count; b++)
-                            {
-                                if (buffers[b].SlotIndex == slot) { foundBuffer = buffers[b]; break; }
-                            }
-                            if (foundBuffer is not null)
-                                bufferAddr = ResolvePluginStructuredBufferAddress(foundBuffer, scene, i, cache, dummyStructuredBuffer);
-                        }
-                        commands.SetGraphicsRootShaderResourceView(pipeline.PluginStructuredRoot + slot, bufferAddr);
-                    }
+                if (pipeline.SkyCbvRoot >= 0 && sky is not null)
+                {
+                    bool isEnvMat = sky.Descriptor.IsEnvironmentMaterial(i, flags);
+                    bool canSampleDiffuse = isEnvMat || sky.Descriptor.AllowCharacterDiffuseAmbient;
+                    commands.SetGraphicsRootConstantBufferView(pipeline.SkyCbvRoot, context.UploadConstants(new SkyFrameConstants(
+                        new(sky.Descriptor.EffectiveAmbientTint, sky.Descriptor.Intensity),
+                        new(sky.Descriptor.RotationRadians, isEnvMat ? 1f : 0f, canSampleDiffuse ? 1f : 0f, 0f))));
+                    commands.SetGraphicsRootDescriptorTable(pipeline.SkySrvTableRoot,
+                        srvHeap.GetGPUDescriptorHandleForHeapStart().Offset(skySlotBase, srvStride));
                 }
 
                 if (gi is not null)
@@ -435,8 +428,61 @@ public sealed partial class D3D12OriginalStyleRenderer
         }
         if (frame.Outline is not null && frame.OutlineOptions is { Eligible: true, ModelWidth: > 0 })
             draws += RecordCombinedOutline(device, commands, pipeline.Outline, frame, width, height, vertexBuffer, indexBuffer, upload, own, context,
-                srvHeap, srvStride, slotBase, depthFormat, cache, surfaceStyles, pipeline.Key.SampleCount);
+                srvHeap, srvStride, slotBase, depthFormat, cache, surfaceStyles, pipeline.Key.SampleCount,
+                pluginSlots, pluginBaseSlot, dummyPluginCbv, dummyStructuredBuffer);
         return draws;
+    }
+
+    private static void BindPluginSpace2Resources(
+        ID3D12GraphicsCommandList commands,
+        SceneSnapshot scene,
+        int materialIndex,
+        D3D12PluginDrawData? drawData,
+        ID3D12DescriptorHeap srvHeap,
+        int srvStride,
+        int[]? pluginSlots,
+        int pluginBaseSlot,
+        int pluginCbvRoot,
+        int pluginSrvTableRoot,
+        int pluginStructuredRoot,
+        ulong dummyPluginCbv,
+        ulong dummyStructuredBuffer,
+        Span<byte> pluginCbvStaging,
+        D3D12RecordingContext context,
+        D3D12GpuCache cache)
+    {
+        if (drawData?.ConstantBufferData is { IsEmpty: false } cb)
+        {
+            int paddedLen = (cb.Length + 255) & ~255;
+            var staged = pluginCbvStaging[..paddedLen];
+            cb.Span.CopyTo(staged);
+            staged[cb.Length..].Clear();
+            commands.SetGraphicsRootConstantBufferView(pluginCbvRoot, context.UploadConstants(staged));
+        }
+        else
+        {
+            commands.SetGraphicsRootConstantBufferView(pluginCbvRoot, dummyPluginCbv);
+        }
+
+        int tableSlot = pluginSlots is not null ? pluginSlots[materialIndex] : pluginBaseSlot;
+        commands.SetGraphicsRootDescriptorTable(pluginSrvTableRoot,
+            srvHeap.GetGPUDescriptorHandleForHeapStart().Offset(tableSlot, srvStride));
+
+        for (int slot = 0; slot < D3D12PluginResourceLimits.MaxStructuredBufferSlots; slot++)
+        {
+            ulong bufferAddr = dummyStructuredBuffer;
+            if (drawData?.BufferBindings is { Count: > 0 } buffers)
+            {
+                D3D12PluginBufferBinding? foundBuffer = null;
+                for (int b = 0; b < buffers.Count; b++)
+                {
+                    if (buffers[b].SlotIndex == slot) { foundBuffer = buffers[b]; break; }
+                }
+                if (foundBuffer is not null)
+                    bufferAddr = ResolvePluginStructuredBufferAddress(foundBuffer, scene, materialIndex, cache, dummyStructuredBuffer);
+            }
+            commands.SetGraphicsRootShaderResourceView(pluginStructuredRoot + slot, bufferAddr);
+        }
     }
 
     private static ulong ResolvePluginStructuredBufferAddress(
@@ -473,7 +519,7 @@ public sealed partial class D3D12OriginalStyleRenderer
             new byte[byteCount], ResourceStates.PixelShaderResource, $"{binding.DataKey}:zero:{byteCount}").GPUVirtualAddress;
     }
 
-    private FramePipelines GetFramePipelines(OriginalFrameScene frame, Format depthFormat, bool gi = false, bool hasPluginSpace2 = false, int sampleCount = 1)
+    private FramePipelines GetFramePipelines(OriginalFrameScene frame, Format depthFormat, bool gi = false, bool hasPluginSpace2 = false, int sampleCount = 1, bool hasSkyEnvironment = false)
     {
         using var pipelineCpu = MeasureSceneCpu(SceneCpuStage.Pipelines);
         bool subTexture = HasSubTexture(frame);
@@ -507,7 +553,8 @@ public sealed partial class D3D12OriginalStyleRenderer
             HasNativeLights(frame) && o.PipelineMode == RenderPipelineMode.ClusteredForward,
             sampleCount,
             o.AnisotropicFiltering,
-            pcfSoftShadow);
+            pcfSoftShadow,
+            hasSkyEnvironment);
         if (framePipelines.TryGetValue(key, out var existing)) return existing;
 
         RootParameter[] parameters =
@@ -548,11 +595,11 @@ public sealed partial class D3D12OriginalStyleRenderer
             [
                 ..parameters,
                 new(RootParameterType.ConstantBufferView, new RootDescriptor(0, 2), ShaderVisibility.All),
-                new(new RootDescriptorTable(new DescriptorRange(DescriptorRangeType.ShaderResourceView, D3D12PluginResourceLimits.MaxTextureSlots, 0, 2)), ShaderVisibility.Pixel),
-                new(RootParameterType.ShaderResourceView, new RootDescriptor(12, 2), ShaderVisibility.Pixel),
-                new(RootParameterType.ShaderResourceView, new RootDescriptor(13, 2), ShaderVisibility.Pixel),
-                new(RootParameterType.ShaderResourceView, new RootDescriptor(14, 2), ShaderVisibility.Pixel),
-                new(RootParameterType.ShaderResourceView, new RootDescriptor(15, 2), ShaderVisibility.Pixel),
+                new(new RootDescriptorTable(new DescriptorRange(DescriptorRangeType.ShaderResourceView, D3D12PluginResourceLimits.MaxTextureSlots, 0, 2)), ShaderVisibility.All),
+                new(RootParameterType.ShaderResourceView, new RootDescriptor(12, 2), ShaderVisibility.All),
+                new(RootParameterType.ShaderResourceView, new RootDescriptor(13, 2), ShaderVisibility.All),
+                new(RootParameterType.ShaderResourceView, new RootDescriptor(14, 2), ShaderVisibility.All),
+                new(RootParameterType.ShaderResourceView, new RootDescriptor(15, 2), ShaderVisibility.All),
             ];
         }
 
@@ -569,11 +616,24 @@ public sealed partial class D3D12OriginalStyleRenderer
             ];
         }
 
-        StaticSamplerDescription Sampler(OriginalTextureSampling sampling, int register, int space = 0, int maxAnisotropy = 1)
+        int skyCbvRoot = -1, skySrvTableRoot = -1;
+        if (key.HasSkyEnvironment)
+        {
+            skyCbvRoot = parameters.Length;
+            skySrvTableRoot = parameters.Length + 1;
+            parameters =
+            [
+                ..parameters,
+                new(RootParameterType.ConstantBufferView, new RootDescriptor(0, 4), ShaderVisibility.Pixel),
+                new(new RootDescriptorTable(new DescriptorRange(DescriptorRangeType.ShaderResourceView, 2, 0, 4)), ShaderVisibility.Pixel),
+            ];
+        }
+
+        StaticSamplerDescription Sampler(OriginalTextureSampling sampling, int register, int space = 0, int maxAnisotropy = 1, ShaderVisibility visibility = ShaderVisibility.Pixel)
         {
             bool linear = sampling is OriginalTextureSampling.LinearClamp or OriginalTextureSampling.LinearWrap;
             bool anisotropic = linear && maxAnisotropy > 1;
-            return new(ShaderVisibility.Pixel, register, space)
+            return new(visibility, register, space)
             {
                 Filter = anisotropic ? Filter.Anisotropic : (linear ? Filter.MinMagMipLinear : Filter.MinMagMipPoint),
                 MaxAnisotropy = anisotropic ? maxAnisotropy : 0,
@@ -590,10 +650,18 @@ public sealed partial class D3D12OriginalStyleRenderer
             samplers =
             [
                 ..samplers,
-                Sampler(OriginalTextureSampling.LinearWrap, 0, 2, key.AnisotropicFiltering),
-                Sampler(OriginalTextureSampling.LinearClamp, 1, 2, key.AnisotropicFiltering),
-                Sampler(OriginalTextureSampling.PointWrap, 2, 2),
-                Sampler(OriginalTextureSampling.PointClamp, 3, 2),
+                Sampler(OriginalTextureSampling.LinearWrap, 0, 2, key.AnisotropicFiltering, ShaderVisibility.All),
+                Sampler(OriginalTextureSampling.LinearClamp, 1, 2, key.AnisotropicFiltering, ShaderVisibility.All),
+                Sampler(OriginalTextureSampling.PointWrap, 2, 2, 1, ShaderVisibility.All),
+                Sampler(OriginalTextureSampling.PointClamp, 3, 2, 1, ShaderVisibility.All),
+            ];
+        }
+        if (key.HasSkyEnvironment)
+        {
+            samplers =
+            [
+                ..samplers,
+                Sampler(OriginalTextureSampling.LinearClamp, 0, 4),
             ];
         }
 
@@ -628,7 +696,7 @@ public sealed partial class D3D12OriginalStyleRenderer
                 {
                     RootSignature = root,
                     VertexShader = key.SubTexture && (vs is "VSSurface" or "VSNativeDepth") ? GetSubTextureFrameShader(vs, true, key.NativeLights, gi) : vs == "VSNativeDepth" ? GetNativeFrameShader(vs, true) : GetFrameShader(vs, true),
-                    PixelShader = key.PcfSoftShadow && ps.StartsWith("PSSurface", StringComparison.Ordinal) ? GetPcfShadowFrameShader(ps, key.NativeLights, gi, key.TextureMorph, key.SubTexture, key.CharacterToon, key.CharacterDirectPalette, surfaceClustered) : key.CharacterDirectPalette && ps.StartsWith("PSSurface", StringComparison.Ordinal) ? GetCharacterDirectPaletteShader(ps, gi, key.TextureMorph, key.SubTexture, key.CharacterToon, surfaceClustered) : key.CharacterToon && ps.StartsWith("PSSurface", StringComparison.Ordinal) ? GetCharacterToonFrameShader(ps, key.NativeLights, gi, key.TextureMorph, key.SubTexture, surfaceClustered) : key.SubTexture && (ps.StartsWith("PSSurface", StringComparison.Ordinal) || ps == "PSNativeDepth") ? GetSubTextureFrameShader(ps, false, key.NativeLights, gi, surfaceClustered) : key.TextureMorph && ps.StartsWith("PSSurface", StringComparison.Ordinal) ? GetTextureMorphFrameShader(ps, key.NativeLights, gi, surfaceClustered) : nativeShader ? GetNativeFrameShader(ps, false, surfaceClustered) : gi && ps == "PSSurfaceGi" ? GetGiFrameShader(ps, false) : GetFrameShader(ps, false),
+                    PixelShader = key.HasSkyEnvironment && ps.StartsWith("PSSurface", StringComparison.Ordinal) ? GetSkyFrameShader(ps, key, surfaceClustered) : key.PcfSoftShadow && ps.StartsWith("PSSurface", StringComparison.Ordinal) ? GetPcfShadowFrameShader(ps, key.NativeLights, gi, key.TextureMorph, key.SubTexture, key.CharacterToon, key.CharacterDirectPalette, surfaceClustered) : key.CharacterDirectPalette && ps.StartsWith("PSSurface", StringComparison.Ordinal) ? GetCharacterDirectPaletteShader(ps, gi, key.TextureMorph, key.SubTexture, key.CharacterToon, surfaceClustered) : key.CharacterToon && ps.StartsWith("PSSurface", StringComparison.Ordinal) ? GetCharacterToonFrameShader(ps, key.NativeLights, gi, key.TextureMorph, key.SubTexture, surfaceClustered) : key.SubTexture && (ps.StartsWith("PSSurface", StringComparison.Ordinal) || ps == "PSNativeDepth") ? GetSubTextureFrameShader(ps, false, key.NativeLights, gi, surfaceClustered) : key.TextureMorph && ps.StartsWith("PSSurface", StringComparison.Ordinal) ? GetTextureMorphFrameShader(ps, key.NativeLights, gi, surfaceClustered) : nativeShader ? GetNativeFrameShader(ps, false, surfaceClustered) : gi && ps == "PSSurfaceGi" ? GetGiFrameShader(ps, false) : GetFrameShader(ps, false),
                     InputLayout = input,
                     BlendState = blend,
                     SampleMask = uint.MaxValue,
@@ -658,11 +726,25 @@ public sealed partial class D3D12OriginalStyleRenderer
             var outlineLayout = new InputLayoutDescription([new InputElementDescription("POSITION", 0, Format.R32G32B32_Float, 0, 0),
                 new("TEXCOORD", 2, Format.R32G32B32A32_Float, 0, 1)]);
             var outline = runtime.CreateGraphicsPipelineState(new GraphicsPipelineStateDescription { RootSignature = outlineRoot, VertexShader = outlineShader.Vertex, PixelShader = outlineShader.Pixel, InputLayout = outlineLayout, BlendState = FrameBlend(o.BlendMode, o.AlphaOutput), SampleMask = uint.MaxValue, RasterizerState = front, DepthStencilState = depth, PrimitiveTopologyType = PrimitiveTopologyType.Triangle, RenderTargetFormats = [surfaceFormat], DepthStencilFormat = depthFormat, SampleDescription = new(key.SampleCount, 0) }); created.Add(outline);
-            var result = new FramePipelines(root, surfaceBack, surfaceBoth, shadowBack, shadowBoth, ground, new(outlineRoot, outline), nativeShadowBack, nativeShadowBoth, textureMorphRoot, pluginCbvRoot, pluginSrvTableRoot, pluginStructuredRoot, key, clusteredRoot);
+            var result = new FramePipelines(root, surfaceBack, surfaceBoth, shadowBack, shadowBoth, ground, new(outlineRoot, outline), nativeShadowBack, nativeShadowBoth, textureMorphRoot, pluginCbvRoot, pluginSrvTableRoot, pluginStructuredRoot, key, clusteredRoot, skyCbvRoot, skySrvTableRoot);
             framePipelines.Add(key, result);
             return result;
         }
         catch { for (int i = created.Count - 1; i >= 0; i--) created[i].Dispose(); throw; }
+    }
+
+    private readonly Dictionary<(string Entry, bool Native, bool Gi, bool Morph, bool SubTexture, bool CharacterToon, bool CharacterDirectPalette, bool Pcf, bool Clustered), byte[]> skyFrameShaders = [];
+
+    private byte[] GetSkyFrameShader(string entry, FramePipelineKey key, bool clustered)
+    {
+        var shaderKey = (entry, key.NativeLights, key.Gi, key.TextureMorph, key.SubTexture, key.CharacterToon, key.CharacterDirectPalette, key.PcfSoftShadow, clustered);
+        if (skyFrameShaders.TryGetValue(shaderKey, out var found)) return found;
+        var compiled = OriginalFrameShaders.CompileWithSkyEnvironment(
+            entry, key.NativeLights, key.Gi, key.TextureMorph, key.SubTexture,
+            key.CharacterToon, key.CharacterDirectPalette, key.PcfSoftShadow, clustered);
+        runtime.ShaderCompilations++;
+        skyFrameShaders.Add(shaderKey, compiled);
+        return compiled;
     }
 
     private static BlendDescription FrameBlend(OriginalAlphaBlendMode mode, FrameAlphaOutput alpha = FrameAlphaOutput.LegacyMax)

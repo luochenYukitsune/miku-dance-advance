@@ -1,5 +1,5 @@
 ﻿<Project Sdk="Microsoft.NET.Sdk">
-  <PropertyGroup><IsTestProject>true</IsTestProject><OutputType>Exe</OutputType></PropertyGroup>
+  <PropertyGroup><IsTestProject>true</IsTestProject><OutputType>Exe</OutputType><MdaStageBundledStylePlugins Condition="'$(MdaStageBundledStylePlugins)' == ''">true</MdaStageBundledStylePlugins></PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../../src/Mmd.Modern.Core/Mmd.Modern.Core.csproj" />
     <ProjectReference Include="../../src/Mmd.Modern.Animation/Mmd.Modern.Animation.csproj" />
@@ -43,9 +43,13 @@
                       PluginId="mda.style.custom-ink-cel"
                       ProjectName="Mda.CustomStylePlugin"
                       StageDir="ExampleStylePlugins" />
+    <_TestStylePlugin Include="../../examples/Mda.Api2ShowcasePlugin/Mda.Api2ShowcasePlugin.csproj"
+                      PluginId="mda.examples.api2-showcase"
+                      ProjectName="Mda.Api2ShowcasePlugin"
+                      StageDir="ExampleShowcasePlugins" />
   </ItemGroup>
   <Target Name="_BuildStylePluginsForTests"
-          Condition="'$(DesignTimeBuild)' != 'true'">
+          Condition="'$(DesignTimeBuild)' != 'true' and '$(MdaStageBundledStylePlugins)' == 'true'">
     <PropertyGroup>
       <_PluginPlatformSegment Condition="'$(Platform)' != '' and '$(Platform)' != 'AnyCPU' and '$(Platform)' != 'Any CPU'">$(Platform)/</_PluginPlatformSegment>
     </PropertyGroup>
@@ -65,14 +69,22 @@
              RemoveProperties="RuntimeIdentifier;SelfContained;PublishSingleFile;PublishReadyToRun;PublishDir;OutDir;OutputPath;TargetDir"
              BuildInParallel="false" />
   </Target>
-  <Target Name="CopyEditorPluginFixture" AfterTargets="Build" DependsOnTargets="_BuildStylePluginsForTests">
+  <Target Name="CopyEditorPluginFixture" AfterTargets="Build">
     <ItemGroup><EditorPluginFixtureFiles Include="$(ModernCacheRoot)/bin/Mmd.Modern.PluginFixture/$(Configuration)/$(TargetFramework)/*.dll;$(ModernCacheRoot)/bin/Mmd.Modern.PluginFixture/$(Configuration)/$(TargetFramework)/*.deps.json" /></ItemGroup>
     <Copy SourceFiles="@(EditorPluginFixtureFiles)" DestinationFolder="$(TargetDir)PluginFixtures" SkipUnchangedFiles="true" />
+  </Target>
+  <Target Name="_StageStylePluginsForTests"
+          AfterTargets="Build"
+          DependsOnTargets="_BuildStylePluginsForTests"
+          Condition="'$(DesignTimeBuild)' != 'true' and '$(MdaStageBundledStylePlugins)' == 'true'">
+    <PropertyGroup>
+      <_PluginPlatformSegment Condition="'$(Platform)' != '' and '$(Platform)' != 'AnyCPU' and '$(Platform)' != 'Any CPU'">$(Platform)/</_PluginPlatformSegment>
+    </PropertyGroup>
     <Copy SourceFiles="$(ModernCacheRoot)/bin/%(_TestStylePlugin.ProjectName)/$(_PluginPlatformSegment)$(Configuration)/$(TargetFramework)/%(_TestStylePlugin.ProjectName).dll;$(ModernCacheRoot)/bin/%(_TestStylePlugin.ProjectName)/$(_PluginPlatformSegment)$(Configuration)/$(TargetFramework)/%(_TestStylePlugin.ProjectName).deps.json;$(ModernCacheRoot)/bin/%(_TestStylePlugin.ProjectName)/$(_PluginPlatformSegment)$(Configuration)/$(TargetFramework)/mda-plugin.json"
           DestinationFolder="$(TargetDir)%(_TestStylePlugin.StageDir)/%(_TestStylePlugin.PluginId)"
           SkipUnchangedFiles="true" />
     <ItemGroup>
-      <_StrayTestPluginFiles Include="$(TargetDir)plugins/*/*.pdb;$(TargetDir)plugins/*/Mmd.Modern.Plugins.Contracts.dll;$(TargetDir)ExampleStylePlugins/*/*.pdb;$(TargetDir)ExampleStylePlugins/*/Mmd.Modern.Plugins.Contracts.dll" />
+      <_StrayTestPluginFiles Include="$(TargetDir)plugins/*/*.pdb;$(TargetDir)plugins/*/Mmd.Modern.Plugins.Contracts.dll;$(TargetDir)ExampleStylePlugins/*/*.pdb;$(TargetDir)ExampleStylePlugins/*/Mmd.Modern.Plugins.Contracts.dll;$(TargetDir)ExampleShowcasePlugins/*/*.pdb;$(TargetDir)ExampleShowcasePlugins/*/Mmd.Modern.Plugins.Contracts.dll" />
     </ItemGroup>
     <Delete Files="@(_StrayTestPluginFiles)" />
   </Target>

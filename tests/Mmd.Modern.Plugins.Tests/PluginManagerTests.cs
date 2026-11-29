@@ -106,6 +106,7 @@ public sealed class PluginManagerTests
 
     [Theory(Timeout = 15_000)]
     [InlineData("api")]
+    [InlineData("api-3")]
     [InlineData("host-version")]
     [InlineData("dependency-version")]
     [InlineData("cycle")]
@@ -117,7 +118,10 @@ public sealed class PluginManagerTests
         switch (reason)
         {
             case "api":
-                directory = workspace.AddPlugin("invalid", apiVersion: 2);
+                directory = workspace.AddPlugin("invalid", apiVersion: 1);
+                break;
+            case "api-3":
+                directory = workspace.AddPlugin("invalid", apiVersion: 3);
                 break;
             case "host-version":
                 directory = workspace.AddPlugin("invalid", minimumHostVersion: "99.0.0");
@@ -131,7 +135,7 @@ public sealed class PluginManagerTests
                 directory = workspace.AddPlugin("invalid", dependencies: [new Dependency("base", "1.0.0")]);
                 break;
             case "capability":
-                directory = workspace.AddPlugin("invalid", capabilities: ["unavailable.capability"]);
+                directory = workspace.AddPlugin("invalid", capabilities: [PluginCapabilities.RenderingStyles]);
                 break;
             default:
                 throw new ArgumentOutOfRangeException(nameof(reason));
@@ -139,7 +143,8 @@ public sealed class PluginManagerTests
         await using var manager = CreateManager();
 
         Assert.True((await manager.RefreshAsync([workspace.Root], TestContext.Current.CancellationToken)).Succeeded);
-        Assert.Equal(PluginState.Incompatible, Find(manager, "invalid").State);
+        var rejected = Assert.Single(manager.Plugins, p => Path.GetFullPath(p.Directory) == Path.GetFullPath(directory));
+        Assert.Equal(PluginState.Incompatible, rejected.State);
         Assert.False((await manager.EnableAsync("invalid", TestContext.Current.CancellationToken)).Succeeded);
         Assert.False(File.Exists(Path.Combine(directory, "constructed.txt")));
         Assert.All(Directory.EnumerateDirectories(workspace.Root), pluginDirectory =>
@@ -187,7 +192,7 @@ public sealed class PluginManagerTests
     }
 
     private static PluginManager CreateManager() => new(
-        new PluginHostInfo(new Version(0, 1, 22), 1, "zh-CN"),
+        new PluginHostInfo(new Version(0, 1, 22), 2, "zh-CN"),
         [new PluginCapability(Commands, typeof(IPluginCommand))]);
 
     private static PluginInfo Find(PluginManager manager, string id) => Assert.Single(manager.Plugins, plugin => plugin.Id == id);
@@ -196,7 +201,8 @@ public sealed class PluginManagerTests
     {
         var extension = Assert.Single(manager.Extensions.GetExtensions<IPluginCommand>(Commands));
         Assert.Equal("probe", extension.RegistrationId);
-        return (await extension.Value.ExecuteAsync(TestContext.Current.CancellationToken)).Message;
+        var ctx = new PluginCommandContext("zh-CN", WorkspaceSelectionSummary.Empty, null);
+        return (await extension.Value.ExecuteAsync(ctx, TestContext.Current.CancellationToken)).Message;
     }
 
     private sealed record Dependency(string Id, string MinimumVersion, string? MaximumVersion = null);
@@ -217,7 +223,7 @@ public sealed class PluginManagerTests
 
         public string Root { get; }
 
-        public string AddPlugin(string id, string entryType = CommandEntry, string version = "1.0.0", int apiVersion = 1,
+        public string AddPlugin(string id, string entryType = CommandEntry, string version = "1.0.0", int apiVersion = 2,
             string minimumHostVersion = "0.1.0", Dependency[]? dependencies = null, string[]? capabilities = null,
             string? directoryName = null)
         {

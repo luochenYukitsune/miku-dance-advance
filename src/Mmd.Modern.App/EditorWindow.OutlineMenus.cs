@@ -92,13 +92,26 @@ public partial class EditorWindow
         if (_shell is not { } shell) return [];
         var browser = shell.Browser;
         if (model is null)
-            return [Item("Mda.Text.b6ab3d8870aa", () => shell.ImportModelCommand.Execute(null), shell.HasProject && browser.CanImportModel)];
+        {
+            return EditorPluginMenuBuilder.AppendContextMenuItems(
+                [Item("Mda.Text.b6ab3d8870aa", () => shell.ImportModelCommand.Execute(null), shell.HasProject && browser.CanImportModel)],
+                Mmd.Modern.Plugins.Contracts.PluginMenuLocation.ModelContextMenu,
+                Plugins,
+                shell,
+                null,
+                error => ShowErrorAsync(error));
+        }
         if (!browser.Models.Contains(model) || !NavigateInspectorPage(EditorInspectorPage.Animation)) return [];
         shell.ViewportPickedLightId = null;
         browser.SelectedModel = model;
         shell.SceneSelectionIndex = -1;
         bool ready = shell.HasProject && !shell.IsBusy;
-        return [
+        var metadata = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["objectId"] = model.ObjectId.ToString("D"),
+            ["objectName"] = model.Name
+        };
+        Control[] hostItems = [
             Item("Mda.Text.814c34f6f2d1", () => OpenModelProperties(this, new RoutedEventArgs()), ready),
             Item("Mda.Text.Ux.ModelBrowser.RigSettings", () => OpenRigSettings(this, new RoutedEventArgs()), ready),
             Item("Mda.Text.25aed4b73b5c", shell.ImportMotionCommand),
@@ -106,6 +119,13 @@ public partial class EditorWindow
             Item("Mda.Text.Context.ReplaceModel.Action", browser.ReplaceModelCommand!),
             Item("Mda.Text.6135d4159e89", browser.RemoveModelCommand!, "Delete")
         ];
+        return EditorPluginMenuBuilder.AppendContextMenuItems(
+            hostItems,
+            Mmd.Modern.Plugins.Contracts.PluginMenuLocation.ModelContextMenu,
+            Plugins,
+            shell,
+            metadata,
+            error => ShowErrorAsync(error));
     }
 
     private Control[] TreeContextItems(EditorElementNode? node, bool bone)
@@ -118,16 +138,39 @@ public partial class EditorWindow
         shell.SceneSelectionIndex = -1;
         if (bone) browser.SelectBoneNode(node);
         else browser.SelectMorphNode(node);
+        Control[] hostItems;
         if (node.IsLeaf)
-            return bone ? [.. AnimationContextItems(shell.Animation), new Separator(), FocusSelectionMenuItem()]
+        {
+            hostItems = bone
+                ? [.. AnimationContextItems(shell.Animation), new Separator(), FocusSelectionMenuItem()]
                 : AnimationContextItems(shell.Animation);
-        var groups = bone ? browser.BoneGroups : browser.MorphGroups;
-        return [
-            Item(node.IsExpanded ? "Mda.Text.Menu.Collapse" : "Mda.Text.Menu.Expand", () => node.IsExpanded = !node.IsExpanded),
-            new Separator(),
-            Item("Mda.Text.Menu.ExpandAll", () => { foreach (var group in groups) group.IsExpanded = true; }, groups.Any(group => !group.IsExpanded)),
-            Item("Mda.Text.Menu.CollapseAll", () => { foreach (var group in groups) group.IsExpanded = false; }, groups.Any(group => group.IsExpanded))
-        ];
+        }
+        else
+        {
+            var groups = bone ? browser.BoneGroups : browser.MorphGroups;
+            hostItems = [
+                Item(node.IsExpanded ? "Mda.Text.Menu.Collapse" : "Mda.Text.Menu.Expand", () => node.IsExpanded = !node.IsExpanded),
+                new Separator(),
+                Item("Mda.Text.Menu.ExpandAll", () => { foreach (var group in groups) group.IsExpanded = true; }, groups.Any(group => !group.IsExpanded)),
+                Item("Mda.Text.Menu.CollapseAll", () => { foreach (var group in groups) group.IsExpanded = false; }, groups.Any(group => group.IsExpanded))
+            ];
+        }
+        if (!bone) return hostItems;
+        var metadata = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["objectId"] = browser.SelectedModel.ObjectId.ToString("D"),
+            ["boneName"] = node.DisplayName,
+            ["isLeaf"] = node.IsLeaf ? "true" : "false"
+        };
+        if (browser.SelectedBoneIndex is { } boneIdx)
+            metadata["boneIndex"] = boneIdx.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        return EditorPluginMenuBuilder.AppendContextMenuItems(
+            hostItems,
+            Mmd.Modern.Plugins.Contracts.PluginMenuLocation.BoneContextMenu,
+            Plugins,
+            shell,
+            metadata,
+            error => ShowErrorAsync(error));
     }
 
     internal Control[] AnimationContextItems(EditorAnimationViewModel animation)
@@ -156,9 +199,16 @@ public partial class EditorWindow
             if (shell.HasProject) ActivateTrackLight();
             else shell.SceneSelectionIndex = 2;
             if (!shell.SceneInspector.ShowsPrimaryLightTrack) return [];
-            return [.. MainLightContextItems(shell.SceneInspector), Item("Mda.Text.Menu.DefaultMainLight",
+            Control[] hostItems = [.. MainLightContextItems(shell.SceneInspector), Item("Mda.Text.Menu.DefaultMainLight",
                 () => shell.SceneInspector.AimLight("default"), shell.HasProject && !shell.IsBusy && shell.SceneInspector.CanEdit
                     && shell.SceneInspector.LightPose.Direction != EditorSceneInspectorViewModel.DefaultLightDirection)];
+            return EditorPluginMenuBuilder.AppendContextMenuItems(
+                hostItems,
+                Mmd.Modern.Plugins.Contracts.PluginMenuLocation.LightContextMenu,
+                Plugins,
+                shell,
+                new Dictionary<string, string>(StringComparer.Ordinal) { ["mainLight"] = "true" },
+                error => ShowErrorAsync(error));
         }
         if (!NavigateInspectorPage(EditorInspectorPage.Animation)) return [];
         shell.ViewportPickedLightId = null;
@@ -184,8 +234,17 @@ public partial class EditorWindow
 
     private Control[] LightRowContextItems(object? row)
     {
-        if (_shell?.SupportsModernLightingWorkspace != true) return [];
-        if (row is null) return AddLightContextItems();
+        if (_shell is not { SupportsModernLightingWorkspace: true } shell) return [];
+        if (row is null)
+        {
+            return EditorPluginMenuBuilder.AppendContextMenuItems(
+                AddLightContextItems(),
+                Mmd.Modern.Plugins.Contracts.PluginMenuLocation.LightContextMenu,
+                Plugins,
+                shell,
+                null,
+                error => ShowErrorAsync(error));
+        }
         // Entering the lighting page can rebuild the inspector. Resolve the original row by ID.
         if (!NavigateInspectorPage(EditorInspectorPage.Lighting) || _lightBrowserModel is not { } model) return [];
         object? target = row switch
@@ -196,7 +255,18 @@ public partial class EditorWindow
         };
         if (target is null) return [];
         if (!model.SelectedRows.Contains(target)) model.SelectRows([target], target);
-        return SelectedLightContextItems();
+        var metadata = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["lightIds"] = string.Join(",", model.SelectedLightIds.Select(static id => id.ToString("D"))),
+            ["groupIds"] = string.Join(",", model.SelectedGroupIds.Select(static id => id.ToString("D")))
+        };
+        return EditorPluginMenuBuilder.AppendContextMenuItems(
+            SelectedLightContextItems(),
+            Mmd.Modern.Plugins.Contracts.PluginMenuLocation.LightContextMenu,
+            Plugins,
+            shell,
+            metadata,
+            error => ShowErrorAsync(error));
     }
 
     internal Control[] SelectedLightContextItems()

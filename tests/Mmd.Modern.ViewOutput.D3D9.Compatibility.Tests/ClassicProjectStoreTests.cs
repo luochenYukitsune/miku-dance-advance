@@ -15,12 +15,17 @@ public sealed class ClassicProjectStoreTests : IDisposable
 {
     private const string Styles = "org.mmd-modern.rendering-styles";
     private const string Materials = "org.mda.model-material-bindings";
+    private const string StyleGlobalParameters = "org.mda.style-global-parameters";
+    private const string PostProcessStack = "org.mda.postprocess-stack";
+    private const string SkyEnvironment = "org.mda.sky-environment";
+    private const string ModernPluginExtensions = "org.mda.modern-plugin-extensions";
     private const string Unknown = "org.example.future";
     private static readonly string[] ModernResources =
     [
         "render-resources/material-bindings/map.bin",
         "render-resources/generated-materials/material.bin",
-        "render-resources/generated-styles/style.bin"
+        "render-resources/generated-styles/style.bin",
+        "render-resources/plugins/_modern/my-plugin/lut.bin"
     ];
     private readonly string directory = Path.Combine(Path.GetTempPath(), "classic-profile-" + Guid.NewGuid().ToString("N"));
     private static CancellationToken Token => TestContext.Current.CancellationToken;
@@ -165,6 +170,11 @@ public sealed class ClassicProjectStoreTests : IDisposable
     [InlineData("material-resource")]
     [InlineData("generated-material-resource")]
     [InlineData("generated-style-resource")]
+    [InlineData("modern-plugin-resource")]
+    [InlineData("style-global-parameters")]
+    [InlineData("postprocess-stack")]
+    [InlineData("sky-environment")]
+    [InlineData("modern-plugin-extensions")]
     [InlineData("resource-case")]
     public void ForgedClassicProfileRejectsBeforeModelDecorationAndPhysics(string kind)
     {
@@ -175,10 +185,19 @@ public sealed class ClassicProjectStoreTests : IDisposable
         if (kind == "rendering-style") project.SetDefaultRenderingStyle(new("custom-modern"), Token);
         if (kind == "material-extension") options = options with
         { OptionalExtensions = new Dictionary<string, JsonElement> { [Materials] = JsonSerializer.SerializeToElement(new { opaque = true }) } };
+        if (kind == "style-global-parameters") options = options with
+        { OptionalExtensions = new Dictionary<string, JsonElement> { [StyleGlobalParameters] = JsonSerializer.SerializeToElement(new { version = 1 }) } };
+        if (kind == "postprocess-stack") options = options with
+        { OptionalExtensions = new Dictionary<string, JsonElement> { [PostProcessStack] = JsonSerializer.SerializeToElement(new { version = 1 }) } };
+        if (kind == "sky-environment") options = options with
+        { OptionalExtensions = new Dictionary<string, JsonElement> { [SkyEnvironment] = JsonSerializer.SerializeToElement(new { enabled = true }) } };
+        if (kind == "modern-plugin-extensions") options = options with
+        { OptionalExtensions = new Dictionary<string, JsonElement> { [ModernPluginExtensions] = JsonSerializer.SerializeToElement(new { version = 1, extensionKeys = Array.Empty<string>() }) } };
         string? resource = kind switch
         {
             "material-resource" => ModernResources[0], "generated-material-resource" => ModernResources[1],
-            "generated-style-resource" => ModernResources[2], "resource-case" => "render-resources/GENERATED-STYLES/case.bin", _ => null
+            "generated-style-resource" => ModernResources[2], "modern-plugin-resource" => ModernResources[3],
+            "resource-case" => "render-resources/GENERATED-STYLES/case.bin", _ => null
         };
         if (resource is not null) options = options with
         { AdditionalResources = new Dictionary<string, ReadOnlyMemory<byte>> { [resource] = new byte[] { 1 } } };
@@ -259,9 +278,10 @@ public sealed class ClassicProjectStoreTests : IDisposable
         var policy = Assert.IsType<PmaContentSelection>(prepared.ContentSelection);
         Assert.Same(policy, prepared.ValidationOptions.ContentSelection);
         Assert.False(policy.RetainNativeLighting); Assert.False(policy.RetainModelPurposes); Assert.False(policy.RetainRenderingStyles);
-        Assert.Equal(new[] { Styles, Materials, "org.example.save-only", "org.example.validation-only" }.Order(), policy.ExcludedExtensionNames.Order());
+        Assert.Equal(new[] { Styles, Materials, StyleGlobalParameters, PostProcessStack, SkyEnvironment, ModernPluginExtensions,
+            "org.example.save-only", "org.example.validation-only" }.Order(), policy.ExcludedExtensionNames.Order());
         Assert.Equal(new[] { "render-resources/material-bindings/", "render-resources/generated-materials/", "render-resources/generated-styles/",
-            "render-resources/save-only/", "render-resources/validation-only/" }.Order(), policy.ExcludedResourcePrefixes.Order());
+            "render-resources/plugins/_modern/", "render-resources/save-only/", "render-resources/validation-only/" }.Order(), policy.ExcludedResourcePrefixes.Order());
         Assert.Same(saveSelection, original.ContentSelection);
         Assert.Same(validationSelection, original.ValidationOptions.ContentSelection);
         Assert.True(saveSelection.RetainNativeLighting); Assert.True(validationSelection.RetainRenderingStyles);
@@ -285,6 +305,10 @@ public sealed class ClassicProjectStoreTests : IDisposable
         Assert.Empty(loaded.Session.RenderingStyles.ModelOverrides);
         Assert.DoesNotContain(Styles, loaded.OptionalExtensions.Keys);
         Assert.DoesNotContain(Materials, loaded.OptionalExtensions.Keys);
+        Assert.DoesNotContain(StyleGlobalParameters, loaded.OptionalExtensions.Keys);
+        Assert.DoesNotContain(PostProcessStack, loaded.OptionalExtensions.Keys);
+        Assert.DoesNotContain(SkyEnvironment, loaded.OptionalExtensions.Keys);
+        Assert.DoesNotContain(ModernPluginExtensions, loaded.OptionalExtensions.Keys);
         Assert.DoesNotContain(loaded.ResourcePaths, path => ModernResources.Any(modern =>
             path.StartsWith(modern[..(modern.LastIndexOf('/') + 1)], StringComparison.OrdinalIgnoreCase)));
     }

@@ -46,9 +46,9 @@ internal static class EditorBundledPluginsProbe
 
         Version contractVersion = typeof(IMdaPlugin).Assembly.GetName().Version
             ?? throw new InvalidOperationException("Plugin contract assembly has no version.");
-        if (contractVersion != new Version(1, 0, 0, 0))
+        if (contractVersion != new Version(2, 0, 0, 0))
         {
-            Console.Error.WriteLine($"FAIL: Mmd.Modern.Plugins.Contracts version mutated to {contractVersion} (expected 1.0.0.0).");
+            Console.Error.WriteLine($"FAIL: Mmd.Modern.Plugins.Contracts version mutated to {contractVersion} (expected 2.0.0.0).");
             return 1;
         }
 
@@ -57,7 +57,7 @@ internal static class EditorBundledPluginsProbe
         Version hostVersion = new(rawAppVersion.Major, rawAppVersion.Minor, Math.Max(0, rawAppVersion.Build));
 
         await using var manager = new PluginManager(
-            new PluginHostInfo(hostVersion, 1, "zh-CN"),
+            new PluginHostInfo(hostVersion, 2, "zh-CN"),
             [new PluginCapability(PluginCapabilities.RenderingStyles, typeof(IRenderingStyleProvider))]);
 
         var discovery = await manager.RefreshAsync([pluginsRoot]);

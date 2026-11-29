@@ -14,14 +14,15 @@ internal sealed class D3D12RayGiRenderer : IDisposable
 {
     internal sealed record Prepared(ID3D12Resource Indirect,GpuDescriptorHandle Inputs,float Strength,float OcclusionStrength,RayGiComposition Composition,
         RayGiToonResponse ToonResponse=RayGiToonResponse.Continuous);
-    private sealed record Pipeline(ID3D12RootSignature Root,ID3D12PipelineState State,int TextureFactorRoot=-1,int NativeLightRoot=-1,int SubTextureRoot=-1);
+    private sealed record Pipeline(ID3D12RootSignature Root,ID3D12PipelineState State,int TextureFactorRoot=-1,int NativeLightRoot=-1,int SubTextureRoot=-1,int SkyCbvRoot=-1,int SkySrvTableRoot=-1,int SkyMatFlagsRoot=-1);
+    private readonly record struct GiSkyConstantsGpu(Vector4 TintIntensity,Vector4 Params);
     private static readonly RayGiBvhNodeGpu[] HardwareBvhNodes=[new(new(float.PositiveInfinity),new(float.NegativeInfinity),new(0,0,1,1))];
     private static readonly uint[] HardwareTriangleOrder=[0u];
     private static readonly object HardwareBvhIdentity=new();
     private readonly D3D12GpuRuntime runtime;
     private readonly D3D12GpuCache cache;
     private readonly D3D12RayGiTriangleScratch triangleScratch=new();
-    private readonly Dictionary<(bool Hardware,RayGiComposition Composition,bool TextureMorph,bool NativeLights,bool SubTexture,bool Diagnostics),Pipeline> computePipelines=[];
+    private readonly Dictionary<(bool Hardware,RayGiComposition Composition,bool TextureMorph,bool NativeLights,bool SubTexture,bool Diagnostics,bool SkyEnv),Pipeline> computePipelines=[];
     private D3D12RayGiCapabilities? capabilities;
     private DxcShaderCompiler? compiler;
     private D3D12RayGiDenoiser? denoiser;
@@ -216,7 +217,7 @@ internal sealed class D3D12RayGiRenderer : IDisposable
         RayGiOptions options,D3D12OriginalStyleRenderer original,ID3D12Resource vb,ID3D12Resource ib,
         ID3D12DescriptorHeap heap,int stride,int textureBase,int giSlot,bool capture=false,
         D3D12OriginalStyleRenderer.PreparedFrame? preparedFrame=null,int sampleIndex=0,int spatialSampleCount=1,
-        D3D12RayGiWorkspace? workspace=null)
+        D3D12RayGiWorkspace? workspace=null,D3D12SkyEnvironmentPass.PreparedSky? sky=null)
     {
         ObjectDisposedException.ThrowIf(disposed,this);Validate(frame,options);var timer=Stopwatch.StartNew();
         bool stageTiming=capture&&Environment.GetEnvironmentVariable("MMD_RAYGI_TIMING_STAGES")=="1";
@@ -340,7 +341,8 @@ internal sealed class D3D12RayGiRenderer : IDisposable
         // Millions of rays must not contend on shared diagnostic atomics in ordinary playback.
         // Only the existing explicit debug capture compiles them; overflow protection stays active.
         bool diagnosticCapture=capture&&Environment.GetEnvironmentVariable("MMD_RAYGI_DIAGNOSTICS") is not null;
-        var pipeline=GetComputePipeline(hardware,options.Composition,textureMorph,hasNativeLights,subTexture,diagnosticCapture);string identity="GPU-BVH";
+        bool hasSky=sky is not null;
+        var pipeline=GetComputePipeline(hardware,options.Composition,textureMorph,hasNativeLights,subTexture,diagnosticCapture,hasSky);string identity="GPU-BVH";
         EndCpuStage("OtherUploadAndPreparation");
         D3D12HardwareRayGi.AccelerationStructure? acceleration=null;
         if(hardware)
@@ -368,16 +370,64 @@ internal sealed class D3D12RayGiRenderer : IDisposable
             activeInputs=activeHeap.GetGPUDescriptorHandleForHeapStart().Offset(2,halfStride);
             indirect=halfWorkspace.Indirect.Resource;
         }
-        commands.SetDescriptorHeaps(activeHeap);commands.SetComputeRootSignature(pipeline.Root);commands.SetPipelineState(pipeline.State);commands.SetComputeRootConstantBufferView(0,context.UploadConstants(constants));
+        GpuDescriptorHandle integrationInputs=activeInputs;
+        GpuDescriptorHandle skyCubeHandle=default;
+        ID3D12Resource? skyMatFlagsBuffer=null;
+        if(hasSky)
+        {
+            int skyStride=(int)runtime.Device.GetDescriptorHandleIncrementSize(DescriptorHeapType.ConstantBufferViewShaderResourceViewUnorderedAccessView);
+            var skyHeap=context.Own(runtime.Device.CreateDescriptorHeap(new DescriptorHeapDescription(
+                DescriptorHeapType.ConstantBufferViewShaderResourceViewUnorderedAccessView,3,DescriptorHeapFlags.ShaderVisible)));
+            var cpuBase=skyHeap.GetCPUDescriptorHandleForHeapStart();
+            runtime.Device.CreateShaderResourceView(halfRes?halfWorkspace!.Position.Resource:position,null,cpuBase);
+            runtime.Device.CreateShaderResourceView(halfRes?halfWorkspace!.Normal.Resource:normal,null,skyHeap.GetCPUDescriptorHandleForHeapStart().Offset(1,skyStride));
+            runtime.Device.CreateShaderResourceView(sky!.RadianceCube,new ShaderResourceViewDescription
+            {
+                Format=sky.RadianceCube.Description.Format,
+                ViewDimension=Vortice.Direct3D12.ShaderResourceViewDimension.TextureCube,
+                Shader4ComponentMapping=ShaderComponentMapping.Default,
+                TextureCube=new TextureCubeShaderResourceView{MostDetailedMip=0,MipLevels=sky.RadianceCube.Description.MipLevels,ResourceMinLODClamp=0f},
+            },skyHeap.GetCPUDescriptorHandleForHeapStart().Offset(2,skyStride));
+            var matFlags=new uint[Math.Max(1,frame.Materials.Count)];
+            for(int mi=0;mi<frame.Materials.Count;mi++)
+            {
+                bool allow=!sky.Descriptor.IsCharacterMaterial(mi,frame.Materials[mi])||sky.Descriptor.AllowCharacterDiffuseAmbient;
+                matFlags[mi]=allow?1u:0u;
+            }
+            var flagsBytes=MemoryMarshal.AsBytes(matFlags.AsSpan());
+            int flagBufBytes=Math.Max(flagsBytes.Length,16);
+            skyMatFlagsBuffer=context.Own(runtime.Device.CreateCommittedResource(HeapType.Upload,ResourceDescription.Buffer((ulong)flagBufBytes),ResourceStates.GenericRead));
+            var mappedFlags=skyMatFlagsBuffer.Map<byte>(0,flagBufBytes);
+            try{flagsBytes.CopyTo(mappedFlags);}finally{skyMatFlagsBuffer.Unmap(0);}
+            runtime.BufferUploads++;
+            commands.SetDescriptorHeaps(skyHeap);
+            integrationInputs=skyHeap.GetGPUDescriptorHandleForHeapStart();
+            skyCubeHandle=skyHeap.GetGPUDescriptorHandleForHeapStart().Offset(2,skyStride);
+        }
+        else
+        {
+            commands.SetDescriptorHeaps(activeHeap);
+        }
+        commands.SetComputeRootSignature(pipeline.Root);commands.SetPipelineState(pipeline.State);commands.SetComputeRootConstantBufferView(0,context.UploadConstants(constants));
         commands.SetComputeRootShaderResourceView(1,triangles.GPUVirtualAddress);commands.SetComputeRootShaderResourceView(2,materials.GPUVirtualAddress);commands.SetComputeRootShaderResourceView(3,texels.GPUVirtualAddress);
-        commands.SetComputeRootShaderResourceView(4,gpuNodes.GPUVirtualAddress);commands.SetComputeRootShaderResourceView(5,order.GPUVirtualAddress);commands.SetComputeRootDescriptorTable(6,activeInputs);
+        commands.SetComputeRootShaderResourceView(4,gpuNodes.GPUVirtualAddress);commands.SetComputeRootShaderResourceView(5,order.GPUVirtualAddress);commands.SetComputeRootDescriptorTable(6,integrationInputs);
         if(hardware)commands.SetComputeRootShaderResourceView(7,acceleration!.TopLevel.GPUVirtualAddress);
         commands.SetComputeRootUnorderedAccessView(hardware?8:7,indirect.GPUVirtualAddress);commands.SetComputeRootUnorderedAccessView(hardware?9:8,diagnostics.GPUVirtualAddress);
         if(pipeline.TextureFactorRoot>=0)commands.SetComputeRootShaderResourceView(pipeline.TextureFactorRoot,textureFactors!.GPUVirtualAddress);
         if(pipeline.NativeLightRoot>=0)commands.SetComputeRootShaderResourceView(pipeline.NativeLightRoot,nativeLightBuffer!.GPUVirtualAddress);
         if(pipeline.SubTextureRoot>=0)commands.SetComputeRootShaderResourceView(pipeline.SubTextureRoot,subTextureUvs!.GPUVirtualAddress);
+        if(hasSky)
+        {
+            var d=sky!.Descriptor;
+            var tint=d.EffectiveAmbientTint;
+            var skyConst=new GiSkyConstantsGpu(new(tint.X,tint.Y,tint.Z,d.Intensity),new(d.RotationRadians,d.AllowCharacterDiffuseAmbient?1f:0f,0f,0f));
+            commands.SetComputeRootConstantBufferView(pipeline.SkyCbvRoot,context.UploadConstants(skyConst));
+            commands.SetComputeRootDescriptorTable(pipeline.SkySrvTableRoot,skyCubeHandle);
+            commands.SetComputeRootShaderResourceView(pipeline.SkyMatFlagsRoot,skyMatFlagsBuffer!.GPUVirtualAddress);
+        }
         var integrateTiming=BeginStage("Integrate");
         commands.Dispatch((traceWidth+7)/8,(traceHeight+7)/8,1);commands.ResourceBarrierUnorderedAccessView(indirect);
+        if(hasSky)commands.SetDescriptorHeaps(activeHeap);
         EndStage(integrateTiming);
         bool filter=D3D12RayGiDenoiser.IsEnabled(options);var rawIndirect=indirect;
         var camera=frame.Options?.CameraOverride??frame.Surface.Snapshot.Camera;
@@ -493,13 +543,14 @@ internal sealed class D3D12RayGiRenderer : IDisposable
         if(LastStatistics is not null)LastStatistics=LastStatistics with {GpuCountersCaptured=true,TraversalOverflows=overflow,SecondaryHits=secondary};
         File.WriteAllText(Path.Combine(directory,"statistics.json"),System.Text.Json.JsonSerializer.Serialize(LastStatistics,new System.Text.Json.JsonSerializerOptions{WriteIndented=true}));
     }
-    private Pipeline GetComputePipeline(bool hardware,RayGiComposition composition,bool textureMorph=false,bool nativeLights=false,bool subTexture=false,bool diagnostics=false)
+    private Pipeline GetComputePipeline(bool hardware,RayGiComposition composition,bool textureMorph=false,bool nativeLights=false,bool subTexture=false,bool diagnostics=false,bool skyEnv=false)
     {
-        var key=(hardware,composition,textureMorph,nativeLights,subTexture,diagnostics);
+        var key=(hardware,composition,textureMorph,nativeLights,subTexture,diagnostics,skyEnv);
         if(computePipelines.TryGetValue(key,out var found))return found;compiler??=runtime.GetOrCreateDxcCompiler();
         var defines=new Dictionary<string,string?>();if(hardware)defines.Add("GI_HARDWARE","1");
         if(composition==RayGiComposition.ToonPalette)defines.Add("GI_TOON","1");
         if(diagnostics)defines.Add("GI_DIAGNOSTICS","1");
+        if(skyEnv)defines.Add("GI_SKY_ENV","1");
         var shader=compiler.CompileCompute(D3D12RayGiShaders.Source(hardware,textureMorph,nativeLights,subTexture),"CSMain",hardware?"cs_6_5":"cs_6_0",defines);CompilerDiagnostics=shader.Diagnostics;
         var parameters=new List<RootParameter>{new(RootParameterType.ConstantBufferView,new RootDescriptor(0,0),ShaderVisibility.All)};
         for(int i=0;i<5;i++)parameters.Add(new(RootParameterType.ShaderResourceView,new RootDescriptor(i,0),ShaderVisibility.All));
@@ -512,8 +563,20 @@ internal sealed class D3D12RayGiRenderer : IDisposable
         if(nativeLights)parameters.Add(new(RootParameterType.ShaderResourceView,new RootDescriptor(9,0),ShaderVisibility.All));
         int subTextureRoot=subTexture?parameters.Count:-1;
         if(subTexture)parameters.Add(new(RootParameterType.ShaderResourceView,new RootDescriptor(10,0),ShaderVisibility.All));
-        var root=runtime.CreateRootSignature(new RootSignatureDescription(RootSignatureFlags.None,parameters.ToArray()),RootSignatureVersion.Version10);
-        try{runtime.ShaderCompilations++;runtime.PipelineCreations++;var state=runtime.CreateComputePipelineState(new ComputePipelineStateDescription{RootSignature=root,ComputeShader=shader.Dxil});var result=new Pipeline(root,state,textureFactorRoot,nativeLightRoot,subTextureRoot);computePipelines.Add(key,result);return result;}catch{root.Dispose();throw;}
+        int skyCbvRoot=-1,skySrvTableRoot=-1,skyMatFlagsRoot=-1;
+        StaticSamplerDescription[] staticSamplers=[];
+        if(skyEnv)
+        {
+            skyCbvRoot=parameters.Count;
+            parameters.Add(new(RootParameterType.ConstantBufferView,new RootDescriptor(0,2),ShaderVisibility.All));
+            skySrvTableRoot=parameters.Count;
+            parameters.Add(new(new RootDescriptorTable(new DescriptorRange(DescriptorRangeType.ShaderResourceView,1,0,2)),ShaderVisibility.All));
+            skyMatFlagsRoot=parameters.Count;
+            parameters.Add(new(RootParameterType.ShaderResourceView,new RootDescriptor(1,2),ShaderVisibility.All));
+            staticSamplers=[new StaticSamplerDescription(ShaderVisibility.All,0,2){Filter=Filter.MinMagMipLinear,AddressU=TextureAddressMode.Clamp,AddressV=TextureAddressMode.Clamp,AddressW=TextureAddressMode.Clamp,MinLOD=0f,MaxLOD=float.MaxValue}];
+        }
+        var root=runtime.CreateRootSignature(new RootSignatureDescription(RootSignatureFlags.None,parameters.ToArray(),staticSamplers),RootSignatureVersion.Version10);
+        try{runtime.ShaderCompilations++;runtime.PipelineCreations++;var state=runtime.CreateComputePipelineState(new ComputePipelineStateDescription{RootSignature=root,ComputeShader=shader.Dxil});var result=new Pipeline(root,state,textureFactorRoot,nativeLightRoot,subTextureRoot,skyCbvRoot,skySrvTableRoot,skyMatFlagsRoot);computePipelines.Add(key,result);return result;}catch{root.Dispose();throw;}
     }
     private D3D12RayGiWorkspace AcquireReceiverWorkspace(D3D12RecordingContext context,int width,int height,int spatialSampleCount,D3D12RayGiWorkspace? explicitWorkspace)
     {

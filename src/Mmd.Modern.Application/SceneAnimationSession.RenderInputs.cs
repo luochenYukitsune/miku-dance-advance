@@ -68,4 +68,91 @@ public sealed partial class SceneAnimationSession
         }
         return result;
     }
+
+    /// <summary>Opt-in snapshot of evaluated bone world matrices and morph weights across all scene actors
+    /// for offline export frame processors.</summary>
+    internal IReadOnlyList<OfflineExportModelPose> CaptureExportModelPoses(IReadOnlyDictionary<string, ModelPurpose>? explicitModelRoles = null)
+    {
+        RequireHealthy();
+        var roles = explicitModelRoles ?? modelRoles;
+        var poses = new OfflineExportModelPose[entries.Length];
+        for (int i = 0; i < entries.Length; i++)
+        {
+            var entry = entries[i];
+            var role = SceneModelShadingPolicy.ResolveRole(entry.Object, roles);
+            var boneDict = new Dictionary<string, Matrix4x4>(StringComparer.Ordinal);
+            var morphDict = new Dictionary<string, float>(StringComparer.Ordinal);
+            if (entry.Controller is { } controller)
+            {
+                var model = entry.Motion?.Model;
+                var worlds = controller.BoneWorldMatrices;
+                for (int b = 0; b < worlds.Count; b++)
+                {
+                    string boneName = model is not null && b < model.Bones.Count
+                        ? model.Bones[b].Name
+                        : $"Bone_{b}";
+                    boneDict[boneName] = AffineProduct(worlds[b] * entry.Object.World);
+                }
+                if (model is not null)
+                {
+                    foreach (var (morphIndex, weight) in controller.EvaluatedMorphWeights)
+                    {
+                        if ((uint)morphIndex < (uint)model.Morphs.Count)
+                            morphDict[model.Morphs[morphIndex].Name] = weight;
+                    }
+                }
+            }
+            poses[i] = new OfflineExportModelPose(
+                entry.Object.Id,
+                entry.Object.Name,
+                role,
+                new System.Collections.ObjectModel.ReadOnlyDictionary<string, Matrix4x4>(boneDict),
+                new System.Collections.ObjectModel.ReadOnlyDictionary<string, float>(morphDict));
+        }
+        return Array.AsReadOnly(poses);
+    }
+
+    public readonly record struct ActorPluginEvaluation(
+        IReadOnlyList<Matrix4x4> BoneWorlds,
+        IReadOnlyDictionary<int, Matrix4x4>? OutsideParents,
+        IReadOnlyDictionary<int, float> MorphWeights,
+        IReadOnlyDictionary<int, bool> IkOverrides);
+
+    internal bool TryCaptureActorPluginEvaluation(Guid objectId, out ActorPluginEvaluation evaluation)
+    {
+        RequireAlive();
+        if (IsFaulted)
+        {
+            evaluation = default;
+            return false;
+        }
+        int entryIndex = Index(objectId);
+        CompletePreviewLeaves();
+        var entry = entries[entryIndex];
+        if (entry.Controller is not { } controller)
+        {
+            evaluation = default;
+            return false;
+        }
+        evaluation = new ActorPluginEvaluation(
+            controller.BoneWorldMatrices,
+            controller.OutsideParents,
+            controller.EvaluatedMorphWeights,
+            controller.EvaluateIkOverridesAt(CurrentFrame));
+        return true;
+    }
+
+    internal (Guid? ObjectId, int? BoneIndex) ResolveCameraParentIdentity()
+    {
+        RequireHealthy();
+        if (CameraPose is { } pose && pose.ParentModelIndex >= 0 && pmmControls is not null)
+        {
+            var resolved = pmmControls.ResolveCameraParent(pose);
+            if (resolved is not null)
+                return (resolved.ObjectId, resolved.BoneIndex);
+        }
+        if (CameraParent is { } current)
+            return (current.ObjectId, current.BoneIndex);
+        return (null, null);
+    }
 }

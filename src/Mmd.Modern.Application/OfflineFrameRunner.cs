@@ -32,6 +32,10 @@ public sealed record OfflineFrame(OfflineFrameSample Sample, int Width, int Heig
     public IReadOnlyDictionary<Guid, IReadOnlyDictionary<int, System.Numerics.Matrix4x4>> AccessoryParentBoneWorldMatrices { get; init; }
         = new System.Collections.ObjectModel.ReadOnlyDictionary<Guid, IReadOnlyDictionary<int, System.Numerics.Matrix4x4>>(
             new Dictionary<Guid, IReadOnlyDictionary<int, System.Numerics.Matrix4x4>>());
+    /// <summary>Opt-in evaluated model poses captured for offline export frame processors.</summary>
+    public IReadOnlyList<OfflineExportModelPose> ExportModelPoses { get; init; } = Array.Empty<OfflineExportModelPose>();
+    public Guid? CameraParentObjectId { get; init; }
+    public int? CameraParentBoneIndex { get; init; }
 }
 public sealed record OfflineFrameProgress(long CompletedFrames, long TotalFrames, long SimulationTicks,
     OfflineFrameTime PresentationTime);
@@ -51,7 +55,7 @@ public static class OfflineFrameRunner
     public static async Task<OfflineFrameRunResult> RunProjectAsync(SceneProjectSession session, OfflineFramePlan plan,
         Func<OfflineFrame, CancellationToken, ValueTask> capture, IProgress<OfflineFrameProgress>? progress = null,
         CancellationToken cancellationToken = default, IEnumerable<SceneObjectRenderRequest>? sceneInputRequests = null,
-        bool overlapCapture = false)
+        bool overlapCapture = false, bool includeExportMetadata = false)
     {
         ArgumentNullException.ThrowIfNull(session); ArgumentNullException.ThrowIfNull(plan); ArgumentNullException.ThrowIfNull(capture);
         cancellationToken.ThrowIfCancellationRequested();
@@ -63,7 +67,7 @@ public static class OfflineFrameRunner
             token => session.Advance(1.0 / OfflineFramePlan.SimulationTicksPerSecond, token),
             () => session.CurrentFrame, () => session.IsFaulted, (sample, width, height, token) =>
             {
-                var snapshot = session.CaptureRenderSnapshotWithCancellation(requests, token);
+                var snapshot = session.CaptureRenderSnapshotWithCancellation(requests, token, includeExportMetadata);
                 return new(sample, width, height, snapshot.Scene, snapshot.Camera, snapshot.Light, snapshot.SelfShadow)
                 {
                     ResolvedCamera = snapshot.ResolvedCamera, CameraParentTransform = snapshot.CameraParentTransform, MorphChannels = snapshot.MorphChannels,
@@ -72,28 +76,38 @@ public static class OfflineFrameRunner
                     Accessories = snapshot.Accessories, MixedDrawOrder = snapshot.MixedDrawOrder,
                     AccessoryIndexAfterModels = snapshot.AccessoryIndexAfterModels,
                     UnpreparedAccessoryIndices = snapshot.UnpreparedAccessoryIndices,
-                    AccessoryParentBoneWorldMatrices = snapshot.AccessoryParentBoneWorldMatrices
+                    AccessoryParentBoneWorldMatrices = snapshot.AccessoryParentBoneWorldMatrices,
+                    ExportModelPoses = snapshot.ExportModelPoses,
+                    CameraParentObjectId = snapshot.CameraParentObjectId,
+                    CameraParentBoneIndex = snapshot.CameraParentBoneIndex
                 };
             }, capture, progress, cancellationToken, overlapCapture).ConfigureAwait(false);
     }
 
     public static async Task<OfflineFrameRunResult> RunAsync(SceneAnimationSession session, OfflineFramePlan plan,
         Func<OfflineFrame, CancellationToken, ValueTask> capture, IProgress<OfflineFrameProgress>? progress = null,
-        CancellationToken cancellationToken = default, bool overlapCapture = false)
+        CancellationToken cancellationToken = default, bool overlapCapture = false, bool includeExportMetadata = false)
     {
         ArgumentNullException.ThrowIfNull(session); ArgumentNullException.ThrowIfNull(plan); ArgumentNullException.ThrowIfNull(capture);
         cancellationToken.ThrowIfCancellationRequested();
         if (session.IsFaulted) throw new InvalidOperationException("Recover or reload a faulted animation session before offline output.");
         return await RunCoreAsync(plan, session.DurationFrames, (frame, token) => session.Seek(frame, token),
             token => session.Advance(1.0 / OfflineFramePlan.SimulationTicksPerSecond, token),
-            () => session.CurrentFrame, () => session.IsFaulted, (sample, width, height, token) => new(sample, width, height, session.GetFrame(token),
-                session.CameraPose, session.LightPose, session.SelfShadowPose)
+            () => session.CurrentFrame, () => session.IsFaulted, (sample, width, height, token) =>
             {
-                ResolvedCamera = session.Camera ?? session.Frame.Options?.CameraOverride,
-                CameraParentTransform = session.CameraParentTransform,
-                MorphChannels = new System.Collections.ObjectModel.ReadOnlyDictionary<Guid, CharacterMorphChannels>(
-                    session.Actors.Where(actor => actor.HasMotion).ToDictionary(actor => actor.ObjectId,
-                        actor => session.GetMorphChannels(actor.ObjectId)))
+                var parent = includeExportMetadata ? session.ResolveCameraParentIdentity() : default;
+                return new(sample, width, height, session.GetFrame(token),
+                    session.CameraPose, session.LightPose, session.SelfShadowPose)
+                {
+                    ResolvedCamera = session.Camera ?? session.Frame.Options?.CameraOverride,
+                    CameraParentTransform = session.CameraParentTransform,
+                    MorphChannels = new System.Collections.ObjectModel.ReadOnlyDictionary<Guid, CharacterMorphChannels>(
+                        session.Actors.Where(actor => actor.HasMotion).ToDictionary(actor => actor.ObjectId,
+                            actor => session.GetMorphChannels(actor.ObjectId))),
+                    ExportModelPoses = includeExportMetadata ? session.CaptureExportModelPoses() : Array.Empty<OfflineExportModelPose>(),
+                    CameraParentObjectId = parent.ObjectId,
+                    CameraParentBoneIndex = parent.BoneIndex
+                };
             }, capture, progress, cancellationToken, overlapCapture).ConfigureAwait(false);
     }
 

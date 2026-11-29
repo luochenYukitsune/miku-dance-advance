@@ -7,6 +7,8 @@ using Mmd.Modern.Rendering.D3D12;
 using Mmd.Modern.ViewOutput.D3D12;
 using Xunit;
 
+using SceneSnapshot = Mmd.Modern.Core.SceneSnapshot;
+
 namespace Mmd.Modern.Tests;
 
 /// <summary>Original asymmetric numerical masks; the scalar oracle evaluates 16

@@ -23,11 +23,13 @@ public sealed partial class D3D12OriginalStyleRenderer
 
     private readonly Dictionary<PluginSurfacePipelineKey, PluginSurfacePipelines> pluginSurfacePipelines = [];
 
-    private readonly Dictionary<(string StyleId, string ModuleId, string ContentHash, D3D12StyleShaderHookMask Hooks, D3D12StyleGeometryRequirements Geom, string Entry, bool Native, bool Gi, bool Morph, bool Sub, bool Toon, bool DirectPalette, bool Clustered), byte[]> pluginSurfacePixelShaders = [];
-    private readonly Dictionary<(D3D12StyleGeometryRequirements Geom, bool Native, bool Gi, bool Sub), byte[]> pluginSurfaceVertexShaders = [];
+    private readonly Dictionary<(string StyleId, string ModuleId, string ContentHash, D3D12StyleShaderHookMask Hooks, D3D12StyleGeometryRequirements Geom, string Entry, bool Native, bool Gi, bool Morph, bool Sub, bool Toon, bool DirectPalette, bool Clustered, bool Sky), byte[]> pluginSurfacePixelShaders = [];
+    private readonly Dictionary<(string StyleId, string ModuleId, string ContentHash, D3D12StyleShaderHookMask VertexHooks, D3D12StyleGeometryRequirements Geom, bool Native, bool Gi, bool Sub), byte[]> pluginSurfaceVertexShaders = [];
 
     private byte[] GetPluginSurfaceVertexShader(
+        string styleId,
         D3D12PluginShaderModule module,
+        D3D12StyleShaderHookMask effectiveHooks,
         D3D12StyleGeometryRequirements effectiveGeometry,
         FramePipelineKey key)
     {
@@ -35,9 +37,19 @@ public sealed partial class D3D12OriginalStyleRenderer
             | D3D12StyleGeometryRequirements.RawRadialSeeds
             | D3D12StyleGeometryRequirements.ModelSpacePosition
             | D3D12StyleGeometryRequirements.ModelSpaceNormal);
-        var variant = (maskedGeom, key.NativeLights, key.Gi, key.SubTexture);
+        var vertexHooks = effectiveHooks & D3D12StyleShaderAssembler.VertexHookFlags;
+        bool hasVsHooks = vertexHooks != 0;
+        var variant = (
+            hasVsHooks ? styleId : "",
+            hasVsHooks ? module.ModuleId : "",
+            hasVsHooks ? module.EffectiveContentHash : "",
+            vertexHooks,
+            maskedGeom,
+            key.NativeLights,
+            key.Gi,
+            key.SubTexture);
         if (pluginSurfaceVertexShaders.TryGetValue(variant, out var found)) return found;
-        var compiled = D3D12StyleShaderAssembler.CompileVertex(module, effectiveGeometry, key.NativeLights, key.Gi, key.SubTexture);
+        var compiled = D3D12StyleShaderAssembler.CompileVertex(styleId, module, effectiveHooks, effectiveGeometry, key.NativeLights, key.Gi, key.SubTexture);
         runtime.ShaderCompilations++;
         pluginSurfaceVertexShaders.Add(variant, compiled);
         return compiled;
@@ -54,12 +66,12 @@ public sealed partial class D3D12OriginalStyleRenderer
         bool preserveDirectLightPalette)
     {
         var shaderKey = (styleId, module.ModuleId, module.EffectiveContentHash, effectiveHooks, effectiveGeometry,
-            entry, key.NativeLights, key.Gi, key.TextureMorph, key.SubTexture, characterToon, preserveDirectLightPalette, key.ClusteredLights);
+            entry, key.NativeLights, key.Gi, key.TextureMorph, key.SubTexture, characterToon, preserveDirectLightPalette, key.ClusteredLights, key.HasSkyEnvironment);
         if (pluginSurfacePixelShaders.TryGetValue(shaderKey, out var found)) return found;
         var compiled = D3D12StyleShaderAssembler.CompilePixel(
             styleId, entry, module, effectiveHooks, effectiveGeometry,
             key.NativeLights, key.Gi, key.TextureMorph, key.SubTexture,
-            characterToon, preserveDirectLightPalette, key.ClusteredLights);
+            characterToon, preserveDirectLightPalette, key.ClusteredLights, key.HasSkyEnvironment);
         runtime.ShaderCompilations++;
         pluginSurfacePixelShaders.Add(shaderKey, compiled);
         return compiled;
@@ -115,7 +127,7 @@ public sealed partial class D3D12OriginalStyleRenderer
             ? (key.Gi ? "PSSurfaceGiNative" : "PSSurfaceNative")
             : (key.Gi ? "PSSurfaceGi" : "PSSurface");
 
-        var vertex = GetPluginSurfaceVertexShader(module, effectiveGeometry, key);
+        var vertex = GetPluginSurfaceVertexShader(styleId, module, effectiveHooks, effectiveGeometry, key);
         var pixel = GetPluginSurfacePixelShader(styleId, entry, module, effectiveHooks, effectiveGeometry, key, characterToon, preserveDirectLightPalette);
 
         InputElementDescription[] layoutElements = SurfaceLayout(hasSubTexture);

@@ -10,6 +10,7 @@ namespace Mmd.Modern.Application;
 public sealed partial class CharacterAnimationController : IDisposable
 {
     private static readonly IReadOnlyDictionary<int, float> EmptyMorphWeights = new Dictionary<int, float>();
+    private static readonly IReadOnlyDictionary<int, bool> EmptyIkOverrides = new Dictionary<int, bool>();
     private static readonly IReadOnlyList<string> EmptyReadOnlyDiagnostics = Array.AsReadOnly(Array.Empty<string>());
     private readonly PmxModel model;
     private readonly CharacterAnimator animator;
@@ -65,6 +66,17 @@ public sealed partial class CharacterAnimationController : IDisposable
     private IReadOnlyDictionary<int,Matrix4x4>? frozenOutsideParents;
     /// <summary>Worlds from the latest successful sample, including physics. Each snapshot remains stable.</summary>
     public IReadOnlyList<Matrix4x4> BoneWorldMatrices {get;private set;}=Array.Empty<Matrix4x4>();
+    internal IReadOnlyDictionary<int, Matrix4x4>? OutsideParents => outsideParents;
+    internal IReadOnlyDictionary<int, bool> EvaluateIkOverridesAt(double frame)
+    {
+        ObjectDisposedException.ThrowIf(disposed, this);
+        ValidateFrame(frame);
+        frame = Math.Min(frame, DurationFrames);
+        return ikSwitches.HasMatchedSwitches
+            ? ikSwitches.Evaluate((uint)Math.Floor(frame))
+            : EmptyIkOverrides;
+    }
+    internal IReadOnlyDictionary<int, float> EvaluatedMorphWeights => preparedMorphsEnabled ? (preparedMorphsWeights ?? EmptyMorphWeights) : EmptyMorphWeights;
     public CharacterMorphChannels MorphChannels {get;private set;} = new(Array.Empty<PmxAdditionalUvVertex>(), Array.Empty<PmxMaterialTextureFactors>());
     public uint DurationFrames {get;}
     /// <summary>Latest successfully sampled model visibility. Hidden models continue animation and physics.</summary>

@@ -228,6 +228,7 @@ public static class EditorProjectInterchange
             identities.Add(prepared.Source.Index, item.Id);
             SceneMotionAsset? motion = null;
             string? headerOverride = modelHeaderOverrides?.GetValueOrDefault(prepared.Source.Index);
+            bool headerFailed = false;
             try
             {
                 motion = SceneMotionAsset.FromMotion(prepared.Motion, $"pmm-{prepared.Source.Index}.vmd",
@@ -235,6 +236,7 @@ public static class EditorProjectInterchange
             }
             catch (ArgumentException error) when (error.ParamName == "header.modelName" && headerOverride is null)
             {
+                headerFailed = true;
                 // PMM can contain a PMX display name too long for a VMD header. Loading it must not rewrite
                 // that name or its registered motion. The owner asks for an explicit short header at save/export.
                 headerOverridesRequired.Add(prepared.Source.Index);
@@ -246,8 +248,21 @@ public static class EditorProjectInterchange
                 // motion intact for editing/playback and PMM roundtrips. Do not silently truncate.
                 diagnostics.Add(EditorLocalization.Format("模型 #{0} 的动作名称超出 VMD 字段限制；已保留完整轨道。此动作可继续编辑与渲染，保存 PMA／VMD 前需要处理名称兼容性。", prepared.Source.Index) + error.Message);
             }
-            motions.Add(new(item.Id, prepared.Model, motion?.Motion ?? prepared.Motion,
-                PhysicsEnabled: plan.EffectivePhysics.Enabled, Asset: motion));
+            SceneMotionBindingMetadata? bindingMetadata = motion is null
+                ? new SceneMotionBindingMetadata(
+                    plan.Document.AnsiCodePage,
+                    $"pmm-{prepared.Source.Index}.vmd",
+                    headerFailed ? null : (headerOverride ?? prepared.Motion.ModelName),
+                    headerFailed || headerOverride is not null ? null : prepared.Motion.OriginalModelName)
+                : null;
+            var actorMotion = motion?.Motion ?? (headerOverride is not null && !headerFailed
+                ? EditorProjectWorkspace.WithModelHeader(prepared.Motion, headerOverride, null)
+                : prepared.Motion);
+            motions.Add(new(item.Id, prepared.Model, actorMotion,
+                PhysicsEnabled: plan.EffectivePhysics.Enabled, Asset: motion)
+            {
+                BindingMetadata = bindingMetadata
+            });
         }
         var controls = ScenePmmControlState.Create(plan.Document, motions.Select(actor =>
             new ScenePmmActorSource(actor.ObjectId, checked((byte)identities.Single(pair => pair.Value == actor.ObjectId).Key), actor.Model)));

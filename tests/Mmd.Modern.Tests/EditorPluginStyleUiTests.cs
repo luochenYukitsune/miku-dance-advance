@@ -1023,7 +1023,7 @@ public sealed class EditorPluginStyleUiTests : IAsyncDisposable
         => new(
             installDir,
             prefsPath,
-            new PluginHostInfo(new Version(0, 1, 22), 1, "en"),
+            new PluginHostInfo(new Version(0, 1, 22), 2, "en"),
             [TestStylePlugins.BundledPluginsRoot],
             useBundledDefaults ? EditorPluginService.BundledDefaultPluginIds : null,
             tracksAppLanguage: tracksAppLanguage);

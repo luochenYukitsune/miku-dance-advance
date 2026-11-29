@@ -18,7 +18,21 @@ public sealed partial class D3D12OriginalStyleRenderer
         Format Depth, OriginalAlphaBlendMode Blend, bool WriteDepth, bool Stencil, FrameAlphaOutput AlphaOutput, bool Simple, bool SubTexture,
         bool FrontCounterClockwise, int SampleCount = 1, int AnisotropicFiltering = 1);
     private sealed record CharacterOutlinePipeline(ID3D12RootSignature Root, ID3D12PipelineState State);
+    private readonly record struct PluginCharacterOutlinePipelineKey(
+        CharacterOutlinePipelineKey BaseKey,
+        string StyleId,
+        string ModuleId,
+        string ContentHash,
+        D3D12StyleShaderHookMask EffectiveHooks,
+        D3D12StyleGeometryRequirements EffectiveGeometry);
+    private sealed record PluginCharacterOutlinePipeline(
+        ID3D12RootSignature Root,
+        ID3D12PipelineState State,
+        int PluginCbvRoot,
+        int PluginSrvTableRoot,
+        int PluginStructuredRoot);
     private readonly Dictionary<CharacterOutlinePipelineKey, CharacterOutlinePipeline> characterOutlinePipelines = [];
+    private readonly Dictionary<PluginCharacterOutlinePipelineKey, PluginCharacterOutlinePipeline> pluginCharacterOutlinePipelines = [];
     private readonly Dictionary<bool, (byte[] Vertex, byte[] Pixel)> characterOutlineShaders = [];
     private SceneSnapshot? characterOutlineScene;
     private SceneAdditionalUvs? characterOutlineAdditionalUvs;
@@ -40,7 +54,8 @@ public sealed partial class D3D12OriginalStyleRenderer
     private int RecordCharacterOutline(OriginalFrameScene frame, int width, int height, ID3D12Resource sharedSurfaceBuffer, ID3D12Resource sharedIndexBuffer,
         ID3D12DescriptorHeap srvHeap, int srvStride, int slotBase, Format depthFormat,
         D3D12RecordingContext context, D3D12GpuCache cache, int firstMaterial = 0, int materialCount = int.MaxValue,
-        D3D12SurfaceStyleMap? surfaceStyles = null, int sampleCount = 1)
+        D3D12SurfaceStyleMap? surfaceStyles = null, int sampleCount = 1,
+        int[]? pluginSlots = null, int pluginBaseSlot = 0, ulong dummyPluginCbv = 0, ulong dummyStructuredBuffer = 0)
     {
         using var outlineCpu=MeasureSceneCpu(SceneCpuStage.ModernOutline);
         if (!frame.Materials.Any(flags => flags.CharacterOutlineStyle is not null)) return 0;
@@ -57,13 +72,16 @@ public sealed partial class D3D12OriginalStyleRenderer
                 ? OriginalTextureSampling.PointClamp
                 : OriginalTextureSampling.LinearClamp)
             : OriginalTextureSampling.LinearClamp;
-        var pipeline = GetCharacterOutlinePipeline(new(frame.Surface.Profile.TextureSampling,
+        bool hasSubTexture = HasSubTexture(frame);
+        var baseKey = new CharacterOutlinePipelineKey(frame.Surface.Profile.TextureSampling,
             shadowSampling, depthFormat,
             options?.BlendMode ?? OriginalAlphaBlendMode.Normal, options?.WriteDepth ?? true,
             options?.GroundShadow?.UseStencil == true, options?.AlphaOutput ?? FrameAlphaOutput.LegacyMax,
-            options is null, HasSubTexture(frame), D3D12RasterWinding.FrontCounterClockwise(frame),
-            sampleCount, options?.AnisotropicFiltering ?? 1));
-        commands.SetGraphicsRootSignature(pipeline.Root); commands.SetPipelineState(pipeline.State);
+            options is null, hasSubTexture, D3D12RasterWinding.FrontCounterClockwise(frame),
+            sampleCount, options?.AnisotropicFiltering ?? 1);
+        CharacterOutlinePipeline? defaultPipeline = null;
+        ID3D12RootSignature? boundRoot = null;
+        ID3D12PipelineState? boundState = null;
         commands.SetDescriptorHeaps(srvHeap); commands.IASetPrimitiveTopology(PrimitiveTopology.TriangleList);
         commands.IASetIndexBuffer(new IndexBufferView(sharedIndexBuffer.GPUVirtualAddress, checked(scene.Indices.Length * 4), Format.R32_UInt));
         var camera = options?.CameraOverride ?? scene.Camera;
@@ -80,6 +98,15 @@ public sealed partial class D3D12OriginalStyleRenderer
         if (deferred)
             for (int k = firstMaterial; k < endMaterial; k++)
                 if (frame.Materials[k].CharacterOutlineStyle is not null && frame.Materials[k].OutlineWidthScale != 1) { needWidthSource = true; break; }
+        bool needPluginStaging = false;
+        if (surfaceStyles is not null && !surfaceStyles.IsDefault)
+            for (int k = firstMaterial; k < endMaterial; k++)
+                if (!surfaceStyles.IsDefaultStyle(k) && (surfaceStyles.EffectiveHookMask(k) & D3D12StyleShaderAssembler.OutlineHookFlags) != 0)
+                {
+                    needPluginStaging = true;
+                    break;
+                }
+        Span<byte> pluginCbvStaging = needPluginStaging ? stackalloc byte[D3D12PluginResourceLimits.MaxConstantBufferBytes] : default;
         for (int i = firstMaterial; i < endMaterial; i++)
         {
             var flags = frame.Materials[i]; var style = flags.CharacterOutlineStyle;
@@ -94,7 +121,8 @@ public sealed partial class D3D12OriginalStyleRenderer
                 if (deferred)
                 {
                     var gpuModern = cache.GpuSkinning.GetOutlineStreams(frame, sharedSurfaceBuffer, modern: true, needWidthSource: needWidthSource);
-                    commands.SetPipelineState(pipeline.State);
+                    boundRoot = null;
+                    boundState = null;
                     buffer = gpuModern.Stream;
                     scaleSource = gpuModern.WidthSource;
                 }
@@ -103,6 +131,42 @@ public sealed partial class D3D12OriginalStyleRenderer
                     buffer=GetCharacterOutlineBuffer(frame,cache,positions!);
                 }
                 commands.IASetVertexBuffers(0,new VertexBufferView(buffer.GPUVirtualAddress,checked(vertexCount*52),52));
+            }
+            bool isPluginStyle = surfaceStyles is not null && !surfaceStyles.IsDefaultStyle(i);
+            D3D12StyleShaderHookMask effectiveHooks = isPluginStyle ? surfaceStyles!.EffectiveHookMask(i) : D3D12StyleShaderHookMask.None;
+            bool hasOutlineHooks = isPluginStyle && (effectiveHooks & D3D12StyleShaderAssembler.OutlineHookFlags) != 0;
+            if (hasOutlineHooks)
+            {
+                var module = surfaceStyles!.ResolveShaderModule(i)!;
+                var effectiveGeom = D3D12StyleShaderAssembler.ResolveEffectiveGeometry(module, hasSubTexture);
+                var pluginPipeline = GetPluginCharacterOutlinePipeline(baseKey, surfaceStyles.StyleIds[i], module, effectiveHooks, effectiveGeom);
+                if (!ReferenceEquals(boundRoot, pluginPipeline.Root))
+                {
+                    commands.SetGraphicsRootSignature(pluginPipeline.Root);
+                    boundRoot = pluginPipeline.Root;
+                }
+                if (!ReferenceEquals(boundState, pluginPipeline.State))
+                {
+                    commands.SetPipelineState(pluginPipeline.State);
+                    boundState = pluginPipeline.State;
+                }
+                BindPluginSpace2Resources(commands, scene, i, surfaceStyles.GetPluginDraw(i), srvHeap, srvStride, pluginSlots, pluginBaseSlot,
+                    pluginPipeline.PluginCbvRoot, pluginPipeline.PluginSrvTableRoot, pluginPipeline.PluginStructuredRoot,
+                    dummyPluginCbv, dummyStructuredBuffer, pluginCbvStaging, context, cache);
+            }
+            else
+            {
+                defaultPipeline ??= GetCharacterOutlinePipeline(baseKey);
+                if (!ReferenceEquals(boundRoot, defaultPipeline.Root))
+                {
+                    commands.SetGraphicsRootSignature(defaultPipeline.Root);
+                    boundRoot = defaultPipeline.Root;
+                }
+                if (!ReferenceEquals(boundState, defaultPipeline.State))
+                {
+                    commands.SetPipelineState(defaultPipeline.State);
+                    boundState = defaultPipeline.State;
+                }
             }
             var source = scale == 1 ? sharedSurfaceBuffer : (scaleSource ??= D3D12OutlineDrawScale.SourceBuffer(frame.Outline!, cache));
             int sourceStride = scale == 1 ? 32 : 16;
@@ -183,10 +247,118 @@ public sealed partial class D3D12OriginalStyleRenderer
         catch { root.Dispose(); throw; }
     }
 
+    private PluginCharacterOutlinePipeline GetPluginCharacterOutlinePipeline(
+        CharacterOutlinePipelineKey baseKey,
+        string styleId,
+        D3D12PluginShaderModule module,
+        D3D12StyleShaderHookMask effectiveHooks,
+        D3D12StyleGeometryRequirements effectiveGeometry)
+    {
+        using var pipelineCpu = MeasureSceneCpu(SceneCpuStage.Pipelines);
+        var key = new PluginCharacterOutlinePipelineKey(
+            baseKey,
+            styleId,
+            module.ModuleId,
+            module.EffectiveContentHash,
+            effectiveHooks,
+            effectiveGeometry);
+        if (pluginCharacterOutlinePipelines.TryGetValue(key, out var found)) return found;
+
+        StaticSamplerDescription Sampler(OriginalTextureSampling sampling, int register, int space = 0, int maxAnisotropy = 1, ShaderVisibility visibility = ShaderVisibility.Pixel)
+        {
+            bool linear = sampling is OriginalTextureSampling.LinearClamp or OriginalTextureSampling.LinearWrap;
+            bool anisotropic = linear && maxAnisotropy > 1;
+            return new(visibility, register, space)
+            {
+                Filter = anisotropic ? Filter.Anisotropic : (linear ? Filter.MinMagMipLinear : Filter.MinMagMipPoint),
+                MaxAnisotropy = anisotropic ? maxAnisotropy : 0,
+                AddressU = sampling is OriginalTextureSampling.LinearWrap or OriginalTextureSampling.PointWrap ? TextureAddressMode.Wrap : TextureAddressMode.Clamp,
+                AddressV = sampling is OriginalTextureSampling.LinearWrap or OriginalTextureSampling.PointWrap ? TextureAddressMode.Wrap : TextureAddressMode.Clamp,
+                AddressW = sampling is OriginalTextureSampling.LinearWrap or OriginalTextureSampling.PointWrap ? TextureAddressMode.Wrap : TextureAddressMode.Clamp,
+                MinLOD = 0f,
+                MaxLOD = float.MaxValue,
+            };
+        }
+
+        const int pluginCbvRoot = 6;
+        const int pluginSrvTableRoot = 7;
+        const int pluginStructuredRoot = 8;
+        RootParameter[] parameters =
+        [
+            new(RootParameterType.ConstantBufferView, new RootDescriptor(0, 0), ShaderVisibility.All),
+            new(new RootDescriptorTable(new DescriptorRange(DescriptorRangeType.ShaderResourceView, 1, 0)), ShaderVisibility.Pixel),
+            new(new RootDescriptorTable(new DescriptorRange(DescriptorRangeType.ShaderResourceView, 1, 1)), ShaderVisibility.Pixel),
+            new(new RootDescriptorTable(new DescriptorRange(DescriptorRangeType.ShaderResourceView, 1, 2)), ShaderVisibility.Pixel),
+            new(RootParameterType.ConstantBufferView, new RootDescriptor(3, 0), ShaderVisibility.Pixel),
+            new(RootParameterType.ConstantBufferView, new RootDescriptor(4, 0), ShaderVisibility.All),
+            new(RootParameterType.ConstantBufferView, new RootDescriptor(0, 2), ShaderVisibility.All),
+            new(new RootDescriptorTable(new DescriptorRange(DescriptorRangeType.ShaderResourceView, D3D12PluginResourceLimits.MaxTextureSlots, 0, 2)), ShaderVisibility.All),
+            new(RootParameterType.ShaderResourceView, new RootDescriptor(12, 2), ShaderVisibility.All),
+            new(RootParameterType.ShaderResourceView, new RootDescriptor(13, 2), ShaderVisibility.All),
+            new(RootParameterType.ShaderResourceView, new RootDescriptor(14, 2), ShaderVisibility.All),
+            new(RootParameterType.ShaderResourceView, new RootDescriptor(15, 2), ShaderVisibility.All),
+        ];
+        StaticSamplerDescription[] samplers =
+        [
+            Sampler(baseKey.Sampling, 0, 0, baseKey.AnisotropicFiltering),
+            Sampler(baseKey.ShadowSampling, 1),
+            Sampler(OriginalTextureSampling.LinearWrap, 0, 2, baseKey.AnisotropicFiltering, ShaderVisibility.All),
+            Sampler(OriginalTextureSampling.LinearClamp, 1, 2, baseKey.AnisotropicFiltering, ShaderVisibility.All),
+            Sampler(OriginalTextureSampling.PointWrap, 2, 2, 1, ShaderVisibility.All),
+            Sampler(OriginalTextureSampling.PointClamp, 3, 2, 1, ShaderVisibility.All),
+        ];
+        var root = runtime.CreateRootSignature(new RootSignatureDescription(
+            RootSignatureFlags.AllowInputAssemblerInputLayout, parameters, samplers), RootSignatureVersion.Version10);
+        try
+        {
+            var shader = D3D12StyleShaderAssembler.CompileCharacterOutline(styleId, module, effectiveHooks, effectiveGeometry, baseKey.SubTexture);
+            runtime.ShaderCompilations += 2;
+            var raster = RasterizerDescription.CullNone;
+            raster.CullMode = CullMode.Front;
+            raster.FrontCounterClockwise = baseKey.FrontCounterClockwise;
+            raster.MultisampleEnable = baseKey.SampleCount > 1;
+            raster = CharacterOutlineRasterization.Biased(raster);
+            var depth = DepthStencilDescription.Default;
+            depth.DepthFunc = baseKey.Simple ? ComparisonFunction.Less : ComparisonFunction.LessEqual;
+            depth.DepthWriteMask = baseKey.WriteDepth ? DepthWriteMask.All : DepthWriteMask.Zero;
+            if (baseKey.Stencil)
+            {
+                depth.StencilEnable = true; depth.StencilReadMask = 255; depth.StencilWriteMask = 255;
+                depth.FrontFace.StencilFunc = ComparisonFunction.Always; depth.FrontFace.StencilPassOp = StencilOperation.Replace;
+                depth.BackFace = depth.FrontFace;
+            }
+            var state = runtime.CreateGraphicsPipelineState(new GraphicsPipelineStateDescription
+            {
+                RootSignature = root,
+                VertexShader = shader.Vertex,
+                PixelShader = shader.Pixel,
+                InputLayout = new InputLayoutDescription([
+                    new("POSITION", 0, Format.R32G32B32_Float, 0, 0), new("POSITION", 1, Format.R32G32B32_Float, 12, 0),
+                    new("NORMAL", 0, Format.R32G32B32_Float, 24, 0), new("TEXCOORD", 0, Format.R32G32_Float, 36, 0),
+                    new("TEXCOORD", 1, Format.R32G32_Float, 44, 0), new("TEXCOORD", 2, Format.R32G32B32A32_Float, 0, 1)]),
+                BlendState = baseKey.Simple ? BlendDescription.Opaque : FrameBlend(baseKey.Blend, baseKey.AlphaOutput),
+                SampleMask = uint.MaxValue,
+                RasterizerState = raster,
+                DepthStencilState = depth,
+                PrimitiveTopologyType = PrimitiveTopologyType.Triangle,
+                RenderTargetFormats = [baseKey.AlphaOutput == FrameAlphaOutput.Straight ? Format.R16G16B16A16_Float : Format.R8G8B8A8_UNorm],
+                DepthStencilFormat = baseKey.Depth,
+                SampleDescription = new(baseKey.SampleCount, 0),
+            });
+            runtime.PipelineCreations++;
+            var result = new PluginCharacterOutlinePipeline(root, state, pluginCbvRoot, pluginSrvTableRoot, pluginStructuredRoot);
+            pluginCharacterOutlinePipelines.Add(key, result);
+            return result;
+        }
+        catch { root.Dispose(); throw; }
+    }
+
     private void DisposeCharacterOutlinePipelines()
     {
         foreach (var value in characterOutlinePipelines.Values) { value.State.Dispose(); value.Root.Dispose(); }
         characterOutlinePipelines.Clear(); characterOutlineShaders.Clear();
+        foreach (var value in pluginCharacterOutlinePipelines.Values) { value.State.Dispose(); value.Root.Dispose(); }
+        pluginCharacterOutlinePipelines.Clear();
         characterOutlineScene = null; characterOutlineAdditionalUvs=null;characterOutlinePositions = null; characterOutlineVertices = null;
     }
 }

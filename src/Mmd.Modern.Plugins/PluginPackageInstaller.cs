@@ -80,7 +80,7 @@ public static class PluginPackageInstaller
                 throw ExistingPlugin(manifest.Id);
             // Staging is a sibling of the installation root, so committing does not
             // expose a partially extracted plugin to discovery on this volume.
-            Directory.Move(staging, target);
+            await MoveDirectoryWithRetryAsync(staging, target, cancellationToken).ConfigureAwait(false);
             staging = null;
             result = new(true, manifest.Id, target);
         }
@@ -327,6 +327,23 @@ public static class PluginPackageInstaller
         catch (Exception exception) when (IsExpectedFailure(exception))
         {
             return exception.Message;
+        }
+    }
+
+    private static async Task MoveDirectoryWithRetryAsync(string sourceDir, string destDir, CancellationToken cancellationToken)
+    {
+        for (int attempt = 0; ; attempt++)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            try
+            {
+                Directory.Move(sourceDir, destDir);
+                return;
+            }
+            catch (Exception ex) when (attempt < 5 && ex is UnauthorizedAccessException or IOException && !PathExists(destDir))
+            {
+                await Task.Delay(50, cancellationToken).ConfigureAwait(false);
+            }
         }
     }
 

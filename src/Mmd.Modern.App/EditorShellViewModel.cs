@@ -63,7 +63,8 @@ public sealed partial class EditorShellViewModel : INotifyPropertyChanged
         return new(OutputSettings, (uint)CurrentFrame, EditorExportRange.GetLastKeyframe(project),
             project is not null && EditorExportService.HasPaletteReceiver(project),
             defaultQuality: EditorRenderEngineOptions.DefaultExportQuality(Workspace.RenderEngine),
-            supportsCaptureMemory: EditorRenderEngineOptions.UsesModernQualityPreferences(Workspace.RenderEngine));
+            supportsCaptureMemory: EditorRenderEngineOptions.UsesModernQualityPreferences(Workspace.RenderEngine),
+            pluginService: PluginService);
     }
     public void ApplyOutputSettings(OutputSettingsDraft settings)
     {

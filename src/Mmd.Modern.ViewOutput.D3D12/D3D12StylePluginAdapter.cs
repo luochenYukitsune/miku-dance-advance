@@ -86,7 +86,11 @@ public static class D3D12StylePluginAdapter
         StyleShaderHookMask.HasStyleShaderCode |
         StyleShaderHookMask.RequiresOutlineColorScale |
         StyleShaderHookMask.RequiresSkinShadeBlend |
-        StyleShaderHookMask.PreserveDirectLightPalette;
+        StyleShaderHookMask.PreserveDirectLightPalette |
+        StyleShaderHookMask.VertexDeform |
+        StyleShaderHookMask.VertexCustomData |
+        StyleShaderHookMask.OutlineVertex |
+        StyleShaderHookMask.OutlineColor;
 
     private const D3D12StyleShaderHookMask AllD3D12Hooks =
         D3D12StyleShaderHookMask.LightResponse |
@@ -101,7 +105,11 @@ public static class D3D12StylePluginAdapter
         D3D12StyleShaderHookMask.HasStyleShaderCode |
         D3D12StyleShaderHookMask.RequiresOutlineColorScale |
         D3D12StyleShaderHookMask.RequiresSkinShadeBlend |
-        D3D12StyleShaderHookMask.PreserveDirectLightPalette;
+        D3D12StyleShaderHookMask.PreserveDirectLightPalette |
+        D3D12StyleShaderHookMask.VertexDeform |
+        D3D12StyleShaderHookMask.VertexCustomData |
+        D3D12StyleShaderHookMask.OutlineVertex |
+        D3D12StyleShaderHookMask.OutlineColor;
 
     private const StyleGeometryRequirements AllContractGeometry =
         StyleGeometryRequirements.SubTextureUv |
@@ -266,6 +274,10 @@ public static class D3D12StylePluginAdapter
         if (mask.HasFlag(StyleShaderHookMask.RequiresOutlineColorScale)) result |= D3D12StyleShaderHookMask.RequiresOutlineColorScale;
         if (mask.HasFlag(StyleShaderHookMask.RequiresSkinShadeBlend)) result |= D3D12StyleShaderHookMask.RequiresSkinShadeBlend;
         if (mask.HasFlag(StyleShaderHookMask.PreserveDirectLightPalette)) result |= D3D12StyleShaderHookMask.PreserveDirectLightPalette;
+        if (mask.HasFlag(StyleShaderHookMask.VertexDeform)) result |= D3D12StyleShaderHookMask.VertexDeform;
+        if (mask.HasFlag(StyleShaderHookMask.VertexCustomData)) result |= D3D12StyleShaderHookMask.VertexCustomData;
+        if (mask.HasFlag(StyleShaderHookMask.OutlineVertex)) result |= D3D12StyleShaderHookMask.OutlineVertex;
+        if (mask.HasFlag(StyleShaderHookMask.OutlineColor)) result |= D3D12StyleShaderHookMask.OutlineColor;
         return result;
     }
 
@@ -287,6 +299,10 @@ public static class D3D12StylePluginAdapter
         if (mask.HasFlag(D3D12StyleShaderHookMask.RequiresOutlineColorScale)) result |= StyleShaderHookMask.RequiresOutlineColorScale;
         if (mask.HasFlag(D3D12StyleShaderHookMask.RequiresSkinShadeBlend)) result |= StyleShaderHookMask.RequiresSkinShadeBlend;
         if (mask.HasFlag(D3D12StyleShaderHookMask.PreserveDirectLightPalette)) result |= StyleShaderHookMask.PreserveDirectLightPalette;
+        if (mask.HasFlag(D3D12StyleShaderHookMask.VertexDeform)) result |= StyleShaderHookMask.VertexDeform;
+        if (mask.HasFlag(D3D12StyleShaderHookMask.VertexCustomData)) result |= StyleShaderHookMask.VertexCustomData;
+        if (mask.HasFlag(D3D12StyleShaderHookMask.OutlineVertex)) result |= StyleShaderHookMask.OutlineVertex;
+        if (mask.HasFlag(D3D12StyleShaderHookMask.OutlineColor)) result |= StyleShaderHookMask.OutlineColor;
         return result;
     }
 

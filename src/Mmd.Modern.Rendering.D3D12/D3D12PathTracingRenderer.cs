@@ -98,9 +98,12 @@ internal sealed class D3D12PathTracingRenderer(D3D12GpuRuntime runtime, D3D12Gpu
         }
     }
 
-    private sealed record TracePipeline(ID3D12RootSignature Root, ID3D12PipelineState State);
+    private sealed record TracePipeline(ID3D12RootSignature Root, ID3D12PipelineState State, int SkyCbvRoot = -1, int SkySrvTableRoot = -1);
     private sealed record DenoisePipeline(ID3D12RootSignature Root, ID3D12PipelineState State);
     private sealed record ResolvePipeline(ID3D12RootSignature Root, ID3D12PipelineState State);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private readonly record struct PtSkyConstantsGpu(Vector4 TintAndIntensity, Vector4 Params);
 
     [StructLayout(LayoutKind.Sequential)]
     private readonly record struct PtMaterialExtraGpu(
@@ -132,7 +135,7 @@ internal sealed class D3D12PathTracingRenderer(D3D12GpuRuntime runtime, D3D12Gpu
     [StructLayout(LayoutKind.Sequential)]
     private readonly record struct ResolveConstantsGpu(RayGiUInt4 Dimensions);
 
-    private readonly Dictionary<(bool Hardware, bool TextureMorph, bool SubTexture), TracePipeline> tracePipelines = [];
+    private readonly Dictionary<(bool Hardware, bool TextureMorph, bool SubTexture, bool SkyEnv), TracePipeline> tracePipelines = [];
     private DenoisePipeline? denoisePipeline;
     private readonly Dictionary<(Format ColorFormat, Format DepthFormat), ResolvePipeline> resolvePipelines = [];
     private (byte[] Vertex, byte[] Pixel)? resolveShaders;
@@ -171,8 +174,10 @@ internal sealed class D3D12PathTracingRenderer(D3D12GpuRuntime runtime, D3D12Gpu
     private PersistentHistoryBuffers? pendingHistoryBuffers;
     private HistoryBufferStateSnapshot? pendingStateRestore;
     private PathTracingHistoryKey? committedKey;
+    private string? committedSkyHash;
     private int committedAccumulatedFrames;
     private PathTracingHistoryKey? pendingKey;
+    private string? pendingSkyHash;
     private int pendingAccumulatedFrames;
     private D3D12PathTracingStatistics? pendingStatistics;
     private bool hasPendingCommit;
@@ -208,9 +213,11 @@ internal sealed class D3D12PathTracingRenderer(D3D12GpuRuntime runtime, D3D12Gpu
         }
         pendingStateRestore = null;
         committedKey = pendingKey;
+        committedSkyHash = pendingSkyHash;
         committedAccumulatedFrames = pendingAccumulatedFrames;
         LastStatistics = pendingStatistics;
         pendingKey = null;
+        pendingSkyHash = null;
         pendingAccumulatedFrames = 0;
         pendingStatistics = null;
         hasPendingCommit = false;
@@ -231,6 +238,7 @@ internal sealed class D3D12PathTracingRenderer(D3D12GpuRuntime runtime, D3D12Gpu
             pendingHistoryBuffers = null;
         }
         pendingKey = null;
+        pendingSkyHash = null;
         pendingAccumulatedFrames = 0;
         pendingStatistics = null;
         hasPendingCommit = false;
@@ -241,6 +249,7 @@ internal sealed class D3D12PathTracingRenderer(D3D12GpuRuntime runtime, D3D12Gpu
         AbortFrame();
         LastStatistics = null;
         committedKey = null;
+        committedSkyHash = null;
         committedAccumulatedFrames = 0;
         invalidationReason = reason;
     }
@@ -252,7 +261,9 @@ internal sealed class D3D12PathTracingRenderer(D3D12GpuRuntime runtime, D3D12Gpu
         D3D12GpuTarget depth,
         ID3D12Resource? vertexBuffer,
         ID3D12Resource? indexBuffer,
-        bool capture)
+        bool capture,
+        D3D12SkyEnvironmentPass.PreparedSky? sky = null,
+        D3D12SkyEnvironmentPass? skyPass = null)
     {
         ObjectDisposedException.ThrowIf(disposed, this);
         ArgumentNullException.ThrowIfNull(context);
@@ -271,9 +282,12 @@ internal sealed class D3D12PathTracingRenderer(D3D12GpuRuntime runtime, D3D12Gpu
             throw new NotSupportedException(caps.UnavailableReason ?? "Path tracing requires Shader Model 6.0 compute and DXC.");
 
         var currentKey = PathTracingHistoryKey.Create(frame, width, height, options);
+        string currentSkyHash = sky?.Descriptor.ComputeFullIdentityHash() ?? "off";
         string? resetReason = committedKey is null && !options.ResetHistory && options.ProgressiveAccumulation
             ? invalidationReason
             : PathTracingHistoryKey.EvaluateResetReason(committedKey, currentKey, options.ResetHistory);
+        if (resetReason is null && options.ProgressiveAccumulation && !string.Equals(committedSkyHash, currentSkyHash, StringComparison.Ordinal))
+            resetReason = "LightingChanged";
         bool resetHistory = resetReason is not null;
 
         bool interactiveMotion = !capture && (options.Interactive
@@ -291,7 +305,10 @@ internal sealed class D3D12PathTracingRenderer(D3D12GpuRuntime runtime, D3D12Gpu
             context.Commands.ClearDepthStencilView(depth.Handle, ClearFlags.Depth | (depth.Format == Format.D24_UNorm_S8_UInt ? ClearFlags.Stencil : 0), 1f, 0);
             output.Initialized = true;
             depth.Initialized = true;
+            if (sky is { Descriptor.RenderBackground: true } && !(straightAlpha && background.W < 0.999f))
+                skyPass?.RecordBackground(context, output, frame, sky);
             pendingKey = currentKey;
+            pendingSkyHash = currentSkyHash;
             pendingAccumulatedFrames = 1;
             hasPendingCommit = true;
             pendingStatistics = new D3D12PathTracingStatistics(
@@ -359,7 +376,7 @@ internal sealed class D3D12PathTracingRenderer(D3D12GpuRuntime runtime, D3D12Gpu
                 ? Upload("subtexture-uv1", ptScene.SubTextureUvs, ptScene.SubTextureUvIdentity)
                 : Upload<RayGiSubTextureUvGpu>("subtexture-uv1-dummy", DummySubTextureUvs, DummyIdentity);
 
-            var extraMaterials = BuildMaterialExtras(frame);
+            var extraMaterials = BuildMaterialExtras(frame, sky);
             var extraMatBuffer = context.Own(UploadFrameBuffer(extraMaterials));
 
             var nativeLights = NativeRayGiLights.From(frame);
@@ -417,12 +434,28 @@ internal sealed class D3D12PathTracingRenderer(D3D12GpuRuntime runtime, D3D12Gpu
                 ViewProj: viewProj,
                 SphereRotation: ptScene.SphereRotation);
 
-            var tracePipe = GetTracePipeline(useHardware, hasTextureMorph, hasSubTexture);
+            bool hasSky = sky is not null;
+            var tracePipe = GetTracePipeline(useHardware, hasTextureMorph, hasSubTexture, hasSky);
             var commands = context.Commands;
             TransitionBuffer(commands, buffers.Accumulation, ref buffers.AccumulationState, ResourceStates.UnorderedAccess);
             TransitionBuffer(commands, buffers.GuidePosDepth, ref buffers.GuidePosDepthState, ResourceStates.UnorderedAccess);
             TransitionBuffer(commands, buffers.GuideNormalMat, ref buffers.GuideNormalMatState, ResourceStates.UnorderedAccess);
             TransitionBuffer(commands, buffers.GuideAlbedo, ref buffers.GuideAlbedoState, ResourceStates.UnorderedAccess);
+
+            ID3D12DescriptorHeap? skySrvHeap = null;
+            if (hasSky)
+            {
+                skySrvHeap = context.Own(runtime.Device.CreateDescriptorHeap(new DescriptorHeapDescription(
+                    DescriptorHeapType.ConstantBufferViewShaderResourceViewUnorderedAccessView, 1, DescriptorHeapFlags.ShaderVisible)));
+                runtime.Device.CreateShaderResourceView(sky!.RadianceCube, new ShaderResourceViewDescription
+                {
+                    Format = sky.RadianceCube.Description.Format,
+                    ViewDimension = Vortice.Direct3D12.ShaderResourceViewDimension.TextureCube,
+                    Shader4ComponentMapping = ShaderComponentMapping.Default,
+                    TextureCube = new TextureCubeShaderResourceView { MostDetailedMip = 0, MipLevels = sky.RadianceCube.Description.MipLevels, ResourceMinLODClamp = 0f },
+                }, skySrvHeap.GetCPUDescriptorHandleForHeapStart());
+                commands.SetDescriptorHeaps(skySrvHeap);
+            }
 
             commands.SetComputeRootSignature(tracePipe.Root);
             commands.SetPipelineState(tracePipe.State);
@@ -447,6 +480,16 @@ internal sealed class D3D12PathTracingRenderer(D3D12GpuRuntime runtime, D3D12Gpu
             commands.SetComputeRootUnorderedAccessView(uavBase + 2, buffers.GuideNormalMat.GPUVirtualAddress);
             commands.SetComputeRootUnorderedAccessView(uavBase + 3, buffers.GuideAlbedo.GPUVirtualAddress);
             commands.SetComputeRootUnorderedAccessView(uavBase + 4, buffers.Diagnostics.GPUVirtualAddress);
+            if (hasSky)
+            {
+                var d = sky!.Descriptor;
+                var tint = d.EffectiveAmbientTint;
+                var skyConst = new PtSkyConstantsGpu(
+                    new(tint.X, tint.Y, tint.Z, d.Intensity),
+                    new(d.RotationRadians, d.RenderBackground ? 1f : 0f, d.AllowCharacterDiffuseAmbient ? 1f : 0f, 0f));
+                commands.SetComputeRootConstantBufferView(tracePipe.SkyCbvRoot, context.UploadConstants(skyConst));
+                commands.SetComputeRootDescriptorTable(tracePipe.SkySrvTableRoot, skySrvHeap!.GetGPUDescriptorHandleForHeapStart());
+            }
 
             commands.Dispatch((width + 7) / 8, (height + 7) / 8, 1);
             commands.ResourceBarrierUnorderedAccessView(buffers.Accumulation);
@@ -519,6 +562,7 @@ internal sealed class D3D12PathTracingRenderer(D3D12GpuRuntime runtime, D3D12Gpu
         depth.Initialized = true;
 
         pendingKey = currentKey;
+        pendingSkyHash = currentSkyHash;
         pendingAccumulatedFrames = nextAccumulated;
         hasPendingCommit = true;
 
@@ -608,7 +652,7 @@ internal sealed class D3D12PathTracingRenderer(D3D12GpuRuntime runtime, D3D12Gpu
         return resource;
     }
 
-    private static PtMaterialExtraGpu[] BuildMaterialExtras(OriginalFrameScene frame)
+    private static PtMaterialExtraGpu[] BuildMaterialExtras(OriginalFrameScene frame, D3D12SkyEnvironmentPass.PreparedSky? sky = null)
     {
         var scene = frame.Surface.Snapshot;
         var profile = frame.Surface.Profile;
@@ -624,12 +668,13 @@ internal sealed class D3D12PathTracingRenderer(D3D12GpuRuntime runtime, D3D12Gpu
                 ? 4f : (float)binding.SphereMode;
             float roughness = Math.Clamp(MathF.Sqrt(2f / (MathF.Max(mat.Shininess, 0f) + 2f)), 0.05f, 1f);
             float metallic = 0f;
+            float isCharacter = (sky is not null && sky.Descriptor.IsCharacterMaterial(i, flags)) ? 1f : 0f;
             extras[i] = new PtMaterialExtraGpu(
                 EgColor: host.EgColor,
                 ToonShadowColor: new(toon, 1f),
                 SpecularPower: host.SpecularPower,
                 Flags: new(flags.UseSceneLighting ? 1f : 0f, sphereMode, flags.ReceiveSelfShadow ? 1f : 0f, mat.DiffuseTexture >= 0 ? 1f : 0f),
-                RoughnessMetallic: new(roughness, metallic, 0f, 0f),
+                RoughnessMetallic: new(roughness, metallic, isCharacter, 0f),
                 SphereMultiply: binding.TextureFactors.Sphere.Multiply,
                 SphereAdd: binding.TextureFactors.Sphere.Add);
         }
@@ -643,14 +688,15 @@ internal sealed class D3D12PathTracingRenderer(D3D12GpuRuntime runtime, D3D12Gpu
         current = target;
     }
 
-    private TracePipeline GetTracePipeline(bool hardware, bool textureMorph, bool subTexture)
+    private TracePipeline GetTracePipeline(bool hardware, bool textureMorph, bool subTexture, bool skyEnv)
     {
-        var key = (hardware, textureMorph, subTexture);
+        var key = (hardware, textureMorph, subTexture, skyEnv);
         if (tracePipelines.TryGetValue(key, out var found)) return found;
         compiler ??= runtime.GetOrCreateDxcCompiler();
         var defines = new Dictionary<string, string?>();
         if (hardware) defines.Add("PT_HARDWARE", "1");
-        string source = D3D12PathTracingShaders.TraceShaderSource(hardware, textureMorph, subTexture);
+        if (skyEnv) defines.Add("PT_SKY_ENV", "1");
+        string source = D3D12PathTracingShaders.TraceShaderSource(hardware, textureMorph, subTexture, skyEnv);
         var shader = compiler.CompileCompute(source, "CSPathTrace", hardware ? "cs_6_5" : "cs_6_0", defines);
 
         var parameters = new List<RootParameter>
@@ -663,8 +709,30 @@ internal sealed class D3D12PathTracingRenderer(D3D12GpuRuntime runtime, D3D12Gpu
             parameters.Add(new(RootParameterType.ShaderResourceView, new RootDescriptor(9, 0), ShaderVisibility.All));
         for (int u = 0; u <= 4; u++)
             parameters.Add(new(RootParameterType.UnorderedAccessView, new RootDescriptor(u, 0), ShaderVisibility.All));
+        int skyCbvRoot = -1;
+        int skySrvTableRoot = -1;
+        StaticSamplerDescription[] staticSamplers = [];
+        if (skyEnv)
+        {
+            skyCbvRoot = parameters.Count;
+            parameters.Add(new(RootParameterType.ConstantBufferView, new RootDescriptor(0, 2), ShaderVisibility.All));
+            skySrvTableRoot = parameters.Count;
+            parameters.Add(new(new RootDescriptorTable(new DescriptorRange(DescriptorRangeType.ShaderResourceView, 1, 0, 2)), ShaderVisibility.All));
+            staticSamplers =
+            [
+                new StaticSamplerDescription(ShaderVisibility.All, 0, 2)
+                {
+                    Filter = Filter.MinMagMipLinear,
+                    AddressU = TextureAddressMode.Clamp,
+                    AddressV = TextureAddressMode.Clamp,
+                    AddressW = TextureAddressMode.Clamp,
+                    MinLOD = 0f,
+                    MaxLOD = float.MaxValue,
+                },
+            ];
+        }
 
-        var root = runtime.CreateRootSignature(new RootSignatureDescription(RootSignatureFlags.None, parameters.ToArray()), RootSignatureVersion.Version10);
+        var root = runtime.CreateRootSignature(new RootSignatureDescription(RootSignatureFlags.None, parameters.ToArray(), staticSamplers), RootSignatureVersion.Version10);
         try
         {
             runtime.ShaderCompilations++;
@@ -674,7 +742,7 @@ internal sealed class D3D12PathTracingRenderer(D3D12GpuRuntime runtime, D3D12Gpu
                 RootSignature = root,
                 ComputeShader = shader.Dxil,
             });
-            var created = new TracePipeline(root, state);
+            var created = new TracePipeline(root, state, skyCbvRoot, skySrvTableRoot);
             tracePipelines.Add(key, created);
             return created;
         }

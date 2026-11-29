@@ -1,0 +1,194 @@
+using System.IO.Compression;
+using System.Runtime.CompilerServices;
+using System.Text.Json;
+using Mmd.Modern.Plugins.Contracts;
+using Xunit;
+
+namespace Mmd.Modern.Plugins.Tests;
+
+public sealed class PluginManifestApi2Tests
+{
+    [Fact]
+    public void PluginManager_rejects_api_version_other_than_2()
+    {
+        Assert.Throws<ArgumentOutOfRangeException>(() =>
+            new PluginManager(new PluginHostInfo(new Version(0, 1, 22), 1, "zh-CN"), []));
+        Assert.Throws<ArgumentOutOfRangeException>(() =>
+            new PluginManager(new PluginHostInfo(new Version(0, 1, 22), 3, "zh-CN"), []));
+    }
+
+    [Theory(Timeout = 15_000)]
+    [InlineData(1)]
+    [InlineData(0)]
+    [InlineData(3)]
+    public async Task Manifest_rejects_non_v2_apiVersion_in_discovery_and_installer(int apiVersion)
+    {
+        var workspace = new ManifestWorkspace();
+        var dir = workspace.WriteRawPlugin("bad-api", new
+        {
+            schemaVersion = 1,
+            id = "bad-api",
+            name = "Bad API",
+            version = "1.0.0",
+            entryAssembly = "Mmd.Modern.PluginFixture.dll",
+            entryType = "Mmd.Modern.PluginFixture.CommandPlugin",
+            apiVersion,
+            minimumHostVersion = "0.1.0",
+            dependencies = Array.Empty<object>(),
+            capabilities = new[] { PluginCapabilities.EditorCommands }
+        });
+
+        await using var manager = CreateAllCapabilitiesManager();
+        var refresh = await manager.RefreshAsync([workspace.Root], TestContext.Current.CancellationToken);
+        Assert.True(refresh.Succeeded, refresh.Diagnostic);
+        var plugin = Assert.Single(manager.Plugins);
+        Assert.Equal(PluginState.Incompatible, plugin.State);
+        Assert.Contains("apiVersion", plugin.Diagnostic, StringComparison.OrdinalIgnoreCase);
+        Assert.False(File.Exists(Path.Combine(dir, "constructed.txt")));
+
+        // Installer must also reject API 1 / 0 / 3 packages before installing.
+        var zipPath = workspace.CreateZipFromDirectory(dir);
+        var installRoot = Path.Combine(workspace.Root, "installed");
+        var installResult = await PluginPackageInstaller.InstallAsync(zipPath, installRoot, TestContext.Current.CancellationToken);
+        Assert.False(installResult.Succeeded);
+        Assert.Contains("apiVersion", installResult.Diagnostic, StringComparison.OrdinalIgnoreCase);
+        Assert.False(Directory.Exists(installRoot));
+    }
+
+    [Theory(Timeout = 15_000)]
+    [InlineData("unknown-capability")]
+    [InlineData("missing-capabilities")]
+    [InlineData("provides-styles-without-cap")]
+    [InlineData("entry-type-whitespace")]
+    public async Task Strict_v2_manifest_validation_rejects_invalid_declarations(string reason)
+    {
+        var workspace = new ManifestWorkspace();
+        object payload = reason switch
+        {
+            "unknown-capability" => new
+            {
+                schemaVersion = 1,
+                id = "invalid-cap",
+                name = "Invalid Cap",
+                version = "1.0.0",
+                entryAssembly = "Mmd.Modern.PluginFixture.dll",
+                entryType = "Mmd.Modern.PluginFixture.CommandPlugin",
+                apiVersion = 2,
+                minimumHostVersion = "0.1.0",
+                dependencies = Array.Empty<object>(),
+                capabilities = new[] { "not.a.real.capability" }
+            },
+            "missing-capabilities" => new
+            {
+                schemaVersion = 1,
+                id = "missing-caps",
+                name = "Missing Caps",
+                version = "1.0.0",
+                entryAssembly = "Mmd.Modern.PluginFixture.dll",
+                entryType = "Mmd.Modern.PluginFixture.CommandPlugin",
+                apiVersion = 2,
+                minimumHostVersion = "0.1.0",
+                dependencies = Array.Empty<object>()
+            },
+            "provides-styles-without-cap" => new
+            {
+                schemaVersion = 1,
+                id = "style-no-cap",
+                name = "Style No Cap",
+                version = "1.0.0",
+                entryAssembly = "Mmd.Modern.PluginFixture.dll",
+                entryType = "Mmd.Modern.PluginFixture.CommandPlugin",
+                apiVersion = 2,
+                minimumHostVersion = "0.1.0",
+                dependencies = Array.Empty<object>(),
+                capabilities = new[] { PluginCapabilities.EditorCommands },
+                providesStyles = new[] { "my-style" }
+            },
+            "entry-type-whitespace" => new
+            {
+                schemaVersion = 1,
+                id = "ws-entry",
+                name = "WS Entry",
+                version = "1.0.0",
+                entryAssembly = "Mmd.Modern.PluginFixture.dll",
+                entryType = "Mmd.Modern.PluginFixture.CommandPlugin ",
+                apiVersion = 2,
+                minimumHostVersion = "0.1.0",
+                dependencies = Array.Empty<object>(),
+                capabilities = new[] { PluginCapabilities.EditorCommands }
+            },
+            _ => throw new ArgumentOutOfRangeException(nameof(reason))
+        };
+
+        workspace.WriteRawPlugin("case-" + reason, payload);
+        await using var manager = CreateAllCapabilitiesManager();
+        var refresh = await manager.RefreshAsync([workspace.Root], TestContext.Current.CancellationToken);
+        Assert.True(refresh.Succeeded, refresh.Diagnostic);
+        var plugin = Assert.Single(manager.Plugins);
+        Assert.Equal(PluginState.Incompatible, plugin.State);
+    }
+
+    [Fact(Timeout = 15_000)]
+    public async Task Manifest_accepts_all_20_whitelisted_capabilities()
+    {
+        var workspace = new ManifestWorkspace();
+        workspace.WriteRawPlugin("all-caps", new
+        {
+            schemaVersion = 1,
+            id = "all-caps",
+            name = "All Capabilities",
+            version = "1.0.0",
+            entryAssembly = "Mmd.Modern.PluginFixture.dll",
+            entryType = "Mmd.Modern.PluginFixture.CommandPlugin",
+            apiVersion = 2,
+            minimumHostVersion = "0.1.0",
+            dependencies = Array.Empty<object>(),
+            capabilities = PluginCapabilities.All.ToArray(),
+            providesStyles = new[] { "sample" }
+        });
+
+        await using var manager = CreateAllCapabilitiesManager();
+        var refresh = await manager.RefreshAsync([workspace.Root], TestContext.Current.CancellationToken);
+        Assert.True(refresh.Succeeded, refresh.Diagnostic);
+        var plugin = Assert.Single(manager.Plugins);
+        Assert.Equal(PluginState.Disabled, plugin.State);
+        Assert.Equal(20, plugin.Capabilities!.Count);
+    }
+
+    private static PluginManager CreateAllCapabilitiesManager() => new(
+        new PluginHostInfo(new Version(0, 1, 22), 2, "zh-CN"),
+        PluginCapabilities.All.Select(id => id == PluginCapabilities.EditorCommands
+            ? new PluginCapability(id, typeof(IPluginCommand))
+            : new PluginCapability(id)));
+
+    private sealed class ManifestWorkspace
+    {
+        public ManifestWorkspace([CallerMemberName] string testName = "")
+        {
+            Root = Path.Combine(Path.GetTempPath(), "MDA", "Tests", "Plugins", $"{testName}-{Guid.NewGuid():N}");
+            Directory.CreateDirectory(Root);
+        }
+
+        public string Root { get; }
+
+        public string WriteRawPlugin(string folderName, object manifestPayload)
+        {
+            var source = Path.Combine(AppContext.BaseDirectory, "PluginFixtures");
+            var dir = Path.Combine(Root, folderName);
+            Directory.CreateDirectory(dir);
+            foreach (var file in Directory.EnumerateFiles(source))
+                File.Copy(file, Path.Combine(dir, Path.GetFileName(file)));
+            File.WriteAllText(Path.Combine(dir, "mda-plugin.json"), JsonSerializer.Serialize(manifestPayload));
+            return dir;
+        }
+
+        public string CreateZipFromDirectory(string dir)
+        {
+            var zipPath = Path.Combine(Root, Guid.NewGuid().ToString("N") + ".zip");
+            using var archive = ZipFile.Open(zipPath, ZipArchiveMode.Create);
+            foreach (var file in Directory.EnumerateFiles(dir, "*", SearchOption.AllDirectories))
+                archive.CreateEntryFromFile(file, Path.GetRelativePath(dir, file).Replace('\\', '/'));
+            return zipPath;
+        }
+    }
+}

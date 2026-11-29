@@ -5,11 +5,12 @@ namespace Mmd.Modern.Rendering.D3D12;
 /// <summary>Material acceptance, random sequence and radiance are identical for both native intersection backends.</summary>
 internal static class D3D12RayGiShaders
 {
-    internal static DxcShaderWarmupRequest GetPrewarmRequest(bool hardware, RayGiComposition composition, bool textureMorph, bool nativeLights, bool subTexture)
+    internal static DxcShaderWarmupRequest GetPrewarmRequest(bool hardware, RayGiComposition composition, bool textureMorph, bool nativeLights, bool subTexture, bool skyEnv = false)
     {
         var defines = new Dictionary<string, string?>();
         if (hardware) defines.Add("GI_HARDWARE", "1");
         if (composition == RayGiComposition.ToonPalette) defines.Add("GI_TOON", "1");
+        if (skyEnv) defines.Add("GI_SKY_ENV", "1");
         return new(Source(hardware, textureMorph, nativeLights, subTexture), "CSMain", hardware ? "cs_6_5" : "cs_6_0", defines);
     }
 
@@ -36,6 +37,23 @@ internal static class D3D12RayGiShaders
         #endif
         RWStructuredBuffer<float4> GiIndirect:register(u0);
         RWStructuredBuffer<uint> GiDiagnostics:register(u1);
+        #ifdef GI_SKY_ENV
+        cbuffer GiSkyConstants:register(b0,space2) {
+            float4 GiSkyTintIntensity;
+            float4 GiSkyParams;
+        };
+        TextureCube<float4> GiSkyRadianceCube:register(t0,space2);
+        StructuredBuffer<uint> GiSkyMaterialFlags:register(t1,space2);
+        SamplerState GiSkySampler:register(s0,space2);
+        float3 GiSampleSky(float3 dir) {
+            float s=sin(GiSkyParams.x),c=cos(GiSkyParams.x);
+            float3 d=float3(dir.x*c-dir.z*s,dir.y,dir.x*s+dir.z*c);
+            return max(GiSkyRadianceCube.SampleLevel(GiSkySampler,normalize(d),0).rgb,0.0)*GiSkyTintIntensity.rgb*GiSkyTintIntensity.w;
+        }
+        bool GiMaterialAllowsSky(uint materialIndex) {
+            return (GiSkyMaterialFlags[materialIndex]&1u)!=0u;
+        }
+        #endif
         void ReportTraversalOverflow() { InterlockedAdd(GiDiagnostics[0],1); }
         void ReportSecondaryHit() {
             #ifdef GI_DIAGNOSTICS
@@ -155,6 +173,16 @@ internal static class D3D12RayGiShaders
                     sum+=albedo*outgoing;
                     #endif
                 }
+                #ifdef GI_SKY_ENV
+                else if(GiMaterialAllowsSky(tri.Meta.x)) {
+                    float3 skyInc=GiSampleSky(direction);
+                    #ifdef GI_TOON
+                    sum+=skyInc;
+                    #else
+                    sum+=albedo*skyInc;
+                    #endif
+                }
+                #endif
             }
             GiIndirect[pixelIndex]=float4(sum/GiDispatch.z,1-(float)nearHits/GiDispatch.z);
         }

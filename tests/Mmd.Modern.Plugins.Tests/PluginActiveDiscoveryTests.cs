@@ -36,7 +36,7 @@ public sealed class PluginActiveDiscoveryTests
         Assert.Same(command, retained.Value);
         Assert.Same(loadContext, AssemblyLoadContext.GetLoadContext(retained.Value.GetType().Assembly));
         Assert.Equal("private-dependency:active|collectible=True|privateSameContext=True",
-            (await retained.Value.ExecuteAsync(TestContext.Current.CancellationToken)).Message);
+            (await retained.Value.ExecuteAsync(CommandContext(), TestContext.Current.CancellationToken)).Message);
         Assert.False(File.Exists(Path.Combine(activeDirectory, "stopped.txt")));
         Assert.False(File.Exists(Path.Combine(activeDirectory, "disposed.txt")));
         Assert.False(File.Exists(Path.Combine(freshDirectory, "constructed.txt")));
@@ -85,7 +85,7 @@ public sealed class PluginActiveDiscoveryTests
         Assert.Equal(PluginState.Active, Assert.Single(manager.Plugins).State);
         Assert.Same(command, Assert.Single(manager.Extensions.GetExtensions<IPluginCommand>(Commands)).Value);
         Assert.Equal("private-dependency:active|collectible=True|privateSameContext=True",
-            (await command.ExecuteAsync(TestContext.Current.CancellationToken)).Message);
+            (await command.ExecuteAsync(CommandContext(), TestContext.Current.CancellationToken)).Message);
         Assert.False(File.Exists(Path.Combine(directory, "stopped.txt")));
         Assert.False(File.Exists(Path.Combine(directory, "disposed.txt")));
         Assert.False(File.Exists(Path.Combine(freshDirectory, "constructed.txt")));
@@ -119,8 +119,10 @@ public sealed class PluginActiveDiscoveryTests
         Assert.True(File.Exists(Path.Combine(directory, "stopped.txt")));
     }
 
+    private static PluginCommandContext CommandContext() => new("zh-CN", WorkspaceSelectionSummary.Empty, null);
+
     private static PluginManager CreateManager() => new(
-        new PluginHostInfo(new Version(0, 1, 22), 1, "zh-CN"),
+        new PluginHostInfo(new Version(0, 1, 22), 2, "zh-CN"),
         [new PluginCapability(Commands, typeof(IPluginCommand))]);
 
     private sealed class FixtureWorkspace
@@ -155,7 +157,7 @@ public sealed class PluginActiveDiscoveryTests
                 version = "1.0.0",
                 entryAssembly = "Mmd.Modern.PluginFixture.dll",
                 entryType = "Mmd.Modern.PluginFixture.CommandPlugin",
-                apiVersion = 1,
+                apiVersion = 2,
                 minimumHostVersion = "0.1.0",
                 dependencies = Array.Empty<object>(),
                 capabilities = new[] { Commands },

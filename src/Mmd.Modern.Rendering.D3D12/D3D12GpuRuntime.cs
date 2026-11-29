@@ -115,6 +115,8 @@ public sealed record D3D12FrameStatistics(long FrameId,int SubmissionCount,int R
     public int BloomPassDrawCalls {get;init;}
     public int ToneCurvePassDrawCalls {get;init;}
     public int SharpeningPassDrawCalls {get;init;}
+    public int PluginPostProcessDrawCalls {get;init;}
+    public int SkyBackgroundDrawCalls {get;init;}
     public SmaaQuality SmaaQuality {get;init;}=SmaaQuality.High;
     public int SpatialSamples {get;init;}=1;
     public int SpatialAccumulationDispatches {get;init;}

@@ -1,0 +1,639 @@
+using System.Numerics;
+using System.Runtime.InteropServices;
+using System.Security.Cryptography;
+using Mmd.Modern.Core;
+using Vortice;
+using Vortice.D3DCompiler;
+using Vortice.Direct3D;
+using Vortice.Direct3D12;
+using Vortice.DXGI;
+using Vortice.Mathematics;
+
+namespace Mmd.Modern.Rendering.D3D12;
+
+/// <summary>
+/// Manages GPU upload/baking of opt-in sky/IBL environments (Equirectangular, Cubemap, Procedural)
+/// and background sky rendering. Zero overhead and zero allocations when disabled.
+/// </summary>
+internal sealed class D3D12SkyEnvironmentPass(D3D12GpuRuntime runtime, D3D12GpuCache cache)
+{
+    private const ShaderFlags CompileFlags = ShaderFlags.EnableStrictness | ShaderFlags.IeeeStrictness;
+    private const int EquirectBakeSize = 256;
+    private const int ProceduralBakeSize = 128;
+    private const int IrradianceSize = 32;
+
+    internal sealed record PreparedSky(
+        D3D12SkyEnvironmentDescriptor Descriptor,
+        ID3D12Resource RadianceCube,
+        ID3D12Resource IrradianceCube,
+        Format RadianceFormat);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private readonly record struct SkyBackgroundConstants(
+        Matrix4x4 InvViewProjection,
+        Vector4 TintAndIntensity, // xyz=tint, w=intensity
+        Vector4 RotationAndOrtho); // x=rotationRadians, y=isOrtho, z=0, w=0
+
+    [StructLayout(LayoutKind.Sequential)]
+    private readonly record struct SkyBakeHostConstants(
+        Vector4 FaceAndSize,        // x=faceIndex(0..5), y=size, z=0, w=0
+        Vector4 PrimaryLightDir,    // xyz=dir, w=0
+        Vector4 PrimaryLightColor); // xyz=color, w=0
+
+    private byte[]? sharedFullscreenVs;
+    private byte[]? equirectBakePs;
+    private byte[]? irradianceBakePs;
+    private byte[]? backgroundPs;
+    private readonly Dictionary<string, byte[]> proceduralShaders = new(StringComparer.Ordinal);
+
+    internal static ulong Measure(D3D12GpuRuntime runtime, D3D12SkyEnvironmentDescriptor? sky)
+    {
+        if (sky is null || !sky.IsActive)
+            return 0;
+
+        ulong radDesc = sky.SourceKind switch
+        {
+            D3D12SkyEnvironmentSourceKind.Equirectangular => Allocation(runtime,
+                ResourceDescription.Texture2D(Format.R16G16B16A16_Float, EquirectBakeSize, EquirectBakeSize, arraySize: 6, mipLevels: 1, flags: ResourceFlags.AllowRenderTarget)),
+            D3D12SkyEnvironmentSourceKind.Procedural => Allocation(runtime,
+                ResourceDescription.Texture2D(Format.R16G16B16A16_Float, ProceduralBakeSize, ProceduralBakeSize, arraySize: 6, mipLevels: 1, flags: ResourceFlags.AllowRenderTarget)),
+            D3D12SkyEnvironmentSourceKind.Cubemap => Allocation(runtime,
+                ResourceDescription.Texture2D(Format.R16G16B16A16_Float, (uint)(sky.CubemapFaces?[0].Width ?? 64), (uint)(sky.CubemapFaces?[0].Height ?? 64), arraySize: 6, mipLevels: 1)),
+            _ => 0,
+        };
+        ulong irrDesc = Allocation(runtime,
+            ResourceDescription.Texture2D(Format.R16G16B16A16_Float, IrradianceSize, IrradianceSize, arraySize: 6, mipLevels: 1, flags: ResourceFlags.AllowRenderTarget));
+        return checked(radDesc + irrDesc);
+
+        static ulong Allocation(D3D12GpuRuntime r, ResourceDescription desc)
+        {
+            ulong bytes = r.Device.GetResourceAllocationInfo(0, [desc]).SizeInBytes;
+            return bytes is 0 or ulong.MaxValue ? 0 : bytes;
+        }
+    }
+
+    internal PreparedSky? Prepare(D3D12RecordingContext context, OriginalFrameScene frame, D3D12SkyEnvironmentDescriptor? sky)
+    {
+        if (sky is null || !sky.IsActive)
+            return null;
+
+        sky.Validate(frame.Materials.Count);
+        string sourceHash = sky.ComputeSourceHash();
+
+        ID3D12Resource? radianceCube;
+        Format radianceFormat;
+
+        if (sky.SourceKind == D3D12SkyEnvironmentSourceKind.Cubemap)
+        {
+            radianceCube = cache.PluginCubemapTexture(sky.CubemapFaces!);
+            radianceFormat = radianceCube.Description.Format;
+        }
+        else
+        {
+            radianceFormat = Format.R16G16B16A16_Float;
+            radianceCube = cache.GetReplaceable<ID3D12Resource>("sky:radiance-baked", sourceHash, _ =>
+                (sky.SourceKind == D3D12SkyEnvironmentSourceKind.Equirectangular
+                    ? BakeEquirectangular(context, sky.EquirectangularTexture!)
+                    : BakeProcedural(context, sky))!);
+        }
+
+        var irradianceCube = cache.GetReplaceable<ID3D12Resource>("sky:irradiance", sourceHash, _ =>
+            BakeIrradiance(context, radianceCube!, radianceFormat));
+
+        return new PreparedSky(sky, radianceCube!, irradianceCube!, radianceFormat);
+    }
+
+    internal void RecordBackground(
+        D3D12RecordingContext context,
+        D3D12GpuTarget target,
+        OriginalFrameScene frame,
+        PreparedSky sky)
+    {
+        var scene = frame.Surface.Snapshot;
+        var camera = frame.Options?.CameraOverride ?? scene.Camera;
+        var viewProj = camera.ViewProjection(target.Width, target.Height);
+        if (!Matrix4x4.Invert(viewProj, out var invViewProj))
+            return;
+
+        var device = context.Device;
+        var commands = context.Commands;
+        var vs = GetFullscreenVs();
+        var ps = backgroundPs ??= CompileBackgroundPs();
+
+        var root = cache.Get("sky-background:root", () => runtime.CreateRootSignature(
+            new RootSignatureDescription(RootSignatureFlags.None,
+                [
+                    new(RootParameterType.ConstantBufferView, new RootDescriptor(0, 0), ShaderVisibility.Pixel),
+                    new(new RootDescriptorTable(new DescriptorRange(DescriptorRangeType.ShaderResourceView, 1, 0)), ShaderVisibility.Pixel),
+                ],
+                [new StaticSamplerDescription(ShaderVisibility.Pixel, 0, 0)
+                {
+                    Filter = Filter.MinMagMipLinear,
+                    AddressU = TextureAddressMode.Clamp,
+                    AddressV = TextureAddressMode.Clamp,
+                    AddressW = TextureAddressMode.Clamp,
+                }]),
+            RootSignatureVersion.Version10));
+
+        var pso = cache.Get($"sky-background:pso:{target.Format}:{target.SampleCount}", () =>
+        {
+            var created = runtime.CreateGraphicsPipelineState(new GraphicsPipelineStateDescription
+            {
+                RootSignature = root,
+                VertexShader = vs,
+                PixelShader = ps,
+                BlendState = BlendDescription.Opaque,
+                SampleMask = uint.MaxValue,
+                RasterizerState = RasterizerDescription.CullNone,
+                DepthStencilState = DepthStencilDescription.None,
+                PrimitiveTopologyType = PrimitiveTopologyType.Triangle,
+                RenderTargetFormats = [target.Format],
+                SampleDescription = new(target.SampleCount, 0),
+            });
+            runtime.PipelineCreations++;
+            return created;
+        });
+
+        var srvHeap = runtime.Transients.Heap(new(DescriptorHeapType.ConstantBufferViewShaderResourceViewUnorderedAccessView, 1, DescriptorHeapFlags.ShaderVisible));
+        runtime.DescriptorHighWater = Math.Max(runtime.DescriptorHighWater, 1);
+        device.CreateShaderResourceView(sky.RadianceCube, new ShaderResourceViewDescription
+        {
+            Format = sky.RadianceFormat,
+            ViewDimension = Vortice.Direct3D12.ShaderResourceViewDimension.TextureCube,
+            Shader4ComponentMapping = ShaderComponentMapping.Default,
+            TextureCube = new TextureCubeShaderResourceView { MostDetailedMip = 0, MipLevels = 1 },
+        }, srvHeap.GetCPUDescriptorHandleForHeapStart());
+
+        var cb = new SkyBackgroundConstants(
+            invViewProj,
+            new(sky.Descriptor.EffectiveAmbientTint, sky.Descriptor.Intensity),
+            new(sky.Descriptor.RotationRadians, camera.VerticalFovDegrees is null ? 1f : 0f, 0f, 0f));
+
+        context.Transition(target, ResourceStates.RenderTarget);
+        commands.SetDescriptorHeaps(srvHeap);
+        commands.OMSetRenderTargets(target.Handle);
+        commands.RSSetViewport(0, 0, target.Width, target.Height, 0, 1);
+        commands.RSSetScissorRect(new RawRect(0, 0, target.Width, target.Height));
+        commands.IASetPrimitiveTopology(PrimitiveTopology.TriangleList);
+        commands.SetGraphicsRootSignature(root);
+        commands.SetPipelineState(pso);
+        commands.SetGraphicsRootConstantBufferView(0, context.UploadConstants(cb));
+        commands.SetGraphicsRootDescriptorTable(1, srvHeap.GetGPUDescriptorHandleForHeapStart());
+        commands.DrawInstanced(3, 1, 0, 0);
+        target.Initialized = true;
+        commands.UnsetRenderTargets();
+    }
+
+    private ID3D12Resource BakeEquirectangular(D3D12RecordingContext context, D3D12PluginInlineTexture sourceTex)
+    {
+        var eqGpu = cache.PluginInlineTexture(sourceTex, D3D12PluginTextureEncoding.Linear, D3D12PluginTextureMipRule.FromSource);
+        var cube = runtime.Device.CreateCommittedResource(HeapType.Default,
+            ResourceDescription.Texture2D(Format.R16G16B16A16_Float, EquirectBakeSize, EquirectBakeSize, arraySize: 6, mipLevels: 1, flags: ResourceFlags.AllowRenderTarget),
+            ResourceStates.RenderTarget);
+
+        try
+        {
+            var vs = GetFullscreenVs();
+            var ps = equirectBakePs ??= CompileEquirectBakePs();
+            var root = cache.Get("sky-bake-eq:root", () => runtime.CreateRootSignature(
+                new RootSignatureDescription(RootSignatureFlags.None,
+                    [
+                        new(RootParameterType.ConstantBufferView, new RootDescriptor(0, 0), ShaderVisibility.Pixel),
+                        new(new RootDescriptorTable(new DescriptorRange(DescriptorRangeType.ShaderResourceView, 1, 0)), ShaderVisibility.Pixel),
+                    ],
+                    [new StaticSamplerDescription(ShaderVisibility.Pixel, 0, 0)
+                    {
+                        Filter = Filter.MinMagMipLinear,
+                        AddressU = TextureAddressMode.Wrap,
+                        AddressV = TextureAddressMode.Clamp,
+                        AddressW = TextureAddressMode.Clamp,
+                    }]),
+                RootSignatureVersion.Version10));
+            var pso = cache.Get("sky-bake-eq:pso", () =>
+            {
+                var created = runtime.CreateGraphicsPipelineState(new GraphicsPipelineStateDescription
+                {
+                    RootSignature = root,
+                    VertexShader = vs,
+                    PixelShader = ps,
+                    BlendState = BlendDescription.Opaque,
+                    SampleMask = uint.MaxValue,
+                    RasterizerState = RasterizerDescription.CullNone,
+                    DepthStencilState = DepthStencilDescription.None,
+                    PrimitiveTopologyType = PrimitiveTopologyType.Triangle,
+                    RenderTargetFormats = [Format.R16G16B16A16_Float],
+                    SampleDescription = new(1, 0),
+                });
+                runtime.PipelineCreations++;
+                return created;
+            });
+
+            var srvHeap = runtime.Transients.Heap(new(DescriptorHeapType.ConstantBufferViewShaderResourceViewUnorderedAccessView, 1, DescriptorHeapFlags.ShaderVisible));
+            context.Device.CreateShaderResourceView(eqGpu, new ShaderResourceViewDescription
+            {
+                Format = eqGpu.Description.Format,
+                ViewDimension = Vortice.Direct3D12.ShaderResourceViewDimension.Texture2D,
+                Shader4ComponentMapping = ShaderComponentMapping.Default,
+                Texture2D = new Texture2DShaderResourceView { MostDetailedMip = 0, MipLevels = eqGpu.Description.MipLevels },
+            }, srvHeap.GetCPUDescriptorHandleForHeapStart());
+
+            var rtvHeap = runtime.Transients.Heap(new(DescriptorHeapType.RenderTargetView, 6));
+            int rtvStride = context.Device.GetDescriptorHandleIncrementSize(DescriptorHeapType.RenderTargetView);
+            var commands = context.Commands;
+            commands.UnsetRenderTargets();
+            commands.SetDescriptorHeaps(srvHeap);
+            commands.RSSetViewport(0, 0, EquirectBakeSize, EquirectBakeSize, 0, 1);
+            commands.RSSetScissorRect(new RawRect(0, 0, EquirectBakeSize, EquirectBakeSize));
+            commands.IASetPrimitiveTopology(PrimitiveTopology.TriangleList);
+            commands.SetGraphicsRootSignature(root);
+            commands.SetPipelineState(pso);
+            commands.SetGraphicsRootDescriptorTable(1, srvHeap.GetGPUDescriptorHandleForHeapStart());
+
+            for (int face = 0; face < 6; face++)
+            {
+                var rtv = rtvHeap.GetCPUDescriptorHandleForHeapStart().Offset(face, rtvStride);
+                context.Device.CreateRenderTargetView(cube, new RenderTargetViewDescription
+                {
+                    Format = Format.R16G16B16A16_Float,
+                    ViewDimension = RenderTargetViewDimension.Texture2DArray,
+                    Texture2DArray = new Texture2DArrayRenderTargetView { FirstArraySlice = face, ArraySize = 1, MipSlice = 0 },
+                }, rtv);
+                commands.OMSetRenderTargets(rtv);
+                commands.SetGraphicsRootConstantBufferView(0, context.UploadConstants(new SkyBakeHostConstants(new(face, EquirectBakeSize, 0, 0), Vector4.Zero, Vector4.Zero)));
+                commands.DrawInstanced(3, 1, 0, 0);
+            }
+            commands.UnsetRenderTargets();
+            commands.ResourceBarrierTransition(cube, ResourceStates.RenderTarget, ResourceStates.PixelShaderResource | ResourceStates.NonPixelShaderResource);
+            runtime.TextureUploads++;
+            return cube;
+        }
+        catch
+        {
+            cube.Dispose();
+            throw;
+        }
+    }
+
+    private ID3D12Resource BakeProcedural(D3D12RecordingContext context, D3D12SkyEnvironmentDescriptor sky)
+    {
+        string shaderKey = Convert.ToHexString(SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(sky.ProceduralHlslSource!)));
+        if (!proceduralShaders.TryGetValue(shaderKey, out var ps))
+        {
+            string source = ProceduralBakePreamble + "\n" + sky.ProceduralHlslSource!.ReplaceLineEndings("\n") + "\n" + ProceduralBakeEntry;
+            ps = D3D12FxcShaderCache.Compile(source, "PSBakeProceduralSky", "PluginProceduralSky.hlsl", "ps_5_1", CompileFlags);
+            proceduralShaders.Add(shaderKey, ps);
+            runtime.ShaderCompilations++;
+        }
+
+        var vs = GetFullscreenVs();
+        var root = cache.Get("sky-bake-proc:root", () => runtime.CreateRootSignature(
+            new RootSignatureDescription(RootSignatureFlags.None,
+                [
+                    new(RootParameterType.ConstantBufferView, new RootDescriptor(0, 0), ShaderVisibility.Pixel),
+                    new(RootParameterType.ConstantBufferView, new RootDescriptor(0, 2), ShaderVisibility.Pixel),
+                ],
+                [
+                    StaticSampler(0, 2, Filter.MinMagMipLinear, TextureAddressMode.Wrap),
+                    StaticSampler(1, 2, Filter.MinMagMipLinear, TextureAddressMode.Clamp),
+                    StaticSampler(2, 2, Filter.MinMagMipPoint, TextureAddressMode.Wrap),
+                    StaticSampler(3, 2, Filter.MinMagMipPoint, TextureAddressMode.Clamp),
+                ]),
+            RootSignatureVersion.Version10));
+
+        var pso = cache.Get($"sky-bake-proc:pso:{shaderKey}", () =>
+        {
+            var created = runtime.CreateGraphicsPipelineState(new GraphicsPipelineStateDescription
+            {
+                RootSignature = root,
+                VertexShader = vs,
+                PixelShader = ps,
+                BlendState = BlendDescription.Opaque,
+                SampleMask = uint.MaxValue,
+                RasterizerState = RasterizerDescription.CullNone,
+                DepthStencilState = DepthStencilDescription.None,
+                PrimitiveTopologyType = PrimitiveTopologyType.Triangle,
+                RenderTargetFormats = [Format.R16G16B16A16_Float],
+                SampleDescription = new(1, 0),
+            });
+            runtime.PipelineCreations++;
+            return created;
+        });
+
+        var cube = runtime.Device.CreateCommittedResource(HeapType.Default,
+            ResourceDescription.Texture2D(Format.R16G16B16A16_Float, ProceduralBakeSize, ProceduralBakeSize, arraySize: 6, mipLevels: 1, flags: ResourceFlags.AllowRenderTarget),
+            ResourceStates.RenderTarget);
+
+        try
+        {
+            ulong pluginCbvAddr;
+            if (!sky.ConstantBufferData.IsEmpty)
+            {
+                int padded = (sky.ConstantBufferData.Length + 255) & ~255;
+                Span<byte> staging = stackalloc byte[D3D12PluginResourceLimits.MaxConstantBufferBytes];
+                var slice = staging[..padded];
+                sky.ConstantBufferData.Span.CopyTo(slice);
+                slice[sky.ConstantBufferData.Length..].Clear();
+                pluginCbvAddr = context.UploadConstants(slice);
+            }
+            else
+            {
+                Span<byte> zero = stackalloc byte[256];
+                zero.Clear();
+                pluginCbvAddr = context.UploadConstants(zero);
+            }
+
+            var rtvHeap = runtime.Transients.Heap(new(DescriptorHeapType.RenderTargetView, 6));
+            int rtvStride = context.Device.GetDescriptorHandleIncrementSize(DescriptorHeapType.RenderTargetView);
+            var commands = context.Commands;
+            commands.UnsetRenderTargets();
+            commands.RSSetViewport(0, 0, ProceduralBakeSize, ProceduralBakeSize, 0, 1);
+            commands.RSSetScissorRect(new RawRect(0, 0, ProceduralBakeSize, ProceduralBakeSize));
+            commands.IASetPrimitiveTopology(PrimitiveTopology.TriangleList);
+            commands.SetGraphicsRootSignature(root);
+            commands.SetPipelineState(pso);
+            commands.SetGraphicsRootConstantBufferView(1, pluginCbvAddr);
+
+            Vector3 lightDir = sky.PrimaryLightDirection.LengthSquared() > 1e-8f
+                ? Vector3.Normalize(sky.PrimaryLightDirection)
+                : Vector3.UnitY;
+
+            for (int face = 0; face < 6; face++)
+            {
+                var rtv = rtvHeap.GetCPUDescriptorHandleForHeapStart().Offset(face, rtvStride);
+                context.Device.CreateRenderTargetView(cube, new RenderTargetViewDescription
+                {
+                    Format = Format.R16G16B16A16_Float,
+                    ViewDimension = RenderTargetViewDimension.Texture2DArray,
+                    Texture2DArray = new Texture2DArrayRenderTargetView { FirstArraySlice = face, ArraySize = 1, MipSlice = 0 },
+                }, rtv);
+                commands.OMSetRenderTargets(rtv);
+                commands.SetGraphicsRootConstantBufferView(0, context.UploadConstants(new SkyBakeHostConstants(
+                    new(face, ProceduralBakeSize, 0, 0),
+                    new(lightDir, 0),
+                    new(sky.PrimaryLightColor, 0))));
+                commands.DrawInstanced(3, 1, 0, 0);
+            }
+            commands.UnsetRenderTargets();
+            commands.ResourceBarrierTransition(cube, ResourceStates.RenderTarget, ResourceStates.PixelShaderResource | ResourceStates.NonPixelShaderResource);
+            runtime.TextureUploads++;
+            return cube;
+        }
+        catch
+        {
+            cube.Dispose();
+            throw;
+        }
+    }
+
+    private ID3D12Resource BakeIrradiance(D3D12RecordingContext context, ID3D12Resource radianceCube, Format radianceFormat)
+    {
+        var irrCube = runtime.Device.CreateCommittedResource(HeapType.Default,
+            ResourceDescription.Texture2D(Format.R16G16B16A16_Float, IrradianceSize, IrradianceSize, arraySize: 6, mipLevels: 1, flags: ResourceFlags.AllowRenderTarget),
+            ResourceStates.RenderTarget);
+
+        try
+        {
+            var vs = GetFullscreenVs();
+            var ps = irradianceBakePs ??= CompileIrradianceBakePs();
+            var root = cache.Get("sky-bake-irr:root", () => runtime.CreateRootSignature(
+                new RootSignatureDescription(RootSignatureFlags.None,
+                    [
+                        new(RootParameterType.ConstantBufferView, new RootDescriptor(0, 0), ShaderVisibility.Pixel),
+                        new(new RootDescriptorTable(new DescriptorRange(DescriptorRangeType.ShaderResourceView, 1, 0)), ShaderVisibility.Pixel),
+                    ],
+                    [new StaticSamplerDescription(ShaderVisibility.Pixel, 0, 0)
+                    {
+                        Filter = Filter.MinMagMipLinear,
+                        AddressU = TextureAddressMode.Clamp,
+                        AddressV = TextureAddressMode.Clamp,
+                        AddressW = TextureAddressMode.Clamp,
+                    }]),
+                RootSignatureVersion.Version10));
+            var pso = cache.Get("sky-bake-irr:pso", () =>
+            {
+                var created = runtime.CreateGraphicsPipelineState(new GraphicsPipelineStateDescription
+                {
+                    RootSignature = root,
+                    VertexShader = vs,
+                    PixelShader = ps,
+                    BlendState = BlendDescription.Opaque,
+                    SampleMask = uint.MaxValue,
+                    RasterizerState = RasterizerDescription.CullNone,
+                    DepthStencilState = DepthStencilDescription.None,
+                    PrimitiveTopologyType = PrimitiveTopologyType.Triangle,
+                    RenderTargetFormats = [Format.R16G16B16A16_Float],
+                    SampleDescription = new(1, 0),
+                });
+                runtime.PipelineCreations++;
+                return created;
+            });
+
+            var srvHeap = runtime.Transients.Heap(new(DescriptorHeapType.ConstantBufferViewShaderResourceViewUnorderedAccessView, 1, DescriptorHeapFlags.ShaderVisible));
+            context.Device.CreateShaderResourceView(radianceCube, new ShaderResourceViewDescription
+            {
+                Format = radianceFormat,
+                ViewDimension = Vortice.Direct3D12.ShaderResourceViewDimension.TextureCube,
+                Shader4ComponentMapping = ShaderComponentMapping.Default,
+                TextureCube = new TextureCubeShaderResourceView { MostDetailedMip = 0, MipLevels = 1 },
+            }, srvHeap.GetCPUDescriptorHandleForHeapStart());
+
+            var rtvHeap = runtime.Transients.Heap(new(DescriptorHeapType.RenderTargetView, 6));
+            int rtvStride = context.Device.GetDescriptorHandleIncrementSize(DescriptorHeapType.RenderTargetView);
+            var commands = context.Commands;
+            commands.UnsetRenderTargets();
+            commands.SetDescriptorHeaps(srvHeap);
+            commands.RSSetViewport(0, 0, IrradianceSize, IrradianceSize, 0, 1);
+            commands.RSSetScissorRect(new RawRect(0, 0, IrradianceSize, IrradianceSize));
+            commands.IASetPrimitiveTopology(PrimitiveTopology.TriangleList);
+            commands.SetGraphicsRootSignature(root);
+            commands.SetPipelineState(pso);
+            commands.SetGraphicsRootDescriptorTable(1, srvHeap.GetGPUDescriptorHandleForHeapStart());
+
+            for (int face = 0; face < 6; face++)
+            {
+                var rtv = rtvHeap.GetCPUDescriptorHandleForHeapStart().Offset(face, rtvStride);
+                context.Device.CreateRenderTargetView(irrCube, new RenderTargetViewDescription
+                {
+                    Format = Format.R16G16B16A16_Float,
+                    ViewDimension = RenderTargetViewDimension.Texture2DArray,
+                    Texture2DArray = new Texture2DArrayRenderTargetView { FirstArraySlice = face, ArraySize = 1, MipSlice = 0 },
+                }, rtv);
+                commands.OMSetRenderTargets(rtv);
+                commands.SetGraphicsRootConstantBufferView(0, context.UploadConstants(new SkyBakeHostConstants(new(face, IrradianceSize, 0, 0), Vector4.Zero, Vector4.Zero)));
+                commands.DrawInstanced(3, 1, 0, 0);
+            }
+            commands.UnsetRenderTargets();
+            commands.ResourceBarrierTransition(irrCube, ResourceStates.RenderTarget, ResourceStates.PixelShaderResource | ResourceStates.NonPixelShaderResource);
+            return irrCube;
+        }
+        catch
+        {
+            irrCube.Dispose();
+            throw;
+        }
+    }
+
+    private static StaticSamplerDescription StaticSampler(int register, int space, Filter filter, TextureAddressMode mode)
+        => new(ShaderVisibility.Pixel, register, space)
+        {
+            Filter = filter,
+            AddressU = mode,
+            AddressV = mode,
+            AddressW = mode,
+            MinLOD = 0f,
+            MaxLOD = float.MaxValue,
+        };
+
+    private byte[] GetFullscreenVs()
+    {
+        if (sharedFullscreenVs is not null) return sharedFullscreenVs;
+        sharedFullscreenVs = D3D12FxcShaderCache.Compile(FullscreenVsSource, "VSSky", "SkyFullscreen.hlsl", "vs_5_1", CompileFlags);
+        runtime.ShaderCompilations++;
+        return sharedFullscreenVs;
+    }
+
+    private byte[] CompileEquirectBakePs()
+    {
+        var ps = D3D12FxcShaderCache.Compile(EquirectBakeSource, "PSBakeEquirect", "SkyBakeEquirect.hlsl", "ps_5_1", CompileFlags);
+        runtime.ShaderCompilations++;
+        return ps;
+    }
+
+    private byte[] CompileIrradianceBakePs()
+    {
+        var ps = D3D12FxcShaderCache.Compile(IrradianceBakeSource, "PSBakeIrradiance", "SkyBakeIrradiance.hlsl", "ps_5_1", CompileFlags);
+        runtime.ShaderCompilations++;
+        return ps;
+    }
+
+    private byte[] CompileBackgroundPs()
+    {
+        var ps = D3D12FxcShaderCache.Compile(BackgroundPsSource, "PSSkyBackground", "SkyBackground.hlsl", "ps_5_1", CompileFlags);
+        runtime.ShaderCompilations++;
+        return ps;
+    }
+
+    private const string CubeDirectionHlsl = """
+        float3 CubeFaceDirection(int face, float2 texcoord) {
+            float2 uv = texcoord * 2.0 - 1.0;
+            if (face == 0) return normalize(float3( 1.0, -uv.y, -uv.x));
+            if (face == 1) return normalize(float3(-1.0, -uv.y,  uv.x));
+            if (face == 2) return normalize(float3( uv.x,  1.0,  uv.y));
+            if (face == 3) return normalize(float3( uv.x, -1.0, -uv.y));
+            if (face == 4) return normalize(float3( uv.x, -uv.y,  1.0));
+            return normalize(float3(-uv.x, -uv.y, -1.0));
+        }
+        """;
+
+    private const string FullscreenVsSource = """
+        struct VSOut {
+            float4 Position : SV_Position;
+            float2 Uv : TEXCOORD0;
+        };
+        VSOut VSSky(uint id : SV_VertexID) {
+            VSOut o;
+            o.Uv = float2((id << 1) & 2, id & 2);
+            o.Position = float4(o.Uv * float2(2.0, -2.0) + float2(-1.0, 1.0), 0.0, 1.0);
+            return o;
+        }
+        """;
+
+    private const string EquirectBakeSource = CubeDirectionHlsl + """
+        cbuffer SkyBakeConstants : register(b0) {
+            float4 FaceAndSize;
+            float4 PrimaryLightDir;
+            float4 PrimaryLightColor;
+        };
+        Texture2D<float4> EquirectTex : register(t0);
+        SamplerState LinearWrap : register(s0);
+        static const float SKY_PI = 3.14159265359;
+        float4 PSBakeEquirect(float4 pos : SV_Position, float2 texcoord : TEXCOORD0) : SV_Target {
+            float3 d = CubeFaceDirection((int)FaceAndSize.x, texcoord);
+            float phi = atan2(d.z, d.x);
+            float u = phi * (0.5 / SKY_PI) + 0.5;
+            float v = acos(clamp(d.y, -1.0, 1.0)) / SKY_PI;
+            float3 col = max(EquirectTex.SampleLevel(LinearWrap, float2(u, v), 0).rgb, 0.0);
+            return float4(col, 1.0);
+        }
+        """;
+
+    private const string ProceduralBakePreamble = CubeDirectionHlsl + """
+        cbuffer MdaSkyHostConstants : register(b0, space0) {
+            float4 MdaSkyBakeFaceAndSize;
+            float4 MdaPrimaryLightDirection;
+            float4 MdaPrimaryLightColor;
+        };
+        SamplerState MdaLinearWrapSampler : register(s0, space2);
+        SamplerState MdaLinearClampSampler : register(s1, space2);
+        SamplerState MdaPointWrapSampler : register(s2, space2);
+        SamplerState MdaPointClampSampler : register(s3, space2);
+        """;
+
+    private const string ProceduralBakeEntry = """
+        float4 PSBakeProceduralSky(float4 pos : SV_Position, float2 texcoord : TEXCOORD0) : SV_Target {
+            float3 d = CubeFaceDirection((int)MdaSkyBakeFaceAndSize.x, texcoord);
+            float3 col = max(MdaSampleProceduralSky(d), 0.0);
+            return float4(col, 1.0);
+        }
+        """;
+
+    private const string IrradianceBakeSource = CubeDirectionHlsl + """
+        cbuffer SkyBakeConstants : register(b0) {
+            float4 FaceAndSize;
+            float4 PrimaryLightDir;
+            float4 PrimaryLightColor;
+        };
+        TextureCube<float4> RadianceCube : register(t0);
+        SamplerState LinearClamp : register(s0);
+        static const float SKY_PI = 3.14159265359;
+        float4 PSBakeIrradiance(float4 pos : SV_Position, float2 texcoord : TEXCOORD0) : SV_Target {
+            float3 N = CubeFaceDirection((int)FaceAndSize.x, texcoord);
+            float3 up = abs(N.y) < 0.999 ? float3(0.0, 1.0, 0.0) : float3(0.0, 0.0, 1.0);
+            float3 right = normalize(cross(up, N));
+            up = cross(N, right);
+            float3 irr = 0.0;
+            const uint kSamples = 64u;
+            [loop] for (uint i = 0u; i < kSamples; i++) {
+                float u1 = ((float)i + 0.5) / (float)kSamples;
+                float u2 = frac((float)i * 0.61803398875);
+                float phi = 2.0 * SKY_PI * u2;
+                float cosTheta = sqrt(saturate(1.0 - u1));
+                float sinTheta = sqrt(saturate(u1));
+                float3 localDir = float3(cos(phi) * sinTheta, sin(phi) * sinTheta, cosTheta);
+                float3 sampleDir = normalize(right * localDir.x + up * localDir.y + N * localDir.z);
+                irr += max(RadianceCube.SampleLevel(LinearClamp, sampleDir, 0).rgb, 0.0);
+            }
+            return float4(irr / (float)kSamples, 1.0);
+        }
+        """;
+
+    private const string BackgroundPsSource = """
+        cbuffer SkyBackgroundConstants : register(b0) {
+            row_major float4x4 InvViewProj;
+            float4 TintAndIntensity;
+            float4 RotationAndOrtho;
+        };
+        TextureCube<float4> RadianceCube : register(t0);
+        SamplerState LinearClamp : register(s0);
+
+        float3 LinearToSrgb(float3 c) {
+            c = saturate(c);
+            float3 lo = c * 12.92;
+            float3 hi = 1.055 * pow(max(c, 0.0031308), 1.0 / 2.4) - 0.055;
+            return lerp(lo, hi, step(0.0031308, c));
+        }
+
+        float4 PSSkyBackground(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
+            float2 ndc = float2(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
+            float4 nearClip = mul(float4(ndc, 0.0, 1.0), InvViewProj);
+            float4 farClip = mul(float4(ndc, 1.0, 1.0), InvViewProj);
+            float3 nearW = nearClip.xyz / nearClip.w;
+            float3 farW = farClip.xyz / farClip.w;
+            float3 dir = normalize(farW - nearW);
+            float s = sin(RotationAndOrtho.x), c = cos(RotationAndOrtho.x);
+            float3 rotDir = float3(dir.x * c - dir.z * s, dir.y, dir.x * s + dir.z * c);
+            float3 rad = max(RadianceCube.SampleLevel(LinearClamp, rotDir, 0).rgb, 0.0) * TintAndIntensity.rgb * TintAndIntensity.w;
+            return float4(LinearToSrgb(rad), 1.0);
+        }
+        """;
+}
