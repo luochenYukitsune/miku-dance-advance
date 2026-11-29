@@ -1,21 +1,69 @@
 <!DOCTYPE html>
-<!-- Layout adapted from pages-themes/minimal v0.2.0 (CC0-1.0).
-     Local document navigation and accessibility changes by MDA. -->
 <html lang="{{ site.lang | default: 'zh-CN' }}">
   <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
+    <script>
+      (function () {
+        try {
+          var saved = localStorage.getItem('mda-docs-theme');
+          var prefersDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+          document.documentElement.setAttribute('data-theme', saved || (prefersDark ? 'dark' : 'light'));
+        } catch (e) {}
+      })();
+    </script>
     {% seo %}
     <link rel="stylesheet" href="{{ '/assets/css/style.css' | relative_url }}?v={{ site.github.build_revision }}">
   </head>
-  <body>
+  {% assign current_url = page.url | replace: 'index.html', '' %}
+  <body class="{% if current_url == '/' %}is-home{% endif %}">
     <a class="skip-link" href="#main-content">跳到正文</a>
-    <div class="wrapper">
-      <header>
-        <h1><a href="{{ '/' | relative_url }}">{{ site.title }}</a></h1>
-        <p>{{ site.description }}</p>
-        {% assign current_url = page.url | replace: 'index.html', '' %}
-        <nav class="docs-nav" aria-label="文档目录">
+
+    <header class="topbar">
+      <div class="topbar-inner">
+        <div class="topbar-left">
+          <button type="button" class="icon-btn mobile-menu-btn" id="mobile-menu-toggle" aria-label="打开文档导航" aria-expanded="false" aria-controls="docs-sidebar">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/></svg>
+          </button>
+          <a class="brand" href="{{ '/' | relative_url }}">
+            <span class="brand-mark" aria-hidden="true">M</span>
+            <span class="brand-text">
+              <strong>{{ site.title }}</strong>
+              <small>{{ site.description }}</small>
+            </span>
+          </a>
+        </div>
+
+        <div class="topbar-center">
+          <button type="button" class="search-trigger" id="search-trigger" aria-label="搜索文档">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+            <span class="search-placeholder">搜索文档、接口或快捷键…</span>
+            <kbd class="search-kbd">Ctrl K</kbd>
+          </button>
+        </div>
+
+        <div class="topbar-right">
+          <a class="topbar-link" href="https://github.com/luochenYukitsune/miku-dance-advance/releases" target="_blank" rel="noopener">下载</a>
+          <a class="topbar-link" href="https://github.com/luochenYukitsune/miku-dance-advance" target="_blank" rel="noopener">GitHub</a>
+          <button type="button" class="icon-btn theme-toggle" id="theme-toggle" aria-label="切换深浅色主题" title="切换深浅色主题">
+            <svg class="icon-sun" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/></svg>
+            <svg class="icon-moon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>
+          </button>
+        </div>
+      </div>
+    </header>
+
+    <div class="sidebar-backdrop" id="sidebar-backdrop" hidden></div>
+
+    <div class="docs-shell">
+      <aside class="sidebar" id="docs-sidebar" aria-label="文档目录">
+        <div class="sidebar-mobile-head">
+          <span>文档目录</span>
+          <button type="button" class="icon-btn" id="mobile-menu-close" aria-label="关闭文档导航">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+          </button>
+        </div>
+        <nav class="docs-nav">
           {% for group in site.data.navigation %}
           <div class="docs-nav-group">
             <p class="docs-nav-heading">{{ group.title }}</p>
@@ -27,12 +75,90 @@
           </div>
           {% endfor %}
         </nav>
-        <p class="docs-source"><a href="https://github.com/luochenYukitsune/miku-dance-advance/releases">下载安装包与查看更新</a><br><a href="https://github.com/luochenYukitsune/miku-dance-advance">查看 GitHub 源码</a></p>
-        <p class="docs-copyright">© 2026 luochen Yukitsune<br>由 GitHub Pages 托管</p>
-      </header>
-      <section id="main-content" tabindex="-1">
-        {{ content }}
-      </section>
+        <div class="sidebar-footer">
+          <a href="https://github.com/luochenYukitsune/miku-dance-advance/releases" target="_blank" rel="noopener">GitHub Releases</a>
+          <span>© 2026 luochen Yukitsune</span>
+        </div>
+      </aside>
+
+      <main id="main-content" class="doc-main" tabindex="-1">
+        <article class="doc-article">
+          {{ content }}
+        </article>
+
+        {% unless current_url == '/' %}
+          {% assign prev_item = nil %}
+          {% assign next_item = nil %}
+          {% assign found_current = false %}
+          {% assign last_seen = nil %}
+          {% for group in site.data.navigation %}
+            {% for item in group.items %}
+              {% if found_current and next_item == nil %}
+                {% assign next_item = item %}
+              {% endif %}
+              {% if item.url == current_url %}
+                {% assign prev_item = last_seen %}
+                {% assign found_current = true %}
+              {% endif %}
+              {% assign last_seen = item %}
+            {% endfor %}
+          {% endfor %}
+
+          {% if prev_item or next_item %}
+          <nav class="doc-pager" aria-label="上一篇与下一篇">
+            {% if prev_item %}
+            <a class="pager-link prev" href="{{ prev_item.url | relative_url }}">
+              <span class="pager-label">上一篇</span>
+              <span class="pager-title">{{ prev_item.title }}</span>
+            </a>
+            {% else %}
+            <span></span>
+            {% endif %}
+            {% if next_item %}
+            <a class="pager-link next" href="{{ next_item.url | relative_url }}">
+              <span class="pager-label">下一篇</span>
+              <span class="pager-title">{{ next_item.title }}</span>
+            </a>
+            {% endif %}
+          </nav>
+          {% endif %}
+        {% endunless %}
+
+        <footer class="doc-footer">
+          <div class="doc-footer-row">
+            <a href="https://github.com/luochenYukitsune/miku-dance-advance/blob/main/docs/{{ page.path }}" target="_blank" rel="noopener">在 GitHub 上查看或编辑此页</a>
+            <span>由 GitHub Pages 托管 · AGPL-3.0-only</span>
+          </div>
+        </footer>
+      </main>
+
+      {% unless current_url == '/' %}
+      <aside class="toc-aside" id="toc-aside" aria-label="本页目录" hidden>
+        <div class="toc-sticky">
+          <p class="toc-heading">本页目录</p>
+          <nav class="toc-nav" id="toc-nav"></nav>
+        </div>
+      </aside>
+      {% endunless %}
     </div>
+
+    <div class="search-modal" id="search-modal" role="dialog" aria-modal="true" aria-labelledby="search-input" hidden>
+      <div class="search-backdrop" id="search-backdrop"></div>
+      <div class="search-panel">
+        <div class="search-input-wrap">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+          <input type="search" id="search-input" placeholder="输入关键词搜索全站文档…" autocomplete="off" spellcheck="false">
+          <button type="button" class="search-esc" id="search-close">Esc</button>
+        </div>
+        <div class="search-results" id="search-results"></div>
+        <div class="search-footer">
+          <span><kbd>↑</kbd> <kbd>↓</kbd> 选择</span>
+          <span><kbd>Enter</kbd> 打开</span>
+          <span><kbd>Esc</kbd> 关闭</span>
+        </div>
+      </div>
+    </div>
+
+    <script defer src="{{ '/site/docs.js' | relative_url }}?v={{ site.github.build_revision }}" data-search-url="{{ '/site/search.json' | relative_url }}"></script>
   </body>
 </html>

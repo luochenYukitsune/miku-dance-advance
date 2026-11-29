@@ -6,9 +6,23 @@
       url: /guide/first-animation.html
     - title: 用户指南
       url: /guide/
-- title: 开发与扩展
+- title: 插件开发（API 2）
+  items:
+    - title: 插件开发总览
+      url: /development/plugins.html
+    - title: 快速上手与打包
+      url: /development/plugins/quickstart.html
+    - title: 工程操控、事件与存储
+      url: /development/plugins/workspace-and-storage.html
+    - title: 命令、菜单与界面控件
+      url: /development/plugins/ui-and-menus.html
+    - title: D3D12 渲染扩展
+      url: /development/plugins/rendering-d3d12.html
+    - title: 导入导出与离线渲染
+      url: /development/plugins/io-and-export.html
+    - title: 从 API 1 迁移与排错
+      url: /development/plugins/migration-and-troubleshooting.html
+- title: 开发与构建
   items:
     - title: 从源码构建
       url: /development/build.html
-    - title: 插件开发
-      url: /development/plugins.html
