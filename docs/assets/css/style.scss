@@ -158,11 +158,10 @@ a:hover {
   text-decoration: none;
 }
 
-.brand-mark {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  color: var(--brand);
+.brand-logo {
+  display: block;
+  height: 26px;
+  width: auto;
   flex-shrink: 0;
 }
 
@@ -808,7 +807,17 @@ body.is-home .doc-article {
 
 .gh-hero-art {
   flex-shrink: 0;
-  width: 248px;
+  width: 300px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.gh-hero-logo {
+  display: block;
+  width: 100%;
+  max-width: 300px;
+  height: auto;
 }
 
 .gh-section-title {
@@ -1236,7 +1245,7 @@ body.is-home .doc-footer {
   }
 
   .gh-hero-art {
-    width: 210px;
+    width: 260px;
   }
 
   .gh-featured-grid {
@@ -1265,6 +1274,12 @@ body.is-home .doc-footer {
   .search-placeholder,
   .search-kbd {
     display: none;
+  }
+
+  .brand-logo {
+    height: 22px;
+    max-width: 170px;
+    object-fit: contain;
   }
 
   .search-trigger {

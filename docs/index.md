@@ -13,30 +13,7 @@ title: MDA 使用文档
     </div>
   </div>
   <div class="gh-hero-art" aria-hidden="true">
-    <svg viewBox="0 0 260 200" width="260" height="200" fill="none">
-      <defs>
-        <linearGradient id="mdaFacetA" x1="28" y1="22" x2="156" y2="148" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" stop-color="#3DD68C"/>
-          <stop offset="100%" stop-color="#12844A"/>
-        </linearGradient>
-        <linearGradient id="mdaFacetB" x1="112" y1="54" x2="232" y2="174" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" stop-color="#2BB673"/>
-          <stop offset="100%" stop-color="#17342A"/>
-        </linearGradient>
-        <linearGradient id="mdaFacetC" x1="138" y1="18" x2="220" y2="112" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" stop-color="#4CE298"/>
-          <stop offset="100%" stop-color="#2BB673"/>
-        </linearGradient>
-      </defs>
-      <circle cx="130" cy="102" r="82" fill="#17342A" fill-opacity="0.32" stroke="#28313D" stroke-width="1"/>
-      <path d="M52 122 L124 80 L124 148 L52 174 Z" fill="url(#mdaFacetB)" stroke="#3DD68C" stroke-opacity="0.45" stroke-width="1.2"/>
-      <path d="M124 80 L196 122 L196 164 L124 148 Z" fill="#151B22" stroke="#2BB673" stroke-opacity="0.6" stroke-width="1.2"/>
-      <path d="M52 72 L124 30 L196 72 L124 114 Z" fill="url(#mdaFacetA)" stroke="#EEF1F4" stroke-opacity="0.35" stroke-width="1.2"/>
-      <path d="M156 38 A54 54 0 0 1 218 98 L164 116 Z" fill="url(#mdaFacetC)" fill-opacity="0.92" stroke="#EEF1F4" stroke-opacity="0.4" stroke-width="1.2"/>
-      <circle cx="124" cy="72" r="6" fill="#EEF1F4"/>
-      <circle cx="196" cy="122" r="4" fill="#3DD68C"/>
-      <circle cx="52" cy="122" r="4" fill="#3DD68C"/>
-    </svg>
+    <img class="gh-hero-logo" src="site/mda-logo.png" alt="MDA — MikuDanceAdvance">
   </div>
 </div>
 

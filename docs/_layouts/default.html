@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>{% if page.title and page.title != site.title %}{{ page.title }} · {{ site.title }}{% else %}{{ site.title }}{% endif %}</title>
   <meta name="description" content="{{ page.description | default: site.description | escape }}">
+  <link rel="icon" href="{{ '/site/favicon.ico' | relative_url }}">
   <script>
     (function () {
       try {
@@ -43,13 +44,8 @@
       <div class="topbar-inner">
         <div class="topbar-left">
           <a class="brand" href="{{ '/' | relative_url }}" aria-label="MDA 使用文档首页">
-            <span class="brand-mark" aria-hidden="true">
-              <svg viewBox="0 0 24 24" width="22" height="22" fill="none">
-                <rect x="2" y="2" width="20" height="20" rx="6" fill="currentColor" fill-opacity="0.16" stroke="currentColor" stroke-width="1.6"/>
-                <path d="M6.5 16V8l3.2 4.3L12.9 8v8M15.4 8h2.1a2.5 2.5 0 0 1 0 5h-2.1V8Zm0 5v3" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
-              </svg>
-            </span>
-            <span class="brand-name">MDA Docs</span>
+            <img class="brand-logo" src="{{ '/site/mda-logo.png' | relative_url }}" alt="MDA — MikuDanceAdvance">
+            <span class="brand-name">Docs</span>
           </a>
           <span class="brand-divider" aria-hidden="true"></span>
           <span class="version-pill">Plugin API 2</span>
