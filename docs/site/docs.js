@@ -31,6 +31,12 @@
   if (menuCloseBtn) menuCloseBtn.addEventListener('click', function () { setDrawerOpen(false); });
   if (backdrop) backdrop.addEventListener('click', function () { setDrawerOpen(false); });
 
+  window.addEventListener('resize', function () {
+    if (window.innerWidth > 960 && sidebar && sidebar.classList.contains('is-open')) {
+      setDrawerOpen(false);
+    }
+  });
+
   // 代码块语言标签与一键复制
   var article = document.querySelector('.doc-article');
   if (article) {
@@ -281,6 +287,16 @@
       if (modal && !modal.hidden) closeSearch();
       else openSearch();
       return;
+    }
+    if (e.key === '/' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      var target = e.target;
+      var tag = target && target.tagName ? target.tagName.toUpperCase() : '';
+      var isEditable = (target && target.isContentEditable) || tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
+      if (!isEditable && (!modal || modal.hidden)) {
+        e.preventDefault();
+        openSearch();
+        return;
+      }
     }
     if (e.key === 'Escape') {
       if (modal && !modal.hidden) closeSearch();
