@@ -1033,6 +1033,7 @@
   "Mda.Text.PmmOrdinaryAccessoriesUnsupported": "この PMM には通常の .x アクセサリが {0} 個含まれています。現在そのアニメーションや合成描画の読み込みには対応していないため、元の PMM プロジェクトを保管してください。",
   "Mda.Text.PmmUnregisteredOutsideParentNotice": "保存フレームで {0} 個のモデルに {1} 件の未登録外部親下書き（OutsideParentStates と登録キーフレームの不一致）が検出されました。取り込み後は登録済みトラックで評価されるため、初期フレームの表示が元の MMD 未登録プレビューと異なる場合があります。",
   "Mda.Text.Preview.GiBudgetExceeded": "この画質には約 {0:0} MiB の GI VRAM 予算が必要ですが、現在利用できるのは約 {1:0} MiB です。スーパーサンプリングを下げるか、GI デノイズを空間デノイズに変更してください。元の設定は変更されていません。",
+  "Mda.Text.Preview.ShadowAtlasBudgetExceeded": "ライトのシャドウアトラスには {0:0} MiB の GPU メモリが必要です。現在利用できるのは {1:0} MiB です。一部のライトの影を無効にするとプレビューを再開できます。",
   "Mda.Text.Preview.SamplingActual": "実際のスーパーサンプリング {0}×",
   "Mda.Text.Preview.SamplingAdjusted": "プレビューのスーパーサンプリング {0}×（設定値 {1}×）",
   "Mda.Text.Preview.SamplingAdjustedHint": "VRAM が逼迫しているときは、ビューポート解像度とエッジ平滑化を維持したままプレビューのスーパーサンプリングを自動で下げます。保存済みの画質や出力設定は変わりません。",

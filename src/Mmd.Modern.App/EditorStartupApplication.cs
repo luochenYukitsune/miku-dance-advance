@@ -122,6 +122,7 @@ internal sealed partial class EditorStartupApplication
 
             var viewport = editor.FindControl<EditorViewportHost>("SceneViewport")
                 ?? throw new InvalidOperationException("The editor viewport is unavailable.");
+            if (configuration is null) viewport.LogFailure = (error, lights) => EditorFailureLog.Write("viewport", error, lights);
             SetPhase(EditorStartupPhase.InitializingViewport);
             token.ThrowIfCancellationRequested();
             await AwaitFirstPresentationAsync(viewport);

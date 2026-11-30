@@ -249,6 +249,7 @@ public sealed partial class EditorViewportHost : NativeControlHost, IDisposable
     public bool IsWarp { get; private set; }
     public EditorViewportPresentationStatistics? Statistics { get; private set; }
     public event Action<Exception>? Error;
+    internal Action<Exception, SceneLightingSnapshot?>? LogFailure { get; set; }
     public event Action<SceneCamera>? CameraChanged;
     public event Action<PmmCameraPose>? CameraPoseChanged;
     public event Action<bool>? CameraPilotModeChanged;
@@ -649,6 +650,7 @@ public sealed partial class EditorViewportHost : NativeControlHost, IDisposable
         }
         catch (Exception error)
         {
+            LogFailure?.Invoke(error, lightingAtCapture.Draft ?? lightingAtCapture.Authored);
             long failureToken;
             lock (workerGate)
             {
@@ -973,7 +975,7 @@ public sealed partial class EditorViewportHost : NativeControlHost, IDisposable
             catch (OperationCanceledException) when (cancellation?.IsCancellationRequested == true) { }
             catch (Exception error)
             {
-                await FailRendererAsync(error, work.Revision).ConfigureAwait(false);
+                await FailRendererAsync(error, work.Revision, work.Frame?.Scene.Lighting).ConfigureAwait(false);
             }
             finally
             {
@@ -987,8 +989,10 @@ public sealed partial class EditorViewportHost : NativeControlHost, IDisposable
         }
     }
 
-    private async Task FailRendererAsync(Exception error, long version)
+    private async Task FailRendererAsync(Exception error, long version, SceneLightingSnapshot? lights = null)
     {
+        // Keep the original failure even if GPU cleanup hangs or device recreation fails.
+        LogFailure?.Invoke(error, lights);
         bool released = true;
         try { await ReleaseRendererAsync().ConfigureAwait(false); }
         catch (Exception cleanupError)

@@ -182,6 +182,10 @@ public sealed class PluginApi2HeadlessUiTests : IAsyncDisposable
             }, Token);
             Assert.True(addRes.Succeeded, addRes.ErrorMessage);
 
+            var initialSurface = shell.Workspace.Session!.Frame.Surface;
+            var initialLight = new PmmLightPose(initialSurface.Profile.LightAmbient, -initialSurface.Snapshot.LightDirection);
+            Assert.Equal(initialLight, shell.SceneInspector.LightPose);
+
             // Step 1: Register Camera / Light / SelfShadow at frame 0 -> Undo -> Redo
             var regCam1 = new CameraSnapshot(new Vector3(5f, 15f, 5f), new Vector3(0.1f, 0.2f, 0f), -30f, 40f, true);
             var regLight1 = new LightSnapshot(new Vector3(0.9f, 0.8f, 0.7f), new Vector3(0.2f, -0.9f, 0.1f));
@@ -208,7 +212,7 @@ public sealed class PluginApi2HeadlessUiTests : IAsyncDisposable
             Assert.False(shell.SceneInspector.HasLightDraft);
             Assert.False(shell.SceneInspector.HasSelfShadowDraft);
             Assert.Equal(new Vector3(0f, 10f, 0f), shell.SceneInspector.CameraPose.LookAt);
-            Assert.Equal(new Vector3(0.6f, 0.6f, 0.6f), shell.SceneInspector.LightPose.Color);
+            Assert.Equal(initialLight, shell.SceneInspector.LightPose);
             Assert.Equal((byte)0, shell.SceneInspector.SelfShadowPose.Mode);
             Assert.Equal(0f, shell.SceneInspector.SelfShadowPose.Distance);
 

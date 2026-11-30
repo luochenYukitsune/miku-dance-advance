@@ -1033,6 +1033,7 @@
   "Mda.Text.PmmOrdinaryAccessoriesUnsupported": "此 PMM 包含 {0} 个普通 .x 附件。当前暂不支持导入其动画与混合绘制，请妥善保留原 PMM 工程。",
   "Mda.Text.PmmUnregisteredOutsideParentNotice": "检测到 {0} 个模型在当前保存帧存在 {1} 处未登记的外亲草稿（OutsideParentStates 与关键帧轨道不一致）；导入后将按已登记的关键帧轨道求值，首帧外亲可能与原 MMD 未登记预览不同。",
   "Mda.Text.Preview.GiBudgetExceeded": "当前画质需要约 {0:0} MiB 的 GI 显存预算，超出当前可用的 {1:0} MiB。请调低精细采样，或将 GI 降噪切换为空间降噪。原来的设置尚未更改。",
+  "Mda.Text.Preview.ShadowAtlasBudgetExceeded": "灯光阴影贴图需要 {0:0} MiB 显存，当前可用 {1:0} MiB。请关闭部分灯光的“投射阴影”以恢复预览。",
   "Mda.Text.Preview.SamplingActual": "实际精细采样 {0}×",
   "Mda.Text.Preview.SamplingAdjusted": "预览精细采样 {0}×（设定为 {1}×）",
   "Mda.Text.Preview.SamplingAdjustedHint": "显存紧张时会自动降低当前预览的精细采样，同时保持视口尺寸与边缘平滑。已保存的画质和导出设置不受影响。",

@@ -402,7 +402,8 @@ public partial class EditorWindow : Window
         .SetCameraPose(_shell?.SceneInspector.HasCameraDraft == true ? pose : null);
     private void PreviewLight(PmmLightPose pose)
     {
-        this.FindControl<EditorViewportHost>("SceneViewport")!.SetLightPose(pose);
+        this.FindControl<EditorViewportHost>("SceneViewport")!.SetLightPose(
+            _shell?.SceneInspector.HasLightDraft == true ? pose : null);
         if (lightController?.SelectedLightId is null)
             this.FindControl<ToggleButton>("ViewportLightEnabled")!.IsChecked = pose.Color != System.Numerics.Vector3.Zero;
     }
@@ -620,7 +621,7 @@ public partial class EditorWindow : Window
 
     private async Task SaveProjectAsync(bool saveAs)
     {
-        if (_shell is not { HasProject: true } shell || !CommitPendingInlineLighting() || !await CheckPoseDraftsAsync(preserveModelDrafts: true) || !await EnsureMotionHeadersAsync()) return;
+        if (_shell is not { HasProject: true } shell || !CommitPendingInlineLighting()) return;
         shell.SynchronizePendingScrub();
         string? path = saveAs ? null : shell.Workspace.ProjectPath;
         if (path is null)
@@ -632,6 +633,8 @@ public partial class EditorWindow : Window
             path = file?.TryGetLocalPath();
         }
         if (path is null) return;
+        if (!await CheckPoseDraftsAsync(preserveModelDrafts: true, preserveLoneLightDraft: true) || !await EnsureMotionHeadersAsync()) return;
+        if (shell.SceneInspector.HasLightDraft && !await shell.SceneInspector.TryRegisterLightKeyframeAsync()) return;
         await ExecuteAsync(EditorLocalization.Text("正在保存工程…"), async token =>
         {
             try
@@ -656,13 +659,14 @@ public partial class EditorWindow : Window
 
     private async Task<bool> CheckUnsavedAsync()
     {
-        if (!CommitPendingInlineLighting() || !await CheckPoseDraftsAsync(preserveModelDrafts: true)) return false;
-        if (_shell?.Workspace.IsDirty != true) return true;
+        if (_shell is not { } shell || !CommitPendingInlineLighting()
+            || !await CheckPoseDraftsAsync(preserveModelDrafts: true, preserveLoneLightDraft: shell.HasProject)) return false;
+        if (!shell.Workspace.IsDirty && !shell.SceneInspector.HasLightDraft) return true;
         int answer = await EditorDialogs.ChooseAsync(this, EditorLocalization.Text("保存更改"), EditorLocalization.Text("当前工程有尚未保存的更改。"), [EditorLocalization.Text("取消"), EditorLocalization.Text("不保存"), EditorLocalization.Text("保存")], primary: 2);
         if (answer == 0) return false;
         if (answer == 1) return true;
         await SaveProjectAsync(false);
-        return !_shell.Workspace.IsDirty;
+        return !shell.Workspace.IsDirty && !shell.SceneInspector.HasLightDraft;
     }
 
     private async void CheckClosing(object? sender, WindowClosingEventArgs args)

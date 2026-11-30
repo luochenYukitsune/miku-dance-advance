@@ -206,6 +206,8 @@ public sealed partial class EditorShellViewModel : IDisposable
         try { Browser.Refresh(Workspace.Motions, Workspace.Session?.Objects ?? [], preferredId ?? Browser.SelectedModel?.ObjectId); }
         finally { refreshing = false; }
         RefreshSelection(preserveSceneContext: sameDocument && preferredId is null && SceneSelectionIndex >= 0, suppressSelectionEvent: suppressSelectionEvent);
+        var surface = SupportsModernLightingWorkspace ? Workspace.Session?.Frame.Surface : null;
+        SceneInspector.SetSurfaceLight(surface is null ? null : new PmmLightPose(surface.Profile.LightAmbient, -surface.Snapshot.LightDirection));
         SceneInspector.SetPmmCameraContext(Workspace.Session);
         SceneInspector.RefreshInputValidation();
         SceneInspector.SetSceneMotion(Workspace.Session?.CaptureAuthoredContent().SceneMotion);
@@ -352,8 +354,14 @@ public sealed partial class EditorShellViewModel : IDisposable
 
     private void TogglePlayback()
     {
-        if (IsPlaying) { StopPlayback(); return; }
+        if (IsPlaying) StopPlayback();
+        else Request(StartPlaybackAsync);
+    }
+
+    private async Task StartPlaybackAsync()
+    {
         SynchronizePendingScrub();
+        if (SceneInspector.HasLightDraft && !await SceneInspector.TryRegisterLightKeyframeAsync()) return;
         if (Workspace.Session is not { } session) return;
         if (CurrentFrame >= session.DurationFrames) CurrentFrame = 0;
         audioBlocked = false; reportedAudioFailure = null;

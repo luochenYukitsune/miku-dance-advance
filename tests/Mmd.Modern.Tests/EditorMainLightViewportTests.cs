@@ -28,7 +28,8 @@ public sealed class EditorMainLightViewportTests
         var controller = new EditorMainLightViewport(model, () => true, () => { });
         var image = controller.Decorate(Frame, Camera);
         var source = Source(image);
-        var grab = grabArrow ? Vector2.Lerp(source, new(400, 300), .55f) : source;
+        var tip = image.Scene.EditorOverlay!.Lines[0].End * new Vector2(Frame.Width, Frame.Height);
+        var grab = grabArrow ? Vector2.Lerp(source, tip, .55f) : source;
         Assert.False(controller.TryBegin(grab, Camera, 800, 600));
         controller.FramePresented(image);
         Assert.True(controller.TryBegin(grab, Camera, 800, 600));
@@ -49,6 +50,62 @@ public sealed class EditorMainLightViewportTests
         var key = Assert.Single(registered!.LightKeyframes);
         Assert.Equal(17u, key.Frame);
         Assert.Equal(model.LightPose.Direction, key.Direction);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void CameraPanOrbitAndZoomProjectTheSameWorldLight(bool perspective)
+    {
+        var model = new EditorSceneInspectorViewModel();
+        var controller = new EditorMainLightViewport(model, () => true, () => { });
+        var pose = model.LightPose;
+        var frame = Frame with { Light = pose };
+        var panned = new Vector3(7, 3, 0);
+        var cameras = new[] {
+            Camera,
+            Camera with { Eye = Camera.Eye + panned, Target = Camera.Target + panned },
+            Camera with { Eye = new(15, 20, -18), OrthographicHeight = 15 }
+        };
+        var worldSource = EditorLightPlacement.DefaultCamera.LookAt - Vector3.Normalize(pose.Direction) * 6f;
+        foreach (var view in cameras)
+        {
+            var camera = view with { VerticalFovDegrees = perspective ? 45f : null, LeftHanded = perspective };
+            var image = controller.Decorate(frame, camera);
+            Assert.True(LightViewportInteraction.TryProject(worldSource, camera, frame.Width, frame.Height, out var expected));
+            Assert.InRange(Vector2.Distance(Source(image), expected), 0, .001f);
+            Assert.Equal(pose, image.Light);
+            controller.FramePresented(image);
+            Assert.True(controller.TryBegin(expected, camera, frame.Width, frame.Height));
+            controller.End(expected);
+        }
+        Assert.Equal(pose, model.LightPose);
+        Assert.False(model.HasLightDraft);
+    }
+
+    [Fact]
+    public void MovingCameraDuringDragDiscardsPreviewAndInvalidatesPicking()
+    {
+        var model = new EditorSceneInspectorViewModel();
+        var original = model.LightPose;
+        var controller = new EditorMainLightViewport(model, () => true, () => { });
+        var frame = Frame with { Light = original };
+        var image = controller.Decorate(frame, Camera);
+        var source = Source(image);
+        controller.FramePresented(image);
+        Assert.True(controller.TryBegin(source, Camera, Frame.Width, Frame.Height));
+        controller.Move(source + new Vector2(24, 15));
+        Assert.NotEqual(original.Direction, controller.PreviewDirection);
+
+        var away = Camera with { Target = Camera.Eye + Camera.Eye - Camera.Target };
+        var moved = controller.Decorate(frame, away);
+        Assert.False(controller.IsDragging);
+        Assert.Null(moved.Scene.EditorOverlay);
+        Assert.Equal(original, moved.Light);
+        controller.FramePresented(moved);
+        Assert.False(controller.TryBegin(source, away, Frame.Width, Frame.Height));
+        controller.End(source);
+        Assert.False(model.HasLightDraft);
     }
 
     [Fact]

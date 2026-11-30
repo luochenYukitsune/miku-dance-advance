@@ -5,8 +5,7 @@ using Vortice.Mathematics;
 
 namespace Mmd.Modern.Rendering.D3D12;
 
-/// <summary>Mutable shadow attachments belong to one fence-protected recording slot.
-/// Their submitted boundary states are always PSR/DepthWrite, including after an aborted reuse.</summary>
+/// <summary>Shadow attachments return to PSR/DepthWrite at submission boundaries.</summary>
 internal sealed class D3D12ShadowTargets:IDisposable
 {
     internal ID3D12Resource Color {get;}
@@ -33,6 +32,37 @@ internal sealed class D3D12ShadowTargets:IDisposable
         catch{dsv?.Dispose();rtv?.Dispose();depth?.Dispose();color?.Dispose();throw;}
     }
 
+    internal static D3D12ShadowTargets GetNativeAtlas(D3D12RecordingContext context, D3D12GpuCache cache, int width, int height)
+    {
+        // All atlas writes and samples are ordered on the runtime's single direct queue. Each
+        // frame leases the atlas through its fence, including across a subsequent resize.
+        const string stream = "original-native-shadow";
+        var identity = (width, height);
+        cache.RemoveReplaceable(stream, identity);
+        return cache.GetReplaceable(stream, identity, () =>
+        {
+            var budget = D3D12SsaaGiMemoryBudget.Query(context.Runtime);
+            if (budget.FromDxgi)
+            {
+                var color = ResourceDescription.Texture2D(Format.R32_Float, (uint)width, (uint)height,
+                    mipLevels: 1, flags: ResourceFlags.AllowRenderTarget);
+                var depth = ResourceDescription.Texture2D(Format.D32_Float, (uint)width, (uint)height,
+                    mipLevels: 1, flags: ResourceFlags.AllowDepthStencil);
+                ulong bytes = context.Device.GetResourceAllocationInfo(0, [color, depth]).SizeInBytes;
+                RequireNativeAtlasBudget(bytes, budget);
+            }
+            return new D3D12ShadowTargets(context.Device, width, height, Format.D32_Float);
+        });
+    }
+
+    internal static void RequireNativeAtlasBudget(ulong bytes, D3D12SsaaGiMemoryBudget.Budget budget)
+    {
+        if (bytes is 0 or ulong.MaxValue)
+            throw new NotSupportedException("The device could not size the native shadow atlas.");
+        ulong available = budget.BudgetBytes - Math.Min(budget.CurrentUsageBytes, budget.BudgetBytes);
+        if (bytes > available) throw new D3D12ShadowAtlasMemoryException(bytes, available);
+    }
+
     internal static D3D12ShadowTargets Get(D3D12RecordingContext context,D3D12GpuCache cache,string stream,int width,int height,Format depthFormat)
     {
         // Begin waits this slot's fence before any recording. Fixed stream names keep resize history bounded;
@@ -49,7 +79,7 @@ internal sealed class D3D12ShadowTargets:IDisposable
         bool scene=!frame.Surface.Snapshot.IsEmpty&&frame.Options is not null;
         if(!scene||frame.Options?.SelfShadow is not {Generate:true})ReleaseSlots(cache,"original-primary-shadow");
         if(!scene||frame.Lighting?.EffectiveLights.Any(light=>light.Enabled&&light.Intensity>0
-            &&light.Color!=System.Numerics.Vector3.Zero&&light.CastShadows)!=true)ReleaseSlots(cache,"original-native-shadow");
+            &&light.Color!=System.Numerics.Vector3.Zero&&light.CastShadows)!=true)cache.RemoveReplaceable("original-native-shadow");
     }
 
     internal static void ReleaseSlots(D3D12GpuCache cache,string stream,object? keepIdentity=null)

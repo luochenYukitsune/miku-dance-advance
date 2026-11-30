@@ -573,6 +573,135 @@ public sealed class EditorProjectPersistenceRoutingTests : IAsyncDisposable
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
+    public async Task PendingMainLightSurvivesPlaybackAndProjectSave(bool playBeforeSave)
+        => await dispatcher.Dispatch(async () =>
+        {
+            using var files = new Fixture();
+            using var shell = new EditorShellViewModel();
+            shell.Workspace.PackageCacheDirectory = files.Path("cache");
+            files.AddModel(shell.Workspace);
+            shell.Workspace.CommitSceneMotion(new VmdMotion { CameraKeyframes = [
+                new() { Frame = 60, Interest = new(0, 10, 0), Distance = -45, ViewAngle = 30, Perspective = true }] });
+            string path = files.Path("light.pma");
+            shell.Workspace.Save(path, Token);
+            var window = new EditorWindow(false) { DataContext = shell };
+            try
+            {
+                shell.CurrentFrame = 12;
+                shell.SceneInspector.AimLight("left");
+                var light = shell.SceneInspector.LightPose;
+                Assert.NotEqual(Vector3.Zero, light.Color);
+                if (playBeforeSave)
+                {
+                    long now = 0;
+                    shell.PlaybackClock = () => now;
+                    shell.PlayCommand.Execute(null);
+                    Assert.True(shell.IsPlaying);
+                    now += System.Diagnostics.Stopwatch.Frequency;
+                    shell.AdvancePlaybackForFrame();
+                    Assert.Equal(42, shell.CurrentFrame);
+                    Assert.Equal(light, shell.Workspace.Session!.CaptureRenderSnapshot().Light);
+                    shell.StopPlayback();
+                }
+                await shell.SaveProjectRequested!();
+                Assert.False(shell.Workspace.IsDirty);
+                Assert.False(shell.SceneInspector.HasLightDraft);
+                shell.Workspace.New();
+                shell.Workspace.Open(path, Token);
+                var project = shell.Workspace.Session!;
+                var sceneMotion = project.CaptureAuthoredContent().SceneMotion!.Motion;
+                Assert.Equal(60u, Assert.Single(sceneMotion.CameraKeyframes).Frame);
+                Assert.Equal(12u, Assert.Single(sceneMotion.LightKeyframes).Frame);
+                project.Seek(42);
+                Assert.Equal(light, project.CaptureRenderSnapshot().Light);
+            }
+            finally
+            {
+                window.DataContext = null;
+                window.FindControl<EditorViewportHost>("SceneViewport")!.Dispose();
+                window.Close();
+            }
+            return true;
+        }, Token);
+
+    [Fact]
+    public async Task SwitchingProjectCanCancelOrSavePendingMainLightWithoutAnotherDraftPrompt()
+        => await dispatcher.Dispatch(async () =>
+        {
+            using var files = new Fixture();
+            using var shell = new EditorShellViewModel();
+            shell.Workspace.PackageCacheDirectory = files.Path("cache");
+            files.AddModel(shell.Workspace);
+            string path = files.Path("scene.pma");
+            shell.Workspace.Save(path, Token);
+            var window = new EditorWindow(false);
+            var viewport = window.FindControl<EditorViewportHost>("SceneViewport")!;
+            viewport.IsSuspended = true; viewport.IsVisible = false;
+            window.DataContext = shell;
+            try
+            {
+                window.Show();
+                var originalMotion = shell.Workspace.Session!.CaptureAuthoredContent().SceneMotion!;
+                Assert.Empty(originalMotion.Motion.LightKeyframes);
+                shell.SceneInspector.AimLight("right");
+                var expected = shell.SceneInspector.LightPose;
+                var cancelSwitch = shell.NewProjectRequested!();
+                var prompt = Assert.Single(window.OwnedWindows);
+                Assert.Equal(EditorLocalization.Text("保存更改"), prompt.Title);
+                prompt.Close(0);
+                await cancelSwitch;
+                Assert.True(shell.SceneInspector.HasLightDraft);
+                Assert.Same(originalMotion, shell.Workspace.Session.CaptureAuthoredContent().SceneMotion);
+
+                var saveAndSwitch = shell.NewProjectRequested!();
+                Assert.Single(window.OwnedWindows).Close(2);
+                await saveAndSwitch;
+                Assert.False(shell.HasProject);
+                shell.Workspace.Open(path, Token);
+                Assert.Equal(expected, shell.Workspace.Session!.CaptureRenderSnapshot().Light);
+            }
+            finally
+            {
+                foreach (var child in window.OwnedWindows.ToArray()) child.Close(0);
+                window.DataContext = null;
+                viewport.Dispose();
+                window.Close();
+            }
+            return true;
+        }, Token);
+
+    [Fact]
+    public async Task PlaybackKeepsEditedLightWhenExistingKeyOverwriteIsDeclined()
+        => await dispatcher.Dispatch(() =>
+        {
+            using var files = new Fixture();
+            using var shell = new EditorShellViewModel();
+            files.AddModel(shell.Workspace);
+            var original = shell.SceneInspector.LightPose;
+            shell.Workspace.CommitSceneMotion(new VmdMotion { LightKeyframes = [
+                new() { Frame = 12, Direction = original.Direction, Color = original.Color }] });
+            shell.CurrentFrame = 12;
+            shell.SceneInspector.AimLight("back");
+            var draft = shell.SceneInspector.LightPose;
+            shell.SceneInspector.ConfirmSceneOverwriteAsync = _ => Task.FromResult(false);
+            shell.PlayCommand.Execute(null);
+            Assert.False(shell.IsPlaying);
+            Assert.Equal(12, shell.CurrentFrame);
+            Assert.True(shell.SceneInspector.HasLightDraft);
+            Assert.Equal(draft, shell.SceneInspector.LightPose);
+            Assert.Equal(original, shell.Workspace.Session!.CaptureRenderSnapshot().Light);
+            shell.SceneInspector.ConfirmSceneOverwriteAsync = _ => Task.FromResult(true);
+            shell.PlayCommand.Execute(null);
+            Assert.True(shell.IsPlaying);
+            Assert.False(shell.SceneInspector.HasLightDraft);
+            Assert.Equal(0, shell.CurrentFrame); // Starting from the last frame rewinds after registration.
+            Assert.Equal(draft, shell.Workspace.Session.CaptureRenderSnapshot().Light);
+            return true;
+        }, Token);
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     public async Task NativeSaveKeepsMultiFramePoseDraftsSeparateFromKeysAndSupportsRegisterUndo(bool classic)
         => await dispatcher.Dispatch(async () =>
         {

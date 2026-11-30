@@ -79,13 +79,11 @@ public sealed class D3D12RayGiSubTextureVisibilityTests
         Assert.False(session.Runtime.IsRecording);
         var recovered=session.Capture(selected,33,25,rayGiOptions:options);
         using(var fresh=new D3D12FrameSession())Assert.Equal(fresh.Capture(selected,33,25,rayGiOptions:options).Rgba,recovered.Rgba);
-        // Native shadows retain one resource in each of the three fence slots. A single
-        // synchronous capture warms only one slot; establish the fixed ring before
-        // checking whether changing UV snapshots grows the active cache.
-        for(int i=0;i<3;i++)using(session.Render(selected,33,25,rayGiOptions:options)){}
+        // Exercise every recording slot before measuring steady-state GI resources.
+        for(int i=0;i<D3D12SsaaGiMemoryBudget.MaximumInFlightFrames;i++)using(session.Render(selected,33,25,rayGiOptions:options)){}
         int cached=session.Statistics!.CachedResources;
         string initialKeys=CacheKeys(session);
-        for(int slot=0;slot<3;slot++)Assert.Contains("original-native-shadow:"+slot,initialKeys);
+        Assert.Contains("original-native-shadow",initialKeys);
         for(int i=0;i<8;i++)
         {
             using var output=session.Render(Fixture(.2f+i*.01f,true,false),33,25,rayGiOptions:options);

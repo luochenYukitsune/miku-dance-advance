@@ -18,6 +18,7 @@ public sealed partial class EditorSceneInspectorViewModel : INotifyPropertyChang
     private static readonly PmmLightPose DefaultLight = new(new(.6f), new(-.5f, -1, .5f));
     private PmmCameraPose baseCamera, cameraPose;
     private PmmLightPose baseLight, lightPose;
+    private PmmLightPose? surfaceLight;
     private VmdSelfShadowPose selfShadowPose;
     private VmdMotion motion = new();
     private bool primaryLightTrackActive = true;
@@ -182,7 +183,18 @@ public sealed partial class EditorSceneInspectorViewModel : INotifyPropertyChang
     /// <summary>Set defaults from persisted host state; absent VMD tracks continue to use them.</summary>
     public void SetBasePoses(PmmCameraPose camera, PmmLightPose light)
     {
-        baseCamera = camera; baseLight = light; contextRevision++; LoadPoses();
+        baseCamera = camera; baseLight = light; surfaceLight = null; contextRevision++; LoadPoses();
+    }
+
+    // Without a VMD light key, Modern renders the light already present on the model surface.
+    internal void SetSurfaceLight(PmmLightPose? light)
+    {
+        if (surfaceLight == light) return;
+        surfaceLight = light;
+        if (lightDraft || motion.LightKeyframes.Count != 0) return;
+        contextRevision++;
+        LoadLight();
+        DraftChanged();
     }
 
     /// <summary>Keep PMM's stored parent IDs separate from the VMD local pose values. The target
@@ -233,9 +245,15 @@ public sealed partial class EditorSceneInspectorViewModel : INotifyPropertyChang
         }] }, SceneTrackKind.Camera, "已登记相机关键帧");
     }
 
-    public Task RegisterLightKeyframeAsync()
+    public Task RegisterLightKeyframeAsync() => TryRegisterLightKeyframeAsync();
+
+    internal Task<bool> TryRegisterLightKeyframeAsync()
     {
-        if (!CanRegisterLight) return Task.CompletedTask;
+        if (!CanRegisterLight)
+        {
+            if (!LightIsValid || ValidateInput?.Invoke() == false) SetStatus("请先修正标出的输入值，再应用设置。");
+            return Task.FromResult(false);
+        }
         return ApplyAsync(new VmdMotion { LightKeyframes = [new VmdLightKeyframe
         { Frame = (uint)CurrentFrame, Color = LightPose.Color, Direction = LightPose.Direction }] }, SceneTrackKind.Light, "已登记主光关键帧");
     }
@@ -265,20 +283,20 @@ public sealed partial class EditorSceneInspectorViewModel : INotifyPropertyChang
         contextRevision++; LoadPoses();
     }
 
-    private async Task ApplyAsync(VmdMotion records, SceneTrackKind kind, string success)
+    private async Task<bool> ApplyAsync(VmdMotion records, SceneTrackKind kind, string success)
     {
-        if (IsBusy || ValidateInput?.Invoke() == false) return;
+        if (IsBusy || ValidateInput?.Invoke() == false) return false;
         isBusy = true; RefreshAvailability();
         long revision = contextRevision;
         try
         {
-            if (CommitSceneMotion is null && CommitSceneMotionWithCameraParent is null) { SetStatus("请先载入模型或打开工程，再登记关键帧。"); return; }
+            if (CommitSceneMotion is null && CommitSceneMotionWithCameraParent is null) { SetStatus("请先载入模型或打开工程，再登记关键帧。"); return false; }
             var staged = new SceneTrackEditor(motion);
             var plan = staged.PrepareRegister(records);
             if (plan.Conflicts.Count != 0 && (ConfirmSceneOverwriteAsync is null || !await ConfirmSceneOverwriteAsync(plan)))
-            { SetStatus("已取消覆盖关键帧"); return; }
-            if (revision != contextRevision) { SetStatus("帧或工程已变化，请重新登记。"); return; }
-            if (!CanCommit) return;
+            { SetStatus("已取消覆盖关键帧"); return false; }
+            if (revision != contextRevision) { SetStatus("帧或工程已变化，请重新登记。"); return false; }
+            if (!CanCommit) return false;
             staged.Apply(plan, confirmOverwrite: plan.Conflicts.Count != 0);
             var candidate = staged.ExportMotion();
             committingTrack = kind;
@@ -295,8 +313,9 @@ public sealed partial class EditorSceneInspectorViewModel : INotifyPropertyChang
             }
             finally { committingTrack = null; }
             SetStatus(success);
+            return true;
         }
-        catch (Exception ex) { SetStatus("登记关键帧失败：{0}", ex.Message); }
+        catch (Exception ex) { SetStatus("登记关键帧失败：{0}", ex.Message); return false; }
         finally { isBusy = false; RefreshAvailability(); }
     }
 
@@ -500,7 +519,7 @@ public sealed partial class EditorSceneInspectorViewModel : INotifyPropertyChang
     private void LoadLight()
     {
         lightDraftGeneration++;
-        lightPose = tracks.LightAt(CurrentFrame) ?? baseLight;
+        lightPose = tracks.LightAt(CurrentFrame) ?? surfaceLight ?? baseLight;
         // VMD stores radiance RGB only. Intensity starts at one on load, retaining every original RGB bit.
         colorR = Number(lightPose.Color.X); colorG = Number(lightPose.Color.Y); colorB = Number(lightPose.Color.Z); intensity = 1;
         directionX = Number(lightPose.Direction.X); directionY = Number(lightPose.Direction.Y); directionZ = Number(lightPose.Direction.Z); lightDraft = false;

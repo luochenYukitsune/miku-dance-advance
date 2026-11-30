@@ -21,6 +21,9 @@ public sealed partial class EditorShellViewModel
     public string ActivityDetails => activityError?.ToString() ?? "";
     public string ActivityFailureSummary => activityError is Mmd.Modern.Rendering.D3D12.D3D12GiMemoryBudgetExceededException budget
         ? EditorPreviewFeedback.BudgetSummary(budget)
+        : activityError is Mmd.Modern.Rendering.D3D12.D3D12ShadowAtlasMemoryException atlas
+            ? EditorLocalization.Format("Mda.Text.Preview.ShadowAtlasBudgetExceeded",
+                atlas.RequiredBytes / (1024d * 1024), atlas.AvailableBytes / (1024d * 1024))
         : activityError is EditorLocalizedArgumentException localized ? localized.Message
         : activityError is Mmd.Modern.Physics.Runtime.ProjectPhysicsCapabilityException
             { Backend: Mmd.Modern.Application.ProjectPhysicsBackend.Bepu, Capability: "coupledSoftBodies" }

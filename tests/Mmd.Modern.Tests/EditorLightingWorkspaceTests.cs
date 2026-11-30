@@ -9,7 +9,9 @@ using Mmd.Modern.App;
 using Mmd.Modern.Application;
 using Mmd.Modern.Core;
 using Mmd.Modern.Formats;
+using Mmd.Modern.Rendering.D3D12;
 using Mmd.Modern.ViewOutput;
+using Mmd.Modern.ViewOutput.D3D12;
 using Xunit;
 
 namespace Mmd.Modern.Tests;
@@ -233,12 +235,27 @@ public sealed class EditorLightingWorkspaceTests : IAsyncDisposable
             var controller = Assert.IsType<EditorMainLightViewport>(viewport.MainLightViewport);
             var snapshot = shell.Workspace.Session!.CaptureRenderSnapshot();
             var camera = viewport.CurrentCamera;
-            var image = controller.Decorate(new(800, 600, snapshot.SourceFrame, snapshot.Scene,
-                snapshot.Camera, snapshot.Light, snapshot.SelfShadow), camera);
+            Assert.Null(snapshot.Light);
+            var surface = snapshot.Scene.Surface;
+            var unkeyed = new PmmLightPose(surface.Profile.LightAmbient, -surface.Snapshot.LightDirection);
+            Assert.Equal(unkeyed, shell.SceneInspector.LightPose);
+            var frame = new PreviewFrame(800, 600, snapshot.SourceFrame, snapshot.Scene,
+                snapshot.Camera, snapshot.Light, snapshot.SelfShadow);
+            var image = controller.Decorate(frame, camera);
             var source = image.Scene.EditorOverlay!.Lines.Last(line => line.Shape == ViewportOverlayShape.Circle).Start * new Vector2(800, 600);
             controller.FramePresented(image);
             Assert.True(controller.TryBegin(source, camera, 800, 600));
+            controller.End(source);
+            Assert.False(shell.SceneInspector.HasLightDraft);
+            Assert.Null(shell.Workspace.Session.CaptureRenderSnapshot().Light);
+
+            Assert.True(controller.TryBegin(source, camera, 800, 600));
+            controller.Move(source + Vector2.UnitX);
+            var preview = controller.Decorate(frame, camera).Light!.Value;
+            Assert.Equal(unkeyed.Color, preview.Color);
+            Assert.InRange(Vector3.Distance(unkeyed.Direction, preview.Direction), 0.00001f, .05f);
             controller.End(source + new Vector2(-28, 17));
+            Assert.Equal(unkeyed.Color, shell.SceneInspector.LightPose.Color);
             var direction = shell.SceneInspector.LightPose.Direction;
             Assert.True(shell.SceneInspector.HasLightDraft);
             shell.SceneInspector.RegisterLightKeyframeCommand.Execute(null);
@@ -255,6 +272,51 @@ public sealed class EditorLightingWorkspaceTests : IAsyncDisposable
             helpers.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
             window.UpdateLayout(); Dispatcher.UIThread.RunJobs();
             Assert.Null(viewport.MainLightViewport);
+            return true;
+        }
+        finally { Close(window); }
+    }, TestContext.Current.CancellationToken);
+
+    [Theory]
+    [InlineData(30, 3)]
+    [InlineData(127, 1)]
+    public async Task AddingLightsFromViewportMenuHonorsActiveAndStoredLimits(int initial, int additions) => await session.Dispatch(() =>
+    {
+        var (window, shell) = Editor();
+        try
+        {
+            string path = Path.Combine(AppContext.BaseDirectory, "fixtures/humanoid.pmd");
+            using var input = File.OpenRead(path);
+            var asset = EditorProjectWorkspace.CreateModelAsset(PmdPmxAdapter.Convert(PmdReader.Read(input)), path);
+            shell.Workspace.AddModel(path, asset, ModelRole.Character);
+            var project = shell.Workspace.Session!;
+            var seeded = Enumerable.Range(0, initial).Select(i => new NativeSceneLight(Guid.NewGuid(), $"Light {i}",
+                SceneLightKind.Directional, Vector3.Zero, Quaternion.Identity, Vector3.One, Enabled: i < SceneLightingSnapshot.MaxActiveLights));
+            shell.Workspace.EditLighting(new(new SceneLightingSnapshot(seeded)));
+            var add = window.FindControl<Button>("AddViewportLightButton")!;
+            var directional = ((MenuFlyout)add.Flyout!).Items.OfType<MenuItem>().First();
+            var list = window.FindControl<ListBox>("WorkspaceLightList")!;
+            for (int i = 1; i <= additions; i++)
+            {
+                Assert.True(add.IsEnabled);
+                directional.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(MenuItem.ClickEvent));
+                window.UpdateLayout(); Dispatcher.UIThread.RunJobs();
+                var lights = project.Lighting.Lights;
+                Assert.Equal(initial + i, lights.Count);
+                Assert.Equal(lights.Count, list.ItemCount);
+                Assert.Equal(Math.Min(lights.Count, SceneLightingSnapshot.MaxActiveLights), lights.Count(light => light.Enabled));
+                Assert.Equal(lights.Count <= SceneLightingSnapshot.MaxActiveLights, lights[^1].Enabled);
+                Assert.Equal(lights[^1].Id, Assert.IsType<EditorNativeLightItem>(list.SelectedItem).Id);
+            }
+            if (project.Lighting.Lights.Count == SceneLightingSnapshot.MaxLights)
+            {
+                Assert.False(add.IsEnabled);
+                Assert.False(window.FindControl<Button>("AddBrowserLightButton")!.IsEnabled);
+                var full = project.Lighting;
+                directional.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(MenuItem.ClickEvent));
+                window.UpdateLayout(); Dispatcher.UIThread.RunJobs();
+                Assert.Same(full, project.Lighting);
+            }
             return true;
         }
         finally { Close(window); }
@@ -427,6 +489,55 @@ public sealed class EditorLightingWorkspaceTests : IAsyncDisposable
             window.UpdateLayout(); Dispatcher.UIThread.RunJobs();
             Assert.Equal("#12", inspector.GetVisualDescendants().OfType<TextBox>().Single(control => control.Name == "LightHexColor").Text);
             Assert.False(inspector.TryCommit());
+            return true;
+        }
+        finally { Close(window); }
+    }, TestContext.Current.CancellationToken);
+
+    [Fact]
+    [Trait("Category", "Gpu")]
+    public async Task PlayingWithEditedMainLightKeepsTheLitCharacterPixels() => await session.Dispatch(() =>
+    {
+        var (window, shell) = Editor();
+        try
+        {
+            var viewport = window.FindControl<EditorViewportHost>("SceneViewport")!;
+            var model = EditorExportPaletteGpuIntegrationTests.Model();
+            string path = Path.Combine(AppContext.BaseDirectory, "main-light-fixture.pmx");
+            shell.Workspace.AddModel(path, EditorProjectWorkspace.CreateModelAsset(model, path), ModelRole.Character);
+            var dark = new PmmLightPose(Vector3.Zero, Vector3.UnitZ);
+            shell.Workspace.CommitSceneMotion(new VmdMotion
+            {
+                CameraKeyframes = [new() { Frame = 60, Interest = new(0, 10, 0), Distance = -45, ViewAngle = 30, Perspective = true }],
+                LightKeyframes = [new() { Frame = 0, Color = dark.Color, Direction = dark.Direction }]
+            });
+            shell.SceneInspector.ConfirmSceneOverwriteAsync = _ => Task.FromResult(true);
+            viewport.FrameDecorator = null;
+            viewport.MainLightViewport = null;
+            viewport.ShowWorldGuides = false;
+            var capture = typeof(EditorViewportHost).GetMethod("CaptureFrame", BindingFlags.NonPublic | BindingFlags.Instance)!;
+            using var gpu = new D3D12FrameSession();
+            byte[] Pixels(PmmLightPose expectedLight)
+            {
+                var frame = (PreviewFrame)capture.Invoke(viewport, [64, 64, Array.Empty<SceneObjectRenderRequest>(), null])!;
+                Assert.Equal(expectedLight, frame.Light);
+                var scene = D3D12ViewScene.Resolve(frame.Scene, frame.Camera, frame.Light, frame.SelfShadow, frame.MorphChannels,
+                    new ViewQualityOptions(Antialiasing: FrameAntialiasing.Off), frame.ResolvedCamera, frame.CameraParentTransform);
+                return gpu.Capture(scene, 64, 64).Rgba;
+            }
+            var unlit = Pixels(dark);
+            var light = new PmmLightPose(Vector3.One, Vector3.Normalize(new Vector3(.2f, -.1f, 1)));
+            shell.SceneInspector.SetLightDraft(light);
+            var edited = Pixels(light);
+            Assert.Contains(Enumerable.Range(0, 64 * 64), i => edited[i * 4 + 2] > unlit[i * 4 + 2]);
+            long now = 0;
+            shell.PlaybackClock = () => now;
+            shell.PlayCommand.Execute(null);
+            Assert.True(shell.IsPlaying);
+            now += System.Diagnostics.Stopwatch.Frequency;
+            shell.AdvancePlaybackForFrame();
+            Assert.Equal(30, shell.CurrentFrame);
+            Assert.Equal(edited, Pixels(light));
             return true;
         }
         finally { Close(window); }

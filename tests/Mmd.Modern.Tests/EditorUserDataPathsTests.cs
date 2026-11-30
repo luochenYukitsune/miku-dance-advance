@@ -1,5 +1,7 @@
+using System.Numerics;
 using Avalonia.Headless;
 using Mmd.Modern.App;
+using Mmd.Modern.Core;
 using Xunit;
 
 namespace Mmd.Modern.Tests;
@@ -11,6 +13,26 @@ public sealed class EditorUserDataPathsTests : IAsyncDisposable
     private readonly string directory = Path.Combine(Path.GetTempPath(), "mda-user-data-" + Guid.NewGuid().ToString("N"));
     public EditorUserDataPathsTests() => session.Dispatch(() => EditorLocalization.Text("Mda.Text.UserData.Unavailable"),
         TestContext.Current.CancellationToken).GetAwaiter().GetResult();
+
+    [Fact]
+    public void ViewportAndCrashLogsPreserveBothFailuresAndEffectiveLightCounts()
+    {
+        var paths = new EditorUserDataPaths(directory);
+        var group = new SceneLightGroup(Guid.NewGuid(), "Muted group", Enabled: false);
+        var light = new NativeSceneLight(Guid.NewGuid(), "Fill", SceneLightKind.Point,
+            Vector3.Zero, Quaternion.Identity, Vector3.One);
+        var lighting = new SceneLightingSnapshot([light, light with { Id = Guid.NewGuid(), GroupId = group.Id }], [group]);
+        EditorFailureLog.Write("viewport", new InvalidOperationException("shadow allocation failed"), lighting, paths);
+        EditorFailureLog.Write("crash", new InvalidOperationException("device recovery failed"), paths: paths);
+
+        var logs = Path.Combine(paths.RootDirectory, "Logs", "Editor");
+        string first = File.ReadAllText(Assert.Single(Directory.GetFiles(logs, "*-viewport-*.log")));
+        Assert.Contains("Authored lights: 2", first);
+        Assert.Contains("Enabled lights: 1", first);
+        Assert.Contains("Enabled shadow lights: 1", first);
+        Assert.Contains("shadow allocation failed", first);
+        Assert.Contains("device recovery failed", File.ReadAllText(Assert.Single(Directory.GetFiles(logs, "*-crash-*.log"))));
+    }
 
     [Fact]
     public void UnconfiguredPathsKeepTheLegacyLayoutAndDoNotCreateIt()

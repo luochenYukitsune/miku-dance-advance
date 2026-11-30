@@ -159,7 +159,7 @@ public sealed partial class D3D12OriginalStyleRenderer
         if (faceCount > 0)
         {
             int atlasWidth = layout.Width, atlasHeight = layout.Height;
-            var targets=D3D12ShadowTargets.Get(context,cache,"original-native-shadow",atlasWidth,atlasHeight,Format.D32_Float);
+            var targets = D3D12ShadowTargets.GetNativeAtlas(context, cache, atlasWidth, atlasHeight);
             atlas=targets.Color;
             // A face is reused only from this exact resource, written by a submitted recording of identical inputs.
             var faceCache=D3D12NativeShadowFaceCache.For(targets);

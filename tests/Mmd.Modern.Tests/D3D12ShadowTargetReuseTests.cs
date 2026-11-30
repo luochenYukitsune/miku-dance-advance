@@ -62,28 +62,37 @@ public sealed class D3D12ShadowTargetReuseTests
     public void DisableAndShrinkRetireEverySlotOwnerWhileSubmittedCopiesRemainValid()
     {
         using var runtime=new D3D12GpuRuntime();using var cache=new D3D12GpuCache(runtime);
-        var reads=new List<(ID3D12Resource Resource,int Pitch)>();
+        var reads=new List<(ID3D12Resource Resource,int Pitch,float Expected)>();
+        D3D12ShadowTargets? sharedAtlas=null;
         try
         {
             for(int i=0;i<3;i++)
             {
                 var context=runtime.Begin();
-                foreach(string stream in new[]{"original-primary-shadow","original-native-shadow"})
+                var primary=D3D12ShadowTargets.Get(context,cache,"original-primary-shadow",32,16,Format.D24_UNorm_S8_UInt);
+                var native=D3D12ShadowTargets.GetNativeAtlas(context,cache,32,16);
+                sharedAtlas??=native;
+                Assert.Same(sharedAtlas,native);
+                float value=(i+1)/4f;
+                foreach(var target in new[]{primary,native})
                 {
-                    var target=D3D12ShadowTargets.Get(context,cache,stream,32,16,Format.D32_Float);
-                    target.Begin(context);target.End(context);reads.Add(Copy(context,target.Color));
+                    target.Begin(context);
+                    context.Commands.ClearRenderTargetView(target.Rtv,new Color4(value,value,value,value));
+                    target.End(context);
+                    var read=Copy(context,target.Color);
+                    reads.Add((read.Resource,read.Pitch,value));
                 }
                 runtime.Submit();
             }
-            Assert.Equal(6,cache.LiveResourceCount);
+            Assert.Equal(4,cache.LiveResourceCount); // Three primary targets and one native atlas.
             var shrinking=runtime.Begin();
             var smaller=D3D12ShadowTargets.Get(shrinking,cache,"original-primary-shadow",8,4,Format.D24_UNorm_S8_UInt);
-            Assert.Equal(4,cache.LiveResourceCount); // Three stale owners retired, one smaller owner installed.
+            Assert.Equal(2,cache.LiveResourceCount);
             smaller.Begin(shrinking);smaller.End(shrinking);
             var empty=new OriginalFrameScene(new OriginalStyleScene(SceneSnapshot.CreateEmpty(),[]));
             D3D12ShadowTargets.ReleaseInactive(cache,empty);Assert.Equal(0,cache.LiveResourceCount);
             runtime.Wait(runtime.Submit());runtime.WaitForIdle();
-            foreach(var read in reads)AssertPixels(read.Resource,read.Pitch,32,16,1);
+            foreach(var read in reads)AssertPixels(read.Resource,read.Pitch,32,16,read.Expected);
         }
         finally{runtime.Abort();runtime.WaitForIdle();foreach(var read in reads)read.Resource.Dispose();}
     }
