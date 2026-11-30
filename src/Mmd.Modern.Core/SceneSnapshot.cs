@@ -29,6 +29,20 @@ public sealed class SceneTexture
         Name = name; Width = width; Height = height; Kind = kind; pixels = rgba.ToArray();
     }
     public static SceneTexture ProceduralToon(int preset = 1) => new($"procedural-toon-{preset}", ToonRamp.Entries, 1, ToonRamps.Get(preset).Rgba.Span, SceneTextureKind.IndexedProceduralToon);
+
+    internal float SampleAlpha(Vector2 uv, OriginalTextureSampling sampling)
+    {
+        bool wrap = sampling is OriginalTextureSampling.PointWrap or OriginalTextureSampling.LinearWrap;
+        uv = wrap ? new(uv.X - MathF.Floor(uv.X), uv.Y - MathF.Floor(uv.Y)) : Vector2.Clamp(uv, Vector2.Zero, Vector2.One);
+        int Address(int i, int size) => wrap ? (i + size) % size : Math.Clamp(i, 0, size - 1);
+        float Alpha(int x, int y) => pixels[(Address(y, Height) * Width + Address(x, Width)) * 4 + 3] / 255f;
+        float x = uv.X * Width, y = uv.Y * Height;
+        if (sampling is OriginalTextureSampling.PointWrap or OriginalTextureSampling.PointClamp) return Alpha((int)x, (int)y);
+        x -= .5f; y -= .5f;
+        int left = (int)MathF.Floor(x), top = (int)MathF.Floor(y);
+        return float.Lerp(float.Lerp(Alpha(left, top), Alpha(left + 1, top), x - left),
+            float.Lerp(Alpha(left, top + 1), Alpha(left + 1, top + 1), x - left), y - top);
+    }
 }
 
 public sealed record SceneMaterial(string Name, int StartIndex, int IndexCount, Vector4 Diffuse,
@@ -145,6 +159,51 @@ public sealed class SceneSnapshot
     public int VertexCount => vertexStorage.Count;
     public int VertexChunkCount => vertexStorage.ChunkCount;
     public SceneVertex GetVertex(int index) => vertexStorage.Chunks[index];
+
+    /// <summary>Depth of the nearest non-transparent material triangle on this camera's centre ray.
+    /// An editor placement query scans just this instance, without building a spatial index.</summary>
+    public bool TryPickSurfaceDepth(SceneCamera camera, IReadOnlyList<OriginalFrameMaterialFlags> flags,
+        OriginalTextureSampling sampling, out float depth)
+    {
+        ArgumentNullException.ThrowIfNull(camera);
+        ArgumentNullException.ThrowIfNull(flags);
+        if (flags.Count != Materials.Count) throw new ArgumentException("Expected one flag set per material.", nameof(flags));
+        camera.Validate();
+        if (!Enum.IsDefined(sampling)) throw new ArgumentOutOfRangeException(nameof(sampling));
+        depth = 0;
+        if (IsEmpty || !Matrix4x4.Invert(World, out var inverse)) return false;
+        // Leave the local direction unnormalized so intersection distances stay in world units under scaling.
+        var forward = Vector3.Normalize(camera.Target - camera.Eye);
+        var ray = new RayGiRay(Vector3.Transform(camera.Eye, inverse), Vector3.TransformNormal(forward, inverse),
+            camera.Near, camera.Far);
+        float closest = camera.Far;
+        bool found = false;
+        for (int m = 0; m < Materials.Count; m++)
+        {
+            var material = Materials[m];
+            float opacity = MathF.Min(material.Diffuse.W, 1);
+            if (!flags[m].SurfaceEnabled || opacity <= 0 || opacity < material.AlphaCutoff) continue;
+            var triangles = Indices.Slice(material.StartIndex, material.IndexCount);
+            for (int i = 0; i < triangles.Length; i += 3)
+            {
+                var a = GetVertex((int)triangles[i]);
+                var b = GetVertex((int)triangles[i + 1]);
+                var c = GetVertex((int)triangles[i + 2]);
+                if (!RayGiBvh.IntersectTriangle(a.Position, b.Position, c.Position, ray, closest, out float hit, out var bary, out _))
+                    continue;
+                if (material.DiffuseTexture >= 0)
+                {
+                    var uv = a.Uv * (1 - bary.X - bary.Y) + b.Uv * bary.X + c.Uv * bary.Y;
+                    float alpha = opacity * Textures[material.DiffuseTexture].SampleAlpha(uv, sampling);
+                    if (alpha <= 0 || alpha < material.AlphaCutoff) continue;
+                }
+                closest = hit;
+                found = true;
+            }
+        }
+        if (found) depth = closest;
+        return found;
+    }
     public ReadOnlySpan<SceneVertex> GetVertexChunk(int chunkIndex) => vertexStorage.Chunks.GetChunk(chunkIndex);
     public void CopyVertices(int sourceIndex, Span<SceneVertex> destination) => vertexStorage.Chunks.CopyTo(sourceIndex, destination);
     /// <summary>Conservative immutable vertex lineage; metadata-only wrappers share this identity.</summary>

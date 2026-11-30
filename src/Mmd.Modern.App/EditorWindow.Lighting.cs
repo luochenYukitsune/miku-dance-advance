@@ -324,13 +324,36 @@ public partial class EditorWindow
     private void AddPointLight(object? sender, RoutedEventArgs args) => AddViewportLight(SceneLightKind.Point);
     private void AddSpotLight(object? sender, RoutedEventArgs args) => AddViewportLight(SceneLightKind.Spot);
     private void AddAreaLight(object? sender, RoutedEventArgs args) => AddViewportLight(SceneLightKind.Area);
-    private void AddViewportLight(SceneLightKind kind)
+    private void AddViewportLight(SceneLightKind kind) => CreateViewportLight(kind);
+
+    private sealed record EnvironmentFillMenuTarget(Guid DocumentId, Guid ObjectId);
+
+    private EnvironmentFillMenuTarget? SelectedEnvironmentFillTarget()
+    {
+        if (_shell is not { IsBusy: false, HasProject: true, SupportsModernLightingWorkspace: true } shell
+            || shell.Browser.SelectedModel is not { } selected || shell.Workspace.Session is not { } session
+            || session.Lighting.Lights.Count >= SceneLightingSnapshot.MaxLights
+            || !EditorLightingViewModel.IsEnvironmentFillTarget(session, selected.ObjectId)) return null;
+        return new(shell.Workspace.DocumentId, selected.ObjectId);
+    }
+
+    private void AddEnvironmentFillLight(object? sender, RoutedEventArgs args)
+    {
+        if (sender is MenuItem { Tag: EnvironmentFillMenuTarget target } && target == SelectedEnvironmentFillTarget()
+            && _shell?.Browser.SelectedModel is { } selected)
+            CreateViewportLight(SceneLightKind.Point, selected);
+    }
+
+    private void CreateViewportLight(SceneLightKind kind, EditorModelItem? environment = null)
     {
         if (_shell is not { IsBusy: false, HasProject: true, SupportsModernLightingWorkspace: true } shell || !CommitPendingInlineLighting()) return;
         shell.StopPlayback();
-        var model = new EditorLightingViewModel(shell.Workspace.Session!.Lighting, lightController?.SelectedLightId);
+        if (environment is not null) shell.SynchronizePendingScrub();
+        var session = shell.Workspace.Session!;
+        var model = new EditorLightingViewModel(session.Lighting, lightController?.SelectedLightId);
         model.SetCreationCamera(this.FindControl<EditorViewportHost>("SceneViewport")!.LightCreationCamera);
-        if (!model.AddLight(kind)) { shell.OperationStatus = model.ValidationMessage; return; }
+        bool added = environment is null ? model.AddLight(kind) : model.AddEnvironmentFill(session, environment.ObjectId);
+        if (!added) { shell.OperationStatus = model.ValidationMessage; return; }
         if (!model.TryCreate(out var draft) || draft is null) { shell.OperationStatus = model.ValidationMessage; return; }
         _ = NavigateInspectorPage(EditorInspectorPage.Lighting);
         if (CommitInlineLighting(draft))
@@ -340,14 +363,17 @@ public partial class EditorWindow
             bool rotate = kind == SceneLightKind.Directional
                 || kind != SceneLightKind.Point && lightController?.RotateHandle == true;
             SetLightTransformMode(rotate);
-            shell.OperationStatus = draft.Snapshot.Lights.Single(light => light.Id == draft.SelectedLightId).Enabled
-                ? Text(kind switch
+            if (!draft.Snapshot.Lights.Single(light => light.Id == draft.SelectedLightId).Enabled)
+                shell.OperationStatus = Format("Mda.Text.Context.Lighting.AddedDisabledAtCapacity", SceneLightingSnapshot.MaxActiveLights);
+            else if (environment is not null)
+                shell.OperationStatus = Format("Mda.Text.Context.Lighting.EnvironmentFillAdded", environment.Name);
+            else
+                shell.OperationStatus = Text(kind switch
                 {
                     SceneLightKind.Directional => "Mda.Text.Context.Lighting.AddedDirectional",
                     SceneLightKind.Point => "Mda.Text.Context.Lighting.AddedPoint",
                     _ => "Mda.Text.Context.Lighting.AddedPositional"
-                })
-                : Format("Mda.Text.Context.Lighting.AddedDisabledAtCapacity", SceneLightingSnapshot.MaxActiveLights);
+                });
         }
     }
 

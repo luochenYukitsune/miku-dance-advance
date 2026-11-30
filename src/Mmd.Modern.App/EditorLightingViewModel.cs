@@ -136,11 +136,39 @@ public sealed partial class EditorLightingViewModel : INotifyPropertyChanged
     public bool AddLight(SceneLightKind kind)
     {
         if (!Enum.IsDefined(kind)) throw new ArgumentOutOfRangeException(nameof(kind));
+        return AddLight(EditorNativeLightItem.KindName(kind),
+            name => EditorLightPlacement.Create(Guid.NewGuid(), name, kind, creationCamera));
+    }
+
+    internal static bool IsEnvironmentFillTarget(SceneProjectSession session, Guid environmentId) =>
+        session.Actors.Any(actor => actor.ObjectId == environmentId && actor.Visible)
+        && session.GetModelPurpose(environmentId).Role == ModelRole.Environment;
+
+    public bool AddEnvironmentFill(SceneProjectSession session, Guid environmentId)
+    {
+        ArgumentNullException.ThrowIfNull(session);
+        if (!IsEnvironmentFillTarget(session, environmentId))
+        {
+            SetValidationError(Error("Mda.Text.Context.Lighting.EnvironmentFillRequiresEnvironment"));
+            return false;
+        }
+        string modelName = session.Objects.Single(item => item.Id == environmentId).Name;
+        return AddLight(Format("Mda.Text.Context.Lighting.EnvironmentFillName", modelName), name =>
+        {
+            var snapshot = session.CaptureRenderSnapshot([new SceneObjectRenderRequest(environmentId,
+                includeSourceGeometry: true, includeMaterialInputs: true)]);
+            var geometry = snapshot.SceneInputs[environmentId].SourceGeometry!;
+            return EditorLightPlacement.CreateEnvironmentFill(Guid.NewGuid(), name, creationCamera, environmentId,
+                geometry, snapshot.ObjectMaterialInputs[environmentId]);
+        });
+    }
+
+    private bool AddLight(string label, Func<string, NativeSceneLight> create)
+    {
         if (!CanAddLight) { SetValidationError(Error("最多支持 {0} 个附加光源，请先移除一个。", SceneLightingSnapshot.MaxLights)); return false; }
-        string label = EditorNativeLightItem.KindName(kind);
         int ordinal = 1;
         while (Lights.Any(light => light.Name == $"{label} {ordinal}")) ordinal++;
-        var created = EditorLightPlacement.Create(Guid.NewGuid(), $"{label} {ordinal}", kind, creationCamera);
+        var created = create($"{label} {ordinal}");
         var item = new EditorNativeLightItem(created with { Enabled = EnabledLightCount < SceneLightingSnapshot.MaxActiveLights });
         Lights.Add(item); SelectedLight = item; CollectionChanged(); ValidationMessage = "";
         return true;

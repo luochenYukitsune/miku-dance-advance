@@ -12,6 +12,30 @@ public sealed class IndoorSceneLightingTests
     private static readonly Dictionary<Guid, CharacterMorphChannels> Morphs = [];
 
     [Fact]
+    public void EnvironmentFillPicksTheWallThroughHiddenGeometryAndThroughTheTransparentPartOfACutout()
+    {
+        var vertices = new List<SceneVertex>();
+        foreach (float z in new[] { 2f, 4f, 8f })
+        {
+            vertices.Add(new(new(-1, -1, z), -Vector3.UnitZ, new(0, 0)));
+            vertices.Add(new(new(1, -1, z), -Vector3.UnitZ, new(1, 0)));
+            vertices.Add(new(new(0, 1, z), -Vector3.UnitZ, new(.5f, 1)));
+        }
+        var hidden = new SceneMaterial("hidden", 0, 3, Vector4.One, Vector3.Zero, Vector3.Zero, 1);
+        var scene = new SceneSnapshot(vertices.ToArray(), [0, 1, 2, 3, 4, 5, 6, 7, 8],
+            [hidden, hidden with { Name = "cutout", StartIndex = 3, DiffuseTexture = 0 }, hidden with { Name = "wall", StartIndex = 6 }],
+            [new SceneTexture("cutout", 2, 1, [255, 255, 255, 0, 255, 255, 255, 255])]);
+        var shown = new OriginalFrameMaterialFlags(false, false, false);
+        var off = shown with { SurfaceEnabled = false };
+        SceneCamera Camera(float x) => new(new(x, 0, 0), new(x, 0, 1), Vector3.UnitY, 2, .1f, 20);
+        Assert.True(scene.TryPickSurfaceDepth(Camera(-.25f), [off, shown, shown], OriginalTextureSampling.PointClamp, out float wall));
+        Assert.Equal(8f, wall);
+        Assert.True(scene.TryPickSurfaceDepth(Camera(.25f), [off, shown, shown], OriginalTextureSampling.PointClamp, out float cutout));
+        Assert.Equal(4f, cutout);
+        Assert.False(scene.TryPickSurfaceDepth(Camera(-.25f), [off, shown, off], OriginalTextureSampling.PointClamp, out _));
+    }
+
+    [Fact]
     public void SceneResponseSeparatesFixedPmxAmbientFromActualMainLightWithoutChangingAlpha()
     {
         var material = new SceneMaterial("explicit", 0, 3, new(.8f,.6f,.4f,.3f), new(.2f), new(.502f), 16);

@@ -38,4 +38,26 @@ internal static class EditorLightPlacement
         _ = camera.ViewProjection(1, 1);
         return camera;
     }
+
+    public static NativeSceneLight CreateEnvironmentFill(Guid id, string name, PmmCameraPose pose,
+        Guid environmentId, SceneSnapshot geometry, SceneObjectMaterialInputs materials)
+    {
+        var light = Create(id, name, SceneLightKind.Point, pose) with
+        {
+            Color = new(.90f, .95f, 1), Intensity = .23f, CastShadows = false,
+            Receivers = new(SceneLightReceiverMode.Include, [environmentId])
+        };
+        var camera = pose.CreateCamera();
+        if (!geometry.TryPickSurfaceDepth(camera, materials.MaterialFlags, materials.Profile.TextureSampling, out float depth))
+            return light;
+
+        var forward = Vector3.Normalize(camera.Target - camera.Eye);
+        float visibleHeight = camera.VerticalFovDegrees is { } fov
+            ? 2 * depth * MathF.Tan(fov * MathF.PI / 360) : camera.OrthographicHeight;
+        // Place the lamp on the viewer's side of the hit. Its aim distance follows the size
+        // of the framed patch at the wall, even when the orbit centre is on a foreground actor.
+        float aim = MathF.Min(visibleHeight * .15f, depth * .5f);
+        return light with { Position = camera.Eye + forward * (depth - aim),
+            Rotation = SceneLightAim.Arc(-Vector3.UnitZ, forward), Range = aim * 3, AimDistance = aim };
+    }
 }

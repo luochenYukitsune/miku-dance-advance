@@ -51,6 +51,56 @@ public sealed class EditorOutlineContextMenuTests : IAsyncDisposable
     }, Token);
 
     [Fact]
+    public async Task EnvironmentFillFromModelMenuTargetsOnlyTheRightClickedInstanceAndUndoesInOneStep() => await session.Dispatch(() =>
+    {
+        var window = CreateWindow(out var shell);
+        try
+        {
+            var actor = AddModel(shell, "actor");
+            var first = AddModel(shell, "platform", ModelRole.Environment);
+            var second = AddModel(shell, "platform", ModelRole.Environment);
+            shell.RefreshWorkspace(first);
+            Flush(window);
+            var list = window.FindControl<EditorModelBrowser>("ModelBrowserSurface")!.FindControl<ListBox>("ModelList")!;
+            const string action = "Mda.Text.Context.Lighting.AddEnvironmentFill";
+            ContextMenu MenuFor(Guid id) => OpenMenu(window, Assert.IsType<ListBoxItem>(
+                list.ContainerFromItem(shell.Browser.Models.Single(item => item.ObjectId == id))));
+            var characterMenu = MenuFor(actor);
+            Assert.DoesNotContain(characterMenu.Items.OfType<MenuItem>(), item => Equals(item.Header, EditorLocalization.Text(action)));
+            characterMenu.Close();
+            shell.Browser.SelectedModel = shell.Browser.Models.Single(item => item.ObjectId == first);
+            var menu = MenuFor(second);
+            Assert.Equal(second, shell.Browser.SelectedModel!.ObjectId);
+            var project = shell.Workspace.Session!;
+            shell.Browser.SelectedModel = shell.Browser.Models.Single(item => item.ObjectId == first);
+            FindItem(menu, action).RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+            menu.Close();
+            Assert.Empty(project.Lighting.Lights);
+            Choose(MenuFor(second), action);
+            var fill = Assert.Single(project.Lighting.Lights);
+            Assert.Equal(SceneLightKind.Point, fill.Kind);
+            Assert.True(fill.Enabled);
+            Assert.InRange(fill.Intensity, float.Epsilon, .3f);
+            Assert.False(fill.CastShadows);
+            Assert.Equal(SceneLightReceiverMode.Include, fill.Receivers!.Mode);
+            Assert.Equal(second, Assert.Single(fill.Receivers.ObjectIds));
+            var frame = project.CaptureRenderSnapshot().Scene;
+            Assert.Contains(frame.Materials, material => material.LightReceiverObjectId == second);
+            Assert.Contains(frame.Materials, material => material.LightReceiverObjectId == first);
+            Assert.Contains(frame.Materials, material => material.LightReceiverObjectId == actor);
+            Assert.All(frame.Materials, material =>
+                Assert.Equal(material.LightReceiverObjectId == second ? 1u : 0u, frame.Lighting!.ReceiverMask(material.LightReceiverObjectId)));
+            Assert.True(shell.Workspace.Undo());
+            Assert.Empty(project.Lighting.Lights);
+            Assert.Equal(3, project.Objects.Count);
+            Assert.True(shell.Workspace.Redo());
+            Assert.Equal(fill, Assert.Single(project.Lighting.Lights));
+            return true;
+        }
+        finally { Close(window, shell); }
+    }, Token);
+
+    [Fact]
     public async Task LightMenuKeepsSelectedRowsAndCommitsOnlyItsTargetsIncludingGroupMasks() => await session.Dispatch(() =>
     {
         var window = CreateWindow(out var shell);
@@ -242,12 +292,12 @@ public sealed class EditorOutlineContextMenuTests : IAsyncDisposable
         return window;
     }
 
-    private static Guid AddModel(EditorShellViewModel shell, string name)
+    private static Guid AddModel(EditorShellViewModel shell, string name, ModelRole role = ModelRole.Character)
     {
         var path = Path.Combine(Path.GetTempPath(), name + ".pmx");
         var model = MorphApplicationTests.Model([new PmxMorph { Name = "smile", EnglishName = "", Type = PmxMorphType.Position,
             ControlPanel = 3, PositionOffsets = [new(0, Vector3.UnitY)] }]);
-        return shell.Workspace.AddModel(path, EditorProjectWorkspace.CreateModelAsset(model, path, Token), ModelRole.Character);
+        return shell.Workspace.AddModel(path, EditorProjectWorkspace.CreateModelAsset(model, path, Token), role);
     }
 
     private static MenuItem FindItem(ContextMenu menu, string key) =>
