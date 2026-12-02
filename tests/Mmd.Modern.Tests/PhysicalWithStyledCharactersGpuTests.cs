@@ -79,6 +79,45 @@ public sealed class PhysicalWithStyledCharactersGpuTests
             "The styled foreground object must cast a shadow on the physical backdrop.");
     }
 
+    [Theory]
+    [InlineData("mmd", RenderPipelineMode.PathTracing)]
+    [InlineData("star-rail", RenderPipelineMode.PathTracing)]
+    [InlineData("mmd", RenderPipelineMode.ClusteredForward)]
+    public void AutomaticStageLightFollowsOcclusionAndProtectsCharacterMaterials(string styleId, RenderPipelineMode pipeline)
+    {
+        using var session = new D3D12FrameSession();
+        if (pipeline == RenderPipelineMode.PathTracing) RequireBackend(session, hardware: false);
+        var fixture = MarkCharacter(D3D12NativeLightTests.Fixture(), 0);
+        var surface = new OriginalStyleScene(fixture.Surface.Snapshot, fixture.Surface.Materials,
+            fixture.Surface.Profile with { LightAmbient = Vector3.Zero });
+        var stage = Guid.NewGuid();
+        var actor = Guid.NewGuid();
+        var lamp = D3D12NativeLightTests.Light(SceneLightKind.Spot) with { Color = Vector3.One };
+
+        int Red(SceneLightReceiverMode mode, bool shadows, D3D12CharacterMaterialRole role, Guid selected)
+        {
+            var light = lamp with { Receivers = new(mode, [selected]), CastShadows = shadows };
+            var frame = new OriginalFrameScene(surface, options: fixture.Options! with { PipelineMode = pipeline },
+                materials: fixture.Materials.Select((m, i) => m with { LightReceiverObjectId = i == 0 ? actor : stage }),
+                lighting: new SceneLightingSnapshot([light]));
+            if (pipeline == RenderPipelineMode.PathTracing) frame = Trace(frame, Mixed, hardware: false);
+            var styles = T8cTestHelpers.CreateDirectMap([styleId, "mmd"], [new(Role: role), new()]);
+            return Pixel(session.Capture(frame, Width, Height, surfaceStyles: styles), frame, Vector3.Zero)[0];
+        }
+
+        var body = D3D12CharacterMaterialRole.Body;
+        var auto = SceneLightReceiverMode.StageAndCharacters;
+        int excluded = Red(SceneLightReceiverMode.Include, false, body, stage);
+        int lit = Red(auto, false, body, stage);
+        int face = Red(auto, false, D3D12CharacterMaterialRole.Face, stage)
+            - Red(SceneLightReceiverMode.Include, false, D3D12CharacterMaterialRole.Face, stage);
+        Assert.True(lit > excluded && face < lit - excluded, $"excluded={excluded}, body={lit}, face increment={face}");
+        Assert.Equal(excluded, Red(auto, true, body, stage));
+        Assert.Equal(Red(SceneLightReceiverMode.Include, false, D3D12CharacterMaterialRole.Eye, stage),
+            Red(auto, false, D3D12CharacterMaterialRole.Eye, stage));
+        Assert.Equal(Red(SceneLightReceiverMode.Include, false, body, actor), Red(auto, false, body, actor));
+    }
+
     private static void RequireBackend(D3D12FrameSession session, bool hardware)
     {
         var capabilities = session.QueryRayGiCapabilities();

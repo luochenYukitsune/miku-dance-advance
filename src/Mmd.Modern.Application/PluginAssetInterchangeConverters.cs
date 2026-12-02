@@ -706,8 +706,8 @@ public static class PluginAssetInterchangeConverters
         var lights = pack.Lights.Select(static l =>
         {
             Guid id = l.Id == Guid.Empty ? Guid.NewGuid() : l.Id;
-            SceneLightParent? parent = l.ParentObjectId is { } objId && l.ParentBoneIndex is { } boneIdx
-                ? new SceneLightParent(objId, boneIdx)
+            SceneLightParent? parent = l.ParentObjectId is { } objId
+                ? new SceneLightParent(objId, l.ParentBoneIndex)
                 : null;
             SceneLightReceivers? receivers = l.ReceiverMode == SceneLightReceiverMode.All
                 ? null

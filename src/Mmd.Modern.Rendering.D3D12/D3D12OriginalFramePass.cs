@@ -418,7 +418,15 @@ public sealed partial class D3D12OriginalStyleRenderer
                         ? surfaceStyles!.EffectivePreserveDirectLightPalette(i, flags.PreserveDirectLightPalette)
                         : flags.PreserveDirectLightPalette);
                     diffuse.W = preserveDirect ? 1 : 0;
-                    commands.SetGraphicsRootConstantBufferView(nativeRoot, context.UploadConstants(new NativeMaterialConstants(info, diffuse)));
+                    // Only character materials opt into the soft stage response. An explicit receiver
+                    // still gets the full authored light, even if it is also in the automatic set.
+                    uint automaticMask = flags.PreserveDirectLightPalette && !flags.PhysicalStage
+                        ? ready.Native.AutomaticCharacterLights & ~info.ReceiverMask : 0;
+                    float responseScale = automaticMask == 0 ? 0
+                        : (surfaceStyles?.CharacterMaterials[i] ?? D3D12CharacterMaterialStyle.Untagged).StageLightResponse(material.Name);
+                    var materialLights = new NativeMaterialConstants(info, diffuse, responseScale > 0 ? automaticMask : 0,
+                        responseScale, Vector2.Zero);
+                    commands.SetGraphicsRootConstantBufferView(nativeRoot, context.UploadConstants(materialLights));
                 }
                 commands.SetGraphicsRootDescriptorTable(1, srvHeap.GetGPUDescriptorHandleForHeapStart().Offset(slotBase + (material.DiffuseTexture < 0 ? 0 : material.DiffuseTexture + 2), srvStride));
                 commands.SetGraphicsRootDescriptorTable(2, srvHeap.GetGPUDescriptorHandleForHeapStart().Offset(slotBase + (binding.SphereTexture < 0 ? 0 : binding.SphereTexture + 2), srvStride));

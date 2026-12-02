@@ -146,6 +146,7 @@ internal static partial class OriginalFrameShaders
         };
         cbuffer NativeLightConstants:register(b2) {
             uint4 NativeInfo; float4 NativeDiffuse;
+            uint AutomaticReceiverMask; float AutomaticResponse; float2 AutomaticPadding;
         };
         cbuffer NativeSharedLightConstants:register(b0,space1) {
             float4 NativeAtlasLayout;
@@ -301,9 +302,12 @@ internal static partial class OriginalFrameShaders
             float3 diffuse=NativeDiffuse.rgb*texel;
             if(Options.y==1) diffuse*=SphereMap.Sample(SelectedSampler,float2(.5*v.SphereProjection.x+.5,-.5*v.SphereProjection.y+.5)).rgb;
             float3 result=0;
+            float3 automaticIncident=0;
             if(NativeAtlasLayout.z>0) result=diffuse*NativeAtlasLayout.z;
             [loop] for(uint i=0;i<(uint)NativeInfo.x;i++) {
-                if((NativeInfo.y & (1u<<i))==0) continue;
+                uint bit=1u<<i;
+                bool explicitReceiver=(NativeInfo.y & bit)!=0;
+                if(!explicitReceiver && (AutomaticReceiverMask & bit)==0) continue;
                 NativeLight source=NativeLights[i];
                 [loop] for(uint sample=0;sample<(source.PositionKind.w==3?4u:1u);sample++) {
                 NativeLight light=NativeSample(source,sample);
@@ -316,8 +320,14 @@ internal static partial class OriginalFrameShaders
                 float toon=NATIVE_LIGHT_RESPONSE(v,n,l);
                 if(toon<=0 || attenuation<=0) continue;
                 float visibility=NativeVisibility(i,light,v.WorldPosition,n,l,worldDx,worldDy,sample);
-                result+=diffuse*light.ColorIntensity.rgb*(light.ColorIntensity.w*attenuation*toon*visibility);
+                if(explicitReceiver) result+=diffuse*light.ColorIntensity.rgb*(light.ColorIntensity.w*attenuation*toon*visibility);
+                else automaticIncident+=light.ColorIntensity.rgb*(light.ColorIntensity.w*attenuation*toon*visibility);
                 }
+            }
+            if(AutomaticReceiverMask!=0) {
+                // Compress the combined irradiance before applying albedo so strong lights retain the material's color.
+                float peak=max(automaticIncident.x,max(automaticIncident.y,automaticIncident.z));
+                result+=saturate(diffuse)*(automaticIncident/(1+peak))*AutomaticResponse;
             }
             return result;
         }

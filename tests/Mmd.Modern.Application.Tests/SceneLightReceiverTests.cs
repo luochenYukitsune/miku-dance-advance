@@ -31,11 +31,13 @@ public sealed class SceneLightReceiverTests
         Assert.Throws<ArgumentException>(() => new SceneLightReceivers(SceneLightReceiverMode.All, [a]));
     }
 
-    [Fact]
-    public void MaterialMasksFollowContributingLightOrderThroughGroupsAndIncludeBitThirtyOne()
+    [Theory]
+    [InlineData(SceneLightReceiverMode.Include)]
+    [InlineData(SceneLightReceiverMode.StageAndCharacters)]
+    public void MaterialMasksFollowContributingLightOrderThroughGroupsAndIncludeBitThirtyOne(SceneLightReceiverMode mode)
     {
         var a = Guid.NewGuid(); var b = Guid.NewGuid(); var group = new SceneLightGroup(Guid.NewGuid(), "off", false);
-        var lights = Enumerable.Range(0, 32).Select(index => Light(new(SceneLightReceiverMode.Include, [index == 31 ? b : a]))).ToArray();
+        var lights = Enumerable.Range(0, 32).Select(index => Light(new(mode, [index == 31 ? b : a]))).ToArray();
         var snapshot = new SceneLightingSnapshot(new[] { Light() with { GroupId = group.Id }, Light() with { Intensity = 0, Enabled = false } }.Concat(lights), [group]);
         Assert.Equal(0x7fffffffu, snapshot.ReceiverMask(a)); Assert.Equal(0x80000000u, snapshot.ReceiverMask(b));
         Assert.Equal(0u, snapshot.ReceiverMask(null));
@@ -46,12 +48,22 @@ public sealed class SceneLightReceiverTests
     [InlineData(SceneLightReceiverMode.All)]
     [InlineData(SceneLightReceiverMode.Include)]
     [InlineData(SceneLightReceiverMode.Exclude)]
+    [InlineData(SceneLightReceiverMode.StageAndCharacters)]
     public void SidecarRoundTripAndLegacyVersionGuardsPreserveReceiverSelection(SceneLightReceiverMode mode)
     {
         var receivers = new SceneLightReceivers(mode, mode == SceneLightReceiverMode.All ? [] : [Guid.NewGuid()]);
         var editor = new SceneLightingEditor(); editor.Add(Light(receivers));
         string json = editor.SerializeSidecar(); var restored = new SceneLightingEditor();
         Assert.True(restored.TryLoadSidecar(json, out var error), error); Assert.Equal(editor.Lights, restored.Lights);
+        var document = JsonNode.Parse(json)!;
+        Assert.Equal(mode.ToString(), document["lights"]![0]!["receivers"]!["mode"]!.GetValue<string>());
+        if (mode == SceneLightReceiverMode.StageAndCharacters)
+        {
+            Assert.Equal(SceneLightingEditor.StageAndCharactersSidecarVersion, document["version"]!.GetValue<int>());
+            document["version"] = SceneLightingEditor.PhysicalStageSidecarVersion;
+            Assert.False(restored.TryLoadSidecar(document.ToJsonString(), out error));
+            Assert.Equal(editor.Lights, restored.Lights);
+        }
         for (int version = 1; version <= 3; version++)
         {
             var old = JsonNode.Parse(json)!; old["version"] = version;

@@ -15,7 +15,7 @@ internal readonly struct D3D12ViewMaterialStyleTable
         pipelineIds = new string[count];
         Array.Fill(pipelineIds, D3D12SurfaceStyleMap.DefaultStyleId);
         materials = new D3D12CharacterMaterialStyle[count];
-        Array.Fill(materials, new D3D12CharacterMaterialStyle());
+        Array.Fill(materials, D3D12CharacterMaterialStyle.Untagged);
         roles = new D3D12CharacterMaterialRole[count];
     }
 

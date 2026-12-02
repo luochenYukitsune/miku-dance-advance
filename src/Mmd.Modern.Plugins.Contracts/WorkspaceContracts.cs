@@ -25,7 +25,9 @@ public enum NativeLightReceiverMode
 {
     All = 0,
     Include = 1,
-    Exclude = 2
+    Exclude = 2,
+    /// <summary>Directly lights the selected models and provides subdued lighting on Modern stylized characters.</summary>
+    StageAndCharacters = 3
 }
 
 /// <summary>Physics solver backend selected in project settings.</summary>

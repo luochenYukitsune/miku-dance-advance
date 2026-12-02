@@ -51,17 +51,19 @@ public sealed class SceneProjectStoreTests
         Assert.Equal(composition.Objects[0].Position, loaded.Composition.Objects[0].Position);
     }
 
-    [Fact]
-    public void ReceiverLayoutKeepsStableInstanceIdsAndRejectsLegacyOrUnknownTargetMetadataBeforeLoading()
+    [Theory]
+    [InlineData(SceneLightReceiverMode.Exclude, SceneProjectStore.LightingFalloffVersion)]
+    [InlineData(SceneLightReceiverMode.StageAndCharacters, SceneProjectStore.StageAndCharactersVersion)]
+    public void ReceiverLayoutKeepsStableInstanceIdsAndRejectsLegacyOrUnknownTargetMetadataBeforeLoading(SceneLightReceiverMode mode, int expectedVersion)
     {
         var target = composition.Objects[1].Id;
-        var light = lighting.Lights[0] with { Receivers = new(SceneLightReceiverMode.Exclude, [target]) };
+        var light = lighting.Lights[0] with { Receivers = new(mode, [target]) };
         lighting.Update(light);
         var json = SceneProjectStore.Serialize(ProjectPath, composition, lighting);
-        Assert.Equal(SceneProjectStore.LightingFalloffVersion, JsonNode.Parse(json)!["version"]!.GetValue<int>());
+        Assert.Equal(expectedVersion, JsonNode.Parse(json)!["version"]!.GetValue<int>());
         var reopened = SceneProjectStore.Prepare(json, ProjectPath, (_, _) => frame, TestContext.Current.CancellationToken);
         Assert.Equal(light, Assert.Single(reopened.Lighting.Lights));
-        foreach (int version in Enumerable.Range(1, 6))
+        foreach (int version in Enumerable.Range(1, mode == SceneLightReceiverMode.StageAndCharacters ? expectedVersion - 1 : 6))
         {
             var forged = JsonNode.Parse(json)!; forged["version"] = version;
             Assert.Throws<System.Text.Json.JsonException>(() => SceneProjectStore.Prepare(forged.ToJsonString(), ProjectPath,

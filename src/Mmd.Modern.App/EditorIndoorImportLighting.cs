@@ -55,7 +55,7 @@ internal static class EditorIndoorImportLighting
         SceneLightingSnapshot.MaxLights - existing.Lights.Count,
         SceneLightingSnapshot.MaxActiveLights - existing.EffectiveLights.Count(light => light.Enabled));
 
-    // A newly created object cannot already be a member of an Include or Exclude list.
+    // A newly created object cannot already be a member of any authored receiver list.
     internal static int DefaultPhysicalStageCount(SceneLightingSnapshot existing)
         => PhysicalStageCapacity(existing) > 0 && existing.ReceiverMask(null) == 0 ? 1 : 0;
 
@@ -90,7 +90,8 @@ internal static class EditorIndoorImportLighting
         float far = MathF.Max(1, span.Y * 1.01f);
         if (!float.IsFinite(far) || focus.Y + 1 == focus.Y || focus.Y - 1 == focus.Y) return [];
         var label = EditorLocalization.Text("Mda.Text.Context.Room.PhysicalStageLightName");
-        var receivers = new SceneLightReceivers(SceneLightReceiverMode.Include, [objectId]);
+        var receivers = new SceneLightReceivers(requestedCount.HasValue
+            ? SceneLightReceiverMode.Include : SceneLightReceiverMode.StageAndCharacters, [objectId]);
         var rotation = Quaternion.CreateFromAxisAngle(Vector3.UnitX, -MathF.PI / 2);
 
         // Probe each cell separately so neighbouring rooms can have different ceiling heights.

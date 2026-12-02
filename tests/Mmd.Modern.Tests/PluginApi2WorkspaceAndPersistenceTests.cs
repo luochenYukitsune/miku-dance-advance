@@ -153,7 +153,8 @@ public sealed class PluginApi2WorkspaceAndPersistenceTests : IDisposable
             tx.RenameModel(modelId, "HeroRenamed");
             tx.SetModelTransform(modelId, new Vector3(1, 2, 3), Quaternion.Identity, 1.5f);
             createdLightId = tx.AddNativeLight(new NativeLightSnapshot(
-                Guid.Empty, "KeyLight", NativeLightKind.Point, new Vector3(0, 5, 0), Quaternion.Identity, Vector3.One));
+                Guid.Empty, "KeyLight", NativeLightKind.Point, new Vector3(0, 5, 0), Quaternion.Identity, Vector3.One,
+                ReceiverMode: NativeLightReceiverMode.StageAndCharacters, ReceiverObjectIds: [modelId]));
             tx.SetPostProcessStack([new PostProcessEntryConfig("fx.vignette", true)]);
             tx.SetSkyEnvironment(new SkyEnvironmentConfig(true, "sky.studio"));
             tx.RegisterBoneKeyframes(modelId, [new BoneKeyframeData("root", 10, new Vector3(0, 1, 0), Quaternion.Identity)]);
@@ -171,7 +172,11 @@ public sealed class PluginApi2WorkspaceAndPersistenceTests : IDisposable
         Assert.Equal("HeroRenamed", afterSnap.Scene.Models[0].Name);
         Assert.Equal(new Vector3(1, 2, 3), afterSnap.Scene.Models[0].Position);
         Assert.Single(afterSnap.Scene.NativeLights);
-        Assert.Equal(createdLightId, afterSnap.Scene.NativeLights[0].Id);
+        var keyLight = afterSnap.Scene.NativeLights[0];
+        Assert.Equal(createdLightId, keyLight.Id);
+        Assert.Equal(NativeLightReceiverMode.StageAndCharacters, keyLight.ReceiverMode);
+        Assert.Equal(modelId, Assert.Single(keyLight.ReceiverObjectIds!));
+        Assert.Equal(SceneLightReceiverMode.StageAndCharacters, Assert.Single(workspace.Session!.Lighting.Lights).Receivers!.Mode);
         Assert.Single(afterSnap.Scene.PostProcessStack);
         Assert.True(afterSnap.Scene.SkyEnvironment.Enabled);
 

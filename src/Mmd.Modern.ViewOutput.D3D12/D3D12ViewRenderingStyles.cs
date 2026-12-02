@@ -631,7 +631,7 @@ public static class D3D12ViewRenderingStyles
             var styleIds = new string[totalMaterials];
             Array.Fill(styleIds, D3D12SurfaceStyleMap.DefaultStyleId);
             var materialStyles = new D3D12CharacterMaterialStyle[totalMaterials];
-            Array.Fill(materialStyles, new D3D12CharacterMaterialStyle());
+            Array.Fill(materialStyles, D3D12CharacterMaterialStyle.Untagged);
             var stylizedRoles = Array.AsReadOnly(new D3D12CharacterMaterialRole[totalMaterials]);
             var created = new D3D12SurfaceStyleMap(styleIds, materialStyles, effectiveCatalog)
             {

@@ -34,10 +34,13 @@ public sealed class EditorLightReceiverInspectorTests : IAsyncDisposable
             Check("Actor"); Assert.Equal(new[] { a }, accepted.Receivers.ObjectIds);
             inspector.FindControl<TextBox>("LightReceiverSearch")!.Text = "Room"; Pump();
             Check("Room"); Assert.Equal(2, accepted.Receivers.ObjectIds.Count);
+            Choose(SceneLightReceiverMode.StageAndCharacters);
+            Assert.Equal(SceneLightReceiverMode.StageAndCharacters, accepted.Receivers.Mode);
+            Assert.True(accepted.Receivers.Affects(a)); Assert.True(accepted.Receivers.Affects(b));
             Choose(SceneLightReceiverMode.Exclude); Assert.Equal(2, accepted.Receivers.ObjectIds.Count);
             Assert.False(accepted.Receivers.Affects(a)); Assert.False(accepted.Receivers.Affects(b));
-            Assert.True(inspector.TryCommit()); Assert.Equal(4, commits);
-            Choose(SceneLightReceiverMode.All); Assert.Null(accepted.Receivers); Assert.Equal(5, commits);
+            Assert.True(inspector.TryCommit()); Assert.Equal(5, commits);
+            Choose(SceneLightReceiverMode.All); Assert.Null(accepted.Receivers); Assert.Equal(6, commits);
             inspector.ViewModel!.SelectedLight!.Intensity = 2; Assert.True(inspector.TryCommit());
             Assert.Null(accepted.Receivers); Assert.Equal(2, accepted.Intensity);
             return true;
@@ -122,10 +125,12 @@ public sealed class EditorLightReceiverInspectorTests : IAsyncDisposable
         }
     }, TestContext.Current.CancellationToken);
 
-    [Fact]
-    public async Task RecoveryJsonRetainsImmutableReceiverSelectionsAndPendingParameters() => await session.Dispatch(() =>
+    [Theory]
+    [InlineData(SceneLightReceiverMode.Include)]
+    [InlineData(SceneLightReceiverMode.StageAndCharacters)]
+    public async Task RecoveryJsonRetainsImmutableReceiverSelectionsAndPendingParameters(SceneLightReceiverMode mode) => await session.Dispatch(() =>
     {
-        var id = Guid.NewGuid(); var light = Light() with { Receivers = new(SceneLightReceiverMode.Include, [id]), Parent = new(id, 0) };
+        var id = Guid.NewGuid(); var light = Light() with { Receivers = new(mode, [id]), Parent = new(id, 0) };
         var inspector = Inspector(light, id, Guid.NewGuid());
         inspector.ViewModel!.SelectedLight!.Intensity = 7;
         var state = EditorRecoverySessionState.Capture(new(), new(), []) with

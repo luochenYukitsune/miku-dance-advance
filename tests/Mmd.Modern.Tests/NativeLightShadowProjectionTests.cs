@@ -75,7 +75,7 @@ public sealed class NativeLightShadowProjectionTests
         Assert.Equal(16 + 32 * 80 + 768 * 64, Marshal.SizeOf<D3D12OriginalStyleRenderer.NativeFrameConstants>());
         Assert.Equal(16, Marshal.OffsetOf<D3D12OriginalStyleRenderer.NativeFrameConstants>("Lights").ToInt32());
         Assert.Equal(16 + 32 * 80, Marshal.OffsetOf<D3D12OriginalStyleRenderer.NativeFrameConstants>("Matrices").ToInt32());
-        Assert.Equal(32, Marshal.SizeOf<D3D12OriginalStyleRenderer.NativeMaterialConstants>());
+        Assert.Equal(48, Marshal.SizeOf<D3D12OriginalStyleRenderer.NativeMaterialConstants>());
         Assert.InRange(Marshal.SizeOf<D3D12OriginalStyleRenderer.NativeFrameConstants>(), 1, 65536);
     }
 

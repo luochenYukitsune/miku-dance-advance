@@ -1059,6 +1059,7 @@
     "Mda.Text.Context.Lighting.Presets.Heading": "Modern-only portable static lighting preset tools in the right rail.",
     "Mda.Text.Context.Lighting.Presets.PortraitSoft": "Built-in portrait soft-light starting rig, not a guarantee for any model.",
     "Mda.Text.Context.Lighting.AddEnvironmentFill": "Create a fill light for the selected environment model.",
+    "Mda.Text.Context.Lighting.ReceiversStageAndCharacters": "Receiver option for direct lighting on checked models and subdued character lighting in Modern mixed scenes.",
     "Mda.Text.Context.Lighting.EnvironmentFillName": "Name of the light linked to the selected environment model.",
     "Mda.Text.Context.Lighting.EnvironmentFillRequiresEnvironment": "A visible environment model is required to place a fill light.",
     "Mda.Text.Context.Lighting.EnvironmentFillAdded": "Confirms which environment model receives the new fill light.",

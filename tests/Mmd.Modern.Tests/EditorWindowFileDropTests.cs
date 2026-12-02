@@ -234,6 +234,8 @@ public sealed class EditorWindowFileDropTests : IAsyncDisposable
                     Assert.All(added, light =>
                     {
                         Assert.Equal(shell.Browser.SelectedModel!.ObjectId, light.Parent!.ObjectId);
+                        Assert.Equal(SceneLightReceiverMode.StageAndCharacters, light.Receivers!.Mode);
+                        Assert.Equal(light.Parent.ObjectId, Assert.Single(light.Receivers.ObjectIds));
                         Assert.True(float.IsFinite(light.Intensity) && light.Intensity > 0);
                     });
                 }
@@ -319,6 +321,7 @@ public sealed class EditorWindowFileDropTests : IAsyncDisposable
                 Assert.All(lighting.Lights.Skip(existingCount), light =>
                 {
                     Assert.Equal(6.25f, light.Intensity);
+                    Assert.Equal(SceneLightReceiverMode.Include, light.Receivers!.Mode);
                     Assert.Equal(shell.Browser.SelectedModel!.ObjectId, light.Parent!.ObjectId);
                 });
                 if (requestedCount > 1)

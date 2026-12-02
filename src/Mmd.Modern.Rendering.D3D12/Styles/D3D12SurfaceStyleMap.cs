@@ -57,7 +57,7 @@ public sealed class D3D12SurfaceStyleMap
             material is { PmxMaterialTreatment: { } treatment }
                 ? material with { PmxMaterialTreatment = treatment with { } }
                 : material).ToArray()
-            ?? Enumerable.Repeat(new D3D12CharacterMaterialStyle(), ids.Length).ToArray());
+            ?? Enumerable.Repeat(D3D12CharacterMaterialStyle.Untagged, ids.Length).ToArray());
 
         RegisteredStyles = registeredStyles is null
             ? new ReadOnlyDictionary<string, D3D12PluginStyleRegistration>(new Dictionary<string, D3D12PluginStyleRegistration>(StringComparer.Ordinal))

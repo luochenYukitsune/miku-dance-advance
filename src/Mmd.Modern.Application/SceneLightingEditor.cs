@@ -19,6 +19,7 @@ public sealed class SceneLightingEditor
 {
     public const int SidecarVersion = 7;
     public const int PhysicalStageSidecarVersion = 8;
+    public const int StageAndCharactersSidecarVersion = 9;
     private sealed record State(SceneLightingSnapshot Lighting, Guid? SelectedId, ReadOnlyDictionary<string, ModelPurpose> Roles);
     private State state = new(SceneLightingSnapshot.Empty, null, new(new Dictionary<string, ModelPurpose>(StringComparer.Ordinal)));
     private State? editStart;
@@ -225,7 +226,8 @@ public sealed class SceneLightingEditor
 
     public string SerializeSidecar() => JsonSerializer.Serialize(new SidecarDocument
     {
-        Version = ModelRoles.Values.Any(p => p.PhysicalStage) ? PhysicalStageSidecarVersion : SidecarVersion,
+        Version = Lights.Any(light => light.Receivers?.Mode == SceneLightReceiverMode.StageAndCharacters) ? StageAndCharactersSidecarVersion
+            : ModelRoles.Values.Any(p => p.PhysicalStage) ? PhysicalStageSidecarVersion : SidecarVersion,
         Lights = Lights.Select(LightData.From).ToArray(),
         Groups = Groups.Select(GroupData.From).ToArray(),
         Settings = Settings == SceneLightingSettings.Default ? null : SettingsData.From(Settings),
@@ -242,7 +244,7 @@ public sealed class SceneLightingEditor
             ArgumentNullException.ThrowIfNull(json);
             var document = JsonSerializer.Deserialize<SidecarDocument>(json, JsonOptions)
                 ?? throw new JsonException("The lighting sidecar must be a JSON object.");
-            if (document.Version is not (1 or 2 or 3 or 4 or 5 or 6 or SidecarVersion or PhysicalStageSidecarVersion))
+            if (document.Version is not (1 or 2 or 3 or 4 or 5 or 6 or SidecarVersion or PhysicalStageSidecarVersion or StageAndCharactersSidecarVersion))
                 throw new JsonException($"Unsupported lighting sidecar version {document.Version}.");
             if (document.Version < 6 && document.HasSettingsField)
                 throw new JsonException("Global lighting settings require lighting sidecar version 6.");
@@ -252,6 +254,8 @@ public sealed class SceneLightingEditor
                 throw new JsonException("Lights and modelRoles arrays are required.");
             if (document.Version >= 2 && document.Groups is null)
                 throw new JsonException("The groups array is required in lighting sidecar version 2 or later.");
+            if (document.Version < StageAndCharactersSidecarVersion && document.Lights.Any(light => light?.Receivers?.Mode == SceneLightReceiverMode.StageAndCharacters))
+                throw new JsonException("StageAndCharacters light receivers require lighting sidecar version 9.");
             if (document.Version < 5 && document.Lights.Any(data => data?.HasAreaSizeField == true || data?.Kind == SceneLightKind.Area))
                 throw new JsonException("Area lights and dimensions require lighting sidecar version 5.");
             if (document.Version < 3 && document.Lights.Any(data => data?.HasParentField == true))
