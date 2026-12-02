@@ -14,11 +14,11 @@ public sealed class VmdSceneTracksTests
       Distance = -10 - value, ViewAngle = (uint)(30 + value), Perspective = perspective, Interpolation = curve ?? Linear() };
 
     [Fact]
-    public void SixOutgoingCameraCurvesUseVmdByteOrderAndKeepRawCoordinates()
+    public void DestinationCameraCurvesUseVmdByteOrderAndKeepRawCoordinates()
     {
         byte[] curves = Linear();
         curves[0] = 0; curves[1] = 127; curves[2] = 127; curves[3] = 127;
-        var tracks = new VmdSceneTracks(new() { CameraKeyframes = [Camera(0, 0, false, curves), Camera(10, 10)] });
+        var tracks = new VmdSceneTracks(new() { CameraKeyframes = [Camera(0, 0, false), Camera(10, 10, curve: curves)] });
         var pose = tracks.CameraAt(5)!.Value;
         float expected = (float)new BezierCurve(0, 1, 1, 1).Evaluate(.5);
         Assert.Equal(10 * expected, pose.LookAt.X, 5);
@@ -27,6 +27,22 @@ public sealed class VmdSceneTracksTests
         Assert.Equal(35, pose.Fov, 5); Assert.False(pose.Perspective);
         Assert.True(tracks.CameraAt(10)!.Value.Perspective);
         Assert.Equal(10u, tracks.DurationFrames);
+    }
+
+    [Fact]
+    public void DistanceBetweenDifferentCameraCurvesMatchesMmd932()
+    {
+        // The 9.32 camera panel displays 35.66 at frame 33 for these distance keys.
+        // Applying frame 24's curve instead produces 35.47.
+        byte[] first = Linear(), second = Linear();
+        new byte[] { 59, 113, 14, 89 }.CopyTo(first, 16);
+        new byte[] { 52, 113, 16, 93 }.CopyTo(second, 16);
+        var tracks = new VmdSceneTracks(new() { CameraKeyframes =
+        [
+            new() { Frame = 24, Distance = -34, ViewAngle = 32, Interpolation = first },
+            new() { Frame = 42, Distance = -39, ViewAngle = 35, Interpolation = second }
+        ] });
+        Assert.Equal(-35.66f, tracks.CameraAt(33)!.Value.Distance, 2);
     }
 
     [Fact]

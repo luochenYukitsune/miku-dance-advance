@@ -85,6 +85,10 @@ public sealed partial class EditorProjectWorkspace
     /// <summary>Registers all prepared actor/scene drafts as one undoable project transaction.</summary>
     public void CommitDraftMotions(IReadOnlyDictionary<Guid, VmdMotion> motions, VmdMotion? sceneMotion,
         uint cameraFrame = 0, PmmCameraPose? cameraPose = null)
+        => CommitDraftMotions(motions, sceneMotion, cameraFrame, cameraPose, registerSelfShadowDraft: false);
+
+    internal void CommitDraftMotions(IReadOnlyDictionary<Guid, VmdMotion> motions, VmdMotion? sceneMotion,
+        uint cameraFrame, PmmCameraPose? cameraPose, bool registerSelfShadowDraft)
     {
         var source = Session ?? throw new InvalidOperationException(EditorLocalization.Text("请先载入模型。"));
         var authored = source.CaptureAuthoredContent();
@@ -103,6 +107,9 @@ public sealed partial class EditorProjectWorkspace
         var applyClearSceneDrafts = (clearCamera || clearLight) && HostBridge is not null
             ? HostBridge.PrepareClearSceneDrafts(clearCamera, clearLight)
             : null;
+        var applyClearShadow = registerSelfShadowDraft && HostBridge?.CaptureSelfShadowDraft() is { } shadow
+            ? HostBridge.PrepareSelfShadowDraft(shadow, clearDraft: true)
+            : null;
         Action<bool>? postRefresh = null;
         Edit(edit =>
         {
@@ -112,9 +119,10 @@ public sealed partial class EditorProjectWorkspace
             if (cameraPose is { } camera && edit.PmmControls is { } controls)
                 edit.PmmControls = controls.WithCameraParent(cameraFrame,
                     RegisteredCamera(sceneAsset?.Motion, cameraFrame, camera));
-        }, null, postRefreshDraftHistory: applyClearSceneDrafts is null ? null : undoing => postRefresh?.Invoke(undoing));
-        if (applyClearSceneDrafts is not null)
-            postRefresh = applyClearSceneDrafts();
+        }, null, postRefreshDraftHistory: applyClearSceneDrafts is null && applyClearShadow is null
+            ? null : undoing => postRefresh?.Invoke(undoing));
+        postRefresh = applyClearSceneDrafts?.Invoke();
+        postRefresh += applyClearShadow?.Invoke();
     }
 
     /// <summary>Bindings whose complete authored motion needs an explicit VMD model header before

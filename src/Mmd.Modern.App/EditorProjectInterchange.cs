@@ -467,6 +467,31 @@ public static class EditorProjectInterchange
             MorphNameCandidates = targetModel?.Morphs.Select(morph => morph.Name).Distinct(StringComparer.Ordinal).ToArray()
         });
 
+    internal static bool HasSceneKeys(VmdMotion motion) =>
+        motion.CameraKeyframes.Count != 0 || motion.LightKeyframes.Count != 0 || motion.SelfShadowKeyframes.Count != 0;
+
+    internal static bool IsStandaloneSceneMotion(VmdMotion motion) =>
+        HasSceneKeys(motion) && motion.BoneKeyframes.Count == 0 && motion.MorphKeyframes.Count == 0 && motion.IkKeyframes.Count == 0;
+
+    // An imported channel replaces that channel as a unit. Omitted channels and records
+    // already retained in the scene asset survive a camera-only import.
+    internal static VmdMotion MergeSceneVmd(VmdMotion? current, VmdMotion imported)
+    {
+        if (!HasSceneKeys(imported)) throw new InvalidDataException(EditorLocalization.Text("Mda.Text.SceneVmd.NoTracks"));
+        return new()
+        {
+            ModelName = current?.ModelName ?? "カメラ・照明", OriginalModelName = current?.OriginalModelName,
+            BoneKeyframes = current?.BoneKeyframes ?? [], MorphKeyframes = current?.MorphKeyframes ?? [],
+            IkKeyframes = current?.IkKeyframes ?? [],
+            CameraKeyframes = imported.CameraKeyframes.Count > 0 ? imported.CameraKeyframes : current?.CameraKeyframes ?? [],
+            LightKeyframes = imported.LightKeyframes.Count > 0 ? imported.LightKeyframes : current?.LightKeyframes ?? [],
+            SelfShadowKeyframes = imported.SelfShadowKeyframes.Count > 0 ? imported.SelfShadowKeyframes : current?.SelfShadowKeyframes ?? []
+        };
+    }
+
+    internal static void ExportSceneVmd(string path, VmdMotion motion, CancellationToken token = default)
+        => ExportVmd(path, MergeSceneVmd(null, motion), token: token);
+
     /// <summary>Returns named records for the existing MotionEditor.PrepareRegister conflict and Undo transaction.</summary>
     public static VmdMotion PrepareVpd(string path, PmxModel model, uint frame,
         VpdReadOptions? options = null, CancellationToken token = default)

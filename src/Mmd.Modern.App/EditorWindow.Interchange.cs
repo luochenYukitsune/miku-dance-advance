@@ -131,6 +131,32 @@ public partial class EditorWindow
         return committed;
     }
 
+    private async void ImportSceneMotion(object? sender, RoutedEventArgs args)
+        => await ImportMotionAsync(null, sceneOnly: true);
+
+    private async void ExportSceneMotion(object? sender, RoutedEventArgs args)
+    {
+        if (_shell is not { IsBusy: false, HasProject: true } shell) return;
+        if (!await CheckPoseDraftsAsync(preserveModelDrafts: true, includeSelfShadowDraft: true)) return;
+        var session = shell.Workspace.Session!;
+        var motion = session.CaptureAuthoredContent().SceneMotion?.Motion;
+        if (motion is null || !EditorProjectInterchange.HasSceneKeys(motion))
+        {
+            await ShowErrorAsync(new InvalidOperationException(Text("Mda.Text.SceneVmd.NoTracks")));
+            return;
+        }
+        if (motion.CameraKeyframes.Count > 0 && session.PmmControls?.HasRegisteredCameraParent == true
+            && !await EditorDialogs.ConfirmAsync(this, Text("Mda.Text.SceneVmd.Export"),
+                Text("Mda.Text.SceneVmd.ExportParent"), Text("Mda.Text.SceneVmd.UseLocal"))) return;
+        var file = await StorageProvider.SaveFilePickerAsync(new() { Title = Text("Mda.Text.SceneVmd.Export"),
+            DefaultExtension = "vmd", SuggestedFileName = "camera.vmd", ShowOverwritePrompt = true,
+            FileTypeChoices = [new("VMD") { Patterns = ["*.vmd"] }] });
+        if (file?.TryGetLocalPath() is { } path && ReferenceEquals(session, shell.Workspace.Session)
+            && ReferenceEquals(motion, session.CaptureAuthoredContent().SceneMotion?.Motion))
+            await ExecuteAsync(Text("Mda.Text.SceneVmd.Export"), token =>
+                Task.Run(() => EditorProjectInterchange.ExportSceneVmd(path, motion, token), token));
+    }
+
     private async void ExportMotion(object? sender, RoutedEventArgs args)
     {
         if (_shell is not { IsBusy: false } shell || shell.Browser.SelectedModel is not { } selected) return;

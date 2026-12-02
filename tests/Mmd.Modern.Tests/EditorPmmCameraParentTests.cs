@@ -35,6 +35,7 @@ public sealed class EditorPmmCameraParentTests : IDisposable
         var inspector = new EditorSceneInspectorViewModel { SceneSelectionIndex = 1 };
         inspector.SetPmmCameraContext(candidate.Session);
         inspector.SetSceneMotion(candidate.Session.CaptureAuthoredContent().SceneMotion);
+        Assert.True(candidate.Session.PmmControls!.HasRegisteredCameraParent);
         Assert.True(inspector.HasCameraParent);
         Assert.Equal(Assert.Single(candidate.Session.Objects).Name, inspector.CameraParentObject);
         Assert.Equal("root", inspector.CameraParentBone);

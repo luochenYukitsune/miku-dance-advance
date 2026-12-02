@@ -272,6 +272,7 @@ public sealed partial class EditorShellViewModel : IWorkspaceHostBridge
 
     Func<Action<bool>> IWorkspaceHostBridge.PrepareSelfShadowDraft(SelfShadowSnapshot pose, bool clearDraft)
     {
+        int draftFrame = CurrentFrame;
         var beforePose = SceneInspector.SelfShadowPose;
         bool beforeHasDraft = SceneInspector.HasSelfShadowDraft;
         var afterPose = new VmdSelfShadowPose(pose.Mode, pose.Distance);
@@ -284,6 +285,7 @@ public sealed partial class EditorShellViewModel : IWorkspaceHostBridge
 
             return undoing =>
             {
+                if (CurrentFrame != draftFrame) return;
                 if (undoing)
                 {
                     if (beforeHasDraft) SceneInspector.SetSelfShadowDraft(beforePose);

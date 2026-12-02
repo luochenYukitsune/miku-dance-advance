@@ -16,19 +16,28 @@ public partial class EditorWindow
         if (shell.Workspace.Motions.Any(actor => actor.ObjectId == selected.ObjectId)) shell.Workspace.RemoveModel(selected.ObjectId);
     }
 
-    private async Task<bool> CheckPoseDraftsAsync(bool preserveModelDrafts = false, bool preserveLoneLightDraft = false)
+    internal async Task<bool> CheckPoseDraftsAsync(bool preserveModelDrafts = false, bool preserveLoneLightDraft = false,
+        bool includeSelfShadowDraft = false)
     {
         if (_shell is not { } shell) return false;
         if (Mmd.Modern.App.Controls.EditorNumericUpDown.HasInvalidInputs(this))
         { await ShowErrorAsync(new InvalidOperationException(Text("请先修正标出的输入值，再应用设置。"))); return false; }
         if ((!shell.Animation.HasAnyDraft || preserveModelDrafts) && !shell.SceneInspector.HasCameraDraft
-            && (!shell.SceneInspector.HasLightDraft || preserveLoneLightDraft)) return true;
+            && (!shell.SceneInspector.HasLightDraft || preserveLoneLightDraft)
+            && (!includeSelfShadowDraft || !shell.SceneInspector.HasSelfShadowDraft)) return true;
         shell.StopPlayback();
         shell.SynchronizePendingScrub();
         int answer = await EditorDialogs.ChooseAsync(this, Text("未登记姿态"), Text("当前工程有尚未登记的姿态。"),
             [Text("取消"), Text("放弃草稿"), Text("登记后继续")], primary: 2);
         if (answer == 0) return false;
-        if (answer == 1) { if (!preserveModelDrafts) shell.Animation.InvalidateDrafts(); shell.SceneInspector.DiscardAllDrafts(); shell.RefreshWorkspace(); this.FindControl<EditorViewportHost>("SceneViewport")!.SetCameraPose(null); return true; }
+        if (answer == 1)
+        {
+            if (!preserveModelDrafts) shell.Animation.InvalidateDrafts();
+            shell.SceneInspector.DiscardSceneDrafts(includeSelfShadowDraft);
+            shell.RefreshWorkspace();
+            this.FindControl<EditorViewportHost>("SceneViewport")!.SetCameraPose(null);
+            return true;
+        }
         try
         {
             var source = shell.Workspace.Session ?? throw new InvalidOperationException(Text("请先载入模型。"));
@@ -42,6 +51,9 @@ public partial class EditorWindow
             uint frame = (uint)shell.CurrentFrame;
             var camera = shell.SceneInspector.CameraPose.ToKeyframePose();
             var light = shell.SceneInspector.LightPose;
+            var shadow = shell.SceneInspector.SelfShadowPose;
+            bool registerShadow = includeSelfShadowDraft && shell.SceneInspector.HasSelfShadowDraft;
+            long scenePoseRevision = shell.SceneInspector.PoseRevision;
             var records = new VmdMotion
             {
                 CameraKeyframes = !shell.SceneInspector.HasCameraDraft ? [] : [new VmdCameraKeyframe
@@ -51,21 +63,23 @@ public partial class EditorWindow
                     Interpolation = sceneMotion.CameraKeyframes.LastOrDefault(key => key.Frame == frame)?.Interpolation ?? new VmdCameraKeyframe().Interpolation
                 }],
                 LightKeyframes = !shell.SceneInspector.HasLightDraft ? [] : [new VmdLightKeyframe
-                { Frame = frame, Color = light.Color, Direction = light.Direction }]
+                { Frame = frame, Color = light.Color, Direction = light.Direction }],
+                SelfShadowKeyframes = !registerShadow ? [] : [new VmdSelfShadowKeyframe
+                { Frame = frame, Mode = shadow.Mode, Distance = shadow.Distance }]
             };
             var sceneEditor = new SceneTrackEditor(sceneMotion);
             var scenePlan = sceneEditor.PrepareRegister(records);
             int conflicts = drafts.Sum(draft => draft.Plan.Conflicts.Count) + scenePlan.Conflicts.Count;
             if (conflicts != 0 && !await EditorDialogs.ConfirmAsync(this, Text("覆盖关键帧"),
                 Format("目标位置已有 {0} 个关键帧。覆盖后可以撤销。", conflicts), Text("覆盖"))) return false;
-            if (!ReferenceEquals(source, shell.Workspace.Session)
+            if (scenePoseRevision != shell.SceneInspector.PoseRevision || !ReferenceEquals(source, shell.Workspace.Session)
                 || !ReferenceEquals(originalScene, source.CaptureAuthoredContent().SceneMotion)
                 || actors.Any(actor => !ReferenceEquals(actor.Motion, shell.Workspace.Motions.Single(item => item.ObjectId == actor.ObjectId).Motion))) return false;
             var motions = drafts.ToDictionary(draft => draft.ObjectId, draft => draft.CreateMotion(confirmOverwrite: true));
-            bool hasScene = records.CameraKeyframes.Count != 0 || records.LightKeyframes.Count != 0;
+            bool hasScene = records.CameraKeyframes.Count != 0 || records.LightKeyframes.Count != 0 || registerShadow;
             if (hasScene) sceneEditor.Apply(scenePlan, confirmOverwrite: true);
             shell.Workspace.CommitDraftMotions(motions, hasScene ? sceneEditor.ExportMotion() : null,
-                frame, shell.SceneInspector.HasCameraDraft ? camera : null);
+                frame, shell.SceneInspector.HasCameraDraft ? camera : null, registerShadow);
             if (!preserveModelDrafts) shell.Animation.InvalidateDrafts();
             this.FindControl<EditorViewportHost>("SceneViewport")!.SetCameraPose(null);
             return true;
