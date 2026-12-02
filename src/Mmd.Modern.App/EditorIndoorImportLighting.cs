@@ -115,6 +115,7 @@ internal static class EditorIndoorImportLighting
         var centreLight = Place(focus, footprint, label);
         if (centreLight is null) return [];
         if (count == 1) return [centreLight];
+        if (centreLight.Position.Y <= max.Y && EditorIndoorLightLayout.TryArrange(source, focus, span, centreLight, count) is { } indoor) return indoor;
 
         // Limit coverage around the working focus using the single light's footprint. Splitting
         // along the long axis also gives narrow corridors a row of lights instead of coincident pairs.

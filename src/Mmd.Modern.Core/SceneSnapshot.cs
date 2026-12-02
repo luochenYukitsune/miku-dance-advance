@@ -174,10 +174,8 @@ public sealed class SceneSnapshot
         if (!Enum.IsDefined(sampling)) throw new ArgumentOutOfRangeException(nameof(sampling));
         depth = 0;
         if (IsEmpty || !Matrix4x4.Invert(World, out var inverse)) return false;
-        // Leave the local direction unnormalized so intersection distances stay in world units under scaling.
         var forward = Vector3.Normalize(camera.Target - camera.Eye);
-        var ray = new RayGiRay(Vector3.Transform(camera.Eye, inverse), Vector3.TransformNormal(forward, inverse),
-            camera.Near, camera.Far);
+        var ray = new RayGiRay(camera.Eye, forward, camera.Near, camera.Far).ToLocal(inverse);
         // The rasterizer accounts for camera handedness. Only a mirrored mesh reverses local winding.
         uint visibleFront = World.GetDeterminant() < 0 ? 0u : 1u;
         float closest = camera.Far;
@@ -185,27 +183,9 @@ public sealed class SceneSnapshot
         for (int m = 0; m < Materials.Count; m++)
         {
             var material = Materials[m];
-            float opacity = MathF.Min(material.Diffuse.W, 1);
-            if (!flags[m].SurfaceEnabled || opacity <= 0 || opacity < material.AlphaCutoff) continue;
-            bool bothSides = bindings[m].DrawsBothSides(flags[m], opacity);
-            var triangles = Indices.Slice(material.StartIndex, material.IndexCount);
-            for (int i = 0; i < triangles.Length; i += 3)
-            {
-                var a = GetVertex((int)triangles[i]);
-                var b = GetVertex((int)triangles[i + 1]);
-                var c = GetVertex((int)triangles[i + 2]);
-                if (!RayGiBvh.IntersectTriangle(a.Position, b.Position, c.Position, ray, closest, out float hit, out var bary, out uint front)
-                    || (!bothSides && front != visibleFront))
-                    continue;
-                if (material.DiffuseTexture >= 0)
-                {
-                    var uv = a.Uv * (1 - bary.X - bary.Y) + b.Uv * bary.X + c.Uv * bary.Y;
-                    float alpha = opacity * Textures[material.DiffuseTexture].SampleAlpha(uv, sampling);
-                    if (alpha <= 0 || alpha < material.AlphaCutoff) continue;
-                }
-                closest = hit;
-                found = true;
-            }
+            if (SurfacePickMaterial.From(material, flags[m], bindings[m]) is { } surface)
+                found |= surface.PickTriangles(this, Indices.Slice(material.StartIndex, material.IndexCount),
+                    ray, visibleFront, sampling, ref closest);
         }
         if (found) depth = closest;
         return found;

@@ -107,6 +107,77 @@ public sealed class LoadingAndPmmPurposeUiTests : IAsyncDisposable
         }, TestContext.Current.CancellationToken);
 
     [Fact]
+    public async Task PhysicalStageLightsCoverTheFarEndOfAnEnclosedHallWithExteriorGeometry()
+        => await session.Dispatch(() =>
+        {
+            var vertices = new List<SceneVertex>();
+            var indices = new List<uint>();
+            void Quad(Vector3 a, Vector3 b, Vector3 c, Vector3 d)
+            {
+                uint start = (uint)vertices.Count;
+                foreach (var v in new[] { a, b, c, d }) vertices.Add(new(v, Vector3.UnitY, Vector2.Zero));
+                indices.AddRange([start, start + 1, start + 2, start, start + 2, start + 3]);
+            }
+            Quad(new(-200, 0, -200), new(200, 0, -200), new(200, 0, 200), new(-200, 0, 200));
+            Quad(new(-9, 16, -14), new(9, 16, -14), new(9, 16, 120), new(-9, 16, 120));
+            Quad(new(-9, 0, -14), new(-9, 16, -14), new(-9, 16, 120), new(-9, 0, 120));
+            Quad(new(9, 0, -14), new(9, 16, -14), new(9, 16, 120), new(9, 0, 120));
+            Quad(new(-9, 0, -14), new(9, 0, -14), new(9, 16, -14), new(-9, 16, -14));
+            Quad(new(-9, 0, 120), new(9, 0, 120), new(9, 16, 120), new(-9, 16, 120));
+            var surface = new SceneSnapshot(vertices.ToArray(), indices.ToArray(),
+                [new SceneMaterial("stage", 0, indices.Count, Vector4.One, Vector3.Zero, Vector3.Zero, 1)]);
+            var source = new OriginalFrameScene(new OriginalStyleScene(surface, [new(Vector3.One, DoubleSided: true)]));
+            var lights = EditorIndoorImportLighting.CreatePhysicalStageLights(source, Guid.NewGuid(), new(0, 4, 0),
+                SceneLightingSnapshot.Empty, 4, 3.2f);
+            Assert.Equal(4, lights.Count);
+            Assert.Contains(lights, l => l.Position.Z > 80);
+            Assert.Contains(lights, l => l.Position.Z < 20);
+            Assert.All(lights, l =>
+            {
+                Assert.InRange(l.Position.Y, 4f, 16f);
+                Assert.True(MathF.Abs(l.Position.X) + l.AreaSize!.Value.X / 2 <= 9.001f);
+            });
+            return true;
+        }, TestContext.Current.CancellationToken);
+
+    [Fact]
+    public async Task IndoorLightsFollowTheSurfaceAboveAStaircaseSlabAtDifferentElevations()
+        => await session.Dispatch(() =>
+        {
+            var vertices = new List<SceneVertex>();
+            var indices = new List<uint>();
+            void Strip(float z0, float y0, float z1, float y1)
+            {
+                uint first = (uint)vertices.Count;
+                foreach (var p in new[] { new Vector3(-15, y0, z0), new(15, y0, z0), new(15, y1, z1), new(-15, y1, z1) })
+                    vertices.Add(new(p, Vector3.UnitY, Vector2.Zero));
+                indices.AddRange([first, first + 1, first + 2, first, first + 2, first + 3]);
+            }
+            foreach (int ceilingOffset in new[] { 0, 16 })
+            {
+                Strip(-20, ceilingOffset, 24, ceilingOffset);
+                Strip(24, ceilingOffset, 84, 24 + ceilingOffset);
+                Strip(84, 24 + ceilingOffset, 110, 24 + ceilingOffset);
+            }
+            Strip(24, -1, 110, -1); // Lower level continues underneath the stairs.
+            var mesh = new SceneSnapshot(vertices.ToArray(), indices.ToArray(),
+                [new SceneMaterial("interior", 0, indices.Count, Vector4.One, Vector3.Zero, Vector3.Zero, 1)]);
+            var source = new OriginalFrameScene(new OriginalStyleScene(mesh, [new(Vector3.One, DoubleSided: true)]));
+            var lights = EditorIndoorImportLighting.CreatePhysicalStageLights(source, Guid.NewGuid(), new(0, 4, 0),
+                SceneLightingSnapshot.Empty, 4, 3.2f);
+            Assert.Equal(4, lights.Count);
+            Assert.Contains(lights, lamp => lamp.Position.Z <= 24);
+            Assert.Contains(lights, lamp => lamp.Position.Z > 40 && lamp.Position.Z < 76);
+            Assert.Contains(lights, lamp => lamp.Position.Z >= 84);
+            foreach (var lamp in lights)
+            {
+                float floor = Math.Clamp((lamp.Position.Z - 24) * .4f, 0, 24);
+                Assert.InRange(lamp.Position.Y, floor + 4, floor + 16);
+            }
+            return true;
+        }, TestContext.Current.CancellationToken);
+
+    [Fact]
     public async Task ActualBusyFeedbackDrawsBeforeItsClockAndWhenInputOrMotionIsDisabled() => await session.Dispatch(() =>
     {
         var dots = new LoadingDots { IsActive = true, ActivationDelay = TimeSpan.FromSeconds(10) };

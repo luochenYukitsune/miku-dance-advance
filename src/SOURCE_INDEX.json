@@ -1,6 +1,6 @@
 ﻿{
     "schemaVersion":  1,
-    "generatedAtUtc":  "2026-12-02T21:06:55.7872155Z",
+    "generatedAtUtc":  "2026-12-02T21:24:14.1165118Z",
     "repositoryRoot":  "D:/desktop/mmopensource/MMD932_modern",
     "productModules":  [
                            "MMD核心",
@@ -60,16 +60,16 @@
                      "cache":  "D:/desktop/mmopensource/.dev-cache"
                  },
     "coverage":  {
-                     "expectedCsharpAndProjectFiles":  1717,
-                     "indexedCsharpAndProjectFiles":  1717,
+                     "expectedCsharpAndProjectFiles":  1720,
+                     "indexedCsharpAndProjectFiles":  1720,
                      "missing":  [
 
                                  ],
                      "extra":  [
 
                                ],
-                     "srcCsharpAndProjectFiles":  823,
-                     "testCsharpAndProjectFiles":  877,
+                     "srcCsharpAndProjectFiles":  825,
+                     "testCsharpAndProjectFiles":  878,
                      "sourceProjectCount":  26,
                      "testProjectCount":  12,
                      "toolProjectCount":  3,
@@ -87,7 +87,7 @@
                                                    ],
                          "purpose":  "中立场景/姿态/材质/光源合同、基础数学与旧PMD读取/蒙皮",
                          "status":  "partial-implementation; evidence-is-scoped",
-                         "sourceAndProjectFileCount":  45,
+                         "sourceAndProjectFileCount":  46,
                          "projectReferences":  [
 
                                                ],
@@ -325,7 +325,7 @@
                                                    ],
                          "purpose":  "Avalonia/MVVM、视口/导入/播放/镜头/截图和当前光源/Demo编排",
                          "status":  "partial-implementation; evidence-is-scoped",
-                         "sourceAndProjectFileCount":  221,
+                         "sourceAndProjectFileCount":  222,
                          "projectReferences":  [
                                                    "src/Mmd.Modern.Core/Mmd.Modern.Core.csproj",
                                                    "src/Mmd.Modern.Animation/Mmd.Modern.Animation.csproj",
@@ -416,7 +416,7 @@
                                                    ],
                          "purpose":  "跨模块核心、物理、效果、D3D12 GPU、App和集成测试",
                          "status":  "partial-implementation; evidence-is-scoped",
-                         "sourceAndProjectFileCount":  542,
+                         "sourceAndProjectFileCount":  543,
                          "projectReferences":  [
                                                    "src/Mmd.Modern.Core/Mmd.Modern.Core.csproj",
                                                    "src/Mmd.Modern.Animation/Mmd.Modern.Animation.csproj",
@@ -2484,8 +2484,21 @@
                                                     "GUI"
                                                 ],
                       "kind":  "csharp",
-                      "bytes":  9193,
-                      "sha256":  "b9bddb696373415d8a33242020fa182bc93dea45b6e8569f0d5f279c880ba1a5",
+                      "bytes":  9346,
+                      "sha256":  "5f4f75ac427722156c9eeb07355e68d7944e9a78924fff405388db01575d103e",
+                      "verificationStatus":  "evidence-is-scoped-see-current-stage"
+                  },
+                  {
+                      "path":  "src/Mmd.Modern.App/EditorIndoorLightLayout.cs",
+                      "project":  "Mmd.Modern.App",
+                      "role":  "product",
+                      "productModule":  "GUI",
+                      "relatedProductModules":  [
+                                                    "GUI"
+                                                ],
+                      "kind":  "csharp",
+                      "bytes":  11811,
+                      "sha256":  "f1a392d6f7132470df38e6d539ea417e52667e7a79a476143a9d51e859e027d7",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
@@ -6540,8 +6553,8 @@
                                                     "MMD核心"
                                                 ],
                       "kind":  "csharp",
-                      "bytes":  10256,
-                      "sha256":  "fd1cf34919e8019e01eb4550b42f6fc4d4d6a2f402906987b1393b1f1cf5a46d",
+                      "bytes":  10562,
+                      "sha256":  "c21c7ff5729b45eb047930de809d8d9654bf5c9964c9f1e291b87f88261d52bd",
                       "verificationStatus":  "source-hash-recorded; see-current-stage-for-tested-scope"
                   },
                   {
@@ -6735,9 +6748,22 @@
                                                     "MMD核心"
                                                 ],
                       "kind":  "csharp",
-                      "bytes":  38402,
-                      "sha256":  "85587fc886dc4fd823bf1239c141a1b3bfaaee31c3d12c17553fe894923944c1",
+                      "bytes":  37260,
+                      "sha256":  "654a3ea23efcf21761f91d3e9a88acaaf25d3ff5b85745fa27eb23283db99dce",
                       "verificationStatus":  "source-hash-recorded; see-current-stage-for-tested-scope"
+                  },
+                  {
+                      "path":  "src/Mmd.Modern.Core/SceneSurfacePicker.cs",
+                      "project":  "Mmd.Modern.Core",
+                      "role":  "product",
+                      "productModule":  "MMD核心",
+                      "relatedProductModules":  [
+                                                    "MMD核心"
+                                                ],
+                      "kind":  "csharp",
+                      "bytes":  5107,
+                      "sha256":  "ca80635ae532a2d490f79c18c255bbe71f9ae665a16953f8ed175dc123659300",
+                      "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
                       "path":  "src/Mmd.Modern.Core/SceneVertexRevision.cs",
@@ -21911,8 +21937,8 @@
                                                     "GUI"
                                                 ],
                       "kind":  "csharp",
-                      "bytes":  25837,
-                      "sha256":  "f1d2cff2f5d099c63d766e1bc41cfa4bd11160f1e5f2da4e65eb0a2434617eed",
+                      "bytes":  29995,
+                      "sha256":  "f6ed3495254c176a846b0ef3a3ba349b5a086b214f3e067f973caf53cc896aaa",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
@@ -23514,6 +23540,22 @@
                       "bytes":  5813,
                       "sha256":  "3295b31636efb17fbaaa07bab569b4b931e725b4b12f07f23c508fc2dedefac8",
                       "verificationStatus":  "source-hash-recorded; see-current-stage-for-tested-scope"
+                  },
+                  {
+                      "path":  "tests/Mmd.Modern.Tests/SceneSurfacePickerTests.cs",
+                      "project":  "Mmd.Modern.Tests",
+                      "role":  "test",
+                      "productModule":  null,
+                      "relatedProductModules":  [
+                                                    "MMD核心",
+                                                    "现代渲染引擎",
+                                                    "传统渲染引擎",
+                                                    "GUI"
+                                                ],
+                      "kind":  "csharp",
+                      "bytes":  3599,
+                      "sha256":  "76b45a06b43373f3480e3ca187bb57bd3424c9712a21b33fe24277c19e01116c",
+                      "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
                       "path":  "tests/Mmd.Modern.Tests/SceneTextureLoaderTests.cs",
