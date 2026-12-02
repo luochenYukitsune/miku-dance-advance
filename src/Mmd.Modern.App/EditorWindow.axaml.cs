@@ -7,6 +7,7 @@ using Avalonia.VisualTree;
 using Avalonia.Platform.Storage;
 using Mmd.Modern.Application;
 using Mmd.Modern.App.Controls;
+using Mmd.Modern.Core;
 using Mmd.Modern.ViewOutput;
 
 namespace Mmd.Modern.App;
@@ -518,7 +519,7 @@ public partial class EditorWindow : Window
         {
             Guid importedId = Guid.Empty;
             if (_shell is not { } shell) continue;
-            var options = await EditorDialogs.ChooseModelImportAsync(this, path, shell.Workspace.Session?.Lighting.Lights.Count ?? 0,
+            var options = await EditorDialogs.ChooseModelImportAsync(this, path, shell.Workspace.Session?.Lighting ?? SceneLightingSnapshot.Empty,
                 EditorRenderEngineOptions.UsesModernQualityPreferences(shell.Workspace.RenderEngine));
             if (options is null) continue;
             var workingFocus = shell.SceneInspector.CameraPose.LookAt;
@@ -533,11 +534,13 @@ public partial class EditorWindow : Window
                 importedId = id;
                 int addedLights = (shell.Workspace.Session?.Lighting.Lights.Count ?? 0) - oldLights;
                 shell.RefreshWorkspace(id);
-                shell.OperationStatus = options.Purpose.EnvironmentIndoor == true
-                    ? addedLights > 0
-                        ? EditorLocalization.Text("Mda.Text.Context.Room.ImportedWithBasicLight")
-                        : EditorLocalization.Text("Mda.Text.Context.Room.ImportedUsingLights")
-                    : EditorLocalization.Text("模型已载入。选择骨骼或表情后开始编辑。");
+                shell.OperationStatus = options.Purpose switch
+                {
+                    { PhysicalStage: true } => EditorLocalization.Format("Mda.Text.Context.Room.ImportedPhysicalStage", addedLights),
+                    { EnvironmentIndoor: true } => EditorLocalization.Text(addedLights > 0
+                        ? "Mda.Text.Context.Room.ImportedWithBasicLight" : "Mda.Text.Context.Room.ImportedUsingLights"),
+                    _ => EditorLocalization.Text("模型已载入。选择骨骼或表情后开始编辑。")
+                };
                 committed = true;
             });
             if (importedId != Guid.Empty) await ReviewOrphanRestorationAsync(importedId);

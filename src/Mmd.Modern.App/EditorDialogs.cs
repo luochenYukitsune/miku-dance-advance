@@ -1,8 +1,10 @@
+using System.Globalization;
 using Avalonia;
 using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Layout;
 using Avalonia.Media;
+using Mmd.Modern.App.Controls;
 using Mmd.Modern.Application;
 using Mmd.Modern.Core;
 
@@ -22,11 +24,9 @@ internal static class EditorDialogs
     }
 
     /// <summary>One explicit per-instance purpose choice. No name-based classification or follow-up lighting dialog.</summary>
-    public static Task<EditorModelImportOptions?> ChooseModelImportAsync(Window owner, string file, int nativeLightCount, bool supportsPhysicalStage)
+    public static Task<EditorModelImportOptions?> ChooseModelImportAsync(Window owner, string file, SceneLightingSnapshot lighting, bool supportsPhysicalStage)
     {
-        if (nativeLightCount is < 0 or > SceneLightingSnapshot.MaxLights)
-            throw new ArgumentOutOfRangeException(nameof(nativeLightCount));
-        bool lightsFull = nativeLightCount == SceneLightingSnapshot.MaxLights;
+        bool lightsFull = lighting.Lights.Count == SceneLightingSnapshot.MaxLights;
         var dialog = new Window
         {
             Title = EditorLocalization.Text("Mda.Text.Context.Room.ImportTitle"), Width = 560,
@@ -36,6 +36,13 @@ internal static class EditorDialogs
             FontFamily = owner.FontFamily, FontSize = 14,
             UseLayoutRounding = true
         };
+        if ((owner.Screens.ScreenFromWindow(owner) ?? owner.Screens.Primary) is { } screen)
+        {
+            var workingSize = screen.WorkingArea.Size.ToSize(screen.Scaling);
+            var frame = owner.FrameSize ?? owner.ClientSize;
+            dialog.MaxHeight = workingSize.Height - Math.Max(0, frame.Height - owner.ClientSize.Height);
+            dialog.MaxWidth = workingSize.Width - Math.Max(0, frame.Width - owner.ClientSize.Width);
+        }
         EditorDialogTheme.Apply(dialog, owner);
         List<(ModelPurpose Purpose, string Label, string Help)> choices =
         [
@@ -57,16 +64,48 @@ internal static class EditorDialogs
             Name = "ImportModelPurposeButton", Content = EditorLocalization.Text("Mda.Text.Context.Room.ImportAction"),
             IsDefault = true, IsEnabled = false, MinWidth = 88, Padding = new Thickness(14, 6)
         };
+        int capacity = EditorIndoorImportLighting.PhysicalStageCapacity(lighting);
+        var count = new EditorNumericUpDown
+        {
+            Name = "PhysicalStageLightCount", Minimum = 0, Maximum = capacity, Increment = 1, FormatString = "0",
+            ParsingNumberStyle = NumberStyles.Integer, Value = EditorIndoorImportLighting.DefaultPhysicalStageCount(lighting)
+        };
+        var intensity = new EditorNumericUpDown
+        {
+            Name = "PhysicalStageLightIntensity", Minimum = 0, Maximum = decimal.MaxValue, Increment = .05m, FormatString = "0.###",
+            Value = (decimal)EditorIndoorImportLighting.DefaultPhysicalStageIntensity
+        };
+        static StackPanel LabeledInput(string label, EditorNumericUpDown input)
+        {
+            input.Classes.Add("editorNumber");
+            AutomationProperties.SetName(input, label);
+            return new StackPanel { Spacing = 4, Children = { new TextBlock { Text = label, TextWrapping = TextWrapping.Wrap }, input } };
+        }
+        var stageLighting = new Grid { ColumnDefinitions = new ColumnDefinitions("*,12,*"), Margin = new Thickness(26, 0, 0, 0), IsVisible = false };
+        var countField = LabeledInput(EditorLocalization.Format("Mda.Text.Context.Room.PhysicalStageLightCount", capacity), count);
+        var intensityField = LabeledInput(EditorLocalization.Text("Mda.Text.Context.Room.PhysicalStageLightIntensity"), intensity);
+        Grid.SetColumn(intensityField, 2);
+        stageLighting.Children.Add(countField);
+        stageLighting.Children.Add(intensityField);
+
         void RefreshChoice()
         {
             bool indoor = selected >= 0 && choices[selected].Purpose.EnvironmentIndoor == true;
             explanation.IsVisible = indoor;
             explanation.Text = EditorLocalization.Text(lightsFull
                 ? "Mda.Text.Context.Room.LightsFullHelp" : "Mda.Text.Context.Room.BasicLightHelp");
-            apply.IsEnabled = selected >= 0;
+            bool physicalStage = selected >= 0 && choices[selected].Purpose.PhysicalStage;
+            stageLighting.IsVisible = physicalStage;
+            intensityField.IsEnabled = count.Value > 0;
+            apply.IsEnabled = selected >= 0 && (!physicalStage || count.IsInputValid && count.Value.HasValue
+                && (count.Value == 0 || intensity.IsInputValid && intensity.Value.HasValue));
             apply.Content = EditorLocalization.Text(indoor && lightsFull
                 ? "Mda.Text.Context.Room.ImportUsingLightsAction" : "Mda.Text.Context.Room.ImportAction");
         }
+        count.ValueChanged += (_, _) => RefreshChoice();
+        count.InputValidityChanged += (_, _) => RefreshChoice();
+        intensity.ValueChanged += (_, _) => RefreshChoice();
+        intensity.InputValidityChanged += (_, _) => RefreshChoice();
         var options = new StackPanel { Spacing = 12 };
         for (int index = 0; index < choices.Count; index++)
         {
@@ -88,18 +127,28 @@ internal static class EditorDialogs
                 selected = choiceIndex; RefreshChoice();
             };
             options.Children.Add(radio);
+            if (choice.Purpose.PhysicalStage) options.Children.Add(stageLighting);
         }
         var cancel = new Button { Content = EditorLocalization.Text("取消"), IsCancel = true, MinWidth = 72, Padding = new Thickness(14, 6) };
         cancel.Click += (_, _) => dialog.Close(null);
         apply.Click += (_, _) =>
         {
-            if (selected < 0) return;
+            if (!apply.IsEnabled) return;
             var purpose = choices[selected].Purpose;
-            dialog.Close(new EditorModelImportOptions(purpose, purpose.EnvironmentIndoor == true && !lightsFull));
+            dialog.Close(new EditorModelImportOptions(purpose, purpose.EnvironmentIndoor == true && !lightsFull,
+                PhysicalStageLightCount: purpose.PhysicalStage ? (int)count.Value!.Value : null,
+                PhysicalStageLightIntensity: purpose.PhysicalStage && count.Value > 0
+                    ? (float)intensity.Value!.Value : EditorIndoorImportLighting.DefaultPhysicalStageIntensity));
         };
-        dialog.Content = new StackPanel
+        var buttons = new StackPanel
         {
-            Margin = new Thickness(24), Spacing = 20, Children =
+            Orientation = Orientation.Horizontal, Spacing = 8, HorizontalAlignment = HorizontalAlignment.Right,
+            Margin = new Thickness(0, 16, 0, 0), Children = { cancel, apply }
+        };
+        DockPanel.SetDock(buttons, Dock.Bottom);
+        var content = new StackPanel
+        {
+            Spacing = 16, Children =
             {
                 new StackPanel { Spacing = 6, Children =
                 {
@@ -108,10 +157,12 @@ internal static class EditorDialogs
                     new TextBlock { Text = EditorLocalization.Text("Mda.Text.Context.Room.ImportPrompt"), TextWrapping = TextWrapping.Wrap,
                         LineHeight = 20 }
                 } },
-                options, explanation,
-                new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, HorizontalAlignment = HorizontalAlignment.Right,
-                    Children = { cancel, apply } }
+                options, explanation
             }
+        };
+        dialog.Content = new DockPanel
+        {
+            Margin = new Thickness(24), Children = { buttons, new ScrollViewer { Content = content } }
         };
         dialog.Opened += (_, _) => options.Children[0].Focus();
         return dialog.ShowDialog<EditorModelImportOptions?>(owner);

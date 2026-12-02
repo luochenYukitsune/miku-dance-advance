@@ -362,9 +362,19 @@ public sealed partial class EditorProjectWorkspace : IDisposable
             lighting.SetModelRole(item.Key, role, options.Purpose.EnvironmentIndoor, options.Purpose.PhysicalStage);
             if (options.AddIndoorBasicLight)
                 lighting.Add(EditorIndoorImportLighting.Create(asset, workingFocus, lighting.Lights));
-            else if (options.Purpose.PhysicalStage && RenderEngine is EditorModernRenderEngine
-                && EditorIndoorImportLighting.CreatePhysicalStage(asset.Source, id, workingFocus, lighting.Snapshot) is { } topLight)
-                lighting.Add(topLight);
+            else if (options.Purpose.PhysicalStage && RenderEngine is EditorModernRenderEngine)
+            {
+                var lights = EditorIndoorImportLighting.CreatePhysicalStageLights(asset.Source, id, workingFocus,
+                    lighting.Snapshot, options.PhysicalStageLightCount, options.PhysicalStageLightIntensity);
+                Guid? groupId = null;
+                if (lights.Count > 1)
+                {
+                    groupId = Guid.NewGuid();
+                    string label = EditorLocalization.Text("Mda.Text.Context.Room.PhysicalStageLightName");
+                    lighting.AddGroup(new SceneLightGroup(groupId.Value, $"{item.Name} · {label}"));
+                }
+                foreach (var light in lights) lighting.Add(light with { GroupId = groupId });
+            }
             var motion = new VmdMotion { ModelName = asset.Model.Name };
             var captured = CaptureMotion(motion, "motion.vmd", new());
             motions.Add(new(id, asset.Model, captured?.Motion ?? motion, Asset: captured));

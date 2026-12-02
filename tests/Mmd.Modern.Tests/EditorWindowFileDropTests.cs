@@ -1,3 +1,4 @@
+using System.Numerics;
 using Avalonia;
 using Avalonia.Automation;
 using Avalonia.Controls;
@@ -9,6 +10,8 @@ using Avalonia.Threading;
 using Avalonia.VisualTree;
 using Mmd.Modern.App;
 using Mmd.Modern.Application;
+using Mmd.Modern.App.Controls;
+using Mmd.Modern.Core;
 using Mmd.Modern.Formats;
 using Xunit;
 
@@ -170,6 +173,103 @@ public sealed class EditorWindowFileDropTests : IAsyncDisposable
                 Assert.False(window.IsFileDropInProgress);
                 Assert.False(shell.IsBusy);
                 Assert.Empty(window.OwnedWindows);
+            }
+            finally { CloseEditor(window); }
+            return true;
+        }, Token).WaitAsync(TimeSpan.FromSeconds(25), Token);
+
+    [Theory]
+    [InlineData(0, 0)]
+    [InlineData(1, 2)]
+    [InlineData(SceneLightingSnapshot.MaxActiveLights, 0)]
+    public async Task DroppedPhysicalStageUsesTheChosenLightCountAndIntensity(int existingCount, int requestedCount)
+        => await session.Dispatch(async () =>
+        {
+            var (window, shell) = CreateEditor();
+            using (shell)
+            try
+            {
+                if (existingCount > 0)
+                {
+                    AddModel(shell, "existing.pmx");
+                    var lights = Enumerable.Range(0, existingCount).Select(i => new NativeSceneLight(Guid.NewGuid(),
+                        $"Light {i}", SceneLightKind.Point, Vector3.Zero, Quaternion.Identity, Vector3.One));
+                    shell.Workspace.EditLighting(new EditorLightingDraft(new SceneLightingSnapshot(lights)));
+                }
+                Task<bool> import = window.ImportDroppedFilesAsync([WriteModel("stage.pmx")]);
+                var dialog = await WaitForDialogAsync(window);
+                var controls = dialog.GetVisualDescendants().ToArray();
+                var count = Assert.Single(controls.OfType<EditorNumericUpDown>(), c => c.Name == "PhysicalStageLightCount");
+                var intensity = Assert.Single(controls.OfType<EditorNumericUpDown>(), c => c.Name == "PhysicalStageLightIntensity");
+                var apply = Assert.Single(controls.OfType<Button>(), b => b.Name == "ImportModelPurposeButton");
+                var stage = Assert.Single(controls.OfType<RadioButton>(), b => AutomationProperties.GetName(b)
+                    == EditorLocalization.Text("Mda.Text.Context.Room.PhysicalStageChoice"));
+                var prop = Assert.Single(controls.OfType<RadioButton>(), b => AutomationProperties.GetName(b) == EditorLocalization.Text("道具"));
+                Assert.False(count.IsEffectivelyVisible);
+                stage.IsChecked = true;
+                Assert.True(count.IsEffectivelyVisible);
+                Assert.True(intensity.IsEffectivelyVisible);
+                Assert.Equal(SceneLightingSnapshot.MaxActiveLights - existingCount, count.Maximum);
+                Assert.Equal(EditorLocalization.Format("Mda.Text.Context.Room.PhysicalStageLightCount", (int)count.Maximum), AutomationProperties.GetName(count));
+                Assert.Equal(EditorLocalization.Text("Mda.Text.Context.Room.PhysicalStageLightIntensity"), AutomationProperties.GetName(intensity));
+                Assert.Equal(existingCount == 0 ? 1m : 0m, count.Value);
+                Assert.Equal(3.2m, intensity.Value);
+                Assert.True(apply.IsEnabled);
+
+                count.Text = "";
+                Assert.False(apply.IsEnabled);
+                count.Text = "1.5";
+                Assert.False(apply.IsEnabled);
+                prop.IsChecked = true;
+                Assert.False(count.IsEffectivelyVisible);
+                Assert.True(apply.IsEnabled);
+                stage.IsChecked = true;
+                Assert.False(apply.IsEnabled);
+                count.Text = (count.Maximum + 1).ToString(count.NumberFormat);
+                Assert.False(apply.IsEnabled);
+                count.Text = requestedCount.ToString(count.NumberFormat);
+                Assert.Equal(requestedCount > 0, intensity.IsEffectivelyEnabled);
+                if (requestedCount > 0)
+                {
+                    intensity.Text = "";
+                    Assert.False(apply.IsEnabled);
+                    intensity.Text = 6.25m.ToString(intensity.NumberFormat);
+                }
+                Assert.True(apply.IsEnabled);
+                apply.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                Assert.True(await import.WaitAsync(Timeout, Token));
+                var lighting = shell.Workspace.Session!.Lighting;
+                Assert.Equal(existingCount + requestedCount, lighting.Lights.Count);
+                Assert.All(lighting.Lights.Skip(existingCount), light =>
+                {
+                    Assert.Equal(6.25f, light.Intensity);
+                    Assert.Equal(shell.Browser.SelectedModel!.ObjectId, light.Parent!.ObjectId);
+                });
+                if (requestedCount > 1)
+                {
+                    var group = Assert.Single(lighting.Groups);
+                    Assert.All(lighting.Lights.Skip(existingCount), light => Assert.Equal(group.Id, light.GroupId));
+                    Assert.True(shell.Workspace.Undo());
+                    Assert.Equal(existingCount, shell.Workspace.Session!.Lighting.Lights.Count);
+                    Assert.Empty(shell.Workspace.Session.Lighting.Groups);
+                    Assert.True(shell.Workspace.Redo());
+                    Assert.Equal(lighting.Lights, shell.Workspace.Session!.Lighting.Lights);
+                    Assert.Equal(group, Assert.Single(shell.Workspace.Session.Lighting.Groups));
+
+                    string project = Path.Combine(directory, "stage-lights.pma");
+                    shell.Workspace.Save(project, Token);
+                    using var reopened = new EditorProjectWorkspace { PackageCacheDirectory = Path.Combine(directory, "reopened-cache") };
+                    reopened.Open(project, Token);
+                    Assert.Equal(group, Assert.Single(reopened.Session!.Lighting.Groups));
+                    Assert.Equal(lighting.Lights.Count, reopened.Session.Lighting.Lights.Count);
+                    foreach (var expected in lighting.Lights)
+                    {
+                        var actual = Assert.Single(reopened.Session.Lighting.Lights, light => light.Id == expected.Id);
+                        Assert.Equal(expected.Parent, actual.Parent);
+                        Assert.Equal(expected.GroupId, actual.GroupId);
+                        Assert.Equal(expected.Intensity, actual.Intensity);
+                    }
+                }
             }
             finally { CloseEditor(window); }
             return true;

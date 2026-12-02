@@ -59,6 +59,54 @@ public sealed class LoadingAndPmmPurposeUiTests : IAsyncDisposable
         }, TestContext.Current.CancellationToken);
 
     [Fact]
+    public async Task PhysicalStageLightsSpreadAcrossANarrowRoomAndFollowItsSteppedRoof()
+        => await session.Dispatch(() =>
+        {
+            var vertices = new List<SceneVertex>();
+            var indices = new List<uint>();
+            void Panel(float left, float right, float y)
+            {
+                uint start = (uint)vertices.Count;
+                foreach (var position in new[] { new Vector3(left, y, -2), new(right, y, -2), new(right, y, 2), new(left, y, 2) })
+                    vertices.Add(new(position, Vector3.UnitY, Vector2.Zero));
+                indices.AddRange([start, start + 1, start + 2, start, start + 2, start + 3]);
+            }
+            Panel(-40, 40, 0);
+            Panel(-40, 0, 8);
+            Panel(0, 40, 13);
+            var surface = new SceneSnapshot(vertices.ToArray(), indices.ToArray(),
+                [new SceneMaterial("room", 0, indices.Count, Vector4.One, Vector3.Zero, Vector3.Zero, 1)]);
+            var source = new OriginalFrameScene(new OriginalStyleScene(surface, [new(Vector3.One, DoubleSided: true)]));
+            var stage = Guid.NewGuid();
+            var focus = new Vector3(0, 4, 0);
+            var existing = SceneLightingSnapshot.Empty;
+            var lights = EditorIndoorImportLighting.CreatePhysicalStageLights(source, stage, focus, existing, 5, 1.6f);
+            Assert.Equal(5, lights.Count);
+            Assert.Equal(5, lights.Select(l => l.Position.X).Distinct().Count());
+            Assert.Contains(lights, l => l.Position.X < 0 && l.Position.Y > 7 && l.Position.Y < 8);
+            Assert.Contains(lights, l => l.Position.X > 0 && l.Position.Y > 12 && l.Position.Y < 13);
+            Assert.All(lights, l =>
+            {
+                Assert.Equal(0, l.Position.Z);
+                Assert.Equal(1.6f, l.Intensity);
+                Assert.Equal(stage, l.Parent!.ObjectId);
+                Assert.True(l.Receivers!.Affects(stage));
+                Assert.False(l.Receivers.Affects(Guid.NewGuid()));
+                Assert.True(l.AreaSize!.Value.X > 0 && l.AreaSize.Value.Y > 0);
+            });
+
+            var group = new SceneLightGroup(Guid.NewGuid(), "off", Enabled: false);
+            var inactive = new SceneLightingSnapshot(Enumerable.Range(1, SceneLightingSnapshot.MaxLights - 1)
+                .Select(_ => lights[0] with { Id = Guid.NewGuid(), GroupId = group.Id }), [group]);
+            Assert.Equal(1, EditorIndoorImportLighting.PhysicalStageCapacity(inactive));
+            Assert.Throws<InvalidOperationException>(() => EditorIndoorImportLighting.CreatePhysicalStageLights(source, stage, focus, inactive, 2, 1));
+            Assert.Empty(EditorIndoorImportLighting.CreatePhysicalStageLights(source, stage, focus, existing, 0, 1));
+            Assert.Throws<ArgumentOutOfRangeException>(() => EditorIndoorImportLighting.CreatePhysicalStageLights(source, stage, focus, existing, -1, 1));
+            Assert.Throws<ArgumentOutOfRangeException>(() => EditorIndoorImportLighting.CreatePhysicalStageLights(source, stage, focus, existing, 1, float.NaN));
+            return true;
+        }, TestContext.Current.CancellationToken);
+
+    [Fact]
     public async Task ActualBusyFeedbackDrawsBeforeItsClockAndWhenInputOrMotionIsDisabled() => await session.Dispatch(() =>
     {
         var dots = new LoadingDots { IsActive = true, ActivationDelay = TimeSpan.FromSeconds(10) };
