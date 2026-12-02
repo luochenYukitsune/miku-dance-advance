@@ -82,7 +82,17 @@ public sealed class EditorViewportContextMenuTests : IAsyncDisposable
                 path, TestContext.Current.CancellationToken), Mmd.Modern.Application.ModelRole.Prop);
             shell.SceneSelectionIndex = 1;
             Assert.True(Find("Mda.Text.a619bd96a115").IsEnabled);
-            Assert.Equal(7, Find("Mda.Text.0bb6877c08de").Items.OfType<MenuItem>().Count());
+            var lights = Find("Mda.Text.0bb6877c08de").Items.OfType<MenuItem>()
+                .ToDictionary(item => Assert.IsType<string>(item.Header));
+            string[] lightActions =
+            [
+                "Mda.Text.dcf867d64ba7", "Mda.Text.164901accbd4", "Mda.Text.5af0185beb3e", "Mda.Text.Context.Lighting.Area",
+                "Mda.Text.Context.Lighting.AddEnvironmentFill", "Mda.Text.Layout.ThreePoint",
+                "Mda.Text.Context.Lighting.Presets.IndoorWindow", "Mda.Text.Layout.ImportLights"
+            ];
+            Assert.Equal(lightActions.Select(EditorLocalization.Text).Order(StringComparer.Ordinal), lights.Keys.Order(StringComparer.Ordinal));
+            Assert.False(lights[EditorLocalization.Text("Mda.Text.Context.Lighting.AddEnvironmentFill")].IsEnabled);
+            Assert.True(lights[EditorLocalization.Text("Mda.Text.164901accbd4")].IsEnabled);
             return true;
         }
         finally { window.DataContext = null; window.Close(); shell.Dispose(); Dispatcher.UIThread.RunJobs(); }

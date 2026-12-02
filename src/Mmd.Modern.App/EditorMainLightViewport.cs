@@ -118,17 +118,63 @@ internal sealed class EditorMainLightViewport(EditorSceneInspectorViewModel mode
     {
         if (gesture is not { } handle) return;
         if (handle.Revision != model.PoseRevision) { Cancel(); return; }
-        var source = -model.LightPose.Direction;
-        var delta = (pointer - start) / handle.Radius;
-        float sign = Vector3.Dot(source, handle.Front) < 0 ? -1 : 1;
-        // Flip the axes on the far hemisphere so that grabbing the source always pulls it toward the cursor.
-        float handedness = Vector3.Dot(Vector3.Cross(handle.Right, handle.Up), handle.Front) < 0 ? -1 : 1;
-        var rotation = Quaternion.CreateFromAxisAngle(handle.Up, delta.X * sign * handedness)
-            * Quaternion.CreateFromAxisAngle(handle.Right, delta.Y * sign * handedness);
-        var next = Vector3.Transform(-source, rotation);
+        var original = model.LightPose.Direction;
+        var pixels = pointer - start;
+        var next = original;
+        if (pixels != Vector2.Zero && handle.Camera.VerticalFovDegrees is { } fov)
+            next = DragPerspective(handle, original, pixels, fov);
+        else if (pixels != Vector2.Zero)
+        {
+            var delta = pixels / handle.Radius;
+            float sign = Vector3.Dot(-original, handle.Front) < 0 ? -1 : 1;
+            float handedness = Vector3.Dot(Vector3.Cross(handle.Right, handle.Up), handle.Front) < 0 ? -1 : 1;
+            var rotation = Quaternion.CreateFromAxisAngle(handle.Up, delta.X * sign * handedness)
+                * Quaternion.CreateFromAxisAngle(handle.Right, delta.Y * sign * handedness);
+            next = Vector3.Transform(original, rotation);
+        }
         if (next == direction) return;
         direction = next;
         redraw();
+    }
+
+    private static Vector3 DragPerspective(Handle handle, Vector3 original, Vector2 pixels, float fov)
+    {
+        var eye = handle.Camera.Eye - WorldCenter;
+        float length = original.Length();
+        var radial = -original / length * WorldRadius;
+        var fromEye = radial - eye;
+        float depth = -Vector3.Dot(fromEye, handle.Front);
+        float unitsPerPixel = 2 * depth * MathF.Tan(fov * MathF.PI / 360) / handle.Height;
+        var shift = (handle.Right * pixels.X - handle.Up * pixels.Y) * unitsPerPixel;
+        // The initial surface normal identifies the grabbed sheet, including the exit hit for an eye inside the sphere.
+        float side = Vector3.Dot(radial, fromEye) < 0 ? -1 : 1;
+        if (TryHit(1, out var result)) return result;
+
+        // Beyond the silhouette or a clip plane, stop at the last reachable pixel along this drag.
+        float low = 0, high = 1;
+        result = original;
+        for (int i = 0; i < 20; i++)
+        {
+            float middle = (low + high) * .5f;
+            if (TryHit(middle, out var hit)) { low = middle; result = hit; }
+            else high = middle;
+        }
+        return result;
+
+        bool TryHit(float fraction, out Vector3 hit)
+        {
+            hit = default;
+            var ray = Vector3.Normalize(fromEye + shift * fraction);
+            // Closest point on the ray to the sphere center, in center-relative coordinates.
+            var closest = Vector3.Cross(ray, Vector3.Cross(eye, ray));
+            float chordSquared = WorldRadius * WorldRadius - closest.LengthSquared();
+            if (chordSquared < 0) return false;
+            var point = closest + ray * (side * MathF.Sqrt(chordSquared));
+            float hitDepth = -Vector3.Dot(point - eye, handle.Front);
+            if (!(hitDepth >= handle.Camera.Near && hitDepth <= handle.Camera.Far)) return false;
+            hit = -Vector3.Normalize(point) * length;
+            return true;
+        }
     }
 
     internal void End(Vector2 pointer)

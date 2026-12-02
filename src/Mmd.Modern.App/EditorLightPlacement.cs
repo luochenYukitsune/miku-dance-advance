@@ -48,7 +48,7 @@ internal static class EditorLightPlacement
             Receivers = new(SceneLightReceiverMode.Include, [environmentId])
         };
         var camera = pose.CreateCamera();
-        if (!geometry.TryPickSurfaceDepth(camera, materials.MaterialFlags, materials.Profile.TextureSampling, out float depth))
+        if (!geometry.TryPickSurfaceDepth(camera, materials.MaterialFlags, materials.Bindings, materials.Profile.TextureSampling, out float depth))
             return light;
 
         var forward = Vector3.Normalize(camera.Target - camera.Eye);

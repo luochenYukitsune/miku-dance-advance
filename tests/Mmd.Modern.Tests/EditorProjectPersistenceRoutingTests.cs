@@ -637,8 +637,11 @@ public sealed class EditorProjectPersistenceRoutingTests : IAsyncDisposable
             var project = workspace.Session!;
             project.Edit(edit =>
             {
-                edit.Composition.SetTransform(near, new(0, 0, 10), Quaternion.Identity, 1);
-                edit.Composition.SetTransform(far, new(0, 0, 30), Quaternion.Identity, 2);
+                // The fixture's single-sided triangle faces +Z. Turn all three instances toward the camera.
+                var faceCamera = Quaternion.CreateFromAxisAngle(Vector3.UnitY, MathF.PI);
+                edit.Composition.SetTransform(actor, new(.75f, 0, 0), faceCamera, 1);
+                edit.Composition.SetTransform(near, new(.75f, 0, 10), faceCamera, 1);
+                edit.Composition.SetTransform(far, new(.75f, 0, 30), faceCamera, 2);
             }, Token);
             workspace.CommitMotion(far, new VmdMotion
             {

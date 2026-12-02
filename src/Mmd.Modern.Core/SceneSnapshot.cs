@@ -160,14 +160,16 @@ public sealed class SceneSnapshot
     public int VertexChunkCount => vertexStorage.ChunkCount;
     public SceneVertex GetVertex(int index) => vertexStorage.Chunks[index];
 
-    /// <summary>Depth of the nearest non-transparent material triangle on this camera's centre ray.
+    /// <summary>Depth of the nearest facing material triangle passing diffuse alpha on this camera's centre ray.
     /// An editor placement query scans just this instance, without building a spatial index.</summary>
     public bool TryPickSurfaceDepth(SceneCamera camera, IReadOnlyList<OriginalFrameMaterialFlags> flags,
-        OriginalTextureSampling sampling, out float depth)
+        IReadOnlyList<OriginalStyleMaterialBinding> bindings, OriginalTextureSampling sampling, out float depth)
     {
         ArgumentNullException.ThrowIfNull(camera);
         ArgumentNullException.ThrowIfNull(flags);
         if (flags.Count != Materials.Count) throw new ArgumentException("Expected one flag set per material.", nameof(flags));
+        ArgumentNullException.ThrowIfNull(bindings);
+        if (bindings.Count != Materials.Count) throw new ArgumentException("Expected one binding per material.", nameof(bindings));
         camera.Validate();
         if (!Enum.IsDefined(sampling)) throw new ArgumentOutOfRangeException(nameof(sampling));
         depth = 0;
@@ -176,6 +178,8 @@ public sealed class SceneSnapshot
         var forward = Vector3.Normalize(camera.Target - camera.Eye);
         var ray = new RayGiRay(Vector3.Transform(camera.Eye, inverse), Vector3.TransformNormal(forward, inverse),
             camera.Near, camera.Far);
+        // The rasterizer accounts for camera handedness. Only a mirrored mesh reverses local winding.
+        uint visibleFront = World.GetDeterminant() < 0 ? 0u : 1u;
         float closest = camera.Far;
         bool found = false;
         for (int m = 0; m < Materials.Count; m++)
@@ -183,13 +187,15 @@ public sealed class SceneSnapshot
             var material = Materials[m];
             float opacity = MathF.Min(material.Diffuse.W, 1);
             if (!flags[m].SurfaceEnabled || opacity <= 0 || opacity < material.AlphaCutoff) continue;
+            bool bothSides = bindings[m].DrawsBothSides(flags[m], opacity);
             var triangles = Indices.Slice(material.StartIndex, material.IndexCount);
             for (int i = 0; i < triangles.Length; i += 3)
             {
                 var a = GetVertex((int)triangles[i]);
                 var b = GetVertex((int)triangles[i + 1]);
                 var c = GetVertex((int)triangles[i + 2]);
-                if (!RayGiBvh.IntersectTriangle(a.Position, b.Position, c.Position, ray, closest, out float hit, out var bary, out _))
+                if (!RayGiBvh.IntersectTriangle(a.Position, b.Position, c.Position, ray, closest, out float hit, out var bary, out uint front)
+                    || (!bothSides && front != visibleFront))
                     continue;
                 if (material.DiffuseTexture >= 0)
                 {

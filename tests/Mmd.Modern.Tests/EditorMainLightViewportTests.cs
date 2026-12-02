@@ -84,6 +84,71 @@ public sealed class EditorMainLightViewportTests
     }
 
     [Fact]
+    public void OrthographicDragKeepsTheOriginalAngularResponse()
+    {
+        var center = EditorLightPlacement.DefaultCamera.LookAt;
+        var camera = new SceneCamera(center - Vector3.UnitZ * 10, center, Vector3.UnitY, 20, .1f, 100, LeftHanded: true);
+        var (controller, model, source) = Grab(camera, new(-1, 0, .1f));
+        var original = model.LightPose.Direction;
+        controller.Move(source + new Vector2(18, -9));
+        var rotation = Quaternion.CreateFromAxisAngle(Vector3.UnitY, -.1f) * Quaternion.CreateFromAxisAngle(Vector3.UnitX, .05f);
+        Assert.InRange(Vector3.Distance(Vector3.Transform(original, rotation), controller.PreviewDirection!.Value), 0, 1e-5f);
+        controller.End(source);
+        Assert.Equal(original, model.LightPose.Direction);
+        Assert.False(model.HasLightDraft);
+    }
+
+    [Theory]
+    [InlineData(10f, .1f, true)]
+    [InlineData(10f, .1f, false)]
+    [InlineData(10f, 1.5f, true)]
+    [InlineData(3f, -1f, true)]
+    public void PerspectiveDragTracksTheCursorOnEitherSideAndReturnsExactlyToTheGrab(float eyeDistance, float lightZ, bool leftHanded)
+    {
+        var eye = EditorLightPlacement.DefaultCamera.LookAt - Vector3.UnitZ * eyeDistance;
+        var camera = new SceneCamera(eye, eye + Vector3.UnitZ, Vector3.UnitY, 20, .1f, 100, 90, leftHanded);
+        var (controller, model, source) = Grab(camera, new(-1, 0, lightZ));
+        var original = model.LightPose.Direction;
+        foreach (var delta in new[] { new Vector2(10, -4), new Vector2(-10, 4) })
+        {
+            controller.Move(source + delta);
+            var preview = controller.Decorate(Frame, camera);
+            Assert.InRange(Vector2.Distance(source + delta, Source(preview)), 0, .002f);
+            Assert.InRange(MathF.Abs(preview.Light!.Value.Direction.Length() - original.Length()), 0, 1e-5f);
+        }
+        controller.End(source);
+        Assert.Equal(original, model.LightPose.Direction);
+        Assert.False(model.HasLightDraft);
+    }
+
+    [Theory]
+    [InlineData(.1f, 625f)] // Tangent to the six-unit sphere.
+    [InlineData(8f, 612.132f)] // The grabbed sheet reaches the near plane before the silhouette.
+    public void PerspectiveDragStopsAtTheProjectedBoundaryAndCanBePulledBack(float near, float boundaryX)
+    {
+        var center = EditorLightPlacement.DefaultCamera.LookAt;
+        var camera = new SceneCamera(center - Vector3.UnitZ * 10, center, Vector3.UnitY, 20, near, 100, 90, true);
+        var (controller, _, source) = Grab(camera, new(-1, 0, .1f));
+        controller.Move(source + new Vector2(200, 0));
+        Assert.InRange(MathF.Abs(Source(controller.Decorate(Frame, camera)).X - boundaryX), 0, .01f);
+        controller.Move(source - new Vector2(5, 0));
+        Assert.InRange(MathF.Abs(Source(controller.Decorate(Frame, camera)).X - (source.X - 5)), 0, .002f);
+    }
+
+    private static (EditorMainLightViewport Controller, EditorSceneInspectorViewModel Model, Vector2 Source)
+        Grab(SceneCamera camera, Vector3 direction)
+    {
+        var model = new EditorSceneInspectorViewModel();
+        model.SetBasePoses(EditorLightPlacement.DefaultCamera, new(Vector3.One, direction));
+        var controller = new EditorMainLightViewport(model, () => true, () => { });
+        var frame = controller.Decorate(Frame, camera);
+        controller.FramePresented(frame);
+        var source = Source(frame);
+        Assert.True(controller.TryBegin(source, camera, Frame.Width, Frame.Height));
+        return (controller, model, source);
+    }
+
+    [Fact]
     public void MovingCameraDuringDragDiscardsPreviewAndInvalidatesPicking()
     {
         var model = new EditorSceneInspectorViewModel();
