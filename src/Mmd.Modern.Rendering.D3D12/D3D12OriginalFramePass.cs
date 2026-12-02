@@ -318,7 +318,7 @@ public sealed partial class D3D12OriginalStyleRenderer
                 if (!flags.SurfaceEnabled || material.IndexCount == 0) continue;
                 if (!ShouldDrawSurface(frame, i, common.ViewProjection)) continue;
                 var host = OriginalStyleMath.ResolveHostColors(material, style.Profile, flags.UseSceneLighting);
-                bool both = binding.DoubleSided || (flags.CullTransparentSurface && host.EgColor.W < 1);
+                bool both = binding.DrawsBothSides(flags, host.EgColor.W);
                 bool isPluginStyle = surfaceStyles is not null && !surfaceStyles.IsDefaultStyle(i);
                 var drawData = isPluginStyle ? surfaceStyles!.GetPluginDraw(i) : null;
                 var response = flags.CharacterToonResponse;

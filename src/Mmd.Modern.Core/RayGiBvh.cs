@@ -137,9 +137,13 @@ public sealed class RayGiBvh
         return true;
     }
     private static bool Intersect(RayGiTriangleGpu t, RayGiRay ray, float closest, out float distance, out Vector2 bary, out uint front)
+        => IntersectTriangle(RayGiScene.Xyz(t.P0), RayGiScene.Xyz(t.P1), RayGiScene.Xyz(t.P2), ray, closest,
+            out distance, out bary, out front);
+
+    internal static bool IntersectTriangle(Vector3 a, Vector3 b, Vector3 c, RayGiRay ray, float closest,
+        out float distance, out Vector2 bary, out uint front)
     {
         // Scalar double arithmetic makes the CPU oracle useful at large float world coordinates.
-        var a = RayGiScene.Xyz(t.P0); var b = RayGiScene.Xyz(t.P1); var c = RayGiScene.Xyz(t.P2);
         double e1x = (double)b.X - a.X, e1y = (double)b.Y - a.Y, e1z = (double)b.Z - a.Z;
         double e2x = (double)c.X - a.X, e2y = (double)c.Y - a.Y, e2z = (double)c.Z - a.Z;
         double px = ray.Direction.Y * e2z - ray.Direction.Z * e2y, py = ray.Direction.Z * e2x - ray.Direction.X * e2z, pz = ray.Direction.X * e2y - ray.Direction.Y * e2x;

@@ -16,12 +16,13 @@ public partial class EditorWindow
         if (shell.Workspace.Motions.Any(actor => actor.ObjectId == selected.ObjectId)) shell.Workspace.RemoveModel(selected.ObjectId);
     }
 
-    private async Task<bool> CheckPoseDraftsAsync(bool preserveModelDrafts = false)
+    private async Task<bool> CheckPoseDraftsAsync(bool preserveModelDrafts = false, bool preserveLoneLightDraft = false)
     {
         if (_shell is not { } shell) return false;
         if (Mmd.Modern.App.Controls.EditorNumericUpDown.HasInvalidInputs(this))
         { await ShowErrorAsync(new InvalidOperationException(Text("请先修正标出的输入值，再应用设置。"))); return false; }
-        if ((!shell.Animation.HasAnyDraft || preserveModelDrafts) && !shell.SceneInspector.HasCameraDraft && !shell.SceneInspector.HasLightDraft) return true;
+        if ((!shell.Animation.HasAnyDraft || preserveModelDrafts) && !shell.SceneInspector.HasCameraDraft
+            && (!shell.SceneInspector.HasLightDraft || preserveLoneLightDraft)) return true;
         shell.StopPlayback();
         shell.SynchronizePendingScrub();
         int answer = await EditorDialogs.ChooseAsync(this, Text("未登记姿态"), Text("当前工程有尚未登记的姿态。"),

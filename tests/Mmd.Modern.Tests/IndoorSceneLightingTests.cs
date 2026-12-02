@@ -12,6 +12,60 @@ public sealed class IndoorSceneLightingTests
     private static readonly Dictionary<Guid, CharacterMorphChannels> Morphs = [];
 
     [Fact]
+    public void EnvironmentFillPicksTheWallThroughHiddenGeometryAndThroughTheTransparentPartOfACutout()
+    {
+        var vertices = new List<SceneVertex>();
+        foreach (float z in new[] { 2f, 4f, 8f })
+        {
+            vertices.Add(new(new(-1, -1, z), -Vector3.UnitZ, new(0, 0)));
+            vertices.Add(new(new(1, -1, z), -Vector3.UnitZ, new(1, 0)));
+            vertices.Add(new(new(0, 1, z), -Vector3.UnitZ, new(.5f, 1)));
+        }
+        var hidden = new SceneMaterial("hidden", 0, 3, Vector4.One, Vector3.Zero, Vector3.Zero, 1);
+        var scene = new SceneSnapshot(vertices.ToArray(), [0, 2, 1, 3, 5, 4, 6, 8, 7],
+            [hidden, hidden with { Name = "cutout", StartIndex = 3, DiffuseTexture = 0 }, hidden with { Name = "wall", StartIndex = 6 }],
+            [new SceneTexture("cutout", 2, 1, [255, 255, 255, 0, 255, 255, 255, 255])]);
+        var shown = new OriginalFrameMaterialFlags(false, false, false);
+        var off = shown with { SurfaceEnabled = false };
+        var binding = new OriginalStyleMaterialBinding(Vector3.One);
+        OriginalStyleMaterialBinding[] bindings = [binding, binding, binding];
+        SceneCamera Camera(float x) => new(new(x, 0, 0), new(x, 0, 1), Vector3.UnitY, 2, .1f, 20);
+        Assert.True(scene.TryPickSurfaceDepth(Camera(-.25f), [off, shown, shown], bindings, OriginalTextureSampling.PointClamp, out float wall));
+        Assert.Equal(8f, wall);
+        Assert.True(scene.TryPickSurfaceDepth(Camera(.25f), [off, shown, shown], bindings, OriginalTextureSampling.PointClamp, out float cutout));
+        Assert.Equal(4f, cutout);
+        Assert.False(scene.TryPickSurfaceDepth(Camera(-.25f), [off, shown, off], bindings, OriginalTextureSampling.PointClamp, out _));
+    }
+
+    [Theory]
+    [InlineData(false, false, false, 1f, 8f)]
+    [InlineData(true, false, false, 1f, 2f)]
+    [InlineData(false, true, false, 1f, 2f)]
+    [InlineData(false, false, true, .5f, 2f)]
+    [InlineData(false, false, true, 1f, 8f)]
+    [InlineData(false, false, false, .5f, 8f)]
+    public void EnvironmentFillPicksTheNearestRasterFacingSurface(bool mirrored, bool doubleSided,
+        bool cullTransparentSurface, float alpha, float expectedDepth)
+    {
+        SceneVertex Vertex(float x, float y, float z) => new(new(x, y, z), Vector3.UnitZ, Vector2.Zero);
+        var near = new SceneMaterial("near back", 0, 3, new(1, 1, 1, alpha), Vector3.Zero, Vector3.Zero, 1);
+        var far = near with { Name = "far front", StartIndex = 3, Diffuse = Vector4.One };
+        var scene = new SceneSnapshot(
+            [Vertex(-1, -1, 2), Vertex(1, -1, 2), Vertex(0, 1, 2),
+             Vertex(-1, -1, 8), Vertex(1, -1, 8), Vertex(0, 1, 8)],
+            [0, 1, 2, 3, 5, 4], [near, far], world: Matrix4x4.CreateScale(mirrored ? -2 : 2, 1, 1));
+        var binding = new OriginalStyleMaterialBinding(Vector3.One);
+        var flags = new OriginalFrameMaterialFlags(false, false, false);
+        foreach (bool leftHanded in new[] { false, true })
+        {
+            var camera = new SceneCamera(Vector3.Zero, Vector3.UnitZ, Vector3.UnitY, 2, .1f, 20, 30, leftHanded);
+            Assert.True(scene.TryPickSurfaceDepth(camera, [flags with { CullTransparentSurface = cullTransparentSurface }, flags],
+                [binding with { DoubleSided = doubleSided }, binding], OriginalTextureSampling.PointClamp, out float hit));
+            Assert.Equal(expectedDepth, hit);
+        }
+    }
+
+    [Fact]
     public void SceneResponseSeparatesFixedPmxAmbientFromActualMainLightWithoutChangingAlpha()
     {
         var material = new SceneMaterial("explicit", 0, 3, new(.8f,.6f,.4f,.3f), new(.2f), new(.502f), 16);

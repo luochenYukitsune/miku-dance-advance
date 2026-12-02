@@ -6,10 +6,13 @@ using Mmd.Modern.ViewOutput;
 
 namespace Mmd.Modern.App;
 
-/// <summary>The VMD light has a direction and no position. Draw its source around the camera target.
+/// <summary>The VMD light has a direction and no position. Draw its handle around a fixed world point.
 /// A drag previews a pose locally and publishes a single unregistered scene draft on release.</summary>
 internal sealed class EditorMainLightViewport(EditorSceneInspectorViewModel model, Func<bool> begin, Action redraw)
 {
+    // Use the default MMD subject center even when the editor or scene camera moves.
+    private static readonly Vector3 WorldCenter = EditorLightPlacement.DefaultCamera.LookAt;
+    private const float WorldRadius = 6f;
     private sealed record Handle(SceneCamera Camera, int Width, int Height, long Revision, Vector2 Source, Vector2 Tip,
         float Radius, Vector3 Right, Vector3 Up, Vector3 Front);
     private readonly ConditionalWeakTable<ViewportOverlayLine, Handle> awaiting = new();
@@ -42,10 +45,14 @@ internal sealed class EditorMainLightViewport(EditorSceneInspectorViewModel mode
         var right = Vector3.Normalize(camera.LeftHanded ? Vector3.Cross(camera.Up, -front) : Vector3.Cross(-front, camera.Up));
         var up = Vector3.Normalize(camera.LeftHanded ? Vector3.Cross(-front, right) : Vector3.Cross(front, right));
         var size = new Vector2(frame.Width, frame.Height);
-        var center = size * .5f;
-        float radius = Math.Clamp(Math.Min(frame.Width, frame.Height) * .23f, 1f, 140f);
-        var source = center + radius * new Vector2(-Vector3.Dot(ray, right), Vector3.Dot(ray, up)) / length;
-        var tip = Vector2.Lerp(source, center, .78f);
+        var worldSource = WorldCenter - ray / length * WorldRadius;
+        if (!Project(worldSource, out var source) || !Project(worldSource + right * WorldRadius, out var edge))
+            return frame;
+        // An arrow endpoint may cross the near plane while the sun is still visible.
+        if (!Project(Vector3.Lerp(worldSource, WorldCenter, .78f), out var tip)) tip = source;
+        float radius = MathF.Max(1, Vector2.Distance(source, edge));
+        bool Project(Vector3 point, out Vector2 pixel) =>
+            LightViewportInteraction.TryProject(point, camera, frame.Width, frame.Height, out pixel);
         var handle = new Handle(camera, frame.Width, frame.Height, model.PoseRevision, source, tip, radius, right, up, front);
         var outline = new Vector4(.18f, .12f, .04f, 1);
         var gold = new Vector4(1, .8f, .25f, 1);
@@ -111,17 +118,63 @@ internal sealed class EditorMainLightViewport(EditorSceneInspectorViewModel mode
     {
         if (gesture is not { } handle) return;
         if (handle.Revision != model.PoseRevision) { Cancel(); return; }
-        var source = -model.LightPose.Direction;
-        var delta = (pointer - start) / handle.Radius;
-        float sign = Vector3.Dot(source, handle.Front) < 0 ? -1 : 1;
-        // Flip the axes on the far hemisphere so that grabbing the source always pulls it toward the cursor.
-        float handedness = Vector3.Dot(Vector3.Cross(handle.Right, handle.Up), handle.Front) < 0 ? -1 : 1;
-        var rotation = Quaternion.CreateFromAxisAngle(handle.Up, delta.X * sign * handedness)
-            * Quaternion.CreateFromAxisAngle(handle.Right, delta.Y * sign * handedness);
-        var next = Vector3.Transform(-source, rotation);
+        var original = model.LightPose.Direction;
+        var pixels = pointer - start;
+        var next = original;
+        if (pixels != Vector2.Zero && handle.Camera.VerticalFovDegrees is { } fov)
+            next = DragPerspective(handle, original, pixels, fov);
+        else if (pixels != Vector2.Zero)
+        {
+            var delta = pixels / handle.Radius;
+            float sign = Vector3.Dot(-original, handle.Front) < 0 ? -1 : 1;
+            float handedness = Vector3.Dot(Vector3.Cross(handle.Right, handle.Up), handle.Front) < 0 ? -1 : 1;
+            var rotation = Quaternion.CreateFromAxisAngle(handle.Up, delta.X * sign * handedness)
+                * Quaternion.CreateFromAxisAngle(handle.Right, delta.Y * sign * handedness);
+            next = Vector3.Transform(original, rotation);
+        }
         if (next == direction) return;
         direction = next;
         redraw();
+    }
+
+    private static Vector3 DragPerspective(Handle handle, Vector3 original, Vector2 pixels, float fov)
+    {
+        var eye = handle.Camera.Eye - WorldCenter;
+        float length = original.Length();
+        var radial = -original / length * WorldRadius;
+        var fromEye = radial - eye;
+        float depth = -Vector3.Dot(fromEye, handle.Front);
+        float unitsPerPixel = 2 * depth * MathF.Tan(fov * MathF.PI / 360) / handle.Height;
+        var shift = (handle.Right * pixels.X - handle.Up * pixels.Y) * unitsPerPixel;
+        // The initial surface normal identifies the grabbed sheet, including the exit hit for an eye inside the sphere.
+        float side = Vector3.Dot(radial, fromEye) < 0 ? -1 : 1;
+        if (TryHit(1, out var result)) return result;
+
+        // Beyond the silhouette or a clip plane, stop at the last reachable pixel along this drag.
+        float low = 0, high = 1;
+        result = original;
+        for (int i = 0; i < 20; i++)
+        {
+            float middle = (low + high) * .5f;
+            if (TryHit(middle, out var hit)) { low = middle; result = hit; }
+            else high = middle;
+        }
+        return result;
+
+        bool TryHit(float fraction, out Vector3 hit)
+        {
+            hit = default;
+            var ray = Vector3.Normalize(fromEye + shift * fraction);
+            // Closest point on the ray to the sphere center, in center-relative coordinates.
+            var closest = Vector3.Cross(ray, Vector3.Cross(eye, ray));
+            float chordSquared = WorldRadius * WorldRadius - closest.LengthSquared();
+            if (chordSquared < 0) return false;
+            var point = closest + ray * (side * MathF.Sqrt(chordSquared));
+            float hitDepth = -Vector3.Dot(point - eye, handle.Front);
+            if (!(hitDepth >= handle.Camera.Near && hitDepth <= handle.Camera.Far)) return false;
+            hit = -Vector3.Normalize(point) * length;
+            return true;
+        }
     }
 
     internal void End(Vector2 pointer)

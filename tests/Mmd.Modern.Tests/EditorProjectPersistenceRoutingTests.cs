@@ -8,6 +8,7 @@ using System.Text.Json;
 using Avalonia.Controls;
 using Avalonia.Headless;
 using Avalonia.Input;
+using Avalonia.Interactivity;
 using Avalonia.Threading;
 using Mmd.Modern.App;
 using Mmd.Modern.App.Controls;
@@ -573,6 +574,305 @@ public sealed class EditorProjectPersistenceRoutingTests : IAsyncDisposable
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
+    public async Task PendingMainLightSurvivesPlaybackAndProjectSave(bool playBeforeSave)
+        => await dispatcher.Dispatch(async () =>
+        {
+            using var files = new Fixture();
+            using var shell = new EditorShellViewModel();
+            shell.Workspace.PackageCacheDirectory = files.Path("cache");
+            files.AddModel(shell.Workspace);
+            shell.Workspace.CommitSceneMotion(new VmdMotion { CameraKeyframes = [
+                new() { Frame = 60, Interest = new(0, 10, 0), Distance = -45, ViewAngle = 30, Perspective = true }] });
+            string path = files.Path("light.pma");
+            shell.Workspace.Save(path, Token);
+            var window = new EditorWindow(false) { DataContext = shell };
+            try
+            {
+                shell.CurrentFrame = 12;
+                shell.SceneInspector.AimLight("left");
+                var light = shell.SceneInspector.LightPose;
+                Assert.NotEqual(Vector3.Zero, light.Color);
+                if (playBeforeSave)
+                {
+                    long now = 0;
+                    shell.PlaybackClock = () => now;
+                    shell.PlayCommand.Execute(null);
+                    Assert.True(shell.IsPlaying);
+                    now += System.Diagnostics.Stopwatch.Frequency;
+                    shell.AdvancePlaybackForFrame();
+                    Assert.Equal(42, shell.CurrentFrame);
+                    Assert.Equal(light, shell.Workspace.Session!.CaptureRenderSnapshot().Light);
+                    shell.StopPlayback();
+                }
+                await shell.SaveProjectRequested!();
+                Assert.False(shell.Workspace.IsDirty);
+                Assert.False(shell.SceneInspector.HasLightDraft);
+                shell.Workspace.New();
+                shell.Workspace.Open(path, Token);
+                var project = shell.Workspace.Session!;
+                var sceneMotion = project.CaptureAuthoredContent().SceneMotion!.Motion;
+                Assert.Equal(60u, Assert.Single(sceneMotion.CameraKeyframes).Frame);
+                Assert.Equal(12u, Assert.Single(sceneMotion.LightKeyframes).Frame);
+                project.Seek(42);
+                Assert.Equal(light, project.CaptureRenderSnapshot().Light);
+            }
+            finally
+            {
+                window.DataContext = null;
+                window.FindControl<EditorViewportHost>("SceneViewport")!.Dispose();
+                window.Close();
+            }
+            return true;
+        }, Token);
+
+    [Fact]
+    public async Task EnvironmentFillAimsAtSelectedWorldSurfacePastForegroundObjectsAndRejectsHiddenTargets()
+        => await dispatcher.Dispatch(() =>
+        {
+            using var files = new Fixture();
+            using var workspace = new EditorProjectWorkspace();
+            var actor = files.AddModel(workspace, role: ModelRole.Character);
+            var near = files.AddModel(workspace, role: ModelRole.Environment);
+            var far = files.AddModel(workspace, role: ModelRole.Environment);
+            var project = workspace.Session!;
+            project.Edit(edit =>
+            {
+                // The fixture's single-sided triangle faces +Z. Turn all three instances toward the camera.
+                var faceCamera = Quaternion.CreateFromAxisAngle(Vector3.UnitY, MathF.PI);
+                edit.Composition.SetTransform(actor, new(.75f, 0, 0), faceCamera, 1);
+                edit.Composition.SetTransform(near, new(.75f, 0, 10), faceCamera, 1);
+                edit.Composition.SetTransform(far, new(.75f, 0, 30), faceCamera, 2);
+            }, Token);
+            workspace.CommitMotion(far, new VmdMotion
+            {
+                IkKeyframes = [new() { Frame = 0, Visible = true }, new() { Frame = 5, Visible = false }]
+            });
+            var lights = new EditorLightingViewModel(project.Lighting);
+            lights.SetCreationCamera(new(new(.25f, .25f, 0), Vector3.Zero, -20, 30, true));
+            Assert.False(lights.AddEnvironmentFill(project, actor));
+            Assert.False(lights.AddEnvironmentFill(project, Guid.Empty));
+            Assert.Empty(lights.Lights);
+            CheckSurface(near, 10);
+            CheckSurface(far, 30);
+            project.Seek(5);
+            Assert.False(lights.AddEnvironmentFill(project, far));
+            Assert.Equal(2, lights.Lights.Count);
+            return true;
+
+            void CheckSurface(Guid id, float z)
+            {
+                Assert.True(lights.AddEnvironmentFill(project, id));
+                var fill = lights.SelectedLight!.Build();
+                Assert.Equal(id, Assert.Single(fill.Receivers!.ObjectIds));
+                Assert.True(fill.Position.Z < z);
+                Assert.InRange(Vector3.Distance(new(.25f, .25f, z), fill.Target), 0, .001f);
+            }
+        }, Token);
+
+    [Fact]
+    public async Task EnvironmentFillPreservesAuthoredSceneTracksDuringPlaybackAndProjectReopen()
+        => await dispatcher.Dispatch(() =>
+        {
+            using var files = new Fixture();
+            using var shell = new EditorShellViewModel();
+            var workspace = shell.Workspace;
+            workspace.PackageCacheDirectory = files.Path("cache");
+            var actor = files.AddModel(workspace, role: ModelRole.Character);
+            var room = files.AddModel(workspace, role: ModelRole.Environment);
+            workspace.CommitSceneMotion(new VmdMotion
+            {
+                LightKeyframes = [new() { Frame = 0, Color = new(.5f, .25f, .125f), Direction = new(1, -1, .5f) }],
+                SelfShadowKeyframes = [new() { Frame = 0, Mode = 2, Distance = .002f }, new() { Frame = 60, Mode = 1, Distance = .004f }]
+            });
+            var project = workspace.Session!;
+            var expectedTracks = project.CaptureAuthoredContent().SceneMotion!.Sha256;
+            var expectedRoomPurpose = project.GetModelPurpose(room);
+            project.Seek(30);
+            var expected = project.CaptureRenderSnapshot();
+            Assert.NotNull(expected.Light);
+            Assert.NotNull(expected.SelfShadow);
+            project.Seek(0);
+            var window = new EditorWindow(false);
+            var viewport = window.FindControl<EditorViewportHost>("SceneViewport")!;
+            viewport.IsSuspended = true; viewport.IsVisible = false;
+            window.DataContext = shell;
+            try
+            {
+                window.Show();
+                var button = window.FindControl<Button>("AddViewportLightButton")!;
+                var menu = Assert.IsType<MenuFlyout>(button.Flyout);
+                var add = menu.Items.OfType<MenuItem>().Single(item => item.Name == "AddViewportEnvironmentFill");
+                shell.RefreshWorkspace(actor);
+                menu.ShowAt(button); Dispatcher.UIThread.RunJobs();
+                Assert.False(add.IsEnabled);
+                menu.Hide();
+                shell.RefreshWorkspace(room);
+                menu.ShowAt(button); Dispatcher.UIThread.RunJobs();
+                Assert.True(add.IsEnabled);
+                add.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+                menu.Hide();
+                var fill = Assert.Single(project.Lighting.Lights);
+                Assert.Equal(room, Assert.Single(fill.Receivers!.ObjectIds));
+                long now = 0;
+                shell.PlaybackClock = () => now;
+                shell.PlayCommand.Execute(null);
+                Assert.True(shell.IsPlaying);
+                now += System.Diagnostics.Stopwatch.Frequency;
+                shell.AdvancePlaybackForFrame();
+                Assert.Equal(30, shell.CurrentFrame);
+                AssertFrame(project);
+                shell.StopPlayback();
+                string path = files.Path("environment-fill.pma");
+                workspace.Save(path, Token);
+                workspace.New();
+                workspace.Open(path, Token);
+                var restored = workspace.Session!;
+                restored.Seek(30);
+                AssertFrame(restored);
+                return true;
+
+                void AssertFrame(SceneProjectSession session)
+                {
+                    Assert.Equal(expectedTracks, session.CaptureAuthoredContent().SceneMotion!.Sha256);
+                    Assert.Equal(expectedRoomPurpose, session.GetModelPurpose(room));
+                    var snapshot = session.CaptureRenderSnapshot();
+                    Assert.Equal(expected.Light, snapshot.Light);
+                    Assert.Equal(expected.SelfShadow, snapshot.SelfShadow);
+                    var lighting = snapshot.Scene.Lighting!;
+                    Assert.Equal(fill, Assert.Single(lighting.Lights));
+                    Assert.Equal(1u, lighting.ReceiverMask(room));
+                    Assert.Equal(0u, lighting.ReceiverMask(actor));
+                }
+            }
+            finally { window.DataContext = null; viewport.Dispose(); window.Close(); }
+        }, Token);
+
+    [Fact]
+    public async Task ClassicEnvironmentFillIsHiddenAndCannotEditEvenAnEnvironmentSelection()
+        => await dispatcher.Dispatch(async () =>
+        {
+            using var files = new Fixture();
+            using var source = new EditorProjectWorkspace { PackageCacheDirectory = files.Path("source-cache") };
+            var room = files.AddModel(source, role: ModelRole.Environment);
+            var bitmap = EditorClassicToonPackageTests.Bitmap();
+            string path = files.Path("room.pmc");
+            await source.ExportConvertedCopyAsync(path, Token, cancellation =>
+                [new(0, "fixture", "default.bmp", bitmap, EditorTextureLoader.Decode(bitmap, "default.bmp", cancellation))]);
+            using var shell = new EditorShellViewModel(EditorLightPlacement.DefaultCamera, files.ProductionEngine());
+            shell.Workspace.PackageCacheDirectory = files.Path("classic-cache");
+            shell.Workspace.Open(path, Token);
+            var project = shell.Workspace.Session!;
+            // Converted PMC documents omit Modern purpose metadata. Exercise the guards with a qualifying live selection.
+            string roomKey = project.Objects.Single(item => item.Id == room).Key;
+            shell.Workspace.Edit(edit => edit.Lighting.SetModelRole(roomKey, ModelRole.Environment));
+            Assert.Equal(ModelRole.Environment, project.GetModelPurpose(room).Role);
+            Assert.True(EditorLightingViewModel.IsEnvironmentFillTarget(project, room));
+            var before = project.Lighting;
+            var window = new EditorWindow(false);
+            var viewport = window.FindControl<EditorViewportHost>("SceneViewport")!;
+            viewport.IsSuspended = true; viewport.IsVisible = false;
+            window.DataContext = shell;
+            try
+            {
+                shell.RefreshWorkspace(room);
+                window.Show(); Dispatcher.UIThread.RunJobs();
+                Assert.Equal(room, shell.Browser.SelectedModel!.ObjectId);
+                foreach (var (buttonName, itemName) in new[]
+                {
+                    ("AddViewportLightButton", "AddViewportEnvironmentFill"),
+                    ("AddBrowserLightButton", "AddBrowserEnvironmentFill")
+                })
+                {
+                    var button = window.FindControl<Button>(buttonName)!;
+                    Assert.False(button.IsEffectivelyVisible);
+                    var menu = Assert.IsType<MenuFlyout>(button.Flyout);
+                    menu.Items.OfType<MenuItem>().Single(item => item.Name == itemName)
+                        .RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+                }
+                Assert.Same(before, project.Lighting);
+                return true;
+            }
+            finally { window.DataContext = null; viewport.Dispose(); window.Close(); }
+        }, Token);
+
+    [Fact]
+    public async Task SwitchingProjectCanCancelOrSavePendingMainLightWithoutAnotherDraftPrompt()
+        => await dispatcher.Dispatch(async () =>
+        {
+            using var files = new Fixture();
+            using var shell = new EditorShellViewModel();
+            shell.Workspace.PackageCacheDirectory = files.Path("cache");
+            files.AddModel(shell.Workspace);
+            string path = files.Path("scene.pma");
+            shell.Workspace.Save(path, Token);
+            var window = new EditorWindow(false);
+            var viewport = window.FindControl<EditorViewportHost>("SceneViewport")!;
+            viewport.IsSuspended = true; viewport.IsVisible = false;
+            window.DataContext = shell;
+            try
+            {
+                window.Show();
+                var originalMotion = shell.Workspace.Session!.CaptureAuthoredContent().SceneMotion!;
+                Assert.Empty(originalMotion.Motion.LightKeyframes);
+                shell.SceneInspector.AimLight("right");
+                var expected = shell.SceneInspector.LightPose;
+                var cancelSwitch = shell.NewProjectRequested!();
+                var prompt = Assert.Single(window.OwnedWindows);
+                Assert.Equal(EditorLocalization.Text("保存更改"), prompt.Title);
+                prompt.Close(0);
+                await cancelSwitch;
+                Assert.True(shell.SceneInspector.HasLightDraft);
+                Assert.Same(originalMotion, shell.Workspace.Session.CaptureAuthoredContent().SceneMotion);
+
+                var saveAndSwitch = shell.NewProjectRequested!();
+                Assert.Single(window.OwnedWindows).Close(2);
+                await saveAndSwitch;
+                Assert.False(shell.HasProject);
+                shell.Workspace.Open(path, Token);
+                Assert.Equal(expected, shell.Workspace.Session!.CaptureRenderSnapshot().Light);
+            }
+            finally
+            {
+                foreach (var child in window.OwnedWindows.ToArray()) child.Close(0);
+                window.DataContext = null;
+                viewport.Dispose();
+                window.Close();
+            }
+            return true;
+        }, Token);
+
+    [Fact]
+    public async Task PlaybackKeepsEditedLightWhenExistingKeyOverwriteIsDeclined()
+        => await dispatcher.Dispatch(() =>
+        {
+            using var files = new Fixture();
+            using var shell = new EditorShellViewModel();
+            files.AddModel(shell.Workspace);
+            var original = shell.SceneInspector.LightPose;
+            shell.Workspace.CommitSceneMotion(new VmdMotion { LightKeyframes = [
+                new() { Frame = 12, Direction = original.Direction, Color = original.Color }] });
+            shell.CurrentFrame = 12;
+            shell.SceneInspector.AimLight("back");
+            var draft = shell.SceneInspector.LightPose;
+            shell.SceneInspector.ConfirmSceneOverwriteAsync = _ => Task.FromResult(false);
+            shell.PlayCommand.Execute(null);
+            Assert.False(shell.IsPlaying);
+            Assert.Equal(12, shell.CurrentFrame);
+            Assert.True(shell.SceneInspector.HasLightDraft);
+            Assert.Equal(draft, shell.SceneInspector.LightPose);
+            Assert.Equal(original, shell.Workspace.Session!.CaptureRenderSnapshot().Light);
+            shell.SceneInspector.ConfirmSceneOverwriteAsync = _ => Task.FromResult(true);
+            shell.PlayCommand.Execute(null);
+            Assert.True(shell.IsPlaying);
+            Assert.False(shell.SceneInspector.HasLightDraft);
+            Assert.Equal(0, shell.CurrentFrame); // Starting from the last frame rewinds after registration.
+            Assert.Equal(draft, shell.Workspace.Session.CaptureRenderSnapshot().Light);
+            return true;
+        }, Token);
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     public async Task NativeSaveKeepsMultiFramePoseDraftsSeparateFromKeysAndSupportsRegisterUndo(bool classic)
         => await dispatcher.Dispatch(async () =>
         {
@@ -788,11 +1088,11 @@ public sealed class EditorProjectPersistenceRoutingTests : IAsyncDisposable
         internal Fixture() => Directory.CreateDirectory(directory);
         internal string DirectoryPath => directory;
         internal string Path(string name) => System.IO.Path.Combine(directory, name);
-        internal Guid AddModel(EditorProjectWorkspace workspace, PmxModel? model = null)
+        internal Guid AddModel(EditorProjectWorkspace workspace, PmxModel? model = null, ModelRole role = ModelRole.Prop)
         {
             string source = Path("model.pmx"); model ??= EditorRecoveryPmaIntegrationTests.Model();
             File.WriteAllBytes(source, PmxWriter.ToBytes(model));
-            return workspace.AddModel(source, EditorProjectWorkspace.CreateModelAsset(model, source, Token), ModelRole.Prop);
+            return workspace.AddModel(source, EditorProjectWorkspace.CreateModelAsset(model, source, Token), role);
         }
         internal EditorClassicRenderEngine ProductionEngine()
         {

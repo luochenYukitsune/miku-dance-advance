@@ -744,11 +744,14 @@
                                 ToolTip.Tip="{DynamicResource Mda.Text.Context.Lighting.HelpersHelp}"
                                 AutomationProperties.Name="{DynamicResource Mda.Text.Context.Lighting.HelpersVisible}" />
                   <Button Name="AddViewportLightButton" IsVisible="{Binding SupportsModernLightingWorkspace}" Content="{DynamicResource Mda.Text.8ffd49a5b1b9}" IsEnabled="{Binding HasProject}" ToolTip.Tip="{DynamicResource Mda.Text.b0b5621643a6}">
-                    <Button.Flyout><MenuFlyout>
+                    <Button.Flyout><MenuFlyout Opening="RefreshAddLightMenu">
                       <MenuItem Header="{DynamicResource Mda.Text.dcf867d64ba7}" Click="AddDirectionalLight" />
                       <MenuItem Header="{DynamicResource Mda.Text.164901accbd4}" Click="AddPointLight" />
                       <MenuItem Header="{DynamicResource Mda.Text.5af0185beb3e}" Click="AddSpotLight" />
                       <MenuItem Header="{DynamicResource Mda.Text.Context.Lighting.Area}" Click="AddAreaLight" />
+                      <Separator />
+                      <MenuItem Name="AddViewportEnvironmentFill" Header="{DynamicResource Mda.Text.Context.Lighting.AddEnvironmentFill}" Click="AddEnvironmentFillLight" IsEnabled="False"
+                        AutomationProperties.Name="{DynamicResource Mda.Text.Context.Lighting.AddEnvironmentFill}" />
                     </MenuFlyout></Button.Flyout>
                   </Button>
                 <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center" Margin="4,0,0,0">
@@ -893,6 +896,9 @@
                     <MenuItem Header="{DynamicResource Mda.Text.164901accbd4}" Click="AddPointLight" />
                     <MenuItem Header="{DynamicResource Mda.Text.5af0185beb3e}" Click="AddSpotLight" />
                     <MenuItem Header="{DynamicResource Mda.Text.Context.Lighting.Area}" Click="AddAreaLight" />
+                  <Separator />
+                    <MenuItem Name="AddBrowserEnvironmentFill" Header="{DynamicResource Mda.Text.Context.Lighting.AddEnvironmentFill}" Click="AddEnvironmentFillLight" IsEnabled="False"
+                        AutomationProperties.Name="{DynamicResource Mda.Text.Context.Lighting.AddEnvironmentFill}" />
                   <Separator />
                   <MenuItem Name="AddThreePointLightGroup" Tag="PortraitSoft" Header="{DynamicResource Mda.Text.Layout.ThreePoint}" Click="AddThreePointLighting" />
                   <MenuItem Tag="IndoorWindow" Header="{DynamicResource Mda.Text.Context.Lighting.Presets.IndoorWindow}" Click="AddWindowLighting" />

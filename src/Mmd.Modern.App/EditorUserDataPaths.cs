@@ -251,7 +251,7 @@ internal sealed class EditorUserDataPaths
         output.Flush(flushToDisk: true);
     }
 
-    private static void EnsureNoReparse(string path)
+    internal static void EnsureNoReparse(string path)
     {
         for (string? currentPath = Path.GetFullPath(path); currentPath is not null; currentPath = Path.GetDirectoryName(currentPath))
         {

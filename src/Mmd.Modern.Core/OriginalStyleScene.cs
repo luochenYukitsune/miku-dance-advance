@@ -17,6 +17,9 @@ public sealed record OriginalStyleProfile(Vector3 LightAmbient, Vector3 LightSpe
 public sealed record OriginalStyleMaterialBinding(Vector3 ToonShadowColor, int SphereTexture = -1,
     OriginalSphereMode SphereMode = OriginalSphereMode.None, bool DoubleSided = false)
 {
+    public bool DrawsBothSides(OriginalFrameMaterialFlags flags, float materialAlpha)
+        => DoubleSided || (flags.CullTransparentSurface && materialAlpha < 1);
+
     public OriginalMaterialTextureFactors TextureFactors { get; init; } = OriginalMaterialTextureFactors.Identity;
     /// <summary>Explicit shared-effect state for PMX mode 3. Hosts importing multiple models must resolve draw-order inheritance.</summary>
     public bool SubTextureAdditive { get; init; }

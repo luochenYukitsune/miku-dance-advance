@@ -12,6 +12,19 @@ namespace Mmd.Modern.Tests;
 public sealed class NativeShadowCacheContractTests
 {
     [Fact]
+    public void AtlasAllocationUsesOnlyRemainingLocalMemoryAndAllowsAnExactFit()
+    {
+        var budget = new D3D12SsaaGiMemoryBudget.Budget(1024, 768, true);
+        D3D12ShadowTargets.RequireNativeAtlasBudget(256, budget);
+        var error = Assert.Throws<D3D12ShadowAtlasMemoryException>(() => D3D12ShadowTargets.RequireNativeAtlasBudget(257, budget));
+        Assert.Equal(257UL, error.RequiredBytes);
+        Assert.Equal(256UL, error.AvailableBytes);
+        var overBudget = budget with { CurrentUsageBytes = 1025 };
+        Assert.Equal(0UL, Assert.Throws<D3D12ShadowAtlasMemoryException>(
+            () => D3D12ShadowTargets.RequireNativeAtlasBudget(1, overBudget)).AvailableBytes);
+    }
+
+    [Fact]
     public void DrawKeyIsPaddingFreeAndVersionsTrackOnlyTouchedMaterials()
     {
         Assert.Equal(120, Unsafe.SizeOf<D3D12NativeShadowFaceCache.Draw>());
@@ -108,12 +121,13 @@ public sealed class D3D12NativeShadowCacheTests
         }
         // Every face sees at most part of the stage, so culling always removes some caster draws.
         Assert.All(draws.Values.SelectMany(value => value), value => Assert.True(value.ShadowCulledDraws > 0));
-        // Each of the three recording slots draws its own atlas once; afterwards an unchanged scene records nothing.
-        Assert.All(draws["static"].Skip(3).Concat(draws["camera"]), value =>
+        // The first submission populates the shared atlas for all subsequent recording slots.
+        Assert.True(draws["static"][0].ShadowDrawCalls > 0);
+        Assert.All(draws["static"].Skip(1).Concat(draws["camera"]), value =>
         { Assert.Equal(0, value.ShadowDrawCalls); Assert.Equal(value.ShadowFaces, value.ShadowReusedFaces); });
         // A moving character redraws only faces it reaches (or left); faces of the static stage stay reused.
         Assert.All(draws["character"], value => { Assert.True(value.ShadowDrawCalls > 0); Assert.True(value.ShadowReusedFaces > 0); });
-        // Steady-state reuse resumes after three frames of any edit across all slots.
+        // Identical inputs after each edit reuse the updated atlas.
         foreach (string steady in new[] { "light-edit", "spot-edit", "directional-edit", "area-edit", "material-alpha", "shadow-double-sided", "world-transform", "atlas-shrink" })
         {
             Assert.Equal(0, draws[steady][^1].ShadowDrawCalls);
@@ -180,7 +194,7 @@ public sealed class D3D12NativeShadowCacheTests
             AssertStepMatch(reference, optimized, MakeFrame(stageOnly, stageMats, stageFlags, [zPoint]), index++, "topo-remove-clear");
         Assert.Equal(0, optimized.NativeLightStatistics!.ShadowDrawCalls);
 
-        // 4. Aborted recording must invalidate the slot's cache so subsequent frames redraw cleanly.
+        // 4. An aborted recording invalidates the shared face cache so the next frame redraws cleanly.
         Assert.Throws<OperationCanceledException>(() => optimized.RenderForPresent(
             MakeFrame(withBox, withBoxMats, withBoxFlags, [zPoint]), Width, Height, null, (_, _) => throw new OperationCanceledException("abort")));
         for (int i = 0; i < 4; i++)

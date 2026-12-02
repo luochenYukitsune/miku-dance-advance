@@ -111,7 +111,7 @@ public partial class EditorWindow
             ["objectId"] = model.ObjectId.ToString("D"),
             ["objectName"] = model.Name
         };
-        Control[] hostItems = [
+        List<Control> hostItems = [
             Item("Mda.Text.814c34f6f2d1", () => OpenModelProperties(this, new RoutedEventArgs()), ready),
             Item("Mda.Text.Ux.ModelBrowser.RigSettings", () => OpenRigSettings(this, new RoutedEventArgs()), ready),
             Item("Mda.Text.25aed4b73b5c", shell.ImportMotionCommand),
@@ -119,6 +119,8 @@ public partial class EditorWindow
             Item("Mda.Text.Context.ReplaceModel.Action", browser.ReplaceModelCommand!),
             Item("Mda.Text.6135d4159e89", browser.RemoveModelCommand!, "Delete")
         ];
+        if (shell.SupportsModernLightingWorkspace && shell.Workspace.Session?.GetModelPurpose(model.ObjectId).Role == ModelRole.Environment)
+            hostItems.Insert(1, EnvironmentFillContextItem());
         return EditorPluginMenuBuilder.AppendContextMenuItems(
             hostItems,
             Mmd.Modern.Plugins.Contracts.PluginMenuLocation.ModelContextMenu,
@@ -303,12 +305,30 @@ public partial class EditorWindow
         return result.ToArray();
     }
 
+    private MenuItem EnvironmentFillContextItem()
+    {
+        var item = new MenuItem { Header = EditorLocalization.Text("Mda.Text.Context.Lighting.AddEnvironmentFill") };
+        PrepareEnvironmentFillMenuItem(item);
+        item.Click += AddEnvironmentFillLight;
+        return item;
+    }
+
+    private void PrepareEnvironmentFillMenuItem(MenuItem item)
+    {
+        // A menu can remain open while the project or the selected model changes.
+        var target = SelectedEnvironmentFillTarget();
+        item.Tag = target;
+        item.IsEnabled = target is not null;
+    }
+
     private void RefreshAddLightMenu(object? sender, EventArgs args)
     {
         if (sender is not MenuFlyout flyout) return;
         foreach (var item in flyout.Items.OfType<MenuItem>())
         {
-            if (item.Tag is string tag && Enum.TryParse<SceneLightingBuiltinPreset>(tag, out var preset))
+            if (item.Name is "AddViewportEnvironmentFill" or "AddBrowserEnvironmentFill")
+                PrepareEnvironmentFillMenuItem(item);
+            else if (item.Tag is string tag && Enum.TryParse<SceneLightingBuiltinPreset>(tag, out var preset))
                 item.IsEnabled = NativeLightInspector.CanAddBuiltinLighting(preset);
             else if (item.Name == "ImportLightGroupMenuItem") item.IsEnabled = StorageProvider.CanOpen;
         }
@@ -326,6 +346,7 @@ public partial class EditorWindow
             Light("Mda.Text.dcf867d64ba7", SceneLightKind.Directional), Light("Mda.Text.164901accbd4", SceneLightKind.Point),
             Light("Mda.Text.5af0185beb3e", SceneLightKind.Spot), Light("Mda.Text.Context.Lighting.Area", SceneLightKind.Area),
             new Separator(),
+            EnvironmentFillContextItem(),
             Preset("Mda.Text.Layout.ThreePoint", SceneLightingBuiltinPreset.PortraitSoft),
             Preset("Mda.Text.Context.Lighting.Presets.IndoorWindow", SceneLightingBuiltinPreset.IndoorWindow),
             Item("Mda.Text.Layout.ImportLights", () => ImportOutlineLightingPreset(this, new RoutedEventArgs()), canAdd && StorageProvider.CanOpen)
