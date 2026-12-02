@@ -544,6 +544,9 @@ public partial class EditorWindow : Window
         return committed;
     }
 
+    internal virtual Task<SceneMotionAsset> DecodeMotionAsync(string path, Mmd.Modern.Formats.PmxModel? targetModel, int codePage, CancellationToken token)
+        => Task.Run(() => EditorProjectInterchange.PrepareVmd(path, targetModel, ansiCodePage: codePage, token: token), token);
+
     private Task ImportMotionAsync() => ImportMotionAsync(null);
 
     private async Task<bool> ImportMotionAsync(string? requestedPath, bool sceneOnly = false)
@@ -562,9 +565,11 @@ public partial class EditorWindow : Window
         SceneMotionAsset? prepared = null;
         await ExecuteAsync(EditorLocalization.Text("正在载入动作…"), async token =>
         {
+            var targetModel = sceneOnly ? null : selected?.PmxModel;
+            SceneMotionAsset decoded;
             try
             {
-                prepared = await Task.Run(() => EditorProjectInterchange.PrepareVmd(path, sceneOnly ? null : selected?.PmxModel, token: token), token);
+                decoded = await DecodeMotionAsync(path, targetModel, 932, token);
             }
             catch (Mmd.Modern.Formats.VmdFormatException error) when (error.InnerException is System.Text.DecoderFallbackException)
             {
@@ -578,9 +583,10 @@ public partial class EditorWindow : Window
                     shell.MarkOperationCancelled();
                     return;
                 }
-                prepared = await Task.Run(() => EditorProjectInterchange.PrepareVmd(path, sceneOnly ? null : selected?.PmxModel, ansiCodePage: 936, token: token), token);
+                decoded = await DecodeMotionAsync(path, targetModel, 936, token);
             }
             token.ThrowIfCancellationRequested();
+            prepared = decoded;
         });
         if (prepared is not { } motion || document != shell.Workspace.DocumentId) return false;
         bool toScene = sceneOnly || EditorProjectInterchange.IsStandaloneSceneMotion(motion.Motion);

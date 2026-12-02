@@ -4,6 +4,7 @@ using Avalonia.Headless;
 using Avalonia.Threading;
 using Mmd.Modern.App;
 using Mmd.Modern.Application;
+using Mmd.Modern.Formats;
 using Xunit;
 
 namespace Mmd.Modern.Tests;
@@ -97,9 +98,78 @@ public sealed class EditorSceneVmdDraftTests : IAsyncDisposable
         return true;
     }, TestContext.Current.CancellationToken);
 
-    private static EditorWindow OpenEditor(EditorShellViewModel shell)
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ShadowRegistrationHistoryPreservesDraftOnAnotherFrame(bool hasSceneMotion) => await session.Dispatch(async () =>
     {
-        var window = new EditorWindow(false);
+        using var shell = new EditorShellViewModel();
+        var window = OpenEditor(shell);
+        try
+        {
+            if (!hasSceneMotion) shell.Workspace.Edit(edit => edit.SceneMotion = null);
+            var original = shell.Workspace.Session!.CaptureAuthoredContent().SceneMotion;
+            shell.SceneInspector.SetSelfShadowDraft(new(2, 37.5f));
+            var register = window.CheckPoseDraftsAsync(preserveModelDrafts: true, includeSelfShadowDraft: true);
+            Answer(window, "未登记姿态", 2);
+            Assert.True(await register.WaitAsync(TestContext.Current.CancellationToken));
+            var registered = shell.Workspace.Session.CaptureAuthoredContent().SceneMotion;
+            shell.CurrentFrame = 10;
+            Assert.True(shell.Workspace.Undo());
+            Assert.Same(original, shell.Workspace.Session.CaptureAuthoredContent().SceneMotion);
+            Assert.False(shell.SceneInspector.HasSelfShadowDraft);
+
+            var local = new VmdSelfShadowPose(1, 12f);
+            shell.SceneInspector.SetSelfShadowDraft(local);
+            Assert.True(shell.Workspace.Redo());
+            Assert.Same(registered, shell.Workspace.Session.CaptureAuthoredContent().SceneMotion);
+            Assert.True(shell.SceneInspector.HasSelfShadowDraft);
+            Assert.Equal(local, shell.SceneInspector.SelfShadowPose);
+            Assert.True(shell.Workspace.Undo());
+            Assert.True(shell.SceneInspector.HasSelfShadowDraft);
+            Assert.Equal(local, shell.SceneInspector.SelfShadowPose);
+        }
+        finally { CloseEditor(window); }
+        return true;
+    }, TestContext.Current.CancellationToken);
+
+    [Fact]
+    public async Task CancelAfterDecodingBeforeUiResumesStopsImport() => await session.Dispatch(async () =>
+    {
+        using var shell = new EditorShellViewModel();
+        var window = new DelayedDecodeWindow();
+        OpenEditor(shell, window);
+        try
+        {
+            var original = shell.Workspace.Session!.CaptureAuthoredContent().SceneMotion;
+            var decoded = SceneMotionAsset.FromMotion(new VmdMotion { LightKeyframes = [new() { Frame = 10 }] });
+            var import = window.OpenAssociatedFileAsync(new("motion.vmd", EditorFileOpenKind.Motion, null));
+            await window.Started.Task.WaitAsync(TestContext.Current.CancellationToken);
+            window.Result.SetResult(decoded);
+            window.FindControl<Button>("CancelOperationButton")!.RaiseEvent(new(Button.ClickEvent));
+            Assert.False(await import.WaitAsync(TestContext.Current.CancellationToken));
+            Assert.Same(original, shell.Workspace.Session.CaptureAuthoredContent().SceneMotion);
+            Assert.Equal(EditorActivityState.Cancelled, shell.ActivityState);
+        }
+        finally { CloseEditor(window); }
+        return true;
+    }, TestContext.Current.CancellationToken);
+
+    private sealed class DelayedDecodeWindow() : EditorWindow(false)
+    {
+        public TaskCompletionSource Started { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource<SceneMotionAsset> Result { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        internal override Task<SceneMotionAsset> DecodeMotionAsync(string path, PmxModel? targetModel, int codePage, CancellationToken token)
+        {
+            Started.SetResult();
+            return Result.Task;
+        }
+    }
+
+    private static EditorWindow OpenEditor(EditorShellViewModel shell, EditorWindow? window = null)
+    {
+        window ??= new EditorWindow(false);
         window.FindControl<EditorViewportHost>("SceneViewport")!.IsVisible = false;
         window.DataContext = shell;
         window.Show();

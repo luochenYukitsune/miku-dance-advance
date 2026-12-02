@@ -342,7 +342,10 @@ public sealed partial class EditorSceneInspectorViewModel : INotifyPropertyChang
         }
         if (!hasAsset)
         {
-            LoadPoses();
+            LoadCamera();
+            LoadLight();
+            if (!selfShadowDraft) LoadSelfShadow();
+            DraftChanged();
             return;
         }
         if (!hadSource)
