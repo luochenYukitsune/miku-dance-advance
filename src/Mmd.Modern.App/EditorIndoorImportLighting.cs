@@ -5,12 +5,11 @@ using Mmd.Modern.Core;
 namespace Mmd.Modern.App;
 
 /// <summary>Explicit new-import choices. Existing project loads never pass through this path.</summary>
+/// <param name="PhysicalStageLightCount">Null enables geometry-based placement, zero opts out, and a positive count requests that many editable lights.</param>
 public sealed record EditorModelImportOptions(ModelPurpose Purpose, bool AddIndoorBasicLight = false,
     int? PhysicalStageLightCount = null, float PhysicalStageLightIntensity = EditorIndoorImportLighting.DefaultPhysicalStageIntensity);
 
-/// <summary>A local, editable starting light. Its intensity is the brightness received at the working focus
-/// (see <see cref="SceneLightFalloff"/>), and its range covers the room height around it.
-/// It does not identify authored fixtures or attempt to illuminate a complete environment.</summary>
+/// <summary>Builds editable import lights for indoor MMD scenes and Modern physical stages.</summary>
 internal static class EditorIndoorImportLighting
 {
     public static NativeSceneLight Create(SceneAnimationModelAsset asset, Vector3? workingFocus, IReadOnlyList<NativeSceneLight> existing)
@@ -62,7 +61,8 @@ internal static class EditorIndoorImportLighting
 
     internal static NativeSceneLight? CreatePhysicalStage(OriginalFrameScene source, Guid objectId,
         Vector3? workingFocus, SceneLightingSnapshot existing)
-        => CreatePhysicalStageLights(source, objectId, workingFocus, existing, null, DefaultPhysicalStageIntensity).SingleOrDefault();
+        => existing.ReceiverMask(objectId) == 0 && PhysicalStageCapacity(existing) > 0
+            ? CreatePhysicalStageLights(source, objectId, workingFocus, existing, 1, DefaultPhysicalStageIntensity).SingleOrDefault() : null;
 
     internal static IReadOnlyList<NativeSceneLight> CreatePhysicalStageLights(OriginalFrameScene source, Guid objectId,
         Vector3? workingFocus, SceneLightingSnapshot existing, int? requestedCount, float intensity)
@@ -71,7 +71,7 @@ internal static class EditorIndoorImportLighting
             throw new ArgumentOutOfRangeException(nameof(requestedCount));
         if (!float.IsFinite(intensity) || intensity < 0) throw new ArgumentOutOfRangeException(nameof(intensity));
         int capacity = PhysicalStageCapacity(existing);
-        int count = requestedCount ?? (capacity > 0 && existing.ReceiverMask(objectId) == 0 ? 1 : 0);
+        int count = requestedCount ?? (existing.ReceiverMask(objectId) == 0 ? capacity : 0);
         if (count > capacity)
             throw new InvalidOperationException(EditorLocalization.Text("Mda.Text.Context.Room.PhysicalStageCapacityChanged"));
         var geometry = source.Surface.Snapshot;
@@ -108,12 +108,20 @@ internal static class EditorIndoorImportLighting
             if (!float.IsFinite(y) || !float.IsFinite(range) || !float.IsFinite(height * 3)) return null;
             var size = Vector2.Clamp(cellSize, new(.01f), new(height * 3));
             return new(Guid.NewGuid(), name, SceneLightKind.Area, new(at.X, y, at.Z), rotation, Vector3.One,
-                Intensity: intensity, Range: range, Parent: new(objectId), Receivers: receivers, AreaSize: size, AimDistance: height);
+                Intensity: requestedCount.HasValue ? intensity : DefaultPhysicalStageIntensity, Range: range, Parent: new(objectId), Receivers: receivers, AreaSize: size, AimDistance: height);
         }
 
         var footprint = new Vector2(span.X, span.Z);
         var centreLight = Place(focus, footprint, label);
         if (centreLight is null) return [];
+        if (requestedCount is null)
+        {
+            // With no roof to mount panels on, a broad open ground can use wider, higher lights.
+            float clearance = centreLight.Position.Y > max.Y
+                ? MathF.Max(outdoorRise, MathF.Min(span.X, span.Z) * .5f) : outdoorRise;
+            return EditorIndoorLightLayout.TryArrange(source, focus, span, centreLight, count, automatic: true,
+                openGroundClearance: clearance) ?? [centreLight];
+        }
         if (count == 1) return [centreLight];
         if (centreLight.Position.Y <= max.Y && EditorIndoorLightLayout.TryArrange(source, focus, span, centreLight, count) is { } indoor) return indoor;
 

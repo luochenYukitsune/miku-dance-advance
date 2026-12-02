@@ -7,6 +7,8 @@ namespace Mmd.Modern.App;
 internal static class EditorIndoorLightLayout
 {
     private const float Near = .001f;
+    // In automatic mode each sampled surface seeks this fraction of its best visible panel.
+    private const float DirectCoverageTarget = .6f;
     private static readonly (int X, int Z)[] Neighbours = [(1, 0), (-1, 0), (0, 1), (0, -1)];
     private readonly record struct Cell(int X, int Z, Vector3 Centre, float Floor, float Ceiling)
     {
@@ -15,40 +17,49 @@ internal static class EditorIndoorLightLayout
     private readonly record struct Receiver(Vector3 Point, Vector3 Normal);
 
     internal static IReadOnlyList<NativeSceneLight>? TryArrange(OriginalFrameScene source, Vector3 focus,
-        Vector3 span, NativeSceneLight prototype, int count)
+        Vector3 span, NativeSceneLight prototype, int count, bool automatic = false, float? openGroundClearance = null)
     {
         var pick = new SceneSurfacePicker(source);
-        float far = MathF.Max(1, span.Y * 1.01f);
-        if (!TrySection(pick, far, focus, 0, 0, out var start)) return null;
+        float far = MathF.Max(1, span.Y * 1.01f + (openGroundClearance ?? 0));
+        if (!float.IsFinite(far)) return null;
+        if (openGroundClearance.HasValue && focus.Y <= prototype.Position.Y - prototype.EffectiveAimDistance + Near)
+            focus.Y = prototype.Position.Y - prototype.EffectiveAimDistance * .5f;
+        if (!TrySection(pick, far, openGroundClearance, focus, 0, 0, out var start)) return null;
 
         // Each neighbour starts at the current cell's interior height. This lets the probe ascend
         // stairs and descend into a side aisle without jumping through a wall or the floor above it.
-        float step = MathF.Min(start.Height * .75f, Math.Max(span.X, span.Z) / MathF.Sqrt(count));
+        float step = automatic ? start.Height * .75f
+            : MathF.Min(start.Height * .75f, Math.Max(span.X, span.Z) / MathF.Sqrt(count));
         if (!float.IsFinite(step) || step < Near) return null;
         // A large exterior mesh can surround a small room. Refine the same connected region
         // when the initial spacing yields too few distinct mounting positions.
-        var cells = Survey(pick, start, focus, far, step, count, out var receivers);
-        for (int resolution = 1; cells.Count < count && resolution < count && step >= Near * 2; resolution *= 2)
+        int surveyCapacity = automatic ? SceneLightingSnapshot.MaxActiveLights : count;
+        var cells = Survey(pick, start, focus, far, openGroundClearance, step, surveyCapacity, out var receivers);
+        for (int resolution = 1; !automatic && cells.Count < count && resolution < count && step >= Near * 2; resolution *= 2)
         {
             step *= .5f;
-            cells = Survey(pick, start, focus, far, step, count, out receivers);
+            cells = Survey(pick, start, focus, far, openGroundClearance, step, count, out receivers);
         }
-        if (cells.Count < count) return null;
-        var scores = ScoreReceivers(pick, cells, receivers, span, out var positions);
-        return SelectLights(pick, cells, scores, positions, span, step, prototype, count);
+        if (automatic) count = Math.Min(count, cells.Count);
+        else if (cells.Count < count) return null;
+        var scores = ScoreReceivers(pick, cells, receivers, span, automatic, out var positions);
+        return SelectLights(pick, cells, scores, positions, span, step, prototype, count, automatic);
     }
 
-    private static bool TrySection(SceneSurfacePicker pick, float far, Vector3 point, int x, int z, out Cell cell)
+    private static bool TrySection(SceneSurfacePicker pick, float far, float? openGroundClearance, Vector3 point, int x, int z, out Cell cell)
     {
         cell = default;
-        if (!pick.TryPickSurfaceDepth(point, Vector3.UnitY, Near, far, out float above)
-            || !pick.TryPickSurfaceDepth(point, -Vector3.UnitY, Near, far, out float below)) return false;
-        float floor = point.Y - below, ceiling = point.Y + above;
+        if (!pick.TryPickSurfaceDepth(point, -Vector3.UnitY, Near, far, out float below)) return false;
+        float floor = point.Y - below;
+        float ceiling;
+        if (pick.TryPickSurfaceDepth(point, Vector3.UnitY, Near, far, out float above)) ceiling = point.Y + above;
+        else if (openGroundClearance is { } clearance) ceiling = floor + clearance;
+        else return false;
         cell = new(x, z, point with { Y = floor + (ceiling - floor) * .45f }, floor, ceiling);
         return float.IsFinite(cell.Height) && cell.Height > Near * 2;
     }
 
-    private static List<Cell> Survey(SceneSurfacePicker pick, Cell start, Vector3 focus, float far, float step, int count,
+    private static List<Cell> Survey(SceneSurfacePicker pick, Cell start, Vector3 focus, float far, float? openGroundClearance, float step, int count,
         out List<Receiver> receivers)
     {
         var cells = new List<Cell> { start };
@@ -75,7 +86,7 @@ internal static class EditorIndoorLightLayout
                 var key = (cell.X + dx, cell.Z + dz);
                 if (cells.Count >= budget || seen.Contains(key)) continue;
                 var point = new Vector3(focus.X + key.Item1 * step, cell.Centre.Y, focus.Z + key.Item2 * step);
-                if (TrySection(pick, far, point, key.Item1, key.Item2, out var next) && next.Height >= start.Height * .15f)
+                if (TrySection(pick, far, openGroundClearance, point, key.Item1, key.Item2, out var next) && next.Height >= start.Height * .15f)
                 {
                     seen.Add(key);
                     cells.Add(next);
@@ -86,7 +97,7 @@ internal static class EditorIndoorLightLayout
     }
 
     private static float[,] ScoreReceivers(SceneSurfacePicker pick, List<Cell> cells, List<Receiver> receivers,
-        Vector3 span, out Vector3[] positions)
+        Vector3 span, bool automatic, out Vector3[] positions)
     {
         positions = new Vector3[cells.Count];
         var scores = new float[cells.Count, receivers.Count];
@@ -109,14 +120,16 @@ internal static class EditorIndoorLightLayout
                 float cosines = towardLight.Y * Math.Max(0, Vector3.Dot(receiver.Normal, towardLight));
                 if (cosines <= 0 || pick.TryPickSurfaceDepth(receiver.Point, towardLight, Near, distance - Near, out _)) continue;
                 float normalizedDistance = distance / cell.Height;
-                scores[i, j] = cosines / (1 + normalizedDistance * normalizedDistance);
+                scores[i, j] = automatic
+                    ? cosines * SceneLightFalloff.Window(normalizedDistance, 4) / SceneLightFalloff.Window(1, 4)
+                    : cosines / (1 + normalizedDistance * normalizedDistance);
             }
         }
         return scores;
     }
 
     private static IReadOnlyList<NativeSceneLight> SelectLights(SceneSurfacePicker pick, List<Cell> cells, float[,] scores,
-        Vector3[] positions, Vector3 span, float step, NativeSceneLight prototype, int count)
+        Vector3[] positions, Vector3 span, float step, NativeSceneLight prototype, int count, bool automatic)
     {
         var start = cells[0];
         // Reserve coverage along the long direction of a hall. Side corridors can otherwise consume
@@ -133,6 +146,14 @@ internal static class EditorIndoorLightLayout
         bool OnFarLanding(Cell c) => farElevation >= start.Floor ? c.Floor >= farElevation : c.Floor <= farElevation;
         bool farLandingServed = false;
         var coverage = new float[scores.GetLength(1)];
+        var target = new float[coverage.Length];
+        var selected = new List<int>(count);
+        if (automatic)
+        {
+            for (int j = 0; j < target.Length; j++)
+                for (int i = 0; i < cells.Count; i++)
+                    target[j] = Math.Max(target[j], scores[i, j]);
+        }
         var used = new bool[cells.Count];
         var lights = new List<NativeSceneLight>(count);
         while (lights.Count < count)
@@ -143,22 +164,32 @@ internal static class EditorIndoorLightLayout
             {
                 if (used[i]) continue;
                 var c = cells[i];
-                int priority = served[Band(c)] ? 0 : 1;
+                int priority = !automatic && !served[Band(c)] ? 1 : 0;
                 if (middleFlight.Count != 0)
                 {
+                    // Automatic selection may finish early. Give the far landing a panel before
+                    // allocating the remaining capacity to uncovered surfaces.
                     priority = lights.Count switch
                     {
                         0 => Vector3.Distance(c.Centre, start.Centre) <= 1.5f * start.Height ? 1 : 0,
                         1 => middleFlight.Contains((c.X, c.Z)) ? 1 : 0,
-                        _ when lights.Count == count - 1 && !farLandingServed => OnFarLanding(c) ? 1 : 0,
+                        _ when lights.Count == (automatic ? 2 : count - 1) && !farLandingServed => OnFarLanding(c) ? 1 : 0,
                         _ => 0
                     };
                 }
                 if (priority < bestPriority) continue;
                 float gain = 0;
-                for (int j = 0; j < coverage.Length; j++) gain += Math.Max(0, scores[i, j] - coverage[j]);
+                for (int j = 0; j < coverage.Length; j++)
+                {
+                    float improvement = Math.Max(0, scores[i, j] - coverage[j]);
+                    if (automatic && target[j] > 0)
+                        improvement = Math.Max(0, Math.Min(scores[i, j], target[j] * DirectCoverageTarget) - coverage[j]) / target[j];
+                    gain += improvement;
+                }
                 if (priority > bestPriority || gain > bestGain) { best = i; bestPriority = priority; bestGain = gain; }
             }
+            if (automatic && lights.Count > 0 && bestGain <= 0 && bestPriority == 0) break;
+            selected.Add(best);
             served[Band(cells[best])] = true;
             farLandingServed |= OnFarLanding(cells[best]);
             used[best] = true;
@@ -166,11 +197,36 @@ internal static class EditorIndoorLightLayout
             var cell = cells[best];
             var position = positions[best];
             lights.Add(prototype with { Id = Guid.NewGuid(), Name = $"{prototype.Name} {lights.Count + 1}",
-                Position = position, AimDistance = cell.Height, Range = MathF.Max(prototype.Range, cell.Height * 4),
+                Position = position, AimDistance = cell.Height, Range = automatic ? cell.Height * 4 : MathF.Max(prototype.Range, cell.Height * 4),
                 AreaSize = 2 * new Vector2(PanelHalfSize(pick, position, Vector3.UnitX, cell.Height, span.X),
                     PanelHalfSize(pick, position, Vector3.UnitZ, cell.Height, span.Z)) });
         }
+        if (automatic) BalanceIntensities(lights, selected, scores, coverage);
         return lights;
+    }
+
+    // Estimate the total direct illumination from overlapping panels using the renderer's falloff.
+    // Use the strongest installed panel at each receiver as its reference. A hypothetical lamp
+    // inside an unselected cell must not cause us to overdrive adjacent panels.
+    private static void BalanceIntensities(List<NativeSceneLight> lights, List<int> selected, float[,] scores, float[] strongest)
+    {
+        var sum = new float[strongest.Length];
+        foreach (int i in selected)
+            for (int j = 0; j < sum.Length; j++) sum[j] += scores[i, j];
+        for (int k = 0; k < lights.Count; k++)
+        {
+            double weights = 0, adjustment = 0;
+            for (int j = 0; j < sum.Length; j++)
+            {
+                float score = scores[selected[k], j];
+                if (score <= 0) continue;
+                double weight = score * score;
+                weights += weight;
+                adjustment += weight * strongest[j] / sum[j];
+            }
+            if (weights > 0)
+                lights[k] = lights[k] with { Intensity = lights[k].Intensity * (float)Math.Min(1, adjustment / weights) };
+        }
     }
 
     private static HashSet<(int, int)> FindMiddleFlight(List<Cell> cells, float step, out float farElevation)

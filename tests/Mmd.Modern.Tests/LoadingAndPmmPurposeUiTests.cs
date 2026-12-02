@@ -178,6 +178,110 @@ public sealed class LoadingAndPmmPurposeUiTests : IAsyncDisposable
         }, TestContext.Current.CancellationToken);
 
     [Fact]
+    public async Task AutomaticStageLightsAdaptToRoomSizeAndIlluminateTheFloorBehindAPartition()
+        => await session.Dispatch(() =>
+        {
+            var focus = new Vector3(0, 4, 0);
+            var stage = Guid.NewGuid();
+            var actor = Guid.NewGuid();
+            const float intensity = EditorIndoorImportLighting.DefaultPhysicalStageIntensity;
+            var compact = CreateLightingTestStage(4, -4, 4);
+            var smallLights = EditorIndoorImportLighting.CreatePhysicalStageLights(compact, stage, focus,
+                SceneLightingSnapshot.Empty, null, intensity);
+            var single = Assert.Single(smallLights);
+            Assert.Equal(intensity, single.Intensity);
+
+            const float partitionZ = 52;
+            var hall = CreateLightingTestStage(19, -9, 94, partitionZ: partitionZ);
+            var lights = EditorIndoorImportLighting.CreatePhysicalStageLights(hall, stage, focus,
+                SceneLightingSnapshot.Empty, null, intensity);
+            Assert.InRange(lights.Count, smallLights.Count + 1, SceneLightingSnapshot.MaxActiveLights);
+            var picker = new SceneSurfacePicker(hall);
+            var rearFloor = new Vector3(-12, .1f, 78);
+            var toFocus = focus - rearFloor;
+            Assert.True(picker.TryPickSurfaceDepth(rearFloor, Vector3.Normalize(toFocus), .001f, toFocus.Length(), out _));
+            Assert.Contains(lights, lamp => lamp.Position.Z > partitionZ && IlluminatesFloor(picker, lamp, rearFloor));
+            Assert.Contains(lights, lamp => IlluminatesFloor(picker, lamp, new(0, .1f, 0)));
+            Assert.Contains(lights, lamp => lamp.Intensity < intensity);
+            Assert.All(lights, lamp =>
+            {
+                Assert.Equal(SceneLightKind.Area, lamp.Kind);
+                Assert.Equal(stage, lamp.Parent!.ObjectId);
+                Assert.True(lamp.Receivers!.Affects(stage));
+                Assert.False(lamp.Receivers.Affects(actor));
+                Assert.True(lamp.Intensity > 0 && lamp.Intensity <= intensity);
+                Assert.True(lamp.Position.Y > 0 && lamp.Position.Y < 8);
+                Assert.True(lamp.Range > lamp.Position.Y && lamp.Range < 94);
+                var size = lamp.AreaSize!.Value;
+                Assert.True(size.X > 0 && size.X <= 8 && size.Y > 0 && size.Y <= 8);
+            });
+            return true;
+        }, TestContext.Current.CancellationToken);
+
+    [Fact]
+    public async Task AutomaticStageLightsRespectTheRemainingActiveCapacity()
+        => await session.Dispatch(() =>
+        {
+            var hall = CreateLightingTestStage(19, -9, 94);
+            var focus = new Vector3(0, 4, 0);
+            var stage = Guid.NewGuid();
+            var previous = Assert.Single(EditorIndoorImportLighting.CreatePhysicalStageLights(hall, Guid.NewGuid(),
+                focus, SceneLightingSnapshot.Empty, 1, 2));
+            var existing = new SceneLightingSnapshot(Enumerable.Range(0, SceneLightingSnapshot.MaxActiveLights - 2)
+                .Select(_ => previous with { Id = Guid.NewGuid() }));
+            var added = EditorIndoorImportLighting.CreatePhysicalStageLights(hall, stage, focus, existing, null, 2);
+            Assert.Equal(2, added.Count);
+            var full = new SceneLightingSnapshot(existing.Lights.Concat(added));
+            Assert.Empty(EditorIndoorImportLighting.CreatePhysicalStageLights(hall, Guid.NewGuid(), focus, full, null, 2));
+            return true;
+        }, TestContext.Current.CancellationToken);
+
+    [Fact]
+    public async Task AutomaticStageLightsReachBothEndsOfOpenGround()
+        => await session.Dispatch(() =>
+        {
+            var ground = CreateLightingTestStage(12, -40, 40, roof: false);
+            var lights = EditorIndoorImportLighting.CreatePhysicalStageLights(ground, Guid.NewGuid(), new(0, 4, 0),
+                SceneLightingSnapshot.Empty, null, 2);
+            var picker = new SceneSurfacePicker(ground);
+            foreach (float z in new[] { -32f, 32f })
+                Assert.Contains(lights, lamp => lamp.Position.Z * z > 0 && IlluminatesFloor(picker, lamp, new(0, .1f, z)));
+            return true;
+        }, TestContext.Current.CancellationToken);
+
+    private static bool IlluminatesFloor(SceneSurfacePicker picker, NativeSceneLight lamp, Vector3 receiver)
+    {
+        var delta = lamp.Position - receiver;
+        float distance = delta.Length();
+        if (delta.Y <= 0 || SceneLightFalloff.Received(lamp, distance) <= 0) return false;
+        var direction = delta / distance;
+        return Vector3.Dot(lamp.Direction, -direction) > 0
+            && !picker.TryPickSurfaceDepth(receiver, direction, .001f, distance - .001f, out _);
+    }
+
+    private static OriginalFrameScene CreateLightingTestStage(float halfWidth, float near, float far,
+        bool roof = true, float? partitionZ = null)
+    {
+        var vertices = new List<SceneVertex>();
+        var indices = new List<uint>();
+        void Quad(Vector3 a, Vector3 b, Vector3 c, Vector3 d)
+        {
+            uint start = (uint)vertices.Count;
+            foreach (var point in new[] { a, b, c, d }) vertices.Add(new(point, Vector3.UnitY, Vector2.Zero));
+            indices.AddRange([start, start + 1, start + 2, start, start + 2, start + 3]);
+        }
+        void Panel(float y) => Quad(new(-halfWidth, y, near), new(halfWidth, y, near),
+            new(halfWidth, y, far), new(-halfWidth, y, far));
+        Panel(0);
+        if (roof) Panel(8);
+        if (partitionZ is { } z)
+            Quad(new(-halfWidth, 0, z), new(halfWidth / 3, 0, z), new(halfWidth / 3, 8, z), new(-halfWidth, 8, z));
+        var mesh = new SceneSnapshot(vertices.ToArray(), indices.ToArray(),
+            [new SceneMaterial("stage", 0, indices.Count, Vector4.One, Vector3.Zero, Vector3.Zero, 1)]);
+        return new OriginalFrameScene(new OriginalStyleScene(mesh, [new(Vector3.One, DoubleSided: true)]));
+    }
+
+    [Fact]
     public async Task ActualBusyFeedbackDrawsBeforeItsClockAndWhenInputOrMotionIsDisabled() => await session.Dispatch(() =>
     {
         var dots = new LoadingDots { IsActive = true, ActivationDelay = TimeSpan.FromSeconds(10) };

@@ -81,12 +81,35 @@ internal static class EditorDialogs
             AutomationProperties.SetName(input, label);
             return new StackPanel { Spacing = 4, Children = { new TextBlock { Text = label, TextWrapping = TextWrapping.Wrap }, input } };
         }
-        var stageLighting = new Grid { ColumnDefinitions = new ColumnDefinitions("*,12,*"), Margin = new Thickness(26, 0, 0, 0), IsVisible = false };
+        var autoLighting = new RadioButton
+        {
+            GroupName = "StageLightingMode", Content = EditorLocalization.Text("Mda.Text.Context.Room.AutomaticOverheadLights"), IsChecked = true
+        };
+        var manualLighting = new RadioButton
+        {
+            GroupName = "StageLightingMode", Content = EditorLocalization.Text("Mda.Text.Context.Room.ManualOverheadLights")
+        };
+        string autoHelpText = EditorLocalization.Text("Mda.Text.Context.Room.AutomaticOverheadLightsHelp");
+        var autoHelp = new TextBlock
+        {
+            Text = autoHelpText, TextWrapping = TextWrapping.Wrap, FontSize = 12, LineHeight = 18
+        };
+        AutomationProperties.SetHelpText(autoLighting, autoHelpText);
+        var manualFields = new Grid { ColumnDefinitions = new ColumnDefinitions("*,12,*"), IsVisible = false };
         var countField = LabeledInput(EditorLocalization.Format("Mda.Text.Context.Room.PhysicalStageLightCount", capacity), count);
         var intensityField = LabeledInput(EditorLocalization.Text("Mda.Text.Context.Room.PhysicalStageLightIntensity"), intensity);
         Grid.SetColumn(intensityField, 2);
-        stageLighting.Children.Add(countField);
-        stageLighting.Children.Add(intensityField);
+        manualFields.Children.Add(countField);
+        manualFields.Children.Add(intensityField);
+        var stageLighting = new StackPanel
+        {
+            Spacing = 6, Margin = new Thickness(26, 0, 0, 0), IsVisible = false,
+            Children =
+            {
+                new StackPanel { Orientation = Orientation.Horizontal, Spacing = 12, Children = { autoLighting, manualLighting } },
+                autoHelp, manualFields
+            }
+        };
 
         void RefreshChoice()
         {
@@ -96,12 +119,19 @@ internal static class EditorDialogs
                 ? "Mda.Text.Context.Room.LightsFullHelp" : "Mda.Text.Context.Room.BasicLightHelp");
             bool physicalStage = selected >= 0 && choices[selected].Purpose.PhysicalStage;
             stageLighting.IsVisible = physicalStage;
+            bool manual = manualLighting.IsChecked == true;
+            manualFields.IsVisible = manual;
+            autoHelp.IsVisible = !manual;
             intensityField.IsEnabled = count.Value > 0;
-            apply.IsEnabled = selected >= 0 && (!physicalStage || count.IsInputValid && count.Value.HasValue
+            apply.IsEnabled = selected >= 0 && (!physicalStage || !manual || count.IsInputValid && count.Value.HasValue
                 && (count.Value == 0 || intensity.IsInputValid && intensity.Value.HasValue));
             apply.Content = EditorLocalization.Text(indoor && lightsFull
                 ? "Mda.Text.Context.Room.ImportUsingLightsAction" : "Mda.Text.Context.Room.ImportAction");
         }
+        manualLighting.PropertyChanged += (_, change) =>
+        {
+            if (change.Property == RadioButton.IsCheckedProperty) RefreshChoice();
+        };
         count.ValueChanged += (_, _) => RefreshChoice();
         count.InputValidityChanged += (_, _) => RefreshChoice();
         intensity.ValueChanged += (_, _) => RefreshChoice();
@@ -135,9 +165,10 @@ internal static class EditorDialogs
         {
             if (!apply.IsEnabled) return;
             var purpose = choices[selected].Purpose;
+            int? manualCount = purpose.PhysicalStage && manualLighting.IsChecked == true ? (int)count.Value!.Value : null;
             dialog.Close(new EditorModelImportOptions(purpose, purpose.EnvironmentIndoor == true && !lightsFull,
-                PhysicalStageLightCount: purpose.PhysicalStage ? (int)count.Value!.Value : null,
-                PhysicalStageLightIntensity: purpose.PhysicalStage && count.Value > 0
+                PhysicalStageLightCount: manualCount,
+                PhysicalStageLightIntensity: manualCount > 0
                     ? (float)intensity.Value!.Value : EditorIndoorImportLighting.DefaultPhysicalStageIntensity));
         };
         var buttons = new StackPanel

@@ -179,6 +179,72 @@ public sealed class EditorWindowFileDropTests : IAsyncDisposable
         }, Token).WaitAsync(TimeSpan.FromSeconds(25), Token);
 
     [Theory]
+    [InlineData(0, false)]
+    [InlineData(1, true)]
+    [InlineData(1, false)]
+    [InlineData(SceneLightingSnapshot.MaxActiveLights, false)]
+    public async Task DroppedPhysicalStageUsesAutomaticLightsByDefault(int existingCount, bool existingLightsAffectStage)
+        => await session.Dispatch(async () =>
+        {
+            var (window, shell) = CreateEditor();
+            using (shell)
+            try
+            {
+                if (existingCount > 0)
+                {
+                    Guid id = AddModel(shell, "existing.pmx");
+                    var lights = Enumerable.Range(0, existingCount).Select(i => new NativeSceneLight(Guid.NewGuid(),
+                        $"Light {i}", SceneLightKind.Point, Vector3.Zero, Quaternion.Identity, Vector3.One,
+                        Receivers: existingLightsAffectStage ? null : new(SceneLightReceiverMode.Include, [id])));
+                    shell.Workspace.EditLighting(new EditorLightingDraft(new SceneLightingSnapshot(lights)));
+                }
+                var before = shell.Workspace.Session?.Lighting ?? SceneLightingSnapshot.Empty;
+                Task<bool> import = window.ImportDroppedFilesAsync([WriteModel("auto-stage.pmx")]);
+                var dialog = await WaitForDialogAsync(window);
+                var controls = dialog.GetVisualDescendants().ToArray();
+                var stage = Assert.Single(controls.OfType<RadioButton>(), b => AutomationProperties.GetName(b)
+                    == EditorLocalization.Text("Mda.Text.Context.Room.PhysicalStageChoice"));
+                stage.IsChecked = true;
+                var autoLighting = Assert.Single(controls.OfType<RadioButton>(), b =>
+                    Equals(b.Content, EditorLocalization.Text("Mda.Text.Context.Room.AutomaticOverheadLights")));
+                Assert.True(autoLighting.IsChecked);
+                Assert.Equal(EditorLocalization.Text("Mda.Text.Context.Room.AutomaticOverheadLightsHelp"), AutomationProperties.GetHelpText(autoLighting));
+                Assert.DoesNotContain(controls.OfType<EditorNumericUpDown>(), field => field.IsEffectivelyVisible);
+                if (existingCount == 1 && !existingLightsAffectStage)
+                {
+                    // Returning to automatic mode must ignore even an explicit manual choice of zero.
+                    var manualLighting = Assert.Single(controls.OfType<RadioButton>(), b =>
+                        Equals(b.Content, EditorLocalization.Text("Mda.Text.Context.Room.ManualOverheadLights")));
+                    manualLighting.IsChecked = true;
+                    var count = Assert.Single(controls.OfType<EditorNumericUpDown>(), field => field.Name == "PhysicalStageLightCount");
+                    count.Text = "0";
+                    autoLighting.IsChecked = true;
+                }
+                var apply = Assert.Single(controls.OfType<Button>(), b => b.Name == "ImportModelPurposeButton");
+                Assert.True(apply.IsEnabled);
+                apply.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                Assert.True(await import.WaitAsync(Timeout, Token));
+
+                var lightsAfter = shell.Workspace.Session!.Lighting.Lights;
+                Assert.Equal(before.Lights.ToArray(), lightsAfter.Take(existingCount).ToArray());
+                var added = lightsAfter.Skip(existingCount).ToArray();
+                if (!existingLightsAffectStage && existingCount < SceneLightingSnapshot.MaxActiveLights)
+                {
+                    Assert.NotEmpty(added);
+                    Assert.All(added, light =>
+                    {
+                        Assert.Equal(shell.Browser.SelectedModel!.ObjectId, light.Parent!.ObjectId);
+                        Assert.True(float.IsFinite(light.Intensity) && light.Intensity > 0);
+                    });
+                }
+                else Assert.Empty(added);
+                Assert.Equal(EditorLocalization.Format("Mda.Text.Context.Room.ImportedPhysicalStage", added.Length), shell.OperationStatus);
+            }
+            finally { CloseEditor(window); }
+            return true;
+        }, Token).WaitAsync(TimeSpan.FromSeconds(25), Token);
+
+    [Theory]
     [InlineData(0, 0)]
     [InlineData(1, 2)]
     [InlineData(SceneLightingSnapshot.MaxActiveLights, 0)]
@@ -205,8 +271,13 @@ public sealed class EditorWindowFileDropTests : IAsyncDisposable
                 var stage = Assert.Single(controls.OfType<RadioButton>(), b => AutomationProperties.GetName(b)
                     == EditorLocalization.Text("Mda.Text.Context.Room.PhysicalStageChoice"));
                 var prop = Assert.Single(controls.OfType<RadioButton>(), b => AutomationProperties.GetName(b) == EditorLocalization.Text("道具"));
+                var manualLighting = Assert.Single(controls.OfType<RadioButton>(), b =>
+                    Equals(b.Content, EditorLocalization.Text("Mda.Text.Context.Room.ManualOverheadLights")));
+                var autoLighting = Assert.Single(controls.OfType<RadioButton>(), b =>
+                    Equals(b.Content, EditorLocalization.Text("Mda.Text.Context.Room.AutomaticOverheadLights")));
                 Assert.False(count.IsEffectivelyVisible);
                 stage.IsChecked = true;
+                manualLighting.IsChecked = true;
                 Assert.True(count.IsEffectivelyVisible);
                 Assert.True(intensity.IsEffectivelyVisible);
                 Assert.Equal(SceneLightingSnapshot.MaxActiveLights - existingCount, count.Maximum);
@@ -219,6 +290,11 @@ public sealed class EditorWindowFileDropTests : IAsyncDisposable
                 count.Text = "";
                 Assert.False(apply.IsEnabled);
                 count.Text = "1.5";
+                Assert.False(apply.IsEnabled);
+                autoLighting.IsChecked = true;
+                Assert.False(count.IsEffectivelyVisible);
+                Assert.True(apply.IsEnabled);
+                manualLighting.IsChecked = true;
                 Assert.False(apply.IsEnabled);
                 prop.IsChecked = true;
                 Assert.False(count.IsEffectivelyVisible);
