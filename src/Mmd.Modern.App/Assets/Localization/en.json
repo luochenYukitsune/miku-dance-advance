@@ -1,4 +1,11 @@
 {
+  "Mda.Text.SceneVmd.ImportParent": "The project camera follows a model bone on some frames. On those frames the imported coordinates will be relative to that bone, which can change the framing.",
+  "Mda.Text.SceneVmd.ExportParent": "Some camera keys follow a model bone. A standalone VMD stores their local coordinates. Playing it without the parent can change the framing.",
+  "Mda.Text.SceneVmd.UseLocal": "Use Local Coordinates",
+  "Mda.Text.SceneVmd.Import": "Import Camera / Scene Motion…",
+  "Mda.Text.SceneVmd.Export": "Export Camera / Scene Motion…",
+  "Mda.Text.SceneVmd.Replace": "Replace the matching camera, light or self-shadow tracks that have keys in this file? You can undo this change.",
+  "Mda.Text.SceneVmd.NoTracks": "No camera, light or self-shadow keyframes are available.",
   "Mda.Text.UserData.Unavailable": "The personal files folder selected during installation is unavailable. Check the folder, disk and access permissions, then restart. Existing files have not been reset.",
   "Mda.Text.UserData.InitializationFailed": "Couldn't prepare the personal files folder: {0}. Settings and plugins have not been overwritten. Check Technical Details, resolve the problem and try again.",
   "Mda.Text.UserData.InvalidConfiguration": "The personal files folder configuration is invalid. Choose a full folder path on a local disk.",

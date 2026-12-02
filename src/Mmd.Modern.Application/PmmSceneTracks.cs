@@ -58,6 +58,7 @@ public sealed class PmmSceneTracks
     private readonly PmmLightKeyframe[] lights;
     private readonly PmmSelfShadowKeyframe[] shadows;
     public PmmSelfShadowSavedState SavedSelfShadow {get;}
+    internal bool HasAnimatedCameraParent => cameras.Any(key => key.ParentModelIndex >= 0);
     public uint DurationFrames {get;}
     public PmmSceneTracks(PmmDocument document)
     {
@@ -96,7 +97,7 @@ public sealed class PmmSceneTracks
         if(b.Frame-a.Frame<=1)t=0;
         float Curve(int channel)
         {
-            int i=channel*4;var c=a.Interpolation;
+            int i=channel*4;var c=b.Interpolation;
             if(c.Count!=24)throw new InvalidDataException("PMM camera requires six interpolation curves.");
             return(float)new BezierCurve(c[i]/127f,c[i+1]/127f,c[i+2]/127f,c[i+3]/127f).Evaluate(t);
         }

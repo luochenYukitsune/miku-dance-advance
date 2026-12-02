@@ -275,12 +275,16 @@ public sealed partial class EditorSceneInspectorViewModel : INotifyPropertyChang
         DraftChanged(); SetStatus("已恢复当前帧的已登记参数");
     }
 
-    /// <summary>Explicit host discard clears both scene channels even when their authored asset
-    /// has not changed. A normal refresh deliberately retains unrelated unregistered drafts.</summary>
-    public void DiscardAllDrafts()
+    public void DiscardAllDrafts() => DiscardSceneDrafts(includeSelfShadowDraft: true);
+
+    internal void DiscardSceneDrafts(bool includeSelfShadowDraft)
     {
         if (IsBusy) return;
-        contextRevision++; LoadPoses();
+        contextRevision++;
+        LoadCamera();
+        LoadLight();
+        if (includeSelfShadowDraft) LoadSelfShadow();
+        DraftChanged();
     }
 
     private async Task<bool> ApplyAsync(VmdMotion records, SceneTrackKind kind, string success)

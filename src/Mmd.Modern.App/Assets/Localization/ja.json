@@ -1,4 +1,11 @@
 {
+  "Mda.Text.SceneVmd.ImportParent": "一部のフレームでカメラがモデルのボーンに追従します。読み込む座標はその区間では親ボーン基準になり、構図が変わる場合があります。",
+  "Mda.Text.SceneVmd.ExportParent": "一部のカメラキーはモデルのボーンに追従します。VMD にはローカル座標が保存され、親のない状態で再生すると構図が変わる場合があります。",
+  "Mda.Text.SceneVmd.UseLocal": "ローカル座標を使用",
+  "Mda.Text.SceneVmd.Import": "カメラ・シーンモーションを読み込む…",
+  "Mda.Text.SceneVmd.Export": "カメラ・シーンモーションを書き出す…",
+  "Mda.Text.SceneVmd.Replace": "ファイルにキーがあるカメラ・照明・セルフ影のトラックを置き換えます。元に戻せます。",
+  "Mda.Text.SceneVmd.NoTracks": "カメラ・照明・セルフ影のキーフレームがありません。",
   "Mda.Text.UserData.Unavailable": "インストール時に選択した個人用ファイルのフォルダーを使用できません。フォルダー、ディスク、アクセス権を確認して再起動してください。既存のファイルは初期化されていません。",
   "Mda.Text.UserData.InitializationFailed": "個人用ファイルのフォルダーを準備できませんでした：{0}。設定とプラグインは上書きされていません。「技術詳細」を確認し、問題を解決してから再試行してください。",
   "Mda.Text.UserData.InvalidConfiguration": "個人用ファイルのフォルダー設定が無効です。ローカルディスク上の完全なフォルダーパスを指定してください。",

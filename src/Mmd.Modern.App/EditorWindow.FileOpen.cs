@@ -18,6 +18,8 @@ public partial class EditorWindow
                     return await CheckUnsavedAsync() && await OpenProjectPathAsync(request.FullPath);
                 case EditorFileOpenKind.Model:
                     return await ImportModelAsync(request.FullPath);
+                case EditorFileOpenKind.Motion when shell.HasProject:
+                    return await ImportMotionAsync(request.FullPath);
                 case EditorFileOpenKind.Motion:
                 case EditorFileOpenKind.Pose:
                     if (shell.Browser.SelectedModel is null)

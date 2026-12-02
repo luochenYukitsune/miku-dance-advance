@@ -352,6 +352,9 @@ public sealed partial class ScenePmmControlState
         if (!double.IsFinite(frame) || frame < 0) throw new ArgumentOutOfRangeException(nameof(frame));
     }
 
+    /// <summary>One or more registered camera poses use model-relative coordinates, including later switches.</summary>
+    public bool HasRegisteredCameraParent => scene.HasAnimatedCameraParent;
+
     /// <summary>Authored local camera channels. The parent is a discrete hold channel, independent of VMD curves.</summary>
     public PmmCameraPose CameraAt(double frame, bool saved = false)
     {

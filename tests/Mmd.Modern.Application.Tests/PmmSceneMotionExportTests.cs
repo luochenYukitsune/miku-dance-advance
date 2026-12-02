@@ -118,6 +118,6 @@ public sealed class PmmSceneMotionExportTests
     {
         Frame = frame, Interest = new(value, value * 2, value * 3), Rotation = new(value * .01f, value * .03f, -value * .02f),
         Distance = -30 - value, ViewAngle = (uint)(30 + value), Perspective = frame != 11,
-        Interpolation = Enumerable.Range(0, 6).SelectMany(c => new byte[] { (byte)(5 + c * 5), (byte)(90 + c * 3), (byte)(80 - c * 7), (byte)(120 - c * 2) }).ToArray(),
+        Interpolation = Enumerable.Range(0, 6).SelectMany(c => new byte[] { (byte)(5 + c * 5 + frame % 11), (byte)(90 + c * 3), (byte)(80 - c * 7), (byte)(120 - c * 2) }).ToArray(),
     };
 }

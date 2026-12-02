@@ -88,7 +88,7 @@ public sealed class SceneTrackEditor
         return Plan(SceneTrackRecords.WithKeys(current, SceneTrackRecords.Keys(current).Where(k => !selected.Contains(SceneTrackRecords.Address(k)))), [], selected.Count != 0);
     }
 
-    /// <summary>VMD camera keys own outgoing curves. Stored order is x1,x2,y1,y2 for each channel.</summary>
+    /// <summary>VMD camera keys own the incoming curves from the previous key. Stored order is x1,x2,y1,y2 for each channel.</summary>
     public SceneTrackEditPlan PrepareSetCameraInterpolation(IEnumerable<uint> frames, SceneCameraChannel channel, VmdBezierControl curve)
     {
         ArgumentNullException.ThrowIfNull(frames);

@@ -29,6 +29,102 @@ public sealed class EditorProjectPersistenceRoutingTests : IAsyncDisposable
     private readonly HeadlessUnitTestSession dispatcher = HeadlessTestHost.Start(QualityLoadingAppBuilder.BuildAvaloniaApp);
     private static CancellationToken Token => TestContext.Current.CancellationToken;
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task StandaloneCameraVmdRoutesToSceneAndSurvivesUndoSaveAndExport(bool classic)
+        => await dispatcher.Dispatch(async () =>
+        {
+            using var files = new Fixture();
+            using var compatible = files.Workspace();
+            var engine = classic ? compatible.RenderEngine : EditorModernRenderEngine.Instance;
+            using var shell = new EditorShellViewModel(new PmmCameraPose(new(0, 10, 0), default, -45, 30, true), engine);
+            shell.Workspace.PackageCacheDirectory = files.Path("motion-cache");
+            var actor = files.AddModel(shell.Workspace);
+            var dance = new VmdMotion { ModelName = "dance", BoneKeyframes = [new() { BoneName = "root", Frame = 12, Rotation = Quaternion.Identity }] };
+            shell.Workspace.BindMotion(actor, SceneMotionAsset.FromMotion(dance));
+            shell.Workspace.CommitSceneMotion(new() { ModelName = "カメラ・照明", LightKeyframes = [new() { Frame = 5, Color = Vector3.One, Direction = -Vector3.UnitY }] });
+            byte[] interpolation = Enumerable.Range(1, 24).Select(i => (byte)i).ToArray();
+            var camera = new VmdCameraKeyframe { Frame = 33, Distance = -42, Interest = new(2, 9, 0),
+                Rotation = new(.1f, .2f, .3f), ViewAngle = 36, Perspective = false, Interpolation = interpolation };
+            string input = files.Path("camera-in.vmd");
+            EditorProjectInterchange.ExportSceneVmd(input, new() { CameraKeyframes = [camera] }, Token);
+            var window = new EditorWindow(false);
+            try
+            {
+                window.DataContext = shell;
+                Assert.True(await window.OpenAssociatedFileAsync(new(input, EditorFileOpenKind.Motion, null)));
+                VmdMotion Scene() => shell.Workspace.Session!.CaptureAuthoredContent().SceneMotion!.Motion;
+                Assert.Equal(33u, Assert.Single(Scene().CameraKeyframes).Frame);
+                Assert.True(shell.Workspace.Undo());
+                Assert.Empty(Scene().CameraKeyframes);
+                Assert.True(shell.Workspace.Redo());
+                string project = files.Path(classic ? "motion.pmc" : "motion.pma");
+                shell.Workspace.Save(project, Token);
+                shell.Workspace.New();
+                shell.Workspace.Open(project, Token);
+                Assert.Equal(12u, Assert.Single(Assert.Single(shell.Workspace.Motions).Motion.BoneKeyframes).Frame);
+                string output = files.Path("camera-out.vmd");
+                EditorProjectInterchange.ExportSceneVmd(output, Scene(), Token);
+                var exported = EditorProjectInterchange.PrepareVmd(output, token: Token).Motion;
+                Assert.Equal("カメラ・照明", exported.ModelName);
+                Assert.Empty(exported.BoneKeyframes);
+                Assert.Equal(5u, Assert.Single(exported.LightKeyframes).Frame);
+                var actual = Assert.Single(exported.CameraKeyframes);
+                Assert.Equal(camera.Frame, actual.Frame);
+                Assert.Equal(camera.Interest, actual.Interest);
+                Assert.Equal(camera.Distance, actual.Distance);
+                Assert.Equal(camera.Rotation, actual.Rotation);
+                Assert.Equal(camera.ViewAngle, actual.ViewAngle);
+                Assert.False(actual.Perspective);
+                Assert.Equal(interpolation, actual.Interpolation.ToArray());
+            }
+            finally
+            {
+                window.DataContext = null;
+                window.FindControl<EditorViewportHost>("SceneViewport")!.Dispose();
+                window.Close();
+            }
+            return true;
+        }, Token);
+
+    [Fact]
+    public async Task SceneVmdReplacesOnlySuppliedChannelsAndExportsSceneRecordsWithOriginalHeader()
+        => await dispatcher.Dispatch(() =>
+        {
+            using var files = new Fixture();
+            var previous = new VmdMotion
+            {
+                ModelName = "legacy", CameraKeyframes = [new() { Frame = 2 }],
+                LightKeyframes = [new() { Frame = 3 }], SelfShadowKeyframes = [new() { Frame = 4, Mode = 1 }],
+                BoneKeyframes = [new() { BoneName = "retained", Frame = 1, Rotation = Quaternion.Identity }]
+            };
+            var imported = new VmdMotion
+            {
+                ModelName = "mixed", LightKeyframes = [new() { Frame = 20 }, new() { Frame = 20, Color = Vector3.One }],
+                IkKeyframes = [new() { Frame = 6 }]
+            };
+            Assert.False(EditorProjectInterchange.IsStandaloneSceneMotion(imported));
+            var merged = EditorProjectInterchange.MergeSceneVmd(previous, imported);
+            Assert.Same(previous.CameraKeyframes, merged.CameraKeyframes);
+            Assert.Same(previous.SelfShadowKeyframes, merged.SelfShadowKeyframes);
+            Assert.Same(previous.BoneKeyframes, merged.BoneKeyframes);
+            Assert.Same(imported.LightKeyframes, merged.LightKeyframes);
+            Assert.Empty(merged.IkKeyframes);
+            string path = files.Path("scene.vmd");
+            EditorProjectInterchange.ExportSceneVmd(path, merged, Token);
+            var bytes = File.ReadAllBytes(path);
+            var exported = EditorProjectInterchange.PrepareVmd(path, token: Token).Motion;
+            Assert.True(EditorProjectInterchange.IsStandaloneSceneMotion(exported));
+            Assert.Equal(2, exported.LightKeyframes.Count);
+            Assert.Equal(Vector3.One, exported.LightKeyframes[1].Color);
+            Assert.Equal(1, Assert.Single(exported.SelfShadowKeyframes).Mode);
+            Assert.Equal("カメラ・照明", exported.ModelName);
+            Assert.Throws<InvalidDataException>(() => EditorProjectInterchange.ExportSceneVmd(path, new(), Token));
+            Assert.Equal(bytes, File.ReadAllBytes(path));
+            return true;
+        }, Token);
+
     [Fact]
     public void SelectedEngineDeclaresAnImmutableNativePackageIdentity()
     {

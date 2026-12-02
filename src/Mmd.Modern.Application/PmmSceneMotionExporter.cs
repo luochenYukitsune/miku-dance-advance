@@ -127,7 +127,7 @@ public static class PmmSceneMotionExporter
     static byte[] CameraInterpolation(IReadOnlyList<byte> raw)
     {
         var result = raw.ToArray();
-        // Both samplers use the outgoing (previous) camera key; only byte order changes.
+        // Keep each curve on its authored key and convert the control-point byte order.
         for (int i = 0; i < 24; i += 4) (result[i + 1], result[i + 2]) = (result[i + 2], result[i + 1]);
         return result;
     }

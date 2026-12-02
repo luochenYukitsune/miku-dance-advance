@@ -27,8 +27,8 @@ public sealed class PmmSceneTrackTests
     [Fact] public void CameraUsesSixIndependentCurvesAndLightInterpolatesWithoutChangingSavedEditorState()
     {
         var curves=Linear();curves[0]=0;curves[1]=127;curves[2]=127;curves[3]=127;
-        var source=new PmmDocument{CameraFov=30,Camera=new(){LookAt=new(999),InitialKeyframe=new(){Fov=30,Distance=-10,Perspective=true,Interpolation=curves},
-            Keyframes=[new(){ObjectIndex=17,Frame=10,LookAt=new(10),Angle=new(1),Distance=-30,Fov=50,Perspective=true,Interpolation=Linear()}]},
+        var source=new PmmDocument{CameraFov=30,Camera=new(){LookAt=new(999),InitialKeyframe=new(){Fov=30,Distance=-10,Perspective=true,Interpolation=Linear()},
+            Keyframes=[new(){ObjectIndex=17,Frame=10,LookAt=new(10),Angle=new(1),Distance=-30,Fov=50,Perspective=true,Interpolation=curves}]},
             Light=new(){Color=new(.9f),Direction=-Vector3.UnitY,InitialKeyframe=new(){Color=new(.2f),Direction=new(1,-1,0)},Keyframes=[new(){Frame=10,Color=new(.8f),Direction=new(-1,-1,0)}]}};
         var tracks=new PmmSceneTracks(source);var pose=tracks.CameraAt(5);
         Assert.InRange(pose.LookAt.X,8.74f,8.76f);Assert.InRange(pose.LookAt.Y,4.999f,5.001f);

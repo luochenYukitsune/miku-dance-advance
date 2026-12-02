@@ -546,28 +546,25 @@ public partial class EditorWindow : Window
 
     private Task ImportMotionAsync() => ImportMotionAsync(null);
 
-    private async Task<bool> ImportMotionAsync(string? requestedPath)
+    private async Task<bool> ImportMotionAsync(string? requestedPath, bool sceneOnly = false)
     {
-        if (_shell is not { } shell || shell.Browser.SelectedModel is not { } selected) return false;
-        if (!await CheckPoseDraftsAsync()) return false;
+        if (_shell is not { HasProject: true } shell) return false;
+        var document = shell.Workspace.DocumentId;
+        var selected = shell.Browser.SelectedModel;
         string? path = requestedPath;
         if (path is null)
         {
-            var files = await StorageProvider.OpenFilePickerAsync(new() { Title = EditorLocalization.Text("载入动作"), AllowMultiple = false,
+            var files = await StorageProvider.OpenFilePickerAsync(new() { Title = sceneOnly ? EditorLocalization.Text("Mda.Text.SceneVmd.Import") : EditorLocalization.Text("载入动作"), AllowMultiple = false,
                 FileTypeFilter = [new(EditorLocalization.Text("VMD 动作")) { Patterns = ["*.vmd"] }] });
             path = files.FirstOrDefault()?.TryGetLocalPath();
         }
         if (path is null) return false;
-        if (shell.Workspace.Motions.First(item => item.ObjectId == selected.ObjectId).Motion is { } old
-            && (old.BoneKeyframes.Count != 0 || old.MorphKeyframes.Count != 0)
-            && !await EditorDialogs.ConfirmAsync(this, EditorLocalization.Text("替换模型动作"), EditorLocalization.Text("将替换当前模型的动作，工程中的其他模型保持原样。此操作可以撤销。"), EditorLocalization.Text("替换"))) return false;
-        bool committed = false;
+        SceneMotionAsset? prepared = null;
         await ExecuteAsync(EditorLocalization.Text("正在载入动作…"), async token =>
         {
-            SceneMotionAsset motion;
             try
             {
-                motion = await Task.Run(() => EditorProjectInterchange.PrepareVmd(path, selected.PmxModel, token: token), token);
+                prepared = await Task.Run(() => EditorProjectInterchange.PrepareVmd(path, sceneOnly ? null : selected?.PmxModel, token: token), token);
             }
             catch (Mmd.Modern.Formats.VmdFormatException error) when (error.InnerException is System.Text.DecoderFallbackException)
             {
@@ -581,12 +578,71 @@ public partial class EditorWindow : Window
                     shell.MarkOperationCancelled();
                     return;
                 }
-                motion = await Task.Run(() => EditorProjectInterchange.PrepareVmd(path, selected.PmxModel, ansiCodePage: 936, token: token), token);
+                prepared = await Task.Run(() => EditorProjectInterchange.PrepareVmd(path, sceneOnly ? null : selected?.PmxModel, ansiCodePage: 936, token: token), token);
             }
             token.ThrowIfCancellationRequested();
-            // Workspace commit and its physics preparation cannot be interrupted safely.
-            shell.CanCancelOperation = false;
-            await Task.Run(() => shell.Workspace.BindMotion(selected.ObjectId, motion));
+        });
+        if (prepared is not { } motion || document != shell.Workspace.DocumentId) return false;
+        bool toScene = sceneOnly || EditorProjectInterchange.IsStandaloneSceneMotion(motion.Motion);
+        if (toScene && !EditorProjectInterchange.HasSceneKeys(motion.Motion))
+        {
+            await ShowErrorAsync(new InvalidDataException(EditorLocalization.Text("Mda.Text.SceneVmd.NoTracks")));
+            return false;
+        }
+        if (!toScene && selected is null)
+        {
+            if (!await EditorDialogs.ConfirmAsync(this, EditorLocalization.Text("载入模型"),
+                EditorLocalization.Format("Mda.Text.FileOpen.NeedsModel", Path.GetFileName(path)),
+                EditorLocalization.Text("载入模型")) || !await ImportModelAsync(null)) return false;
+            selected = shell.Browser.SelectedModel;
+            if (selected is null) return false;
+            // Decode again with the newly selected model's names, as for an ordinary character import.
+            return await ImportMotionAsync(path);
+        }
+        if (!await CheckPoseDraftsAsync(preserveModelDrafts: toScene, includeSelfShadowDraft: toScene && motion.Motion.SelfShadowKeyframes.Count != 0)
+            || document != shell.Workspace.DocumentId) return false;
+        bool committed = false;
+        await ExecuteAsync(EditorLocalization.Text("正在载入动作…"), async token =>
+        {
+            if (toScene)
+            {
+                var session = shell.Workspace.Session!;
+                var controls = session.PmmControls;
+                var oldScene = session.CaptureAuthoredContent().SceneMotion?.Motion;
+                var merged = EditorProjectInterchange.MergeSceneVmd(oldScene, motion.Motion);
+                bool overlaps = oldScene is not null &&
+                    ((oldScene.CameraKeyframes.Count > 0 && motion.Motion.CameraKeyframes.Count > 0)
+                    || (oldScene.LightKeyframes.Count > 0 && motion.Motion.LightKeyframes.Count > 0)
+                    || (oldScene.SelfShadowKeyframes.Count > 0 && motion.Motion.SelfShadowKeyframes.Count > 0));
+                if (overlaps && !await EditorDialogs.ConfirmAsync(this, EditorLocalization.Text("Mda.Text.SceneVmd.Import"),
+                    EditorLocalization.Text("Mda.Text.SceneVmd.Replace"), EditorLocalization.Text("替换")))
+                { shell.MarkOperationCancelled(); return; }
+                if (motion.Motion.CameraKeyframes.Count > 0 && controls?.HasRegisteredCameraParent == true
+                    && !await EditorDialogs.ConfirmAsync(this, EditorLocalization.Text("Mda.Text.SceneVmd.Import"),
+                        EditorLocalization.Text("Mda.Text.SceneVmd.ImportParent"), EditorLocalization.Text("Mda.Text.SceneVmd.UseLocal")))
+                { shell.MarkOperationCancelled(); return; }
+                if (!ReferenceEquals(session, shell.Workspace.Session) || !ReferenceEquals(controls, session.PmmControls)
+                    || !ReferenceEquals(oldScene, session.CaptureAuthoredContent().SceneMotion?.Motion))
+                { shell.MarkOperationCancelled(); return; }
+                token.ThrowIfCancellationRequested();
+                shell.CanCancelOperation = false;
+                shell.Workspace.CommitSceneMotion(merged);
+            }
+            else
+            {
+                if (selected is null) throw new InvalidOperationException(EditorLocalization.Text("请选择动作所属的模型。"));
+                var old = shell.Workspace.Motions.First(item => item.ObjectId == selected.ObjectId).Motion;
+                if ((old.BoneKeyframes.Count != 0 || old.MorphKeyframes.Count != 0 || old.IkKeyframes.Count != 0)
+                    && !await EditorDialogs.ConfirmAsync(this, EditorLocalization.Text("替换模型动作"),
+                        EditorLocalization.Text("将替换当前模型的动作，工程中的其他模型保持原样。此操作可以撤销。"), EditorLocalization.Text("替换")))
+                { shell.MarkOperationCancelled(); return; }
+                token.ThrowIfCancellationRequested();
+                shell.CanCancelOperation = false;
+                if (document != shell.Workspace.DocumentId || !ReferenceEquals(old,
+                    shell.Workspace.Motions.FirstOrDefault(item => item.ObjectId == selected.ObjectId)?.Motion))
+                { shell.MarkOperationCancelled(); return; }
+                await Task.Run(() => shell.Workspace.BindMotion(selected.ObjectId, motion));
+            }
             shell.OperationStatus = EditorLocalization.Text("动作已载入：") + Path.GetFileName(path);
             committed = true;
         });

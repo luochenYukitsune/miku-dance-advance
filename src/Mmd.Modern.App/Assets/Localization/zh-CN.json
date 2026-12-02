@@ -1,4 +1,11 @@
 {
+  "Mda.Text.SceneVmd.ImportParent": "工程中有跟随模型骨骼的镜头帧。导入后，对应时段会按原有父骨解释文件中的镜头坐标，构图可能改变。",
+  "Mda.Text.SceneVmd.ExportParent": "VMD 只能保存镜头的局部坐标。此镜头在部分帧跟随模型骨骼，在原版单独播放时构图可能改变。",
+  "Mda.Text.SceneVmd.UseLocal": "使用局部坐标",
+  "Mda.Text.SceneVmd.Import": "导入镜头／场景动作…",
+  "Mda.Text.SceneVmd.Export": "导出镜头／场景动作…",
+  "Mda.Text.SceneVmd.Replace": "文件中有关键帧的镜头、灯光或自阴影轨道将替换工程中的对应轨道。此操作可以撤销。",
+  "Mda.Text.SceneVmd.NoTracks": "没有可用的镜头、灯光或自阴影关键帧。",
   "Mda.Text.UserData.Unavailable": "无法使用安装时选择的个人文件目录。请检查目录、磁盘和访问权限，然后重新启动。已有文件未重置。",
   "Mda.Text.UserData.InitializationFailed": "无法准备个人文件目录：{0}。设置和插件未被覆盖，请查看技术详情并解决问题后重试。",
   "Mda.Text.UserData.InvalidConfiguration": "个人文件目录配置无效。请选择本机磁盘上的完整目录路径。",

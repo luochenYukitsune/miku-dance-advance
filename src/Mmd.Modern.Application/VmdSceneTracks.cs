@@ -40,7 +40,7 @@ public sealed class VmdSceneTracks
         double t = b.Frame - a.Frame <= 1 ? 0 : s.T;
         float Curve(int channel)
         {
-            int i = channel * 4; var c = a.Interpolation;
+            int i = channel * 4; var c = b.Interpolation;
             // VMD order is x1,x2,y1,y2, unlike PMM's x1,y1,x2,y2.
             return (float)new BezierCurve(c[i] / 127f, c[i + 2] / 127f, c[i + 1] / 127f, c[i + 3] / 127f).Evaluate(t);
         }
