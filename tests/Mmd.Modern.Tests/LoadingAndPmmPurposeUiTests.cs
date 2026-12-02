@@ -25,6 +25,39 @@ public sealed class LoadingAndPmmPurposeUiTests : IAsyncDisposable
     private const BindingFlags Hidden = BindingFlags.Instance | BindingFlags.NonPublic;
     private readonly HeadlessUnitTestSession session = HeadlessTestHost.Start(QualityLoadingAppBuilder.BuildAvaloniaApp);
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task PhysicalStageImportPlacesOneScopedAreaInsideTheRoofOrAboveOpenGround(bool roof)
+        => await session.Dispatch(() =>
+        {
+            SceneVertex Vertex(float x, float y, float z) => new(new(x, y, z), Vector3.UnitY, Vector2.Zero);
+            var vertices = new List<SceneVertex>();
+            foreach (float y in roof ? new[] { 0f, 8f, 20f } : new[] { 0f })
+                vertices.AddRange([Vertex(-10, y, -10), Vertex(10, y, -10), Vertex(0, y, 10)]);
+            var indices = Enumerable.Range(0, vertices.Count).Select(i => (uint)i).ToArray();
+            var material = new SceneMaterial("surface", 0, indices.Length, Vector4.One, Vector3.Zero, Vector3.Zero, 1);
+            var snapshot = new SceneSnapshot(vertices.ToArray(), indices, [material]);
+            var source = new OriginalFrameScene(new OriginalStyleScene(snapshot, [new(Vector3.One, DoubleSided: true)]));
+            var stage = Guid.NewGuid();
+            var focus = new Vector3(0, 4, 0);
+            var light = Assert.IsType<NativeSceneLight>(EditorIndoorImportLighting.CreatePhysicalStage(source, stage, focus, SceneLightingSnapshot.Empty));
+            Assert.Equal(SceneLightKind.Area, light.Kind);
+            Assert.Equal(stage, light.Parent!.ObjectId);
+            Assert.True(light.Receivers!.Affects(stage));
+            Assert.False(light.Receivers.Affects(Guid.NewGuid()));
+            Assert.InRange(light.Direction.Y, -1.0001f, -.9999f);
+            Assert.InRange(light.Position.Y, roof ? 7f : .1f, roof ? 7.999f : 4f);
+            Assert.True(light.AreaSize!.Value.X > 0 && light.CastShadows);
+            Assert.Null(EditorIndoorImportLighting.CreatePhysicalStage(source, stage, focus, new SceneLightingSnapshot([light])));
+            var other = Guid.NewGuid();
+            Assert.NotNull(EditorIndoorImportLighting.CreatePhysicalStage(source, other, focus, new SceneLightingSnapshot([light])));
+            var full = new SceneLightingSnapshot(Enumerable.Range(0, SceneLightingSnapshot.MaxActiveLights)
+                .Select(_ => light with { Id = Guid.NewGuid() }));
+            Assert.Null(EditorIndoorImportLighting.CreatePhysicalStage(source, other, focus, full));
+            return true;
+        }, TestContext.Current.CancellationToken);
+
     [Fact]
     public async Task ActualBusyFeedbackDrawsBeforeItsClockAndWhenInputOrMotionIsDisabled() => await session.Dispatch(() =>
     {

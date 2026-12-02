@@ -8,7 +8,7 @@ using Mmd.Modern.Core;
 namespace Mmd.Modern.Application;
 
 public enum ModelRole { Unspecified, Character, Environment, Prop }
-public sealed record ModelPurpose(ModelRole Role, bool? EnvironmentIndoor = null);
+public sealed record ModelPurpose(ModelRole Role, bool? EnvironmentIndoor = null, bool PhysicalStage = false);
 
 /// <summary>
 /// Independently testable native-light editing session. Updates are immutable previews;
@@ -18,6 +18,7 @@ public sealed record ModelPurpose(ModelRole Role, bool? EnvironmentIndoor = null
 public sealed class SceneLightingEditor
 {
     public const int SidecarVersion = 7;
+    public const int PhysicalStageSidecarVersion = 8;
     private sealed record State(SceneLightingSnapshot Lighting, Guid? SelectedId, ReadOnlyDictionary<string, ModelPurpose> Roles);
     private State state = new(SceneLightingSnapshot.Empty, null, new(new Dictionary<string, ModelPurpose>(StringComparer.Ordinal)));
     private State? editStart;
@@ -130,12 +131,12 @@ public sealed class SceneLightingEditor
         return state.Roles.TryGetValue(stableKey, out var purpose) ? purpose : new(ModelRole.Unspecified);
     }
 
-    public void SetModelRole(string stableKey, ModelRole role, bool? environmentIndoor = null)
+    public void SetModelRole(string stableKey, ModelRole role, bool? environmentIndoor = null, bool physicalStage = false)
     {
-        ValidatePurpose(stableKey, role, environmentIndoor);
+        ValidatePurpose(stableKey, role, environmentIndoor, physicalStage);
         var roles = new Dictionary<string, ModelPurpose>(state.Roles, StringComparer.Ordinal)
         {
-            [stableKey] = new(role, environmentIndoor),
+            [stableKey] = new(role, environmentIndoor, physicalStage),
         };
         Apply(state with { Roles = new(roles) });
     }
@@ -207,9 +208,11 @@ public sealed class SceneLightingEditor
         && left.Roles.Count == right.Roles.Count
         && left.Roles.All(pair => right.Roles.TryGetValue(pair.Key, out var purpose) && purpose == pair.Value);
 
-    internal static void ValidatePurpose(string stableKey, ModelRole role, bool? environmentIndoor)
+    internal static void ValidatePurpose(string stableKey, ModelRole role, bool? environmentIndoor, bool physicalStage = false)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(stableKey);
+        if (physicalStage && (role != ModelRole.Environment || environmentIndoor.HasValue))
+            throw new ArgumentException("A physical stage must be an Environment without a legacy indoor/outdoor selection.", nameof(physicalStage));
         if (!Enum.IsDefined(role) || (environmentIndoor.HasValue && role != ModelRole.Environment))
             throw new ArgumentException("Indoor/outdoor is an optional tag for Environment; a supported explicit role is required.", nameof(role));
     }
@@ -222,13 +225,13 @@ public sealed class SceneLightingEditor
 
     public string SerializeSidecar() => JsonSerializer.Serialize(new SidecarDocument
     {
-        Version = SidecarVersion,
+        Version = ModelRoles.Values.Any(p => p.PhysicalStage) ? PhysicalStageSidecarVersion : SidecarVersion,
         Lights = Lights.Select(LightData.From).ToArray(),
         Groups = Groups.Select(GroupData.From).ToArray(),
         Settings = Settings == SceneLightingSettings.Default ? null : SettingsData.From(Settings),
         SelectedId = SelectedId,
         ModelRoles = ModelRoles.OrderBy(pair => pair.Key, StringComparer.Ordinal)
-            .Select(pair => new RoleData { Key = pair.Key, Role = pair.Value.Role, EnvironmentIndoor = pair.Value.EnvironmentIndoor }).ToArray(),
+            .Select(pair => new RoleData { Key = pair.Key, Role = pair.Value.Role, EnvironmentIndoor = pair.Value.EnvironmentIndoor, PhysicalStage = pair.Value.PhysicalStage }).ToArray(),
     }, JsonOptions);
 
     /// <summary>Parses and validates a complete candidate before replacing state. A successful load starts a fresh history.</summary>
@@ -239,7 +242,7 @@ public sealed class SceneLightingEditor
             ArgumentNullException.ThrowIfNull(json);
             var document = JsonSerializer.Deserialize<SidecarDocument>(json, JsonOptions)
                 ?? throw new JsonException("The lighting sidecar must be a JSON object.");
-            if (document.Version is not (1 or 2 or 3 or 4 or 5 or 6 or SidecarVersion))
+            if (document.Version is not (1 or 2 or 3 or 4 or 5 or 6 or SidecarVersion or PhysicalStageSidecarVersion))
                 throw new JsonException($"Unsupported lighting sidecar version {document.Version}.");
             if (document.Version < 6 && document.HasSettingsField)
                 throw new JsonException("Global lighting settings require lighting sidecar version 6.");
@@ -248,7 +251,7 @@ public sealed class SceneLightingEditor
             if (document.Lights is null || document.ModelRoles is null)
                 throw new JsonException("Lights and modelRoles arrays are required.");
             if (document.Version >= 2 && document.Groups is null)
-                throw new JsonException("The groups array is required in lighting sidecar version 2 through 7.");
+                throw new JsonException("The groups array is required in lighting sidecar version 2 or later.");
             if (document.Version < 5 && document.Lights.Any(data => data?.HasAreaSizeField == true || data?.Kind == SceneLightKind.Area))
                 throw new JsonException("Area lights and dimensions require lighting sidecar version 5.");
             if (document.Version < 3 && document.Lights.Any(data => data?.HasParentField == true))
@@ -268,8 +271,10 @@ public sealed class SceneLightingEditor
             foreach (var role in document.ModelRoles)
             {
                 if (role is null) throw new JsonException("A model role entry cannot be null.");
-                ValidatePurpose(role.Key, role.Role, role.EnvironmentIndoor);
-                if (!roles.TryAdd(role.Key, new(role.Role, role.EnvironmentIndoor)))
+                if (role.PhysicalStage && document.Version < PhysicalStageSidecarVersion)
+                    throw new JsonException("Physical stage purposes require lighting sidecar version 8.");
+                ValidatePurpose(role.Key, role.Role, role.EnvironmentIndoor, role.PhysicalStage);
+                if (!roles.TryAdd(role.Key, new(role.Role, role.EnvironmentIndoor, role.PhysicalStage)))
                     throw new JsonException("Duplicate stable model key.");
             }
             var candidate = new State(lighting, document.SelectedId, new(roles));
@@ -358,6 +363,8 @@ public sealed class SceneLightingEditor
         public required string Key { get; init; }
         public required ModelRole Role { get; init; }
         public required bool? EnvironmentIndoor { get; init; }
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+        public bool PhysicalStage { get; init; }
     }
 
     internal sealed class GroupData

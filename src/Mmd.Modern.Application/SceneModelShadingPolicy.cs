@@ -14,7 +14,7 @@ public static class SceneModelShadingPolicy
         // Presence matters: an explicit Unspecified purpose overrides an older object role too.
         var resolved = modelRoles is not null && modelRoles.TryGetValue(item.Key, out var purpose) ? purpose : new ModelPurpose(item.Role);
         if (!Enum.IsDefined(resolved.Role)) throw new ArgumentOutOfRangeException(nameof(modelRoles));
-        SceneLightingEditor.ValidatePurpose(item.Key, resolved.Role, resolved.EnvironmentIndoor);
+        SceneLightingEditor.ValidatePurpose(item.Key, resolved.Role, resolved.EnvironmentIndoor, resolved.PhysicalStage);
         return resolved;
     }
 
@@ -27,7 +27,7 @@ public static class SceneModelShadingPolicy
         ArgumentNullException.ThrowIfNull(purpose);
         var role = purpose.Role;
         if (!Enum.IsDefined(role)) throw new ArgumentOutOfRangeException(nameof(role));
-        SceneLightingEditor.ValidatePurpose("render-purpose", role, purpose.EnvironmentIndoor);
+        SceneLightingEditor.ValidatePurpose("render-purpose", role, purpose.EnvironmentIndoor, purpose.PhysicalStage);
         bool sceneLighting = role == ModelRole.Environment && purpose.EnvironmentIndoor == true;
         bool directPalette = role == ModelRole.Character;
         bool useMipmaps = role is ModelRole.Environment or ModelRole.Prop;
@@ -39,11 +39,12 @@ public static class SceneModelShadingPolicy
         };
         if (response is null)
             return !frame.UsesSceneLighting
-                && frame.Materials.All(flags => !flags.PreserveDirectLightPalette && flags.UseMipmaps == useMipmaps) ? frame
+                && frame.Materials.All(flags => !flags.PhysicalStage && !flags.PreserveDirectLightPalette && flags.UseMipmaps == useMipmaps) ? frame
                 : new(frame.Surface, frame.Outline, frame.OutlineOptions, frame.Options,
                     frame.Materials.Select(flags => flags with
                     {
                         UseSceneLighting = false,
+                        PhysicalStage = false,
                         PreserveDirectLightPalette = false,
                         UseMipmaps = useMipmaps,
                     }),
@@ -56,10 +57,10 @@ public static class SceneModelShadingPolicy
         if (frame.Materials.All(flags => flags.GiToonResponseOverride == response
             && flags.CharacterToonResponse == MainLight(flags) && flags.CharacterOutlineStyle == Outline(flags)
             && flags.UseSceneLighting == sceneLighting && flags.PreserveDirectLightPalette == directPalette
-            && flags.UseMipmaps == useMipmaps)) return frame;
+            && flags.PhysicalStage == purpose.PhysicalStage && flags.UseMipmaps == useMipmaps)) return frame;
         return new(frame.Surface, frame.Outline, frame.OutlineOptions, frame.Options,
             frame.Materials.Select(flags => flags with { GiToonResponseOverride = response, CharacterToonResponse = MainLight(flags),
                 CharacterOutlineStyle = Outline(flags), UseSceneLighting = sceneLighting,
-                PreserveDirectLightPalette = directPalette, UseMipmaps = useMipmaps }), frame.Lighting, frame.EditorOverlay);
+                PhysicalStage = purpose.PhysicalStage, PreserveDirectLightPalette = directPalette, UseMipmaps = useMipmaps }), frame.Lighting, frame.EditorOverlay);
     }
 }

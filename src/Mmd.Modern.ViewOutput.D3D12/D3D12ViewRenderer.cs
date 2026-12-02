@@ -9,6 +9,7 @@ namespace Mmd.Modern.ViewOutput.D3D12;
 public sealed class D3D12ViewRenderer : IViewRenderer, IViewRenderingStylePreflight, IViewSceneInputRequests, IViewSceneInputPreflight, IViewRendererDeviceInfoProvider
 {
     private readonly D3D12FrameSession session;
+    private readonly Func<D3D12RayGiCapabilities> queryCapabilities;
     private readonly ViewRenderRequest request;
     private readonly string? fsrLoaderPath;
     private readonly string? xessLibraryPath;
@@ -96,6 +97,7 @@ public sealed class D3D12ViewRenderer : IViewRenderer, IViewRenderingStylePrefli
             this.pluginBindings, this.styleCatalog, this.characterMaterials, this.boneIndicesByObject);
 
         session = new();
+        queryCapabilities = session.QueryRayGiCapabilities;
         Capabilities = new(session.IsWarp ? "d3d12-warp" : "d3d12-hardware", 4096, 4096, true, false);
         DeviceInfo = new(Capabilities.BackendId, session.AdapterName, session.AdapterLuid, session.IsWarp);
     }
@@ -121,7 +123,8 @@ public sealed class D3D12ViewRenderer : IViewRenderer, IViewRenderingStylePrefli
             ObjectDisposedException.ThrowIf(disposed, this); ArgumentNullException.ThrowIfNull(frame);
             cancellationToken.ThrowIfCancellationRequested();
             if (frame.Width != request.Width || frame.Height != request.Height) throw new InvalidOperationException("The offline frame dimensions differ from this renderer's configured output.");
-            var scene = D3D12ViewScene.Resolve(frame.Scene, frame.Camera, frame.Light, frame.SelfShadow, frame.MorphChannels, request.EffectiveQuality, frame.ResolvedCamera, frame.CameraParentTransform);
+            var quality = D3D12ViewQuality.ResolvePhysicalStage(request.EffectiveQuality, frame.Scene, queryCapabilities);
+            var scene = D3D12ViewScene.Resolve(frame.Scene, frame.Camera, frame.Light, frame.SelfShadow, frame.MorphChannels, quality, frame.ResolvedCamera, frame.CameraParentTransform);
             var style = D3D12ViewRenderingStyles.Resolve(
                 scene,
                 stylePresets,
@@ -133,18 +136,18 @@ public sealed class D3D12ViewRenderer : IViewRenderer, IViewRenderingStylePrefli
                 styleCatalog,
                 styleGlobalParameters,
                 boneIndicesByObject: boneIndicesByObject);
-            scene = D3D12ViewScene.ApplyPostStyleOutlineOverrides(style.Scene, request.EffectiveQuality, frame.RenderingStyles, outlineWidths);
+            scene = D3D12ViewScene.ApplyPostStyleOutlineOverrides(style.Scene, quality, frame.RenderingStyles, outlineWidths);
             scene = NormalizeCaptureAlpha(scene);
             scene = D3D12ViewQuality.ApplyFocusedCharacterShadow(enableStylizedPolish, scene, style.SurfaceStyles);
-            D3D12ViewQuality.ValidateDiffusion(scene, request.EffectiveQuality);
-            var polish = D3D12ViewQuality.ResolveStylizedPolish(enableStylizedPolish, scene, style.SurfaceStyles, request.EffectiveQuality);
+            D3D12ViewQuality.ValidateDiffusion(scene, quality);
+            var polish = D3D12ViewQuality.ResolveStylizedPolish(enableStylizedPolish, scene, style.SurfaceStyles, quality);
             // Resolve discontinuities once for both independent histories; capture itself does not reset GI.
             var state = temporalClock.Resolve(frame.Sample, temporalState);
-            if (D3D12ViewQuality.PathTracing(request.EffectiveQuality, state, interactive: false, scenePathTracing: scene.Options?.PathTracing) is { } pathTracing && scene.Options is not null)
+            if (D3D12ViewQuality.PathTracing(quality, state, interactive: false, scenePathTracing: scene.Options?.PathTracing) is { } pathTracing && scene.Options is not null)
                 scene = new(scene.Surface, scene.Outline, scene.OutlineOptions, scene.Options with { PathTracing = pathTracing },
                     scene.Materials, scene.Lighting, scene.EditorOverlay);
-            var temporal = D3D12ViewQuality.Temporal(request.EffectiveQuality, state, fsrLoaderPath, xessLibraryPath, dlssBridgePath, dlssSdkDirectory);
-            var upscaling = D3D12ViewQuality.Upscaling(request.EffectiveQuality);
+            var temporal = D3D12ViewQuality.Temporal(quality, state, fsrLoaderPath, xessLibraryPath, dlssBridgePath, dlssSdkDirectory);
+            var upscaling = D3D12ViewQuality.Upscaling(quality);
             var (renderWidth, renderHeight) = D3D12PostProcessPluginAdapter.ResolveRenderDimensions(
                 scene, request.Width, request.Height, upscaling, temporal);
             float timeSeconds = (float)frame.Sample.PresentationTime.ToDouble();
@@ -175,11 +178,11 @@ public sealed class D3D12ViewRenderer : IViewRenderer, IViewRenderingStylePrefli
             }
             try
             {
-                session.CaptureInto(pixels, scene, request.Width, request.Height, rayGiOptions: D3D12ViewQuality.Gi(request.EffectiveQuality, state),
+                session.CaptureInto(pixels, scene, request.Width, request.Height, rayGiOptions: D3D12ViewQuality.Gi(quality, state),
                     upscaling: upscaling, temporalUpscaling: temporal,
-                    surfaceStyles: style.SurfaceStyles, diffusion: D3D12ViewQuality.Diffusion(request.EffectiveQuality),
+                    surfaceStyles: style.SurfaceStyles, diffusion: D3D12ViewQuality.Diffusion(quality),
                     captureMemory: D3D12ViewCaptureMemory.Map(request.CaptureMemory),
-                    sharpening: D3D12ViewQuality.Sharpening(request.EffectiveQuality),
+                    sharpening: D3D12ViewQuality.Sharpening(quality),
                     depthRim: polish.DepthRim,
                     bloom: polish.Bloom,
                     toneCurve: polish.ToneCurve,
@@ -200,10 +203,11 @@ public sealed class D3D12ViewRenderer : IViewRenderer, IViewRenderingStylePrefli
         ObjectDisposedException.ThrowIf(disposed, this); ArgumentNullException.ThrowIfNull(frame);
         if (pluginBindings.Count == 0 && !(request.EffectiveQuality.EffectiveDiffusion is { Enabled: true, Strength: > 0 }))
             return;
+        var quality = D3D12ViewQuality.ResolvePhysicalStage(request.EffectiveQuality, frame.Scene, queryCapabilities);
         var scene = D3D12ViewScene.Resolve(frame.Scene, frame.Camera, frame.Light, frame.SelfShadow,
-            frame.MorphChannels, request.EffectiveQuality, frame.ResolvedCamera, frame.CameraParentTransform);
+            frame.MorphChannels, quality, frame.ResolvedCamera, frame.CameraParentTransform);
         scene = NormalizeCaptureAlpha(scene);
-        D3D12ViewQuality.ValidateDiffusion(scene, request.EffectiveQuality);
+        D3D12ViewQuality.ValidateDiffusion(scene, quality);
         _ = D3D12ViewRenderingStyles.Resolve(
             scene,
             stylePresets,

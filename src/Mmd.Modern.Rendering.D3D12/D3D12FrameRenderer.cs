@@ -609,7 +609,16 @@ public sealed class D3D12FrameRenderer : IDisposable
                     (pathTracingRenderer??=new(runtime,cache)).Record(context,frame,current,currentDepth,vb,ib,capture,preparedSky,skyEnvironmentPass);
                     Recorded("path-tracing",current,currentDepth);
                     var ptOptions=frame.Options?.PathTracing??PathTracingOptions.Default;
-                    if(!emptyScene&&ptOptions.ShadingMode==PathTracingShadingMode.ToonHybrid
+                    if(!emptyScene&&ptOptions.ShadingMode==PathTracingShadingMode.PhysicalWithStyledCharacters
+                        &&frame.Materials.Any(flags=>!flags.PhysicalStage))
+                    {
+                        // The PT resolve supplies the stage color and camera depth. Keep original
+                        // material indices so native light masks and plugin bindings still match.
+                        LastSceneDrawCalls+=originalRecorder.RecordBorrowed(context,current,currentDepth,frame,vb!,ib!,srvHeap,srvStride,
+                            textureSlots,cache,ref preparedFrame,surfaceStyles:surfaceStyles,sky:preparedSky,excludePhysicalStage:true);
+                        Recorded("path-tracing:styled-surfaces",current,currentDepth);
+                    }
+                    else if(!emptyScene&&ptOptions.ShadingMode==PathTracingShadingMode.ToonHybrid
                         &&frame.Outline is not null&&frame.OutlineOptions is {Eligible:true,ModelWidth:>0})
                     {
                         LastSceneDrawCalls+=originalRecorder.RecordOutlineOnly(context,current,currentDepth,frame,vb!,ib!,srvHeap,srvStride,textureSlots,cache,surfaceStyles);

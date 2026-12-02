@@ -90,6 +90,39 @@ public sealed class SceneIndoorLightingPolicyTests
         Assert.False(source.UsesSceneLighting);
     }
 
+    [Fact]
+    public void PhysicalStageSurvivesProjectAndLightingRoundTripsAndClearsOnRoleChange()
+    {
+        var source = EditedMotionProjectTests.Rest(EditedMotionProjectTests.Model());
+        var layout = new SceneCompositionEditor();
+        var item = layout.Add("stage", Path.Combine(AppContext.BaseDirectory, "fixtures/rich-w1-uv4.pmx"), ModelRole.Environment, source);
+        var lighting = new SceneLightingEditor();
+        string path = Path.GetFullPath("stage.mmdscene");
+        var legacy = SceneProjectStore.Prepare(SceneProjectStore.Serialize(path, layout, lighting), path, (_, _) => source,
+            TestContext.Current.CancellationToken);
+        Assert.False(legacy.Lighting.GetModelRole(item.Key).PhysicalStage);
+
+        lighting.SetModelRole(item.Key, ModelRole.Environment, physicalStage: true);
+        var loaded = SceneProjectStore.Prepare(SceneProjectStore.Serialize(path, layout, lighting), path, (_, _) => source,
+            TestContext.Current.CancellationToken);
+        var physical = new ModelPurpose(ModelRole.Environment, PhysicalStage: true);
+        Assert.Equal(physical, loaded.Lighting.GetModelRole(item.Key));
+        var sidecar = new SceneLightingEditor();
+        Assert.True(sidecar.TryLoadSidecar(lighting.SerializeSidecar(), out var error), error);
+        Assert.Equal(physical, sidecar.GetModelRole(item.Key));
+
+        var stage = SceneModelShadingPolicy.Apply(source, physical);
+        Assert.True(Assert.Single(stage.Materials).PhysicalStage);
+        Assert.Same(stage, SceneModelShadingPolicy.Apply(stage, physical));
+        foreach (var next in new ModelPurpose[] { new(ModelRole.Character), new(ModelRole.Prop), new(ModelRole.Unspecified),
+                     new(ModelRole.Environment, true), new(ModelRole.Environment, false), new(ModelRole.Environment) })
+        {
+            var flags = Assert.Single(SceneModelShadingPolicy.Apply(stage, next).Materials);
+            Assert.False(flags.PhysicalStage);
+            Assert.Equal(next.Role == ModelRole.Character, flags.PreserveDirectLightPalette);
+        }
+    }
+
     private sealed class NoPhysics : IProjectPhysicsBackendProvider
     {
         public ICharacterPhysicsBackend CreateIndependent(ProjectPhysicsSettings settings, EditableSceneObject actor) => throw new InvalidOperationException();

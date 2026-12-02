@@ -49,5 +49,46 @@ internal static class EditorIndoorImportLighting
             AimDistance: aim);
     }
 
+    // Use the same alpha-aware geometry query as the editor's light placement tool.
+    // This runs once on PMX import, before the new instance has a placement transform.
+    internal static NativeSceneLight? CreatePhysicalStage(OriginalFrameScene source, Guid objectId,
+        Vector3? workingFocus, SceneLightingSnapshot existing)
+    {
+        if (existing.Lights.Count >= SceneLightingSnapshot.MaxLights
+            || existing.EffectiveLights.Count(light => light.Enabled) >= SceneLightingSnapshot.MaxActiveLights
+            || existing.ReceiverMask(objectId) != 0) return null;
+        var geometry = source.Surface.Snapshot;
+        if (geometry.IsEmpty) return null;
+        var min = new Vector3(float.PositiveInfinity);
+        var max = new Vector3(float.NegativeInfinity);
+        foreach (var vertex in geometry.Vertices)
+        {
+            min = Vector3.Min(min, vertex.Position);
+            max = Vector3.Max(max, vertex.Position);
+        }
+        var span = max - min;
+        if (!Finite(span)) return null;
+        var focus = Vector3.Clamp(workingFocus is { } point && Finite(point) ? point : EditorLightPlacement.DefaultCamera.LookAt, min, max);
+        // For an outdoor or flat stage the horizontal footprint supplies the missing overhead clearance.
+        float outdoorRise = MathF.Max(1, MathF.Max(span.X, span.Z) * .12f);
+        float far = MathF.Max(1, span.Y * 1.01f);
+        if (!float.IsFinite(far) || focus.Y + 1 == focus.Y || focus.Y - 1 == focus.Y) return null;
+        bool Pick(Vector3 direction, out float distance) => geometry.TryPickSurfaceDepth(
+            new SceneCamera(focus, focus + direction, Vector3.UnitZ, 1, .001f, far), source.Materials,
+            source.Surface.Materials, source.Surface.Profile.TextureSampling, out distance);
+        bool hasCeiling = Pick(Vector3.UnitY, out float above);
+        float floor = Pick(-Vector3.UnitY, out float below) ? focus.Y - below : min.Y;
+        float top = hasCeiling ? focus.Y + above : max.Y + outdoorRise;
+        float height = MathF.Max(.01f, top - floor);
+        float y = hasCeiling ? top - height * .045f : top;
+        var size = new Vector2(Math.Clamp(span.X, .01f, height * 3), Math.Clamp(span.Z, .01f, height * 3));
+        float range = MathF.Max(height * 4, MathF.Max(span.X, span.Z));
+        if (!float.IsFinite(y) || !float.IsFinite(range) || !float.IsFinite(height * 3)) return null;
+        return new(Guid.NewGuid(), EditorLocalization.Text("Mda.Text.Context.Room.PhysicalStageLightName"),
+            SceneLightKind.Area, new(focus.X, y, focus.Z), Quaternion.CreateFromAxisAngle(Vector3.UnitX, -MathF.PI / 2),
+            Vector3.One, Intensity: 3.2f, Range: range, Parent: new(objectId),
+            Receivers: new(SceneLightReceiverMode.Include, [objectId]), AreaSize: size, AimDistance: height);
+    }
+
     private static bool Finite(Vector3 value) => float.IsFinite(value.X) && float.IsFinite(value.Y) && float.IsFinite(value.Z);
 }

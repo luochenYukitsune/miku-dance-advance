@@ -65,7 +65,7 @@ public sealed class PmmProjectImportPlan
         {
             if (!identities.Contains(pair.Key)) throw new ArgumentException($"Unknown PMM model index #{pair.Key}.", nameof(purposes));
             ArgumentNullException.ThrowIfNull(pair.Value);
-            SceneLightingEditor.ValidatePurpose("pmm-model:" + pair.Key, pair.Value.Role, pair.Value.EnvironmentIndoor);
+            SceneLightingEditor.ValidatePurpose("pmm-model:" + pair.Key, pair.Value.Role, pair.Value.EnvironmentIndoor, pair.Value.PhysicalStage);
             next[pair.Key] = pair.Value;
         }
         return new(Document, ProjectPath, Models.Select(model => model with

@@ -359,9 +359,12 @@ public sealed partial class EditorProjectWorkspace : IDisposable
             var item = composition.Add(string.IsNullOrWhiteSpace(asset.Model.Name) ? Path.GetFileNameWithoutExtension(full) : asset.Model.Name,
                 full, role, asset.Source, nameFollowsSource: true);
             id = item.Id;
-            lighting.SetModelRole(item.Key, role, options.Purpose.EnvironmentIndoor);
+            lighting.SetModelRole(item.Key, role, options.Purpose.EnvironmentIndoor, options.Purpose.PhysicalStage);
             if (options.AddIndoorBasicLight)
                 lighting.Add(EditorIndoorImportLighting.Create(asset, workingFocus, lighting.Lights));
+            else if (options.Purpose.PhysicalStage && RenderEngine is EditorModernRenderEngine
+                && EditorIndoorImportLighting.CreatePhysicalStage(asset.Source, id, workingFocus, lighting.Snapshot) is { } topLight)
+                lighting.Add(topLight);
             var motion = new VmdMotion { ModelName = asset.Model.Name };
             var captured = CaptureMotion(motion, "motion.vmd", new());
             motions.Add(new(id, asset.Model, captured?.Motion ?? motion, Asset: captured));
@@ -465,14 +468,16 @@ public sealed partial class EditorProjectWorkspace : IDisposable
         var item = session.Objects.Single(obj => obj.Id == draft.ObjectId);
         var actor = Motions.Single(value => value.ObjectId == draft.ObjectId);
         var previousPurpose = session.GetModelPurpose(item.Id);
-        bool? environmentIndoor = draft.Role == ModelRole.Environment
+        // Ordinary property edits preserve the imported stage. An explicit legacy lighting choice replaces it.
+        bool physicalStage = previousPurpose.PhysicalStage && draft.Role == ModelRole.Environment && draft.EnvironmentIndoor is null;
+        bool? environmentIndoor = draft.Role == ModelRole.Environment && !physicalStage
             ? draft.EnvironmentIndoor ?? previousPurpose.EnvironmentIndoor : null;
         var oldStyle = session.RenderingStyles.ModelOverrides.TryGetValue(item.Id, out var style) ? style : (RenderingPresetReference?)null;
         MaterialBindings.TryGetValue(item.Id, out var oldProfile);
         if (item.Name == draft.Name && item.Role == draft.Role && item.Position == draft.Position && item.Rotation == draft.Rotation && item.Scale == draft.Scale
             && actor.IkEnabled == draft.IkEnabled && actor.MorphsEnabled == draft.MorphsEnabled && actor.PhysicsEnabled == draft.PhysicsEnabled
             && oldStyle == draft.StyleOverride && Equals(oldProfile, draft.MaterialProfile)
-            && previousPurpose.EnvironmentIndoor == environmentIndoor) return;
+            && previousPurpose.EnvironmentIndoor == environmentIndoor && previousPurpose.PhysicalStage == physicalStage) return;
         if (draft.MaterialProfile is { } profile)
         {
             if (profile.OutlineWidths.Count != 0 && !EditorRenderEngineOptions.UsesModernQualityPreferences(RenderEngine))
@@ -486,7 +491,7 @@ public sealed partial class EditorProjectWorkspace : IDisposable
         {
             edit.Composition.SetObjectMetadata(item.Id, draft.Name, draft.Role);
             edit.Composition.SetTransform(item.Id, draft.Position, draft.Rotation, draft.Scale);
-            edit.Lighting.SetModelRole(item.Key, draft.Role, environmentIndoor);
+            edit.Lighting.SetModelRole(item.Key, draft.Role, environmentIndoor, physicalStage);
             edit.SetModelRenderingStyle(item.Id, draft.StyleOverride);
             int index = edit.Motions.FindIndex(value => value.ObjectId == item.Id);
             edit.Motions[index] = edit.Motions[index] with { IkEnabled = draft.IkEnabled, MorphsEnabled = draft.MorphsEnabled, PhysicsEnabled = draft.PhysicsEnabled };

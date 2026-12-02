@@ -2198,7 +2198,7 @@ public sealed partial class EditorProjectWorkspace
             foreach (var rolePair in stagedEdit.Lighting.ModelRoles)
             {
                 if (!liveEdit.Lighting.ModelRoles.TryGetValue(rolePair.Key, out var existingRole) || existingRole != rolePair.Value)
-                    liveEdit.Lighting.SetModelRole(rolePair.Key, rolePair.Value.Role, rolePair.Value.EnvironmentIndoor);
+                    liveEdit.Lighting.SetModelRole(rolePair.Key, rolePair.Value.Role, rolePair.Value.EnvironmentIndoor, rolePair.Value.PhysicalStage);
             }
         }
 

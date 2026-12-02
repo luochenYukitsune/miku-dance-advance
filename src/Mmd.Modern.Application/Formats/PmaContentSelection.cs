@@ -60,7 +60,7 @@ public sealed class PmaContentSelection
         }
         if (RetainModelPurposes)
             foreach (var pair in source.Lighting.ModelRoles)
-                lighting.SetModelRole(pair.Key, pair.Value.Role, pair.Value.EnvironmentIndoor);
+                lighting.SetModelRole(pair.Key, pair.Value.Role, pair.Value.EnvironmentIndoor, pair.Value.PhysicalStage);
         return source with
         {
             Composition = composition,

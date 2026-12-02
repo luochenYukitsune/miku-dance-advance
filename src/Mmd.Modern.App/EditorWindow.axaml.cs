@@ -518,7 +518,8 @@ public partial class EditorWindow : Window
         {
             Guid importedId = Guid.Empty;
             if (_shell is not { } shell) continue;
-            var options = await EditorDialogs.ChooseModelImportAsync(this, path, shell.Workspace.Session?.Lighting.Lights.Count ?? 0);
+            var options = await EditorDialogs.ChooseModelImportAsync(this, path, shell.Workspace.Session?.Lighting.Lights.Count ?? 0,
+                EditorRenderEngineOptions.UsesModernQualityPreferences(shell.Workspace.RenderEngine));
             if (options is null) continue;
             var workingFocus = shell.SceneInspector.CameraPose.LookAt;
             await ExecuteAsync(EditorLocalization.Text("正在载入模型…"), async token =>

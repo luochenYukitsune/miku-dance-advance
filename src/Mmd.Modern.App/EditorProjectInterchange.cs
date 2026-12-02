@@ -216,7 +216,7 @@ public static class EditorProjectInterchange
             }
             if (string.IsNullOrWhiteSpace(name)) name = Path.GetFileNameWithoutExtension(prepared.Path);
             var item = composition.Add(name, prepared.Path, prepared.Purpose.Role, source);
-            lighting.SetModelRole(item.Key, prepared.Purpose.Role, prepared.Purpose.EnvironmentIndoor);
+            lighting.SetModelRole(item.Key, prepared.Purpose.Role, prepared.Purpose.EnvironmentIndoor, prepared.Purpose.PhysicalStage);
             if (classicEngine is null && prepared.Purpose is { Role: ModelRole.Environment, EnvironmentIndoor: true })
             {
                 hasIndoorEnvironment = true;

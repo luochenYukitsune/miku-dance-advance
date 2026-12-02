@@ -10,6 +10,7 @@ namespace Mmd.Modern.ViewOutput.D3D12;
 public sealed class D3D12RealtimeViewRenderer : IRealtimeViewRenderer, IViewRenderingStylePreflight, IViewSceneInputRequests, IViewSceneInputPreflight
 {
     private readonly D3D12SwapchainPresenter presenter;
+    private readonly Func<D3D12RayGiCapabilities> queryCapabilities;
     private readonly SemaphoreSlim gate = new(1, 1);
     private readonly D3D12PreviewAdaptiveSampling previewSampling = new();
     private ViewRenderRequest request;
@@ -111,6 +112,7 @@ public sealed class D3D12RealtimeViewRenderer : IRealtimeViewRenderer, IViewRend
             this.pluginBindings, this.styleCatalog, this.characterMaterials, this.boneIndicesByObject);
 
         presenter = new(windowHandle, request.Width, request.Height);
+        queryCapabilities = presenter.QueryRayGiCapabilities;
         Capabilities = new(presenter.IsWarp ? "d3d12-warp" : "d3d12-hardware", 4096, 4096, false, true);
         StartShaderPrewarm(request.EffectiveQuality);
     }
@@ -132,27 +134,28 @@ public sealed class D3D12RealtimeViewRenderer : IRealtimeViewRenderer, IViewRend
         {
             ObjectDisposedException.ThrowIf(disposed, this); ArgumentNullException.ThrowIfNull(frame); cancellationToken.ThrowIfCancellationRequested();
             if (frame.Width != request.Width || frame.Height != request.Height) throw new InvalidOperationException("Resize the realtime renderer before presenting new dimensions.");
-            var scene = D3D12ViewScene.Resolve(frame.Scene, frame.Camera, frame.Light, frame.SelfShadow, frame.MorphChannels, request.EffectiveQuality, frame.ResolvedCamera, frame.CameraParentTransform);
+            var quality = D3D12ViewQuality.ResolvePhysicalStage(request.EffectiveQuality, frame.Scene, queryCapabilities);
+            var scene = D3D12ViewScene.Resolve(frame.Scene, frame.Camera, frame.Light, frame.SelfShadow, frame.MorphChannels, quality, frame.ResolvedCamera, frame.CameraParentTransform);
             var style = styleCache.Resolve(scene, frame.RenderingStyles, frame.SceneInputs);
-            scene = D3D12ViewScene.ApplyPostStyleOutlineOverrides(style.Scene, request.EffectiveQuality, frame.RenderingStyles, outlineWidths);
+            scene = D3D12ViewScene.ApplyPostStyleOutlineOverrides(style.Scene, quality, frame.RenderingStyles, outlineWidths);
             scene = D3D12ViewQuality.ApplyFocusedCharacterShadow(enableStylizedPolish, scene, style.SurfaceStyles);
-            D3D12ViewQuality.ValidateDiffusion(scene, request.EffectiveQuality);
-            var polish = D3D12ViewQuality.ResolveStylizedPolish(enableStylizedPolish, scene, style.SurfaceStyles, request.EffectiveQuality);
-            previewSampling.Prepare(frame.Width, frame.Height, request.EffectiveQuality, scene, style.SurfaceStyles);
+            D3D12ViewQuality.ValidateDiffusion(scene, quality);
+            var polish = D3D12ViewQuality.ResolveStylizedPolish(enableStylizedPolish, scene, style.SurfaceStyles, quality);
+            previewSampling.Prepare(frame.Width, frame.Height, quality, scene, style.SurfaceStyles);
             while (true)
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 try
                 {
                     var prepared = previewSampling.ApplyTo(scene);
-                    if (D3D12ViewQuality.PathTracing(request.EffectiveQuality, frame.TemporalState, interactive: false, scenePathTracing: prepared.Options?.PathTracing) is { } pathTracing && prepared.Options is not null)
+                    if (D3D12ViewQuality.PathTracing(quality, frame.TemporalState, interactive: false, scenePathTracing: prepared.Options?.PathTracing) is { } pathTracing && prepared.Options is not null)
                         prepared = new(prepared.Surface, prepared.Outline, prepared.OutlineOptions, prepared.Options with { PathTracing = pathTracing },
                             prepared.Materials, prepared.Lighting, prepared.EditorOverlay);
-                    var gi = D3D12ViewQuality.Gi(request.EffectiveQuality, frame.TemporalState, allowPreviewAcceleration: true);
-                    var upscaling = D3D12ViewQuality.Upscaling(request.EffectiveQuality);
-                    var temporal = D3D12ViewQuality.Temporal(request.EffectiveQuality, frame.TemporalState, fsrLoaderPath, xessLibraryPath, dlssBridgePath, dlssSdkDirectory);
-                    var diffusion = D3D12ViewQuality.Diffusion(request.EffectiveQuality);
-                    var sharpening = D3D12ViewQuality.Sharpening(request.EffectiveQuality);
+                    var gi = D3D12ViewQuality.Gi(quality, frame.TemporalState, allowPreviewAcceleration: true);
+                    var upscaling = D3D12ViewQuality.Upscaling(quality);
+                    var temporal = D3D12ViewQuality.Temporal(quality, frame.TemporalState, fsrLoaderPath, xessLibraryPath, dlssBridgePath, dlssSdkDirectory);
+                    var diffusion = D3D12ViewQuality.Diffusion(quality);
+                    var sharpening = D3D12ViewQuality.Sharpening(quality);
                     var (renderWidth, renderHeight) = D3D12PostProcessPluginAdapter.ResolveRenderDimensions(
                         prepared, frame.Width, frame.Height, upscaling, temporal);
                     float timeSeconds = (float)(frame.SourceFrame / 30.0);
@@ -165,7 +168,7 @@ public sealed class D3D12RealtimeViewRenderer : IRealtimeViewRenderer, IViewRend
                         prepared, timeSeconds, frameIndex, skyCatalog, skyEnvironment, style.SurfaceStyles);
                     if (recordAhead)
                     {
-                        if (request.EffectiveQuality.EffectiveTemporalUpscaling.Mode != ViewTemporalUpscalingMode.Off)
+                        if (quality.EffectiveTemporalUpscaling.Mode != ViewTemporalUpscalingMode.Off)
                             throw new InvalidOperationException("Recording ahead requires vendor temporal upscaling to be off.");
                         presenter.PresentRecordedAhead(prepared, frame.Width, frame.Height, gi, upscaling, style.SurfaceStyles, diffusion, cancellationToken, sharpening, temporal, polish.DepthRim, polish.Bloom, polish.ToneCurve, postProcessDesc, skyDesc);
                     }
@@ -290,9 +293,10 @@ public sealed class D3D12RealtimeViewRenderer : IRealtimeViewRenderer, IViewRend
         ObjectDisposedException.ThrowIf(disposed, this); ArgumentNullException.ThrowIfNull(frame);
         if (pluginBindings.Count == 0 && !(request.EffectiveQuality.EffectiveDiffusion is { Enabled: true, Strength: > 0 }))
             return;
+        var quality = D3D12ViewQuality.ResolvePhysicalStage(request.EffectiveQuality, frame.Scene, queryCapabilities);
         var scene = D3D12ViewScene.Resolve(frame.Scene, frame.Camera, frame.Light, frame.SelfShadow,
-            frame.MorphChannels, request.EffectiveQuality, frame.ResolvedCamera, frame.CameraParentTransform);
-        D3D12ViewQuality.ValidateDiffusion(scene, request.EffectiveQuality);
+            frame.MorphChannels, quality, frame.ResolvedCamera, frame.CameraParentTransform);
+        D3D12ViewQuality.ValidateDiffusion(scene, quality);
         _ = styleCache.Resolve(scene, frame.RenderingStyles, frame.SceneInputs);
     }
 

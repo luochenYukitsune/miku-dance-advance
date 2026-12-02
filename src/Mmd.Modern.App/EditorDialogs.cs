@@ -22,7 +22,7 @@ internal static class EditorDialogs
     }
 
     /// <summary>One explicit per-instance purpose choice. No name-based classification or follow-up lighting dialog.</summary>
-    public static Task<EditorModelImportOptions?> ChooseModelImportAsync(Window owner, string file, int nativeLightCount)
+    public static Task<EditorModelImportOptions?> ChooseModelImportAsync(Window owner, string file, int nativeLightCount, bool supportsPhysicalStage)
     {
         if (nativeLightCount is < 0 or > SceneLightingSnapshot.MaxLights)
             throw new ArgumentOutOfRangeException(nameof(nativeLightCount));
@@ -37,13 +37,15 @@ internal static class EditorDialogs
             UseLayoutRounding = true
         };
         EditorDialogTheme.Apply(dialog, owner);
-        var choices = new (ModelPurpose Purpose, string Label, string Help)[]
-        {
+        List<(ModelPurpose Purpose, string Label, string Help)> choices =
+        [
             (new(ModelRole.Character), "角色", "Mda.Text.Context.Room.CharacterHelp"),
             (new(ModelRole.Environment, true), "Mda.Text.Context.Room.IndoorChoice", "Mda.Text.Context.Room.IndoorImportHelp"),
             (new(ModelRole.Environment, false), "Mda.Text.Context.Room.MmdEnvironmentChoice", "Mda.Text.Context.Room.MmdEnvironmentHelp"),
             (new(ModelRole.Prop), "道具", "Mda.Text.Context.Room.PropHelp")
-        };
+        ];
+        if (supportsPhysicalStage)
+            choices.Insert(1, (new(ModelRole.Environment, PhysicalStage: true), "Mda.Text.Context.Room.PhysicalStageChoice", "Mda.Text.Context.Room.PhysicalStageHelp"));
         int selected = -1;
         var explanation = new TextBlock
         {
@@ -66,7 +68,7 @@ internal static class EditorDialogs
                 ? "Mda.Text.Context.Room.ImportUsingLightsAction" : "Mda.Text.Context.Room.ImportAction");
         }
         var options = new StackPanel { Spacing = 12 };
-        for (int index = 0; index < choices.Length; index++)
+        for (int index = 0; index < choices.Count; index++)
         {
             int choiceIndex = index;
             var choice = choices[index];

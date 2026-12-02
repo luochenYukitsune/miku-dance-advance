@@ -110,8 +110,10 @@ public sealed class EditorWindowFileDropTests : IAsyncDisposable
             return true;
         }, Token).WaitAsync(TimeSpan.FromSeconds(25), Token);
 
-    [Fact]
-    public async Task ReorderedModelAndMotionBatchCommitsToTheNewlySelectedActor()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ReorderedModelAndMotionBatchCommitsToTheNewlySelectedActor(bool physicalStage)
         => await session.Dispatch(async () =>
         {
             var (window, shell) = CreateEditor();
@@ -139,11 +141,10 @@ public sealed class EditorWindowFileDropTests : IAsyncDisposable
                 var purpose = await WaitForDialogAsync(window);
                 Assert.Contains(purpose.GetVisualDescendants().OfType<TextBlock>(),
                     text => text.Text == Path.GetFileName(model));
-                // The actual dialog defines Prop as its fourth purpose option.
-                var prop = Assert.Single(purpose.GetVisualDescendants().OfType<RadioButton>(),
-                    button => button.Name == "ModelImportPurpose3");
-                Assert.Equal(EditorLocalization.Text("道具"), AutomationProperties.GetName(prop));
-                prop.IsChecked = true;
+                string label = EditorLocalization.Text(physicalStage ? "Mda.Text.Context.Room.PhysicalStageChoice" : "道具");
+                var choice = Assert.Single(purpose.GetVisualDescendants().OfType<RadioButton>(),
+                    button => AutomationProperties.GetName(button) == label);
+                choice.IsChecked = true;
                 var apply = Assert.Single(purpose.GetVisualDescendants().OfType<Button>(),
                     button => button.Name == "ImportModelPurposeButton");
                 Assert.True(apply.IsEffectivelyEnabled);
@@ -157,7 +158,8 @@ public sealed class EditorWindowFileDropTests : IAsyncDisposable
                 Assert.Equal(existingMotion, VmdWriter.ToBytes(original.Motion));
                 var added = Assert.Single(shell.Workspace.Motions, actor => actor.ObjectId != existingId);
                 Assert.Equal(added.ObjectId, shell.Browser.SelectedModel!.ObjectId);
-                Assert.Equal(ModelRole.Prop, shell.Workspace.Session!.GetModelPurpose(added.ObjectId).Role);
+                Assert.Equal(new ModelPurpose(physicalStage ? ModelRole.Environment : ModelRole.Prop, PhysicalStage: physicalStage),
+                    shell.Workspace.Session!.GetModelPurpose(added.ObjectId));
                 var keyframe = Assert.Single(added.Motion.BoneKeyframes);
                 Assert.Equal("root", keyframe.BoneName);
                 Assert.Equal(31u, keyframe.Frame);
@@ -168,6 +170,39 @@ public sealed class EditorWindowFileDropTests : IAsyncDisposable
                 Assert.False(window.IsFileDropInProgress);
                 Assert.False(shell.IsBusy);
                 Assert.Empty(window.OwnedWindows);
+            }
+            finally { CloseEditor(window); }
+            return true;
+        }, Token).WaitAsync(TimeSpan.FromSeconds(25), Token);
+
+    [Fact]
+    public async Task PhysicalStageSurvivesPropertyEditsAndChangingToCharacterClearsIt()
+        => await session.Dispatch(() =>
+        {
+            var (window, shell) = CreateEditor();
+            using (shell)
+            try
+            {
+                string path = WriteModel("stage.pmx");
+                var asset = EditorProjectWorkspace.CreateModelAsset(EditorRecoveryPmaIntegrationTests.Model(), path, Token);
+                var workspace = shell.Workspace;
+                var stage = new ModelPurpose(ModelRole.Environment, PhysicalStage: true);
+                var id = workspace.AddModel(path, asset, new EditorModelImportOptions(stage));
+                var properties = new EditorModelPropertiesViewModel(workspace, id);
+                Assert.Equal(1, properties.RoleIndex);
+                Assert.DoesNotContain(EditorLocalization.Text("Mda.Text.Context.Room.PhysicalStageChoice"), properties.RoleChoices);
+                properties.Name = "renamed stage";
+                Assert.True(properties.TryCreate(out var rename), properties.ValidationMessage);
+                workspace.ApplyModelProperties(rename!);
+                Assert.Equal(stage, workspace.Session!.GetModelPurpose(id));
+
+                properties = new EditorModelPropertiesViewModel(workspace, id) { RoleIndex = 0 };
+                Assert.True(properties.TryCreate(out var change), properties.ValidationMessage);
+                workspace.ApplyModelProperties(change!);
+                Assert.Equal(new ModelPurpose(ModelRole.Character), workspace.Session.GetModelPurpose(id));
+                Assert.All(workspace.Session.Frame.Materials, flags => Assert.False(flags.PhysicalStage));
+                Assert.True(workspace.Undo());
+                Assert.Equal(stage, workspace.Session.GetModelPurpose(id));
             }
             finally { CloseEditor(window); }
             return true;

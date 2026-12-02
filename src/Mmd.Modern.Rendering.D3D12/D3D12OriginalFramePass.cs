@@ -171,7 +171,7 @@ public sealed partial class D3D12OriginalStyleRenderer
     /// Caller owns shared heap, targets and all retained resources until its fence completes.</summary>
     private int RecordFrame(ID3D12Device device, ID3D12GraphicsCommandList commands, FramePipelines pipeline, OriginalFrameScene frame,
         int width, int height, ID3D12Resource vertexBuffer, ID3D12Resource indexBuffer, ID3D12DescriptorHeap srvHeap, int srvStride,
-        CpuDescriptorHandle rtv, CpuDescriptorHandle dsv, Format depthFormat, FrameBufferUpload upload, Func<ID3D12Resource, ID3D12Resource> own, Action<IDisposable> retain, ref PreparedFrame? prepared, int slotBase, D3D12RecordingContext context, D3D12GpuCache cache, D3D12RayGiRenderer.Prepared? gi = null, D3D12SurfaceStyleMap? surfaceStyles = null, D3D12SkyEnvironmentPass.PreparedSky? sky = null)
+        CpuDescriptorHandle rtv, CpuDescriptorHandle dsv, Format depthFormat, FrameBufferUpload upload, Func<ID3D12Resource, ID3D12Resource> own, Action<IDisposable> retain, ref PreparedFrame? prepared, int slotBase, D3D12RecordingContext context, D3D12GpuCache cache, D3D12RayGiRenderer.Prepared? gi = null, D3D12SurfaceStyleMap? surfaceStyles = null, D3D12SkyEnvironmentPass.PreparedSky? sky = null, bool excludePhysicalStage = false)
     {
         var options = frame.Options!; var style = frame.Surface; var scene = style.Snapshot;
         if (options.GroundShadow is { UseStencil: true } && depthFormat != Format.D24_UNorm_S8_UInt) throw new ArgumentException("Stencil ground requires D24S8 target.");
@@ -248,7 +248,7 @@ public sealed partial class D3D12OriginalStyleRenderer
         }
         commands.OMSetRenderTargets(rtv, dsv); commands.RSSetViewport(0, 0, width, height, 0, 1); commands.RSSetScissorRect(new RawRect(0, 0, width, height));
         commands.SetGraphicsRootSignature(pipeline.Root); commands.SetDescriptorHeaps(srvHeap);
-        if (options.GroundShadow is { } ground && ground.ProjectionDirection.Y < 0)
+        if (!excludePhysicalStage && options.GroundShadow is { } ground && ground.ProjectionDirection.Y < 0)
         {
             using var groundCpu = MeasureSceneCpu(SceneCpuStage.Ground);
             if (frame.Outline is null || frame.OutlineOptions is null) throw new ArgumentException("Ground shadow requires the independent edge position stream and explicit outline geometry inputs.");
@@ -315,7 +315,7 @@ public sealed partial class D3D12OriginalStyleRenderer
             foreach (int i in SurfaceDrawOrderPlanner.Plan(frame))
             {
                 var material = scene.Materials[i]; var binding = style.Materials[i]; var flags = frame.Materials[i];
-                if (!flags.SurfaceEnabled || material.IndexCount == 0) continue;
+                if (!flags.SurfaceEnabled || material.IndexCount == 0 || (excludePhysicalStage && flags.PhysicalStage)) continue;
                 if (!ShouldDrawSurface(frame, i, common.ViewProjection)) continue;
                 var host = OriginalStyleMath.ResolveHostColors(material, style.Profile, flags.UseSceneLighting);
                 bool both = binding.DrawsBothSides(flags, host.EgColor.W);
@@ -429,7 +429,7 @@ public sealed partial class D3D12OriginalStyleRenderer
         if (frame.Outline is not null && frame.OutlineOptions is { Eligible: true, ModelWidth: > 0 })
             draws += RecordCombinedOutline(device, commands, pipeline.Outline, frame, width, height, vertexBuffer, indexBuffer, upload, own, context,
                 srvHeap, srvStride, slotBase, depthFormat, cache, surfaceStyles, pipeline.Key.SampleCount,
-                pluginSlots, pluginBaseSlot, dummyPluginCbv, dummyStructuredBuffer);
+                pluginSlots, pluginBaseSlot, dummyPluginCbv, dummyStructuredBuffer, excludePhysicalStage);
         return draws;
     }
 
@@ -492,31 +492,32 @@ public sealed partial class D3D12OriginalStyleRenderer
         D3D12GpuCache cache,
         ulong dummyAddress)
     {
+        const ResourceStates shaderRead = ResourceStates.PixelShaderResource | ResourceStates.NonPixelShaderResource;
         if (binding.Kind == D3D12PluginBufferKind.MikkTangentCorners)
         {
             if (!binding.Data.IsEmpty)
             {
                 string identity = binding.DataKey ?? Convert.ToHexString(SHA256.HashData(binding.Data.Span));
                 return cache.BufferByIdentity($"plugin-mikk-raw-{materialIndex}-s{binding.SlotIndex}",
-                    binding.Data.Span, ResourceStates.PixelShaderResource, identity).GPUVirtualAddress;
+                    binding.Data.Span, shaderRead, identity).GPUVirtualAddress;
             }
             int uvChannel = D3D12TangentCornerGeometry.ResolveUvChannel(binding);
             var data = D3D12TangentCornerGeometry.Build(scene, materialIndex, uvChannel);
             if (data.Corners.IsEmpty) return dummyAddress;
             return cache.BufferByIdentity($"plugin-mikk-corners-{materialIndex}-s{binding.SlotIndex}-uv{uvChannel}",
-                MemoryMarshal.AsBytes(data.Corners), ResourceStates.PixelShaderResource, data.Fingerprint).GPUVirtualAddress;
+                MemoryMarshal.AsBytes(data.Corners), shaderRead, data.Fingerprint).GPUVirtualAddress;
         }
 
         if (!binding.Data.IsEmpty)
         {
             string identity = $"{binding.DataKey}:{binding.ElementStrideBytes}:{binding.ElementCount}:{Convert.ToHexString(SHA256.HashData(binding.Data.Span))}";
             return cache.BufferByIdentity($"plugin-struct:{binding.DataKey}",
-                binding.Data.Span, ResourceStates.PixelShaderResource, identity).GPUVirtualAddress;
+                binding.Data.Span, shaderRead, identity).GPUVirtualAddress;
         }
 
         int byteCount = checked(binding.ElementStrideBytes * binding.ElementCount);
         return cache.BufferByIdentity($"plugin-struct:{binding.DataKey}",
-            new byte[byteCount], ResourceStates.PixelShaderResource, $"{binding.DataKey}:zero:{byteCount}").GPUVirtualAddress;
+            new byte[byteCount], shaderRead, $"{binding.DataKey}:zero:{byteCount}").GPUVirtualAddress;
     }
 
     private FramePipelines GetFramePipelines(OriginalFrameScene frame, Format depthFormat, bool gi = false, bool hasPluginSpace2 = false, int sampleCount = 1, bool hasSkyEnvironment = false)

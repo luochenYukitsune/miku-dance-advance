@@ -264,7 +264,7 @@ public sealed class D3D12FaceSdfTests
                 new(),
             ]);
 
-    private static OriginalFrameScene Fixture(bool invertMask = false, bool subTexture = false, Vector3? light = null)
+    internal static OriginalFrameScene Fixture(bool invertMask = false, bool subTexture = false, Vector3? light = null)
     {
         var vertices = new List<SceneVertex>();
         foreach (float y in new[] { .55f, -.55f })
