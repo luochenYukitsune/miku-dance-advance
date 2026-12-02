@@ -3,12 +3,14 @@ using System.Numerics;
 namespace Mmd.Modern.Core;
 
 /// <summary>Reusable world-space surface queries for one immutable frame. Construction indexes
-/// visible material ranges in mesh order and retains the frame's existing vertex and texture storage.</summary>
+/// visible material blocks in a bounding volume hierarchy and retains the frame's vertex and texture storage.</summary>
 public sealed class SceneSurfacePicker
 {
     private const int IndicesPerBlock = 32 * 3;
-    private readonly record struct Block(Vector3 Minimum, Vector3 Maximum, int Start, int Count, SurfacePickMaterial Surface);
-    private readonly List<Block> blocks = [];
+    // Nodes are in preorder. Next skips the entire subtree on a miss, so concurrent queries
+    // need neither a traversal stack nor shared scratch storage. Only leaves carry an index range.
+    private readonly record struct Node(Vector3 Minimum, Vector3 Maximum, int Next, int Start, int Count, SurfacePickMaterial Surface);
+    private readonly Node[] nodes = [];
     private readonly SceneSnapshot scene;
     private readonly Matrix4x4 inverse;
     private readonly uint visibleFront;
@@ -21,6 +23,7 @@ public sealed class SceneSurfacePicker
         sampling = frame.Surface.Profile.TextureSampling;
         if (scene.IsEmpty || !Matrix4x4.Invert(scene.World, out inverse)) return;
         visibleFront = scene.World.GetDeterminant() < 0 ? 0u : 1u;
+        var leaves = new List<Node>();
         for (int m = 0; m < scene.Materials.Count; m++)
         {
             var material = scene.Materials[m];
@@ -37,10 +40,44 @@ public sealed class SceneSurfacePicker
                     minimum = Vector3.Min(minimum, position);
                     maximum = Vector3.Max(maximum, position);
                 }
-                blocks.Add(new(minimum, maximum, start, count, surface));
+                leaves.Add(new(minimum, maximum, 0, start, count, surface));
                 start += count;
             }
         }
+        if (leaves.Count == 0) return;
+        nodes = new Node[checked(2 * leaves.Count - 1)];
+        BuildSubtree(System.Runtime.InteropServices.CollectionsMarshal.AsSpan(leaves), 0);
+    }
+
+    private int BuildSubtree(Span<Node> leaves, int index)
+    {
+        if (leaves.Length == 1)
+        {
+            nodes[index] = leaves[0] with { Next = index + 1 };
+            return index + 1;
+        }
+
+        var minimum = leaves[0].Minimum;
+        var maximum = leaves[0].Maximum;
+        foreach (ref readonly var leaf in leaves[1..])
+        {
+            minimum = Vector3.Min(minimum, leaf.Minimum);
+            maximum = Vector3.Max(maximum, leaf.Maximum);
+        }
+        double dx = (double)maximum.X - minimum.X, dy = (double)maximum.Y - minimum.Y, dz = (double)maximum.Z - minimum.Z;
+        int axis = dx >= dy && dx >= dz ? 0 : dy >= dz ? 1 : 2;
+        leaves.Sort((a, b) =>
+        {
+            double centreA = (double)a.Minimum[axis] + a.Maximum[axis];
+            double centreB = (double)b.Minimum[axis] + b.Maximum[axis];
+            int order = centreA.CompareTo(centreB);
+            return order != 0 ? order : a.Start.CompareTo(b.Start);
+        });
+        int middle = leaves.Length / 2;
+        int right = BuildSubtree(leaves[..middle], index + 1);
+        int next = BuildSubtree(leaves[middle..], right);
+        nodes[index] = new(minimum, maximum, next, 0, 0, default);
+        return next;
     }
 
     /// <summary>Returns the closest visible surface on a world-space unit ray in the inclusive distance interval.</summary>
@@ -56,11 +93,18 @@ public sealed class SceneSurfacePicker
         var ray = new RayGiRay(origin, unitDirection, near, far).ToLocal(inverse);
         float closest = far;
         bool found = false;
-        foreach (var block in blocks)
+        for (int i = 0; i < nodes.Length;)
         {
-            if (!RayGiBvh.IntersectsBounds(block.Minimum, block.Maximum, ray, closest)) continue;
-            found |= block.Surface.PickTriangles(scene, scene.Indices.Slice(block.Start, block.Count),
-                ray, visibleFront, sampling, ref closest);
+            ref readonly var node = ref nodes[i];
+            if (!RayGiBvh.IntersectsBounds(node.Minimum, node.Maximum, ray, closest))
+            {
+                i = node.Next;
+                continue;
+            }
+            if (node.Count != 0)
+                found |= node.Surface.PickTriangles(scene, scene.Indices.Slice(node.Start, node.Count),
+                    ray, visibleFront, sampling, ref closest);
+            i++;
         }
         depth = found ? closest : 0;
         return found;

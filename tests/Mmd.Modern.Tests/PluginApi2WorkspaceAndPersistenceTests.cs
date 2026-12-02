@@ -805,6 +805,62 @@ public sealed class PluginApi2WorkspaceAndPersistenceTests : IDisposable
         Assert.Equal("ModelB", ws.Session.Objects[0].Name);
     }
 
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task CharacterImportPublishesLightIdOnlyWhenAuthorizedAndCreated(bool canLight, bool atLimit)
+    {
+        using var ws = CreateHeadlessWorkspace();
+        string path = WriteTestPmx("actor.pmx");
+        if (atLimit)
+        {
+            var asset = EditorProjectWorkspace.LoadModelAssetWithLimits(path, ws.Preferences.PmxMaxBytes, Token);
+            ws.AddModel(path, asset, ModelRole.Prop);
+            var existing = Enumerable.Range(0, SceneLightingSnapshot.MaxLights)
+                .Select(i => EditorRecoveryNativeLightingTests.Light($"existing {i}") with { Enabled = false });
+            ws.EditLighting(new(new SceneLightingSnapshot(existing)));
+        }
+
+        string dir = Path.Combine(_directory, "plugins");
+        await using var plugins = new EditorPluginService(dir, Path.Combine(dir, "enabled.json"),
+            new PluginHostInfo(new Version(0, 2, 0), 2, "en"), workspace: ws);
+        ws.AttachPluginService(plugins);
+        var notifications = new List<LightingChangedEvent>();
+        var delivered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var sub = plugins.EventBus.CreateScope("com.example.observer").Subscribe<PluginEvent>((ev, _) =>
+        {
+            if (ev is LightingChangedEvent light) notifications.Add(light);
+            if (ev is SceneChangedEvent { ChangeKind: "end-test" }) delivered.TrySetResult();
+            return ValueTask.CompletedTask;
+        });
+
+        var caps = canLight ? new[] { PluginCapabilities.WorkspaceScene, PluginCapabilities.WorkspaceLighting }
+            : [PluginCapabilities.WorkspaceScene];
+        var api = ws.CreateScopedWorkspaceService(MakeScope("com.example.writer", caps));
+        Guid actor = Guid.Empty;
+        var result = await api.EditAsync("Import character", async tx =>
+        {
+            var added = await tx.AddModelAsync(new WorkspaceAddModelRequest(path), Token);
+            actor = added.ObjectId;
+            Assert.Throws<UnauthorizedAccessException>(() => tx.Snapshot);
+        }, Token);
+        Assert.True(result.Succeeded, result.ErrorMessage);
+        Assert.Contains(ws.Session!.Objects, item => item.Id == actor);
+        plugins.EventBus.Publish(new SceneChangedEvent(DateTimeOffset.UtcNow, ws.DocumentId, "end-test"));
+        await delivered.Task.WaitAsync(TimeSpan.FromSeconds(5), Token);
+        if (canLight && !atLimit)
+        {
+            var fill = Assert.Single(ws.Session.Lighting.Lights);
+            Assert.Equal(fill.Id, Assert.Single(notifications).LightId);
+        }
+        else
+        {
+            Assert.Empty(notifications);
+            Assert.Equal(atLimit ? SceneLightingSnapshot.MaxLights : 0, ws.Session.Lighting.Lights.Count);
+        }
+    }
+
     [Fact]
     public async Task AddModel_SecondModel_PublishesSceneChangedEvent_AndEmptyModelNameRegistersMotion()
     {

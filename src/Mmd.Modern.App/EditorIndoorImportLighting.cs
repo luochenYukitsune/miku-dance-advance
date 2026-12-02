@@ -90,20 +90,23 @@ internal static class EditorIndoorImportLighting
         var span = max - min;
         if (!Finite(span)) return [];
         var focus = Vector3.Clamp(workingFocus is { } point && Finite(point) ? point : EditorLightPlacement.DefaultCamera.LookAt, min, max);
+        // Keep both vertical surfaces visible to the probe when the working focus lands on a boundary.
+        const float probeNear = .001f;
+        float lowestProbe = MathF.BitIncrement(min.Y + probeNear);
+        float highestProbe = MathF.BitDecrement(max.Y - probeNear);
+        if (lowestProbe <= highestProbe) focus.Y = Math.Clamp(focus.Y, lowestProbe, highestProbe);
         float outdoorRise = MathF.Max(1, MathF.Max(span.X, span.Z) * .12f);
         float far = MathF.Max(1, span.Y * 1.01f);
         if (!float.IsFinite(far) || focus.Y + 1 == focus.Y || focus.Y - 1 == focus.Y) return [];
         var label = EditorLocalization.Text("Mda.Text.Context.Room.PhysicalStageLightName");
-        var receivers = new SceneLightReceivers(requestedCount.HasValue
-            ? SceneLightReceiverMode.Include : SceneLightReceiverMode.StageAndCharacters, [objectId]);
+        var receivers = new SceneLightReceivers(SceneLightReceiverMode.StageAndCharacters, [objectId]);
+        var picker = new SceneSurfacePicker(source);
         var rotation = Quaternion.CreateFromAxisAngle(Vector3.UnitX, -MathF.PI / 2);
 
         // Probe each cell separately so neighbouring rooms can have different ceiling heights.
         NativeSceneLight? Place(Vector3 at, Vector2 cellSize, string name)
         {
-            bool Pick(Vector3 direction, out float distance) => geometry.TryPickSurfaceDepth(
-                new SceneCamera(at, at + direction, Vector3.UnitZ, 1, .001f, far), source.Materials,
-                source.Surface.Materials, source.Surface.Profile.TextureSampling, out distance);
+            bool Pick(Vector3 direction, out float distance) => picker.TryPickSurfaceDepth(at, direction, probeNear, far, out distance);
             bool hasCeiling = Pick(Vector3.UnitY, out float above);
             float floor = Pick(-Vector3.UnitY, out float below) ? at.Y - below : min.Y;
             float top = hasCeiling ? at.Y + above : max.Y + outdoorRise;
@@ -112,7 +115,9 @@ internal static class EditorIndoorImportLighting
             float range = MathF.Max(height * 4, MathF.Max(span.X, span.Z));
             if (!float.IsFinite(y) || !float.IsFinite(range) || !float.IsFinite(height * 3)) return null;
             var size = Vector2.Clamp(cellSize, new(.01f), new(height * 3));
-            return new(Guid.NewGuid(), name, SceneLightKind.Area, new(at.X, y, at.Z), rotation, Vector3.One,
+            var position = new Vector3(at.X, y, at.Z);
+            if (hasCeiling) size = EditorIndoorLightLayout.FitPanel(picker, position, size);
+            return new(Guid.NewGuid(), name, SceneLightKind.Area, position, rotation, Vector3.One,
                 Intensity: requestedCount.HasValue ? intensity : DefaultPhysicalStageIntensity, Range: range, Parent: new(objectId), Receivers: receivers, AreaSize: size, AimDistance: height);
         }
 
@@ -124,11 +129,11 @@ internal static class EditorIndoorImportLighting
             // With no roof to mount panels on, a broad open ground can use wider, higher lights.
             float clearance = centreLight.Position.Y > max.Y
                 ? MathF.Max(outdoorRise, MathF.Min(span.X, span.Z) * .5f) : outdoorRise;
-            return EditorIndoorLightLayout.TryArrange(source, focus, span, centreLight, count, automatic: true,
+            return EditorIndoorLightLayout.TryArrange(picker, focus, span, centreLight, count, automatic: true,
                 openGroundClearance: clearance) ?? [centreLight];
         }
         if (count == 1) return [centreLight];
-        if (centreLight.Position.Y <= max.Y && EditorIndoorLightLayout.TryArrange(source, focus, span, centreLight, count) is { } indoor) return indoor;
+        if (centreLight.Position.Y <= max.Y && EditorIndoorLightLayout.TryArrange(picker, focus, span, centreLight, count) is { } indoor) return indoor;
 
         // Limit coverage around the working focus using the single light's footprint. Splitting
         // along the long axis also gives narrow corridors a row of lights instead of coincident pairs.

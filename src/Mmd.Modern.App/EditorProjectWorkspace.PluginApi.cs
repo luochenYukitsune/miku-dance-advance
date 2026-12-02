@@ -2084,6 +2084,14 @@ public sealed partial class EditorProjectWorkspace
             get
             {
                 RequireCapability(PluginCapabilities.WorkspaceRead);
+                return StagedSnapshot;
+            }
+        }
+
+        private WorkspaceSnapshot StagedSnapshot
+        {
+            get
+            {
                 if (!snapshotDirty && txSnapshot is not null)
                     return txSnapshot;
 
@@ -2249,8 +2257,13 @@ public sealed partial class EditorProjectWorkspace
             }
 
             edit.Lighting.SetModelRole(item.Key, role, role == ModelRole.Environment ? request.EnvironmentIndoor : null);
-            if (role == ModelRole.Character && workspace.RenderEngine is EditorModernRenderEngine)
-                EditorLightPlacement.AddImportedCharacterFill(edit.Lighting, item);
+            if (role == ModelRole.Character && workspace.RenderEngine is EditorModernRenderEngine
+                && scope.GrantedCapabilities.Contains(PluginCapabilities.WorkspaceLighting)
+                && EditorLightPlacement.AddImportedCharacterFill(edit.Lighting, item) is Guid fillId)
+            {
+                LightingMutated = true;
+                LastLightId = fillId;
+            }
             var motion = new VmdMotion { ModelName = asset.Model.Name };
             var captured = CaptureMotion(motion, "motion.vmd", new());
             edit.Motions.Add(new SceneActorMotion(item.Id, asset.Model, captured?.Motion ?? motion, Asset: captured));
@@ -2262,7 +2275,7 @@ public sealed partial class EditorProjectWorkspace
             LastSceneChangeKind = "add-model";
             snapshotDirty = true;
 
-            return Snapshot.Scene.Models.Single(m => m.ObjectId == item.Id);
+            return StagedSnapshot.Scene.Models.Single(m => m.ObjectId == item.Id);
         }
 
         public void RemoveModel(Guid objectId)
@@ -2272,10 +2285,12 @@ public sealed partial class EditorProjectWorkspace
             if (!edit.Composition.Objects.Any(o => o.Id == objectId))
                 throw new ArgumentException($"Model '{objectId:D}' was not found.", nameof(objectId));
 
+            var removedFillId = SceneLightingEditor.FindImportedCharacterFill(edit.Lighting.Snapshot, objectId);
             if (edit.Composition.Objects.Count == 1)
             {
                 RemoveAllModels = true;
                 stagedEdit = CreateEmptyCarryoverEdit(edit);
+                if (removedFillId is { } id) stagedEdit.Lighting.Remove(id);
                 StagedMappings.Clear();
                 MappingsMutated = true;
             }
@@ -2286,6 +2301,11 @@ public sealed partial class EditorProjectWorkspace
                     MappingsMutated = true;
             }
             PruneStagedDraftsForObject(objectId);
+            if (removedFillId.HasValue)
+            {
+                LightingMutated = true;
+                LastLightId = removedFillId;
+            }
 
             sceneProjectEdited = true;
             nonLightingSessionMutated = true;

@@ -58,6 +58,49 @@ public sealed class LoadingAndPmmPurposeUiTests : IAsyncDisposable
             return true;
         }, TestContext.Current.CancellationToken);
 
+    [Theory]
+    [InlineData(null, 20f)]
+    [InlineData(1, 20f)]
+    [InlineData(null, -2f)]
+    [InlineData(1, -2f)]
+    public async Task RoofAndFloorRemainVisibleWhenTheFocusIsOutsideTheRoom(int? count, float focusY)
+        => await session.Dispatch(() =>
+        {
+            var room = CreateLightingTestStage(10, -10, 10);
+            var lights = EditorIndoorImportLighting.CreatePhysicalStageLights(room, Guid.NewGuid(), new(0, focusY, 0),
+                SceneLightingSnapshot.Empty, count, EditorIndoorImportLighting.DefaultPhysicalStageIntensity);
+            Assert.NotEmpty(lights);
+            Assert.All(lights, lamp =>
+            {
+                Assert.InRange(lamp.Position.Y, 6f, 7.999f);
+                Assert.Equal(8f, lamp.AimDistance!.Value, 3);
+            });
+            return true;
+        }, TestContext.Current.CancellationToken);
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData(1)]
+    public async Task PhysicalStagePanelsFitInsideDiagonalWalls(int? count)
+        => await session.Dispatch(() =>
+        {
+            Vector2 PlacePanel(OriginalFrameScene room)
+            {
+                var lamp = Assert.Single(EditorIndoorImportLighting.CreatePhysicalStageLights(room, Guid.NewGuid(),
+                    new(0, 4, 0), SceneLightingSnapshot.Empty, count, EditorIndoorImportLighting.DefaultPhysicalStageIntensity));
+                Assert.Equal(0, lamp.Position.X);
+                Assert.Equal(0, lamp.Position.Z);
+                return lamp.AreaSize!.Value;
+            }
+            var clear = PlacePanel(CreateLightingTestStage(4, -4, 4));
+            float expected = count.HasValue ? 8f : 8f * .8f * .98f;
+            Assert.Equal(new Vector2(expected), clear);
+            // Both centre axes are unobstructed. Only the (+X, -Z) corner crosses x - z = 4.8.
+            var fitted = PlacePanel(CreateLightingTestStage(4, -4, 4, partition: (new(.8f, -4), new(4, -.8f))));
+            Assert.InRange((fitted.X + fitted.Y) / 2, 4.6f, 4.8f);
+            return true;
+        }, TestContext.Current.CancellationToken);
+
     [Fact]
     public async Task PhysicalStageLightsSpreadAcrossANarrowRoomAndFollowItsSteppedRoof()
         => await session.Dispatch(() =>
@@ -90,7 +133,8 @@ public sealed class LoadingAndPmmPurposeUiTests : IAsyncDisposable
                 Assert.Equal(0, l.Position.Z);
                 Assert.Equal(1.6f, l.Intensity);
                 Assert.Equal(stage, l.Parent!.ObjectId);
-                Assert.True(l.Receivers!.Affects(stage));
+                Assert.Equal(SceneLightReceiverMode.StageAndCharacters, l.Receivers!.Mode);
+                Assert.True(l.Receivers.Affects(stage));
                 Assert.False(l.Receivers.Affects(Guid.NewGuid()));
                 Assert.True(l.AreaSize!.Value.X > 0 && l.AreaSize.Value.Y > 0);
             });
@@ -192,7 +236,7 @@ public sealed class LoadingAndPmmPurposeUiTests : IAsyncDisposable
             Assert.Equal(intensity, single.Intensity);
 
             const float partitionZ = 52;
-            var hall = CreateLightingTestStage(19, -9, 94, partitionZ: partitionZ);
+            var hall = CreateLightingTestStage(19, -9, 94, partition: (new(-19, partitionZ), new(19f / 3, partitionZ)));
             var lights = EditorIndoorImportLighting.CreatePhysicalStageLights(hall, stage, focus,
                 SceneLightingSnapshot.Empty, null, intensity);
             Assert.InRange(lights.Count, smallLights.Count + 1, SceneLightingSnapshot.MaxActiveLights);
@@ -260,7 +304,7 @@ public sealed class LoadingAndPmmPurposeUiTests : IAsyncDisposable
     }
 
     private static OriginalFrameScene CreateLightingTestStage(float halfWidth, float near, float far,
-        bool roof = true, float? partitionZ = null)
+        bool roof = true, (Vector2 A, Vector2 B)? partition = null)
     {
         var vertices = new List<SceneVertex>();
         var indices = new List<uint>();
@@ -274,8 +318,8 @@ public sealed class LoadingAndPmmPurposeUiTests : IAsyncDisposable
             new(halfWidth, y, far), new(-halfWidth, y, far));
         Panel(0);
         if (roof) Panel(8);
-        if (partitionZ is { } z)
-            Quad(new(-halfWidth, 0, z), new(halfWidth / 3, 0, z), new(halfWidth / 3, 8, z), new(-halfWidth, 8, z));
+        if (partition is { } wall)
+            Quad(new(wall.A.X, 0, wall.A.Y), new(wall.B.X, 0, wall.B.Y), new(wall.B.X, 8, wall.B.Y), new(wall.A.X, 8, wall.A.Y));
         var mesh = new SceneSnapshot(vertices.ToArray(), indices.ToArray(),
             [new SceneMaterial("stage", 0, indices.Count, Vector4.One, Vector3.Zero, Vector3.Zero, 1)]);
         return new OriginalFrameScene(new OriginalStyleScene(mesh, [new(Vector3.One, DoubleSided: true)]));

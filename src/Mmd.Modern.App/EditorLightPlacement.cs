@@ -30,9 +30,9 @@ internal static class EditorLightPlacement
             AreaSize: kind == SceneLightKind.Area ? new(span * .25f) : null, AimDistance: aim);
     }
 
-    internal static void AddImportedCharacterFill(SceneLightingEditor lighting, EditableSceneObject item)
+    internal static Guid? AddImportedCharacterFill(SceneLightingEditor lighting, EditableSceneObject item)
     {
-        if (lighting.Lights.Count >= SceneLightingSnapshot.MaxLights) return;
+        if (lighting.Lights.Count >= SceneLightingSnapshot.MaxLights) return null;
         // The initial aim is relative to the model's PMX front (-Z). Store a regular world-space
         // light so playback, camera moves and subsequent imports cannot change the user's direction.
         const float yaw = 25 * MathF.PI / 180, elevation = 18 * MathF.PI / 180;
@@ -43,11 +43,13 @@ internal static class EditorLightPlacement
         var aim = MathF.Max(.01f, DefaultCamera.LookAt.Y * item.Scale);
         var target = Vector3.Transform(DefaultCamera.LookAt, item.World);
         var name = EditorLocalization.Format("Mda.Text.Context.Room.CharacterFillName", item.Name);
-        lighting.Add(new NativeSceneLight(Guid.NewGuid(), name, SceneLightKind.Directional,
+        Guid lightId = SceneLightingEditor.GetImportedCharacterFillId(item.Id);
+        lighting.Add(new NativeSceneLight(lightId, name, SceneLightKind.Directional,
             target + towardLight * aim, SceneLightAim.Arc(-Vector3.UnitZ, -towardLight), Vector3.One,
             Intensity: .12f, Range: aim * 3, AimDistance: aim, CastShadows: false,
             Enabled: lighting.Snapshot.EffectiveLights.Count(light => light.Enabled) < SceneLightingSnapshot.MaxActiveLights,
             Receivers: new(SceneLightReceiverMode.Include, [item.Id])));
+        return lightId;
     }
 
     public static SceneCamera ValidateCamera(PmmCameraPose pose)

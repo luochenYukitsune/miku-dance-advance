@@ -417,6 +417,7 @@ public interface IWorkspaceTransaction
     WorkspaceSnapshot Snapshot { get; }
 
     // --- workspace.scene ---
+    /// <summary>Adds a model with WorkspaceScene. Modern character imports also create a dedicated fill when the plugin has WorkspaceLighting and a light slot is available.</summary>
     ValueTask<ModelSnapshot> AddModelAsync(WorkspaceAddModelRequest request, CancellationToken cancellationToken = default);
     void RemoveModel(Guid objectId);
     void SetModelTransform(Guid objectId, Vector3 position, Quaternion rotation, float scale);

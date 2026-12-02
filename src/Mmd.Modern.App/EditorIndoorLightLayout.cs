@@ -16,10 +16,9 @@ internal static class EditorIndoorLightLayout
     }
     private readonly record struct Receiver(Vector3 Point, Vector3 Normal);
 
-    internal static IReadOnlyList<NativeSceneLight>? TryArrange(OriginalFrameScene source, Vector3 focus,
+    internal static IReadOnlyList<NativeSceneLight>? TryArrange(SceneSurfacePicker pick, Vector3 focus,
         Vector3 span, NativeSceneLight prototype, int count, bool automatic = false, float? openGroundClearance = null)
     {
-        var pick = new SceneSurfacePicker(source);
         float far = MathF.Max(1, span.Y * 1.01f + (openGroundClearance ?? 0));
         if (!float.IsFinite(far)) return null;
         if (openGroundClearance.HasValue && focus.Y <= prototype.Position.Y - prototype.EffectiveAimDistance + Near)
@@ -198,8 +197,8 @@ internal static class EditorIndoorLightLayout
             var position = positions[best];
             lights.Add(prototype with { Id = Guid.NewGuid(), Name = $"{prototype.Name} {lights.Count + 1}",
                 Position = position, AimDistance = cell.Height, Range = automatic ? cell.Height * 4 : MathF.Max(prototype.Range, cell.Height * 4),
-                AreaSize = 2 * new Vector2(PanelHalfSize(pick, position, Vector3.UnitX, cell.Height, span.X),
-                    PanelHalfSize(pick, position, Vector3.UnitZ, cell.Height, span.Z)) });
+                AreaSize = FitPanel(pick, position, Vector2.Max(new(.01f),
+                    Vector2.Min(new(cell.Height * .8f), new(span.X, span.Z)) * .98f)) });
         }
         if (automatic) BalanceIntensities(lights, selected, scores, coverage);
         return lights;
@@ -257,11 +256,20 @@ internal static class EditorIndoorLightLayout
         return middleFlight;
     }
 
-    private static float PanelHalfSize(SceneSurfacePicker pick, Vector3 position, Vector3 axis, float height, float span)
+    internal static Vector2 FitPanel(SceneSurfacePicker pick, Vector3 position, Vector2 size)
     {
-        float half = MathF.Max(.005f, MathF.Min(height * .4f, span * .5f));
-        if (pick.TryPickSurfaceDepth(position, axis, Near, half, out float positive)) half = positive;
-        if (pick.TryPickSurfaceDepth(position, -axis, Near, half, out float negative)) half = negative;
-        return MathF.Max(.005f, half * .98f);
+        float Limit(Vector3 axis, float reach)
+        {
+            float limit = reach;
+            if (pick.TryPickSurfaceDepth(position, axis, Near, reach, out float positive)) limit = positive * .98f;
+            if (pick.TryPickSurfaceDepth(position, -axis, Near, reach, out float negative)) limit = Math.Min(limit, negative * .98f);
+            return limit;
+        }
+        var half = new Vector2(Limit(Vector3.UnitX, size.X / 2), Limit(Vector3.UnitZ, size.Y / 2));
+        // A diagonal wall can cut a corner without touching either axis through the panel centre.
+        float diagonal = float.Hypot(half.X, half.Y);
+        float first = Limit(new Vector3(half.X, 0, half.Y) / diagonal, diagonal);
+        float second = Limit(new Vector3(half.X, 0, -half.Y) / diagonal, diagonal);
+        return half * (2 * (Math.Min(first, second) / diagonal));
     }
 }

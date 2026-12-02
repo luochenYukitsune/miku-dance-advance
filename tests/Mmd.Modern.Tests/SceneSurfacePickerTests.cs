@@ -6,6 +6,42 @@ namespace Mmd.Modern.Tests;
 
 public sealed class SceneSurfacePickerTests
 {
+    [Fact]
+    public void SharedPickerFindsNearestDiagonalWallWithinEachLightingSegment()
+    {
+        var vertices = new List<SceneVertex>();
+        var indices = new List<uint>();
+        // Each block is a wall at x + z = offset, split vertically into 16 quads.
+        // The far wall precedes the wall through the origin in draw order.
+        foreach (int offset in new[] { 2, 40, -80, 72, -64, 56, -48, 0, 32 })
+        {
+            for (int y = 0; y < 16; y++)
+            {
+                uint start = (uint)vertices.Count;
+                vertices.Add(new(new(-8, y, offset + 8), Vector3.UnitX, Vector2.Zero));
+                vertices.Add(new(new(8, y, offset - 8), Vector3.UnitX, Vector2.Zero));
+                vertices.Add(new(new(8, y + 1, offset - 8), Vector3.UnitX, Vector2.Zero));
+                vertices.Add(new(new(-8, y + 1, offset + 8), Vector3.UnitX, Vector2.Zero));
+                indices.AddRange([start, start + 1, start + 2, start, start + 2, start + 3]);
+            }
+        }
+        var material = new SceneMaterial("walls", 0, indices.Count, Vector4.One, Vector3.Zero, Vector3.Zero, 1);
+        var scene = new SceneSnapshot(vertices.ToArray(), indices.ToArray(), [material]);
+        var picker = new SceneSurfacePicker(new(new(scene,
+            [new OriginalStyleMaterialBinding(Vector3.One) { DoubleSided = true }], OriginalStyleProfile.SelectedReference)));
+        var receiver = new Vector3(-2, .125f, -2);
+        Parallel.For(0, 64, i =>
+        {
+            bool crossesWall = i % 2 == 0;
+            var panel = new Vector3(crossesWall ? 2 : -3, 1 + i % 12, crossesWall ? 2 : -1);
+            var delta = panel - receiver;
+            bool hit = picker.TryPickSurfaceDepth(receiver, Vector3.Normalize(delta), .001f, delta.Length() - .001f, out float depth);
+            Assert.Equal(crossesWall, hit);
+            if (crossesWall) Assert.Equal(delta.Length() * .5f, depth, 5);
+            else Assert.Equal(0f, depth);
+        });
+    }
+
     [Theory]
     [InlineData(false, OriginalTextureSampling.PointClamp)]
     [InlineData(true, OriginalTextureSampling.LinearWrap)]

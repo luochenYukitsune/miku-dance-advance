@@ -4,6 +4,8 @@ using Mmd.Modern.App;
 using Mmd.Modern.Application;
 using Mmd.Modern.Core;
 using Mmd.Modern.Formats;
+using Mmd.Modern.Plugins;
+using Mmd.Modern.Plugins.Contracts;
 using Mmd.Modern.Rendering.D3D9.Compatibility;
 using Xunit;
 
@@ -69,6 +71,83 @@ public sealed class CharacterImportFillTests : IAsyncDisposable
             Assert.All(existing, light => Assert.Contains(light, lighting.Lights));
             AssertCharacterFill(Assert.Single(lighting.Lights, light => !light.Enabled), actor, enabled: false);
             Assert.Equal(SceneLightingSnapshot.MaxActiveLights, lighting.EffectiveLights.Count(light => light.Enabled));
+            return true;
+        }, Token);
+
+    [Fact]
+    public async Task RemovingCharactersReleasesTheirFillButKeepsManualAndRepurposedLights()
+        => await dispatcher.Dispatch(() =>
+        {
+            using var workspace = new EditorProjectWorkspace { PackageCacheDirectory = Path.Combine(directory.FullName, "cache") };
+            var prop = Import(workspace, ModelRole.Prop);
+            var first = Import(workspace, ModelRole.Character);
+            var second = Import(workspace, ModelRole.Character);
+            var fills = workspace.Session!.Lighting.Lights;
+            var edited = fills[0] with { Name = "Edited fill", Intensity = .47f };
+            var manual = edited with { Id = Guid.NewGuid() };
+            var shared = fills[1] with { Receivers = new(SceneLightReceiverMode.Include, [second, prop]) };
+            workspace.EditLighting(new(new SceneLightingSnapshot([edited, manual, shared]), edited.Id));
+
+            string path = Path.Combine(directory.FullName, "lights.pma");
+            workspace.Save(path, Token);
+            workspace.New();
+            workspace.Open(path, Token);
+            workspace.RemoveModel(first);
+            var remaining = workspace.Session!.Lighting.Lights;
+            Assert.Equal(2, remaining.Count);
+            Assert.Contains(shared, remaining);
+            Assert.Equal(manual with { Receivers = new(SceneLightReceiverMode.Include, []) },
+                Assert.Single(remaining, light => light.Id == manual.Id));
+
+            Assert.True(workspace.Undo());
+            Assert.Equal(new[] { edited, manual, shared }, workspace.Session!.Lighting.Lights);
+            Assert.True(workspace.Redo());
+            Assert.Equal(remaining, workspace.Session!.Lighting.Lights);
+            workspace.RemoveModel(second);
+            Assert.Equal(shared with { Receivers = new(SceneLightReceiverMode.Include, [prop]) },
+                Assert.Single(workspace.Session!.Lighting.Lights, light => light.Id == shared.Id));
+
+            workspace.Save(path, Token);
+            workspace.New();
+            workspace.Open(path, Token);
+            Assert.Equal(2, workspace.Session!.Lighting.Lights.Count);
+            Assert.DoesNotContain(workspace.Session.Lighting.Lights, light => light.Id == edited.Id);
+            return true;
+        }, Token);
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task PluginCanReuseReleasedLightSlotInSameTransaction(bool removeSoleObject)
+        => await dispatcher.Dispatch(async () =>
+        {
+            using var workspace = new EditorProjectWorkspace();
+            if (!removeSoleObject) Import(workspace, ModelRole.Prop);
+            var actor = Import(workspace, ModelRole.Character);
+            var oldFill = Assert.Single(workspace.Session!.Lighting.Lights);
+            var existing = Enumerable.Range(1, SceneLightingSnapshot.MaxActiveLights - 1)
+                .Select(index => EditorRecoveryNativeLightingTests.Light($"existing {index}")).ToArray();
+            workspace.EditLighting(new(new SceneLightingSnapshot(existing.Append(oldFill))));
+
+            var scope = new PluginServiceScope("com.example.character-light", new PluginHostInfo(new Version(0, 2), 2, "en"),
+                new HashSet<string>(PluginCapabilities.All, StringComparer.Ordinal));
+            var api = workspace.CreateScopedWorkspaceService(scope);
+            string path = Path.Combine(directory.FullName, "model.pmx");
+            var result = await api.EditAsync("Replace character", async tx =>
+            {
+                tx.RemoveModel(actor);
+                var added = await tx.AddModelAsync(new WorkspaceAddModelRequest(path), Token);
+                var lights = tx.Snapshot.Scene.NativeLights;
+                Assert.DoesNotContain(lights, light => light.Id == oldFill.Id);
+                Assert.True(Assert.Single(lights, light => light.ReceiverObjectIds?.Contains(added.ObjectId) == true).Enabled);
+            }, Token);
+            Assert.True(result.Succeeded, result.ErrorMessage);
+            Assert.Equal(SceneLightingSnapshot.MaxActiveLights, workspace.Session!.Lighting.Lights.Count);
+            Assert.All(existing, light => Assert.Contains(light, workspace.Session.Lighting.Lights));
+            Assert.True(workspace.Undo());
+            Assert.Contains(oldFill, workspace.Session!.Lighting.Lights);
+            Assert.True(workspace.Redo());
+            Assert.DoesNotContain(oldFill, workspace.Session!.Lighting.Lights);
             return true;
         }, Token);
 

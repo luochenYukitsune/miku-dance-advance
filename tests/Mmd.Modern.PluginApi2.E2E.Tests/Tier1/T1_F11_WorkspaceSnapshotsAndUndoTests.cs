@@ -44,7 +44,8 @@ public sealed class T1_F11_WorkspaceSnapshotsAndUndoTests
         var wsService = HeadlessUiHarness.CreateScopedWorkspaceService(
             workspace,
             PluginCapabilities.WorkspaceRead,
-            PluginCapabilities.WorkspaceScene);
+            PluginCapabilities.WorkspaceScene,
+            PluginCapabilities.WorkspaceLighting);
 
         var originalLightIds = (await wsService.GetSnapshotAsync(Token)).Scene.NativeLights.Select(light => light.Id).ToArray();
         Guid addedId = Guid.Empty;

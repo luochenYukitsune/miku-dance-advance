@@ -380,7 +380,7 @@ public sealed class EditorWindowFileDropTests : IAsyncDisposable
                 Assert.All(lighting.Lights.Skip(existingCount), light =>
                 {
                     Assert.Equal(6.25f, light.Intensity);
-                    Assert.Equal(SceneLightReceiverMode.Include, light.Receivers!.Mode);
+                    Assert.Equal(SceneLightReceiverMode.StageAndCharacters, light.Receivers!.Mode);
                     Assert.Equal(shell.Browser.SelectedModel!.ObjectId, light.Parent!.ObjectId);
                 });
                 if (requestedCount > 1)

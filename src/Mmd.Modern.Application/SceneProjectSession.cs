@@ -32,6 +32,8 @@ public sealed partial class SceneProjectEdit
         Composition.Remove(id); Motions.RemoveAll(m => m.ObjectId == id);
         OutsideParents.RemoveAll(p => p.ObjectId == id || p.ParentObjectId == id);
         RenderingStyleState = RenderingStyleState.RemoveObject(id);
+        if (SceneLightingEditor.FindImportedCharacterFill(Lighting.Snapshot, id) is { } fillId)
+            Lighting.Remove(fillId);
     }
 
     public static SceneProjectEdit CreateEmpty(ProjectSettings? settings = null)

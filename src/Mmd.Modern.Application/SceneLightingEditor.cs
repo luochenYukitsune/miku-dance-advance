@@ -1,5 +1,6 @@
 using System.Collections.ObjectModel;
 using System.Numerics;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -35,6 +36,23 @@ public sealed class SceneLightingEditor
     public bool CanUndo => undo.Count > 0;
     public bool CanRedo => redo.Count > 0;
     public bool IsEditing => editStart is not null;
+
+    // A namespaced version-8 UUID records ownership in the existing persisted light identity.
+    // Ordinary authored lights and older unmarked fills use random IDs and remain user-owned.
+    public static Guid GetImportedCharacterFillId(Guid objectId)
+    {
+        byte[] hash = SHA256.HashData(Encoding.UTF8.GetBytes($"mda:character-fill:{objectId:D}"));
+        hash[6] = (byte)((hash[6] & 0x0f) | 0x80);
+        hash[8] = (byte)((hash[8] & 0x3f) | 0x80);
+        return new Guid(hash.AsSpan(0, 16), bigEndian: true);
+    }
+
+    public static Guid? FindImportedCharacterFill(SceneLightingSnapshot lighting, Guid objectId)
+    {
+        Guid id = GetImportedCharacterFillId(objectId);
+        return lighting.Lights.Any(light => light.Id == id && light.Receivers is
+            { Mode: SceneLightReceiverMode.Include, ObjectIds: [var receiver] } && receiver == objectId) ? id : null;
+    }
 
     public void Add(NativeSceneLight light)
     {

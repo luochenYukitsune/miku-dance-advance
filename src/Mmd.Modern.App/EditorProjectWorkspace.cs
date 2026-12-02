@@ -355,6 +355,7 @@ public sealed partial class EditorProjectWorkspace : IDisposable
         if (RenderEngine is EditorClassicRenderEngine classic)
             asset = classic.PrepareModelAsset(asset, full, CancellationToken.None);
         Guid id = Guid.Empty;
+        Guid? characterFillId = null;
         void Add(SceneCompositionEditor composition, SceneLightingEditor lighting, IList<SceneActorMotion> motions)
         {
             var item = composition.Add(string.IsNullOrWhiteSpace(asset.Model.Name) ? Path.GetFileNameWithoutExtension(full) : asset.Model.Name,
@@ -362,7 +363,7 @@ public sealed partial class EditorProjectWorkspace : IDisposable
             id = item.Id;
             lighting.SetModelRole(item.Key, role, options.Purpose.EnvironmentIndoor, options.Purpose.PhysicalStage);
             if (role == ModelRole.Character && options.AddCharacterFillLight && RenderEngine is EditorModernRenderEngine)
-                EditorLightPlacement.AddImportedCharacterFill(lighting, item);
+                characterFillId = EditorLightPlacement.AddImportedCharacterFill(lighting, item);
             else if (options.AddIndoorBasicLight)
                 lighting.Add(EditorIndoorImportLighting.Create(asset, workingFocus, lighting.Lights));
             else if (options.Purpose.PhysicalStage && RenderEngine is EditorModernRenderEngine)
@@ -407,6 +408,8 @@ public sealed partial class EditorProjectWorkspace : IDisposable
         }
         else { Edit(edit => Add(edit.Composition, edit.Lighting, edit.Motions)); }
         PluginService?.EventBus.Publish(new SceneChangedEvent(DateTimeOffset.UtcNow, DocumentId, "add-model", id));
+        if (characterFillId is Guid lightId)
+            PluginService?.EventBus.Publish(new LightingChangedEvent(DateTimeOffset.UtcNow, DocumentId, lightId));
         return id;
     }
 
@@ -639,10 +642,19 @@ public sealed partial class EditorProjectWorkspace : IDisposable
     {
         var session = Session ?? throw new InvalidOperationException(EditorLocalization.Text("请先载入模型。"));
         if (!session.Objects.Any(item => item.Id == id)) throw new ArgumentException(EditorLocalization.Text("选中的模型已不存在。"));
+        var removedFillId = SceneLightingEditor.FindImportedCharacterFill(session.Lighting, id);
+        void PublishRemoval()
+        {
+            var now = DateTimeOffset.UtcNow;
+            PluginService?.EventBus.Publish(new SceneChangedEvent(now, DocumentId, "remove-model", id));
+            if (removedFillId.HasValue)
+                PluginService?.EventBus.Publish(new LightingChangedEvent(now, DocumentId, removedFillId));
+        }
+
         if (session.Objects.Count > 1)
         {
             Edit(edit => edit.RemoveObject(id), () => MaterialBindings.Remove(id));
-            PluginService?.EventBus.Publish(new SceneChangedEvent(DateTimeOffset.UtcNow, DocumentId, "remove-model", id));
+            PublishRemoval();
             return;
         }
         var before = SnapshotMappings();
@@ -671,7 +683,7 @@ public sealed partial class EditorProjectWorkspace : IDisposable
                 }
             }));
         MarkChanged();
-        PluginService?.EventBus.Publish(new SceneChangedEvent(DateTimeOffset.UtcNow, DocumentId, "remove-model", id));
+        PublishRemoval();
     }
 
     public void Save(string path, CancellationToken token = default)
