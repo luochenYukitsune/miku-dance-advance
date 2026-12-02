@@ -41,7 +41,7 @@ public sealed class T2_F11_WorkspaceTxNegativeTests
         Assert.Single(after.Scene.Models);
         Assert.Equal(before.Scene.Styles.DefaultStyleId, after.Scene.Styles.DefaultStyleId);
         Assert.Empty(after.Scene.PostProcessStack);
-        Assert.Empty(after.Scene.NativeLights);
+        Assert.Equal(before.Scene.NativeLights.Select(light => light.Id), after.Scene.NativeLights.Select(light => light.Id));
         Assert.False(workspace.IsDirty);
         Assert.False(workspace.CanUndo);
     }
@@ -84,6 +84,7 @@ public sealed class T2_F11_WorkspaceTxNegativeTests
             PluginCapabilities.WorkspaceRead,
             PluginCapabilities.WorkspaceScene);
 
+        var before = await sceneOnlyService.GetSnapshotAsync(Token);
         await Assert.ThrowsAsync<UnauthorizedAccessException>(() => sceneOnlyService.EditAsync("UnauthorizedMix", async tx =>
         {
             await tx.AddModelAsync(new WorkspaceAddModelRequest(pmxPath, "MustRollback"), Token);
@@ -92,7 +93,7 @@ public sealed class T2_F11_WorkspaceTxNegativeTests
 
         var snap = await sceneOnlyService.GetSnapshotAsync(Token);
         Assert.Single(snap.Scene.Models);
-        Assert.Empty(snap.Scene.NativeLights);
+        Assert.Equal(before.Scene.NativeLights.Select(light => light.Id), snap.Scene.NativeLights.Select(light => light.Id));
     }
 
     [Fact]

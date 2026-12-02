@@ -2243,9 +2243,14 @@ public sealed partial class EditorProjectWorkspace
             var rot = request.Rotation ?? Quaternion.Identity;
             float scale = request.Scale;
             if (pos != Vector3.Zero || rot != Quaternion.Identity || scale != 1f)
+            {
                 edit.Composition.SetTransform(item.Id, pos, rot, scale);
+                item = edit.Composition.Selected!;
+            }
 
             edit.Lighting.SetModelRole(item.Key, role, role == ModelRole.Environment ? request.EnvironmentIndoor : null);
+            if (role == ModelRole.Character && workspace.RenderEngine is EditorModernRenderEngine)
+                EditorLightPlacement.AddImportedCharacterFill(edit.Lighting, item);
             var motion = new VmdMotion { ModelName = asset.Model.Name };
             var captured = CaptureMotion(motion, "motion.vmd", new());
             edit.Motions.Add(new SceneActorMotion(item.Id, asset.Model, captured?.Motion ?? motion, Asset: captured));

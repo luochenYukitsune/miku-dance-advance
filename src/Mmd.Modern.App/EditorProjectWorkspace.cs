@@ -332,8 +332,9 @@ public sealed partial class EditorProjectWorkspace : IDisposable
         return new(model, frame);
     }
 
+    /// <summary>Adds bare model geometry with a purpose, without applying an import lighting preset.</summary>
     public Guid AddModel(string path, SceneAnimationModelAsset asset, ModelRole role)
-        => AddModel(path, asset, new EditorModelImportOptions(new ModelPurpose(role)));
+        => AddModel(path, asset, new EditorModelImportOptions(new ModelPurpose(role), AddCharacterFillLight: false));
 
     /// <summary>Commits one new model, its purpose and optional local starter light as one Undo step.</summary>
     public Guid AddModel(string path, SceneAnimationModelAsset asset, EditorModelImportOptions options, Vector3? workingFocus = null)
@@ -360,7 +361,9 @@ public sealed partial class EditorProjectWorkspace : IDisposable
                 full, role, asset.Source, nameFollowsSource: true);
             id = item.Id;
             lighting.SetModelRole(item.Key, role, options.Purpose.EnvironmentIndoor, options.Purpose.PhysicalStage);
-            if (options.AddIndoorBasicLight)
+            if (role == ModelRole.Character && options.AddCharacterFillLight && RenderEngine is EditorModernRenderEngine)
+                EditorLightPlacement.AddImportedCharacterFill(lighting, item);
+            else if (options.AddIndoorBasicLight)
                 lighting.Add(EditorIndoorImportLighting.Create(asset, workingFocus, lighting.Lights));
             else if (options.Purpose.PhysicalStage && RenderEngine is EditorModernRenderEngine)
             {

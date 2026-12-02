@@ -46,11 +46,17 @@ public sealed class T1_F11_WorkspaceSnapshotsAndUndoTests
             PluginCapabilities.WorkspaceRead,
             PluginCapabilities.WorkspaceScene);
 
+        var originalLightIds = (await wsService.GetSnapshotAsync(Token)).Scene.NativeLights.Select(light => light.Id).ToArray();
         Guid addedId = Guid.Empty;
+        Guid fillId = Guid.Empty;
         var res = await wsService.EditAsync("SceneBatch", async tx =>
         {
             var added = await tx.AddModelAsync(new WorkspaceAddModelRequest(pmxPath, "PropActor", WorkspaceModelRole.Character), Token);
             addedId = added.ObjectId;
+            var fill = Assert.Single(tx.Snapshot.Scene.NativeLights, light => !originalLightIds.Contains(light.Id));
+            Assert.Equal(NativeLightReceiverMode.Include, fill.ReceiverMode);
+            Assert.Equal(addedId, Assert.Single(fill.ReceiverObjectIds!));
+            fillId = fill.Id;
             tx.RenameModel(addedId, "SceneBackdrop");
             tx.SetModelTransform(addedId, new Vector3(1, 2, 3), Quaternion.Identity, 2.5f);
             tx.SetModelPurpose(addedId, WorkspaceModelRole.Environment, environmentIndoor: true);
@@ -66,11 +72,13 @@ public sealed class T1_F11_WorkspaceSnapshotsAndUndoTests
         Assert.True(workspace.Undo());
         var afterUndo = await wsService.GetSnapshotAsync(Token);
         Assert.DoesNotContain(afterUndo.Scene.Models, m => m.ObjectId == addedId);
+        Assert.Equal(originalLightIds, afterUndo.Scene.NativeLights.Select(light => light.Id));
 
         Assert.True(workspace.Redo());
         var afterRedo = await wsService.GetSnapshotAsync(Token);
         var restored = Assert.Single(afterRedo.Scene.Models, m => m.ObjectId == addedId);
         Assert.Equal("SceneBackdrop", restored.Name);
+        Assert.Contains(afterRedo.Scene.NativeLights, light => light.Id == fillId);
     }
 
     [Fact]
@@ -218,7 +226,8 @@ public sealed class T1_F11_WorkspaceSnapshotsAndUndoTests
             PluginCapabilities.WorkspaceAnimation,
             PluginCapabilities.WorkspaceLighting);
 
-        Guid actorId = (await wsService.GetSnapshotAsync(Token)).Scene.Models[0].ObjectId;
+        var before = await wsService.GetSnapshotAsync(Token);
+        Guid actorId = before.Scene.Models[0].ObjectId;
         await wsService.EditAsync("CreateDraft", tx =>
         {
             tx.SetBonePoseDraft(actorId, 0, new Vector3(0.4f, 0f, 0f), Quaternion.Identity);
@@ -243,7 +252,7 @@ public sealed class T1_F11_WorkspaceSnapshotsAndUndoTests
 
         Assert.True(workspace.Undo());
         var undone = await wsService.GetSnapshotAsync(Token);
-        Assert.Empty(undone.Scene.NativeLights);
+        Assert.Equal(before.Scene.NativeLights.Select(light => light.Id), undone.Scene.NativeLights.Select(light => light.Id));
         Assert.NotEmpty(undone.Scene.Models[0].PoseDrafts);
     }
 

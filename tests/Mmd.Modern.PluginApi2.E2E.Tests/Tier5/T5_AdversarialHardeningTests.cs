@@ -757,6 +757,7 @@ public sealed class T5_AdversarialHeadlessHardeningTests
             await ps.InitializeAsync(Token);
 
             var meshRes = await ImportKindAsync(ws, ps, dummyFile, ImportedAssetKind.Mesh, Token);
+            var meshFill = Assert.Single(ws.Session!.Lighting.Lights);
             var motionRes = await ImportKindAsync(ws, ps, dummyFile, ImportedAssetKind.Motion, Token);
             var poseRes = await ImportKindAsync(ws, ps, dummyFile, ImportedAssetKind.Pose, Token);
             var lightRes = await ImportKindAsync(ws, ps, dummyFile, ImportedAssetKind.LightPack, Token);
@@ -769,7 +770,7 @@ public sealed class T5_AdversarialHeadlessHardeningTests
 
             // Undo LightPack + Redo LightPack
             Assert.True(ws.Undo());
-            Assert.Empty(ws.Session.Lighting.Lights);
+            Assert.Equal(meshFill, Assert.Single(ws.Session.Lighting.Lights));
             Assert.True(ws.Redo());
             Assert.Single(ws.Session.Lighting.Lights);
 

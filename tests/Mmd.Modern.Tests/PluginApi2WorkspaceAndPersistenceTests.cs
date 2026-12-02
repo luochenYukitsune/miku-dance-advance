@@ -161,7 +161,7 @@ public sealed class PluginApi2WorkspaceAndPersistenceTests : IDisposable
 
             var liveTxSnap = tx.Snapshot;
             Assert.Equal("HeroRenamed", liveTxSnap.Scene.Models[0].Name);
-            Assert.Single(liveTxSnap.Scene.NativeLights);
+            Assert.Equal(initialSnap.Scene.NativeLights.Count + 1, liveTxSnap.Scene.NativeLights.Count);
             Assert.Single(liveTxSnap.Scene.PostProcessStack);
             Assert.True(liveTxSnap.Scene.SkyEnvironment.Enabled);
             await ValueTask.CompletedTask;
@@ -171,12 +171,11 @@ public sealed class PluginApi2WorkspaceAndPersistenceTests : IDisposable
         var afterSnap = await ws.GetSnapshotAsync(Token);
         Assert.Equal("HeroRenamed", afterSnap.Scene.Models[0].Name);
         Assert.Equal(new Vector3(1, 2, 3), afterSnap.Scene.Models[0].Position);
-        Assert.Single(afterSnap.Scene.NativeLights);
-        var keyLight = afterSnap.Scene.NativeLights[0];
-        Assert.Equal(createdLightId, keyLight.Id);
+        Assert.Equal(initialSnap.Scene.NativeLights.Count + 1, afterSnap.Scene.NativeLights.Count);
+        var keyLight = Assert.Single(afterSnap.Scene.NativeLights, light => light.Id == createdLightId);
         Assert.Equal(NativeLightReceiverMode.StageAndCharacters, keyLight.ReceiverMode);
         Assert.Equal(modelId, Assert.Single(keyLight.ReceiverObjectIds!));
-        Assert.Equal(SceneLightReceiverMode.StageAndCharacters, Assert.Single(workspace.Session!.Lighting.Lights).Receivers!.Mode);
+        Assert.Equal(SceneLightReceiverMode.StageAndCharacters, Assert.Single(workspace.Session!.Lighting.Lights, light => light.Id == createdLightId).Receivers!.Mode);
         Assert.Single(afterSnap.Scene.PostProcessStack);
         Assert.True(afterSnap.Scene.SkyEnvironment.Enabled);
 
@@ -197,7 +196,7 @@ public sealed class PluginApi2WorkspaceAndPersistenceTests : IDisposable
         Assert.True(workspace.Undo());
         var afterUndoSnap = await ws.GetSnapshotAsync(Token);
         Assert.Equal("hero", afterUndoSnap.Scene.Models[0].Name);
-        Assert.Empty(afterUndoSnap.Scene.NativeLights);
+        Assert.Equal(initialSnap.Scene.NativeLights.Select(light => light.Id), afterUndoSnap.Scene.NativeLights.Select(light => light.Id));
         Assert.Empty(afterUndoSnap.Scene.PostProcessStack);
         Assert.False(afterUndoSnap.Scene.SkyEnvironment.Enabled);
 
@@ -205,7 +204,7 @@ public sealed class PluginApi2WorkspaceAndPersistenceTests : IDisposable
         Assert.True(workspace.Redo());
         var afterRedoSnap = await ws.GetSnapshotAsync(Token);
         Assert.Equal("HeroRenamed", afterRedoSnap.Scene.Models[0].Name);
-        Assert.Single(afterRedoSnap.Scene.NativeLights);
+        Assert.Equal(afterSnap.Scene.NativeLights.Select(light => light.Id), afterRedoSnap.Scene.NativeLights.Select(light => light.Id));
     }
 
     [Fact]
@@ -270,6 +269,10 @@ public sealed class PluginApi2WorkspaceAndPersistenceTests : IDisposable
         Assert.NotNull(commit.ObjectId);
         Assert.Single(workspace.Session!.Objects);
 
+        var importedFill = Assert.Single(workspace.Session.Lighting.Lights);
+        Assert.Equal(SceneLightReceiverMode.Include, importedFill.Receivers!.Mode);
+        Assert.Equal(commit.ObjectId.Value, Assert.Single(importedFill.Receivers.ObjectIds));
+
         string pmaPath = Path.Combine(_directory, "imported-mesh.pma");
         workspace.Save(pmaPath, Token);
 
@@ -277,6 +280,7 @@ public sealed class PluginApi2WorkspaceAndPersistenceTests : IDisposable
         using var freshWorkspace = CreateHeadlessWorkspace();
         freshWorkspace.Open(pmaPath, Token);
         Assert.Single(freshWorkspace.Session!.Objects);
+        Assert.Equal(importedFill, Assert.Single(freshWorkspace.Session.Lighting.Lights));
         AssertEmptyRequiredExtensions(pmaPath);
 
         // Import pose & light pack in 1 Undo step each
@@ -290,9 +294,10 @@ public sealed class PluginApi2WorkspaceAndPersistenceTests : IDisposable
         var lightResult = await EditorPluginInterchangeService.ImportWithPluginAsync(
             freshWorkspace, new TestLightPackImporter(), "studio.lpk", ImportedAssetKind.LightPack, cancellationToken: Token);
         Assert.Equal(ImportedAssetKind.LightPack, lightResult.Kind);
-        Assert.Single(freshWorkspace.Session.Lighting.Lights);
+        var packLight = Assert.Single(freshWorkspace.Session.Lighting.Lights);
+        Assert.Equal("Key", packLight.Name);
         Assert.True(freshWorkspace.Undo());
-        Assert.Empty(freshWorkspace.Session.Lighting.Lights);
+        Assert.Equal(importedFill, Assert.Single(freshWorkspace.Session.Lighting.Lights));
 
         // Exporter runs off-thread with immutable snapshot
         var exporter = new RecordingExporter();
@@ -880,6 +885,7 @@ public sealed class PluginApi2WorkspaceAndPersistenceTests : IDisposable
         }, Token);
         Assert.True(reentrantResult.Succeeded, reentrantResult.ErrorMessage);
 
+        int initialLightCount = ws.Session!.Lighting.Lights.Count;
         const int readerCount = 8;
         const int writeIterations = 25;
         var readersReady = new CountdownEvent(readerCount);
@@ -927,7 +933,7 @@ public sealed class PluginApi2WorkspaceAndPersistenceTests : IDisposable
                     _ = light.Name;
                     lightCount++;
                 }
-                Assert.True(lightCount <= writeIterations);
+                Assert.InRange(lightCount, initialLightCount, initialLightCount + writeIterations);
 
                 localReads++;
                 Interlocked.Increment(ref totalReads);
@@ -973,7 +979,7 @@ public sealed class PluginApi2WorkspaceAndPersistenceTests : IDisposable
 
         var finalSnap = await api.GetSnapshotAsync(Token);
         Assert.Equal($"concurrent-{writeIterations}", finalSnap.Scene.Models[0].Name);
-        Assert.Equal(writeIterations, finalSnap.Scene.NativeLights.Count);
+        Assert.Equal(initialLightCount + writeIterations, finalSnap.Scene.NativeLights.Count);
     }
 
     private EditorProjectWorkspace CreateHeadlessWorkspace(IProjectPhysicsBackendProvider? physicsProvider = null)

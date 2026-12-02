@@ -7,7 +7,8 @@ namespace Mmd.Modern.App;
 /// <summary>Explicit new-import choices. Existing project loads never pass through this path.</summary>
 /// <param name="PhysicalStageLightCount">Null enables geometry-based placement, zero opts out, and a positive count requests that many editable lights.</param>
 public sealed record EditorModelImportOptions(ModelPurpose Purpose, bool AddIndoorBasicLight = false,
-    int? PhysicalStageLightCount = null, float PhysicalStageLightIntensity = EditorIndoorImportLighting.DefaultPhysicalStageIntensity);
+    int? PhysicalStageLightCount = null, float PhysicalStageLightIntensity = EditorIndoorImportLighting.DefaultPhysicalStageIntensity,
+    bool AddCharacterFillLight = true);
 
 /// <summary>Builds editable import lights for indoor MMD scenes and Modern physical stages.</summary>
 internal static class EditorIndoorImportLighting
@@ -71,7 +72,10 @@ internal static class EditorIndoorImportLighting
             throw new ArgumentOutOfRangeException(nameof(requestedCount));
         if (!float.IsFinite(intensity) || intensity < 0) throw new ArgumentOutOfRangeException(nameof(intensity));
         int capacity = PhysicalStageCapacity(existing);
-        int count = requestedCount ?? (existing.ReceiverMask(objectId) == 0 ? capacity : 0);
+        // A stage imported into an empty project leaves room for the first character's fill.
+        // If a character came first, its own light already occupies that slot.
+        int stageBudget = Math.Min(capacity, SceneLightingSnapshot.MaxActiveLights - 1);
+        int count = requestedCount ?? (existing.ReceiverMask(objectId) == 0 ? stageBudget : 0);
         if (count > capacity)
             throw new InvalidOperationException(EditorLocalization.Text("Mda.Text.Context.Room.PhysicalStageCapacityChanged"));
         var geometry = source.Surface.Snapshot;

@@ -536,6 +536,10 @@ public partial class EditorWindow : Window
                 shell.RefreshWorkspace(id);
                 shell.OperationStatus = options.Purpose switch
                 {
+                    { Role: ModelRole.Character } when shell.Workspace.RenderEngine is EditorModernRenderEngine =>
+                        EditorLocalization.Text(addedLights == 0 ? "Mda.Text.Context.Room.CharacterImportedAtLimit"
+                            : shell.Workspace.Session!.Lighting.Lights.Last().Enabled
+                                ? "Mda.Text.Context.Room.CharacterImportedWithFill" : "Mda.Text.Context.Room.CharacterImportedWithDisabledFill"),
                     { PhysicalStage: true } => EditorLocalization.Format("Mda.Text.Context.Room.ImportedPhysicalStage", addedLights),
                     { EnvironmentIndoor: true } => EditorLocalization.Text(addedLights > 0
                         ? "Mda.Text.Context.Room.ImportedWithBasicLight" : "Mda.Text.Context.Room.ImportedUsingLights"),
