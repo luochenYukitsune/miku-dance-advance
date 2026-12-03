@@ -34,7 +34,7 @@ public sealed class SoftBodyBulletBackend : ISoftBodyBackend, ISoftBodyRigidProx
         // Reuse rigid validation, without fabricating bone bindings in this independent world.
         _ = new CharacterPhysicsDefinition([], rigid.Select(d => d with { BoneIndex = -1 }), []);
         if (candidate.Any(d => d.Anchors.Any(a => a.NearMode && rigid[a.BodyIndex].Mode != PhysicsBodyMode.Kinematic)))
-            throw new NotSupportedException("Physical Near anchors require reverse rigid-position feedback; only authored Kinematic Near anchors are supported by the independent soft world.");
+            throw new NotSupportedException("Physical Near anchors require reverse rigid-position feedback; only authored Kinematic Near anchors are supported by the independent soft world. Select Bullet and enable coupled soft bodies for dynamic Near anchors.");
         var groups = BuildComponents(candidate);
         var previous = world; world = null; this.definitions = candidate; components = groups; this.colliders = rigid; previous?.Dispose();
         Diagnostics = rigid.Length == 0 ? Array.Empty<string>() : Array.AsReadOnly(new[]

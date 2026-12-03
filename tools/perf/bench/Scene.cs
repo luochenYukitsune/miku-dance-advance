@@ -37,6 +37,8 @@ sealed class BenchConfig
     public int SerialFrames { get; }
     public int Seeks { get; }
     public int ExportFrames { get; }
+    public int ExportStart { get; }
+    public int ExportFps { get; }
     public string? Ffmpeg { get; }
     public string? Ffprobe { get; }
     public bool KeepVideo { get; }
@@ -83,6 +85,10 @@ sealed class BenchConfig
         if (Physics is not ("independent" or "shared" or "off")) throw new ArgumentException($"--physics {Physics}");
         Warmup = cli.Int("warmup", 60); Frames = cli.Int("frames", 300); SerialFrames = cli.Int("serial-frames", 60);
         Seeks = cli.Int("seeks", 3); ExportFrames = cli.Int("export-frames", 60);
+        ExportStart = cli.Int("export-start", 0);
+        ExportFps = cli.Int("export-fps", 30);
+        if (ExportStart < 0 || ExportFps is < 1 or > 1_000_000)
+            throw new ArgumentException("Export start must be nonnegative and FPS in the range 1 to 1,000,000.");
         if (Warmup < 0 || Frames < 2 || SerialFrames < 0 || Seeks < 0 || ExportFrames < 2) throw new ArgumentOutOfRangeException(nameof(Frames));
         Ffmpeg = cli.Optional("ffmpeg") ?? Environment.GetEnvironmentVariable("MMD_FFMPEG_PATH");
         Ffprobe = cli.Optional("ffprobe") ?? Environment.GetEnvironmentVariable("MMD_FFPROBE_PATH");
@@ -114,7 +120,7 @@ sealed class BenchConfig
         stage = Stage, vmds = Vmds, vmd = Vmds.Count > 0 ? Vmds[0] : null, gi = Gi, giMode = GiOptions.Mode.ToString(), giStrength = GiOptions.Strength,
         giSamplesPerPixel = GiOptions.SamplesPerPixel, giComposition = GiOptions.Composition.ToString(),
         width = Width, height = Height, physics = Physics, solver = Solver.ToString(), warmup = Warmup, frames = Frames, serialFrames = SerialFrames,
-        seeks = Seeks, exportFrames = ExportFrames, switches = Switches
+        seeks = Seeks, exportFrames = ExportFrames, exportStart = ExportStart, exportFps = ExportFps, switches = Switches
     };
 }
 

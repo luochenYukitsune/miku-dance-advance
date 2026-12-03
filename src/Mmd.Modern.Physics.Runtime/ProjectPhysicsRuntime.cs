@@ -9,6 +9,8 @@ namespace Mmd.Modern.Physics.Runtime;
 /// explicit experimental backend. Each call creates an independent owner without starting a solver.</summary>
 public static class ProjectPhysicsRuntime
 {
+    private const ProjectPhysicsBackend DefaultRigidBackend = ProjectPhysicsBackend.Bullet;
+
     /// <summary>Creates a provider whose backend calls each return a fresh owner. Pose initialization
     /// is host policy and does not advance the authored animation clock.</summary>
     public static IProjectPhysicsBackendProvider CreateProjectProvider(int poseInitializationSubsteps = 120)
@@ -29,9 +31,13 @@ public static class ProjectPhysicsRuntime
     /// selections fail before any backend is constructed.</summary>
     public static ICharacterPhysicsMutableBackend CreateRigid(ProjectPhysicsBackend backend,
         Vector3? gravity = null, float? groundY = 0, bool coupledSoftBodies = false)
-        => backend switch
+    {
+        // Existing projects can inherit the host choice while explicitly requesting a coupled world.
+        if (backend == ProjectPhysicsBackend.HostDefault)
+            backend = coupledSoftBodies ? ProjectPhysicsBackend.Bullet : DefaultRigidBackend;
+        return backend switch
         {
-            ProjectPhysicsBackend.HostDefault or ProjectPhysicsBackend.Bullet
+            ProjectPhysicsBackend.Bullet
                 => new BulletCharacterPhysicsBackend(gravity, groundY, coupledSoftBodies),
             ProjectPhysicsBackend.Bepu when !coupledSoftBodies
                 => new BepuCharacterPhysicsBackend(gravity, groundY),
@@ -42,6 +48,7 @@ public static class ProjectPhysicsRuntime
                     "Bepu does not support coupled soft bodies. Select Bullet."),
             _ => throw new ArgumentOutOfRangeException(nameof(backend), backend, "Unknown physics backend.")
         };
+    }
 
     // Standalone soft worlds retain the existing Bullet strategy, including alongside Bepu rigid
     // worlds. Coupled soft content is supplied by the rigid owner's capability, under session control.

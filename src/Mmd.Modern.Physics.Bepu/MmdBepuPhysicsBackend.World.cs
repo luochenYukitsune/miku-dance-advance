@@ -88,7 +88,7 @@ public sealed partial class MmdBepuPhysicsBackend
         private readonly PublicSlots<BodySlot> bodies = new();
         private readonly PublicSlots<JointSlot> joints = new();
         private readonly List<HandleSlot> handles = [];
-        private readonly List<string> messages = ["PMX rigid bodies and joints of types 0 through 5 are supported. Soft bodies are unsupported."];
+        private readonly List<string> messages = ["PMX rigid bodies and joints of types 0 through 5 are supported. Independent soft bodies use a separate solver. Select Bullet for coupled soft bodies."];
         public IReadOnlyList<string> Diagnostics { get; }
 
         public World(float? groundY)
@@ -194,9 +194,8 @@ public sealed partial class MmdBepuPhysicsBackend
             Build(joint);
             joint.A.Joints.Add(joint);
             joint.B.Joints.Add(joint);
-            if (definition.Type == 0 && (Vector3.Min(definition.LinearSpring, Vector3.Zero) != Vector3.Zero
-                || Vector3.Min(definition.AngularSpring, Vector3.Zero) != Vector3.Zero))
-                Report("Negative stiffness on PMX spring joints is ignored.");
+            if (PhysicsJointDefinition.HasNegativeSpringStiffness(definition.Type, definition.LinearSpring, definition.AngularSpring))
+                Report("Negative stiffness on PMX spring joints is ignored by BepuMmd. Select Bullet to apply signed spring coefficients.");
             PmxBepuExtendedConstraint.ReportDifferences(definition, Report);
             return joints.Add(joint);
         }

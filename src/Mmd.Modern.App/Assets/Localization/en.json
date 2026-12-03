@@ -2166,5 +2166,6 @@
   "Mda.Text.Output.Sink.AudioNone": "No audio",
   "Mda.Text.Output.Processors.Section": "Offline Frame Processors",
   "Mda.Text.Output.Processors.Hint": "Check processors to run and adjust their order/parameters. Only checked processors execute on export.",
+  "Mda.Text.Physics.BepuSignedSpring": "This model has springs with negative stiffness. BepuMmd skips those spring axes. Select Bullet to simulate the signed coefficients.",
   "Mda.Text.Output.Processors.Empty": "No plugin frame processors available."
 }

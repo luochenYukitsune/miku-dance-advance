@@ -49,7 +49,7 @@ namespace PerfBench
             PerfBench machine --out f.json
             PerfBench play|open|export --model a.pmx [--model b.pmx ...] --characters N [--prop-model p.pmx] [--props N] [--pmm-controls] [--stage s.pmx] [--vmd m.vmd ...] [--vmd-codepage 932|936]
                 [--gi off|on] [--size 960x544] [--physics independent|shared|off] [--solver HostDefault|Bullet|BepuMmd|Bepu] [--warmup 60] [--frames 300]
-                [--serial-frames 60] [--seeks 3] [--export-frames 60] [--ffmpeg p --ffprobe p] [--keep-video]
+                [--serial-frames 60] [--seeks 3] [--export-frames 60] [--export-start 0] [--export-fps 30] [--ffmpeg p --ffprobe p] [--keep-video]
                 [--switch name=value ...] [--tag key=value ...] [--bone-audit matrices.bin] [--morph-audit morphs.bin] [--frame-timing] --out f.json
             PerfBench soak --model a.pmx --characters N --physics shared --solver BepuMmd --warmup 120 --frames 3600 [--seed 2718] --out f.json
             PerfBench world-cycles --model a.pmx --characters N --solver BepuMmd [--cycles 50] --out f.json

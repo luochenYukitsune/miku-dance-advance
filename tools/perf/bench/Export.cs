@@ -16,7 +16,11 @@ static class Export
         if (string.IsNullOrEmpty(config.Ffmpeg) || string.IsNullOrEmpty(config.Ffprobe) || !File.Exists(config.Ffmpeg) || !File.Exists(config.Ffprobe))
             throw new FileNotFoundException("Set MMD_FFMPEG_PATH/MMD_FFPROBE_PATH or pass --ffmpeg/--ffprobe.");
         var metrics = new SortedDictionary<string, double>(StringComparer.Ordinal);
-        var scene = new BenchScene(config, (uint)config.ExportFrames + 2);
+        uint startFrame = (uint)config.ExportStart;
+        uint endFrame = checked(startFrame + (uint)config.ExportFrames);
+        var plan = new OfflineFramePlan(config.Width, config.Height, new(config.ExportFps),
+            startFrame, endFrame, includeEndFrame: false);
+        var scene = new BenchScene(config, checked(endFrame + 2));
         var caches = new
         {
             dxc = Environment.GetEnvironmentVariable("MMD_DXC_CACHE"),
@@ -31,6 +35,7 @@ static class Export
             ["config"] = config.Describe(), ["scene"] = scene.Describe(), ["build"] = BuildInfo.Describe(),
             ["dxcCache"] = caches.dxc, ["caches"] = caches, ["processors"] = Environment.ProcessorCount,
             ["encoder"] = "HevcSoftware CQ23 Balanced",
+            ["sourceStart"] = startFrame, ["sourceEndExclusive"] = endFrame, ["outputFrames"] = plan.FrameCount,
         };
         if (config.Gi)
         {
@@ -45,7 +50,6 @@ static class Export
         var runs = new List<object>();
         for (int run = 0; run < 2; run++)
         {
-            var plan = new OfflineFramePlan(config.Width, config.Height, new(30), 0, (uint)config.ExportFrames - 1);
             string video = Path.ChangeExtension(config.OutPath, $".export{run}.mp4");
             var sink = new FfmpegFrameSink(tools, new(video, VideoEncoder.HevcSoftware)
                 { RateControl = VideoRateControl.ConstantQuality, Quality = 23, Speed = VideoSpeed.Balanced });
@@ -65,14 +69,14 @@ static class Export
                 var result = await coordinator.RunAsync(new ExportRequest(plan, config.Quality), sink, progress);
                 double total = Playback.Since(start);
                 var runMetrics = new SortedDictionary<string, double>(StringComparer.Ordinal);
-                gc.Stop(runMetrics, "gc", config.ExportFrames);
+                gc.Stop(runMetrics, "gc", checked((int)plan.FrameCount));
                 string backend = result.BackendId;
                 if (result.CompletedFrames != plan.FrameCount || sink.Validation is null) throw new InvalidOperationException("Incomplete video.");
                 // Steady rate excludes the first quarter (session, renderer and encoder start-up) and the encoder flush.
                 var times = progress.Times(start);
                 int skip = Math.Max(1, times.Count / 4);
                 double steady = times.Count - 1 > skip ? (times.Count - 1 - skip) * 1000 / (times[^1] - times[skip]) : double.NaN;
-                runMetrics["totalMs"] = total; runMetrics["fps"] = config.ExportFrames * 1000 / total; runMetrics["steadyFps"] = steady;
+                runMetrics["totalMs"] = total; runMetrics["fps"] = plan.FrameCount * 1000d / total; runMetrics["steadyFps"] = steady;
                 runMetrics["firstFrameMs"] = times.Count > 0 ? times[0] : double.NaN;
                 foreach (var (name, value) in runMetrics) metrics[$"export.run{run}.{name}"] = value;
                 runs.Add(new { run, backend, video = config.KeepVideo ? video : null, validation = sink.Validation, frameCompletedMs = times, metrics = runMetrics });

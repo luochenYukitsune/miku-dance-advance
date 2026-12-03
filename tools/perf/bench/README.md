@@ -40,12 +40,14 @@ $bench = "$env:ModernCacheRoot\bin\PerfBench\Release\net10.0\PerfBench.dll"
 & $env:MDA_DOTNET_EXE $bench open --model "<pmx>" --characters 1 --gi off --size 960x544 --tag cache=cold --out "$env:MDA_WORK_ROOT\open-cold.json"
 
 # 4. 真实 FFmpeg 导出短片段
-& $env:MDA_DOTNET_EXE $bench export --model "<pmx>" --characters 1 --gi off --size 960x544 --export-frames 60 --out "$env:MDA_WORK_ROOT\export.json"
+& $env:MDA_DOTNET_EXE $bench export --model "<pmx>" --characters 1 --gi off --size 960x544 --export-frames 60 --export-start 0 --export-fps 30 --out "$env:MDA_WORK_ROOT\export.json"
 
 # 5. 汇总目录与对比两个结果目录（生成 JSON + Markdown delta 对照表）
 & $env:MDA_DOTNET_EXE $bench summarize --dir "$env:MDA_WORK_ROOT\run-a" --out "$env:MDA_WORK_ROOT\run-a\summary"
 & $env:MDA_DOTNET_EXE $bench --compare "$env:MDA_WORK_ROOT\run-a" "$env:MDA_WORK_ROOT\run-b" --out "$env:MDA_WORK_ROOT\compare"
 ```
+
+导出区间使用 30 Hz 的 MMD 源帧，起点包含、终点排除。例如 `--export-start 17 --export-frames 30 --export-fps 60` 采样源帧区间 [17, 47)，输出一秒、60 帧 HEVC。结果同时记录源区间、输出帧数和实际刚体后端。
 
 可选参数：`--prop-model <道具.pmx>`（未指定时复用首个 `--model`）、`--props <N>`（生成 `N` 个冻结/非物理附属道具并通过单级与 2 级链式外亲挂载到角色骨骼）、`--pmm-controls`（基于当前多角色与道具合成 `ScenePmmControlState`，含角色/链式/地面 `-2` 外亲切换、重力曲线与物理开关轨道）、`--stage <场景.pmx>`、`--vmd <动作.vmd>`（可多次传入，未传时自动合成确定性舞蹈动作；短于目标帧数时自动循环）、`--physics independent|shared|off`、`--switch name=value`、`--bone-audit <matrices.bin>`（按帧输出各演员与道具世界骨骼矩阵以做比特级一致性校验）、`--frame-timing`（开启阶段剖析；注意开启诊断监听器会强制串行求值，测稳态并行吞吐时应关闭此开关）。
 
