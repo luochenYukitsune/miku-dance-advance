@@ -1,0 +1,194 @@
+using System.Numerics;
+using System.Runtime.InteropServices;
+using System.Runtime.CompilerServices;
+using BepuPhysics;
+using BepuPhysics.Collidables;
+using BepuPhysics.CollisionDetection;
+using BepuPhysics.Constraints;
+using BepuPhysics.Constraints.Contact;
+using BepuUtilities;
+using BepuUtilities.Memory;
+using Mmd.Modern.Physics.Bepu;
+using Xunit;
+
+namespace Mmd.Modern.Tests;
+
+public sealed class BepuCachedContactTests
+{
+    [Theory]
+    [InlineData(SolveDescription.DefaultFallbackBatchThreshold)]
+    [InlineData(2)]
+    public void ChangedContactBatchesMatchStockBepuBitForBit(int fallbackThreshold)
+    {
+        using var stock = new ContactScene(fallbackThreshold, cached: false);
+        using var cached = new ContactScene(fallbackThreshold, cached: true);
+        bool usedFallback = false;
+        for (int step = 0; step < 120; step++)
+        {
+            stock.Edit(step);
+            cached.Edit(step);
+            float dt = step % 17 == 0 ? 1f / 90 : 1f / 120;
+            stock.Simulation.Timestep(dt);
+            cached.Simulation.Timestep(dt);
+            usedFallback |= stock.Simulation.Solver.ActiveSet.Batches.Count > fallbackThreshold;
+            Assert.Equal(stock.Handles.Count, cached.Handles.Count);
+            for (int i = 0; i < stock.Handles.Count; i++)
+            {
+                var expected = stock.Simulation.Bodies.GetBodyReference(stock.Handles[i]);
+                var actual = cached.Simulation.Bodies.GetBodyReference(cached.Handles[i]);
+                Assert.True(SameBits(Matrix(expected.Pose), Matrix(actual.Pose)), $"Transform at step {step}, body {i}");
+                Assert.True(SameBits(expected.Velocity, actual.Velocity), $"Velocity at step {step}, body {i}");
+            }
+        }
+        Assert.All(stock.ContactCounts.Skip(1), count => Assert.True(count > 0));
+        Assert.Equal(stock.ContactCounts, cached.ContactCounts);
+        if (fallbackThreshold == 2) Assert.True(usedFallback);
+    }
+
+    [Fact]
+    public void DisposingCachesAfterAnInterruptedStepRestoresBuiltInProcessors()
+    {
+        using var scene = new ContactScene(SolveDescription.DefaultFallbackBatchThreshold, cached: true);
+        for (int i = 0; i < 5; i++) scene.Simulation.Timestep(1f / 120);
+        static void Interrupt(int substep) => throw new OperationCanceledException();
+        scene.Simulation.Solver.SubstepStarted += Interrupt;
+        Assert.Throws<OperationCanceledException>(() => scene.Simulation.Timestep(1f / 120));
+        scene.Simulation.Solver.SubstepStarted -= Interrupt;
+
+        var processors = ReleaseProcessors(scene);
+        GC.Collect();
+        GC.WaitForPendingFinalizers();
+        GC.Collect();
+        Assert.All(processors, processor => Assert.False(processor.IsAlive));
+        GC.KeepAlive(scene.Simulation);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static WeakReference[] ReleaseProcessors(ContactScene scene)
+    {
+        var solver = scene.Simulation.Solver;
+        int[] ids = [Contact1TypeProcessor.BatchTypeId, Contact2TypeProcessor.BatchTypeId,
+            Contact3TypeProcessor.BatchTypeId, Contact4TypeProcessor.BatchTypeId];
+        var processors = ids.Select(id => new WeakReference(solver.TypeProcessors[id])).ToArray();
+        scene.Cache!.Dispose();
+        scene.Cache.Dispose();
+        Assert.IsType<Contact1TypeProcessor>(solver.TypeProcessors[ids[0]]);
+        Assert.IsType<Contact2TypeProcessor>(solver.TypeProcessors[ids[1]]);
+        Assert.IsType<Contact3TypeProcessor>(solver.TypeProcessors[ids[2]]);
+        Assert.IsType<Contact4TypeProcessor>(solver.TypeProcessors[ids[3]]);
+        return processors;
+    }
+
+    private static Matrix4x4 Matrix(RigidPose pose) =>
+        Matrix4x4.CreateFromQuaternion(pose.Orientation) * Matrix4x4.CreateTranslation(pose.Position);
+
+    private static bool SameBits<T>(T expected, T actual) where T : unmanaged =>
+        MemoryMarshal.AsBytes(MemoryMarshal.CreateReadOnlySpan(ref expected, 1))
+            .SequenceEqual(MemoryMarshal.AsBytes(MemoryMarshal.CreateReadOnlySpan(ref actual, 1)));
+
+    private sealed class ContactScene : IDisposable
+    {
+        private readonly BufferPool pool;
+        private readonly bool ownsPool;
+        public readonly CachedContacts? Cache;
+        private readonly (TypedIndex Shape, BodyInertia Inertia)[] shapes;
+        public readonly int[] ContactCounts = new int[5];
+        public readonly List<BodyHandle> Handles = [];
+        public readonly Simulation Simulation;
+
+        public ContactScene(int threshold, bool cached, BufferPool? sharedPool = null)
+        {
+            pool = sharedPool ?? new BufferPool();
+            ownsPool = sharedPool is null;
+            Simulation = BepuPhysics.Simulation.Create(pool, new ContactCallbacks(ContactCounts), new Gravity(), new SolveDescription(10, 2, threshold));
+            if (cached)
+            {
+                Cache = CachedContacts.Install(Simulation);
+                Assert.IsNotType<Contact1TypeProcessor>(Simulation.Solver.TypeProcessors[Contact1TypeProcessor.BatchTypeId]);
+                Assert.IsNotType<Contact2TypeProcessor>(Simulation.Solver.TypeProcessors[Contact2TypeProcessor.BatchTypeId]);
+                Assert.IsNotType<Contact3TypeProcessor>(Simulation.Solver.TypeProcessors[Contact3TypeProcessor.BatchTypeId]);
+                Assert.IsNotType<Contact4TypeProcessor>(Simulation.Solver.TypeProcessors[Contact4TypeProcessor.BatchTypeId]);
+            }
+            var sphere = new Sphere(.35f);
+            var capsule = new Capsule(.25f, .7f);
+            var box = new Box(.65f, .7f, .7f);
+            shapes = [
+                (Simulation.Shapes.Add(sphere), sphere.ComputeInertia(1)),
+                (Simulation.Shapes.Add(capsule), capsule.ComputeInertia(.8f)),
+                (Simulation.Shapes.Add(box), box.ComputeInertia(1.2f))
+            ];
+            var floor = Simulation.Shapes.Add(new Box(24, 1, 18));
+            Handles.Add(Simulation.Bodies.Add(BodyDescription.CreateKinematic(new Vector3(0, -.5f, 0), floor, -1f)));
+            for (int i = 0; i < 30; i++) Add(i);
+        }
+
+        private void Add(int ordinal)
+        {
+            int type = ordinal % shapes.Length;
+            var (shape, inertia) = shapes[type];
+            var position = new Vector3((ordinal % 6 - 2.5f) * .51f, .19f + ordinal / 6 * .53f, (ordinal % 3) * .075f);
+            var rotation = type == 1 ? Quaternion.CreateFromAxisAngle(Vector3.UnitZ, MathF.PI * .5f) : Quaternion.Identity;
+            Handles.Add(Simulation.Bodies.Add(BodyDescription.CreateDynamic(new RigidPose(position, rotation), inertia, shape, -1f)));
+        }
+
+        public void Edit(int step)
+        {
+            if (step is 17 or 39 or 65)
+            {
+                for (int j = 0; j < 3; j++)
+                {
+                    int index = 1 + (j * 7 + step) % (Handles.Count - 1);
+                    Simulation.Bodies.Remove(Handles[index]);
+                    Handles.RemoveAt(index);
+                }
+            }
+            if (step is 20 or 42 or 87)
+                for (int j = 0; j < 4; j++) Add(step + j);
+            if (step == 52)
+            {
+                for (int j = 2; j < Handles.Count; j += 5)
+                {
+                    var body = Simulation.Bodies.GetBodyReference(Handles[j]);
+                    body.Pose.Position += new Vector3(.02f, .6f, -.13f);
+                    body.Velocity = default;
+                    body.UpdateBounds();
+                }
+            }
+        }
+
+        public void Dispose()
+        {
+            Cache?.Dispose();
+            Simulation.Dispose();
+            if (ownsPool) pool.Clear();
+        }
+    }
+
+    private struct ContactCallbacks(int[] counts) : INarrowPhaseCallbacks
+    {
+        public void Initialize(Simulation simulation) { }
+        public void Dispose() { }
+        public bool AllowContactGeneration(int workerIndex, CollidableReference a, CollidableReference b, ref float margin) =>
+            a.Mobility == CollidableMobility.Dynamic || b.Mobility == CollidableMobility.Dynamic;
+        public bool AllowContactGeneration(int workerIndex, CollidablePair pair, int childA, int childB) => true;
+        public bool ConfigureContactManifold<TManifold>(int workerIndex, CollidablePair pair, ref TManifold manifold, out PairMaterialProperties material)
+            where TManifold : unmanaged, IContactManifold<TManifold>
+        {
+            material = new PairMaterialProperties(.55f, 10, new SpringSettings(60, 1));
+            if (pair.A.Mobility != CollidableMobility.Static && pair.B.Mobility != CollidableMobility.Static) counts[manifold.Count]++;
+            return true;
+        }
+        public bool ConfigureContactManifold(int workerIndex, CollidablePair pair, int childA, int childB, ref ConvexContactManifold manifold) => true;
+    }
+
+    private struct Gravity : IPoseIntegratorCallbacks
+    {
+        public AngularIntegrationMode AngularIntegrationMode => AngularIntegrationMode.Nonconserving;
+        public bool AllowSubstepsForUnconstrainedBodies => false;
+        public bool IntegrateVelocityForKinematics => false;
+        public void Initialize(Simulation simulation) { }
+        public void PrepareForIntegration(float dt) { }
+        public void IntegrateVelocity(Vector<int> indices, Vector3Wide position, QuaternionWide orientation, BodyInertiaWide inertia,
+            Vector<int> mask, int worker, Vector<float> dt, ref BodyVelocityWide velocity) => velocity.Linear.Y -= dt * 9.8f;
+    }
+}

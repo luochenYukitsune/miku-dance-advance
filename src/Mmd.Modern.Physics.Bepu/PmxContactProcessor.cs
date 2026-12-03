@@ -1,0 +1,273 @@
+using System.Numerics;
+using BepuPhysics;
+using BepuPhysics.Constraints;
+using BepuPhysics.Constraints.Contact;
+using BepuUtilities;
+using BepuUtilities.Memory;
+
+namespace Mmd.Modern.Physics.Bepu;
+
+// The scalar definitions and SIMD helpers refer to BEPUphysics 2.4.0's Apache-2.0 contact solver.
+// Preserve the order of the original inequalities, impulse updates, and inverse-mass additions.
+internal sealed class CachedConvexContact<TPrestep, TImpulses, TFunctions> : TwoBodyContactTypeProcessor<TPrestep, TImpulses, TFunctions>, IDisposable
+    where TPrestep : unmanaged, ITwoBodyConvexContactPrestep<TPrestep>
+    where TImpulses : unmanaged, IConvexContactAccumulatedImpulses<TImpulses>
+    where TFunctions : unmanaged, ITwoBodyConstraintFunctions<TPrestep, TImpulses>
+{
+    private struct Point
+    {
+        public Vector3Wide AngularA, AngularB;
+        public Vector<float> Mass, Bias, Radius;
+    }
+    private struct Bundle
+    {
+        public Vector3Wide Normal;
+        public Vector<float> Softness, TwistMass, Friction;
+        public TangentFriction.Jacobians Tangents;
+        public Symmetric2x2Wide TangentMass;
+    }
+
+    // Each range names one type batch for this substep. Velocity iterations revisit
+    // those batches in solver order while the poses and inverse inertias stay fixed.
+    private struct BatchRange
+    {
+        public int BufferId, Offset, Count;
+        public bool Prepared;
+    }
+
+    private readonly BufferPool pool;
+    private readonly TypeProcessor original;
+    private readonly Solver solver;
+    private Buffer<BatchRange> ranges;
+    private Buffer<Bundle> bundles;
+    private Buffer<Point> points;
+    private static int ContactCount => default(TPrestep).ContactCount;
+    private int rangeCount, cursor, ownerThread;
+
+    private CachedConvexContact(Simulation simulation, TypeProcessor original)
+    {
+        solver = simulation.Solver;
+        pool = simulation.BufferPool;
+        this.original = original;
+    }
+
+    private void Reserve<T>(ref Buffer<T> buffer, int count) where T : unmanaged
+    {
+        if (count == 0)
+        {
+            if (buffer.Allocated) pool.Return(ref buffer);
+        }
+        else if (count > buffer.Length || count <= buffer.Length / 4)
+        {
+            // Every substep rewrites the active scratch rows before the velocity iterations use them.
+            pool.ResizeToAtLeast(ref buffer, count, 0);
+        }
+    }
+
+    private void BeginSubstep(int substep)
+    {
+        ownerThread = Environment.CurrentManagedThreadId;
+        cursor = rangeCount = 0;
+        ref var batches = ref solver.ActiveSet.Batches;
+        int usualBatches = Math.Min(batches.Count, solver.FallbackBatchThreshold);
+        Reserve(ref ranges, usualBatches);
+        int used = 0;
+        for (int i = 0; i < usualBatches; i++)
+        {
+            ref var batch = ref batches[i];
+            int index = TypeId < batch.TypeIndexToTypeBatchIndex.Length ? batch.TypeIndexToTypeBatchIndex[TypeId] : -1;
+            if (index < 0) continue;
+            ref var type = ref batch.TypeBatches[index];
+            ranges[rangeCount++] = new BatchRange { BufferId = type.PrestepData.Id, Offset = used, Count = type.BundleCount };
+            used += type.BundleCount;
+        }
+        Reserve(ref bundles, used);
+        Reserve(ref points, checked(used * ContactCount));
+    }
+
+    internal static IDisposable? Install(Simulation simulation, int typeId, Type expectedProcessor)
+    {
+        var solver = simulation.Solver;
+        var original = solver.TypeProcessors[typeId];
+        if (original.GetType() != expectedProcessor) return null;
+        var cached = new CachedConvexContact<TPrestep, TImpulses, TFunctions>(simulation, original);
+        cached.Initialize(typeId);
+        solver.SubstepStarted += cached.BeginSubstep;
+        solver.TypeProcessors[typeId] = cached;
+        return cached;
+    }
+
+    public void Dispose()
+    {
+        solver.SubstepStarted -= BeginSubstep;
+        if (ReferenceEquals(solver.TypeProcessors[TypeId], this)) solver.TypeProcessors[TypeId] = original;
+        Reserve(ref ranges, 0);
+        Reserve(ref bundles, 0);
+        Reserve(ref points, 0);
+    }
+
+    public override void Solve(ref TypeBatch batch, Bodies bodies, float dt, float inverseDt, int first, int end)
+    {
+        if (ownerThread != Environment.CurrentManagedThreadId || first != 0 || end != batch.BundleCount || rangeCount == 0)
+        {
+            base.Solve(ref batch, bodies, dt, inverseDt, first, end);
+            return;
+        }
+        ref var range = ref ranges[cursor];
+        if (range.BufferId != batch.PrestepData.Id || range.Count != end)
+        {
+            // A fallback batch, split dispatch, or unexpected enumeration uses BEPU's original kernel.
+            base.Solve(ref batch, bodies, dt, inverseDt, first, end);
+            return;
+        }
+        cursor = cursor + 1 == rangeCount ? 0 : cursor + 1;
+        int offset = range.Offset;
+        bool prepare = !range.Prepared;
+        range.Prepared = true;
+        var presteps = batch.PrestepData.As<TPrestep>();
+        var impulses = batch.AccumulatedImpulses.As<TImpulses>();
+        var indices = batch.BodyReferences.As<TwoBodyReferences>();
+        for (int i = first; i < end; i++)
+        {
+            ref var geometry = ref bundles[offset + i];
+            var manifold = ((Span<Point>)points).Slice((offset + i) * ContactCount, ContactCount);
+            ref var prestep = ref presteps[i];
+            ref var velocityIndices = ref indices[i];
+            bodies.GatherState<AccessNoPose>(velocityIndices.IndexA, true, out _, out _, out var a, out var inertiaA);
+            bodies.GatherState<AccessNoPose>(velocityIndices.IndexB, true, out _, out _, out var b, out var inertiaB);
+            if (prepare) Prepare(ref geometry, manifold, ref prestep, inertiaA, inertiaB, dt, inverseDt);
+            Iterate(geometry, manifold, inertiaA, inertiaB, ref impulses[i], ref a, ref b);
+            bodies.ScatterVelocities<AccessNoPose>(ref a, ref velocityIndices.IndexA);
+            bodies.ScatterVelocities<AccessNoPose>(ref b, ref velocityIndices.IndexB);
+        }
+    }
+
+    private static void PreparePoint(ref Point point, in ConvexContactWide contact, in Vector3Wide centerB, in Vector3Wide normal,
+        in BodyInertiaWide a, in BodyInertiaWide b, Vector<float> massScale, Vector<float> recovery, Vector<float> maxRecovery, float inverseDt)
+    {
+        Vector3Wide.CrossWithoutOverlap(contact.OffsetA, normal, out point.AngularA);
+        Vector3Wide.CrossWithoutOverlap(normal, contact.OffsetA - centerB, out point.AngularB);
+        Symmetric3x3Wide.VectorSandwich(point.AngularA, a.InverseInertiaTensor, out var angularA);
+        Symmetric3x3Wide.VectorSandwich(point.AngularB, b.InverseInertiaTensor, out var angularB);
+        point.Mass = massScale / (a.InverseMass + b.InverseMass + angularA + angularB);
+        point.Bias = Vector.Min(contact.Depth * inverseDt, Vector.Min(contact.Depth * recovery, maxRecovery));
+    }
+
+    private static void Prepare(ref Bundle g, Span<Point> points, ref TPrestep p, in BodyInertiaWide a, in BodyInertiaWide b, float dt, float inverseDt)
+    {
+        ref var material = ref p.GetMaterialProperties(ref p);
+        ref var normal = ref p.GetNormal(ref p);
+        ref var centerB = ref p.GetOffsetB(ref p);
+        g.Normal = normal;
+        SpringSettingsWide.ComputeSpringiness(material.SpringSettings, dt, out var recovery, out var massScale, out g.Softness);
+        for (int index = 0; index < ContactCount; index++)
+            PreparePoint(ref points[index], p.GetContact(ref p, index), centerB, normal, a, b, massScale, recovery, material.MaximumRecoveryVelocity, inverseDt);
+        ref var first = ref p.GetContact(ref p, 0);
+        var frictionCenter = first.OffsetA;
+        if (ContactCount == 1)
+        {
+            points[0].Radius = Vector.Max(Vector<float>.Zero, first.Depth);
+            g.Friction = material.FrictionCoefficient;
+        }
+        else
+        {
+            Span<Vector<float>> weights = stackalloc Vector<float>[ContactCount];
+            Span<Vector3Wide> offsets = stackalloc Vector3Wide[ContactCount];
+            var sum = Vector<float>.Zero;
+            for (int index = 0; index < ContactCount; index++)
+            {
+                weights[index] = Vector.ConditionalSelect(Vector.LessThan(p.GetContact(ref p,index).Depth, Vector<float>.Zero), Vector<float>.Zero, Vector<float>.One);
+                sum += weights[index];
+            }
+            var empty = Vector.Equals(sum, Vector<float>.Zero);
+            var inverse = Vector<float>.One / Vector.ConditionalSelect(empty, new Vector<float>(ContactCount), sum);
+            for (int index = 0; index < ContactCount; index++)
+            {
+                var weight = Vector.ConditionalSelect(empty, inverse, weights[index] * inverse);
+                offsets[index] = p.GetContact(ref p,index).OffsetA * weight;
+            }
+            // Four-point contact centroids combine pairs; the upstream friction bound sums normal impulses left to right.
+            frictionCenter = offsets[0] + offsets[1];
+            if (ContactCount == 3) frictionCenter += offsets[2];
+            if (ContactCount == 4) frictionCenter += offsets[2] + offsets[3];
+            for (int index = 0; index < ContactCount; index++)
+                points[index].Radius = Vector3Wide.Distance(frictionCenter, p.GetContact(ref p,index).OffsetA);
+            g.Friction = new Vector<float>(1f / ContactCount) * material.FrictionCoefficient;
+        }
+        Helpers.BuildOrthonormalBasis(normal, out var x, out var z);
+        TangentFriction.ComputeJacobians(x, z, frictionCenter, frictionCenter - centerB, out g.Tangents);
+        Symmetric2x2Wide.SandwichScale(g.Tangents.LinearA, a.InverseMass, out var linearA);
+        Symmetric2x2Wide.SandwichScale(g.Tangents.LinearA, b.InverseMass, out var linearB);
+        Symmetric3x3Wide.MatrixSandwich(g.Tangents.AngularA, a.InverseInertiaTensor, out var tangentA);
+        Symmetric3x3Wide.MatrixSandwich(g.Tangents.AngularB, b.InverseInertiaTensor, out var tangentB);
+        Symmetric2x2Wide.Add(linearA, linearB, out var linear);
+        Symmetric2x2Wide.Add(tangentA, tangentB, out var angular);
+        Symmetric2x2Wide.Add(linear, angular, out var inverseTangentMass);
+        Symmetric2x2Wide.InvertWithoutOverlap(inverseTangentMass, out g.TangentMass);
+
+        Symmetric3x3Wide.VectorSandwich(normal, a.InverseInertiaTensor, out var twistA);
+        Symmetric3x3Wide.VectorSandwich(normal, b.InverseInertiaTensor, out var twistB);
+        var inverseTwistMass = twistA + twistB;
+        g.TwistMass = Vector.ConditionalSelect(Vector.Equals(Vector<float>.Zero, inverseTwistMass), Vector<float>.Zero, Vector<float>.One / inverseTwistMass);
+    }
+
+    private static void SolvePoint(in Point point, in Vector3Wide normal, in BodyInertiaWide a, in BodyInertiaWide b,
+        Vector<float> softness, ref Vector<float> accumulated, ref BodyVelocityWide va, ref BodyVelocityWide vb)
+    {
+        PenetrationLimit.ComputeCorrectiveImpulse(va, vb, normal, point.AngularA, point.AngularB, point.Bias, softness, point.Mass, ref accumulated, out var reaction);
+        PenetrationLimit.ApplyImpulse(a, b, normal, point.AngularA, point.AngularB, reaction, ref va, ref vb);
+    }
+
+    private static void Iterate(in Bundle g, ReadOnlySpan<Point> points, in BodyInertiaWide a, in BodyInertiaWide b,
+        ref TImpulses impulses, ref BodyVelocityWide va, ref BodyVelocityWide vb)
+    {
+        ref readonly var normal = ref g.Normal;
+        ref var first = ref impulses.GetPenetrationImpulseForContact(ref impulses, 0);
+        SolvePoint(points[0], normal, a, b, g.Softness, ref first, ref va, ref vb);
+        var total = first;
+        var moment = first * points[0].Radius;
+        for (int index = 1; index < ContactCount; index++)
+        {
+            ref readonly var point = ref points[index];
+            ref var impulse = ref impulses.GetPenetrationImpulseForContact(ref impulses, index);
+            SolvePoint(point, normal, a, b, g.Softness, ref impulse, ref va, ref vb);
+            total += impulse;
+            moment += impulse * point.Radius;
+        }
+        var friction = g.Friction * total;
+        var twistLimit = ContactCount == 1 ? friction * points[0].Radius : g.Friction * moment;
+        TangentFriction.ComputeCorrectiveImpulse(va, vb, g.TangentMass, g.Tangents, friction, ref impulses.GetTangentFriction(ref impulses), out var tangent);
+        TangentFriction.ApplyImpulse(g.Tangents, a, b, tangent, ref va, ref vb);
+        TwistFriction.ComputeCorrectiveImpulse(normal, g.TwistMass, va, vb, twistLimit, ref impulses.GetTwistFriction(ref impulses), out var twist);
+        TwistFriction.ApplyImpulse(normal, a, b, twist, ref va, ref vb);
+    }
+}
+
+internal sealed class CachedContacts : IDisposable
+{
+    private readonly IDisposable?[] processors = new IDisposable?[4];
+
+    internal static CachedContacts Install(Simulation simulation)
+    {
+        var owned = new CachedContacts();
+        try
+        {
+            owned.processors[0] = CachedConvexContact<Contact1PrestepData, Contact1AccumulatedImpulses, Contact1Functions>.Install(simulation, Contact1TypeProcessor.BatchTypeId, typeof(Contact1TypeProcessor));
+            owned.processors[1] = CachedConvexContact<Contact2PrestepData, Contact2AccumulatedImpulses, Contact2Functions>.Install(simulation, Contact2TypeProcessor.BatchTypeId, typeof(Contact2TypeProcessor));
+            owned.processors[2] = CachedConvexContact<Contact3PrestepData, Contact3AccumulatedImpulses, Contact3Functions>.Install(simulation, Contact3TypeProcessor.BatchTypeId, typeof(Contact3TypeProcessor));
+            owned.processors[3] = CachedConvexContact<Contact4PrestepData, Contact4AccumulatedImpulses, Contact4Functions>.Install(simulation, Contact4TypeProcessor.BatchTypeId, typeof(Contact4TypeProcessor));
+            return owned;
+        }
+        catch
+        {
+            owned.Dispose();
+            throw;
+        }
+    }
+
+    public void Dispose()
+    {
+        foreach (var processor in processors) processor?.Dispose();
+        Array.Clear(processors);
+    }
+}

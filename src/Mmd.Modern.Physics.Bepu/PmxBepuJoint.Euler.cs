@@ -47,6 +47,14 @@ internal struct PmxEulerData
     // A locked lane reuses the upper slot as a 0/1 active flag.
     public Vector3Wide LowerBias, UpperBias;
     public Vector<float> StopMassScale, StopRetention;
+    public EulerAxisResponse ResponseX, ResponseY, ResponseZ;
+}
+
+internal struct EulerAxisResponse
+{
+    public Vector3Wide A, B;
+    public Vector<float> InverseMass, Mass;
+    public Vector<float> SpringTarget, SpringMass, SpringRetention;
 }
 
 internal struct PmxEulerImpulses
@@ -54,8 +62,18 @@ internal struct PmxEulerImpulses
     public Vector3Wide Stops, Springs;
 }
 
+internal readonly struct EulerVelocityAccess : IBodyAccessFilter
+{
+    public bool GatherPosition => false;
+    public bool GatherOrientation => false;
+    public bool GatherMass => false;
+    public bool GatherInertiaTensor => false;
+    public bool AccessLinearVelocity => false;
+    public bool AccessAngularVelocity => true;
+}
+
 internal sealed class PmxEulerProcessor : TwoBodyTypeProcessor<PmxEulerData, PmxEulerImpulses, PmxEulerFunctions,
-    AccessOnlyAngular, AccessOnlyAngular, AccessOnlyAngularWithoutPose, AccessOnlyAngularWithoutPose>;
+    AccessOnlyAngular, AccessOnlyAngular, EulerVelocityAccess, EulerVelocityAccess>;
 
 internal struct PmxEulerFunctions : ITwoBodyConstraintFunctions<PmxEulerData, PmxEulerImpulses>
 {
@@ -119,6 +137,9 @@ internal struct PmxEulerFunctions : ITwoBodyConstraintFunctions<PmxEulerData, Pm
         ref PmxEulerData data, ref PmxEulerImpulses impulses, ref BodyVelocityWide velocityA, ref BodyVelocityWide velocityB)
     {
         Measure(orientationA, orientationB, ref data);
+        PrepareResponse(data.Axes.X, inertiaA, inertiaB, out data.ResponseX);
+        PrepareResponse(data.Axes.Y, inertiaA, inertiaB, out data.ResponseY);
+        PrepareResponse(data.Axes.Z, inertiaA, inertiaB, out data.ResponseZ);
         // dt is first available in Solve. A computed mass scale is nonnegative, even for a tiny step.
         data.StopMassScale = new Vector<float>(-1f);
         MeasureLimits(data.Angles.X, data.ScaleX, data.Lower.X, data.Upper.X, out data.LowerBias.X, out data.UpperBias.X);
@@ -146,6 +167,9 @@ internal struct PmxEulerFunctions : ITwoBodyConstraintFunctions<PmxEulerData, Pm
         };
         SpringSettingsWide.ComputeSpringiness(stop, dt, out var recovery, out data.StopMassScale, out var softness);
         data.StopRetention = Vector<float>.One - softness;
+        PrepareSpring(data.Spring.X, data.Angles.X, data.ScaleX, dt, ref data.ResponseX);
+        PrepareSpring(data.Spring.Y, data.Angles.Y, Vector<float>.One, dt, ref data.ResponseY);
+        PrepareSpring(data.Spring.Z, data.Angles.Z, data.ScaleZ, dt, ref data.ResponseZ);
         PrepareAxisBias(data.Lower.X, data.Upper.X, recovery, inverseDt, ref data.LowerBias.X, ref data.UpperBias.X);
         PrepareAxisBias(data.Lower.Y, data.Upper.Y, recovery, inverseDt, ref data.LowerBias.Y, ref data.UpperBias.Y);
         PrepareAxisBias(data.Lower.Z, data.Upper.Z, recovery, inverseDt, ref data.LowerBias.Z, ref data.UpperBias.Z);
@@ -168,42 +192,58 @@ internal struct PmxEulerFunctions : ITwoBodyConstraintFunctions<PmxEulerData, Pm
         ref PmxEulerData data, ref PmxEulerImpulses impulses, ref BodyVelocityWide velocityA, ref BodyVelocityWide velocityB)
     {
         if (data.StopMassScale[0] < 0) PrepareBiases(ref data, dt, inverseDt);
-        SolveAxis(data.Axes.X, data.Angles.X, data.ScaleX, data.Lower.X, data.Upper.X, data.Spring.X,
+        SolveAxis(data.Axes.X, data.Lower.X, data.Upper.X, data.Spring.X,
             data.LowerBias.X, data.UpperBias.X, data.StopMassScale, data.StopRetention,
-            ref impulses.Stops.X, ref impulses.Springs.X, inertiaA, inertiaB, dt, ref velocityA.Angular, ref velocityB.Angular);
-        SolveAxis(data.Axes.Y, data.Angles.Y, Vector<float>.One, data.Lower.Y, data.Upper.Y, data.Spring.Y,
+            ref impulses.Stops.X, ref impulses.Springs.X, data.ResponseX, ref velocityA.Angular, ref velocityB.Angular);
+        SolveAxis(data.Axes.Y, data.Lower.Y, data.Upper.Y, data.Spring.Y,
             data.LowerBias.Y, data.UpperBias.Y, data.StopMassScale, data.StopRetention,
-            ref impulses.Stops.Y, ref impulses.Springs.Y, inertiaA, inertiaB, dt, ref velocityA.Angular, ref velocityB.Angular);
-        SolveAxis(data.Axes.Z, data.Angles.Z, data.ScaleZ, data.Lower.Z, data.Upper.Z, data.Spring.Z,
+            ref impulses.Stops.Y, ref impulses.Springs.Y, data.ResponseY, ref velocityA.Angular, ref velocityB.Angular);
+        SolveAxis(data.Axes.Z, data.Lower.Z, data.Upper.Z, data.Spring.Z,
             data.LowerBias.Z, data.UpperBias.Z, data.StopMassScale, data.StopRetention,
-            ref impulses.Stops.Z, ref impulses.Springs.Z, inertiaA, inertiaB, dt, ref velocityA.Angular, ref velocityB.Angular);
+            ref impulses.Stops.Z, ref impulses.Springs.Z, data.ResponseZ, ref velocityA.Angular, ref velocityB.Angular);
     }
 
-    private static void SolveAxis(in Vector3Wide axis, Vector<float> angle, Vector<float> scale,
+    private static void PrepareSpring(Vector<float> stiffness, Vector<float> angle, Vector<float> scale, float dt, ref EulerAxisResponse response)
+    {
+        if (!Vector.GreaterThanAny(stiffness, Vector<float>.Zero)) return;
+        // Convert authored torque/radian to angular frequency with the current generalized inertia.
+        var frequency = Vector.SquareRoot(stiffness * response.InverseMass) / Vector.Max(scale, new Vector<float>(1e-5f));
+        var spring = new SpringSettingsWide
+        {
+            AngularFrequency = Vector.Clamp(frequency, new Vector<float>(.01f * MathF.Tau), new Vector<float>(PmxBepuJoint.Stop.AngularFrequency)),
+            TwiceDampingRatio = new Vector<float>(2)
+        };
+        SpringSettingsWide.ComputeSpringiness(spring, dt, out var recovery, out var massScale, out var softness);
+        response.SpringTarget = -angle * scale * recovery;
+        response.SpringMass = massScale * response.Mass;
+        response.SpringRetention = Vector<float>.One - softness;
+    }
+
+    private static void PrepareResponse(in Vector3Wide axis, in BodyInertiaWide inertiaA, in BodyInertiaWide inertiaB, out EulerAxisResponse response)
+    {
+        response = default;
+        TwistServoFunctions.ComputeEffectiveMassContributions(inertiaA.InverseInertiaTensor, inertiaB.InverseInertiaTensor,
+            axis, out response.A, out response.B, out response.InverseMass);
+        var active = Vector.GreaterThan(response.InverseMass, Vector<float>.Zero);
+        response.Mass = Vector.ConditionalSelect(active, Vector<float>.One / response.InverseMass, Vector<float>.Zero);
+    }
+
+    private static void SolveAxis(in Vector3Wide axis,
         Vector<float> lower, Vector<float> upper, Vector<float> stiffness, Vector<float> lowerBias, Vector<float> upperBias,
         Vector<float> stopMassScale, Vector<float> stopRetention,
         ref Vector<float> stopImpulse,
-        ref Vector<float> springImpulse, in BodyInertiaWide inertiaA, in BodyInertiaWide inertiaB,
-        float dt, ref Vector3Wide velocityA, ref Vector3Wide velocityB)
+        ref Vector<float> springImpulse, in EulerAxisResponse response,
+        ref Vector3Wide velocityA, ref Vector3Wide velocityB)
     {
-        TwistServoFunctions.ComputeEffectiveMassContributions(inertiaA.InverseInertiaTensor, inertiaB.InverseInertiaTensor,
-            axis, out var responseA, out var responseB, out var inverseMass);
+        var inverseMass = response.InverseMass;
         var active = Vector.GreaterThan(inverseMass, Vector<float>.Zero);
-        var mass = Vector.ConditionalSelect(active, Vector<float>.One / inverseMass, Vector<float>.Zero);
+        var mass = response.Mass;
         var speed = Vector3Wide.Dot(axis, velocityA - velocityB);
         var change = Vector<float>.Zero;
 
         if (Vector.GreaterThanAny(stiffness, Vector<float>.Zero))
         {
-            // Convert authored torque/radian to angular frequency with the current generalized inertia.
-            var frequency = Vector.SquareRoot(stiffness * inverseMass) / Vector.Max(scale, new Vector<float>(1e-5f));
-            var spring = new SpringSettingsWide
-            {
-                AngularFrequency = Vector.Clamp(frequency, new Vector<float>(.01f * MathF.Tau), new Vector<float>(PmxBepuJoint.Stop.AngularFrequency)),
-                TwiceDampingRatio = new Vector<float>(2)
-            };
-            SpringSettingsWide.ComputeSpringiness(spring, dt, out var recovery, out var massScale, out var softness);
-            var next = springImpulse * (Vector<float>.One - softness) + massScale * mass * (-angle * scale * recovery - speed);
+            var next = springImpulse * response.SpringRetention + response.SpringMass * (response.SpringTarget - speed);
             next = Vector.ConditionalSelect(active & Vector.GreaterThan(stiffness, Vector<float>.Zero), next, Vector<float>.Zero);
             change = next - springImpulse;
             springImpulse = next;
@@ -233,6 +273,6 @@ internal struct PmxEulerFunctions : ITwoBodyConstraintFunctions<PmxEulerData, Pm
             change += next - stopImpulse;
             stopImpulse = next;
         }
-        TwistServoFunctions.ApplyImpulse(ref velocityA, ref velocityB, responseA, responseB, change);
+        TwistServoFunctions.ApplyImpulse(ref velocityA, ref velocityB, response.A, response.B, change);
     }
 }

@@ -17,6 +17,7 @@ public sealed partial class CharacterAnimationController
         Matrix4x4[] Worlds, IReadOnlyList<Matrix4x4> PublishedWorldView);
     private DeferredRigidPose? deferredRigidPose;
     private Matrix4x4[]? sharedReflectionBuffer;
+    private Matrix4x4[]? sharedBeforeBuffer;
     internal bool HasDeferredRigidPose => deferredRigidPose is not null;
     internal double? DeferredRigidPoseFrame => deferredRigidPose?.Frame;
 
@@ -191,11 +192,22 @@ public sealed partial class CharacterAnimationController
             if (BoneWorldMatrices.Count != model.Bones.Count) throw new InvalidOperationException("A frozen actor needs a previously completed pose.");
             return new(this, frame, enableIk, enableMorphs, prepared, null, BoneWorldMatrices.ToArray(), driven, options.Morphs, false);
         }
-        CharacterPhysicsSample evaluation;
-        using (PoseEvaluationMetrics.Measure("actor.prepare.bones"))
-            evaluation = animator.BeginPhysicsSample(frame, options);
-        try { return new(this, frame, enableIk, enableMorphs, prepared, evaluation, evaluation.BeforePhysicsSnapshot, driven, options.Morphs, canDeferPreview); }
-        catch { evaluation.Dispose(); throw; }
+        // Phase-one parents and soft targets can still read this snapshot while other
+        // actors complete. Keep it separate from the evaluator's mutable world until disposal.
+        var before = Interlocked.Exchange(ref sharedBeforeBuffer, null) ?? new Matrix4x4[model.Bones.Count];
+        CharacterPhysicsSample? evaluation = null;
+        try
+        {
+            using (PoseEvaluationMetrics.Measure("actor.prepare.bones"))
+                evaluation = animator.BeginPhysicsSampleCore(frame, options, before);
+            return new(this, frame, enableIk, enableMorphs, prepared, evaluation, evaluation.BeforePhysicsSnapshot, driven, options.Morphs, canDeferPreview);
+        }
+        catch
+        {
+            evaluation?.Dispose();
+            Interlocked.CompareExchange(ref sharedBeforeBuffer, before, null);
+            throw;
+        }
     }
 
     internal sealed class SharedPreparedPhysicsSample(CharacterAnimationController owner, double frame, bool ik, bool morphs,
@@ -204,6 +216,7 @@ public sealed partial class CharacterAnimationController
     {
         private bool completed;
         private Matrix4x4[]? reflectionBuffer;
+        private Matrix4x4[]? borrowedBefore = evaluation is null ? null : before;
 
         // The evaluator consumes these matrices before the boundary releases this sample.
         // A nested preparation borrows a separate buffer and public snapshots keep ownership.
@@ -333,6 +346,8 @@ public sealed partial class CharacterAnimationController
         public void Dispose()
         {
             evaluation?.Dispose();
+            if (Interlocked.Exchange(ref borrowedBefore, null) is { } snapshot)
+                Interlocked.CompareExchange(ref owner.sharedBeforeBuffer, snapshot, null);
             if (Interlocked.Exchange(ref reflectionBuffer, null) is { } returned)
                 Interlocked.CompareExchange(ref owner.sharedReflectionBuffer, returned, null);
         }

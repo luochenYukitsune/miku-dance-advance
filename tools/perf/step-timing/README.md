@@ -22,6 +22,7 @@ foreach ($solver in 'Bullet','BepuMmd','BepuMmd','Bullet') {
 |---|---|
 | `worldStepMs` | 每个固定步从调用具体后端的 `Step` 到返回，包含跨到原生 Bullet 的调用成本与 BEPU 调度成本 |
 | `sharedStepMsPerFrame` | 四次 `SharedCharacterPhysicsSession.Step` 耗时之和，含准备、数值求解和骨骼读回 |
+| `pairedFrameStages` | 按播放帧顺序配对四个固定步，再分别统计纯求解、共享同步和共享调用之外的耗时。另列姿态最慢的 5% 帧（编号从 1 开始，不足一帧向上取整）及这些帧的分段均值 |
 | `poseMs` / `frameMs` / `seekMs` | 原 PerfBench 的姿态推进、整帧与跳帧分布，单位 ms |
 | `allocatedBytesPerFrame` | 总计取进程各线程分配。求解和同步只计调用线程；其余包含公共管线、工作线程与测量开销 |
 | `collections` | 播放窗口内 Gen0/1/2 回收次数 |

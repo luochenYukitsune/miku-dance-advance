@@ -118,11 +118,22 @@ def summarize(play, trace):
     def distribution(values):
         return dict(mean=statistics.fmean(values), p50=percentile(values, .5),
                     p95=percentile(values, .95), maximum=max(values)) if values else None
+    # Pair the four solver samples with their own pose frame before computing tails.
+    # Independent percentiles can come from different frames and cannot be subtracted.
+    kernel = [sum(world[i:i+4]) for i in range(0, len(world), 4)]
+    synchronization = [shared_ms - kernel_ms for shared_ms, kernel_ms in zip(sync, kernel)]
+    outside = [pose_ms - shared_ms for pose_ms, shared_ms in zip(frames["poseMs"], sync)]
+    tail = sorted(range(n), key=frames["poseMs"].__getitem__)[-math.ceil(n / 20):]
+    paired = dict(solverMs=distribution(kernel), synchronizationMs=distribution(synchronization),
+                  outsideSharedMs=distribution(outside), slowestPoseFrames=[i+1 for i in tail],
+                  slowestPoseMeansMs={name: statistics.fmean(values[i] for i in tail)
+                      for name, values in (("solver", kernel), ("synchronization", synchronization),
+                                           ("outsideShared", outside), ("pose", frames["poseMs"]))})
     total = metrics["play.gc.allocBytesPerFrame"]
     pure = sum(row["pureBytes"] for row in rows) / n
     shared = sum(row["totalBytes"] for row in rows) / n
     return dict(solver=config["solver"], actualBackend=result["rigidBackend"], frames=n, fixedSteps=len(rows),
-                seekSamples=len(frames["seekMs"]), worldStepMs=distribution(world), sharedStepMsPerFrame=distribution(sync),
+                seekSamples=len(frames["seekMs"]), pairedFrameStages=paired, worldStepMs=distribution(world), sharedStepMsPerFrame=distribution(sync),
                 poseMs=distribution(frames["poseMs"]), frameMs=distribution(frames["frameMs"]), seekMs=distribution(frames["seekMs"]),
                 fps=metrics["play.fps"], allocatedBytesPerFrame=dict(process=total, solverCaller=pure,
                     synchronizationCaller=shared-pure, remainingProcess=total-shared),

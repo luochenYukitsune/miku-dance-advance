@@ -15,10 +15,18 @@ public sealed class CharacterPhysicsSample : IDisposable
     private bool disposed;
 
     internal CharacterPhysicsSample(CharacterAnimator animator, MmdConstraintEvaluator evaluator, Matrix4x4[] world,
-        CharacterEvaluationOptions? options)
+        CharacterEvaluationOptions? options, Matrix4x4[]? beforeDestination)
     {
         this.animator = animator; this.evaluator = evaluator; this.world = world; this.options = options;
-        beforePhysicsWorlds = (Matrix4x4[])world.Clone();
+        if (beforeDestination is null)
+            beforePhysicsWorlds = (Matrix4x4[])world.Clone();
+        else
+        {
+            if (beforeDestination.Length != world.Length)
+                throw new ArgumentException("Snapshot size differs from the rig.", nameof(beforeDestination));
+            world.AsSpan().CopyTo(beforeDestination);
+            beforePhysicsWorlds = beforeDestination;
+        }
     }
 
     // Shared scene preparation reads this owned snapshot until the boundary completes.

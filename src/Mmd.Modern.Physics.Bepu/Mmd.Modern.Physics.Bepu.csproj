@@ -2,6 +2,8 @@
   <ItemGroup>
     <ProjectReference Include="../Mmd.Modern.Core/Mmd.Modern.Core.csproj" />
     <ProjectReference Include="../Mmd.Modern.Physics/Mmd.Modern.Physics.csproj" />
+    <None Update="LICENSE.Bepu.txt" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <InternalsVisibleTo Include="Mmd.Modern.Tests" />
     <PackageReference Include="BepuPhysics" Version="2.4.0" />
   </ItemGroup>
 </Project>
