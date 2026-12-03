@@ -64,7 +64,7 @@ public sealed class MmdBepuWorldTests
         using var backend = ProjectPhysicsRuntime.CreateRigid(ProjectPhysicsBackend.BepuMmd, Vector3.Zero, groundY: null);
         var bodies = new[] { Sphere, Sphere with { Position = new(3, 0, 0) } };
         var original = new CharacterPhysicsDefinition([], bodies, []);
-        var unsupported = new PhysicsJointDefinition("hinge", 0, 1, 5, Vector3.Zero, Vector3.Zero,
+        var unsupported = new PhysicsJointDefinition("unknown", 0, 1, 6, Vector3.Zero, Vector3.Zero,
             Vector3.Zero, Vector3.Zero, Vector3.Zero, Vector3.Zero, Vector3.Zero, Vector3.Zero);
         var replacement = new CharacterPhysicsDefinition([], bodies, [unsupported]);
         backend.Initialize(original, original.BodyRestWorldTransforms.ToArray());

@@ -34,13 +34,14 @@ public sealed partial class MmdBepuPhysicsBackend
     {
         private readonly BufferPool pool = new();
         private readonly Simulation simulation;
+        private readonly RestitutionContacts restitution = new();
         // Public slot numbers monotonically increase even when BEPU recycles internal handles.
         private readonly Dictionary<int, BodySlot> bodies = [];
         private readonly Dictionary<int, JointSlot> joints = [];
         private readonly Dictionary<int, PhysicsBodyDefinition> materials = [];
         private int nextBody;
         private int nextJoint;
-        private readonly List<string> messages = ["PMX rigid bodies and joints of types 0 and 1 are supported. Soft bodies are unsupported."];
+        private readonly List<string> messages = ["PMX rigid bodies and joints of types 0 through 5 are supported. Soft bodies are unsupported."];
         public IReadOnlyList<string> Diagnostics { get; }
 
         public World(float? groundY)
@@ -48,8 +49,9 @@ public sealed partial class MmdBepuPhysicsBackend
             Diagnostics = messages.AsReadOnly();
             try
             {
-                simulation = Simulation.Create(pool, new Contacts(materials), new PoseIntegration(), new SolveDescription(10, 1));
+                simulation = Simulation.Create(pool, new Contacts(materials, restitution), new PoseIntegration(), new SolveDescription(10, 1));
                 PmxBepuJoint.Register(simulation);
+                simulation.Solver.Register<PmxBepuExtendedConstraint>();
                 if (groundY is float y)
                 {
                     // BEPU's convex ground has a finite footprint; its upper face matches the stage height.
@@ -89,7 +91,6 @@ public sealed partial class MmdBepuPhysicsBackend
             var slot = new BodySlot(definition, handle, shape, inertia);
             materials.Add(handle.Value, definition);
             bodies.Add(nextBody, slot);
-            if (definition.Restitution != 0) Report("BEPU 2.4 contacts do not apply authored restitution.");
             if (definition.LinearDamping is < 0 or > 1 || definition.AngularDamping is < 0 or > 1)
                 Report("Authored damping outside [0,1] is clamped for integration.");
             if (definition.Friction < 0) Report("Negative friction coefficients are clamped to zero.");
@@ -132,7 +133,7 @@ public sealed partial class MmdBepuPhysicsBackend
 
         public int AddJoint(PhysicsJointDefinition definition, Matrix4x4 frameA, Matrix4x4 frameB)
         {
-            if (definition.Type > 1)
+            if (definition.Type > 5)
                 throw new NotSupportedException($"Joint '{definition.Name}' uses unsupported PMX joint type {definition.Type}.");
             var joint = new JointSlot(definition, BodyAt(definition.BodyA), BodyAt(definition.BodyB), frameA, frameB);
             Build(joint);
@@ -142,6 +143,7 @@ public sealed partial class MmdBepuPhysicsBackend
             if (definition.Type == 0 && (Vector3.Min(definition.LinearSpring, Vector3.Zero) != Vector3.Zero
                 || Vector3.Min(definition.AngularSpring, Vector3.Zero) != Vector3.Zero))
                 Report("Negative stiffness on PMX spring joints is ignored.");
+            PmxBepuExtendedConstraint.ReportDifferences(definition, Report);
             return nextJoint++;
         }
 
@@ -150,7 +152,10 @@ public sealed partial class MmdBepuPhysicsBackend
             if (joint.A.Immovable && joint.B.Immovable) return;
             try
             {
-                PmxBepuJoint.Build(simulation, joint.A.Handle, joint.B.Handle, joint.Definition, joint.FrameA, joint.FrameB, joint.Handles);
+                if (joint.Definition.Type <= 1)
+                    PmxBepuJoint.Build(simulation, joint.A.Handle, joint.B.Handle, joint.Definition, joint.FrameA, joint.FrameB, joint.Handles);
+                else
+                    PmxBepuExtendedConstraint.Build(simulation, joint.A.Handle, joint.B.Handle, joint.Definition, joint.FrameA, joint.FrameB, joint.Handles);
             }
             catch
             {
@@ -178,6 +183,7 @@ public sealed partial class MmdBepuPhysicsBackend
         {
             var slot = BodyAt(index);
             if (slot.Joints.Count > 0) throw new InvalidOperationException("Remove referencing joints before removing this body.");
+            restitution.Forget(slot.Handle);
             simulation.Bodies.Remove(slot.Handle);
             simulation.Shapes.RemoveAndDispose(slot.Shape, pool);
             materials.Remove(slot.Handle.Value);
@@ -201,6 +207,7 @@ public sealed partial class MmdBepuPhysicsBackend
 
         private void ClearContacts(BodyReference body)
         {
+            restitution.Forget(body.Handle);
             for (int i = body.Constraints.Count - 1; i >= 0; --i)
             {
                 var handle = body.Constraints[i].ConnectingConstraintHandle;
@@ -243,6 +250,7 @@ public sealed partial class MmdBepuPhysicsBackend
                     body.Velocity.Angular *= Damping(config.AngularDamping, seconds);
                 }
             }
+            restitution.BeginStep(seconds, gravity);
             simulation.Timestep(seconds);
             foreach (var slot in bodies.Values)
             {

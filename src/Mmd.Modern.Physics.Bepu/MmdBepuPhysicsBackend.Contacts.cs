@@ -9,9 +9,10 @@ namespace Mmd.Modern.Physics.Bepu;
 
 public sealed partial class MmdBepuPhysicsBackend
 {
-    private struct Contacts(Dictionary<int, PhysicsBodyDefinition> materials) : INarrowPhaseCallbacks
+    private struct Contacts(Dictionary<int, PhysicsBodyDefinition> materials, RestitutionContacts restitution) : INarrowPhaseCallbacks
     {
-        public void Initialize(Simulation simulation) { }
+        private Simulation owner = null!;
+        public void Initialize(Simulation simulation) => owner = simulation;
         public void Dispose() { }
 
         public bool AllowContactGeneration(int workerIndex, CollidableReference a, CollidableReference b, ref float speculativeMargin)
@@ -30,17 +31,22 @@ public sealed partial class MmdBepuPhysicsBackend
         public bool ConfigureContactManifold<TManifold>(int workerIndex, CollidablePair pair, ref TManifold manifold,
             out PairMaterialProperties pairMaterial) where TManifold : unmanaged, IContactManifold<TManifold>
         {
+            var a = Material(pair.A);
+            var b = Material(pair.B);
             pairMaterial = new PairMaterialProperties
             {
-                FrictionCoefficient = Math.Min(10, Friction(pair.A) * Friction(pair.B)),
+                FrictionCoefficient = Math.Min(10, Math.Max(0, a?.Friction ?? .5f) * Math.Max(0, b?.Friction ?? .5f)),
                 MaximumRecoveryVelocity = 10,
                 SpringSettings = new SpringSettings(60, 1)
             };
+            // Bullet's stage uses the default static material with restitution zero.
+            float coefficient = (a?.Restitution ?? 0) * (b?.Restitution ?? 0);
+            if (coefficient > 0) restitution.Configure(owner, pair, ref manifold, coefficient, ref pairMaterial);
             return true;
         }
 
-        private float Friction(CollidableReference collidable) => collidable.Mobility == CollidableMobility.Static
-            ? .5f : Math.Max(0, materials[collidable.BodyHandle.Value].Friction);
+        private PhysicsBodyDefinition? Material(CollidableReference collidable) => collidable.Mobility == CollidableMobility.Static
+            ? null : materials[collidable.BodyHandle.Value];
 
         public bool AllowContactGeneration(int workerIndex, CollidablePair pair, int childIndexA, int childIndexB) => true;
         public bool ConfigureContactManifold(int workerIndex, CollidablePair pair, int childIndexA, int childIndexB,
