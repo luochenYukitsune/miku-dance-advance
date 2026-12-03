@@ -19,6 +19,8 @@ internal static partial class PmxExtendedGeometry
     internal static int Build(in PmxBepuExtendedConstraint joint, RigidPose a, RigidPose b, float inverseMassA, float inverseMassB,
         Vector3 relativeOmega, float inverseDt, Span<PmxExtendedRow> rows)
     {
+        if (joint.Type == 0 && (joint.LinearSpring != Vector3.Zero || joint.AngularSpring != Vector3.Zero))
+            return SpringRows(joint, a, b, inverseDt, rows);
         if (joint.Type is < 2 or > 5) return 0; // Unused SIMD lanes.
         var armA = Vector3.Transform(joint.FrameA.Position, a.Orientation);
         var armB = Vector3.Transform(joint.FrameB.Position, b.Orientation);

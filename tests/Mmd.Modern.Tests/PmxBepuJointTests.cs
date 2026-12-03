@@ -76,7 +76,8 @@ public sealed class PmxBepuJointTests
 
     [Theory]
     [InlineData(0, 8f, true)]
-    [InlineData(0, -8f, false)]
+    [InlineData(0, 0f, false)]
+    [InlineData(1, -8f, false)]
     [InlineData(1, 8f, false)]
     public void AngularSpringUsesZeroEquilibriumOnlyOnSpringSixDof(byte type, float stiffness, bool restores)
     {
@@ -87,6 +88,21 @@ public sealed class PmxBepuJointTests
         world.AddJoint(joint, Matrix4x4.Identity, Matrix4x4.Identity);
         Step(world);
         AssertPoseNear(restores ? Matrix4x4.Identity : initial, world.GetBodyWorldTransform(1));
+    }
+
+    [Theory]
+    [InlineData(-1)]
+    [InlineData(1)]
+    public void NegativeAngularSpringAcceleratesAwayFromZeroOnAFreeAxis(float sign)
+    {
+        var initial = RelativeRotation(new(0, 0, sign * .7f));
+        using var world = Create(Matrix4x4.Identity, initial);
+        var joint = Joint(0, FreeLower, FreeUpper) with { AngularSpring = new(0, 0, -8f) };
+        world.AddJoint(joint, Matrix4x4.Identity, Matrix4x4.Identity);
+        for (int i = 0; i < 8; i++) world.Step(Dt);
+        var pose = world.GetBodyWorldTransform(1);
+        // The free axis starts at rest. The signed motor must accelerate outward for both signs.
+        Assert.InRange(sign * MathF.Atan2(-pose.M12, pose.M11), .72f, MathF.PI / 2);
     }
 
     [Theory]

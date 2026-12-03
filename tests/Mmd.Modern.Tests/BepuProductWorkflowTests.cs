@@ -49,7 +49,19 @@ public sealed class BepuProductWorkflowTests
             var reopenedApi = Api(reopened);
             Assert.Equal(WorkspacePhysicsBackend.BepuMmd, (await reopenedApi.GetSnapshotAsync(Token)).Settings.PhysicsBackend);
             AssertOwner(reopened, WorkspacePhysicsBackend.BepuMmd);
-            Assert.Equal(motion.Sha256, Assert.Single(reopened.Motions).Asset!.Sha256);
+            var restoredMotion = Assert.Single(reopened.Motions);
+            Assert.Equal(motion.Sha256, restoredMotion.Asset!.Sha256);
+            Assert.Equal(-.25f, Assert.Single(restoredMotion.Model.Joints).SpringRotationFactor.X);
+            reopened.Session!.Seek(0, Token);
+            SceneObjectRenderRequest[] request = [new(id, boneIndices: [0, 1])];
+            for (int i = 0; i < 24; i++)
+            {
+                source.Session.Advance(1d / 30, Token);
+                reopened.Session.Advance(1d / 30, Token);
+                var expected = source.Session.CaptureRenderSnapshot(request).SceneInputs[id].BoneWorldMatrices[1];
+                var actual = reopened.Session.CaptureRenderSnapshot(request).SceneInputs[id].BoneWorldMatrices[1];
+                Assert.Equal(expected, actual);
+            }
             Assert.Contains(EditorProjectInterchange.InspectPmmExport(reopened.Session!).Issues, i => i.Code == "physics-backend");
 
             await Switch(reopenedApi, WorkspacePhysicsBackend.Bullet);

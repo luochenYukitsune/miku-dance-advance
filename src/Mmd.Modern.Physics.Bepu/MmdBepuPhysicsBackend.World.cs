@@ -198,7 +198,7 @@ public sealed partial class MmdBepuPhysicsBackend
             joint.A.Joints.Add(joint);
             joint.B.Joints.Add(joint);
             if (PhysicsJointDefinition.HasNegativeSpringStiffness(definition.Type, definition.LinearSpring, definition.AngularSpring))
-                Report("Negative stiffness on PMX spring joints is ignored by BepuMmd. Select Bullet to apply signed spring coefficients.");
+                Report("Negative stiffness drives active PMX spring axes away from equilibrium. Wide or open limits can allow large excursions. Extreme motor speeds are capped to protect floating-point computations.");
             PmxBepuExtendedConstraint.ReportDifferences(definition, Report);
             return joints.Add(joint);
         }
