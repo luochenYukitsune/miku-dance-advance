@@ -7,9 +7,15 @@ using BepuUtilities.Memory;
 
 namespace Mmd.Modern.Physics.Bepu;
 
+internal interface IContactSolveCounters
+{
+    int CachedSolveCalls { get; }
+    int FallbackSolveCalls { get; }
+}
+
 // The scalar definitions and SIMD helpers refer to BEPUphysics 2.4.0's Apache-2.0 contact solver.
 // Preserve the order of the original inequalities, impulse updates, and inverse-mass additions.
-internal sealed class CachedConvexContact<TPrestep, TImpulses, TFunctions> : TwoBodyContactTypeProcessor<TPrestep, TImpulses, TFunctions>, IDisposable
+internal sealed class CachedConvexContact<TPrestep, TImpulses, TFunctions> : TwoBodyContactTypeProcessor<TPrestep, TImpulses, TFunctions>, IContactSolveCounters, IDisposable
     where TPrestep : unmanaged, ITwoBodyConvexContactPrestep<TPrestep>
     where TImpulses : unmanaged, IConvexContactAccumulatedImpulses<TImpulses>
     where TFunctions : unmanaged, ITwoBodyConstraintFunctions<TPrestep, TImpulses>
@@ -38,17 +44,22 @@ internal sealed class CachedConvexContact<TPrestep, TImpulses, TFunctions> : Two
     private readonly BufferPool pool;
     private readonly TypeProcessor original;
     private readonly Solver solver;
+    private readonly MmdBepuPhysicsBackend.RestitutionContacts? restitution;
     private Buffer<BatchRange> ranges;
     private Buffer<Bundle> bundles;
     private Buffer<Point> points;
     private static int ContactCount => default(TPrestep).ContactCount;
-    private int rangeCount, cursor, ownerThread;
+    private int rangeCount, cursor, ownerThread, cachedSolveCalls, fallbackSolveCalls;
 
-    private CachedConvexContact(Simulation simulation, TypeProcessor original)
+    public int CachedSolveCalls => Volatile.Read(ref cachedSolveCalls);
+    public int FallbackSolveCalls => Volatile.Read(ref fallbackSolveCalls);
+
+    private CachedConvexContact(Simulation simulation, TypeProcessor original, MmdBepuPhysicsBackend.RestitutionContacts? restitution)
     {
         solver = simulation.Solver;
         pool = simulation.BufferPool;
         this.original = original;
+        this.restitution = restitution;
     }
 
     private void Reserve<T>(ref Buffer<T> buffer, int count) where T : unmanaged
@@ -85,12 +96,13 @@ internal sealed class CachedConvexContact<TPrestep, TImpulses, TFunctions> : Two
         Reserve(ref points, checked(used * ContactCount));
     }
 
-    internal static IDisposable? Install(Simulation simulation, int typeId, Type expectedProcessor)
+    internal static CachedConvexContact<TPrestep, TImpulses, TFunctions>? Install(Simulation simulation, int typeId, Type expectedProcessor,
+        MmdBepuPhysicsBackend.RestitutionContacts? restitution = null)
     {
         var solver = simulation.Solver;
         var original = solver.TypeProcessors[typeId];
         if (original.GetType() != expectedProcessor) return null;
-        var cached = new CachedConvexContact<TPrestep, TImpulses, TFunctions>(simulation, original);
+        var cached = new CachedConvexContact<TPrestep, TImpulses, TFunctions>(simulation, original, restitution);
         cached.Initialize(typeId);
         solver.SubstepStarted += cached.BeginSubstep;
         solver.TypeProcessors[typeId] = cached;
@@ -108,18 +120,20 @@ internal sealed class CachedConvexContact<TPrestep, TImpulses, TFunctions> : Two
 
     public override void Solve(ref TypeBatch batch, Bodies bodies, float dt, float inverseDt, int first, int end)
     {
-        if (ownerThread != Environment.CurrentManagedThreadId || first != 0 || end != batch.BundleCount || rangeCount == 0)
+        if (ownerThread != Environment.CurrentManagedThreadId || first != 0 || end != batch.BundleCount || rangeCount == 0
+            || ranges[cursor].BufferId != batch.PrestepData.Id || ranges[cursor].Count != end)
         {
-            base.Solve(ref batch, bodies, dt, inverseDt, first, end);
+            // A fallback batch, split dispatch, or unexpected enumeration avoids the cached geometry buffers.
+            // When restitution impacts are active this step, run the inline path so rebound bias stays separated from depth.
+            Interlocked.Increment(ref fallbackSolveCalls);
+            if (restitution is { HasImpacts: true })
+                SolveUncached(ref batch, bodies, dt, inverseDt, first, end);
+            else
+                base.Solve(ref batch, bodies, dt, inverseDt, first, end);
             return;
         }
         ref var range = ref ranges[cursor];
-        if (range.BufferId != batch.PrestepData.Id || range.Count != end)
-        {
-            // A fallback batch, split dispatch, or unexpected enumeration uses BEPU's original kernel.
-            base.Solve(ref batch, bodies, dt, inverseDt, first, end);
-            return;
-        }
+        Interlocked.Increment(ref cachedSolveCalls);
         cursor = cursor + 1 == rangeCount ? 0 : cursor + 1;
         int offset = range.Offset;
         bool prepare = !range.Prepared;
@@ -135,7 +149,31 @@ internal sealed class CachedConvexContact<TPrestep, TImpulses, TFunctions> : Two
             ref var velocityIndices = ref indices[i];
             bodies.GatherState<AccessNoPose>(velocityIndices.IndexA, true, out _, out _, out var a, out var inertiaA);
             bodies.GatherState<AccessNoPose>(velocityIndices.IndexB, true, out _, out _, out var b, out var inertiaB);
-            if (prepare) Prepare(ref geometry, manifold, ref prestep, inertiaA, inertiaB, dt, inverseDt);
+            if (prepare)
+            {
+                int laneCount = Math.Min(Vector<float>.Count, batch.ConstraintCount - i * Vector<float>.Count);
+                Prepare(ref geometry, manifold, ref prestep, inertiaA, inertiaB, dt, inverseDt, bodies, in velocityIndices, laneCount, restitution);
+            }
+            Iterate(geometry, manifold, inertiaA, inertiaB, ref impulses[i], ref a, ref b);
+            bodies.ScatterVelocities<AccessNoPose>(ref a, ref velocityIndices.IndexA);
+            bodies.ScatterVelocities<AccessNoPose>(ref b, ref velocityIndices.IndexB);
+        }
+    }
+
+    private void SolveUncached(ref TypeBatch batch, Bodies bodies, float dt, float inverseDt, int first, int end)
+    {
+        var presteps = batch.PrestepData.As<TPrestep>();
+        var impulses = batch.AccumulatedImpulses.As<TImpulses>();
+        var indices = batch.BodyReferences.As<TwoBodyReferences>();
+        Span<Point> manifold = stackalloc Point[ContactCount];
+        for (int i = first; i < end; i++)
+        {
+            Bundle geometry = default;
+            ref var velocityIndices = ref indices[i];
+            bodies.GatherState<AccessNoPose>(velocityIndices.IndexA, true, out _, out _, out var a, out var inertiaA);
+            bodies.GatherState<AccessNoPose>(velocityIndices.IndexB, true, out _, out _, out var b, out var inertiaB);
+            int laneCount = Math.Min(Vector<float>.Count, batch.ConstraintCount - i * Vector<float>.Count);
+            Prepare(ref geometry, manifold, ref presteps[i], inertiaA, inertiaB, dt, inverseDt, bodies, in velocityIndices, laneCount, restitution);
             Iterate(geometry, manifold, inertiaA, inertiaB, ref impulses[i], ref a, ref b);
             bodies.ScatterVelocities<AccessNoPose>(ref a, ref velocityIndices.IndexA);
             bodies.ScatterVelocities<AccessNoPose>(ref b, ref velocityIndices.IndexB);
@@ -153,15 +191,50 @@ internal sealed class CachedConvexContact<TPrestep, TImpulses, TFunctions> : Two
         point.Bias = Vector.Min(contact.Depth * inverseDt, Vector.Min(contact.Depth * recovery, maxRecovery));
     }
 
-    private static void Prepare(ref Bundle g, Span<Point> points, ref TPrestep p, in BodyInertiaWide a, in BodyInertiaWide b, float dt, float inverseDt)
+    private static void Prepare(ref Bundle g, Span<Point> points, ref TPrestep p, in BodyInertiaWide a, in BodyInertiaWide b,
+        float dt, float inverseDt, Bodies bodies, in TwoBodyReferences velocityIndices, int laneCount,
+        MmdBepuPhysicsBackend.RestitutionContacts? restitution)
     {
         ref var material = ref p.GetMaterialProperties(ref p);
         ref var normal = ref p.GetNormal(ref p);
         ref var centerB = ref p.GetOffsetB(ref p);
         g.Normal = normal;
         SpringSettingsWide.ComputeSpringiness(material.SpringSettings, dt, out var recovery, out var massScale, out g.Softness);
+        int reboundMask = 0;
+        Span<MmdBepuPhysicsBackend.RestitutionContacts.ReboundSpeeds> laneRebounds =
+            stackalloc MmdBepuPhysicsBackend.RestitutionContacts.ReboundSpeeds[Vector<float>.Count];
+        if (restitution is { HasImpacts: true })
+        {
+            for (int lane = 0; lane < laneCount; lane++)
+            {
+                int indexA = velocityIndices.IndexA[lane] & Bodies.BodyReferenceMask;
+                int indexB = velocityIndices.IndexB[lane] & Bodies.BodyReferenceMask;
+                int handleA = bodies.ActiveSet.IndexToHandle[indexA].Value;
+                int handleB = bodies.ActiveSet.IndexToHandle[indexB].Value;
+                if (!restitution.TryGetImpact(handleA, handleB, out var speeds)) continue;
+                laneRebounds[lane] = speeds;
+                reboundMask |= 1 << lane;
+                GatherScatter.Get(ref massScale, lane) = 1f;
+                GatherScatter.Get(ref g.Softness, lane) = 0f;
+            }
+        }
         for (int index = 0; index < ContactCount; index++)
             PreparePoint(ref points[index], p.GetContact(ref p, index), centerB, normal, a, b, massScale, recovery, material.MaximumRecoveryVelocity, inverseDt);
+        if (reboundMask != 0)
+        {
+            for (int lane = 0; lane < laneCount; lane++)
+            {
+                if ((reboundMask & (1 << lane)) == 0) continue;
+                var speeds = laneRebounds[lane];
+                for (int index = 0; index < ContactCount; index++)
+                {
+                    float speed = speeds[index];
+                    if (speed <= 0 || p.GetContact(ref p, index).Depth[lane] < 0) continue;
+                    ref float bias = ref GatherScatter.Get(ref points[index].Bias, lane);
+                    if (speed > bias) bias = speed;
+                }
+            }
+        }
         ref var first = ref p.GetContact(ref p, 0);
         var frictionCenter = first.OffsetA;
         if (ContactCount == 1)
@@ -247,15 +320,18 @@ internal sealed class CachedContacts : IDisposable
 {
     private readonly IDisposable?[] processors = new IDisposable?[4];
 
-    internal static CachedContacts Install(Simulation simulation)
+    internal int CachedSolveCalls => processors.Sum(processor => (processor as IContactSolveCounters)?.CachedSolveCalls ?? 0);
+    internal int FallbackSolveCalls => processors.Sum(processor => (processor as IContactSolveCounters)?.FallbackSolveCalls ?? 0);
+
+    internal static CachedContacts Install(Simulation simulation, MmdBepuPhysicsBackend.RestitutionContacts? restitution = null)
     {
         var owned = new CachedContacts();
         try
         {
-            owned.processors[0] = CachedConvexContact<Contact1PrestepData, Contact1AccumulatedImpulses, Contact1Functions>.Install(simulation, Contact1TypeProcessor.BatchTypeId, typeof(Contact1TypeProcessor));
-            owned.processors[1] = CachedConvexContact<Contact2PrestepData, Contact2AccumulatedImpulses, Contact2Functions>.Install(simulation, Contact2TypeProcessor.BatchTypeId, typeof(Contact2TypeProcessor));
-            owned.processors[2] = CachedConvexContact<Contact3PrestepData, Contact3AccumulatedImpulses, Contact3Functions>.Install(simulation, Contact3TypeProcessor.BatchTypeId, typeof(Contact3TypeProcessor));
-            owned.processors[3] = CachedConvexContact<Contact4PrestepData, Contact4AccumulatedImpulses, Contact4Functions>.Install(simulation, Contact4TypeProcessor.BatchTypeId, typeof(Contact4TypeProcessor));
+            owned.processors[0] = CachedConvexContact<Contact1PrestepData, Contact1AccumulatedImpulses, Contact1Functions>.Install(simulation, Contact1TypeProcessor.BatchTypeId, typeof(Contact1TypeProcessor), restitution);
+            owned.processors[1] = CachedConvexContact<Contact2PrestepData, Contact2AccumulatedImpulses, Contact2Functions>.Install(simulation, Contact2TypeProcessor.BatchTypeId, typeof(Contact2TypeProcessor), restitution);
+            owned.processors[2] = CachedConvexContact<Contact3PrestepData, Contact3AccumulatedImpulses, Contact3Functions>.Install(simulation, Contact3TypeProcessor.BatchTypeId, typeof(Contact3TypeProcessor), restitution);
+            owned.processors[3] = CachedConvexContact<Contact4PrestepData, Contact4AccumulatedImpulses, Contact4Functions>.Install(simulation, Contact4TypeProcessor.BatchTypeId, typeof(Contact4TypeProcessor), restitution);
             return owned;
         }
         catch

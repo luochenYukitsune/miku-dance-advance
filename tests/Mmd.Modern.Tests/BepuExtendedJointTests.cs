@@ -1,4 +1,5 @@
 using System.Numerics;
+using System.Runtime.InteropServices;
 using Mmd.Modern.Application;
 using Mmd.Modern.Physics;
 using Mmd.Modern.Physics.Runtime;
@@ -234,6 +235,33 @@ public sealed class BepuExtendedJointTests
             world.Step(Dt);
             var pose = world.GetBodyWorldTransform(1);
             Assert.InRange(Math.Abs(MathF.Atan2(pose.M12, pose.M11) - sign * (.16f - 1.6f * Dt)), 0, 5e-6f);
+        }
+    }
+
+    [Theory]
+    [InlineData(.2f, .3f, .3f, .4f, .5f, .6f)]    // Normal elliptical swing + twist.
+    [InlineData(.2f, .01f, .5f, .2f, .3f, .4f)]   // One small span.
+    [InlineData(.2f, .01f, .01f, 0f, .2f, .2f)]   // Two small spans.
+    public void ConeWithOverflowingRelaxationKeepsAllBodyTransformsFinite(float twistSpan, float swingY, float swingZ,
+        float rx, float ry, float rz)
+    {
+        var joint = Joint(3) with
+        {
+            LinearUpper = new(.05f, 0, 0),
+            AngularLower = new(twistSpan, swingY, swingZ),
+            LinearSpring = new(.8f, .5f, 1e20f)
+        };
+        var initial = Matrix4x4.CreateRotationX(rx) * Matrix4x4.CreateRotationY(ry) * Matrix4x4.CreateRotationZ(rz);
+        using var world = Create(ProjectPhysicsBackend.BepuMmd, joint, initial);
+        for (int step = 0; step < 5; step++)
+        {
+            world.Step(Dt);
+            for (int body = 0; body < 2; body++)
+            {
+                var pose = world.GetBodyWorldTransform(body);
+                foreach (float component in MemoryMarshal.Cast<Matrix4x4, float>(new ReadOnlySpan<Matrix4x4>(in pose)))
+                    Assert.True(float.IsFinite(component), $"Non-finite transform at step {step}, body {body}.");
+            }
         }
     }
 

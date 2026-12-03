@@ -34,11 +34,12 @@ internal static partial class PmxExtendedGeometry
                 float correction = 2 * MathF.Atan2(radius, swing.W) - limit * softness;
                 if (correction > 0)
                 {
-                    // The 2.75 row uses a single power of the aspect ratio when rotating toward the ellipse normal.
+                    // The 2.75 row scales J by relaxation^2, which is equivalent to dividing the target velocity
+                    // by relaxation^2 while keeping the Jacobian unit-length and avoiding relaxation^2 overflow.
                     var normal = new Vector3(0, radial.Y * Math.Abs(spans.Z), radial.Z * Math.Abs(spans.Y));
                     normal = normal.LengthSquared() > 0 ? Vector3.Normalize(normal) : radial;
-                    var axis = Vector3.Transform(-normal, b) * (relaxation * relaxation);
-                    rows[count++] = PmxExtendedRow.Angular(axis, bias * inverseDt * correction, 0);
+                    if (TryScaleConeTarget(bias, inverseDt, correction, relaxation, out float target))
+                        rows[count++] = PmxExtendedRow.Angular(Vector3.Transform(-normal, b), target, 0);
                 }
             }
         }
@@ -47,16 +48,28 @@ internal static partial class PmxExtendedGeometry
             var twistAxis = new Vector3(twist.X, twist.Y, twist.Z);
             float sine = twistAxis.Length();
             float correction = 2 * MathF.Atan2(sine, twist.W) - spans.X * softness;
-            if (sine > 0 && correction > 0)
+            if (sine > 0 && correction > 0 && TryScaleConeTarget(bias, inverseDt, correction, relaxation, out float target))
             {
-                var axis = Vector3.Transform(-twistAxis / sine, b) * (relaxation * relaxation);
-                rows[count++] = PmxExtendedRow.Angular(axis, bias * inverseDt * correction,
+                rows[count++] = PmxExtendedRow.Angular(Vector3.Transform(-twistAxis / sine, b), target,
                     spans.X > 0 ? 0 : float.NegativeInfinity);
             }
         }
         // mmd_bullet sets the target and maximum impulse but leaves the cone motor switched off.
         // Cone damping is used only by btConeTwistConstraint::solveConstraintObsolete.
         return count;
+    }
+
+    private static bool TryScaleConeTarget(float bias, float inverseDt, float correction, float relaxation, out float target)
+    {
+        double r = relaxation;
+        double scaled = (double)bias * inverseDt * correction / (r * r);
+        if (!double.IsFinite(scaled))
+        {
+            target = 0;
+            return false;
+        }
+        target = (float)Math.Clamp(scaled, -MaxSpringSpeed, MaxSpringSpeed);
+        return true;
     }
 
     private static float EllipseRadius(Vector3 radial, Vector3 spans)
@@ -81,8 +94,9 @@ internal static partial class PmxExtendedGeometry
         {
             if (Math.Abs(y) < BulletEpsilon && Math.Abs(z) < BulletEpsilon) return 0;
             var error = Vector3.Cross(ax, bx);
-            rows[0] = PmxExtendedRow.Angular(ay, relaxation * inverseDt * Vector3.Dot(error, ay));
-            rows[1] = PmxExtendedRow.Angular(az, relaxation * inverseDt * Vector3.Dot(error, az));
+            double factor = (double)relaxation * inverseDt;
+            rows[0] = PmxExtendedRow.Angular(ay, (float)Math.Clamp(factor * Vector3.Dot(error, ay), -MaxSpringSpeed, MaxSpringSpeed));
+            rows[1] = PmxExtendedRow.Angular(az, (float)Math.Clamp(factor * Vector3.Dot(error, az), -MaxSpringSpeed, MaxSpringSpeed));
             return 2;
         }
         // In 2.75 the one-small-span branch only tests the remaining stop once there is off-plane error.
@@ -99,8 +113,8 @@ internal static partial class PmxExtendedGeometry
         if (target.LengthSquared() == 0) return 0;
         var correction = Vector3.Cross(Vector3.Normalize(target), bx);
         float magnitude = correction.Length();
-        if (magnitude == 0) return 0;
-        rows[0] = PmxExtendedRow.Angular(correction * (relaxation * relaxation / magnitude), bias * inverseDt * magnitude, 0);
+        if (magnitude == 0 || !TryScaleConeTarget(bias, inverseDt, magnitude, relaxation, out float scaledTarget)) return 0;
+        rows[0] = PmxExtendedRow.Angular(correction / magnitude, scaledTarget, 0);
         return 1;
     }
 }

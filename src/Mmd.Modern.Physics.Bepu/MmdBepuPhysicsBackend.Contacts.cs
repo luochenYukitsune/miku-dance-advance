@@ -9,7 +9,7 @@ namespace Mmd.Modern.Physics.Bepu;
 
 public sealed partial class MmdBepuPhysicsBackend
 {
-    private readonly record struct ContactMaterial(ushort GroupBit, ushort Mask, float Friction, float Restitution)
+    internal readonly record struct ContactMaterial(ushort GroupBit, ushort Mask, float Friction, float Restitution)
     {
         // Bullet's stage uses static group 1, a mask excluding that group, friction 0.5 and no bounce.
         internal static readonly ContactMaterial Ground = new(1 << 1, ushort.MaxValue ^ (1 << 1), .5f, 0);
@@ -47,7 +47,7 @@ public sealed partial class MmdBepuPhysicsBackend
             };
             // Bullet's stage uses the default static material with restitution zero.
             float coefficient = a.Restitution * b.Restitution;
-            if (coefficient > 0) restitution.Configure(owner, pair, ref manifold, coefficient, ref pairMaterial);
+            if (coefficient > 0) restitution.Configure(owner, handles, pair, ref manifold, coefficient);
             return true;
         }
 

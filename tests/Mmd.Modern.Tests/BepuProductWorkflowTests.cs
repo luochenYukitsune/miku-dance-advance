@@ -120,6 +120,22 @@ public sealed class BepuProductWorkflowTests
         }
         var second = Play();
         for (int f = 0; f < first.Length; f++) Assert.Equal(first[f], second[f]);
+
+        using var disabled = Scene(model, BepuWorkflowFixture.TurnJumpAndCrouch(), shared, physicsEnabled: false);
+        Assert.False(Assert.Single(disabled.Actors).PhysicsEnabled);
+        Guid disabledActor = Assert.Single(disabled.Actors).ObjectId;
+        SceneObjectRenderRequest[] disabledRequest = [new(disabledActor, boneIndices: [0, 1])];
+        for (int f = 1; f <= 30; f++)
+        {
+            disabled.Advance(1d / 30, Token);
+            if (f is 16 or 30)
+            {
+                var baseline = disabled.CaptureRenderSnapshot(disabledRequest).SceneInputs[disabledActor].BoneWorldMatrices;
+                Assert.Equal(first[f][0], baseline[0]);
+                Assert.True(Vector3.Distance(first[f][1].Translation, baseline[1].Translation) > .01f,
+                    $"Expected dynamic tip bone to diverge from physics-disabled baseline at frame {f}.");
+            }
+        }
     }
 
     [Theory]
@@ -211,12 +227,12 @@ public sealed class BepuProductWorkflowTests
     });
 
     private static SceneProjectSession Scene(PmxModel model, SceneMotionAsset motion, bool shared,
-        ProjectPhysicsBackend backend = ProjectPhysicsBackend.BepuMmd, bool coupled = false)
+        ProjectPhysicsBackend backend = ProjectPhysicsBackend.BepuMmd, bool coupled = false, bool physicsEnabled = true)
     {
         var layout = new SceneCompositionEditor();
         var asset = EditorProjectWorkspace.CreateModelAsset(model, Path.GetFullPath("dancer.pmx"), Token);
         var actor = layout.Add(model.Name, "dancer.pmx", ModelRole.Character, asset.Source);
-        return new(layout, new SceneLightingEditor(), [new(actor.Id, model, motion.Motion, Asset: motion)],
+        return new(layout, new SceneLightingEditor(), [new(actor.Id, model, motion.Motion, PhysicsEnabled: physicsEnabled, Asset: motion)],
             ProjectPhysicsRuntime.CreateProjectProvider(0), new() { Physics = new() { Backend = backend,
                 SharedWorld = shared, CoupledSoftBodies = coupled } }, cancellationToken: Token);
     }

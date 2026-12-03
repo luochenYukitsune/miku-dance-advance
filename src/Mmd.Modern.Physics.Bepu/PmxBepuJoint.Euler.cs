@@ -120,13 +120,43 @@ internal struct PmxEulerFunctions : ITwoBodyConstraintFunctions<PmxEulerData, Pm
         data.ScaleZ = Vector.ConditionalSelect(pole, Vector<float>.Zero, cosY);
     }
 
+    private static float NormalizeAngle(float value)
+    {
+        value %= MathF.Tau;
+        if (value < -MathF.PI) return value + MathF.Tau;
+        if (value > MathF.PI) return value - MathF.Tau;
+        return value;
+    }
+
+    private static Vector<float> AdjustToLimits(Vector<float> angle, Vector<float> lower, Vector<float> upper)
+    {
+        var outOfRange = Vector.BitwiseAnd(Vector.LessThan(lower, upper),
+            Vector.BitwiseOr(Vector.LessThan(angle, lower), Vector.GreaterThan(angle, upper)));
+        if (Vector.EqualsAll(outOfRange, Vector<int>.Zero)) return angle;
+        var result = angle;
+        for (int lane = 0; lane < Vector<float>.Count; lane++)
+        {
+            if (outOfRange[lane] == 0) continue;
+            float a = angle[lane], lo = lower[lane], hi = upper[lane];
+            if (a < lo)
+            {
+                if (NormalizeAngle(lo - a) >= Math.Abs(NormalizeAngle(hi - a)))
+                    GatherScatter.Get(ref result, lane) = a + MathF.Tau;
+            }
+            else if (Math.Abs(NormalizeAngle(a - lo)) < NormalizeAngle(a - hi))
+            {
+                GatherScatter.Get(ref result, lane) = a - MathF.Tau;
+            }
+        }
+        return result;
+    }
+
     private static void MeasureLimits(Vector<float> angle, Vector<float> scale, Vector<float> lower, Vector<float> upper,
         out Vector<float> lowerOffset, out Vector<float> upperOffset)
     {
         // Pose and axes stay fixed across all velocity iterations in one substep.
-        // Fold the angle once without changing the spring's unwrapped input or combining roundings.
-        var midpoint = (lower + upper) * .5f;
-        angle += Vector.Round((midpoint - angle) / MathF.Tau) * MathF.Tau;
+        // Match Bullet 2.75's btAdjustAngleToLimits without changing the spring's unwrapped input.
+        angle = AdjustToLimits(angle, lower, upper);
         var lowerError = lower - angle;
         lowerOffset = Vector.ConditionalSelect(Vector.Equals(lower, upper), lowerError, lowerError * scale);
         upperOffset = (upper - angle) * scale;
@@ -158,6 +188,23 @@ internal struct PmxEulerFunctions : ITwoBodyConstraintFunctions<PmxEulerData, Pm
         velocityB.Angular -= changeB;
     }
 
+    private static void ComputeSpringiness(in SpringSettingsWide spring, float dt,
+        out Vector<float> recovery, out Vector<float> massScale, out Vector<float> softness)
+    {
+        if (dt >= 1e-6f)
+        {
+            SpringSettingsWide.ComputeSpringiness(spring, dt, out recovery, out massScale, out softness);
+            return;
+        }
+        // Closed-form equivalent without 1 / (angularFrequency * dt) so tiny steps avoid Infinity * 0 = NaN.
+        var h = spring.AngularFrequency * dt;
+        var denominator = h + spring.TwiceDampingRatio;
+        var p = h * denominator;
+        recovery = spring.AngularFrequency / denominator;
+        massScale = p / (Vector<float>.One + p);
+        softness = Vector<float>.One / (Vector<float>.One + p);
+    }
+
     private static void PrepareBiases(ref PmxEulerData data, float dt, float inverseDt)
     {
         var stop = new SpringSettingsWide
@@ -165,7 +212,7 @@ internal struct PmxEulerFunctions : ITwoBodyConstraintFunctions<PmxEulerData, Pm
             AngularFrequency = new Vector<float>(PmxBepuJoint.Stop.AngularFrequency),
             TwiceDampingRatio = new Vector<float>(PmxBepuJoint.Stop.TwiceDampingRatio)
         };
-        SpringSettingsWide.ComputeSpringiness(stop, dt, out var recovery, out data.StopMassScale, out var softness);
+        ComputeSpringiness(stop, dt, out var recovery, out data.StopMassScale, out var softness);
         data.StopRetention = Vector<float>.One - softness;
         PrepareSpring(data.Spring.X, data.Angles.X, data.ScaleX, dt, ref data.ResponseX);
         PrepareSpring(data.Spring.Y, data.Angles.Y, Vector<float>.One, dt, ref data.ResponseY);
@@ -213,7 +260,7 @@ internal struct PmxEulerFunctions : ITwoBodyConstraintFunctions<PmxEulerData, Pm
             AngularFrequency = Vector.Clamp(frequency, new Vector<float>(.01f * MathF.Tau), new Vector<float>(PmxBepuJoint.Stop.AngularFrequency)),
             TwiceDampingRatio = new Vector<float>(2)
         };
-        SpringSettingsWide.ComputeSpringiness(spring, dt, out var recovery, out var massScale, out var softness);
+        ComputeSpringiness(spring, dt, out var recovery, out var massScale, out var softness);
         response.SpringTarget = -angle * scale * recovery;
         response.SpringMass = massScale * response.Mass;
         response.SpringRetention = Vector<float>.One - softness;

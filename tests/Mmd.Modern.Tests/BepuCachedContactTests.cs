@@ -8,6 +8,7 @@ using BepuPhysics.Constraints;
 using BepuPhysics.Constraints.Contact;
 using BepuUtilities;
 using BepuUtilities.Memory;
+using Mmd.Modern.Physics;
 using Mmd.Modern.Physics.Bepu;
 using Xunit;
 
@@ -42,7 +43,93 @@ public sealed class BepuCachedContactTests
         }
         Assert.All(stock.ContactCounts.Skip(1), count => Assert.True(count > 0));
         Assert.Equal(stock.ContactCounts, cached.ContactCounts);
-        if (fallbackThreshold == 2) Assert.True(usedFallback);
+        Assert.True(cached.Cache!.CachedSolveCalls > 0);
+        if (fallbackThreshold == 2)
+        {
+            Assert.True(usedFallback);
+            Assert.True(cached.Cache.FallbackSolveCalls > 0);
+        }
+    }
+
+    [Fact]
+    public void FallbackBatchRestitutionSeparatesReboundBiasFromTwistFriction()
+    {
+        const float dt = 1f / 120f;
+        var sphere = new PhysicsBodyDefinition("ball", -1, PhysicsShapeKind.Sphere, new(.5f),
+            Vector3.Zero, Vector3.Zero, 1, 0, 0, 1, 1, 0, ushort.MaxValue, PhysicsBodyMode.Dynamic);
+        var floor = new PhysicsBodyDefinition("slab", -1, PhysicsShapeKind.Box, new(6, 1, 1),
+            new(0, -1f, 0), Vector3.Zero, 1_000_000f, 0, 0, 1, 1, 0, ushort.MaxValue, PhysicsBodyMode.Dynamic);
+        var pool = new BufferPool();
+        try
+        {
+            var handles = new List<MmdBepuPhysicsBackend.HandleSlot>();
+            var restitution = new MmdBepuPhysicsBackend.RestitutionContacts();
+            using var simulation = BepuPhysics.Simulation.Create(pool, new RestitutionProbeCallbacks(handles, restitution),
+                new InertialPose(), new SolveDescription(10, 1, fallbackBatchThreshold: 1));
+            using var cached = CachedContacts.Install(simulation, restitution);
+            var ballShape = simulation.Shapes.Add(new Sphere(.5f));
+            var floorShape = simulation.Shapes.Add(new Box(12, 2, 2));
+            var ballInertia = new Sphere(.5f).ComputeInertia(1);
+            var floorInertia = new Box(12, 2, 2).ComputeInertia(1_000_000f);
+            var ballMaterial = new MmdBepuPhysicsBackend.ContactMaterial(sphere);
+            var floorMaterial = new MmdBepuPhysicsBackend.ContactMaterial(floor);
+            // Two symmetric spinning balls sharing one dynamic slab force batch 1 to cross fallbackThreshold = 1.
+            var floorHandle = simulation.Bodies.Add(BodyDescription.CreateDynamic(new Vector3(0, -1f, 0),
+                floorInertia, floorShape, -1f));
+            var bodyHandles = new List<BodyHandle>();
+            foreach (float x in new[] { -3f, 3f })
+            {
+                var ballHandle = simulation.Bodies.Add(BodyDescription.CreateDynamic(new Vector3(x, .5f, 0),
+                    new BodyVelocity(new(0, -10, 0), new(0, 10, 0)), ballInertia, ballShape, -1f));
+                while (handles.Count <= Math.Max(floorHandle.Value, ballHandle.Value)) handles.Add(default);
+                handles[ballHandle.Value] = new(null, ballMaterial);
+                bodyHandles.Add(ballHandle);
+            }
+            handles[floorHandle.Value] = new(null, floorMaterial);
+            restitution.BeginStep(dt, Vector3.Zero);
+            simulation.Timestep(dt);
+            Assert.True(cached.CachedSolveCalls > 0);
+            Assert.True(cached.FallbackSolveCalls > 0);
+            foreach (var handle in bodyHandles)
+            {
+                var body = simulation.Bodies.GetBodyReference(handle);
+                Assert.InRange((body.Pose.Position.Y - .5f) / dt, 9.95f, 10.05f);
+                Assert.InRange(body.Velocity.Angular.Y, 9.95f, 10.05f);
+            }
+        }
+        finally { pool.Clear(); }
+    }
+
+    private struct RestitutionProbeCallbacks(List<MmdBepuPhysicsBackend.HandleSlot> handles, MmdBepuPhysicsBackend.RestitutionContacts restitution) : INarrowPhaseCallbacks
+    {
+        private Simulation owner = null!;
+        public void Initialize(Simulation simulation) => owner = simulation;
+        public void Dispose() { }
+        public bool AllowContactGeneration(int workerIndex, CollidableReference a, CollidableReference b, ref float margin)
+            => a.Mobility == CollidableMobility.Dynamic || b.Mobility == CollidableMobility.Dynamic;
+        public bool AllowContactGeneration(int workerIndex, CollidablePair pair, int childA, int childB) => true;
+        public bool ConfigureContactManifold<TManifold>(int workerIndex, CollidablePair pair, ref TManifold manifold, out PairMaterialProperties material)
+            where TManifold : unmanaged, IContactManifold<TManifold>
+        {
+            var a = handles[pair.A.BodyHandle.Value].Material;
+            var b = handles[pair.B.BodyHandle.Value].Material;
+            material = new PairMaterialProperties(a.Friction * b.Friction, 10, new SpringSettings(60, 1));
+            float coeff = a.Restitution * b.Restitution;
+            if (coeff > 0) restitution.Configure(owner, handles, pair, ref manifold, coeff);
+            return true;
+        }
+        public bool ConfigureContactManifold(int workerIndex, CollidablePair pair, int childA, int childB, ref ConvexContactManifold manifold) => true;
+    }
+
+    private struct InertialPose : IPoseIntegratorCallbacks
+    {
+        public AngularIntegrationMode AngularIntegrationMode => AngularIntegrationMode.Nonconserving;
+        public bool AllowSubstepsForUnconstrainedBodies => false;
+        public bool IntegrateVelocityForKinematics => false;
+        public void Initialize(Simulation simulation) { }
+        public void PrepareForIntegration(float dt) { }
+        public void IntegrateVelocity(Vector<int> indices, Vector3Wide position, QuaternionWide orientation, BodyInertiaWide inertia,
+            Vector<int> mask, int worker, Vector<float> dt, ref BodyVelocityWide velocity) { }
     }
 
     [Fact]

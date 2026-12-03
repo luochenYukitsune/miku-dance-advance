@@ -44,7 +44,7 @@ internal static partial class PmxExtendedGeometry
         var by = new Vector3(basisB.M21, basisB.M22, basisB.M23);
         var bz = new Vector3(basisB.M31, basisB.M32, basisB.M33);
         var middle = Vector3.Cross(az, bx);
-        float cosY = middle.Length(), sinY = Math.Clamp(Vector3.Dot(bx, az), -1, 1);
+        float cosY = middle.Length(), sinY = Vector3.Dot(bx, az);
         // At a pole only the combined roll/yaw is observable. Use the same finite
         // representative as the other PMX Euler rows: roll carries the error, yaw is free.
         bool pole = cosY < 1e-5f;
@@ -52,7 +52,7 @@ internal static partial class PmxExtendedGeometry
         var angles = new Vector3(
             pole ? MathF.Atan2(MathF.CopySign(1, sinY) * Vector3.Dot(by, ax), Vector3.Dot(by, ay))
                  : MathF.Atan2(-Vector3.Dot(by, az), Vector3.Dot(bz, az)),
-            MathF.Asin(sinY), pole ? 0 : MathF.Atan2(-Vector3.Dot(bx, ay), Vector3.Dot(bx, ax)));
+            MathF.Atan2(sinY, cosY), pole ? 0 : MathF.Atan2(-Vector3.Dot(bx, ay), Vector3.Dot(bx, ax)));
         for (int i = 0; i < 3; i++)
         {
             float stiffness = joint.AngularSpring[i];

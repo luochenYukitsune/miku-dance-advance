@@ -10,7 +10,7 @@ import re
 import shutil
 import statistics
 import subprocess
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 
 HERE = Path(__file__).resolve().parent
@@ -79,14 +79,17 @@ def prepare(args):
 
 
 def utc_ticks(timestamp):
-    # DateTimeOffset's seventh fractional digit represents 100 ns; datetime stores six.
-    date = datetime.fromisoformat(timestamp.replace("Z", "+00:00"))
-    if date.tzinfo is None:
-        raise ValueError("Missing offset in PerfBench's UTC measurement window.")
+    # DateTimeOffset's seventh fractional digit represents 100 ns; Python 3.9/3.10 fromisoformat rejects Z and >6 digits.
+    match = re.fullmatch(r"(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d+))?(Z|[+-]\d{2}:\d{2})", timestamp)
+    if not match:
+        raise ValueError(f"Unsupported ISO-8601 timestamp with offset: {timestamp!r}")
+    prefix, fraction, offset = match.groups()
+    padded = (fraction or "").ljust(7, "0")
+    normalized = f"{prefix}.{padded[:6]}{'+00:00' if offset == 'Z' else offset}"
+    date = datetime.fromisoformat(normalized)
     delta = date.astimezone(timezone.utc) - datetime(1, 1, 1, tzinfo=timezone.utc)
-    fraction = re.search(r"\.(\d+)", timestamp)
-    last = int((fraction[1] + "0000000")[6]) if fraction else 0
-    return (delta.days * 86400 + delta.seconds) * 10000000 + delta.microseconds * 10 + last
+    micros = delta // timedelta(microseconds=1)
+    return micros * 10 + int(padded[6])
 
 
 def percentile(values, p):

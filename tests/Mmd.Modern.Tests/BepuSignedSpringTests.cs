@@ -282,6 +282,79 @@ public sealed class BepuSignedSpringTests
         Assert.True(Angle(b.GetBodyWorldTransform(1)) < .18f);
     }
 
+    [Fact]
+    public void EulerLimitsFollowBulletBoundaryWrappingAtMinusThreeRadians()
+    {
+        var joint = Free with { Type = 1, AngularLower = new(2.7f, 0, 0), AngularUpper = new(3.0f, 0, 0) };
+        static float XAngle(Matrix4x4 pose) => MathF.Atan2(-pose.M23, pose.M33);
+        float StepWithX(bool bullet, float rx)
+        {
+            using var world = bullet ? new BulletCharacterPhysicsBackend(Vector3.Zero, groundY: null)
+                                     : (ICharacterPhysicsMutableBackend)new MmdBepuPhysicsBackend(Vector3.Zero, groundY: null);
+            world.Initialize(new([], [], []), []);
+            var body = new PhysicsBodyDefinition("sphere", -1, PhysicsShapeKind.Sphere, new(Radius), Vector3.Zero,
+                Vector3.Zero, Mass, 0, 0, 0, 0, 0, 0, PhysicsBodyMode.Dynamic);
+            world.AddBody(body with { Mode = PhysicsBodyMode.Kinematic }, Matrix4x4.Identity);
+            world.AddBody(body, Matrix4x4.CreateRotationX(-rx));
+            world.AddJoint(joint, Matrix4x4.Identity, Matrix4x4.Identity);
+            world.Step(Dt);
+            return XAngle(world.GetBodyWorldTransform(1));
+        }
+        float expectedOut = StepWithX(true, -3f);
+        float actualOut = StepWithX(false, -3f);
+        Assert.InRange(expectedOut, -2.9f, 2.7f);
+        Assert.InRange(actualOut, -2.9f, 2.7f);
+        float inRange = StepWithX(false, 2.85f);
+        Near(2.85f, inRange, 1e-6f);
+    }
+
+    [Fact]
+    public void TinySubstepWithWeakPositiveAngularSpringRemainsFinite()
+    {
+        var joint = Free with { Type = 1, AngularSpring = new(0, 0, 1e-6f) };
+        using var world = Create(false, joint, Vector3.Zero, .2f);
+        for (int step = 0; step < 3; step++)
+        {
+            world.Step(1.2e-38f);
+            for (int body = 0; body < 2; body++)
+            {
+                var pose = world.GetBodyWorldTransform(body);
+                foreach (float component in MemoryMarshal.Cast<Matrix4x4, float>(new ReadOnlySpan<Matrix4x4>(in pose)))
+                    Assert.True(float.IsFinite(component), $"Non-finite transform at step {step}, body {body}.");
+            }
+        }
+        Assert.Throws<ArgumentOutOfRangeException>(() => world.Step(1e-40f));
+    }
+
+    [Fact]
+    public void SignedSpringNearPitchPoleUsesAtan2ConsistencyWithLimits()
+    {
+        const float yAngle = MathF.PI / 2f - .00010f;
+        float StepWithY(float stiffness)
+        {
+            var joint = Free with
+            {
+                AngularLower = new(1, MathF.PI / 2f - .00015f, 1),
+                AngularUpper = new(-1, MathF.PI / 2f - .00005f, -1),
+                AngularSpring = new(0, stiffness, 0)
+            };
+            using var world = new MmdBepuPhysicsBackend(Vector3.Zero, groundY: null);
+            world.Initialize(new([], [], []), []);
+            var body = new PhysicsBodyDefinition("sphere", -1, PhysicsShapeKind.Sphere, new(Radius), Vector3.Zero,
+                Vector3.Zero, Mass, 0, 0, 0, 0, 0, 0, PhysicsBodyMode.Dynamic);
+            world.AddBody(body with { Mode = PhysicsBodyMode.Kinematic }, Matrix4x4.Identity);
+            world.AddBody(body, Matrix4x4.CreateRotationY(-yAngle));
+            world.AddJoint(joint, Matrix4x4.Identity, Matrix4x4.Identity);
+            world.Step(Dt);
+            var pose = world.GetBodyWorldTransform(1);
+            return MathF.Atan2(pose.M13, MathF.Sqrt(pose.M11 * pose.M11 + pose.M12 * pose.M12));
+        }
+        float outward = StepWithY(-.05f);
+        float inward = StepWithY(.05f);
+        Assert.True(outward > yAngle, $"Expected negative spring inside limits to push outward from {yAngle}, got {outward}.");
+        Assert.True(inward < yAngle, $"Expected positive spring inside limits to pull inward from {yAngle}, got {inward}.");
+    }
+
     private static ICharacterPhysicsMutableBackend Create(bool bullet, PhysicsJointDefinition joint, Vector3 translation, float angle)
     {
         ICharacterPhysicsMutableBackend world = bullet ? new BulletCharacterPhysicsBackend(Vector3.Zero, groundY: null)

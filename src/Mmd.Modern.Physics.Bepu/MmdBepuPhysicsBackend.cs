@@ -120,7 +120,7 @@ public sealed partial class MmdBepuPhysicsBackend : ICharacterPhysicsMutableBack
     public void Step(float stepSeconds)
     {
         var current = RequireWorld();
-        if (!float.IsFinite(stepSeconds) || stepSeconds <= 0 || stepSeconds > 1f / 15)
+        if (!float.IsFinite(stepSeconds) || stepSeconds <= 0 || stepSeconds > 1f / 15 || !float.IsFinite(1f / stepSeconds))
             throw new ArgumentOutOfRangeException(nameof(stepSeconds));
         current.Step(stepSeconds, gravity);
     }

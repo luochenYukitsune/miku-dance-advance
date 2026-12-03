@@ -8,7 +8,7 @@ namespace Mmd.Modern.Physics.Bepu;
 
 public sealed partial class MmdBepuPhysicsBackend
 {
-    private sealed class BodySlot(PhysicsBodyDefinition definition, BodyHandle handle, TypedIndex shape, BodyInertia inertia)
+    internal sealed class BodySlot(PhysicsBodyDefinition definition, BodyHandle handle, TypedIndex shape, BodyInertia inertia)
     {
         public readonly PhysicsBodyDefinition Definition = definition;
         public readonly BodyHandle Handle = handle;
@@ -31,7 +31,7 @@ public sealed partial class MmdBepuPhysicsBackend
         public float DampingSeconds, LinearDecay, AngularDecay;
     }
 
-    private sealed class JointSlot(PhysicsJointDefinition definition, BodySlot a, BodySlot b, Matrix4x4 frameA, Matrix4x4 frameB)
+    internal sealed class JointSlot(PhysicsJointDefinition definition, BodySlot a, BodySlot b, Matrix4x4 frameA, Matrix4x4 frameB)
     {
         public readonly PhysicsJointDefinition Definition = definition;
         public readonly BodySlot A = a, B = b;
@@ -72,7 +72,7 @@ public sealed partial class MmdBepuPhysicsBackend
     }
 
     // BEPU recycles body handles. Both callbacks and iteration use the same handle table.
-    private readonly record struct HandleSlot(BodySlot? Body, ContactMaterial Material);
+    internal readonly record struct HandleSlot(BodySlot? Body, ContactMaterial Material);
 
     private sealed class World : IDisposable
     {
@@ -98,7 +98,7 @@ public sealed partial class MmdBepuPhysicsBackend
             try
             {
                 simulation = Simulation.Create(pool, new Contacts(handles, restitution), new PoseIntegration(), new SolveDescription(10, 1));
-                cachedContacts = CachedContacts.Install(simulation);
+                cachedContacts = CachedContacts.Install(simulation, restitution);
                 PmxBepuJoint.Register(simulation);
                 simulation.Solver.Register<PmxBepuExtendedConstraint>();
                 if (groundY is float y)

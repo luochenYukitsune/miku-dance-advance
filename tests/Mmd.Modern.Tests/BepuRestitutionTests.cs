@@ -216,4 +216,55 @@ public sealed class BepuRestitutionTests
             Assert.InRange((world.GetBodyWorldTransform(0).M42 - .5f) / Dt, 5.99f, 6.01f);
         }
     }
+
+    [Fact]
+    public void DampedGravityThresholdDistinguishesRestingContactFromSlowImpact()
+    {
+        const float step = 1f / 16f, gravity = -16f, damping = .99f;
+        foreach (float speed in new[] { 0f, .25f })
+        {
+            var ball = Sphere(new(0, .5f, 0), 1) with { LinearDamping = damping };
+            var floor = Sphere(new(0, -.5f, 0), 1) with { Shape = PhysicsShapeKind.Box, Mode = PhysicsBodyMode.Kinematic };
+            using var world = World(ProjectPhysicsBackend.BepuMmd, ball, floor);
+            world.SetGravity(new(0, gravity, 0));
+            if (speed > 0) world.ApplyImpulse(0, new(0, -speed, 0), Vector3.Zero);
+            world.Step(step);
+            float y = world.GetBodyWorldTransform(0).M42;
+            if (speed == 0) Assert.InRange(y, .4999f, .5001f);
+            else Assert.True(y > .5f, $"Expected damped slow impact to rebound above 0.5, got {y}.");
+        }
+    }
+
+    [Fact]
+    public void GapFrameClearsTouchingSoLaterInwardImpulseRebounds()
+    {
+        var ball = Sphere(new(0, .5f, 0), 1);
+        var floor = Sphere(new(0, -.5f, 0), 1) with { Shape = PhysicsShapeKind.Box, Mode = PhysicsBodyMode.Kinematic };
+        using var world = World(ProjectPhysicsBackend.BepuMmd, ball, floor);
+        world.ApplyImpulse(0, new(0, .24f, 0), Vector3.Zero);
+        world.Step(Dt);
+        world.ApplyImpulse(0, new(0, -.84f, 0), Vector3.Zero);
+        world.Step(Dt);
+        float y2 = world.GetBodyWorldTransform(0).M42;
+        world.Step(Dt);
+        float velocityY = (world.GetBodyWorldTransform(0).M42 - y2) / Dt;
+        Assert.InRange(velocityY, .58f, .62f);
+    }
+
+    [Fact]
+    public void SpinningRoughSpherePreservesAngularVelocityOnZeroPenetrationRebound()
+    {
+        foreach (var solver in Solvers)
+        {
+            var ball = Sphere(new(0, .5f, 0), 1) with { Friction = 1 };
+            var floor = Sphere(new(0, -.5f, 0), 1) with { Shape = PhysicsShapeKind.Box, Mode = PhysicsBodyMode.Kinematic, Friction = 1 };
+            using var world = World(solver, ball, floor);
+            world.ApplyImpulse(0, new(0, -10, 0), new(0, 1, 0));
+            world.Step(Dt);
+            var pose = world.GetBodyWorldTransform(0);
+            Assert.InRange((pose.M42 - .5f) / Dt, 9.95f, 10.05f);
+            float spinAngle = MathF.Atan2(-pose.M13, pose.M11);
+            Assert.InRange(spinAngle / Dt, 9.95f, 10.05f);
+        }
+    }
 }
