@@ -7,11 +7,11 @@
     "en": "Honkai: Star Rail",
     "ja": "崩壊：スターレイル"
   },
-  "description": "《崩坏：星穹铁道》渲染风格：包含普通 PMX 三渲二明暗、灰度 FaceSDF、Star 头发高光与 Body 切线 MatCap/边缘光材质。",
+  "description": "《崩坏：星穹铁道》渲染风格：包含普通 PMX 三渲二明暗、弱化面部阴影与受光球面高光、GrayRed/Alpha FaceSDF、Star 头发高光、Body 切线 MatCap/边缘光，以及分区 LightMap 冷暖色表。",
   "localizedDescriptions": {
-    "zh-CN": "《崩坏：星穹铁道》渲染风格：包含普通 PMX 三渲二明暗、灰度 FaceSDF、Star 头发高光与 Body 切线 MatCap/边缘光材质。",
-    "en": "Honkai: Star Rail stylized rendering: ordinary PMX cel shading, GrayRed FaceSDF, Star hair highlight, and StarMcBody tangent MatCap/rim.",
-    "ja": "崩壊：スターレイルスタイル描画：通常PMXトゥーンシェーディング、GrayRed FaceSDF、Star髪ハイライト、StarMcBody接線MatCap・リムライトに対応。"
+    "zh-CN": "《崩坏：星穹铁道》渲染风格：包含普通 PMX 三渲二明暗、弱化面部阴影与受光球面高光、GrayRed/Alpha FaceSDF、Star 头发高光、Body 切线 MatCap/边缘光，以及分区 LightMap 冷暖色表。",
+    "en": "Honkai: Star Rail stylized rendering: ordinary PMX cel shading with softened face shadows and lit specular/toon separation, GrayRed/Alpha FaceSDF, Star hair highlight, StarMcBody tangent MatCap/rim, and partitioned LightMap cool/warm ramp.",
+    "ja": "崩壊：スターレイルスタイル描画：通常PMXトゥーンシェーディング（顔の柔らかな陰影・冷暖色調・ハイライト強化）、GrayRed/Alpha FaceSDF、Star髪ハイライト、StarMcBody接線MatCap・リムライト、分区LightMap冷暖ランプに対応。"
   },
   "author": "MDA",
   "version": "1.0.0",

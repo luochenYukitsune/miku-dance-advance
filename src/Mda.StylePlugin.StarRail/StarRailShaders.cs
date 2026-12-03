@@ -8,6 +8,7 @@ internal static class StarRailShaders
     public const string FaceSdfModuleId = "face-sdf";
     public const string HairModuleId = "hair";
     public const string BodyModuleId = "body";
+    public const string LightmapRampModuleId = "lightmap-ramp";
 
     private const string StarRailLightHelper = """
         float StarRailLightResponse(float nDotL, float visibility) {
@@ -39,6 +40,65 @@ internal static class StarRailShaders
         float3 MdaStyleSpecular(SurfaceOutput v, float3 n, float3 h, float3 l, float3 baseColor) {
             return StarRailAuthoredSpecular(n, h);
         }
+        float4 MdaStylePrimarySurfacePost(SurfaceOutput v, float4 color) {
+            if (StylizedGradeParams.z <= 0 || StylizedShadeParams.x <= 0) return color;
+            float3 n = normalize(v.Normal);
+            float3 l = IncomingLight.xyz;
+            float c = MdaStyleLightResponse(v, n, l, 1);
+            if (StylizedExtraParams.x > 0) {
+                float vis = MdaPrimaryShadowVisibility(v);
+                c *= lerp(1, smoothstep(.42, .58, vis), StylizedExtraParams.x);
+            }
+            if (StylizedShadeParams.w > .5) {
+                float3 faceBase = saturate(MdaComputeBaseColor(v, false));
+                float vMax = max(faceBase.r, max(faceBase.g, faceBase.b));
+                float gain = StylizedGradeParams.z;
+                float gradedVal = vMax > 1e-4 ? (vMax * gain / (1 + (gain - 1) * vMax)) : 0;
+                float3 faceLit = vMax > 1e-4 ? faceBase * (gradedVal / vMax) : faceBase;
+                float3 faceSoftFloor = faceLit * float3(.86, .84, .83);
+                color.rgb = saturate(lerp(color.rgb, max(color.rgb, faceSoftFloor), .35));
+                return color;
+            }
+            float toonPeak = max(ToonShadowColor.r, max(ToonShadowColor.g, ToonShadowColor.b));
+            if (toonPeak > 1e-4) {
+                float3 toonHue = saturate(ToonShadowColor.rgb / toonPeak);
+                float warmSkin = saturate((toonHue.r - toonHue.b - .025) / .06);
+                float3 warmSkinLift = float3(1.16, 1.03, .95);
+                float3 coolClothShift = pow(max(toonHue, 1e-4), 2.10) * float3(.86, .91, 1.07);
+                float3 targetShift = lerp(coolClothShift, warmSkinLift, warmSkin);
+                float shadowWeight = (1 - c) * StylizedShadeParams.x;
+                color.rgb = saturate(color.rgb * lerp(float3(1, 1, 1), targetShift, saturate(shadowWeight * .94)));
+            }
+            if (Options.y == 2) {
+                float3 sph = max(MorphSphere(SphereMap.Sample(SelectedSampler, MdaGetSphereUv(v)).rgb, true), 0);
+                float sphLuma = dot(sph, float3(.2126, .7152, .0722));
+                if (sphLuma > .015) {
+                    float celGain = lerp(.45, 1.25, smoothstep(.08, .38, sphLuma));
+                    float litGate = smoothstep(.15, .62, c);
+                    float3 toEye = EyePosition.xyz - v.WorldPosition;
+                    float eyeLen2 = dot(toEye, toEye);
+                    float3 view = eyeLen2 > 1e-8 ? toEye * rsqrt(eyeLen2) : float3(0, 0, -1);
+                    float3 halfSum = l + view;
+                    float halfLen2 = dot(halfSum, halfSum);
+                    float3 halfVec = halfLen2 > 1e-8 ? halfSum * rsqrt(halfLen2) : n;
+                    float specPow = pow(max(dot(n, halfVec), 0), 28);
+                    float specBroad = smoothstep(.36, .48, specPow);
+                    float specCore = smoothstep(.58, .72, specPow);
+                    float metalRim = pow(1 - saturate(abs(dot(n, view))), 3.0) * smoothstep(.05, .20, sphLuma) * .10;
+                    float3 specTint = lerp(float3(1, 1, 1), normalize(max(sph, 1e-3)), .35)
+                        * ((specBroad * .12 + specCore * .38 + metalRim) * litGate * saturate(sphLuma * 2.2));
+                    float peak = max(color.r, max(color.g, color.b));
+                    float headroom = saturate(1.04 - peak);
+                    color.rgb = saturate(color.rgb + (sph * (celGain * litGate * .68) + specTint) * headroom);
+                }
+            }
+            return color;
+        }
+        float4 MdaStyleFinalEntryPost(SurfaceOutput v, uint primitive, bool front, float4 color) {
+            if (StylizedGradeParams.z > 0 && StylizedShadeParams.x > 0 && !front)
+                color.rgb *= .72;
+            return color;
+        }
         """;
 
     private const string FaceSdfHlsl = StarRailSurfaceHelper + "\n" + """
@@ -60,7 +120,8 @@ internal static class StarRailShaders
             r *= inverseLength;
             float2 faceUv = v.Uv;
             if (r > 0) faceUv.x = -faceUv.x;
-            float sdf = FaceSdfMap.SampleLevel(MdaLinearWrapSampler, faceUv, 0).r;
+            float4 sdfSample = FaceSdfMap.SampleLevel(MdaLinearWrapSampler, faceUv, 0);
+            float sdf = FaceSdfParameters.z > .5 ? sdfSample.a : sdfSample.r;
             float center = FaceSdfParameters.y - (f * .5 + .5);
             float width = .15 / FaceSdfParameters.x;
             float q0 = saturate((sdf - center + width) / (2 * width));
@@ -300,6 +361,85 @@ internal static class StarRailShaders
         }
         """;
 
+    private const string LightmapRampHlsl = """
+        cbuffer PluginStyleConstants : register(b0, space2) {
+            float4 StarRampParams0;  // stripCount, rampMix, shadowSoftness, shadowStrength
+            float4 StarRampParams1;  // specularStrength, specularPower, hasCoolRamp, rampIsSrgb
+            float4 StarRampChannels; // shadowIsRed (0=G, 1=R), specularIsAlpha (0=B, 1=A), 0, 0
+        };
+        Texture2D<float4> StarRampLightmap : register(t0, space2);
+        Texture2D<float4> StarWarmRampMap : register(t1, space2);
+        Texture2D<float4> StarCoolRampMap : register(t2, space2);
+
+        float StarRampProgress(float nDotL, float shadowMask, float visibility) {
+            float halfLambert = saturate(nDotL * .5 + .5);
+            float scaled = halfLambert * 2 * shadowMask;
+            float halfWidth = max(StarRampParams0.z * .2, 0);
+            float band;
+            if (halfWidth <= 1e-5) band = scaled >= .4 ? 1 : 0;
+            else band = saturate((scaled - (.4 - halfWidth)) / (2 * halfWidth));
+            if (EyePosition.w < 1) band = lerp(1, band, EyePosition.w);
+            if (GroundDirection.w < 1) visibility = lerp(1, visibility, GroundDirection.w);
+            return band * visibility;
+        }
+
+        float3 StarRampDecode(float3 rgb) {
+            if (StarRampParams1.w <= .5) return rgb;
+            float3 low = rgb / 12.92;
+            float3 high = pow(max((rgb + .055) / 1.055, 0), 2.4);
+            return float3(rgb.x <= .04045 ? low.x : high.x, rgb.y <= .04045 ? low.y : high.y, rgb.z <= .04045 ? low.z : high.z);
+        }
+
+        float3 StarRampSampleClosestClamp(Texture2D<float4> tex, float2 uv) {
+            uint width, height;
+            tex.GetDimensions(width, height);
+            int2 pixel = min((int2)floor(saturate(uv) * float2(width, height)), int2(width - 1, height - 1));
+            return StarRampDecode(tex.Load(int3(pixel, 0)).rgb);
+        }
+
+        float MdaStyleLightResponse(SurfaceOutput v, float3 n, float3 l, float visibility) {
+            float4 lm = StarRampLightmap.SampleLevel(MdaLinearWrapSampler, v.Uv, 0);
+            float shadowMask = StarRampChannels.x > .5 ? lm.r : lm.g;
+            return StarRampProgress(dot(n, l), shadowMask, visibility);
+        }
+
+        float3 MdaStylePaletteFactor(SurfaceOutput v, float blend, float nDotL, float visibility) {
+            float4 lm = StarRampLightmap.SampleLevel(MdaLinearWrapSampler, v.Uv, 0);
+            float shadowMask = StarRampChannels.x > .5 ? lm.r : lm.g;
+            float rampU = saturate(.5 * blend + (max(shadowMask, .001) * .85 + .15));
+            float strips = max(StarRampParams0.x, 1);
+            float row = fmod(floor(saturate(lm.a) * strips), strips);
+            float blenderY = (row + .5) / strips;
+            float rampV = 1 - blenderY;
+            float3 warm = StarRampSampleClosestClamp(StarWarmRampMap, float2(rampU, rampV));
+            float3 rampColor = warm;
+            if (StarRampParams1.z > .5) {
+                float3 cool = StarRampSampleClosestClamp(StarCoolRampMap, float2(rampU, rampV));
+                rampColor = lerp(cool, warm, saturate(StarRampParams0.y));
+            }
+            float gamma = max(StarRampParams0.w, 0);
+            return gamma == 0 ? float3(1, 1, 1) : pow(max(rampColor, 0), gamma);
+        }
+
+        float3 MdaStyleSpecular(SurfaceOutput v, float3 n, float3 h, float3 l, float3 baseColor) {
+            if (StarRampParams1.x <= 0) return 0;
+            float4 lm = StarRampLightmap.SampleLevel(MdaLinearWrapSampler, v.Uv, 0);
+            float shadowMask = StarRampChannels.x > .5 ? lm.r : lm.g;
+            float specMask = StarRampChannels.y > .5 ? lm.a : lm.b;
+            float3 toEye = EyePosition.xyz - v.WorldPosition;
+            float eyeLen2 = dot(toEye, toEye);
+            float3 view = eyeLen2 > 1e-8 ? toEye * rsqrt(eyeLen2) : float3(0, 0, -1);
+            float3 alignedView = dot(n, view) < 0 ? -view : view;
+            float3 halfSum = l + alignedView;
+            float halfLen2 = dot(halfSum, halfSum);
+            float3 halfVec = halfLen2 > 1e-8 ? halfSum * rsqrt(halfLen2) : n;
+            float lobe = pow(max(dot(n, halfVec), .001), StarRampParams1.y);
+            float litGate = StarRampProgress(dot(n, l), shadowMask, 1);
+            float spec = saturate(lobe * specMask) * litGate * StarRampParams1.x;
+            return saturate(spec.xxx);
+        }
+        """;
+
     public static IReadOnlyList<StyleShaderModule> CreateAllModules() =>
     [
         new(
@@ -307,12 +447,14 @@ internal static class StarRailShaders
             HlslSource: DefaultHlsl,
             Hooks: StyleShaderHookMask.LightResponse
                 | StyleShaderHookMask.Specular
+                | StyleShaderHookMask.PrimarySurfacePost
+                | StyleShaderHookMask.FinalEntryPost
                 | StyleShaderHookMask.AllowStylizedShadingWrapper
                 | StyleShaderHookMask.DisableStylizedSphereMaps
                 | StyleShaderHookMask.HasStyleShaderCode
                 | StyleShaderHookMask.RequiresOutlineColorScale
                 | StyleShaderHookMask.RequiresSkinShadeBlend,
-            GeometryRequirements: StyleGeometryRequirements.None,
+            GeometryRequirements: StyleGeometryRequirements.FrontFace,
             Defines: new Dictionary<string, string> { ["MDA_TOON_PRESERVE_CHROMA"] = "1" }.AsReadOnly(),
             DisableStylizedSphereMaps: true),
         new(
@@ -344,5 +486,14 @@ internal static class StarRailShaders
             GeometryRequirements: StyleGeometryRequirements.FrontFace
                 | StyleGeometryRequirements.PrimitiveId
                 | StyleGeometryRequirements.MikkTangentCorners),
+        new(
+            ModuleId: LightmapRampModuleId,
+            HlslSource: LightmapRampHlsl,
+            Hooks: StyleShaderHookMask.LightResponse
+                | StyleShaderHookMask.PaletteFactor
+                | StyleShaderHookMask.Specular
+                | StyleShaderHookMask.HasStyleShaderCode
+                | StyleShaderHookMask.RequiresSkinShadeBlend,
+            GeometryRequirements: StyleGeometryRequirements.None),
     ];
 }
