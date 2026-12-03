@@ -2166,5 +2166,6 @@
   "Mda.Text.Output.Sink.AudioNone": "无音频",
   "Mda.Text.Output.Processors.Section": "离线逐帧处理器",
   "Mda.Text.Output.Processors.Hint": "勾选要执行的处理器并调整顺序与参数；仅已勾选的处理器会在导出时运行。",
+  "Mda.Text.Physics.BepuSignedSpring": "这个模型含有负刚度弹簧。活动轴会受到远离平衡位置的作用力。限位很宽或未设置时，刚体可能移动很远。",
   "Mda.Text.Output.Processors.Empty": "当前没有可用的插件逐帧处理器。"
 }

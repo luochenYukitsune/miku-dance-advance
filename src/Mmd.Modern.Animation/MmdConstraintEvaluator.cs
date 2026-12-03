@@ -100,7 +100,6 @@ internal sealed class MmdConstraintEvaluator
         {
             Array.Clear(lateOrdinaryParents!);
             Array.Clear(retainedIkWorlds!);
-            for (int i = 0; i < count; i++) workingTranslations![i] = AnimatedTranslation(i);
         }
     }
 
@@ -127,7 +126,8 @@ internal sealed class MmdConstraintEvaluator
             if (rig.MmdSchedule is not null && physicsDrivenBones.Count > 0)
                 foreach (int index in reflectedBoneIndices) ExtractPhysicsLocalPose(index);
         }
-        UpdateAllWorld();
+        // Both evaluation schedules refresh worlds after applying any updated outside
+        // parents and before their first IK or world-space consumer.
     }
 
     private void ImportReflectedLocal(ReadOnlySpan<Matrix4x4> physicsWorlds, int index)
@@ -260,7 +260,7 @@ internal sealed class MmdConstraintEvaluator
     {
         if (rig.MmdSchedule is { } schedule)
         {
-            EvaluateMmdPhase(afterPhysics ? schedule.AfterPhysics : schedule.BeforePhysics, schedule, options);
+            EvaluateMmdPhase(afterPhysics ? schedule.AfterPhysics : schedule.BeforePhysics, options);
             return;
         }
         foreach (int index in rig.DeformOrder)
@@ -279,39 +279,35 @@ internal sealed class MmdConstraintEvaluator
         UpdateAllWorld();
     }
 
-    private void EvaluateMmdPhase(int[][] layers, MmdBoneSchedule schedule, CharacterEvaluationOptions? options)
+    private void EvaluateMmdPhase(MmdBoneSchedule.Phase phase, CharacterEvaluationOptions? options)
     {
-        // B9F60 prepares working translation again for each phase, even for bones
-        // outside that phase. Earlier local matrices remain available to rotation
-        // grants, but their committed translation grants must not leak into it.
-        for (int i = 0; i < rig.Bones.Count; i++) workingTranslations![i] = AnimatedTranslation(i);
-        foreach (var indices in layers)
-            foreach (int index in indices) lateOrdinaryParents![index] = false;
-        UpdateAllWorld();
-        foreach (var indices in layers)
+        // Only a translation grant reads this working table. Reset every current reader's
+        // source before its first use, including an out-of-phase source.
+        foreach (int source in phase.TranslationSources) workingTranslations![source] = AnimatedTranslation(source);
+        foreach (var layer in phase.Layers)
+            foreach (int index in layer.Rebuild) lateOrdinaryParents![index] = false;
+        foreach (var layer in phase.Layers)
         {
-            // BA200: prepare affected locals, commit ordinary locals, refresh worlds, IK, rebuild.
-            // A prepare translation is temporary; later readers still see its uncommitted working delta.
-            foreach (int index in indices)
-                if (schedule.RebuildAfterIk[index]) UpdateMmdLocal(index, false);
-            foreach (int index in indices)
-                if (!schedule.RebuildAfterIk[index]) UpdateMmdLocal(index, true);
-            UpdateAllWorld();
-            foreach (int index in indices)
-                if (rig.Bones[index].Ik is { } ik && ShouldSolveIk(index, ik, options))
+            foreach (int index in layer.Prepare) UpdateMmdLocal(index, false);
+            foreach (int index in layer.Ordinary) UpdateMmdLocal(index, phase.ReadsTranslation[index]);
+            // Ordinary grants read local matrices. Only IK and the late rebuild can
+            // observe this intermediate world before the next layer or final propagation.
+            if (layer.Ik.Length != 0 || layer.Rebuild.Length != 0) UpdateAllWorld();
+            foreach (int index in layer.Ik)
+            {
+                var ik = rig.Bones[index].Ik!;
+                if (ShouldSolveIk(index, ik, options))
                 {
                     Solve(index, ik); UpdateSubtree(index);
                 }
-            foreach (int index in indices)
-                if (schedule.RebuildAfterIk[index] && !schedule.IsIkLink[index])
-                {
-                    UpdateMmdLocal(index, true);
-                    // BA200's late pass uses the ordinary parent, bypassing both
-                    // explicit and whole-model outside-parent snapshot composition.
-                    lateOrdinaryParents![index] = true; UpdateWorld(index);
-                }
+            }
+            foreach (int index in layer.Rebuild)
+            {
+                UpdateMmdLocal(index, phase.ReadsTranslation[index]);
+                lateOrdinaryParents![index] = true;
+                UpdateWorld(index);
+            }
         }
-        // Preserve the existing physics/external-parent propagation contract for untouched descendants.
         UpdateAllWorld();
     }
 

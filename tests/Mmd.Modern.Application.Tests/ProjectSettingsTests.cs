@@ -11,12 +11,15 @@ public sealed class ProjectSettingsTests : IDisposable
     private readonly string folder = Path.Combine(Path.GetTempPath(), "project-settings-" + Guid.NewGuid().ToString("N"));
     private string FilePath => Path.Combine(folder,"scene.mmdscene");
     public ProjectSettingsTests() => Directory.CreateDirectory(folder);
-    [Fact] public void Version7SettingsMediaArePortableAndEffectiveOutputContract()
+    [Theory]
+    [InlineData(ProjectPhysicsBackend.Bepu)]
+    [InlineData(ProjectPhysicsBackend.BepuMmd)]
+    public void Version7SettingsMediaArePortableAndEffectiveOutputContract(ProjectPhysicsBackend selected)
     {
         var (composition, lights, session, model)=Scene(); using(session)
         {
             var settings = new ProjectSettings { Width=2560, Height=1440, FpsNumerator=60000, FpsDenominator=1001,
-                Physics = new() { Backend=ProjectPhysicsBackend.Bepu, SharedWorld=true, GravityY=-12, GroundEnabled=false },
+                Physics = new() { Backend=selected, SharedWorld=true, GravityY=-12, GroundEnabled=false },
                 BackgroundRed=.2f, SelfShadowEnabled=false };
             var asset=SceneMediaAsset.FromBytes(new byte[]{1,2,3,4}, "sound.wav");
             var media=new SceneMediaTrack(Guid.NewGuid(),SceneMediaKind.Audio,asset,TimeSpan.FromSeconds(2).Ticks,true);

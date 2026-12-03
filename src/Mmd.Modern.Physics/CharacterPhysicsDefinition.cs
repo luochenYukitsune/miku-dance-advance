@@ -13,7 +13,11 @@ public sealed record PhysicsBodyDefinition(string Name, int BoneIndex, PhysicsSh
     float Friction, int CollisionGroup, ushort CollisionMask, PhysicsBodyMode Mode);
 /// <summary>Raw PMX joint data, including type; lower > upper means a free axis, as in Bullet.</summary>
 public sealed record PhysicsJointDefinition(string Name, int BodyA, int BodyB, byte Type, Vector3 Position, Vector3 Rotation,
-    Vector3 LinearLower, Vector3 LinearUpper, Vector3 AngularLower, Vector3 AngularUpper, Vector3 LinearSpring, Vector3 AngularSpring);
+    Vector3 LinearLower, Vector3 LinearUpper, Vector3 AngularLower, Vector3 AngularUpper, Vector3 LinearSpring, Vector3 AngularSpring)
+{
+    public static bool HasNegativeSpringStiffness(byte type, Vector3 linear, Vector3 angular) => type == 0
+        && (Vector3.Min(linear, Vector3.Zero) != Vector3.Zero || Vector3.Min(angular, Vector3.Zero) != Vector3.Zero);
+}
 
 /// <summary>Immutable, engine/format neutral physics inputs. PMX and rendering assemblies are not dependencies.</summary>
 public sealed class CharacterPhysicsDefinition

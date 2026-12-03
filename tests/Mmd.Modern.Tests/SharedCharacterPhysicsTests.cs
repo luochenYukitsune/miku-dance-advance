@@ -1,4 +1,6 @@
 using System.Numerics;
+using Mmd.Modern.Application;
+using Mmd.Modern.Physics.Runtime;
 using Mmd.Modern.Physics;
 using Mmd.Modern.Physics.Bullet;
 using Xunit;
@@ -7,18 +9,22 @@ namespace Mmd.Modern.Tests;
 
 public sealed class SharedCharacterPhysicsTests
 {
-    [Fact]
-    public void RealBulletCharactersCollideAcrossMembershipAndMasksExcludeContacts()
+    [Theory]
+    [InlineData(ProjectPhysicsBackend.Bullet)]
+    [InlineData(ProjectPhysicsBackend.BepuMmd)]
+    public void CharactersCollideAcrossMembershipAndMasksExcludeContacts(ProjectPhysicsBackend selected)
     {
-        float contact = Separation(ushort.MaxValue), excluded = Separation(0);
+        float contact = Separation(selected, ushort.MaxValue), excluded = Separation(selected, 0);
         Assert.True(contact > .95f, $"Contact separation {contact}");
         Assert.InRange(excluded, .49f, .51f);
     }
 
-    [Fact]
-    public void RemovingOneActorKeepsOtherMomentumAndStableLocalMapping()
+    [Theory]
+    [InlineData(ProjectPhysicsBackend.Bullet)]
+    [InlineData(ProjectPhysicsBackend.BepuMmd)]
+    public void RemovingOneActorKeepsOtherMomentumAndStableLocalMapping(ProjectPhysicsBackend selected)
     {
-        using var world = new SharedCharacterPhysicsSession(new BulletCharacterPhysicsBackend(Vector3.Zero, null));
+        using var world = new SharedCharacterPhysicsSession(ProjectPhysicsRuntime.CreateRigid(selected, Vector3.Zero, null));
         var a = Guid.NewGuid(); var b = Guid.NewGuid();
         world.AddActor(a, Definition(), Matrix4x4.Identity, [Matrix4x4.Identity]);
         world.AddActor(b, Definition(), Matrix4x4.CreateTranslation(10, 0, 0), [Matrix4x4.Identity]);
@@ -72,10 +78,12 @@ public sealed class SharedCharacterPhysicsTests
         Assert.InRange(Vector3.Distance(Vector3.Transform(local.Translation, placement), world.GetBodyWorldTransform(id, 0).Translation), 0, 2e-5f);
     }
 
-    [Fact]
-    public void PerBoneDisableFollowsAnimationAndRestoresWithoutOldMomentum()
+    [Theory]
+    [InlineData(ProjectPhysicsBackend.Bullet)]
+    [InlineData(ProjectPhysicsBackend.BepuMmd)]
+    public void PerBoneDisableFollowsAnimationAndRestoresWithoutOldMomentum(ProjectPhysicsBackend selected)
     {
-        using var world = new SharedCharacterPhysicsSession(new BulletCharacterPhysicsBackend(Vector3.Zero, null));
+        using var world = new SharedCharacterPhysicsSession(ProjectPhysicsRuntime.CreateRigid(selected, Vector3.Zero, null));
         var id = Guid.NewGuid(); world.AddActor(id, Definition(), Matrix4x4.Identity, [Matrix4x4.Identity]);
         world.Step([new(id, [Matrix4x4.Identity]) { Impulses = [new(0, false, new(120, 0, 0), Vector3.Zero)] }]);
         var disabled = new HashSet<int> { 0 }; var target = Matrix4x4.CreateTranslation(3, 2, 1);
@@ -116,9 +124,9 @@ public sealed class SharedCharacterPhysicsTests
         Assert.InRange(Vector3.Distance(fallen.Translation + new Vector3(3, 0, 0), world.GetBodyWorldTransform(id, 0).Translation), 0, 1e-5f);
     }
 
-    private static float Separation(ushort mask)
+    private static float Separation(ProjectPhysicsBackend selected, ushort mask)
     {
-        using var world = new SharedCharacterPhysicsSession(new BulletCharacterPhysicsBackend(Vector3.Zero, null));
+        using var world = new SharedCharacterPhysicsSession(ProjectPhysicsRuntime.CreateRigid(selected, Vector3.Zero, null));
         var a = Guid.NewGuid(); var b = Guid.NewGuid();
         world.AddActor(a, Definition(mask), Matrix4x4.Identity, [Matrix4x4.Identity]);
         world.AddActor(b, Definition(mask), Matrix4x4.CreateTranslation(.5f, 0, 0), [Matrix4x4.Identity]);

@@ -297,10 +297,10 @@ public sealed class CharacterPhysicsSession : IDisposable
 
     // The shared owner already validated the complete sample before touching the solver.
     internal Matrix4x4[] ReflectValidatedSharedPose(ReadOnlySpan<Matrix4x4> input,
-        IReadOnlySet<int> disabledBoneIndices, bool frozen)
+        IReadOnlySet<int> disabledBoneIndices, bool frozen, Matrix4x4[]? destination)
     {
         ObjectDisposedException.ThrowIf(disposed, this);
-        if (!frozen) return Reflect(input, disabledBoneIndices);
+        if (!frozen) return Reflect(input, disabledBoneIndices, destination);
 
         // Keep the already completed frozen pose. Converting its kinematic colliders
         // back to bones would feed offset/placement roundoff into the next tick.
@@ -312,10 +312,10 @@ public sealed class CharacterPhysicsSession : IDisposable
     }
 
     internal Matrix4x4[] ReflectValidatedSharedPose(ReadOnlySpan<Matrix4x4> input,
-        IReadOnlySet<int> disabledBoneIndices, bool frozen, ReadOnlySpan<Matrix4x4> preFetchedBodyPoses)
+        IReadOnlySet<int> disabledBoneIndices, bool frozen, ReadOnlySpan<Matrix4x4> preFetchedBodyPoses, Matrix4x4[]? destination)
     {
         ObjectDisposedException.ThrowIf(disposed, this);
-        if (!frozen) return ReflectCore(input, disabledBoneIndices, preFetchedBodyPoses, usePreFetched: true);
+        if (!frozen) return ReflectCore(input, disabledBoneIndices, preFetchedBodyPoses, usePreFetched: true, destination);
 
         for (int i = 0; i < preFetchedBodyPoses.Length; i++)
             PhysicsMath.ValidateRigid(preFetchedBodyPoses[i], nameof(backend));
@@ -324,7 +324,7 @@ public sealed class CharacterPhysicsSession : IDisposable
         return result;
     }
 
-    private Matrix4x4[] Reflect(ReadOnlySpan<Matrix4x4> input, IReadOnlySet<int>? disabledBoneIndices = null)
+    private Matrix4x4[] Reflect(ReadOnlySpan<Matrix4x4> input, IReadOnlySet<int>? disabledBoneIndices = null, Matrix4x4[]? destination = null)
     {
         if (backend is ICharacterPhysicsBatchedBackend { SupportsBatchedExecution: true } batched)
         {
@@ -353,7 +353,7 @@ public sealed class CharacterPhysicsSession : IDisposable
                     ? jointPullItems
                     : ReadOnlySpan<PhysicsJointPullBatchItem>.Empty;
                 batched.CorrectJointsAndGetBodyTransforms(pulls, bodyIndices.Slice(0, readCount), bodyPoses.Slice(0, readCount));
-                return ReflectCore(input, disabledBoneIndices, bodyPoses.Slice(0, readCount), usePreFetched: true);
+                return ReflectCore(input, disabledBoneIndices, bodyPoses.Slice(0, readCount), usePreFetched: true, destination);
             }
             finally
             {
@@ -368,13 +368,14 @@ public sealed class CharacterPhysicsSession : IDisposable
                 if (joint.Type > 5) continue;
                 pull.CorrectJointOverextension(joint.BodyA, joint.BodyB, definition.JointMaximumDistances[i]);
             }
-        return ReflectCore(input, disabledBoneIndices, ReadOnlySpan<Matrix4x4>.Empty, usePreFetched: false);
+        return ReflectCore(input, disabledBoneIndices, ReadOnlySpan<Matrix4x4>.Empty, usePreFetched: false, destination);
     }
 
     private Matrix4x4[] ReflectCore(ReadOnlySpan<Matrix4x4> input, IReadOnlySet<int>? disabledBoneIndices,
-        ReadOnlySpan<Matrix4x4> preFetchedBodyPoses, bool usePreFetched)
+        ReadOnlySpan<Matrix4x4> preFetchedBodyPoses, bool usePreFetched, Matrix4x4[]? destination)
     {
-        var result = input.ToArray();
+        // BoneOrder assigns every element before any child reads its parent.
+        var result = destination ?? new Matrix4x4[input.Length];
         bool hasDisabled = disabledBoneIndices is { Count: > 0 };
         int cursor = 0;
         // Topological reflection preserves dynamic child world poses even when PMX bodies are not sorted by bone.
