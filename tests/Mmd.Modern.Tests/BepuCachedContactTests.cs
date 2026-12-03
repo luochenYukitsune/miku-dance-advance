@@ -57,7 +57,7 @@ public sealed class BepuCachedContactTests
         const float dt = 1f / 120f;
         var sphere = new PhysicsBodyDefinition("ball", -1, PhysicsShapeKind.Sphere, new(.5f),
             Vector3.Zero, Vector3.Zero, 1, 0, 0, 1, 1, 0, ushort.MaxValue, PhysicsBodyMode.Dynamic);
-        var floor = new PhysicsBodyDefinition("slab", -1, PhysicsShapeKind.Box, new(6, 1, 1),
+        var floor = new PhysicsBodyDefinition("slab", -1, PhysicsShapeKind.Box, new(8, 1, 1),
             new(0, -1f, 0), Vector3.Zero, 1_000_000f, 0, 0, 1, 1, 0, ushort.MaxValue, PhysicsBodyMode.Dynamic);
         var pool = new BufferPool();
         try
@@ -68,16 +68,16 @@ public sealed class BepuCachedContactTests
                 new InertialPose(), new SolveDescription(10, 1, fallbackBatchThreshold: 1));
             using var cached = CachedContacts.Install(simulation, restitution);
             var ballShape = simulation.Shapes.Add(new Sphere(.5f));
-            var floorShape = simulation.Shapes.Add(new Box(12, 2, 2));
+            var floorShape = simulation.Shapes.Add(new Box(16, 2, 2));
             var ballInertia = new Sphere(.5f).ComputeInertia(1);
-            var floorInertia = new Box(12, 2, 2).ComputeInertia(1_000_000f);
+            var floorInertia = new Box(16, 2, 2).ComputeInertia(1_000_000f);
             var ballMaterial = new MmdBepuPhysicsBackend.ContactMaterial(sphere);
             var floorMaterial = new MmdBepuPhysicsBackend.ContactMaterial(floor);
-            // Two symmetric spinning balls sharing one dynamic slab force batch 1 to cross fallbackThreshold = 1.
+            // Three symmetric spinning balls sharing one dynamic slab force two fallback contacts across separate SIMD bundles.
             var floorHandle = simulation.Bodies.Add(BodyDescription.CreateDynamic(new Vector3(0, -1f, 0),
                 floorInertia, floorShape, -1f));
             var bodyHandles = new List<BodyHandle>();
-            foreach (float x in new[] { -3f, 3f })
+            foreach (float x in new[] { -4f, 0f, 4f })
             {
                 var ballHandle = simulation.Bodies.Add(BodyDescription.CreateDynamic(new Vector3(x, .5f, 0),
                     new BodyVelocity(new(0, -10, 0), new(0, 10, 0)), ballInertia, ballShape, -1f));
@@ -90,6 +90,8 @@ public sealed class BepuCachedContactTests
             simulation.Timestep(dt);
             Assert.True(cached.CachedSolveCalls > 0);
             Assert.True(cached.FallbackSolveCalls > 0);
+            Assert.True(simulation.Solver.ActiveSet.Batches.Count > 1);
+            Assert.True(simulation.Solver.ActiveSet.Batches[1].TypeBatches[0].BundleCount >= 2);
             foreach (var handle in bodyHandles)
             {
                 var body = simulation.Bodies.GetBodyReference(handle);

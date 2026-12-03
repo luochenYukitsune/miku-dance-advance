@@ -172,7 +172,7 @@ internal sealed class CachedConvexContact<TPrestep, TImpulses, TFunctions> : Two
             ref var velocityIndices = ref indices[i];
             bodies.GatherState<AccessNoPose>(velocityIndices.IndexA, true, out _, out _, out var a, out var inertiaA);
             bodies.GatherState<AccessNoPose>(velocityIndices.IndexB, true, out _, out _, out var b, out var inertiaB);
-            int laneCount = Math.Min(Vector<float>.Count, batch.ConstraintCount - i * Vector<float>.Count);
+            int laneCount = Vector<float>.Count;
             Prepare(ref geometry, manifold, ref presteps[i], inertiaA, inertiaB, dt, inverseDt, bodies, in velocityIndices, laneCount, restitution);
             Iterate(geometry, manifold, inertiaA, inertiaB, ref impulses[i], ref a, ref b);
             bodies.ScatterVelocities<AccessNoPose>(ref a, ref velocityIndices.IndexA);
@@ -207,8 +207,12 @@ internal sealed class CachedConvexContact<TPrestep, TImpulses, TFunctions> : Two
         {
             for (int lane = 0; lane < laneCount; lane++)
             {
-                int indexA = velocityIndices.IndexA[lane] & Bodies.BodyReferenceMask;
-                int indexB = velocityIndices.IndexB[lane] & Bodies.BodyReferenceMask;
+                int rawA = velocityIndices.IndexA[lane];
+                int rawB = velocityIndices.IndexB[lane];
+                if (rawA < 0 || rawB < 0) continue;
+                int indexA = rawA & Bodies.BodyReferenceMask;
+                int indexB = rawB & Bodies.BodyReferenceMask;
+                if ((uint)indexA >= (uint)bodies.ActiveSet.Count || (uint)indexB >= (uint)bodies.ActiveSet.Count) continue;
                 int handleA = bodies.ActiveSet.IndexToHandle[indexA].Value;
                 int handleB = bodies.ActiveSet.IndexToHandle[indexB].Value;
                 if (!restitution.TryGetImpact(handleA, handleB, out var speeds)) continue;
