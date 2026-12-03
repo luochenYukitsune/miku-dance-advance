@@ -926,7 +926,7 @@ public sealed class T4_NonGpuHeadlessWorkflowScenarios
         Directory.CreateDirectory(Path.GetDirectoryName(pmaPath)!);
 
         string classicPluginsRoot = scope.Subdir("ClassicPlugins");
-        PluginPackageBuilder.CopyStagedPlugin("plugins", "mda.style.genshin", classicPluginsRoot);
+        PluginPackageBuilder.CopyStagedPlugin("plugins", "mda.style.star-rail", classicPluginsRoot);
         using (var wsClassic = SyntheticAssetBuilders.CreateClassicEditorWorkspace(out _, scope, disablePhysics: true, Token))
         {
             Assert.Equal(EditorProjectFormat.Classic, wsClassic.ProjectFormat);
@@ -934,7 +934,7 @@ public sealed class T4_NonGpuHeadlessWorkflowScenarios
                 classicPluginsRoot,
                 scope.FilePath("settings/classic-plugins.json"),
                 new PluginHostInfo(new Version(1, 0, 0), 2, "en"),
-                defaultEnabledPluginIds: ["mda.style.genshin"],
+                defaultEnabledPluginIds: ["mda.style.star-rail"],
                 workspace: wsClassic,
                 settingsDirectory: scope.Subdir("ClassicPluginSettings"));
             await psClassic.InitializeAsync(Token);

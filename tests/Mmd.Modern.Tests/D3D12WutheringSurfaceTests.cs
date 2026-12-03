@@ -36,7 +36,6 @@ public sealed class D3D12WutheringSurfaceTests
         Assert.Contains("threshold - IncomingLight.w * .5",source);
         Assert.Contains("authoredLobe * smoothstep(.10, .30, authoredLobe * authoredLobe)",source);
         Assert.Contains("saturate(authoredLobe * SpecularPower.rgb) * highlightBand",source);
-        Assert.DoesNotContain("GenshinLightResponse",source);
         if(gi||native)Assert.Contains("MdaStyleLightResponse(v, n, l, visibility)",source);
         if(native) { Assert.Contains("#define NATIVE_LIGHT_RESPONSE(v, n, l) StylizedNativeResponse(v, n, l)",source); Assert.DoesNotContain("remainingPalette",source); }
         if(sub)Assert.Contains("originalC < 1) alpha *= originalC + ToonShadowColor.w * (1 - originalC)",source);
@@ -47,19 +46,19 @@ public sealed class D3D12WutheringSurfaceTests
     {
         using var session=new D3D12FrameSession();
         var frame=Rows();
-        var previous=T8cTestHelpers.CreateDirectMap([T8cTestHelpers.GenshinStyleId,T8cTestHelpers.StarRailStyleId,T8cTestHelpers.GenshinStyleId,T8cTestHelpers.MmdStyleId]);
-        var map=T8cTestHelpers.CreateDirectMap([T8cTestHelpers.WutheringStyleId,T8cTestHelpers.StarRailStyleId,T8cTestHelpers.GenshinStyleId,T8cTestHelpers.MmdStyleId]);
+        var previous=T8cTestHelpers.CreateDirectMap([T8cTestHelpers.EndfieldStyleId,T8cTestHelpers.StarRailStyleId,T8cTestHelpers.EndfieldStyleId,T8cTestHelpers.MmdStyleId]);
+        var map=T8cTestHelpers.CreateDirectMap([T8cTestHelpers.WutheringStyleId,T8cTestHelpers.StarRailStyleId,T8cTestHelpers.EndfieldStyleId,T8cTestHelpers.MmdStyleId]);
         var baseline=session.Capture(frame,Width,Height);
         var existing=session.Capture(frame,Width,Height,surfaceStyles:previous);
         var mixed=session.Capture(frame,Width,Height,surfaceStyles:map);
         var wuthering=Project(frame,new(0,1.05f,0));var rail=Project(frame,new(0,.35f,0));
-        var genshin=Project(frame,new(0,-.35f,0));var mmd=Project(frame,new(0,-1.05f,0));
+        var endfield=Project(frame,new(0,-.35f,0));var mmd=Project(frame,new(0,-1.05f,0));
         Assert.NotEqual(Pixel(existing,wuthering.X,wuthering.Y),Pixel(mixed,wuthering.X,wuthering.Y));
         Assert.NotEqual(Pixel(mixed,wuthering.X,wuthering.Y),Pixel(mixed,rail.X,rail.Y));
-        Assert.NotEqual(Pixel(mixed,wuthering.X,wuthering.Y),Pixel(mixed,genshin.X,genshin.Y));
+        Assert.NotEqual(Pixel(mixed,wuthering.X,wuthering.Y),Pixel(mixed,endfield.X,endfield.Y));
         Assert.Equal(Pixel(existing,rail.X,rail.Y),Pixel(mixed,rail.X,rail.Y));
-        Assert.NotEqual(Pixel(mixed,genshin.X,genshin.Y),Pixel(mixed,mmd.X,mmd.Y));
-        Assert.Equal(Pixel(existing,genshin.X,genshin.Y),Pixel(mixed,genshin.X,genshin.Y));
+        Assert.NotEqual(Pixel(mixed,endfield.X,endfield.Y),Pixel(mixed,mmd.X,mmd.Y));
+        Assert.Equal(Pixel(existing,endfield.X,endfield.Y),Pixel(mixed,endfield.X,endfield.Y));
         Assert.Equal(Pixel(baseline,mmd.X,mmd.Y),Pixel(mixed,mmd.X,mmd.Y));
         int changed=0,untouched=0;
         int selectedTop=Project(frame,new(0,1.27f,0)).Y,selectedBottom=Project(frame,new(0,.83f,0)).Y;

@@ -14,7 +14,6 @@ public sealed class D3D12GlobalLightingTests
 
     [Theory]
     [InlineData("mmd")]
-    [InlineData("genshin")]
     [InlineData("star-rail")]
     [InlineData("wuthering-waves")]
     [InlineData("endfield")]

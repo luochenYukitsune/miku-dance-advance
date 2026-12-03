@@ -16,7 +16,7 @@ public sealed class T1_F16_BundledPluginsExamplesDocsTests
     private static CancellationToken Token => TestContext.Current.CancellationToken;
 
     [Fact]
-    public async Task T1_F16_01_VerifyBundledPluginsScriptPassesAllFourBundledStylePlugins()
+    public async Task T1_F16_01_VerifyBundledPluginsScriptPassesAllThreeBundledStylePlugins()
     {
         using var scope = new E2ETempScope();
         string repoRoot = RepoGateRunner.FindRepoRoot();
@@ -28,7 +28,7 @@ public sealed class T1_F16_BundledPluginsExamplesDocsTests
 
         Assert.True(exitCode == 0, $"verify-bundled-plugins.ps1 failed for '{appDir}':\n{stdout}\n{stderr}");
 
-        string[] expectedIds = ["mda.style.genshin", "mda.style.star-rail", "mda.style.wuthering-waves", "mda.style.endfield"];
+        string[] expectedIds = ["mda.style.star-rail", "mda.style.wuthering-waves", "mda.style.endfield"];
         if (isSelfContained)
         {
             foreach (string id in expectedIds)
@@ -42,7 +42,7 @@ public sealed class T1_F16_BundledPluginsExamplesDocsTests
             Assert.True((await manager.RefreshAsync([Path.Combine(appDir, "plugins")], Token)).Succeeded);
             foreach (string id in expectedIds)
                 Assert.True((await manager.EnableAsync(id, Token)).Succeeded, $"Failed to enable bundled plugin '{id}'.");
-            Assert.Equal(4, manager.Extensions.GetExtensions<IRenderingStyleProvider>(PluginCapabilities.RenderingStyles).Count);
+            Assert.Equal(3, manager.Extensions.GetExtensions<IRenderingStyleProvider>(PluginCapabilities.RenderingStyles).Count);
         }
     }
 

@@ -39,6 +39,6 @@ public sealed class StarMcBodyShaderTests
     public void UnsupportedFamilyFailsBeforeCompilation()
     {
         Assert.Throws<KeyNotFoundException>(() => T8cTestHelpers.GetD3D12ShaderModule(T8cTestHelpers.MmdStyleId, "body"));
-        Assert.Throws<InvalidOperationException>(() => T8cTestHelpers.CompilePluginSurface(T8cTestHelpers.GenshinStyleId, "body", "PSSurface", false, false, false, false));
+        Assert.Throws<InvalidOperationException>(() => T8cTestHelpers.CompilePluginSurface(T8cTestHelpers.EndfieldStyleId, "body", "PSSurface", false, false, false, false));
     }
 }

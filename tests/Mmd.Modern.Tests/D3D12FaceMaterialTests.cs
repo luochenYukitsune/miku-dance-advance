@@ -10,7 +10,7 @@ public sealed class D3D12FaceMaterialTests
 {
     private const int Width = 129, Height = 97;
     private static readonly string[] Families =
-        [T8cTestHelpers.GenshinStyleId, T8cTestHelpers.GenshinStyleId, T8cTestHelpers.MmdStyleId];
+        [T8cTestHelpers.WutheringStyleId, T8cTestHelpers.WutheringStyleId, T8cTestHelpers.MmdStyleId];
 
     [Fact]
     public void ExplicitMaterialRolesAreDetachedAndOnlyConsumedByTheSelectedFamily()
@@ -122,7 +122,7 @@ public sealed class D3D12FaceMaterialTests
     public void AuthoredBlinnIncrementIsNotBrightenedWithTheFaceDiffuseBand()
     {
         using var session = new D3D12FrameSession();
-        var plain = Rows(nDotL: .025f); var specular = Rows(nDotL: .025f, specular: new(.5f, .3f, .2f));
+        var plain = Rows(nDotL: .025f); var specular = Rows(nDotL: .025f, specular: new(.5f, .3f, .25f));
         var map = T8cTestHelpers.CreateDirectMap(Families);
         var bodyBase = session.Capture(plain, Width, Height, surfaceStyles: map);
         var bodySpec = session.Capture(specular, Width, Height, surfaceStyles: map);
@@ -145,9 +145,11 @@ public sealed class D3D12FaceMaterialTests
         var halfVector = Vector3.Normalize(light + Vector3.Normalize(camera.Eye - position));
         var host = OriginalStyleMath.ResolveHostColors(mesh.Materials[0], specular.Surface.Profile);
         float lobe = MathF.Pow(MathF.Max(0, Vector3.Dot(normal, halfVector)), host.SpecularPower.W);
+        float bandT = Math.Clamp((lobe * lobe - .10f) / .20f, 0, 1);
+        float highlightBand = lobe * (bandT * bandT * (3 - 2 * bandT));
         float originalC = Math.Clamp(Vector3.Dot(normal, light) * 3, 0, 1);
         var expected = Vector3.Clamp(new Vector3(host.SpecularPower.X, host.SpecularPower.Y,
-            host.SpecularPower.Z) * lobe, Vector3.Zero, Vector3.One) * (originalC * 255);
+            host.SpecularPower.Z) * lobe, Vector3.Zero, Vector3.One) * (highlightBand * originalC * 255);
         for (int channel = 0; channel < 3; channel++)
         {
             Assert.True(b[channel] > a[channel], "A nonzero authored highlight must actually be observable.");
@@ -174,14 +176,14 @@ public sealed class D3D12FaceMaterialTests
         var shadowed = new OriginalFrameScene(surface, options: source.Options, materials: source.Materials);
         var flags = source.Materials.ToArray(); flags[0] = flags[0] with { ReceiveSelfShadow = false };
         var unshadowed = new OriginalFrameScene(surface, options: source.Options, materials: flags);
-        var map = T8cTestHelpers.CreateDirectMap([T8cTestHelpers.GenshinStyleId, T8cTestHelpers.MmdStyleId],
+        var map = T8cTestHelpers.CreateDirectMap([T8cTestHelpers.WutheringStyleId, T8cTestHelpers.MmdStyleId],
             [new(D3D12CharacterMaterialRole.Face, 0), new()]);
         var on = session.Capture(shadowed, Width, Height, surfaceStyles: map);
         var off = session.Capture(unshadowed, Width, Height, surfaceStyles: map);
         D3D12OriginalFrameTests.AssertPixel(on, Width / 2, Height / 2, new(.2f, .2f, .2f, 1));
         D3D12OriginalFrameTests.AssertPixel(off, Width / 2, Height / 2, Vector4.One);
         var body = session.Capture(shadowed, Width, Height,
-            surfaceStyles: T8cTestHelpers.CreateDirectMap([T8cTestHelpers.GenshinStyleId, T8cTestHelpers.MmdStyleId]));
+            surfaceStyles: T8cTestHelpers.CreateDirectMap([T8cTestHelpers.WutheringStyleId, T8cTestHelpers.MmdStyleId]));
         // The fully occluded interior retains its exact dark endpoint. Edge penumbra
         // pixels may brighten through their remaining unoccluded light by design.
         Assert.Equal(Pixel(on, Width / 2, Height / 2), Pixel(body, Width / 2, Height / 2));

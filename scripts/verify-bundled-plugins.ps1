@@ -1,7 +1,7 @@
 ﻿#Requires -Version 5.1
 <#
 .SYNOPSIS
-校验已发布或已安装的 MDA 目录中 4 套随附官方画风插件的布局、清单与可选真实无头激活。
+校验已发布或已安装的 MDA 目录中 3 套随附官方画风插件的布局、清单与可选真实无头激活。
 #>
 [CmdletBinding()]
 param(
@@ -64,7 +64,6 @@ if ($strayFiles.Count -gt 0) {
 }
 
 $bundled = @(
-    @{ Id = 'mda.style.genshin'; Project = 'Mda.StylePlugin.Genshin'; Style = 'genshin' },
     @{ Id = 'mda.style.star-rail'; Project = 'Mda.StylePlugin.StarRail'; Style = 'star-rail' },
     @{ Id = 'mda.style.wuthering-waves'; Project = 'Mda.StylePlugin.WutheringWaves'; Style = 'wuthering-waves' },
     @{ Id = 'mda.style.endfield'; Project = 'Mda.StylePlugin.Endfield'; Style = 'endfield' }

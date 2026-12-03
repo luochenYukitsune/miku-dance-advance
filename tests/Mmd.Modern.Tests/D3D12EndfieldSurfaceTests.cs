@@ -25,13 +25,13 @@ public sealed class D3D12EndfieldSurfaceTests
     {
         var shader=T8dTestHelpers.CompileEndfieldPixel("default",entry,native,gi,morph,sub);
         var mmd=OriginalFrameShaders.CompileCharacterToon(entry,native,gi,morph,sub);
-        var genshinModule=TestStylePlugins.AllViewCatalog.FindRegistration("genshin")!.ShaderModules!["default"];
-        var genshin=D3D12StyleShaderAssembler.CompilePixel("genshin",entry,genshinModule,
-            D3D12StyleShaderAssembler.ResolveEffectiveHooks(genshinModule,null),
-            D3D12StyleShaderAssembler.ResolveEffectiveGeometry(genshinModule,sub),native,gi,morph,sub,false,false);
+        var starRailModule=TestStylePlugins.AllViewCatalog.FindRegistration("star-rail")!.ShaderModules!["default"];
+        var starRail=D3D12StyleShaderAssembler.CompilePixel("star-rail",entry,starRailModule,
+            D3D12StyleShaderAssembler.ResolveEffectiveHooks(starRailModule,null),
+            D3D12StyleShaderAssembler.ResolveEffectiveGeometry(starRailModule,sub),native,gi,morph,sub,false,false);
         Assert.Equal(new byte[]{(byte)'D',(byte)'X',(byte)'B',(byte)'C'},shader[..4]);
         Assert.NotEqual(Convert.ToHexString(SHA256.HashData(mmd)),Convert.ToHexString(SHA256.HashData(shader)));
-        Assert.NotEqual(Convert.ToHexString(SHA256.HashData(genshin)),Convert.ToHexString(SHA256.HashData(shader)));
+        Assert.NotEqual(Convert.ToHexString(SHA256.HashData(starRail)),Convert.ToHexString(SHA256.HashData(shader)));
         var source=T8dTestHelpers.AssembleEndfieldPixelSource("default",entry,native,gi,morph,sub);
         Assert.Contains("EndfieldLightResponseCore(dot(n, l), visibility)",source);
         Assert.Contains("float halfLambert = saturate(nDotL * .5 + .5);",source);
@@ -43,7 +43,6 @@ public sealed class D3D12EndfieldSurfaceTests
         Assert.Contains("+ highlight * originalC;",source);
         Assert.Contains("float3 highlight = saturate(pow(max(0, dot(n, h)), SpecularPower.w) * SpecularPower.rgb);",source);
         Assert.DoesNotContain("CharacterMainToon(",source);
-        Assert.DoesNotContain("GenshinLightResponse",source);
         Assert.DoesNotContain("highlightBand",source);
         if(gi||native)Assert.Contains("MdaStyleLightResponse(v, n, l, visibility)",source);
         if(native)
@@ -61,8 +60,8 @@ public sealed class D3D12EndfieldSurfaceTests
     {
         using var session=new D3D12FrameSession();
         var frame=Rows();
-        var previous=new D3D12SurfaceStyleMap(["genshin","genshin","star-rail","mmd"],registeredStyles:TestStylePlugins.AllPresetCatalog.Plugins.Values);
-        var map=new D3D12SurfaceStyleMap(["endfield","genshin","star-rail","mmd"],registeredStyles:TestStylePlugins.AllPresetCatalog.Plugins.Values);
+        var previous=new D3D12SurfaceStyleMap(["wuthering-waves","wuthering-waves","star-rail","mmd"],registeredStyles:TestStylePlugins.AllPresetCatalog.Plugins.Values);
+        var map=new D3D12SurfaceStyleMap(["endfield","wuthering-waves","star-rail","mmd"],registeredStyles:TestStylePlugins.AllPresetCatalog.Plugins.Values);
         var baseline=session.Capture(frame,Width,Height);
         var existing=session.Capture(frame,Width,Height,surfaceStyles:previous);
         var mixed=session.Capture(frame,Width,Height,surfaceStyles:map);
@@ -303,7 +302,7 @@ public sealed class D3D12EndfieldSurfaceTests
     private static OriginalFrameScene Rows()
     {
         var vertices=new List<SceneVertex>();
-        const float d=-.05f;var normal=new Vector3(d,0,-MathF.Sqrt(1-d*d));
+        const float d=-.025f;var normal=new Vector3(d,0,-MathF.Sqrt(1-d*d));
         foreach(float y in new[]{1.2f,.4f,-.4f,-1.2f})vertices.AddRange(Quad(y,normal,.25f));
         uint[] indices=Enumerable.Range(0,4).SelectMany(i=>new[]{i*4,i*4+2,i*4+1,i*4,i*4+3,i*4+2})
             .Select(index=>(uint)index).ToArray();

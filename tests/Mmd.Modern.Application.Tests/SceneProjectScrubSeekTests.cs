@@ -112,7 +112,7 @@ public sealed class SceneProjectScrubSeekTests : IDisposable
             "seek" => () => project.Seek(6, Token),
             "advance" => () => project.Advance(1d / 30, Token),
             "advance-preview" => () => project.AdvancePreview(1d / 30, Token),
-            "edit-rendering-styles" => () => project.EditRenderingStyles(edit => edit.DefaultStyle = RenderingStyleId.Genshin, Token),
+            "edit-rendering-styles" => () => project.EditRenderingStyles(edit => edit.DefaultStyle = RenderingStyleId.StarRail, Token),
             "dispose" => project.Dispose,
             _ => throw new ArgumentOutOfRangeException(nameof(kind))
         };

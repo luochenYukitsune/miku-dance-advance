@@ -28,11 +28,6 @@
     <Content Include="xunit.runner.json" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
   <ItemGroup>
-    <_TestStylePlugin Include="../../src/Mda.StylePlugin.Genshin/Mda.StylePlugin.Genshin.csproj"
-                      PluginId="mda.style.genshin"
-                      ProjectName="Mda.StylePlugin.Genshin"
-                      StageDir="plugins"
-                      HasLockFile="true" />
     <_TestStylePlugin Include="../../src/Mda.StylePlugin.StarRail/Mda.StylePlugin.StarRail.csproj"
                       PluginId="mda.style.star-rail"
                       ProjectName="Mda.StylePlugin.StarRail"

@@ -95,7 +95,7 @@ public sealed class SurfacePreviewRendererTests
             "dimensions" => frame with { Width = 3 },
             "inputs" => frame with { RenderingStyles = [new(Guid.NewGuid(), RenderingStyleId.Mmd, ModelRole.Unspecified, 0, 0, false)] },
             "shadow" => frame with { SelfShadow = new(1, 10) },
-            _ => frame with { RenderingStyles = [new(Guid.NewGuid(), RenderingStyleId.Genshin, ModelRole.Character, 0, 0, false)] }
+            _ => frame with { RenderingStyles = [new(Guid.NewGuid(), RenderingStyleId.StarRail, ModelRole.Character, 0, 0, false)] }
         };
         Assert.ThrowsAny<Exception>(() => renderer.ValidateSceneInputs(frame));
         await Assert.ThrowsAnyAsync<Exception>(() => renderer.PresentAsync(frame, Token).AsTask());

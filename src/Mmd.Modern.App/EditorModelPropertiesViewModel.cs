@@ -738,10 +738,8 @@ public sealed class EditorMaterialPropertiesItem : INotifyPropertyChanged
             var (style, mode) = ModeIndex switch
             {
                 2 => (SelectedPipelineEntry()?.StyleId, "face-sdf"),
-                3 => ("genshin", "hair"),
-                4 => ("genshin", "hair-atlas"),
-                5 => (SelectedPipelineEntry()?.StyleId, "hair"),
-                6 => ("endfield", "hair"),
+                3 => (SelectedPipelineEntry()?.StyleId, "hair"),
+                4 => ("endfield", "hair"),
                 _ => (GetDynamicMode(ModeIndex)?.StyleId, GetDynamicMode(ModeIndex)?.Mode.ModeId)
             };
             if (style == effectiveStyleId && mode is not null) yield return mode;
@@ -781,12 +779,12 @@ public sealed class EditorMaterialPropertiesItem : INotifyPropertyChanged
         return OutlinePercent == 100 ? null : new(LocalMaterialIndex, (float)(OutlinePercent.Value / 100m));
     }
 
-    public bool NeedsPrimary => ModeIndex is >= 2 and <= 6 || (GetDynamicMode(ModeIndex) is { } extra && extra.Mode.TextureInputs.Count >= 1);
+    public bool NeedsPrimary => ModeIndex is >= 2 and <= 4 || (GetDynamicMode(ModeIndex) is { } extra && extra.Mode.TextureInputs.Count >= 1);
     public bool NeedsSecondary
     {
         get
         {
-            if (ModeIndex is 4 or 5) return true;
+            if (ModeIndex == 3) return true;
             if (ModeIndex == 2)
             {
                 var entry = SelectedPipelineEntry();
@@ -799,7 +797,7 @@ public sealed class EditorMaterialPropertiesItem : INotifyPropertyChanged
             return GetDynamicMode(ModeIndex) is { } extra && extra.Mode.TextureInputs.Count >= 2;
         }
     }
-    public bool NeedsPipeline => ModeIndex is 2 or 5;
+    public bool NeedsPipeline => ModeIndex is 2 or 3;
     public bool IsFace => ModeIndex == 2 || (GetDynamicMode(ModeIndex)?.Mode.SupportsBoneTracking == true);
 
     public string PrimaryLabel
@@ -811,9 +809,8 @@ public sealed class EditorMaterialPropertiesItem : INotifyPropertyChanged
             return Text(ModeIndex switch
             {
                 2 => "FaceSDF 主图",
-                3 or 4 => "光照控制图（LightMap）",
-                5 => "头发高光图",
-                6 => "径向头发图",
+                3 => "头发高光图",
+                4 => "径向头发图",
                 _ => "主图"
             });
         }
@@ -828,8 +825,7 @@ public sealed class EditorMaterialPropertiesItem : INotifyPropertyChanged
             return Text(ModeIndex switch
             {
                 2 => "FaceSDF 副图",
-                4 => "明暗渐变图／图集",
-                5 => "头发阴影图",
+                3 => "头发阴影图",
                 _ => "副图"
             });
         }
@@ -889,7 +885,7 @@ public sealed class EditorMaterialPropertiesItem : INotifyPropertyChanged
     public D3D12MaterialBindingProfileRow? Build()
     {
         if (RoleIndex == 0) return null;
-        int maxMode = 6 + legacyDynamicModes.Count;
+        int maxMode = 4 + legacyDynamicModes.Count;
         if (RoleIndex is < 1 or > 4 || ModeIndex < 0 || ModeIndex > maxMode)
             throw Error("{0}：请选择有效材质角色与数据类型。", Label);
         var role = (D3D12CharacterMaterialRole)(RoleIndex - 1);
@@ -924,14 +920,8 @@ public sealed class EditorMaterialPropertiesItem : INotifyPropertyChanged
                 var binding = ModeIndex switch
                 {
                     2 => BuildFaceSdfBinding(CaptureSlot),
-                    3 => BuildRequiredStyleBinding("genshin", "hair", new() { ["texture"] = CaptureSlot(PrimaryTexture, "光照控制图（LightMap）") }),
-                    4 => BuildRequiredStyleBinding("genshin", "hair-atlas", new()
-                    {
-                        ["lightmap"] = CaptureSlot(PrimaryTexture, "光照控制图（LightMap）"),
-                        ["atlas"] = CaptureSlot(SecondaryTexture, "明暗渐变图／图集")
-                    }),
-                    5 => BuildHighlightShadowHairBinding(CaptureSlot),
-                    6 => BuildRequiredStyleBinding("endfield", "hair", new() { ["texture"] = CaptureSlot(PrimaryTexture, "径向头发图") }),
+                    3 => BuildHighlightShadowHairBinding(CaptureSlot),
+                    4 => BuildRequiredStyleBinding("endfield", "hair", new() { ["texture"] = CaptureSlot(PrimaryTexture, "径向头发图") }),
                     _ => BuildDynamicModeBinding(GetDynamicMode(ModeIndex)!, CaptureSlot)
                 };
                 nextBindings = [binding];
@@ -1296,8 +1286,6 @@ public sealed class EditorMaterialPropertiesItem : INotifyPropertyChanged
             Text("保留当前专用数据"),
             Text("普通 PMX（清除专用数据）"),
             "FaceSDF",
-            Text("Mda.Text.56322a44a09f"),
-            Text("Mda.Text.163107481cb7"),
             Text("星铁／鸣潮 · 头发"),
             Text("终末地 · 径向头发")
         ];
@@ -1321,7 +1309,7 @@ public sealed class EditorMaterialPropertiesItem : INotifyPropertyChanged
         => (uint)pipelineIndex < (uint)pipelineEntries.Count ? pipelineEntries[pipelineIndex] : null;
 
     private DynamicModeEntry? GetDynamicMode(int index)
-        => index >= 7 && index - 7 < legacyDynamicModes.Count ? legacyDynamicModes[index - 7] : null;
+        => index >= 5 && index - 5 < legacyDynamicModes.Count ? legacyDynamicModes[index - 5] : null;
 
     private string ResolvePipelineChoiceLabel(PipelineEntry entry)
         => entry.Definition is { } def
@@ -1345,8 +1333,6 @@ public sealed class EditorMaterialPropertiesItem : INotifyPropertyChanged
     {
         if (string.Equals(modeId, "default", StringComparison.Ordinal)
             || string.Equals(modeId, "face-sdf", StringComparison.Ordinal))
-            return true;
-        if (string.Equals(styleId, "genshin", StringComparison.Ordinal) && modeId is "hair" or "genshin-hair" or "hair-atlas")
             return true;
         if (styleId is ("star-rail" or "wuthering-waves") && string.Equals(modeId, "hair", StringComparison.Ordinal))
             return true;

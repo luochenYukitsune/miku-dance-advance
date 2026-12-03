@@ -17,7 +17,6 @@ public sealed class D3D12MaterialBindingProfileResolverTests
 {
     [Theory]
     [InlineData("mmd")]
-    [InlineData("genshin")]
     [InlineData("star-rail")]
     [InlineData("wuthering-waves")]
     [InlineData("endfield")]
@@ -27,7 +26,7 @@ public sealed class D3D12MaterialBindingProfileResolverTests
         var layout = D3D12MaterialBindingLayout.Capture(source);
         var profile = new D3D12MaterialBindingProfile("hair-map", "Explicit map", layout.Fingerprint,
             [new(0, D3D12CharacterMaterialRole.Hair,
-                 pluginBindings: [TestStylePlugins.GenshinHair(1)],
+                 pluginBindings: [T8dTestHelpers.EndfieldHair(1, new(.3f))],
                  textureGuards: [layout.CaptureTexture(1)]),
              new(1, D3D12CharacterMaterialRole.Eye, eyeGeometricShadowStrength: .15f)]);
         Guid first = Guid.NewGuid(), second = Guid.NewGuid();
@@ -39,8 +38,8 @@ public sealed class D3D12MaterialBindingProfileResolverTests
         Assert.Equal(a.CharacterMaterials.Select(value => value with { ObjectId = second }), b.CharacterMaterials);
         Assert.Equal(.15f, a.CharacterMaterials[1].EyeGeometricShadowStrength);
         Assert.All(a.CharacterMaterials, value => Assert.Null(value.PmxTreatment));
-        Assert.Equal(pipeline == "genshin" ? 1 : 0, a.PluginBindings.Count);
-        if (pipeline == "genshin")
+        Assert.Equal(pipeline == "endfield" ? 1 : 0, a.PluginBindings.Count);
+        if (pipeline == "endfield")
         {
             Assert.Equal("hair", a.PluginBindings[0].Binding.ModeId);
             Assert.Equal(1, a.PluginBindings[0].Binding.TextureSlots!["texture"]);
@@ -53,7 +52,7 @@ public sealed class D3D12MaterialBindingProfileResolverTests
         var source = Fixture(); var layout = D3D12MaterialBindingLayout.Capture(source);
         var profile = new D3D12MaterialBindingProfile("map", "map", layout.Fingerprint,
             [new(0, D3D12CharacterMaterialRole.Hair,
-                 pluginBindings: [TestStylePlugins.GenshinHair(1)],
+                 pluginBindings: [T8dTestHelpers.EndfieldHair(1, new(.3f))],
                  textureGuards: [layout.CaptureTexture(1) with { RgbaSha256 = new('0', 64) }])]);
         Assert.Throws<ArgumentException>(() => D3D12MaterialBindingProfileResolver.Resolve(profile, source, Guid.NewGuid(), "mmd", TestStylePlugins.AllViewCatalog));
     }
@@ -103,7 +102,6 @@ public sealed class D3D12MaterialBindingProfileResolverTests
     }
 
     [Theory, Trait("Category", "Gpu")]
-    [InlineData("genshin")]
     [InlineData("star-rail")]
     [InlineData("wuthering-waves")]
     [InlineData("mmd")]
@@ -118,13 +116,11 @@ public sealed class D3D12MaterialBindingProfileResolverTests
         var texture0 = layout.CaptureTexture(0);
         StyleMaterialBindingData[] rowBindings = pipeline switch
         {
-            "genshin" => [TestStylePlugins.GenshinHair(1, multiplier: .8f)],
             "star-rail" or "wuthering-waves" => [TestStylePlugins.StarMcHair(pipeline, 1, 0, intensity: .8f)],
             _ => [],
         };
         D3D12MaterialBindingProfileTexture[] rowGuards = pipeline switch
         {
-            "genshin" => [texture1],
             "star-rail" or "wuthering-waves" => [texture1, texture0],
             _ => [],
         };

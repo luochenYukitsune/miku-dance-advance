@@ -26,7 +26,7 @@ public sealed class D3D12EndfieldHairBindingTests
         Assert.Throws<ArgumentOutOfRangeException>(() => Map(T8dTestHelpers.EndfieldHair(1, new(.3f, .2f, .1f))).Validate(Frame()));
         Assert.False(T8dTestHelpers.ValidateEndfield(T8dTestHelpers.EndfieldHair(1, new(.3f, .2f, .1f)), StyleMaterialRole.Hair, 1).IsValid);
         Assert.Throws<NotSupportedException>(() => new D3D12SurfaceStyleMap(["mmd"], [map.CharacterMaterials[0]], TestStylePlugins.AllPresetCatalog).Validate(Frame()));
-        foreach (var family in new[] { "genshin", "star-rail", "wuthering-waves" })
+        foreach (var family in new[] { "star-rail", "wuthering-waves" })
             Assert.NotEqual("hair", TestStylePlugins.GetStyle(family).BuildMaterialDrawData(
                 new(Guid.Empty, 0, null, StyleMaterialRole.Hair, [binding], Vector4.One, Vector3.Zero, 1, Vector3.Zero, -1, -1, 0, -1, -1, false, -Vector3.UnitZ, Vector3.Zero, new(0, 0, -5), null, null, new()))?.ShaderModuleId);
         // An explicit zero stream is authored data, not an absent stream.

@@ -34,7 +34,6 @@ public sealed class D3D12LightReceiverTests
 {
     [Theory]
     [InlineData("mmd")]
-    [InlineData("genshin")]
     [InlineData("star-rail")]
     [InlineData("wuthering-waves")]
     [InlineData("endfield")]

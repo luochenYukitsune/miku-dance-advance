@@ -60,7 +60,7 @@ public sealed partial class SurfaceFrameEncoderTests
         Assert.Throws<NotSupportedException>(() => valid.ValidateSceneFxRequest(Request with { Quality = new(SpatialSamples: 2) }, Vector4.One));
         Assert.Throws<NotSupportedException>(() => valid.ValidateSceneFxFrame(frame with { SelfShadow = new(1, 10) }, Request, Vector4.One));
         Assert.Throws<NotSupportedException>(() => valid.ValidateSceneFxFrame(frame with { RenderingStyles = frame.RenderingStyles.Select(row =>
-            row with { Preset = RenderingPresetReference.BuiltIn(RenderingStyleId.Genshin) }).ToArray() }, Request, Vector4.One));
+            row with { Preset = RenderingPresetReference.BuiltIn(RenderingStyleId.StarRail) }).ToArray() }, Request, Vector4.One));
         var invalidSubset = new D3D9SurfacePreflightInputs(FxBindings(project),
             SceneConfiguration([new(FirstId, 1, D3D9ObjectFxAssignmentMode.Standard)]));
         Assert.Throws<ArgumentException>(() => invalidSubset.ValidateSceneFxFrame(frame, Request, Vector4.One));

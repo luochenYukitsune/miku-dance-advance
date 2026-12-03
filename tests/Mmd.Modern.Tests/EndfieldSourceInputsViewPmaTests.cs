@@ -149,7 +149,7 @@ public sealed class EndfieldSourceInputsViewPmaTests
     }
 
     [Theory]
-    [InlineData("mmd")] [InlineData("genshin")] [InlineData("star-rail")] [InlineData("wuthering-waves")]
+    [InlineData("mmd")] [InlineData("star-rail")] [InlineData("wuthering-waves")]
     public void DormantProviderMappingStillGuardsItsSelectedSourceImages(string family)
     {
         var source = Source(); var profile = Profile(source); var id = Guid.NewGuid();
