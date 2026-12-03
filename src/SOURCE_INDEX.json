@@ -1,6 +1,6 @@
 ﻿{
     "schemaVersion":  1,
-    "generatedAtUtc":  "2026-12-03T04:34:04.4591763Z",
+    "generatedAtUtc":  "2026-12-03T04:39:31.1337174Z",
     "repositoryRoot":  ".",
     "productModules":  [
                            "MMD核心",
@@ -60,8 +60,8 @@
                      "cache":  "../.dev-cache"
                  },
     "coverage":  {
-                     "expectedCsharpAndProjectFiles":  1743,
-                     "indexedCsharpAndProjectFiles":  1743,
+                     "expectedCsharpAndProjectFiles":  1744,
+                     "indexedCsharpAndProjectFiles":  1744,
                      "missing":  [
 
                                  ],
@@ -69,7 +69,7 @@
 
                                ],
                      "srcCsharpAndProjectFiles":  834,
-                     "testCsharpAndProjectFiles":  892,
+                     "testCsharpAndProjectFiles":  893,
                      "sourceProjectCount":  26,
                      "testProjectCount":  12,
                      "toolProjectCount":  3,
@@ -416,7 +416,7 @@
                                                    ],
                          "purpose":  "跨模块核心、物理、效果、D3D12 GPU、App和集成测试",
                          "status":  "partial-implementation; evidence-is-scoped",
-                         "sourceAndProjectFileCount":  557,
+                         "sourceAndProjectFileCount":  558,
                          "projectReferences":  [
                                                    "src/Mmd.Modern.Core/Mmd.Modern.Core.csproj",
                                                    "src/Mmd.Modern.Animation/Mmd.Modern.Animation.csproj",
@@ -16104,6 +16104,22 @@
                       "kind":  "csharp",
                       "bytes":  9817,
                       "sha256":  "66dbe63d58c64eca6fad1a5961e13a3dabec389443367d7a98a1e4738fa5a6b5",
+                      "verificationStatus":  "evidence-is-scoped-see-current-stage"
+                  },
+                  {
+                      "path":  "tests/Mmd.Modern.Tests/BepuRobustnessTests.cs",
+                      "project":  "Mmd.Modern.Tests",
+                      "role":  "test",
+                      "productModule":  null,
+                      "relatedProductModules":  [
+                                                    "MMD核心",
+                                                    "现代渲染引擎",
+                                                    "传统渲染引擎",
+                                                    "GUI"
+                                                ],
+                      "kind":  "csharp",
+                      "bytes":  17246,
+                      "sha256":  "7f1fd417c59b6ae09c9c6d8f57556c164cae60a654238acf67d901547c22638e",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {

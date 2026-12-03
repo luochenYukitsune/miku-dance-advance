@@ -13,6 +13,8 @@ try
 {
     switch (cli.Mode)
     {
+        case "soak": Output.Write(cli.Required("out"), Soak.Playback(new BenchConfig(cli), cli.Int("seed", 2718))); break;
+        case "world-cycles": Output.Write(cli.Required("out"), Soak.WorldCycles(new BenchConfig(cli), cli.Int("cycles", 50))); break;
         case "machine": Output.Write(cli.Required("out"), MachineInfo.Collect()); break;
         case "play": case "open": Output.Write(cli.Required("out"), Playback.Run(new BenchConfig(cli), cli.Mode == "open", processStart)); break;
         case "export": Output.Write(cli.Required("out"), await Export.RunAsync(new BenchConfig(cli), processStart)); break;
@@ -30,7 +32,7 @@ try
     }
     return 0;
 }
-catch (Exception error) when (cli.Values.ContainsKey("out") && cli.Mode is "play" or "open" or "export")
+catch (Exception error) when (cli.Values.ContainsKey("out") && cli.Mode is "play" or "open" or "export" or "soak" or "world-cycles")
 {
     // A failed configuration still leaves a result file, so the driver can report it and continue.
     Output.Write(cli.Required("out"), new { schema = Output.Schema, kind = cli.Mode, status = "failed", error = error.ToString(),
@@ -49,6 +51,8 @@ namespace PerfBench
                 [--gi off|on] [--size 960x544] [--physics independent|shared|off] [--solver HostDefault|Bullet|BepuMmd|Bepu] [--warmup 60] [--frames 300]
                 [--serial-frames 60] [--seeks 3] [--export-frames 60] [--ffmpeg p --ffprobe p] [--keep-video]
                 [--switch name=value ...] [--tag key=value ...] [--bone-audit matrices.bin] [--morph-audit morphs.bin] [--frame-timing] --out f.json
+            PerfBench soak --model a.pmx --characters N --physics shared --solver BepuMmd --warmup 120 --frames 3600 [--seed 2718] --out f.json
+            PerfBench world-cycles --model a.pmx --characters N --solver BepuMmd [--cycles 50] --out f.json
             PerfBench summarize --dir runs --out summary   (writes summary.json/.md)
             PerfBench compare --base a[/summary.json] --cand b[/summary.json] --out compare   (writes compare.json/.md)
             PerfBench --compare <baselineDir> <candidateDir> [--out compare]

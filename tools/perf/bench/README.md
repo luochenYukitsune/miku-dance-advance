@@ -98,3 +98,16 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools\perf\bench\Run-Matrix.
 - **导出（`export.run0` / `export.run1`）**：同进程连续两次真实 FFmpeg HEVC 软件编码导出的总耗时、平均帧率及跳过前 1/4 启动区间的稳态帧率。
 
 [物理步进计时](../step-timing/README.md)提供共享世界与后端固定步的独立耗时和调用线程分配统计。
+
+## 刚体耐力与世界释放
+
+`soak` 在真实 PMX 的共享世界上顺序推进指定帧数。使用固定种子，每 30～60 帧随机跳转，每第四次回到零帧。每 180 帧移除并重新绑定一名角色，每 120 帧关闭一名角色物理并于三帧后恢复。工具检查编辑后的世界成员、时钟、每次推进后的全部角色骨矩阵和已注册刚体的 16 个矩阵元素。JSON 保存操作、逐帧姿态耗时、180 帧窗口 P50/P95 和进程内存采样。姿态计时仅包含 `Advance` 调用，跳转、编辑和有限值扫描位于计时范围外。
+
+`world-cycles` 独立装载第一份 PMX 的刚体定义，每轮建立一个共享世界，加入指定数量的角色、推进四个固定步，再释放。首次预热后每轮执行两次完整 GC，中间等待终结器。JSON 记录世界与后端能否被回收、托管存活字节、堆大小、Working Set、Private Bytes、句柄数和各代 GC 次数。单人和多人分别开独立进程运行，报告内存曲线时保留运行时首次扩容的影响。
+
+```powershell
+foreach ($actors in 1,3) {
+    dotnet $bench soak --model $model --characters $actors --physics shared --solver BepuMmd --warmup 120 --frames 3600 --seed 2718 --out "$out/soak-$actors.json"
+    dotnet $bench world-cycles --model $model --characters $actors --solver BepuMmd --cycles 60 --out "$out/world-cycles-$actors.json"
+}
+```
