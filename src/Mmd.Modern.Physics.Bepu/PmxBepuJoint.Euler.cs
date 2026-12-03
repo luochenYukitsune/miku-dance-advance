@@ -41,7 +41,12 @@ internal struct PmxEulerData
     public Vector3Wide Lower, Upper, Spring;
     // The solver integrates poses before warm starting each substep. Its velocity iterations share this geometry.
     public Matrix3x3Wide Axes;
-    public Vector3Wide Angles, RateScale;
+    public Vector3Wide Angles;
+    public Vector<float> ScaleX, ScaleZ; // The middle Euler axis always has unit rate scale.
+    // WarmStart writes distances here. The first Solve converts them to this substep's velocity biases.
+    // A locked lane reuses the upper slot as a 0/1 active flag.
+    public Vector3Wide LowerBias, UpperBias;
+    public Vector<float> StopMassScale, StopRetention;
 }
 
 internal struct PmxEulerImpulses
@@ -93,9 +98,20 @@ internal struct PmxEulerFunctions : ITwoBodyConstraintFunctions<PmxEulerData, Pm
         data.Angles.Y = Atan2(sinY, cosY);
         data.Angles.Z = Vector.ConditionalSelect(pole, Vector<float>.Zero, Atan2(-Vector3Wide.Dot(b.X, a.Y), Vector3Wide.Dot(b.X, a.X)));
         // Projected relative angular speed equals cos(y) times the X/Z Euler rate.
-        data.RateScale.X = Vector.ConditionalSelect(pole, Vector<float>.One, cosY);
-        data.RateScale.Y = Vector<float>.One;
-        data.RateScale.Z = Vector.ConditionalSelect(pole, Vector<float>.Zero, cosY);
+        data.ScaleX = Vector.ConditionalSelect(pole, Vector<float>.One, cosY);
+        data.ScaleZ = Vector.ConditionalSelect(pole, Vector<float>.Zero, cosY);
+    }
+
+    private static void MeasureLimits(Vector<float> angle, Vector<float> scale, Vector<float> lower, Vector<float> upper,
+        out Vector<float> lowerOffset, out Vector<float> upperOffset)
+    {
+        // Pose and axes stay fixed across all velocity iterations in one substep.
+        // Fold the angle once without changing the spring's unwrapped input or combining roundings.
+        var midpoint = (lower + upper) * .5f;
+        angle += Vector.Round((midpoint - angle) / MathF.Tau) * MathF.Tau;
+        var lowerError = lower - angle;
+        lowerOffset = Vector.ConditionalSelect(Vector.Equals(lower, upper), lowerError, lowerError * scale);
+        upperOffset = (upper - angle) * scale;
     }
 
     public void WarmStart(in Vector3Wide positionA, in QuaternionWide orientationA, in BodyInertiaWide inertiaA,
@@ -103,6 +119,11 @@ internal struct PmxEulerFunctions : ITwoBodyConstraintFunctions<PmxEulerData, Pm
         ref PmxEulerData data, ref PmxEulerImpulses impulses, ref BodyVelocityWide velocityA, ref BodyVelocityWide velocityB)
     {
         Measure(orientationA, orientationB, ref data);
+        // dt is first available in Solve. A computed mass scale is nonnegative, even for a tiny step.
+        data.StopMassScale = new Vector<float>(-1f);
+        MeasureLimits(data.Angles.X, data.ScaleX, data.Lower.X, data.Upper.X, out data.LowerBias.X, out data.UpperBias.X);
+        MeasureLimits(data.Angles.Y, Vector<float>.One, data.Lower.Y, data.Upper.Y, out data.LowerBias.Y, out data.UpperBias.Y);
+        MeasureLimits(data.Angles.Z, data.ScaleZ, data.Lower.Z, data.Upper.Z, out data.LowerBias.Z, out data.UpperBias.Z);
         // Generic6Dof builds an equal-bound angular row from the current error each tick.
         // A cached reaction from a previous contact can twist a light, locked link in the opposite direction.
         impulses.Stops.X = Vector.ConditionalSelect(Vector.Equals(data.Lower.X, data.Upper.X), Vector<float>.Zero, impulses.Stops.X);
@@ -116,22 +137,54 @@ internal struct PmxEulerFunctions : ITwoBodyConstraintFunctions<PmxEulerData, Pm
         velocityB.Angular -= changeB;
     }
 
+    private static void PrepareBiases(ref PmxEulerData data, float dt, float inverseDt)
+    {
+        var stop = new SpringSettingsWide
+        {
+            AngularFrequency = new Vector<float>(PmxBepuJoint.Stop.AngularFrequency),
+            TwiceDampingRatio = new Vector<float>(PmxBepuJoint.Stop.TwiceDampingRatio)
+        };
+        SpringSettingsWide.ComputeSpringiness(stop, dt, out var recovery, out data.StopMassScale, out var softness);
+        data.StopRetention = Vector<float>.One - softness;
+        PrepareAxisBias(data.Lower.X, data.Upper.X, recovery, inverseDt, ref data.LowerBias.X, ref data.UpperBias.X);
+        PrepareAxisBias(data.Lower.Y, data.Upper.Y, recovery, inverseDt, ref data.LowerBias.Y, ref data.UpperBias.Y);
+        PrepareAxisBias(data.Lower.Z, data.Upper.Z, recovery, inverseDt, ref data.LowerBias.Z, ref data.UpperBias.Z);
+    }
+
+    private static void PrepareAxisBias(Vector<float> lower, Vector<float> upper, Vector<float> recovery, float inverseDt,
+        ref Vector<float> lowerBias, ref Vector<float> upperBias)
+    {
+        var locked = Vector.Equals(lower, upper);
+        var lowerSpeed = lowerBias * Vector.ConditionalSelect(Vector.GreaterThan(lowerBias, Vector<float>.Zero), recovery, new Vector<float>(inverseDt));
+        var upperSpeed = upperBias * Vector.ConditionalSelect(Vector.LessThan(upperBias, Vector<float>.Zero), recovery, new Vector<float>(inverseDt));
+        // Test the original Euler error before its ERP multiply, as in the uncached bilateral row.
+        var lockActive = Vector.ConditionalSelect(Vector.Equals(lowerBias, Vector<float>.Zero), Vector<float>.Zero, Vector<float>.One);
+        lowerBias = Vector.ConditionalSelect(locked, lowerBias * (.5f * inverseDt), lowerSpeed);
+        upperBias = Vector.ConditionalSelect(locked, lockActive, upperSpeed);
+    }
+
     public void Solve(in Vector3Wide positionA, in QuaternionWide orientationA, in BodyInertiaWide inertiaA,
         in Vector3Wide positionB, in QuaternionWide orientationB, in BodyInertiaWide inertiaB, float dt, float inverseDt,
         ref PmxEulerData data, ref PmxEulerImpulses impulses, ref BodyVelocityWide velocityA, ref BodyVelocityWide velocityB)
     {
-        SolveAxis(data.Axes.X, data.Angles.X, data.RateScale.X, data.Lower.X, data.Upper.X, data.Spring.X,
-            ref impulses.Stops.X, ref impulses.Springs.X, inertiaA, inertiaB, dt, inverseDt, ref velocityA.Angular, ref velocityB.Angular);
-        SolveAxis(data.Axes.Y, data.Angles.Y, data.RateScale.Y, data.Lower.Y, data.Upper.Y, data.Spring.Y,
-            ref impulses.Stops.Y, ref impulses.Springs.Y, inertiaA, inertiaB, dt, inverseDt, ref velocityA.Angular, ref velocityB.Angular);
-        SolveAxis(data.Axes.Z, data.Angles.Z, data.RateScale.Z, data.Lower.Z, data.Upper.Z, data.Spring.Z,
-            ref impulses.Stops.Z, ref impulses.Springs.Z, inertiaA, inertiaB, dt, inverseDt, ref velocityA.Angular, ref velocityB.Angular);
+        if (data.StopMassScale[0] < 0) PrepareBiases(ref data, dt, inverseDt);
+        SolveAxis(data.Axes.X, data.Angles.X, data.ScaleX, data.Lower.X, data.Upper.X, data.Spring.X,
+            data.LowerBias.X, data.UpperBias.X, data.StopMassScale, data.StopRetention,
+            ref impulses.Stops.X, ref impulses.Springs.X, inertiaA, inertiaB, dt, ref velocityA.Angular, ref velocityB.Angular);
+        SolveAxis(data.Axes.Y, data.Angles.Y, Vector<float>.One, data.Lower.Y, data.Upper.Y, data.Spring.Y,
+            data.LowerBias.Y, data.UpperBias.Y, data.StopMassScale, data.StopRetention,
+            ref impulses.Stops.Y, ref impulses.Springs.Y, inertiaA, inertiaB, dt, ref velocityA.Angular, ref velocityB.Angular);
+        SolveAxis(data.Axes.Z, data.Angles.Z, data.ScaleZ, data.Lower.Z, data.Upper.Z, data.Spring.Z,
+            data.LowerBias.Z, data.UpperBias.Z, data.StopMassScale, data.StopRetention,
+            ref impulses.Stops.Z, ref impulses.Springs.Z, inertiaA, inertiaB, dt, ref velocityA.Angular, ref velocityB.Angular);
     }
 
     private static void SolveAxis(in Vector3Wide axis, Vector<float> angle, Vector<float> scale,
-        Vector<float> lower, Vector<float> upper, Vector<float> stiffness, ref Vector<float> stopImpulse,
+        Vector<float> lower, Vector<float> upper, Vector<float> stiffness, Vector<float> lowerBias, Vector<float> upperBias,
+        Vector<float> stopMassScale, Vector<float> stopRetention,
+        ref Vector<float> stopImpulse,
         ref Vector<float> springImpulse, in BodyInertiaWide inertiaA, in BodyInertiaWide inertiaB,
-        float dt, float inverseDt, ref Vector3Wide velocityA, ref Vector3Wide velocityB)
+        float dt, ref Vector3Wide velocityA, ref Vector3Wide velocityB)
     {
         TwistServoFunctions.ComputeEffectiveMassContributions(inertiaA.InverseInertiaTensor, inertiaB.InverseInertiaTensor,
             axis, out var responseA, out var responseB, out var inverseMass);
@@ -160,30 +213,23 @@ internal struct PmxEulerFunctions : ITwoBodyConstraintFunctions<PmxEulerData, Pm
         var limited = Vector.LessThanOrEqual(lower, upper);
         if (!Vector.EqualsAll(limited, Vector<int>.Zero))
         {
-            var stop = new SpringSettingsWide
+            var locked = Vector.Equals(lower, upper);
+            var next = Vector<float>.Zero;
+            // A uniform lock bundle needs only the bilateral solve; a range-only bundle needs only the stops.
+            if (!Vector.EqualsAll(locked, new Vector<int>(-1)))
             {
-                AngularFrequency = new Vector<float>(PmxBepuJoint.Stop.AngularFrequency),
-                TwiceDampingRatio = new Vector<float>(PmxBepuJoint.Stop.TwiceDampingRatio)
-            };
-            SpringSettingsWide.ComputeSpringiness(stop, dt, out var recovery, out var massScale, out var softness);
-            // Pick the equivalent angle nearest the interval's midpoint before testing both sides.
-            var midpoint = (lower + upper) * .5f;
-            angle += Vector.Round((midpoint - angle) / MathF.Tau) * MathF.Tau;
-            var toLower = (lower - angle) * scale;
-            var toUpper = (upper - angle) * scale;
-            var lowerSpeed = toLower * Vector.ConditionalSelect(Vector.GreaterThan(toLower, Vector<float>.Zero), recovery, new Vector<float>(inverseDt));
-            var upperSpeed = toUpper * Vector.ConditionalSelect(Vector.LessThan(toUpper, Vector<float>.Zero), recovery, new Vector<float>(inverseDt));
-            // Predictive unilateral stops permit motion away from either boundary.
-            var baseImpulse = stopImpulse * (Vector<float>.One - softness) - massScale * mass * speed;
-            var next = Vector.Max(Vector<float>.Zero, baseImpulse + massScale * mass * lowerSpeed)
-                + Vector.Min(Vector<float>.Zero, baseImpulse + massScale * mass * upperSpeed);
-            next = Vector.ConditionalSelect(active & limited, next, Vector<float>.Zero);
-            // Bullet 2.75 emits a bilateral row only when the locked coordinate has drifted.
-            // Its angular ERP is one half per step and the row targets the projected angular speed.
-            var lockError = lower - angle;
-            var lockImpulse = stopImpulse + mass * (lockError * (.5f * inverseDt) - speed);
-            lockImpulse = Vector.ConditionalSelect(active & ~Vector.Equals(lockError, Vector<float>.Zero), lockImpulse, Vector<float>.Zero);
-            next = Vector.ConditionalSelect(Vector.Equals(lower, upper), lockImpulse, next);
+                var scaledMass = stopMassScale * mass;
+                var baseImpulse = stopImpulse * stopRetention - scaledMass * speed;
+                next = Vector.Max(Vector<float>.Zero, baseImpulse + scaledMass * lowerBias)
+                    + Vector.Min(Vector<float>.Zero, baseImpulse + scaledMass * upperBias);
+                next = Vector.ConditionalSelect(active & limited, next, Vector<float>.Zero);
+            }
+            if (!Vector.EqualsAll(locked, Vector<int>.Zero))
+            {
+                var lockImpulse = stopImpulse + mass * (lowerBias - speed);
+                lockImpulse = Vector.ConditionalSelect(active & Vector.Equals(upperBias, Vector<float>.One), lockImpulse, Vector<float>.Zero);
+                next = Vector.ConditionalSelect(locked, lockImpulse, next);
+            }
             change += next - stopImpulse;
             stopImpulse = next;
         }

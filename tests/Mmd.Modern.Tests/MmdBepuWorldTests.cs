@@ -12,6 +12,24 @@ public sealed class MmdBepuWorldTests
     private static PhysicsBodyDefinition Sphere => new("body", -1, PhysicsShapeKind.Sphere, new(.5f),
         Vector3.Zero, Vector3.Zero, 1, 0, 0, 0, .5f, 0, ushort.MaxValue, PhysicsBodyMode.Dynamic);
 
+    [Fact]
+    public void DampingUsesTheCurrentStepDurationAfterRepeatedAndChangedSteps()
+    {
+        using var backend = ProjectPhysicsRuntime.CreateRigid(ProjectPhysicsBackend.BepuMmd, Vector3.Zero, groundY: null);
+        var body = Sphere with { LinearDamping = .8f };
+        var model = new CharacterPhysicsDefinition([], [body], []);
+        backend.Initialize(model, [Matrix4x4.Identity]);
+        backend.ApplyImpulse(0, Vector3.UnitX * body.Mass, Vector3.Zero);
+        float velocity = 1, position = 0;
+        foreach (float dt in new[] { Step, Step, 2 * Step, Step / 2, Step / 2, Step })
+        {
+            velocity *= MathF.Pow(1 - body.LinearDamping, dt);
+            position += velocity * dt;
+            backend.Step(dt);
+            Assert.InRange(MathF.Abs(backend.GetBodyWorldTransform(0).Translation.X - position), 0, 1e-6f);
+        }
+    }
+
     [Theory]
     [InlineData(ProjectPhysicsBackend.Bullet, 0, 2, true)]
     [InlineData(ProjectPhysicsBackend.BepuMmd, 0, 2, true)]

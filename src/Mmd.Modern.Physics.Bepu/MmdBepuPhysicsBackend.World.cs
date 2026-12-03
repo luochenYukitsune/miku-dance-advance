@@ -20,6 +20,7 @@ public sealed partial class MmdBepuPhysicsBackend
         public bool Immovable => FollowsAnimation || Definition.Mass == 0;
         public RigidPose Target;
         public float TargetSeconds;
+        public float DampingSeconds, LinearDecay, AngularDecay;
     }
 
     private sealed class JointSlot(PhysicsJointDefinition definition, BodySlot a, BodySlot b, Matrix4x4 frameA, Matrix4x4 frameB)
@@ -245,9 +246,16 @@ public sealed partial class MmdBepuPhysicsBackend
                 }
                 else if (!slot.Immovable)
                 {
-                    var config = slot.Definition;
-                    body.Velocity.Linear = (body.Velocity.Linear + gravity * seconds) * Damping(config.LinearDamping, seconds);
-                    body.Velocity.Angular *= Damping(config.AngularDamping, seconds);
+                    // Authored damping is immutable. Fixed steps reuse the same exponential decay;
+                    // callers taking variable steps get the factors for their current duration.
+                    if (slot.DampingSeconds != seconds)
+                    {
+                        slot.LinearDecay = Damping(slot.Definition.LinearDamping, seconds);
+                        slot.AngularDecay = Damping(slot.Definition.AngularDamping, seconds);
+                        slot.DampingSeconds = seconds;
+                    }
+                    body.Velocity.Linear = (body.Velocity.Linear + gravity * seconds) * slot.LinearDecay;
+                    body.Velocity.Angular *= slot.AngularDecay;
                 }
             }
             restitution.BeginStep(seconds, gravity);
