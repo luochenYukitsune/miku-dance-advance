@@ -8,7 +8,7 @@ public enum ContractSource
     /// <summary>String literal recovered from the shipped <c>MMEffect.dll</c> (see tools/mme_strings.py).</summary>
     MmeBinary,
 
-    /// <summary>Observed in the real effect corpus under <c>D:\desktop\mmd渲染</c>.</summary>
+    /// <summary>Observed in the MME effect corpus.</summary>
     Corpus,
 
     /// <summary>Standard fx_2_0 effect semantics defined by D3DX itself, not by MME.</summary>

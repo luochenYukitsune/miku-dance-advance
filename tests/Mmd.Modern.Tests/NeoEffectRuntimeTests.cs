@@ -11,13 +11,6 @@ namespace Mmd.Modern.Tests;
 /// </summary>
 public sealed class NeoEffectRuntimeTests
 {
-    private const string DefaultCorpus = @"D:\desktop\mmd渲染";
-
-    private static string? Corpus =>
-        Directory.Exists(Environment.GetEnvironmentVariable("MMD_MME_CORPUS") ?? DefaultCorpus)
-            ? Environment.GetEnvironmentVariable("MMD_MME_CORPUS") ?? DefaultCorpus
-            : null;
-
     private sealed class RecordingDevice : IEffectDevice
     {
         public List<string> Calls { get; } = [];
@@ -247,12 +240,7 @@ public sealed class NeoEffectRuntimeTests
     [Fact]
     public void Corpus_plans_with_declared_defaults_without_errors()
     {
-        string? corpus = Corpus;
-        if (corpus is null)
-        {
-            Assert.Skip("MME corpus not present");
-            return;
-        }
+        string corpus = MmeTestCorpus.RequireDirectory();
 
         var loads = EffectLibrary.Scan(corpus, preprocess: false);
         int techniques = 0, steps = 0, runPass = 0, scene = 0;

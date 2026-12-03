@@ -13,13 +13,6 @@ namespace Mmd.Modern.Tests;
 /// </remarks>
 public sealed class MmeEffectsTests
 {
-    private const string DefaultCorpus = @"D:\desktop\mmd渲染";
-
-    private static string? Corpus =>
-        Directory.Exists(Environment.GetEnvironmentVariable("MMD_MME_CORPUS") ?? DefaultCorpus)
-            ? Environment.GetEnvironmentVariable("MMD_MME_CORPUS") ?? DefaultCorpus
-            : null;
-
     private static FxEffect ParseText(string text)
     {
         var diagnostics = new List<MmeDiagnostic>();
@@ -236,12 +229,7 @@ public sealed class MmeEffectsTests
     [Fact]
     public void Contract_covers_the_semantics_the_corpus_actually_uses()
     {
-        string? corpus = Corpus;
-        if (corpus is null)
-        {
-            Assert.Skip("MME corpus not present");
-            return;
-        }
+        string corpus = MmeTestCorpus.RequireDirectory();
 
         var results = EffectLibrary.Scan(corpus, preprocess: false);
         var used = results
@@ -288,12 +276,7 @@ public sealed class MmeEffectsTests
     [Fact]
     public void Every_corpus_pass_exposes_its_shader_entry_points()
     {
-        string? corpus = Corpus;
-        if (corpus is null)
-        {
-            Assert.Skip("MME corpus not present");
-            return;
-        }
+        string corpus = MmeTestCorpus.RequireDirectory();
 
         int vertexPasses = 0, pixelPasses = 0;
         foreach (var result in EffectLibrary.Scan(corpus, preprocess: false))
@@ -326,12 +309,7 @@ public sealed class MmeEffectsTests
     [Fact]
     public void Corpus_scan_reproduces_the_reference_histogram()
     {
-        string? corpus = Corpus;
-        if (corpus is null)
-        {
-            Assert.Skip("MME corpus not present");
-            return;
-        }
+        string corpus = MmeTestCorpus.RequireDirectory();
 
         // Reference numbers were cross-checked against an independent implementation
         // (tools/corpus_contract.py) for the structural facts both can compute: file count,

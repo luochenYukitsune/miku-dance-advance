@@ -6,7 +6,7 @@
   "sourceOwnership": "Project-authored bridge, parsers, shader and build entry. This metadata does not relicense the project.",
   "host": {
     "directory": "../../compatibility/d3d9-mme-host",
-    "manifestSha256": "31326c0df052d1f7da8f21e8560ee647bc1627da4c482cd51f65a292e26655c9",
+    "manifestSha256": "5e072cb85ef0df4556209393bd60fdedf9d192ce61bfcc267cf051fb0b926865",
     "upstreamRepository": "https://github.com/jstzwj/MikuDanceStudio",
     "upstreamRevision": "bfb6297aa63a37770efcd3f7a599de5dd39be12b",
     "upstreamLicense": "MIT; original notice preserved by the host bundle",
@@ -14,22 +14,22 @@
   },
   "projectResearchOrigins": [
     {
-      "path": "G:/MDA-CompatValidation/20261103/visual225/native/probe.cpp",
+      "sourceName": "probe.cpp",
       "sha256": "a2b16e78f4d472d5e8d5ef1702c26b0b1e96298dbdf6ccdc58e1581db179307e",
       "relationship": "Session material loop, host Exp adapters and surface math adapted; probe main and file output removed."
     },
     {
-      "path": "G:/MDA-CompatValidation/20261103/visual225/native/frame_packet.hpp",
+      "sourceName": "frame_packet.hpp",
       "sha256": "91f4c6b9ede4d01c2c6e8366d6f24a0c5579ce769e67f0e9bf3d517240b0da04",
       "relationship": "Parser adapted to frozen in-memory spans."
     },
     {
-      "path": "G:/MDA-CompatValidation/20261103/visual225/native/visual_packet.hpp",
+      "sourceName": "visual_packet.hpp",
       "sha256": "ba187c6f7a1610d16e22924e1bef5b3093bf428ac4083f3e1e6750d77b9252b4",
       "relationship": "Parser adapted to span-bound SHA256."
     },
     {
-      "path": "G:/MDA-CompatValidation/20261103/visual225/native/surface.fx",
+      "sourceName": "surface.fx",
       "sha256": "b0482baeaf48100e380a7b237b23ca64d05c1f31f688f747505e1bd39927f396",
       "relationship": "Project-authored surface shader adapted and embedded; four accessory Diffuse techniques use fixed-function passes, model shader paths remain."
     }
@@ -98,5 +98,5 @@
     "requires": "Existing exact verified host archive and pinned Zig; verifies host manifest/tool/archive before compiling.",
     "doesNot": "Download, install, register, run target code, or imply GPU validation."
   },
-  "evidence": "G:/MDA-CompatValidation/20261103/session253/; each run binds actual source and DLL hashes."
+  "evidence": "Research record session253 binds each run to its source and DLL hashes."
 }

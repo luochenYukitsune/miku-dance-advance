@@ -1,11 +1,17 @@
 #!/usr/bin/env python3
 """List the texture format strings effects declare in their annotations."""
+import argparse
 import collections
 import pathlib
 import re
-import sys
 
-root = pathlib.Path(sys.argv[1] if len(sys.argv) > 1 else r"D:\desktop\mmd渲染")
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("corpus_directory", help="directory containing effect files")
+args = parser.parse_args()
+root = pathlib.Path(args.corpus_directory)
+if not args.corpus_directory or not root.is_dir():
+    parser.error(f"corpus directory not found: {args.corpus_directory!r}")
+
 pattern = re.compile(r'string\s+Format\s*=\s*"([^"]+)"')
 values = collections.Counter()
 for path in root.rglob("*"):

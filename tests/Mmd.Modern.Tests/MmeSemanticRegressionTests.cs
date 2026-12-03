@@ -10,8 +10,7 @@ public sealed class MmeSemanticRegressionTests
     [Fact]
     public void Corpus_expression_initializers_are_preserved_without_invented_values()
     {
-        string corpus = Environment.GetEnvironmentVariable("MMD_MME_CORPUS") ?? @"D:\desktop\mmd渲染";
-        if (!Directory.Exists(corpus)) { Assert.Skip("MME corpus not present"); return; }
+        string corpus = MmeTestCorpus.RequireDirectory();
         var report = new List<object>();
         foreach (var load in EffectLibrary.Scan(corpus, preprocess: false))
         {

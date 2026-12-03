@@ -14,13 +14,6 @@ namespace Mmd.Modern.Tests;
 /// </remarks>
 public sealed class NeoEffectImportTests
 {
-    private const string DefaultCorpus = @"D:\desktop\mmd渲染";
-
-    private static string? Corpus =>
-        Directory.Exists(Environment.GetEnvironmentVariable("MMD_MME_CORPUS") ?? DefaultCorpus)
-            ? Environment.GetEnvironmentVariable("MMD_MME_CORPUS") ?? DefaultCorpus
-            : null;
-
     private sealed class HandWrittenEffect : NeoEffect
     {
         public HandWrittenEffect()
@@ -192,12 +185,7 @@ public sealed class NeoEffectImportTests
     [Fact]
     public void Corpus_imports_completely_and_preserves_every_graph_command()
     {
-        string? corpus = Corpus;
-        if (corpus is null)
-        {
-            Assert.Skip("MME corpus not present");
-            return;
-        }
+        string corpus = MmeTestCorpus.RequireDirectory();
 
         var loads = EffectLibrary.Scan(corpus, preprocess: false);
         int techniques = 0, runPass = 0, drawScene = 0, loops = 0, errors = 0;
