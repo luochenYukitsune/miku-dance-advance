@@ -13,6 +13,7 @@ public sealed class StarRailStyleDefinition : RenderingStyleDefinitionBase
     public const string ModeFaceSdf = "face-sdf";
     public const string ModeHair = "hair";
     public const string ModeBody = "body";
+    public const string ModeLightmapRamp = "lightmap-ramp";
 
     public static StarRailStyleDefinition Instance { get; } = new();
 
@@ -23,46 +24,49 @@ public sealed class StarRailStyleDefinition : RenderingStyleDefinitionBase
         ja: "崩壊：スターレイル");
 
     private static readonly LocalizedText DescriptionText = LocalizedText.From(
-        "《崩坏：星穹铁道》风格渲染：普通 PMX 材质采用线性暗侧色阶与收束高光；另支持灰度 FaceSDF、Star 头发高光与基于 Mikk 切线的 Body MatCap/菲涅尔边缘光。",
-        zhCn: "《崩坏：星穹铁道》风格渲染：普通 PMX 材质采用线性暗侧色阶与收束高光；另支持灰度 FaceSDF、Star 头发高光与基于 Mikk 切线的 Body MatCap/菲涅尔边缘光。",
-        en: "Honkai: Star Rail style rendering: ordinary PMX materials use a shadow-side linear ramp and banded specular, plus optional GrayRed FaceSDF, Star hair highlight, and StarMcBody tangent MatCap/rim.",
-        ja: "崩壊：スターレイルスタイル描画：通常PMXマテリアルはシャドウ側リニアランプとバンドスペキュラを使用し、GrayRed FaceSDF、Star髪ハイライト、StarMcBody接線MatCap・リムライトに対応します。");
+        "《崩坏：星穹铁道》风格渲染：普通 PMX 材质采用弱化面部阴影、基于 Toon 色的冷暖明暗分离与受光球面高光；另支持 GrayRed/Alpha FaceSDF、Star 头发高光、基于 Mikk 切线的 Body MatCap/菲涅尔边缘光，以及分区 LightMap 冷暖色表。",
+        zhCn: "《崩坏：星穹铁道》风格渲染：普通 PMX 材质采用弱化面部阴影、基于 Toon 色的冷暖明暗分离与受光球面高光；另支持 GrayRed/Alpha FaceSDF、Star 头发高光、基于 Mikk 切线的 Body MatCap/菲涅尔边缘光，以及分区 LightMap 冷暖色表。",
+        en: "Honkai: Star Rail style rendering: ordinary PMX materials apply softened face shadows, Toon-driven warm/cool cel shading, and lit specular accents, plus optional GrayRed/Alpha FaceSDF, Star hair highlight, StarMcBody tangent MatCap/rim, and partitioned LightMap cool/warm ramp.",
+        ja: "崩壊：スターレイルスタイル描画：通常PMXマテリアルに柔らかな顔陰影・Toonベースの冷暖陰影・受光スペキュラを適用し、GrayRed/Alpha FaceSDF、Star髪ハイライト、StarMcBody接線MatCap・リムライト、分区LightMap冷暖ランプに対応します。");
 
     private static readonly StyleOutlineDefaults DefaultOutlineValue = new() { RespectMaterialEdgeFlag = true };
     private static readonly StyleToonResponseDefaults DefaultToonValue = new();
-    private static readonly StyleFaceEyeDefaults DefaultFaceEyeValue = new();
+    private static readonly StyleFaceEyeDefaults DefaultFaceEyeValue = new(
+        FaceNormalShadeStrength: 0.14f,
+        FaceGeometricShadowStrength: 0.08f,
+        EyeGeometricShadowStrength: 0.05f);
 
     private static readonly StyleStylizedShadingParameters DefaultStylizedShadingValue = new(
         ShadowStrength: 1f,
-        ShadowValue: 0.62f,
-        ShadowHue: 0.8f,
-        ShadowTint: new Vector3(0.84f, 0.87f, 1f),
+        ShadowValue: 0.48f,
+        ShadowHue: 0.96f,
+        ShadowTint: new Vector3(0.80f, 0.85f, 1.00f),
         FaceFlatten: 0f,
-        WarmColor: Vector3.One,
-        WarmStrength: 0f,
-        RimEdge: 0.58f,
-        RimStrength: 0.32f,
-        Saturation: 1.2f,
-        Contrast: 0.2f,
-        Brightness: 1f,
-        OutlineValue: 0.38f,
-        OutlineSaturation: 1.5f);
+        WarmColor: new Vector3(1.0f, 0.72f, 0.56f),
+        WarmStrength: 0.40f,
+        RimEdge: 0.60f,
+        RimStrength: 0.28f,
+        Saturation: 1.25f,
+        Contrast: 0.24f,
+        Brightness: 1.22f,
+        OutlineValue: 0.36f,
+        OutlineSaturation: 1.55f);
 
     private static readonly IReadOnlyDictionary<StyleMaterialRole, StyleMaterialTreatmentParameters> DefaultRoleTreatmentsValue =
         new Dictionary<StyleMaterialRole, StyleMaterialTreatmentParameters>
         {
             [StyleMaterialRole.Body] = new(
-                Saturation: 1f,
-                TransitionWidthScale: 0.55f,
-                ValueContrast: 0.3f,
-                ShadeGamma: 1.7f),
+                Saturation: 1.02f,
+                TransitionWidthScale: 0.50f,
+                ValueContrast: 0.32f,
+                ShadeGamma: 1.65f),
             [StyleMaterialRole.Hair] = new(
-                Saturation: 1f,
-                TransitionWidthScale: 0.55f,
-                ValueContrast: 0.12f,
-                ShadeGamma: 1.5f,
-                HairHighlightStrength: 0.38f,
-                HairHighlightWidth: 0.05f),
+                Saturation: 1.04f,
+                TransitionWidthScale: 0.50f,
+                ValueContrast: 0.16f,
+                ShadeGamma: 1.40f,
+                HairHighlightStrength: 0.40f,
+                HairHighlightWidth: 0.08f),
             [StyleMaterialRole.Face] = new(),
             [StyleMaterialRole.Eye] = new(),
         }.AsReadOnly();
@@ -120,6 +124,7 @@ public sealed class StarRailStyleDefinition : RenderingStyleDefinitionBase
                     case ModeHair:
                         return new StyleMaterialClassification(StyleMaterialRole.Hair);
                     case ModeBody:
+                    case ModeLightmapRamp:
                         if (context.GuessMaterialRoles && !string.IsNullOrWhiteSpace(context.MaterialName))
                             return new StyleMaterialClassification(GuessMaterialRole(context.MaterialName));
                         return new StyleMaterialClassification(StyleMaterialRole.Body);
@@ -157,6 +162,7 @@ public sealed class StarRailStyleDefinition : RenderingStyleDefinitionBase
             ModeFaceSdf => ValidateFaceSdf(context, binding),
             ModeHair => ValidateHair(context, binding),
             ModeBody => ValidateBody(context, binding),
+            ModeLightmapRamp => ValidateLightmapRamp(context, binding),
             _ => ErrorText($"星穹铁道风格不支持材质模式 '{binding.ModeId}'。", $"Unknown Star Rail material mode '{binding.ModeId}'.", $"未対応のスターレイルマテリアルモード '{binding.ModeId}' です。"),
         };
     }
@@ -195,6 +201,11 @@ public sealed class StarRailStyleDefinition : RenderingStyleDefinitionBase
                     Add(GetRequiredSlot(binding, "mask"), StyleTextureEncoding.Linear, isOptional: true);
                     var (matcapSrgb, _) = ParseMatcapEncoding(GetString(binding, "matcapEncoding", "LinearRgb"));
                     Add(GetRequiredSlot(binding, "matcap"), matcapSrgb ? StyleTextureEncoding.SrgbColor : StyleTextureEncoding.Linear, isOptional: true);
+                    break;
+                case ModeLightmapRamp:
+                    Add(GetRequiredSlot(binding, "lightmap"), StyleTextureEncoding.Linear);
+                    Add(GetRequiredSlot(binding, "warmRamp"), StyleTextureEncoding.Linear);
+                    Add(GetRequiredSlot(binding, "coolRamp"), StyleTextureEncoding.Linear, isOptional: true);
                     break;
             }
         }
@@ -253,6 +264,7 @@ public sealed class StarRailStyleDefinition : RenderingStyleDefinitionBase
         StyleMaterialBindingData? face = null;
         StyleMaterialBindingData? hair = null;
         StyleMaterialBindingData? body = null;
+        StyleMaterialBindingData? lightmapRamp = null;
 
         if (context.Bindings is { Count: > 0 })
         {
@@ -265,6 +277,7 @@ public sealed class StarRailStyleDefinition : RenderingStyleDefinitionBase
                     case ModeFaceSdf: face = binding; break;
                     case ModeHair: hair = binding; break;
                     case ModeBody: body = binding; break;
+                    case ModeLightmapRamp: lightmapRamp = binding; break;
                 }
             }
         }
@@ -282,8 +295,11 @@ public sealed class StarRailStyleDefinition : RenderingStyleDefinitionBase
         if (body is not null && context.ResolvedRole is StyleMaterialRole.Body or StyleMaterialRole.Hair)
             return BuildBodyDrawData(context, body);
 
+        if (lightmapRamp is not null && context.ResolvedRole is StyleMaterialRole.Body or StyleMaterialRole.Hair)
+            return BuildLightmapRampDrawData(context, lightmapRamp);
+
         var stylizedOverride = ResolveGlobalStylizedOverride(context);
-        bool hasDedicatedBinding = face is not null || hair is not null || body is not null;
+        bool hasDedicatedBinding = face is not null || hair is not null || body is not null || lightmapRamp is not null;
         if (stylizedOverride is null && !hasDedicatedBinding)
             return null;
 
@@ -297,11 +313,12 @@ public sealed class StarRailStyleDefinition : RenderingStyleDefinitionBase
         var (forward, right) = ResolveFaceBasis(context, face.BoneBinding);
         float transition = GetFloat(face, "transition", 1f);
         float offset = GetFloat(face, "offset", 1f);
+        float useAlpha = string.Equals(GetString(face, "encoding", "GrayRed"), "Alpha", StringComparison.Ordinal) ? 1f : 0f;
 
         var cb = new StyleConstantBufferBuilder();
         cb.Write(new Vector4(forward, 0f));
         cb.Write(new Vector4(right, 0f));
-        cb.Write(new Vector4(transition, offset, 0f, 0f));
+        cb.Write(new Vector4(transition, offset, useAlpha, 0f));
 
         int primary = ResolveComposedSlot(context, GetRequiredSlot(face, "primary"));
 
@@ -389,6 +406,42 @@ public sealed class StarRailStyleDefinition : RenderingStyleDefinitionBase
             ]);
     }
 
+    private static StyleDrawData BuildLightmapRampDrawData(StyleDrawContext context, StyleMaterialBindingData ramp)
+    {
+        int stripCount = Math.Clamp((int)Math.Round(GetDouble(ramp, "stripCount", 8.0)), 1, 16);
+        float rampMix = GetFloat(ramp, "rampMix", 1f);
+        float shadowSoftness = GetFloat(ramp, "shadowSoftness", 1f);
+        float shadowStrength = GetFloat(ramp, "shadowStrength", 1f);
+        float specularStrength = GetFloat(ramp, "specularStrength", 1f);
+        float specularPower = GetFloat(ramp, "specularPower", 10f);
+        float rampIsSrgb = string.Equals(GetString(ramp, "rampEncoding", "Srgb"), "Srgb", StringComparison.Ordinal) ? 1f : 0f;
+        float shadowIsRed = string.Equals(GetString(ramp, "shadowChannel", "Green"), "Red", StringComparison.Ordinal) ? 1f : 0f;
+        float specularIsAlpha = string.Equals(GetString(ramp, "specularChannel", "Blue"), "Alpha", StringComparison.Ordinal) ? 1f : 0f;
+
+        int lightmapLocal = GetRequiredSlot(ramp, "lightmap");
+        int warmLocal = GetRequiredSlot(ramp, "warmRamp");
+        int coolLocal = GetRequiredSlot(ramp, "coolRamp");
+        bool hasCool = coolLocal >= 0;
+
+        var cb = new StyleConstantBufferBuilder();
+        cb.Write(new Vector4(stripCount, rampMix, shadowSoftness, shadowStrength));
+        cb.Write(new Vector4(specularStrength, specularPower, hasCool ? 1f : 0f, rampIsSrgb));
+        cb.Write(new Vector4(shadowIsRed, specularIsAlpha, 0f, 0f));
+
+        var textures = new List<StyleTextureBinding>(3)
+        {
+            new(0, ResolveComposedSlot(context, lightmapLocal), Encoding: StyleTextureEncoding.Linear, MipRule: StyleTextureMipRule.PointNoMip),
+            new(1, ResolveComposedSlot(context, warmLocal), Encoding: StyleTextureEncoding.Linear, MipRule: StyleTextureMipRule.PointNoMip),
+        };
+        if (hasCool)
+            textures.Add(new(2, ResolveComposedSlot(context, coolLocal), Encoding: StyleTextureEncoding.Linear, MipRule: StyleTextureMipRule.PointNoMip));
+
+        return new StyleDrawData(
+            ShaderModuleId: StarRailShaders.LightmapRampModuleId,
+            ConstantBufferData: cb.ToArray(),
+            TextureBindings: textures);
+    }
+
     private StyleStylizedShadingParameters? ResolveGlobalStylizedOverride(StyleDrawContext context)
     {
         var global = context.StyleGlobalParameters;
@@ -474,11 +527,11 @@ public sealed class StarRailStyleDefinition : RenderingStyleDefinitionBase
         if (!slotResult.IsValid) return slotResult;
 
         if (face.TextureSlots is not null && face.TextureSlots.TryGetValue("secondary", out int secIdx) && secIdx != -1)
-            return ErrorText("星穹铁道 GrayRed FaceSDF 不支持次级贴图槽位 'secondary'。", "Star Rail GrayRed FaceSDF does not support a secondary texture slot.", "スターレイルの GrayRed FaceSDF は secondary スロットに対応していません。");
+            return ErrorText("星穹铁道 FaceSDF 不支持次级贴图槽位 'secondary'。", "Star Rail FaceSDF does not support a secondary texture slot.", "スターレイルの FaceSDF は secondary スロットに対応していません。");
 
         string encoding = GetString(face, "encoding", "GrayRed");
-        if (!string.Equals(encoding, "GrayRed", StringComparison.Ordinal))
-            return ErrorText($"星穹铁道 FaceSDF 仅支持 'GrayRed' 编码（收到 '{encoding}'）。", $"Star Rail FaceSDF encoding must be 'GrayRed' (got '{encoding}').", $"スターレイルの FaceSDF エンコーディングは 'GrayRed' のみ対応しています（'{encoding}'）。");
+        if (encoding is not ("GrayRed" or "Alpha"))
+            return ErrorText($"星穹铁道 FaceSDF 仅支持 'GrayRed' 或 'Alpha' 编码（收到 '{encoding}'）。", $"Star Rail FaceSDF encoding must be 'GrayRed' or 'Alpha' (got '{encoding}').", $"スターレイルの FaceSDF エンコーディングは 'GrayRed' または 'Alpha' のみ対応しています（'{encoding}'）。");
 
         var numResult = ValidateNumberRange(face, "transition", 0.001, 100.0);
         if (!numResult.IsValid) return numResult;
@@ -568,6 +621,47 @@ public sealed class StarRailStyleDefinition : RenderingStyleDefinitionBase
         var vecResult = ValidateVector3Range(body, "shadowColor", 0f, 1f);
         if (!vecResult.IsValid) return vecResult;
         return ValidateVector3Range(body, "rimColor", 0f, 1f);
+    }
+
+    private static StyleValidationResult ValidateLightmapRamp(StyleMaterialValidationContext context, StyleMaterialBindingData ramp)
+    {
+        if (context.ResolvedRole is not (StyleMaterialRole.Body or StyleMaterialRole.Hair))
+            return ErrorText("星穹铁道分区 LightMap 色表仅允许用于 Body 或 Hair 角色（Face 与 Eye 受保护）。", "Star Rail LightMap Ramp mode requires Body or Hair role; Face and Eye are protected.", "スターレイルの分区 LightMap ランプモードは Body または Hair のみ使用できます（Face と Eye は保護されています）。");
+
+        var slotResult = ValidateTextureSlot(context, ramp, "lightmap", required: true);
+        if (!slotResult.IsValid) return slotResult;
+        slotResult = ValidateTextureSlot(context, ramp, "warmRamp", required: true);
+        if (!slotResult.IsValid) return slotResult;
+        slotResult = ValidateTextureSlot(context, ramp, "coolRamp", required: false);
+        if (!slotResult.IsValid) return slotResult;
+
+        string rampEncoding = GetString(ramp, "rampEncoding", "Srgb");
+        if (rampEncoding is not ("Srgb" or "LinearRgb"))
+            return ErrorText($"不支持的色表色彩空间 '{rampEncoding}'。", $"Unsupported ramp color encoding '{rampEncoding}'.", $"未対応のランプカラーエンコーディング '{rampEncoding}' です。");
+
+        string shadowChannel = GetString(ramp, "shadowChannel", "Green");
+        if (shadowChannel is not ("Green" or "Red"))
+            return ErrorText($"分区色表阴影通道仅支持 'Green' 或 'Red'（收到 '{shadowChannel}'）。", $"LightMap Ramp shadow channel must be 'Green' or 'Red' (got '{shadowChannel}').", $"LightMap ランプのシャドウチャンネルは 'Green' または 'Red' のみ対応しています（'{shadowChannel}'）。");
+
+        string specularChannel = GetString(ramp, "specularChannel", "Blue");
+        if (specularChannel is not ("Blue" or "Alpha"))
+            return ErrorText($"分区色表高光通道仅支持 'Blue' 或 'Alpha'（收到 '{specularChannel}'）。", $"LightMap Ramp specular channel must be 'Blue' or 'Alpha' (got '{specularChannel}').", $"LightMap ランプのスペキュラチャンネルは 'Blue' または 'Alpha' のみ対応しています（'{specularChannel}'）。");
+
+        if (ramp.NumberValues is not null && ramp.NumberValues.TryGetValue("stripCount", out double stripCount))
+        {
+            if (!double.IsFinite(stripCount) || stripCount < 1.0 || stripCount > 16.0 || stripCount != Math.Truncate(stripCount))
+                return ErrorText($"参数 'stripCount' 必须为 [1, 16] 范围内的整数（收到 {stripCount}）。", $"Parameter 'stripCount' must be an integer in [1, 16] (got {stripCount}).", $"パラメータ 'stripCount' は [1, 16] の整数である必要があります（値: {stripCount}）。");
+        }
+
+        var numResult = ValidateNumberRange(ramp, "rampMix", 0.0, 1.0);
+        if (!numResult.IsValid) return numResult;
+        numResult = ValidateNumberRange(ramp, "shadowSoftness", 0.0, 4.0);
+        if (!numResult.IsValid) return numResult;
+        numResult = ValidateNumberRange(ramp, "shadowStrength", 0.0, 4.0);
+        if (!numResult.IsValid) return numResult;
+        numResult = ValidateNumberRange(ramp, "specularStrength", 0.0, 4.0);
+        if (!numResult.IsValid) return numResult;
+        return ValidateNumberRange(ramp, "specularPower", 1.0, 128.0);
     }
 
     private static (bool IsSrgb, bool SwizzleBgr) ParseMatcapEncoding(string encoding) => encoding switch
@@ -774,23 +868,32 @@ public sealed class StarRailStyleDefinition : RenderingStyleDefinitionBase
 
         var faceSdfMode = new StyleMaterialModeDescriptor(
             ModeId: ModeFaceSdf,
-            DisplayName: LocalizedText.From("面部 SDF（灰度）", zhCn: "面部 SDF（灰度）", en: "Face SDF (GrayRed)", ja: "顔 SDF（GrayRed）"),
+            DisplayName: LocalizedText.From("面部 SDF", zhCn: "面部 SDF", en: "Face SDF", ja: "顔 SDF"),
             AllowedRoles: [StyleMaterialRole.Face],
             Parameters:
             [
                 new StyleParameterDescriptor("transition", LocalizedText.From("过渡阈值缩放", zhCn: "过渡阈值缩放", en: "Transition", ja: "遷移幅"), StyleParameterKind.Float, DefaultNumber: 1.0, MinNumber: 0.001, MaxNumber: 100.0, Step: 0.01),
                 new StyleParameterDescriptor("offset", LocalizedText.From("阴影中心偏移", zhCn: "阴影中心偏移", en: "Offset", ja: "オフセット"), StyleParameterKind.Float, DefaultNumber: 1.0, MinNumber: -2.0, MaxNumber: 2.0, Step: 0.01),
-                new StyleParameterDescriptor("encoding", LocalizedText.From("数据编码", zhCn: "数据编码", en: "Encoding", ja: "エンコーディング"), StyleParameterKind.Enum, DefaultString: "GrayRed", EnumOptions: [new("GrayRed", LocalizedText.From("GrayRed", en: "GrayRed"))]),
+                new StyleParameterDescriptor(
+                    "encoding",
+                    LocalizedText.From("数据编码", zhCn: "数据编码", en: "Encoding", ja: "エンコーディング"),
+                    StyleParameterKind.Enum,
+                    DefaultString: "GrayRed",
+                    EnumOptions:
+                    [
+                        new("GrayRed", LocalizedText.From("GrayRed", en: "GrayRed")),
+                        new("Alpha", LocalizedText.From("Alpha 通道 (FaceMap A)", zhCn: "Alpha 通道 (FaceMap A)", en: "FaceMap Alpha", ja: "FaceMap Alpha (A チャンネル)")),
+                    ]),
             ],
             TextureInputs:
             [
-                new StyleTextureSlotDescriptor("primary", LocalizedText.From("灰度 FaceSDF 贴图", zhCn: "灰度 FaceSDF 贴图", en: "GrayRed Face SDF Map", ja: "GrayRed 顔 SDF マップ"), Required: true, Encoding: StyleTextureEncoding.Linear, MipRule: StyleTextureMipRule.PointNoMip),
+                new StyleTextureSlotDescriptor("primary", LocalizedText.From("灰度/Alpha FaceSDF 贴图", zhCn: "灰度/Alpha FaceSDF 贴图", en: "GrayRed / Alpha Face SDF Map", ja: "GrayRed / Alpha 顔 SDF マップ"), Required: true, Encoding: StyleTextureEncoding.Linear, MipRule: StyleTextureMipRule.PointNoMip),
             ],
             Description: LocalizedText.From(
-                "基于 R 通道灰度 SDF 贴图与头部方向轴的星穹铁道面部阴影。",
-                zhCn: "基于 R 通道灰度 SDF 贴图与头部方向轴的星穹铁道面部阴影。",
-                en: "Honkai: Star Rail GrayRed FaceSDF lighting driven by single-map Red channel and head axes.",
-                ja: "Rチャンネル単体マップと頭部軸によるスターレイルの顔SDFシェーディング。"),
+                "基于 R 通道或 Alpha 通道 SDF 贴图与头部方向轴的星穹铁道面部阴影。",
+                zhCn: "基于 R 通道或 Alpha 通道 SDF 贴图与头部方向轴的星穹铁道面部阴影。",
+                en: "Honkai: Star Rail FaceSDF lighting driven by single-map Red or Alpha channel and head axes.",
+                ja: "RまたはAlphaチャンネル単体マップと頭部軸によるスターレイルの顔SDFシェーディング。"),
             SupportsBoneTracking: true,
             BoneAxisDefaults: FaceBoneDefaults);
 
@@ -867,7 +970,62 @@ public sealed class StarRailStyleDefinition : RenderingStyleDefinitionBase
                 en: "Honkai: Star Rail character body MatCap, warm terminator bands, and dielectric Fresnel rim driven by MikkTSpace tangents.",
                 ja: "MikkTSpace接線に基づくスターレイルのボディMatCap・暖色境界帯・フレネルリムライト。")) { ReplacesOrdinaryPmxTreatment = true };
 
-        return [defaultMode, faceSdfMode, hairMode, bodyMode];
+        var lightmapRampMode = new StyleMaterialModeDescriptor(
+            ModeId: ModeLightmapRamp,
+            DisplayName: LocalizedText.From("分区 LightMap 色表", zhCn: "分区 LightMap 色表", en: "Partitioned LightMap Ramp", ja: "分区 LightMap ランプ"),
+            AllowedRoles: bodyOrHair,
+            Parameters:
+            [
+                new StyleParameterDescriptor("stripCount", LocalizedText.From("色表行数", zhCn: "色表行数", en: "Strip Count", ja: "ランプ行数"), StyleParameterKind.Int, DefaultNumber: 8, MinNumber: 1, MaxNumber: 16, Step: 1),
+                new StyleParameterDescriptor("rampMix", LocalizedText.From("冷暖色表混合 (0冷-1暖)", zhCn: "冷暖色表混合 (0冷-1暖)", en: "Cool/Warm Ramp Mix", ja: "冷暖ランプ混合"), StyleParameterKind.Float, DefaultNumber: 1.0, MinNumber: 0.0, MaxNumber: 1.0, Step: 0.01),
+                new StyleParameterDescriptor("shadowSoftness", LocalizedText.From("阴影柔和度", zhCn: "阴影柔和度", en: "Shadow Softness", ja: "シャドウ柔軟度"), StyleParameterKind.Float, DefaultNumber: 1.0, MinNumber: 0.0, MaxNumber: 4.0, Step: 0.01),
+                new StyleParameterDescriptor("shadowStrength", LocalizedText.From("阴影色表强度", zhCn: "阴影色表强度", en: "Shadow Ramp Strength", ja: "シャドウランプ強度"), StyleParameterKind.Float, DefaultNumber: 1.0, MinNumber: 0.0, MaxNumber: 4.0, Step: 0.01),
+                new StyleParameterDescriptor("specularStrength", LocalizedText.From("高光强度", zhCn: "高光强度", en: "Specular Strength", ja: "スペキュラ強度"), StyleParameterKind.Float, DefaultNumber: 1.0, MinNumber: 0.0, MaxNumber: 4.0, Step: 0.01),
+                new StyleParameterDescriptor("specularPower", LocalizedText.From("高光锐度", zhCn: "高光锐度", en: "Specular Power", ja: "スペキュラ鋭度"), StyleParameterKind.Float, DefaultNumber: 10.0, MinNumber: 1.0, MaxNumber: 128.0, Step: 0.5),
+                new StyleParameterDescriptor(
+                    "rampEncoding",
+                    LocalizedText.From("色表色彩空间", zhCn: "色表色彩空间", en: "Ramp Encoding", ja: "ランプエンコーディング"),
+                    StyleParameterKind.Enum,
+                    DefaultString: "Srgb",
+                    EnumOptions:
+                    [
+                        new("Srgb", LocalizedText.From("sRGB", zhCn: "sRGB", en: "sRGB", ja: "sRGB")),
+                        new("LinearRgb", LocalizedText.From("线性 RGB", zhCn: "线性 RGB", en: "Linear RGB", ja: "リニア RGB")),
+                    ]),
+                new StyleParameterDescriptor(
+                    "shadowChannel",
+                    LocalizedText.From("阴影遮罩通道", zhCn: "阴影遮罩通道", en: "Shadow Channel", ja: "シャドウチャンネル"),
+                    StyleParameterKind.Enum,
+                    DefaultString: "Green",
+                    EnumOptions:
+                    [
+                        new("Green", LocalizedText.From("G 通道 (新版)", zhCn: "G 通道 (新版)", en: "Green", ja: "Green")),
+                        new("Red", LocalizedText.From("R 通道 (兼容)", zhCn: "R 通道 (兼容)", en: "Red", ja: "Red")),
+                    ]),
+                new StyleParameterDescriptor(
+                    "specularChannel",
+                    LocalizedText.From("高光遮罩通道", zhCn: "高光遮罩通道", en: "Specular Channel", ja: "スペキュラチャンネル"),
+                    StyleParameterKind.Enum,
+                    DefaultString: "Blue",
+                    EnumOptions:
+                    [
+                        new("Blue", LocalizedText.From("B 通道", zhCn: "B 通道", en: "Blue", ja: "Blue")),
+                        new("Alpha", LocalizedText.From("Alpha 通道 (发片)", zhCn: "Alpha 通道 (发片)", en: "Alpha", ja: "Alpha")),
+                    ]),
+            ],
+            TextureInputs:
+            [
+                new StyleTextureSlotDescriptor("lightmap", LocalizedText.From("LightMap 贴图 (G/R阴影, B/A高光, A分区)", zhCn: "LightMap 贴图 (G/R阴影, B/A高光, A分区)", en: "LightMap (G/R Shadow, B/A Specular, A Strip)", ja: "LightMap (G/R影, B/Aハイライト, A行)"), Required: true, Encoding: StyleTextureEncoding.Linear, MipRule: StyleTextureMipRule.PointNoMip),
+                new StyleTextureSlotDescriptor("warmRamp", LocalizedText.From("暖色调色表 (Warm Ramp)", zhCn: "暖色调色表 (Warm Ramp)", en: "Warm Ramp", ja: "暖色ランプ"), Required: true, Encoding: StyleTextureEncoding.Linear, MipRule: StyleTextureMipRule.PointNoMip),
+                new StyleTextureSlotDescriptor("coolRamp", LocalizedText.From("冷色调色表 (可选 Cool Ramp)", zhCn: "冷色调色表 (可选 Cool Ramp)", en: "Cool Ramp (Optional)", ja: "冷色ランプ（任意）"), Required: false, Encoding: StyleTextureEncoding.Linear, MipRule: StyleTextureMipRule.PointNoMip),
+            ],
+            Description: LocalizedText.From(
+                "星穹铁道分区 LightMap 冷暖查色表与局部高光模式（Alpha 分区选行、G/R 控明暗、B/A 控高光，兼容可选冷暖双 Ramp）。",
+                zhCn: "星穹铁道分区 LightMap 冷暖查色表与局部高光模式（Alpha 分区选行、G/R 控明暗、B/A 控高光，兼容可选冷暖双 Ramp）。",
+                en: "Honkai: Star Rail partitioned LightMap cool/warm ramp lookup and specular mask mode.",
+                ja: "LightMap の Alpha 行選択・G/R 陰影・B/A ハイライトによるスターレイル分区冷暖ランプモード。")) { ReplacesOrdinaryPmxTreatment = true };
+
+        return [defaultMode, faceSdfMode, hairMode, bodyMode, lightmapRampMode];
     }
 
     private static IReadOnlyList<StyleParameterDescriptor> BuildStyleParameters() =>

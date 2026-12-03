@@ -612,7 +612,7 @@ public sealed class EditorPluginStyleUiTests : IAsyncDisposable
 
     [Theory]
     [InlineData("genshin", 0.26, 0.22)]
-    [InlineData("star-rail", 0.38, 0.05)]
+    [InlineData("star-rail", 0.4, 0.08)]
     [InlineData("wuthering-waves", 0.12, 0.30)]
     [InlineData("endfield", 0.30, 0.12)]
     public async Task OrdinaryPmxControlsFollowPluginDefaultsAndKeepExplicitOverrides(string style, double strength, double width)
