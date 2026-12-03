@@ -15,6 +15,14 @@ public sealed partial class MmdBepuPhysicsBackend
         public readonly TypedIndex Shape = shape;
         public readonly BodyInertia AuthoredInertia = inertia;
         public readonly List<JointSlot> Joints = [];
+        // Keep the underside of the finite stage box out of reach of every dynamic collider.
+        public readonly float GroundRadius = new ContactMaterial(definition).CollidesWith(ContactMaterial.Ground)
+            ? definition.Shape switch
+            {
+                PhysicsShapeKind.Box => definition.Size.Length(),
+                PhysicsShapeKind.Capsule => definition.Size.X + definition.Size.Y * .5f,
+                _ => definition.Size.X
+            } : -1f;
         public bool Frozen;
         public bool FollowsAnimation => Frozen || Definition.Mode == PhysicsBodyMode.Kinematic;
         public bool Immovable => FollowsAnimation || Definition.Mass == 0;
@@ -70,6 +78,12 @@ public sealed partial class MmdBepuPhysicsBackend
     {
         private readonly BufferPool pool = new();
         private readonly Simulation simulation;
+        private const float FloorWidth = 50000;
+        private readonly StaticHandle floorHandle;
+        private readonly TypedIndex floorShape;
+        private readonly float floorY;
+        private readonly bool hasFloor;
+        private float floorMidpoint;
         private readonly RestitutionContacts restitution = new();
         private readonly PublicSlots<BodySlot> bodies = new();
         private readonly PublicSlots<JointSlot> joints = new();
@@ -88,8 +102,11 @@ public sealed partial class MmdBepuPhysicsBackend
                 if (groundY is float y)
                 {
                     // BEPU's convex ground has a finite footprint; its upper face matches the stage height.
-                    var floor = simulation.Shapes.Add(new Box(50000, 1, 50000));
-                    simulation.Statics.Add(new StaticDescription(new Vector3(0, y - .5f, 0), floor));
+                    hasFloor = true;
+                    floorY = y;
+                    floorMidpoint = y - .5f;
+                    floorShape = simulation.Shapes.Add(new Box(FloorWidth, 1, FloorWidth));
+                    floorHandle = simulation.Statics.Add(new StaticDescription(new Vector3(0, floorMidpoint, 0), floorShape));
                     messages.Add("The ground spans 50000 × 50000 PMX units about the world origin.");
                 }
             }
@@ -277,6 +294,8 @@ public sealed partial class MmdBepuPhysicsBackend
 
         public void Step(float seconds, Vector3 gravity)
         {
+            float lowest = floorMidpoint;
+            float nextHalfHeight = 0;
             foreach (var entry in handles)
             {
                 var slot = entry.Body;
@@ -291,6 +310,12 @@ public sealed partial class MmdBepuPhysicsBackend
                 }
                 else if (!slot.Immovable)
                 {
+                    if (hasFloor && slot.GroundRadius >= 0)
+                    {
+                        float lowerBound = body.Pose.Position.Y - slot.GroundRadius;
+                        if (lowerBound < lowest)
+                            IncludeFloorExtent(body.Pose.Position, slot.GroundRadius, lowerBound, ref lowest, ref nextHalfHeight);
+                    }
                     // Authored damping is immutable. Fixed steps reuse the same exponential decay;
                     // callers taking variable steps get the factors for their current duration.
                     if (slot.DampingSeconds != seconds)
@@ -303,6 +328,7 @@ public sealed partial class MmdBepuPhysicsBackend
                     body.Velocity.Angular *= slot.AngularDecay;
                 }
             }
+            if (nextHalfHeight > 0) ExtendFloor(nextHalfHeight);
             restitution.BeginStep(seconds, gravity);
             simulation.Timestep(seconds);
             foreach (var entry in handles)
@@ -317,6 +343,42 @@ public sealed partial class MmdBepuPhysicsBackend
                 body.Velocity = default;
                 body.UpdateBounds();
             }
+        }
+
+        private void IncludeFloorExtent(Vector3 center, float radius, float lowerBound, ref float lowest, ref float nextHalfHeight)
+        {
+            if (MathF.Abs(center.X) - radius > FloorWidth * .5f
+                || MathF.Abs(center.Z) - radius > FloorWidth * .5f) return;
+
+            float required = floorY - lowerBound;
+            // Reserve room for further motion when the new box can still represent its original top.
+            float halfHeight = MathF.Min(required * 2, FloorWidth * .5f);
+            if (required > FloorWidth * .5f)
+            {
+                Report("The stage cannot resolve ground penetration deeper than its horizontal half span.");
+                return;
+            }
+            if (!KeepsFloorHeight(halfHeight))
+            {
+                halfHeight = required;
+                if (!KeepsFloorHeight(halfHeight))
+                {
+                    Report("The stage cannot represent a collider at this depth without changing the ground height.");
+                    return;
+                }
+            }
+            lowest = lowerBound;
+            nextHalfHeight = halfHeight;
+        }
+
+        private bool KeepsFloorHeight(float halfHeight) => float.IsFinite(halfHeight * 2)
+            && (floorY - halfHeight) + halfHeight == floorY;
+
+        private void ExtendFloor(float halfHeight)
+        {
+            floorMidpoint = floorY - halfHeight;
+            simulation.Shapes.GetShape<Box>(floorShape.Index) = new Box(FloorWidth, halfHeight * 2, FloorWidth);
+            simulation.Statics.ApplyDescription(floorHandle, new StaticDescription(new Vector3(0, floorMidpoint, 0), floorShape));
         }
 
         private static float Damping(float damping, float seconds) => MathF.Pow(1 - Math.Clamp(damping, 0, 1), seconds);

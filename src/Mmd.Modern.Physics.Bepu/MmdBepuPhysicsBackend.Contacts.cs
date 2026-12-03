@@ -14,6 +14,8 @@ public sealed partial class MmdBepuPhysicsBackend
         // Bullet's stage uses static group 1, a mask excluding that group, friction 0.5 and no bounce.
         internal static readonly ContactMaterial Ground = new(1 << 1, ushort.MaxValue ^ (1 << 1), .5f, 0);
 
+        internal bool CollidesWith(ContactMaterial other) => (Mask & other.GroupBit) != 0 && (other.Mask & GroupBit) != 0;
+
         internal ContactMaterial(PhysicsBodyDefinition body) : this((ushort)(1 << body.CollisionGroup),
             body.CollisionMask, Math.Max(0, body.Friction), body.Restitution) { }
     }
@@ -29,7 +31,7 @@ public sealed partial class MmdBepuPhysicsBackend
             if (a.Mobility != CollidableMobility.Dynamic && b.Mobility != CollidableMobility.Dynamic) return false;
             var materialA = Material(a);
             var materialB = Material(b);
-            return (materialA.Mask & materialB.GroupBit) != 0 && (materialB.Mask & materialA.GroupBit) != 0;
+            return materialA.CollidesWith(materialB);
         }
 
         public bool ConfigureContactManifold<TManifold>(int workerIndex, CollidablePair pair, ref TManifold manifold,
