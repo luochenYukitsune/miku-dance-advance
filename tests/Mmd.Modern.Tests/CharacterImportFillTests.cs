@@ -151,6 +151,35 @@ public sealed class CharacterImportFillTests : IAsyncDisposable
             return true;
         }, Token);
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task SceneOnlyRemovalCleansOwnedFillAndPreservesUserLights(bool removeSoleObject)
+        => await dispatcher.Dispatch(async () =>
+        {
+            using var workspace = new EditorProjectWorkspace();
+            if (!removeSoleObject) Import(workspace, ModelRole.Prop);
+            var actor = Import(workspace, ModelRole.Character);
+            var fill = Assert.Single(workspace.Session!.Lighting.Lights);
+            var manual = EditorRecoveryNativeLightingTests.Light("user light");
+            workspace.EditLighting(new(new SceneLightingSnapshot([fill, manual])));
+
+            var scope = new PluginServiceScope("com.example.scene-only", new PluginHostInfo(new Version(0, 2), 2, "en"),
+                new HashSet<string> { PluginCapabilities.WorkspaceScene });
+            var api = workspace.CreateScopedWorkspaceService(scope);
+            var result = await api.EditAsync("Replace character", async tx =>
+            {
+                Assert.Throws<UnauthorizedAccessException>(() => tx.RemoveNativeLight(fill.Id));
+                tx.RemoveModel(actor);
+                await tx.AddModelAsync(new WorkspaceAddModelRequest(Path.Combine(directory.FullName, "model.pmx")), Token);
+            }, Token);
+            Assert.True(result.Succeeded, result.ErrorMessage);
+            Assert.Equal(manual, Assert.Single(workspace.Session!.Lighting.Lights));
+            Assert.True(workspace.Undo());
+            Assert.Contains(fill, workspace.Session!.Lighting.Lights);
+            return true;
+        }, Token);
+
     [Fact]
     public async Task ClassicCharacterImportLeavesNativeLightingEmpty()
         => await dispatcher.Dispatch(() =>
