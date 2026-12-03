@@ -24,10 +24,6 @@ import abi
 import generate as base
 
 HERE = Path(__file__).resolve().parent
-NEW_DLL = Path('G:/MDA-CompatValidation/20261104/uv274/native-build01/Mmd.Modern.D3D9.Compatibility.dll')
-OLD_DLL = Path('G:/MDA-CompatValidation/20261103/session253/build05/Mmd.Modern.D3D9.Compatibility.dll')
-RUNTIME = Path('G:/MDA-CompatValidation/20261103/runtime267/package/build/native/release/bin/x64')
-OLD_FIXTURES = Path('G:/MDA-CompatValidation/20261103/session253/generic-final/fixtures')
 PINS = {
     'new': '89103e85df1f61c6d8a56768d046b8ace5ee191de41faf0402304d3cea03604d',
     'legacy': 'b00d9a391466bde0afc469519594b4795e3e5100dcf65ca01cddadc6b68da766',
@@ -161,18 +157,18 @@ def mutate_fixture(root, rows, name, source, transform, *, expected=abi.PACKET_I
     return row
 
 
-def generate(root):
+def generate(root, legacy_fixtures):
     root.mkdir()
     base_manifest = base.generate(root / 'base')
     # Confirm these regenerated packets really are the previously checked input
     # bytes. Historical pixels are deliberately not reused as a current result.
-    historical = json.loads((OLD_FIXTURES / 'manifest.json').read_text(encoding='utf-8'))
+    historical = json.loads((legacy_fixtures / 'manifest.json').read_text(encoding='utf-8'))
     old_rows = {row['id']: row for row in historical['fixtures']}
     rows = []
     for row in base_manifest['fixtures']:
         for key in ('frame', 'visual'):
             assert row[key]['sha256'] == old_rows[row['id']][key]['sha256'], row['id']
-            pinned(OLD_FIXTURES / old_rows[row['id']][key]['path'], row[key]['sha256'])
+            pinned(legacy_fixtures / old_rows[row['id']][key]['path'], row[key]['sha256'])
         updated = dict(row, id='generic-' + row['id'], group='legacy', requiredFeatures=1,
                        compareWith=None, expectedCenterRgba=None, expectedAllClear=not row['visible'])
         for key in ('frame', 'visual'):
@@ -483,15 +479,15 @@ def parent(args):
     try:
         report['inputs'] = {key: pinned(path, PINS[key]) for key, path in [('new', args.dll), ('legacy', args.legacy_dll)]}
         report['runtime'] = {name: pinned(args.runtime / name, PINS[name]) for name in ('D3DX9_43.dll', 'D3DCompiler_43.dll')}
-        report['runtimeProvenance'] = 'Microsoft.DXSDK.D3DX 9.29.952.8, runtime267/completion.json; original LICENSE.txt and NOTICE.md retained at package root'
-        manifest = generate(args.output / 'fixtures')
+        report['runtimeProvenance'] = 'Microsoft.DXSDK.D3DX 9.29.952.8'
+        manifest = generate(args.output / 'fixtures', args.legacy_fixtures)
         report['fixtureCount'] = len(manifest['fixtures'])
         report['fixtureManifestSha256'] = digest((args.output / 'fixtures' / 'manifest.json').read_bytes())
         for mode in ('legacy', 'new'):
             command = [sys.executable, str(HERE / 'verify_uv.py'), '--worker', mode,
                        '--output', str(args.output), '--dll', str(args.dll),
                        '--legacy-dll', str(args.legacy_dll), '--runtime', str(args.runtime),
-                       '--phase', args.phase]
+                       '--legacy-fixtures', str(args.legacy_fixtures), '--phase', args.phase]
             completed = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                        timeout=120, creationflags=subprocess.CREATE_NO_WINDOW)
             (args.output / (mode + '-stdout.log')).write_bytes(completed.stdout)
@@ -525,16 +521,17 @@ def parent(args):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--output', required=True, type=Path, help='NEW directory; parent refuses existing output')
-    parser.add_argument('--dll', default=NEW_DLL, type=Path)
-    parser.add_argument('--legacy-dll', default=OLD_DLL, type=Path)
-    parser.add_argument('--runtime', default=RUNTIME, type=Path)
+    parser.add_argument('--dll', required=True, type=Path, help='pinned UV-capable session DLL')
+    parser.add_argument('--legacy-dll', required=True, type=Path, help='pinned surface-only session DLL')
+    parser.add_argument('--runtime', required=True, type=Path, help='directory containing the pinned Microsoft 43 DLLs')
+    parser.add_argument('--legacy-fixtures', required=True, type=Path, help='directory containing the historical manifest.json and packets')
     parser.add_argument('--phase', choices=['pixels', 'full'], default='full',
                         help='pixels: old/new mode0..2 and UV1 atlas; full: also ToonW/raw alpha/rejections/Reset/recreate')
     parser.add_argument('--worker', choices=['legacy', 'new'], help=argparse.SUPPRESS)
     args = parser.parse_args()
     if sys.flags.optimize or os.name != 'nt' or C.sizeof(C.c_void_p) != 8:
         parser.error('requires Windows, x64 Python, and assertions enabled (no -O)')
-    for name in ('output', 'dll', 'legacy_dll', 'runtime'):
+    for name in ('output', 'dll', 'legacy_dll', 'runtime', 'legacy_fixtures'):
         setattr(args, name, getattr(args, name).resolve())
     return worker(args) if args.worker else parent(args)
 

@@ -72,8 +72,8 @@ public static class MeshSmokeCli
             foreach (var file in corpus.RootElement.GetProperty("files").EnumerateArray().Take(4))
             {
                 string path = file.GetProperty("path").GetString()!;
-                if (!File.Exists(path)) path = Path.Combine(Path.GetDirectoryName(workspace)!, "MMD932_20261015_rea", "pmx_toon_review_20261018", "repro", "corpus", Path.GetFileName(path));
-                if (!File.Exists(path)) throw new FileNotFoundException("Retained PMX corpus required for acceptance", path);
+                if (!File.Exists(path)) throw new FileNotFoundException(
+                    "PMX file from the scan manifest is missing. Rerun Mmd.Modern.PmxScan with the current corpus directory to refresh artifacts/formats/pmx-scan.json.", path);
                 Require(Hash(File.ReadAllBytes(path)) == file.GetProperty("sha256").GetString(), "PMX corpus identity");
                 Source(path, "retained corpus PMX");
                 using var input = File.OpenRead(path); var adapted = PmxSceneAdapter.FromRestPose(PmxReader.Read(input));
@@ -144,7 +144,7 @@ public static class MeshSmokeCli
     private static string FindWorkspace()
     {
         string directory = Environment.CurrentDirectory;
-        while (!File.Exists(Path.Combine(directory, "Mmd.Modern.slnx"))) directory = Path.GetDirectoryName(directory) ?? throw new DirectoryNotFoundException("Run mesh smoke from MMD932_modern workspace.");
+        while (!File.Exists(Path.Combine(directory, "Mmd.Modern.slnx"))) directory = Path.GetDirectoryName(directory) ?? throw new DirectoryNotFoundException("Run mesh smoke from the repository containing Mmd.Modern.slnx.");
         return directory;
     }
 

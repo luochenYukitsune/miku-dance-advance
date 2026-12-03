@@ -22,6 +22,6 @@
 
 刚体 native ABI 在 [native/Mmd.Modern.Bullet](../native/Mmd.Modern.Bullet/mmd_bullet.h)，独立软体 ABI／world 在 [native/Mmd.Modern.Bullet.SoftBody](../native/Mmd.Modern.Bullet.SoftBody/README.md)，C# 接口同属 Physics.Bullet。软体子集及未支持组合以 native 说明和[核心执行单](../docs/CORE_TASKS.md)为准。
 
-源码检查点：`D:/desktop/mmopensource/deliverables/Source`；Demo 输出：`D:/desktop/mmopensource/deliverables/EngineDemo`；缓存／temp／bin／obj：外围 `D:/desktop/mmopensource/.dev-cache`。新增目录和索引文件名使用英文，许可与锁版保留。
+相对于仓库根目录，源码检查点位于 `../deliverables/Source/`，Demo 默认输出到 `../deliverables/EngineDemo/`，开发缓存位于 `../.dev-cache/`。新增目录和索引文件名使用英文，许可与锁版保留。
 
 压缩前全文逐字节保存在[源码入口历史快照](../docs/history/source-readme-through-20261021.md)，其中各阶段数量不覆盖当前工作区。

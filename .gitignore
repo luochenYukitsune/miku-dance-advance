@@ -14,6 +14,12 @@
 /artifacts/
 /dist/
 /.dev-cache/
+
+# Workspace-only tools, private verification models and reference plugins.
+/.tools/
+/06_验证模型/
+/高级仿渲组合.zip
+/work/**/style-ref/
 /deliverables/
 TestResults/
 *.binlog

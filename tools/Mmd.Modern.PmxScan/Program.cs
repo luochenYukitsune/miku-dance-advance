@@ -12,7 +12,7 @@ namespace Mmd.Modern.PmxScan;
 /// </summary>
 internal static class Program
 {
-    private const string DefaultCorpusRoot = @"D:\desktop\mmd渲染";
+    private const string Usage = "Usage: Mmd.Modern.PmxScan <corpus-directory> [output.json]";
     private const string DefaultOutputPath = "artifacts/formats/pmx-scan.json";
 
     private static readonly JsonSerializerOptions JsonOptions = new()
@@ -24,7 +24,19 @@ internal static class Program
 
     private static int Main(string[] args)
     {
-        string corpusRoot = args.Length > 0 ? args[0] : DefaultCorpusRoot;
+        if (args is ["--help"] or ["-h"])
+        {
+            Console.WriteLine(Usage);
+            return 0;
+        }
+
+        if (args.Length is < 1 or > 2 || args.Any(string.IsNullOrWhiteSpace))
+        {
+            Console.Error.WriteLine(Usage);
+            return 2;
+        }
+
+        string corpusRoot = args[0];
         string outputPath = args.Length > 1 ? args[1] : DefaultOutputPath;
 
         if (!Directory.Exists(corpusRoot))

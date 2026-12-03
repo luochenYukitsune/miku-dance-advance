@@ -17,14 +17,18 @@ implied by these CPU tests. Existing scope1/2 contracts remain distinct from
 the native scope3/feature1024 opt-in.
 
 The original `verify.py` pins the surface-only capability mask (1). For the
-additional-UV checkpoint (surface + UV mask 3), use `verify_uv.py`. Its defaults
-name the explicitly pinned local UV274 DLL, legacy session253 build05 DLL,
-runtime267 official Microsoft 43 pair and generic-final historical input
-manifest; missing or changed inputs fail instead of finding installed copies.
-It starts legacy/current workers serially, each with its own hidden device.
+additional-UV checkpoint (surface + UV mask 3), use `verify_uv.py`. Supply the UV-capable and legacy
+surface-only DLLs and the Microsoft.DXSDK.D3DX 9.29.952.8 x64 runtime directory.
+The script checks their pinned SHA256 values. Supply the historical generic
+fixture directory containing `manifest.json` and its packet files so the runner
+can verify that regenerated input bytes match. It starts legacy and current
+workers serially, each with its own hidden device.
 
 ```powershell
-python tests/native/d3d9_session/verify_uv.py --phase full --output C:/validation/new-uv-pixels
+python tests/native/d3d9_session/verify_uv.py --phase full --output ../.dev-cache/validation/new-uv-pixels `
+    --dll ../.dev-cache/validation/uv/Mmd.Modern.D3D9.Compatibility.dll `
+    --legacy-dll ../.dev-cache/validation/legacy/Mmd.Modern.D3D9.Compatibility.dll `
+    --runtime ../.dev-cache/validation/runtime/x64 --legacy-fixtures ../.dev-cache/validation/historical/fixtures
 ```
 
 The run compares eleven ordinary-surface captures from both exact DLLs,

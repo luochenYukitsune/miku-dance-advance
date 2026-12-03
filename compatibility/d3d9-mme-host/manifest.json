@@ -9,7 +9,7 @@
       "sha256": "44b96d097da5bc77d7da6b69c7f5a6f82d4537e552de319379b6ab87044b9fb8",
       "category": "project-owned-bridge",
       "origin": {
-        "evidencePath": "G:\\MDA-CompatValidation\\20261103\\native212\\ALTERED\\third_party\\mmeffect\\include\\mda_mme_bridge_v1.h"
+        "researchRecord": "native212"
       },
       "modification": "project-owned experimental same-bitness ABI; single render-thread and immutable snapshot contracts",
       "reuseLicense": "Project-owned local integration source; no third-party license grant asserted",
@@ -21,7 +21,7 @@
       "sha256": "3dd82064e099a93d683a40ea0ab61c207e3ea09e4f4ece6e1fe0eb22a5d74ca6",
       "category": "project-owned-bridge",
       "origin": {
-        "evidencePath": "G:\\MDA-CompatValidation\\20261103\\native212\\ALTERED\\third_party\\mmeffect\\src\\mda_mme_bridge_v1.cpp"
+        "researchRecord": "native212"
       },
       "modification": "project-owned checked snapshot bridge, first-error latch and borrowed COM callback adapter",
       "reuseLicense": "Project-owned local integration source; no third-party license grant asserted",
@@ -33,7 +33,7 @@
       "sha256": "657f250a348f85b2868ec7fff294f2432306acaaf102b6a49bc476dca5b1b395",
       "category": "altered-upstream",
       "origin": {
-        "evidencePath": "G:\\MDA-CompatValidation\\20261103\\reset244\\ALTERED\\third_party\\mmeffect\\src\\mme_host.cpp"
+        "researchRecord": "reset244"
       },
       "modification": "opaque64 geometry adapter; original-aligned normal material; tracked clear; Lost/Reset admission and reborrow; Destroy cache cleanup; validation-only no-UI diagnostic",
       "reuseLicense": "MIT (upstream portions); project-owned local modifications",
@@ -49,7 +49,7 @@
       "sha256": "e89db268cdb8aaccba4467448c4dc5ccf8f21d8e18b4cea20e003cde2c501a8d",
       "category": "altered-upstream",
       "origin": {
-        "evidencePath": "G:\\MDA-CompatValidation\\20261103\\reset244\\ALTERED\\third_party\\mmeffect\\src\\mmeffect\\callbacks.cpp"
+        "researchRecord": "reset244"
       },
       "modification": "validation-only dispatch/fallback counters; device texture cleanup on Lost/Destroy",
       "reuseLicense": "MIT (upstream portions); project-owned local modifications",
@@ -65,7 +65,7 @@
       "sha256": "ba495c175a037e78c94f75c3b21fd442031b9a85525bb8b512e4892f28ca8c25",
       "category": "altered-upstream",
       "origin": {
-        "evidencePath": "G:\\MDA-CompatValidation\\20261103\\reset244\\ALTERED\\third_party\\mmeffect\\src\\mmeffect\\effect_engine.cpp"
+        "researchRecord": "reset244"
       },
       "modification": "device-owned effect texture-cache invalidation and standard-effect lifetime cleanup",
       "reuseLicense": "MIT (upstream portions); project-owned local modifications",
@@ -81,7 +81,7 @@
       "sha256": "164fe1feab4adb60f180e211335e9c0a70a5df315f853f3095d9b6eae7a51b64",
       "category": "altered-upstream",
       "origin": {
-        "evidencePath": "G:\\MDA-CompatValidation\\20261103\\reset244\\ALTERED\\third_party\\mmeffect\\src\\mmeffect\\effect_engine.h"
+        "researchRecord": "reset244"
       },
       "modification": "declarations for the device-owned effect cache cleanup",
       "reuseLicense": "MIT (upstream portions); project-owned local modifications",
@@ -95,8 +95,8 @@
       "path": "ALTERED/third_party/mmeffect/src/mmeffect/emm_manager.cpp",
       "category": "altered-upstream",
       "origin": {
-        "evidencePath": "G:/MDA-Work/compat/20261106/emm518",
-        "incrementalEvidencePath": "G:/MDA-Work/compat/20261112/kind613"
+        "researchRecord": "emm518",
+        "incrementalResearchRecord": "kind613"
       },
       "modification": "Reuse existing parsed EMM apply with explicit stable identities and frozen roots; retain legacy file-load matching and discovery; kind613 explicitly validates transport 1/2 kinds against original MME host 1/0 kinds",
       "reuseLicense": "MIT (upstream portions); project-owned local modifications",
@@ -112,8 +112,8 @@
       "path": "ALTERED/third_party/mmeffect/src/mmeffect/emm_manager.h",
       "category": "altered-upstream",
       "origin": {
-        "evidencePath": "G:/MDA-Work/compat/20261106/emm518",
-        "incrementalEvidencePath": "G:/MDA-Work/compat/20261112/kind613"
+        "researchRecord": "emm518",
+        "incrementalResearchRecord": "kind613"
       },
       "modification": "Reuse existing parsed EMM apply with explicit stable identities and frozen roots; retain legacy file-load matching and discovery; kind613 explicitly validates transport 1/2 kinds against original MME host 1/0 kinds",
       "reuseLicense": "MIT (upstream portions); project-owned local modifications",
@@ -129,7 +129,7 @@
       "path": "ALTERED/third_party/mmeffect/src/mmeffect/mda_effect_dependency.hpp",
       "category": "altered-upstream",
       "origin": {
-        "evidencePath": "G:\\MDA-Work\\compat\\20261106\\dependency544\\implementation-review.json"
+        "researchRecord": "dependency544"
       },
       "modification": "Shared pure resource metadata classification extracted from the fixed MIT host; no FX source parser or GPU resource construction",
       "reuseLicense": "MIT (upstream portions); project-owned local modifications",
@@ -145,7 +145,7 @@
       "path": "ALTERED/third_party/mmeffect/src/mmeffect/mda_effect_dependency_semantics.hpp",
       "category": "altered-upstream",
       "origin": {
-        "evidencePath": "G:\\MDA-Work\\compat\\20261106\\dependency544\\implementation-review.json"
+        "researchRecord": "dependency544"
       },
       "modification": "Shared pure resource metadata classification extracted from the fixed MIT host; no FX source parser or GPU resource construction",
       "reuseLicense": "MIT (upstream portions); project-owned local modifications",
@@ -161,7 +161,7 @@
       "path": "ALTERED/third_party/mmeffect/src/mmeffect/mda_effect_root_discovery.hpp",
       "category": "altered-upstream",
       "origin": {
-        "evidencePath": "G:\\MDA-Work\\compat\\20261106\\dependency554\\implementation.json"
+        "researchRecord": "dependency554"
       },
       "modification": "Shared exact CRT optional source-root selection extracted from existing host; no device/global mutations",
       "reuseLicense": "MIT (upstream portions); project-owned local modifications",
@@ -189,7 +189,7 @@
       "path": "ALTERED/third_party/mmeffect/src/mmeffect/mda_resource_paths.hpp",
       "category": "project-owned-bridge",
       "origin": {
-        "evidencePath": "G:/MDA-Work/compat/20261105/resources460"
+        "researchRecord": "resources460"
       },
       "modification": "Bounded immutable package resource resolution; upstream file remains unchanged",
       "reuseLicense": "Project-owned local integration source",
@@ -219,7 +219,7 @@
       "sha256": "f60e1518557c63116c83bb9ca8c088af744ff1b32bdd8453b91f853a4570ba9f",
       "category": "validation-only-instrumentation-overlay",
       "origin": {
-        "evidencePath": "G:\\MDA-CompatValidation\\20261103\\visual225\\native\\runs\\20261103T025823Z-b8329b77\\pass-planner-metrics.cpp"
+        "researchRecord": "visual225"
       },
       "modification": "Exactly one added MdaProbeEffectPassResult(hr,passIndex) call; declarations supplied by forced no_ui.h; no rendering logic change",
       "basis": {
@@ -233,7 +233,7 @@
       "path": "ALTERED/third_party/mmeffect/src/mmeffect/sas_interpreter.cpp",
       "category": "altered-upstream",
       "origin": {
-        "evidencePath": "G:/MDA-Work/compat/20261105/resources460"
+        "researchRecord": "resources460"
       },
       "modification": "Preserve existing host SAS behavior while sharing metadata classification and ordered DefaultEffect tokenization with CPU discovery",
       "reuseLicense": "MIT (upstream portions); project-owned modifications",
@@ -251,7 +251,7 @@
       "sha256": "bc7dc8fc6d665e6fb56e11ea23c3f099a007fb3fcb8a2ac74468bf881ce67a90",
       "category": "altered-upstream",
       "origin": {
-        "evidencePath": "G:\\MDA-CompatValidation\\20261103\\native212\\ALTERED\\third_party\\mmeffect\\src\\mmhack\\mmhack_getters.cpp"
+        "researchRecord": "native212"
       },
       "modification": "opaque non-address 64-bit accessory parent callback; first-error latch",
       "reuseLicense": "MIT (upstream portions); project-owned local modifications",
@@ -373,7 +373,7 @@
       "path": "patches/mda_resource_paths.hpp.patch",
       "category": "altered-upstream-diff",
       "origin": {
-        "evidencePath": "G:/MDA-Work/compat/20261105/resources460"
+        "researchRecord": "resources460"
       },
       "reuseLicense": "Project-owned local integration source",
       "licensePath": null,
@@ -426,7 +426,7 @@
       "path": "patches/sas_interpreter.cpp.patch",
       "category": "altered-upstream-diff",
       "origin": {
-        "evidencePath": "G:/MDA-Work/compat/20261105/resources460"
+        "researchRecord": "resources460"
       },
       "reuseLicense": "MIT (upstream portions); project-owned modifications",
       "licensePath": "upstream/LICENSE",
@@ -1307,7 +1307,7 @@
       "sha256": "dad6a05b5b49d8213d123bdaa10ce75e5f13305dffc908f30825140f4df1f95d",
       "category": "validation-only-support",
       "origin": {
-        "evidencePath": "G:\\MDA-CompatValidation\\20261103\\native205\\headless_ui_seam.cpp"
+        "researchRecord": "native205"
       },
       "reuseLicense": "Project-owned local validation source; no third-party license grant asserted"
     },
@@ -1317,7 +1317,7 @@
       "sha256": "a714f676ad703fce181f81726e337826e2c803ea328cde7893c37f9f2e56cb1f",
       "category": "validation-only-support",
       "origin": {
-        "evidencePath": "G:\\MDA-CompatValidation\\20261103\\visual225\\native\\no_ui.cpp"
+        "researchRecord": "visual225"
       },
       "reuseLicense": "Project-owned local validation source; no third-party license grant asserted"
     },
@@ -1327,7 +1327,7 @@
       "sha256": "d4dff22e7f0c597a81a53105fed338ee394363d7d75e7970dcaaec7602d1d027",
       "category": "validation-only-support",
       "origin": {
-        "evidencePath": "G:\\MDA-CompatValidation\\20261103\\visual225\\native\\no_ui.h"
+        "researchRecord": "visual225"
       },
       "reuseLicense": "Project-owned local validation source; no third-party license grant asserted"
     },
@@ -1337,7 +1337,7 @@
       "sha256": "3ced8e496d3a00f1e91b33bf664ba5eebf57c514627fa4f9b42a3c3b186b7895",
       "category": "validation-only-support",
       "origin": {
-        "evidencePath": "G:\\MDA-CompatValidation\\20261103\\visual225\\native\\probe_metrics.h"
+        "researchRecord": "visual225"
       },
       "reuseLicense": "Project-owned local validation source; no third-party license grant asserted"
     }

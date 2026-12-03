@@ -1,7 +1,7 @@
 ﻿{
     "schemaVersion":  1,
-    "generatedAtUtc":  "2026-12-03T00:09:39.2752791Z",
-    "repositoryRoot":  "D:/desktop/mmopensource/MMD932_modern",
+    "generatedAtUtc":  "2026-12-03T01:44:53.9860273Z",
+    "repositoryRoot":  ".",
     "productModules":  [
                            "MMD核心",
                            "现代渲染引擎",
@@ -55,13 +55,13 @@
                                  },
     "currentStage":  "gui-workbench",
     "delivery":  {
-                     "engineDemo":  "D:/desktop/mmopensource/deliverables/EngineDemo",
-                     "sourceCheckpoints":  "D:/desktop/mmopensource/deliverables/Source",
-                     "cache":  "D:/desktop/mmopensource/.dev-cache"
+                     "engineDemo":  "../deliverables/EngineDemo",
+                     "sourceCheckpoints":  "../deliverables/Source",
+                     "cache":  "../.dev-cache"
                  },
     "coverage":  {
-                     "expectedCsharpAndProjectFiles":  1721,
-                     "indexedCsharpAndProjectFiles":  1721,
+                     "expectedCsharpAndProjectFiles":  1722,
+                     "indexedCsharpAndProjectFiles":  1722,
                      "missing":  [
 
                                  ],
@@ -69,7 +69,7 @@
 
                                ],
                      "srcCsharpAndProjectFiles":  825,
-                     "testCsharpAndProjectFiles":  879,
+                     "testCsharpAndProjectFiles":  880,
                      "sourceProjectCount":  26,
                      "testProjectCount":  12,
                      "toolProjectCount":  3,
@@ -416,7 +416,7 @@
                                                    ],
                          "purpose":  "跨模块核心、物理、效果、D3D12 GPU、App和集成测试",
                          "status":  "partial-implementation; evidence-is-scoped",
-                         "sourceAndProjectFileCount":  544,
+                         "sourceAndProjectFileCount":  545,
                          "projectReferences":  [
                                                    "src/Mmd.Modern.Core/Mmd.Modern.Core.csproj",
                                                    "src/Mmd.Modern.Animation/Mmd.Modern.Animation.csproj",
@@ -704,7 +704,7 @@
 
                                            ],
                          "evidence":  [
-                                          "G:/MDA-CompatValidation/20261103/session253/completion.json"
+                                          "tests/Mmd.Modern.Rendering.D3D9.Compatibility.Tests/SurfaceSessionTests.cs"
                                       ]
                      },
                      {
@@ -726,7 +726,7 @@
 
                                            ],
                          "evidence":  [
-                                          "G:/MDA-CompatValidation/20261103/session253/completion.json"
+                                          "tests/Mmd.Modern.Rendering.D3D9.Compatibility.Tests/SurfaceSessionTests.cs"
                                       ]
                      },
                      {
@@ -750,7 +750,7 @@
 
                                            ],
                          "evidence":  [
-                                          "G:/MDA-CompatValidation/20261103/view260/completion.json"
+                                          "tests/Mmd.Modern.ViewOutput.D3D9.Compatibility.Tests/SurfaceViewRendererTests.cs"
                                       ]
                      },
                      {
@@ -773,7 +773,7 @@
 
                                            ],
                          "evidence":  [
-                                          "G:/MDA-CompatValidation/20261103/view260/completion.json"
+                                          "tests/Mmd.Modern.ViewOutput.D3D9.Compatibility.Tests/SurfaceViewRendererTests.cs"
                                       ]
                      },
                      {
@@ -796,7 +796,7 @@
                                            ],
                          "evidence":  [
                                           "docs/CURRENT_WORK.md",
-                                          "G:/MDA-Work/plugins/20261113/loader675/completion.json"
+                                          "tests/Mmd.Modern.Plugins.Tests/PluginManagerTests.cs"
                                       ]
                      },
                      {
@@ -819,7 +819,7 @@
                                            ],
                          "evidence":  [
                                           "docs/CURRENT_WORK.md",
-                                          "G:/MDA-Work/plugins/20261113/loader675/completion.json"
+                                          "tests/Mmd.Modern.Plugins.Tests/PluginManagerTests.cs"
                                       ]
                      },
                      {
@@ -845,7 +845,7 @@
                                            ],
                          "evidence":  [
                                           "docs/CURRENT_WORK.md",
-                                          "G:/MDA-Work/plugins/20261113/loader675/completion.json"
+                                          "tests/Mmd.Modern.Plugins.Tests/PluginManagerTests.cs"
                                       ]
                      },
                      {
@@ -869,7 +869,7 @@
                                            ],
                          "evidence":  [
                                           "docs/CURRENT_WORK.md",
-                                          "G:/MDA-Work/plugins/20261113/loader675/completion.json"
+                                          "tests/Mmd.Modern.Plugins.Tests/PluginManagerTests.cs"
                                       ]
                      },
                      {
@@ -892,7 +892,7 @@
                                            ],
                          "evidence":  [
                                           "docs/CURRENT_WORK.md",
-                                          "G:/MDA-Work/plugins/20261113/loader675/completion.json"
+                                          "tests/Mmd.Modern.Plugins.Tests/PluginManagerTests.cs"
                                       ]
                      },
                      {
@@ -915,7 +915,7 @@
                                            ],
                          "evidence":  [
                                           "docs/CURRENT_WORK.md",
-                                          "G:/MDA-Work/plugins/20261113/loader675/completion.json"
+                                          "tests/Mmd.Modern.Plugins.Tests/PluginManagerTests.cs"
                                       ]
                      },
                      {
@@ -7346,8 +7346,8 @@
                                                     "传统渲染引擎"
                                                 ],
                       "kind":  "csharp",
-                      "bytes":  6987,
-                      "sha256":  "0bf0fe5f93afdcae59493da93be270cae0da73a165f7e7a02a3fac2ef4c6a906",
+                      "bytes":  6952,
+                      "sha256":  "1d524c82e5c057615888aa418f5e886f019ccf559e3cfcaa219f6df12ed6522c",
                       "verificationStatus":  "source-hash-recorded; see-current-stage-for-tested-scope"
                   },
                   {
@@ -10572,8 +10572,8 @@
                                                     "传统渲染引擎"
                                                 ],
                       "kind":  "csharp",
-                      "bytes":  15307,
-                      "sha256":  "79bd048072b1d79618f601d244a7d7d7fbdf2308ea6cc60dce784d38a8132834",
+                      "bytes":  15259,
+                      "sha256":  "0082ee222ecd1f0adfacfa40b93d05225dbd873ca93196272a01218ed962af56",
                       "verificationStatus":  "source-hash-recorded; see-current-stage-for-tested-scope"
                   },
                   {
@@ -14242,8 +14242,8 @@
                                                     "MMD核心"
                                                 ],
                       "kind":  "csharp",
-                      "bytes":  17131,
-                      "sha256":  "acabeeea42d2247eb701b32ea4afaff95bcd556a2c19cea713ea54d27bd25efd",
+                      "bytes":  17055,
+                      "sha256":  "eb6823c76f388d695368d7b2e4d700ad125fa15a02616e75ee5f5c4b456f04b5",
                       "verificationStatus":  "source-hash-recorded; see-current-stage-for-tested-scope"
                   },
                   {
@@ -22129,8 +22129,8 @@
                                                     "GUI"
                                                 ],
                       "kind":  "csharp",
-                      "bytes":  910,
-                      "sha256":  "9aff7864d4af37181858165e80763fded95b7f20fbb724a2204a44b5cff96326",
+                      "bytes":  550,
+                      "sha256":  "9db438335bad6049f450aff46352e15610cb09515e715368f385cd0c95472023",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
@@ -22193,8 +22193,8 @@
                                                     "GUI"
                                                 ],
                       "kind":  "csharp",
-                      "bytes":  14838,
-                      "sha256":  "85b1a7659b2c10f5886d4fb003007f1dba85effc723a17665a418f205c24609e",
+                      "bytes":  14251,
+                      "sha256":  "c9731c10c4b97b43ba619975083119f21c516020260a99d306a3bda8075c8348",
                       "verificationStatus":  "source-hash-recorded; see-current-stage-for-tested-scope"
                   },
                   {
@@ -22209,9 +22209,25 @@
                                                     "GUI"
                                                 ],
                       "kind":  "csharp",
-                      "bytes":  18512,
-                      "sha256":  "04cd1142f2fcee7ad5ffbba14dd55e2cff762dd58a7d3f1136c156005707754a",
+                      "bytes":  18375,
+                      "sha256":  "afd9c7a4f36597a2b7b33342bcdf6dfd2d5bd0b5484a8b352d52372f29bed5c4",
                       "verificationStatus":  "source-hash-recorded; see-current-stage-for-tested-scope"
+                  },
+                  {
+                      "path":  "tests/Mmd.Modern.Tests/MmeTestCorpus.cs",
+                      "project":  "Mmd.Modern.Tests",
+                      "role":  "test",
+                      "productModule":  null,
+                      "relatedProductModules":  [
+                                                    "MMD核心",
+                                                    "现代渲染引擎",
+                                                    "传统渲染引擎",
+                                                    "GUI"
+                                                ],
+                      "kind":  "csharp",
+                      "bytes":  380,
+                      "sha256":  "abb81632cd96795230e7ee1a8a0ad061791ffe9751cb315f27ad0a0dde013481",
+                      "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
                       "path":  "tests/Mmd.Modern.Tests/ModernDirectionalShadowProjectionTests.cs",
@@ -22401,8 +22417,8 @@
                                                     "GUI"
                                                 ],
                       "kind":  "csharp",
-                      "bytes":  10314,
-                      "sha256":  "013bfbd361fc7b5ef4c644dab0657165863d6cbc07463833c5efab2aa45a5658",
+                      "bytes":  9915,
+                      "sha256":  "5e4950f530a9bc24725deb62540ffe80b8fce387f57e238beb5f9ccc6bbef4d8",
                       "verificationStatus":  "source-hash-recorded; see-current-stage-for-tested-scope"
                   },
                   {
@@ -22417,8 +22433,8 @@
                                                     "GUI"
                                                 ],
                       "kind":  "csharp",
-                      "bytes":  11533,
-                      "sha256":  "f230a5b5c9be0664616c1c59f6340b4d67d968ea60700b630b81fc3ec18298af",
+                      "bytes":  11134,
+                      "sha256":  "70adce7cefe0bf1fd59c49399af8b5e984d607b0779a16b21f39b033226484f7",
                       "verificationStatus":  "source-hash-recorded; see-current-stage-for-tested-scope"
                   },
                   {
@@ -25257,8 +25273,8 @@
                                                     "MMD核心"
                                                 ],
                       "kind":  "csharp",
-                      "bytes":  7414,
-                      "sha256":  "b52f7869eb7b41fbb9d31e8bbe8bc9d0c5beff6eeacca6c59f0bd673f7b3d05e",
+                      "bytes":  7689,
+                      "sha256":  "bcc5685743eb48234d418ad1683213c21468af594a85bfdc2a999bc39b8ab849",
                       "verificationStatus":  "source-hash-recorded; see-current-stage-for-tested-scope"
                   },
                   {
@@ -25590,7 +25606,7 @@
                                 "role":  "product-support",
                                 "productModule":  "传统渲染引擎",
                                 "bytes":  11285,
-                                "sha256":  "95e1bc9ca22f5150ba6dc9c04d4a56a83474b17af33476ab552bb22561b6be3a"
+                                "sha256":  "73b03dd179f94acf9b235cb184794e5b1d42573a78ddd751ca75fe08b85df863"
                             },
                             {
                                 "path":  "native/Mmd.Modern.D3D9.Compatibility/effect_resource_map.hpp",
@@ -25622,7 +25638,7 @@
                                 "role":  "product-support",
                                 "productModule":  "传统渲染引擎",
                                 "bytes":  2716,
-                                "sha256":  "67b6584eb59c77cdaa6d5f879a7e9075222503fc14b45f2283f2a4bd5361e64c"
+                                "sha256":  "20c59ad0ba7f6537c3bc55cb8b5181de2b3d9a7f81632aa3334ebff41031069b"
                             },
                             {
                                 "path":  "native/Mmd.Modern.D3D9.Compatibility/mda_d3d9_session.h",
@@ -25661,8 +25677,8 @@
                                 "project":  "Mmd.Modern.Rendering.D3D9.Compatibility",
                                 "role":  "product-support",
                                 "productModule":  "传统渲染引擎",
-                                "bytes":  7925,
-                                "sha256":  "15a16956f1972e8584f77ddca06e7b621caed25e9dce894d8b694255ab21c8c6"
+                                "bytes":  7730,
+                                "sha256":  "3f47cb620efe88074fdafce1329a14dbe4dc95d11587e3bd33053982311c74c8"
                             },
                             {
                                 "path":  "native/Mmd.Modern.D3D9.Compatibility/visual_packet.hpp",
@@ -26855,8 +26871,8 @@
                                 "project":  "Mmd.Modern.Rendering.D3D9.Compatibility.Tests",
                                 "role":  "verification-only",
                                 "productModule":  "传统渲染引擎",
-                                "bytes":  5064,
-                                "sha256":  "3b594251f42e198561736bd228455db649856e37c72fade04d2a8685a4f60960"
+                                "bytes":  5372,
+                                "sha256":  "5578486518e2b5852399fb03aa97daca7ad07d0ede2e893f7a35685506b1f233"
                             },
                             {
                                 "path":  "tests/native/d3d9_session/sas_policy_lifetime.cpp",
@@ -26903,8 +26919,8 @@
                                 "project":  "Mmd.Modern.Rendering.D3D9.Compatibility.Tests",
                                 "role":  "verification-only",
                                 "productModule":  "传统渲染引擎",
-                                "bytes":  31280,
-                                "sha256":  "239748953b8a63be64cd78fe793ca6ba79b2d33812eaefdcb835af236075dea8"
+                                "bytes":  31175,
+                                "sha256":  "f46b636e5645d936c70c83f696be435dbef5ce358af95612d735b44582224f06"
                             },
                             {
                                 "path":  "tests/native/d3d9_session/verify_visual_uv.py",

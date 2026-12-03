@@ -7,8 +7,6 @@ namespace Mmd.Modern.Formats.Tests;
 
 public sealed class PmxAcceptanceTests
 {
-    private const string DefaultCorpusRoot = @"D:\desktop\mmd渲染";
-
     private static string FixturePath =>
         Path.Combine(AppContext.BaseDirectory, "Fixtures", "rich-w1-uv4.pmx");
 
@@ -351,10 +349,10 @@ public sealed class PmxAcceptanceTests
     [Fact]
     public void ReadsRealCorpusPmxFiles()
     {
-        string corpusRoot = Environment.GetEnvironmentVariable("MMD_PMX_CORPUS") ?? DefaultCorpusRoot;
+        string? corpusRoot = Environment.GetEnvironmentVariable("MMD_PMX_CORPUS");
         if (!Directory.Exists(corpusRoot))
         {
-            Assert.Skip($"PMX corpus not found at '{corpusRoot}'.");
+            Assert.Skip("Set MMD_PMX_CORPUS to an existing PMX corpus directory.");
         }
 
         string[] files = Directory.GetFiles(corpusRoot, "*.pmx", SearchOption.AllDirectories)
