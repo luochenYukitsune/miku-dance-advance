@@ -4,7 +4,7 @@ using Mmd.Modern.Physics;
 
 namespace Mmd.Modern.Application;
 
-public enum ProjectPhysicsBackend { HostDefault, Bullet, Bepu }
+public enum ProjectPhysicsBackend { HostDefault, Bullet, Bepu, BepuMmd }
 
 public sealed record ProjectPhysicsSettings
 {

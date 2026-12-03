@@ -35,8 +35,10 @@ public static class ProjectPhysicsRuntime
                 => new BulletCharacterPhysicsBackend(gravity, groundY, coupledSoftBodies),
             ProjectPhysicsBackend.Bepu when !coupledSoftBodies
                 => new BepuCharacterPhysicsBackend(gravity, groundY),
-            ProjectPhysicsBackend.Bepu
-                => throw new ProjectPhysicsCapabilityException(ProjectPhysicsBackend.Bepu, "coupledSoftBodies",
+            ProjectPhysicsBackend.BepuMmd when !coupledSoftBodies
+                => new MmdBepuPhysicsBackend(gravity, groundY),
+            ProjectPhysicsBackend.Bepu or ProjectPhysicsBackend.BepuMmd
+                => throw new ProjectPhysicsCapabilityException(backend, "coupledSoftBodies",
                     "Bepu does not support coupled soft bodies. Select Bullet."),
             _ => throw new ArgumentOutOfRangeException(nameof(backend), backend, "Unknown physics backend.")
         };

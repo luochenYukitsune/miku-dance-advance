@@ -46,7 +46,7 @@ namespace PerfBench
         public const string Usage = """
             PerfBench machine --out f.json
             PerfBench play|open|export --model a.pmx [--model b.pmx ...] --characters N [--prop-model p.pmx] [--props N] [--pmm-controls] [--stage s.pmx] [--vmd m.vmd ...] [--vmd-codepage 932|936]
-                [--gi off|on] [--size 960x544] [--physics independent|shared|off] [--warmup 60] [--frames 300]
+                [--gi off|on] [--size 960x544] [--physics independent|shared|off] [--solver HostDefault|Bullet|BepuMmd|Bepu] [--warmup 60] [--frames 300]
                 [--serial-frames 60] [--seeks 3] [--export-frames 60] [--ffmpeg p --ffprobe p] [--keep-video]
                 [--switch name=value ...] [--tag key=value ...] [--bone-audit matrices.bin] [--morph-audit morphs.bin] [--frame-timing] --out f.json
             PerfBench summarize --dir runs --out summary   (writes summary.json/.md)

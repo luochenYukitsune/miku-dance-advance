@@ -42,6 +42,9 @@ static class Summary
         foreach (var group in runs.GroupBy(GroupId).OrderBy(g => g.Key, StringComparer.Ordinal))
         {
             var ok = group.Where(r => (string?)r["status"] == "ok").ToArray();
+            // Keep workload IDs stable for cross-solver comparisons between result directories.
+            if (ok.Select(r => (string?)r["rigidBackend"]).Where(s => s is not null).Distinct().Skip(1).Any())
+                throw new InvalidDataException($"Multiple rigid solvers in {group.Key}. Summarize each solver directory separately.");
             var metrics = new JsonObject();
             foreach (string name in ok.SelectMany(r => r["metrics"]?.AsObject().Select(p => p.Key) ?? []).Distinct().Order(StringComparer.Ordinal))
             {

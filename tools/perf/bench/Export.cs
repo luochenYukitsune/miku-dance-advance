@@ -85,6 +85,7 @@ static class Export
         common["status"] = "ok";
         common["metrics"] = metrics;
         common["runs"] = runs;
+        common["rigidBackend"] = scene.RigidBackendName;
         common["processMs"] = Stopwatch.GetElapsedTime(processStart).TotalMilliseconds;
         return common;
     }

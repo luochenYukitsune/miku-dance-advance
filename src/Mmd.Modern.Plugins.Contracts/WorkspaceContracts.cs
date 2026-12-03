@@ -35,7 +35,8 @@ public enum WorkspacePhysicsBackend
 {
     HostDefault = 0,
     Bullet = 1,
-    Bepu = 2
+    Bepu = 2,
+    BepuMmd = 3
 }
 
 /// <summary>Thread-safe immutable snapshot of the active editor workspace.</summary>

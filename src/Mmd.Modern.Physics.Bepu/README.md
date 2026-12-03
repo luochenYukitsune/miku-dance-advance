@@ -1,4 +1,8 @@
-# MMD核心：Bepu实验后端
+# MMD 角色物理的 BEPU 后端
+
+通过项目设置 `ProjectPhysicsBackend.BepuMmd` 可选择新的 BEPU 2.4 刚体实现。它支持独立与共享世界、PMX 类型 0 和 1、三轴欧拉角限位和关节过伸回拉。显式选择通过工程保存与加载，正式默认值为 Bullet。使用 PMX 2.1 类型 2–5 关节或耦合软体的工程须选择 Bullet，选择新后端时会得到明确的能力错误。独立软体沿用工程的 Bullet 软体工厂。[运行时入口](../Mmd.Modern.Physics.Runtime/ProjectPhysicsRuntime.cs) · [发链与完整角色的对照结果](../../docs/development/bepu-rigid-prototype-2026-12-03.md)
+
+## 早期实验后端 `ProjectPhysicsBackend.Bepu`
 
 最新[关节锁定修复](../../docs/stages/2026-10-20-physics-locked-joints.md)：线性／角度锁定时不再叠加冲突归零弹簧，保留自由／非锁定范围内弹簧；17真实Bepu用例修复前12失败、修复后全过，全工程1180非GPU通过。仅两处条件，完整Bullet兼容仍未完成。
 

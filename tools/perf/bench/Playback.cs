@@ -38,7 +38,7 @@ static class Playback
         var common = new Dictionary<string, object?>
         {
             ["schema"] = Output.Schema, ["kind"] = openOnly ? "open" : "play", ["key"] = config.Key, ["tags"] = config.Tags,
-            ["config"] = config.Describe(), ["scene"] = scene.Describe(), ["build"] = BuildInfo.Describe(),
+            ["config"] = config.Describe(), ["scene"] = scene.Describe(), ["rigidBackend"] = scene.RigidBackendName, ["build"] = BuildInfo.Describe(),
             ["adapter"] = gpu.AdapterName, ["giHardwareAvailable"] = gi.HardwareAvailable, ["giUnavailableReason"] = gi.UnavailableReason,
             ["dxcCache"] = caches.dxc, ["caches"] = caches, ["processors"] = Environment.ProcessorCount,
         };

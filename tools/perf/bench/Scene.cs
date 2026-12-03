@@ -9,6 +9,7 @@ using Mmd.Modern.App;
 using Mmd.Modern.Application;
 using Mmd.Modern.Core;
 using Mmd.Modern.Formats;
+using Mmd.Modern.Physics;
 using Mmd.Modern.Physics.Runtime;
 using Mmd.Modern.ViewOutput;
 
@@ -30,6 +31,7 @@ sealed class BenchConfig
     public int Width { get; }
     public int Height { get; }
     public string Physics { get; }
+    public ProjectPhysicsBackend Solver { get; }
     public int Warmup { get; }
     public int Frames { get; }
     public int SerialFrames { get; }
@@ -73,6 +75,10 @@ sealed class BenchConfig
         if (size.Length != 2) throw new ArgumentException($"Expected WxH for --size, got '{cli.Optional("size")}'.");
         Width = int.Parse(size[0], CultureInfo.InvariantCulture); Height = int.Parse(size[1], CultureInfo.InvariantCulture);
         if (Width <= 0 || Height <= 0) throw new ArgumentOutOfRangeException(nameof(Width), "Size must be positive.");
+        string solver = cli.Optional("solver") ?? nameof(ProjectPhysicsBackend.HostDefault);
+        if (!Enum.GetNames<ProjectPhysicsBackend>().Contains(solver, StringComparer.OrdinalIgnoreCase))
+            throw new ArgumentException($"Unknown --solver {solver}. Available: {string.Join(", ", Enum.GetNames<ProjectPhysicsBackend>())}.");
+        Solver = Enum.Parse<ProjectPhysicsBackend>(solver, ignoreCase: true);
         Physics = cli.Optional("physics") ?? "independent";
         if (Physics is not ("independent" or "shared" or "off")) throw new ArgumentException($"--physics {Physics}");
         Warmup = cli.Int("warmup", 60); Frames = cli.Int("frames", 300); SerialFrames = cli.Int("serial-frames", 60);
@@ -107,7 +113,7 @@ sealed class BenchConfig
         propModel = PropModel, props = Props, pmmControls = PmmControls,
         stage = Stage, vmds = Vmds, vmd = Vmds.Count > 0 ? Vmds[0] : null, gi = Gi, giMode = GiOptions.Mode.ToString(), giStrength = GiOptions.Strength,
         giSamplesPerPixel = GiOptions.SamplesPerPixel, giComposition = GiOptions.Composition.ToString(),
-        width = Width, height = Height, physics = Physics, warmup = Warmup, frames = Frames, serialFrames = SerialFrames,
+        width = Width, height = Height, physics = Physics, solver = Solver.ToString(), warmup = Warmup, frames = Frames, serialFrames = SerialFrames,
         seeks = Seeks, exportFrames = ExportFrames, switches = Switches
     };
 }
@@ -130,6 +136,7 @@ sealed class BenchScene
     public ScenePmmControlState? PmmControls { get; }
     public SceneMotionAsset Camera { get; }
     public uint DurationFrames { get; }
+    public string? RigidBackendName { get; private set; }
     public IReadOnlyList<object> Animated { get; }
     private static readonly PropertyInfo? DeferSkinningProperty = typeof(SceneAnimationSession).GetProperty("DeferVertexSkinningToRenderer");
     private readonly IProjectPhysicsBackendProvider physics = ProjectPhysicsRuntime.CreateProjectProvider();
@@ -248,7 +255,7 @@ sealed class BenchScene
         float distance = 1.1f * MathF.Max((max.Y - min.Y) / 2 / tan, (max.X - min.X) / 2 / (tan * 16 / 9f)) + (max.Z - min.Z) / 2;
         var interest = (min + max) / 2;
         Camera = SceneMotionAsset.FromMotion(new VmdMotion { CameraKeyframes = [new() { Distance = -distance, Interest = interest, ViewAngle = 30 }] }, "bench-camera.vmd");
-        settings = new ProjectPhysicsSettings { SharedWorld = config.Physics == "shared" };
+        settings = new ProjectPhysicsSettings { Backend = config.Solver, SharedWorld = config.Physics == "shared" };
     }
 
     /// <summary>Deterministic dance-like loop on standard MMD bones (plus the most-weighted bone and two common morphs),
@@ -342,8 +349,13 @@ sealed class BenchScene
     /// host's fixed-pose physics initialization.</summary>
     public SceneAnimationSession CreateSession()
     {
-        var session = new SceneAnimationSession(Objects, Motions, item => physics.CreateIndependent(settings, item),
-            sceneMotion: Camera, sharedPhysicsFactory: settings.SharedWorld ? () => physics.CreateShared(settings) : null,
+        T RecordSolver<T>(T backend) where T : ICharacterPhysicsBackend
+        {
+            RigidBackendName = backend.Name;
+            return backend;
+        }
+        var session = new SceneAnimationSession(Objects, Motions, item => RecordSolver(physics.CreateIndependent(settings, item)),
+            sceneMotion: Camera, sharedPhysicsFactory: settings.SharedWorld ? () => RecordSolver(physics.CreateShared(settings)) : null,
             softPhysicsFactory: item => physics.CreateSoftBody(settings, item),
             sharedWorldGravity: settings.SharedWorld ? settings.Gravity : null,
             outsideParents: OutsideParents.Count > 0 ? OutsideParents : null,
