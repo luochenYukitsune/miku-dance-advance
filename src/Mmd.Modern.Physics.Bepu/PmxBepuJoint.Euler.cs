@@ -103,6 +103,11 @@ internal struct PmxEulerFunctions : ITwoBodyConstraintFunctions<PmxEulerData, Pm
         ref PmxEulerData data, ref PmxEulerImpulses impulses, ref BodyVelocityWide velocityA, ref BodyVelocityWide velocityB)
     {
         Measure(orientationA, orientationB, ref data);
+        // Generic6Dof builds an equal-bound angular row from the current error each tick.
+        // A cached reaction from a previous contact can twist a light, locked link in the opposite direction.
+        impulses.Stops.X = Vector.ConditionalSelect(Vector.Equals(data.Lower.X, data.Upper.X), Vector<float>.Zero, impulses.Stops.X);
+        impulses.Stops.Y = Vector.ConditionalSelect(Vector.Equals(data.Lower.Y, data.Upper.Y), Vector<float>.Zero, impulses.Stops.Y);
+        impulses.Stops.Z = Vector.ConditionalSelect(Vector.Equals(data.Lower.Z, data.Upper.Z), Vector<float>.Zero, impulses.Stops.Z);
         var total = impulses.Stops + impulses.Springs;
         var torque = data.Axes.X * total.X + data.Axes.Y * total.Y + data.Axes.Z * total.Z;
         Symmetric3x3Wide.TransformWithoutOverlap(torque, inertiaA.InverseInertiaTensor, out var changeA);
@@ -168,11 +173,17 @@ internal struct PmxEulerFunctions : ITwoBodyConstraintFunctions<PmxEulerData, Pm
             var toUpper = (upper - angle) * scale;
             var lowerSpeed = toLower * Vector.ConditionalSelect(Vector.GreaterThan(toLower, Vector<float>.Zero), recovery, new Vector<float>(inverseDt));
             var upperSpeed = toUpper * Vector.ConditionalSelect(Vector.LessThan(toUpper, Vector<float>.Zero), recovery, new Vector<float>(inverseDt));
-            // Unilateral stops permit motion away from a boundary. Equal bounds produce a bilateral lock.
+            // Predictive unilateral stops permit motion away from either boundary.
             var baseImpulse = stopImpulse * (Vector<float>.One - softness) - massScale * mass * speed;
             var next = Vector.Max(Vector<float>.Zero, baseImpulse + massScale * mass * lowerSpeed)
                 + Vector.Min(Vector<float>.Zero, baseImpulse + massScale * mass * upperSpeed);
             next = Vector.ConditionalSelect(active & limited, next, Vector<float>.Zero);
+            // Bullet 2.75 emits a bilateral row only when the locked coordinate has drifted.
+            // Its angular ERP is one half per step and the row targets the projected angular speed.
+            var lockError = lower - angle;
+            var lockImpulse = stopImpulse + mass * (lockError * (.5f * inverseDt) - speed);
+            lockImpulse = Vector.ConditionalSelect(active & ~Vector.Equals(lockError, Vector<float>.Zero), lockImpulse, Vector<float>.Zero);
+            next = Vector.ConditionalSelect(Vector.Equals(lower, upper), lockImpulse, next);
             change += next - stopImpulse;
             stopImpulse = next;
         }

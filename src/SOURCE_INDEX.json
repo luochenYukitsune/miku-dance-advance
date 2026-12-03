@@ -1,6 +1,6 @@
 ﻿{
     "schemaVersion":  1,
-    "generatedAtUtc":  "2026-12-03T02:56:31.0182860Z",
+    "generatedAtUtc":  "2026-12-03T03:19:29.7239522Z",
     "repositoryRoot":  ".",
     "productModules":  [
                            "MMD核心",
@@ -60,8 +60,8 @@
                      "cache":  "../.dev-cache"
                  },
     "coverage":  {
-                     "expectedCsharpAndProjectFiles":  1731,
-                     "indexedCsharpAndProjectFiles":  1731,
+                     "expectedCsharpAndProjectFiles":  1735,
+                     "indexedCsharpAndProjectFiles":  1735,
                      "missing":  [
 
                                  ],
@@ -69,7 +69,7 @@
 
                                ],
                      "srcCsharpAndProjectFiles":  830,
-                     "testCsharpAndProjectFiles":  884,
+                     "testCsharpAndProjectFiles":  888,
                      "sourceProjectCount":  26,
                      "testProjectCount":  12,
                      "toolProjectCount":  3,
@@ -416,7 +416,7 @@
                                                    ],
                          "purpose":  "跨模块核心、物理、效果、D3D12 GPU、App和集成测试",
                          "status":  "partial-implementation; evidence-is-scoped",
-                         "sourceAndProjectFileCount":  549,
+                         "sourceAndProjectFileCount":  553,
                          "projectReferences":  [
                                                    "src/Mmd.Modern.Core/Mmd.Modern.Core.csproj",
                                                    "src/Mmd.Modern.Animation/Mmd.Modern.Animation.csproj",
@@ -7996,8 +7996,8 @@
                                                     "MMD核心"
                                                 ],
                       "kind":  "csharp",
-                      "bytes":  10789,
-                      "sha256":  "b435d63f33631489b26d2201fd59a61b29ca7138b194cc1a196bddeb6b6491ed",
+                      "bytes":  11934,
+                      "sha256":  "eb270c3005575cac69878bfc9e7dca7999a20d966cdbda82c92c7f14fb12d095",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
@@ -15876,6 +15876,70 @@
                       "kind":  "csharp",
                       "bytes":  4641,
                       "sha256":  "7bbea9dfbcfc75507dc4afd9bb69677d05a0aed4b2b1c0d7c7c9deedde18aa7c",
+                      "verificationStatus":  "evidence-is-scoped-see-current-stage"
+                  },
+                  {
+                      "path":  "tests/Mmd.Modern.Tests/BepuCrossChainAngularStopTests.cs",
+                      "project":  "Mmd.Modern.Tests",
+                      "role":  "test",
+                      "productModule":  null,
+                      "relatedProductModules":  [
+                                                    "MMD核心",
+                                                    "现代渲染引擎",
+                                                    "传统渲染引擎",
+                                                    "GUI"
+                                                ],
+                      "kind":  "csharp",
+                      "bytes":  5161,
+                      "sha256":  "7998393f0c29c2789363c1b1ab0160cd796ceb64af22f737d0e04eb8e054691e",
+                      "verificationStatus":  "evidence-is-scoped-see-current-stage"
+                  },
+                  {
+                      "path":  "tests/Mmd.Modern.Tests/BepuCrossChainPinTests.cs",
+                      "project":  "Mmd.Modern.Tests",
+                      "role":  "test",
+                      "productModule":  null,
+                      "relatedProductModules":  [
+                                                    "MMD核心",
+                                                    "现代渲染引擎",
+                                                    "传统渲染引擎",
+                                                    "GUI"
+                                                ],
+                      "kind":  "csharp",
+                      "bytes":  2625,
+                      "sha256":  "732f94b55c51b2d149ae3601eae73a998253172884baf9768f992d4817f04328",
+                      "verificationStatus":  "evidence-is-scoped-see-current-stage"
+                  },
+                  {
+                      "path":  "tests/Mmd.Modern.Tests/BepuCrossChainScene.cs",
+                      "project":  "Mmd.Modern.Tests",
+                      "role":  "test",
+                      "productModule":  null,
+                      "relatedProductModules":  [
+                                                    "MMD核心",
+                                                    "现代渲染引擎",
+                                                    "传统渲染引擎",
+                                                    "GUI"
+                                                ],
+                      "kind":  "csharp",
+                      "bytes":  8272,
+                      "sha256":  "799485c34a80346f675080293dd3dffaa222820cb6bab6ad4b024565b6c4889d",
+                      "verificationStatus":  "evidence-is-scoped-see-current-stage"
+                  },
+                  {
+                      "path":  "tests/Mmd.Modern.Tests/BepuCrossChainTests.cs",
+                      "project":  "Mmd.Modern.Tests",
+                      "role":  "test",
+                      "productModule":  null,
+                      "relatedProductModules":  [
+                                                    "MMD核心",
+                                                    "现代渲染引擎",
+                                                    "传统渲染引擎",
+                                                    "GUI"
+                                                ],
+                      "kind":  "csharp",
+                      "bytes":  8134,
+                      "sha256":  "8ac0b255c2782c7b1da1ed3eab3313be0f030a74425b468e9c5d6b706ea06414",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
