@@ -1,6 +1,6 @@
 ﻿{
     "schemaVersion":  1,
-    "generatedAtUtc":  "2026-12-03T14:51:53.6619707Z",
+    "generatedAtUtc":  "2026-12-03T15:27:53.6363487Z",
     "repositoryRoot":  ".",
     "productModules":  [
                            "MMD核心",
@@ -60,8 +60,8 @@
                      "cache":  "../.dev-cache"
                  },
     "coverage":  {
-                     "expectedCsharpAndProjectFiles":  1749,
-                     "indexedCsharpAndProjectFiles":  1749,
+                     "expectedCsharpAndProjectFiles":  1750,
+                     "indexedCsharpAndProjectFiles":  1750,
                      "missing":  [
 
                                  ],
@@ -69,7 +69,7 @@
 
                                ],
                      "srcCsharpAndProjectFiles":  835,
-                     "testCsharpAndProjectFiles":  897,
+                     "testCsharpAndProjectFiles":  898,
                      "sourceProjectCount":  26,
                      "testProjectCount":  12,
                      "toolProjectCount":  3,
@@ -416,7 +416,7 @@
                                                    ],
                          "purpose":  "跨模块核心、物理、效果、D3D12 GPU、App和集成测试",
                          "status":  "partial-implementation; evidence-is-scoped",
-                         "sourceAndProjectFileCount":  561,
+                         "sourceAndProjectFileCount":  562,
                          "projectReferences":  [
                                                    "src/Mmd.Modern.Core/Mmd.Modern.Core.csproj",
                                                    "src/Mmd.Modern.Animation/Mmd.Modern.Animation.csproj",
@@ -23123,6 +23123,22 @@
                       "bytes":  4105,
                       "sha256":  "cfb4d73f475f79e290845d06be61757ca9fcbb5b953ee6e4d181f4ca5fd7e1d1",
                       "verificationStatus":  "source-hash-recorded; see-current-stage-for-tested-scope"
+                  },
+                  {
+                      "path":  "tests/Mmd.Modern.Tests/PhysicsFormulaReferenceTests.cs",
+                      "project":  "Mmd.Modern.Tests",
+                      "role":  "test",
+                      "productModule":  null,
+                      "relatedProductModules":  [
+                                                    "MMD核心",
+                                                    "现代渲染引擎",
+                                                    "传统渲染引擎",
+                                                    "GUI"
+                                                ],
+                      "kind":  "csharp",
+                      "bytes":  7126,
+                      "sha256":  "2cb168fa4d71d62c6b7334149e3ebd9eb13b9a47cdb622eabc0760fcf133cd58",
+                      "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
                       "path":  "tests/Mmd.Modern.Tests/PhysicsKinematicTargetTests.cs",
