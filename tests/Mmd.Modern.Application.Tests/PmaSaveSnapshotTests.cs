@@ -46,11 +46,13 @@ public sealed class PmaSaveSnapshotTests : IDisposable
         Assert.Equal(before.Surface.Snapshot.Vertices, loaded.Session.Frame.Surface.Snapshot.Vertices);
     }
 
-    [Fact]
-    public void ReceiverSelectionSurvivesDetachedPmaCaptureReopenAndResave()
+    [Theory]
+    [InlineData(SceneLightReceiverMode.Include)]
+    [InlineData(SceneLightReceiverMode.StageAndCharacters)]
+    public void ReceiverSelectionSurvivesDetachedPmaCaptureReopenAndResave(SceneLightReceiverMode mode)
     {
         using var project = Fixture(out _, out var objectId);
-        var light = project.Lighting.Lights[0] with { Receivers = new(SceneLightReceiverMode.Include, [objectId]) };
+        var light = project.Lighting.Lights[0] with { Receivers = new(mode, [objectId]) };
         project.Edit(edit => edit.Lighting.Update(light), Token);
         using var captured = PmaProjectStore.CaptureSnapshot(project, Options(), Token);
         project.Edit(edit => edit.Lighting.Update(light with { Receivers = null }), Token);

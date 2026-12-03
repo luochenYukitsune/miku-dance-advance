@@ -107,10 +107,12 @@ public static class EditorLocalization
 
     private static Catalog LoadCatalog()
     {
+        // Project imports and plugin transactions can need authored light names before a UI is attached.
+        IAssetLoader assets = new StandardAssetLoader(typeof(EditorLocalization).Assembly);
         var languages = new Dictionary<string, Dictionary<string, string>>(StringComparer.Ordinal);
         foreach (string language in new[] { "zh-CN", "en", "ja" })
         {
-            using var input = AssetLoader.Open(new Uri(AssetRoot + language + ".json"));
+            using var input = assets.Open(new Uri(AssetRoot + language + ".json"));
             var values = JsonSerializer.Deserialize<Dictionary<string, string>>(input)
                 ?? throw new InvalidDataException($"Empty editor localization catalog: {language}");
             if (values.Any(pair => !pair.Key.StartsWith("Mda.Text.", StringComparison.Ordinal)
@@ -124,7 +126,7 @@ public static class EditorLocalization
                 throw new InvalidDataException($"Editor localization keys differ: {pair.Key}");
         // Display text is editable and may repeat. Historical source literals identify their
         // original keys through the migration manifest, never through the current Chinese values.
-        using var manifestInput = AssetLoader.Open(new Uri(AssetRoot + "manifest.json"));
+        using var manifestInput = assets.Open(new Uri(AssetRoot + "manifest.json"));
         using var manifest = JsonDocument.Parse(manifestInput);
         if (!manifest.RootElement.TryGetProperty("literalToKey", out var aliases)
             || aliases.ValueKind != JsonValueKind.Object)

@@ -315,7 +315,8 @@ public static class D3D12ShaderPrewarmer
             if (keys.Add(key)) actions.Add(compile);
         }
 
-        if (spec.PipelineMode == RenderPipelineMode.PathTracing)
+        if (spec.PipelineMode == RenderPipelineMode.PathTracing
+            && spec.PathTracingShadingMode != PathTracingShadingMode.PhysicalWithStyledCharacters)
         {
             // Path tracing replaces forward raster surfaces, shadows, ground shadow and standalone GI.
             // Only ToonHybrid mode composites authored outlines on top of primary path-traced depth.
@@ -483,7 +484,7 @@ public static class D3D12ShaderPrewarmer
         if (spec.IncludeGpuSkinning)
         {
             bool hwRay = pathTracing ? spec.PathTracingUseHardware : (spec.Gi && spec.GiMode == LightingMode.HardwareRayTracing);
-            bool outline = spec.Outline && (!pathTracing || spec.PathTracingShadingMode == PathTracingShadingMode.ToonHybrid);
+            bool outline = spec.Outline && (!pathTracing || spec.PathTracingShadingMode != PathTracingShadingMode.Physical);
             bool temporal = spec.IncludeTemporalInputs || spec.IncludeTemporalCharacter || spec.IncludeGiTemporal;
             requests.AddRange(D3D12GpuSkinning.GetPrewarmRequests(outline, temporal, hwRay));
         }

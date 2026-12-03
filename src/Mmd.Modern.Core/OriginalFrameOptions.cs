@@ -38,6 +38,8 @@ public sealed record OriginalFrameMaterialFlags(bool CastSelfShadow,bool Receive
     /// <summary>Derived from an explicit indoor Environment purpose. Uses actual scene lights without the
     /// fixed PMX ambient or toon shadow floor; source materials and character responses remain unchanged.</summary>
     public bool UseSceneLighting { get; init; }
+    /// <summary>Explicit stage purpose selecting physical light transport in mixed modern views.</summary>
+    public bool PhysicalStage { get; init; }
     /// <summary>Explicit character policy for additional direct diffuse lights. The original primary light,
     /// authored highlights, additive sphere and alpha retain their existing response; dormant without native lights.
     /// Protection applies to finite nonnegative diffuse endpoints/increments and toon RGB in [0,1]; other domains retain legacy arithmetic.</summary>

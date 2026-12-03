@@ -153,14 +153,15 @@ public sealed class PluginApi2WorkspaceAndPersistenceTests : IDisposable
             tx.RenameModel(modelId, "HeroRenamed");
             tx.SetModelTransform(modelId, new Vector3(1, 2, 3), Quaternion.Identity, 1.5f);
             createdLightId = tx.AddNativeLight(new NativeLightSnapshot(
-                Guid.Empty, "KeyLight", NativeLightKind.Point, new Vector3(0, 5, 0), Quaternion.Identity, Vector3.One));
+                Guid.Empty, "KeyLight", NativeLightKind.Point, new Vector3(0, 5, 0), Quaternion.Identity, Vector3.One,
+                ReceiverMode: NativeLightReceiverMode.StageAndCharacters, ReceiverObjectIds: [modelId]));
             tx.SetPostProcessStack([new PostProcessEntryConfig("fx.vignette", true)]);
             tx.SetSkyEnvironment(new SkyEnvironmentConfig(true, "sky.studio"));
             tx.RegisterBoneKeyframes(modelId, [new BoneKeyframeData("root", 10, new Vector3(0, 1, 0), Quaternion.Identity)]);
 
             var liveTxSnap = tx.Snapshot;
             Assert.Equal("HeroRenamed", liveTxSnap.Scene.Models[0].Name);
-            Assert.Single(liveTxSnap.Scene.NativeLights);
+            Assert.Equal(initialSnap.Scene.NativeLights.Count + 1, liveTxSnap.Scene.NativeLights.Count);
             Assert.Single(liveTxSnap.Scene.PostProcessStack);
             Assert.True(liveTxSnap.Scene.SkyEnvironment.Enabled);
             await ValueTask.CompletedTask;
@@ -170,8 +171,11 @@ public sealed class PluginApi2WorkspaceAndPersistenceTests : IDisposable
         var afterSnap = await ws.GetSnapshotAsync(Token);
         Assert.Equal("HeroRenamed", afterSnap.Scene.Models[0].Name);
         Assert.Equal(new Vector3(1, 2, 3), afterSnap.Scene.Models[0].Position);
-        Assert.Single(afterSnap.Scene.NativeLights);
-        Assert.Equal(createdLightId, afterSnap.Scene.NativeLights[0].Id);
+        Assert.Equal(initialSnap.Scene.NativeLights.Count + 1, afterSnap.Scene.NativeLights.Count);
+        var keyLight = Assert.Single(afterSnap.Scene.NativeLights, light => light.Id == createdLightId);
+        Assert.Equal(NativeLightReceiverMode.StageAndCharacters, keyLight.ReceiverMode);
+        Assert.Equal(modelId, Assert.Single(keyLight.ReceiverObjectIds!));
+        Assert.Equal(SceneLightReceiverMode.StageAndCharacters, Assert.Single(workspace.Session!.Lighting.Lights, light => light.Id == createdLightId).Receivers!.Mode);
         Assert.Single(afterSnap.Scene.PostProcessStack);
         Assert.True(afterSnap.Scene.SkyEnvironment.Enabled);
 
@@ -192,7 +196,7 @@ public sealed class PluginApi2WorkspaceAndPersistenceTests : IDisposable
         Assert.True(workspace.Undo());
         var afterUndoSnap = await ws.GetSnapshotAsync(Token);
         Assert.Equal("hero", afterUndoSnap.Scene.Models[0].Name);
-        Assert.Empty(afterUndoSnap.Scene.NativeLights);
+        Assert.Equal(initialSnap.Scene.NativeLights.Select(light => light.Id), afterUndoSnap.Scene.NativeLights.Select(light => light.Id));
         Assert.Empty(afterUndoSnap.Scene.PostProcessStack);
         Assert.False(afterUndoSnap.Scene.SkyEnvironment.Enabled);
 
@@ -200,7 +204,7 @@ public sealed class PluginApi2WorkspaceAndPersistenceTests : IDisposable
         Assert.True(workspace.Redo());
         var afterRedoSnap = await ws.GetSnapshotAsync(Token);
         Assert.Equal("HeroRenamed", afterRedoSnap.Scene.Models[0].Name);
-        Assert.Single(afterRedoSnap.Scene.NativeLights);
+        Assert.Equal(afterSnap.Scene.NativeLights.Select(light => light.Id), afterRedoSnap.Scene.NativeLights.Select(light => light.Id));
     }
 
     [Fact]
@@ -265,6 +269,10 @@ public sealed class PluginApi2WorkspaceAndPersistenceTests : IDisposable
         Assert.NotNull(commit.ObjectId);
         Assert.Single(workspace.Session!.Objects);
 
+        var importedFill = Assert.Single(workspace.Session.Lighting.Lights);
+        Assert.Equal(SceneLightReceiverMode.Include, importedFill.Receivers!.Mode);
+        Assert.Equal(commit.ObjectId.Value, Assert.Single(importedFill.Receivers.ObjectIds));
+
         string pmaPath = Path.Combine(_directory, "imported-mesh.pma");
         workspace.Save(pmaPath, Token);
 
@@ -272,6 +280,7 @@ public sealed class PluginApi2WorkspaceAndPersistenceTests : IDisposable
         using var freshWorkspace = CreateHeadlessWorkspace();
         freshWorkspace.Open(pmaPath, Token);
         Assert.Single(freshWorkspace.Session!.Objects);
+        Assert.Equal(importedFill, Assert.Single(freshWorkspace.Session.Lighting.Lights));
         AssertEmptyRequiredExtensions(pmaPath);
 
         // Import pose & light pack in 1 Undo step each
@@ -285,9 +294,10 @@ public sealed class PluginApi2WorkspaceAndPersistenceTests : IDisposable
         var lightResult = await EditorPluginInterchangeService.ImportWithPluginAsync(
             freshWorkspace, new TestLightPackImporter(), "studio.lpk", ImportedAssetKind.LightPack, cancellationToken: Token);
         Assert.Equal(ImportedAssetKind.LightPack, lightResult.Kind);
-        Assert.Single(freshWorkspace.Session.Lighting.Lights);
+        var packLight = Assert.Single(freshWorkspace.Session.Lighting.Lights);
+        Assert.Equal("Key", packLight.Name);
         Assert.True(freshWorkspace.Undo());
-        Assert.Empty(freshWorkspace.Session.Lighting.Lights);
+        Assert.Equal(importedFill, Assert.Single(freshWorkspace.Session.Lighting.Lights));
 
         // Exporter runs off-thread with immutable snapshot
         var exporter = new RecordingExporter();
@@ -795,6 +805,62 @@ public sealed class PluginApi2WorkspaceAndPersistenceTests : IDisposable
         Assert.Equal("ModelB", ws.Session.Objects[0].Name);
     }
 
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task CharacterImportPublishesLightIdOnlyWhenAuthorizedAndCreated(bool canLight, bool atLimit)
+    {
+        using var ws = CreateHeadlessWorkspace();
+        string path = WriteTestPmx("actor.pmx");
+        if (atLimit)
+        {
+            var asset = EditorProjectWorkspace.LoadModelAssetWithLimits(path, ws.Preferences.PmxMaxBytes, Token);
+            ws.AddModel(path, asset, ModelRole.Prop);
+            var existing = Enumerable.Range(0, SceneLightingSnapshot.MaxLights)
+                .Select(i => EditorRecoveryNativeLightingTests.Light($"existing {i}") with { Enabled = false });
+            ws.EditLighting(new(new SceneLightingSnapshot(existing)));
+        }
+
+        string dir = Path.Combine(_directory, "plugins");
+        await using var plugins = new EditorPluginService(dir, Path.Combine(dir, "enabled.json"),
+            new PluginHostInfo(new Version(0, 2, 0), 2, "en"), workspace: ws);
+        ws.AttachPluginService(plugins);
+        var notifications = new List<LightingChangedEvent>();
+        var delivered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var sub = plugins.EventBus.CreateScope("com.example.observer").Subscribe<PluginEvent>((ev, _) =>
+        {
+            if (ev is LightingChangedEvent light) notifications.Add(light);
+            if (ev is SceneChangedEvent { ChangeKind: "end-test" }) delivered.TrySetResult();
+            return ValueTask.CompletedTask;
+        });
+
+        var caps = canLight ? new[] { PluginCapabilities.WorkspaceScene, PluginCapabilities.WorkspaceLighting }
+            : [PluginCapabilities.WorkspaceScene];
+        var api = ws.CreateScopedWorkspaceService(MakeScope("com.example.writer", caps));
+        Guid actor = Guid.Empty;
+        var result = await api.EditAsync("Import character", async tx =>
+        {
+            var added = await tx.AddModelAsync(new WorkspaceAddModelRequest(path), Token);
+            actor = added.ObjectId;
+            Assert.Throws<UnauthorizedAccessException>(() => tx.Snapshot);
+        }, Token);
+        Assert.True(result.Succeeded, result.ErrorMessage);
+        Assert.Contains(ws.Session!.Objects, item => item.Id == actor);
+        plugins.EventBus.Publish(new SceneChangedEvent(DateTimeOffset.UtcNow, ws.DocumentId, "end-test"));
+        await delivered.Task.WaitAsync(TimeSpan.FromSeconds(5), Token);
+        if (canLight && !atLimit)
+        {
+            var fill = Assert.Single(ws.Session.Lighting.Lights);
+            Assert.Equal(fill.Id, Assert.Single(notifications).LightId);
+        }
+        else
+        {
+            Assert.Empty(notifications);
+            Assert.Equal(atLimit ? SceneLightingSnapshot.MaxLights : 0, ws.Session.Lighting.Lights.Count);
+        }
+    }
+
     [Fact]
     public async Task AddModel_SecondModel_PublishesSceneChangedEvent_AndEmptyModelNameRegistersMotion()
     {
@@ -875,6 +941,7 @@ public sealed class PluginApi2WorkspaceAndPersistenceTests : IDisposable
         }, Token);
         Assert.True(reentrantResult.Succeeded, reentrantResult.ErrorMessage);
 
+        int initialLightCount = ws.Session!.Lighting.Lights.Count;
         const int readerCount = 8;
         const int writeIterations = 25;
         var readersReady = new CountdownEvent(readerCount);
@@ -922,7 +989,7 @@ public sealed class PluginApi2WorkspaceAndPersistenceTests : IDisposable
                     _ = light.Name;
                     lightCount++;
                 }
-                Assert.True(lightCount <= writeIterations);
+                Assert.InRange(lightCount, initialLightCount, initialLightCount + writeIterations);
 
                 localReads++;
                 Interlocked.Increment(ref totalReads);
@@ -968,7 +1035,7 @@ public sealed class PluginApi2WorkspaceAndPersistenceTests : IDisposable
 
         var finalSnap = await api.GetSnapshotAsync(Token);
         Assert.Equal($"concurrent-{writeIterations}", finalSnap.Scene.Models[0].Name);
-        Assert.Equal(writeIterations, finalSnap.Scene.NativeLights.Count);
+        Assert.Equal(initialLightCount + writeIterations, finalSnap.Scene.NativeLights.Count);
     }
 
     private EditorProjectWorkspace CreateHeadlessWorkspace(IProjectPhysicsBackendProvider? physicsProvider = null)

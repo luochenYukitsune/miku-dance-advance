@@ -44,6 +44,9 @@ internal static class SoftwareTraceHlsl
             if (v < 0 || u + v > 1) return false;
             float t = (dot(e2, q) / determinant) * scale;
             if (!isfinite(t) || t < ray.TMin || t > maximumT) return false;
+        #ifdef PT_SKIP_STYLED_HIT
+            if (PT_SKIP_STYLED_HIT(ray, triangleIndex)) return false;
+        #endif
             if (!AcceptCandidate(triangleIndex, float2(u, v), ray.Direction)) return false;
             hit.TriangleIndex = triangleIndex; hit.T = t; hit.Barycentrics = float2(u, v);
             hit.FrontFace = determinant > 0 ? 1 : 0;

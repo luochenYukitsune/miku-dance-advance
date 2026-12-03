@@ -34,6 +34,10 @@ public static class SceneProjectStore
     /// lights from earlier versions are converted on load.</summary>
     public const int LightingFalloffVersion = 13;
     public const int PortableLightingFalloffVersion = 14;
+    public const int PhysicalStageVersion = 15;
+    public const int PortablePhysicalStageVersion = 16;
+    public const int StageAndCharactersVersion = 17;
+    public const int PortableStageAndCharactersVersion = 18;
     public const int MaxObjects = 1024;
     public const int MaxDocumentBytes = 16 * 1024 * 1024;
     private static readonly UTF8Encoding Utf8 = new(false, true);
@@ -59,11 +63,16 @@ public static class SceneProjectStore
         bool hasParents = lighting.Lights.Any(light => light.Parent is not null);
         bool hasReceivers = lighting.Lights.Any(light => light.Receivers is not null);
         bool hasAreas = lighting.Lights.Any(light => light.Kind == SceneLightKind.Area || light.AreaSize is not null);
+        bool hasStageAndCharacters = lighting.Lights.Any(light => light.Receivers?.Mode == SceneLightReceiverMode.StageAndCharacters);
         bool hasFalloff = lighting.Lights.Count > 0;
-        bool hasSettings = hasFalloff || lighting.Settings != SceneLightingSettings.Default;
+        bool hasPhysicalStage = composition.Objects.Any(item => lighting.ModelRoles.TryGetValue(item.Key, out var value) && value.PhysicalStage);
+        bool hasSettings = hasPhysicalStage || hasFalloff || lighting.Settings != SceneLightingSettings.Default;
         var document = new Document
         {
-            Format = Format, Version = hasFalloff ? (portable is null ? LightingFalloffVersion : PortableLightingFalloffVersion)
+            Format = Format,
+            Version = hasStageAndCharacters ? (portable is null ? StageAndCharactersVersion : PortableStageAndCharactersVersion)
+                : hasPhysicalStage ? (portable is null ? PhysicalStageVersion : PortablePhysicalStageVersion)
+                : hasFalloff ? (portable is null ? LightingFalloffVersion : PortableLightingFalloffVersion)
                 : hasSettings ? (portable is null ? LightingSettingsVersion : PortableLightingSettingsVersion)
                 : hasAreas ? (portable is null ? LightingAreasVersion : PortableLightingAreasVersion)
                 : hasReceivers ? (portable is null ? LightingReceiversVersion : PortableLightingReceiversVersion)
@@ -85,7 +94,7 @@ public static class SceneProjectStore
                         : Path.GetRelativePath(parent, Path.GetFullPath(item.SourcePath)).Replace('\\', '/'),
                     Position = [item.Position.X, item.Position.Y, item.Position.Z],
                     Rotation = [item.Rotation.X, item.Rotation.Y, item.Rotation.Z, item.Rotation.W], Scale = item.Scale,
-                    Purpose = new() { Role = purpose.Role, EnvironmentIndoor = purpose.EnvironmentIndoor },
+                    Purpose = new() { Role = purpose.Role, EnvironmentIndoor = purpose.EnvironmentIndoor, PhysicalStage = purpose.PhysicalStage },
                 };
             }).ToArray(),
             SelectedObjectId = composition.SelectedId, SelectedLightId = lighting.SelectedId,
@@ -185,7 +194,7 @@ public static class SceneProjectStore
         var lighting = new SceneLightingEditor();
         lighting.ReplaceSnapshot(lights, document.SelectedLightId);
         foreach (var item in document.Objects)
-            lighting.SetModelRole("scene-object:" + item.Id.ToString("D"), item.Purpose.Role, item.Purpose.EnvironmentIndoor);
+            lighting.SetModelRole("scene-object:" + item.Id.ToString("D"), item.Purpose.Role, item.Purpose.EnvironmentIndoor, item.Purpose.PhysicalStage);
         // Reuse the lighting session's validated restore path to start with an empty history.
         string sidecar = lighting.SerializeSidecar();
         if (!lighting.TryLoadSidecar(sidecar, out var error)) throw new InvalidDataException(error);
@@ -233,16 +242,19 @@ public static class SceneProjectStore
         if (document.Format != Format || document.Version is not (Version or PortableVersion or LightingGroupsVersion or PortableLightingGroupsVersion
             or LightingParentsVersion or PortableLightingParentsVersion or LightingReceiversVersion or PortableLightingReceiversVersion
             or LightingAreasVersion or PortableLightingAreasVersion or LightingSettingsVersion or PortableLightingSettingsVersion
-            or LightingFalloffVersion or PortableLightingFalloffVersion))
+            or LightingFalloffVersion or PortableLightingFalloffVersion or PhysicalStageVersion or PortablePhysicalStageVersion
+            or StageAndCharactersVersion or PortableStageAndCharactersVersion))
             throw new JsonException("Unsupported scene format or version.");
         if (document.Version < LightingSettingsVersion && document.HasSettingsField)
-            throw new JsonException("Global lighting settings require static layout version 11 through 14.");
+            throw new JsonException("Global lighting settings require static layout version 11 or later.");
         if (document.Version >= LightingSettingsVersion && document.Settings is null)
-            throw new JsonException("A non-null settings object is required in static layout version 11 through 14.");
+            throw new JsonException("A non-null settings object is required in static layout version 11 or later.");
         if (document.Objects is null || document.Objects.Length is < 1 or > MaxObjects || document.Lights is null)
             throw new JsonException("A scene requires an objects array within the supported budget and a lights array.");
-        bool portable = document.Version is PortableVersion or PortableLightingGroupsVersion or PortableLightingParentsVersion or PortableLightingReceiversVersion or PortableLightingAreasVersion or PortableLightingSettingsVersion or PortableLightingFalloffVersion;
+        bool portable = document.Version is PortableVersion or PortableLightingGroupsVersion or PortableLightingParentsVersion or PortableLightingReceiversVersion or PortableLightingAreasVersion or PortableLightingSettingsVersion or PortableLightingFalloffVersion or PortablePhysicalStageVersion or PortableStageAndCharactersVersion;
         bool grouped = document.Version >= LightingGroupsVersion;
+        if (document.Version < StageAndCharactersVersion && document.Lights.Any(light => light?.Receivers?.Mode == SceneLightReceiverMode.StageAndCharacters))
+            throw new JsonException("StageAndCharacters light receivers require static layout version 17 or later.");
         if (document.Version < LightingAreasVersion && document.Lights.Any(item => item?.HasAreaSizeField == true || item?.Kind == SceneLightKind.Area))
             throw new JsonException("Area lights and dimensions require static layout version 9 or 10.");
         if (document.Version < LightingReceiversVersion && document.Lights.Any(item => item?.HasReceiversField == true))
@@ -250,18 +262,20 @@ public static class SceneProjectStore
         if (document.Version < LightingParentsVersion && document.Lights.Any(item => item?.HasParentField == true))
             throw new JsonException("Light parents require static layout version 5 or 6.");
         if (portable != (document.PortableModels is not null))
-            throw new JsonException("Portable model metadata requires static layout version 2, 4, 6, 8, 10, 12 or 14.");
+            throw new JsonException("Portable model metadata requires an even-numbered static layout version.");
         if (grouped && document.Groups is null)
-            throw new JsonException("A groups array is required in static layout version 3 through 14.");
+            throw new JsonException("A groups array is required in static layout version 3 or later.");
         if (!grouped && (document.Groups is not null || document.Lights.Any(item => item?.GroupId is not null)))
-            throw new JsonException("Light groups and membership require static layout version 3 through 14.");
+            throw new JsonException("Light groups and membership require static layout version 3 or later.");
         var ids = new HashSet<Guid>();
         foreach (var item in document.Objects)
         {
             if (item is null || item.Id == Guid.Empty || !ids.Add(item.Id)) throw new JsonException("Object identities must be non-empty and unique.");
             ArgumentException.ThrowIfNullOrWhiteSpace(item.Name); ArgumentException.ThrowIfNullOrWhiteSpace(item.SourcePath);
             if (item.Purpose is null) throw new JsonException("An object purpose is required.");
-            SceneLightingEditor.ValidatePurpose(item.Id.ToString(), item.Purpose.Role, item.Purpose.EnvironmentIndoor);
+            if (item.Purpose.PhysicalStage && document.Version < PhysicalStageVersion)
+                throw new JsonException("Physical stage purposes require static layout version 15 or 16.");
+            SceneLightingEditor.ValidatePurpose(item.Id.ToString(), item.Purpose.Role, item.Purpose.EnvironmentIndoor, item.Purpose.PhysicalStage);
             SceneCompositionEditor.ValidateTransform(item.GetPosition(), item.GetRotation(), item.Scale);
             if ((Path.IsPathRooted(item.SourcePath) && !Path.IsPathFullyQualified(item.SourcePath))
                 || (!Path.IsPathFullyQualified(item.SourcePath) && item.SourcePath.Contains(':'))
@@ -310,6 +324,8 @@ public static class SceneProjectStore
     {
         public required ModelRole Role { get; init; }
         public required bool? EnvironmentIndoor { get; init; }
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+        public bool PhysicalStage { get; init; }
     }
     private sealed class ObjectData
     {

@@ -30,6 +30,16 @@ public sealed class D3D12StylizedShadingTests
         => Assert.Equal(expected, D3D12CharacterMaterialRoleGuess.Guess(name));
 
     [Fact]
+    public void AutomaticStageLightUsesAuthoredMaterialRolesBeforeTheDefaultPmxNameFallback()
+    {
+        var untagged = D3D12CharacterMaterialStyle.Untagged;
+        var body = new D3D12CharacterMaterialStyle(Role: D3D12CharacterMaterialRole.Body);
+        Assert.Equal(0f, untagged.StageLightResponse("左目"));
+        Assert.True(untagged.StageLightResponse("顔") < untagged.StageLightResponse("袖"));
+        Assert.Equal(untagged.StageLightResponse("袖"), body.StageLightResponse("顔"));
+    }
+
+    [Fact]
     public void CatalogGivesEachFamilyDistinctParametersAndMmdNone()
     {
         Assert.Null(TestStylePlugins.AllPresetCatalog.Find("mmd").DefaultStylizedShading);

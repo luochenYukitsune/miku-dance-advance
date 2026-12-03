@@ -108,6 +108,35 @@ internal static class D3D12ViewQuality
         };
     }
 
+    // The import purpose opts in only this view submission. Keep the saved preset and explicit pipelines intact.
+    internal static ViewQualityOptions ResolvePhysicalStage(ViewQualityOptions quality, OriginalFrameScene scene,
+        Func<D3D12RayGiCapabilities> queryCapabilities)
+    {
+        if (quality.PipelineMode != RenderPipelineMode.Forward) return quality;
+        var aa = quality.Antialiasing ?? scene.Options?.Antialiasing ?? FrameAntialiasing.Off;
+        if (aa == FrameAntialiasing.Taa || OriginalFrameMath.IsMsaa(aa)
+            || (quality.SpatialSamples ?? scene.Options?.SpatialSamples ?? 1) > 1
+            || quality.EffectiveUpscaling.Mode != ViewUpscalingMode.Off
+            || quality.EffectiveTemporalUpscaling.Mode != ViewTemporalUpscalingMode.Off)
+            return quality;
+        for (int index = 0; index < scene.Materials.Count; index++)
+        {
+            if (!scene.Materials[index].PhysicalStage || !scene.Materials[index].SurfaceEnabled
+                || scene.Surface.Snapshot.Materials[index].IndexCount == 0) continue;
+            var caps = queryCapabilities();
+            if (!caps.SoftwareAvailable) return quality;
+            var options = quality.PathTracing ?? scene.Options?.PathTracing ?? PathTracingOptions.Default;
+            return quality with
+            {
+                PipelineMode = RenderPipelineMode.PathTracing,
+                PathTracing = options with { ShadingMode = PathTracingShadingMode.PhysicalWithStyledCharacters },
+                Antialiasing = FrameAntialiasing.Off,
+                SpatialSamples = 1,
+            };
+        }
+        return quality;
+    }
+
     internal static PathTracingOptions? PathTracing(ViewQualityOptions quality, ViewTemporalFrameState? state = null,
         bool interactive = false, PathTracingOptions? scenePathTracing = null)
     {

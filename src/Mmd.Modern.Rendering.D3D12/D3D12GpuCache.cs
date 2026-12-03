@@ -495,7 +495,8 @@ internal sealed class D3D12GpuCache:IDisposable
             finally{upload.Unmap(0);}
             for(int mip=0;mip<mipCount;mip++)
                 runtime.Commands.CopyTextureRegion(new TextureCopyLocation(gpu,mip),0,0,0,new TextureCopyLocation(upload,layouts[mip]));
-            runtime.Commands.ResourceBarrierTransition(gpu,ResourceStates.CopyDest,ResourceStates.PixelShaderResource);
+            // Plugin surface and outline vertex hooks may sample the same immutable 2D textures as pixel shaders.
+            runtime.Commands.ResourceBarrierTransition(gpu,ResourceStates.CopyDest,ResourceStates.PixelShaderResource|ResourceStates.NonPixelShaderResource);
             return gpu;
         }
         catch{gpu.Dispose();throw;}

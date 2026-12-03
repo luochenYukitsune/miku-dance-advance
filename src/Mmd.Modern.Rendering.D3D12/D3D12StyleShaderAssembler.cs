@@ -968,6 +968,7 @@ internal static class D3D12StyleShaderAssembler
                 };
                 cbuffer NativeLightConstants : register(b2) {
                     uint4 NativeInfo; float4 NativeDiffuse;
+                    uint AutomaticReceiverMask; float AutomaticResponse; float2 AutomaticPadding;
                 };
                 cbuffer NativeSharedLightConstants : register(b0, space1) {
                     float4 NativeAtlasLayout;
@@ -1536,13 +1537,16 @@ internal static class D3D12StyleShaderAssembler
                 #endif
                     if (multiplySphere) diffuse *= MorphSphere(SphereMap.Sample(SelectedSampler, MdaGetSphereUv(v)).rgb, false);
                     float3 result = 0;
+                    float3 automaticIncident = 0;
                     if (NativeAtlasLayout.z > 0) result = diffuse * NativeAtlasLayout.z;
                 """);
             sb.AppendLine(clusteredLights
                 ? OriginalClusteredLightShader.ClusteredLoopReplacement
                 : "    [loop] for (uint i = 0; i < (uint)NativeInfo.x; i++) {");
             sb.AppendLine("""
-                        if ((NativeInfo.y & (1u << i)) == 0) continue;
+                        uint bit = 1u << i;
+                        bool explicitReceiver = (NativeInfo.y & bit) != 0;
+                        if (!explicitReceiver && (AutomaticReceiverMask & bit) == 0) continue;
                         NativeLight source = NativeLights[i];
                         [loop] for (uint sample = 0; sample < (source.PositionKind.w == 3 ? 4u : 1u); sample++) {
                             NativeLight light = NativeSample(source, sample);
@@ -1553,8 +1557,13 @@ internal static class D3D12StyleShaderAssembler
                             float toon = NATIVE_LIGHT_RESPONSE(v, n, l);
                             if (toon <= 0 || attenuation <= 0) continue;
                             float visibility = NativeVisibility(i, light, v.WorldPosition, n, l, worldDx, worldDy, sample);
-                            result += diffuse * light.ColorIntensity.rgb * (light.ColorIntensity.w * attenuation * toon * visibility);
+                            if (explicitReceiver) result += diffuse * light.ColorIntensity.rgb * (light.ColorIntensity.w * attenuation * toon * visibility);
+                            else automaticIncident += light.ColorIntensity.rgb * (light.ColorIntensity.w * attenuation * toon * visibility);
                         }
+                    }
+                    if (AutomaticReceiverMask != 0) {
+                        float peak = max(automaticIncident.x, max(automaticIncident.y, automaticIncident.z));
+                        result += saturate(diffuse) * (automaticIncident / (1 + peak)) * AutomaticResponse;
                     }
                     return result;
                 }

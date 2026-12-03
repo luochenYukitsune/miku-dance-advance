@@ -47,14 +47,14 @@ internal static class D3D12PathTracingShaders
         struct GiTriangle { float4 P0; float4 P1; float4 P2; float4 N0U0; float4 N1U1; float4 N2U2; float4 V012; float4 SphereUv01; float4 SphereUv2; uint4 Meta; };
         struct GiMaterial { float4 DiffuseFactor; float4 Emission; uint4 DiffuseTexture; uint4 SphereTexture; float4 Parameters; uint4 Flags; };
         struct GiBvhNode { float4 BoundsMin; float4 BoundsMax; uint4 Data; };
-        struct GiRay { float3 Origin; float TMin; float3 Direction; float TMax; };
+        struct GiRay { float3 Origin; float TMin; float3 Direction; float TMax; bool PhysicalStageOnly; };
         struct GiHit { uint TriangleIndex; float T; float2 Barycentrics; uint FrontFace; };
         struct PtMaterialExtra {
             float4 EgColor;
             float4 ToonShadowColor;
             float4 SpecularPower;
             float4 Flags;             // x=useSceneLighting, y=sphereMode, z=receiveSelfShadow, w=hasDiffuseTex
-            float4 RoughnessMetallic; // x=roughness, y=metallic, z=reserved, w=reserved
+            float4 RoughnessMetallic; // x=roughness, y=metallic, z=sky character response, w=physical stage
             float4 SphereMultiply;
             float4 SphereAdd;
         };
@@ -65,7 +65,7 @@ internal static class D3D12PathTracingShaders
         cbuffer PtConstants : register(b0) {
             uint4 PtDispatch;        // x=width, y=height, z=samplesPerFrame, w=frameSeed
             uint4 GiCounts;          // x=triangleCount, y=materialCount, z=bvhNodeCount, w=nativeLightCount
-            uint4 PtConfig;          // x=maxBounces, y=shadingMode(0=ToonHybrid,1=Physical), z=accumulatedIndex, w=flags
+            uint4 PtConfig;          // x=maxBounces, y=shadingMode(0=ToonHybrid,1=Physical,2=mixed), z=accumulatedIndex, w=flags
             float4 PtLightDirDist;   // xyz=lightDir (toward light), w=maxRayDistance
             float4 PtLightColorEnv;  // xyz=primaryLightColor, w=environmentStrength
             float4 PtTuning;         // x=rayEpsilon, y=fireflyClamp, z=sunConeSin, w=maxAccumulatedFrames
@@ -148,6 +148,7 @@ internal static class D3D12PathTracingShaders
         }
         // PT_SUBTEXTURE_HOOK
         // PT_DIFFUSE_ALBEDO_HOOK
+        #define PT_SKIP_STYLED_HIT(ray, index) ((ray).PhysicalStageOnly && PtMaterials[GiTriangles[index].Meta.x].RoughnessMetallic.w == 0.0)
         bool AcceptCandidate(uint triangleIndex, float2 bary, float3 rayDirection) {
             GiTriangle tri = GiTriangles[triangleIndex];
             GiMaterial material = GiMaterials[tri.Meta.x];
@@ -378,7 +379,7 @@ internal static class D3D12PathTracingShaders
                 if (attenuation <= 0.0) continue;
 
                 if (receiveShadow && light.ConeShadow.z > 0.0 && (kind == 0.0 || dist > PtTuning.x)) {
-                    GiRay shadowRay;
+                    GiRay shadowRay = (GiRay)0;
                     shadowRay.Origin = PtOffset(p, gN, l);
                     shadowRay.Direction = l;
                     shadowRay.TMin = 0.0;
@@ -397,6 +398,36 @@ internal static class D3D12PathTracingShaders
             return result;
         }
 
+        GiRay PtCameraRay(float2 pixel, bool physicalStageOnly) {
+            float ndcX = (pixel.x / (float)PtDispatch.x) * 2.0 - 1.0;
+            float ndcY = 1.0 - (pixel.y / (float)PtDispatch.y) * 2.0;
+
+            float4 nearClip = mul(float4(ndcX, ndcY, 0.0, 1.0), PtInvViewProj);
+            float4 farClip = mul(float4(ndcX, ndcY, 1.0, 1.0), PtInvViewProj);
+            float3 nearWorld = nearClip.xyz / nearClip.w;
+            float3 farWorld = farClip.xyz / farClip.w;
+            float3 rayVec = farWorld - nearWorld;
+            float rayLen = length(rayVec);
+
+            GiRay ray;
+            ray.Origin = nearWorld;
+            ray.Direction = rayLen > 1e-6 ? (rayVec / rayLen) : float3(0, 0, 1);
+            ray.TMin = 0.0;
+            ray.TMax = rayLen;
+            ray.PhysicalStageOnly = physicalStageOnly;
+            return ray;
+        }
+
+        void PtPrimaryGuide(GiRay ray, GiHit hit, out float4 posDepth, out float4 normalMat, out float4 albedo) {
+            GiTriangle tri = GiTriangles[hit.TriangleIndex];
+            uint id = tri.Meta.x;
+            float3 position = PtHitPosition(tri, hit.Barycentrics);
+            float4 clipPos = mul(float4(position, 1.0), PtViewProj);
+            posDepth = float4(position, clipPos.w > 1e-6 ? saturate(clipPos.z / clipPos.w) : 1.0);
+            normalMat = float4(PtShadingNormal(tri, hit.Barycentrics, ray.Direction), (float)(id + 1u));
+            albedo = float4(saturate(GiMaterials[id].DiffuseFactor.rgb * PtDiffuseTexel(id, tri, hit.Barycentrics)), 1.0);
+        }
+
         [numthreads(8, 8, 1)]
         void CSPathTrace(uint3 thread : SV_DispatchThreadID) {
             if (any(thread.xy >= PtDispatch.xy)) return;
@@ -404,7 +435,8 @@ internal static class D3D12PathTracingShaders
 
             uint spp = max(PtDispatch.z, 1u);
             uint maxBounces = max(PtConfig.x, 1u);
-            bool physicalMode = PtConfig.y == 1u;
+            bool physicalMode = PtConfig.y != 0u;
+            bool mixed = PtConfig.y == 2u;
             bool progressive = (PtConfig.w & 1u) != 0u;
             bool resetHistory = (PtConfig.w & 2u) != 0u;
             bool hasPrimaryLight = (PtConfig.w & 32u) != 0u;
@@ -424,26 +456,23 @@ internal static class D3D12PathTracingShaders
             float4 guideAlbedo = float4(0, 0, 0, 0);
             bool hasGuide = false;
 
+            // The raster overlay tests depth at pixel centres. Keep a stable stage depth even
+            // when a jittered radiance sample falls on the opposite side of a silhouette.
+            if (mixed && (resetHistory || !progressive || PtConfig.z == 0u)) {
+                GiRay centre = PtCameraRay(float2(thread.xy) + 0.5, true);
+                GiHit centreHit;
+                if (TraceClosest(centre, centreHit)) {
+                    PtPrimaryGuide(centre, centreHit, guidePosDepth, guideNormalMat, guideAlbedo);
+                    hasGuide = true;
+                }
+            }
+
             [loop] for (uint s = 0u; s < spp; s++) {
                 uint totalSampleIdx = PtConfig.z * spp + s;
                 float jx = frac(cpX + 0.7548776662 * (float)(totalSampleIdx + 1u));
                 float jy = frac(cpY + 0.5698402910 * (float)(totalSampleIdx + 1u));
 
-                float ndcX = ((thread.x + jx) / (float)PtDispatch.x) * 2.0 - 1.0;
-                float ndcY = 1.0 - ((thread.y + jy) / (float)PtDispatch.y) * 2.0;
-
-                float4 nearClip = mul(float4(ndcX, ndcY, 0.0, 1.0), PtInvViewProj);
-                float4 farClip = mul(float4(ndcX, ndcY, 1.0, 1.0), PtInvViewProj);
-                float3 nearWorld = nearClip.xyz / nearClip.w;
-                float3 farWorld = farClip.xyz / farClip.w;
-                float3 rayVec = farWorld - nearWorld;
-                float rayLen = length(rayVec);
-
-                GiRay ray;
-                ray.Origin = nearWorld;
-                ray.Direction = rayLen > 1e-6 ? (rayVec / rayLen) : float3(0, 0, 1);
-                ray.TMin = 0.0;
-                ray.TMax = rayLen;
+                GiRay ray = PtCameraRay(thread.xy + float2(jx, jy), mixed);
 
                 GiHit primaryHit;
                 if (!TraceClosest(ray, primaryHit)) {
@@ -473,7 +502,7 @@ internal static class D3D12PathTracingShaders
                 float3 texel0 = PtDiffuseTexel(matIndex0, tri0, primaryHit.Barycentrics);
                 float3 albedo0 = saturate(mat0.DiffuseFactor.rgb * texel0);
 
-                if (!hasGuide) {
+                if (!mixed && !hasGuide) {
                     float4 clip0 = mul(float4(p0, 1.0), PtViewProj);
                     float clipZ0 = clip0.w > 1e-6 ? saturate(clip0.z / clip0.w) : 1.0;
                     guidePosDepth = float4(p0, clipZ0);
@@ -508,7 +537,7 @@ internal static class D3D12PathTracingShaders
                     float shadowVis = 1.0;
                     if (hasPrimaryLight && receiveShadow0 && dot(n0, lMain) > 0.0) {
                         float3 jitteredSun = PtSampleConeDirection(lMain, PtTuning.z, PtRand(rng), PtRand(rng));
-                        GiRay sunRay;
+                        GiRay sunRay = (GiRay)0;
                         sunRay.Origin = PtOffset(p0, gN0, jitteredSun);
                         sunRay.Direction = jitteredSun;
                         sunRay.TMin = 0.0;
@@ -530,7 +559,7 @@ internal static class D3D12PathTracingShaders
                         float3 indirect = 0.0;
                         float3 throughput = 1.0;
                         float3 bounceDir = PtSampleCosineHemisphere(n0, PtRand(rng), PtRand(rng));
-                        GiRay bounceRay;
+                        GiRay bounceRay = (GiRay)0;
                         bounceRay.Origin = PtOffset(p0, gN0, bounceDir);
                         bounceRay.Direction = bounceDir;
                         bounceRay.TMin = 0.0;
@@ -566,7 +595,7 @@ internal static class D3D12PathTracingShaders
                                 float nDotL = max(dot(hn, lMain), 0.0);
                                 if (nDotL > 0.0) {
                                     float3 jSun = PtSampleConeDirection(lMain, PtTuning.z, PtRand(rng), PtRand(rng));
-                                    GiRay sr;
+                                    GiRay sr = (GiRay)0;
                                     sr.Origin = PtOffset(hp, gN, jSun);
                                     sr.Direction = jSun;
                                     sr.TMin = 0.0;
@@ -604,6 +633,7 @@ internal static class D3D12PathTracingShaders
                     float3 throughput = 1.0;
                     GiHit hit = primaryHit;
                     GiRay curRay = ray;
+                    curRay.PhysicalStageOnly = false; // Reflections and bounced light see the entire scene.
                     float3 lMain = normalize(PtLightDirDist.xyz);
                     bool prevWasSpecular = false;
                     bool prevIsCharacter = extra0.RoughnessMetallic.z > 0.5;
@@ -646,7 +676,7 @@ internal static class D3D12PathTracingShaders
                             if (nDotL > 0.0) {
                                 bool occluded = false;
                                 if (extra.Flags.z > 0.5 || b > 0u) {
-                                    GiRay sr;
+                                    GiRay sr = (GiRay)0;
                                     sr.Origin = PtOffset(hp, gN, jSun);
                                     sr.Direction = jSun;
                                     sr.TMin = 0.0;
@@ -832,7 +862,7 @@ internal static class D3D12PathTracingShaders
 
     internal const string ResolveSource = """
         cbuffer ResolveConstants : register(b0) {
-            uint4 Dimensions; // x=width, y=height, z=shadingMode(0=ToonHybrid,1=Physical), w=straightAlpha
+            uint4 Dimensions; // x=width, y=height, z=shadingMode(0=ToonHybrid,1=Physical,2=mixed), w=straightAlpha
         };
         StructuredBuffer<float4> FinalRadiance : register(t0);
         StructuredBuffer<float4> GuidePosDepth : register(t1);
@@ -862,10 +892,10 @@ internal static class D3D12PathTracingShaders
             if (Dimensions.w != 0u) {
                 // Unpremultiply before tone mapping / clamping, then re-premultiply for FP16 straight-alpha resolve.
                 float3 unpremul = alpha > 1e-4 ? (rgb / alpha) : float3(0, 0, 0);
-                unpremul = Dimensions.z == 1u ? AcesFilm(unpremul) : saturate(unpremul);
+                unpremul = Dimensions.z != 0u ? AcesFilm(unpremul) : saturate(unpremul);
                 rgb = unpremul * alpha;
             } else {
-                rgb = Dimensions.z == 1u ? AcesFilm(rgb) : saturate(rgb);
+                rgb = Dimensions.z != 0u ? AcesFilm(rgb) : saturate(rgb);
             }
             ResolveOutput o;
             o.Color = float4(rgb, alpha);

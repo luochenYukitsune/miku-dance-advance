@@ -119,7 +119,7 @@ public sealed class SceneLightingSettingsTests
                 if (useNull) json["settings"] = null;
                 var error = Assert.Throws<JsonException>(() => SceneProjectStore.Prepare(json.ToJsonString(), path,
                     (_, _) => throw new InvalidOperationException("must reject before asset loading"), Token));
-                Assert.Contains("version 11 through 14", error.Message);
+                Assert.Contains("version 11 or later", error.Message);
             }
         }
         foreach (bool omit in new[] { false, true })

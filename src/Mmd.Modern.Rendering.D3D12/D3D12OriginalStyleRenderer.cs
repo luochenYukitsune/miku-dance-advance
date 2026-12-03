@@ -118,7 +118,7 @@ public sealed partial class D3D12OriginalStyleRenderer : IDisposable
         return captureRecorder.Render(frame??new OriginalFrameScene(style),width,height) with {Backend="Direct3D12OriginalSurface"};
     }
     internal int RecordBorrowed(D3D12RecordingContext context,D3D12GpuTarget color,D3D12GpuTarget depth,OriginalFrameScene frame,
-        ID3D12Resource vb,ID3D12Resource ib,ID3D12DescriptorHeap srvHeap,int srvStride,int slotBase,D3D12GpuCache cache,ref PreparedFrame? prepared,D3D12RayGiRenderer.Prepared? gi=null,D3D12SurfaceStyleMap? surfaceStyles=null,D3D12SkyEnvironmentPass.PreparedSky? sky=null)
+        ID3D12Resource vb,ID3D12Resource ib,ID3D12DescriptorHeap srvHeap,int srvStride,int slotBase,D3D12GpuCache cache,ref PreparedFrame? prepared,D3D12RayGiRenderer.Prepared? gi=null,D3D12SurfaceStyleMap? surfaceStyles=null,D3D12SkyEnvironmentPass.PreparedSky? sky=null,bool excludePhysicalStage=false)
     {
         using var recorderCpu=MeasureSceneCpu(SceneCpuStage.OriginalRecorder);
         var preflightCpu=MeasureSceneCpu(SceneCpuStage.Preflight);
@@ -149,7 +149,7 @@ public sealed partial class D3D12OriginalStyleRenderer : IDisposable
         }
         preflightCpu.Dispose();
         if(frame.Options is not null)
-            return RecordFrame(device,commands,GetFramePipelines(frame,depth.Format,gi is not null,surfaceStyles?.HasAnyPluginSpace2==true,color.SampleCount,sky is not null),frame,width,height,vb,ib,srvHeap,srvStride,color.Handle,depth.Handle,depth.Format,UploadBuffer,Own,value=>context.Own(value),ref prepared,slotBase,context,cache,gi,surfaceStyles,sky);
+            return RecordFrame(device,commands,GetFramePipelines(frame,depth.Format,gi is not null,surfaceStyles?.HasAnyPluginSpace2==true,color.SampleCount,sky is not null),frame,width,height,vb,ib,srvHeap,srvStride,color.Handle,depth.Handle,depth.Format,UploadBuffer,Own,value=>context.Own(value),ref prepared,slotBase,context,cache,gi,surfaceStyles,sky,excludePhysicalStage);
         ResetClusteredLightStatistics();
         var selected=GetPipelines(style.Profile.TextureSampling,depth.Format,textureMorph,subTexture,D3D12RasterWinding.FrontCounterClockwise(frame));var root=selected.Root;
         commands.SetGraphicsRootSignature(root);commands.SetDescriptorHeaps(srvHeap);commands.OMSetRenderTargets(color.Handle,depth.Handle);

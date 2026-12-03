@@ -83,7 +83,8 @@ public sealed record ViewQualityOptions(RayGiOptions? Gi = null, FrameAntialiasi
         var options = sceneOptions ?? new(OriginalAlphaBlendMode.Normal, true, false);
         bool pathTracing = PipelineMode == RenderPipelineMode.PathTracing;
         var selfShadow = options.SelfShadow;
-        if (pathTracing || Shadow is { Resolution: 0 })
+        bool forwardShadows = !pathTracing || (PathTracing ?? options.PathTracing)?.ShadingMode == PathTracingShadingMode.PhysicalWithStyledCharacters;
+        if (!forwardShadows || Shadow is { Resolution: 0 })
             selfShadow = null;
         else if (Shadow is { } shadowOverride && selfShadow is { } existingShadow)
             selfShadow = existingShadow with { Width = shadowOverride.Resolution, Height = shadowOverride.Resolution, Sampling = shadowOverride.Sampling };

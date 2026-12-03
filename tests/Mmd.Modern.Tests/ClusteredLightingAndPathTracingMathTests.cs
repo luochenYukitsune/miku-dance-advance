@@ -436,6 +436,36 @@ public sealed class ClusteredLightingAndPathTracingMathTests
     }
 
     [Fact]
+    public void PhysicalStageSelectsMixedLightingForDefaultViewAndKeepsForwardShadows()
+    {
+        var source = CreateUnitTestFrame();
+        var shadow = new OriginalSelfShadowOptions(Matrix4x4.Identity, 256, 256, true, false,
+            OriginalTextureSampling.PointClamp, OriginalDepthComparison.Less);
+        var stage = new OriginalFrameScene(source.Surface, options: source.Options! with { SelfShadow = shadow },
+            materials: source.Materials.Select(m => m with { PhysicalStage = true }));
+        var quality = new ViewOutput.ViewQualityOptions(Antialiasing: FrameAntialiasing.Smaa1X);
+        var caps = new D3D12RayGiCapabilities(false, true, 60, 0, false, false, true, true, false, null);
+        var resolved = ViewOutput.D3D12.D3D12ViewQuality.ResolvePhysicalStage(quality, stage, () => caps);
+        Assert.Equal(RenderPipelineMode.PathTracing, resolved.PipelineMode);
+        Assert.Equal(PathTracingShadingMode.PhysicalWithStyledCharacters, resolved.EffectivePathTracing.ShadingMode);
+        Assert.Equal(FrameAntialiasing.Off, resolved.Antialiasing);
+        var frame = ViewOutput.D3D12.D3D12ViewScene.Resolve(stage, null, null, null,
+            new Dictionary<Guid, Application.CharacterMorphChannels>(), resolved);
+        Assert.Same(shadow, frame.Options!.SelfShadow);
+        Assert.Equal(FrameAntialiasing.Smaa1X, quality.Antialiasing);
+        Assert.Same(quality, ViewOutput.D3D12.D3D12ViewQuality.ResolvePhysicalStage(quality, source, () => throw new InvalidOperationException()));
+        foreach (var fallback in new[] { caps with { Compute = false }, caps with { ShaderModel = 51 }, caps with { CompilerAvailable = false },
+                     caps with { IsWarp = true }, caps with { SoftwareImplementationReady = false } })
+            Assert.Same(quality, ViewOutput.D3D12.D3D12ViewQuality.ResolvePhysicalStage(quality, stage, () => fallback));
+        foreach (var explicitQuality in new[] { quality with { PipelineMode = RenderPipelineMode.ClusteredForward },
+                     quality with { Antialiasing = FrameAntialiasing.Msaa4X }, quality with { SpatialSamples = 4 },
+                     quality with { PipelineMode = RenderPipelineMode.PathTracing, Antialiasing = FrameAntialiasing.Off,
+                         PathTracing = new PathTracingOptions(PathTracingShadingMode.Physical) } })
+            Assert.Same(explicitQuality, ViewOutput.D3D12.D3D12ViewQuality.ResolvePhysicalStage(explicitQuality, stage,
+                () => throw new InvalidOperationException()));
+    }
+
+    [Fact]
     public void ViewQualityPathTracingPreservesSceneOverrideWhenViewOverrideIsNull()
     {
         var scenePt = new PathTracingOptions(

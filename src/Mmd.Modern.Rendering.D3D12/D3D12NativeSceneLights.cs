@@ -126,8 +126,9 @@ public sealed partial class D3D12OriginalStyleRenderer
     [StructLayout(LayoutKind.Sequential)]
     internal readonly record struct NativeMaterialInfo(uint Count, uint ReceiverMask, uint SceneLighting, uint ReceiveShadows);
     [StructLayout(LayoutKind.Sequential)]
-    internal readonly record struct NativeMaterialConstants(NativeMaterialInfo Info, Vector4 Diffuse);
-    internal sealed record PreparedNativeLights(ID3D12Resource Atlas, int Count, ulong FrameAddress, uint[] ReceiverMasks);
+    internal readonly record struct NativeMaterialConstants(NativeMaterialInfo Info, Vector4 Diffuse,
+        uint AutomaticReceiverMask, float AutomaticResponse, Vector2 Padding);
+    internal sealed record PreparedNativeLights(ID3D12Resource Atlas, int Count, ulong FrameAddress, uint[] ReceiverMasks, uint AutomaticCharacterLights);
 
     private PreparedNativeLights RecordNativeLights(D3D12RecordingContext context, D3D12GpuCache cache, FramePipelines pipeline,
         OriginalFrameScene frame, ID3D12Resource vertexBuffer, ID3D12Resource indexBuffer,
@@ -139,9 +140,12 @@ public sealed partial class D3D12OriginalStyleRenderer
         var constants = new NativeFrameConstants { Info = new(layout.Columns, layout.Rows, frame.Lighting.Settings.EnvironmentStrength, 0) };
         var projections = new Matrix4x4[lights.Length][];
         int faceCount = 0, atlasTile = 0;
+        uint automaticCharacterLights = 0;
         for (int i = 0; i < lights.Length; i++)
         {
             var light = lights[i];
+            if (light.Receivers?.Mode == SceneLightReceiverMode.StageAndCharacters)
+                automaticCharacterLights |= 1u << i;
             NativeAreaLight.Validate(light);
             projections[i] = light.CastShadows ? NativeLightShadowProjection.Create(scene, light) : [];
             float worldBias = 0;
@@ -278,7 +282,7 @@ public sealed partial class D3D12OriginalStyleRenderer
             if (!masks.TryGetValue(id, out var mask)) masks.Add(id, mask = frame.Lighting.ReceiverMask(flags.LightReceiverObjectId));
             return mask;
         }).ToArray();
-        return new(atlas, lights.Length, context.UploadConstants(constants), materialMasks);
+        return new(atlas, lights.Length, context.UploadConstants(constants), materialMasks, automaticCharacterLights);
     }
 
     /// <summary>Exact reuse of unchanged shadow faces; disabled only to reproduce the full redraw for comparisons.</summary>

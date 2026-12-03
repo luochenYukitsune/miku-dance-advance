@@ -243,11 +243,11 @@ public static partial class PmaProjectStore
                     if (key is not ("version" or "lights" or "groups" or "settings" or "selectedLightId"))
                         throw new InvalidDataException("Unknown archived lighting field.");
                     // Ordinary package saves can promote an older relative layout to a portable layout.
-                    // Lighting schema versions form adjacent relative/portable pairs throughout versions 1–14.
+                    // Lighting schema versions form adjacent relative/portable pairs for each schema revision.
                     if (key == "version")
                     {
                         int version = property!.GetValue<int>();
-                        if (version < SceneProjectStore.Version || version > SceneProjectStore.PortableLightingFalloffVersion)
+                        if (version < SceneProjectStore.Version || version > SceneProjectStore.PortableStageAndCharactersVersion)
                             throw new InvalidDataException("Unsupported archived lighting schema.");
                         layout[key] = ((version - 1) / 2 * 2) + (layout["portableModels"] is null ? 1 : 2);
                     }

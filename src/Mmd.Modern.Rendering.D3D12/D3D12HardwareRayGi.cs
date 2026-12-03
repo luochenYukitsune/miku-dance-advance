@@ -93,6 +93,9 @@ internal static class D3D12HardwareRayGi
                 float2 barycentrics=query.CandidateTriangleBarycentrics();
                 float distance=query.CandidateTriangleRayT();
                 if(distance<ray.TMin||distance>closest) continue;
+            #ifdef PT_SKIP_STYLED_HIT
+                if (PT_SKIP_STYLED_HIT(ray, triangleIndex)) continue;
+            #endif
                 if(!AcceptCandidate(triangleIndex,barycentrics,ray.Direction)) continue;
                 found=true; closest=distance;
                 GiTriangle tri=GiTriangles[triangleIndex];

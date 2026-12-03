@@ -2,7 +2,14 @@ using System.Collections.ObjectModel;
 
 namespace Mmd.Modern.Core;
 
-public enum SceneLightReceiverMode { All, Include, Exclude }
+public enum SceneLightReceiverMode
+{
+    All = 0,
+    Include = 1,
+    Exclude = 2,
+    /// <summary>Directly lights checked models. Modern stylized character surfaces also receive a subdued contribution.</summary>
+    StageAndCharacters = 3
+}
 
 /// <summary>Immutable model-instance selection. An empty Include intentionally illuminates nothing;
 /// an empty Exclude illuminates everything. Shadow casters remain independent of this receiver filter.</summary>
@@ -22,7 +29,7 @@ public sealed class SceneLightReceivers : IEquatable<SceneLightReceivers>
     public bool Affects(Guid? objectId) => Mode switch
     {
         SceneLightReceiverMode.All => true,
-        SceneLightReceiverMode.Include => objectId is { } id && ObjectIds.Contains(id),
+        SceneLightReceiverMode.Include or SceneLightReceiverMode.StageAndCharacters => objectId is { } id && ObjectIds.Contains(id),
         SceneLightReceiverMode.Exclude => objectId is not { } id || !ObjectIds.Contains(id),
         _ => throw new InvalidOperationException("Unknown receiver mode."),
     };

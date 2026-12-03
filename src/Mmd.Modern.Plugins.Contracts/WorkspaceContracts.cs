@@ -25,7 +25,9 @@ public enum NativeLightReceiverMode
 {
     All = 0,
     Include = 1,
-    Exclude = 2
+    Exclude = 2,
+    /// <summary>Directly lights the selected models and provides subdued lighting on Modern stylized characters.</summary>
+    StageAndCharacters = 3
 }
 
 /// <summary>Physics solver backend selected in project settings.</summary>
@@ -415,6 +417,7 @@ public interface IWorkspaceTransaction
     WorkspaceSnapshot Snapshot { get; }
 
     // --- workspace.scene ---
+    /// <summary>Adds a model with WorkspaceScene. Modern character imports also create a dedicated fill when the plugin has WorkspaceLighting and a light slot is available.</summary>
     ValueTask<ModelSnapshot> AddModelAsync(WorkspaceAddModelRequest request, CancellationToken cancellationToken = default);
     void RemoveModel(Guid objectId);
     void SetModelTransform(Guid objectId, Vector3 position, Quaternion rotation, float scale);

@@ -217,6 +217,28 @@ public sealed class PmaPluginExtensionConversionTests : IDisposable
         Assert.Equal(0, required.GetArrayLength());
     }
 
+    [Fact]
+    public void PhysicalStageRoundTripsThroughClassicWithoutActivatingItThere()
+    {
+        using var project = Fixture();
+        var stage = project.Objects[0];
+        project.Edit(edit =>
+        {
+            edit.Composition.SetObjectMetadata(stage.Id, stage.Name, ModelRole.Environment);
+            edit.Lighting.SetModelRole(stage.Key, ModelRole.Environment, physicalStage: true);
+        }, Token);
+        string modern = Path.Combine(_directory, "stage.pma"), classic = Path.Combine(_directory, "stage.pmc");
+        string restored = Path.Combine(_directory, "restored-stage.pma");
+        PmaProjectStore.Save(modern, project, Options(), Token);
+        PmaProjectStore.ConvertPackage(modern, classic, _directory, Token, prepareMissingClassicToons: _ => DefaultToon(stage.Id));
+        using (var loaded = PmcProjectStore.Load(classic, Path.Combine(_directory, "load-classic"), LoadAsset, new TrackingPhysics(), cancellationToken: Token))
+            Assert.False(loaded.Session.GetModelPurpose(stage.Id).PhysicalStage);
+        Assert.True(PmaProjectStore.ConvertPackage(classic, restored, _directory, Token).RestoredArchive);
+        using var back = PmaProjectStore.Load(restored, Path.Combine(_directory, "load-modern"), LoadAsset, new TrackingPhysics(), cancellationToken: Token);
+        Assert.Equal(new ModelPurpose(ModelRole.Environment, PhysicalStage: true), back.Session.GetModelPurpose(stage.Id));
+        Assert.Contains(back.Session.Frame.Materials, material => material.PhysicalStage);
+    }
+
     private PmaSaveOptions Options() => new() { CacheDirectory = Path.Combine(_directory, "save-cache") };
 
     private static PmaSaveOptions DefaultToon(Guid objectId)

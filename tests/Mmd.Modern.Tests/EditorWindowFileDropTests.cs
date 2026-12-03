@@ -1,3 +1,4 @@
+using System.Numerics;
 using Avalonia;
 using Avalonia.Automation;
 using Avalonia.Controls;
@@ -9,6 +10,8 @@ using Avalonia.Threading;
 using Avalonia.VisualTree;
 using Mmd.Modern.App;
 using Mmd.Modern.Application;
+using Mmd.Modern.App.Controls;
+using Mmd.Modern.Core;
 using Mmd.Modern.Formats;
 using Xunit;
 
@@ -110,8 +113,13 @@ public sealed class EditorWindowFileDropTests : IAsyncDisposable
             return true;
         }, Token).WaitAsync(TimeSpan.FromSeconds(25), Token);
 
-    [Fact]
-    public async Task ReorderedModelAndMotionBatchCommitsToTheNewlySelectedActor()
+    [Theory]
+    [InlineData("道具", ModelRole.Prop, null, false)]
+    [InlineData("Mda.Text.Context.Room.MmdEnvironmentChoice", ModelRole.Environment, false, false)]
+    [InlineData("Mda.Text.Context.Room.IndoorChoice", ModelRole.Environment, true, false)]
+    [InlineData("Mda.Text.Context.Room.PhysicalStageChoice", ModelRole.Environment, null, true)]
+    public async Task ReorderedModelAndMotionBatchCommitsToTheNewlySelectedActor(
+        string roleLabel, ModelRole role, bool? indoor, bool physicalStage)
         => await session.Dispatch(async () =>
         {
             var (window, shell) = CreateEditor();
@@ -139,11 +147,9 @@ public sealed class EditorWindowFileDropTests : IAsyncDisposable
                 var purpose = await WaitForDialogAsync(window);
                 Assert.Contains(purpose.GetVisualDescendants().OfType<TextBlock>(),
                     text => text.Text == Path.GetFileName(model));
-                // The actual dialog defines Prop as its fourth purpose option.
-                var prop = Assert.Single(purpose.GetVisualDescendants().OfType<RadioButton>(),
-                    button => button.Name == "ModelImportPurpose3");
-                Assert.Equal(EditorLocalization.Text("道具"), AutomationProperties.GetName(prop));
-                prop.IsChecked = true;
+                var choice = Assert.Single(purpose.GetVisualDescendants().OfType<RadioButton>(),
+                    button => AutomationProperties.GetName(button) == EditorLocalization.Text(roleLabel));
+                choice.IsChecked = true;
                 var apply = Assert.Single(purpose.GetVisualDescendants().OfType<Button>(),
                     button => button.Name == "ImportModelPurposeButton");
                 Assert.True(apply.IsEffectivelyEnabled);
@@ -157,7 +163,8 @@ public sealed class EditorWindowFileDropTests : IAsyncDisposable
                 Assert.Equal(existingMotion, VmdWriter.ToBytes(original.Motion));
                 var added = Assert.Single(shell.Workspace.Motions, actor => actor.ObjectId != existingId);
                 Assert.Equal(added.ObjectId, shell.Browser.SelectedModel!.ObjectId);
-                Assert.Equal(ModelRole.Prop, shell.Workspace.Session!.GetModelPurpose(added.ObjectId).Role);
+                Assert.Equal(new ModelPurpose(role, indoor, physicalStage), shell.Workspace.Session!.GetModelPurpose(added.ObjectId));
+                Assert.DoesNotContain(shell.Workspace.Session.Lighting.Lights, light => light.Kind == SceneLightKind.Directional);
                 var keyframe = Assert.Single(added.Motion.BoneKeyframes);
                 Assert.Equal("root", keyframe.BoneName);
                 Assert.Equal(31u, keyframe.Frame);
@@ -168,6 +175,272 @@ public sealed class EditorWindowFileDropTests : IAsyncDisposable
                 Assert.False(window.IsFileDropInProgress);
                 Assert.False(shell.IsBusy);
                 Assert.Empty(window.OwnedWindows);
+            }
+            finally { CloseEditor(window); }
+            return true;
+        }, Token).WaitAsync(TimeSpan.FromSeconds(25), Token);
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(SceneLightingSnapshot.MaxActiveLights)]
+    [InlineData(SceneLightingSnapshot.MaxLights)]
+    public async Task DroppedCharacterAutomaticallyGetsItsOwnDirectionalLightWhenThereIsRoom(int existingCount)
+        => await session.Dispatch(async () =>
+        {
+            var (window, shell) = CreateEditor();
+            using (shell)
+            try
+            {
+                Guid existingModel = AddModel(shell, "existing.pmx");
+                var workspace = shell.Workspace;
+                var existingLights = Enumerable.Range(0, existingCount).Select(i => new NativeSceneLight(Guid.NewGuid(),
+                    $"Light {i}", SceneLightKind.Point, Vector3.Zero, Quaternion.Identity, Vector3.One,
+                    Enabled: i < SceneLightingSnapshot.MaxActiveLights)).ToArray();
+                workspace.EditLighting(new EditorLightingDraft(new SceneLightingSnapshot(existingLights)));
+
+                Task<bool> import = window.ImportDroppedFilesAsync([WriteModel("character.pmx")]);
+                var dialog = await WaitForDialogAsync(window);
+                var controls = dialog.GetVisualDescendants().ToArray();
+                var character = Assert.Single(controls.OfType<RadioButton>(), b =>
+                    AutomationProperties.GetName(b) == EditorLocalization.Text("角色"));
+                character.IsChecked = true;
+                var apply = Assert.Single(controls.OfType<Button>(), b => b.Name == "ImportModelPurposeButton");
+                Assert.True(apply.IsEffectivelyEnabled);
+                apply.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                Assert.True(await import.WaitAsync(Timeout, Token));
+
+                var added = Assert.Single(workspace.Motions, actor => actor.ObjectId != existingModel);
+                var project = workspace.Session!;
+                Assert.Equal(ModelRole.Character, project.GetModelPurpose(added.ObjectId).Role);
+                var lights = project.Lighting.Lights.ToArray();
+                Assert.Equal(existingLights, lights.Take(existingCount).ToArray());
+                if (existingCount == SceneLightingSnapshot.MaxLights)
+                    Assert.Equal(existingCount, lights.Length);
+                else
+                {
+                    var fill = Assert.Single(lights.Skip(existingCount));
+                    Assert.Equal(SceneLightKind.Directional, fill.Kind);
+                    Assert.Equal(existingCount < SceneLightingSnapshot.MaxActiveLights, fill.Enabled);
+                    Assert.Equal(SceneLightReceiverMode.Include, fill.Receivers!.Mode);
+                    Assert.Equal(added.ObjectId, Assert.Single(fill.Receivers.ObjectIds));
+                }
+
+                Assert.True(workspace.Undo());
+                Assert.Equal(existingModel, Assert.Single(workspace.Motions).ObjectId);
+                Assert.Equal(existingLights, workspace.Session!.Lighting.Lights.ToArray());
+                Assert.True(workspace.Redo());
+                Assert.Contains(workspace.Motions, actor => actor.ObjectId == added.ObjectId);
+                Assert.Equal(lights, workspace.Session!.Lighting.Lights.ToArray());
+            }
+            finally { CloseEditor(window); }
+            return true;
+        }, Token).WaitAsync(TimeSpan.FromSeconds(25), Token);
+
+    [Theory]
+    [InlineData(0, false)]
+    [InlineData(1, true)]
+    [InlineData(1, false)]
+    [InlineData(SceneLightingSnapshot.MaxActiveLights, false)]
+    public async Task DroppedPhysicalStageUsesAutomaticLightsByDefault(int existingCount, bool existingLightsAffectStage)
+        => await session.Dispatch(async () =>
+        {
+            var (window, shell) = CreateEditor();
+            using (shell)
+            try
+            {
+                if (existingCount > 0)
+                {
+                    Guid id = AddModel(shell, "existing.pmx");
+                    var lights = Enumerable.Range(0, existingCount).Select(i => new NativeSceneLight(Guid.NewGuid(),
+                        $"Light {i}", SceneLightKind.Point, Vector3.Zero, Quaternion.Identity, Vector3.One,
+                        Receivers: existingLightsAffectStage ? null : new(SceneLightReceiverMode.Include, [id])));
+                    shell.Workspace.EditLighting(new EditorLightingDraft(new SceneLightingSnapshot(lights)));
+                }
+                var before = shell.Workspace.Session?.Lighting ?? SceneLightingSnapshot.Empty;
+                Task<bool> import = window.ImportDroppedFilesAsync([WriteModel("auto-stage.pmx")]);
+                var dialog = await WaitForDialogAsync(window);
+                var controls = dialog.GetVisualDescendants().ToArray();
+                var stage = Assert.Single(controls.OfType<RadioButton>(), b => AutomationProperties.GetName(b)
+                    == EditorLocalization.Text("Mda.Text.Context.Room.PhysicalStageChoice"));
+                stage.IsChecked = true;
+                var autoLighting = Assert.Single(controls.OfType<RadioButton>(), b =>
+                    Equals(b.Content, EditorLocalization.Text("Mda.Text.Context.Room.AutomaticOverheadLights")));
+                Assert.True(autoLighting.IsChecked);
+                Assert.Equal(EditorLocalization.Text("Mda.Text.Context.Room.AutomaticOverheadLightsHelp"), AutomationProperties.GetHelpText(autoLighting));
+                Assert.DoesNotContain(controls.OfType<EditorNumericUpDown>(), field => field.IsEffectivelyVisible);
+                if (existingCount == 1 && !existingLightsAffectStage)
+                {
+                    // Returning to automatic mode must ignore even an explicit manual choice of zero.
+                    var manualLighting = Assert.Single(controls.OfType<RadioButton>(), b =>
+                        Equals(b.Content, EditorLocalization.Text("Mda.Text.Context.Room.ManualOverheadLights")));
+                    manualLighting.IsChecked = true;
+                    var count = Assert.Single(controls.OfType<EditorNumericUpDown>(), field => field.Name == "PhysicalStageLightCount");
+                    count.Text = "0";
+                    autoLighting.IsChecked = true;
+                }
+                var apply = Assert.Single(controls.OfType<Button>(), b => b.Name == "ImportModelPurposeButton");
+                Assert.True(apply.IsEnabled);
+                apply.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                Assert.True(await import.WaitAsync(Timeout, Token));
+
+                var lightsAfter = shell.Workspace.Session!.Lighting.Lights;
+                Assert.Equal(before.Lights.ToArray(), lightsAfter.Take(existingCount).ToArray());
+                var added = lightsAfter.Skip(existingCount).ToArray();
+                if (!existingLightsAffectStage && existingCount < SceneLightingSnapshot.MaxActiveLights)
+                {
+                    Assert.NotEmpty(added);
+                    Assert.All(added, light =>
+                    {
+                        Assert.Equal(shell.Browser.SelectedModel!.ObjectId, light.Parent!.ObjectId);
+                        Assert.Equal(SceneLightReceiverMode.StageAndCharacters, light.Receivers!.Mode);
+                        Assert.Equal(light.Parent.ObjectId, Assert.Single(light.Receivers.ObjectIds));
+                        Assert.True(float.IsFinite(light.Intensity) && light.Intensity > 0);
+                    });
+                }
+                else Assert.Empty(added);
+                Assert.Equal(EditorLocalization.Format("Mda.Text.Context.Room.ImportedPhysicalStage", added.Length), shell.OperationStatus);
+            }
+            finally { CloseEditor(window); }
+            return true;
+        }, Token).WaitAsync(TimeSpan.FromSeconds(25), Token);
+
+    [Theory]
+    [InlineData(0, 0)]
+    [InlineData(1, 2)]
+    [InlineData(SceneLightingSnapshot.MaxActiveLights, 0)]
+    public async Task DroppedPhysicalStageUsesTheChosenLightCountAndIntensity(int existingCount, int requestedCount)
+        => await session.Dispatch(async () =>
+        {
+            var (window, shell) = CreateEditor();
+            using (shell)
+            try
+            {
+                if (existingCount > 0)
+                {
+                    AddModel(shell, "existing.pmx");
+                    var lights = Enumerable.Range(0, existingCount).Select(i => new NativeSceneLight(Guid.NewGuid(),
+                        $"Light {i}", SceneLightKind.Point, Vector3.Zero, Quaternion.Identity, Vector3.One));
+                    shell.Workspace.EditLighting(new EditorLightingDraft(new SceneLightingSnapshot(lights)));
+                }
+                Task<bool> import = window.ImportDroppedFilesAsync([WriteModel("stage.pmx")]);
+                var dialog = await WaitForDialogAsync(window);
+                var controls = dialog.GetVisualDescendants().ToArray();
+                var count = Assert.Single(controls.OfType<EditorNumericUpDown>(), c => c.Name == "PhysicalStageLightCount");
+                var intensity = Assert.Single(controls.OfType<EditorNumericUpDown>(), c => c.Name == "PhysicalStageLightIntensity");
+                var apply = Assert.Single(controls.OfType<Button>(), b => b.Name == "ImportModelPurposeButton");
+                var stage = Assert.Single(controls.OfType<RadioButton>(), b => AutomationProperties.GetName(b)
+                    == EditorLocalization.Text("Mda.Text.Context.Room.PhysicalStageChoice"));
+                var prop = Assert.Single(controls.OfType<RadioButton>(), b => AutomationProperties.GetName(b) == EditorLocalization.Text("道具"));
+                var manualLighting = Assert.Single(controls.OfType<RadioButton>(), b =>
+                    Equals(b.Content, EditorLocalization.Text("Mda.Text.Context.Room.ManualOverheadLights")));
+                var autoLighting = Assert.Single(controls.OfType<RadioButton>(), b =>
+                    Equals(b.Content, EditorLocalization.Text("Mda.Text.Context.Room.AutomaticOverheadLights")));
+                Assert.False(count.IsEffectivelyVisible);
+                stage.IsChecked = true;
+                manualLighting.IsChecked = true;
+                Assert.True(count.IsEffectivelyVisible);
+                Assert.True(intensity.IsEffectivelyVisible);
+                Assert.Equal(SceneLightingSnapshot.MaxActiveLights - existingCount, count.Maximum);
+                Assert.Equal(EditorLocalization.Format("Mda.Text.Context.Room.PhysicalStageLightCount", (int)count.Maximum), AutomationProperties.GetName(count));
+                Assert.Equal(EditorLocalization.Text("Mda.Text.Context.Room.PhysicalStageLightIntensity"), AutomationProperties.GetName(intensity));
+                Assert.Equal(existingCount == 0 ? 1m : 0m, count.Value);
+                Assert.Equal(3.2m, intensity.Value);
+                Assert.True(apply.IsEnabled);
+
+                count.Text = "";
+                Assert.False(apply.IsEnabled);
+                count.Text = "1.5";
+                Assert.False(apply.IsEnabled);
+                autoLighting.IsChecked = true;
+                Assert.False(count.IsEffectivelyVisible);
+                Assert.True(apply.IsEnabled);
+                manualLighting.IsChecked = true;
+                Assert.False(apply.IsEnabled);
+                prop.IsChecked = true;
+                Assert.False(count.IsEffectivelyVisible);
+                Assert.True(apply.IsEnabled);
+                stage.IsChecked = true;
+                Assert.False(apply.IsEnabled);
+                count.Text = (count.Maximum + 1).ToString(count.NumberFormat);
+                Assert.False(apply.IsEnabled);
+                count.Text = requestedCount.ToString(count.NumberFormat);
+                Assert.Equal(requestedCount > 0, intensity.IsEffectivelyEnabled);
+                if (requestedCount > 0)
+                {
+                    intensity.Text = "";
+                    Assert.False(apply.IsEnabled);
+                    intensity.Text = 6.25m.ToString(intensity.NumberFormat);
+                }
+                Assert.True(apply.IsEnabled);
+                apply.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                Assert.True(await import.WaitAsync(Timeout, Token));
+                var lighting = shell.Workspace.Session!.Lighting;
+                Assert.Equal(existingCount + requestedCount, lighting.Lights.Count);
+                Assert.All(lighting.Lights.Skip(existingCount), light =>
+                {
+                    Assert.Equal(6.25f, light.Intensity);
+                    Assert.Equal(SceneLightReceiverMode.StageAndCharacters, light.Receivers!.Mode);
+                    Assert.Equal(shell.Browser.SelectedModel!.ObjectId, light.Parent!.ObjectId);
+                });
+                if (requestedCount > 1)
+                {
+                    var group = Assert.Single(lighting.Groups);
+                    Assert.All(lighting.Lights.Skip(existingCount), light => Assert.Equal(group.Id, light.GroupId));
+                    Assert.True(shell.Workspace.Undo());
+                    Assert.Equal(existingCount, shell.Workspace.Session!.Lighting.Lights.Count);
+                    Assert.Empty(shell.Workspace.Session.Lighting.Groups);
+                    Assert.True(shell.Workspace.Redo());
+                    Assert.Equal(lighting.Lights, shell.Workspace.Session!.Lighting.Lights);
+                    Assert.Equal(group, Assert.Single(shell.Workspace.Session.Lighting.Groups));
+
+                    string project = Path.Combine(directory, "stage-lights.pma");
+                    shell.Workspace.Save(project, Token);
+                    using var reopened = new EditorProjectWorkspace { PackageCacheDirectory = Path.Combine(directory, "reopened-cache") };
+                    reopened.Open(project, Token);
+                    Assert.Equal(group, Assert.Single(reopened.Session!.Lighting.Groups));
+                    Assert.Equal(lighting.Lights.Count, reopened.Session.Lighting.Lights.Count);
+                    foreach (var expected in lighting.Lights)
+                    {
+                        var actual = Assert.Single(reopened.Session.Lighting.Lights, light => light.Id == expected.Id);
+                        Assert.Equal(expected.Parent, actual.Parent);
+                        Assert.Equal(expected.GroupId, actual.GroupId);
+                        Assert.Equal(expected.Intensity, actual.Intensity);
+                    }
+                }
+            }
+            finally { CloseEditor(window); }
+            return true;
+        }, Token).WaitAsync(TimeSpan.FromSeconds(25), Token);
+
+    [Fact]
+    public async Task PhysicalStageSurvivesPropertyEditsAndChangingToCharacterClearsIt()
+        => await session.Dispatch(() =>
+        {
+            var (window, shell) = CreateEditor();
+            using (shell)
+            try
+            {
+                string path = WriteModel("stage.pmx");
+                var asset = EditorProjectWorkspace.CreateModelAsset(EditorRecoveryPmaIntegrationTests.Model(), path, Token);
+                var workspace = shell.Workspace;
+                var stage = new ModelPurpose(ModelRole.Environment, PhysicalStage: true);
+                var id = workspace.AddModel(path, asset, new EditorModelImportOptions(stage));
+                var properties = new EditorModelPropertiesViewModel(workspace, id);
+                Assert.Equal(1, properties.RoleIndex);
+                Assert.DoesNotContain(EditorLocalization.Text("Mda.Text.Context.Room.PhysicalStageChoice"), properties.RoleChoices);
+                properties.Name = "renamed stage";
+                Assert.True(properties.TryCreate(out var rename), properties.ValidationMessage);
+                workspace.ApplyModelProperties(rename!);
+                Assert.Equal(stage, workspace.Session!.GetModelPurpose(id));
+
+                properties = new EditorModelPropertiesViewModel(workspace, id) { RoleIndex = 0 };
+                Assert.True(properties.TryCreate(out var change), properties.ValidationMessage);
+                workspace.ApplyModelProperties(change!);
+                Assert.Equal(new ModelPurpose(ModelRole.Character), workspace.Session.GetModelPurpose(id));
+                Assert.All(workspace.Session.Frame.Materials, flags => Assert.False(flags.PhysicalStage));
+                Assert.True(workspace.Undo());
+                Assert.Equal(stage, workspace.Session.GetModelPurpose(id));
             }
             finally { CloseEditor(window); }
             return true;

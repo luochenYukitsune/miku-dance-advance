@@ -602,7 +602,7 @@ internal sealed class D3D12PathTracingRenderer(D3D12GpuRuntime runtime, D3D12Gpu
         float b = MathF.Max(background.Z, 0f);
         if (straightAlpha && a <= 1e-4f)
             return new Color4(0f, 0f, 0f, a);
-        if (shadingMode == PathTracingShadingMode.Physical)
+        if (shadingMode != PathTracingShadingMode.ToonHybrid)
         {
             r = AcesFilmChannel(r);
             g = AcesFilmChannel(g);
@@ -674,7 +674,7 @@ internal sealed class D3D12PathTracingRenderer(D3D12GpuRuntime runtime, D3D12Gpu
                 ToonShadowColor: new(toon, 1f),
                 SpecularPower: host.SpecularPower,
                 Flags: new(flags.UseSceneLighting ? 1f : 0f, sphereMode, flags.ReceiveSelfShadow ? 1f : 0f, mat.DiffuseTexture >= 0 ? 1f : 0f),
-                RoughnessMetallic: new(roughness, metallic, isCharacter, 0f),
+                RoughnessMetallic: new(roughness, metallic, isCharacter, flags.PhysicalStage ? 1f : 0f),
                 SphereMultiply: binding.TextureFactors.Sphere.Multiply,
                 SphereAdd: binding.TextureFactors.Sphere.Add);
         }

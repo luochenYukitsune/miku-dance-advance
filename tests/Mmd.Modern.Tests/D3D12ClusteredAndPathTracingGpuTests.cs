@@ -840,7 +840,7 @@ public sealed class D3D12ClusteredAndPathTracingGpuTests
         Assert.True(luma > 30, $"Expected grazing-angle matte dielectric to receive bright indirect sky bounce via half-vector Fresnel; center luma={luma}.");
     }
 
-    private static OriginalFrameScene CreateLitBoxScene(bool withOccluder = false, bool orthographic = false)
+    internal static OriginalFrameScene CreateLitBoxScene(bool withOccluder = false, bool orthographic = false)
     {
         static SceneVertex[] Quad(float z, float half, Vector3 normal) =>
         [

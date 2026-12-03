@@ -23,6 +23,10 @@ public enum PathTracingShadingMode
 
     /// <summary>Energy-conserving physically based shading with multi-bounce diffuse and microfacet specular transport.</summary>
     Physical = 1,
+
+    /// <summary>Trace physical-stage materials and composite the remaining materials with their selected
+    /// raster styles. All visible geometry still participates in shadow rays and indirect transport.</summary>
+    PhysicalWithStyledCharacters = 2,
 }
 
 /// <summary>Configuration for full multi-bounce path tracing. All fields carry safe defaults so existing
@@ -286,7 +290,7 @@ public sealed record PathTracingHistoryKey(
             h = FnvVec4(h, b.TextureFactors.Sphere.Add);
             h = FnvVec4(h, b.TextureFactors.Toon.Multiply);
             h = FnvVec4(h, b.TextureFactors.Toon.Add);
-            h = FnvMix(h, (f.SurfaceEnabled ? 1UL : 0UL) | (f.ReceiveSelfShadow ? 2UL : 0UL) | (f.UseSceneLighting ? 4UL : 0UL) | (f.CullTransparentSurface ? 8UL : 0UL));
+            h = FnvMix(h, (f.SurfaceEnabled ? 1UL : 0UL) | (f.ReceiveSelfShadow ? 2UL : 0UL) | (f.UseSceneLighting ? 4UL : 0UL) | (f.CullTransparentSurface ? 8UL : 0UL) | (f.PhysicalStage ? 16UL : 0UL));
             h = FnvFloat(h, f.OutlineWidthScale);
             if (f.LightReceiverObjectId is { } receiverId)
             {

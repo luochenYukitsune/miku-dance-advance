@@ -65,6 +65,10 @@ Task<WorkspaceEditResult> EditAsync(
 | `workspace.lighting` | 添加/修改/删除现代原生灯光与灯光分组、`AssignLightsToGroup`、`SetLightingSettings`（环境光强与曝光）、`SetSkyEnvironment` |
 | `workspace.settings` | `UpdateProjectSettings`（分辨率、帧率、物理后端、重力、描边/阴影总开关、背景色）、`SetSelection`（切换当前选中模型、骨骼、材质、灯光或右侧检查器页签） |
 
+Modern 插件通过 `AddModelAsync` 导入角色时，宿主会检查 `workspace.lighting`。同时具有场景和灯光权限且工程有可用灯位时，宿主会为角色创建专属补光，并在事务提交后发布 `LightingChangedEvent`。仅具有 `workspace.scene` 的插件可以导入角色。
+
+`RemoveModel` 的场景权限包含一项级联清理：删除角色时，宿主会同时移除导入时为该角色生成、且仍只照该角色的专属补光，释放灯位并发布灯光变更事件。这条规则同时适用于场景里还有其他模型和删除最后一个模型。若在同一事务内接着导入其他模型，原角色的专属补光也已清理。手工灯及已改为照亮其他对象的灯不属于这项级联清理。插件直接增删或编辑任何灯仍须声明 `workspace.lighting`。
+
 ### 事务写法示例：新增三点布光并保留物理状态
 
 如果一个事务只改动了现代多光源或天空配置（即不涉及模型结构与画风外的几何变更），宿主底层会自动走灯光热更新路径，**不会重新构建刚柔体物理世界**，实时预览不会突然卡顿或重置头发飘动。

@@ -111,13 +111,17 @@ public sealed class PluginInterchangeAndExtensionCodecTests : IDisposable
 
         var lightId = Guid.NewGuid();
         var groupId = Guid.NewGuid();
+        var stageId = Guid.NewGuid();
         var pack = new NeutralImportedLightPack(
             "StudioPack",
-            [new NeutralImportedNativeLight(lightId, "Key", SceneLightKind.Area, new Vector3(2, 3, 4), Quaternion.Identity, Vector3.One, Intensity: 3f, GroupId: groupId, AreaSize: new Vector2(2f, 2f))],
+            [new NeutralImportedNativeLight(lightId, "Key", SceneLightKind.Area, new Vector3(2, 3, 4), Quaternion.Identity, Vector3.One, Intensity: 3f,
+                GroupId: groupId, ParentObjectId: stageId, ReceiverMode: SceneLightReceiverMode.StageAndCharacters, ReceiverObjectIds: [stageId], AreaSize: new Vector2(2f, 2f))],
             [new NeutralImportedLightGroup(groupId, "MainGroup", Enabled: true, Intensity: 1.5f)],
             new SceneLightingSettings(0.25f, 0.5f));
         var snapshot = PluginAssetInterchangeConverters.ConvertLightPackToSnapshot(pack);
-        Assert.Single(snapshot.Lights);
+        var light = Assert.Single(snapshot.Lights);
+        Assert.Equal(new SceneLightParent(stageId), light.Parent);
+        Assert.Equal(new SceneLightReceivers(SceneLightReceiverMode.StageAndCharacters, [stageId]), light.Receivers);
         Assert.Single(snapshot.Groups);
         Assert.Equal(0.25f, snapshot.Settings.EnvironmentStrength);
         Assert.Equal(0.5f, snapshot.Settings.ExposureEv);

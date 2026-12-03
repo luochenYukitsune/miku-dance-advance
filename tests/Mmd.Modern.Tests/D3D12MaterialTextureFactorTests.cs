@@ -24,12 +24,13 @@ public sealed class D3D12MaterialTextureFactorTests
         // plus the 2026-11-17 additional-light highlight shoulder (shadows survive overlapping
         // bright lights; below the knee the additive arithmetic is unchanged), and the 2026-11-18
         // shared aim-normalized falloff (NativeLightModel) with the per-light NATIVE_LIGHT_RESPONSE hook.
+        // NativeSource also includes the bounded per-material response to automatic stage lights.
         // Identity-factor variants must preserve these accepted literals; only line endings normalize.
         var assembly=typeof(D3D12OriginalStyleRenderer).Assembly;
         foreach(var item in new[] {
             ("OriginalFrameShaders","Source","afd46ca86380b2e4033737ec0f91cad29ed61eed7da58994a178a07f6b45dd37"),
             ("OriginalFrameShaders","GiSource","0652d09be883cd8cbfee190bc8aab766b4aa9b5f5938eff6731a61e15d40e1b3"),
-            ("OriginalFrameShaders","NativeSource","dce5a8624d491791201ccd6f80a23483c24d4c98861803b6aeac0ea2c51f58bc"),
+            ("OriginalFrameShaders","NativeSource","b79006bb3ef12b0fd19ed008f4ffa6a2305de79ae188b88c8265f7bcd287277d"),
             ("OriginalStyleShaders","Source","2551ead7464322716fbb188f711f68a85e6d47bd802d221cb006a8cad5c4592e") })
         {
             var type=assembly.GetType("Mmd.Modern.Rendering.D3D12."+item.Item1,true)!;

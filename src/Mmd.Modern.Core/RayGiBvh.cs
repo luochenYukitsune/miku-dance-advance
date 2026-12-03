@@ -12,7 +12,12 @@ public readonly struct RayGiBvhNodeGpu
     public RayGiBvhNodeGpu(Vector4 boundsMin, Vector4 boundsMax, RayGiUInt4 data)
     { BoundsMin = boundsMin; BoundsMax = boundsMax; Data = data; }
 }
-public readonly record struct RayGiRay(Vector3 Origin, Vector3 Direction, float TMin, float TMax);
+public readonly record struct RayGiRay(Vector3 Origin, Vector3 Direction, float TMin, float TMax)
+{
+    // Preserve the world-space distance parameter even under a nonuniform instance scale.
+    internal RayGiRay ToLocal(Matrix4x4 inverse) => new(Vector3.Transform(Origin, inverse),
+        Vector3.TransformNormal(Direction, inverse), TMin, TMax);
+}
 public readonly record struct RayGiHit(uint TriangleIndex, float T, Vector2 Barycentrics, uint FrontFace);
 
 /// <summary>Load-time balanced BVH. CPU traversal is a diagnostic/reference API, never the product's per-pixel renderer.</summary>
@@ -91,7 +96,7 @@ public sealed class RayGiBvh
         while (count != 0)
         {
             var node = nodes[stack[--count]];
-            if (!Box(node, ray, closest)) continue;
+            if (!IntersectsBounds(RayGiScene.Xyz(node.BoundsMin), RayGiScene.Xyz(node.BoundsMax), ray, closest)) continue;
             if (node.Data.Z != 0)
             {
                 for (uint i = 0; i < node.Data.Z; i++)
@@ -124,12 +129,12 @@ public sealed class RayGiBvh
         return found;
     }
 
-    private static bool Box(RayGiBvhNodeGpu box, RayGiRay ray, float closest)
+    internal static bool IntersectsBounds(Vector3 minimum, Vector3 maximum, RayGiRay ray, float closest)
     {
         double min = ray.TMin, max = closest;
         for (int axis = 0; axis < 3; axis++)
         {
-            double o = Component(ray.Origin, axis), d = Component(ray.Direction, axis), low = Component(RayGiScene.Xyz(box.BoundsMin), axis), high = Component(RayGiScene.Xyz(box.BoundsMax), axis);
+            double o = Component(ray.Origin, axis), d = Component(ray.Direction, axis), low = Component(minimum, axis), high = Component(maximum, axis);
             if (d == 0) { if (o < low || o > high) return false; continue; }
             double a = (low - o) / d, b = (high - o) / d;
             min = Math.Max(min, Math.Min(a, b)); max = Math.Min(max, Math.Max(a, b)); if (min > max) return false;

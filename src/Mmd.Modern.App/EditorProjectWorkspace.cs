@@ -332,8 +332,9 @@ public sealed partial class EditorProjectWorkspace : IDisposable
         return new(model, frame);
     }
 
+    /// <summary>Adds bare model geometry with a purpose, without applying an import lighting preset.</summary>
     public Guid AddModel(string path, SceneAnimationModelAsset asset, ModelRole role)
-        => AddModel(path, asset, new EditorModelImportOptions(new ModelPurpose(role)));
+        => AddModel(path, asset, new EditorModelImportOptions(new ModelPurpose(role), AddCharacterFillLight: false));
 
     /// <summary>Commits one new model, its purpose and optional local starter light as one Undo step.</summary>
     public Guid AddModel(string path, SceneAnimationModelAsset asset, EditorModelImportOptions options, Vector3? workingFocus = null)
@@ -354,14 +355,30 @@ public sealed partial class EditorProjectWorkspace : IDisposable
         if (RenderEngine is EditorClassicRenderEngine classic)
             asset = classic.PrepareModelAsset(asset, full, CancellationToken.None);
         Guid id = Guid.Empty;
+        Guid? characterFillId = null;
         void Add(SceneCompositionEditor composition, SceneLightingEditor lighting, IList<SceneActorMotion> motions)
         {
             var item = composition.Add(string.IsNullOrWhiteSpace(asset.Model.Name) ? Path.GetFileNameWithoutExtension(full) : asset.Model.Name,
                 full, role, asset.Source, nameFollowsSource: true);
             id = item.Id;
-            lighting.SetModelRole(item.Key, role, options.Purpose.EnvironmentIndoor);
-            if (options.AddIndoorBasicLight)
+            lighting.SetModelRole(item.Key, role, options.Purpose.EnvironmentIndoor, options.Purpose.PhysicalStage);
+            if (role == ModelRole.Character && options.AddCharacterFillLight && RenderEngine is EditorModernRenderEngine)
+                characterFillId = EditorLightPlacement.AddImportedCharacterFill(lighting, item);
+            else if (options.AddIndoorBasicLight)
                 lighting.Add(EditorIndoorImportLighting.Create(asset, workingFocus, lighting.Lights));
+            else if (options.Purpose.PhysicalStage && RenderEngine is EditorModernRenderEngine)
+            {
+                var lights = EditorIndoorImportLighting.CreatePhysicalStageLights(asset.Source, id, workingFocus,
+                    lighting.Snapshot, options.PhysicalStageLightCount, options.PhysicalStageLightIntensity);
+                Guid? groupId = null;
+                if (lights.Count > 1)
+                {
+                    groupId = Guid.NewGuid();
+                    string label = EditorLocalization.Text("Mda.Text.Context.Room.PhysicalStageLightName");
+                    lighting.AddGroup(new SceneLightGroup(groupId.Value, $"{item.Name} · {label}"));
+                }
+                foreach (var light in lights) lighting.Add(light with { GroupId = groupId });
+            }
             var motion = new VmdMotion { ModelName = asset.Model.Name };
             var captured = CaptureMotion(motion, "motion.vmd", new());
             motions.Add(new(id, asset.Model, captured?.Motion ?? motion, Asset: captured));
@@ -391,6 +408,8 @@ public sealed partial class EditorProjectWorkspace : IDisposable
         }
         else { Edit(edit => Add(edit.Composition, edit.Lighting, edit.Motions)); }
         PluginService?.EventBus.Publish(new SceneChangedEvent(DateTimeOffset.UtcNow, DocumentId, "add-model", id));
+        if (characterFillId is Guid lightId)
+            PluginService?.EventBus.Publish(new LightingChangedEvent(DateTimeOffset.UtcNow, DocumentId, lightId));
         return id;
     }
 
@@ -465,14 +484,16 @@ public sealed partial class EditorProjectWorkspace : IDisposable
         var item = session.Objects.Single(obj => obj.Id == draft.ObjectId);
         var actor = Motions.Single(value => value.ObjectId == draft.ObjectId);
         var previousPurpose = session.GetModelPurpose(item.Id);
-        bool? environmentIndoor = draft.Role == ModelRole.Environment
+        // Ordinary property edits preserve the imported stage. An explicit legacy lighting choice replaces it.
+        bool physicalStage = previousPurpose.PhysicalStage && draft.Role == ModelRole.Environment && draft.EnvironmentIndoor is null;
+        bool? environmentIndoor = draft.Role == ModelRole.Environment && !physicalStage
             ? draft.EnvironmentIndoor ?? previousPurpose.EnvironmentIndoor : null;
         var oldStyle = session.RenderingStyles.ModelOverrides.TryGetValue(item.Id, out var style) ? style : (RenderingPresetReference?)null;
         MaterialBindings.TryGetValue(item.Id, out var oldProfile);
         if (item.Name == draft.Name && item.Role == draft.Role && item.Position == draft.Position && item.Rotation == draft.Rotation && item.Scale == draft.Scale
             && actor.IkEnabled == draft.IkEnabled && actor.MorphsEnabled == draft.MorphsEnabled && actor.PhysicsEnabled == draft.PhysicsEnabled
             && oldStyle == draft.StyleOverride && Equals(oldProfile, draft.MaterialProfile)
-            && previousPurpose.EnvironmentIndoor == environmentIndoor) return;
+            && previousPurpose.EnvironmentIndoor == environmentIndoor && previousPurpose.PhysicalStage == physicalStage) return;
         if (draft.MaterialProfile is { } profile)
         {
             if (profile.OutlineWidths.Count != 0 && !EditorRenderEngineOptions.UsesModernQualityPreferences(RenderEngine))
@@ -486,7 +507,7 @@ public sealed partial class EditorProjectWorkspace : IDisposable
         {
             edit.Composition.SetObjectMetadata(item.Id, draft.Name, draft.Role);
             edit.Composition.SetTransform(item.Id, draft.Position, draft.Rotation, draft.Scale);
-            edit.Lighting.SetModelRole(item.Key, draft.Role, environmentIndoor);
+            edit.Lighting.SetModelRole(item.Key, draft.Role, environmentIndoor, physicalStage);
             edit.SetModelRenderingStyle(item.Id, draft.StyleOverride);
             int index = edit.Motions.FindIndex(value => value.ObjectId == item.Id);
             edit.Motions[index] = edit.Motions[index] with { IkEnabled = draft.IkEnabled, MorphsEnabled = draft.MorphsEnabled, PhysicsEnabled = draft.PhysicsEnabled };
@@ -621,10 +642,19 @@ public sealed partial class EditorProjectWorkspace : IDisposable
     {
         var session = Session ?? throw new InvalidOperationException(EditorLocalization.Text("请先载入模型。"));
         if (!session.Objects.Any(item => item.Id == id)) throw new ArgumentException(EditorLocalization.Text("选中的模型已不存在。"));
+        var removedFillId = SceneLightingEditor.FindImportedCharacterFill(session.Lighting, id);
+        void PublishRemoval()
+        {
+            var now = DateTimeOffset.UtcNow;
+            PluginService?.EventBus.Publish(new SceneChangedEvent(now, DocumentId, "remove-model", id));
+            if (removedFillId.HasValue)
+                PluginService?.EventBus.Publish(new LightingChangedEvent(now, DocumentId, removedFillId));
+        }
+
         if (session.Objects.Count > 1)
         {
             Edit(edit => edit.RemoveObject(id), () => MaterialBindings.Remove(id));
-            PluginService?.EventBus.Publish(new SceneChangedEvent(DateTimeOffset.UtcNow, DocumentId, "remove-model", id));
+            PublishRemoval();
             return;
         }
         var before = SnapshotMappings();
@@ -653,7 +683,7 @@ public sealed partial class EditorProjectWorkspace : IDisposable
                 }
             }));
         MarkChanged();
-        PluginService?.EventBus.Publish(new SceneChangedEvent(DateTimeOffset.UtcNow, DocumentId, "remove-model", id));
+        PublishRemoval();
     }
 
     public void Save(string path, CancellationToken token = default)

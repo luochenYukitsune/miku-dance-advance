@@ -21,6 +21,19 @@ public sealed record D3D12CharacterMaterialStyle(
     bool PreserveDirectLightPalette = false,
     D3D12PluginDrawData? PluginDraw = null)
 {
+    // Default MMD style tables have no authored material role. Keep an explicit Body tag
+    // distinguishable from the shared placeholder, including on an otherwise unstyled model.
+    internal static D3D12CharacterMaterialStyle Untagged { get; } = new() { InferStageLightRole = true };
+    private bool InferStageLightRole { get; init; }
+
+    internal float StageLightResponse(string materialName) =>
+        (InferStageLightRole && Role == D3D12CharacterMaterialRole.Body ? D3D12CharacterMaterialRoleGuess.Guess(materialName) : Role) switch
+        {
+            D3D12CharacterMaterialRole.Eye => 0,
+            D3D12CharacterMaterialRole.Face => .04f,
+            _ => .22f
+        };
+
     public void Validate()
     {
         if (!Enum.IsDefined(Role)) throw new ArgumentOutOfRangeException(nameof(Role), "Unknown character material role.");
