@@ -21,6 +21,9 @@ public sealed class CharacterPhysicsSample : IDisposable
         beforePhysicsWorlds = (Matrix4x4[])world.Clone();
     }
 
+    // Shared scene preparation reads this owned snapshot until the boundary completes.
+    internal Matrix4x4[] BeforePhysicsSnapshot => beforePhysicsWorlds;
+
     /// <summary>A stable, read-only snapshot independent from the state completed by physics.</summary>
     public ReadOnlySpan<Matrix4x4> BeforePhysicsBoneWorldMatrices => beforePhysicsWorlds;
 

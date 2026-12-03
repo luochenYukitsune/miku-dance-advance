@@ -31,17 +31,49 @@ public sealed partial class MmdBepuPhysicsBackend
         public readonly List<ConstraintHandle> Handles = [];
     }
 
+    // Public IDs stay unique across removals. The usual contiguous actor range has O(1)
+    // reads; after membership edits the sorted fallback retains storage only for live IDs.
+    private sealed class PublicSlots<T> where T : class
+    {
+        private readonly SortedList<int, T> live = new();
+        private int next;
+
+        public int Add(T value)
+        {
+            live.Add(next, value);
+            return next++;
+        }
+
+        public T Get(int index)
+        {
+            if (live.Count > 0)
+            {
+                int offset = index - live.GetKeyAtIndex(0);
+                if ((uint)offset < (uint)live.Count && live.GetKeyAtIndex(offset) == index)
+                    return live.GetValueAtIndex(offset);
+                if (live.TryGetValue(index, out var value)) return value;
+            }
+            throw new ArgumentOutOfRangeException(nameof(index));
+        }
+
+        public void Remove(int index)
+        {
+            live.Remove(index);
+            if (live.Count <= live.Capacity / 4) live.TrimExcess();
+        }
+    }
+
+    // BEPU recycles body handles. Both callbacks and iteration use the same handle table.
+    private readonly record struct HandleSlot(BodySlot? Body, ContactMaterial Material);
+
     private sealed class World : IDisposable
     {
         private readonly BufferPool pool = new();
         private readonly Simulation simulation;
         private readonly RestitutionContacts restitution = new();
-        // Public slot numbers monotonically increase even when BEPU recycles internal handles.
-        private readonly Dictionary<int, BodySlot> bodies = [];
-        private readonly Dictionary<int, JointSlot> joints = [];
-        private readonly Dictionary<int, PhysicsBodyDefinition> materials = [];
-        private int nextBody;
-        private int nextJoint;
+        private readonly PublicSlots<BodySlot> bodies = new();
+        private readonly PublicSlots<JointSlot> joints = new();
+        private readonly List<HandleSlot> handles = [];
         private readonly List<string> messages = ["PMX rigid bodies and joints of types 0 through 5 are supported. Soft bodies are unsupported."];
         public IReadOnlyList<string> Diagnostics { get; }
 
@@ -50,7 +82,7 @@ public sealed partial class MmdBepuPhysicsBackend
             Diagnostics = messages.AsReadOnly();
             try
             {
-                simulation = Simulation.Create(pool, new Contacts(materials, restitution), new PoseIntegration(), new SolveDescription(10, 1));
+                simulation = Simulation.Create(pool, new Contacts(handles, restitution), new PoseIntegration(), new SolveDescription(10, 1));
                 PmxBepuJoint.Register(simulation);
                 simulation.Solver.Register<PmxBepuExtendedConstraint>();
                 if (groundY is float y)
@@ -69,8 +101,7 @@ public sealed partial class MmdBepuPhysicsBackend
             }
         }
 
-        public BodySlot BodyAt(int index) => bodies.TryGetValue(index, out var slot)
-            ? slot : throw new ArgumentOutOfRangeException(nameof(index));
+        public BodySlot BodyAt(int index) => bodies.Get(index);
         public BodyReference Reference(BodySlot slot) => simulation.Bodies.GetBodyReference(slot.Handle);
 
         public int AddBody(PhysicsBodyDefinition definition, RigidPose pose)
@@ -90,12 +121,18 @@ public sealed partial class MmdBepuPhysicsBackend
                 throw;
             }
             var slot = new BodySlot(definition, handle, shape, inertia);
-            materials.Add(handle.Value, definition);
-            bodies.Add(nextBody, slot);
+            var entry = new HandleSlot(slot, new ContactMaterial(definition));
+            // A recycled BEPU handle may be above the trimmed tail after unrelated actors leave.
+            if (handle.Value >= handles.Count)
+            {
+                handles.EnsureCapacity(handle.Value + 1);
+                while (handles.Count <= handle.Value) handles.Add(default);
+            }
+            handles[handle.Value] = entry;
             if (definition.LinearDamping is < 0 or > 1 || definition.AngularDamping is < 0 or > 1)
                 Report("Authored damping outside [0,1] is clamped for integration.");
             if (definition.Friction < 0) Report("Negative friction coefficients are clamped to zero.");
-            return nextBody++;
+            return bodies.Add(slot);
         }
 
         private (TypedIndex, BodyInertia) CreateShape(PhysicsBodyDefinition body, float mass)
@@ -140,12 +177,11 @@ public sealed partial class MmdBepuPhysicsBackend
             Build(joint);
             joint.A.Joints.Add(joint);
             joint.B.Joints.Add(joint);
-            joints.Add(nextJoint, joint);
             if (definition.Type == 0 && (Vector3.Min(definition.LinearSpring, Vector3.Zero) != Vector3.Zero
                 || Vector3.Min(definition.AngularSpring, Vector3.Zero) != Vector3.Zero))
                 Report("Negative stiffness on PMX spring joints is ignored.");
             PmxBepuExtendedConstraint.ReportDifferences(definition, Report);
-            return nextJoint++;
+            return joints.Add(joint);
         }
 
         private void Build(JointSlot joint)
@@ -173,7 +209,7 @@ public sealed partial class MmdBepuPhysicsBackend
 
         public void RemoveJoint(int index)
         {
-            if (!joints.TryGetValue(index, out var joint)) throw new ArgumentOutOfRangeException(nameof(index));
+            var joint = joints.Get(index);
             RemoveConstraints(joint);
             joint.A.Joints.Remove(joint);
             joint.B.Joints.Remove(joint);
@@ -187,7 +223,14 @@ public sealed partial class MmdBepuPhysicsBackend
             restitution.Forget(slot.Handle);
             simulation.Bodies.Remove(slot.Handle);
             simulation.Shapes.RemoveAndDispose(slot.Shape, pool);
-            materials.Remove(slot.Handle.Value);
+            handles[slot.Handle.Value] = default;
+            if (slot.Handle.Value == handles.Count - 1)
+            {
+                int length = handles.Count - 1;
+                while (length > 0 && handles[length - 1].Body is null) length--;
+                handles.RemoveRange(length, handles.Count - length);
+                if (length <= handles.Capacity / 4) handles.TrimExcess();
+            }
             bodies.Remove(index);
         }
 
@@ -234,8 +277,10 @@ public sealed partial class MmdBepuPhysicsBackend
 
         public void Step(float seconds, Vector3 gravity)
         {
-            foreach (var slot in bodies.Values)
+            foreach (var entry in handles)
             {
+                var slot = entry.Body;
+                if (slot is null) continue;
                 var body = Reference(slot);
                 if (slot.TargetSeconds > 0)
                 {
@@ -260,8 +305,10 @@ public sealed partial class MmdBepuPhysicsBackend
             }
             restitution.BeginStep(seconds, gravity);
             simulation.Timestep(seconds);
-            foreach (var slot in bodies.Values)
+            foreach (var entry in handles)
             {
+                var slot = entry.Body;
+                if (slot is null) continue;
                 if (slot.TargetSeconds <= 0) continue;
                 slot.TargetSeconds = Math.Max(0, slot.TargetSeconds - seconds);
                 if (slot.TargetSeconds > 0) continue;

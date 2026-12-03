@@ -29,6 +29,21 @@ public sealed class SceneSharedPhysicsTests
     }
 
     [Fact]
+    public void PublishedActorBonesKeepTheirValuesAcrossLaterSharedStepsAndSeek()
+    {
+        var model = SharedPhysicsFixture.Model();
+        var (layout, a, b) = SharedPhysicsFixture.Layout(model);
+        using var session = SharedPhysicsFixture.Session(layout, a, b, model, new TrackingSharedBackend());
+        session.Advance(1d / 30, Token);
+        var published = session.GetBoneWorldMatrices(a.Id);
+        var original = published.ToArray();
+        for (int frame = 0; frame < 10; frame++) session.Advance(1d / 30, Token);
+        Assert.NotEqual(original[0], session.GetBoneWorldMatrices(a.Id)[0]);
+        session.Seek(0, Token);
+        Assert.Equal(original, published.ToArray());
+    }
+
+    [Fact]
     public void RemovingAndReplacingActorPreservesOtherBodyMomentumAndWorld()
     {
         var model = SharedPhysicsFixture.Model(); var (layout, a, b) = SharedPhysicsFixture.Layout(model);

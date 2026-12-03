@@ -96,3 +96,5 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools\perf\bench\Run-Matrix.
 - **GC（`play.gc.*`）**：窗口期内每帧托管分配字节，以及每百帧 Gen0 / Gen1 / Gen2 回收次数。
 - **冷/热打开与跳帧（`open.toFirstFrameMs` / `seek.ms`）**：从工程模型载入、会话/物理初始化、设备创建到首帧完成耗时；跳帧含 `Seek` + 物理稳定 + 渲染完成。
 - **导出（`export.run0` / `export.run1`）**：同进程连续两次真实 FFmpeg HEVC 软件编码导出的总耗时、平均帧率及跳过前 1/4 启动区间的稳态帧率。
+
+[物理步进计时](../step-timing/README.md)提供共享世界与后端固定步的独立耗时和调用线程分配统计。

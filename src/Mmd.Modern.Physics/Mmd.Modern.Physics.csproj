@@ -1,3 +1,4 @@
 <Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup><InternalsVisibleTo Include="Mmd.Modern.Application" /></ItemGroup>
   <ItemGroup><None Include="LICENSE.Saba.txt" CopyToOutputDirectory="PreserveNewest" /></ItemGroup>
 </Project>

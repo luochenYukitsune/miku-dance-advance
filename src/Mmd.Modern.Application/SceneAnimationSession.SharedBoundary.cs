@@ -54,6 +54,7 @@ public sealed partial class SceneAnimationSession
         {
             var sample = new SharedPhysicsActorSample(objectId, pose.BeforePhysicsBoneWorlds)
             {
+                ReflectionDestination = pose.ReflectionDestination,
                 Frozen = frozen, Impulses = applyImpulses ? pose.Impulses : [], DisabledBoneIndices = disabled,
             };
             PhysicalSlots[index] = Physical.Count;

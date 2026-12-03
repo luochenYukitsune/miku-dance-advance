@@ -9,7 +9,16 @@ namespace Mmd.Modern.Physics.Bepu;
 
 public sealed partial class MmdBepuPhysicsBackend
 {
-    private struct Contacts(Dictionary<int, PhysicsBodyDefinition> materials, RestitutionContacts restitution) : INarrowPhaseCallbacks
+    private readonly record struct ContactMaterial(ushort GroupBit, ushort Mask, float Friction, float Restitution)
+    {
+        // Bullet's stage uses static group 1, a mask excluding that group, friction 0.5 and no bounce.
+        internal static readonly ContactMaterial Ground = new(1 << 1, ushort.MaxValue ^ (1 << 1), .5f, 0);
+
+        internal ContactMaterial(PhysicsBodyDefinition body) : this((ushort)(1 << body.CollisionGroup),
+            body.CollisionMask, Math.Max(0, body.Friction), body.Restitution) { }
+    }
+
+    private struct Contacts(List<HandleSlot> handles, RestitutionContacts restitution) : INarrowPhaseCallbacks
     {
         private Simulation owner = null!;
         public void Initialize(Simulation simulation) => owner = simulation;
@@ -18,14 +27,9 @@ public sealed partial class MmdBepuPhysicsBackend
         public bool AllowContactGeneration(int workerIndex, CollidableReference a, CollidableReference b, ref float speculativeMargin)
         {
             if (a.Mobility != CollidableMobility.Dynamic && b.Mobility != CollidableMobility.Dynamic) return false;
-            // The native stage uses Bullet's default static filter: group bit 1, mask all except bit 1.
-            if (a.Mobility == CollidableMobility.Static || b.Mobility == CollidableMobility.Static)
-            {
-                var actor = materials[(a.Mobility == CollidableMobility.Static ? b : a).BodyHandle.Value];
-                const int staticGroup = 1;
-                return actor.CollisionGroup != staticGroup && (actor.CollisionMask & (1 << staticGroup)) != 0;
-            }
-            return PhysicsMath.ShouldCollide(materials[a.BodyHandle.Value], materials[b.BodyHandle.Value]);
+            var materialA = Material(a);
+            var materialB = Material(b);
+            return (materialA.Mask & materialB.GroupBit) != 0 && (materialB.Mask & materialA.GroupBit) != 0;
         }
 
         public bool ConfigureContactManifold<TManifold>(int workerIndex, CollidablePair pair, ref TManifold manifold,
@@ -35,18 +39,18 @@ public sealed partial class MmdBepuPhysicsBackend
             var b = Material(pair.B);
             pairMaterial = new PairMaterialProperties
             {
-                FrictionCoefficient = Math.Min(10, Math.Max(0, a?.Friction ?? .5f) * Math.Max(0, b?.Friction ?? .5f)),
+                FrictionCoefficient = Math.Min(10, a.Friction * b.Friction),
                 MaximumRecoveryVelocity = 10,
                 SpringSettings = new SpringSettings(60, 1)
             };
             // Bullet's stage uses the default static material with restitution zero.
-            float coefficient = (a?.Restitution ?? 0) * (b?.Restitution ?? 0);
+            float coefficient = a.Restitution * b.Restitution;
             if (coefficient > 0) restitution.Configure(owner, pair, ref manifold, coefficient, ref pairMaterial);
             return true;
         }
 
-        private PhysicsBodyDefinition? Material(CollidableReference collidable) => collidable.Mobility == CollidableMobility.Static
-            ? null : materials[collidable.BodyHandle.Value];
+        private ContactMaterial Material(CollidableReference collidable) => collidable.Mobility == CollidableMobility.Static
+            ? ContactMaterial.Ground : handles[collidable.BodyHandle.Value].Material;
 
         public bool AllowContactGeneration(int workerIndex, CollidablePair pair, int childIndexA, int childIndexB) => true;
         public bool ConfigureContactManifold(int workerIndex, CollidablePair pair, int childIndexA, int childIndexB,

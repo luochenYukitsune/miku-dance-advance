@@ -268,7 +268,7 @@ public sealed partial class PmmProjectPlayback
                 var preparation = controller.BeginSharedPhysicsSample(local, ik, morphs, disabled, sampleFrozen);
                 preparedWorlds[id] = preparation.BeforePhysicsBoneWorlds;
                 var input = new SharedPhysicsActorSample(SharedActorId(id), preparation.BeforePhysicsBoneWorlds)
-                    { DisabledBoneIndices = disabled, Frozen = frozen, Impulses = preparation.Impulses };
+                    { ReflectionDestination = preparation.ReflectionDestination, DisabledBoneIndices = disabled, Frozen = frozen, Impulses = preparation.Impulses };
                 pending.Add((id, preparation, input));
                 pendingById[id] = (preparation, input);
                 var world = PmmWorld(id);

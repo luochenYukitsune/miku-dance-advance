@@ -16,6 +16,7 @@ public sealed partial class CharacterAnimationController
     private sealed record DeferredRigidPose(double Frame, bool Ik, bool Morphs, PreparedMorphs Prepared,
         Matrix4x4[] Worlds, IReadOnlyList<Matrix4x4> PublishedWorldView);
     private DeferredRigidPose? deferredRigidPose;
+    private Matrix4x4[]? sharedReflectionBuffer;
     internal bool HasDeferredRigidPose => deferredRigidPose is not null;
     internal double? DeferredRigidPoseFrame => deferredRigidPose?.Frame;
 
@@ -193,7 +194,7 @@ public sealed partial class CharacterAnimationController
         CharacterPhysicsSample evaluation;
         using (PoseEvaluationMetrics.Measure("actor.prepare.bones"))
             evaluation = animator.BeginPhysicsSample(frame, options);
-        try { return new(this, frame, enableIk, enableMorphs, prepared, evaluation, evaluation.BeforePhysicsBoneWorldMatrices.ToArray(), driven, options.Morphs, canDeferPreview); }
+        try { return new(this, frame, enableIk, enableMorphs, prepared, evaluation, evaluation.BeforePhysicsSnapshot, driven, options.Morphs, canDeferPreview); }
         catch { evaluation.Dispose(); throw; }
     }
 
@@ -202,6 +203,12 @@ public sealed partial class CharacterAnimationController
         bool canDeferPreview) : IDisposable
     {
         private bool completed;
+        private Matrix4x4[]? reflectionBuffer;
+
+        // The evaluator consumes these matrices before the boundary releases this sample.
+        // A nested preparation borrows a separate buffer and public snapshots keep ownership.
+        internal Matrix4x4[]? ReflectionDestination => evaluation is null ? null : reflectionBuffer ??=
+            Interlocked.Exchange(ref owner.sharedReflectionBuffer, null) ?? new Matrix4x4[BeforePhysicsBoneWorlds.Length];
         public Matrix4x4[] BeforePhysicsBoneWorlds { get; } = before;
         public SceneVertex[] BeforePhysicsVertices() => owner.animator.SkinWorldPose(BeforePhysicsBoneWorlds, morphPose).Vertices;
         public CharacterBodyImpulse[] Impulses { get; } = CreateBodyImpulses(prepared.Channels.Impulses);
@@ -323,6 +330,11 @@ public sealed partial class CharacterAnimationController
             }
             finally { owner.sharedSoftRigidWorlds = previousRigids; }
         }
-        public void Dispose() => evaluation?.Dispose();
+        public void Dispose()
+        {
+            evaluation?.Dispose();
+            if (Interlocked.Exchange(ref reflectionBuffer, null) is { } returned)
+                Interlocked.CompareExchange(ref owner.sharedReflectionBuffer, returned, null);
+        }
     }
 }
