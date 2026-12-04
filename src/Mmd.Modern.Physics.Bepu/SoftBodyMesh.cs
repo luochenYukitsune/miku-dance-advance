@@ -99,6 +99,7 @@ internal sealed partial class SoftBodyMesh
             int passes = Settings.Iterations[1];
             for (int pass = 0; pass < passes; ++pass)
             {
+                if (boundary is ISoftBodyAnchorSolver anchors) anchors.SolveBeforeInternalConstraints(dt);
                 SolveInternal(dt);
                 MatchShape(allNodes, PerPass(Settings.Config[7], passes));
                 if (Clusters.Length > 0)

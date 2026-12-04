@@ -1,4 +1,5 @@
 using System.Numerics;
+using System.Runtime.InteropServices;
 using BepuPhysics;
 using BepuPhysics.Collidables;
 using BepuPhysics.CollisionDetection;
@@ -26,9 +27,10 @@ public sealed partial class MmdBepuPhysicsBackend
                 _ => definition.Size.X
             } : -1f;
         public bool Frozen;
+        public bool HasSoftNearThisStep;
         public bool FollowsAnimation => Frozen || Definition.Mode == PhysicsBodyMode.Kinematic;
         public bool Immovable => FollowsAnimation || Definition.Mass == 0;
-        public RigidPose Target;
+        public RigidPose Target, PreviousSoftPose;
         public float TargetSeconds;
         public float DampingSeconds, LinearDecay, AngularDecay;
     }
@@ -91,7 +93,7 @@ public sealed partial class MmdBepuPhysicsBackend
         private readonly PublicSlots<BodySlot> bodies = new();
         private readonly PublicSlots<JointSlot> joints = new();
         private readonly List<HandleSlot> handles = [];
-        private readonly List<string> messages = ["PMX rigid bodies and joints of types 0 through 5 are supported. Independent soft bodies use a separate solver. Select Bullet for coupled soft bodies."];
+        private readonly List<string> messages = ["PMX rigid bodies and joints of types 0 through 5 are supported. Independent and coupled soft bodies use the managed PMX soft solver."];
         public IReadOnlyList<string> Diagnostics { get; }
 
         public World(float? groundY)
@@ -123,6 +125,18 @@ public sealed partial class MmdBepuPhysicsBackend
                 pool.Clear();
                 throw;
             }
+        }
+
+        public ReadOnlySpan<HandleSlot> BodyHandles => CollectionsMarshal.AsSpan(handles);
+
+        public void CaptureSoftPoses()
+        {
+            foreach (var entry in handles)
+                if (entry.Body is { } body)
+                {
+                    body.PreviousSoftPose = Reference(body).Pose;
+                    body.HasSoftNearThisStep = false;
+                }
         }
 
         public BodySlot BodyAt(int index) => bodies.Get(index);

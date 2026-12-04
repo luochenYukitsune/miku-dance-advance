@@ -5,23 +5,28 @@ namespace Mmd.Modern.Physics.Bepu;
 
 /// <summary>A BEPU 2.4 rigid-body world for PMX characters. The session owns animation sampling
 /// and bone reflection, including position alignment for PMX mode 2.</summary>
-public sealed partial class MmdBepuPhysicsBackend : ICharacterPhysicsMutableBackend, ICharacterPhysicsJointPullBackend
+public sealed partial class MmdBepuPhysicsBackend : ICharacterPhysicsMutableBackend, ICharacterPhysicsJointPullBackend, ICharacterSoftBodyProvider
 {
     private World? world;
     private Vector3 gravity;
     private readonly float? groundY;
-    private bool disposed;
+    private bool disposed, coupledStepFailed;
+    private readonly List<SoftBinding> softBindings = [];
 
     public string Name => "MMD BEPU 2.4.0 (experimental)";
     public bool SupportsConcurrentIndependentWorlds => true;
+    public bool SupportsCoupledSoftBodies { get; }
     public IReadOnlyList<string> Diagnostics => world?.Diagnostics ?? Array.Empty<string>();
 
-    public MmdBepuPhysicsBackend(Vector3? gravity = null, float? groundY = 0)
+    public MmdBepuPhysicsBackend(Vector3? gravity, float? groundY) : this(gravity, groundY, false) { }
+
+    public MmdBepuPhysicsBackend(Vector3? gravity = null, float? groundY = 0, bool coupledSoftBodies = false)
     {
         this.gravity = gravity ?? new Vector3(0, -98, 0);
         if (!Finite(this.gravity)) throw new ArgumentOutOfRangeException(nameof(gravity));
         if (groundY is float height && !float.IsFinite(height)) throw new ArgumentOutOfRangeException(nameof(groundY));
         this.groundY = groundY;
+        SupportsCoupledSoftBodies = coupledSoftBodies;
     }
 
     public void Initialize(CharacterPhysicsDefinition definition, ReadOnlySpan<Matrix4x4> bodyWorldTransforms)
@@ -45,7 +50,9 @@ public sealed partial class MmdBepuPhysicsBackend : ICharacterPhysicsMutableBack
             throw;
         }
         var previous = world;
+        InvalidateBindings();
         world = candidate;
+        coupledStepFailed = false;
         previous?.Dispose();
     }
 
@@ -73,7 +80,13 @@ public sealed partial class MmdBepuPhysicsBackend : ICharacterPhysicsMutableBack
         return current.AddJoint(joint, localFrameA, localFrameB);
     }
 
-    public void RemoveBody(int bodyIndex) => RequireWorld().RemoveBody(bodyIndex);
+    public void RemoveBody(int bodyIndex)
+    {
+        var current = RequireWorld();
+        foreach (var binding in softBindings)
+            if (binding.ReferencesSlot(bodyIndex)) throw new InvalidOperationException("Release the soft binding before removing its rigid slot.");
+        current.RemoveBody(bodyIndex);
+    }
     public void RemoveJoint(int jointIndex) => RequireWorld().RemoveJoint(jointIndex);
     public void ResetBody(int bodyIndex, Matrix4x4 worldTransform) => RequireWorld().ResetBody(bodyIndex, ToPose(worldTransform));
     public void SetBodyKinematic(int bodyIndex, bool kinematic) => RequireWorld().SetBodyKinematic(bodyIndex, kinematic);
@@ -122,7 +135,8 @@ public sealed partial class MmdBepuPhysicsBackend : ICharacterPhysicsMutableBack
         var current = RequireWorld();
         if (!float.IsFinite(stepSeconds) || stepSeconds <= 0 || stepSeconds > 1f / 15 || !float.IsFinite(1f / stepSeconds))
             throw new ArgumentOutOfRangeException(nameof(stepSeconds));
-        current.Step(stepSeconds, gravity);
+        if (softBindings.Count == 0) current.Step(stepSeconds, gravity);
+        else StepCoupled(current, stepSeconds);
     }
 
     public void ValidateJointPullSupport() => ObjectDisposedException.ThrowIf(disposed, this);
@@ -146,6 +160,7 @@ public sealed partial class MmdBepuPhysicsBackend : ICharacterPhysicsMutableBack
     private World RequireWorld()
     {
         ObjectDisposedException.ThrowIf(disposed, this);
+        if (coupledStepFailed) throw new InvalidOperationException("Reinitialize the coupled world after a failed numerical step.");
         return world ?? throw new InvalidOperationException("Physics is not initialized.");
     }
 
@@ -160,6 +175,7 @@ public sealed partial class MmdBepuPhysicsBackend : ICharacterPhysicsMutableBack
     public void Dispose()
     {
         if (disposed) return;
+        InvalidateBindings();
         disposed = true;
         world?.Dispose();
         world = null;

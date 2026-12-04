@@ -37,6 +37,8 @@ public sealed class ProjectPhysicsRuntimeTests
             Assert.Equal(expectedType, backend.GetType());
             if (backend is BulletCharacterPhysicsBackend bullet)
                 Assert.Equal(coupled, bullet.SupportsCoupledSoftBodies);
+            else if (backend is MmdBepuPhysicsBackend managed)
+                Assert.Equal(coupled, managed.SupportsCoupledSoftBodies);
             else
                 Assert.False(backend is ICharacterSoftBodyProvider);
         }
