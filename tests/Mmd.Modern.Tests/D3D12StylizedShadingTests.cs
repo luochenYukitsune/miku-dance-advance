@@ -11,7 +11,7 @@ namespace Mmd.Modern.Tests;
 /// 投影阴影不进入风格化颜色，材质类型按名字猜测且手动标记优先。</summary>
 public sealed class D3D12StylizedShadingTests
 {
-    private static readonly string[] Presets = ["mmd", "genshin", "star-rail", "wuthering-waves", "endfield"];
+    private static readonly string[] Presets = ["mmd", "star-rail", "wuthering-waves", "endfield"];
 
     [Theory]
     [InlineData("顏", D3D12CharacterMaterialRole.Face)]
@@ -43,7 +43,7 @@ public sealed class D3D12StylizedShadingTests
     public void CatalogGivesEachFamilyDistinctParametersAndMmdNone()
     {
         Assert.Null(TestStylePlugins.AllPresetCatalog.Find("mmd").DefaultStylizedShading);
-        string[] families = ["genshin", "star-rail", "wuthering-waves", "endfield"];
+        string[] families = ["star-rail", "wuthering-waves", "endfield"];
         var bodies = families.Select(family => D3D12StylizedShadingCatalog.ResolveForRole(
             TestStylePlugins.AllPresetCatalog.Find(family).DefaultStylizedShading, D3D12CharacterMaterialRole.Body)!).ToArray();
         foreach (var body in bodies) body.Validate();
@@ -63,7 +63,7 @@ public sealed class D3D12StylizedShadingTests
     public void ExplicitRolesWinOverNameGuessesAndGuessingCanBeDisabled()
     {
         var frame = Frame("顏");
-        var binding = Binding("genshin");
+        var binding = Binding("star-rail");
         var presets = TestStylePlugins.AllPresetCatalog;
         var views = TestStylePlugins.AllViewCatalog;
         var guessed = D3D12ViewRenderingStyles.Resolve(frame, presets, [binding], styleCatalog: views);
@@ -110,7 +110,6 @@ public sealed class D3D12StylizedShadingTests
     }
 
     [Theory, Trait("Category", "Gpu")]
-    [InlineData("genshin")]
     [InlineData("star-rail")]
     [InlineData("wuthering-waves")]
     [InlineData("endfield")]

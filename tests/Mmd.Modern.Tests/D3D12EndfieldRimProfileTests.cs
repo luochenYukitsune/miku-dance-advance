@@ -65,7 +65,6 @@ public sealed class D3D12EndfieldRimProfileTests
 
     [Theory]
     [InlineData("mmd")]
-    [InlineData("genshin")]
     [InlineData("star-rail")]
     [InlineData("wuthering-waves")]
     [InlineData("endfield")]
@@ -161,7 +160,6 @@ public sealed class D3D12EndfieldRimProfileTests
 
     [Theory]
     [InlineData("mmd")]
-    [InlineData("genshin")]
     [InlineData("star-rail")]
     public void ActiveComposedPayloadCannotBypassSelectedPipelinePreflight(string pipeline)
     {

@@ -33,9 +33,9 @@ public sealed class D3D12EndfieldHairViewTests
         D3D12ViewPluginMaterialBinding[] all =
         [
             detached[0],
-            TestStylePlugins.Bind(id, 1, TestStylePlugins.FaceSdf("genshin", 3, 1, trackingMode: StyleBoneTrackingMode.SelectedBone,
+            TestStylePlugins.Bind(id, 1, TestStylePlugins.FaceSdf("endfield", 3, 1, "EndfieldRgbCmM", trackingMode: StyleBoneTrackingMode.SelectedBone,
                 boneName: "4", localForward: -Vector3.UnitZ, localUp: Vector3.UnitX)),
-            TestStylePlugins.Bind(id, 2, TestStylePlugins.GenshinHair(3)),
+            TestStylePlugins.Bind(id, 2, TestStylePlugins.StarMcHair("wuthering-waves", 3, 5)),
             TestStylePlugins.Bind(id, 3, TestStylePlugins.StarMcHair("star-rail", 4, 5)),
         ];
         D3D12ViewCharacterMaterial[] charMats =
@@ -118,7 +118,7 @@ public sealed class D3D12EndfieldHairViewTests
         Assert.NotNull(Resolve(captured, zeroBindings, zeroChars).SurfaceStyles.CharacterMaterials[0].PluginDraw);
     }
 
-    [Theory, InlineData("mmd"), InlineData("genshin"), InlineData("star-rail"), InlineData("wuthering-waves")]
+    [Theory, InlineData("mmd"), InlineData("star-rail"), InlineData("wuthering-waves")]
     public void DormantLocalConfigurationNeedsNeitherSeedNorMaskAndNeverChangesSelection(string preset)
     {
         var layout = new SceneCompositionEditor(); var item = layout.Add("ordinary", SourcePath, ModelRole.Character, Source(seeds: false));

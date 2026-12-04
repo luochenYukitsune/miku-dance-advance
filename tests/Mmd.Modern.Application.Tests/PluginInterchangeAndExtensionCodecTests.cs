@@ -171,8 +171,8 @@ public sealed class PluginInterchangeAndExtensionCodecTests : IDisposable
     {
         var styleGlobals = new PmaStyleGlobalParametersDocument(new Dictionary<string, PmaPluginParameterBag>
         {
-            ["genshin"] = new PmaPluginParameterBag(
-                "genshin",
+            ["star-rail"] = new PmaPluginParameterBag(
+                "star-rail",
                 "global",
                 NumberValues: new Dictionary<string, double> { ["rimScale"] = 1.25 },
                 BoolValues: new Dictionary<string, bool> { ["useHairHighlight"] = true },
@@ -193,7 +193,7 @@ public sealed class PluginInterchangeAndExtensionCodecTests : IDisposable
         var decodedPost = PmaPluginExtensionCodecs.DecodePostProcessStack(postJson);
         var decodedSky = PmaPluginExtensionCodecs.DecodeSkyEnvironment(skyJson);
 
-        Assert.Equal(1.25, decodedGlobals.Styles["genshin"].NumberValues!["rimScale"]);
+        Assert.Equal(1.25, decodedGlobals.Styles["star-rail"].NumberValues!["rimScale"]);
         Assert.Equal(2, decodedPost.Entries.Count);
         Assert.Equal("demo.vignette", decodedPost.Entries[0].EffectId);
         Assert.True(decodedSky.Enabled);
@@ -228,7 +228,7 @@ public sealed class PluginInterchangeAndExtensionCodecTests : IDisposable
         var rGlobals = PmaPluginExtensionCodecs.DecodeStyleGlobalParameters(restored.OptionalExtensions[PmaProjectStore.StyleGlobalParametersExtensionName]);
         var rPost = PmaPluginExtensionCodecs.DecodePostProcessStack(restored.OptionalExtensions[PmaProjectStore.PostProcessStackExtensionName]);
         var rSky = PmaPluginExtensionCodecs.DecodeSkyEnvironment(restored.OptionalExtensions[PmaProjectStore.SkyEnvironmentExtensionName]);
-        Assert.Equal(1.25, rGlobals.Styles["genshin"].NumberValues!["rimScale"]);
+        Assert.Equal(1.25, rGlobals.Styles["star-rail"].NumberValues!["rimScale"]);
         Assert.Equal("demo.grain", rPost.Entries[1].EffectId);
         Assert.False(rPost.Entries[1].Enabled);
         Assert.Equal("demo.studio-sky", rSky.EnvironmentId);
@@ -242,11 +242,11 @@ public sealed class PluginInterchangeAndExtensionCodecTests : IDisposable
 
         project.Edit(edit =>
         {
-            edit.SetDefaultRenderingStyle(new RenderingPresetReference("genshin"));
+            edit.SetDefaultRenderingStyle(new RenderingPresetReference("star-rail"));
             edit.Composition.SetObjectMetadata(modelId, "RenamedActor", ModelRole.Character);
         }, Token);
 
-        Assert.Equal("genshin", project.RenderingStyles.DefaultStyle.StableId);
+        Assert.Equal("star-rail", project.RenderingStyles.DefaultStyle.StableId);
         Assert.Equal("RenamedActor", project.Objects[0].Name);
 
         Assert.True(project.Undo(Token));

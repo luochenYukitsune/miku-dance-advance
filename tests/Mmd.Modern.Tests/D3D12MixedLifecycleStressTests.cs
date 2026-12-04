@@ -143,9 +143,9 @@ public sealed class D3D12MixedLifecycleStressTests
         var gi = new RayGiOptions(mode, Strength: .5f, SamplesPerPixel: 1, Seed: 31,
             MaxRayDistance: 50, RayEpsilon: .001f, Composition: RayGiComposition.ToonPalette,
             Denoiser: RayGiDenoiser.TemporalSpatial);
-        string[] familyIds = ["mmd", "genshin", "star-rail", "wuthering-waves", "endfield"];
-        string familyId = familyIds[step % 5];
+        string[] familyIds = ["mmd", "star-rail", "wuthering-waves", "endfield"];
+        string familyId = familyIds[step % 4];
         var styles = new D3D12SurfaceStyleMap([familyId, "mmd"], null, TestStylePlugins.AllPresetCatalog);
-        return (frame, step / 5 % 2 == 0 ? 49 : 61, step / 5 % 2 == 0 ? 37 : 43, gi, styles);
+        return (frame, step / 4 % 2 == 0 ? 49 : 61, step / 4 % 2 == 0 ? 37 : 43, gi, styles);
     }
 }

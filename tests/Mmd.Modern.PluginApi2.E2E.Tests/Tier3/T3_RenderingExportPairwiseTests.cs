@@ -527,14 +527,13 @@ public sealed class T3_RenderingGpuPairwiseTests
     }
 
     [Fact, Trait("Category", "Gpu")]
-    public async Task T3_15_AllFourBundledAndCustomStylePluginsRenderAndRespondToGlobalParamsInD3D12()
+    public async Task T3_15_AllThreeBundledAndCustomStylePluginsRenderAndRespondToGlobalParamsInD3D12()
     {
-        // F16 + F5: All 4 bundled style plugins + Mda.CustomStylePlugin render in D3D12 and respond to StyleGlobalParameters.
+        // F16 + F5: All 3 bundled style plugins + Mda.CustomStylePlugin render in D3D12 and respond to StyleGlobalParameters.
         using var scope = new E2ETempScope();
         string pluginsRoot = scope.Subdir("Plugins");
         string[] bundledIds =
         [
-            "mda.style.genshin",
             "mda.style.star-rail",
             "mda.style.wuthering-waves",
             "mda.style.endfield"
@@ -555,7 +554,7 @@ public sealed class T3_RenderingGpuPairwiseTests
         await host.InitializeAsync(Token);
 
         var styles = host.Styles.SelectMany(static p => p.Value.GetStyles()).ToList();
-        Assert.Equal(5, styles.Count);
+        Assert.Equal(4, styles.Count);
 
         const int width = 128, height = 96;
         var scene = D3D12GpuHarness.CreateSphereScene();
@@ -632,7 +631,7 @@ public sealed class T3_RenderingGpuPairwiseTests
 
             D3D12GpuHarness.AssertPixelsDiffer(defaultPixels, tunedPixels, minMeanAbsDiff: 0.25);
         }
-        Assert.True(globalParamStyleCount >= 3);
+        Assert.True(globalParamStyleCount >= 2);
     }
 
     [Fact, Trait("Category", "Gpu")]

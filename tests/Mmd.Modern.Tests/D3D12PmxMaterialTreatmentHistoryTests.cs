@@ -11,7 +11,6 @@ public sealed class D3D12PmxMaterialTreatmentHistoryTests
     private const int Width = 96, Height = 72;
 
     [Theory, Trait("Category", "Gpu")]
-    [InlineData(T8cTestHelpers.GenshinStyleId)]
     [InlineData(T8cTestHelpers.StarRailStyleId)]
     [InlineData(T8cTestHelpers.WutheringStyleId)]
     [InlineData(T8cTestHelpers.EndfieldStyleId)]
@@ -65,7 +64,6 @@ public sealed class D3D12PmxMaterialTreatmentHistoryTests
     }
 
     [Theory, Trait("Category", "Gpu")]
-    [InlineData(T8cTestHelpers.GenshinStyleId)]
     [InlineData(T8cTestHelpers.StarRailStyleId)]
     [InlineData(T8cTestHelpers.WutheringStyleId)]
     [InlineData(T8cTestHelpers.EndfieldStyleId)]

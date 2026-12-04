@@ -122,7 +122,6 @@ public sealed class T1_F08_IsolationGpuBaselineTests
         string pluginsRoot = scope.Subdir("StagedPlugins");
         string[] bundledIds =
         [
-            "mda.style.genshin",
             "mda.style.star-rail",
             "mda.style.wuthering-waves",
             "mda.style.endfield"
@@ -139,7 +138,7 @@ public sealed class T1_F08_IsolationGpuBaselineTests
             defaultEnabledPluginIds: pluginIds,
             settingsDirectory: scope.Subdir("PluginSettings"));
         await pluginService.InitializeAsync(Token);
-        Assert.Equal(5, pluginService.Manager.Plugins.Count);
+        Assert.Equal(4, pluginService.Manager.Plugins.Count);
         Assert.NotEmpty(pluginService.Styles);
 
         const int width = 128, height = 96;

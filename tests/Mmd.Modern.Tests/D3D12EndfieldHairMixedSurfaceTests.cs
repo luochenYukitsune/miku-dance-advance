@@ -32,8 +32,8 @@ public sealed class D3D12EndfieldHairMixedSurfaceTests
             camera:new(new(0,0,-5),Vector3.Zero,Vector3.UnitY,2,.1f,20),lightDirection:-Vector3.UnitZ,
             rawRadialSeeds:new(Enumerable.Repeat(Vector3.UnitY,vertices.Count).ToArray()));
         var frame=Create(scene,Enumerable.Repeat(new OriginalStyleMaterialBinding(new(.2f),DoubleSided:true),count).ToArray());
-        string[] families=["endfield","mmd","genshin",
-            "endfield","genshin","star-rail",
+        string[] families=["endfield","mmd","endfield",
+            "endfield","star-rail","star-rail",
             "wuthering-waves","endfield"];
         D3D12CharacterMaterialStyle[] roles=[new(D3D12CharacterMaterialRole.Hair),new(),
             new(D3D12CharacterMaterialRole.Face),
@@ -41,9 +41,9 @@ public sealed class D3D12EndfieldHairMixedSurfaceTests
             new(D3D12CharacterMaterialRole.Hair),new(D3D12CharacterMaterialRole.Hair),new()];
         IReadOnlyList<StyleMaterialBindingData>?[] beforeBindings=[
             null, null,
-            [TestStylePlugins.FaceSdf("genshin",2,3,"GenshinSoftFace",worldForward:-Vector3.UnitZ,worldRight:Vector3.UnitX)],
+            [TestStylePlugins.FaceSdf("endfield",2,3,"EndfieldRgbCmM",worldForward:-Vector3.UnitZ,worldRight:Vector3.UnitX)],
             null,
-            [TestStylePlugins.GenshinHair(0)],
+            [TestStylePlugins.StarMcHair("star-rail",0,1)],
             [TestStylePlugins.StarMcHair("star-rail",0,1)],
             [TestStylePlugins.StarMcHair("wuthering-waves",0,1)],
             null];

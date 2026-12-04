@@ -12,18 +12,18 @@ namespace Mmd.Modern.Tests;
 public sealed class D3D12DefaultStyleTests
 {
     [Fact]
-    public void BuiltInMmdInheritsMaterialParametersWhileTheFourOptInFamiliesKeepTheirOwnDefaults()
+    public void BuiltInMmdInheritsMaterialParametersWhileTheThreeOptInFamiliesKeepTheirOwnDefaults()
     {
         var builtIn = D3D12StylePresetCatalog.BuiltIn;
         Assert.Single(builtIn.List());
         var mmd = builtIn.Find("mmd").Definition!;
         Assert.Null(mmd.CharacterOutlineStyle);
         Assert.Null(mmd.CharacterToonResponse);
-        foreach (string id in new[] { "genshin", "star-rail", "wuthering-waves", "endfield" })
+        foreach (string id in new[] { "star-rail", "wuthering-waves", "endfield" })
             Assert.Equal(D3D12StylePresetStatus.Missing, builtIn.Find(id).Status);
 
         var catalog = TestStylePlugins.AllPresetCatalog;
-        foreach (string id in new[] { "genshin", "star-rail", "wuthering-waves", "endfield" })
+        foreach (string id in new[] { "star-rail", "wuthering-waves", "endfield" })
         {
             var selected = catalog.Find(id).Definition!;
             Assert.Equal(new CharacterOutlineStyle(), selected.CharacterOutlineStyle);
@@ -60,7 +60,6 @@ public sealed class D3D12DefaultStyleTests
     }
 
     [Theory]
-    [InlineData(RenderingStyleId.Genshin, "genshin")]
     [InlineData(RenderingStyleId.StarRail, "star-rail")]
     [InlineData(RenderingStyleId.WutheringWaves, "wuthering-waves")]
     [InlineData(RenderingStyleId.Endfield, "endfield")]
@@ -114,12 +113,12 @@ public sealed class D3D12DefaultStyleTests
     }
 
     [Fact]
-    public void AbsentViewMetadataUsesTheUnmodifiedMmdSurfaceEvenWithAllFourFamiliesAvailable()
+    public void AbsentViewMetadataUsesTheUnmodifiedMmdSurfaceEvenWithAllThreeFamiliesAvailable()
     {
         var source = Frame();
         var catalog = TestStylePlugins.AllPresetCatalog;
         Assert.Single(D3D12StylePresetCatalog.BuiltIn.List());
-        Assert.Equal(5, catalog.List().Count);
+        Assert.Equal(4, catalog.List().Count);
         Assert.All(catalog.List(), entry => Assert.True(entry.IsAvailable));
 
         var resolved = D3D12ViewRenderingStyles.Resolve(source, catalog, [], styleCatalog: TestStylePlugins.AllViewCatalog);

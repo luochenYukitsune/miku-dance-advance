@@ -127,11 +127,8 @@ public sealed class D3D12StarMcHairBindingTests
             Assert.False(combinedBody.IsValid);
         }
 
-        foreach (var other in new[] { T8cTestHelpers.GenshinStyleId, T8cTestHelpers.EndfieldStyleId })
-        {
-            Assert.False(T8cTestHelpers.ValidateMaterialBinding(other, T8cTestHelpers.StarMcHairBinding(T8cTestHelpers.StarRailStyleId, 0, 1), D3D12CharacterMaterialRole.Hair).IsValid);
-            Assert.False(T8cTestHelpers.ValidateMaterialBinding(other, T8cTestHelpers.StarMcHairBinding(other, 0, 1), D3D12CharacterMaterialRole.Hair).IsValid);
-        }
+        Assert.False(T8cTestHelpers.ValidateMaterialBinding(T8cTestHelpers.EndfieldStyleId, T8cTestHelpers.StarMcHairBinding(T8cTestHelpers.StarRailStyleId, 0, 1), D3D12CharacterMaterialRole.Hair).IsValid);
+        Assert.False(T8cTestHelpers.ValidateMaterialBinding(T8cTestHelpers.EndfieldStyleId, T8cTestHelpers.StarMcHairBinding(T8cTestHelpers.EndfieldStyleId, 0, 1), D3D12CharacterMaterialRole.Hair).IsValid);
 
         Assert.Throws<NotSupportedException>(() => T8cTestHelpers.CreateDirectMap(
             [T8cTestHelpers.MmdStyleId],
@@ -160,7 +157,6 @@ public sealed class D3D12StarMcHairBindingTests
 
     [Theory]
     [InlineData(T8cTestHelpers.MmdStyleId)]
-    [InlineData(T8cTestHelpers.GenshinStyleId)]
     [InlineData(T8cTestHelpers.StarRailStyleId)]
     [InlineData(T8cTestHelpers.WutheringStyleId)]
     [InlineData(T8cTestHelpers.EndfieldStyleId)]
@@ -243,13 +239,13 @@ public sealed class D3D12StarMcHairBindingTests
     }
 
     [Fact]
-    public void MixedFaceGenshinHairAndBothNewHairFamiliesKeepIndependentDetachedInputs()
+    public void MixedFaceEndfieldHairAndBothNewHairFamiliesKeepIndependentDetachedInputs()
     {
         var map = T8cTestHelpers.CreateDirectMap(
-            [T8cTestHelpers.StarRailStyleId, T8cTestHelpers.GenshinStyleId, T8cTestHelpers.StarRailStyleId, T8cTestHelpers.WutheringStyleId, T8cTestHelpers.MmdStyleId],
+            [T8cTestHelpers.StarRailStyleId, T8cTestHelpers.EndfieldStyleId, T8cTestHelpers.StarRailStyleId, T8cTestHelpers.WutheringStyleId, T8cTestHelpers.MmdStyleId],
             [
                 T8cTestHelpers.MaterialWithBinding(T8cTestHelpers.StarRailStyleId, T8cTestHelpers.FaceSdfBinding(T8cTestHelpers.StarRailStyleId, 0), D3D12CharacterMaterialRole.Face),
-                T8cTestHelpers.MaterialWithBinding(T8cTestHelpers.GenshinStyleId, TestStylePlugins.GenshinHair(1), D3D12CharacterMaterialRole.Hair),
+                T8cTestHelpers.MaterialWithBinding(T8cTestHelpers.EndfieldStyleId, T8cTestHelpers.EndfieldHairBinding(1, Vector3.One), D3D12CharacterMaterialRole.Hair),
                 T8cTestHelpers.MaterialWithBinding(T8cTestHelpers.StarRailStyleId, T8cTestHelpers.StarMcHairBinding(T8cTestHelpers.StarRailStyleId, 2, 3), D3D12CharacterMaterialRole.Hair),
                 T8cTestHelpers.MaterialWithBinding(T8cTestHelpers.WutheringStyleId, T8cTestHelpers.StarMcHairBinding(T8cTestHelpers.WutheringStyleId, 4, 5, "Alpha"), D3D12CharacterMaterialRole.Hair),
                 new(),

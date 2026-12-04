@@ -30,13 +30,13 @@ public sealed class D3D12StarRailHistoryTests
         var gi = Gi();
         var mmd = Map(T8cTestHelpers.MmdStyleId);
         var starRail = Map(T8cTestHelpers.StarRailStyleId);
-        var genshin = Map(T8cTestHelpers.GenshinStyleId);
+        var wuthering = Map(T8cTestHelpers.WutheringStyleId);
 
         Render(mmd, 1, "FirstFrame", "FirstFrame");
         Render(starRail, 1, "ExplicitReset", "ExplicitRequest");
         Render(T8cTestHelpers.CreateDirectMap(starRail.StyleIds, starRail.CharacterMaterials), 2, "None", "None");
-        Render(genshin, 1, "ExplicitReset", "ExplicitRequest");
-        Render(T8cTestHelpers.CreateDirectMap(genshin.StyleIds, genshin.CharacterMaterials), 2, "None", "None");
+        Render(wuthering, 1, "ExplicitReset", "ExplicitRequest");
+        Render(T8cTestHelpers.CreateDirectMap(wuthering.StyleIds, wuthering.CharacterMaterials), 2, "None", "None");
         Render(starRail, 1, "ExplicitReset", "ExplicitRequest");
         Render(starRail, 2, "None", "None");
 
@@ -52,8 +52,8 @@ public sealed class D3D12StarRailHistoryTests
         long submitted = session.Runtime.Submissions;
         long readbacks = session.Runtime.Readbacks;
         Assert.Throws<OperationCanceledException>(() => session.RenderForPresent(frame, Width, Height, gi,
-            (_, _) => throw new OperationCanceledException("Abort a pending Genshin family before submission."),
-            temporalUpscaling: temporal, surfaceStyles: genshin));
+            (_, _) => throw new OperationCanceledException("Abort a pending WutheringWaves family before submission."),
+            temporalUpscaling: temporal, surfaceStyles: wuthering));
         Assert.Equal(submitted, session.Runtime.Submissions);
         Assert.False(session.Runtime.IsRecording);
         // GI retains its last committed StarRail samples. FSR correctly repairs its
@@ -64,7 +64,7 @@ public sealed class D3D12StarRailHistoryTests
         // All shader families and the post-abort context have now been exercised.
         // Repeated family switches may clear histories, but must not grow the cache.
         var warm = session.Statistics!;
-        foreach (var selected in new[] { mmd, starRail, genshin, starRail, mmd, starRail })
+        foreach (var selected in new[] { mmd, starRail, wuthering, starRail, mmd, starRail })
         {
             Render(selected, 1, "ExplicitReset", "ExplicitRequest");
             Render(selected, 2, "None", "None");
@@ -102,10 +102,10 @@ public sealed class D3D12StarRailHistoryTests
         RequireSoftwareGi(session);
         var frame = Frame();
         var gi = Gi();
-        var genshin = Map(T8cTestHelpers.GenshinStyleId);
+        var wuthering = Map(T8cTestHelpers.WutheringStyleId);
         var starRail = Map(T8cTestHelpers.StarRailStyleId, .35f, .35f);
-        using (session.Render(frame, Width, Height, gi, surfaceStyles: genshin)) { }
-        using (session.Render(frame, Width, Height, gi, surfaceStyles: genshin)) { }
+        using (session.Render(frame, Width, Height, gi, surfaceStyles: wuthering)) { }
+        using (session.Render(frame, Width, Height, gi, surfaceStyles: wuthering)) { }
         Assert.Equal(2UL, session.RayGiStatistics!.TemporalHistoryFrames);
         long submitted = session.Runtime.Submissions, readbacks = session.Runtime.Readbacks;
         Assert.Throws<OperationCanceledException>(() => session.RenderForPresent(frame, Width, Height, gi,
@@ -113,7 +113,7 @@ public sealed class D3D12StarRailHistoryTests
             surfaceStyles: starRail));
         Assert.Equal(submitted, session.Runtime.Submissions);
         Assert.False(session.Runtime.IsRecording);
-        using (var retained = session.Render(frame, Width, Height, gi, surfaceStyles: genshin))
+        using (var retained = session.Render(frame, Width, Height, gi, surfaceStyles: wuthering))
         {
             Assert.Equal(0, retained.Statistics.ReadbackCount);
             Assert.Equal(3UL, session.RayGiStatistics!.TemporalHistoryFrames);

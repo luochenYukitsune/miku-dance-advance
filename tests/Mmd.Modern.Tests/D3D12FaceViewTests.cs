@@ -80,13 +80,13 @@ public sealed class D3D12FaceViewTests
         Assert.Equal(1f, face.SurfaceStyles.EffectiveNormalShadeStrength(1));
         Assert.True(D3D12SurfaceStyleMap.Equivalent(plain.SurfaceStyles, face.SurfaceStyles));
         Assert.Empty(face.Diagnostics);
-        var genshin = binding with { Preset = new("genshin") };
-        var genshinBody = D3D12ViewRenderingStyles.Resolve(scene, Catalog, [genshin], styleCatalog: ViewCatalog);
-        var unusedBodySetting = D3D12ViewRenderingStyles.Resolve(scene, Catalog, [genshin],
+        var wuthering = binding with { Preset = new("wuthering-waves") };
+        var wutheringBody = D3D12ViewRenderingStyles.Resolve(scene, Catalog, [wuthering], styleCatalog: ViewCatalog);
+        var unusedBodySetting = D3D12ViewRenderingStyles.Resolve(scene, Catalog, [wuthering],
             [new(binding.ObjectId, 1, D3D12CharacterMaterialRole.Body, FaceNormalShadeStrength: .1f)],
             styleCatalog: ViewCatalog);
         Assert.Equal(1f, unusedBodySetting.SurfaceStyles.EffectiveNormalShadeStrength(1));
-        Assert.True(D3D12SurfaceStyleMap.Equivalent(genshinBody.SurfaceStyles, unusedBodySetting.SurfaceStyles));
+        Assert.True(D3D12SurfaceStyleMap.Equivalent(wutheringBody.SurfaceStyles, unusedBodySetting.SurfaceStyles));
         var legacy = D3D12ViewRenderingStyles.Resolve(scene, Catalog, [], styleCatalog: ViewCatalog);
         Assert.Same(scene, legacy.Scene);
         Assert.Empty(legacy.Diagnostics);
@@ -225,7 +225,7 @@ public sealed class D3D12FaceViewTests
         finally { DestroyWindow(window); }
     }
 
-    private static SceneRenderingStyleBinding Binding(int start, int count, string id = "genshin")
+    private static SceneRenderingStyleBinding Binding(int start, int count, string id = "wuthering-waves")
         => new(Guid.NewGuid(), new(id), ModelRole.Character, start, count, true);
 
     private static OriginalFrameScene Frame()
