@@ -12,7 +12,6 @@ internal static class EditorBundledPluginsProbe
 {
     private static readonly (string PluginId, string StyleId)[] DefaultExpected =
     [
-        ("mda.style.genshin", "genshin"),
         ("mda.style.star-rail", "star-rail"),
         ("mda.style.wuthering-waves", "wuthering-waves"),
         ("mda.style.endfield", "endfield")

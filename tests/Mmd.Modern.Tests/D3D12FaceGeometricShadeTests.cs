@@ -10,10 +10,10 @@ public sealed class D3D12FaceGeometricShadeTests
 {
     private const int Width = 129, Height = 97;
     private static readonly string[] Families =
-        [T8cTestHelpers.GenshinStyleId, T8cTestHelpers.GenshinStyleId, T8cTestHelpers.MmdStyleId];
+        [T8cTestHelpers.EndfieldStyleId, T8cTestHelpers.EndfieldStyleId, T8cTestHelpers.MmdStyleId];
 
     [Fact]
-    public void OnlyExplicitGenshinFaceConsumesGeometricStrengthAndEqualityUsesConsumedValues()
+    public void OnlyExplicitFaceConsumesGeometricStrengthAndEqualityUsesConsumedValues()
     {
         var body = T8cTestHelpers.CreateDirectMap(Families);
         var faceOne = Map(1);
@@ -104,8 +104,8 @@ public sealed class D3D12FaceGeometricShadeTests
         var c = Pixel(beforeSpec, p); var d = Pixel(afterSpec, p);
         Assert.True(b[0] > a[0], "The real partial cast shadow must brighten.");
         // Shadow visibility=.55 (generated depth slope). NdotL=.025 gives
-        // smooth band=.68359375, remapped by normal strength=.35 BEFORE visibility.
-        const float normalBand = .65f + .35f * .68359375f;
+        // Endfield three-knot band=.5, remapped by normal strength=.35 BEFORE visibility.
+        const float normalBand = .65f + .35f * .5f;
         const float remappedVisibility = .65f + .35f * .55f;
         float rawAlpha = subTexture ? .75f * (128 / 255f) * (128 / 255f) * (.075f + .8f * .925f) : 1;
         float diffuse = subTexture ? .3f * (128 / 255f) : .3f;

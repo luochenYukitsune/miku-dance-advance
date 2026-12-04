@@ -162,8 +162,8 @@ public sealed class OutlineEditorTests : IAsyncDisposable
                 role.SelectedIndex = 2;
                 Dispatcher.UIThread.RunJobs();
                 Assert.False(Visible("FaceShadingSection")); // The model initially inherits MMD.
-                var genshin = model.StyleChoices.Single(option => option.Reference?.StableId == "genshin");
-                style.SelectedItem = genshin;
+                var starRail = model.StyleChoices.Single(option => option.Reference?.StableId == "star-rail");
+                style.SelectedItem = starRail;
                 Dispatcher.UIThread.RunJobs();
                 Assert.True(Visible("FaceShadingSection"));
                 Assert.False(Visible("EyeShadingSection"));
@@ -179,16 +179,16 @@ public sealed class OutlineEditorTests : IAsyncDisposable
 
                 var strength = Named<EditorValueSlider>(dialog, "HairHighlightStrengthSlider");
                 var width = Named<EditorValueSlider>(dialog, "HairHighlightWidthSlider");
-                Assert.Equal(.26m, strength.Number);
-                Assert.Equal(.22m, width.Number);
+                Assert.Equal(.40m, strength.Number);
+                Assert.Equal(.08m, width.Number);
                 var material = model.SelectedMaterial!;
                 material.PmxHairHighlightWidth = .31m;
                 material.PmxHairHighlightStrength = .34m;
                 strength.ResetToDefault();
-                Assert.Equal(.26m, material.PmxHairHighlightStrength);
+                Assert.Equal(.40m, material.PmxHairHighlightStrength);
                 Assert.Equal(.31m, material.PmxHairHighlightWidth);
                 Click(Named<Button>(dialog, "ResetPmxTreatmentButton"));
-                Assert.Equal(.22m, width.Number);
+                Assert.Equal(.08m, width.Number);
                 Assert.True(model.TryCreate(out var unchangedTreatment));
                 Assert.Null(Assert.Single(unchangedTreatment!.MaterialProfile!.Materials).PmxMaterialTreatment);
 
@@ -201,7 +201,7 @@ public sealed class OutlineEditorTests : IAsyncDisposable
                 Click(Named<Button>(dialog, "ClearMaterialMappingButton"));
                 Assert.Equal(0, model.SelectedMaterial!.RoleIndex);
                 Assert.Equal(100m, model.SelectedMaterial.OutlinePercent);
-                Assert.Same(genshin, model.StyleChoices[model.StyleIndex]);
+                Assert.Same(starRail, model.StyleChoices[model.StyleIndex]);
                 Assert.Empty(workspace.MaterialBindings);
             }
             finally { dialog.Close(); Dispatcher.UIThread.RunJobs(); }

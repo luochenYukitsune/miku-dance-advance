@@ -246,7 +246,7 @@ def build_notes(version: str, prev_tag: str | None, commits: list[dict[str, obje
 
 {fmt_bullets(zh_items)}
 
-**下载软件**：选择下方 `{setup_name}`。安装包内置现代渲染引擎（含 4 套官方画风插件与 FSR / XeSS / DLSS 超分运行库）与 FFmpeg／ffprobe，传统（Classic）渲染引擎可在安装向导中按需勾选。
+**下载软件**：选择下方 `{setup_name}`。安装包内置现代渲染引擎（含 3 套官方画风插件与 FSR / XeSS / DLSS 超分运行库）与 FFmpeg／ffprobe，传统（Classic）渲染引擎可在安装向导中按需勾选。
 
 超分功能能否实际启用由运行时的显卡与驱动决定。内置 FFmpeg 的上游支持基线为 Windows 10 22H2。
 
@@ -258,7 +258,7 @@ FFmpeg 对应源码与构建材料随本次发布一并提供，供自行构建�
 
 {fmt_bullets(en_items)}
 
-**Download** `{setup_name}` below. The installer bundles the Modern Direct3D 12 engine (including 4 official rendering style plugins and FSR / XeSS / DLSS upscaling runtimes) and FFmpeg/ffprobe; select the optional Classic engine during setup if needed.
+**Download** `{setup_name}` below. The installer bundles the Modern Direct3D 12 engine (including 3 official rendering style plugins and FSR / XeSS / DLSS upscaling runtimes) and FFmpeg/ffprobe; select the optional Classic engine during setup if needed.
 
 Actual upscaler availability depends on your GPU and driver at runtime. The bundled FFmpeg build's upstream Windows support baseline is Windows 10 22H2.
 

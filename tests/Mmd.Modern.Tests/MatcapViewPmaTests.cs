@@ -72,8 +72,8 @@ public sealed class MatcapViewPmaTests
         D3D12ViewPluginMaterialBinding[] bindings =
         [
             TestStylePlugins.Bind(id, 0, ViewBinding()),
-            TestStylePlugins.Bind(id, 1, TestStylePlugins.GenshinHairAtlas(3, 5)),
-            TestStylePlugins.Bind(id, 2, TestStylePlugins.FaceSdf("genshin", 6, trackingMode: StyleBoneTrackingMode.SelectedBone, boneName: "4")),
+            TestStylePlugins.Bind(id, 1, TestStylePlugins.StarMcHair("star-rail", 3, 5)),
+            TestStylePlugins.Bind(id, 2, TestStylePlugins.FaceSdf("star-rail", 6, trackingMode: StyleBoneTrackingMode.SelectedBone, boneName: "4")),
         ];
         D3D12ViewCharacterMaterial[] charMats =
         [
@@ -237,7 +237,6 @@ public sealed class MatcapViewPmaTests
 
     [Theory]
     [InlineData("mmd")]
-    [InlineData("genshin")]
     [InlineData("star-rail")]
     [InlineData("wuthering-waves")]
     public void DormantProfilesGuardAllThreeImagesButDoNotActivate(string pipeline)

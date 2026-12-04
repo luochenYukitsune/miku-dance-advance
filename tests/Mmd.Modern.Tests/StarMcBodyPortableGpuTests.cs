@@ -17,20 +17,15 @@ public sealed class StarMcBodyPortableGpuTests
     private static readonly SceneCamera Camera = new(new(0, 0, -5), Vector3.Zero, Vector3.UnitY, 2.6f, .1f, 30);
 
     [Theory, Trait("Category", "Gpu")]
-    [InlineData("star-rail", "genshin")]
-    [InlineData("wuthering-waves", "genshin")]
-    [InlineData("endfield", "genshin")]
-    [InlineData("genshin", "endfield")]
     [InlineData("star-rail", "endfield")]
     [InlineData("wuthering-waves", "endfield")]
-    [InlineData("genshin", "star-mc")]
+    [InlineData("wuthering-waves", "star-mc")]
     [InlineData("endfield", "star-mc")]
     public async Task PublicConstructorsKeepDormantTypedHairEquivalentToUnclassifiedBaseline(string pipeline, string dormant)
     {
         var scene = StarMcBodyViewProfileTests.Modern(StarMcBodyViewProfileTests.Source()); var actor = Guid.NewGuid();
         var objects = new[] { new SceneRenderingStyleBinding(actor, new(pipeline), ModelRole.Character, 0, 1, true) };
         var bindings = new List<D3D12ViewPluginMaterialBinding>();
-        if (dormant == "genshin") bindings.Add(new(actor, 0, TestStylePlugins.GenshinHair(0)));
         if (dormant == "star-mc") bindings.Add(new(actor, 0, T8cTestHelpers.StarMcHairBinding(T8cTestHelpers.StarRailStyleId, 0, 1)));
         if (dormant == "endfield") bindings.Add(new(actor, 0, T8cTestHelpers.EndfieldHairBinding(999, new(.3f))));
         D3D12ViewCharacterMaterial[]? charMats = dormant == "endfield"

@@ -214,12 +214,12 @@ public sealed class T5_AdversarialHeadlessHardeningTests
         {
             ("SetPostProcessStack", tx => tx.SetPostProcessStack([new PostProcessEntryConfig("fx.t5", true)])),
             ("SetSkyEnvironment", tx => tx.SetSkyEnvironment(new SkyEnvironmentConfig(true, "sky.t5"))),
-            ("SetStyleGlobalParameters", tx => tx.SetStyleGlobalParameters("genshin", new StyleMaterialBindingData("genshin", "global"))),
+            ("SetStyleGlobalParameters", tx => tx.SetStyleGlobalParameters("star-rail", new StyleMaterialBindingData("star-rail", "global"))),
             ("AddNativeLight", tx => tx.AddNativeLight(new NativeLightSnapshot(Guid.NewGuid(), "L", NativeLightKind.Point, Vector3.UnitY, Quaternion.Identity, Vector3.One))),
-            ("SetDefaultStyle", tx => tx.SetDefaultStyle("genshin")),
-            ("SetModelStyleOverride", tx => tx.SetModelStyleOverride(modelId, "genshin")),
+            ("SetDefaultStyle", tx => tx.SetDefaultStyle("star-rail")),
+            ("SetModelStyleOverride", tx => tx.SetModelStyleOverride(modelId, "star-rail")),
             ("SetMaterialRole", tx => tx.SetMaterialRole(modelId, 0, StyleMaterialRole.Hair)),
-            ("SetMaterialBindings", tx => tx.SetMaterialBindings(modelId, 0, [new StyleMaterialBindingData("genshin", "hair")]))
+            ("SetMaterialBindings", tx => tx.SetMaterialBindings(modelId, 0, [new StyleMaterialBindingData("star-rail", "hair")]))
         };
 
         foreach (var (label, mutate) in attempts)
@@ -235,7 +235,7 @@ public sealed class T5_AdversarialHeadlessHardeningTests
 
         // Also test direct workspace API guards & LightPack interchange guard
         Assert.Throws<NotSupportedException>(() =>
-            workspace.SetStyleGlobalParameters("genshin", new StyleMaterialBindingData("genshin", "global")));
+            workspace.SetStyleGlobalParameters("star-rail", new StyleMaterialBindingData("star-rail", "global")));
         Assert.Throws<NotSupportedException>(() =>
             workspace.SetPostProcessStack([new PostProcessEntryConfig("fx.t5", true)]));
         Assert.Throws<NotSupportedException>(() =>

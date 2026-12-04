@@ -21,7 +21,6 @@ internal static class TestStylePlugins
 {
     public static readonly string[] OfficialPluginIds =
     [
-        "mda.style.genshin",
         "mda.style.star-rail",
         "mda.style.wuthering-waves",
         "mda.style.endfield",
@@ -29,7 +28,6 @@ internal static class TestStylePlugins
 
     public static readonly string[] OfficialStyleIds =
     [
-        "genshin",
         "star-rail",
         "wuthering-waves",
         "endfield",
@@ -45,7 +43,6 @@ internal static class TestStylePlugins
     public static D3D12StylePresetCatalog AllPresetCatalog => SharedOfficial.Value.PresetCatalog;
     public static IReadOnlyList<IRenderingStyleDefinition> OfficialStyles => SharedOfficial.Value.Styles;
 
-    public static IRenderingStyleDefinition Genshin => GetStyle("genshin");
     public static IRenderingStyleDefinition StarRail => GetStyle("star-rail");
     public static IRenderingStyleDefinition WutheringWaves => GetStyle("wuthering-waves");
     public static IRenderingStyleDefinition Endfield => GetStyle("endfield");
@@ -174,7 +171,6 @@ internal static class TestStylePlugins
 
         string resolvedEncoding = encoding ?? styleId switch
         {
-            "genshin" => "GenshinSoftFace",
             "endfield" => "EndfieldRgbCmM",
             _ => "GrayRed",
         };
@@ -199,116 +195,6 @@ internal static class TestStylePlugins
             numbers,
             StringValues: new ReadOnlyDictionary<string, string>(strings),
             BoneBinding: boneBinding);
-    }
-
-    public static StyleMaterialBindingData GenshinHair(
-        int textureSlot,
-        float globalSpecularScale = 1f,
-        float shininess = 10f,
-        float multiplier = 0.1f,
-        float intensity = 1f) =>
-        new("genshin", "hair",
-            SingleSlot("texture", textureSlot),
-            Dict(("globalSpecularScale", globalSpecularScale), ("shininess", shininess), ("multiplier", multiplier), ("intensity", intensity)));
-
-    public static StyleMaterialBindingData GenshinHairAtlas(
-        int lightmapSlot,
-        int atlasSlot,
-        string atlasEncoding = "Srgb",
-        float explicitRowId = 1f,
-        float dayNight = 0f,
-        float shadowPosition = 0.5f,
-        float shadowRampWidth = 0.1f,
-        float vertexWidth = 1f,
-        float vertexAo = 1f,
-        float useLightmapAo = 1f,
-        float useVertexColorAo = 0f) =>
-        new("genshin", "hair-atlas",
-            new ReadOnlyDictionary<string, int>(new Dictionary<string, int>(StringComparer.Ordinal)
-            {
-                ["lightmap"] = lightmapSlot,
-                ["atlas"] = atlasSlot,
-            }),
-            Dict(
-                ("explicitRowId", explicitRowId),
-                ("dayNight", dayNight),
-                ("shadowPosition", shadowPosition),
-                ("shadowRampWidth", shadowRampWidth),
-                ("vertexWidth", vertexWidth),
-                ("vertexAo", vertexAo),
-                ("useLightmapAo", useLightmapAo),
-                ("useVertexColorAo", useVertexColorAo)),
-            StringValues: SingleString("atlasEncoding", atlasEncoding));
-
-    public static StyleMaterialBindingData GenshinMetallic(
-        int lightmapSlot,
-        int matcapSlot,
-        string matcapEncoding = "SrgbBgr",
-        Vector3? darkColor = null,
-        Vector3? lightColor = null,
-        Vector3? shadowMultiplyColor = null,
-        float enableMetallics = 1f,
-        float tileScale = 1f,
-        float brightness = 1f,
-        string litMode = "PrimaryResponse",
-        float uniformLitFactor = 1f,
-        bool hasSpecular = false,
-        Vector3? specularColor = null,
-        Vector3? specularSharpColor = null,
-        float specularShininess = 24f,
-        float specularScale = 1f,
-        float specularAttenuation = 1f,
-        float specularSharpOffset = 0.8f,
-        int specularRampSlot = -1,
-        float specularRampMix = 0f)
-    {
-        var slots = new Dictionary<string, int>(StringComparer.Ordinal)
-        {
-            ["lightmap"] = lightmapSlot,
-            ["matcap"] = matcapSlot,
-        };
-        if (hasSpecular && specularRampSlot >= 0)
-            slots["specularRamp"] = specularRampSlot;
-
-        var numbers = new Dictionary<string, double>(StringComparer.Ordinal)
-        {
-            ["enableMetallics"] = enableMetallics,
-            ["tileScale"] = tileScale,
-            ["brightness"] = brightness,
-            ["uniformLitFactor"] = uniformLitFactor,
-        };
-        var vectors = new Dictionary<string, float[]>(StringComparer.Ordinal)
-        {
-            ["darkColor"] = Vec(darkColor ?? new Vector3(0.2f, 0.2f, 0.2f)),
-            ["lightColor"] = Vec(lightColor ?? Vector3.One),
-            ["shadowMultiplyColor"] = Vec(shadowMultiplyColor ?? Vector3.One),
-        };
-        var strings = new Dictionary<string, string>(StringComparer.Ordinal)
-        {
-            ["matcapEncoding"] = matcapEncoding,
-            ["litMode"] = litMode,
-        };
-        Dictionary<string, bool>? bools = null;
-        if (hasSpecular)
-        {
-            bools = new Dictionary<string, bool>(StringComparer.Ordinal) { ["hasSpecular"] = true };
-            vectors["specularColor"] = Vec(specularColor ?? Vector3.One);
-            vectors["specularSharpColor"] = Vec(specularSharpColor ?? Vector3.One);
-            numbers["specularShininess"] = specularShininess;
-            numbers["specularScale"] = specularScale;
-            numbers["specularAttenuation"] = specularAttenuation;
-            numbers["specularSharpOffset"] = specularSharpOffset;
-            numbers["specularRampMix"] = specularRampMix;
-        }
-
-        return new StyleMaterialBindingData(
-            "genshin",
-            "metallic",
-            new ReadOnlyDictionary<string, int>(slots),
-            new ReadOnlyDictionary<string, double>(numbers),
-            bools is null ? null : new ReadOnlyDictionary<string, bool>(bools),
-            new ReadOnlyDictionary<string, float[]>(vectors),
-            new ReadOnlyDictionary<string, string>(strings));
     }
 
     public static StyleMaterialBindingData StarMcHair(

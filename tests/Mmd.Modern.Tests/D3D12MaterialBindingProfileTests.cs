@@ -35,11 +35,11 @@ public sealed class D3D12MaterialBindingProfileTests : IDisposable
                 new(0, D3D12CharacterMaterialRole.Body, pmxMaterialTreatment: new(.95f, .8f)),
                 new(1, D3D12CharacterMaterialRole.Eye, eyeGeometricShadowStrength: .12f),
                 new(2, D3D12CharacterMaterialRole.Face,
-                    pluginBindings: [TestStylePlugins.FaceSdf("genshin", 1, 3, offset: .55f, transition: .001f)],
-                    textureGuards: [Texture(1), Texture(3)]),
+                    pluginBindings: [TestStylePlugins.FaceSdf("star-rail", 1, offset: .55f, transition: .001f)],
+                    textureGuards: [Texture(1)]),
                 new(3, D3D12CharacterMaterialRole.Hair,
-                    pluginBindings: [TestStylePlugins.GenshinHair(4, globalSpecularScale: 1.2f, shininess: 18f, multiplier: .2f, intensity: .8f)],
-                    textureGuards: [Texture(4)]),
+                    pluginBindings: [TestStylePlugins.StarMcHair("wuthering-waves", 4, 3, highlightChannel: "Alpha")],
+                    textureGuards: [Texture(4), Texture(3)]),
                 new(4, D3D12CharacterMaterialRole.Hair,
                     pluginBindings: [TestStylePlugins.StarMcHair("star-rail", 5, 6)],
                     textureGuards: [Texture(5), Texture(6)]),
@@ -50,14 +50,14 @@ public sealed class D3D12MaterialBindingProfileTests : IDisposable
                     pluginBindings: [TestStylePlugins.FaceSdf("endfield", 9, 10)],
                     textureGuards: [Texture(9), Texture(10)])
             ],
-            pipelineId: "genshin",
+            pipelineId: "star-rail",
             guessMaterialRoles: false);
         byte[] encoded = D3D12MaterialBindingProfileJson.Encode(profile);
         var restored = D3D12MaterialBindingProfileJson.Decode(encoded, profile.StableId);
         Assert.Equal(D3D12MaterialBindingProfile.CurrentSchemaVersion, restored.SchemaVersion);
         Assert.Equal(profile.StableId, restored.StableId);
         Assert.Equal(profile.LayoutFingerprint, restored.LayoutFingerprint);
-        Assert.Equal("genshin", restored.PipelineId);
+        Assert.Equal("star-rail", restored.PipelineId);
         Assert.False(restored.GuessMaterialRoles);
         Assert.Equal(profile.Materials, restored.Materials);
         Assert.Equal(encoded, D3D12MaterialBindingProfileJson.Encode(restored));
@@ -72,7 +72,7 @@ public sealed class D3D12MaterialBindingProfileTests : IDisposable
     public void CallerCollectionAndRecordReplacementCannotMutateSnapshot()
     {
         var row = new D3D12MaterialBindingProfileRow(0, D3D12CharacterMaterialRole.Hair,
-            pluginBindings: [TestStylePlugins.GenshinHair(2)], textureGuards: [Texture()]);
+            pluginBindings: [TestStylePlugins.StarMcHair("star-rail", 2, 3)], textureGuards: [Texture(2), Texture(3)]);
         var source = new List<D3D12MaterialBindingProfileRow> { row };
         var profile = new D3D12MaterialBindingProfile("custom-detached", "Detached", Fingerprint, source);
         byte[] before = D3D12MaterialBindingProfileJson.Encode(profile);
@@ -224,6 +224,112 @@ public sealed class D3D12MaterialBindingProfileTests : IDisposable
         Assert.Throws<InvalidDataException>(() => Parse(LegacyDoc(badSchema, badRow)));
     }
 
+    [Fact]
+    public void LegacySchemaV11GenshinPayloadsDecodeToCanonicalPluginBindings()
+    {
+        static JsonObject TexJson(int ordinal) => new()
+        {
+            ["sourceSceneTextureOrdinal"] = ordinal,
+            ["width"] = 2,
+            ["height"] = 3,
+            ["kind"] = "Image",
+            ["rgbaSha256"] = new string('b', 64)
+        };
+        static JsonObject BaseRow(int index, string role) => new()
+        {
+            ["localMaterialIndex"] = index,
+            ["role"] = role,
+            ["faceNormalShadeStrength"] = 0.35,
+            ["faceGeometricShadowStrength"] = 1.0,
+            ["eyeGeometricShadowStrength"] = 0.2,
+            ["pmxMaterialTreatment"] = null,
+            ["face"] = null,
+            ["genshinHair"] = null,
+            ["starMcHair"] = null,
+            ["endfieldRim"] = null,
+            ["genshinHairAtlas"] = null,
+            ["endfieldHair"] = null,
+            ["endfieldMatcap"] = null,
+            ["genshinMetallic"] = null
+        };
+
+        var faceRow = BaseRow(0, "Face");
+        faceRow["face"] = new JsonObject
+        {
+            ["pipelineId"] = "genshin",
+            ["primary"] = TexJson(0),
+            ["secondary"] = TexJson(1),
+            ["headBasis"] = "FixedWorld",
+            ["headWorldForward"] = new JsonArray(0, 0, 1),
+            ["headWorldRight"] = new JsonArray(1, 0, 0),
+            ["transition"] = 0.01,
+            ["offset"] = 0.5,
+            ["encoding"] = "GenshinSoftFace"
+        };
+
+        var hairRow = BaseRow(1, "Hair");
+        hairRow["genshinHair"] = new JsonObject
+        {
+            ["texture"] = TexJson(2),
+            ["globalSpecularScale"] = 1.0,
+            ["shininess"] = 12.0,
+            ["multiplier"] = 0.4,
+            ["intensity"] = 0.9
+        };
+
+        var atlasRow = BaseRow(2, "Hair");
+        atlasRow["genshinHairAtlas"] = new JsonObject
+        {
+            ["lightmap"] = TexJson(2),
+            ["atlas"] = TexJson(3),
+            ["atlasEncoding"] = "LinearRgb",
+            ["explicitRowId"] = 1.0,
+            ["dayNight"] = 0.0,
+            ["shadowPosition"] = 0.6,
+            ["shadowRampWidth"] = 0.15,
+            ["vertexWidth"] = 1.0,
+            ["vertexAo"] = 1.0,
+            ["useLightmapAo"] = 1.0,
+            ["useVertexColorAo"] = 0.0
+        };
+
+        var metallicRow = BaseRow(3, "Body");
+        metallicRow["genshinMetallic"] = new JsonObject
+        {
+            ["lightmap"] = TexJson(0),
+            ["matcap"] = TexJson(1),
+            ["matcapEncoding"] = "LinearRgb",
+            ["darkColor"] = new JsonArray(0.2, 0.2, 0.2),
+            ["lightColor"] = new JsonArray(1.0, 1.0, 1.0),
+            ["shadowMultiplyColor"] = new JsonArray(0.85, 0.85, 0.85),
+            ["enableMetallics"] = 0.5,
+            ["tileScale"] = 1.0,
+            ["brightness"] = 1.0,
+            ["litMode"] = "PrimaryResponse",
+            ["uniformLitFactor"] = 1.0,
+            ["specular"] = null
+        };
+
+        var doc = new JsonObject
+        {
+            ["format"] = "mda-d3d12-material-binding-profile",
+            ["schemaVersion"] = 11,
+            ["stableId"] = "legacy-genshin",
+            ["name"] = "Legacy Genshin",
+            ["layoutVersion"] = 1,
+            ["layoutFingerprint"] = Fingerprint,
+            ["materials"] = new JsonArray(faceRow, hairRow, atlasRow, metallicRow)
+        };
+
+        var decoded = Parse(doc);
+        Assert.Equal(D3D12MaterialBindingProfile.CurrentSchemaVersion, decoded.SchemaVersion);
+        Assert.Equal("face-sdf", Assert.Single(decoded.Materials[0].PluginBindings).ModeId);
+        Assert.Equal("hair", Assert.Single(decoded.Materials[1].PluginBindings).ModeId);
+        Assert.Equal("hair-atlas", Assert.Single(decoded.Materials[2].PluginBindings).ModeId);
+        Assert.Equal("metallic", Assert.Single(decoded.Materials[3].PluginBindings).ModeId);
+        Assert.All(decoded.Materials, r => Assert.Equal("genshin", Assert.Single(r.PluginBindings).StyleId));
+    }
+
     [Theory]
     [InlineData("duplicate-root")]
     [InlineData("duplicate-nested")]
@@ -278,12 +384,17 @@ public sealed class D3D12MaterialBindingProfileTests : IDisposable
         Guid actor = Guid.NewGuid();
         Assert.Throws<ArgumentException>(() => D3D12MaterialBindingProfileResolver.Resolve(
             new("bad-body", "Body", layout.Fingerprint, [new(0, D3D12CharacterMaterialRole.Body,
-                pluginBindings: [TestStylePlugins.GenshinHair(1)], textureGuards: [layout.CaptureTexture(1)])]),
-            source, actor, "genshin", TestStylePlugins.AllViewCatalog));
+                pluginBindings: [TestStylePlugins.StarMcHair("star-rail", 1, 2)], textureGuards: [layout.CaptureTexture(1), layout.CaptureTexture(2)])]),
+            source, actor, "star-rail", TestStylePlugins.AllViewCatalog));
         Assert.Throws<ArgumentException>(() => D3D12MaterialBindingProfileResolver.Resolve(
-            new("bad-genshin-face", "Face", layout.Fingerprint, [new(0, D3D12CharacterMaterialRole.Face,
-                pluginBindings: [TestStylePlugins.FaceSdf("genshin", 1)], textureGuards: [layout.CaptureTexture(1)])]),
-            source, actor, "genshin", TestStylePlugins.AllViewCatalog));
+            new("bad-ww-face", "Face", layout.Fingerprint, [new(0, D3D12CharacterMaterialRole.Face,
+                pluginBindings: [TestStylePlugins.FaceSdf("wuthering-waves", 1, encoding: "EndfieldRgbCmM")], textureGuards: [layout.CaptureTexture(1)])]),
+            source, actor, "wuthering-waves", TestStylePlugins.AllViewCatalog));
+        var legacyGenshinResolved = D3D12MaterialBindingProfileResolver.Resolve(
+            new("legacy-genshin", "Face", layout.Fingerprint, [new(0, D3D12CharacterMaterialRole.Face,
+                pluginBindings: [TestStylePlugins.FaceSdf("genshin", 1, encoding: "GenshinSoftFace")], textureGuards: [layout.CaptureTexture(1)])]),
+            source, actor, "genshin", TestStylePlugins.AllViewCatalog);
+        Assert.Single(legacyGenshinResolved.PluginBindings);
         Assert.Throws<ArgumentException>(() => D3D12MaterialBindingProfileResolver.Resolve(
             new("bad-sr-channel", "Hair", layout.Fingerprint, [new(0, D3D12CharacterMaterialRole.Hair,
                 pluginBindings: [TestStylePlugins.StarMcHair("star-rail", 1, 2, highlightChannel: "Alpha")], textureGuards: [layout.CaptureTexture(1), layout.CaptureTexture(2)])]),

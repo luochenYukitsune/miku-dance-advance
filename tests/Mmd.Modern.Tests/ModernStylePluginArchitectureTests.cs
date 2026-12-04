@@ -147,7 +147,6 @@ public sealed class ModernStylePluginArchitectureTests
 
         var expected = new Dictionary<string, string>(StringComparer.Ordinal)
         {
-            ["mda.style.genshin"] = "genshin",
             ["mda.style.star-rail"] = "star-rail",
             ["mda.style.wuthering-waves"] = "wuthering-waves",
             ["mda.style.endfield"] = "endfield",
@@ -187,7 +186,7 @@ public sealed class ModernStylePluginArchitectureTests
 
         var viewCatalog = new D3D12ViewStyleCatalog(definitions, displayLanguage: "en");
         var presetCatalog = viewCatalog.ToD3D12PresetCatalog();
-        Assert.Equal(6, presetCatalog.List().Count);
+        Assert.Equal(5, presetCatalog.List().Count);
         Assert.NotNull(viewCatalog.FindStyle("custom-ink-cel"));
         Assert.NotNull(presetCatalog.Find("custom-ink-cel").PluginRegistration);
 
@@ -231,13 +230,13 @@ public sealed class ModernStylePluginArchitectureTests
             }
         }
 
-        // Disable example plugin cleanly without interrupting the remaining 4 official plugins.
+        // Disable example plugin cleanly without interrupting the remaining 3 official plugins.
         var disabled = await manager.DisableAsync("mda.style.custom-ink-cel", Token);
         Assert.True(disabled.Succeeded, disabled.Diagnostic);
         Assert.Equal(PluginState.Disabled, manager.Plugins.Single(p => p.Id == "mda.style.custom-ink-cel").State);
         Assert.DoesNotContain(manager.Extensions.GetExtensions<IRenderingStyleProvider>(PluginCapabilities.RenderingStyles)
             .SelectMany(ext => ext.Value.GetStyles()), def => def.StyleId == "custom-ink-cel");
-        Assert.Equal(4, manager.Extensions.GetExtensions<IRenderingStyleProvider>(PluginCapabilities.RenderingStyles).Count);
+        Assert.Equal(3, manager.Extensions.GetExtensions<IRenderingStyleProvider>(PluginCapabilities.RenderingStyles).Count);
 
         // Re-enable cleanly.
         var reEnabled = await manager.EnableAsync("mda.style.custom-ink-cel", Token);

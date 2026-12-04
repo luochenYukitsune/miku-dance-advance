@@ -36,7 +36,7 @@ public sealed class SceneRenderingStylesTests : IDisposable
         var roles = project.Objects.Select(o => o.Role).ToArray();
         project.EditRenderingStyles(edit =>
         {
-            edit.DefaultStyle = RenderingStyleId.Genshin;
+            edit.DefaultStyle = RenderingStyleId.StarRail;
             edit.ModelOverrides[first] = RenderingStyleId.StarRail;
             edit.ModelOverrides[second] = RenderingStyleId.WutheringWaves;
         }, Token);
@@ -55,11 +55,11 @@ public sealed class SceneRenderingStylesTests : IDisposable
     {
         using var project = Fixture(out var first, out _, out var physics, sharedPhysics: true);
         project.Seek(12, Token); project.Advance(1d / 60, Token); var frame = project.Frame; int creates = physics.Creates;
-        project.SetModelRenderingStyle(first, RenderingStyleId.Genshin, Token);
+        project.SetModelRenderingStyle(first, RenderingStyleId.StarRail, Token);
         Assert.True(project.Undo(Token));
         Assert.Equal<RenderingPresetReference>(RenderingStyleId.Mmd, project.GetRenderingStyle(first));
         Assert.True(project.Redo(Token));
-        Assert.Equal<RenderingPresetReference>(RenderingStyleId.Genshin, project.GetRenderingStyle(first));
+        Assert.Equal<RenderingPresetReference>(RenderingStyleId.StarRail, project.GetRenderingStyle(first));
         Assert.Same(frame, project.Frame); Assert.Equal(12.5, project.CurrentFrame);
         Assert.Equal(creates, physics.Creates);
         Assert.Equal(0, physics.Disposals);
@@ -69,7 +69,7 @@ public sealed class SceneRenderingStylesTests : IDisposable
     public void MixedOrdinaryAndStyleHistoryRecreatesOnlyOrdinaryCandidates()
     {
         using var project = Fixture(out var first, out _, out var physics, sharedPhysics: true);
-        project.SetDefaultRenderingStyle(RenderingStyleId.Genshin, Token);
+        project.SetDefaultRenderingStyle(RenderingStyleId.StarRail, Token);
         int initial = physics.Creates;
         project.Edit(edit => edit.Composition.SetTransform(first, Vector3.UnitX, Quaternion.Identity, 1), Token);
         Assert.Equal(initial + 1, physics.Creates);
@@ -97,7 +97,7 @@ public sealed class SceneRenderingStylesTests : IDisposable
     public void InvalidCancelledAndEscapedStyleCandidatesCannotPublishOrClearRedo()
     {
         using var project = Fixture(out var first, out _, out var physics, sharedPhysics: true);
-        project.SetDefaultRenderingStyle(RenderingStyleId.Genshin, Token); project.Undo(Token);
+        project.SetDefaultRenderingStyle(RenderingStyleId.StarRail, Token); project.Undo(Token);
         var before = project.Frame; int creates = physics.Creates;
         Assert.Throws<ArgumentException>(() => project.SetModelRenderingStyle(Guid.NewGuid(), RenderingStyleId.Endfield, Token));
         Assert.Throws<ArgumentOutOfRangeException>(() => project.SetDefaultRenderingStyle((RenderingStyleId)900, Token));
@@ -131,19 +131,19 @@ public sealed class SceneRenderingStylesTests : IDisposable
     {
         using var project = Fixture(out var first, out var second, out _);
         project.EditRenderingStyles(edit => { edit.DefaultStyle = RenderingStyleId.Endfield;
-            edit.ModelOverrides[first] = RenderingStyleId.Genshin; edit.ModelOverrides[second] = RenderingStyleId.StarRail; }, Token);
+            edit.ModelOverrides[first] = RenderingStyleId.WutheringWaves; edit.ModelOverrides[second] = RenderingStyleId.StarRail; }, Token);
         string path = Save(project), moved = Path.Combine(directory, "moved.pma"); File.Move(path, moved);
         File.Delete(project.Objects[0].SourcePath);
         using (var loaded = Load(moved))
         {
-            Assert.Equal<RenderingPresetReference>(RenderingStyleId.Genshin, loaded.Session.GetRenderingStyle(first));
+            Assert.Equal<RenderingPresetReference>(RenderingStyleId.WutheringWaves, loaded.Session.GetRenderingStyle(first));
             Assert.Equal<RenderingPresetReference>(RenderingStyleId.StarRail, loaded.Session.GetRenderingStyle(second));
             PmaProjectStore.Save(moved, loaded.Session, cancellationToken: Token);
         }
         var extension = Manifest(moved)["optionalExtensions"]![SceneRenderingStyles.ExtensionName]!;
         Assert.Equal(1, extension["version"]!.GetValue<int>());
         Assert.Equal("endfield", extension["defaultStyle"]!.GetValue<string>());
-        Assert.Equal("genshin", extension["modelOverrides"]![first.ToString("D")]!.GetValue<string>());
+        Assert.Equal("wuthering-waves", extension["modelOverrides"]![first.ToString("D")]!.GetValue<string>());
         Assert.Equal("star-rail", extension["modelOverrides"]![second.ToString("D")]!.GetValue<string>());
         using var reopened = Load(moved);
         Assert.Equal<RenderingPresetReference>(RenderingStyleId.Endfield, reopened.Session.RenderingStyles.DefaultStyle);
@@ -340,7 +340,7 @@ public sealed class SceneRenderingStylesTests : IDisposable
         using var project = Fixture(out _, out _, out _); var frame = project.Frame;
         string path = Save(project);
         var payload = new JsonObject { ["version"] = 1, ["defaultStyle"] = "mmd", ["modelOverrides"] = new JsonObject() };
-        if (variant == "unknown-object") payload["modelOverrides"]![Guid.NewGuid().ToString("D")] = "genshin";
+        if (variant == "unknown-object") payload["modelOverrides"]![Guid.NewGuid().ToString("D")] = "wuthering-waves";
         if (variant == "empty-object") payload["modelOverrides"]![Guid.Empty.ToString("D")] = "mmd";
         if (variant == "invalid-object") payload["modelOverrides"]!["not-a-guid"] = "mmd";
         if (variant == "invalid-version") payload["version"] = 0;
@@ -358,12 +358,12 @@ public sealed class SceneRenderingStylesTests : IDisposable
     public void InvalidSaveOnlyExtensionPreservesPreviousPackageAndLiveStyleState()
     {
         using var project = Fixture(out var first, out _, out _);
-        project.SetDefaultRenderingStyle(RenderingStyleId.Genshin, Token);
+        project.SetDefaultRenderingStyle(RenderingStyleId.StarRail, Token);
         string path = Save(project); byte[] before = File.ReadAllBytes(path);
         using var malformed = JsonDocument.Parse("{\"version\":1,\"defaultStyle\":\"mmd\",\"modelOverrides\":null}");
         Assert.Throws<InvalidDataException>(() => PmaProjectStore.Save(path, project, new()
         { OptionalExtensions = new Dictionary<string, JsonElement> { [SceneRenderingStyles.ExtensionName] = malformed.RootElement } }, Token));
-        Assert.Equal(before, File.ReadAllBytes(path)); Assert.Equal<RenderingPresetReference>(RenderingStyleId.Genshin, project.GetRenderingStyle(first));
+        Assert.Equal(before, File.ReadAllBytes(path)); Assert.Equal<RenderingPresetReference>(RenderingStyleId.StarRail, project.GetRenderingStyle(first));
     }
 
     [Fact]
@@ -382,7 +382,7 @@ public sealed class SceneRenderingStylesTests : IDisposable
         using var project = Fixture(out var first, out _, out _);
         string scenePath = Path.Combine(directory, "legacy.mmdscene"); project.Save(scenePath, cancellationToken: Token);
         byte[] original = File.ReadAllBytes(scenePath);
-        project.SetModelRenderingStyle(first, RenderingStyleId.Genshin, Token);
+        project.SetModelRenderingStyle(first, RenderingStyleId.StarRail, Token);
         Assert.Throws<NotSupportedException>(() => project.Save(scenePath, cancellationToken: Token));
         Assert.Equal(original, File.ReadAllBytes(scenePath));
         string package = Save(project);
@@ -398,20 +398,19 @@ public sealed class SceneRenderingStylesTests : IDisposable
     public void SaveOnlyStyleOverrideDoesNotChangeLiveOrFollowingDefaultSave()
     {
         using var project = Fixture(out var first, out _, out _);
-        project.SetDefaultRenderingStyle(RenderingStyleId.Genshin, Token);
+        project.SetDefaultRenderingStyle(RenderingStyleId.StarRail, Token);
         string path = Path.Combine(directory, "save-only.pma");
         using var payload = JsonDocument.Parse("{\"version\":1,\"defaultStyle\":\"wuthering-waves\",\"modelOverrides\":{}}");
         PmaProjectStore.Save(path, project, new() { OptionalExtensions = new Dictionary<string, JsonElement>
         { [SceneRenderingStyles.ExtensionName] = payload.RootElement } }, Token);
-        Assert.Equal<RenderingPresetReference>(RenderingStyleId.Genshin, project.GetRenderingStyle(first));
+        Assert.Equal<RenderingPresetReference>(RenderingStyleId.StarRail, project.GetRenderingStyle(first));
         using var loaded = Load(path); Assert.Equal<RenderingPresetReference>(RenderingStyleId.WutheringWaves, loaded.Session.GetRenderingStyle(first));
         PmaProjectStore.Save(path, project, cancellationToken: Token);
-        Assert.Equal("genshin", Manifest(path)["optionalExtensions"]![SceneRenderingStyles.ExtensionName]!["defaultStyle"]!.GetValue<string>());
+        Assert.Equal("star-rail", Manifest(path)["optionalExtensions"]![SceneRenderingStyles.ExtensionName]!["defaultStyle"]!.GetValue<string>());
     }
 
     [Theory]
     [InlineData(RenderingStyleId.Mmd, "mmd")]
-    [InlineData(RenderingStyleId.Genshin, "genshin")]
     [InlineData(RenderingStyleId.StarRail, "star-rail")]
     [InlineData(RenderingStyleId.WutheringWaves, "wuthering-waves")]
     [InlineData(RenderingStyleId.Endfield, "endfield")]
@@ -424,6 +423,44 @@ public sealed class SceneRenderingStylesTests : IDisposable
         string path = Save(project);
         Assert.Equal(stableId, Manifest(path)["optionalExtensions"]![SceneRenderingStyles.ExtensionName]!["modelOverrides"]![first.ToString("D")]!.GetValue<string>());
         using var loaded = Load(path); Assert.Equal<RenderingPresetReference>(style, loaded.Session.GetRenderingStyle(first));
+    }
+
+    [Fact]
+    public void RemovedBuiltInGenshinIdLoadsAndResavesAsOpaquePresetReference()
+    {
+        using var project = Fixture(out var first, out _, out _);
+        project.SetDefaultRenderingStyle(RenderingStyleId.Endfield, Token);
+        string path = Save(project);
+        var payload = new JsonObject
+        {
+            ["version"] = 1,
+            ["defaultStyle"] = "genshin",
+            ["modelOverrides"] = new JsonObject { [first.ToString("D")] = "genshin" }
+        };
+        RewriteExtension(path, payload);
+
+        using (var loaded = Load(path))
+        {
+            Assert.True(loaded.Session.HasSupportedRenderingStyles);
+            Assert.Empty(loaded.Session.RenderingStyleDiagnostics);
+            Assert.Empty(loaded.Diagnostics);
+            Assert.Equal(new RenderingPresetReference("genshin"), loaded.Session.RenderingStyles.DefaultStyle);
+            Assert.Equal("genshin", loaded.Session.GetRenderingStyle(first).StableId);
+            PmaProjectStore.Save(path, loaded.Session, cancellationToken: Token);
+        }
+
+        var saved = Manifest(path)["optionalExtensions"]![SceneRenderingStyles.ExtensionName]!;
+        Assert.Equal("genshin", saved["defaultStyle"]!.GetValue<string>());
+        Assert.Equal("genshin", saved["modelOverrides"]![first.ToString("D")]!.GetValue<string>());
+
+        using (var reopened = Load(path))
+        {
+            reopened.Session.SetDefaultRenderingStyle(RenderingStyleId.Mmd, Token);
+            reopened.Session.SetModelRenderingStyle(first, null, Token);
+            PmaProjectStore.Save(path, reopened.Session, cancellationToken: Token);
+        }
+
+        Assert.False(Manifest(path)["optionalExtensions"]!.AsObject().ContainsKey(SceneRenderingStyles.ExtensionName));
     }
 
     private string Save(SceneProjectSession project)

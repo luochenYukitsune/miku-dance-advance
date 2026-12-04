@@ -78,8 +78,8 @@ public static class D3D12GeneratedStyleMaterialPreparation
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(sourceRest); ArgumentNullException.ThrowIfNull(selections);
-        if (pipelineId is not ("genshin" or "star-rail" or "wuthering-waves" or "endfield"))
-            throw new ArgumentException("Select one of the four modern styles explicitly.", nameof(pipelineId));
+        if (pipelineId is not ("star-rail" or "wuthering-waves" or "endfield"))
+            throw new ArgumentException("Select one of the three modern styles explicitly.", nameof(pipelineId));
         var source = sourceRest.Surface.Snapshot;
         var originalLayout = D3D12MaterialBindingLayout.Capture(sourceRest);
         _ = new D3D12MaterialBindingProfile(stableId, name, originalLayout.Fingerprint, []);
@@ -116,33 +116,13 @@ public static class D3D12GeneratedStyleMaterialPreparation
             }
             if (pipelineId == "endfield")
             { Add("normal", generated.Normal); Add("p", generated.P); Add("matcap", generated.Matcap); }
-            else if (pipelineId is "star-rail" or "wuthering-waves")
+            else
             {
                 Add("normal", generated.Normal);
                 Add("detail", Image("detail-neutral-G", item.Options.MapSize, (_, _) => new(128, 128, 128, 255), cancellationToken));
                 byte mask = generated.P.Rgba[0];
                 Add("mask", Image("shadow-R-highlight-B", item.Options.MapSize, (_, _) => new(255, 128, mask, 255), cancellationToken));
                 Add("matcap", generated.Matcap);
-            }
-            else
-            {
-                bool useAtlas = item.Options.Kind is D3D12GeneratedPmxSurfaceKind.Hair or D3D12GeneratedPmxSurfaceKind.Cloth;
-                byte metal = item.Options.Kind is D3D12GeneratedPmxSurfaceKind.Metal or D3D12GeneratedPmxSurfaceKind.Coated ? (byte)255 : (byte)0;
-                Add("lightmap", Image("Genshin-lightmap", item.Options.MapSize, (_, _) => new(metal, 128, useAtlas ? (byte)224 : (byte)128, 255), cancellationToken));
-                if (!useAtlas) Add("matcap", generated.Matcap);
-                else
-                {
-                    Vector3 shade = Vector3.Clamp(sourceRest.Surface.Materials[item.LocalMaterialIndex].ToonShadowColor, new(.25f), Vector3.One);
-                    // Authored PMX shadow palette plus an original low-contrast atlas; no plugin pixels.
-                    if (shade == Vector3.One) shade = new(.72f, .76f, .84f);
-                    Add("atlas", Image("Genshin-generated-day-night-atlas", item.Options.MapSize, (x, y) =>
-                    {
-                        float t = Math.Clamp((x + .5f) / item.Options.MapSize, 0, 1); t = t * t * (3 - 2 * t);
-                        var color = Vector3.Lerp(shade, Vector3.One, t);
-                        if (y < item.Options.MapSize / 2) color *= new Vector3(.95f, .96f, 1);
-                        return new(Byte(color.X), Byte(color.Y), Byte(color.Z), 255);
-                    }, cancellationToken));
-                }
             }
             entries.Add(new(item.LocalMaterialIndex, diffuse, generated.SourceRgbaSha256, input.Width, input.Height,
                 item.Options, outputs.ToArray()));

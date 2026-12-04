@@ -43,7 +43,7 @@ public sealed class D3D12MaterialBindingPmaTests : IDisposable
                 Assert.Equal(entry.SourceRest.Surface.Snapshot.Textures.Count, restored.Surface.Snapshot.Textures.Count);
                 for (int i = 0; i < restored.Surface.Snapshot.Textures.Count; i++)
                     Assert.Equal(entry.SourceRest.Surface.Snapshot.Textures[i].Rgba.ToArray(), restored.Surface.Snapshot.Textures[i].Rgba.ToArray());
-                Assert.Single(D3D12MaterialBindingProfileResolver.Resolve(profiles[entry.ObjectId], restored, entry.ObjectId, "genshin", TestStylePlugins.AllViewCatalog).PluginBindings);
+                Assert.Single(D3D12MaterialBindingProfileResolver.Resolve(profiles[entry.ObjectId], restored, entry.ObjectId, "star-rail", TestStylePlugins.AllViewCatalog).PluginBindings);
             }
             PmaProjectStore.Save(resaved, loaded.Session, cancellationToken: Token);
         }
@@ -193,10 +193,9 @@ public sealed class D3D12MaterialBindingPmaTests : IDisposable
     }
 
     [Theory, Trait("Category", "Gpu")]
-    [InlineData("genshin", false)]
+    [InlineData("star-rail", false)]
     [InlineData("mmd", false)]
     [InlineData("endfield", false)]
-    [InlineData("genshin", true)]
     [InlineData("star-rail", true)]
     [InlineData("wuthering-waves", true)]
     [InlineData("endfield", true)]
@@ -309,16 +308,17 @@ public sealed class D3D12MaterialBindingPmaTests : IDisposable
         for (int i = 0; i < 2; i++)
         {
             var original = Rest(model); var s = original.Surface.Snapshot;
-            var extra = new SceneTexture("explicit unused numerical image", 1, 1, [(byte)(100+i*100),255,255,0]);
-            var appended = new SceneSnapshot(s.Vertices,s.Indices,s.Materials,[..s.Textures,extra],s.World,s.Camera,s.LightDirection,additionalUvs:s.AdditionalUvs);
+            var extra0 = new SceneTexture("explicit unused numerical image 0", 1, 1, [(byte)(100+i*100),255,255,0]);
+            var extra1 = new SceneTexture("explicit unused numerical image 1", 1, 1, [(byte)(50+i*100),200,255,0]);
+            var appended = new SceneSnapshot(s.Vertices,s.Indices,s.Materials,[..s.Textures,extra0,extra1],s.World,s.Camera,s.LightDirection,additionalUvs:s.AdditionalUvs);
             var frame = new OriginalFrameScene(new(appended, original.Surface.Materials,original.Surface.Profile),original.Outline,original.OutlineOptions,original.Options,original.Materials);
             var obj = composition.Add("explicit instance "+i,source,ModelRole.Character,frame);
             composition.SetTransform(obj.Id,new((i-.5f)*2,0,0),Quaternion.Identity,1);
             var layout=D3D12MaterialBindingLayout.Capture(frame);
             list.Add(new(obj.Id,new("map-"+i,"mapping "+i,layout.Fingerprint,
                 [new(0,Mmd.Modern.Rendering.D3D12.D3D12CharacterMaterialRole.Hair,
-                     pluginBindings:[TestStylePlugins.GenshinHair(appended.Textures.Count-1,multiplier:.8f)],
-                     textureGuards:[layout.CaptureTexture(appended.Textures.Count-1)])]),frame));
+                     pluginBindings:[TestStylePlugins.StarMcHair("star-rail", appended.Textures.Count-2, appended.Textures.Count-1, intensity:.8f)],
+                     textureGuards:[layout.CaptureTexture(appended.Textures.Count-2), layout.CaptureTexture(appended.Textures.Count-1)])]),frame));
         }
         entries=list.ToArray();
         return new(composition,new SceneLightingEditor(),[],new NoPhysics(),cancellationToken:Token);

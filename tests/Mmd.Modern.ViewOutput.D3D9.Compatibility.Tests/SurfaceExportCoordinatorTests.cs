@@ -96,7 +96,7 @@ public sealed class SurfaceExportCoordinatorTests
             var motion = new VmdMotion { BoneKeyframes = [new() { BoneName = "root" },
                 new() { BoneName = "root", Frame = 2, Translation = Vector3.UnitX }] };
             Project = new(layout, new(), [new(item.Id, model, motion)], Physics, cancellationToken: token);
-            if (ModernPreset) Project.SetDefaultRenderingStyle(RenderingStyleId.Genshin, token);
+            if (ModernPreset) Project.SetDefaultRenderingStyle(RenderingStyleId.StarRail, token);
             return ValueTask.FromResult(Project);
         }, async (request, token) =>
         {
