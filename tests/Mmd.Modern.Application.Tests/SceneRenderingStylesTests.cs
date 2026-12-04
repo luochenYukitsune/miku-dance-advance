@@ -463,6 +463,36 @@ public sealed class SceneRenderingStylesTests : IDisposable
         Assert.False(Manifest(path)["optionalExtensions"]!.AsObject().ContainsKey(SceneRenderingStyles.ExtensionName));
     }
 
+    [Fact]
+    public void FutureSelectionSchemaAllowsRemovingNonOverriddenObjectWhilePreservingOpaquePayload()
+    {
+        using var project = Fixture(out var first, out var second, out _);
+        string path = Save(project);
+        var payload = new JsonObject
+        {
+            ["version"] = 2,
+            ["defaultStyle"] = "mmd",
+            ["modelOverrides"] = new JsonObject { [first.ToString("D")] = "genshin" },
+            ["futureSettings"] = new JsonObject { ["enabled"] = true }
+        };
+        RewriteExtension(path, payload);
+
+        using (var loaded = Load(path))
+        {
+            Assert.False(loaded.Session.HasSupportedRenderingStyles);
+            Assert.Throws<InvalidDataException>(() => loaded.Session.Edit(edit => edit.RemoveObject(first), Token));
+            loaded.Session.Edit(edit => edit.RemoveObject(second), Token);
+            Assert.Single(loaded.Session.Objects);
+            Assert.Equal(first, loaded.Session.Objects[0].Id);
+            PmaProjectStore.Save(path, loaded.Session, cancellationToken: Token);
+        }
+
+        Assert.True(JsonNode.DeepEquals(payload, Manifest(path)["optionalExtensions"]![SceneRenderingStyles.ExtensionName]));
+        using var reopened = Load(path);
+        Assert.False(reopened.Session.HasSupportedRenderingStyles);
+        Assert.Single(reopened.Session.Objects);
+    }
+
     private string Save(SceneProjectSession project)
     { string path = Path.Combine(directory, "project.pma"); PmaProjectStore.Save(path, project, cancellationToken: Token); return path; }
     private PmaLoadedProject Load(string path) => PmaProjectStore.Load(path, Path.Combine(directory, "cache"), LoadModel, new CountingPhysics(), cancellationToken: Token);

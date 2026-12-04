@@ -381,5 +381,185 @@ public sealed class D3D12EndfieldParityTests
             Assert.Equal(baseImg.Rgba[i], brightImg.Rgba[i]);
     }
 
+    [Fact]
+    public void DirectionalShadowWidthDescriptorAndValidationMatchBounds()
+    {
+        var style = TestStylePlugins.GetStyle(T8cTestHelpers.EndfieldStyleId);
+        var baseMode = Assert.Single(style.MaterialModes, m => m.ModeId == "base-image");
+        var baseWidthParam = Assert.Single(baseMode.Parameters, p => p.Key == "baseDirectionalShadowWidth");
+        Assert.Equal(-4.0, baseWidthParam.MinNumber);
+        Assert.Equal(4.0, baseWidthParam.MaxNumber);
+
+        var hrMode = Assert.Single(style.MaterialModes, m => m.ModeId == "highlight-range");
+        var hrWidthParam = Assert.Single(hrMode.Parameters, p => p.Key == "highlightRangeDirectionalShadowWidth");
+        Assert.Equal(-4.0, hrWidthParam.MinNumber);
+        Assert.Equal(4.0, hrWidthParam.MaxNumber);
+
+        var matcap = T8dTestHelpers.EndfieldMatcap(0, 1, 2, coupleEndfieldPalette: true);
+        var validHrMin = T8cTestHelpers.EndfieldHighlightRangeBinding(0.5f, 0.5f, Vector3.UnitZ, directionalShadowWidth: -4f);
+        Assert.True(T8dTestHelpers.ValidateEndfield([matcap, validHrMin]).IsValid);
+        var validHrMax = T8cTestHelpers.EndfieldHighlightRangeBinding(0.5f, 0.5f, Vector3.UnitZ, directionalShadowWidth: 4f);
+        Assert.True(T8dTestHelpers.ValidateEndfield([matcap, validHrMax]).IsValid);
+
+        var outOfRangeHr = T8cTestHelpers.EndfieldHighlightRangeBinding(0.5f, 0.5f, Vector3.UnitZ, directionalShadowWidth: -4.01f);
+        Assert.False(T8dTestHelpers.ValidateEndfield([matcap, outOfRangeHr]).IsValid);
+
+        var baseMin = new EndfieldBaseImageSpec(Vector3.One, Vector3.One, Vector3.One, Vector3.One,
+            DirectionalShadow: new(Vector3.UnitZ, Width: -4f)).ToBinding();
+        var palette = new EndfieldPaletteSpec(Vector3.Zero).ToBinding();
+        Assert.True(T8dTestHelpers.ValidateEndfield([matcap, palette, baseMin]).IsValid);
+
+        var baseOutOfRange = new EndfieldBaseImageSpec(Vector3.One, Vector3.One, Vector3.One, Vector3.One,
+            DirectionalShadow: new(Vector3.UnitZ, Width: -4.01f)).ToBinding();
+        Assert.False(T8dTestHelpers.ValidateEndfield([matcap, palette, baseOutOfRange]).IsValid);
+    }
+
+    [Fact, Trait("Category", "Gpu")]
+    public void IsHairRoleHonorsExplicitRoleAndStylizedOverrideOverMismatchedStylizedRoles()
+    {
+        using var session = new D3D12FrameSession();
+        var efStyle = TestStylePlugins.GetStyle(T8cTestHelpers.EndfieldStyleId);
+        var defaultShading = D3D12StylePluginAdapter.ToD3D12StylizedShading(efStyle.DefaultStylizedShading)! with { RimStrength = 0f };
+        var bodyTreatment = D3D12StylePluginAdapter.ToD3D12Treatment(efStyle.DefaultRoleTreatments[StyleMaterialRole.Body]);
+        var hairTreatment = D3D12StylePluginAdapter.ToD3D12Treatment(efStyle.DefaultRoleTreatments[StyleMaterialRole.Hair]);
+
+        // Explicit Face + StylizedShading with mismatched StylizedRoles=[Hair] must NOT leak Hair striation.
+        var faceMap = new D3D12SurfaceStyleMap(
+            [T8cTestHelpers.EndfieldStyleId],
+            [new(D3D12CharacterMaterialRole.Face, StylizedShading: defaultShading)],
+            TestStylePlugins.AllPresetCatalog)
+        {
+            StylizedRoles = [D3D12CharacterMaterialRole.Hair]
+        };
+        Assert.False(faceMap.IsHairRole(0));
+
+        // Explicit Body + StylizedShading with mismatched StylizedRoles=[Hair] must NOT treat as Hair.
+        var bodyOverrideMap = new D3D12SurfaceStyleMap(
+            [T8cTestHelpers.EndfieldStyleId],
+            [new(D3D12CharacterMaterialRole.Body, StylizedShading: defaultShading, PmxMaterialTreatment: bodyTreatment)],
+            TestStylePlugins.AllPresetCatalog)
+        {
+            StylizedRoles = [D3D12CharacterMaterialRole.Hair]
+        };
+        Assert.False(bodyOverrideMap.IsHairRole(0));
+
+        // Explicit Hair + StylizedShading with mismatched StylizedRoles=[Body] retains Hair role.
+        var hairMap = new D3D12SurfaceStyleMap(
+            [T8cTestHelpers.EndfieldStyleId],
+            [new(D3D12CharacterMaterialRole.Hair, StylizedShading: defaultShading, PmxMaterialTreatment: hairTreatment)],
+            TestStylePlugins.AllPresetCatalog)
+        {
+            StylizedRoles = [D3D12CharacterMaterialRole.Body]
+        };
+        Assert.True(hairMap.IsHairRole(0));
+
+        // Untagged default CharacterMaterials with StylizedRoles=[Hair] still resolves Hair.
+        var guessedHairMap = new D3D12SurfaceStyleMap(
+            [T8cTestHelpers.EndfieldStyleId],
+            null,
+            TestStylePlugins.AllPresetCatalog)
+        {
+            StylizedRoles = [D3D12CharacterMaterialRole.Hair]
+        };
+        Assert.True(guessedHairMap.IsHairRole(0));
+
+        OriginalFrameScene MakeQuadScene(float uvX)
+        {
+            var vertices = new SceneVertex[]
+            {
+                new(new(-0.8f, -0.5f, 0), -Vector3.UnitZ, new(uvX, 0.5f)),
+                new(new(0.8f, -0.5f, 0), -Vector3.UnitZ, new(uvX, 0.5f)),
+                new(new(0.8f, 0.5f, 0), -Vector3.UnitZ, new(uvX, 0.5f)),
+                new(new(-0.8f, 0.5f, 0), -Vector3.UnitZ, new(uvX, 0.5f)),
+            };
+            var scene = new SceneSnapshot(
+                vertices,
+                [0, 2, 1, 0, 3, 2],
+                [new("mat", 0, 6, new(0.8f, 0.8f, 0.8f, 1f), Vector3.Zero, Vector3.Zero, 1)],
+                camera: new(new(0, 0, -5), Vector3.Zero, Vector3.UnitY, 3, 0.1f, 20),
+                lightDirection: -Vector3.UnitZ);
+            return new(
+                new(scene, [new(Vector3.One, DoubleSided: true)], new(Vector3.One, Vector3.Zero, Matrix4x4.Identity, OriginalTextureSampling.PointClamp)),
+                options: new(OriginalAlphaBlendMode.Normal, true, false, BackgroundColor: Vector4.Zero));
+        }
+
+        var faceU0 = Pixel(session.Capture(MakeQuadScene(0f), Width, Height, surfaceStyles: faceMap), Width / 2, Height / 2);
+        var faceU1 = Pixel(session.Capture(MakeQuadScene(0.0007854f), Width, Height, surfaceStyles: faceMap), Width / 2, Height / 2);
+        Assert.Equal(faceU0, faceU1);
+
+        var hairTrough = Pixel(session.Capture(MakeQuadScene(0f), Width, Height, surfaceStyles: hairMap), Width / 2, Height / 2);
+        var hairPeak = Pixel(session.Capture(MakeQuadScene(0.0007854f), Width, Height, surfaceStyles: hairMap), Width / 2, Height / 2);
+        Assert.True(hairTrough[0] > hairPeak[0] + 10, $"Expected Hair striation despite StylizedRoles=[Body]: trough={hairTrough[0]} vs peak={hairPeak[0]}");
+    }
+
+    [Fact, Trait("Category", "Gpu")]
+    public void ZeroShadowStrengthSuppressesPrimarySurfacePostAndBackfaceDarkening()
+    {
+        using var session = new D3D12FrameSession();
+        var efStyle = TestStylePlugins.GetStyle(T8cTestHelpers.EndfieldStyleId);
+        var zeroShadow = D3D12StylePluginAdapter.ToD3D12StylizedShading(efStyle.DefaultStylizedShading)! with
+        {
+            ShadowStrength = 0f,
+            RimStrength = 0f,
+        };
+        var hairTreatment = D3D12StylePluginAdapter.ToD3D12Treatment(efStyle.DefaultRoleTreatments[StyleMaterialRole.Hair]);
+        var hairStyle = new D3D12CharacterMaterialStyle(
+            D3D12CharacterMaterialRole.Hair,
+            StylizedShading: zeroShadow,
+            PmxMaterialTreatment: hairTreatment);
+
+        OriginalFrameScene MakeQuadScene(float uvX)
+        {
+            var vertices = new SceneVertex[]
+            {
+                new(new(-0.8f, -0.5f, 0), -Vector3.UnitZ, new(uvX, 0.5f)),
+                new(new(0.8f, -0.5f, 0), -Vector3.UnitZ, new(uvX, 0.5f)),
+                new(new(0.8f, 0.5f, 0), -Vector3.UnitZ, new(uvX, 0.5f)),
+                new(new(-0.8f, 0.5f, 0), -Vector3.UnitZ, new(uvX, 0.5f)),
+            };
+            var scene = new SceneSnapshot(
+                vertices,
+                [0, 2, 1, 0, 3, 2],
+                [new("hair", 0, 6, new(0.8f, 0.8f, 0.8f, 1f), Vector3.Zero, Vector3.Zero, 1)],
+                camera: new(new(0, 0, -5), Vector3.Zero, Vector3.UnitY, 3, 0.1f, 20),
+                lightDirection: -Vector3.UnitZ);
+            return new(
+                new(scene, [new(Vector3.One, DoubleSided: true)], new(Vector3.One, Vector3.Zero, Matrix4x4.Identity, OriginalTextureSampling.PointClamp)),
+                options: new(OriginalAlphaBlendMode.Normal, true, false, BackgroundColor: Vector4.Zero));
+        }
+
+        // Intentional guard contract: StylizedShadeParams.x <= 0 bypasses MdaStylePrimarySurfacePost & backface darkening.
+        var map = T8cTestHelpers.CreateDirectMap([T8cTestHelpers.EndfieldStyleId], [hairStyle]);
+        Assert.Equal(
+            Pixel(session.Capture(MakeQuadScene(0f), Width, Height, surfaceStyles: map), Width / 2, Height / 2),
+            Pixel(session.Capture(MakeQuadScene(0.0007854f), Width, Height, surfaceStyles: map), Width / 2, Height / 2));
+
+        var fbVerts = new SceneVertex[]
+        {
+            new(new(-0.8f, 0.2f, 0), -Vector3.UnitZ, new(0.5f, 0.5f)),
+            new(new(0.8f, 0.2f, 0), -Vector3.UnitZ, new(0.5f, 0.5f)),
+            new(new(0.8f, 0.9f, 0), -Vector3.UnitZ, new(0.5f, 0.5f)),
+            new(new(-0.8f, 0.9f, 0), -Vector3.UnitZ, new(0.5f, 0.5f)),
+            new(new(-0.8f, -0.9f, 0), -Vector3.UnitZ, new(0.5f, 0.5f)),
+            new(new(0.8f, -0.9f, 0), -Vector3.UnitZ, new(0.5f, 0.5f)),
+            new(new(0.8f, -0.2f, 0), -Vector3.UnitZ, new(0.5f, 0.5f)),
+            new(new(-0.8f, -0.2f, 0), -Vector3.UnitZ, new(0.5f, 0.5f)),
+        };
+        var fbScene = new SceneSnapshot(
+            fbVerts,
+            [0, 2, 1, 0, 3, 2, 4, 5, 6, 4, 6, 7],
+            [new("front", 0, 6, new(0.7f, 0.7f, 0.7f, 1f), Vector3.Zero, Vector3.Zero, 1),
+             new("back", 6, 6, new(0.7f, 0.7f, 0.7f, 1f), Vector3.Zero, Vector3.Zero, 1)],
+            camera: new(new(0, 0, -5), Vector3.Zero, Vector3.UnitY, 3, 0.1f, 20),
+            lightDirection: -Vector3.UnitZ);
+        var fbFrame = new OriginalFrameScene(
+            new(fbScene, [new(Vector3.One, DoubleSided: true), new(Vector3.One, DoubleSided: true)],
+                new(Vector3.One, Vector3.Zero, Matrix4x4.Identity, OriginalTextureSampling.PointClamp)),
+            options: new(OriginalAlphaBlendMode.Normal, true, false, BackgroundColor: Vector4.Zero));
+        var fbRendered = session.Capture(fbFrame, Width, Height,
+            surfaceStyles: T8cTestHelpers.CreateDirectMap([T8cTestHelpers.EndfieldStyleId, T8cTestHelpers.EndfieldStyleId], [hairStyle, hairStyle]));
+        Assert.Equal(Pixel(fbRendered, Width / 2, Height / 3), Pixel(fbRendered, Width / 2, Height * 2 / 3));
+    }
+
     private static byte[] Pixel(RenderedFrame frame, int x, int y) => frame.Rgba.AsSpan((y * Width + x) * 4, 4).ToArray();
 }

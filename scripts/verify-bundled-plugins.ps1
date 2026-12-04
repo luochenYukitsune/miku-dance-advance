@@ -69,6 +69,30 @@ $bundled = @(
     @{ Id = 'mda.style.endfield'; Project = 'Mda.StylePlugin.Endfield'; Style = 'endfield' }
 )
 
+$legacyGenshinDir = Join-Path $pluginsRoot 'mda.style.genshin'
+if (Test-Path -LiteralPath $legacyGenshinDir) {
+    throw "plugins/ 目录不得包含已移除的旧版随附画风插件目录：plugins/mda.style.genshin"
+}
+
+$expectedPluginIds = @($bundled | ForEach-Object { $_.Id })
+$unexpectedEntries = @(Get-ChildItem -LiteralPath $pluginsRoot -Force | Where-Object {
+    -not $_.PSIsContainer -or ($expectedPluginIds -cnotcontains $_.Name)
+})
+if ($unexpectedEntries.Count -gt 0) {
+    $names = ($unexpectedEntries | ForEach-Object { "plugins/$($_.Name)" }) -join ', '
+    throw "plugins/ 目录包含未预期的随附条目：$names"
+}
+
+foreach ($manifestFile in @(Get-ChildItem -LiteralPath $pluginsRoot -Recurse -File -Filter 'mda-plugin.json' -Force)) {
+    $candidateManifest = Get-Content -LiteralPath $manifestFile.FullName -Raw -Encoding UTF8 | ConvertFrom-Json
+    $candidateId = [string]$candidateManifest.id
+    $candidateStyles = @($candidateManifest.providesStyles | ForEach-Object { [string]$_ })
+    if ($candidateId -match 'genshin' -or ($candidateStyles | Where-Object { $_ -match 'genshin' })) {
+        $relManifest = $manifestFile.FullName.Substring($appDir.Length + 1).Replace('\', '/')
+        throw "plugins/ 目录不得包含已移除的旧版 genshin 画风插件清单：$relManifest"
+    }
+}
+
 foreach ($item in $bundled) {
     $dir = Join-Path $pluginsRoot $item.Id
     if (-not (Test-Path -LiteralPath $dir -PathType Container)) {
@@ -83,12 +107,16 @@ foreach ($item in $bundled) {
         }
     }
     $manifest = Get-Content -LiteralPath $manifestPath -Raw -Encoding UTF8 | ConvertFrom-Json
+    $hasEntryType = ($manifest.PSObject.Properties.Name -ccontains 'entryType') -and
+        ($manifest.entryType -is [string]) -and
+        (-not [string]::IsNullOrWhiteSpace($manifest.entryType))
     if ($manifest.schemaVersion -ne 1 -or
         $manifest.id -cne $item.Id -or
         $manifest.entryAssembly -cne "$($item.Project).dll" -or
+        -not $hasEntryType -or
         $manifest.apiVersion -ne 2 -or
-        @($manifest.capabilities) -notcontains 'rendering.styles' -or
-        @($manifest.providesStyles) -notcontains $item.Style) {
+        @($manifest.capabilities) -cnotcontains 'rendering.styles' -or
+        @($manifest.providesStyles) -cnotcontains $item.Style) {
         throw "随附画风插件清单校验失败：plugins/$($item.Id)/mda-plugin.json"
     }
 }

@@ -49,7 +49,8 @@ internal static class WutheringWavesShaders
         }
         float4 MdaStylePrimarySurfacePost(SurfaceOutput v, float4 color) {
             if (StylizedGradeParams.z <= 0 || StylizedShadeParams.x <= 0) return color;
-            float3 n = normalize(v.Normal);
+            float nLen2 = dot(v.Normal, v.Normal);
+            float3 n = nLen2 > 1e-12 ? normalize(v.Normal) : float3(0, 0, -1);
             float3 l = IncomingLight.xyz;
             float c = MdaStyleLightResponse(v, n, l, 1);
             if (StylizedExtraParams.x > 0) {

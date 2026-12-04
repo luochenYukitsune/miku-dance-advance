@@ -76,7 +76,7 @@ public sealed class D3D12WutheringWavesParityTests
     }
 
     [Fact]
-    public void DefaultFaceEyeTreatmentAndShaderAssemblyFollowMcToonParity()
+    public void DefaultFaceEyeTreatmentAndShaderAssemblyFollowWarmCelParity()
     {
         var style = TestStylePlugins.GetStyle(T8cTestHelpers.WutheringStyleId);
         Assert.True(style.DefaultFaceEye.FaceNormalShadeStrength <= 0.25f);
@@ -417,6 +417,74 @@ public sealed class D3D12WutheringWavesParityTests
             surfaceStyles: FaceMap(T8cTestHelpers.FaceSdfBinding(T8cTestHelpers.WutheringStyleId, 0, right: -Vector3.UnitX, transition: .1f, encoding: "Alpha")));
         D3D12OriginalFrameTests.AssertPixel(grayRight, Width / 2, Height / 3, new(0.12f, 0.08f, 0.04f, 1));
         D3D12OriginalFrameTests.AssertPixel(alphaRight, Width / 2, Height / 3, new(0.6f, 0.4f, 0.2f, 1));
+    }
+
+    [Fact]
+    public void BodyShadowSoftnessDescriptorMatchesValidationBounds()
+    {
+        var style = TestStylePlugins.GetStyle(T8cTestHelpers.WutheringStyleId);
+        var bodyMode = Assert.Single(style.MaterialModes, m => m.ModeId == "body");
+        var softness = Assert.Single(bodyMode.Parameters, p => p.Key == "shadowSoftness");
+        Assert.Equal(0.001, softness.MinNumber);
+        Assert.Equal(1.0, softness.MaxNumber);
+
+        Assert.True(T8cTestHelpers.ValidateMaterialBinding(
+            T8cTestHelpers.WutheringStyleId,
+            T8cTestHelpers.StarMcBodyBinding(T8cTestHelpers.WutheringStyleId, 0, 1, 2, 3, shadowSoftness: 0.001f),
+            D3D12CharacterMaterialRole.Body, 4).IsValid);
+        Assert.False(T8cTestHelpers.ValidateMaterialBinding(
+            T8cTestHelpers.WutheringStyleId,
+            T8cTestHelpers.StarMcBodyBinding(T8cTestHelpers.WutheringStyleId, 0, 1, 2, 3, shadowSoftness: 0.0009f),
+            D3D12CharacterMaterialRole.Body, 4).IsValid);
+        Assert.False(T8cTestHelpers.ValidateMaterialBinding(
+            T8cTestHelpers.WutheringStyleId,
+            T8cTestHelpers.StarMcBodyBinding(T8cTestHelpers.WutheringStyleId, 0, 1, 2, 3, shadowSoftness: 1.01f),
+            D3D12CharacterMaterialRole.Body, 4).IsValid);
+    }
+
+    [Fact, Trait("Category", "Gpu")]
+    public void DefaultPmxModeZeroNormalFallbackAvoidsNanAndUsesCanonicalDirection()
+    {
+        using var session = new D3D12FrameSession();
+        var wwStyle = TestStylePlugins.GetStyle(T8cTestHelpers.WutheringStyleId);
+        var defaultShading = D3D12StylePluginAdapter.ToD3D12StylizedShading(wwStyle.DefaultStylizedShading)!;
+        var bodyTreatment = D3D12StylePluginAdapter.ToD3D12Treatment(wwStyle.DefaultRoleTreatments[StyleMaterialRole.Body]);
+        var bodyStyle = new D3D12CharacterMaterialStyle(
+            D3D12CharacterMaterialRole.Body,
+            StylizedShading: defaultShading,
+            PmxMaterialTreatment: bodyTreatment);
+        var map = T8cTestHelpers.CreateDirectMap([T8cTestHelpers.WutheringStyleId], [bodyStyle]);
+
+        OriginalFrameScene MakeQuadScene(Vector3 normal, Vector3 lightDir)
+        {
+            var vertices = new SceneVertex[]
+            {
+                new(new(-0.8f, -0.5f, 0), normal, new(0.5f, 0.5f)),
+                new(new(0.8f, -0.5f, 0), normal, new(0.5f, 0.5f)),
+                new(new(0.8f, 0.5f, 0), normal, new(0.5f, 0.5f)),
+                new(new(-0.8f, 0.5f, 0), normal, new(0.5f, 0.5f)),
+            };
+            var scene = new SceneSnapshot(
+                vertices,
+                [0, 2, 1, 0, 3, 2],
+                [new("body-mat", 0, 6, new(0.7f, 0.7f, 0.7f, 1f), Vector3.Zero, Vector3.Zero, 1)],
+                camera: new(new(0, 0, -5), Vector3.Zero, Vector3.UnitY, 3, 0.1f, 20),
+                lightDirection: lightDir);
+            return new(
+                new(scene, [new(Vector3.One, DoubleSided: true)], new(Vector3.One, Vector3.Zero, Matrix4x4.Identity, OriginalTextureSampling.PointClamp)),
+                options: new(OriginalAlphaBlendMode.Normal, true, false, BackgroundColor: Vector4.Zero));
+        }
+
+        // MdaPSSurfaceCore normalizes v.Normal before calling MdaStylePrimarySurfacePost, so zero-normal inputs
+        // reach PrimarySurfacePost with shadowed base luminance regardless of lightDir; PrimarySurfacePost's
+        // canonical float3(0, 0, -1) fallback avoids normalize(0) NaN and applies self-multiply shadow only
+        // when the fallback normal opposes the light.
+        var pZeroLitFallback = Pixel(session.Capture(MakeQuadScene(Vector3.Zero, -Vector3.UnitZ), Width, Height, surfaceStyles: map), Width / 2, Height / 2);
+        var pZeroShadowFallback = Pixel(session.Capture(MakeQuadScene(Vector3.Zero, Vector3.UnitZ), Width, Height, surfaceStyles: map), Width / 2, Height / 2);
+        Assert.Equal(255, pZeroLitFallback[3]);
+        Assert.Equal(255, pZeroShadowFallback[3]);
+        Assert.True(pZeroLitFallback[0] > pZeroShadowFallback[0] && pZeroLitFallback[1] > pZeroShadowFallback[1] && pZeroLitFallback[2] > pZeroShadowFallback[2]);
+        Assert.True(pZeroShadowFallback[0] > 50 && pZeroShadowFallback[1] > 50 && pZeroShadowFallback[2] > 50);
     }
 
     private static byte[] Pixel(RenderedFrame frame, int x, int y) => frame.Rgba.AsSpan((y * Width + x) * 4, 4).ToArray();

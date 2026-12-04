@@ -448,7 +448,7 @@ public sealed class WutheringWavesStyleDefinition : RenderingStyleDefinitionBase
             || !CheckRange(binding, "highlightStrength", 1.0, 0.0, 1.0, out err)
             || !CheckRange(binding, "rotationRadians", 0.0, -65536.0, 65536.0, out err)
             || !CheckRange(binding, "shadowCoefficient", 0.5, 0.0, 1.0, out err)
-            || !CheckRange(binding, "shadowSoftness", 0.1, 0.00001, 1.0, out err)
+            || !CheckRange(binding, "shadowSoftness", 0.1, 0.001, 1.0, out err)
             || !CheckRange(binding, "shadowColorStrength", 1.0, 0.0, 1.0, out err)
             || !CheckRange(binding, "warmBandStrength", 0.25, 0.0, 1.0, out err)
             || !CheckRange(binding, "rimStrength", 0.0, 0.0, 1.0, out err)

@@ -46,7 +46,7 @@ internal static class EndfieldShaders
                 float peak = saturate(max(color.r, max(color.g, color.b)));
                 color.rgb = saturate(color.rgb * lerp(1, peak, thickWeight));
             }
-            if (PmxMaterialTreatmentParams.z > 0) {
+            if (StylizedExtraParams.z > 0) {
                 precise float waveX = (v.Uv.x * 200 + 1e-6) * .999999;
                 float wave = .5 + .5 * sin(20 * waveX - 1.5707963267948966);
                 color.rgb *= lerp(1, .84, wave * .65);

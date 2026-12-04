@@ -22,7 +22,7 @@ public sealed record D3D12StylizedShading(
     internal Vector4 Warm => new(WarmColor, RimEdge);
     /// <summary>x saturation, y contrast, z brightness, w rim strength.</summary>
     internal Vector4 Grade => new(Saturation, Contrast, Brightness, RimStrength);
-    /// <summary>x crisp cel cast-shadow strength, y face bone-driven soft light strength.</summary>
+    /// <summary>x crisp cel cast-shadow strength, y face bone-driven soft light strength, z stylized Hair role flag (1 when Hair, else 0).</summary>
     internal Vector4 ExtraParams => new(CastShadowStrength, FaceLightStrength, 0, 0);
     /// <summary>xyz normalized head forward direction, w = 1 when explicitly provided.</summary>
     internal Vector4 FaceLightDir
