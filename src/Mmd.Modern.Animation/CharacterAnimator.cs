@@ -199,6 +199,9 @@ public sealed class CharacterAnimator
 
     /// <summary>Evaluate animation through the before-physics phase. Complete the owned sample after the physics step.</summary>
     public CharacterPhysicsSample BeginPhysicsSample(double frame, CharacterEvaluationOptions? options = null)
+        => BeginPhysicsSampleCore(frame, options, null);
+
+    internal CharacterPhysicsSample BeginPhysicsSampleCore(double frame, CharacterEvaluationOptions? options, Matrix4x4[]? beforeDestination)
     {
         if (!double.IsFinite(frame)) throw new ArgumentOutOfRangeException(nameof(frame));
         options?.Morphs?.ValidateRig(rig);
@@ -237,7 +240,7 @@ public sealed class CharacterAnimator
             }
             ApplyLocalBoneOverrides(localBoneOverrides, translations, rotations);
             evaluator.EvaluateBeforePhysics(world, options?.Morphs, options);
-            return new(this, evaluator, world, options);
+            return new(this, evaluator, world, options, beforeDestination);
         }
         catch
         {

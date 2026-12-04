@@ -7,6 +7,7 @@ namespace Mmd.Modern.Physics;
 /// <summary>One complete actor's animation-before-physics pose in actor model space.</summary>
 public sealed record SharedPhysicsActorSample(Guid ActorId, Matrix4x4[] BeforePhysicsBoneWorlds)
 {
+    internal Matrix4x4[]? ReflectionDestination { get; init; }
     public bool Frozen { get; init; }
     public IReadOnlySet<int> DisabledBoneIndices { get; init; } = new HashSet<int>();
     public CharacterBodyImpulse[] Impulses { get; init; } = [];
@@ -223,7 +224,7 @@ public sealed class SharedCharacterPhysicsSession : IDisposable
                         offset += count;
                         actor.Backend.ConvertWorldTransformsInPlace(slice);
                         var reflected = actor.Session.ReflectValidatedSharedPose(sample.BeforePhysicsBoneWorlds,
-                            sample.DisabledBoneIndices, sample.Frozen, slice);
+                            sample.DisabledBoneIndices, sample.Frozen, slice, sample.ReflectionDestination);
                         result.Add(sample.ActorId, reflected);
                         actor.PreviousRootWorld = reflected.Length == 0 ? null : reflected[0];
                     }
@@ -255,7 +256,7 @@ public sealed class SharedCharacterPhysicsSession : IDisposable
                 var sample = samples[i];
                 var actor = actors[sample.ActorId];
                 var reflected = actor.Session.ReflectValidatedSharedPose(sample.BeforePhysicsBoneWorlds,
-                    sample.DisabledBoneIndices, sample.Frozen);
+                    sample.DisabledBoneIndices, sample.Frozen, sample.ReflectionDestination);
                 result.Add(sample.ActorId, reflected);
                 actor.PreviousRootWorld = reflected.Length == 0 ? null : reflected[0];
             }

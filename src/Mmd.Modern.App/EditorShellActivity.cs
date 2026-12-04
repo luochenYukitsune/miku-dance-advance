@@ -19,14 +19,17 @@ public sealed partial class EditorShellViewModel
             ? EditorActivityState.Busy : activityState;
     public bool HasActivityDetails => activityError is not null;
     public string ActivityDetails => activityError?.ToString() ?? "";
-    public string ActivityFailureSummary => activityError is Mmd.Modern.Rendering.D3D12.D3D12GiMemoryBudgetExceededException budget
+    public string ActivityFailureSummary => DescribeActivityFailure(activityError, previewFailure);
+
+    internal static string DescribeActivityFailure(Exception? activityError, bool previewFailure)
+        => activityError is Mmd.Modern.Rendering.D3D12.D3D12GiMemoryBudgetExceededException budget
         ? EditorPreviewFeedback.BudgetSummary(budget)
         : activityError is Mmd.Modern.Rendering.D3D12.D3D12ShadowAtlasMemoryException atlas
             ? EditorLocalization.Format("Mda.Text.Preview.ShadowAtlasBudgetExceeded",
                 atlas.RequiredBytes / (1024d * 1024), atlas.AvailableBytes / (1024d * 1024))
         : activityError is EditorLocalizedArgumentException localized ? localized.Message
-        : activityError is Mmd.Modern.Physics.Runtime.ProjectPhysicsCapabilityException
-            { Backend: Mmd.Modern.Application.ProjectPhysicsBackend.Bepu, Capability: "coupledSoftBodies" }
+        : activityError?.GetBaseException() is Mmd.Modern.Physics.Runtime.ProjectPhysicsCapabilityException
+            { Capability: "coupledSoftBodies" }
             ? EditorLocalization.Text("Mda.Text.d100dcbec02f")
         : EditorLocalization.Text(previewFailure ? "预览暂不可用。请重试，或查看技术详情。"
             : activityError is Mmd.Modern.Formats.PmxFormatException ? "无法读取模型文件。"

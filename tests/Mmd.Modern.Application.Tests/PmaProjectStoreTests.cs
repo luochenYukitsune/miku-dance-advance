@@ -256,6 +256,19 @@ public sealed class PmaProjectStoreTests : IDisposable
         Assert.Equal(before, File.ReadAllBytes(path));
     }
 
+    [Theory]
+    [InlineData(ProjectPhysicsBackend.Bepu)]
+    [InlineData(ProjectPhysicsBackend.BepuMmd)]
+    public void PmmExportIdentifiesAnExplicitBepuSelection(ProjectPhysicsBackend solver)
+    {
+        using var project = Fixture(out _, out _);
+        project.Edit(edit => edit.Settings = edit.Settings with
+        {
+            Physics = edit.Settings.Physics with { Backend = solver }
+        }, Token);
+        Assert.Contains(PmaPmmCompatibility.Inspect(project).Issues, issue => issue.Code == "physics-backend");
+    }
+
     [Fact]
     public void PmmPreflightListsActualLossesAndRecommendsPma()
     {

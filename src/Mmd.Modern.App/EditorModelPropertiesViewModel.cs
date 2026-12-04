@@ -85,6 +85,8 @@ public sealed class EditorModelPropertiesViewModel : INotifyPropertyChanged
         source = session.Objects.SingleOrDefault(item => item.Id == objectId)
             ?? throw new ArgumentException(Text("选中的模型已不存在。"), nameof(objectId));
         actor = workspace.Motions.Single(item => item.ObjectId == objectId);
+        HasNegativeBepuSpring = session.Settings.Physics.Backend == ProjectPhysicsBackend.BepuMmd
+            && PmxCharacterPhysicsAdapter.HasNegativeSpringStiffness(actor.Model);
         defaultStyle = session.RenderingStyles.DefaultStyle;
         profile = workspace.MaterialBindings.GetValueOrDefault(objectId);
         layout = D3D12MaterialBindingLayout.Capture(source.Source);
@@ -192,6 +194,7 @@ public sealed class EditorModelPropertiesViewModel : INotifyPropertyChanged
     public decimal? Scale { get => scale; set => Set(ref scale, value); }
     public bool IkEnabled { get => ikEnabled; set => Set(ref ikEnabled, value); }
     public bool MorphsEnabled { get => morphsEnabled; set => Set(ref morphsEnabled, value); }
+    public bool HasNegativeBepuSpring { get; }
     public bool PhysicsEnabled { get => physicsEnabled; set => Set(ref physicsEnabled, value); }
     public string ValidationMessage
     { get => validationError?.Message ?? Text(validationMessage); private set { validationError = null; validationMessage = value; Changed(); Changed(nameof(HasValidationMessage)); } }

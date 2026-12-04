@@ -442,6 +442,8 @@
                 <CheckBox Content="{DynamicResource Mda.Text.c762ed73d49b}" IsChecked="{Binding MorphsEnabled, Mode=TwoWay}" />
                 <CheckBox Content="{DynamicResource Mda.Text.a454f17872a1}" IsChecked="{Binding PhysicsEnabled, Mode=TwoWay}" />
               </StackPanel>
+              <TextBlock IsVisible="{Binding HasNegativeBepuSpring}" Text="{DynamicResource Mda.Text.Physics.BepuSignedSpring}"
+                         TextWrapping="Wrap" Classes="caption" />
               <Grid ColumnDefinitions="120,*,Auto" ColumnSpacing="8">
                 <TextBlock Text="{DynamicResource Mda.Text.Ux.ModelProps.ModelPathLabel}" Classes="label" />
                 <TextBlock Grid.Column="1" Text="{Binding SourcePath}" Classes="caption" VerticalAlignment="Center"

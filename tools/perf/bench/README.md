@@ -40,14 +40,18 @@ $bench = "$env:ModernCacheRoot\bin\PerfBench\Release\net10.0\PerfBench.dll"
 & $env:MDA_DOTNET_EXE $bench open --model "<pmx>" --characters 1 --gi off --size 960x544 --tag cache=cold --out "$env:MDA_WORK_ROOT\open-cold.json"
 
 # 4. 真实 FFmpeg 导出短片段
-& $env:MDA_DOTNET_EXE $bench export --model "<pmx>" --characters 1 --gi off --size 960x544 --export-frames 60 --out "$env:MDA_WORK_ROOT\export.json"
+& $env:MDA_DOTNET_EXE $bench export --model "<pmx>" --characters 1 --gi off --size 960x544 --export-frames 60 --export-start 0 --export-fps 30 --out "$env:MDA_WORK_ROOT\export.json"
 
 # 5. 汇总目录与对比两个结果目录（生成 JSON + Markdown delta 对照表）
 & $env:MDA_DOTNET_EXE $bench summarize --dir "$env:MDA_WORK_ROOT\run-a" --out "$env:MDA_WORK_ROOT\run-a\summary"
 & $env:MDA_DOTNET_EXE $bench --compare "$env:MDA_WORK_ROOT\run-a" "$env:MDA_WORK_ROOT\run-b" --out "$env:MDA_WORK_ROOT\compare"
 ```
 
+导出区间使用 30 Hz 的 MMD 源帧，起点包含、终点排除。例如 `--export-start 17 --export-frames 30 --export-fps 60` 采样源帧区间 [17, 47)，输出一秒、60 帧 HEVC。结果同时记录源区间、输出帧数和实际刚体后端。
+
 可选参数：`--prop-model <道具.pmx>`（未指定时复用首个 `--model`）、`--props <N>`（生成 `N` 个冻结/非物理附属道具并通过单级与 2 级链式外亲挂载到角色骨骼）、`--pmm-controls`（基于当前多角色与道具合成 `ScenePmmControlState`，含角色/链式/地面 `-2` 外亲切换、重力曲线与物理开关轨道）、`--stage <场景.pmx>`、`--vmd <动作.vmd>`（可多次传入，未传时自动合成确定性舞蹈动作；短于目标帧数时自动循环）、`--physics independent|shared|off`、`--switch name=value`、`--bone-audit <matrices.bin>`（按帧输出各演员与道具世界骨骼矩阵以做比特级一致性校验）、`--frame-timing`（开启阶段剖析；注意开启诊断监听器会强制串行求值，测稳态并行吞吐时应关闭此开关）。
+
+使用 `--solver Bullet` 或 `--solver BepuMmd` 在同一场景选择刚体求解器。省略时沿用项目默认值。`--physics` 控制物理世界的组织方式。成功运行的 JSON 通过 `rigidBackend` 记录实际创建的后端，未创建刚体世界时为 null。每个求解器使用独立的结果目录，再用 `compare` 比较相同场景。
 
 ## ABBA 交错驱动脚本（`Run-Matrix.ps1`）
 
@@ -94,3 +98,18 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools\perf\bench\Run-Matrix.
 - **GC（`play.gc.*`）**：窗口期内每帧托管分配字节，以及每百帧 Gen0 / Gen1 / Gen2 回收次数。
 - **冷/热打开与跳帧（`open.toFirstFrameMs` / `seek.ms`）**：从工程模型载入、会话/物理初始化、设备创建到首帧完成耗时；跳帧含 `Seek` + 物理稳定 + 渲染完成。
 - **导出（`export.run0` / `export.run1`）**：同进程连续两次真实 FFmpeg HEVC 软件编码导出的总耗时、平均帧率及跳过前 1/4 启动区间的稳态帧率。
+
+[物理步进计时](../step-timing/README.md)提供共享世界与后端固定步的独立耗时和调用线程分配统计。
+
+## 刚体耐力与世界释放
+
+`soak` 在真实 PMX 的共享世界上顺序推进指定帧数。使用固定种子，每 30～60 帧随机跳转，每第四次回到零帧。每 180 帧移除并重新绑定一名角色，每 120 帧关闭一名角色物理并于三帧后恢复。工具检查编辑后的世界成员、时钟、每次推进后的全部角色骨矩阵和已注册刚体的 16 个矩阵元素。JSON 保存操作、逐帧姿态耗时、180 帧窗口 P50/P95 和进程内存采样。姿态计时仅包含 `Advance` 调用，跳转、编辑和有限值扫描位于计时范围外。
+
+`world-cycles` 独立装载第一份 PMX 的刚体定义，每轮建立一个共享世界，加入指定数量的角色、推进四个固定步，再释放。首次预热后每轮执行两次完整 GC，中间等待终结器。全部轮次回收通过后，JSON 记录世界与后端能否被回收、托管存活字节、堆大小、Working Set、Private Bytes、句柄数和各代 GC 次数；若任一轮在完整 GC 后仍有世界或后端强可达，`WorldCycles` 会抛出异常，CLI 输出仅含 `error` 字段的失败 JSON（不包含此前已采集的 `memory` 曲线）并以非零退出码结束。单人和多人分别开独立进程运行，报告内存曲线时保留运行时首次扩容的影响。
+
+```powershell
+foreach ($actors in 1,3) {
+    dotnet $bench soak --model $model --characters $actors --physics shared --solver BepuMmd --warmup 120 --frames 3600 --seed 2718 --out "$out/soak-$actors.json"
+    dotnet $bench world-cycles --model $model --characters $actors --solver BepuMmd --cycles 60 --out "$out/world-cycles-$actors.json"
+}
+```

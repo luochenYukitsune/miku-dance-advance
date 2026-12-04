@@ -75,7 +75,7 @@ public static class PmaPmmCompatibility
             Add("output-settings", "PMM's float32 frame rate cannot preserve the project's exact rational output FPS. Save as PMA to retain it.");
         if (settings.Physics.SharedWorld) Add("shared-physics", "Modern shared physics-world selection has no PMM representation.");
         if (settings.Physics.CoupledSoftBodies) Add("coupled-soft-bodies", "Modern coupled rigid/soft-body solver selection has no PMM representation.");
-        if (settings.Physics.Backend == ProjectPhysicsBackend.Bepu) Add("physics-backend", "The selected Bepu solver is not available in original PMM playback.");
+        if (settings.Physics.Backend is ProjectPhysicsBackend.Bepu or ProjectPhysicsBackend.BepuMmd) Add("physics-backend", "The selected Bepu solver is not available in original PMM playback.");
         if (state.PmmControls is null && (settings.Physics.Gravity != new Vector3(0, -98, 0) || !settings.Physics.GroundEnabled))
             Add("physics-settings", "The selected PMM exporter cannot preserve the project's custom gravity or disabled physics ground.");
         if (!settings.OutlineEnabled || !settings.SelfShadowEnabled || !settings.GroundShadowEnabled)

@@ -2159,5 +2159,6 @@
   "Mda.Text.Output.Sink.AudioNone": "音声なし",
   "Mda.Text.Output.Processors.Section": "オフラインフレーム処理",
   "Mda.Text.Output.Processors.Hint": "有効化するプロセッサーを選択し順序とパラメーターを調整します。チェックされたもののみ実行されます。",
+  "Mda.Text.Physics.BepuSignedSpring": "このモデルには剛性が負のばねがあります。可動軸には平衡位置から離れる向きに力が働きます。ジョイントの制限が広い場合や無制限の場合、剛体が大きく移動することがあります。",
   "Mda.Text.Output.Processors.Empty": "利用可能なフレームプロセッサーはありません。"
 }

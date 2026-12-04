@@ -24,6 +24,7 @@ public sealed class ProjectPhysicsRuntimeTests
     [InlineData(ProjectPhysicsBackend.Bullet, false, typeof(BulletCharacterPhysicsBackend))]
     [InlineData(ProjectPhysicsBackend.Bullet, true, typeof(BulletCharacterPhysicsBackend))]
     [InlineData(ProjectPhysicsBackend.Bepu, false, typeof(BepuCharacterPhysicsBackend))]
+    [InlineData(ProjectPhysicsBackend.BepuMmd, false, typeof(MmdBepuPhysicsBackend))]
     public void RigidFactoryPreservesBackendSelectionAndCoupledCapability(
         ProjectPhysicsBackend selected, bool coupled, Type expectedType)
     {
@@ -45,6 +46,7 @@ public sealed class ProjectPhysicsRuntimeTests
     [InlineData(ProjectPhysicsBackend.HostDefault, typeof(BulletCharacterPhysicsBackend))]
     [InlineData(ProjectPhysicsBackend.Bullet, typeof(BulletCharacterPhysicsBackend))]
     [InlineData(ProjectPhysicsBackend.Bepu, typeof(BepuCharacterPhysicsBackend))]
+    [InlineData(ProjectPhysicsBackend.BepuMmd, typeof(MmdBepuPhysicsBackend))]
     public void ProjectProviderCreatesFreshIndependentAndSharedOwners(ProjectPhysicsBackend selected, Type expectedType)
     {
         var provider = ProjectPhysicsRuntime.CreateProjectProvider();
@@ -67,6 +69,7 @@ public sealed class ProjectPhysicsRuntimeTests
     [InlineData(ProjectPhysicsBackend.HostDefault)]
     [InlineData(ProjectPhysicsBackend.Bullet)]
     [InlineData(ProjectPhysicsBackend.Bepu)]
+    [InlineData(ProjectPhysicsBackend.BepuMmd)]
     public void IndependentSoftBodiesKeepFreshBulletOwnersForEveryRigidSelection(ProjectPhysicsBackend selected)
     {
         var provider = ProjectPhysicsRuntime.CreateProjectProvider();
@@ -92,13 +95,15 @@ public sealed class ProjectPhysicsRuntimeTests
         Assert.Throws<ArgumentOutOfRangeException>(() => ProjectPhysicsRuntime.CreateProjectProvider(241));
     }
 
-    [Fact]
-    public void BepuCoupledSoftBodiesAreExplicitlyRejectedByFactoryAndProvider()
+    [Theory]
+    [InlineData(ProjectPhysicsBackend.Bepu)]
+    [InlineData(ProjectPhysicsBackend.BepuMmd)]
+    public void BepuCoupledSoftBodiesAreExplicitlyRejectedByFactoryAndProvider(ProjectPhysicsBackend selected)
     {
-        var settings = new ProjectPhysicsSettings { Backend = ProjectPhysicsBackend.Bepu, CoupledSoftBodies = true };
+        var settings = new ProjectPhysicsSettings { Backend = selected, CoupledSoftBodies = true };
         var provider = ProjectPhysicsRuntime.CreateProjectProvider();
-        var error = Assert.Throws<ProjectPhysicsCapabilityException>(() => ProjectPhysicsRuntime.CreateRigid(ProjectPhysicsBackend.Bepu, coupledSoftBodies: true));
-        Assert.Equal(ProjectPhysicsBackend.Bepu, error.Backend);
+        var error = Assert.Throws<ProjectPhysicsCapabilityException>(() => ProjectPhysicsRuntime.CreateRigid(selected, coupledSoftBodies: true));
+        Assert.Equal(selected, error.Backend);
         Assert.Equal("coupledSoftBodies", error.Capability);
         Assert.Throws<ProjectPhysicsCapabilityException>(() => ProjectPhysicsRuntime.CreateRigid(settings));
         Assert.Throws<ProjectPhysicsCapabilityException>(() => provider.CreateIndependent(settings, SceneObject()));
@@ -122,6 +127,7 @@ public sealed class ProjectPhysicsRuntimeTests
     [InlineData(ProjectPhysicsBackend.HostDefault)]
     [InlineData(ProjectPhysicsBackend.Bullet)]
     [InlineData(ProjectPhysicsBackend.Bepu)]
+    [InlineData(ProjectPhysicsBackend.BepuMmd)]
     public void UninitializedRigidOwnersDisposeBeforeAnySolverInitialization(ProjectPhysicsBackend selected)
     {
         var backend = ProjectPhysicsRuntime.CreateRigid(selected);

@@ -1,5 +1,7 @@
 using System.Numerics;
 using System.Runtime.InteropServices;
+using Mmd.Modern.Application;
+using Mmd.Modern.Physics.Runtime;
 using Mmd.Modern.Physics;
 using Mmd.Modern.Physics.Bullet;
 using Xunit;
@@ -8,11 +10,13 @@ namespace Mmd.Modern.Tests;
 
 public sealed class MmdPhysicsPullTests
 {
-    [Fact]
-    public void OriginalOverextensionFixturePullsUnboundBodyAndClearsBothVelocities()
+    [Theory]
+    [InlineData(ProjectPhysicsBackend.Bullet)]
+    [InlineData(ProjectPhysicsBackend.BepuMmd)]
+    public void OriginalOverextensionFixturePullsUnboundBodyAndClearsBothVelocities(ProjectPhysicsBackend selected)
     {
         var definition = Definition();
-        using var backend = new BulletCharacterPhysicsBackend(Vector3.Zero, groundY: null);
+        using var backend = ProjectPhysicsRuntime.CreateRigid(selected, Vector3.Zero, groundY: null);
         using var session = new CharacterPhysicsSession(definition, backend);
         var displaced = Matrix4x4.CreateRotationY(.4f) * Matrix4x4.CreateTranslation(10, 0, 0);
         backend.ResetBody(1, displaced);
@@ -31,11 +35,13 @@ public sealed class MmdPhysicsPullTests
     }
 
     [Theory]
-    [InlineData(4.999f, 4.999f)]
-    [InlineData(5f, 3f)]
-    public void OriginalOverextensionThresholdIncludesExactlyTwoUnits(float distance, float expected)
+    [InlineData(ProjectPhysicsBackend.Bullet, 4.999f, 4.999f)]
+    [InlineData(ProjectPhysicsBackend.Bullet, 5f, 3f)]
+    [InlineData(ProjectPhysicsBackend.BepuMmd, 4.999f, 4.999f)]
+    [InlineData(ProjectPhysicsBackend.BepuMmd, 5f, 3f)]
+    public void OriginalOverextensionThresholdIncludesExactlyTwoUnits(ProjectPhysicsBackend selected, float distance, float expected)
     {
-        using var backend = new BulletCharacterPhysicsBackend(Vector3.Zero, groundY: null);
+        using var backend = ProjectPhysicsRuntime.CreateRigid(selected, Vector3.Zero, groundY: null);
         using var session = new CharacterPhysicsSession(Definition(), backend);
         backend.ResetBody(1, Matrix4x4.CreateTranslation(distance, 0, 0));
         session.ReflectPose([]);
