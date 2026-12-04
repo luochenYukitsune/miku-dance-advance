@@ -8,6 +8,8 @@ namespace Mmd.Modern.Physics.Bepu;
 
 public sealed partial class MmdBepuPhysicsBackend
 {
+    internal const float FloorWidth = 50000;
+
     internal sealed class BodySlot(PhysicsBodyDefinition definition, BodyHandle handle, TypedIndex shape, BodyInertia inertia)
     {
         public readonly PhysicsBodyDefinition Definition = definition;
@@ -80,7 +82,6 @@ public sealed partial class MmdBepuPhysicsBackend
         private readonly Simulation simulation;
         private readonly CachedContacts? cachedContacts;
         private readonly CachedBallSocket? cachedBallSocket;
-        private const float FloorWidth = 50000;
         private readonly StaticHandle floorHandle;
         private readonly TypedIndex floorShape;
         private readonly float floorY;

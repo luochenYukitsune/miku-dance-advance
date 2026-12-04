@@ -42,7 +42,7 @@ public sealed partial class BulletCharacterPhysicsBackend
         public bool ReferencesSlot(int slot) => slots.Contains(slot);
         private IntPtr handle;
         private bool disposed, frozen;
-        private SoftBodyBulletBackend.Component[] components = [];
+        private SoftBodyComponent[] components = [];
         public IReadOnlyList<string> Diagnostics { get; private set; } = Array.Empty<string>();
 
         private WorldHandle OwnerWorld()
@@ -61,7 +61,7 @@ public sealed partial class BulletCharacterPhysicsBackend
             if (source.Any(d => d is null)) throw new ArgumentException("Null soft definition.", nameof(definitions));
             foreach (var d in source)
                 if (d.Anchors.Any(a => a.BodyIndex >= slots.Length)) throw new ArgumentException("Anchor rigid index exceeds actor-local slot mapping.", nameof(definitions));
-            var candidateComponents = SoftBodyBulletBackend.BuildComponents(source);
+            var candidateComponents = SoftBodyComponent.Build(source);
             var points = Points(candidateComponents, worldSkinnedPositions);
             SoftBodyBulletBackend.RequireSharedClusterCapability(candidateComponents, AttachedNative.Features);
             var messages = source.SelectMany((d, soft) => d.Anchors.Select((a, anchor) => (d, soft, a, anchor)))
@@ -154,7 +154,7 @@ public sealed partial class BulletCharacterPhysicsBackend
             var content = Content(); var p = Pose(worldDelta, nameof(worldDelta));
             SoftCheck(AttachedNative.Rebase(content, [p.Position.X, p.Position.Y, p.Position.Z, p.Qx, p.Qy, p.Qz, p.Qw]));
         }
-        private static float[][] Points(SoftBodyBulletBackend.Component[] groups, ReadOnlySpan<Vector3> values)
+        private static float[][] Points(SoftBodyComponent[] groups, ReadOnlySpan<Vector3> values)
         {
             var result = new float[groups.Length][];
             for (int i = 0; i < groups.Length; i++)
