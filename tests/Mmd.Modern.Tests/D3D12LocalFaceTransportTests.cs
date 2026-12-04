@@ -234,7 +234,8 @@ public sealed class D3D12LocalFaceTransportTests
             Assert.Throws<ArgumentException>(() => new D3D12ViewRenderer(new(97, 73),
                 characterMaterials: [new(id, 0, role)], pluginBindings: [valid], styleCatalog: ViewCatalog));
         var wutheringFace = TestStylePlugins.Bind(id, 0, T8cTestHelpers.FaceSdfBinding(T8cTestHelpers.WutheringStyleId, 0));
-        Assert.Throws<ArgumentException>(() => new D3D12ViewRenderer(new(97, 73), pluginBindings: [wutheringFace], styleCatalog: ViewCatalog));
+        Assert.Throws<ArgumentException>(() => new D3D12ViewRenderer(new(97, 73),
+            characterMaterials: [new(id, 0, D3D12CharacterMaterialRole.Body)], pluginBindings: [wutheringFace], styleCatalog: ViewCatalog));
         Assert.Throws<ArgumentException>(() => new D3D12ViewRenderer(new(97, 73),
             characterMaterials: Faces(id),
             pluginBindings: [valid, TestStylePlugins.Bind(id, 0, T8cTestHelpers.StarMcHairBinding(T8cTestHelpers.StarRailStyleId, 0, 1))],

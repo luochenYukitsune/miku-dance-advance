@@ -913,6 +913,92 @@ public sealed class EditorPluginStyleUiTests : IAsyncDisposable
         }, Token).WaitAsync(TimeSpan.FromSeconds(30), Token);
 
     [Fact]
+    public async Task ModelPropertiesViewModelUpdatesModeChoicesRetargetsLegacyGenshinAndRejectsUnavailableEndfieldHair()
+        => await session.Dispatch(async () =>
+        {
+            string install = Path.Combine(directory, "tier5-vm-paths");
+            await using var plugins = CreatePluginService(install, Path.Combine(install, "enabled.json"), useBundledDefaults: true);
+            await plugins.InitializeAsync(Token);
+            using var workspace = CreateModernWorkspace("tier5-vm-cache", plugins);
+            Guid actor = AddModelWithTextures(workspace);
+
+            // (a) Switching StyleIndex mmd -> endfield rebuilds ModeChoices immediately and supports ModeIndex >= 5.
+            var vmSwitch = new EditorModelPropertiesViewModel(workspace, actor);
+            var mat0 = vmSwitch.Materials[0];
+            Assert.Equal(5, mat0.ModeChoices.Length);
+            var changedProps = new List<string>();
+            mat0.PropertyChanged += (_, args) => { if (args.PropertyName is not null) changedProps.Add(args.PropertyName); };
+            int endfieldIdx = vmSwitch.StyleChoices.ToList().FindIndex(c => c.Reference?.StableId == "endfield");
+            Assert.True(endfieldIdx > 0);
+            vmSwitch.StyleIndex = endfieldIdx;
+            Assert.Contains(nameof(EditorMaterialPropertiesItem.ModeChoices), changedProps);
+            Assert.Equal(10, mat0.ModeChoices.Length);
+            mat0.RoleIndex = 1; // Body
+            mat0.ModeIndex = 5; // endfield rim
+            Assert.True(vmSwitch.TryCreate(out var rimDraft), vmSwitch.ValidationMessage);
+            var rimRow = Assert.Single(rimDraft!.MaterialProfile!.Materials);
+            Assert.Equal("endfield", Assert.Single(rimRow.PluginBindings).StyleId);
+            Assert.Equal("rim", Assert.Single(rimRow.PluginBindings).ModeId);
+
+            // (b) ModeIndex = 4 when endfield is disabled rejects cleanly instead of silently succeeding.
+            var disableEndfield = await plugins.DisablePluginAsync("mda.style.endfield", Token);
+            Assert.True(disableEndfield.Succeeded, disableEndfield.Diagnostic);
+            var vmDisabledEf = new EditorModelPropertiesViewModel(workspace, actor);
+            vmDisabledEf.Materials[0].ModeIndex = 4;
+            Assert.True(vmDisabledEf.Materials[0].HasStyleValidationMessage);
+            Assert.False(vmDisabledEf.TryCreate(out _));
+            Assert.False(string.IsNullOrWhiteSpace(vmDisabledEf.ValidationMessage));
+            vmDisabledEf.Materials[0].RoleIndex = 4;
+            Assert.True(vmDisabledEf.Materials[0].HasStyleValidationMessage);
+            Assert.False(vmDisabledEf.TryCreate(out _));
+            Assert.False(string.IsNullOrWhiteSpace(vmDisabledEf.ValidationMessage));
+            var reEnableEndfield = await plugins.EnablePluginAsync("mda.style.endfield", Token);
+            Assert.True(reEnableEndfield.Succeeded, reEnableEndfield.Diagnostic);
+
+            // (c) Legacy "genshin" profile retains read-only reference on initial open, retargets on style switch, and clears on ModeIndex=1.
+            var layout = D3D12MaterialBindingLayout.Capture(workspace.Session!.Objects.Single().Source);
+            var legacyGenshinBinding = new StyleMaterialBindingData(
+                "genshin",
+                "genshin-hair",
+                TextureSlots: new Dictionary<string, int>(StringComparer.Ordinal) { ["highlight"] = 0, ["shadow"] = 1 });
+            var legacyProfile = new D3D12MaterialBindingProfile(
+                "legacy-genshin",
+                "Legacy Genshin",
+                layout.Fingerprint,
+                [new(0, D3D12CharacterMaterialRole.Hair, pluginBindings: [legacyGenshinBinding], textureGuards: [layout.CaptureTexture(0), layout.CaptureTexture(1)])],
+                pipelineId: "genshin");
+            workspace.MaterialBindings[actor] = legacyProfile;
+            workspace.Session.SetModelRenderingStyle(actor, new RenderingPresetReference("genshin"), Token);
+
+            var vmKeep = new EditorModelPropertiesViewModel(workspace, actor);
+            Assert.Contains(vmKeep.Materials[0].PipelineChoices, label => label.Contains("genshin", StringComparison.Ordinal));
+            Assert.True(vmKeep.TryCreate(out var keepDraft), vmKeep.ValidationMessage);
+            Assert.Equal("genshin", keepDraft!.MaterialProfile!.PipelineId);
+            Assert.Equal("genshin", Assert.Single(Assert.Single(keepDraft.MaterialProfile.Materials).PluginBindings).StyleId);
+
+            int wwIdx = vmKeep.StyleChoices.ToList().FindIndex(c => c.Reference?.StableId == "wuthering-waves");
+            Assert.True(wwIdx > 0);
+            vmKeep.StyleIndex = wwIdx;
+            var keepRow = vmKeep.Materials[0];
+            keepRow.RoleIndex = 2; // Face
+            keepRow.ModeIndex = 2; // FaceSDF
+            keepRow.PrimaryTexture = vmKeep.Textures[1];
+            Assert.True(vmKeep.TryCreate(out var migratedDraft), vmKeep.ValidationMessage);
+            Assert.Null(migratedDraft!.MaterialProfile!.PipelineId);
+            var migratedBinding = Assert.Single(Assert.Single(migratedDraft.MaterialProfile.Materials).PluginBindings);
+            Assert.Equal("wuthering-waves", migratedBinding.StyleId);
+            Assert.Equal("face-sdf", migratedBinding.ModeId);
+
+            var vmClear = new EditorModelPropertiesViewModel(workspace, actor);
+            vmClear.StyleIndex = vmClear.StyleChoices.ToList().FindIndex(c => c.Reference?.StableId == "wuthering-waves");
+            vmClear.Materials[0].ModeIndex = 1; // Clear dedicated mode
+            Assert.True(vmClear.TryCreate(out var clearedDraft), vmClear.ValidationMessage);
+            Assert.Null(clearedDraft!.MaterialProfile!.PipelineId);
+            Assert.Empty(Assert.Single(clearedDraft.MaterialProfile.Materials).PluginBindings);
+            return true;
+        }, Token).WaitAsync(TimeSpan.FromSeconds(30), Token);
+
+    [Fact]
     public async Task EditorPluginsWindowRendersMetadataBadgesSceneWarningWithoutClippingAt680x560AcrossLocales()
         => await session.Dispatch(async () =>
         {

@@ -249,6 +249,143 @@ public static class SyntheticAssetBuilders
             ]
         };
 
+    public static VmdMotion CreateBoneRotationVmdMotion(
+        string boneName,
+        uint frame,
+        Quaternion rotation)
+        => new()
+        {
+            ModelName = "synthetic-character",
+            BoneKeyframes =
+            [
+                new() { BoneName = boneName, Frame = 0, Translation = Vector3.Zero, Rotation = Quaternion.Identity },
+                new() { BoneName = boneName, Frame = frame, Translation = Vector3.Zero, Rotation = Quaternion.Normalize(rotation) }
+            ]
+        };
+
+    public static PmxModel CreateMultiRolePmxModel(
+        string name = "synthetic-character",
+        string[]? boneNames = null,
+        string[]? textureNames = null,
+        bool includeOutline = true)
+    {
+        boneNames ??= ["root", "head"];
+        textureNames ??= ["texture.png"];
+
+        int headBone = boneNames.Length > 1 ? 1 : 0;
+        var drawMode = PmxDrawModeFlags.BothFaces | (includeOutline ? PmxDrawModeFlags.DrawEdge : PmxDrawModeFlags.None);
+
+        var vertices = new List<PmxVertex>();
+        var faces = new List<PmxTriangle>();
+
+        void AddQuad(float x0, float y0, float x1, float y1, float z, int boneIndex, bool invertWinding = false)
+        {
+            int start = vertices.Count;
+            PmxVertex V(float x, float y, Vector2 uv) => new()
+            {
+                Position = new(x, y, z),
+                Normal = -Vector3.UnitZ,
+                Uv = uv,
+                AdditionalUvs = [],
+                WeightType = PmxVertexWeightType.Bdef1,
+                BoneIndices = [boneIndex, -1, -1, -1],
+                BoneWeights = [1f, 0f, 0f, 0f],
+                EdgeScale = 1f
+            };
+            vertices.Add(V(x0, y0, new(0f, 0f)));
+            vertices.Add(V(x1, y0, new(1f, 0f)));
+            vertices.Add(V(x1, y1, new(1f, 1f)));
+            vertices.Add(V(x0, y1, new(0f, 1f)));
+            if (!invertWinding)
+            {
+                faces.Add(new(start, start + 2, start + 1));
+                faces.Add(new(start, start + 3, start + 2));
+            }
+            else
+            {
+                faces.Add(new(start, start + 1, start + 2));
+                faces.Add(new(start, start + 2, start + 3));
+            }
+        }
+
+        // 0: face (top-left, 2 triangles = 6 indices)
+        AddQuad(-0.9f, 0.1f, -0.1f, 0.9f, 0f, headBone);
+        // 1: hair (top-right front + back-facing sub-quad, 4 triangles = 12 indices)
+        AddQuad(0.1f, 0.45f, 0.9f, 0.9f, 0f, headBone, invertWinding: false);
+        AddQuad(0.1f, 0.05f, 0.9f, 0.40f, 0f, headBone, invertWinding: true);
+        // 2: body (bottom-left, 2 triangles = 6 indices)
+        AddQuad(-0.9f, -0.9f, -0.1f, -0.1f, 0f, 0);
+        // 3: eye (bottom-right, 2 triangles = 6 indices)
+        AddQuad(0.1f, -0.9f, 0.9f, -0.1f, 0f, headBone);
+
+        int TexSlot(int idx) => textureNames.Length == 0 ? -1 : Math.Min(idx, textureNames.Length - 1);
+
+        PmxMaterial MakeMat(string matName, Vector4 diffuse, int faceVertexCount, int texIndex) => new()
+        {
+            Name = matName,
+            EnglishName = matName,
+            Diffuse = diffuse,
+            Specular = new(0.2f),
+            SpecularPower = 8f,
+            Ambient = new(0.3f),
+            EdgeColor = new(0f, 0f, 0f, 1f),
+            EdgeSize = 1f,
+            DrawMode = drawMode,
+            TextureIndex = texIndex,
+            SphereTextureIndex = -1,
+            SphereMode = PmxSphereMode.None,
+            ToonMode = PmxToonMode.Separate,
+            ToonTextureIndex = texIndex,
+            Memo = "",
+            FaceVertexCount = faceVertexCount
+        };
+
+        return new PmxModel
+        {
+            Header = new PmxHeader
+            {
+                Version = 2,
+                HeaderDataSize = 8,
+                TextEncoding = PmxTextEncoding.Utf8,
+                AdditionalUvCount = 0,
+                VertexIndexSize = 1,
+                TextureIndexSize = 1,
+                MaterialIndexSize = 1,
+                BoneIndexSize = 1,
+                MorphIndexSize = 1,
+                RigidBodyIndexSize = 1
+            },
+            Name = name,
+            EnglishName = name,
+            Comment = "synthetic-e2e-character",
+            EnglishComment = "synthetic-e2e-character",
+            Vertices = vertices,
+            Faces = faces,
+            Textures = textureNames,
+            Materials =
+            [
+                MakeMat("face", new(0.95f, 0.84f, 0.78f, 1f), 6, TexSlot(0)),
+                MakeMat("hair", new(0.45f, 0.55f, 0.75f, 1f), 12, TexSlot(1)),
+                MakeMat("body", new(0.75f, 0.50f, 0.42f, 1f), 6, TexSlot(2)),
+                MakeMat("eye", new(0.35f, 0.65f, 0.90f, 1f), 6, TexSlot(3))
+            ],
+            Bones = boneNames.Select((boneName, idx) => new PmxBone
+            {
+                Name = boneName,
+                EnglishName = boneName,
+                Position = Vector3.Zero,
+                ParentIndex = idx == 0 ? -1 : 0,
+                DeformDepth = idx,
+                Flags = PmxBoneFlags.AllowRotate | PmxBoneFlags.AllowTranslate
+            }).ToArray(),
+            Morphs = [],
+            DisplayFrames = [],
+            RigidBodies = [],
+            Joints = [],
+            SoftBodies = []
+        };
+    }
+
     public static byte[] CreateMinimalVmdBytes(string boneName = "root", uint endFrame = 30)
         => VmdWriter.ToBytes(CreateMinimalVmdMotion(boneName, endFrame));
 

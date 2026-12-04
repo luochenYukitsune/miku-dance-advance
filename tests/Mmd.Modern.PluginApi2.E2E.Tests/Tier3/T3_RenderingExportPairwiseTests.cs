@@ -631,7 +631,7 @@ public sealed class T3_RenderingGpuPairwiseTests
 
             D3D12GpuHarness.AssertPixelsDiffer(defaultPixels, tunedPixels, minMeanAbsDiff: 0.25);
         }
-        Assert.True(globalParamStyleCount >= 2);
+        Assert.Equal(4, globalParamStyleCount);
     }
 
     [Fact, Trait("Category", "Gpu")]
