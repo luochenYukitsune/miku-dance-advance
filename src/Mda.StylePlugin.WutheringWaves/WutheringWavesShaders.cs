@@ -17,7 +17,13 @@ internal static class WutheringWavesShaders
             if (IncomingLight.w <= 0) band = nDotL >= threshold ? 1 : 0;
             else {
                 float lower = threshold - IncomingLight.w * .5;
-                float t = saturate((nDotL - lower) / IncomingLight.w);
+                float width = IncomingLight.w;
+                if (StylizedGradeParams.z > 0 && StylizedShadeParams.x > 0) {
+                    // With Body TransitionWidthScale=1.50, 2x yields 0.30 raw NdotL (0.15 half-Lambert) softness.
+                    width *= 2.0;
+                    lower = threshold - width * .5;
+                }
+                float t = saturate((nDotL - lower) / width);
                 band = t * t * (3 - 2 * t);
             }
             if (EyePosition.w < 1) band = lerp(1, band, EyePosition.w);
@@ -41,6 +47,62 @@ internal static class WutheringWavesShaders
         float3 MdaStyleSpecular(SurfaceOutput v, float3 n, float3 h, float3 l, float3 baseColor) {
             return WutheringBoundedSpecular(n, h);
         }
+        float4 MdaStylePrimarySurfacePost(SurfaceOutput v, float4 color) {
+            if (StylizedGradeParams.z <= 0 || StylizedShadeParams.x <= 0) return color;
+            float3 n = normalize(v.Normal);
+            float3 l = IncomingLight.xyz;
+            float c = MdaStyleLightResponse(v, n, l, 1);
+            if (StylizedExtraParams.x > 0) {
+                float vis = MdaPrimaryShadowVisibility(v);
+                c *= lerp(1, smoothstep(.42, .58, vis), StylizedExtraParams.x);
+            }
+            float nonFace = 1 - StylizedShadeParams.w;
+            float shadowWeight = (1 - c) * nonFace * StylizedShadeParams.x;
+            if (shadowWeight > 0) {
+                float3 baseCol = saturate(MdaComputeBaseColor(v, false));
+                float peak = max(baseCol.r, max(baseCol.g, baseCol.b));
+                if (peak > 1e-4) {
+                    float3 squared = lerp(baseCol, baseCol * baseCol, saturate(peak + .5));
+                    float sqPeak = max(squared.r, max(squared.g, squared.b));
+                    float targetVal = lerp(sqPeak, peak, .35);
+                    float3 selfMul = sqPeak > 1e-4 ? squared * (targetVal / sqPeak) : squared;
+                    float3 selfMulRatio = float3(
+                        baseCol.r > 1e-4 ? selfMul.r / baseCol.r : 1,
+                        baseCol.g > 1e-4 ? selfMul.g / baseCol.g : 1,
+                        baseCol.b > 1e-4 ? selfMul.b / baseCol.b : 1);
+                    color.rgb = saturate(color.rgb * lerp(float3(1, 1, 1), saturate(selfMulRatio), shadowWeight * .50));
+                }
+            }
+            float t = saturate(c);
+            float warmGate = StylizedTintParams.w * nonFace * smoothstep(0, .15, t) * (1 - smoothstep(.92, 1, t));
+            if (warmGate > 0) {
+                float3 bandA = t < .5 ? lerp(1, float3(1, .9, .75), t * 2) : lerp(float3(1, .9, .75), 1, (t - .5) * 2);
+                float3 warmBias = lerp(float3(1, 1, 1), StylizedWarmParams.rgb, .35);
+                float warmOverlayGate = warmGate * smoothstep(.55, .75, t);
+                if (warmOverlayGate > 0) {
+                    float3 bandB = t < .803021
+                        ? float3(.6, .6, .6)
+                        : t < .9
+                            ? lerp(.6, float3(1, .85318, .681425), (t - .803021) / (.9 - .803021))
+                            : lerp(float3(1, .85318, .681425), 1, (t - .9) / .1);
+                    bandB = saturate(bandB * warmBias);
+                    float3 lowOverlay = 2 * color.rgb * bandB;
+                    float3 highOverlay = 1 - 2 * (1 - color.rgb) * (1 - bandB);
+                    float3 overlaid = float3(
+                        color.r < .5 ? lowOverlay.r : highOverlay.r,
+                        color.g < .5 ? lowOverlay.g : highOverlay.g,
+                        color.b < .5 ? lowOverlay.b : highOverlay.b);
+                    color.rgb = lerp(color.rgb, saturate(overlaid), warmOverlayGate * .55);
+                }
+                color.rgb = saturate(color.rgb * lerp(float3(1, 1, 1), bandA * warmBias, warmGate));
+            }
+            return color;
+        }
+        float4 MdaStyleFinalEntryPost(SurfaceOutput v, uint primitive, bool front, float4 color) {
+            if (StylizedGradeParams.z > 0 && StylizedShadeParams.x > 0 && !front)
+                color.rgb *= .72;
+            return color;
+        }
         """;
 
     private const string FaceSdfHlsl = WutheringCommonHlsl + "\n" + """
@@ -61,7 +123,8 @@ internal static class WutheringWavesShaders
             r *= inverseLength;
             float2 faceUv = v.Uv;
             if (r > 0) faceUv.x = -faceUv.x;
-            float sdf = FaceSdfMap.SampleLevel(MdaLinearWrapSampler, faceUv, 0).r;
+            float4 sdfSample = FaceSdfMap.SampleLevel(MdaLinearWrapSampler, faceUv, 0);
+            float sdf = FaceSdfParameters.z > .5 ? sdfSample.a : sdfSample.r;
             float center = FaceSdfParameters.y - (f * .5 + .5);
             float width = FaceSdfParameters.x;
             float q0 = saturate((sdf - center + width) / (2 * width));
@@ -194,13 +257,25 @@ internal static class WutheringWavesShaders
             float r = BodyMaskMap.SampleLevel(MdaLinearWrapSampler, StarMcBodyUv, 0).r;
             float edge = 1 - BodyShadowWarm.x * r;
             float q = .05 + .95 * saturate((.5 + .5 * nDotL - (edge - BodyShadowWarm.y)) / BodyShadowWarm.y);
-            return q * visibility;
+            float band = saturate(q * 3.333333969116211 - 2.000000476837158);
+            return band * visibility;
         }
         float MdaStyleLightResponse(SurfaceOutput v, float3 n, float3 l, float visibility) {
             return BodyLightResponseCore(dot(n, l), visibility);
         }
         float3 MdaStylePaletteFactor(SurfaceOutput v, float blend, float nDotL, float visibility) {
-            float3 factor = lerp(BodyShadowColor.rgb, 1, blend);
+            float3 c = max(StarMcBodyAlbedoValue, 0);
+            float value = saturate(max(c.x, max(c.y, c.z)));
+            float3 squared = lerp(c, c * c, saturate(value + .5));
+            float donorValue = max(squared.x, max(squared.y, squared.z));
+            float3 recomposed = lerp(squared, donorValue.xxx, value * (1 - value) + .5);
+            float3 ratio = float3(c.x > 0 ? recomposed.x / c.x : 0, c.y > 0 ? recomposed.y / c.y : 0, c.z > 0 ? recomposed.z / c.z : 0);
+            float3 shadow = BodyShadowColor.rgb * lerp(1, saturate(ratio), .35);
+            float3 factor = lerp(shadow, 1, blend);
+            float t = saturate(blend);
+            float3 bandA = t < .5 ? lerp(1, float3(1, .9, .75), t * 2) : lerp(float3(1, .9, .75), 1, (t - .5) * 2);
+            float3 bandB = t < .803021 ? float3(.6, .6, .6) : t < .9 ? lerp(.6, float3(1, .85318, .681425), (t - .803021) / (.9 - .803021)) : lerp(float3(1, .85318, .681425), 1, (t - .9) / .1);
+            factor *= lerp(1, bandA * bandB, BodyShadowWarm.w);
             return lerp(1, saturate(factor), BodyShadowWarm.z);
         }
         float3 MdaStyleSpecular(SurfaceOutput v, float3 n, float3 h, float3 l, float3 baseColor) {
@@ -271,11 +346,13 @@ internal static class WutheringWavesShaders
             HlslSource: DefaultHlsl,
             Hooks: StyleShaderHookMask.LightResponse
                 | StyleShaderHookMask.Specular
+                | StyleShaderHookMask.PrimarySurfacePost
+                | StyleShaderHookMask.FinalEntryPost
                 | StyleShaderHookMask.AllowStylizedShadingWrapper
                 | StyleShaderHookMask.DisableStylizedSphereMaps
                 | StyleShaderHookMask.RequiresOutlineColorScale
                 | StyleShaderHookMask.RequiresSkinShadeBlend,
-            GeometryRequirements: StyleGeometryRequirements.None,
+            GeometryRequirements: StyleGeometryRequirements.FrontFace,
             Defines: new Dictionary<string, string> { ["MDA_TOON_PRESERVE_CHROMA"] = "1" }.AsReadOnly(),
             DisableStylizedSphereMaps: true),
         new StyleShaderModule(

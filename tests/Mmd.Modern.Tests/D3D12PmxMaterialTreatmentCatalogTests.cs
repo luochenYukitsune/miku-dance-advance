@@ -10,8 +10,8 @@ public sealed class D3D12PmxMaterialTreatmentCatalogTests
     {
         yield return [T8cTestHelpers.StarRailStyleId, D3D12CharacterMaterialRole.Body, new D3D12PmxMaterialTreatment(1.02f, .5f, .32f, 1.65f)];
         yield return [T8cTestHelpers.StarRailStyleId, D3D12CharacterMaterialRole.Hair, new D3D12PmxMaterialTreatment(1.04f, .5f, .16f, 1.4f, .4f, .08f)];
-        yield return [T8cTestHelpers.WutheringStyleId, D3D12CharacterMaterialRole.Body, new D3D12PmxMaterialTreatment(1f, 1.2f, .32f, 1.35f)];
-        yield return [T8cTestHelpers.WutheringStyleId, D3D12CharacterMaterialRole.Hair, new D3D12PmxMaterialTreatment(1f, 1.15f, .24f, 1.25f, .12f, .3f)];
+        yield return [T8cTestHelpers.WutheringStyleId, D3D12CharacterMaterialRole.Body, new D3D12PmxMaterialTreatment(1f, 1.5f, .28f, 1.35f)];
+        yield return [T8cTestHelpers.WutheringStyleId, D3D12CharacterMaterialRole.Hair, new D3D12PmxMaterialTreatment(1f, 1.45f, .22f, 1.25f, .12f, .3f)];
         yield return [T8cTestHelpers.EndfieldStyleId, D3D12CharacterMaterialRole.Body, new D3D12PmxMaterialTreatment(1f, .6f, -.2f, 2f)];
         yield return [T8cTestHelpers.EndfieldStyleId, D3D12CharacterMaterialRole.Hair, new D3D12PmxMaterialTreatment(1f, .7f, -.14f, 1.8f, .3f, .12f)];
     }

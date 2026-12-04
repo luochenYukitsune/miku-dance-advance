@@ -15,31 +15,31 @@ public sealed class WutheringWavesStyleDefinition : RenderingStyleDefinitionBase
         "Wuthering Waves", zhCn: "鸣潮", en: "Wuthering Waves", ja: "鳴潮");
 
     private static readonly LocalizedText StyleDescription = LocalizedText.From(
-        "Wuthering Waves stylized cel shading with raw-NdotL banding, bounded specular, GrayRed FaceSDF, Hair masks, and MikkTSpace Body MatCap.",
-        zhCn: "鸣潮风格化渲染：原始法线亮暗带、受限高光、灰度 FaceSDF、头发高光遮罩与 MikkTSpace 身体 MatCap。",
-        en: "Wuthering Waves stylized cel shading with raw-NdotL banding, bounded specular, GrayRed FaceSDF, Hair masks, and MikkTSpace Body MatCap.",
-        ja: "鳴潮トゥーンシェーディング：生 NdotL バンド、制限付きスペキュラ、GrayRed FaceSDF、ヘアマスク、MikkTSpace ボディ MatCap。");
+        "Wuthering Waves stylized cel shading with raw-NdotL banding, dual warm terminator, bounded specular, GrayRed/Alpha FaceSDF, Hair masks, and MikkTSpace Body MatCap.",
+        zhCn: "鸣潮风格化渲染：原始法线亮暗带、双层暖色交界带、受限高光、灰度/Alpha FaceSDF、头发高光遮罩与 MikkTSpace 身体 MatCap。",
+        en: "Wuthering Waves stylized cel shading with raw-NdotL banding, dual warm terminator, bounded specular, GrayRed/Alpha FaceSDF, Hair masks, and MikkTSpace Body MatCap.",
+        ja: "鳴潮トゥーンシェーディング：生 NdotL バンド、二層暖色境界帯、制限付きスペキュラ、GrayRed/Alpha FaceSDF、ヘアマスク、MikkTSpace ボディ MatCap。");
 
     private static readonly StyleOutlineDefaults OutlineDefaults = new() { RespectMaterialEdgeFlag = true };
     private static readonly StyleToonResponseDefaults ToonDefaults = new(Threshold: 0.5f, TransitionWidth: 0.1f);
     private static readonly StyleFaceEyeDefaults FaceEyeDefaults = new(
-        FaceNormalShadeStrength: 0.35f,
-        FaceGeometricShadowStrength: 1.0f,
-        EyeGeometricShadowStrength: 0.2f);
+        FaceNormalShadeStrength: 0.18f,
+        FaceGeometricShadowStrength: 0.12f,
+        EyeGeometricShadowStrength: 0.08f);
 
     private static readonly StyleStylizedShadingParameters StylizedDefaults = new(
         ShadowStrength: 1f,
-        ShadowValue: 0.64f,
-        ShadowHue: 0.6f,
-        ShadowTint: new Vector3(0.9f, 0.84f, 1f),
+        ShadowValue: 0.56f,
+        ShadowHue: 0.90f,
+        ShadowTint: new Vector3(0.92f, 0.86f, 0.98f),
         FaceFlatten: 0f,
-        WarmColor: new Vector3(1f, 0.8f, 0.6f),
-        WarmStrength: 0.6f,
+        WarmColor: new Vector3(1.0f, 0.85f, 0.68f),
+        WarmStrength: 0.72f,
         RimEdge: 0.66f,
         RimStrength: 0.16f,
-        Saturation: 1.12f,
-        Contrast: 0.14f,
-        Brightness: 1.03f,
+        Saturation: 1.10f,
+        Contrast: 0.10f,
+        Brightness: 1.10f,
         OutlineValue: 0.42f,
         OutlineSaturation: 1.25f);
 
@@ -49,15 +49,15 @@ public sealed class WutheringWavesStyleDefinition : RenderingStyleDefinitionBase
             {
                 [StyleMaterialRole.Body] = new(
                     Saturation: 1f,
-                    TransitionWidthScale: 1.2f,
-                    ValueContrast: 0.32f,
+                    TransitionWidthScale: 1.50f,
+                    ValueContrast: 0.28f,
                     ShadeGamma: 1.35f,
                     HairHighlightStrength: 0f,
                     HairHighlightWidth: 0.12f),
                 [StyleMaterialRole.Hair] = new(
                     Saturation: 1f,
-                    TransitionWidthScale: 1.15f,
-                    ValueContrast: 0.24f,
+                    TransitionWidthScale: 1.45f,
+                    ValueContrast: 0.22f,
                     ShadeGamma: 1.25f,
                     HairHighlightStrength: 0.12f,
                     HairHighlightWidth: 0.3f),
@@ -71,6 +71,7 @@ public sealed class WutheringWavesStyleDefinition : RenderingStyleDefinitionBase
     private static readonly Vector3 DefaultBodyRimColor = new(0.85f, 0.9f, 1f);
 
     private static readonly IReadOnlyList<StyleMaterialModeDescriptor> Modes = CreateMaterialModes();
+    private static readonly IReadOnlyList<StyleParameterDescriptor> StyleGlobalParameterDescriptors = BuildStyleParameters();
     private static readonly IReadOnlyList<StyleShaderModule> ShaderModules = WutheringWavesShaders.CreateModules();
 
     public override string StyleId => CanonicalStyleId;
@@ -78,14 +79,45 @@ public sealed class WutheringWavesStyleDefinition : RenderingStyleDefinitionBase
     public override LocalizedText Description => StyleDescription;
     public override string Author => "MDA";
     public override Version Version { get; } = new(1, 0, 0);
+    public override bool SupportsMaterialRoleGuessing => true;
     public override StyleOutlineDefaults DefaultOutline => OutlineDefaults;
     public override StyleToonResponseDefaults DefaultToonResponse => ToonDefaults;
     public override StyleStylizedShadingParameters DefaultStylizedShading => StylizedDefaults;
     public override StyleFaceEyeDefaults DefaultFaceEye => FaceEyeDefaults;
     public override IReadOnlyDictionary<StyleMaterialRole, StyleMaterialTreatmentParameters> DefaultRoleTreatments => RoleTreatments;
     public override IReadOnlyList<StyleMaterialModeDescriptor> MaterialModes => Modes;
+    public override IReadOnlyList<StyleParameterDescriptor> StyleParameters => StyleGlobalParameterDescriptors;
 
     public override IReadOnlyList<StyleShaderModule> GetShaderModules() => ShaderModules;
+
+    public override StyleMaterialClassification ClassifyMaterial(StyleMaterialInspectionContext context)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        if (context.ExplicitRole is { } explicitRole)
+            return new StyleMaterialClassification(explicitRole);
+
+        if (context.Bindings is { Count: > 0 })
+        {
+            foreach (var binding in context.Bindings)
+            {
+                if (binding is null || !string.Equals(binding.StyleId, CanonicalStyleId, StringComparison.Ordinal))
+                    continue;
+                switch (binding.ModeId)
+                {
+                    case WutheringWavesShaders.FaceSdfModuleId:
+                        return new StyleMaterialClassification(StyleMaterialRole.Face);
+                    case WutheringWavesShaders.HairModuleId:
+                        return new StyleMaterialClassification(StyleMaterialRole.Hair);
+                    case WutheringWavesShaders.BodyModuleId:
+                        if (context.GuessMaterialRoles && !string.IsNullOrWhiteSpace(context.MaterialName))
+                            return new StyleMaterialClassification(GuessMaterialRole(context.MaterialName));
+                        return new StyleMaterialClassification(StyleMaterialRole.Body);
+                }
+            }
+        }
+
+        return new StyleMaterialClassification(ResolveMaterialRole(context));
+    }
 
     public override StyleValidationResult ValidateMaterial(StyleMaterialValidationContext context)
     {
@@ -113,6 +145,7 @@ public sealed class WutheringWavesStyleDefinition : RenderingStyleDefinitionBase
         var binding = context.Bindings[0];
         return binding.ModeId switch
         {
+            WutheringWavesShaders.DefaultModuleId => StyleValidationResult.Ok,
             WutheringWavesShaders.FaceSdfModuleId => ValidateFaceSdf(context, binding),
             WutheringWavesShaders.HairModuleId => ValidateHair(context, binding),
             WutheringWavesShaders.BodyModuleId => ValidateBody(context, binding),
@@ -197,7 +230,12 @@ public sealed class WutheringWavesStyleDefinition : RenderingStyleDefinitionBase
         ArgumentNullException.ThrowIfNull(context);
         var active = FilterBindings(context.Bindings);
         if (active.Count == 0)
-            return null;
+        {
+            var stylizedOverride = ResolveGlobalStylizedOverride(context);
+            return stylizedOverride is null
+                ? null
+                : new StyleDrawData(WutheringWavesShaders.DefaultModuleId, StylizedShadingOverride: stylizedOverride);
+        }
 
         var binding = active[0];
         return binding.ModeId switch
@@ -205,24 +243,25 @@ public sealed class WutheringWavesStyleDefinition : RenderingStyleDefinitionBase
             WutheringWavesShaders.FaceSdfModuleId => BuildFaceSdfDrawData(context, binding),
             WutheringWavesShaders.HairModuleId => BuildHairDrawData(context, binding),
             WutheringWavesShaders.BodyModuleId => BuildBodyDrawData(context, binding),
-            _ => new StyleDrawData(WutheringWavesShaders.DefaultModuleId)
+            _ => new StyleDrawData(WutheringWavesShaders.DefaultModuleId, StylizedShadingOverride: ResolveGlobalStylizedOverride(context))
         };
     }
 
     private StyleDrawData BuildFaceSdfDrawData(StyleDrawContext context, StyleMaterialBindingData binding)
     {
         if (context.FaceEyeDefaults is { FaceNormalShadeStrength: 0f })
-            return new StyleDrawData(WutheringWavesShaders.DefaultModuleId);
+            return new StyleDrawData(WutheringWavesShaders.DefaultModuleId, StylizedShadingOverride: ResolveGlobalStylizedOverride(context));
 
         var primaryComposed = ResolveComposedTextureIndex(context, GetRequiredSlot(binding, "primary"));
         var (forward, right) = ResolveFaceBasis(context, binding.BoneBinding);
         var transition = (float)GetDouble(binding, "transition", 1.0);
         var offset = (float)GetDouble(binding, "offset", 1.0);
+        var useAlpha = string.Equals(GetString(binding, "encoding"), "Alpha", StringComparison.Ordinal) ? 1f : 0f;
 
         var cb = new StyleConstantBufferBuilder()
             .Write(new Vector4(forward, 0f))
             .Write(new Vector4(right, 0f))
-            .Write(new Vector4(transition, offset, 0f, 0f))
+            .Write(new Vector4(transition, offset, useAlpha, 0f))
             .ToArray();
 
         return new StyleDrawData(
@@ -320,15 +359,15 @@ public sealed class WutheringWavesStyleDefinition : RenderingStyleDefinitionBase
         if (!TryValidateSlot(binding, "primary", context.SourceTextureCount, out var slotError))
             return slotError!;
         if (TryGetSlot(binding, "secondary", out int secondary) && secondary != -1)
-            return Error("GrayRed FaceSDF has no secondary numerical image.",
-                "GrayRed 编码的 FaceSDF 不接受次要数值贴图。",
-                "GrayRed 形式の FaceSDF にセカンダリ数値テクスチャは指定できません。");
+            return Error("Wuthering Waves FaceSDF does not support a secondary texture slot.",
+                "鸣潮 FaceSDF 不接受次要数值贴图。",
+                "鳴潮 FaceSDF にセカンダリ数値テクスチャは指定できません。");
 
         var encoding = GetString(binding, "encoding") ?? "GrayRed";
-        if (!string.Equals(encoding, "GrayRed", StringComparison.Ordinal))
-            return Error($"Wuthering Waves FaceSDF only supports 'GrayRed' encoding, got '{encoding}'.",
-                $"鸣潮 FaceSDF 仅支持 'GrayRed' 编码，当前为“{encoding}”。",
-                $"鳴潮 FaceSDF は 'GrayRed' エンコーディングのみサポートします（指定値: '{encoding}'）。");
+        if (encoding is not ("GrayRed" or "Alpha"))
+            return Error($"Wuthering Waves FaceSDF encoding must be 'GrayRed' or 'Alpha', got '{encoding}'.",
+                $"鸣潮 FaceSDF 仅支持 'GrayRed' 或 'Alpha' 编码，当前为“{encoding}”。",
+                $"鳴潮 FaceSDF は 'GrayRed' または 'Alpha' エンコーディングのみサポートします（指定値: '{encoding}'）。");
 
         var transition = GetDouble(binding, "transition", 1.0);
         if (!double.IsFinite(transition) || transition is < 0.001 or > 100.0)
@@ -620,16 +659,110 @@ public sealed class WutheringWavesStyleDefinition : RenderingStyleDefinitionBase
         return true;
     }
 
+    private static StyleStylizedShadingParameters? ResolveGlobalStylizedOverride(StyleDrawContext context)
+    {
+        var global = context.StyleGlobalParameters;
+        if (global is null)
+            return null;
+
+        bool hasNums = global.NumberValues is { Count: > 0 };
+        bool hasVecs = global.VectorValues is { Count: > 0 };
+        if (!hasNums && !hasVecs)
+            return null;
+
+        var b = context.StylizedShading ?? ResolveDefaultShadingForRole(context.ResolvedRole);
+        float shadowStrength = b.ShadowStrength;
+        float shadowValue = b.ShadowValue;
+        float shadowHue = b.ShadowHue;
+        Vector3 shadowTint = b.ShadowTint;
+        float faceFlatten = b.FaceFlatten;
+        Vector3 warmColor = b.WarmColor;
+        float warmStrength = b.WarmStrength;
+        float rimEdge = b.RimEdge;
+        float rimStrength = b.RimStrength;
+        float saturation = b.Saturation;
+        float contrast = b.Contrast;
+        float brightness = b.Brightness;
+        float outlineValue = b.OutlineValue;
+        float outlineSaturation = b.OutlineSaturation;
+
+        bool changed = false;
+        changed |= TryApplyClamped(global, "shadowStrength", 0f, 1f, ref shadowStrength);
+        changed |= TryApplyClamped(global, "shadowValue", 0f, 1f, ref shadowValue);
+        changed |= TryApplyClamped(global, "shadowHue", 0f, 1f, ref shadowHue);
+        changed |= TryApplyClamped(global, "faceFlatten", 0f, 1f, ref faceFlatten);
+        changed |= TryApplyClamped(global, "warmStrength", 0f, 1f, ref warmStrength);
+        changed |= TryApplyClamped(global, "rimEdge", 0f, 1f, ref rimEdge);
+        changed |= TryApplyClamped(global, "rimStrength", 0f, 1f, ref rimStrength);
+        changed |= TryApplyClamped(global, "saturation", 0f, 2f, ref saturation);
+        changed |= TryApplyClamped(global, "contrast", -0.5f, 0.5f, ref contrast);
+        changed |= TryApplyClamped(global, "brightness", 0.5f, 2f, ref brightness);
+        changed |= TryApplyClamped(global, "outlineValue", 0.05f, 1f, ref outlineValue);
+        changed |= TryApplyClamped(global, "outlineSaturation", 0f, 2f, ref outlineSaturation);
+        changed |= TryApplyColor01(global, "shadowTint", ref shadowTint);
+        changed |= TryApplyColor01(global, "warmColor", ref warmColor);
+
+        if (!changed)
+            return null;
+
+        return new StyleStylizedShadingParameters(
+            shadowStrength, shadowValue, shadowHue, shadowTint, faceFlatten,
+            warmColor, warmStrength, rimEdge, rimStrength, saturation, contrast, brightness,
+            outlineValue, outlineSaturation);
+    }
+
+    private static StyleStylizedShadingParameters ResolveDefaultShadingForRole(StyleMaterialRole role) => role switch
+    {
+        StyleMaterialRole.Face => StylizedDefaults with { FaceFlatten = 0.85f, RimStrength = 0f, WarmStrength = StylizedDefaults.WarmStrength * 0.5f },
+        StyleMaterialRole.Eye => StylizedDefaults with { ShadowStrength = 0f, RimStrength = 0f, WarmStrength = 0f },
+        _ => StylizedDefaults,
+    };
+
+    private static bool TryApplyClamped(StyleMaterialBindingData global, string key, float min, float max, ref float target)
+    {
+        if (global.NumberValues is null || !global.NumberValues.TryGetValue(key, out double val) || !double.IsFinite(val))
+            return false;
+        target = Math.Clamp((float)val, min, max);
+        return true;
+    }
+
+    private static bool TryApplyColor01(StyleMaterialBindingData global, string key, ref Vector3 target)
+    {
+        if (global.VectorValues is null || !global.VectorValues.TryGetValue(key, out float[]? arr) || arr is not { Length: >= 3 })
+            return false;
+        if (!float.IsFinite(arr[0]) || !float.IsFinite(arr[1]) || !float.IsFinite(arr[2]))
+            return false;
+        target = Vector3.Clamp(new Vector3(arr[0], arr[1], arr[2]), Vector3.Zero, Vector3.One);
+        return true;
+    }
+
     private static bool IsFinite(Vector3 v) => float.IsFinite(v.X) && float.IsFinite(v.Y) && float.IsFinite(v.Z);
 
     private static StyleValidationResult Error(string en, string zhCn, string ja) =>
         StyleValidationResult.Error(LocalizedText.From(en, zhCn: zhCn, en: en, ja: ja));
 
+    private static IReadOnlyList<StyleParameterDescriptor> BuildStyleParameters() =>
+    [
+        new StyleParameterDescriptor("shadowStrength", LocalizedText.From("Shadow Strength", zhCn: "风格化阴影强度", en: "Shadow Strength", ja: "シャドウ強度"), StyleParameterKind.Float, DefaultNumber: StylizedDefaults.ShadowStrength, MinNumber: 0, MaxNumber: 1, Step: 0.01),
+        new StyleParameterDescriptor("shadowValue", LocalizedText.From("Shadow Value", zhCn: "阴影明度", en: "Shadow Value", ja: "シャドウ明度"), StyleParameterKind.Float, DefaultNumber: StylizedDefaults.ShadowValue, MinNumber: 0, MaxNumber: 1, Step: 0.01),
+        new StyleParameterDescriptor("shadowHue", LocalizedText.From("Shadow Hue", zhCn: "阴影色相加深", en: "Shadow Hue", ja: "シャドウ色相深化"), StyleParameterKind.Float, DefaultNumber: StylizedDefaults.ShadowHue, MinNumber: 0, MaxNumber: 1, Step: 0.01),
+        new StyleParameterDescriptor("shadowTint", LocalizedText.From("Shadow Tint", zhCn: "阴影色调", en: "Shadow Tint", ja: "シャドウティント"), StyleParameterKind.Color3, DefaultVector: [StylizedDefaults.ShadowTint.X, StylizedDefaults.ShadowTint.Y, StylizedDefaults.ShadowTint.Z], MinNumber: 0, MaxNumber: 1),
+        new StyleParameterDescriptor("warmColor", LocalizedText.From("Warm Band Color", zhCn: "交界暖带色", en: "Warm Band Color", ja: "境界暖色バンド"), StyleParameterKind.Color3, DefaultVector: [StylizedDefaults.WarmColor.X, StylizedDefaults.WarmColor.Y, StylizedDefaults.WarmColor.Z], MinNumber: 0, MaxNumber: 1),
+        new StyleParameterDescriptor("warmStrength", LocalizedText.From("Warm Band Strength", zhCn: "交界暖带强度", en: "Warm Band Strength", ja: "境界暖色強度"), StyleParameterKind.Float, DefaultNumber: StylizedDefaults.WarmStrength, MinNumber: 0, MaxNumber: 1, Step: 0.01),
+        new StyleParameterDescriptor("rimEdge", LocalizedText.From("Rim Edge", zhCn: "边缘光阈值", en: "Rim Edge", ja: "リム閾値"), StyleParameterKind.Float, DefaultNumber: StylizedDefaults.RimEdge, MinNumber: 0, MaxNumber: 1, Step: 0.01),
+        new StyleParameterDescriptor("rimStrength", LocalizedText.From("Rim Strength", zhCn: "边缘光强度", en: "Rim Strength", ja: "リム強度"), StyleParameterKind.Float, DefaultNumber: StylizedDefaults.RimStrength, MinNumber: 0, MaxNumber: 1, Step: 0.01),
+        new StyleParameterDescriptor("saturation", LocalizedText.From("Saturation", zhCn: "饱和度", en: "Saturation", ja: "彩度"), StyleParameterKind.Float, DefaultNumber: StylizedDefaults.Saturation, MinNumber: 0, MaxNumber: 2, Step: 0.01),
+        new StyleParameterDescriptor("contrast", LocalizedText.From("Contrast", zhCn: "对比度", en: "Contrast", ja: "コントラスト"), StyleParameterKind.Float, DefaultNumber: StylizedDefaults.Contrast, MinNumber: -0.5, MaxNumber: 0.5, Step: 0.01),
+        new StyleParameterDescriptor("brightness", LocalizedText.From("Brightness", zhCn: "亮度", en: "Brightness", ja: "明るさ"), StyleParameterKind.Float, DefaultNumber: StylizedDefaults.Brightness, MinNumber: 0.5, MaxNumber: 2, Step: 0.01),
+        new StyleParameterDescriptor("outlineValue", LocalizedText.From("Outline Value", zhCn: "描边明度", en: "Outline Value", ja: "輪郭線明度"), StyleParameterKind.Float, DefaultNumber: StylizedDefaults.OutlineValue, MinNumber: 0.05, MaxNumber: 1, Step: 0.01),
+        new StyleParameterDescriptor("outlineSaturation", LocalizedText.From("Outline Saturation", zhCn: "描边饱和度", en: "Outline Saturation", ja: "輪郭線彩度"), StyleParameterKind.Float, DefaultNumber: StylizedDefaults.OutlineSaturation, MinNumber: 0, MaxNumber: 2, Step: 0.01),
+    ];
+
     private static IReadOnlyList<StyleMaterialModeDescriptor> CreateMaterialModes() =>
     [
         new StyleMaterialModeDescriptor(
             ModeId: WutheringWavesShaders.FaceSdfModuleId,
-            DisplayName: LocalizedText.From("Face SDF (GrayRed)", zhCn: "面部 SDF（灰度）", en: "Face SDF (GrayRed)", ja: "顔 SDF（グレースケール）"),
+            DisplayName: LocalizedText.From("Face SDF", zhCn: "面部 SDF", en: "Face SDF", ja: "顔 SDF"),
             AllowedRoles: [StyleMaterialRole.Face],
             Parameters:
             [
@@ -638,11 +771,16 @@ public sealed class WutheringWavesStyleDefinition : RenderingStyleDefinitionBase
                 new("offset", LocalizedText.From("Offset", zhCn: "阴影偏移", en: "Offset", ja: "オフセット"), StyleParameterKind.Float,
                     DefaultNumber: 1.0, MinNumber: -2.0, MaxNumber: 2.0, Step: 0.01),
                 new("encoding", LocalizedText.From("Encoding", zhCn: "编码格式", en: "Encoding", ja: "エンコーディング"), StyleParameterKind.Enum,
-                    DefaultString: "GrayRed", EnumOptions: [new("GrayRed", LocalizedText.From("GrayRed"))])
+                    DefaultString: "GrayRed",
+                    EnumOptions:
+                    [
+                        new("GrayRed", LocalizedText.From("GrayRed")),
+                        new("Alpha", LocalizedText.From("Alpha 通道 (FaceMap A)", zhCn: "Alpha 通道 (FaceMap A)", en: "FaceMap Alpha", ja: "FaceMap Alpha (A チャンネル)"))
+                    ])
             ],
             TextureInputs:
             [
-                new("primary", LocalizedText.From("Face SDF Map", zhCn: "面部 SDF 贴图", en: "Face SDF Map", ja: "顔 SDF マップ"),
+                new("primary", LocalizedText.From("GrayRed / Alpha Face SDF Map", zhCn: "灰度/Alpha FaceSDF 贴图", en: "GrayRed / Alpha Face SDF Map", ja: "GrayRed / Alpha 顔 SDF マップ"),
                     Required: true, Encoding: StyleTextureEncoding.Linear, MipRule: StyleTextureMipRule.PointNoMip)
             ],
             SupportsBoneTracking: true,
