@@ -111,6 +111,7 @@ public sealed class D3D12PmxMaterialTreatmentSurfaceTests
         }
         D3D12CharacterMaterialStyle? dedicated = family switch
         {
+            T8cTestHelpers.GenshinStyleId => T8cTestHelpers.MaterialWithBinding(family, TestStylePlugins.GenshinHair(0), D3D12CharacterMaterialRole.Hair, frame: frame),
             T8cTestHelpers.StarRailStyleId or T8cTestHelpers.WutheringStyleId => T8cTestHelpers.MaterialWithBinding(family,
                 T8cTestHelpers.StarMcHairBinding(family, 0, 0, highlightCoefficient: 0, intensity: 0), D3D12CharacterMaterialRole.Hair, frame: frame),
             _ => null,
@@ -143,6 +144,7 @@ public sealed class D3D12PmxMaterialTreatmentSurfaceTests
         var frame = new OriginalFrameScene(new(scene, Enumerable.Repeat(source.Surface.Materials[0], rows.Length), source.Surface.Profile), options: source.Options);
         var dedicated = family switch
         {
+            T8cTestHelpers.GenshinStyleId => T8cTestHelpers.MaterialWithBinding(family, TestStylePlugins.GenshinHair(0), D3D12CharacterMaterialRole.Hair, frame: frame),
             T8cTestHelpers.StarRailStyleId or T8cTestHelpers.WutheringStyleId => T8cTestHelpers.MaterialWithBinding(family,
                 T8cTestHelpers.StarMcHairBinding(family, 0, 0, highlightCoefficient: 0, intensity: 0), D3D12CharacterMaterialRole.Hair, frame: frame),
             _ => new(D3D12CharacterMaterialRole.Hair),
@@ -190,8 +192,8 @@ public sealed class D3D12PmxMaterialTreatmentSurfaceTests
     {
         using var session = new D3D12FrameSession();
         var frame = Surface(Color, normal: DarkNormal, textured: true, sphere: sphere, straight: straight, transparent: true, morph: true);
-        var ordinary = session.Capture(frame, Width, Height, surfaceStyles: Map(T8cTestHelpers.WutheringStyleId));
-        var actual = session.Capture(frame, Width, Height, surfaceStyles: Map(T8cTestHelpers.WutheringStyleId, .5f));
+        var ordinary = session.Capture(frame, Width, Height, surfaceStyles: Map(T8cTestHelpers.GenshinStyleId));
+        var actual = session.Capture(frame, Width, Height, surfaceStyles: Map(T8cTestHelpers.GenshinStyleId, .5f));
         var texel = new Vector3(128 / 255f, 192 / 255f, 64 / 255f);
         var postMorph = texel * new Vector3(.8f, .7f, .6f) + new Vector3(.1f, .05f, .02f);
         var sphereColor = new Vector3(96 / 255f, 160 / 255f, 224 / 255f);
@@ -212,12 +214,12 @@ public sealed class D3D12PmxMaterialTreatmentSurfaceTests
             factors: new(new(4, 3, 2, 1), Vector4.Zero));
         var rgb = Color * new Vector3(128 / 255f, 192 / 255f, 64 / 255f) * new Vector3(4, 3, 2);
         Assert.True(rgb.X > 1, "The oracle must observe positive HDR before the sphere multiply.");
-        AssertPixel(session.Capture(hdr, Width, Height, surfaceStyles: Map(T8cTestHelpers.WutheringStyleId, .5f)),
+        AssertPixel(session.Capture(hdr, Width, Height, surfaceStyles: Map(T8cTestHelpers.GenshinStyleId, .5f)),
             HsvOracle(rgb, .5f) * new Vector3(96 / 255f, 160 / 255f, 224 / 255f));
         var signed = Surface(Color, textured: true, sphere: OriginalSphereMode.Add,
             factors: new(new(-.5f, 1, 1, 1), Vector4.Zero));
-        var baseline = session.Capture(signed, Width, Height, surfaceStyles: Map(T8cTestHelpers.WutheringStyleId));
-        Assert.Equal(baseline.Rgba, session.Capture(signed, Width, Height, surfaceStyles: Map(T8cTestHelpers.WutheringStyleId, .5f)).Rgba);
+        var baseline = session.Capture(signed, Width, Height, surfaceStyles: Map(T8cTestHelpers.GenshinStyleId));
+        Assert.Equal(baseline.Rgba, session.Capture(signed, Width, Height, surfaceStyles: Map(T8cTestHelpers.GenshinStyleId, .5f)).Rgba);
     }
 
     [Fact, Trait("Category", "Gpu")]
@@ -247,7 +249,7 @@ public sealed class D3D12PmxMaterialTreatmentSurfaceTests
         }
         var gi = new RayGiOptions(LightingMode.SoftwareRayTracing, Strength: 0, SamplesPerPixel: 256, Seed: 17,
             MaxRayDistance: 50, RayEpsilon: .001f, DirectScale: 0, OcclusionStrength: 1, OcclusionRadius: 1);
-        string[] families = [T8cTestHelpers.WutheringStyleId, T8cTestHelpers.MmdStyleId, T8cTestHelpers.MmdStyleId, T8cTestHelpers.MmdStyleId, T8cTestHelpers.MmdStyleId];
+        string[] families = [T8cTestHelpers.GenshinStyleId, T8cTestHelpers.MmdStyleId, T8cTestHelpers.MmdStyleId, T8cTestHelpers.MmdStyleId, T8cTestHelpers.MmdStyleId];
         var probe = session.Capture(Frame(true), Width, Height, gi, surfaceStyles: T8cTestHelpers.CreateDirectMap(families));
         // A white, all-ambient probe measures only the existing transport opacity.
         // Geometry, normals, raw coverage and seed are identical to the color test.
@@ -365,6 +367,7 @@ public sealed class D3D12PmxMaterialTreatmentSurfaceTests
         float h = Math.Clamp(dot * .5f + .5f, 0, 1);
         return family switch
         {
+            T8cTestHelpers.GenshinStyleId => Smooth(threshold - width * .5f, threshold + width * .5f, h),
             T8cTestHelpers.StarRailStyleId => Math.Clamp((h - (threshold - width)) / width, 0, 1),
             T8cTestHelpers.WutheringStyleId => Smooth(threshold * 2 - 1 - width * .5f, threshold * 2 - 1 + width * .5f, dot),
             T8cTestHelpers.EndfieldStyleId => .5f * Smooth(threshold - width * 1.25f, threshold - width * .75f, h)

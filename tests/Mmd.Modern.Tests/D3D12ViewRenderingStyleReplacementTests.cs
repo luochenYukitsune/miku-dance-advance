@@ -47,7 +47,7 @@ public sealed class D3D12ViewRenderingStyleReplacementTests : IDisposable
         Assert.Equal(new[] { ids[1] }, hidden.AffectedObjectIds);
         Assert.False(project.Actors[1].Visible);
         Assert.All(inspection.MissingStyles, item => Assert.Equal(D3D12StylePresetStatus.Missing, item.Resolution.Status));
-        Assert.Equal(new[] { "mmd", "star-rail", "wuthering-waves", "endfield" }, inspection.AvailableStyles.Select(item => item.StableId));
+        Assert.Equal(new[] { "mmd", "genshin", "star-rail", "wuthering-waves", "endfield" }, inspection.AvailableStyles.Select(item => item.StableId));
         Assert.False(plan.CanConfirm);
         Assert.Equal("missing-hidden", Assert.Single(plan.UnresolvedStyles).Preset.StableId);
         Assert.Throws<InvalidOperationException>(() => plan.Confirm(project, Token));
@@ -86,7 +86,7 @@ public sealed class D3D12ViewRenderingStyleReplacementTests : IDisposable
         var catalog = store.Load(TestStylePlugins.AllViewCatalog.Registrations);
         project.EditRenderingStyles(edit =>
         {
-            edit.DefaultStyle = RenderingStyleId.WutheringWaves;
+            edit.DefaultStyle = RenderingStyleId.Genshin;
             edit.ModelOverrides[ids[0]] = RenderingStyleId.StarRail;
             edit.ModelOverrides[ids[1]] = new(unsupported.StableId);
             edit.ModelOverrides[ids[2]] = new("custom-missing");
@@ -98,20 +98,20 @@ public sealed class D3D12ViewRenderingStyleReplacementTests : IDisposable
         Assert.Equal(D3D12StylePresetStatus.UnsupportedPipeline, inspection.MissingStyles[0].Resolution.Status);
         Assert.Equal(D3D12StylePresetStatus.Missing, inspection.MissingStyles[1].Resolution.Status);
         Assert.All(inspection.AvailableStyles, item => Assert.True(item.IsAvailable));
-        Assert.Equal(4, inspection.AvailableStyles.Count);
+        Assert.Equal(5, inspection.AvailableStyles.Count);
         Assert.Equal(new[] { ids[1] }, inspection.MissingStyles[0].AffectedObjectIds);
-        var wuthering = inspection.References.Single(item => item.Preset.StableId == "wuthering-waves");
-        Assert.True(wuthering.Resolution.IsAvailable);
-        Assert.True(wuthering.IsDefault);
-        Assert.Empty(wuthering.AffectedObjectIds);
-        Assert.NotNull(wuthering.Resolution.PluginRegistration);
-        Assert.Equal("wuthering-waves", wuthering.Resolution.PluginRegistration!.StyleId);
-        Assert.NotNull(wuthering.Resolution.DefaultStylizedShading);
+        var genshin = inspection.References.Single(item => item.Preset.StableId == "genshin");
+        Assert.True(genshin.Resolution.IsAvailable);
+        Assert.True(genshin.IsDefault);
+        Assert.Empty(genshin.AffectedObjectIds);
+        Assert.NotNull(genshin.Resolution.PluginRegistration);
+        Assert.Equal("genshin", genshin.Resolution.PluginRegistration!.StyleId);
+        Assert.NotNull(genshin.Resolution.DefaultStylizedShading);
         var plan = D3D12ViewRenderingStyleReplacements.Prepare(project, catalog,
             inspection.MissingStyles.Select(item => KeyValuePair.Create(item.Preset.StableId, "mmd")));
         Assert.True(plan.CanConfirm); Assert.Same(before, project.RenderingStyles);
         plan.Confirm(project, Token);
-        Assert.Equal("wuthering-waves", project.RenderingStyles.DefaultStyle.StableId);
+        Assert.Equal("genshin", project.RenderingStyles.DefaultStyle.StableId);
         Assert.Equal("star-rail", project.GetRenderingStyle(ids[0]).StableId);
         Assert.Equal("mmd", project.GetRenderingStyle(ids[1]).StableId);
         Assert.Equal("mmd", project.GetRenderingStyle(ids[2]).StableId);
@@ -159,9 +159,9 @@ public sealed class D3D12ViewRenderingStyleReplacementTests : IDisposable
         project.SetDefaultRenderingStyle(new("missing-b"), Token); project.Undo(Token);
         var mappings = new Dictionary<string, string> { ["missing-a"] = "mmd" };
         var plan = D3D12ViewRenderingStyleReplacements.Prepare(project, D3D12StylePresetCatalog.BuiltIn, mappings);
-        mappings["missing-a"] = "star-rail";
+        mappings["missing-a"] = "genshin";
         Assert.Equal("mmd", plan.Replacements["missing-a"]);
-        Assert.Throws<NotSupportedException>(() => ((IDictionary<string, string>)plan.Replacements)["missing-a"] = "star-rail");
+        Assert.Throws<NotSupportedException>(() => ((IDictionary<string, string>)plan.Replacements)["missing-a"] = "genshin");
         Assert.Throws<NotSupportedException>(() => ((IList<D3D12ViewRenderingStyleReference>)plan.Inspection.MissingStyles).Clear());
         Assert.Throws<NotSupportedException>(() => ((IList<Guid>)plan.Inspection.MissingStyles[0].AffectedObjectIds).Clear());
         Assert.Throws<NotSupportedException>(() => ((IList<D3D12StylePresetResult>)plan.Inspection.AvailableStyles).Clear());
