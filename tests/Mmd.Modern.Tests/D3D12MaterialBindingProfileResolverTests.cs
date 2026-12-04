@@ -203,21 +203,28 @@ public sealed class D3D12MaterialBindingProfileResolverTests
         var charMatsGuessed = new[] { new D3D12ViewCharacterMaterial(objId, 0, D3D12CharacterMaterialRole.Body, ExplicitRole: false) };
         var pluginBindings = new[] { TestStylePlugins.Bind(objId, 0, binding) };
 
+        var inputs = new Dictionary<Guid, SceneObjectRenderInputs>
+        {
+            [objId] = TestStylePlugins.CreateSceneInputs(objId, textures.Length, sourceGeometry: scene),
+        };
+
         var guessedProfile = new D3D12MaterialBindingProfile(
-            "guessed-face-conflict",
-            "Guessed face conflict",
+            "guessed-face-fallback",
+            "Guessed face fallback",
             layout.Fingerprint,
             [new(0, D3D12CharacterMaterialRole.Body, pluginBindings: [binding], textureGuards: guards, explicitRole: false)],
             guessMaterialRoles: true);
 
-        Assert.Throws<ArgumentException>(() => D3D12MaterialBindingProfileResolver.Resolve(
-            guessedProfile, source, objId, pipeline, TestStylePlugins.AllViewCatalog));
-        Assert.Throws<ArgumentException>(() => D3D12ViewRenderingStyles.Preflight(
+        // Surface modes do not promote name-guessed "顔" into Face; all three layers fall back to Body consistently.
+        Assert.Single(D3D12MaterialBindingProfileResolver.Resolve(
+            guessedProfile, source, objId, pipeline, TestStylePlugins.AllViewCatalog).PluginBindings);
+        Assert.True(D3D12ViewRenderingStyles.Preflight(
             source, TestStylePlugins.AllPresetCatalog, sceneBindings, charMatsGuessed, pluginBindings,
-            styleCatalog: TestStylePlugins.AllViewCatalog, guessMaterialRoles: true));
-        Assert.Throws<ArgumentException>(() => D3D12ViewRenderingStyles.Resolve(
+            styleCatalog: TestStylePlugins.AllViewCatalog, guessMaterialRoles: true).IsAvailable);
+        var resolvedGuessed = D3D12ViewRenderingStyles.Resolve(
             source, TestStylePlugins.AllPresetCatalog, sceneBindings, charMatsGuessed, pluginBindings,
-            styleCatalog: TestStylePlugins.AllViewCatalog, guessMaterialRoles: true));
+            sceneInputs: inputs, styleCatalog: TestStylePlugins.AllViewCatalog, guessMaterialRoles: true);
+        Assert.Equal(D3D12CharacterMaterialRole.Body, resolvedGuessed.SurfaceStyles.CharacterMaterials[0].Role);
 
         // Disabling role guessing or using ExplicitRole=true allows all three layers consistently.
         var noGuessProfile = new D3D12MaterialBindingProfile(
@@ -245,14 +252,27 @@ public sealed class D3D12MaterialBindingProfileResolverTests
         Assert.True(D3D12ViewRenderingStyles.Preflight(
             source, TestStylePlugins.AllPresetCatalog, sceneBindings, charMatsExplicit, pluginBindings,
             styleCatalog: TestStylePlugins.AllViewCatalog, guessMaterialRoles: true).IsAvailable);
-        var inputs = new Dictionary<Guid, SceneObjectRenderInputs>
-        {
-            [objId] = TestStylePlugins.CreateSceneInputs(objId, textures.Length, sourceGeometry: scene),
-        };
         var resolvedExplicit = D3D12ViewRenderingStyles.Resolve(
             source, TestStylePlugins.AllPresetCatalog, sceneBindings, charMatsExplicit, pluginBindings,
             sceneInputs: inputs, styleCatalog: TestStylePlugins.AllViewCatalog, guessMaterialRoles: true);
         Assert.Equal(D3D12CharacterMaterialRole.Body, resolvedExplicit.SurfaceStyles.CharacterMaterials[0].Role);
+
+        // Explicit Face role with Body/Hair-only surface bindings is still rejected across all three layers.
+        var explicitConflictProfile = new D3D12MaterialBindingProfile(
+            "explicit-face-conflict",
+            "Explicit face conflict",
+            layout.Fingerprint,
+            [new(0, D3D12CharacterMaterialRole.Face, pluginBindings: [binding], textureGuards: guards, explicitRole: true)],
+            guessMaterialRoles: true);
+        var charMatsExplicitFace = new[] { new D3D12ViewCharacterMaterial(objId, 0, D3D12CharacterMaterialRole.Face, ExplicitRole: true) };
+        Assert.Throws<ArgumentException>(() => D3D12MaterialBindingProfileResolver.Resolve(
+            explicitConflictProfile, source, objId, pipeline, TestStylePlugins.AllViewCatalog));
+        Assert.Throws<ArgumentException>(() => D3D12ViewRenderingStyles.Preflight(
+            source, TestStylePlugins.AllPresetCatalog, sceneBindings, charMatsExplicitFace, pluginBindings,
+            styleCatalog: TestStylePlugins.AllViewCatalog, guessMaterialRoles: true));
+        Assert.Throws<ArgumentException>(() => D3D12ViewRenderingStyles.Resolve(
+            source, TestStylePlugins.AllPresetCatalog, sceneBindings, charMatsExplicitFace, pluginBindings,
+            styleCatalog: TestStylePlugins.AllViewCatalog, guessMaterialRoles: true));
     }
 
     private static OriginalFrameScene Fixture()
