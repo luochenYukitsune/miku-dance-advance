@@ -74,7 +74,7 @@ public sealed class SimpleLightPackImporter : IPluginAssetImporter
 - **精确有理数时间**：`FrameIndex`、`TotalFrames`、以及用 `BigInteger` 分子/分母表达的 `PresentationTimeNumerator / Denominator` 和 `SampledSourceFrameNumerator / Denominator`，在 24/60/120 fps 导出时不会产生浮点累计误差。
 - **完整场景与求值后骨骼状态**：
   - `Camera`（`CameraSnapshot`）、`MainLight`（`LightSnapshot`）、`SelfShadow`（`SelfShadowSnapshot`）和全部 `NativeLights`；
-  - `Models`（`IReadOnlyList<ExportModelPoseMetadata>`）：包含每个模型在本帧经过动作插值和 Bullet 物理模拟求值后的每根骨骼世界矩阵 `BoneWorldMatrices` 和表情权重 `MorphWeights`，以及写入目标目录 `OutputDirectory`。
+  - `Models`（`IReadOnlyList<ExportModelPoseMetadata>`）：包含每个模型在本帧按工程保存的求解器完成动作与物理求值后的每根骨骼世界矩阵 `BoneWorldMatrices` 和表情权重 `MorphWeights`，以及写入目标目录 `OutputDirectory`。
 
 ```csharp
 public ValueTask ProcessFrameAsync(ExportFrameProcessorContext context, CancellationToken ct)

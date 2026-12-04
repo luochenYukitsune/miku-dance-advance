@@ -1,8 +1,13 @@
 # MMD 角色物理的 BEPU 后端
 
-通过工程选项 `ProjectPhysicsBackend.BepuMmd` 可启用 BEPU 2.4 角色刚体。独立世界和共享世界支持 PMX 关节 0–5、关节过伸回拉，以及碰撞双方恢复系数的乘积。类型 2–5 分别是点约束、锥扭、滑块和铰链。锥扭电机依照 Bullet 2.75 的产品路径保持关闭，相关参数会产生诊断。负弹簧刚度和双向耦合软体的限制见实测报告。工程保留后端选择，默认使用 Bullet，独立软体沿用 Bullet 工厂。[运行时入口](../Mmd.Modern.Physics.Runtime/ProjectPhysicsRuntime.cs) · [首轮实测](../../docs/development/bepu-rigid-prototype-2026-12-03.md)
+新建 `.pma` 和 `.pmc` 工程默认使用 **MMD BEPU 2.4.0**（`ProjectPhysicsBackend.BepuMmd`）。`ProjectPhysicsRuntime` 将此选项的刚体、独立软体和双向耦合都交给本模块。旧工程继承的 Bullet 默认值和显式选择仍由同一工厂解析。[运行时入口](../Mmd.Modern.Physics.Runtime/ProjectPhysicsRuntime.cs) · [默认求解器验收](../../docs/development/bepu-full-default-acceptance.md)
+
+- `MmdBepuPhysicsBackend` 支持单角色与共享世界、PMX 刚体关节 0–5、关节过伸回拉和接触恢复系数乘积。类型 2–5 分别为点约束、锥扭、滑块和铰链。锥扭电机沿用 Bullet 2.75 兼容路径的关闭状态，遇到相关参数时报告诊断。活动轴上的负刚度弹簧会从平衡位置向外施力。[刚体验收](../../docs/development/bepu-full-default-rigid.md)
+- `MmdBepuSoftBodyBackend` 为独立软体求解 PMX 三角网格和绳索，通过刚体代理处理碰撞与锚点。需要动态刚体承受布料张力或碰撞冲量时，开启 `CoupledSoftBodies`，由 `MmdBepuPhysicsBackend` 在同一物理世界内处理双向作用。[独立软体验收](../../docs/development/bepu-full-default-soft.md) · [双向耦合验收](../../docs/development/bepu-full-default-coupled.md)
 
 ## 早期实验后端 `ProjectPhysicsBackend.Bepu`
+
+此选项为旧工程保留 `BepuCharacterPhysicsBackend` 刚体实现，独立软体使用 Bullet。启用双向耦合时，运行时提示选择 BepuMmd 或 Bullet。以下记录仅描述早期后端。
 
 最新[关节锁定修复](../../docs/stages/2026-10-20-physics-locked-joints.md)：线性／角度锁定时不再叠加冲突归零弹簧，保留自由／非锁定范围内弹簧；17真实Bepu用例修复前12失败、修复后全过，全工程1180非GPU通过。仅两处条件，完整Bullet兼容仍未完成。
 

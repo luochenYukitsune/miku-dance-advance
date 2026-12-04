@@ -302,12 +302,14 @@ public sealed class EditorProjectPersistenceRoutingTests : IAsyncDisposable
             byte[] bytes = File.ReadAllBytes(file);
             return new { path = Path.GetRelativePath(directory, file).Replace('\\', '/'), bytes, sha256 = Convert.ToHexStringLower(SHA256.HashData(bytes)) };
         }).ToArray();
+        using var project = JsonDocument.Parse(resources.Single(item => item.path == projectPath).bytes);
+        int projectSchema = project.RootElement.GetProperty("version").GetInt32();
         using var zip = ZipFile.Open(destination, ZipArchiveMode.Create);
         using (var stream = zip.CreateEntry("manifest.json").Open())
             JsonSerializer.Serialize(stream, new
             {
                 format = PmaProjectStore.Format, version = 1, minimumReaderVersion = 1, producer = "fixture",
-                projectId = Guid.NewGuid(), projectPath, projectSchema = SceneAnimationProjectStore.SettingsVersion,
+                projectId = Guid.NewGuid(), projectPath, projectSchema,
                 files = resources.Select(item => new { item.path, length = item.bytes.Length, item.sha256 }),
                 models = new[] { new { objectId = id, originalSourcePath = modelPath, originalModelPath = modelPath, editedModelPath = modelPath } },
                 requiredExtensions = Array.Empty<string>(), optionalExtensions = new { }

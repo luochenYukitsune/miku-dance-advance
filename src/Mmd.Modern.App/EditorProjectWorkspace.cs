@@ -415,6 +415,13 @@ public sealed partial class EditorProjectWorkspace : IDisposable
 
     public void Edit(Action<SceneProjectEdit> edit) => Edit(edit, null);
 
+    public void SetPhysicsBackend(ProjectPhysicsBackend backend)
+    {
+        if (Session?.Settings.Physics.Backend == backend) return;
+        Edit(edit => edit.Settings = edit.Settings with { Physics = edit.Settings.Physics with { Backend = backend } },
+            null, preservePoseDrafts: true);
+    }
+
     /// <summary>Edits only additional lights. Pending bone, morph, camera and main-light poses are
     /// independent of these properties and remain unregistered through this transaction and its history.</summary>
     public void EditLighting(EditorLightingDraft draft)

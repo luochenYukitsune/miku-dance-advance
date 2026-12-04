@@ -127,7 +127,8 @@ public sealed class PmmBackgroundRoundtripTests : IDisposable
     }
 
     private static ProjectSettings Background(bool black) => new()
-    { BackgroundRed = black ? 0 : 1, BackgroundGreen = black ? 0 : 1, BackgroundBlue = black ? 0 : 1 };
+    { BackgroundRed = black ? 0 : 1, BackgroundGreen = black ? 0 : 1, BackgroundBlue = black ? 0 : 1,
+        Physics = new() { Backend = ProjectPhysicsBackend.Bullet } };
 
     private static PmmDocument Read(string path)
     { using var input = File.OpenRead(path); return PmmReader.Read(input, new() { AnsiCodePage = 932 }); }

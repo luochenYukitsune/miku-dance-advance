@@ -478,6 +478,120 @@ public sealed class PmcProjectStoreTests : IDisposable
         Assert.NotNull(type); return type;
     }
     private static MethodInfo PmcMethod(string name) => Assert.Single(PmcType().GetMethods(BindingFlags.Public | BindingFlags.Static), method => method.Name == name);
+    [Theory]
+    [InlineData(false, 10, 10, 0, 3)]
+    [InlineData(true, 10, 10, 0, 2)]
+    [InlineData(false, 10, 10, 3, 0)]
+    [InlineData(true, 7, 8, 0, 0)]
+    [InlineData(false, 7, 9, 2, 0)]
+    public void PackageSaveLoadAndDirectConversionRetainTheAuthoredPolicy(bool classic, int rootVersion, int declared, int selection, int pin)
+    {
+        using var project = Fixture(separateToon: true);
+        string source = Package("source-policy", classic);
+        string converted = Package("converted-policy", !classic);
+        Save(classic, source, project, Options(), Token);
+        var fresh = ReadPolicy(source);
+        Assert.Equal(10, fresh.Schema);
+        Assert.Equal(10, fresh.Project["version"]!.GetValue<int>());
+        Assert.Equal(3, fresh.Project["settings"]!["physics"]!["defaultRigidBackend"]!.GetValue<int>());
+
+        PmaProjectStoreTests.RewritePackagedFile(source, "project.mmdscene", bytes =>
+        {
+            var root = JsonNode.Parse(bytes)!;
+            root["version"] = rootVersion;
+            var physics = root["settings"]!["physics"]!.AsObject();
+            physics["backend"] = selection;
+            if (pin != 0) physics["defaultRigidBackend"] = pin;
+            else physics.Remove("defaultRigidBackend");
+            return JsonSerializer.SerializeToUtf8Bytes(root);
+        });
+        SetSchema(source, declared);
+        byte[] original = File.ReadAllBytes(source);
+        PmaProjectStore.ConvertPackage(source, converted, Path.Combine(directory, "convert"), Token);
+        var projected = ReadPolicy(converted);
+        Assert.Equal(declared, projected.Schema);
+        Assert.Equal(rootVersion, projected.Project["version"]!.GetValue<int>());
+        Assert.True(JsonNode.DeepEquals(ReadPolicy(source).Project["settings"], projected.Project["settings"]));
+        using var opened = Load(!classic, converted);
+        var settings = opened.Session.Settings.Physics;
+        Assert.Equal((ProjectPhysicsBackend)selection, settings.Backend);
+        Assert.Equal((ProjectPhysicsBackend)(selection != 0 ? selection : pin != 0 ? pin : 1), settings.EffectiveBackend);
+        Assert.Equal(original, File.ReadAllBytes(source));
+
+        string resaved = Package("resaved-policy", !classic);
+        Save(!classic, resaved, opened.Session, Options(), Token);
+        var output = ReadPolicy(resaved);
+        Assert.Equal(10, output.Schema);
+        Assert.Equal(10, output.Project["version"]!.GetValue<int>());
+        var outputPhysics = output.Project["settings"]!["physics"]!.AsObject();
+        Assert.Equal(selection, outputPhysics["backend"]!.GetValue<int>());
+        if (selection == 0) Assert.Equal((int)settings.EffectiveBackend, outputPhysics["defaultRigidBackend"]!.GetValue<int>());
+        else Assert.False(outputPhysics.ContainsKey("defaultRigidBackend"));
+    }
+
+    [Theory]
+    [InlineData(false, 10, 9, false)]
+    [InlineData(true, 9, 10, false)]
+    [InlineData(false, 10, 10, true)]
+    [InlineData(true, 7, 8, true)]
+    public void InvalidPackagePolicyPrecedesHostPreflightPrefetchAndModelLoading(bool classic, int inner, int declared, bool invalidFields)
+    {
+        using var project = Fixture(separateToon: true);
+        string path = Package("invalid-policy", classic);
+        Save(classic, path, project, Options(), Token);
+        PmaProjectStoreTests.RewritePackagedFile(path, "project.mmdscene", bytes =>
+        {
+            var root = JsonNode.Parse(bytes)!;
+            root["version"] = inner;
+            var physics = root["settings"]!["physics"]!.AsObject();
+            if (invalidFields) physics["defaultRigidBackend"] = null;
+            else if (inner < 10) physics.Remove("defaultRigidBackend");
+            return JsonSerializer.SerializeToUtf8Bytes(root);
+        });
+        SetSchema(path, declared);
+        int callbacks = 0;
+        var provider = new TrackingPhysics();
+        var options = new PmaLoadOptions
+        {
+            PackagePreflight = (_, _) => callbacks++,
+            ModelPrefetch = (_, _) => callbacks++
+        };
+        var error = Record.Exception(() => Load(classic, path, (file, token) =>
+        {
+            callbacks++;
+            return LoadAsset(file, token);
+        }, provider, options));
+        if (invalidFields) Assert.IsType<JsonException>(error);
+        else Assert.IsType<InvalidDataException>(error);
+        Assert.Equal(0, callbacks);
+        Assert.Equal(0, provider.Calls);
+        var destination = Package("invalid-conversion", !classic);
+        Assert.ThrowsAny<Exception>(() => PmaProjectStore.ConvertPackage(path, destination, Path.Combine(directory, "convert"), Token));
+        Assert.False(File.Exists(destination));
+    }
+
+    private static (int Schema, JsonNode Project) ReadPolicy(string path)
+    {
+        using var zip = ZipFile.OpenRead(path);
+        using var header = zip.GetEntry("manifest.json")!.Open();
+        var manifest = JsonNode.Parse(header)!;
+        string hash = manifest["files"]!.AsArray().Single(f => f!["path"]!.GetValue<string>() == "project.mmdscene")!["sha256"]!.GetValue<string>();
+        using var project = zip.GetEntry("blobs/" + hash)!.Open();
+        return (manifest["projectSchema"]!.GetValue<int>(), JsonNode.Parse(project)!);
+    }
+
+    private static void SetSchema(string path, int version)
+    {
+        using var zip = ZipFile.Open(path, ZipArchiveMode.Update);
+        var entry = zip.GetEntry("manifest.json")!;
+        JsonNode manifest;
+        using (var input = entry.Open()) manifest = JsonNode.Parse(input)!;
+        manifest["projectSchema"] = version;
+        entry.Delete();
+        using var output = zip.CreateEntry("manifest.json").Open();
+        JsonSerializer.Serialize(output, manifest);
+    }
+
     private static string? LoadedFormat(PmaLoadedProject project)
     {
         var property = typeof(PmaLoadedProject).GetProperty("Format"); Assert.NotNull(property);

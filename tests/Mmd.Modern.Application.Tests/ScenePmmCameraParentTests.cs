@@ -91,7 +91,8 @@ public sealed partial class ScenePmmCameraParentTests : IDisposable
     {
         var f = Fixture(); var provider = new ProjectSettingsBackendProvider((_, _) => throw new InvalidOperationException("physics"), _ => throw new InvalidOperationException("physics"));
         foreach (var item in f.Layout.Objects.ToArray()) f.Layout.SetTransform(item.Id, Vector3.Zero, Quaternion.Identity, 1);
-        using var project = new SceneProjectSession(f.Layout, new(), f.Motions, provider, sceneMotion: f.Scene, pmmControls: f.Controls);
+        using var project = new SceneProjectSession(f.Layout, new(), f.Motions, provider,
+            new() { Physics = new() { Backend = ProjectPhysicsBackend.Bullet } }, sceneMotion: f.Scene, pmmControls: f.Controls);
         project.Seek(5, Token); var before = project.CaptureRenderSnapshot();
         Assert.Equal(project.Camera, before.ResolvedCamera); Assert.Equal(project.CameraParentTransform, before.CameraParentTransform);
         var detached = ScenePmmControlState.Create(Document(detach: true), f.Sources);
@@ -201,14 +202,15 @@ public sealed partial class ScenePmmCameraParentTests : IDisposable
         var f = Fixture(corrected, alias);
         foreach (var item in f.Layout.Objects.ToArray()) f.Layout.SetTransform(item.Id, Vector3.Zero, Quaternion.Identity, 1);
         var provider = new ProjectSettingsBackendProvider((_, _) => throw new InvalidOperationException("physics"), _ => throw new InvalidOperationException("physics"));
-        using var project = new SceneProjectSession(f.Layout, new(), f.Motions, provider, pmmControls: f.Controls);
+        var pmmSettings = new ProjectSettings { Physics = new() { Backend = ProjectPhysicsBackend.Bullet } };
+        using var project = new SceneProjectSession(f.Layout, new(), f.Motions, provider, pmmSettings, pmmControls: f.Controls);
         var source = f.Controls.ExportDocument().Models.Single(m => m.Index == 7).Name;
         Assert.NotEqual(corrected, source.Value);
         var output = project.ExportPmm();
         Assert.Equal(raw, output.Models.Single(m => m.Index == 7).Name.RawBytes);
         var renamed = Fixture("renamed", alias);
         foreach (var item in renamed.Layout.Objects.ToArray()) renamed.Layout.SetTransform(item.Id, Vector3.Zero, Quaternion.Identity, 1);
-        using var second = new SceneProjectSession(renamed.Layout, new(), renamed.Motions, provider, pmmControls: renamed.Controls);
+        using var second = new SceneProjectSession(renamed.Layout, new(), renamed.Motions, provider, pmmSettings, pmmControls: renamed.Controls);
         Assert.Equal("renamed", second.ExportPmm().Models.Single(m => m.Index == 7).Name.Value);
     }
 

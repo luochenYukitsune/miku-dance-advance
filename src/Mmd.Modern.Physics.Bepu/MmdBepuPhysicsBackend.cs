@@ -13,7 +13,7 @@ public sealed partial class MmdBepuPhysicsBackend : ICharacterPhysicsMutableBack
     private bool disposed, coupledStepFailed;
     private readonly List<SoftBinding> softBindings = [];
 
-    public string Name => "MMD BEPU 2.4.0 (experimental)";
+    public string Name => "MMD BEPU 2.4.0";
     public bool SupportsConcurrentIndependentWorlds => true;
     public bool SupportsCoupledSoftBodies { get; }
     public IReadOnlyList<string> Diagnostics => world?.Diagnostics ?? Array.Empty<string>();

@@ -65,6 +65,8 @@ Task<WorkspaceEditResult> EditAsync(
 | `workspace.lighting` | 添加/修改/删除现代原生灯光与灯光分组、`AssignLightsToGroup`、`SetLightingSettings`（环境光强与曝光）、`SetSkyEnvironment` |
 | `workspace.settings` | `UpdateProjectSettings`（分辨率、帧率、物理后端、重力、描边/阴影总开关、背景色）、`SetSelection`（切换当前选中模型、骨骼、材质、灯光或右侧检查器页签） |
 
+`ProjectSettingsSnapshot.PhysicsBackend` 返回工程菜单中的选择。`WorkspacePhysicsBackend.HostDefault`（0）表示继承工程保存的默认值。新工程继承 `BepuMmd`（3），从旧格式迁入且原先使用默认物理的工程继承 `Bullet`（1）。`Bepu`（2）指旧版刚体后端。只改重力或共享世界时，可在 `UpdateProjectSettings` 的参数中省略 `PhysicsBackend`，保留用户原有选择。
+
 Modern 插件通过 `AddModelAsync` 导入角色时，宿主会检查 `workspace.lighting`。同时具有场景和灯光权限且工程有可用灯位时，宿主会为角色创建专属补光，并在事务提交后发布 `LightingChangedEvent`。仅具有 `workspace.scene` 的插件可以导入角色。
 
 `RemoveModel` 的场景权限包含一项级联清理：删除角色时，宿主会同时移除导入时为该角色生成、且仍只照该角色的专属补光，释放灯位并发布灯光变更事件。这条规则同时适用于场景里还有其他模型和删除最后一个模型。若在同一事务内接着导入其他模型，原角色的专属补光也已清理。手工灯及已改为照亮其他对象的灯不属于这项级联清理。插件直接增删或编辑任何灯仍须声明 `workspace.lighting`。

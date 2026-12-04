@@ -6,7 +6,7 @@ title: MDA 使用文档
   <div class="gh-hero-copy">
     <span class="gh-hero-eyebrow">MikuDanceAdvance</span>
     <h1>MDA 使用与扩展文档</h1>
-    <p class="gh-hero-lead">基于 .NET 8、Avalonia UI、Direct3D 12 与 Bullet 物理的现代 MikuMikuDance 创作工具。兼容 Classic（D3D9 / MME）兼容模式，并提供面向开发者的 Plugin API 2 扩展接口。</p>
+    <p class="gh-hero-lead">基于 .NET 10 和 Avalonia UI 的 MikuMikuDance 创作工具，支持现代 Direct3D 12 与传统 D3D9／MME 渲染。新工程使用 MMD BEPU 2.4.0 处理刚体与软体，原版 MMD 兼容工程可选 Bullet 2.75。开发者可通过 Plugin API 2 扩展编辑器。</p>
     <div class="gh-hero-actions">
       <a class="btn-primary" href="guide/first-animation.html">快速开始</a>
       <a class="btn-secondary" href="development/plugins.html">插件开发手册</a>

@@ -25,10 +25,10 @@ python scripts/build-bullet.py
 
 The script accepts `--compiler <zig.exe>` and `--output <mmd_bullet.dll>`. Default output is outside the source tree at `../.dev-cache/bullet-native-20261020/mmd_bullet.dll`. For another output location set the managed build property `-p:BulletNativeLibrary=<absolute DLL path>`. The DLL and its licenses propagate to consuming build/publish outputs.
 
-Construct `BulletCharacterPhysicsBackend` and pass it to the existing `CharacterPhysicsSession` or `CharacterAnimationController.EnablePhysics` interface. The Bepu backend remains available. This batch does not change GUI defaults or silently switch existing projects.
+The project runtime selects Bullet 2.75 for explicit `Bullet` settings, older projects that inherited Bullet, and imports from original PMM. It selects the Bullet soft-body backend for the early `Bepu` rigid solver when independent soft bodies are used. New MDA projects use MMD BEPU 2.4.0. To test the Bullet API directly, pass `BulletCharacterPhysicsBackend` to `CharacterPhysicsSession` or `CharacterAnimationController.EnablePhysics`. [Runtime routing](../Mmd.Modern.Physics.Runtime/ProjectPhysicsRuntime.cs)
 
 Raw PMX coordinates and quaternion XYZW are preserved. Sphere, box and capsule, collision masks, friction, restitution, damping, and PMX joint types 0–5 map to Bullet. Unknown joint types are explicit diagnostics. Initialization prepares a candidate world; errors retain the previously published world. The session owns the fixed-step accumulator; native stepping does not add a second one.
 
 Native ABI source: `../../native/Mmd.Modern.Bullet/`. Source archive identity, tool command and output hash are recorded by the build script. A Windows x64 DLL has been exercised; other platforms/toolchains are not verified. Missing native libraries cause an explicit loader error, with no silent Bepu fallback.
 
-Remaining MMD compatibility includes full original world/constraint settings, cross-character collisions, original scheduling, and soft-body support. See `../../docs/CORE_COMPLETION_PLAN.md`.
+The native compatibility path also supports shared worlds and PMX soft bodies. The acceptance reports document the differences measured against the managed solver. [Independent soft bodies](../../docs/development/bepu-full-default-soft.md) · [Coupled worlds](../../docs/development/bepu-full-default-coupled.md)

@@ -1,16 +1,14 @@
 using System.Numerics;
+using System.Runtime.CompilerServices;
 using Mmd.Modern.Application;
 using Mmd.Modern.Physics.Bepu;
 using Mmd.Modern.Physics.Bullet;
 
 namespace Mmd.Modern.Physics.Runtime;
 
-/// <summary>Core-owned physics composition. Bullet is the maintained default; Bepu remains an
-/// explicit experimental backend. Each call creates an independent owner without starting a solver.</summary>
+/// <summary>Composes the rigid and soft owners for a project's selected physics backend.</summary>
 public static class ProjectPhysicsRuntime
 {
-    private const ProjectPhysicsBackend DefaultRigidBackend = ProjectPhysicsBackend.Bullet;
-
     /// <summary>Creates a provider whose backend calls each return a fresh owner. Pose initialization
     /// is host policy and does not advance the authored animation clock.</summary>
     public static IProjectPhysicsBackendProvider CreateProjectProvider(int poseInitializationSubsteps = 120)
@@ -23,41 +21,51 @@ public static class ProjectPhysicsRuntime
     {
         ArgumentNullException.ThrowIfNull(settings);
         settings.Validate();
-        return CreateRigid(settings.Backend, settings.Gravity, settings.GroundEnabled ? 0 : null,
+        return CreateRigid(settings.EffectiveBackend, settings.Gravity, settings.GroundEnabled ? 0 : null,
             settings.CoupledSoftBodies);
     }
 
-    /// <summary>Creates the explicitly selected owner. HostDefault resolves to Bullet, and unsupported
-    /// selections fail before any backend is constructed.</summary>
+    /// <summary>Creates the requested owner. Without a saved project, HostDefault uses the new-project default.</summary>
     public static ICharacterPhysicsMutableBackend CreateRigid(ProjectPhysicsBackend backend,
         Vector3? gravity = null, float? groundY = 0, bool coupledSoftBodies = false)
     {
-        // Existing projects can inherit the host choice while explicitly requesting a coupled world.
-        if (backend == ProjectPhysicsBackend.HostDefault)
-            backend = coupledSoftBodies ? ProjectPhysicsBackend.Bullet : DefaultRigidBackend;
+        if (backend == ProjectPhysicsBackend.HostDefault) backend = ProjectPhysicsSettings.NewProjectDefault;
         return backend switch
         {
-            ProjectPhysicsBackend.Bullet
-                => new BulletCharacterPhysicsBackend(gravity, groundY, coupledSoftBodies),
-            ProjectPhysicsBackend.Bepu when !coupledSoftBodies
-                => new BepuCharacterPhysicsBackend(gravity, groundY),
-            ProjectPhysicsBackend.BepuMmd when !coupledSoftBodies
-                => new MmdBepuPhysicsBackend(gravity, groundY),
-            ProjectPhysicsBackend.Bepu or ProjectPhysicsBackend.BepuMmd
-                => throw new ProjectPhysicsCapabilityException(backend, "coupledSoftBodies",
-                    "Bepu does not support coupled soft bodies. Select Bullet."),
+            ProjectPhysicsBackend.BepuMmd => new MmdBepuPhysicsBackend(gravity, groundY, coupledSoftBodies),
+            ProjectPhysicsBackend.Bullet => CreateBulletRigid(gravity, groundY, coupledSoftBodies),
+            ProjectPhysicsBackend.Bepu when !coupledSoftBodies => new BepuCharacterPhysicsBackend(gravity, groundY),
+            ProjectPhysicsBackend.Bepu => throw LegacyCouplingUnavailable(),
             _ => throw new ArgumentOutOfRangeException(nameof(backend), backend, "Unknown physics backend.")
         };
     }
 
-    // Standalone soft worlds retain the existing Bullet strategy, including alongside Bepu rigid
-    // worlds. Coupled soft content is supplied by the rigid owner's capability, under session control.
     private static ISoftBodyBackend CreateSoftBody(ProjectPhysicsSettings settings)
     {
         ArgumentNullException.ThrowIfNull(settings);
         settings.Validate();
-        return new SoftBodyBulletBackend(settings.Gravity, settings.GroundEnabled ? 0 : null);
+        float? groundY = settings.GroundEnabled ? 0 : null;
+        return settings.EffectiveBackend switch
+        {
+            ProjectPhysicsBackend.BepuMmd => new MmdBepuSoftBodyBackend(settings.Gravity, groundY),
+            ProjectPhysicsBackend.Bepu when settings.CoupledSoftBodies => throw LegacyCouplingUnavailable(),
+            ProjectPhysicsBackend.Bullet or ProjectPhysicsBackend.Bepu => CreateBulletSoft(settings.Gravity, groundY),
+            _ => throw new ArgumentOutOfRangeException(nameof(settings), "Unknown physics backend.")
+        };
     }
+
+    private static ProjectPhysicsCapabilityException LegacyCouplingUnavailable()
+        => new(ProjectPhysicsBackend.Bepu, "coupledSoftBodies",
+            "The legacy Bepu backend does not support coupled soft bodies. Select MMD BEPU or Bullet.");
+
+    // A managed-only install can JIT both dispatchers without resolving the optional Bullet assembly.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static ICharacterPhysicsMutableBackend CreateBulletRigid(Vector3? gravity, float? groundY, bool coupled)
+        => new BulletCharacterPhysicsBackend(gravity, groundY, coupled);
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static ISoftBodyBackend CreateBulletSoft(Vector3 gravity, float? groundY)
+        => new SoftBodyBulletBackend(gravity, groundY);
 }
 
 /// <summary>A neutral failure identity lets hosts explain unsupported settings in their own language.</summary>

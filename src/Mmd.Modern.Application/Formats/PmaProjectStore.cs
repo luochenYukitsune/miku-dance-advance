@@ -141,7 +141,7 @@ public static partial class PmaProjectStore
         bool committed = false;
         try
         {
-            var models = SceneProjectSession.StagePma(stage, project, options, cancellationToken);
+            var (schema, models) = SceneProjectSession.StagePma(stage, project, options, cancellationToken);
             PmaAdditionalResources.Stage(stage, project.Retained, captured.AdditionalResources, options.ContentSelection, cancellationToken, options.RemovedAdditionalResources);
             var files = new List<FileData>();
             var sources = new Dictionary<string, string>(StringComparer.Ordinal);
@@ -163,8 +163,7 @@ public static partial class PmaProjectStore
             {
                 Format = PackageFormat(captured.Kind), Version = Version, MinimumReaderVersion = Version, Producer = "Mmd.Modern",
                 ProjectId = captured.ProjectId, ProjectPath = "project.mmdscene",
-                ProjectSchema = project.Animation.Motions.Any(m => m.Detachment is not null) || project.Animation.PmmControls?.HasReplacementMetadata == true
-                    ? SceneAnimationProjectStore.ModelReplacementVersion : SceneAnimationProjectStore.PmmControlsVersion,
+                ProjectSchema = schema,
                 Files = files.ToArray(), Models = models, RequiredExtensions = [], OptionalExtensions = captured.Extensions,
             };
             ValidateProjectReferences(stage, manifest, options.ValidationOptions);
@@ -373,7 +372,7 @@ public static partial class PmaProjectStore
         Copy(manifestInput, manifestBuffer, token, manifestEntry.Length);
         var manifest = JsonSerializer.Deserialize<Manifest>(manifestBuffer.ToArray(), Json) ?? throw new InvalidDataException("PMA manifest is empty.");
         if (manifest.Format != PackageFormat(kind) || manifest.Version != Version || manifest.MinimumReaderVersion is < 1 or > Version
-            || manifest.ProjectSchema is < SceneAnimationProjectStore.Version or > SceneAnimationProjectStore.ModelReplacementVersion
+            || manifest.ProjectSchema is < SceneAnimationProjectStore.Version or > SceneAnimationProjectStore.DefaultRigidBackendVersion
             || manifest.ProjectId == Guid.Empty || manifest.ProjectPath != "project.mmdscene"
             || string.IsNullOrWhiteSpace(manifest.Producer) || manifest.Files is null || manifest.Models is null
             || manifest.RequiredExtensions is null || manifest.OptionalExtensions is null)
@@ -428,8 +427,11 @@ public static partial class PmaProjectStore
     {
         using var document = JsonDocument.Parse(File.ReadAllText(Path.Combine(stage, manifest.ProjectPath)), new() { MaxDepth = 64 });
         var root = document.RootElement;
-        if (root.GetProperty("format").GetString() != SceneAnimationProjectStore.Format || root.GetProperty("version").GetInt32() > manifest.ProjectSchema)
+        int version = root.GetProperty("version").GetInt32();
+        if (root.GetProperty("format").GetString() != SceneAnimationProjectStore.Format || version > manifest.ProjectSchema
+            || manifest.ProjectSchema >= SceneAnimationProjectStore.DefaultRigidBackendVersion && version != manifest.ProjectSchema)
             throw new InvalidDataException("PMA project section disagrees with its declared schema.");
+        SceneAnimationProjectStore.ValidatePackageDocument(root, Path.Combine(stage, manifest.ProjectPath));
         var files = manifest.Files.ToDictionary(f => f.Path, StringComparer.Ordinal);
         var models = manifest.Models.ToDictionary(m => m.ObjectId);
         var objects = root.GetProperty("layout").GetProperty("objects");

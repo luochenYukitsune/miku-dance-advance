@@ -128,7 +128,7 @@ public sealed class ScenePmmControlsRuntimeTests : IDisposable
     {
         var f = Fixture(); var provider = new ProjectSettingsBackendProvider((_, _) => new Probe(), _ => new Probe());
         using var project = new SceneProjectSession(f.Layout, new(), f.Motions, provider,
-            new() { Width = 2560, Height = 1440, FpsNumerator = 60 }, pmmControls: f.Controls);
+            new() { Width = 2560, Height = 1440, FpsNumerator = 60, Physics = new() { Backend = ProjectPhysicsBackend.Bullet } }, pmmControls: f.Controls);
         byte[] retained = PmmWriter.ToBytes(project.PmmControls!.ExportDocument());
         var output = project.ExportPmm();
         Assert.Equal(2560, output.OutputWidth); Assert.Equal(1440, output.OutputHeight); Assert.Equal(60, output.Settings.PreferredFps);
@@ -148,10 +148,15 @@ public sealed class ScenePmmControlsRuntimeTests : IDisposable
         project.Edit(e => e.EditPmmControls(GravityPlan, confirmOverwrite: true), Token); project.Seek(1, Token);
         string tree = Path.Combine(directory, "portable"); Directory.CreateDirectory(tree);
         string path = Path.Combine(tree, "project.mmdscene"); project.Save(path, cancellationToken: Token);
-        Assert.Equal(8, JsonNode.Parse(File.ReadAllText(path))!["version"]!.GetValue<int>());
+        var legacy = JsonNode.Parse(File.ReadAllText(path))!;
+        Assert.Equal(10, legacy["version"]!.GetValue<int>());
+        legacy["version"] = 8;
+        legacy["settings"]!["physics"]!.AsObject().Remove("defaultRigidBackend");
+        File.WriteAllText(path, legacy.ToJsonString());
         string moved = Path.Combine(directory, "moved"); Directory.Move(tree, moved);
         using var loaded = SceneProjectSession.Load(Path.Combine(moved, "project.mmdscene"), (p, _) =>
         { Assert.StartsWith(moved + Path.DirectorySeparatorChar, p, StringComparison.OrdinalIgnoreCase); Assert.True(File.Exists(p)); using var input = File.OpenRead(p); var model = PmxReader.Read(input); return new(model, Rest(model)); }, provider, Token);
+        Assert.Equal(ProjectPhysicsBackend.Bullet, loaded.Settings.Physics.DefaultRigidBackend);
         Assert.Equal(project.PmmControls!.Sha256, loaded.PmmControls!.Sha256); Assert.Equal(project.PmmControls.OriginSha256, loaded.PmmControls.OriginSha256);
         Assert.Equal(project.Frame.Surface.Snapshot.Vertices, loaded.Frame.Surface.Snapshot.Vertices);
         string output = Path.Combine(moved, "roundtrip.pmm"); loaded.SavePmm(output, cancellationToken: Token);

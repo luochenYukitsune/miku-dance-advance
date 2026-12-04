@@ -354,14 +354,15 @@ public sealed partial class ScenePmmCameraParentTests
         var provider = new ProjectSettingsBackendProvider((_, _) => throw new InvalidOperationException("physics"), _ => throw new InvalidOperationException("physics"));
         using var project = new SceneProjectSession(fixture.Layout, new(), fixture.Motions, provider, sceneMotion: fixture.Scene, pmmControls: fixture.Controls);
         string path = Path.Combine(directory, "pmm-version.mmdscene"); project.Save(path, cancellationToken: Token);
-        var normal = JsonNode.Parse(File.ReadAllText(path))!; Assert.Equal(8, normal["version"]!.GetValue<int>());
+        var normal = JsonNode.Parse(File.ReadAllText(path))!; Assert.Equal(10, normal["version"]!.GetValue<int>());
         bool loaded = false;
         var smaller = Model(["unused"]); string smallerPath = Path.Combine(directory, "version-smaller.pmx");
         File.WriteAllBytes(smallerPath, PmxWriter.ToBytes(smaller));
         project.ApplyModelReplacement(project.PrepareModelReplacement(fixture.Motions[0].ObjectId, smallerPath, new(smaller, Rest(smaller)), Token), cancellationToken: Token);
         project.Save(path, cancellationToken: Token);
-        var detached = JsonNode.Parse(File.ReadAllText(path))!; Assert.Equal(9, detached["version"]!.GetValue<int>());
+        var detached = JsonNode.Parse(File.ReadAllText(path))!; Assert.Equal(10, detached["version"]!.GetValue<int>());
         detached["version"] = 8;
+        detached["settings"]!["physics"]!.AsObject().Remove("defaultRigidBackend");
         Assert.Throws<JsonException>(() => SceneAnimationProjectStore.Prepare(detached.ToJsonString(), path,
             (_, _) => { loaded = true; throw new InvalidOperationException("Model access must follow metadata validation."); }, provider, Token));
         Assert.False(loaded);
