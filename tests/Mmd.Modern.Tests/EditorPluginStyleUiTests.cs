@@ -932,7 +932,12 @@ public sealed class EditorPluginStyleUiTests : IAsyncDisposable
             Assert.True(endfieldIdx > 0);
             vmSwitch.StyleIndex = endfieldIdx;
             Assert.Contains(nameof(EditorMaterialPropertiesItem.ModeChoices), changedProps);
-            Assert.Equal(10, mat0.ModeChoices.Length);
+            Assert.Equal(9, mat0.ModeChoices.Length);
+            string matcapLabel = plugins.CurrentStyleCatalog.FindStyle("endfield")!
+                .MaterialModes.First(static m => m.ModeId == "matcap")
+                .DisplayName.Resolve(EditorLocalization.CurrentLanguage);
+            Assert.DoesNotContain(matcapLabel, mat0.ModeChoices);
+            Assert.Contains(mat0.DynamicModes, static m => m.ModeId == "matcap");
             mat0.RoleIndex = 1; // Body
             mat0.ModeIndex = 5; // endfield rim
             Assert.True(vmSwitch.TryCreate(out var rimDraft), vmSwitch.ValidationMessage);

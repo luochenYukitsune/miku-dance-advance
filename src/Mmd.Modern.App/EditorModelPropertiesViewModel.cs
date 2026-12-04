@@ -992,7 +992,7 @@ public sealed class EditorMaterialPropertiesItem : INotifyPropertyChanged
                     2 => BuildFaceSdfBinding(CaptureSlot),
                     3 => BuildHighlightShadowHairBinding(CaptureSlot),
                     4 => BuildEndfieldRadialHairBinding(CaptureSlot),
-                    _ => BuildDynamicModeBinding(GetDynamicMode(ModeIndex)!, CaptureSlot)
+                    _ => BuildDynamicModeBinding(GetDynamicMode(ModeIndex)!, CaptureSlot, CaptureOrdinal)
                 };
                 nextBindings = [binding];
                 resultGuards = nextGuards.Values.ToArray();
@@ -1073,6 +1073,8 @@ public sealed class EditorMaterialPropertiesItem : INotifyPropertyChanged
             foreach (var mode in activeStyle.MaterialModes)
             {
                 if (IsCoveredByBuiltInModeRows(activeStyle.StyleId, mode.ModeId))
+                    continue;
+                if (mode.TextureInputs.Count(static input => input.Required) > 2)
                     continue;
                 legacyDynamicModes.Add(new(activeStyle.StyleId, activeStyle, mode));
             }
@@ -1281,8 +1283,12 @@ public sealed class EditorMaterialPropertiesItem : INotifyPropertyChanged
         return BuildBindingFromDescriptor(style, mode, slots, null, FindPreviousBinding(style.StyleId, mode));
     }
 
-    private StyleMaterialBindingData BuildDynamicModeBinding(DynamicModeEntry entry, Func<EditorSourceChoice?, string, int> captureSlot)
+    private StyleMaterialBindingData BuildDynamicModeBinding(
+        DynamicModeEntry entry,
+        Func<EditorSourceChoice?, string, int> captureSlot,
+        Func<int, int> captureOrdinal)
     {
+        var previous = FindPreviousBinding(entry.StyleId, entry.Mode);
         var slots = new Dictionary<string, int>(StringComparer.Ordinal);
         if (entry.Mode.TextureInputs.Count >= 1)
         {
@@ -1296,10 +1302,19 @@ public sealed class EditorMaterialPropertiesItem : INotifyPropertyChanged
             if (second.Required || SecondaryTexture is { Index: >= 0 })
                 slots[second.SlotKey] = captureSlot(SecondaryTexture, ResolveLocalized(second.DisplayName, second.SlotKey));
         }
+        if (previous?.TextureSlots is { Count: > 0 } prevSlots)
+        {
+            for (int i = 2; i < entry.Mode.TextureInputs.Count; i++)
+            {
+                string key = entry.Mode.TextureInputs[i].SlotKey;
+                if (prevSlots.TryGetValue(key, out int prevOrdinal) && prevOrdinal >= 0)
+                    slots[key] = captureOrdinal(prevOrdinal);
+            }
+        }
         StyleBoneAxisBinding? boneBinding = entry.Mode.SupportsBoneTracking
             ? FixedBasisFor(entry.StyleId, entry.Mode.ModeId)
             : null;
-        return BuildBindingFromDescriptor(entry.Definition, entry.Mode, slots, boneBinding, FindPreviousBinding(entry.StyleId, entry.Mode));
+        return BuildBindingFromDescriptor(entry.Definition, entry.Mode, slots, boneBinding, previous);
     }
 
     private StyleMaterialBindingData? FindPreviousBinding(string styleId, StyleMaterialModeDescriptor mode)

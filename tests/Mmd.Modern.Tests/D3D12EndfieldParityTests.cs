@@ -636,8 +636,10 @@ public sealed class D3D12EndfieldParityTests
         var activeHairMap = T8cTestHelpers.CreateDirectMap([T8cTestHelpers.EndfieldStyleId], [enabledHairStyle]);
         var closeCapture = session.Capture(MakeHairSpanQuad(0.008f), Width, Height, surfaceStyles: activeHairMap);
         var farCapture = session.Capture(MakeHairSpanQuad(2.0f), Width, Height, surfaceStyles: activeHairMap);
-        double closeDiff = MeanAdjacentHorizontalLumaDiff(closeCapture.Rgba, 44, 36, 84, 60);
-        double farDiff = MeanAdjacentHorizontalLumaDiff(farCapture.Rgba, 44, 36, 84, 60);
+        var (closeDiff, closePairs) = MeanAdjacentHorizontalLumaDiff(closeCapture.Rgba, 44, 36, 84, 60);
+        var (farDiff, farPairs) = MeanAdjacentHorizontalLumaDiff(farCapture.Rgba, 44, 36, 84, 60);
+        Assert.True(closePairs >= 480, $"Expected opaque pixels in closeCapture, got {closePairs} pairs.");
+        Assert.True(farPairs >= 480, $"Expected opaque pixels in farCapture, got {farPairs} pairs.");
         Assert.True(closeDiff > 1.5, $"Close-up hair UV span should retain striation, diff={closeDiff:F3}.");
         Assert.True(farDiff < 0.2, $"Sub-pixel hair striation must fade smoothly to mean, diff={farDiff:F3}.");
 
@@ -674,7 +676,7 @@ public sealed class D3D12EndfieldParityTests
 
     private static byte[] Pixel(RenderedFrame frame, int x, int y) => frame.Rgba.AsSpan((y * Width + x) * 4, 4).ToArray();
 
-    private static double MeanAdjacentHorizontalLumaDiff(byte[] rgba, int x0, int y0, int x1, int y1)
+    private static (double MeanDiff, int OpaquePairs) MeanAdjacentHorizontalLumaDiff(byte[] rgba, int x0, int y0, int x1, int y1)
     {
         double sum = 0;
         int count = 0;
@@ -691,6 +693,6 @@ public sealed class D3D12EndfieldParityTests
                 count++;
             }
         }
-        return count == 0 ? 0.0 : sum / count;
+        return (count == 0 ? 0.0 : sum / count, count);
     }
 }
