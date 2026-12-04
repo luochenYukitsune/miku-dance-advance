@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Reflection;
 using System.Runtime.CompilerServices;
+using System.Runtime.Loader;
 using System.Security.Cryptography;
 using System.Text.Json;
 using Mmd.Modern.Core;
@@ -400,6 +401,145 @@ public static class RepoGateRunner
         if (!string.IsNullOrWhiteSpace(workDirectory))
             args += $" -WorkDirectory \"{workDirectory}\"";
         return await RunProcessAsync("powershell", args, repoRoot, cancellationToken).ConfigureAwait(false);
+    }
+
+    public static void VerifyBundledStylePluginContractsOnly(string? pluginsDirectory = null)
+    {
+        if (string.IsNullOrWhiteSpace(pluginsDirectory))
+        {
+            string basePlugins = Path.Combine(AppContext.BaseDirectory, "plugins");
+            try
+            {
+                string appPlugins = Path.Combine(ResolveAppOutputDirectory(), "plugins");
+                pluginsDirectory = Directory.Exists(appPlugins) ? appPlugins : basePlugins;
+            }
+            catch (DirectoryNotFoundException)
+            {
+                pluginsDirectory = basePlugins;
+            }
+        }
+
+        Assert.True(Directory.Exists(pluginsDirectory), $"Expected bundled plugins directory at '{pluginsDirectory}'.");
+        Assert.Empty(Directory.EnumerateFiles(pluginsDirectory, "*.pdb", SearchOption.AllDirectories));
+        Assert.Empty(Directory.EnumerateFiles(pluginsDirectory, "Mmd.Modern.Plugins.Contracts.dll", SearchOption.AllDirectories));
+
+        string[] actualDirs = Directory.GetDirectories(pluginsDirectory)
+            .Select(Path.GetFileName)
+            .Where(static n => !string.IsNullOrEmpty(n))
+            .OrderBy(static n => n, StringComparer.Ordinal)
+            .ToArray()!;
+
+        string[] expectedDirs = ["mda.style.endfield", "mda.style.star-rail", "mda.style.wuthering-waves"];
+        Assert.Equal(expectedDirs, actualDirs);
+
+        var expectedPlugins = new (string PluginId, string EntryAssembly, string StyleId)[]
+        {
+            ("mda.style.endfield", "Mda.StylePlugin.Endfield.dll", "endfield"),
+            ("mda.style.star-rail", "Mda.StylePlugin.StarRail.dll", "star-rail"),
+            ("mda.style.wuthering-waves", "Mda.StylePlugin.WutheringWaves.dll", "wuthering-waves")
+        };
+
+        foreach (var (pluginId, entryAssembly, styleId) in expectedPlugins)
+        {
+            string pluginDir = Path.Combine(pluginsDirectory, pluginId);
+            string manifestPath = Path.Combine(pluginDir, "mda-plugin.json");
+            Assert.True(File.Exists(manifestPath), $"Missing manifest '{manifestPath}'.");
+
+            using (var stream = File.OpenRead(manifestPath))
+            using (var doc = JsonDocument.Parse(stream))
+            {
+                var root = doc.RootElement;
+                Assert.Equal(1, root.GetProperty("schemaVersion").GetInt32());
+                Assert.Equal(2, root.GetProperty("apiVersion").GetInt32());
+                Assert.Equal(pluginId, root.GetProperty("id").GetString());
+                Assert.Equal(entryAssembly, root.GetProperty("entryAssembly").GetString());
+
+                var caps = root.GetProperty("capabilities").EnumerateArray().Select(static e => e.GetString()).ToArray();
+                Assert.Contains("rendering.styles", caps);
+
+                var styles = root.GetProperty("providesStyles").EnumerateArray().Select(static e => e.GetString()).ToArray();
+                Assert.Contains(styleId, styles);
+            }
+
+            string dllPath = Path.Combine(pluginDir, entryAssembly);
+            Assert.True(File.Exists(dllPath), $"Missing plugin assembly '{dllPath}'.");
+
+            string selfPrefix = Path.GetFileNameWithoutExtension(entryAssembly);
+            string depsPath = Path.ChangeExtension(dllPath, ".deps.json");
+            if (File.Exists(depsPath))
+            {
+                using var depsStream = File.OpenRead(depsPath);
+                using var depsDoc = JsonDocument.Parse(depsStream);
+                if (depsDoc.RootElement.TryGetProperty("libraries", out var libraries))
+                {
+                    foreach (var lib in libraries.EnumerateObject())
+                        AssertIsolatedDependencyName(lib.Name, selfPrefix, pluginId, "libraries");
+                }
+                if (depsDoc.RootElement.TryGetProperty("targets", out var targets))
+                {
+                    foreach (var target in targets.EnumerateObject())
+                    {
+                        foreach (var entry in target.Value.EnumerateObject())
+                            AssertIsolatedDependencyName(entry.Name, selfPrefix, pluginId, $"targets/{target.Name}");
+                    }
+                }
+            }
+
+            var alc = new PluginInspectLoadContext(pluginDir);
+            try
+            {
+                var asm = alc.LoadFromAssemblyPath(Path.GetFullPath(dllPath));
+                var refs = asm.GetReferencedAssemblies();
+                var contractsRef = Assert.Single(refs, static r => string.Equals(r.Name, "Mmd.Modern.Plugins.Contracts", StringComparison.Ordinal));
+                Assert.Equal(new Version(2, 0, 0, 0), contractsRef.Version);
+
+                foreach (var r in refs)
+                {
+                    string refName = r.Name ?? string.Empty;
+                    bool allowed = string.Equals(refName, "Mmd.Modern.Plugins.Contracts", StringComparison.Ordinal)
+                        || string.Equals(refName, "System", StringComparison.Ordinal)
+                        || refName.StartsWith("System.", StringComparison.Ordinal)
+                        || string.Equals(refName, "mscorlib", StringComparison.Ordinal)
+                        || string.Equals(refName, "netstandard", StringComparison.Ordinal)
+                        || string.Equals(refName, "Microsoft.CSharp", StringComparison.Ordinal);
+                    Assert.True(allowed, $"Bundled plugin '{pluginId}' must only reference Contracts + BCL, found '{refName}'.");
+                }
+            }
+            finally
+            {
+                alc.Unload();
+            }
+        }
+
+        static void AssertIsolatedDependencyName(string name, string selfPrefix, string pluginId, string section)
+        {
+            if (string.Equals(name, selfPrefix, StringComparison.OrdinalIgnoreCase)
+                || name.StartsWith(selfPrefix + "/", StringComparison.OrdinalIgnoreCase))
+            {
+                return;
+            }
+            Assert.False(
+                name.StartsWith("Mda.StylePlugin.", StringComparison.OrdinalIgnoreCase)
+                || name.StartsWith("Mmd.Modern.App", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(name, "Mmd.Modern.Plugins", StringComparison.OrdinalIgnoreCase)
+                || name.StartsWith("Mmd.Modern.Plugins/", StringComparison.OrdinalIgnoreCase),
+                $"Bundled plugin '{pluginId}' {section} contains forbidden dependency '{name}'.");
+        }
+    }
+
+    private sealed class PluginInspectLoadContext(string pluginDir) : AssemblyLoadContext(isCollectible: true)
+    {
+        protected override Assembly? Load(AssemblyName assemblyName)
+        {
+            if (string.Equals(assemblyName.Name, "Mmd.Modern.Plugins.Contracts", StringComparison.Ordinal))
+            {
+                string contractsPath = Path.Combine(AppContext.BaseDirectory, "Mmd.Modern.Plugins.Contracts.dll");
+                if (File.Exists(contractsPath))
+                    return LoadFromAssemblyPath(contractsPath);
+            }
+            string candidate = Path.Combine(pluginDir, (assemblyName.Name ?? string.Empty) + ".dll");
+            return File.Exists(candidate) ? LoadFromAssemblyPath(candidate) : null;
+        }
     }
 
     private static HashSet<string> WalkModernClosure(Assembly root)

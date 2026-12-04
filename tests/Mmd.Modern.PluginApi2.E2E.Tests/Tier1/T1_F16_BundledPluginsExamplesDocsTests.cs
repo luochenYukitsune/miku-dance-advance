@@ -145,12 +145,17 @@ public sealed class T1_F16_BundledPluginsExamplesDocsTests
         string docs = File.ReadAllText(docsPath);
 
         Assert.Contains("apiVersion", docs);
-        Assert.Contains("space2", docs);
+        Assert.Contains("plugins/rendering-d3d12.html", docs);
         Assert.Contains("workspace.", docs);
         Assert.Contains("rendering.postprocess", docs);
         Assert.Contains("rendering.environment", docs);
         Assert.Contains("export.frame_processors", docs);
         Assert.Contains("editor.events", docs);
+
+        string renderingDocsPath = Path.Combine(repoRoot, "docs", "development", "plugins", "rendering-d3d12.md");
+        Assert.True(File.Exists(renderingDocsPath), $"Expected rendering docs at '{renderingDocsPath}'.");
+        string renderingDocs = File.ReadAllText(renderingDocsPath);
+        Assert.Contains("space2", renderingDocs);
 
         string indexPath = Path.Combine(repoRoot, "src", "SOURCE_INDEX.json");
         using var doc = JsonDocument.Parse(File.ReadAllText(indexPath));

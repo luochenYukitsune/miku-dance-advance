@@ -1,6 +1,6 @@
 ﻿{
     "schemaVersion":  1,
-    "generatedAtUtc":  "2026-12-04T01:26:11.7353116Z",
+    "generatedAtUtc":  "2026-12-04T02:50:30.8788220Z",
     "repositoryRoot":  ".",
     "productModules":  [
                            "MMD核心",
@@ -60,8 +60,8 @@
                      "cache":  "../.dev-cache"
                  },
     "coverage":  {
-                     "expectedCsharpAndProjectFiles":  1697,
-                     "indexedCsharpAndProjectFiles":  1697,
+                     "expectedCsharpAndProjectFiles":  1701,
+                     "indexedCsharpAndProjectFiles":  1701,
                      "missing":  [
 
                                  ],
@@ -69,7 +69,7 @@
 
                                ],
                      "srcCsharpAndProjectFiles":  825,
-                     "testCsharpAndProjectFiles":  855,
+                     "testCsharpAndProjectFiles":  859,
                      "sourceProjectCount":  25,
                      "testProjectCount":  12,
                      "toolProjectCount":  3,
@@ -1071,7 +1071,7 @@
                                                    ],
                          "purpose":  "插件 API 2 端到端集成与 GPU 场景验证测试",
                          "status":  "implemented; evidence-is-scoped",
-                         "sourceAndProjectFileCount":  48,
+                         "sourceAndProjectFileCount":  52,
                          "projectReferences":  [
                                                    "src/Mmd.Modern.Core/Mmd.Modern.Core.csproj",
                                                    "src/Mmd.Modern.Formats/Mmd.Modern.Formats.csproj",
@@ -14442,8 +14442,8 @@
                                                     "GUI"
                                                 ],
                       "kind":  "csharp",
-                      "bytes":  11469,
-                      "sha256":  "ae4b3eaf77ab010dd9dd0c0eba228f7bf3c60a450544efee3d854b9d71c32441",
+                      "bytes":  36539,
+                      "sha256":  "cf5c7ef9d659ad61d8d0a34de3180a07ce185a2691ac00613352de7cbf89889b",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
@@ -14517,8 +14517,8 @@
                                                     "GUI"
                                                 ],
                       "kind":  "csharp",
-                      "bytes":  21097,
-                      "sha256":  "3ea4d45e0388306389cd67c34f53f80a8ab3d8ff64fd55be00aff3340841c0e5",
+                      "bytes":  28329,
+                      "sha256":  "3e9b03dcbb48e7c14d983cb211cb1c2c0a57f97837ca44be5dca08aa74baa5c8",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
@@ -14532,8 +14532,8 @@
                                                     "GUI"
                                                 ],
                       "kind":  "csharp",
-                      "bytes":  19657,
-                      "sha256":  "d6cbd0a3451458cbf21d1a02aba2a3c850a9ad82242f5be30741e702c62b96b4",
+                      "bytes":  24926,
+                      "sha256":  "55f3d3577419e0f98dd04699c9b1287dd70b3a87ff940a90f8ac5f0bc4c283e1",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
@@ -14802,8 +14802,38 @@
                                                     "GUI"
                                                 ],
                       "kind":  "csharp",
-                      "bytes":  12618,
-                      "sha256":  "596526076786ff12d8aed116730697443577919532014375ae02a11f88fcfe94",
+                      "bytes":  12981,
+                      "sha256":  "8cf60d5abfe2b9ba9b0b2fb1f4c0e58ecdd2f93622c34bd5021851d40f6910d4",
+                      "verificationStatus":  "evidence-is-scoped-see-current-stage"
+                  },
+                  {
+                      "path":  "tests/Mmd.Modern.PluginApi2.E2E.Tests/Tier1/T1_F16_StylePluginContractsAndCompatTests.cs",
+                      "project":  "Mmd.Modern.PluginApi2.E2E.Tests",
+                      "role":  "test",
+                      "productModule":  null,
+                      "relatedProductModules":  [
+                                                    "插件加载器",
+                                                    "现代渲染引擎",
+                                                    "GUI"
+                                                ],
+                      "kind":  "csharp",
+                      "bytes":  41527,
+                      "sha256":  "69da42dd15d5052b3c0c6fbb20e0fddf8a564538d2633e53d4595e1d969646a7",
+                      "verificationStatus":  "evidence-is-scoped-see-current-stage"
+                  },
+                  {
+                      "path":  "tests/Mmd.Modern.PluginApi2.E2E.Tests/Tier1/T1_F16_StylePluginRenderingTests.cs",
+                      "project":  "Mmd.Modern.PluginApi2.E2E.Tests",
+                      "role":  "test",
+                      "productModule":  null,
+                      "relatedProductModules":  [
+                                                    "插件加载器",
+                                                    "现代渲染引擎",
+                                                    "GUI"
+                                                ],
+                      "kind":  "csharp",
+                      "bytes":  35444,
+                      "sha256":  "f2ca8ba53ef43c01ad1dda86697524700541f499fe6d73fa91f3304d17cb463c",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
@@ -15042,8 +15072,8 @@
                                                     "GUI"
                                                 ],
                       "kind":  "csharp",
-                      "bytes":  8244,
-                      "sha256":  "de56f2f21e80f4dea8a39fa0f2ad9619d0b63712528cd8ad253c2bf153faa527",
+                      "bytes":  69016,
+                      "sha256":  "4d47b17db2f593b2f016685798f5b4de30c84710fa2a0cf4f6800731f7bdf74e",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
@@ -15072,8 +15102,23 @@
                                                     "GUI"
                                                 ],
                       "kind":  "csharp",
-                      "bytes":  55275,
-                      "sha256":  "ba0dab707f649f856a16cdc3889ae5c6cdd043fb6c82ece7a49b4ec1165a0eac",
+                      "bytes":  55274,
+                      "sha256":  "8eb0e7fa456f6b7e0267c83e779f4b01a3bf635d46e82fdd5e2609017cdfa9e1",
+                      "verificationStatus":  "evidence-is-scoped-see-current-stage"
+                  },
+                  {
+                      "path":  "tests/Mmd.Modern.PluginApi2.E2E.Tests/Tier3/T3_StylePluginPairwiseTests.cs",
+                      "project":  "Mmd.Modern.PluginApi2.E2E.Tests",
+                      "role":  "test",
+                      "productModule":  null,
+                      "relatedProductModules":  [
+                                                    "插件加载器",
+                                                    "现代渲染引擎",
+                                                    "GUI"
+                                                ],
+                      "kind":  "csharp",
+                      "bytes":  26838,
+                      "sha256":  "8fb59281e1546366668c897e1014d3cba68b1d6bef74ae8011778ab93e53eac2",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
@@ -15119,6 +15164,21 @@
                       "kind":  "csharp",
                       "bytes":  75640,
                       "sha256":  "3f6cd82663e8561b5221e50502570f625431094884a373f2b27171304db99fe0",
+                      "verificationStatus":  "evidence-is-scoped-see-current-stage"
+                  },
+                  {
+                      "path":  "tests/Mmd.Modern.PluginApi2.E2E.Tests/Tier4/T4_StylePluginWorkflowScenarios.cs",
+                      "project":  "Mmd.Modern.PluginApi2.E2E.Tests",
+                      "role":  "test",
+                      "productModule":  null,
+                      "relatedProductModules":  [
+                                                    "插件加载器",
+                                                    "现代渲染引擎",
+                                                    "GUI"
+                                                ],
+                      "kind":  "csharp",
+                      "bytes":  21260,
+                      "sha256":  "ee47837705fde05c29291a8ceb775bdc53af2b2a3523ff91383a11cdfd187215",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
