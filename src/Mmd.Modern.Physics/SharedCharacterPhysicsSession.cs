@@ -165,25 +165,13 @@ public sealed class SharedCharacterPhysicsSession : IDisposable
                 Matrix4x4[]? rentedTransforms = null;
                 try
                 {
-                    bool hasJointPull = backend is ICharacterPhysicsJointPullBackend;
                     for (int i = 0; i < samples.Count; i++)
                     {
                         var sample = samples[i];
                         var actor = actors[sample.ActorId];
                         if (!sample.Frozen)
                         {
-                            if (hasJointPull)
-                            {
-                                var actorJoints = actor.Definition.Joints;
-                                var maxDistances = actor.Definition.JointMaximumDistances;
-                                var slotMap = actor.Backend.BodySlots;
-                                for (int j = 0; j < actorJoints.Count; j++)
-                                {
-                                    var joint = actorJoints[j];
-                                    if (joint.Type > 5) continue;
-                                    joints.Add(new PhysicsJointPullBatchItem(slotMap[joint.BodyA], slotMap[joint.BodyB], maxDistances[j]));
-                                }
-                            }
+                            joints.AddRange(actor.Backend.JointPulls);
                             actor.Session.CollectReflectedBodyIndices(sample.DisabledBoneIndices, actor.Backend.BodySlots, bodySlots, out int readCount);
                             actorReadCounts.Add(readCount);
                         }
@@ -255,6 +243,15 @@ public sealed class SharedCharacterPhysicsSession : IDisposable
             {
                 var sample = samples[i];
                 var actor = actors[sample.ActorId];
+                if (!sample.Frozen && backend is ICharacterPhysicsJointPullBackend pull)
+                {
+                    // A scalar callback can reset this actor and replace its mapped owner slots.
+                    for (int j = 0; j < actor.Backend.JointPulls.Length; j++)
+                    {
+                        var joint = actor.Backend.JointPulls[j];
+                        pull.CorrectJointOverextension(joint.BodyA, joint.BodyB, joint.MaximumDistance);
+                    }
+                }
                 var reflected = actor.Session.ReflectValidatedSharedPose(sample.BeforePhysicsBoneWorlds,
                     sample.DisabledBoneIndices, sample.Frozen, sample.ReflectionDestination);
                 result.Add(sample.ActorId, reflected);
@@ -464,6 +461,7 @@ public sealed class SharedCharacterPhysicsSession : IDisposable
         public string Name => owner.Name;
         public IReadOnlyList<string> Diagnostics => owner.Diagnostics;
         public ReadOnlySpan<int> BodySlots => bodySlots;
+        public PhysicsJointPullBatchItem[] JointPulls { get; private set; } = [];
         public int Slot(int localIndex) => (uint)localIndex < (uint)bodySlots.Length ? bodySlots[localIndex] : throw new ArgumentOutOfRangeException(nameof(localIndex));
         public void ConvertWorldTransformsInPlace(Span<Matrix4x4> transforms)
         {
@@ -486,13 +484,16 @@ public sealed class SharedCharacterPhysicsSession : IDisposable
         {
             ObjectDisposedException.ThrowIf(released, this);
             var candidates = new List<int>(); var joints = new List<int>();
+            var pulls = owner is ICharacterPhysicsJointPullBackend ? new List<PhysicsJointPullBatchItem>() : null;
             try
             {
                 for (int i = 0; i < definition.Bodies.Count; i++) candidates.Add(owner.AddBody(definition.Bodies[i], Affine(transforms[i] * Placement)));
                 for (int i = 0; i < definition.Joints.Count; i++)
                 {
-                    var joint = definition.Joints[i];
-                    joints.Add(owner.AddJoint(joint with { BodyA = candidates[joint.BodyA], BodyB = candidates[joint.BodyB] }, definition.JointLocalFramesA[i], definition.JointLocalFramesB[i]));
+                    var local = definition.Joints[i];
+                    var joint = local with { BodyA = candidates[local.BodyA], BodyB = candidates[local.BodyB] };
+                    joints.Add(owner.AddJoint(joint, definition.JointLocalFramesA[i], definition.JointLocalFramesB[i]));
+                    if (joint.Type <= 5) pulls?.Add(new(joint.BodyA, joint.BodyB, definition.JointMaximumDistances[i]));
                 }
             }
             catch { foreach (int joint in joints.AsEnumerable().Reverse()) owner.RemoveJoint(joint); foreach (int body in candidates.AsEnumerable().Reverse()) owner.RemoveBody(body); throw; }
@@ -500,6 +501,7 @@ public sealed class SharedCharacterPhysicsSession : IDisposable
             foreach (int joint in jointSlots) owner.RemoveJoint(joint);
             foreach (int body in bodySlots) owner.RemoveBody(body);
             bodySlots = candidates.ToArray(); jointSlots = joints.ToArray();
+            JointPulls = pulls?.ToArray() ?? [];
         }
         public void SetKinematicTarget(int index, Matrix4x4 transform, float seconds) => owner.SetKinematicTarget(Slot(index), Affine(transform * Placement), seconds);
         public Matrix4x4 GetBodyWorldTransform(int index)
@@ -527,8 +529,8 @@ public sealed class SharedCharacterPhysicsSession : IDisposable
             foreach (var binding in bindings) binding.Dispose(); bindings.Clear();
             foreach (int joint in jointSlots) owner.RemoveJoint(joint);
             foreach (int body in bodySlots) owner.RemoveBody(body);
-            bodySlots = []; jointSlots = [];
+            bodySlots = []; jointSlots = []; JointPulls = [];
         }
-        public void Abandon() { released = true; bodySlots = []; jointSlots = []; }
+        public void Abandon() { released = true; bodySlots = []; jointSlots = []; JointPulls = []; }
     }
 }

@@ -1,4 +1,9 @@
 <Project Sdk="Microsoft.NET.Sdk">
+  <!-- Compile simulation and rendering loops with optimizations from their first invocation.
+       Other methods retain the runtime's tiered compilation and dynamic PGO defaults. -->
+  <PropertyGroup>
+    <TieredCompilationQuickJitForLoops>false</TieredCompilationQuickJitForLoops>
+  </PropertyGroup>
   <PropertyGroup>
     <OutputType>Exe</OutputType>
     <MdaSrcRoot Condition="'$(MdaSrcRoot)' == ''">$([System.IO.Path]::GetFullPath('$(MSBuildProjectDirectory)/../../../src'))</MdaSrcRoot>

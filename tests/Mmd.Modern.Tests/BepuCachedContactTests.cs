@@ -51,6 +51,56 @@ public sealed class BepuCachedContactTests
         }
     }
 
+    [Theory]
+    [InlineData(SolveDescription.DefaultFallbackBatchThreshold)]
+    [InlineData(2)]
+    public void BallSocketGeometryMatchesStockAcrossChangingBatches(int fallbackThreshold)
+    {
+        using var stock = new ContactScene(fallbackThreshold, cached: false);
+        using var candidate = new ContactScene(fallbackThreshold, cached: false);
+        var paths = new HashSet<CachedBallSocket.SolvePath>();
+        using var cache = CachedBallSocket.Install(candidate.Simulation, path => paths.Add(path));
+        Assert.NotNull(cache);
+        for (int step = 0; step < 120; step++)
+        {
+            stock.Edit(step);
+            candidate.Edit(step);
+            if (step == 0 || step == 42)
+            {
+                foreach (var scene in new[] { stock, candidate })
+                {
+                    // Disjoint pairs share a SIMD bundle. The dynamic hub forces additional batches.
+                    for (int i = 2; i + 1 < scene.Handles.Count; i += 2)
+                    {
+                        var joint = new BallSocket
+                        {
+                            LocalOffsetA = new Vector3(.15f, -.05f, -.02f),
+                            LocalOffsetB = new Vector3(-.12f, .04f, .03f),
+                            SpringSettings = new SpringSettings(45, .85f)
+                        };
+                        scene.Simulation.Solver.Add(scene.Handles[i], scene.Handles[i + 1], joint);
+                        scene.Simulation.Solver.Add(scene.Handles[1], scene.Handles[i], joint);
+                    }
+                }
+            }
+            float dt = step % 17 == 0 ? 1f / 90 : 1f / 120;
+            stock.Simulation.Timestep(dt);
+            candidate.Simulation.Timestep(dt);
+            for (int i = 0; i < stock.Handles.Count; i++)
+            {
+                var expected = stock.Simulation.Bodies.GetBodyReference(stock.Handles[i]);
+                var actual = candidate.Simulation.Bodies.GetBodyReference(candidate.Handles[i]);
+                Assert.True(SameBits(Matrix(expected.Pose), Matrix(actual.Pose)), $"Transform at step {step}, body {i}");
+                Assert.True(SameBits(expected.Velocity, actual.Velocity), $"Velocity at step {step}, body {i}");
+            }
+        }
+        Assert.Contains(CachedBallSocket.SolvePath.Prepare, paths);
+        Assert.Contains(CachedBallSocket.SolvePath.Reuse, paths);
+        if (fallbackThreshold == 2) Assert.Contains(CachedBallSocket.SolvePath.Fallback, paths);
+        cache.Dispose();
+        Assert.IsType<BallSocketTypeProcessor>(candidate.Simulation.Solver.TypeProcessors[BallSocketTypeProcessor.BatchTypeId]);
+    }
+
     [Fact]
     public void FallbackBatchRestitutionSeparatesReboundBiasFromTwistFriction()
     {

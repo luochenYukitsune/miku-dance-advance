@@ -80,6 +80,14 @@ public sealed class BulletBatchedAndParallelParityTests
         var reflectExpected = unbatchedWorld.Reflect([reflectSampleA, reflectSampleB]);
         AssertExactPoseArrays(reflectExpected[idA], reflectActual[idA], 91, "ReflectA");
         AssertExactPoseArrays(reflectExpected[idB], reflectActual[idB], 91, "ReflectB");
+
+        // Reset reallocates A's owner slots while B keeps its original mapping.
+        batchedWorld.ResetActor(idA, initA);
+        unbatchedWorld.ResetActor(idA, initA);
+        var resetActual = batchedWorld.Step([reflectSampleB, reflectSampleA]);
+        var resetExpected = unbatchedWorld.Step([reflectSampleB, reflectSampleA]);
+        AssertExactPoseArrays(resetExpected[idA], resetActual[idA], 92, "ResetA");
+        AssertExactPoseArrays(resetExpected[idB], resetActual[idB], 92, "UnchangedB");
     }
 
     [Fact]

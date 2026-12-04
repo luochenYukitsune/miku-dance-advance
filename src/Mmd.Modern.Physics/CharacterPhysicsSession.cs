@@ -300,7 +300,8 @@ public sealed class CharacterPhysicsSession : IDisposable
         IReadOnlySet<int> disabledBoneIndices, bool frozen, Matrix4x4[]? destination)
     {
         ObjectDisposedException.ThrowIf(disposed, this);
-        if (!frozen) return Reflect(input, disabledBoneIndices, destination);
+        // The shared owner applied its mapped joints in authored order before reading this actor.
+        if (!frozen) return ReflectCore(input, disabledBoneIndices, [], usePreFetched: false, destination);
 
         // Keep the already completed frozen pose. Converting its kinematic colliders
         // back to bones would feed offset/placement roundoff into the next tick.

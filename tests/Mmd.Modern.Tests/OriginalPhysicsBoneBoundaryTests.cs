@@ -7,6 +7,26 @@ namespace Mmd.Modern.Tests;
 public sealed class OriginalPhysicsBoneBoundaryTests
 {
     [Theory]
+    [InlineData(false, 0f)]
+    [InlineData(true, 1.5f)]
+    public void ReflectionPropagatesThroughChildrenWithOrWithoutAnAfterPhysicsGrant(bool after, float grantX)
+    {
+        RigBone[] bones = [new("source", Vector3.Zero, -1),
+            new("child", Vector3.UnitY, 0),
+            new("grant", Vector3.Zero, -1, AfterPhysics: after, Append: new(0, .5f, false, false, true))];
+        var animator = new CharacterAnimator(new(bones, [], [], evaluationSchedule: BoneEvaluationSchedule.Mmd), new([]));
+        using var pending = animator.BeginPhysicsSample(0, new(PhysicsDrivenBoneIndices: [0]));
+        var worlds = pending.BeforePhysicsBoneWorldMatrices.ToArray();
+        worlds[0] = Matrix4x4.CreateTranslation(3, 0, 0);
+
+        var result = pending.CompleteBoneWorldMatrices(worlds, [0]);
+
+        Assert.Equal(worlds[0], result[0]);
+        Assert.Equal(Matrix4x4.CreateTranslation(3, 1, 0), result[1]);
+        Assert.Equal(Matrix4x4.CreateTranslation(grantX, 0, 0), result[2]);
+    }
+
+    [Theory]
     [InlineData(BoneEvaluationSchedule.Mmd, true, 2f)]
     [InlineData(BoneEvaluationSchedule.Mmd, false, .5f)]
     [InlineData(BoneEvaluationSchedule.Saba, true, .5f)]

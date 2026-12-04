@@ -126,7 +126,9 @@ Local adaptations: bounded CP932 reader with raw records; format-neutral immutab
 
 The one- through four-point convex contact kernels in
 `src/Mmd.Modern.Physics.Bepu/PmxContactProcessor.cs` adapt BEPUphysics 2.4.0
-contact equations by caching substep geometry. The upstream code is copyright
+contact equations by caching substep geometry. The ball socket processor in
+`src/Mmd.Modern.Physics.Bepu/CachedBallSocket.cs` adapts the same release's
+`BallSocketFunctions.Solve` to reuse its constraint projection. The upstream code is copyright
 Bepu Entertainment LLC and licensed under the Apache License, Version 2.0.
 Full license text is distributed in `LICENSE.Bepu.txt`.
 [Upstream source and license](https://github.com/bepu/bepuphysics2/tree/v2.4.0)

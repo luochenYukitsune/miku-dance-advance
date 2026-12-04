@@ -79,6 +79,7 @@ public sealed partial class MmdBepuPhysicsBackend
         private readonly BufferPool pool = new();
         private readonly Simulation simulation;
         private readonly CachedContacts? cachedContacts;
+        private readonly CachedBallSocket? cachedBallSocket;
         private const float FloorWidth = 50000;
         private readonly StaticHandle floorHandle;
         private readonly TypedIndex floorShape;
@@ -99,6 +100,7 @@ public sealed partial class MmdBepuPhysicsBackend
             {
                 simulation = Simulation.Create(pool, new Contacts(handles, restitution), new PoseIntegration(), new SolveDescription(10, 1));
                 cachedContacts = CachedContacts.Install(simulation, restitution);
+                cachedBallSocket = CachedBallSocket.Install(simulation);
                 PmxBepuJoint.Register(simulation);
                 simulation.Solver.Register<PmxBepuExtendedConstraint>();
                 if (groundY is float y)
@@ -114,6 +116,7 @@ public sealed partial class MmdBepuPhysicsBackend
             }
             catch
             {
+                cachedBallSocket?.Dispose();
                 cachedContacts?.Dispose();
                 simulation?.Dispose();
                 pool.Clear();
@@ -402,6 +405,7 @@ public sealed partial class MmdBepuPhysicsBackend
 
         public void Dispose()
         {
+            cachedBallSocket?.Dispose();
             cachedContacts?.Dispose();
             simulation.Dispose();
             pool.Clear();
