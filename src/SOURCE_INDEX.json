@@ -1,6 +1,6 @@
 ﻿{
     "schemaVersion":  1,
-    "generatedAtUtc":  "2026-12-04T00:21:46.9237439Z",
+    "generatedAtUtc":  "2026-12-04T00:58:27.7575488Z",
     "repositoryRoot":  ".",
     "productModules":  [
                            "MMD核心",
@@ -60,16 +60,16 @@
                      "cache":  "../.dev-cache"
                  },
     "coverage":  {
-                     "expectedCsharpAndProjectFiles":  1692,
-                     "indexedCsharpAndProjectFiles":  1692,
+                     "expectedCsharpAndProjectFiles":  1697,
+                     "indexedCsharpAndProjectFiles":  1697,
                      "missing":  [
 
                                  ],
                      "extra":  [
 
                                ],
-                     "srcCsharpAndProjectFiles":  821,
-                     "testCsharpAndProjectFiles":  854,
+                     "srcCsharpAndProjectFiles":  825,
+                     "testCsharpAndProjectFiles":  855,
                      "sourceProjectCount":  25,
                      "testProjectCount":  12,
                      "toolProjectCount":  3,
@@ -416,7 +416,7 @@
                                                    ],
                          "purpose":  "跨模块核心、物理、效果、D3D12 GPU、App和集成测试",
                          "status":  "partial-implementation; evidence-is-scoped",
-                         "sourceAndProjectFileCount":  519,
+                         "sourceAndProjectFileCount":  520,
                          "projectReferences":  [
                                                    "src/Mmd.Modern.Core/Mmd.Modern.Core.csproj",
                                                    "src/Mmd.Modern.Animation/Mmd.Modern.Animation.csproj",
@@ -1000,7 +1000,7 @@
                                                    ],
                          "purpose":  "明日方舟：终末地风格现代渲染插件（仅引用中立插件契约）",
                          "status":  "implemented; evidence-is-scoped",
-                         "sourceAndProjectFileCount":  5,
+                         "sourceAndProjectFileCount":  9,
                          "projectReferences":  [
                                                    "src/Mmd.Modern.Plugins.Contracts/Mmd.Modern.Plugins.Contracts.csproj"
                                                ],
@@ -1249,8 +1249,8 @@
                                                     "现代渲染引擎"
                                                 ],
                       "kind":  "csharp",
-                      "bytes":  37934,
-                      "sha256":  "90220218d254f4811d44b5f4a6564fdb299090e3ce14e1b48698e21581ceb2f4",
+                      "bytes":  39554,
+                      "sha256":  "168b1533c16de96405ebb04af6fd0099a8aba5316317bfcfcca441580d14973f",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
@@ -1268,6 +1268,20 @@
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
+                      "path":  "src/Mda.StylePlugin.Endfield/EndfieldStyleDefinition.Bindings.cs",
+                      "project":  "Mda.StylePlugin.Endfield",
+                      "role":  "product",
+                      "productModule":  "插件加载器",
+                      "relatedProductModules":  [
+                                                    "插件加载器",
+                                                    "现代渲染引擎"
+                                                ],
+                      "kind":  "csharp",
+                      "bytes":  18291,
+                      "sha256":  "1a814b7cc023810cc8726c258d7ab2e40e0650a02f5915a3c72b0dc64035c56b",
+                      "verificationStatus":  "evidence-is-scoped-see-current-stage"
+                  },
+                  {
                       "path":  "src/Mda.StylePlugin.Endfield/EndfieldStyleDefinition.cs",
                       "project":  "Mda.StylePlugin.Endfield",
                       "role":  "product",
@@ -1277,8 +1291,50 @@
                                                     "现代渲染引擎"
                                                 ],
                       "kind":  "csharp",
-                      "bytes":  95359,
-                      "sha256":  "270c168e93a61374f552ec701002bcac7cc38e1163fb101ad9b4f386038edc94",
+                      "bytes":  17604,
+                      "sha256":  "cb6bb56d8d72c842f1699a3fc6b331d10c0842d2206253941377ee01bd9ee1ed",
+                      "verificationStatus":  "evidence-is-scoped-see-current-stage"
+                  },
+                  {
+                      "path":  "src/Mda.StylePlugin.Endfield/EndfieldStyleDefinition.Descriptors.cs",
+                      "project":  "Mda.StylePlugin.Endfield",
+                      "role":  "product",
+                      "productModule":  "插件加载器",
+                      "relatedProductModules":  [
+                                                    "插件加载器",
+                                                    "现代渲染引擎"
+                                                ],
+                      "kind":  "csharp",
+                      "bytes":  25642,
+                      "sha256":  "54a67751a12fe9cdf4b3e86a9f82ef02c35dd2f9f331a5b33771e3b8c23dfb56",
+                      "verificationStatus":  "evidence-is-scoped-see-current-stage"
+                  },
+                  {
+                      "path":  "src/Mda.StylePlugin.Endfield/EndfieldStyleDefinition.DrawData.cs",
+                      "project":  "Mda.StylePlugin.Endfield",
+                      "role":  "product",
+                      "productModule":  "插件加载器",
+                      "relatedProductModules":  [
+                                                    "插件加载器",
+                                                    "现代渲染引擎"
+                                                ],
+                      "kind":  "csharp",
+                      "bytes":  14235,
+                      "sha256":  "aeae40aa27ad8800619e0c981a1b9e68ab213916ca877d6e8d70163e27f18e6c",
+                      "verificationStatus":  "evidence-is-scoped-see-current-stage"
+                  },
+                  {
+                      "path":  "src/Mda.StylePlugin.Endfield/EndfieldStyleDefinition.Validation.cs",
+                      "project":  "Mda.StylePlugin.Endfield",
+                      "role":  "product",
+                      "productModule":  "插件加载器",
+                      "relatedProductModules":  [
+                                                    "插件加载器",
+                                                    "现代渲染引擎"
+                                                ],
+                      "kind":  "csharp",
+                      "bytes":  31118,
+                      "sha256":  "126afea16f98aab26d1126bb352b70d5eca2053dfe4327edd6df53de2bfecad6",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
@@ -16919,6 +16975,22 @@
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
+                      "path":  "tests/Mmd.Modern.Tests/D3D12EndfieldParityTests.cs",
+                      "project":  "Mmd.Modern.Tests",
+                      "role":  "test",
+                      "productModule":  null,
+                      "relatedProductModules":  [
+                                                    "MMD核心",
+                                                    "现代渲染引擎",
+                                                    "传统渲染引擎",
+                                                    "GUI"
+                                                ],
+                      "kind":  "csharp",
+                      "bytes":  23496,
+                      "sha256":  "3f84456aced681d28653afd73ea0ad72ea56ccd2a5b03995bb09bddfbdec1ec6",
+                      "verificationStatus":  "evidence-is-scoped-see-current-stage"
+                  },
+                  {
                       "path":  "tests/Mmd.Modern.Tests/D3D12EndfieldRimBindingTests.cs",
                       "project":  "Mmd.Modern.Tests",
                       "role":  "test",
@@ -18050,8 +18122,8 @@
                                                     "GUI"
                                                 ],
                       "kind":  "csharp",
-                      "bytes":  11627,
-                      "sha256":  "5dc6a1bf5996b1c4227f1cf397bf1f10df28072afd63f48668fdc5871b970878",
+                      "bytes":  11631,
+                      "sha256":  "9feafdab2ef44923278f9b259493a4be3f839ff3d03024b045f8c47d9036aab3",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
