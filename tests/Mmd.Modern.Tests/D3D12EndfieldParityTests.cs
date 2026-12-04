@@ -99,7 +99,7 @@ public sealed class D3D12EndfieldParityTests
     }
 
     [Fact]
-    public void DefaultFaceEyeTreatmentAndStylizedDefaultsFollowZmdToonParity()
+    public void DefaultFaceEyeTreatmentAndStylizedDefaultsProvideBrightCleanCelShading()
     {
         var style = TestStylePlugins.GetStyle(T8cTestHelpers.EndfieldStyleId);
         Assert.True(style.DefaultFaceEye.FaceNormalShadeStrength <= 0.25f);
