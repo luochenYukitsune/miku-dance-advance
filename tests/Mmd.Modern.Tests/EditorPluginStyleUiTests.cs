@@ -995,6 +995,28 @@ public sealed class EditorPluginStyleUiTests : IAsyncDisposable
             Assert.True(vmClear.TryCreate(out var clearedDraft), vmClear.ValidationMessage);
             Assert.Null(clearedDraft!.MaterialProfile!.PipelineId);
             Assert.Empty(Assert.Single(clearedDraft.MaterialProfile.Materials).PluginBindings);
+
+            // Pending legacy dynamic mode selection survives switching away to another style and back.
+            var vmRoundTrip = new EditorModelPropertiesViewModel(workspace, actor);
+            int rtEndfieldIdx = vmRoundTrip.StyleChoices.ToList().FindIndex(c => c.Reference?.StableId == "endfield");
+            int rtMmdIdx = vmRoundTrip.StyleChoices.ToList().FindIndex(c => c.Reference?.StableId == D3D12SurfaceStyleMap.DefaultStyleId);
+            Assert.True(rtEndfieldIdx > 0 && rtMmdIdx >= 0);
+            vmRoundTrip.StyleIndex = rtEndfieldIdx;
+            var rtRow = vmRoundTrip.Materials[0];
+            rtRow.RoleIndex = 1; // Body
+            string expectedRimLabel = plugins.CurrentStyleCatalog.FindStyle("endfield")!
+                .MaterialModes.First(static m => m.ModeId == "rim")
+                .DisplayName.Resolve(EditorLocalization.CurrentLanguage);
+            Assert.Equal(expectedRimLabel, rtRow.ModeChoices[5]);
+            rtRow.ModeIndex = 5;
+            vmRoundTrip.StyleIndex = rtMmdIdx;
+            Assert.Equal(0, rtRow.ModeIndex);
+            vmRoundTrip.StyleIndex = rtEndfieldIdx;
+            Assert.Equal(5, rtRow.ModeIndex);
+            Assert.True(vmRoundTrip.TryCreate(out var rtDraft), vmRoundTrip.ValidationMessage);
+            var rtBinding = Assert.Single(rtDraft!.MaterialProfile!.Materials[0].PluginBindings);
+            Assert.Equal("endfield", rtBinding.StyleId);
+            Assert.Equal("rim", rtBinding.ModeId);
             return true;
         }, Token).WaitAsync(TimeSpan.FromSeconds(30), Token);
 

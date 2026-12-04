@@ -420,17 +420,28 @@ public static class RepoGateRunner
         }
 
         Assert.True(Directory.Exists(pluginsDirectory), $"Expected bundled plugins directory at '{pluginsDirectory}'.");
-        Assert.Empty(Directory.EnumerateFiles(pluginsDirectory, "*.pdb", SearchOption.AllDirectories));
-        Assert.Empty(Directory.EnumerateFiles(pluginsDirectory, "Mmd.Modern.Plugins.Contracts.dll", SearchOption.AllDirectories));
+        string[] strayPdbs = Directory.EnumerateFiles(pluginsDirectory, "*.pdb", SearchOption.AllDirectories).ToArray();
+        Assert.True(strayPdbs.Length == 0, $"Bundled plugins must not contain '.pdb' files, found: {string.Join(", ", strayPdbs)}");
+        string[] duplicateContracts = Directory.EnumerateFiles(pluginsDirectory, "Mmd.Modern.Plugins.Contracts.dll", SearchOption.AllDirectories).ToArray();
+        Assert.True(duplicateContracts.Length == 0, $"Bundled plugins must not duplicate 'Mmd.Modern.Plugins.Contracts.dll', found: {string.Join(", ", duplicateContracts)}");
 
-        string[] actualDirs = Directory.GetDirectories(pluginsDirectory)
+        string[] actualEntries = Directory.EnumerateFileSystemEntries(pluginsDirectory)
+            .OrderBy(static p => p, StringComparer.Ordinal)
+            .ToArray();
+        foreach (string entry in actualEntries)
+        {
+            Assert.True(Directory.Exists(entry), $"Unexpected non-directory entry in plugins root: '{entry}'.");
+        }
+
+        string[] actualDirs = actualEntries
             .Select(Path.GetFileName)
             .Where(static n => !string.IsNullOrEmpty(n))
             .OrderBy(static n => n, StringComparer.Ordinal)
             .ToArray()!;
 
         string[] expectedDirs = ["mda.style.endfield", "mda.style.star-rail", "mda.style.wuthering-waves"];
-        Assert.Equal(expectedDirs, actualDirs);
+        Assert.True(actualDirs.SequenceEqual(expectedDirs, StringComparer.Ordinal),
+            $"Bundled plugin directories mismatch. Expected [{string.Join(", ", expectedDirs)}], found [{string.Join(", ", actualDirs)}].");
 
         var expectedPlugins = new (string PluginId, string EntryAssembly, string StyleId)[]
         {
@@ -453,12 +464,17 @@ public static class RepoGateRunner
                 Assert.Equal(2, root.GetProperty("apiVersion").GetInt32());
                 Assert.Equal(pluginId, root.GetProperty("id").GetString());
                 Assert.Equal(entryAssembly, root.GetProperty("entryAssembly").GetString());
+                Assert.True(
+                    root.TryGetProperty("entryType", out var entryTypeProp)
+                    && entryTypeProp.ValueKind == JsonValueKind.String
+                    && !string.IsNullOrWhiteSpace(entryTypeProp.GetString()),
+                    $"Missing or empty 'entryType' in '{manifestPath}'.");
 
                 var caps = root.GetProperty("capabilities").EnumerateArray().Select(static e => e.GetString()).ToArray();
                 Assert.Contains("rendering.styles", caps);
 
-                var styles = root.GetProperty("providesStyles").EnumerateArray().Select(static e => e.GetString()).ToArray();
-                Assert.Contains(styleId, styles);
+                var styles = root.GetProperty("providesStyles").EnumerateArray().Select(static e => e.GetString() ?? string.Empty).ToArray();
+                Assert.Equal(new[] { styleId }, styles);
             }
 
             string dllPath = Path.Combine(pluginDir, entryAssembly);
@@ -493,16 +509,24 @@ public static class RepoGateRunner
                 var contractsRef = Assert.Single(refs, static r => string.Equals(r.Name, "Mmd.Modern.Plugins.Contracts", StringComparison.Ordinal));
                 Assert.Equal(new Version(2, 0, 0, 0), contractsRef.Version);
 
+                string runtimeDir = Path.GetDirectoryName(typeof(object).Assembly.Location)!;
+                var bclAllowlist = new HashSet<string>(
+                    Directory.EnumerateFiles(runtimeDir, "*.dll")
+                        .Select(static p => Path.GetFileNameWithoutExtension(p)),
+                    StringComparer.Ordinal)
+                {
+                    "System",
+                    "mscorlib",
+                    "netstandard",
+                    "Microsoft.CSharp"
+                };
+
                 foreach (var r in refs)
                 {
                     string refName = r.Name ?? string.Empty;
                     bool allowed = string.Equals(refName, "Mmd.Modern.Plugins.Contracts", StringComparison.Ordinal)
-                        || string.Equals(refName, "System", StringComparison.Ordinal)
-                        || refName.StartsWith("System.", StringComparison.Ordinal)
-                        || string.Equals(refName, "mscorlib", StringComparison.Ordinal)
-                        || string.Equals(refName, "netstandard", StringComparison.Ordinal)
-                        || string.Equals(refName, "Microsoft.CSharp", StringComparison.Ordinal);
-                    Assert.True(allowed, $"Bundled plugin '{pluginId}' must only reference Contracts + BCL, found '{refName}'.");
+                        || bclAllowlist.Contains(refName);
+                    Assert.True(allowed, $"Bundled plugin '{pluginId}' must only reference Contracts + target framework BCL, found '{refName}'.");
                 }
             }
             finally

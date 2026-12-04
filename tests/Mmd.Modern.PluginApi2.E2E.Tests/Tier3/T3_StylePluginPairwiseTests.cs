@@ -79,6 +79,21 @@ public sealed class T3_StylePluginPairwiseTests
                 [new(0, D3D12CharacterMaterialRole.Body, explicitRole: false, pluginBindings: [efMatcap, efHair], textureGuards: guards)],
                 layout.Version, pipelineId: "endfield", guessMaterialRoles: guess);
             var resolved = D3D12MaterialBindingProfileResolver.Resolve(profile, sourceRest, objId, "endfield", catalog);
+            var resolvedMat = Assert.Single(resolved.CharacterMaterials);
+            Assert.Equal(D3D12CharacterMaterialRole.Body, resolvedMat.Role);
+            Assert.False(resolvedMat.ExplicitRole);
+            Assert.Equal(2, resolved.PluginBindings.Count);
+            Assert.Contains(resolved.PluginBindings, static b => b.Binding.StyleId == "endfield" && b.Binding.ModeId == "matcap");
+            Assert.Contains(resolved.PluginBindings, static b => b.Binding.StyleId == "endfield" && b.Binding.ModeId == "hair");
+            Assert.Equal(
+                StyleMaterialRole.Hair,
+                ef.ClassifyMaterial(new StyleMaterialInspectionContext(
+                    objId,
+                    0,
+                    MaterialName: guess ? "hair" : null,
+                    ExplicitRole: resolvedMat.ExplicitRole ? StyleMaterialRole.Body : null,
+                    GuessMaterialRoles: guess,
+                    Bindings: resolved.PluginBindings.Select(static b => b.Binding).ToArray())).ResolvedRole);
             D3D12ViewPluginMaterialBindings.Validate(resolved.CharacterMaterials, resolved.PluginBindings, catalog);
         }
     }
@@ -352,8 +367,15 @@ public sealed class T3_StylePluginGpuPairwiseTests
                     pluginBindings: [new D3D12ViewPluginMaterialBinding(objId, 0, boneBinding)],
                     styleCatalog: catalog, boneIndicesByObject: boneMap, objectId: objId, cancellationToken: Token);
 
+                byte[] fixedFrame10 = await D3D12GpuHarness.RenderSceneWithSessionAsync(
+                    Width, Height, quadScene, pmx, styleId, motion: rotMotion, frameIndex: 10,
+                    characterMaterials: [new D3D12ViewCharacterMaterial(objId, 0, D3D12CharacterMaterialRole.Face, true)],
+                    pluginBindings: [new D3D12ViewPluginMaterialBinding(objId, 0, fixedBinding)],
+                    styleCatalog: catalog, boneIndicesByObject: boneMap, objectId: objId, cancellationToken: Token);
+
                 D3D12GpuHarness.AssertPixelsMatch(fixedPixels, frame0, maxChannelTolerance: 1);
                 D3D12GpuHarness.AssertPixelsDiffer(frame0, frame10, minMeanAbsDiff: 5.0);
+                D3D12GpuHarness.AssertPixelsDiffer(fixedFrame10, frame10, minMeanAbsDiff: 5.0);
             }
         }
     }

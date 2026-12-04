@@ -363,6 +363,9 @@ public sealed partial class EndfieldStyleDefinition
         double r = Math.Abs((double)(rim?.EdgeStrength ?? 0f));
         double p = hair is not null ? 0.75 * Math.Abs((double)hair.Brightness + 1.5001001358032227) : 0.0;
         double baseline = Math.Abs((double)parent.BaselineStrength);
+        double emissionStrength = parsed.HighlightRange is { } hr
+            ? Math.Abs((double)hr.OverallBrightness) + Math.Abs((double)hr.HighlightBrightness)
+            : baseline;
         double blue = string.Equals(palette.EmissionInputMode, "Texture", StringComparison.Ordinal)
             ? 1.0 : Math.Abs((double)palette.UniformEmissionBlue);
         double influence = Math.Clamp((double)palette.LightInfluence, 0.0, 1.0);
@@ -391,7 +394,7 @@ public sealed partial class EndfieldStyleDefinition
             baselineBound = Math.Max(baselineBound, cpre * baseline);
         }
 
-        double final = litBound * (baseline + r + p);
+        double final = litBound * (emissionStrength + r + p);
         double delta = final + baselineBound + oldHairBound + oldRimBound;
         if (!double.IsFinite(delta) || delta > 60_000.0)
             return Error("Endfield downstream palette exceeds the MDA FP16 adapter safety domain; reduce combined colors or strengths.",

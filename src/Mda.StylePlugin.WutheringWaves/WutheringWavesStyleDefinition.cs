@@ -110,7 +110,11 @@ public sealed class WutheringWavesStyleDefinition : RenderingStyleDefinitionBase
                         return new StyleMaterialClassification(StyleMaterialRole.Hair);
                     case WutheringWavesShaders.BodyModuleId:
                         if (context.GuessMaterialRoles && !string.IsNullOrWhiteSpace(context.MaterialName))
-                            return new StyleMaterialClassification(GuessMaterialRole(context.MaterialName));
+                        {
+                            var guessed = GuessMaterialRole(context.MaterialName);
+                            if (guessed is StyleMaterialRole.Body or StyleMaterialRole.Hair)
+                                return new StyleMaterialClassification(guessed);
+                        }
                         return new StyleMaterialClassification(StyleMaterialRole.Body);
                 }
             }
@@ -448,7 +452,7 @@ public sealed class WutheringWavesStyleDefinition : RenderingStyleDefinitionBase
             || !CheckRange(binding, "highlightStrength", 1.0, 0.0, 1.0, out err)
             || !CheckRange(binding, "rotationRadians", 0.0, -65536.0, 65536.0, out err)
             || !CheckRange(binding, "shadowCoefficient", 0.5, 0.0, 1.0, out err)
-            || !CheckRange(binding, "shadowSoftness", 0.1, 0.001, 1.0, out err)
+            || !CheckRange(binding, "shadowSoftness", 0.1, 0.00001, 1.0, out err)
             || !CheckRange(binding, "shadowColorStrength", 1.0, 0.0, 1.0, out err)
             || !CheckRange(binding, "warmBandStrength", 0.25, 0.0, 1.0, out err)
             || !CheckRange(binding, "rimStrength", 0.0, 0.0, 1.0, out err)
@@ -741,22 +745,30 @@ public sealed class WutheringWavesStyleDefinition : RenderingStyleDefinitionBase
     private static StyleValidationResult Error(string en, string zhCn, string ja) =>
         StyleValidationResult.Error(LocalizedText.From(en, zhCn: zhCn, en: en, ja: ja));
 
-    private static IReadOnlyList<StyleParameterDescriptor> BuildStyleParameters() =>
-    [
-        new StyleParameterDescriptor("shadowStrength", LocalizedText.From("Shadow Strength", zhCn: "风格化阴影强度", en: "Shadow Strength", ja: "シャドウ強度"), StyleParameterKind.Float, DefaultNumber: StylizedDefaults.ShadowStrength, MinNumber: 0, MaxNumber: 1, Step: 0.01),
-        new StyleParameterDescriptor("shadowValue", LocalizedText.From("Shadow Value", zhCn: "阴影明度", en: "Shadow Value", ja: "シャドウ明度"), StyleParameterKind.Float, DefaultNumber: StylizedDefaults.ShadowValue, MinNumber: 0, MaxNumber: 1, Step: 0.01),
-        new StyleParameterDescriptor("shadowHue", LocalizedText.From("Shadow Hue", zhCn: "阴影色相加深", en: "Shadow Hue", ja: "シャドウ色相深化"), StyleParameterKind.Float, DefaultNumber: StylizedDefaults.ShadowHue, MinNumber: 0, MaxNumber: 1, Step: 0.01),
-        new StyleParameterDescriptor("shadowTint", LocalizedText.From("Shadow Tint", zhCn: "阴影色调", en: "Shadow Tint", ja: "シャドウティント"), StyleParameterKind.Color3, DefaultVector: [StylizedDefaults.ShadowTint.X, StylizedDefaults.ShadowTint.Y, StylizedDefaults.ShadowTint.Z], MinNumber: 0, MaxNumber: 1),
-        new StyleParameterDescriptor("warmColor", LocalizedText.From("Warm Band Color", zhCn: "交界暖带色", en: "Warm Band Color", ja: "境界暖色バンド"), StyleParameterKind.Color3, DefaultVector: [StylizedDefaults.WarmColor.X, StylizedDefaults.WarmColor.Y, StylizedDefaults.WarmColor.Z], MinNumber: 0, MaxNumber: 1),
-        new StyleParameterDescriptor("warmStrength", LocalizedText.From("Warm Band Strength", zhCn: "交界暖带强度", en: "Warm Band Strength", ja: "境界暖色強度"), StyleParameterKind.Float, DefaultNumber: StylizedDefaults.WarmStrength, MinNumber: 0, MaxNumber: 1, Step: 0.01),
-        new StyleParameterDescriptor("rimEdge", LocalizedText.From("Rim Edge", zhCn: "边缘光阈值", en: "Rim Edge", ja: "リム閾値"), StyleParameterKind.Float, DefaultNumber: StylizedDefaults.RimEdge, MinNumber: 0, MaxNumber: 1, Step: 0.01),
-        new StyleParameterDescriptor("rimStrength", LocalizedText.From("Rim Strength", zhCn: "边缘光强度", en: "Rim Strength", ja: "リム強度"), StyleParameterKind.Float, DefaultNumber: StylizedDefaults.RimStrength, MinNumber: 0, MaxNumber: 1, Step: 0.01),
-        new StyleParameterDescriptor("saturation", LocalizedText.From("Saturation", zhCn: "饱和度", en: "Saturation", ja: "彩度"), StyleParameterKind.Float, DefaultNumber: StylizedDefaults.Saturation, MinNumber: 0, MaxNumber: 2, Step: 0.01),
-        new StyleParameterDescriptor("contrast", LocalizedText.From("Contrast", zhCn: "对比度", en: "Contrast", ja: "コントラスト"), StyleParameterKind.Float, DefaultNumber: StylizedDefaults.Contrast, MinNumber: -0.5, MaxNumber: 0.5, Step: 0.01),
-        new StyleParameterDescriptor("brightness", LocalizedText.From("Brightness", zhCn: "亮度", en: "Brightness", ja: "明るさ"), StyleParameterKind.Float, DefaultNumber: StylizedDefaults.Brightness, MinNumber: 0.5, MaxNumber: 2, Step: 0.01),
-        new StyleParameterDescriptor("outlineValue", LocalizedText.From("Outline Value", zhCn: "描边明度", en: "Outline Value", ja: "輪郭線明度"), StyleParameterKind.Float, DefaultNumber: StylizedDefaults.OutlineValue, MinNumber: 0.05, MaxNumber: 1, Step: 0.01),
-        new StyleParameterDescriptor("outlineSaturation", LocalizedText.From("Outline Saturation", zhCn: "描边饱和度", en: "Outline Saturation", ja: "輪郭線彩度"), StyleParameterKind.Float, DefaultNumber: StylizedDefaults.OutlineSaturation, MinNumber: 0, MaxNumber: 2, Step: 0.01),
-    ];
+    private static IReadOnlyList<StyleParameterDescriptor> BuildStyleParameters()
+    {
+        var scopeDesc = LocalizedText.From(
+            "Applies to ordinary PMX materials only (dedicated FaceSDF, Hair, and Body MatCap bindings use their own mode parameters).",
+            zhCn: "仅作用于普通 PMX 材质（专用面部 SDF、头发与身体 MatCap 绑定由其各自模式参数控制）。",
+            en: "Applies to ordinary PMX materials only (dedicated FaceSDF, Hair, and Body MatCap bindings use their own mode parameters).",
+            ja: "通常の PMX マテリアルのみに適用されます（専用の顔 SDF・ヘア・ボディ MatCap バインディングは各モードのパラメータを使用します）。");
+        return
+        [
+            new StyleParameterDescriptor("shadowStrength", LocalizedText.From("Shadow Strength", zhCn: "风格化阴影强度", en: "Shadow Strength", ja: "シャドウ強度"), StyleParameterKind.Float, Description: scopeDesc, DefaultNumber: StylizedDefaults.ShadowStrength, MinNumber: 0, MaxNumber: 1, Step: 0.01),
+            new StyleParameterDescriptor("shadowValue", LocalizedText.From("Shadow Value", zhCn: "阴影明度", en: "Shadow Value", ja: "シャドウ明度"), StyleParameterKind.Float, Description: scopeDesc, DefaultNumber: StylizedDefaults.ShadowValue, MinNumber: 0, MaxNumber: 1, Step: 0.01),
+            new StyleParameterDescriptor("shadowHue", LocalizedText.From("Shadow Hue", zhCn: "阴影色相加深", en: "Shadow Hue", ja: "シャドウ色相深化"), StyleParameterKind.Float, Description: scopeDesc, DefaultNumber: StylizedDefaults.ShadowHue, MinNumber: 0, MaxNumber: 1, Step: 0.01),
+            new StyleParameterDescriptor("shadowTint", LocalizedText.From("Shadow Tint", zhCn: "阴影色调", en: "Shadow Tint", ja: "シャドウティント"), StyleParameterKind.Color3, Description: scopeDesc, DefaultVector: [StylizedDefaults.ShadowTint.X, StylizedDefaults.ShadowTint.Y, StylizedDefaults.ShadowTint.Z], MinNumber: 0, MaxNumber: 1),
+            new StyleParameterDescriptor("warmColor", LocalizedText.From("Warm Band Color", zhCn: "交界暖带色", en: "Warm Band Color", ja: "境界暖色バンド"), StyleParameterKind.Color3, Description: scopeDesc, DefaultVector: [StylizedDefaults.WarmColor.X, StylizedDefaults.WarmColor.Y, StylizedDefaults.WarmColor.Z], MinNumber: 0, MaxNumber: 1),
+            new StyleParameterDescriptor("warmStrength", LocalizedText.From("Warm Band Strength", zhCn: "交界暖带强度", en: "Warm Band Strength", ja: "境界暖色強度"), StyleParameterKind.Float, Description: scopeDesc, DefaultNumber: StylizedDefaults.WarmStrength, MinNumber: 0, MaxNumber: 1, Step: 0.01),
+            new StyleParameterDescriptor("rimEdge", LocalizedText.From("Rim Edge", zhCn: "边缘光阈值", en: "Rim Edge", ja: "リム閾値"), StyleParameterKind.Float, Description: scopeDesc, DefaultNumber: StylizedDefaults.RimEdge, MinNumber: 0, MaxNumber: 1, Step: 0.01),
+            new StyleParameterDescriptor("rimStrength", LocalizedText.From("Rim Strength", zhCn: "边缘光强度", en: "Rim Strength", ja: "リム強度"), StyleParameterKind.Float, Description: scopeDesc, DefaultNumber: StylizedDefaults.RimStrength, MinNumber: 0, MaxNumber: 1, Step: 0.01),
+            new StyleParameterDescriptor("saturation", LocalizedText.From("Saturation", zhCn: "饱和度", en: "Saturation", ja: "彩度"), StyleParameterKind.Float, Description: scopeDesc, DefaultNumber: StylizedDefaults.Saturation, MinNumber: 0, MaxNumber: 2, Step: 0.01),
+            new StyleParameterDescriptor("contrast", LocalizedText.From("Contrast", zhCn: "对比度", en: "Contrast", ja: "コントラスト"), StyleParameterKind.Float, Description: scopeDesc, DefaultNumber: StylizedDefaults.Contrast, MinNumber: -0.5, MaxNumber: 0.5, Step: 0.01),
+            new StyleParameterDescriptor("brightness", LocalizedText.From("Brightness", zhCn: "亮度", en: "Brightness", ja: "明るさ"), StyleParameterKind.Float, Description: scopeDesc, DefaultNumber: StylizedDefaults.Brightness, MinNumber: 0.5, MaxNumber: 2, Step: 0.01),
+            new StyleParameterDescriptor("outlineValue", LocalizedText.From("Outline Value", zhCn: "描边明度", en: "Outline Value", ja: "輪郭線明度"), StyleParameterKind.Float, Description: scopeDesc, DefaultNumber: StylizedDefaults.OutlineValue, MinNumber: 0.05, MaxNumber: 1, Step: 0.01),
+            new StyleParameterDescriptor("outlineSaturation", LocalizedText.From("Outline Saturation", zhCn: "描边饱和度", en: "Outline Saturation", ja: "輪郭線彩度"), StyleParameterKind.Float, Description: scopeDesc, DefaultNumber: StylizedDefaults.OutlineSaturation, MinNumber: 0, MaxNumber: 2, Step: 0.01),
+        ];
+    }
 
     private static IReadOnlyList<StyleMaterialModeDescriptor> CreateMaterialModes() =>
     [
@@ -843,7 +855,7 @@ public sealed class WutheringWavesStyleDefinition : RenderingStyleDefinitionBase
                 new("shadowCoefficient", LocalizedText.From("Shadow Coefficient", zhCn: "阴影系数", en: "Shadow Coefficient", ja: "シャドウ係数"),
                     StyleParameterKind.Float, DefaultNumber: 0.5, MinNumber: 0.0, MaxNumber: 1.0, Step: 0.01),
                 new("shadowSoftness", LocalizedText.From("Shadow Softness", zhCn: "阴影柔和度", en: "Shadow Softness", ja: "シャドウソフトネス"),
-                    StyleParameterKind.Float, DefaultNumber: 0.1, MinNumber: 0.001, MaxNumber: 1.0, Step: 0.01),
+                    StyleParameterKind.Float, DefaultNumber: 0.1, MinNumber: 0.00001, MaxNumber: 1.0, Step: 0.01),
                 new("shadowColorStrength", LocalizedText.From("Shadow Color Strength", zhCn: "阴影色强度", en: "Shadow Color Strength", ja: "シャドウカラー強度"),
                     StyleParameterKind.Float, DefaultNumber: 1.0, MinNumber: 0.0, MaxNumber: 1.0, Step: 0.01),
                 new("warmBandStrength", LocalizedText.From("Warm Band Strength", zhCn: "暖边强度", en: "Warm Band Strength", ja: "ウォームバンド強度"),

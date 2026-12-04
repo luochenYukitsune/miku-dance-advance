@@ -76,13 +76,19 @@ public sealed class D3D12EndfieldParityTests
         Assert.Equal(StyleMaterialRole.Hair, style.ClassifyMaterial(new StyleMaterialInspectionContext(
             Guid.Empty, 0, null, ExplicitRole: null, GuessMaterialRoles: false, Bindings: [rimBinding, hairBinding])).ResolvedRole);
 
-        // Surface modes without hair/face-sdf use GuessMaterialRole when enabled, else Body.
+        // Surface modes without hair/face-sdf keep guessed Body/Hair, but fall back to Body if name guesses an incompatible role like Face.
         Assert.Equal(StyleMaterialRole.Body, style.ClassifyMaterial(new StyleMaterialInspectionContext(
             Guid.Empty, 0, "前髪", ExplicitRole: null, GuessMaterialRoles: false, Bindings: [matcapBinding])).ResolvedRole);
         Assert.Equal(StyleMaterialRole.Hair, style.ClassifyMaterial(new StyleMaterialInspectionContext(
             Guid.Empty, 0, "前髪", ExplicitRole: null, GuessMaterialRoles: true, Bindings: [matcapBinding])).ResolvedRole);
+        var faceNamedRimCtx = new StyleMaterialInspectionContext(
+            Guid.Empty, 0, "face", ExplicitRole: null, GuessMaterialRoles: true, Bindings: [rimBinding]);
+        var faceNamedRimClass = style.ClassifyMaterial(faceNamedRimCtx);
+        Assert.Equal(StyleMaterialRole.Body, faceNamedRimClass.ResolvedRole);
+        Assert.True(style.ValidateMaterial(new StyleMaterialValidationContext(
+            Guid.Empty, 0, "face", faceNamedRimClass.ResolvedRole, [rimBinding], 0)).IsValid);
         Assert.Equal(StyleMaterialRole.Face, style.ClassifyMaterial(new StyleMaterialInspectionContext(
-            Guid.Empty, 0, "顔", ExplicitRole: null, GuessMaterialRoles: true, Bindings: [rimBinding])).ResolvedRole);
+            Guid.Empty, 0, "顔", ExplicitRole: null, GuessMaterialRoles: true, Bindings: null)).ResolvedRole);
 
         // Host binding validator resolves Face/Hair/Body from bindings without ExplicitRole or MaterialName.
         var objId = Guid.NewGuid();
@@ -132,6 +138,13 @@ public sealed class D3D12EndfieldParityTests
             "saturation", "contrast", "brightness", "outlineValue", "outlineSaturation"
         ];
         Assert.Equal(expectedKeys, style.StyleParameters.Select(p => p.Key).ToArray());
+        foreach (var param in style.StyleParameters)
+        {
+            Assert.NotNull(param.Description);
+            Assert.False(string.IsNullOrWhiteSpace(param.Description!.Resolve("en")));
+            Assert.False(string.IsNullOrWhiteSpace(param.Description!.Resolve("zh-CN")));
+            Assert.False(string.IsNullOrWhiteSpace(param.Description!.Resolve("ja")));
+        }
 
         Assert.True(style.ValidateMaterial(new StyleMaterialValidationContext(
             Guid.Empty, 0, null, StyleMaterialRole.Body,
@@ -225,6 +238,20 @@ public sealed class D3D12EndfieldParityTests
 
         Assert.Equal(7, def.MaterialModes.Count);
         Assert.Equal(13, def.StyleParameters.Count);
+        // HighlightRange brightness multipliers must count toward the FP16 adapter domain check.
+        var domainMatcap = T8cTestHelpers.EndfieldMatcapBinding(
+            0, 1, 2,
+            baseColor: new Vector3(16f, 16f, 16f),
+            baselineStrength: 1f,
+            coupleEndfieldPalette: true);
+        var domainPalette = T8cTestHelpers.EndfieldPaletteBinding(
+            Vector3.Zero,
+            emissionStrength: 32f,
+            uniformEmissionBlue: 16f,
+            lightInfluence: 0f);
+        Assert.True(T8dTestHelpers.ValidateEndfield([domainMatcap, domainPalette]).IsValid);
+        var brightHr = T8cTestHelpers.EndfieldHighlightRangeBinding(4f, 4f, Vector3.UnitZ);
+        Assert.False(T8dTestHelpers.ValidateEndfield([domainMatcap, domainPalette, brightHr]).IsValid);
     }
 
     [Fact, Trait("Category", "Gpu")]
@@ -333,6 +360,20 @@ public sealed class D3D12EndfieldParityTests
             surfaceStyles: T8cTestHelpers.CreateDirectMap([T8cTestHelpers.EndfieldStyleId], [faceStyle])), Width / 2, Height / 2);
         Assert.True(pFaceDark[0] > pBodyDark[0] + 6 && pFaceDark[2] > pBodyDark[2] + 8,
             $"Expected weakened face shadow: face=({pFaceDark[0]},{pFaceDark[1]},{pFaceDark[2]}) vs body=({pBodyDark[0]},{pBodyDark[1]},{pBodyDark[2]})");
+        // HighlightRange brightness multipliers must count toward the FP16 adapter domain check.
+        var domainMatcap = T8cTestHelpers.EndfieldMatcapBinding(
+            0, 1, 2,
+            baseColor: new Vector3(16f, 16f, 16f),
+            baselineStrength: 1f,
+            coupleEndfieldPalette: true);
+        var domainPalette = T8cTestHelpers.EndfieldPaletteBinding(
+            Vector3.Zero,
+            emissionStrength: 32f,
+            uniformEmissionBlue: 16f,
+            lightInfluence: 0f);
+        Assert.True(T8dTestHelpers.ValidateEndfield([domainMatcap, domainPalette]).IsValid);
+        var brightHr = T8cTestHelpers.EndfieldHighlightRangeBinding(4f, 4f, Vector3.UnitZ);
+        Assert.False(T8dTestHelpers.ValidateEndfield([domainMatcap, domainPalette, brightHr]).IsValid);
     }
 
     [Fact, Trait("Category", "Gpu")]
@@ -412,6 +453,20 @@ public sealed class D3D12EndfieldParityTests
         var baseOutOfRange = new EndfieldBaseImageSpec(Vector3.One, Vector3.One, Vector3.One, Vector3.One,
             DirectionalShadow: new(Vector3.UnitZ, Width: -4.01f)).ToBinding();
         Assert.False(T8dTestHelpers.ValidateEndfield([matcap, palette, baseOutOfRange]).IsValid);
+        // HighlightRange brightness multipliers must count toward the FP16 adapter domain check.
+        var domainMatcap = T8cTestHelpers.EndfieldMatcapBinding(
+            0, 1, 2,
+            baseColor: new Vector3(16f, 16f, 16f),
+            baselineStrength: 1f,
+            coupleEndfieldPalette: true);
+        var domainPalette = T8cTestHelpers.EndfieldPaletteBinding(
+            Vector3.Zero,
+            emissionStrength: 32f,
+            uniformEmissionBlue: 16f,
+            lightInfluence: 0f);
+        Assert.True(T8dTestHelpers.ValidateEndfield([domainMatcap, domainPalette]).IsValid);
+        var brightHr = T8cTestHelpers.EndfieldHighlightRangeBinding(4f, 4f, Vector3.UnitZ);
+        Assert.False(T8dTestHelpers.ValidateEndfield([domainMatcap, domainPalette, brightHr]).IsValid);
     }
 
     [Fact, Trait("Category", "Gpu")]
@@ -490,6 +545,20 @@ public sealed class D3D12EndfieldParityTests
         var hairTrough = Pixel(session.Capture(MakeQuadScene(0f), Width, Height, surfaceStyles: hairMap), Width / 2, Height / 2);
         var hairPeak = Pixel(session.Capture(MakeQuadScene(0.0007854f), Width, Height, surfaceStyles: hairMap), Width / 2, Height / 2);
         Assert.True(hairTrough[0] > hairPeak[0] + 10, $"Expected Hair striation despite StylizedRoles=[Body]: trough={hairTrough[0]} vs peak={hairPeak[0]}");
+        // HighlightRange brightness multipliers must count toward the FP16 adapter domain check.
+        var domainMatcap = T8cTestHelpers.EndfieldMatcapBinding(
+            0, 1, 2,
+            baseColor: new Vector3(16f, 16f, 16f),
+            baselineStrength: 1f,
+            coupleEndfieldPalette: true);
+        var domainPalette = T8cTestHelpers.EndfieldPaletteBinding(
+            Vector3.Zero,
+            emissionStrength: 32f,
+            uniformEmissionBlue: 16f,
+            lightInfluence: 0f);
+        Assert.True(T8dTestHelpers.ValidateEndfield([domainMatcap, domainPalette]).IsValid);
+        var brightHr = T8cTestHelpers.EndfieldHighlightRangeBinding(4f, 4f, Vector3.UnitZ);
+        Assert.False(T8dTestHelpers.ValidateEndfield([domainMatcap, domainPalette, brightHr]).IsValid);
     }
 
     [Fact, Trait("Category", "Gpu")]
@@ -530,9 +599,47 @@ public sealed class D3D12EndfieldParityTests
 
         // Intentional guard contract: StylizedShadeParams.x <= 0 bypasses MdaStylePrimarySurfacePost & backface darkening.
         var map = T8cTestHelpers.CreateDirectMap([T8cTestHelpers.EndfieldStyleId], [hairStyle]);
-        Assert.Equal(
-            Pixel(session.Capture(MakeQuadScene(0f), Width, Height, surfaceStyles: map), Width / 2, Height / 2),
-            Pixel(session.Capture(MakeQuadScene(0.0007854f), Width, Height, surfaceStyles: map), Width / 2, Height / 2));
+        byte[] pZeroUv = Pixel(session.Capture(MakeQuadScene(0f), Width, Height, surfaceStyles: map), Width / 2, Height / 2);
+        byte[] pWaveUv = Pixel(session.Capture(MakeQuadScene(0.0007854f), Width, Height, surfaceStyles: map), Width / 2, Height / 2);
+        Assert.Equal(255, pZeroUv[3]);
+        Assert.Equal(255, pWaveUv[3]);
+        Assert.Equal(pZeroUv, pWaveUv);
+
+        // Derivative AA check: close-up UV span (0..0.008 over 129px -> ~0.04 cycles/px) keeps visible striation,
+        // while high-frequency UV span (0..2 over 129px -> ~9.9 cycles/px) collapses cleanly to mean attenuation.
+        OriginalFrameScene MakeHairSpanQuad(float uvMax)
+        {
+            var vertices = new SceneVertex[]
+            {
+                new(new(-0.8f, -0.5f, 0), -Vector3.UnitZ, new(0f, 0.5f)),
+                new(new(0.8f, -0.5f, 0), -Vector3.UnitZ, new(uvMax, 0.5f)),
+                new(new(0.8f, 0.5f, 0), -Vector3.UnitZ, new(uvMax, 0.5f)),
+                new(new(-0.8f, 0.5f, 0), -Vector3.UnitZ, new(0f, 0.5f)),
+            };
+            var scene = new SceneSnapshot(
+                vertices,
+                [0, 2, 1, 0, 3, 2],
+                [new("hair", 0, 6, new(0.8f, 0.8f, 0.8f, 1f), Vector3.Zero, Vector3.Zero, 1)],
+                camera: new(new(0, 0, -5), Vector3.Zero, Vector3.UnitY, 3, 0.1f, 20),
+                lightDirection: -Vector3.UnitZ);
+            return new(
+                new(scene, [new(Vector3.One, DoubleSided: true)], new(Vector3.One, Vector3.Zero, Matrix4x4.Identity, OriginalTextureSampling.PointClamp)),
+                options: new(OriginalAlphaBlendMode.Normal, true, false, BackgroundColor: Vector4.Zero));
+        }
+
+        var enabledHairStyle = new D3D12CharacterMaterialStyle(
+            D3D12CharacterMaterialRole.Hair,
+            StylizedShading: efStyle.DefaultStylizedShading is { } defShading
+                ? D3D12StylePluginAdapter.ToD3D12StylizedShading(defShading)! with { RimStrength = 0f }
+                : throw new InvalidOperationException(),
+            PmxMaterialTreatment: hairTreatment);
+        var activeHairMap = T8cTestHelpers.CreateDirectMap([T8cTestHelpers.EndfieldStyleId], [enabledHairStyle]);
+        var closeCapture = session.Capture(MakeHairSpanQuad(0.008f), Width, Height, surfaceStyles: activeHairMap);
+        var farCapture = session.Capture(MakeHairSpanQuad(2.0f), Width, Height, surfaceStyles: activeHairMap);
+        double closeDiff = MeanAdjacentHorizontalLumaDiff(closeCapture.Rgba, 44, 36, 84, 60);
+        double farDiff = MeanAdjacentHorizontalLumaDiff(farCapture.Rgba, 44, 36, 84, 60);
+        Assert.True(closeDiff > 1.5, $"Close-up hair UV span should retain striation, diff={closeDiff:F3}.");
+        Assert.True(farDiff < 0.2, $"Sub-pixel hair striation must fade smoothly to mean, diff={farDiff:F3}.");
 
         var fbVerts = new SceneVertex[]
         {
@@ -558,8 +665,32 @@ public sealed class D3D12EndfieldParityTests
             options: new(OriginalAlphaBlendMode.Normal, true, false, BackgroundColor: Vector4.Zero));
         var fbRendered = session.Capture(fbFrame, Width, Height,
             surfaceStyles: T8cTestHelpers.CreateDirectMap([T8cTestHelpers.EndfieldStyleId, T8cTestHelpers.EndfieldStyleId], [hairStyle, hairStyle]));
-        Assert.Equal(Pixel(fbRendered, Width / 2, Height / 3), Pixel(fbRendered, Width / 2, Height * 2 / 3));
+        byte[] pFront = Pixel(fbRendered, Width / 2, Height / 3);
+        byte[] pBack = Pixel(fbRendered, Width / 2, Height * 2 / 3);
+        Assert.Equal(255, pFront[3]);
+        Assert.Equal(255, pBack[3]);
+        Assert.Equal(pFront, pBack);
     }
 
     private static byte[] Pixel(RenderedFrame frame, int x, int y) => frame.Rgba.AsSpan((y * Width + x) * 4, 4).ToArray();
+
+    private static double MeanAdjacentHorizontalLumaDiff(byte[] rgba, int x0, int y0, int x1, int y1)
+    {
+        double sum = 0;
+        int count = 0;
+        for (int y = y0; y < y1; y++)
+        {
+            for (int x = x0; x < x1 - 1; x++)
+            {
+                int i0 = (y * Width + x) * 4;
+                int i1 = i0 + 4;
+                if (rgba[i0 + 3] < 250 || rgba[i1 + 3] < 250) continue;
+                double l0 = 0.2126 * rgba[i0] + 0.7152 * rgba[i0 + 1] + 0.0722 * rgba[i0 + 2];
+                double l1 = 0.2126 * rgba[i1] + 0.7152 * rgba[i1 + 1] + 0.0722 * rgba[i1 + 2];
+                sum += Math.Abs(l1 - l0);
+                count++;
+            }
+        }
+        return count == 0 ? 0.0 : sum / count;
+    }
 }

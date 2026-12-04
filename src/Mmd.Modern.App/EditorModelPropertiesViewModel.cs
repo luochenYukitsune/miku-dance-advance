@@ -445,6 +445,7 @@ public sealed class EditorMaterialPropertiesItem : INotifyPropertyChanged
     private int roleIndex, modeIndex, pipelineIndex;
     private EditorSourceChoice? primaryTexture, secondaryTexture;
     private readonly Dictionary<(string StyleId, string ModeId), StyleBoneAxisBinding> sampledBases = [];
+    private (string StyleId, string ModeId)? pendingLegacyDynamicSelection;
     private bool legacyModeEdited, showIncompatibleModes, roleEdited;
     private bool refreshingLocalization, rebuildingDynamicModes;
     private decimal? faceNormal, faceShadow, eyeShadow;
@@ -633,6 +634,9 @@ public sealed class EditorMaterialPropertiesItem : INotifyPropertyChanged
             if (refreshingLocalization) return;
             modeIndex = value;
             legacyModeEdited = value > 0;
+            pendingLegacyDynamicSelection = value >= 5 && GetDynamicMode(value) is { } selectedDynamic
+                ? (selectedDynamic.StyleId, selectedDynamic.Mode.ModeId)
+                : null;
             Changed(nameof(FixedBasisSummary));
             RefreshPmxDefaults();
             ValidateLive();
@@ -776,9 +780,30 @@ public sealed class EditorMaterialPropertiesItem : INotifyPropertyChanged
                 pipelineChanged = true;
             }
         }
+        if (legacyModeEdited && modeIndex >= 5 && GetDynamicMode(modeIndex) is { } currentDynamic)
+            pendingLegacyDynamicSelection = (currentDynamic.StyleId, currentDynamic.Mode.ModeId);
         RebuildLegacyDynamicModes();
         bool modeReset = false;
-        if (modeIndex >= 5)
+        if (pendingLegacyDynamicSelection is { } pending
+            && string.Equals(pending.StyleId, effectiveStyleId, StringComparison.Ordinal))
+        {
+            int restoredIdx = legacyDynamicModes.FindIndex(entry =>
+                string.Equals(entry.Mode.ModeId, pending.ModeId, StringComparison.Ordinal));
+            if (restoredIdx >= 0)
+            {
+                int nextModeIndex = 5 + restoredIdx;
+                modeReset = modeIndex != nextModeIndex || !legacyModeEdited;
+                modeIndex = nextModeIndex;
+                legacyModeEdited = true;
+            }
+            else if (modeIndex >= 5)
+            {
+                modeIndex = 0;
+                legacyModeEdited = false;
+                modeReset = true;
+            }
+        }
+        else if (modeIndex >= 5)
         {
             modeIndex = 0;
             legacyModeEdited = false;
@@ -1150,6 +1175,7 @@ public sealed class EditorMaterialPropertiesItem : INotifyPropertyChanged
     private void OnDynamicModeChanged(EditorStyleModeItem mode)
     {
         if (rebuildingDynamicModes) return;
+        pendingLegacyDynamicSelection = null;
         editedModes[(mode.StyleId, mode.ModeId)] = mode;
         if (mode.SupportsBoneTracking && FixedBasisTarget == (mode.StyleId, mode.ModeId)) Changed(nameof(FixedBasisSummary));
         RefreshPmxDefaults();

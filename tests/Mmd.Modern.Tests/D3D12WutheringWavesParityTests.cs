@@ -60,8 +60,32 @@ public sealed class D3D12WutheringWavesParityTests
             Guid.Empty, 0, "前髪", ExplicitRole: null, GuessMaterialRoles: false, Bindings: [bodyBinding])).ResolvedRole);
         Assert.Equal(StyleMaterialRole.Hair, style.ClassifyMaterial(new StyleMaterialInspectionContext(
             Guid.Empty, 0, "前髪", ExplicitRole: null, GuessMaterialRoles: true, Bindings: [bodyBinding])).ResolvedRole);
+        var faceNamedBodyCtx = new StyleMaterialInspectionContext(
+            Guid.Empty, 0, "face", ExplicitRole: null, GuessMaterialRoles: true, Bindings: [bodyBinding]);
+        var faceNamedBodyClass = style.ClassifyMaterial(faceNamedBodyCtx);
+        Assert.Equal(StyleMaterialRole.Body, faceNamedBodyClass.ResolvedRole);
+        Assert.True(style.ValidateMaterial(new StyleMaterialValidationContext(
+            Guid.Empty, 0, "face", faceNamedBodyClass.ResolvedRole, [bodyBinding], 4)).IsValid);
         Assert.Equal(StyleMaterialRole.Face, style.ClassifyMaterial(new StyleMaterialInspectionContext(
-            Guid.Empty, 0, "顔", ExplicitRole: null, GuessMaterialRoles: true, Bindings: [bodyBinding])).ResolvedRole);
+            Guid.Empty, 0, "顔", ExplicitRole: null, GuessMaterialRoles: true, Bindings: null)).ResolvedRole);
+
+        // Global style parameters advertise their ordinary-PMX scope in all supported locales.
+        foreach (var param in style.StyleParameters)
+        {
+            Assert.NotNull(param.Description);
+            Assert.False(string.IsNullOrWhiteSpace(param.Description!.Resolve("en")));
+            Assert.False(string.IsNullOrWhiteSpace(param.Description!.Resolve("zh-CN")));
+            Assert.False(string.IsNullOrWhiteSpace(param.Description!.Resolve("ja")));
+        }
+
+        // Body MatCap preserves legacy shadowSoftness values down to 0.00001.
+        var legacySoftBodyBinding = new StyleMaterialBindingData(
+            T8cTestHelpers.WutheringStyleId,
+            "body",
+            TextureSlots: new Dictionary<string, int>(StringComparer.Ordinal) { ["normal"] = 0, ["detail"] = 1, ["mask"] = 2, ["matcap"] = 3 },
+            NumberValues: new Dictionary<string, double>(StringComparer.Ordinal) { ["shadowSoftness"] = 0.0005 });
+        Assert.True(style.ValidateMaterial(new StyleMaterialValidationContext(
+            Guid.Empty, 0, "body", StyleMaterialRole.Body, [legacySoftBodyBinding], 4)).IsValid);
 
         // Host binding validator resolves Face/Hair from bindings even when MaterialName is null and guessing is disabled.
         var objId = Guid.NewGuid();
@@ -425,20 +449,30 @@ public sealed class D3D12WutheringWavesParityTests
         var style = TestStylePlugins.GetStyle(T8cTestHelpers.WutheringStyleId);
         var bodyMode = Assert.Single(style.MaterialModes, m => m.ModeId == "body");
         var softness = Assert.Single(bodyMode.Parameters, p => p.Key == "shadowSoftness");
-        Assert.Equal(0.001, softness.MinNumber);
+        Assert.Equal(0.00001, softness.MinNumber);
         Assert.Equal(1.0, softness.MaxNumber);
+
+        static StyleMaterialBindingData BodySoftnessBinding(double softnessValue)
+        {
+            var baseBinding = T8cTestHelpers.StarMcBodyBinding(T8cTestHelpers.WutheringStyleId, 0, 1, 2, 3);
+            var nums = new Dictionary<string, double>(baseBinding.NumberValues!, StringComparer.Ordinal)
+            {
+                ["shadowSoftness"] = softnessValue
+            };
+            return baseBinding with { NumberValues = nums };
+        }
 
         Assert.True(T8cTestHelpers.ValidateMaterialBinding(
             T8cTestHelpers.WutheringStyleId,
-            T8cTestHelpers.StarMcBodyBinding(T8cTestHelpers.WutheringStyleId, 0, 1, 2, 3, shadowSoftness: 0.001f),
+            BodySoftnessBinding(0.00001),
             D3D12CharacterMaterialRole.Body, 4).IsValid);
         Assert.False(T8cTestHelpers.ValidateMaterialBinding(
             T8cTestHelpers.WutheringStyleId,
-            T8cTestHelpers.StarMcBodyBinding(T8cTestHelpers.WutheringStyleId, 0, 1, 2, 3, shadowSoftness: 0.0009f),
+            BodySoftnessBinding(0.000009),
             D3D12CharacterMaterialRole.Body, 4).IsValid);
         Assert.False(T8cTestHelpers.ValidateMaterialBinding(
             T8cTestHelpers.WutheringStyleId,
-            T8cTestHelpers.StarMcBodyBinding(T8cTestHelpers.WutheringStyleId, 0, 1, 2, 3, shadowSoftness: 1.01f),
+            BodySoftnessBinding(1.01),
             D3D12CharacterMaterialRole.Body, 4).IsValid);
     }
 

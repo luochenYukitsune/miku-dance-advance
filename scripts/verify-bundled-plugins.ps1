@@ -110,13 +110,15 @@ foreach ($item in $bundled) {
     $hasEntryType = ($manifest.PSObject.Properties.Name -ccontains 'entryType') -and
         ($manifest.entryType -is [string]) -and
         (-not [string]::IsNullOrWhiteSpace($manifest.entryType))
+    $providesStyles = @($manifest.providesStyles | ForEach-Object { [string]$_ })
     if ($manifest.schemaVersion -ne 1 -or
         $manifest.id -cne $item.Id -or
         $manifest.entryAssembly -cne "$($item.Project).dll" -or
         -not $hasEntryType -or
         $manifest.apiVersion -ne 2 -or
         @($manifest.capabilities) -cnotcontains 'rendering.styles' -or
-        @($manifest.providesStyles) -cnotcontains $item.Style) {
+        $providesStyles.Count -ne 1 -or
+        $providesStyles[0] -cne $item.Style) {
         throw "随附画风插件清单校验失败：plugins/$($item.Id)/mda-plugin.json"
     }
 }

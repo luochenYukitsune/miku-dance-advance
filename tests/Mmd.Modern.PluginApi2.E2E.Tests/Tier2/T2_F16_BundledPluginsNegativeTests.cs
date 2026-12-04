@@ -194,11 +194,14 @@ public sealed class T2_F16_BundledPluginsNegativeTests
         Assert.Contains("endfield", stdout + stderr, StringComparison.OrdinalIgnoreCase);
 
         string stagedExtra = StageBundledAppCopy(scope, "extra-genshin");
-        string injectedDir = Path.Combine(stagedExtra, "plugins", "mda.style.genshin");
+        string stagedExtraPlugins = Path.Combine(stagedExtra, "plugins");
+        RepoGateRunner.VerifyBundledStylePluginContractsOnly(stagedExtraPlugins);
+        string injectedDir = Path.Combine(stagedExtraPlugins, "mda.style.genshin");
         Directory.CreateDirectory(injectedDir);
         File.WriteAllText(Path.Combine(injectedDir, "mda-plugin.json"), "{}");
-        Assert.ThrowsAny<Exception>(() =>
-            RepoGateRunner.VerifyBundledStylePluginContractsOnly(Path.Combine(stagedExtra, "plugins")));
+        var extraEx = Assert.ThrowsAny<Exception>(() =>
+            RepoGateRunner.VerifyBundledStylePluginContractsOnly(stagedExtraPlugins));
+        Assert.Contains("mda.style.genshin", extraEx.Message, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -226,21 +229,28 @@ public sealed class T2_F16_BundledPluginsNegativeTests
     {
         using var scope = new E2ETempScope();
         string stagedApp = StageBundledAppCopy(scope, "stray-pdb");
-        string wwDir = Path.Combine(stagedApp, "plugins", "mda.style.wuthering-waves");
+        string stagedPlugins = Path.Combine(stagedApp, "plugins");
+        RepoGateRunner.VerifyBundledStylePluginContractsOnly(stagedPlugins);
+        string wwDir = Path.Combine(stagedPlugins, "mda.style.wuthering-waves");
         File.WriteAllBytes(Path.Combine(wwDir, "Mda.StylePlugin.WutheringWaves.pdb"), [1, 2, 3, 4]);
 
-        var (exitCode, _, _) = await RepoGateRunner.RunVerifyBundledPluginsAsync(
+        var (exitCode, stdoutPdb, stderrPdb) = await RepoGateRunner.RunVerifyBundledPluginsAsync(
             stagedApp, skipRuntimeLoad: true, workDirectory: scope.Subdir("work-pdb"), cancellationToken: Token);
         Assert.NotEqual(0, exitCode);
-        Assert.ThrowsAny<Exception>(() =>
-            RepoGateRunner.VerifyBundledStylePluginContractsOnly(Path.Combine(stagedApp, "plugins")));
+        Assert.Contains(".pdb", stdoutPdb + stderrPdb, StringComparison.OrdinalIgnoreCase);
+        var pdbEx = Assert.ThrowsAny<Exception>(() =>
+            RepoGateRunner.VerifyBundledStylePluginContractsOnly(stagedPlugins));
+        Assert.Contains(".pdb", pdbEx.Message, StringComparison.OrdinalIgnoreCase);
 
         string stagedContracts = StageBundledAppCopy(scope, "dup-contracts");
+        string stagedContractsPlugins = Path.Combine(stagedContracts, "plugins");
+        RepoGateRunner.VerifyBundledStylePluginContractsOnly(stagedContractsPlugins);
         File.Copy(
             Path.Combine(AppContext.BaseDirectory, "Mmd.Modern.Plugins.Contracts.dll"),
-            Path.Combine(stagedContracts, "plugins", "mda.style.wuthering-waves", "Mmd.Modern.Plugins.Contracts.dll"));
-        Assert.ThrowsAny<Exception>(() =>
-            RepoGateRunner.VerifyBundledStylePluginContractsOnly(Path.Combine(stagedContracts, "plugins")));
+            Path.Combine(stagedContractsPlugins, "mda.style.wuthering-waves", "Mmd.Modern.Plugins.Contracts.dll"));
+        var dupEx = Assert.ThrowsAny<Exception>(() =>
+            RepoGateRunner.VerifyBundledStylePluginContractsOnly(stagedContractsPlugins));
+        Assert.Contains("Mmd.Modern.Plugins.Contracts.dll", dupEx.Message, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -483,6 +493,10 @@ public sealed class T2_F16_BundledPluginsNegativeTests
 
         byte[] encoded = D3D12MaterialBindingProfileJson.Encode(profile);
         var decoded = D3D12MaterialBindingProfileJson.Decode(encoded, "v14-mixed");
+        var decodedRow = Assert.Single(decoded.Materials);
+        Assert.Equal(2, decodedRow.PluginBindings.Count);
+        Assert.Contains(decodedRow.PluginBindings, static b => b.StyleId == "genshin" && b.ModeId == "hair");
+        Assert.Contains(decodedRow.PluginBindings, static b => b.StyleId == "wuthering-waves" && b.ModeId == "body");
         var resolved = D3D12MaterialBindingProfileResolver.Resolve(decoded, sourceRest, Guid.NewGuid(), "wuthering-waves", catalog);
         var active = Assert.Single(resolved.PluginBindings);
         Assert.Equal("wuthering-waves", active.Binding.StyleId);
@@ -1062,6 +1076,24 @@ public sealed class T2_F16_StylePluginGpuNegativeTests
         var catalog = new D3D12ViewStyleCatalog([ww]);
         var scene = D3D12GpuHarness.CreateTexturedQuadScene(-Vector3.UnitZ, -Vector3.UnitZ, new Vector4(0.95f, 0.35f, 0.20f, 1f), materialName: "body");
 
+        byte[] zeroBrightnessPixels = await CaptureAsync(scene, "wuthering-waves", catalog,
+            globals: new Dictionary<string, StyleMaterialBindingData>(StringComparer.Ordinal)
+            {
+                ["wuthering-waves"] = new StyleMaterialBindingData(
+                    "wuthering-waves", "global",
+                    NumberValues: new Dictionary<string, double>(StringComparer.Ordinal) { ["brightness"] = 0.0 })
+            });
+        byte[] floorBrightnessPixels = await CaptureAsync(scene, "wuthering-waves", catalog,
+            globals: new Dictionary<string, StyleMaterialBindingData>(StringComparer.Ordinal)
+            {
+                ["wuthering-waves"] = new StyleMaterialBindingData(
+                    "wuthering-waves", "global",
+                    NumberValues: new Dictionary<string, double>(StringComparer.Ordinal) { ["brightness"] = 0.5 })
+            });
+        var floorCenter = D3D12GpuHarness.SamplePixel(zeroBrightnessPixels, Width, Width / 2, Height / 2);
+        Assert.True(floorCenter.A > 0);
+        D3D12GpuHarness.AssertPixelsMatch(zeroBrightnessPixels, floorBrightnessPixels, maxChannelTolerance: 0);
+
         byte[] grayPixels = await CaptureAsync(scene, "wuthering-waves", catalog,
             globals: new Dictionary<string, StyleMaterialBindingData>(StringComparer.Ordinal)
             {
@@ -1132,6 +1164,16 @@ public sealed class T2_F16_StylePluginGpuNegativeTests
             byte[] pixels = await CaptureAsync(quad, "endfield", catalog,
                 characterMaterials: [new D3D12ViewCharacterMaterial(objId, 0, role, true)],
                 globals: noRim);
+            int opaqueCount = 0;
+            for (int y = 36; y < 60; y++)
+            {
+                for (int x = 44; x < 84; x++)
+                {
+                    if (D3D12GpuHarness.SamplePixel(pixels, Width, x, y).A >= 250)
+                        opaqueCount++;
+                }
+            }
+            Assert.True(opaqueCount >= 480, $"Expected opaque rendered surface for role {role}, got {opaqueCount} pixels.");
             double diff = D3D12GpuHarness.ComputeHorizontalAdjacentLumaDiff(pixels, Width, 44, 36, 84, 60);
             Assert.True(diff < 0.5, $"Role {role} must not show Hair UV micro-striation (diff={diff:F3}).");
         }

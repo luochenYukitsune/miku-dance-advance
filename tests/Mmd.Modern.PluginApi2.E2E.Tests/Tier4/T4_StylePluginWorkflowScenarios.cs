@@ -150,7 +150,9 @@ public sealed class T4_StylePluginWorkflowScenarios
                         ],
                         layout.Version, pipelineId: "wuthering-waves", guessMaterialRoles: true);
                     vm.ImportProfile(D3D12MaterialBindingProfileJson.Encode(wwProfile));
-                    Assert.True(vm.TryCreate(out _));
+                    Assert.True(vm.TryCreate(out var draft), vm.ValidationMessage);
+                    Assert.NotNull(draft);
+                    workspace.ApplyModelProperties(draft!);
 
                     wwMigratedRender = await CaptureWorkspaceRenderAsync(workspace, Width, Height, Token);
 
@@ -186,6 +188,10 @@ public sealed class T4_StylePluginWorkflowScenarios
             Assert.Equal("wuthering-waves", reopened.Session!.RenderingStyles.DefaultStyle.StableId);
             Assert.Equal(1.45, reopened.StyleGlobalParameters["wuthering-waves"].NumberValues!["brightness"], 3);
             Assert.Equal(0.95, reopened.StyleGlobalParameters["wuthering-waves"].NumberValues!["warmStrength"], 3);
+            Assert.True(reopened.MaterialBindings.TryGetValue(actorId, out var reopenedProfile));
+            var reopenedRow = Assert.Single(reopenedProfile!.Materials, static r => r.LocalMaterialIndex == 0);
+            var reopenedFace = Assert.Single(reopenedRow.PluginBindings, static b => b.StyleId == "wuthering-waves" && b.ModeId == "face-sdf");
+            Assert.Equal("Alpha", reopenedFace.StringValues?["encoding"]);
         }
         finally
         {

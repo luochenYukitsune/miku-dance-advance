@@ -137,7 +137,11 @@ public sealed partial class EndfieldStyleDefinition : RenderingStyleDefinitionBa
             if (hasSurfaceMode)
             {
                 if (context.GuessMaterialRoles && !string.IsNullOrWhiteSpace(context.MaterialName))
-                    return new StyleMaterialClassification(GuessMaterialRole(context.MaterialName));
+                {
+                    var guessed = GuessMaterialRole(context.MaterialName);
+                    if (guessed is StyleMaterialRole.Body or StyleMaterialRole.Hair)
+                        return new StyleMaterialClassification(guessed);
+                }
                 return new StyleMaterialClassification(StyleMaterialRole.Body);
             }
         }

@@ -49,7 +49,10 @@ internal static class EndfieldShaders
             if (StylizedExtraParams.z > 0) {
                 precise float waveX = (v.Uv.x * 200 + 1e-6) * .999999;
                 float wave = .5 + .5 * sin(20 * waveX - 1.5707963267948966);
-                color.rgb *= lerp(1, .84, wave * .65);
+                float cyclesPerPixel = fwidth(v.Uv.x) * (200 * .999999 * 20 / 6.283185307179586);
+                float aa = 1 - smoothstep(.25, .75, cyclesPerPixel);
+                float filteredWave = lerp(.5, wave, aa);
+                color.rgb *= lerp(1, .84, filteredWave * .65);
             }
             return color;
         }

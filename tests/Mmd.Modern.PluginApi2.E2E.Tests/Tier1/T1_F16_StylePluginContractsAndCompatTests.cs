@@ -689,6 +689,8 @@ public sealed class T1_F16_StylePluginUiAndPmaCompatTests
             cancellationToken: Token);
         Assert.Equal("genshin", loaded.Session.RenderingStyles.DefaultStyle.StableId);
         Assert.Equal("genshin", loaded.Session.RenderingStyles.ModelOverrides[actorId].StableId);
+        var reopenedActor = Assert.Single(loaded.Session.Objects, o => o.Id == actorId);
+        Assert.Equal("renamed-legacy-actor", reopenedActor.Name);
     }
 
     [Fact]
