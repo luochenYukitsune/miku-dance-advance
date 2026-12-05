@@ -85,30 +85,57 @@ public sealed class StarMcBodyGpuTests
     public void McPackedRgChangesBodyLightingAndBlueAlphaNeverBecomeNormalZ()
     {
         using var session = new D3D12FrameSession();
-        var binding = Body(T8cTestHelpers.WutheringStyleId, highlightStrength: 0, detailStrength: 0, shadowCoefficient: .3f, shadowSoftness: .4f);
+        var binding = Body(T8cTestHelpers.WutheringStyleId, highlightStrength: 0, detailStrength: 0,
+            shadowCoefficient: .5f, shadowSoftness: .4f, warmBandStrength: 0f);
         var flat = Frame(normal: new("flat RG", 1, 1, [128, 128, 0, 0]), light: Vector3.UnitX);
         var tilted = Frame(normal: new("tilted RG", 1, 1, [230, 128, 0, 0]), light: Vector3.UnitX);
-        // For this planar +X tangent and +X light, packed R is exactly the
-        // half-Lambert signal. The old coefficient .8 put both inputs above
-        // the soft band; .3 keeps flat RG inside it and tilted RG fully lit.
-        float edge = 1 - .3f * (220f / 255);
-        float flatBlend = .05f + .95f * Math.Clamp(((128f / 255) - (edge - .4f)) / .4f, 0, 1);
-        float tiltedBlend = .05f + .95f * Math.Clamp(((230f / 255) - (edge - .4f)) / .4f, 0, 1);
-        Assert.InRange(flatBlend, .42f, .44f);
+        // For this planar +X tangent and +X light, packed R is the half-Lambert signal.
+        // Coefficient .5 with softness .4 places flat RG inside the [0.6, 0.9] ramp and tilted RG fully lit.
+        float edge = 1 - .5f * (220f / 255);
+        float qFlat = .05f + .95f * Math.Clamp(((128f / 255) - (edge - .4f)) / .4f, 0, 1);
+        float qTilted = .05f + .95f * Math.Clamp(((230f / 255) - (edge - .4f)) / .4f, 0, 1);
+        float flatBlend = Math.Clamp(qFlat * 3.333333969116211f - 2.000000476837158f, 0, 1);
+        float tiltedBlend = Math.Clamp(qTilted * 3.333333969116211f - 2.000000476837158f, 0, 1);
+        Assert.InRange(flatBlend, .79f, .82f);
         Assert.Equal(1f, tiltedBlend);
+        var c = new Vector3(.25f, .17f, .10f);
+        float value = Math.Clamp(MathF.Max(c.X, MathF.Max(c.Y, c.Z)), 0f, 1f);
+        var squared = Vector3.Lerp(c, c * c, Math.Clamp(value + .5f, 0f, 1f));
+        float donorValue = MathF.Max(squared.X, MathF.Max(squared.Y, squared.Z));
+        var recomposed = Vector3.Lerp(squared, new Vector3(donorValue), value * (1f - value) + .5f);
+        var ratio = new Vector3(recomposed.X / c.X, recomposed.Y / c.Y, recomposed.Z / c.Z);
+        var shadowRgb = DefaultShadowColor * Vector3.Lerp(Vector3.One, Vector3.Clamp(ratio, Vector3.Zero, Vector3.One), .35f);
         var first = session.Capture(flat, Size, Size, surfaceStyles: Map(T8cTestHelpers.WutheringStyleId, binding, flat));
         var changed = session.Capture(tilted, Size, Size, surfaceStyles: Map(T8cTestHelpers.WutheringStyleId, binding, tilted));
         AssertVisibleDifference(first, changed);
         int center = (48 * Size + 48) * 4;
         for (int channel = 0; channel < 3; channel++)
         {
-            float shadow = DefaultShadowColor[channel];
+            float shadow = shadowRgb[channel];
             float expected = changed.Rgba[center + channel] * (shadow + (1 - shadow) * flatBlend);
             Assert.InRange(Math.Abs(first.Rgba[center + channel] - expected), 0, 1.7f);
         }
         var ignored = Frame(normal: new("same RG ignored BA", 1, 1, [230, 128, 255, 255]), light: Vector3.UnitX);
         Assert.Equal(changed.Rgba, session.Capture(ignored, Size, Size, surfaceStyles: Map(T8cTestHelpers.WutheringStyleId, binding, ignored)).Rgba);
         AssertCoverage(first, changed);
+    }
+
+    [Fact, Trait("Category", "Gpu")]
+    public void McWarmBandStrengthAddsDualWarmTerminatorAtBoundary()
+    {
+        using var session = new D3D12FrameSession();
+        var frame = Frame(normal: new("boundary RG", 1, 1, [132, 128, 0, 0]), light: Vector3.UnitX);
+        var warmOff = Body(T8cTestHelpers.WutheringStyleId, highlightStrength: 0, detailStrength: 0,
+            shadowCoefficient: .5f, shadowSoftness: .4f, warmBandStrength: 0f);
+        var warmOn = Body(T8cTestHelpers.WutheringStyleId, highlightStrength: 0, detailStrength: 0,
+            shadowCoefficient: .5f, shadowSoftness: .4f, warmBandStrength: 1f);
+        var baseline = session.Capture(frame, Size, Size, surfaceStyles: Map(T8cTestHelpers.WutheringStyleId, warmOff, frame));
+        var warmed = session.Capture(frame, Size, Size, surfaceStyles: Map(T8cTestHelpers.WutheringStyleId, warmOn, frame));
+        AssertVisibleDifference(baseline, warmed);
+        AssertCoverage(baseline, warmed);
+        int center = (48 * Size + 48) * 4;
+        // At t ~ 0.88 inside the dual warm band, red relative to blue increases cleanly over warmBandStrength=0.
+        Assert.True(warmed.Rgba[center] * baseline.Rgba[center + 2] > baseline.Rgba[center] * warmed.Rgba[center + 2]);
     }
 
     [Theory, InlineData(T8cTestHelpers.StarRailStyleId), InlineData(T8cTestHelpers.WutheringStyleId)]

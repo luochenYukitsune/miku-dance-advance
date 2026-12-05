@@ -260,17 +260,20 @@ public static class D3D12ViewPluginMaterialBindings
     }
 
     internal static void ValidateSceneObjects(
+        OriginalFrameScene scene,
         IReadOnlyList<SceneRenderingStyleBinding> objects,
         IReadOnlyList<D3D12ViewPluginMaterialBinding> bindings,
         D3D12StylePresetCatalog presetCatalog,
         D3D12ViewStyleCatalog styleCatalog,
-        IReadOnlyList<D3D12ViewCharacterMaterial> characterMaterials)
+        IReadOnlyList<D3D12ViewCharacterMaterial> characterMaterials,
+        bool guessMaterialRoles)
     {
         if (bindings.Count == 0)
             return;
 
         var byObject = objects.ToDictionary(static instance => instance.ObjectId);
         var charMatMap = characterMaterials.ToDictionary(static cm => (cm.ObjectId, cm.LocalMaterialIndex));
+        var snapshotMaterials = scene.Surface.Snapshot.Materials;
 
         foreach (var binding in bindings)
         {
@@ -305,20 +308,25 @@ public static class D3D12ViewPluginMaterialBindings
             if (activeBindings.Length == 0)
                 continue;
 
+            int frameIdx = instance.MaterialStart + materialGroup.Key.LocalMaterialIndex;
+            string? materialName = (uint)frameIdx < (uint)snapshotMaterials.Count
+                ? snapshotMaterials[frameIdx].Name
+                : null;
+
             charMatMap.TryGetValue(materialGroup.Key, out var charMat);
             var role = ResolveInspectionRole(
                 style,
                 materialGroup.Key.ObjectId,
                 materialGroup.Key.LocalMaterialIndex,
-                materialName: null,
+                materialName: materialName,
                 charMat,
-                guessMaterialRoles: false,
+                guessMaterialRoles: guessMaterialRoles,
                 activeBindings).ResolvedRole;
 
             var validation = style.ValidateMaterial(new StyleMaterialValidationContext(
                 materialGroup.Key.ObjectId,
                 materialGroup.Key.LocalMaterialIndex,
-                MaterialName: null,
+                MaterialName: materialName,
                 ResolvedRole: role,
                 Bindings: activeBindings,
                 SourceTextureCount: int.MaxValue,

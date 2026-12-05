@@ -221,6 +221,23 @@ public sealed class D3D12SurfaceStyleMap
         return ResolveStylizedShadingCandidate(materialIndex);
     }
 
+    internal bool IsHairRole(int materialIndex)
+    {
+        if ((uint)materialIndex < (uint)CharacterMaterials.Count)
+        {
+            var material = CharacterMaterials[materialIndex];
+            if (material.Role == D3D12CharacterMaterialRole.Hair)
+                return true;
+            if (material.Role is D3D12CharacterMaterialRole.Face or D3D12CharacterMaterialRole.Eye)
+                return false;
+            if (material.PluginDraw?.StylizedShadingOverride is not null || material.StylizedShading is not null)
+                return false;
+        }
+        return StylizedRoles is { } roles
+            && (uint)materialIndex < (uint)roles.Count
+            && roles[materialIndex] == D3D12CharacterMaterialRole.Hair;
+    }
+
     internal D3D12StylizedShading? EffectiveOutlineStylizedShading(int materialIndex)
     {
         if (EffectiveStylizedShading(materialIndex) is { } surface)
@@ -357,7 +374,9 @@ public sealed class D3D12SurfaceStyleMap
 
         for (int i = 0; i < a.Count; i++)
         {
-            if (a.EffectiveStylizedShading(i) != b.EffectiveStylizedShading(i)
+            var stylizedA = a.EffectiveStylizedShading(i);
+            if (stylizedA != b.EffectiveStylizedShading(i)
+                || (stylizedA is not null && a.IsHairRole(i) != b.IsHairRole(i))
                 || a.EffectiveOutlineStylizedShading(i) != b.EffectiveOutlineStylizedShading(i)
                 || a.EffectiveNormalShadeStrength(i) != b.EffectiveNormalShadeStrength(i)
                 || a.EffectiveGeometricShadowStrength(i) != b.EffectiveGeometricShadowStrength(i)

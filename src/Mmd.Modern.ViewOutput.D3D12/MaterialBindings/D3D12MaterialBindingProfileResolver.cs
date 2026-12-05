@@ -110,6 +110,7 @@ public static class D3D12MaterialBindingProfileResolver
         if (activeBindingsByMaterial.Count > 0 && catalog.FindStyle(pipelineId) is { } activeStyle)
         {
             var textures = sourceRest.Surface.Snapshot.Textures;
+            var snapshotMaterials = sourceRest.Surface.Snapshot.Materials;
             var dimensions = new (int Width, int Height)[textures.Count];
             for (int i = 0; i < textures.Count; i++)
                 dimensions[i] = (textures[i].Width, textures[i].Height);
@@ -117,11 +118,14 @@ public static class D3D12MaterialBindingProfileResolver
             foreach (var (localMatIdx, (charMat, matBindings)) in activeBindingsByMaterial)
             {
                 var bindingArray = matBindings.ToArray();
+                string? materialName = (uint)localMatIdx < (uint)snapshotMaterials.Count
+                    ? snapshotMaterials[localMatIdx].Name
+                    : null;
                 var role = D3D12ViewPluginMaterialBindings.ResolveInspectionRole(
                     activeStyle,
                     objectId,
                     localMatIdx,
-                    materialName: null,
+                    materialName: materialName,
                     charMat,
                     profile.GuessMaterialRoles,
                     bindingArray).ResolvedRole;
@@ -129,7 +133,7 @@ public static class D3D12MaterialBindingProfileResolver
                 var validation = activeStyle.ValidateMaterial(new StyleMaterialValidationContext(
                     objectId,
                     localMatIdx,
-                    MaterialName: null,
+                    MaterialName: materialName,
                     ResolvedRole: role,
                     Bindings: bindingArray,
                     SourceTextureCount: textures.Count,
@@ -143,7 +147,7 @@ public static class D3D12MaterialBindingProfileResolver
                 var requests = activeStyle.GetSceneTextureRequests(new StyleMaterialBindingContext(
                     objectId,
                     localMatIdx,
-                    MaterialName: null,
+                    MaterialName: materialName,
                     ResolvedRole: role,
                     Bindings: bindingArray,
                     SourceTextureCount: textures.Count));

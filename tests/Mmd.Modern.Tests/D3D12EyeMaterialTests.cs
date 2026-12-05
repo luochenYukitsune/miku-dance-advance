@@ -96,6 +96,36 @@ public sealed class D3D12EyeMaterialTests
     }
 
     [Fact]
+    public void EquivalentDistinguishesStylizedBodyFromHairWhileKeepingUnstylizedEyeAndFaceEqual()
+    {
+        var stylized = new D3D12StylizedShading(
+            ShadowStrength: 1f, ShadowValue: .8f, ShadowHue: .5f, ShadowTint: Vector3.One, FaceFlatten: 0f,
+            WarmColor: Vector3.One, WarmStrength: 0f, RimEdge: .2f, RimStrength: .38f,
+            Saturation: 1.02f, Contrast: 0f, Brightness: 1.28f);
+        var stylizedBody = Map(T8cTestHelpers.EndfieldStyleId,
+            new(D3D12CharacterMaterialRole.Body, StylizedShading: stylized));
+        var stylizedHair = Map(T8cTestHelpers.EndfieldStyleId,
+            new(D3D12CharacterMaterialRole.Hair, StylizedShading: stylized));
+        Assert.False(D3D12SurfaceStyleMap.Equivalent(stylizedBody, stylizedHair));
+
+        var stylizedRoleBody = new D3D12SurfaceStyleMap([T8cTestHelpers.EndfieldStyleId], null, TestStylePlugins.AllPresetCatalog)
+        {
+            StylizedRoles = [D3D12CharacterMaterialRole.Body]
+        };
+        var stylizedRoleHair = new D3D12SurfaceStyleMap([T8cTestHelpers.EndfieldStyleId], null, TestStylePlugins.AllPresetCatalog)
+        {
+            StylizedRoles = [D3D12CharacterMaterialRole.Hair]
+        };
+        Assert.False(D3D12SurfaceStyleMap.Equivalent(stylizedRoleBody, stylizedRoleHair));
+
+        var unstylizedEye = Map(T8cTestHelpers.EndfieldStyleId,
+            new(D3D12CharacterMaterialRole.Eye));
+        var unstylizedFace = Map(T8cTestHelpers.EndfieldStyleId,
+            new(D3D12CharacterMaterialRole.Face, 1, .2f));
+        Assert.True(D3D12SurfaceStyleMap.Equivalent(unstylizedEye, unstylizedFace));
+    }
+
+    [Fact]
     public void ViewInputUsesExplicitLocalIndicesAndDoesNotClassifyOtherMaterials()
     {
         var scene = Fixture();

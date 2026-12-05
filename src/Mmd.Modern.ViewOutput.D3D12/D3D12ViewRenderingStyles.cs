@@ -81,7 +81,8 @@ public static class D3D12ViewRenderingStyles
         IEnumerable<D3D12ViewCharacterMaterial>? characterMaterials = null,
         IEnumerable<D3D12ViewPluginMaterialBinding>? pluginBindings = null,
         IEnumerable<D3D12ViewOutlineWidthBinding>? outlineWidths = null,
-        D3D12ViewStyleCatalog? styleCatalog = null)
+        D3D12ViewStyleCatalog? styleCatalog = null,
+        bool guessMaterialRoles = true)
     {
         var selected = Validate(scene, catalog, bindings);
         var effectiveStyleCatalog = styleCatalog ?? D3D12ViewStyleCatalog.Empty;
@@ -89,7 +90,7 @@ public static class D3D12ViewRenderingStyles
         _ = D3D12ViewOutlineWidths.Resolve(selected, D3D12ViewOutlineWidths.Detach(outlineWidths));
         var detachedMaterials = D3D12ViewCharacterMaterials.Detach(characterMaterials);
         var detachedPluginBindings = D3D12ViewPluginMaterialBindings.Detach(pluginBindings);
-        return ValidateMaterialBindings(selected, detachedMaterials, detachedPluginBindings, effectiveCatalog, effectiveStyleCatalog);
+        return ValidateMaterialBindings(scene, selected, detachedMaterials, detachedPluginBindings, effectiveCatalog, effectiveStyleCatalog, guessMaterialRoles);
     }
 
     /// <summary>Compatibility entry for callers consuming material parameters only. Surface dispatch consumers
@@ -142,8 +143,8 @@ public static class D3D12ViewRenderingStyles
         var detachedGlobals = D3D12ViewPluginMaterialBindings.DetachGlobalParameters(styleGlobalParameters);
         var diagnostics = new List<string>();
 
-        ValidateMaterialBindings(selected, detachedMaterials, detachedPluginBindings,
-            effectiveCatalog, effectiveStyleCatalog, diagnostics).EnsureAvailable();
+        ValidateMaterialBindings(scene, selected, detachedMaterials, detachedPluginBindings,
+            effectiveCatalog, effectiveStyleCatalog, guessMaterialRoles, diagnostics).EnsureAvailable();
 
         int totalMaterials = scene.Materials.Count;
         if (selected.Length == 0)
@@ -735,15 +736,17 @@ public static class D3D12ViewRenderingStyles
     }
 
     internal static D3D12ViewRenderingStylesPreflight ValidateMaterialBindings(
+        OriginalFrameScene scene,
         SceneRenderingStyleBinding[] selected,
         IReadOnlyList<D3D12ViewCharacterMaterial> materials,
         IReadOnlyList<D3D12ViewPluginMaterialBinding> pluginBindings,
         D3D12StylePresetCatalog presets,
         D3D12ViewStyleCatalog styles,
+        bool guessMaterialRoles,
         List<string>? diagnostics = null)
     {
         D3D12ViewCharacterMaterials.ValidateObjects(selected, materials, diagnostics);
-        D3D12ViewPluginMaterialBindings.ValidateSceneObjects(selected, pluginBindings, presets, styles, materials);
+        D3D12ViewPluginMaterialBindings.ValidateSceneObjects(scene, selected, pluginBindings, presets, styles, materials, guessMaterialRoles);
         D3D12ViewPluginMaterialBindings.Validate(materials, FilterVisibleBindings(selected, pluginBindings), styles);
         return ResolveAvailability(presets, selected);
     }
