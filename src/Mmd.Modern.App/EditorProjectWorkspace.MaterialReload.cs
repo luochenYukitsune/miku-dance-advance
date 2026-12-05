@@ -12,6 +12,8 @@ public sealed record EditorMaterialReloadResult(int ReloadedModelCount, int Relo
 
 public sealed partial class EditorProjectWorkspace
 {
+    internal Func<Task>? BeforeMaterialReloadCommitHook { get; set; }
+
     public Task<EditorMaterialReloadResult> ReloadModelMaterialsAsync(Guid objectId, CancellationToken token = default)
         => ReloadMaterialsCoreAsync(objectId, includeAccessories: false, token);
 
@@ -58,12 +60,12 @@ public sealed partial class EditorProjectWorkspace
         var classicEngine = RenderEngine as EditorClassicRenderEngine;
         var classicState = beforeMetadata as EditorClassicDocumentState;
         var accessories = session.Accessories.ToArray();
-        bool hasPackage = package is not null;
+        var unbackedAccessoryIds = portableUnbackedAccessories.ToHashSet();
         var targetStyleIds = targets.ToDictionary(
             t => t.Id,
             t => session.GetRenderingStyle(t.Id).StableId);
 
-        var (preparedModels, reloadedAccessories, reloadedAccessoryAssets) = await Task.Run(() =>
+        var (preparedModels, reloadedAccessories, reloadedAccessoryAssets, reloadedAccessoryIds) = await Task.Run(() =>
         {
             using var textureCache = new SceneTextureCache();
             var modelResults = new List<PreparedModelMaterialReload>(targets.Length);
@@ -93,12 +95,13 @@ public sealed partial class EditorProjectWorkspace
                 var reloadedTextures = adapted.Scene.Snapshot.Textures.ToArray();
                 int oldSuffixStart = MaxAuthoredTextureOrdinal(obj.Source) + 1;
                 int newAuthoredCount = reloadedTextures.Length;
-                if (classicEngine is null && oldSuffixStart < before.Textures.Count)
+                if (classicEngine is null)
                 {
-                    int suffixCount = before.Textures.Count - oldSuffixStart;
+                    int suffixCount = Math.Max(0, before.Textures.Count - oldSuffixStart);
                     if (newAuthoredCount + suffixCount > D3D12MaterialBindingPma.MaxTexturesPerObject)
                         throw new InvalidDataException("Reloaded texture table exceeds the portable material texture budget.");
-                    reloadedTextures = [.. reloadedTextures, .. before.Textures.Skip(oldSuffixStart)];
+                    if (suffixCount > 0)
+                        reloadedTextures = [.. reloadedTextures, .. before.Textures.Skip(oldSuffixStart)];
                 }
 
                 var reloadedSnapshot = new Mmd.Modern.Core.SceneSnapshot(
@@ -170,6 +173,7 @@ public sealed partial class EditorProjectWorkspace
                     if (initialMappings.TryGetValue(obj.Id, out var existingProfile))
                     {
                         var ordinalMap = BuildTextureOrdinalMap(
+                            root,
                             actorModel,
                             obj.Source,
                             effectiveModel,
@@ -200,6 +204,7 @@ public sealed partial class EditorProjectWorkspace
 
             SceneProjectAccessory[]? nextAccessories = null;
             D3D9ClassicAccessoryAssetsState? nextAccessoryAssets = null;
+            HashSet<Guid>? reloadedIds = null;
             if (includeAccessories
                 && classicEngine is not null
                 && classicState?.AccessoryAssets is not null
@@ -210,28 +215,34 @@ public sealed partial class EditorProjectWorkspace
                     .ToArray();
                 if (withRootedPath.Length > 0)
                 {
-                    var missing = withRootedPath
-                        .Where(a => !File.Exists(a.Asset.SourceSnapshot!.OriginalPath))
+                    // Portable .pmc accessories whose original .x never existed on this machine at open time are skipped.
+                    // Any accessory that existed at import/open time (or exists now) must fail atomically if missing on disk.
+                    var missingRequired = withRootedPath
+                        .Where(a => !File.Exists(a.Asset.SourceSnapshot!.OriginalPath)
+                            && !unbackedAccessoryIds.Contains(a.ObjectId))
                         .ToArray();
-                    // A portable .pmc opened on another machine has no local original .x files at all; skip cleanly.
-                    // If at least one rooted .x exists (or this is a live imported project), missing paths must fail atomically.
-                    bool skipAllPortable = hasPackage && missing.Length == withRootedPath.Length;
-                    if (!skipAllPortable)
+                    if (missingRequired.Length > 0)
                     {
-                        if (missing.Length > 0)
-                        {
-                            string missingPath = missing[0].Asset.SourceSnapshot!.OriginalPath;
-                            throw new FileNotFoundException(
-                                EditorLocalization.Format("Mda.Text.Materials.ReloadAccessorySourceMissing", Path.GetFileName(missingPath), missingPath),
-                                missingPath);
-                        }
+                        string missingPath = missingRequired[0].Asset.SourceSnapshot!.OriginalPath;
+                        throw new FileNotFoundException(
+                            EditorLocalization.Format("Mda.Text.Materials.ReloadAccessorySourceMissing", Path.GetFileName(missingPath), missingPath),
+                            missingPath);
+                    }
 
+                    var presentIds = withRootedPath
+                        .Where(a => File.Exists(a.Asset.SourceSnapshot!.OriginalPath))
+                        .Select(a => a.ObjectId)
+                        .ToHashSet();
+                    if (presentIds.Count > 0)
+                    {
+                        reloadedIds = presentIds;
                         var rebuilt = new SceneProjectAccessory[accessories.Length];
                         for (int i = 0; i < accessories.Length; i++)
                         {
                             token.ThrowIfCancellationRequested();
                             var current = accessories[i];
-                            if (current.Asset.SourceSnapshot is not { } snap || !Path.IsPathFullyQualified(snap.OriginalPath))
+                            if (!presentIds.Contains(current.ObjectId)
+                                || current.Asset.SourceSnapshot is not { } snap)
                             {
                                 rebuilt[i] = current;
                                 continue;
@@ -263,8 +274,11 @@ public sealed partial class EditorProjectWorkspace
                 }
             }
 
-            return (modelResults, nextAccessories, nextAccessoryAssets);
+            return (modelResults, nextAccessories, nextAccessoryAssets, reloadedIds);
         }, token);
+
+        if (BeforeMaterialReloadCommitHook is { } beforeCommitHook)
+            await beforeCommitHook().ConfigureAwait(false);
 
         await editGate.WaitAsync(token);
         try
@@ -282,11 +296,16 @@ public sealed partial class EditorProjectWorkspace
                 var currentObj = session.Objects.SingleOrDefault(o => o.Id == item.ObjectId);
                 if (currentObj is null
                     || !ReferenceEquals(currentObj.Source, item.PreviousSource)
-                    || !Equals(MaterialBindings.GetValueOrDefault(item.ObjectId), initialMappings.GetValueOrDefault(item.ObjectId)))
+                    || !Equals(MaterialBindings.GetValueOrDefault(item.ObjectId), initialMappings.GetValueOrDefault(item.ObjectId))
+                    || (classicEngine is null
+                        && !string.Equals(session.GetRenderingStyle(item.ObjectId).StableId, targetStyleIds[item.ObjectId], StringComparison.Ordinal)))
                 {
                     throw new InvalidOperationException(EditorLocalization.Text("Mda.Text.Materials.ReloadStale"));
                 }
             }
+
+            if (singleObjectId is null && session.Objects.Count != targets.Length)
+                throw new InvalidOperationException(EditorLocalization.Text("Mda.Text.Materials.ReloadStale"));
 
             if (reloadedAccessories is not null)
             {
@@ -337,6 +356,9 @@ public sealed partial class EditorProjectWorkspace
                 if (item.RefreshedProfile is { } profile)
                     MaterialBindings[item.ObjectId] = profile;
             }
+
+            if (reloadedAccessoryIds is not null)
+                portableUnbackedAccessories.ExceptWith(reloadedAccessoryIds);
 
             ProjectMetadata = candidateMetadata;
             RecordHistory(new(
@@ -528,6 +550,7 @@ public sealed partial class EditorProjectWorkspace
     }
 
     private static IReadOnlyDictionary<int, int> BuildTextureOrdinalMap(
+        string modelDirectory,
         PmxModel oldModel,
         OriginalFrameScene oldSource,
         PmxModel newModel,
@@ -537,9 +560,21 @@ public sealed partial class EditorProjectWorkspace
         int oldTotalTextures)
     {
         var tokenComparer = OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
-        static string NormalizeToken(string token) => token.Replace('\\', '/');
+        string NormalizeToken(string token)
+        {
+            if (string.IsNullOrWhiteSpace(token))
+                return string.Empty;
+            try
+            {
+                return EditorTextureLoader.ResolveLocalPath(modelDirectory, token);
+            }
+            catch (InvalidDataException)
+            {
+                return token.Replace('\\', '/');
+            }
+        }
 
-        static Dictionary<int, (string Token, int PmxIndex)> CollectAuthoredTokens(
+        Dictionary<int, (string Token, int PmxIndex)> CollectAuthoredTokens(
             PmxModel model, OriginalFrameScene source, int limit)
         {
             var result = new Dictionary<int, (string Token, int PmxIndex)>();

@@ -1,3 +1,4 @@
+using System.Numerics;
 using System.Security.Cryptography;
 using Mmd.Modern.Application;
 using Mmd.Modern.Core;
@@ -88,28 +89,43 @@ internal sealed partial class EditorClassicToonPackage
         token.ThrowIfCancellationRequested();
 
         var previousBindings = models.GetValueOrDefault(objectId) ?? [];
-        var survivingOverrides = new List<MaterialDto>();
         var overrideByCommonSlot = new Dictionary<int, Image>();
-        var priorBySlot = new Dictionary<int, Image>();
+        var priorCommonBySlot = new Dictionary<int, Image>();
+        var priorDefaultByMaterial = new Dictionary<int, (Image Image, bool Override)>();
+        var survivingSeparateOverrides = new Dictionary<int, Image>();
 
         foreach (var entry in previousBindings)
         {
+            if (!images.TryGetValue(entry.ImageSha256, out var image))
+                continue;
+
+            if (entry.Slot is >= 1 and <= 10)
+            {
+                if (entry.Override)
+                    overrideByCommonSlot[entry.Slot] = image;
+                else
+                    priorCommonBySlot.TryAdd(entry.Slot, image);
+            }
+
             if (entry.MaterialIndex < 0 || entry.MaterialIndex >= asset.Model.Materials.Count)
                 continue;
             if (Slot(asset.Model.Materials[entry.MaterialIndex]) != entry.Slot)
                 continue;
-            if (!images.TryGetValue(entry.ImageSha256, out var image))
-                continue;
 
-            if (entry.Override)
+            if (entry.Slot == 0)
+                priorDefaultByMaterial[entry.MaterialIndex] = (image, entry.Override);
+            else if (entry.Override && entry.Slot > 10)
+                survivingSeparateOverrides[entry.MaterialIndex] = image;
+        }
+
+        bool needsDefaultProvider = false;
+        for (int index = 0; index < asset.Model.Materials.Count; index++)
+        {
+            var mat = asset.Model.Materials[index];
+            if (mat.FaceVertexCount > 0 && Slot(mat) == 0 && !priorDefaultByMaterial.ContainsKey(index))
             {
-                survivingOverrides.Add(entry);
-                if (entry.Slot is >= 1 and <= 10)
-                    overrideByCommonSlot[entry.Slot] = image;
-            }
-            else if (entry.Slot is >= 0 and <= 10)
-            {
-                priorBySlot[entry.Slot] = image;
+                needsDefaultProvider = true;
+                break;
             }
         }
 
@@ -118,20 +134,47 @@ internal sealed partial class EditorClassicToonPackage
             int slot = commonIndex + 1;
             if (overrideByCommonSlot.TryGetValue(slot, out var ov))
                 return ov.Texture;
-            if (priorBySlot.TryGetValue(slot, out var prior))
+            if (priorCommonBySlot.TryGetValue(slot, out var prior))
                 return prior.Texture;
             return fallbackCommonToon?.Invoke(commonIndex);
         }
 
-        SceneTexture? Default()
-        {
-            if (priorBySlot.TryGetValue(0, out var prior))
-                return prior.Texture;
-            return fallbackDefaultToon?.Invoke();
-        }
+        SceneTexture? fallbackExistingDefault = priorDefaultByMaterial.Values
+            .Select(static pair => pair.Image.Texture)
+            .FirstOrDefault();
+
+        SceneTexture? Default() => needsDefaultProvider
+            ? fallbackDefaultToon?.Invoke()
+            : fallbackExistingDefault ?? fallbackDefaultToon?.Invoke();
 
         asset = EditorClassicModelAssets.RetainToonTextures(asset, modelPath, token, Common, Default);
-        if (survivingOverrides.Count == 0)
+
+        var explicitMaterials = new List<(int MaterialIndex, Image Image, bool UseOverrideShadowColor)>();
+        for (int index = 0; index < asset.Model.Materials.Count; index++)
+        {
+            if (priorDefaultByMaterial.TryGetValue(index, out var priorDefault))
+            {
+                explicitMaterials.Add((index, priorDefault.Image, priorDefault.Override));
+                continue;
+            }
+
+            if (survivingSeparateOverrides.TryGetValue(index, out var separateOverride))
+            {
+                explicitMaterials.Add((index, separateOverride, true));
+                continue;
+            }
+
+            int slot = Slot(asset.Model.Materials[index]);
+            if (slot is >= 1 and <= 10
+                && overrideByCommonSlot.TryGetValue(slot, out var commonOverride)
+                && (asset.Model.Materials[index].FaceVertexCount > 0
+                    || previousBindings.Any(b => b.MaterialIndex == index && b.Override)))
+            {
+                explicitMaterials.Add((index, commonOverride, true));
+            }
+        }
+
+        if (explicitMaterials.Count == 0)
             return asset;
 
         var source = asset.Source;
@@ -140,20 +183,19 @@ internal sealed partial class EditorClassicToonPackage
         var materials = baseline.Materials.ToArray();
         var bindings = source.Surface.Materials.ToArray();
         var appended = new Dictionary<string, int>(StringComparer.Ordinal);
-        foreach (var entry in survivingOverrides)
+        foreach (var (materialIndex, image, useOverrideShadowColor) in explicitMaterials)
         {
             token.ThrowIfCancellationRequested();
-            var image = images[entry.ImageSha256];
             if (!appended.TryGetValue(image.Sha256, out int textureIndex))
             {
                 textureIndex = textures.Count;
                 textures.Add(image.Texture);
                 appended.Add(image.Sha256, textureIndex);
             }
-            materials[entry.MaterialIndex] = materials[entry.MaterialIndex] with { ToonTexture = textureIndex };
-            bindings[entry.MaterialIndex] = bindings[entry.MaterialIndex] with
+            materials[materialIndex] = materials[materialIndex] with { ToonTexture = textureIndex };
+            bindings[materialIndex] = bindings[materialIndex] with
             {
-                ToonShadowColor = OriginalStyleMath.ReadToonShadowColor(image.Texture)
+                ToonShadowColor = useOverrideShadowColor ? OriginalStyleMath.ReadToonShadowColor(image.Texture) : Vector3.One
             };
         }
 
