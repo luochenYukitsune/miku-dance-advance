@@ -347,7 +347,7 @@ public sealed class GitHubReleaseUpdateMetadataSource : IStartupUpdateMetadataSo
             if (parseResult.Best is not { } entry)
             {
                 if (parseResult.RejectedUntrustedUrl)
-                    return AtomFetchOutcome.Failed(new InvalidDataException("Release Atom feed referenced an untrusted URL."), isPrimary);
+                    return AtomFetchOutcome.Failed(new InvalidDataException("Release Atom feed referenced an untrusted URL."), isPrimary, primaryUntrusted: isPrimary);
                 return AtomFetchOutcome.Succeeded(null, null, isPrimary);
             }
 
