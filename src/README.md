@@ -20,7 +20,9 @@
 
 从项目根调用 [run-app.ps1](../scripts/run-app.ps1)、[verify.ps1](../scripts/verify.ps1)，参数示例见[项目 README](../README.md)。GPU 检查会使用设备／窗口，按任务范围选择；多个 MSBuild 不并行运行。
 
-刚体 native ABI 在 [native/Mmd.Modern.Bullet](../native/Mmd.Modern.Bullet/mmd_bullet.h)，独立软体 ABI／world 在 [native/Mmd.Modern.Bullet.SoftBody](../native/Mmd.Modern.Bullet.SoftBody/README.md)，C# 接口同属 Physics.Bullet。软体子集及未支持组合以 native 说明和[核心执行单](../docs/CORE_TASKS.md)为准。
+工程播放与离线导出通过 `ProjectPhysicsRuntime` 解析工程保存的求解器。`Mmd.Modern.Physics.Bepu` 提供新工程默认的 MMD BEPU 2.4.0，负责刚体、独立软体和双向耦合。[运行时工厂](Mmd.Modern.Physics.Runtime/ProjectPhysicsRuntime.cs) · [BEPU 模块](Mmd.Modern.Physics.Bepu/README.md) · [默认求解器验收](../docs/development/bepu-full-default-acceptance.md)
+
+`Mmd.Modern.Physics.Bullet` 负责 Bullet 2.75 兼容路径。对应的刚体和软体桥接分别位于 [native/Mmd.Modern.Bullet](../native/Mmd.Modern.Bullet/mmd_bullet.h) 和 [native/Mmd.Modern.Bullet.SoftBody](../native/Mmd.Modern.Bullet.SoftBody/README.md)。
 
 相对于仓库根目录，源码检查点位于 `../deliverables/Source/`，Demo 默认输出到 `../deliverables/EngineDemo/`，开发缓存位于 `../.dev-cache/`。新增目录和索引文件名使用英文，许可与锁版保留。
 

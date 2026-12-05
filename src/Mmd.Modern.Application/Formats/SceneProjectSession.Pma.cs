@@ -36,7 +36,7 @@ public sealed partial class SceneProjectSession
             content.Accessories.ToArray());
     }
 
-    internal static PmaModelVersion[] StagePma(string stage, PmaProjectInputs input, PmaSaveOptions options, CancellationToken token)
+    internal static (int Schema, PmaModelVersion[] Models) StagePma(string stage, PmaProjectInputs input, PmaSaveOptions options, CancellationToken token)
     {
         var ids = input.Composition.Objects.Select(o => o.Id).ToHashSet();
         if (options.ModelOverrides.Keys.Any(id => !ids.Contains(id))) throw new ArgumentException("PMX override refers to an unknown actor.");
@@ -74,7 +74,7 @@ public sealed partial class SceneProjectSession
                 models.Add(new(item.Id, original, originals[item.Id], portable.Paths[item.Id]));
             }
         }
-        return models.ToArray();
+        return (node["version"]!.GetValue<int>(), models.ToArray());
     }
 
     internal static SceneProjectSession LoadPma(string path, Func<string, CancellationToken, SceneAnimationModelAsset> loadModel,

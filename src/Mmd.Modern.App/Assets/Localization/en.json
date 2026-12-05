@@ -781,7 +781,7 @@
   "Mda.Text.d00bc6755e5e": "Toggle each IK control bone on this model. Applying registers a keyframe at the current frame and asks for confirmation before overwriting an existing one.",
   "Mda.Text.d037425c3386": "Changes can be undone after applying. Canceling keeps existing model properties and material mappings intact.",
   "Mda.Text.d051df30a636": "Video",
-  "Mda.Text.d100dcbec02f": "Bepu physics doesn't support the current coupled soft-body settings. Please switch to Bullet.",
+  "Mda.Text.d100dcbec02f": "Legacy Bepu is selected. Choose BepuMmd or Bullet for two-way rigid and soft body coupling.",
   "Mda.Text.d142c7fa4f24": "Full Material Mapping",
   "Mda.Text.d1b67fad6dda": "Model name must be 1–128 characters and cannot contain control characters.",
   "Mda.Text.d1f67533c67a": "DDS texture arrays, cubemaps, and premultiplied or custom alpha modes are not supported.",
@@ -2159,6 +2159,11 @@
   "Mda.Text.Output.Sink.AudioNone": "No audio",
   "Mda.Text.Output.Processors.Section": "Offline Frame Processors",
   "Mda.Text.Output.Processors.Hint": "Check processors to run and adjust their order/parameters. Only checked processors execute on export.",
+  "Mda.Text.Physics.ProjectBackend": "Project physics engine",
+  "Mda.Text.Physics.InheritedBackend": "Project default ({0})",
+  "Mda.Text.Physics.ManagedBackend": "BepuMmd (C# rigid and soft bodies)",
+  "Mda.Text.Physics.BulletBackend": "Bullet (original MMD compatibility)",
+  "Mda.Text.Physics.LegacyBackend": "Bepu (legacy rigid bodies)",
   "Mda.Text.Physics.BepuSignedSpring": "This model has springs with negative stiffness. Active axes are driven away from equilibrium. With wide or open limits, a body can travel a long distance.",
   "Mda.Text.Output.Processors.Empty": "No plugin frame processors available."
 }

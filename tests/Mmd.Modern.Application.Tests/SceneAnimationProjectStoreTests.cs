@@ -70,7 +70,7 @@ public sealed class SceneAnimationProjectStoreTests : IDisposable
         Assert.Equal(SceneAnimationProjectStore.ModelReplacementVersion, document["version"]!.GetValue<int>());
         Assert.Equal("smile", document["motions"]![0]!["detachment"]!["morphNames"]![0]!.GetValue<string>());
         using var reopened = SceneAnimationProjectStore.Load(ProjectPath, (_, _) => new(model, Rest(model)), NoPhysics, Token);
-        Assert.Equal(new ProjectSettings(), reopened.Settings);
+        Assert.Equal(new ProjectSettings { Physics = new() { DefaultRigidBackend = ProjectPhysicsBackend.Bullet } }, reopened.Settings);
         Assert.Empty(reopened.Media);
         reopened.Animation.Seek(30, Token);
         Near(new(3, 0, 0), reopened.Animation.Frame.Surface.Snapshot.Vertices[0].Position);
@@ -86,7 +86,10 @@ public sealed class SceneAnimationProjectStoreTests : IDisposable
         Assert.True(session.UsesSharedPhysicsWorld);
         var settings = new ProjectSettings { Width = 640 };
         SceneAnimationProjectStore.Save(ProjectPath, scene, lighting, session, settings, [], ExternalAssets, Token);
-        using var reopened = SceneAnimationProjectStore.Load(ProjectPath, (_, _) => new(model, Rest(model)), NoPhysics, Token);
+        Assert.Throws<NotSupportedException>(() => SceneAnimationProjectStore.Load(ProjectPath,
+            (_, _) => throw new InvalidOperationException("Model allocation must follow the factory capability check."), NoPhysics, Token));
+        var provider = new ProjectSettingsBackendProvider((_, item) => NoPhysics(item), _ => new TrackingSharedBackend());
+        using var reopened = SceneAnimationProjectStore.Load(ProjectPath, (_, _) => new(model, Rest(model)), provider, Token);
         Assert.Equal(settings, reopened.Settings);
         Assert.False(reopened.Animation.UsesSharedPhysicsWorld);
 
@@ -116,7 +119,7 @@ public sealed class SceneAnimationProjectStoreTests : IDisposable
             coupledSoftBodies: coupled);
         SceneAnimationProjectStore.Save(ProjectPath, scene, lighting, session, ExternalAssets, Token);
 
-        var expected = new ProjectPhysicsSettings { SharedWorld = shared, CoupledSoftBodies = coupled };
+        var expected = new ProjectPhysicsSettings { SharedWorld = shared, CoupledSoftBodies = coupled, DefaultRigidBackend = ProjectPhysicsBackend.Bullet };
         ProjectPhysicsSettings? backendSettings = null;
         var provider = new ProjectSettingsBackendProvider(
             (settings, _) => { backendSettings = settings; return new CoupledSoftBodyTests.Owner(); },
@@ -445,6 +448,8 @@ public sealed class SceneAnimationProjectStoreTests : IDisposable
         var model = Model(); var (scene, lighting, _, _) = Scene(model);
         SceneProjectStore.Save(ProjectPath, scene, lighting, ExternalAssets, Token);
         using var reopened = SceneAnimationProjectStore.Load(ProjectPath, (_, _) => new(model, Rest(model)), NoPhysics, Token);
+        Assert.Equal(ProjectPhysicsBackend.HostDefault, reopened.Settings.Physics.Backend);
+        Assert.Equal(ProjectPhysicsBackend.Bullet, reopened.Settings.Physics.DefaultRigidBackend);
         Assert.Equal(0, reopened.Animation.CurrentFrame); Assert.Equal(0u, reopened.Animation.DurationFrames);
         Assert.All(reopened.Animation.Actors, actor => Assert.False(actor.HasMotion));
         Assert.Equal(scene.Objects.Select(item => item.Id), reopened.Composition.Objects.Select(item => item.Id));

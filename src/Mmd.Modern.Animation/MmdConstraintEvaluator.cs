@@ -108,22 +108,25 @@ internal sealed class MmdConstraintEvaluator
         // Saba PMXModel::UpdatePhysicsAnimation reflects all body worlds before CalcLocalTransform.
         // Preserve that complete reflected parent pose, independently of reflected-index order.
         // CalcLocalTransform writes only the local matrix: animation/IK/append components are unchanged.
+        // An empty after-physics schedule only propagates the imported local matrices.
+        // Its final FK never reads a simulated translation or quaternion from this table.
+        bool needsPhysicsLocalPoses = rig.MmdSchedule is { AfterPhysics.Layers.Length: > 0 } && physicsDrivenBones.Count > 0;
         if (reflectedBoneIndices is int[] reflectedArray)
         {
             for (int i = 0; i < reflectedArray.Length; i++) ImportReflectedLocal(physicsWorlds, reflectedArray[i]);
-            if (rig.MmdSchedule is not null && physicsDrivenBones.Count > 0)
+            if (needsPhysicsLocalPoses)
                 for (int i = 0; i < reflectedArray.Length; i++) ExtractPhysicsLocalPose(reflectedArray[i]);
         }
         else if (reflectedBoneIndices is HashSet<int> reflectedSet)
         {
             foreach (int index in reflectedSet) ImportReflectedLocal(physicsWorlds, index);
-            if (rig.MmdSchedule is not null && physicsDrivenBones.Count > 0)
+            if (needsPhysicsLocalPoses)
                 foreach (int index in reflectedSet) ExtractPhysicsLocalPose(index);
         }
         else
         {
             foreach (int index in reflectedBoneIndices) ImportReflectedLocal(physicsWorlds, index);
-            if (rig.MmdSchedule is not null && physicsDrivenBones.Count > 0)
+            if (needsPhysicsLocalPoses)
                 foreach (int index in reflectedBoneIndices) ExtractPhysicsLocalPose(index);
         }
         // Both evaluation schedules refresh worlds after applying any updated outside

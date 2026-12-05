@@ -12,19 +12,22 @@ namespace Mmd.Modern.Tests;
 public sealed class ProjectPhysicsRuntimeTests
 {
     [Fact]
-    public void DefaultProjectSettingsKeepBulletWithoutCoupledSoftBodies()
+    public void NewProjectUsesTheManagedMmdSolverWithCouplingOptIn()
     {
         using var backend = ProjectPhysicsRuntime.CreateRigid(new ProjectPhysicsSettings());
-        Assert.False(Assert.IsType<BulletCharacterPhysicsBackend>(backend).SupportsCoupledSoftBodies);
+        var managed = Assert.IsType<MmdBepuPhysicsBackend>(backend);
+        Assert.False(managed.SupportsCoupledSoftBodies);
+        Assert.Equal("MMD BEPU 2.4.0", managed.Name);
     }
 
     [Theory]
-    [InlineData(ProjectPhysicsBackend.HostDefault, false, typeof(BulletCharacterPhysicsBackend))]
-    [InlineData(ProjectPhysicsBackend.HostDefault, true, typeof(BulletCharacterPhysicsBackend))]
+    [InlineData(ProjectPhysicsBackend.HostDefault, false, typeof(MmdBepuPhysicsBackend))]
+    [InlineData(ProjectPhysicsBackend.HostDefault, true, typeof(MmdBepuPhysicsBackend))]
     [InlineData(ProjectPhysicsBackend.Bullet, false, typeof(BulletCharacterPhysicsBackend))]
     [InlineData(ProjectPhysicsBackend.Bullet, true, typeof(BulletCharacterPhysicsBackend))]
     [InlineData(ProjectPhysicsBackend.Bepu, false, typeof(BepuCharacterPhysicsBackend))]
     [InlineData(ProjectPhysicsBackend.BepuMmd, false, typeof(MmdBepuPhysicsBackend))]
+    [InlineData(ProjectPhysicsBackend.BepuMmd, true, typeof(MmdBepuPhysicsBackend))]
     public void RigidFactoryPreservesBackendSelectionAndCoupledCapability(
         ProjectPhysicsBackend selected, bool coupled, Type expectedType)
     {
@@ -37,13 +40,15 @@ public sealed class ProjectPhysicsRuntimeTests
             Assert.Equal(expectedType, backend.GetType());
             if (backend is BulletCharacterPhysicsBackend bullet)
                 Assert.Equal(coupled, bullet.SupportsCoupledSoftBodies);
+            else if (backend is MmdBepuPhysicsBackend managed)
+                Assert.Equal(coupled, managed.SupportsCoupledSoftBodies);
             else
                 Assert.False(backend is ICharacterSoftBodyProvider);
         }
     }
 
     [Theory]
-    [InlineData(ProjectPhysicsBackend.HostDefault, typeof(BulletCharacterPhysicsBackend))]
+    [InlineData(ProjectPhysicsBackend.HostDefault, typeof(MmdBepuPhysicsBackend))]
     [InlineData(ProjectPhysicsBackend.Bullet, typeof(BulletCharacterPhysicsBackend))]
     [InlineData(ProjectPhysicsBackend.Bepu, typeof(BepuCharacterPhysicsBackend))]
     [InlineData(ProjectPhysicsBackend.BepuMmd, typeof(MmdBepuPhysicsBackend))]
@@ -66,11 +71,11 @@ public sealed class ProjectPhysicsRuntimeTests
     }
 
     [Theory]
-    [InlineData(ProjectPhysicsBackend.HostDefault)]
-    [InlineData(ProjectPhysicsBackend.Bullet)]
-    [InlineData(ProjectPhysicsBackend.Bepu)]
-    [InlineData(ProjectPhysicsBackend.BepuMmd)]
-    public void IndependentSoftBodiesKeepFreshBulletOwnersForEveryRigidSelection(ProjectPhysicsBackend selected)
+    [InlineData(ProjectPhysicsBackend.HostDefault, typeof(MmdBepuSoftBodyBackend))]
+    [InlineData(ProjectPhysicsBackend.Bullet, typeof(SoftBodyBulletBackend))]
+    [InlineData(ProjectPhysicsBackend.Bepu, typeof(SoftBodyBulletBackend))]
+    [InlineData(ProjectPhysicsBackend.BepuMmd, typeof(MmdBepuSoftBodyBackend))]
+    public void IndependentSoftBodyFactoryHonorsTheRigidSelection(ProjectPhysicsBackend selected, Type expected)
     {
         var provider = ProjectPhysicsRuntime.CreateProjectProvider();
         var settings = new ProjectPhysicsSettings { Backend = selected, GroundEnabled = false };
@@ -78,8 +83,8 @@ public sealed class ProjectPhysicsRuntimeTests
         using var first = provider.CreateSoftBody(settings, item);
         using var second = provider.CreateSoftBody(settings, item);
 
-        Assert.IsType<SoftBodyBulletBackend>(first);
-        Assert.IsType<SoftBodyBulletBackend>(second);
+        Assert.Equal(expected, first.GetType());
+        Assert.Equal(expected, second.GetType());
         Assert.NotSame(first, second);
         first.Dispose();
         Assert.Throws<ObjectDisposedException>(() => first.Initialize([], []));
@@ -95,11 +100,10 @@ public sealed class ProjectPhysicsRuntimeTests
         Assert.Throws<ArgumentOutOfRangeException>(() => ProjectPhysicsRuntime.CreateProjectProvider(241));
     }
 
-    [Theory]
-    [InlineData(ProjectPhysicsBackend.Bepu)]
-    [InlineData(ProjectPhysicsBackend.BepuMmd)]
-    public void BepuCoupledSoftBodiesAreExplicitlyRejectedByFactoryAndProvider(ProjectPhysicsBackend selected)
+    [Fact]
+    public void LegacyBepuRejectsCoupledSoftBodiesInFactoryAndProvider()
     {
+        const ProjectPhysicsBackend selected = ProjectPhysicsBackend.Bepu;
         var settings = new ProjectPhysicsSettings { Backend = selected, CoupledSoftBodies = true };
         var provider = ProjectPhysicsRuntime.CreateProjectProvider();
         var error = Assert.Throws<ProjectPhysicsCapabilityException>(() => ProjectPhysicsRuntime.CreateRigid(selected, coupledSoftBodies: true));
@@ -108,6 +112,40 @@ public sealed class ProjectPhysicsRuntimeTests
         Assert.Throws<ProjectPhysicsCapabilityException>(() => ProjectPhysicsRuntime.CreateRigid(settings));
         Assert.Throws<ProjectPhysicsCapabilityException>(() => provider.CreateIndependent(settings, SceneObject()));
         Assert.Throws<ProjectPhysicsCapabilityException>(() => provider.CreateShared(settings with { SharedWorld = true }));
+    }
+
+    [Theory]
+    [InlineData(ProjectPhysicsBackend.Bullet, typeof(BulletCharacterPhysicsBackend), typeof(SoftBodyBulletBackend))]
+    [InlineData(ProjectPhysicsBackend.Bepu, typeof(BepuCharacterPhysicsBackend), typeof(SoftBodyBulletBackend))]
+    [InlineData(ProjectPhysicsBackend.BepuMmd, typeof(MmdBepuPhysicsBackend), typeof(MmdBepuSoftBodyBackend))]
+    public void SavedHostChoiceDrivesBothRealSolvers(ProjectPhysicsBackend saved, Type rigidType, Type softType)
+    {
+        var settings = new ProjectPhysicsSettings { DefaultRigidBackend = saved, GroundEnabled = false };
+        var provider = ProjectPhysicsRuntime.CreateProjectProvider();
+        var item = SceneObject();
+        using var rigid = provider.CreateIndependent(settings, item);
+        using var soft = provider.CreateSoftBody(settings, item);
+        Assert.Equal(rigidType, rigid.GetType()); Assert.Equal(softType, soft.GetType());
+        rigid.Initialize(new([], [], []), []); rigid.Step(1f / 120);
+        Vector3[] rest = [Vector3.UnitY, Vector3.One];
+        var rope = new SoftBodyDefinition("free rope", SoftBodyShape.Rope, [0, 1], rest, [], [], [], new());
+        soft.Initialize([rope], []); soft.Reset(rest, []); soft.Step(1f / 120, rest, []);
+        Assert.All(Assert.Single(soft.Sample()).Positions, point => Assert.True(point.Y < 1));
+
+        var coupled = settings with { CoupledSoftBodies = true };
+        if (saved == ProjectPhysicsBackend.Bepu)
+        {
+            var failure = Assert.Throws<ProjectPhysicsCapabilityException>(() => provider.CreateShared(coupled));
+            Assert.Equal(saved, failure.Backend);
+            Assert.Throws<ProjectPhysicsCapabilityException>(() => provider.CreateSoftBody(coupled, item));
+            return;
+        }
+        using var shared = provider.CreateShared(coupled with { SharedWorld = true });
+        Assert.Equal(rigidType, shared.GetType());
+        shared.Initialize(new([], [], []), []);
+        using var binding = Assert.IsAssignableFrom<ICharacterSoftBodyProvider>(shared).CreateSoftBodyBinding([]);
+        binding.Initialize([rope], rest); shared.Step(1f / 120);
+        Assert.All(Assert.Single(binding.Sample()).Positions, point => Assert.True(point.Y < 1));
     }
 
     [Fact]

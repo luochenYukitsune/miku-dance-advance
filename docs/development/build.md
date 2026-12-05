@@ -15,7 +15,7 @@ MDA 面向 Windows x64 平台开发，托管部分使用 C# / .NET 10 与 Avalon
 公开源码仓库包含：
 
 - 全部 C# 托管模块、官方随附画风插件（`src/Mda.StylePlugin.*`）、API 2 示例插件（`examples/Mda.HelloPlugin`、`examples/Mda.CustomStylePlugin`、`examples/Mda.Api2ShowcasePlugin`）以及单元测试和端到端测试（`src/`、`tests/`、`examples/`、`tools/`）；
-- 原生模块源码：Bullet 刚体与软体物理桥接（`native/Mmd.Modern.Bullet*`）、MikkTSpace 切线计算（`native/Mmd.Modern.Mikktspace`）以及传统引擎 D3D9／MME 兼容层（`native/Mmd.Modern.D3D9.Compatibility`、`compatibility/d3d9-mme-host`）；
+- 原生模块源码：供兼容工程使用的 Bullet 2.75 刚体与软体桥接（`native/Mmd.Modern.Bullet*`）、MikkTSpace 切线计算（`native/Mmd.Modern.Mikktspace`）以及传统引擎 D3D9／MME 兼容层（`native/Mmd.Modern.D3D9.Compatibility`、`compatibility/d3d9-mme-host`）；
 - 构建、校验与打包脚本（`scripts/`）、Inno Setup 安装器脚本（`installer/MDA.iss`）及开源许可声明。
 
 出于许可合规与仓库体积考虑，外部二进制工具和第三方运行库不直接放进 Git 仓库，包括：
@@ -77,7 +77,11 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/verify-bundled-plugi
 
 ## 4. 编译原生组件与装配运行库
 
-### 4.1 Bullet 刚体与软体物理库
+### 4.1 编译 Bullet 兼容物理库
+
+新工程的 MMD BEPU 2.4.0 使用托管代码求解刚体、独立软体与双向耦合。只运行该物理路径时，可省略 `Mmd.Modern.Physics.Bullet.dll`、`mmd_bullet.dll` 和 `mmd_bullet_soft.dll`。渲染与导出的原生依赖按下一节准备。
+
+完整发行包和兼容回归测试仍装配 Bullet 兼容库。显式 Bullet、继承旧默认值的工程以及导入的原版 PMM 使用 Bullet；选择旧版 `Bepu` 时，独立软体也需要 Bullet 软体库。
 
 两个 Bullet 原生库使用 [Zig](https://ziglang.org/download/) `0.16.0` 通过仓库内的 Python 脚本编译。调用时请显式传入 `--compiler` 指向本机 `zig.exe`（`--compiler` 专门接收 `zig.exe`，不要传成 `cl.exe` 或 `clang++.exe`）；输出路径与 `src/Mmd.Modern.Physics.Bullet/Mmd.Modern.Physics.Bullet.csproj` 默认查找路径一致，也可用 `-p:BulletNativeLibrary=...` 和 `-p:SoftBodyNativeLibrary=...` 在构建时覆盖：
 

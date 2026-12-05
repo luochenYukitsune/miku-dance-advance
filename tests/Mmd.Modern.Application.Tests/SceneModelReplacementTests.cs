@@ -384,8 +384,9 @@ public sealed class SceneModelReplacementTests : IDisposable
         project.ApplyModelReplacement(project.PrepareModelReplacement(id, Write("version-small", smaller), smaller, Token), cancellationToken: Token);
         string path = Path.Combine(directory, "versioned.mmdscene"); project.Save(path, cancellationToken: Token);
         var document = JsonNode.Parse(File.ReadAllText(path))!;
-        Assert.Equal(9, document["version"]!.GetValue<int>());
+        Assert.Equal(10, document["version"]!.GetValue<int>());
         document["version"] = version;
+        document["settings"]!["physics"]!.AsObject().Remove("defaultRigidBackend");
         if (version < 7) { document.AsObject().Remove("settings"); document.AsObject().Remove("media"); }
         bool loaded = false;
         Assert.Throws<JsonException>(() => SceneAnimationProjectStore.Prepare(document.ToJsonString(), path,

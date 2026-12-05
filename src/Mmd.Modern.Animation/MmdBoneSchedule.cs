@@ -52,6 +52,9 @@ internal sealed class MmdBoneSchedule
                 .Where(i => layers[i] >= 0 && bones[i].AfterPhysics == after)
                 .GroupBy(i => layers[i]).OrderBy(group => group.Key);
             var readers = new bool[bones.Count];
+            for (int i = 0; i < bones.Count; i++)
+                if (layers[i] >= 0 && bones[i].AfterPhysics == after && bones[i].Append is { Translate: true } append)
+                    readers[append.SourceBoneIndex] = true;
             var stages = new List<Layer>();
             foreach (var indices in groups)
             {
@@ -61,11 +64,16 @@ internal sealed class MmdBoneSchedule
                 var rebuild = new List<int>();
                 foreach (int index in indices)
                 {
-                    if (rebuildAfterIk[index]) prepare.Add(index);
-                    else ordinary.Add(index);
+                    // Prepare initialized every local, and each IK rotation change updates its
+                    // local immediately. Before physics only a grant or a translation reader
+                    // needs the scheduled local pass. Import can replace any local afterwards.
+                    if (after || bones[index].Append is not null || readers[index])
+                    {
+                        if (rebuildAfterIk[index]) prepare.Add(index);
+                        else ordinary.Add(index);
+                    }
                     if (bones[index].Ik is not null) ik.Add(index);
                     if (rebuildAfterIk[index] && !isIkLink[index]) rebuild.Add(index);
-                    if (bones[index].Append is { Translate: true } append) readers[append.SourceBoneIndex] = true;
                 }
                 stages.Add(new(prepare.ToArray(), ordinary.ToArray(), ik.ToArray(), rebuild.ToArray()));
             }

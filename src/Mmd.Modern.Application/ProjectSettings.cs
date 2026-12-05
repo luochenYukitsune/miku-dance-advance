@@ -8,7 +8,27 @@ public enum ProjectPhysicsBackend { HostDefault, Bullet, Bepu, BepuMmd }
 
 public sealed record ProjectPhysicsSettings
 {
-    public ProjectPhysicsBackend Backend { get; init; }
+    public const ProjectPhysicsBackend NewProjectDefault = ProjectPhysicsBackend.BepuMmd;
+    private ProjectPhysicsBackend backend;
+    public ProjectPhysicsBackend Backend
+    {
+        get => backend;
+        init
+        {
+            if (backend != value)
+                DefaultRigidBackend = value == ProjectPhysicsBackend.HostDefault ? NewProjectDefault : null;
+            backend = value;
+        }
+    }
+
+    /// <summary>Concrete solver retained by an inherited project across saves and host updates.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public ProjectPhysicsBackend? DefaultRigidBackend { get; init; } = NewProjectDefault;
+
+    [JsonIgnore]
+    public ProjectPhysicsBackend EffectiveBackend => Backend == ProjectPhysicsBackend.HostDefault
+        ? DefaultRigidBackend ?? throw new InvalidOperationException("Inherited physics requires a concrete default rigid backend.")
+        : Backend;
     public bool SharedWorld { get; init; }
     /// <summary>Attach PMX soft content to the actual rigid owner. The selected host backend must supply the coupled capability.</summary>
     public bool CoupledSoftBodies { get; init; }
@@ -19,9 +39,14 @@ public sealed record ProjectPhysicsSettings
     [JsonIgnore] public Vector3 Gravity => new(GravityX, GravityY, GravityZ);
     public void Validate()
     {
-        if (!Enum.IsDefined(Backend) || !float.IsFinite(GravityX) || !float.IsFinite(GravityY) || !float.IsFinite(GravityZ)
+        if (!Enum.IsDefined(Backend)) throw new ArgumentOutOfRangeException(nameof(Backend));
+        if (Backend == ProjectPhysicsBackend.HostDefault
+            ? DefaultRigidBackend is not (ProjectPhysicsBackend.Bullet or ProjectPhysicsBackend.Bepu or ProjectPhysicsBackend.BepuMmd)
+            : DefaultRigidBackend.HasValue)
+            throw new ArgumentException("Inherited physics must name a concrete default rigid backend; explicit physics must omit it.");
+        if (!float.IsFinite(GravityX) || !float.IsFinite(GravityY) || !float.IsFinite(GravityZ)
             || Math.Abs(GravityX) > 1_000_000 || Math.Abs(GravityY) > 1_000_000 || Math.Abs(GravityZ) > 1_000_000)
-            throw new ArgumentOutOfRangeException(nameof(GravityY), "Physics backend and bounded finite gravity are required.");
+            throw new ArgumentOutOfRangeException(nameof(GravityY), "Bounded finite gravity is required.");
     }
 }
 

@@ -71,6 +71,50 @@ public sealed class SharedPhysicsFailureTests
         Assert.Equal(1, backend.StepCalls);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ScalarJointPullCallbackCanResetActorBeforeTheNextJoint(bool failReset)
+    {
+        var backend = new JointPullCallbackBackend();
+        using var world = new SharedCharacterPhysicsSession(backend);
+        var actor = Guid.NewGuid();
+        var pair = Definition(withJoint: true);
+        var first = pair.Joints[0];
+        var second = first with { Name = "second", BodyA = 1, BodyB = 2, LinearUpper = Vector3.UnitX };
+        var chain = new CharacterPhysicsDefinition(pair.Bones, [pair.Bodies[0], pair.Bodies[1], pair.Bodies[1]], [first, second]);
+        world.AddActor(actor, chain, Matrix4x4.Identity, [Matrix4x4.Identity]);
+        SharedPhysicsActorSample[] samples = [new(actor, [Matrix4x4.Identity])];
+        var resetPose = Matrix4x4.CreateTranslation(7, 0, 0);
+        backend.AfterPull = () =>
+        {
+            backend.FailNextRemoveJoint = failReset;
+            world.ResetActor(actor, [resetPose]);
+        };
+
+        if (failReset)
+        {
+            var error = Assert.Throws<IOException>(() => world.Reflect(samples));
+            Assert.Equal("Injected joint removal failure.", error.Message);
+            Assert.True(world.IsFaulted);
+            Assert.Throws<InvalidOperationException>(() => world.Reflect(samples));
+            Assert.Equal(new PhysicsJointPullBatchItem(0, 1, 0), Assert.Single(backend.Pulls));
+
+            world.ResetAll(samples);
+            backend.Pulls.Clear();
+            Assert.Equal(Matrix4x4.Identity, world.Reflect(samples)[actor][0]);
+            Assert.Equal(new PhysicsJointPullBatchItem[] { new(0, 1, 0), new(1, 2, 1) }, backend.Pulls);
+        }
+        else
+        {
+            Assert.Equal(resetPose, world.Reflect(samples)[actor][0]);
+            // The first pull used the original slots. The next uses the replacement slots (3, 4, 5).
+            Assert.Equal(new PhysicsJointPullBatchItem[] { new(0, 1, 0), new(4, 5, 1) }, backend.Pulls);
+        }
+        Assert.False(world.IsFaulted);
+        Assert.Equal(0, world.StepCount);
+    }
+
     private static SharedPhysicsActorSample[] Samples(Guid actor, Guid other) =>
         [new(actor, [Matrix4x4.Identity]), new(other, [Matrix4x4.Identity])];
 
@@ -83,8 +127,24 @@ public sealed class SharedPhysicsFailureTests
                 Vector3.Zero, Vector3.Zero, Vector3.Zero, Vector3.Zero, Vector3.Zero)] : []);
     }
 
+    private sealed class JointPullCallbackBackend : FaultInjectingBackend, ICharacterPhysicsJointPullBackend
+    {
+        public List<PhysicsJointPullBatchItem> Pulls { get; } = [];
+        public Action? AfterPull { get; set; }
+        public void ValidateJointPullSupport() { }
+        public void CorrectJointOverextension(int bodyA, int bodyB, float maximumDistance)
+        {
+            _ = GetBodyWorldTransform(bodyA);
+            _ = GetBodyWorldTransform(bodyB);
+            Pulls.Add(new(bodyA, bodyB, maximumDistance));
+            var callback = AfterPull;
+            AfterPull = null;
+            callback?.Invoke();
+        }
+    }
+
     // Faults occur at a deterministic backend boundary; this fake is not a physics solver/oracle.
-    private sealed class FaultInjectingBackend : ICharacterPhysicsMutableBackend
+    private class FaultInjectingBackend : ICharacterPhysicsMutableBackend
     {
         private readonly Dictionary<int, Matrix4x4> bodies = [];
         private readonly Dictionary<int, (int A, int B)> joints = [];

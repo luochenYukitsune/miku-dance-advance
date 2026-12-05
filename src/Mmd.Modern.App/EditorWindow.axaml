@@ -526,6 +526,13 @@
             <MenuItem Header="{DynamicResource Mda.Text.b6ab3d8870aa}" Command="{Binding ImportModelCommand}" /><MenuItem Header="{DynamicResource Mda.Text.25aed4b73b5c}" Command="{Binding ImportMotionCommand}" />
             <MenuItem Header="{DynamicResource Mda.Text.SceneVmd.Import}" Click="ImportSceneMotion" IsEnabled="{Binding HasProject}" /><MenuItem Header="{DynamicResource Mda.Text.ae7f218be0f9}" Click="ImportPose" IsEnabled="{Binding Browser.HasSelectedModel}" /><Separator />
             <MenuItem Header="{DynamicResource Mda.Text.8bdf49fb2914}" Command="{Binding SaveProjectCommand}" InputGesture="Ctrl+S" /><MenuItem Header="{DynamicResource Mda.Text.9016c463977d}" Command="{Binding SaveAsCommand}" InputGesture="Ctrl+Shift+S" />
+            <MenuItem Name="ProjectPhysicsBackendMenu" Header="{DynamicResource Mda.Text.Physics.ProjectBackend}"
+                      IsEnabled="{Binding HasProject}" SubmenuOpened="RefreshProjectPhysicsMenu">
+              <MenuItem Name="InheritedPhysicsMenuItem" Tag="HostDefault" ToggleType="Radio" Click="ChooseProjectPhysicsBackend" />
+              <MenuItem Tag="BepuMmd" Header="{DynamicResource Mda.Text.Physics.ManagedBackend}" ToggleType="Radio" Click="ChooseProjectPhysicsBackend" />
+              <MenuItem Tag="Bullet" Header="{DynamicResource Mda.Text.Physics.BulletBackend}" ToggleType="Radio" Click="ChooseProjectPhysicsBackend" />
+              <MenuItem Tag="Bepu" Header="{DynamicResource Mda.Text.Physics.LegacyBackend}" ToggleType="Radio" Click="ChooseProjectPhysicsBackend" />
+            </MenuItem>
             <MenuItem Name="ConvertProjectMenuItem" Header="{Binding ConvertProjectLabel}" Command="{Binding ConvertProjectCommand}" />
             <MenuItem Header="{DynamicResource Mda.Text.9837932b374e}" Click="SavePmm" IsEnabled="{Binding HasProject}" /><Separator /><MenuItem Header="{DynamicResource Mda.Text.23d7044e6320}" Click="ExportMotion" IsEnabled="{Binding Browser.HasSelectedModel}" />
             <MenuItem Header="{DynamicResource Mda.Text.SceneVmd.Export}" Click="ExportSceneMotion" IsEnabled="{Binding HasProject}" /><MenuItem Header="{DynamicResource Mda.Text.409eb92cb153}" Click="ExportPose" IsEnabled="{Binding Browser.HasSelectedModel}" />

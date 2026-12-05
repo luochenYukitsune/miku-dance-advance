@@ -329,11 +329,7 @@ public sealed class PmaProjectStoreTests : IDisposable
     public void PreflightAcceptsOrdinaryPmxAndDoesNotInventLossFromItsFormat()
     {
         using var project = Fixture(out _, out _);
-        project.Edit(edit =>
-        {
-            foreach (var light in edit.Lighting.Lights.ToArray()) edit.Lighting.Remove(light.Id);
-            edit.Settings = new();
-        }, Token);
+        MakePlain(project);
         var report = PmaPmmCompatibility.Inspect(project);
         Assert.True(report.CanExport); Assert.False(report.RecommendPma); Assert.Null(report.Recommendation);
         Assert.Single(project.ExportPmm().Models);
@@ -482,7 +478,7 @@ public sealed class PmaProjectStoreTests : IDisposable
     private static void MakePlain(SceneProjectSession project) => project.Edit(edit =>
     {
         foreach (var light in edit.Lighting.Lights.ToArray()) edit.Lighting.Remove(light.Id);
-        edit.Settings = new();
+        edit.Settings = new() { Physics = new() { Backend = ProjectPhysicsBackend.Bullet } };
     }, Token);
 
     internal static void RewritePackagedFile(string path, string logicalPath, Func<byte[], byte[]> change)

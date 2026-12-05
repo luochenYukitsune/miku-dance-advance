@@ -10,7 +10,7 @@ public sealed class SoftBodyBulletBackend : ISoftBodyBackend, ISoftBodyRigidProx
     private Vector3 gravity;
     private readonly float? groundY;
     private SoftBodyDefinition[] definitions = [];
-    private Component[] components = [];
+    private SoftBodyComponent[] components = [];
     private PhysicsBodyDefinition[] colliders = [];
     private Handle? world;
     private bool disposed;
@@ -35,7 +35,7 @@ public sealed class SoftBodyBulletBackend : ISoftBodyBackend, ISoftBodyRigidProx
         _ = new CharacterPhysicsDefinition([], rigid.Select(d => d with { BoneIndex = -1 }), []);
         if (candidate.Any(d => d.Anchors.Any(a => a.NearMode && rigid[a.BodyIndex].Mode != PhysicsBodyMode.Kinematic)))
             throw new NotSupportedException("Physical Near anchors require reverse rigid-position feedback; only authored Kinematic Near anchors are supported by the independent soft world. Select Bullet and enable coupled soft bodies for dynamic Near anchors.");
-        var groups = BuildComponents(candidate);
+        var groups = SoftBodyComponent.Build(candidate);
         var previous = world; world = null; this.definitions = candidate; components = groups; this.colliders = rigid; previous?.Dispose();
         Diagnostics = rigid.Length == 0 ? Array.Empty<string>() : Array.AsReadOnly(new[]
         { "Soft-body collision and anchors use externally driven rigid proxies; reverse impulses are not fed into the independent rigid solver." });
@@ -222,9 +222,7 @@ public sealed class SoftBodyBulletBackend : ISoftBodyBackend, ISoftBodyRigidProx
         if (status != 0) throw new InvalidOperationException($"Bullet soft ABI failure: {Marshal.PtrToStringUTF8(Native.Error())}");
     }
 
-    internal sealed record Component(SoftBodyDefinition[] Parts, int[] Ids, Dictionary<int, int> Map);
-
-    internal static void RequireSharedClusterCapability(Component[] groups, Func<int> features)
+    internal static void RequireSharedClusterCapability(SoftBodyComponent[] groups, Func<int> features)
     {
         if (!groups.Any(c => c.Parts.Length > 1 && (c.Parts[0].Settings.Flags & 2) != 0)) return;
         try
@@ -236,67 +234,6 @@ public sealed class SoftBodyBulletBackend : ISoftBodyBackend, ISoftBodyRigidProx
         {
             throw new NotSupportedException("This older native soft library has no shared-node cluster capability export; rebuild the soft bridge.", error);
         }
-    }
-
-    internal static Component[] BuildComponents(SoftBodyDefinition[] source)
-    {
-        var parent = Enumerable.Range(0, source.Length).ToArray();
-        int Root(int i) { while (i != parent[i]) { parent[i] = parent[parent[i]]; i = parent[i]; } return i; }
-        var owner = new Dictionary<int, int>();
-        var rest = new Dictionary<int, Vector3>();
-        for (int i = 0; i < source.Length; i++)
-            for (int j = 0; j < source[i].VertexIndices.Count; j++)
-            {
-                int id = source[i].VertexIndices[j]; var point = source[i].Positions[j];
-                if (rest.TryGetValue(id, out var previous) && previous != point)
-                    throw new ArgumentException($"Shared vertex {id} has inconsistent rest positions in '{source[i].Name}'.");
-                rest[id] = point;
-                if (owner.TryGetValue(id, out int other)) parent[Root(i)] = Root(other);
-                else owner.Add(id, i);
-            }
-        var result = new List<Component>();
-        foreach (var group in Enumerable.Range(0, source.Length).GroupBy(Root))
-        {
-            var parts = group.Select(i => source[i]).ToArray();
-            if (parts.Length > 1)
-            {
-                var first = parts[0]; var a = first.Settings;
-                foreach (var part in parts)
-                {
-                    var b = part.Settings;
-                    void Require(bool equal, string field)
-                    {
-                        if (!equal) throw new NotSupportedException($"Common-node parts '{first.Name}' and '{part.Name}' conflict in body-wide {field}.");
-                    }
-                    Require(a.Margin == b.Margin, nameof(a.Margin));
-                    Require(a.Group == b.Group, nameof(a.Group));
-                    Require(a.CollisionMask == b.CollisionMask, nameof(a.CollisionMask));
-                    Require(a.AeroModel == b.AeroModel, nameof(a.AeroModel));
-                    Require(a.Config.SequenceEqual(b.Config), nameof(a.Config));
-                    Require(a.ClusterConfig.SequenceEqual(b.ClusterConfig), nameof(a.ClusterConfig));
-                    Require(a.Iterations.SequenceEqual(b.Iterations), nameof(a.Iterations));
-                    Require((a.Flags & 4) == (b.Flags & 4), "Flags.Randomization");
-                    Require((a.Flags & 2) == (b.Flags & 2), "Flags.Cluster");
-                }
-                foreach (var anchors in parts.SelectMany(p => p.Anchors).GroupBy(a => (a.VertexIndex, a.BodyIndex)))
-                    if (anchors.Select(a => a.NearMode).Distinct().Count() > 1)
-                        throw new NotSupportedException($"Common-node anchor {anchors.Key} has conflicting Near modes.");
-                double total = parts.Sum(p => (double)p.Settings.Mass);
-                if (total > float.MaxValue) throw new ArgumentException("Shared total mass overflows float32.");
-                foreach (var mass in parts.SelectMany(p => p.VertexIndices.Select(id =>
-                    (Id: id, Mass: (double)p.Settings.Mass / p.VertexIndices.Count))).GroupBy(v => v.Id))
-                {
-                    float sum = (float)mass.Sum(v => v.Mass);
-                    if (!float.IsFinite(sum) || sum <= 0 || !float.IsFinite(1 / sum))
-                        throw new ArgumentException($"Shared vertex {mass.Key} mass is outside finite float32 solver range.");
-                }
-            }
-            // A singleton keeps its authored local order, preserving the existing native path exactly.
-            var ids = parts.Length == 1 ? parts[0].VertexIndices.ToArray()
-                : parts.SelectMany(p => p.VertexIndices).Distinct().Order().ToArray();
-            result.Add(new(parts, ids, ids.Select((id, index) => (id, index)).ToDictionary(p => p.id, p => p.index)));
-        }
-        return result.ToArray();
     }
 
     internal static int[] Options(SoftBodyDefinition d)

@@ -33,23 +33,13 @@ internal sealed class CachedConvexContact<TPrestep, TImpulses, TFunctions> : Two
         public Symmetric2x2Wide TangentMass;
     }
 
-    // Each range names one type batch for this substep. Velocity iterations revisit
-    // those batches in solver order while the poses and inverse inertias stay fixed.
-    private struct BatchRange
-    {
-        public int BufferId, Offset, Count;
-        public bool Prepared;
-    }
-
-    private readonly BufferPool pool;
+    private readonly SubstepGeometry<Bundle> geometry;
     private readonly TypeProcessor original;
     private readonly Solver solver;
     private readonly MmdBepuPhysicsBackend.RestitutionContacts? restitution;
-    private Buffer<BatchRange> ranges;
-    private Buffer<Bundle> bundles;
     private Buffer<Point> points;
     private static int ContactCount => default(TPrestep).ContactCount;
-    private int rangeCount, cursor, ownerThread, cachedSolveCalls, fallbackSolveCalls;
+    private int cachedSolveCalls, fallbackSolveCalls;
 
     public int CachedSolveCalls => Volatile.Read(ref cachedSolveCalls);
     public int FallbackSolveCalls => Volatile.Read(ref fallbackSolveCalls);
@@ -57,43 +47,15 @@ internal sealed class CachedConvexContact<TPrestep, TImpulses, TFunctions> : Two
     private CachedConvexContact(Simulation simulation, TypeProcessor original, MmdBepuPhysicsBackend.RestitutionContacts? restitution)
     {
         solver = simulation.Solver;
-        pool = simulation.BufferPool;
+        geometry = new(simulation);
         this.original = original;
         this.restitution = restitution;
     }
 
-    private void Reserve<T>(ref Buffer<T> buffer, int count) where T : unmanaged
-    {
-        if (count == 0)
-        {
-            if (buffer.Allocated) pool.Return(ref buffer);
-        }
-        else if (count > buffer.Length || count <= buffer.Length / 4)
-        {
-            // Every substep rewrites the active scratch rows before the velocity iterations use them.
-            pool.ResizeToAtLeast(ref buffer, count, 0);
-        }
-    }
-
     private void BeginSubstep(int substep)
     {
-        ownerThread = Environment.CurrentManagedThreadId;
-        cursor = rangeCount = 0;
-        ref var batches = ref solver.ActiveSet.Batches;
-        int usualBatches = Math.Min(batches.Count, solver.FallbackBatchThreshold);
-        Reserve(ref ranges, usualBatches);
-        int used = 0;
-        for (int i = 0; i < usualBatches; i++)
-        {
-            ref var batch = ref batches[i];
-            int index = TypeId < batch.TypeIndexToTypeBatchIndex.Length ? batch.TypeIndexToTypeBatchIndex[TypeId] : -1;
-            if (index < 0) continue;
-            ref var type = ref batch.TypeBatches[index];
-            ranges[rangeCount++] = new BatchRange { BufferId = type.PrestepData.Id, Offset = used, Count = type.BundleCount };
-            used += type.BundleCount;
-        }
-        Reserve(ref bundles, used);
-        Reserve(ref points, checked(used * ContactCount));
+        int used = geometry.BeginSubstep(TypeId);
+        geometry.Reserve(ref points, checked(used * ContactCount));
     }
 
     internal static CachedConvexContact<TPrestep, TImpulses, TFunctions>? Install(Simulation simulation, int typeId, Type expectedProcessor,
@@ -113,15 +75,13 @@ internal sealed class CachedConvexContact<TPrestep, TImpulses, TFunctions> : Two
     {
         solver.SubstepStarted -= BeginSubstep;
         if (ReferenceEquals(solver.TypeProcessors[TypeId], this)) solver.TypeProcessors[TypeId] = original;
-        Reserve(ref ranges, 0);
-        Reserve(ref bundles, 0);
-        Reserve(ref points, 0);
+        geometry.Reserve(ref points, 0);
+        geometry.Dispose();
     }
 
     public override void Solve(ref TypeBatch batch, Bodies bodies, float dt, float inverseDt, int first, int end)
     {
-        if (ownerThread != Environment.CurrentManagedThreadId || first != 0 || end != batch.BundleCount || rangeCount == 0
-            || ranges[cursor].BufferId != batch.PrestepData.Id || ranges[cursor].Count != end)
+        if (!geometry.TryGetRange(ref batch, first, end, out int offset, out bool prepare))
         {
             // A fallback batch, split dispatch, or unexpected enumeration avoids the cached geometry buffers.
             // When restitution impacts are active this step, run the inline path so rebound bias stays separated from depth.
@@ -132,33 +92,51 @@ internal sealed class CachedConvexContact<TPrestep, TImpulses, TFunctions> : Two
                 base.Solve(ref batch, bodies, dt, inverseDt, first, end);
             return;
         }
-        ref var range = ref ranges[cursor];
         Interlocked.Increment(ref cachedSolveCalls);
-        cursor = cursor + 1 == rangeCount ? 0 : cursor + 1;
-        int offset = range.Offset;
-        bool prepare = !range.Prepared;
-        range.Prepared = true;
         var presteps = batch.PrestepData.As<TPrestep>();
         var impulses = batch.AccumulatedImpulses.As<TImpulses>();
         var indices = batch.BodyReferences.As<TwoBodyReferences>();
         for (int i = first; i < end; i++)
         {
-            ref var geometry = ref bundles[offset + i];
+            ref var bundle = ref geometry.Bundles[offset + i];
             var manifold = ((Span<Point>)points).Slice((offset + i) * ContactCount, ContactCount);
             ref var prestep = ref presteps[i];
             ref var velocityIndices = ref indices[i];
-            bodies.GatherState<AccessNoPose>(velocityIndices.IndexA, true, out _, out _, out var a, out var inertiaA);
-            bodies.GatherState<AccessNoPose>(velocityIndices.IndexB, true, out _, out _, out var b, out var inertiaB);
+            BodyVelocityWide a, b;
+            BodyInertiaWide inertiaA, inertiaB;
+            // AVX gather zeroes the empty trailing lanes of a packed synchronized batch.
+            if (System.Runtime.Intrinsics.X86.Avx.IsSupported && Vector<float>.Count == 8 && batch.ConstraintCount - i * Vector<float>.Count == 1)
+            {
+                GatherSingle(bodies, velocityIndices.IndexA[0], out a, out inertiaA);
+                GatherSingle(bodies, velocityIndices.IndexB[0], out b, out inertiaB);
+            }
+            else
+            {
+                bodies.GatherState<AccessNoPose>(velocityIndices.IndexA, true, out _, out _, out a, out inertiaA);
+                bodies.GatherState<AccessNoPose>(velocityIndices.IndexB, true, out _, out _, out b, out inertiaB);
+            }
             if (prepare)
             {
                 int laneCount = Math.Min(Vector<float>.Count, batch.ConstraintCount - i * Vector<float>.Count);
-                Prepare(ref geometry, manifold, ref prestep, inertiaA, inertiaB, dt, inverseDt, bodies, in velocityIndices, laneCount, restitution);
+                Prepare(ref bundle, manifold, ref prestep, inertiaA, inertiaB, dt, inverseDt, bodies, in velocityIndices, laneCount, restitution);
             }
-            Iterate(geometry, manifold, inertiaA, inertiaB, ref impulses[i], ref a, ref b);
+            Iterate(bundle, manifold, inertiaA, inertiaB, ref impulses[i], ref a, ref b);
             bodies.ScatterVelocities<AccessNoPose>(ref a, ref velocityIndices.IndexA);
             bodies.ScatterVelocities<AccessNoPose>(ref b, ref velocityIndices.IndexB);
         }
     }
+
+    private static void GatherSingle(Bodies bodies, int encoded, out BodyVelocityWide velocity, out BodyInertiaWide inertia)
+    {
+        ref var state = ref bodies.ActiveSet.SolverStates[encoded & Bodies.BodyReferenceMask];
+        velocity = default;
+        inertia = default;
+        Vector3Wide.WriteFirst(state.Motion.Velocity.Linear, ref velocity.Linear);
+        Vector3Wide.WriteFirst(state.Motion.Velocity.Angular, ref velocity.Angular);
+        Symmetric3x3Wide.WriteFirst(state.Inertia.World.InverseInertiaTensor, ref inertia.InverseInertiaTensor);
+        GatherScatter.GetFirst(ref inertia.InverseMass) = state.Inertia.World.InverseMass;
+    }
+
 
     private void SolveUncached(ref TypeBatch batch, Bodies bodies, float dt, float inverseDt, int first, int end)
     {

@@ -85,7 +85,7 @@ public sealed class EditorModelPropertiesViewModel : INotifyPropertyChanged
         source = session.Objects.SingleOrDefault(item => item.Id == objectId)
             ?? throw new ArgumentException(Text("选中的模型已不存在。"), nameof(objectId));
         actor = workspace.Motions.Single(item => item.ObjectId == objectId);
-        HasNegativeBepuSpring = session.Settings.Physics.Backend == ProjectPhysicsBackend.BepuMmd
+        HasNegativeBepuSpring = session.Settings.Physics.EffectiveBackend == ProjectPhysicsBackend.BepuMmd
             && PmxCharacterPhysicsAdapter.HasNegativeSpringStiffness(actor.Model);
         defaultStyle = session.RenderingStyles.DefaultStyle;
         profile = workspace.MaterialBindings.GetValueOrDefault(objectId);

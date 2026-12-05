@@ -781,7 +781,7 @@
   "Mda.Text.d00bc6755e5e": "按模型自带的 IK 控制骨逐项开关。应用后将在当前帧登记关键帧；若当前帧已有关键帧，会先请你确认是否覆盖。",
   "Mda.Text.d037425c3386": "应用后支持撤销；点击取消将保留原有的模型属性与材质映射。",
   "Mda.Text.d051df30a636": "画面",
-  "Mda.Text.d100dcbec02f": "Bepu 物理暂不支持当前的耦合软体设置，请改用 Bullet。",
+  "Mda.Text.d100dcbec02f": "当前选择的是旧版 Bepu。刚体与软体双向耦合需要 BepuMmd 或 Bullet。",
   "Mda.Text.d142c7fa4f24": "完整材质映射",
   "Mda.Text.d1b67fad6dda": "模型名称需为 1–128 个字符，且不能包含控制字符。",
   "Mda.Text.d1f67533c67a": "暂不支持 DDS 纹理数组、立方体贴图，以及预乘或自定义 Alpha 格式。",
@@ -2159,6 +2159,11 @@
   "Mda.Text.Output.Sink.AudioNone": "无音频",
   "Mda.Text.Output.Processors.Section": "离线逐帧处理器",
   "Mda.Text.Output.Processors.Hint": "勾选要执行的处理器并调整顺序与参数；仅已勾选的处理器会在导出时运行。",
+  "Mda.Text.Physics.ProjectBackend": "工程物理引擎",
+  "Mda.Text.Physics.InheritedBackend": "工程默认（{0}）",
+  "Mda.Text.Physics.ManagedBackend": "BepuMmd（纯 C# 刚体与软体）",
+  "Mda.Text.Physics.BulletBackend": "Bullet（原版 MMD 兼容）",
+  "Mda.Text.Physics.LegacyBackend": "Bepu（旧版刚体）",
   "Mda.Text.Physics.BepuSignedSpring": "这个模型含有负刚度弹簧。活动轴会受到远离平衡位置的作用力。限位很宽或未设置时，刚体可能移动很远。",
   "Mda.Text.Output.Processors.Empty": "当前没有可用的插件逐帧处理器。"
 }

@@ -1,5 +1,6 @@
 using System.Numerics;
 using Mmd.Modern.App;
+using Mmd.Modern.Application;
 using Mmd.Modern.Core;
 using Mmd.Modern.PluginApi2.E2E.Tests.Harness;
 using Mmd.Modern.Plugins;
@@ -293,5 +294,51 @@ public sealed class T1_F11_WorkspaceSnapshotsAndUndoTests
         var reverted = await wsService.GetSnapshotAsync(Token);
         Assert.Equal(before.Settings.Width, reverted.Settings.Width);
         Assert.Equal(before.Selection.SelectedObjectId, reverted.Selection.SelectedObjectId);
+    }
+
+    [Fact]
+    public async Task InheritedPhysicsPinSurvivesPartialPluginTransactionsAndUndoRedo()
+    {
+        using var scope = new E2ETempScope();
+        using var workspace = SyntheticAssetBuilders.CreateModernEditorWorkspace(out _, scope, Token);
+        var api = HeadlessUiHarness.CreateScopedWorkspaceService(workspace,
+            PluginCapabilities.WorkspaceRead, PluginCapabilities.WorkspaceSettings);
+        ProjectPhysicsSettings Physics() => workspace.Session!.Settings.Physics;
+        async Task Update(ProjectSettingsUpdate change)
+        {
+            var result = await api.EditAsync("Edit project physics", tx =>
+            {
+                tx.UpdateProjectSettings(change);
+                return ValueTask.CompletedTask;
+            }, Token);
+            Assert.True(result.Succeeded, result.ErrorMessage);
+        }
+
+        Assert.Equal(ProjectPhysicsBackend.BepuMmd, Physics().EffectiveBackend);
+        Assert.Contains(EditorProjectInterchange.InspectPmmExport(workspace.Session!).Issues, i => i.Code == "physics-backend");
+        workspace.Edit(edit => edit.Settings = edit.Settings with
+        {
+            Physics = edit.Settings.Physics with { Backend = ProjectPhysicsBackend.HostDefault, DefaultRigidBackend = ProjectPhysicsBackend.Bullet }
+        });
+        await Update(new ProjectSettingsUpdate(Height: 720));
+        await Update(new ProjectSettingsUpdate(PhysicsBackend: WorkspacePhysicsBackend.HostDefault));
+        Assert.Equal(WorkspacePhysicsBackend.HostDefault, (await api.GetSnapshotAsync(Token)).Settings.PhysicsBackend);
+        Assert.Equal(ProjectPhysicsBackend.Bullet, Physics().DefaultRigidBackend);
+        Assert.DoesNotContain(EditorProjectInterchange.InspectPmmExport(workspace.Session!).Issues, i => i.Code == "physics-backend");
+
+        await Update(new ProjectSettingsUpdate(PhysicsBackend: WorkspacePhysicsBackend.BepuMmd));
+        Assert.Null(Physics().DefaultRigidBackend);
+        Assert.Equal(WorkspacePhysicsBackend.BepuMmd, (await api.GetSnapshotAsync(Token)).Settings.PhysicsBackend);
+        await Update(new ProjectSettingsUpdate(PhysicsBackend: WorkspacePhysicsBackend.HostDefault));
+        Assert.Equal(ProjectPhysicsBackend.BepuMmd, Physics().DefaultRigidBackend);
+
+        Assert.True(workspace.Undo());
+        Assert.Equal(ProjectPhysicsBackend.BepuMmd, Physics().Backend);
+        Assert.True(workspace.Undo());
+        Assert.Equal(ProjectPhysicsBackend.Bullet, Physics().DefaultRigidBackend);
+        Assert.True(workspace.Redo());
+        Assert.True(workspace.Redo());
+        Assert.Equal(WorkspacePhysicsBackend.HostDefault, (await api.GetSnapshotAsync(Token)).Settings.PhysicsBackend);
+        Assert.Equal(ProjectPhysicsBackend.BepuMmd, Physics().DefaultRigidBackend);
     }
 }

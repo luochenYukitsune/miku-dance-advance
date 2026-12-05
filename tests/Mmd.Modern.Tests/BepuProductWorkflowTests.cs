@@ -141,25 +141,45 @@ public sealed class BepuProductWorkflowTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public void IndependentClothDeformsWithBepuRigidsAndFailedCouplingPreservesPlayback(bool shared)
+    public void ManagedClothDeformsAndSwitchesToACoupledMmdOwner(bool shared)
     {
         var model = BepuWorkflowFixture.Model(cloth: true, spring: -1);
         using var scene = Scene(model, Hold(), shared);
         var actor = Assert.Single(scene.Actors);
         Assert.Contains(actor.Diagnostics, d => d.Contains("Negative stiffness", StringComparison.Ordinal));
-        Assert.Contains(actor.Diagnostics, d => d.Contains("externally driven rigid proxies", StringComparison.Ordinal));
+        Assert.Contains(actor.Diagnostics, d => d.Contains("external rigid proxies", StringComparison.Ordinal));
         var initial = scene.Frame.Surface.Snapshot.Vertices.ToArray();
         for (int i = 0; i < 8; i++) scene.Advance(1d / 30, Token);
         var deformed = scene.Frame.Surface.Snapshot.Vertices.ToArray();
         Assert.Contains(deformed, v => v.Position.Y < initial[0].Position.Y - .01f);
         Assert.Contains(deformed, v => Vector3.Distance(v.Position, model.Vertices[0].Position) < .0001f);
+
+        scene.Edit(edit => edit.Settings = edit.Settings with
+        { Physics = edit.Settings.Physics with { CoupledSoftBodies = true } }, Token);
+        Assert.True(scene.Settings.Physics.CoupledSoftBodies);
+        Assert.Equal(shared ? "MMD BEPU 2.4.0 (shared world)" : "MMD BEPU 2.4.0", Assert.Single(scene.Actors).PhysicsBackend);
+        double frame = scene.CurrentFrame;
+        scene.Advance(1d / 30, Token);
+        Assert.True(scene.CurrentFrame > frame);
+        Assert.Contains(scene.Frame.Surface.Snapshot.Vertices.ToArray(),
+            v => Vector3.Distance(v.Position, model.Vertices[0].Position) < .0001f);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void FailedLegacyBepuCouplingPreservesLivePlayback(bool shared)
+    {
+        var model = BepuWorkflowFixture.Model(cloth: true);
+        using var scene = Scene(model, Hold(), shared, ProjectPhysicsBackend.Bepu);
+        scene.Advance(1d / 30, Token);
         var live = scene.Frame;
         double frame = scene.CurrentFrame;
         var failure = Record.Exception(() => scene.Edit(edit => edit.Settings = edit.Settings with
         { Physics = edit.Settings.Physics with { CoupledSoftBodies = true } }, Token));
         var capability = Assert.IsType<ProjectPhysicsCapabilityException>(Assert.IsAssignableFrom<Exception>(failure).GetBaseException());
         Assert.Equal("coupledSoftBodies", capability.Capability);
-        Assert.Equal(ProjectPhysicsBackend.BepuMmd, capability.Backend);
+        Assert.Equal(ProjectPhysicsBackend.Bepu, capability.Backend);
         Assert.Equal(EditorLocalization.Text("Mda.Text.d100dcbec02f"),
             EditorShellViewModel.DescribeActivityFailure(failure, previewFailure: false));
         Assert.Same(live, scene.Frame);
@@ -173,22 +193,27 @@ public sealed class BepuProductWorkflowTests
         scene.Advance(1d / 30, Token);
     }
 
-    [Fact]
-    public void DynamicNearAnchorRequiresACoupledBulletOwner()
+    [Theory]
+    [InlineData(ProjectPhysicsBackend.HostDefault)]
+    [InlineData(ProjectPhysicsBackend.BepuMmd)]
+    [InlineData(ProjectPhysicsBackend.Bullet)]
+    public void DynamicNearRequiresACoupledOwner(ProjectPhysicsBackend backend)
     {
         var model = BepuWorkflowFixture.Model(cloth: true, near: true);
-        var failure = Record.Exception(() => { using var rejected = Scene(model, Hold(), false); });
+        var failure = Record.Exception(() => { using var rejected = Scene(model, Hold(), false, backend); });
         var cause = Assert.IsType<NotSupportedException>(Assert.IsAssignableFrom<Exception>(failure).GetBaseException());
         Assert.Contains("Near", cause.Message);
-        using var accepted = Scene(model, Hold(), false, ProjectPhysicsBackend.Bullet, coupled: true);
+        using var accepted = Scene(model, Hold(), false, backend, coupled: true);
         accepted.Advance(1d / 30, Token);
         Assert.True(Assert.Single(accepted.Actors).PhysicsEnabled);
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void InheritedCoupledPmaPreservesHostDefaultAndRunsBullet(bool shared)
+    [InlineData(false, ProjectPhysicsBackend.BepuMmd)]
+    [InlineData(true, ProjectPhysicsBackend.BepuMmd)]
+    [InlineData(false, ProjectPhysicsBackend.Bullet)]
+    [InlineData(true, ProjectPhysicsBackend.Bullet)]
+    public void InheritedCoupledPmaPreservesItsConcreteSolver(bool shared, ProjectPhysicsBackend saved)
     {
         string folder = Path.Combine(Path.GetTempPath(), "mda-inherited-cloth-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(folder);
@@ -203,9 +228,10 @@ public sealed class BepuProductWorkflowTests
             var id = source.AddModel(pmx, asset, ModelRole.Character);
             source.BindMotion(id, Hold());
             source.Edit(edit => edit.Settings = edit.Settings with
-            { Physics = edit.Settings.Physics with { CoupledSoftBodies = true, SharedWorld = shared } });
+            { Physics = edit.Settings.Physics with { DefaultRigidBackend = saved, CoupledSoftBodies = true, SharedWorld = shared } });
             Assert.Equal(ProjectPhysicsBackend.HostDefault, source.Session!.Settings.Physics.Backend);
-            AssertOwner(source, WorkspacePhysicsBackend.Bullet, shared);
+            Assert.Equal(saved, source.Session.Settings.Physics.DefaultRigidBackend);
+            AssertOwner(source, (WorkspacePhysicsBackend)saved, shared);
             source.Save(pma, Token);
 
             using var reopened = Workspace(folder);
@@ -214,7 +240,8 @@ public sealed class BepuProductWorkflowTests
             Assert.Equal(ProjectPhysicsBackend.HostDefault, settings.Backend);
             Assert.True(settings.CoupledSoftBodies);
             Assert.Equal(shared, settings.SharedWorld);
-            AssertOwner(reopened, WorkspacePhysicsBackend.Bullet, shared);
+            Assert.Equal(saved, settings.DefaultRigidBackend);
+            AssertOwner(reopened, (WorkspacePhysicsBackend)saved, shared);
             reopened.Session.Advance(1d / 30, Token);
             Assert.True(reopened.Session.CurrentFrame > 0);
         }

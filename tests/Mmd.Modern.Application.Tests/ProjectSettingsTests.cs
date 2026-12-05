@@ -14,7 +14,7 @@ public sealed class ProjectSettingsTests : IDisposable
     [Theory]
     [InlineData(ProjectPhysicsBackend.Bepu)]
     [InlineData(ProjectPhysicsBackend.BepuMmd)]
-    public void Version7SettingsMediaArePortableAndEffectiveOutputContract(ProjectPhysicsBackend selected)
+    public void Version10SettingsMediaArePortableAndEffectiveOutputContract(ProjectPhysicsBackend selected)
     {
         var (composition, lights, session, model)=Scene(); using(session)
         {
@@ -29,7 +29,7 @@ public sealed class ProjectSettingsTests : IDisposable
             Assert.Equal(settings.Physics,provider.Last); Assert.True(loaded.Animation.UsesSharedPhysicsWorld);
             Assert.Equal(settings,loaded.Settings); Assert.Equal(media.Asset.Sha256,Assert.Single(loaded.Media).Asset.Sha256);
             var plan=loaded.Settings.CreateOutputPlan(0,30); Assert.Equal(2560,plan.Width);Assert.Equal(60000,plan.FrameRate.Numerator);
-            Assert.Equal(7,JsonNode.Parse(File.ReadAllText(FilePath))!["version"]!.GetValue<int>());
+            Assert.Equal(10,JsonNode.Parse(File.ReadAllText(FilePath))!["version"]!.GetValue<int>());
             Assert.Throws<NotSupportedException>(()=>SceneAnimationProjectStore.Load(FilePath,(_,_)=>new(model,Rest(model)),NoPhysics,Token));
         }
     }
@@ -54,7 +54,7 @@ public sealed class ProjectSettingsTests : IDisposable
         {
             SceneAnimationProjectStore.Save(FilePath,c,l,s,new SceneProjectSaveOptions{CopyModelAssets=false},Token);
             using var loaded=SceneAnimationProjectStore.Load(FilePath,(_,_)=>new(m,Rest(m)),NoPhysics,Token);
-            Assert.Equal(new ProjectSettings(),loaded.Settings);Assert.Empty(loaded.Media);
+            Assert.Equal(new ProjectSettings { Physics = new() { DefaultRigidBackend = ProjectPhysicsBackend.Bullet } },loaded.Settings);Assert.Empty(loaded.Media);
         }
     }
     [Fact] public void MediaClockPlayPauseSeekAndOffsetsRemainExact()
@@ -79,6 +79,8 @@ public sealed class ProjectSettingsTests : IDisposable
             var media=new SceneMediaTrack(Guid.NewGuid(),SceneMediaKind.Audio,SceneMediaAsset.FromBytes(new byte[]{1},"a.wav"),0,true);
             SceneAnimationProjectStore.Save(FilePath,c,l,session,new(),[media],new(){CopyModelAssets=false},Token);
             var json=JsonNode.Parse(File.ReadAllText(FilePath))!;
+            json["version"] = 7;
+            json["settings"]!["physics"]!.AsObject().Remove("defaultRigidBackend");
             if(corruption=="path")json["media"]![0]!["assetPath"]="../a.wav";
             if(corruption=="duplicate")json["media"]!.AsArray().Add(json["media"]![0]!.DeepClone());
             if(corruption=="enum")json["media"]![0]!["kind"]=900;
@@ -130,6 +132,104 @@ public sealed class ProjectSettingsTests : IDisposable
             finally {Directory.Move(moved,folder);}
         }
     }
+    [Theory]
+    [InlineData(ProjectPhysicsBackend.Bullet)]
+    [InlineData(ProjectPhysicsBackend.Bepu)]
+    [InlineData(ProjectPhysicsBackend.BepuMmd)]
+    public void V10RoundTripsAuthorSelectionAndEveryConcreteDefault(ProjectPhysicsBackend concrete)
+    {
+        var (layout, lights, animation, model) = Scene();
+        using var session = animation;
+        var inherited = new ProjectPhysicsSettings { DefaultRigidBackend = concrete };
+        Assert.Equal(inherited, inherited with { Backend = ProjectPhysicsBackend.HostDefault });
+        var explicitChoice = inherited with { Backend = concrete };
+        Assert.Null(explicitChoice.DefaultRigidBackend);
+        var reselected = explicitChoice with { Backend = ProjectPhysicsBackend.HostDefault };
+        Assert.Equal(ProjectPhysicsBackend.BepuMmd, reselected.DefaultRigidBackend);
+        foreach (var physics in new[] { inherited, explicitChoice })
+        {
+            var settings = new ProjectSettings { Physics = physics };
+            SceneAnimationProjectStore.Save(FilePath, layout, lights, session, settings, [], new() { CopyModelAssets = false }, Token);
+            var root = JsonNode.Parse(File.ReadAllText(FilePath))!;
+            Assert.Equal(10, root["version"]!.GetValue<int>());
+            var raw = root["settings"]!["physics"]!.AsObject();
+            Assert.Equal((int)physics.Backend, raw["backend"]!.GetValue<int>());
+            Assert.Equal(physics.Backend == ProjectPhysicsBackend.HostDefault, raw.ContainsKey("defaultRigidBackend"));
+            Assert.False(raw.ContainsKey("effectiveBackend"));
+            using var reopened = SceneAnimationProjectStore.Load(FilePath, (_, _) => new(model, Rest(model)), new Provider(), Token);
+            Assert.Equal(settings, reopened.Settings);
+            Assert.Equal(concrete, reopened.Settings.Physics.EffectiveBackend);
+        }
+    }
+
+    [Theory]
+    [InlineData(2, null)] [InlineData(3, null)] [InlineData(4, null)] [InlineData(5, null)] [InlineData(6, null)]
+    [InlineData(7, "null")] [InlineData(7, "{}")] [InlineData(7, "{\"backend\":0}")]
+    [InlineData(9, "{\"backend\":1}")] [InlineData(9, "{\"backend\":2}")] [InlineData(9, "{\"backend\":3}")]
+    public void HistoricalSelectionIsPinnedWithoutRewritingTheInput(int version, string? physicsJson)
+    {
+        var (layout, lights, animation, model) = Scene();
+        using var session = animation;
+        SceneAnimationProjectStore.Save(FilePath, layout, lights, session, new ProjectSettings(), [], new() { CopyModelAssets = false }, Token);
+        var root = JsonNode.Parse(File.ReadAllText(FilePath))!.AsObject();
+        root["version"] = version;
+        if (version < 7) { root.Remove("settings"); root.Remove("media"); }
+        else if (physicsJson == "null") root["settings"]!.AsObject().Remove("physics");
+        else root["settings"]!["physics"] = JsonNode.Parse(physicsJson!);
+        string original = root.ToJsonString();
+        File.WriteAllText(FilePath, original);
+        using var reopened = SceneAnimationProjectStore.Load(FilePath, (_, _) => new(model, Rest(model)), new Provider(), Token);
+        int selected = root["settings"]?["physics"]?["backend"]?.GetValue<int>() ?? 0;
+        var p = reopened.Settings.Physics;
+        Assert.Equal((ProjectPhysicsBackend)selected, p.Backend);
+        Assert.Equal(selected == 0 ? ProjectPhysicsBackend.Bullet : (ProjectPhysicsBackend?)null, p.DefaultRigidBackend);
+        Assert.Equal(selected == 0 ? ProjectPhysicsBackend.Bullet : (ProjectPhysicsBackend)selected, p.EffectiveBackend);
+        Assert.Equal(original, File.ReadAllText(FilePath));
+        if (selected == 0)
+        {
+            using var injected = SceneAnimationProjectStore.Load(FilePath, (_, _) => new(model, Rest(model)), NoPhysics, Token);
+            Assert.Equal(p, injected.Settings.Physics);
+        }
+        else
+            Assert.Throws<NotSupportedException>(() => SceneAnimationProjectStore.Load(FilePath,
+                (_, _) => throw new InvalidOperationException("Model loading preceded capability checking."), NoPhysics, Token));
+
+        SceneAnimationProjectStore.Save(FilePath, reopened.Composition, reopened.Lighting, reopened.Animation, reopened.Settings,
+            reopened.Media, new() { CopyModelAssets = false }, Token);
+        using var again = SceneAnimationProjectStore.Load(FilePath, (_, _) => new(model, Rest(model)), new Provider(), Token);
+        Assert.Equal(p, again.Settings.Physics);
+        Assert.Equal(10, JsonNode.Parse(File.ReadAllText(FilePath))!["version"]!.GetValue<int>());
+    }
+
+    [Theory]
+    [InlineData(10, "{}")]
+    [InlineData(10, "null")]
+    [InlineData(10, "{\"backend\":0}")]
+    [InlineData(10, "{\"backend\":0,\"defaultRigidBackend\":null}")]
+    [InlineData(10, "{\"backend\":0,\"defaultRigidBackend\":0}")]
+    [InlineData(10, "{\"backend\":0,\"defaultRigidBackend\":4}")]
+    [InlineData(10, "{\"backend\":0,\"defaultRigidBackend\":\"1\"}")]
+    [InlineData(10, "{\"backend\":0,\"defaultRigidBackend\":1.5}")]
+    [InlineData(10, "{\"backend\":1,\"defaultRigidBackend\":null}")]
+    [InlineData(10, "{\"defaultRigidBackend\":3,\"backend\":2}")]
+    [InlineData(10, "{\"backend\":1,\"backend\":2}")]
+    [InlineData(10, "{\"backend\":0,\"defaultRigidBackend\":1,\"defaultRigidBackend\":2}")]
+    [InlineData(10, "{\"backend\":3,\"effectiveBackend\":1}")]
+    [InlineData(9, "{\"backend\":0,\"defaultRigidBackend\":1}")]
+    [InlineData(7, "{\"backend\":1,\"defaultRigidBackend\":null}")]
+    public void InvalidPhysicsDeclarationFailsBeforeLoadingModelsOrChoosingAProvider(int version, string invalid)
+    {
+        var (layout, lights, animation, _) = Scene();
+        using var session = animation;
+        SceneAnimationProjectStore.Save(FilePath, layout, lights, session, new ProjectSettings(), [], new() { CopyModelAssets = false }, Token);
+        var root = JsonNode.Parse(File.ReadAllText(FilePath))!.AsObject();
+        root["version"] = version;
+        root["settings"]!["physics"] = "replace-with-raw-json";
+        string json = root.ToJsonString().Replace("\"replace-with-raw-json\"", invalid, StringComparison.Ordinal);
+        Assert.Throws<System.Text.Json.JsonException>(() => SceneAnimationProjectStore.Prepare(json, FilePath,
+            (_, _) => throw new InvalidOperationException("The model loader was called."), new Provider(), Token));
+    }
+
     private (SceneCompositionEditor,SceneLightingEditor,SceneAnimationSession,PmxModel) Scene()
     {
         var model=Model();string path=Path.Combine(folder,"model.pmx");File.WriteAllText(path,"test loader");

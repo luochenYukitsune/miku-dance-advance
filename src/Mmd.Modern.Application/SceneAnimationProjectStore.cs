@@ -3,6 +3,7 @@ using System.Numerics;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using System.Text.Json.Serialization.Metadata;
 using Mmd.Modern.Core;
 using Mmd.Modern.Formats;
 using Mmd.Modern.Physics;
@@ -51,7 +52,7 @@ public sealed class SceneProjectSceneMotionException(string sourcePath, Exceptio
 /// version 3 retains explicit encoding; version 4 retains mixed-name decoding profiles;
 /// version 5 stores outside parents and version 6 adds a camera/light/self-shadow VMD asset.
 /// Version 7 adds effective project settings and immutable media resources.
-/// Version 8 retains PMM controls; version 9 adds explicitly detached replacement data.
+/// Version 8 retains PMM controls, version 9 adds detached replacement data, and version 10 records the inherited rigid solver.
 /// No GUI, decoder, renderer or solver serialization.</summary>
 public static class SceneAnimationProjectStore
 {
@@ -64,6 +65,7 @@ public static class SceneAnimationProjectStore
     public const int SettingsVersion = 7;
     public const int PmmControlsVersion = 8;
     public const int ModelReplacementVersion = 9;
+    public const int DefaultRigidBackendVersion = 10;
     public const long MaxMediaBytes = 512L * 1024 * 1024;
     public const long MaxAssetBytes = 256L * 1024 * 1024;
     public const int MaxDocumentBytes = SceneProjectStore.MaxDocumentBytes;
@@ -73,6 +75,19 @@ public static class SceneAnimationProjectStore
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase, WriteIndented = true,
         UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow, AllowDuplicateProperties = false,
     };
+    private static readonly JsonSerializerOptions LegacyWriteOptions = CreateLegacyWriteOptions();
+
+    // The overload taking only a session has no declaration from its caller about the actual solver.
+    private static JsonSerializerOptions CreateLegacyWriteOptions()
+    {
+        var resolver = new DefaultJsonTypeInfoResolver();
+        resolver.Modifiers.Add(info =>
+        {
+            if (info.Type == typeof(ProjectPhysicsSettings))
+                info.Properties.Single(p => p.Name == "defaultRigidBackend").ShouldSerialize = (_, _) => false;
+        });
+        return new(JsonOptions) { TypeInfoResolver = resolver };
+    }
 
     public static void Save(string path, SceneCompositionEditor composition, SceneLightingEditor lighting,
         SceneAnimationSession animation, CancellationToken cancellationToken = default)
@@ -155,7 +170,7 @@ public static class SceneAnimationProjectStore
         if (Resources(document).DistinctBy(item => (item.Sha256, item.AnsiCodePage ?? 932, ProfileKey(item)))
             .Sum(item => (long)sizes[item.Sha256]) > MaxAssetBytes)
             throw new InvalidDataException("Decoded motion profiles exceed the supported total size.");
-        string json = JsonSerializer.Serialize(document, JsonOptions);
+        string json = JsonSerializer.Serialize(document, version >= DefaultRigidBackendVersion ? JsonOptions : LegacyWriteOptions);
         if (Utf8.GetByteCount(json) > MaxDocumentBytes) throw new InvalidDataException("Animation project exceeds the supported size.");
         portable?.Publish(parent, cancellationToken);
         // Published resource names are immutable. A failed document replacement cannot change old referenced assets.
@@ -167,10 +182,11 @@ public static class SceneAnimationProjectStore
 
     private static int SelectDocumentVersion(SceneAnimationSession.SaveSnapshot state, ProjectSettings? settings)
     {
+        if (settings is not null) return DefaultRigidBackendVersion;
         if (state.Motions.Any(motion => motion.Detachment is not null) || state.PmmControls?.HasReplacementMetadata == true)
             return ModelReplacementVersion;
         if (state.PmmControls is not null) return PmmControlsVersion;
-        if (settings is not null || state.CoupledSoftBodies || state.SharedPhysicsWorld) return SettingsVersion;
+        if (state.CoupledSoftBodies || state.SharedPhysicsWorld) return SettingsVersion;
         if (state.SceneMotion is not null) return SceneMotionVersion;
         if (state.OutsideParents.Count != 0) return OutsideParentVersion;
         if (state.Motions.Any(binding => binding.Asset!.NameOverrides.Count != 0)) return MixedNameVersion;
@@ -241,11 +257,13 @@ public static class SceneAnimationProjectStore
         SceneOutsideParentBinding[] outsideParents = [];
         ScenePmmControlPayload? pmmPayload = null;
         ProjectSettings settings = new(); MediaData[] mediaResources = [];
+        int version = 0;
         if (staticV1)
         { layoutJson = json; currentFrame = 0; motions = []; _ = SceneProjectStore.ValidateLayoutDocument(json, fullPath); }
         else
         {
-            var document = JsonSerializer.Deserialize<Document>(json, JsonOptions) ?? throw new JsonException("A project must be an object.");
+            var document = ReadDocument(header.RootElement);
+            version = document.Version;
             Validate(document, fullPath);
             layoutJson = document.Layout.GetRawText(); currentFrame = document.CurrentFrame; motions = document.Motions;
             sceneResource = document.SceneMotion; settings = document.Settings ?? new(); mediaResources = document.Media ?? [];
@@ -253,8 +271,10 @@ public static class SceneAnimationProjectStore
             outsideParents = (document.OutsideParents ?? []).Select(binding => new SceneOutsideParentBinding(
                 binding.ObjectId, binding.BoneIndex, binding.ParentObjectId, binding.ParentBoneIndex, ReadMatrix(binding.Offset))).ToArray();
         }
-        if (provider is null && settings.Physics != new ProjectPhysicsSettings())
+        if (provider is null && (version >= DefaultRigidBackendVersion || settings.Physics != new ProjectPhysicsSettings()))
             throw new NotSupportedException("Saved physics settings require IProjectPhysicsBackendProvider; the legacy factory cannot honor them.");
+        if (version < DefaultRigidBackendVersion && settings.Physics.Backend == ProjectPhysicsBackend.HostDefault)
+            settings = settings with { Physics = settings.Physics with { DefaultRigidBackend = ProjectPhysicsBackend.Bullet } };
         if (accessoryPersistence is not null)
             ScenePmmControlState.ValidateAccessoryPersistencePayload(accessoryPersistence, pmmPayload,
                 SceneProjectStore.ValidateLayoutDocument(layoutJson, fullPath));
@@ -348,14 +368,39 @@ public static class SceneAnimationProjectStore
     }
 
     internal static int ValidatePackageDocument(JsonElement project, string path, PortableModelAssets.Limits? verifyPortableAssets = null,
-        CancellationToken cancellationToken = default) => Validate(
-            project.Deserialize<Document>(JsonOptions) ?? throw new JsonException("A project must be an object."), path,
-            verifyPortableAssets, cancellationToken);
+        CancellationToken cancellationToken = default) => Validate(ReadDocument(project), path, verifyPortableAssets, cancellationToken);
+
+    private static Document ReadDocument(JsonElement root)
+    {
+        var document = root.Deserialize<Document>(JsonOptions) ?? throw new JsonException("A project must be an object.");
+        JsonElement physics = default;
+        bool hasPhysics = root.TryGetProperty("settings", out var settings) && settings.ValueKind == JsonValueKind.Object
+            && settings.TryGetProperty("physics", out physics) && physics.ValueKind == JsonValueKind.Object;
+        JsonElement fixedBackend = default;
+        bool hasFixed = hasPhysics && physics.TryGetProperty("defaultRigidBackend", out fixedBackend);
+        if (hasPhysics && physics.TryGetProperty("effectiveBackend", out _))
+            throw new JsonException("The effective physics backend is computed from the project settings.");
+        if (document.Version < DefaultRigidBackendVersion)
+        {
+            if (hasFixed) throw new JsonException("The default rigid backend requires animation version 10.");
+        }
+        else
+        {
+            if (!hasPhysics || !physics.TryGetProperty("backend", out var backend)
+                || backend.ValueKind != JsonValueKind.Number || !backend.TryGetInt32(out int selection) || selection is < 0 or > 3)
+                throw new JsonException("Version 10 requires an explicit physics backend selection.");
+            if (selection == (int)ProjectPhysicsBackend.HostDefault
+                ? !hasFixed || fixedBackend.ValueKind != JsonValueKind.Number || !fixedBackend.TryGetInt32(out int concrete) || concrete is < 1 or > 3
+                : hasFixed)
+                throw new JsonException("Only an inherited physics backend must declare defaultRigidBackend (1, 2 or 3).");
+        }
+        return document;
+    }
 
     private static int Validate(Document document, string path, PortableModelAssets.Limits? verifyPortableAssets = null,
         CancellationToken cancellationToken = default)
     {
-        if (document.Format != Format || document.Version is < Version or > ModelReplacementVersion) throw new JsonException("Unsupported animation project format or version.");
+        if (document.Format != Format || document.Version is < Version or > DefaultRigidBackendVersion) throw new JsonException("Unsupported animation project format or version.");
         if (!double.IsFinite(document.CurrentFrame) || document.CurrentFrame < 0 || document.CurrentFrame > uint.MaxValue)
             throw new JsonException("The saved frame must be finite and within the supported VMD range.");
         if (document.Layout.ValueKind != JsonValueKind.Object || document.Motions is null || document.Motions.Length > SceneProjectStore.MaxObjects)

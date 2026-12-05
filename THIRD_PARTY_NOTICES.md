@@ -77,7 +77,7 @@ Local adaptations: bounded CP932 reader with raw records; format-neutral immutab
 
 `src/Mmd.Modern.Animation/MmdConstraintEvaluator.cs` and the rig metadata adapt Saba's `MMDIkSolver.cpp`, `MMDNode.cpp` and `PMXModel.cpp`: CCD, single-axis/continuous Euler limits, best-pose rollback and before/after-physics deformation stages. C# PMX policy uses the original-artifact angular-step cap and cumulative animated append translation where the pinned Saba behavior differs. The Saba angle policy is retained for native differential tests; arbitrary original-MMD limit/scheduling equivalence is not claimed.
 
-`src/Mmd.Modern.Physics/CharacterPhysicsDefinition.cs` and `CharacterPhysicsSession.cs` adapt the PMX body/joint frames and bone synchronization from Saba's `MMDPhysics.cpp` / `PMXModel.cpp`. Full MIT notice: `src/Mmd.Modern.Physics/LICENSE.Saba.txt`. BepuPhysics 2.4.0 remains an independent experimental modern solver; the separate Bullet backend below now supplies the original Bullet numerical implementation without introducing BulletSharp.
+`src/Mmd.Modern.Physics/CharacterPhysicsDefinition.cs` and `CharacterPhysicsSession.cs` adapt the PMX body/joint frames and bone synchronization from Saba's `MMDPhysics.cpp` / `PMXModel.cpp`. Full MIT notice: `src/Mmd.Modern.Physics/LICENSE.Saba.txt`. BepuPhysics 2.4.0 powers the managed rigid-body solver used by new MDA projects. The separate Bullet 2.75 backend uses the original Bullet numerical implementation through the native bridge described below.
 
 `src/Mmd.Modern.Formats/VpdPose.cs`, `VpdReader.cs`, and `VpdWriter.cs` adapt the pinned Saba VPDFile.h/.cpp text layout, with bounded strict CP932/UTF8 handling and validate-before-write semantics. `src/Mmd.Modern.Application/PmxMorphWeights.cs` adapts PMXModel.cpp group traversal: each path is applied in source order, including repeated leaves, without merging material multipliers or bone rotations. These additions do not implement Flip or Impulse morphs.
 
@@ -126,7 +126,9 @@ Local adaptations: bounded CP932 reader with raw records; format-neutral immutab
 
 The one- through four-point convex contact kernels in
 `src/Mmd.Modern.Physics.Bepu/PmxContactProcessor.cs` adapt BEPUphysics 2.4.0
-contact equations by caching substep geometry. The upstream code is copyright
+contact equations by caching substep geometry. The ball socket processor in
+`src/Mmd.Modern.Physics.Bepu/CachedBallSocket.cs` adapts the same release's
+`BallSocketFunctions.Solve` to reuse its constraint projection. The upstream code is copyright
 Bepu Entertainment LLC and licensed under the Apache License, Version 2.0.
 Full license text is distributed in `LICENSE.Bepu.txt`.
 [Upstream source and license](https://github.com/bepu/bepuphysics2/tree/v2.4.0)

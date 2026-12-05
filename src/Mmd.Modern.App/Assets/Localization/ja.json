@@ -781,7 +781,7 @@
   "Mda.Text.d00bc6755e5e": "モデルが持つ IK 制御ボーンごとにオン／オフを切り替えます。適用すると現在のフレームにキーフレームが登録され、既存のキーフレームがある場合は上書き前に確認が表示されます。",
   "Mda.Text.d037425c3386": "適用後も元に戻す（Undo）が可能です。キャンセルすると、元のモデル設定とマッピングがそのまま維持されます。",
   "Mda.Text.d051df30a636": "映像",
-  "Mda.Text.d100dcbec02f": "Bepu 物理は現在の連成ソフトボディ設定に対応していません。Bullet を選択してください。",
+  "Mda.Text.d100dcbec02f": "旧版 Bepu が選択されています。剛体とソフトボディの双方向連成には BepuMmd または Bullet を選択してください。",
   "Mda.Text.d142c7fa4f24": "材質マッピング全体",
   "Mda.Text.d1b67fad6dda": "モデル名は 1〜128 文字で、制御文字を含めないでください。",
   "Mda.Text.d1f67533c67a": "DDS のテクスチャ配列、キューブマップ、および乗算済み／カスタムアルファ形式には対応していません。",
@@ -2159,6 +2159,11 @@
   "Mda.Text.Output.Sink.AudioNone": "音声なし",
   "Mda.Text.Output.Processors.Section": "オフラインフレーム処理",
   "Mda.Text.Output.Processors.Hint": "有効化するプロセッサーを選択し順序とパラメーターを調整します。チェックされたもののみ実行されます。",
+  "Mda.Text.Physics.ProjectBackend": "プロジェクトの物理エンジン",
+  "Mda.Text.Physics.InheritedBackend": "プロジェクトの既定値（{0}）",
+  "Mda.Text.Physics.ManagedBackend": "BepuMmd（C# の剛体・ソフトボディ）",
+  "Mda.Text.Physics.BulletBackend": "Bullet（オリジナル MMD 互換）",
+  "Mda.Text.Physics.LegacyBackend": "Bepu（旧版の剛体）",
   "Mda.Text.Physics.BepuSignedSpring": "このモデルには剛性が負のばねがあります。可動軸には平衡位置から離れる向きに力が働きます。ジョイントの制限が広い場合や無制限の場合、剛体が大きく移動することがあります。",
   "Mda.Text.Output.Processors.Empty": "利用可能なフレームプロセッサーはありません。"
 }

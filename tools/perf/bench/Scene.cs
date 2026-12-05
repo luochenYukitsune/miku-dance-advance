@@ -31,6 +31,7 @@ sealed class BenchConfig
     public int Width { get; }
     public int Height { get; }
     public string Physics { get; }
+    public bool CoupledSoftBodies { get; }
     public ProjectPhysicsBackend Solver { get; }
     public int Warmup { get; }
     public int Frames { get; }
@@ -82,6 +83,9 @@ sealed class BenchConfig
             throw new ArgumentException($"Unknown --solver {solver}. Available: {string.Join(", ", Enum.GetNames<ProjectPhysicsBackend>())}.");
         Solver = Enum.Parse<ProjectPhysicsBackend>(solver, ignoreCase: true);
         Physics = cli.Optional("physics") ?? "independent";
+        CoupledSoftBodies = cli.Flags.Contains("coupled-soft-bodies");
+        if (CoupledSoftBodies && Physics == "off")
+            throw new ArgumentException("--coupled-soft-bodies requires enabled physics.");
         if (Physics is not ("independent" or "shared" or "off")) throw new ArgumentException($"--physics {Physics}");
         Warmup = cli.Int("warmup", 60); Frames = cli.Int("frames", 300); SerialFrames = cli.Int("serial-frames", 60);
         Seeks = cli.Int("seeks", 3); ExportFrames = cli.Int("export-frames", 60);
@@ -110,7 +114,7 @@ sealed class BenchConfig
         }
     }
 
-    public string Key => $"c{Characters}{(Props > 0 ? $"+p{Props}" : "")}{(PmmControls ? "+pmm" : "")}{(Stage is null ? "" : "+stage")}-gi{(Gi ? "on" : "off")}-{Width}x{Height}-{Physics}";
+    public string Key => $"c{Characters}{(Props > 0 ? $"+p{Props}" : "")}{(PmmControls ? "+pmm" : "")}{(Stage is null ? "" : "+stage")}-gi{(Gi ? "on" : "off")}-{Width}x{Height}-{Physics}{(CoupledSoftBodies ? "-coupled" : "")}";
     public RayGiOptions GiOptions => Gi ? new RayGiOptions(LightingMode.HardwareRayTracing, Composition: GiComposition) : RayGiOptions.Off;
     public ViewQualityOptions Quality => new(Gi: GiOptions);
     public object Describe() => new
@@ -119,7 +123,7 @@ sealed class BenchConfig
         propModel = PropModel, props = Props, pmmControls = PmmControls,
         stage = Stage, vmds = Vmds, vmd = Vmds.Count > 0 ? Vmds[0] : null, gi = Gi, giMode = GiOptions.Mode.ToString(), giStrength = GiOptions.Strength,
         giSamplesPerPixel = GiOptions.SamplesPerPixel, giComposition = GiOptions.Composition.ToString(),
-        width = Width, height = Height, physics = Physics, solver = Solver.ToString(), warmup = Warmup, frames = Frames, serialFrames = SerialFrames,
+        width = Width, height = Height, physics = Physics, coupledSoftBodies = CoupledSoftBodies, solver = Solver.ToString(), warmup = Warmup, frames = Frames, serialFrames = SerialFrames,
         seeks = Seeks, exportFrames = ExportFrames, exportStart = ExportStart, exportFps = ExportFps, switches = Switches
     };
 }
@@ -261,7 +265,8 @@ sealed class BenchScene
         float distance = 1.1f * MathF.Max((max.Y - min.Y) / 2 / tan, (max.X - min.X) / 2 / (tan * 16 / 9f)) + (max.Z - min.Z) / 2;
         var interest = (min + max) / 2;
         Camera = SceneMotionAsset.FromMotion(new VmdMotion { CameraKeyframes = [new() { Distance = -distance, Interest = interest, ViewAngle = 30 }] }, "bench-camera.vmd");
-        settings = new ProjectPhysicsSettings { Backend = config.Solver, SharedWorld = config.Physics == "shared" };
+        settings = new ProjectPhysicsSettings { Backend = config.Solver, SharedWorld = config.Physics == "shared",
+            CoupledSoftBodies = config.CoupledSoftBodies };
     }
 
     /// <summary>Deterministic dance-like loop on standard MMD bones (plus the most-weighted bone and two common morphs),
@@ -362,10 +367,10 @@ sealed class BenchScene
         }
         var session = new SceneAnimationSession(Objects, Motions, item => RecordSolver(physics.CreateIndependent(settings, item)),
             sceneMotion: Camera, sharedPhysicsFactory: settings.SharedWorld ? () => RecordSolver(physics.CreateShared(settings)) : null,
-            softPhysicsFactory: item => physics.CreateSoftBody(settings, item),
+            softPhysicsFactory: settings.CoupledSoftBodies ? null : item => physics.CreateSoftBody(settings, item),
             sharedWorldGravity: settings.SharedWorld ? settings.Gravity : null,
             outsideParents: OutsideParents.Count > 0 ? OutsideParents : null,
-            pmmControls: PmmControls);
+            pmmControls: PmmControls, coupledSoftBodies: settings.CoupledSoftBodies);
         try
         {
             if (DeferVertexSkinningToRenderer is { } defer && DeferSkinningProperty is { CanWrite: true } prop)
