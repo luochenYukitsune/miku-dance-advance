@@ -994,6 +994,96 @@ public sealed class EditorMaterialReloadTests : IAsyncDisposable
     }
 
     [Fact]
+    public async Task ClassicMixedLocalAndSkippedPortableAccessoryPreservesFrozenPortableTexturesAndReSaves()
+    {
+        string directory = CreateTempDirectory("classic-pmc-mixed-acc");
+        try
+        {
+            string pmxPath = Path.Combine(directory, "actor.pmx");
+            var model = ClassicModel();
+            File.WriteAllBytes(pmxPath, PmxWriter.ToBytes(model));
+            File.WriteAllBytes(Path.Combine(directory, "diffuse.bmp"), Bmp24(1, 2, 10));
+            File.WriteAllBytes(Path.Combine(directory, "authored.bmp"), Bmp24(1, 2, 20));
+
+            string acc1Dir = Path.Combine(directory, "acc1");
+            string acc2Dir = Path.Combine(directory, "acc2");
+            Directory.CreateDirectory(acc1Dir);
+            Directory.CreateDirectory(acc2Dir);
+            string acc1Tex = Path.Combine(acc1Dir, "tex1.bmp");
+            string acc2Tex = Path.Combine(acc2Dir, "tex2.bmp");
+            File.WriteAllBytes(acc1Tex, Bmp24(1, 2, 41));
+            File.WriteAllBytes(acc2Tex, Bmp24(1, 2, 82));
+
+            string acc1Path = Path.Combine(acc1Dir, "part1.x");
+            string acc2Path = Path.Combine(acc2Dir, "part2.x");
+            File.WriteAllBytes(acc1Path, Encoding.ASCII.GetBytes(
+                "xof 0303txt 0032\nMesh { 3; 0;0;0;, 1;0;0;, 0;1;0;; 1; 3;0,1,2;; MeshMaterialList { 1; 1; 0;; Material { 1;1;1;1;; 1; 0;0;0;; 0;0;0;; TextureFilename { \"tex1.bmp\"; } } } }"));
+            File.WriteAllBytes(acc2Path, Encoding.ASCII.GetBytes(
+                "xof 0303txt 0032\nMesh { 3; 0;0;0;, 1;0;0;, 0;1;0;; 1; 3;0,1,2;; MeshMaterialList { 1; 1; 0;; Material { 1;1;1;1;; 1; 0;0;0;; 0;0;0;; TextureFilename { \"tex2.bmp\"; } } } }"));
+
+            var composition = new SceneCompositionEditor();
+            var asset = LoadClassicAsset(pmxPath, Token);
+            Guid actorId = composition.Add("actor", pmxPath, ModelRole.Character, asset.Source).Id;
+            var seed = EditorClassicToonPackage.ReadPackage(new ClassicSeedResources(actorId, Bmp24(1, 2, 20)), Token)!;
+            asset = seed.Apply(actorId, asset, pmxPath, Token);
+            composition.ReplaceMaterialSource(actorId, asset.Source);
+            var motion = SceneMotionAsset.FromMotion(new VmdMotion { ModelName = asset.Model.Name }, "motion.vmd");
+            var acc1 = new SceneProjectAccessory(Guid.NewGuid(), PreparedPmmAccessory.FromOriginalBytes(1, acc1Path, File.ReadAllBytes(acc1Path), unitScale: 1f, cancellationToken: Token));
+            var acc2 = new SceneProjectAccessory(Guid.NewGuid(), PreparedPmmAccessory.FromOriginalBytes(2, acc2Path, File.ReadAllBytes(acc2Path), unitScale: 1f, cancellationToken: Token));
+            var pmmDoc = AccessoryPmmDocument(model, acc1Path, acc2Path);
+            var controls = ScenePmmControlState.Create(pmmDoc, [new(actorId, 0, asset.Model)]);
+
+            using var sessionObj = new SceneProjectSession(composition, new(),
+                [new(actorId, asset.Model, motion.Motion, PhysicsEnabled: false, Asset: motion)],
+                new NoPhysics(), pmmControls: controls, accessories: [acc1, acc2], cancellationToken: Token);
+            var accState = D3D9ClassicAccessoryAssets.Capture([acc1, acc2], (bytes, tok) => EditorTextureLoader.Decode(bytes, tok, Token), cancellationToken: Token);
+
+            string[] runtimePaths = ["Mmd.Modern.D3D9.Compatibility.dll", "d3dx9_43.dll", "d3dcompiler_43.dll"];
+            foreach (string name in runtimePaths)
+                File.WriteAllBytes(Path.Combine(directory, name), [1]);
+            var engine = new EditorClassicRenderEngine(
+                new(Path.Combine(directory, runtimePaths[0]), Path.Combine(directory, runtimePaths[1]), Path.Combine(directory, runtimePaths[2])),
+                directory,
+                CreateTestToonResources(directory, Bmp24(1, 2, 20)));
+            var emm = EmmReader.Read(Encoding.ASCII.GetBytes("[Info]\nVersion=3\n[Object]\n[Effect]\nDefault=none\n"));
+            var plan = EmmImportPlan.Create(emm, Path.Combine(directory, "project.emm"),
+                [new EmmObjectBinding(actorId, true, pmxPath, 0), new EmmObjectBinding(acc1.ObjectId, false, acc1Path, 1), new EmmObjectBinding(acc2.ObjectId, false, acc2Path, 2)], directory);
+            var effects = D3D9ClassicEffectsPreparation.Capture(plan, _ => null, new FixtureInspector(), cancellationToken: Token).Preparation!;
+
+            string pmcPath = Path.Combine(directory, "mixed.pmc");
+            var options = effects.CreateSaveOptions(sessionObj, cancellationToken: Token);
+            options = D3D9ClassicAccessoryAssets.CreateSaveOptions(sessionObj, accState, options);
+            options = seed.CreateSaveOptions(sessionObj, options with { CacheDirectory = Path.Combine(directory, "save-cache") }, Token);
+            D3D9ClassicProjectStore.Save(pmcPath, sessionObj, options, Token);
+
+            // Remove acc2's entire original directory BEFORE opening .pmc (portable missing acc2, local acc1)
+            Directory.Delete(acc2Dir, true);
+
+            using var workspace = new EditorProjectWorkspace(engine) { PackageCacheDirectory = Path.Combine(directory, "open-cache") };
+            workspace.Open(pmcPath, Token);
+            File.WriteAllBytes(acc1Tex, Bmp24(1, 2, 211));
+
+            var reload = await workspace.ReloadAllMaterialsAsync(Token);
+            Assert.Equal(1, reload.ReloadedAccessoryCount);
+            var state = Assert.IsType<EditorClassicDocumentState>(workspace.ProjectMetadata);
+            Assert.Equal((byte)211, state.AccessoryAssets!.AccessoryTextures[acc1.ObjectId]["tex1.bmp"].Rgba[0]);
+            Assert.Equal((byte)82, state.AccessoryAssets.AccessoryTextures[acc2.ObjectId]["tex2.bmp"].Rgba[0]);
+
+            string resavePmc = Path.Combine(directory, "mixed-resaved.pmc");
+            workspace.Save(resavePmc, Token);
+            using var reopened = new EditorProjectWorkspace(engine) { PackageCacheDirectory = Path.Combine(directory, "reopen-cache") };
+            reopened.Open(resavePmc, Token);
+            var reopenedState = Assert.IsType<EditorClassicDocumentState>(reopened.ProjectMetadata);
+            Assert.Equal((byte)211, reopenedState.AccessoryAssets!.AccessoryTextures[acc1.ObjectId]["tex1.bmp"].Rgba[0]);
+            Assert.Equal((byte)82, reopenedState.AccessoryAssets.AccessoryTextures[acc2.ObjectId]["tex2.bmp"].Rgba[0]);
+        }
+        finally
+        {
+            Directory.Delete(directory, true);
+        }
+    }
+
+    [Fact]
     public async Task ModernReloadResolvesNormalizedRelativeTokensEnforces4096BudgetAndStaleGuards()
     {
         string directory = CreateTempDirectory("modern-guards");

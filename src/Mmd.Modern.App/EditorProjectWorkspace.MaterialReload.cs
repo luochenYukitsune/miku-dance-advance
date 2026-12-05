@@ -236,7 +236,7 @@ public sealed partial class EditorProjectWorkspace
                     if (presentIds.Count > 0)
                     {
                         reloadedIds = presentIds;
-                        var rebuilt = new SceneProjectAccessory[accessories.Length];
+                        var reloadedList = new List<SceneProjectAccessory>(presentIds.Count);
                         for (int i = 0; i < accessories.Length; i++)
                         {
                             token.ThrowIfCancellationRequested();
@@ -244,7 +244,6 @@ public sealed partial class EditorProjectWorkspace
                             if (!presentIds.Contains(current.ObjectId)
                                 || current.Asset.SourceSnapshot is not { } snap)
                             {
-                                rebuilt[i] = current;
                                 continue;
                             }
 
@@ -261,11 +260,12 @@ public sealed partial class EditorProjectWorkspace
                                 diagnostics: current.Asset.Diagnostics,
                                 cancellationToken: token);
                             ValidateAccessoryGeometryCompatible(Path.GetFileName(origPath), current.Asset, prepared);
-                            rebuilt[i] = new SceneProjectAccessory(current.ObjectId, prepared);
+                            reloadedList.Add(new SceneProjectAccessory(current.ObjectId, prepared));
                         }
 
-                        nextAccessoryAssets = D3D9ClassicAccessoryAssets.Capture(
-                            rebuilt,
+                        nextAccessoryAssets = D3D9ClassicAccessoryAssets.CaptureIncremental(
+                            classicState.AccessoryAssets,
+                            reloadedList,
                             (bytes, authoredToken) => EditorTextureLoader.Decode(bytes, authoredToken, token),
                             packageLimits,
                             token);
@@ -386,7 +386,7 @@ public sealed partial class EditorProjectWorkspace
             editGate.Release();
         }
 
-        int reloadedAccessoryCount = reloadedAccessories?.Length ?? 0;
+        int reloadedAccessoryCount = reloadedAccessoryIds?.Count ?? 0;
         return new EditorMaterialReloadResult(
             preparedModels.Count,
             reloadedAccessoryCount,
