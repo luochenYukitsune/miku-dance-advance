@@ -135,7 +135,8 @@ public sealed partial class MmdBepuPhysicsBackend
                 var outwards = sideSign * (hitCross / hitLength);
                 var orientation = Quaternion.Slerp(slot.PreviousSoftPose.Orientation, pose.Orientation, ft);
                 var shape = slot.Definition;
-                var axis = Vector3.Abs(Vector3.Transform(outwards, Quaternion.Conjugate(orientation)));
+                var localOutwards = Vector3.Transform(outwards, Quaternion.Conjugate(orientation));
+                var axis = Vector3.Abs(localOutwards);
                 float radius = shape.Shape switch
                 {
                     PhysicsShapeKind.Sphere => shape.Size.X,
@@ -148,7 +149,20 @@ public sealed partial class MmdBepuPhysicsBackend
                 // letting a rotating face clamp a genuine crossing to zero response.
                 float depth = radius + margin + Math.Max(0, -endSigned);
                 var snapped = SnapWeights(weights);
-                var rigidOffset = Vector3.Transform(Vector3.Transform(hit - center, Quaternion.Conjugate(orientation)), pose.Orientation);
+                var rigidOffset = shape.Shape switch
+                {
+                    PhysicsShapeKind.Sphere => -outwards * shape.Size.X,
+                    PhysicsShapeKind.Capsule when shape.Size.Y <= 0 => -outwards * shape.Size.X,
+                    PhysicsShapeKind.Capsule => Vector3.Transform(
+                        -localOutwards * shape.Size.X + new Vector3(0, axis.Y > 1e-6f ? (localOutwards.Y > 0 ? -.5f * shape.Size.Y : .5f * shape.Size.Y) : 0, 0),
+                        pose.Orientation),
+                    _ => Vector3.Transform(
+                        new Vector3(
+                            axis.X > 1e-6f ? (localOutwards.X > 0 ? -shape.Size.X : shape.Size.X) : 0,
+                            axis.Y > 1e-6f ? (localOutwards.Y > 0 ? -shape.Size.Y : shape.Size.Y) : 0,
+                            axis.Z > 1e-6f ? (localOutwards.Z > 0 ? -shape.Size.Z : shape.Size.Z) : 0),
+                        pose.Orientation)
+                };
                 candidate = new(-outwards, rigidOffset, snapped, depth);
                 return HasEffectiveInverseMass(m, frozen, dt, slot, body, new(iaNode, ibNode, icNode, snapped), candidate);
             }

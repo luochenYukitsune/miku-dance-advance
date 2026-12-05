@@ -590,4 +590,36 @@ public sealed class ManagedCoupledImpulseTests
         float diff = Vector3.Distance(binding.Sample()[0].Positions[2], silent.Sample()[0].Positions[2]);
         Assert.True(diff > .02f, $"SweptFace aborted on zero-mass root at t=0.25 instead of handling t=0.75; diff={diff}.");
     }
+
+    [Fact]
+    public void SweptSphereWithFrictionAcquiresRollingTorque()
+    {
+        (Matrix4x4 AfterHit, Matrix4x4 Integrated) StepDiagonal(float friction)
+        {
+            var sphere = Rigid(new(0, 1, 0), mask: ushort.MaxValue, size: new(.1f)) with { Friction = friction };
+            using var owner = Owner(sphere);
+            using var binding = owner.CreateSoftBodyBinding([]);
+            var settings = Soft(mask: ushort.MaxValue);
+            var config = settings.Config.ToArray();
+            config[6] = friction;
+            var cloth = new SoftBodyDefinition("floor", SoftBodyShape.TriMesh, [0, 1, 2], Face, [0, 1, 2], [], [],
+                settings with { Config = config });
+            binding.Initialize([cloth], Face);
+            binding.SetFrozen(true);
+
+            owner.ApplyImpulse(0, new(12, -240, 0), Vector3.Zero);
+            owner.Step(Dt);
+            var afterHit = owner.GetBodyWorldTransform(0);
+            owner.Step(Dt);
+            return (afterHit, owner.GetBodyWorldTransform(0));
+        }
+
+        var (afterHit, pose) = StepDiagonal(1);
+        var (_, controlPose) = StepDiagonal(0);
+        float spinZ = MathF.Atan2(pose.M12, pose.M11);
+        Assert.True(afterHit.Translation.Y > 0, $"Sphere crossed frozen floor to Y={afterHit.Translation.Y}.");
+        Assert.True(spinZ < -.01f, $"Frictional swept hit failed to acquire negative Z rolling spin: spinZ={spinZ}.");
+        Assert.True(pose.Translation.X < controlPose.Translation.X - .01f,
+            $"Frictional swept hit did not slow horizontal travel: X={pose.Translation.X}, controlX={controlPose.Translation.X}.");
+    }
 }
