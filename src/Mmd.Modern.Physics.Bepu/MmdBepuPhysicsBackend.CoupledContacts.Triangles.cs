@@ -67,7 +67,7 @@ public sealed partial class MmdBepuPhysicsBackend
                 Vector3Wide.ReadFirst(normal, out var triangleToRigid);
                 var contact = pose.Position + sum / count;
                 var point = SoftBodySurface.ClosestPoint(contact, a, b, c, out var weights);
-                patch = new(-triangleToRigid, point, weights, deepest + margin);
+                patch = new(-triangleToRigid, point - pose.Position, weights, deepest + margin);
                 return true;
             }
             if (body.Shape == PhysicsShapeKind.Sphere || (body.Shape == PhysicsShapeKind.Capsule && body.Size.Y == 0))
@@ -78,14 +78,15 @@ public sealed partial class MmdBepuPhysicsBackend
                     var faceNormal = Vector3.Normalize(Vector3.Cross(ab, ac));
                     float previousSide = Vector3.Dot(previousPosition - a, faceNormal);
                     var outwards = MathF.Abs(previousSide) > 1e-7f ? MathF.Sign(previousSide) * faceNormal : faceNormal;
-                    patch = new(-outwards, point, weights, body.Size.X + margin);
+                    patch = new(-outwards, point - pose.Position, weights, body.Size.X + margin);
                     return true;
                 }
             }
             return false;
         }
 
-        private static bool SweptFace(BodySlot slot, RigidPose pose, Vector3 a, Vector3 b, Vector3 c,
+        private static bool SweptFace(SoftBodyMesh m, bool frozen, float dt, BodySlot slot, BodyReference body, RigidPose pose,
+            int iaNode, int ibNode, int icNode, Vector3 a, Vector3 b, Vector3 c,
             Vector3 oldA, Vector3 oldB, Vector3 oldC, float margin, out Patch patch)
         {
             patch = default;
@@ -146,8 +147,10 @@ public sealed partial class MmdBepuPhysicsBackend
                 // Retain any post-crossing excursion on the far side (exact for stationary triangles) without
                 // letting a rotating face clamp a genuine crossing to zero response.
                 float depth = radius + margin + Math.Max(0, -endSigned);
-                candidate = new(-outwards, hit, weights, depth);
-                return true;
+                var snapped = SnapWeights(weights);
+                var rigidOffset = Vector3.Transform(Vector3.Transform(hit - center, Quaternion.Conjugate(orientation)), pose.Orientation);
+                candidate = new(-outwards, rigidOffset, snapped, depth);
+                return HasEffectiveInverseMass(m, frozen, dt, slot, body, new(iaNode, ibNode, icNode, snapped), candidate);
             }
 
             double scale = Math.Abs(c0) + Math.Abs(c1) + Math.Abs(c2) + Math.Abs(c3);

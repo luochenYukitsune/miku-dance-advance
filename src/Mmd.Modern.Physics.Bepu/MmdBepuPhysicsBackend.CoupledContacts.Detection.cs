@@ -7,7 +7,7 @@ public sealed partial class MmdBepuPhysicsBackend
 {
     private sealed partial class CoupledSoftBoundary
     {
-        private readonly record struct Patch(Vector3 Normal, Vector3 Point, Vector3 Weights, float Depth);
+        private readonly record struct Patch(Vector3 Normal, Vector3 RigidOffset, Vector3 Weights, float Depth);
 
         internal void BeginSubstep() => Array.Clear(driftVelocity);
 
@@ -29,10 +29,13 @@ public sealed partial class MmdBepuPhysicsBackend
             _ => body.Size.Length()
         };
 
-        private void NodeContacts(SoftBodyMesh m, float dt, bool frozen, bool afterStep, bool velocity, float velocityFactor = 0)
+        private void NodeContacts(SoftBodyMesh m, float dt, bool frozen, bool afterStep, bool velocity,
+            float velocityFactor = 0, float rigidVelocityFactor = 0, bool driftPass = false)
         {
             const float tolerance = 1e-5f;
             float margin = m.Settings.Margin;
+            bool allowEmbedded = !velocity && !frozen && (m.Settings.Flags & 2) == 0 && (!afterStep || m.Settings.Iterations[1] == 0)
+                && (!driftPass || m.Settings.Iterations[1] == 0);
             if (!frozen && groundY is float floor)
             {
                 var coefficients = Coefficients(true);
@@ -41,10 +44,9 @@ public sealed partial class MmdBepuPhysicsBackend
                     float distance = SoftBodyBoundaryGeometry.StageDistance(m.Positions[i], floor, out var normal);
                     float depth = margin - distance;
                     if (depth < (velocity ? -tolerance : 0)) continue;
-                    bool embedded = !velocity && !frozen && (m.Settings.Flags & 2) == 0 && (!afterStep || m.Settings.Iterations[1] == 0)
-                        && SoftBodyBoundaryGeometry.StageDistance(m.Previous[i], floor, out _) < margin;
+                    bool embedded = allowEmbedded && SoftBodyBoundaryGeometry.StageDistance(m.Previous[i], floor, out _) < margin;
                     Resolve(m, Particle.Node(i), default, normal, depth, material.Friction * ContactMaterial.Ground.Friction,
-                        coefficients.Hardness, coefficients.Split, dt, velocityFactor, false, afterStep, velocity, embedded);
+                        coefficients.Hardness, coefficients.Split, dt, velocityFactor, rigidVelocityFactor, false, afterStep, driftPass, velocity, embedded);
                 }
             }
             foreach (var entry in world.BodyHandles)
@@ -68,10 +70,10 @@ public sealed partial class MmdBepuPhysicsBackend
                     if (depth < (velocity ? -tolerance : 0)) continue;
                     var normal = Vector3.Transform(localNormal, pose.Orientation);
                     var rigid = new PointMass(body, slot, p - normal * distance - pose.Position, dt);
-                    bool embedded = !velocity && !frozen && (m.Settings.Flags & 2) == 0 && (!afterStep || m.Settings.Iterations[1] == 0)
-                        && SoftBodyBoundaryGeometry.SignedDistance(d.Shape, d.Size, ToLocal(slot.PreviousSoftPose, m.Previous[i]), out _) < margin;
+                    bool embedded = allowEmbedded && SoftBodyBoundaryGeometry.SignedDistance(d.Shape, d.Size,
+                        ToLocal(slot.PreviousSoftPose, m.Previous[i]), out _) < margin;
                     Resolve(m, Particle.Node(i), rigid, normal, depth, friction, coefficients.Hardness, coefficients.Split,
-                        dt, velocityFactor, frozen, afterStep, velocity, embedded);
+                        dt, velocityFactor, rigidVelocityFactor, frozen, afterStep, driftPass, velocity, embedded);
                 }
             }
         }
@@ -110,16 +112,13 @@ public sealed partial class MmdBepuPhysicsBackend
                             Vector3.Max(a, m.Previous[ia]), Vector3.Max(b, m.Previous[ib]), Vector3.Max(c, m.Previous[ic]),
                             slot.PreviousSoftPose.Position, pose.Position, bound)) continue;
                     if (anchored.Contains((ia, slot)) && anchored.Contains((ib, slot)) && anchored.Contains((ic, slot))) continue;
-                    bool swept = SweptFace(slot, pose, a, b, c, m.Previous[ia], m.Previous[ib], m.Previous[ic], margin, out var patch);
-                    if (swept) patch = patch with { Weights = SnapWeights(patch.Weights) };
-                    var faceParticle = new Particle(ia, ib, ic, patch.Weights);
-                    if (swept && !HasEffectiveInverseMass(m, frozen, dt, slot, body, faceParticle, patch))
-                        swept = false;
+                    bool swept = SweptFace(m, frozen, dt, slot, body, pose, ia, ib, ic, a, b, c,
+                        m.Previous[ia], m.Previous[ib], m.Previous[ic], margin, out var patch);
                     if (!swept && !TriangleContact(slot.Definition, pose, slot.PreviousSoftPose.Position, a, b, c, margin, out patch)) continue;
                     // Endpoints are already covered by the node pass for discrete contacts.
                     // Keep swept vertex hits because end-of-step node checks miss pass-throughs.
                     if (!swept && (patch.Weights.X >= 1 || patch.Weights.Y >= 1 || patch.Weights.Z >= 1)) continue;
-                    ApplyPatch(m, frozen, dt, slot, body, swept ? faceParticle : new(ia, ib, ic, patch.Weights), patch, friction, coefficients);
+                    ApplyPatch(m, frozen, dt, slot, body, new(ia, ib, ic, patch.Weights), patch, friction, coefficients);
                 }
             }
         }
@@ -136,14 +135,14 @@ public sealed partial class MmdBepuPhysicsBackend
         private static bool HasEffectiveInverseMass(SoftBodyMesh m, bool frozen, float dt, BodySlot slot,
             BodyReference body, Particle soft, Patch patch)
         {
-            var rigid = new PointMass(body, slot, patch.Point - body.Pose.Position, dt);
+            var rigid = new PointMass(body, slot, patch.RigidOffset, dt);
             return (frozen ? 0 : soft.Inverse(m)) + rigid.Along(patch.Normal) > 0;
         }
 
         private static void ApplyPatch(SoftBodyMesh m, bool frozen, float dt, BodySlot slot, BodyReference body,
             Particle soft, Patch patch, float friction, (float Hardness, float Split) coefficients)
         {
-            var rigid = new PointMass(body, slot, patch.Point - body.Pose.Position, dt);
+            var rigid = new PointMass(body, slot, patch.RigidOffset, dt);
             // Separate velocity impulses from post-step geometric depenetration.
             float ws = frozen ? 0 : soft.Inverse(m);
             double w = ws + rigid.Along(patch.Normal);
@@ -202,7 +201,7 @@ public sealed partial class MmdBepuPhysicsBackend
             float distance = SoftBodyBoundaryGeometry.SignedDistance(d.Shape, d.Size, start + delta * weight, out var n);
             if (distance >= margin) return false;
             var direction = Vector3.Transform(n, pose.Orientation);
-            result = new(direction, Vector3.Lerp(a, b, weight) - direction * distance,
+            result = new(direction, Vector3.Lerp(a, b, weight) - direction * distance - pose.Position,
                 new(1 - weight, weight, 0), margin - distance);
             return true;
         }

@@ -316,4 +316,31 @@ public sealed class ManagedSoftBoundaryTests
         coupled.Step(Dt);
         Close(new(0, .1f, 0), binding.Sample()[0].Positions[0]);
     }
+
+    [Fact]
+    public void IndependentNonClusterEmbeddedNodePreservesSeparatingVelocityWithoutRestingBounce()
+    {
+        var config = Settings(hardness: 1, iterations: 1).Config.ToArray();
+        config[1] = 0f;
+        var settings = new SoftBodySettings { Margin = .05f, Config = config, Stiffness = [0, 0, 0], Iterations = [0, 1, 0, 0] };
+        Vector3[] rest = [new(0, .04f, 0), new(1, .04f, 0)];
+        var rope = new SoftBodyDefinition("embedded-indep", SoftBodyShape.Rope, [0, 1], rest, [], [], [], settings);
+
+        using var rising = new MmdBepuSoftBodyBackend(new Vector3(0, 120, 0), groundY: 0);
+        rising.Initialize([rope], []);
+        rising.Reset(rest, []);
+        rising.Step(Dt, rest, []);
+        Close(new(0, .05f, 0), rising.Sample()[0].Positions[0]);
+        rising.Step(Dt, rest, []);
+        Assert.True(rising.Sample()[0].Positions[0].Y > .05f + 1.5f * Dt,
+            $"Expected preserved + accelerating separating motion, got Y={rising.Sample()[0].Positions[0].Y}.");
+
+        using var resting = new MmdBepuSoftBodyBackend(Vector3.Zero, groundY: 0);
+        resting.Initialize([rope], []);
+        resting.Reset(rest, []);
+        resting.Step(Dt, rest, []);
+        Close(new(0, .05f, 0), resting.Sample()[0].Positions[0]);
+        resting.Step(Dt, rest, []);
+        Close(new(0, .05f, 0), resting.Sample()[0].Positions[0]);
+    }
 }

@@ -498,4 +498,96 @@ public sealed class ManagedCoupledImpulseTests
         float diff = Vector3.Distance(owner.GetBodyWorldTransform(0).Translation, control.GetBodyWorldTransform(0).Translation);
         Assert.True(diff > .01f, $"Rotating swept crossing produced no response; diff={diff}.");
     }
+
+    [Fact]
+    public void DriftOnlyAnchorConservesLinearMomentumAcrossSoftAndRigid()
+    {
+        var body = Rigid(Vector3.Zero, mass: 1);
+        var definition = new CharacterPhysicsDefinition([], [body], []);
+        using var owner = new MmdBepuPhysicsBackend(Vector3.Zero, groundY: null, coupledSoftBodies: true);
+        owner.Initialize(definition, definition.BodyRestWorldTransforms.ToArray());
+        using var binding = owner.CreateSoftBodyBinding([0]);
+        var config = Soft().Config.ToArray();
+        config[0] = 1f; config[1] = 0f; config[11] = 1f;
+        Vector3[] rest = [Vector3.Zero, 10 * Vector3.UnitY];
+        var rope = new SoftBodyDefinition("drift-anchor", SoftBodyShape.Rope, [0, 1], rest, [], [],
+            [new SoftBodyAnchor(0, 0)], new()
+            {
+                Mass = 2,
+                Margin = .01f,
+                CollisionMask = 0,
+                Config = config,
+                Stiffness = [0, 0, 0],
+                Iterations = [0, 0, 1, 0]
+            });
+        binding.Initialize([rope], rest);
+        owner.ApplyImpulse(0, 2 * Vector3.UnitX, Vector3.Zero);
+
+        owner.Step(Dt);
+        float x1 = owner.GetBodyWorldTransform(0).Translation.X;
+        float sx1 = binding.Sample()[0].Positions[0].X;
+        owner.Step(Dt);
+        float rigidSpeed = (owner.GetBodyWorldTransform(0).Translation.X - x1) / Dt;
+        float softSpeed = (binding.Sample()[0].Positions[0].X - sx1) / Dt;
+        Assert.InRange(MathF.Abs(rigidSpeed - 1f), 0, 1e-4f);
+        Assert.InRange(MathF.Abs(softSpeed - 1f), 0, 1e-4f);
+        Assert.InRange(MathF.Abs(rigidSpeed + softSpeed - 2f), 0, 1e-4f);
+    }
+
+    [Fact]
+    public void SweptSphereCrossingFrozenFaceAcquiresZeroSpuriousTorque()
+    {
+        var sphere = Rigid(new(0, 1, 0), mask: ushort.MaxValue, size: new(.1f)) with { Friction = 0 };
+        using var owner = Owner(sphere);
+        using var binding = owner.CreateSoftBodyBinding([]);
+        var settings = Soft(mask: ushort.MaxValue);
+        var zeroFriction = settings.Config.ToArray();
+        zeroFriction[6] = 0;
+        var cloth = new SoftBodyDefinition("floor", SoftBodyShape.TriMesh, [0, 1, 2], Face, [0, 1, 2], [], [],
+            settings with { Config = zeroFriction });
+        binding.Initialize([cloth], Face);
+        binding.SetFrozen(true);
+
+        owner.ApplyImpulse(0, new(120, -240, 0), Vector3.Zero);
+        owner.Step(Dt);
+        var pose = owner.GetBodyWorldTransform(0);
+        Assert.True(pose.Translation.Y > 0, $"Sphere crossed frozen floor to Y={pose.Translation.Y}.");
+        Assert.True(MathF.Abs(pose.M12) < 1e-5f && MathF.Abs(pose.M13) < 1e-5f && MathF.Abs(pose.M23) < 1e-5f,
+            $"Frictionless swept hit generated spurious rotation: M12={pose.M12}, M13={pose.M13}, M23={pose.M23}.");
+    }
+
+    [Fact]
+    public void SweptFaceContinuesToLaterValidRootAfterZeroMassPinnedEdgeRoot()
+    {
+        var bodies = new[]
+        {
+            Rigid(new(.25f, -.1875f, -.25f), mode: PhysicsBodyMode.Kinematic, mask: ushort.MaxValue, size: new(.05f)),
+            Rigid(new(0, 0, 1), mode: PhysicsBodyMode.Kinematic, size: new(.01f))
+        };
+        var definition = new CharacterPhysicsDefinition([], bodies, []);
+        Vector3[] tri = [Vector3.Zero, Vector3.UnitX, Vector3.UnitZ];
+        var settings = Soft(mask: ushort.MaxValue) with { Margin = .01f };
+
+        using var owner = new MmdBepuPhysicsBackend(Vector3.Zero, groundY: null, coupledSoftBodies: true);
+        owner.Initialize(definition, definition.BodyRestWorldTransforms.ToArray());
+        using var binding = owner.CreateSoftBodyBinding([1]);
+        binding.Initialize([new("multi-root", SoftBodyShape.TriMesh, [0, 1, 2], tri, [0, 1, 2],
+            [0, 1], [new SoftBodyAnchor(0, 2)], settings)], tri);
+
+        using var control = new MmdBepuPhysicsBackend(Vector3.Zero, groundY: null, coupledSoftBodies: true);
+        control.Initialize(definition, definition.BodyRestWorldTransforms.ToArray());
+        using var silent = control.CreateSoftBodyBinding([1]);
+        silent.Initialize([new("multi-root", SoftBodyShape.TriMesh, [0, 1, 2], tri, [0, 1, 2],
+            [0, 1], [new SoftBodyAnchor(0, 2)], settings with { CollisionMask = 0 })], tri);
+
+        owner.SetKinematicTarget(0, Matrix4x4.CreateTranslation(.25f, .5625f, .75f), Dt);
+        control.SetKinematicTarget(0, Matrix4x4.CreateTranslation(.25f, .5625f, .75f), Dt);
+        owner.SetKinematicTarget(1, Matrix4x4.CreateTranslation(0, 1, 1), Dt);
+        control.SetKinematicTarget(1, Matrix4x4.CreateTranslation(0, 1, 1), Dt);
+        owner.Step(Dt);
+        control.Step(Dt);
+
+        float diff = Vector3.Distance(binding.Sample()[0].Positions[2], silent.Sample()[0].Positions[2]);
+        Assert.True(diff > .02f, $"SweptFace aborted on zero-mass root at t=0.25 instead of handling t=0.75; diff={diff}.");
+    }
 }

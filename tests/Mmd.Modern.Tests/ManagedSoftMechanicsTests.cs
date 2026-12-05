@@ -242,6 +242,13 @@ public sealed class ManagedSoftMechanicsTests
         backend.Step(Dt, lowered, []);
         var y = backend.Sample()[0].Positions[1].Y;
         Assert.True(y >= .09999f, $"Drift iteration pulled node below floor margin to Y={y}.");
+        // Verify post-drift normal velocity directly on SoftBodyMesh + SoftBodyBoundary (must be ~0, neither downward nor upward).
+        var component = SoftBodyComponent.Build([rope])[0];
+        var mesh = new SoftBodyMesh(component, rest);
+        var boundary = new SoftBodyBoundary(component, mesh, [], [], groundY: 0);
+        mesh.Step(Dt, Vector3.Zero, lowered, boundary);
+        Assert.True(mesh.Positions[1].Y >= .09999f, $"Direct boundary drift pulled node below floor margin to Y={mesh.Positions[1].Y}.");
+        Assert.InRange(mesh.Velocities[1].Y, -1e-5f, 1e-5f);
     }
 
     [Fact]

@@ -98,16 +98,17 @@ public sealed partial class MmdBepuPhysicsBackend
         public void Project(SoftBodyMesh mesh, float dt)
         {
             foreach (var anchor in anchors)
-                if (!anchor.Body.HasSoftNearThisStep) SolveAnchor(anchor, dt, velocity: false);
+                if (!anchor.Body.HasSoftNearThisStep) SolveAnchor(anchor, dt, velocity: false, rigidVelocityScale: 1f / dt);
             float velocityFactor = 1f - Math.Clamp(mesh.Settings.Config[1], 0, 1);
-            NodeContacts(mesh, dt, frozen: false, afterStep: false, velocity: false, velocityFactor);
+            NodeContacts(mesh, dt, frozen: false, afterStep: false, velocity: false, velocityFactor, rigidVelocityFactor: 1f);
         }
 
         public void ProjectDrift(SoftBodyMesh mesh, float dt)
         {
+            float driftScale = mesh.Settings.Config[0];
             foreach (var anchor in anchors)
-                if (!anchor.Body.HasSoftNearThisStep) SolveAnchor(anchor, dt, velocity: false, afterStep: true);
-            NodeContacts(mesh, dt, frozen: false, afterStep: true, velocity: false, velocityFactor: mesh.Settings.Config[0]);
+                if (!anchor.Body.HasSoftNearThisStep) SolveAnchor(anchor, dt, velocity: false, rigidVelocityScale: driftScale / dt);
+            NodeContacts(mesh, dt, frozen: false, afterStep: false, velocity: false, velocityFactor: driftScale, rigidVelocityFactor: driftScale, driftPass: true);
         }
 
         public void Finish(SoftBodyMesh mesh, float dt)
@@ -120,10 +121,10 @@ public sealed partial class MmdBepuPhysicsBackend
             if (mesh.Settings.Iterations[1] == 0 && mesh.Settings.Iterations[2] == 0) return;
             foreach (var anchor in anchors)
                 if (!anchor.Body.HasSoftNearThisStep) SolveAnchor(anchor, dt, velocity: true);
-            NodeContacts(mesh, dt, frozen: false, afterStep: false, velocity: true, velocityFactor: 0);
+            NodeContacts(mesh, dt, frozen: false, afterStep: false, velocity: true);
         }
 
-        private void SolveAnchor(Anchor anchor, float dt, bool velocity, bool afterStep = false)
+        private void SolveAnchor(Anchor anchor, float dt, bool velocity, float rigidVelocityScale = 0)
         {
             float hardness = Math.Clamp(mesh.Settings.Config[11], 0, 1);
             if (hardness == 0) return;
@@ -143,7 +144,7 @@ public sealed partial class MmdBepuPhysicsBackend
             else
             {
                 particle.Add(mesh.Positions, mesh, impulse);
-                rigid.Move(-impulse, afterStep ? 0 : 1f / dt);
+                rigid.Move(-impulse, rigidVelocityScale);
             }
         }
 
@@ -246,7 +247,8 @@ public sealed partial class MmdBepuPhysicsBackend
         }
 
         private void Resolve(SoftBodyMesh m, Particle soft, PointMass rigid, Vector3 normal, float depth,
-            float friction, float hardness, float split, float dt, float velocityFactor, bool frozen, bool afterStep, bool velocity, bool embedded)
+            float friction, float hardness, float split, float dt, float velocityFactor, float rigidVelocityFactor,
+            bool frozen, bool afterStep, bool driftPass, bool velocity, bool embedded)
         {
             double w = (frozen ? 0 : soft.Inverse(m)) + rigid.Along(normal);
             if (!(w > 0) || hardness <= 0) return;
@@ -272,7 +274,7 @@ public sealed partial class MmdBepuPhysicsBackend
             {
                 float lambda = (float)(depth / w) * hardness;
                 var impulse = normal * lambda;
-                if (!afterStep && friction > 0)
+                if (!afterStep && !driftPass && friction > 0)
                 {
                     var displacement = soft.Get(m.Positions) - soft.Get(m.Previous) - rigid.Motion;
                     var tangent = displacement - normal * Vector3.Dot(displacement, normal);
@@ -293,7 +295,7 @@ public sealed partial class MmdBepuPhysicsBackend
                         else if (embedded) soft.Add(driftVelocity, m, normal * (lambda * velocityFactor / dt));
                     }
                 }
-                rigid.Move(-impulse, afterStep || (split == 0 && embedded) ? 0 : (1 - split) / dt);
+                rigid.Move(-impulse, afterStep || (split == 0 && embedded) ? 0 : (1 - split) * rigidVelocityFactor / dt);
             }
         }
     }
