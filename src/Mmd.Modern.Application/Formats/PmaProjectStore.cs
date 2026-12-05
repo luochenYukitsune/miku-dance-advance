@@ -60,9 +60,14 @@ public static partial class PmaProjectStore
             if (kind == PmaPackageKind.Classic && captured.Retained?.Extensions.ContainsKey(ModernPluginExtensionsName) == true)
             {
                 var (extraKeys, extraPrefixes) = ParseModernPluginExtensions(captured.Retained.Extensions);
-                if (extraKeys.Length > 0 || extraPrefixes.Length > 0)
-                    selection = selection?.WithAdditionalExclusions(extraKeys, extraPrefixes)
-                        ?? new PmaContentSelection(extraKeys, extraPrefixes);
+                string[] excludedKeys = extraKeys.Length == 0
+                    ? [ModernPluginExtensionsName]
+                    : [.. extraKeys, ModernPluginExtensionsName];
+                string[] excludedPrefixes = extraPrefixes.Length == 0
+                    ? [ModernPluginResourcesPrefix]
+                    : [.. extraPrefixes, ModernPluginResourcesPrefix];
+                selection = selection?.WithAdditionalExclusions(excludedKeys, excludedPrefixes)
+                    ?? new PmaContentSelection(excludedKeys, excludedPrefixes);
             }
             if (selection is not null) captured = selection.Project(captured);
             var modelOverrides = options.ModelOverrides.ToDictionary(p => p.Key,

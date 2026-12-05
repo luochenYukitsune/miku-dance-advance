@@ -43,15 +43,28 @@ if (toonIndex >= 0)
     Environment.Exit(Mmd.Modern.Smoke.ToonSmokeCli.Run(args[toonIndex + 1]));
 }
 
-var output = Path.GetFullPath(args.FirstOrDefault(a => !a.StartsWith("--", StringComparison.Ordinal)) ?? "artifacts/gpu");
-Directory.CreateDirectory(output);
 var backendIndex = Array.FindIndex(args, a => a.Equals("--backend", StringComparison.OrdinalIgnoreCase));
-if (backendIndex >= 0 && backendIndex + 1 < args.Length)
+if (backendIndex >= 0)
 {
+    if (backendIndex + 1 >= args.Length || args[backendIndex + 1].StartsWith("--", StringComparison.Ordinal))
+        throw new InvalidOperationException("--backend requires a backend name (d3d12).");
     var requested = args[backendIndex + 1].ToLowerInvariant();
     if (requested is not ("d3d12" or "direct3d12"))
         throw new InvalidOperationException($"Unsupported smoke backend: {requested}");
 }
+string? outputArg = null;
+for (int i = 0; i < args.Length; i++)
+{
+    if (i == backendIndex || (backendIndex >= 0 && i == backendIndex + 1))
+        continue;
+    if (!args[i].StartsWith("--", StringComparison.Ordinal))
+    {
+        outputArg = args[i];
+        break;
+    }
+}
+var output = Path.GetFullPath(outputArg ?? "artifacts/gpu");
+Directory.CreateDirectory(output);
 var fixture = Path.Combine(AppContext.BaseDirectory, "fixtures/humanoid.pmd");
 using var input = File.OpenRead(fixture);
 var model = PmdReader.Read(input);

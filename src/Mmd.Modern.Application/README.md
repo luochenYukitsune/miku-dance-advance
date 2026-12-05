@@ -10,7 +10,7 @@ PortableModelAssets（两Store显式选项、layout v2）、BoneEditingBasis（L
 
 当前 [SceneLightingEditor](SceneLightingEditor.cs) 为光源编辑事务／sidecar，EngineShowcaseController为原创Demo编排；新阶段须按当前验收。测试在 [Application.Tests](../../tests/Mmd.Modern.Application.Tests/Mmd.Modern.Application.Tests.csproj) 与主测试的CharacterPhysicsController／PmmScene／MorphAdapter等。已验PMM与缺口见 [阶段](../../docs/stages/2026-10-19-pmm.md)；完整编辑／撤销、原PMM写回和资产重定位仍未完成。
 
-测试入口：[PmmProjectImportTests](../../tests/Mmd.Modern.Application.Tests/PmmProjectImportTests.cs)、[CharacterPhysicsControllerTests](../../tests/Mmd.Modern.Tests/CharacterPhysicsControllerTests.cs)、[SceneLightingEditorTests](../../tests/Mmd.Modern.Application.Tests/SceneLightingEditorTests.cs)。
+测试入口：[PmmProjectImportTests](../../tests/Mmd.Modern.Application.Tests/PmmProjectImportTests.cs)、[CharacterPhysicsControllerTests](../../tests/Mmd.Modern.Tests/Physics/CharacterPhysicsControllerTests.cs)、[SceneLightingEditorTests](../../tests/Mmd.Modern.Application.Tests/SceneLightingEditorTests.cs)。
 
 [SceneCompositionEditor](SceneCompositionEditor.cs) 管理静态PMX物体的稳定ID、选择、变换和撤销；复用ProjectSceneAssembler组合共享帧，不依赖GUI或D3D12。[场景首版](../../docs/stages/2026-10-20-scene-composition.md)。
 

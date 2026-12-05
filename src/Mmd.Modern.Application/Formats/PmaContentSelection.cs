@@ -139,9 +139,9 @@ public sealed class PmaContentSelection
                 .Concat(second.AllowedExtensionNames.Where(first.IsExtensionWhitelisted))
                 .Distinct(StringComparer.Ordinal)
                 .ToArray();
-            allowedExtensionPredicate = first.AdditionalAllowedExtensionPredicate is { } p1
-                && second.AdditionalAllowedExtensionPredicate is { } p2
-                ? name => p1(name) && p2(name)
+            allowedExtensionPredicate = first.AdditionalAllowedExtensionPredicate is not null
+                || second.AdditionalAllowedExtensionPredicate is not null
+                ? name => first.IsExtensionWhitelisted(name) && second.IsExtensionWhitelisted(name)
                 : null;
         }
 

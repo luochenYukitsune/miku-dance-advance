@@ -4,4 +4,4 @@
 
 本模块定义软体拓扑、独立软体与耦合绑定的合同。Application 编排物理前骨骼、物理步进与物理后骨骼；跳转时间轴时按目标姿态重新初始化。项目工厂根据保存的有效求解器创建 MMD BEPU 或 Bullet。刚体与软体的实现及对照数据见 [BEPU 模块](../Mmd.Modern.Physics.Bepu/README.md)、[Bullet 兼容模块](../Mmd.Modern.Physics.Bullet/README.md) 和[默认求解器验收](../../docs/development/bepu-full-default-acceptance.md)。
 
-测试入口：[CharacterPhysicsTests](../../tests/Mmd.Modern.Tests/CharacterPhysicsTests.cs)、[PhysicsAffineReflectionTests](../../tests/Mmd.Modern.Tests/PhysicsAffineReflectionTests.cs)。
+测试入口：[CharacterPhysicsTests](../../tests/Mmd.Modern.Tests/Physics/CharacterPhysicsTests.cs)、[PhysicsAffineReflectionTests](../../tests/Mmd.Modern.Tests/Physics/PhysicsAffineReflectionTests.cs)。

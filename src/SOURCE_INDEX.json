@@ -1,6 +1,6 @@
 ﻿{
     "schemaVersion":  1,
-    "generatedAtUtc":  "2026-12-05T18:42:29.7815967Z",
+    "generatedAtUtc":  "2026-12-05T19:04:59.2946686Z",
     "repositoryRoot":  ".",
     "productModules":  [
                            "MMD核心",
@@ -315,7 +315,7 @@
                                                        "现代渲染引擎",
                                                        "传统渲染引擎"
                                                    ],
-                         "purpose":  "旧PMD/Veldrid/Bepu和D3D12效果/网格/画风冒烟、纹理加载、MME扫描",
+                         "purpose":  "D3D12网格/画风/Toon与Bepu冒烟及纹理加载",
                          "status":  "partial-implementation; evidence-is-scoped",
                          "sourceAndProjectFileCount":  7,
                          "projectReferences":  [
@@ -4903,8 +4903,8 @@
                                                     "MMD核心"
                                                 ],
                       "kind":  "csharp",
-                      "bytes":  14532,
-                      "sha256":  "24ed9388ff86d070f8f09349dac2f9455f1b9e6f3a1e251505a0477c78dfb8fa",
+                      "bytes":  14589,
+                      "sha256":  "749b8a5067f8e48d2d50176bccd5ea1bdbc40411c078ed933bd8d25ffa653dc1",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
@@ -4981,8 +4981,8 @@
                                                     "MMD核心"
                                                 ],
                       "kind":  "csharp",
-                      "bytes":  41523,
-                      "sha256":  "37e9ee4ca4733bc357786ab1db6a6ecc5c7154cfc48adeb72bb8e85f5d421925",
+                      "bytes":  41829,
+                      "sha256":  "280fa42fdc2d892d8a8991ebcbed789edc8ec5f339543a6a4319c1104b1bc78d",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
@@ -10828,8 +10828,8 @@
                                                     "传统渲染引擎"
                                                 ],
                       "kind":  "csharp",
-                      "bytes":  7678,
-                      "sha256":  "567bc425e634ad10c47c7bcb816dd1df27ce1302e67e872cc764a34db83c8ab1",
+                      "bytes":  8061,
+                      "sha256":  "dd100827cddfa6c8b07ad8a39cdf5bff8133bea07e0240401fe09a141aa8ec05",
                       "verificationStatus":  "source-hash-recorded; see-current-stage-for-tested-scope"
                   },
                   {
@@ -12839,8 +12839,8 @@
                                                     "MMD核心"
                                                 ],
                       "kind":  "csharp",
-                      "bytes":  25975,
-                      "sha256":  "08c1652b4fc7e94d2501ce8dc9f763982e3c3f67508e9289ab2a2ddaed072967",
+                      "bytes":  29536,
+                      "sha256":  "64cbc5738d4fd346a3d4ce3a0e4fd19e57770edafca761c88292eeeacad00db1",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {

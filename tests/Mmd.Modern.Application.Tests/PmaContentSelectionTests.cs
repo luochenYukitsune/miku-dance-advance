@@ -360,6 +360,73 @@ public sealed class PmaContentSelectionTests : IDisposable
     public void NoncanonicalAllowedResourcePrefixesAreRejected(string prefix)
         => Assert.Throws<InvalidDataException>(() => PmaContentSelection.CreateWhitelist([], [prefix]));
 
+    [Fact]
+    public void Combine_TwoWhitelists_PreservesSingleSideExtensionPredicateIntersection()
+    {
+        var predicateSide = PmaContentSelection.CreateWhitelist(
+            ["org.example.static"],
+            [],
+            additionalAllowedExtensionPredicate: name => name.StartsWith("plugin.shared.", StringComparison.Ordinal));
+        var explicitOnlySide = PmaContentSelection.CreateWhitelist(
+            ["org.example.static", "plugin.shared.allowed", "plugin.other.rejected"],
+            []);
+
+        var combined = PmaContentSelection.Combine(predicateSide, explicitOnlySide)!;
+        Assert.False(combined.ExcludesExtension("org.example.static"));
+        Assert.False(combined.ExcludesExtension("plugin.shared.allowed"));
+        Assert.True(combined.ExcludesExtension("plugin.shared.not-in-b"));
+        Assert.True(combined.ExcludesExtension("plugin.other.rejected"));
+
+        var reversed = PmaContentSelection.Combine(explicitOnlySide, predicateSide)!;
+        Assert.False(reversed.ExcludesExtension("plugin.shared.allowed"));
+        Assert.True(reversed.ExcludesExtension("plugin.shared.not-in-b"));
+        Assert.True(reversed.ExcludesExtension("plugin.other.rejected"));
+    }
+
+    [Fact]
+    public void ClassicCaptureWithoutExplicitSelection_StripsModernPluginManifestAndModernResourcePrefix()
+    {
+        using var project = Fixture(new());
+        using var manifestDoc = JsonDocument.Parse("""
+            {"version":1,"extensionKeys":["plugin.ext-test.modern-only"],"resourcePrefixes":["render-resources/plugins/ext-test/"]}
+            """);
+        using var opaqueDoc = JsonDocument.Parse("{\"v\":1}");
+
+        string sourcePma = Package("classic-capture-source");
+        PmaProjectStore.Save(sourcePma, project, Options() with
+        {
+            OptionalExtensions = new Dictionary<string, JsonElement>
+            {
+                [PmaProjectStore.ModernPluginExtensionsName] = manifestDoc.RootElement,
+                ["plugin.ext-test.modern-only"] = opaqueDoc.RootElement,
+                ["plugin.neutral.keep"] = opaqueDoc.RootElement
+            },
+            AdditionalResources = new Dictionary<string, ReadOnlyMemory<byte>>
+            {
+                ["render-resources/plugins/_modern/internal.bin"] = new byte[] { 9, 8 },
+                ["render-resources/plugins/ext-test/modern.bin"] = new byte[] { 7, 6 },
+                ["render-resources/plugins/neutral/keep.bin"] = new byte[] { 5, 4 }
+            }
+        }, Token);
+
+        using var loaded = Load(sourcePma);
+
+        string classicPkg = Path.Combine(directory, "classic-captured.pmc");
+        using (var snapshot = PmcProjectStore.CaptureSnapshot(loaded.Session, Options(), Token))
+        {
+            snapshot.Save(classicPkg, Token);
+        }
+
+        using var verified = PmcProjectStore.Load(classicPkg, Path.Combine(directory, "verify-pmc-cache"),
+            LoadModel, new CountingNoPhysics(), cancellationToken: Token);
+        Assert.False(verified.OptionalExtensions.ContainsKey(PmaProjectStore.ModernPluginExtensionsName));
+        Assert.False(verified.OptionalExtensions.ContainsKey("plugin.ext-test.modern-only"));
+        Assert.True(verified.OptionalExtensions.ContainsKey("plugin.neutral.keep"));
+        Assert.DoesNotContain("render-resources/plugins/_modern/internal.bin", verified.ResourcePaths);
+        Assert.DoesNotContain("render-resources/plugins/ext-test/modern.bin", verified.ResourcePaths);
+        Assert.Contains("render-resources/plugins/neutral/keep.bin", verified.ResourcePaths);
+    }
+
     private static PmaContentSelection Selection() => new([ExcludedExtension], [ExcludedPrefix], false, false, false);
     private PmaSaveOptions Options() => new() { CacheDirectory = Path.Combine(directory, "save-cache") };
     private string Package(string name) => Path.Combine(directory, name + ".pma");

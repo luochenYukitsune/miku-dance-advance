@@ -17,4 +17,4 @@
 
 验证在主测试的Physics／CharacterPhysics系列及当前EngineShowcaseTests；历史角色反馈见 [阶段](../../docs/stages/2026-10-19-physics-feedback.md)。Bepu不是Bullet，Generic6DOF存在twist近似，其他joint／恢复系数／模型间接触及完整原版数值仍有边界。原创Demo为当前新增阶段，须独立验收。
 
-测试入口：[PhysicsTests](../../tests/Mmd.Modern.Tests/PhysicsTests.cs)、[CharacterPhysicsAnimationTests](../../tests/Mmd.Modern.Tests/CharacterPhysicsAnimationTests.cs)、[EngineShowcaseTests](../../tests/Mmd.Modern.Tests/EngineShowcaseTests.cs)。
+测试入口：[PhysicsTests](../../tests/Mmd.Modern.Tests/Physics/PhysicsTests.cs)、[CharacterPhysicsAnimationTests](../../tests/Mmd.Modern.Tests/Physics/CharacterPhysicsAnimationTests.cs)、[EngineShowcaseTests](../../tests/Mmd.Modern.Tests/Demo/EngineShowcaseTests.cs)。

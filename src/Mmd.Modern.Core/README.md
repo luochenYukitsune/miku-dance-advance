@@ -4,4 +4,4 @@
 
 新增SceneLightingSnapshot／ViewportOverlaySnapshot／EngineShowcaseScene属于原生光源／Demo阶段，不能继承旧基线的完整验收。验证在 `tests/Mmd.Modern.Tests` 的Core／Scene／Original／RayGi／Lighting／EngineShowcase相关测试；已验范围与证据见 [总索引](../../docs/SOURCE_INDEX.md#mmd核心)。PMD尾部、一般相机／原版整帧金标及完整格式范围仍有缺口。
 
-测试入口：[CoreTests](../../tests/Mmd.Modern.Tests/CoreTests.cs)、[SceneSnapshotTests](../../tests/Mmd.Modern.Tests/SceneSnapshotTests.cs)、[EngineShowcaseTests](../../tests/Mmd.Modern.Tests/EngineShowcaseTests.cs)。
+测试入口：[CoreTests](../../tests/Mmd.Modern.Tests/Core/CoreTests.cs)、[SceneSnapshotTests](../../tests/Mmd.Modern.Tests/Core/SceneSnapshotTests.cs)、[EngineShowcaseTests](../../tests/Mmd.Modern.Tests/Demo/EngineShowcaseTests.cs)。
