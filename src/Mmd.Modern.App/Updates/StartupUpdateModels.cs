@@ -8,6 +8,9 @@ public sealed record StartupUpdateOptions
     public IReadOnlyList<Uri>? DownloadMirrorBases { get; init; }
     public TimeSpan CheckTimeout { get; init; } = TimeSpan.FromSeconds(3);
     public TimeSpan PerAttemptTimeout { get; init; } = TimeSpan.FromSeconds(4);
+    public TimeSpan MirrorProbeTimeout { get; init; } = TimeSpan.FromSeconds(2);
+    public TimeSpan MirrorProbeEarlyExitGrace { get; init; } = TimeSpan.FromMilliseconds(450);
+    public int MirrorProbeSampleBytes { get; init; } = 256 * 1024;
     public const int MaximumFeedBytes = 64 * 1024;
     public const int MaximumSummaryCharacters = 4000;
 }
@@ -72,5 +75,5 @@ public interface IStartupUpdateUpgradeHandler
     Task<StartupUpdateUpgradeResult> UpgradeAsync(StartupUpdateRelease release,
         IProgress<StartupUpdateProgress>? progress = null, CancellationToken cancellationToken = default);
 }
-public sealed record StartupUpdateProgress(long DownloadedBytes, long? TotalBytes = null);
+public sealed record StartupUpdateProgress(long DownloadedBytes, long? TotalBytes = null, Uri? SourceUri = null);
 public sealed record StartupUpdateUpgradeResult(bool InstallerStarted, string? Message = null);

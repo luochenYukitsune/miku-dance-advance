@@ -172,70 +172,154 @@ public sealed class GitHubReleaseUpdateMetadataSource : IStartupUpdateMetadataSo
             ? endpoint
             : atomEndpoint;
 
-        foreach (var candidate in BuildAtomCandidates(primaryAtom, options.MirrorBases))
+        return await TryFetchFromAtomCandidatesAsync(
+            BuildAtomCandidates(primaryAtom, options.MirrorBases),
+            attemptTimeout,
+            overallCts.Token,
+            cancellationToken,
+            lastFailure).ConfigureAwait(false);
+    }
+
+    private async Task<StartupUpdateRelease?> TryFetchFromAtomCandidatesAsync(
+        IReadOnlyList<(Uri Uri, Uri? MirrorBase)> candidates,
+        TimeSpan attemptTimeout,
+        CancellationToken overallToken,
+        CancellationToken callerToken,
+        Exception? initialFailure)
+    {
+        Exception? lastFailure = initialFailure;
+        InvalidDataException? invalidDataFailure = null;
+        if (candidates.Count == 0)
+            throw lastFailure ?? new HttpRequestException("All release endpoints and mirrors failed.");
+
+        using var raceCts = CancellationTokenSource.CreateLinkedTokenSource(overallToken);
+        var pending = new List<Task<AtomFetchOutcome>>(candidates.Count);
+        foreach (var candidate in candidates)
         {
-            token.ThrowIfCancellationRequested();
-            try
+            pending.Add(TryFetchSingleAtomCandidateAsync(
+                candidate, attemptTimeout, raceCts.Token, overallToken, callerToken));
+        }
+
+        try
+        {
+            while (pending.Count > 0)
             {
-                var atomBytes = await ReadBoundedBytesAsync(candidate.Uri, MaximumAtomFeedBytes, attemptTimeout, token, cancellationToken)
-                    .ConfigureAwait(false);
-                var parseResult = ParseHighestAtomEntry(atomBytes);
-                if (!parseResult.HadEntries) return null;
-                if (parseResult.Best is not { } entry)
+                var finished = await Task.WhenAny(pending).ConfigureAwait(false);
+                pending.Remove(finished);
+
+                var outcome = await finished.ConfigureAwait(false);
+                if (outcome.PrimaryUntrusted && outcome.Error is not null)
                 {
-                    if (parseResult.RejectedUntrustedUrl)
-                        throw new InvalidDataException("Release Atom feed referenced an untrusted URL.");
-                    return null;
+                    raceCts.Cancel();
+                    throw outcome.Error;
                 }
 
-                var sumsUri = new Uri($"{CanonicalRepoDownloadPrefix}{Uri.EscapeDataString(entry.Tag)}/SHA256SUMS.txt");
-                var sumsCandidates = PrioritizeDownloadCandidates(
-                    sumsUri, candidate.MirrorBase, options.DownloadMirrorBases, preferMirrorFirst: candidate.MirrorBase is not null);
-                var match = await TryDownloadMatchingAsync(
-                    sumsCandidates,
-                    MaximumChecksumsBytes,
-                    attemptTimeout,
-                    token,
-                    cancellationToken,
-                    text => FindInstallerChecksum(text, architecture)).ConfigureAwait(false);
-                if (match is null)
+                if (outcome.Success)
                 {
-                    lastFailure ??= new HttpRequestException("Unable to obtain a matching installer checksum from SHA256SUMS.txt.");
-                    continue;
+                    raceCts.Cancel();
+                    return outcome.Release;
                 }
 
-                var installerUri = new Uri($"{CanonicalRepoDownloadPrefix}{Uri.EscapeDataString(entry.Tag)}/{Uri.EscapeDataString(match.Value.FileName)}");
-                var headCandidates = PrioritizeDownloadCandidates(
-                    installerUri, candidate.MirrorBase, options.DownloadMirrorBases, preferMirrorFirst: candidate.MirrorBase is not null);
-                long? packageSize = await TryProbeContentLengthAsync(headCandidates, attemptTimeout, token, cancellationToken)
-                    .ConfigureAwait(false);
-                if (packageSize is null or <= 0)
-                {
-                    lastFailure = new HttpRequestException("Unable to determine installer package size.");
-                    continue;
-                }
-
-                return new StartupUpdateRelease(
-                    entry.VersionText,
-                    entry.Summary,
-                    entry.ReleaseNotesUrl,
-                    new StartupUpdatePackage(installerUri, match.Value.Sha256, packageSize.Value));
+                if (outcome.Error is InvalidDataException invalidData)
+                    invalidDataFailure ??= invalidData;
+                else if (outcome.Error is not null)
+                    lastFailure = outcome.Error;
             }
-            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested || overallCts.IsCancellationRequested)
+        }
+        finally
+        {
+            raceCts.Cancel();
+            foreach (var remaining in pending)
             {
-                throw;
-            }
-            catch (InvalidDataException)
-            {
-                throw;
-            }
-            catch (Exception error) when (IsRecoverableFetchFailure(error))
-            {
-                lastFailure = error;
+                _ = remaining.ContinueWith(
+                    static t => { _ = t.Exception; },
+                    CancellationToken.None,
+                    TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
+                    TaskScheduler.Default);
             }
         }
 
-        throw lastFailure ?? new HttpRequestException("All release endpoints and mirrors failed.");
+        callerToken.ThrowIfCancellationRequested();
+        overallToken.ThrowIfCancellationRequested();
+        throw invalidDataFailure ?? lastFailure ?? new HttpRequestException("All release endpoints and mirrors failed.");
+    }
+
+    private async Task<AtomFetchOutcome> TryFetchSingleAtomCandidateAsync(
+        (Uri Uri, Uri? MirrorBase) candidate,
+        TimeSpan attemptTimeout,
+        CancellationToken raceToken,
+        CancellationToken overallToken,
+        CancellationToken callerToken)
+    {
+        try
+        {
+            raceToken.ThrowIfCancellationRequested();
+            var atomBytes = await ReadBoundedBytesAsync(candidate.Uri, MaximumAtomFeedBytes, attemptTimeout, raceToken, callerToken)
+                .ConfigureAwait(false);
+            var parseResult = ParseHighestAtomEntry(atomBytes);
+            if (!parseResult.HadEntries)
+                return AtomFetchOutcome.Succeeded(null);
+
+            if (parseResult.Best is not { } entry)
+            {
+                if (parseResult.RejectedUntrustedUrl)
+                    return AtomFetchOutcome.Failed(new InvalidDataException("Release Atom feed referenced an untrusted URL."), candidate.MirrorBase is null);
+                return AtomFetchOutcome.Succeeded(null);
+            }
+
+            var sumsUri = new Uri($"{CanonicalRepoDownloadPrefix}{Uri.EscapeDataString(entry.Tag)}/SHA256SUMS.txt");
+            var sumsCandidates = PrioritizeDownloadCandidates(
+                sumsUri, candidate.MirrorBase, options.DownloadMirrorBases, preferMirrorFirst: candidate.MirrorBase is not null);
+            var match = await TryDownloadMatchingAsync(
+                sumsCandidates,
+                MaximumChecksumsBytes,
+                attemptTimeout,
+                raceToken,
+                callerToken,
+                text => FindInstallerChecksum(text, architecture)).ConfigureAwait(false);
+            if (match is null)
+                return AtomFetchOutcome.Failed(new HttpRequestException("Unable to obtain a matching installer checksum from SHA256SUMS.txt."), false);
+
+            var installerUri = new Uri($"{CanonicalRepoDownloadPrefix}{Uri.EscapeDataString(entry.Tag)}/{Uri.EscapeDataString(match.Value.FileName)}");
+            var headCandidates = PrioritizeDownloadCandidates(
+                installerUri, candidate.MirrorBase, options.DownloadMirrorBases, preferMirrorFirst: candidate.MirrorBase is not null);
+            long? packageSize = await TryProbeContentLengthAsync(headCandidates, attemptTimeout, raceToken, callerToken)
+                .ConfigureAwait(false);
+            if (packageSize is null or <= 0)
+                return AtomFetchOutcome.Failed(new HttpRequestException("Unable to determine installer package size."), false);
+
+            return AtomFetchOutcome.Succeeded(new StartupUpdateRelease(
+                entry.VersionText,
+                entry.Summary,
+                entry.ReleaseNotesUrl,
+                new StartupUpdatePackage(installerUri, match.Value.Sha256, packageSize.Value)));
+        }
+        catch (OperationCanceledException) when (callerToken.IsCancellationRequested || overallToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (OperationCanceledException error)
+        {
+            return AtomFetchOutcome.Failed(error, false);
+        }
+        catch (InvalidDataException error)
+        {
+            return AtomFetchOutcome.Failed(error, candidate.MirrorBase is null);
+        }
+        catch (Exception error) when (IsRecoverableFetchFailure(error))
+        {
+            return AtomFetchOutcome.Failed(error, false);
+        }
+    }
+
+    private readonly record struct AtomFetchOutcome(
+        bool Success,
+        bool PrimaryUntrusted,
+        StartupUpdateRelease? Release,
+        Exception? Error)
+    {
+        internal static AtomFetchOutcome Succeeded(StartupUpdateRelease? release) => new(true, false, release, null);
+        internal static AtomFetchOutcome Failed(Exception error, bool primaryUntrusted) => new(false, primaryUntrusted, null, error);
     }
 
     private async Task<(bool Handled, StartupUpdateRelease? Release, Exception? Error)> TryFetchFromGitHubJsonAsync(

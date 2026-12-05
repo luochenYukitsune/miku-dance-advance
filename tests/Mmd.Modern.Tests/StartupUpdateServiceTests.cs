@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Net;
 using System.Text;
 using Mmd.Modern.App.Updates;
@@ -288,11 +289,11 @@ public sealed class StartupUpdateServiceTests
               </entry>
             </feed>
             """;
-        var requestedUris = new List<string>();
+        var requestedUris = new ConcurrentQueue<string>();
         var handler = new RoutingHandler(request =>
         {
             var url = request.RequestUri!.AbsoluteUri;
-            requestedUris.Add(url);
+            requestedUris.Enqueue(url);
 
             if (url.StartsWith("https://api.github.com/", StringComparison.OrdinalIgnoreCase))
                 return new HttpResponseMessage(HttpStatusCode.ServiceUnavailable);
@@ -490,6 +491,71 @@ public sealed class StartupUpdateServiceTests
         var external = new Uri("https://updates.example.com/setup.exe");
         var externalOnly = GitHubReleaseUpdateMetadataSource.ResolveReleaseDownloadCandidates(external);
         Assert.Equal([external], externalOnly);
+    }
+
+    [Fact]
+    public async Task GitHubReleaseMetadataRacesAtomMirrorsWhenPrimaryAtomHangs()
+    {
+        const string hash = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
+        const string atomXml = """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <feed xmlns="http://www.w3.org/2005/Atom">
+              <entry>
+                <id>tag:github.com,2008:Repository/1/v0.6.0-Inside</id>
+                <link rel="alternate" type="text/html" href="https://github.com/luochenYukitsune/miku-dance-advance/releases/tag/v0.6.0-Inside"/>
+                <title>v0.6.0-Inside</title>
+                <content type="html">&lt;p&gt;Parallel atom race.&lt;/p&gt;</content>
+              </entry>
+            </feed>
+            """;
+
+        var handler = new AsyncRoutingHandler(async (request, ct) =>
+        {
+            var url = request.RequestUri!.AbsoluteUri;
+            if (url.Equals("https://github.com/luochenYukitsune/miku-dance-advance/releases.atom", StringComparison.OrdinalIgnoreCase))
+            {
+                await Task.Delay(Timeout.InfiniteTimeSpan, ct);
+                return new HttpResponseMessage(HttpStatusCode.RequestTimeout);
+            }
+            if (url.Equals("https://gh-proxy.org/https://github.com/luochenYukitsune/miku-dance-advance/releases.atom", StringComparison.OrdinalIgnoreCase))
+                return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(atomXml, Encoding.UTF8, "application/atom+xml") };
+            if (url.StartsWith("https://gh-proxy.org/", StringComparison.OrdinalIgnoreCase) && url.EndsWith("/SHA256SUMS.txt", StringComparison.OrdinalIgnoreCase))
+                return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent($"{hash} *MDA-0.6.0-Inside-win-x64-setup.exe\n", Encoding.UTF8, "text/plain") };
+            if (request.Method == HttpMethod.Head && url.EndsWith("/MDA-0.6.0-Inside-win-x64-setup.exe", StringComparison.OrdinalIgnoreCase))
+            {
+                var head = new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent([]) };
+                head.Content.Headers.ContentLength = 8192;
+                return head;
+            }
+            await Task.Delay(Timeout.InfiniteTimeSpan, ct);
+            return new HttpResponseMessage(HttpStatusCode.NotFound);
+        });
+
+        var options = StartupUpdateConfiguration.CreateProductionOptions() with
+        {
+            Endpoint = StartupUpdateConfiguration.GitHubReleasesAtomEndpoint,
+            CheckTimeout = TimeSpan.FromSeconds(5),
+            PerAttemptTimeout = TimeSpan.FromSeconds(4)
+        };
+        using var client = new HttpClient(handler);
+        var service = new StartupUpdateService(
+            options,
+            "0.5.1-Inside",
+            () => new GitHubReleaseUpdateMetadataSource(client, options, "x64"));
+
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        var result = await service.CheckAsync(TestToken).WaitAsync(TimeSpan.FromSeconds(3), TestToken);
+        sw.Stop();
+
+        Assert.True(sw.Elapsed < TimeSpan.FromSeconds(2), $"Expected parallel Atom race to avoid waiting for hung primary, took {sw.Elapsed}.");
+        Assert.Equal(StartupUpdateStatus.Available, result.Status);
+        Assert.Equal("0.6.0-Inside", result.Release?.Version);
+    }
+
+    private sealed class AsyncRoutingHandler(Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> responder) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
+            responder(request, cancellationToken);
     }
 
     private sealed class RoutingHandler(Func<HttpRequestMessage, HttpResponseMessage> responder) : HttpMessageHandler

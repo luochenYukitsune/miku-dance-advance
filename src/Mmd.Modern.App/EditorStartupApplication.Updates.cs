@@ -31,12 +31,15 @@ internal sealed partial class EditorStartupApplication
     private async Task<bool> ReviewStartupUpdateAsync(EditorPreferences preferences)
     {
         HttpClient? ownedHttpClient = null;
+        CancellationTokenSource? probeCts = null;
+        Task<MirrorSelectionResult>? probeTask = null;
         var downloading = false;
         var userDeclinedInstall = false;
         try
         {
             StartupUpdateService activeService;
             IStartupUpdateUpgradeHandler? activeHandler;
+            StartupUpdateOptions? activeOptions = null;
 
             if (explicitUpdateServiceSupplied)
             {
@@ -51,6 +54,7 @@ internal sealed partial class EditorStartupApplication
             else
             {
                 var productionOptions = StartupUpdateConfiguration.CreateProductionOptions();
+                activeOptions = productionOptions;
                 ownedHttpClient = new HttpClient(new HttpsOnlyRedirectHandler(), disposeHandler: true);
                 activeService = new StartupUpdateService(
                     productionOptions,
@@ -69,7 +73,36 @@ internal sealed partial class EditorStartupApplication
                     },
                     launchInstaller: StartVerifiedInstallerAsync,
                     resolveCandidateUrls: uri => GitHubReleaseUpdateMetadataSource.ResolveReleaseDownloadCandidates(
-                        uri, productionOptions.DownloadMirrorBases));
+                        uri, productionOptions.DownloadMirrorBases),
+                    resolveCandidateUrlsAsync: async (uri, ct) =>
+                    {
+                        var fallback = GitHubReleaseUpdateMetadataSource.ResolveReleaseDownloadCandidates(
+                            uri, productionOptions.DownloadMirrorBases);
+                        var activeProbe = probeTask;
+                        if (activeProbe is null) return fallback;
+                        try
+                        {
+                            if (!activeProbe.IsCompleted)
+                            {
+                                Dispatcher.UIThread.Post(() =>
+                                {
+                                    if (!closed && !lifetimeExited && Volatile.Read(ref downloading))
+                                        startup.SetUpdateMessage(EditorLocalization.Text("Mda.Text.Update.SelectingMirror"));
+                                });
+                            }
+
+                            var ranked = await activeProbe.WaitAsync(ct).ConfigureAwait(false);
+                            return ranked.OrderedCandidates.Count > 0 ? ranked.OrderedCandidates : fallback;
+                        }
+                        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                        {
+                            throw;
+                        }
+                        catch (Exception)
+                        {
+                            return fallback;
+                        }
+                    });
             }
 
             if (!activeService.IsConfigured) return true;
@@ -82,8 +115,20 @@ internal sealed partial class EditorStartupApplication
                 return true;
             }
 
+            if (!explicitUpdateServiceSupplied && ownedHttpClient is not null && activeOptions is not null
+                && release.Package is { } availablePackage)
+            {
+                probeCts = CancellationTokenSource.CreateLinkedTokenSource(token);
+                var defaultCandidates = GitHubReleaseUpdateMetadataSource.ResolveReleaseDownloadCandidates(
+                    availablePackage.Url, activeOptions.DownloadMirrorBases);
+                probeTask = new StartupUpdateMirrorSelector(ownedHttpClient, activeOptions)
+                    .RankCandidatesAsync(defaultCandidates, availablePackage.Size, probeCts.Token);
+            }
+
             var choice = await startup.ReviewUpdateAsync(release, activeHandler is not null, token);
             token.ThrowIfCancellationRequested();
+            if (choice != EditorStartupUpdateDecision.Upgrade)
+                probeCts?.Cancel();
             if (choice == EditorStartupUpdateDecision.SkipVersion)
             {
                 try { await activeService.SkipVersionAsync(release.Version, token); }
@@ -107,11 +152,12 @@ internal sealed partial class EditorStartupApplication
                         int percent = (int)Math.Clamp(update.DownloadedBytes * 100L / update.TotalBytes.Value, 0, 100);
                         double receivedMb = update.DownloadedBytes / (1024d * 1024d);
                         double totalMb = update.TotalBytes.Value / (1024d * 1024d);
-                        startup.SetUpdateMessage(EditorLocalization.Format(
-                            "Mda.Text.Update.Downloading",
-                            percent,
-                            receivedMb.ToString("0.0", CultureInfo.CurrentCulture),
-                            totalMb.ToString("0.0", CultureInfo.CurrentCulture)));
+                        var receivedText = receivedMb.ToString("0.0", CultureInfo.CurrentCulture);
+                        var totalText = totalMb.ToString("0.0", CultureInfo.CurrentCulture);
+                        var message = update.SourceUri is { Host.Length: > 0 } sourceUri
+                            ? EditorLocalization.Format("Mda.Text.Update.DownloadingFrom", percent, receivedText, totalText, sourceUri.Host)
+                            : EditorLocalization.Format("Mda.Text.Update.Downloading", percent, receivedText, totalText);
+                        startup.SetUpdateMessage(message);
                     }
                     if (Dispatcher.UIThread.CheckAccess()) UpdateUi();
                     else Dispatcher.UIThread.Post(UpdateUi);
@@ -162,6 +208,23 @@ internal sealed partial class EditorStartupApplication
         }
         finally
         {
+            if (probeCts is not null)
+            {
+                try { probeCts.Cancel(); }
+                catch (ObjectDisposedException) { }
+            }
+
+            if (probeTask is { IsCompleted: false } runningProbe)
+            {
+                try { await runningProbe.WaitAsync(TimeSpan.FromMilliseconds(500)).ConfigureAwait(false); }
+                catch (Exception) { }
+            }
+            else if (probeTask is { IsFaulted: true })
+            {
+                _ = probeTask.Exception;
+            }
+
+            probeCts?.Dispose();
             ownedHttpClient?.Dispose();
         }
     }

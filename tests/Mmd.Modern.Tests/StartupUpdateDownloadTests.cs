@@ -473,6 +473,101 @@ public sealed class StartupUpdateDownloadTests
         }
     }
 
+    [Fact]
+    public async Task InstallerDownloadUsesAsyncRankedMirrorsReportsSourceAndFallsBackWhenFirstFails()
+    {
+        byte[] payload = "ranked-mirror-installer-binary"u8.ToArray();
+        string sha256 = Convert.ToHexStringLower(SHA256.HashData(payload));
+        var primary = new Uri("https://github.com/luochenYukitsune/miku-dance-advance/releases/download/v0.6.0-Inside/MDA-0.6.0-Inside-win-x64-setup.exe");
+        var fastestMirror = new Uri($"https://edgeone.gh-proxy.org/{primary.AbsoluteUri}");
+        var secondMirror = new Uri($"https://gh-proxy.org/{primary.AbsoluteUri}");
+        var requested = new List<Uri>();
+
+        using var client = new HttpClient(new DelegateHandler(req =>
+        {
+            requested.Add(req.RequestUri!);
+            if (req.RequestUri == fastestMirror) return new HttpResponseMessage(HttpStatusCode.BadGateway);
+            if (req.RequestUri == secondMirror) return new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(payload) };
+            return new HttpResponseMessage(HttpStatusCode.NotFound);
+        }));
+
+        var downloadDir = Path.Combine(Path.GetTempPath(), "mda-upd-ranked-" + Guid.NewGuid().ToString("N"));
+        var progress = new RecordingProgress();
+        try
+        {
+            var launched = false;
+            var sut = new StartupUpdateDownloadUpgradeHandler(
+                client,
+                (_, _) => Task.FromResult(true),
+                (_, _) => { launched = true; return Task.FromResult(true); },
+                downloadDir,
+                resolveCandidateUrls: _ => [primary],
+                resolveCandidateUrlsAsync: (_, _) => Task.FromResult<IReadOnlyList<Uri>>([fastestMirror, secondMirror, primary]));
+
+            var release = new StartupUpdateRelease(
+                "0.6.0-Inside",
+                "Ranked test",
+                new Uri("https://github.com/luochenYukitsune/miku-dance-advance/releases/tag/v0.6.0-Inside"),
+                new StartupUpdatePackage(primary, sha256, payload.Length));
+
+            var result = await sut.UpgradeAsync(release, progress, TestToken);
+
+            Assert.True(result.InstallerStarted);
+            Assert.True(launched);
+            Assert.Equal([fastestMirror, secondMirror], requested);
+            Assert.NotEmpty(progress.Values);
+            Assert.Equal(secondMirror, progress.Values[^1].SourceUri);
+        }
+        finally
+        {
+            if (Directory.Exists(downloadDir)) Directory.Delete(downloadDir, true);
+        }
+    }
+
+    [Fact]
+    public async Task InstallerDownloadFallsBackToSyncCandidatesWhenAsyncResolverThrows()
+    {
+        byte[] payload = "fallback-sync-resolver-content"u8.ToArray();
+        string sha256 = Convert.ToHexStringLower(SHA256.HashData(payload));
+        var primary = new Uri("https://github.com/luochenYukitsune/miku-dance-advance/releases/download/v0.6.0-Inside/MDA-0.6.0-Inside-win-x64-setup.exe");
+        var syncMirror = new Uri($"https://ghfast.top/{primary.AbsoluteUri}");
+        var requested = new List<Uri>();
+
+        using var client = new HttpClient(new DelegateHandler(req =>
+        {
+            requested.Add(req.RequestUri!);
+            if (req.RequestUri == syncMirror) return new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(payload) };
+            return new HttpResponseMessage(HttpStatusCode.NotFound);
+        }));
+
+        var downloadDir = Path.Combine(Path.GetTempPath(), "mda-upd-syncfb-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var sut = new StartupUpdateDownloadUpgradeHandler(
+                client,
+                (_, _) => Task.FromResult(true),
+                (_, _) => Task.FromResult(true),
+                downloadDir,
+                resolveCandidateUrls: _ => [syncMirror],
+                resolveCandidateUrlsAsync: (_, _) => Task.FromException<IReadOnlyList<Uri>>(new HttpRequestException("probe failed")));
+
+            var release = new StartupUpdateRelease(
+                "0.6.0-Inside",
+                "Fallback test",
+                new Uri("https://github.com/luochenYukitsune/miku-dance-advance/releases/tag/v0.6.0-Inside"),
+                new StartupUpdatePackage(primary, sha256, payload.Length));
+
+            var result = await sut.UpgradeAsync(release, cancellationToken: TestToken);
+
+            Assert.True(result.InstallerStarted);
+            Assert.Equal([syncMirror], requested);
+        }
+        finally
+        {
+            if (Directory.Exists(downloadDir)) Directory.Delete(downloadDir, true);
+        }
+    }
+
     private sealed class DelegateHandler(Func<HttpRequestMessage, HttpResponseMessage> responder) : HttpMessageHandler
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>

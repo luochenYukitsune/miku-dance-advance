@@ -24,13 +24,15 @@ public sealed class StartupUpdateDownloadUpgradeHandler : IStartupUpdateUpgradeH
     private readonly TimeSpan downloadTimeout;
     private readonly TimeSpan idleTimeout;
     private readonly Func<Uri, IReadOnlyList<Uri>>? resolveCandidateUrls;
+    private readonly Func<Uri, CancellationToken, Task<IReadOnlyList<Uri>>>? resolveCandidateUrlsAsync;
 
     public StartupUpdateDownloadUpgradeHandler(HttpClient client,
         Func<VerifiedStartupUpdateInstaller, CancellationToken, Task<bool>> confirmInstaller,
         Func<VerifiedStartupUpdateInstaller, CancellationToken, Task<bool>> launchInstaller,
         string? downloadDirectory = null, long maximumPackageBytes = DefaultMaximumPackageBytes,
         TimeSpan? downloadTimeout = null, Func<Uri, IReadOnlyList<Uri>>? resolveCandidateUrls = null,
-        TimeSpan? idleTimeout = null)
+        TimeSpan? idleTimeout = null,
+        Func<Uri, CancellationToken, Task<IReadOnlyList<Uri>>>? resolveCandidateUrlsAsync = null)
     {
         ArgumentNullException.ThrowIfNull(client);
         ArgumentNullException.ThrowIfNull(confirmInstaller);
@@ -51,6 +53,7 @@ public sealed class StartupUpdateDownloadUpgradeHandler : IStartupUpdateUpgradeH
         this.downloadTimeout = timeout;
         this.idleTimeout = perCandidateIdle;
         this.resolveCandidateUrls = resolveCandidateUrls;
+        this.resolveCandidateUrlsAsync = resolveCandidateUrlsAsync;
     }
 
     public async Task<StartupUpdateUpgradeResult> UpgradeAsync(StartupUpdateRelease release,
@@ -63,19 +66,19 @@ public sealed class StartupUpdateDownloadUpgradeHandler : IStartupUpdateUpgradeH
             !package.Sha256.All(Uri.IsHexDigit))
             return new(false, "The update has no valid installer package.");
 
-        var candidates = BuildCandidateUris(package.Url);
-        if (candidates.Count == 0)
-            return new(false, "The update has no valid installer package.");
-
         string? ownedPath = null;
         FileStream? verifiedFile = null;
         var installerStarted = false;
         try
         {
-            // Neither a URL basename nor feed-supplied text determines a local path.
-            Directory.CreateDirectory(downloadDirectory);
             using var overallTimeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             overallTimeout.CancelAfter(downloadTimeout);
+            var candidates = await BuildCandidateUrisAsync(package.Url, overallTimeout.Token).ConfigureAwait(false);
+            if (candidates.Count == 0)
+                return new(false, "The update has no valid installer package.");
+
+            // Neither a URL basename nor feed-supplied text determines a local path.
+            Directory.CreateDirectory(downloadDirectory);
 
             VerifiedStartupUpdateInstaller? verified = null;
             Exception? lastDownloadError = null;
@@ -166,9 +169,28 @@ public sealed class StartupUpdateDownloadUpgradeHandler : IStartupUpdateUpgradeH
         }
     }
 
-    private IReadOnlyList<Uri> BuildCandidateUris(Uri primaryUrl)
+    private async Task<IReadOnlyList<Uri>> BuildCandidateUrisAsync(Uri primaryUrl, CancellationToken cancellationToken)
     {
-        var raw = resolveCandidateUrls?.Invoke(primaryUrl) ?? [primaryUrl];
+        IReadOnlyList<Uri>? raw = null;
+        if (resolveCandidateUrlsAsync is not null)
+        {
+            try
+            {
+                raw = await resolveCandidateUrlsAsync(primaryUrl, cancellationToken).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception)
+            {
+                raw = null;
+            }
+        }
+
+        if (raw is not { Count: > 0 })
+            raw = resolveCandidateUrls?.Invoke(primaryUrl) ?? [primaryUrl];
+
         var result = new List<Uri>(raw.Count);
         foreach (var uri in raw)
         {
@@ -208,7 +230,7 @@ public sealed class StartupUpdateDownloadUpgradeHandler : IStartupUpdateUpgradeH
             await destination.WriteAsync(buffer.AsMemory(0, count), overallToken).ConfigureAwait(false);
             hash.AppendData(buffer, 0, count);
             downloaded += count;
-            progress?.Report(new(downloaded, package.Size ?? declaredLength));
+            progress?.Report(new(downloaded, package.Size ?? declaredLength, candidateUrl));
         }
         overallToken.ThrowIfCancellationRequested();
         if (downloaded == 0 || (package.Size is { } expected && downloaded != expected) ||
