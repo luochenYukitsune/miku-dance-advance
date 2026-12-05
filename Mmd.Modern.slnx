@@ -11,10 +11,8 @@
   </Folder>
   <Folder Name="/ModernRendering/">
     <Project Path="src/Mmd.Modern.Rendering.D3D12/Mmd.Modern.Rendering.D3D12.csproj" />
-    <Project Path="src/Mmd.Modern.Scheduling/Mmd.Modern.Scheduling.csproj" />
   </Folder>
   <Folder Name="/Compatibility/">
-    <Project Path="src/Mmd.Modern.Effects/Mmd.Modern.Effects.csproj" />
     <Project Path="src/Mmd.Modern.Rendering.D3D9.Compatibility/Mmd.Modern.Rendering.D3D9.Compatibility.csproj" />
   </Folder>
   <Folder Name="/Gui/">
@@ -40,7 +38,6 @@
     <Project Path="tools/Mmd.Modern.ViewOutput.Stage/Mmd.Modern.ViewOutput.Stage.csproj" />
     <Project Path="src/Mmd.Modern.Smoke/Mmd.Modern.Smoke.csproj" />
     <Project Path="src/Mmd.Modern.Demo/Mmd.Modern.Demo.csproj" />
-    <Project Path="src/Mmd.Modern.Rendering.Veldrid/Mmd.Modern.Rendering.Veldrid.csproj" />
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/Mmd.Modern.PluginFixture/Mmd.Modern.PluginFixture.csproj" />
@@ -53,7 +50,6 @@
 
     <Project Path="tests/Mmd.Modern.Application.Tests/Mmd.Modern.Application.Tests.csproj" />
     <Project Path="tests/Mmd.Modern.Formats.Tests/Mmd.Modern.Formats.Tests.csproj" />
-    <Project Path="tests/Mmd.Modern.Scheduling.Tests/Mmd.Modern.Scheduling.Tests.csproj" />
     <Project Path="tests/Mmd.Modern.Tests/Mmd.Modern.Tests.csproj" />
     <Project Path="tests/Mmd.Modern.PluginApi2.E2E.Tests/Mmd.Modern.PluginApi2.E2E.Tests.csproj" />
   </Folder>

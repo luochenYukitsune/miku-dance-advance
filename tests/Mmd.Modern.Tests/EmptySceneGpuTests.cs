@@ -1,7 +1,6 @@
 using System.Numerics;
 using Mmd.Modern.Core;
 using Mmd.Modern.Rendering.D3D12;
-using Mmd.Modern.Rendering.Veldrid;
 using Xunit;
 
 namespace Mmd.Modern.Tests;
@@ -32,13 +31,11 @@ public sealed class EmptySceneGpuTests
     }
 
     [Fact]
-    public void LegacyMeshBackendsAcceptExplicitEmptySnapshot()
+    public void D3D12MeshRendererAcceptsExplicitEmptySnapshot()
     {
         using var d3d12 = new D3D12MeshRenderer();
         var scene = SceneSnapshot.CreateEmpty();
         AssertBackground(d3d12.Render(scene, 65, 49));
-        using var veldrid = new VeldridRenderBackend();
-        AssertBackground(veldrid.Render(scene, 65, 49));
     }
 
     [Fact]

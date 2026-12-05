@@ -8,9 +8,9 @@
 
 ## 模块导航
 
-- **[MMD核心](../docs/SOURCE_INDEX.md#mmd核心)**：Core 中立合同；Formats、Animation、Physics、Physics.Bullet、Physics.Bepu、Application。核心算法不引用 Avalonia／Vortice；Effects／MME只归旧兼容渲染。
-- **[现代渲染](../docs/SOURCE_INDEX.md#现代渲染)**：Rendering.D3D12 设备／完整帧／toon／可选 GI 与 AA；Scheduling 语义时间和帧调度。
-- **[兼容模式](../docs/SOURCE_INDEX.md#兼容模式)**：Effects／MME前端及旧渲染参考；Rendering.Veldrid保旧 PMD／离屏预览，D3D9／OpenGL完整产品路径仍有缺口。
+- **[MMD核心](../docs/SOURCE_INDEX.md#mmd核心)**：Core 中立合同；Formats、Animation、Physics、Physics.Bullet、Physics.Bepu、Application。核心算法不引用 Avalonia／Vortice。
+- **[现代渲染](../docs/SOURCE_INDEX.md#现代渲染)**：Rendering.D3D12 设备／完整帧／toon／可选 GI 与 AA。
+- **[兼容模式](../docs/SOURCE_INDEX.md#兼容模式)**：Rendering.D3D9.Compatibility 原生兼容渲染路径。
 - **[GUI](../docs/SOURCE_INDEX.md#gui)**：App 验证窗口及装配，Demo 薄启动入口；正式 GUI 后置。
 - **[视图与输出](../docs/SOURCE_INDEX.md#视图与输出)**：ViewOutput中立协调／PNG、ViewOutput.FFmpeg编码、ViewOutput.D3D12适配三个独立项目；复用Application离线时钟与现有GPU，首版已通过实际GPU／四codec输出及集中回归，正式GUI后置。
 

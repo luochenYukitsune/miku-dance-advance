@@ -46,7 +46,7 @@ dotnet publish examples/Mda.CustomStylePlugin/Mda.CustomStylePlugin.csproj -c Re
 dotnet publish examples/Mda.Api2ShowcasePlugin/Mda.Api2ShowcasePlugin.csproj -c Release -o ./pub-showcase
 ```
 
-只跑上面这些托管构建，就能编译全部 C# 项目并运行不依赖原生库与显卡的测试套件（例如 `Mmd.Modern.Plugins.Tests`、`Mmd.Modern.Formats.Tests`、`Mmd.Modern.Scheduling.Tests`）。如果要启动完整编辑器、跑刚柔体物理或测试 D3D12 渲染，请按下一节把原生组件准备好。
+只跑上面这些托管构建，就能编译全部 C# 项目并运行不依赖原生库与显卡的测试套件（例如 `Mmd.Modern.Plugins.Tests`、`Mmd.Modern.Formats.Tests`、`Mmd.Modern.Application.Tests`）。如果要启动完整编辑器、跑刚柔体物理或测试 D3D12 渲染，请按下一节把原生组件准备好。
 
 ---
 

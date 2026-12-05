@@ -3,7 +3,7 @@ using System.Security.Cryptography;
 using System.Text.Json;
 using Mmd.Modern.Core;
 using Mmd.Modern.Physics.Bepu;
-using Mmd.Modern.Rendering.Veldrid;
+using Mmd.Modern.Rendering.D3D12;
 
 if (args.Any(a => a.StartsWith("--mme-", StringComparison.OrdinalIgnoreCase) || a.Equals("--effect", StringComparison.OrdinalIgnoreCase) || a.Equals("--d3d12-postfx", StringComparison.OrdinalIgnoreCase) || a.Equals("--d3d12-smoke", StringComparison.OrdinalIgnoreCase)))
     throw new NotSupportedException("MME experiments are archived for the legacy compatibility renderer; modern rendering does not load MME.");
@@ -45,16 +45,12 @@ if (toonIndex >= 0)
 
 var output = Path.GetFullPath(args.FirstOrDefault(a => !a.StartsWith("--", StringComparison.Ordinal)) ?? "artifacts/gpu");
 Directory.CreateDirectory(output);
-global::Veldrid.GraphicsBackend? requestedBackend = null;
 var backendIndex = Array.FindIndex(args, a => a.Equals("--backend", StringComparison.OrdinalIgnoreCase));
 if (backendIndex >= 0 && backendIndex + 1 < args.Length)
 {
-    requestedBackend = args[backendIndex + 1].ToLowerInvariant() switch
-    {
-        "vulkan" => global::Veldrid.GraphicsBackend.Vulkan,
-        "d3d11" or "direct3d11" => global::Veldrid.GraphicsBackend.Direct3D11,
-        var value => throw new InvalidOperationException($"Unsupported smoke backend: {value}"),
-    };
+    var requested = args[backendIndex + 1].ToLowerInvariant();
+    if (requested is not ("d3d12" or "direct3d12"))
+        throw new InvalidOperationException($"Unsupported smoke backend: {requested}");
 }
 var fixture = Path.Combine(AppContext.BaseDirectory, "fixtures/humanoid.pmd");
 using var input = File.OpenRead(fixture);
@@ -63,7 +59,7 @@ Require(model.Vertices.Length == 2618 && model.Indices.Length == 13440 && model.
 var restVertices = Skinning.Apply(model, Skinning.CreateSkinMatrices(model));
 RenderedFrame rest;
 RenderedFrame pose;
-using (var renderer = new VeldridRenderBackend(requestedBackend))
+using (var renderer = new D3D12MeshRenderer())
 {
     rest = renderer.Render(PmdSceneAdapter.FromSkinned(model, restVertices).Snapshot, 960, 720);
     var rotations = Enumerable.Repeat(Quaternion.Identity, model.Bones.Length).ToArray();
@@ -81,7 +77,7 @@ for (int i = 0; i < rest.Rgba.Length; i += 4)
     colors.Add((rest.Rgba[i] << 16) | (rest.Rgba[i + 1] << 8) | rest.Rgba[i + 2]);
 }
 Require(rest.DrawCalls == 14 && nonBackground > 20000 && nonBackground < 300000 && colors.Count > 100 && changedPixels > 500, "Actual GPU geometry/color/pose acceptance");
-using (var freshDevice = new VeldridRenderBackend(requestedBackend))
+using (var freshDevice = new D3D12MeshRenderer())
 {
     var repeat = freshDevice.Render(PmdSceneAdapter.FromSkinned(model, restVertices).Snapshot, 960, 720);
     Require(repeat.Rgba.AsSpan().SequenceEqual(rest.Rgba), "Fresh device must reproduce rest frame");

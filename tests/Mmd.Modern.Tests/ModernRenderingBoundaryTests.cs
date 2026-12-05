@@ -23,9 +23,17 @@ public sealed class ModernRenderingBoundaryTests
             string name=assembly.GetName().Name!;
             if(!visited.Add(name))continue;
             Assert.NotEqual("Mmd.Modern.Effects",name);
+            Assert.NotEqual("Mmd.Modern.Rendering.D3D9.Compatibility",name);
+            Assert.NotEqual("Mmd.Modern.ViewOutput.D3D9.Compatibility",name);
+            Assert.NotEqual("Mmd.Modern.Rendering.Veldrid",name);
+            Assert.NotEqual("Mmd.Modern.Scheduling",name);
             foreach(var reference in assembly.GetReferencedAssemblies())
             {
                 Assert.NotEqual("Mmd.Modern.Effects",reference.Name);
+                Assert.NotEqual("Mmd.Modern.Rendering.D3D9.Compatibility",reference.Name);
+                Assert.NotEqual("Mmd.Modern.ViewOutput.D3D9.Compatibility",reference.Name);
+                Assert.NotEqual("Mmd.Modern.Rendering.Veldrid",reference.Name);
+                Assert.NotEqual("Mmd.Modern.Scheduling",reference.Name);
                 if(reference.Name?.StartsWith("Mmd.Modern.",StringComparison.Ordinal)==true)
                     pending.Enqueue(Assembly.Load(reference));
             }

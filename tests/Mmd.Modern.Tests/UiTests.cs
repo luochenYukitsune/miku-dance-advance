@@ -46,38 +46,6 @@ public sealed class UiTests : IAsyncDisposable
         return true;
     }, CancellationToken.None);
 
-    [Fact]
-    public async Task MissingModelReportsErrorAndReenablesCommand() => await session.Dispatch(async () =>
-    {
-        using var vm = new MainWindowViewModel("missing-self-fixture.pmd");
-        var window = new MainWindow { DataContext = vm };
-        await vm.RenderAsync();
-        Assert.StartsWith("渲染失败：", vm.Status);
-        Assert.True(vm.RenderCommand.CanExecute(null));
-        Assert.Null(vm.Preview);
-        Assert.NotNull(window.FindControl<Image>("Viewport"));
-        window.Close();
-        return true;
-    }, CancellationToken.None);
-
-    [Fact]
-    [Trait("Category", "Gpu")]
-    public async Task RealGpuFrameBindsToHeadlessAvaloniaImage() => await session.Dispatch(async () =>
-    {
-        using var vm = new MainWindowViewModel();
-        var window = new MainWindow { DataContext = vm };
-        await vm.RenderAsync();
-        Assert.DoesNotContain("失败", vm.Status);
-        Assert.NotNull(vm.Preview);
-        Assert.Equal(960, vm.Preview.PixelSize.Width);
-        Assert.Same(vm.Preview, window.FindControl<Image>("Viewport")!.Source);
-        Assert.Contains("14 材质分组", vm.ModelSummary);
-        vm.Dispose();
-        Assert.False(vm.RenderCommand.CanExecute(null));
-        window.Close();
-        return true;
-    }, CancellationToken.None);
-
     // A dispatched failure can resume xUnit on this worker; synchronous Dispose
     // joins that same worker. Match the other headless fixtures' off-thread join.
     public async ValueTask DisposeAsync() => await Task.Run(session.Dispose).ConfigureAwait(false);

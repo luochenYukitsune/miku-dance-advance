@@ -1,6 +1,6 @@
 ﻿{
     "schemaVersion":  1,
-    "generatedAtUtc":  "2026-12-05T18:36:39.7542144Z",
+    "generatedAtUtc":  "2026-12-05T18:38:55.3891610Z",
     "repositoryRoot":  ".",
     "productModules":  [
                            "MMD核心",
@@ -60,20 +60,20 @@
                      "cache":  "../.dev-cache"
                  },
     "coverage":  {
-                     "expectedCsharpAndProjectFiles":  1784,
-                     "indexedCsharpAndProjectFiles":  1784,
+                     "expectedCsharpAndProjectFiles":  1746,
+                     "indexedCsharpAndProjectFiles":  1746,
                      "missing":  [
 
                                  ],
                      "extra":  [
 
                                ],
-                     "srcCsharpAndProjectFiles":  873,
-                     "testCsharpAndProjectFiles":  894,
-                     "sourceProjectCount":  25,
-                     "testProjectCount":  12,
+                     "srcCsharpAndProjectFiles":  845,
+                     "testCsharpAndProjectFiles":  884,
+                     "sourceProjectCount":  22,
+                     "testProjectCount":  11,
                      "toolProjectCount":  3,
-                     "supportingFileCount":  211
+                     "supportingFileCount":  202
                  },
     "projects":  [
                      {
@@ -221,29 +221,6 @@
                                       ]
                      },
                      {
-                         "name":  "Mmd.Modern.Effects",
-                         "path":  "src/Mmd.Modern.Effects/Mmd.Modern.Effects.csproj",
-                         "directory":  "src/Mmd.Modern.Effects",
-                         "role":  "product",
-                         "productModule":  "传统渲染引擎",
-                         "relatedProductModules":  [
-                                                       "传统渲染引擎"
-                                                   ],
-                         "purpose":  "仅旧兼容渲染引擎的MME前端、计划与翻译；现代引擎不引用",
-                         "status":  "partial-implementation; evidence-is-scoped",
-                         "sourceAndProjectFileCount":  21,
-                         "projectReferences":  [
-
-                                               ],
-                         "linkedSources":  [
-
-                                           ],
-                         "evidence":  [
-                                          "docs/stages/2026-10-18-mme-semantics-fixes.md",
-                                          "docs/stages/2026-10-18-postfx-results.md"
-                                      ]
-                     },
-                     {
                          "name":  "Mmd.Modern.Rendering.D3D12",
                          "path":  "src/Mmd.Modern.Rendering.D3D12/Mmd.Modern.Rendering.D3D12.csproj",
                          "directory":  "src/Mmd.Modern.Rendering.D3D12",
@@ -267,51 +244,6 @@
                                           "docs/stages/2026-10-19-denoise.md",
                                           "docs/stages/2026-10-19-smaa.md",
                                           "docs/stages/2026-10-19-pmm.md"
-                                      ]
-                     },
-                     {
-                         "name":  "Mmd.Modern.Scheduling",
-                         "path":  "src/Mmd.Modern.Scheduling/Mmd.Modern.Scheduling.csproj",
-                         "directory":  "src/Mmd.Modern.Scheduling",
-                         "role":  "product",
-                         "productModule":  "现代渲染引擎",
-                         "relatedProductModules":  [
-                                                       "现代渲染引擎"
-                                                   ],
-                         "purpose":  "语义时间与有限帧区域调度；84项及O0/O2 oracle回归",
-                         "status":  "partial-implementation; evidence-is-scoped",
-                         "sourceAndProjectFileCount":  3,
-                         "projectReferences":  [
-
-                                               ],
-                         "linkedSources":  [
-
-                                           ],
-                         "evidence":  [
-                                          "docs/stages/2026-10-19-pmm.md"
-                                      ]
-                     },
-                     {
-                         "name":  "Mmd.Modern.Rendering.Veldrid",
-                         "path":  "src/Mmd.Modern.Rendering.Veldrid/Mmd.Modern.Rendering.Veldrid.csproj",
-                         "directory":  "src/Mmd.Modern.Rendering.Veldrid",
-                         "role":  "product",
-                         "productModule":  "传统渲染引擎",
-                         "relatedProductModules":  [
-                                                       "传统渲染引擎"
-                                                   ],
-                         "purpose":  "旧PMD/D3D11/Vulkan离屏过渡预览；不是完整D3D9/OpenGL产品路径",
-                         "status":  "partial-implementation; evidence-is-scoped",
-                         "sourceAndProjectFileCount":  2,
-                         "projectReferences":  [
-                                                   "src/Mmd.Modern.Core/Mmd.Modern.Core.csproj"
-                                               ],
-                         "linkedSources":  [
-
-                                           ],
-                         "evidence":  [
-                                          "docs/stages/2026-10-18-stage-results.md",
-                                          "docs/stages/2026-10-18-postfx-results.md"
                                       ]
                      },
                      {
@@ -359,12 +291,11 @@
                                                    ],
                          "purpose":  "复用App的原创EngineDemo薄启动入口；当前阶段",
                          "status":  "partial-implementation; evidence-is-scoped",
-                         "sourceAndProjectFileCount":  27,
+                         "sourceAndProjectFileCount":  25,
                          "projectReferences":  [
                                                    "src/Mmd.Modern.App/Mmd.Modern.App.csproj",
                                                    "src/Mmd.Modern.Rendering.D3D12/Mmd.Modern.Rendering.D3D12.csproj",
-                                                   "src/Mmd.Modern.Physics.Runtime/Mmd.Modern.Physics.Runtime.csproj",
-                                                   "src/Mmd.Modern.Rendering.Veldrid/Mmd.Modern.Rendering.Veldrid.csproj"
+                                                   "src/Mmd.Modern.Physics.Runtime/Mmd.Modern.Physics.Runtime.csproj"
                                                ],
                          "linkedSources":  [
 
@@ -391,7 +322,6 @@
                                                    "src/Mmd.Modern.Core/Mmd.Modern.Core.csproj",
                                                    "src/Mmd.Modern.Formats/Mmd.Modern.Formats.csproj",
                                                    "src/Mmd.Modern.Rendering.D3D12/Mmd.Modern.Rendering.D3D12.csproj",
-                                                   "src/Mmd.Modern.Rendering.Veldrid/Mmd.Modern.Rendering.Veldrid.csproj",
                                                    "src/Mmd.Modern.Physics.Bepu/Mmd.Modern.Physics.Bepu.csproj"
                                                ],
                          "linkedSources":  [
@@ -416,12 +346,11 @@
                                                    ],
                          "purpose":  "跨模块核心、物理、效果、D3D12 GPU、App和集成测试",
                          "status":  "partial-implementation; evidence-is-scoped",
-                         "sourceAndProjectFileCount":  554,
+                         "sourceAndProjectFileCount":  548,
                          "projectReferences":  [
                                                    "src/Mmd.Modern.Core/Mmd.Modern.Core.csproj",
                                                    "src/Mmd.Modern.Animation/Mmd.Modern.Animation.csproj",
                                                    "src/Mmd.Modern.Physics/Mmd.Modern.Physics.csproj",
-                                                   "src/Mmd.Modern.Effects/Mmd.Modern.Effects.csproj",
                                                    "src/Mmd.Modern.Physics.Bepu/Mmd.Modern.Physics.Bepu.csproj",
                                                    "src/Mmd.Modern.Physics.Bullet/Mmd.Modern.Physics.Bullet.csproj",
                                                    "src/Mmd.Modern.Physics.Runtime/Mmd.Modern.Physics.Runtime.csproj",
@@ -452,28 +381,6 @@
                          "sourceAndProjectFileCount":  25,
                          "projectReferences":  [
                                                    "src/Mmd.Modern.Formats/Mmd.Modern.Formats.csproj"
-                                               ],
-                         "linkedSources":  [
-
-                                           ],
-                         "evidence":  [
-                                          "docs/stages/2026-10-19-pmm.md"
-                                      ]
-                     },
-                     {
-                         "name":  "Mmd.Modern.Scheduling.Tests",
-                         "path":  "tests/Mmd.Modern.Scheduling.Tests/Mmd.Modern.Scheduling.Tests.csproj",
-                         "directory":  "tests/Mmd.Modern.Scheduling.Tests",
-                         "role":  "test",
-                         "productModule":  null,
-                         "relatedProductModules":  [
-                                                       "现代渲染引擎"
-                                                   ],
-                         "purpose":  "语义时间、帧边界及O0/O2 oracle向量测试",
-                         "status":  "partial-implementation; evidence-is-scoped",
-                         "sourceAndProjectFileCount":  4,
-                         "projectReferences":  [
-                                                   "src/Mmd.Modern.Scheduling/Mmd.Modern.Scheduling.csproj"
                                                ],
                          "linkedSources":  [
 
@@ -7089,8 +6996,8 @@
                                                     "GUI"
                                                 ],
                       "kind":  "csharp",
-                      "bytes":  1340,
-                      "sha256":  "1a403b69e6dc36604669258e6b2b8823d6172342e0c9ab9a1cfe73b26a885977",
+                      "bytes":  1012,
+                      "sha256":  "eb6dd17aeaaab507197da7a183b0e5c4cdb5f21fc6cdbedbccb35b95d1b15d42",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
@@ -7315,32 +7222,6 @@
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
-                      "path":  "src/Mmd.Modern.Demo/MainWindow.axaml.cs",
-                      "project":  "Mmd.Modern.Demo",
-                      "role":  "product",
-                      "productModule":  "GUI",
-                      "relatedProductModules":  [
-                                                    "GUI"
-                                                ],
-                      "kind":  "csharp",
-                      "bytes":  351,
-                      "sha256":  "7e7c4741b6bcd5ce02328de3761ca75b4e09d154a7dde669078347e5b79b5fcb",
-                      "verificationStatus":  "evidence-is-scoped-see-current-stage"
-                  },
-                  {
-                      "path":  "src/Mmd.Modern.Demo/MainWindowViewModel.cs",
-                      "project":  "Mmd.Modern.Demo",
-                      "role":  "product",
-                      "productModule":  "GUI",
-                      "relatedProductModules":  [
-                                                    "GUI"
-                                                ],
-                      "kind":  "csharp",
-                      "bytes":  3818,
-                      "sha256":  "ea8888122c05755a48b32919932fea768e4c58a3428dad4f1f75373fac3bb43e",
-                      "verificationStatus":  "evidence-is-scoped-see-current-stage"
-                  },
-                  {
                       "path":  "src/Mmd.Modern.Demo/Mmd.Modern.Demo.csproj",
                       "project":  "Mmd.Modern.Demo",
                       "role":  "product",
@@ -7349,8 +7230,8 @@
                                                     "GUI"
                                                 ],
                       "kind":  "project",
-                      "bytes":  5687,
-                      "sha256":  "232d62dea31d4c5530b66ccae889551843676e0279d1ce6e0f4e2f57f58830b6",
+                      "bytes":  5465,
+                      "sha256":  "40450a38d6611aa0eedfded6e5ff7283603b1c700520f4f5b322bc2f4c25b18e",
                       "verificationStatus":  "source-hash-recorded; see-current-stage-for-tested-scope"
                   },
                   {
@@ -7375,8 +7256,8 @@
                                                     "GUI"
                                                 ],
                       "kind":  "csharp",
-                      "bytes":  2170,
-                      "sha256":  "c06eb97e300419ae180e08a073541fe5200a222f9398a4fcd9a6b1e436376125",
+                      "bytes":  2135,
+                      "sha256":  "c4f696a6405610881e3aa84a03501a379a7492fdebcc5f1e3e9f9006e82ad2d0",
                       "verificationStatus":  "source-hash-recorded; see-current-stage-for-tested-scope"
                   },
                   {
@@ -7404,279 +7285,6 @@
                       "bytes":  27989,
                       "sha256":  "5f6a050ad43af257790e44e3c2139e1a4cbd3c9fe0f0f648b12e256e0f01bbab",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
-                  },
-                  {
-                      "path":  "src/Mmd.Modern.Effects/Compilation/EffectShaderTranslation.cs",
-                      "project":  "Mmd.Modern.Effects",
-                      "role":  "product",
-                      "productModule":  "传统渲染引擎",
-                      "relatedProductModules":  [
-                                                    "传统渲染引擎"
-                                                ],
-                      "kind":  "csharp",
-                      "bytes":  1584,
-                      "sha256":  "25f34347648559b9402f4b102cfc7b44463352e406fe5ac9f5ccaae85b836255",
-                      "verificationStatus":  "source-hash-recorded; see-current-stage-for-tested-scope"
-                  },
-                  {
-                      "path":  "src/Mmd.Modern.Effects/Compilation/EffectShaderTranslator.cs",
-                      "project":  "Mmd.Modern.Effects",
-                      "role":  "product",
-                      "productModule":  "传统渲染引擎",
-                      "relatedProductModules":  [
-                                                    "传统渲染引擎"
-                                                ],
-                      "kind":  "csharp",
-                      "bytes":  31030,
-                      "sha256":  "a58cd96e5192bb70e0a5375bd64d1268caad38a50d0f4eb2ed9d269bd9418005",
-                      "verificationStatus":  "source-hash-recorded; see-current-stage-for-tested-scope"
-                  },
-                  {
-                      "path":  "src/Mmd.Modern.Effects/EffectLibrary.cs",
-                      "project":  "Mmd.Modern.Effects",
-                      "role":  "product",
-                      "productModule":  "传统渲染引擎",
-                      "relatedProductModules":  [
-                                                    "传统渲染引擎"
-                                                ],
-                      "kind":  "csharp",
-                      "bytes":  6081,
-                      "sha256":  "0ffb7378f473fc87ff5b4135e295875160176dbd277565e755bc5dc7c02854dd",
-                      "verificationStatus":  "source-hash-recorded; see-current-stage-for-tested-scope"
-                  },
-                  {
-                      "path":  "src/Mmd.Modern.Effects/EffectScript.cs",
-                      "project":  "Mmd.Modern.Effects",
-                      "role":  "product",
-                      "productModule":  "传统渲染引擎",
-                      "relatedProductModules":  [
-                                                    "传统渲染引擎"
-                                                ],
-                      "kind":  "csharp",
-                      "bytes":  2564,
-                      "sha256":  "962399455bcbd6495364daa0ceb37874e9aece502ac927bda81836f1047873e0",
-                      "verificationStatus":  "source-hash-recorded; see-current-stage-for-tested-scope"
-                  },
-                  {
-                      "path":  "src/Mmd.Modern.Effects/FxConditionalExpression.cs",
-                      "project":  "Mmd.Modern.Effects",
-                      "role":  "product",
-                      "productModule":  "传统渲染引擎",
-                      "relatedProductModules":  [
-                                                    "传统渲染引擎"
-                                                ],
-                      "kind":  "csharp",
-                      "bytes":  7229,
-                      "sha256":  "5424fac2a4b3c0856f1abfbe14f58ac121ae6ba22d55bd316f1340f87f512e70",
-                      "verificationStatus":  "source-hash-recorded; see-current-stage-for-tested-scope"
-                  },
-                  {
-                      "path":  "src/Mmd.Modern.Effects/FxEffect.cs",
-                      "project":  "Mmd.Modern.Effects",
-                      "role":  "product",
-                      "productModule":  "传统渲染引擎",
-                      "relatedProductModules":  [
-                                                    "传统渲染引擎"
-                                                ],
-                      "kind":  "csharp",
-                      "bytes":  3379,
-                      "sha256":  "8364526fe92ae148365cdb8c428c3460a50673e0fd2219a32f1c3aedbf53f123",
-                      "verificationStatus":  "source-hash-recorded; see-current-stage-for-tested-scope"
-                  },
-                  {
-                      "path":  "src/Mmd.Modern.Effects/FxParser.cs",
-                      "project":  "Mmd.Modern.Effects",
-                      "role":  "product",
-                      "productModule":  "传统渲染引擎",
-                      "relatedProductModules":  [
-                                                    "传统渲染引擎"
-                                                ],
-                      "kind":  "csharp",
-                      "bytes":  17754,
-                      "sha256":  "5f034340595cd3069f485cee8256483c15047781eb653221030a68f4b6b245d2",
-                      "verificationStatus":  "source-hash-recorded; see-current-stage-for-tested-scope"
-                  },
-                  {
-                      "path":  "src/Mmd.Modern.Effects/FxPreprocessor.cs",
-                      "project":  "Mmd.Modern.Effects",
-                      "role":  "product",
-                      "productModule":  "传统渲染引擎",
-                      "relatedProductModules":  [
-                                                    "传统渲染引擎"
-                                                ],
-                      "kind":  "csharp",
-                      "bytes":  11476,
-                      "sha256":  "bd51337bf009f3ce6dedfd90dffad7f895af0a66087f3bd46a542266cf5aede9",
-                      "verificationStatus":  "source-hash-recorded; see-current-stage-for-tested-scope"
-                  },
-                  {
-                      "path":  "src/Mmd.Modern.Effects/FxSourceText.cs",
-                      "project":  "Mmd.Modern.Effects",
-                      "role":  "product",
-                      "productModule":  "传统渲染引擎",
-                      "relatedProductModules":  [
-                                                    "传统渲染引擎"
-                                                ],
-                      "kind":  "csharp",
-                      "bytes":  1755,
-                      "sha256":  "fa49d37b2d78f7710486949ba3862ffd4bfd577ca1667d2e610793595ee8fd01",
-                      "verificationStatus":  "source-hash-recorded; see-current-stage-for-tested-scope"
-                  },
-                  {
-                      "path":  "src/Mmd.Modern.Effects/FxTokenizer.cs",
-                      "project":  "Mmd.Modern.Effects",
-                      "role":  "product",
-                      "productModule":  "传统渲染引擎",
-                      "relatedProductModules":  [
-                                                    "传统渲染引擎"
-                                                ],
-                      "kind":  "csharp",
-                      "bytes":  5589,
-                      "sha256":  "eda34431466e90ce4ec75b9115f6482e441d3f94b309d075cae029d311948e1c",
-                      "verificationStatus":  "source-hash-recorded; see-current-stage-for-tested-scope"
-                  },
-                  {
-                      "path":  "src/Mmd.Modern.Effects/Mmd.Modern.Effects.csproj",
-                      "project":  "Mmd.Modern.Effects",
-                      "role":  "product",
-                      "productModule":  "传统渲染引擎",
-                      "relatedProductModules":  [
-                                                    "传统渲染引擎"
-                                                ],
-                      "kind":  "project",
-                      "bytes":  39,
-                      "sha256":  "04e4d9e751e5f8d5833592e05e79f847114c452e31a21cb5bc6f6808f10d88df",
-                      "verificationStatus":  "source-hash-recorded; see-current-stage-for-tested-scope"
-                  },
-                  {
-                      "path":  "src/Mmd.Modern.Effects/MmeContract.cs",
-                      "project":  "Mmd.Modern.Effects",
-                      "role":  "product",
-                      "productModule":  "传统渲染引擎",
-                      "relatedProductModules":  [
-                                                    "传统渲染引擎"
-                                                ],
-                      "kind":  "csharp",
-                      "bytes":  6952,
-                      "sha256":  "1d524c82e5c057615888aa418f5e886f019ccf559e3cfcaa219f6df12ed6522c",
-                      "verificationStatus":  "source-hash-recorded; see-current-stage-for-tested-scope"
-                  },
-                  {
-                      "path":  "src/Mmd.Modern.Effects/MmeDiagnostics.cs",
-                      "project":  "Mmd.Modern.Effects",
-                      "role":  "product",
-                      "productModule":  "传统渲染引擎",
-                      "relatedProductModules":  [
-                                                    "传统渲染引擎"
-                                                ],
-                      "kind":  "csharp",
-                      "bytes":  1835,
-                      "sha256":  "8d19f79bd6052afb6af4bb7f4e5e123e4ceadb8287313c7d3bdc40d734598f0a",
-                      "verificationStatus":  "source-hash-recorded; see-current-stage-for-tested-scope"
-                  },
-                  {
-                      "path":  "src/Mmd.Modern.Effects/MmeRenderGraph.cs",
-                      "project":  "Mmd.Modern.Effects",
-                      "role":  "product",
-                      "productModule":  "传统渲染引擎",
-                      "relatedProductModules":  [
-                                                    "传统渲染引擎"
-                                                ],
-                      "kind":  "csharp",
-                      "bytes":  9253,
-                      "sha256":  "e6c3ead14a5c770bf9edee04958f52c7fbb7f656cd8ff36f185415e3d14d0aa5",
-                      "verificationStatus":  "source-hash-recorded; see-current-stage-for-tested-scope"
-                  },
-                  {
-                      "path":  "src/Mmd.Modern.Effects/Neo/EffectLiteralInitializer.cs",
-                      "project":  "Mmd.Modern.Effects",
-                      "role":  "product",
-                      "productModule":  "传统渲染引擎",
-                      "relatedProductModules":  [
-                                                    "传统渲染引擎"
-                                                ],
-                      "kind":  "csharp",
-                      "bytes":  3304,
-                      "sha256":  "a8a62aaaa660c5a14275e3f61793c57ea11906c301c3a6d5cb932f4f5a469b20",
-                      "verificationStatus":  "source-hash-recorded; see-current-stage-for-tested-scope"
-                  },
-                  {
-                      "path":  "src/Mmd.Modern.Effects/Neo/EffectModel.cs",
-                      "project":  "Mmd.Modern.Effects",
-                      "role":  "product",
-                      "productModule":  "传统渲染引擎",
-                      "relatedProductModules":  [
-                                                    "传统渲染引擎"
-                                                ],
-                      "kind":  "csharp",
-                      "bytes":  4497,
-                      "sha256":  "ea9130c4eb920d1445105ad33a66786ac755a276bb7996f9e354a24357c428c0",
-                      "verificationStatus":  "source-hash-recorded; see-current-stage-for-tested-scope"
-                  },
-                  {
-                      "path":  "src/Mmd.Modern.Effects/Neo/EffectValue.cs",
-                      "project":  "Mmd.Modern.Effects",
-                      "role":  "product",
-                      "productModule":  "传统渲染引擎",
-                      "relatedProductModules":  [
-                                                    "传统渲染引擎"
-                                                ],
-                      "kind":  "csharp",
-                      "bytes":  6383,
-                      "sha256":  "fd934e3e9d7cb54eb5c7863d01c43da2d9f6c124926a646f9b7d47af3dc72b61",
-                      "verificationStatus":  "source-hash-recorded; see-current-stage-for-tested-scope"
-                  },
-                  {
-                      "path":  "src/Mmd.Modern.Effects/Neo/ImportedEffect.cs",
-                      "project":  "Mmd.Modern.Effects",
-                      "role":  "product",
-                      "productModule":  "传统渲染引擎",
-                      "relatedProductModules":  [
-                                                    "传统渲染引擎"
-                                                ],
-                      "kind":  "csharp",
-                      "bytes":  11622,
-                      "sha256":  "a1a9cce6f4c243e56d3ddfb6f0459c7342a238cc3b9548a5206a65a3528dafe1",
-                      "verificationStatus":  "source-hash-recorded; see-current-stage-for-tested-scope"
-                  },
-                  {
-                      "path":  "src/Mmd.Modern.Effects/Neo/NeoEffect.cs",
-                      "project":  "Mmd.Modern.Effects",
-                      "role":  "product",
-                      "productModule":  "传统渲染引擎",
-                      "relatedProductModules":  [
-                                                    "传统渲染引擎"
-                                                ],
-                      "kind":  "csharp",
-                      "bytes":  7566,
-                      "sha256":  "df9deecfebbf7aeea267e3b1ea89b976d4ed96d0f18d93443f291baa97780f62",
-                      "verificationStatus":  "source-hash-recorded; see-current-stage-for-tested-scope"
-                  },
-                  {
-                      "path":  "src/Mmd.Modern.Effects/Neo/NeoEffectRuntime.cs",
-                      "project":  "Mmd.Modern.Effects",
-                      "role":  "product",
-                      "productModule":  "传统渲染引擎",
-                      "relatedProductModules":  [
-                                                    "传统渲染引擎"
-                                                ],
-                      "kind":  "csharp",
-                      "bytes":  16351,
-                      "sha256":  "04041aa5d98eed5f263aec7d5a0537ecb66ee97bf3f8ee1220d389ae09618dc8",
-                      "verificationStatus":  "source-hash-recorded; see-current-stage-for-tested-scope"
-                  },
-                  {
-                      "path":  "src/Mmd.Modern.Effects/Neo/SemanticBinder.cs",
-                      "project":  "Mmd.Modern.Effects",
-                      "role":  "product",
-                      "productModule":  "传统渲染引擎",
-                      "relatedProductModules":  [
-                                                    "传统渲染引擎"
-                                                ],
-                      "kind":  "csharp",
-                      "bytes":  9066,
-                      "sha256":  "850a3598894df838622f8c7feaf2a6855be397b80511afc2124dba0f195f4e5a",
-                      "verificationStatus":  "source-hash-recorded; see-current-stage-for-tested-scope"
                   },
                   {
                       "path":  "src/Mmd.Modern.Formats/LegacyAnsiEncoding.cs",
@@ -11098,71 +10706,6 @@
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
-                      "path":  "src/Mmd.Modern.Rendering.Veldrid/Mmd.Modern.Rendering.Veldrid.csproj",
-                      "project":  "Mmd.Modern.Rendering.Veldrid",
-                      "role":  "product",
-                      "productModule":  "传统渲染引擎",
-                      "relatedProductModules":  [
-                                                    "传统渲染引擎"
-                                                ],
-                      "kind":  "project",
-                      "bytes":  494,
-                      "sha256":  "f8bac349fe058e63ed7cea26d7d64d9c237d8e91518f7b32a60cd0e059053c4b",
-                      "verificationStatus":  "source-hash-recorded; see-current-stage-for-tested-scope"
-                  },
-                  {
-                      "path":  "src/Mmd.Modern.Rendering.Veldrid/VeldridRenderBackend.cs",
-                      "project":  "Mmd.Modern.Rendering.Veldrid",
-                      "role":  "product",
-                      "productModule":  "传统渲染引擎",
-                      "relatedProductModules":  [
-                                                    "传统渲染引擎"
-                                                ],
-                      "kind":  "csharp",
-                      "bytes":  7720,
-                      "sha256":  "e9a581dee58b39f299abbbb1c2756f9c1be5fd905d60dc11de105b6c7d2f6c3d",
-                      "verificationStatus":  "source-hash-recorded; see-current-stage-for-tested-scope"
-                  },
-                  {
-                      "path":  "src/Mmd.Modern.Scheduling/Mmd.Modern.Scheduling.csproj",
-                      "project":  "Mmd.Modern.Scheduling",
-                      "role":  "product",
-                      "productModule":  "现代渲染引擎",
-                      "relatedProductModules":  [
-                                                    "现代渲染引擎"
-                                                ],
-                      "kind":  "project",
-                      "bytes":  139,
-                      "sha256":  "b3f0e1a430f7aa9f1122e58e8146dd67da50e36f7daa6ffe96303340653f4e72",
-                      "verificationStatus":  "source-hash-recorded; see-current-stage-for-tested-scope"
-                  },
-                  {
-                      "path":  "src/Mmd.Modern.Scheduling/SemanticFrame.cs",
-                      "project":  "Mmd.Modern.Scheduling",
-                      "role":  "product",
-                      "productModule":  "现代渲染引擎",
-                      "relatedProductModules":  [
-                                                    "现代渲染引擎"
-                                                ],
-                      "kind":  "csharp",
-                      "bytes":  11200,
-                      "sha256":  "25ceb4cf563e3892a7ad77c17b5c309acbf6624c5d2f27734dd7eec92a400bfd",
-                      "verificationStatus":  "source-hash-recorded; see-current-stage-for-tested-scope"
-                  },
-                  {
-                      "path":  "src/Mmd.Modern.Scheduling/SemanticTime.cs",
-                      "project":  "Mmd.Modern.Scheduling",
-                      "role":  "product",
-                      "productModule":  "现代渲染引擎",
-                      "relatedProductModules":  [
-                                                    "现代渲染引擎"
-                                                ],
-                      "kind":  "csharp",
-                      "bytes":  1896,
-                      "sha256":  "361107594e6d08da4d8fe6df60931715a72299d90149d5c441efb39e455c03a5",
-                      "verificationStatus":  "source-hash-recorded; see-current-stage-for-tested-scope"
-                  },
-                  {
                       "path":  "src/Mmd.Modern.Smoke/MeshSmokeCli.cs",
                       "project":  "Mmd.Modern.Smoke",
                       "role":  "tool",
@@ -11188,8 +10731,8 @@
                                                     "传统渲染引擎"
                                                 ],
                       "kind":  "project",
-                      "bytes":  775,
-                      "sha256":  "5b874849ea869e33ab633042488faa069b8c6bda665361c66f1b2311a2d6eabb",
+                      "bytes":  672,
+                      "sha256":  "902f3ae87dc3e783b1393e7af33722202b935da4379dc66d8494124fb9917fa7",
                       "verificationStatus":  "source-hash-recorded; see-current-stage-for-tested-scope"
                   },
                   {
@@ -11203,8 +10746,8 @@
                                                     "传统渲染引擎"
                                                 ],
                       "kind":  "csharp",
-                      "bytes":  13221,
-                      "sha256":  "2598141c36321ba5cc80e4bd02072134632acabb19542ed16ce55c72febc1ba5",
+                      "bytes":  13208,
+                      "sha256":  "4c08df9aef4980f434607444ed1b155af259a1b8d05fd056821f8a47431a86a6",
                       "verificationStatus":  "source-hash-recorded; see-current-stage-for-tested-scope"
                   },
                   {
@@ -11233,8 +10776,8 @@
                                                     "传统渲染引擎"
                                                 ],
                       "kind":  "csharp",
-                      "bytes":  7894,
-                      "sha256":  "fb8cccbfa3003c0cf814f8b7403ca57033a717b6be7579ec019f9eb951ce9f4d",
+                      "bytes":  7678,
+                      "sha256":  "567bc425e634ad10c47c7bcb816dd1df27ce1302e67e872cc764a34db83c8ab1",
                       "verificationStatus":  "source-hash-recorded; see-current-stage-for-tested-scope"
                   },
                   {
@@ -16354,58 +15897,6 @@
                       "bytes":  2875,
                       "sha256":  "c5e74dd8d2ae425a4394a1dc55bd4297b2ee272a765e6a42c428bd879a594b6b",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
-                  },
-                  {
-                      "path":  "tests/Mmd.Modern.Scheduling.Tests/FrameBoundaryTests.cs",
-                      "project":  "Mmd.Modern.Scheduling.Tests",
-                      "role":  "test",
-                      "productModule":  null,
-                      "relatedProductModules":  [
-                                                    "现代渲染引擎"
-                                                ],
-                      "kind":  "csharp",
-                      "bytes":  14199,
-                      "sha256":  "ab40ed4972a30acff94763626303ee7f831c11c6a569f822d4e18972febbad85",
-                      "verificationStatus":  "source-hash-recorded; see-current-stage-for-tested-scope"
-                  },
-                  {
-                      "path":  "tests/Mmd.Modern.Scheduling.Tests/Mmd.Modern.Scheduling.Tests.csproj",
-                      "project":  "Mmd.Modern.Scheduling.Tests",
-                      "role":  "test",
-                      "productModule":  null,
-                      "relatedProductModules":  [
-                                                    "现代渲染引擎"
-                                                ],
-                      "kind":  "project",
-                      "bytes":  577,
-                      "sha256":  "f12fe0012681a340c909f3ea2041dc6b07d035dfc33439f2b2e812fda7e209c7",
-                      "verificationStatus":  "source-hash-recorded; see-current-stage-for-tested-scope"
-                  },
-                  {
-                      "path":  "tests/Mmd.Modern.Scheduling.Tests/OracleVectorTests.cs",
-                      "project":  "Mmd.Modern.Scheduling.Tests",
-                      "role":  "test",
-                      "productModule":  null,
-                      "relatedProductModules":  [
-                                                    "现代渲染引擎"
-                                                ],
-                      "kind":  "csharp",
-                      "bytes":  4627,
-                      "sha256":  "097cab33be1facf4c4a76b98637bfeb6f779fbb8ac984e671c58a4bc1d872786",
-                      "verificationStatus":  "source-hash-recorded; see-current-stage-for-tested-scope"
-                  },
-                  {
-                      "path":  "tests/Mmd.Modern.Scheduling.Tests/SemanticTimeTests.cs",
-                      "project":  "Mmd.Modern.Scheduling.Tests",
-                      "role":  "test",
-                      "productModule":  null,
-                      "relatedProductModules":  [
-                                                    "现代渲染引擎"
-                                                ],
-                      "kind":  "csharp",
-                      "bytes":  2392,
-                      "sha256":  "88fdccfe374d5340b48371304aae86eac7a9084c2a75ad9f8925ea8f9d88cca4",
-                      "verificationStatus":  "source-hash-recorded; see-current-stage-for-tested-scope"
                   },
                   {
                       "path":  "tests/Mmd.Modern.Tests/AnimationIntegrationTests.cs",
@@ -21704,22 +21195,6 @@
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
-                      "path":  "tests/Mmd.Modern.Tests/EffectShaderTranslationTests.cs",
-                      "project":  "Mmd.Modern.Tests",
-                      "role":  "test",
-                      "productModule":  null,
-                      "relatedProductModules":  [
-                                                    "MMD核心",
-                                                    "现代渲染引擎",
-                                                    "传统渲染引擎",
-                                                    "GUI"
-                                                ],
-                      "kind":  "csharp",
-                      "bytes":  10358,
-                      "sha256":  "a909c4bb3b6717ac414a0a45719912e101d2f261749dbabcf842711951f3cb83",
-                      "verificationStatus":  "source-hash-recorded; see-current-stage-for-tested-scope"
-                  },
-                  {
                       "path":  "tests/Mmd.Modern.Tests/EmbeddedHlslDiagnosticsTests.cs",
                       "project":  "Mmd.Modern.Tests",
                       "role":  "test",
@@ -21747,8 +21222,8 @@
                                                     "GUI"
                                                 ],
                       "kind":  "csharp",
-                      "bytes":  2763,
-                      "sha256":  "d615e1001d74298b71135823c94e2ca23a0c0d04cace4abfc790b7a72f2524bf",
+                      "bytes":  2614,
+                      "sha256":  "dfcbf778b2909e2b6899fc9fec807eb92ea9f2c95ff0c56bd5f25a97fd25e7f1",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
@@ -22851,8 +22326,8 @@
                                                     "GUI"
                                                 ],
                       "kind":  "project",
-                      "bytes":  7015,
-                      "sha256":  "fcf90d5cd7460a8e2acb6db69473a8ff2400cfa5fcc2c918a57af85b72ee428a",
+                      "bytes":  6925,
+                      "sha256":  "1c563beac8ffd9e6820fef08488a78d808b9f2f426876eea747fa30a6ae71c65",
                       "verificationStatus":  "source-hash-recorded; see-current-stage-for-tested-scope"
                   },
                   {
@@ -22904,54 +22379,6 @@
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
-                      "path":  "tests/Mmd.Modern.Tests/MmeEffectsTests.cs",
-                      "project":  "Mmd.Modern.Tests",
-                      "role":  "test",
-                      "productModule":  null,
-                      "relatedProductModules":  [
-                                                    "MMD核心",
-                                                    "现代渲染引擎",
-                                                    "传统渲染引擎",
-                                                    "GUI"
-                                                ],
-                      "kind":  "csharp",
-                      "bytes":  14251,
-                      "sha256":  "c9731c10c4b97b43ba619975083119f21c516020260a99d306a3bda8075c8348",
-                      "verificationStatus":  "source-hash-recorded; see-current-stage-for-tested-scope"
-                  },
-                  {
-                      "path":  "tests/Mmd.Modern.Tests/MmeSemanticRegressionTests.cs",
-                      "project":  "Mmd.Modern.Tests",
-                      "role":  "test",
-                      "productModule":  null,
-                      "relatedProductModules":  [
-                                                    "MMD核心",
-                                                    "现代渲染引擎",
-                                                    "传统渲染引擎",
-                                                    "GUI"
-                                                ],
-                      "kind":  "csharp",
-                      "bytes":  18375,
-                      "sha256":  "afd9c7a4f36597a2b7b33342bcdf6dfd2d5bd0b5484a8b352d52372f29bed5c4",
-                      "verificationStatus":  "source-hash-recorded; see-current-stage-for-tested-scope"
-                  },
-                  {
-                      "path":  "tests/Mmd.Modern.Tests/MmeTestCorpus.cs",
-                      "project":  "Mmd.Modern.Tests",
-                      "role":  "test",
-                      "productModule":  null,
-                      "relatedProductModules":  [
-                                                    "MMD核心",
-                                                    "现代渲染引擎",
-                                                    "传统渲染引擎",
-                                                    "GUI"
-                                                ],
-                      "kind":  "csharp",
-                      "bytes":  380,
-                      "sha256":  "abb81632cd96795230e7ee1a8a0ad061791ffe9751cb315f27ad0a0dde013481",
-                      "verificationStatus":  "evidence-is-scoped-see-current-stage"
-                  },
-                  {
                       "path":  "tests/Mmd.Modern.Tests/ModernDirectionalShadowProjectionTests.cs",
                       "project":  "Mmd.Modern.Tests",
                       "role":  "test",
@@ -22979,8 +22406,8 @@
                                                     "GUI"
                                                 ],
                       "kind":  "csharp",
-                      "bytes":  4598,
-                      "sha256":  "d7a926b7c898fc2d9573028917248c9d4ccd6b8de87186cd1e098a08fcc7837d",
+                      "bytes":  5214,
+                      "sha256":  "ecc6f448dca3862647806e468cfe5e9eca9cbe679a68cffbe1fecdf771a90f8a",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
@@ -23125,38 +22552,6 @@
                       "kind":  "csharp",
                       "bytes":  4779,
                       "sha256":  "ac8699f914acef725ca120d46255bed93c9c8294ec6ec6a119a07a201d970387",
-                      "verificationStatus":  "source-hash-recorded; see-current-stage-for-tested-scope"
-                  },
-                  {
-                      "path":  "tests/Mmd.Modern.Tests/NeoEffectImportTests.cs",
-                      "project":  "Mmd.Modern.Tests",
-                      "role":  "test",
-                      "productModule":  null,
-                      "relatedProductModules":  [
-                                                    "MMD核心",
-                                                    "现代渲染引擎",
-                                                    "传统渲染引擎",
-                                                    "GUI"
-                                                ],
-                      "kind":  "csharp",
-                      "bytes":  9915,
-                      "sha256":  "5e4950f530a9bc24725deb62540ffe80b8fce387f57e238beb5f9ccc6bbef4d8",
-                      "verificationStatus":  "source-hash-recorded; see-current-stage-for-tested-scope"
-                  },
-                  {
-                      "path":  "tests/Mmd.Modern.Tests/NeoEffectRuntimeTests.cs",
-                      "project":  "Mmd.Modern.Tests",
-                      "role":  "test",
-                      "productModule":  null,
-                      "relatedProductModules":  [
-                                                    "MMD核心",
-                                                    "现代渲染引擎",
-                                                    "传统渲染引擎",
-                                                    "GUI"
-                                                ],
-                      "kind":  "csharp",
-                      "bytes":  11134,
-                      "sha256":  "70adce7cefe0bf1fd59c49399af8b5e984d607b0779a16b21f39b033226484f7",
                       "verificationStatus":  "source-hash-recorded; see-current-stage-for-tested-scope"
                   },
                   {
@@ -24931,8 +24326,8 @@
                                                     "GUI"
                                                 ],
                       "kind":  "csharp",
-                      "bytes":  3645,
-                      "sha256":  "9c70b358cf5856f799e248e9332f55be51e4b54368acd823fcb696595690ca9d",
+                      "bytes":  2337,
+                      "sha256":  "532baf633d4a0c87b61ab502891a82afca9b1af38f2694c33aa0adf4b812083a",
                       "verificationStatus":  "source-hash-recorded; see-current-stage-for-tested-scope"
                   },
                   {
@@ -26806,8 +26201,8 @@
                                 "project":  "Mmd.Modern.App",
                                 "role":  "product-support",
                                 "productModule":  "GUI",
-                                "bytes":  1053,
-                                "sha256":  "abd6b815dcef77d5f221e3ddd4eb2bb430384c55939ea4fe8785861427fab659"
+                                "bytes":  833,
+                                "sha256":  "00b03f519674a8db21d0046946e8a699860dbbc30d1280d1f8fa2a0a8bdd5b07"
                             },
                             {
                                 "path":  "scripts/run-coupled-bullet-contracts.py",
@@ -26894,8 +26289,8 @@
                                 "project":  "Mmd.Modern.App",
                                 "role":  "verification-only",
                                 "productModule":  "GUI",
-                                "bytes":  2994,
-                                "sha256":  "10c0b503dff12041f211a9cb9e603c5187768c1285ffef425b1026f910fc8d3f"
+                                "bytes":  2945,
+                                "sha256":  "09c4b05c8533600dcb6181953a36482c5abc73e83e8c3ceba18e4eb58145c237"
                             },
                             {
                                 "path":  "scripts/verify-bundled-plugins.ps1",
@@ -27310,19 +26705,8 @@
                                 "project":  "Mmd.Modern.Demo",
                                 "role":  "product",
                                 "productModule":  "GUI",
-                                "bytes":  20444,
-                                "sha256":  "f61ff035ef14177ec0c182eb81633af2d7ab301ab6666024b756f24d991d725b"
-                            },
-                            {
-                                "path":  "src/Mmd.Modern.Effects/packages.lock.json",
-                                "project":  "Mmd.Modern.Effects",
-                                "role":  "product",
-                                "productModule":  "传统渲染引擎",
-                                "bytes":  66,
-                                "sha256":  "a4364d81a6de2707d66fbced18fbbc926c882ab96e1d1aebbb17e871285b9d75",
-                                "relatedProductModules":  [
-                                                              "传统渲染引擎"
-                                                          ]
+                                "bytes":  17172,
+                                "sha256":  "09b79bca0a66452e4de0572551a15788d6338a17ec63fff93ff0fbcb4d499404"
                             },
                             {
                                 "path":  "src/Mmd.Modern.Formats/LICENSE.SharpZipLib.txt",
@@ -27445,52 +26829,12 @@
                                 "sha256":  "b82c53b293a9e81223c43c262891d73238eb62687ca934c1b56860a66a70fd93"
                             },
                             {
-                                "path":  "src/Mmd.Modern.Rendering.Veldrid/packages.lock.json",
-                                "project":  "Mmd.Modern.Rendering.Veldrid",
-                                "role":  "product",
-                                "productModule":  "传统渲染引擎",
-                                "bytes":  5560,
-                                "sha256":  "435cc4b7b7efffe1a72654fbb3a954ad2cb37a9afaf65456ee7c5a6047e4137d"
-                            },
-                            {
-                                "path":  "src/Mmd.Modern.Rendering.Veldrid/Shaders/model.frag.spv",
-                                "project":  "Mmd.Modern.Rendering.Veldrid",
-                                "role":  "product",
-                                "productModule":  "传统渲染引擎",
-                                "bytes":  1256,
-                                "sha256":  "8fa20552170db542f793ec8c2369af8fd175d11b89d3d3ab888d2c7f9b1a4856"
-                            },
-                            {
-                                "path":  "src/Mmd.Modern.Rendering.Veldrid/Shaders/model.hlsl",
-                                "project":  "Mmd.Modern.Rendering.Veldrid",
-                                "role":  "product",
-                                "productModule":  "传统渲染引擎",
-                                "bytes":  789,
-                                "sha256":  "5a098ab14926afbf1f03d7f8382caba39e95d11030bf2f040a3afe3150070cc9"
-                            },
-                            {
-                                "path":  "src/Mmd.Modern.Rendering.Veldrid/Shaders/model.vert.spv",
-                                "project":  "Mmd.Modern.Rendering.Veldrid",
-                                "role":  "product",
-                                "productModule":  "传统渲染引擎",
-                                "bytes":  992,
-                                "sha256":  "2f509e100856cac7fbc4560f13bf5069fc61a391f945e7fa0ce4cbfc466a26d3"
-                            },
-                            {
-                                "path":  "src/Mmd.Modern.Scheduling/packages.lock.json",
-                                "project":  "Mmd.Modern.Scheduling",
-                                "role":  "product",
-                                "productModule":  "现代渲染引擎",
-                                "bytes":  66,
-                                "sha256":  "a4364d81a6de2707d66fbced18fbbc926c882ab96e1d1aebbb17e871285b9d75"
-                            },
-                            {
                                 "path":  "src/Mmd.Modern.Smoke/packages.lock.json",
                                 "project":  "Mmd.Modern.Smoke",
                                 "role":  "tool",
                                 "productModule":  null,
-                                "bytes":  8473,
-                                "sha256":  "01aeea546e14e1513cd8efc96c6cf2ecee5ef5826412f0fb7cb819b2f86466db"
+                                "bytes":  5201,
+                                "sha256":  "f9d1d1fec66e1e52ab986cafd46ae15787d04c1988196e1c5f49b25f6222f1ef"
                             },
                             {
                                 "path":  "src/Mmd.Modern.ViewOutput.D3D12/packages.lock.json",
@@ -27589,36 +26933,12 @@
                                 "sha256":  "fd97deeceaade6dfc3fce677da1201800c5d467c1142b2a422623bd70865dc0c"
                             },
                             {
-                                "path":  "tests/Mmd.Modern.Scheduling.Tests/Fixtures/oracle_vectors_semantic_frame_O0.json",
-                                "project":  "Mmd.Modern.Scheduling.Tests",
-                                "role":  "test",
-                                "productModule":  null,
-                                "bytes":  44985,
-                                "sha256":  "595ef4c4eef08d224ccc3305421cea3a67c3134a3f4f89645bc0e2cc2e277ade"
-                            },
-                            {
-                                "path":  "tests/Mmd.Modern.Scheduling.Tests/Fixtures/oracle_vectors_semantic_frame_O2.json",
-                                "project":  "Mmd.Modern.Scheduling.Tests",
-                                "role":  "test",
-                                "productModule":  null,
-                                "bytes":  44985,
-                                "sha256":  "595ef4c4eef08d224ccc3305421cea3a67c3134a3f4f89645bc0e2cc2e277ade"
-                            },
-                            {
-                                "path":  "tests/Mmd.Modern.Scheduling.Tests/packages.lock.json",
-                                "project":  "Mmd.Modern.Scheduling.Tests",
-                                "role":  "test",
-                                "productModule":  null,
-                                "bytes":  6838,
-                                "sha256":  "75c2512165181e6933b71365ed112b9b403c5cafef3427158eb0d22905ce67d0"
-                            },
-                            {
                                 "path":  "tests/Mmd.Modern.Tests/packages.lock.json",
                                 "project":  "Mmd.Modern.Tests",
                                 "role":  "test",
                                 "productModule":  null,
-                                "bytes":  27657,
-                                "sha256":  "1d304cabedd5011db030c1531095fe706ae82694394cee7d3047c4675503bd88"
+                                "bytes":  24476,
+                                "sha256":  "cb3b430f8557125d58d0968b5e04ba139e4b87fe5a9d8059ef2dd629726c3c3e"
                             },
                             {
                                 "path":  "tests/Mmd.Modern.ViewOutput.D3D9.Compatibility.Tests/packages.lock.json",
@@ -27905,7 +27225,6 @@
                                     "scripts/verify.ps1",
                                     "scripts/verify.ps1 -SkipGpu",
                                     "scripts/run-app.ps1",
-                                    "scripts/run-app.ps1 -LegacyPreview",
                                     "compatibility/archive/d3d12-mme-prototype/tools/frame-gpu-evidence.ps1",
                                     "scripts/publish-demo.ps1",
                                     "tools/Mmd.Modern.PmxScan/Mmd.Modern.PmxScan.csproj",

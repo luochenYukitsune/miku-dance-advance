@@ -33,7 +33,7 @@ internal static class Program
         AppBuilder.Configure<DemoApp>().UsePlatformDetect().LogToTrace()
             // Double-click opens the built-in engine demo; scripts/run-frame-viewer.ps1 passes
             // explicit frame-viewer arguments (model, project, self-tests) instead.
-            .StartWithClassicDesktopLifetime(args.Contains("--frame-viewer")||args.Contains("--legacy-preview")?args:["--frame-viewer","--engine-demo",..args]);
+            .StartWithClassicDesktopLifetime(args.Contains("--frame-viewer")?args:["--frame-viewer","--engine-demo",..args]);
     }
     [DllImport("user32.dll",CharSet=CharSet.Unicode)]private static extern int MessageBoxW(IntPtr owner,string text,string caption,uint type);
 }

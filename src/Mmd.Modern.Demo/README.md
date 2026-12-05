@@ -4,7 +4,6 @@
 
 - **帧查看器**：`--frame-viewer`。包括 FrameViewport*、D3D12ViewportHost、NativeLightControls、SceneObjectControls。用 `scripts/run-frame-viewer.ps1` 启动。
 - **引擎演示**：`--engine-demo`，直接双击 exe 时的默认模式。包括 EngineDemo*。
-- **旧版 Veldrid PMD 预览**：`--legacy-preview`。包括 MainWindow、MainWindowViewModel。用 `scripts/run-app.ps1` 启动。
 
 本项目引用 App，复用其视口辅助和渲染管线；App 不引用本项目。下文为原说明。
 
