@@ -2175,5 +2175,7 @@
   "Mda.Text.Materials.ReloadSourceMissing": "找不到模型“{0}”的源文件，无法重新加载材质：{1}",
   "Mda.Text.Materials.ReloadTopologyChanged": "模型“{0}”的顶点、面片或材质分组已变化，无法仅重新加载材质；请使用“替换模型…”。",
   "Mda.Text.Materials.ReloadStale": "工程在重新加载材质期间发生了变更，请重试。",
-  "Mda.Text.Materials.ReloadAccessoryTopologyChanged": "饰品“{0}”的材质分组已变化，无法仅重新加载材质。"
+  "Mda.Text.Materials.ReloadAccessoryTopologyChanged": "饰品“{0}”的网格或材质分组已变化，无法仅重新加载材质。",
+  "Mda.Text.Materials.ReloadAccessorySourceMissing": "找不到饰品“{0}”的源文件，无法重新加载材质：{1}",
+  "Mda.Text.Materials.ReloadProfileTextureConflict": "模型“{0}”的贴图引用变化导致现有材质映射无法对应原贴图槽，已取消本次重载。"
 }

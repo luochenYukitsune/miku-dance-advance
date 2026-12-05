@@ -1,4 +1,5 @@
 using System.Security.Cryptography;
+using Mmd.Modern.Application;
 using Mmd.Modern.Core;
 using Mmd.Modern.Formats;
 
@@ -73,6 +74,99 @@ internal sealed partial class EditorClassicToonPackage
         ValidateBudget(nextImages.Values);
         token.ThrowIfCancellationRequested();
         return new(nextModels, nextImages);
+    }
+
+    internal SceneAnimationModelAsset ApplyForMaterialReload(
+        Guid objectId,
+        SceneAnimationModelAsset asset,
+        string modelPath,
+        Func<int, SceneTexture?>? fallbackCommonToon,
+        Func<SceneTexture?>? fallbackDefaultToon,
+        CancellationToken token = default)
+    {
+        ArgumentNullException.ThrowIfNull(asset);
+        token.ThrowIfCancellationRequested();
+
+        var previousBindings = models.GetValueOrDefault(objectId) ?? [];
+        var survivingOverrides = new List<MaterialDto>();
+        var overrideByCommonSlot = new Dictionary<int, Image>();
+        var priorBySlot = new Dictionary<int, Image>();
+
+        foreach (var entry in previousBindings)
+        {
+            if (entry.MaterialIndex < 0 || entry.MaterialIndex >= asset.Model.Materials.Count)
+                continue;
+            if (Slot(asset.Model.Materials[entry.MaterialIndex]) != entry.Slot)
+                continue;
+            if (!images.TryGetValue(entry.ImageSha256, out var image))
+                continue;
+
+            if (entry.Override)
+            {
+                survivingOverrides.Add(entry);
+                if (entry.Slot is >= 1 and <= 10)
+                    overrideByCommonSlot[entry.Slot] = image;
+            }
+            else if (entry.Slot is >= 0 and <= 10)
+            {
+                priorBySlot[entry.Slot] = image;
+            }
+        }
+
+        SceneTexture? Common(int commonIndex)
+        {
+            int slot = commonIndex + 1;
+            if (overrideByCommonSlot.TryGetValue(slot, out var ov))
+                return ov.Texture;
+            if (priorBySlot.TryGetValue(slot, out var prior))
+                return prior.Texture;
+            return fallbackCommonToon?.Invoke(commonIndex);
+        }
+
+        SceneTexture? Default()
+        {
+            if (priorBySlot.TryGetValue(0, out var prior))
+                return prior.Texture;
+            return fallbackDefaultToon?.Invoke();
+        }
+
+        asset = EditorClassicModelAssets.RetainToonTextures(asset, modelPath, token, Common, Default);
+        if (survivingOverrides.Count == 0)
+            return asset;
+
+        var source = asset.Source;
+        var baseline = source.Surface.Snapshot;
+        var textures = baseline.Textures.ToList();
+        var materials = baseline.Materials.ToArray();
+        var bindings = source.Surface.Materials.ToArray();
+        var appended = new Dictionary<string, int>(StringComparer.Ordinal);
+        foreach (var entry in survivingOverrides)
+        {
+            token.ThrowIfCancellationRequested();
+            var image = images[entry.ImageSha256];
+            if (!appended.TryGetValue(image.Sha256, out int textureIndex))
+            {
+                textureIndex = textures.Count;
+                textures.Add(image.Texture);
+                appended.Add(image.Sha256, textureIndex);
+            }
+            materials[entry.MaterialIndex] = materials[entry.MaterialIndex] with { ToonTexture = textureIndex };
+            bindings[entry.MaterialIndex] = bindings[entry.MaterialIndex] with
+            {
+                ToonShadowColor = OriginalStyleMath.ReadToonShadowColor(image.Texture)
+            };
+        }
+
+        var snapshot = new SceneSnapshot(baseline.Vertices, baseline.Indices, materials, textures, baseline.World,
+            baseline.Camera, baseline.LightDirection, baseline.AdditionalUvs, baseline.RawRadialSeeds);
+        if (baseline.HasDynamicVertices)
+            snapshot = snapshot.WithDeformedVertices(baseline.Vertices.ToArray());
+        var surface = new OriginalStyleScene(snapshot, bindings, source.Surface.Profile);
+        return asset with
+        {
+            Source = new(surface, source.Outline, source.OutlineOptions, source.Options,
+                source.Materials, source.Lighting, source.EditorOverlay)
+        };
     }
 }
 

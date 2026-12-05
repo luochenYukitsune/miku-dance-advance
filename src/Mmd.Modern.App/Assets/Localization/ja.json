@@ -2175,5 +2175,7 @@
   "Mda.Text.Materials.ReloadSourceMissing": "モデル「{0}」のソースファイルが見つからないため、材質を再読み込みできません：{1}",
   "Mda.Text.Materials.ReloadTopologyChanged": "モデル「{0}」の頂点・面・材質構成が変更されたため材質のみ再読み込みできません。「モデルを置換…」を使用してください。",
   "Mda.Text.Materials.ReloadStale": "材質の再読み込み中にプロジェクトが変更されました。もう一度お試しください。",
-  "Mda.Text.Materials.ReloadAccessoryTopologyChanged": "アクセサリ「{0}」の材質構成が変更されたため、材質のみ再読み込みできません。"
+  "Mda.Text.Materials.ReloadAccessoryTopologyChanged": "アクセサリ「{0}」のメッシュまたは材質構成が変更されたため、材質のみ再読み込みできません。",
+  "Mda.Text.Materials.ReloadAccessorySourceMissing": "アクセサリ「{0}」のソースファイルが見つからないため、材質を再読み込みできません：{1}",
+  "Mda.Text.Materials.ReloadProfileTextureConflict": "モデル「{0}」のテクスチャ参照が変更され、既存の材質マッピングと整合しないため再読み込みを中止しました。"
 }

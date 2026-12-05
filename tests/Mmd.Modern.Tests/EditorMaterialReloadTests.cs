@@ -8,6 +8,7 @@ using Avalonia.Interactivity;
 using Avalonia.Threading;
 using Mmd.Modern.App;
 using Mmd.Modern.Application;
+using Mmd.Modern.Application.MotionEditing;
 using Mmd.Modern.Core;
 using Mmd.Modern.Formats;
 using Mmd.Modern.Physics;
@@ -96,55 +97,192 @@ public sealed class EditorMaterialReloadTests : IAsyncDisposable
     }
 
     [Fact]
-    public async Task ModernReloadRefreshesMaterialBindingProfileGuardsAndPreservesSuffixTextures()
+    public async Task ModernReloadPreservesSuffixTexturesAndRemapsSwappedOrExpandedTextureSlots()
     {
-        string directory = CreateTempDirectory("modern-profile");
+        string directory = CreateTempDirectory("modern-remap");
         try
         {
-            string texPath = Path.Combine(directory, "diffuse.bmp");
-            File.WriteAllBytes(texPath, Bmp24(10, 20, 40));
+            string texAPath = Path.Combine(directory, "a.bmp");
+            string texBPath = Path.Combine(directory, "b.bmp");
+            string spherePath = Path.Combine(directory, "sphere.bmp");
+            File.WriteAllBytes(texAPath, Bmp24(1, 2, 10));
+            File.WriteAllBytes(texBPath, Bmp24(1, 2, 20));
+            File.WriteAllBytes(spherePath, Bmp24(1, 2, 30));
 
             string pmxPath = Path.Combine(directory, "actor.pmx");
-            var model = ModelWithDiffuseAndToon(diffuseColor: Vector4.One, edgeSize: 1.0f);
-            File.WriteAllBytes(pmxPath, PmxWriter.ToBytes(model));
+            // Initially material 0 uses a.bmp (ordinal 0), material 1 uses b.bmp (ordinal 1)
+            var initialModel = TwoMaterialModel(["a.bmp", "b.bmp"], mat0Tex: 0, mat1Tex: 1, mat0Sphere: -1);
+            File.WriteAllBytes(pmxPath, PmxWriter.ToBytes(initialModel));
 
             using var workspace = new EditorProjectWorkspace();
             var asset = EditorProjectWorkspace.LoadModelAsset(pmxPath, Token);
             Guid id = workspace.AddModel(pmxPath, asset, ModelRole.Character);
 
-            var currentSource = workspace.Session!.Objects[0].Source;
-            var layout = D3D12MaterialBindingLayout.Capture(currentSource);
-            var guard = layout.CaptureTexture(0);
+            // Append a generated suffix texture at ordinal 2 beyond authored ordinals (0 and 1)
+            var original = workspace.Session!.Objects[0].Source;
+            var snap = original.Surface.Snapshot;
+            var suffixTexture = new SceneTexture("generated-suffix", 1, 1, [99, 88, 77, 255]);
+            var withSuffixSnap = new Mmd.Modern.Core.SceneSnapshot(
+                snap.Vertices, snap.Indices, snap.Materials, [.. snap.Textures, suffixTexture],
+                snap.World, snap.Camera, snap.LightDirection, snap.AdditionalUvs, snap.RawRadialSeeds);
+            var withSuffix = new OriginalFrameScene(
+                new OriginalStyleScene(withSuffixSnap, original.Surface.Materials, original.Surface.Profile),
+                original.Outline, original.OutlineOptions, original.Options, original.Materials, original.Lighting, original.EditorOverlay);
+            workspace.Session.Edit(e => e.Composition.ReplaceMaterialSource(id, withSuffix), Token);
+
+            var layout = D3D12MaterialBindingLayout.Capture(withSuffix);
+            var guardA = layout.CaptureTexture(0);
+            var guardB = layout.CaptureTexture(1);
+            var guardSuffix = layout.CaptureTexture(2);
             var profile = new D3D12MaterialBindingProfile(
-                "custom-reload-test",
-                "Reload Test",
+                "custom-remap-test",
+                "Remap Test",
                 layout.Fingerprint,
                 [
                     new D3D12MaterialBindingProfileRow(
                         0,
                         D3D12CharacterMaterialRole.Hair,
                         pmxMaterialTreatment: new D3D12PmxMaterialTreatment(1.0f, 1.0f, 0.25f, 1.0f),
-                        textureGuards: [guard])
+                        pluginBindings:
+                        [
+                            new StyleMaterialBindingData(
+                                "mmd",
+                                "custom",
+                                TextureSlots: new Dictionary<string, int>(StringComparer.Ordinal)
+                                {
+                                    ["albedo"] = 0,
+                                    ["aux"] = 2
+                                })
+                        ],
+                        textureGuards: [guardA, guardSuffix]),
+                    new D3D12MaterialBindingProfileRow(
+                        1,
+                        D3D12CharacterMaterialRole.Body,
+                        pluginBindings:
+                        [
+                            new StyleMaterialBindingData(
+                                "mmd",
+                                "custom",
+                                TextureSlots: new Dictionary<string, int>(StringComparer.Ordinal) { ["albedo"] = 1 })
+                        ],
+                        textureGuards: [guardB])
                 ],
                 layout.Version);
             workspace.MaterialBindings[id] = profile;
             _ = workspace.CaptureRenderBinding();
 
-            File.WriteAllBytes(texPath, Bmp24(15, 25, 222));
-            var diskModel = ModelWithDiffuseAndToon(diffuseColor: new Vector4(0.8f, 0.9f, 1f, 1), edgeSize: 1.5f);
+            // On disk: swap a.bmp/b.bmp usage order AND add sphere.bmp on material 0, AND update a.bmp pixels
+            File.WriteAllBytes(texAPath, Bmp24(1, 2, 222));
+            var diskModel = TwoMaterialModel(
+                ["a.bmp", "b.bmp", "sphere.bmp"],
+                mat0Tex: 1, // bound first -> ordinal 0 is b.bmp
+                mat1Tex: 0, // bound after sphere -> ordinal 2 is a.bmp
+                mat0Sphere: 2); // ordinal 1 is sphere.bmp
             File.WriteAllBytes(pmxPath, PmxWriter.ToBytes(diskModel));
 
             await workspace.ReloadModelMaterialsAsync(id, Token);
 
+            var reloaded = workspace.Session.Objects[0].Source;
+            // New authored count is 3 (b.bmp=0, sphere.bmp=1, a.bmp=2), plus preserved suffix at ordinal 3
+            Assert.Equal(4, reloaded.Surface.Snapshot.Textures.Count);
+            Assert.Same(suffixTexture, reloaded.Surface.Snapshot.Textures[3]);
+            Assert.Equal((byte)222, DiffuseRed(reloaded, 1));
+
             var refreshed = workspace.MaterialBindings[id];
-            Assert.NotEqual(profile.LayoutFingerprint, refreshed.LayoutFingerprint);
-            Assert.NotEqual(guard.RgbaSha256, refreshed.Materials[0].TextureGuards[0].RgbaSha256);
-            Assert.Equal((byte)222, DiffuseRed(workspace.Session.Objects[0].Source, 0));
+            Assert.Equal(2, refreshed.Materials[0].PluginBindings[0].TextureSlots!["albedo"]);
+            Assert.Equal(3, refreshed.Materials[0].PluginBindings[0].TextureSlots!["aux"]);
+            Assert.Equal(0, refreshed.Materials[1].PluginBindings[0].TextureSlots!["albedo"]);
+            Assert.Equal(2, refreshed.Materials[0].TextureGuards[0].SourceSceneTextureOrdinal);
+            Assert.Equal(3, refreshed.Materials[0].TextureGuards[1].SourceSceneTextureOrdinal);
+            Assert.Equal(0, refreshed.Materials[1].TextureGuards[0].SourceSceneTextureOrdinal);
+            Assert.Equal(guardSuffix.RgbaSha256, refreshed.Materials[0].TextureGuards[1].RgbaSha256);
+            _ = workspace.CaptureRenderBinding();
+
+            // Undo restores original ordinals & source cleanly
+            Assert.True(workspace.Undo());
+            Assert.Same(profile, workspace.MaterialBindings[id]);
+            Assert.Equal((byte)10, DiffuseRed(workspace.Session.Objects[0].Source, 0));
+            _ = workspace.CaptureRenderBinding();
+
+            // Redo back, then verify removing a.bmp from disk material references triggers conflict before commit
+            Assert.True(workspace.Redo());
+            var conflictModel = TwoMaterialModel(["a.bmp", "b.bmp"], mat0Tex: 1, mat1Tex: 1, mat0Sphere: -1);
+            File.WriteAllBytes(pmxPath, PmxWriter.ToBytes(conflictModel));
+            var beforeConflictSource = workspace.Session.Objects[0].Source;
+            await Assert.ThrowsAsync<InvalidOperationException>(() => workspace.ReloadModelMaterialsAsync(id, Token));
+            Assert.Same(beforeConflictSource, workspace.Session.Objects[0].Source);
+        }
+        finally
+        {
+            Directory.Delete(directory, true);
+        }
+    }
+
+    [Fact]
+    public async Task ConcurrentSingleModelReloadsKeepIndependentUndoMappings()
+    {
+        string directory = CreateTempDirectory("concurrent-undo");
+        try
+        {
+            string texA = Path.Combine(directory, "a.bmp");
+            string texB = Path.Combine(directory, "b.bmp");
+            File.WriteAllBytes(texA, Bmp24(1, 2, 11));
+            File.WriteAllBytes(texB, Bmp24(1, 2, 22));
+
+            string pmxA = Path.Combine(directory, "a.pmx");
+            string pmxB = Path.Combine(directory, "b.pmx");
+            File.WriteAllBytes(pmxA, PmxWriter.ToBytes(ModelWithDiffuseAndToon(Vector4.One, 1.0f, "a.bmp")));
+            File.WriteAllBytes(pmxB, PmxWriter.ToBytes(ModelWithDiffuseAndToon(Vector4.One, 1.0f, "b.bmp")));
+
+            using var workspace = new EditorProjectWorkspace();
+            Guid idA = workspace.AddModel(pmxA, EditorProjectWorkspace.LoadModelAsset(pmxA, Token), ModelRole.Character);
+            Guid idB = workspace.AddModel(pmxB, EditorProjectWorkspace.LoadModelAsset(pmxB, Token), ModelRole.Character);
+
+            static D3D12MaterialBindingProfile CreateProfile(OriginalFrameScene src, string idStr)
+            {
+                var layout = D3D12MaterialBindingLayout.Capture(src);
+                return new D3D12MaterialBindingProfile(idStr, idStr, layout.Fingerprint,
+                    [new D3D12MaterialBindingProfileRow(0, D3D12CharacterMaterialRole.Body, textureGuards: [layout.CaptureTexture(0)])],
+                    layout.Version);
+            }
+
+            var initProfileA = CreateProfile(workspace.Session!.Objects[0].Source, "p-a");
+            var initProfileB = CreateProfile(workspace.Session.Objects[1].Source, "p-b");
+            workspace.MaterialBindings[idA] = initProfileA;
+            workspace.MaterialBindings[idB] = initProfileB;
+
+            File.WriteAllBytes(texA, Bmp24(1, 2, 111));
+            File.WriteAllBytes(texB, Bmp24(1, 2, 222));
+
+            var taskA = workspace.ReloadModelMaterialsAsync(idA, Token);
+            var taskB = workspace.ReloadModelMaterialsAsync(idB, Token);
+            await Task.WhenAll(taskA, taskB);
+
+            var refreshedA = workspace.MaterialBindings[idA];
+            var refreshedB = workspace.MaterialBindings[idB];
+            Assert.NotSame(initProfileA, refreshedA);
+            Assert.NotSame(initProfileB, refreshedB);
+            Assert.NotEqual(initProfileA.Materials[0].TextureGuards[0].RgbaSha256, refreshedA.Materials[0].TextureGuards[0].RgbaSha256);
+            Assert.NotEqual(initProfileB.Materials[0].TextureGuards[0].RgbaSha256, refreshedB.Materials[0].TextureGuards[0].RgbaSha256);
+
+            // Undoing the second reload must preserve the other model's refreshed profile and updated pixels regardless of commit order
+            Assert.True(workspace.Undo());
+            bool aKept = ReferenceEquals(workspace.MaterialBindings[idA], refreshedA)
+                && ReferenceEquals(workspace.MaterialBindings[idB], initProfileB)
+                && DiffuseRed(workspace.Session.Objects[0].Source, 0) == 111
+                && DiffuseRed(workspace.Session.Objects[1].Source, 0) == 22;
+            bool bKept = ReferenceEquals(workspace.MaterialBindings[idB], refreshedB)
+                && ReferenceEquals(workspace.MaterialBindings[idA], initProfileA)
+                && DiffuseRed(workspace.Session.Objects[1].Source, 0) == 222
+                && DiffuseRed(workspace.Session.Objects[0].Source, 0) == 11;
+            Assert.True(aKept ^ bKept, "Undoing the latest concurrent reload should revert exactly one model while preserving the other.");
             _ = workspace.CaptureRenderBinding();
 
             Assert.True(workspace.Undo());
-            Assert.Same(profile, workspace.MaterialBindings[id]);
-            Assert.Equal((byte)40, DiffuseRed(workspace.Session.Objects[0].Source, 0));
+            Assert.Same(initProfileA, workspace.MaterialBindings[idA]);
+            Assert.Same(initProfileB, workspace.MaterialBindings[idB]);
+            Assert.Equal(11, DiffuseRed(workspace.Session.Objects[0].Source, 0));
+            Assert.Equal(22, DiffuseRed(workspace.Session.Objects[1].Source, 0));
             _ = workspace.CaptureRenderBinding();
         }
         finally
@@ -154,7 +292,7 @@ public sealed class EditorMaterialReloadTests : IAsyncDisposable
     }
 
     [Fact]
-    public async Task ClassicReloadUpdatesDiskTexturesAndRetainsFrozenEffectsAndToonsWithoutNativeInspector()
+    public async Task ClassicReloadUpdatesDiskTexturesAndPreservesUserOverridesWhenCommonToonSlotChanges()
     {
         string directory = CreateTempDirectory("classic-reload");
         try
@@ -190,19 +328,24 @@ public sealed class EditorMaterialReloadTests : IAsyncDisposable
             string[] runtimePaths = ["Mmd.Modern.D3D9.Compatibility.dll", "d3dx9_43.dll", "d3dcompiler_43.dll"];
             foreach (string name in runtimePaths)
                 File.WriteAllBytes(Path.Combine(directory, name), [1]);
+            var resources = Enumerable.Range(0, 11).Select(slot =>
+            {
+                string name = slot == 0 ? "toon0.bmp" : $"toon{slot:00}.bmp";
+                byte[] bytes = Bmp24(10, 20, (byte)(50 + slot));
+                return new EditorClassicToonResources.Resource(slot, name, name, bytes,
+                    EditorTextureLoader.Decode(bytes, name, Token));
+            }).ToArray();
+            var toonCtor = typeof(EditorClassicToonResources).GetConstructors(System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance).Single();
+            var toonResources = (EditorClassicToonResources)toonCtor.Invoke([directory, Path.Combine(directory, "MikuMikuDance.exe"), new string('a', 64), resources, Array.Empty<string>()]);
             var engine = new EditorClassicRenderEngine(
                 new(Path.Combine(directory, runtimePaths[0]), Path.Combine(directory, runtimePaths[1]), Path.Combine(directory, runtimePaths[2])),
-                directory);
-            // Delete native dummy binaries & .fx to prove material reload does NOT invoke native inspector.
+                directory,
+                toonResources);
             foreach (string name in runtimePaths)
                 File.Delete(Path.Combine(directory, name));
             File.Delete(fxPath);
 
             using var workspace = new EditorProjectWorkspace(engine) { PackageCacheDirectory = Path.Combine(directory, "cache") };
-            // Save & open a temporary PMC with live path restored onto disk source path via AddModel?
-            // Instead save initial PMC, open it, then test disk reload on direct Classic workspace created from PMC + updated source path,
-            // OR verify with a PMC first and also direct Classic session with disk SourcePath.
-            // Here we adopt a Classic session directly via Reflection/metadata or save initial & test both:
             string initialPmc = Path.Combine(directory, "initial.pmc");
             var options = effects.CreateSaveOptions(project, cancellationToken: Token);
             options = seed.CreateSaveOptions(project, options with { CacheDirectory = Path.Combine(directory, "init-save") }, Token);
@@ -210,16 +353,13 @@ public sealed class EditorMaterialReloadTests : IAsyncDisposable
 
             workspace.Open(initialPmc, Token);
             var openedSession = workspace.Session!;
-            var openedState = Assert.IsType<EditorClassicDocumentState>(workspace.ProjectMetadata);
-            // Simulate direct PMM/PMX session whose SourcePath points to the disk PMX by editing the copied source path on disk too,
-            // AND verify editing the session's active SourcePath file (whether extracted cache or original disk PMX) reloads!
             string activePmxPath = openedSession.Objects[0].SourcePath;
             string activeDir = Path.GetDirectoryName(activePmxPath)!;
             var activeModel = openedSession.CaptureAuthoredContent().Motions[0].Model;
             File.WriteAllBytes(Path.Combine(activeDir, activeModel.Textures[0]), Bmp24(44, 55, 199));
             File.WriteAllBytes(Path.Combine(activeDir, activeModel.Textures[1]), Bmp24(66, 77, 188));
 
-            // Apply a user Common Toon override on material 1 first
+            // User overrides material 1 (Common slot 5)
             string overridePath = Path.Combine(directory, "override.bmp");
             File.WriteAllBytes(overridePath, Bmp24(10, 10, 230));
             await workspace.ApplyClassicToonAsync(id, [1], overridePath, Token);
@@ -240,21 +380,73 @@ public sealed class EditorMaterialReloadTests : IAsyncDisposable
 
             var reloadedSource = openedSession.Objects[0].Source;
             Assert.Equal((byte)199, DiffuseRed(reloadedSource, 0));
-            Assert.Equal((byte)230, ToonRed(reloadedSource, 1)); // User override preserved
-            Assert.Equal((byte)188, ToonRed(reloadedSource, 2)); // Separate authored toon reloaded from disk
+            Assert.Equal((byte)230, ToonRed(reloadedSource, 1));
+            Assert.Equal((byte)188, ToonRed(reloadedSource, 2));
+
+            // Change material 0 ToonMode on disk (Default -> Common slot 2) while keeping material 1 at Common slot 5:
+            // fallback reload must update material 0 to slot 2 AND preserve material 1's user override image (230)!
+            var currentAuthored = openedSession.CaptureAuthoredContent().Motions[0].Model;
+            var updatedMaterials = currentAuthored.Materials.ToArray();
+            updatedMaterials[0] = new()
+            {
+                Name = updatedMaterials[0].Name,
+                EnglishName = updatedMaterials[0].EnglishName,
+                Diffuse = updatedMaterials[0].Diffuse,
+                Specular = updatedMaterials[0].Specular,
+                SpecularPower = updatedMaterials[0].SpecularPower,
+                Ambient = updatedMaterials[0].Ambient,
+                DrawMode = updatedMaterials[0].DrawMode,
+                EdgeColor = updatedMaterials[0].EdgeColor,
+                EdgeSize = updatedMaterials[0].EdgeSize,
+                TextureIndex = updatedMaterials[0].TextureIndex,
+                SphereTextureIndex = updatedMaterials[0].SphereTextureIndex,
+                SphereMode = updatedMaterials[0].SphereMode,
+                ToonMode = PmxToonMode.Common,
+                ToonTextureIndex = 1, // slot 2 -> toon02.bmp (red = 52)
+                Memo = updatedMaterials[0].Memo,
+                FaceVertexCount = updatedMaterials[0].FaceVertexCount
+            };
+            var slotChangedPmx = new PmxModel
+            {
+                Header = currentAuthored.Header,
+                Name = currentAuthored.Name,
+                EnglishName = currentAuthored.EnglishName,
+                Comment = currentAuthored.Comment,
+                EnglishComment = currentAuthored.EnglishComment,
+                Vertices = currentAuthored.Vertices,
+                Faces = currentAuthored.Faces,
+                Textures = currentAuthored.Textures,
+                Materials = updatedMaterials,
+                Bones = currentAuthored.Bones,
+                Morphs = currentAuthored.Morphs,
+                DisplayFrames = currentAuthored.DisplayFrames,
+                RigidBodies = currentAuthored.RigidBodies,
+                Joints = currentAuthored.Joints,
+                SoftBodies = currentAuthored.SoftBodies
+            };
+            File.WriteAllBytes(activePmxPath, PmxWriter.ToBytes(slotChangedPmx));
+
+            await workspace.ReloadAllMaterialsAsync(Token);
+            var afterSlotChange = Assert.IsType<EditorClassicDocumentState>(workspace.ProjectMetadata);
+            afterSlotChange.ValidateSession(openedSession);
+            afterSlotChange.Toons!.Validate(openedSession);
+            Assert.Equal((byte)52, ToonRed(openedSession.Objects[0].Source, 0));
+            Assert.Equal((byte)230, ToonRed(openedSession.Objects[0].Source, 1));
+            Assert.True(afterSlotChange.Toons.DescribeCommonSlots(id, openedSession.CaptureAuthoredContent().Motions[0].Model)[4].Replaced);
 
             Assert.True(workspace.Undo());
-            Assert.Equal((byte)33, DiffuseRed(openedSession.Objects[0].Source, 0));
-            Assert.Equal((byte)51, ToonRed(openedSession.Objects[0].Source, 2));
-            Assert.True(workspace.Redo());
             Assert.Equal((byte)199, DiffuseRed(openedSession.Objects[0].Source, 0));
-            Assert.Equal((byte)188, ToonRed(openedSession.Objects[0].Source, 2));
+            Assert.Equal((byte)230, ToonRed(openedSession.Objects[0].Source, 1));
+            Assert.True(workspace.Redo());
+            Assert.Equal((byte)52, ToonRed(openedSession.Objects[0].Source, 0));
+            Assert.Equal((byte)230, ToonRed(openedSession.Objects[0].Source, 1));
 
             string savedPmc = Path.Combine(directory, "saved.pmc");
             workspace.Save(savedPmc, Token);
             using var reopened = new EditorProjectWorkspace(engine) { PackageCacheDirectory = Path.Combine(directory, "reopen-cache") };
             reopened.Open(savedPmc, Token);
             Assert.Equal((byte)199, DiffuseRed(reopened.Session!.Objects[0].Source, 0));
+            Assert.Equal((byte)52, ToonRed(reopened.Session.Objects[0].Source, 0));
             Assert.Equal((byte)230, ToonRed(reopened.Session.Objects[0].Source, 1));
             Assert.Equal((byte)188, ToonRed(reopened.Session.Objects[0].Source, 2));
         }
@@ -265,7 +457,103 @@ public sealed class EditorMaterialReloadTests : IAsyncDisposable
     }
 
     [Fact]
-    public async Task MissingSourceOrTopologyChangeRejectsReloadWithoutMutatingSession()
+    public async Task ClassicAccessoryReloadPreservesUnitScaleRejectsGeometryChangesAndMissingFiles()
+    {
+        string directory = CreateTempDirectory("classic-accessory");
+        try
+        {
+            string pmxPath = Path.Combine(directory, "actor.pmx");
+            var model = ClassicModel();
+            File.WriteAllBytes(pmxPath, PmxWriter.ToBytes(model));
+            File.WriteAllBytes(Path.Combine(directory, "diffuse.bmp"), Bmp24(1, 2, 10));
+            File.WriteAllBytes(Path.Combine(directory, "authored.bmp"), Bmp24(1, 2, 20));
+
+            string acc1Dir = Path.Combine(directory, "acc1");
+            string acc2Dir = Path.Combine(directory, "acc2");
+            Directory.CreateDirectory(acc1Dir);
+            Directory.CreateDirectory(acc2Dir);
+            string acc1Tex = Path.Combine(acc1Dir, "tex.bmp");
+            string acc2Tex = Path.Combine(acc2Dir, "tex.bmp");
+            File.WriteAllBytes(acc1Tex, Bmp24(1, 2, 41));
+            File.WriteAllBytes(acc2Tex, Bmp24(1, 2, 42));
+
+            static byte[] XBytes(float xOffset) => Encoding.ASCII.GetBytes(
+                $"xof 0303txt 0032\nMesh {{ 3; {xOffset};0;0;, 1;0;0;, 0;1;0;; 1; 3;0,1,2;; MeshMaterialList {{ 1; 1; 0;; Material {{ 1;1;1;1;; 1; 0;0;0;; 0;0;0;; TextureFilename {{ \"tex.bmp\"; }} }} }} }}");
+
+            string acc1Path = Path.Combine(acc1Dir, "part1.x");
+            string acc2Path = Path.Combine(acc2Dir, "part2.x");
+            File.WriteAllBytes(acc1Path, XBytes(0));
+            File.WriteAllBytes(acc2Path, XBytes(0));
+
+            var composition = new SceneCompositionEditor();
+            var asset = LoadClassicAsset(pmxPath, Token);
+            Guid actorId = composition.Add("actor", pmxPath, ModelRole.Character, asset.Source).Id;
+            var seed = EditorClassicToonPackage.ReadPackage(new ClassicSeedResources(actorId, Bmp24(1, 2, 20)), Token)!;
+            asset = seed.Apply(actorId, asset, pmxPath, Token);
+            composition.ReplaceMaterialSource(actorId, asset.Source);
+            var motion = SceneMotionAsset.FromMotion(new VmdMotion { ModelName = asset.Model.Name }, "motion.vmd");
+
+            var acc1 = new SceneProjectAccessory(Guid.NewGuid(), PreparedPmmAccessory.FromOriginalBytes(1, acc1Path, File.ReadAllBytes(acc1Path), unitScale: 2f, cancellationToken: Token));
+            var acc2 = new SceneProjectAccessory(Guid.NewGuid(), PreparedPmmAccessory.FromOriginalBytes(2, acc2Path, File.ReadAllBytes(acc2Path), unitScale: 1f, cancellationToken: Token));
+            var pmmDoc = AccessoryPmmDocument(model, acc1Path, acc2Path);
+            var controls = ScenePmmControlState.Create(pmmDoc, [new(actorId, 0, asset.Model)]);
+
+            using var sessionObj = new SceneProjectSession(composition, new(),
+                [new(actorId, asset.Model, motion.Motion, PhysicsEnabled: false, Asset: motion)],
+                new NoPhysics(), pmmControls: controls, accessories: [acc1, acc2], cancellationToken: Token);
+
+            var accState = D3D9ClassicAccessoryAssets.Capture([acc1, acc2],
+                (bytes, tok) => EditorTextureLoader.Decode(bytes, tok, Token), cancellationToken: Token);
+
+            string[] runtimePaths = ["Mmd.Modern.D3D9.Compatibility.dll", "d3dx9_43.dll", "d3dcompiler_43.dll"];
+            foreach (string name in runtimePaths)
+                File.WriteAllBytes(Path.Combine(directory, name), [1]);
+            var engine = new EditorClassicRenderEngine(
+                new(Path.Combine(directory, runtimePaths[0]), Path.Combine(directory, runtimePaths[1]), Path.Combine(directory, runtimePaths[2])),
+                directory,
+                CreateTestToonResources(directory, Bmp24(1, 2, 20)));
+            var emm = EmmReader.Read(Encoding.ASCII.GetBytes("[Info]\nVersion=3\n[Object]\n[Effect]\nDefault=none\n"));
+            var plan = EmmImportPlan.Create(emm, Path.Combine(directory, "project.emm"),
+                [
+                    new EmmObjectBinding(actorId, true, pmxPath, 0),
+                    new EmmObjectBinding(acc1.ObjectId, false, acc1Path, 1),
+                    new EmmObjectBinding(acc2.ObjectId, false, acc2Path, 2)
+                ], directory);
+            var effects = D3D9ClassicEffectsPreparation.Capture(plan, _ => null, new FixtureInspector(), cancellationToken: Token).Preparation!;
+            var metadata = engine.CaptureDocument(sessionObj, effects, accState, Token).WithToons(sessionObj, seed);
+
+            using var workspace = new EditorProjectWorkspace(engine);
+            typeof(EditorProjectWorkspace).GetProperty("Session")!.SetValue(workspace, sessionObj);
+            typeof(EditorProjectWorkspace).GetProperty("ProjectMetadata", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
+                .SetValue(workspace, metadata);
+
+            // 1. Update accessory texture on disk -> reloads both accessories and preserves UnitScale = 2f
+            File.WriteAllBytes(acc1Tex, Bmp24(1, 2, 141));
+            var reloadRes = await workspace.ReloadAllMaterialsAsync(Token);
+            Assert.Equal(2, reloadRes.ReloadedAccessoryCount);
+            var updatedState = Assert.IsType<EditorClassicDocumentState>(workspace.ProjectMetadata);
+            Assert.Equal((byte)141, updatedState.AccessoryAssets!.AccessoryTextures[acc1.ObjectId]["tex.bmp"].Rgba[0]);
+            Assert.Equal(2f, sessionObj.Accessories[0].Asset.SourceSnapshot!.UnitScale);
+            Assert.Equal(acc1.Asset.Source.Surface.Snapshot.Vertices[1].Position, sessionObj.Accessories[0].Asset.Source.Surface.Snapshot.Vertices[1].Position);
+
+            // 2. Modified .x vertex geometry -> rejected atomically
+            File.WriteAllBytes(acc1Path, XBytes(5));
+            await Assert.ThrowsAsync<InvalidOperationException>(() => workspace.ReloadAllMaterialsAsync(Token));
+            Assert.Equal(acc1.Asset.Source.Surface.Snapshot.Vertices[0].Position, sessionObj.Accessories[0].Asset.Source.Surface.Snapshot.Vertices[0].Position);
+            File.WriteAllBytes(acc1Path, XBytes(0));
+
+            // 3. One of two rooted .x paths missing -> fails atomically instead of silently skipping
+            File.Delete(acc2Path);
+            await Assert.ThrowsAsync<FileNotFoundException>(() => workspace.ReloadAllMaterialsAsync(Token));
+        }
+        finally
+        {
+            Directory.Delete(directory, true);
+        }
+    }
+
+    [Fact]
+    public async Task MissingSourceFaceOrderChangeAndWideTextureIndexHeaderAreHandledCorrectly()
     {
         string directory = CreateTempDirectory("reload-errors");
         try
@@ -273,26 +561,105 @@ public sealed class EditorMaterialReloadTests : IAsyncDisposable
             string texPath = Path.Combine(directory, "diffuse.bmp");
             File.WriteAllBytes(texPath, Bmp24(1, 2, 3));
             string pmxPath = Path.Combine(directory, "actor.pmx");
-            File.WriteAllBytes(pmxPath, PmxWriter.ToBytes(ModelWithDiffuseAndToon(Vector4.One, 1.0f)));
+            var baseModel = ModelWithDiffuseAndToon(Vector4.One, 1.0f);
+            File.WriteAllBytes(pmxPath, PmxWriter.ToBytes(baseModel));
 
             using var workspace = new EditorProjectWorkspace();
             Guid id = workspace.AddModel(pmxPath, EditorProjectWorkspace.LoadModelAsset(pmxPath, Token), ModelRole.Character);
             var originalSource = workspace.Session!.Objects[0].Source;
 
-            // 1. Topology change on disk (extra material) -> throws InvalidOperationException, leaves session intact
-            var modified = ModelWithTwoMaterials();
-            File.WriteAllBytes(pmxPath, PmxWriter.ToBytes(modified));
+            // 1. Topology change on disk (extra material) -> throws InvalidOperationException
+            File.WriteAllBytes(pmxPath, PmxWriter.ToBytes(ModelWithTwoMaterials()));
             await Assert.ThrowsAsync<InvalidOperationException>(() => workspace.ReloadModelMaterialsAsync(id, Token));
             Assert.Same(originalSource, workspace.Session.Objects[0].Source);
 
-            // 2. Missing PMX file -> throws FileNotFoundException, leaves session intact
+            // 2. Face index connectivity change with identical counts -> throws InvalidOperationException
+            var reindexed = new PmxModel
+            {
+                Header = baseModel.Header,
+                Name = baseModel.Name,
+                EnglishName = "",
+                Comment = "",
+                EnglishComment = "",
+                Vertices = baseModel.Vertices,
+                Faces = [new(0, 2, 1)],
+                Textures = baseModel.Textures,
+                Materials = baseModel.Materials,
+                Bones = baseModel.Bones,
+                Morphs = [],
+                DisplayFrames = [],
+                RigidBodies = [],
+                Joints = [],
+                SoftBodies = []
+            };
+            File.WriteAllBytes(pmxPath, PmxWriter.ToBytes(reindexed));
+            await Assert.ThrowsAsync<InvalidOperationException>(() => workspace.ReloadModelMaterialsAsync(id, Token));
+            Assert.Same(originalSource, workspace.Session.Objects[0].Source);
+
+            // 3. Widened TextureIndexSize (>= 128 textures) merges header size so PmxWriter & Save succeed
+            var manyTextures = Enumerable.Range(0, 130).Select(_ => "diffuse.bmp").ToArray();
+            var wideHeader = new PmxHeader
+            {
+                Version = baseModel.Header.Version,
+                HeaderDataSize = baseModel.Header.HeaderDataSize,
+                TextEncoding = baseModel.Header.TextEncoding,
+                AdditionalUvCount = baseModel.Header.AdditionalUvCount,
+                VertexIndexSize = baseModel.Header.VertexIndexSize,
+                TextureIndexSize = 2,
+                MaterialIndexSize = baseModel.Header.MaterialIndexSize,
+                BoneIndexSize = baseModel.Header.BoneIndexSize,
+                MorphIndexSize = baseModel.Header.MorphIndexSize,
+                RigidBodyIndexSize = baseModel.Header.RigidBodyIndexSize
+            };
+            var wideMat = new PmxMaterial
+            {
+                Name = baseModel.Materials[0].Name,
+                EnglishName = "",
+                Diffuse = Vector4.One,
+                Specular = Vector3.Zero,
+                SpecularPower = 1,
+                Ambient = Vector3.Zero,
+                DrawMode = PmxDrawModeFlags.DrawEdge,
+                EdgeColor = Vector4.One,
+                EdgeSize = 1.0f,
+                TextureIndex = 128,
+                SphereTextureIndex = -1,
+                SphereMode = PmxSphereMode.None,
+                ToonMode = PmxToonMode.Common,
+                ToonTextureIndex = 0,
+                Memo = "",
+                FaceVertexCount = 3
+            };
+            var wideModel = new PmxModel
+            {
+                Header = wideHeader,
+                Name = baseModel.Name,
+                EnglishName = "",
+                Comment = "",
+                EnglishComment = "",
+                Vertices = baseModel.Vertices,
+                Faces = baseModel.Faces,
+                Textures = manyTextures,
+                Materials = [wideMat],
+                Bones = baseModel.Bones,
+                Morphs = [],
+                DisplayFrames = [],
+                RigidBodies = [],
+                Joints = [],
+                SoftBodies = []
+            };
+            File.WriteAllBytes(pmxPath, PmxWriter.ToBytes(wideModel));
+            await workspace.ReloadModelMaterialsAsync(id, Token);
+            Assert.Equal(2, workspace.Session.CaptureAuthoredContent().Motions[0].Model.Header.TextureIndexSize);
+            string savedPma = Path.Combine(directory, "wide.pma");
+            workspace.Save(savedPma, Token);
+            Assert.True(File.Exists(savedPma));
+
+            // 4. Missing PMX file -> throws FileNotFoundException, leaves session intact
+            var beforeDeleteSource = workspace.Session.Objects[0].Source;
             File.Delete(pmxPath);
             await Assert.ThrowsAsync<FileNotFoundException>(() => workspace.ReloadModelMaterialsAsync(id, Token));
-            Assert.Same(originalSource, workspace.Session.Objects[0].Source);
-            // Only the initial AddModel undo step exists; failed reloads did not push any history entry.
-            Assert.True(workspace.Undo());
-            Assert.Null(workspace.Session);
-            Assert.False(workspace.CanUndo);
+            Assert.Same(beforeDeleteSource, workspace.Session.Objects[0].Source);
         }
         finally
         {
@@ -322,7 +689,8 @@ public sealed class EditorMaterialReloadTests : IAsyncDisposable
                     File.WriteAllBytes(Path.Combine(directory, name), [1]);
                 var classicEngine = new EditorClassicRenderEngine(
                     new(Path.Combine(directory, runtimeNames[0]), Path.Combine(directory, runtimeNames[1]), Path.Combine(directory, runtimeNames[2])),
-                    directory);
+                    directory,
+                    CreateTestToonResources(directory, Bmp24(1, 2, 3)));
 
                 using var modernShell = new EditorShellViewModel();
                 using var classicShell = new EditorShellViewModel(new PmmCameraPose(new(0, 10, 0), default, -45, 30, true), classicEngine);
@@ -376,9 +744,11 @@ public sealed class EditorMaterialReloadTests : IAsyncDisposable
                     var classicMotion = SceneMotionAsset.FromMotion(new VmdMotion { ModelName = classicModel.Name }, "motion.vmd");
                     var classicSession = new SceneProjectSession(classicComposition, new(),
                         [new(classicId, classicAsset.Model, classicMotion.Motion, PhysicsEnabled: false, Asset: classicMotion)], new NoPhysics());
-                    var ctor = typeof(EditorClassicDocumentState).GetConstructors(System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)
-                        .Single(c => c.GetParameters()[0].ParameterType == typeof(SceneProjectSession));
-                    var classicMeta = ctor.Invoke([classicSession, null, null, null, null, seed, false]);
+                    var classicEmm = EmmReader.Read(Encoding.ASCII.GetBytes("[Info]\nVersion=3\n[Object]\n[Effect]\nDefault=none\n"));
+                    var classicPlan = EmmImportPlan.Create(classicEmm, Path.Combine(directory, "classic.emm"),
+                        [new EmmObjectBinding(classicId, true, classicPmxPath, 0)], directory);
+                    var classicEffects = D3D9ClassicEffectsPreparation.Capture(classicPlan, _ => null, new FixtureInspector(), cancellationToken: Token).Preparation!;
+                    var classicMeta = classicEngine.CaptureDocument(classicSession, classicEffects, token: Token).WithToons(classicSession, seed);
                     typeof(EditorProjectWorkspace).GetProperty("Session")!.SetValue(classicShell.Workspace, classicSession);
                     typeof(EditorProjectWorkspace).GetProperty("ProjectMetadata", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
                         .SetValue(classicShell.Workspace, classicMeta);
@@ -394,12 +764,15 @@ public sealed class EditorMaterialReloadTests : IAsyncDisposable
                     reloadAll.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
                     await WaitUntilIdleAsync(classicShell);
                     Assert.Equal((byte)175, DiffuseRed(classicShell.Workspace.Session!.Objects[0].Source, 0));
+                    Assert.Equal(EditorLocalization.Format("Mda.Text.Materials.ReloadCompleteAll", 1),
+                        classicShell.OperationStatus);
                 }
                 finally
                 {
                     window.DataContext = null;
                     window.Close();
                 }
+                return true;
             }
             finally
             {
@@ -420,6 +793,18 @@ public sealed class EditorMaterialReloadTests : IAsyncDisposable
             await Task.Delay(15, Token);
         }
         throw new TimeoutException("Timed out waiting for EditorShellViewModel operation to finish.");
+    }
+
+    private static EditorClassicToonResources CreateTestToonResources(string directory, byte[] imageBytes)
+    {
+        var resources = Enumerable.Range(0, 11).Select(slot =>
+        {
+            string name = slot == 0 ? "toon0.bmp" : $"toon{slot:00}.bmp";
+            return new EditorClassicToonResources.Resource(slot, name, name, imageBytes,
+                EditorTextureLoader.Decode(imageBytes, name, Token));
+        }).ToArray();
+        var toonCtor = typeof(EditorClassicToonResources).GetConstructors(System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance).Single();
+        return (EditorClassicToonResources)toonCtor.Invoke([directory, Path.Combine(directory, "MikuMikuDance.exe"), new string('a', 64), resources, Array.Empty<string>()]);
     }
 
     private static string CreateTempDirectory(string suffix)
@@ -453,7 +838,7 @@ public sealed class EditorMaterialReloadTests : IAsyncDisposable
         return EditorProjectWorkspace.CreateModelAsset(PmxReader.Read(stream), path, token);
     }
 
-    private static PmxModel ModelWithDiffuseAndToon(Vector4 diffuseColor, float edgeSize)
+    private static PmxModel ModelWithDiffuseAndToon(Vector4 diffuseColor, float edgeSize, string textureName = "diffuse.bmp")
     {
         var template = EditorRecoveryPmaIntegrationTests.Model();
         return new()
@@ -465,7 +850,7 @@ public sealed class EditorMaterialReloadTests : IAsyncDisposable
             EnglishComment = "",
             Vertices = template.Vertices,
             Faces = [new(0, 1, 2)],
-            Textures = ["diffuse.bmp"],
+            Textures = [textureName],
             Materials =
             [
                 new()
@@ -497,7 +882,7 @@ public sealed class EditorMaterialReloadTests : IAsyncDisposable
         };
     }
 
-    private static PmxModel ModelWithTwoMaterials()
+    private static PmxModel TwoMaterialModel(IReadOnlyList<string> textures, int mat0Tex, int mat1Tex, int mat0Sphere)
     {
         var single = ModelWithDiffuseAndToon(Vector4.One, 1.0f);
         return new()
@@ -509,10 +894,28 @@ public sealed class EditorMaterialReloadTests : IAsyncDisposable
             EnglishComment = "",
             Vertices = single.Vertices,
             Faces = [new(0, 1, 2), new(0, 1, 2)],
-            Textures = single.Textures,
+            Textures = textures,
             Materials =
             [
-                single.Materials[0],
+                new()
+                {
+                    Name = "mat0",
+                    EnglishName = "",
+                    Diffuse = Vector4.One,
+                    Specular = Vector3.Zero,
+                    SpecularPower = 1,
+                    Ambient = Vector3.Zero,
+                    DrawMode = PmxDrawModeFlags.DrawEdge,
+                    EdgeColor = Vector4.One,
+                    EdgeSize = 1,
+                    TextureIndex = mat0Tex,
+                    SphereTextureIndex = mat0Sphere,
+                    SphereMode = mat0Sphere >= 0 ? PmxSphereMode.Add : PmxSphereMode.None,
+                    ToonMode = PmxToonMode.Common,
+                    ToonTextureIndex = 0,
+                    Memo = "",
+                    FaceVertexCount = 3
+                },
                 new()
                 {
                     Name = "mat1",
@@ -524,7 +927,7 @@ public sealed class EditorMaterialReloadTests : IAsyncDisposable
                     DrawMode = 0,
                     EdgeColor = Vector4.One,
                     EdgeSize = 1,
-                    TextureIndex = 0,
+                    TextureIndex = mat1Tex,
                     SphereTextureIndex = -1,
                     SphereMode = PmxSphereMode.None,
                     ToonMode = PmxToonMode.Common,
@@ -541,6 +944,9 @@ public sealed class EditorMaterialReloadTests : IAsyncDisposable
             SoftBodies = []
         };
     }
+
+    private static PmxModel ModelWithTwoMaterials()
+        => TwoMaterialModel(["diffuse.bmp"], mat0Tex: 0, mat1Tex: 0, mat0Sphere: -1);
 
     private static PmxModel ClassicModel()
     {
@@ -585,6 +991,60 @@ public sealed class EditorMaterialReloadTests : IAsyncDisposable
             RigidBodies = [],
             Joints = [],
             SoftBodies = []
+        };
+    }
+
+    private static PmmDocument AccessoryPmmDocument(PmxModel model, string acc1Path, string acc2Path)
+    {
+        byte[] linear = Enumerable.Repeat(new byte[] { 20, 20, 107, 107 }, 4).SelectMany(v => v).ToArray();
+        PmmString S(string text) => new(0, text, []);
+        var boneNames = model.Bones.Select(b => S(b.Name)).ToArray();
+        var boneKeyframes = Enumerable.Range(0, model.Bones.Count).Select(i => new PmmBoneKeyframe
+            { ObjectIndex = i, Rotation = Quaternion.Identity, Interpolation = linear }).ToArray();
+        var boneStates = Enumerable.Range(0, model.Bones.Count).Select(_ => new PmmBoneState(0, Vector3.Zero, Quaternion.Identity, false, false, 0)).ToArray();
+
+        return new()
+        {
+            AnsiCodePage = 932,
+            PanelStates = new byte[7],
+            OutputWidth = 640,
+            OutputHeight = 480,
+            CameraFov = 30,
+            Camera = new() { InitialKeyframe = new() { Interpolation = new byte[24], Fov = 30, ParentModelIndex = -1, ParentBoneIndex = -1 } },
+            Settings = new()
+            {
+                PhysicsSimulationMode = 1, EdgeColorRgb = [0, 0, 0], UnknownMatrix = new byte[64], SelectionTrailerFlag = 0,
+                CameraLookAtModelIndex = -1, CameraLookAtBoneIndex = -1, AccessoryIndexAfterModels = 0
+            },
+            Models =
+            [
+                new()
+                {
+                    Index = 0, Name = S(model.Name), Path = S("actor.pmx"), BoneNames = boneNames,
+                    SelectedMorphIndices = [-1, -1, -1, -1], Visible = true,
+                    InitialBoneKeyframes = boneKeyframes,
+                    InitialModelKeyframe = new() { Visible = true },
+                    BoneStates = boneStates
+                }
+            ],
+            AccessoryNames = [S("part1"), S("part2")],
+            Accessories =
+            [
+                new()
+                {
+                    Index = 1, Name = S("part1"), Path = S(acc1Path), DrawOrderIndex = 0,
+                    Scale = 2, OpacityAndVisibility = PmmTrackSampling.PackOpacity(1, true),
+                    ParentModelIndex = -1, ParentBoneIndex = -1,
+                    InitialKeyframe = new() { Scale = 2, OpacityAndVisibility = PmmTrackSampling.PackOpacity(1, true), ParentModelIndex = -1, ParentBoneIndex = -1 }
+                },
+                new()
+                {
+                    Index = 2, Name = S("part2"), Path = S(acc2Path), DrawOrderIndex = 1,
+                    Scale = 1, OpacityAndVisibility = PmmTrackSampling.PackOpacity(1, true),
+                    ParentModelIndex = -1, ParentBoneIndex = -1,
+                    InitialKeyframe = new() { Scale = 1, OpacityAndVisibility = PmmTrackSampling.PackOpacity(1, true), ParentModelIndex = -1, ParentBoneIndex = -1 }
+                }
+            ]
         };
     }
 

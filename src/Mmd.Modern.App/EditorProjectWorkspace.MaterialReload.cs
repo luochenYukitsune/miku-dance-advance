@@ -36,7 +36,7 @@ public sealed partial class EditorProjectWorkspace
         var session = Session ?? throw new InvalidOperationException(EditorLocalization.Text("请先载入模型。"));
 
         var beforeMetadata = ProjectMetadata;
-        var beforeMappings = SnapshotMappings();
+        var initialMappings = SnapshotMappings();
         var styleCatalog = StyleCatalog;
         var presetCatalog = PresetCatalog;
         var maxBytes = Preferences.PmxMaxBytes;
@@ -58,6 +58,7 @@ public sealed partial class EditorProjectWorkspace
         var classicEngine = RenderEngine as EditorClassicRenderEngine;
         var classicState = beforeMetadata as EditorClassicDocumentState;
         var accessories = session.Accessories.ToArray();
+        bool hasPackage = package is not null;
         var targetStyleIds = targets.ToDictionary(
             t => t.Id,
             t => session.GetRenderingStyle(t.Id).StableId);
@@ -90,12 +91,14 @@ public sealed partial class EditorProjectWorkspace
 
                 var before = obj.Source.Surface.Snapshot;
                 var reloadedTextures = adapted.Scene.Snapshot.Textures.ToArray();
-                if (classicEngine is null)
+                int oldSuffixStart = MaxAuthoredTextureOrdinal(obj.Source) + 1;
+                int newAuthoredCount = reloadedTextures.Length;
+                if (classicEngine is null && oldSuffixStart < before.Textures.Count)
                 {
-                    int maxAuthoredOrdinal = MaxAuthoredTextureOrdinal(obj.Source);
-                    int suffixStart = maxAuthoredOrdinal + 1;
-                    if (suffixStart < before.Textures.Count && reloadedTextures.Length == suffixStart)
-                        reloadedTextures = [.. reloadedTextures, .. before.Textures.Skip(suffixStart)];
+                    int suffixCount = before.Textures.Count - oldSuffixStart;
+                    if (newAuthoredCount + suffixCount > D3D12MaterialBindingPma.MaxTexturesPerObject)
+                        throw new InvalidDataException("Reloaded texture table exceeds the portable material texture budget.");
+                    reloadedTextures = [.. reloadedTextures, .. before.Textures.Skip(oldSuffixStart)];
                 }
 
                 var reloadedSnapshot = new Mmd.Modern.Core.SceneSnapshot(
@@ -146,7 +149,13 @@ public sealed partial class EditorProjectWorkspace
                         }
                         catch (InvalidDataException) when (!ReferenceEquals(effectiveModel, actorModel))
                         {
-                            asset = classicEngine.PrepareModelAsset(asset, fullPath, token);
+                            asset = existingToons.ApplyForMaterialReload(
+                                obj.Id,
+                                asset,
+                                fullPath,
+                                classicEngine.ToonResources is null ? null : classicEngine.ToonResources.LoadCommon,
+                                classicEngine.ToonResources is null ? null : classicEngine.ToonResources.LoadDefault,
+                                token);
                         }
                     }
                     else
@@ -158,13 +167,23 @@ public sealed partial class EditorProjectWorkspace
                 else
                 {
                     reloadedSource = candidateSource;
-                    if (beforeMappings.TryGetValue(obj.Id, out var existingProfile))
+                    if (initialMappings.TryGetValue(obj.Id, out var existingProfile))
                     {
+                        var ordinalMap = BuildTextureOrdinalMap(
+                            actorModel,
+                            obj.Source,
+                            effectiveModel,
+                            reloadedSource,
+                            oldSuffixStart,
+                            newAuthoredCount,
+                            before.Textures.Count);
                         refreshedProfile = RefreshModernProfile(
                             existingProfile,
                             reloadedSource,
                             obj.Id,
+                            obj.Name,
                             targetStyleIds[obj.Id],
+                            ordinalMap,
                             styleCatalog,
                             presetCatalog);
                     }
@@ -184,133 +203,166 @@ public sealed partial class EditorProjectWorkspace
             if (includeAccessories
                 && classicEngine is not null
                 && classicState?.AccessoryAssets is not null
-                && accessories.Length > 0
-                && accessories.All(a => a.Asset.SourceSnapshot?.OriginalPath is { } p
-                    && Path.IsPathFullyQualified(p)
-                    && File.Exists(p)))
+                && accessories.Length > 0)
             {
-                var readOptions = new XTextReadOptions();
-                var rebuilt = new SceneProjectAccessory[accessories.Length];
-                for (int i = 0; i < accessories.Length; i++)
+                var withRootedPath = accessories
+                    .Where(a => a.Asset.SourceSnapshot?.OriginalPath is { } p && Path.IsPathFullyQualified(p))
+                    .ToArray();
+                if (withRootedPath.Length > 0)
                 {
-                    token.ThrowIfCancellationRequested();
-                    var current = accessories[i];
-                    string origPath = current.Asset.SourceSnapshot!.OriginalPath;
-                    var bytes = EditorProjectInterchange.ReadPmmImportBytes(origPath, readOptions.MaxInputBytes, token);
-                    var prepared = PreparedPmmAccessory.FromOriginalBytes(
-                        current.Asset.Index,
-                        origPath,
-                        bytes,
-                        readOptions: readOptions,
-                        diagnostics: current.Asset.Diagnostics,
-                        cancellationToken: token);
-                    if (current.Asset.Document is { } prevDoc
-                        && prepared.Document is { } nextDoc
-                        && prevDoc.Materials.Count != nextDoc.Materials.Count)
+                    var missing = withRootedPath
+                        .Where(a => !File.Exists(a.Asset.SourceSnapshot!.OriginalPath))
+                        .ToArray();
+                    // A portable .pmc opened on another machine has no local original .x files at all; skip cleanly.
+                    // If at least one rooted .x exists (or this is a live imported project), missing paths must fail atomically.
+                    bool skipAllPortable = hasPackage && missing.Length == withRootedPath.Length;
+                    if (!skipAllPortable)
                     {
-                        throw new InvalidOperationException(
-                            EditorLocalization.Format("Mda.Text.Materials.ReloadAccessoryTopologyChanged", Path.GetFileName(origPath)));
-                    }
-                    rebuilt[i] = new SceneProjectAccessory(current.ObjectId, prepared);
-                }
+                        if (missing.Length > 0)
+                        {
+                            string missingPath = missing[0].Asset.SourceSnapshot!.OriginalPath;
+                            throw new FileNotFoundException(
+                                EditorLocalization.Format("Mda.Text.Materials.ReloadAccessorySourceMissing", Path.GetFileName(missingPath), missingPath),
+                                missingPath);
+                        }
 
-                nextAccessoryAssets = D3D9ClassicAccessoryAssets.Capture(
-                    rebuilt,
-                    (bytes, authoredToken) => EditorTextureLoader.Decode(bytes, authoredToken, token),
-                    packageLimits,
-                    token);
-                nextAccessories = nextAccessoryAssets.Accessories.ToArray();
+                        var rebuilt = new SceneProjectAccessory[accessories.Length];
+                        for (int i = 0; i < accessories.Length; i++)
+                        {
+                            token.ThrowIfCancellationRequested();
+                            var current = accessories[i];
+                            if (current.Asset.SourceSnapshot is not { } snap || !Path.IsPathFullyQualified(snap.OriginalPath))
+                            {
+                                rebuilt[i] = current;
+                                continue;
+                            }
+
+                            var readOptions = snap.ReadOptions;
+                            float unitScale = snap.UnitScale;
+                            string origPath = snap.OriginalPath;
+                            var bytes = EditorProjectInterchange.ReadPmmImportBytes(origPath, readOptions.MaxInputBytes, token);
+                            var prepared = PreparedPmmAccessory.FromOriginalBytes(
+                                current.Asset.Index,
+                                origPath,
+                                bytes,
+                                readOptions: readOptions,
+                                unitScale: unitScale,
+                                diagnostics: current.Asset.Diagnostics,
+                                cancellationToken: token);
+                            ValidateAccessoryGeometryCompatible(Path.GetFileName(origPath), current.Asset, prepared);
+                            rebuilt[i] = new SceneProjectAccessory(current.ObjectId, prepared);
+                        }
+
+                        nextAccessoryAssets = D3D9ClassicAccessoryAssets.Capture(
+                            rebuilt,
+                            (bytes, authoredToken) => EditorTextureLoader.Decode(bytes, authoredToken, token),
+                            packageLimits,
+                            token);
+                        nextAccessories = nextAccessoryAssets.Accessories.ToArray();
+                    }
+                }
             }
 
             return (modelResults, nextAccessories, nextAccessoryAssets);
         }, token);
 
-        token.ThrowIfCancellationRequested();
-        if (disposed
-            || !ReferenceEquals(Session, session)
-            || !ReferenceEquals(ProjectMetadata, beforeMetadata))
+        await editGate.WaitAsync(token);
+        try
         {
-            throw new InvalidOperationException(EditorLocalization.Text("Mda.Text.Materials.ReloadStale"));
-        }
-
-        foreach (var item in preparedModels)
-        {
-            var currentObj = session.Objects.SingleOrDefault(o => o.Id == item.ObjectId);
-            if (currentObj is null
-                || !ReferenceEquals(currentObj.Source, item.PreviousSource)
-                || !Equals(MaterialBindings.GetValueOrDefault(item.ObjectId), beforeMappings.GetValueOrDefault(item.ObjectId)))
+            token.ThrowIfCancellationRequested();
+            if (disposed
+                || !ReferenceEquals(Session, session)
+                || !ReferenceEquals(ProjectMetadata, beforeMetadata))
             {
                 throw new InvalidOperationException(EditorLocalization.Text("Mda.Text.Materials.ReloadStale"));
             }
-        }
 
-        if (reloadedAccessories is not null)
-        {
-            if (session.Accessories.Count != accessories.Length)
-                throw new InvalidOperationException(EditorLocalization.Text("Mda.Text.Materials.ReloadStale"));
-            for (int i = 0; i < accessories.Length; i++)
-            {
-                if (!ReferenceEquals(session.Accessories[i], accessories[i]))
-                    throw new InvalidOperationException(EditorLocalization.Text("Mda.Text.Materials.ReloadStale"));
-            }
-        }
-
-        var candidateMetadata = beforeMetadata;
-        session.Edit(edit =>
-        {
             foreach (var item in preparedModels)
             {
-                edit.Composition.ReloadMaterialSource(item.ObjectId, item.ReloadedSource);
-                if (!ReferenceEquals(item.EffectiveModel, item.OriginalModel))
+                var currentObj = session.Objects.SingleOrDefault(o => o.Id == item.ObjectId);
+                if (currentObj is null
+                    || !ReferenceEquals(currentObj.Source, item.PreviousSource)
+                    || !Equals(MaterialBindings.GetValueOrDefault(item.ObjectId), initialMappings.GetValueOrDefault(item.ObjectId)))
                 {
-                    int motionIndex = edit.Motions.FindIndex(m => m.ObjectId == item.ObjectId);
-                    if (motionIndex >= 0)
-                        edit.Motions[motionIndex] = edit.Motions[motionIndex] with { Model = item.EffectiveModel };
+                    throw new InvalidOperationException(EditorLocalization.Text("Mda.Text.Materials.ReloadStale"));
                 }
             }
 
             if (reloadedAccessories is not null)
             {
-                for (int i = 0; i < reloadedAccessories.Length; i++)
-                    edit.Accessories[i] = reloadedAccessories[i];
+                if (session.Accessories.Count != accessories.Length)
+                    throw new InvalidOperationException(EditorLocalization.Text("Mda.Text.Materials.ReloadStale"));
+                for (int i = 0; i < accessories.Length; i++)
+                {
+                    if (!ReferenceEquals(session.Accessories[i], accessories[i]))
+                        throw new InvalidOperationException(EditorLocalization.Text("Mda.Text.Materials.ReloadStale"));
+                }
             }
 
-            if (classicState is not null)
+            // Capture full workspace mappings right before committing so concurrent reloads on other
+            // models do not lose their updated profiles if this edit is later undone.
+            var commitBeforeMappings = SnapshotMappings();
+            var candidateMetadata = beforeMetadata;
+            session.Edit(edit =>
             {
-                candidateMetadata = classicState.PrepareMaterialReload(
-                    edit,
-                    classicEngine?.ToonResources,
-                    reloadedAccessoryAssets,
-                    token);
+                foreach (var item in preparedModels)
+                {
+                    edit.Composition.ReloadMaterialSource(item.ObjectId, item.ReloadedSource);
+                    if (!ReferenceEquals(item.EffectiveModel, item.OriginalModel))
+                    {
+                        int motionIndex = edit.Motions.FindIndex(m => m.ObjectId == item.ObjectId);
+                        if (motionIndex >= 0)
+                            edit.Motions[motionIndex] = edit.Motions[motionIndex] with { Model = item.EffectiveModel };
+                    }
+                }
+
+                if (reloadedAccessories is not null)
+                {
+                    for (int i = 0; i < reloadedAccessories.Length; i++)
+                        edit.Accessories[i] = reloadedAccessories[i];
+                }
+
+                if (classicState is not null)
+                {
+                    candidateMetadata = classicState.PrepareMaterialReload(
+                        edit,
+                        classicEngine?.ToonResources,
+                        reloadedAccessoryAssets,
+                        token);
+                }
+            }, token);
+
+            foreach (var item in preparedModels)
+            {
+                if (item.RefreshedProfile is { } profile)
+                    MaterialBindings[item.ObjectId] = profile;
             }
-        }, token);
 
-        foreach (var item in preparedModels)
-        {
-            if (item.RefreshedProfile is { } profile)
-                MaterialBindings[item.ObjectId] = profile;
+            ProjectMetadata = candidateMetadata;
+            RecordHistory(new(
+                session,
+                session,
+                true,
+                commitBeforeMappings,
+                SnapshotMappings(),
+                beforeMetadata,
+                candidateMetadata,
+                PreservePoseDrafts: true,
+                PreserveRenderBinding: false));
+            MarkChanged(preservePoseDrafts: true, preserveRenderBinding: false);
+            if (RenderEngine is EditorModernRenderEngine)
+                StartShaderPrewarm();
+            PluginService?.EventBus.Publish(new MaterialChangedEvent(
+                DateTimeOffset.UtcNow,
+                DocumentId,
+                singleObjectId ?? Guid.Empty,
+                null,
+                null));
         }
-
-        ProjectMetadata = candidateMetadata;
-        RecordHistory(new(
-            session,
-            session,
-            true,
-            beforeMappings,
-            SnapshotMappings(),
-            beforeMetadata,
-            candidateMetadata,
-            PreservePoseDrafts: true,
-            PreserveRenderBinding: false));
-        MarkChanged(preservePoseDrafts: true, preserveRenderBinding: false);
-        if (RenderEngine is EditorModernRenderEngine)
-            StartShaderPrewarm();
-        PluginService?.EventBus.Publish(new MaterialChangedEvent(
-            DateTimeOffset.UtcNow,
-            DocumentId,
-            singleObjectId ?? Guid.Empty,
-            null,
-            null));
+        finally
+        {
+            editGate.Release();
+        }
 
         int reloadedAccessoryCount = reloadedAccessories?.Length ?? 0;
         return new EditorMaterialReloadResult(
@@ -338,19 +390,77 @@ public sealed partial class EditorProjectWorkspace
                     EditorLocalization.Format("Mda.Text.Materials.ReloadTopologyChanged", modelName));
             }
         }
+
+        for (int i = 0; i < current.Faces.Count; i++)
+        {
+            if (disk.Faces[i] != current.Faces[i])
+            {
+                throw new InvalidOperationException(
+                    EditorLocalization.Format("Mda.Text.Materials.ReloadTopologyChanged", modelName));
+            }
+        }
+    }
+
+    private static void ValidateAccessoryGeometryCompatible(string accessoryName, PreparedPmmAccessory current, PreparedPmmAccessory candidate)
+    {
+        if (current.Document is { } prevDoc
+            && candidate.Document is { } nextDoc
+            && prevDoc.Materials.Count != nextDoc.Materials.Count)
+        {
+            throw new InvalidOperationException(
+                EditorLocalization.Format("Mda.Text.Materials.ReloadAccessoryTopologyChanged", accessoryName));
+        }
+
+        var prevSnap = current.Source.Surface.Snapshot;
+        var nextSnap = candidate.Source.Surface.Snapshot;
+        if (!prevSnap.Vertices.SequenceEqual(nextSnap.Vertices)
+            || !prevSnap.Indices.SequenceEqual(nextSnap.Indices)
+            || prevSnap.Materials.Count != nextSnap.Materials.Count)
+        {
+            throw new InvalidOperationException(
+                EditorLocalization.Format("Mda.Text.Materials.ReloadAccessoryTopologyChanged", accessoryName));
+        }
+
+        for (int i = 0; i < prevSnap.Materials.Count; i++)
+        {
+            if (prevSnap.Materials[i].StartIndex != nextSnap.Materials[i].StartIndex
+                || prevSnap.Materials[i].IndexCount != nextSnap.Materials[i].IndexCount)
+            {
+                throw new InvalidOperationException(
+                    EditorLocalization.Format("Mda.Text.Materials.ReloadAccessoryTopologyChanged", accessoryName));
+            }
+        }
     }
 
     private static PmxModel MergeReloadedMaterials(PmxModel current, PmxModel disk)
     {
+        int nextTextureIndexSize = Math.Max(current.Header.TextureIndexSize, disk.Header.TextureIndexSize);
         if (current.Textures.SequenceEqual(disk.Textures, StringComparer.Ordinal)
-            && MaterialsEqual(current.Materials, disk.Materials))
+            && MaterialsEqual(current.Materials, disk.Materials)
+            && current.Header.TextureIndexSize == nextTextureIndexSize)
         {
             return current;
         }
 
+        var nextHeader = current.Header.TextureIndexSize == nextTextureIndexSize
+            ? current.Header
+            : new PmxHeader
+            {
+                Version = current.Header.Version,
+                HeaderDataSize = current.Header.HeaderDataSize,
+                TextEncoding = current.Header.TextEncoding,
+                AdditionalUvCount = current.Header.AdditionalUvCount,
+                VertexIndexSize = current.Header.VertexIndexSize,
+                TextureIndexSize = nextTextureIndexSize,
+                MaterialIndexSize = current.Header.MaterialIndexSize,
+                BoneIndexSize = current.Header.BoneIndexSize,
+                MorphIndexSize = current.Header.MorphIndexSize,
+                RigidBodyIndexSize = current.Header.RigidBodyIndexSize
+            };
+
         return new PmxModel
         {
-            Header = current.Header,
+            Header = nextHeader,
             Name = current.Name,
             EnglishName = current.EnglishName,
             Comment = current.Comment,
@@ -417,11 +527,87 @@ public sealed partial class EditorProjectWorkspace
         return maxOrdinal;
     }
 
+    private static IReadOnlyDictionary<int, int> BuildTextureOrdinalMap(
+        PmxModel oldModel,
+        OriginalFrameScene oldSource,
+        PmxModel newModel,
+        OriginalFrameScene newSource,
+        int oldSuffixStart,
+        int newAuthoredCount,
+        int oldTotalTextures)
+    {
+        var tokenComparer = OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
+        static string NormalizeToken(string token) => token.Replace('\\', '/');
+
+        static Dictionary<int, (string Token, int PmxIndex)> CollectAuthoredTokens(
+            PmxModel model, OriginalFrameScene source, int limit)
+        {
+            var result = new Dictionary<int, (string Token, int PmxIndex)>();
+            var mats = source.Surface.Snapshot.Materials;
+            var bindings = source.Surface.Materials;
+            for (int i = 0; i < mats.Count && i < model.Materials.Count; i++)
+            {
+                var pmxMat = model.Materials[i];
+                int d = mats[i].DiffuseTexture;
+                if (d >= 0 && d < limit && pmxMat.TextureIndex >= 0 && pmxMat.TextureIndex < model.Textures.Count)
+                    result.TryAdd(d, (NormalizeToken(model.Textures[pmxMat.TextureIndex]), pmxMat.TextureIndex));
+
+                int s = bindings[i].SphereTexture;
+                if (s >= 0 && s < limit && pmxMat.SphereTextureIndex >= 0 && pmxMat.SphereTextureIndex < model.Textures.Count)
+                    result.TryAdd(s, (NormalizeToken(model.Textures[pmxMat.SphereTextureIndex]), pmxMat.SphereTextureIndex));
+
+                int t = mats[i].ToonTexture;
+                if (t >= 0 && t < limit && pmxMat.ToonMode == PmxToonMode.Separate
+                    && pmxMat.ToonTextureIndex >= 0 && pmxMat.ToonTextureIndex < model.Textures.Count)
+                    result.TryAdd(t, (NormalizeToken(model.Textures[pmxMat.ToonTextureIndex]), pmxMat.ToonTextureIndex));
+            }
+            return result;
+        }
+
+        var oldAuthored = CollectAuthoredTokens(oldModel, oldSource, oldSuffixStart);
+        var newAuthored = CollectAuthoredTokens(newModel, newSource, newAuthoredCount);
+
+        var newByToken = new Dictionary<string, List<(int Ordinal, int PmxIndex)>>(tokenComparer);
+        foreach (var (newOrd, info) in newAuthored)
+        {
+            if (!newByToken.TryGetValue(info.Token, out var list))
+            {
+                list = [];
+                newByToken[info.Token] = list;
+            }
+            list.Add((newOrd, info.PmxIndex));
+        }
+
+        var map = new Dictionary<int, int>();
+        foreach (var (oldOrd, info) in oldAuthored)
+        {
+            if (!newByToken.TryGetValue(info.Token, out var candidates))
+                continue;
+            if (candidates.Count == 1)
+            {
+                map[oldOrd] = candidates[0].Ordinal;
+            }
+            else
+            {
+                var exactPmxMatches = candidates.Where(c => c.PmxIndex == info.PmxIndex).ToArray();
+                if (exactPmxMatches.Length == 1)
+                    map[oldOrd] = exactPmxMatches[0].Ordinal;
+            }
+        }
+
+        for (int oldOrd = oldSuffixStart; oldOrd < oldTotalTextures; oldOrd++)
+            map[oldOrd] = newAuthoredCount + (oldOrd - oldSuffixStart);
+
+        return map;
+    }
+
     private static D3D12MaterialBindingProfile RefreshModernProfile(
         D3D12MaterialBindingProfile existingProfile,
         OriginalFrameScene reloadedSource,
         Guid objectId,
+        string modelName,
         string styleStableId,
+        IReadOnlyDictionary<int, int> textureOrdinalMap,
         D3D12ViewStyleCatalog styleCatalog,
         D3D12StylePresetCatalog presetCatalog)
     {
@@ -429,21 +615,61 @@ public sealed partial class EditorProjectWorkspace
         var refreshedRows = new List<D3D12MaterialBindingProfileRow>(existingProfile.Materials.Count);
         foreach (var row in existingProfile.Materials)
         {
+            List<StyleMaterialBindingData>? remappedBindings = null;
+            if (row.PluginBindings.Count > 0)
+            {
+                remappedBindings = new List<StyleMaterialBindingData>(row.PluginBindings.Count);
+                foreach (var binding in row.PluginBindings)
+                {
+                    if (binding.TextureSlots is { Count: > 0 } slots)
+                    {
+                        var nextSlots = new Dictionary<string, int>(slots.Count, StringComparer.Ordinal);
+                        foreach (var (slotName, oldOrdinal) in slots)
+                        {
+                            if (oldOrdinal < 0)
+                            {
+                                nextSlots[slotName] = oldOrdinal;
+                                continue;
+                            }
+                            if (!textureOrdinalMap.TryGetValue(oldOrdinal, out int mappedOrdinal)
+                                || (uint)mappedOrdinal >= (uint)newLayout.TextureCount)
+                            {
+                                throw new InvalidOperationException(
+                                    EditorLocalization.Format("Mda.Text.Materials.ReloadProfileTextureConflict", modelName));
+                            }
+                            nextSlots[slotName] = mappedOrdinal;
+                        }
+                        remappedBindings.Add(binding with { TextureSlots = nextSlots });
+                    }
+                    else
+                    {
+                        remappedBindings.Add(binding);
+                    }
+                }
+            }
+
             D3D12MaterialBindingProfileTexture[]? refreshedGuards = null;
             if (row.TextureGuards.Count > 0)
             {
                 refreshedGuards = new D3D12MaterialBindingProfileTexture[row.TextureGuards.Count];
                 for (int i = 0; i < row.TextureGuards.Count; i++)
                 {
-                    int ordinal = row.TextureGuards[i].SourceSceneTextureOrdinal;
-                    if ((uint)ordinal >= (uint)newLayout.TextureCount)
+                    int oldOrdinal = row.TextureGuards[i].SourceSceneTextureOrdinal;
+                    if (!textureOrdinalMap.TryGetValue(oldOrdinal, out int mappedOrdinal)
+                        || (uint)mappedOrdinal >= (uint)newLayout.TextureCount)
+                    {
                         throw new InvalidOperationException(
-                            $"Reloaded material texture ordinal {ordinal} is out of range for the {newLayout.TextureCount}-texture source layout.");
-                    refreshedGuards[i] = newLayout.CaptureTexture(ordinal);
+                            EditorLocalization.Format("Mda.Text.Materials.ReloadProfileTextureConflict", modelName));
+                    }
+                    refreshedGuards[i] = newLayout.CaptureTexture(mappedOrdinal);
                 }
             }
 
-            refreshedRows.Add(row with { TextureGuards = refreshedGuards ?? [] });
+            refreshedRows.Add(row with
+            {
+                PluginBindings = remappedBindings ?? (IReadOnlyList<StyleMaterialBindingData>)[],
+                TextureGuards = refreshedGuards ?? []
+            });
         }
 
         var refreshedProfile = new D3D12MaterialBindingProfile(
