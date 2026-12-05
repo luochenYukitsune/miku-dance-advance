@@ -206,4 +206,75 @@ public sealed class ManagedSoftMechanicsTests
         }
         Assert.Throws<ArgumentException>(() => Mesh(rest, [], Material() with { Mass = float.Epsilon }));
     }
+
+    [Fact]
+    public void CollapsedZeroLengthStretchEdgeRecoversAlongRestDirectionWhileZeroRestEdgeStaysSkipped()
+    {
+        Vector3[] rest = [Vector3.Zero, Vector3.UnitX];
+        var mesh = Mesh(rest, [], Material(linear: 1), 0);
+        mesh.Step(Dt, Vector3.Zero, [Vector3.UnitX, Vector3.UnitX], new Boundary());
+        Assert.InRange(MathF.Abs(Vector3.Distance(mesh.Positions[0], mesh.Positions[1]) - 1), 0, 1e-6f);
+        Assert.InRange(MathF.Abs(mesh.Positions[1].X - 2f), 0, 1e-6f);
+
+        var degenerateRest = Mesh([Vector3.Zero, Vector3.Zero], [], Material(linear: 1), 0);
+        degenerateRest.Step(Dt, Vector3.Zero, [Vector3.Zero, Vector3.Zero], new Boundary());
+        Assert.Equal(Vector3.Zero, degenerateRest.Positions[1]);
+    }
+
+    [Fact]
+    public void DriftIterationsProjectAfterSolvingAndKeepVelocityConsistentWithFloor()
+    {
+        var config = new SoftBodySettings().Config.ToArray();
+        config[0] = 1f;
+        var settings = new SoftBodySettings
+        {
+            Margin = .1f,
+            Config = config,
+            Stiffness = [1, 0, 0],
+            Iterations = [0, 1, 1, 0]
+        };
+        Vector3[] rest = [new(0, 1.1f, 0), new(0, .1f, 0)];
+        var rope = new SoftBodyDefinition("vertical", SoftBodyShape.Rope, [0, 1], rest, [], [0], [], settings);
+        using var backend = new MmdBepuSoftBodyBackend(Vector3.Zero, groundY: 0);
+        backend.Initialize([rope], []);
+        backend.Reset(rest, []);
+        Vector3[] lowered = [new(0, .5f, 0), new(0, .1f, 0)];
+        backend.Step(Dt, lowered, []);
+        var y = backend.Sample()[0].Positions[1].Y;
+        Assert.True(y >= .09999f, $"Drift iteration pulled node below floor margin to Y={y}.");
+    }
+
+    [Fact]
+    public void PositivePressureExpandsInvertedClosedShellAwayFromZeroVolume()
+    {
+        Vector3[] inverted = [Vector3.Zero, Vector3.UnitX, Vector3.UnitY, -Vector3.UnitZ];
+        var part = new SoftBodyDefinition("inverted", SoftBodyShape.TriMesh, Enumerable.Range(0, 4), Tetra,
+            Closed, [0, 1, 2], [], Config(Material(positions: 0), 4, 3));
+        var mesh = new SoftBodyMesh(SoftBodyComponent.Build([part])[0], inverted);
+        mesh.Step(Dt, Vector3.Zero, inverted, new Boundary());
+        Assert.True(mesh.Positions[3].Z < -1.0005f, $"Expected inverted shell to inflate |V| more negatively, got Z={mesh.Positions[3].Z}.");
+    }
+
+    [Fact]
+    public void FanClothExceedingBendingLinkCapRejectsCleanlyBeforeExcessAllocation()
+    {
+        const int rim = 1100;
+        var positions = new Vector3[rim + 1];
+        positions[0] = Vector3.Zero;
+        for (int i = 0; i < rim; ++i)
+        {
+            float angle = 2f * MathF.PI * i / rim;
+            positions[i + 1] = new(MathF.Cos(angle), 0, MathF.Sin(angle));
+        }
+        var triangles = new int[rim * 3];
+        for (int i = 0; i < rim; ++i)
+        {
+            triangles[i * 3] = 0;
+            triangles[i * 3 + 1] = i + 1;
+            triangles[i * 3 + 2] = (i + 1) % rim + 1;
+        }
+        var fan = new SoftBodyDefinition("fan", SoftBodyShape.TriMesh, Enumerable.Range(0, positions.Length), positions, triangles,
+            [0], [], Material(angular: 1) with { Flags = 1, BendingDistance = 2 });
+        Assert.Throws<ArgumentException>(() => new SoftBodyMesh(SoftBodyComponent.Build([fan])[0], default));
+    }
 }

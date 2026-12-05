@@ -9,7 +9,7 @@ public sealed partial class MmdBepuPhysicsBackend
     {
         private readonly record struct Patch(Vector3 Normal, Vector3 Point, Vector3 Weights, float Depth);
 
-        internal void BeginSubstep() => Array.Clear(splitDrift);
+        internal void BeginSubstep() => Array.Clear(driftVelocity);
 
         private (float Hardness, float Split) Coefficients(bool immovable)
         {
@@ -29,7 +29,7 @@ public sealed partial class MmdBepuPhysicsBackend
             _ => body.Size.Length()
         };
 
-        private void NodeContacts(SoftBodyMesh m, float dt, bool frozen, bool afterStep, bool velocity)
+        private void NodeContacts(SoftBodyMesh m, float dt, bool frozen, bool afterStep, bool velocity, float velocityFactor = 0)
         {
             const float tolerance = 1e-5f;
             float margin = m.Settings.Margin;
@@ -41,9 +41,9 @@ public sealed partial class MmdBepuPhysicsBackend
                     float distance = SoftBodyBoundaryGeometry.StageDistance(m.Positions[i], floor, out var normal);
                     float depth = margin - distance;
                     if (depth < (velocity ? -tolerance : 0)) continue;
-                    bool embedded = velocity && splitDrift.Length == 0 && SoftBodyBoundaryGeometry.StageDistance(m.Previous[i], floor, out _) < margin;
+                    bool embedded = !velocity && !afterStep && (m.Settings.Flags & 2) == 0 && SoftBodyBoundaryGeometry.StageDistance(m.Previous[i], floor, out _) < margin;
                     Resolve(m, Particle.Node(i), default, normal, depth, material.Friction * ContactMaterial.Ground.Friction,
-                        coefficients.Hardness, coefficients.Split, dt, false, afterStep, velocity, embedded);
+                        coefficients.Hardness, coefficients.Split, dt, velocityFactor, false, afterStep, velocity, embedded);
                 }
             }
             foreach (var entry in world.BodyHandles)
@@ -67,17 +67,17 @@ public sealed partial class MmdBepuPhysicsBackend
                     if (depth < (velocity ? -tolerance : 0)) continue;
                     var normal = Vector3.Transform(localNormal, pose.Orientation);
                     var rigid = new PointMass(body, slot, p - normal * distance - pose.Position, dt);
-                    bool embedded = velocity && !frozen && splitDrift.Length == 0 && SoftBodyBoundaryGeometry.SignedDistance(d.Shape, d.Size,
+                    bool embedded = !velocity && !afterStep && !frozen && (m.Settings.Flags & 2) == 0 && SoftBodyBoundaryGeometry.SignedDistance(d.Shape, d.Size,
                         ToLocal(slot.PreviousSoftPose, m.Previous[i]), out _) < margin;
                     Resolve(m, Particle.Node(i), rigid, normal, depth, friction, coefficients.Hardness, coefficients.Split,
-                        dt, frozen, afterStep, velocity, embedded);
+                        dt, velocityFactor, frozen, afterStep, velocity, embedded);
                 }
             }
         }
 
         public void ProjectRigidFaces(SoftBodyMesh m, bool frozen, float dt)
         {
-            if (m.Settings.Iterations[1] == 0 && !frozen) return;
+            if (m.Settings.Iterations[1] == 0 && m.Settings.Iterations[2] == 0 && !frozen) return;
             if (frozen)
             {
                 NodeContacts(m, dt, true, true, true);
@@ -109,10 +109,11 @@ public sealed partial class MmdBepuPhysicsBackend
                             Vector3.Max(a, m.Previous[ia]), Vector3.Max(b, m.Previous[ib]), Vector3.Max(c, m.Previous[ic]),
                             slot.PreviousSoftPose.Position, pose.Position, bound)) continue;
                     if (anchored.Contains((ia, slot)) && anchored.Contains((ib, slot)) && anchored.Contains((ic, slot))) continue;
-                    if (!SweptFace(slot, pose, a, b, c, m.Previous[ia], m.Previous[ib], m.Previous[ic], margin, out var patch)
-                        && !TriangleContact(slot.Definition, pose, a, b, c, margin, out patch)) continue;
-                    // Endpoints are already covered by the node pass. Interior/edge contacts need barycentric mass.
-                    if (patch.Weights.X >= 1 || patch.Weights.Y >= 1 || patch.Weights.Z >= 1) continue;
+                    bool swept = SweptFace(slot, pose, a, b, c, m.Previous[ia], m.Previous[ib], m.Previous[ic], margin, out var patch);
+                    if (!swept && !TriangleContact(slot.Definition, pose, slot.PreviousSoftPose.Position, a, b, c, margin, out patch)) continue;
+                    // Endpoints are already covered by the node pass for discrete contacts.
+                    // Keep swept vertex hits because end-of-step node checks miss pass-throughs.
+                    if (!swept && (patch.Weights.X >= 1 || patch.Weights.Y >= 1 || patch.Weights.Z >= 1)) continue;
                     ApplyPatch(m, frozen, dt, slot, body, new(ia, ib, ic, patch.Weights), patch, friction, coefficients);
                 }
             }

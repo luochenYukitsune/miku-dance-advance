@@ -124,7 +124,12 @@ internal sealed partial class SoftBodyMesh
             if (drift > 0)
             {
                 Positions.CopyTo(forces, 0);
-                for (int pass = 0; pass < drift; ++pass) SolveInternal(dt);
+                for (int pass = 0; pass < drift; ++pass)
+                {
+                    SolveInternal(dt);
+                    boundary.ProjectDrift(this, dt);
+                    RestorePins(globalTargets);
+                }
                 for (int i = 0; i < Positions.Length; ++i)
                     if (!Pinned[i]) Velocities[i] += (Positions[i] - forces[i]) / dt * Settings.Config[0];
             }

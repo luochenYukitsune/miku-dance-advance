@@ -76,4 +76,65 @@ public sealed class ManagedSoftBodySurfaceTests
             else Assert.True(point.Y < -.5f, $"Unfiltered free-fall control ended at {point.Y}.");
         }
     }
+
+    [Fact]
+    public void LargeOverlappingMeshesResolveLocalContactsThroughSpatialBroadphase()
+    {
+        SoftBodyMesh Grid(int idOffset, Vector3 origin, float zShift, bool pinned)
+        {
+            const int n = 40;
+            var pos = new Vector3[n * n];
+            for (int r = 0; r < n; ++r)
+                for (int c = 0; c < n; ++c)
+                    pos[r * n + c] = origin + new Vector3(c * .1f, 0, r * .1f + zShift);
+            var tris = new int[(n - 1) * (n - 1) * 6];
+            int k = 0;
+            for (int r = 0; r < n - 1; ++r)
+                for (int c = 0; c < n - 1; ++c)
+                {
+                    int i = r * n + c;
+                    tris[k++] = i; tris[k++] = i + 1; tris[k++] = i + n;
+                    tris[k++] = i + 1; tris[k++] = i + n + 1; tris[k++] = i + n;
+                }
+            var pins = pinned ? Enumerable.Range(idOffset, pos.Length) : Enumerable.Empty<int>();
+            var def = new SoftBodyDefinition($"grid-{idOffset}", SoftBodyShape.TriMesh, Enumerable.Range(idOffset, pos.Length),
+                pos, tris, pins, [], new() { Margin = .05f });
+            return new(SoftBodyComponent.Build([def])[0], default);
+        }
+
+        var floor = Grid(0, Vector3.Zero, 0, pinned: true);
+        var upper = Grid(2000, new(3.75f, .01f, 3.75f), 0, pinned: false);
+        SoftBodySurface.Collide(floor, upper, 1f / 120);
+        Assert.InRange(upper.Positions[0].Y, .0999f, .1001f);
+        Assert.InRange(upper.Positions[^1].Y, .0099f, .0101f);
+    }
+
+    [Theory]
+    [InlineData(0f, -.2f, -5f, true)]
+    [InlineData(0f, .2f, 5f, false)]
+    [InlineData(0f, 0f, -5f, true)]
+    [InlineData(0f, 0f, 5f, false)]
+    public void ZeroMarginEndpointContactsBlockEnteringAndRestingWhileAllowingSeparation(float prevY, float endY, float velY, bool blocked)
+    {
+        Vector3[] plane = [new(-2, 0, -1), new(0, 0, 1), new(2, 0, -1)];
+        var surfaceDef = new SoftBodyDefinition("surface", SoftBodyShape.TriMesh, [0, 1, 2], plane, [0, 1, 2], [0, 1, 2], [], new() { Margin = 0 });
+        var pointDef = new SoftBodyDefinition("node", SoftBodyShape.Rope, [3, 4], [new(0, prevY, 0), new(.2f, prevY, 0)], [], [4], [], new() { Margin = 0 });
+        var surface = new SoftBodyMesh(SoftBodyComponent.Build([surfaceDef])[0], default);
+        var point = new SoftBodyMesh(SoftBodyComponent.Build([pointDef])[0], default);
+        point.Previous[0] = new(0, prevY, 0);
+        point.Positions[0] = new(0, endY, 0);
+        point.Velocities[0] = new(0, velY, 0);
+
+        SoftBodySurface.Collide(surface, point, 1f / 120);
+        if (blocked)
+        {
+            Assert.InRange(point.Positions[0].Y, -1e-5f, 1e-5f);
+            Assert.True(point.Velocities[0].Y >= -1e-5f, $"Expected non-negative normal velocity, got {point.Velocities[0].Y}.");
+        }
+        else
+        {
+            Assert.Equal(endY, point.Positions[0].Y);
+            Assert.Equal(velY, point.Velocities[0].Y);
+        }
+    }
 }

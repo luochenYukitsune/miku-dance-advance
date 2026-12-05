@@ -47,10 +47,12 @@ internal sealed partial class SoftBodyMesh
         if (pressure == 0) return;
         foreach (var shell in shells)
         {
-            double volume = Math.Abs(SignedVolume(shell.Faces, Positions[shell.Nodes[0]]));
-            // A collapsed chamber has no finite pressure equilibrium.
+            double signedVolume = SignedVolume(shell.Faces, Positions[shell.Nodes[0]]);
+            double volume = Math.Abs(signedVolume);
+            // A collapsed chamber has no finite pressure equilibrium. Push outward from the
+            // current enclosed cavity so positive pressure always inflates |V| away from zero.
             if (volume == 0) continue;
-            double strength = pressure * Math.Sign(shell.Rest) * (double)dt / volume;
+            double strength = pressure * Math.Sign(signedVolume) * (double)dt / volume;
             VolumeGradients(shell);
             foreach (int i in shell.Nodes) Velocities[i] += gradients[i] * (float)(strength * InverseMass[i]);
         }

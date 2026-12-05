@@ -39,8 +39,16 @@ internal sealed partial class SoftBodyMesh
             if (e.Stiffness <= 0 || weights == 0) continue;
             var offset = Positions[e.B] - Positions[e.A];
             float length = Length(offset);
-            if (length == 0) continue;
-            var direction = offset / length;
+            Vector3 direction;
+            if (length > 0) direction = offset / length;
+            else if (e.Rest > 0)
+            {
+                var restOffset = rest[e.B] - rest[e.A];
+                float restLength = Length(restOffset);
+                if (restLength == 0) continue;
+                direction = restOffset / restLength;
+            }
+            else continue;
             double alpha = Compliance(e.Stiffness, 1, dt);
             double delta = (e.Rest - length - alpha * e.Lambda) / (weights + alpha);
             e.Lambda += delta;

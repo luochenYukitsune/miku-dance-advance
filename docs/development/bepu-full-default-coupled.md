@@ -58,13 +58,13 @@
 ```powershell
 dotnet test tests/Mmd.Modern.Tests/Mmd.Modern.Tests.csproj -c Release --no-build --no-restore --filter 'Category!=Gpu&FullyQualifiedName~Coupled'
 dotnet test tests/Mmd.Modern.Application.Tests/Mmd.Modern.Application.Tests.csproj -c Release --no-build --no-restore --filter 'Category!=Gpu&(FullyQualifiedName~Coupled|FullyQualifiedName~SharedSoftBody)'
-dotnet test tests/Mmd.Modern.Tests/Mmd.Modern.Tests.csproj -c Release --no-build --no-restore --filter 'Category!=Gpu&(FullyQualifiedName~Physics|FullyQualifiedName~Bepu|FullyQualifiedName~Bullet|FullyQualifiedName~SoftBody|FullyQualifiedName~Coupled|FullyQualifiedName~BoneEvaluationScheduleTests)'
+dotnet test tests/Mmd.Modern.Tests/Mmd.Modern.Tests.csproj -c Release --no-build --no-restore --filter 'Category!=Gpu&(FullyQualifiedName~Physics|FullyQualifiedName~Bepu|FullyQualifiedName~Bullet|FullyQualifiedName~SoftBody|FullyQualifiedName~Coupled|FullyQualifiedName~ManagedSoftMechanicsTests|FullyQualifiedName~BoneEvaluationScheduleTests)'
 dotnet test tests/Mmd.Modern.Application.Tests/Mmd.Modern.Application.Tests.csproj -c Release --no-build --no-restore --filter 'Category!=Gpu&(FullyQualifiedName~Physics|FullyQualifiedName~Bepu|FullyQualifiedName~Bullet|FullyQualifiedName~SoftBody|FullyQualifiedName~Coupled|FullyQualifiedName~SharedRigid)'
 ```
 
 |顺序|通过|失败|跳过|
 |---|---:|---:|---:|
-|1|134|0|0|
+|1|146|0|0|
 |2|52|0|0|
-|3|609|0|0|
-|4|353|0|0|
+|3|660|0|0|
+|4|368|0|0|

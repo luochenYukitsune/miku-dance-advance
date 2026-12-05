@@ -10,8 +10,8 @@ public sealed partial class MmdBepuPhysicsBackend
 {
     private sealed partial class CoupledSoftBoundary
     {
-        private static bool TriangleContact(PhysicsBodyDefinition body, RigidPose pose, Vector3 a, Vector3 b, Vector3 c,
-            float margin, out Patch patch)
+        private static bool TriangleContact(PhysicsBodyDefinition body, RigidPose pose, Vector3 previousPosition,
+            Vector3 a, Vector3 b, Vector3 c, float margin, out Patch patch)
         {
             patch = default;
             var ab = b - a; var ac = c - a;
@@ -70,6 +70,18 @@ public sealed partial class MmdBepuPhysicsBackend
                 patch = new(-triangleToRigid, point, weights, deepest + margin);
                 return true;
             }
+            if (body.Shape == PhysicsShapeKind.Sphere || (body.Shape == PhysicsShapeKind.Capsule && body.Size.Y == 0))
+            {
+                var point = SoftBodySurface.ClosestPoint(pose.Position, a, b, c, out var weights);
+                if (Vector3.DistanceSquared(pose.Position, point) <= 1e-12f)
+                {
+                    var faceNormal = Vector3.Normalize(Vector3.Cross(ab, ac));
+                    float previousSide = Vector3.Dot(previousPosition - a, faceNormal);
+                    var outwards = MathF.Abs(previousSide) > 1e-7f ? MathF.Sign(previousSide) * faceNormal : faceNormal;
+                    patch = new(-outwards, point, weights, body.Size.X + margin);
+                    return true;
+                }
+            }
             return false;
         }
 
@@ -81,27 +93,117 @@ public sealed partial class MmdBepuPhysicsBackend
             var normal = Vector3.Cross(b - a, c - a);
             float oldLength = oldNormal.Length(), length = normal.Length();
             if (!(oldLength > 0) || !(length > 0)) return false;
-            oldNormal /= oldLength; normal /= length;
-            float start = Vector3.Dot(slot.PreviousSoftPose.Position - oldA, oldNormal);
-            float end = Vector3.Dot(pose.Position - a, normal);
-            if (start == 0 || Math.Sign(start) * end > 0) return false;
-            float t = start / (start - end);
-            var center = Vector3.Lerp(slot.PreviousSoftPose.Position, pose.Position, t);
-            var ia = Vector3.Lerp(oldA, a, t); var ib = Vector3.Lerp(oldB, b, t); var ic = Vector3.Lerp(oldC, c, t);
-            var hit = SoftBodySurface.ClosestPoint(center, ia, ib, ic, out var weights);
-            if (Vector3.DistanceSquared(hit, center) > 1e-8f * Math.Max(1, Math.Max((ib - ia).LengthSquared(), (ic - ia).LengthSquared()))) return false;
-            var outwards = Math.Sign(start) * normal;
-            var shape = slot.Definition;
-            var axis = Vector3.Abs(Vector3.Transform(outwards, Quaternion.Conjugate(pose.Orientation)));
-            float radius = shape.Shape switch
+            normal /= length;
+
+            var oldCenter = slot.PreviousSoftPose.Position;
+            var endCenter = pose.Position;
+            (double X, double Y, double Z) Vec(Vector3 v) => (v.X, v.Y, v.Z);
+            (double X, double Y, double Z) Sub((double X, double Y, double Z) p, (double X, double Y, double Z) q) => (p.X - q.X, p.Y - q.Y, p.Z - q.Z);
+            (double X, double Y, double Z) Add((double X, double Y, double Z) p, (double X, double Y, double Z) q) => (p.X + q.X, p.Y + q.Y, p.Z + q.Z);
+            (double X, double Y, double Z) Cross((double X, double Y, double Z) p, (double X, double Y, double Z) q)
+                => (p.Y * q.Z - p.Z * q.Y, p.Z * q.X - p.X * q.Z, p.X * q.Y - p.Y * q.X);
+            double Dot((double X, double Y, double Z) p, (double X, double Y, double Z) q) => p.X * q.X + p.Y * q.Y + p.Z * q.Z;
+
+            var da = Sub(Vec(a), Vec(oldA));
+            var r0 = Sub(Vec(oldCenter), Vec(oldA));
+            var r1 = Sub(Sub(Vec(endCenter), Vec(oldCenter)), da);
+            var u0 = Sub(Vec(oldB), Vec(oldA));
+            var u1 = Sub(Sub(Vec(b), Vec(oldB)), da);
+            var v0 = Sub(Vec(oldC), Vec(oldA));
+            var v1 = Sub(Sub(Vec(c), Vec(oldC)), da);
+            var n0 = Cross(u0, v0);
+            var n1 = Add(Cross(u0, v1), Cross(u1, v0));
+            var n2 = Cross(u1, v1);
+            double c0 = Dot(r0, n0);
+            double c1 = Dot(r0, n1) + Dot(r1, n0);
+            double c2 = Dot(r0, n2) + Dot(r1, n1);
+            double c3 = Dot(r1, n2);
+            double Eval(double t) => ((c3 * t + c2) * t + c1) * t + c0;
+
+            bool TryHit(double t, int sideSign, out Patch candidate)
             {
-                PhysicsShapeKind.Sphere => shape.Size.X,
-                PhysicsShapeKind.Capsule => shape.Size.X + .5f * shape.Size.Y * axis.Y,
-                _ => Vector3.Dot(axis, shape.Size)
-            };
-            patch = new(-outwards, a * weights.X + b * weights.Y + c * weights.Z, weights,
-                Math.Max(0, radius + margin - Math.Sign(start) * end));
-            return true;
+                candidate = default;
+                float ft = (float)t;
+                var center = Vector3.Lerp(oldCenter, endCenter, ft);
+                var ia = Vector3.Lerp(oldA, a, ft); var ib = Vector3.Lerp(oldB, b, ft); var ic = Vector3.Lerp(oldC, c, ft);
+                if (Vector3.Cross(ib - ia, ic - ia).LengthSquared() <= 1e-16f) return false;
+                var hit = SoftBodySurface.ClosestPoint(center, ia, ib, ic, out var weights);
+                if (Vector3.DistanceSquared(hit, center) > 1e-8f * Math.Max(1, Math.Max((ib - ia).LengthSquared(), (ic - ia).LengthSquared()))) return false;
+                var outwards = sideSign * normal;
+                var shape = slot.Definition;
+                var axis = Vector3.Abs(Vector3.Transform(outwards, Quaternion.Conjugate(pose.Orientation)));
+                float radius = shape.Shape switch
+                {
+                    PhysicsShapeKind.Sphere => shape.Size.X,
+                    PhysicsShapeKind.Capsule => shape.Size.X + .5f * shape.Size.Y * axis.Y,
+                    _ => Vector3.Dot(axis, shape.Size)
+                };
+                float endSigned = Vector3.Dot(endCenter - a, outwards);
+                candidate = new(-outwards, a * weights.X + b * weights.Y + c * weights.Z, weights,
+                    Math.Max(0, radius + margin - endSigned));
+                return true;
+            }
+
+            double scale = Math.Abs(c0) + Math.Abs(c1) + Math.Abs(c2) + Math.Abs(c3);
+            if (scale == 0.0) return false;
+            if (Math.Abs(c2) <= 1e-12 * scale && Math.Abs(c3) <= 1e-12 * scale)
+            {
+                double endVal = c0 + c1;
+                if (c0 == 0 || (c0 > 0 && endVal > 0) || (c0 < 0 && endVal < 0)) return false;
+                return TryHit(Math.Clamp(-c0 / c1, 0.0, 1.0), Math.Sign(c0), out patch);
+            }
+
+            Span<double> splits = stackalloc double[4];
+            int count = 0;
+            splits[count++] = 0.0;
+            double da2 = 3.0 * c3, da1 = 2.0 * c2, da0 = c1;
+            if (Math.Abs(da2) <= 1e-12 * scale)
+            {
+                if (Math.Abs(da1) > 1e-12 * scale)
+                {
+                    double r = -da0 / da1;
+                    if (r > 0.0 && r < 1.0) splits[count++] = r;
+                }
+            }
+            else
+            {
+                double disc = da1 * da1 - 4.0 * da2 * da0;
+                if (disc >= 0.0)
+                {
+                    double rootDisc = Math.Sqrt(disc);
+                    double rA = (-da1 - rootDisc) / (2.0 * da2);
+                    double rB = (-da1 + rootDisc) / (2.0 * da2);
+                    if (rA > rB) (rA, rB) = (rB, rA);
+                    if (rA > 0.0 && rA < 1.0) splits[count++] = rA;
+                    if (rB > 0.0 && rB < 1.0 && rB - (count > 1 ? splits[count - 1] : 0.0) > 1e-9) splits[count++] = rB;
+                }
+            }
+            splits[count++] = 1.0;
+
+            for (int k = 0; k < count - 1; ++k)
+            {
+                double lo = splits[k], hi = splits[k + 1];
+                double flo = Eval(lo), fhi = Eval(hi);
+                if (flo == 0.0) continue;
+                int sideSign = Math.Sign(flo);
+                double hitT;
+                if (fhi == 0.0) hitT = hi;
+                else if ((flo > 0.0) != (fhi > 0.0))
+                {
+                    for (int iter = 0; iter < 32; ++iter)
+                    {
+                        double mid = 0.5 * (lo + hi);
+                        double fmid = Eval(mid);
+                        if (fmid == 0.0) { lo = hi = mid; break; }
+                        if ((fmid > 0.0) == (flo > 0.0)) lo = mid; else hi = mid;
+                    }
+                    hitT = 0.5 * (lo + hi);
+                }
+                else continue;
+
+                if (TryHit(hitT, sideSign, out patch)) return true;
+            }
+            return false;
         }
     }
 }

@@ -295,4 +295,150 @@ public sealed class ManagedCoupledImpulseTests
         Assert.InRange(Math.Abs((released.Translation.X - after.Translation.X) / Dt - (2 - impulse)), 0, 1e-4f);
         Assert.InRange(Math.Abs(MathF.Atan2(released.M12, released.M11) / Dt - 2.5f * impulse), 0, .001f);
     }
+
+    [Fact]
+    public void EmbeddedNonClusterNodePreservesOutwardVelocityWhileRestingEmbeddedNodeDoesNotBounce()
+    {
+        var restingConfig = new SoftBodySettings().Config.ToArray();
+        restingConfig[1] = 0; restingConfig[8] = restingConfig[9] = 1;
+        var softSettings = new SoftBodySettings { Margin = .1f, Config = restingConfig, Iterations = [0, 1, 0, 0] };
+        Vector3[] start = [new(0, .06f, 0), new(1, .06f, 0)];
+
+        using var risingOwner = new MmdBepuPhysicsBackend(Vector3.Zero, groundY: 0, coupledSoftBodies: true);
+        var kickerDef = new CharacterPhysicsDefinition([], [Rigid(new(0, 1.06f, 0), mode: PhysicsBodyMode.Kinematic)], []);
+        risingOwner.Initialize(kickerDef, kickerDef.BodyRestWorldTransforms.ToArray());
+        using var risingBinding = risingOwner.CreateSoftBodyBinding([0]);
+        var driven = new SoftBodyDefinition("embedded-up", SoftBodyShape.Rope, [0, 1], start, [], [], [new(0, 0, true)], softSettings with { Margin = .2f });
+        risingBinding.Initialize([driven], start);
+        risingOwner.Step(Dt);
+        risingOwner.Step(Dt);
+        Assert.InRange(risingBinding.Sample()[0].Positions[0].Y, .2f, .25f);
+
+        using var risingControl = new MmdBepuPhysicsBackend(Vector3.Zero, groundY: 0, coupledSoftBodies: true);
+        risingControl.Initialize(new CharacterPhysicsDefinition([], [], []), []);
+        using var restingBinding = risingControl.CreateSoftBodyBinding([]);
+        restingBinding.Initialize([new("resting", SoftBodyShape.Rope, [0, 1], start, [], [], [], softSettings)], start);
+        restingBinding.SetTargets(start);
+        risingControl.Step(Dt);
+        Assert.InRange(Math.Abs(restingBinding.Sample()[0].Positions[0].Y - .1f), 0, 1e-5f);
+        risingControl.Step(Dt);
+        Assert.InRange(Math.Abs(restingBinding.Sample()[0].Positions[0].Y - .1f), 0, 1e-5f);
+    }
+
+    [Fact]
+    public void NonClusterNodeInsideMarginWithInitialUpwardVelocityDoesNotLoseSeparatingSpeed()
+    {
+        var config = new SoftBodySettings().Config.ToArray();
+        config[1] = 0; config[8] = config[9] = 1;
+        config[9] = .2f;
+        config[11] = 0;
+        using var partialWorld = new MmdBepuPhysicsBackend(Vector3.Zero, groundY: 0, coupledSoftBodies: true);
+        var partialDef = new CharacterPhysicsDefinition([], [Rigid(new(0, 1.05f, 0), mode: PhysicsBodyMode.Kinematic)], []);
+        partialWorld.Initialize(partialDef, partialDef.BodyRestWorldTransforms.ToArray());
+        using var psb = partialWorld.CreateSoftBodyBinding([0]);
+        Vector3[] deepRest = [new(0, .05f, 0), new(2, .05f, 0)];
+        psb.Initialize([new("rope", SoftBodyShape.Rope, [0, 1], deepRest, [], [], [new SoftBodyAnchor(0, 0, true)],
+            new() { Margin = .5f, Config = config, Stiffness = [0, 0, 0], Iterations = [0, 1, 0, 0] })], deepRest);
+        // Step 1: hardness 0.2 pushes .05 -> .14 (inside .5 margin), driftVelocity removes projection speed, Near gives +(1.05 - .14) = +.91 upward velocity.
+        partialWorld.Step(Dt);
+        float y1 = psb.Sample()[0].Positions[0].Y;
+        float x2Pred = y1 + .91f * Dt;
+        float y2Expected = x2Pred + .2f * (.5f - x2Pred);
+        // Step 2: move Near rigid to y2Expected so post-Finish Near adds 0; node starts at y1 (.14) still inside .5 margin with +.91 upward velocity.
+        partialWorld.SetKinematicTarget(0, Matrix4x4.CreateTranslation(0, y2Expected, 0), Dt);
+        partialWorld.Step(Dt);
+        float y2 = psb.Sample()[0].Positions[0].Y;
+        partialWorld.Step(Dt);
+        float y3 = psb.Sample()[0].Positions[0].Y;
+        float expectedWithoutVelocity = y2 + .2f * (.5f - y2);
+        Assert.True(y3 - expectedWithoutVelocity > .7f * Dt,
+            $"Expected separating velocity preserved inside margin, got excess={y3 - expectedWithoutVelocity} vs {Dt}.");
+    }
+
+    [Fact]
+    public void SweptVertexHitOnFrozenTriangleStopsFastSphere()
+    {
+        using var owner = Owner(Rigid(new(0, 1, 0), mask: ushort.MaxValue, size: new(.1f)));
+        using var control = Owner(Rigid(new(0, 1, 0), mask: ushort.MaxValue, size: new(.1f)));
+        using var binding = owner.CreateSoftBodyBinding([]);
+        using var silent = control.CreateSoftBodyBinding([]);
+        Vector3[] tri = [Vector3.Zero, new(2, 0, -1), new(2, 0, 1)];
+        binding.Initialize([new("tri", SoftBodyShape.TriMesh, [0, 1, 2], tri, [0, 1, 2], [], [], Soft(mask: ushort.MaxValue))], tri);
+        silent.Initialize([new("tri", SoftBodyShape.TriMesh, [0, 1, 2], tri, [0, 1, 2], [], [], Soft(mask: 0))], tri);
+        binding.SetFrozen(true); silent.SetFrozen(true);
+        owner.ApplyImpulse(0, -240 * Vector3.UnitY, Vector3.Zero);
+        control.ApplyImpulse(0, -240 * Vector3.UnitY, Vector3.Zero);
+        owner.Step(Dt); control.Step(Dt);
+        Assert.True(control.GetBodyWorldTransform(0).Translation.Y < -.9f);
+        Assert.True(owner.GetBodyWorldTransform(0).Translation.Y > 0,
+            $"Sphere tunneled through frozen vertex to Y={owner.GetBodyWorldTransform(0).Translation.Y}.");
+    }
+
+    [Fact]
+    public void ZeroDistanceSphereCenterInsideWideFrozenTriangleResolvesOverlap()
+    {
+        using var owner = Owner(Rigid(Vector3.Zero, mask: ushort.MaxValue, size: new(.2f)));
+        using var binding = owner.CreateSoftBodyBinding([]);
+        var cloth = new SoftBodyDefinition("wide", SoftBodyShape.TriMesh, [0, 1, 2], Face, [0, 1, 2], [], [], Soft(mask: ushort.MaxValue));
+        binding.Initialize([cloth], Face); binding.SetFrozen(true);
+        owner.Step(Dt);
+        float y = owner.GetBodyWorldTransform(0).Translation.Y;
+        Assert.True(MathF.Abs(y) >= .209f, $"Expected sphere pushed out from zero-distance triangle plane, got Y={y}.");
+    }
+
+    [Fact]
+    public void DeformingTriangleSweptCrossingOccursAtExactInterpolatedTime()
+    {
+        var bodies = new[]
+        {
+            Rigid(new(.5f, .25f, 0), mask: ushort.MaxValue, size: new(.05f)),
+            Rigid(new(1, 0, 0), mode: PhysicsBodyMode.Kinematic, size: new(.01f))
+        };
+        var definition = new CharacterPhysicsDefinition([], bodies, []);
+        using var owner = new MmdBepuPhysicsBackend(Vector3.Zero, groundY: null, coupledSoftBodies: true);
+        owner.Initialize(definition, definition.BodyRestWorldTransforms.ToArray());
+        using var binding = owner.CreateSoftBodyBinding([1]);
+        Vector3[] tri = [Vector3.Zero, new(1, 0, 0), new(0, 0, 1)];
+        var cloth = new SoftBodyDefinition("deform", SoftBodyShape.TriMesh, [0, 1, 2], tri, [0, 1, 2],
+            [0, 2], [new SoftBodyAnchor(0, 1)], Soft(mask: ushort.MaxValue));
+        binding.Initialize([cloth], tri);
+        owner.SetKinematicTarget(1, Matrix4x4.CreateTranslation(1, 1, 0), Dt);
+        owner.Step(Dt);
+        var center = owner.GetBodyWorldTransform(0).Translation;
+        Assert.True(center.X < .5f && center.Y > .25f,
+            $"Expected deforming triangle crossing at t=0.5 to push sphere toward y > x side, got ({center.X}, {center.Y}, {center.Z}).");
+    }
+
+    [Fact]
+    public void SameSignEndpointsStillDetectSweptTriangleDoubleCrossing()
+    {
+        var bodies = new[]
+        {
+            Rigid(new(3f, -3.1f, 0f), mask: ushort.MaxValue, size: new(.05f)),
+            Rigid(new(4, -4, 0), mode: PhysicsBodyMode.Kinematic, size: new(.01f))
+        };
+        var definition = new CharacterPhysicsDefinition([], bodies, []);
+        using var owner = new MmdBepuPhysicsBackend(Vector3.Zero, groundY: null, coupledSoftBodies: true);
+        owner.Initialize(definition, definition.BodyRestWorldTransforms.ToArray());
+        using var binding = owner.CreateSoftBodyBinding([1]);
+        Vector3[] tri = [new(0, 0, -2), new(4, -4, 0), new(0, 0, 2)];
+        var cloth = new SoftBodyDefinition("sweep", SoftBodyShape.TriMesh, [0, 1, 2], tri, [0, 1, 2],
+            [0, 2], [new SoftBodyAnchor(0, 1)], Soft(mask: ushort.MaxValue));
+        binding.Initialize([cloth], tri);
+
+        using var control = new MmdBepuPhysicsBackend(Vector3.Zero, groundY: null, coupledSoftBodies: true);
+        control.Initialize(definition, definition.BodyRestWorldTransforms.ToArray());
+        using var silent = control.CreateSoftBodyBinding([1]);
+        silent.Initialize([new("sweep", SoftBodyShape.TriMesh, [0, 1, 2], tri, [0, 1, 2], [0, 2], [new SoftBodyAnchor(0, 1)], Soft(mask: 0))], tri);
+
+        owner.ApplyImpulse(0, new(60, 786, 72), Vector3.Zero);
+        control.ApplyImpulse(0, new(60, 786, 72), Vector3.Zero);
+        owner.SetKinematicTarget(1, Matrix4x4.CreateTranslation(4, 4, 0), Dt);
+        control.SetKinematicTarget(1, Matrix4x4.CreateTranslation(4, 4, 0), Dt);
+        owner.Step(Dt);
+        control.Step(Dt);
+
+        float diff = Vector3.Distance(owner.GetBodyWorldTransform(0).Translation, control.GetBodyWorldTransform(0).Translation);
+        Assert.True(diff > 1e-5f, $"Same-sign double crossing missed contact; diff={diff}.");
+    }
 }

@@ -78,7 +78,8 @@ public sealed partial class MmdBepuPhysicsBackend
                     if (!a.NearMode) continue;
                     var node = nodes[a.VertexIndex];
                     commands.Add((node.Component, node.Node, a.BodyIndex));
-                    if (world!.BodyAt(slots[a.BodyIndex]).Definition.Mode == PhysicsBodyMode.Kinematic) continue;
+                    var bodyDefinition = world!.BodyAt(slots[a.BodyIndex]).Definition;
+                    if (bodyDefinition.Mode == PhysicsBodyMode.Kinematic || bodyDefinition.Mass <= 0) continue;
                     if (!dynamicPulls.TryGetValue(a.BodyIndex, out var locations)) dynamicPulls.Add(a.BodyIndex, locations = []);
                     locations.Add($"soft {i} '{source[i].Name}' anchor {j} vertex {a.VertexIndex}");
                 }

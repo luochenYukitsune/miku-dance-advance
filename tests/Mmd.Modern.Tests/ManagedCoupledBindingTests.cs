@@ -211,4 +211,23 @@ public sealed class ManagedCoupledBindingTests
         Assert.True(owner.GetBodyWorldTransform(0).M42 >= .18f);
         Assert.Equal(projected, live.Sample()[0].Positions);
     }
+
+    [Fact]
+    public void MultipleNearDiagnosticsIgnoreZeroMassBodiesWhileKeepingTemporarilyFrozenDynamicOnes()
+    {
+        var zeroMass = new PhysicsBodyDefinition("zero", -1, PhysicsShapeKind.Sphere, new(.2f), Vector3.Zero,
+            Vector3.Zero, 0, 0, 0, 0, .3f, 0, 0, PhysicsBodyMode.Dynamic);
+        var frozenDynamic = Sphere(new(2, 0, 0), mode: PhysicsBodyMode.Dynamic);
+        using var owner = Owner(Vector3.Zero, zeroMass, frozenDynamic);
+        owner.SetBodyKinematic(1, true);
+        using var binding = owner.CreateSoftBodyBinding([0, 1]);
+        var zeroRope = new SoftBodyDefinition("zero-near", SoftBodyShape.Rope, [0, 1],
+            [Vector3.Zero, Vector3.UnitX], [], [], [new SoftBodyAnchor(0, 0, true), new SoftBodyAnchor(0, 1, true)], new() { CollisionMask = 0 });
+        var frozenRope = new SoftBodyDefinition("frozen-near", SoftBodyShape.Rope, [2, 3],
+            [new(2, 0, 0), new(3, 0, 0)], [], [], [new SoftBodyAnchor(1, 2, true), new SoftBodyAnchor(1, 3, true)], new() { CollisionMask = 0 });
+        binding.Initialize([zeroRope, frozenRope], [Vector3.Zero, Vector3.UnitX, new(2, 0, 0), new(3, 0, 0)]);
+        Assert.Single(binding.Diagnostics);
+        Assert.Contains("frozen-near", binding.Diagnostics[0]);
+        Assert.DoesNotContain(binding.Diagnostics, d => d.Contains("zero-near"));
+    }
 }

@@ -21,7 +21,7 @@ public sealed partial class MmdBepuPhysicsBackend
         private readonly Anchor[] anchors;
         private readonly (int A, int B)[] ropeEdges;
         private readonly HashSet<(int Node, BodySlot Body)> anchored = [];
-        private readonly Vector3[] splitDrift;
+        private readonly Vector3[] driftVelocity;
         private readonly record struct Anchor(int Node, BodySlot Body, Vector3 Local);
 
         internal CoupledSoftBoundary(World world, int[] slots, SoftBodyComponent component, SoftBodyMesh mesh, float? groundY)
@@ -31,7 +31,7 @@ public sealed partial class MmdBepuPhysicsBackend
             var settings = mesh.Settings;
             material = new((ushort)(1 << settings.Group), settings.CollisionMask, Math.Max(0, settings.Config[6]), 0);
             this.groundY = material.CollidesWith(ContactMaterial.Ground) ? groundY : null;
-            splitDrift = (settings.Flags & 2) != 0 ? new Vector3[mesh.Ids.Length] : [];
+            driftVelocity = new Vector3[mesh.Ids.Length];
             var result = new List<Anchor>();
             foreach (var part in component.Parts)
                 foreach (var anchor in part.Anchors)
@@ -99,27 +99,31 @@ public sealed partial class MmdBepuPhysicsBackend
         {
             foreach (var anchor in anchors)
                 if (!anchor.Body.HasSoftNearThisStep) SolveAnchor(anchor, dt, velocity: false);
-            NodeContacts(mesh, dt, frozen: false, afterStep: false, velocity: false);
+            float velocityFactor = 1f - Math.Clamp(mesh.Settings.Config[1], 0, 1);
+            NodeContacts(mesh, dt, frozen: false, afterStep: false, velocity: false, velocityFactor);
+        }
+
+        public void ProjectDrift(SoftBodyMesh mesh, float dt)
+        {
+            foreach (var anchor in anchors)
+                if (!anchor.Body.HasSoftNearThisStep) SolveAnchor(anchor, dt, velocity: false, afterStep: true);
+            NodeContacts(mesh, dt, frozen: false, afterStep: true, velocity: false, velocityFactor: 0);
         }
 
         public void Finish(SoftBodyMesh mesh, float dt)
         {
-            if (splitDrift.Length != 0)
+            for (int i = 0; i < driftVelocity.Length; ++i)
             {
-                float decay = 1f - Math.Clamp(mesh.Settings.Config[1], 0, 1);
-                for (int i = 0; i < splitDrift.Length; ++i)
-                {
-                    mesh.Velocities[i] -= splitDrift[i] / dt * decay;
-                    splitDrift[i] = default;
-                }
+                mesh.Velocities[i] -= driftVelocity[i];
+                driftVelocity[i] = default;
             }
-            if (mesh.Settings.Iterations[1] == 0) return;
+            if (mesh.Settings.Iterations[1] == 0 && mesh.Settings.Iterations[2] == 0) return;
             foreach (var anchor in anchors)
                 if (!anchor.Body.HasSoftNearThisStep) SolveAnchor(anchor, dt, velocity: true);
-            NodeContacts(mesh, dt, frozen: false, afterStep: false, velocity: true);
+            NodeContacts(mesh, dt, frozen: false, afterStep: false, velocity: true, velocityFactor: 0);
         }
 
-        private void SolveAnchor(Anchor anchor, float dt, bool velocity)
+        private void SolveAnchor(Anchor anchor, float dt, bool velocity, bool afterStep = false)
         {
             float hardness = Math.Clamp(mesh.Settings.Config[11], 0, 1);
             if (hardness == 0) return;
@@ -139,7 +143,7 @@ public sealed partial class MmdBepuPhysicsBackend
             else
             {
                 particle.Add(mesh.Positions, mesh, impulse);
-                rigid.Move(-impulse, 1f / dt);
+                rigid.Move(-impulse, afterStep ? 0 : 1f / dt);
             }
         }
 
@@ -242,7 +246,7 @@ public sealed partial class MmdBepuPhysicsBackend
         }
 
         private void Resolve(SoftBodyMesh m, Particle soft, PointMass rigid, Vector3 normal, float depth,
-            float friction, float hardness, float split, float dt, bool frozen, bool afterStep, bool velocity, bool embedded)
+            float friction, float hardness, float split, float dt, float velocityFactor, bool frozen, bool afterStep, bool velocity, bool embedded)
         {
             double w = (frozen ? 0 : soft.Inverse(m)) + rigid.Along(normal);
             if (!(w > 0) || hardness <= 0) return;
@@ -250,7 +254,7 @@ public sealed partial class MmdBepuPhysicsBackend
             {
                 var relative = (frozen ? Vector3.Zero : soft.Get(m.Velocities)) - rigid.Velocity;
                 float speed = Vector3.Dot(relative, normal);
-                if (speed >= 0 && !embedded) return;
+                if (speed >= 0) return;
                 float lambda = (float)(-speed / w) * hardness;
                 var impulse = normal * lambda;
                 var tangent = relative - normal * speed;
@@ -283,9 +287,13 @@ public sealed partial class MmdBepuPhysicsBackend
                 if (!frozen)
                 {
                     soft.Add(m.Positions, m, impulse);
-                    if (!afterStep && split > 0) soft.Add(splitDrift, m, impulse * split);
+                    if (!afterStep && velocityFactor > 0)
+                    {
+                        if (split > 0) soft.Add(driftVelocity, m, impulse * (split * velocityFactor / dt));
+                        else if (embedded) soft.Add(driftVelocity, m, normal * (lambda * velocityFactor / dt));
+                    }
                 }
-                rigid.Move(-impulse, afterStep ? 0 : (1 - split) / dt);
+                rigid.Move(-impulse, afterStep || (split == 0 && embedded) ? 0 : (1 - split) / dt);
             }
         }
     }

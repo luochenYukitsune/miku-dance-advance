@@ -4,6 +4,10 @@ namespace Mmd.Modern.Physics.Bepu;
 
 internal sealed partial class SoftBodyMesh
 {
+    internal const int MaxBendingLinksPerPart = 524_288;
+    internal const int MaxTotalLinks = 1_048_576;
+    internal const int MaxBendingVisitsPerPart = 8_388_608;
+
     private struct Edge(int a, int b, float length, float stiffness)
     {
         public readonly int A = a, B = b;
@@ -39,6 +43,7 @@ internal sealed partial class SoftBodyMesh
             void AddEdge(int a, int b)
             {
                 if (!added.Add((Math.Min(a, b), Math.Max(a, b)))) return;
+                if (links.Count >= MaxTotalLinks) throw new ArgumentException("Soft body link count exceeds the solver limit.");
                 links.Add(new(local[a], local[b], Length(rest[local[a]] - rest[local[b]]), settings.Stiffness[0]));
                 graph[a].Add(b); graph[b].Add(a);
             }
@@ -65,6 +70,7 @@ internal sealed partial class SoftBodyMesh
             int radius = settings.BendingDistance;
             if ((settings.Flags & 1) != 0 && radius > 1 && radius < local.Length)
             {
+                int bendingLinks = 0, visits = 0;
                 int[] seen = new int[local.Length], depth = new int[local.Length], queue = new int[local.Length];
                 for (int start = 0; start < local.Length; ++start)
                 {
@@ -75,12 +81,18 @@ internal sealed partial class SoftBodyMesh
                         int node = queue[head++];
                         foreach (int neighbor in graph[node])
                         {
+                            if (++visits > MaxBendingVisitsPerPart)
+                                throw new ArgumentException("Soft body bending-link traversal exceeds the solver limit.");
                             if (seen[neighbor] == token) continue;
                             seen[neighbor] = token;
                             depth[neighbor] = depth[node] + 1;
                             if (depth[neighbor] < radius) queue[tail++] = neighbor;
                             else if (start < neighbor)
+                            {
+                                if (++bendingLinks > MaxBendingLinksPerPart || links.Count >= MaxTotalLinks)
+                                    throw new ArgumentException("Soft body bending-link count exceeds the solver limit.");
                                 links.Add(new(local[start], local[neighbor], Length(rest[local[start]] - rest[local[neighbor]]), settings.Stiffness[1]));
+                            }
                         }
                     }
                 }
