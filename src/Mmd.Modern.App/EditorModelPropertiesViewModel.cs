@@ -1074,7 +1074,7 @@ public sealed class EditorMaterialPropertiesItem : INotifyPropertyChanged
             {
                 if (IsCoveredByBuiltInModeRows(activeStyle.StyleId, mode.ModeId))
                     continue;
-                if (mode.TextureInputs.Count(static input => input.Required) > 2)
+                if (mode.TextureInputs.Skip(2).Any(static input => input.Required))
                     continue;
                 legacyDynamicModes.Add(new(activeStyle.StyleId, activeStyle, mode));
             }
