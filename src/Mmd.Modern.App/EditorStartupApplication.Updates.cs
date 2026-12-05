@@ -31,6 +31,7 @@ internal sealed partial class EditorStartupApplication
     private async Task<bool> ReviewStartupUpdateAsync(EditorPreferences preferences)
     {
         HttpClient? ownedHttpClient = null;
+        HttpClient? ownedProbeHttpClient = null;
         CancellationTokenSource? probeCts = null;
         Task<MirrorSelectionResult>? probeTask = null;
         var downloading = false;
@@ -56,6 +57,7 @@ internal sealed partial class EditorStartupApplication
                 var productionOptions = StartupUpdateConfiguration.CreateProductionOptions();
                 activeOptions = productionOptions;
                 ownedHttpClient = new HttpClient(new HttpsOnlyRedirectHandler(), disposeHandler: true);
+                ownedProbeHttpClient = new HttpClient(new HttpsOnlyRedirectHandler(disableResponseDrain: true), disposeHandler: true);
                 activeService = new StartupUpdateService(
                     productionOptions,
                     GetCurrentProductVersion(),
@@ -115,13 +117,13 @@ internal sealed partial class EditorStartupApplication
                 return true;
             }
 
-            if (!explicitUpdateServiceSupplied && ownedHttpClient is not null && activeOptions is not null
+            if (!explicitUpdateServiceSupplied && ownedProbeHttpClient is not null && activeOptions is not null
                 && release.Package is { } availablePackage)
             {
                 probeCts = CancellationTokenSource.CreateLinkedTokenSource(token);
                 var defaultCandidates = GitHubReleaseUpdateMetadataSource.ResolveReleaseDownloadCandidates(
                     availablePackage.Url, activeOptions.DownloadMirrorBases);
-                probeTask = new StartupUpdateMirrorSelector(ownedHttpClient, activeOptions)
+                probeTask = new StartupUpdateMirrorSelector(ownedProbeHttpClient, activeOptions)
                     .RankCandidatesAsync(defaultCandidates, availablePackage.Size, probeCts.Token);
             }
 
@@ -149,15 +151,10 @@ internal sealed partial class EditorStartupApplication
                     void UpdateUi()
                     {
                         if (closed || lifetimeExited || !Volatile.Read(ref downloading) || update.TotalBytes is not > 0) return;
-                        int percent = (int)Math.Clamp(update.DownloadedBytes * 100L / update.TotalBytes.Value, 0, 100);
-                        double receivedMb = update.DownloadedBytes / (1024d * 1024d);
-                        double totalMb = update.TotalBytes.Value / (1024d * 1024d);
-                        var receivedText = receivedMb.ToString("0.0", CultureInfo.CurrentCulture);
-                        var totalText = totalMb.ToString("0.0", CultureInfo.CurrentCulture);
-                        var message = update.SourceUri is { Host.Length: > 0 } sourceUri
-                            ? EditorLocalization.Format("Mda.Text.Update.DownloadingFrom", percent, receivedText, totalText, sourceUri.Host)
-                            : EditorLocalization.Format("Mda.Text.Update.Downloading", percent, receivedText, totalText);
-                        startup.SetUpdateMessage(message);
+                        startup.SetUpdateMessage(FormatDownloadProgressMessage(
+                            update.DownloadedBytes,
+                            update.TotalBytes.Value,
+                            update.SourceUri));
                     }
                     if (Dispatcher.UIThread.CheckAccess()) UpdateUi();
                     else Dispatcher.UIThread.Post(UpdateUi);
@@ -225,8 +222,21 @@ internal sealed partial class EditorStartupApplication
             }
 
             probeCts?.Dispose();
+            ownedProbeHttpClient?.Dispose();
             ownedHttpClient?.Dispose();
         }
+    }
+
+    internal static string FormatDownloadProgressMessage(long downloadedBytes, long totalBytes, Uri? sourceUri)
+    {
+        int percent = (int)Math.Clamp(downloadedBytes * 100L / totalBytes, 0, 100);
+        double receivedMb = downloadedBytes / (1024d * 1024d);
+        double totalMb = totalBytes / (1024d * 1024d);
+        var receivedText = receivedMb.ToString("0.0", CultureInfo.CurrentCulture);
+        var totalText = totalMb.ToString("0.0", CultureInfo.CurrentCulture);
+        return sourceUri is { IsAbsoluteUri: true, Host.Length: > 0 }
+            ? EditorLocalization.Format("Mda.Text.Update.DownloadingFrom", percent, receivedText, totalText, sourceUri.Host)
+            : EditorLocalization.Format("Mda.Text.Update.Downloading", percent, receivedText, totalText);
     }
 
     private static Task<bool> StartVerifiedInstallerAsync(VerifiedStartupUpdateInstaller verified, CancellationToken cancellationToken)

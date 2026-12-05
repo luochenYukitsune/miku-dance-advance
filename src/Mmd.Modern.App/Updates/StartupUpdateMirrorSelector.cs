@@ -182,7 +182,7 @@ public sealed class StartupUpdateMirrorSelector
             if (IsDisallowedContentType(response.Content.Headers.ContentType?.MediaType))
                 return (index, FailedSample(candidateUri, startTick));
 
-            if (!IsExpectedSizeConsistent(response, expectedPackageSize))
+            if (!IsExpectedSizeConsistent(response, targetBytes, expectedPackageSize))
                 return (index, FailedSample(candidateUri, startTick));
 
             await using var stream = await response.Content.ReadAsStreamAsync(probeToken).ConfigureAwait(false);
@@ -197,7 +197,7 @@ public sealed class StartupUpdateMirrorSelector
                 {
                     read = await stream.ReadAsync(buffer.AsMemory(0, remaining), probeToken).ConfigureAwait(false);
                 }
-                catch (OperationCanceledException) when (!callerToken.IsCancellationRequested && bytesRead > 0)
+                catch (OperationCanceledException) when (!callerToken.IsCancellationRequested && probeToken.IsCancellationRequested && bytesRead > 0)
                 {
                     break;
                 }
@@ -228,10 +228,12 @@ public sealed class StartupUpdateMirrorSelector
         {
             return (index, FailedSample(candidateUri, startTick));
         }
+        catch (OperationCanceledException) when (probeToken.IsCancellationRequested && bytesRead > 0)
+        {
+        }
         catch (Exception error) when (IsRecoverableProbeFailure(error))
         {
-            if (bytesRead <= 0)
-                return (index, FailedSample(candidateUri, startTick));
+            return (index, FailedSample(candidateUri, startTick));
         }
 
         var elapsed = Stopwatch.GetElapsedTime(startTick);
@@ -258,25 +260,38 @@ public sealed class StartupUpdateMirrorSelector
         || string.Equals(mediaType, "text/xml", StringComparison.OrdinalIgnoreCase)
         || string.Equals(mediaType, "application/json", StringComparison.OrdinalIgnoreCase);
 
-    private static bool IsExpectedSizeConsistent(HttpResponseMessage response, long? expectedPackageSize)
+    private static bool IsExpectedSizeConsistent(HttpResponseMessage response, long targetBytes, long? expectedPackageSize)
     {
-        if (expectedPackageSize is not > 0)
-            return true;
-
         if (response.StatusCode == HttpStatusCode.PartialContent)
         {
-            if (response.Content.Headers.ContentRange is { } range)
+            if (response.Content.Headers.ContentRange is not { } range)
+                return false;
+            if (!string.Equals(range.Unit, "bytes", StringComparison.OrdinalIgnoreCase))
+                return false;
+            if (range.From is not 0 || range.To is not long to || to < 0)
+                return false;
+
+            if (range.Length is long totalLength)
             {
-                if (range.From is not null && range.From != 0)
+                if (totalLength <= 0)
                     return false;
-                if (range.Length is not null && range.Length != expectedPackageSize.Value)
+                if (expectedPackageSize is > 0 && totalLength != expectedPackageSize.Value)
                     return false;
+                return to == Math.Min(targetBytes, totalLength) - 1;
             }
-            return true;
+
+            long expectedEnd = expectedPackageSize is > 0
+                ? Math.Min(targetBytes, expectedPackageSize.Value) - 1
+                : targetBytes - 1;
+            return to == expectedEnd;
         }
 
-        if (response.Content.Headers.ContentLength is { } fullLength && fullLength != expectedPackageSize.Value)
+        if (expectedPackageSize is > 0
+            && response.Content.Headers.ContentLength is { } fullLength
+            && fullLength != expectedPackageSize.Value)
+        {
             return false;
+        }
 
         return true;
     }

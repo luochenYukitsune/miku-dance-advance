@@ -552,6 +552,140 @@ public sealed class StartupUpdateServiceTests
         Assert.Equal("0.6.0-Inside", result.Release?.Version);
     }
 
+    [Fact]
+    public async Task GitHubReleaseMetadataEmptyMirrorDoesNotCancelValidPrimaryAndNewerPrimaryBeatsStaleMirror()
+    {
+        const string hashOld = "1111111111111111111111111111111111111111111111111111111111111111";
+        const string hashNew = "2222222222222222222222222222222222222222222222222222222222222222";
+        const string emptyAtom = """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <feed xmlns="http://www.w3.org/2005/Atom"></feed>
+            """;
+        static string AtomFor(string tag) => $$"""
+            <?xml version="1.0" encoding="UTF-8"?>
+            <feed xmlns="http://www.w3.org/2005/Atom">
+              <entry>
+                <id>tag:github.com,2008:Repository/1/{{tag}}</id>
+                <link rel="alternate" type="text/html" href="https://github.com/luochenYukitsune/miku-dance-advance/releases/tag/{{tag}}"/>
+                <title>{{tag}}</title>
+                <content type="html">&lt;p&gt;{{tag}}&lt;/p&gt;</content>
+              </entry>
+            </feed>
+            """;
+
+        using var mirrorSentGate = new SemaphoreSlim(0, 2);
+        var handler = new AsyncRoutingHandler(async (request, ct) =>
+        {
+            var url = request.RequestUri!.AbsoluteUri;
+            if (url.Equals("https://edgeone.gh-proxy.org/https://github.com/luochenYukitsune/miku-dance-advance/releases.atom", StringComparison.OrdinalIgnoreCase))
+            {
+                mirrorSentGate.Release();
+                return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(emptyAtom, Encoding.UTF8, "application/atom+xml") };
+            }
+            if (url.Equals("https://gh-proxy.org/https://github.com/luochenYukitsune/miku-dance-advance/releases.atom", StringComparison.OrdinalIgnoreCase))
+            {
+                mirrorSentGate.Release();
+                return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(AtomFor("v0.5.1-Inside"), Encoding.UTF8, "application/atom+xml") };
+            }
+            if (url.Equals("https://github.com/luochenYukitsune/miku-dance-advance/releases.atom", StringComparison.OrdinalIgnoreCase))
+            {
+                await mirrorSentGate.WaitAsync(ct);
+                await Task.Delay(60, ct);
+                return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(AtomFor("v0.6.0-Inside"), Encoding.UTF8, "application/atom+xml") };
+            }
+            if (url.Contains("/v0.5.1-Inside/", StringComparison.OrdinalIgnoreCase) && url.EndsWith("/SHA256SUMS.txt", StringComparison.OrdinalIgnoreCase))
+                return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent($"{hashOld} *MDA-0.5.1-Inside-win-x64-setup.exe\n", Encoding.UTF8, "text/plain") };
+            if (url.Contains("/v0.6.0-Inside/", StringComparison.OrdinalIgnoreCase) && url.EndsWith("/SHA256SUMS.txt", StringComparison.OrdinalIgnoreCase))
+                return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent($"{hashNew} *MDA-0.6.0-Inside-win-x64-setup.exe\n", Encoding.UTF8, "text/plain") };
+            if (request.Method == HttpMethod.Head && url.EndsWith("MDA-0.5.1-Inside-win-x64-setup.exe", StringComparison.OrdinalIgnoreCase))
+            {
+                var head = new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent([]) };
+                head.Content.Headers.ContentLength = 4096;
+                return head;
+            }
+            if (request.Method == HttpMethod.Head && url.EndsWith("MDA-0.6.0-Inside-win-x64-setup.exe", StringComparison.OrdinalIgnoreCase))
+            {
+                var head = new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent([]) };
+                head.Content.Headers.ContentLength = 8192;
+                return head;
+            }
+            return new HttpResponseMessage(HttpStatusCode.NotFound);
+        });
+
+        var options = StartupUpdateConfiguration.CreateProductionOptions() with
+        {
+            Endpoint = StartupUpdateConfiguration.GitHubReleasesAtomEndpoint,
+            CheckTimeout = TimeSpan.FromSeconds(5),
+            PerAttemptTimeout = TimeSpan.FromSeconds(4),
+            MirrorProbeEarlyExitGrace = TimeSpan.FromMilliseconds(450)
+        };
+        using var client = new HttpClient(handler);
+        var service = new StartupUpdateService(
+            options,
+            "0.5.1-Inside",
+            () => new GitHubReleaseUpdateMetadataSource(client, options, "x64"));
+
+        var result = await service.CheckAsync(TestToken);
+
+        Assert.Equal(StartupUpdateStatus.Available, result.Status);
+        Assert.Equal("0.6.0-Inside", result.Release?.Version);
+        Assert.Equal(8192, result.Release?.Package?.Size);
+    }
+
+    [Fact]
+    public async Task GitHubReleaseMetadataSkipsHtmlErrorPageContentLengthWhenProbingInstallerSize()
+    {
+        const string hash = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
+        const string atomXml = """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <feed xmlns="http://www.w3.org/2005/Atom">
+              <entry>
+                <id>tag:github.com,2008:Repository/1/v0.6.0-Inside</id>
+                <link rel="alternate" type="text/html" href="https://github.com/luochenYukitsune/miku-dance-advance/releases/tag/v0.6.0-Inside"/>
+                <title>v0.6.0-Inside</title>
+                <content type="html">&lt;p&gt;HTML head skip test.&lt;/p&gt;</content>
+              </entry>
+            </feed>
+            """;
+
+        var handler = new AsyncRoutingHandler((request, _) =>
+        {
+            var url = request.RequestUri!.AbsoluteUri;
+            if (url.Equals("https://github.com/luochenYukitsune/miku-dance-advance/releases.atom", StringComparison.OrdinalIgnoreCase))
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(atomXml, Encoding.UTF8, "application/atom+xml") });
+            if (url.EndsWith("/SHA256SUMS.txt", StringComparison.OrdinalIgnoreCase))
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent($"{hash} *MDA-0.6.0-Inside-win-x64-setup.exe\n", Encoding.UTF8, "text/plain") });
+            if (request.Method == HttpMethod.Head && url.EndsWith("/MDA-0.6.0-Inside-win-x64-setup.exe", StringComparison.OrdinalIgnoreCase))
+            {
+                if (url.StartsWith("https://github.com/", StringComparison.OrdinalIgnoreCase))
+                    return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+                    {
+                        Content = new StringContent(new string('x', 1024), Encoding.UTF8, "text/html")
+                    });
+                var valid = new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent([]) };
+                valid.Content.Headers.ContentLength = 8192;
+                return Task.FromResult(valid);
+            }
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotFound));
+        });
+
+        var options = StartupUpdateConfiguration.CreateProductionOptions() with
+        {
+            Endpoint = StartupUpdateConfiguration.GitHubReleasesAtomEndpoint,
+            MirrorBases = []
+        };
+        using var client = new HttpClient(handler);
+        var service = new StartupUpdateService(
+            options,
+            "0.5.1-Inside",
+            () => new GitHubReleaseUpdateMetadataSource(client, options, "x64"));
+
+        var result = await service.CheckAsync(TestToken);
+
+        Assert.Equal(StartupUpdateStatus.Available, result.Status);
+        Assert.Equal(8192, result.Release?.Package?.Size);
+    }
+
     private sealed class AsyncRoutingHandler(Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> responder) : HttpMessageHandler
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>

@@ -104,16 +104,17 @@ public sealed class StartupUpdateMirrorSelectorTests
 
         using var client = new HttpClient(new AsyncRoutingHandler((req, _) =>
         {
-            if (req.RequestUri == fasterPartial)
-                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.PartialContent)
+            var resp = req.RequestUri == fasterPartial
+                ? new HttpResponseMessage(HttpStatusCode.PartialContent)
                 {
                     Content = new StreamContent(new PartialThenBlockStream([.. Enumerable.Repeat((byte)1, 8192)]))
-                });
-
-            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.PartialContent)
-            {
-                Content = new StreamContent(new PartialThenBlockStream([.. Enumerable.Repeat((byte)2, 1024)]))
-            });
+                }
+                : new HttpResponseMessage(HttpStatusCode.PartialContent)
+                {
+                    Content = new StreamContent(new PartialThenBlockStream([.. Enumerable.Repeat((byte)2, 1024)]))
+                };
+            resp.Content.Headers.ContentRange = new ContentRangeHeaderValue(0, sampleBytes - 1);
+            return Task.FromResult(resp);
         }));
 
         var selector = new StartupUpdateMirrorSelector(
@@ -254,7 +255,7 @@ public sealed class StartupUpdateMirrorSelectorTests
         var selector = new StartupUpdateMirrorSelector(client);
         var onlyValid = new Uri("https://valid.mirror.invalid/setup.exe");
         var httpUri = new Uri("http://insecure.mirror.invalid/setup.exe");
-        var credUri = new Uri("https://user:pass@cred.mirror.invalid/setup.exe");
+        var credUri = new Uri("https://user@cred.mirror.invalid/setup.exe");
 
         var singleResult = await selector.RankCandidatesAsync([httpUri, onlyValid, credUri, onlyValid], 1024, TestToken);
         Assert.Equal([onlyValid], singleResult.OrderedCandidates);
@@ -265,6 +266,102 @@ public sealed class StartupUpdateMirrorSelectorTests
         Assert.Empty(emptyResult.OrderedCandidates);
         Assert.Empty(emptyResult.Samples);
         Assert.Equal(0, calls);
+    }
+
+    [Fact]
+    public async Task RankCandidatesAsync_MarksMidStreamIoExceptionAsUnreachable()
+    {
+        var flaky = new Uri("https://flaky.mirror.invalid/setup.exe");
+        var healthy = new Uri("https://healthy.mirror.invalid/setup.exe");
+        const int sampleBytes = 2048;
+        byte[] samplePayload = new byte[sampleBytes];
+
+        using var client = new HttpClient(new AsyncRoutingHandler((req, _) =>
+        {
+            if (req.RequestUri == flaky)
+            {
+                var resp = new HttpResponseMessage(HttpStatusCode.PartialContent)
+                {
+                    Content = new StreamContent(new PartialThenThrowStream([.. Enumerable.Repeat((byte)7, 512)]))
+                };
+                resp.Content.Headers.ContentRange = new ContentRangeHeaderValue(0, sampleBytes - 1, 16384);
+                return Task.FromResult(resp);
+            }
+
+            return Task.FromResult(PartialBytesResponse(samplePayload, 16384));
+        }));
+
+        var selector = new StartupUpdateMirrorSelector(
+            client,
+            probeTimeout: TimeSpan.FromSeconds(2),
+            earlyExitGrace: TimeSpan.FromMilliseconds(50),
+            sampleBytes: sampleBytes);
+
+        var result = await selector.RankCandidatesAsync([flaky, healthy], 16384, TestToken);
+
+        Assert.Equal([healthy, flaky], result.OrderedCandidates);
+        Assert.True(result.Samples[0].Reachable);
+        Assert.False(result.Samples[1].Reachable);
+        Assert.Equal(0, result.Samples[1].BytesRead);
+    }
+
+    [Fact]
+    public async Task RankCandidatesAsync_Rejects206WithoutValidContentRangeOrUnexpectedLength()
+    {
+        var missingRange = new Uri("https://missing-range.mirror.invalid/setup.exe");
+        var nonBytesUnit = new Uri("https://nonbytes.mirror.invalid/setup.exe");
+        var wrongEnd = new Uri("https://wrong-end.mirror.invalid/setup.exe");
+        var healthy = new Uri("https://healthy.mirror.invalid/setup.exe");
+        const int sampleBytes = 2048;
+        byte[] samplePayload = new byte[sampleBytes];
+
+        using var client = new HttpClient(new AsyncRoutingHandler((req, _) =>
+        {
+            if (req.RequestUri == missingRange)
+            {
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.PartialContent)
+                {
+                    Content = new ByteArrayContent(samplePayload)
+                });
+            }
+
+            if (req.RequestUri == nonBytesUnit)
+            {
+                var resp = new HttpResponseMessage(HttpStatusCode.PartialContent)
+                {
+                    Content = new ByteArrayContent(samplePayload)
+                };
+                resp.Content.Headers.ContentRange = new ContentRangeHeaderValue(0, sampleBytes - 1, 16384) { Unit = "items" };
+                return Task.FromResult(resp);
+            }
+
+            if (req.RequestUri == wrongEnd)
+            {
+                var resp = new HttpResponseMessage(HttpStatusCode.PartialContent)
+                {
+                    Content = new ByteArrayContent(samplePayload)
+                };
+                resp.Content.Headers.ContentRange = new ContentRangeHeaderValue(0, sampleBytes - 2, 16384);
+                return Task.FromResult(resp);
+            }
+
+            return Task.FromResult(PartialBytesResponse(samplePayload, 16384));
+        }));
+
+        var selector = new StartupUpdateMirrorSelector(
+            client,
+            probeTimeout: TimeSpan.FromSeconds(2),
+            earlyExitGrace: TimeSpan.FromMilliseconds(150),
+            sampleBytes: sampleBytes);
+
+        var result = await selector.RankCandidatesAsync(
+            [missingRange, nonBytesUnit, wrongEnd, healthy],
+            16384,
+            TestToken);
+
+        Assert.Equal(healthy, result.OrderedCandidates[0]);
+        Assert.True(result.Samples[0].Reachable);
+        Assert.All(result.Samples.Skip(1), s => Assert.False(s.Reachable));
     }
 
     [Fact]
@@ -334,6 +431,33 @@ public sealed class StartupUpdateMirrorSelectorTests
             }
             await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
             return 0;
+        }
+        public override void Flush() => throw new NotSupportedException();
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+    }
+
+    private sealed class PartialThenThrowStream(byte[] initialChunk) : Stream
+    {
+        private bool sentInitial;
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+        public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (!sentInitial)
+            {
+                sentInitial = true;
+                int n = Math.Min(initialChunk.Length, buffer.Length);
+                initialChunk.AsMemory(0, n).CopyTo(buffer);
+                return ValueTask.FromResult(n);
+            }
+            throw new IOException("Simulated premature stream reset");
         }
         public override void Flush() => throw new NotSupportedException();
         public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();

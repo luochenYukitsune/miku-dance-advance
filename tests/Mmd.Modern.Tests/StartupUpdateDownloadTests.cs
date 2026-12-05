@@ -1,6 +1,7 @@
 using System.Net;
 using System.Security.Cryptography;
 using System.Text;
+using Mmd.Modern.App;
 using Mmd.Modern.App.Updates;
 using Xunit;
 
@@ -566,6 +567,106 @@ public sealed class StartupUpdateDownloadTests
         {
             if (Directory.Exists(downloadDir)) Directory.Delete(downloadDir, true);
         }
+    }
+
+    [Fact]
+    public async Task InstallerDownloadTimesOutWhenUnresponsiveAsyncResolverHangs()
+    {
+        byte[] payload = "unused"u8.ToArray();
+        string sha256 = Convert.ToHexStringLower(SHA256.HashData(payload));
+        var primary = new Uri("https://github.com/luochenYukitsune/miku-dance-advance/releases/download/v0.6.0-Inside/MDA-0.6.0-Inside-win-x64-setup.exe");
+        var pending = new TaskCompletionSource<IReadOnlyList<Uri>>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        using var client = new HttpClient(new DelegateHandler(_ => new HttpResponseMessage(HttpStatusCode.OK)));
+        var downloadDir = Path.Combine(Path.GetTempPath(), "mda-upd-res-to-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var sut = new StartupUpdateDownloadUpgradeHandler(
+                client,
+                (_, _) => Task.FromResult(true),
+                (_, _) => Task.FromResult(true),
+                downloadDir,
+                downloadTimeout: TimeSpan.FromMilliseconds(80),
+                resolveCandidateUrlsAsync: (_, _) => pending.Task);
+
+            var release = new StartupUpdateRelease(
+                "0.6.0-Inside",
+                "Hung resolver",
+                new Uri("https://github.com/luochenYukitsune/miku-dance-advance/releases/tag/v0.6.0-Inside"),
+                new StartupUpdatePackage(primary, sha256, payload.Length));
+
+            var result = await sut.UpgradeAsync(release, cancellationToken: TestToken)
+                .WaitAsync(TimeSpan.FromSeconds(3), TestToken);
+
+            Assert.False(result.InstallerStarted);
+            Assert.Contains("timed out", result.Message, StringComparison.OrdinalIgnoreCase);
+            pending.SetException(new TimeoutException("late resolver completion"));
+        }
+        finally
+        {
+            if (Directory.Exists(downloadDir)) Directory.Delete(downloadDir, true);
+        }
+    }
+
+    [Fact]
+    public async Task InstallerDownloadFallsBackToSyncCandidatesWhenAsyncResolverOnlyReturnsHttp()
+    {
+        byte[] payload = "http-filtered-fallback-content"u8.ToArray();
+        string sha256 = Convert.ToHexStringLower(SHA256.HashData(payload));
+        var primary = new Uri("https://github.com/luochenYukitsune/miku-dance-advance/releases/download/v0.6.0-Inside/MDA-0.6.0-Inside-win-x64-setup.exe");
+        var insecureMirror = new Uri("http://insecure.mirror.invalid/setup.exe");
+        var syncMirror = new Uri($"https://ghfast.top/{primary.AbsoluteUri}");
+        var requested = new List<Uri>();
+
+        using var client = new HttpClient(new DelegateHandler(req =>
+        {
+            requested.Add(req.RequestUri!);
+            if (req.RequestUri == syncMirror) return new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(payload) };
+            return new HttpResponseMessage(HttpStatusCode.NotFound);
+        }));
+
+        var downloadDir = Path.Combine(Path.GetTempPath(), "mda-upd-httpfb-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var sut = new StartupUpdateDownloadUpgradeHandler(
+                client,
+                (_, _) => Task.FromResult(true),
+                (_, _) => Task.FromResult(true),
+                downloadDir,
+                resolveCandidateUrls: _ => [syncMirror],
+                resolveCandidateUrlsAsync: (_, _) => Task.FromResult<IReadOnlyList<Uri>>([insecureMirror]));
+
+            var release = new StartupUpdateRelease(
+                "0.6.0-Inside",
+                "Filtered async fallback test",
+                new Uri("https://github.com/luochenYukitsune/miku-dance-advance/releases/tag/v0.6.0-Inside"),
+                new StartupUpdatePackage(primary, sha256, payload.Length));
+
+            var result = await sut.UpgradeAsync(release, cancellationToken: TestToken);
+
+            Assert.True(result.InstallerStarted);
+            Assert.Equal([syncMirror], requested);
+        }
+        finally
+        {
+            if (Directory.Exists(downloadDir)) Directory.Delete(downloadDir, true);
+        }
+    }
+
+    [Fact]
+    public void FormatDownloadProgressMessageHandlesRelativeSourceUriSafely()
+    {
+        var relativeMessage = EditorStartupApplication.FormatDownloadProgressMessage(
+            512 * 1024,
+            1024 * 1024,
+            new Uri("setup.exe", UriKind.Relative));
+        Assert.DoesNotContain("Mda.Text.", relativeMessage);
+
+        var mirrorMessage = EditorStartupApplication.FormatDownloadProgressMessage(
+            512 * 1024,
+            1024 * 1024,
+            new Uri("https://gh-proxy.org/https://github.com/setup.exe"));
+        Assert.Contains("gh-proxy.org", mirrorMessage, StringComparison.Ordinal);
     }
 
     private sealed class DelegateHandler(Func<HttpRequestMessage, HttpResponseMessage> responder) : HttpMessageHandler

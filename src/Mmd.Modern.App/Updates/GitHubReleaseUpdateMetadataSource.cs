@@ -12,7 +12,8 @@ internal sealed class HttpsOnlyRedirectHandler : DelegatingHandler
 {
     private const int MaxRedirects = 5;
 
-    internal HttpsOnlyRedirectHandler() : base(CreateDefaultInnerHandler()) { }
+    internal HttpsOnlyRedirectHandler(bool disableResponseDrain = false)
+        : base(CreateDefaultInnerHandler(disableResponseDrain)) { }
 
     internal HttpsOnlyRedirectHandler(HttpMessageHandler innerHandler) : base(innerHandler)
     {
@@ -82,12 +83,18 @@ internal sealed class HttpsOnlyRedirectHandler : DelegatingHandler
         && string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase)
         && string.IsNullOrEmpty(uri.UserInfo);
 
-    private static SocketsHttpHandler CreateDefaultInnerHandler() => new()
+    private static SocketsHttpHandler CreateDefaultInnerHandler(bool disableResponseDrain = false)
     {
-        AllowAutoRedirect = false,
-        ConnectTimeout = TimeSpan.FromSeconds(4),
-        PooledConnectionLifetime = TimeSpan.FromMinutes(2)
-    };
+        var handler = new SocketsHttpHandler
+        {
+            AllowAutoRedirect = false,
+            ConnectTimeout = TimeSpan.FromSeconds(4),
+            PooledConnectionLifetime = TimeSpan.FromMinutes(2)
+        };
+        if (disableResponseDrain)
+            handler.MaxResponseDrainSize = 0;
+        return handler;
+    }
 }
 
 public sealed class GitHubReleaseUpdateMetadataSource : IStartupUpdateMetadataSource
@@ -192,6 +199,15 @@ public sealed class GitHubReleaseUpdateMetadataSource : IStartupUpdateMetadataSo
         if (candidates.Count == 0)
             throw lastFailure ?? new HttpRequestException("All release endpoints and mirrors failed.");
 
+        bool hasPrimary = candidates.Any(static c => c.MirrorBase is null);
+        bool primaryResolved = !hasPrimary;
+        bool sawEmptySuccess = false;
+        StartupUpdateRelease? bestRelease = null;
+        UpdateVersion? bestVersion = null;
+        Task? comparisonWindowTask = null;
+        TimeSpan comparisonWindow = TimeSpan.FromMilliseconds(
+            Math.Clamp((int)options.MirrorProbeEarlyExitGrace.TotalMilliseconds, 50, 500));
+
         using var raceCts = CancellationTokenSource.CreateLinkedTokenSource(overallToken);
         var pending = new List<Task<AtomFetchOutcome>>(candidates.Count);
         foreach (var candidate in candidates)
@@ -204,10 +220,26 @@ public sealed class GitHubReleaseUpdateMetadataSource : IStartupUpdateMetadataSo
         {
             while (pending.Count > 0)
             {
-                var finished = await Task.WhenAny(pending).ConfigureAwait(false);
-                pending.Remove(finished);
+                Task finished;
+                if (comparisonWindowTask is null)
+                {
+                    finished = await Task.WhenAny(pending).ConfigureAwait(false);
+                }
+                else
+                {
+                    var raced = new Task[pending.Count + 1];
+                    for (int i = 0; i < pending.Count; i++)
+                        raced[i] = pending[i];
+                    raced[pending.Count] = comparisonWindowTask;
+                    finished = await Task.WhenAny(raced).ConfigureAwait(false);
+                    if (ReferenceEquals(finished, comparisonWindowTask))
+                        break;
+                }
 
-                var outcome = await finished.ConfigureAwait(false);
+                var finishedOutcomeTask = (Task<AtomFetchOutcome>)finished;
+                pending.Remove(finishedOutcomeTask);
+
+                var outcome = await finishedOutcomeTask.ConfigureAwait(false);
                 if (outcome.PrimaryUntrusted && outcome.Error is not null)
                 {
                     raceCts.Cancel();
@@ -216,8 +248,45 @@ public sealed class GitHubReleaseUpdateMetadataSource : IStartupUpdateMetadataSo
 
                 if (outcome.Success)
                 {
-                    raceCts.Cancel();
-                    return outcome.Release;
+                    if (outcome.Release is null)
+                    {
+                        sawEmptySuccess = true;
+                        if (outcome.IsPrimary)
+                        {
+                            primaryResolved = true;
+                            raceCts.Cancel();
+                            return bestRelease;
+                        }
+                        continue;
+                    }
+
+                    var candidateVersion = outcome.Version;
+                    if (bestVersion is null
+                        || (candidateVersion is not null && candidateVersion.CompareTo(bestVersion) > 0)
+                        || (outcome.IsPrimary && candidateVersion is not null && candidateVersion.CompareTo(bestVersion) == 0))
+                    {
+                        bestVersion = candidateVersion;
+                        bestRelease = outcome.Release;
+                    }
+
+                    if (outcome.IsPrimary || primaryResolved)
+                    {
+                        raceCts.Cancel();
+                        return bestRelease;
+                    }
+
+                    comparisonWindowTask ??= Task.Delay(comparisonWindow, raceCts.Token);
+                    continue;
+                }
+
+                if (outcome.IsPrimary)
+                {
+                    primaryResolved = true;
+                    if (bestRelease is not null)
+                    {
+                        raceCts.Cancel();
+                        return bestRelease;
+                    }
                 }
 
                 if (outcome.Error is InvalidDataException invalidData)
@@ -229,6 +298,14 @@ public sealed class GitHubReleaseUpdateMetadataSource : IStartupUpdateMetadataSo
         finally
         {
             raceCts.Cancel();
+            if (comparisonWindowTask is not null)
+            {
+                _ = comparisonWindowTask.ContinueWith(
+                    static t => { _ = t.Exception; },
+                    CancellationToken.None,
+                    TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
+                    TaskScheduler.Default);
+            }
             foreach (var remaining in pending)
             {
                 _ = remaining.ContinueWith(
@@ -239,8 +316,14 @@ public sealed class GitHubReleaseUpdateMetadataSource : IStartupUpdateMetadataSo
             }
         }
 
+        if (bestRelease is not null)
+            return bestRelease;
+
         callerToken.ThrowIfCancellationRequested();
         overallToken.ThrowIfCancellationRequested();
+        if (sawEmptySuccess)
+            return null;
+
         throw invalidDataFailure ?? lastFailure ?? new HttpRequestException("All release endpoints and mirrors failed.");
     }
 
@@ -251,6 +334,7 @@ public sealed class GitHubReleaseUpdateMetadataSource : IStartupUpdateMetadataSo
         CancellationToken overallToken,
         CancellationToken callerToken)
     {
+        bool isPrimary = candidate.MirrorBase is null;
         try
         {
             raceToken.ThrowIfCancellationRequested();
@@ -258,13 +342,13 @@ public sealed class GitHubReleaseUpdateMetadataSource : IStartupUpdateMetadataSo
                 .ConfigureAwait(false);
             var parseResult = ParseHighestAtomEntry(atomBytes);
             if (!parseResult.HadEntries)
-                return AtomFetchOutcome.Succeeded(null);
+                return AtomFetchOutcome.Succeeded(null, null, isPrimary);
 
             if (parseResult.Best is not { } entry)
             {
                 if (parseResult.RejectedUntrustedUrl)
-                    return AtomFetchOutcome.Failed(new InvalidDataException("Release Atom feed referenced an untrusted URL."), candidate.MirrorBase is null);
-                return AtomFetchOutcome.Succeeded(null);
+                    return AtomFetchOutcome.Failed(new InvalidDataException("Release Atom feed referenced an untrusted URL."), isPrimary);
+                return AtomFetchOutcome.Succeeded(null, null, isPrimary);
             }
 
             var sumsUri = new Uri($"{CanonicalRepoDownloadPrefix}{Uri.EscapeDataString(entry.Tag)}/SHA256SUMS.txt");
@@ -278,7 +362,7 @@ public sealed class GitHubReleaseUpdateMetadataSource : IStartupUpdateMetadataSo
                 callerToken,
                 text => FindInstallerChecksum(text, architecture)).ConfigureAwait(false);
             if (match is null)
-                return AtomFetchOutcome.Failed(new HttpRequestException("Unable to obtain a matching installer checksum from SHA256SUMS.txt."), false);
+                return AtomFetchOutcome.Failed(new HttpRequestException("Unable to obtain a matching installer checksum from SHA256SUMS.txt."), isPrimary, primaryUntrusted: false);
 
             var installerUri = new Uri($"{CanonicalRepoDownloadPrefix}{Uri.EscapeDataString(entry.Tag)}/{Uri.EscapeDataString(match.Value.FileName)}");
             var headCandidates = PrioritizeDownloadCandidates(
@@ -286,13 +370,14 @@ public sealed class GitHubReleaseUpdateMetadataSource : IStartupUpdateMetadataSo
             long? packageSize = await TryProbeContentLengthAsync(headCandidates, attemptTimeout, raceToken, callerToken)
                 .ConfigureAwait(false);
             if (packageSize is null or <= 0)
-                return AtomFetchOutcome.Failed(new HttpRequestException("Unable to determine installer package size."), false);
+                return AtomFetchOutcome.Failed(new HttpRequestException("Unable to determine installer package size."), isPrimary, primaryUntrusted: false);
 
-            return AtomFetchOutcome.Succeeded(new StartupUpdateRelease(
+            var release = new StartupUpdateRelease(
                 entry.VersionText,
                 entry.Summary,
                 entry.ReleaseNotesUrl,
-                new StartupUpdatePackage(installerUri, match.Value.Sha256, packageSize.Value)));
+                new StartupUpdatePackage(installerUri, match.Value.Sha256, packageSize.Value));
+            return AtomFetchOutcome.Succeeded(release, entry.Version, isPrimary);
         }
         catch (OperationCanceledException) when (callerToken.IsCancellationRequested || overallToken.IsCancellationRequested)
         {
@@ -300,26 +385,30 @@ public sealed class GitHubReleaseUpdateMetadataSource : IStartupUpdateMetadataSo
         }
         catch (OperationCanceledException error)
         {
-            return AtomFetchOutcome.Failed(error, false);
+            return AtomFetchOutcome.Failed(error, isPrimary, primaryUntrusted: false);
         }
         catch (InvalidDataException error)
         {
-            return AtomFetchOutcome.Failed(error, candidate.MirrorBase is null);
+            return AtomFetchOutcome.Failed(error, isPrimary, primaryUntrusted: isPrimary);
         }
         catch (Exception error) when (IsRecoverableFetchFailure(error))
         {
-            return AtomFetchOutcome.Failed(error, false);
+            return AtomFetchOutcome.Failed(error, isPrimary, primaryUntrusted: false);
         }
     }
 
     private readonly record struct AtomFetchOutcome(
         bool Success,
+        bool IsPrimary,
         bool PrimaryUntrusted,
         StartupUpdateRelease? Release,
+        UpdateVersion? Version,
         Exception? Error)
     {
-        internal static AtomFetchOutcome Succeeded(StartupUpdateRelease? release) => new(true, false, release, null);
-        internal static AtomFetchOutcome Failed(Exception error, bool primaryUntrusted) => new(false, primaryUntrusted, null, error);
+        internal static AtomFetchOutcome Succeeded(StartupUpdateRelease? release, UpdateVersion? version, bool isPrimary) =>
+            new(true, isPrimary, false, release, version, null);
+        internal static AtomFetchOutcome Failed(Exception error, bool isPrimary, bool primaryUntrusted = false) =>
+            new(false, isPrimary, primaryUntrusted, null, null, error);
     }
 
     private async Task<(bool Handled, StartupUpdateRelease? Release, Exception? Error)> TryFetchFromGitHubJsonAsync(
@@ -637,6 +726,8 @@ public sealed class GitHubReleaseUpdateMetadataSource : IStartupUpdateMetadataSo
                 using var response = await httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, attemptCts.Token)
                     .ConfigureAwait(false);
                 if (!response.IsSuccessStatusCode) continue;
+                if (response.RequestMessage?.RequestUri is { } finalUri && !IsHttpsUri(finalUri)) continue;
+                if (IsDisallowedInstallerContentType(response.Content.Headers.ContentType?.MediaType)) continue;
                 if (response.Content.Headers.ContentLength is long length and > 0)
                     return length;
             }
@@ -862,6 +953,12 @@ public sealed class GitHubReleaseUpdateMetadataSource : IStartupUpdateMetadataSo
     private static bool IsCanonicalRepoDownloadUri(Uri uri) =>
         IsCanonicalRepoUri(uri)
         && uri.AbsoluteUri.StartsWith(CanonicalRepoDownloadPrefix, StringComparison.OrdinalIgnoreCase);
+
+    private static bool IsDisallowedInstallerContentType(string? mediaType) =>
+        string.Equals(mediaType, "text/html", StringComparison.OrdinalIgnoreCase)
+        || string.Equals(mediaType, "application/xhtml+xml", StringComparison.OrdinalIgnoreCase)
+        || string.Equals(mediaType, "text/xml", StringComparison.OrdinalIgnoreCase)
+        || string.Equals(mediaType, "application/json", StringComparison.OrdinalIgnoreCase);
 
     private static bool IsHttpsUri(Uri? uri) =>
         uri is { IsAbsoluteUri: true }

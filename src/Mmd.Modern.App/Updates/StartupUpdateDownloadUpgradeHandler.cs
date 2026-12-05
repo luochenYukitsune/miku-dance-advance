@@ -171,25 +171,41 @@ public sealed class StartupUpdateDownloadUpgradeHandler : IStartupUpdateUpgradeH
 
     private async Task<IReadOnlyList<Uri>> BuildCandidateUrisAsync(Uri primaryUrl, CancellationToken cancellationToken)
     {
-        IReadOnlyList<Uri>? raw = null;
         if (resolveCandidateUrlsAsync is not null)
         {
+            Task<IReadOnlyList<Uri>>? resolveTask = null;
             try
             {
-                raw = await resolveCandidateUrlsAsync(primaryUrl, cancellationToken).ConfigureAwait(false);
+                resolveTask = resolveCandidateUrlsAsync(primaryUrl, cancellationToken);
+                var asyncFiltered = FilterHttpsCandidates(
+                    await resolveTask.WaitAsync(cancellationToken).ConfigureAwait(false));
+                if (asyncFiltered.Count > 0)
+                    return asyncFiltered;
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
+                if (resolveTask is { IsCompleted: false })
+                {
+                    _ = resolveTask.ContinueWith(
+                        static t => { _ = t.Exception; },
+                        CancellationToken.None,
+                        TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
+                        TaskScheduler.Default);
+                }
                 throw;
             }
             catch (Exception)
             {
-                raw = null;
             }
         }
 
+        return FilterHttpsCandidates(resolveCandidateUrls?.Invoke(primaryUrl) ?? [primaryUrl]);
+    }
+
+    private static IReadOnlyList<Uri> FilterHttpsCandidates(IReadOnlyList<Uri>? raw)
+    {
         if (raw is not { Count: > 0 })
-            raw = resolveCandidateUrls?.Invoke(primaryUrl) ?? [primaryUrl];
+            return Array.Empty<Uri>();
 
         var result = new List<Uri>(raw.Count);
         foreach (var uri in raw)
