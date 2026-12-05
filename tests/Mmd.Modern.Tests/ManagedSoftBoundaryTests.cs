@@ -279,4 +279,41 @@ public sealed class ManagedSoftBoundaryTests
         float corrected = predicted + hardness * Math.Max(0, settings.Margin - predicted);
         Close(new(0, corrected, 0), backend.Sample()[0].Positions[0]);
     }
+
+    [Fact]
+    public void DriftOnlyClusterProjectionDoesNotConvertSplitDisplacementIntoUpwardVelocity()
+    {
+        var config = new SoftBodySettings().Config.ToArray();
+        config[0] = 1f;
+        config[1] = .5f;
+        var settings = new SoftBodySettings
+        {
+            Flags = 2,
+            ClusterCount = 1,
+            Margin = .1f,
+            Config = config,
+            ClusterConfig = [1, 1, 1, 1, 1, 1],
+            Stiffness = [0, 0, 0],
+            Iterations = [0, 0, 1, 0]
+        };
+        Vector3[] rest = [new(0, .05f, 0), new(1, .05f, 0)];
+        var rope = new SoftBodyDefinition("cluster-drift", SoftBodyShape.Rope, [0, 1], rest, [], [], [], settings);
+
+        using var independent = new MmdBepuSoftBodyBackend(Vector3.Zero, groundY: 0);
+        independent.Initialize([rope], []);
+        independent.Reset(rest, []);
+        independent.Step(Dt, rest, []);
+        Close(new(0, .1f, 0), independent.Sample()[0].Positions[0]);
+        independent.Step(Dt, rest, []);
+        Close(new(0, .1f, 0), independent.Sample()[0].Positions[0]);
+
+        using var coupled = new MmdBepuPhysicsBackend(Vector3.Zero, groundY: 0, coupledSoftBodies: true);
+        coupled.Initialize(new CharacterPhysicsDefinition([], [], []), []);
+        using var binding = coupled.CreateSoftBodyBinding([]);
+        binding.Initialize([rope], rest);
+        coupled.Step(Dt);
+        Close(new(0, .1f, 0), binding.Sample()[0].Positions[0]);
+        coupled.Step(Dt);
+        Close(new(0, .1f, 0), binding.Sample()[0].Positions[0]);
+    }
 }

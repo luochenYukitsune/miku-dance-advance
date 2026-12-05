@@ -64,7 +64,7 @@ dotnet test tests/Mmd.Modern.Application.Tests/Mmd.Modern.Application.Tests.cspr
 
 |顺序|通过|失败|跳过|
 |---|---:|---:|---:|
-|1|146|0|0|
+|1|148|0|0|
 |2|52|0|0|
-|3|660|0|0|
+|3|662|0|0|
 |4|368|0|0|

@@ -41,7 +41,8 @@ public sealed partial class MmdBepuPhysicsBackend
                     float distance = SoftBodyBoundaryGeometry.StageDistance(m.Positions[i], floor, out var normal);
                     float depth = margin - distance;
                     if (depth < (velocity ? -tolerance : 0)) continue;
-                    bool embedded = !velocity && !afterStep && (m.Settings.Flags & 2) == 0 && SoftBodyBoundaryGeometry.StageDistance(m.Previous[i], floor, out _) < margin;
+                    bool embedded = !velocity && !frozen && (m.Settings.Flags & 2) == 0 && (!afterStep || m.Settings.Iterations[1] == 0)
+                        && SoftBodyBoundaryGeometry.StageDistance(m.Previous[i], floor, out _) < margin;
                     Resolve(m, Particle.Node(i), default, normal, depth, material.Friction * ContactMaterial.Ground.Friction,
                         coefficients.Hardness, coefficients.Split, dt, velocityFactor, false, afterStep, velocity, embedded);
                 }
@@ -67,8 +68,8 @@ public sealed partial class MmdBepuPhysicsBackend
                     if (depth < (velocity ? -tolerance : 0)) continue;
                     var normal = Vector3.Transform(localNormal, pose.Orientation);
                     var rigid = new PointMass(body, slot, p - normal * distance - pose.Position, dt);
-                    bool embedded = !velocity && !afterStep && !frozen && (m.Settings.Flags & 2) == 0 && SoftBodyBoundaryGeometry.SignedDistance(d.Shape, d.Size,
-                        ToLocal(slot.PreviousSoftPose, m.Previous[i]), out _) < margin;
+                    bool embedded = !velocity && !frozen && (m.Settings.Flags & 2) == 0 && (!afterStep || m.Settings.Iterations[1] == 0)
+                        && SoftBodyBoundaryGeometry.SignedDistance(d.Shape, d.Size, ToLocal(slot.PreviousSoftPose, m.Previous[i]), out _) < margin;
                     Resolve(m, Particle.Node(i), rigid, normal, depth, friction, coefficients.Hardness, coefficients.Split,
                         dt, velocityFactor, frozen, afterStep, velocity, embedded);
                 }
@@ -110,13 +111,33 @@ public sealed partial class MmdBepuPhysicsBackend
                             slot.PreviousSoftPose.Position, pose.Position, bound)) continue;
                     if (anchored.Contains((ia, slot)) && anchored.Contains((ib, slot)) && anchored.Contains((ic, slot))) continue;
                     bool swept = SweptFace(slot, pose, a, b, c, m.Previous[ia], m.Previous[ib], m.Previous[ic], margin, out var patch);
+                    if (swept) patch = patch with { Weights = SnapWeights(patch.Weights) };
+                    var faceParticle = new Particle(ia, ib, ic, patch.Weights);
+                    if (swept && !HasEffectiveInverseMass(m, frozen, dt, slot, body, faceParticle, patch))
+                        swept = false;
                     if (!swept && !TriangleContact(slot.Definition, pose, slot.PreviousSoftPose.Position, a, b, c, margin, out patch)) continue;
                     // Endpoints are already covered by the node pass for discrete contacts.
                     // Keep swept vertex hits because end-of-step node checks miss pass-throughs.
                     if (!swept && (patch.Weights.X >= 1 || patch.Weights.Y >= 1 || patch.Weights.Z >= 1)) continue;
-                    ApplyPatch(m, frozen, dt, slot, body, new(ia, ib, ic, patch.Weights), patch, friction, coefficients);
+                    ApplyPatch(m, frozen, dt, slot, body, swept ? faceParticle : new(ia, ib, ic, patch.Weights), patch, friction, coefficients);
                 }
             }
+        }
+
+        private static Vector3 SnapWeights(Vector3 weights)
+        {
+            if (weights.X < 1e-5f) weights.X = 0;
+            if (weights.Y < 1e-5f) weights.Y = 0;
+            if (weights.Z < 1e-5f) weights.Z = 0;
+            float sum = weights.X + weights.Y + weights.Z;
+            return sum > 0 ? weights / sum : Vector3.UnitX;
+        }
+
+        private static bool HasEffectiveInverseMass(SoftBodyMesh m, bool frozen, float dt, BodySlot slot,
+            BodyReference body, Particle soft, Patch patch)
+        {
+            var rigid = new PointMass(body, slot, patch.Point - body.Pose.Position, dt);
+            return (frozen ? 0 : soft.Inverse(m)) + rigid.Along(patch.Normal) > 0;
         }
 
         private static void ApplyPatch(SoftBodyMesh m, bool frozen, float dt, BodySlot slot, BodyReference body,

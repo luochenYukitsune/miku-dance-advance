@@ -250,7 +250,8 @@ public sealed class ManagedSoftMechanicsTests
         Vector3[] inverted = [Vector3.Zero, Vector3.UnitX, Vector3.UnitY, -Vector3.UnitZ];
         var part = new SoftBodyDefinition("inverted", SoftBodyShape.TriMesh, Enumerable.Range(0, 4), Tetra,
             Closed, [0, 1, 2], [], Config(Material(positions: 0), 4, 3));
-        var mesh = new SoftBodyMesh(SoftBodyComponent.Build([part])[0], inverted);
+        var mesh = new SoftBodyMesh(SoftBodyComponent.Build([part])[0], default);
+        inverted.CopyTo(mesh.Positions, 0);
         mesh.Step(Dt, Vector3.Zero, inverted, new Boundary());
         Assert.True(mesh.Positions[3].Z < -1.0005f, $"Expected inverted shell to inflate |V| more negatively, got Z={mesh.Positions[3].Z}.");
     }

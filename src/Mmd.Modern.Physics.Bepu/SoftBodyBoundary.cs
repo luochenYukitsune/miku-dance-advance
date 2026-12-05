@@ -120,13 +120,14 @@ internal sealed class SoftBodyBoundary : ISoftBodyBoundary
 
     public void Project(SoftBodyMesh mesh, float dt)
     {
-        SolveContacts(mesh, dt, finish: false);
+        float driftScale = 1f - Math.Clamp(mesh.Settings.Config[1], 0, 1);
+        SolveContacts(mesh, dt, finish: false, driftScale);
         ProjectAnchors(mesh);
     }
 
     public void ProjectDrift(SoftBodyMesh mesh, float dt)
     {
-        SolveContacts(mesh, dt, finish: false, recordDrift: false);
+        SolveContacts(mesh, dt, finish: false, driftScale: mesh.Settings.Config[0]);
         ProjectAnchors(mesh);
     }
 
@@ -148,11 +149,10 @@ internal sealed class SoftBodyBoundary : ISoftBodyBoundary
     {
         if (clusterDrift.Length != 0)
         {
-            // Split drift repairs positions without entering the reconstructed, damped node velocity.
-            float damping = 1f - Math.Clamp(mesh.Settings.Config[1], 0, 1);
+            // Split drift repairs positions without entering the reconstructed node velocity.
             foreach (int node in free)
             {
-                mesh.Velocities[node] -= clusterDrift[node] / dt * damping;
+                mesh.Velocities[node] -= clusterDrift[node];
                 clusterDrift[node] = Vector3.Zero;
             }
         }
@@ -164,7 +164,7 @@ internal sealed class SoftBodyBoundary : ISoftBodyBoundary
         for (int i = 0; i < proxies.Length; ++i) previousPoses[i] = poses[proxies[i].Index];
     }
 
-    private void SolveContacts(SoftBodyMesh mesh, float dt, bool finish, bool recordDrift = true)
+    private void SolveContacts(SoftBodyMesh mesh, float dt, bool finish, float driftScale = 0)
     {
         // Allow the final reconstructed velocity to find a contact at a rounded projected surface.
         const float roundoff = 8f * 1.1920929e-7f;
@@ -176,7 +176,7 @@ internal sealed class SoftBodyBoundary : ISoftBodyBoundary
                 float depth = margin - distance;
                 if (!finish)
                 {
-                    if (depth > 0) ProjectContact(mesh, node, depth, normal, Vector3.Zero, groundFriction, recordDrift);
+                    if (depth > 0) ProjectContact(mesh, dt, node, depth, normal, Vector3.Zero, groundFriction, driftScale);
                 }
                 else if (depth >= -roundoff * Math.Max(1, Math.Abs(height) + margin))
                 {
@@ -215,7 +215,7 @@ internal sealed class SoftBodyBoundary : ISoftBodyBoundary
                     motion = Vector3.Transform(surface, pose) - Vector3.Transform(surface, oldPose);
                 }
                 if (!finish)
-                    ProjectContact(mesh, node, depth, normal, motion, proxy.Friction, recordDrift);
+                    ProjectContact(mesh, dt, node, depth, normal, motion, proxy.Friction, driftScale);
                 else
                 {
                     var oldLocal = SoftBodyBoundaryGeometry.ToLocal(mesh.Previous[node], oldPose);
@@ -226,10 +226,10 @@ internal sealed class SoftBodyBoundary : ISoftBodyBoundary
         }
     }
 
-    private void ProjectContact(SoftBodyMesh mesh, int node, float depth, Vector3 normal, Vector3 surfaceMotion, float friction, bool recordDrift)
+    private void ProjectContact(SoftBodyMesh mesh, float dt, int node, float depth, Vector3 normal, Vector3 surfaceMotion, float friction, float driftScale)
     {
         depth *= projectionFraction;
-        if (recordDrift && clusterDrift.Length != 0) clusterDrift[node] += normal * (depth * impulseSplit);
+        if (clusterDrift.Length != 0 && driftScale != 0) clusterDrift[node] += normal * (depth * impulseSplit * driftScale / dt);
         var projected = mesh.Positions[node] + depth * normal;
         if (friction > 0)
         {

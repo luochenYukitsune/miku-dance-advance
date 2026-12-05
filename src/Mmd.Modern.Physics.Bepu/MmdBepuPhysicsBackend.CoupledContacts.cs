@@ -107,7 +107,7 @@ public sealed partial class MmdBepuPhysicsBackend
         {
             foreach (var anchor in anchors)
                 if (!anchor.Body.HasSoftNearThisStep) SolveAnchor(anchor, dt, velocity: false, afterStep: true);
-            NodeContacts(mesh, dt, frozen: false, afterStep: true, velocity: false, velocityFactor: 0);
+            NodeContacts(mesh, dt, frozen: false, afterStep: true, velocity: false, velocityFactor: mesh.Settings.Config[0]);
         }
 
         public void Finish(SoftBodyMesh mesh, float dt)
@@ -287,7 +287,7 @@ public sealed partial class MmdBepuPhysicsBackend
                 if (!frozen)
                 {
                     soft.Add(m.Positions, m, impulse);
-                    if (!afterStep && velocityFactor > 0)
+                    if (velocityFactor > 0)
                     {
                         if (split > 0) soft.Add(driftVelocity, m, impulse * (split * velocityFactor / dt));
                         else if (embedded) soft.Add(driftVelocity, m, normal * (lambda * velocityFactor / dt));

@@ -441,4 +441,61 @@ public sealed class ManagedCoupledImpulseTests
         float diff = Vector3.Distance(owner.GetBodyWorldTransform(0).Translation, control.GetBodyWorldTransform(0).Translation);
         Assert.True(diff > 1e-5f, $"Same-sign double crossing missed contact; diff={diff}.");
     }
+
+    [Fact]
+    public void SweptHitOnPinnedVertexWithKinematicRigidFallsBackToDiscreteTriangleContact()
+    {
+        var kinematic = Rigid(new(0, 1f, 1f), mode: PhysicsBodyMode.Kinematic, mask: ushort.MaxValue, size: new(.5f));
+        var definition = new CharacterPhysicsDefinition([], [kinematic], []);
+        using var owner = new MmdBepuPhysicsBackend(Vector3.Zero, groundY: null, coupledSoftBodies: true);
+        owner.Initialize(definition, definition.BodyRestWorldTransforms.ToArray());
+        using var binding = owner.CreateSoftBodyBinding([]);
+        Vector3[] tri = [Vector3.Zero, new(-1, 0, -1), new(1, 0, -1)];
+        var settings = Soft(mask: ushort.MaxValue);
+        // Kinematic sphere sweeps through pinned vertex (0,0,0) at t=1/1.3 (effective inverse mass = 0),
+        // ending at (0, -0.3f, -0.3f) where it overlaps the triangle interior near free vertices 1 & 2.
+        var cloth = new SoftBodyDefinition("pinned-tip", SoftBodyShape.TriMesh, [0, 1, 2], tri, [0, 1, 2], [0], [], settings);
+        binding.Initialize([cloth], tri);
+        owner.SetKinematicTarget(0, Matrix4x4.CreateTranslation(0, -.3f, -.3f), Dt);
+        owner.Step(Dt);
+        var nodes = binding.Sample()[0].Positions;
+        Assert.Equal(Vector3.Zero, nodes[0]);
+        Assert.True(nodes[1].Y > .01f && nodes[2].Y > .01f,
+            $"Discrete fallback skipped free vertices after zero-mass swept tip hit: y1={nodes[1].Y}, y2={nodes[2].Y}.");
+    }
+
+    [Fact]
+    public void RotatingFaceSweptCrossingProducesNonZeroResponseEvenWhenEndCenterIsOutsideEndPlane()
+    {
+        var bodies = new[]
+        {
+            Rigid(new(.5f, .4f, 0), mask: ushort.MaxValue, size: new(.05f)),
+            Rigid(new(2f, .2f, 0), mode: PhysicsBodyMode.Kinematic, size: new(.01f))
+        };
+        var definition = new CharacterPhysicsDefinition([], bodies, []);
+        using var owner = new MmdBepuPhysicsBackend(Vector3.Zero, groundY: null, coupledSoftBodies: true);
+        owner.Initialize(definition, definition.BodyRestWorldTransforms.ToArray());
+        using var binding = owner.CreateSoftBodyBinding([1]);
+        Vector3[] tri = [new(0, 0, -2), new(2f, .2f, 0), new(0, 0, 2)];
+        binding.Initialize([new("rotating", SoftBodyShape.TriMesh, [0, 1, 2], tri, [0, 1, 2], [0, 2],
+            [new SoftBodyAnchor(0, 1)], Soft(mask: ushort.MaxValue))], tri);
+
+        using var control = new MmdBepuPhysicsBackend(Vector3.Zero, groundY: null, coupledSoftBodies: true);
+        control.Initialize(definition, definition.BodyRestWorldTransforms.ToArray());
+        using var silent = control.CreateSoftBodyBinding([1]);
+        silent.Initialize([new("rotating", SoftBodyShape.TriMesh, [0, 1, 2], tri, [0, 1, 2], [0, 2],
+            [new SoftBodyAnchor(0, 1)], Soft(mask: 0))], tri);
+
+        owner.ApplyImpulse(0, new(0, -120, 0), Vector3.Zero);
+        control.ApplyImpulse(0, new(0, -120, 0), Vector3.Zero);
+        // Flip vertex b across X so the face normal rotates through >90 deg, placing the step-end sphere
+        // outside the step-end plane normal while having crossed the interpolated interior around t~0.25.
+        owner.SetKinematicTarget(1, Matrix4x4.CreateTranslation(-.5f, .2f, 0), Dt);
+        control.SetKinematicTarget(1, Matrix4x4.CreateTranslation(-.5f, .2f, 0), Dt);
+        owner.Step(Dt);
+        control.Step(Dt);
+
+        float diff = Vector3.Distance(owner.GetBodyWorldTransform(0).Translation, control.GetBodyWorldTransform(0).Translation);
+        Assert.True(diff > .01f, $"Rotating swept crossing produced no response; diff={diff}.");
+    }
 }

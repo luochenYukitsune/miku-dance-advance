@@ -126,21 +126,27 @@ public sealed partial class MmdBepuPhysicsBackend
                 float ft = (float)t;
                 var center = Vector3.Lerp(oldCenter, endCenter, ft);
                 var ia = Vector3.Lerp(oldA, a, ft); var ib = Vector3.Lerp(oldB, b, ft); var ic = Vector3.Lerp(oldC, c, ft);
-                if (Vector3.Cross(ib - ia, ic - ia).LengthSquared() <= 1e-16f) return false;
+                var hitCross = Vector3.Cross(ib - ia, ic - ia);
+                float hitLength = hitCross.Length();
+                if (!(hitLength > 1e-8f)) return false;
                 var hit = SoftBodySurface.ClosestPoint(center, ia, ib, ic, out var weights);
                 if (Vector3.DistanceSquared(hit, center) > 1e-8f * Math.Max(1, Math.Max((ib - ia).LengthSquared(), (ic - ia).LengthSquared()))) return false;
-                var outwards = sideSign * normal;
+                var outwards = sideSign * (hitCross / hitLength);
+                var orientation = Quaternion.Slerp(slot.PreviousSoftPose.Orientation, pose.Orientation, ft);
                 var shape = slot.Definition;
-                var axis = Vector3.Abs(Vector3.Transform(outwards, Quaternion.Conjugate(pose.Orientation)));
+                var axis = Vector3.Abs(Vector3.Transform(outwards, Quaternion.Conjugate(orientation)));
                 float radius = shape.Shape switch
                 {
                     PhysicsShapeKind.Sphere => shape.Size.X,
                     PhysicsShapeKind.Capsule => shape.Size.X + .5f * shape.Size.Y * axis.Y,
                     _ => Vector3.Dot(axis, shape.Size)
                 };
-                float endSigned = Vector3.Dot(endCenter - a, outwards);
-                candidate = new(-outwards, a * weights.X + b * weights.Y + c * weights.Z, weights,
-                    Math.Max(0, radius + margin - endSigned));
+                float endSigned = Vector3.Dot(endCenter - (a * weights.X + b * weights.Y + c * weights.Z), outwards);
+                // At crossing time t the center lies on the interpolated face (penetration = radius + margin).
+                // Retain any post-crossing excursion on the far side (exact for stationary triangles) without
+                // letting a rotating face clamp a genuine crossing to zero response.
+                float depth = radius + margin + Math.Max(0, -endSigned);
+                candidate = new(-outwards, hit, weights, depth);
                 return true;
             }
 
