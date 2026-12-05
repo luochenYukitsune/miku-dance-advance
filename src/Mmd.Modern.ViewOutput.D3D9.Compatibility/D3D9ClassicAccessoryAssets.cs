@@ -19,15 +19,18 @@ internal sealed record ClassicAccessoryContent(SceneProjectAccessory Accessory, 
 /// all resource bytes survive the package reader and can be saved again without reopening originals.</summary>
 public sealed class D3D9ClassicAccessoryAssetsState
 {
+    private readonly ClassicAccessoryContent[] contents;
     private readonly IReadOnlyDictionary<string, ReadOnlyMemory<byte>> resources;
     private readonly JsonElement payload;
     private readonly string[] sourcePaths;
     public IReadOnlyList<SceneProjectAccessory> Accessories { get; }
     public IReadOnlyDictionary<Guid, IReadOnlyDictionary<string, SceneTexture>> AccessoryTextures { get; }
     public IReadOnlyList<string> ResourcePaths { get; }
+    internal IReadOnlyList<ClassicAccessoryContent> Contents => contents;
 
     internal D3D9ClassicAccessoryAssetsState(ClassicAccessoryContent[] contents)
     {
+        this.contents = contents;
         Accessories = Array.AsReadOnly(contents.Select(value => value.Accessory with
             { Asset = value.Accessory.Asset with { Diagnostics = Array.AsReadOnly(value.Accessory.Asset.Diagnostics.ToArray()) } }).ToArray());
         AccessoryTextures = new ReadOnlyDictionary<Guid, IReadOnlyDictionary<string, SceneTexture>>(contents.ToDictionary(
@@ -127,6 +130,64 @@ public static class D3D9ClassicAccessoryAssets
         void Claim(long length)
         {
             if (++count > Math.Min(MaxDescriptors, limits.MaxFiles) || length > Math.Min(Array.MaxLength, limits.MaxEntryBytes)
+                || length > limits.MaxExpandedBytes - total)
+                throw new InvalidDataException("Portable accessory resources exceed their file/byte budget.");
+            total += length;
+        }
+    }
+
+    /// <summary>Captures only the accessories being reloaded from disk and preserves the frozen contents
+    /// (X bytes and textures) of all skipped accessories without reopening their original paths.</summary>
+    public static D3D9ClassicAccessoryAssetsState CaptureIncremental(
+        D3D9ClassicAccessoryAssetsState existing,
+        IEnumerable<SceneProjectAccessory> reloadedAccessories,
+        Func<ReadOnlyMemory<byte>, string, SceneTexture> decodeTexture,
+        PmaLoadOptions? limits = null,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(existing);
+        ArgumentNullException.ThrowIfNull(reloadedAccessories);
+        ArgumentNullException.ThrowIfNull(decodeTexture);
+        limits ??= new(); ValidateLimits(limits);
+        cancellationToken.ThrowIfCancellationRequested();
+
+        var reloadedList = reloadedAccessories.ToArray();
+        var fresh = Capture(reloadedList, decodeTexture, limits, cancellationToken);
+        var freshById = fresh.Contents.ToDictionary(value => value.Accessory.ObjectId);
+        var existingIds = existing.Contents.Select(value => value.Accessory.ObjectId).ToHashSet();
+        foreach (var id in freshById.Keys)
+        {
+            if (!existingIds.Contains(id))
+                throw new InvalidDataException("Incremental accessory capture received an unknown accessory identity.");
+        }
+
+        var merged = new ClassicAccessoryContent[existing.Contents.Count];
+        long total = 0;
+        int fileCount = 0;
+        int descriptorCount = existing.Contents.Count;
+        for (int i = 0; i < existing.Contents.Count; i++)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var content = freshById.TryGetValue(existing.Contents[i].Accessory.ObjectId, out var updated)
+                ? updated
+                : existing.Contents[i];
+
+            ClaimMerged(content.SourceBytes.LongLength);
+            foreach (var texture in content.Textures)
+                ClaimMerged(texture.Bytes.LongLength);
+            descriptorCount = checked(descriptorCount + content.Accessory.Asset.Document!.Materials.Count + content.Textures.Length);
+            if (descriptorCount > MaxDescriptors)
+                throw new InvalidDataException("Accessory descriptors exceed their count budget.");
+
+            merged[i] = content;
+        }
+
+        return new D3D9ClassicAccessoryAssetsState(merged);
+
+        void ClaimMerged(long length)
+        {
+            if (++fileCount > Math.Min(MaxDescriptors, limits.MaxFiles)
+                || length > Math.Min(Array.MaxLength, limits.MaxEntryBytes)
                 || length > limits.MaxExpandedBytes - total)
                 throw new InvalidDataException("Portable accessory resources exceed their file/byte budget.");
             total += length;

@@ -76,6 +76,11 @@ internal sealed partial class EditorClassicToonPackage
                 if (previous is not null && previous.models.TryGetValue(obj.Id, out var old))
                 {
                     var binding = old.FirstOrDefault(value => value.MaterialIndex == index && value.Slot == slot);
+                    if (binding is null && slot is >= 1 and <= 10)
+                    {
+                        binding = old.FirstOrDefault(value => value.Slot == slot && value.Override)
+                            ?? old.FirstOrDefault(value => value.Slot == slot);
+                    }
                     if (binding is not null && previous.images.TryGetValue(binding.ImageSha256, out var candidate)
                         && SameImage(actual, candidate.Texture))
                     { prior = candidate; if (ReferenceEquals(actual, candidate.Texture)) image = candidate; }
@@ -97,7 +102,12 @@ internal sealed partial class EditorClassicToonPackage
                     throw Invalid($"Model {obj.Id}, material {index}: its actual original toon slot {slot} has no matching frozen encoded source.");
                 AddImage(images, image);
                 bool overridden = previous is not null && previous.models.TryGetValue(obj.Id, out var previousBindings)
-                    && previousBindings.Any(value => value.MaterialIndex == index && value.Slot == slot && value.Override);
+                    && (previousBindings.Any(value => value.MaterialIndex == index && value.Slot == slot && value.Override)
+                        || (slot is >= 1 and <= 10 && previousBindings.Any(value =>
+                            value.Slot == slot
+                            && value.Override
+                            && previous.images.TryGetValue(value.ImageSha256, out var prevImage)
+                            && SameImage(actual, prevImage.Texture))));
                 materials.Add(new(index, slot, image.Sha256, overridden));
             }
             models.Add(obj.Id, materials.ToArray());
