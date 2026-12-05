@@ -212,7 +212,7 @@ public sealed class D3D12Pr2AntialiasingAndShadingGpuTests
             lightDirection: lightDir);
         var shadowVp = ModernDirectionalShadowProjection.Fit(snapshot);
         var surfaceStyles = useStylizedPipeline
-            ? new D3D12SurfaceStyleMap(["genshin"], null, TestStylePlugins.AllPresetCatalog)
+            ? new D3D12SurfaceStyleMap(["star-rail"], null, TestStylePlugins.AllPresetCatalog)
             : null;
         OriginalFrameScene Build(ShadowFilterMode mode, float softness)
         {
@@ -278,7 +278,7 @@ public sealed class D3D12Pr2AntialiasingAndShadingGpuTests
             lightDirection: lightDir);
         var shadowVp = ModernDirectionalShadowProjection.Fit(snapshot);
         var surfaceStyles = useStylizedPipeline
-            ? new D3D12SurfaceStyleMap(["genshin", "genshin", "genshin"], null, TestStylePlugins.AllPresetCatalog)
+            ? new D3D12SurfaceStyleMap(["star-rail", "star-rail", "star-rail"], null, TestStylePlugins.AllPresetCatalog)
             : null;
 
         OriginalFrameScene Build(ShadowFilterMode mode, float softness)

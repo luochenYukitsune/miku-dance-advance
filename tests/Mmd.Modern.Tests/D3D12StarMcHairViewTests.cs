@@ -21,15 +21,15 @@ public sealed class D3D12StarMcHairViewTests
     private static CancellationToken Token => TestContext.Current.CancellationToken;
 
     [Fact]
-    public void DetachedInputsUnionTwoImagesWithExistingFaceBonesAndGenshinRequests()
+    public void DetachedInputsUnionTwoImagesWithExistingFaceBonesAndOtherHairRequests()
     {
         var id = Guid.NewGuid(); var other = Guid.NewGuid();
         D3D12ViewPluginMaterialBinding[] source = [
             new(id, 0, T8cTestHelpers.StarMcHairBinding(T8cTestHelpers.StarRailStyleId, 2, 3)),
             new(other, 0, T8cTestHelpers.StarMcHairBinding(T8cTestHelpers.StarRailStyleId, 0, 1)),
-            new(id, 1, T8cTestHelpers.FaceSdfBinding(T8cTestHelpers.GenshinStyleId, 1, 2,
+            new(id, 1, T8cTestHelpers.FaceSdfBinding(T8cTestHelpers.EndfieldStyleId, 1, 2,
                 trackingMode: StyleBoneTrackingMode.SelectedBone, boneName: "head")),
-            new(id, 2, TestStylePlugins.GenshinHair(4)),
+            new(id, 2, T8cTestHelpers.StarMcHairBinding(T8cTestHelpers.WutheringStyleId, 4, 3)),
         ];
         var detached = D3D12ViewPluginMaterialBindings.Detach(source);
         source[0] = new(id, 0, T8cTestHelpers.StarMcHairBinding(T8cTestHelpers.StarRailStyleId, 99, 3));
@@ -90,7 +90,7 @@ public sealed class D3D12StarMcHairViewTests
         Assert.Equal(0, project.CurrentFrame);
     }
 
-    [Theory, InlineData("mmd"), InlineData("genshin"), InlineData("endfield")]
+    [Theory, InlineData("mmd"), InlineData("endfield")]
     public void LocalConfigurationRemainsDormantAndDoesNotChangeOtherFamilies(string preset)
     {
         var layout = new SceneCompositionEditor();

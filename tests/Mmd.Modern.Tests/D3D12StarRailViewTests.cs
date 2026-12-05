@@ -38,10 +38,10 @@ public sealed class D3D12StarRailViewTests : IDisposable
     public void SameSourceInstancesResolveThreeActualFamiliesInOriginalMaterialOrder()
     {
         var source = Frame();
-        SceneRenderingStyleBinding[] bindings = [Binding(2, 1, "star-rail"), Binding(0, 1, "mmd"), Binding(1, 1, "genshin")];
+        SceneRenderingStyleBinding[] bindings = [Binding(2, 1, "star-rail"), Binding(0, 1, "mmd"), Binding(1, 1, "wuthering-waves")];
         var original = source.Materials.ToArray();
         var result = D3D12ViewRenderingStyles.Resolve(source, Catalog, bindings, styleCatalog: ViewCatalog);
-        Assert.Equal(new[] { T8cTestHelpers.MmdStyleId, T8cTestHelpers.GenshinStyleId, T8cTestHelpers.StarRailStyleId },
+        Assert.Equal(new[] { T8cTestHelpers.MmdStyleId, T8cTestHelpers.WutheringStyleId, T8cTestHelpers.StarRailStyleId },
             result.SurfaceStyles.StyleIds);
         Assert.Same(source.Surface, result.Scene.Surface);
         Assert.Same(source.Options, result.Scene.Options);
@@ -59,7 +59,7 @@ public sealed class D3D12StarRailViewTests : IDisposable
     public void ExplicitFaceControlsApplyPerInstanceAndParticipateInEffectiveHistoryEquality()
     {
         var source = Frame();
-        SceneRenderingStyleBinding[] objects = [Binding(0, 1, "mmd"), Binding(1, 1, "genshin"), Binding(2, 1, "star-rail")];
+        SceneRenderingStyleBinding[] objects = [Binding(0, 1, "mmd"), Binding(1, 1, "wuthering-waves"), Binding(2, 1, "star-rail")];
         var inputs = objects.Select((item, index) => new D3D12ViewCharacterMaterial(
             item.ObjectId, 0, D3D12CharacterMaterialRole.Face,
             FaceNormalShadeStrength: .2f + index * .1f, FaceGeometricShadowStrength: .3f + index * .1f)).ToArray();
@@ -80,7 +80,7 @@ public sealed class D3D12StarRailViewTests : IDisposable
         Assert.False(D3D12SurfaceStyleMap.Equivalent(result.SurfaceStyles,
             D3D12ViewRenderingStyles.Resolve(source, Catalog, objects, inputs, styleCatalog: ViewCatalog).SurfaceStyles));
         Assert.False(D3D12SurfaceStyleMap.Equivalent(result.SurfaceStyles,
-            T8cTestHelpers.CreateDirectMap([T8cTestHelpers.MmdStyleId, T8cTestHelpers.GenshinStyleId, T8cTestHelpers.GenshinStyleId],
+            T8cTestHelpers.CreateDirectMap([T8cTestHelpers.MmdStyleId, T8cTestHelpers.WutheringStyleId, T8cTestHelpers.WutheringStyleId],
                 result.SurfaceStyles.CharacterMaterials)));
     }
 
@@ -150,11 +150,11 @@ public sealed class D3D12StarRailViewTests : IDisposable
     }
 
     [Fact, Trait("Category", "Gpu")]
-    public async Task CaptureDispatchesSameFrameMmdGenshinAndStarRailAndRestoresMmdExactly()
+    public async Task CaptureDispatchesSameFrameMmdWutheringAndStarRailAndRestoresMmdExactly()
     {
         const int width = 257, height = 129;
         var source = Frame();
-        var objects = new[] { Binding(0, 1, "mmd"), Binding(1, 1, "genshin"), Binding(2, 1, "star-rail") };
+        var objects = new[] { Binding(0, 1, "mmd"), Binding(1, 1, "wuthering-waves"), Binding(2, 1, "star-rail") };
         var request = new ViewRenderRequest(width, height);
         var plan = new OfflineFramePlan(width, height, new(30), 0, 3);
         OfflineFrame At(int index, IReadOnlyList<SceneRenderingStyleBinding> bindings) => new(plan.GetSample(index), width, height, source, null, null, null)
@@ -178,10 +178,10 @@ public sealed class D3D12StarRailViewTests : IDisposable
         int mmdLeft = Math.Clamp(mmdColumns.Min(), 0, width - 1);
         int mmdRight = Math.Clamp(mmdColumns.Max() + 1, mmdLeft + 1, width);
         Assert.True(mmdRight - mmdLeft > 30, "The MMD isolation region must cover the actual fixture surface.");
-        int[] genshinColumns = source.Surface.Snapshot.Vertices.Slice(4, 4).ToArray()
+        int[] wutheringColumns = source.Surface.Snapshot.Vertices.Slice(4, 4).ToArray()
             .Select(vertex => ProjectX(source, vertex.Position.X, width, height)).ToArray();
-        Assert.True(mmdRight <= genshinColumns.Min() || mmdLeft > genshinColumns.Max(),
-            "The unchanged MMD region must exclude the neighboring Genshin surface.");
+        Assert.True(mmdRight <= wutheringColumns.Min() || mmdLeft > wutheringColumns.Max(),
+            "The unchanged MMD region must exclude the neighboring WutheringWaves surface.");
         for (int y = 0; y < height; y++)
         {
             int offset = (y * width + mmdLeft) * 4;
@@ -242,7 +242,7 @@ public sealed class D3D12StarRailViewTests : IDisposable
         try
         {
             var source = Frame();
-            var objects = new[] { Binding(0, 1, "mmd"), Binding(1, 1, "genshin"), Binding(2, 1, "star-rail") };
+            var objects = new[] { Binding(0, 1, "mmd"), Binding(1, 1, "wuthering-waves"), Binding(2, 1, "star-rail") };
             var frame = new PreviewFrame(96, 72, 0, source, null, null, null)
             { RenderingStyles = Array.AsReadOnly(objects) };
             var token = TestContext.Current.CancellationToken;

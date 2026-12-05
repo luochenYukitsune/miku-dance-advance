@@ -34,7 +34,7 @@ public sealed class D3D12EndfieldRimBindingTests
     {
         var frame=D3D12EndfieldHairBindingTests.Frame(seeds:false,textures:[]);
         Assert.Throws<NotSupportedException>(()=>new D3D12SurfaceStyleMap(["mmd"],[Map(Binding,frame:frame).CharacterMaterials[0]],TestStylePlugins.AllPresetCatalog).Validate(frame));
-        foreach(var family in new[]{"genshin","star-rail","wuthering-waves"})
+        foreach(var family in new[]{"star-rail","wuthering-waves"})
             Assert.NotEqual("rim",Map(Binding,family,frame:frame).CharacterMaterials[0].PluginDraw?.ShaderModuleId);
         foreach(var role in new[]{StyleMaterialRole.Face,StyleMaterialRole.Eye})
             Assert.False(T8dTestHelpers.ValidateEndfield(Binding.ToBinding(),role).IsValid);

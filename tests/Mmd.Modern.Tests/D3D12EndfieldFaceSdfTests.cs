@@ -39,7 +39,6 @@ public sealed class D3D12EndfieldFaceSdfTests
 
     [Theory]
     [InlineData("mmd")]
-    [InlineData("genshin")]
     [InlineData("star-rail")]
     [InlineData("wuthering-waves")]
     public void PackedEncodingCannotBeMisinterpretedByAnotherFamily(string family)

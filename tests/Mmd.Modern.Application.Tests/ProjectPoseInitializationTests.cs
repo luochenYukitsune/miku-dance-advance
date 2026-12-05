@@ -352,7 +352,7 @@ public sealed class ProjectPoseInitializationTests : IDisposable
         Assert.Same(before.Surface, project.Frame.Surface);
         Assert.True(project.Redo(Token));
         Assert.Equal(changed, Assert.Single(project.CaptureRenderSnapshot().Scene.Lighting!.Lights));
-        project.SetDefaultRenderingStyle(RenderingStyleId.Genshin, Token);
+        project.SetDefaultRenderingStyle(RenderingStyleId.StarRail, Token);
         Assert.True(project.Undo(Token)); Assert.True(project.Redo(Token));
         Assert.Equal(changed, Assert.Single(project.Frame.Lighting!.Lights));
         Assert.Single(factory.Worlds); Assert.False(world.Disposed); Assert.Equal(steps, world.StepSeconds.Count);

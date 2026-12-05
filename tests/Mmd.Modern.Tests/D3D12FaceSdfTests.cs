@@ -59,8 +59,7 @@ public sealed class D3D12FaceSdfTests
         Assert.Throws<NotSupportedException>(() => T8cTestHelpers.CreateDirectMap(
             [T8cTestHelpers.MmdStyleId, T8cTestHelpers.MmdStyleId],
             [new(D3D12CharacterMaterialRole.Face, PluginDraw: T8cTestHelpers.BuildPluginDraw(T8cTestHelpers.StarRailStyleId, binding, D3D12CharacterMaterialRole.Face)), new()]).Validate(Fixture()));
-        foreach (string family in new[] { T8cTestHelpers.GenshinStyleId, T8cTestHelpers.EndfieldStyleId })
-            Assert.False(T8cTestHelpers.ValidateMaterialBinding(family, Binding(family, encoding: "GrayRed"), D3D12CharacterMaterialRole.Face, 2).IsValid);
+        Assert.False(T8cTestHelpers.ValidateMaterialBinding(T8cTestHelpers.EndfieldStyleId, Binding(T8cTestHelpers.EndfieldStyleId, encoding: "GrayRed"), D3D12CharacterMaterialRole.Face, 2).IsValid);
 
         // The source MC template's broad transition=10 is valid, not silently changed to Star's inverse width.
         var wutheringBroad = Binding(T8cTestHelpers.WutheringStyleId, transition: 10);

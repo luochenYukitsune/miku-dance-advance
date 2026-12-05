@@ -43,13 +43,13 @@ public sealed class D3D12PmxMaterialTreatmentViewTests
     [InlineData(false)] // The fallback treatment must validate when only its source toon response changes.
     public void CachedTreatmentValidatesChangedSourceToonOnEveryAttempt(bool loadTreatedSlotPlugin)
     {
-        var styles = loadTreatedSlotPlugin ? TestStylePlugins.AllViewCatalog : new D3D12ViewStyleCatalog([TestStylePlugins.Genshin]);
+        var styles = loadTreatedSlotPlugin ? TestStylePlugins.AllViewCatalog : new D3D12ViewStyleCatalog([TestStylePlugins.WutheringWaves]);
         var preset = D3D12StylePresetResult.Resolve(new("inherit-star", "Inherited toon", "star-rail", null, null),
             TestStylePlugins.AllPresetCatalog.Plugins);
         var catalog = TestStylePlugins.AllViewCatalog.ToD3D12PresetCatalog([preset]);
         SceneRenderingStyleBinding[] bindings =
         [
-            new(Guid.NewGuid(), new("genshin"), ModelRole.Character, 0, 1, true),
+            new(Guid.NewGuid(), new("wuthering-waves"), ModelRole.Character, 0, 1, true),
             new(Guid.NewGuid(), new("inherit-star"), ModelRole.Character, 1, 1, true),
         ];
         var treatment = new D3D12PmxMaterialTreatment(1, 1.5f);
@@ -111,7 +111,7 @@ public sealed class D3D12PmxMaterialTreatmentViewTests
             styleCatalog: TestStylePlugins.AllViewCatalog));
     }
 
-    [Theory, InlineData("genshin"), InlineData("star-rail"), InlineData("wuthering-waves"), InlineData("endfield")]
+    [Theory, InlineData("star-rail"), InlineData("wuthering-waves"), InlineData("endfield")]
     [Trait("Category", "Gpu")]
     public async Task CaptureAndPresentConsumeTheDetachedSelectionAndMmdRestoresExactly(string family)
     {

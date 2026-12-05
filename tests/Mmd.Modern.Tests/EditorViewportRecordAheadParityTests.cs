@@ -293,7 +293,7 @@ public sealed class EditorViewportRecordAheadParityTests : IAsyncDisposable
 
         var bindings = new SceneRenderingStyleBinding[]
         {
-            new(charId, new("genshin"), ModelRole.Character, 0, 3, true),
+            new(charId, new("star-rail"), ModelRole.Character, 0, 3, true),
             new(propId, new("mmd"), ModelRole.Prop, 3, 1, true),
         };
         var charMats = new D3D12ViewCharacterMaterial[]
@@ -303,10 +303,10 @@ public sealed class EditorViewportRecordAheadParityTests : IAsyncDisposable
         };
         var pluginBindings = new List<D3D12ViewPluginMaterialBinding>
         {
-            TestStylePlugins.Bind(charId, 0, TestStylePlugins.FaceSdf("genshin", 0, secondaryTextureSlot: 1, transition: 0.02f, offset: 0.5f,
+            TestStylePlugins.Bind(charId, 0, TestStylePlugins.FaceSdf("star-rail", 0, transition: 0.02f, offset: 0.5f,
                 trackingMode: StyleBoneTrackingMode.FixedWorld,
                 worldForward: Vector3.UnitZ, worldRight: Vector3.UnitX)),
-            TestStylePlugins.Bind(charId, 1, TestStylePlugins.GenshinHair(1)),
+            TestStylePlugins.Bind(charId, 1, TestStylePlugins.StarMcHair("star-rail", 1, 0)),
         };
         var outlines = new D3D12ViewOutlineWidthBinding[]
         {
@@ -314,8 +314,8 @@ public sealed class EditorViewportRecordAheadParityTests : IAsyncDisposable
         };
         var globals = new Dictionary<string, StyleMaterialBindingData>(StringComparer.Ordinal)
         {
-            ["genshin"] = new StyleMaterialBindingData(
-                "genshin",
+            ["star-rail"] = new StyleMaterialBindingData(
+                "star-rail",
                 "global",
                 NumberValues: new Dictionary<string, double>(StringComparer.Ordinal) { ["shadowStrength"] = 0.7 }),
         };
@@ -361,10 +361,10 @@ public sealed class EditorViewportRecordAheadParityTests : IAsyncDisposable
         AssertResultEquivalent(directMovedCam, cachedMovedCam);
 
         // Changing plugin binding + global parameters recomputes and matches direct Resolve.
-        pluginBindings[0] = TestStylePlugins.Bind(charId, 0, TestStylePlugins.FaceSdf("genshin", 0, secondaryTextureSlot: 1, transition: 0.05f, offset: 0.35f,
+        pluginBindings[0] = TestStylePlugins.Bind(charId, 0, TestStylePlugins.FaceSdf("star-rail", 0, transition: 0.05f, offset: 0.35f,
             trackingMode: StyleBoneTrackingMode.SelectedBone, boneName: "head"));
-        globals["genshin"] = new StyleMaterialBindingData(
-            "genshin",
+        globals["star-rail"] = new StyleMaterialBindingData(
+            "star-rail",
             "global",
             NumberValues: new Dictionary<string, double>(StringComparer.Ordinal) { ["shadowStrength"] = 0.25 });
         var boneMap = new Dictionary<Guid, IReadOnlyDictionary<string, int>>
@@ -408,11 +408,11 @@ public sealed class EditorViewportRecordAheadParityTests : IAsyncDisposable
     [Fact]
     public void MixedPluginAndFallbackStylesRefreshGuessedRolesWhenOnlyTheFallbackNameChanges()
     {
-        var styles = new D3D12ViewStyleCatalog([TestStylePlugins.Genshin]);
+        var styles = new D3D12ViewStyleCatalog([TestStylePlugins.WutheringWaves]);
         var presets = D3D12ViewRenderingStyles.MergePresetCatalog(TestStylePlugins.AllPresetCatalog, styles);
         SceneRenderingStyleBinding[] bindings =
         [
-            new(Guid.NewGuid(), new("genshin"), ModelRole.Character, 0, 1, true),
+            new(Guid.NewGuid(), new("wuthering-waves"), ModelRole.Character, 0, 1, true),
             new(Guid.NewGuid(), new("star-rail"), ModelRole.Character, 1, 1, true),
         ];
         var cache = new D3D12ViewRenderingStylesCache(presets, [], [], [], styles, null);
@@ -448,10 +448,10 @@ public sealed class EditorViewportRecordAheadParityTests : IAsyncDisposable
         for (int i = 0; i < visibleObjects; i++)
         {
             var role = i == 0 ? ModelRole.Character : ModelRole.Prop;
-            var preset = i == 1 ? new RenderingPresetReference("genshin") : new RenderingPresetReference("mmd");
+            var preset = i == 1 ? new RenderingPresetReference("star-rail") : new RenderingPresetReference("mmd");
             orderedBindings.Add(new SceneRenderingStyleBinding(ids[i], preset, role, i, 1, true));
         }
-        orderedBindings.Add(new SceneRenderingStyleBinding(ids[visibleObjects], new RenderingPresetReference("genshin"), ModelRole.Character, visibleObjects, 0, false));
+        orderedBindings.Add(new SceneRenderingStyleBinding(ids[visibleObjects], new RenderingPresetReference("star-rail"), ModelRole.Character, visibleObjects, 0, false));
         // Reverse order to exercise out-of-order diagnostics and validation parity.
         var reversedBindings1 = Array.AsReadOnly(orderedBindings.AsEnumerable().Reverse().ToArray());
         var reversedBindings2 = Array.AsReadOnly(orderedBindings.AsEnumerable().Reverse().ToArray());

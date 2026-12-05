@@ -40,7 +40,7 @@ public sealed class PmaContentSelectionTests : IDisposable
         Assert.Equal(ModelRole.Character, actor.Role);
         Assert.Equal(ModelRole.Environment, project.GetModelPurpose(actor.Id).Role);
         Assert.Single(project.Lighting.Lights);
-        Assert.Equal("genshin", project.RenderingStyles.DefaultStyle.StableId);
+        Assert.Equal("star-rail", project.RenderingStyles.DefaultStyle.StableId);
         Assert.Equal(original, File.ReadAllBytes(actor.SourcePath));
         using var loaded = Load(Package("projected"), new() { ContentSelection = Selection() });
         Assert.Empty(loaded.Session.Lighting.Lights);
@@ -172,7 +172,7 @@ public sealed class PmaContentSelectionTests : IDisposable
         Assert.Equal(purposes ? project.GetModelPurpose(project.Objects[0].Id).Role : ModelRole.Unspecified, loaded.Session.Objects[0].Role);
         Assert.Equal(purposes ? new(ModelRole.Environment, true) : new ModelPurpose(ModelRole.Unspecified),
             loaded.Session.GetModelPurpose(loaded.Session.Objects[0].Id));
-        Assert.Equal(styles ? "genshin" : "mmd", loaded.Session.RenderingStyles.DefaultStyle.StableId);
+        Assert.Equal(styles ? "star-rail" : "mmd", loaded.Session.RenderingStyles.DefaultStyle.StableId);
     }
 
     [Fact]
@@ -268,7 +268,7 @@ public sealed class PmaContentSelectionTests : IDisposable
             [new(actor.Id, model, motion.Motion, PhysicsEnabled: false, Asset: motion)], physics,
             new() { Width = 1280, Height = 720, Physics = new() { Backend = ProjectPhysicsBackend.Bepu, GravityY = -123, GroundEnabled = false } },
             sceneMotion: scene, initialFrame: 30, cancellationToken: Token);
-        project.SetDefaultRenderingStyle(RenderingStyleId.Genshin, Token);
+        project.SetDefaultRenderingStyle(RenderingStyleId.StarRail, Token);
         return project;
     }
     private static OriginalFrameScene Rest(PmxModel model) => new(PmxOriginalStyleAdapter.FromRestPose(model).Scene,

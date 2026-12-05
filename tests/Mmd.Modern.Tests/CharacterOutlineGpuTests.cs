@@ -15,7 +15,6 @@ public sealed class CharacterOutlineGpuTests
     private static readonly Vector4 Red = new(1, 0, 0, 1), Blue = new(0, 0, 1, 1);
 
     [Theory]
-    [InlineData("genshin")]
     [InlineData("star-rail")]
     [InlineData("wuthering-waves")]
     [InlineData("endfield")]

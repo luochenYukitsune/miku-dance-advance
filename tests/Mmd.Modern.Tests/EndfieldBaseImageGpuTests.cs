@@ -225,14 +225,14 @@ public sealed class EndfieldBaseImageGpuTests
             new("metal encoded color", 2, 2, [35, 180, 70, 0, 210, 65, 130, 255,
                 95, 140, 220, 40, 160, 45, 85, 190]) }).ToArray();
         var frame = Frame(textures: textures, split: true, native: true);
-        var metal = TestStylePlugins.GenshinMetallic(9, 10, T8dTestHelpers.EncodingSrgbRgb,
-            new(.25f, .45f, .35f), new(.85f, .7f, .95f), new(.7f, .5f, .8f),
-            litMode: "Uniform", uniformLitFactor: 1.15f);
+        var metal = T8cTestHelpers.StarMcBodyBinding("star-rail", 9, 9, 9, 10, T8dTestHelpers.EncodingSrgbRgb,
+            metallicSaturation: 1.5f, highlightCoefficient: .5f, highlightStrength: 1f,
+            shadowCoefficient: 1f, shadowSoftness: 1f, shadowColor: new(.85f, .7f, .95f));
         var matcap = Matcap with { MatcapEncoding = T8dTestHelpers.EncodingSrgbRgb };
         var palette = Palette with { EmissionStrength = .45f };
         var baseImg = TexturedBase();
         D3D12SurfaceStyleMap Styles(bool hasMetal, bool hasBase) => T8dTestHelpers.CreateDirectSurfaceStyleMap(
-            frame, ["genshin", "endfield"], [new(), new()],
+            frame, ["star-rail", "endfield"], [new(), new()],
             [hasMetal ? [metal] : null, [(matcap with { Palette = palette, BaseImage = hasBase ? baseImg : null }).ToBinding()]]);
         var gi = new RayGiOptions(LightingMode.SoftwareRayTracing, SamplesPerPixel: 4,
             Seed: 39, Composition: RayGiComposition.ToonPalette);

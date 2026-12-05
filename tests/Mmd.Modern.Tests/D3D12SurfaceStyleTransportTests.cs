@@ -12,10 +12,10 @@ public sealed class D3D12SurfaceStyleTransportTests
     [Fact]
     public void MaterialMapOwnsAnImmutableSnapshotAndValidatesEveryFrameMaterial()
     {
-        var values = new[] { "genshin", "mmd" };
+        var values = new[] { "star-rail", "mmd" };
         var map = new D3D12SurfaceStyleMap(values, null, TestStylePlugins.AllPresetCatalog);
         values[0] = "mmd";
-        Assert.Equal("genshin", map.StyleIds[0]);
+        Assert.Equal("star-rail", map.StyleIds[0]);
         Assert.Equal(2, map.Count);
         Assert.False(map.IsDefault);
         var mutableView = Assert.IsAssignableFrom<IList<string>>(map.StyleIds);
@@ -36,7 +36,7 @@ public sealed class D3D12SurfaceStyleTransportTests
     }
 
     [Fact]
-    public void UndefinedFamiliesAndNonModernGenshinRequestsAreRejected()
+    public void UndefinedFamiliesAndNonModernStyleRequestsAreRejected()
     {
         var frame = Frame();
         Assert.Throws<ArgumentException>(() =>
@@ -44,8 +44,8 @@ public sealed class D3D12SurfaceStyleTransportTests
         Assert.Throws<NotSupportedException>(() =>
             new D3D12SurfaceStyleMap(["unregistered-style", "mmd"], null, TestStylePlugins.AllPresetCatalog).Validate(frame));
         var legacy = new OriginalFrameScene(frame.Surface, materials: frame.Materials);
-        var genshin = new D3D12SurfaceStyleMap(["genshin", "mmd"], null, TestStylePlugins.AllPresetCatalog);
-        Assert.Contains("modern frame options", Assert.Throws<NotSupportedException>(() => genshin.Validate(legacy)).Message);
+        var starRail = new D3D12SurfaceStyleMap(["star-rail", "mmd"], null, TestStylePlugins.AllPresetCatalog);
+        Assert.Contains("modern frame options", Assert.Throws<NotSupportedException>(() => starRail.Validate(legacy)).Message);
         new D3D12SurfaceStyleMap(["mmd", "mmd"]).Validate(legacy);
         new D3D12SurfaceStyleMap([]).Validate(new(new OriginalStyleScene(SceneSnapshot.CreateEmpty(), [])));
     }
@@ -55,7 +55,7 @@ public sealed class D3D12SurfaceStyleTransportTests
     {
         var empty = new D3D12SurfaceStyleMap([]);
         var defaults = new D3D12SurfaceStyleMap(["mmd", "mmd"]);
-        var mixed = new D3D12SurfaceStyleMap(["genshin", "mmd"], null, TestStylePlugins.AllPresetCatalog);
+        var mixed = new D3D12SurfaceStyleMap(["star-rail", "mmd"], null, TestStylePlugins.AllPresetCatalog);
         Assert.True(empty.IsDefault);
         Assert.True(defaults.IsDefault);
         Assert.True(D3D12SurfaceStyleMap.Equivalent(null, null));
@@ -63,12 +63,12 @@ public sealed class D3D12SurfaceStyleTransportTests
         Assert.True(D3D12SurfaceStyleMap.Equivalent(defaults, null));
         Assert.True(D3D12SurfaceStyleMap.Equivalent(empty, defaults));
         Assert.True(D3D12SurfaceStyleMap.Equivalent(mixed,
-            new(["genshin", "mmd"], null, TestStylePlugins.AllPresetCatalog)));
+            new(["star-rail", "mmd"], null, TestStylePlugins.AllPresetCatalog)));
         Assert.False(D3D12SurfaceStyleMap.Equivalent(mixed, defaults));
         Assert.False(D3D12SurfaceStyleMap.Equivalent(null, mixed));
         Assert.False(D3D12SurfaceStyleMap.Equivalent(mixed,
-            new(["mmd", "genshin"], null, TestStylePlugins.AllPresetCatalog)));
-        Assert.False(D3D12SurfaceStyleMap.Equivalent(mixed, new(["genshin"], null, TestStylePlugins.AllPresetCatalog)));
+            new(["mmd", "star-rail"], null, TestStylePlugins.AllPresetCatalog)));
+        Assert.False(D3D12SurfaceStyleMap.Equivalent(mixed, new(["star-rail"], null, TestStylePlugins.AllPresetCatalog)));
     }
 
     [Theory, Trait("Category", "Gpu")]
@@ -79,10 +79,10 @@ public sealed class D3D12SurfaceStyleTransportTests
         using var session = new D3D12FrameSession();
         var frame = SurfaceFixture(samples);
         var defaults = new D3D12SurfaceStyleMap(["mmd"]);
-        var genshin = new D3D12SurfaceStyleMap(["genshin"], null, TestStylePlugins.AllPresetCatalog);
+        var starRail = new D3D12SurfaceStyleMap(["star-rail"], null, TestStylePlugins.AllPresetCatalog);
         var baseline = session.Capture(frame, Width, Height);
         Assert.Equal(baseline.Rgba, session.Capture(frame, Width, Height, surfaceStyles: defaults).Rgba);
-        var selected = session.Capture(frame, Width, Height, surfaceStyles: genshin);
+        var selected = session.Capture(frame, Width, Height, surfaceStyles: starRail);
         int changed = 0;
         for (int i = 0; i < baseline.Rgba.Length; i += 4)
             if (!baseline.Rgba.AsSpan(i, 3).SequenceEqual(selected.Rgba.AsSpan(i, 3))) changed++;
@@ -90,7 +90,7 @@ public sealed class D3D12SurfaceStyleTransportTests
         Assert.Equal(baseline.Rgba, session.Capture(frame, Width, Height, surfaceStyles: defaults).Rgba);
         Assert.Equal(baseline.Rgba, session.Capture(frame, Width, Height).Rgba);
         long readbacks = session.Runtime.Readbacks;
-        using var rendered = session.Render(frame, Width, Height, surfaceStyles: genshin);
+        using var rendered = session.Render(frame, Width, Height, surfaceStyles: starRail);
         Assert.Equal(0, rendered.Statistics.ReadbackCount);
         Assert.Equal(readbacks, session.Runtime.Readbacks);
         Assert.Equal(1, rendered.Statistics.SubmissionCount);
@@ -114,10 +114,10 @@ public sealed class D3D12SurfaceStyleTransportTests
         var invalidLoader = new D3D12TemporalUpscalingOptions
         { Mode = D3D12TemporalUpscalingMode.Fsr, LoaderPath = "missing-style-map-runtime-must-not-load.dll" };
         Assert.Throws<ArgumentException>(() => session.Render(frame, Width, Height,
-            temporalUpscaling: invalidLoader, surfaceStyles: new(["genshin"], null, TestStylePlugins.AllPresetCatalog)));
+            temporalUpscaling: invalidLoader, surfaceStyles: new(["star-rail"], null, TestStylePlugins.AllPresetCatalog)));
         var legacy = new OriginalFrameScene(frame.Surface, materials: frame.Materials);
         Assert.Throws<NotSupportedException>(() => session.Capture(legacy, Width, Height,
-            temporalUpscaling: invalidLoader, surfaceStyles: new(["genshin", "mmd"], null, TestStylePlugins.AllPresetCatalog)));
+            temporalUpscaling: invalidLoader, surfaceStyles: new(["star-rail", "mmd"], null, TestStylePlugins.AllPresetCatalog)));
         Assert.False(session.Runtime.IsRecording);
         Assert.Equal(frameId, session.Runtime.FrameId);
         Assert.Equal(submissions, session.Runtime.Submissions);
@@ -142,21 +142,21 @@ public sealed class D3D12SurfaceStyleTransportTests
             MaxRayDistance: 50, RayEpsilon: .001f, Composition: RayGiComposition.ToonPalette,
             Denoiser: RayGiDenoiser.TemporalSpatial);
         var defaults = new D3D12SurfaceStyleMap(["mmd", "mmd"]);
-        var genshin = new D3D12SurfaceStyleMap(["genshin", "mmd"], null, TestStylePlugins.AllPresetCatalog);
+        var starRail = new D3D12SurfaceStyleMap(["star-rail", "mmd"], null, TestStylePlugins.AllPresetCatalog);
 
         Render(null, 1, "FirstFrame", "FirstFrame");
         Render(defaults, 2, "None", "None");
-        Render(genshin, 1, "ExplicitReset", "ExplicitRequest");
-        Render(new(genshin.StyleIds, null, TestStylePlugins.AllPresetCatalog), 2, "None", "None");
+        Render(starRail, 1, "ExplicitReset", "ExplicitRequest");
+        Render(new(starRail.StyleIds, null, TestStylePlugins.AllPresetCatalog), 2, "None", "None");
 
-        // A recorded but unsubmitted default request cannot replace the committed Genshin family.
+        // A recorded but unsubmitted default request cannot replace the committed StarRail family.
         long submitted = session.Runtime.Submissions;
         Assert.Throws<OperationCanceledException>(() => session.RenderForPresent(frame, Width, Height, gi,
             (_, _) => throw new OperationCanceledException("Cancel the pending style change before Submit."),
             temporalUpscaling: temporal, surfaceStyles: defaults));
         Assert.Equal(submitted, session.Runtime.Submissions);
         Assert.False(session.Runtime.IsRecording);
-        Render(new(genshin.StyleIds, null, TestStylePlugins.AllPresetCatalog), 3, "None", "AbortedFrame");
+        Render(new(starRail.StyleIds, null, TestStylePlugins.AllPresetCatalog), 3, "None", "AbortedFrame");
         Render(defaults, 1, "ExplicitReset", "ExplicitRequest");
         Render(null, 2, "None", "None");
         gi = gi with { Strength = gi.Strength + 1 };
