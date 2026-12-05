@@ -1,4 +1,6 @@
+using System.Numerics;
 using System.Security.Cryptography;
+using Mmd.Modern.Application;
 using Mmd.Modern.Core;
 using Mmd.Modern.Formats;
 
@@ -73,6 +75,140 @@ internal sealed partial class EditorClassicToonPackage
         ValidateBudget(nextImages.Values);
         token.ThrowIfCancellationRequested();
         return new(nextModels, nextImages);
+    }
+
+    internal SceneAnimationModelAsset ApplyForMaterialReload(
+        Guid objectId,
+        SceneAnimationModelAsset asset,
+        string modelPath,
+        Func<int, SceneTexture?>? fallbackCommonToon,
+        Func<SceneTexture?>? fallbackDefaultToon,
+        CancellationToken token = default)
+    {
+        ArgumentNullException.ThrowIfNull(asset);
+        token.ThrowIfCancellationRequested();
+
+        var previousBindings = models.GetValueOrDefault(objectId) ?? [];
+        var overrideByCommonSlot = new Dictionary<int, Image>();
+        var priorCommonBySlot = new Dictionary<int, Image>();
+        var priorDefaultByMaterial = new Dictionary<int, (Image Image, bool Override)>();
+        var survivingSeparateOverrides = new Dictionary<int, Image>();
+
+        foreach (var entry in previousBindings)
+        {
+            if (!images.TryGetValue(entry.ImageSha256, out var image))
+                continue;
+
+            if (entry.Slot is >= 1 and <= 10)
+            {
+                if (entry.Override)
+                    overrideByCommonSlot[entry.Slot] = image;
+                else
+                    priorCommonBySlot.TryAdd(entry.Slot, image);
+            }
+
+            if (entry.MaterialIndex < 0 || entry.MaterialIndex >= asset.Model.Materials.Count)
+                continue;
+            if (Slot(asset.Model.Materials[entry.MaterialIndex]) != entry.Slot)
+                continue;
+
+            if (entry.Slot == 0)
+                priorDefaultByMaterial[entry.MaterialIndex] = (image, entry.Override);
+            else if (entry.Override && entry.Slot > 10)
+                survivingSeparateOverrides[entry.MaterialIndex] = image;
+        }
+
+        bool needsDefaultProvider = false;
+        for (int index = 0; index < asset.Model.Materials.Count; index++)
+        {
+            var mat = asset.Model.Materials[index];
+            if (mat.FaceVertexCount > 0 && Slot(mat) == 0 && !priorDefaultByMaterial.ContainsKey(index))
+            {
+                needsDefaultProvider = true;
+                break;
+            }
+        }
+
+        SceneTexture? Common(int commonIndex)
+        {
+            int slot = commonIndex + 1;
+            if (overrideByCommonSlot.TryGetValue(slot, out var ov))
+                return ov.Texture;
+            if (priorCommonBySlot.TryGetValue(slot, out var prior))
+                return prior.Texture;
+            return fallbackCommonToon?.Invoke(commonIndex);
+        }
+
+        SceneTexture? fallbackExistingDefault = priorDefaultByMaterial.Values
+            .Select(static pair => pair.Image.Texture)
+            .FirstOrDefault();
+
+        SceneTexture? Default() => needsDefaultProvider
+            ? fallbackDefaultToon?.Invoke()
+            : fallbackExistingDefault ?? fallbackDefaultToon?.Invoke();
+
+        asset = EditorClassicModelAssets.RetainToonTextures(asset, modelPath, token, Common, Default);
+
+        var explicitMaterials = new List<(int MaterialIndex, Image Image, bool UseOverrideShadowColor)>();
+        for (int index = 0; index < asset.Model.Materials.Count; index++)
+        {
+            if (priorDefaultByMaterial.TryGetValue(index, out var priorDefault))
+            {
+                explicitMaterials.Add((index, priorDefault.Image, priorDefault.Override));
+                continue;
+            }
+
+            if (survivingSeparateOverrides.TryGetValue(index, out var separateOverride))
+            {
+                explicitMaterials.Add((index, separateOverride, true));
+                continue;
+            }
+
+            int slot = Slot(asset.Model.Materials[index]);
+            if (slot is >= 1 and <= 10
+                && overrideByCommonSlot.TryGetValue(slot, out var commonOverride)
+                && (asset.Model.Materials[index].FaceVertexCount > 0
+                    || previousBindings.Any(b => b.MaterialIndex == index && b.Override)))
+            {
+                explicitMaterials.Add((index, commonOverride, true));
+            }
+        }
+
+        if (explicitMaterials.Count == 0)
+            return asset;
+
+        var source = asset.Source;
+        var baseline = source.Surface.Snapshot;
+        var textures = baseline.Textures.ToList();
+        var materials = baseline.Materials.ToArray();
+        var bindings = source.Surface.Materials.ToArray();
+        var appended = new Dictionary<string, int>(StringComparer.Ordinal);
+        foreach (var (materialIndex, image, useOverrideShadowColor) in explicitMaterials)
+        {
+            token.ThrowIfCancellationRequested();
+            if (!appended.TryGetValue(image.Sha256, out int textureIndex))
+            {
+                textureIndex = textures.Count;
+                textures.Add(image.Texture);
+                appended.Add(image.Sha256, textureIndex);
+            }
+            materials[materialIndex] = materials[materialIndex] with { ToonTexture = textureIndex };
+            bindings[materialIndex] = bindings[materialIndex] with
+            {
+                ToonShadowColor = useOverrideShadowColor ? OriginalStyleMath.ReadToonShadowColor(image.Texture) : Vector3.One
+            };
+        }
+
+        var snapshot = new SceneSnapshot(baseline.Vertices, baseline.Indices, materials, textures, baseline.World,
+            baseline.Camera, baseline.LightDirection, baseline.AdditionalUvs, baseline.RawRadialSeeds);
+        if (baseline.HasDynamicVertices)
+            snapshot = snapshot.WithDeformedVertices(baseline.Vertices.ToArray());
+        var surface = new OriginalStyleScene(snapshot, bindings, source.Surface.Profile);
+        return asset with
+        {
+            Source = new(surface, source.Outline, source.OutlineOptions, source.Options,
+                source.Materials, source.Lighting, source.EditorOverlay)
+        };
     }
 }
 

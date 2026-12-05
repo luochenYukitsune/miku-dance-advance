@@ -59,6 +59,7 @@ public sealed partial class EditorProjectWorkspace : IDisposable
         => EditorRenderEngineBinding.Require(RenderEngine, RenderEngine.Bind(this));
 
     private PmaLoadedProject? package;
+    private readonly HashSet<Guid> portableUnbackedAccessories = [];
     private readonly object dirtySync = new();
     private long editVersion;
     private sealed record SnapshotOrigin(Guid DocumentId, long EditVersion);
@@ -866,6 +867,16 @@ public sealed partial class EditorProjectWorkspace : IDisposable
         // All schemas, renderer metadata and mapping dictionaries were prepared before old owners
         // were released. Publication only transfers complete references and does no renderer binding.
         package = loaded.Package; Session = loaded.Package.Session; OpenedPoseDrafts = drafts;
+        portableUnbackedAccessories.Clear();
+        foreach (var acc in Session.Accessories)
+        {
+            if (acc.Asset.SourceSnapshot?.OriginalPath is { } origPath
+                && Path.IsPathFullyQualified(origPath)
+                && !File.Exists(origPath))
+            {
+                portableUnbackedAccessories.Add(acc.ObjectId);
+            }
+        }
         if (ReferenceEquals(RenderEngine, EditorModernRenderEngine.Instance))
             Session.DeferVertexSkinningToRenderer = true;
         ProjectPath = recovered ? null : fullPath;
@@ -1033,6 +1044,7 @@ public sealed partial class EditorProjectWorkspace : IDisposable
         standaloneSessions.Clear();
         undo.Clear(); redo.Clear();
         OpenedPoseDrafts = EditorPoseDraftPackage.Empty;
+        portableUnbackedAccessories.Clear();
         package = null; Session = null; MaterialBindings.Clear(); StyleGlobalParameters.Clear();
         postProcessStack.Clear();
         skyEnvironment = new SkyEnvironmentConfig(Enabled: false);
