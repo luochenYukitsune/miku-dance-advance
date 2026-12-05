@@ -2165,5 +2165,15 @@
   "Mda.Text.Physics.BulletBackend": "Bullet (original MMD compatibility)",
   "Mda.Text.Physics.LegacyBackend": "Bepu (legacy rigid bodies)",
   "Mda.Text.Physics.BepuSignedSpring": "This model has springs with negative stiffness. Active axes are driven away from equilibrium. With wide or open limits, a body can travel a long distance.",
-  "Mda.Text.Output.Processors.Empty": "No plugin frame processors available."
+  "Mda.Text.Output.Processors.Empty": "No plugin frame processors available.",
+  "Mda.Text.Materials.ReloadSelected": "Reload Model Materials",
+  "Mda.Text.Materials.ReloadAll": "Reload All Materials",
+  "Mda.Text.Materials.Reloading": "Reloading materials…",
+  "Mda.Text.Materials.ReloadCompleteSingle": "Reloaded materials and textures for \"{0}\".",
+  "Mda.Text.Materials.ReloadCompleteAll": "Reloaded materials and textures for all {0} model(s).",
+  "Mda.Text.Materials.ReloadCompleteAllWithAccessories": "Reloaded materials and textures for {0} model(s) and {1} accessory/accessories.",
+  "Mda.Text.Materials.ReloadSourceMissing": "Source file for model \"{0}\" was not found; cannot reload materials: {1}",
+  "Mda.Text.Materials.ReloadTopologyChanged": "The vertices, faces, or material groups of \"{0}\" have changed and cannot be reloaded in place; use \"Replace Model…\" instead.",
+  "Mda.Text.Materials.ReloadStale": "The project changed while reloading materials. Please try again.",
+  "Mda.Text.Materials.ReloadAccessoryTopologyChanged": "The material groups of accessory \"{0}\" have changed and cannot be reloaded in place."
 }

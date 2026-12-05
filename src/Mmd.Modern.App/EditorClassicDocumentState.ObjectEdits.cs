@@ -8,8 +8,16 @@ internal sealed partial class EditorClassicDocumentState
 {
     private EditorClassicDocumentState(SceneProjectEdit edit, D3D9ClassicEffectsPreparation effects,
         D3D9ClassicAccessoryAssetsState? accessoryAssets, EditorClassicToonPackage? toons)
+        : this(edit, effects.Emm, effects.Tree, effects.FrozenEffects, accessoryAssets, effects, toons)
     {
-        Emm = effects.Emm; Tree = effects.Tree; FrozenEffects = effects.FrozenEffects;
+    }
+
+    private EditorClassicDocumentState(SceneProjectEdit edit, D3D9EmmPmaState? emm,
+        D3D9EffectResourceTree? tree, D3D9FrozenEffectProjectState? frozenEffects,
+        D3D9ClassicAccessoryAssetsState? accessoryAssets, D3D9ClassicEffectsPreparation? effects,
+        EditorClassicToonPackage? toons)
+    {
+        Emm = emm; Tree = tree; FrozenEffects = frozenEffects;
         Effects = effects; AccessoryAssets = accessoryAssets; Toons = toons;
         var authored = edit.Motions.ToDictionary(value => value.ObjectId, value => value.Model);
         models = edit.Composition.Objects.ToDictionary(value => value.Id,
@@ -21,6 +29,18 @@ internal sealed partial class EditorClassicDocumentState
         // package-private files. New/replaced sources were explicitly supplied to the engine below.
         ValidateBindings(originalModelPaths: false);
         ValidateAccessoryAssets(edit.Accessories);
+    }
+
+    internal EditorClassicDocumentState PrepareMaterialReload(SceneProjectEdit edit,
+        EditorClassicToonResources? toonResources, D3D9ClassicAccessoryAssetsState? accessoryAssets,
+        CancellationToken token)
+    {
+        ArgumentNullException.ThrowIfNull(edit);
+        token.ThrowIfCancellationRequested();
+        var toons = Toons is not null || toonResources is not null
+            ? EditorClassicToonPackage.Capture(edit, toonResources, Toons, token)
+            : null;
+        return new(edit, Emm, Tree, FrozenEffects, accessoryAssets ?? AccessoryAssets, Effects, toons);
     }
 
     /// <summary>Examines only this transaction's detached immutable inputs. A content-only edit keeps
