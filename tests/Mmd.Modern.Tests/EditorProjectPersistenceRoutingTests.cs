@@ -450,15 +450,24 @@ public sealed class EditorProjectPersistenceRoutingTests : IAsyncDisposable
             using var files = new Fixture();
             using var workspace = files.Workspace();
             files.AddModel(workspace);
-            const string extension = "org.example.future";
-            const string resource = "render-resources/unknown/data.bin";
+            const string extension = "plugin.example.neutral.data";
+            const string resource = "render-resources/plugins/example.neutral/data.bin";
+            const string blockedExtension = "org.example.future";
+            const string blockedResource = "render-resources/unknown/data.bin";
             string source = files.Path("opaque.pmc"), copy = files.Path("copy.pmc");
             D3D9ClassicProjectStore.Save(source, workspace.Session!, new()
             {
                 CacheDirectory = files.Path("stage"),
                 OptionalExtensions = new Dictionary<string, JsonElement>
-                { [extension] = JsonSerializer.SerializeToElement(new { retained = true }) },
-                AdditionalResources = new Dictionary<string, ReadOnlyMemory<byte>> { [resource] = new byte[] { 0, 127, 255 } }
+                {
+                    [extension] = JsonSerializer.SerializeToElement(new { retained = true }),
+                    [blockedExtension] = JsonSerializer.SerializeToElement(new { retained = false })
+                },
+                AdditionalResources = new Dictionary<string, ReadOnlyMemory<byte>>
+                {
+                    [resource] = new byte[] { 0, 127, 255 },
+                    [blockedResource] = new byte[] { 1, 2, 3 }
+                }
             }, Token);
             await Task.Run(() => workspace.Open(source, Token), Token);
             using var snapshot = workspace.CaptureRecoverySnapshot(Token);
@@ -468,6 +477,8 @@ public sealed class EditorProjectPersistenceRoutingTests : IAsyncDisposable
                 EditorProjectWorkspace.CreatePhysicsProvider(), cancellationToken: Token);
             Assert.True(loaded.OptionalExtensions[extension].GetProperty("retained").GetBoolean());
             Assert.Equal(new byte[] { 0, 127, 255 }, loaded.ReadResource(resource));
+            Assert.DoesNotContain(blockedExtension, loaded.OptionalExtensions.Keys);
+            Assert.DoesNotContain(blockedResource, loaded.ResourcePaths);
             return true;
         }, Token);
 

@@ -28,7 +28,11 @@ internal static class OriginalSubTextureShader
         else
             source=Replace(source,"SphereMap.Sample(SelectedSampler,sphereUv)","SphereMap.Sample(SelectedSampler,Options.y>=3?v.AdditionalUv:sphereUv)");
         const string add="if(Options.y==2) baseColor=baseColor+MorphSphere(sphere.rgb,true);";
-        source=Replace(source,add,add+"\nif(Options.y>=3) { if(Options.y==4 && Options.z>0) baseColor+=MorphSphere(sphere.rgb,true); else baseColor*=MorphSphere(sphere.rgb,false); }");
+        source=D3D12EmbeddedShaders.InsertAfterAnchorWithLineSync(
+            source,
+            add,
+            "if(Options.y>=3) { if(Options.y==4 && Options.z>0) baseColor+=MorphSphere(sphere.rgb,true); else baseColor*=MorphSphere(sphere.rgb,false); }",
+            "SubTexture shader anchor missing: "+add);
         // The original two-map technique's unassigned else expression does not reset alpha.
         // Its no-diffuse sibling explicitly restores raw alpha and always multiplies colour.
         if(frame)
@@ -68,7 +72,7 @@ internal static partial class OriginalFrameShaders
 {
     // Reuse the colour technique verbatim. Only register/name isolation is needed when
     // linked with the independent temporal geometry entrypoints.
-    internal static string TemporalSubTextureCoverageSource() => OriginalSubTextureShader.Apply(Source,true)
+    internal static string TemporalSubTextureCoverageSource() => OriginalSubTextureShader.Apply(SourceWithLine,true)
         .Replace("register(b0)","register(b1)",StringComparison.Ordinal)
         .Replace("struct Input","struct CoverageInput",StringComparison.Ordinal)
         .Replace("VSSurface(Input v)","VSSurface(CoverageInput v)",StringComparison.Ordinal)
@@ -78,7 +82,7 @@ internal static partial class OriginalFrameShaders
 
     internal static byte[] CompileSubTexture(string entry,bool vertex,bool native=false,bool gi=false,bool clustered=false)
     {
-        string source=OriginalSubTextureShader.Apply(Source+(native||gi?GiSource:"")+(native?NativeSource:""),true,native,gi);
+        string source=OriginalSubTextureShader.Apply(SourceWithLine+(native||gi?"\n"+GiSourceWithLine:"")+(native?"\n"+NativeSourceWithLine:""),true,native,gi);
         if(clustered&&native&&!vertex) source=OriginalClusteredLightShader.Apply(source);
         return D3D12FxcShaderCache.Compile(source,entry,
             native?(clustered?"OriginalFrameSubTextureNativeClustered.hlsl":"OriginalFrameSubTextureNative.hlsl"):"OriginalFrameSubTexture.hlsl",
@@ -90,7 +94,7 @@ internal static partial class OriginalStyleShaders
 {
     internal static (byte[] Vertex,byte[] Pixel) CompileSubTexture()
     {
-        string source=OriginalSubTextureShader.Apply(Source,false);
+        string source=OriginalSubTextureShader.Apply(SourceWithLine,false);
         return (D3D12FxcShaderCache.Compile(source,"VSMain","OriginalSurfaceSubTexture.hlsl","vs_5_1",ShaderFlags.EnableStrictness|ShaderFlags.IeeeStrictness),
             D3D12FxcShaderCache.Compile(source,"PSMain","OriginalSurfaceSubTexture.hlsl","ps_5_1",ShaderFlags.EnableStrictness|ShaderFlags.IeeeStrictness));
     }

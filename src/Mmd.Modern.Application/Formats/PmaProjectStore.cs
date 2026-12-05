@@ -57,6 +57,13 @@ public static partial class PmaProjectStore
         try
         {
             var selection = options.ContentSelection?.Copy();
+            if (kind == PmaPackageKind.Classic && captured.Retained?.Extensions.ContainsKey(ModernPluginExtensionsName) == true)
+            {
+                var (extraKeys, extraPrefixes) = ParseModernPluginExtensions(captured.Retained.Extensions);
+                if (extraKeys.Length > 0 || extraPrefixes.Length > 0)
+                    selection = selection?.WithAdditionalExclusions(extraKeys, extraPrefixes)
+                        ?? new PmaContentSelection(extraKeys, extraPrefixes);
+            }
             if (selection is not null) captured = selection.Project(captured);
             var modelOverrides = options.ModelOverrides.ToDictionary(p => p.Key,
                 p => p.Value ?? throw new ArgumentException("PMX override cannot be null."));

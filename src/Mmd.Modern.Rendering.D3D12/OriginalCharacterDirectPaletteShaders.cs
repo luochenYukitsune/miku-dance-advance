@@ -16,7 +16,7 @@ internal static partial class OriginalFrameShaders
 
     internal static string CharacterDirectPaletteSource(bool gi, bool textureMorph, bool subTexture, bool characterToon)
     {
-        string source = characterToon ? CharacterToonSource(true, gi, textureMorph, subTexture) : Source + GiSource + NativeSource;
+        string source = characterToon ? CharacterToonSource(true, gi, textureMorph, subTexture) : SourceWithLine + "\n" + GiSourceWithLine + "\n" + NativeSourceWithLine;
         if (!characterToon)
         {
             if (subTexture) source = OriginalSubTextureShader.Apply(source, true, true, gi);
@@ -41,31 +41,9 @@ internal static partial class OriginalFrameShaders
             throw new InvalidOperationException("Character direct palette diffuse endpoint is missing.");
         string endpoint = source[endpointStart..endpointEnd].TrimEnd();
         string control = source[controlStart..endpointStart].Replace("return false;", "return 0;", StringComparison.Ordinal).TrimEnd();
-        string helper = """
-            float3 CharacterRemainingLightBudget(SurfaceOutput v) {
-                ENDPOINT
-                // Signed/nonfinite and other previously accepted special domains
-                // keep legacy arithmetic. This protection introduces no new material
-                // rejection and never turns a negative budget into a negative scale.
-                if(!all(isfinite(diffuseLit)) || any(diffuseLit<0)
-                    || !all(isfinite(ToonShadowColor.rgb)) || any(ToonShadowColor.rgb<0) || any(ToonShadowColor.rgb>1)) return -1;
-                CONTROL
-                return diffuseLit*max(1-toonFactor,0);
-            }
-            float CharacterAddedLightScale(float3 budget,float3 directIncrement,float3 giIncrement) {
-                precise float3 total=directIncrement+giIncrement;
-                // Preserve the old arithmetic if an already accepted input overflows
-                // or has signed diffuse light. In particular, never evaluate Inf*0.
-                if(any(budget<0) || !all(isfinite(budget)) || any(directIncrement<0) || any(giIncrement<0)
-                    || !all(isfinite(total))) return 1;
-                if(all(total<=budget)) return 1;
-                float scale=1;
-                if(total.x>0) scale=min(scale,budget.x/total.x);
-                if(total.y>0) scale=min(scale,budget.y/total.y);
-                if(total.z>0) scale=min(scale,budget.z/total.z);
-                return scale;
-            }
-            """.Replace("ENDPOINT", endpoint, StringComparison.Ordinal).Replace("CONTROL", control, StringComparison.Ordinal);
+        string helper = D3D12EmbeddedShaders.ReadWithLineDirective("OriginalCharacterDirectPaletteHelper.hlsl");
+        helper = D3D12EmbeddedShaders.ReplaceAnchorWithLineSync(helper, "ENDPOINT", endpoint);
+        helper = D3D12EmbeddedShaders.ReplaceAnchorWithLineSync(helper, "CONTROL", control);
 
         if (gi)
         {
@@ -83,6 +61,7 @@ internal static partial class OriginalFrameShaders
                 else if (source[position] == '}') depth--;
             }
             if (depth != 0) throw new InvalidOperationException("Character direct palette GI function is incomplete.");
+            var (giFile, giLine) = D3D12EmbeddedShaders.GetSourceLocationAt(source, functionStart);
             string giBase = source[functionStart..position];
             giBase = Replace(giBase, signature,
                 "float4 CharacterGiSurfaceBase(SurfaceOutput v,uint primitive,out float3 giIncrement,out bool hasGiIncrement)");
@@ -92,43 +71,19 @@ internal static partial class OriginalFrameShaders
                 "giIncrement=increment; hasGiIncrement=true; return color;");
             giBase = Replace(giBase, "color.rgb+=transport.rgb*GiSurfaceStrength;",
                 "giIncrement=transport.rgb*GiSurfaceStrength; hasGiIncrement=true;");
+            if (giFile is not null)
+                giBase = $"#line {giLine} \"{giFile}\"\n{giBase}";
             helper += "\n" + giBase;
-            source = Replace(source,
+            source = D3D12EmbeddedShaders.ReplaceAnchorWithLineSync(
+                source,
                 "float4 color=PSSurfaceGi(v,primitive); color.rgb=NativeAddSoft(color.rgb,NativeDirect(v)); return color;",
-                """
-                if(NativeDiffuse.a<=0) {
-                    float4 color=PSSurfaceGi(v,primitive); color.rgb=NativeAddSoft(color.rgb,NativeDirect(v)); return color;
-                }
-                if(GiAmbientShare.w<1) {
-                    float4 color=PSSurfaceGi(v,primitive);
-                    float3 directIncrement=NativeDirect(v);
-                    float scale=CharacterAddedLightScale(CharacterRemainingLightBudget(v),directIncrement,0);
-                    if(scale==1) color.rgb+=directIncrement;
-                    else color.rgb+=scale*directIncrement;
-                    return color;
-                }
-                float3 giIncrement; bool hasGiIncrement;
-                float4 color=CharacterGiSurfaceBase(v,primitive,giIncrement,hasGiIncrement);
-                float3 directIncrement=NativeDirect(v);
-                float scale=CharacterAddedLightScale(CharacterRemainingLightBudget(v),directIncrement,giIncrement);
-                if(scale==1) {
-                    if(hasGiIncrement) color.rgb+=giIncrement;
-                    color.rgb+=directIncrement;
-                } else color.rgb+=scale*(directIncrement+giIncrement);
-                return color;
-                """);
+                D3D12EmbeddedShaders.ReadWithLineDirective("OriginalCharacterDirectPaletteGiBody.hlsl"));
         }
-        source = Replace(source, "float4 color=PSSurface(v); color.rgb=NativeAddSoft(color.rgb,NativeDirect(v)); return color;",
-            """
-            float4 color=PSSurface(v);
-            float3 directIncrement=NativeDirect(v);
-            if(NativeDiffuse.a<=0) { color.rgb=NativeAddSoft(color.rgb,directIncrement); return color; }
-            float scale=CharacterAddedLightScale(CharacterRemainingLightBudget(v),directIncrement,0);
-            if(scale==1) color.rgb+=directIncrement;
-            else color.rgb+=scale*directIncrement;
-            return color;
-            """);
-        return Replace(source, "float4 PSSurfaceNative(SurfaceOutput v):SV_Target", helper + "\nfloat4 PSSurfaceNative(SurfaceOutput v):SV_Target");
+        source = D3D12EmbeddedShaders.ReplaceAnchorWithLineSync(
+            source,
+            "float4 color=PSSurface(v); color.rgb=NativeAddSoft(color.rgb,NativeDirect(v)); return color;",
+            D3D12EmbeddedShaders.ReadWithLineDirective("OriginalCharacterDirectPaletteNativeBody.hlsl"));
+        return D3D12EmbeddedShaders.InsertBeforeAnchorWithLineSync(source, "float4 PSSurfaceNative(SurfaceOutput v):SV_Target", helper);
     }
 }
 

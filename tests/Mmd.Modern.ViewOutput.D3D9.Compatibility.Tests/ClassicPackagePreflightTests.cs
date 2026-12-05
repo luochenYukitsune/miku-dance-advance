@@ -72,7 +72,7 @@ public sealed class ClassicPackagePreflightTests : IDisposable
                 hooks++; captured = context;
                 Assert.Equal(Token, token); Assert.Equal(PmcProjectStore.Format, context.Format);
                 Assert.Equal(0, models); Assert.Equal(0, transforms); Assert.Equal(0, physics.Calls);
-                Assert.Equal(17, context.OptionalExtensions["org.example.future"].GetProperty("value").GetInt32());
+                Assert.Equal(17, context.OptionalExtensions["plugin.example.future.data"].GetProperty("value").GetInt32());
             },
             ModelAssetTransform = (_, asset) => { Assert.Equal(1, hooks); transforms++; return asset; }
         };
@@ -95,7 +95,7 @@ public sealed class ClassicPackagePreflightTests : IDisposable
         Assert.Equal(fixture.Tree.Files, tree.Files); Assert.Equal(fixture.Tree.Directories, tree.Directories);
         Assert.Equal(fixture.Tree.RequiredRelativeFiles, tree.RequiredRelativeFiles);
         Assert.Equal(fixture.Tree.CopyFileBytes("effect/main.fx"), tree.CopyFileBytes("effect/main.fx"));
-        Assert.Equal(new byte[] { 8, 9 }, package.ReadResource("render-resources/future.bin"));
+        Assert.Equal(new byte[] { 8, 9 }, package.ReadResource("render-resources/plugins/example/future.bin"));
         AssertInvalid(captured!);
         package.Dispose(); Assert.Empty(Directory.GetDirectories(LoadCache));
         // Parsed state owns detached bytes and remains useful after the package owner is closed.
@@ -175,8 +175,34 @@ public sealed class ClassicPackagePreflightTests : IDisposable
         var fixture = SaveFixture(plain: true); var prepared = LoadPrepared(fixture.Path, new(), new());
         using var package = Property<PmaLoadedProject>(prepared, "Package");
         Assert.Null(Property<object?>(prepared, "Emm")); Assert.Null(Property<object?>(prepared, "Tree"));
-        Assert.Equal(17, package.OptionalExtensions["org.example.future"].GetProperty("value").GetInt32());
-        Assert.Equal(new byte[] { 8, 9 }, package.ReadResource("render-resources/future.bin"));
+        Assert.Equal(17, package.OptionalExtensions["plugin.example.future.data"].GetProperty("value").GetInt32());
+        Assert.Equal(new byte[] { 8, 9 }, package.ReadResource("render-resources/plugins/example/future.bin"));
+        Assert.False(package.OptionalExtensions.ContainsKey("org.example.future"));
+        Assert.DoesNotContain("render-resources/future.bin", package.ResourcePaths);
+    }
+
+    [Theory]
+    [InlineData("org.example.future", null)]
+    [InlineData(null, "render-resources/future.bin")]
+    [InlineData(null, "render-resources/plugins/stray.bin")]
+    public void UnwhitelistedDataRejectsPreparedLoadBeforeCallerPreflightAndHostCallbacks(string? badExtension, string? badResource)
+    {
+        using var project = Project();
+        var options = new PmaSaveOptions
+        {
+            CacheDirectory = Path.Combine(directory, "forged-save-cache"),
+            OptionalExtensions = badExtension is null ? new Dictionary<string, JsonElement>()
+                : new Dictionary<string, JsonElement> { [badExtension] = JsonSerializer.SerializeToElement(new { value = 1 }) },
+            AdditionalResources = badResource is null ? new Dictionary<string, ReadOnlyMemory<byte>>()
+                : new Dictionary<string, ReadOnlyMemory<byte>> { [badResource] = new byte[] { 1 } }
+        };
+        string forged = Path.Combine(directory, "forged-unwhitelisted.pmc");
+        PmcProjectStore.Save(forged, project, options, Token);
+        int hooks = 0, models = 0; var physics = new CountingPhysics();
+        Assert.Throws<InvalidDataException>(() => LoadPrepared(forged, new() { PackagePreflight = (_, _) => hooks++ }, physics,
+            (path, token) => { models++; return LoadModel(path, token); }));
+        Assert.Equal(0, hooks); Assert.Equal(0, models); Assert.Equal(0, physics.Calls);
+        Assert.Empty(Directory.GetDirectories(LoadCache));
     }
 
     [Fact]
@@ -219,7 +245,7 @@ public sealed class ClassicPackagePreflightTests : IDisposable
         { ExceptionDispatchInfo.Capture(error.InnerException).Throw(); throw; }
     }
     private static void AssertInvalid(PmaPackageReadContext context)
-        => Assert.Throws<ObjectDisposedException>(() => context.ReadResource("render-resources/future.bin"));
+        => Assert.Throws<ObjectDisposedException>(() => context.ReadResource("render-resources/plugins/example/future.bin"));
 
     private sealed record Fixture(string Path, D3D9EmmPmaState Emm, D3D9EffectResourceTree Tree, PmaSaveOptions Options);
     private Fixture SaveFixture(int codePage = 936, string? damage = null, bool plain = false)
@@ -239,8 +265,16 @@ public sealed class ClassicPackagePreflightTests : IDisposable
         var options = new PmaSaveOptions
         {
             CacheDirectory = Path.Combine(directory, "save-cache"),
-            OptionalExtensions = new Dictionary<string, JsonElement> { ["org.example.future"] = JsonSerializer.SerializeToElement(new { value = 17 }) },
-            AdditionalResources = new Dictionary<string, ReadOnlyMemory<byte>> { ["render-resources/future.bin"] = new byte[] { 8, 9 } }
+            OptionalExtensions = new Dictionary<string, JsonElement>
+            {
+                ["plugin.example.future.data"] = JsonSerializer.SerializeToElement(new { value = 17 }),
+                ["org.example.future"] = JsonSerializer.SerializeToElement(new { dropped = true })
+            },
+            AdditionalResources = new Dictionary<string, ReadOnlyMemory<byte>>
+            {
+                ["render-resources/plugins/example/future.bin"] = new byte[] { 8, 9 },
+                ["render-resources/future.bin"] = new byte[] { 1, 2 }
+            }
         };
         options = D3D9ClassicProjectStore.CreateSaveOptions(options);
         if (!plain)

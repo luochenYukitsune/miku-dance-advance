@@ -1,0 +1,1 @@
+float2 PtSubTextureUvAt(uint triangleIndex, float2 bary) { return PtSphereUv(GiTriangles[triangleIndex], bary); }

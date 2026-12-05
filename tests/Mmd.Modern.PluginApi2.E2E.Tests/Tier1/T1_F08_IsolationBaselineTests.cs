@@ -88,7 +88,8 @@ public sealed class T1_F08_IsolationBaselineTests
                 OptionalExtensions = new Dictionary<string, JsonElement>(StringComparer.Ordinal)
                 {
                     ["org.mda.model-material-bindings"] = modernBindingExt.RootElement.Clone(),
-                    ["org.example.neutral"] = JsonDocument.Parse("{\"kept\":42}").RootElement.Clone()
+                    ["plugin.example.neutral.state"] = JsonDocument.Parse("{\"kept\":42}").RootElement.Clone(),
+                    ["org.example.unknown"] = JsonDocument.Parse("{\"dropped\":true}").RootElement.Clone()
                 }
             },
             Token);
@@ -96,7 +97,8 @@ public sealed class T1_F08_IsolationBaselineTests
         Assert.Empty(SyntheticAssetBuilders.GetRequiredExtensions(classicPmc));
         string[] pmcOptionalKeys = SyntheticAssetBuilders.GetOptionalExtensionKeys(classicPmc);
         Assert.DoesNotContain("org.mda.model-material-bindings", pmcOptionalKeys);
-        Assert.Contains("org.example.neutral", pmcOptionalKeys);
+        Assert.DoesNotContain("org.example.unknown", pmcOptionalKeys);
+        Assert.Contains("plugin.example.neutral.state", pmcOptionalKeys);
 
         using var loadedClassic = D3D9ClassicProjectStore.Load(
             classicPmc,

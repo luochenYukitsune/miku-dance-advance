@@ -232,6 +232,134 @@ public sealed class PmaContentSelectionTests : IDisposable
             new() { MaxEntryBytes = 3, MaxExpandedBytes = 3, MaxFiles = 1, ContentSelection = Selection() });
     }
 
+    [Fact]
+    public void WhitelistFailClosesUnknownExtensionsAndResourcesWhileHonoringPredicatesAndExclusions()
+    {
+        var whitelist = PmaContentSelection.CreateWhitelist(
+            ["org.example.allowed"],
+            ["render-resources/allowed/"],
+            excludedExtensionNames: ["org.example.blocked"],
+            excludedResourcePrefixes: ["render-resources/allowed/secret/"],
+            additionalAllowedExtensionPredicate: name => name.StartsWith("plugin.good.", StringComparison.Ordinal),
+            additionalAllowedResourcePredicate: path => path.StartsWith("render-resources/plugins/good/", StringComparison.OrdinalIgnoreCase));
+
+        Assert.False(whitelist.ExcludesExtension("org.example.allowed"));
+        Assert.False(whitelist.ExcludesExtension("plugin.good.state"));
+        Assert.True(whitelist.ExcludesExtension("org.example.unknown"));
+        Assert.True(whitelist.ExcludesExtension("org.example.blocked"));
+        Assert.True(whitelist.ExcludesExtension("plugin.other.state"));
+        Assert.True(whitelist.ExcludesExtension(SceneRenderingStyles.ExtensionName));
+
+        Assert.False(whitelist.ExcludesResource("render-resources/allowed/data.bin"));
+        Assert.False(whitelist.ExcludesResource("render-resources/ALLOWED/nested/data.bin"));
+        Assert.False(whitelist.ExcludesResource("render-resources/plugins/good/asset.bin"));
+        Assert.True(whitelist.ExcludesResource("render-resources/allowed/secret/data.bin"));
+        Assert.True(whitelist.ExcludesResource("render-resources/unknown/data.bin"));
+        Assert.True(whitelist.ExcludesResource("render-resources/plugins/other/asset.bin"));
+
+        var narrowed = whitelist.WithAdditionalExclusions(["org.example.allowed"], ["render-resources/plugins/good/"]);
+        Assert.True(narrowed.ExcludesExtension("org.example.allowed"));
+        Assert.False(narrowed.ExcludesExtension("plugin.good.state"));
+        Assert.True(narrowed.ExcludesResource("render-resources/plugins/good/asset.bin"));
+        Assert.False(narrowed.ExcludesResource("render-resources/allowed/data.bin"));
+        Assert.False(whitelist.ExcludesExtension("org.example.allowed"));
+
+        using var project = Fixture(new());
+        using var opaque = JsonDocument.Parse("{\"v\":1}");
+        string pkg = Package("whitelist-save");
+        PmaProjectStore.Save(pkg, project, Options() with
+        {
+            ContentSelection = whitelist,
+            OptionalExtensions = new Dictionary<string, JsonElement>
+            {
+                ["org.example.allowed"] = opaque.RootElement,
+                ["plugin.good.state"] = opaque.RootElement,
+                ["org.example.unlisted"] = opaque.RootElement
+            },
+            AdditionalResources = new Dictionary<string, ReadOnlyMemory<byte>>
+            {
+                ["render-resources/allowed/item.bin"] = new byte[] { 1, 2 },
+                ["render-resources/plugins/good/item.bin"] = new byte[] { 3, 4 },
+                ["render-resources/unlisted/item.bin"] = new byte[] { 5, 6 }
+            }
+        }, Token);
+
+        using var loaded = Load(pkg, new() { ContentSelection = whitelist });
+        Assert.True(loaded.OptionalExtensions.ContainsKey("org.example.allowed"));
+        Assert.True(loaded.OptionalExtensions.ContainsKey("plugin.good.state"));
+        Assert.False(loaded.OptionalExtensions.ContainsKey("org.example.unlisted"));
+        Assert.Contains("render-resources/allowed/item.bin", loaded.ResourcePaths);
+        Assert.Contains("render-resources/plugins/good/item.bin", loaded.ResourcePaths);
+        Assert.DoesNotContain("render-resources/unlisted/item.bin", loaded.ResourcePaths);
+
+        string unfilteredPkg = Package("whitelist-rejected");
+        PmaProjectStore.Save(unfilteredPkg, project, Options() with
+        {
+            OptionalExtensions = new Dictionary<string, JsonElement> { ["org.example.unlisted"] = opaque.RootElement }
+        }, Token);
+        int models = 0;
+        var physics = new CountingNoPhysics();
+        Assert.Throws<InvalidDataException>(() => PmaProjectStore.Load(unfilteredPkg, Path.Combine(directory, "wl-reject-cache"),
+            (path, token) => { models++; return LoadModel(path, token); }, physics, new() { ContentSelection = whitelist }, Token));
+        Assert.Equal(0, models);
+        Assert.Equal(0, physics.Calls);
+    }
+
+    [Fact]
+    public void CombinePreservesAndIntersectsWhitelistsPredicatesAndExclusions()
+    {
+        var whitelistA = PmaContentSelection.CreateWhitelist(
+            ["org.example.a", "org.example.shared"],
+            ["render-resources/shared/", "render-resources/only-a/"],
+            additionalAllowedExtensionPredicate: name => name.StartsWith("plugin.shared.", StringComparison.Ordinal),
+            additionalAllowedResourcePredicate: path => path.StartsWith("render-resources/plugins/shared/", StringComparison.OrdinalIgnoreCase));
+        var openExclusions = new PmaContentSelection(
+            ["org.example.shared"],
+            ["render-resources/shared/sub/"],
+            retainNativeLighting: true, retainModelPurposes: true, retainRenderingStyles: true);
+
+        var combinedOpen = PmaContentSelection.Combine(whitelistA, openExclusions)!;
+        Assert.NotNull(combinedOpen.AllowedExtensionNames);
+        Assert.NotNull(combinedOpen.AllowedResourcePrefixes);
+        Assert.False(combinedOpen.ExcludesExtension("org.example.a"));
+        Assert.False(combinedOpen.ExcludesExtension("plugin.shared.key"));
+        Assert.True(combinedOpen.ExcludesExtension("org.example.shared"));
+        Assert.True(combinedOpen.ExcludesExtension("org.example.unlisted"));
+        Assert.False(combinedOpen.ExcludesResource("render-resources/shared/ok.bin"));
+        Assert.False(combinedOpen.ExcludesResource("render-resources/plugins/shared/ok.bin"));
+        Assert.True(combinedOpen.ExcludesResource("render-resources/shared/sub/no.bin"));
+        Assert.True(combinedOpen.ExcludesResource("render-resources/unlisted/no.bin"));
+        Assert.False(combinedOpen.RetainNativeLighting);
+
+        var whitelistB = PmaContentSelection.CreateWhitelist(
+            ["org.example.shared", "plugin.shared.only-b"],
+            ["render-resources/shared/sub/", "render-resources/plugins/shared/sub/"]);
+        var intersected = PmaContentSelection.Combine(whitelistA, whitelistB)!;
+        Assert.False(intersected.ExcludesExtension("org.example.shared"));
+        Assert.False(intersected.ExcludesExtension("plugin.shared.only-b"));
+        Assert.True(intersected.ExcludesExtension("org.example.a"));
+        Assert.True(intersected.ExcludesExtension("plugin.shared.other"));
+        Assert.False(intersected.ExcludesResource("render-resources/shared/sub/ok.bin"));
+        Assert.False(intersected.ExcludesResource("render-resources/plugins/shared/sub/ok.bin"));
+        Assert.True(intersected.ExcludesResource("render-resources/shared/top.bin"));
+        Assert.True(intersected.ExcludesResource("render-resources/only-a/x.bin"));
+    }
+
+    [Theory]
+    [InlineData("invalid")]
+    [InlineData("org.example/invalid")]
+    [InlineData("")]
+    public void NoncanonicalAllowedExtensionNamesAreRejected(string name)
+        => Assert.Throws<InvalidDataException>(() => PmaContentSelection.CreateWhitelist([name], []));
+
+    [Theory]
+    [InlineData("render-resources/allowed")]
+    [InlineData("render-resources/../allowed/")]
+    [InlineData("assets/allowed/")]
+    [InlineData("")]
+    public void NoncanonicalAllowedResourcePrefixesAreRejected(string prefix)
+        => Assert.Throws<InvalidDataException>(() => PmaContentSelection.CreateWhitelist([], [prefix]));
+
     private static PmaContentSelection Selection() => new([ExcludedExtension], [ExcludedPrefix], false, false, false);
     private PmaSaveOptions Options() => new() { CacheDirectory = Path.Combine(directory, "save-cache") };
     private string Package(string name) => Path.Combine(directory, name + ".pma");

@@ -80,43 +80,7 @@ internal static class D3D12HardwareRayGi
 
     private static readonly ConditionalWeakTable<ID3D12Device, DeviceRaytracingCache> DeviceCaches = new();
 
-    internal static string TraceSource => """
-        bool TraceClosest(GiRay ray, out GiHit hit) {
-            RayDesc desc;
-            desc.Origin=ray.Origin; desc.Direction=ray.Direction; desc.TMin=ray.TMin; desc.TMax=ray.TMax;
-            RayQuery<RAY_FLAG_FORCE_NON_OPAQUE> query;
-            query.TraceRayInline(GiHardwareScene,RAY_FLAG_NONE,0xff,desc);
-            bool found=false; float closest=ray.TMax;
-            while(query.Proceed()) {
-                if(query.CandidateType()!=CANDIDATE_NON_OPAQUE_TRIANGLE) continue;
-                uint triangleIndex=query.CandidatePrimitiveIndex();
-                float2 barycentrics=query.CandidateTriangleBarycentrics();
-                float distance=query.CandidateTriangleRayT();
-                if(distance<ray.TMin||distance>closest) continue;
-            #ifdef PT_SKIP_STYLED_HIT
-                if (PT_SKIP_STYLED_HIT(ray, triangleIndex)) continue;
-            #endif
-                if(!AcceptCandidate(triangleIndex,barycentrics,ray.Direction)) continue;
-                found=true; closest=distance;
-                GiTriangle tri=GiTriangles[triangleIndex];
-                uint front=dot(cross(tri.P1.xyz-tri.P0.xyz,tri.P2.xyz-tri.P0.xyz),ray.Direction)<0?1:0;
-                hit.TriangleIndex=triangleIndex; hit.T=distance; hit.Barycentrics=barycentrics; hit.FrontFace=front;
-            }
-            return found;
-        }
-        bool TraceAny(GiRay ray) {
-            RayDesc desc;
-            desc.Origin=ray.Origin; desc.Direction=ray.Direction; desc.TMin=ray.TMin; desc.TMax=ray.TMax;
-            RayQuery<RAY_FLAG_FORCE_NON_OPAQUE> query;
-            query.TraceRayInline(GiHardwareScene,RAY_FLAG_NONE,0xff,desc);
-            while(query.Proceed()) {
-                if(query.CandidateType()!=CANDIDATE_NON_OPAQUE_TRIANGLE) continue;
-                if(AcceptCandidate(query.CandidatePrimitiveIndex(),query.CandidateTriangleBarycentrics(),ray.Direction))
-                    return true;
-            }
-            return false;
-        }
-        """;
+    internal static string TraceSource => D3D12EmbeddedShaders.ReadRaw("RayGiHardwareTrace.hlsl");
 
     internal static D3D12RayGiCapabilities Inspect(D3D12GpuRuntime runtime, bool compilerAvailable)
     {
@@ -671,21 +635,9 @@ internal static class D3D12HardwareRayGi
             && Marshal.OffsetOf<RayGiTriangleGpu>(nameof(RayGiTriangleGpu.P2)) == 32;
 
         // Copy integer words so DXR receives the same float bits and nonindexed primitive order.
-        internal static readonly string Source = $$"""
-            cbuffer GatherConstants : register(b0) { uint TriangleCount; }
-            ByteAddressBuffer Triangles : register(t0);
-            RWByteAddressBuffer Positions : register(u0);
-            [numthreads({{ThreadsPerGroup}}, 1, 1)]
-            void CSMain(uint3 id : SV_DispatchThreadID)
-            {
-                if (id.x >= TriangleCount) return;
-                uint source = id.x * {{TriangleStride}};
-                uint target = id.x * 36;
-                Positions.Store3(target,      Triangles.Load3(source));
-                Positions.Store3(target + 12, Triangles.Load3(source + 16));
-                Positions.Store3(target + 24, Triangles.Load3(source + 32));
-            }
-            """;
+        internal static readonly string Source =
+            $"#define THREADS_PER_GROUP {ThreadsPerGroup}\n#define TRIANGLE_STRIDE {TriangleStride}\n"
+            + D3D12EmbeddedShaders.ReadWithLineDirective("HardwareRayGiPositionGather.hlsl");
 
         internal ID3D12RootSignature? Root { get; } = root;
         internal ID3D12PipelineState? State { get; } = state;

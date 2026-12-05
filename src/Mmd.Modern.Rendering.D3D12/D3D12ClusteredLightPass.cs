@@ -21,40 +21,12 @@ public sealed record D3D12ClusteredLightStatistics(
 /// light list in space3 while keeping Forward shaders untouched.</summary>
 internal static class OriginalClusteredLightShader
 {
-    internal const string HlslHeader = """
-        cbuffer ClusteredLightConstants : register(b0, space3) {
-            row_major float4x4 ClusterView;
-            float4 ClusterParams;
-            float4 ClusterViewport;
-            uint4 ClusterGridDims;
-        };
-        StructuredBuffer<uint2> ClusterLightGrid : register(t0, space3);
-        StructuredBuffer<uint> ClusterLightIndices : register(t1, space3);
-        uint ComputeClusterIndex(float2 screenPos, float3 worldPos) {
-            uint cx = min((uint)max(floor(screenPos.x * ClusterViewport.x * ClusterGridDims.x), 0.0), ClusterGridDims.x - 1u);
-            uint cy = min((uint)max(floor(screenPos.y * ClusterViewport.y * ClusterGridDims.y), 0.0), ClusterGridDims.y - 1u);
-            float viewZ = mul(float4(worldPos, 1.0), ClusterView).z;
-            float depth = viewZ * ClusterViewport.z;
-            float sliceF;
-            if (ClusterParams.w > 0.5) {
-                sliceF = saturate((depth - ClusterParams.x) / max(ClusterParams.y - ClusterParams.x, 1e-30)) * ClusterGridDims.z;
-            } else {
-                sliceF = log(max(depth, ClusterParams.x) / ClusterParams.x) / max(ClusterParams.z, 1e-30) * ClusterGridDims.z;
-            }
-            uint cz = min((uint)max(floor(sliceF), 0.0), ClusterGridDims.z - 1u);
-            return (cz * ClusterGridDims.y + cy) * ClusterGridDims.x + cx;
-        }
-        """;
+    internal static readonly string HlslHeader = D3D12EmbeddedShaders.ReadWithLineDirective("ClusteredLightHeader.hlsl");
 
     private const string CompactLoopAnchor = "[loop] for(uint i=0;i<(uint)NativeInfo.x;i++) {";
     private const string SpacedLoopAnchor = "[loop] for (uint i = 0; i < (uint)NativeInfo.x; i++) {";
 
-    internal const string ClusteredLoopReplacement = """
-        uint mdaClusterIndex = ComputeClusterIndex(v.Position.xy, v.WorldPosition);
-        uint2 mdaClusterRange = ClusterLightGrid[mdaClusterIndex];
-        [loop] for (uint mdaClusterSlot = 0; mdaClusterSlot < mdaClusterRange.y; mdaClusterSlot++) {
-            uint i = ClusterLightIndices[mdaClusterRange.x + mdaClusterSlot];
-        """;
+    internal static readonly string ClusteredLoopReplacement = D3D12EmbeddedShaders.ReadWithLineDirective("ClusteredLightLoop.hlsl");
 
     internal static string Apply(string source)
     {
@@ -76,14 +48,8 @@ internal static class OriginalClusteredLightShader
             anchor = SpacedLoopAnchor;
         }
 
-        var sb = new System.Text.StringBuilder(source.Length + HlslHeader.Length + ClusteredLoopReplacement.Length + 1);
-        sb.Append(source, 0, insertAt);
-        sb.Append(HlslHeader);
-        sb.Append('\n');
-        sb.Append(source, insertAt, loopAt - insertAt);
-        sb.Append(ClusteredLoopReplacement);
-        sb.Append(source, loopAt + anchor.Length, source.Length - (loopAt + anchor.Length));
-        return sb.ToString();
+        string updated = D3D12EmbeddedShaders.ReplaceAnchorWithLineSync(source, anchor, ClusteredLoopReplacement, startIndex: insertAt);
+        return D3D12EmbeddedShaders.InsertBeforeAnchorWithLineSync(updated, "float3 NativeDirect(", HlslHeader);
     }
 }
 
@@ -271,153 +237,7 @@ internal sealed class D3D12ClusteredLightPass(D3D12GpuRuntime runtime, D3D12GpuC
         return (shaders = (build, cull)).Value;
     }
 
-    internal const string BuildSource = """
-        struct ClusterAabb {
-            float4 Min;
-            float4 Max;
-        };
-        cbuffer BuildConstants : register(b0) {
-            row_major float4x4 InverseProjection;
-            float4 NearFarLogOrtho;
-            uint4 GridAndSign;
-        };
-        RWStructuredBuffer<ClusterAabb> ClusterAabbs : register(u0);
+    internal static readonly string BuildSource = D3D12EmbeddedShaders.ReadWithLineDirective("ClusteredBuild.hlsl");
 
-        float3 UnprojectNear(float nx, float ny) {
-            float4 clip = mul(float4(nx, ny, 0.0, 1.0), InverseProjection);
-            return clip.xyz / clip.w;
-        }
-
-        float3 ProjectToDepth(float3 nearPoint, float targetViewZ, bool orthographic) {
-            if (orthographic) return float3(nearPoint.x, nearPoint.y, targetViewZ);
-            float scale = abs(nearPoint.z) > 1e-30 ? targetViewZ / nearPoint.z : 1.0;
-            return nearPoint * scale;
-        }
-
-        [numthreads(4, 4, 4)]
-        void CSBuildClusters(uint3 id : SV_DispatchThreadID) {
-            if (id.x >= GridAndSign.x || id.y >= GridAndSign.y || id.z >= GridAndSign.z) return;
-            float ndcMinX = ((float)id.x / GridAndSign.x) * 2.0 - 1.0;
-            float ndcMaxX = ((float)(id.x + 1u) / GridAndSign.x) * 2.0 - 1.0;
-            float ndcMaxY = 1.0 - ((float)id.y / GridAndSign.y) * 2.0;
-            float ndcMinY = 1.0 - ((float)(id.y + 1u) / GridAndSign.y) * 2.0;
-
-            float nearD = NearFarLogOrtho.x;
-            float farD = NearFarLogOrtho.y;
-            bool ortho = NearFarLogOrtho.w > 0.5;
-            float t0 = (float)id.z / GridAndSign.z;
-            float t1 = (float)(id.z + 1u) / GridAndSign.z;
-            float depthNear = ortho ? lerp(nearD, farD, t0) : nearD * pow(farD / nearD, t0);
-            float depthFar = ortho ? lerp(nearD, farD, t1) : nearD * pow(farD / nearD, t1);
-
-            float zSign = GridAndSign.w != 0u ? 1.0 : -1.0;
-            float viewZNear = zSign * depthNear;
-            float viewZFar = zSign * depthFar;
-
-            float3 p00 = UnprojectNear(ndcMinX, ndcMinY);
-            float3 p10 = UnprojectNear(ndcMaxX, ndcMinY);
-            float3 p01 = UnprojectNear(ndcMinX, ndcMaxY);
-            float3 p11 = UnprojectNear(ndcMaxX, ndcMaxY);
-
-            float3 c0 = ProjectToDepth(p00, viewZNear, ortho);
-            float3 c1 = ProjectToDepth(p10, viewZNear, ortho);
-            float3 c2 = ProjectToDepth(p01, viewZNear, ortho);
-            float3 c3 = ProjectToDepth(p11, viewZNear, ortho);
-            float3 c4 = ProjectToDepth(p00, viewZFar, ortho);
-            float3 c5 = ProjectToDepth(p10, viewZFar, ortho);
-            float3 c6 = ProjectToDepth(p01, viewZFar, ortho);
-            float3 c7 = ProjectToDepth(p11, viewZFar, ortho);
-
-            float3 bMin = min(min(min(c0, c1), min(c2, c3)), min(min(c4, c5), min(c6, c7)));
-            float3 bMax = max(max(max(c0, c1), max(c2, c3)), max(max(c4, c5), max(c6, c7)));
-
-            uint index = (id.z * GridAndSign.y + id.y) * GridAndSign.x + id.x;
-            ClusterAabb result;
-            result.Min = float4(bMin, 0.0);
-            result.Max = float4(bMax, 0.0);
-            ClusterAabbs[index] = result;
-        }
-        """;
-
-    internal const string CullSource = """
-        struct ClusterAabb {
-            float4 Min;
-            float4 Max;
-        };
-        struct NativeLight {
-            float4 PositionKind; float4 DirectionRange; float4 ColorIntensity; float4 ConeShadow; float4 AreaRightTile;
-        };
-        cbuffer CullConstants : register(b0) {
-            row_major float4x4 View;
-            uint4 GridAndCount;
-            uint4 Limits;
-        };
-        cbuffer NativeSharedLightConstants : register(b0, space1) {
-            float4 NativeAtlasLayout;
-            NativeLight NativeLights[32];
-            row_major float4x4 NativeShadowMatrices[768];
-        };
-        StructuredBuffer<ClusterAabb> ClusterAabbs : register(t0);
-        RWStructuredBuffer<uint2> ClusterLightGrid : register(u0);
-        RWStructuredBuffer<uint> ClusterLightIndices : register(u1);
-
-        bool IntersectsSphereAabb(float3 center, float radius, float3 bMin, float3 bMax) {
-            float3 closest = clamp(center, bMin, bMax);
-            float3 delta = closest - center;
-            return dot(delta, delta) <= radius * radius;
-        }
-
-        [numthreads(64, 1, 1)]
-        void CSCullLights(uint3 id : SV_DispatchThreadID) {
-            uint clusterIndex = id.x;
-            if (clusterIndex >= Limits.y) return;
-
-            ClusterAabb box = ClusterAabbs[clusterIndex];
-            uint maxLights = Limits.x;
-            uint offset = clusterIndex * maxLights;
-            uint count = 0u;
-            uint lightCount = min(GridAndCount.w, 32u);
-
-            [loop] for (uint i = 0u; i < lightCount; i++) {
-                NativeLight light = NativeLights[i];
-                float kind = light.PositionKind.w;
-                bool visible = false;
-                if (kind == 0.0) {
-                    visible = true;
-                } else {
-                    float3 viewPos = mul(float4(light.PositionKind.xyz, 1.0), View).xyz;
-                    float range = light.DirectionRange.w;
-                    if (kind == 1.0) {
-                        visible = IntersectsSphereAabb(viewPos, range, box.Min.xyz, box.Max.xyz);
-                    } else if (kind == 2.0) {
-                        if (IntersectsSphereAabb(viewPos, range, box.Min.xyz, box.Max.xyz)) {
-                            float3 viewDir = normalize(mul(float4(light.DirectionRange.xyz, 0.0), View).xyz);
-                            float cosOuter = clamp(light.ConeShadow.y, 0.0, 1.0);
-                            float sinOuter = sqrt(max(1.0 - cosOuter * cosOuter, 0.0));
-                            float3 coneCenter;
-                            float coneRadius;
-                            if (cosOuter < 0.70710678) {
-                                coneCenter = viewPos + viewDir * (range * cosOuter);
-                                coneRadius = range * sinOuter;
-                            } else {
-                                coneRadius = range / max(2.0 * cosOuter, 1e-4);
-                                coneCenter = viewPos + viewDir * coneRadius;
-                            }
-                            visible = IntersectsSphereAabb(coneCenter, coneRadius, box.Min.xyz, box.Max.xyz);
-                        }
-                    } else {
-                        float halfW = light.ConeShadow.x;
-                        float halfH = light.ConeShadow.y;
-                        float areaExtent = sqrt(halfW * halfW + halfH * halfH) * 0.5773502691896258;
-                        visible = IntersectsSphereAabb(viewPos, range + areaExtent, box.Min.xyz, box.Max.xyz);
-                    }
-                }
-                if (visible && count < maxLights) {
-                    ClusterLightIndices[offset + count] = i;
-                    count++;
-                }
-            }
-            ClusterLightGrid[clusterIndex] = uint2(offset, count);
-        }
-        """;
+    internal static readonly string CullSource = D3D12EmbeddedShaders.ReadWithLineDirective("ClusteredCull.hlsl");
 }

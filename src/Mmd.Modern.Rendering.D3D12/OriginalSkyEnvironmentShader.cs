@@ -9,26 +9,7 @@ using Vortice.D3DCompiler;
 /// </summary>
 internal static class OriginalSkyEnvironmentShader
 {
-    internal const string Space4BindingsHlsl = """
-        cbuffer MdaSkyConstants : register(b0, space4) {
-            float4 MdaSkyTintIntensity; // rgb=ambientTint, w=intensity
-            float4 MdaSkyFlags;         // x=rotationRadians, y=isEnvironmentMaterial, z=canSampleDiffuse, w=reserved
-        };
-        TextureCube<float4> MdaSkyIrradianceCube : register(t0, space4);
-        TextureCube<float4> MdaSkyRadianceCube : register(t1, space4);
-        SamplerState MdaSkySampler : register(s0, space4);
-        float3 MdaSampleSkyDiffuse(float3 worldNormal) {
-            if (MdaSkyFlags.z <= 0.5) return float3(0, 0, 0);
-            float s = sin(MdaSkyFlags.x), c = cos(MdaSkyFlags.x);
-            float3 n = normalize(worldNormal);
-            float3 d = float3(n.x * c - n.z * s, n.y, n.x * s + n.z * c);
-            return max(MdaSkyIrradianceCube.SampleLevel(MdaSkySampler, d, 0).rgb, 0) * MdaSkyTintIntensity.rgb * MdaSkyTintIntensity.w;
-        }
-        float3 MdaApplySceneSkyDiffuse(float3 baseColor, float3 worldNormal) {
-            if (MdaSkyFlags.y <= 0.5) return float3(0, 0, 0);
-            return baseColor * MdaSampleSkyDiffuse(worldNormal);
-        }
-        """;
+    internal static string Space4BindingsHlsl => D3D12EmbeddedShaders.ReadWithLineDirective("OriginalSkyEnvironment.hlsl");
 
     internal static string Apply(string source)
     {
@@ -43,13 +24,19 @@ internal static class OriginalSkyEnvironmentShader
         if (!source.Contains(mainReturnAnchor, StringComparison.Ordinal))
             throw new InvalidOperationException("Sky shader injection anchor missing: PSSurface main return.");
 
-        source = source.Replace(shadowSamplerAnchor, shadowSamplerAnchor + "\n" + Space4BindingsHlsl, StringComparison.Ordinal);
+        source = D3D12EmbeddedShaders.InsertAfterAnchorWithLineSync(
+            source,
+            shadowSamplerAnchor,
+            Space4BindingsHlsl,
+            "Sky shader injection anchor missing: ShadowSampler.");
         source = source.Replace(earlyReturnAnchor,
             "if(uv.x<0||uv.x>1||uv.y<0||uv.y>1) { clip(alpha-Options.x); return float4(baseColor+highlight+MdaApplySceneSkyDiffuse(baseColor,n),alpha); }",
             StringComparison.Ordinal);
-        source = source.Replace(mainReturnAnchor,
-            "color += MdaApplySceneSkyDiffuse(baseColor, n);\n            " + mainReturnAnchor,
-            StringComparison.Ordinal);
+        source = D3D12EmbeddedShaders.InsertBeforeAnchorWithLineSync(
+            source,
+            mainReturnAnchor,
+            "color += MdaApplySceneSkyDiffuse(baseColor, n);",
+            "Sky shader injection anchor missing: PSSurface main return.");
         return source;
     }
 }
@@ -74,7 +61,7 @@ internal static partial class OriginalFrameShaders
             source = CharacterToonSource(native, gi, textureMorph, subTexture);
         else
         {
-            source = Source + (native || gi ? GiSource : "") + (native ? NativeSource : "");
+            source = SourceWithLine + (native || gi ? "\n" + GiSourceWithLine : "") + (native ? "\n" + NativeSourceWithLine : "");
             if (subTexture) source = OriginalSubTextureShader.Apply(source, true, native, gi);
             else if (textureMorph) source = OriginalTextureMorphShader.Apply(source);
         }

@@ -113,9 +113,11 @@ internal sealed class D3D12SmaaPass(D3D12GpuRuntime runtime, D3D12GpuCache cache
             SmaaQuality.Ultra => "SMAA_PRESET_ULTRA",
             _ => throw new ArgumentOutOfRangeException(nameof(quality))
         };
-        string entries = alphaCoverage ? Entries.Replace("struct EdgeVertex", CoverageEdges + "\nstruct EdgeVertex", StringComparison.Ordinal)
-            .Replace("SMAALumaEdgeDetectionPS(i.uv, i.offset, SmaaColor)", "SmaaCoverageEdges(i.uv, i.offset)", StringComparison.Ordinal) : Entries;
-        string source = Prefix.Replace("#define SMAA_PRESET_HIGH", "#define " + preset, StringComparison.Ordinal) + Algorithm.Value + entries;
+        string entries = alphaCoverage
+            ? D3D12EmbeddedShaders.InsertBeforeAnchorWithLineSync(Entries, "struct EdgeVertex", CoverageEdges)
+                .Replace("SMAALumaEdgeDetectionPS(i.uv, i.offset, SmaaColor)", "SmaaCoverageEdges(i.uv, i.offset)", StringComparison.Ordinal)
+            : Entries;
+        string source = Prefix.Replace("#define SMAA_PRESET_HIGH", "#define " + preset, StringComparison.Ordinal) + "\n#line 1 \"third_party/smaa/SMAA.hlsl\"\n" + Algorithm.Value + "\n" + entries;
         var flags = ShaderFlags.EnableStrictness | ShaderFlags.IeeeStrictness;
         foreach (string pass in new[] { "Edges", "Weights", "Blend" })
         {
@@ -137,9 +139,11 @@ internal sealed class D3D12SmaaPass(D3D12GpuRuntime runtime, D3D12GpuCache cache
             _ => throw new ArgumentOutOfRangeException(nameof(quality))
         };
         // Keep the High source unchanged so its default image remains the existing baseline.
-        string entries=alphaCoverage?Entries.Replace("struct EdgeVertex",CoverageEdges+"\nstruct EdgeVertex",StringComparison.Ordinal)
-            .Replace("SMAALumaEdgeDetectionPS(i.uv, i.offset, SmaaColor)","SmaaCoverageEdges(i.uv, i.offset)",StringComparison.Ordinal):Entries;
-        string source = Prefix.Replace("#define SMAA_PRESET_HIGH", "#define " + preset, StringComparison.Ordinal) + Algorithm.Value + entries;
+        string entries = alphaCoverage
+            ? D3D12EmbeddedShaders.InsertBeforeAnchorWithLineSync(Entries, "struct EdgeVertex", CoverageEdges)
+                .Replace("SMAALumaEdgeDetectionPS(i.uv, i.offset, SmaaColor)", "SmaaCoverageEdges(i.uv, i.offset)", StringComparison.Ordinal)
+            : Entries;
+        string source = Prefix.Replace("#define SMAA_PRESET_HIGH", "#define " + preset, StringComparison.Ordinal) + "\n#line 1 \"third_party/smaa/SMAA.hlsl\"\n" + Algorithm.Value + "\n" + entries;
         var flags = ShaderFlags.EnableStrictness | ShaderFlags.IeeeStrictness;
         var vertex = D3D12FxcShaderCache.Compile(source, "VS" + pass, "smaa-wrapper.hlsl", "vs_5_1", flags);
         var pixel = D3D12FxcShaderCache.Compile(source, "PS" + pass, "smaa-wrapper.hlsl", "ps_5_1", flags);
@@ -205,77 +209,14 @@ internal sealed class D3D12SmaaPass(D3D12GpuRuntime runtime, D3D12GpuCache cache
         return data;
     }
 
-    private const string Prefix = """
-        cbuffer SmaaConstants : register(b0) { float4 SmaaMetrics; };
-        #define SMAA_RT_METRICS SmaaMetrics
-        #define SMAA_HLSL_4
-        #define SMAA_PRESET_HIGH
-        #define SMAA_REPROJECTION 0
-        #define SMAA_PREDICATION 0
-
-        """;
+    private static readonly string Prefix = D3D12EmbeddedShaders.ReadWithLineDirective("SmaaPrefix.hlsl");
 
     // Optional coverage adaptation of upstream SMAA's luma threshold/local-contrast stage.
     // The original MIT header and LUTs remain unmodified; see third_party/smaa/LICENSE.txt.
     // Use the maximum luma/alpha difference so a black silhouette on transparent black is detectable.
     // All four premultiplied channels then share the unchanged neighborhood weights.
-    private const string CoverageEdges="""
-        float2 SmaaLumaAlpha(float2 uv) {
-            float4 color=SMAASamplePoint(SmaaColor,uv);
-            return float2(dot(color.rgb,float3(.2126,.7152,.0722)),color.a);
-        }
-        float SmaaCoverageDelta(float2 a,float2 b) { float2 d=abs(a-b); return max(d.x,d.y); }
-        float2 SmaaCoverageEdges(float2 uv,float4 offset[3]) {
-            float2 current=SmaaLumaAlpha(uv);
-            float2 left=SmaaLumaAlpha(offset[0].xy),top=SmaaLumaAlpha(offset[0].zw);
-            float4 delta;
-            delta.xy=float2(SmaaCoverageDelta(current,left),SmaaCoverageDelta(current,top));
-            float2 edges=step(float2(SMAA_THRESHOLD,SMAA_THRESHOLD),delta.xy);
-            if(dot(edges,float2(1,1))==0)discard;
-            delta.zw=float2(SmaaCoverageDelta(current,SmaaLumaAlpha(offset[1].xy)),
-                SmaaCoverageDelta(current,SmaaLumaAlpha(offset[1].zw)));
-            float2 maxDelta=max(delta.xy,delta.zw);
-            delta.zw=float2(SmaaCoverageDelta(left,SmaaLumaAlpha(offset[2].xy)),
-                SmaaCoverageDelta(top,SmaaLumaAlpha(offset[2].zw)));
-            maxDelta=max(maxDelta,delta.zw);
-            float finalDelta=max(maxDelta.x,maxDelta.y);
-            return edges*step(finalDelta,SMAA_LOCAL_CONTRAST_ADAPTATION_FACTOR*delta.xy);
-        }
-        """;
+    private static readonly string CoverageEdges = D3D12EmbeddedShaders.ReadWithLineDirective("SmaaCoverageEdges.hlsl");
 
     // Entry wrappers only. The included algorithm and lookup headers are unmodified upstream files.
-    private const string Entries = """
-
-        Texture2D SmaaColor : register(t0);
-        Texture2D SmaaEdges : register(t1);
-        Texture2D SmaaArea : register(t2);
-        Texture2D SmaaSearch : register(t3);
-        Texture2D SmaaWeights : register(t4);
-        struct EdgeVertex { float4 position : SV_Position; float2 uv : TEXCOORD0; float4 offset[3] : TEXCOORD1; };
-        struct WeightVertex { float4 position : SV_Position; float2 uv : TEXCOORD0; float2 pixel : TEXCOORD1; float4 offset[3] : TEXCOORD2; };
-        struct NeighborhoodVertex { float4 position : SV_Position; float2 uv : TEXCOORD0; float4 offset : TEXCOORD1; };
-        float2 TriangleUv(uint id) { return float2((id << 1) & 2, id & 2); }
-        float4 TrianglePosition(float2 uv) { return float4(uv * float2(2, -2) + float2(-1, 1), 0, 1); }
-        EdgeVertex VSEdges(uint id : SV_VertexID) {
-            EdgeVertex o; o.uv = TriangleUv(id); o.position = TrianglePosition(o.uv);
-            SMAAEdgeDetectionVS(o.uv, o.offset); return o;
-        }
-        float4 PSEdges(EdgeVertex i) : SV_Target {
-            return float4(SMAALumaEdgeDetectionPS(i.uv, i.offset, SmaaColor), 0, 0);
-        }
-        WeightVertex VSWeights(uint id : SV_VertexID) {
-            WeightVertex o; o.uv = TriangleUv(id); o.position = TrianglePosition(o.uv);
-            SMAABlendingWeightCalculationVS(o.uv, o.pixel, o.offset); return o;
-        }
-        float4 PSWeights(WeightVertex i) : SV_Target {
-            return SMAABlendingWeightCalculationPS(i.uv, i.pixel, i.offset, SmaaEdges, SmaaArea, SmaaSearch, float4(0, 0, 0, 0));
-        }
-        NeighborhoodVertex VSNeighborhood(uint id : SV_VertexID) {
-            NeighborhoodVertex o; o.uv = TriangleUv(id); o.position = TrianglePosition(o.uv);
-            SMAANeighborhoodBlendingVS(o.uv, o.offset); return o;
-        }
-        float4 PSNeighborhood(NeighborhoodVertex i) : SV_Target {
-            return SMAANeighborhoodBlendingPS(i.uv, i.offset, SmaaColor, SmaaWeights);
-        }
-        """;
+    private static readonly string Entries = D3D12EmbeddedShaders.ReadWithLineDirective("SmaaEntries.hlsl");
 }

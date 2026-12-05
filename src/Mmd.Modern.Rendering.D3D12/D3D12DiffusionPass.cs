@@ -121,81 +121,10 @@ internal sealed class D3D12DiffusionPass(D3D12GpuRuntime runtime, D3D12GpuCache 
         shaders = compiled; runtime.ShaderCompilations += 3; return compiled;
     }
 
+    // Independent implementation of the audited 15-tap math, not an FX/MME interpreter.
+    internal static readonly string Source = D3D12EmbeddedShaders.ReadWithLineDirective("Diffusion.hlsl");
+
     // MDA compositable-alpha policy: normalize blur energy by covered samples,
     // retain exactly the center coverage, and never generate an exterior halo.
-    internal const string AlphaSource = Source + """
-
-        float3 StraightDisplay(float4 premultiplied) {
-            return premultiplied.a > 0 ? saturate(premultiplied.rgb / premultiplied.a) : 0;
-        }
-        float4 PSHorizontalAlpha(float4 position : SV_Position) : SV_Target {
-            float2 uv = position.xy / Parameters.xy;
-            float stepX = Parameters.w * Parameters.y / Parameters.x;
-            float4 sum = 0; float total = 0;
-            [unroll] for (int i = -7; i <= 7; i++) {
-                float w = Weight(i);
-                float4 sampled = Original.SampleLevel(LinearClamp, uv + float2(i * stepX, 0), 0);
-                float3 straight = StraightDisplay(sampled);
-                sum += float4(sampled.a * straight * straight, sampled.a) * w;
-                total += w;
-            }
-            return sum / total;
-        }
-        float4 PSCompositeAlpha(float4 position : SV_Position) : SV_Target {
-            float4 center = Original.Load(int3(int2(position.xy), 0));
-            if (center.a <= 0) return 0;
-            float2 uv = position.xy / Parameters.xy;
-            float4 sum = 0;
-            [unroll] for (int i = -7; i <= 7; i++)
-                sum += Horizontal.SampleLevel(LinearClamp, uv + float2(0, i * Parameters.w), 0) * Weight(i);
-            float3 original = StraightDisplay(center);
-            float3 squared = original * original;
-            float3 blurred = sum.a > 0 ? sum.rgb / sum.a : squared;
-            float3 screen = blurred + squared - blurred * squared;
-            if (dot(squared, float3(.29, .59, .12)) > dot(screen, float3(.29, .59, .12))) screen = squared;
-            return float4(lerp(original, screen, Parameters.z) * center.a, center.a);
-        }
-        """;
-
-    // Independent implementation of the audited 15-tap math, not an FX/MME interpreter.
-    internal const string Source = """
-        cbuffer DiffusionConstants : register(b0) { float4 Parameters; };
-        Texture2D<float4> Original : register(t0);
-        Texture2D<float4> Horizontal : register(t1);
-        SamplerState LinearClamp : register(s0);
-        float4 VSMain(uint id : SV_VertexID) : SV_Position {
-            float2 uv = float2((id << 1) & 2, id & 2);
-            return float4(uv * float2(2, -2) + float2(-1, 1), 0, 1);
-        }
-        float Weight(int tap) {
-            float x = (float)tap / 3.5;
-            return exp(-.5 * x * x);
-        }
-        float4 PSHorizontal(float4 position : SV_Position) : SV_Target {
-            float2 uv = position.xy / Parameters.xy;
-            float stepX = Parameters.w * Parameters.y / Parameters.x;
-            float3 sum = 0; float total = 0;
-            [unroll] for (int i = -7; i <= 7; i++) {
-                float w = Weight(i);
-                float3 sampled = Original.SampleLevel(LinearClamp, uv + float2(i * stepX, 0), 0).rgb;
-                sum += sampled * sampled * w; total += w;
-            }
-            return float4(sum / total, 1);
-        }
-        float4 PSComposite(float4 position : SV_Position) : SV_Target {
-            float2 uv = position.xy / Parameters.xy;
-            float3 sum = 0; float total = 0;
-            [unroll] for (int i = -7; i <= 7; i++) {
-                float w = Weight(i);
-                sum += Horizontal.SampleLevel(LinearClamp, uv + float2(0, i * Parameters.w), 0).rgb * w;
-                total += w;
-            }
-            float3 original = Original.SampleLevel(LinearClamp, uv, 0).rgb;
-            float3 squared = original * original;
-            float3 blurred = sum / total;
-            float3 screen = blurred + squared - blurred * squared;
-            if (dot(squared, float3(.29, .59, .12)) > dot(screen, float3(.29, .59, .12))) screen = squared;
-            return float4(lerp(original, screen, Parameters.z), 1);
-        }
-        """;
+    internal static readonly string AlphaSource = Source + "\n" + D3D12EmbeddedShaders.ReadWithLineDirective("DiffusionAlpha.hlsl");
 }

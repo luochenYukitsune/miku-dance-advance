@@ -115,7 +115,7 @@ public sealed class RayGiToonPaletteTests
     [Fact]
     public void OffShaderSourceIsTheAcceptedUnmodifiedContract()
     {
-        var source=(string)typeof(OriginalFrameShaders).GetField("Source",BindingFlags.Static|BindingFlags.NonPublic)!.GetRawConstantValue()!;
+        var source=(string)typeof(OriginalFrameShaders).GetField("Source",BindingFlags.Static|BindingFlags.NonPublic)!.GetValue(null)!;
         // Runtime C# raw string has its indentation removed. The source-file literal, including
         // its outer newline/indentation, separately retains historical hash 5027460e... .
         Assert.Equal("afd46ca86380b2e4033737ec0f91cad29ed61eed7da58994a178a07f6b45dd37",

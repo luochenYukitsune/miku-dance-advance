@@ -204,32 +204,7 @@ internal sealed class D3D12SpatialAccumulationPass(D3D12GpuRuntime runtime, D3D1
         }
     }
 
-    private const string ComputeSource = """
-        cbuffer SpatialConstants : register(b0) { uint Width; uint Height; uint SampleIndex; uint Samples; };
-        Texture2D<float4> SampleColor : register(t0);
-        RWStructuredBuffer<float4> Accumulation : register(u0);
-        [numthreads(8, 8, 1)]
-        void CSAccumulate(uint3 id : SV_DispatchThreadID) {
-            if (id.x >= Width || id.y >= Height) return;
-            uint index = id.y * Width + id.x;
-            float4 contribution = SampleColor.Load(int3(id.xy, 0)) / float(Samples);
-            // Every element is overwritten on sample zero; no clear or uninitialized UAV read is needed.
-            if (SampleIndex == 0) Accumulation[index] = contribution;
-            else Accumulation[index] = Accumulation[index] + contribution;
-        }
-        """;
+    private static readonly string ComputeSource = D3D12EmbeddedShaders.ReadWithLineDirective("SpatialAccumulation.hlsl");
 
-    private const string ResolveSource = """
-        cbuffer SpatialConstants : register(b0) { uint Width; uint Height; uint SampleIndex; uint Samples; };
-        StructuredBuffer<float4> Accumulation : register(t0);
-        float4 VSResolve(uint id : SV_VertexID) : SV_Position {
-            float2 uv = float2((id << 1) & 2, id & 2);
-            return float4(uv * float2(2, -2) + float2(-1, 1), 0, 1);
-        }
-        float4 PSResolve(float4 position : SV_Position) : SV_Target {
-            // Root SRVs have no descriptor bounds. Clamp helper lanes even if FXC flattens branches.
-            uint2 pixel = min(uint2(position.xy), uint2(Width - 1, Height - 1));
-            return Accumulation[pixel.y * Width + pixel.x];
-        }
-        """;
+    private static readonly string ResolveSource = D3D12EmbeddedShaders.ReadWithLineDirective("SpatialResolve.hlsl");
 }

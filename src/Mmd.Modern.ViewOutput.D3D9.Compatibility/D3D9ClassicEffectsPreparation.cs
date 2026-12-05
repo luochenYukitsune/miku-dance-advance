@@ -90,10 +90,8 @@ public sealed partial class D3D9ClassicEffectsPreparation
             if (options.OptionalExtensions.Keys.Any(key => key.Equals(D3D9EffectResourceTree.ExtensionName, StringComparison.OrdinalIgnoreCase)) ||
                 options.AdditionalResources.Keys.Any(key => key.StartsWith(TreeResourcePrefix, StringComparison.OrdinalIgnoreCase)))
                 throw new ArgumentException("Caller options already supply an effect tree for an empty effect project.", nameof(options));
-            var old = options.ContentSelection!;
-            var selection = new PmaContentSelection(old.ExcludedExtensionNames.Append(D3D9EffectResourceTree.ExtensionName),
-                old.ExcludedResourcePrefixes.Append(TreeResourcePrefix), old.RetainNativeLighting,
-                old.RetainModelPurposes, old.RetainRenderingStyles);
+            var selection = options.ContentSelection!.WithAdditionalExclusions(
+                [D3D9EffectResourceTree.ExtensionName], [TreeResourcePrefix]);
             options = options with { ContentSelection = selection,
                 ValidationOptions = options.ValidationOptions with { ContentSelection = selection } };
         }
