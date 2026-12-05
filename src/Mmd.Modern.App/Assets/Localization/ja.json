@@ -1098,6 +1098,8 @@
   "Mda.Text.Update.Install": "インストールして終了",
   "Mda.Text.Update.InstallLater": "後で",
   "Mda.Text.Update.Downloading": "アップデートをダウンロード中… {0}% ({1} / {2} MB)",
+  "Mda.Text.Update.SelectingMirror": "最速のアップデートミラーを選択中…",
+  "Mda.Text.Update.DownloadingFrom": "{3} 経由でアップデートをダウンロード中… {0}% ({1} / {2} MB)",
   "Mda.Text.Preferences.AutoCheckUpdates": "自動アップデート",
   "Mda.Text.Preferences.AutoCheckUpdatesLabel": "起動時に更新を自動確認する（接続できない場合はミラーを自動利用）",
   "Mda.Text.Preferences.AutoCheckUpdatesHint": "起動時に GitHub Release を軽量確認します。確認なしで自動インストールされることはありません。",
