@@ -36,7 +36,7 @@ MDA 面向 Windows x64 平台开发，托管部分使用 C# / .NET 10 与 Avalon
 ./scripts/dotnet.ps1 -DotNetArguments @('build','Mmd.Modern.slnx','-c','Release','--no-restore')
 ```
 
-首次 `restore` 需要联网访问 NuGet。`scripts/dotnet.ps1` 会把包缓存、临时目录和编译输出统一放在仓库上一级的 `../.dev-cache/modern-dotnet/` 下，主程序输出路径为 `../.dev-cache/modern-dotnet/bin/Mmd.Modern.App/Release/net10.0/`。构建或自包含发布 `Mmd.Modern.App` 时，会自动编译四套官方随附画风插件并暂存到输出目录的 `plugins/<plugin-id>/`（仅含 `mda-plugin.json`、插件 `.dll` 与 `.deps.json`，不附带重复的 `Mmd.Modern.Plugins.Contracts.dll`）。
+首次 `restore` 需要联网访问 NuGet。`scripts/dotnet.ps1` 会把包缓存、临时目录和编译输出统一放在仓库上一级的 `../.dev-cache/modern-dotnet/` 下，主程序输出路径为 `../.dev-cache/modern-dotnet/bin/Mmd.Modern.App/Release/net10.0/`。构建或自包含发布 `Mmd.Modern.App` 时，会自动编译三套官方随附画风插件并暂存到输出目录的 `plugins/<plugin-id>/`（仅含 `mda-plugin.json`、插件 `.dll` 与 `.deps.json`，不附带重复的 `Mmd.Modern.Plugins.Contracts.dll`）。
 
 三个官方 API 2 示例插件可单独发布打包：
 
@@ -64,7 +64,7 @@ python scripts/check-localization.py
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/update-source-index.ps1
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/update-source-index.ps1 -Check
 
-# 验证随附 4 套 API 2 官方画风插件在自包含发布目录中的装载情况
+# 验证随附 3 套 API 2 官方画风插件在自包含发布目录中的装载情况
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/verify-bundled-plugins.ps1
 ```
 

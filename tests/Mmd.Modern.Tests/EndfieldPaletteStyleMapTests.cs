@@ -35,7 +35,7 @@ public sealed class EndfieldPaletteStyleMapTests
         Assert.False(T8dTestHelpers.ValidateEndfield([ParentMatcap(couple: false), Palette.ToBinding()]).IsValid);
         Assert.Throws<ArgumentException>(() => Map(ParentMatcap(couple: false, palette: Palette), frame: frame, validate: true));
         Assert.Throws<NotSupportedException>(() => new D3D12SurfaceStyleMap(["mmd"], [map.CharacterMaterials[0]], TestStylePlugins.AllPresetCatalog).Validate(frame));
-        foreach (var family in new[] { "genshin", "star-rail", "wuthering-waves" })
+        foreach (var family in new[] { "star-rail", "wuthering-waves" })
         {
             var wrong = Map(ParentMatcap(palette: Palette), family, frame);
             Assert.NotEqual("matcap-palette", wrong.CharacterMaterials[0].PluginDraw?.ShaderModuleId);

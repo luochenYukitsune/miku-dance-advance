@@ -24,7 +24,6 @@ public sealed class D3D12EyeMaterialTests
         var styles = new[]
         {
             T8cTestHelpers.MmdStyleId,
-            T8cTestHelpers.GenshinStyleId,
             T8cTestHelpers.StarRailStyleId,
             T8cTestHelpers.WutheringStyleId,
             T8cTestHelpers.EndfieldStyleId,
@@ -61,7 +60,7 @@ public sealed class D3D12EyeMaterialTests
         var id = Guid.NewGuid();
         foreach (string styleId in T8cTestHelpers.ModernStyleIds)
         {
-            var faceSdf = T8cTestHelpers.FaceSdfBinding(styleId, 0, secondaryTextureSlot: styleId is T8cTestHelpers.GenshinStyleId or T8cTestHelpers.EndfieldStyleId ? 0 : -1,
+            var faceSdf = T8cTestHelpers.FaceSdfBinding(styleId, 0, secondaryTextureSlot: styleId is T8cTestHelpers.EndfieldStyleId ? 0 : -1,
                 forward: -Vector3.UnitZ, right: Vector3.UnitX);
             var validation = T8cTestHelpers.ValidateMaterialBinding(styleId, faceSdf, D3D12CharacterMaterialRole.Eye);
             Assert.False(validation.IsValid);
@@ -73,7 +72,6 @@ public sealed class D3D12EyeMaterialTests
     }
 
     [Theory]
-    [InlineData(T8cTestHelpers.GenshinStyleId)]
     [InlineData(T8cTestHelpers.StarRailStyleId)]
     [InlineData(T8cTestHelpers.WutheringStyleId)]
     [InlineData(T8cTestHelpers.EndfieldStyleId)]
@@ -95,6 +93,36 @@ public sealed class D3D12EyeMaterialTests
             Map(family, new(D3D12CharacterMaterialRole.Eye, EyeGeometricShadowStrength: -0f))));
         Assert.True(D3D12SurfaceStyleMap.Equivalent(null, Map(T8cTestHelpers.MmdStyleId,
             new(D3D12CharacterMaterialRole.Eye, EyeGeometricShadowStrength: 0))));
+    }
+
+    [Fact]
+    public void EquivalentDistinguishesStylizedBodyFromHairWhileKeepingUnstylizedEyeAndFaceEqual()
+    {
+        var stylized = new D3D12StylizedShading(
+            ShadowStrength: 1f, ShadowValue: .8f, ShadowHue: .5f, ShadowTint: Vector3.One, FaceFlatten: 0f,
+            WarmColor: Vector3.One, WarmStrength: 0f, RimEdge: .2f, RimStrength: .38f,
+            Saturation: 1.02f, Contrast: 0f, Brightness: 1.28f);
+        var stylizedBody = Map(T8cTestHelpers.EndfieldStyleId,
+            new(D3D12CharacterMaterialRole.Body, StylizedShading: stylized));
+        var stylizedHair = Map(T8cTestHelpers.EndfieldStyleId,
+            new(D3D12CharacterMaterialRole.Hair, StylizedShading: stylized));
+        Assert.False(D3D12SurfaceStyleMap.Equivalent(stylizedBody, stylizedHair));
+
+        var stylizedRoleBody = new D3D12SurfaceStyleMap([T8cTestHelpers.EndfieldStyleId], null, TestStylePlugins.AllPresetCatalog)
+        {
+            StylizedRoles = [D3D12CharacterMaterialRole.Body]
+        };
+        var stylizedRoleHair = new D3D12SurfaceStyleMap([T8cTestHelpers.EndfieldStyleId], null, TestStylePlugins.AllPresetCatalog)
+        {
+            StylizedRoles = [D3D12CharacterMaterialRole.Hair]
+        };
+        Assert.False(D3D12SurfaceStyleMap.Equivalent(stylizedRoleBody, stylizedRoleHair));
+
+        var unstylizedEye = Map(T8cTestHelpers.EndfieldStyleId,
+            new(D3D12CharacterMaterialRole.Eye));
+        var unstylizedFace = Map(T8cTestHelpers.EndfieldStyleId,
+            new(D3D12CharacterMaterialRole.Face, 1, .2f));
+        Assert.True(D3D12SurfaceStyleMap.Equivalent(unstylizedEye, unstylizedFace));
     }
 
     [Fact]

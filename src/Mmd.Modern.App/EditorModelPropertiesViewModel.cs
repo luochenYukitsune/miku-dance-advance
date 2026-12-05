@@ -278,15 +278,27 @@ public sealed class EditorModelPropertiesViewModel : INotifyPropertyChanged
         var rows = Materials.Select(item => item.Build()).Where(row => row is not null).Cast<D3D12MaterialBindingProfileRow>().ToArray();
         var outlines = Materials.Select(item => item.BuildOutline()).OfType<D3D12MaterialBindingProfileOutline>().ToArray();
         bool effectiveGuess = profile?.GuessMaterialRoles ?? workspace.GuessMaterialRoles;
-        if (rows.Length == 0 && outlines.Length == 0 && effectiveGuess && profile?.PipelineId is null
+        string? nextPipelineId = ResolveNextProfilePipelineId(rows);
+        if (rows.Length == 0 && outlines.Length == 0 && effectiveGuess && nextPipelineId is null
             && (profile is null || profile.Materials.Count > 0 || profile.OutlineWidths.Count > 0)) return null;
         if (profile is not null && profile.Materials.OrderBy(row => row.LocalMaterialIndex).SequenceEqual(rows)
             && profile.OutlineWidths.OrderBy(row => row.LocalMaterialIndex).SequenceEqual(outlines)
-            && profile.GuessMaterialRoles == effectiveGuess) return profile;
+            && profile.GuessMaterialRoles == effectiveGuess
+            && string.Equals(profile.PipelineId, nextPipelineId, StringComparison.Ordinal)) return profile;
         var result = new D3D12MaterialBindingProfile("custom-" + Guid.NewGuid().ToString("N"), SafeProfileName(), layout.Fingerprint,
-            rows, layout.Version, outlineWidths: outlines, pipelineId: profile?.PipelineId, guessMaterialRoles: effectiveGuess);
+            rows, layout.Version, outlineWidths: outlines, pipelineId: nextPipelineId, guessMaterialRoles: effectiveGuess);
         _ = D3D12MaterialBindingProfileResolver.Resolve(result, source.Source, source.Id, EffectiveValidationPipelineId(), workspace.StyleCatalog);
         return result;
+    }
+
+    private string? ResolveNextProfilePipelineId(D3D12MaterialBindingProfileRow[] rows)
+    {
+        if (profile?.PipelineId is not { } existingPipeline)
+            return null;
+        if (workspace.StyleCatalog.FindStyle(existingPipeline) is null
+            && !rows.Any(row => row.PluginBindings.Any(binding => string.Equals(binding.StyleId, existingPipeline, StringComparison.Ordinal))))
+            return null;
+        return existingPipeline;
     }
 
     private string EffectiveValidationPipelineId()
@@ -433,6 +445,7 @@ public sealed class EditorMaterialPropertiesItem : INotifyPropertyChanged
     private int roleIndex, modeIndex, pipelineIndex;
     private EditorSourceChoice? primaryTexture, secondaryTexture;
     private readonly Dictionary<(string StyleId, string ModeId), StyleBoneAxisBinding> sampledBases = [];
+    private (string StyleId, string ModeId)? pendingLegacyDynamicSelection;
     private bool legacyModeEdited, showIncompatibleModes, roleEdited;
     private bool refreshingLocalization, rebuildingDynamicModes;
     private decimal? faceNormal, faceShadow, eyeShadow;
@@ -511,15 +524,7 @@ public sealed class EditorMaterialPropertiesItem : INotifyPropertyChanged
         if (faceBinding?.BoneBinding is { Mode: StyleBoneTrackingMode.SelectedBone, BoneName: { } boneName } && !string.IsNullOrEmpty(boneName))
             SelectedBone = bones.FirstOrDefault(bone => string.Equals(bone.EffectiveName, boneName, StringComparison.Ordinal));
 
-        if (!string.IsNullOrWhiteSpace(this.effectiveStyleId) && this.styleCatalog.FindStyle(this.effectiveStyleId) is { } activeStyle)
-        {
-            foreach (var mode in activeStyle.MaterialModes)
-            {
-                if (IsCoveredByBuiltInModeRows(activeStyle.StyleId, mode.ModeId))
-                    continue;
-                legacyDynamicModes.Add(new(activeStyle.StyleId, activeStyle, mode));
-            }
-        }
+        RebuildLegacyDynamicModes();
 
         int first = ExtractTextureOrdinal(primaryBinding, this.styleCatalog, slotIndex: 0);
         int second = ExtractTextureOrdinal(primaryBinding, this.styleCatalog, slotIndex: 1);
@@ -629,8 +634,12 @@ public sealed class EditorMaterialPropertiesItem : INotifyPropertyChanged
             if (refreshingLocalization) return;
             modeIndex = value;
             legacyModeEdited = value > 0;
+            pendingLegacyDynamicSelection = value >= 5 && GetDynamicMode(value) is { } selectedDynamic
+                ? (selectedDynamic.StyleId, selectedDynamic.Mode.ModeId)
+                : null;
             Changed(nameof(FixedBasisSummary));
             RefreshPmxDefaults();
+            ValidateLive();
             Changed();
             Changed(nameof(NeedsPrimary));
             Changed(nameof(NeedsSecondary));
@@ -651,6 +660,7 @@ public sealed class EditorMaterialPropertiesItem : INotifyPropertyChanged
             pipelineIndex = value;
             Changed(nameof(FixedBasisSummary));
             RefreshPmxDefaults();
+            ValidateLive();
             Changed();
             Changed(nameof(NeedsSecondary));
             Changed(nameof(PrimaryLabel));
@@ -741,10 +751,8 @@ public sealed class EditorMaterialPropertiesItem : INotifyPropertyChanged
             var (style, mode) = ModeIndex switch
             {
                 2 => (SelectedPipelineEntry()?.StyleId, "face-sdf"),
-                3 => ("genshin", "hair"),
-                4 => ("genshin", "hair-atlas"),
-                5 => (SelectedPipelineEntry()?.StyleId, "hair"),
-                6 => ("endfield", "hair"),
+                3 => (SelectedPipelineEntry()?.StyleId, "hair"),
+                4 => ("endfield", "hair"),
                 _ => (GetDynamicMode(ModeIndex)?.StyleId, GetDynamicMode(ModeIndex)?.Mode.ModeId)
             };
             if (style == effectiveStyleId && mode is not null) yield return mode;
@@ -762,10 +770,60 @@ public sealed class EditorMaterialPropertiesItem : INotifyPropertyChanged
         if (string.Equals(effectiveStyleId, styleId, StringComparison.Ordinal))
             return;
         effectiveStyleId = styleId;
+        bool pipelineChanged = false;
+        if (SelectedPipelineEntry() is { Definition: null } && styleCatalog.FindStyle(styleId) is not null)
+        {
+            int activePipelineIndex = pipelineEntries.FindIndex(entry => string.Equals(entry.StyleId, styleId, StringComparison.Ordinal));
+            if (activePipelineIndex >= 0 && pipelineIndex != activePipelineIndex)
+            {
+                pipelineIndex = activePipelineIndex;
+                pipelineChanged = true;
+            }
+        }
+        if (legacyModeEdited && modeIndex >= 5 && GetDynamicMode(modeIndex) is { } currentDynamic)
+            pendingLegacyDynamicSelection = (currentDynamic.StyleId, currentDynamic.Mode.ModeId);
+        RebuildLegacyDynamicModes();
+        bool modeReset = false;
+        if (pendingLegacyDynamicSelection is { } pending
+            && string.Equals(pending.StyleId, effectiveStyleId, StringComparison.Ordinal))
+        {
+            int restoredIdx = legacyDynamicModes.FindIndex(entry =>
+                string.Equals(entry.Mode.ModeId, pending.ModeId, StringComparison.Ordinal));
+            if (restoredIdx >= 0)
+            {
+                int nextModeIndex = 5 + restoredIdx;
+                modeReset = modeIndex != nextModeIndex || !legacyModeEdited;
+                modeIndex = nextModeIndex;
+                legacyModeEdited = true;
+            }
+            else if (modeIndex >= 5)
+            {
+                modeIndex = 0;
+                legacyModeEdited = false;
+                modeReset = true;
+            }
+        }
+        else if (modeIndex >= 5)
+        {
+            modeIndex = 0;
+            legacyModeEdited = false;
+            modeReset = true;
+        }
         Changed(nameof(FixedBasisSummary));
         RebuildDynamicModes();
         RefreshPmxDefaults();
         ValidateLive();
+        if (pipelineChanged)
+            Changed(nameof(PipelineIndex));
+        if (modeReset)
+            Changed(nameof(ModeIndex));
+        Changed(nameof(ModeChoices));
+        Changed(nameof(NeedsPrimary));
+        Changed(nameof(NeedsSecondary));
+        Changed(nameof(NeedsPipeline));
+        Changed(nameof(IsFace));
+        Changed(nameof(PrimaryLabel));
+        Changed(nameof(SecondaryLabel));
         Changed(nameof(EffectiveStyleDisplayName));
         Changed(nameof(HasActiveStylePlugin));
         Changed(nameof(ExistingMapping));
@@ -784,12 +842,12 @@ public sealed class EditorMaterialPropertiesItem : INotifyPropertyChanged
         return OutlinePercent == 100 ? null : new(LocalMaterialIndex, (float)(OutlinePercent.Value / 100m));
     }
 
-    public bool NeedsPrimary => ModeIndex is >= 2 and <= 6 || (GetDynamicMode(ModeIndex) is { } extra && extra.Mode.TextureInputs.Count >= 1);
+    public bool NeedsPrimary => ModeIndex is >= 2 and <= 4 || (GetDynamicMode(ModeIndex) is { } extra && extra.Mode.TextureInputs.Count >= 1);
     public bool NeedsSecondary
     {
         get
         {
-            if (ModeIndex is 4 or 5) return true;
+            if (ModeIndex == 3) return true;
             if (ModeIndex == 2)
             {
                 var entry = SelectedPipelineEntry();
@@ -802,7 +860,7 @@ public sealed class EditorMaterialPropertiesItem : INotifyPropertyChanged
             return GetDynamicMode(ModeIndex) is { } extra && extra.Mode.TextureInputs.Count >= 2;
         }
     }
-    public bool NeedsPipeline => ModeIndex is 2 or 5;
+    public bool NeedsPipeline => ModeIndex is 2 or 3;
     public bool IsFace => ModeIndex == 2 || (GetDynamicMode(ModeIndex)?.Mode.SupportsBoneTracking == true);
 
     public string PrimaryLabel
@@ -814,9 +872,8 @@ public sealed class EditorMaterialPropertiesItem : INotifyPropertyChanged
             return Text(ModeIndex switch
             {
                 2 => "FaceSDF 主图",
-                3 or 4 => "光照控制图（LightMap）",
-                5 => "头发高光图",
-                6 => "径向头发图",
+                3 => "头发高光图",
+                4 => "径向头发图",
                 _ => "主图"
             });
         }
@@ -831,8 +888,7 @@ public sealed class EditorMaterialPropertiesItem : INotifyPropertyChanged
             return Text(ModeIndex switch
             {
                 2 => "FaceSDF 副图",
-                4 => "明暗渐变图／图集",
-                5 => "头发阴影图",
+                3 => "头发阴影图",
                 _ => "副图"
             });
         }
@@ -891,8 +947,15 @@ public sealed class EditorMaterialPropertiesItem : INotifyPropertyChanged
 
     public D3D12MaterialBindingProfileRow? Build()
     {
-        if (RoleIndex == 0) return null;
-        int maxMode = 6 + legacyDynamicModes.Count;
+        if (legacyModeEdited && ModeIndex == 4 && styleCatalog.FindStyle("endfield") is null)
+            throw Error("Mda.Text.ModelProps.PluginStyleUnavailableError", "endfield");
+        if (RoleIndex == 0)
+        {
+            if (legacyModeEdited && ModeIndex > 1)
+                throw Error("{0}：请选择有效材质角色与数据类型。", Label);
+            return null;
+        }
+        int maxMode = 4 + legacyDynamicModes.Count;
         if (RoleIndex is < 1 or > 4 || ModeIndex < 0 || ModeIndex > maxMode)
             throw Error("{0}：请选择有效材质角色与数据类型。", Label);
         var role = (D3D12CharacterMaterialRole)(RoleIndex - 1);
@@ -927,15 +990,9 @@ public sealed class EditorMaterialPropertiesItem : INotifyPropertyChanged
                 var binding = ModeIndex switch
                 {
                     2 => BuildFaceSdfBinding(CaptureSlot),
-                    3 => BuildRequiredStyleBinding("genshin", "hair", new() { ["texture"] = CaptureSlot(PrimaryTexture, "光照控制图（LightMap）") }),
-                    4 => BuildRequiredStyleBinding("genshin", "hair-atlas", new()
-                    {
-                        ["lightmap"] = CaptureSlot(PrimaryTexture, "光照控制图（LightMap）"),
-                        ["atlas"] = CaptureSlot(SecondaryTexture, "明暗渐变图／图集")
-                    }),
-                    5 => BuildHighlightShadowHairBinding(CaptureSlot),
-                    6 => BuildRequiredStyleBinding("endfield", "hair", new() { ["texture"] = CaptureSlot(PrimaryTexture, "径向头发图") }),
-                    _ => BuildDynamicModeBinding(GetDynamicMode(ModeIndex)!, CaptureSlot)
+                    3 => BuildHighlightShadowHairBinding(CaptureSlot),
+                    4 => BuildEndfieldRadialHairBinding(CaptureSlot),
+                    _ => BuildDynamicModeBinding(GetDynamicMode(ModeIndex)!, CaptureSlot, CaptureOrdinal)
                 };
                 nextBindings = [binding];
                 resultGuards = nextGuards.Values.ToArray();
@@ -1006,6 +1063,22 @@ public sealed class EditorMaterialPropertiesItem : INotifyPropertyChanged
         var candidate = new D3D12PmxMaterialTreatment(sat, transition, contrast, gamma, hairStrength, hairWidth);
         candidate.Validate();
         return candidate;
+    }
+
+    private void RebuildLegacyDynamicModes()
+    {
+        legacyDynamicModes.Clear();
+        if (!string.IsNullOrWhiteSpace(effectiveStyleId) && styleCatalog.FindStyle(effectiveStyleId) is { } activeStyle)
+        {
+            foreach (var mode in activeStyle.MaterialModes)
+            {
+                if (IsCoveredByBuiltInModeRows(activeStyle.StyleId, mode.ModeId))
+                    continue;
+                if (mode.TextureInputs.Skip(2).Any(static input => input.Required))
+                    continue;
+                legacyDynamicModes.Add(new(activeStyle.StyleId, activeStyle, mode));
+            }
+        }
     }
 
     private void RebuildDynamicModes()
@@ -1104,6 +1177,7 @@ public sealed class EditorMaterialPropertiesItem : INotifyPropertyChanged
     private void OnDynamicModeChanged(EditorStyleModeItem mode)
     {
         if (rebuildingDynamicModes) return;
+        pendingLegacyDynamicSelection = null;
         editedModes[(mode.StyleId, mode.ModeId)] = mode;
         if (mode.SupportsBoneTracking && FixedBasisTarget == (mode.StyleId, mode.ModeId)) Changed(nameof(FixedBasisSummary));
         RefreshPmxDefaults();
@@ -1116,7 +1190,17 @@ public sealed class EditorMaterialPropertiesItem : INotifyPropertyChanged
     private void ValidateLive()
     {
         string nextMessage = "";
-        if (IsMapped && styleCatalog.FindStyle(effectiveStyleId) is { } activeStyle)
+        if (legacyModeEdited && ModeIndex == 4 && styleCatalog.FindStyle("endfield") is null)
+        {
+            nextMessage = Format("Mda.Text.ModelProps.ValidationFailedBanner",
+                Format("Mda.Text.ModelProps.PluginStyleUnavailableError", "endfield"));
+        }
+        else if (legacyModeEdited && ModeIndex is 2 or 3 && SelectedPipelineEntry() is { Definition: null } missingEntry)
+        {
+            nextMessage = Format("Mda.Text.ModelProps.ValidationFailedBanner",
+                Format("Mda.Text.ModelProps.PluginStyleUnavailableError", missingEntry.StyleId));
+        }
+        else if (IsMapped && styleCatalog.FindStyle(effectiveStyleId) is { } activeStyle && (!legacyModeEdited || ModeIndex == 0))
         {
             var contractRole = D3D12StylePluginAdapter.ToContractRole((D3D12CharacterMaterialRole)(RoleIndex - 1));
             var enabledDrafts = dynamicModes
@@ -1188,15 +1272,23 @@ public sealed class EditorMaterialPropertiesItem : INotifyPropertyChanged
         return BuildBindingFromDescriptor(style, mode, slots, null, FindPreviousBinding(style.StyleId, mode));
     }
 
-    private StyleMaterialBindingData BuildRequiredStyleBinding(string styleId, string modeId, Dictionary<string, int> slots)
+    private StyleMaterialBindingData BuildEndfieldRadialHairBinding(Func<EditorSourceChoice?, string, int> captureSlot)
     {
-        var style = styleCatalog.FindStyle(styleId) ?? throw Error("Mda.Text.ModelProps.PluginStyleUnavailableError", styleId);
-        var mode = FindMode(style, modeId) ?? throw Error("Mda.Text.ModelProps.StyleModeNotProvidedError", styleId, modeId);
+        var style = styleCatalog.FindStyle("endfield") ?? throw Error("Mda.Text.ModelProps.PluginStyleUnavailableError", "endfield");
+        var mode = FindMode(style, "hair") ?? throw Error("Mda.Text.ModelProps.StyleModeNotProvidedError", "endfield", "hair");
+        var slots = new Dictionary<string, int>(StringComparer.Ordinal)
+        {
+            ["texture"] = captureSlot(PrimaryTexture, "径向头发图")
+        };
         return BuildBindingFromDescriptor(style, mode, slots, null, FindPreviousBinding(style.StyleId, mode));
     }
 
-    private StyleMaterialBindingData BuildDynamicModeBinding(DynamicModeEntry entry, Func<EditorSourceChoice?, string, int> captureSlot)
+    private StyleMaterialBindingData BuildDynamicModeBinding(
+        DynamicModeEntry entry,
+        Func<EditorSourceChoice?, string, int> captureSlot,
+        Func<int, int> captureOrdinal)
     {
+        var previous = FindPreviousBinding(entry.StyleId, entry.Mode);
         var slots = new Dictionary<string, int>(StringComparer.Ordinal);
         if (entry.Mode.TextureInputs.Count >= 1)
         {
@@ -1210,10 +1302,19 @@ public sealed class EditorMaterialPropertiesItem : INotifyPropertyChanged
             if (second.Required || SecondaryTexture is { Index: >= 0 })
                 slots[second.SlotKey] = captureSlot(SecondaryTexture, ResolveLocalized(second.DisplayName, second.SlotKey));
         }
+        if (previous?.TextureSlots is { Count: > 0 } prevSlots)
+        {
+            for (int i = 2; i < entry.Mode.TextureInputs.Count; i++)
+            {
+                string key = entry.Mode.TextureInputs[i].SlotKey;
+                if (prevSlots.TryGetValue(key, out int prevOrdinal) && prevOrdinal >= 0)
+                    slots[key] = captureOrdinal(prevOrdinal);
+            }
+        }
         StyleBoneAxisBinding? boneBinding = entry.Mode.SupportsBoneTracking
             ? FixedBasisFor(entry.StyleId, entry.Mode.ModeId)
             : null;
-        return BuildBindingFromDescriptor(entry.Definition, entry.Mode, slots, boneBinding, FindPreviousBinding(entry.StyleId, entry.Mode));
+        return BuildBindingFromDescriptor(entry.Definition, entry.Mode, slots, boneBinding, previous);
     }
 
     private StyleMaterialBindingData? FindPreviousBinding(string styleId, StyleMaterialModeDescriptor mode)
@@ -1299,8 +1400,6 @@ public sealed class EditorMaterialPropertiesItem : INotifyPropertyChanged
             Text("保留当前专用数据"),
             Text("普通 PMX（清除专用数据）"),
             "FaceSDF",
-            Text("Mda.Text.56322a44a09f"),
-            Text("Mda.Text.163107481cb7"),
             Text("星铁／鸣潮 · 头发"),
             Text("终末地 · 径向头发")
         ];
@@ -1324,7 +1423,7 @@ public sealed class EditorMaterialPropertiesItem : INotifyPropertyChanged
         => (uint)pipelineIndex < (uint)pipelineEntries.Count ? pipelineEntries[pipelineIndex] : null;
 
     private DynamicModeEntry? GetDynamicMode(int index)
-        => index >= 7 && index - 7 < legacyDynamicModes.Count ? legacyDynamicModes[index - 7] : null;
+        => index >= 5 && index - 5 < legacyDynamicModes.Count ? legacyDynamicModes[index - 5] : null;
 
     private string ResolvePipelineChoiceLabel(PipelineEntry entry)
         => entry.Definition is { } def
@@ -1348,8 +1447,6 @@ public sealed class EditorMaterialPropertiesItem : INotifyPropertyChanged
     {
         if (string.Equals(modeId, "default", StringComparison.Ordinal)
             || string.Equals(modeId, "face-sdf", StringComparison.Ordinal))
-            return true;
-        if (string.Equals(styleId, "genshin", StringComparison.Ordinal) && modeId is "hair" or "genshin-hair" or "hair-atlas")
             return true;
         if (styleId is ("star-rail" or "wuthering-waves") && string.Equals(modeId, "hair", StringComparison.Ordinal))
             return true;

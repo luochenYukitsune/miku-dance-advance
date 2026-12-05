@@ -2,16 +2,18 @@ using System.Numerics;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Mmd.Modern.Core;
+using Mmd.Modern.Plugins.Contracts;
 using Mmd.Modern.Rendering.D3D12;
 using Mmd.Modern.ViewOutput.D3D12;
 using Xunit;
+
+using SceneSnapshot = Mmd.Modern.Core.SceneSnapshot;
 
 namespace Mmd.Modern.Tests;
 
 public sealed class GeneratedStyleMaterialTests
 {
     [Theory]
-    [InlineData("genshin")]
     [InlineData("star-rail")]
     [InlineData("wuthering-waves")]
     [InlineData("endfield")]
@@ -94,6 +96,7 @@ public sealed class GeneratedStyleMaterialTests
     {
         var source = Source();
         Assert.Throws<ArgumentException>(() => D3D12GeneratedStyleMaterialPreparation.Prepare(source, [], "mmd", "generated", "Generated", TestContext.Current.CancellationToken));
+        Assert.Throws<ArgumentException>(() => D3D12GeneratedStyleMaterialPreparation.Prepare(source, [new(0, new())], "genshin", "generated", "Generated", TestContext.Current.CancellationToken));
         Assert.Throws<ArgumentException>(() => D3D12GeneratedStyleMaterialPreparation.Prepare(source,
             [new(0, new()), new(0, new())], "star-rail", "generated", "Generated", TestContext.Current.CancellationToken));
         using var canceled = new CancellationTokenSource(); canceled.Cancel();
@@ -102,6 +105,78 @@ public sealed class GeneratedStyleMaterialTests
         var prepared = Prepare(source, "endfield", D3D12GeneratedPmxSurfaceKind.Cloth);
         Assert.Throws<ArgumentException>(() => prepared.WithEditedMap(0, "normal", new("wrong size", 1, 1, [128,128,255,255])));
         Assert.Throws<ArgumentException>(() => prepared.WithEditedMap(0, "original", source.Surface.Snapshot.Textures[0]));
+    }
+
+    [Fact]
+    public void RemovedGenshinPipelineRejectsPrepareWhileHistoricalRestoreRemainsCompatible()
+    {
+        var source = Source();
+        Assert.Throws<ArgumentException>(() => Prepare(source, "genshin", D3D12GeneratedPmxSurfaceKind.Hair));
+
+        var srcTex = source.Surface.Snapshot.Textures[0];
+        var lightmap = new SceneTexture("GENERATED/mda-four-style-aux-v1/lightmap", 16, 16, new byte[16 * 16 * 4]);
+        var atlas = new SceneTexture("GENERATED/mda-four-style-aux-v1/atlas", 16, 16, new byte[16 * 16 * 4]);
+        var withGenerated = D3D12GeneratedEndfieldMaterialPreparation.ReplaceTextures(source, [srcTex, lightmap, atlas]);
+        var layout = D3D12MaterialBindingLayout.Capture(withGenerated);
+        var lightmapGuard = layout.CaptureTexture(1);
+        var atlasGuard = layout.CaptureTexture(2);
+        var binding = new StyleMaterialBindingData(
+            "genshin",
+            "hair-atlas",
+            new Dictionary<string, int> { ["lightmap"] = 1, ["atlas"] = 2 },
+            new Dictionary<string, double>
+            {
+                ["explicitRowId"] = 1, ["dayNight"] = 0, ["shadowPosition"] = 0.7, ["shadowRampWidth"] = 0.18,
+                ["vertexWidth"] = 1, ["vertexAo"] = 1, ["useLightmapAo"] = 0, ["useVertexColorAo"] = 0
+            },
+            StringValues: new Dictionary<string, string> { ["atlasEncoding"] = "LinearRgb" });
+        var profile = new D3D12MaterialBindingProfile(
+            "generated-genshin",
+            "Generated genshin",
+            layout.Fingerprint,
+            [new(0, D3D12CharacterMaterialRole.Hair, pluginBindings: [binding], textureGuards: [lightmapGuard, atlasGuard])],
+            layout.Version,
+            pipelineId: "genshin");
+        string sourceHash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(srcTex.Rgba));
+        var manifestObj = new JsonObject
+        {
+            ["schemaVersion"] = 2,
+            ["generatorRevision"] = D3D12GeneratedStyleMaterialPreparation.GeneratorRevision,
+            ["isGenerated"] = true,
+            ["pipelineId"] = "genshin",
+            ["profileStableId"] = "generated-genshin",
+            ["firstGeneratedOrdinal"] = 1,
+            ["materials"] = new JsonArray(new JsonObject
+            {
+                ["localMaterialIndex"] = 0,
+                ["sourceOrdinal"] = 0,
+                ["sourceRgbaSha256"] = sourceHash,
+                ["sourceWidth"] = 1,
+                ["sourceHeight"] = 1,
+                ["options"] = JsonNode.Parse(JsonSerializer.Serialize(new D3D12GeneratedPmxMapOptions(D3D12GeneratedPmxSurfaceKind.Hair, 16), new JsonSerializerOptions(JsonSerializerDefaults.Web))),
+                ["outputs"] = new JsonArray(
+                    new JsonObject
+                    {
+                        ["name"] = "lightmap",
+                        ["guard"] = JsonNode.Parse(JsonSerializer.Serialize(lightmapGuard, new JsonSerializerOptions(JsonSerializerDefaults.Web))),
+                        ["userEdited"] = false
+                    },
+                    new JsonObject
+                    {
+                        ["name"] = "atlas",
+                        ["guard"] = JsonNode.Parse(JsonSerializer.Serialize(atlasGuard, new JsonSerializerOptions(JsonSerializerDefaults.Web))),
+                        ["userEdited"] = false
+                    })
+            })
+        };
+        byte[] manifestBytes = System.Text.Encoding.UTF8.GetBytes(manifestObj.ToJsonString());
+        var restored = D3D12GeneratedStyleMaterialPreparation.Restore(withGenerated, profile, manifestBytes);
+        Assert.Equal("genshin", restored.PipelineId);
+        byte[] editedBytes = lightmap.Rgba.ToArray();
+        editedBytes[0] ^= 127;
+        var edited = restored.WithEditedMap(0, "lightmap", new("edited", 16, 16, editedBytes));
+        var reRestored = D3D12GeneratedStyleMaterialPreparation.Restore(edited.SourceRest, edited.Profile, edited.ManifestBytes);
+        Assert.Equal(edited.ManifestBytes, reRestored.ManifestBytes);
     }
 
     internal static D3D12GeneratedStyleMaterialResult Prepare(OriginalFrameScene source, string pipeline, D3D12GeneratedPmxSurfaceKind kind)

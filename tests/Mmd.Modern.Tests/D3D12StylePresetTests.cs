@@ -24,17 +24,11 @@ public sealed class D3D12StylePresetTests : IDisposable
         Assert.Equal("mmd", mmd.Definition!.PipelineId);
         Assert.Null(mmd.Definition.CharacterOutlineStyle);
         Assert.Null(mmd.Definition.CharacterToonResponse);
-        foreach (string id in new[] { "genshin", "star-rail", "wuthering-waves", "endfield" })
+        foreach (string id in new[] { "star-rail", "wuthering-waves", "endfield" })
             Assert.Equal(D3D12StylePresetStatus.Missing, builtIn.Find(id).Status);
 
         var catalog = TestStylePlugins.AllPresetCatalog;
-        Assert.Equal(5, catalog.List().Count);
-        var genshin = catalog.Find("genshin");
-        Assert.True(genshin.IsAvailable);
-        Assert.Equal("genshin", genshin.Definition!.PipelineId);
-        Assert.NotNull(genshin.PluginRegistration);
-        Assert.Equal("genshin", genshin.PluginRegistration!.StyleId);
-        Assert.NotNull(genshin.DefaultStylizedShading);
+        Assert.Equal(4, catalog.List().Count);
         foreach (string id in new[] { "star-rail", "wuthering-waves", "endfield" })
         {
             var result = catalog.Find(id);
@@ -70,7 +64,7 @@ public sealed class D3D12StylePresetTests : IDisposable
         Assert.Empty(Directory.GetFiles(directory, "*.tmp"));
         var loaded = new D3D12StylePresetStore(directory).Load();
         Assert.Equal(3, loaded.List().Count);
-        Assert.Equal(7, new D3D12StylePresetStore(directory).Load(TestStylePlugins.AllViewCatalog.Registrations).List().Count);
+        Assert.Equal(6, new D3D12StylePresetStore(directory).Load(TestStylePlugins.AllViewCatalog.Registrations).List().Count);
         var restored = loaded.Find(second.StableId);
         Assert.True(restored.IsAvailable);
         Assert.Equal(second.Name, restored.Definition!.Name);

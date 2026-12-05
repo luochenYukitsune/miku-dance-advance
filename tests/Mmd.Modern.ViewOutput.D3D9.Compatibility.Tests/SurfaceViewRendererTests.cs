@@ -141,7 +141,7 @@ public sealed class SurfaceViewRendererTests
             new(Antialiasing: FrameAntialiasing.Off)));
         Assert.Equal(FrameAntialiasing.Smaa1X, scene.Options!.Antialiasing);
         Assert.Throws<NotSupportedException>(() => D3D9SurfacePreflight.ValidateStyles(
-            [new(Guid.NewGuid(), RenderingStyleId.Genshin, ModelRole.Character, 0, 0, false)]));
+            [new(Guid.NewGuid(), RenderingStyleId.StarRail, ModelRole.Character, 0, 0, false)]));
     }
 
     [Fact]

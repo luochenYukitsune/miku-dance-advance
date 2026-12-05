@@ -109,7 +109,7 @@ public sealed class EndfieldBaseImageViewPmaTests
     }
 
     [Theory]
-    [InlineData("mmd")] [InlineData("genshin")] [InlineData("star-rail")] [InlineData("wuthering-waves")]
+    [InlineData("mmd")] [InlineData("star-rail")] [InlineData("wuthering-waves")]
     public void DormantFamilyStillGuardsAllRequestedCpreImages(string pipeline)
     {
         var source = Source(); var profile = Profile(source); var id = Guid.NewGuid();

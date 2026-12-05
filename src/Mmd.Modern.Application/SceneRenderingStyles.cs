@@ -4,7 +4,7 @@ using System.Text.Json;
 namespace Mmd.Modern.Application;
 
 /// <summary>Convenience names for built-in preset references. These are not the complete set of valid project references.</summary>
-public enum RenderingStyleId { Mmd, Genshin, StarRail, WutheringWaves, Endfield }
+public enum RenderingStyleId { Mmd, StarRail, WutheringWaves, Endfield }
 
 /// <summary>A stable, case-sensitive preset identity. The renderer owns preset definitions, parameters, installation and
 /// capability resolution; a project can retain this reference even when the renderer or preset is absent.</summary>
@@ -56,7 +56,7 @@ public sealed class SceneRenderingStyles
     }
     public static string StableId(RenderingStyleId style) => style switch
     {
-        RenderingStyleId.Mmd => "mmd", RenderingStyleId.Genshin => "genshin", RenderingStyleId.StarRail => "star-rail",
+        RenderingStyleId.Mmd => "mmd", RenderingStyleId.StarRail => "star-rail",
         RenderingStyleId.WutheringWaves => "wuthering-waves", RenderingStyleId.Endfield => "endfield",
         _ => throw new ArgumentOutOfRangeException(nameof(style)),
     };

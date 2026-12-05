@@ -92,7 +92,6 @@ public sealed class D3D12PmxMaterialContrastTests
     }
 
     [Theory]
-    [InlineData(T8cTestHelpers.GenshinStyleId)]
     [InlineData(T8cTestHelpers.StarRailStyleId)]
     [InlineData(T8cTestHelpers.WutheringStyleId)]
     [InlineData(T8cTestHelpers.EndfieldStyleId)]

@@ -217,10 +217,10 @@ public sealed class CharacterDirectLightPaletteGpuTests
         Assert.True(maxDiff > 50 && litPixels > 20, $"maxDiff={maxDiff}, litPixels={litPixels}");
 
         var styledBase = D3D12ViewRenderingStyles.Resolve(baseFrame, TestStylePlugins.AllPresetCatalog,
-            [new(charId, new("genshin"), ModelRole.Character, 0, baseFrame.Surface.Snapshot.Materials.Count, true)],
+            [new(charId, new("star-rail"), ModelRole.Character, 0, baseFrame.Surface.Snapshot.Materials.Count, true)],
             styleCatalog: TestStylePlugins.AllViewCatalog);
         var styledLit = D3D12ViewRenderingStyles.Resolve(litFrame, TestStylePlugins.AllPresetCatalog,
-            [new(charId, new("genshin"), ModelRole.Character, 0, litFrame.Surface.Snapshot.Materials.Count, true)],
+            [new(charId, new("star-rail"), ModelRole.Character, 0, litFrame.Surface.Snapshot.Materials.Count, true)],
             styleCatalog: TestStylePlugins.AllViewCatalog);
         var sBase = session.Capture(styledBase.Scene, Width, Height, surfaceStyles: styledBase.SurfaceStyles);
         var sLit = session.Capture(styledLit.Scene, Width, Height, surfaceStyles: styledLit.SurfaceStyles);

@@ -354,6 +354,8 @@ public sealed partial class D3D12OriginalStyleRenderer
                 var extraParams = stylizedShading?.ExtraParams ?? default;
                 if (!receiveSelfShadow)
                     extraParams = new(0f, extraParams.Y, extraParams.Z, extraParams.W);
+                if (stylizedShading is not null && surfaceStyles!.IsHairRole(i))
+                    extraParams = new(extraParams.X, extraParams.Y, 1f, extraParams.W);
 
                 Constants(common with
                 {

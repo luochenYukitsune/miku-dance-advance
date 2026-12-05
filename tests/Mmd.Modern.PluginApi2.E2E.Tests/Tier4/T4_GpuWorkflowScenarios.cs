@@ -24,12 +24,12 @@ public sealed class T4_GpuWorkflowScenarios
     public async Task T4_03_LookDevAndLightingArtistEndToEndD3D12Workflow()
     {
         // F5, F6, F7, F11, F12, F15, F16:
-        // Real plugin + bundled genshin style + StyleGlobalParameters + KeyRig/rim-area (preserving pose draft) +
+        // Real plugin + bundled star-rail style + StyleGlobalParameters + KeyRig/rim-area (preserving pose draft) +
         // Procedural Sky IBL (Character no-realistic-specular vs EnvironmentIndoor IBL) +
         // 2-pass depth BeforePostProcess + AfterToneCurve + StyleInspector UI + lookdev.pma round-trip.
         using var scope = new E2ETempScope();
         string pluginsRoot = scope.Subdir("Plugins");
-        PluginPackageBuilder.CopyStagedPlugin("plugins", "mda.style.genshin", pluginsRoot);
+        PluginPackageBuilder.CopyStagedPlugin("plugins", "mda.style.star-rail", pluginsRoot);
         await BuildLookDevPluginAsync(scope.Subdir("Plugins/com.e2e.t403.lookdev"));
 
         var session = HeadlessUiHarness.StartSession();
@@ -55,7 +55,7 @@ public sealed class T4_GpuWorkflowScenarios
                     pluginsRoot,
                     scope.FilePath("settings/plugins.json"),
                     new PluginHostInfo(new Version(1, 0, 0), 2, "en"),
-                    defaultEnabledPluginIds: ["mda.style.genshin", "com.e2e.t403.lookdev"],
+                    defaultEnabledPluginIds: ["mda.style.star-rail", "com.e2e.t403.lookdev"],
                     workspace: workspace,
                     settingsDirectory: scope.Subdir("PluginSettings"));
                 window.AttachPlugins(pluginService);
@@ -79,25 +79,25 @@ public sealed class T4_GpuWorkflowScenarios
                         tx.SetBonePoseDraft(charId, 0, new Vector3(0.05f, 0.05f, 0f), Quaternion.Identity);
                     }, Token);
 
-                    // Stage (a): Baseline MMD -> genshin -> genshin + StyleGlobalParameters.
+                    // Stage (a): Baseline MMD -> star-rail -> star-rail + StyleGlobalParameters.
                     byte[] baselinePixels = await CaptureWorkspacePixelsAsync(workspace, width, height, Token);
 
-                    workspace.SetDefaultRenderingStyle(new RenderingPresetReference("genshin"));
-                    byte[] genshinPixels = await CaptureWorkspacePixelsAsync(workspace, width, height, Token);
-                    D3D12GpuHarness.AssertPixelsDiffer(baselinePixels, genshinPixels, minMeanAbsDiff: 0.5);
+                    workspace.SetDefaultRenderingStyle(new RenderingPresetReference("star-rail"));
+                    byte[] starRailPixels = await CaptureWorkspacePixelsAsync(workspace, width, height, Token);
+                    D3D12GpuHarness.AssertPixelsDiffer(baselinePixels, starRailPixels, minMeanAbsDiff: 0.5);
 
-                    var globalEdit = await wsSvc.EditAsync("GenshinGlobals", tx =>
+                    var globalEdit = await wsSvc.EditAsync("StarRailGlobals", tx =>
                     {
-                        tx.SetStyleGlobalParameters("genshin", new StyleMaterialBindingData(
-                            "genshin",
+                        tx.SetStyleGlobalParameters("star-rail", new StyleMaterialBindingData(
+                            "star-rail",
                             "global",
                             NumberValues: new Dictionary<string, double> { ["shadowStrength"] = 0.85, ["brightness"] = 1.45 },
                             VectorValues: new Dictionary<string, float[]> { ["shadowTint"] = [0.45f, 0.65f, 1.0f] }));
                         return ValueTask.CompletedTask;
                     }, Token);
                     Assert.True(globalEdit.Succeeded, globalEdit.ErrorMessage);
-                    byte[] genshinGlobalPixels = await CaptureWorkspacePixelsAsync(workspace, width, height, Token);
-                    D3D12GpuHarness.AssertPixelsDiffer(genshinPixels, genshinGlobalPixels, minMeanAbsDiff: 0.5);
+                    byte[] starRailGlobalPixels = await CaptureWorkspacePixelsAsync(workspace, width, height, Token);
+                    D3D12GpuHarness.AssertPixelsDiffer(starRailPixels, starRailGlobalPixels, minMeanAbsDiff: 0.5);
 
                     // Stage (b): KeyRig + rim-area aiming +Z at right Environment sphere while preserving pose draft.
                     Guid grpId = Guid.Empty;
@@ -123,7 +123,7 @@ public sealed class T4_GpuWorkflowScenarios
                     Assert.Contains(snapAfter.Scene.LightGroups, static g => g.Name == "KeyRig");
 
                     byte[] litPixels = await CaptureWorkspacePixelsAsync(workspace, width, height, Token);
-                    double rightSphereLightDelta = ComputeRegionMeanAbsDiff(genshinGlobalPixels, litPixels, width, 78, 34, 106, 62);
+                    double rightSphereLightDelta = ComputeRegionMeanAbsDiff(starRailGlobalPixels, litPixels, width, 78, 34, 106, 62);
                     Assert.True(rightSphereLightDelta >= 1.0, $"Expected rim-area lighting delta >= 1.0 on right sphere, actual {rightSphereLightDelta:F4}.");
 
                     // Stage (c): Sky IBL (Character keeps no-realistic-specular vs EnvironmentIndoor receives Sky IBL).
@@ -181,7 +181,7 @@ public sealed class T4_GpuWorkflowScenarios
                     shell.RefreshInspectorPages();
                     HeadlessUiHarness.PumpUi();
 
-                    Assert.Equal("genshin", shell.StyleInspector.SelectedChoice?.StableId);
+                    Assert.Equal("star-rail", shell.StyleInspector.SelectedChoice?.StableId);
                     Assert.True(shell.StyleInspector.HasStyleGlobalParameters);
                     var globalHost = HeadlessUiHarness.FindNamed<Control>(window, "StyleGlobalParametersHost");
                     Assert.NotEmpty(HeadlessUiHarness.FindAll<EditorValueSlider>(globalHost));
@@ -215,7 +215,7 @@ public sealed class T4_GpuWorkflowScenarios
                 pluginsRoot,
                 scope.FilePath("settings/reopen.json"),
                 new PluginHostInfo(new Version(1, 0, 0), 2, "en"),
-                defaultEnabledPluginIds: ["mda.style.genshin", "com.e2e.t403.lookdev"],
+                defaultEnabledPluginIds: ["mda.style.star-rail", "com.e2e.t403.lookdev"],
                 workspace: wsReopen,
                 settingsDirectory: scope.Subdir("PluginSettingsReopen"));
             await psReopen.InitializeAsync(Token);
@@ -225,8 +225,8 @@ public sealed class T4_GpuWorkflowScenarios
                 wsReopen.Open(lookdevPma, Token);
                 var wsSvcReopen = HeadlessUiHarness.CreateScopedWorkspaceService(wsReopen, PluginCapabilities.All.ToArray());
                 var reopenedSnap = await wsSvcReopen.GetSnapshotAsync(Token);
-                Assert.Equal("genshin", reopenedSnap.Scene.Styles.DefaultStyleId);
-                Assert.Equal(1.45, reopenedSnap.Scene.Styles.StyleGlobalParameters["genshin"].NumberValues!["brightness"], 3);
+                Assert.Equal("star-rail", reopenedSnap.Scene.Styles.DefaultStyleId);
+                Assert.Equal(1.45, reopenedSnap.Scene.Styles.StyleGlobalParameters["star-rail"].NumberValues!["brightness"], 3);
                 Assert.Equal(["e2e.depth-2pass", "e2e.after-tone"], reopenedSnap.Scene.PostProcessStack.Select(static e => e.EffectId).ToArray());
                 Assert.True(reopenedSnap.Scene.SkyEnvironment.Enabled);
                 Assert.Equal("e2e.procedural-sky", reopenedSnap.Scene.SkyEnvironment.EnvironmentId);
@@ -415,7 +415,7 @@ public sealed class T4_GpuWorkflowScenarios
     {
         // F1-F16:
         // check-localization.py + verify-bundled-plugins.ps1 + full architecture audit +
-        // activate all 4 bundled + 3 example plugins + pairwise distinct D3D12 stylized frames + showcase PP/sky.
+        // activate all 3 bundled + 3 example plugins + pairwise distinct D3D12 stylized frames + showcase PP/sky.
         using var scope = new E2ETempScope();
 
         // 1. Localization check & full architecture boundary audit.
@@ -444,11 +444,10 @@ public sealed class T4_GpuWorkflowScenarios
             cancellationToken: Token);
         Assert.True(verifyExit == 0, $"verify-bundled-plugins.ps1 failed:\n{verifyOut}\n{verifyErr}");
 
-        // 3. Stage & activate all 4 bundled style plugins + 3 example plugins and render each style in D3D12.
+        // 3. Stage & activate all 3 bundled style plugins + 3 example plugins and render each style in D3D12.
         string pluginsRoot = scope.Subdir("StagedPlugins");
         string[] bundledIds =
         [
-            "mda.style.genshin",
             "mda.style.star-rail",
             "mda.style.wuthering-waves",
             "mda.style.endfield"
@@ -469,7 +468,7 @@ public sealed class T4_GpuWorkflowScenarios
             workspace: workspace,
             settingsDirectory: scope.Subdir("PluginSettings"));
         await host.InitializeAsync(Token);
-        Assert.Equal(7, host.Manager.Plugins.Count);
+        Assert.Equal(6, host.Manager.Plugins.Count);
 
         const int width = 128, height = 96;
         var scene = D3D12GpuHarness.CreateSphereScene();
@@ -483,7 +482,7 @@ public sealed class T4_GpuWorkflowScenarios
         }
 
         var styles = host.Styles.SelectMany(static p => p.Value.GetStyles()).ToList();
-        Assert.Equal(5, styles.Count);
+        Assert.Equal(4, styles.Count);
         var renderedByStyle = new List<(string StyleId, byte[] Pixels)>(styles.Count);
         foreach (var style in styles)
         {

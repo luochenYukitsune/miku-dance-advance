@@ -384,8 +384,8 @@ internal sealed class D3D12ViewRenderingStylesCache
         D3D12ViewOutlineWidths.MaterialScale[] outlineScales)
     {
         var diagnostics = new List<string>();
-        D3D12ViewRenderingStyles.ValidateMaterialBindings(selected, cfg.Materials, cfg.PluginBindings,
-            cfg.EffectiveCatalog, cfg.StyleCatalog, diagnostics).EnsureAvailable();
+        D3D12ViewRenderingStyles.ValidateMaterialBindings(scene, selected, cfg.Materials, cfg.PluginBindings,
+            cfg.EffectiveCatalog, cfg.StyleCatalog, cfg.GuessMaterialRoles, diagnostics).EnsureAvailable();
 
         int totalMaterials = scene.Materials.Count;
         var table = new D3D12ViewMaterialStyleTable(totalMaterials);

@@ -108,7 +108,6 @@ public sealed class D3D12LocalFaceTransportTests
     [InlineData("star-rail", "GrayRed")]
     [InlineData("wuthering-waves", "GrayRed")]
     [InlineData("endfield", "EndfieldRgbCmM")]
-    [InlineData("genshin", "GenshinSoftFace")]
     public void AllFamiliesPreserveExplicitFaceStrengthsAndSelectedBoneWorldOrientation(string preset, string encoding)
     {
         using var fixture = Fixture(animated: true, transformed: true);
@@ -235,7 +234,8 @@ public sealed class D3D12LocalFaceTransportTests
             Assert.Throws<ArgumentException>(() => new D3D12ViewRenderer(new(97, 73),
                 characterMaterials: [new(id, 0, role)], pluginBindings: [valid], styleCatalog: ViewCatalog));
         var wutheringFace = TestStylePlugins.Bind(id, 0, T8cTestHelpers.FaceSdfBinding(T8cTestHelpers.WutheringStyleId, 0));
-        Assert.Throws<ArgumentException>(() => new D3D12ViewRenderer(new(97, 73), pluginBindings: [wutheringFace], styleCatalog: ViewCatalog));
+        Assert.Throws<ArgumentException>(() => new D3D12ViewRenderer(new(97, 73),
+            characterMaterials: [new(id, 0, D3D12CharacterMaterialRole.Body)], pluginBindings: [wutheringFace], styleCatalog: ViewCatalog));
         Assert.Throws<ArgumentException>(() => new D3D12ViewRenderer(new(97, 73),
             characterMaterials: Faces(id),
             pluginBindings: [valid, TestStylePlugins.Bind(id, 0, T8cTestHelpers.StarMcHairBinding(T8cTestHelpers.StarRailStyleId, 0, 1))],
@@ -244,7 +244,6 @@ public sealed class D3D12LocalFaceTransportTests
 
     [Theory]
     [InlineData("mmd")]
-    [InlineData("genshin")]
     [InlineData("endfield")]
     public void ConfiguredGrayInputsNeverSilentlySwitchIncompatibleOrDefaultMmdStyle(string preset)
     {
@@ -290,7 +289,6 @@ public sealed class D3D12LocalFaceTransportTests
     [InlineData("star-rail", "GrayRed")]
     [InlineData("wuthering-waves", "GrayRed")]
     [InlineData("endfield", "EndfieldRgbCmM")]
-    [InlineData("genshin", "GenshinSoftFace")]
     public async Task ActualOfflineViewMapsLocalImagesAndAnimatedHeadToSameBytesAsExplicitWorldBinding(
         string preset, string encoding)
     {
@@ -368,8 +366,8 @@ public sealed class D3D12LocalFaceTransportTests
             styleId,
             0,
             secondaryTextureSlot: encoding == "GrayRed" ? -1 : 1,
-            transition: encoding switch { "GenshinSoftFace" => .001f, "GrayRed" => 1f, _ => .1f },
-            offset: encoding == "GenshinSoftFace" ? .55f : 1f,
+            transition: encoding == "GrayRed" ? 1f : .1f,
+            offset: 1f,
             encoding: encoding,
             trackingMode: selectedBone ? StyleBoneTrackingMode.SelectedBone : StyleBoneTrackingMode.FixedWorld,
             boneName: selectedBone ? "selected head" : null));

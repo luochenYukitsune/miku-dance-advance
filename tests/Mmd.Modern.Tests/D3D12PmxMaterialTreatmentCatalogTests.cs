@@ -8,14 +8,12 @@ public sealed class D3D12PmxMaterialTreatmentCatalogTests
 {
     public static IEnumerable<object[]> Profiles()
     {
-        yield return [T8cTestHelpers.GenshinStyleId, D3D12CharacterMaterialRole.Body, new D3D12PmxMaterialTreatment(1f, 1.1f, -.25f, .6f)];
-        yield return [T8cTestHelpers.GenshinStyleId, D3D12CharacterMaterialRole.Hair, new D3D12PmxMaterialTreatment(1f, .9f, -.2f, .65f, .26f, .22f)];
         yield return [T8cTestHelpers.StarRailStyleId, D3D12CharacterMaterialRole.Body, new D3D12PmxMaterialTreatment(1.02f, .5f, .32f, 1.65f)];
         yield return [T8cTestHelpers.StarRailStyleId, D3D12CharacterMaterialRole.Hair, new D3D12PmxMaterialTreatment(1.04f, .5f, .16f, 1.4f, .4f, .08f)];
-        yield return [T8cTestHelpers.WutheringStyleId, D3D12CharacterMaterialRole.Body, new D3D12PmxMaterialTreatment(1f, 1.2f, .32f, 1.35f)];
-        yield return [T8cTestHelpers.WutheringStyleId, D3D12CharacterMaterialRole.Hair, new D3D12PmxMaterialTreatment(1f, 1.15f, .24f, 1.25f, .12f, .3f)];
-        yield return [T8cTestHelpers.EndfieldStyleId, D3D12CharacterMaterialRole.Body, new D3D12PmxMaterialTreatment(1f, .6f, -.2f, 2f)];
-        yield return [T8cTestHelpers.EndfieldStyleId, D3D12CharacterMaterialRole.Hair, new D3D12PmxMaterialTreatment(1f, .7f, -.14f, 1.8f, .3f, .12f)];
+        yield return [T8cTestHelpers.WutheringStyleId, D3D12CharacterMaterialRole.Body, new D3D12PmxMaterialTreatment(1f, 1.5f, .28f, 1.35f)];
+        yield return [T8cTestHelpers.WutheringStyleId, D3D12CharacterMaterialRole.Hair, new D3D12PmxMaterialTreatment(1f, 1.45f, .22f, 1.25f, .12f, .3f)];
+        yield return [T8cTestHelpers.EndfieldStyleId, D3D12CharacterMaterialRole.Body, new D3D12PmxMaterialTreatment(1f, .6f, -.08f, 1.25f)];
+        yield return [T8cTestHelpers.EndfieldStyleId, D3D12CharacterMaterialRole.Hair, new D3D12PmxMaterialTreatment(1f, .7f, -.05f, 1.2f, .3f, .12f)];
     }
 
     [Theory, MemberData(nameof(Profiles))]
@@ -49,7 +47,7 @@ public sealed class D3D12PmxMaterialTreatmentCatalogTests
     public void FamiliesHaveDifferentBodyAndHairProcessing()
     {
         foreach (var role in new[] { D3D12CharacterMaterialRole.Body, D3D12CharacterMaterialRole.Hair })
-            Assert.Equal(4, T8cTestHelpers.ModernStyleIds.Select(family => T8cTestHelpers.GetDefaultTreatment(family, role)).Distinct().Count());
+            Assert.Equal(3, T8cTestHelpers.ModernStyleIds.Select(family => T8cTestHelpers.GetDefaultTreatment(family, role)).Distinct().Count());
         foreach (var family in T8cTestHelpers.ModernStyleIds)
             Assert.NotEqual(T8cTestHelpers.GetDefaultTreatment(family, D3D12CharacterMaterialRole.Body),
                 T8cTestHelpers.GetDefaultTreatment(family, D3D12CharacterMaterialRole.Hair));
@@ -72,9 +70,9 @@ public sealed class D3D12PmxMaterialTreatmentCatalogTests
     [Fact]
     public void SingleRowDefaultPreservesProtectedInstancesAndOnlyAllocatesForEligibleRows()
     {
-        var genshinBody = T8cTestHelpers.GetDefaultTreatment(T8cTestHelpers.GenshinStyleId, D3D12CharacterMaterialRole.Body);
-        var genshinHair = T8cTestHelpers.GetDefaultTreatment(T8cTestHelpers.GenshinStyleId, D3D12CharacterMaterialRole.Hair);
-        Assert.Throws<ArgumentNullException>(() => D3D12PmxMaterialTreatmentCatalog.ApplyDefault(null!, genshinBody, genshinHair));
+        var starRailBody = T8cTestHelpers.GetDefaultTreatment(T8cTestHelpers.StarRailStyleId, D3D12CharacterMaterialRole.Body);
+        var starRailHair = T8cTestHelpers.GetDefaultTreatment(T8cTestHelpers.StarRailStyleId, D3D12CharacterMaterialRole.Hair);
+        Assert.Throws<ArgumentNullException>(() => D3D12PmxMaterialTreatmentCatalog.ApplyDefault(null!, starRailBody, starRailHair));
         var starMcHair = T8cTestHelpers.MaterialWithBinding(
             T8cTestHelpers.StarRailStyleId,
             T8cTestHelpers.StarMcHairBinding(T8cTestHelpers.StarRailStyleId, 0, 0, intensity: 0, highlightCoefficient: 0),
@@ -82,34 +80,34 @@ public sealed class D3D12PmxMaterialTreatmentCatalogTests
         D3D12CharacterMaterialStyle[] protectedRows = [new(D3D12CharacterMaterialRole.Face), new(D3D12CharacterMaterialRole.Eye),
             new(PmxMaterialTreatment: new()), starMcHair];
         foreach (var row in protectedRows)
-            Assert.Same(row, D3D12PmxMaterialTreatmentCatalog.ApplyDefault(row, genshinBody, genshinHair));
+            Assert.Same(row, D3D12PmxMaterialTreatmentCatalog.ApplyDefault(row, starRailBody, starRailHair));
         var body = new D3D12CharacterMaterialStyle(D3D12CharacterMaterialRole.Body);
         Assert.Same(body, D3D12PmxMaterialTreatmentCatalog.ApplyDefault(body, null, null));
-        var treated = D3D12PmxMaterialTreatmentCatalog.ApplyDefault(body, genshinBody, genshinHair);
+        var treated = D3D12PmxMaterialTreatmentCatalog.ApplyDefault(body, starRailBody, starRailHair);
         Assert.NotSame(body, treated);
         Assert.Null(body.PmxMaterialTreatment);
-        Assert.Equal(genshinBody, treated.PmxMaterialTreatment);
-        Assert.Same(treated, D3D12PmxMaterialTreatmentCatalog.ApplyDefault(treated, genshinBody, genshinHair));
+        Assert.Equal(starRailBody, treated.PmxMaterialTreatment);
+        Assert.Same(treated, D3D12PmxMaterialTreatmentCatalog.ApplyDefault(treated, starRailBody, starRailHair));
     }
 
     [Fact]
     public void ApplyDefaultsIsExplicitPureAndIdempotentAcrossMixedMaterials()
     {
-        var genshinBody = T8cTestHelpers.GetDefaultTreatment(T8cTestHelpers.GenshinStyleId, D3D12CharacterMaterialRole.Body);
-        var genshinHair = T8cTestHelpers.GetDefaultTreatment(T8cTestHelpers.GenshinStyleId, D3D12CharacterMaterialRole.Hair);
-        string[] families = [T8cTestHelpers.GenshinStyleId, T8cTestHelpers.StarRailStyleId,
+        var endfieldBody = T8cTestHelpers.GetDefaultTreatment(T8cTestHelpers.EndfieldStyleId, D3D12CharacterMaterialRole.Body);
+        var endfieldHair = T8cTestHelpers.GetDefaultTreatment(T8cTestHelpers.EndfieldStyleId, D3D12CharacterMaterialRole.Hair);
+        string[] families = [T8cTestHelpers.EndfieldStyleId, T8cTestHelpers.StarRailStyleId,
             T8cTestHelpers.WutheringStyleId, T8cTestHelpers.EndfieldStyleId, T8cTestHelpers.MmdStyleId];
         D3D12CharacterMaterialStyle[] rows = [new(D3D12CharacterMaterialRole.Body), new(D3D12CharacterMaterialRole.Hair),
             new(D3D12CharacterMaterialRole.Face, .27f, .6f), new(D3D12CharacterMaterialRole.Eye, EyeGeometricShadowStrength: .17f), new(D3D12CharacterMaterialRole.Body)];
         var source = T8cTestHelpers.CreateDirectMap(families, rows);
-        var applied = D3D12PmxMaterialTreatmentCatalog.ApplyDefaults(source, genshinBody, genshinHair);
+        var applied = D3D12PmxMaterialTreatmentCatalog.ApplyDefaults(source, endfieldBody, endfieldHair);
         Assert.NotSame(source, applied);
         Assert.Equal(source.StyleIds, applied.StyleIds);
         Assert.All(source.CharacterMaterials, row => Assert.Null(row.PmxMaterialTreatment));
-        Assert.Equal(genshinBody, applied.CharacterMaterials[0].PmxMaterialTreatment);
-        Assert.Equal(genshinHair, applied.CharacterMaterials[1].PmxMaterialTreatment);
+        Assert.Equal(endfieldBody, applied.CharacterMaterials[0].PmxMaterialTreatment);
+        Assert.Equal(endfieldHair, applied.CharacterMaterials[1].PmxMaterialTreatment);
         for (int i = 2; i < rows.Length; i++) Assert.Equal(rows[i], applied.CharacterMaterials[i]);
-        var repeated = D3D12PmxMaterialTreatmentCatalog.ApplyDefaults(applied, genshinBody, genshinHair);
+        var repeated = D3D12PmxMaterialTreatmentCatalog.ApplyDefaults(applied, endfieldBody, endfieldHair);
         Assert.Equal(applied.StyleIds, repeated.StyleIds);
         Assert.Equal(applied.CharacterMaterials, repeated.CharacterMaterials);
         Assert.True(D3D12SurfaceStyleMap.Equivalent(applied, repeated));
@@ -137,14 +135,12 @@ public sealed class D3D12PmxMaterialTreatmentCatalogTests
     public void ApplyDefaultsDoesNotMixWithAnyDedicatedBindingEvenWhenDisabledOrOtherFamily()
     {
         D3D12CharacterMaterialStyle[] dedicated = [
-            T8cTestHelpers.MaterialWithBinding(T8cTestHelpers.GenshinStyleId, T8cTestHelpers.FaceSdfBinding(T8cTestHelpers.GenshinStyleId, 0), D3D12CharacterMaterialRole.Body),
-            T8cTestHelpers.MaterialWithBinding(T8cTestHelpers.GenshinStyleId, TestStylePlugins.GenshinHair(0), D3D12CharacterMaterialRole.Hair, validateWithPlugin: true),
+            T8cTestHelpers.MaterialWithBinding(T8cTestHelpers.WutheringStyleId, T8cTestHelpers.FaceSdfBinding(T8cTestHelpers.WutheringStyleId, 0), D3D12CharacterMaterialRole.Body),
             T8cTestHelpers.MaterialWithBinding(T8cTestHelpers.StarRailStyleId, T8cTestHelpers.StarMcHairBinding(T8cTestHelpers.StarRailStyleId, 0, 0, intensity: 0, highlightCoefficient: 0), D3D12CharacterMaterialRole.Hair, validateWithPlugin: true),
             T8cTestHelpers.MaterialWithBinding(T8cTestHelpers.EndfieldStyleId, T8cTestHelpers.EndfieldHairBinding(0, Vector3.One, brightness: 0), D3D12CharacterMaterialRole.Hair, validateWithPlugin: true),
             T8cTestHelpers.MaterialWithBinding(T8cTestHelpers.EndfieldStyleId, T8cTestHelpers.EndfieldRimBinding(Vector3.One, Vector3.One, edgeStrength: 0), D3D12CharacterMaterialRole.Body, validateWithPlugin: true),
-            T8cTestHelpers.MaterialWithBinding(T8cTestHelpers.GenshinStyleId, TestStylePlugins.GenshinHairAtlas(0, 1, "LinearRgb", 1, 0, 0, .1f, 1, 1, 0, 0), D3D12CharacterMaterialRole.Hair, validateWithPlugin: true),
             T8cTestHelpers.MaterialWithBinding(T8cTestHelpers.EndfieldStyleId, T8cTestHelpers.EndfieldMatcapBinding(0, 1, 2, "LinearRgb", 0, Vector3.One, Vector3.One), D3D12CharacterMaterialRole.Body, validateWithPlugin: true),
-            T8cTestHelpers.MaterialWithBinding(T8cTestHelpers.GenshinStyleId, TestStylePlugins.GenshinMetallic(0, 1, "LinearRgb", Vector3.One, Vector3.One, Vector3.One, enableMetallics: 0), D3D12CharacterMaterialRole.Body, validateWithPlugin: true)
+            T8cTestHelpers.MaterialWithBinding(T8cTestHelpers.StarRailStyleId, T8cTestHelpers.StarMcBodyBinding(T8cTestHelpers.StarRailStyleId, 0, 1, 2, 3, "LinearRgb"), D3D12CharacterMaterialRole.Body, validateWithPlugin: true)
         ];
         foreach (var family in T8cTestHelpers.ModernStyleIds)
         {
@@ -158,14 +154,14 @@ public sealed class D3D12PmxMaterialTreatmentCatalogTests
     [Fact]
     public void ApplyDefaultsRejectsIncompleteInputsWithoutGuessing()
     {
-        var genshinBody = T8cTestHelpers.GetDefaultTreatment(T8cTestHelpers.GenshinStyleId, D3D12CharacterMaterialRole.Body);
-        var genshinHair = T8cTestHelpers.GetDefaultTreatment(T8cTestHelpers.GenshinStyleId, D3D12CharacterMaterialRole.Hair);
-        Assert.Throws<ArgumentNullException>(() => D3D12PmxMaterialTreatmentCatalog.ApplyDefaults(null!, genshinBody, genshinHair));
-        var missing = T8cTestHelpers.CreateDirectMap([T8cTestHelpers.GenshinStyleId], []);
-        Assert.Throws<ArgumentException>(() => T8cTestHelpers.ApplyPluginDefaults(missing, T8cTestHelpers.GenshinStyleId));
-        var nullRow = T8cTestHelpers.CreateDirectMap([T8cTestHelpers.GenshinStyleId], [null!]);
-        Assert.Throws<ArgumentException>(() => T8cTestHelpers.ApplyPluginDefaults(nullRow, T8cTestHelpers.GenshinStyleId));
-        var empty = T8cTestHelpers.ApplyPluginDefaults(T8cTestHelpers.CreateDirectMap([]), T8cTestHelpers.GenshinStyleId);
+        var starRailBody = T8cTestHelpers.GetDefaultTreatment(T8cTestHelpers.StarRailStyleId, D3D12CharacterMaterialRole.Body);
+        var starRailHair = T8cTestHelpers.GetDefaultTreatment(T8cTestHelpers.StarRailStyleId, D3D12CharacterMaterialRole.Hair);
+        Assert.Throws<ArgumentNullException>(() => D3D12PmxMaterialTreatmentCatalog.ApplyDefaults(null!, starRailBody, starRailHair));
+        var missing = T8cTestHelpers.CreateDirectMap([T8cTestHelpers.StarRailStyleId], []);
+        Assert.Throws<ArgumentException>(() => T8cTestHelpers.ApplyPluginDefaults(missing, T8cTestHelpers.StarRailStyleId));
+        var nullRow = T8cTestHelpers.CreateDirectMap([T8cTestHelpers.StarRailStyleId], [null!]);
+        Assert.Throws<ArgumentException>(() => T8cTestHelpers.ApplyPluginDefaults(nullRow, T8cTestHelpers.StarRailStyleId));
+        var empty = T8cTestHelpers.ApplyPluginDefaults(T8cTestHelpers.CreateDirectMap([]), T8cTestHelpers.StarRailStyleId);
         Assert.Empty(empty.StyleIds);
         Assert.Empty(empty.CharacterMaterials);
     }

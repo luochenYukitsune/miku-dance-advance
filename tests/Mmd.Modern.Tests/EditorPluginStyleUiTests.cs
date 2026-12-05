@@ -44,45 +44,45 @@ public sealed class EditorPluginStyleUiTests : IAsyncDisposable
             await first.InitializeAsync(Token);
             foreach (string id in EditorPluginService.BundledDefaultPluginIds)
                 Assert.Equal(PluginState.Active, first.Manager.Plugins.Single(p => p.Id == id).State);
-            Assert.Equal(4, first.CurrentStyleCatalog.Styles.Count);
-
-            var disableResult = await first.DisablePluginAsync("mda.style.genshin", Token);
-            Assert.True(disableResult.Succeeded, disableResult.Diagnostic);
-            Assert.Equal(PluginState.Disabled, first.Manager.Plugins.Single(p => p.Id == "mda.style.genshin").State);
-            Assert.Null(first.CurrentStyleCatalog.FindStyle("genshin"));
             Assert.Equal(3, first.CurrentStyleCatalog.Styles.Count);
+
+            var disableResult = await first.DisablePluginAsync("mda.style.endfield", Token);
+            Assert.True(disableResult.Succeeded, disableResult.Diagnostic);
+            Assert.Equal(PluginState.Disabled, first.Manager.Plugins.Single(p => p.Id == "mda.style.endfield").State);
+            Assert.Null(first.CurrentStyleCatalog.FindStyle("endfield"));
+            Assert.Equal(2, first.CurrentStyleCatalog.Styles.Count);
 
             using (var doc = JsonDocument.Parse(await File.ReadAllBytesAsync(prefsPath, Token)))
             {
                 var disabledDefaults = doc.RootElement.GetProperty("disabledDefaults")
                     .EnumerateArray().Select(static x => x.GetString()).ToArray();
-                Assert.Contains("mda.style.genshin", disabledDefaults);
+                Assert.Contains("mda.style.endfield", disabledDefaults);
                 var enabled = doc.RootElement.GetProperty("enabled")
                     .EnumerateArray().Select(static x => x.GetString()).ToArray();
-                Assert.DoesNotContain("mda.style.genshin", enabled);
+                Assert.DoesNotContain("mda.style.endfield", enabled);
                 Assert.Contains("mda.style.star-rail", enabled);
             }
 
-            // Refresh must respect DisabledDefaults and NOT auto-re-enable mda.style.genshin.
+            // Refresh must respect DisabledDefaults and NOT auto-re-enable mda.style.endfield.
             var refreshed = await first.RefreshAsync(Token);
             Assert.True(refreshed.Succeeded, refreshed.Diagnostic);
-            Assert.Equal(PluginState.Disabled, first.Manager.Plugins.Single(p => p.Id == "mda.style.genshin").State);
-            Assert.Equal(3, first.CurrentStyleCatalog.Styles.Count);
+            Assert.Equal(PluginState.Disabled, first.Manager.Plugins.Single(p => p.Id == "mda.style.endfield").State);
+            Assert.Equal(2, first.CurrentStyleCatalog.Styles.Count);
         }
 
-        // Restart: new EditorPluginService reads enabled.json and keeps mda.style.genshin disabled.
+        // Restart: new EditorPluginService reads enabled.json and keeps mda.style.endfield disabled.
         await using (var second = CreatePluginService(installDir, prefsPath, useBundledDefaults: true))
         {
             await second.InitializeAsync(Token);
-            Assert.Equal(PluginState.Disabled, second.Manager.Plugins.Single(p => p.Id == "mda.style.genshin").State);
-            foreach (string id in EditorPluginService.BundledDefaultPluginIds.Where(id => id != "mda.style.genshin"))
+            Assert.Equal(PluginState.Disabled, second.Manager.Plugins.Single(p => p.Id == "mda.style.endfield").State);
+            foreach (string id in EditorPluginService.BundledDefaultPluginIds.Where(id => id != "mda.style.endfield"))
                 Assert.Equal(PluginState.Active, second.Manager.Plugins.Single(p => p.Id == id).State);
-            Assert.Null(second.CurrentStyleCatalog.FindStyle("genshin"));
+            Assert.Null(second.CurrentStyleCatalog.FindStyle("endfield"));
 
-            var reEnabled = await second.EnablePluginAsync("mda.style.genshin", Token);
+            var reEnabled = await second.EnablePluginAsync("mda.style.endfield", Token);
             Assert.True(reEnabled.Succeeded, reEnabled.Diagnostic);
-            Assert.Equal(PluginState.Active, second.Manager.Plugins.Single(p => p.Id == "mda.style.genshin").State);
-            Assert.NotNull(second.CurrentStyleCatalog.FindStyle("genshin"));
+            Assert.Equal(PluginState.Active, second.Manager.Plugins.Single(p => p.Id == "mda.style.endfield").State);
+            Assert.NotNull(second.CurrentStyleCatalog.FindStyle("endfield"));
 
             using var doc = JsonDocument.Parse(await File.ReadAllBytesAsync(prefsPath, Token));
             Assert.False(doc.RootElement.TryGetProperty("disabledDefaults", out _));
@@ -119,17 +119,18 @@ public sealed class EditorPluginStyleUiTests : IAsyncDisposable
 
                 Assert.True(inspector.IsModernEngine);
                 Assert.False(inspector.IsClassicEngine);
-                Assert.Equal(5, inspector.Options.Count);
+                Assert.Equal(4, inspector.Options.Count);
+                Assert.DoesNotContain(inspector.Options, c => string.Equals(c.StableId, "genshin", StringComparison.Ordinal));
                 Assert.Equal(RenderingPresetReference.BuiltIn(RenderingStyleId.Mmd), inspector.SelectedReference);
 
-                // Select Genshin -> localized metadata & source badge populate cleanly.
-                int genshinIdx = inspector.Options.ToList().FindIndex(c => c.StableId == "genshin");
-                Assert.True(genshinIdx > 0);
-                inspector.SelectedIndex = genshinIdx;
-                Assert.Equal(RenderingPresetReference.BuiltIn(RenderingStyleId.Genshin), inspector.SelectedReference);
+                // Select StarRail -> localized metadata & source badge populate cleanly.
+                int starRailIdx = inspector.Options.ToList().FindIndex(c => c.StableId == "star-rail");
+                Assert.True(starRailIdx > 0);
+                inspector.SelectedIndex = starRailIdx;
+                Assert.Equal(RenderingPresetReference.BuiltIn(RenderingStyleId.StarRail), inspector.SelectedReference);
                 Assert.True(workspace.SetDefaultRenderingStyle(inspector.SelectedReference!.Value));
                 inspector.Refresh(workspace.Session, modelId, true, true);
-                Assert.Equal(RenderingPresetReference.BuiltIn(RenderingStyleId.Genshin), workspace.Session!.RenderingStyles.DefaultStyle);
+                Assert.Equal(RenderingPresetReference.BuiltIn(RenderingStyleId.StarRail), workspace.Session!.RenderingStyles.DefaultStyle);
                 inspector.ReportStatus("Applied");
                 var catalog = pluginService.CurrentStyleCatalog;
                 var row = inspector.SelectedChoice;
@@ -144,15 +145,15 @@ public sealed class EditorPluginStyleUiTests : IAsyncDisposable
                 Assert.Equal("MDA", inspector.SelectedStyleAuthor);
                 Assert.Equal("1.0.0", inspector.SelectedStyleVersion);
                 Assert.Equal(EditorLocalization.Text("Mda.Text.Context.Inspector.Style.Source.Bundled"), inspector.SelectedStyleSourceTag);
-                Assert.Contains("Genshin Impact", inspector.SelectedStyleDescription);
+                Assert.Contains("Honkai: Star Rail", inspector.SelectedStyleDescription);
 
                 // Language switch live-updates localized choice label, source tag, and description without modifying project style.
                 EditorLocalization.SetLanguage("ja");
                 Dispatcher.UIThread.RunJobs();
-                Assert.Equal("原神", inspector.SelectedChoice!.Label);
+                Assert.Equal("崩壊：スターレイル", inspector.SelectedChoice!.Label);
                 Assert.Equal(EditorLocalization.Text("Mda.Text.Context.Inspector.Style.Source.Bundled"), inspector.SelectedStyleSourceTag);
-                Assert.Contains("原神スタイル描画", inspector.SelectedStyleDescription);
-                Assert.Equal(RenderingPresetReference.BuiltIn(RenderingStyleId.Genshin), workspace.Session.RenderingStyles.DefaultStyle);
+                Assert.Contains("崩壊：スターレイルスタイル描画", inspector.SelectedStyleDescription);
+                Assert.Equal(RenderingPresetReference.BuiltIn(RenderingStyleId.StarRail), workspace.Session.RenderingStyles.DefaultStyle);
 
                 // GuessMaterialRoles toggle syncs with workspace & Undo.
                 Assert.True(inspector.GuessMaterialRoles);
@@ -402,7 +403,7 @@ public sealed class EditorPluginStyleUiTests : IAsyncDisposable
             shell.AttachPluginService(service);
             Guid first = AddModelWithTextures(workspace), second = AddModelWithTextures(workspace);
             var project = workspace.Session!;
-            project.SetModelRenderingStyle(first, new RenderingPresetReference("genshin"));
+            project.SetModelRenderingStyle(first, new RenderingPresetReference("wuthering-waves"));
             project.SetModelRenderingStyle(second, new RenderingPresetReference("endfield"));
             var inspector = shell.StyleInspector;
             inspector.Refresh(project, first, false, true);
@@ -414,7 +415,7 @@ public sealed class EditorPluginStyleUiTests : IAsyncDisposable
             workspace.MaterialBindings[first] = incompatible;
             Assert.Throws<InvalidOperationException>(() => workspace.InheritModelStyle(first));
             Assert.Same(incompatible, workspace.MaterialBindings[first]);
-            Assert.Equal("genshin", project.GetRenderingStyle(first).StableId);
+            Assert.Equal("wuthering-waves", project.GetRenderingStyle(first).StableId);
             workspace.MaterialBindings.Remove(first);
 
             shell.Browser.SelectedModel = shell.Browser.Models.Single(item => item.ObjectId == first);
@@ -430,7 +431,7 @@ public sealed class EditorPluginStyleUiTests : IAsyncDisposable
                 Assert.Equal("star-rail", project.GetRenderingStyle(first).StableId);
                 Assert.Equal("endfield", project.GetRenderingStyle(second).StableId);
                 Assert.True(workspace.Undo());
-                Assert.Equal("genshin", project.GetRenderingStyle(first).StableId);
+                Assert.Equal("wuthering-waves", project.GetRenderingStyle(first).StableId);
                 window.FindControl<Expander>("StyleMaterialSettings")!.IsExpanded = true;
                 var roles = window.FindControl<CheckBox>("GuessMaterialRolesCheckBox")!;
                 roles.IsChecked = false;
@@ -461,7 +462,7 @@ public sealed class EditorPluginStyleUiTests : IAsyncDisposable
             Assert.True(inspector.CanInheritSelectedModelStyle);
             Assert.Equal("endfield", project.GetRenderingStyle(second).StableId);
             Assert.True(workspace.Undo());
-            Assert.Equal("genshin", project.GetRenderingStyle(first).StableId);
+            Assert.Equal("wuthering-waves", project.GetRenderingStyle(first).StableId);
             Assert.True(workspace.Redo());
             Assert.False(project.RenderingStyles.ModelOverrides.ContainsKey(first));
             inspector.Detach();
@@ -611,7 +612,6 @@ public sealed class EditorPluginStyleUiTests : IAsyncDisposable
         }, Token).WaitAsync(TimeSpan.FromSeconds(30), Token);
 
     [Theory]
-    [InlineData("genshin", 0.26, 0.22)]
     [InlineData("star-rail", 0.4, 0.08)]
     [InlineData("wuthering-waves", 0.12, 0.30)]
     [InlineData("endfield", 0.30, 0.12)]
@@ -625,6 +625,7 @@ public sealed class EditorPluginStyleUiTests : IAsyncDisposable
             Guid actor = AddModelWithTextures(workspace);
             var vm = new EditorModelPropertiesViewModel(workspace, actor);
             int Index(string id) => vm.StyleChoices.ToList().FindIndex(choice => choice.Reference?.StableId == id);
+            Assert.Equal(-1, Index("genshin"));
             vm.StyleIndex = Index(style);
             var row = vm.Materials[1];
             row.RoleIndex = 4;
@@ -644,7 +645,7 @@ public sealed class EditorPluginStyleUiTests : IAsyncDisposable
             Assert.True(row.CanEditOrdinaryPmxTreatment);
             Assert.Equal(0m, row.PmxHairHighlightStrength);
             row.RoleIndex = 4;
-            string otherStyle = style == "star-rail" ? "genshin" : "star-rail";
+            string otherStyle = style == "star-rail" ? "endfield" : "star-rail";
             vm.StyleIndex = Index(otherStyle);
             Assert.True(row.CanEditOrdinaryPmxTreatment);
             Assert.Equal((decimal)workspace.StyleCatalog.FindStyle(otherStyle)!.DefaultRoleTreatments[StyleMaterialRole.Hair].HairHighlightStrength,
@@ -684,12 +685,12 @@ public sealed class EditorPluginStyleUiTests : IAsyncDisposable
             Guid actor = AddModelWithTextures(workspace);
             var initial = new EditorModelPropertiesViewModel(workspace, actor);
             initial.Materials[0].RoleIndex = 2;
-            var genshin = ConfigureFixedFaceSdf(initial, "genshin");
+            var starRail = ConfigureFixedFaceSdf(initial, "star-rail");
             var project = workspace.Session!;
             var world = project.CaptureRenderSnapshot([new(actor, [0])]).SceneInputs[actor].BoneWorldMatrices[0];
             var sampledForward = Vector3.Normalize(Vector3.TransformNormal(Vector3.UnitZ, world));
             var sampledRight = Vector3.Normalize(Vector3.TransformNormal(Vector3.UnitX, world));
-            genshin.SetFixedBasis(-sampledForward, -sampledRight);
+            starRail.SetFixedBasis(-sampledForward, -sampledRight);
             Assert.True(initial.TryCreate(out var before), initial.ValidationMessage);
             workspace.ApplyModelProperties(before!);
             var original = Assert.Single(Assert.Single(workspace.MaterialBindings[actor].Materials).PluginBindings).BoneBinding!;
@@ -703,14 +704,14 @@ public sealed class EditorPluginStyleUiTests : IAsyncDisposable
                 vm.CaptureBoneBasis(project);
             }
             else vm.CaptureBoneBasis(project, endfield);
-            vm.StyleIndex = vm.StyleChoices.ToList().FindIndex(choice => choice.Reference?.StableId == "genshin");
+            vm.StyleIndex = vm.StyleChoices.ToList().FindIndex(choice => choice.Reference?.StableId == "star-rail");
             if (editOriginalCard)
                 vm.SelectedMaterial!.DynamicModes.Single(mode => mode.ModeId == "face-sdf").Parameters
                     .Single(parameter => parameter.Key == "transition").DecimalValue = 0.5m;
             Assert.True(vm.TryCreate(out var after), vm.ValidationMessage);
             workspace.ApplyModelProperties(after!);
             var bindings = Assert.Single(workspace.MaterialBindings[actor].Materials).PluginBindings;
-            Assert.Equal(original, Assert.Single(bindings, binding => binding.StyleId == "genshin").BoneBinding);
+            Assert.Equal(original, Assert.Single(bindings, binding => binding.StyleId == "star-rail").BoneBinding);
             var sampled = Assert.Single(bindings, binding => binding.StyleId == "endfield").BoneBinding!;
             Assert.Equal(StyleBoneTrackingMode.FixedWorld, sampled.Mode);
             Assert.Equal(sampledForward, sampled.FixedWorldForward);
@@ -735,7 +736,7 @@ public sealed class EditorPluginStyleUiTests : IAsyncDisposable
             var expectedRight = Vector3.Normalize(Vector3.TransformNormal(Vector3.UnitX, world));
             var initial = new EditorModelPropertiesViewModel(workspace, actor);
             initial.Materials[0].RoleIndex = 2;
-            ConfigureFixedFaceSdf(initial, "genshin").SetFixedBasis(-expectedForward, -expectedRight);
+            ConfigureFixedFaceSdf(initial, "star-rail").SetFixedBasis(-expectedForward, -expectedRight);
             Assert.True(initial.TryCreate(out var previous), initial.ValidationMessage);
             workspace.ApplyModelProperties(previous!);
 
@@ -757,7 +758,7 @@ public sealed class EditorPluginStyleUiTests : IAsyncDisposable
             Assert.True(vm.TryCreate(out var updated), vm.ValidationMessage);
             workspace.ApplyModelProperties(updated!);
             var face = Assert.Single(Assert.Single(workspace.MaterialBindings[actor].Materials).PluginBindings);
-            Assert.Equal("genshin", face.StyleId);
+            Assert.Equal("star-rail", face.StyleId);
             Assert.Equal("face-sdf", face.ModeId);
             Assert.Equal(expectedForward, face.BoneBinding!.FixedWorldForward);
             Assert.Equal(expectedRight, face.BoneBinding.FixedWorldRight);
@@ -870,6 +871,161 @@ public sealed class EditorPluginStyleUiTests : IAsyncDisposable
         }, Token).WaitAsync(TimeSpan.FromSeconds(30), Token);
 
     [Fact]
+    public async Task RemovedGenshinIsAbsentFromSelectorsWhileLegacyProjectRetainsReferenceAndBuiltInModeRowsShiftToFive()
+        => await session.Dispatch(async () =>
+        {
+            string install = Path.Combine(directory, "legacy-genshin-ui");
+            await using var plugins = CreatePluginService(install, Path.Combine(install, "enabled.json"), useBundledDefaults: true);
+            await plugins.InitializeAsync(Token);
+            using var workspace = CreateModernWorkspace("legacy-genshin-cache", plugins);
+            Guid actor = AddModelWithTextures(workspace);
+            Assert.Throws<NotSupportedException>(() => workspace.SetDefaultRenderingStyle(new RenderingPresetReference("genshin")));
+            workspace.Session!.SetDefaultRenderingStyle(new RenderingPresetReference("genshin"), Token);
+
+            var inspector = new EditorStyleInspectorViewModel();
+            inspector.AttachWorkspace(workspace);
+            inspector.AttachPluginService(plugins);
+            inspector.Refresh(workspace.Session, actor, true, true);
+            var retained = Assert.Single(inspector.Options, c => string.Equals(c.StableId, "genshin", StringComparison.Ordinal));
+            Assert.True(retained.IsRetained);
+            Assert.Same(retained, inspector.SelectedChoice);
+            Assert.Equal(["mmd", "star-rail", "wuthering-waves", "endfield"],
+                inspector.Options.Where(c => !c.IsRetained).Select(c => c.StableId).ToArray());
+
+            var vm = new EditorModelPropertiesViewModel(workspace, actor);
+            Assert.DoesNotContain(vm.StyleChoices, c => c.Reference?.StableId == "genshin");
+            var row = vm.Materials[0];
+            Assert.Equal(5, row.ModeChoices.Length);
+            Assert.Equal("FaceSDF", row.ModeChoices[2]);
+            Assert.DoesNotContain(row.ModeChoices, m => m.Contains("原神", StringComparison.Ordinal) || m.Contains("genshin", StringComparison.OrdinalIgnoreCase));
+
+            workspace.Session!.SetModelRenderingStyle(actor, new RenderingPresetReference("endfield"), Token);
+            var vmEndfield = new EditorModelPropertiesViewModel(workspace, actor);
+            Assert.True(vmEndfield.Materials[0].ModeChoices.Length > 5);
+
+            // Opening with an explicit model-level "genshin" override retains it without error.
+            workspace.Session!.SetModelRenderingStyle(actor, new RenderingPresetReference("genshin"), Token);
+            var vmRetained = new EditorModelPropertiesViewModel(workspace, actor);
+            Assert.Equal("genshin", vmRetained.StyleChoices[vmRetained.StyleIndex].Reference?.StableId);
+            Assert.Contains("genshin", vmRetained.StyleChoices[vmRetained.StyleIndex].Label);
+            Assert.True(vmRetained.TryCreate(out _), vmRetained.ValidationMessage);
+            return true;
+        }, Token).WaitAsync(TimeSpan.FromSeconds(30), Token);
+
+    [Fact]
+    public async Task ModelPropertiesViewModelUpdatesModeChoicesRetargetsLegacyGenshinAndRejectsUnavailableEndfieldHair()
+        => await session.Dispatch(async () =>
+        {
+            string install = Path.Combine(directory, "tier5-vm-paths");
+            await using var plugins = CreatePluginService(install, Path.Combine(install, "enabled.json"), useBundledDefaults: true);
+            await plugins.InitializeAsync(Token);
+            using var workspace = CreateModernWorkspace("tier5-vm-cache", plugins);
+            Guid actor = AddModelWithTextures(workspace);
+
+            // (a) Switching StyleIndex mmd -> endfield rebuilds ModeChoices immediately and supports ModeIndex >= 5.
+            var vmSwitch = new EditorModelPropertiesViewModel(workspace, actor);
+            var mat0 = vmSwitch.Materials[0];
+            Assert.Equal(5, mat0.ModeChoices.Length);
+            var changedProps = new List<string>();
+            mat0.PropertyChanged += (_, args) => { if (args.PropertyName is not null) changedProps.Add(args.PropertyName); };
+            int endfieldIdx = vmSwitch.StyleChoices.ToList().FindIndex(c => c.Reference?.StableId == "endfield");
+            Assert.True(endfieldIdx > 0);
+            vmSwitch.StyleIndex = endfieldIdx;
+            Assert.Contains(nameof(EditorMaterialPropertiesItem.ModeChoices), changedProps);
+            Assert.Equal(9, mat0.ModeChoices.Length);
+            string matcapLabel = plugins.CurrentStyleCatalog.FindStyle("endfield")!
+                .MaterialModes.First(static m => m.ModeId == "matcap")
+                .DisplayName.Resolve(EditorLocalization.CurrentLanguage);
+            Assert.DoesNotContain(matcapLabel, mat0.ModeChoices);
+            Assert.Contains(mat0.DynamicModes, static m => m.ModeId == "matcap");
+            mat0.RoleIndex = 1; // Body
+            mat0.ModeIndex = 5; // endfield rim
+            Assert.True(vmSwitch.TryCreate(out var rimDraft), vmSwitch.ValidationMessage);
+            var rimRow = Assert.Single(rimDraft!.MaterialProfile!.Materials);
+            Assert.Equal("endfield", Assert.Single(rimRow.PluginBindings).StyleId);
+            Assert.Equal("rim", Assert.Single(rimRow.PluginBindings).ModeId);
+
+            // (b) ModeIndex = 4 when endfield is disabled rejects cleanly instead of silently succeeding.
+            var disableEndfield = await plugins.DisablePluginAsync("mda.style.endfield", Token);
+            Assert.True(disableEndfield.Succeeded, disableEndfield.Diagnostic);
+            var vmDisabledEf = new EditorModelPropertiesViewModel(workspace, actor);
+            vmDisabledEf.Materials[0].ModeIndex = 4;
+            Assert.True(vmDisabledEf.Materials[0].HasStyleValidationMessage);
+            Assert.False(vmDisabledEf.TryCreate(out _));
+            Assert.False(string.IsNullOrWhiteSpace(vmDisabledEf.ValidationMessage));
+            vmDisabledEf.Materials[0].RoleIndex = 4;
+            Assert.True(vmDisabledEf.Materials[0].HasStyleValidationMessage);
+            Assert.False(vmDisabledEf.TryCreate(out _));
+            Assert.False(string.IsNullOrWhiteSpace(vmDisabledEf.ValidationMessage));
+            var reEnableEndfield = await plugins.EnablePluginAsync("mda.style.endfield", Token);
+            Assert.True(reEnableEndfield.Succeeded, reEnableEndfield.Diagnostic);
+
+            // (c) Legacy "genshin" profile retains read-only reference on initial open, retargets on style switch, and clears on ModeIndex=1.
+            var layout = D3D12MaterialBindingLayout.Capture(workspace.Session!.Objects.Single().Source);
+            var legacyGenshinBinding = new StyleMaterialBindingData(
+                "genshin",
+                "genshin-hair",
+                TextureSlots: new Dictionary<string, int>(StringComparer.Ordinal) { ["highlight"] = 0, ["shadow"] = 1 });
+            var legacyProfile = new D3D12MaterialBindingProfile(
+                "legacy-genshin",
+                "Legacy Genshin",
+                layout.Fingerprint,
+                [new(0, D3D12CharacterMaterialRole.Hair, pluginBindings: [legacyGenshinBinding], textureGuards: [layout.CaptureTexture(0), layout.CaptureTexture(1)])],
+                pipelineId: "genshin");
+            workspace.MaterialBindings[actor] = legacyProfile;
+            workspace.Session.SetModelRenderingStyle(actor, new RenderingPresetReference("genshin"), Token);
+
+            var vmKeep = new EditorModelPropertiesViewModel(workspace, actor);
+            Assert.Contains(vmKeep.Materials[0].PipelineChoices, label => label.Contains("genshin", StringComparison.Ordinal));
+            Assert.True(vmKeep.TryCreate(out var keepDraft), vmKeep.ValidationMessage);
+            Assert.Equal("genshin", keepDraft!.MaterialProfile!.PipelineId);
+            Assert.Equal("genshin", Assert.Single(Assert.Single(keepDraft.MaterialProfile.Materials).PluginBindings).StyleId);
+
+            int wwIdx = vmKeep.StyleChoices.ToList().FindIndex(c => c.Reference?.StableId == "wuthering-waves");
+            Assert.True(wwIdx > 0);
+            vmKeep.StyleIndex = wwIdx;
+            var keepRow = vmKeep.Materials[0];
+            keepRow.RoleIndex = 2; // Face
+            keepRow.ModeIndex = 2; // FaceSDF
+            keepRow.PrimaryTexture = vmKeep.Textures[1];
+            Assert.True(vmKeep.TryCreate(out var migratedDraft), vmKeep.ValidationMessage);
+            Assert.Null(migratedDraft!.MaterialProfile!.PipelineId);
+            var migratedBinding = Assert.Single(Assert.Single(migratedDraft.MaterialProfile.Materials).PluginBindings);
+            Assert.Equal("wuthering-waves", migratedBinding.StyleId);
+            Assert.Equal("face-sdf", migratedBinding.ModeId);
+
+            var vmClear = new EditorModelPropertiesViewModel(workspace, actor);
+            vmClear.StyleIndex = vmClear.StyleChoices.ToList().FindIndex(c => c.Reference?.StableId == "wuthering-waves");
+            vmClear.Materials[0].ModeIndex = 1; // Clear dedicated mode
+            Assert.True(vmClear.TryCreate(out var clearedDraft), vmClear.ValidationMessage);
+            Assert.Null(clearedDraft!.MaterialProfile!.PipelineId);
+            Assert.Empty(Assert.Single(clearedDraft.MaterialProfile.Materials).PluginBindings);
+
+            // Pending legacy dynamic mode selection survives switching away to another style and back.
+            var vmRoundTrip = new EditorModelPropertiesViewModel(workspace, actor);
+            int rtEndfieldIdx = vmRoundTrip.StyleChoices.ToList().FindIndex(c => c.Reference?.StableId == "endfield");
+            int rtMmdIdx = vmRoundTrip.StyleChoices.ToList().FindIndex(c => c.Reference?.StableId == D3D12SurfaceStyleMap.DefaultStyleId);
+            Assert.True(rtEndfieldIdx > 0 && rtMmdIdx >= 0);
+            vmRoundTrip.StyleIndex = rtEndfieldIdx;
+            var rtRow = vmRoundTrip.Materials[0];
+            rtRow.RoleIndex = 1; // Body
+            string expectedRimLabel = plugins.CurrentStyleCatalog.FindStyle("endfield")!
+                .MaterialModes.First(static m => m.ModeId == "rim")
+                .DisplayName.Resolve(EditorLocalization.CurrentLanguage);
+            Assert.Equal(expectedRimLabel, rtRow.ModeChoices[5]);
+            rtRow.ModeIndex = 5;
+            vmRoundTrip.StyleIndex = rtMmdIdx;
+            Assert.Equal(0, rtRow.ModeIndex);
+            vmRoundTrip.StyleIndex = rtEndfieldIdx;
+            Assert.Equal(5, rtRow.ModeIndex);
+            Assert.True(vmRoundTrip.TryCreate(out var rtDraft), vmRoundTrip.ValidationMessage);
+            var rtBinding = Assert.Single(rtDraft!.MaterialProfile!.Materials[0].PluginBindings);
+            Assert.Equal("endfield", rtBinding.StyleId);
+            Assert.Equal("rim", rtBinding.ModeId);
+            return true;
+        }, Token).WaitAsync(TimeSpan.FromSeconds(30), Token);
+
+    [Fact]
     public async Task EditorPluginsWindowRendersMetadataBadgesSceneWarningWithoutClippingAt680x560AcrossLocales()
         => await session.Dispatch(async () =>
         {
@@ -884,7 +1040,7 @@ public sealed class EditorPluginStyleUiTests : IAsyncDisposable
 
                 using var workspace = CreateModernWorkspace("ui-cache", pluginService);
                 AddModelWithTextures(workspace);
-                workspace.SetDefaultRenderingStyle(RenderingPresetReference.BuiltIn(RenderingStyleId.Genshin));
+                workspace.SetDefaultRenderingStyle(RenderingPresetReference.BuiltIn(RenderingStyleId.WutheringWaves));
 
                 var owner = new Window();
                 owner.Show();
@@ -931,14 +1087,14 @@ public sealed class EditorPluginStyleUiTests : IAsyncDisposable
 
                         var listBox = FindNamed<ListBox>(pluginsWindow, "InstalledPlugins");
                         var allPlugins = listBox.ItemsSource!.Cast<PluginInfo>().ToArray();
-                        var genshinPlugin = allPlugins.Single(p => p.Id == "mda.style.genshin");
-                        listBox.SelectedItem = genshinPlugin;
+                        var wutheringPlugin = allPlugins.Single(p => p.Id == "mda.style.wuthering-waves");
+                        listBox.SelectedItem = wutheringPlugin;
                         pluginsWindow.UpdateLayout();
                         Dispatcher.UIThread.RunJobs();
                         pluginsWindow.UpdateLayout();
 
                         var selectedName = FindNamed<TextBlock>(pluginsWindow, "SelectedPluginName");
-                        Assert.Equal(genshinPlugin.GetDisplayName(lang), selectedName.Text);
+                        Assert.Equal(wutheringPlugin.GetDisplayName(lang), selectedName.Text);
 
                         var wrapBadges = pluginsWindow.GetVisualDescendants().OfType<WrapPanel>()
                             .Where(panel => panel.IsEffectivelyVisible)
@@ -952,10 +1108,10 @@ public sealed class EditorPluginStyleUiTests : IAsyncDisposable
                             .Where(tb => tb.IsEffectivelyVisible && !string.IsNullOrEmpty(tb.Text))
                             .Select(tb => tb.Text!)
                             .ToArray();
-                        string localizedGenshin = pluginService.CurrentStyleCatalog.FindStyle("genshin")!.DisplayName.Resolve(lang);
-                        Assert.Contains(visibleTexts, t => t.Contains("genshin", StringComparison.Ordinal) && t.Contains(localizedGenshin, StringComparison.Ordinal));
+                        string localizedWuthering = pluginService.CurrentStyleCatalog.FindStyle("wuthering-waves")!.DisplayName.Resolve(lang);
+                        Assert.Contains(visibleTexts, t => t.Contains("wuthering-waves", StringComparison.Ordinal) && t.Contains(localizedWuthering, StringComparison.Ordinal));
 
-                        string expectedWarning = EditorLocalization.Format("Mda.Text.Plugins.SceneInUseWarning", localizedGenshin);
+                        string expectedWarning = EditorLocalization.Format("Mda.Text.Plugins.SceneInUseWarning", localizedWuthering);
                         var warningTextBlock = pluginsWindow.GetVisualDescendants().OfType<TextBlock>()
                             .Single(tb => string.Equals(tb.Text, expectedWarning, StringComparison.Ordinal));
                         Assert.True(warningTextBlock.IsEffectivelyVisible);
@@ -965,8 +1121,8 @@ public sealed class EditorPluginStyleUiTests : IAsyncDisposable
                         Dispatcher.UIThread.RunJobs();
                         Assert.False(warningTextBlock.IsEffectivelyVisible);
 
-                        // Switch back to genshin for bounds verification.
-                        listBox.SelectedItem = genshinPlugin;
+                        // Switch back to wuthering-waves for bounds verification.
+                        listBox.SelectedItem = wutheringPlugin;
                         pluginsWindow.UpdateLayout();
                         Dispatcher.UIThread.RunJobs();
                         pluginsWindow.UpdateLayout();

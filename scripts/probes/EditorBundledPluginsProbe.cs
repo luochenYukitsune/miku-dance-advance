@@ -12,7 +12,6 @@ internal static class EditorBundledPluginsProbe
 {
     private static readonly (string PluginId, string StyleId)[] DefaultExpected =
     [
-        ("mda.style.genshin", "genshin"),
         ("mda.style.star-rail", "star-rail"),
         ("mda.style.wuthering-waves", "wuthering-waves"),
         ("mda.style.endfield", "endfield")
@@ -56,6 +55,17 @@ internal static class EditorBundledPluginsProbe
         Version rawAppVersion = AssemblyName.GetAssemblyName(appDll).Version ?? new Version(0, 1, 0, 0);
         Version hostVersion = new(rawAppVersion.Major, rawAppVersion.Minor, Math.Max(0, rawAppVersion.Build));
 
+        var expectedIds = expected.Select(static x => x.PluginId).ToHashSet(StringComparer.Ordinal);
+        foreach (string fsEntry in Directory.EnumerateFileSystemEntries(pluginsRoot))
+        {
+            string entryName = Path.GetFileName(fsEntry);
+            if (!Directory.Exists(fsEntry) || !expectedIds.Contains(entryName))
+            {
+                Console.Error.WriteLine($"FAIL: Unexpected entry in plugins directory: {entryName}");
+                return 1;
+            }
+        }
+
         await using var manager = new PluginManager(
             new PluginHostInfo(hostVersion, 2, "zh-CN"),
             [new PluginCapability(PluginCapabilities.RenderingStyles, typeof(IRenderingStyleProvider))]);
@@ -67,7 +77,24 @@ internal static class EditorBundledPluginsProbe
             return 1;
         }
 
+        if (manager.Plugins.Count != expected.Length)
+        {
+            Console.Error.WriteLine($"FAIL: Expected {expected.Length} discovered plugins, found {manager.Plugins.Count} ({string.Join(", ", manager.Plugins.Select(p => p.Id))}).");
+            return 1;
+        }
+
+        foreach (var plugin in manager.Plugins)
+        {
+            if (plugin.Id.Contains("genshin", StringComparison.OrdinalIgnoreCase)
+                || (plugin.ProvidedStyles ?? []).Any(s => s.Contains("genshin", StringComparison.OrdinalIgnoreCase)))
+            {
+                Console.Error.WriteLine($"FAIL: Legacy genshin plugin or style discovered: {plugin.Id}.");
+                return 1;
+            }
+        }
+
         var verifiedSummary = new List<string>(expected.Length);
+        var discoveredStyles = new List<IRenderingStyleDefinition>();
         foreach (var (pluginId, expectedStyleId) in expected)
         {
             var discovered = manager.Plugins.SingleOrDefault(p => string.Equals(p.Id, pluginId, StringComparison.Ordinal));
@@ -107,6 +134,7 @@ internal static class EditorBundledPluginsProbe
             }
 
             var styles = providers.SelectMany(p => p.Value.GetStyles() ?? []).ToArray();
+            discoveredStyles.AddRange(styles);
             var matched = styles.SingleOrDefault(s => string.Equals(s.StyleId, expectedStyleId, StringComparison.Ordinal));
             if (matched is null)
             {
@@ -121,6 +149,13 @@ internal static class EditorBundledPluginsProbe
             }
 
             verifiedSummary.Add($"{pluginId}->{expectedStyleId}");
+        }
+
+        if (discoveredStyles.Count != expected.Length
+            || discoveredStyles.Any(s => s.StyleId.Contains("genshin", StringComparison.OrdinalIgnoreCase)))
+        {
+            Console.Error.WriteLine($"FAIL: Expected {expected.Length} bundled styles without genshin, found {discoveredStyles.Count} ({string.Join(", ", discoveredStyles.Select(s => s.StyleId))}).");
+            return 1;
         }
 
         Console.WriteLine($"PASS bundled style plugins verified ({verifiedSummary.Count}/{expected.Length} active, contracts={contractVersion}, app={rawAppVersion}): {string.Join(", ", verifiedSummary)}");

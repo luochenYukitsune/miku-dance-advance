@@ -42,7 +42,6 @@ public sealed class D3D12StarMcHairSurfaceTests
         Assert.Equal(1, source.Split("float3 highlight =", StringSplitOptions.None).Length - 1);
         Assert.Contains("+ highlight * originalC;", source);
         Assert.DoesNotContain("FaceSdfParameters", source);
-        Assert.DoesNotContain("GenshinHairParameters", source);
         if (family == T8cTestHelpers.StarRailStyleId)
             Assert.Contains("q * 3.333333969116211 - 2.000000476837158", source);
         else Assert.Contains("float response = q;", source);
@@ -226,7 +225,7 @@ public sealed class D3D12StarMcHairSurfaceTests
     [InlineData(false, false, true), InlineData(true, false, true)]
     [InlineData(false, true, true), InlineData(true, true, true)]
     [Trait("Category", "Gpu")]
-    public void AllFamiliesFaceGenshinHairAndBothNewHairDrawsInitializeIndependentRoots(bool both, bool native, bool gi)
+    public void AllFamiliesFaceAndBothNewHairDrawsInitializeIndependentRoots(bool both, bool native, bool gi)
     {
         using var session = new D3D12FrameSession();
         var source = Frame([0, 0, 128, 255], [255, 0, 0, 255], native: native);
@@ -238,16 +237,16 @@ public sealed class D3D12StarMcHairSurfaceTests
         var indices = Enumerable.Range(0, count).SelectMany(i => new[] { 0, 2, 1, 0, 3, 2 }.Select(x => (uint)(x + i * 4))).ToArray();
         var materials = Enumerable.Range(0, count).Select(i => old.Materials[0] with { StartIndex = i * 6 }).ToArray();
         var textures = old.Textures.Concat(new SceneTexture[] { new("original face RGB", 1, 1, [255, 255, 255, 0]),
-            new("original face GA", 1, 1, [0, 255, 0, 255]), new("original Genshin R/B", 1, 1, [128, 0, 255, 0]) }).ToArray();
+            new("original face GA", 1, 1, [0, 255, 0, 255]), new("original hair mask", 1, 1, [128, 0, 255, 0]) }).ToArray();
         var scene = new SceneSnapshot(vertices.ToArray(), indices, materials, textures, camera: old.Camera, lightDirection: old.LightDirection);
         var frame = new OriginalFrameScene(new(scene, Enumerable.Repeat(source.Surface.Materials[0] with { DoubleSided = both }, count).ToArray(), source.Surface.Profile),
             options: source.Options, lighting: source.Lighting);
-        string[] families = [T8cTestHelpers.MmdStyleId, T8cTestHelpers.GenshinStyleId, T8cTestHelpers.GenshinStyleId,
+        string[] families = [T8cTestHelpers.MmdStyleId, T8cTestHelpers.EndfieldStyleId, T8cTestHelpers.StarRailStyleId,
             T8cTestHelpers.StarRailStyleId, T8cTestHelpers.WutheringStyleId, T8cTestHelpers.EndfieldStyleId, T8cTestHelpers.StarRailStyleId];
         D3D12CharacterMaterialStyle[] ordinary = [
             new(),
-            T8cTestHelpers.MaterialWithBinding(T8cTestHelpers.GenshinStyleId, T8cTestHelpers.GenshinSoftFaceBinding(2, 3, -Vector3.UnitZ, Vector3.UnitX), D3D12CharacterMaterialRole.Face, 1, 1, frame: frame),
-            T8cTestHelpers.MaterialWithBinding(T8cTestHelpers.GenshinStyleId, TestStylePlugins.GenshinHair(4), D3D12CharacterMaterialRole.Hair, frame: frame),
+            T8cTestHelpers.MaterialWithBinding(T8cTestHelpers.EndfieldStyleId, T8cTestHelpers.EndfieldFaceSdfBinding(2, 3, -Vector3.UnitZ, Vector3.UnitX), D3D12CharacterMaterialRole.Face, 1, 1, frame: frame),
+            T8cTestHelpers.MaterialWithBinding(T8cTestHelpers.StarRailStyleId, T8cTestHelpers.StarMcHairBinding(T8cTestHelpers.StarRailStyleId, 4, 1), D3D12CharacterMaterialRole.Hair, frame: frame),
             new(), new(), new(), new()
         ];
         var selected = ordinary.ToArray();

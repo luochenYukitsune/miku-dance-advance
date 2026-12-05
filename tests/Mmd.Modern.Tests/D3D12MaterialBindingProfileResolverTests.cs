@@ -17,7 +17,6 @@ public sealed class D3D12MaterialBindingProfileResolverTests
 {
     [Theory]
     [InlineData("mmd")]
-    [InlineData("genshin")]
     [InlineData("star-rail")]
     [InlineData("wuthering-waves")]
     [InlineData("endfield")]
@@ -27,7 +26,7 @@ public sealed class D3D12MaterialBindingProfileResolverTests
         var layout = D3D12MaterialBindingLayout.Capture(source);
         var profile = new D3D12MaterialBindingProfile("hair-map", "Explicit map", layout.Fingerprint,
             [new(0, D3D12CharacterMaterialRole.Hair,
-                 pluginBindings: [TestStylePlugins.GenshinHair(1)],
+                 pluginBindings: [T8dTestHelpers.EndfieldHair(1, new(.3f))],
                  textureGuards: [layout.CaptureTexture(1)]),
              new(1, D3D12CharacterMaterialRole.Eye, eyeGeometricShadowStrength: .15f)]);
         Guid first = Guid.NewGuid(), second = Guid.NewGuid();
@@ -39,8 +38,8 @@ public sealed class D3D12MaterialBindingProfileResolverTests
         Assert.Equal(a.CharacterMaterials.Select(value => value with { ObjectId = second }), b.CharacterMaterials);
         Assert.Equal(.15f, a.CharacterMaterials[1].EyeGeometricShadowStrength);
         Assert.All(a.CharacterMaterials, value => Assert.Null(value.PmxTreatment));
-        Assert.Equal(pipeline == "genshin" ? 1 : 0, a.PluginBindings.Count);
-        if (pipeline == "genshin")
+        Assert.Equal(pipeline == "endfield" ? 1 : 0, a.PluginBindings.Count);
+        if (pipeline == "endfield")
         {
             Assert.Equal("hair", a.PluginBindings[0].Binding.ModeId);
             Assert.Equal(1, a.PluginBindings[0].Binding.TextureSlots!["texture"]);
@@ -53,7 +52,7 @@ public sealed class D3D12MaterialBindingProfileResolverTests
         var source = Fixture(); var layout = D3D12MaterialBindingLayout.Capture(source);
         var profile = new D3D12MaterialBindingProfile("map", "map", layout.Fingerprint,
             [new(0, D3D12CharacterMaterialRole.Hair,
-                 pluginBindings: [TestStylePlugins.GenshinHair(1)],
+                 pluginBindings: [T8dTestHelpers.EndfieldHair(1, new(.3f))],
                  textureGuards: [layout.CaptureTexture(1) with { RgbaSha256 = new('0', 64) }])]);
         Assert.Throws<ArgumentException>(() => D3D12MaterialBindingProfileResolver.Resolve(profile, source, Guid.NewGuid(), "mmd", TestStylePlugins.AllViewCatalog));
     }
@@ -103,7 +102,6 @@ public sealed class D3D12MaterialBindingProfileResolverTests
     }
 
     [Theory, Trait("Category", "Gpu")]
-    [InlineData("genshin")]
     [InlineData("star-rail")]
     [InlineData("wuthering-waves")]
     [InlineData("mmd")]
@@ -118,13 +116,11 @@ public sealed class D3D12MaterialBindingProfileResolverTests
         var texture0 = layout.CaptureTexture(0);
         StyleMaterialBindingData[] rowBindings = pipeline switch
         {
-            "genshin" => [TestStylePlugins.GenshinHair(1, multiplier: .8f)],
             "star-rail" or "wuthering-waves" => [TestStylePlugins.StarMcHair(pipeline, 1, 0, intensity: .8f)],
             _ => [],
         };
         D3D12MaterialBindingProfileTexture[] rowGuards = pipeline switch
         {
-            "genshin" => [texture1],
             "star-rail" or "wuthering-waves" => [texture1, texture0],
             _ => [],
         };
@@ -152,6 +148,131 @@ public sealed class D3D12MaterialBindingProfileResolverTests
         using var b = await actual.CaptureAsync(frame, TestContext.Current.CancellationToken);
         Assert.Equal(a.Pixels.ToArray(), b.Pixels.ToArray());
         Assert.Contains(b.Pixels.ToArray().Where((_, index) => index % 4 == 3), alpha => alpha > 0);
+    }
+
+    [Theory]
+    [InlineData("wuthering-waves", "body")]
+    [InlineData("endfield", "rim")]
+    [InlineData("endfield", "matcap")]
+    public void ProfileResolverPreflightAndViewResolveAgreeOnFaceNamedMaterialWithGuessMaterialRoles(string pipeline, string mode)
+    {
+        var vertices = new SceneVertex[]
+        {
+            new(new(-1f, -1f, 0f), -Vector3.UnitZ, new(0f, 0f)),
+            new(new(1f, -1f, 0f), -Vector3.UnitZ, new(1f, 0f)),
+            new(new(1f, 1f, 0f), -Vector3.UnitZ, new(1f, 1f)),
+            new(new(-1f, 1f, 0f), -Vector3.UnitZ, new(0f, 1f)),
+        };
+        var textures = new SceneTexture[]
+        {
+            new("n", 1, 1, [128, 128, 255, 255]),
+            new("d", 1, 1, [128, 128, 128, 255]),
+            new("m", 1, 1, [128, 128, 128, 255]),
+            new("c", 1, 1, [128, 128, 128, 255]),
+        };
+        var scene = new SceneSnapshot(
+            vertices,
+            [0, 2, 1, 0, 3, 2],
+            [new("顔", 0, 6, Vector4.One, Vector3.Zero, Vector3.Zero, 1)],
+            textures,
+            camera: new(new(0, 0, -5), Vector3.Zero, Vector3.UnitY, 3, .1f, 20),
+            lightDirection: -Vector3.UnitZ);
+        var outline = new OriginalOutlineData(
+            vertices.Select(v => new OriginalOutlineVertex(v.Position, v.Normal, OriginalOutlineVertexMode.Expand, 0, 0)),
+            [new OriginalOutlineMaterial(0, Vector4.Zero, false)]);
+        var source = new OriginalFrameScene(
+            new(scene, [new(new(.2f))], new(Vector3.One, Vector3.One, Matrix4x4.Identity, OriginalTextureSampling.PointClamp)),
+            outline,
+            new(Vector4.Zero, Matrix4x4.Identity, scene.Camera.Eye, 30, 1),
+            options: new(OriginalAlphaBlendMode.Normal, true, false, BackgroundColor: Vector4.Zero));
+
+        var layout = D3D12MaterialBindingLayout.Capture(source);
+        StyleMaterialBindingData binding = mode switch
+        {
+            "body" => T8cTestHelpers.StarMcBodyBinding(pipeline, 0, 1, 2, 3),
+            "rim" => T8cTestHelpers.EndfieldRimBinding(new(0.5f), Vector3.One),
+            "matcap" => T8cTestHelpers.EndfieldMatcapBinding(0, 1, 2),
+            _ => throw new ArgumentOutOfRangeException(nameof(mode))
+        };
+        var guards = mode == "rim"
+            ? Array.Empty<D3D12MaterialBindingProfileTexture>()
+            : [layout.CaptureTexture(0), layout.CaptureTexture(1), layout.CaptureTexture(2), .. (mode == "body" ? new[] { layout.CaptureTexture(3) } : [])];
+
+        var objId = Guid.NewGuid();
+        var sceneBindings = new[] { new SceneRenderingStyleBinding(objId, new(pipeline), ModelRole.Character, 0, 1, true) };
+        var charMatsGuessed = new[] { new D3D12ViewCharacterMaterial(objId, 0, D3D12CharacterMaterialRole.Body, ExplicitRole: false) };
+        var pluginBindings = new[] { TestStylePlugins.Bind(objId, 0, binding) };
+
+        var inputs = new Dictionary<Guid, SceneObjectRenderInputs>
+        {
+            [objId] = TestStylePlugins.CreateSceneInputs(objId, textures.Length, sourceGeometry: scene),
+        };
+
+        var guessedProfile = new D3D12MaterialBindingProfile(
+            "guessed-face-fallback",
+            "Guessed face fallback",
+            layout.Fingerprint,
+            [new(0, D3D12CharacterMaterialRole.Body, pluginBindings: [binding], textureGuards: guards, explicitRole: false)],
+            guessMaterialRoles: true);
+
+        // Surface modes do not promote name-guessed "顔" into Face; all three layers fall back to Body consistently.
+        Assert.Single(D3D12MaterialBindingProfileResolver.Resolve(
+            guessedProfile, source, objId, pipeline, TestStylePlugins.AllViewCatalog).PluginBindings);
+        Assert.True(D3D12ViewRenderingStyles.Preflight(
+            source, TestStylePlugins.AllPresetCatalog, sceneBindings, charMatsGuessed, pluginBindings,
+            styleCatalog: TestStylePlugins.AllViewCatalog, guessMaterialRoles: true).IsAvailable);
+        var resolvedGuessed = D3D12ViewRenderingStyles.Resolve(
+            source, TestStylePlugins.AllPresetCatalog, sceneBindings, charMatsGuessed, pluginBindings,
+            sceneInputs: inputs, styleCatalog: TestStylePlugins.AllViewCatalog, guessMaterialRoles: true);
+        Assert.Equal(D3D12CharacterMaterialRole.Body, resolvedGuessed.SurfaceStyles.CharacterMaterials[0].Role);
+
+        // Disabling role guessing or using ExplicitRole=true allows all three layers consistently.
+        var noGuessProfile = new D3D12MaterialBindingProfile(
+            "no-guess",
+            "No guess",
+            layout.Fingerprint,
+            guessedProfile.Materials,
+            guessMaterialRoles: false);
+        var resolvedNoGuess = D3D12MaterialBindingProfileResolver.Resolve(
+            noGuessProfile, source, objId, pipeline, TestStylePlugins.AllViewCatalog);
+        Assert.Single(resolvedNoGuess.PluginBindings);
+        Assert.True(D3D12ViewRenderingStyles.Preflight(
+            source, TestStylePlugins.AllPresetCatalog, sceneBindings, charMatsGuessed, pluginBindings,
+            styleCatalog: TestStylePlugins.AllViewCatalog, guessMaterialRoles: false).IsAvailable);
+
+        var explicitProfile = new D3D12MaterialBindingProfile(
+            "explicit-body",
+            "Explicit body",
+            layout.Fingerprint,
+            [new(0, D3D12CharacterMaterialRole.Body, pluginBindings: [binding], textureGuards: guards, explicitRole: true)],
+            guessMaterialRoles: true);
+        Assert.Single(D3D12MaterialBindingProfileResolver.Resolve(
+            explicitProfile, source, objId, pipeline, TestStylePlugins.AllViewCatalog).PluginBindings);
+        var charMatsExplicit = new[] { new D3D12ViewCharacterMaterial(objId, 0, D3D12CharacterMaterialRole.Body, ExplicitRole: true) };
+        Assert.True(D3D12ViewRenderingStyles.Preflight(
+            source, TestStylePlugins.AllPresetCatalog, sceneBindings, charMatsExplicit, pluginBindings,
+            styleCatalog: TestStylePlugins.AllViewCatalog, guessMaterialRoles: true).IsAvailable);
+        var resolvedExplicit = D3D12ViewRenderingStyles.Resolve(
+            source, TestStylePlugins.AllPresetCatalog, sceneBindings, charMatsExplicit, pluginBindings,
+            sceneInputs: inputs, styleCatalog: TestStylePlugins.AllViewCatalog, guessMaterialRoles: true);
+        Assert.Equal(D3D12CharacterMaterialRole.Body, resolvedExplicit.SurfaceStyles.CharacterMaterials[0].Role);
+
+        // Explicit Face role with Body/Hair-only surface bindings is still rejected across all three layers.
+        var explicitConflictProfile = new D3D12MaterialBindingProfile(
+            "explicit-face-conflict",
+            "Explicit face conflict",
+            layout.Fingerprint,
+            [new(0, D3D12CharacterMaterialRole.Face, pluginBindings: [binding], textureGuards: guards, explicitRole: true)],
+            guessMaterialRoles: true);
+        var charMatsExplicitFace = new[] { new D3D12ViewCharacterMaterial(objId, 0, D3D12CharacterMaterialRole.Face, ExplicitRole: true) };
+        Assert.Throws<ArgumentException>(() => D3D12MaterialBindingProfileResolver.Resolve(
+            explicitConflictProfile, source, objId, pipeline, TestStylePlugins.AllViewCatalog));
+        Assert.Throws<ArgumentException>(() => D3D12ViewRenderingStyles.Preflight(
+            source, TestStylePlugins.AllPresetCatalog, sceneBindings, charMatsExplicitFace, pluginBindings,
+            styleCatalog: TestStylePlugins.AllViewCatalog, guessMaterialRoles: true));
+        Assert.Throws<ArgumentException>(() => D3D12ViewRenderingStyles.Resolve(
+            source, TestStylePlugins.AllPresetCatalog, sceneBindings, charMatsExplicitFace, pluginBindings,
+            styleCatalog: TestStylePlugins.AllViewCatalog, guessMaterialRoles: true));
     }
 
     private static OriginalFrameScene Fixture()

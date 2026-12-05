@@ -35,27 +35,26 @@ public sealed class D3D12StarRailSurfaceTests
         Assert.Contains("ShadowOptions.w - IncomingLight.w",source);
         Assert.Contains("smoothstep(.45, .55, authoredLobe)",source);
         Assert.Contains("saturate(authoredLobe * SpecularPower.rgb) * highlightBand",source);
-        Assert.DoesNotContain("GenshinLightResponse",source);
         if(gi||native)Assert.Contains("MdaStyleLightResponse(v, n, l, visibility)",source);
         if(native) { Assert.Contains("#define NATIVE_LIGHT_RESPONSE(v, n, l) StylizedNativeResponse(v, n, l)",source); Assert.DoesNotContain("remainingPalette",source); }
         if(sub)Assert.Contains("originalC < 1) alpha *= originalC + ToonShadowColor.w * (1 - originalC)",source);
     }
 
     [Fact,Trait("Category","Gpu")]
-    public void ThreeFamiliesShareOneFrameAndKeepUnselectedMmdAndGenshinPixelsExactWithBoundedWarmCaches()
+    public void ThreeFamiliesShareOneFrameAndKeepUnselectedMmdAndWutheringPixelsExactWithBoundedWarmCaches()
     {
         using var session=new D3D12FrameSession();
         var frame=Rows();
-        var previous=T8cTestHelpers.CreateDirectMap([T8cTestHelpers.GenshinStyleId,T8cTestHelpers.GenshinStyleId,T8cTestHelpers.MmdStyleId]);
-        var map=T8cTestHelpers.CreateDirectMap([T8cTestHelpers.StarRailStyleId,T8cTestHelpers.GenshinStyleId,T8cTestHelpers.MmdStyleId]);
+        var previous=T8cTestHelpers.CreateDirectMap([T8cTestHelpers.WutheringStyleId,T8cTestHelpers.WutheringStyleId,T8cTestHelpers.MmdStyleId]);
+        var map=T8cTestHelpers.CreateDirectMap([T8cTestHelpers.StarRailStyleId,T8cTestHelpers.WutheringStyleId,T8cTestHelpers.MmdStyleId]);
         var baseline=session.Capture(frame,Width,Height);
         var existing=session.Capture(frame,Width,Height,surfaceStyles:previous);
         var mixed=session.Capture(frame,Width,Height,surfaceStyles:map);
-        var star=Project(frame,new(0,.9f,0));var genshin=Project(frame,Vector3.Zero);var mmd=Project(frame,new(0,-.9f,0));
+        var star=Project(frame,new(0,.9f,0));var wuthering=Project(frame,Vector3.Zero);var mmd=Project(frame,new(0,-.9f,0));
         Assert.NotEqual(Pixel(existing,star.X,star.Y),Pixel(mixed,star.X,star.Y));
-        Assert.NotEqual(Pixel(mixed,star.X,star.Y),Pixel(mixed,genshin.X,genshin.Y));
-        Assert.NotEqual(Pixel(mixed,genshin.X,genshin.Y),Pixel(mixed,mmd.X,mmd.Y));
-        Assert.Equal(Pixel(existing,genshin.X,genshin.Y),Pixel(mixed,genshin.X,genshin.Y));
+        Assert.NotEqual(Pixel(mixed,star.X,star.Y),Pixel(mixed,wuthering.X,wuthering.Y));
+        Assert.NotEqual(Pixel(mixed,wuthering.X,wuthering.Y),Pixel(mixed,mmd.X,mmd.Y));
+        Assert.Equal(Pixel(existing,wuthering.X,wuthering.Y),Pixel(mixed,wuthering.X,wuthering.Y));
         Assert.Equal(Pixel(baseline,mmd.X,mmd.Y),Pixel(mixed,mmd.X,mmd.Y));
         int changed=0,untouched=0;
         int selectedTop=Project(frame,new(0,1.2f,0)).Y,selectedBottom=Project(frame,new(0,.6f,0)).Y;
@@ -269,7 +268,7 @@ public sealed class D3D12StarRailSurfaceTests
     private static OriginalFrameScene Rows()
     {
         var vertices=new List<SceneVertex>();
-        const float d=-.05f;var normal=new Vector3(d,0,-MathF.Sqrt(1-d*d));
+        const float d=-.025f;var normal=new Vector3(d,0,-MathF.Sqrt(1-d*d));
         foreach(float y in new[]{.9f,0f,-.9f})vertices.AddRange(Quad(y,normal,.3f));
         var scene=new SceneSnapshot(vertices.ToArray(),[0,2,1,0,3,2,4,6,5,4,7,6,8,10,9,8,11,10],
             Enumerable.Range(0,3).Select(i=>new SceneMaterial("explicit family "+i,i*6,6,new(.6f,.4f,.2f,1),Vector3.Zero,Vector3.Zero,1)).ToArray(),

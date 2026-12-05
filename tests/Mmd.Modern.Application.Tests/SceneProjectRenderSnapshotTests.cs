@@ -44,7 +44,7 @@ public sealed class SceneProjectRenderSnapshotTests
         using var project = new SceneProjectSession(layout, new(),
             [new(second.Id, small, Motion(), PhysicsEnabled: false), new(first.Id, large, Motion(hide: true), PhysicsEnabled: false)],
             new PhysicsProvider(), cancellationToken: Token);
-        project.SetModelRenderingStyle(first.Id, RenderingStyleId.Genshin, Token);
+        project.SetModelRenderingStyle(first.Id, RenderingStyleId.StarRail, Token);
         project.Seek(2, Token); var before = project.CaptureRenderSnapshot();
         Assert.Equal(new[] { 0, 2, 3 }, before.RenderingStyles.Select(binding => binding.MaterialStart));
         Assert.Equal(new[] { first.Id, second.Id }, before.MorphChannels.Keys);
@@ -57,7 +57,7 @@ public sealed class SceneProjectRenderSnapshotTests
         Assert.Equal(new[] { 0, 0, 1 }, hidden.RenderingStyles.Select(binding => binding.MaterialStart));
         Assert.Equal(new[] { 0, 1, 1 }, hidden.RenderingStyles.Select(binding => binding.MaterialCount));
         Assert.False(hidden.RenderingStyles[0].Visible); Assert.True(hidden.RenderingStyles[1].Visible);
-        Assert.Equal<RenderingPresetReference>(RenderingStyleId.Genshin, hidden.RenderingStyles[0].Preset);
+        Assert.Equal<RenderingPresetReference>(RenderingStyleId.StarRail, hidden.RenderingStyles[0].Preset);
         Assert.Equal(.5f, hidden.MorphChannels[first.Id].TextureFactors[0].Diffuse.Add.X, 5);
         Assert.Equal(.5f, hidden.Scene.Surface.Materials[0].TextureFactors.Diffuse.Add.X, 5);
         Assert.Equal(2, hidden.Scene.Materials.Count);

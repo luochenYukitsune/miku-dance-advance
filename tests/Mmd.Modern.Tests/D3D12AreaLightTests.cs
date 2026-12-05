@@ -33,7 +33,6 @@ public sealed class D3D12AreaLightTests
     private static NativeSceneLight Area => D3D12NativeLightTests.Light(SceneLightKind.Area);
     [Theory]
     [InlineData("mmd")]
-    [InlineData("genshin")]
     [InlineData("star-rail")]
     [InlineData("wuthering-waves")]
     [InlineData("endfield")]

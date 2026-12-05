@@ -149,7 +149,7 @@ public sealed class EditorCompatibilityRenderEngineTests : IAsyncDisposable
             using var workspace = new EditorProjectWorkspace(engine);
             string path = Path.Combine(files.Directory, "fixture.pmx");
             workspace.AddModel(path, PlainAsset(path), ModelRole.Character);
-            workspace.Session!.SetDefaultRenderingStyle(RenderingStyleId.Genshin, Token);
+            workspace.Session!.SetDefaultRenderingStyle(RenderingStyleId.StarRail, Token);
             Assert.Throws<NotSupportedException>(() => workspace.CaptureRenderBinding());
             Assert.Equal(0, factory.PreviewCreates + factory.CaptureCreates);
             return true;

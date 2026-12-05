@@ -10,7 +10,7 @@
   "dependencies": [],
   "capabilities": ["rendering.styles"],
   "providesStyles": ["endfield"],
-  "description": "Arknights: Endfield stylized rendering pipeline with three-knot diffuse response, EndfieldRgbCmM FaceSDF, radial hair, Fresnel rim, MikkTSpace MatCap, downstream palette, and base-image shadow LUT.",
+  "description": "Arknights: Endfield stylized rendering pipeline with ordinary PMX cel shading (softened face shadow, bright base tone, grazing edge weight, hair micro-striation, backface darkening), global sliders, three-knot diffuse response, EndfieldRgbCmM FaceSDF, radial hair, Fresnel rim, MikkTSpace MatCap, downstream palette, and base-image shadow LUT.",
   "author": "MDA",
   "localizedNames": {
     "zh-CN": "明日方舟：终末地",
@@ -18,8 +18,8 @@
     "ja": "アークナイツ：エンドフィールド"
   },
   "localizedDescriptions": {
-    "zh-CN": "明日方舟：终末地风格化渲染管线：三段式漫反射、EndfieldRgbCmM 面部 SDF（支持骨骼追踪）、径向发丝高光、物理菲涅尔边缘光、MikkTSpace MatCap、下游调色盘与基色阴影 LUT。",
-    "en": "Arknights: Endfield stylized rendering pipeline with three-knot diffuse response, EndfieldRgbCmM FaceSDF with bone tracking, radial hair, Fresnel rim, MikkTSpace MatCap, downstream palette, and base-image shadow LUT.",
-    "ja": "アークナイツ：エンドフィールドスタイルレンダリング：3ノット拡散応答、ボーン追従対応 EndfieldRgbCmM FaceSDF、放射状ヘア、フレネルリム、MikkTSpace MatCap、パレット、ベース画像シャドウ LUT。"
+    "zh-CN": "明日方舟：终末地风格化渲染管线：普通 PMX 材质采用弱化面部阴影、清透偏亮基调、视角厚重边缘、发丝波纹微质感、背面压暗与全局参数调节；另支持三段式漫反射、EndfieldRgbCmM 面部 SDF（支持骨骼追踪）、径向发丝高光、物理菲涅尔边缘光、MikkTSpace MatCap、下游调色盘与基色阴影 LUT。",
+    "en": "Arknights: Endfield stylized rendering pipeline with ordinary PMX cel shading (softened face shadow, bright base tone, grazing edge weight, hair micro-striation, backface darkening), global sliders, three-knot diffuse response, EndfieldRgbCmM FaceSDF with bone tracking, radial hair, Fresnel rim, MikkTSpace MatCap, downstream palette, and base-image shadow LUT.",
+    "ja": "アークナイツ：エンドフィールドスタイルレンダリング：通常 PMX マテリアルに柔らかな顔陰影・清涼で明るい基調・視角エッジウェイト・髪波紋微質感・裏面暗化とグローバルパラメータを備え、3ノット拡散応答、ボーン追従対応 EndfieldRgbCmM FaceSDF、放射状ヘア、フレネルリム、MikkTSpace MatCap、パレット、ベース画像シャドウ LUT に対応。"
   }
 }
