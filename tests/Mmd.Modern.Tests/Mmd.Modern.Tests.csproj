@@ -23,10 +23,6 @@
     <Compile Include="../../src/Mmd.Modern.Smoke/SceneTextureLoader.cs" Link="Smoke/SceneTextureLoader.cs" />
   </ItemGroup>
   <ItemGroup>
-    <_TestStylePlugin Include="../../src/Mda.StylePlugin.Genshin/Mda.StylePlugin.Genshin.csproj"
-                      PluginId="mda.style.genshin"
-                      ProjectName="Mda.StylePlugin.Genshin"
-                      StageDir="plugins" />
     <_TestStylePlugin Include="../../src/Mda.StylePlugin.StarRail/Mda.StylePlugin.StarRail.csproj"
                       PluginId="mda.style.star-rail"
                       ProjectName="Mda.StylePlugin.StarRail"

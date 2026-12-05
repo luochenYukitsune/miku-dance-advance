@@ -271,7 +271,6 @@ public sealed class EndfieldPaletteViewPmaTests
 
     [Theory]
     [InlineData("mmd")]
-    [InlineData("genshin")]
     [InlineData("star-rail")]
     [InlineData("wuthering-waves")]
     public void DormantProfilesStillGuardBothUnusedImages(string pipeline)

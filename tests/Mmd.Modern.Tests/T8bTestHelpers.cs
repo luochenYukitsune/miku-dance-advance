@@ -54,22 +54,6 @@ internal static class T8bTestHelpers
         return raw is null ? null : D3D12StylePluginAdapter.ToD3D12DrawData(raw);
     }
 
-    internal static D3D12PluginDrawData? BuildGenshinDrawData(
-        D3D12CharacterMaterialRole role,
-        StyleMaterialBindingData? binding)
-        => BuildGenshinDrawData(role, 0.35f, 1f, 0.2f, binding);
-
-    internal static D3D12PluginDrawData? BuildGenshinDrawData(
-        D3D12CharacterMaterialRole role,
-        float faceNormalShadeStrength = 0.35f,
-        float faceGeometricShadowStrength = 1f,
-        float eyeGeometricShadowStrength = 0.2f,
-        params StyleMaterialBindingData?[] bindings)
-    {
-        var nonNull = bindings.Where(static b => b is not null).Select(static b => b!).ToArray();
-        return BuildDrawData("genshin", role, nonNull, faceNormalShadeStrength, faceGeometricShadowStrength, eyeGeometricShadowStrength);
-    }
-
     internal static D3D12SurfaceStyleMap CreateDirectMap(params string[] styleIds)
     {
         var materials = new D3D12CharacterMaterialStyle[styleIds.Length];
@@ -101,22 +85,6 @@ internal static class T8bTestHelpers
         return new D3D12SurfaceStyleMap(styleIds, styles, TestStylePlugins.AllPresetCatalog);
     }
 
-    internal static D3D12SurfaceStyleMap CreateGenshinMap(
-        D3D12CharacterMaterialRole role,
-        params StyleMaterialBindingData?[] bindings)
-        => CreateDirectMap(["genshin"], (role, bindings, 0.35f, 1f, 0.2f));
-
-    internal static D3D12SurfaceStyleMap CreateGenshinTwoMap(
-        string secondStyleId,
-        D3D12CharacterMaterialRole role0,
-        StyleMaterialBindingData?[]? bindings0,
-        float faceNormalShadeStrength0 = 0.35f,
-        float faceGeometricShadowStrength0 = 1f)
-        => CreateDirectMap(
-            ["genshin", secondStyleId],
-            (role0, bindings0, faceNormalShadeStrength0, faceGeometricShadowStrength0, 0.2f),
-            (D3D12CharacterMaterialRole.Body, null, 0.35f, 1f, 0.2f));
-
     internal static StyleValidationResult ValidateStyle(
         IRenderingStyleDefinition style,
         StyleMaterialRole role,
@@ -136,52 +104,6 @@ internal static class T8bTestHelpers
             Bindings: nonNull,
             SourceTextureCount: texCount,
             SourceTextureDimensions: dims));
-    }
-
-    internal static StyleValidationResult ValidateGenshin(
-        StyleMaterialRole role,
-        OriginalFrameScene? scene = null,
-        params StyleMaterialBindingData?[] bindings)
-        => ValidateStyle(TestStylePlugins.Genshin, role, scene, bindings);
-
-    internal static D3D12PluginShaderModule GetGenshinModule(string moduleId)
-    {
-        var contract = TestStylePlugins.Genshin.GetShaderModules().Single(m => string.Equals(m.ModuleId, moduleId, StringComparison.Ordinal));
-        return D3D12StylePluginAdapter.ToD3D12ShaderModule(contract);
-    }
-
-    internal static string AssembleGenshinPixelSource(
-        string moduleId,
-        string entryPoint,
-        bool nativeLights,
-        bool gi,
-        bool textureMorph,
-        bool subTexture)
-    {
-        var module = GetGenshinModule(moduleId);
-        var hooks = module.EffectiveHooks;
-        var geom = D3D12StyleShaderAssembler.ResolveEffectiveGeometry(module, subTexture);
-        return D3D12StyleShaderAssembler.AssemblePixelSource(
-            entryPoint, module, hooks, geom,
-            nativeLights, gi, textureMorph, subTexture,
-            characterToon: true, preserveDirectLightPalette: false);
-    }
-
-    internal static byte[] CompileGenshinPixel(
-        string moduleId,
-        string entryPoint,
-        bool nativeLights,
-        bool gi,
-        bool textureMorph,
-        bool subTexture)
-    {
-        var module = GetGenshinModule(moduleId);
-        var hooks = module.EffectiveHooks;
-        var geom = D3D12StyleShaderAssembler.ResolveEffectiveGeometry(module, subTexture);
-        return D3D12StyleShaderAssembler.CompilePixel(
-            "genshin", entryPoint, module, hooks, geom,
-            nativeLights, gi, textureMorph, subTexture,
-            characterToon: true, preserveDirectLightPalette: false);
     }
 
     internal static StyleMaterialBindingData CreateEndfieldMatcapBinding(

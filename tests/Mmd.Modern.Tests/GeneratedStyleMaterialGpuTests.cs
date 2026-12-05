@@ -21,7 +21,6 @@ public sealed class GeneratedStyleMaterialGpuTests : IDisposable
     public GeneratedStyleMaterialGpuTests() => Directory.CreateDirectory(directory);
 
     [Theory, Trait("Category", "Gpu")]
-    [InlineData("genshin", false)] [InlineData("genshin", true)]
     [InlineData("star-rail", false)] [InlineData("star-rail", true)]
     [InlineData("wuthering-waves", false)] [InlineData("wuthering-waves", true)]
     [InlineData("endfield", false)] [InlineData("endfield", true)]
@@ -33,7 +32,7 @@ public sealed class GeneratedStyleMaterialGpuTests : IDisposable
             pipeline, "generated-gpu-" + pipeline, "Generated GPU " + pipeline, Token);
         using var project = Project(generated.SourceRest, path, out Guid id);
         byte[] before = await Capture(project, id, generated.SourceRest, generated.Profile, pipeline);
-        string selected = pipeline == "genshin" && hair ? "atlas" : "matcap";
+        const string selected = "matcap";
         using var document = JsonDocument.Parse(generated.ManifestBytes);
         var selectedMap = document.RootElement.GetProperty("materials")[0].GetProperty("outputs").EnumerateArray()
             .Single(output => output.GetProperty("name").GetString() == selected);

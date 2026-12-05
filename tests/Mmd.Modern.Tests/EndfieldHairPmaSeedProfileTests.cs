@@ -44,7 +44,6 @@ public sealed class EndfieldHairPmaSeedProfileTests
 
     [Theory]
     [InlineData("mmd")]
-    [InlineData("genshin")]
     [InlineData("star-rail")]
     [InlineData("wuthering-waves")]
     public void DormantSelectionKeepsStrictGreenAndLayoutSeedGuards(string pipeline)

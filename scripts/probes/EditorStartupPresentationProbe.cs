@@ -114,7 +114,7 @@ internal static class EditorStartupPresentationProbe
                 "Mda.Text.1269413e2df4", "Mda.Text.51801cae6590", "Mda.Text.a515222da88f" })
                 Assert(EditorLocalization.Text(key) == catalog[key] && EditorLocalization.Text(key) != key,
                     language + ": Profile/Level/material role/schema/LightMap/Ramp label resolves by explicit key: " + key);
-            foreach (string name in new[] { "Profile", "Level", "Role", "LightMap", "Ramp", "角色", "原神", "ユーザーのモデル",
+            foreach (string name in new[] { "Profile", "Level", "Role", "LightMap", "Ramp", "角色", "鸣潮", "ユーザーのモデル",
                 "Mda.Text.d696a35bdd18" })
             {
                 string formatted = EditorLocalization.Format("Mda.Text.1269413e2df4", name, 12, 3);

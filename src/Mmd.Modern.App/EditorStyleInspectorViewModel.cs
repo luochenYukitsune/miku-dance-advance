@@ -22,10 +22,9 @@ internal static class EditorStyleCatalogOrdering
 
     private static int BundledSortOrder(string styleId) => styleId switch
     {
-        "genshin" => 0,
-        "star-rail" => 1,
-        "wuthering-waves" => 2,
-        "endfield" => 3,
+        "star-rail" => 0,
+        "wuthering-waves" => 1,
+        "endfield" => 2,
         _ => 100
     };
 }

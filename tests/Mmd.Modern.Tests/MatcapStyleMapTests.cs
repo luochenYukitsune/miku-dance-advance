@@ -48,7 +48,7 @@ public sealed class MatcapStyleMapTests
         Assert.Contains(map.CharacterMaterials[0].PluginDraw!.BufferBindings!, static b => b.Kind == D3D12PluginBufferKind.MikkTangentCorners);
         Assert.Equal(frame.Surface.Snapshot.Materials[0].IndexCount, D3D12TangentCornerGeometry.Build(frame.Surface.Snapshot, 0, 0).Corners.Length);
         Assert.Throws<NotSupportedException>(() => new D3D12SurfaceStyleMap(["mmd"], [map.CharacterMaterials[0]], TestStylePlugins.AllPresetCatalog).Validate(frame));
-        foreach (var family in new[] { "genshin", "star-rail", "wuthering-waves" })
+        foreach (var family in new[] { "star-rail", "wuthering-waves" })
             Assert.NotEqual("matcap", Map(binding, family, frame).CharacterMaterials[0].PluginDraw?.ShaderModuleId);
         foreach (var bad in new[] { Binding(normalSlot: 3), Binding(pSlot: 3), Binding(matcapSlot: 3) })
             Assert.Throws<ArgumentOutOfRangeException>(() => Map(bad, frame: frame).Validate(frame));

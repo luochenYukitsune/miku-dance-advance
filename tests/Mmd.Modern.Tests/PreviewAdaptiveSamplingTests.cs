@@ -112,7 +112,7 @@ public sealed class PreviewAdaptiveSamplingTests
         Assert.Equal(16, planner.SpatialSamples);
         planner.Reduce("budget");
         planner.Prepare(1400, 621, quality, second,
-            new D3D12SurfaceStyleMap(["genshin"], null, TestStylePlugins.AllPresetCatalog));
+            new D3D12SurfaceStyleMap(["star-rail"], null, TestStylePlugins.AllPresetCatalog));
         Assert.Equal(16, planner.SpatialSamples);
     }
 

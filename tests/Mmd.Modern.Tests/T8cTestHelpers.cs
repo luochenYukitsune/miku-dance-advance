@@ -13,14 +13,12 @@ namespace Mmd.Modern.Tests;
 internal static class T8cTestHelpers
 {
     public const string MmdStyleId = D3D12SurfaceStyleMap.DefaultStyleId;
-    public const string GenshinStyleId = "genshin";
     public const string StarRailStyleId = "star-rail";
     public const string WutheringStyleId = "wuthering-waves";
     public const string EndfieldStyleId = "endfield";
 
     public static readonly string[] ModernStyleIds =
     [
-        GenshinStyleId,
         StarRailStyleId,
         WutheringStyleId,
         EndfieldStyleId,
@@ -327,7 +325,6 @@ internal static class T8cTestHelpers
 
         string resolvedEncoding = encoding ?? styleId switch
         {
-            GenshinStyleId => "GenshinSoftFace",
             EndfieldStyleId => "EndfieldRgbCmM",
             _ => "GrayRed",
         };
@@ -352,15 +349,6 @@ internal static class T8cTestHelpers
             StringValues: SingleString("encoding", resolvedEncoding),
             BoneBinding: boneBinding);
     }
-
-    public static StyleMaterialBindingData GenshinSoftFaceBinding(
-        int primaryTextureSlot,
-        int combinedTextureSlot,
-        Vector3? forward = null,
-        Vector3? right = null,
-        float transition = 0.001f,
-        float offset = 0.55f)
-        => FaceSdfBinding(GenshinStyleId, primaryTextureSlot, combinedTextureSlot, forward, right, transition, offset, "GenshinSoftFace");
 
     public static StyleMaterialBindingData EndfieldFaceSdfBinding(
         int primaryTextureSlot,

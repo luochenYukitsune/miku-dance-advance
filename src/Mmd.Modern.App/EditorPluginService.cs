@@ -17,7 +17,6 @@ internal sealed class EditorPluginService : IAsyncDisposable
     internal const string StylesCapability = PluginCapabilities.RenderingStyles;
     internal static IReadOnlyList<string> BundledDefaultPluginIds { get; } =
     [
-        "mda.style.genshin",
         "mda.style.star-rail",
         "mda.style.wuthering-waves",
         "mda.style.endfield"

@@ -88,7 +88,6 @@ public sealed class T2_F16_BundledPluginsNegativeTests
         {
             await svc2.InitializeAsync(Token);
             Assert.Equal(PluginState.Disabled, svc2.Manager.Plugins.Single(p => p.Id == "mda.style.endfield").State);
-            Assert.Equal(PluginState.Active, svc2.Manager.Plugins.Single(p => p.Id == "mda.style.genshin").State);
             Assert.Equal(PluginState.Active, svc2.Manager.Plugins.Single(p => p.Id == "mda.style.star-rail").State);
             Assert.Equal(PluginState.Active, svc2.Manager.Plugins.Single(p => p.Id == "mda.style.wuthering-waves").State);
         }

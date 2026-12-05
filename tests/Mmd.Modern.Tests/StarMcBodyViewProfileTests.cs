@@ -47,7 +47,6 @@ public sealed class StarMcBodyViewProfileTests
 
     [Theory]
     [InlineData("mmd")]
-    [InlineData("genshin")]
     [InlineData("endfield")]
     [InlineData("star-rail")]
     public void DormantProfilesGuardAllImagesAndNeverRebaseByDigest(string pipeline)
@@ -130,7 +129,6 @@ public sealed class StarMcBodyViewProfileTests
     }
 
     [Theory]
-    [InlineData("genshin")]
     [InlineData("star-rail")]
     [InlineData("wuthering-waves")]
     [InlineData("endfield")]
@@ -155,7 +153,7 @@ public sealed class StarMcBodyViewProfileTests
             [new(id, 0, D3D12CharacterMaterialRole.Body, PmxTreatment: new())], styleCatalog: TestStylePlugins.AllViewCatalog);
         Assert.Null(optedOut.SurfaceStyles.EffectivePmxMaterialTreatment(0));
 
-        if (pipeline is "genshin" or "endfield")
+        if (pipeline == "endfield")
         {
             var dormant = D3D12ViewRenderingStyles.Resolve(source, TestStylePlugins.AllPresetCatalog, objects,
                 pluginBindings: [new(id, 0, ViewBinding(T8cTestHelpers.StarRailStyleId))],

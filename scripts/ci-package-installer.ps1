@@ -172,7 +172,7 @@ Write-JsonUtf8 ([ordered]@{
     ffmpegLicense = 'GPL-3.0-or-later'
     classicComponentIncluded = $true
     classicProductionReady = $true
-    bundledStylePlugins = @('mda.style.genshin', 'mda.style.star-rail', 'mda.style.wuthering-waves', 'mda.style.endfield')
+    bundledStylePlugins = @('mda.style.star-rail', 'mda.style.wuthering-waves', 'mda.style.endfield')
     excludedDevelopmentFiles = @($excluded)
     files = $stagedFiles
 }) (Join-Path $payload 'package-manifest.json')

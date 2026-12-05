@@ -158,7 +158,7 @@ internal static class StyleCompareCli
         int height)
     {
         if (requestedStyles.Count == 0)
-            requestedStyles.AddRange(["star-rail", "genshin"]);
+            requestedStyles.AddRange(["star-rail", "wuthering-waves"]);
 
         Console.OutputEncoding = System.Text.Encoding.UTF8;
         var pluginManager = LoadStylePlugins(out var styleCatalog, out var presetCatalog);

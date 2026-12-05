@@ -24,7 +24,6 @@ public sealed class D3D12EyeMaterialTests
         var styles = new[]
         {
             T8cTestHelpers.MmdStyleId,
-            T8cTestHelpers.GenshinStyleId,
             T8cTestHelpers.StarRailStyleId,
             T8cTestHelpers.WutheringStyleId,
             T8cTestHelpers.EndfieldStyleId,
@@ -61,7 +60,7 @@ public sealed class D3D12EyeMaterialTests
         var id = Guid.NewGuid();
         foreach (string styleId in T8cTestHelpers.ModernStyleIds)
         {
-            var faceSdf = T8cTestHelpers.FaceSdfBinding(styleId, 0, secondaryTextureSlot: styleId is T8cTestHelpers.GenshinStyleId or T8cTestHelpers.EndfieldStyleId ? 0 : -1,
+            var faceSdf = T8cTestHelpers.FaceSdfBinding(styleId, 0, secondaryTextureSlot: styleId is T8cTestHelpers.EndfieldStyleId ? 0 : -1,
                 forward: -Vector3.UnitZ, right: Vector3.UnitX);
             var validation = T8cTestHelpers.ValidateMaterialBinding(styleId, faceSdf, D3D12CharacterMaterialRole.Eye);
             Assert.False(validation.IsValid);
@@ -73,7 +72,6 @@ public sealed class D3D12EyeMaterialTests
     }
 
     [Theory]
-    [InlineData(T8cTestHelpers.GenshinStyleId)]
     [InlineData(T8cTestHelpers.StarRailStyleId)]
     [InlineData(T8cTestHelpers.WutheringStyleId)]
     [InlineData(T8cTestHelpers.EndfieldStyleId)]

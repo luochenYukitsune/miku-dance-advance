@@ -139,7 +139,7 @@ public sealed partial class SurfaceFrameEncoderTests
         {
             "shadow" => frame with { SelfShadow = new(1, 10) },
             "style" => frame with { RenderingStyles = frame.RenderingStyles.Select(row => row with
-                { Preset = RenderingPresetReference.BuiltIn(RenderingStyleId.Genshin) }).ToArray() },
+                { Preset = RenderingPresetReference.BuiltIn(RenderingStyleId.StarRail) }).ToArray() },
             _ => WithSphere(frame, 0, OriginalSphereMode.Multiply)
         };
         Assert.Throws<NotSupportedException>(() => inputs.ValidateObjectFxFrame(frame, Request, Vector4.One));
