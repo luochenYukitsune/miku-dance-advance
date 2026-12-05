@@ -146,8 +146,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - name: 格式·调度·插件
-            projects: Mmd.Modern.Formats.Tests Mmd.Modern.Scheduling.Tests Mmd.Modern.Plugins.Tests
+          - name: 格式·插件
+            projects: Mmd.Modern.Formats.Tests Mmd.Modern.Plugins.Tests
             filter: Category!=Gpu
             required: true
           - name: 应用与物理

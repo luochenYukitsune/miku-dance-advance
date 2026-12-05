@@ -480,6 +480,7 @@ internal sealed class D3D12PostProcessPass(D3D12GpuRuntime runtime, D3D12GpuCach
                 sb.Append("#define ").Append(macro).Append(' ').AppendLine(val);
         }
         sb.AppendLine(PostProcessPreamble);
+        sb.Append("#line 1 \"PluginPostProcess:").Append(SanitizeToken(effectId)).Append('_').Append(SanitizeToken(subPass.SubPassId)).Append(".hlsl\"\n");
         sb.AppendLine(subPass.HlslSource.ReplaceLineEndings("\n"));
 
         string fileToken = $"PluginPostProcess_{SanitizeToken(effectId)}_{SanitizeToken(subPass.SubPassId)}.hlsl";
@@ -529,55 +530,7 @@ internal sealed class D3D12PostProcessPass(D3D12GpuRuntime runtime, D3D12GpuCach
         return sb.Length == 0 ? "pp" : sb.ToString();
     }
 
-    private const string FullscreenVsSource = """
-        struct MdaPostProcessVSOut {
-            float4 Position : SV_Position;
-            float2 Uv : TEXCOORD0;
-        };
-        MdaPostProcessVSOut VSMain(uint id : SV_VertexID) {
-            MdaPostProcessVSOut o;
-            o.Uv = float2((id << 1) & 2, id & 2);
-            o.Position = float4(o.Uv * float2(2.0, -2.0) + float2(-1.0, 1.0), 0.0, 1.0);
-            return o;
-        }
-        """;
+    private static string FullscreenVsSource => D3D12EmbeddedShaders.ReadWithLineDirective("PostProcessFullscreenVs.hlsl");
 
-    private const string PostProcessPreamble = """
-        cbuffer MdaPostProcessConstants : register(b0, space0) {
-            float4 MdaViewport;          // x=width, y=height, z=1/width, w=1/height
-            float4 MdaTiming;            // x=timeSeconds, y=frameIndex, z=near, w=far
-            float4 MdaAlphaAndDepth;     // x=hookPoint(0..3), y=straightAlphaMode(0..2), z=hasSceneDepth(0|1), w=fovRadiansOrZero
-            float4 MdaCameraPosition;    // xyz=eye, w=isOrthographic(0|1)
-            row_major float4x4 MdaViewProjection;
-            row_major float4x4 MdaInvViewProjection;
-        };
-        Texture2D<float4> MdaSceneColor : register(t0, space0);
-        Texture2D<float4> MdaPrevPassColor : register(t1, space0);
-        Texture2D<float> MdaSceneDepth : register(t2, space0);
-        SamplerState MdaPostProcessPointClamp : register(s0, space0);
-        SamplerState MdaPostProcessLinearClamp : register(s1, space0);
-
-        SamplerState MdaLinearWrapSampler : register(s0, space2);
-        SamplerState MdaLinearClampSampler : register(s1, space2);
-        SamplerState MdaPointWrapSampler : register(s2, space2);
-        SamplerState MdaPointClampSampler : register(s3, space2);
-
-        struct MdaPostProcessVSOut {
-            float4 Position : SV_Position;
-            float2 Uv : TEXCOORD0;
-        };
-
-        float4 MdaSampleSceneColor(float2 uv) {
-            return MdaSceneColor.SampleLevel(MdaPostProcessLinearClamp, uv, 0);
-        }
-        float4 MdaSamplePrevPassColor(float2 uv) {
-            return MdaPrevPassColor.SampleLevel(MdaPostProcessLinearClamp, uv, 0);
-        }
-        float MdaLoadSceneDepth(int2 pixel) {
-            return MdaSceneDepth.Load(int3(pixel, 0));
-        }
-        float MdaSampleSceneDepth(float2 uv) {
-            return MdaSceneDepth.SampleLevel(MdaPostProcessPointClamp, uv, 0);
-        }
-        """;
+    private static string PostProcessPreamble => D3D12EmbeddedShaders.ReadWithLineDirective("PostProcessPreamble.hlsl");
 }

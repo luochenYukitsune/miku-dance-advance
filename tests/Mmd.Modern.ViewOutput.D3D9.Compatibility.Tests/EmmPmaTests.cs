@@ -31,19 +31,24 @@ public sealed class EmmPmaTests : IDisposable
         using var json = JsonDocument.Parse("{\"excluded\":true}");
         JsonElement removed = json.RootElement; json.Dispose();
         const string path = "render-resources/material-bindings/unused.bin";
+        const string unwhitelistedPath = "render-resources/unwhitelisted/drop.bin";
+        const string keptPluginPath = "render-resources/plugins/example/keep.bin";
         const string name = "org.mda.model-material-bindings";
+        const string unwhitelistedName = "org.example.unwhitelisted";
         var caller = new PmaSaveOptions
         {
-            OptionalExtensions = new Dictionary<string, JsonElement> { [name] = removed },
+            OptionalExtensions = new Dictionary<string, JsonElement> { [name] = removed, [unwhitelistedName] = removed },
             AdditionalResources = new Dictionary<string, ReadOnlyMemory<byte>>
-            { [path] = unreadable.Memory, ["render-resources/keep.bin"] = new byte[] { 8 } },
+            { [path] = unreadable.Memory, [unwhitelistedPath] = unreadable.Memory, [keptPluginPath] = new byte[] { 8 } },
             ValidationOptions = new() { MaxEntryBytes = 8192, MaxExpandedBytes = 65536 }
         };
         var prepared = D3D9ClassicProjectStore.CreateSaveOptions(caller);
         var options = SaveOptions(project, Capture(Plan(project), (@"Z:\absent\main.fx", new byte[] { 1, 2 })), prepared);
         Assert.DoesNotContain(path, options.AdditionalResources.Keys);
+        Assert.DoesNotContain(unwhitelistedPath, options.AdditionalResources.Keys);
         Assert.DoesNotContain(name, options.OptionalExtensions.Keys);
-        Assert.Equal(new byte[] { 8 }, options.AdditionalResources["render-resources/keep.bin"].ToArray());
+        Assert.DoesNotContain(unwhitelistedName, options.OptionalExtensions.Keys);
+        Assert.Equal(new byte[] { 8 }, options.AdditionalResources[keptPluginPath].ToArray());
         Assert.Contains(path, caller.AdditionalResources.Keys);
         string package = Path.Combine(directory, "selected.pmc");
         D3D9ClassicProjectStore.Save(package, project, options, Token);
@@ -52,6 +57,8 @@ public sealed class EmmPmaTests : IDisposable
             new NoPhysics(), cancellationToken: Token);
         Assert.NotNull(Read(loaded));
         Assert.DoesNotContain(path, loaded.ResourcePaths);
+        Assert.DoesNotContain(unwhitelistedPath, loaded.ResourcePaths);
+        Assert.Contains(keptPluginPath, loaded.ResourcePaths);
     }
 
     [Fact]

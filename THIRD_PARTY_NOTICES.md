@@ -122,7 +122,7 @@ Local adaptations: bounded CP932 reader with raw records; format-neutral immutab
 - Unmodified pinned C source is compiled only for the independent test oracle under `artifacts/stage-20261019-pmm/oracle/`; provenance and verification hashes are recorded there. Its results validate file parsing, not all original MMD runtime behavior.
 - `PmmSceneTracks.cs` also adapts Saba's pinned `MMDCamera.cpp` / `VMDCameraAnimation.cpp` camera convention; Saba's MIT notice above applies.
 
-## .NET / Avalonia / Veldrid / BepuPhysics / Vortice
+## .NET / Avalonia / BepuPhysics / Vortice
 
 The one- through four-point convex contact kernels in
 `src/Mmd.Modern.Physics.Bepu/PmxContactProcessor.cs` adapt BEPUphysics 2.4.0

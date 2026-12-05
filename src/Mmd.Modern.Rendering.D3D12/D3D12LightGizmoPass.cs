@@ -70,53 +70,9 @@ internal sealed class D3D12LightGizmoPass(D3D12GpuRuntime runtime,D3D12GpuCache 
         draws++;
         }
     }
-    private static readonly string Source=$$"""
-        cbuffer Gizmo : register(b0) { float4 Viewport; float4 Lines[{{ViewportOverlaySnapshot.MaxLines*3}}]; };
-        struct V {
-            float4 Position:SV_POSITION; float4 Color:COLOR0;
-            nointerpolation float4 Ends:TEXCOORD0; nointerpolation float4 Style:TEXCOORD1;
-        };
-        V VSMain(uint corner:SV_VertexID,uint segmentIndex:SV_InstanceID) {
-            float4 ends=Lines[segmentIndex*3],style=Lines[segmentIndex*3+2];
-            float2 a=ends.xy*Viewport.xy,b=ends.zw*Viewport.xy,d=b-a;
-            float2 side=float2(-d.y,d.x)/max(length(d),0.001)*style.x/2;
-            float2 corners[6]={a-side,b-side,b+side,a-side,b+side,a+side};
-            if(style.y==1||style.y==2) {
-                float2 r=float2(style.z,style.z);
-                corners[0]=a-r;corners[1]=a+float2(r.x,-r.y);corners[2]=a+r;
-                corners[3]=a-r;corners[4]=a+r;corners[5]=a+float2(-r.x,r.y);
-            } else if(style.y==3) {
-                float2 forward=length(d)>0.001?d/length(d):float2(1,0);
-                float2 perpendicular=float2(-forward.y,forward.x);
-                float2 extent=perpendicular*(style.z+style.x/2),cap=forward*style.x/2;
-                corners[0]=a-cap-extent;corners[1]=b+cap-extent;corners[2]=b+cap+extent;
-                corners[3]=a-cap-extent;corners[4]=b+cap+extent;corners[5]=a-cap+extent;
-            }
-            float2 p=corners[corner]/Viewport.xy;
-            float z=Viewport.z>0?((corner==0||corner==3||corner==5)?style.z:style.w):0;
-            V o;o.Position=float4(p.x*2-1,1-p.y*2,z,1);
-            o.Color=Lines[segmentIndex*3+1];o.Ends=float4(a,b);o.Style=style;return o;
-        }
-        float DistanceToSegment(float2 p,float2 a,float2 b) {
-            float2 d=b-a;float t=saturate(dot(p-a,d)/max(dot(d,d),0.000001));
-            return length(p-a-t*d);
-        }
-        float4 PSMain(V input):SV_TARGET {
-            float shape=input.Style.y,width=input.Style.x,radius=input.Style.z;
-            if(shape==1||shape==2) {
-                float2 delta=abs(input.Position.xy-input.Ends.xy);
-                float distance=shape==1?length(delta):max(delta.x,delta.y);
-                clip(radius-distance);clip(distance-(radius-width));
-            } else if(shape==3) {
-                float2 a=input.Ends.xy,b=input.Ends.zw,d=b-a;
-                float2 forward=length(d)>0.001?d/length(d):float2(1,0);
-                float2 side=float2(-forward.y,forward.x)*radius;
-                float distance=min(DistanceToSegment(input.Position.xy,a-side,b),DistanceToSegment(input.Position.xy,a+side,b));
-                clip(width/2-distance);
-            }
-            return input.Color;
-        }
-        """;
+    private static readonly string Source =
+        $"#define MAX_GIZMO_LINE_VECTORS {ViewportOverlaySnapshot.MaxLines * 3}\n"
+        + D3D12EmbeddedShaders.ReadWithLineDirective("EditorGizmo.hlsl");
     internal static IEnumerable<D3D12FxcShaderRequest> GetPrewarmRequests()
     {
         yield return new(Source, "VSMain", "EditorGizmo.hlsl", "vs_5_1", ShaderFlags.OptimizationLevel3);

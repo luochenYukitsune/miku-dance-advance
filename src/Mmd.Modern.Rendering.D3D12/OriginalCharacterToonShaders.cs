@@ -5,20 +5,11 @@ namespace Mmd.Modern.Rendering.D3D12;
 /// <summary>Independent modern-character palette response. Accepted shader literals and ordinary entry points stay intact.</summary>
 internal static partial class OriginalFrameShaders
 {
-    private const string CharacterToonHelper = """
-        // Only the palette blend is remapped. Raw texture alpha, highlight, geometry and
-        // the original dark/light colour endpoints keep their established contracts.
-        float CharacterMainToon(float combinedLight) {
-            if(IncomingLight.w<=0) return combinedLight;
-            float lower=ShadowOptions.w-IncomingLight.w*.5;
-            float t=saturate((combinedLight-lower)/IncomingLight.w);
-            return t*t*(3-2*t);
-        }
-        """;
+    private static string CharacterToonHelper => D3D12EmbeddedShaders.ReadWithLineDirective("OriginalCharacterToon.hlsl");
 
     internal static string CharacterToonSource(bool native,bool gi,bool textureMorph,bool subTexture)
     {
-        string source=Source+(native||gi?GiSource:"")+(native?NativeSource:"");
+        string source=SourceWithLine+(native||gi?"\n"+GiSourceWithLine:"")+(native?"\n"+NativeSourceWithLine:"");
         if(subTexture)source=OriginalSubTextureShader.Apply(source,true,native,gi);
         else if(textureMorph)source=OriginalTextureMorphShader.Apply(source);
 
@@ -42,9 +33,11 @@ internal static partial class OriginalFrameShaders
             source=ReplaceRequired(source,
                 "if(Options.y>=3 && Options.z>0 && c<1) alpha*=c+ToonShadowColor.w*(1-c);",
                 "if(Options.y>=3 && Options.z>0 && originalC<1) alpha*=originalC+ToonShadowColor.w*(1-originalC);");
-        int insertion=source.IndexOf("struct Input",StringComparison.Ordinal);
-        if(insertion<0)throw new InvalidOperationException("Character toon shader input declaration is missing.");
-        return source.Insert(insertion,CharacterToonHelper+"\n");
+        return D3D12EmbeddedShaders.InsertBeforeAnchorWithLineSync(
+            source,
+            "struct Input",
+            CharacterToonHelper,
+            "Character toon shader input declaration is missing.");
     }
 
     internal static byte[] CompileCharacterToon(string entry,bool native,bool gi,bool textureMorph,bool subTexture,bool clustered=false)

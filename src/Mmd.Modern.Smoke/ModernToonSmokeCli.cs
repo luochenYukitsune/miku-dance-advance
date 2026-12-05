@@ -162,7 +162,7 @@ public static class ModernToonSmokeCli
             limitations = new[] { "Modern style comparison; changed colours measure style scope, not an original compatibility error rate",
                 "Static PMX rest pose; no animation, morphs, physics, sphere maps, edges or shadows",
                 "Cutout only; no alpha blending/sorting, MME, RT GI or swapchain",
-                "Avalonia Veldrid preview does not yet sample toon; App default is unchanged" }
+                "Offscreen modern toon CLI smoke only; App default is unchanged" }
         };
         string json = JsonSerializer.Serialize(report, new JsonSerializerOptions { WriteIndented = true });
         File.WriteAllText(Path.Combine(output, "report.json"), json);

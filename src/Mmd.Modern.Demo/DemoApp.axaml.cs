@@ -18,16 +18,10 @@ public sealed partial class DemoApp : Avalonia.Application
         if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
         {
             var args = desktop.Args ?? [];
-            // The original Veldrid PMD preview, kept as a developer reference outside the editor.
-            if (args.Contains("--legacy-preview"))
-                desktop.MainWindow = new MainWindow { DataContext = new MainWindowViewModel() };
-            else
-            {
-                var options = FrameViewportOptions.Parse(args);
-                if (!options.Enabled)
-                    throw new ArgumentException("The demo host expects --frame-viewer or --legacy-preview.");
-                FrameViewportApplication.Start(desktop, options);
-            }
+            var options = FrameViewportOptions.Parse(args);
+            if (!options.Enabled)
+                throw new ArgumentException("The demo host expects --frame-viewer.");
+            FrameViewportApplication.Start(desktop, options);
         }
         base.OnFrameworkInitializationCompleted();
     }

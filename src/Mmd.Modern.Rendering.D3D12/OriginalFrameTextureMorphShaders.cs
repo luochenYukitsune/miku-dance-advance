@@ -11,29 +11,7 @@ namespace Mmd.Modern.Rendering.D3D12;
 /// Raw sampled alpha remains independent of texture-colour accumulator W.</summary>
 internal static class OriginalTextureMorphShader
 {
-    internal const string Constants = """
-        cbuffer TextureMorphConstants:register(b3) {
-            float4 TextureMultiply; float4 TextureAdd;
-            float4 SphereMultiply; float4 SphereAdd;
-            float4 ToonMultiply; float4 ToonAdd;
-        };
-        float3 MorphDiffuse(float3 sampleColor) {
-            if(Options.z==0) return sampleColor;
-            precise float alpha=TextureMultiply.w+TextureAdd.w;
-            precise float3 scaled=sampleColor*TextureMultiply.rgb;
-            precise float3 biased=scaled+TextureAdd.rgb;
-            precise float3 weighted=biased*alpha;
-            return weighted+(1-alpha);
-        }
-        float3 MorphSphere(float3 sampleColor,bool additive) {
-            precise float alpha=SphereMultiply.w+SphereAdd.w;
-            precise float3 scaled=sampleColor*SphereMultiply.rgb;
-            precise float3 biased=scaled+SphereAdd.rgb;
-            precise float3 weighted=biased*alpha;
-            if(additive) return weighted;
-            return weighted+(1-alpha);
-        }
-        """;
+    internal static string Constants => D3D12EmbeddedShaders.ReadWithLineDirective("OriginalTextureMorph.hlsl");
 
     internal static string Apply(string source)
     {
@@ -52,9 +30,11 @@ internal static class OriginalTextureMorphShader
             .Replace("diffuse*=SphereMap.Sample(SelectedSampler,float2(.5*v.SphereProjection.x+.5,-.5*v.SphereProjection.y+.5)).rgb",
                 "diffuse*=MorphSphere(SphereMap.Sample(SelectedSampler,float2(.5*v.SphereProjection.x+.5,-.5*v.SphereProjection.y+.5)).rgb,false)",StringComparison.Ordinal);
         // HLSL functions can be declared after the cbuffer they read, before the original entrypoints.
-        int insertion=source.IndexOf("struct Input",StringComparison.Ordinal);
-        if(insertion<0)throw new InvalidOperationException("Texture-factor source has no expected input declaration.");
-        return source.Insert(insertion,Constants+"\n");
+        return D3D12EmbeddedShaders.InsertBeforeAnchorWithLineSync(
+            source,
+            "struct Input",
+            Constants,
+            "Texture-factor source has no expected input declaration.");
     }
 }
 
@@ -62,7 +42,7 @@ internal static partial class OriginalFrameShaders
 {
     internal static byte[] CompileTextureMorph(string entry,bool native,bool gi=false,bool clustered=false)
     {
-        string source=OriginalTextureMorphShader.Apply(Source+(native||gi?GiSource:"")+(native?NativeSource:""));
+        string source=OriginalTextureMorphShader.Apply(SourceWithLine+(native||gi?"\n"+GiSourceWithLine:"")+(native?"\n"+NativeSourceWithLine:""));
         if(clustered&&native) source=OriginalClusteredLightShader.Apply(source);
         return D3D12FxcShaderCache.Compile(source,entry,
             native?(clustered?"OriginalFrameNativeTextureMorphClustered.hlsl":"OriginalFrameNativeTextureMorph.hlsl"):"OriginalFrameTextureMorph.hlsl","ps_5_1",
@@ -73,9 +53,9 @@ internal static partial class OriginalFrameShaders
 internal static partial class OriginalStyleShaders
 {
     internal static (byte[] Vertex,byte[] Pixel) CompileTextureMorph()
-        =>(D3D12FxcShaderCache.Compile(Source,"VSMain","OriginalSurface.hlsl","vs_5_1",
+        =>(D3D12FxcShaderCache.Compile(SourceWithLine,"VSMain","OriginalSurface.hlsl","vs_5_1",
                 ShaderFlags.EnableStrictness|ShaderFlags.IeeeStrictness),
-            D3D12FxcShaderCache.Compile(OriginalTextureMorphShader.Apply(Source),"PSMain","OriginalSurfaceTextureMorph.hlsl","ps_5_1",
+            D3D12FxcShaderCache.Compile(OriginalTextureMorphShader.Apply(SourceWithLine),"PSMain","OriginalSurfaceTextureMorph.hlsl","ps_5_1",
                 ShaderFlags.EnableStrictness|ShaderFlags.IeeeStrictness));
 }
 

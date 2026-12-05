@@ -1,0 +1,23 @@
+cbuffer PluginStyleConstants : register(b0, space2) {
+    float4 StarMcHairParameters;
+    float4 StarMcHairSelection;
+};
+Texture2D<float4> StarMcHighlightMap : register(t0, space2);
+Texture2D<float4> StarMcShadowMap : register(t1, space2);
+float MdaStyleLightResponse(SurfaceOutput v, float3 n, float3 l, float visibility) {
+    return WutheringRawLightResponse(dot(n, l), visibility);
+}
+float3 MdaStyleSpecular(SurfaceOutput v, float3 n, float3 h, float3 l, float3 baseColor) {
+    float4 packed = StarMcHighlightMap.SampleLevel(MdaLinearWrapSampler, v.Uv, 0);
+    float r = StarMcShadowMap.SampleLevel(MdaLinearWrapSampler, v.Uv, 0).r;
+    float ch = StarMcHairSelection.y > 0 ? packed.a : packed.b;
+    float k = saturate(ch + StarMcHairParameters.x);
+    float edge = 1 - saturate(r * StarMcHairParameters.z);
+    float x = dot(n, l) * .5 + .5;
+    float u = saturate((x - (edge - StarMcHairParameters.w)) / StarMcHairParameters.w);
+    float q = .05000000074505806 + (1 - .05000000074505806) * u;
+    float response = q;
+    float gate = saturate(response * k);
+    float addedBrightness = gate * (k + StarMcHairParameters.y);
+    return saturate(SpecularPower.rgb * addedBrightness * StarMcHairSelection.x);
+}

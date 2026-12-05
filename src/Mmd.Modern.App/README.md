@@ -6,4 +6,4 @@
 
 [EditorExportRange](EditorExportRange.cs)复用工程实际轨道最大帧；EditorShellViewModel可借用宿主SceneProjectSession，在打开输出草稿时读取。新范围默认0至末关键帧、空工程0；自动范围重开更新，手动范围保留。该接入口不代表模型导入或实际输出已连到正式工作台。
 
-[项目](Mmd.Modern.App.csproj) 的Program／App.axaml只启动正式编辑器。2026-11-17起，开发用的帧查看器、引擎演示和旧版 Veldrid 预览（MainWindow）已移到 [Mmd.Modern.Demo](../Mmd.Modern.Demo/README.md)，不再随编辑器发布。视口辅助 LightViewportInteraction、ViewportFrameDispatch 仍在本项目，编辑器与 Demo 共用。
+[项目](Mmd.Modern.App.csproj) 的Program／App.axaml只启动正式编辑器。2026-11-17起，开发用的帧查看器与引擎演示已移到 [Mmd.Modern.Demo](../Mmd.Modern.Demo/README.md)，不再随编辑器发布。视口辅助 LightViewportInteraction、ViewportFrameDispatch 仍在本项目，编辑器与 Demo 共用。

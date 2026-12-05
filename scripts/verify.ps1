@@ -12,7 +12,6 @@ $solutionPath = Join-Path $projectRoot 'Mmd.Modern.slnx'
 # Preserve report names consumed by existing tooling. New test projects use their project name.
 $reportNames = @{
     'Mmd.Modern.Tests' = 'full'
-    'Mmd.Modern.Scheduling.Tests' = 'scheduling'
     'Mmd.Modern.Formats.Tests' = 'formats'
     'Mmd.Modern.Application.Tests' = 'application'
     'Mmd.Modern.ViewOutput.Tests' = 'view-output'

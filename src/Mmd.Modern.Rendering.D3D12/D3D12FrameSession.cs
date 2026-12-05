@@ -62,16 +62,32 @@ public sealed class D3D12FrameSession:IDisposable
     public D3D12FrameSession() : this(null) { }
     internal D3D12FrameSession(string? pipelineCacheDirectory){Runtime=new(pipelineCacheDirectory);renderer=new(Runtime);}
     public D3D12FrameOutput Render(OriginalFrameScene frame,int width,int height,RayGiOptions? rayGiOptions=null,D3D12SpatialUpscalingOptions? upscaling=null,D3D12TemporalUpscalingOptions? temporalUpscaling=null,D3D12SurfaceStyleMap? surfaceStyles=null,D3D12DiffusionOptions? diffusion=null,D3D12SharpeningOptions? sharpening=null,D3D12DepthRimOptions? depthRim=null,D3D12BloomOptions? bloom=null,D3D12ToneCurveOptions? toneCurve=null,D3D12PostProcessStackDescriptor? postProcess=null,D3D12SkyEnvironmentDescriptor? skyEnvironment=null)
-        =>renderer.RecordGpu(frame,width,height,rayGiOptions,null,upscaling,temporalUpscaling,surfaceStyles,diffusion,sharpening,depthRim,bloom,toneCurve,postProcess,skyEnvironment);
+        =>renderer.RecordGpu(frame,width,height,CreateRenderOptions(rayGiOptions,upscaling,temporalUpscaling,surfaceStyles,diffusion,captureMemory:null,sharpening,depthRim,bloom,toneCurve,postProcess,skyEnvironment),null);
     public RenderedFrame Capture(OriginalFrameScene frame,int width,int height,RayGiOptions? rayGiOptions=null,D3D12SpatialUpscalingOptions? upscaling=null,D3D12TemporalUpscalingOptions? temporalUpscaling=null,D3D12SurfaceStyleMap? surfaceStyles=null,D3D12DiffusionOptions? diffusion=null,D3D12CaptureMemoryOptions? captureMemory=null,D3D12SharpeningOptions? sharpening=null,D3D12DepthRimOptions? depthRim=null,D3D12BloomOptions? bloom=null,D3D12ToneCurveOptions? toneCurve=null,D3D12PostProcessStackDescriptor? postProcess=null,D3D12SkyEnvironmentDescriptor? skyEnvironment=null)
-        =>renderer.Render(frame,width,height,rayGiOptions,upscaling,temporalUpscaling,surfaceStyles,diffusion,captureMemory,sharpening,depthRim,bloom,toneCurve,postProcess,skyEnvironment);
+        =>renderer.Render(frame,width,height,CreateRenderOptions(rayGiOptions,upscaling,temporalUpscaling,surfaceStyles,diffusion,captureMemory,sharpening,depthRim,bloom,toneCurve,postProcess,skyEnvironment));
     /// <summary>Capture into caller-owned storage of at least width*height*4 bytes (tightly packed RGBA8 rows),
     /// so repeated captures can reuse one CPU buffer. The returned frame's Rgba is empty.</summary>
     public RenderedFrame CaptureInto(Memory<byte> destination,OriginalFrameScene frame,int width,int height,RayGiOptions? rayGiOptions=null,D3D12SpatialUpscalingOptions? upscaling=null,D3D12TemporalUpscalingOptions? temporalUpscaling=null,D3D12SurfaceStyleMap? surfaceStyles=null,D3D12DiffusionOptions? diffusion=null,D3D12CaptureMemoryOptions? captureMemory=null,D3D12SharpeningOptions? sharpening=null,D3D12DepthRimOptions? depthRim=null,D3D12BloomOptions? bloom=null,D3D12ToneCurveOptions? toneCurve=null,D3D12PostProcessStackDescriptor? postProcess=null,D3D12SkyEnvironmentDescriptor? skyEnvironment=null)
-        =>renderer.RenderInto(destination,frame,width,height,rayGiOptions,upscaling,temporalUpscaling,surfaceStyles,diffusion,captureMemory,sharpening,depthRim,bloom,toneCurve,postProcess,skyEnvironment);
+        =>renderer.RenderInto(destination,frame,width,height,CreateRenderOptions(rayGiOptions,upscaling,temporalUpscaling,surfaceStyles,diffusion,captureMemory,sharpening,depthRim,bloom,toneCurve,postProcess,skyEnvironment));
     internal D3D12FrameOutput RenderForPresent(OriginalFrameScene frame,int width,int height,RayGiOptions? rayGiOptions,
         Action<D3D12RecordingContext,D3D12GpuTarget> appendPresent,D3D12SpatialUpscalingOptions? upscaling=null,D3D12TemporalUpscalingOptions? temporalUpscaling=null,D3D12SurfaceStyleMap? surfaceStyles=null,D3D12DiffusionOptions? diffusion=null,D3D12SharpeningOptions? sharpening=null,D3D12DepthRimOptions? depthRim=null,D3D12BloomOptions? bloom=null,D3D12ToneCurveOptions? toneCurve=null,D3D12PostProcessStackDescriptor? postProcess=null,D3D12SkyEnvironmentDescriptor? skyEnvironment=null)
-        =>renderer.RecordGpu(frame,width,height,rayGiOptions,appendPresent,upscaling,temporalUpscaling,surfaceStyles,diffusion,sharpening,depthRim,bloom,toneCurve,postProcess,skyEnvironment);
+        =>renderer.RecordGpu(frame,width,height,CreateRenderOptions(rayGiOptions,upscaling,temporalUpscaling,surfaceStyles,diffusion,captureMemory:null,sharpening,depthRim,bloom,toneCurve,postProcess,skyEnvironment),appendPresent);
+    private static D3D12FrameRenderOptions CreateRenderOptions(RayGiOptions? rayGiOptions,D3D12SpatialUpscalingOptions? upscaling,D3D12TemporalUpscalingOptions? temporalUpscaling,D3D12SurfaceStyleMap? surfaceStyles,D3D12DiffusionOptions? diffusion,D3D12CaptureMemoryOptions? captureMemory,D3D12SharpeningOptions? sharpening,D3D12DepthRimOptions? depthRim,D3D12BloomOptions? bloom,D3D12ToneCurveOptions? toneCurve,D3D12PostProcessStackDescriptor? postProcess,D3D12SkyEnvironmentDescriptor? skyEnvironment)
+        =>new()
+        {
+            RayGiOptions=rayGiOptions,
+            SpatialUpscaling=upscaling,
+            TemporalUpscaling=temporalUpscaling,
+            SurfaceStyles=surfaceStyles,
+            Diffusion=diffusion,
+            CaptureMemory=captureMemory,
+            Sharpening=sharpening,
+            DepthRim=depthRim,
+            Bloom=bloom,
+            ToneCurve=toneCurve,
+            PostProcess=postProcess,
+            SkyEnvironment=skyEnvironment,
+        };
     public Task PrewarmAsync(D3D12ShaderWarmupSpec spec, int maxParallelism = 0, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(spec);

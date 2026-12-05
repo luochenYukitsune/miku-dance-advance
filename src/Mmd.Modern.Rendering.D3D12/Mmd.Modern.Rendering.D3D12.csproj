@@ -23,5 +23,6 @@
     <EmbeddedResource Include="../../third_party/smaa/Textures/AreaTex.h" LogicalName="Smaa.AreaTex.h" />
     <EmbeddedResource Include="../../third_party/smaa/Textures/SearchTex.h" LogicalName="Smaa.SearchTex.h" />
     <EmbeddedResource Include="../../third_party/smaa/LICENSE.txt" LogicalName="Smaa.LICENSE.txt" />
+    <EmbeddedResource Include="Shaders/*.hlsl" LogicalName="D3D12.Shaders.%(Filename)%(Extension)" />
   </ItemGroup>
 </Project>

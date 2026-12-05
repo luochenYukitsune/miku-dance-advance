@@ -4,7 +4,6 @@
     <ProjectReference Include="../../src/Mmd.Modern.Core/Mmd.Modern.Core.csproj" />
     <ProjectReference Include="../../src/Mmd.Modern.Animation/Mmd.Modern.Animation.csproj" />
     <ProjectReference Include="../../src/Mmd.Modern.Physics/Mmd.Modern.Physics.csproj" />
-    <ProjectReference Include="../../src/Mmd.Modern.Effects/Mmd.Modern.Effects.csproj" />
     <ProjectReference Include="../../src/Mmd.Modern.Physics.Bepu/Mmd.Modern.Physics.Bepu.csproj" />
     <ProjectReference Include="../../src/Mmd.Modern.Physics.Bullet/Mmd.Modern.Physics.Bullet.csproj" />
     <ProjectReference Include="../../src/Mmd.Modern.Physics.Runtime/Mmd.Modern.Physics.Runtime.csproj" />

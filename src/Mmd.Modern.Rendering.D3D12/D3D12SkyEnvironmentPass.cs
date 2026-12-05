@@ -279,7 +279,7 @@ internal sealed class D3D12SkyEnvironmentPass(D3D12GpuRuntime runtime, D3D12GpuC
         string shaderKey = Convert.ToHexString(SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(sky.ProceduralHlslSource!)));
         if (!proceduralShaders.TryGetValue(shaderKey, out var ps))
         {
-            string source = ProceduralBakePreamble + "\n" + sky.ProceduralHlslSource!.ReplaceLineEndings("\n") + "\n" + ProceduralBakeEntry;
+            string source = ProceduralBakePreamble + "\n#line 1 \"PluginSky:ProceduralSky.hlsl\"\n" + sky.ProceduralHlslSource!.ReplaceLineEndings("\n") + "\n" + ProceduralBakeEntry;
             ps = D3D12FxcShaderCache.Compile(source, "PSBakeProceduralSky", "PluginProceduralSky.hlsl", "ps_5_1", CompileFlags);
             proceduralShaders.Add(shaderKey, ps);
             runtime.ShaderCompilations++;
@@ -513,127 +513,17 @@ internal sealed class D3D12SkyEnvironmentPass(D3D12GpuRuntime runtime, D3D12GpuC
         return ps;
     }
 
-    private const string CubeDirectionHlsl = """
-        float3 CubeFaceDirection(int face, float2 texcoord) {
-            float2 uv = texcoord * 2.0 - 1.0;
-            if (face == 0) return normalize(float3( 1.0, -uv.y, -uv.x));
-            if (face == 1) return normalize(float3(-1.0, -uv.y,  uv.x));
-            if (face == 2) return normalize(float3( uv.x,  1.0,  uv.y));
-            if (face == 3) return normalize(float3( uv.x, -1.0, -uv.y));
-            if (face == 4) return normalize(float3( uv.x, -uv.y,  1.0));
-            return normalize(float3(-uv.x, -uv.y, -1.0));
-        }
-        """;
+    private static readonly string CubeDirectionHlsl = D3D12EmbeddedShaders.ReadWithLineDirective("SkyCubeDirection.hlsl");
 
-    private const string FullscreenVsSource = """
-        struct VSOut {
-            float4 Position : SV_Position;
-            float2 Uv : TEXCOORD0;
-        };
-        VSOut VSSky(uint id : SV_VertexID) {
-            VSOut o;
-            o.Uv = float2((id << 1) & 2, id & 2);
-            o.Position = float4(o.Uv * float2(2.0, -2.0) + float2(-1.0, 1.0), 0.0, 1.0);
-            return o;
-        }
-        """;
+    private static readonly string FullscreenVsSource = D3D12EmbeddedShaders.ReadWithLineDirective("SkyFullscreenVs.hlsl");
 
-    private const string EquirectBakeSource = CubeDirectionHlsl + """
-        cbuffer SkyBakeConstants : register(b0) {
-            float4 FaceAndSize;
-            float4 PrimaryLightDir;
-            float4 PrimaryLightColor;
-        };
-        Texture2D<float4> EquirectTex : register(t0);
-        SamplerState LinearWrap : register(s0);
-        static const float SKY_PI = 3.14159265359;
-        float4 PSBakeEquirect(float4 pos : SV_Position, float2 texcoord : TEXCOORD0) : SV_Target {
-            float3 d = CubeFaceDirection((int)FaceAndSize.x, texcoord);
-            float phi = atan2(d.z, d.x);
-            float u = phi * (0.5 / SKY_PI) + 0.5;
-            float v = acos(clamp(d.y, -1.0, 1.0)) / SKY_PI;
-            float3 col = max(EquirectTex.SampleLevel(LinearWrap, float2(u, v), 0).rgb, 0.0);
-            return float4(col, 1.0);
-        }
-        """;
+    private static readonly string EquirectBakeSource = CubeDirectionHlsl + "\n" + D3D12EmbeddedShaders.ReadWithLineDirective("SkyBakeEquirect.hlsl");
 
-    private const string ProceduralBakePreamble = CubeDirectionHlsl + """
-        cbuffer MdaSkyHostConstants : register(b0, space0) {
-            float4 MdaSkyBakeFaceAndSize;
-            float4 MdaPrimaryLightDirection;
-            float4 MdaPrimaryLightColor;
-        };
-        SamplerState MdaLinearWrapSampler : register(s0, space2);
-        SamplerState MdaLinearClampSampler : register(s1, space2);
-        SamplerState MdaPointWrapSampler : register(s2, space2);
-        SamplerState MdaPointClampSampler : register(s3, space2);
-        """;
+    private static readonly string ProceduralBakePreamble = CubeDirectionHlsl + "\n" + D3D12EmbeddedShaders.ReadWithLineDirective("SkyBakeProceduralPreamble.hlsl");
 
-    private const string ProceduralBakeEntry = """
-        float4 PSBakeProceduralSky(float4 pos : SV_Position, float2 texcoord : TEXCOORD0) : SV_Target {
-            float3 d = CubeFaceDirection((int)MdaSkyBakeFaceAndSize.x, texcoord);
-            float3 col = max(MdaSampleProceduralSky(d), 0.0);
-            return float4(col, 1.0);
-        }
-        """;
+    private static readonly string ProceduralBakeEntry = D3D12EmbeddedShaders.ReadWithLineDirective("SkyBakeProceduralEntry.hlsl");
 
-    private const string IrradianceBakeSource = CubeDirectionHlsl + """
-        cbuffer SkyBakeConstants : register(b0) {
-            float4 FaceAndSize;
-            float4 PrimaryLightDir;
-            float4 PrimaryLightColor;
-        };
-        TextureCube<float4> RadianceCube : register(t0);
-        SamplerState LinearClamp : register(s0);
-        static const float SKY_PI = 3.14159265359;
-        float4 PSBakeIrradiance(float4 pos : SV_Position, float2 texcoord : TEXCOORD0) : SV_Target {
-            float3 N = CubeFaceDirection((int)FaceAndSize.x, texcoord);
-            float3 up = abs(N.y) < 0.999 ? float3(0.0, 1.0, 0.0) : float3(0.0, 0.0, 1.0);
-            float3 right = normalize(cross(up, N));
-            up = cross(N, right);
-            float3 irr = 0.0;
-            const uint kSamples = 64u;
-            [loop] for (uint i = 0u; i < kSamples; i++) {
-                float u1 = ((float)i + 0.5) / (float)kSamples;
-                float u2 = frac((float)i * 0.61803398875);
-                float phi = 2.0 * SKY_PI * u2;
-                float cosTheta = sqrt(saturate(1.0 - u1));
-                float sinTheta = sqrt(saturate(u1));
-                float3 localDir = float3(cos(phi) * sinTheta, sin(phi) * sinTheta, cosTheta);
-                float3 sampleDir = normalize(right * localDir.x + up * localDir.y + N * localDir.z);
-                irr += max(RadianceCube.SampleLevel(LinearClamp, sampleDir, 0).rgb, 0.0);
-            }
-            return float4(irr / (float)kSamples, 1.0);
-        }
-        """;
+    private static readonly string IrradianceBakeSource = CubeDirectionHlsl + "\n" + D3D12EmbeddedShaders.ReadWithLineDirective("SkyBakeIrradiance.hlsl");
 
-    private const string BackgroundPsSource = """
-        cbuffer SkyBackgroundConstants : register(b0) {
-            row_major float4x4 InvViewProj;
-            float4 TintAndIntensity;
-            float4 RotationAndOrtho;
-        };
-        TextureCube<float4> RadianceCube : register(t0);
-        SamplerState LinearClamp : register(s0);
-
-        float3 LinearToSrgb(float3 c) {
-            c = saturate(c);
-            float3 lo = c * 12.92;
-            float3 hi = 1.055 * pow(max(c, 0.0031308), 1.0 / 2.4) - 0.055;
-            return lerp(lo, hi, step(0.0031308, c));
-        }
-
-        float4 PSSkyBackground(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
-            float2 ndc = float2(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
-            float4 nearClip = mul(float4(ndc, 0.0, 1.0), InvViewProj);
-            float4 farClip = mul(float4(ndc, 1.0, 1.0), InvViewProj);
-            float3 nearW = nearClip.xyz / nearClip.w;
-            float3 farW = farClip.xyz / farClip.w;
-            float3 dir = normalize(farW - nearW);
-            float s = sin(RotationAndOrtho.x), c = cos(RotationAndOrtho.x);
-            float3 rotDir = float3(dir.x * c - dir.z * s, dir.y, dir.x * s + dir.z * c);
-            float3 rad = max(RadianceCube.SampleLevel(LinearClamp, rotDir, 0).rgb, 0.0) * TintAndIntensity.rgb * TintAndIntensity.w;
-            return float4(LinearToSrgb(rad), 1.0);
-        }
-        """;
+    private static readonly string BackgroundPsSource = D3D12EmbeddedShaders.ReadWithLineDirective("SkyBackground.hlsl");
 }

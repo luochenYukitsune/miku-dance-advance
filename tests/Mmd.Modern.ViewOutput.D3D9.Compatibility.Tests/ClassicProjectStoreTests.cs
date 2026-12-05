@@ -20,6 +20,11 @@ public sealed class ClassicProjectStoreTests : IDisposable
     private const string SkyEnvironment = "org.mda.sky-environment";
     private const string ModernPluginExtensions = "org.mda.modern-plugin-extensions";
     private const string Unknown = "org.example.future";
+    private const string NeutralPluginExtension = "plugin.example.classic.state";
+    private const string ModernDynamicPluginExtension = "plugin.modern.only.state";
+    private const string EditorPoseDraftsExtension = D3D9ClassicProjectStore.EditorPoseDraftsExtensionName;
+    private const string NeutralPluginResource = "render-resources/plugins/example.classic/data.bin";
+    private const string ModernDynamicPluginResource = "render-resources/plugins/modern.only/lut.bin";
     private static readonly string[] ModernResources =
     [
         "render-resources/material-bindings/map.bin",
@@ -43,11 +48,23 @@ public sealed class ClassicProjectStoreTests : IDisposable
             OptionalExtensions = new Dictionary<string, JsonElement>
             {
                 [Materials] = JsonSerializer.SerializeToElement(new { opaqueModernMaterial = true }),
-                [Unknown] = JsonSerializer.SerializeToElement(new { version = 29, future = "保留", data = new[] { 2, 7 } })
+                [Unknown] = JsonSerializer.SerializeToElement(new { version = 29, future = "保留", data = new[] { 2, 7 } }),
+                [NeutralPluginExtension] = JsonSerializer.SerializeToElement(new { version = 1, note = "保留" }),
+                [EditorPoseDraftsExtension] = JsonSerializer.SerializeToElement(new { schemaVersion = 1, drafts = Array.Empty<object>() }),
+                [ModernPluginExtensions] = JsonSerializer.SerializeToElement(new
+                {
+                    version = 1,
+                    extensionKeys = new[] { ModernDynamicPluginExtension },
+                    resourcePrefixes = new[] { "render-resources/plugins/modern.only/" }
+                }),
+                [ModernDynamicPluginExtension] = JsonSerializer.SerializeToElement(new { shader = true })
             },
             AdditionalResources = ModernResources.ToDictionary(path => path, _ => (ReadOnlyMemory<byte>)new byte[] { 4, 8, 15 })
                 .Append(new("render-resources/unknown/data.bin", new byte[] { 16, 23, 42 }))
                 .Append(new("render-resources/generated-styles-other/data.bin", new byte[] { 9 }))
+                .Append(new("render-resources/plugins/stray.bin", new byte[] { 7 }))
+                .Append(new(NeutralPluginResource, new byte[] { 16, 23, 42 }))
+                .Append(new(ModernDynamicPluginResource, new byte[] { 99 }))
                 .ToDictionary(pair => pair.Key, pair => pair.Value)
         });
         string modern = Path.Combine(directory, "source.pma"), classic = Package("projected");
@@ -73,7 +90,10 @@ public sealed class ClassicProjectStoreTests : IDisposable
         Assert.Equal("custom-modern", live.RenderingStyles.DefaultStyle.StableId);
         Assert.Equal(sourceBytes, File.ReadAllBytes(actor.SourcePath));
         Assert.Contains(Materials, loadedModern.OptionalExtensions.Keys);
+        Assert.Contains(Unknown, loadedModern.OptionalExtensions.Keys);
+        Assert.Contains(ModernDynamicPluginExtension, loadedModern.OptionalExtensions.Keys);
         Assert.All(ModernResources, path => Assert.Contains(path, loadedModern.ResourcePaths));
+        Assert.Contains(ModernDynamicPluginResource, loadedModern.ResourcePaths);
 
         using var loaded = Load(classic);
         Assert.Equal("mmd-classic-pmc", loaded.Format);
@@ -95,9 +115,15 @@ public sealed class ClassicProjectStoreTests : IDisposable
         Assert.Equal(new Vector4(.5f, .6f, .7f, .8f), model.Materials[0].EdgeColor);
         Assert.Equal(.625f, model.Materials[0].EdgeSize);
         Assert.Equal("original material memo", model.Materials[0].Memo);
-        Assert.True(JsonElement.DeepEquals(loadedModern.OptionalExtensions[Unknown], loaded.OptionalExtensions[Unknown]));
-        Assert.Equal(new byte[] { 16, 23, 42 }, loaded.ReadResource("render-resources/unknown/data.bin"));
-        Assert.Equal(new byte[] { 9 }, loaded.ReadResource("render-resources/generated-styles-other/data.bin"));
+        Assert.True(JsonElement.DeepEquals(loadedModern.OptionalExtensions[NeutralPluginExtension], loaded.OptionalExtensions[NeutralPluginExtension]));
+        Assert.True(JsonElement.DeepEquals(loadedModern.OptionalExtensions[EditorPoseDraftsExtension], loaded.OptionalExtensions[EditorPoseDraftsExtension]));
+        Assert.Equal(new byte[] { 16, 23, 42 }, loaded.ReadResource(NeutralPluginResource));
+        Assert.DoesNotContain(Unknown, loaded.OptionalExtensions.Keys);
+        Assert.DoesNotContain(ModernDynamicPluginExtension, loaded.OptionalExtensions.Keys);
+        Assert.DoesNotContain("render-resources/unknown/data.bin", loaded.ResourcePaths);
+        Assert.DoesNotContain("render-resources/generated-styles-other/data.bin", loaded.ResourcePaths);
+        Assert.DoesNotContain("render-resources/plugins/stray.bin", loaded.ResourcePaths);
+        Assert.DoesNotContain(ModernDynamicPluginResource, loaded.ResourcePaths);
         var restoredEmm = D3D9EmmPma.Read(loaded);
         Assert.NotNull(restoredEmm);
         Assert.Equal(emm.Document.CopySourceBytes(), restoredEmm.Document.CopySourceBytes());
@@ -113,18 +139,34 @@ public sealed class ClassicProjectStoreTests : IDisposable
         {
             [Styles] = JsonSerializer.SerializeToElement(new { version = 77, future = true }),
             [Materials] = JsonSerializer.SerializeToElement(new { material = "modern" }),
-            [Unknown] = JsonSerializer.SerializeToElement(new { value = 11 })
+            [Unknown] = JsonSerializer.SerializeToElement(new { value = 11 }),
+            [NeutralPluginExtension] = JsonSerializer.SerializeToElement(new { value = 11 }),
+            [ModernPluginExtensions] = JsonSerializer.SerializeToElement(new
+            {
+                version = 1,
+                extensionKeys = new[] { ModernDynamicPluginExtension },
+                resourcePrefixes = new[] { "render-resources/plugins/modern.only/" }
+            }),
+            [ModernDynamicPluginExtension] = JsonSerializer.SerializeToElement(new { modernOnly = true })
         };
         byte[] bytes = [1, 3, 5];
         var resources = ModernResources.ToDictionary(path => path, _ => (ReadOnlyMemory<byte>)new byte[] { 2 });
         resources.Add("render-resources/unknown/snapshot.bin", bytes);
+        resources.Add("render-resources/plugins/stray.bin", new byte[] { 7 });
+        resources.Add(ModernDynamicPluginResource, new byte[] { 9 });
+        resources.Add(NeutralPluginResource, bytes);
         using var snapshot = Capture(project, Options() with { OptionalExtensions = extensions, AdditionalResources = resources });
         extensions.Clear(); resources.Clear(); bytes[0] = 99;
         snapshot.Save(Package("save-options"), Token);
         using var loaded = Load(Package("save-options"));
         AssertClassic(loaded);
-        Assert.Equal(11, loaded.OptionalExtensions[Unknown].GetProperty("value").GetInt32());
-        Assert.Equal(new byte[] { 1, 3, 5 }, loaded.ReadResource("render-resources/unknown/snapshot.bin"));
+        Assert.Equal(11, loaded.OptionalExtensions[NeutralPluginExtension].GetProperty("value").GetInt32());
+        Assert.Equal(new byte[] { 1, 3, 5 }, loaded.ReadResource(NeutralPluginResource));
+        Assert.DoesNotContain(Unknown, loaded.OptionalExtensions.Keys);
+        Assert.DoesNotContain(ModernDynamicPluginExtension, loaded.OptionalExtensions.Keys);
+        Assert.DoesNotContain("render-resources/unknown/snapshot.bin", loaded.ResourcePaths);
+        Assert.DoesNotContain("render-resources/plugins/stray.bin", loaded.ResourcePaths);
+        Assert.DoesNotContain(ModernDynamicPluginResource, loaded.ResourcePaths);
         Assert.Single(project.Lighting.Lights);
         Assert.Equal("custom-modern", project.RenderingStyles.DefaultStyle.StableId);
     }
@@ -136,10 +178,17 @@ public sealed class ClassicProjectStoreTests : IDisposable
         string initial = Path.Combine(directory, "retained-source.pma"), result = Package("detached");
         PmaProjectStore.Save(initial, project, Options() with
         {
-            OptionalExtensions = new Dictionary<string, JsonElement> { [Materials] = JsonSerializer.SerializeToElement(new { modern = true }) },
+            OptionalExtensions = new Dictionary<string, JsonElement>
+            {
+                [Materials] = JsonSerializer.SerializeToElement(new { modern = true }),
+                [Unknown] = JsonSerializer.SerializeToElement(new { unwhitelisted = true }),
+                [NeutralPluginExtension] = JsonSerializer.SerializeToElement(new { retained = true })
+            },
             AdditionalResources = new Dictionary<string, ReadOnlyMemory<byte>>
             {
-                [ModernResources[0]] = new byte[] { 9 }, ["render-resources/unknown/retained.bin"] = new byte[] { 6, 2, 6 }
+                [ModernResources[0]] = new byte[] { 9 },
+                ["render-resources/unknown/retained.bin"] = new byte[] { 8, 8 },
+                [NeutralPluginResource] = new byte[] { 6, 2, 6 }
             }
         }, Token);
         var loaded = PmaProjectStore.Load(initial, Cache("source"), LoadModel, new NoPhysics(), cancellationToken: Token);
@@ -154,10 +203,17 @@ public sealed class ClassicProjectStoreTests : IDisposable
         {
             AssertClassic(restored);
             Assert.Equal(identity, restored.ProjectId);
-            Assert.Equal(new byte[] { 6, 2, 6 }, restored.ReadResource("render-resources/unknown/retained.bin"));
+            Assert.True(restored.OptionalExtensions[NeutralPluginExtension].GetProperty("retained").GetBoolean());
+            Assert.Equal(new byte[] { 6, 2, 6 }, restored.ReadResource(NeutralPluginResource));
+            Assert.DoesNotContain(Unknown, restored.OptionalExtensions.Keys);
+            Assert.DoesNotContain("render-resources/unknown/retained.bin", restored.ResourcePaths);
             Save(Package("resaved"), restored.Session, Options());
         }
-        using (var resaved = Load(Package("resaved"))) AssertClassic(resaved);
+        using (var resaved = Load(Package("resaved")))
+        {
+            AssertClassic(resaved);
+            Assert.Equal(new byte[] { 6, 2, 6 }, resaved.ReadResource(NeutralPluginResource));
+        }
         snapshot.Dispose();
         Assert.False(Directory.Exists(extracted));
     }
@@ -176,6 +232,12 @@ public sealed class ClassicProjectStoreTests : IDisposable
     [InlineData("sky-environment")]
     [InlineData("modern-plugin-extensions")]
     [InlineData("resource-case")]
+    [InlineData("unknown-extension")]
+    [InlineData("novel-modern-extension")]
+    [InlineData("unknown-resource")]
+    [InlineData("plugin-stray-resource")]
+    [InlineData("malformed-plugin-extension")]
+    [InlineData("modern-plugin-resource-case")]
     public void ForgedClassicProfileRejectsBeforeModelDecorationAndPhysics(string kind)
     {
         using var project = Project(modern: false);
@@ -193,11 +255,21 @@ public sealed class ClassicProjectStoreTests : IDisposable
         { OptionalExtensions = new Dictionary<string, JsonElement> { [SkyEnvironment] = JsonSerializer.SerializeToElement(new { enabled = true }) } };
         if (kind == "modern-plugin-extensions") options = options with
         { OptionalExtensions = new Dictionary<string, JsonElement> { [ModernPluginExtensions] = JsonSerializer.SerializeToElement(new { version = 1, extensionKeys = Array.Empty<string>() }) } };
+        if (kind == "unknown-extension") options = options with
+        { OptionalExtensions = new Dictionary<string, JsonElement> { [Unknown] = JsonSerializer.SerializeToElement(new { value = 1 }) } };
+        if (kind == "novel-modern-extension") options = options with
+        { OptionalExtensions = new Dictionary<string, JsonElement> { ["org.mda.future-modern-feature"] = JsonSerializer.SerializeToElement(new { value = 1 }) } };
+        if (kind == "malformed-plugin-extension") options = options with
+        { OptionalExtensions = new Dictionary<string, JsonElement> { ["plugin.broken"] = JsonSerializer.SerializeToElement(new { value = 1 }) } };
         string? resource = kind switch
         {
             "material-resource" => ModernResources[0], "generated-material-resource" => ModernResources[1],
             "generated-style-resource" => ModernResources[2], "modern-plugin-resource" => ModernResources[3],
-            "resource-case" => "render-resources/GENERATED-STYLES/case.bin", _ => null
+            "resource-case" => "render-resources/GENERATED-STYLES/case.bin",
+            "unknown-resource" => "render-resources/unknown/data.bin",
+            "plugin-stray-resource" => "render-resources/plugins/stray.bin",
+            "modern-plugin-resource-case" => "render-resources/plugins/_MODERN/my-plugin/lut.bin",
+            _ => null
         };
         if (resource is not null) options = options with
         { AdditionalResources = new Dictionary<string, ReadOnlyMemory<byte>> { [resource] = new byte[] { 1 } } };
@@ -254,13 +326,17 @@ public sealed class ClassicProjectStoreTests : IDisposable
     {
         using var project = Project(modern: true);
         Func<PmaModelResourceContext, SceneAnimationModelAsset, SceneAnimationModelAsset> decorate = (_, asset) => asset;
-        var saveSelection = new PmaContentSelection(["org.example.save-only"], ["render-resources/save-only/"]);
+        var saveSelection = new PmaContentSelection(["org.example.save-only", EditorPoseDraftsExtension], ["render-resources/save-only/"]);
         var validationSelection = new PmaContentSelection(["org.example.validation-only"], ["render-resources/validation-only/"]);
         var original = Options() with
         {
             ContentSelection = saveSelection,
-            OptionalExtensions = new Dictionary<string, JsonElement> { [Unknown] = JsonSerializer.SerializeToElement(new { keep = true }) },
-            AdditionalResources = new Dictionary<string, ReadOnlyMemory<byte>> { ["render-resources/unknown/data.bin"] = new byte[] { 1 } },
+            OptionalExtensions = new Dictionary<string, JsonElement>
+            {
+                [Unknown] = JsonSerializer.SerializeToElement(new { keep = false }),
+                [NeutralPluginExtension] = JsonSerializer.SerializeToElement(new { keep = true })
+            },
+            AdditionalResources = new Dictionary<string, ReadOnlyMemory<byte>> { [NeutralPluginResource] = new byte[] { 1 } },
             ValidationOptions = new()
             {
                 ContentSelection = validationSelection, ModelAssetTransform = decorate, MaxPackageBytes = 100_000_000,
@@ -278,19 +354,102 @@ public sealed class ClassicProjectStoreTests : IDisposable
         var policy = Assert.IsType<PmaContentSelection>(prepared.ContentSelection);
         Assert.Same(policy, prepared.ValidationOptions.ContentSelection);
         Assert.False(policy.RetainNativeLighting); Assert.False(policy.RetainModelPurposes); Assert.False(policy.RetainRenderingStyles);
-        Assert.Equal(new[] { Styles, Materials, StyleGlobalParameters, PostProcessStack, SkyEnvironment, ModernPluginExtensions,
-            "org.example.save-only", "org.example.validation-only" }.Order(), policy.ExcludedExtensionNames.Order());
-        Assert.Equal(new[] { "render-resources/material-bindings/", "render-resources/generated-materials/", "render-resources/generated-styles/",
-            "render-resources/plugins/_modern/", "render-resources/save-only/", "render-resources/validation-only/" }.Order(), policy.ExcludedResourcePrefixes.Order());
+        Assert.NotNull(policy.AllowedExtensionNames);
+        Assert.NotNull(policy.AllowedResourcePrefixes);
+        Assert.Equal(new[]
+        {
+            D3D9ClassicAccessoryAssets.ExtensionName, D3D9EffectResourceTree.ExtensionName, D3D9FrozenEffectProject.ExtensionName,
+            D3D9EmmPma.ExtensionName, D3D9ClassicProjectStore.ClassicToonsExtensionName,
+            PmaProjectStore.ConversionExtensionName, EditorPoseDraftsExtension
+        }.Order(), policy.AllowedExtensionNames.Order());
+        Assert.Equal(new[]
+        {
+            "render-resources/traditional/accessory-assets/", "render-resources/traditional/effect-tree/",
+            "render-resources/traditional/emm/", "render-resources/classic-toons/", "render-resources/project-conversion/"
+        }.Order(), policy.AllowedResourcePrefixes.Order());
+        Assert.Equal(new[] { "org.example.save-only", EditorPoseDraftsExtension, "org.example.validation-only" }.Order(),
+            policy.ExcludedExtensionNames.Order());
+        Assert.Equal(new[] { "render-resources/plugins/_modern/", "render-resources/save-only/", "render-resources/validation-only/" }.Order(),
+            policy.ExcludedResourcePrefixes.Order());
+
+        foreach (string blocked in new[]
+        {
+            Styles, Materials, StyleGlobalParameters, PostProcessStack, SkyEnvironment, ModernPluginExtensions,
+            Unknown, "org.mda.future-modern", "org.example.save-only", "org.example.validation-only",
+            EditorPoseDraftsExtension, "plugin.broken", "plugin..bad", "plugin.bad."
+        })
+            Assert.True(policy.ExcludesExtension(blocked));
+        foreach (string allowed in new[]
+        {
+            D3D9ClassicAccessoryAssets.ExtensionName, D3D9EffectResourceTree.ExtensionName, D3D9FrozenEffectProject.ExtensionName,
+            D3D9EmmPma.ExtensionName, D3D9ClassicProjectStore.ClassicToonsExtensionName,
+            PmaProjectStore.ConversionExtensionName, NeutralPluginExtension
+        })
+            Assert.False(policy.ExcludesExtension(allowed));
+
+        foreach (string blocked in new[]
+        {
+            ModernResources[0], ModernResources[1], ModernResources[2], ModernResources[3],
+            "render-resources/unknown/data.bin", "render-resources/plugins/stray.bin",
+            "render-resources/plugins/_MODERN/my-plugin/lut.bin", "render-resources/plugins/my-plugin/",
+            "render-resources/save-only/data.bin", "render-resources/validation-only/data.bin"
+        })
+            Assert.True(policy.ExcludesResource(blocked));
+        foreach (string allowed in new[]
+        {
+            "render-resources/traditional/accessory-assets/asset000.bin", "render-resources/traditional/effect-tree/file00000.bin",
+            "render-resources/traditional/emm/raw.emm", "render-resources/classic-toons/toon.bin",
+            "render-resources/project-conversion/abc/state.json", NeutralPluginResource
+        })
+            Assert.False(policy.ExcludesResource(allowed));
+
         Assert.Same(saveSelection, original.ContentSelection);
         Assert.Same(validationSelection, original.ValidationOptions.ContentSelection);
         Assert.True(saveSelection.RetainNativeLighting); Assert.True(validationSelection.RetainRenderingStyles);
-        // Renderer codecs invoke this helper before allocating byte copies. Removed namespaces must not consume that budget.
+        // Renderer codecs invoke this helper before allocating byte copies. Disallowed namespaces must not consume that budget.
         PmaProjectStore.ValidateAdditionalResourceBudget(project, new Dictionary<string, long>
         {
-            [ModernResources[0]] = 100, ["render-resources/save-only/data.bin"] = 100,
-            ["render-resources/validation-only/data.bin"] = 100, ["render-resources/unknown/data.bin"] = 1
+            [ModernResources[0]] = 100, ["render-resources/unknown/data.bin"] = 100,
+            ["render-resources/plugins/stray.bin"] = 100, ["render-resources/save-only/data.bin"] = 100,
+            ["render-resources/validation-only/data.bin"] = 100, [NeutralPluginResource] = 1
         }, prepared.ValidationOptions with { MaxEntryBytes = 2, MaxExpandedBytes = 2, MaxFiles = 1 });
+    }
+
+    [Fact]
+    public void EmptyEffectPreparationPreservesWhitelistWhileExcludingEffectTreeAndUnwhitelistedData()
+    {
+        using var project = Project(modern: true);
+        var preparation = D3D9ClassicEffectsPreparation.CreateUnassigned(@"C:\original\project.emm", [], Token);
+        var prepared = preparation.CreateSaveOptions(project, Options() with
+        {
+            OptionalExtensions = new Dictionary<string, JsonElement>
+            {
+                [Unknown] = JsonSerializer.SerializeToElement(new { drop = true }),
+                [NeutralPluginExtension] = JsonSerializer.SerializeToElement(new { keep = true })
+            },
+            AdditionalResources = new Dictionary<string, ReadOnlyMemory<byte>>
+            {
+                ["render-resources/unknown/drop.bin"] = new byte[] { 1 },
+                [NeutralPluginResource] = new byte[] { 2 }
+            }
+        }, Token);
+        var policy = Assert.IsType<PmaContentSelection>(prepared.ContentSelection);
+        Assert.NotNull(policy.AllowedExtensionNames);
+        Assert.NotNull(policy.AllowedResourcePrefixes);
+        Assert.True(policy.ExcludesExtension(D3D9EffectResourceTree.ExtensionName));
+        Assert.True(policy.ExcludesExtension(Unknown));
+        Assert.False(policy.ExcludesExtension(NeutralPluginExtension));
+        Assert.True(policy.ExcludesResource("render-resources/traditional/effect-tree/file00000.bin"));
+        Assert.True(policy.ExcludesResource("render-resources/unknown/drop.bin"));
+        Assert.False(policy.ExcludesResource(NeutralPluginResource));
+
+        string path = Package("empty-effect-whitelist");
+        D3D9ClassicProjectStore.Save(path, project, prepared, Token);
+        using var loaded = Load(path);
+        Assert.True(loaded.OptionalExtensions.ContainsKey(NeutralPluginExtension));
+        Assert.False(loaded.OptionalExtensions.ContainsKey(Unknown));
+        Assert.Contains(NeutralPluginResource, loaded.ResourcePaths);
+        Assert.DoesNotContain("render-resources/unknown/drop.bin", loaded.ResourcePaths);
     }
 
     private static void AssertClassic(PmaLoadedProject loaded)

@@ -400,11 +400,7 @@ public static class D3D9ClassicAccessoryAssets
             throw new ArgumentOutOfRangeException(nameof(limits));
     }
     private static PmaContentSelection? MergeSelection(PmaContentSelection? first, PmaContentSelection? second)
-        => first is null ? second : second is null ? first : new(
-            first.ExcludedExtensionNames.Concat(second.ExcludedExtensionNames),
-            first.ExcludedResourcePrefixes.Concat(second.ExcludedResourcePrefixes),
-            first.RetainNativeLighting && second.RetainNativeLighting, first.RetainModelPurposes && second.RetainModelPurposes,
-            first.RetainRenderingStyles && second.RetainRenderingStyles);
+        => PmaContentSelection.Combine(first, second);
     private static string SourcePath(int ordinal) => ResourceRoot + "asset" + ordinal.ToString("D3", CultureInfo.InvariantCulture) + ".bin";
     private static string TexturePath(int ordinal, int texture) => ResourceRoot + "asset" + ordinal.ToString("D3", CultureInfo.InvariantCulture)
         + "-texture" + texture.ToString("D5", CultureInfo.InvariantCulture) + ".bin";

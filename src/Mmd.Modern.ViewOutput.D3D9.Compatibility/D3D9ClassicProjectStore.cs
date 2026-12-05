@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Mmd.Modern.Application;
 using Mmd.Modern.Core;
 
@@ -19,38 +20,66 @@ public sealed class D3D9ClassicPreparedProject
     { Package = package; Emm = emm; Tree = tree; FrozenEffects = frozenEffects; AccessoryAssets = accessoryAssets; }
 }
 
-/// <summary>Traditional-engine project profile over the neutral PMC container. Excludes modern-only authored
-/// selections and opaque data without changing the live session. Dependency discovery and EMM/FX schema
+/// <summary>Traditional-engine project profile over the neutral PMC container. Enforces a fail-closed
+/// Classic/neutral whitelist without changing the live session. Dependency discovery and EMM/FX schema
 /// interpretation remain separate traditional-engine responsibilities.</summary>
 public static class D3D9ClassicProjectStore
 {
-    // These identifiers define the Classic format boundary. Naming an excluded opaque namespace does not
-    // import a modern renderer, its algorithms or any FX execution semantics into the shared core.
-    private static readonly string[] ExcludedExtensionNames =
+    public const string ClassicToonsExtensionName = "org.mda.classic-toons";
+    public const string EditorPoseDraftsExtensionName = "org.mda.editor-pose-drafts";
+    private const string ClassicToonsResourcePrefix = "render-resources/classic-toons/";
+    private const string ProjectConversionResourcePrefix = "render-resources/project-conversion/";
+    private const string EmmResourcePrefix = "render-resources/traditional/emm/";
+    private const string EffectTreeResourcePrefix = "render-resources/traditional/effect-tree/";
+    private const string AccessoryAssetsResourcePrefix = "render-resources/traditional/accessory-assets/";
+    private const string PluginResourcesPrefix = "render-resources/plugins/";
+    private const string ModernPluginResourcesPrefix = "render-resources/plugins/_modern/";
+
+    // Fail-closed Classic profile boundary: only known Classic, neutral, and non-modern-exclusive
+    // plugin namespaces survive .pmc persistence; modern-only and unknown data are stripped/rejected.
+    private static readonly string[] AllowedExtensionNames =
     [
-        "org.mmd-modern.rendering-styles",
-        "org.mda.model-material-bindings",
-        PmaProjectStore.StyleGlobalParametersExtensionName,
-        PmaProjectStore.PostProcessStackExtensionName,
-        PmaProjectStore.SkyEnvironmentExtensionName,
-        PmaProjectStore.ModernPluginExtensionsName
+        D3D9ClassicAccessoryAssets.ExtensionName,
+        D3D9EffectResourceTree.ExtensionName,
+        D3D9FrozenEffectProject.ExtensionName,
+        D3D9EmmPma.ExtensionName,
+        ClassicToonsExtensionName,
+        PmaProjectStore.ConversionExtensionName,
+        EditorPoseDraftsExtensionName
     ];
-    private static readonly string[] ExcludedResourcePrefixes =
+    private static readonly string[] AllowedResourcePrefixes =
     [
-        "render-resources/material-bindings/",
-        "render-resources/generated-materials/",
-        "render-resources/generated-styles/",
-        "render-resources/plugins/_modern/"
+        AccessoryAssetsResourcePrefix,
+        EffectTreeResourcePrefix,
+        EmmResourcePrefix,
+        ClassicToonsResourcePrefix,
+        ProjectConversionResourcePrefix
     ];
+    private static readonly PmaContentSelection BaseClassicSelection = PmaContentSelection.CreateWhitelist(
+        AllowedExtensionNames,
+        AllowedResourcePrefixes,
+        excludedResourcePrefixes: [ModernPluginResourcesPrefix],
+        additionalAllowedExtensionPredicate: IsAllowedPluginExtension,
+        additionalAllowedResourcePredicate: IsAllowedPluginResource,
+        retainNativeLighting: false,
+        retainModelPurposes: false,
+        retainRenderingStyles: false);
 
     /// <summary>Prepares save options before renderer codecs perform their resource-budget checks. Additional
-    /// caller exclusions are retained; the Classic profile cannot be relaxed. All other caller options survive.
-    /// This prepares immutable constraints only; the neutral capture later freezes model and resource contents.</summary>
+    /// caller exclusions are retained; the Classic whitelist profile cannot be relaxed. All other caller options
+    /// survive. This prepares immutable constraints only; the neutral capture later freezes model and resource contents.</summary>
     public static PmaSaveOptions CreateSaveOptions(PmaSaveOptions? options = null)
     {
         options ??= new();
         ArgumentNullException.ThrowIfNull(options.ValidationOptions);
         var selection = Selection(options.ContentSelection, options.ValidationOptions.ContentSelection);
+        if (options.OptionalExtensions is not null &&
+            options.OptionalExtensions.TryGetValue(PmaProjectStore.ModernPluginExtensionsName, out var modernPluginExtensions))
+        {
+            var (extraKeys, extraPrefixes) = ParseModernPluginExtensions(modernPluginExtensions);
+            if (extraKeys.Length > 0 || extraPrefixes.Length > 0)
+                selection = selection.WithAdditionalExclusions(extraKeys, extraPrefixes);
+        }
         return options with
         {
             ContentSelection = selection,
@@ -127,7 +156,82 @@ public static class D3D9ClassicProjectStore
         => throw new NotSupportedException("A texture decoder is required to restore the Classic accessory image: " + token);
 
     private static PmaContentSelection Selection(params PmaContentSelection?[] selections)
-        => new(ExcludedExtensionNames.Concat(selections.OfType<PmaContentSelection>().SelectMany(value => value.ExcludedExtensionNames)),
-            ExcludedResourcePrefixes.Concat(selections.OfType<PmaContentSelection>().SelectMany(value => value.ExcludedResourcePrefixes)),
-            retainNativeLighting: false, retainModelPurposes: false, retainRenderingStyles: false);
+    {
+        var combined = BaseClassicSelection;
+        foreach (var selection in selections)
+            if (selection is not null)
+                combined = PmaContentSelection.Combine(combined, selection)!;
+        return combined;
+    }
+
+    private static bool IsAllowedPluginExtension(string name)
+    {
+        if (string.IsNullOrEmpty(name) || name.Length > 256 || !name.StartsWith("plugin.", StringComparison.Ordinal))
+            return false;
+        int firstDot = name.IndexOf('.', 7);
+        if (firstDot <= 7 || name.EndsWith('.') || name.Contains("..", StringComparison.Ordinal))
+            return false;
+        return name.All(static c => char.IsAsciiLetterOrDigit(c) || c is '.' or '_' or '-');
+    }
+
+    private static bool IsAllowedPluginResource(string path)
+    {
+        if (!path.StartsWith(PluginResourcesPrefix, StringComparison.OrdinalIgnoreCase)
+            || path.StartsWith(ModernPluginResourcesPrefix, StringComparison.OrdinalIgnoreCase))
+            return false;
+        int slash = path.IndexOf('/', PluginResourcesPrefix.Length);
+        return slash > PluginResourcesPrefix.Length && slash < path.Length - 1;
+    }
+
+    private static (string[] ExtensionKeys, string[] ResourcePrefixes) ParseModernPluginExtensions(JsonElement element)
+    {
+        if (element.ValueKind != JsonValueKind.Object)
+            throw new InvalidDataException("org.mda.modern-plugin-extensions must be a JSON object.");
+        int? version = null;
+        var keys = new List<string>();
+        var prefixes = new List<string>();
+        foreach (var property in element.EnumerateObject())
+        {
+            switch (property.Name)
+            {
+                case "version":
+                    if (property.Value.ValueKind != JsonValueKind.Number || !property.Value.TryGetInt32(out var v) || v != 1)
+                        throw new InvalidDataException("Unsupported org.mda.modern-plugin-extensions version; expected 1.");
+                    version = v;
+                    break;
+                case "extensionKeys":
+                    if (property.Value.ValueKind != JsonValueKind.Array || property.Value.GetArrayLength() > 4096)
+                        throw new InvalidDataException("org.mda.modern-plugin-extensions.extensionKeys must be an array of at most 4096 items.");
+                    foreach (var item in property.Value.EnumerateArray())
+                    {
+                        if (item.ValueKind != JsonValueKind.String)
+                            throw new InvalidDataException("Modern plugin extension key must be a string.");
+                        var key = item.GetString()!;
+                        if (!IsAllowedPluginExtension(key))
+                            throw new InvalidDataException($"Modern plugin extension key '{key}' must use 'plugin.<plugin-id>.<key>' format.");
+                        keys.Add(key);
+                    }
+                    break;
+                case "resourcePrefixes":
+                    if (property.Value.ValueKind != JsonValueKind.Array || property.Value.GetArrayLength() > 4096)
+                        throw new InvalidDataException("org.mda.modern-plugin-extensions.resourcePrefixes must be an array of at most 4096 items.");
+                    foreach (var item in property.Value.EnumerateArray())
+                    {
+                        if (item.ValueKind != JsonValueKind.String)
+                            throw new InvalidDataException("Modern plugin resource prefix must be a string.");
+                        var prefix = item.GetString()!;
+                        if (!prefix.StartsWith(PluginResourcesPrefix, StringComparison.Ordinal) ||
+                            prefix.Length <= PluginResourcesPrefix.Length || !prefix.EndsWith('/'))
+                            throw new InvalidDataException($"Modern plugin resource prefix '{prefix}' must stay under 'render-resources/plugins/' and end with '/'.");
+                        prefixes.Add(prefix);
+                    }
+                    break;
+                default:
+                    throw new InvalidDataException($"Unknown property '{property.Name}' in org.mda.modern-plugin-extensions.");
+            }
+        }
+        if (version != 1)
+            throw new InvalidDataException("org.mda.modern-plugin-extensions requires version 1.");
+        return (keys.ToArray(), prefixes.ToArray());
+    }
 }
