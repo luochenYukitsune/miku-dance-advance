@@ -5,7 +5,7 @@ using Mmd.Modern.Plugins.Contracts;
 namespace Mda.StylePlugin.StarRail;
 
 /// <summary>Honkai: Star Rail rendering style definition matching baseline numerical parity.</summary>
-public sealed class StarRailStyleDefinition : RenderingStyleDefinitionBase
+public sealed class StarRailStyleDefinition : RenderingStyleDefinitionBase, IModernV2RenderingStyleDefinition
 {
     public const string CanonicalStyleId = "star-rail";
 
@@ -84,6 +84,7 @@ public sealed class StarRailStyleDefinition : RenderingStyleDefinitionBase
     private static readonly IReadOnlyList<StyleMaterialModeDescriptor> ModeDescriptors = BuildModeDescriptors();
     private static readonly IReadOnlyList<StyleParameterDescriptor> StyleGlobalParameterDescriptors = BuildStyleParameters();
     private static readonly IReadOnlyList<StyleShaderModule> ShaderModules = StarRailShaders.CreateAllModules();
+    private static readonly IReadOnlyList<StyleV2ShaderModule> V2ShaderModules = StarRailShaders.CreateV2Modules();
 
     private StarRailStyleDefinition()
     {
@@ -104,6 +105,274 @@ public sealed class StarRailStyleDefinition : RenderingStyleDefinitionBase
     public override IReadOnlyList<StyleParameterDescriptor> StyleParameters => StyleGlobalParameterDescriptors;
 
     public override IReadOnlyList<StyleShaderModule> GetShaderModules() => ShaderModules;
+
+    public StyleShaderAbiVersion SupportedShaderAbi => StyleShaderAbiVersion.V2;
+
+    public IReadOnlyList<StyleV2ShaderModule> GetV2ShaderModules() => V2ShaderModules;
+
+    public StyleV2DrawData? BuildV2MaterialDrawData(StyleDrawContext context, StyleV2SemanticRole semanticRole)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+
+        StyleMaterialBindingData? face = null;
+        StyleMaterialBindingData? hair = null;
+        StyleMaterialBindingData? body = null;
+        StyleMaterialBindingData? lightmapRamp = null;
+
+        if (context.Bindings is { Count: > 0 })
+        {
+            foreach (var binding in context.Bindings)
+            {
+                if (!string.Equals(binding.StyleId, CanonicalStyleId, StringComparison.Ordinal))
+                    continue;
+                switch (binding.ModeId)
+                {
+                    case ModeFaceSdf: face = binding; break;
+                    case ModeHair: hair = binding; break;
+                    case ModeBody: body = binding; break;
+                    case ModeLightmapRamp: lightmapRamp = binding; break;
+                }
+            }
+        }
+
+        var effectiveRole = ResolveEffectiveV2Role(context, semanticRole);
+
+        if (face is not null
+            && effectiveRole == StyleV2SemanticRole.Face
+            && (context.FaceEyeDefaults?.FaceNormalShadeStrength ?? 1f) != 0f)
+        {
+            return BuildV2FaceSdfDrawData(context, face);
+        }
+
+        if (hair is not null && (context.ResolvedRole == StyleMaterialRole.Hair || semanticRole == StyleV2SemanticRole.Hair))
+            return BuildV2HairDrawData(context, hair);
+
+        if (body is not null && (context.ResolvedRole is StyleMaterialRole.Body or StyleMaterialRole.Hair || semanticRole is StyleV2SemanticRole.Body or StyleV2SemanticRole.Hair or StyleV2SemanticRole.Cloth or StyleV2SemanticRole.Metal or StyleV2SemanticRole.Skin))
+            return BuildV2BodyDrawData(context, body, effectiveRole);
+
+        if (lightmapRamp is not null && (context.ResolvedRole is StyleMaterialRole.Body or StyleMaterialRole.Hair || semanticRole is StyleV2SemanticRole.Body or StyleV2SemanticRole.Hair or StyleV2SemanticRole.Cloth or StyleV2SemanticRole.Metal or StyleV2SemanticRole.Skin))
+            return BuildV2LightmapRampDrawData(context, lightmapRamp, effectiveRole);
+
+        return BuildV2DefaultDrawData(context, effectiveRole);
+    }
+
+    private StyleV2DrawData BuildV2DefaultDrawData(StyleDrawContext context, StyleV2SemanticRole role)
+    {
+        var shading = ResolveGlobalStylizedOverride(context)
+            ?? context.StylizedShading
+            ?? ResolveDefaultShadingForRole(context.ResolvedRole);
+        var treatment = context.Treatment
+            ?? (DefaultRoleTreatmentsValue.TryGetValue(context.ResolvedRole, out var defaultTreatment) ? defaultTreatment : null);
+        float transitionWidth = DefaultToonValue.TransitionWidth * (treatment?.TransitionWidthScale ?? 1f);
+        float faceNormalStrength = context.FaceEyeDefaults?.FaceNormalShadeStrength ?? DefaultFaceEyeValue.FaceNormalShadeStrength;
+        float shadowValueLinear = SrgbToLinearScalarV2(shading.ShadowValue);
+        float effectiveSaturation = MathF.Min(shading.Saturation * (treatment?.Saturation ?? 1f), 1.18f);
+        float v2Contrast = shading.Contrast * 0.58f;
+        float v2ValueContrast = (treatment?.ValueContrast ?? 0f) * 0.42f;
+
+        var cb = new StyleConstantBufferBuilder();
+        cb.Write(new Vector4(shading.ShadowStrength, shadowValueLinear, shading.ShadowHue, shading.WarmStrength));
+        cb.Write(new Vector4(effectiveSaturation, v2Contrast, shading.Brightness, transitionWidth));
+        cb.Write(new Vector4(SrgbToLinearV2(shading.ShadowTint), DefaultToonValue.Threshold));
+        cb.Write(new Vector4(SrgbToLinearV2(shading.WarmColor), faceNormalStrength));
+        cb.Write(new Vector4(
+            v2ValueContrast,
+            treatment?.ShadeGamma ?? 1f,
+            treatment?.HairHighlightStrength ?? 0f,
+            treatment?.HairHighlightWidth ?? 0.12f));
+
+        return new StyleV2DrawData(
+            ShaderModuleId: StarRailShaders.DefaultModuleId,
+            SurfaceContract: BuildV2SurfaceContract(role, isFaceSdf: false, customRimStrength: 0f),
+            ConstantBufferData: cb.ToArray());
+    }
+
+    private static StyleV2DrawData BuildV2FaceSdfDrawData(StyleDrawContext context, StyleMaterialBindingData face)
+    {
+        var (forward, right) = ResolveFaceBasis(context, face.BoneBinding);
+        float transition = GetFloat(face, "transition", 1f);
+        float offset = GetFloat(face, "offset", 1f);
+        float useAlpha = string.Equals(GetString(face, "encoding", "GrayRed"), "Alpha", StringComparison.Ordinal) ? 1f : 0f;
+        float faceNormalWeight = context.FaceEyeDefaults?.FaceNormalShadeStrength ?? 1f;
+
+        var cb = new StyleConstantBufferBuilder();
+        cb.Write(new Vector4(forward, 0f));
+        cb.Write(new Vector4(right, 0f));
+        cb.Write(new Vector4(transition, offset, useAlpha, faceNormalWeight > 0f ? 1f : 0f));
+
+        int primary = ResolveComposedSlot(context, GetRequiredSlot(face, "primary"));
+        return new StyleV2DrawData(
+            ShaderModuleId: StarRailShaders.FaceSdfModuleId,
+            SurfaceContract: BuildV2SurfaceContract(StyleV2SemanticRole.Face, isFaceSdf: true, customRimStrength: 0f),
+            ConstantBufferData: cb.ToArray(),
+            TextureBindings:
+            [
+                new StyleTextureBinding(0, primary, Encoding: StyleTextureEncoding.Linear, MipRule: StyleTextureMipRule.PointNoMip),
+            ]);
+    }
+
+    private static StyleV2DrawData BuildV2HairDrawData(StyleDrawContext context, StyleMaterialBindingData hair)
+    {
+        var cb = new StyleConstantBufferBuilder();
+        cb.Write(new Vector4(
+            GetFloat(hair, "highlightCoefficient", 0f),
+            GetFloat(hair, "highlightBrightness", 2f),
+            GetFloat(hair, "shadowCoefficient", 0.5f),
+            GetFloat(hair, "shadowSoftness", 0.5f)));
+        cb.Write(new Vector4(
+            GetFloat(hair, "intensity", 0.1f),
+            0f,
+            0f,
+            0f));
+
+        int highlight = ResolveComposedSlot(context, GetRequiredSlot(hair, "highlight"));
+        int shadow = ResolveComposedSlot(context, GetRequiredSlot(hair, "shadow"));
+
+        return new StyleV2DrawData(
+            ShaderModuleId: StarRailShaders.HairModuleId,
+            SurfaceContract: BuildV2SurfaceContract(StyleV2SemanticRole.Hair, isFaceSdf: false, customRimStrength: 0f),
+            ConstantBufferData: cb.ToArray(),
+            TextureBindings:
+            [
+                new StyleTextureBinding(0, highlight, Encoding: StyleTextureEncoding.Linear, MipRule: StyleTextureMipRule.PointNoMip),
+                new StyleTextureBinding(1, shadow, Encoding: StyleTextureEncoding.Linear, MipRule: StyleTextureMipRule.PointNoMip),
+            ]);
+    }
+
+    private static StyleV2DrawData BuildV2BodyDrawData(StyleDrawContext context, StyleMaterialBindingData body, StyleV2SemanticRole role)
+    {
+        var (matcapSrgb, swizzleBgr) = ParseMatcapEncoding(GetString(body, "matcapEncoding", "LinearRgb"));
+        Vector3 shadowColorLinear = SrgbToLinearV2(GetVector3(body, "shadowColor", DefaultBodyShadowColor));
+        Vector3 rimColorLinear = SrgbToLinearV2(GetVector3(body, "rimColor", DefaultBodyRimColor));
+        float rimStrength = GetFloat(body, "rimStrength", 0f);
+
+        var cb = new StyleConstantBufferBuilder();
+        cb.Write(new Vector4(
+            GetFloat(body, "detailStrength", 1f),
+            GetFloat(body, "metallicSaturation", 1f),
+            GetFloat(body, "highlightCoefficient", 0f),
+            GetFloat(body, "highlightStrength", 1f)));
+        cb.Write(new Vector4(
+            GetFloat(body, "shadowCoefficient", 0.5f),
+            GetFloat(body, "shadowSoftness", 0.1f),
+            GetFloat(body, "shadowColorStrength", 1f),
+            GetFloat(body, "warmBandStrength", 0.25f)));
+        cb.Write(new Vector4(shadowColorLinear, swizzleBgr ? 1f : 0f));
+        cb.Write(new Vector4(rimColorLinear, rimStrength));
+        cb.Write(new Vector4(
+            GetFloat(body, "rimSize", 0.75f),
+            GetFloat(body, "rimDirectionRadians", 0f),
+            GetFloat(body, "rotationRadians", 0f),
+            0f));
+
+        int normal = ResolveComposedSlot(context, GetRequiredSlot(body, "normal"));
+        int detail = ResolveComposedSlot(context, GetRequiredSlot(body, "detail"));
+        int mask = ResolveComposedSlot(context, GetRequiredSlot(body, "mask"));
+        int matcap = ResolveComposedSlot(context, GetRequiredSlot(body, "matcap"));
+
+        return new StyleV2DrawData(
+            ShaderModuleId: StarRailShaders.BodyModuleId,
+            SurfaceContract: BuildV2SurfaceContract(role, isFaceSdf: false, customRimStrength: rimStrength),
+            ConstantBufferData: cb.ToArray(),
+            TextureBindings:
+            [
+                new StyleTextureBinding(0, normal, Encoding: StyleTextureEncoding.Linear, MipRule: StyleTextureMipRule.PointNoMip),
+                new StyleTextureBinding(1, detail, Encoding: StyleTextureEncoding.Linear, MipRule: StyleTextureMipRule.PointNoMip),
+                new StyleTextureBinding(2, mask, Encoding: StyleTextureEncoding.Linear, MipRule: StyleTextureMipRule.PointNoMip),
+                new StyleTextureBinding(3, matcap, Encoding: matcapSrgb ? StyleTextureEncoding.SrgbColor : StyleTextureEncoding.Linear, MipRule: StyleTextureMipRule.PointNoMip),
+            ]);
+    }
+
+    private static StyleV2DrawData BuildV2LightmapRampDrawData(StyleDrawContext context, StyleMaterialBindingData ramp, StyleV2SemanticRole role)
+    {
+        int stripCount = Math.Clamp((int)Math.Round(GetDouble(ramp, "stripCount", 8.0)), 1, 16);
+        float rampMix = GetFloat(ramp, "rampMix", 1f);
+        float shadowSoftness = GetFloat(ramp, "shadowSoftness", 1f);
+        float shadowStrength = GetFloat(ramp, "shadowStrength", 1f);
+        float specularStrength = GetFloat(ramp, "specularStrength", 1f);
+        float specularPower = GetFloat(ramp, "specularPower", 10f);
+        float rampIsSrgb = string.Equals(GetString(ramp, "rampEncoding", "Srgb"), "Srgb", StringComparison.Ordinal) ? 1f : 0f;
+        float shadowIsRed = string.Equals(GetString(ramp, "shadowChannel", "Green"), "Red", StringComparison.Ordinal) ? 1f : 0f;
+        float specularIsAlpha = string.Equals(GetString(ramp, "specularChannel", "Blue"), "Alpha", StringComparison.Ordinal) ? 1f : 0f;
+
+        int lightmapLocal = GetRequiredSlot(ramp, "lightmap");
+        int warmLocal = GetRequiredSlot(ramp, "warmRamp");
+        int coolLocal = GetRequiredSlot(ramp, "coolRamp");
+        bool hasCool = coolLocal >= 0;
+
+        var cb = new StyleConstantBufferBuilder();
+        cb.Write(new Vector4(stripCount, rampMix, shadowSoftness, shadowStrength));
+        cb.Write(new Vector4(specularStrength, specularPower, hasCool ? 1f : 0f, rampIsSrgb));
+        cb.Write(new Vector4(shadowIsRed, specularIsAlpha, 0f, 0f));
+
+        var textures = new List<StyleTextureBinding>(3)
+        {
+            new(0, ResolveComposedSlot(context, lightmapLocal), Encoding: StyleTextureEncoding.Linear, MipRule: StyleTextureMipRule.PointNoMip),
+            new(1, ResolveComposedSlot(context, warmLocal), Encoding: StyleTextureEncoding.Linear, MipRule: StyleTextureMipRule.PointNoMip),
+        };
+        if (hasCool)
+            textures.Add(new(2, ResolveComposedSlot(context, coolLocal), Encoding: StyleTextureEncoding.Linear, MipRule: StyleTextureMipRule.PointNoMip));
+
+        return new StyleV2DrawData(
+            ShaderModuleId: StarRailShaders.LightmapRampModuleId,
+            SurfaceContract: BuildV2SurfaceContract(role, isFaceSdf: false, customRimStrength: 0f),
+            ConstantBufferData: cb.ToArray(),
+            TextureBindings: textures);
+    }
+
+    private static StyleV2SemanticRole ResolveEffectiveV2Role(StyleDrawContext context, StyleV2SemanticRole analyzerRole)
+    {
+        if (analyzerRole == StyleV2SemanticRole.Stage)
+            return StyleV2SemanticRole.Stage;
+        return context.ResolvedRole switch
+        {
+            StyleMaterialRole.Face => analyzerRole is StyleV2SemanticRole.Eyebrow or StyleV2SemanticRole.Eyelash ? analyzerRole : StyleV2SemanticRole.Face,
+            StyleMaterialRole.Eye => analyzerRole is StyleV2SemanticRole.Eyebrow or StyleV2SemanticRole.Eyelash ? analyzerRole : StyleV2SemanticRole.Eye,
+            StyleMaterialRole.Hair => StyleV2SemanticRole.Hair,
+            _ => analyzerRole,
+        };
+    }
+
+    private static StyleV2MaterialSurfaceContract BuildV2SurfaceContract(StyleV2SemanticRole role, bool isFaceSdf, float customRimStrength)
+    {
+        bool isFace = role == StyleV2SemanticRole.Face;
+        bool isEye = role == StyleV2SemanticRole.Eye;
+        bool isBrowOrLash = role is StyleV2SemanticRole.Eyebrow or StyleV2SemanticRole.Eyelash;
+        bool isEyeDetail = isEye || isBrowOrLash;
+        bool isHair = role == StyleV2SemanticRole.Hair;
+        bool isStage = role == StyleV2SemanticRole.Stage;
+        bool isTranslucent = role == StyleV2SemanticRole.Translucent;
+
+        float hairReceive = isFace ? 1f : 0f;
+        float sphereBlend = isFace && !isFaceSdf ? 0.94f : 0f;
+        float rimWeight = (isEyeDetail || isStage || isTranslucent)
+            ? 0f
+            : (isFace ? 0.35f : Math.Clamp(0.85f - Math.Clamp(customRimStrength, 0f, 0.85f), 0f, 1f));
+        float ssaoWeight = (isFace || isEyeDetail) ? 0f : (isHair || role == StyleV2SemanticRole.Skin ? 0.55f : (isStage ? 1f : 0.75f));
+        float reactive = isTranslucent ? 0.80f : (isEyeDetail ? 0.65f : (isHair ? 0.35f : 0.20f));
+
+        return new StyleV2MaterialSurfaceContract(
+            SemanticRole: role,
+            AmbientFeedbackStrength: 1f,
+            HairOnFaceShadowReceiveStrength: hairReceive,
+            SphereNormalBlendStrength: sphereBlend,
+            RimMaskWeight: rimWeight,
+            SsaoMaskWeight: ssaoWeight,
+            ReactiveMaskWeight: reactive,
+            EnableEyeOverHairStencil: isBrowOrLash,
+            UseSmoothNormalOutline: true,
+            EnableCharacterMipmaps: true,
+            MipBias: -0.5f);
+    }
+
+    private static float SrgbToLinearScalarV2(float c)
+    {
+        float v = Math.Clamp(c, 0f, 1f);
+        return v <= 0.04045f ? v / 12.92f : MathF.Pow((v + 0.055f) / 1.055f, 2.4f);
+    }
+
+    private static Vector3 SrgbToLinearV2(Vector3 srgb)
+        => new(SrgbToLinearScalarV2(srgb.X), SrgbToLinearScalarV2(srgb.Y), SrgbToLinearScalarV2(srgb.Z));
 
     public override StyleMaterialClassification ClassifyMaterial(StyleMaterialInspectionContext context)
     {

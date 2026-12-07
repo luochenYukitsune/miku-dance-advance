@@ -7,7 +7,7 @@ namespace Mda.StylePlugin.WutheringWaves;
 /// <summary>
 /// Rendering style definition for Wuthering Waves, matching the 9d58eae numerical and shader contract 1:1.
 /// </summary>
-public sealed class WutheringWavesStyleDefinition : RenderingStyleDefinitionBase
+public sealed class WutheringWavesStyleDefinition : RenderingStyleDefinitionBase, IModernV2RenderingStyleDefinition
 {
     public const string CanonicalStyleId = "wuthering-waves";
 
@@ -73,6 +73,7 @@ public sealed class WutheringWavesStyleDefinition : RenderingStyleDefinitionBase
     private static readonly IReadOnlyList<StyleMaterialModeDescriptor> Modes = CreateMaterialModes();
     private static readonly IReadOnlyList<StyleParameterDescriptor> StyleGlobalParameterDescriptors = BuildStyleParameters();
     private static readonly IReadOnlyList<StyleShaderModule> ShaderModules = WutheringWavesShaders.CreateModules();
+    private static readonly IReadOnlyList<StyleV2ShaderModule> V2ShaderModules = WutheringWavesShaders.CreateV2Modules();
 
     public override string StyleId => CanonicalStyleId;
     public override LocalizedText DisplayName => StyleDisplayName;
@@ -89,6 +90,213 @@ public sealed class WutheringWavesStyleDefinition : RenderingStyleDefinitionBase
     public override IReadOnlyList<StyleParameterDescriptor> StyleParameters => StyleGlobalParameterDescriptors;
 
     public override IReadOnlyList<StyleShaderModule> GetShaderModules() => ShaderModules;
+
+    public StyleShaderAbiVersion SupportedShaderAbi => StyleShaderAbiVersion.V2;
+
+    public IReadOnlyList<StyleV2ShaderModule> GetV2ShaderModules() => V2ShaderModules;
+
+    public StyleV2DrawData? BuildV2MaterialDrawData(StyleDrawContext context, StyleV2SemanticRole semanticRole)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        var active = FilterBindings(context.Bindings);
+        var effectiveRole = ResolveEffectiveV2Role(context, semanticRole);
+        if (active.Count == 0)
+            return BuildV2DefaultDrawData(context, effectiveRole);
+
+        var binding = active[0];
+        return binding.ModeId switch
+        {
+            WutheringWavesShaders.FaceSdfModuleId => BuildV2FaceSdfDrawData(context, binding, effectiveRole),
+            WutheringWavesShaders.HairModuleId => BuildV2HairDrawData(context, binding),
+            WutheringWavesShaders.BodyModuleId => BuildV2BodyDrawData(context, binding, effectiveRole),
+            _ => BuildV2DefaultDrawData(context, effectiveRole),
+        };
+    }
+
+    private static StyleV2DrawData BuildV2DefaultDrawData(StyleDrawContext context, StyleV2SemanticRole role)
+    {
+        var shading = ResolveGlobalStylizedOverride(context)
+            ?? context.StylizedShading
+            ?? ResolveDefaultShadingForRole(context.ResolvedRole);
+        var treatment = context.Treatment
+            ?? (RoleTreatments.TryGetValue(context.ResolvedRole, out var defaultTreatment) ? defaultTreatment : null);
+        float wideTransition = ToonDefaults.TransitionWidth * (treatment?.TransitionWidthScale ?? 1.5f) * 2.0f;
+        float faceNormalStrength = context.FaceEyeDefaults?.FaceNormalShadeStrength ?? FaceEyeDefaults.FaceNormalShadeStrength;
+        float shadowValueLinear = SrgbToLinearScalarV2(shading.ShadowValue);
+        float effectiveSaturation = shading.Saturation * (treatment?.Saturation ?? 1f);
+        float v2ValueContrast = (treatment?.ValueContrast ?? 0f) * 0.40f;
+
+        var cb = new StyleConstantBufferBuilder()
+            .Write(new Vector4(shading.ShadowStrength, shadowValueLinear, shading.ShadowHue, shading.WarmStrength))
+            .Write(new Vector4(effectiveSaturation, shading.Contrast, shading.Brightness, wideTransition))
+            .Write(new Vector4(SrgbToLinearV2(shading.ShadowTint), ToonDefaults.Threshold))
+            .Write(new Vector4(SrgbToLinearV2(shading.WarmColor), faceNormalStrength))
+            .Write(new Vector4(
+                v2ValueContrast,
+                treatment?.ShadeGamma ?? 1f,
+                treatment?.HairHighlightStrength ?? 0f,
+                treatment?.HairHighlightWidth ?? 0.30f))
+            .ToArray();
+
+        return new StyleV2DrawData(
+            ShaderModuleId: WutheringWavesShaders.DefaultModuleId,
+            SurfaceContract: BuildV2SurfaceContract(role, isFaceSdf: false, customRimStrength: 0f),
+            ConstantBufferData: cb);
+    }
+
+    private static StyleV2DrawData BuildV2FaceSdfDrawData(StyleDrawContext context, StyleMaterialBindingData binding, StyleV2SemanticRole fallbackRole)
+    {
+        if (context.FaceEyeDefaults is { FaceNormalShadeStrength: 0f })
+            return BuildV2DefaultDrawData(context, fallbackRole);
+
+        var primaryComposed = ResolveComposedTextureIndex(context, GetRequiredSlot(binding, "primary"));
+        var (forward, right) = ResolveFaceBasis(context, binding.BoneBinding);
+        var transition = (float)GetDouble(binding, "transition", 1.0);
+        var offset = (float)GetDouble(binding, "offset", 1.0);
+        var useAlpha = string.Equals(GetString(binding, "encoding"), "Alpha", StringComparison.Ordinal) ? 1f : 0f;
+
+        var cb = new StyleConstantBufferBuilder()
+            .Write(new Vector4(forward, 0f))
+            .Write(new Vector4(right, 0f))
+            .Write(new Vector4(transition, offset, useAlpha, 1f))
+            .ToArray();
+
+        return new StyleV2DrawData(
+            ShaderModuleId: WutheringWavesShaders.FaceSdfModuleId,
+            SurfaceContract: BuildV2SurfaceContract(StyleV2SemanticRole.Face, isFaceSdf: true, customRimStrength: 0f),
+            ConstantBufferData: cb,
+            TextureBindings:
+            [
+                new StyleTextureBinding(0, primaryComposed, Encoding: StyleTextureEncoding.Linear, MipRule: StyleTextureMipRule.PointNoMip),
+            ]);
+    }
+
+    private static StyleV2DrawData BuildV2HairDrawData(StyleDrawContext context, StyleMaterialBindingData binding)
+    {
+        var highlightComposed = ResolveComposedTextureIndex(context, GetRequiredSlot(binding, "highlight"));
+        var shadowComposed = ResolveComposedTextureIndex(context, GetRequiredSlot(binding, "shadow"));
+        var channel = GetString(binding, "highlightChannel") ?? "Blue";
+        var highlightCoeff = (float)GetDouble(binding, "highlightCoefficient", 0.0);
+        var highlightBright = (float)GetDouble(binding, "highlightBrightness", 2.0);
+        var shadowCoeff = (float)GetDouble(binding, "shadowCoefficient", 0.5);
+        var shadowSoftness = (float)GetDouble(binding, "shadowSoftness", 0.5);
+        var intensity = (float)GetDouble(binding, "intensity", 0.1);
+
+        var cb = new StyleConstantBufferBuilder()
+            .Write(new Vector4(highlightCoeff, highlightBright, shadowCoeff, shadowSoftness))
+            .Write(new Vector4(intensity, string.Equals(channel, "Alpha", StringComparison.Ordinal) ? 1f : 0f, 0f, 0f))
+            .ToArray();
+
+        return new StyleV2DrawData(
+            ShaderModuleId: WutheringWavesShaders.HairModuleId,
+            SurfaceContract: BuildV2SurfaceContract(StyleV2SemanticRole.Hair, isFaceSdf: false, customRimStrength: 0f),
+            ConstantBufferData: cb,
+            TextureBindings:
+            [
+                new StyleTextureBinding(0, highlightComposed, Encoding: StyleTextureEncoding.Linear, MipRule: StyleTextureMipRule.PointNoMip),
+                new StyleTextureBinding(1, shadowComposed, Encoding: StyleTextureEncoding.Linear, MipRule: StyleTextureMipRule.PointNoMip),
+            ]);
+    }
+
+    private static StyleV2DrawData BuildV2BodyDrawData(StyleDrawContext context, StyleMaterialBindingData binding, StyleV2SemanticRole role)
+    {
+        var normalComposed = ResolveComposedTextureIndex(context, GetRequiredSlot(binding, "normal"));
+        var detailComposed = ResolveComposedTextureIndex(context, GetRequiredSlot(binding, "detail"));
+        var maskComposed = ResolveComposedTextureIndex(context, GetRequiredSlot(binding, "mask"));
+        var matcapComposed = ResolveComposedTextureIndex(context, GetRequiredSlot(binding, "matcap"));
+        var matcapEncoding = ParseMatcapEncoding(GetString(binding, "matcapEncoding") ?? "LinearRgb", out bool isBgr);
+
+        float normalStrength = (float)GetDouble(binding, "normalStrength", 1.0);
+        float detailStrength = (float)GetDouble(binding, "detailStrength", 1.0);
+        float metallicSaturation = (float)GetDouble(binding, "metallicSaturation", 1.0);
+        float highlightCoeff = (float)GetDouble(binding, "highlightCoefficient", 0.0);
+        float highlightStrength = (float)GetDouble(binding, "highlightStrength", 1.0);
+        float rotationRadians = (float)GetDouble(binding, "rotationRadians", 0.0);
+        float shadowCoeff = (float)GetDouble(binding, "shadowCoefficient", 0.5);
+        float shadowSoftness = (float)GetDouble(binding, "shadowSoftness", 0.1);
+        float shadowColorStrength = (float)GetDouble(binding, "shadowColorStrength", 1.0);
+        float warmBandStrength = (float)GetDouble(binding, "warmBandStrength", 0.25);
+        var shadowColorLinear = SrgbToLinearV2(GetVector3(binding, "shadowColor", DefaultBodyShadowColor));
+        var rimColorLinear = SrgbToLinearV2(GetVector3(binding, "rimColor", DefaultBodyRimColor));
+        float rimStrength = (float)GetDouble(binding, "rimStrength", 0.0);
+        float rimSize = (float)GetDouble(binding, "rimSize", 0.75);
+        float rimDirectionRadians = (float)GetDouble(binding, "rimDirectionRadians", 0.0);
+
+        var cb = new StyleConstantBufferBuilder()
+            .Write(new Vector4(detailStrength, metallicSaturation, highlightCoeff, highlightStrength))
+            .Write(new Vector4(shadowCoeff, shadowSoftness, shadowColorStrength, warmBandStrength))
+            .Write(new Vector4(shadowColorLinear, 0f))
+            .Write(new Vector4(rimColorLinear, rimStrength))
+            .Write(new Vector4(rimSize, rimDirectionRadians, normalStrength, rotationRadians))
+            .Write(new Vector4(isBgr ? 1f : 0f, 0f, 0f, 0f))
+            .ToArray();
+
+        return new StyleV2DrawData(
+            ShaderModuleId: WutheringWavesShaders.BodyModuleId,
+            SurfaceContract: BuildV2SurfaceContract(role, isFaceSdf: false, customRimStrength: rimStrength),
+            ConstantBufferData: cb,
+            TextureBindings:
+            [
+                new StyleTextureBinding(0, normalComposed, Encoding: StyleTextureEncoding.Linear, MipRule: StyleTextureMipRule.PointNoMip),
+                new StyleTextureBinding(1, detailComposed, Encoding: StyleTextureEncoding.Linear, MipRule: StyleTextureMipRule.PointNoMip),
+                new StyleTextureBinding(2, maskComposed, Encoding: StyleTextureEncoding.Linear, MipRule: StyleTextureMipRule.PointNoMip),
+                new StyleTextureBinding(3, matcapComposed, Encoding: matcapEncoding, MipRule: StyleTextureMipRule.PointNoMip),
+            ]);
+    }
+
+    private static StyleV2SemanticRole ResolveEffectiveV2Role(StyleDrawContext context, StyleV2SemanticRole analyzerRole)
+    {
+        if (analyzerRole == StyleV2SemanticRole.Stage)
+            return StyleV2SemanticRole.Stage;
+        return context.ResolvedRole switch
+        {
+            StyleMaterialRole.Face => analyzerRole is StyleV2SemanticRole.Eyebrow or StyleV2SemanticRole.Eyelash ? analyzerRole : StyleV2SemanticRole.Face,
+            StyleMaterialRole.Eye => analyzerRole is StyleV2SemanticRole.Eyebrow or StyleV2SemanticRole.Eyelash ? analyzerRole : StyleV2SemanticRole.Eye,
+            StyleMaterialRole.Hair => StyleV2SemanticRole.Hair,
+            _ => analyzerRole,
+        };
+    }
+
+    private static StyleV2MaterialSurfaceContract BuildV2SurfaceContract(StyleV2SemanticRole role, bool isFaceSdf, float customRimStrength)
+    {
+        bool isFace = role == StyleV2SemanticRole.Face;
+        bool isEye = role == StyleV2SemanticRole.Eye;
+        bool isBrowOrLash = role is StyleV2SemanticRole.Eyebrow or StyleV2SemanticRole.Eyelash;
+        bool isEyeDetail = isEye || isBrowOrLash;
+        bool isHair = role == StyleV2SemanticRole.Hair;
+        bool isStage = role == StyleV2SemanticRole.Stage;
+        bool isTranslucent = role == StyleV2SemanticRole.Translucent;
+
+        float hairReceive = isFace ? 1f : 0f;
+        float sphereBlend = isFace && !isFaceSdf ? 0.94f : 0f;
+        float rimWeight = (isEyeDetail || isStage || isTranslucent)
+            ? 0f
+            : (isFace ? 0.25f : Math.Clamp(0.65f - Math.Clamp(customRimStrength, 0f, 0.65f), 0f, 1f));
+        float ssaoWeight = (isFace || isEyeDetail) ? 0f : (isHair || role == StyleV2SemanticRole.Skin ? 0.55f : (isStage ? 1f : 0.75f));
+        float reactive = isTranslucent ? 0.80f : (isEyeDetail ? 0.65f : (isHair ? 0.35f : 0.20f));
+
+        return new StyleV2MaterialSurfaceContract(
+            SemanticRole: role,
+            AmbientFeedbackStrength: 1f,
+            HairOnFaceShadowReceiveStrength: hairReceive,
+            SphereNormalBlendStrength: sphereBlend,
+            RimMaskWeight: rimWeight,
+            SsaoMaskWeight: ssaoWeight,
+            ReactiveMaskWeight: reactive,
+            EnableEyeOverHairStencil: isBrowOrLash,
+            UseSmoothNormalOutline: true,
+            EnableCharacterMipmaps: true,
+            MipBias: -0.5f);
+    }
+
+    private static float SrgbToLinearScalarV2(float c)
+    {
+        float v = Math.Clamp(c, 0f, 1f);
+        return v <= 0.04045f ? v / 12.92f : MathF.Pow((v + 0.055f) / 1.055f, 2.4f);
+    }
+
+    private static Vector3 SrgbToLinearV2(Vector3 srgb)
+        => new(SrgbToLinearScalarV2(srgb.X), SrgbToLinearScalarV2(srgb.Y), SrgbToLinearScalarV2(srgb.Z));
 
     public override StyleMaterialClassification ClassifyMaterial(StyleMaterialInspectionContext context)
     {

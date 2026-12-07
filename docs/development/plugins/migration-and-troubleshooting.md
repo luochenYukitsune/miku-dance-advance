@@ -68,9 +68,15 @@ public sealed class NewCommand : IPluginCommand
 - **事件监听里的动作逻辑拖慢了 UI，或者在后台线程调用编辑失败**
   不要自己跨线程直接操作主界面；修改工程务必通过 `IWorkspaceService.EditAsync(...)`，由宿主统一调度至 UI 线程并在单个撤销事务里执行。另外 `FrameChangedEvent` 在连续播放时会按最新帧合批，不要依赖逐帧计数。
 
-### D3D12 着色器与工程回退
+### 现代卡通 V2（Modern V2）与双代画风排错
 
-- **启用了 `OutlineVertex` / `OutlineColor` 后，编译时报 FXC `error X3004: undeclared identifier`（如 `IncomingLight`、`EyePosition`、`ShadowOptions`）**
+- **为什么在部分旧显卡上“现代卡通 V2”表现得像经典前向，或启动时提示硬件回退？**
+  现代卡通 V2 需要显卡驱动支持 `Shader Model 6.0+`、`ResourceBindingTier >= Tier2`、`Root Signature 1.1` 以及可用 DXC 编译器。如果不满足（且默认允许 `AllowV1FallbackOnUnsupportedHardware`），宿主会自动回退到 V1 经典前向以保证正常预览与导出。
+- **V1 画风插件在现代卡通 V2 下没有执行自定义 `space2` HLSL 钩子**
+  这是预期行为：V1 的 `StyleShaderModule`（FXC SM 5.1）仅在 V1 前向 / 分簇前向管线中编译执行；在现代卡通 V2 下，宿主只会读取其调色板与描边数值传给内置 V2 表面。要让画风插件在现代卡通 V2 下运行完整自定义着色器，请按[D3D12 渲染扩展](rendering-d3d12.md)在同一定制类上实现 `IModernV2RenderingStyleDefinition`。
+- **V2 模块读取不到插件常量或第 9 张贴图**
+  V2 画风模块的常量缓冲改用 `MdaV2LoadPluginFloat4(drawData, byteOffset)` 从 `ByteAddressBuffer` 读取，请确保 `ConstantBufferData` 按 16 字节对齐写入（例如使用 `StyleConstantBufferBuilder` 并 `.PadTo16()`）；纹理槽位 `SlotIndex` 上限为 `[0..7]`（最多 8 个），超出会在适配校验时抛出 `ArgumentOutOfRangeException`。
+- **启用了 V1 的 `OutlineVertex` / `OutlineColor` 后，编译时报 FXC `error X3004: undeclared identifier`（如 `IncomingLight`、`EyePosition`、`ShadowOptions`）**
   你的 `StyleShaderModule` 把访问 `FrameConstants` 的表面像素钩子（如 `MdaStyleLightResponse`）和描边钩子放在了同一份 HLSL 里，且没有用 `#ifdef MDA_STYLE_TARGET_PS` 包裹表面像素钩子。加上 `#ifdef MDA_STYLE_TARGET_PS ... #endif` 即可解决。
 - **打开别人发来的 `.pma` 工程时，画风退回 `MMD 原版` 或后处理列表出现灰色项**
   这是因为本机未安装或未启用工程中引用的插件，属于正常的安全回退行为。原工程中的参数、绑定和顺序都没有丢失；在“帮助 → 插件”导入或启用对应插件后重新加载即可恢复原效果。

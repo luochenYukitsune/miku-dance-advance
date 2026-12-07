@@ -56,6 +56,9 @@ public sealed record OriginalFrameMaterialFlags(bool CastSelfShadow,bool Receive
     /// <summary>Opt-in mipmap generation and sampling for diffuse Image textures used solely by
     /// non-character surfaces (Environment or Prop). Defaults to false to keep character pixels exact.</summary>
     public bool UseMipmaps { get; init; }
+    /// <summary>Optional explicit Modern V2 semantic material role. When null, Modern V2 infers the role via
+    /// <see cref="MaterialSemanticClassifier.Resolve(SceneMaterial, OriginalFrameMaterialFlags?)"/>.</summary>
+    public MaterialSemanticRole? SemanticRole { get; init; }
 }
 /// <summary>Explicit selected deformed model-position to light-clip transform (already includes frame World), size and filter.
 /// Renderer does not multiply World again. This is not a reconstruction of the original camera/warp builder.</summary>
@@ -88,6 +91,9 @@ public sealed record OriginalFrameOptions(OriginalAlphaBlendMode BlendMode,bool 
     public float ShadowSoftness { get; init; } = 1f;
     /// <summary>Optional depth-based screen-space ambient occlusion (GTAO/SSAO); null defaults Off.</summary>
     public ScreenSpaceAoOptions? ScreenSpaceAo { get; init; }
+    /// <summary>Optional Modern V2 pipeline configuration; null uses <see cref="ModernV2Options.Default"/>
+    /// when <see cref="PipelineMode"/> is <see cref="RenderPipelineMode.ModernV2"/>.</summary>
+    public ModernV2Options? ModernV2 { get; init; }
 
     public ShadowFilterMode ResolveShadowFilter(OriginalSelfShadowOptions shadow)
         => ShadowFilter ?? shadow.EffectiveFilterMode;
@@ -166,6 +172,7 @@ public static class OriginalFrameMath
         if(!Enum.IsDefined(options.SmaaQuality)) throw new ArgumentException("Unknown SMAA quality preset.");
         if(!Enum.IsDefined(options.PipelineMode)) throw new ArgumentException("Unknown render pipeline mode.");
         options.PathTracing?.Validate();
+        options.ModernV2?.Validate();
         if(options.SpatialSamples is not (1 or 2 or 4 or 8 or 16 or 32)) throw new ArgumentException("Spatial samples must be 1, 2, 4, 8, 16 or 32.");
         if(!float.IsFinite(options.RenderScale)||options.RenderScale is <0.5f or >1.5f) throw new ArgumentOutOfRangeException(nameof(options), "Render scale must be finite and between 0.5 and 1.5.");
         if(!IsValidAnisotropicFiltering(options.AnisotropicFiltering)) throw new ArgumentException("Anisotropic filtering must be 1, 2, 4, 8 or 16.");

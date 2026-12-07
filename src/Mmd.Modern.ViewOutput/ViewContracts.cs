@@ -22,6 +22,7 @@ public sealed record ViewQualityOptions(RayGiOptions? Gi = null, FrameAntialiasi
     public ShadowFilterMode? ShadowFilter { get; init; }
     public float? ShadowSoftness { get; init; }
     public ScreenSpaceAoOptions? ScreenSpaceAo { get; init; }
+    public ViewModernV2Options? ModernV2 { get; init; }
 
     public ViewDiffusionOptions EffectiveDiffusion => Diffusion ?? ViewDiffusionOptions.Off;
     public RayGiOptions EffectiveGi => Gi ?? RayGiOptions.Off;
@@ -33,6 +34,7 @@ public sealed record ViewQualityOptions(RayGiOptions? Gi = null, FrameAntialiasi
     public int EffectiveAnisotropicFiltering => AnisotropicFiltering ?? 1;
     public float EffectiveShadowSoftness => ShadowSoftness ?? 1f;
     public ScreenSpaceAoOptions EffectiveScreenSpaceAo => ScreenSpaceAo ?? ScreenSpaceAoOptions.Off;
+    public ViewModernV2Options EffectiveModernV2 => ModernV2 ?? ViewModernV2Options.Default;
     public void Validate()
     {
         EffectiveDiffusion.Validate();
@@ -40,6 +42,7 @@ public sealed record ViewQualityOptions(RayGiOptions? Gi = null, FrameAntialiasi
             EffectiveGi.Validate();
         EffectiveUpscaling.Validate(); EffectiveTemporalUpscaling.Validate();
         EffectiveShadow.Validate(); EffectiveSharpening.Validate(); EffectiveScreenSpaceAo.Validate();
+        EffectiveModernV2.Validate();
         if (!Enum.IsDefined(SurfaceOrder)) throw new ArgumentOutOfRangeException(nameof(SurfaceOrder));
         if (!Enum.IsDefined(PipelineMode)) throw new ArgumentOutOfRangeException(nameof(PipelineMode));
         EffectivePathTracing.Validate();
@@ -72,6 +75,9 @@ public sealed record ViewQualityOptions(RayGiOptions? Gi = null, FrameAntialiasi
         if (Antialiasing is { } msaa && OriginalFrameMath.IsMsaa(msaa)
             && (SpatialSamples is > 1 || EffectiveUpscaling.Mode != ViewUpscalingMode.Off))
             throw new NotSupportedException("MSAA cannot be combined with spatial supersampling, FSR1, or temporal upscaling.");
+        if (PipelineMode != RenderPipelineMode.PathTracing && EffectiveTemporalUpscaling.Mode == ViewTemporalUpscalingMode.Off
+            && EffectiveUpscaling.Mode == ViewUpscalingMode.Fsr1 && EffectiveUpscaling.EnableRcas && EffectiveSharpening.Enabled)
+            throw new NotSupportedException("FSR1 built-in RCAS cannot be combined with standalone RCAS sharpening.");
         if (PipelineMode != RenderPipelineMode.PathTracing && EffectiveScreenSpaceAo.Enabled && EffectiveGi.Enabled && EffectiveGi.OcclusionStrength > 0f)
             throw new NotSupportedException("Screen-space ambient occlusion cannot be enabled together with Ray GI occlusion (OcclusionStrength > 0).");
     }
@@ -104,6 +110,12 @@ public sealed record ViewQualityOptions(RayGiOptions? Gi = null, FrameAntialiasi
                 ShadowSoftness = ShadowSoftness ?? selfShadow.ShadowSoftness,
             };
         }
+        float? v2ShadowSoftness = ShadowSoftness ?? (ShadowFilter == ShadowFilterMode.Point ? 0f : null);
+        ModernV2Options? modernV2 = PipelineMode == RenderPipelineMode.ModernV2
+            ? (ModernV2 is null && Shadow is null && ShadowSoftness is null && ShadowFilter is null && options.ModernV2 is { } existingV2
+                ? existingV2
+                : EffectiveModernV2.ToCoreOptions(Shadow, v2ShadowSoftness))
+            : (ModernV2?.ToCoreOptions(Shadow, v2ShadowSoftness) ?? options.ModernV2);
         var resolved = options with
         {
             RayGi = pathTracing ? RayGiOptions.Off : EffectiveGi,
@@ -115,6 +127,7 @@ public sealed record ViewQualityOptions(RayGiOptions? Gi = null, FrameAntialiasi
             RenderScale = RenderScale,
             PipelineMode = PipelineMode,
             PathTracing = PathTracing ?? options.PathTracing,
+            ModernV2 = modernV2,
             AnisotropicFiltering = AnisotropicFiltering ?? options.AnisotropicFiltering,
             ShadowFilter = ShadowFilter ?? options.ShadowFilter,
             ShadowSoftness = resolvedShadowSoftness,

@@ -6,12 +6,14 @@ namespace Mmd.Modern.Core;
 /// <summary>Top-level rendering pipeline architecture for modern views.
 /// Forward is the unchanged default; ClusteredForward accelerates multi-light forward shading while
 /// preserving MSAA, TAA, FXAA, SMAA 1x, spatial supersampling, transparency and style plugins;
-/// PathTracing replaces raster shading/shadows/GI with progressive multi-bounce Monte Carlo path tracing.</summary>
+/// PathTracing replaces raster shading/shadows/GI with progressive multi-bounce Monte Carlo path tracing;
+/// ModernV2 runs the DXC SM6.0+ linear HDR anime rendering pipeline with PCSM, CSM, semantic masks, and V2 plugins.</summary>
 public enum RenderPipelineMode
 {
     Forward = 0,
     ClusteredForward = 1,
     PathTracing = 2,
+    ModernV2 = 3,
 }
 
 /// <summary>Surface shading contract used when <see cref="RenderPipelineMode.PathTracing"/> is active.</summary>
@@ -245,6 +247,10 @@ public sealed record PathTracingHistoryKey(
         h = FnvMix(h, (ulong)scene.Indices.Length);
         h = FnvMix(h, (ulong)scene.Materials.Count);
         h = FnvMix(h, (ulong)(scene.AdditionalUvs is not null ? System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(scene.AdditionalUvs) : 0));
+        if (scene.VertexColors is not null)
+            h = FnvMix(h, (ulong)System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(scene.VertexColors));
+        if (scene.SmoothNormals is not null)
+            h = FnvMix(h, (ulong)System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(scene.SmoothNormals));
         if (scene.HasDeferredDeformation)
         {
             foreach (var range in scene.DeformationRanges)

@@ -26,7 +26,7 @@ public static class ViewQualityPresets
                 TemporalUpscaling: ViewTemporalUpscalingOptions.Off,
                 Diffusion: ViewDiffusionOptions.Off,
                 SurfaceOrder: SurfaceDrawOrder.OpaqueFirst,
-                PipelineMode: RenderPipelineMode.Forward)
+                PipelineMode: RenderPipelineMode.ModernV2)
             {
                 Shadow = new ViewShadowOptions(1024, OriginalTextureSampling.LinearClamp),
                 ShadowFilter = ShadowFilterMode.Linear,
@@ -34,6 +34,7 @@ public static class ViewQualityPresets
                 AnisotropicFiltering = 4,
                 Sharpening = ViewSharpeningOptions.Off,
                 ScreenSpaceAo = ScreenSpaceAoOptions.Off,
+                ModernV2 = new ViewModernV2Options(ContactShadow: false),
                 UseEnvironmentMipmaps = false,
                 AdaptiveVramSampling = true,
                 RenderScale = 1f,
@@ -50,7 +51,7 @@ public static class ViewQualityPresets
                 TemporalUpscaling: ViewTemporalUpscalingOptions.Off,
                 Diffusion: ViewDiffusionOptions.Off,
                 SurfaceOrder: SurfaceDrawOrder.OpaqueFirst,
-                PipelineMode: RenderPipelineMode.Forward)
+                PipelineMode: RenderPipelineMode.ModernV2)
             {
                 Shadow = new ViewShadowOptions(2048, OriginalTextureSampling.LinearClamp),
                 ShadowFilter = ShadowFilterMode.Linear,
@@ -58,6 +59,7 @@ public static class ViewQualityPresets
                 AnisotropicFiltering = 8,
                 Sharpening = ViewSharpeningOptions.Off,
                 ScreenSpaceAo = ScreenSpaceAoOptions.Off,
+                ModernV2 = ViewModernV2Options.Default,
                 UseEnvironmentMipmaps = false,
                 AdaptiveVramSampling = true,
                 RenderScale = 1f,
@@ -67,14 +69,14 @@ public static class ViewQualityPresets
 
             BuiltInPreviewPresetKind.High => new(
                 Gi: RayGiOptions.Off,
-                Antialiasing: FrameAntialiasing.Msaa4X,
+                Antialiasing: FrameAntialiasing.Taa,
                 SmaaQuality: SmaaQuality.Ultra,
                 SpatialSamples: 1,
                 Upscaling: ViewUpscalingOptions.Off,
                 TemporalUpscaling: ViewTemporalUpscalingOptions.Off,
                 Diffusion: ViewDiffusionOptions.Off,
                 SurfaceOrder: SurfaceDrawOrder.OpaqueFirst,
-                PipelineMode: RenderPipelineMode.Forward)
+                PipelineMode: RenderPipelineMode.ModernV2)
             {
                 Shadow = new ViewShadowOptions(4096, OriginalTextureSampling.LinearClamp),
                 ShadowFilter = ShadowFilterMode.PcfSoft,
@@ -82,6 +84,7 @@ public static class ViewQualityPresets
                 AnisotropicFiltering = 16,
                 Sharpening = ViewSharpeningOptions.Off,
                 ScreenSpaceAo = ScreenSpaceAoOptions.Off,
+                ModernV2 = ViewModernV2Options.Default,
                 UseEnvironmentMipmaps = true,
                 AdaptiveVramSampling = true,
                 RenderScale = 1f,
@@ -126,7 +129,7 @@ public static class ViewQualityPresets
             TemporalUpscaling: ViewTemporalUpscalingOptions.Off,
             Diffusion: ViewDiffusionOptions.Off,
             SurfaceOrder: SurfaceDrawOrder.OpaqueFirst,
-            PipelineMode: RenderPipelineMode.Forward)
+            PipelineMode: RenderPipelineMode.ModernV2)
         {
             Shadow = new ViewShadowOptions(4096, OriginalTextureSampling.LinearClamp),
             ShadowFilter = ShadowFilterMode.PcfSoft,
@@ -134,6 +137,7 @@ public static class ViewQualityPresets
             AnisotropicFiltering = 16,
             Sharpening = ViewSharpeningOptions.Off,
             ScreenSpaceAo = ScreenSpaceAoOptions.Off,
+            ModernV2 = ViewModernV2Options.Default,
             UseEnvironmentMipmaps = true,
             AdaptiveVramSampling = true,
             RenderScale = 1f,
@@ -194,6 +198,7 @@ public static class ViewQualityPresets
         AnisotropicFiltering = q.AnisotropicFiltering,
         Sharpening = q.EffectiveSharpening,
         ScreenSpaceAo = q.ScreenSpaceAo,
+        ModernV2 = q.PipelineMode == RenderPipelineMode.ModernV2 ? q.EffectiveModernV2 : q.ModernV2,
         UseEnvironmentMipmaps = q.UseEnvironmentMipmaps,
         AdaptiveVramSampling = q.AdaptiveVramSampling,
         RenderScale = q.RenderScale,

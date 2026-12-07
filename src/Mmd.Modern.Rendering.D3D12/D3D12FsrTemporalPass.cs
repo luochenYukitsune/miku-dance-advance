@@ -28,7 +28,7 @@ internal sealed class D3D12FsrTemporalPass : IDisposable
     internal bool RequiresRecreation { get; private set; }
 
     internal D3D12FsrTemporalPass(D3D12GpuRuntime runtime, string loaderPath,
-        int renderWidth, int renderHeight, int outputWidth, int outputHeight)
+        int renderWidth, int renderHeight, int outputWidth, int outputHeight, bool hdrInput = false)
     {
         ArgumentNullException.ThrowIfNull(runtime);
         ArgumentException.ThrowIfNullOrWhiteSpace(loaderPath);
@@ -55,7 +55,8 @@ internal sealed class D3D12FsrTemporalPass : IDisposable
                 // ffxCreateContext explicitly requires the entire description chain to remain alive until destruction.
                 nint version = createMemory.Store(new UpscaleVersion { Header = new(0x1000b), Version = (4u << 22) | (1u << 12) | 1u });
                 nint backend = createMemory.Store(new Backend { Header = new(2, version), Device = runtime.Device.NativePointer });
-                nint description = createMemory.Store(new UpscaleCreate { Header = new(0x10000, backend), Flags = 1u << 5,
+                uint createFlags = (1u << 5) | (hdrInput ? (1u << 0) : 0u);
+                nint description = createMemory.Store(new UpscaleCreate { Header = new(0x10000, backend), Flags = createFlags,
                     RenderWidth = (uint)renderWidth, RenderHeight = (uint)renderHeight, OutputWidth = (uint)outputWidth, OutputHeight = (uint)outputHeight });
                 Check(create(ref nativeContext, description, 0), "ffxCreateContext");
                 if (nativeContext == 0) throw new InvalidOperationException("FSR returned an empty context.");

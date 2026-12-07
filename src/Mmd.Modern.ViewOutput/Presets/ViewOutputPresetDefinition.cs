@@ -104,6 +104,7 @@ public sealed class ViewOutputPresetDefinition
         Diffusion = quality.Diffusion is { } diffusion ? diffusion with { } : null,
         Sharpening = quality.Sharpening is { } sharpening ? sharpening with { } : null,
         ScreenSpaceAo = quality.ScreenSpaceAo is { } ssao ? ssao with { } : null,
+        ModernV2 = quality.ModernV2 is { } modernV2 ? modernV2 with { } : null,
         Gi = quality.Gi is { } gi ? gi with
         { TemporalHistoryGeneration = 0, TemporalCameraCutKey = 0, ResetTemporalHistory = false } : null,
         PathTracing = quality.PathTracing is { } pathTracing ? pathTracing.StripRuntimeState() : null,

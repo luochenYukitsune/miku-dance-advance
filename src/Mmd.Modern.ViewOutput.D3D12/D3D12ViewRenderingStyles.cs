@@ -5,6 +5,7 @@ using Mmd.Modern.Application;
 using Mmd.Modern.Core;
 using Mmd.Modern.Plugins.Contracts;
 using Mmd.Modern.Rendering.D3D12;
+using Mmd.Modern.Rendering.D3D12.ModernV2;
 using SceneSnapshot = Mmd.Modern.Core.SceneSnapshot;
 
 namespace Mmd.Modern.ViewOutput.D3D12;
@@ -57,13 +58,15 @@ public sealed class D3D12ViewRenderingStylesResult
     public OriginalFrameScene Scene { get; }
     public D3D12SurfaceStyleMap SurfaceStyles { get; }
     public IReadOnlyList<string> Diagnostics { get; }
+    public IModernV2PluginStyleProvider? ModernV2PluginStyles { get; }
 
     internal D3D12ViewRenderingStylesResult(OriginalFrameScene scene, D3D12SurfaceStyleMap surfaceStyles,
-        IEnumerable<string> diagnostics)
+        IEnumerable<string> diagnostics, IModernV2PluginStyleProvider? modernV2PluginStyles = null)
     {
         Scene = scene;
         SurfaceStyles = surfaceStyles;
         Diagnostics = diagnostics is ReadOnlyCollection<string> frozen ? frozen : Array.AsReadOnly(diagnostics.ToArray());
+        ModernV2PluginStyles = modernV2PluginStyles;
     }
 }
 
@@ -192,6 +195,7 @@ public static class D3D12ViewRenderingStyles
         Vector3 primaryLightDirection = Vector3.Normalize(snapshot.LightDirection);
         Vector3 primaryLightColor = scene.Surface.Profile.LightAmbient;
         Vector3 cameraPosition = (scene.Options?.CameraOverride ?? snapshot.Camera).Eye;
+        List<D3D12V2MaterialSlotContext>? v2Slots = effectiveStyleCatalog.HasV2Styles ? [] : null;
 
         foreach (var instance in selected)
         {
@@ -200,6 +204,9 @@ public static class D3D12ViewRenderingStyles
                 continue;
 
             var style = effectiveStyleCatalog.FindStyle(pipelineId);
+            D3D12V2CompiledStyleEntry? v2Entry = v2Slots is not null && effectiveStyleCatalog.TryGetV2Entry(pipelineId, out var compiledV2)
+                ? compiledV2
+                : null;
             StyleMaterialBindingData? globalParams = detachedGlobals is not null && detachedGlobals.TryGetValue(pipelineId, out var gp)
                 ? gp
                 : null;
@@ -241,12 +248,16 @@ public static class D3D12ViewRenderingStyles
                     primaryLightDirection,
                     primaryLightColor,
                     cameraPosition,
-                    guessMaterialRoles);
+                    guessMaterialRoles,
+                    resolvedDrawContext: out var drawContext);
                 table.SetMaterial(frameIdx, resolvedStyle);
+                if (v2Entry is not null && drawContext is not null)
+                    v2Slots!.Add(new D3D12V2MaterialSlotContext(frameIdx, v2Entry, drawContext));
             }
         }
 
         var surfaceStyles = table.ToSurfaceStyleMap(effectiveCatalog);
+        var v2Provider = D3D12V2StylePluginAdapter.CreateProvider(scene.Materials.Count, v2Slots);
 
         var result = ApplySceneTransformations(scene, effectiveCatalog, selected, outlineScales);
 
@@ -254,7 +265,7 @@ public static class D3D12ViewRenderingStyles
         // threshold/width. Validating the incoming source interval can reject a
         // valid replacement or miss an invalid resulting treatment interval.
         surfaceStyles.Validate(result);
-        return new(result, surfaceStyles, diagnostics);
+        return new(result, surfaceStyles, diagnostics, v2Provider);
     }
 
     internal static D3D12CharacterMaterialStyle BuildFallbackMaterialStyle(
@@ -296,6 +307,7 @@ public static class D3D12ViewRenderingStyles
         Vector3 primaryLightColor,
         Vector3 cameraPosition,
         bool guessMaterialRoles,
+        out StyleDrawContext? resolvedDrawContext,
         PluginSlotClassificationCache? classificationCache = null,
         List<int>? observedTextureIndices = null)
     {
@@ -436,6 +448,7 @@ public static class D3D12ViewRenderingStyles
             EvaluatedBone: evaluatedBone,
             StyleGlobalParameters: globalParams);
 
+        resolvedDrawContext = drawContext;
         var rawDrawData = style.BuildMaterialDrawData(drawContext);
         var pluginDraw = rawDrawData is not null
             ? D3D12StylePluginAdapter.ToD3D12DrawData(rawDrawData)

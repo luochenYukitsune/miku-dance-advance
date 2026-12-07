@@ -7,7 +7,7 @@ namespace Mda.StylePlugin.Endfield;
 /// <summary>
 /// Rendering style definition for Arknights: Endfield.
 /// </summary>
-public sealed partial class EndfieldStyleDefinition : RenderingStyleDefinitionBase
+public sealed partial class EndfieldStyleDefinition : RenderingStyleDefinitionBase, IModernV2RenderingStyleDefinition
 {
     public const string CanonicalStyleId = "endfield";
     public const string FaceSdfModeId = "face-sdf";
@@ -78,6 +78,7 @@ public sealed partial class EndfieldStyleDefinition : RenderingStyleDefinitionBa
     private static readonly IReadOnlyList<StyleMaterialModeDescriptor> Modes = CreateMaterialModes();
     private static readonly IReadOnlyList<StyleParameterDescriptor> StyleGlobalParameterDescriptors = BuildStyleParameters();
     private static readonly IReadOnlyList<StyleShaderModule> ShaderModules = EndfieldShaders.CreateModules();
+    private static readonly IReadOnlyList<StyleV2ShaderModule> V2ShaderModules = EndfieldShaders.CreateV2Modules();
 
     public override string StyleId => CanonicalStyleId;
     public override LocalizedText DisplayName => StyleDisplayName;
@@ -94,6 +95,10 @@ public sealed partial class EndfieldStyleDefinition : RenderingStyleDefinitionBa
     public override IReadOnlyList<StyleParameterDescriptor> StyleParameters => StyleGlobalParameterDescriptors;
 
     public override IReadOnlyList<StyleShaderModule> GetShaderModules() => ShaderModules;
+
+    public StyleShaderAbiVersion SupportedShaderAbi => StyleShaderAbiVersion.V2;
+
+    public IReadOnlyList<StyleV2ShaderModule> GetV2ShaderModules() => V2ShaderModules;
 
     public override StyleMaterialClassification ClassifyMaterial(StyleMaterialInspectionContext context)
     {

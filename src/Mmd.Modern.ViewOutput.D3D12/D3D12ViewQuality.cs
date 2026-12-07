@@ -42,6 +42,12 @@ internal static class D3D12ViewQuality
         bool alphaSupported = scene.Options?.AlphaOutput == FrameAlphaOutput.Straight
             || (scene.Options?.BackgroundColor?.W ?? 1f) == 1f;
 
+        if (quality.PipelineMode == RenderPipelineMode.ModernV2)
+        {
+            // Modern V2 runs native semantic-masked depth rim and color-preserving HDR tone mapping.
+            return (null, alphaSupported ? D3D12StylizedPolishDefaults.Bloom : null, null);
+        }
+
         return (
             writeDepth && alphaSupported ? D3D12StylizedPolishDefaults.DepthRim : null,
             alphaSupported ? D3D12StylizedPolishDefaults.Bloom : null,
@@ -112,7 +118,7 @@ internal static class D3D12ViewQuality
     internal static ViewQualityOptions ResolvePhysicalStage(ViewQualityOptions quality, OriginalFrameScene scene,
         Func<D3D12RayGiCapabilities> queryCapabilities)
     {
-        if (quality.PipelineMode != RenderPipelineMode.Forward) return quality;
+        if (quality.PipelineMode is not (RenderPipelineMode.Forward or RenderPipelineMode.ModernV2)) return quality;
         var aa = quality.Antialiasing ?? scene.Options?.Antialiasing ?? FrameAntialiasing.Off;
         if (aa == FrameAntialiasing.Taa || OriginalFrameMath.IsMsaa(aa)
             || (quality.SpatialSamples ?? scene.Options?.SpatialSamples ?? 1) > 1

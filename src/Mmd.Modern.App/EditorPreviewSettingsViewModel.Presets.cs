@@ -129,6 +129,11 @@ public sealed partial class EditorPreviewSettingsViewModel
             string gi = GiModes[Math.Clamp(giIndex, 0, GiModes.Count - 1)];
             string ssao = SsaoEnabled ? $"SSAO {ssaoStrength ?? 0.4m:0.##}" : $"SSAO {Text("Mda.Text.Context.OptionOff")}";
             string diff = DiffusionEnabled ? Text("Mda.Text.1251a1baefb5") : Text("Mda.Text.Context.OptionOff");
+            if (IsModernV2)
+            {
+                string tm = V2ToneMappingChoices[Math.Clamp(v2ToneMappingIndex, 0, V2ToneMappingChoices.Count - 1)];
+                return $"{pipeline} ({tm}) · {aa} · SSAA {ssaa} · {RenderScaleLabel} {(renderScale ?? 1m):0.##}× · {ShadowResolutionLabel} {shadow} · {ssao} · GI {gi} · {DiffusionLabel} {diff}";
+            }
             return $"{pipeline} · {aa} · SSAA {ssaa} · {RenderScaleLabel} {(renderScale ?? 1m):0.##}× · {ShadowResolutionLabel} {shadow} · {ssao} · GI {gi} · {DiffusionLabel} {diff}";
         }
     }

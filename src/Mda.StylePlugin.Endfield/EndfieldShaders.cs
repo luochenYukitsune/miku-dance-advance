@@ -8,6 +8,9 @@ internal static class EndfieldShaders
 {
     internal const string DefaultModuleId = "default";
     internal const string FaceSdfModuleId = "face-sdf";
+    internal const string OutlineModuleId = "outline";
+
+    private const string V2CommonVirtualPath = "EndfieldV2Common.hlsli";
 
     private static string LoadWithLineDirective(string resourceName)
     {
@@ -15,6 +18,15 @@ internal static class EndfieldShaders
             ?? throw new InvalidOperationException($"Missing embedded shader resource '{resourceName}'.");
         using var reader = new StreamReader(stream, Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
         return $"#line 1 \"Shaders/{resourceName}\"\n{reader.ReadToEnd().ReplaceLineEndings("\n")}";
+    }
+
+    private static string LoadV2Embedded(string fileName)
+    {
+        string resourceName = "V2." + fileName;
+        using var stream = typeof(EndfieldShaders).Assembly.GetManifestResourceStream(resourceName)
+            ?? throw new InvalidOperationException($"Missing embedded V2 shader resource '{resourceName}'.");
+        using var reader = new StreamReader(stream, Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
+        return reader.ReadToEnd().ReplaceLineEndings("\n");
     }
 
     private static readonly string EndfieldLightCommonHlsl = LoadWithLineDirective("EndfieldLightCommon.hlsl");
@@ -98,6 +110,88 @@ internal static class EndfieldShaders
                 HlslSource: ComposableSurfaceHlsl,
                 Hooks: hooks,
                 GeometryRequirements: geom,
+                Defines: new ReadOnlyDictionary<string, string>(defines)));
+        }
+
+        return modules;
+    }
+
+    internal static IReadOnlyList<StyleV2ShaderModule> CreateV2Modules()
+    {
+        IReadOnlyList<StyleV2ShaderIncludeFile> commonIncludes =
+        [
+            new StyleV2ShaderIncludeFile(V2CommonVirtualPath, LoadV2Embedded("EndfieldV2Common.hlsli")),
+        ];
+        string composableV2Source = LoadV2Embedded("EndfieldV2Composable.hlsli");
+
+        var modules = new List<StyleV2ShaderModule>
+        {
+            new(
+                ModuleId: DefaultModuleId,
+                HlslSource: LoadV2Embedded("EndfieldV2Default.hlsli"),
+                EntryPoint: StyleV2ShaderAbi.DefaultSurfaceEntryPoint,
+                Features: StyleV2SurfaceFeatures.CustomSurfaceEval
+                    | StyleV2SurfaceFeatures.ReceivesHairOnFaceShadow
+                    | StyleV2SurfaceFeatures.EyeOverHairStencil
+                    | StyleV2SurfaceFeatures.ExplicitReactiveMask
+                    | StyleV2SurfaceFeatures.PreserveV2AmbientFeedback,
+                GeometryInputs: StyleV2GeometryInputs.FrontFace | StyleV2GeometryInputs.SmoothNormal | StyleV2GeometryInputs.VertexColor,
+                IncludeFiles: commonIncludes),
+            new(
+                ModuleId: FaceSdfModuleId,
+                HlslSource: LoadV2Embedded("EndfieldV2FaceSdf.hlsli"),
+                EntryPoint: StyleV2ShaderAbi.DefaultSurfaceEntryPoint,
+                Features: StyleV2SurfaceFeatures.CustomSurfaceEval
+                    | StyleV2SurfaceFeatures.FaceSdf
+                    | StyleV2SurfaceFeatures.ReceivesHairOnFaceShadow
+                    | StyleV2SurfaceFeatures.ExplicitReactiveMask
+                    | StyleV2SurfaceFeatures.PreserveV2AmbientFeedback,
+                GeometryInputs: StyleV2GeometryInputs.FrontFace | StyleV2GeometryInputs.VertexColor,
+                IncludeFiles: commonIncludes),
+            new(
+                ModuleId: OutlineModuleId,
+                HlslSource: LoadV2Embedded("EndfieldV2Outline.hlsli"),
+                EntryPoint: StyleV2ShaderAbi.DefaultOutlineColorEntryPoint,
+                Features: StyleV2SurfaceFeatures.CustomOutlineColor,
+                GeometryInputs: StyleV2GeometryInputs.SmoothNormal | StyleV2GeometryInputs.VertexColor),
+        };
+
+        (bool Matcap, bool Palette, bool BaseImage)[] matcapStages =
+        [
+            (false, false, false),
+            (true, false, false),
+            (true, true, false),
+            (true, true, true)
+        ];
+
+        foreach (bool hair in new[] { false, true })
+        foreach (bool rim in new[] { false, true })
+        foreach (var (matcap, palette, baseImage) in matcapStages)
+        {
+            if (!hair && !rim && !matcap)
+                continue;
+
+            string moduleId = ResolveModuleId(hair, rim, matcap, palette, baseImage);
+            var defines = new Dictionary<string, string>(StringComparer.Ordinal);
+            if (hair) defines["ENDFIELD_HAIR"] = "1";
+            if (rim) defines["ENDFIELD_RIM"] = "1";
+            if (matcap) defines["ENDFIELD_MATCAP"] = "1";
+            if (palette) defines["ENDFIELD_PALETTE"] = "1";
+            if (baseImage) defines["ENDFIELD_BASE_IMAGE"] = "1";
+
+            var features = StyleV2SurfaceFeatures.CustomSurfaceEval
+                | StyleV2SurfaceFeatures.ExplicitReactiveMask
+                | StyleV2SurfaceFeatures.PreserveV2AmbientFeedback;
+            if (hair) features |= StyleV2SurfaceFeatures.CustomHairSpecular;
+            if (rim) features |= StyleV2SurfaceFeatures.CustomRimLight;
+
+            modules.Add(new StyleV2ShaderModule(
+                ModuleId: moduleId,
+                HlslSource: composableV2Source,
+                EntryPoint: StyleV2ShaderAbi.DefaultSurfaceEntryPoint,
+                Features: features,
+                GeometryInputs: StyleV2GeometryInputs.FrontFace | StyleV2GeometryInputs.VertexColor,
+                IncludeFiles: commonIncludes,
                 Defines: new ReadOnlyDictionary<string, string>(defines)));
         }
 

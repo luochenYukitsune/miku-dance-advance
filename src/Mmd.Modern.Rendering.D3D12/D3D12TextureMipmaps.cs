@@ -8,6 +8,42 @@ internal readonly record struct D3D12TextureMipLevel(int Width, int Height, byte
 /// RGB averages are weighted by source alpha when nonzero so transparent cutout fringes never darken.</summary>
 internal static class D3D12TextureMipmaps
 {
+    private const int LinearToSrgbLutSize = 4096;
+    private static readonly float[] SrgbByteToLinearLut = CreateSrgbToLinearLut();
+    private static readonly byte[] LinearToSrgbLut = CreateLinearToSrgbLut();
+
+    private static float[] CreateSrgbToLinearLut()
+    {
+        var lut = new float[256];
+        for (int i = 0; i < 256; i++)
+        {
+            float s = i / 255f;
+            lut[i] = s <= 0.04045f ? s / 12.92f : MathF.Pow((s + 0.055f) / 1.055f, 2.4f);
+        }
+        return lut;
+    }
+
+    private static byte[] CreateLinearToSrgbLut()
+    {
+        var lut = new byte[LinearToSrgbLutSize + 1];
+        for (int i = 0; i <= LinearToSrgbLutSize; i++)
+        {
+            float c = (float)i / LinearToSrgbLutSize;
+            float s = c <= 0.0031308f ? c * 12.92f : 1.055f * MathF.Pow(c, 1f / 2.4f) - 0.055f;
+            lut[i] = (byte)Math.Clamp((int)MathF.Round(s * 255f), 0, 255);
+        }
+        return lut;
+    }
+
+    internal static byte LinearToSrgbByte(float linear)
+    {
+        if (linear <= 0f) return 0;
+        if (linear >= 1f) return 255;
+        if (linear <= 0.0031308f)
+            return (byte)Math.Clamp((int)(linear * (12.92f * 255f) + 0.5f), 0, 255);
+        return LinearToSrgbLut[(int)(linear * LinearToSrgbLutSize + 0.5f)];
+    }
+
     internal static int MipLevelCount(int width, int height)
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(width, 1);
@@ -22,13 +58,13 @@ internal static class D3D12TextureMipmaps
         return levels;
     }
 
-    internal static D3D12TextureMipLevel[] BuildMipChain(SceneTexture texture)
+    internal static D3D12TextureMipLevel[] BuildMipChain(SceneTexture texture, bool srgb = false)
     {
         ArgumentNullException.ThrowIfNull(texture);
-        return BuildMipChain(texture.Width, texture.Height, texture.Rgba);
+        return BuildMipChain(texture.Width, texture.Height, texture.Rgba, srgb);
     }
 
-    internal static D3D12TextureMipLevel[] BuildMipChain(int width, int height, ReadOnlySpan<byte> rgba)
+    internal static D3D12TextureMipLevel[] BuildMipChain(int width, int height, ReadOnlySpan<byte> rgba, bool srgb = false)
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(width, 1);
         ArgumentOutOfRangeException.ThrowIfLessThan(height, 1);
@@ -46,7 +82,7 @@ internal static class D3D12TextureMipmaps
             int dstWidth = Math.Max(1, srcWidth >> 1);
             int dstHeight = Math.Max(1, srcHeight >> 1);
             var dst = new byte[checked(dstWidth * dstHeight * 4)];
-            DownsampleBox2x2(srcWidth, srcHeight, chain[level - 1].Pixels, dstWidth, dstHeight, dst);
+            DownsampleBox2x2(srcWidth, srcHeight, chain[level - 1].Pixels, dstWidth, dstHeight, dst, srgb);
             chain[level] = new(dstWidth, dstHeight, dst);
             srcWidth = dstWidth;
             srcHeight = dstHeight;
@@ -56,7 +92,8 @@ internal static class D3D12TextureMipmaps
 
     internal static void DownsampleBox2x2(
         int srcWidth, int srcHeight, ReadOnlySpan<byte> srcRgba,
-        int dstWidth, int dstHeight, Span<byte> dstRgba)
+        int dstWidth, int dstHeight, Span<byte> dstRgba,
+        bool srgb = false)
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(srcWidth, 1);
         ArgumentOutOfRangeException.ThrowIfLessThan(srcHeight, 1);
@@ -84,8 +121,12 @@ internal static class D3D12TextureMipmaps
             {
                 if ((long)dstWidth * dstHeight < 16_384 || degree == 1 || dstHeight <= 1 || srcRgba.Overlaps(dstRgba))
                 {
-                    DownsampleRowRange(srcPtr, dstPtr, 0, dstHeight, dstWidth, srcStride, dstStride,
-                        sampleXCount, sampleYCount, sampleCount, halfSamples);
+                    if (srgb)
+                        DownsampleRowRangeSrgb(srcPtr, dstPtr, 0, dstHeight, dstWidth, srcStride, dstStride,
+                            sampleXCount, sampleYCount, sampleCount, halfSamples);
+                    else
+                        DownsampleRowRange(srcPtr, dstPtr, 0, dstHeight, dstWidth, srcStride, dstStride,
+                            sampleXCount, sampleYCount, sampleCount, halfSamples);
                 }
                 else
                 {
@@ -100,8 +141,12 @@ internal static class D3D12TextureMipmaps
                         {
                             int startY = chunk * rowsPerChunk;
                             int endY = Math.Min(startY + rowsPerChunk, dstHeight);
-                            DownsampleRowRange((byte*)srcAddress, (byte*)dstAddress, startY, endY, dstWidth,
-                                srcStride, dstStride, sampleXCount, sampleYCount, sampleCount, halfSamples);
+                            if (srgb)
+                                DownsampleRowRangeSrgb((byte*)srcAddress, (byte*)dstAddress, startY, endY, dstWidth,
+                                    srcStride, dstStride, sampleXCount, sampleYCount, sampleCount, halfSamples);
+                            else
+                                DownsampleRowRange((byte*)srcAddress, (byte*)dstAddress, startY, endY, dstWidth,
+                                    srcStride, dstStride, sampleXCount, sampleYCount, sampleCount, halfSamples);
                         });
                 }
             }
@@ -156,6 +201,69 @@ internal static class D3D12TextureMipmaps
                     dstPixel[1] = (byte)((rawG + halfSamples) / sampleCount);
                     dstPixel[2] = (byte)((rawB + halfSamples) / sampleCount);
                 }
+                dstPixel[3] = (byte)Math.Clamp(outA, 0, 255);
+            }
+        }
+    }
+
+    /// <summary>Alpha-weighted 2x2 box filter in linear light space for sRGB textures, re-encoded to sRGB.
+    /// Alpha remains linear so opacity coverage is preserved without darkening far mips.</summary>
+    private static unsafe void DownsampleRowRangeSrgb(
+        byte* src, byte* dst, int startY, int endY, int dstWidth,
+        int srcStride, int dstStride, int sampleXCount, int sampleYCount, int sampleCount, int halfSamples)
+    {
+        float[] toLinear = SrgbByteToLinearLut;
+        byte[] toSrgb = LinearToSrgbLut;
+        float invSamples = 1f / sampleCount;
+        for (int dy = startY; dy < endY; dy++)
+        {
+            int sy0 = dy * 2;
+            byte* dstRow = dst + (nuint)(long)dy * (nuint)dstStride;
+            for (int dx = 0; dx < dstWidth; dx++)
+            {
+                int sx0 = dx * 2;
+                float sumR = 0f, sumG = 0f, sumB = 0f;
+                float rawR = 0f, rawG = 0f, rawB = 0f;
+                int sumA = 0;
+                for (int oy = 0; oy < sampleYCount; oy++)
+                {
+                    byte* rowBase = src + (nuint)((long)(sy0 + oy) * srcStride + (long)sx0 * 4);
+                    for (int ox = 0; ox < sampleXCount; ox++)
+                    {
+                        byte* p = rowBase + ox * 4;
+                        float r = toLinear[p[0]];
+                        float g = toLinear[p[1]];
+                        float b = toLinear[p[2]];
+                        int a = p[3];
+                        rawR += r;
+                        rawG += g;
+                        rawB += b;
+                        sumR += r * a;
+                        sumG += g * a;
+                        sumB += b * a;
+                        sumA += a;
+                    }
+                }
+
+                byte* dstPixel = dstRow + dx * 4;
+                int outA = (sumA + halfSamples) / sampleCount;
+                float linR, linG, linB;
+                if (sumA > 0)
+                {
+                    float invW = 1f / sumA;
+                    linR = sumR * invW;
+                    linG = sumG * invW;
+                    linB = sumB * invW;
+                }
+                else
+                {
+                    linR = rawR * invSamples;
+                    linG = rawG * invSamples;
+                    linB = rawB * invSamples;
+                }
+                dstPixel[0] = linR <= 0.0031308f ? (byte)Math.Clamp((int)(linR * (12.92f * 255f) + 0.5f), 0, 255) : toSrgb[Math.Clamp((int)(linR * LinearToSrgbLutSize + 0.5f), 0, LinearToSrgbLutSize)];
+                dstPixel[1] = linG <= 0.0031308f ? (byte)Math.Clamp((int)(linG * (12.92f * 255f) + 0.5f), 0, 255) : toSrgb[Math.Clamp((int)(linG * LinearToSrgbLutSize + 0.5f), 0, LinearToSrgbLutSize)];
+                dstPixel[2] = linB <= 0.0031308f ? (byte)Math.Clamp((int)(linB * (12.92f * 255f) + 0.5f), 0, 255) : toSrgb[Math.Clamp((int)(linB * LinearToSrgbLutSize + 0.5f), 0, LinearToSrgbLutSize)];
                 dstPixel[3] = (byte)Math.Clamp(outA, 0, 255);
             }
         }

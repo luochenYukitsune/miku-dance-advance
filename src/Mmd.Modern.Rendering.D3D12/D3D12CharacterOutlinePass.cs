@@ -67,12 +67,12 @@ public sealed partial class D3D12OriginalStyleRenderer
         ID3D12Resource? buffer = null;
         ID3D12Resource? scaleSource = null;
         var commands = context.Commands;
-        var shadowSampling = options?.SelfShadow is { } selfShadow
+        bool hasSubTexture = HasSubTexture(frame);
+        var shadowSampling = hasSubTexture && options?.SelfShadow is { } selfShadow
             ? (options.ResolveShadowFilter(selfShadow) == ShadowFilterMode.Point
                 ? OriginalTextureSampling.PointClamp
                 : OriginalTextureSampling.LinearClamp)
             : OriginalTextureSampling.LinearClamp;
-        bool hasSubTexture = HasSubTexture(frame);
         var baseKey = new CharacterOutlinePipelineKey(frame.Surface.Profile.TextureSampling,
             shadowSampling, depthFormat,
             options?.BlendMode ?? OriginalAlphaBlendMode.Normal, options?.WriteDepth ?? true,

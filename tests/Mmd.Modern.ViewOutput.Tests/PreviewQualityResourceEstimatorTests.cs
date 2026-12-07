@@ -63,6 +63,20 @@ public sealed class PreviewQualityResourceEstimatorTests
         Assert.True(msaa2.EstimatedRenderBufferBytes > baseline.EstimatedRenderBufferBytes);
         Assert.True(msaa8.EstimatedRenderBufferBytes > msaa2.EstimatedRenderBufferBytes);
 
+        var v2Off = PreviewQualityResourceEstimator.Estimate(new ViewQualityOptions(
+            Antialiasing: FrameAntialiasing.Off,
+            PipelineMode: RenderPipelineMode.ModernV2)
+        {
+            Shadow = new ViewShadowOptions(0)
+        }, 1280, 720);
+        var v2Msaa4 = PreviewQualityResourceEstimator.Estimate(new ViewQualityOptions(
+            Antialiasing: FrameAntialiasing.Msaa4X,
+            PipelineMode: RenderPipelineMode.ModernV2)
+        {
+            Shadow = new ViewShadowOptions(0)
+        }, 1280, 720);
+        Assert.True(v2Msaa4.EstimatedRenderBufferBytes > v2Off.EstimatedRenderBufferBytes);
+
         var shadow1k = PreviewQualityResourceEstimator.Estimate(new ViewQualityOptions { Shadow = new ViewShadowOptions(1024) }, 1280, 720);
         var shadow4k = PreviewQualityResourceEstimator.Estimate(new ViewQualityOptions { Shadow = new ViewShadowOptions(4096) }, 1280, 720);
         Assert.True(shadow4k.EstimatedRenderBufferBytes > shadow1k.EstimatedRenderBufferBytes);

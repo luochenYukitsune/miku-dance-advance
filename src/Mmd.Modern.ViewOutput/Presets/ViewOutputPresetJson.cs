@@ -86,6 +86,7 @@ public static class ViewOutputPresetJson
         options.Converters.Add(new ExactEnumConverter<ViewXeSsQuality>());
         options.Converters.Add(new ExactEnumConverter<ViewDlssQuality>());
         options.Converters.Add(new ExactEnumConverter<RenderPipelineMode>());
+        options.Converters.Add(new ExactEnumConverter<ModernV2ToneMappingMode>());
         options.Converters.Add(new ExactEnumConverter<PathTracingShadingMode>());
         options.Converters.Add(new ExactEnumConverter<OriginalTextureSampling>());
         options.Converters.Add(new OpaqueDataConverter());
@@ -166,7 +167,8 @@ public static class ViewOutputPresetJson
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? AnisotropicFiltering = null,
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ShadowFilterMode? ShadowFilter = null,
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] float? ShadowSoftness = null,
-        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ScreenSpaceAoDto? ScreenSpaceAo = null)
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ScreenSpaceAoDto? ScreenSpaceAo = null,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ModernV2Dto? ModernV2 = null)
     {
         internal static QualityDto? From(ViewQualityOptions? value) => value is null ? null : new(GiDto.From(value.Gi),
             value.Antialiasing, value.SmaaQuality, value.SpatialSamples, UpscalingDto.From(value.Upscaling),
@@ -175,7 +177,7 @@ public static class ViewOutputPresetJson
             ShadowDto.From(value.Shadow), value.UseEnvironmentMipmaps, value.AdaptiveVramSampling,
             value.RenderScale, value.PreviewOutlineEnabled, value.PreviewOutlineWidthScale,
             SharpeningDto.From(value.Sharpening), value.AnisotropicFiltering, value.ShadowFilter,
-            value.ShadowSoftness, ScreenSpaceAoDto.From(value.ScreenSpaceAo));
+            value.ShadowSoftness, ScreenSpaceAoDto.From(value.ScreenSpaceAo), ModernV2Dto.From(value.ModernV2));
         internal ViewQualityOptions ToOptions() => new(Gi?.ToOptions(), Antialiasing, SmaaQuality, SpatialSamples,
             Upscaling?.ToOptions(), TemporalUpscaling?.ToOptions(), Diffusion?.ToOptions(), SurfaceOrder,
             PipelineMode, PathTracing?.ToOptions())
@@ -191,7 +193,41 @@ public static class ViewOutputPresetJson
             ShadowFilter = ShadowFilter,
             ShadowSoftness = ShadowSoftness,
             ScreenSpaceAo = ScreenSpaceAo?.ToOptions(),
+            ModernV2 = ModernV2?.ToOptions(),
         };
+    }
+
+    private sealed record ModernV2Dto(
+        ModernV2ToneMappingMode ToneMapping = ModernV2ToneMappingMode.GtUchimura,
+        float ExposureEv = 0f,
+        float LightingFeedbackStrength = 1.0f,
+        bool HairOnFaceShadow = true,
+        float HairOnFaceShadowStrength = 0.85f,
+        bool EyeOverHairStencil = true,
+        float EyeOverHairOpacity = 0.45f,
+        bool ContactShadow = true,
+        float ContactShadowStrength = 0.48f,
+        bool PerCharacterShadow = true,
+        bool SceneCsm = true,
+        bool SphereNormalFace = true,
+        bool SmoothNormalOutline = true,
+        bool CharacterMipmaps = true,
+        bool AllowV1FallbackOnUnsupportedHardware = true)
+    {
+        internal static ModernV2Dto? From(ViewModernV2Options? value) => value is null ? null : new(
+            value.ToneMapping, value.ExposureEv, value.LightingFeedbackStrength,
+            value.HairOnFaceShadow, value.HairOnFaceShadowStrength,
+            value.EyeOverHairStencil, value.EyeOverHairOpacity,
+            value.ContactShadow, value.ContactShadowStrength,
+            value.PerCharacterShadow, value.SceneCsm, value.SphereNormalFace,
+            value.SmoothNormalOutline, value.CharacterMipmaps, value.AllowV1FallbackOnUnsupportedHardware);
+        internal ViewModernV2Options ToOptions() => new(
+            ToneMapping, ExposureEv, LightingFeedbackStrength,
+            HairOnFaceShadow, HairOnFaceShadowStrength,
+            EyeOverHairStencil, EyeOverHairOpacity,
+            ContactShadow, ContactShadowStrength,
+            PerCharacterShadow, SceneCsm, SphereNormalFace,
+            SmoothNormalOutline, CharacterMipmaps, AllowV1FallbackOnUnsupportedHardware);
     }
 
     private sealed record PathTracingDto(PathTracingShadingMode ShadingMode, int SamplesPerFrame, int MaxBounces,

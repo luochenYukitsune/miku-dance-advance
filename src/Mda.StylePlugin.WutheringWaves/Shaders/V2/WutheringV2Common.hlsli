@@ -1,0 +1,252 @@
+#ifndef MDA_WUTHERING_V2_COMMON_HLSLI
+#define MDA_WUTHERING_V2_COMMON_HLSLI
+
+#include "ModernV2/Common.hlsli"
+#include "ModernV2/SurfaceContract.hlsli"
+#include "ModernV2/MaterialCommon.hlsli"
+#include "ModernV2/ShadowSampling.hlsli"
+#include "ModernV2/LightingFeedback.hlsli"
+
+float3 WutheringV2SafeNormalize(float3 value, float3 fallback)
+{
+    float lenSq = dot(value, value);
+    return (lenSq > 1e-12 && all(isfinite(value))) ? value * rsqrt(lenSq) : fallback;
+}
+
+uint WutheringV2GetPluginTexIdx(DrawConstantsData drawData, uint slotIndex)
+{
+    if (slotIndex == 0u) return drawData.PluginTexIndices0.x;
+    if (slotIndex == 1u) return drawData.PluginTexIndices0.y;
+    if (slotIndex == 2u) return drawData.PluginTexIndices0.z;
+    if (slotIndex == 3u) return drawData.PluginTexIndices0.w;
+    if (slotIndex == 4u) return drawData.PluginTexIndices1.x;
+    if (slotIndex == 5u) return drawData.PluginTexIndices1.y;
+    if (slotIndex == 6u) return drawData.PluginTexIndices1.z;
+    if (slotIndex == 7u) return drawData.PluginTexIndices1.w;
+    return MDA_INVALID_RESOURCE;
+}
+
+float4 WutheringV2SamplePluginLevel(DrawConstantsData drawData, uint slotIndex, uint samplerIdx, float2 uv, float4 fallbackColor)
+{
+    uint texIdx = WutheringV2GetPluginTexIdx(drawData, slotIndex);
+    if (texIdx == MDA_INVALID_RESOURCE)
+        return fallbackColor;
+    return SampleBindless2DLevel(texIdx, samplerIdx, uv, 0.0);
+}
+
+void WutheringV2CameraBasis(out float3 camRight, out float3 camUp, out float3 camForward, out float3 camBackward, out bool isOrtho)
+{
+    camRight = WutheringV2SafeNormalize(float3(g_View._11, g_View._21, g_View._31), float3(1.0, 0.0, 0.0));
+    camUp = WutheringV2SafeNormalize(float3(g_View._12, g_View._22, g_View._32), float3(0.0, 1.0, 0.0));
+    camForward = WutheringV2SafeNormalize(g_CameraForwardAndNear.xyz, float3(0.0, 0.0, 1.0));
+    camBackward = -camForward;
+    isOrtho = g_CameraEyeAndOrtho.w > 0.5;
+}
+
+// Clean screen-space cotangent normal mapping (precomputed-derivative overload: callers hoist ddx/ddy BEFORE clip/discard and branches).
+float3 WutheringV2PerturbNormal(float3 geoNormal, float2 normalRg, float strength, float3 dp1, float3 dp2, float2 duv1, float2 duv2)
+{
+    if (strength <= 1e-4)
+        return geoNormal;
+
+    float3 dp2perp = cross(dp2, geoNormal);
+    float3 dp1perp = cross(geoNormal, dp1);
+    float3 tangent = dp2perp * duv1.x + dp1perp * duv2.x;
+    float3 bitangent = dp2perp * duv1.y + dp1perp * duv2.y;
+    float invMax = max(dot(tangent, tangent), dot(bitangent, bitangent));
+    if (invMax <= 1e-12 || !isfinite(invMax))
+        return geoNormal;
+
+    float scale = rsqrt(invMax);
+    tangent *= scale;
+    bitangent *= scale;
+
+    float2 xy = normalRg * 2.0 - 1.0;
+    float z = sqrt(max(1.0 - dot(xy, xy), 0.0));
+    float3 perturbed = WutheringV2SafeNormalize(tangent * xy.x + bitangent * xy.y + geoNormal * z, geoNormal);
+    float3 mixed = geoNormal + (perturbed - geoNormal) * max(strength, 0.0);
+    return WutheringV2SafeNormalize(mixed, geoNormal);
+}
+
+// Legacy overload computing derivatives directly (callers must invoke in non-divergent flow).
+float3 WutheringV2PerturbNormal(float3 worldPos, float3 geoNormal, float2 uv, float2 normalRg, float strength)
+{
+    float3 dp1 = ddx(worldPos);
+    float3 dp2 = ddy(worldPos);
+    float2 duv1 = ddx(uv);
+    float2 duv2 = ddy(uv);
+    return WutheringV2PerturbNormal(geoNormal, normalRg, strength, dp1, dp2, duv1, duv2);
+}
+
+float WutheringV2ClipAndResolveAlpha(DrawConstantsData drawData, float alpha, uint matFlags)
+{
+    float cutoff = drawData.EmissionAndCutoff.w;
+    if ((matFlags & MDA_MAT_IS_TRANSLUCENT) == 0u)
+    {
+        float effectiveCutoff = ((matFlags & MDA_MAT_IS_ALPHA_TEST) != 0u || cutoff > 0.0) ? max(cutoff, 0.004) : 0.004;
+        clip(alpha - effectiveCutoff);
+    }
+    else if (alpha <= 0.001)
+    {
+        discard;
+    }
+    return saturate(alpha);
+}
+
+// Wuthering Waves signature raw [-1, 1] NdotL Hermite smoothstep light response.
+float WutheringV2RawLightResponse(float ndotl, float visibility, float threshold01, float width, float normalWeight, float shadowWeight)
+{
+    float threshold = threshold01 * 2.0 - 1.0;
+    float band;
+    if (width <= 1e-5)
+    {
+        band = ndotl >= threshold ? 1.0 : 0.0;
+    }
+    else
+    {
+        float lower = threshold - width * 0.5;
+        float t = saturate((ndotl - lower) / width);
+        band = t * t * (3.0 - 2.0 * t);
+    }
+    band = lerp(1.0, band, saturate(normalWeight));
+    float vis = lerp(1.0, visibility, saturate(shadowWeight));
+    return band * vis;
+}
+
+float WutheringV2EvalPrimaryShadow(
+    MdaV2SurfaceInput sIn,
+    DrawConstantsData drawData,
+    float3 geoN,
+    float3 shadingN,
+    float3 lightDir,
+    bool isFace,
+    bool isEye,
+    bool isStage,
+    float3 worldDx,
+    float3 worldDy,
+    out float hairOnFaceVis)
+{
+    hairOnFaceVis = 1.0;
+    bool receiveSelfShadow = (sIn.MaterialFlags & MDA_MAT_RECEIVE_SELF_SHADOW) != 0u;
+    float2 screenPixel = sIn.ScreenUv * g_ViewportMetrics.xy;
+
+    if (isEye)
+    {
+        hairOnFaceVis = 1.0;
+        return receiveSelfShadow
+            ? MdaV2SampleFaceStageShadow(drawData, sIn.WorldPosition, lightDir, screenPixel, true)
+            : 1.0;
+    }
+
+    if (isFace)
+    {
+        // Anime face surfaces omit 3D PCSM self-shadowing to eliminate nose/eyelid polygon artifacts;
+        // bangs shadows come from smooth screen-space hair depth, while stage/building occlusion comes
+        // cleanly from head-centered SceneCSM (MdaV2SampleFaceStageShadow).
+        hairOnFaceVis = MdaV2SampleHairOnFaceShadow(sIn.WorldPosition, sIn.ScreenUv, drawData.FaceCenterWorld.w);
+        return receiveSelfShadow
+            ? MdaV2SampleFaceStageShadow(drawData, sIn.WorldPosition, lightDir, screenPixel, false)
+            : 1.0;
+    }
+
+    if (!receiveSelfShadow)
+        return 1.0;
+
+    if (!isStage)
+        return MdaV2SampleCharacterShadow(sIn.WorldPosition, geoN, lightDir, screenPixel, worldDx, worldDy);
+
+    return MdaV2SampleStageShadow(sIn.WorldPosition, geoN, lightDir, screenPixel, worldDx, worldDy);
+}
+
+float3 WutheringV2ApplyTreatmentAlbedo(float3 albedoLinear, float valueContrast)
+{
+    if (abs(valueContrast) <= 1e-4)
+        return max(albedoLinear, 0.0);
+    float3 safeLin = max(albedoLinear, 0.0);
+    float peakLin = max(safeLin.r, max(safeLin.g, safeLin.b));
+    if (peakLin <= 1e-6)
+        return float3(0.0, 0.0, 0.0);
+    float hdrScale = max(peakLin, 1.0);
+    float3 srgb = LinearToSrgbExact(safeLin / hdrScale);
+    float val = max(srgb.r, max(srgb.g, srgb.b));
+    if (val > 1e-5 && val <= 1.0)
+        srgb = saturate(srgb * ((1.0 - valueContrast) + valueContrast * val));
+    return max(SrgbToLinearExact(srgb) * hdrScale, 0.0);
+}
+
+float3 WutheringV2ShadowChromaBoost(float3 albedoLinear, float shadowHue)
+{
+    float hueAmt = saturate(shadowHue);
+    if (hueAmt <= 1e-4)
+        return float3(1.0, 1.0, 1.0);
+    float peak = max(albedoLinear.r, max(albedoLinear.g, albedoLinear.b));
+    if (peak <= 1e-4)
+        return float3(1.0, 1.0, 1.0);
+    float3 chromaLin = saturate(albedoLinear / peak);
+    return pow(max(chromaLin, 1e-3), hueAmt * 0.40);
+}
+
+// Pure 2D analytical anime face cel lighting with slightly softer WutheringWaves edge (aaScale = 2.0):
+// keeps front and 3/4-front cheeks, nose, and mouth clean porcelain while cutting a smooth-yet-crisp
+// warm-peach cel shadow along the averted outer cheek under strong side light.
+float WutheringV2EvaluateFaceDimensionalLit(DrawConstantsData drawData, float3 worldPos, float3 lightDir)
+{
+    return MdaV2EvaluateAnimeFaceCel(drawData, worldPos, lightDir, 2.0);
+}
+
+// Two-Zone Anime Cel Compositor (aligned with Modern V2 BasePass.hlsl):
+// Eliminates anti-shadow additive ambient washout so rich WutheringWaves shadows & warm terminators pop cleanly.
+float3 WutheringV2ComposeTwoZoneCel(float3 lightColor, float3 celShadowColor, float3 ambientBase, float litFactor)
+{
+    float lit = saturate(litFactor);
+    float3 litEnergy = max(lightColor * 1.05, ambientBase);
+    float3 shadowEnergy = celShadowColor * max(lightColor * 0.92, ambientBase);
+    return lerp(shadowEnergy, litEnergy, lit);
+}
+
+// Wuthering Waves bounded dual-layer specular lobe (satin sheen + smooth cel core).
+float3 WutheringV2BoundedSpecular(float3 n, float3 h, float3 specColorLinear, float specPower, float litFactor)
+{
+    float authoredLobe = pow(max(0.0, dot(n, h)), max(specPower, 1.0));
+    float satin = smoothstep(0.12, 0.48, authoredLobe) * 0.24;
+    float core = smoothstep(0.36, 0.74, authoredLobe) * 0.62;
+    return max(specColorLinear, 0.0) * ((satin + core) * saturate(litFactor));
+}
+
+float3 WutheringV2ApplyLinearGrade(float3 colorLinear, float saturation, float contrast, float brightness, bool isFace)
+{
+    float3 safeLin = max(colorLinear, 0.0);
+    float peakLin = max(safeLin.r, max(safeLin.g, safeLin.b));
+    if (peakLin <= 1e-6)
+        return float3(0.0, 0.0, 0.0);
+
+    // Preserve linear HDR highlights (> 1.0) untouched while applying perceptual pigment grading
+    // (peak-preserving chroma saturation + smoothstep S-curve contrast + Schlick brightness bias fixed at f(1)=1)
+    // so midtones stay sculpted without pushing lit diffuse whites/pastels over 1.0 linear.
+    float hdrScale = max(peakLin, 1.0);
+    float3 ldrLin = safeLin / hdrScale;
+    float3 srgb = LinearToSrgbExact(ldrLin);
+    float value = max(srgb.r, max(srgb.g, srgb.b));
+    if (value <= 1e-5)
+        return float3(0.0, 0.0, 0.0);
+
+    float3 pigment = srgb / value;
+    float chroma = 1.0 - min(pigment.r, min(pigment.g, pigment.b));
+    float effSat = isFace ? lerp(max(saturation, 0.0), 1.0, 0.65) : max(saturation, 0.0);
+    if (chroma > 1e-5 && abs(effSat - 1.0) > 1e-4)
+        pigment = 1.0 + (pigment - 1.0) * min(effSat, 1.0 / chroma);
+
+    float gradedValue = value;
+    if (abs(contrast) > 1e-4)
+    {
+        float sCurve = gradedValue * gradedValue * (3.0 - 2.0 * gradedValue);
+        gradedValue = saturate(gradedValue + (sCurve - gradedValue) * contrast * (0.35 + 0.65 * gradedValue));
+    }
+    float gain = max(brightness, 0.05);
+    if (abs(gain - 1.0) > 1e-4)
+        gradedValue = saturate((gradedValue * gain) / max(1.0 + (gain - 1.0) * gradedValue, 1e-5));
+
+    return max(SrgbToLinearExact(saturate(pigment * gradedValue)) * hdrScale, 0.0);
+}
+
+#endif

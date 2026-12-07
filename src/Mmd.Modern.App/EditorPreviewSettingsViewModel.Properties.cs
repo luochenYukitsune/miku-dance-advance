@@ -16,12 +16,15 @@ public sealed partial class EditorPreviewSettingsViewModel
         nameof(GiCompositionIndex), nameof(GiDenoiserIndex), nameof(GiToonResponseIndex),
         nameof(ShadowResolutionIndex), nameof(ShadowFilterIndex), nameof(ShadowSamplingIndex),
         nameof(AnisotropicFilteringIndex), nameof(SsaoSampleCountIndex),
-        nameof(PipelineModeIndex), nameof(PtShadingModeIndex), nameof(PtDenoiserIndex)
+        nameof(PipelineModeIndex), nameof(PtShadingModeIndex), nameof(PtDenoiserIndex), nameof(V2ToneMappingIndex)
     ];
 
     private static readonly string[] DerivedProperties =
     [
-        nameof(IsPathTracing), nameof(IsPathTracingEditable), nameof(IsRasterPipeline), nameof(IsGiSectionEnabled),
+        nameof(IsPathTracing), nameof(IsPathTracingEditable), nameof(IsModernV2), nameof(IsModernV2Editable),
+        nameof(IsV2HairOnFaceEditable), nameof(IsV2EyeOverHairEditable), nameof(IsV2ContactShadowEditable),
+        nameof(ShowModernV2MsaaHint),
+        nameof(IsRasterPipeline), nameof(IsGiSectionEnabled),
         nameof(IsGiEnabled), nameof(IsGiToonPaletteEnabled), nameof(IsGiDenoiserEnabled),
         nameof(IsGiOcclusionStrengthEditable), nameof(IsRayGiOcclusionActive),
         nameof(IsTemporal), nameof(IsTemporalModeEditable), nameof(IsTemporalEnabled),
@@ -134,6 +137,25 @@ public sealed partial class EditorPreviewSettingsViewModel
     public string PipelineSectionLabel => Text("Mda.Text.Preview.PipelineSection");
     public string PipelineModeLabel => Text("Mda.Text.Preview.PipelineModeLabel");
     public string PipelineModeHint => Text("Mda.Text.Preview.PipelineModeHint");
+    public string V2ColorSectionLabel => Text("Mda.Text.Preview.V2ColorSection");
+    public string V2ToneMappingLabel => Text("Mda.Text.Preview.V2ToneMappingLabel");
+    public string V2ToneMappingHint => Text("Mda.Text.Preview.V2ToneMappingHint");
+    public string V2ExposureEvLabel => Text("Mda.Text.Preview.V2ExposureEvLabel");
+    public string V2ExposureEvHint => Text("Mda.Text.Preview.V2ExposureEvHint");
+    public string V2LightingFeedbackLabel => Text("Mda.Text.Preview.V2LightingFeedbackLabel");
+    public string V2LightingFeedbackHint => Text("Mda.Text.Preview.V2LightingFeedbackHint");
+    public string V2AnimeShadowsSectionLabel => Text("Mda.Text.Preview.V2AnimeShadowsSection");
+    public string V2HairOnFaceLabel => Text("Mda.Text.Preview.V2HairOnFaceLabel");
+    public string V2HairOnFaceStrengthLabel => Text("Mda.Text.Preview.V2HairOnFaceStrengthLabel");
+    public string V2EyeOverHairLabel => Text("Mda.Text.Preview.V2EyeOverHairLabel");
+    public string V2EyeOverHairOpacityLabel => Text("Mda.Text.Preview.V2EyeOverHairOpacityLabel");
+    public string V2ContactShadowLabel => Text("Mda.Text.Preview.V2ContactShadowLabel");
+    public string V2ContactShadowStrengthLabel => Text("Mda.Text.Preview.V2ContactShadowStrengthLabel");
+    public string V2PcsmLabel => Text("Mda.Text.Preview.V2PcsmLabel");
+    public string V2SceneCsmLabel => Text("Mda.Text.Preview.V2SceneCsmLabel");
+    public string V2SphereNormalFaceLabel => Text("Mda.Text.Preview.V2SphereNormalFaceLabel");
+    public string V2SmoothNormalOutlineLabel => Text("Mda.Text.Preview.V2SmoothNormalOutlineLabel");
+    public string V2CharacterMipmapsLabel => Text("Mda.Text.Preview.V2CharacterMipmapsLabel");
     public string PathTracingSectionLabel => Text("Mda.Text.Preview.PathTracingSection");
     public string PtShadingModeLabel => Text("Mda.Text.Preview.PtShadingModeLabel");
     public string PtSamplesPerFrameLabel => Text("Mda.Text.Preview.PtSamplesPerFrameLabel");
@@ -262,6 +284,8 @@ public sealed partial class EditorPreviewSettingsViewModel
     public string GiOcclusionLockedBySsaoHint => (giOcclusionStrength ?? 0m) > 0m
         ? Text("Mda.Text.Preview.Conflict.SsaoWithRayGiOcclusion")
         : Text("Mda.Text.Preview.Hint.SsaoLocksRayGiOcclusion");
+    public bool ShowModernV2MsaaHint => IsModernV2 && IsMsaa;
+    public string ModernV2MsaaHint => Text("Mda.Text.Preview.Hint.ModernV2MsaaNote");
 
     // Lists
     public IReadOnlyList<string> AntialiasingModes =>
@@ -287,7 +311,15 @@ public sealed partial class EditorPreviewSettingsViewModel
     [
         Text("Mda.Text.Preview.PipelineForward"),
         Text("Mda.Text.Preview.PipelineClusteredForward"),
-        Text("Mda.Text.Preview.PipelinePathTracing")
+        Text("Mda.Text.Preview.PipelinePathTracing"),
+        Text("Mda.Text.Preview.PipelineModernV2")
+    ];
+    public IReadOnlyList<string> V2ToneMappingChoices =>
+    [
+        Text("Mda.Text.Preview.V2ToneMappingGt"),
+        Text("Mda.Text.Preview.V2ToneMappingPbrNeutral"),
+        Text("Mda.Text.Preview.V2ToneMappingAgX"),
+        Text("Mda.Text.Preview.V2ToneMappingNone")
     ];
     public IReadOnlyList<string> PtShadingModeChoices =>
     [
@@ -510,6 +542,11 @@ public sealed partial class EditorPreviewSettingsViewModel
         get => ptDenoiserIndex;
         set { if (Set(ref ptDenoiserIndex, value)) { hasExplicitPathTracing = true; SetActiveHelpTopicInternal(ResolveDynamicHelpTopic("pt.denoiser")); } }
     }
+    public int V2ToneMappingIndex
+    {
+        get => v2ToneMappingIndex;
+        set { if (Set(ref v2ToneMappingIndex, value)) { hasExplicitModernV2 = true; SetActiveHelpTopicInternal(ResolveDynamicHelpTopic("v2.toneMapping")); } }
+    }
 
     public decimal? GiStrength { get => giStrength; set => Set(ref giStrength, value); }
     public decimal? GiSamples { get => giSamples; set => Set(ref giSamples, value); }
@@ -596,10 +633,80 @@ public sealed partial class EditorPreviewSettingsViewModel
         get => ptUseHardwareRayTracing;
         set { if (Set(ref ptUseHardwareRayTracing, value)) hasExplicitPathTracing = true; }
     }
+    public decimal? V2ExposureEv
+    {
+        get => v2ExposureEv;
+        set { if (Set(ref v2ExposureEv, value)) hasExplicitModernV2 = true; }
+    }
+    public decimal? V2LightingFeedbackStrength
+    {
+        get => v2LightingFeedbackStrength;
+        set { if (Set(ref v2LightingFeedbackStrength, value)) hasExplicitModernV2 = true; }
+    }
+    public bool V2HairOnFaceShadow
+    {
+        get => v2HairOnFaceShadow;
+        set { if (Set(ref v2HairOnFaceShadow, value)) hasExplicitModernV2 = true; }
+    }
+    public decimal? V2HairOnFaceShadowStrength
+    {
+        get => v2HairOnFaceShadowStrength;
+        set { if (Set(ref v2HairOnFaceShadowStrength, value)) hasExplicitModernV2 = true; }
+    }
+    public bool V2EyeOverHairStencil
+    {
+        get => v2EyeOverHairStencil;
+        set { if (Set(ref v2EyeOverHairStencil, value)) hasExplicitModernV2 = true; }
+    }
+    public decimal? V2EyeOverHairOpacity
+    {
+        get => v2EyeOverHairOpacity;
+        set { if (Set(ref v2EyeOverHairOpacity, value)) hasExplicitModernV2 = true; }
+    }
+    public bool V2ContactShadow
+    {
+        get => v2ContactShadow;
+        set { if (Set(ref v2ContactShadow, value)) hasExplicitModernV2 = true; }
+    }
+    public decimal? V2ContactShadowStrength
+    {
+        get => v2ContactShadowStrength;
+        set { if (Set(ref v2ContactShadowStrength, value)) hasExplicitModernV2 = true; }
+    }
+    public bool V2PerCharacterShadow
+    {
+        get => v2PerCharacterShadow;
+        set { if (Set(ref v2PerCharacterShadow, value)) hasExplicitModernV2 = true; }
+    }
+    public bool V2SceneCsm
+    {
+        get => v2SceneCsm;
+        set { if (Set(ref v2SceneCsm, value)) hasExplicitModernV2 = true; }
+    }
+    public bool V2SphereNormalFace
+    {
+        get => v2SphereNormalFace;
+        set { if (Set(ref v2SphereNormalFace, value)) hasExplicitModernV2 = true; }
+    }
+    public bool V2SmoothNormalOutline
+    {
+        get => v2SmoothNormalOutline;
+        set { if (Set(ref v2SmoothNormalOutline, value)) hasExplicitModernV2 = true; }
+    }
+    public bool V2CharacterMipmaps
+    {
+        get => v2CharacterMipmaps;
+        set { if (Set(ref v2CharacterMipmaps, value)) hasExplicitModernV2 = true; }
+    }
 
     // Derived enabling states
     public bool IsPathTracing => CurrentPipelineMode == RenderPipelineMode.PathTracing;
     public bool IsPathTracingEditable => IsModernEngine && IsPathTracing;
+    public bool IsModernV2 => CurrentPipelineMode == RenderPipelineMode.ModernV2;
+    public bool IsModernV2Editable => IsModernEngine && IsModernV2;
+    public bool IsV2HairOnFaceEditable => IsModernV2Editable && V2HairOnFaceShadow;
+    public bool IsV2EyeOverHairEditable => IsModernV2Editable && V2EyeOverHairStencil;
+    public bool IsV2ContactShadowEditable => IsModernV2Editable && V2ContactShadow;
     public bool IsRasterPipeline => !IsPathTracing;
     public bool IsGiSectionEnabled => IsModernEngine && !IsPathTracing;
     public bool IsGiEnabled => IsModernEngine && !IsPathTracing && giIndex >= 0 && giIndex < giValues.Length && giValues[giIndex] != LightingMode.Legacy;
@@ -645,6 +752,8 @@ public sealed partial class EditorPreviewSettingsViewModel
         ? SsaoSampleCounts[ssaoSampleCountIndex] : 8;
     private RenderPipelineMode CurrentPipelineMode => pipelineModeIndex >= 0 && pipelineModeIndex < PipelineModeValues.Length
         ? PipelineModeValues[pipelineModeIndex] : RenderPipelineMode.Forward;
+    private ModernV2ToneMappingMode CurrentV2ToneMapping => v2ToneMappingIndex >= 0 && v2ToneMappingIndex < ToneMappingValues.Length
+        ? ToneMappingValues[v2ToneMappingIndex] : ModernV2ToneMappingMode.GtUchimura;
     private PathTracingShadingMode CurrentPtShadingMode => ptShadingModeIndex >= 0 && ptShadingModeIndex < PtShadingModeValues.Length
         ? PtShadingModeValues[ptShadingModeIndex] : PathTracingShadingMode.ToonHybrid;
     private LightingMode CurrentGiMode => giIndex >= 0 && giIndex < giValues.Length ? giValues[giIndex] : LightingMode.Legacy;

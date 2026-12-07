@@ -65,7 +65,7 @@ public sealed class PreviewQualityPr4UiWiringTests : IAsyncDisposable
             Dispatcher.UIThread.RunJobs();
         }
         Assert.Null(cancelResult);
-        Assert.Equal(RenderPipelineMode.Forward, initial.PipelineMode);
+        Assert.Equal(RenderPipelineMode.ModernV2, initial.PipelineMode);
         Assert.False(initial.EffectiveScreenSpaceAo.Enabled);
 
         // 2. Verify all 7 FrameAntialiasing modes + ClusteredForward + PR2 fields round-trip on Apply.
@@ -798,6 +798,156 @@ public sealed class PreviewQualityPr4UiWiringTests : IAsyncDisposable
             Dispatcher.UIThread.RunJobs();
         }
 
+        return true;
+    }, Token).WaitAsync(TimeSpan.FromSeconds(15), Token);
+
+    [Fact]
+    public async Task ModernV2ControlsBindTwoWayRoundTripAndPreserveLocalizedLabelsAndHelp() => await session.Dispatch(() =>
+    {
+        var caps = new EditorPreviewCapabilities(
+            Gi: new D3D12RayGiCapabilities(false, true, 66, 11, true, true, true, true, true, null),
+            SpatialUpscalingAvailable: true)
+        {
+            AdapterName = "Mock DXR GPU",
+            LocalVideoMemoryBudgetBytes = 4096UL * 1024 * 1024
+        };
+        var initial = EditorPreferences.DefaultPreviewQuality;
+        Assert.Equal(RenderPipelineMode.ModernV2, initial.PipelineMode);
+
+        var vm = new EditorPreviewSettingsViewModel(initial, caps, persistCustomPresets: false);
+        Assert.Equal(3, vm.PipelineModeIndex);
+        Assert.True(vm.IsModernV2);
+
+        var dialog = new EditorPreviewSettingsWindow(vm);
+        dialog.Show();
+        try
+        {
+            Dispatcher.UIThread.RunJobs();
+            Assert.True(dialog.FindControl<StackPanel>("ModernV2SettingsPanel")!.IsVisible);
+            Assert.True(dialog.FindControl<StackPanel>("ModernV2AnimeShadowsPanel")!.IsVisible);
+            Assert.True(dialog.FindControl<StackPanel>("ModernV2AdvancedShadowPanel")!.IsVisible);
+
+            // Switch ToneMapping -> AgX (index 2) and adjust sliders/checkboxes via controls
+            dialog.FindControl<ComboBox>("V2ToneMappingBox")!.SelectedIndex = 2;
+            dialog.FindControl<EditorNumericUpDown>("V2ExposureEvBox")!.Text = "0.75";
+            dialog.FindControl<EditorNumericUpDown>("V2LightingFeedbackBox")!.Text = "1.15";
+            dialog.FindControl<CheckBox>("V2HairOnFaceCheckBox")!.IsChecked = false;
+            dialog.FindControl<CheckBox>("V2EyeOverHairCheckBox")!.IsChecked = true;
+            dialog.FindControl<EditorNumericUpDown>("V2EyeOverHairOpacityBox")!.Text = "0.7";
+            dialog.FindControl<CheckBox>("V2ContactShadowCheckBox")!.IsChecked = false;
+            dialog.FindControl<CheckBox>("V2PcsmCheckBox")!.IsChecked = false;
+            dialog.FindControl<CheckBox>("V2SceneCsmCheckBox")!.IsChecked = true;
+            dialog.FindControl<CheckBox>("V2SphereNormalFaceCheckBox")!.IsChecked = false;
+            dialog.FindControl<CheckBox>("V2SmoothNormalOutlineCheckBox")!.IsChecked = false;
+            dialog.FindControl<CheckBox>("V2CharacterMipmapsCheckBox")!.IsChecked = true;
+            Dispatcher.UIThread.RunJobs();
+
+            Assert.False(dialog.FindControl<EditorNumericUpDown>("V2HairOnFaceStrengthBox")!.IsEnabled);
+            Assert.True(dialog.FindControl<EditorNumericUpDown>("V2EyeOverHairOpacityBox")!.IsEnabled);
+            Assert.False(dialog.FindControl<EditorNumericUpDown>("V2ContactShadowStrengthBox")!.IsEnabled);
+
+            Assert.True(vm.TryCreate(out var updated), vm.ValidationMessage);
+            Assert.Equal(RenderPipelineMode.ModernV2, updated!.PipelineMode);
+            var v2 = updated.EffectiveModernV2;
+            Assert.Equal(ModernV2ToneMappingMode.AgX, v2.ToneMapping);
+            Assert.Equal(0.75f, v2.ExposureEv);
+            Assert.Equal(1.15f, v2.LightingFeedbackStrength);
+            Assert.False(v2.HairOnFaceShadow);
+            Assert.True(v2.EyeOverHairStencil);
+            Assert.Equal(0.7f, v2.EyeOverHairOpacity);
+            Assert.False(v2.ContactShadow);
+            Assert.False(v2.PerCharacterShadow);
+            Assert.True(v2.SceneCsm);
+            Assert.False(v2.SphereNormalFace);
+            Assert.False(v2.SmoothNormalOutline);
+            Assert.True(v2.CharacterMipmaps);
+
+            // Verify custom preset save/reload round-trip with ModernV2 options
+            string tempRoot = Path.Combine(MdaWorkRoot.Path("compat/20261206/v2-ui-tests"), Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(tempRoot);
+            try
+            {
+                string customPath = Path.Combine(tempRoot, "custom-presets.json");
+                EditorPreferences.SaveCustomPreviewPreset("ModernV2 Custom", updated, "v2-custom", customPath);
+                var reloaded = EditorPreferences.LoadCustomPreviewPresets(out _, customPath);
+                var saved = Assert.Single(reloaded);
+                Assert.Equal(updated, saved.Quality);
+            }
+            finally
+            {
+                if (Directory.Exists(tempRoot)) Directory.Delete(tempRoot, recursive: true);
+            }
+
+            // Verify 3-language localization across V2 labels, hints, choices, and help topics
+            string langBefore = EditorLocalization.CurrentLanguage;
+            try
+            {
+                foreach (string lang in new[] { "zh-CN", "en", "ja" })
+                {
+                    EditorLocalization.SetLanguage(lang);
+                    Dispatcher.UIThread.RunJobs();
+                    Assert.Equal(4, vm.PipelineModeChoices.Count);
+                    Assert.Equal(4, vm.V2ToneMappingChoices.Count);
+                    Assert.All(vm.V2ToneMappingChoices, item =>
+                    {
+                        Assert.False(string.IsNullOrWhiteSpace(item));
+                        Assert.DoesNotContain("Mda.Text.", item);
+                    });
+                    foreach (string text in new[]
+                    {
+                        vm.PipelineModeHint,
+                        vm.V2ColorSectionLabel,
+                        vm.V2ToneMappingLabel,
+                        vm.V2ToneMappingHint,
+                        vm.V2ExposureEvLabel,
+                        vm.V2ExposureEvHint,
+                        vm.V2LightingFeedbackLabel,
+                        vm.V2LightingFeedbackHint,
+                        vm.V2AnimeShadowsSectionLabel,
+                        vm.V2HairOnFaceLabel,
+                        vm.V2HairOnFaceStrengthLabel,
+                        vm.V2EyeOverHairLabel,
+                        vm.V2EyeOverHairOpacityLabel,
+                        vm.V2ContactShadowLabel,
+                        vm.V2ContactShadowStrengthLabel,
+                        vm.V2PcsmLabel,
+                        vm.V2SceneCsmLabel,
+                        vm.V2SphereNormalFaceLabel,
+                        vm.V2SmoothNormalOutlineLabel,
+                        vm.V2CharacterMipmapsLabel,
+                        vm.ModernV2MsaaHint
+                    })
+                    {
+                        Assert.False(string.IsNullOrWhiteSpace(text));
+                        Assert.DoesNotContain("Mda.Text.", text);
+                    }
+
+                    foreach (string topic in new[]
+                    {
+                        "pipeline.mode",
+                        "v2.toneMapping",
+                        "help.v2.exposureEv",
+                        "help.v2.lightingFeedback",
+                        "help.v2.hairOnFace",
+                        "help.v2.eyeOverHair",
+                        "help.v2.contactShadow"
+                    })
+                    {
+                        vm.SelectHelpTopic(topic);
+                        Assert.False(string.IsNullOrWhiteSpace(vm.ActiveHelpTitle));
+                        Assert.False(string.IsNullOrWhiteSpace(vm.ActiveHelpBody));
+                        Assert.DoesNotContain("Mda.Text.", vm.ActiveHelpTitle);
+                        Assert.DoesNotContain("Mda.Text.", vm.ActiveHelpBody);
+                    }
+                }
+            }
+            finally { EditorLocalization.SetLanguage(langBefore); }
+        }
+        finally
+        {
+            dialog.Close();
+            Dispatcher.UIThread.RunJobs();
+        }
         return true;
     }, Token).WaitAsync(TimeSpan.FromSeconds(15), Token);
 }

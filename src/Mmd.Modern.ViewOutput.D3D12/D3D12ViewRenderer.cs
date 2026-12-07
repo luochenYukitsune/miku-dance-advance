@@ -2,6 +2,7 @@ using Mmd.Modern.Application;
 using Mmd.Modern.Core;
 using Mmd.Modern.Plugins.Contracts;
 using Mmd.Modern.Rendering.D3D12;
+using Mmd.Modern.Rendering.D3D12.ModernV2;
 
 namespace Mmd.Modern.ViewOutput.D3D12;
 
@@ -42,6 +43,8 @@ public sealed class D3D12ViewRenderer : IViewRenderer, IViewRenderingStylePrefli
     public D3D12ClusteredLightStatistics? ClusteredLightStatistics => session.ClusteredLightStatistics;
     public D3D12PathTracingStatistics? PathTracingStatistics => session.PathTracingStatistics;
     public D3D12GpuSkinningStatistics? GpuSkinningStatistics => session.GpuSkinningStatistics;
+    public ModernV2FrameStatistics? ModernV2Statistics => session.ModernV2Statistics;
+    public ModernV2CapabilityReport QueryModernV2Capabilities() => session.QueryModernV2Capabilities();
 
     public D3D12ViewRenderer(
         ViewRenderRequest request,
@@ -178,6 +181,7 @@ public sealed class D3D12ViewRenderer : IViewRenderer, IViewRenderingStylePrefli
             }
             try
             {
+                D3D12V2StylePluginAdapter.AttachToSession(session, style);
                 session.CaptureInto(pixels, scene, request.Width, request.Height, rayGiOptions: D3D12ViewQuality.Gi(quality, state),
                     upscaling: upscaling, temporalUpscaling: temporal,
                     surfaceStyles: style.SurfaceStyles, diffusion: D3D12ViewQuality.Diffusion(quality),

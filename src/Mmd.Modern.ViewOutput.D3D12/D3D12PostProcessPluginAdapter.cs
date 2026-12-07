@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Collections.ObjectModel;
 using Mmd.Modern.Application;
 using Mmd.Modern.Core;
@@ -71,20 +72,42 @@ public static class D3D12PostProcessPluginAdapter
         _ => throw new ArgumentOutOfRangeException(nameof(hookPoint), $"Unknown D3D12PostProcessHookPoint '{hookPoint}'."),
     };
 
+    private readonly record struct TemporalSdkDimensionKey(
+        D3D12TemporalUpscalingMode Mode,
+        int DisplayWidth,
+        int DisplayHeight,
+        int Quality,
+        string PrimaryPath,
+        string SecondaryPath);
+
+    private static readonly ConcurrentDictionary<TemporalSdkDimensionKey, (int InputWidth, int InputHeight)> TemporalSdkDimensionCache = new();
+
     internal static (int RenderWidth, int RenderHeight) ResolveRenderDimensions(
         OriginalFrameScene scene,
         int displayWidth,
         int displayHeight,
         D3D12SpatialUpscalingOptions? spatial,
-        D3D12TemporalUpscalingOptions? temporal)
+        D3D12TemporalUpscalingOptions? temporal,
+        Func<int, int, D3D12TemporalUpscalingOptions, (int InputWidth, int InputHeight)?>? sdkInputDimensionsResolver = null)
     {
         spatial ??= D3D12SpatialUpscalingOptions.Off;
         temporal ??= D3D12TemporalUpscalingOptions.Off;
         if (temporal.Mode != D3D12TemporalUpscalingMode.Off)
         {
-            var tDim = temporal.Mode is D3D12TemporalUpscalingMode.XeSs or D3D12TemporalUpscalingMode.Dlss
-                ? new D3D12SpatialUpscalingDimensions(displayWidth, displayHeight, displayWidth, displayHeight)
-                : temporal.GetDimensions(displayWidth, displayHeight);
+            if (temporal.Mode is D3D12TemporalUpscalingMode.XeSs or D3D12TemporalUpscalingMode.Dlss)
+            {
+                var queried = sdkInputDimensionsResolver is not null
+                    ? sdkInputDimensionsResolver(displayWidth, displayHeight, temporal)
+                    : QueryTemporalSdkInputDimensions(displayWidth, displayHeight, temporal);
+                if (queried is { } q
+                    && q.InputWidth >= 1 && q.InputWidth <= displayWidth
+                    && q.InputHeight >= 1 && q.InputHeight <= displayHeight)
+                {
+                    return (q.InputWidth, q.InputHeight);
+                }
+                return (displayWidth, displayHeight);
+            }
+            var tDim = temporal.GetDimensions(displayWidth, displayHeight);
             return (tDim.RenderWidth, tDim.RenderHeight);
         }
         var sDim = spatial.GetDimensions(displayWidth, displayHeight);
@@ -100,6 +123,91 @@ public static class D3D12PostProcessPluginAdapter
             }
         }
         return (sDim.RenderWidth, sDim.RenderHeight);
+    }
+
+    private static (int InputWidth, int InputHeight)? QueryTemporalSdkInputDimensions(
+        int displayWidth,
+        int displayHeight,
+        D3D12TemporalUpscalingOptions temporal)
+    {
+        if (displayWidth is < 1 or > 4096 || displayHeight is < 1 or > 4096)
+            return null;
+
+        if (temporal.Mode == D3D12TemporalUpscalingMode.XeSs)
+        {
+            string? loaderPath = temporal.LoaderPath ?? Environment.GetEnvironmentVariable("MMD_XESS_RUNTIME_PATH");
+            if (string.IsNullOrWhiteSpace(loaderPath) || !Path.IsPathFullyQualified(loaderPath) || !File.Exists(loaderPath))
+                return null;
+            var key = new TemporalSdkDimensionKey(
+                D3D12TemporalUpscalingMode.XeSs,
+                displayWidth,
+                displayHeight,
+                (int)temporal.XeSsQuality,
+                Path.GetFullPath(loaderPath),
+                "");
+            if (TemporalSdkDimensionCache.TryGetValue(key, out var cached))
+                return cached;
+            try
+            {
+                using var session = new D3D12FrameSession();
+                var query = session.QueryXeSsCapabilities(displayWidth, displayHeight, temporal);
+                if (query.Initialized && query.InputWidth >= 1 && query.InputHeight >= 1
+                    && query.InputWidth <= displayWidth && query.InputHeight <= displayHeight)
+                {
+                    var result = (query.InputWidth, query.InputHeight);
+                    if (TemporalSdkDimensionCache.Count >= 256)
+                        TemporalSdkDimensionCache.Clear();
+                    TemporalSdkDimensionCache[key] = result;
+                    return result;
+                }
+            }
+            catch (Exception error) when (error is InvalidOperationException or ArgumentException or FileNotFoundException or DllNotFoundException or PlatformNotSupportedException)
+            {
+                return null;
+            }
+            return null;
+        }
+
+        if (temporal.Mode == D3D12TemporalUpscalingMode.Dlss)
+        {
+            string? bridgePath = temporal.LoaderPath ?? Environment.GetEnvironmentVariable("MMD_DLSS_BRIDGE_PATH");
+            string? sdkDir = temporal.DlssSdkDirectory ?? Environment.GetEnvironmentVariable("MMD_DLSS_SDK_DIRECTORY");
+            if (string.IsNullOrWhiteSpace(bridgePath) || string.IsNullOrWhiteSpace(sdkDir)
+                || !Path.IsPathFullyQualified(bridgePath) || !Path.IsPathFullyQualified(sdkDir)
+                || !File.Exists(bridgePath) || !Directory.Exists(sdkDir)
+                || !File.Exists(Path.Combine(sdkDir, "nvngx_dlss.dll")))
+                return null;
+            var key = new TemporalSdkDimensionKey(
+                D3D12TemporalUpscalingMode.Dlss,
+                displayWidth,
+                displayHeight,
+                (int)temporal.DlssQuality,
+                Path.GetFullPath(bridgePath),
+                Path.GetFullPath(sdkDir));
+            if (TemporalSdkDimensionCache.TryGetValue(key, out var cached))
+                return cached;
+            try
+            {
+                using var session = new D3D12FrameSession();
+                var query = session.QueryDlssCapabilities(displayWidth, displayHeight, temporal);
+                if (query.Initialized && query.InputWidth >= 1 && query.InputHeight >= 1
+                    && query.InputWidth <= displayWidth && query.InputHeight <= displayHeight)
+                {
+                    var result = (query.InputWidth, query.InputHeight);
+                    if (TemporalSdkDimensionCache.Count >= 256)
+                        TemporalSdkDimensionCache.Clear();
+                    TemporalSdkDimensionCache[key] = result;
+                    return result;
+                }
+            }
+            catch (Exception error) when (error is InvalidOperationException or ArgumentException or FileNotFoundException or DllNotFoundException or PlatformNotSupportedException)
+            {
+                return null;
+            }
+            return null;
+        }
+
+        return null;
     }
 
     public static D3D12PostProcessStackDescriptor? BuildStack(

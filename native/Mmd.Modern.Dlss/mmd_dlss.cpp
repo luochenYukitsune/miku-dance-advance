@@ -96,15 +96,21 @@ API unsigned mmd_dlss_open(ID3D12Device* device, const wchar_t* sdkDirectory, co
     *output = context;
     return NVSDK_NGX_Result_Success;
 }
-API unsigned mmd_dlss_create(Context* context, ID3D12GraphicsCommandList* commands, unsigned outputWidth, unsigned outputHeight, int quality) {
+static unsigned CreateFeatureInternal(Context* context, ID3D12GraphicsCommandList* commands, unsigned outputWidth, unsigned outputHeight, int quality, unsigned isHdr) {
     Guard guard;
     if (!context || !commands || context->feature) return NVSDK_NGX_Result_FAIL_InvalidParameter;
     NVSDK_NGX_DLSS_Create_Params parameters = {};
     parameters.Feature.InWidth = context->width; parameters.Feature.InHeight = context->height;
     parameters.Feature.InTargetWidth = outputWidth; parameters.Feature.InTargetHeight = outputHeight;
     parameters.Feature.InPerfQualityValue = static_cast<NVSDK_NGX_PerfQuality_Value>(quality);
-    parameters.InFeatureCreateFlags = NVSDK_NGX_DLSS_Feature_Flags_MVLowRes;
+    parameters.InFeatureCreateFlags = NVSDK_NGX_DLSS_Feature_Flags_MVLowRes | (isHdr ? NVSDK_NGX_DLSS_Feature_Flags_IsHDR : 0);
     return NGX_D3D12_CREATE_DLSS_EXT(commands, 1, 1, &context->feature, context->parameters, &parameters);
+}
+API unsigned mmd_dlss_create(Context* context, ID3D12GraphicsCommandList* commands, unsigned outputWidth, unsigned outputHeight, int quality) {
+    return CreateFeatureInternal(context, commands, outputWidth, outputHeight, quality, 0);
+}
+API unsigned mmd_dlss_create_ex(Context* context, ID3D12GraphicsCommandList* commands, unsigned outputWidth, unsigned outputHeight, int quality, unsigned isHdr) {
+    return CreateFeatureInternal(context, commands, outputWidth, outputHeight, quality, isHdr);
 }
 API unsigned mmd_dlss_evaluate(Context* context, ID3D12GraphicsCommandList* commands, ID3D12Resource* color,
     ID3D12Resource* depth, ID3D12Resource* motion, ID3D12Resource* responsive, ID3D12Resource* output,

@@ -148,7 +148,11 @@ public sealed record EditorPreferences
 
     /// <summary>Editor-only first-run preset. Backend goldens, project settings and exports retain their own defaults.</summary>
     public static ViewQualityOptions DefaultPreviewQuality { get; } = new(
-        Antialiasing: FrameAntialiasing.Smaa1X, SmaaQuality: SmaaQuality.High, SpatialSamples: 1);
+        Antialiasing: FrameAntialiasing.Smaa1X, SmaaQuality: SmaaQuality.High, SpatialSamples: 1,
+        PipelineMode: RenderPipelineMode.ModernV2)
+    {
+        ModernV2 = ViewModernV2Options.Default
+    };
 
     public static ViewQualityOptions LoadPreviewQuality(string? path = null)
     {

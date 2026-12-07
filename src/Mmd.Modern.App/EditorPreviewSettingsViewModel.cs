@@ -31,7 +31,15 @@ public sealed partial class EditorPreviewSettingsViewModel : INotifyPropertyChan
     [
         RenderPipelineMode.Forward,
         RenderPipelineMode.ClusteredForward,
-        RenderPipelineMode.PathTracing
+        RenderPipelineMode.PathTracing,
+        RenderPipelineMode.ModernV2
+    ];
+    private static readonly ModernV2ToneMappingMode[] ToneMappingValues =
+    [
+        ModernV2ToneMappingMode.GtUchimura,
+        ModernV2ToneMappingMode.PbrNeutral,
+        ModernV2ToneMappingMode.AgX,
+        ModernV2ToneMappingMode.None
     ];
     private static readonly PathTracingShadingMode[] PtShadingModeValues =
     [
@@ -56,15 +64,17 @@ public sealed partial class EditorPreviewSettingsViewModel : INotifyPropertyChan
     private int giIndex, antialiasingIndex, smaaIndex, spatialIndex, upscalingIndex, fsr1QualityIndex, surfaceOrderIndex;
     private int temporalIndex, temporalQualityIndex, giCompositionIndex, giDenoiserIndex, giToonResponseIndex;
     private int shadowResolutionIndex, shadowFilterIndex, anisotropicFilteringIndex, ssaoSampleCountIndex;
-    private int pipelineModeIndex, ptShadingModeIndex, ptDenoiserIndex;
+    private int pipelineModeIndex, ptShadingModeIndex, ptDenoiserIndex, v2ToneMappingIndex;
     private decimal? giStrength, giSamples, giOcclusionStrength, giOcclusionRadius, giMaxRayDistance, giDirectScale, giRayEpsilon, giSeed;
     private decimal? diffusionStrength, diffusionExtent, rcasSharpness, standaloneRcasSharpness, renderScale, previewOutlineWidthScale;
     private decimal? shadowSoftness, ssaoStrength, ssaoRadius;
     private decimal? ptSamplesPerFrame, ptMaxBounces, ptMaxAccumulatedFrames, ptInteractiveSamplesPerFrame, ptFireflyClamp;
+    private decimal? v2ExposureEv, v2LightingFeedbackStrength, v2HairOnFaceShadowStrength, v2EyeOverHairOpacity, v2ContactShadowStrength;
     private bool previewGiAcceleration, diffusionEnabled, rcasEnabled, standaloneRcasEnabled, useEnvironmentMipmaps, adaptiveVramSampling, previewOutlineEnabled;
     private bool ssaoEnabled, ptProgressiveAccumulation, ptUseHardwareRayTracing;
+    private bool v2HairOnFaceShadow, v2EyeOverHairStencil, v2ContactShadow, v2PerCharacterShadow, v2SceneCsm, v2SphereNormalFace, v2SmoothNormalOutline, v2CharacterMipmaps;
     private bool refreshingLocalization, suppressCustomPresetLoad, pendingUltraGiFallback;
-    private bool hasExplicitShadow, hasExplicitShadowFilter, hasExplicitShadowSoftness, hasExplicitAnisotropicFiltering, hasExplicitSharpening, hasExplicitSsao, hasExplicitPathTracing;
+    private bool hasExplicitShadow, hasExplicitShadowFilter, hasExplicitShadowSoftness, hasExplicitAnisotropicFiltering, hasExplicitSharpening, hasExplicitSsao, hasExplicitPathTracing, hasExplicitModernV2;
     private ViewTemporalUpscalingOptions loadedTemporalBaseline = ViewTemporalUpscalingOptions.Off;
     private bool isProbingCapabilities, canRefreshCapabilities;
     private Exception? validationError;
@@ -123,6 +133,7 @@ public sealed partial class EditorPreviewSettingsViewModel : INotifyPropertyChan
             hasExplicitSharpening = options.Sharpening is not null;
             hasExplicitSsao = options.ScreenSpaceAo is not null;
             hasExplicitPathTracing = options.PathTracing is not null;
+            hasExplicitModernV2 = options.ModernV2 is not null;
 
             giValues = BuildGiValues(capabilities, appliedOptions.EffectiveGi.Mode, effectiveGi.Mode);
             giIndex = Array.IndexOf(giValues, effectiveGi.Mode);
@@ -173,6 +184,22 @@ public sealed partial class EditorPreviewSettingsViewModel : INotifyPropertyChan
             ptFireflyClamp = (decimal)pt.FireflyClamp;
             ptDenoiserIndex = (int)pt.Denoiser;
             ptUseHardwareRayTracing = pt.UseHardwareRayTracing;
+
+            var v2 = options.EffectiveModernV2;
+            v2ToneMappingIndex = Math.Max(0, Array.IndexOf(ToneMappingValues, v2.ToneMapping));
+            v2ExposureEv = (decimal)v2.ExposureEv;
+            v2LightingFeedbackStrength = (decimal)v2.LightingFeedbackStrength;
+            v2HairOnFaceShadow = v2.HairOnFaceShadow;
+            v2HairOnFaceShadowStrength = (decimal)v2.HairOnFaceShadowStrength;
+            v2EyeOverHairStencil = v2.EyeOverHairStencil;
+            v2EyeOverHairOpacity = (decimal)v2.EyeOverHairOpacity;
+            v2ContactShadow = v2.ContactShadow;
+            v2ContactShadowStrength = (decimal)v2.ContactShadowStrength;
+            v2PerCharacterShadow = v2.PerCharacterShadow;
+            v2SceneCsm = v2.SceneCsm;
+            v2SphereNormalFace = v2.SphereNormalFace;
+            v2SmoothNormalOutline = v2.SmoothNormalOutline;
+            v2CharacterMipmaps = v2.CharacterMipmaps;
 
             giStrength = (decimal)effectiveGi.Strength;
             giSamples = effectiveGi.SamplesPerPixel;
@@ -496,6 +523,44 @@ public sealed partial class EditorPreviewSettingsViewModel : INotifyPropertyChan
                 };
             }
 
+            bool isModernV2 = CurrentPipelineMode == RenderPipelineMode.ModernV2;
+            var modernV2Options = baseline.EffectiveModernV2;
+            if (isModernV2 || hasExplicitModernV2)
+            {
+                float expEv = validateCompatibility && isModernV2
+                    ? FloatNumber(V2ExposureEv, -8m, 8m, "Mda.Text.Preview.V2ExposureEvLabel", modernV2Options.ExposureEv)
+                    : Math.Clamp((float)(v2ExposureEv ?? (decimal)modernV2Options.ExposureEv), -8f, 8f);
+                float fbStrength = validateCompatibility && isModernV2
+                    ? FloatNumber(V2LightingFeedbackStrength, 0m, 2m, "Mda.Text.Preview.V2LightingFeedbackLabel", modernV2Options.LightingFeedbackStrength)
+                    : Math.Clamp((float)(v2LightingFeedbackStrength ?? (decimal)modernV2Options.LightingFeedbackStrength), 0f, 2f);
+                float hairStrength = V2HairOnFaceShadow && validateCompatibility && isModernV2
+                    ? FloatNumber(V2HairOnFaceShadowStrength, 0m, 1m, "Mda.Text.Preview.V2HairOnFaceStrengthLabel", modernV2Options.HairOnFaceShadowStrength)
+                    : Math.Clamp((float)(v2HairOnFaceShadowStrength ?? (decimal)modernV2Options.HairOnFaceShadowStrength), 0f, 1f);
+                float eyeOpacity = V2EyeOverHairStencil && validateCompatibility && isModernV2
+                    ? FloatNumber(V2EyeOverHairOpacity, 0m, 1m, "Mda.Text.Preview.V2EyeOverHairOpacityLabel", modernV2Options.EyeOverHairOpacity)
+                    : Math.Clamp((float)(v2EyeOverHairOpacity ?? (decimal)modernV2Options.EyeOverHairOpacity), 0f, 1f);
+                float contactStrength = V2ContactShadow && validateCompatibility && isModernV2
+                    ? FloatNumber(V2ContactShadowStrength, 0m, 1m, "Mda.Text.Preview.V2ContactShadowStrengthLabel", modernV2Options.ContactShadowStrength)
+                    : Math.Clamp((float)(v2ContactShadowStrength ?? (decimal)modernV2Options.ContactShadowStrength), 0f, 1f);
+                modernV2Options = modernV2Options with
+                {
+                    ToneMapping = CurrentV2ToneMapping,
+                    ExposureEv = expEv,
+                    LightingFeedbackStrength = fbStrength,
+                    HairOnFaceShadow = V2HairOnFaceShadow,
+                    HairOnFaceShadowStrength = hairStrength,
+                    EyeOverHairStencil = V2EyeOverHairStencil,
+                    EyeOverHairOpacity = eyeOpacity,
+                    ContactShadow = V2ContactShadow,
+                    ContactShadowStrength = contactStrength,
+                    PerCharacterShadow = V2PerCharacterShadow,
+                    SceneCsm = V2SceneCsm,
+                    SphereNormalFace = V2SphereNormalFace,
+                    SmoothNormalOutline = V2SmoothNormalOutline,
+                    CharacterMipmaps = V2CharacterMipmaps
+                };
+            }
+
             float resolvedRenderScale = validateCompatibility && !pathTracing
                 ? FloatNumber(RenderScale, 0.5m, 1.5m, "Mda.Text.Preview.RenderScaleLabel", baseline.RenderScale)
                 : pathTracing ? 1f : (float)(renderScale ?? (decimal)baseline.RenderScale);
@@ -527,6 +592,9 @@ public sealed partial class EditorPreviewSettingsViewModel : INotifyPropertyChan
                 PathTracing = (hasExplicitPathTracing || pathTracing) && pathTracingOptions != baseline.EffectivePathTracing
                     ? pathTracingOptions
                     : (pathTracing && baseline.PathTracing is null ? pathTracingOptions : baseline.PathTracing),
+                ModernV2 = (hasExplicitModernV2 || isModernV2) && modernV2Options != baseline.EffectiveModernV2
+                    ? modernV2Options
+                    : (isModernV2 && baseline.ModernV2 is null ? modernV2Options : baseline.ModernV2),
                 Diffusion = diffusion == baseline.EffectiveDiffusion ? baseline.Diffusion : diffusion,
                 Sharpening = (hasExplicitSharpening || sharpening != baseline.EffectiveSharpening) ? sharpening : baseline.Sharpening,
                 AnisotropicFiltering = (hasExplicitAnisotropicFiltering || CurrentAnisotropicFiltering != baseline.EffectiveAnisotropicFiltering)

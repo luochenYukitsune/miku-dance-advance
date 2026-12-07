@@ -251,7 +251,11 @@ public sealed record StyleShaderModule(
     StyleGeometryRequirements GeometryRequirements = StyleGeometryRequirements.None,
     IReadOnlyDictionary<string, string>? Defines = null,
     string? CacheKeySuffix = null,
-    bool DisableStylizedSphereMaps = false);
+    bool DisableStylizedSphereMaps = false)
+{
+    /// <summary>Shader ABI version targeted by this module. Defaults to <see cref="StyleShaderAbiVersion.V1"/> for legacy plugins.</summary>
+    public StyleShaderAbiVersion AbiVersion { get; init; } = StyleShaderAbiVersion.V1;
+}
 
 /// <summary>
 /// Builds a little-endian byte payload obeying HLSL <c>cbuffer</c> 16-byte register packing rules
@@ -670,10 +674,35 @@ public abstract class RenderingStyleDefinitionBase : IRenderingStyleDefinition
             [StyleMaterialRole.Hair] = new()
         }.AsReadOnly();
 
-    private static readonly string[] BrowKeywords = ["brow", "眉", "まゆ", "マユ"];
-    private static readonly string[] EyeKeywords = ["eye", "iris", "pupil", "sclera", "cornea", "瞳", "白目", "黒目", "目玉", "眼球", "眼", "まつげ", "まつ毛", "マツゲ", "まつ", "ハイライト", "lash", "睫毛", "睫", "白眼", "黑眼", "目"];
-    private static readonly string[] HairKeywords = ["hair", "ahoge", "ponytail", "twintail", "bangs", "fringe", "髪", "髪の毛", "かみのけ", "ヘア", "アホ毛", "あほ毛", "前髪", "後髪", "後ろ髪", "頭髪", "もみあげ", "ツインテ", "ポニテ", "髪型", "髮", "头发", "前发", "后发", "发丝", "刘海", "劉海", "马尾", "馬尾"];
-    private static readonly string[] FaceKeywords = ["face", "顔", "顏", "颜", "かお", "カオ", "フェイス", "脸", "臉", "面部", "脸部", "臉部", "mouth", "tongue", "teeth", "tooth", "lip", "lips", "口", "くち", "マウス", "唇", "舌", "歯", "齿", "齒", "牙", "嘴", "cheek", "blush", "頬", "ほほ", "ほっぺ", "チーク", "照れ", "赤み", "腮", "鼻", "表情", "biaoq"];
+    private static readonly string[] EyewearCjk = ["眼鏡", "メガネ", "めがね", "眼镜", "护目镜", "ゴーグル", "サングラス", "墨镜"];
+    private static readonly string[] EyewearTokens = ["eyeglass", "eyeglasses", "glasses", "sunglass", "sunglasses", "goggle", "goggles", "monocle", "spectacle", "spectacles", "megane"];
+    private static readonly string[] EyepatchCjk = ["眼帯", "眼罩", "目隠し"];
+    private static readonly string[] EyepatchTokens = ["eyepatch"];
+    private static readonly string[] NonEyeCjkCompounds = ["網目", "編み目", "縫い目", "結び目", "木目", "格子目", "番目", "枚目", "節目", "切れ目", "境目", "折り目", "隙間", "目印", "目盛", "項目", "品目"];
+    private static readonly string[] NonMouthCjkCompounds = ["袖口", "襟口", "裾口", "ポケット口", "入口", "出口", "開口", "口金", "口径", "蛇口", "窓口"];
+    private static readonly string[] HairAccessoryCjk = ["髪飾り", "髪飾", "髪留め", "髪留", "髪ゴム", "ヘアピン", "ヘアクリップ", "ヘアバンド", "ヘアアクセ", "ヘアゴム", "ヘアリボン", "カチューシャ", "发饰", "发夹", "发卡", "发带", "发圈", "发绳", "发簪", "头饰", "髮飾", "髮夾", "髮帶", "髮圈", "髮簪"];
+    private static readonly string[] HairAccessoryTokens = ["hairpin", "hairclip", "hairband", "hairtie", "hairring", "hairribbon", "hairornament", "hairacc", "hairaccessory", "hairbow", "hairgem", "hairbead", "headband", "barrette", "scrunchie", "tiara", "crown"];
+    private static readonly string[] BrowTokens = ["eyebrow", "eyebrows", "brow", "brows", "mayu"];
+    private static readonly string[] BrowCjk = ["眉毛", "眉", "まゆ", "マユ"];
+    private static readonly string[] LashTokens = ["eyelash", "eyelashes", "lash", "lashes", "eyeline", "eyeliner", "matsuge"];
+    private static readonly string[] LashCjk = ["まつげ", "まつ毛", "マツゲ", "睫毛", "睫", "アイライン", "眼线", "眼線"];
+    private static readonly string[] EyeTokens = ["eye", "eyes", "iris", "pupil", "sclera", "cornea", "eyeball", "eyewhite", "hitomi"];
+    private static readonly string[] EyeCjk = ["瞳孔", "瞳", "白目", "黒目", "黑目", "目玉", "眼球", "眼白", "白眼", "黑眼", "黒眼", "眼睛", "左目", "右目", "両目", "左眼", "右眼", "双眼"];
+    private static readonly string[] EyeHighlightCjk = ["ハイライト"];
+    private static readonly string[] HairTokens = ["hair", "ahoge", "ponytail", "twintail", "bangs", "bang", "fringe", "braid", "braids", "sidetail", "backhair", "fronthair", "sidehair", "kami"];
+    private static readonly string[] HairCjk = ["髪の毛", "かみのけ", "前髪", "後髪", "後ろ髪", "横髪", "頭髪", "髪型", "髪", "アホ毛", "あほ毛", "もみあげ", "ツインテ", "ポニテ", "ヘア", "头发", "頭髮", "前发", "后发", "发丝", "髮絲", "刘海", "劉海", "马尾", "馬尾", "鬓角", "長髪", "短髪", "髮"];
+    private static readonly string[] FaceTokens = ["face", "head", "mouth", "tongue", "teeth", "tooth", "lip", "lips", "cheek", "cheeks", "blush", "nose", "ear", "ears", "chin", "jaw", "biaoq", "kao"];
+    private static readonly string[] FaceCjk = ["顔", "顏", "颜", "かお", "カオ", "フェイス", "脸部", "臉部", "面部", "脸", "臉", "口内", "口中", "くち", "マウス", "唇", "舌", "歯", "齿", "齒", "牙", "嘴", "頬", "ほほ", "ほっぺ", "チーク", "照れ", "赤み", "腮", "鼻", "表情"];
+    private static readonly string[] TranslucentTokens = ["glass", "lens", "lenses", "crystal", "gem", "hairgem", "water", "ice", "veil", "sheer", "translucent", "transparent", "alpha", "lace", "organza", "tulle", "chiffon", "aura", "glow", "effect", "fx", "tear", "tears"];
+    private static readonly string[] TranslucentCjk = ["半透明", "透明", "ガラス", "レンズ", "水晶", "宝石", "薄纱", "薄紗", "纱", "紗", "レース", "オーガンジー", "玻璃", "镜片", "鏡片", "泪", "涙", "水"];
+    private static readonly string[] MetalTokens = ["metal", "metallic", "steel", "iron", "gold", "golden", "silver", "bronze", "brass", "chrome", "copper", "titanium", "alloy", "armor", "armour", "chain", "buckle", "zipper", "button", "bell", "ring", "sword", "blade", "weapon", "jewelry", "jewel", "frame", "pin", "clip", "clasp", "stud", "rivet", "brooch", "earring", "necklace", "bracelet", "hairpin", "hairclip", "hairring", "barrette", "tiara", "crown"];
+    private static readonly string[] MetalCjk = ["金属", "金屬", "金具", "メタル", "合金", "メッキ", "鉄", "铁", "鋼", "钢", "真鍮", "鎧", "铠甲", "甲冑", "盔甲", "鎖", "锁链", "チェーン", "バックル", "ジッパー", "ファスナー", "フレーム", "金属饰", "金属件", "纽扣", "扣子", "铃铛", "鈴", "ヘアピン", "ヘアクリップ", "发夹", "发卡", "发簪", "髮夾", "髮簪"];
+    private static readonly string[] SkinTokens = ["skin", "flesh", "neck", "arm", "arms", "hand", "hands", "finger", "fingers", "leg", "legs", "thigh", "thighs", "foot", "feet", "shoulder", "chest", "torso", "belly", "waist", "hada"];
+    private static readonly string[] SkinCjk = ["素肌", "肌", "皮膚", "皮肤", "肌肤", "肌膚", "肉体", "首", "腕", "太もも", "躯干"];
+    private static readonly string[] ClothTokens = ["cloth", "clothes", "clothing", "fabric", "dress", "skirt", "shirt", "blouse", "coat", "jacket", "hoodie", "sweater", "vest", "pants", "trousers", "shorts", "jeans", "sock", "socks", "stocking", "stockings", "tights", "fishnet", "ribbon", "bow", "tie", "necktie", "scarf", "cape", "cloak", "glove", "gloves", "sleeve", "sleeves", "collar", "hat", "cap", "beret", "shoe", "shoes", "boot", "boots", "heel", "heels", "uniform", "sailor", "kimono", "frill", "belt", "strap", "leather", "fur", "band", "ornament", "acc", "accessory", "hairband", "hairtie", "hairribbon", "hairbow", "headband", "scrunchie"];
+    private static readonly string[] ClothCjk = ["衣服", "服装", "服裝", "衣装", "服", "布料", "布", "生地", "ドレス", "スカート", "シャツ", "ブラウス", "コート", "ジャケット", "パンツ", "靴下", "ソックス", "タイツ", "ストッキング", "ニーソ", "リボン", "ネクタイ", "マフラー", "マント", "手袋", "袖", "襟", "帽子", "靴", "ブーツ", "制服", "着物", "フリル", "ベルト", "革", "裙子", "裙", "衬衫", "外套", "裤子", "裤", "袜子", "袜", "丝袜", "絲襪", "丝带", "絲帶", "领带", "围巾", "披风", "手套", "帽", "鞋", "皮带", "皮革", "網目", "編み目", "縫い目", "ヘアバンド", "ヘアリボン", "ヘアゴム", "カチューシャ", "发带", "发圈", "发绳", "髮帶", "髮圈"];
+    private static readonly string[] StageTokens = ["stage", "floor", "ground", "wall", "walls", "ceiling", "roof", "building", "room", "sky", "skydome", "terrain", "grass", "tree", "trees", "road", "street", "bridge", "pillar", "column", "stair", "stairs", "table", "chair", "bed", "sofa", "window", "door", "curtain", "lamp", "prop", "background", "bg", "env", "environment", "scene"];
+    private static readonly string[] StageCjk = ["ステージ", "床", "地面", "壁", "天井", "建物", "部屋", "スカイドーム", "舞台", "地板", "墙壁", "墙", "天花板", "建筑", "房间", "场景", "背景", "天空"];
 
     public abstract string StyleId { get; }
     public abstract LocalizedText DisplayName { get; }
@@ -737,23 +766,143 @@ public abstract class RenderingStyleDefinitionBase : IRenderingStyleDefinition
         return GuessMaterialRole(context.MaterialName);
     }
 
-    /// <summary>Guesses a material role from JP/CN/EN material names, falling back to <see cref="StyleMaterialRole.Body"/>.</summary>
+    /// <summary>Guesses a legacy 4-role <see cref="StyleMaterialRole"/> from JP/CN/EN material names
+    /// using the unified token/compound-aware classifier (avoiding "eyeglass"/"hair_metal"/"網目" false positives).</summary>
     public static StyleMaterialRole GuessMaterialRole(string? materialName)
+        => GuessV2SemanticRole(materialName) switch
+        {
+            StyleV2SemanticRole.Face or StyleV2SemanticRole.Eyebrow => StyleMaterialRole.Face,
+            StyleV2SemanticRole.Eye or StyleV2SemanticRole.Eyelash => StyleMaterialRole.Eye,
+            StyleV2SemanticRole.Hair => StyleMaterialRole.Hair,
+            _ => StyleMaterialRole.Body,
+        };
+
+    /// <summary>Guesses an expanded <see cref="StyleV2SemanticRole"/> from JP/CN/EN material names and optional hints.</summary>
+    public static StyleV2SemanticRole GuessV2SemanticRole(
+        string? materialName,
+        bool isStageOrEnvironment = false,
+        float diffuseAlpha = 1f,
+        bool isTransparent = false)
     {
+        if (isStageOrEnvironment)
+            return StyleV2SemanticRole.Stage;
+
+        bool alphaTranslucent = isTransparent || (float.IsFinite(diffuseAlpha) && diffuseAlpha < 0.98f);
         if (string.IsNullOrWhiteSpace(materialName))
-            return StyleMaterialRole.Body;
+            return alphaTranslucent ? StyleV2SemanticRole.Translucent : StyleV2SemanticRole.Body;
 
-        // Check brow before eye so "eyebrow" maps to Face instead of Eye.
-        if (ContainsAnyKeyword(materialName, BrowKeywords))
-            return StyleMaterialRole.Face;
-        if (ContainsAnyKeyword(materialName, EyeKeywords))
-            return StyleMaterialRole.Eye;
-        if (ContainsAnyKeyword(materialName, HairKeywords))
-            return StyleMaterialRole.Hair;
-        if (ContainsAnyKeyword(materialName, FaceKeywords))
-            return StyleMaterialRole.Face;
+        var tokens = TokenizeAsciiWords(materialName);
+        string scrubbed = StripExcludedCompounds(materialName);
 
-        return StyleMaterialRole.Body;
+        if (HasAnyToken(tokens, EyewearTokens) || ContainsAnyKeyword(materialName, EyewearCjk)
+            || (HasAnyToken(tokens, ["eye", "eyes"]) && HasAnyToken(tokens, ["glass", "glasses", "lens", "lenses", "frame"])))
+        {
+            if (alphaTranslucent || HasAnyToken(tokens, ["lens", "lenses", "glass"]) || ContainsAnyKeyword(materialName, ["レンズ", "镜片", "鏡片", "ガラス", "玻璃"]))
+                return StyleV2SemanticRole.Translucent;
+            if (HasAnyToken(tokens, MetalTokens) || ContainsAnyKeyword(materialName, MetalCjk))
+                return StyleV2SemanticRole.Metal;
+            return StyleV2SemanticRole.Body;
+        }
+        if (HasAnyToken(tokens, EyepatchTokens) || ContainsAnyKeyword(materialName, EyepatchCjk)
+            || (HasAnyToken(tokens, ["eye"]) && HasAnyToken(tokens, ["patch"])))
+            return StyleV2SemanticRole.Cloth;
+
+        bool hasHair = HasAnyToken(tokens, HairTokens) || ContainsAnyKeyword(materialName, HairCjk);
+        bool isHairAccessory = HasAnyToken(tokens, HairAccessoryTokens) || ContainsAnyKeyword(materialName, HairAccessoryCjk)
+            || (hasHair && (HasAnyToken(tokens, MetalTokens) || ContainsAnyKeyword(materialName, MetalCjk)
+                || HasAnyToken(tokens, ["ribbon", "bow", "band", "tie", "ornament", "acc", "accessory", "flower", "bead", "gem", "crystal", "lace", "hat", "cap"])
+                || ContainsAnyKeyword(materialName, ["リボン", "飾", "饰", "花", "宝石", "丝带", "絲帶"])));
+        if (isHairAccessory)
+        {
+            if (HasAnyToken(tokens, MetalTokens) || ContainsAnyKeyword(materialName, MetalCjk))
+                return StyleV2SemanticRole.Metal;
+            if (alphaTranslucent || HasAnyToken(tokens, TranslucentTokens) || ContainsAnyKeyword(materialName, TranslucentCjk))
+                return StyleV2SemanticRole.Translucent;
+            if (HasAnyToken(tokens, ClothTokens) || ContainsAnyKeyword(materialName, ClothCjk))
+                return StyleV2SemanticRole.Cloth;
+            return StyleV2SemanticRole.Body;
+        }
+
+        if (HasAnyToken(tokens, BrowTokens) || ContainsAnyKeyword(materialName, BrowCjk))
+            return StyleV2SemanticRole.Eyebrow;
+        if (HasAnyToken(tokens, LashTokens) || ContainsAnyKeyword(materialName, LashCjk))
+            return StyleV2SemanticRole.Eyelash;
+        if (!hasHair && (HasAnyToken(tokens, EyeTokens) || ContainsAnyKeyword(scrubbed, EyeCjk)
+            || ContainsAnyKeyword(materialName, EyeHighlightCjk) || scrubbed.Contains('目') || scrubbed.Contains('眼')))
+            return StyleV2SemanticRole.Eye;
+        if (hasHair)
+            return StyleV2SemanticRole.Hair;
+        if (HasAnyToken(tokens, FaceTokens) || ContainsAnyKeyword(scrubbed, FaceCjk) || scrubbed.Contains('口'))
+            return StyleV2SemanticRole.Face;
+        if (HasAnyToken(tokens, TranslucentTokens) || ContainsAnyKeyword(materialName, TranslucentCjk))
+            return StyleV2SemanticRole.Translucent;
+        if (HasAnyToken(tokens, MetalTokens) || ContainsAnyKeyword(materialName, MetalCjk))
+            return StyleV2SemanticRole.Metal;
+        if (HasAnyToken(tokens, SkinTokens) || ContainsAnyKeyword(materialName, SkinCjk))
+            return StyleV2SemanticRole.Skin;
+        if (HasAnyToken(tokens, ClothTokens) || ContainsAnyKeyword(materialName, ClothCjk))
+            return StyleV2SemanticRole.Cloth;
+        if (HasAnyToken(tokens, StageTokens) || ContainsAnyKeyword(materialName, StageCjk))
+            return StyleV2SemanticRole.Stage;
+
+        return alphaTranslucent ? StyleV2SemanticRole.Translucent : StyleV2SemanticRole.Body;
+    }
+
+    private static string StripExcludedCompounds(string text)
+    {
+        string result = text;
+        foreach (string compound in NonEyeCjkCompounds)
+            if (result.Contains(compound, StringComparison.Ordinal))
+                result = result.Replace(compound, " ", StringComparison.Ordinal);
+        foreach (string compound in NonMouthCjkCompounds)
+            if (result.Contains(compound, StringComparison.Ordinal))
+                result = result.Replace(compound, " ", StringComparison.Ordinal);
+        return result;
+    }
+
+    private static List<string> TokenizeAsciiWords(string text)
+    {
+        var tokens = new List<string>();
+        int start = -1;
+        for (int i = 0; i < text.Length; i++)
+        {
+            char c = text[i];
+            bool isAsciiLetter = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z');
+            if (!isAsciiLetter)
+            {
+                if (start >= 0)
+                {
+                    tokens.Add(text.Substring(start, i - start).ToLowerInvariant());
+                    start = -1;
+                }
+                continue;
+            }
+            if (start < 0)
+                start = i;
+            else if (c >= 'A' && c <= 'Z')
+            {
+                char prev = text[i - 1];
+                bool prevLower = prev >= 'a' && prev <= 'z';
+                bool nextLower = i + 1 < text.Length && text[i + 1] >= 'a' && text[i + 1] <= 'z';
+                if (prevLower || (prev >= 'A' && prev <= 'Z' && nextLower))
+                {
+                    tokens.Add(text.Substring(start, i - start).ToLowerInvariant());
+                    start = i;
+                }
+            }
+        }
+        if (start >= 0)
+            tokens.Add(text.Substring(start).ToLowerInvariant());
+        return tokens;
+    }
+
+    private static bool HasAnyToken(List<string> tokens, string[] candidates)
+    {
+        for (int i = 0; i < tokens.Count; i++)
+            for (int j = 0; j < candidates.Length; j++)
+                if (string.Equals(tokens[i], candidates[j], StringComparison.Ordinal))
+                    return true;
+        return false;
     }
 
     private static bool ContainsAnyKeyword(string text, string[] keywords)

@@ -41,6 +41,13 @@ public sealed class D3D12FrameSession:IDisposable
     public D3D12NativeLightStatistics? NativeLightStatistics=>renderer.NativeLightStatistics;
     public D3D12ClusteredLightStatistics? ClusteredLightStatistics=>renderer.ClusteredLightStatistics;
     public D3D12PathTracingStatistics? PathTracingStatistics=>renderer.PathTracingStatistics;
+    public ModernV2.ModernV2FrameStatistics? ModernV2Statistics=>renderer.ModernV2Statistics;
+    public ModernV2.IModernV2PluginStyleProvider? ModernV2PluginStyles
+    {
+        get => renderer.ModernV2PluginStyles;
+        set => renderer.ModernV2PluginStyles = value;
+    }
+    public ModernV2.ModernV2CapabilityReport QueryModernV2Capabilities()=>renderer.QueryModernV2Capabilities();
     internal D3D12OriginalStyleRenderer OriginalRecorder=>renderer.OriginalRecorder;
     internal IReadOnlyList<string> LastDebugMessages=>renderer.LastDebugMessages;
     internal bool LastNativeTaaReset=>renderer.LastNativeTaaReset;

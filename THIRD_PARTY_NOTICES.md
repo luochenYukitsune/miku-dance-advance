@@ -231,3 +231,7 @@ Microsoft CP932 duplicate byte mappings from the Unicode mapping archive are emb
 `native/Mmd.Modern.D3D9.Compatibility` contains the project-authored C ABI, frozen-packet parsers, embedded ordinary-surface shader and session lifecycle. It links the fixed host in `compatibility/d3d9-mme-host`; that component's upstream MIT notice and ALTERED provenance remain applicable to its source. The bridge does not contain extracted original MMD/MMEffect resources. Component origins, source hashes and finite capabilities are recorded in its `UPSTREAM.json` and `manifest.json`.
 
 The native DLL imports D3DX9_43. Optional Classic staging accepts only the unchanged, hash-pinned Windows x64 files from Microsoft.DXSDK.D3DX 9.29.952.8, together with its full LICENSE.txt, NOTICE.md, README.md and package identity. These proprietary Microsoft redistributables are not relicensed under MIT or the project's license. The installer requires acceptance of those terms when Classic is selected. No runtime binary is committed in this source tree; successful staging alone does not establish product or installation acceptance.
+
+## Khronos PBR Neutral tone mapping specification (Apache-2.0)
+
+- Modern V2's `PbrNeutral` tone-mapping mode in `src/Mmd.Modern.Rendering.D3D12/Shaders/ModernV2/PostToneMap.hlsl` independently implements the published Khronos PBR Neutral mathematical curve specification (https://github.com/KhronosGroup/ToneMapping, Apache-2.0) in clean-room HLSL without copying upstream shader files.

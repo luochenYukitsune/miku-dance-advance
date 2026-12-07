@@ -17,11 +17,13 @@ public sealed class D3D12ViewStyleCatalog
 {
     private readonly IReadOnlyDictionary<string, IRenderingStyleDefinition> stylesById;
     private readonly IReadOnlyDictionary<string, D3D12PluginStyleRegistration> registrationsById;
+    private readonly IReadOnlyDictionary<string, D3D12V2CompiledStyleEntry> v2EntriesById;
 
     public static D3D12ViewStyleCatalog Empty { get; } = new(null);
 
     public IReadOnlyList<IRenderingStyleDefinition> Styles { get; }
     public IReadOnlyList<D3D12PluginStyleRegistration> Registrations { get; }
+    public bool HasV2Styles => v2EntriesById.Count > 0;
 
     public D3D12ViewStyleCatalog(IEnumerable<IRenderingStyleDefinition>? styles = null, string? displayLanguage = null)
     {
@@ -29,6 +31,7 @@ public sealed class D3D12ViewStyleCatalog
         var regList = new List<D3D12PluginStyleRegistration>();
         var styleMap = new Dictionary<string, IRenderingStyleDefinition>(StringComparer.Ordinal);
         var regMap = new Dictionary<string, D3D12PluginStyleRegistration>(StringComparer.Ordinal);
+        var v2Map = new Dictionary<string, D3D12V2CompiledStyleEntry>(StringComparer.Ordinal);
 
         if (styles is not null)
         {
@@ -40,6 +43,8 @@ public sealed class D3D12ViewStyleCatalog
                 if (!styleMap.TryAdd(style.StyleId, style))
                     throw new ArgumentException($"Duplicate rendering style definition '{style.StyleId}'.", nameof(styles));
                 regMap.Add(registration.StyleId, registration);
+                if (style is IModernV2RenderingStyleDefinition { SupportedShaderAbi: StyleShaderAbiVersion.V2 } v2Style)
+                    v2Map.Add(style.StyleId, D3D12V2StylePluginAdapter.CompileStyleEntry(v2Style));
                 styleList.Add(style);
                 regList.Add(registration);
             }
@@ -49,6 +54,7 @@ public sealed class D3D12ViewStyleCatalog
         Registrations = Array.AsReadOnly(regList.ToArray());
         stylesById = new ReadOnlyDictionary<string, IRenderingStyleDefinition>(styleMap);
         registrationsById = new ReadOnlyDictionary<string, D3D12PluginStyleRegistration>(regMap);
+        v2EntriesById = new ReadOnlyDictionary<string, D3D12V2CompiledStyleEntry>(v2Map);
     }
 
     public IRenderingStyleDefinition? FindStyle(string styleId)
@@ -62,6 +68,21 @@ public sealed class D3D12ViewStyleCatalog
         D3D12StylePresetDefinition.ValidateIdentifier(styleId, nameof(styleId));
         return registrationsById.TryGetValue(styleId, out var reg) ? reg : null;
     }
+
+    public IModernV2RenderingStyleDefinition? FindV2Style(string styleId)
+    {
+        D3D12StylePresetDefinition.ValidateIdentifier(styleId, nameof(styleId));
+        return v2EntriesById.TryGetValue(styleId, out var entry) ? entry.Style : null;
+    }
+
+    public IReadOnlyDictionary<string, StyleV2ShaderModule>? FindV2ShaderModules(string styleId)
+    {
+        D3D12StylePresetDefinition.ValidateIdentifier(styleId, nameof(styleId));
+        return v2EntriesById.TryGetValue(styleId, out var entry) ? entry.ModulesById : null;
+    }
+
+    internal bool TryGetV2Entry(string styleId, out D3D12V2CompiledStyleEntry entry)
+        => v2EntriesById.TryGetValue(styleId, out entry!);
 
     public D3D12StylePresetCatalog ToD3D12PresetCatalog(IEnumerable<D3D12StylePresetResult>? local = null)
         => D3D12StylePresetCatalog.WithPlugins(Registrations, local);
