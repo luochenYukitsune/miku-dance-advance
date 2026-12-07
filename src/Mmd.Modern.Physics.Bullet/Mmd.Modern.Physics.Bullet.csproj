@@ -1,7 +1,13 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <BulletNativeLibrary Condition="'$(BulletNativeLibrary)' == '' and Exists('$(ModernCacheRoot)/bullet/rigid/mmd_bullet.dll')">$(ModernCacheRoot)/bullet/rigid/mmd_bullet.dll</BulletNativeLibrary>
+    <BulletNativeLibrary Condition="'$(BulletNativeLibrary)' == '' and Exists('$(ModernCacheRoot)/native/rigid/mmd_bullet.dll')">$(ModernCacheRoot)/native/rigid/mmd_bullet.dll</BulletNativeLibrary>
+    <BulletNativeLibrary Condition="'$(BulletNativeLibrary)' == '' and Exists('$(MSBuildThisFileDirectory)../../../.dev-cache/bullet/rigid/mmd_bullet.dll')">$(MSBuildThisFileDirectory)../../../.dev-cache/bullet/rigid/mmd_bullet.dll</BulletNativeLibrary>
     <BulletNativeLibrary Condition="'$(BulletNativeLibrary)' == ''">$(MSBuildThisFileDirectory)../../../.dev-cache/bullet-opt-20261120/rigid/mmd_bullet.dll</BulletNativeLibrary>
+    <SoftBodyNativeLibrary Condition="'$(SoftBodyNativeLibrary)' == '' and Exists('$(ModernCacheRoot)/bullet/soft/mmd_bullet_soft.dll')">$(ModernCacheRoot)/bullet/soft/mmd_bullet_soft.dll</SoftBodyNativeLibrary>
+    <SoftBodyNativeLibrary Condition="'$(SoftBodyNativeLibrary)' == '' and Exists('$(ModernCacheRoot)/native/soft/mmd_bullet_soft.dll')">$(ModernCacheRoot)/native/soft/mmd_bullet_soft.dll</SoftBodyNativeLibrary>
+    <SoftBodyNativeLibrary Condition="'$(SoftBodyNativeLibrary)' == '' and Exists('$(MSBuildThisFileDirectory)../../../.dev-cache/bullet/soft/mmd_bullet_soft.dll')">$(MSBuildThisFileDirectory)../../../.dev-cache/bullet/soft/mmd_bullet_soft.dll</SoftBodyNativeLibrary>
     <SoftBodyNativeLibrary Condition="'$(SoftBodyNativeLibrary)' == ''">$(MSBuildThisFileDirectory)../../../.dev-cache/bullet-opt-20261120/soft/mmd_bullet_soft.dll</SoftBodyNativeLibrary>
   </PropertyGroup>
   <ItemGroup><ProjectReference Include="../Mmd.Modern.Physics/Mmd.Modern.Physics.csproj" /></ItemGroup>

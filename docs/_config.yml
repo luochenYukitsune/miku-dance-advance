@@ -15,3 +15,26 @@ defaults:
       path: ""
     values:
       layout: default
+exclude:
+  - development/architecture-review-2026-11-17.md
+  - development/bepu-full-default-acceptance.md
+  - development/bepu-full-default-coupled.md
+  - development/bepu-full-default-rigid.md
+  - development/bepu-full-default-soft.md
+  - development/bepu-physics-feasibility-2026-12-03.md
+  - development/bepu-rigid-prototype-2026-12-03.md
+  - development/bepu-rigid-round2-2026-12-03.md
+  - development/bepu-rigid-round3-acceptance-2026-12-03.md
+  - development/bepu-rigid-round3-performance-2026-12-03.md
+  - development/bepu-rigid-round3-visual.md
+  - development/bepu-rigid-round4-acceptance.md
+  - development/bepu-rigid-round4-accuracy.md
+  - development/bepu-rigid-round4-data.md
+  - development/bepu-rigid-round4-profile.md
+  - development/bepu-rigid-round4-springs.md
+  - development/gui-layout-design.md
+  - development/localization-polish.md
+  - development/maintainability-review-2026-11-24.md
+  - development/performance-measurements-2026-11-19.md
+  - development/performance-plan-2026-11-18.md
+  - development/style-enhancement-2026-11-17.md

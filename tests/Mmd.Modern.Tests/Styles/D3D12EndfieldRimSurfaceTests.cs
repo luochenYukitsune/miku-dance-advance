@@ -14,7 +14,7 @@ public sealed class D3D12EndfieldRimSurfaceTests
     private static readonly EndfieldRimSpec Rim=new(new(.12f,.07f,.035f),new(.8f,.7f,.6f),1.25f,.18f,0);
 
     public static IEnumerable<object[]> Variants()=>T8dTestHelpers.SurfaceVariants();
-    [Theory,MemberData(nameof(Variants))]
+    [Theory,MemberData(nameof(Variants)),Trait("Category","SlowShaderCompile")]
     public void ExactMaskCompilesForEveryActualSelectedPixelEntryAndOptionalRadialHair(string entry,bool native,bool gi,bool morph,bool sub)
     {
         foreach(bool hair in new[]{false,true})

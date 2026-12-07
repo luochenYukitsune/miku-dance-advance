@@ -20,7 +20,7 @@ public sealed class D3D12WutheringSurfaceTests
             yield return [native?(gi?"PSSurfaceGiNative":"PSSurfaceNative"):(gi?"PSSurfaceGi":"PSSurface"),native,gi,variant.Morph,variant.Sub];
     }
 
-    [Theory,MemberData(nameof(SurfaceVariants))]
+    [Theory,MemberData(nameof(SurfaceVariants)),Trait("Category","SlowShaderCompile")]
     public void EveryActualSurfaceVariantCompilesAndDiffersFromTheMmdShader(string entry,bool native,bool gi,bool morph,bool sub)
     {
         var shader=T8cTestHelpers.CompilePluginSurface(T8cTestHelpers.WutheringStyleId,"default",entry,native,gi,morph,sub);

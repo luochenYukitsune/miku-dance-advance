@@ -1,6 +1,6 @@
 # 图形性能与多核调度优化方案（2026-11-19 修订）
 
-2026-11-19 用项目内的便携 `gh` 核对上游 `luochenYukitsune/miku-dance-advance`。GitHub 的 `main`、发布标签 `v0.2.2` 和本地方案提交 `cd27054` 的父提交均为 `2abe9a9`。目标分支在本地工作树 `wt-perf-plan`。代码位置以 `2abe9a9` 为准。第 5.9 节测了 Rust 打包，第 5.10 节用真实 PMX 验证了共享物理、GPU 读回与 HEVC 导出。
+2026-11-19 用项目内的便携 `gh` 核对上游 `luochenYukitsune/miku-dance-advance`。GitHub 的 `main`、发布标签 `v0.2.2` 和本地方案提交 `cd27054` 的父提交均为 `2abe9a9`。目标分支在本地任务工作树 `<worktree>`。代码位置以 `2abe9a9` 为准。第 5.9 节测了 Rust 打包，第 5.10 节用真实 PMX 验证了共享物理、GPU 读回与 HEVC 导出。
 
 范围和已定的前提：
 
@@ -274,9 +274,9 @@ dotnet run -c Release --file tools/perf/soft-targets/compare.cs -- $probeDll
 
 ```bash
 source tools/env.sh
-export ModernCacheRoot="$MDA_WORKSPACE/.dev-cache/perf-platform"
-dn build wt-perf-plan/tools/perf/platform-probe -c Release
-dn "$ModernCacheRoot/bin/PlatformProbe/Release/net10.0/PlatformProbe.dll" "$MDA_WORKSPACE/work/<日期>/perf-explore/platform-<时间>.json"
+export ModernCacheRoot="$MDA_WORKSPACE/.dev-cache/<task-cache>"
+dn build <worktree>/tools/perf/platform-probe -c Release
+dn "$ModernCacheRoot/bin/PlatformProbe/Release/net10.0/PlatformProbe.dll" "<local-evidence-dir>/platform-<timestamp>.json"
 ```
 
 ## 6. 模块边界

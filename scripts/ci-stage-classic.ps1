@@ -26,11 +26,13 @@ if (-not (Test-Path -LiteralPath $appDll -PathType Leaf)) {
     throw "未找到已发布的 Mmd.Modern.App.dll：$appDll"
 }
 
-if (Test-Path -LiteralPath $WorkDirectory) {
-    Remove-Item -LiteralPath $WorkDirectory -Recurse -Force
-}
 New-Item -ItemType Directory -Force -Path $WorkDirectory | Out-Null
-$work = (Resolve-Path -LiteralPath $WorkDirectory).Path
+$workRoot = (Resolve-Path -LiteralPath $WorkDirectory).Path
+$work = Join-Path $workRoot 'classic-stage'
+if (Test-Path -LiteralPath $work) {
+    Remove-Item -LiteralPath $work -Recurse -Force
+}
+New-Item -ItemType Directory -Force -Path $work | Out-Null
 
 $upstreamConfig = Get-Content -LiteralPath (Join-Path $repo 'compatibility/d3d9-mme-host/UPSTREAM.json') -Raw -Encoding UTF8 | ConvertFrom-Json
 $expectedZigHash = [string]$upstreamConfig.build.zigSha256
@@ -44,8 +46,11 @@ if ($ZigPath -and (Test-Path -LiteralPath $ZigPath -PathType Leaf)) {
 if (-not $zig) {
     $pyZig = $null
     try {
-        $pyZig = (python -c "import pathlib,ziglang; p=pathlib.Path(ziglang.__file__).parent/'zig.exe'; print(p if p.is_file() else '')" 2>$null).Trim()
-    } catch { }
+        $pyOut = & python -c "import pathlib,ziglang; p=pathlib.Path(ziglang.__file__).parent/'zig.exe'; print(p if p.is_file() else '')" 2>$null
+        $pyZig = if ($null -ne $pyOut) { ($pyOut | Out-String).Trim() } else { '' }
+    } catch {
+        Write-Warning "从 Python ziglang 包探测 Zig 0.16.0 失败，将回退到官方下载：$($_.Exception.Message)"
+    }
     if ($pyZig -and (Test-Path -LiteralPath $pyZig -PathType Leaf) -and
         ((Get-FileHash -LiteralPath $pyZig -Algorithm SHA256).Hash -ieq $expectedZigHash)) {
         $zig = $pyZig

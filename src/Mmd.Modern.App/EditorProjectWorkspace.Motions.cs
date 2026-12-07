@@ -10,6 +10,7 @@ public sealed partial class EditorProjectWorkspace
     public void CommitMotion(Guid objectId, VmdMotion motion) => CommitMotion(objectId, motion, null);
     internal void CommitMotion(Guid objectId, VmdMotion motion, Action<bool>? poseDraftHistory)
     {
+        RequireNoActivePluginTransaction();
         var session = Session ?? throw new InvalidOperationException(EditorLocalization.Text("请先载入模型。"));
         var old = Motions.Single(actor => actor.ObjectId == objectId);
         var captured = CaptureActorMotion(old, motion);
@@ -90,6 +91,7 @@ public sealed partial class EditorProjectWorkspace
     internal void CommitDraftMotions(IReadOnlyDictionary<Guid, VmdMotion> motions, VmdMotion? sceneMotion,
         uint cameraFrame, PmmCameraPose? cameraPose, bool registerSelfShadowDraft)
     {
+        RequireNoActivePluginTransaction();
         var source = Session ?? throw new InvalidOperationException(EditorLocalization.Text("请先载入模型。"));
         var authored = source.CaptureAuthoredContent();
         var actors = authored.Motions.ToDictionary(actor => actor.ObjectId);
@@ -111,6 +113,7 @@ public sealed partial class EditorProjectWorkspace
             ? HostBridge.PrepareSelfShadowDraft(shadow, clearDraft: true)
             : null;
         Action<bool>? postRefresh = null;
+        bool hasPostRefresh = applyClearSceneDrafts is not null || applyClearShadow is not null;
         Edit(edit =>
         {
             for (int index = 0; index < edit.Motions.Count; index++)
@@ -119,10 +122,17 @@ public sealed partial class EditorProjectWorkspace
             if (cameraPose is { } camera && edit.PmmControls is { } controls)
                 edit.PmmControls = controls.WithCameraParent(cameraFrame,
                     RegisteredCamera(sceneAsset?.Motion, cameraFrame, camera));
-        }, null, postRefreshDraftHistory: applyClearSceneDrafts is null && applyClearShadow is null
-            ? null : undoing => postRefresh?.Invoke(undoing));
-        postRefresh = applyClearSceneDrafts?.Invoke();
-        postRefresh += applyClearShadow?.Invoke();
+        },
+        commitMappings: hasPostRefresh
+            ? () =>
+            {
+                postRefresh = applyClearSceneDrafts?.Invoke();
+                postRefresh += applyClearShadow?.Invoke();
+            }
+            : null,
+        postRefreshDraftHistory: hasPostRefresh
+            ? undoing => postRefresh?.Invoke(undoing)
+            : null);
     }
 
     /// <summary>Bindings whose complete authored motion needs an explicit VMD model header before
@@ -161,6 +171,7 @@ public sealed partial class EditorProjectWorkspace
     /// source files are unchanged; an invalid header fails before publication.</summary>
     public void SetMotionHeader(Guid objectId, string modelNameOverride)
     {
+        RequireNoActivePluginTransaction();
         ArgumentNullException.ThrowIfNull(modelNameOverride);
         var old = Motions.Single(actor => actor.ObjectId == objectId);
         var asset = SceneMotionAsset.FromMotion(old.Motion, MotionAssetName(old), new()
@@ -175,6 +186,7 @@ public sealed partial class EditorProjectWorkspace
 
     public void BindMotion(Guid objectId, SceneMotionAsset asset)
     {
+        RequireNoActivePluginTransaction();
         ArgumentNullException.ThrowIfNull(asset);
         var session = Session ?? throw new InvalidOperationException(EditorLocalization.Text("请先载入模型。"));
         Edit(edit =>
@@ -189,6 +201,7 @@ public sealed partial class EditorProjectWorkspace
 
     public void CommitSceneMotion(VmdMotion motion, uint cameraFrame, PmmCameraPose? cameraPose)
     {
+        RequireNoActivePluginTransaction();
         var session = Session ?? throw new InvalidOperationException(EditorLocalization.Text("请先载入模型。"));
         var old = session.CaptureAuthoredContent().SceneMotion;
         var asset = SceneMotionAsset.FromMotion(motion, old?.Name ?? "scene.vmd",

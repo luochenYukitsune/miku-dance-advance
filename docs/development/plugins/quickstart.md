@@ -10,7 +10,7 @@ title: 快速上手与打包
 
 ## 1. 创建项目并配置共享契约
 
-先在仓库的 `examples/Example.HelloApi2/` 目录下建立 `Example.HelloApi2.csproj`（目标框架与宿主一致，当前为 `net10.0`；项目文件名保持与 `mda-plugin.json` 中 `entryAssembly` 同名，或显式设置 `<AssemblyName>Example.HelloApi2</AssemblyName>`），并引用仓库里的 `Mmd.Modern.Plugins.Contracts`。如果你在仓库外部建立独立解决方案开发插件，请把下方 `<ProjectReference>` 的相对路径改为指向本机检出的 `Mmd.Modern.Plugins.Contracts.csproj` 实际路径。
+新建你的插件项目目录（可参考仓库内已有示例 `examples/Mda.HelloPlugin/` 与 `examples/Mda.Api2ShowcasePlugin/`），并在目录中建立插件 `.csproj`（下文以演示项目 `Example.HelloApi2.csproj` 为例，目标框架与宿主一致，当前为 `net10.0`；项目文件名保持与 `mda-plugin.json` 中 `entryAssembly` 同名，或显式设置 `<AssemblyName>Example.HelloApi2</AssemblyName>`），并引用仓库里的 `Mmd.Modern.Plugins.Contracts`。如果你在仓库外部建立独立解决方案开发插件，请把下方 `<ProjectReference>` 的相对路径改为指向本机检出的 `Mmd.Modern.Plugins.Contracts.csproj` 实际路径。
 
 **最重要的一条 `.csproj` 规则**：引用 `Mmd.Modern.Plugins.Contracts` 时必须加上 `Private="false"`（或 `<ExcludeAssets>runtime</ExcludeAssets>`），并且开启 `<GenerateDependencyFile>true</GenerateDependencyFile>`。原因在于宿主和插件必须共享默认加载上下文里的同一份契约类型身份——确保输出目录与宿主共享契约版本。
 

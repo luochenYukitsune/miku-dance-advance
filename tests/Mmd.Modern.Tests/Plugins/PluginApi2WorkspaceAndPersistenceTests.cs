@@ -2287,6 +2287,9 @@ public sealed class PluginApi2WorkspaceAndPersistenceTests : IDisposable
     {
         public Dictionary<Guid, Vector3> ActorDrafts { get; } = [];
         public bool ThrowOnMainLightApply { get; set; }
+        public Action? OnBeforeThrowOnMainLightApply { get; set; }
+        public bool ThrowOnApplySelection { get; set; }
+        public Action? OnBeforeThrowOnApplySelection { get; set; }
         public double CurrentFrame => 0;
         public bool IsPlaying => false;
         private SelectionSnapshot selection = new(null, Array.Empty<int>(), null, null, Array.Empty<Guid>(), Array.Empty<Guid>(), "Style");
@@ -2300,7 +2303,14 @@ public sealed class PluginApi2WorkspaceAndPersistenceTests : IDisposable
 
         public SelectionSnapshot CaptureSelection() => selection;
         public void ApplySelection(SelectionUpdate update, bool publishEvent = false)
-            => selection = EditorProjectWorkspace.ApplySelectionUpdate(selection, update);
+        {
+            if (ThrowOnApplySelection)
+            {
+                OnBeforeThrowOnApplySelection?.Invoke();
+                throw new InvalidOperationException("Simulated selection failure.");
+            }
+            selection = EditorProjectWorkspace.ApplySelectionUpdate(selection, update);
+        }
         public IReadOnlyList<PoseDraftSnapshot> CapturePoseDrafts(IReadOnlyList<SceneActorMotion> actors, int frame)
             => Array.Empty<PoseDraftSnapshot>();
 
@@ -2332,11 +2342,333 @@ public sealed class PluginApi2WorkspaceAndPersistenceTests : IDisposable
         public Action<bool> ApplyMainLightDraft(LightSnapshot pose, bool clearDraft)
         {
             if (ThrowOnMainLightApply)
+            {
+                OnBeforeThrowOnMainLightApply?.Invoke();
                 throw new InvalidOperationException("Simulated HostBridge failure.");
+            }
             return _ => { };
         }
         public Action<bool> ApplySelfShadowDraft(SelfShadowSnapshot pose, bool clearDraft) => _ => { };
         public Task SeekAsync(double frame, bool runPhysicsPreRoll, CancellationToken cancellationToken) => Task.CompletedTask;
+    }
+
+    private sealed class ToggleFailingPhysicsProvider : IProjectPhysicsBackendProvider
+    {
+        public bool ThrowOnCreate { get; set; }
+        public int PoseInitializationSubsteps => ThrowOnCreate
+            ? throw new InvalidOperationException("Simulated physics backend failure during rollback.")
+            : 0;
+        public ICharacterPhysicsBackend CreateIndependent(ProjectPhysicsSettings settings, EditableSceneObject actor)
+        {
+            if (ThrowOnCreate)
+                throw new InvalidOperationException("Simulated physics backend failure during rollback.");
+            return new StubPhysics();
+        }
+        public ICharacterPhysicsMutableBackend CreateShared(ProjectPhysicsSettings settings) => throw new NotSupportedException();
+    }
+
+    private sealed class DraftClearingVerifyingHostBridge : IWorkspaceHostBridge
+    {
+        public bool HasCameraDraft { get; set; } = true;
+        public bool HasSelfShadowDraft { get; set; } = true;
+        public double CurrentFrame => 0;
+        public bool IsPlaying => false;
+        private readonly SelectionSnapshot selection = new(null, Array.Empty<int>(), null, null, Array.Empty<Guid>(), Array.Empty<Guid>(), "Style");
+
+        public SelectionSnapshot CaptureSelection() => selection;
+        public void ApplySelection(SelectionUpdate update, bool publishEvent = false) { }
+        public IReadOnlyList<PoseDraftSnapshot> CapturePoseDrafts(IReadOnlyList<SceneActorMotion> actors, int frame) => Array.Empty<PoseDraftSnapshot>();
+        public Action<bool> ApplyBonePoseDraft(Guid objectId, int boneIndex, Vector3 translation, Quaternion rotation) => _ => { };
+        public Action<bool> ClearBonePoseDraft(Guid objectId, int boneIndex) => _ => { };
+        public Action<bool> ApplyMorphPoseDraft(Guid objectId, int morphIndex, float weight) => _ => { };
+        public Action<bool> ClearMorphPoseDraft(Guid objectId, int morphIndex) => _ => { };
+        public CameraSnapshot? CaptureCameraDraft() => HasCameraDraft ? new(Vector3.Zero, Vector3.Zero, -45f, 30f, true) : null;
+        public LightSnapshot? CaptureMainLightDraft() => null;
+        public SelfShadowSnapshot? CaptureSelfShadowDraft() => HasSelfShadowDraft ? new(1, 50f) : null;
+        public Func<Action<bool>> PrepareClearSceneDrafts(bool clearCamera, bool clearLight)
+        {
+            bool beforeCam = HasCameraDraft;
+            return () =>
+            {
+                if (clearCamera) HasCameraDraft = false;
+                return undoing =>
+                {
+                    if (clearCamera) HasCameraDraft = undoing ? beforeCam : false;
+                };
+            };
+        }
+        public Func<Action<bool>> PrepareSelfShadowDraft(SelfShadowSnapshot pose, bool clearDraft)
+        {
+            bool beforeShadow = HasSelfShadowDraft;
+            return () =>
+            {
+                HasSelfShadowDraft = !clearDraft;
+                return undoing => HasSelfShadowDraft = undoing ? beforeShadow : !clearDraft;
+            };
+        }
+        public Action<bool> ApplyCameraDraft(CameraSnapshot pose, bool clearDraft) => _ => { };
+        public Action<bool> ApplyMainLightDraft(LightSnapshot pose, bool clearDraft) => _ => { };
+        public Action<bool> ApplySelfShadowDraft(SelfShadowSnapshot pose, bool clearDraft) => _ => { };
+        public Task SeekAsync(double frame, bool runPhysicsPreRoll, CancellationToken cancellationToken) => Task.CompletedTask;
+    }
+
+    [Fact]
+    public async Task EditAsync_DoubleFailureRollback_ReportsRollbackError_ForcesDirty_AndKeepsSessionAndHistorySynchronized()
+    {
+        // Case 1: Failure before RecordHistory/MarkChanged (ApplyMainLightDraft throws + RollbackLastEdit throws)
+        {
+            var physics = new ToggleFailingPhysicsProvider();
+            using var ws = CreateHeadlessWorkspace(physics);
+            string pmxPath = WriteTestPmx("df_pre.pmx");
+            Guid modelId = ws.AddModel(pmxPath, EditorProjectWorkspace.LoadModelAssetWithLimits(pmxPath, ws.Preferences.PmxMaxBytes, Token), ModelRole.Character);
+
+            var api = ws.CreateScopedWorkspaceService(MakeScope("com.example.doublefail.pre", PluginCapabilities.All));
+            var prior = await api.EditAsync("Prior rename", tx =>
+            {
+                tx.RenameModel(modelId, "PriorName");
+                return ValueTask.CompletedTask;
+            }, Token);
+            Assert.True(prior.Succeeded, prior.ErrorMessage);
+            Assert.True(ws.Undo());
+            Assert.True(ws.CanRedo);
+            Assert.True(ws.Session!.CanRedo);
+
+            ws.Save(Path.Combine(_directory, "double-fail-pre.pma"), Token);
+            Assert.False(ws.IsDirty);
+
+            var bridge = new RollbackVerifyingHostBridge
+            {
+                ThrowOnMainLightApply = true,
+                OnBeforeThrowOnMainLightApply = () => physics.ThrowOnCreate = true
+            };
+            ws.HostBridge = bridge;
+
+            var failed = await api.EditAsync("Failing host draft and rollback", tx =>
+            {
+                tx.RenameModel(modelId, "CommittedPreHistory");
+                tx.SetMainLightPose(new LightSnapshot(Vector3.One, -Vector3.UnitY), registerKeyframe: false);
+                return ValueTask.CompletedTask;
+            }, Token);
+
+            Assert.False(failed.Succeeded);
+            Assert.NotNull(failed.ErrorMessage);
+            Assert.Contains("Rollback", failed.ErrorMessage, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("Simulated HostBridge failure", failed.ErrorMessage, StringComparison.Ordinal);
+            Assert.Contains("Simulated physics backend failure during rollback", failed.ErrorMessage, StringComparison.Ordinal);
+            Assert.True(ws.IsDirty);
+            Assert.Equal("CommittedPreHistory", ws.Session!.Objects.Single(o => o.Id == modelId).Name);
+            Assert.Equal(ws.Session.CanRedo, ws.CanRedo);
+            Assert.False(ws.CanRedo);
+            Assert.Equal(ws.Session.CanUndo, ws.CanUndo);
+            Assert.True(ws.CanUndo);
+
+            physics.ThrowOnCreate = false;
+            Assert.True(ws.Undo());
+            Assert.Equal("df_pre", ws.Session.Objects.Single(o => o.Id == modelId).Name);
+        }
+
+        // Case 2: Failure after RecordHistory/MarkChanged (ApplySelection throws + RollbackLastEdit throws)
+        {
+            var physics = new ToggleFailingPhysicsProvider();
+            using var ws = CreateHeadlessWorkspace(physics);
+            string pmxPath = WriteTestPmx("df_post.pmx");
+            Guid modelId = ws.AddModel(pmxPath, EditorProjectWorkspace.LoadModelAssetWithLimits(pmxPath, ws.Preferences.PmxMaxBytes, Token), ModelRole.Character);
+
+            var api = ws.CreateScopedWorkspaceService(MakeScope("com.example.doublefail.post", PluginCapabilities.All));
+            ws.Save(Path.Combine(_directory, "double-fail-post.pma"), Token);
+            Assert.False(ws.IsDirty);
+
+            var bridge = new RollbackVerifyingHostBridge
+            {
+                ThrowOnApplySelection = true,
+                OnBeforeThrowOnApplySelection = () => physics.ThrowOnCreate = true
+            };
+            ws.HostBridge = bridge;
+
+            var failed = await api.EditAsync("Failing selection and rollback", tx =>
+            {
+                tx.RenameModel(modelId, "CommittedPostHistory");
+                tx.SetSelection(new SelectionUpdate(SelectedObjectId: modelId));
+                return ValueTask.CompletedTask;
+            }, Token);
+
+            Assert.False(failed.Succeeded);
+            Assert.NotNull(failed.ErrorMessage);
+            Assert.Contains("Rollback", failed.ErrorMessage, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("Simulated selection failure", failed.ErrorMessage, StringComparison.Ordinal);
+            Assert.Contains("Simulated physics backend failure during rollback", failed.ErrorMessage, StringComparison.Ordinal);
+            Assert.True(ws.IsDirty);
+            Assert.Equal("CommittedPostHistory", ws.Session!.Objects.Single(o => o.Id == modelId).Name);
+            Assert.Equal(ws.Session.CanUndo, ws.CanUndo);
+            Assert.True(ws.CanUndo);
+
+            physics.ThrowOnCreate = false;
+            bridge.ThrowOnApplySelection = false;
+            Assert.True(ws.Undo());
+            Assert.Equal("df_post", ws.Session.Objects.Single(o => o.Id == modelId).Name);
+        }
+    }
+
+    [Fact]
+    public async Task EditAsync_WhileAwaiting_RejectsConcurrentSyncWorkspaceMutations_ThenCommitsCleanly()
+    {
+        using var pump = new SingleThreadSyncContextPump();
+        using var ws = CreateHeadlessWorkspace();
+        ws.UiThreadMarshaler = pump.InvokeAsync;
+
+        string pmxPath = WriteTestPmx("sync_guard.pmx");
+        var asset = EditorProjectWorkspace.LoadModelAssetWithLimits(pmxPath, ws.Preferences.PmxMaxBytes, Token);
+        Guid modelId = ws.AddModel(pmxPath, asset, ModelRole.Character);
+
+        var api = ws.CreateScopedWorkspaceService(MakeScope("com.example.syncguard", PluginCapabilities.All));
+        var enteredTx = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseTx = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        var editTask = api.EditAsync("Async paused edit", async tx =>
+        {
+            tx.RenameModel(modelId, "AsyncRenamed");
+            enteredTx.TrySetResult();
+            await releaseTx.Task;
+        }, Token);
+
+        await enteredTx.Task.WaitAsync(TimeSpan.FromSeconds(5), Token);
+
+        // Concurrent sync mutations on UI thread while EditAsync is awaiting must fail with InvalidOperationException
+        await pump.InvokeAsync(() =>
+        {
+            Assert.Throws<InvalidOperationException>(() => ws.Edit(e => e.Composition.SetObjectMetadata(modelId, "Race", ModelRole.Character)));
+            Assert.Throws<InvalidOperationException>(() => ws.Undo());
+            Assert.Throws<InvalidOperationException>(() => ws.Redo());
+            Assert.Throws<InvalidOperationException>(() => ws.Save(Path.Combine(_directory, "blocked-ui.pma"), Token));
+            Assert.Throws<InvalidOperationException>(() => ws.AddModel(pmxPath, asset, ModelRole.Prop));
+            Assert.Throws<InvalidOperationException>(() => ws.RemoveModel(modelId));
+            Assert.Throws<InvalidOperationException>(() => ws.SetDefaultRenderingStyle(RenderingPresetReference.BuiltIn(RenderingStyleId.StarRail)));
+            Assert.Throws<InvalidOperationException>(() => ws.SetModelStyle(modelId, RenderingPresetReference.BuiltIn(RenderingStyleId.StarRail)));
+            Assert.Throws<InvalidOperationException>(() => ws.SetGuessMaterialRoles(false));
+            Assert.Throws<InvalidOperationException>(() => ws.CommitMotion(modelId, new VmdMotion { ModelName = "sync_guard" }));
+            Assert.Throws<InvalidOperationException>(() => ws.CommitDraftMotions(new Dictionary<Guid, VmdMotion>(), new VmdMotion()));
+            Assert.Throws<InvalidOperationException>(() => ws.CommitSceneMotion(new VmdMotion()));
+            Assert.Throws<InvalidOperationException>(() => ws.New());
+            return Task.CompletedTask;
+        }).WaitAsync(TimeSpan.FromSeconds(5), Token);
+
+        // Concurrent sync mutations from outside thread are also rejected
+        Assert.Throws<InvalidOperationException>(() => ws.Edit(e => e.Composition.SetObjectMetadata(modelId, "RaceExternal", ModelRole.Character)));
+        Assert.Throws<InvalidOperationException>(() => ws.Undo());
+        Assert.Throws<InvalidOperationException>(() => ws.Save(Path.Combine(_directory, "blocked-ext.pma"), Token));
+
+        releaseTx.TrySetResult();
+        var editResult = await editTask.WaitAsync(TimeSpan.FromSeconds(5), Token);
+        Assert.True(editResult.Succeeded, editResult.ErrorMessage);
+        Assert.Equal("AsyncRenamed", ws.Session!.Objects.Single(o => o.Id == modelId).Name);
+
+        // After EditAsync completes, synchronous mutations work normally
+        Assert.True(ws.Undo());
+        Assert.Equal("sync_guard", ws.Session.Objects.Single(o => o.Id == modelId).Name);
+        Assert.True(ws.Redo());
+        Assert.Equal("AsyncRenamed", ws.Session.Objects.Single(o => o.Id == modelId).Name);
+        string pmaPath = Path.Combine(_directory, "after-sync-guard.pma");
+        ws.Save(pmaPath, Token);
+        Assert.False(ws.IsDirty);
+    }
+
+    [Fact]
+    public void CommitDraftMotions_ClearsHostDraftsAndAssignsPostRefreshBeforeChangedEvent()
+    {
+        using var ws = CreateHeadlessWorkspace();
+        string pmxPath = WriteTestPmx("draft_order.pmx");
+        ws.AddModel(pmxPath, EditorProjectWorkspace.LoadModelAssetWithLimits(pmxPath, ws.Preferences.PmxMaxBytes, Token), ModelRole.Character);
+
+        var bridge = new DraftClearingVerifyingHostBridge();
+        ws.HostBridge = bridge;
+
+        bool observedCameraDraftDuringChanged = true;
+        bool observedShadowDraftDuringChanged = true;
+        ws.Changed += (_, _) =>
+        {
+            observedCameraDraftDuringChanged = bridge.HasCameraDraft;
+            observedShadowDraftDuringChanged = bridge.HasSelfShadowDraft;
+        };
+
+        var sceneMotion = new VmdMotion
+        {
+            CameraKeyframes = [new VmdCameraKeyframe { Frame = 1, Interest = new(1, 2, 3), Distance = -40, ViewAngle = 35, Perspective = true }],
+            SelfShadowKeyframes = [new VmdSelfShadowKeyframe { Frame = 1, Mode = 1, Distance = 50f }]
+        };
+        ws.CommitDraftMotions(new Dictionary<Guid, VmdMotion>(), sceneMotion, 1, null, registerSelfShadowDraft: true);
+
+        Assert.False(observedCameraDraftDuringChanged);
+        Assert.False(observedShadowDraftDuringChanged);
+        Assert.False(bridge.HasCameraDraft);
+        Assert.False(bridge.HasSelfShadowDraft);
+
+        Assert.True(ws.Undo());
+        Assert.True(bridge.HasCameraDraft);
+        Assert.True(bridge.HasSelfShadowDraft);
+
+        Assert.True(ws.Redo());
+        Assert.False(bridge.HasCameraDraft);
+        Assert.False(bridge.HasSelfShadowDraft);
+    }
+
+    [Fact]
+    public async Task EditorNumberDraft_WhileEditAsyncAwaits_BlocksWriteBeforeMutating_AndResumesAfterCompletion()
+    {
+        using var ws = CreateHeadlessWorkspace();
+        string pmxPath = WriteTestPmx("number_draft_guard.pmx");
+        Guid modelId = ws.AddModel(pmxPath, EditorProjectWorkspace.LoadModelAssetWithLimits(pmxPath, ws.Preferences.PmxMaxBytes, Token), ModelRole.Character);
+
+        decimal draftValue = 0.25m;
+        EditorNumberDraft CaptureDraft() => EditorNumberDraft.Capture(
+            ws,
+            selected: () => true,
+            valid: () => true,
+            read: () => draftValue,
+            restore: v => draftValue = v);
+
+        var capturedBefore = CaptureDraft();
+        Assert.True(capturedBefore.CanWrite());
+        Assert.False(ws.HasActivePluginTransaction);
+
+        var api = ws.CreateScopedWorkspaceService(MakeScope("com.example.numberguard", PluginCapabilities.All));
+        var enteredTx = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseTx = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        var editTask = api.EditAsync("Paused edit during number draft", async tx =>
+        {
+            tx.RenameModel(modelId, "NumberGuardRenamed");
+            enteredTx.TrySetResult();
+            await releaseTx.Task;
+        }, Token);
+
+        await enteredTx.Task.WaitAsync(TimeSpan.FromSeconds(5), Token);
+
+        Assert.True(ws.HasActivePluginTransaction);
+        Assert.False(capturedBefore.CanWrite());
+
+        var capturedDuring = CaptureDraft();
+        Assert.False(capturedDuring.CanWrite());
+
+        bool writeCallbackInvoked = false;
+        capturedBefore.Write(() => { writeCallbackInvoked = true; draftValue = 0.99m; });
+        capturedDuring.Write(() => { writeCallbackInvoked = true; draftValue = 0.88m; });
+        Assert.False(writeCallbackInvoked);
+        Assert.Equal(0.25m, draftValue);
+
+        releaseTx.TrySetResult();
+        var result = await editTask.WaitAsync(TimeSpan.FromSeconds(5), Token);
+        Assert.True(result.Succeeded, result.ErrorMessage);
+        Assert.False(ws.HasActivePluginTransaction);
+
+        Assert.True(capturedBefore.CanWrite());
+        capturedBefore.Write(() => { writeCallbackInvoked = true; draftValue = 0.75m; });
+        Assert.True(writeCallbackInvoked);
+        Assert.Equal(0.75m, draftValue);
+
+        Assert.True(ws.Undo());
+        Assert.Equal(0.25m, draftValue);
+        Assert.True(ws.Redo());
+        Assert.Equal(0.75m, draftValue);
     }
 
     public void Dispose()

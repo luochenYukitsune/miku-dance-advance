@@ -1,5 +1,7 @@
 # BepuMmd 第四轮默认替换评审
 
+> 历史对齐说明：本文为 `BepuMmd` 第四轮刚体评审记录（当时正式默认仍为 Bullet 2.75）。当前版本中，新建工程已默认使用 `BepuMmd` 全物理后端，而导入的原版 `.pmm` 与继承默认值的 v2–v9 历史工程保留 Bullet 2.75；详见 [BepuMmd 全物理默认后端验收](bepu-full-default-acceptance.md)。
+
 **正式默认 No-Go，11/13。** 刚体场景可继续显式选用 BepuMmd。正式默认仍为 Bullet。上一轮为 10/13。模型 8 第 63 帧的轮廓差仍为 17.3618%，标准角色 90 帧最大姿态差仍为 98.0136°。
 
 ## 四档整帧与姿态
@@ -70,7 +72,7 @@ A 使用冻结的第三轮程序，B 使用本轮定稿，同一档继续采用 
 
 ```powershell
 . ../tools/env.ps1
-$env:ModernCacheRoot=Join-Path $env:MDA_WORKSPACE '.dev-cache/feat-task-20261203'
+$env:ModernCacheRoot=Join-Path $env:MDA_WORKSPACE '.dev-cache/<task-cache>'
 $r=Join-Path $env:ModernCacheRoot 'round4'
 $h=Join-Path $r 'harness/run.ps1'
 $m=Join-Path $r 'harness/matched-v2/matched.ps1'

@@ -107,10 +107,13 @@ public sealed partial class EditorProjectWorkspace
             {
                 await workspace.editGate.WaitAsync(cancellationToken);
                 SceneProjectSession? candidateNewSession = null;
+                bool pluginTransactionActive = false;
                 try
                 {
                     cancellationToken.ThrowIfCancellationRequested();
                     workspace.inPluginTransaction.Value = true;
+                    Interlocked.Increment(ref workspace.activePluginTransactions);
+                    pluginTransactionActive = true;
 
                     var tx = new StagedTransaction(workspace, scope, cancellationToken);
                     await action(tx);
@@ -240,7 +243,9 @@ public sealed partial class EditorProjectWorkspace
                     bool selectionApplied = false;
                     var executedDraftReplay = new List<Action<bool>>(tx.HostDraftActions.Count);
                     SelectionSnapshot? afterSelection = null;
+                    Action<bool>? poseDraftHistory = null;
 
+                    workspace.inPluginCommitOrRollback.Value = true;
                     try
                     {
                         if (candidateNewSession is not null)
@@ -257,7 +262,6 @@ public sealed partial class EditorProjectWorkspace
                         workspace.GuessMaterialRoles = tx.StagedGuessMaterialRoles;
                         workspace.SetPluginRenderingState(tx.StagedStyleGlobals, tx.StagedPostProcess, tx.StagedSky);
 
-                        Action<bool>? poseDraftHistory = null;
                         if (tx.HeadlessDraftsMutated)
                         {
                             var afterHeadlessDrafts = tx.StagedHeadlessDrafts;
@@ -394,9 +398,17 @@ public sealed partial class EditorProjectWorkspace
 
                         return new WorkspaceEditResult(true, null, workspace.pluginEditRevision);
                     }
-                    catch
+                    catch (Exception commitError)
                     {
-                        if (historyRecorded)
+                        Exception? rollbackError = null;
+                        if (sessionEdited)
+                        {
+                            try { beforeSession!.RollbackLastEdit(sessionRollbackToken!, CancellationToken.None); }
+                            catch (Exception rbEx) { rollbackError = rbEx; }
+                        }
+                        bool sessionRolledBack = !sessionEdited || rollbackError is null;
+
+                        if (historyRecorded && sessionRolledBack)
                         {
                             workspace.pluginEditRevision--;
                             if (workspace.undo.Count > 0) workspace.undo.Pop();
@@ -404,11 +416,7 @@ public sealed partial class EditorProjectWorkspace
                             for (int i = beforeRedoSnapshot.Length - 1; i >= 0; i--)
                                 workspace.redo.Push(beforeRedoSnapshot[i]);
                         }
-                        if (sessionEdited)
-                        {
-                            try { beforeSession!.RollbackLastEdit(sessionRollbackToken!, CancellationToken.None); } catch { }
-                        }
-                        if (liveFieldsMutated)
+                        if (liveFieldsMutated && sessionRolledBack)
                         {
                             workspace.Session = beforeSession;
                             workspace.ProjectMetadata = beforeMetadata;
@@ -425,8 +433,30 @@ public sealed partial class EditorProjectWorkspace
                             workspace.standaloneSessions.Remove(nextSession);
                             try { nextSession.Dispose(); } catch { }
                         }
-                        if (markChangedFired)
+                        if (markChangedFired || !sessionRolledBack)
                         {
+                            if (!sessionRolledBack && !historyRecorded)
+                            {
+                                workspace.RecordHistory(new HistoryStep(
+                                    beforeSession,
+                                    nextSession,
+                                    sessionEdited,
+                                    beforeMappings,
+                                    workspace.SnapshotMappings(),
+                                    beforeMetadata,
+                                    nextMetadata,
+                                    PreservePoseDrafts: preservePoseDrafts,
+                                    PreserveRenderBinding: preserveRenderBinding,
+                                    GuessMaterialRolesChange: beforeGuess == workspace.GuessMaterialRoles ? null : (beforeGuess, workspace.GuessMaterialRoles),
+                                    PoseDraftHistory: poseDraftHistory,
+                                    BeforeStyleGlobals: beforeStyleGlobals,
+                                    AfterStyleGlobals: workspace.SnapshotStyleGlobals(),
+                                    BeforePostProcessStack: beforePostProcess,
+                                    AfterPostProcessStack: workspace.postProcessStack.ToArray(),
+                                    BeforeSkyEnvironment: beforeSky,
+                                    AfterSkyEnvironment: workspace.skyEnvironment,
+                                    UndoDescription: undoDescription));
+                            }
                             try
                             {
                                 workspace.MarkChanged(
@@ -436,21 +466,40 @@ public sealed partial class EditorProjectWorkspace
                             }
                             catch { }
                         }
-                        for (int i = executedDraftReplay.Count - 1; i >= 0; i--)
+                        if (sessionRolledBack || !historyRecorded)
                         {
-                            try { executedDraftReplay[i](true); } catch { }
+                            for (int i = executedDraftReplay.Count - 1; i >= 0; i--)
+                            {
+                                try { executedDraftReplay[i](true); } catch { }
+                            }
                         }
-                        if (selectionApplied)
+                        if (selectionApplied && sessionRolledBack)
                         {
                             try { workspace.RestoreSelection(beforeSelection, publishEvent: false); } catch { }
                         }
-                        if (markChangedFired)
+                        if (!sessionRolledBack)
+                        {
+                            lock (workspace.dirtySync)
+                            {
+                                workspace.IsDirty = true;
+                                workspace.editVersion++;
+                            }
+                            workspace.InvalidateWorkspaceSnapshot();
+                        }
+                        else if (markChangedFired)
                         {
                             lock (workspace.dirtySync)
                             {
                                 workspace.IsDirty = beforeDirty;
                                 workspace.editVersion = beforeEditVersion;
                             }
+                        }
+                        if (rollbackError is not null)
+                        {
+                            throw new AggregateException(
+                                $"{commitError.Message} (Rollback also failed: {rollbackError.Message})",
+                                commitError,
+                                rollbackError);
                         }
                         throw;
                     }
@@ -477,6 +526,9 @@ public sealed partial class EditorProjectWorkspace
                 }
                 finally
                 {
+                    workspace.inPluginCommitOrRollback.Value = false;
+                    if (pluginTransactionActive)
+                        Interlocked.Decrement(ref workspace.activePluginTransactions);
                     workspace.inPluginTransaction.Value = false;
                     workspace.editGate.Release();
                 }

@@ -7,7 +7,7 @@ public sealed class EndfieldBaseImageShaderTests
 {
     public static IEnumerable<object[]> Variants()=>EndfieldPaletteShaderTests.Variants();
 
-    [Theory,MemberData(nameof(Variants))]
+    [Theory,MemberData(nameof(Variants)),Trait("Category","SlowShaderCompile")]
     public void All48NativeGiMorphSubHairRimVariantsCompileWithOneCapturedCpre(
         string entry,bool native,bool gi,bool morph,bool sub,bool hair,bool rim)
     {

@@ -1,5 +1,7 @@
 # BEPU 角色刚体第二轮实测
 
+> 历史对齐说明：本文为 `BepuMmd` 早期刚体迭代记录（当时正式默认仍为 Bullet 2.75）。当前版本中，新建工程已默认使用 `BepuMmd` 全物理后端，而导入的原版 `.pmm` 与继承默认值的 v2–v9 历史工程保留 Bullet 2.75；详见 [BepuMmd 全物理默认后端验收](bepu-full-default-acceptance.md)。
+
 **继续以 Bullet 2.75 为正式默认。** 显式选用 `BepuMmd` 已能重播下述场景。真实角色的尾链仍会走向不同姿态，部分资产的接触穿透加深。项目选择、实验规模与首轮数据见[首轮报告](bepu-rigid-prototype-2026-12-03.md)。
 
 ## 真实角色的误差集中在哪些地方
@@ -68,7 +70,7 @@
 
 13 项恢复系数用例覆盖多入射速度、两种材质、不等质量、两组反弹高度、偏心和纯转动撞击、四点面接触、掩码、地面、静置与重置。初始球心高度 0.5，首次碰撞后施加重力 10，速度 4 和材质 0.5 × 0.75 时两个后端的最高点均在 0.61875 的 0.001 单位内。速度 12 和材质 1 × 0.8 时，最高点均在 5.14806 的相同容差内。若初始表面间隙为 0.025，速度为 12、系数乘积为 0.5，BEPU 预测减速后于下一步以 6 分离。Bullet 在离散检测中先穿入 0.075，再将穿透修正叠入分离速度，测得 7.8。较高速度和较大步长会放大这一离散差异。
 
-公开测试位于仓库的 `tests/Mmd.Modern.Tests/`，其中 `BepuHairChainTests.cs` 与 `BepuCrossChainTests.cs` 生成链端统计，`BepuExtendedJointTests.cs` 和 `BepuRestitutionTests.cs` 逐项断言新增语义。两张匿名汇总图位于工作区 `work/mda-work/bepu-round2/figures/`，文件名为 `real-chain-factors.png` 和 `real-character-accuracy.png`。
+公开测试位于仓库的 `tests/Mmd.Modern.Tests/`，其中 `BepuHairChainTests.cs` 与 `BepuCrossChainTests.cs` 生成链端统计，`BepuExtendedJointTests.cs` 和 `BepuRestitutionTests.cs` 逐项断言新增语义。两张匿名汇总图保存于本地工作区归档目录（`<local-evidence-dir>/figures/`），文件名为 `real-chain-factors.png` 和 `real-character-accuracy.png`。
 
 类型 0 的负弹簧刚度被忽略，并留下可查询的诊断。双向耦合软体仍须使用 Bullet，独立软体保留原有工厂。对类型 3，精确反向并且单步需要大幅角修正时，独立探针测得两引擎单步角差约 0.02474 rad。类型 4 的轴向和角向电机采用相反的相对速度方向，两类冲量上限都乘以步频。类型 5 的电机上限直接按每步冲量使用。[产品原生映射](../../native/Mmd.Modern.Bullet/mmd_bullet.cpp) · [Bullet 2.75 限位行](../../third_party/bullet-2.75/src/BulletDynamics/ConstraintSolver/btGeneric6DofConstraint.cpp)
 
@@ -168,9 +170,9 @@
 
 ```powershell
 . ../tools/env.ps1
-$env:ModernCacheRoot = Join-Path $env:MDA_WORKSPACE '.dev-cache/feat-task-20261203'
+$env:ModernCacheRoot = Join-Path $env:MDA_WORKSPACE '.dev-cache/<task-cache>'
 $r = Join-Path $env:ModernCacheRoot 'round2'
-$o = Join-Path $env:MDA_WORKSPACE 'work/mda-work/bepu-round2'
+$o = Join-Path $env:MDA_WORKSPACE '<local-evidence-dir>'
 $t = Join-Path $o 'tests'
 $env:MMD_HAIR_CHAIN_RESULTS = Join-Path $o 'hair/final'
 $env:MMD_CROSS_CHAIN_RESULTS = Join-Path $o 'cross/final'
@@ -192,7 +194,7 @@ $bench = Join-Path $app 'PerfBench.dll'
 $model = [IO.File]::ReadAllText((Join-Path $env:ModernCacheRoot 'bench-model.txt'))
 $c = Join-Path $o 'character'
 $d = Join-Path $o 'delivery'
-$ff = Join-Path $env:MDA_WORKSPACE '.dev-cache/ffmpeg-i18n/bin'
+$ff = Join-Path $env:MDA_WORKSPACE '<ffmpeg-bin-dir>'
 foreach ($pair in @('FinalBullet,Bullet','FinalBepu,BepuMmd','FinalReplay,BepuMmd')) {
     $name,$solver = $pair.Split(',')
     dotnet $bench play --model $model --characters 1 --physics shared --solver $solver --size 320x180 --gi off --warmup 30 --frames 90 --serial-frames 0 --seeks 0 --bone-audit (Join-Path $c "$name.bin") --out (Join-Path $c "$name.json")
@@ -207,7 +209,7 @@ dotnet $bench export --model $model --characters 1 --physics shared --solver Bep
 
 九模型接触流形使用同一动作在独立 CPU 进程中记录。在带一次性实验缓存的原工作区执行 `& (Join-Path $r 'contact-audit/run.ps1') -Label final -Revision e4fc9c8 -Warmup 30 -Frames 90`。首轮对照使用 `-Label first -Revision 8227641`。每次均先校验九个输入 SHA-256，init、warmup、play 各自统计。复跑使用新的标签。最终正常播放的九个输入也逐一比对哈希，使用与接触探针相同的预热和播放帧数。
 
-本地证据在 `work/mda-work/bepu-round2/`。复现辅助脚本另存于 `scripts/`，18 次候选实验的数值汇总见 `experiments/variant-metrics.csv`。其中 `tests/` 保存 TRX、`cross/mixed-comparison/` 保存公开盒链比较图和 CSV、`figures/` 保存匿名误差图、`coverage/comparison.csv` 保存九组几何及骨位移统计、`performance/` 保存每次性能进程的原始 JSON 和起止时间、`delivery/` 保存跳帧与视频流验证结果。含本地输入信息的运行记录只保存在工作区。
+本地证据保存于工作区归档目录（`<local-evidence-dir>/`）。复现辅助脚本另存于 `scripts/`，18 次候选实验的数值汇总见 `experiments/variant-metrics.csv`。其中 `tests/` 保存 TRX、`cross/mixed-comparison/` 保存公开盒链比较图和 CSV、`figures/` 保存匿名误差图、`coverage/comparison.csv` 保存九组几何及骨位移统计、`performance/` 保存每次性能进程的原始 JSON 和起止时间、`delivery/` 保存跳帧与视频流验证结果。含本地输入信息的运行记录只保存在工作区。
 
 ## 版本与仓库检查
 

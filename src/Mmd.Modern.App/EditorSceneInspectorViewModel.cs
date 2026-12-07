@@ -57,10 +57,10 @@ public sealed partial class EditorSceneInspectorViewModel : INotifyPropertyChang
     public EditorSceneInspectorViewModel(PmmCameraPose camera, PmmLightPose? light = null)
     {
         baseCamera = camera; baseLight = light ?? DefaultLight;
-        RegisterCameraKeyframeCommand = new SceneCommand(RegisterCameraKeyframeAsync, () => CanRegisterCamera);
-        RegisterLightKeyframeCommand = new SceneCommand(RegisterLightKeyframeAsync, () => CanRegisterLight);
-        RevertDraftCommand = new SceneCommand(() => { RevertDraft(); return Task.CompletedTask; }, () => CanRevertDraft);
-        RevertLightDraftCommand = new SceneCommand(() => { RevertLightDraft(); return Task.CompletedTask; }, () => CanRevertLightDraft);
+        RegisterCameraKeyframeCommand = new SceneCommand(RegisterCameraKeyframeAsync, () => CanRegisterCamera, ReportCommandFailure);
+        RegisterLightKeyframeCommand = new SceneCommand(RegisterLightKeyframeAsync, () => CanRegisterLight, ReportCommandFailure);
+        RevertDraftCommand = new SceneCommand(() => { RevertDraft(); return Task.CompletedTask; }, () => CanRevertDraft, ReportCommandFailure);
+        RevertLightDraftCommand = new SceneCommand(() => { RevertLightDraft(); return Task.CompletedTask; }, () => CanRevertLightDraft, ReportCommandFailure);
         LoadPoses();
         Observe(this, static model => model.RefreshLocalization());
     }
@@ -598,6 +598,7 @@ public sealed partial class EditorSceneInspectorViewModel : INotifyPropertyChang
     }
     private void SetStatus(string value, params object?[] arguments)
     { status = value; statusArguments = arguments; Changed(nameof(Status)); ReportStatus?.Invoke(Status); }
+    private void ReportCommandFailure(Exception error) => SetStatus("{0}{1}", Text("操作失败："), error.Message);
     private void RefreshLocalization()
     {
         refreshingLocalization = true;
@@ -631,11 +632,28 @@ public sealed partial class EditorSceneInspectorViewModel : INotifyPropertyChang
     internal void FlushPresentation() => presentation.Flush(name => PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(name)), RaiseCommandAvailabilityChanged);
     private void Changed([CallerMemberName] string? name = null)
     { if (!presentation.TryDefer(name)) PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(name)); }
-    private sealed class SceneCommand(Func<Task> action, Func<bool> canExecute) : ICommand
+    private sealed class SceneCommand(Func<Task> action, Func<bool> canExecute, Action<Exception>? onError = null) : ICommand
     {
         public event EventHandler? CanExecuteChanged;
         public bool CanExecute(object? parameter) => canExecute();
-        public async void Execute(object? parameter) { if (CanExecute(parameter)) await action(); }
+        public async void Execute(object? parameter)
+        {
+            if (!CanExecute(parameter)) return;
+            try
+            {
+                await action();
+            }
+            catch (OperationCanceledException) { }
+            catch (Exception error)
+            {
+                System.Diagnostics.Trace.TraceError("SceneCommand failed: {0}", error);
+                try { onError?.Invoke(error); }
+                catch (Exception handlerError)
+                {
+                    System.Diagnostics.Trace.TraceError("SceneCommand error handler failed: {0}", handlerError);
+                }
+            }
+        }
         public void Refresh() => CanExecuteChanged?.Invoke(this, EventArgs.Empty);
     }
 }

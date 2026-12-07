@@ -1,5 +1,7 @@
 # BEPU 角色刚体首轮对照
 
+> 历史对齐说明：本文为 `BepuMmd` 早期原型阶段记录（当时正式默认仍为 Bullet 2.75）。当前版本中，新建工程已默认使用 `BepuMmd` 全物理后端，而导入的原版 `.pmm` 与继承默认值的 v2–v9 历史工程保留 Bullet 2.75；详见 [BepuMmd 全物理默认后端验收](bepu-full-default-acceptance.md)。
+
 后续角锁修正、PMX 关节 2–5、恢复系数和九模型复核见[第二轮实测](bepu-rigid-round2-2026-12-03.md)。
 
 基于 `f180054` 新增的 `BepuMmd` 已能驱动真实 PMX 角色。合成发链比旧原型更接近 Bullet，但真实角色的一条横向连接骨链会向另一侧摆动，完整回放的长帧耗时也有差距。建议保留显式选择，把这条骨链作为下一轮兼容实验的重点。正式默认值仍为 Bullet 2.75。[前期调研](bepu-physics-feasibility-2026-12-03.md)
@@ -14,7 +16,7 @@
 
 ## 实验一：转头、急停与肩部碰撞
 
-四节各长 0.9 PMX 单位的胶囊发链挂在头部一侧，连接处施加三轴非对称限位，与球形肩膀发生接触。三个后端各跑一次允许碰撞和一次屏蔽碰撞。每秒 120 步，共 360 步。第 24 步开始转头，第 48 步急停，第 108 步开始回正，第 132 步回到中立姿态。会话逐步回写骨骼，发梢位于最后一节刚体之外。位置误差统计第 25–360 步，取三维欧氏距离的均方根。穿透量由胶囊中心线与肩球的距离计算。[夹具与几何](../../tests/Mmd.Modern.Tests/BepuHairChainScene.cs) · [统计与断言](../../tests/Mmd.Modern.Tests/BepuHairChainTests.cs)
+四节各长 0.9 PMX 单位的胶囊发链挂在头部一侧，连接处施加三轴非对称限位，与球形肩膀发生接触。三个后端各跑一次允许碰撞和一次屏蔽碰撞。每秒 120 步，共 360 步。第 24 步开始转头，第 48 步急停，第 108 步开始回正，第 132 步回到中立姿态。会话逐步回写骨骼，发梢位于最后一节刚体之外。位置误差统计第 25–360 步，取三维欧氏距离的均方根。穿透量由胶囊中心线与肩球的距离计算。[夹具与几何](../../tests/Mmd.Modern.Tests/Physics/BepuHairChainScene.cs) · [统计与断言](../../tests/Mmd.Modern.Tests/Physics/BepuHairChainTests.cs)
 
 | 指标 | Bullet 2.75 | 早期 BEPU | 新 BEPU |
 |---|---:|---:|---:|
@@ -25,7 +27,7 @@
 | 允许肩碰时的最大穿透，PMX 单位 | 0.0222 | 0.00335 | 0.00270 |
 | 屏蔽肩碰时的最大穿透，PMX 单位 | 0.499 | 0.500 | 0.490 |
 
-三个后端在关闭肩碰后均实际穿入肩部；截至第 360 步，都还没有持续回到发梢初始静止位置的 0.09 单位以内。重置新后端并重播时，361 个采样点的刚体、骨骼和链尾位置逐项一致。较小的穿透量只说明接触响应不同。[对照测试](../../tests/Mmd.Modern.Tests/BepuHairChainTests.cs)
+三个后端在关闭肩碰后均实际穿入肩部；截至第 360 步，都还没有持续回到发梢初始静止位置的 0.09 单位以内。重置新后端并重播时，361 个采样点的刚体、骨骼和链尾位置逐项一致。较小的穿透量只说明接触响应不同。[对照测试](../../tests/Mmd.Modern.Tests/Physics/BepuHairChainTests.cs)
 
 ## 实验二：真实角色播放
 
@@ -61,8 +63,8 @@
 
 ```powershell
 . ../tools/env.ps1
-$env:ModernCacheRoot = Join-Path $env:MDA_WORKSPACE '.dev-cache/feat-task-20261203'
-$env:MMD_HAIR_CHAIN_RESULTS = Join-Path $env:MDA_WORKSPACE 'work/mda-work/bepu-mmd-20261203/hair'
+$env:ModernCacheRoot = Join-Path $env:MDA_WORKSPACE '.dev-cache/<task-cache>'
+$env:MMD_HAIR_CHAIN_RESULTS = Join-Path $env:MDA_WORKSPACE '<local-evidence-dir>/hair'
 & $env:MDA_DOTNET_EXE test tests/Mmd.Modern.Tests/Mmd.Modern.Tests.csproj -c Release -p:RestoreLockedMode=true --filter 'FullyQualifiedName~BepuHairChainTests'
 ```
 

@@ -23,7 +23,7 @@ public sealed class D3D12StarMcHairSurfaceTests
             yield return [family, .. variant];
     }
 
-    [Theory, MemberData(nameof(Variants))]
+    [Theory, MemberData(nameof(Variants)), Trait("Category", "SlowShaderCompile")]
     public void AllTwentyFourVariantsCompileWithSeparateResourcesAndOneLightDrivenHighlight(
         string family, string entry, bool native, bool gi, bool morph, bool sub)
     {

@@ -99,7 +99,7 @@ public sealed class D3D12FaceSdfTests
             yield return [family, native, gi, variant.Morph, variant.Sub];
     }
 
-    [Theory, MemberData(nameof(Variants))]
+    [Theory, MemberData(nameof(Variants)), Trait("Category", "SlowShaderCompile")]
     public void EveryDedicatedVariantCompilesAndAllActualLightConsumersUseTheSameFaceResponse(string family, bool native, bool gi, bool morph, bool sub)
     {
         string entry = native ? (gi ? "PSSurfaceGiNative" : "PSSurfaceNative") : gi ? "PSSurfaceGi" : "PSSurface";

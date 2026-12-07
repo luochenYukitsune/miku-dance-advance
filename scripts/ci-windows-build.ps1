@@ -5,6 +5,7 @@
     [string]$CommitSha = ''
 )
 $ErrorActionPreference = 'Stop'
+Set-StrictMode -Version Latest
 if (Test-Path -LiteralPath $OutputDirectory) { throw 'Build output must be new.' }
 New-Item -ItemType Directory -Force -Path $WorkDirectory | Out-Null
 $work = [IO.Path]::GetFullPath($WorkDirectory)
@@ -28,6 +29,8 @@ if (-not [string]::IsNullOrWhiteSpace($Version)) {
 }
 & (Join-Path $PSScriptRoot 'ci-bullet.ps1') -OutputDirectory "$work/native"
 ./native/Mmd.Modern.Mikktspace/build.ps1 -UseCMake -OutputDirectory "$work/native/mikk" -BuildDirectory "$work/mikk-build"
+dotnet restore src/Mmd.Modern.App/Mmd.Modern.App.csproj --locked-mode
+if ($LASTEXITCODE) { throw 'Windows locked restore failed.' }
 dotnet publish src/Mmd.Modern.App -c Release -r win-x64 --self-contained true -o $output -p:PublishReadyToRun=false -p:PublishSingleFile=false "-p:BulletNativeLibrary=$work/native/rigid/mmd_bullet.dll" "-p:SoftBodyNativeLibrary=$work/native/soft/mmd_bullet_soft.dll" "-p:MikktspaceNativeLibrary=$work/native/mikk/mmd_mikktspace.dll" @publishVersionArgs
 if ($LASTEXITCODE) { throw 'Windows publish failed.' }
 & (Join-Path $PSScriptRoot 'verify-bundled-plugins.ps1') -AppDirectory $output -WorkDirectory "$work/plugin-probe" -ExpectedVersion $normalizedVersion

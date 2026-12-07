@@ -12,7 +12,7 @@ public sealed class MatcapShaderVariantsTests
             yield return [.. variant, hair, rim];
     }
 
-    [Theory, MemberData(nameof(Variants))]
+    [Theory, MemberData(nameof(Variants)), Trait("Category", "SlowShaderCompile")]
     public void EveryNativeGiMorphSubAndCoupledVariantCompilesOnceAtFinalEntry(
         string entry, bool native, bool gi, bool morph, bool sub, bool hair, bool rim)
     {

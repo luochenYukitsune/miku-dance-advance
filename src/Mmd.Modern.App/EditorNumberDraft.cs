@@ -10,7 +10,7 @@ internal sealed record EditorNumberDraft(Func<bool> CanWrite, Action<Action> Wri
     {
         var document = workspace.DocumentId;
         var session = workspace.Session;
-        bool TargetExists() => workspace.DocumentId == document && ReferenceEquals(workspace.Session, session) && valid();
+        bool TargetExists() => !workspace.HasActivePluginTransaction && workspace.DocumentId == document && ReferenceEquals(workspace.Session, session) && valid();
         var before = read();
         bool Current() => TargetExists() && selected() && EqualityComparer<T>.Default.Equals(read(), before);
         return new(Current, write =>

@@ -135,7 +135,7 @@ v10 要求继承设置带有已知的具体后端；显式选项必须省略该�
 
 ```powershell
 . ../tools/env.ps1
-$env:ModernCacheRoot = Join-Path $env:MDA_WORKSPACE '.dev-cache/feat-bepu-full-default'
+$env:ModernCacheRoot = Join-Path $env:MDA_WORKSPACE '.dev-cache/<task-cache>'
 $env:MMD_DXC_TEST_CACHE = Join-Path $env:ModernCacheRoot 'dxc-test-cache'
 $main = 'tests/Mmd.Modern.Tests/Mmd.Modern.Tests.csproj'
 $app = 'tests/Mmd.Modern.Application.Tests/Mmd.Modern.Application.Tests.csproj'

@@ -2,7 +2,6 @@
   <PropertyGroup>
     <IsTestProject>true</IsTestProject>
     <OutputType>Exe</OutputType>
-    <RestorePackagesWithLockFile>false</RestorePackagesWithLockFile>
     <MdaStageBundledStylePlugins Condition="'$(MdaStageBundledStylePlugins)' == ''">true</MdaStageBundledStylePlugins>
   </PropertyGroup>
   <ItemGroup>
@@ -57,7 +56,7 @@
                       PluginId="mda.examples.api2-showcase"
                       ProjectName="Mda.Api2ShowcasePlugin"
                       StageDir="ExampleShowcasePlugins"
-                      HasLockFile="false" />
+                      HasLockFile="true" />
   </ItemGroup>
   <Target Name="_BuildStylePluginsForTests"
           Condition="'$(DesignTimeBuild)' != 'true' and '$(MdaStageBundledStylePlugins)' == 'true'">

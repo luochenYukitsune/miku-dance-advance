@@ -43,6 +43,7 @@ public sealed partial class EditorProjectWorkspace
         Func<EditorClassicToonPackage, Mmd.Modern.Formats.PmxModel, EditorClassicToonPackage> edit, CancellationToken token)
     {
         ObjectDisposedException.ThrowIf(disposed, this);
+        RequireNoActivePluginTransaction();
         var session = Session ?? throw new InvalidOperationException("Open a Classic project first.");
         var before = ProjectMetadata as EditorClassicDocumentState
             ?? throw new InvalidOperationException("Classic document metadata is required.");
@@ -58,6 +59,7 @@ public sealed partial class EditorProjectWorkspace
             return (Package: next, Source: asset.Source);
         }, token);
         token.ThrowIfCancellationRequested();
+        RequireNoActivePluginTransaction();
         if (!ReferenceEquals(Session, session) || !ReferenceEquals(ProjectMetadata, before)
             || !ReferenceEquals(session.Objects.Single(value => value.Id == objectId).Source, obj.Source))
             throw new InvalidOperationException("The project changed while the Toon image was being prepared.");

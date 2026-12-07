@@ -1,71 +1,323 @@
-$ErrorActionPreference='Stop'
-$projectRoot=[IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
+[CmdletBinding()]
+param(
+    [switch]$Check
+)
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+
+$projectRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 Push-Location $projectRoot
-try{
- $indexPath=Join-Path $projectRoot 'src/SOURCE_INDEX.json'
- $index=Get-Content -LiteralPath $indexPath -Raw -Encoding UTF8|ConvertFrom-Json
- # Discover every source project so new product/test/tool files cannot silently fall outside the snapshot.
- $paths=@(& rg --files src tests tools examples|Where-Object{[IO.Path]::GetExtension($_) -in '.cs','.csproj'}|ForEach-Object{$_.Replace('\','/')}|Where-Object{-not $_.StartsWith('tools/perf/')}|Sort-Object -Unique)
- $entries=@();$known=@{};foreach($entry in $index.files){$known[$entry.path]=$entry}
- foreach($relative in $paths){
-  if($known.ContainsKey($relative)){$entry=$known[$relative]}
-  else{
-   $project=$index.projects|Where-Object{$relative.StartsWith($_.directory+'/')}|Select-Object -First 1
-   if(-not $project){throw "Source ownership missing: $relative"}
-   $entry=[pscustomobject]@{path=$relative;project=$project.name;role=$project.role;productModule=$project.productModule;relatedProductModules=$project.relatedProductModules;kind=if($relative.EndsWith('.csproj')){'project'}else{'csharp'};bytes=0;sha256='';verificationStatus='evidence-is-scoped-see-current-stage'}
-  }
-  $entry.bytes=(Get-Item -LiteralPath $relative).Length
-  $entry.sha256=(Get-FileHash -LiteralPath $relative -Algorithm SHA256).Hash.ToLowerInvariant()
-  $entries+=$entry
- }
- $index.files=$entries
- $supportByPath=@{};foreach($entry in $index.supportingFiles){$supportByPath[$entry.path]=$entry}
- $guiSupport=@(& rg --files src/Mmd.Modern.App -g '*.axaml')+@(& rg --files src/Mmd.Modern.App/Assets/Branding -g '*.png' -g '*.ico')+@(& rg --files src/Mmd.Modern.App/Assets/Fonts)+@(& rg --files src/Mmd.Modern.App/Assets/Localization -g '*.json' -g 'README.md')+@(
-  'src/Mmd.Modern.App/LICENSE.Pfim.txt',
-  'scripts/localize-editor-static.py','scripts/update-source-index.ps1',
-  'scripts/package-editor.ps1','scripts/package-source.ps1','scripts/stage-editor-crt.ps1','installer/MDA.iss'
- )
- $guiVerification=@(& rg --files scripts/probes)+@(& rg --files scripts -g 'verify*.ps1')
- foreach($roleAndPaths in @(
-  [pscustomobject]@{role='product-support';paths=$guiSupport},
-  [pscustomobject]@{role='verification-only';paths=$guiVerification}
- )){
-  foreach($relative in $roleAndPaths.paths){
-   $relative=$relative.Replace('\','/')
-   if(-not $supportByPath.ContainsKey($relative)){
-    $supportByPath[$relative]=[pscustomobject]@{path=$relative;project='Mmd.Modern.App';role=$roleAndPaths.role;productModule='GUI';bytes=0;sha256=''}
-   }
-  }
- }
- $formatsModule=($index.projects|Where-Object name -eq 'Mmd.Modern.Formats').productModule
- foreach($relative in @('src/Mmd.Modern.Formats/Resources/cp932-duplicates.bin','src/Mmd.Modern.Formats/Resources/README.md','src/Mmd.Modern.Formats/LICENSE.unicode.txt')){
-  if(-not $supportByPath.ContainsKey($relative)){$supportByPath[$relative]=[pscustomobject]@{path=$relative;project='Mmd.Modern.Formats';role='product-support';productModule=$formatsModule;bytes=0;sha256=''}}
- }
- $traditionalLicense='src/Mmd.Modern.Rendering.D3D9.Compatibility/LICENSE.MikuDanceStudio.txt'
- if(-not $supportByPath.ContainsKey($traditionalLicense)){
-  $traditionalProject=$index.projects|Where-Object name -eq 'Mmd.Modern.Rendering.D3D9.Compatibility'
-  $supportByPath[$traditionalLicense]=[pscustomobject]@{path=$traditionalLicense;project=$traditionalProject.name;role='product-support';productModule=$traditionalProject.productModule;bytes=0;sha256=''}
- }
- $cameraFixture='tests/Mmd.Modern.Application.Tests/Fixtures/original-camera-main.json'
- if(-not $supportByPath.ContainsKey($cameraFixture)){$supportByPath[$cameraFixture]=[pscustomobject]@{path=$cameraFixture;project='Mmd.Modern.Application.Tests';role='verification-only';productModule=$formatsModule;bytes=0;sha256=''}}
- $index.supportingFiles=@($supportByPath.Values|Sort-Object path)
- foreach($entry in $index.supportingFiles){$entry.bytes=(Get-Item -LiteralPath $entry.path).Length;$entry.sha256=(Get-FileHash -LiteralPath $entry.path -Algorithm SHA256).Hash.ToLowerInvariant()}
- foreach($project in $index.projects){
-  $project.sourceAndProjectFileCount=@($entries|Where-Object project -eq $project.name).Count
-  [xml]$projectXml=Get-Content -LiteralPath $project.path -Raw -Encoding UTF8
-  $project.projectReferences=@($projectXml.SelectNodes('//ProjectReference')|ForEach-Object{
-   $absolute=[IO.Path]::GetFullPath((Join-Path (Join-Path $projectRoot $project.directory) $_.Include))
-   $absolute.Substring($projectRoot.Length+1).Replace('\','/')
-  })
- }
- $index.generatedAtUtc=[DateTime]::UtcNow.ToString('o')
- $index.coverage.expectedCsharpAndProjectFiles=$paths.Count;$index.coverage.indexedCsharpAndProjectFiles=$entries.Count
- $index.coverage.srcCsharpAndProjectFiles=@($paths|Where-Object{$_.StartsWith('src/')}).Count
- $index.coverage.testCsharpAndProjectFiles=@($paths|Where-Object{$_.StartsWith('tests/')}).Count
- $index.coverage.sourceProjectCount=@($index.projects|Where-Object{$_.directory.StartsWith('src/')}).Count
- $index.coverage.testProjectCount=@($index.projects|Where-Object role -eq 'test').Count
- $index.coverage.toolProjectCount=@($index.projects|Where-Object role -eq 'tool').Count
- $index.coverage.supportingFileCount=$index.supportingFiles.Count
- $index|ConvertTo-Json -Depth 20|Set-Content -LiteralPath $indexPath -Encoding UTF8
- [pscustomobject]@{files=$entries.Count;src=$index.coverage.srcCsharpAndProjectFiles;tests=$index.coverage.testCsharpAndProjectFiles;support=$index.supportingFiles.Count}
-}finally{Pop-Location}
+try {
+    $indexPath = Join-Path $projectRoot 'src/SOURCE_INDEX.json'
+    $index = Get-Content -LiteralPath $indexPath -Raw -Encoding UTF8 | ConvertFrom-Json
+    $rgCommand = Get-Command rg -CommandType Application -ErrorAction SilentlyContinue
+
+    function Get-RepoFiles {
+        param(
+            [string[]]$Roots,
+            [string[]]$Patterns = @()
+        )
+        $existingRoots = @($Roots | Where-Object { Test-Path -LiteralPath $_ })
+        if ($existingRoots.Count -eq 0) { return @() }
+
+        if ($rgCommand) {
+            $rgArgs = [Collections.Generic.List[string]]@('--files')
+            foreach ($r in $existingRoots) { $rgArgs.Add($r) }
+            foreach ($pat in $Patterns) { $rgArgs.Add('-g'); $rgArgs.Add($pat) }
+            return @(& $rgCommand.Source @rgArgs | ForEach-Object { $_.Replace('\', '/') } | Sort-Object -Unique)
+        }
+
+        $found = [Collections.Generic.List[string]]::new()
+        foreach ($r in $existingRoots) {
+            foreach ($item in Get-ChildItem -LiteralPath $r -Recurse -File) {
+                $rel = $item.FullName.Substring($projectRoot.Length + 1).Replace('\', '/')
+                if ($rel -match '(^|/)(bin|obj|\.vs|\.idea|__pycache__|TestResults)(/|$)') { continue }
+                if ($Patterns.Count -gt 0) {
+                    $matched = $false
+                    foreach ($pat in $Patterns) {
+                        if ($item.Name -like $pat) { $matched = $true; break }
+                    }
+                    if (-not $matched) { continue }
+                }
+                $found.Add($rel)
+            }
+        }
+        return @($found | Sort-Object -Unique)
+    }
+
+    # Discover every source project so new product/test/tool files cannot silently fall outside the snapshot.
+    $paths = @(Get-RepoFiles -Roots @('src', 'tests', 'tools', 'examples') |
+        Where-Object { [IO.Path]::GetExtension($_) -in '.cs', '.csproj' } |
+        Where-Object { -not $_.StartsWith('tools/perf/') } |
+        Sort-Object -Unique)
+
+    $guiSupport = @(Get-RepoFiles -Roots @('src/Mmd.Modern.App') -Patterns @('*.axaml')) +
+        @(Get-RepoFiles -Roots @('src/Mmd.Modern.App/Assets/Branding') -Patterns @('*.png', '*.ico')) +
+        @(Get-RepoFiles -Roots @('src/Mmd.Modern.App/Assets/Fonts')) +
+        @(Get-RepoFiles -Roots @('src/Mmd.Modern.App/Assets/Localization') -Patterns @('*.json', 'README.md')) + @(
+        'src/Mmd.Modern.App/LICENSE.Pfim.txt',
+        'scripts/localize-editor-static.py', 'scripts/update-source-index.ps1',
+        'scripts/package-editor.ps1', 'scripts/package-source.ps1', 'scripts/stage-editor-crt.ps1', 'installer/MDA.iss'
+    )
+    $guiVerification = @(Get-RepoFiles -Roots @('scripts/probes')) +
+        @(Get-RepoFiles -Roots @('scripts') -Patterns @('verify*.ps1'))
+
+    $expectedSupporting = [Collections.Generic.List[object]]::new()
+    foreach ($roleAndPaths in @(
+        [pscustomobject]@{ role = 'product-support'; paths = $guiSupport },
+        [pscustomobject]@{ role = 'verification-only'; paths = $guiVerification }
+    )) {
+        foreach ($relative in $roleAndPaths.paths) {
+            $norm = $relative.Replace('\', '/')
+            $expectedSupporting.Add([pscustomobject]@{
+                path = $norm; project = 'Mmd.Modern.App'; role = $roleAndPaths.role; productModule = 'GUI'
+            })
+        }
+    }
+    $formatsModule = ($index.projects | Where-Object name -eq 'Mmd.Modern.Formats').productModule
+    foreach ($relative in @(
+        'src/Mmd.Modern.Formats/Resources/cp932-duplicates.bin',
+        'src/Mmd.Modern.Formats/Resources/README.md',
+        'src/Mmd.Modern.Formats/LICENSE.unicode.txt'
+    )) {
+        $expectedSupporting.Add([pscustomobject]@{
+            path = $relative; project = 'Mmd.Modern.Formats'; role = 'product-support'; productModule = $formatsModule
+        })
+    }
+    $traditionalLicense = 'src/Mmd.Modern.Rendering.D3D9.Compatibility/LICENSE.MikuDanceStudio.txt'
+    $traditionalProject = $index.projects | Where-Object name -eq 'Mmd.Modern.Rendering.D3D9.Compatibility'
+    $expectedSupporting.Add([pscustomobject]@{
+        path = $traditionalLicense; project = $traditionalProject.name; role = 'product-support'; productModule = $traditionalProject.productModule
+    })
+    $cameraFixture = 'tests/Mmd.Modern.Application.Tests/Fixtures/original-camera-main.json'
+    $expectedSupporting.Add([pscustomobject]@{
+        path = $cameraFixture; project = 'Mmd.Modern.Application.Tests'; role = 'verification-only'; productModule = $formatsModule
+    })
+
+    if ($Check) {
+        $mismatches = [Collections.Generic.List[string]]::new()
+        $pathSet = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+        foreach ($relative in $paths) { [void]$pathSet.Add($relative) }
+
+        $known = @{}
+        foreach ($entry in $index.files) {
+            if ($known.ContainsKey($entry.path)) {
+                $mismatches.Add("Duplicate path in index.files: $($entry.path)")
+            } else {
+                $known[$entry.path] = $entry
+            }
+        }
+
+        $expectedProjectCounts = @{}
+        foreach ($project in $index.projects) { $expectedProjectCounts[$project.name] = 0 }
+
+        foreach ($relative in $paths) {
+            $ownerName = $null
+            if ($known.ContainsKey($relative)) {
+                $ownerName = $known[$relative].project
+            } else {
+                $mismatches.Add("Missing from index.files: $relative")
+                $owner = $index.projects | Where-Object { $relative.StartsWith($_.directory + '/') } | Select-Object -First 1
+                if (-not $owner) {
+                    $mismatches.Add("Source ownership missing in index.projects: $relative")
+                } else {
+                    $ownerName = $owner.name
+                }
+            }
+            if ($ownerName) {
+                if (-not $expectedProjectCounts.ContainsKey($ownerName)) { $expectedProjectCounts[$ownerName] = 0 }
+                $expectedProjectCounts[$ownerName]++
+            }
+        }
+
+        foreach ($entry in $index.files) {
+            if (-not $pathSet.Contains($entry.path)) {
+                $mismatches.Add("Extra or stale entry in index.files: $($entry.path)")
+                continue
+            }
+            $actualBytes = (Get-Item -LiteralPath $entry.path).Length
+            if ($actualBytes -ne [long]$entry.bytes) {
+                $mismatches.Add("Byte size mismatch (files): $($entry.path) (indexed=$($entry.bytes), actual=$actualBytes)")
+            }
+            $actualHash = (Get-FileHash -LiteralPath $entry.path -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($actualHash -ne [string]$entry.sha256) {
+                $mismatches.Add("SHA-256 mismatch (files): $($entry.path) (indexed=$($entry.sha256), actual=$actualHash)")
+            }
+        }
+
+        $supportByPath = @{}
+        foreach ($entry in $index.supportingFiles) {
+            if ($supportByPath.ContainsKey($entry.path)) {
+                $mismatches.Add("Duplicate path in index.supportingFiles: $($entry.path)")
+            } else {
+                $supportByPath[$entry.path] = $entry
+            }
+        }
+        foreach ($expected in $expectedSupporting) {
+            if (-not $supportByPath.ContainsKey($expected.path)) {
+                $mismatches.Add("Missing from index.supportingFiles: $($expected.path)")
+            }
+        }
+        foreach ($entry in $index.supportingFiles) {
+            if (-not (Test-Path -LiteralPath $entry.path -PathType Leaf)) {
+                $mismatches.Add("Missing on disk (supportingFiles): $($entry.path)")
+                continue
+            }
+            $actualBytes = (Get-Item -LiteralPath $entry.path).Length
+            if ($actualBytes -ne [long]$entry.bytes) {
+                $mismatches.Add("Byte size mismatch (supportingFiles): $($entry.path) (indexed=$($entry.bytes), actual=$actualBytes)")
+            }
+            $actualHash = (Get-FileHash -LiteralPath $entry.path -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($actualHash -ne [string]$entry.sha256) {
+                $mismatches.Add("SHA-256 mismatch (supportingFiles): $($entry.path) (indexed=$($entry.sha256), actual=$actualHash)")
+            }
+        }
+
+        foreach ($project in $index.projects) {
+            $expectedCount = if ($expectedProjectCounts.ContainsKey($project.name)) { $expectedProjectCounts[$project.name] } else { 0 }
+            if ([int]$project.sourceAndProjectFileCount -ne $expectedCount) {
+                $mismatches.Add("Project file count mismatch for $($project.name): indexed=$($project.sourceAndProjectFileCount), actual=$expectedCount")
+            }
+            if (-not (Test-Path -LiteralPath $project.path -PathType Leaf)) {
+                $mismatches.Add("Missing project file on disk: $($project.path)")
+                continue
+            }
+            [xml]$projectXml = Get-Content -LiteralPath $project.path -Raw -Encoding UTF8
+            $expectedRefs = @($projectXml.SelectNodes('//ProjectReference') | ForEach-Object {
+                $absolute = [IO.Path]::GetFullPath((Join-Path (Join-Path $projectRoot $project.directory) $_.GetAttribute('Include')))
+                $absolute.Substring($projectRoot.Length + 1).Replace('\', '/')
+            })
+            $indexedRefs = @($project.projectReferences)
+            if ($indexedRefs.Count -ne $expectedRefs.Count -or (($indexedRefs -join "`n") -cne ($expectedRefs -join "`n"))) {
+                $mismatches.Add("Project references mismatch for $($project.name): indexed=[$($indexedRefs -join ', ')], actual=[$($expectedRefs -join ', ')]")
+            }
+        }
+
+        $expectedSrcCount = @($paths | Where-Object { $_.StartsWith('src/') }).Count
+        $expectedTestCount = @($paths | Where-Object { $_.StartsWith('tests/') }).Count
+        $expectedSourceProjCount = @($index.projects | Where-Object { $_.directory.StartsWith('src/') }).Count
+        $expectedTestProjCount = @($index.projects | Where-Object { $_.role -eq 'test' }).Count
+        $expectedToolProjCount = @($index.projects | Where-Object { $_.role -eq 'tool' }).Count
+        $expectedSupportCount = @($index.supportingFiles).Count
+        $expectedIndexedCount = @($index.files).Count
+        foreach ($pair in @(
+            @{ Name = 'expectedCsharpAndProjectFiles'; Indexed = [int]$index.coverage.expectedCsharpAndProjectFiles; Actual = $paths.Count },
+            @{ Name = 'indexedCsharpAndProjectFiles'; Indexed = [int]$index.coverage.indexedCsharpAndProjectFiles; Actual = $expectedIndexedCount },
+            @{ Name = 'srcCsharpAndProjectFiles'; Indexed = [int]$index.coverage.srcCsharpAndProjectFiles; Actual = $expectedSrcCount },
+            @{ Name = 'testCsharpAndProjectFiles'; Indexed = [int]$index.coverage.testCsharpAndProjectFiles; Actual = $expectedTestCount },
+            @{ Name = 'sourceProjectCount'; Indexed = [int]$index.coverage.sourceProjectCount; Actual = $expectedSourceProjCount },
+            @{ Name = 'testProjectCount'; Indexed = [int]$index.coverage.testProjectCount; Actual = $expectedTestProjCount },
+            @{ Name = 'toolProjectCount'; Indexed = [int]$index.coverage.toolProjectCount; Actual = $expectedToolProjCount },
+            @{ Name = 'supportingFileCount'; Indexed = [int]$index.coverage.supportingFileCount; Actual = $expectedSupportCount }
+        )) {
+            if ($pair.Indexed -ne $pair.Actual) {
+                $mismatches.Add("Coverage count mismatch ($($pair.Name)): indexed=$($pair.Indexed), actual=$($pair.Actual)")
+            }
+        }
+
+        if ($mismatches.Count -gt 0) {
+            foreach ($msg in $mismatches) {
+                [Console]::Error.WriteLine("SOURCE_INDEX drift: $msg")
+            }
+            throw "SOURCE_INDEX.json check failed with $($mismatches.Count) mismatch(es). Run scripts/update-source-index.ps1 to update."
+        }
+
+        [pscustomobject]@{
+            status = 'ok'
+            files = $expectedIndexedCount
+            src = $index.coverage.srcCsharpAndProjectFiles
+            tests = $index.coverage.testCsharpAndProjectFiles
+            support = $expectedSupportCount
+        }
+        return
+    }
+
+    $previousGeneratedAt = $index.generatedAtUtc
+    $beforeJson = $index | ConvertTo-Json -Depth 20
+
+    $entries = @()
+    $known = @{}
+    foreach ($entry in $index.files) { $known[$entry.path] = $entry }
+    foreach ($relative in $paths) {
+        if ($known.ContainsKey($relative)) {
+            $entry = $known[$relative]
+        } else {
+            $project = $index.projects | Where-Object { $relative.StartsWith($_.directory + '/') } | Select-Object -First 1
+            if (-not $project) { throw "Source ownership missing: $relative" }
+            $entry = [pscustomobject]@{
+                path = $relative
+                project = $project.name
+                role = $project.role
+                productModule = $project.productModule
+                relatedProductModules = $project.relatedProductModules
+                kind = if ($relative.EndsWith('.csproj')) { 'project' } else { 'csharp' }
+                bytes = 0
+                sha256 = ''
+                verificationStatus = 'evidence-is-scoped-see-current-stage'
+            }
+        }
+        $entry.bytes = (Get-Item -LiteralPath $relative).Length
+        $entry.sha256 = (Get-FileHash -LiteralPath $relative -Algorithm SHA256).Hash.ToLowerInvariant()
+        $entries += $entry
+    }
+    $index.files = $entries
+
+    $supportByPath = @{}
+    foreach ($entry in $index.supportingFiles) {
+        if (Test-Path -LiteralPath $entry.path -PathType Leaf) {
+            $supportByPath[$entry.path] = $entry
+        }
+    }
+    foreach ($expected in $expectedSupporting) {
+        if (-not $supportByPath.ContainsKey($expected.path)) {
+            $supportByPath[$expected.path] = [pscustomobject]@{
+                path = $expected.path
+                project = $expected.project
+                role = $expected.role
+                productModule = $expected.productModule
+                bytes = 0
+                sha256 = ''
+            }
+        }
+    }
+    $index.supportingFiles = @($supportByPath.Values | Sort-Object path)
+    foreach ($entry in $index.supportingFiles) {
+        $entry.bytes = (Get-Item -LiteralPath $entry.path).Length
+        $entry.sha256 = (Get-FileHash -LiteralPath $entry.path -Algorithm SHA256).Hash.ToLowerInvariant()
+    }
+
+    foreach ($project in $index.projects) {
+        $project.sourceAndProjectFileCount = @($entries | Where-Object project -eq $project.name).Count
+        [xml]$projectXml = Get-Content -LiteralPath $project.path -Raw -Encoding UTF8
+        $project.projectReferences = @($projectXml.SelectNodes('//ProjectReference') | ForEach-Object {
+            $absolute = [IO.Path]::GetFullPath((Join-Path (Join-Path $projectRoot $project.directory) $_.GetAttribute('Include')))
+            $absolute.Substring($projectRoot.Length + 1).Replace('\', '/')
+        })
+    }
+
+    $index.coverage.expectedCsharpAndProjectFiles = $paths.Count
+    $index.coverage.indexedCsharpAndProjectFiles = $entries.Count
+    $index.coverage.srcCsharpAndProjectFiles = @($paths | Where-Object { $_.StartsWith('src/') }).Count
+    $index.coverage.testCsharpAndProjectFiles = @($paths | Where-Object { $_.StartsWith('tests/') }).Count
+    $index.coverage.sourceProjectCount = @($index.projects | Where-Object { $_.directory.StartsWith('src/') }).Count
+    $index.coverage.testProjectCount = @($index.projects | Where-Object role -eq 'test').Count
+    $index.coverage.toolProjectCount = @($index.projects | Where-Object role -eq 'tool').Count
+    $index.coverage.supportingFileCount = $index.supportingFiles.Count
+
+    $index.generatedAtUtc = $previousGeneratedAt
+    $afterJson = $index | ConvertTo-Json -Depth 20
+    if ($afterJson -cne $beforeJson) {
+        $index.generatedAtUtc = [DateTime]::UtcNow.ToString('o')
+        $finalJson = ($index | ConvertTo-Json -Depth 20) + "`r`n"
+        [IO.File]::WriteAllText($indexPath, $finalJson, [Text.UTF8Encoding]::new($true))
+    }
+
+    [pscustomobject]@{
+        files = $entries.Count
+        src = $index.coverage.srcCsharpAndProjectFiles
+        tests = $index.coverage.testCsharpAndProjectFiles
+        support = $index.supportingFiles.Count
+    }
+} finally {
+    Pop-Location
+}
