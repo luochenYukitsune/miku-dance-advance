@@ -2752,4 +2752,255 @@ public sealed class ModernV2EngineGpuTests
             }
         }
     }
+
+    [Fact]
+    [Trait("Category", "Gpu")]
+    public void ModernV2TextureAlphaTranslucentRoutesWithoutDepthWriteAndShowsBackGeometry()
+    {
+        const int Width = 128;
+        const int Height = 96;
+        var camera = new SceneCamera(
+            new(0f, 0f, -5f), new(0f, 0f, 0f), Vector3.UnitY,
+            6f, 0.1f, 60f, VerticalFovDegrees: 45f, LeftHanded: true);
+
+        byte[] solidTex(byte r, byte g, byte b, byte a) =>
+        [
+            r, g, b, a, r, g, b, a, r, g, b, a, r, g, b, a,
+            r, g, b, a, r, g, b, a, r, g, b, a, r, g, b, a,
+            r, g, b, a, r, g, b, a, r, g, b, a, r, g, b, a,
+            r, g, b, a, r, g, b, a, r, g, b, a, r, g, b, a,
+        ];
+        byte[] binaryCutoutPixels =
+        [
+            255, 255, 255, 255, 255, 255, 255, 0,   255, 255, 255, 255, 255, 255, 255, 0,
+            255, 255, 255, 0,   255, 255, 255, 255, 255, 255, 255, 0,   255, 255, 255, 255,
+            255, 255, 255, 255, 255, 255, 255, 0,   255, 255, 255, 255, 255, 255, 255, 0,
+            255, 255, 255, 0,   255, 255, 255, 255, 255, 255, 255, 0,   255, 255, 255, 255,
+        ];
+
+        var textures = new[]
+        {
+            new SceneTexture("partial-alpha-veil", 4, 4, solidTex(255, 40, 40, 128)),
+            new SceneTexture("opaque-green-wall", 4, 4, solidTex(40, 255, 40, 255)),
+            new SceneTexture("binary-cutout", 4, 4, binaryCutoutPixels),
+            new SceneTexture("partial-alpha-brow", 4, 4, solidTex(255, 240, 40, 140)),
+        };
+
+        var verts = new SceneVertex[]
+        {
+            // Material 0: Front red quad (Diffuse.W = 1.0, AlphaCutoff = 0, partial-alpha texture)
+            new(new(-1.2f, -1.2f, -0.5f), -Vector3.UnitZ, new(0f, 1f)),
+            new(new( 1.2f, -1.2f, -0.5f), -Vector3.UnitZ, new(1f, 1f)),
+            new(new( 1.2f,  1.2f, -0.5f), -Vector3.UnitZ, new(1f, 0f)),
+            new(new(-1.2f,  1.2f, -0.5f), -Vector3.UnitZ, new(0f, 0f)),
+            // Material 1: Back green opaque quad drawn AFTER Material 0
+            new(new(-1.8f, -1.8f, 0.5f), -Vector3.UnitZ, new(0f, 1f)),
+            new(new( 1.8f, -1.8f, 0.5f), -Vector3.UnitZ, new(1f, 1f)),
+            new(new( 1.8f,  1.8f, 0.5f), -Vector3.UnitZ, new(1f, 0f)),
+            new(new(-1.8f,  1.8f, 0.5f), -Vector3.UnitZ, new(0f, 0f)),
+            // Material 2: Binary alpha-test cutout triangle (Diffuse.W = 1.0, AlphaCutoff = 0.5) far off-center
+            new(new(-3.2f, -2.0f, 1.0f), -Vector3.UnitZ, new(0f, 1f)),
+            new(new(-2.4f, -2.0f, 1.0f), -Vector3.UnitZ, new(1f, 1f)),
+            new(new(-2.8f, -1.2f, 1.0f), -Vector3.UnitZ, new(0.5f, 0f)),
+        };
+        uint[] indices =
+        [
+            0, 2, 1, 0, 3, 2,
+            4, 6, 5, 4, 7, 6,
+            8, 10, 9,
+        ];
+        var materials = new[]
+        {
+            new SceneMaterial("FrontVeilTex", 0, 6, new(0.95f, 0.15f, 0.15f, 1.0f), Vector3.Zero, Vector3.Zero, 8f, DiffuseTexture: 0, AlphaCutoff: 0f),
+            new SceneMaterial("BackGreenWall", 6, 6, new(0.15f, 0.95f, 0.15f, 1.0f), Vector3.Zero, Vector3.Zero, 8f, DiffuseTexture: 1, AlphaCutoff: 0f),
+            new SceneMaterial("BinaryCutout", 12, 3, new(1f, 1f, 1f, 1f), Vector3.Zero, Vector3.Zero, 8f, DiffuseTexture: 2, AlphaCutoff: 0.5f),
+        };
+        var snapshot = new SceneSnapshot(
+            verts, indices, materials, textures,
+            Matrix4x4.Identity, camera, Vector3.Normalize(new(0f, 0.3f, -1f)));
+        var bindings = new[]
+        {
+            new OriginalStyleMaterialBinding(new(0.85f, 0.15f, 0.15f)),
+            new OriginalStyleMaterialBinding(new(0.15f, 0.85f, 0.15f)),
+            new OriginalStyleMaterialBinding(new(0.8f, 0.8f, 0.8f)),
+        };
+        var flags = new[]
+        {
+            new OriginalFrameMaterialFlags(false, false, false) { SemanticRole = MaterialSemanticRole.Cloth },
+            new OriginalFrameMaterialFlags(false, false, false) { SemanticRole = MaterialSemanticRole.Stage },
+            new OriginalFrameMaterialFlags(false, false, false) { SemanticRole = MaterialSemanticRole.Cloth },
+        };
+        var frameOpts = new OriginalFrameOptions(OriginalAlphaBlendMode.Normal, false, false, PipelineMode: RenderPipelineMode.ModernV2)
+        {
+            ModernV2 = new ModernV2Options(
+                ModernV2ToneMappingMode.GtUchimura,
+                Features: new ModernV2FeatureOptions(EnableEyeOverHairStencil: false)),
+        };
+        var frame = new OriginalFrameScene(new OriginalStyleScene(snapshot, bindings), null, null, frameOpts, flags);
+
+        // Forward parity check: partial-alpha texture with Diffuse.W == 1 must classify as translucent, while binary cutout must not.
+        Assert.True(D3D12OriginalStyleRenderer.IsTranslucentMaterial(frame, 0));
+        Assert.False(D3D12OriginalStyleRenderer.IsTranslucentMaterial(frame, 1));
+        Assert.False(D3D12OriginalStyleRenderer.IsTranslucentMaterial(frame, 2));
+
+        using var renderer = new D3D12FrameRenderer();
+        var rendered = renderer.Render(frame, Width, Height);
+        Assert.True(renderer.ModernV2Statistics!.Active);
+        Assert.Empty(renderer.LastDebugMessages);
+
+        int centerIdx = ((Height / 2) * Width + (Width / 2)) * 4;
+        byte r = rendered.Rgba[centerIdx];
+        byte g = rendered.Rgba[centerIdx + 1];
+        // Front partial-alpha quad must not write depth or occlude the back green quad drawn after it.
+        Assert.True(r >= 50 && g >= 50,
+            $"Expected front partial-alpha quad to route to translucent pass without writing depth so back green quad blends through, got RGB=({r},{g},{rendered.Rgba[centerIdx + 2]}).");
+
+        // Also verify partial-alpha Eyebrow still participates in V2.StencilEyeOverHair behind opaque Hair bangs.
+        var browVerts = new SceneVertex[]
+        {
+            // Material 0: Opaque blue Hair bangs in front (z = -0.3)
+            new(new(-1.5f, -1.5f, -0.3f), -Vector3.UnitZ, new(0f, 1f)),
+            new(new( 1.5f, -1.5f, -0.3f), -Vector3.UnitZ, new(1f, 1f)),
+            new(new( 1.5f,  1.5f, -0.3f), -Vector3.UnitZ, new(1f, 0f)),
+            new(new(-1.5f,  1.5f, -0.3f), -Vector3.UnitZ, new(0f, 0f)),
+            // Material 1: Partial-alpha Eyebrow behind hair (z = 0.2, Diffuse.W = 1.0, partial-alpha texture)
+            new(new(-0.8f, -0.8f, 0.2f), -Vector3.UnitZ, new(0f, 1f)),
+            new(new( 0.8f, -0.8f, 0.2f), -Vector3.UnitZ, new(1f, 1f)),
+            new(new( 0.8f,  0.8f, 0.2f), -Vector3.UnitZ, new(1f, 0f)),
+            new(new(-0.8f,  0.8f, 0.2f), -Vector3.UnitZ, new(0f, 0f)),
+        };
+        uint[] browIndices = [0, 2, 1, 0, 3, 2, 4, 6, 5, 4, 7, 6];
+        var browMats = new[]
+        {
+            new SceneMaterial("HairBangs", 0, 6, new(0.15f, 0.25f, 0.90f, 1.0f), Vector3.Zero, Vector3.Zero, 8f, DiffuseTexture: 1),
+            new SceneMaterial("BrowAlphaTex", 6, 6, new(0.95f, 0.90f, 0.15f, 1.0f), Vector3.Zero, Vector3.Zero, 8f, DiffuseTexture: 3, AlphaCutoff: 0f),
+        };
+        var browSnap = new SceneSnapshot(
+            browVerts, browIndices, browMats, textures,
+            Matrix4x4.Identity, camera, Vector3.Normalize(new(0f, 0.3f, -1f)));
+        var browFrame = new OriginalFrameScene(
+            new OriginalStyleScene(browSnap, [new(new(0.15f, 0.25f, 0.85f)), new(new(0.95f, 0.90f, 0.15f))]),
+            null,
+            null,
+            new OriginalFrameOptions(OriginalAlphaBlendMode.Normal, false, false, PipelineMode: RenderPipelineMode.ModernV2)
+            {
+                ModernV2 = new ModernV2Options(
+                    ModernV2ToneMappingMode.GtUchimura,
+                    Features: new ModernV2FeatureOptions(EnableEyeOverHairStencil: true, EyeOverHairOpacity: 0.7f)),
+            },
+            [
+                new OriginalFrameMaterialFlags(false, false, false) { SemanticRole = MaterialSemanticRole.Hair },
+                new OriginalFrameMaterialFlags(false, false, false) { SemanticRole = MaterialSemanticRole.Eyebrow },
+            ]);
+        var browRendered = renderer.Render(browFrame, Width, Height);
+        Assert.Empty(renderer.LastDebugMessages);
+        int browCenterR = browRendered.Rgba[centerIdx];
+        Assert.True(browCenterR >= 40,
+            $"Expected partial-alpha eyebrow to remain in V2.StencilEyeOverHair draw list, got center RGB=({browCenterR},{browRendered.Rgba[centerIdx + 1]},{browRendered.Rgba[centerIdx + 2]}).");
+    }
+
+    [Fact]
+    [Trait("Category", "Gpu")]
+    public void ModernV2CpuDeformedVerticesIgnoreBindPoseSmoothNormals()
+    {
+        var verts = new List<SceneVertex>();
+        var indices = new List<uint>();
+        void AddCubeFace(Vector3 normal, Vector3 upHint)
+        {
+            uint baseIdx = (uint)verts.Count;
+            Vector3 right = Vector3.Normalize(Vector3.Cross(upHint, normal));
+            Vector3 up = Vector3.Normalize(Vector3.Cross(normal, right));
+            verts.Add(new(normal - right - up, normal, new(0, 1)));
+            verts.Add(new(normal + right - up, normal, new(1, 1)));
+            verts.Add(new(normal + right + up, normal, new(1, 0)));
+            verts.Add(new(normal - right + up, normal, new(0, 0)));
+            indices.AddRange([baseIdx, baseIdx + 2, baseIdx + 1, baseIdx, baseIdx + 3, baseIdx + 2]);
+        }
+
+        AddCubeFace(-Vector3.UnitZ, Vector3.UnitY);
+        AddCubeFace( Vector3.UnitZ, Vector3.UnitY);
+        AddCubeFace( Vector3.UnitX, Vector3.UnitY);
+        AddCubeFace(-Vector3.UnitX, Vector3.UnitY);
+        AddCubeFace( Vector3.UnitY, Vector3.UnitZ);
+        AddCubeFace(-Vector3.UnitY, -Vector3.UnitZ);
+
+        var vertsArr = verts.ToArray();
+        var indicesArr = indices.ToArray();
+        var tex = new SceneTexture("white", 2, 2, Enumerable.Repeat((byte)255, 16).ToArray());
+        var mat = new SceneMaterial("BodyCoat", 0, indicesArr.Length, Vector4.One, Vector3.Zero, Vector3.Zero, 8f, DiffuseTexture: 0);
+        var camera = new SceneCamera(new(0f, 0f, -18f), Vector3.Zero, Vector3.UnitY, 18f, 0.1f, 80f, VerticalFovDegrees: 25f, LeftHanded: true);
+        var lightDir = Vector3.Normalize(new(0.2f, 0.3f, -1f));
+        var skewedSmooth = new SceneSmoothNormals(
+            vertsArr.Select(v => Vector3.Normalize(v.Normal + new Vector3(0.45f, 0.35f, 0f))).ToArray());
+
+        var bindPoseSnap = new SceneSnapshot(
+            vertsArr, indicesArr, [mat], [tex],
+            Matrix4x4.Identity, camera, lightDir, smoothNormals: skewedSmooth);
+        var deformedVerts = vertsArr.Select(v => v with { Position = v.Position + new Vector3(0.2f, -0.1f, 0f) }).ToArray();
+
+        // Snapshot API must clear stale bind-pose SmoothNormals when CPU deformation replaces vertices.
+        var snapViaWithDeformed = bindPoseSnap.WithDeformedVertices(deformedVerts);
+        Assert.True(snapViaWithDeformed.HasDynamicVertices);
+        Assert.Null(snapViaWithDeformed.SmoothNormals);
+
+        // Even if a dynamic snapshot explicitly carries stale SmoothNormals, ModernV2SceneAnalyzer must ignore them.
+        var snapDynamicWithStaleSmooth = snapViaWithDeformed.WithSmoothNormals(skewedSmooth);
+
+        // Non-dynamic control with the same skewed SmoothNormals verifies that SmoothNormals actively alter static outlines.
+        var snapStaticWithSkewedSmooth = new SceneSnapshot(
+            deformedVerts, indicesArr, [mat], [tex],
+            Matrix4x4.Identity, camera, lightDir, smoothNormals: skewedSmooth);
+
+        var bindings = new[] { new OriginalStyleMaterialBinding(new(0.95f, 0.95f, 0.95f)) };
+        var outlineVerts = deformedVerts.Select(v => new OriginalOutlineVertex(v.Position, v.Normal, OriginalOutlineVertexMode.Expand, 1f, 0)).ToArray();
+        var outlineMats = new[] { new OriginalOutlineMaterial(1.0f, new(0.02f, 0.02f, 0.08f, 1f), DrawEnabled: true) };
+        var outline = new OriginalOutlineData(outlineVerts, outlineMats);
+        var outlineOpts = new OriginalOutlineOptions(new(0f, 0f, 0f, 1f), Matrix4x4.Identity, camera.Eye, 25f, 1.0f, Eligible: true);
+        var flags = new[]
+        {
+            new OriginalFrameMaterialFlags(false, false, false)
+            {
+                SemanticRole = MaterialSemanticRole.Cloth,
+                OutlineWidthScale = 1f,
+                CharacterOutlineStyle = new CharacterOutlineStyle(0.18f, new Vector4(0.02f, 0.02f, 0.08f, 1f), true),
+            },
+        };
+        var v2Opts = new ModernV2Options(
+            ModernV2ToneMappingMode.GtUchimura,
+            Features: new ModernV2FeatureOptions(EnableSmoothNormalOutline: true, EnableEyeOverHairStencil: false),
+            LightingFeedback: new ModernV2LightingFeedbackOptions(RimStrength: 0f));
+        var baseFrameOpts = new OriginalFrameOptions(
+            OriginalAlphaBlendMode.Normal, true, false,
+            BackgroundColor: new(0.96f, 0.96f, 0.96f, 1f),
+            PipelineMode: RenderPipelineMode.ModernV2)
+        {
+            ModernV2 = v2Opts,
+        };
+
+        var frameCleared = new OriginalFrameScene(new OriginalStyleScene(snapViaWithDeformed, bindings), outline, outlineOpts, baseFrameOpts, flags);
+        var frameDynamicWithStale = new OriginalFrameScene(new OriginalStyleScene(snapDynamicWithStaleSmooth, bindings), outline, outlineOpts, baseFrameOpts, flags);
+        var frameStaticWithSkewed = new OriginalFrameScene(new OriginalStyleScene(snapStaticWithSkewedSmooth, bindings), outline, outlineOpts, baseFrameOpts, flags);
+
+        using var runtime = new D3D12GpuRuntime();
+        using var cache = new D3D12GpuCache(runtime);
+        using var v2 = new ModernV2Renderer(runtime, cache);
+
+        var resA = RenderOnce(runtime, cache, v2, frameCleared, 192, 192, v2Opts);
+        var resB = RenderOnce(runtime, cache, v2, frameDynamicWithStale, 192, 192, v2Opts);
+        var resStaticSkewed = RenderOnce(runtime, cache, v2, frameStaticWithSkewed, 192, 192, v2Opts);
+
+        Assert.True(resA.Pixels.AsSpan().SequenceEqual(resB.Pixels),
+            "CPU-deformed dynamic snapshots must ignore stale bind-pose SmoothNormals in both outline and surface passes.");
+        Assert.False(resA.Pixels.AsSpan().SequenceEqual(resStaticSkewed.Pixels),
+            "Control check: non-dynamic skewed SmoothNormals must visibly alter the rendered pixels.");
+
+        int darkOutlinePixels = 0;
+        for (int i = 0; i < resA.Pixels.Length; i += 4)
+        {
+            if (resA.Pixels[i] < 110 && resA.Pixels[i + 1] < 110 && resA.Pixels[i + 2] < 110)
+                darkOutlinePixels++;
+        }
+        Assert.True(darkOutlinePixels >= 40, $"Expected outline fallback to posed normals to draw outline pixels, got {darkOutlinePixels}.");
+        AssertZeroDebugErrors(runtime);
+    }
 }

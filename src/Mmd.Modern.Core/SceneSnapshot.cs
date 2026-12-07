@@ -303,7 +303,7 @@ public sealed class SceneSnapshot
         vertexStorage=new(ownedDeformed);indices=source.indices;Materials=source.Materials;Textures=source.Textures;
         World=source.World;Camera=source.Camera;LightDirection=source.LightDirection;HasDynamicVertices=true;
         AdditionalUvs=source.AdditionalUvs;RawRadialSeeds=source.RawRadialSeeds;
-        VertexColors=source.VertexColors;SmoothNormals=source.SmoothNormals;
+        VertexColors=source.VertexColors;SmoothNormals=null;
     }
     internal bool SharesVertexStorage(SceneSnapshot other) => ReferenceEquals(vertexStorage, other.vertexStorage);
     /// <summary>Exact byte equality proves an already validated immutable deformation can be
@@ -320,7 +320,7 @@ public sealed class SceneSnapshot
             if(!MemoryMarshal.AsBytes(prior).SequenceEqual(MemoryMarshal.AsBytes(deformed.Slice(offset,prior.Length))))return null;
             offset+=prior.Length;
         }
-        return new(this,previous.vertexStorage,dynamicVertices:true);
+        return new SceneSnapshot(this,previous.vertexStorage,dynamicVertices:true).WithSmoothNormals(previous.SmoothNormals);
     }
     internal bool SharesIndexStorage(SceneSnapshot other) => ReferenceEquals(indices, other.indices);
     /// <summary>Deferred counterpart of ReuseUnchangedDeformation: equal deformation inputs keep the published storage.</summary>

@@ -383,7 +383,7 @@ internal sealed class ModernV2SceneAnalyzer(D3D12GpuCache cache, ModernV2Texture
 
             bool hasDiffuseTex = mat.DiffuseTexture >= 0 && mat.DiffuseTexture < texCount;
             bool isTranslucent = coreRole == MaterialSemanticRole.Translucent
-                || (mat.Diffuse.W < 0.985f && mat.AlphaCutoff <= 0.05f);
+                || D3D12OriginalStyleRenderer.IsTranslucentMaterial(frame, i);
             bool isAlphaTest = !isTranslucent && hasDiffuseTex && mat.AlphaCutoff > 0.01f;
 
             var gpuRole = (ModernV2SemanticRole)((byte)coreRole + 1);
@@ -593,7 +593,7 @@ internal sealed class ModernV2SceneAnalyzer(D3D12GpuCache cache, ModernV2Texture
                 csmCasters.Add(i);
                 if (isCharacter)
                     pcsmCasters.Add(i);
-                if (!isTranslucent && mat.Diffuse.W >= 0.5f)
+                if (coreRole != MaterialSemanticRole.Translucent && mat.Diffuse.W >= 0.5f)
                     nativeShadowCasters.Add(i);
             }
             if (isHair)
@@ -606,9 +606,9 @@ internal sealed class ModernV2SceneAnalyzer(D3D12GpuCache cache, ModernV2Texture
             else
             {
                 opaqueDraws.Add(i);
-                if (isEyeOverHair)
-                    eyeOverHairDraws.Add(i);
             }
+            if (isEyeOverHair)
+                eyeOverHairDraws.Add(i);
 
             if (matOutlineEligible)
                 outlineDraws.Add(i);
@@ -1317,29 +1317,44 @@ internal sealed class ModernV2SceneAnalyzer(D3D12GpuCache cache, ModernV2Texture
         bool bakeSmoothNormals,
         out bool hasSmoothNormals)
     {
-        SceneSmoothNormals? smooth = scene.SmoothNormals;
-        if (smooth is null && bakeSmoothNormals)
+        int count = scene.VertexCount;
+        var deferredRanges = scene.HasDeferredDeformation ? scene.DeformationRanges : [];
+        int deferredVertexCount = 0;
+        ulong deferredRangesHash = 14695981039346656037UL;
+        for (int r = 0; r < deferredRanges.Count; r++)
+        {
+            var range = deferredRanges[r];
+            int clampedStart = Math.Max(range.Start, 0);
+            int clampedEnd = Math.Min(range.Start + range.Count, count);
+            if (clampedEnd > clampedStart)
+                deferredVertexCount += clampedEnd - clampedStart;
+            deferredRangesHash = (deferredRangesHash ^ (uint)range.Start) * 1099511628211UL;
+            deferredRangesHash = (deferredRangesHash ^ (uint)range.Count) * 1099511628211UL;
+        }
+        bool cpuDeformed = scene.HasDynamicVertices && !scene.HasDeferredDeformation;
+        bool allDeferred = count > 0 && deferredVertexCount >= count;
+        bool suppressSmoothNormals = cpuDeformed || allDeferred;
+
+        SceneSmoothNormals? smooth = suppressSmoothNormals ? null : scene.SmoothNormals;
+        if (smooth is null && bakeSmoothNormals && !suppressSmoothNormals)
         {
             var baseSnapshot = scene.HasDeferredDeformation ? scene.StaticVertexView : scene;
             smooth = bakedSmoothNormalsCache.GetValue(baseSnapshot, static s => SmoothNormalBaker.Bake(s.Vertices, s.Indices));
         }
-        hasSmoothNormals = smooth is not null && smooth.Normals.Length == scene.VertexCount;
+        hasSmoothNormals = !suppressSmoothNormals && smooth is not null && smooth.Normals.Length == count;
 
         var vertexColors = scene.VertexColors;
-        bool hasVertexColors = vertexColors is not null && vertexColors.Vertices.Length == scene.VertexCount;
+        bool hasVertexColors = vertexColors is not null && vertexColors.Vertices.Length == count;
         var outlineVerts = frame.Outline?.Vertices;
-        bool hasOutlineWeights = outlineVerts is not null && outlineVerts.Count == scene.VertexCount;
-        var deferredRanges = scene.HasDeferredDeformation ? scene.DeformationRanges : [];
+        bool hasOutlineWeights = outlineVerts is not null && outlineVerts.Count == count;
 
         bool localHasSmooth = hasSmoothNormals;
-        var identity = (scene.VertexRevision, localHasSmooth ? (object?)smooth : null, hasVertexColors ? (object?)vertexColors : null, hasOutlineWeights ? (object?)outlineVerts : null, deferredRanges.Count);
-        int count = scene.VertexCount;
+        var identity = (count, suppressSmoothNormals, localHasSmooth ? (object?)smooth : null, hasVertexColors ? (object?)vertexColors : null, hasOutlineWeights ? (object?)outlineVerts : null, deferredRanges.Count, deferredRangesHash);
         return cache.BufferByIdentity("modern-v2:vertex-extras", ResourceStates.VertexAndConstantBuffer, identity, () =>
         {
             var extras = new ModernV2VertexExtra[count];
             var smoothSpan = localHasSmooth ? smooth!.Normals : ReadOnlySpan<Vector3>.Empty;
             var colorSpan = hasVertexColors ? vertexColors!.Vertices : ReadOnlySpan<Vector4>.Empty;
-            var staticView = scene.HasDeferredDeformation ? scene.StaticVertexView : scene;
             bool[]? isDeferredVertex = null;
             if (deferredRanges.Count > 0)
             {
@@ -1354,10 +1369,10 @@ internal sealed class ModernV2SceneAnalyzer(D3D12GpuCache cache, ModernV2Texture
             }
             for (int v = 0; v < count; v++)
             {
-                // GPU-skinned vertices have posed normals computed in-place; clear stale bind-pose SmoothNormal so VSOutline uses posed input.Normal.
-                Vector3 sn = isDeferredVertex is not null && isDeferredVertex[v]
+                // Dynamic/skinned vertices have posed normals computed in-place; clear stale bind-pose SmoothNormal so VSOutline and BasePass use posed input.Normal.
+                Vector3 sn = suppressSmoothNormals || (isDeferredVertex is not null && isDeferredVertex[v])
                     ? Vector3.Zero
-                    : (localHasSmooth ? smoothSpan[v] : staticView.GetVertex(v).Normal);
+                    : (localHasSmooth ? smoothSpan[v] : Vector3.Zero);
                 float weight = 1f;
                 if (hasOutlineWeights)
                 {
