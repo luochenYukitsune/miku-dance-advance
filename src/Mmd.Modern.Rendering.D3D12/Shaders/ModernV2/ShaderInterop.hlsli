@@ -43,6 +43,8 @@ static const uint MDA_MAT_USE_PMX_TOON_RAMP    = 1u << 12;
 static const uint MDA_MAT_HAS_FACE_SDF_TEX     = 1u << 13;
 static const uint MDA_MAT_HAS_TEXTURE_MORPH    = 1u << 14;
 static const uint MDA_MAT_EXPLICIT_OUTLINE_COL = 1u << 15;
+static const uint MDA_MAT_SUB_TEXTURE_MULTIPLY = 1u << 16;
+static const uint MDA_MAT_SUB_TEXTURE_ADD      = 1u << 17;
 
 static const uint MDA_SAMPLER_POINT_CLAMP         = 0u;
 static const uint MDA_SAMPLER_POINT_WRAP          = 1u;
@@ -140,6 +142,8 @@ struct DrawConstantsData
     float4 ToonUvTransform;
     float4 DiffuseMulFactor;
     float4 DiffuseAddFactor;
+    float4 SphereMulFactor;
+    float4 SphereAddFactor;
 
     uint4  TexIndices0;       // x=diffuseTex, y=toonTex, z=sphereTex, w=faceSdfTex
     uint4  TexIndices1;       // x=normalTex, y=maskTex, z=diffuseSampler, w=toonSampler
@@ -148,7 +152,7 @@ struct DrawConstantsData
     uint4  PluginTexIndices0; // Bindless plugin Texture2D slots 0..3 (MDA_INVALID_RESOURCE if unbound)
     uint4  PluginTexIndices1; // Bindless plugin Texture2D slots 4..7 (MDA_INVALID_RESOURCE if unbound)
     uint4  PluginBufferMeta;  // x=pluginRawBufSrv, y=pluginBufBytes, z=pluginTexCount, w=pluginFeatureFlags
-    uint4  LightReceiverMeta; // x=receiverMask, y=autoCharLightMask, z=0, w=0
+    uint4  LightReceiverMeta; // x=receiverMask, y=autoCharLightMask, z=ambientFeedbackScaleBits, w=additionalUvBufSrv
 };
 
 struct PostConstantsData

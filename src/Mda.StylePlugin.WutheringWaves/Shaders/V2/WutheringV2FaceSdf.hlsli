@@ -21,8 +21,11 @@ MdaV2SurfaceOutput MdaV2EvaluateSurface(MdaV2SurfaceInput sIn, DrawConstantsData
     float faceNormalWeight = sdfParams.w > 0.0 ? sdfParams.w : 1.0;
 
     float4 albedoSample = MdaV2SampleLinearAlbedo(drawData, sIn.Uv, sIn.VertexColor);
-    float alpha = WutheringV2ClipAndResolveAlpha(drawData, albedoSample.a, sIn.MaterialFlags);
+    float subTexAlpha = 1.0;
     float3 albedo = albedoSample.rgb;
+    if ((sIn.MaterialFlags & (MDA_MAT_SUB_TEXTURE_MULTIPLY | MDA_MAT_SUB_TEXTURE_ADD)) != 0u)
+        albedo = MdaV2ApplySubTexture(drawData, albedo, sIn.AdditionalUv, subTexAlpha);
+    float alpha = WutheringV2ClipAndResolveAlpha(drawData, albedoSample.a * subTexAlpha, sIn.MaterialFlags);
 
     float3 geoN = WutheringV2SafeNormalize(sIn.WorldNormal, float3(0.0, 1.0, 0.0));
     if (!sIn.IsFrontFace && drawData.ReactiveAndPolicy.w > 0.5)

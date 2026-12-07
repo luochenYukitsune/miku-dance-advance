@@ -73,6 +73,7 @@ internal sealed class ModernV2PreparedScene
     internal SceneCsmResult? Csm { get; init; }
     internal ID3D12Resource? VertexExtrasBuffer { get; init; }
     internal bool HasSmoothNormals { get; init; }
+    internal uint AdditionalUvBufferSrv { get; init; } = uint.MaxValue;
     internal uint NativeLightsBufferSrv { get; init; } = uint.MaxValue;
     internal uint NativeLightCount { get; init; }
     internal NativeLightShadowAtlasLayout NativeShadowAtlasLayout { get; init; }
@@ -365,6 +366,18 @@ internal sealed class ModernV2SceneAnalyzer(D3D12GpuCache cache, ModernV2Texture
             vertexExtrasBuffer = GetOrUploadVertexExtras(scene, frame, featureOpts.EnableSmoothNormalOutline, out hasSmoothNormals);
         }
 
+        // Upload optional PMX additional UV1 stream for OriginalSphereMode.SubTexture (4x float4 per vertex = 64B stride).
+        uint additionalUvBufSrv = uint.MaxValue;
+        if (!scene.IsEmpty && scene.AdditionalUvs is { } addUvs && addUvs.Vertices.Length == scene.VertexCount)
+        {
+            var addUvGpu = cache.BufferByIdentity(
+                "modern-v2:additional-uv",
+                MemoryMarshal.AsBytes(addUvs.Vertices),
+                ResourceStates.PixelShaderResource | ResourceStates.NonPixelShaderResource,
+                addUvs);
+            additionalUvBufSrv = bindless.AllocateRawBufferSrv(addUvGpu, checked((ulong)addUvs.Vertices.Length * 64UL));
+        }
+
         bool outlineEnabled = frame.Outline is not null && frame.OutlineOptions is { Eligible: true, ModelWidth: > 0f };
         bool isWrapSampling = frame.Surface.Profile.TextureSampling is OriginalTextureSampling.LinearWrap or OriginalTextureSampling.PointWrap;
 
@@ -389,10 +402,19 @@ internal sealed class ModernV2SceneAnalyzer(D3D12GpuCache cache, ModernV2Texture
             var gpuRole = (ModernV2SemanticRole)((byte)coreRole + 1);
             var semFlags = BuildSemanticFlags(coreRole, isTranslucent);
 
+            bool hasSphereTex = binding.SphereTexture >= 0 && binding.SphereTexture < texCount;
             var matFlags = ModernV2MaterialFlags.None;
             if (hasDiffuseTex) matFlags |= ModernV2MaterialFlags.HasDiffuseTex;
-            if (binding.SphereMode == OriginalSphereMode.Multiply && binding.SphereTexture >= 0) matFlags |= ModernV2MaterialFlags.SphereMultiply;
-            if (binding.SphereMode == OriginalSphereMode.Add && binding.SphereTexture >= 0) matFlags |= ModernV2MaterialFlags.SphereAdd;
+            if (binding.SphereMode == OriginalSphereMode.Multiply && hasSphereTex) matFlags |= ModernV2MaterialFlags.SphereMultiply;
+            if (binding.SphereMode == OriginalSphereMode.Add && hasSphereTex) matFlags |= ModernV2MaterialFlags.SphereAdd;
+            if (binding.SphereMode == OriginalSphereMode.SubTexture && hasSphereTex && additionalUvBufSrv != uint.MaxValue)
+            {
+                // Forward parity (OriginalSubTextureShaders.cs): additive mode applies only with a diffuse texture; no-diffuse SubTexture always multiplies.
+                if (binding.SubTextureAdditive && hasDiffuseTex)
+                    matFlags |= ModernV2MaterialFlags.SubTextureAdd;
+                else
+                    matFlags |= ModernV2MaterialFlags.SubTextureMultiply;
+            }
             if (flags.ReceiveSelfShadow) matFlags |= ModernV2MaterialFlags.ReceiveSelfShadow;
             if (flags.CastSelfShadow) matFlags |= ModernV2MaterialFlags.CastSelfShadow;
             if (flags.UseSceneLighting) matFlags |= ModernV2MaterialFlags.UseSceneLighting;
@@ -413,8 +435,8 @@ internal sealed class ModernV2SceneAnalyzer(D3D12GpuCache cache, ModernV2Texture
             uint toonSrv = GetToonRampSrv(mat, out bool hasToonRamp, out var resolvedToonTex);
             if (hasToonRamp) matFlags |= ModernV2MaterialFlags.HasToonTex | ModernV2MaterialFlags.UsePmxToonRampTex;
             Vector4 toonUvTransform = ResolveToonUvTransform(mat, resolvedToonTex);
-            uint sphereSrv = binding.SphereTexture >= 0 && binding.SphereTexture < texCount
-                ? GetColorSrv(binding.SphereTexture, wantMip: false)
+            uint sphereSrv = hasSphereTex
+                ? GetColorSrv(binding.SphereTexture, wantMip: binding.SphereMode == OriginalSphereMode.SubTexture && wantMips)
                 : whiteSrv;
 
             // Optional FaceSDF texture from SurfaceStyleMap plugin bindings if present
@@ -753,6 +775,7 @@ internal sealed class ModernV2SceneAnalyzer(D3D12GpuCache cache, ModernV2Texture
             Csm = csm,
             VertexExtrasBuffer = vertexExtrasBuffer,
             HasSmoothNormals = hasSmoothNormals,
+            AdditionalUvBufferSrv = additionalUvBufSrv,
             NativeLightsBufferSrv = nativeLightsSrv,
             NativeLightCount = nativeLightCount,
             NativeShadowAtlasLayout = nativeShadowLayout,

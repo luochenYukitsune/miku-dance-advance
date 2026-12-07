@@ -61,7 +61,10 @@ MdaV2SurfaceOutput MdaV2EvaluateSurface(MdaV2SurfaceInput sIn, DrawConstantsData
     float3 albedo = albedoSample.rgb;
     if ((matFlags & MDA_MAT_SPHERE_MULTIPLY) != 0u)
         albedo = MdaV2ApplySphereMap(drawData, albedo, geoN, sphereAlpha);
-    float alpha = EndfieldV2ClipAndResolveAlpha(drawData, albedoSample.a * sphereAlpha, matFlags);
+    float subTexAlpha = 1.0;
+    if ((matFlags & (MDA_MAT_SUB_TEXTURE_MULTIPLY | MDA_MAT_SUB_TEXTURE_ADD)) != 0u)
+        albedo = MdaV2ApplySubTexture(drawData, albedo, sIn.AdditionalUv, subTexAlpha);
+    float alpha = EndfieldV2ClipAndResolveAlpha(drawData, albedoSample.a * sphereAlpha * subTexAlpha, matFlags);
     if (!isStage && !isFace && !isEye)
         albedo = EndfieldV2ApplyTreatmentAlbedo(albedo, valueContrast);
 

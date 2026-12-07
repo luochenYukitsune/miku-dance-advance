@@ -43,6 +43,7 @@ struct VSOut
     float2 Uv           : TEXCOORD3;
     float4 CurrClip     : TEXCOORD4;
     float4 PrevClip     : TEXCOORD5;
+    float2 AdditionalUv : TEXCOORD6;
     float4 VertexColor  : COLOR0;
 };
 
@@ -54,7 +55,7 @@ struct BasePassMRT
     float4 SemanticMask : SV_Target3;
 };
 
-VSOut VSMainV2(VSIn input)
+VSOut VSMainV2(VSIn input, uint vertexId : SV_VertexID)
 {
     VSOut o;
     float4 worldPos = mul(float4(input.Position, 1.0), g_Draw.World);
@@ -77,6 +78,9 @@ VSOut VSMainV2(VSIn input)
     o.VertexColor = float4(1.0, 1.0, 1.0, 1.0);
 #endif
     o.Uv = input.Uv;
+    o.AdditionalUv = input.Uv;
+    if (g_Draw.LightReceiverMeta.w != MDA_INVALID_RESOURCE)
+        o.AdditionalUv = asfloat(g_RawBuf[NonUniformResourceIndex(g_Draw.LightReceiverMeta.w)].Load2(vertexId * 64u));
     return o;
 }
 
@@ -112,7 +116,15 @@ MdaV2SurfaceOutput EvaluateBuiltInModernV2Surface(MdaV2SurfaceInput sIn)
     float3 albedo = albedoSample.rgb;
     if ((matFlags & MDA_MAT_SPHERE_MULTIPLY) != 0u)
         albedo = MdaV2ApplySphereMap(g_Draw, albedo, geoN, sphereAlpha);
-    float alpha = saturate(albedoSample.a * sphereAlpha);
+    float3 nativeAlbedo = albedo;
+    float subTexAlpha = 1.0;
+    if ((matFlags & (MDA_MAT_SUB_TEXTURE_MULTIPLY | MDA_MAT_SUB_TEXTURE_ADD)) != 0u)
+    {
+        albedo = MdaV2ApplySubTexture(g_Draw, albedo, sIn.AdditionalUv, subTexAlpha);
+        if ((matFlags & MDA_MAT_SUB_TEXTURE_MULTIPLY) != 0u)
+            nativeAlbedo = albedo;
+    }
+    float alpha = saturate(albedoSample.a * sphereAlpha * subTexAlpha);
 
     float cutoff = g_Draw.EmissionAndCutoff.w;
     if ((matFlags & MDA_MAT_IS_TRANSLUCENT) == 0u)
@@ -289,7 +301,7 @@ MdaV2SurfaceOutput EvaluateBuiltInModernV2Surface(MdaV2SurfaceInput sIn)
 
     // 7. Additional Scene Native Lights with Toon Multi-Light Banding & Clamp (M4, never corrupting FaceSDF!)
     float3 multiLightContrib = MdaV2EvaluateAdditionalNativeLights(
-        g_Draw, sIn.WorldPosition, shadingN, albedo, isFace || isEye || hasFaceSdf, isStage);
+        g_Draw, sIn.WorldPosition, shadingN, nativeAlbedo, isFace || isEye || hasFaceSdf, isStage);
 
     // 8. Emission (linear HDR, drives HDR Bloom naturally!)
     float3 emission = max(g_Draw.EmissionAndCutoff.rgb, 0.0);
@@ -323,6 +335,7 @@ BasePassMRT PSMainV2(VSOut input, bool isFrontFace : SV_IsFrontFace)
     sIn.SmoothNormal = SafeNormalize(input.SmoothNormal, sIn.WorldNormal);
     sIn.ViewDir = ComputeViewDirection(input.WorldPos);
     sIn.Uv = input.Uv;
+    sIn.AdditionalUv = input.AdditionalUv;
     sIn.ScreenUv = input.Position.xy * g_ViewportMetrics.zw;
     sIn.VertexColor = input.VertexColor;
     sIn.ClipW = input.CurrClip.w;

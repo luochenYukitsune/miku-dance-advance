@@ -27,7 +27,10 @@ MdaV2SurfaceOutput MdaV2EvaluateSurface(MdaV2SurfaceInput sIn, DrawConstantsData
     float3 albedo = albedoSample.rgb;
     if ((sIn.MaterialFlags & MDA_MAT_SPHERE_MULTIPLY) != 0u)
         albedo = MdaV2ApplySphereMap(drawData, albedo, geoN, sphereAlpha);
-    float alpha = WutheringV2ClipAndResolveAlpha(drawData, albedoSample.a * sphereAlpha, sIn.MaterialFlags);
+    float subTexAlpha = 1.0;
+    if ((sIn.MaterialFlags & (MDA_MAT_SUB_TEXTURE_MULTIPLY | MDA_MAT_SUB_TEXTURE_ADD)) != 0u)
+        albedo = MdaV2ApplySubTexture(drawData, albedo, sIn.AdditionalUv, subTexAlpha);
+    float alpha = WutheringV2ClipAndResolveAlpha(drawData, albedoSample.a * sphereAlpha * subTexAlpha, sIn.MaterialFlags);
 
     float3 lightDir = WutheringV2SafeNormalize(g_PrimaryLightDirAndStrength.xyz, float3(0.0, 1.0, 0.0));
     float3 lightColor = MdaV2ResolveCharacterPrimaryLight(

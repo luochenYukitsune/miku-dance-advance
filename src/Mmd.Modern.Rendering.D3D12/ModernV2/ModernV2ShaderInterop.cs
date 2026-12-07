@@ -145,6 +145,8 @@ internal struct ModernV2DrawConstants
     public Vector4 ToonUvTransform;           // scaleX, scaleY, offsetX, offsetY
     public Vector4 DiffuseMulFactor;          // PMX texture morph multiply
     public Vector4 DiffuseAddFactor;          // PMX texture morph add
+    public Vector4 SphereMulFactor;           // PMX sphere/sub-texture morph multiply
+    public Vector4 SphereAddFactor;           // PMX sphere/sub-texture morph add
 
     public UInt4 TexIndices0;                 // x=diffuseTex, y=toonTex, z=sphereTex, w=faceSdfTex
     public UInt4 TexIndices1;                 // x=normalTex, y=maskTex, z=diffuseSampler, w=toonSampler
@@ -153,7 +155,7 @@ internal struct ModernV2DrawConstants
     public UInt4 PluginTexIndices0;           // Up to 8 bindless plugin Texture2D slots (0..3)
     public UInt4 PluginTexIndices1;           // Up to 8 bindless plugin Texture2D slots (4..7)
     public UInt4 PluginBufferMeta;            // x=pluginRawBufSrv, y=pluginBufBytes, z=pluginTexCount, w=pluginFeatureFlags
-    public UInt4 LightReceiverMeta;           // x=receiverMask, y=autoCharLightMask, z=0, w=0
+    public UInt4 LightReceiverMeta;           // x=receiverMask, y=autoCharLightMask, z=ambientFeedbackScaleBits, w=additionalUvBufSrv
 }
 
 /// <summary>Bit flags stored in DrawConstants.MaterialMeta.z.</summary>
@@ -177,6 +179,8 @@ internal enum ModernV2MaterialFlags : uint
     HasFaceSdfTex = 1 << 13,
     HasTextureMorph = 1 << 14,
     ExplicitOutlineColor = 1 << 15,
+    SubTextureMultiply = 1 << 16,
+    SubTextureAdd = 1 << 17,
 }
 
 /// <summary>Native additional scene light packed in ByteAddressBuffer (80 bytes per light).</summary>

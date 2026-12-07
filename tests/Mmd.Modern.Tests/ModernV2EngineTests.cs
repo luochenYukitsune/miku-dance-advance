@@ -3003,4 +3003,85 @@ public sealed class ModernV2EngineGpuTests
         Assert.True(darkOutlinePixels >= 40, $"Expected outline fallback to posed normals to draw outline pixels, got {darkOutlinePixels}.");
         AssertZeroDebugErrors(runtime);
     }
+
+    [Fact]
+    [Trait("Category", "Gpu")]
+    public void ModernV2SubTextureSamplesUv1ForMultiplyAndAdditiveModes()
+    {
+        const int Width = 96;
+        const int Height = 96;
+        var camera = new SceneCamera(
+            new(0f, 0f, -5f), new(0f, 0f, 0f), Vector3.UnitY,
+            6f, 0.1f, 60f, VerticalFovDegrees: 45f, LeftHanded: true);
+
+        // 4x4 split SubTexture: left columns (u < 0.5) bright green, right columns (u >= 0.5) bright blue.
+        byte[] splitSubTexPixels = new byte[4 * 4 * 4];
+        for (int y = 0; y < 4; y++)
+        {
+            for (int x = 0; x < 4; x++)
+            {
+                int idx = (y * 4 + x) * 4;
+                bool rightHalf = x >= 2;
+                splitSubTexPixels[idx + 0] = 20;
+                splitSubTexPixels[idx + 1] = rightHalf ? (byte)20 : (byte)255;
+                splitSubTexPixels[idx + 2] = rightHalf ? (byte)255 : (byte)20;
+                splitSubTexPixels[idx + 3] = 255;
+            }
+        }
+        var whiteTex = new SceneTexture("subtex-white", 2, 2, Enumerable.Repeat((byte)255, 16).ToArray());
+        var splitSubTex = new SceneTexture("subtex-split", 4, 4, splitSubTexPixels);
+
+        // Quad whose UV0 always points at right/blue half (0.85, 0.5), while UV1 chooses the sampled half.
+        var uv0 = new Vector2(0.85f, 0.5f);
+        var verts = new SceneVertex[]
+        {
+            new(new(-1.5f, -1.5f, 0f), -Vector3.UnitZ, uv0),
+            new(new( 1.5f, -1.5f, 0f), -Vector3.UnitZ, uv0),
+            new(new( 1.5f,  1.5f, 0f), -Vector3.UnitZ, uv0),
+            new(new(-1.5f,  1.5f, 0f), -Vector3.UnitZ, uv0),
+        };
+        uint[] indices = [0, 2, 1, 0, 3, 2];
+        var lightDir = Vector3.Normalize(new(0f, 0.2f, -1f));
+        var flags = new[] { new OriginalFrameMaterialFlags(false, false, false) { SemanticRole = MaterialSemanticRole.Cloth } };
+        var frameOpts = new OriginalFrameOptions(OriginalAlphaBlendMode.Normal, false, false, PipelineMode: RenderPipelineMode.ModernV2)
+        {
+            ModernV2 = new ModernV2Options(
+                ModernV2ToneMappingMode.GtUchimura,
+                Features: new ModernV2FeatureOptions(EnableEyeOverHairStencil: false)),
+        };
+
+        (byte R, byte G, byte B) RenderCenter(int diffuseTex, Vector4 diffuseCol, float uv1U, bool subTexAdditive)
+        {
+            var uv1Vec = new Vector4(uv1U, 0.5f, 0f, 0f);
+            var addUvs = new SceneAdditionalUvs(1, Enumerable.Repeat(new SceneAdditionalUvVertex(uv1Vec, Vector4.Zero, Vector4.Zero, Vector4.Zero), 4).ToArray());
+            var mat = new SceneMaterial("SubTexQuad", 0, 6, diffuseCol, Vector3.Zero, Vector3.Zero, 8f, DiffuseTexture: diffuseTex);
+            var snap = new SceneSnapshot(verts, indices, [mat], [whiteTex, splitSubTex], Matrix4x4.Identity, camera, lightDir, additionalUvs: addUvs);
+            var binding = new OriginalStyleMaterialBinding(new(diffuseCol.X, diffuseCol.Y, diffuseCol.Z), SphereTexture: 1, SphereMode: OriginalSphereMode.SubTexture)
+            {
+                SubTextureAdditive = subTexAdditive,
+            };
+            var frame = new OriginalFrameScene(new OriginalStyleScene(snap, [binding]), null, null, frameOpts, flags);
+            using var renderer = new D3D12FrameRenderer();
+            var rendered = renderer.Render(frame, Width, Height);
+            Assert.True(renderer.ModernV2Statistics!.Active);
+            Assert.Empty(renderer.LastDebugMessages);
+            int idx = ((Height / 2) * Width + (Width / 2)) * 4;
+            return (rendered.Rgba[idx], rendered.Rgba[idx + 1], rendered.Rgba[idx + 2]);
+        }
+
+        // 1. Multiply mode with UV1 pointing left (green), even though UV0 points right (blue): center must be strongly green.
+        var mul = RenderCenter(diffuseTex: 0, Vector4.One, uv1U: 0.15f, subTexAdditive: false);
+        Assert.True(mul.G >= mul.R + 40 && mul.G >= mul.B + 40,
+            $"Expected Multiply SubTexture to sample UV1 green half, got RGB=({mul.R},{mul.G},{mul.B}).");
+
+        // 2. Additive mode with red diffuse + UV1 pointing right (blue): must retain red base AND add blue.
+        var add = RenderCenter(diffuseTex: 0, new(0.65f, 0.05f, 0.05f, 1f), uv1U: 0.85f, subTexAdditive: true);
+        Assert.True(add.R >= 60 && add.B >= 80,
+            $"Expected Additive SubTexture to add UV1 blue over red diffuse, got RGB=({add.R},{add.G},{add.B}).");
+
+        // 3. No-diffuse SubTexture with SubTextureAdditive=true must fall back to multiply (Forward parity).
+        var noDiff = RenderCenter(diffuseTex: -1, Vector4.One, uv1U: 0.15f, subTexAdditive: true);
+        Assert.True(noDiff.G >= noDiff.R + 40 && noDiff.G >= noDiff.B + 40,
+            $"Expected no-diffuse SubTexture to always multiply UV1 sample, got RGB=({noDiff.R},{noDiff.G},{noDiff.B}).");
+    }
 }

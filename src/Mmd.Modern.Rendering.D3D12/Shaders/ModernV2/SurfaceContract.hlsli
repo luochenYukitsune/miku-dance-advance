@@ -13,6 +13,7 @@ struct MdaV2SurfaceInput
     float3 SmoothNormal;
     float3 ViewDir;
     float2 Uv;
+    float2 AdditionalUv;
     float2 ScreenUv;
     float4 VertexColor;
     float  ClipW;

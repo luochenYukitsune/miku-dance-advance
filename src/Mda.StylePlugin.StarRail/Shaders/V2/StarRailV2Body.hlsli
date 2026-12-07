@@ -28,8 +28,11 @@ MdaV2SurfaceOutput MdaV2EvaluateSurface(MdaV2SurfaceInput sIn, DrawConstantsData
     float4 bodyRimShape = MdaV2LoadPluginFloat4(drawData, 64u);
 
     float4 albedoSample = MdaV2SampleLinearAlbedo(drawData, sIn.Uv, sIn.VertexColor);
-    float alpha = StarRailV2ClipAndResolveAlpha(drawData, albedoSample.a, sIn.MaterialFlags);
+    float subTexAlpha = 1.0;
     float3 albedo = albedoSample.rgb;
+    if ((sIn.MaterialFlags & (MDA_MAT_SUB_TEXTURE_MULTIPLY | MDA_MAT_SUB_TEXTURE_ADD)) != 0u)
+        albedo = MdaV2ApplySubTexture(drawData, albedo, sIn.AdditionalUv, subTexAlpha);
+    float alpha = StarRailV2ClipAndResolveAlpha(drawData, albedoSample.a * subTexAlpha, sIn.MaterialFlags);
 
     float3 geoN = StarRailV2SafeNormalize(sIn.WorldNormal, float3(0.0, 1.0, 0.0));
     if (!sIn.IsFrontFace)

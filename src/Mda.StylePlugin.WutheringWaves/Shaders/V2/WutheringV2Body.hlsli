@@ -30,8 +30,11 @@ MdaV2SurfaceOutput MdaV2EvaluateSurface(MdaV2SurfaceInput sIn, DrawConstantsData
     float4 bodyColorOpts = MdaV2LoadPluginFloat4(drawData, 80u);
 
     float4 albedoSample = MdaV2SampleLinearAlbedo(drawData, sIn.Uv, sIn.VertexColor);
-    float alpha = WutheringV2ClipAndResolveAlpha(drawData, albedoSample.a, sIn.MaterialFlags);
+    float subTexAlpha = 1.0;
     float3 albedo = albedoSample.rgb;
+    if ((sIn.MaterialFlags & (MDA_MAT_SUB_TEXTURE_MULTIPLY | MDA_MAT_SUB_TEXTURE_ADD)) != 0u)
+        albedo = MdaV2ApplySubTexture(drawData, albedo, sIn.AdditionalUv, subTexAlpha);
+    float alpha = WutheringV2ClipAndResolveAlpha(drawData, albedoSample.a * subTexAlpha, sIn.MaterialFlags);
 
     // Wuthering Waves detail micro-contrast albedo transform
     if (bodyDetailMetal.x > 1e-4)

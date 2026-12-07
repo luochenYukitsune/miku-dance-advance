@@ -29,6 +29,16 @@ float4 MdaV2SampleLinearAlbedo(DrawConstantsData mat, float2 uv, float4 vertexCo
     return float4(max(baseCol.rgb, 0.0), saturate(baseCol.a));
 }
 
+// Applies PMX Sphere/SubTexture color morph factors matching OriginalTextureMorph.hlsl.
+float3 MdaV2MorphSphereColor(DrawConstantsData mat, float3 sampleColor, bool additive)
+{
+    if ((mat.MaterialMeta.z & MDA_MAT_HAS_TEXTURE_MORPH) == 0u)
+        return sampleColor;
+    float alpha = mat.SphereMulFactor.a + mat.SphereAddFactor.a;
+    float3 weighted = (sampleColor * mat.SphereMulFactor.rgb + mat.SphereAddFactor.rgb) * alpha;
+    return max(additive ? weighted : weighted + (1.0 - alpha), 0.0);
+}
+
 // Applies PMX Multiply / Add sphere map in linear space using view-space normal projection.
 float3 MdaV2ApplySphereMap(DrawConstantsData mat, float3 albedoLinear, float3 worldNormal, out float sphereAlpha)
 {
@@ -43,11 +53,30 @@ float3 MdaV2ApplySphereMap(DrawConstantsData mat, float3 albedoLinear, float3 wo
     float2 sphereUv = float2(0.5 * viewNormal.x + 0.5, -0.5 * viewNormal.y + 0.5);
     float4 sp = SampleBindless2D(mat.TexIndices0.z, MDA_SAMPLER_LINEAR_CLAMP, sphereUv);
     sphereAlpha = sp.a;
+    float3 morphed = MdaV2MorphSphereColor(mat, sp.rgb, addMode);
 
     if (mulMode)
-        return albedoLinear * sp.rgb;
+        return albedoLinear * morphed;
     // Additive sphere maps are clamped moderately in HDR to preserve cel-shaded palette stability.
-    return albedoLinear + min(sp.rgb, float3(2.0, 2.0, 2.0));
+    return albedoLinear + min(morphed, float3(2.0, 2.0, 2.0));
+}
+
+// Applies PMX UV1 SubTexture in linear space (multiply or additive over primary albedo).
+float3 MdaV2ApplySubTexture(DrawConstantsData mat, float3 albedoLinear, float2 additionalUv, out float subTexAlpha)
+{
+    subTexAlpha = 1.0;
+    uint mflags = mat.MaterialMeta.z;
+    bool mulMode = (mflags & MDA_MAT_SUB_TEXTURE_MULTIPLY) != 0u;
+    bool addMode = (mflags & MDA_MAT_SUB_TEXTURE_ADD) != 0u;
+    if ((!mulMode && !addMode) || mat.TexIndices0.z == MDA_INVALID_RESOURCE)
+        return albedoLinear;
+
+    float4 sub = SampleBindless2D(mat.TexIndices0.z, mat.TexIndices1.z, additionalUv);
+    subTexAlpha = sub.a;
+    float3 morphed = MdaV2MorphSphereColor(mat, sub.rgb, addMode);
+    if (addMode)
+        return max(albedoLinear + morphed, 0.0);
+    return max(albedoLinear * morphed, 0.0);
 }
 
 // Samples the full PMX ToonTexture ramp curve (in linear space via sRGB texture) or falls back to ToonShadowColor.

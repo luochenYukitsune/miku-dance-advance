@@ -76,7 +76,7 @@ internal sealed class ModernV2GeometryPasses(ModernV2ShaderLibrary shaders, Mode
                 activePso = pso;
             }
 
-            var drawCb = BuildDrawConstants(frame, rm, options, prevWorld);
+            var drawCb = BuildDrawConstants(frame, rm, options, prevWorld, prepared.AdditionalUvBufferSrv);
             commands.SetGraphicsRootConstantBufferView(ModernV2Bindless.RootParamPassCbv, context.UploadConstants(drawCb));
             commands.DrawIndexedInstanced(rm.Material.IndexCount, 1, rm.Material.StartIndex, 0, 0);
             draws++;
@@ -119,7 +119,7 @@ internal sealed class ModernV2GeometryPasses(ModernV2ShaderLibrary shaders, Mode
         for (int k = 0; k < prepared.NativeShadowCasters.Count; k++)
         {
             var rm = prepared.Materials[prepared.NativeShadowCasters[k]];
-            var drawCb = BuildDrawConstants(frame, rm, options, prevWorld);
+            var drawCb = BuildDrawConstants(frame, rm, options, prevWorld, prepared.AdditionalUvBufferSrv);
             casterCbvs[k] = context.UploadConstants(drawCb);
         }
 
@@ -211,7 +211,7 @@ internal sealed class ModernV2GeometryPasses(ModernV2ShaderLibrary shaders, Mode
                 activeStencil = stencilRef;
             }
 
-            var drawCb = BuildDrawConstants(frame, rm, options, prevWorld);
+            var drawCb = BuildDrawConstants(frame, rm, options, prevWorld, prepared.AdditionalUvBufferSrv);
             commands.SetGraphicsRootConstantBufferView(ModernV2Bindless.RootParamPassCbv, context.UploadConstants(drawCb));
             commands.DrawIndexedInstanced(rm.Material.IndexCount, 1, rm.Material.StartIndex, 0, 0);
             draws++;
@@ -270,7 +270,7 @@ internal sealed class ModernV2GeometryPasses(ModernV2ShaderLibrary shaders, Mode
                 activePso = pso;
             }
 
-            var drawCb = BuildDrawConstants(frame, rm, options, prevWorld);
+            var drawCb = BuildDrawConstants(frame, rm, options, prevWorld, prepared.AdditionalUvBufferSrv);
             commands.SetGraphicsRootConstantBufferView(ModernV2Bindless.RootParamPassCbv, context.UploadConstants(drawCb));
             commands.DrawIndexedInstanced(rm.Material.IndexCount, 1, rm.Material.StartIndex, 0, 0);
             draws++;
@@ -326,7 +326,7 @@ internal sealed class ModernV2GeometryPasses(ModernV2ShaderLibrary shaders, Mode
                 commands.SetPipelineState(pso);
                 activePso = pso;
             }
-            var drawCb = BuildDrawConstants(frame, rm, options, prevWorld);
+            var drawCb = BuildDrawConstants(frame, rm, options, prevWorld, prepared.AdditionalUvBufferSrv);
             commands.SetGraphicsRootConstantBufferView(ModernV2Bindless.RootParamPassCbv, context.UploadConstants(drawCb));
             commands.DrawIndexedInstanced(rm.Material.IndexCount, 1, rm.Material.StartIndex, 0, 0);
             draws++;
@@ -384,7 +384,7 @@ internal sealed class ModernV2GeometryPasses(ModernV2ShaderLibrary shaders, Mode
                 activePso = pso;
             }
 
-            var drawCb = BuildDrawConstants(frame, rm, options, prevWorld);
+            var drawCb = BuildDrawConstants(frame, rm, options, prevWorld, prepared.AdditionalUvBufferSrv);
             commands.SetGraphicsRootConstantBufferView(ModernV2Bindless.RootParamPassCbv, context.UploadConstants(drawCb));
             commands.DrawIndexedInstanced(rm.Material.IndexCount, 1, rm.Material.StartIndex, 0, 0);
             draws++;
@@ -423,7 +423,8 @@ internal sealed class ModernV2GeometryPasses(ModernV2ShaderLibrary shaders, Mode
         OriginalFrameScene frame,
         ModernV2ResolvedMaterial rm,
         ModernV2Options options,
-        Matrix4x4 prevWorld)
+        Matrix4x4 prevWorld,
+        uint additionalUvBufferSrv)
     {
         var scene = frame.Surface.Snapshot;
         var world = scene.World;
@@ -481,6 +482,8 @@ internal sealed class ModernV2GeometryPasses(ModernV2ShaderLibrary shaders, Mode
         Vector4 toonUv = rm.ToonUvTransform;
         Vector4 mulFactor = rm.Binding.TextureFactors.Diffuse.Multiply;
         Vector4 addFactor = rm.Binding.TextureFactors.Diffuse.Add;
+        Vector4 sphereMulFactor = rm.Binding.TextureFactors.Sphere.Multiply;
+        Vector4 sphereAddFactor = rm.Binding.TextureFactors.Sphere.Add;
 
         return new ModernV2DrawConstants
         {
@@ -502,6 +505,8 @@ internal sealed class ModernV2GeometryPasses(ModernV2ShaderLibrary shaders, Mode
             ToonUvTransform = toonUv,
             DiffuseMulFactor = mulFactor,
             DiffuseAddFactor = addFactor,
+            SphereMulFactor = sphereMulFactor,
+            SphereAddFactor = sphereAddFactor,
             TexIndices0 = new UInt4(rm.DiffuseTexIdx, rm.ToonTexIdx, rm.SphereTexIdx, rm.FaceSdfTexIdx),
             TexIndices1 = new UInt4(uint.MaxValue, uint.MaxValue, rm.DiffuseSamplerIdx, rm.ToonSamplerIdx),
             MaterialMeta = new UInt4((uint)rm.GpuRole, (uint)rm.SemanticFlags, (uint)rm.MaterialFlags, (uint)rm.Index),
@@ -513,7 +518,7 @@ internal sealed class ModernV2GeometryPasses(ModernV2ShaderLibrary shaders, Mode
                 ? new UInt4(uint.MaxValue, uint.MaxValue, uint.MaxValue, uint.MaxValue)
                 : rm.PluginTex1,
             PluginBufferMeta = new UInt4(rm.PluginBufferSrv, rm.PluginBufferBytes, rm.PluginTexCount, rm.PluginFeatureFlags),
-            LightReceiverMeta = new UInt4(rm.LightReceiverMask, rm.AutoCharacterLightMask, unchecked((uint)BitConverter.SingleToInt32Bits(rm.AmbientFeedbackScale)), 0u),
+            LightReceiverMeta = new UInt4(rm.LightReceiverMask, rm.AutoCharacterLightMask, unchecked((uint)BitConverter.SingleToInt32Bits(rm.AmbientFeedbackScale)), additionalUvBufferSrv),
         };
     }
 
