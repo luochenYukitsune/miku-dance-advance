@@ -274,15 +274,44 @@ public static class PluginPackageBuilder
             throw new DirectoryNotFoundException("Unable to locate DOTNET_ROOT for Roslyn csc.dll.");
 
         string dotnetExe = Path.Combine(dotnetRoot, OperatingSystem.IsWindows() ? "dotnet.exe" : "dotnet");
-        string cscDll = Directory.EnumerateFiles(Path.Combine(dotnetRoot, "sdk"), "csc.dll", SearchOption.AllDirectories)
-            .OrderByDescending(static p => p, StringComparer.OrdinalIgnoreCase)
-            .FirstOrDefault() ?? throw new FileNotFoundException($"csc.dll not found under '{dotnetRoot}\\sdk'.");
+        string sdkRoot = Path.Combine(dotnetRoot, "sdk");
+        string cscDll = SelectHighestToolchainPath(
+                sdkRoot,
+                Directory.EnumerateFiles(sdkRoot, "csc.dll", SearchOption.AllDirectories))
+            ?? throw new FileNotFoundException($"csc.dll not found under '{sdkRoot}'.");
 
         string refBase = Path.Combine(dotnetRoot, "packs", "Microsoft.NETCore.App.Ref");
-        string refDir = Directory.EnumerateDirectories(refBase, "net10.0", SearchOption.AllDirectories)
-            .OrderByDescending(static p => p, StringComparer.OrdinalIgnoreCase)
-            .FirstOrDefault() ?? throw new DirectoryNotFoundException($"Microsoft.NETCore.App.Ref net10.0 not found under '{refBase}'.");
+        string refDir = SelectHighestToolchainPath(
+                refBase,
+                Directory.EnumerateDirectories(refBase, "net10.0", SearchOption.AllDirectories))
+            ?? throw new DirectoryNotFoundException($"Microsoft.NETCore.App.Ref net10.0 not found under '{refBase}'.");
 
         return (dotnetExe, cscDll, refDir);
+    }
+
+    private static string? SelectHighestToolchainPath(string root, IEnumerable<string> candidates)
+    {
+        return candidates
+            .Select(path => (Path: path, Key: ParseVersionSortKey(root, path)))
+            .OrderByDescending(static item => item.Key.MatchesRuntimeMajor)
+            .ThenByDescending(static item => item.Key.NumericVersion)
+            .ThenByDescending(static item => item.Key.IsStable)
+            .ThenByDescending(static item => item.Key.FolderName, StringComparer.OrdinalIgnoreCase)
+            .ThenByDescending(static item => item.Path, StringComparer.OrdinalIgnoreCase)
+            .Select(static item => item.Path)
+            .FirstOrDefault();
+    }
+
+    private static (bool MatchesRuntimeMajor, Version NumericVersion, bool IsStable, string FolderName) ParseVersionSortKey(
+        string root,
+        string candidatePath)
+    {
+        string relative = Path.GetRelativePath(root, candidatePath);
+        int sep = relative.IndexOfAny([Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar]);
+        string folder = sep >= 0 ? relative[..sep] : relative;
+        int dash = folder.IndexOf('-');
+        string numericPart = dash >= 0 ? folder[..dash] : folder;
+        Version version = Version.TryParse(numericPart, out var parsed) ? parsed : new Version(0, 0);
+        return (version.Major == Environment.Version.Major, version, dash < 0, folder);
     }
 }

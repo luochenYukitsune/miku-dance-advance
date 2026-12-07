@@ -4,7 +4,7 @@ from pathlib import Path
 
 def default_output_path(repo_root:Path)->Path:
     cache_root=os.environ.get('ModernCacheRoot','').strip()
-    base=Path(cache_root) if cache_root else repo_root.parent/'.dev-cache/bullet'
+    base=(Path(cache_root)/'bullet') if cache_root else (repo_root.parent/'.dev-cache/bullet')
     return base/'soft/mmd_bullet_soft.dll'
 
 def resolve_compiler(explicit:Path|None,repo_root:Path)->Path:

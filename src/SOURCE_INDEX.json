@@ -1,6 +1,6 @@
 ﻿{
     "schemaVersion":  1,
-    "generatedAtUtc":  "2026-12-07T07:20:57.9331268Z",
+    "generatedAtUtc":  "2026-12-07T07:42:33.5443696Z",
     "repositoryRoot":  ".",
     "productModules":  [
                            "MMD核心",
@@ -15087,8 +15087,8 @@
                                                     "GUI"
                                                 ],
                       "kind":  "csharp",
-                      "bytes":  12988,
-                      "sha256":  "23d6ad6293551fae3f908fe7355bab155f3500be72190a822234602fde2d8ae6",
+                      "bytes":  14372,
+                      "sha256":  "e7db3168a578e53101bd6135c0f3f3d02615603fce26e00be729599315fd2efa",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
@@ -26549,16 +26549,16 @@
                                 "project":  "Mmd.Modern.Physics.Bullet",
                                 "role":  "product",
                                 "productModule":  "MMD核心",
-                                "bytes":  5326,
-                                "sha256":  "1dd3f1e1ddbd2715c5526c5d0d871b61fdcd99be3e3b964296e1ed5013e495a1"
+                                "bytes":  5341,
+                                "sha256":  "48cc7f646eb14949ee6a1ea4a764802eba98d1901869e9f4c036c37e1a9b5243"
                             },
                             {
                                 "path":  "scripts/build-bullet-soft.py",
                                 "project":  "Mmd.Modern.Physics.Bullet",
                                 "role":  "product-support",
                                 "productModule":  "MMD核心",
-                                "bytes":  4241,
-                                "sha256":  "716505a618530a1ca08f7a00b945ba009c33d45a8f85fade6ee51247c0238d81"
+                                "bytes":  4254,
+                                "sha256":  "cf2cbe4f4c126426b95a747c5416b529bbb55e201332900dc1ac616d523ac1bb"
                             },
                             {
                                 "path":  "scripts/build-dlss.ps1",
