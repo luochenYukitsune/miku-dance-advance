@@ -27,7 +27,7 @@ public sealed class D3D12PmxMaterialTreatmentSurfaceTests
             yield return [family[0], .. variant];
     }
 
-    [Theory, MemberData(nameof(Variants))]
+    [Theory, MemberData(nameof(Variants)), Trait("Category", "SlowShaderCompile")]
     public void EveryActualFamilyVariantCompilesWithOneTailAndAllDiffuseConsumers(
         string family, string entry, bool native, bool gi, bool morph, bool sub)
     {

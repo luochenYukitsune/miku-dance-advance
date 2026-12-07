@@ -14,7 +14,7 @@ public sealed class StarMcBodyShaderTests
             yield return [family, .. variant];
     }
 
-    [Theory, MemberData(nameof(Variants))]
+    [Theory, MemberData(nameof(Variants)), Trait("Category", "SlowShaderCompile")]
     public void MappedBodyAndSharedHairCompileForNativeGiMorphAndSubTexture(
         string family, string entry, bool native, bool gi, bool morph, bool sub)
     {

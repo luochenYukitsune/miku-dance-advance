@@ -55,7 +55,7 @@
 
 - 成功映射时保留模型实例身份、外亲双方的对象身份和绑定偏移；被替换一端按唯一同名骨骼重新映射。
 - 骨骼缺失、重名或恢复后会产生冲突、循环时，沿用已有流程，暂停绑定并保存记录，供用户显式恢复。取消替换应完整保留当前工程状态。
-- 现有替换操作可从模型浏览器、模型右键菜单和当前模型检查器进入。布局调整时需保留容易找到的入口，以及替换后的选择和属性刷新。[编辑器替换流程](../../src/Mmd.Modern.App/EditorWindow.ModelReplacement.cs) · [外亲与替换回归](../../tests/Mmd.Modern.Application.Tests/SceneModelReplacementTests.cs) · [界面替换回归](../../tests/Mmd.Modern.Tests/WorkbenchReplacementUiTests.cs)
+- 现有替换操作可从模型浏览器、模型右键菜单和当前模型检查器进入。布局调整时需保留容易找到的入口，以及替换后的选择和属性刷新。[编辑器替换流程](../../src/Mmd.Modern.App/EditorWindow.ModelReplacement.cs) · [外亲与替换回归](../../tests/Mmd.Modern.Application.Tests/SceneModelReplacementTests.cs) · [界面替换回归](../../tests/Mmd.Modern.Tests/Editor/WorkbenchReplacementUiTests.cs)
 
 ## 本分支的验收操作
 

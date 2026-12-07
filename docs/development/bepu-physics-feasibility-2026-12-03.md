@@ -1,5 +1,7 @@
 # 用 BEPU 重写 MMD 物理后端的可行性
 
+> 历史对齐说明：本文为 `BepuMmd` 立项前期的可行性调研。当前产品中，新建工程已默认使用 `BepuMmd` 全物理后端，而导入的原版 `.pmm` 与继承默认值的 v2–v9 历史工程保留 Bullet 2.75；详见 [BepuMmd 全物理默认后端验收](bepu-full-default-acceptance.md)。
+
 调研基线为 2026-12-03 的 `f180054`。**建议从零做一个可与现行 Bullet 并排验证的 BEPU 角色刚体后端。第一个要回答的问题，是同一段动作下，发链或裙摆的多轴摆动能否达到项目要求。** 求解器可以通过现有接口接入，BEPU 也提供实现专用约束的公开 API。工程量主要取决于 PMX 关节、接触和刚柔体交互的目标表现。现行 Bullet 2.75 提供可执行的产品对照，早期 BEPU 实验不计入新后端的完成度。[项目后端接口](../../src/Mmd.Modern.Physics/ICharacterPhysicsBackend.cs) · [产品物理工厂](../../src/Mmd.Modern.Physics.Runtime/ProjectPhysicsRuntime.cs) · [BEPU 自定义约束注册](https://github.com/bepu/bepuphysics2/blob/v2.4.0/BepuPhysics/Solver.cs#L290-L317)
 
 ## 模型实际依赖什么
@@ -15,7 +17,7 @@
 | 至少一个旋转轴设置正角弹簧系数的关节 | 16 |
 | 使用 PMX 2.1 软体的文件 / 使用正反弹系数的刚体 | 0 / 0 |
 
-这里的有限角区间按每轴 `0 < upper − lower < 2π` 计数，固定角不计入。就这批素材，最有代表性的首轮实验是多轴限位在运动中的表现。PMX 2.1 的其他五种关节、布、绳和反弹应另外用可发布的合成夹具覆盖。这批文件只能说明本地样本分布。[PMX 到物理定义的映射](../../src/Mmd.Modern.Application/PmxCharacterPhysicsAdapter.cs) · [已有刚体夹具](../../tests/Mmd.Modern.Tests/BulletPhysicsTests.cs) · [已有软体夹具](../../tests/Mmd.Modern.Application.Tests/PmxSoftBodyTests.cs)
+这里的有限角区间按每轴 `0 < upper − lower < 2π` 计数，固定角不计入。就这批素材，最有代表性的首轮实验是多轴限位在运动中的表现。PMX 2.1 的其他五种关节、布、绳和反弹应另外用可发布的合成夹具覆盖。这批文件只能说明本地样本分布。[PMX 到物理定义的映射](../../src/Mmd.Modern.Application/PmxCharacterPhysicsAdapter.cs) · [已有刚体夹具](../../tests/Mmd.Modern.Tests/Physics/BulletPhysicsTests.cs) · [已有软体夹具](../../tests/Mmd.Modern.Application.Tests/PmxSoftBodyTests.cs)
 
 ## 从哪里接入
 
@@ -23,8 +25,8 @@
 |---|---|
 | 角色与动画 | 保留现有 PMX 尺寸、刚体与关节局部坐标、动画与物理骨骼的读写顺序。运动学刚体跟随骨骼，动态刚体回写骨骼，“物理＋骨对齐”保留动画平移并采用物理旋转。由会话管理 120 Hz 固定步，BEPU 接收一次明确的步进。[物理定义](../../src/Mmd.Modern.Physics/CharacterPhysicsDefinition.cs) · [角色会话](../../src/Mmd.Modern.Physics/CharacterPhysicsSession.cs) |
 | 多角色与回放 | 一个共享世界允许角色互相碰撞。冻结、逐骨开关、替换角色和恢复运动应保留其他角色的动量。工程定位到目标帧可按目标姿态重建并预热，正式工厂默认预热 120 个子步，动画时钟不前进。保留 PMM 重力、地面和控制轨道。[共享世界](../../src/Mmd.Modern.Physics/SharedCharacterPhysicsSession.cs) · [姿态初始化](../../src/Mmd.Modern.Application/SceneAnimationSession.Initialization.cs) · [PMM 播放测试](../../tests/Mmd.Modern.Application.Tests/PmmSharedPhysicsTests.cs) |
-| 刚体、接触与关节 | 实现球、盒、胶囊、碰撞组与双向掩码、惯量、阻尼、摩擦和反弹。类型 0 的欧拉角顺序、局部坐标、轴锁定与弹簧需要直接对照当前求解器。骨骼回写前的 MMD 关节过伸回拉另有阈值和清速度规则，在高速转身或跳帧时会影响链尾。[项目 Bullet 桥接](../../native/Mmd.Modern.Bullet/mmd_bullet.cpp) · [六自由度求解](../../third_party/bullet-2.75/src/BulletDynamics/ConstraintSolver/btGeneric6DofConstraint.cpp) · [过伸回拉夹具](../../tests/Mmd.Modern.Tests/MmdPhysicsPullTests.cs) |
-| PMX 2.1 软体 | 独立软体读取刚体代理；同世界耦合还要让普通锚点的反作用传给实际刚体，并按顺序处理 Near 锚点、冻结和恢复。三角网或绳索的节点最终要写回正确的全局顶点，含法线及描边。候选设计需覆盖这两条路径。[软体定义](../../src/Mmd.Modern.Physics/SoftBodyDefinition.cs) · [耦合回写](../../src/Mmd.Modern.Application/PmxCoupledSoftBodyPlayback.cs) · [锚点与冻结夹具](../../tests/Mmd.Modern.Tests/CoupledBulletTests.cs) |
+| 刚体、接触与关节 | 实现球、盒、胶囊、碰撞组与双向掩码、惯量、阻尼、摩擦和反弹。类型 0 的欧拉角顺序、局部坐标、轴锁定与弹簧需要直接对照当前求解器。骨骼回写前的 MMD 关节过伸回拉另有阈值和清速度规则，在高速转身或跳帧时会影响链尾。[项目 Bullet 桥接](../../native/Mmd.Modern.Bullet/mmd_bullet.cpp) · [六自由度求解](../../third_party/bullet-2.75/src/BulletDynamics/ConstraintSolver/btGeneric6DofConstraint.cpp) · [过伸回拉夹具](../../tests/Mmd.Modern.Tests/Physics/MmdPhysicsPullTests.cs) |
+| PMX 2.1 软体 | 独立软体读取刚体代理；同世界耦合还要让普通锚点的反作用传给实际刚体，并按顺序处理 Near 锚点、冻结和恢复。三角网或绳索的节点最终要写回正确的全局顶点，含法线及描边。候选设计需覆盖这两条路径。[软体定义](../../src/Mmd.Modern.Physics/SoftBodyDefinition.cs) · [耦合回写](../../src/Mmd.Modern.Application/PmxCoupledSoftBodyPlayback.cs) · [锚点与冻结夹具](../../tests/Mmd.Modern.Tests/Physics/CoupledBulletTests.cs) |
 
 ### BEPU 的版本与实现选择
 
@@ -34,7 +36,7 @@
 
 ## 建议的第一轮实验与切换条件
 
-1. **先做一条发链。** 一个跟随头骨的运动学刚体带动多节动态刚体，使用不对称多轴限位，配一段转头、急停、回正的动作，再加肩部碰撞体。Bullet 与新 BEPU 走同一会话、同一初姿和固定步。先试内置约束，输出链尾轨迹、逐节旋转角差、穿透深度、首次摆幅与衰减时间；再用真实角色的同类动作做目视对照。若偏差集中在多轴限位，用专用六自由度约束重复实验。限位、碰撞掩码及骨对齐等已有明确断言继续沿用。轨迹偏差以数据和画面对照决定可接受范围。[不对称关节与碰撞夹具](../../tests/Mmd.Modern.Tests/BulletPhysicsTests.cs) · [骨骼边界夹具](../../tests/Mmd.Modern.Tests/OriginalPhysicsBoneBoundaryTests.cs)
+1. **先做一条发链。** 一个跟随头骨的运动学刚体带动多节动态刚体，使用不对称多轴限位，配一段转头、急停、回正的动作，再加肩部碰撞体。Bullet 与新 BEPU 走同一会话、同一初姿和固定步。先试内置约束，输出链尾轨迹、逐节旋转角差、穿透深度、首次摆幅与衰减时间；再用真实角色的同类动作做目视对照。若偏差集中在多轴限位，用专用六自由度约束重复实验。限位、碰撞掩码及骨对齐等已有明确断言继续沿用。轨迹偏差以数据和画面对照决定可接受范围。[不对称关节与碰撞夹具](../../tests/Mmd.Modern.Tests/Physics/BulletPhysicsTests.cs) · [骨骼边界夹具](../../tests/Mmd.Modern.Tests/Physics/OriginalPhysicsBoneBoundaryTests.cs)
 2. **再测工程规模。** 覆盖单人、多角色共享碰撞、跨帧定位、预览与离线导出。BEPU 的内部子步与缩短宿主时间步有不同的碰撞检测成本，应在固定宿主时钟下分别记录子步和迭代数。为性能工具加显式后端选择并输出实际后端名；现有 `--physics` 选择独立／共享／关闭。以当前已有并行碰撞与约束岛求解的 Bullet 为基线，固定输入串行跑 A/B/B/A，记录物理步进及整帧 P50/P95、分配和轨迹偏差。当前没有新后端的性能数据。[基准入口](../../tools/perf/bench/Scene.cs) · [现行 Bullet 实现](../../native/Mmd.Modern.Bullet/mmd_bullet.cpp) · [BEPU 子步指南](https://github.com/bepu/bepuphysics2/blob/v2.4.0/Documentation/Substepping.md) · [稳定性指南](https://github.com/bepu/bepuphysics2/blob/v2.4.0/Documentation/StabilityTips.md)
 3. **最后决定正式默认值。** 完成类型 1–5、独立和双向软体以及长时间重复回放验收。旧工程可能将求解器留为 `HostDefault`，编辑器导入 PMM 会显式选择 Bullet，PMM 本身也无法记录 BEPU 选择。建议按工程版本固定旧工程的回放策略，新工程在验收后选择新默认值；待软体也能由 BEPU 承担，再调整原生库打包和 CI。[工程读取](../../src/Mmd.Modern.Application/SceneAnimationProjectStore.cs) · [PMM 导入](../../src/Mmd.Modern.App/EditorProjectInterchange.cs) · [PMM 导出兼容性](../../src/Mmd.Modern.Application/Formats/PmaPmmCompatibility.cs) · [发布校验](../../scripts/ci-package-installer.ps1)
 

@@ -13,7 +13,7 @@ public sealed class EndfieldPaletteShaderTests
             yield return [.. variant, hair, rim];
     }
 
-    [Theory, MemberData(nameof(Variants))]
+    [Theory, MemberData(nameof(Variants)), Trait("Category", "SlowShaderCompile")]
     public void All48NativeGiMorphSubHairRimVariantsCompileAtSingleFinalEntry(
         string entry, bool native, bool gi, bool morph, bool sub, bool hair, bool rim)
     {

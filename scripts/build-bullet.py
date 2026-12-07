@@ -1,14 +1,41 @@
 """Build the vendored Bullet 2.75 core and the project's C ABI; no upstream scripts run."""
-import argparse, hashlib, json, os, subprocess, time
+import argparse, hashlib, json, os, shutil, subprocess, time
 from pathlib import Path
 from bullet_soft_sources import prepare_soft_sources, prepared_compile_files, source_identity
 
+def default_output_path(repo_root: Path) -> Path:
+    cache_root = os.environ.get('ModernCacheRoot', '').strip()
+    base = Path(cache_root) if cache_root else repo_root.parent / '.dev-cache/bullet'
+    return base / 'rigid/mmd_bullet.dll'
+
+def resolve_compiler(explicit: Path | None, repo_root: Path) -> Path:
+    if explicit is not None:
+        candidate = explicit.resolve()
+        if not candidate.is_file():
+            raise SystemExit(f'Zig compiler not found at --compiler path: {candidate}')
+        return candidate
+    which_zig = shutil.which('zig')
+    if which_zig:
+        return Path(which_zig).resolve()
+    try:
+        import ziglang
+        exe = Path(ziglang.__file__).resolve().parent / ('zig.exe' if os.name == 'nt' else 'zig')
+        if exe.is_file():
+            return exe
+    except ImportError:
+        pass
+    tools_dir = repo_root.parent / '.tools'
+    for candidate in [tools_dir / 'zig/zig.exe', *sorted(tools_dir.glob('zig*/zig.exe'))]:
+        if candidate.is_file():
+            return candidate.resolve()
+    raise SystemExit('Zig compiler not found. Pass --compiler <path/to/zig.exe>, add zig to PATH, install ziglang, or place it under .tools/zig/.')
+
 root = Path(__file__).resolve().parent.parent
 parser = argparse.ArgumentParser()
-parser.add_argument('--compiler', type=Path, default=root.parent/'MMD932_20261014/research/Review/rebuild_dependencies/ziglang/zig.exe')
-parser.add_argument('--output', type=Path, default=root.parent/'.dev-cache/shared-physics-20261021/mmd_bullet.dll')
+parser.add_argument('--compiler', type=Path, default=None)
+parser.add_argument('--output', type=Path, default=default_output_path(root))
 args = parser.parse_args()
-compiler = args.compiler.resolve()
+compiler = resolve_compiler(args.compiler, root)
 output = args.output.resolve()
 output.parent.mkdir(parents=True, exist_ok=True)
 source = root/'third_party/bullet-2.75/src'

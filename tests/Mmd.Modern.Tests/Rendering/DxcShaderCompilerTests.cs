@@ -5,8 +5,9 @@ using Xunit;
 namespace Mmd.Modern.Tests;
 
 [Trait("Category", "Toolchain")]
-public sealed class DxcShaderCompilerTests
+public sealed class DxcShaderCompilerTests : IDisposable
 {
+    private readonly List<string> temporaryCacheDirectories = [];
     private const string Compute = """
         #ifndef VALUE
         #define VALUE 1
@@ -107,8 +108,9 @@ public sealed class DxcShaderCompilerTests
     [Fact]
     public void MissingExplicitCompilerIsAnActionableFailure()
     {
-        string path = Path.Combine(CacheRoot(), "intentionally-absent-dxc.exe");
-        var error = Assert.Throws<FileNotFoundException>(() => new DxcShaderCompiler(path, CacheRoot()));
+        string cacheDirectory = CreateCacheDirectory();
+        string path = Path.Combine(cacheDirectory, "intentionally-absent-dxc.exe");
+        var error = Assert.Throws<FileNotFoundException>(() => new DxcShaderCompiler(path, cacheDirectory));
         Assert.Equal(path, error.FileName);
         Assert.Contains("setup-dxc.ps1", error.Message, StringComparison.Ordinal);
     }
@@ -124,17 +126,35 @@ public sealed class DxcShaderCompilerTests
         Assert.Equal(0, compiler.CompileInvocationCount);
     }
 
-    private static DxcShaderCompiler CreateCompiler() => new(
-        DxcShaderCompiler.ResolveCompilerPath(), Path.Combine(CacheRoot(), Guid.NewGuid().ToString("N")));
+    private DxcShaderCompiler CreateCompiler() => new(
+        DxcShaderCompiler.ResolveCompilerPath(), CreateCacheDirectory());
+
+    private string CreateCacheDirectory()
+    {
+        string directory = Path.Combine(CacheRoot(), Guid.NewGuid().ToString("N"));
+        temporaryCacheDirectories.Add(directory);
+        return directory;
+    }
+
+    public void Dispose()
+    {
+        foreach (string directory in temporaryCacheDirectories)
+        {
+            try
+            {
+                if (Directory.Exists(directory))
+                    Directory.Delete(directory, recursive: true);
+            }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+        }
+    }
 
     private static string CacheRoot()
     {
         string? configured = Environment.GetEnvironmentVariable("MMD_DXC_TEST_CACHE");
-        if (!string.IsNullOrWhiteSpace(configured)) return Path.GetFullPath(configured);
-        foreach (string start in new[] { Environment.CurrentDirectory, AppContext.BaseDirectory })
-            for (DirectoryInfo? directory = new(start); directory is not null; directory = directory.Parent)
-                if (File.Exists(Path.Combine(directory.FullName, "MMD932_modern", "AGENTS.md")))
-                    return Path.Combine(directory.FullName, ".dev-cache", "ray-shader-toolchain-20261018", "test-shaders");
-        throw new InvalidOperationException("Set MMD_DXC_TEST_CACHE to an explicit D: toolchain test cache outside a workspace.");
+        return !string.IsNullOrWhiteSpace(configured)
+            ? Path.GetFullPath(configured)
+            : Path.Combine(Path.GetTempPath(), "mda-dxc-shader-compiler-tests");
     }
 }

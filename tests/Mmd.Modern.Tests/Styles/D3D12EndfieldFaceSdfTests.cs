@@ -124,7 +124,7 @@ public sealed class D3D12EndfieldFaceSdfTests
 
     public static IEnumerable<object[]> Variants() => T8dTestHelpers.SurfaceVariants().Select(v => v[1..]);
 
-    [Theory, MemberData(nameof(Variants))]
+    [Theory, MemberData(nameof(Variants)), Trait("Category", "SlowShaderCompile")]
     public void EveryPackedShaderVariantCompilesWithSharedLightConsumersAndUnchangedCoverage(bool native, bool gi, bool morph, bool sub)
     {
         string entry = native ? gi ? "PSSurfaceGiNative" : "PSSurfaceNative" : gi ? "PSSurfaceGi" : "PSSurface";

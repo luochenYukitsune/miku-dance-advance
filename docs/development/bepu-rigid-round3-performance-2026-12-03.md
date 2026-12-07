@@ -174,4 +174,4 @@ A 为 Bullet，B 为正式候选的单线程 BepuMmd。两者共享同一套公�
 
 ## 复测入口
 
-使用 `tools/perf/step-timing/README.md` 中的 prepare 和 run，分别提供标准及高密 PMX，角色数按上表设置。完整原始 JSON、每个子步 CSV、进程起止及采样顺序保存在工作区 `work/mda-work/bepu-round3/perf/`，用户提供的模型保持只读。
+使用 `tools/perf/step-timing/README.md` 中的 prepare 和 run，分别提供标准及高密 PMX，角色数按上表设置。完整原始 JSON、每个子步 CSV、进程起止及采样顺序保存在本地工作区归档目录（`<local-evidence-dir>/perf/`），用户提供的模型保持只读。

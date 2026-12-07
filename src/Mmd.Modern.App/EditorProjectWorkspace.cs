@@ -51,6 +51,7 @@ public sealed partial class EditorProjectWorkspace : IDisposable
             ObjectDisposedException.ThrowIf(disposed, this);
             ArgumentException.ThrowIfNullOrWhiteSpace(value);
             if (!Path.IsPathFullyQualified(value)) throw new ArgumentException("A package cache requires an absolute path.", nameof(value));
+            RequireNoActivePluginTransaction();
             if (Session is not null || package is not null) throw new InvalidOperationException("The package cache cannot change while a document is open.");
             packageCacheDirectory = Path.GetFullPath(value);
         }
@@ -70,6 +71,14 @@ public sealed partial class EditorProjectWorkspace : IDisposable
     private CancellationTokenSource? shaderPrewarmCts;
     private Task shaderPrewarmTask = Task.CompletedTask;
     private bool disposed;
+    private int activePluginTransactions;
+    private readonly AsyncLocal<bool> inPluginCommitOrRollback = new();
+
+    private void RequireNoActivePluginTransaction()
+    {
+        if (Volatile.Read(ref activePluginTransactions) > 0 && !inPluginCommitOrRollback.Value)
+            throw new InvalidOperationException("Cannot mutate the workspace synchronously while an asynchronous plugin EditAsync transaction is in progress.");
+    }
     private sealed record HistoryStep(SceneProjectSession? Before, SceneProjectSession? After, bool SessionEdit,
         Dictionary<Guid, D3D12MaterialBindingProfile> BeforeMappings, Dictionary<Guid, D3D12MaterialBindingProfile> AfterMappings,
         IEditorProjectMetadata? BeforeMetadata, IEditorProjectMetadata? AfterMetadata,
@@ -163,6 +172,7 @@ public sealed partial class EditorProjectWorkspace : IDisposable
     public void SetStyleGlobalParameters(string styleId, StyleMaterialBindingData? parameters, string? undoDescription = null)
     {
         ObjectDisposedException.ThrowIf(disposed, this);
+        RequireNoActivePluginTransaction();
         if (ProjectFormat != EditorProjectFormat.Modern)
             throw new NotSupportedException("Style global parameters are only supported in Modern engine projects.");
         ArgumentException.ThrowIfNullOrWhiteSpace(styleId);
@@ -198,6 +208,7 @@ public sealed partial class EditorProjectWorkspace : IDisposable
     public void SetPostProcessStack(IReadOnlyList<PostProcessEntryConfig> entries, string? undoDescription = null)
     {
         ObjectDisposedException.ThrowIf(disposed, this);
+        RequireNoActivePluginTransaction();
         if (ProjectFormat != EditorProjectFormat.Modern)
             throw new NotSupportedException("Post-process stack is only supported in Modern engine projects.");
         ArgumentNullException.ThrowIfNull(entries);
@@ -230,6 +241,7 @@ public sealed partial class EditorProjectWorkspace : IDisposable
     public void SetSkyEnvironment(SkyEnvironmentConfig config, string? undoDescription = null)
     {
         ObjectDisposedException.ThrowIf(disposed, this);
+        RequireNoActivePluginTransaction();
         ArgumentNullException.ThrowIfNull(config);
         if (ProjectFormat != EditorProjectFormat.Modern
             && (config.Enabled || !string.IsNullOrWhiteSpace(config.EnvironmentId) || config.Parameters is not null))
@@ -341,6 +353,7 @@ public sealed partial class EditorProjectWorkspace : IDisposable
     public Guid AddModel(string path, SceneAnimationModelAsset asset, EditorModelImportOptions options, Vector3? workingFocus = null)
     {
         ObjectDisposedException.ThrowIf(disposed, this);
+        RequireNoActivePluginTransaction();
         ArgumentNullException.ThrowIfNull(asset);
         ArgumentNullException.ThrowIfNull(options);
         ArgumentNullException.ThrowIfNull(options.Purpose);
@@ -418,6 +431,7 @@ public sealed partial class EditorProjectWorkspace : IDisposable
 
     public void SetPhysicsBackend(ProjectPhysicsBackend backend)
     {
+        RequireNoActivePluginTransaction();
         if (Session?.Settings.Physics.Backend == backend) return;
         Edit(edit => edit.Settings = edit.Settings with { Physics = edit.Settings.Physics with { Backend = backend } },
             null, preservePoseDrafts: true);
@@ -427,6 +441,7 @@ public sealed partial class EditorProjectWorkspace : IDisposable
     /// independent of these properties and remain unregistered through this transaction and its history.</summary>
     public void EditLighting(EditorLightingDraft draft)
     {
+        RequireNoActivePluginTransaction();
         ArgumentNullException.ThrowIfNull(draft);
         var session = Session ?? throw new InvalidOperationException(EditorLocalization.Text("请先载入模型。"));
         if (session.Lighting.Lights.SequenceEqual(draft.Snapshot.Lights)
@@ -442,6 +457,7 @@ public sealed partial class EditorProjectWorkspace : IDisposable
     private void Edit(Action<SceneProjectEdit> edit, Action? commitMappings, IReadOnlyList<(Guid ObjectId, int BoneIndex)>? preserveWorld = null,
         bool preservePoseDrafts = false, bool preserveRenderBinding = false, Action<bool>? poseDraftHistory = null, Action<bool>? postRefreshDraftHistory = null)
     {
+        RequireNoActivePluginTransaction();
         var session = Session ?? throw new InvalidOperationException(EditorLocalization.Text("请先载入模型。"));
         var before = SnapshotMappings();
         var beforeMetadata = ProjectMetadata;
@@ -462,6 +478,7 @@ public sealed partial class EditorProjectWorkspace : IDisposable
 
     public void ApplyRigSettings(EditorRigSettingsDraft draft)
     {
+        RequireNoActivePluginTransaction();
         if (draft.OutsideParents.Count == 0 && draft.Motion is null) return;
         var actor = Motions.Single(item => item.ObjectId == draft.ObjectId);
         var captured = draft.Motion is null ? null : CaptureActorMotion(actor, draft.Motion);
@@ -488,6 +505,7 @@ public sealed partial class EditorProjectWorkspace : IDisposable
 
     public void ApplyModelProperties(EditorModelPropertiesDraft draft)
     {
+        RequireNoActivePluginTransaction();
         var session = Session ?? throw new InvalidOperationException(EditorLocalization.Text("请先载入模型。"));
         var item = session.Objects.Single(obj => obj.Id == draft.ObjectId);
         var actor = Motions.Single(value => value.ObjectId == draft.ObjectId);
@@ -529,6 +547,7 @@ public sealed partial class EditorProjectWorkspace : IDisposable
     /// leaves the selection, mappings, dirty flag and redo history untouched.</summary>
     public bool SetDefaultRenderingStyle(RenderingPresetReference style)
     {
+        RequireNoActivePluginTransaction();
         var session = Session ?? throw new InvalidOperationException(EditorLocalization.Text("请先载入模型。"));
         if (!session.HasSupportedRenderingStyles)
             throw new NotSupportedException(string.Join(" ", session.RenderingStyleDiagnostics));
@@ -544,6 +563,7 @@ public sealed partial class EditorProjectWorkspace : IDisposable
 
     internal bool SetModelStyle(Guid objectId, RenderingPresetReference? style)
     {
+        RequireNoActivePluginTransaction();
         var session = Session ?? throw new InvalidOperationException(EditorLocalization.Text("请先载入模型。"));
         if (!session.HasSupportedRenderingStyles)
             throw new NotSupportedException(string.Join(" ", session.RenderingStyleDiagnostics));
@@ -584,6 +604,7 @@ public sealed partial class EditorProjectWorkspace : IDisposable
     /// <summary>Updates automatic name-based material role guessing for character models as one undoable workspace edit.</summary>
     public bool SetGuessMaterialRoles(bool enabled)
     {
+        RequireNoActivePluginTransaction();
         var session = Session ?? throw new InvalidOperationException(EditorLocalization.Text("请先载入模型。"));
         if (GuessMaterialRoles == enabled) return false;
         var before = SnapshotMappings();
@@ -628,6 +649,7 @@ public sealed partial class EditorProjectWorkspace : IDisposable
     /// <summary>Applies a validated style-replacement plan to the active session as one undoable edit.</summary>
     public void ApplyRenderingStyleReplacements(D3D12ViewRenderingStyleReplacementPlan plan, CancellationToken cancellationToken = default)
     {
+        RequireNoActivePluginTransaction();
         ArgumentNullException.ThrowIfNull(plan);
         var session = Session ?? throw new InvalidOperationException(EditorLocalization.Text("请先载入模型。"));
         if (!session.HasSupportedRenderingStyles)
@@ -648,6 +670,7 @@ public sealed partial class EditorProjectWorkspace : IDisposable
 
     public void RemoveModel(Guid id)
     {
+        RequireNoActivePluginTransaction();
         var session = Session ?? throw new InvalidOperationException(EditorLocalization.Text("请先载入模型。"));
         if (!session.Objects.Any(item => item.Id == id)) throw new ArgumentException(EditorLocalization.Text("选中的模型已不存在。"));
         var removedFillId = SceneLightingEditor.FindImportedCharacterFill(session.Lighting, id);
@@ -696,6 +719,7 @@ public sealed partial class EditorProjectWorkspace : IDisposable
 
     public void Save(string path, CancellationToken token = default)
     {
+        RequireNoActivePluginTransaction();
         string destination = ProjectFormat.RequirePath(path);
         using var snapshot = CaptureRecoverySnapshot(token);
         SaveCaptured(destination, snapshot, token);
@@ -757,6 +781,7 @@ public sealed partial class EditorProjectWorkspace : IDisposable
     public void SaveSnapshot(string path, CancellationToken token = default)
     {
         ObjectDisposedException.ThrowIf(disposed, this);
+        RequireNoActivePluginTransaction();
         persistence.Save(ProjectFormat.RequirePath(path), this, CreateSaveOptions(token), token);
     }
 
@@ -764,6 +789,7 @@ public sealed partial class EditorProjectWorkspace : IDisposable
     internal PmaSaveSnapshot CaptureRecoverySnapshot(CancellationToken token = default)
     {
         ObjectDisposedException.ThrowIf(disposed, this);
+        RequireNoActivePluginTransaction();
         SnapshotOrigin origin;
         lock (dirtySync) origin = new(documentId, editVersion);
         var snapshot = persistence.CaptureSnapshot(this, CreateSaveOptions(token), token);
@@ -816,6 +842,7 @@ public sealed partial class EditorProjectWorkspace : IDisposable
     /// <summary>Recovery is a new, dirty document. Its first manual save must choose a destination.</summary>
     internal EditorRecoverySessionState OpenRecovery(EditorRecoveryCheckpoint checkpoint, CancellationToken token = default, bool notifyChanged = true)
     {
+        RequireNoActivePluginTransaction();
         ArgumentNullException.ThrowIfNull(checkpoint);
         if (checkpoint.ProjectFormat != ProjectFormat)
             throw new InvalidDataException("The recovery checkpoint belongs to another rendering engine.");
@@ -842,6 +869,7 @@ public sealed partial class EditorProjectWorkspace : IDisposable
     private void OpenCore(string path, Action<SceneProjectSession>? validateCandidate, bool recovered, CancellationToken token, bool notifyChanged = true)
     {
         ObjectDisposedException.ThrowIf(disposed, this);
+        RequireNoActivePluginTransaction();
         string fullPath = ProjectFormat.RequirePath(path);
         long modelMaxBytes = Preferences.PmxMaxBytes;
         var limits = PackageLimits;
@@ -901,6 +929,7 @@ public sealed partial class EditorProjectWorkspace : IDisposable
     public void Adopt(EditorPmmCandidate candidate)
     {
         ObjectDisposedException.ThrowIf(disposed, this);
+        RequireNoActivePluginTransaction();
         ArgumentNullException.ThrowIfNull(candidate);
         _ = candidate.Session.CaptureAuthoredContent(); // Validate the candidate before releasing active content.
         ValidateProjectMetadata(candidate.Metadata, candidate.Session);
@@ -931,6 +960,7 @@ public sealed partial class EditorProjectWorkspace : IDisposable
 
     internal void RecordNumberEdit(EditorNumberHistory edit)
     {
+        RequireNoActivePluginTransaction();
         RecordHistory(new(null, null, false, [], [], null, null, NumberEdit: edit));
         NumberHistoryChanged?.Invoke();
     }
@@ -940,6 +970,7 @@ public sealed partial class EditorProjectWorkspace : IDisposable
 
     private bool ReplayHistory(Stack<HistoryStep> from, Stack<HistoryStep> to, bool undoing)
     {
+        RequireNoActivePluginTransaction();
         // A scene seek can discard its transient draft. Never replay that old field into the new frame.
         while (from.TryPeek(out var obsolete) && obsolete.NumberEdit?.CanReplay(undoing) == false) from.Pop();
         if (!from.TryPeek(out var step)) return false;
@@ -988,13 +1019,24 @@ public sealed partial class EditorProjectWorkspace : IDisposable
     public void MarkChanged() => MarkChanged(false);
     private void MarkChanged(bool preservePoseDrafts, bool preserveRenderBinding = false, bool suppressSelectionEvent = false)
     {
+        RequireNoActivePluginTransaction();
         lock (dirtySync) { editVersion++; IsDirty = true; }
         InvalidateWorkspaceSnapshot();
-        Changed?.Invoke(this, new EditorWorkspaceChangedEventArgs(preservePoseDrafts, preserveRenderBinding, suppressSelectionEvent));
+        bool wasInPluginCommit = inPluginCommitOrRollback.Value;
+        if (wasInPluginCommit) inPluginCommitOrRollback.Value = false;
+        try
+        {
+            Changed?.Invoke(this, new EditorWorkspaceChangedEventArgs(preservePoseDrafts, preserveRenderBinding, suppressSelectionEvent));
+        }
+        finally
+        {
+            if (wasInPluginCommit) inPluginCommitOrRollback.Value = true;
+        }
     }
     public void New()
     {
         ObjectDisposedException.ThrowIf(disposed, this);
+        RequireNoActivePluginTransaction();
         CloseContent(); ProjectPath = null; lock (dirtySync) { editVersion++; IsDirty = false; } Changed?.Invoke(this, EventArgs.Empty);
     }
     private void StartShaderPrewarm()

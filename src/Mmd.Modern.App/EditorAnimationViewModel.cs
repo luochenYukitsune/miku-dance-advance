@@ -110,17 +110,17 @@ public sealed partial class EditorAnimationViewModel : INotifyPropertyChanged
 
     public EditorAnimationViewModel()
     {
-        RegisterPoseCommand = new AnimationCommand(() => RegisterAsync(bonesOnly: true), () => CanRegisterBones);
-        RegisterKeyframeCommand = new AnimationCommand(RegisterKeyframeAsync, () => CanRegister);
-        DeleteKeyframesCommand = new AnimationCommand(DeleteKeyframesAsync, () => CanModifySelection);
-        CopyKeyframesCommand = new AnimationCommand(() => { CopyKeyframes(); return Task.CompletedTask; }, () => CanEditSelection);
-        PasteKeyframesCommand = new AnimationCommand(PasteKeyframesAsync, () => CanPaste);
-        MoveKeyframesCommand = new AnimationCommand(MoveKeyframesAsync, () => CanModifySelection);
-        ResetPoseCommand = new AnimationCommand(() => { ResetPose(); return Task.CompletedTask; }, () => CanTranslate || CanRotate || CanEditMorph);
-        CopyPoseCommand = new AnimationCommand(() => { CopyPose(); return Task.CompletedTask; }, () => CanCopyPose);
-        PasteMirroredPoseCommand = new AnimationCommand(() => { PasteMirroredPose(); return Task.CompletedTask; }, () => CanPastePose);
-        SelectTimelineRangeCommand = new AnimationCommand(() => { SelectTimelineRange(); return Task.CompletedTask; }, () => CanSelectTimelineRange);
-        ClearTimelineSelectionCommand = new AnimationCommand(() => { ClearTimelineSelection(); return Task.CompletedTask; }, () => CanSelectTimelineRange && SelectedKeyframes.Count > 0);
+        RegisterPoseCommand = new AnimationCommand(() => RegisterAsync(bonesOnly: true), () => CanRegisterBones, ReportCommandFailure);
+        RegisterKeyframeCommand = new AnimationCommand(RegisterKeyframeAsync, () => CanRegister, ReportCommandFailure);
+        DeleteKeyframesCommand = new AnimationCommand(DeleteKeyframesAsync, () => CanModifySelection, ReportCommandFailure);
+        CopyKeyframesCommand = new AnimationCommand(() => { CopyKeyframes(); return Task.CompletedTask; }, () => CanEditSelection, ReportCommandFailure);
+        PasteKeyframesCommand = new AnimationCommand(PasteKeyframesAsync, () => CanPaste, ReportCommandFailure);
+        MoveKeyframesCommand = new AnimationCommand(MoveKeyframesAsync, () => CanModifySelection, ReportCommandFailure);
+        ResetPoseCommand = new AnimationCommand(() => { ResetPose(); return Task.CompletedTask; }, () => CanTranslate || CanRotate || CanEditMorph, ReportCommandFailure);
+        CopyPoseCommand = new AnimationCommand(() => { CopyPose(); return Task.CompletedTask; }, () => CanCopyPose, ReportCommandFailure);
+        PasteMirroredPoseCommand = new AnimationCommand(() => { PasteMirroredPose(); return Task.CompletedTask; }, () => CanPastePose, ReportCommandFailure);
+        SelectTimelineRangeCommand = new AnimationCommand(() => { SelectTimelineRange(); return Task.CompletedTask; }, () => CanSelectTimelineRange, ReportCommandFailure);
+        ClearTimelineSelectionCommand = new AnimationCommand(() => { ClearTimelineSelection(); return Task.CompletedTask; }, () => CanSelectTimelineRange && SelectedKeyframes.Count > 0, ReportCommandFailure);
         Observe(this, static model => model.RefreshLocalization());
     }
 
@@ -723,6 +723,7 @@ public sealed partial class EditorAnimationViewModel : INotifyPropertyChanged
     { status = value; statusArguments = arguments; statusError = null; Changed(nameof(Status)); ReportStatus?.Invoke(Status); }
     private void SetFailure(string prefix, Exception error)
     { status = prefix; statusArguments = []; statusError = error; Changed(nameof(Status)); ReportStatus?.Invoke(Status); }
+    private void ReportCommandFailure(Exception error) => SetFailure("操作失败：", error);
     private void RefreshLocalization()
     {
         RebuildTimelineGroups();
@@ -757,11 +758,28 @@ public sealed partial class EditorAnimationViewModel : INotifyPropertyChanged
         return new((float)(pitch * factor), (float)(yaw * factor), (float)(roll * factor));
     }
 
-    private sealed class AnimationCommand(Func<Task> action, Func<bool> canExecute) : ICommand
+    private sealed class AnimationCommand(Func<Task> action, Func<bool> canExecute, Action<Exception>? onError = null) : ICommand
     {
         public event EventHandler? CanExecuteChanged;
         public bool CanExecute(object? parameter) => canExecute();
-        public async void Execute(object? parameter) { if (CanExecute(parameter)) await action(); }
+        public async void Execute(object? parameter)
+        {
+            if (!CanExecute(parameter)) return;
+            try
+            {
+                await action();
+            }
+            catch (OperationCanceledException) { }
+            catch (Exception error)
+            {
+                System.Diagnostics.Trace.TraceError("AnimationCommand failed: {0}", error);
+                try { onError?.Invoke(error); }
+                catch (Exception handlerError)
+                {
+                    System.Diagnostics.Trace.TraceError("AnimationCommand error handler failed: {0}", handlerError);
+                }
+            }
+        }
         public void Refresh() => CanExecuteChanged?.Invoke(this, EventArgs.Empty);
     }
 }

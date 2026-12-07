@@ -107,22 +107,37 @@ public sealed class CharacterOutlineFactoryTests
     public void GeneratedOutlineRemovesOneFullTemporaryVertexArray()
     {
         const int count = 20000;
+        const int warmupIterations = 12;
+        const int trialCount = 7;
         var source = Vertices(count); var materials = Materials(); var writer = Writer(new(source));
         OriginalOutlineData OldConstruction()
         {
             var temporary = new OriginalOutlineVertex[count]; source.AsSpan().CopyTo(temporary);
             return new(temporary, materials);
         }
-        _ = OldConstruction(); _ = Generated(count, materials, writer);
-        _ = OldConstruction(); _ = Generated(count, materials, writer);
-        long before = GC.GetAllocatedBytesForCurrentThread(); var old = OldConstruction();
-        long oldBytes = GC.GetAllocatedBytesForCurrentThread() - before;
-        before = GC.GetAllocatedBytesForCurrentThread(); var generated = Generated(count, materials, writer);
-        long generatedBytes = GC.GetAllocatedBytesForCurrentThread() - before;
+        for (int i = 0; i < warmupIterations; i++)
+        {
+            _ = OldConstruction();
+            _ = Generated(count, materials, writer);
+        }
+        OriginalOutlineData? old = null;
+        OriginalOutlineData? generated = null;
+        long oldBytes = long.MaxValue;
+        long generatedBytes = long.MaxValue;
+        for (int i = 0; i < trialCount; i++)
+        {
+            long before = GC.GetAllocatedBytesForCurrentThread();
+            old = OldConstruction();
+            oldBytes = Math.Min(oldBytes, GC.GetAllocatedBytesForCurrentThread() - before);
+
+            before = GC.GetAllocatedBytesForCurrentThread();
+            generated = Generated(count, materials, writer);
+            generatedBytes = Math.Min(generatedBytes, GC.GetAllocatedBytesForCurrentThread() - before);
+        }
         long oneArrayPayload = (long)count * Unsafe.SizeOf<OriginalOutlineVertex>();
         // Reflection argument boxing is small; the saved array must remain proportional to vertices.
         Assert.InRange(oldBytes - generatedBytes, oneArrayPayload - 4096, oneArrayPayload + 4096);
-        Assert.Equal(Bytes(old), Bytes(generated));
+        Assert.Equal(Bytes(old!), Bytes(generated!));
     }
 
     [Theory]

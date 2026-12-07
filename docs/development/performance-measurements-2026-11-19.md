@@ -6,7 +6,7 @@
 
 - 产品源码 `2abe9a9`（`v0.2.2`），本地性能分支。机器为 Core Ultra 7 251HX、18 个逻辑处理器、RTX 5060 Laptop，驱动 32.0.16.1088。工具为工作区内 .NET SDK 10.0.102 / Runtime 10.0.2、项目 Bullet 2.75 原生库和 FFmpeg n9.0.2-57-gd838f9f9ae。
 - 只读加载绯英 PMX 及贴图。单角色有 37,757 个顶点、49 个材质、324 个刚体、405 个关节，软体数为 0。用固定的 90 帧头骨旋转轨道，每次推进 1/30 秒。三角色使用同一资产、不同实例和互相错开的位置，物理开启时共享 Bullet 世界，每个源帧走四个 120 Hz 固定步。首次试用模型的第一个根节点没有造成可见运动，被姿态与像素检查拦下，未纳入结果。
-- 图形与物理串行测试；无窗口，GPU 会话显式排空。本文的帧耗时不含编辑器输入、交换链 Present 或显示扫描。未覆盖 PR01、耦合软体及长片编码。原始逐帧数据、日志和视频都在本地 `<workspace>/work/2026-11-19/perf-followup/`。
+- 图形与物理串行测试；无窗口，GPU 会话显式排空。本文的帧耗时不含编辑器输入、交换链 Present 或显示扫描。未覆盖 PR01、耦合软体及长片编码。原始逐帧数据、日志和视频都保存在本地工作区归档目录（`<local-evidence-dir>/`）。
 
 ## 图形：围栏等待的收益集中在同步读回
 
@@ -52,7 +52,7 @@ A 为原始 `Thread.Sleep(1)` 轮询。B 对尚未完成且不可取消的等待
 1. **按物理负载选实验。** 用同一个三角色场景加入跨角色接触，再分别采集约束求解、碰撞检测、托管目标写入与姿态回读。只有工程语义允许独立世界时才做跨世界并行。当前默认配置下，整个共享世界阶段扣去原生步进只余约 2.3 ms 的量级，里面还包括校验与结果整理；仅改 P/Invoke 批量接口可节省的部分更小。
 2. **缩小 ECS 试点。** 优先查三角色每帧约 17.8 MiB 分配中，哪些顶点块必须新建、哪些只是从姿态复制到发布快照。用现有修订范围统计脏块覆盖率，比较单骨动作和全身动作，再试按角色连续存储和旧快照租约。验收同时看分配、顶点拼装 P95、完整求值 P95 以及旧快照可读性。该角色无软体，这组数据不能用于推算 Rust 软体打包的整帧贡献。
 
-GI 另用仓库现有 4,096 三角形、96×72 变形夹具，做 16 对真实 GPU 时间戳测量。完整构建路径 P50 为 0.232 ms，已有 refit 路径为 0.083 ms，各对像素一致。该时间区间包括 GBuffer、加速结构和 GI 计算。保留现有 refit，后续在角色场景中量动态三角形上传和着色属性读取。[GI 测量范围与夹具](../../tests/Mmd.Modern.Tests/D3D12RayGiRefitMeasurementTests.cs)
+GI 另用仓库现有 4,096 三角形、96×72 变形夹具，做 16 对真实 GPU 时间戳测量。完整构建路径 P50 为 0.232 ms，已有 refit 路径为 0.083 ms，各对像素一致。该时间区间包括 GBuffer、加速结构和 GI 计算。保留现有 refit，后续在角色场景中量动态三角形上传和着色属性读取。[GI 测量范围与夹具](../../tests/Mmd.Modern.Tests/Lighting/D3D12RayGiRefitMeasurementTests.cs)
 
 ## 复现
 
@@ -61,11 +61,11 @@ GI 另用仓库现有 4,096 三角形、96×72 变形夹具，做 16 对真实 G
 ```powershell
 . ./tools/env.ps1
 $root = $env:MDA_WORKSPACE
-$evidence = Join-Path $root ('work/2026-11-19/perf-rerun-' + (Get-Date -Format yyyyMMdd-HHmmss))
-Set-Location (Join-Path $root 'wt-perf-plan')
+$evidence = Join-Path $root ('<local-evidence-dir>/perf-rerun-' + (Get-Date -Format yyyyMMdd-HHmmss))
+Set-Location (Join-Path $root '<worktree>')
 $model = (Get-ChildItem (Join-Path $root '<local-models-dir>') -Recurse -Filter '<character.pmx>').FullName
-$toolsDir = Join-Path $root '.dev-cache/ffmpeg-i18n/bin'
-$env:ModernCacheRoot = Join-Path $root '.dev-cache/perf-rerun-A'
+$toolsDir = Join-Path $root '<ffmpeg-bin-dir>'
+$env:ModernCacheRoot = Join-Path $root '.dev-cache/<task-cache-A>'
 $env:DOTNET_TieredCompilation = '0'
 dotnet build tools/perf/frame-study -c Release
 $probe = Join-Path $env:ModernCacheRoot 'bin/FrameStudy/Release/net10.0/FrameStudy.dll'
@@ -73,7 +73,7 @@ dotnet $probe gpu $model (Join-Path $evidence 'A-gpu')
 
 # B 省略 -BatchPipe；C 启用它。原生步进计时使用 -TraceBullet 和 phases 模式。
 $targets = & ./tools/perf/frame-study/New-ProbeOverlay.ps1 -Directory (Join-Path $evidence 'overlay-C') -BatchPipe
-$env:ModernCacheRoot = Join-Path $root '.dev-cache/perf-rerun-C'
+$env:ModernCacheRoot = Join-Path $root '.dev-cache/<task-cache-C>'
 dotnet build tools/perf/frame-study -c Release "-p:CustomAfterMicrosoftCommonTargets=$targets"
 $probe = Join-Path $env:ModernCacheRoot 'bin/FrameStudy/Release/net10.0/FrameStudy.dll'
 dotnet $probe export $model (Join-Path $evidence 'C-export') (Join-Path $toolsDir 'ffmpeg.exe') (Join-Path $toolsDir 'ffprobe.exe')

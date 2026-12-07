@@ -15,6 +15,9 @@ param(
     [Parameter(Mandatory = $true)][string]$PublishDirectory,
     [ValidatePattern('^\d+\.\d+\.\d+(\.\d+)?(-[0-9A-Za-z][0-9A-Za-z._-]*)?$')][string]$Version = '0.1.0',
     [string]$StageDirectory,
+    [string]$BulletNativeLibrary,
+    [string]$SoftBodyNativeLibrary,
+    [string]$MikktspaceNativeLibrary,
     [string]$DxcDirectory,
     [string]$FfmpegDirectory,
     [string]$FfmpegEvidenceDirectory,
@@ -31,6 +34,7 @@ $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 $projectRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 $workspaceRoot = [IO.Path]::GetFullPath((Join-Path $projectRoot '..'))
+$cacheBase = if ($env:ModernCacheRoot) { [IO.Path]::GetFullPath($env:ModernCacheRoot) } else { Join-Path $workspaceRoot '.dev-cache' }
 $published = (Resolve-Path -LiteralPath $PublishDirectory).Path.TrimEnd('\', '/')
 if (-not (Test-Path -LiteralPath $published -PathType Container)) { throw 'PublishDirectory must be a directory.' }
 
@@ -143,16 +147,32 @@ if ($includedCrtProviders.Count -gt 0) {
         }
     }
 }
-$verifiedNative = @{
-    'mmd_bullet.dll' = '.dev-cache/bullet-cluster-bounds-20261114/rigid/mmd_bullet.dll'
-    'mmd_bullet_soft.dll' = '.dev-cache/bullet-cluster-bounds-20261114/soft/mmd_bullet_soft.dll'
-    'mmd_mikktspace.dll' = '.dev-cache/mikktspace-native/mmd_mikktspace.dll'
+$nativeCandidates = @{
+    'mmd_bullet.dll' = @(
+        $BulletNativeLibrary,
+        (Join-Path $cacheBase 'native/rigid/mmd_bullet.dll'),
+        (Join-Path $cacheBase 'bullet/rigid/mmd_bullet.dll'),
+        (Join-Path $workspaceRoot '.dev-cache/bullet/rigid/mmd_bullet.dll')
+    )
+    'mmd_bullet_soft.dll' = @(
+        $SoftBodyNativeLibrary,
+        (Join-Path $cacheBase 'native/soft/mmd_bullet_soft.dll'),
+        (Join-Path $cacheBase 'bullet/soft/mmd_bullet_soft.dll'),
+        (Join-Path $workspaceRoot '.dev-cache/bullet/soft/mmd_bullet_soft.dll')
+    )
+    'mmd_mikktspace.dll' = @(
+        $MikktspaceNativeLibrary,
+        (Join-Path $cacheBase 'native/mikk/mmd_mikktspace.dll'),
+        (Join-Path $workspaceRoot '.dev-cache/mikktspace-native/mmd_mikktspace.dll')
+    )
 }
-foreach ($name in $verifiedNative.Keys) {
-    $verified = Join-Path $workspaceRoot $verifiedNative[$name]
-    if (-not (Test-Path -LiteralPath $verified -PathType Leaf) -or
-        (Get-FileHash -LiteralPath (Find-PayloadFile $name) -Algorithm SHA256).Hash -ne (Get-FileHash -LiteralPath $verified -Algorithm SHA256).Hash) {
-        throw "Native publish does not match the current verified runtime: $name ($verified). Do not package the old shared Bullet DLL."
+foreach ($name in $nativeCandidates.Keys) {
+    $verified = $nativeCandidates[$name] | Where-Object { $_ -and (Test-Path -LiteralPath $_ -PathType Leaf) } | Select-Object -First 1
+    if (-not $verified) {
+        throw "Verified native library missing for $name. Build native dependencies into ModernCacheRoot or pass -$($name -replace '\.dll$', '') path explicitly."
+    }
+    if ((Get-FileHash -LiteralPath (Find-PayloadFile $name) -Algorithm SHA256).Hash -ne (Get-FileHash -LiteralPath $verified -Algorithm SHA256).Hash) {
+        throw "Native publish does not match the current verified runtime: $name ($verified). Do not package a mismatched native DLL."
     }
 }
 $runtime = Get-Content -LiteralPath (Join-Path $published 'Mmd.Modern.App.runtimeconfig.json') -Raw -Encoding UTF8 | ConvertFrom-Json
@@ -249,7 +269,7 @@ if ($ClassicNativeBuildDirectory) {
 
 $releasePayloadIdentities = @()
 if ($CompileInstaller) {
-    if (-not $ReleaseEvidence) { throw 'Complete GUI_V1_COMPLETION.md and supply -ReleaseEvidence before compiling the installer.' }
+    if (-not $ReleaseEvidence) { throw 'Complete release acceptance checks and supply -ReleaseEvidence before compiling the installer.' }
     $acceptance = Get-Content -LiteralPath $ReleaseEvidence -Raw -Encoding UTF8 | ConvertFrom-Json
     if ($acceptance.schemaVersion -ne 1 -or $acceptance.status -ne 'passed') { throw 'Release evidence must have schemaVersion 1 and status passed.' }
     foreach ($id in @('editorWorkflow', 'gpuAndVisual', 'saveReopen', 'imageAndVideoExport', 'localizationAndKeyboard', 'outsideWorkspace')) {
@@ -273,16 +293,22 @@ if ($CompileInstaller) {
         }
     }
     if (-not $IsccPath -or -not (Test-Path -LiteralPath $IsccPath -PathType Leaf)) {
-        throw 'Inno Setup is not installed. See docs/GUI_RELEASE_PACKAGING.md; this script never installs it.'
+        throw 'Inno Setup is not installed. See docs/development/build.md; this script never installs it.'
     }
 }
 
 $dxcManifestPath = Join-Path $projectRoot 'tools/dxc/manifest.json'
 $dxcManifest = Get-Content -LiteralPath $dxcManifestPath -Raw -Encoding UTF8 | ConvertFrom-Json
 if (-not $DxcDirectory) {
-    $DxcDirectory = @((Join-Path $workspaceRoot '.dev-cache/modern-dotnet/dxc/bin/x64'),
-        (Join-Path $workspaceRoot '.dev-cache/ray-shader-toolchain-20261018/tools/dxc/v1.8.2505.1/bin/x64')) |
-        Where-Object { Test-Path -LiteralPath (Join-Path $_ 'dxc.exe') -PathType Leaf } | Select-Object -First 1
+    $dxcCandidates = @(
+        $(if ($env:MMD_DXC_PATH) { [IO.Path]::GetDirectoryName($env:MMD_DXC_PATH) }),
+        (Join-Path $cacheBase 'native/dxc'),
+        (Join-Path $cacheBase "dxc/tools/dxc/$($dxcManifest.releaseTag)/bin/x64"),
+        (Join-Path $workspaceRoot ".dev-cache/dxc/tools/dxc/$($dxcManifest.releaseTag)/bin/x64"),
+        (Join-Path $workspaceRoot '.dev-cache/modern-dotnet/dxc/bin/x64')
+    )
+    $DxcDirectory = $dxcCandidates |
+        Where-Object { $_ -and (Test-Path -LiteralPath (Join-Path $_ 'dxc.exe') -PathType Leaf) } | Select-Object -First 1
 }
 if (-not $DxcDirectory) { throw 'Pinned DXC missing. Prepare it separately with scripts/setup-dxc.ps1.' }
 $dxcFiles = foreach ($entry in $dxcManifest.files) {
@@ -295,22 +321,44 @@ $dxcFiles = foreach ($entry in $dxcManifest.files) {
     [pscustomobject]@{ Source = $source; Name = [IO.Path]::GetFileName($entry.path) }
 }
 
-$ffmpegEvidence = if ($FfmpegEvidenceDirectory) { (Resolve-Path -LiteralPath $FfmpegEvidenceDirectory).Path }
-    else { Join-Path $projectRoot 'artifacts/stage-20261022-view-output/ffmpeg/cli-baseline' }
-$ffmpegProvenance = Get-Content -LiteralPath (Join-Path $ffmpegEvidence 'provenance.json') -Raw -Encoding UTF8 | ConvertFrom-Json
-if (-not $FfmpegDirectory) { $FfmpegDirectory = [IO.Path]::GetDirectoryName($ffmpegProvenance.'ffmpeg.exe'.path) }
+$ffmpegEvidence = if ($FfmpegEvidenceDirectory) { (Resolve-Path -LiteralPath $FfmpegEvidenceDirectory).Path } else { $null }
+$ffmpegManifestPath = Join-Path $projectRoot 'tools/ffmpeg/manifest.json'
+$ffmpegPin = Get-Content -LiteralPath $ffmpegManifestPath -Raw -Encoding UTF8 | ConvertFrom-Json
+$ffmpegProvenance = if ($ffmpegEvidence) {
+    Get-Content -LiteralPath (Join-Path $ffmpegEvidence 'provenance.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+} else {
+    $null
+}
+if (-not $FfmpegDirectory) {
+    if ($ffmpegProvenance) {
+        $FfmpegDirectory = [IO.Path]::GetDirectoryName($ffmpegProvenance.'ffmpeg.exe'.path)
+    } else {
+        $ffmpegCandidates = @(
+            $(if ($env:MMD_FFMPEG_PATH) { [IO.Path]::GetDirectoryName($env:MMD_FFMPEG_PATH) }),
+            (Join-Path $cacheBase 'ffmpeg/bin'),
+            (Join-Path $workspaceRoot '.dev-cache/modern-dotnet/ffmpeg/bin')
+        )
+        $FfmpegDirectory = $ffmpegCandidates |
+            Where-Object { $_ -and (Test-Path -LiteralPath (Join-Path $_ 'ffmpeg.exe') -PathType Leaf) } | Select-Object -First 1
+    }
+}
+if (-not $FfmpegDirectory) { throw 'Pinned FFmpeg missing. Supply -FfmpegDirectory or prepare it with scripts/fetch-ffmpeg.ps1.' }
 foreach ($name in @('ffmpeg.exe', 'ffprobe.exe')) {
     $file = Join-Path $FfmpegDirectory $name
-    $identity = $ffmpegProvenance.PSObject.Properties[$name].Value
+    $expectedHash = if ($ffmpegProvenance) {
+        $ffmpegProvenance.PSObject.Properties[$name].Value.sha256
+    } else {
+        [string]$ffmpegPin.files.$name
+    }
     if (-not (Test-Path -LiteralPath $file -PathType Leaf) -or
-        (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.ToLowerInvariant() -ne $identity.sha256) {
+        (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.ToLowerInvariant() -ne $expectedHash) {
         throw "FFmpeg differs from the verified pair: $name. Record and verify an updated toolchain before packaging it."
     }
 }
 
 if (-not $StageDirectory) {
     $stageName = (Get-Date -Format 'yyyyMMdd-HHmmss') + '-' + [Guid]::NewGuid().ToString('N').Substring(0, 8)
-    $StageDirectory = Join-Path $workspaceRoot ('.dev-cache/editor-release/' + $stageName)
+    $StageDirectory = Join-Path $cacheBase ('editor-release/' + $stageName)
 }
 $stage = [IO.Path]::GetFullPath($StageDirectory).TrimEnd('\', '/')
 if (Test-Path -LiteralPath $stage) { throw "StageDirectory must be new: $stage" }
@@ -359,8 +407,13 @@ if ($classicFiles.Count -ne 0) {
 }
 Copy-One $dxcManifestPath (Join-Path $payload 'tools/dxc/upstream-manifest.json')
 foreach ($name in @('ffmpeg.exe', 'ffprobe.exe')) { Copy-One (Join-Path $FfmpegDirectory $name) (Join-Path $payload ('tools/ffmpeg/' + $name)) }
-foreach ($name in @('provenance.json', 'version.txt', 'buildconf.txt', 'license.txt')) {
-    Copy-One (Join-Path $ffmpegEvidence $name) (Join-Path $payload ('licenses/FFmpeg/' + $name))
+if ($ffmpegEvidence) {
+    foreach ($name in @('provenance.json', 'version.txt', 'buildconf.txt', 'license.txt')) {
+        Copy-One (Join-Path $ffmpegEvidence $name) (Join-Path $payload ('licenses/FFmpeg/' + $name))
+    }
+} else {
+    Copy-One $ffmpegManifestPath (Join-Path $payload 'licenses/FFmpeg/manifest.json')
+    Copy-One (Join-Path $projectRoot 'tools/ffmpeg/README.md') (Join-Path $payload 'licenses/FFmpeg/README.md')
 }
 $ffmpegFullLicense = Join-Path ([IO.Path]::GetDirectoryName($FfmpegDirectory)) 'LICENSE'
 if (Test-Path -LiteralPath $ffmpegFullLicense -PathType Leaf) { Copy-One $ffmpegFullLicense (Join-Path $payload 'licenses/FFmpeg/COPYING.GPLv3') }
@@ -385,7 +438,7 @@ foreach ($relative in $notices) { Copy-One (Join-Path $projectRoot $relative) (J
 # expression or license URL does not count as collecting the corresponding full license text.
 # The published deps inventory also includes RID-specific packages absent from the base lock group.
 # This material collection does not establish an exhaustive distribution compliance review.
-if (-not $NugetPackages) { $NugetPackages = Join-Path $workspaceRoot '.dev-cache/modern-dotnet/packages' }
+if (-not $NugetPackages) { $NugetPackages = if ($env:NUGET_PACKAGES) { $env:NUGET_PACKAGES } elseif ($env:ModernCacheRoot) { Join-Path $cacheBase 'packages' } else { Join-Path $workspaceRoot '.dev-cache/modern-dotnet/packages' } }
 $NugetPackages = [IO.Path]::GetFullPath($NugetPackages)
 $packageNotices = foreach ($entry in $deps.libraries.PSObject.Properties | Sort-Object Name) {
     if ($entry.Value.type -notin @('package', 'runtimepack')) { continue }
@@ -448,7 +501,9 @@ Write-JsonFile ([ordered]@{ inventorySource = 'published directory'; collectedFi
     missingPublishedRuntimeNotice = (@($runtimeNotices | Where-Object { $_.Name -match '^THIRD-PARTY-NOTICES(\.|$)' }).Count -eq 0);
     missingPublishedRuntimeLicense = (@($runtimeNotices | Where-Object { $_.Name -match '^LICENSE(\.|$)' }).Count -eq 0);
     complianceReviewComplete = $false }) (Join-Path $payload 'licenses/dotnet-runtime/collection.json')
-Copy-One (Join-Path $projectRoot 'docs/RELEASE_NOTES_V1.md') (Join-Path $payload 'RELEASE_NOTES.md')
+$releaseNotesSource = Join-Path $projectRoot 'docs/RELEASE_NOTES_V1.md'
+if (-not (Test-Path -LiteralPath $releaseNotesSource -PathType Leaf)) { $releaseNotesSource = Join-Path $projectRoot 'CHANGELOG.md' }
+Copy-One $releaseNotesSource (Join-Path $payload 'RELEASE_NOTES.md')
 if ($CompileInstaller) { Copy-One (Resolve-Path -LiteralPath $ReleaseEvidence).Path (Join-Path $payload 'release-acceptance.json') }
 $files = @(Get-ChildItem -LiteralPath $payload -Recurse -File | Sort-Object FullName | ForEach-Object {
     [pscustomobject]@{ path = $_.FullName.Substring($payload.Length + 1).Replace('\', '/'); bytes = $_.Length; sha256 = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant() }
@@ -484,4 +539,4 @@ if ($CompileInstaller) {
     Write-Output 'Installation, upgrade and uninstall validation remain necessary before delivery.'
 }
 Write-Output "Staged payload: $payload"
-Write-Output 'Staging and a manifest do not constitute software acceptance. See docs/GUI_V1_COMPLETION.md.'
+Write-Output 'Staging and a manifest do not constitute software acceptance. See docs/development/build.md.'

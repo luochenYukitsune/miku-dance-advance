@@ -1,5 +1,7 @@
 # 第四轮 PMX 类型 0 的带符号弹簧
 
+> 历史对齐说明：本文为 `BepuMmd` 第四轮阶段记录（当时普通刚体默认仍为 Bullet）。当前版本中，新建工程已默认使用 `BepuMmd` 全物理后端，而导入的原版 `.pmm` 与继承默认值的 v2–v9 历史工程保留 Bullet 2.75；详见 [BepuMmd 全物理默认后端验收](bepu-full-default-acceptance.md)。
+
 BepuMmd 现在直接求解负刚度的活动轴。同一类型 0 关节中的其余活动弹簧也按各自的正负符号求解。只有正弹簧且含有限宽度止挡的关节使用相同驱动。全正且完全开放的关节保留既有的阻尼收敛行为。锁死的轴不创建马达。BepuMmd 独立、共享两种路径均在当前进程内使用托管刚体。普通刚体的产品默认继续为 Bullet。
 
 ## 原生公式与支持边界
@@ -25,4 +27,4 @@ BepuMmd 现在直接求解负刚度的活动轴。同一类型 0 关节中的其
 
 无限制负弹簧会注入能量。常规自由负轴在实际角色会话中可能被原工程的过伸回拉限制。对于量级失真的宽限位，有限矩阵仍可对应完全不可用的画面。以半径 0.5、允许位移 ±10¹⁵ 的合成关节为例，负刚度 −10³⁰ 时，托管在独立、共享路径的骨位置可到约 1.29 × 10¹¹。原生在第三个固定子步已经产生 NaN，原生 C 接口复核确认。运行时诊断及三语模型面板提示宽限或开放轴的风险。此项按可复现的有限限位带符号语义放行，超尺度输入不具有稳定画面的承诺。直接切换到原生无法解决此例。
 
-公开测试命令为 `dotnet test tests/Mmd.Modern.Tests/Mmd.Modern.Tests.csproj -c Release --no-restore --filter "FullyQualifiedName~BepuSignedSpringTests|FullyQualifiedName~NegativeAngularSpringAcceleratesAwayFromZeroOnAFreeAxis"`。原始对照、TRX 和各角色轨迹计入第四轮工作区报告。[公开弹簧用例](../../tests/Mmd.Modern.Tests/BepuSignedSpringTests.cs) · [项目往返用例](../../tests/Mmd.Modern.Tests/BepuProductWorkflowTests.cs)
+公开测试命令为 `dotnet test tests/Mmd.Modern.Tests/Mmd.Modern.Tests.csproj -c Release --no-restore --filter "FullyQualifiedName~BepuSignedSpringTests|FullyQualifiedName~NegativeAngularSpringAcceleratesAwayFromZeroOnAFreeAxis"`。原始对照、TRX 和各角色轨迹计入第四轮工作区报告。[公开弹簧用例](../../tests/Mmd.Modern.Tests/Physics/BepuSignedSpringTests.cs) · [项目往返用例](../../tests/Mmd.Modern.Tests/Physics/BepuProductWorkflowTests.cs)

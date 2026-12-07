@@ -3,25 +3,35 @@ param(
     [string]$ExistingDirectory,
     [switch]$ForceInstall
 )
+Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $projectRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 $workspaceRoot = [IO.Path]::GetFullPath((Join-Path $projectRoot '..'))
-$taskCache = Join-Path $workspaceRoot '.dev-cache/ray-shader-toolchain-20261018'
+$taskCache = if ($env:ModernCacheRoot) {
+    Join-Path ([IO.Path]::GetFullPath($env:ModernCacheRoot)) 'dxc'
+} else {
+    Join-Path $workspaceRoot '.dev-cache/dxc'
+}
 $manifestPath = Join-Path $projectRoot 'tools/dxc/manifest.json'
-$manifest = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json
+$manifest = Get-Content -LiteralPath $manifestPath -Raw -Encoding UTF8 | ConvertFrom-Json
 if (!$InstallDirectory) { $InstallDirectory = Join-Path $taskCache "tools/dxc/$($manifest.releaseTag)" }
 if (!$ExistingDirectory) { $ExistingDirectory = Join-Path $workspaceRoot '.dev-cache/modern-dotnet/dxc' }
 
 function Assert-ControlledDestination([string]$Path) {
     $absolute = [IO.Path]::GetFullPath($Path)
-    $allowedRoots = @((Join-Path $workspaceRoot '.dev-cache'), (Join-Path $projectRoot 'tools'))
-    if ([IO.Path]::GetPathRoot($absolute) -ine 'D:\') { throw "DXC writes must stay on D: $absolute" }
+    $allowedRoots = [Collections.Generic.List[string]]@(
+        (Join-Path $workspaceRoot '.dev-cache'),
+        (Join-Path $projectRoot 'tools')
+    )
+    if ($env:ModernCacheRoot) {
+        $allowedRoots.Add([IO.Path]::GetFullPath($env:ModernCacheRoot))
+    }
     $inside = $false
     foreach ($allowed in $allowedRoots) {
         $prefix = [IO.Path]::GetFullPath($allowed).TrimEnd('\','/') + [IO.Path]::DirectorySeparatorChar
         if ($absolute.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase)) { $inside = $true }
     }
-    if (!$inside) { throw "DXC destination must be inside this workspace's .dev-cache or project tools: $absolute" }
+    if (!$inside) { throw "DXC destination must be inside this workspace's .dev-cache, ModernCacheRoot, or project tools: $absolute" }
     return $absolute
 }
 

@@ -18,7 +18,7 @@ public sealed class D3D12EndfieldHairSurfaceTests
     private static readonly byte[] Mask=[255,18,0,0, 0,239,255,255, 37,91,43,13, 127,178,91,213];
 
     public static IEnumerable<object[]> Variants()=>T8dTestHelpers.SurfaceVariants();
-    [Theory,MemberData(nameof(Variants))]
+    [Theory,MemberData(nameof(Variants)),Trait("Category","SlowShaderCompile")]
     public void AllPixelAndVertexVariantsCompileWithOptionalIndependentSideStream(string entry,bool native,bool gi,bool morph,bool sub)
     {
         var ps=T8dTestHelpers.CompileEndfieldPixel("hair",entry,native,gi,morph,sub);

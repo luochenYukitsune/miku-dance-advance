@@ -105,6 +105,12 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
+      - name: 校验 CI 测试矩阵覆盖全部测试项目
+        shell: pwsh
+        run: ./scripts/check-ci-test-matrix.ps1
+      - name: 校验源码索引与项目文件一致
+        shell: pwsh
+        run: ./scripts/update-source-index.ps1 -Check
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: 10.0.102
@@ -136,7 +142,7 @@ jobs:
           retention-days: 1
 
   # 云端机器没有显卡：跳过 Category=Gpu 的测试，留给下面的真机验收。
-  # “编辑器与渲染”额外跳过穷举 48 种宏组合的慢速着色器编译类（改着色器时在本地跑），将测试耗时控制在数分钟内。
+  # “编辑器与渲染”额外跳过标记为 SlowShaderCompile 的慢速多宏组合着色器编译测试（改着色器时在本地跑），将测试耗时控制在数分钟内。
   test:
     needs: build
     runs-on: windows-latest
@@ -164,7 +170,11 @@ jobs:
             required: true
           - name: 编辑器与渲染
             projects: Mmd.Modern.Tests
-            filter: Category!=Gpu&FullyQualifiedName!~ShaderTests&FullyQualifiedName!~ShaderVariantsTests&FullyQualifiedName!~SurfaceTests&FullyQualifiedName!~FaceSdfTests
+            filter: Category!=Gpu&Category!=SlowShaderCompile
+            required: true
+          - name: 插件 API2 端到端
+            projects: Mmd.Modern.PluginApi2.E2E.Tests
+            filter: Category!=Gpu
             required: true
     name: 测试（${{ matrix.name }}）
     steps:

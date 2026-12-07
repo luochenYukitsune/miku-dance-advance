@@ -60,9 +60,12 @@ dotnet publish examples/Mda.Api2ShowcasePlugin/Mda.Api2ShowcasePlugin.csproj -c 
 # 校验 zh-CN / en / ja 三语本地化键、占位符与 UI 引用是否完整一致
 python scripts/check-localization.py
 
-# 同步或校验 src/SOURCE_INDEX.json
+# 同步或校验 src/SOURCE_INDEX.json（-Check 为只读校验，不改写索引文件）
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/update-source-index.ps1
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/update-source-index.ps1 -Check
+
+# 校验 CI 测试矩阵是否覆盖解决方案内全部 <IsTestProject>true</IsTestProject> 项目
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/check-ci-test-matrix.ps1
 
 # 验证随附 3 套 API 2 官方画风插件在自包含发布目录中的装载情况
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/verify-bundled-plugins.ps1
@@ -70,7 +73,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/verify-bundled-plugi
 
 ### 3.2 测试并行与串行约定
 
-- **非 GPU 单元测试（可多项目并行）**：不带 `Category=Gpu` 的测试（如 `Mmd.Modern.Plugins.Tests`、`Mmd.Modern.Application.Tests`、`Mmd.Modern.ViewOutput.Tests` 以及 `Mmd.Modern.PluginApi2.E2E.Tests` 的 `--filter "Category!=Gpu"`）支持多项目并行跑，能大幅缩短回归时间。
+- **非 GPU 单元测试（可多项目并行）**：不带 `Category=Gpu` 的测试（如 `Mmd.Modern.Plugins.Tests`、`Mmd.Modern.Application.Tests`、`Mmd.Modern.ViewOutput.Tests` 以及 `Mmd.Modern.PluginApi2.E2E.Tests` 的 `--filter "Category!=Gpu"`）支持多项目并行跑，能大幅缩短回归时间；PR CI 对 `Mmd.Modern.Tests` 会额外跳过 `[Trait("Category", "SlowShaderCompile")]` 慢速着色器变体编译测试（`Category!=Gpu&Category!=SlowShaderCompile`）。
 - **GPU 测试（必须静默串行）**：新增或修改任何涉及 D3D12 设备的测试都须标注 `[Trait("Category", "Gpu")]`（避免无显卡 CI 运行器报错）。注意 `Mmd.Modern.Tests` 中部分 GPU 测试类未加入串行集合，本地直接跑 `Mmd.Modern.Tests` 的 GPU 套件时须显式传 `-parallel none`（如 `Mmd.Modern.Tests.exe -parallel none -trait "Category=Gpu"`），同时不要多个进程同时抢同一张显卡。若本机未配置可选厂商超分运行库（FSR／XeSS／DLSS）或无 Windows 符号链接权限，对应已知基线项会在结果中单独报错，可与基线对比确认。
 
 ---
@@ -86,8 +89,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/verify-bundled-plugi
 两个 Bullet 原生库使用 [Zig](https://ziglang.org/download/) `0.16.0` 通过仓库内的 Python 脚本编译。调用时请显式传入 `--compiler` 指向本机 `zig.exe`（`--compiler` 专门接收 `zig.exe`，不要传成 `cl.exe` 或 `clang++.exe`）；输出路径与 `src/Mmd.Modern.Physics.Bullet/Mmd.Modern.Physics.Bullet.csproj` 默认查找路径一致，也可用 `-p:BulletNativeLibrary=...` 和 `-p:SoftBodyNativeLibrary=...` 在构建时覆盖：
 
 ```powershell
-python scripts/build-bullet.py --compiler C:/tools/zig/zig.exe --output ../.dev-cache/bullet-opt-20261120/rigid/mmd_bullet.dll
-python scripts/build-bullet-soft.py --compiler C:/tools/zig/zig.exe --output ../.dev-cache/bullet-opt-20261120/soft/mmd_bullet_soft.dll
+python scripts/build-bullet.py --compiler <path-to-zig>/zig.exe --output ../.dev-cache/bullet/rigid/mmd_bullet.dll
+python scripts/build-bullet-soft.py --compiler <path-to-zig>/zig.exe --output ../.dev-cache/bullet/soft/mmd_bullet_soft.dll
 ```
 
 两个脚本固定传入 `-target x86_64-windows-gnu -mcpu=baseline`，避免编译机开启高级指令集导致其他 CPU 加载报错 `0x8007045A`。DLL 生成后重新执行一次托管构建，项目会自动把它们复制到程序输出目录。
@@ -112,8 +115,8 @@ python scripts/build-bullet-soft.py --compiler C:/tools/zig/zig.exe --output ../
 在推送 `main`、提交 PR（纯 `docs/**` 和 `*.md` 改动除外）或手动触发时运行：
 
 1. **文案与清单检查**（Linux）：运行 `scripts/check-localization.py` 检查三语文案键、占位符与界面引用一致，验证 `tools/*/manifest.json` 格式并扫描潜在凭据文本。
-2. **编译**（Windows）：编译 Bullet 刚体／软体与 MikkTSpace，拉取 DXC，按锁定依赖还原并编译整个 `Mmd.Modern.slnx`。
-3. **非 GPU 测试门禁**（Windows）：分组并行运行测试（含格式、调度、插件、应用与物理、输出与编码、传统引擎兼容、编辑器与渲染、API 2 端到端等非 GPU 用例），作为必过门禁。由于托管运行器没有硬件显卡，`Category=Gpu` 用例不在此阶段运行。
+2. **编译与一致性校验**（Windows）：运行 `scripts/check-ci-test-matrix.ps1` 校验 CI 测试矩阵覆盖所有测试项目，执行只读的 `scripts/update-source-index.ps1 -Check` 验证 `src/SOURCE_INDEX.json` 无漂移，编译 Bullet 刚体／软体与 MikkTSpace，拉取 DXC，并按 `--locked-mode` 还原与编译整个 `Mmd.Modern.slnx`。
+3. **非 GPU 测试门禁**（Windows）：分组并行运行测试（含格式·插件、应用与物理、输出与编码、传统引擎兼容、编辑器与渲染，以及 `Mmd.Modern.PluginApi2.E2E.Tests` API 2 端到端等非 GPU 用例），作为必过门禁。由于托管运行器没有硬件显卡，`Category=Gpu` 用例不在此阶段运行；`Mmd.Modern.Tests` 同时通过 `Category!=Gpu&Category!=SlowShaderCompile` 跳过耗时的多宏组合着色器编译测试。
 4. **Windows 构建包与安装验证**：完整打包双引擎、FFmpeg、DXC 和三种超分，校验原生库可移植性并编译 Inno Setup 安装包，随后通过 `scripts/ci-check-installer-associations.ps1` 实装验证安装向导与文件关联逻辑。
 5. **手动发版与真机 GPU 验收**（可选）：手动触发时勾选 `publish_release` 可发布双引擎安装包；勾选 `run_gpu` 则在带 `gpu` 标签的自托管机器上执行真机渲染验收。
 

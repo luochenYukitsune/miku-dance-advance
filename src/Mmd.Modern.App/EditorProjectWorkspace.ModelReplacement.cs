@@ -22,6 +22,7 @@ public sealed partial class EditorProjectWorkspace
     public void ApplyModelReplacement(SceneModelReplacementPlan plan, bool restoreOrphans,
         bool removeIncompatibleMaterialMapping, CancellationToken token = default)
     {
+        RequireNoActivePluginTransaction();
         var session = Session ?? throw new InvalidOperationException(EditorLocalization.Text("请先载入模型。"));
         var before = SnapshotMappings();
         var beforeMetadata = ProjectMetadata;
@@ -36,6 +37,7 @@ public sealed partial class EditorProjectWorkspace
 
     public void ApplyOrphanRestoration(SceneOrphanRestorationPlan plan, CancellationToken token = default)
     {
+        RequireNoActivePluginTransaction();
         var session = Session ?? throw new InvalidOperationException(EditorLocalization.Text("请先载入模型。"));
         if (plan.RecoverableCount == 0) return;
         var before = SnapshotMappings();

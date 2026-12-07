@@ -22,7 +22,12 @@ $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 $published = (Resolve-Path -LiteralPath $PublishedDirectory).Path.TrimEnd('\', '/')
 New-Item -ItemType Directory -Force -Path $WorkDirectory | Out-Null
-$work = (Resolve-Path -LiteralPath $WorkDirectory).Path
+$workRoot = (Resolve-Path -LiteralPath $WorkDirectory).Path
+$work = Join-Path $workRoot 'upscalers-stage'
+if (Test-Path -LiteralPath $work) {
+    Remove-Item -LiteralPath $work -Recurse -Force
+}
+New-Item -ItemType Directory -Force -Path $work | Out-Null
 $fetched = Join-Path $work 'upscalers'
 & (Join-Path $PSScriptRoot 'fetch-upscalers.ps1') -Destination $fetched -Providers $Providers
 if (-not $?) { throw '下载超分运行库失败。' }
@@ -55,8 +60,9 @@ foreach ($provider in $Providers) {
 }
 
 # 厂商 DLL 和桥接库依赖动态 VC 运行库；把固定版本、带签名的副本放在旁边。
-$vc = $null
-try { $vc = (Get-Content -LiteralPath (Join-Path $PSScriptRoot '../tools/upscaling/manifest.json') -Raw -Encoding UTF8 | ConvertFrom-Json).vcRuntime } catch { }
+$upscalingManifest = Get-Content -LiteralPath (Join-Path $PSScriptRoot '../tools/upscaling/manifest.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+$vcProperty = $upscalingManifest.PSObject.Properties['vcRuntime']
+$vc = if ($vcProperty) { $vcProperty.Value } else { $null }
 if (-not $vc) { throw 'tools/upscaling/manifest.json 缺少 vcRuntime 下载信息。' }
 $redist = Join-Path $work 'vc-redist.vsix'
 $license = Join-Path $work 'Visual-C-V14-Runtime-2026-License.docx'
