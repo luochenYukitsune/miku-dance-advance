@@ -371,13 +371,12 @@ BasePassMRT PSEyeOverHair(VSOut input, bool isFrontFace : SV_IsFrontFace)
     {
         float2 screenUv = input.Position.xy * g_ViewportMetrics.zw;
         float hairDeviceDepth = SampleBindlessDepthLevel(g_AuxResourceIndices.x, MDA_SAMPLER_POINT_CLAMP, screenUv, 0.0);
-        if (hairDeviceDepth < 0.99999)
-        {
-            float eyeViewZ = LinearizeDepthFromWorldPos(input.WorldPos);
-            float hairViewZ = LinearizeDepthFromWorldPos(ReconstructWorldPosition(screenUv, hairDeviceDepth));
-            if (abs(eyeViewZ - hairViewZ) > 2.5)
-                clip(-1.0);
-        }
+        if (hairDeviceDepth >= 0.99999 || input.Position.z <= hairDeviceDepth)
+            clip(-1.0);
+        float eyeViewZ = LinearizeDepthFromWorldPos(input.WorldPos);
+        float hairViewZ = LinearizeDepthFromWorldPos(ReconstructWorldPosition(screenUv, hairDeviceDepth));
+        if (abs(eyeViewZ - hairViewZ) > 2.5)
+            clip(-1.0);
     }
     // Shield Eye/Eyebrow from SSAO and ContactShadow, and flag high reactivity over hair.
     o.SemanticMask = EncodeSemanticMask(

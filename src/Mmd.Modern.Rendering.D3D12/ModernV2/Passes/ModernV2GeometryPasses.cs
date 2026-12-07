@@ -365,19 +365,23 @@ internal sealed class ModernV2GeometryPasses(ModernV2ShaderLibrary shaders, Mode
         commands.RSSetViewport(0, 0, width, height, 0, 1);
         commands.RSSetScissorRect(new RawRect(0, 0, width, height));
         commands.IASetPrimitiveTopology(PrimitiveTopology.TriangleList);
+        commands.OMSetStencilRef(ModernV2StencilBits.HairMaskBit);
         BindVertexAndIndexBuffers(commands, scene, vertexBuffer, prevVertexBuffer, indexBuffer, prepared.VertexExtrasBuffer);
 
-        var psoSingle = GetTranslucentPso(doubleSided: false, fcc, hasExtras, sampleCount);
-        var psoDouble = GetTranslucentPso(doubleSided: true, fcc, hasExtras, sampleCount);
+        var psoSingle = GetTranslucentPso(doubleSided: false, fcc, hasExtras, writeHairStencil: false, sampleCount);
+        var psoDouble = GetTranslucentPso(doubleSided: true, fcc, hasExtras, writeHairStencil: false, sampleCount);
         ID3D12PipelineState? activePso = null;
         int draws = 0;
 
         for (int idx = 0; idx < prepared.TranslucentDraws.Count; idx++)
         {
             var rm = prepared.Materials[prepared.TranslucentDraws[idx]];
+            bool writeHairStencil = MaterialSemanticClassifier.CastsHairOnFaceShadow(rm.CoreRole);
             var pso = rm.PluginSurfaceShader is { } plugSpec
-                ? GetTranslucentPso(rm.IsDoubleSided, fcc, hasExtras, sampleCount, plugSpec)
-                : (rm.IsDoubleSided ? psoDouble : psoSingle);
+                ? GetTranslucentPso(rm.IsDoubleSided, fcc, hasExtras, writeHairStencil, sampleCount, plugSpec)
+                : (writeHairStencil
+                    ? GetTranslucentPso(rm.IsDoubleSided, fcc, hasExtras, writeHairStencil: true, sampleCount)
+                    : (rm.IsDoubleSided ? psoDouble : psoSingle));
             if (!ReferenceEquals(activePso, pso))
             {
                 commands.SetPipelineState(pso);
@@ -646,12 +650,13 @@ internal sealed class ModernV2GeometryPasses(ModernV2ShaderLibrary shaders, Mode
             raster.CullMode = doubleSided ? CullMode.None : CullMode.Back;
             raster.FrontCounterClockwise = fcc;
 
-            // Render ONLY behind Hair (DepthFunc = Greater, DepthWriteMask = Zero) where Stencil == HairMaskBit!
+            // Render behind Hair (DepthWriteMask = Zero) where Stencil == HairMaskBit; PSEyeOverHair also validates against rgHairDepth
+            // so alpha-textured hair (which writes HairMaskBit without writing SceneDepth) properly reveals occluded eyes/brows.
             var ds = new DepthStencilDescription
             {
                 DepthEnable = true,
                 DepthWriteMask = DepthWriteMask.Zero,
-                DepthFunc = ComparisonFunction.Greater,
+                DepthFunc = ComparisonFunction.Always,
                 StencilEnable = true,
                 StencilReadMask = ModernV2StencilBits.HairMaskBit,
                 StencilWriteMask = 0,
@@ -753,12 +758,12 @@ internal sealed class ModernV2GeometryPasses(ModernV2ShaderLibrary shaders, Mode
         });
     }
 
-    private ID3D12PipelineState GetTranslucentPso(bool doubleSided, bool fcc, bool hasExtras, int sampleCount = 1, ModernV2PluginSurfaceShaderSpec? pluginSpec = null)
+    private ID3D12PipelineState GetTranslucentPso(bool doubleSided, bool fcc, bool hasExtras, bool writeHairStencil = false, int sampleCount = 1, ModernV2PluginSurfaceShaderSpec? pluginSpec = null)
     {
         string msaaTag = sampleCount > 1 ? $":ms={sampleCount}" : string.Empty;
         string key = pluginSpec is null
-            ? $"v2:base:trans:ds={doubleSided}:fcc={fcc}:ext={hasExtras}{msaaTag}"
-            : $"v2:base:trans:plug={pluginSpec.ModuleId}:ds={doubleSided}:fcc={fcc}:ext={hasExtras}{msaaTag}";
+            ? $"v2:base:trans:ds={doubleSided}:fcc={fcc}:ext={hasExtras}:hs={writeHairStencil}{msaaTag}"
+            : $"v2:base:trans:plug={pluginSpec.ModuleId}:ds={doubleSided}:fcc={fcc}:ext={hasExtras}:hs={writeHairStencil}{msaaTag}";
         return shaders.GetOrCreateGraphicsPso(key, () =>
         {
             var (vs, defaultPs) = GetBaseShaders(hasExtras);
@@ -769,14 +774,22 @@ internal sealed class ModernV2GeometryPasses(ModernV2ShaderLibrary shaders, Mode
             raster.CullMode = doubleSided ? CullMode.None : CullMode.Back;
             raster.FrontCounterClockwise = fcc;
 
-            // Translucent NEVER writes depth (DepthWriteMask.Zero)!
+            // Translucent NEVER writes depth (DepthWriteMask.Zero!), but Hair still writes HairMaskBit stencil for Eye-over-Hair.
             var ds = new DepthStencilDescription
             {
                 DepthEnable = true,
                 DepthWriteMask = DepthWriteMask.Zero,
                 DepthFunc = ComparisonFunction.LessEqual,
-                StencilEnable = false,
+                StencilEnable = writeHairStencil,
             };
+            if (writeHairStencil)
+            {
+                ds.StencilReadMask = 0xFF;
+                ds.StencilWriteMask = ModernV2StencilBits.HairMaskBit;
+                ds.FrontFace = new DepthStencilOperationDescription(
+                    StencilOperation.Keep, StencilOperation.Keep, StencilOperation.Replace, ComparisonFunction.Always);
+                ds.BackFace = ds.FrontFace;
+            }
 
             var blend = new BlendDescription { IndependentBlendEnable = true };
             blend.RenderTarget[0] = new RenderTargetBlendDescription

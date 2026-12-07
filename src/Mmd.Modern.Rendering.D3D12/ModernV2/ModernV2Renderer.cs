@@ -356,12 +356,13 @@ internal sealed class ModernV2Renderer : IDisposable
         bool pcsmActive = !emptyScene && prepared.Pcsm is not null && prepared.PcsmCasters.Count > 0;
         int csmCascadeCount = (!emptyScene && prepared.Csm is not null && prepared.CsmCasters.Count > 0)
             ? prepared.Csm.Cascades.Count : 0;
-        bool hairDepthActive = !emptyScene && shadowOpts.EnableHairOnFaceShadow && prepared.HairDepthDraws.Count > 0;
+        bool eyeOverHairActive = !emptyScene && featureOpts.EnableEyeOverHairStencil
+            && prepared.EyeOverHairDraws.Count > 0 && prepared.HairDepthDraws.Count > 0;
+        bool hairDepthActive = !emptyScene && (shadowOpts.EnableHairOnFaceShadow || eyeOverHairActive)
+            && prepared.HairDepthDraws.Count > 0;
         bool nativeShadowActive = !emptyScene && prepared.NativeShadowAtlasLayout.FaceCount > 0
             && prepared.NativeShadowFaces.Count > 0 && prepared.NativeShadowCasters.Count > 0
             && prepared.NativeShadowMatricesBufferSrv != uint.MaxValue;
-        bool eyeOverHairActive = !emptyScene && featureOpts.EnableEyeOverHairStencil
-            && prepared.EyeOverHairDraws.Count > 0 && prepared.HairDepthDraws.Count > 0;
         bool outlineActive = !emptyScene && prepared.OutlineDraws.Count > 0;
         bool translucentActive = !emptyScene && prepared.TranslucentDraws.Count > 0;
         bool ssaoActive = !emptyScene && frame.Options?.ScreenSpaceAo is { IsActive: true };
@@ -510,11 +511,11 @@ internal sealed class ModernV2Renderer : IDisposable
 
         bool pcsmActive = !emptyScene && prepared.Pcsm is not null && prepared.PcsmCasters.Count > 0;
         int csmCascadeCount = (!emptyScene && prepared.Csm is not null && prepared.CsmCasters.Count > 0) ? prepared.Csm.Cascades.Count : 0;
-        bool hairDepthActive = !emptyScene && shadowOpts.EnableHairOnFaceShadow && prepared.HairDepthDraws.Count > 0;
+        bool eyeOverHairActive = !emptyScene && featureOpts.EnableEyeOverHairStencil && prepared.EyeOverHairDraws.Count > 0 && prepared.HairDepthDraws.Count > 0;
+        bool hairDepthActive = !emptyScene && (shadowOpts.EnableHairOnFaceShadow || eyeOverHairActive) && prepared.HairDepthDraws.Count > 0;
         bool nativeShadowActive = !emptyScene && prepared.NativeShadowAtlasLayout.FaceCount > 0
             && prepared.NativeShadowFaces.Count > 0 && prepared.NativeShadowCasters.Count > 0
             && prepared.NativeShadowMatricesBufferSrv != uint.MaxValue;
-        bool eyeOverHairActive = !emptyScene && featureOpts.EnableEyeOverHairStencil && prepared.EyeOverHairDraws.Count > 0 && prepared.HairDepthDraws.Count > 0;
         bool outlineActive = !emptyScene && prepared.OutlineDraws.Count > 0;
         bool translucentActive = !emptyScene && prepared.TranslucentDraws.Count > 0;
         bool ssaoActive = !emptyScene && frame.Options?.ScreenSpaceAo is { IsActive: true };
@@ -1497,33 +1498,6 @@ internal sealed class ModernV2Renderer : IDisposable
                 addSceneDraws(d);
             });
 
-        // Pass: M4 Stencil Eye / Eyebrow-over-Hair Pass
-        if (eyeOverHairActive)
-        {
-            renderGraph.AddPass("V2.StencilEyeOverHair",
-                b =>
-                {
-                    if (pcsmActive && rgPcsm.IsValid) b.Read(rgPcsm, RgResourceUsage.PixelShaderRead);
-                    for (int c = 0; c < csmCascadeCount; c++)
-                        if (rgCsm[c].IsValid) b.Read(rgCsm[c], RgResourceUsage.PixelShaderRead);
-                    if (hairDepthActive && rgHairDepth.IsValid) b.Read(rgHairDepth, RgResourceUsage.PixelShaderRead);
-                    if (nativeShadowActive && rgNativeShadow.IsValid) b.Read(rgNativeShadow, RgResourceUsage.PixelShaderRead);
-                    b.Read(rgSceneDepth, RgResourceUsage.DepthRead);
-                    b.Write(rgHdrColor, RgResourceUsage.RenderTarget);
-                    b.Write(rgNormal, RgResourceUsage.RenderTarget);
-                    b.Write(rgVelocity, RgResourceUsage.RenderTarget);
-                    b.Write(rgSemantic, RgResourceUsage.RenderTarget);
-                },
-                ctx =>
-                {
-                    CpuDescriptorHandle[] rtvs = [ctx.GetRtv(rgHdrColor), ctx.GetRtv(rgNormal), ctx.GetRtv(rgVelocity), ctx.GetRtv(rgSemantic)];
-                    int d = geometryPasses.RecordEyeOverHairPass(
-                        ctx.RecordingContext, frame, prepared, vertexBuffer!, prevVertexBuffer ?? vertexBuffer!, indexBuffer!,
-                        rtvs, ctx.GetReadOnlyDsv(rgSceneDepth), width, height, getFrameCbv(), options, prevWorld, sampleCount);
-                    addSceneDraws(d);
-                });
-        }
-
         // Pass: M4 Smooth-Normal clip.w-Clamped Lightweight Pre-Outline Pass
         if (outlineActive)
         {
@@ -1546,10 +1520,37 @@ internal sealed class ModernV2Renderer : IDisposable
                 });
         }
 
-        // Pass: M2 Translucent Pass (DepthWriteMask.Zero!)
+        // Pass: M2 Translucent Pass (DepthWriteMask.Zero; translucent Hair writes HairMaskBit stencil for Eye-over-Hair!)
         if (translucentActive)
         {
             renderGraph.AddPass("V2.TranslucentNoDepthWrite",
+                b =>
+                {
+                    if (pcsmActive && rgPcsm.IsValid) b.Read(rgPcsm, RgResourceUsage.PixelShaderRead);
+                    for (int c = 0; c < csmCascadeCount; c++)
+                        if (rgCsm[c].IsValid) b.Read(rgCsm[c], RgResourceUsage.PixelShaderRead);
+                    if (hairDepthActive && rgHairDepth.IsValid) b.Read(rgHairDepth, RgResourceUsage.PixelShaderRead);
+                    if (nativeShadowActive && rgNativeShadow.IsValid) b.Read(rgNativeShadow, RgResourceUsage.PixelShaderRead);
+                    b.Write(rgSceneDepth, RgResourceUsage.DepthWrite);
+                    b.Write(rgHdrColor, RgResourceUsage.RenderTarget);
+                    b.Write(rgNormal, RgResourceUsage.RenderTarget);
+                    b.Write(rgVelocity, RgResourceUsage.RenderTarget);
+                    b.Write(rgSemantic, RgResourceUsage.RenderTarget);
+                },
+                ctx =>
+                {
+                    CpuDescriptorHandle[] rtvs = [ctx.GetRtv(rgHdrColor), ctx.GetRtv(rgNormal), ctx.GetRtv(rgVelocity), ctx.GetRtv(rgSemantic)];
+                    int d = geometryPasses.RecordTranslucentPass(
+                        ctx.RecordingContext, frame, prepared, vertexBuffer!, prevVertexBuffer ?? vertexBuffer!, indexBuffer!,
+                        rtvs, ctx.GetDsv(rgSceneDepth), width, height, getFrameCbv(), options, prevWorld, sampleCount);
+                    addSceneDraws(d);
+                });
+        }
+
+        // Pass: M4 Stencil Eye / Eyebrow-over-Hair Pass (runs after both opaque and translucent hair establish HairMaskBit)
+        if (eyeOverHairActive)
+        {
+            renderGraph.AddPass("V2.StencilEyeOverHair",
                 b =>
                 {
                     if (pcsmActive && rgPcsm.IsValid) b.Read(rgPcsm, RgResourceUsage.PixelShaderRead);
@@ -1566,7 +1567,7 @@ internal sealed class ModernV2Renderer : IDisposable
                 ctx =>
                 {
                     CpuDescriptorHandle[] rtvs = [ctx.GetRtv(rgHdrColor), ctx.GetRtv(rgNormal), ctx.GetRtv(rgVelocity), ctx.GetRtv(rgSemantic)];
-                    int d = geometryPasses.RecordTranslucentPass(
+                    int d = geometryPasses.RecordEyeOverHairPass(
                         ctx.RecordingContext, frame, prepared, vertexBuffer!, prevVertexBuffer ?? vertexBuffer!, indexBuffer!,
                         rtvs, ctx.GetReadOnlyDsv(rgSceneDepth), width, height, getFrameCbv(), options, prevWorld, sampleCount);
                     addSceneDraws(d);

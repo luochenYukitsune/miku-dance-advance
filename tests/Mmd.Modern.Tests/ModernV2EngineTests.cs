@@ -3458,4 +3458,193 @@ public sealed class ModernV2EngineGpuTests
             $"Expected alpha=0.35 outline border luma strictly between opaque and transparent (opaque={opaqueLuma:F1}, partial={partialLuma:F1}, zero={zeroLuma:F1}).");
         AssertZeroDebugErrors(runtime);
     }
+
+    [Fact]
+    [Trait("Category", "Gpu")]
+    public void ModernV2AlphaTexturedHairPreservesEyeOverHairCompositing()
+    {
+        const int Width = 128;
+        const int Height = 96;
+        var camera = new SceneCamera(
+            new(0f, 0f, -5f), new(0f, 0f, 0f), Vector3.UnitY,
+            6f, 0.1f, 60f, VerticalFovDegrees: 45f, LeftHanded: true);
+
+        byte[] solidTex(byte r, byte g, byte b, byte a) =>
+        [
+            r, g, b, a, r, g, b, a, r, g, b, a, r, g, b, a,
+            r, g, b, a, r, g, b, a, r, g, b, a, r, g, b, a,
+            r, g, b, a, r, g, b, a, r, g, b, a, r, g, b, a,
+            r, g, b, a, r, g, b, a, r, g, b, a, r, g, b, a,
+        ];
+        // Keep bottom-right 2x2 quadrant completely opaque (a=255 across mip0 & mip1), with texel (0,0) partial alpha (a=128) so IsTranslucentMaterial routes hair to TranslucentDraws.
+        byte[] alphaHairTexPixels = new byte[4 * 4 * 4];
+        for (int y = 0; y < 4; y++)
+        {
+            for (int x = 0; x < 4; x++)
+            {
+                int i = (y * 4 + x) * 4;
+                alphaHairTexPixels[i + 0] = 25;
+                alphaHairTexPixels[i + 1] = 40;
+                alphaHairTexPixels[i + 2] = 210;
+                alphaHairTexPixels[i + 3] = (x == 0 && y == 0) ? (byte)128 : (byte)255;
+            }
+        }
+
+        var whiteTex = new SceneTexture("eye-hair-white", 4, 4, solidTex(255, 255, 255, 255));
+        var alphaHairTex = new SceneTexture("eye-hair-partial", 4, 4, alphaHairTexPixels);
+
+        var verts = new SceneVertex[]
+        {
+            // Material 0: Face skin (z = 0.30)
+            new(new(-1.8f, -1.8f, 0.30f), -Vector3.UnitZ, new(0f, 1f)),
+            new(new( 1.8f, -1.8f, 0.30f), -Vector3.UnitZ, new(1f, 1f)),
+            new(new( 1.8f,  1.8f, 0.30f), -Vector3.UnitZ, new(1f, 0f)),
+            new(new(-1.8f,  1.8f, 0.30f), -Vector3.UnitZ, new(0f, 0f)),
+            // Material 1: Bright yellow Eyebrow in front of face, behind bangs (z = 0.15)
+            new(new(-0.9f, -0.9f, 0.15f), -Vector3.UnitZ, new(0f, 1f)),
+            new(new( 0.9f, -0.9f, 0.15f), -Vector3.UnitZ, new(1f, 1f)),
+            new(new( 0.9f,  0.9f, 0.15f), -Vector3.UnitZ, new(1f, 0f)),
+            new(new(-0.9f,  0.9f, 0.15f), -Vector3.UnitZ, new(0f, 0f)),
+            // Material 2: Alpha-textured dark blue Hair bangs in front (z = -0.30); UVs stay in opaque bottom-right quadrant (a=255).
+            new(new(-1.4f, -1.4f, -0.30f), -Vector3.UnitZ, new(0.55f, 0.95f)),
+            new(new( 1.4f, -1.4f, -0.30f), -Vector3.UnitZ, new(0.95f, 0.95f)),
+            new(new( 1.4f,  1.4f, -0.30f), -Vector3.UnitZ, new(0.95f, 0.55f)),
+            new(new(-1.4f,  1.4f, -0.30f), -Vector3.UnitZ, new(0.55f, 0.55f)),
+        };
+        uint[] indices = [0, 2, 1, 0, 3, 2, 4, 6, 5, 4, 7, 6, 8, 10, 9, 8, 11, 10];
+        var mats = new[]
+        {
+            new SceneMaterial("FaceSkin", 0, 6, new(0.95f, 0.85f, 0.80f, 1f), Vector3.Zero, Vector3.Zero, 8f, DiffuseTexture: 0),
+            new SceneMaterial("Eyebrow", 6, 6, new(1.0f, 0.95f, 0.10f, 1f), Vector3.Zero, Vector3.Zero, 8f, DiffuseTexture: 0),
+            new SceneMaterial("AlphaHairBangs", 12, 6, new(0.10f, 0.18f, 0.90f, 1f), Vector3.Zero, Vector3.Zero, 8f, DiffuseTexture: 1, AlphaCutoff: 0f),
+        };
+        var snap = new SceneSnapshot(verts, indices, mats, [whiteTex, alphaHairTex], Matrix4x4.Identity, camera, Vector3.Normalize(new(0f, 0.2f, -1f)));
+        var bindings = new[]
+        {
+            new OriginalStyleMaterialBinding(new(0.85f, 0.72f, 0.68f)),
+            new OriginalStyleMaterialBinding(new(0.95f, 0.90f, 0.10f)),
+            new OriginalStyleMaterialBinding(new(0.10f, 0.16f, 0.82f)),
+        };
+        var flags = new[]
+        {
+            new OriginalFrameMaterialFlags(false, false, false) { SemanticRole = MaterialSemanticRole.Face },
+            new OriginalFrameMaterialFlags(false, false, false) { SemanticRole = MaterialSemanticRole.Eyebrow },
+            new OriginalFrameMaterialFlags(false, false, false) { SemanticRole = MaterialSemanticRole.Hair },
+        };
+
+        OriginalFrameScene Build(bool enableEyeOverHair) => new(
+            new OriginalStyleScene(snap, bindings),
+            null,
+            null,
+            new OriginalFrameOptions(OriginalAlphaBlendMode.Normal, false, false, PipelineMode: RenderPipelineMode.ModernV2)
+            {
+                ModernV2 = new ModernV2Options(
+                    ModernV2ToneMappingMode.GtUchimura,
+                    Features: new ModernV2FeatureOptions(EnableEyeOverHairStencil: enableEyeOverHair, EyeOverHairOpacity: 0.75f),
+                    LightingFeedback: new ModernV2LightingFeedbackOptions(HairAnisotropicSpecularStrength: 0f)),
+            },
+            flags);
+
+        var frameOff = Build(false);
+        var frameOn = Build(true);
+        Assert.True(D3D12OriginalStyleRenderer.IsTranslucentMaterial(frameOn, 2));
+
+        using var renderer = new D3D12FrameRenderer();
+        var offImg = renderer.Render(frameOff, Width, Height);
+        Assert.Empty(renderer.LastDebugMessages);
+        var onImg = renderer.Render(frameOn, Width, Height);
+        Assert.Empty(renderer.LastDebugMessages);
+
+        int cIdx = ((Height / 2) * Width + (Width / 2)) * 4;
+        byte offR = offImg.Rgba[cIdx], offG = offImg.Rgba[cIdx + 1], offB = offImg.Rgba[cIdx + 2];
+        byte onR = onImg.Rgba[cIdx], onG = onImg.Rgba[cIdx + 1], onB = onImg.Rgba[cIdx + 2];
+
+        Assert.True(offB >= offR + 30 && offR < 80,
+            $"Expected alpha-textured bangs to cover eyebrow when EnableEyeOverHairStencil=false, got RGB=({offR},{offG},{offB}).");
+        Assert.True(onR >= offR + 40 && onG >= offG + 40,
+            $"Expected yellow eyebrow to composite through alpha-textured hair when EnableEyeOverHairStencil=true, off=({offR},{offG},{offB}), on=({onR},{onG},{onB}).");
+    }
+
+    [Fact]
+    [Trait("Category", "Gpu")]
+    public void ModernV2DisableSmoothNormalOutlineSuppressesSuppliedSmoothNormals()
+    {
+        var verts = new List<SceneVertex>();
+        var indices = new List<uint>();
+        void AddCubeFace(Vector3 normal, Vector3 upHint)
+        {
+            uint baseIdx = (uint)verts.Count;
+            Vector3 right = Vector3.Normalize(Vector3.Cross(upHint, normal));
+            Vector3 up = Vector3.Normalize(Vector3.Cross(normal, right));
+            verts.Add(new(normal - right - up, normal, new(0, 1)));
+            verts.Add(new(normal + right - up, normal, new(1, 1)));
+            verts.Add(new(normal + right + up, normal, new(1, 0)));
+            verts.Add(new(normal - right + up, normal, new(0, 0)));
+            indices.AddRange([baseIdx, baseIdx + 2, baseIdx + 1, baseIdx, baseIdx + 3, baseIdx + 2]);
+        }
+
+        AddCubeFace(-Vector3.UnitZ, Vector3.UnitY);
+        AddCubeFace( Vector3.UnitZ, Vector3.UnitY);
+        AddCubeFace( Vector3.UnitX, Vector3.UnitY);
+        AddCubeFace(-Vector3.UnitX, Vector3.UnitY);
+        AddCubeFace( Vector3.UnitY, Vector3.UnitZ);
+        AddCubeFace(-Vector3.UnitY, -Vector3.UnitZ);
+
+        var vertsArr = verts.ToArray();
+        var indicesArr = indices.ToArray();
+        var tex = new SceneTexture("white-sn-gate", 2, 2, Enumerable.Repeat((byte)255, 16).ToArray());
+        var mat = new SceneMaterial("BodyCoat", 0, indicesArr.Length, Vector4.One, Vector3.Zero, Vector3.Zero, 8f, DiffuseTexture: 0);
+        var camera = new SceneCamera(new(0f, 0f, -18f), Vector3.Zero, Vector3.UnitY, 18f, 0.1f, 80f, VerticalFovDegrees: 25f, LeftHanded: true);
+        var lightDir = Vector3.Normalize(new(0.2f, 0.3f, -1f));
+        var skewedSmooth = new SceneSmoothNormals(
+            vertsArr.Select(v => Vector3.Normalize(v.Normal + new Vector3(0.45f, 0.35f, 0f))).ToArray());
+
+        var snapNoSmooth = new SceneSnapshot(vertsArr, indicesArr, [mat], [tex], Matrix4x4.Identity, camera, lightDir);
+        var snapWithSmooth = snapNoSmooth.WithSmoothNormals(skewedSmooth);
+
+        var bindings = new[] { new OriginalStyleMaterialBinding(new(0.95f, 0.95f, 0.95f)) };
+        // Mix Expand (sides/front) and Inward (top/bottom) so VertexExtrasBuffer stays exercised even when EnableSmoothNormalOutline=false.
+        var oVerts = vertsArr.Select((v, idx) => new OriginalOutlineVertex(
+            v.Position, v.Normal, idx >= 16 ? OriginalOutlineVertexMode.Inward : OriginalOutlineVertexMode.Expand, 1f, 0)).ToArray();
+        var oMats = new[] { new OriginalOutlineMaterial(1.0f, new(0.02f, 0.02f, 0.08f, 1f), DrawEnabled: true) };
+        var outline = new OriginalOutlineData(oVerts, oMats);
+        var outlineOpts = new OriginalOutlineOptions(new(0f, 0f, 0f, 1f), Matrix4x4.Identity, camera.Eye, 25f, 1.0f, Eligible: true);
+        var flags = new[] { new OriginalFrameMaterialFlags(false, false, false) { SemanticRole = MaterialSemanticRole.Cloth, OutlineWidthScale = 1f } };
+
+        ModernV2Options MakeV2(bool enableSmooth) => new(
+            ModernV2ToneMappingMode.GtUchimura,
+            Features: new ModernV2FeatureOptions(EnableSmoothNormalOutline: enableSmooth, EnableEyeOverHairStencil: false),
+            LightingFeedback: new ModernV2LightingFeedbackOptions(RimStrength: 0f));
+        OriginalFrameScene MakeFrame(SceneSnapshot snap, bool enableSmooth) => new(
+            new OriginalStyleScene(snap, bindings),
+            outline,
+            outlineOpts,
+            new OriginalFrameOptions(OriginalAlphaBlendMode.Normal, true, false, BackgroundColor: new(0.96f, 0.96f, 0.96f, 1f), PipelineMode: RenderPipelineMode.ModernV2)
+            {
+                ModernV2 = MakeV2(enableSmooth),
+            },
+            flags);
+
+        using var runtime = new D3D12GpuRuntime();
+        using var cache = new D3D12GpuCache(runtime);
+        using var v2 = new ModernV2Renderer(runtime, cache);
+
+        var enabledWithSmooth = RenderOnce(runtime, cache, v2, MakeFrame(snapWithSmooth, true), 192, 192, MakeV2(true));
+        var disabledWithSmooth = RenderOnce(runtime, cache, v2, MakeFrame(snapWithSmooth, false), 192, 192, MakeV2(false));
+        var disabledWithoutSmooth = RenderOnce(runtime, cache, v2, MakeFrame(snapNoSmooth, false), 192, 192, MakeV2(false));
+
+        Assert.True(disabledWithSmooth.Pixels.AsSpan().SequenceEqual(disabledWithoutSmooth.Pixels),
+            "Setting EnableSmoothNormalOutline=false must suppress supplied SceneSmoothNormals on static models.");
+        Assert.False(disabledWithSmooth.Pixels.AsSpan().SequenceEqual(enabledWithSmooth.Pixels),
+            "Control check: EnableSmoothNormalOutline=true must actively apply supplied SceneSmoothNormals.");
+
+        int darkOutlinePixels = 0;
+        for (int i = 0; i < disabledWithSmooth.Pixels.Length; i += 4)
+        {
+            if (disabledWithSmooth.Pixels[i] < 110 && disabledWithSmooth.Pixels[i + 1] < 110 && disabledWithSmooth.Pixels[i + 2] < 110)
+                darkOutlinePixels++;
+        }
+        Assert.True(darkOutlinePixels >= 20, $"Expected outline fallback to vertex normals when smooth normals disabled, got {darkOutlinePixels}.");
+        AssertZeroDebugErrors(runtime);
+    }
 }

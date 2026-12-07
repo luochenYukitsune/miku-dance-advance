@@ -361,7 +361,8 @@ internal sealed class ModernV2SceneAnalyzer(D3D12GpuCache cache, ModernV2Texture
         // Upload optional vertex extras (SmoothNormal + OutlineWeight + VertexColor)
         ID3D12Resource? vertexExtrasBuffer = null;
         bool hasSmoothNormals = false;
-        if (!scene.IsEmpty && (featureOpts.EnableSmoothNormalOutline || scene.VertexColors is not null || scene.SmoothNormals is not null))
+        bool hasOutlineVerts = frame.Outline?.StaticView.Vertices is { Count: > 0 };
+        if (!scene.IsEmpty && (featureOpts.EnableSmoothNormalOutline || scene.VertexColors is not null || hasOutlineVerts))
         {
             vertexExtrasBuffer = GetOrUploadVertexExtras(scene, frame, featureOpts.EnableSmoothNormalOutline, out hasSmoothNormals);
         }
@@ -1406,7 +1407,7 @@ internal sealed class ModernV2SceneAnalyzer(D3D12GpuCache cache, ModernV2Texture
     private ID3D12Resource GetOrUploadVertexExtras(
         SceneSnapshot scene,
         OriginalFrameScene frame,
-        bool bakeSmoothNormals,
+        bool enableSmoothNormals,
         out bool hasSmoothNormals)
     {
         int count = scene.VertexCount;
@@ -1425,10 +1426,10 @@ internal sealed class ModernV2SceneAnalyzer(D3D12GpuCache cache, ModernV2Texture
         }
         bool cpuDeformed = scene.HasDynamicVertices && !scene.HasDeferredDeformation;
         bool allDeferred = count > 0 && deferredVertexCount >= count;
-        bool suppressSmoothNormals = cpuDeformed || allDeferred;
+        bool suppressSmoothNormals = !enableSmoothNormals || cpuDeformed || allDeferred;
 
         SceneSmoothNormals? smooth = suppressSmoothNormals ? null : scene.SmoothNormals;
-        if (smooth is null && bakeSmoothNormals && !suppressSmoothNormals)
+        if (smooth is null && !suppressSmoothNormals)
         {
             var baseSnapshot = scene.HasDeferredDeformation ? scene.StaticVertexView : scene;
             smooth = bakedSmoothNormalsCache.GetValue(baseSnapshot, static s => SmoothNormalBaker.Bake(s.Vertices, s.Indices));
