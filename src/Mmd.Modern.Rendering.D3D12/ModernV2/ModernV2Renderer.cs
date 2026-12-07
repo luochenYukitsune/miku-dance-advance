@@ -357,6 +357,9 @@ internal sealed class ModernV2Renderer : IDisposable
         int csmCascadeCount = (!emptyScene && prepared.Csm is not null && prepared.CsmCasters.Count > 0)
             ? prepared.Csm.Cascades.Count : 0;
         bool hairDepthActive = !emptyScene && shadowOpts.EnableHairOnFaceShadow && prepared.HairDepthDraws.Count > 0;
+        bool nativeShadowActive = !emptyScene && prepared.NativeShadowAtlasLayout.FaceCount > 0
+            && prepared.NativeShadowFaces.Count > 0 && prepared.NativeShadowCasters.Count > 0
+            && prepared.NativeShadowMatricesBufferSrv != uint.MaxValue;
         bool eyeOverHairActive = !emptyScene && featureOpts.EnableEyeOverHairStencil
             && prepared.EyeOverHairDraws.Count > 0 && prepared.HairDepthDraws.Count > 0;
         bool outlineActive = !emptyScene && prepared.OutlineDraws.Count > 0;
@@ -400,7 +403,7 @@ internal sealed class ModernV2Renderer : IDisposable
                 vertexBuffer, prevVertexBuffer, indexBuffer, baseFrameCb, bgClearColor, prevWorld,
                 preparedSky, depthRimOptions, bloomOptions, toneCurveOptions, diffusionOptions,
                 emptyScene, straightAlphaMode, skyBgActive, pcsmActive, csmCascadeCount,
-                hairDepthActive, eyeOverHairActive, outlineActive, translucentActive,
+                hairDepthActive, nativeShadowActive, eyeOverHairActive, outlineActive, translucentActive,
                 ssaoActive, contactShadowActive, depthRimActive, bloomActive, diffusionActive, totalExposureEv,
                 ref sceneDraws, ref postDraws);
             displayOutput.Initialized = true;
@@ -414,7 +417,7 @@ internal sealed class ModernV2Renderer : IDisposable
                 preparedSky, depthRimOptions, bloomOptions, toneCurveOptions, diffusionOptions,
                 hdrUpscaleOrTaa, beforePostProcessHook, beforeBloomHook,
                 emptyScene, straightAlphaMode, skyBgActive, pcsmActive, csmCascadeCount,
-                hairDepthActive, eyeOverHairActive, outlineActive, translucentActive,
+                hairDepthActive, nativeShadowActive, eyeOverHairActive, outlineActive, translucentActive,
                 ssaoActive, contactShadowActive, depthRimActive, bloomActive, diffusionActive, totalExposureEv,
                 ref sceneDraws, ref postDraws, onChannelRecorded);
             displayOutput.Initialized = true;
@@ -508,6 +511,9 @@ internal sealed class ModernV2Renderer : IDisposable
         bool pcsmActive = !emptyScene && prepared.Pcsm is not null && prepared.PcsmCasters.Count > 0;
         int csmCascadeCount = (!emptyScene && prepared.Csm is not null && prepared.CsmCasters.Count > 0) ? prepared.Csm.Cascades.Count : 0;
         bool hairDepthActive = !emptyScene && shadowOpts.EnableHairOnFaceShadow && prepared.HairDepthDraws.Count > 0;
+        bool nativeShadowActive = !emptyScene && prepared.NativeShadowAtlasLayout.FaceCount > 0
+            && prepared.NativeShadowFaces.Count > 0 && prepared.NativeShadowCasters.Count > 0
+            && prepared.NativeShadowMatricesBufferSrv != uint.MaxValue;
         bool eyeOverHairActive = !emptyScene && featureOpts.EnableEyeOverHairStencil && prepared.EyeOverHairDraws.Count > 0 && prepared.HairDepthDraws.Count > 0;
         bool outlineActive = !emptyScene && prepared.OutlineDraws.Count > 0;
         bool translucentActive = !emptyScene && prepared.TranslucentDraws.Count > 0;
@@ -533,8 +539,8 @@ internal sealed class ModernV2Renderer : IDisposable
         int localPostDraws = 0;
 
         renderGraph.BeginGraph();
-        var (rgHdrA, rgNormal, rgVelocity, rgSemanticTransient, rgSceneDepth, rgPcsm, rgCsm, rgHairDepth) =
-            DeclareRenderResResources(renderWidth, renderHeight, bgClearColor, prepared, pcsmActive, csmCascadeCount, hairDepthActive);
+        var (rgHdrA, rgNormal, rgVelocity, rgSemanticTransient, rgSceneDepth, rgPcsm, rgCsm, rgHairDepth, rgNativeShadow) =
+            DeclareRenderResResources(renderWidth, renderHeight, bgClearColor, prepared, pcsmActive, csmCascadeCount, hairDepthActive, nativeShadowActive);
 
         var rgExportHdr = renderGraph.ImportTexture(sampleHdrOut.Name, sampleHdrOut.Resource, sampleHdrOut.State, ResourceStates.NonPixelShaderResource,
             renderWidth, renderHeight, sampleHdrOut.Format, rtv: sampleHdrOut.Handle);
@@ -549,28 +555,34 @@ internal sealed class ModernV2Renderer : IDisposable
         uint pcsmSrv = uint.MaxValue;
         uint[] csmSrvs = [uint.MaxValue, uint.MaxValue, uint.MaxValue];
         uint hairDepthSrv = uint.MaxValue;
+        uint nativeShadowSrv = uint.MaxValue;
         void RefreshFrameCb()
         {
             activeFrameCb.ShadowTexIndices = new UInt4(pcsmSrv, csmSrvs[0], csmSrvs[1], csmSrvs[2]);
             activeFrameCb.AuxResourceIndices = new UInt4(hairDepthSrv, activeFrameCb.AuxResourceIndices.Y,
                 activeFrameCb.AuxResourceIndices.Z, activeFrameCb.AuxResourceIndices.W);
+            activeFrameCb.NativeShadowMeta = new UInt4(
+                nativeShadowSrv,
+                prepared.NativeShadowMatricesBufferSrv,
+                (uint)prepared.NativeShadowAtlasLayout.Columns,
+                (uint)prepared.NativeShadowAtlasLayout.Rows);
             activeFrameCbv = context.UploadConstants(activeFrameCb);
         }
 
         AddShadowAndHairDepthPasses(
             frame, options, prepared, vertexBuffer, indexBuffer, prevWorld,
-            rgPcsm, rgCsm, rgHairDepth, renderWidth, renderHeight,
-            pcsmActive, csmCascadeCount, hairDepthActive,
+            rgPcsm, rgCsm, rgHairDepth, rgNativeShadow, renderWidth, renderHeight,
+            pcsmActive, csmCascadeCount, hairDepthActive, nativeShadowActive,
             () => activeFrameCbv, d => localSceneDraws += d);
 
         AddGeometryAndSkyWithOptionalMsaa(
             frame, options, prepared, vertexBuffer, prevVertexBuffer, indexBuffer, prevWorld, bgClearColor,
             preparedSky, renderWidth, renderHeight, msaaSamples, emptyScene, skyBgActive,
-            pcsmActive, csmCascadeCount, hairDepthActive, eyeOverHairActive, outlineActive, translucentActive,
-            baseHdrTarget, rgNormal, rgVelocity, rgSemantic, rgSceneDepth, rgPcsm, rgCsm, rgHairDepth,
-            (pSrv, c0, c1, c2, hSrv) =>
+            pcsmActive, csmCascadeCount, hairDepthActive, nativeShadowActive, eyeOverHairActive, outlineActive, translucentActive,
+            baseHdrTarget, rgNormal, rgVelocity, rgSemantic, rgSceneDepth, rgPcsm, rgCsm, rgHairDepth, rgNativeShadow,
+            (pSrv, c0, c1, c2, hSrv, nSrv) =>
             {
-                pcsmSrv = pSrv; csmSrvs[0] = c0; csmSrvs[1] = c1; csmSrvs[2] = c2; hairDepthSrv = hSrv;
+                pcsmSrv = pSrv; csmSrvs[0] = c0; csmSrvs[1] = c1; csmSrvs[2] = c2; hairDepthSrv = hSrv; nativeShadowSrv = nSrv;
                 RefreshFrameCb();
             },
             () => activeFrameCbv, d => localSceneDraws += d, d => localPostDraws += d);
@@ -664,6 +676,7 @@ internal sealed class ModernV2Renderer : IDisposable
             ViewportMetrics = new Vector4(displayWidth, displayHeight, 1f / displayWidth, 1f / displayHeight),
             ToneMapParams = new Vector4(MathF.Pow(2f, Math.Clamp(totalExposureEv, -10f, 10f)), (float)(uint)options.ToneMapping, 1f, 1f),
             ToneMapTints = Vector4.One,
+            NativeShadowMeta = new UInt4(uint.MaxValue, uint.MaxValue, 0u, 0u),
         };
         ulong frameCbv = context.UploadConstants(dummyFrameCb);
         int localPostDraws = 0;
@@ -767,6 +780,7 @@ internal sealed class ModernV2Renderer : IDisposable
         bool pcsmActive,
         int csmCascadeCount,
         bool hairDepthActive,
+        bool nativeShadowActive,
         bool eyeOverHairActive,
         bool outlineActive,
         bool translucentActive,
@@ -791,13 +805,14 @@ internal sealed class ModernV2Renderer : IDisposable
         int localPostDraws = 0;
 
         // 1. Declare transient resources (eligible for intra-frame ID3D12Heap Placed Resource aliasing!)
-        var (rgHdrA, rgNormal, rgVelocity, rgSemantic, rgSceneDepth, rgPcsm, rgCsm, rgHairDepth) =
-            DeclareRenderResResources(width, height, bgClearColor, prepared, pcsmActive, csmCascadeCount, hairDepthActive);
+        var (rgHdrA, rgNormal, rgVelocity, rgSemantic, rgSceneDepth, rgPcsm, rgCsm, rgHairDepth, rgNativeShadow) =
+            DeclareRenderResResources(width, height, bgClearColor, prepared, pcsmActive, csmCascadeCount, hairDepthActive, nativeShadowActive);
 
         // Shared mutable state captured across passes executed strictly sequentially by RenderGraph.
         uint pcsmSrv = uint.MaxValue;
         uint[] csmSrvs = [uint.MaxValue, uint.MaxValue, uint.MaxValue];
         uint hairDepthSrv = uint.MaxValue;
+        uint nativeShadowSrv = uint.MaxValue;
         ulong activeFrameCbv = context.UploadConstants(frameCbTemplate);
         var activeFrameCb = frameCbTemplate;
 
@@ -806,14 +821,19 @@ internal sealed class ModernV2Renderer : IDisposable
             activeFrameCb.ShadowTexIndices = new UInt4(pcsmSrv, csmSrvs[0], csmSrvs[1], csmSrvs[2]);
             activeFrameCb.AuxResourceIndices = new UInt4(hairDepthSrv, activeFrameCb.AuxResourceIndices.Y,
                 activeFrameCb.AuxResourceIndices.Z, activeFrameCb.AuxResourceIndices.W);
+            activeFrameCb.NativeShadowMeta = new UInt4(
+                nativeShadowSrv,
+                prepared.NativeShadowMatricesBufferSrv,
+                (uint)prepared.NativeShadowAtlasLayout.Columns,
+                (uint)prepared.NativeShadowAtlasLayout.Rows);
             activeFrameCbv = context.UploadConstants(activeFrameCb);
         }
 
-        // 2. M3 Shadow Passes (PCSM + CSM + Hair Depth Pre-Pass)
+        // 2. M3 Shadow Passes (PCSM + CSM + Hair Depth Pre-Pass + Native Scene Light Atlas)
         AddShadowAndHairDepthPasses(
             frame, options, prepared, vertexBuffer, indexBuffer, prevWorld,
-            rgPcsm, rgCsm, rgHairDepth, width, height,
-            pcsmActive, csmCascadeCount, hairDepthActive,
+            rgPcsm, rgCsm, rgHairDepth, rgNativeShadow, width, height,
+            pcsmActive, csmCascadeCount, hairDepthActive, nativeShadowActive,
             () => activeFrameCbv,
             d => localSceneDraws += d);
 
@@ -821,11 +841,11 @@ internal sealed class ModernV2Renderer : IDisposable
         AddGeometryAndSkyWithOptionalMsaa(
             frame, options, prepared, vertexBuffer, prevVertexBuffer, indexBuffer, prevWorld, bgClearColor,
             preparedSky, width, height, msaaSamples, emptyScene, skyBgActive,
-            pcsmActive, csmCascadeCount, hairDepthActive, eyeOverHairActive, outlineActive, translucentActive,
-            rgHdrA, rgNormal, rgVelocity, rgSemantic, rgSceneDepth, rgPcsm, rgCsm, rgHairDepth,
-            (pSrv, c0, c1, c2, hSrv) =>
+            pcsmActive, csmCascadeCount, hairDepthActive, nativeShadowActive, eyeOverHairActive, outlineActive, translucentActive,
+            rgHdrA, rgNormal, rgVelocity, rgSemantic, rgSceneDepth, rgPcsm, rgCsm, rgHairDepth, rgNativeShadow,
+            (pSrv, c0, c1, c2, hSrv, nSrv) =>
             {
-                pcsmSrv = pSrv; csmSrvs[0] = c0; csmSrvs[1] = c1; csmSrvs[2] = c2; hairDepthSrv = hSrv;
+                pcsmSrv = pSrv; csmSrvs[0] = c0; csmSrvs[1] = c1; csmSrvs[2] = c2; hairDepthSrv = hSrv; nativeShadowSrv = nSrv;
                 RefreshFrameCb();
             },
             () => activeFrameCbv,
@@ -896,6 +916,7 @@ internal sealed class ModernV2Renderer : IDisposable
         bool pcsmActive,
         int csmCascadeCount,
         bool hairDepthActive,
+        bool nativeShadowActive,
         bool eyeOverHairActive,
         bool outlineActive,
         bool translucentActive,
@@ -937,8 +958,8 @@ internal sealed class ModernV2Renderer : IDisposable
 
         // --- Graph 1: Render-Resolution Shadows + Unified Geometry (+ optional MSAA Resolve) + Semantic Screen-Space Passes ---
         renderGraph.BeginGraph();
-        var (rgHdrA, rgNormal, rgVelocityTransient, rgSemanticTransient, rgSceneDepth, rgPcsm, rgCsm, rgHairDepth) =
-            DeclareRenderResResources(renderWidth, renderHeight, bgClearColor, prepared, pcsmActive, csmCascadeCount, hairDepthActive);
+        var (rgHdrA, rgNormal, rgVelocityTransient, rgSemanticTransient, rgSceneDepth, rgPcsm, rgCsm, rgHairDepth, rgNativeShadow) =
+            DeclareRenderResResources(renderWidth, renderHeight, bgClearColor, prepared, pcsmActive, csmCascadeCount, hairDepthActive, nativeShadowActive);
 
         var rgExportHdr = renderGraph.ImportTexture(exportHdr.Name, exportHdr.Resource, exportHdr.State, ResourceStates.PixelShaderResource,
             renderWidth, renderHeight, exportHdr.Format, rtv: exportHdr.Handle);
@@ -957,6 +978,7 @@ internal sealed class ModernV2Renderer : IDisposable
         uint pcsmSrv = uint.MaxValue;
         uint[] csmSrvs = [uint.MaxValue, uint.MaxValue, uint.MaxValue];
         uint hairDepthSrv = uint.MaxValue;
+        uint nativeShadowSrv = uint.MaxValue;
         ulong activeFrameCbv = context.UploadConstants(frameCbTemplate);
         var activeFrameCb = frameCbTemplate;
         void RefreshFrameCb()
@@ -964,23 +986,28 @@ internal sealed class ModernV2Renderer : IDisposable
             activeFrameCb.ShadowTexIndices = new UInt4(pcsmSrv, csmSrvs[0], csmSrvs[1], csmSrvs[2]);
             activeFrameCb.AuxResourceIndices = new UInt4(hairDepthSrv, activeFrameCb.AuxResourceIndices.Y,
                 activeFrameCb.AuxResourceIndices.Z, activeFrameCb.AuxResourceIndices.W);
+            activeFrameCb.NativeShadowMeta = new UInt4(
+                nativeShadowSrv,
+                prepared.NativeShadowMatricesBufferSrv,
+                (uint)prepared.NativeShadowAtlasLayout.Columns,
+                (uint)prepared.NativeShadowAtlasLayout.Rows);
             activeFrameCbv = context.UploadConstants(activeFrameCb);
         }
 
         AddShadowAndHairDepthPasses(
             frame, options, prepared, vertexBuffer, indexBuffer, prevWorld,
-            rgPcsm, rgCsm, rgHairDepth, renderWidth, renderHeight,
-            pcsmActive, csmCascadeCount, hairDepthActive,
+            rgPcsm, rgCsm, rgHairDepth, rgNativeShadow, renderWidth, renderHeight,
+            pcsmActive, csmCascadeCount, hairDepthActive, nativeShadowActive,
             () => activeFrameCbv, d => localSceneDraws += d);
 
         AddGeometryAndSkyWithOptionalMsaa(
             frame, options, prepared, vertexBuffer, prevVertexBuffer, indexBuffer, prevWorld, bgClearColor,
             preparedSky, renderWidth, renderHeight, msaaSamples, emptyScene, skyBgActive,
-            pcsmActive, csmCascadeCount, hairDepthActive, eyeOverHairActive, outlineActive, translucentActive,
-            baseHdrTarget, rgNormal, rgVelocity, rgSemantic, rgSceneDepth, rgPcsm, rgCsm, rgHairDepth,
-            (pSrv, c0, c1, c2, hSrv) =>
+            pcsmActive, csmCascadeCount, hairDepthActive, nativeShadowActive, eyeOverHairActive, outlineActive, translucentActive,
+            baseHdrTarget, rgNormal, rgVelocity, rgSemantic, rgSceneDepth, rgPcsm, rgCsm, rgHairDepth, rgNativeShadow,
+            (pSrv, c0, c1, c2, hSrv, nSrv) =>
             {
-                pcsmSrv = pSrv; csmSrvs[0] = c0; csmSrvs[1] = c1; csmSrvs[2] = c2; hairDepthSrv = hSrv;
+                pcsmSrv = pSrv; csmSrvs[0] = c0; csmSrvs[1] = c1; csmSrvs[2] = c2; hairDepthSrv = hSrv; nativeShadowSrv = nSrv;
                 RefreshFrameCb();
             },
             () => activeFrameCbv,
@@ -1107,10 +1134,10 @@ internal sealed class ModernV2Renderer : IDisposable
     }
 
     private (RgTextureHandle HdrA, RgTextureHandle Normal, RgTextureHandle Velocity, RgTextureHandle Semantic,
-        RgTextureHandle SceneDepth, RgTextureHandle Pcsm, RgTextureHandle[] Csm, RgTextureHandle HairDepth)
+        RgTextureHandle SceneDepth, RgTextureHandle Pcsm, RgTextureHandle[] Csm, RgTextureHandle HairDepth, RgTextureHandle NativeShadow)
         DeclareRenderResResources(
             int width, int height, Color4 bgClearColor, ModernV2PreparedScene prepared,
-            bool pcsmActive, int csmCascadeCount, bool hairDepthActive)
+            bool pcsmActive, int csmCascadeCount, bool hairDepthActive, bool nativeShadowActive)
     {
         var hdrClear = new ClearValue(Format.R16G16B16A16_Float, bgClearColor);
         var zeroClearF4 = new ClearValue(Format.R16G16B16A16_Float, new Color4(0f, 0f, 0f, 0f));
@@ -1159,7 +1186,14 @@ internal sealed class ModernV2Renderer : IDisposable
                 DsvFormat: Format.D32_Float, SrvFormat: Format.R32_Float))
             : RgTextureHandle.Invalid;
 
-        return (rgHdrA, rgNormal, rgVelocity, rgSemantic, rgSceneDepth, rgPcsm, rgCsm, rgHairDepth);
+        var rgNativeShadow = nativeShadowActive
+            ? renderGraph.CreateTransientTexture(new RgTextureDesc(
+                "V2.NativeLightShadowAtlas", prepared.NativeShadowAtlasLayout.Width, prepared.NativeShadowAtlasLayout.Height,
+                Format.R32_Typeless, ResourceFlags.AllowDepthStencil, OptimizedClearValue: depth32Clear,
+                DsvFormat: Format.D32_Float, SrvFormat: Format.R32_Float))
+            : RgTextureHandle.Invalid;
+
+        return (rgHdrA, rgNormal, rgVelocity, rgSemantic, rgSceneDepth, rgPcsm, rgCsm, rgHairDepth, rgNativeShadow);
     }
 
     private void AddShadowAndHairDepthPasses(
@@ -1172,11 +1206,13 @@ internal sealed class ModernV2Renderer : IDisposable
         RgTextureHandle rgPcsm,
         RgTextureHandle[] rgCsm,
         RgTextureHandle rgHairDepth,
+        RgTextureHandle rgNativeShadow,
         int width,
         int height,
         bool pcsmActive,
         int csmCascadeCount,
         bool hairDepthActive,
+        bool nativeShadowActive,
         Func<ulong> getFrameCbv,
         Action<int> addSceneDraws)
     {
@@ -1237,6 +1273,22 @@ internal sealed class ModernV2Renderer : IDisposable
                     addSceneDraws(d);
                 });
         }
+
+        if (nativeShadowActive && rgNativeShadow.IsValid)
+        {
+            renderGraph.AddPass("V2.Shadow.NativeLights",
+                b => b.Write(rgNativeShadow, RgResourceUsage.DepthWrite),
+                ctx =>
+                {
+                    var dsv = ctx.GetDsv(rgNativeShadow);
+                    ctx.Commands.ClearDepthStencilView(dsv, ClearFlags.Depth, 1f, 0);
+                    int d = geometryPasses.RecordNativeLightShadowAtlasPass(
+                        ctx.RecordingContext, frame, prepared,
+                        vertexBuffer!, indexBuffer!, dsv,
+                        getFrameCbv(), options, prevWorld);
+                    addSceneDraws(d);
+                });
+        }
     }
 
     private void AddGeometryAndSkyWithOptionalMsaa(
@@ -1257,6 +1309,7 @@ internal sealed class ModernV2Renderer : IDisposable
         bool pcsmActive,
         int csmCascadeCount,
         bool hairDepthActive,
+        bool nativeShadowActive,
         bool eyeOverHairActive,
         bool outlineActive,
         bool translucentActive,
@@ -1268,7 +1321,8 @@ internal sealed class ModernV2Renderer : IDisposable
         RgTextureHandle rgPcsm,
         RgTextureHandle[] rgCsm,
         RgTextureHandle rgHairDepth,
-        Action<uint, uint, uint, uint, uint> bindShadowSrvs,
+        RgTextureHandle rgNativeShadow,
+        Action<uint, uint, uint, uint, uint, uint> bindShadowSrvs,
         Func<ulong> getFrameCbv,
         Action<int> addSceneDraws,
         Action<int> addPostDraws)
@@ -1278,8 +1332,8 @@ internal sealed class ModernV2Renderer : IDisposable
             AddGeometryAndSkyPasses(
                 frame, options, prepared, vertexBuffer, prevVertexBuffer, indexBuffer, prevWorld, bgClearColor,
                 preparedSky, width, height, sampleCount: 1, emptyScene, skyBgActive,
-                pcsmActive, csmCascadeCount, hairDepthActive, eyeOverHairActive, outlineActive, translucentActive,
-                rgHdrColor1x, rgNormal1x, rgVelocity1x, rgSemantic1x, rgSceneDepth1x, rgPcsm, rgCsm, rgHairDepth,
+                pcsmActive, csmCascadeCount, hairDepthActive, nativeShadowActive, eyeOverHairActive, outlineActive, translucentActive,
+                rgHdrColor1x, rgNormal1x, rgVelocity1x, rgSemantic1x, rgSceneDepth1x, rgPcsm, rgCsm, rgHairDepth, rgNativeShadow,
                 bindShadowSrvs, getFrameCbv, addSceneDraws, addPostDraws);
             return;
         }
@@ -1310,8 +1364,8 @@ internal sealed class ModernV2Renderer : IDisposable
         AddGeometryAndSkyPasses(
             frame, options, prepared, vertexBuffer, prevVertexBuffer, indexBuffer, prevWorld, bgClearColor,
             preparedSky, width, height, sampleCount: msaaSamples, emptyScene, skyBgActive,
-            pcsmActive, csmCascadeCount, hairDepthActive, eyeOverHairActive, outlineActive, translucentActive,
-            rgHdrMs, rgNormMs, rgVelMs, rgSemMs, rgDepthMs, rgPcsm, rgCsm, rgHairDepth,
+            pcsmActive, csmCascadeCount, hairDepthActive, nativeShadowActive, eyeOverHairActive, outlineActive, translucentActive,
+            rgHdrMs, rgNormMs, rgVelMs, rgSemMs, rgDepthMs, rgPcsm, rgCsm, rgHairDepth, rgNativeShadow,
             bindShadowSrvs, getFrameCbv, addSceneDraws, addPostDraws);
 
         renderGraph.AddPass("V2.ResolveMsaa",
@@ -1360,6 +1414,7 @@ internal sealed class ModernV2Renderer : IDisposable
         bool pcsmActive,
         int csmCascadeCount,
         bool hairDepthActive,
+        bool nativeShadowActive,
         bool eyeOverHairActive,
         bool outlineActive,
         bool translucentActive,
@@ -1371,7 +1426,8 @@ internal sealed class ModernV2Renderer : IDisposable
         RgTextureHandle rgPcsm,
         RgTextureHandle[] rgCsm,
         RgTextureHandle rgHairDepth,
-        Action<uint, uint, uint, uint, uint> bindShadowSrvs,
+        RgTextureHandle rgNativeShadow,
+        Action<uint, uint, uint, uint, uint, uint> bindShadowSrvs,
         Func<ulong> getFrameCbv,
         Action<int> addSceneDraws,
         Action<int> addPostDraws)
@@ -1409,7 +1465,7 @@ internal sealed class ModernV2Renderer : IDisposable
         if (emptyScene)
             return;
 
-        // Pass: Unified Opaque Base Pass (4 MRTs + Depth/Stencil Hair/Face Masking + PCSM + CSM + Hair-on-Face + M4 Lighting)
+        // Pass: Unified Opaque Base Pass (4 MRTs + Depth/Stencil Hair/Face Masking + PCSM + CSM + Hair-on-Face + Native Light Shadows + M4 Lighting)
         renderGraph.AddPass("V2.OpaqueBasePass",
             b =>
             {
@@ -1417,6 +1473,7 @@ internal sealed class ModernV2Renderer : IDisposable
                 for (int c = 0; c < csmCascadeCount; c++)
                     if (rgCsm[c].IsValid) b.Read(rgCsm[c], RgResourceUsage.PixelShaderRead);
                 if (hairDepthActive && rgHairDepth.IsValid) b.Read(rgHairDepth, RgResourceUsage.PixelShaderRead);
+                if (nativeShadowActive && rgNativeShadow.IsValid) b.Read(rgNativeShadow, RgResourceUsage.PixelShaderRead);
                 b.Write(rgHdrColor, RgResourceUsage.RenderTarget);
                 b.Write(rgNormal, RgResourceUsage.RenderTarget);
                 b.Write(rgVelocity, RgResourceUsage.RenderTarget);
@@ -1430,7 +1487,8 @@ internal sealed class ModernV2Renderer : IDisposable
                 uint c1 = (csmCascadeCount > 1 && rgCsm[1].IsValid) ? bindless.AllocateTex2DSrv(ctx.GetResource(rgCsm[1]), Format.R32_Float) : uint.MaxValue;
                 uint c2 = (csmCascadeCount > 2 && rgCsm[2].IsValid) ? bindless.AllocateTex2DSrv(ctx.GetResource(rgCsm[2]), Format.R32_Float) : uint.MaxValue;
                 uint hSrv = (hairDepthActive && rgHairDepth.IsValid) ? bindless.AllocateTex2DSrv(ctx.GetResource(rgHairDepth), Format.R32_Float) : uint.MaxValue;
-                bindShadowSrvs(pSrv, c0, c1, c2, hSrv);
+                uint nSrv = (nativeShadowActive && rgNativeShadow.IsValid) ? bindless.AllocateTex2DSrv(ctx.GetResource(rgNativeShadow), Format.R32_Float) : uint.MaxValue;
+                bindShadowSrvs(pSrv, c0, c1, c2, hSrv, nSrv);
 
                 CpuDescriptorHandle[] rtvs = [ctx.GetRtv(rgHdrColor), ctx.GetRtv(rgNormal), ctx.GetRtv(rgVelocity), ctx.GetRtv(rgSemantic)];
                 int d = geometryPasses.RecordOpaqueBasePass(
@@ -1449,6 +1507,7 @@ internal sealed class ModernV2Renderer : IDisposable
                     for (int c = 0; c < csmCascadeCount; c++)
                         if (rgCsm[c].IsValid) b.Read(rgCsm[c], RgResourceUsage.PixelShaderRead);
                     if (hairDepthActive && rgHairDepth.IsValid) b.Read(rgHairDepth, RgResourceUsage.PixelShaderRead);
+                    if (nativeShadowActive && rgNativeShadow.IsValid) b.Read(rgNativeShadow, RgResourceUsage.PixelShaderRead);
                     b.Read(rgSceneDepth, RgResourceUsage.DepthRead);
                     b.Write(rgHdrColor, RgResourceUsage.RenderTarget);
                     b.Write(rgNormal, RgResourceUsage.RenderTarget);
@@ -1497,6 +1556,7 @@ internal sealed class ModernV2Renderer : IDisposable
                     for (int c = 0; c < csmCascadeCount; c++)
                         if (rgCsm[c].IsValid) b.Read(rgCsm[c], RgResourceUsage.PixelShaderRead);
                     if (hairDepthActive && rgHairDepth.IsValid) b.Read(rgHairDepth, RgResourceUsage.PixelShaderRead);
+                    if (nativeShadowActive && rgNativeShadow.IsValid) b.Read(rgNativeShadow, RgResourceUsage.PixelShaderRead);
                     b.Read(rgSceneDepth, RgResourceUsage.DepthRead);
                     b.Write(rgHdrColor, RgResourceUsage.RenderTarget);
                     b.Write(rgNormal, RgResourceUsage.RenderTarget);
@@ -1973,6 +2033,11 @@ internal sealed class ModernV2Renderer : IDisposable
                 rayGiSrv != uint.MaxValue ? 1u : 0u,
                 hairDepthActive ? 1u : 0u,
                 prepared.VertexExtrasBuffer is not null ? 1u : 0u),
+            NativeShadowMeta = new UInt4(
+                uint.MaxValue,
+                prepared.NativeShadowMatricesBufferSrv,
+                (uint)prepared.NativeShadowAtlasLayout.Columns,
+                (uint)prepared.NativeShadowAtlasLayout.Rows),
         };
     }
 

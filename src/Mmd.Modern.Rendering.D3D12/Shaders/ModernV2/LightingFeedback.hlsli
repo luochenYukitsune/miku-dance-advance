@@ -94,6 +94,59 @@ float3 MdaV2ResolveAmbientBase(DrawConstantsData mat, float3 lowFreqAmbient, boo
     return lerp(pmxAmbient, sceneFloor, convergence);
 }
 
+uint MdaV2NativePointFace(float3 fromLight)
+{
+    float3 a = abs(fromLight);
+    if (a.x >= a.y && a.x >= a.z) return fromLight.x >= 0.0 ? 0u : 1u;
+    if (a.y >= a.z) return fromLight.y >= 0.0 ? 2u : 3u;
+    return fromLight.z >= 0.0 ? 4u : 5u;
+}
+
+float MdaV2EvaluateNativeLightShadow(NativeLightGpu light, uint kind, float3 worldPos, float3 worldNormal, bool receiveShadows)
+{
+    if (!receiveShadows || light.ShadowMeta.x < -0.5 || g_NativeShadowMeta.x == MDA_INVALID_RESOURCE || g_NativeShadowMeta.y == MDA_INVALID_RESOURCE || g_NativeShadowMeta.z == 0u)
+        return 1.0;
+
+    uint face = (kind == 1u || kind == 3u) ? MdaV2NativePointFace(worldPos - light.PositionAndKind.xyz) : 0u;
+    uint matrixIdx = (uint)round(light.ShadowMeta.x) + face;
+    float4x4 lightVp = LoadBindlessMatrix4x4(g_NativeShadowMeta.y, matrixIdx);
+    float bias = max(light.ShadowMeta.z, 0.0);
+    float4 clipPos = mul(float4(worldPos + worldNormal * bias, 1.0), lightVp);
+    if (clipPos.w <= 1e-6)
+        return 1.0;
+
+    float3 q = clipPos.xyz / clipPos.w;
+    float2 uv = float2(0.5 + 0.5 * q.x, 0.5 - 0.5 * q.y);
+    if (any(uv < 0.0) || any(uv > 1.0) || q.z < 0.0 || q.z > 1.0)
+        return 1.0;
+
+    bool isArea = (kind == 3u);
+    int tileSize = isArea ? 256 : 512;
+    uint atlasTile = (uint)round(light.ShadowMeta.y) + face;
+    uint columns = max(g_NativeShadowMeta.z, 1u);
+    int2 origin = int2((int)(atlasTile % columns), (int)(atlasTile / columns)) * 512;
+    if (isArea)
+    {
+        uint sampleIdx = (uint)round(light.ShadowMeta.w);
+        origin += int2((int)(sampleIdx & 1u), (int)(sampleIdx >> 1u)) * tileSize;
+    }
+
+    int2 pixel = (int2)(uv * (float)tileSize);
+    float vis = 0.0;
+    [unroll]
+    for (int oy = -1; oy <= 1; oy++)
+    {
+        [unroll]
+        for (int ox = -1; ox <= 1; ox++)
+        {
+            int2 local = clamp(pixel + int2(ox, oy), int2(0, 0), int2(tileSize - 1, tileSize - 1));
+            float storedDepth = LoadBindlessDepth(g_NativeShadowMeta.x, origin + local);
+            vis += (q.z - 0.00002 <= storedDepth) ? 1.0 : 0.0;
+        }
+    }
+    return vis / 9.0;
+}
+
 // M4 Toon Multi-Light Banding + Clamp for extra Native Scene Lights (never corrupting FaceSDF!).
 float3 MdaV2EvaluateAdditionalNativeLights(
     DrawConstantsData mat,
@@ -115,6 +168,7 @@ float3 MdaV2EvaluateAdditionalNativeLights(
     float bands = max(g_LightingFeedback2.y, 1.0);
     float maxContrib = max(g_LightingFeedback2.z, 0.0);
     bool useBanding = bands >= 1.5 && !isStage && !isFaceOrSdf;
+    bool receiveShadows = (mat.MaterialMeta.z & MDA_MAT_RECEIVE_SELF_SHADOW) != 0u;
 
     float3 accum = float3(0.0, 0.0, 0.0);
     uint clampedCount = min(lightCount, 128u);
@@ -187,8 +241,9 @@ float3 MdaV2EvaluateAdditionalNativeLights(
         }
 
         float weight = (autoCharMatch && !explicitMatch) ? stageResponse : 1.0;
+        float shadowVis = MdaV2EvaluateNativeLightShadow(light, kind, worldPos, worldNormal, receiveShadows);
         float3 lightColor = max(light.ColorAndIntensity.rgb, 0.0);
-        float3 contrib = lightColor * (intensity * atten * ndotl * weight);
+        float3 contrib = lightColor * (intensity * atten * ndotl * weight * shadowVis);
         if (all(isfinite(contrib)))
             accum += contrib;
     }

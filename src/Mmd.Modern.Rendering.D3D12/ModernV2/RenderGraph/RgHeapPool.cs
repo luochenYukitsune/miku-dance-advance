@@ -24,6 +24,7 @@ internal sealed class RgHeapPool : IDisposable
         public ulong Alignment;
         public ulong LastFence;
         public long LastFrameId = -1;
+        public long LastGraphId = -1;
         public bool HasBeenUsed;
     }
 
@@ -65,7 +66,9 @@ internal sealed class RgHeapPool : IDisposable
         RgHeapCategory category,
         ulong requiredBytes,
         ulong requiredAlignment,
-        out bool wasReused)
+        long graphId,
+        out bool wasReused,
+        out bool reusedInSameFrame)
     {
         if (requiredBytes == 0UL)
             throw new ArgumentOutOfRangeException(nameof(requiredBytes), "Heap size must be positive.");
@@ -91,7 +94,9 @@ internal sealed class RgHeapPool : IDisposable
             PooledHeap? growCandidate = null;
             foreach (var entry in list)
             {
-                if (entry.LastFrameId == frameId || entry.LastFence > completed)
+                if (entry.LastGraphId == graphId)
+                    continue;
+                if (entry.LastFrameId != frameId && entry.LastFence > completed)
                     continue;
 
                 if (entry.SizeInBytes >= d3dSize && entry.Alignment >= d3dAlignment)
@@ -110,6 +115,7 @@ internal sealed class RgHeapPool : IDisposable
             {
                 selected = exactCandidate;
                 wasReused = selected.HasBeenUsed;
+                reusedInSameFrame = selected.LastFrameId == frameId;
                 HeapReuses++;
             }
             else if (growCandidate is not null)
@@ -126,12 +132,14 @@ internal sealed class RgHeapPool : IDisposable
                 growCandidate.Alignment = d3dAlignment;
                 growCandidate.LastFence = 0UL;
                 growCandidate.LastFrameId = -1;
+                growCandidate.LastGraphId = -1;
                 growCandidate.HasBeenUsed = false;
 
                 runtime.RetireAfterFence(oldHeap, oldFence);
 
                 selected = growCandidate;
                 wasReused = false;
+                reusedInSameFrame = false;
             }
             else
             {
@@ -143,14 +151,17 @@ internal sealed class RgHeapPool : IDisposable
                 selected = new PooledHeap(newHeap, d3dSize, d3dAlignment);
                 list.Add(selected);
                 wasReused = false;
+                reusedInSameFrame = false;
             }
 
             ulong previousFence = selected.LastFence;
             long previousFrameId = selected.LastFrameId;
+            long previousGraphId = selected.LastGraphId;
             bool previousHasBeenUsed = selected.HasBeenUsed;
 
             selected.LastFence = runtime.SubmittedFence + 1UL;
             selected.LastFrameId = frameId;
+            selected.LastGraphId = graphId;
             selected.HasBeenUsed = true;
 
             var captured = selected;
@@ -161,6 +172,7 @@ internal sealed class RgHeapPool : IDisposable
                     if (disposed) return;
                     captured.LastFence = previousFence;
                     captured.LastFrameId = previousFrameId;
+                    captured.LastGraphId = previousGraphId;
                     captured.HasBeenUsed = previousHasBeenUsed;
                 }
             });

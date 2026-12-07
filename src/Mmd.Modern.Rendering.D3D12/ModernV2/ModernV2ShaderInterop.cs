@@ -110,6 +110,7 @@ internal struct ModernV2FrameConstants
     public UInt4 ShadowTexIndices;            // x=pcsmTex, y=csmTex0, z=csmTex1, w=csmTex2
     public UInt4 AuxResourceIndices;          // x=hairDepthTex, y=rayGiTex, z=nativeLightsBuf, w=nativeLightCount
     public UInt4 FrameFeatureFlags;           // x=hasSkyEnv, y=hasRayGi, z=hasHairDepth, w=hasVertexExtras
+    public UInt4 NativeShadowMeta;            // x=nativeShadowAtlasSrv, y=nativeShadowMatricesBufSrv, z=atlasColumns, w=atlasRows
 }
 
 [StructLayout(LayoutKind.Sequential)]
@@ -178,7 +179,7 @@ internal enum ModernV2MaterialFlags : uint
     ExplicitOutlineColor = 1 << 15,
 }
 
-/// <summary>Native additional scene light packed in ByteAddressBuffer (64 bytes per light).</summary>
+/// <summary>Native additional scene light packed in ByteAddressBuffer (80 bytes per light).</summary>
 [StructLayout(LayoutKind.Sequential)]
 internal struct ModernV2NativeLightGpu
 {
@@ -186,6 +187,7 @@ internal struct ModernV2NativeLightGpu
     public Vector4 DirectionAndRange;  // xyz = dir, w = range
     public Vector4 ColorAndIntensity;  // rgb = linear color, w = intensity
     public Vector4 ConeAndFlags;       // x = innerCos, y = outerCos, z = logicalLightBitIndex, w = isAutoStageAndChar
+    public Vector4 ShadowMeta;         // x = firstMatrixIndex (-1 if unshadowed), y = firstAtlasTile, z = worldBias, w = areaSampleIndex
 }
 
 /// <summary>Post-process pass constant buffer bound to b2, space0 for SSAO/ContactShadow/DepthRim/Bloom/ToneMapping.</summary>

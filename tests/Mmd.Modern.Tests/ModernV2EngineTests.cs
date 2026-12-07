@@ -3,6 +3,7 @@ using System.Runtime.InteropServices;
 using Mmd.Modern.Core;
 using Mmd.Modern.Rendering.D3D12;
 using Mmd.Modern.Rendering.D3D12.ModernV2;
+using Mmd.Modern.Rendering.D3D12.ModernV2.RenderGraph;
 using Vortice.Direct3D12;
 using Vortice.DXGI;
 using Xunit;
@@ -257,7 +258,7 @@ public sealed class ModernV2EngineTests
         Assert.Equal(64, Marshal.SizeOf<ModernV2RootConstants>());
         Assert.Equal(0, Marshal.SizeOf<ModernV2FrameConstants>() % 16);
         Assert.Equal(0, Marshal.SizeOf<ModernV2DrawConstants>() % 16);
-        Assert.Equal(64, Marshal.SizeOf<ModernV2NativeLightGpu>());
+        Assert.Equal(80, Marshal.SizeOf<ModernV2NativeLightGpu>());
         Assert.Equal(0, Marshal.SizeOf<ModernV2PostConstants>() % 16);
         Assert.Equal(32, Marshal.SizeOf<ModernV2VertexExtra>());
     }
@@ -2532,6 +2533,223 @@ public sealed class ModernV2EngineGpuTests
             Assert.Contains(rendered.Rgba, static b => b != 0);
             Assert.True(frameRenderer.ModernV2Statistics!.Active);
             Assert.Empty(frameRenderer.LastDebugMessages);
+        }
+    }
+
+    [Fact]
+    public void ModernV2SequentialGraphsAndSsaaReuseTransientHeapsWithoutGrowth()
+    {
+        using var runtime = new D3D12GpuRuntime();
+        using var graph = new ModernV2RenderGraph(runtime);
+
+        var ctx = runtime.Begin();
+        try
+        {
+            const int SeqCount = 8;
+            for (int i = 0; i < SeqCount; i++)
+            {
+                var exported = CreateReadbackTarget(runtime, ctx, 64, 64);
+                graph.BeginGraph();
+                var tmp = graph.CreateTransientTexture(new RgTextureDesc(
+                    $"SeqTmp.{i}", 64, 64, Format.R16G16B16A16_Float, ResourceFlags.AllowRenderTarget));
+                var rgExp = graph.ImportTexture(
+                    exported.Name, exported.Resource, exported.State, ResourceStates.RenderTarget,
+                    64, 64, exported.Format, rtv: exported.Handle);
+                graph.AddPass("FillTmp",
+                    b => b.Write(tmp, RgResourceUsage.RenderTarget),
+                    c => c.Commands.ClearRenderTargetView(c.GetRtv(tmp), new Vortice.Mathematics.Color4(0.15f, 0.25f, 0.35f, 1f)));
+                graph.AddPass("WriteOut",
+                    b =>
+                    {
+                        b.Read(tmp, RgResourceUsage.PixelShaderRead);
+                        b.Write(rgExp, RgResourceUsage.RenderTarget);
+                    },
+                    c => c.Commands.ClearRenderTargetView(c.GetRtv(rgExp), new Vortice.Mathematics.Color4(0.25f, 0.35f, 0.45f, 1f)));
+
+                var stats = graph.Execute(ctx);
+                exported.State = ResourceStates.RenderTarget;
+                if (i > 0)
+                {
+                    Assert.True(stats.AliasingBarrierCount > 0,
+                        $"Sequential graph {i} reusing the same-frame heap must emit aliasing barriers.");
+                }
+            }
+
+            ulong fence = runtime.Submit();
+            runtime.Wait(fence);
+        }
+        finally
+        {
+            runtime.Abort();
+        }
+
+        Assert.NotNull(graph.HeapPool);
+        Assert.True(graph.HeapPool!.LiveHeapCount <= 1,
+            $"Expected sequential graphs in the same frame to reuse 1 pooled heap instead of retaining {graph.HeapPool.LiveHeapCount}.");
+        Assert.True(graph.HeapPool.HeapReuses >= 7,
+            $"Expected >=7 sequential heap reuses within one recording slot, got {graph.HeapPool.HeapReuses}.");
+        AssertZeroDebugErrors(runtime);
+
+        // Exercise 4x spatial supersampling end-to-end in Modern V2 and verify zero debug validation errors.
+        var ssaaScene = CreateAnimeCharacterAndStageTestScene();
+        var ssaaOpts = ssaaScene.Options! with
+        {
+            PipelineMode = RenderPipelineMode.ModernV2,
+            SpatialSamples = 4,
+            Antialiasing = FrameAntialiasing.Off,
+        };
+        var ssaaFrame = new OriginalFrameScene(
+            ssaaScene.Surface, ssaaScene.Outline, ssaaScene.OutlineOptions, ssaaOpts, ssaaScene.Materials, ssaaScene.Lighting);
+        using var frameRenderer = new D3D12FrameRenderer();
+        var rendered = frameRenderer.Render(ssaaFrame, 96, 72);
+        Assert.Contains(rendered.Rgba, static b => b != 0);
+        Assert.True(frameRenderer.ModernV2Statistics!.Active);
+        Assert.Empty(frameRenderer.LastDebugMessages);
+    }
+
+    [Fact]
+    public void ModernV2NativeLightCastShadowsOccludesReceiverBehindBlocker()
+    {
+        const int Width = 128;
+        const int Height = 96;
+        var camera = new SceneCamera(
+            new(0f, 0f, -6f), new(0f, 0f, 0f), Vector3.UnitY,
+            6f, 0.1f, 60f, VerticalFovDegrees: 45f, LeftHanded: true);
+
+        var verts = new List<SceneVertex>();
+        var indices = new List<uint>();
+        void AddQuad(Vector3 center, float halfW, float halfH)
+        {
+            uint baseIdx = (uint)verts.Count;
+            verts.Add(new(center + new Vector3(-halfW, -halfH, 0f), -Vector3.UnitZ, new(0f, 1f)));
+            verts.Add(new(center + new Vector3( halfW, -halfH, 0f), -Vector3.UnitZ, new(1f, 1f)));
+            verts.Add(new(center + new Vector3( halfW,  halfH, 0f), -Vector3.UnitZ, new(1f, 0f)));
+            verts.Add(new(center + new Vector3(-halfW,  halfH, 0f), -Vector3.UnitZ, new(0f, 0f)));
+            indices.AddRange([baseIdx, baseIdx + 2, baseIdx + 1, baseIdx, baseIdx + 3, baseIdx + 2]);
+        }
+
+        // Material 0: Large receiver wall at z = +2f.
+        // Material 1: Narrow blocker wall at z = 0f casting shadow from off-axis light onto receiver x = +2.0f.
+        AddQuad(new(0f, 0f, 2f), 5.0f, 3.5f);
+        AddQuad(new(0f, 0f, 0f), 0.5f, 1.4f);
+
+        var whiteTex = new SceneTexture("white-diffuse", 2, 2,
+        [
+            255, 255, 255, 255, 255, 255, 255, 255,
+            255, 255, 255, 255, 255, 255, 255, 255,
+        ]);
+        var materials = new[]
+        {
+            new SceneMaterial("ReceiverWall", 0, 6, Vector4.One, Vector3.Zero, Vector3.Zero, 8f, DiffuseTexture: 0),
+            new SceneMaterial("BlockerWall", 6, 6, new(0.2f, 0.2f, 0.2f, 1f), Vector3.Zero, Vector3.Zero, 8f, DiffuseTexture: 0),
+        };
+        var snapshot = new SceneSnapshot(
+            verts.ToArray(), indices.ToArray(), materials, [whiteTex],
+            Matrix4x4.Identity, camera, Vector3.Normalize(new(0f, 1f, -1f)));
+
+        var stageId = Guid.NewGuid();
+        var bindings = new[]
+        {
+            new OriginalStyleMaterialBinding(Vector3.One),
+            new OriginalStyleMaterialBinding(Vector3.One),
+        };
+        var darkProfile = new OriginalStyleProfile(Vector3.Zero, Vector3.Zero, Matrix4x4.Identity);
+        var style = new OriginalStyleScene(snapshot, bindings, darkProfile);
+        var matFlags = new[]
+        {
+            new OriginalFrameMaterialFlags(CastSelfShadow: false, ReceiveSelfShadow: true, CastGroundShadow: false)
+            {
+                UseSceneLighting = true,
+                SemanticRole = MaterialSemanticRole.Stage,
+                LightReceiverObjectId = stageId,
+            },
+            new OriginalFrameMaterialFlags(CastSelfShadow: true, ReceiveSelfShadow: false, CastGroundShadow: false)
+            {
+                UseSceneLighting = true,
+                SemanticRole = MaterialSemanticRole.Stage,
+                LightReceiverObjectId = stageId,
+            },
+        };
+        var v2Opts = new ModernV2Options(
+            ModernV2ToneMappingMode.GtUchimura,
+            LightingFeedback: new ModernV2LightingFeedbackOptions(DarkSceneAmbientFloor: 0f));
+        var frameOpts = new OriginalFrameOptions(
+            OriginalAlphaBlendMode.Normal, false, false,
+            PipelineMode: RenderPipelineMode.ModernV2)
+        {
+            ModernV2 = v2Opts,
+        };
+
+        var lightPos = new Vector3(-2.0f, 0f, -3.0f);
+        var spotDir = Vector3.Normalize(Vector3.Zero - lightPos);
+        var spotRot = Quaternion.CreateFromAxisAngle(Vector3.UnitY, MathF.Atan2(-spotDir.X, -spotDir.Z));
+
+        (byte[] Pixels, D3D12FrameRenderer Renderer) RenderWithLight(SceneLightKind kind, bool castShadows)
+        {
+            var light = new NativeSceneLight(
+                Guid.NewGuid(),
+                $"OffAxis{kind}",
+                kind,
+                lightPos,
+                kind == SceneLightKind.Spot ? spotRot : Quaternion.Identity,
+                Vector3.One,
+                Intensity: 8.0f,
+                Range: 25f,
+                InnerConeRadians: 0.6f,
+                OuterConeRadians: 1.0f,
+                CastShadows: castShadows,
+                Receivers: new SceneLightReceivers(SceneLightReceiverMode.StageAndCharacters, [stageId]));
+            var lighting = new SceneLightingSnapshot([light], null, new SceneLightingSettings(EnvironmentStrength: 0f));
+            var frame = new OriginalFrameScene(style, null, null, frameOpts, matFlags, lighting);
+            var renderer = new D3D12FrameRenderer();
+            var output = renderer.Render(frame, Width, Height);
+            Assert.True(renderer.ModernV2Statistics!.Active);
+            Assert.Empty(renderer.LastDebugMessages);
+            return (output.Rgba, renderer);
+        }
+
+        double SampleRegionLuma(byte[] rgba, Vector3 worldPos)
+        {
+            var clip = Vector4.Transform(new Vector4(worldPos, 1f), camera.ViewProjection(Width, Height));
+            var ndc = new Vector2(clip.X / clip.W, clip.Y / clip.W);
+            var uv = new Vector2(0.5f + 0.5f * ndc.X, 0.5f - 0.5f * ndc.Y);
+            int cx = Math.Clamp((int)MathF.Floor(uv.X * Width), 2, Width - 3);
+            int cy = Math.Clamp((int)MathF.Floor(uv.Y * Height), 2, Height - 3);
+            double sum = 0;
+            int count = 0;
+            for (int dy = -1; dy <= 1; dy++)
+            {
+                for (int dx = -1; dx <= 1; dx++)
+                {
+                    int idx = ((cy + dy) * Width + (cx + dx)) * 4;
+                    sum += 0.2126 * rgba[idx] + 0.7152 * rgba[idx + 1] + 0.0722 * rgba[idx + 2];
+                    count++;
+                }
+            }
+            return sum / count;
+        }
+
+        foreach (var kind in new[] { SceneLightKind.Point, SceneLightKind.Spot })
+        {
+            var (unshadowedPixels, rUnshadowed) = RenderWithLight(kind, castShadows: false);
+            var (shadowedPixels, rShadowed) = RenderWithLight(kind, castShadows: true);
+            using (rUnshadowed)
+            using (rShadowed)
+            {
+                var occludedPoint = new Vector3(1.35f, 0f, 2.0f);
+                var litPoint = new Vector3(-1.8f, 0f, 2.0f);
+
+                double occludedOffLuma = SampleRegionLuma(unshadowedPixels, occludedPoint);
+                double occludedOnLuma = SampleRegionLuma(shadowedPixels, occludedPoint);
+                double litOffLuma = SampleRegionLuma(unshadowedPixels, litPoint);
+                double litOnLuma = SampleRegionLuma(shadowedPixels, litPoint);
+
+                Assert.True(occludedOffLuma > 30.0, $"[{kind}] Expected unshadowed receiver pixel to be lit, got luma={occludedOffLuma:F2}.");
+                Assert.True(occludedOnLuma < occludedOffLuma * 0.35,
+                    $"[{kind}] Expected blocker shadow to strongly occlude receiver pixel (shadowed={occludedOnLuma:F2}, unshadowed={occludedOffLuma:F2}).");
+                Assert.True(litOnLuma >= litOffLuma * 0.90,
+                    $"[{kind}] Expected unoccluded receiver pixel to remain lit (shadowedRun={litOnLuma:F2}, unshadowedRun={litOffLuma:F2}).");
+            }
         }
     }
 }

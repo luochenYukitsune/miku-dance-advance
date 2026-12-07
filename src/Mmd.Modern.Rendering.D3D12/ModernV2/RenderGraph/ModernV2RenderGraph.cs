@@ -19,6 +19,7 @@ internal sealed class ModernV2RenderGraph : IDisposable
     private readonly HashSet<RgResourceId> discardScratch = [];
 
     private RgCompileResult? cachedCompileResult;
+    private long graphExecutionCounter;
     private bool graphOpen;
     private bool disposed;
 
@@ -265,6 +266,7 @@ internal sealed class ModernV2RenderGraph : IDisposable
             throw new InvalidOperationException("RenderGraph.Execute requires an open GPU recording.");
 
         var compiled = cachedCompileResult ?? Compile(QueryD3D12AllocationInfo);
+        long graphId = ++graphExecutionCounter;
 
         var device = context.Device;
         var commands = context.Commands;
@@ -276,6 +278,7 @@ internal sealed class ModernV2RenderGraph : IDisposable
         var textureReadOnlyDsvs = new CpuDescriptorHandle?[textures.Count];
         var categoryHeaps = new ID3D12Heap?[3];
         var heapCategoryReused = new bool[3];
+        var heapCategoryReusedInSameFrame = new bool[3];
 
         // 1. Bind imported resources and their externally provided RTV/DSV descriptors.
         for (int i = 0; i < textures.Count; i++)
@@ -302,8 +305,11 @@ internal sealed class ModernV2RenderGraph : IDisposable
                 category,
                 heapPlan.TotalHeapBytes,
                 heapPlan.HeapAlignment,
-                out bool reused);
+                graphId,
+                out bool reused,
+                out bool reusedInSameFrame);
             heapCategoryReused[(int)category] = reused;
+            heapCategoryReusedInSameFrame[(int)category] = reusedInSameFrame;
         }
 
         // 3. Materialize placed resources (owned by the current recording slot so they retire on slot fence/abort).
@@ -518,27 +524,39 @@ internal sealed class ModernV2RenderGraph : IDisposable
             heapCategoryReused);
 
         // Build quick lookup of transient RT/DS resources whose lifetime starts on a reused pooled heap
-        // so cross-frame heap reuse also discards stale compressed RT/DS metadata cleanly.
+        // so cross-frame / cross-graph heap reuse also discards stale compressed RT/DS metadata cleanly,
+        // and same-frame heap reuse emits D3D12 aliasing barriers before any resource access.
         var firstUseOnReusedHeap = new List<RgResourceId>[compiled.ExecutedPasses.Count];
+        var firstUseOnSameFrameReusedHeap = new List<RgResourceId>[compiled.ExecutedPasses.Count];
         foreach (var (resId, placement) in compiled.Placements)
         {
-            if (resId.Kind != RgResourceKind.Texture || !heapCategoryReused[(int)placement.HeapCategory])
+            bool catReused = heapCategoryReused[(int)placement.HeapCategory];
+            bool catSameFrameReused = heapCategoryReusedInSameFrame[(int)placement.HeapCategory];
+            if (!catReused && !catSameFrameReused)
                 continue;
-            var desc = textures[resId.Index].Desc;
-            if ((desc.Flags & (ResourceFlags.AllowRenderTarget | ResourceFlags.AllowDepthStencil)) == 0)
-                continue;
+
             if ((uint)placement.FirstPassIndex < (uint)firstUseOnReusedHeap.Length)
             {
-                (firstUseOnReusedHeap[placement.FirstPassIndex] ??= []).Add(resId);
+                if (catSameFrameReused)
+                    (firstUseOnSameFrameReusedHeap[placement.FirstPassIndex] ??= []).Add(resId);
+
+                if (catReused && resId.Kind == RgResourceKind.Texture)
+                {
+                    var desc = textures[resId.Index].Desc;
+                    if ((desc.Flags & (ResourceFlags.AllowRenderTarget | ResourceFlags.AllowDepthStencil)) != 0)
+                        (firstUseOnReusedHeap[placement.FirstPassIndex] ??= []).Add(resId);
+                }
             }
         }
 
         int discardedAliasedCount = 0;
+        int extraAliasingBarriers = 0;
 
         // 5. Execute passes in compiled topological order with batched Aliasing, Transition, UAV barriers, and DiscardResource.
         foreach (var compiledPass in compiled.ExecutedPasses)
         {
-            if (compiledPass.AliasingBarriers.Count > 0)
+            var sameFrameList = firstUseOnSameFrameReusedHeap[compiledPass.ExecutedIndex];
+            if (compiledPass.AliasingBarriers.Count > 0 || sameFrameList is not null)
             {
                 barrierScratch.Clear();
                 foreach (var ab in compiledPass.AliasingBarriers)
@@ -547,7 +565,31 @@ internal sealed class ModernV2RenderGraph : IDisposable
                         ResolveResource(ab.BeforeResource, textureResources, bufferResources),
                         ResolveResource(ab.AfterResource, textureResources, bufferResources)));
                 }
-                commands.ResourceBarrier(CollectionsMarshal.AsSpan(barrierScratch));
+                if (sameFrameList is not null)
+                {
+                    for (int si = 0; si < sameFrameList.Count; si++)
+                    {
+                        var resId = sameFrameList[si];
+                        bool alreadyHandled = false;
+                        foreach (var ab in compiledPass.AliasingBarriers)
+                        {
+                            if (ab.AfterResource == resId)
+                            {
+                                alreadyHandled = true;
+                                break;
+                            }
+                        }
+                        if (!alreadyHandled)
+                        {
+                            barrierScratch.Add(ResourceBarrier.BarrierAliasing(
+                                null,
+                                ResolveResource(resId, textureResources, bufferResources)));
+                            extraAliasingBarriers++;
+                        }
+                    }
+                }
+                if (barrierScratch.Count > 0)
+                    commands.ResourceBarrier(CollectionsMarshal.AsSpan(barrierScratch));
             }
 
             if (compiledPass.TransitionBarriers.Count > 0 || compiledPass.UavBarriers.Count > 0)
@@ -618,6 +660,8 @@ internal sealed class ModernV2RenderGraph : IDisposable
         }
 
         var stats = compiled.ToStatistics(discardedAliasedCount);
+        if (extraAliasingBarriers > 0)
+            stats = stats with { AliasingBarrierCount = stats.AliasingBarrierCount + extraAliasingBarriers };
         LastStatistics = stats;
         return stats;
     }

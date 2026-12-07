@@ -324,4 +324,56 @@ public sealed class ModernV2NativeLightParityTests
             Assert.Same(kept, ViewOutput.D3D12.D3D12ViewQuality.ResolvePhysicalStage(kept, stageScene, () => throw new InvalidOperationException()));
         }
     }
+
+    [Fact]
+    public void PackContributingNativeLightsBuildsShadowAtlasProjectionsAndTilesWhenCastShadowsEnabled()
+    {
+        var verts = new SceneVertex[]
+        {
+            new(new(-2f, -2f, 2f), -Vector3.UnitZ, Vector2.Zero),
+            new(new( 2f, -2f, 2f), -Vector3.UnitZ, Vector2.UnitX),
+            new(new( 0f,  2f, 2f), -Vector3.UnitZ, Vector2.UnitY),
+        };
+        var cam = new SceneCamera(new(0f, 0f, -5f), Vector3.Zero, Vector3.UnitY, 5f, 0.1f, 30f, VerticalFovDegrees: 45f, LeftHanded: true);
+        var scene = new SceneSnapshot(verts, [0, 1, 2], [new SceneMaterial("Stage", 0, 3, Vector4.One, Vector3.Zero, Vector3.Zero, 4f)],
+            [], Matrix4x4.Identity, cam, -Vector3.UnitZ);
+
+        var lights = new[]
+        {
+            new NativeSceneLight(Guid.NewGuid(), "Unshadowed", SceneLightKind.Point, new(0f, 2f, -2f), Quaternion.Identity, Vector3.One, 1f, 10f, CastShadows: false),
+            new NativeSceneLight(Guid.NewGuid(), "SpotShadow", SceneLightKind.Spot, new(1f, 2f, -3f), Quaternion.Identity, Vector3.One, 2f, 12f, OuterConeRadians: 0.6f, CastShadows: true),
+            new NativeSceneLight(Guid.NewGuid(), "PointShadow", SceneLightKind.Point, new(0f, 1f, -2f), Quaternion.Identity, Vector3.One, 2f, 15f, CastShadows: true),
+            new NativeSceneLight(Guid.NewGuid(), "AreaShadow", SceneLightKind.Area, new(0f, 3f, -2f), Quaternion.Identity, Vector3.One, 2f, 15f, CastShadows: true, AreaSize: new Vector2(1.5f, 1.5f)),
+        };
+
+        var gpuLights = new List<ModernV2NativeLightGpu>();
+        var shadowMatrices = new List<Matrix4x4>();
+        var shadowFaces = new List<ModernV2NativeShadowFace>();
+        ModernV2SceneAnalyzer.PackContributingNativeLights(new SceneLightingSnapshot(lights), scene, gpuLights, shadowMatrices, shadowFaces);
+
+        // 1 unshadowed + 1 spot + 1 point + 4 area samples = 7 GPU entries;
+        // 1 spot face + 6 point faces + 24 area sample faces = 31 shadow matrices/faces.
+        Assert.Equal(7, gpuLights.Count);
+        Assert.Equal(31, shadowMatrices.Count);
+        Assert.Equal(31, shadowFaces.Count);
+
+        Assert.Equal(-1f, gpuLights[0].ShadowMeta.X);
+        Assert.Equal(0f, gpuLights[1].ShadowMeta.X);
+        Assert.Equal(0f, gpuLights[1].ShadowMeta.Y);
+        Assert.Equal(1f, gpuLights[2].ShadowMeta.X);
+        Assert.Equal(1f, gpuLights[2].ShadowMeta.Y);
+
+        for (int s = 0; s < 4; s++)
+        {
+            var areaMeta = gpuLights[3 + s].ShadowMeta;
+            Assert.Equal(7 + s * 6, areaMeta.X);
+            Assert.Equal(7f, areaMeta.Y);
+            Assert.Equal(s, areaMeta.W);
+        }
+
+        // Verify Area quadrants use 256x256 half-tiles whereas Spot/Point use 512x512 tiles.
+        Assert.Equal(NativeLightShadowAtlasLayout.TileSize, shadowFaces[0].Size);
+        Assert.Equal(NativeLightShadowAtlasLayout.TileSize, shadowFaces[1].Size);
+        Assert.Equal(NativeLightShadowAtlasLayout.TileSize / 2, shadowFaces[7].Size);
+    }
 }

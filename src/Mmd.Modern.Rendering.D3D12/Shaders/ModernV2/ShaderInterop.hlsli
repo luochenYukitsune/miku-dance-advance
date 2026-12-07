@@ -116,6 +116,7 @@ cbuffer FrameConstantsCB : register(b1, space0)
     uint4  g_ShadowTexIndices;           // x=pcsmTex, y=csmTex0, z=csmTex1, w=csmTex2
     uint4  g_AuxResourceIndices;         // x=hairDepthTex, y=rayGiTex, z=nativeLightsBuf, w=nativeLightCount
     uint4  g_FrameFeatureFlags;          // x=hasSkyEnv, y=hasRayGi, z=hasHairDepth, w=hasVertexExtras
+    uint4  g_NativeShadowMeta;           // x=nativeShadowAtlasSrv, y=nativeShadowMatricesBufSrv, z=atlasColumns, w=atlasRows
 };
 
 struct DrawConstantsData
@@ -168,6 +169,7 @@ struct NativeLightGpu
     float4 DirectionAndRange;
     float4 ColorAndIntensity;
     float4 ConeAndFlags;
+    float4 ShadowMeta;
 };
 
 // Dynamic sampler heaps (ZERO StaticSamplerDescription)
@@ -237,13 +239,24 @@ float4 SampleBindlessCubeLevel(uint cubeIdx, uint samplerIdx, float3 dir, float 
 
 NativeLightGpu LoadNativeLight(uint bufIdx, uint lightIndex)
 {
-    uint offset = lightIndex * 64u;
+    uint offset = lightIndex * 80u;
     NativeLightGpu l;
     l.PositionAndKind   = asfloat(g_RawBuf[NonUniformResourceIndex(bufIdx)].Load4(offset + 0u));
     l.DirectionAndRange = asfloat(g_RawBuf[NonUniformResourceIndex(bufIdx)].Load4(offset + 16u));
     l.ColorAndIntensity = asfloat(g_RawBuf[NonUniformResourceIndex(bufIdx)].Load4(offset + 32u));
     l.ConeAndFlags      = asfloat(g_RawBuf[NonUniformResourceIndex(bufIdx)].Load4(offset + 48u));
+    l.ShadowMeta        = asfloat(g_RawBuf[NonUniformResourceIndex(bufIdx)].Load4(offset + 64u));
     return l;
+}
+
+float4x4 LoadBindlessMatrix4x4(uint bufIdx, uint matrixIndex)
+{
+    uint offset = matrixIndex * 64u;
+    float4 r0 = asfloat(g_RawBuf[NonUniformResourceIndex(bufIdx)].Load4(offset + 0u));
+    float4 r1 = asfloat(g_RawBuf[NonUniformResourceIndex(bufIdx)].Load4(offset + 16u));
+    float4 r2 = asfloat(g_RawBuf[NonUniformResourceIndex(bufIdx)].Load4(offset + 32u));
+    float4 r3 = asfloat(g_RawBuf[NonUniformResourceIndex(bufIdx)].Load4(offset + 48u));
+    return float4x4(r0, r1, r2, r3);
 }
 
 float4 EncodeSemanticMask(uint role, uint flags, float reactive, float aoWeight)

@@ -86,6 +86,70 @@ internal sealed class ModernV2GeometryPasses(ModernV2ShaderLibrary shaders, Mode
         return draws;
     }
 
+    internal int RecordNativeLightShadowAtlasPass(
+        D3D12RecordingContext context,
+        OriginalFrameScene frame,
+        ModernV2PreparedScene prepared,
+        ID3D12Resource vertexBuffer,
+        ID3D12Resource indexBuffer,
+        CpuDescriptorHandle dsvHandle,
+        ulong frameCbvAddress,
+        ModernV2Options options,
+        Matrix4x4 prevWorld)
+    {
+        if (prepared.NativeShadowFaces.Count == 0 || prepared.NativeShadowCasters.Count == 0)
+            return 0;
+
+        var commands = context.Commands;
+        var scene = frame.Surface.Snapshot;
+
+        bindless.BindGraphics(commands, frameCbvAddress);
+        commands.SetGraphicsRoot32BitConstant(ModernV2Bindless.RootParamConstants, 5u, 0);
+        commands.OMSetRenderTargets(Array.Empty<CpuDescriptorHandle>(), dsvHandle);
+        commands.IASetPrimitiveTopology(PrimitiveTopology.TriangleList);
+        commands.IASetVertexBuffers(0, new VertexBufferView(vertexBuffer.GPUVirtualAddress, checked(scene.VertexCount * 32), 32));
+        commands.IASetIndexBuffer(new IndexBufferView(indexBuffer.GPUVirtualAddress, checked(scene.Indices.Length * 4), Format.R32_UInt));
+
+        bool fcc = scene.World.GetDeterminant() >= 0f;
+        var psoSingle = GetShadowPso(doubleSided: false, fcc, applyBias: false);
+        var psoDouble = GetShadowPso(doubleSided: true, fcc, applyBias: false);
+        ID3D12PipelineState? activePso = null;
+
+        var casterCbvs = new ulong[prepared.NativeShadowCasters.Count];
+        for (int k = 0; k < prepared.NativeShadowCasters.Count; k++)
+        {
+            var rm = prepared.Materials[prepared.NativeShadowCasters[k]];
+            var drawCb = BuildDrawConstants(frame, rm, options, prevWorld);
+            casterCbvs[k] = context.UploadConstants(drawCb);
+        }
+
+        int draws = 0;
+        for (int f = 0; f < prepared.NativeShadowFaces.Count; f++)
+        {
+            var face = prepared.NativeShadowFaces[f];
+            commands.RSSetViewport(face.X, face.Y, face.Size, face.Size, 0, 1);
+            commands.RSSetScissorRect(new RawRect(face.X, face.Y, face.X + face.Size, face.Y + face.Size));
+            commands.SetGraphicsRoot32BitConstant(ModernV2Bindless.RootParamConstants, (uint)face.MatrixIndex, 1);
+
+            for (int k = 0; k < prepared.NativeShadowCasters.Count; k++)
+            {
+                var rm = prepared.Materials[prepared.NativeShadowCasters[k]];
+                var pso = rm.IsShadowDoubleSided ? psoDouble : psoSingle;
+                if (!ReferenceEquals(activePso, pso))
+                {
+                    commands.SetPipelineState(pso);
+                    activePso = pso;
+                }
+                commands.SetGraphicsRootConstantBufferView(ModernV2Bindless.RootParamPassCbv, casterCbvs[k]);
+                commands.DrawIndexedInstanced(rm.Material.IndexCount, 1, rm.Material.StartIndex, 0, 0);
+                draws++;
+            }
+        }
+
+        commands.UnsetRenderTargets();
+        return draws;
+    }
+
     internal int RecordOpaqueBasePass(
         D3D12RecordingContext context,
         OriginalFrameScene frame,

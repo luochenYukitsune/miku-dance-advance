@@ -36,6 +36,8 @@ float4x4 SelectProjection(uint mode)
     if (mode == 1u) return g_CsmLightViewProj0;
     if (mode == 2u) return g_CsmLightViewProj1;
     if (mode == 3u) return g_CsmLightViewProj2;
+    if (mode == 5u && g_NativeShadowMeta.y != MDA_INVALID_RESOURCE)
+        return LoadBindlessMatrix4x4(g_NativeShadowMeta.y, g_RootU0.y);
     return g_ViewProjection;
 }
 
