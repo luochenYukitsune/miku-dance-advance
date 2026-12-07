@@ -626,36 +626,90 @@ public sealed class DxcShaderCompiler
         string OutputHash, string EntryPoint, string Profile, string? Diagnostics);
 
     public static string ResolveCompilerPath(string? compilerPath = null)
+        => ResolveCompilerPath(
+            compilerPath ?? Environment.GetEnvironmentVariable("MMD_DXC_PATH"),
+            Environment.GetEnvironmentVariable("ModernCacheRoot"),
+            D3D12RuntimePaths.FindWorkspaceRoot(),
+            Environment.GetEnvironmentVariable("PATH"),
+            AppContext.BaseDirectory);
+
+    internal static string ResolveCompilerPath(
+        string? compilerPath,
+        string? modernCacheRoot,
+        string? workspaceRoot,
+        string? pathEnv,
+        string? appBaseDirectory)
     {
-        string? explicitPath = compilerPath ?? Environment.GetEnvironmentVariable("MMD_DXC_PATH");
-        if (!string.IsNullOrWhiteSpace(explicitPath))
+        if (!string.IsNullOrWhiteSpace(compilerPath))
         {
-            string resolved = Path.GetFullPath(explicitPath);
+            string resolved = Path.GetFullPath(compilerPath);
             if (!File.Exists(resolved))
                 throw new FileNotFoundException("DXC was explicitly configured but its executable is missing. Run scripts/setup-dxc.ps1 or set MMD_DXC_PATH.", resolved);
             return resolved;
         }
 
-        string bundled=Path.Combine(AppContext.BaseDirectory,"tools","dxc","dxc.exe");
-        if(File.Exists(bundled))return Path.GetFullPath(bundled);
-        string? workspace = D3D12RuntimePaths.FindWorkspaceRoot();
-        if (workspace is not null)
+        if (!string.IsNullOrWhiteSpace(appBaseDirectory))
         {
+            string bundled = Path.Combine(appBaseDirectory, "tools", "dxc", "dxc.exe");
+            if (File.Exists(bundled)) return Path.GetFullPath(bundled);
+        }
+
+        if (!string.IsNullOrWhiteSpace(modernCacheRoot))
+        {
+            string cacheRoot = Path.GetFullPath(modernCacheRoot);
+            if (FindReleaseDxc(Path.Combine(cacheRoot, "dxc", "tools", "dxc")) is { } releaseDxc)
+                return releaseDxc;
             foreach (string candidate in new[]
             {
-                Path.Combine(workspace, ".dev-cache", "modern-dotnet", "dxc", "bin", "x64", "dxc.exe"),
-                Path.Combine(workspace, ".dev-cache", "ray-shader-toolchain-20261018", "tools", "dxc", "v1.8.2505.1", "bin", "x64", "dxc.exe"),
+                Path.Combine(cacheRoot, "dxc", "bin", "x64", "dxc.exe"),
+                Path.Combine(cacheRoot, "native", "dxc", "dxc.exe"),
             })
                 if (File.Exists(candidate)) return Path.GetFullPath(candidate);
         }
 
-        foreach (string directory in (Environment.GetEnvironmentVariable("PATH") ?? "").Split(Path.PathSeparator))
+        if (!string.IsNullOrWhiteSpace(workspaceRoot))
+        {
+            string devCache = Path.Combine(Path.GetFullPath(workspaceRoot), ".dev-cache");
+            if (FindReleaseDxc(Path.Combine(devCache, "dxc", "tools", "dxc")) is { } releaseDxc)
+                return releaseDxc;
+            foreach (string candidate in new[]
+            {
+                Path.Combine(devCache, "dxc", "bin", "x64", "dxc.exe"),
+                Path.Combine(devCache, "modern-dotnet", "dxc", "bin", "x64", "dxc.exe"),
+                Path.Combine(devCache, "ray-shader-toolchain-20261018", "tools", "dxc", "v1.8.2505.1", "bin", "x64", "dxc.exe"),
+            })
+                if (File.Exists(candidate)) return Path.GetFullPath(candidate);
+        }
+
+        foreach (string directory in (pathEnv ?? "").Split(Path.PathSeparator))
         {
             if (string.IsNullOrWhiteSpace(directory)) continue;
             string candidate = Path.Combine(directory.Trim('"'), OperatingSystem.IsWindows() ? "dxc.exe" : "dxc");
             if (File.Exists(candidate)) return Path.GetFullPath(candidate);
         }
         throw new FileNotFoundException("DXC is unavailable. Run scripts/setup-dxc.ps1 or set MMD_DXC_PATH; optional SM6 features cannot initialize.");
+    }
+
+    private static string? FindReleaseDxc(string releasesRoot)
+    {
+        if (!Directory.Exists(releasesRoot)) return null;
+        foreach (string releaseDir in Directory.EnumerateDirectories(releasesRoot)
+            .OrderByDescending(static dir => ParseReleaseSortKey(Path.GetFileName(dir)))
+            .ThenByDescending(static dir => Path.GetFileName(dir), StringComparer.OrdinalIgnoreCase))
+        {
+            string candidate = Path.Combine(releaseDir, "bin", "x64", "dxc.exe");
+            if (File.Exists(candidate)) return Path.GetFullPath(candidate);
+        }
+        return null;
+    }
+
+    private static (bool Parsed, Version Version, bool IsStable) ParseReleaseSortKey(string releaseName)
+    {
+        string trimmed = releaseName.TrimStart('v', 'V');
+        int dash = trimmed.IndexOf('-');
+        string numericPart = dash >= 0 ? trimmed[..dash] : trimmed;
+        bool parsedOk = Version.TryParse(numericPart, out Version? parsed);
+        return (parsedOk, parsed ?? new Version(0, 0), dash < 0);
     }
 
     private static (int ExitCode, string Diagnostics) RunProcess(string compilerPath, string cacheDirectory,

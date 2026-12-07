@@ -22,14 +22,33 @@ internal static class D3D12RuntimePaths
         => Path.Combine(ResolveDxcCacheDirectory(cacheDirectory, environmentCacheDirectory, workspaceRoot, localApplicationData), "Pso");
 
     internal static string? FindWorkspaceRoot()
+        => FindWorkspaceRoot([Environment.CurrentDirectory, AppContext.BaseDirectory]);
+
+    internal static string? FindWorkspaceRoot(IEnumerable<string> startDirectories)
     {
-        foreach (string start in new[] { Environment.CurrentDirectory, AppContext.BaseDirectory })
+        foreach (string start in startDirectories)
         {
+            if (string.IsNullOrWhiteSpace(start)) continue;
             for (DirectoryInfo? directory = new(start); directory is not null; directory = directory.Parent)
-                if (File.Exists(Path.Combine(directory.FullName, "MMD932_modern", "AGENTS.md"))
-                    || (File.Exists(Path.Combine(directory.FullName, "mda", "AGENTS.md"))
-                        && Directory.Exists(Path.Combine(directory.FullName, ".dev-cache"))))
+            {
+                if (File.Exists(Path.Combine(directory.FullName, "MMD932_modern", "AGENTS.md")))
                     return directory.FullName;
+
+                bool hasDevCache = Directory.Exists(Path.Combine(directory.FullName, ".dev-cache"));
+                if (hasDevCache && (File.Exists(Path.Combine(directory.FullName, "mda", "AGENTS.md"))
+                    || (File.Exists(Path.Combine(directory.FullName, "AGENTS.md"))
+                        && (Directory.Exists(Path.Combine(directory.FullName, "wt-main"))
+                            || File.Exists(Path.Combine(directory.FullName, "tools", "env.ps1"))
+                            || Directory.Exists(Path.Combine(directory.FullName, "src", "Mmd.Modern.Rendering.D3D12"))))))
+                    return directory.FullName;
+
+                if (!hasDevCache
+                    && directory.Parent is { } parent
+                    && Directory.Exists(Path.Combine(parent.FullName, ".dev-cache"))
+                    && (Directory.Exists(Path.Combine(directory.FullName, "src", "Mmd.Modern.Rendering.D3D12"))
+                        || File.Exists(Path.Combine(directory.FullName, "AGENTS.md"))))
+                    return parent.FullName;
+            }
         }
         return null;
     }

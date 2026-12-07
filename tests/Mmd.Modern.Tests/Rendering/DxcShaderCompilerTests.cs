@@ -126,6 +126,100 @@ public sealed class DxcShaderCompilerTests : IDisposable
         Assert.Equal(0, compiler.CompileInvocationCount);
     }
 
+    [Fact]
+    public void ResolveCompilerPathDiscoversSetupDxcUnderModernCacheRootBeforePath()
+    {
+        string root = CreateCacheDirectory();
+        string modernCacheRoot = Path.Combine(root, "cache");
+        string olderDxc = TouchDummyFile(Path.Combine(modernCacheRoot, "dxc", "tools", "dxc", "v1.8.2505.1", "bin", "x64", "dxc.exe"));
+        string newerDxc = TouchDummyFile(Path.Combine(modernCacheRoot, "dxc", "tools", "dxc", "v1.10.0.1", "bin", "x64", "dxc.exe"));
+        string pathDir = Path.Combine(root, "path");
+        TouchDummyFile(Path.Combine(pathDir, OperatingSystem.IsWindows() ? "dxc.exe" : "dxc"));
+
+        string resolved = DxcShaderCompiler.ResolveCompilerPath(
+            compilerPath: null,
+            modernCacheRoot: modernCacheRoot,
+            workspaceRoot: null,
+            pathEnv: pathDir,
+            appBaseDirectory: Path.Combine(root, "missing-app"));
+
+        Assert.Equal(Path.GetFullPath(newerDxc), resolved);
+        Assert.NotEqual(Path.GetFullPath(olderDxc), resolved);
+    }
+
+    [Fact]
+    public void ResolveCompilerPathDiscoversSetupDxcUnderWorkspaceDevCacheBeforePath()
+    {
+        string root = CreateCacheDirectory();
+        string workspaceRoot = Path.Combine(root, "workspace");
+        string expectedDxc = TouchDummyFile(Path.Combine(workspaceRoot, ".dev-cache", "dxc", "tools", "dxc", "v1.8.2505.1", "bin", "x64", "dxc.exe"));
+        string pathDir = Path.Combine(root, "path");
+        TouchDummyFile(Path.Combine(pathDir, OperatingSystem.IsWindows() ? "dxc.exe" : "dxc"));
+
+        string resolved = DxcShaderCompiler.ResolveCompilerPath(
+            compilerPath: null,
+            modernCacheRoot: null,
+            workspaceRoot: workspaceRoot,
+            pathEnv: pathDir,
+            appBaseDirectory: Path.Combine(root, "missing-app"));
+
+        Assert.Equal(Path.GetFullPath(expectedDxc), resolved);
+    }
+
+    [Fact]
+    public void ResolveCompilerPathExplicitPriorityAndMissingFailure()
+    {
+        string root = CreateCacheDirectory();
+        string modernCacheRoot = Path.Combine(root, "cache");
+        TouchDummyFile(Path.Combine(modernCacheRoot, "dxc", "tools", "dxc", "v1.8.2505.1", "bin", "x64", "dxc.exe"));
+        string explicitDxc = TouchDummyFile(Path.Combine(root, "explicit", "dxc.exe"));
+
+        string resolved = DxcShaderCompiler.ResolveCompilerPath(
+            compilerPath: explicitDxc,
+            modernCacheRoot: modernCacheRoot,
+            workspaceRoot: null,
+            pathEnv: null,
+            appBaseDirectory: null);
+        Assert.Equal(Path.GetFullPath(explicitDxc), resolved);
+
+        string missingExplicit = Path.Combine(root, "explicit", "missing-dxc.exe");
+        var error = Assert.Throws<FileNotFoundException>(() => DxcShaderCompiler.ResolveCompilerPath(
+            compilerPath: missingExplicit,
+            modernCacheRoot: modernCacheRoot,
+            workspaceRoot: null,
+            pathEnv: null,
+            appBaseDirectory: null));
+        Assert.Equal(Path.GetFullPath(missingExplicit), error.FileName);
+    }
+
+    [Fact]
+    public void FindWorkspaceRootSupportsSingleRepoAndWorktreeParentDevCacheLayouts()
+    {
+        string root = CreateCacheDirectory();
+
+        string singleRepo = Path.Combine(root, "single-repo");
+        Directory.CreateDirectory(Path.Combine(singleRepo, ".dev-cache"));
+        Directory.CreateDirectory(Path.Combine(singleRepo, "src", "Mmd.Modern.Rendering.D3D12"));
+        TouchDummyFile(Path.Combine(singleRepo, "AGENTS.md"));
+        string singleRepoNested = Path.Combine(singleRepo, "tests", "Mmd.Modern.Tests", "bin");
+        Directory.CreateDirectory(singleRepoNested);
+        Assert.Equal(singleRepo, D3D12RuntimePaths.FindWorkspaceRoot([singleRepoNested]));
+
+        string multiWorktree = Path.Combine(root, "multi-worktree");
+        Directory.CreateDirectory(Path.Combine(multiWorktree, ".dev-cache"));
+        string worktreeNested = Path.Combine(multiWorktree, "wt-task", "tests", "Mmd.Modern.Tests", "bin");
+        Directory.CreateDirectory(Path.Combine(multiWorktree, "wt-task", "src", "Mmd.Modern.Rendering.D3D12"));
+        Directory.CreateDirectory(worktreeNested);
+        Assert.Equal(multiWorktree, D3D12RuntimePaths.FindWorkspaceRoot([worktreeNested]));
+    }
+
+    private static string TouchDummyFile(string path)
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        File.WriteAllBytes(path, []);
+        return path;
+    }
+
     private DxcShaderCompiler CreateCompiler() => new(
         DxcShaderCompiler.ResolveCompilerPath(), CreateCacheDirectory());
 
