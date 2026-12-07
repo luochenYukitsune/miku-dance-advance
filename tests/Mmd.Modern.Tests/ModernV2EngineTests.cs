@@ -3270,4 +3270,192 @@ public sealed class ModernV2EngineGpuTests
         Assert.True(rampMorphed.R >= rampMorphed.B + 25 && rampMorphed.R >= rampBase.R + 15,
             $"Expected toon morph on PMX toon ramp texture to boost red shadow tint, baseline={rampBase}, morphed={rampMorphed}.");
     }
+
+    [Fact]
+    [Trait("Category", "Gpu")]
+    public void ModernV2DeferredOutlineWeightsUseStaticViewWithoutMaterializingCpuDeformation()
+    {
+        var verts = new List<SceneVertex>();
+        var indices = new List<uint>();
+        void AddCubeFace(Vector3 normal, Vector3 upHint)
+        {
+            uint baseIdx = (uint)verts.Count;
+            Vector3 right = Vector3.Normalize(Vector3.Cross(upHint, normal));
+            Vector3 up = Vector3.Normalize(Vector3.Cross(normal, right));
+            verts.Add(new(normal - right - up, normal, new(0, 1)));
+            verts.Add(new(normal + right - up, normal, new(1, 1)));
+            verts.Add(new(normal + right + up, normal, new(1, 0)));
+            verts.Add(new(normal - right + up, normal, new(0, 0)));
+            indices.AddRange([baseIdx, baseIdx + 2, baseIdx + 1, baseIdx, baseIdx + 3, baseIdx + 2]);
+        }
+
+        AddCubeFace(-Vector3.UnitZ, Vector3.UnitY);
+        AddCubeFace( Vector3.UnitZ, Vector3.UnitY);
+        AddCubeFace( Vector3.UnitX, Vector3.UnitY);
+        AddCubeFace(-Vector3.UnitX, Vector3.UnitY);
+        AddCubeFace( Vector3.UnitY, Vector3.UnitZ);
+        AddCubeFace(-Vector3.UnitY, -Vector3.UnitZ);
+
+        var vertsArr = verts.ToArray();
+        var indicesArr = indices.ToArray();
+        var tex = new SceneTexture("white-def", 2, 2, Enumerable.Repeat((byte)255, 16).ToArray());
+        var mat = new SceneMaterial("BodyCoat", 0, indicesArr.Length, Vector4.One, Vector3.Zero, Vector3.Zero, 8f, DiffuseTexture: 0);
+        var camera = new SceneCamera(new(0f, 0f, -18f), Vector3.Zero, Vector3.UnitY, 18f, 0.1f, 80f, VerticalFovDegrees: 25f, LeftHanded: true);
+        var restSnap = new SceneSnapshot(vertsArr, indicesArr, [mat], [tex], Matrix4x4.Identity, camera, Vector3.Normalize(new(0.2f, 0.3f, -1f)));
+        var baseOutline = new OriginalOutlineData(
+            vertsArr.Select(v => new OriginalOutlineVertex(v.Position, v.Normal, OriginalOutlineVertexMode.Expand, 1f, 0)).ToArray(),
+            [new OriginalOutlineMaterial(1.0f, new(0.02f, 0.02f, 0.08f, 1f), DrawEnabled: true)]);
+        var outlineOpts = new OriginalOutlineOptions(new(0f, 0f, 0f, 1f), Matrix4x4.Identity, camera.Eye, 25f, 1.0f, Eligible: true);
+        var skinModel = new SceneSkinningModel(
+            vertsArr,
+            Enumerable.Repeat(new SceneSkinBinding(SceneSkinKind.Bdef1, 0, -1, -1, -1, Vector4.UnitX), vertsArr.Length).ToArray(),
+            [],
+            boneCount: 1);
+        var withDeferredSurface = typeof(OriginalOutlineData).GetMethod(
+            "WithDeferredSurface",
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
+
+        var bindings = new[] { new OriginalStyleMaterialBinding(new(0.95f, 0.95f, 0.95f)) };
+        var flags = new[] { new OriginalFrameMaterialFlags(false, false, false) { SemanticRole = MaterialSemanticRole.Cloth, OutlineWidthScale = 1f } };
+        var frameOpts = new OriginalFrameOptions(
+            OriginalAlphaBlendMode.Normal, true, false,
+            BackgroundColor: new(0.96f, 0.96f, 0.96f, 1f),
+            PipelineMode: RenderPipelineMode.ModernV2)
+        {
+            ModernV2 = new ModernV2Options(
+                ModernV2ToneMappingMode.GtUchimura,
+                Features: new ModernV2FeatureOptions(EnableSmoothNormalOutline: true, EnableEyeOverHairStencil: false)),
+        };
+
+        using var renderer = new D3D12FrameRenderer();
+        for (int f = 0; f < 2; f++)
+        {
+            var deformation = new SceneDeformation(
+                skinModel,
+                [Matrix4x4.CreateTranslation(f * 0.25f, 0f, 0f)],
+                [],
+                [],
+                [],
+                null,
+                static () => throw new InvalidOperationException("Must not materialize CPU reference."));
+            var deferredSnap = restSnap.WithDeferredDeformation(deformation);
+            var deferredOutline = (OriginalOutlineData)withDeferredSurface.Invoke(baseOutline, [deferredSnap])!;
+            var frame = new OriginalFrameScene(new OriginalStyleScene(deferredSnap, bindings), deferredOutline, outlineOpts, frameOpts, flags);
+
+            var rendered = renderer.Render(frame, 160, 160);
+            Assert.True(renderer.ModernV2Statistics!.Active);
+            Assert.Empty(renderer.LastDebugMessages);
+            Assert.False(deformation.IsMaterialized);
+            Assert.Contains(rendered.Rgba, static b => b < 110);
+        }
+    }
+
+    [Fact]
+    [Trait("Category", "Gpu")]
+    public void ModernV2OutlinePreservesAuthoredColorAlphaAndFadesOutAtZero()
+    {
+        var verts = new List<SceneVertex>();
+        var indices = new List<uint>();
+        void AddCubeFace(Vector3 normal, Vector3 upHint)
+        {
+            uint baseIdx = (uint)verts.Count;
+            Vector3 right = Vector3.Normalize(Vector3.Cross(upHint, normal));
+            Vector3 up = Vector3.Normalize(Vector3.Cross(normal, right));
+            verts.Add(new(normal - right - up, normal, new(0, 1)));
+            verts.Add(new(normal + right - up, normal, new(1, 1)));
+            verts.Add(new(normal + right + up, normal, new(1, 0)));
+            verts.Add(new(normal - right + up, normal, new(0, 0)));
+            indices.AddRange([baseIdx, baseIdx + 2, baseIdx + 1, baseIdx, baseIdx + 3, baseIdx + 2]);
+        }
+
+        AddCubeFace(-Vector3.UnitZ, Vector3.UnitY);
+        AddCubeFace( Vector3.UnitZ, Vector3.UnitY);
+        AddCubeFace( Vector3.UnitX, Vector3.UnitY);
+        AddCubeFace(-Vector3.UnitX, Vector3.UnitY);
+        AddCubeFace( Vector3.UnitY, Vector3.UnitZ);
+        AddCubeFace(-Vector3.UnitY, -Vector3.UnitZ);
+
+        var vertsArr = verts.ToArray();
+        var indicesArr = indices.ToArray();
+        var tex = new SceneTexture("white-alpha", 2, 2, Enumerable.Repeat((byte)255, 16).ToArray());
+        var mat = new SceneMaterial("BodyCoat", 0, indicesArr.Length, Vector4.One, Vector3.Zero, Vector3.Zero, 8f, DiffuseTexture: 0);
+        var camera = new SceneCamera(new(0f, 0f, -18f), Vector3.Zero, Vector3.UnitY, 18f, 0.1f, 80f, VerticalFovDegrees: 25f, LeftHanded: true);
+        var snap = new SceneSnapshot(vertsArr, indicesArr, [mat], [tex], Matrix4x4.Identity, camera, Vector3.Normalize(new(0.2f, 0.3f, -1f)))
+            .WithSmoothNormals(SmoothNormalBaker.Bake(vertsArr, indicesArr));
+        var bindings = new[] { new OriginalStyleMaterialBinding(new(0.95f, 0.95f, 0.95f)) };
+        var oVerts = vertsArr.Select(v => new OriginalOutlineVertex(v.Position, v.Normal, OriginalOutlineVertexMode.Expand, 1f, 0)).ToArray();
+        var outlineOpts = new OriginalOutlineOptions(new(0f, 0f, 0f, 1f), Matrix4x4.Identity, camera.Eye, 25f, 1.0f, Eligible: true);
+        var v2Opts = new ModernV2Options(
+            ModernV2ToneMappingMode.GtUchimura,
+            LightingFeedback: new ModernV2LightingFeedbackOptions(RimStrength: 0f));
+        var frameOpts = new OriginalFrameOptions(
+            OriginalAlphaBlendMode.Normal, true, false,
+            BackgroundColor: new(0.96f, 0.96f, 0.96f, 1f),
+            PipelineMode: RenderPipelineMode.ModernV2)
+        {
+            ModernV2 = v2Opts,
+        };
+
+        OriginalFrameScene BuildFrame(float matAlpha, CharacterOutlineStyle? styleOverride)
+        {
+            var oMats = new[] { new OriginalOutlineMaterial(1.0f, new(0.02f, 0.02f, 0.08f, matAlpha), DrawEnabled: true) };
+            var flags = new[]
+            {
+                new OriginalFrameMaterialFlags(false, false, false)
+                {
+                    SemanticRole = MaterialSemanticRole.Cloth,
+                    OutlineWidthScale = 1f,
+                    CharacterOutlineStyle = styleOverride,
+                },
+            };
+            return new OriginalFrameScene(new OriginalStyleScene(snap, bindings), new OriginalOutlineData(oVerts, oMats), outlineOpts, frameOpts, flags);
+        }
+
+        static List<int> CollectDarkOutlineIndices(byte[] rgba)
+        {
+            var list = new List<int>();
+            for (int i = 0; i < rgba.Length; i += 4)
+            {
+                if (rgba[i] < 110 && rgba[i + 1] < 110 && rgba[i + 2] < 110)
+                    list.Add(i);
+            }
+            return list;
+        }
+
+        static double AvgLumaAt(byte[] rgba, List<int> offsets)
+        {
+            double sum = 0;
+            foreach (int i in offsets)
+                sum += 0.2126 * rgba[i] + 0.7152 * rgba[i + 1] + 0.0722 * rgba[i + 2];
+            return sum / offsets.Count;
+        }
+
+        using var runtime = new D3D12GpuRuntime();
+        using var cache = new D3D12GpuCache(runtime);
+        using var v2 = new ModernV2Renderer(runtime, cache);
+
+        var opaqueMat = RenderOnce(runtime, cache, v2, BuildFrame(1.0f, null), 256, 256, v2Opts);
+        var zeroMat = RenderOnce(runtime, cache, v2, BuildFrame(0.0f, null), 256, 256, v2Opts);
+        var zeroStyle = RenderOnce(runtime, cache, v2,
+            BuildFrame(1.0f, new CharacterOutlineStyle(0.18f, new Vector4(0.02f, 0.02f, 0.08f, 0.0f), true)),
+            256, 256, v2Opts);
+        var partialStyle = RenderOnce(runtime, cache, v2,
+            BuildFrame(1.0f, new CharacterOutlineStyle(0.18f, new Vector4(0.02f, 0.02f, 0.08f, 0.35f), true)),
+            256, 256, v2Opts);
+
+        var opaqueIndices = CollectDarkOutlineIndices(opaqueMat.Pixels);
+        var zeroMatIndices = CollectDarkOutlineIndices(zeroMat.Pixels);
+        var zeroStyleIndices = CollectDarkOutlineIndices(zeroStyle.Pixels);
+
+        Assert.True(opaqueIndices.Count >= 60, $"Expected opaque outline pixels >= 60, got {opaqueIndices.Count}.");
+        Assert.True(zeroMatIndices.Count <= 4, $"Expected OriginalOutlineMaterial alpha=0 outline pixels <= 4, got {zeroMatIndices.Count}.");
+        Assert.True(zeroStyleIndices.Count <= 4, $"Expected CharacterOutlineStyle alpha=0 outline pixels <= 4, got {zeroStyleIndices.Count}.");
+
+        double opaqueLuma = AvgLumaAt(opaqueMat.Pixels, opaqueIndices);
+        double zeroLuma = AvgLumaAt(zeroStyle.Pixels, opaqueIndices);
+        double partialLuma = AvgLumaAt(partialStyle.Pixels, opaqueIndices);
+        Assert.True(partialLuma >= opaqueLuma + 20.0 && partialLuma <= zeroLuma - 15.0,
+            $"Expected alpha=0.35 outline border luma strictly between opaque and transparent (opaque={opaqueLuma:F1}, partial={partialLuma:F1}, zero={zeroLuma:F1}).");
+        AssertZeroDebugErrors(runtime);
+    }
 }

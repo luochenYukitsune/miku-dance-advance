@@ -449,19 +449,24 @@ internal sealed class ModernV2GeometryPasses(ModernV2ShaderLibrary shaders, Mode
         Vector3 toonShadowLinear = ModernV2SceneAnalyzer.SrgbToLinear(toonShadowBase);
 
         Vector3 outlineColorLinear = new(0.04f, 0.03f, 0.035f);
+        float outlineAlpha = 1.0f;
         float rawWidth = 1.0f;
         bool hasOutlineWidth = false;
         if (frame.Outline is { Materials: { } outlineMats } && rm.Index < outlineMats.Count)
         {
             var om = outlineMats[rm.Index];
             outlineColorLinear = ModernV2SceneAnalyzer.SrgbToLinear(new Vector3(om.Color.X, om.Color.Y, om.Color.Z));
+            outlineAlpha = float.IsFinite(om.Color.W) ? Math.Clamp(om.Color.W, 0f, 1f) : 1f;
             rawWidth = float.IsFinite(om.Width) && om.Width > 0f ? om.Width * 1.45f : 0f;
             hasOutlineWidth = true;
         }
         if (rm.Flags.CharacterOutlineStyle is { } style)
         {
             if (style.Color is { } styleCol)
+            {
                 outlineColorLinear = ModernV2SceneAnalyzer.SrgbToLinear(new Vector3(styleCol.X, styleCol.Y, styleCol.Z));
+                outlineAlpha = float.IsFinite(styleCol.W) ? Math.Clamp(styleCol.W, 0f, 1f) : 1f;
+            }
             rawWidth = float.IsFinite(style.Width) && style.Width > 0f ? (style.Width / 0.18f) * 1.35f : 0f;
             hasOutlineWidth = true;
         }
@@ -509,6 +514,7 @@ internal sealed class ModernV2GeometryPasses(ModernV2ShaderLibrary shaders, Mode
             ToonShadowColorAndSharp = new Vector4(toonShadowLinear, rm.IsCharacter ? 10.0f : 3.0f),
             RimColorAndWeight = new Vector4(1f, 0.96f, 0.92f, rimWeight),
             OutlineColorAndWidth = new Vector4(outlineColorLinear, outlineWidth),
+            OutlineParams = new Vector4(outlineAlpha, 0f, 0f, 0f),
             FaceBasisForward = new Vector4(rm.FaceForwardWorld, sphereNormalBlend),
             FaceBasisRight = new Vector4(rm.FaceRightWorld, (rm.MaterialFlags & ModernV2MaterialFlags.HasFaceSdfTex) != 0 ? 1f : 0f),
             FaceCenterWorld = new Vector4(rm.FaceCenterWorld, hairReceiveWeight),

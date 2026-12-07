@@ -134,6 +134,7 @@ struct DrawConstantsData
     float4 ToonShadowColorAndSharp;
     float4 RimColorAndWeight;
     float4 OutlineColorAndWidth;
+    float4 OutlineParams;             // x = outlineAlpha [0..1], y/z/w = 0
 
     float4 FaceBasisForward;
     float4 FaceBasisRight;

@@ -163,7 +163,9 @@ OutlineMRT PSOutline(VSOut input)
 #endif
 
     OutlineMRT o;
-    float outAlpha = saturate(alpha);
+    float outlineAlpha = saturate(g_Draw.OutlineParams.x);
+    float outAlpha = saturate(alpha * outlineAlpha);
+    clip(outAlpha - 0.004);
     o.ColorHdr = float4(SanitizeHdr(tinted) * outAlpha, outAlpha);
     o.WorldNormal = float4(SafeNormalize(input.WorldN, float3(0.0, 1.0, 0.0)), 1.0);
     o.Velocity = ComputeVelocityPixels(input.CurrClip, input.PrevClip);

@@ -137,6 +137,7 @@ internal struct ModernV2DrawConstants
     public Vector4 ToonShadowColorAndSharp;   // linear toon shadow RGB, w = toon ramp sharpness
     public Vector4 RimColorAndWeight;         // linear rim RGB, w = per-role rim weight
     public Vector4 OutlineColorAndWidth;      // linear outline RGB, w = per-material outline width
+    public Vector4 OutlineParams;             // x = outlineAlpha [0..1], y/z/w = 0
 
     public Vector4 FaceBasisForward;          // xyz = world head forward, w = sphereNormalBlend [0..1]
     public Vector4 FaceBasisRight;            // xyz = world head right, w = hasFaceSdf (0/1)

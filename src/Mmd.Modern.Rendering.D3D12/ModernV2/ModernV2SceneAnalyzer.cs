@@ -547,7 +547,7 @@ internal sealed class ModernV2SceneAnalyzer(D3D12GpuCache cache, ModernV2Texture
             if (matOutlineEligible)
             {
                 var resolvedEdge = CharacterOutlineMath.ResolveMaterial(frame.Outline!.Materials[i], flags.CharacterOutlineStyle);
-                matOutlineEligible = resolvedEdge.DrawEnabled && resolvedEdge.Width > 0f;
+                matOutlineEligible = resolvedEdge.DrawEnabled && resolvedEdge.Width > 0f && resolvedEdge.Color.W > 0.001f;
             }
 
             if (pdOverride?.UseSmoothNormalOutline == false)
@@ -1437,7 +1437,7 @@ internal sealed class ModernV2SceneAnalyzer(D3D12GpuCache cache, ModernV2Texture
 
         var vertexColors = scene.VertexColors;
         bool hasVertexColors = vertexColors is not null && vertexColors.Vertices.Length == count;
-        var outlineVerts = frame.Outline?.Vertices;
+        var outlineVerts = frame.Outline?.StaticView.Vertices;
         bool hasOutlineWeights = outlineVerts is not null && outlineVerts.Count == count;
 
         bool localHasSmooth = hasSmoothNormals;
