@@ -2611,6 +2611,66 @@ public sealed class PluginApi2WorkspaceAndPersistenceTests : IDisposable
         Assert.False(bridge.HasSelfShadowDraft);
     }
 
+    [Fact]
+    public async Task EditorNumberDraft_WhileEditAsyncAwaits_BlocksWriteBeforeMutating_AndResumesAfterCompletion()
+    {
+        using var ws = CreateHeadlessWorkspace();
+        string pmxPath = WriteTestPmx("number_draft_guard.pmx");
+        Guid modelId = ws.AddModel(pmxPath, EditorProjectWorkspace.LoadModelAssetWithLimits(pmxPath, ws.Preferences.PmxMaxBytes, Token), ModelRole.Character);
+
+        decimal draftValue = 0.25m;
+        EditorNumberDraft CaptureDraft() => EditorNumberDraft.Capture(
+            ws,
+            selected: () => true,
+            valid: () => true,
+            read: () => draftValue,
+            restore: v => draftValue = v);
+
+        var capturedBefore = CaptureDraft();
+        Assert.True(capturedBefore.CanWrite());
+        Assert.False(ws.HasActivePluginTransaction);
+
+        var api = ws.CreateScopedWorkspaceService(MakeScope("com.example.numberguard", PluginCapabilities.All));
+        var enteredTx = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseTx = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        var editTask = api.EditAsync("Paused edit during number draft", async tx =>
+        {
+            tx.RenameModel(modelId, "NumberGuardRenamed");
+            enteredTx.TrySetResult();
+            await releaseTx.Task;
+        }, Token);
+
+        await enteredTx.Task.WaitAsync(TimeSpan.FromSeconds(5), Token);
+
+        Assert.True(ws.HasActivePluginTransaction);
+        Assert.False(capturedBefore.CanWrite());
+
+        var capturedDuring = CaptureDraft();
+        Assert.False(capturedDuring.CanWrite());
+
+        bool writeCallbackInvoked = false;
+        capturedBefore.Write(() => { writeCallbackInvoked = true; draftValue = 0.99m; });
+        capturedDuring.Write(() => { writeCallbackInvoked = true; draftValue = 0.88m; });
+        Assert.False(writeCallbackInvoked);
+        Assert.Equal(0.25m, draftValue);
+
+        releaseTx.TrySetResult();
+        var result = await editTask.WaitAsync(TimeSpan.FromSeconds(5), Token);
+        Assert.True(result.Succeeded, result.ErrorMessage);
+        Assert.False(ws.HasActivePluginTransaction);
+
+        Assert.True(capturedBefore.CanWrite());
+        capturedBefore.Write(() => { writeCallbackInvoked = true; draftValue = 0.75m; });
+        Assert.True(writeCallbackInvoked);
+        Assert.Equal(0.75m, draftValue);
+
+        Assert.True(ws.Undo());
+        Assert.Equal(0.25m, draftValue);
+        Assert.True(ws.Redo());
+        Assert.Equal(0.75m, draftValue);
+    }
+
     public void Dispose()
     {
         if (!Directory.Exists(_directory)) return;

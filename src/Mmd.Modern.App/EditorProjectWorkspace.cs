@@ -74,9 +74,11 @@ public sealed partial class EditorProjectWorkspace : IDisposable
     private int activePluginTransactions;
     private readonly AsyncLocal<bool> inPluginCommitOrRollback = new();
 
+    internal bool HasActivePluginTransaction => Volatile.Read(ref activePluginTransactions) > 0 && !inPluginCommitOrRollback.Value;
+
     private void RequireNoActivePluginTransaction()
     {
-        if (Volatile.Read(ref activePluginTransactions) > 0 && !inPluginCommitOrRollback.Value)
+        if (HasActivePluginTransaction)
             throw new InvalidOperationException("Cannot mutate the workspace synchronously while an asynchronous plugin EditAsync transaction is in progress.");
     }
     private sealed record HistoryStep(SceneProjectSession? Before, SceneProjectSession? After, bool SessionEdit,

@@ -20,7 +20,7 @@ public static class EditorNumberMenu
     private static EditorNumberDraft? CaptureDraft(Control owner)
     {
         if (GetDraft(owner) == EditorNumberDraftField.None || TopLevel.GetTopLevel(owner) is not EditorWindow { DataContext: EditorShellViewModel shell }) return null;
-        if (!shell.HasProject || shell.IsBusy || shell.IsPlaying) return EditorNumberDraft.Unavailable;
+        if (!shell.HasProject || shell.IsBusy || shell.IsPlaying || shell.Workspace.HasActivePluginTransaction) return EditorNumberDraft.Unavailable;
         return (GetDraft(owner), owner.DataContext) switch
         {
             (EditorNumberDraftField.MorphWeight, EditorAnimationViewModel animation) when animation.SelectedMorphIndex is { } index =>
