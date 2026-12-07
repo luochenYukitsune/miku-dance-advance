@@ -4,6 +4,25 @@
 #include "Common.hlsli"
 #include "SurfaceContract.hlsli"
 
+// Applies PMX Diffuse texture color morph factors matching OriginalTextureMorph.hlsl::MorphDiffuse.
+// Raw sampled alpha remains independent of the texture-color accumulator W.
+float3 MdaV2MorphDiffuseColor(DrawConstantsData mat, float3 sampleColor)
+{
+    if ((mat.MaterialMeta.z & MDA_MAT_HAS_TEXTURE_MORPH) == 0u)
+        return sampleColor;
+    float weight = mat.DiffuseMulFactor.a + mat.DiffuseAddFactor.a;
+    float3 weighted = (sampleColor * mat.DiffuseMulFactor.rgb + mat.DiffuseAddFactor.rgb) * weight;
+    return max(weighted + (1.0 - weight), 0.0);
+}
+
+// Applies PMX Toon texture color morph factors matching D3D12OriginalStyleRenderer.ResolveTextureMorphToon.
+float3 MdaV2MorphToonColor(DrawConstantsData mat, float3 sampleColor)
+{
+    if ((mat.MaterialMeta.z & MDA_MAT_HAS_TEXTURE_MORPH) == 0u)
+        return sampleColor;
+    return max(sampleColor * mat.ToonMulFactor.rgb + mat.ToonAddFactor.rgb, 0.0);
+}
+
 // Samples diffuse albedo in linear light space (textures uploaded as R8G8B8A8_UNorm_SRgb with linear mipmaps),
 // applying PMX texture morph factors and optional PMX 2.1 vertex color.
 float4 MdaV2SampleLinearAlbedo(DrawConstantsData mat, float2 uv, float4 vertexColor)
@@ -12,12 +31,7 @@ float4 MdaV2SampleLinearAlbedo(DrawConstantsData mat, float2 uv, float4 vertexCo
     if ((mat.MaterialMeta.z & MDA_MAT_HAS_DIFFUSE_TEX) != 0u && mat.TexIndices0.x != MDA_INVALID_RESOURCE)
     {
         texel = SampleBindless2D(mat.TexIndices0.x, mat.TexIndices1.z, uv);
-        if ((mat.MaterialMeta.z & MDA_MAT_HAS_TEXTURE_MORPH) != 0u)
-        {
-            // Texture morph factors operate cleanly in linear space with non-negative clamp.
-            texel.rgb = max(texel.rgb * mat.DiffuseMulFactor.rgb + mat.DiffuseAddFactor.rgb, 0.0);
-            texel.a = saturate(texel.a * mat.DiffuseMulFactor.a + mat.DiffuseAddFactor.a);
-        }
+        texel.rgb = MdaV2MorphDiffuseColor(mat, texel.rgb);
     }
 
     float4 baseCol = mat.BaseColor * texel;
@@ -89,7 +103,8 @@ float3 MdaV2SampleToonRamp(DrawConstantsData mat, float litFactor)
         // - Authored vertical MMD toon (e.g. ToonUvTransform = (0, -1, 0.5, 1)): t=1 -> v=0 (lit top), t=0 -> v=1 (shadow bottom).
         // - 1D horizontal CommonPreset 256x1 (ToonUvTransform = (1, 0, 0, 0.5)): t=0 -> u=0 (shadow left), t=1 -> u=1 (lit right).
         float2 uv = saturate(t * mat.ToonUvTransform.xy + mat.ToonUvTransform.zw);
-        return max(SampleBindless2DLevel(mat.TexIndices0.y, mat.TexIndices1.w, uv, 0.0).rgb, 0.0);
+        float3 rampSample = max(SampleBindless2DLevel(mat.TexIndices0.y, mat.TexIndices1.w, uv, 0.0).rgb, 0.0);
+        return MdaV2MorphToonColor(mat, rampSample);
     }
 
     // Crisp cel step with controllable softness + optional shadow hue shift.

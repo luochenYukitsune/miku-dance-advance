@@ -144,6 +144,8 @@ struct DrawConstantsData
     float4 DiffuseAddFactor;
     float4 SphereMulFactor;
     float4 SphereAddFactor;
+    float4 ToonMulFactor;
+    float4 ToonAddFactor;
 
     uint4  TexIndices0;       // x=diffuseTex, y=toonTex, z=sphereTex, w=faceSdfTex
     uint4  TexIndices1;       // x=normalTex, y=maskTex, z=diffuseSampler, w=toonSampler

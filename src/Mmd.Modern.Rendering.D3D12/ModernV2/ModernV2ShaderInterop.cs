@@ -147,6 +147,8 @@ internal struct ModernV2DrawConstants
     public Vector4 DiffuseAddFactor;          // PMX texture morph add
     public Vector4 SphereMulFactor;           // PMX sphere/sub-texture morph multiply
     public Vector4 SphereAddFactor;           // PMX sphere/sub-texture morph add
+    public Vector4 ToonMulFactor;             // PMX toon texture morph multiply
+    public Vector4 ToonAddFactor;             // PMX toon texture morph add
 
     public UInt4 TexIndices0;                 // x=diffuseTex, y=toonTex, z=sphereTex, w=faceSdfTex
     public UInt4 TexIndices1;                 // x=normalTex, y=maskTex, z=diffuseSampler, w=toonSampler

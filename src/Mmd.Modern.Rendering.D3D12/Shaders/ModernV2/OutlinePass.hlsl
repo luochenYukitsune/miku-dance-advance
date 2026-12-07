@@ -119,8 +119,9 @@ OutlineMRT PSOutline(VSOut input)
         float4 texel = SampleBindless2D(g_Draw.TexIndices0.x, g_Draw.TexIndices1.z, input.Uv);
         if ((g_Draw.MaterialMeta.z & MDA_MAT_HAS_TEXTURE_MORPH) != 0u)
         {
-            texel.rgb = max(texel.rgb * g_Draw.DiffuseMulFactor.rgb + g_Draw.DiffuseAddFactor.rgb, 0.0);
-            texel.a = saturate(texel.a * g_Draw.DiffuseMulFactor.a + g_Draw.DiffuseAddFactor.a);
+            float weight = g_Draw.DiffuseMulFactor.a + g_Draw.DiffuseAddFactor.a;
+            float3 weighted = (texel.rgb * g_Draw.DiffuseMulFactor.rgb + g_Draw.DiffuseAddFactor.rgb) * weight;
+            texel.rgb = max(weighted + (1.0 - weight), 0.0);
         }
         alpha *= texel.a;
         baseTint *= texel.rgb;

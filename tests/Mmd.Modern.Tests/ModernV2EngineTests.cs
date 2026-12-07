@@ -3151,4 +3151,123 @@ public sealed class ModernV2EngineGpuTests
         Assert.True(noDiff.G >= noDiff.R + 40 && noDiff.G >= noDiff.B + 40,
             $"Expected no-diffuse SubTexture to always multiply UV1 sample, got RGB=({noDiff.R},{noDiff.G},{noDiff.B}).");
     }
+
+    [Fact]
+    [Trait("Category", "Gpu")]
+    public void ModernV2TextureMorphPreservesDiffuseWeightSemanticsAndAppliesToonMorph()
+    {
+        const int Width = 96;
+        const int Height = 96;
+        var camera = new SceneCamera(
+            new(0f, 0f, -5f), new(0f, 0f, 0f), Vector3.UnitY,
+            6f, 0.1f, 60f, VerticalFovDegrees: 45f, LeftHanded: true);
+
+        byte[] solidTex(byte r, byte g, byte b, byte a) =>
+        [
+            r, g, b, a, r, g, b, a, r, g, b, a, r, g, b, a,
+            r, g, b, a, r, g, b, a, r, g, b, a, r, g, b, a,
+            r, g, b, a, r, g, b, a, r, g, b, a, r, g, b, a,
+            r, g, b, a, r, g, b, a, r, g, b, a, r, g, b, a,
+        ];
+        var greenTex = new SceneTexture("morph-green", 4, 4, solidTex(20, 255, 20, 255));
+        var whiteTex = new SceneTexture("morph-white", 4, 4, solidTex(255, 255, 255, 255));
+        var grayToonTex = new SceneTexture("morph-toon-gray", 4, 4, solidTex(140, 140, 140, 255));
+
+        var verts = new SceneVertex[]
+        {
+            new(new(-1.5f, -1.5f, 0f), -Vector3.UnitZ, new(0f, 1f)),
+            new(new( 1.5f, -1.5f, 0f), -Vector3.UnitZ, new(1f, 1f)),
+            new(new( 1.5f,  1.5f, 0f), -Vector3.UnitZ, new(1f, 0f)),
+            new(new(-1.5f,  1.5f, 0f), -Vector3.UnitZ, new(0f, 0f)),
+        };
+        uint[] indices = [0, 2, 1, 0, 3, 2];
+        var flags = new[] { new OriginalFrameMaterialFlags(false, false, false) { SemanticRole = MaterialSemanticRole.Cloth } };
+        var frameOpts = new OriginalFrameOptions(
+            OriginalAlphaBlendMode.Normal, false, false,
+            BackgroundColor: new(0f, 0f, 0f, 1f),
+            PipelineMode: RenderPipelineMode.ModernV2)
+        {
+            ModernV2 = new ModernV2Options(
+                ModernV2ToneMappingMode.GtUchimura,
+                Features: new ModernV2FeatureOptions(EnableEyeOverHairStencil: false)),
+        };
+
+        (byte R, byte G, byte B, byte A) RenderCenter(
+            int diffuseTex,
+            int toonTex,
+            Vector3 lightDir,
+            Vector3 toonShadowColor,
+            OriginalMaterialTextureFactors factors)
+        {
+            var mat = new SceneMaterial(
+                "MorphQuad", 0, 6, Vector4.One, Vector3.Zero, Vector3.Zero, 8f,
+                DiffuseTexture: diffuseTex, ToonTexture: toonTex);
+            var snap = new SceneSnapshot(verts, indices, [mat], [greenTex, whiteTex, grayToonTex], Matrix4x4.Identity, camera, lightDir);
+            var binding = new OriginalStyleMaterialBinding(toonShadowColor)
+            {
+                TextureFactors = factors,
+            };
+            var frame = new OriginalFrameScene(new OriginalStyleScene(snap, [binding]), null, null, frameOpts, flags);
+            using var renderer = new D3D12FrameRenderer();
+            var rendered = renderer.Render(frame, Width, Height);
+            Assert.True(renderer.ModernV2Statistics!.Active);
+            Assert.Empty(renderer.LastDebugMessages);
+            int idx = ((Height / 2) * Width + (Width / 2)) * 4;
+            return (rendered.Rgba[idx], rendered.Rgba[idx + 1], rendered.Rgba[idx + 2], rendered.Rgba[idx + 3]);
+        }
+
+        // 1. Diffuse texture morph W=0: raw alpha stays 255 (not discarded to black background), RGB blends to neutral white (1,1,1).
+        var w0Factors = new OriginalMaterialTextureFactors(
+            new(new Vector4(1f, 1f, 1f, 0f), Vector4.Zero),
+            OriginalTextureFactor.Identity,
+            OriginalTextureFactor.Identity);
+        var diffW0 = RenderCenter(
+            diffuseTex: 0,
+            toonTex: -1,
+            lightDir: -Vector3.UnitZ,
+            toonShadowColor: new(0.5f, 0.5f, 0.5f),
+            factors: w0Factors);
+        Assert.True(diffW0.R >= 140 && diffW0.G >= 140 && diffW0.B >= 140 && Math.Abs(diffW0.R - diffW0.G) <= 25,
+            $"Expected diffuse morph W=0 to keep raw alpha and blend green texture to neutral white, got RGBA=({diffW0.R},{diffW0.G},{diffW0.B},{diffW0.A}).");
+
+        // 2. Toon morph on fallback ToonShadowColor (shadowed back-lit quad, toonTex = -1): must tint blue strongly over baseline.
+        var toonBlueShift = new OriginalMaterialTextureFactors(
+            OriginalTextureFactor.Identity,
+            OriginalTextureFactor.Identity,
+            new(new Vector4(0.1f, 0.1f, 1.0f, 1.0f), new Vector4(0f, 0f, 0.45f, 0f)));
+        var fallbackBase = RenderCenter(
+            diffuseTex: 1,
+            toonTex: -1,
+            lightDir: Vector3.UnitZ,
+            toonShadowColor: new(0.45f, 0.45f, 0.45f),
+            factors: OriginalMaterialTextureFactors.Identity);
+        var fallbackMorphed = RenderCenter(
+            diffuseTex: 1,
+            toonTex: -1,
+            lightDir: Vector3.UnitZ,
+            toonShadowColor: new(0.45f, 0.45f, 0.45f),
+            factors: toonBlueShift);
+        Assert.True(fallbackMorphed.B >= fallbackMorphed.R + 25 && fallbackMorphed.B >= fallbackBase.B + 15,
+            $"Expected toon morph on fallback ToonShadowColor to boost blue shadow tint, baseline={fallbackBase}, morphed={fallbackMorphed}.");
+
+        // 3. Toon morph on PMX toon ramp texture (shadowed back-lit quad, toonTex = 2): must tint red strongly over baseline.
+        var toonRedShift = new OriginalMaterialTextureFactors(
+            OriginalTextureFactor.Identity,
+            OriginalTextureFactor.Identity,
+            new(new Vector4(1.0f, 0.1f, 0.1f, 1.0f), new Vector4(0.4f, 0f, 0f, 0f)));
+        var rampBase = RenderCenter(
+            diffuseTex: 1,
+            toonTex: 2,
+            lightDir: Vector3.UnitZ,
+            toonShadowColor: new(0.5f, 0.5f, 0.5f),
+            factors: OriginalMaterialTextureFactors.Identity);
+        var rampMorphed = RenderCenter(
+            diffuseTex: 1,
+            toonTex: 2,
+            lightDir: Vector3.UnitZ,
+            toonShadowColor: new(0.5f, 0.5f, 0.5f),
+            factors: toonRedShift);
+        Assert.True(rampMorphed.R >= rampMorphed.B + 25 && rampMorphed.R >= rampBase.R + 15,
+            $"Expected toon morph on PMX toon ramp texture to boost red shadow tint, baseline={rampBase}, morphed={rampMorphed}.");
+    }
 }

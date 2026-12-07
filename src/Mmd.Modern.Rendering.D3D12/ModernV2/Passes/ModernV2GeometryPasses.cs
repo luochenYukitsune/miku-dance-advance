@@ -437,8 +437,16 @@ internal sealed class ModernV2GeometryPasses(ModernV2ShaderLibrary shaders, Mode
         Vector4 baseColorLinear = ModernV2SceneAnalyzer.SrgbToLinear(mat.Diffuse);
         Vector3 ambientLinear = ModernV2SceneAnalyzer.SrgbToLinear(mat.Ambient);
         Vector3 specLinear = ModernV2SceneAnalyzer.SrgbToLinear(mat.Specular);
-        Vector3 toonShadowLinear = ModernV2SceneAnalyzer.SrgbToLinear(
-            mat.ToonRamp?.ShadowColorOverride ?? rm.Binding.ToonShadowColor);
+        var toonFactor = rm.Binding.TextureFactors.Toon;
+        Vector3 toonShadowBase = mat.ToonRamp?.ShadowColorOverride is { } shadowOverride
+            ? (toonFactor.IsIdentity
+                ? shadowOverride
+                : new Vector3(
+                    shadowOverride.X * toonFactor.Multiply.X + toonFactor.Add.X,
+                    shadowOverride.Y * toonFactor.Multiply.Y + toonFactor.Add.Y,
+                    shadowOverride.Z * toonFactor.Multiply.Z + toonFactor.Add.Z))
+            : D3D12OriginalStyleRenderer.ResolveTextureMorphToon(rm.Binding);
+        Vector3 toonShadowLinear = ModernV2SceneAnalyzer.SrgbToLinear(toonShadowBase);
 
         Vector3 outlineColorLinear = new(0.04f, 0.03f, 0.035f);
         float rawWidth = 1.0f;
@@ -484,6 +492,8 @@ internal sealed class ModernV2GeometryPasses(ModernV2ShaderLibrary shaders, Mode
         Vector4 addFactor = rm.Binding.TextureFactors.Diffuse.Add;
         Vector4 sphereMulFactor = rm.Binding.TextureFactors.Sphere.Multiply;
         Vector4 sphereAddFactor = rm.Binding.TextureFactors.Sphere.Add;
+        Vector4 toonMulFactor = toonFactor.Multiply;
+        Vector4 toonAddFactor = toonFactor.Add;
 
         return new ModernV2DrawConstants
         {
@@ -507,6 +517,8 @@ internal sealed class ModernV2GeometryPasses(ModernV2ShaderLibrary shaders, Mode
             DiffuseAddFactor = addFactor,
             SphereMulFactor = sphereMulFactor,
             SphereAddFactor = sphereAddFactor,
+            ToonMulFactor = toonMulFactor,
+            ToonAddFactor = toonAddFactor,
             TexIndices0 = new UInt4(rm.DiffuseTexIdx, rm.ToonTexIdx, rm.SphereTexIdx, rm.FaceSdfTexIdx),
             TexIndices1 = new UInt4(uint.MaxValue, uint.MaxValue, rm.DiffuseSamplerIdx, rm.ToonSamplerIdx),
             MaterialMeta = new UInt4((uint)rm.GpuRole, (uint)rm.SemanticFlags, (uint)rm.MaterialFlags, (uint)rm.Index),

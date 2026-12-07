@@ -1,6 +1,6 @@
 ﻿{
     "schemaVersion":  1,
-    "generatedAtUtc":  "2026-12-07T04:22:53.8727397Z",
+    "generatedAtUtc":  "2026-12-07T04:44:07.1628230Z",
     "repositoryRoot":  ".",
     "productModules":  [
                            "MMD核心",
@@ -10246,8 +10246,8 @@
                                                     "现代渲染引擎"
                                                 ],
                       "kind":  "csharp",
-                      "bytes":  9862,
-                      "sha256":  "938ac666e5b9f3f5cb2469dfc4cb10f28c26c9b9079600c69da9baab060227c1",
+                      "bytes":  10019,
+                      "sha256":  "869b180b7294398a190d3bc5aeca2178f8b68587063e41e27a32d3f372e9b3bc",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
@@ -10285,8 +10285,8 @@
                                                     "现代渲染引擎"
                                                 ],
                       "kind":  "csharp",
-                      "bytes":  39976,
-                      "sha256":  "1ed812a600293e1faeed9d1132e668983fd33b8be559502317e635b1d10291fe",
+                      "bytes":  40670,
+                      "sha256":  "b4b567b96f659739a4061c4be1d725bfe897efd0085cd06981ed487c5fbfb406",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
@@ -20337,8 +20337,8 @@
                                                     "GUI"
                                                 ],
                       "kind":  "csharp",
-                      "bytes":  183358,
-                      "sha256":  "4c02a4be87216e78f4171880d5d7f2f114b44557c010ea5feacdc4e6c3abd38b",
+                      "bytes":  189494,
+                      "sha256":  "d14ac7d8d7419cabeaae347dd6660dbaf419f599e469e6a80414c716d1e15bec",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {

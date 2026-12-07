@@ -60,8 +60,6 @@ void PSDepthCutout(VSOut input)
     if ((g_Draw.MaterialMeta.z & MDA_MAT_HAS_DIFFUSE_TEX) != 0u && g_Draw.TexIndices0.x != MDA_INVALID_RESOURCE)
     {
         float4 texel = SampleBindless2D(g_Draw.TexIndices0.x, g_Draw.TexIndices1.z, input.Uv);
-        if ((g_Draw.MaterialMeta.z & MDA_MAT_HAS_TEXTURE_MORPH) != 0u)
-            texel.a = saturate(texel.a * g_Draw.DiffuseMulFactor.a + g_Draw.DiffuseAddFactor.a);
         alpha *= texel.a;
     }
     if ((g_Draw.MaterialMeta.z & (MDA_MAT_SUB_TEXTURE_MULTIPLY | MDA_MAT_SUB_TEXTURE_ADD)) != 0u && g_Draw.TexIndices0.z != MDA_INVALID_RESOURCE)
