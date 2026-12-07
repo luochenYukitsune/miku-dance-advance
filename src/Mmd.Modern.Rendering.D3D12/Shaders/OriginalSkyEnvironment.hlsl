@@ -13,6 +13,6 @@ float3 MdaSampleSkyDiffuse(float3 worldNormal) {
     return max(MdaSkyIrradianceCube.SampleLevel(MdaSkySampler, d, 0).rgb, 0) * MdaSkyTintIntensity.rgb * MdaSkyTintIntensity.w;
 }
 float3 MdaApplySceneSkyDiffuse(float3 baseColor, float3 worldNormal) {
-    if (MdaSkyFlags.y <= 0.5) return float3(0, 0, 0);
+    if (MdaSkyFlags.z <= 0.5) return float3(0, 0, 0);
     return baseColor * MdaSampleSkyDiffuse(worldNormal);
 }

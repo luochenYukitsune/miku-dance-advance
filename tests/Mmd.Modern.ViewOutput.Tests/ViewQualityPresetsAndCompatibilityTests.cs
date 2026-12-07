@@ -152,24 +152,29 @@ public sealed class ViewQualityPresetsAndCompatibilityTests
         }
 
         var perf = ViewQualityPresets.Create(BuiltInPreviewPresetKind.Performance);
+        Assert.Equal(RenderPipelineMode.ModernV2, perf.PipelineMode);
         Assert.Equal(LightingMode.Legacy, perf.EffectiveGi.Mode);
         Assert.Equal(FrameAntialiasing.Fxaa, perf.Antialiasing);
         Assert.Equal(SmaaQuality.Low, perf.SmaaQuality);
         Assert.Equal(4, perf.EffectiveAnisotropicFiltering);
         Assert.Equal(1024, perf.EffectiveShadow.Resolution);
         Assert.Equal(ShadowFilterMode.Linear, perf.ShadowFilter);
+        Assert.False(perf.EffectiveModernV2.ContactShadow);
         Assert.False(perf.UseEnvironmentMipmaps);
 
         var balanced = ViewQualityPresets.Create(BuiltInPreviewPresetKind.Balanced);
+        Assert.Equal(RenderPipelineMode.ModernV2, balanced.PipelineMode);
         Assert.Equal(FrameAntialiasing.Smaa1X, balanced.Antialiasing);
         Assert.Equal(SmaaQuality.High, balanced.SmaaQuality);
         Assert.Equal(8, balanced.EffectiveAnisotropicFiltering);
         Assert.Equal(2048, balanced.EffectiveShadow.Resolution);
         Assert.Equal(ShadowFilterMode.Linear, balanced.ShadowFilter);
+        Assert.Equal(ViewModernV2Options.Default, balanced.EffectiveModernV2);
         Assert.False(balanced.UseEnvironmentMipmaps);
 
         var high = ViewQualityPresets.Create(BuiltInPreviewPresetKind.High);
-        Assert.Equal(FrameAntialiasing.Msaa4X, high.Antialiasing);
+        Assert.Equal(RenderPipelineMode.ModernV2, high.PipelineMode);
+        Assert.Equal(FrameAntialiasing.Taa, high.Antialiasing);
         Assert.Equal(SmaaQuality.Ultra, high.SmaaQuality);
         Assert.Equal(1, high.SpatialSamples);
         Assert.Equal(16, high.EffectiveAnisotropicFiltering);
@@ -179,6 +184,7 @@ public sealed class ViewQualityPresetsAndCompatibilityTests
         Assert.True(high.UseEnvironmentMipmaps);
 
         var ultraDxr = ViewQualityPresets.Create(BuiltInPreviewPresetKind.UltraRayTraced, hardwareGiAvailable: true, softwareGiAvailable: true);
+        Assert.Equal(RenderPipelineMode.ModernV2, ultraDxr.PipelineMode);
         Assert.Equal(LightingMode.HardwareRayTracing, ultraDxr.EffectiveGi.Mode);
         Assert.True(ultraDxr.EffectiveGi.PreviewAcceleration);
         Assert.Equal(RayGiComposition.ToonPalette, ultraDxr.EffectiveGi.Composition);
@@ -193,6 +199,8 @@ public sealed class ViewQualityPresetsAndCompatibilityTests
 
         // Altering PR2/PR3 fields breaks built-in preset matching.
         Assert.False(ViewQualityPresets.TryMatchBuiltIn(balanced with { PipelineMode = RenderPipelineMode.ClusteredForward }, out _));
+        Assert.False(ViewQualityPresets.TryMatchBuiltIn(balanced with { PipelineMode = RenderPipelineMode.Forward }, out _));
+        Assert.False(ViewQualityPresets.TryMatchBuiltIn(balanced with { ModernV2 = new ViewModernV2Options(ToneMapping: ModernV2ToneMappingMode.AgX) }, out _));
         Assert.False(ViewQualityPresets.TryMatchBuiltIn(balanced with { AnisotropicFiltering = 16 }, out _));
         Assert.False(ViewQualityPresets.TryMatchBuiltIn(balanced with { ScreenSpaceAo = new ScreenSpaceAoOptions(true) }, out _));
         Assert.False(ViewQualityPresets.TryMatchBuiltIn(balanced with { Sharpening = new ViewSharpeningOptions(true, 0.2f) }, out _));
@@ -314,5 +322,27 @@ public sealed class ViewQualityPresetsAndCompatibilityTests
             PipelineMode: RenderPipelineMode.PathTracing,
             PathTracing: PathTracingOptions.Default);
         Assert.True(ViewQualityPresets.AreEquivalent(ptA, ptB));
+    }
+
+    [Fact]
+    public void Fsr1RcasWithSharpeningConflictIsReportedAndRejected()
+    {
+        var conflicted = new ViewQualityOptions(
+            PipelineMode: RenderPipelineMode.ModernV2,
+            Upscaling: new() { Mode = ViewUpscalingMode.Fsr1, EnableRcas = true })
+        {
+            Sharpening = new(Enabled: true, Sharpness: 0.25f)
+        };
+
+        var report = ViewQualityCompatibility.Evaluate(conflicted);
+        Assert.False(report.IsValid);
+        var issue = Assert.Single(report.Issues, i => i.Code == "Fsr1RcasWithSharpening");
+        Assert.Equal("Mda.Text.Preview.Conflict.Fsr1RcasWithSharpening", issue.LocalizationKey);
+        Assert.Throws<NotSupportedException>(() => conflicted.Validate());
+
+        var compatible = conflicted with { Upscaling = new() { Mode = ViewUpscalingMode.Fsr1, EnableRcas = false } };
+        var cleanReport = ViewQualityCompatibility.Evaluate(compatible);
+        Assert.True(cleanReport.IsValid);
+        compatible.Validate();
     }
 }

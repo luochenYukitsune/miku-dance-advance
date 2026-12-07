@@ -116,6 +116,15 @@ public sealed class DxcShaderCompiler
         IReadOnlyDictionary<string, string?>? defines = null)
         => CompileProgram(source, entryPoint, profile, defines, "cs");
 
+    public DxcCompilationResult CompileCompute(
+        string source,
+        string entryPoint,
+        string profile,
+        IDxcIncludeSource includeSource,
+        IReadOnlyDictionary<string, string?>? defines = null,
+        string? sourceName = null)
+        => CompileProgram(source, entryPoint, profile, defines, "cs", CancellationToken.None, includeSource, sourceName);
+
     public DxcCompilationResult CompilePixel(
         string source,
         string entryPoint = "PSMain",
@@ -123,12 +132,30 @@ public sealed class DxcShaderCompiler
         IReadOnlyDictionary<string, string?>? defines = null)
         => CompileProgram(source, entryPoint, profile, defines, "ps");
 
+    public DxcCompilationResult CompilePixel(
+        string source,
+        string entryPoint,
+        string profile,
+        IDxcIncludeSource includeSource,
+        IReadOnlyDictionary<string, string?>? defines = null,
+        string? sourceName = null)
+        => CompileProgram(source, entryPoint, profile, defines, "ps", CancellationToken.None, includeSource, sourceName);
+
     public DxcCompilationResult CompileVertex(
         string source,
         string entryPoint = "VSMain",
         string profile = "vs_6_0",
         IReadOnlyDictionary<string, string?>? defines = null)
         => CompileProgram(source, entryPoint, profile, defines, "vs");
+
+    public DxcCompilationResult CompileVertex(
+        string source,
+        string entryPoint,
+        string profile,
+        IDxcIncludeSource includeSource,
+        IReadOnlyDictionary<string, string?>? defines = null,
+        string? sourceName = null)
+        => CompileProgram(source, entryPoint, profile, defines, "vs", CancellationToken.None, includeSource, sourceName);
 
     public Task PrewarmAsync(
         IEnumerable<DxcShaderWarmupRequest> requests,
@@ -192,16 +219,18 @@ public sealed class DxcShaderCompiler
         string profile,
         IReadOnlyDictionary<string, string?>? defines,
         string shaderKind,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        IDxcIncludeSource? includeSource = null,
+        string? sourceName = null)
     {
         ArgumentNullException.ThrowIfNull(source);
         ArgumentException.ThrowIfNullOrWhiteSpace(entryPoint);
         ArgumentException.ThrowIfNullOrWhiteSpace(profile);
         if (!Regex.IsMatch(entryPoint, "^[A-Za-z_][A-Za-z0-9_]*$", RegexOptions.CultureInvariant))
-            throw new ArgumentException("The compute entry point must be an HLSL identifier.", nameof(entryPoint));
+            throw new ArgumentException("The shader entry point must be an HLSL identifier.", nameof(entryPoint));
         if (!Regex.IsMatch(profile, $"^{shaderKind}_6_[0-9]+$", RegexOptions.CultureInvariant))
             throw new ArgumentException($"DXC requires a {shaderKind}_6_x profile.", nameof(profile));
-        if (ContainsIncludeDirective(source))
+        if (includeSource is null && ContainsIncludeDirective(source))
             throw new ArgumentException("Compute source must be self-contained: inline includes so all dependencies participate in the cache key.", nameof(source));
 
         var macros = defines?.OrderBy(pair => pair.Key, StringComparer.Ordinal).ToArray() ?? [];
@@ -211,16 +240,37 @@ public sealed class DxcShaderCompiler
 
         byte[] sourceBytes = SourceEncoding.GetBytes(source);
         string sourceHash = Hash(sourceBytes);
-        string key = Hash(SourceEncoding.GetBytes(JsonSerializer.Serialize(new
+        string effectiveSourceName = string.IsNullOrWhiteSpace(sourceName) ? "source.hlsl" : sourceName.Replace('\\', '/');
+        string key;
+        if (includeSource is null)
         {
-            Format = "MmdDxcComputeV1",
-            SourceHash = sourceHash,
-            CompilerHash,
-            EntryPoint = entryPoint,
-            Profile = profile,
-            Flags = CompileFlags,
-            Defines = macros,
-        })));
+            key = Hash(SourceEncoding.GetBytes(JsonSerializer.Serialize(new
+            {
+                Format = "MmdDxcComputeV1",
+                SourceHash = sourceHash,
+                CompilerHash,
+                EntryPoint = entryPoint,
+                Profile = profile,
+                Flags = CompileFlags,
+                Defines = macros,
+            })));
+        }
+        else
+        {
+            var dependencyClosure = CollectIncludeDependencies(source, effectiveSourceName, includeSource);
+            key = Hash(SourceEncoding.GetBytes(JsonSerializer.Serialize(new
+            {
+                Format = "MmdDxcIncludeV2",
+                SourceName = effectiveSourceName,
+                SourceHash = sourceHash,
+                Dependencies = dependencyClosure,
+                CompilerHash,
+                EntryPoint = entryPoint,
+                Profile = profile,
+                Flags = CompileFlags,
+                Defines = macros,
+            })));
+        }
 
         while (true)
         {
@@ -258,7 +308,9 @@ public sealed class DxcShaderCompiler
             try
             {
                 var result = TryLoadFromDisk(key, sourceHash, entryPoint, profile)
-                    ?? ExecuteAndCacheToDisk(key, sourceBytes, sourceHash, entryPoint, profile, macros, cancellationToken);
+                    ?? (includeSource is not null
+                        ? ExecuteWithIncludesAndCacheToDisk(key, sourceBytes, sourceHash, effectiveSourceName, entryPoint, profile, macros, includeSource, cancellationToken)
+                        : ExecuteAndCacheToDisk(key, sourceBytes, sourceHash, entryPoint, profile, macros, cancellationToken));
                 lock (gate)
                 {
                     compiled[key] = result;
@@ -389,6 +441,158 @@ public sealed class DxcShaderCompiler
         }
     }
 
+    private DxcCompilationResult ExecuteWithIncludesAndCacheToDisk(
+        string key,
+        byte[] sourceBytes,
+        string sourceHash,
+        string sourceName,
+        string entryPoint,
+        string profile,
+        KeyValuePair<string, string?>[] macros,
+        IDxcIncludeSource includeSource,
+        CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        string keyDirectory = Path.Combine(CacheDirectory, key);
+        string workDirectory = Path.Combine(CacheDirectory, "tmp", Guid.NewGuid().ToString("N")[..12]);
+        Directory.CreateDirectory(workDirectory);
+        try
+        {
+            Interlocked.Increment(ref compileInvocationCount);
+            if (DxcNativeIncludeCompiler.IsAvailable(CompilerPath))
+            {
+                var compiled = DxcNativeIncludeCompiler.Compile(
+                    CompilerPath, sourceBytes, sourceName, entryPoint, profile, CompileFlags, macros, includeSource);
+                string outputHash = Hash(compiled.Dxil);
+                var result = new DxcCompilationResult(compiled.Dxil, sourceHash, CompilerHash, CompilerVersion,
+                    outputHash, key, compiled.Diagnostics, entryPoint, profile, false);
+                TryWriteDiskCache(keyDirectory, workDirectory, result);
+                return result;
+            }
+
+            // Fallback if dxcompiler.dll is absent beside dxc.exe: materialize virtual includes into isolated temp directory.
+            MaterializeVirtualIncludes(workDirectory, sourceBytes, sourceName, includeSource);
+            string entryRelative = DxcIncludePathUtility.Normalize(sourceName);
+            var arguments = new List<string>(CompileFlags) { "-T", profile, "-E", entryPoint, "-I", "." };
+            foreach (var macro in macros)
+            {
+                arguments.Add("-D");
+                arguments.Add(macro.Value is null ? macro.Key : $"{macro.Key}={macro.Value}");
+            }
+            arguments.AddRange(["-Fo", "shader.dxil", entryRelative]);
+            var process = RunProcess(CompilerPath, CacheDirectory, arguments, workDirectory, cancellationToken);
+            string outputPath = Path.Combine(workDirectory, "shader.dxil");
+            if (process.ExitCode != 0 || !File.Exists(outputPath))
+                throw new DxcShaderCompilationException(
+                    $"DXC could not compile {entryPoint} ({profile}).", process.Diagnostics, process.ExitCode);
+            byte[] dxil = File.ReadAllBytes(outputPath);
+            if (dxil.Length < 4 || !dxil.AsSpan(0, 4).SequenceEqual("DXBC"u8))
+                throw new DxcShaderCompilationException("DXC returned an invalid DXIL container.", process.Diagnostics, process.ExitCode);
+            string fallbackHash = Hash(dxil);
+            var fallbackResult = new DxcCompilationResult(dxil, sourceHash, CompilerHash, CompilerVersion,
+                fallbackHash, key, process.Diagnostics, entryPoint, profile, false);
+            TryWriteDiskCache(keyDirectory, workDirectory, fallbackResult);
+            return fallbackResult;
+        }
+        finally
+        {
+            try { if (Directory.Exists(workDirectory)) Directory.Delete(workDirectory, recursive: true); } catch { }
+        }
+    }
+
+    private static KeyValuePair<string, string>[] CollectIncludeDependencies(string rootSource, string rootName, IDxcIncludeSource includeSource)
+    {
+        var resolved = new SortedDictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var queue = new Queue<(string Source, string? BaseDir)>();
+        queue.Enqueue((rootSource, DxcIncludePathUtility.GetDirectory(DxcIncludePathUtility.Normalize(rootName))));
+        while (queue.Count > 0)
+        {
+            var (currentSource, baseDir) = queue.Dequeue();
+            foreach (string rawInclude in ExtractIncludeTargets(currentSource))
+            {
+                string normalized = DxcIncludePathUtility.Normalize(rawInclude);
+                string resolvedKey = normalized;
+                bool found = includeSource.TryResolveInclude(normalized, out string content);
+                if (!found && !string.IsNullOrEmpty(baseDir))
+                {
+                    string relative = DxcIncludePathUtility.Normalize(rawInclude, baseDir);
+                    found = includeSource.TryResolveInclude(relative, out content);
+                    if (found) resolvedKey = relative;
+                }
+                if (!found)
+                {
+                    int slash = normalized.LastIndexOf('/');
+                    if (slash >= 0)
+                    {
+                        string fileOnly = normalized[(slash + 1)..];
+                        found = includeSource.TryResolveInclude(fileOnly, out content);
+                        if (found) resolvedKey = fileOnly;
+                    }
+                }
+                if (resolved.ContainsKey(resolvedKey))
+                    continue;
+                if (!found)
+                {
+                    resolved[resolvedKey] = "missing";
+                    continue;
+                }
+                resolved[resolvedKey] = Hash(SourceEncoding.GetBytes(content));
+                queue.Enqueue((content, DxcIncludePathUtility.GetDirectory(resolvedKey)));
+            }
+        }
+        return resolved.ToArray();
+    }
+
+    private static void MaterializeVirtualIncludes(string workDirectory, byte[] sourceBytes, string sourceName, IDxcIncludeSource includeSource)
+    {
+        string rootRel = DxcIncludePathUtility.Normalize(sourceName);
+        string rootFull = Path.Combine(workDirectory, rootRel.Replace('/', Path.DirectorySeparatorChar));
+        Directory.CreateDirectory(Path.GetDirectoryName(rootFull)!);
+        File.WriteAllBytes(rootFull, sourceBytes);
+
+        var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { rootRel };
+        var queue = new Queue<(string Source, string? BaseDir)>();
+        queue.Enqueue((SourceEncoding.GetString(sourceBytes), DxcIncludePathUtility.GetDirectory(rootRel)));
+        while (queue.Count > 0)
+        {
+            var (currentSource, baseDir) = queue.Dequeue();
+            foreach (string rawInclude in ExtractIncludeTargets(currentSource))
+            {
+                string normalized = DxcIncludePathUtility.Normalize(rawInclude);
+                string resolvedKey = normalized;
+                bool found = includeSource.TryResolveInclude(normalized, out string content);
+                if (!found && !string.IsNullOrEmpty(baseDir))
+                {
+                    string relative = DxcIncludePathUtility.Normalize(rawInclude, baseDir);
+                    found = includeSource.TryResolveInclude(relative, out content);
+                    if (found) resolvedKey = relative;
+                }
+                if (!found)
+                {
+                    int slash = normalized.LastIndexOf('/');
+                    if (slash >= 0)
+                    {
+                        string fileOnly = normalized[(slash + 1)..];
+                        found = includeSource.TryResolveInclude(fileOnly, out content);
+                        if (found) resolvedKey = fileOnly;
+                    }
+                }
+                if (!found || !visited.Add(resolvedKey)) continue;
+                string full = Path.Combine(workDirectory, resolvedKey.Replace('/', Path.DirectorySeparatorChar));
+                Directory.CreateDirectory(Path.GetDirectoryName(full)!);
+                File.WriteAllBytes(full, SourceEncoding.GetBytes(content));
+                queue.Enqueue((content, DxcIncludePathUtility.GetDirectory(resolvedKey)));
+            }
+        }
+    }
+
+    private static IEnumerable<string> ExtractIncludeTargets(string source)
+    {
+        string visible = StripCommentsKeepingLines(source);
+        foreach (Match match in Regex.Matches(visible, @"(?m)^\s*#\s*include\s*[""<]([^"">\r\n]+)["">]", RegexOptions.CultureInvariant))
+            yield return match.Groups[1].Value;
+    }
+
     private static void TryWriteDiskCache(string keyDirectory, string workDirectory, DxcCompilationResult result)
     {
         try
@@ -515,7 +719,7 @@ public sealed class DxcShaderCompiler
         }
     }
 
-    private static bool ContainsIncludeDirective(string source)
+    private static string StripCommentsKeepingLines(string source)
     {
         // Preprocessing splices lines before interpreting comments. Strip comments while
         // retaining strings/newlines so a comment prefix cannot hide an external include.
@@ -561,8 +765,11 @@ public sealed class DxcShaderCompiler
                 if (current is '\"' or '\'') quote = current;
             }
         }
-        return Regex.IsMatch(visible.ToString(), @"(?m)^\s*#\s*include\b", RegexOptions.CultureInvariant);
+        return visible.ToString();
     }
+
+    private static bool ContainsIncludeDirective(string source)
+        => Regex.IsMatch(StripCommentsKeepingLines(source), @"(?m)^\s*#\s*include\b", RegexOptions.CultureInvariant);
 
     private static string Hash(byte[] bytes) => Convert.ToHexStringLower(SHA256.HashData(bytes));
 }

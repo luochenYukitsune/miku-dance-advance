@@ -55,7 +55,7 @@ internal sealed class D3D12DlssTemporalPass : IDisposable
     internal bool RequiresRecreation { get; private set; }
 
     internal D3D12DlssTemporalPass(D3D12GpuRuntime runtime, string bridgePath, string sdkDirectory,
-        int outputWidth, int outputHeight, D3D12DlssQuality quality = D3D12DlssQuality.Quality)
+        int outputWidth, int outputHeight, D3D12DlssQuality quality = D3D12DlssQuality.Quality, bool hdrInput = false)
     {
         ArgumentNullException.ThrowIfNull(runtime);
         ArgumentException.ThrowIfNullOrWhiteSpace(bridgePath); ArgumentException.ThrowIfNullOrWhiteSpace(sdkDirectory);
@@ -95,8 +95,16 @@ internal sealed class D3D12DlssTemporalPass : IDisposable
             var context = runtime.Begin();
             try
             {
-                code = Export<CreateDelegate>("mmd_dlss_create")(nativeContext, context.Commands.NativePointer,
-                    (uint)outputWidth, (uint)outputHeight, quality);
+                if (NativeLibrary.TryGetExport(library, "mmd_dlss_create_ex", out nint createExPtr))
+                {
+                    code = Marshal.GetDelegateForFunctionPointer<CreateExDelegate>(createExPtr)(
+                        nativeContext, context.Commands.NativePointer, (uint)outputWidth, (uint)outputHeight, quality, hdrInput ? 1u : 0u);
+                }
+                else
+                {
+                    code = Export<CreateDelegate>("mmd_dlss_create")(nativeContext, context.Commands.NativePointer,
+                        (uint)outputWidth, (uint)outputHeight, quality);
+                }
                 DeviceQuery = DeviceQuery with { CreateResult = code };
                 Check(code, "NVSDK_NGX_D3D12_CreateFeature");
                 runtime.Wait(runtime.Submit());
@@ -185,6 +193,7 @@ internal sealed class D3D12DlssTemporalPass : IDisposable
     private delegate uint OpenDelegate(nint device, [MarshalAs(UnmanagedType.LPWStr)] string sdkDirectory,
         [MarshalAs(UnmanagedType.LPWStr)] string logDirectory, uint width, uint height, D3D12DlssQuality quality, out nint context, out NativeQuery query);
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)] private delegate uint CreateDelegate(nint context, nint commands, uint width, uint height, D3D12DlssQuality quality);
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)] private delegate uint CreateExDelegate(nint context, nint commands, uint width, uint height, D3D12DlssQuality quality, uint isHdr);
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)] private delegate uint EvaluateDelegate(nint context, nint commands, nint color, nint depth, nint motion,
         nint responsive, nint output, float jitterX, float jitterY, float frameMilliseconds, uint reset);
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)] private delegate void CloseDelegate(nint context);

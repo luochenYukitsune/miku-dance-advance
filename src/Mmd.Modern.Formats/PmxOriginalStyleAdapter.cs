@@ -42,12 +42,23 @@ public static class PmxOriginalStyleAdapter
             }
             additionalUvs=new(channelCount,values);
         }
+        SceneVertexColors? vertexColors=null;
+        if(additionalUvs is not null && model.Materials.Any(m=>(m.DrawMode&PmxDrawModeFlags.VertexColor)!=0)) {
+            var colors=new Vector4[vertices.Length];
+            var uvSpan=additionalUvs.Vertices;
+            for(int i=0;i<colors.Length;i++) colors[i]=uvSpan[i].Uv1;
+            vertexColors=new(colors);
+        }
         var indices=new uint[checked(model.Faces.Count*3)];
+        bool indicesInRange=vertices.Length>0 && indices.Length>0;
         for(int i=0;i<model.Faces.Count;i++) {
             var t=model.Faces[i];
             if(t.A<0||t.B<0||t.C<0) throw new ArgumentException("Negative PMX vertex index.");
-            indices[i*3]=(uint)t.A;indices[i*3+1]=(uint)t.B;indices[i*3+2]=(uint)t.C;
+            uint a=(uint)t.A,b=(uint)t.B,c=(uint)t.C;
+            indices[i*3]=a;indices[i*3+1]=b;indices[i*3+2]=c;
+            if(a>=(uint)vertices.Length||b>=(uint)vertices.Length||c>=(uint)vertices.Length) indicesInRange=false;
         }
+        SceneSmoothNormals? smoothNormals=indicesInRange?SmoothNormalBaker.Bake(vertices,indices):null;
         var diagnostics=new List<string> {
             "PMX rest pose only: no bone, SDEF/QDEF animation, morph or physics evaluation.",
             "Original surface slice: default morph factors; in-bounds self-shadow visibility=1; no edge/ground/self shadow, transparency sorting or attachment techniques.",
@@ -113,13 +124,23 @@ public static class PmxOriginalStyleAdapter
             }
             if(toon is null) diagnostics.Add($"Material {i}: no toon image; white shadow-colour fallback (1,1,1).");
             if(m.FaceVertexCount<0||m.FaceVertexCount>indices.Length-next) throw new ArgumentException("PMX material range outside indices.");
-            materials[i]=new(m.Name,next,m.FaceVertexCount,m.Diffuse,m.Specular,m.Ambient,m.SpecularPower,diffuse,toonTexture);
+            bool useVertexColor=(m.DrawMode&PmxDrawModeFlags.VertexColor)!=0;
+            Vector3? shadowOverride=toon is null||(m.ToonMode==PmxToonMode.Separate&&m.ToonTextureIndex==-1)
+                ?null:OriginalStyleMath.ReadToonShadowColor(toon);
+            SceneToonRampMetadata toonRamp=m.ToonMode==PmxToonMode.Common
+                ?new(SceneToonSourceKind.CommonPreset,m.ToonTextureIndex,toon,null,shadowOverride)
+                :m.ToonTextureIndex>=0
+                    ?new(SceneToonSourceKind.AuthoredSeparate,-1,toon,new Vector4(0,-1,0,1),shadowOverride)
+                    :toon is not null
+                        ?new(SceneToonSourceKind.AuthoredSeparate,-1,toon,new Vector4(0,-1,0,1),null)
+                        :SceneToonRampMetadata.None;
+            materials[i]=new(m.Name,next,m.FaceVertexCount,m.Diffuse,m.Specular,m.Ambient,m.SpecularPower,diffuse,toonTexture)
+                { UseVertexColor=useVertexColor, ToonRamp=toonRamp };
             // The original effect's ToonColor remains white for reference -1, independently
             // of the slot-0 image consumed by the fixed-function pass.
-            bindings[i]=new(toon is null||m.ToonMode==PmxToonMode.Separate&&m.ToonTextureIndex==-1
-                ?Vector3.One:OriginalStyleMath.ReadToonShadowColor(toon),sphere,mode,(m.DrawMode&PmxDrawModeFlags.BothFaces)!=0) {SubTextureAdditive=subTextureAdditive};
+            bindings[i]=new(shadowOverride??Vector3.One,sphere,mode,(m.DrawMode&PmxDrawModeFlags.BothFaces)!=0) {SubTextureAdditive=subTextureAdditive};
             next+=m.FaceVertexCount;
         }
-        return new(new(new(vertices,indices,materials,textures,additionalUvs:additionalUvs),bindings,profile),diagnostics.AsReadOnly());
+        return new(new(new(vertices,indices,materials,textures,additionalUvs:additionalUvs,vertexColors:vertexColors,smoothNormals:smoothNormals),bindings,profile),diagnostics.AsReadOnly());
     }
 }

@@ -100,6 +100,21 @@ public static class ViewQualityCompatibility
                 "Gi"));
         }
 
+        var v2 = quality.EffectiveModernV2;
+        if (!Enum.IsDefined(v2.ToneMapping)
+            || !float.IsFinite(v2.ExposureEv) || v2.ExposureEv is < -8f or > 8f
+            || !float.IsFinite(v2.LightingFeedbackStrength) || v2.LightingFeedbackStrength is < 0f or > 2f
+            || !float.IsFinite(v2.HairOnFaceShadowStrength) || v2.HairOnFaceShadowStrength is < 0f or > 1f
+            || !float.IsFinite(v2.EyeOverHairOpacity) || v2.EyeOverHairOpacity is < 0f or > 1f
+            || !float.IsFinite(v2.ContactShadowStrength) || v2.ContactShadowStrength is < 0f or > 1f)
+        {
+            issues.Add(new(
+                "ModernV2Range",
+                "Mda.Text.Preview.Conflict.ModernV2Range",
+                "Modern V2 画面与光照参数超出支持范围。",
+                "Gi"));
+        }
+
         var pt = quality.EffectivePathTracing;
         if (!Enum.IsDefined(pt.ShadingMode)
             || pt.SamplesPerFrame is < 1 or > 64
@@ -188,6 +203,16 @@ public static class ViewQualityCompatibility
                     "渲染比例不为 100% 时，不能与大于 1× 的精细采样（SSAA）同时启用。",
                     "Antialiasing"));
             }
+        }
+
+        if (!isPathTracing && !hasTemporal && quality.EffectiveUpscaling.Mode == ViewUpscalingMode.Fsr1
+            && quality.EffectiveUpscaling.EnableRcas && sharpening.Enabled)
+        {
+            issues.Add(new(
+                "Fsr1RcasWithSharpening",
+                "Mda.Text.Preview.Conflict.Fsr1RcasWithSharpening",
+                "FSR 1 内置锐化（RCAS）已启用时，请勿同时启用独立 RCAS 锐化。",
+                "Antialiasing"));
         }
 
         var gi = quality.EffectiveGi;

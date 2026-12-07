@@ -332,6 +332,11 @@ internal sealed class D3D12GpuCache:IDisposable
         runtime.OnAbort(()=>{if(objects.Remove(key,out var aborted))aborted.Dispose();});
         return created;
     }
+    internal bool TryGet<T>(string key,out T? value) where T:class,IDisposable
+    {
+        if(objects.TryGetValue(key,out var found)){value=(T)found;return true;}
+        value=null;return false;
+    }
     internal ID3D12Resource Buffer(ReadOnlySpan<byte> bytes,ResourceStates finalState)
     {
         var key=$"buffer:{finalState}:{Convert.ToHexString(SHA256.HashData(bytes))}";

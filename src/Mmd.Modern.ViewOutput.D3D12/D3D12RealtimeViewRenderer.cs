@@ -3,6 +3,7 @@ using Mmd.Modern.Application;
 using Mmd.Modern.Core;
 using Mmd.Modern.Plugins.Contracts;
 using Mmd.Modern.Rendering.D3D12;
+using Mmd.Modern.Rendering.D3D12.ModernV2;
 
 namespace Mmd.Modern.ViewOutput.D3D12;
 
@@ -42,6 +43,8 @@ public sealed class D3D12RealtimeViewRenderer : IRealtimeViewRenderer, IViewRend
     public bool IsWarp => presenter.IsWarp;
     internal bool LastNativeTaaReset => presenter.LastNativeTaaReset;
     internal int NativeTaaPhase => presenter.NativeTaaPhase;
+    public ModernV2FrameStatistics? ModernV2Statistics => presenter.ModernV2Statistics;
+    public ModernV2CapabilityReport QueryModernV2Capabilities() => presenter.QueryModernV2Capabilities();
     public D3D12PresentationStatistics Statistics => presenter.Statistics with
     {
         RequestedSpatialSamples = previewSampling.LastRequestedSpatialSamples,
@@ -166,6 +169,7 @@ public sealed class D3D12RealtimeViewRenderer : IRealtimeViewRenderer, IViewRend
                         D3D12ViewRenderer.ToCameraSnapshot(frame.Camera));
                     var skyDesc = D3D12SkyPluginAdapter.BuildDescriptor(
                         prepared, timeSeconds, frameIndex, skyCatalog, skyEnvironment, style.SurfaceStyles);
+                    D3D12V2StylePluginAdapter.AttachToPresenter(presenter, style);
                     if (recordAhead)
                     {
                         if (quality.EffectiveTemporalUpscaling.Mode != ViewTemporalUpscalingMode.Off)

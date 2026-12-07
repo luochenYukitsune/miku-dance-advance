@@ -51,6 +51,11 @@ public sealed record SceneMaterial(string Name, int StartIndex, int IndexCount, 
 {
     /// <summary>Nonnegative linear secondary radiance; the original raster surface has no general emission term.</summary>
     public Vector3 Emission { get; init; } = Vector3.Zero;
+    /// <summary>PMX 2.1 material flag (0x20) requesting per-vertex color modulation from <see cref="SceneSnapshot.VertexColors"/>
+    /// (or UV1 fallback). Defaults to false to keep V1 shading unchanged.</summary>
+    public bool UseVertexColor { get; init; }
+    /// <summary>Optional full multi-band toon ramp metadata preserved for Modern V2 rendering.</summary>
+    public SceneToonRampMetadata? ToonRamp { get; init; }
 }
 
 /// <summary>System.Numerics row-vector camera; renderer passes View * Projection without transposing.</summary>
@@ -204,6 +209,10 @@ public sealed class SceneSnapshot
     public SceneAdditionalUvs? AdditionalUvs { get; }
     /// <summary>Optional immutable rest-derived raw radial seeds in exactly the same local vertex order.</summary>
     public SceneRawRadialSeeds? RawRadialSeeds { get; }
+    /// <summary>Optional immutable RGBA vertex color stream (e.g. PMX 2.1 VertexColor / UV1) in exact vertex order.</summary>
+    public SceneVertexColors? VertexColors { get; }
+    /// <summary>Optional immutable baked smooth normal stream for crack-free inverted-hull outlines in exact vertex order.</summary>
+    public SceneSmoothNormals? SmoothNormals { get; }
     /// <summary>Deformed frames use a replaceable GPU vertex stream instead of a permanent content cache.</summary>
     public bool HasDynamicVertices { get; }
     /// <summary>Ranges whose vertices are described by deformation inputs. Their values are still observable through
@@ -294,6 +303,7 @@ public sealed class SceneSnapshot
         vertexStorage=new(ownedDeformed);indices=source.indices;Materials=source.Materials;Textures=source.Textures;
         World=source.World;Camera=source.Camera;LightDirection=source.LightDirection;HasDynamicVertices=true;
         AdditionalUvs=source.AdditionalUvs;RawRadialSeeds=source.RawRadialSeeds;
+        VertexColors=source.VertexColors;SmoothNormals=source.SmoothNormals;
     }
     internal bool SharesVertexStorage(SceneSnapshot other) => ReferenceEquals(vertexStorage, other.vertexStorage);
     /// <summary>Exact byte equality proves an already validated immutable deformation can be
@@ -397,6 +407,7 @@ public sealed class SceneSnapshot
         vertexStorage = storage; indices = source.indices; Materials = source.Materials; Textures = source.Textures;
         World = source.World; Camera = source.Camera; LightDirection = source.LightDirection; HasDynamicVertices = dynamicVertices;
         AdditionalUvs = source.AdditionalUvs; RawRadialSeeds = source.RawRadialSeeds;
+        VertexColors = source.VertexColors; SmoothNormals = source.SmoothNormals;
     }
     public SceneSnapshot WithLighting(Vector3 incomingDirection)
     {
@@ -408,6 +419,7 @@ public sealed class SceneSnapshot
         vertexStorage=source.vertexStorage;indices=source.indices;Materials=source.Materials;Textures=source.Textures;
         World=source.World;Camera=source.Camera;HasDynamicVertices=source.HasDynamicVertices;LightDirection=lightDirection;
         AdditionalUvs=source.AdditionalUvs;RawRadialSeeds=source.RawRadialSeeds;
+        VertexColors=source.VertexColors;SmoothNormals=source.SmoothNormals;
     }
     /// <summary>Replaces only the camera, sharing the immutable geometry and preserving deformation state.</summary>
     public SceneSnapshot WithCamera(SceneCamera camera)
@@ -421,6 +433,7 @@ public sealed class SceneSnapshot
         vertexStorage=source.vertexStorage;indices=source.indices;Materials=source.Materials;Textures=source.Textures;
         World=source.World;Camera=camera;HasDynamicVertices=source.HasDynamicVertices;LightDirection=source.LightDirection;
         AdditionalUvs=source.AdditionalUvs;RawRadialSeeds=source.RawRadialSeeds;
+        VertexColors=source.VertexColors;SmoothNormals=source.SmoothNormals;
     }
     /// <summary>Replaces only object placement, sharing immutable streams and preserving deformation state.</summary>
     public SceneSnapshot WithWorld(Matrix4x4 world)
@@ -433,6 +446,7 @@ public sealed class SceneSnapshot
         vertexStorage=source.vertexStorage;indices=source.indices;Materials=source.Materials;Textures=source.Textures;
         World=world;Camera=source.Camera;HasDynamicVertices=source.HasDynamicVertices;LightDirection=source.LightDirection;
         AdditionalUvs=source.AdditionalUvs;RawRadialSeeds=source.RawRadialSeeds;
+        VertexColors=source.VertexColors;SmoothNormals=source.SmoothNormals;
     }
     public SceneSnapshot WithMaterials(IEnumerable<SceneMaterial> materials)
     {
@@ -443,6 +457,7 @@ public sealed class SceneSnapshot
         vertexStorage=source.vertexStorage;indices=source.indices;Materials=materials;Textures=source.Textures;
         World=source.World;Camera=source.Camera;HasDynamicVertices=source.HasDynamicVertices;LightDirection=source.LightDirection;
         AdditionalUvs=source.AdditionalUvs;RawRadialSeeds=source.RawRadialSeeds;
+        VertexColors=source.VertexColors;SmoothNormals=source.SmoothNormals;
         if(Materials.Count!=source.Materials.Count)throw new ArgumentException("Material updates must preserve topology.",nameof(materials));
         ValidateMaterials();
     }
@@ -458,6 +473,7 @@ public sealed class SceneSnapshot
         vertexStorage=source.vertexStorage;indices=source.indices;Materials=source.Materials;Textures=source.Textures;
         World=source.World;Camera=source.Camera;HasDynamicVertices=source.HasDynamicVertices;LightDirection=source.LightDirection;
         AdditionalUvs=additionalUvs;RawRadialSeeds=source.RawRadialSeeds;
+        VertexColors=source.VertexColors;SmoothNormals=source.SmoothNormals;
     }
 
     /// <summary>Replaces only the raw radial stream, preserving vertex identity, geometry and deformation state.</summary>
@@ -471,19 +487,59 @@ public sealed class SceneSnapshot
         vertexStorage=source.vertexStorage;indices=source.indices;Materials=source.Materials;Textures=source.Textures;
         World=source.World;Camera=source.Camera;HasDynamicVertices=source.HasDynamicVertices;LightDirection=source.LightDirection;
         AdditionalUvs=source.AdditionalUvs;RawRadialSeeds=rawRadialSeeds;
+        VertexColors=source.VertexColors;SmoothNormals=source.SmoothNormals;
+    }
+
+    /// <summary>Replaces only the optional vertex color stream, preserving vertex identity, geometry and deformation state.</summary>
+    public SceneSnapshot WithVertexColors(SceneVertexColors? vertexColors)
+    {
+        ValidateVertexColors(vertexColors, VertexCount);
+        return ReferenceEquals(VertexColors, vertexColors) ? this : new(this, vertexColors);
+    }
+    private SceneSnapshot(SceneSnapshot source, SceneVertexColors? vertexColors)
+    {
+        vertexStorage=source.vertexStorage;indices=source.indices;Materials=source.Materials;Textures=source.Textures;
+        World=source.World;Camera=source.Camera;HasDynamicVertices=source.HasDynamicVertices;LightDirection=source.LightDirection;
+        AdditionalUvs=source.AdditionalUvs;RawRadialSeeds=source.RawRadialSeeds;
+        VertexColors=vertexColors;SmoothNormals=source.SmoothNormals;
+    }
+
+    /// <summary>Replaces only the optional smooth normal stream, preserving vertex identity, geometry and deformation state.</summary>
+    public SceneSnapshot WithSmoothNormals(SceneSmoothNormals? smoothNormals)
+    {
+        ValidateSmoothNormals(smoothNormals, VertexCount);
+        return ReferenceEquals(SmoothNormals, smoothNormals) ? this : new(this, smoothNormals);
+    }
+    private SceneSnapshot(SceneSnapshot source, SceneSmoothNormals? smoothNormals)
+    {
+        vertexStorage=source.vertexStorage;indices=source.indices;Materials=source.Materials;Textures=source.Textures;
+        World=source.World;Camera=source.Camera;HasDynamicVertices=source.HasDynamicVertices;LightDirection=source.LightDirection;
+        AdditionalUvs=source.AdditionalUvs;RawRadialSeeds=source.RawRadialSeeds;
+        VertexColors=source.VertexColors;SmoothNormals=smoothNormals;
     }
 
     public SceneSnapshot(ReadOnlySpan<SceneVertex> vertices, ReadOnlySpan<uint> indices,
         IEnumerable<SceneMaterial> materials, IEnumerable<SceneTexture>? textures = null,
         Matrix4x4? world = null, SceneCamera? camera = null, Vector3? lightDirection = null,
-        SceneAdditionalUvs? additionalUvs = null, SceneRawRadialSeeds? rawRadialSeeds = null)
-        : this(vertices, indices, materials, textures, world, camera, lightDirection, additionalUvs, rawRadialSeeds, null, false)
+        SceneAdditionalUvs? additionalUvs = null, SceneRawRadialSeeds? rawRadialSeeds = null,
+        SceneVertexColors? vertexColors = null, SceneSmoothNormals? smoothNormals = null)
+        : this(vertices, indices, materials, textures, world, camera, lightDirection, additionalUvs, rawRadialSeeds, vertexColors, smoothNormals, null, false)
     { }
 
     internal SceneSnapshot(ReadOnlySpan<SceneVertex> vertices, ReadOnlySpan<uint> indices,
         IEnumerable<SceneMaterial> materials, IEnumerable<SceneTexture>? textures,
         Matrix4x4? world, SceneCamera? camera, Vector3? lightDirection,
-        SceneAdditionalUvs? additionalUvs, SceneRawRadialSeeds? rawRadialSeeds, SceneSnapshot? textureSource, bool dynamicVertices)
+        SceneAdditionalUvs? additionalUvs, SceneRawRadialSeeds? rawRadialSeeds, SceneSnapshot? textureSource, bool dynamicVertices,
+        SceneVertexColors? vertexColors = null, SceneSmoothNormals? smoothNormals = null)
+        : this(vertices, indices, materials, textures, world, camera, lightDirection, additionalUvs, rawRadialSeeds, vertexColors, smoothNormals, textureSource, dynamicVertices)
+    { }
+
+    private SceneSnapshot(ReadOnlySpan<SceneVertex> vertices, ReadOnlySpan<uint> indices,
+        IEnumerable<SceneMaterial> materials, IEnumerable<SceneTexture>? textures,
+        Matrix4x4? world, SceneCamera? camera, Vector3? lightDirection,
+        SceneAdditionalUvs? additionalUvs, SceneRawRadialSeeds? rawRadialSeeds,
+        SceneVertexColors? vertexColors, SceneSmoothNormals? smoothNormals,
+        SceneSnapshot? textureSource, bool dynamicVertices)
     {
         ArgumentNullException.ThrowIfNull(materials);
         vertexStorage = new(vertices.ToArray()); this.indices = indices.ToArray();
@@ -498,6 +554,8 @@ public sealed class SceneSnapshot
         LightDirection = lightDirection ?? Vector3.Normalize(new Vector3(-.3f, .7f, -1));
         ValidateAdditionalUvs(additionalUvs, VertexCount); AdditionalUvs=additionalUvs;
         ValidateRawRadialSeeds(rawRadialSeeds, VertexCount); RawRadialSeeds=rawRadialSeeds;
+        ValidateVertexColors(vertexColors, VertexCount); VertexColors=vertexColors;
+        ValidateSmoothNormals(smoothNormals, VertexCount); SmoothNormals=smoothNormals;
         if (VertexCount == 0 || this.indices.Length == 0 || this.indices.Length % 3 != 0 || Materials.Count == 0)
             throw new ArgumentException("A nonempty triangle mesh with materials is required.");
         foreach (var v in vertexStorage.Chunks)
@@ -526,6 +584,16 @@ public sealed class SceneSnapshot
         if (rawRadialSeeds is not null && rawRadialSeeds.Vertices.Length != vertexCount)
             throw new ArgumentException("Raw radial seed stream must preserve vertex order and count.", nameof(rawRadialSeeds));
     }
+    private static void ValidateVertexColors(SceneVertexColors? vertexColors, int vertexCount)
+    {
+        if (vertexColors is not null && vertexColors.Vertices.Length != vertexCount)
+            throw new ArgumentException("Vertex color stream must preserve vertex order and count.", nameof(vertexColors));
+    }
+    private static void ValidateSmoothNormals(SceneSmoothNormals? smoothNormals, int vertexCount)
+    {
+        if (smoothNormals is not null && smoothNormals.Normals.Length != vertexCount)
+            throw new ArgumentException("Smooth normal stream must preserve vertex order and count.", nameof(smoothNormals));
+    }
     private void ValidateMaterials()
     {
         int next = 0;
@@ -539,6 +607,7 @@ public sealed class SceneSnapshot
                 || (m.ToonUvTransform is { } uv && (!Finite(new Vector3(uv.X, uv.Y, uv.Z)) || !Finite(uv.W)))
                 || m.DiffuseTexture < -1 || m.DiffuseTexture >= Textures.Count || m.ToonTexture < -1 || m.ToonTexture >= Textures.Count)
                 throw new ArgumentException("Materials must partition all triangle indices and reference valid texture identities with finite colours.");
+            m.ToonRamp?.Validate();
             next += m.IndexCount;
         }
         if (next != this.indices.Length) throw new ArgumentException("Material ranges do not cover indices.");

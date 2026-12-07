@@ -31,6 +31,8 @@ public static class ProjectSceneAssembler
         private const byte DirtyOutlineMaterials = 1 << 2;
         private const byte DirtyFrameFlags = 1 << 3;
         private const byte DirtyRadialSeeds = 1 << 4;
+        private const byte DirtyVertexColors = 1 << 5;
+        private const byte DirtySmoothNormals = 1 << 6;
 
         private OriginalFrameScene? frame;
         private Guid[] ids = [];
@@ -103,7 +105,7 @@ public static class ProjectSceneAssembler
             {
                 // Actors deformed by the renderer are attached by reference; their vertices are not copied.
                 bool anyDeferred = false, deferredChanged = false;
-                bool changed = false, seedsChanged = false, uvsChanged = false, identityGeometry = true;
+                bool changed = false, seedsChanged = false, uvsChanged = false, colorsChanged = false, smoothNormalsChanged = false, identityGeometry = true;
                 bool anySnapshotMaterialsChanged = false, anySurfaceBindingsChanged = false;
                 bool anyOutlineMaterialsChanged = false, anyFlagsChanged = false;
                 int offset = 0;
@@ -147,6 +149,22 @@ public static class ProjectSceneAssembler
                         bool uvChanged = !ReferenceEquals(oldSnapshot.AdditionalUvs, snapshot.AdditionalUvs);
                         uvsChanged |= uvChanged;
 
+                        bool colorChanged = !ReferenceEquals(oldSnapshot.VertexColors, snapshot.VertexColors);
+                        if (colorChanged)
+                        {
+                            colorsChanged = true;
+                            mask |= DirtyVertexColors;
+                        }
+
+                        bool smoothChanged = !ReferenceEquals(oldSnapshot.SmoothNormals, snapshot.SmoothNormals)
+                            || (snapshot.SmoothNormals is not null && !sameWorld)
+                            || (baseline!.Surface.Snapshot.SmoothNormals is not null && (!sameWorld || (snapshot.SmoothNormals is null && geometryChanged)));
+                        if (smoothChanged)
+                        {
+                            smoothNormalsChanged = true;
+                            mask |= DirtySmoothNormals;
+                        }
+
                         bool snapMatChanged = !SameSceneMaterials(oldSnapshot.Materials, snapshot.Materials);
                         if (snapMatChanged)
                         {
@@ -176,7 +194,7 @@ public static class ProjectSceneAssembler
                         }
 
                         bool profileChanged = i == 0 && !ReferenceEquals(prior.Surface.Profile, next.Surface.Profile);
-                        changed |= geometryChanged || seedChanged || uvChanged || snapMatChanged || surfMatChanged
+                        changed |= geometryChanged || seedChanged || uvChanged || colorChanged || smoothChanged || snapMatChanged || surfMatChanged
                             || edgeMatChanged || flagsChanged || profileChanged;
                     }
 
@@ -245,6 +263,18 @@ public static class ProjectSceneAssembler
                     using (PoseEvaluationMetrics.Measure("composition.radial-seeds"))
                         updated = updated.WithRawRadialSeeds(CombineIncrementalRawRadialSeeds(
                             inputs, offset, baselineFrame.Surface.Snapshot.RawRadialSeeds, scratchActorDirtyMask));
+                }
+
+                if (colorsChanged)
+                {
+                    updated = updated.WithVertexColors(CombineIncrementalVertexColors(
+                        inputs, offset, baselineFrame.Surface.Snapshot.VertexColors, scratchActorDirtyMask));
+                }
+
+                if (smoothNormalsChanged)
+                {
+                    updated = updated.WithSmoothNormals(CombineIncrementalSmoothNormals(
+                        inputs, offset, baselineFrame.Surface.Snapshot.SmoothNormals, scratchActorDirtyMask));
                 }
 
                 IReadOnlyList<OriginalStyleMaterialBinding> nextBindings = baselineFrame.Surface.Materials;
@@ -497,6 +527,60 @@ public static class ProjectSceneAssembler
             return new(values);
         }
 
+        private static SceneVertexColors? CombineIncrementalVertexColors(IReadOnlyList<OriginalFrameScene> models,
+            int vertexCount, SceneVertexColors? baselineColors, byte[] dirtyMask)
+        {
+            bool present = false;
+            for (int i = 0; i < models.Count; i++)
+                if (models[i].Surface.Snapshot.VertexColors is not null) { present = true; break; }
+            if (!present) return null;
+            var values = new Vector4[vertexCount];
+            int offset = 0;
+            for (int i = 0; i < models.Count; i++)
+            {
+                var snapshot = models[i].Surface.Snapshot;
+                int count = snapshot.VertexCount;
+                if (count > vertexCount - offset)
+                    throw new ArgumentException("Project vertex layout changed; rebuild its baseline.", nameof(models));
+                if ((dirtyMask[i] & DirtyVertexColors) == 0 && baselineColors is not null)
+                    baselineColors.Vertices.Slice(offset, count).CopyTo(values.AsSpan(offset, count));
+                else if (snapshot.VertexColors is { } stream)
+                    stream.Vertices.CopyTo(values.AsSpan(offset, count));
+                else
+                    values.AsSpan(offset, count).Fill(Vector4.One);
+                offset = checked(offset + count);
+            }
+            if (offset != vertexCount)
+                throw new ArgumentException("Project vertex layout changed; rebuild its baseline.", nameof(models));
+            return new(values);
+        }
+
+        private static SceneSmoothNormals? CombineIncrementalSmoothNormals(IReadOnlyList<OriginalFrameScene> models,
+            int vertexCount, SceneSmoothNormals? baselineNormals, byte[] dirtyMask)
+        {
+            bool present = false;
+            for (int i = 0; i < models.Count; i++)
+                if (models[i].Surface.Snapshot.SmoothNormals is not null) { present = true; break; }
+            if (!present) return null;
+            var values = new Vector3[vertexCount];
+            int offset = 0;
+            for (int i = 0; i < models.Count; i++)
+            {
+                var snapshot = models[i].Surface.Snapshot;
+                int count = snapshot.VertexCount;
+                if (count > vertexCount - offset)
+                    throw new ArgumentException("Project vertex layout changed; rebuild its baseline.", nameof(models));
+                if ((dirtyMask[i] & DirtySmoothNormals) == 0 && baselineNormals is not null)
+                    baselineNormals.Normals.Slice(offset, count).CopyTo(values.AsSpan(offset, count));
+                else
+                    CopyTransformedSmoothNormals(snapshot, values.AsSpan(offset, count));
+                offset = checked(offset + count);
+            }
+            if (offset != vertexCount)
+                throw new ArgumentException("Project vertex layout changed; rebuild its baseline.", nameof(models));
+            return new(values);
+        }
+
         private OriginalFrameScene Remember(OriginalFrameScene result, IReadOnlyList<Guid> actorIds,
             IReadOnlyList<OriginalFrameScene> actorSources, IReadOnlyList<OriginalFrameScene> inputs,
             Vector3 ambient, Vector3 incoming, bool compatible)
@@ -677,7 +761,8 @@ public static class ProjectSceneAssembler
         }
         var scene=new SceneSnapshot(vertices,indices,materials,textures,world:null,camera:null,lightDirection:incomingDirection,
             additionalUvs:CombineAdditionalUvs(models,vertexCount),rawRadialSeeds:CombineRawRadialSeeds(models,vertexCount),
-            textureSource:textureSource,dynamicVertices:models.Any(m=>m.Surface.Snapshot.HasDynamicVertices));
+            textureSource:textureSource,dynamicVertices:models.Any(m=>m.Surface.Snapshot.HasDynamicVertices),
+            vertexColors:CombineVertexColors(models,vertexCount),smoothNormals:CombineSmoothNormals(models,vertexCount));
         var profile=models[0].Surface.Profile with{LightAmbient=lightColor,LightSpecular=lightColor};
         var outline=new OriginalOutlineData(edges,edgeMaterials);
         if(deferred.Count>0){scene=scene.WithDeferredRanges(deferred);outline=outline.WithDeferredSurface(scene);}
@@ -716,7 +801,9 @@ public static class ProjectSceneAssembler
         }
         var updated=baseline.Surface.Snapshot.WithDeformedVertices(vertices)
             .WithAdditionalUvs(CombineAdditionalUvs(models,count,baseline.Surface.Snapshot.AdditionalUvs))
-            .WithRawRadialSeeds(CombineRawRadialSeeds(models,count));
+            .WithRawRadialSeeds(CombineRawRadialSeeds(models,count))
+            .WithVertexColors(CombineVertexColors(models,count))
+            .WithSmoothNormals(CombineSmoothNormals(models,count));
         if(!materials.SequenceEqual(updated.Materials))updated=updated.WithMaterials(materials);
         return new(new(updated,bindings.SequenceEqual(baseline.Surface.Materials)?baseline.Surface.Materials:bindings,baseline.Surface.Profile),
             new(edges,edgeMaterials.SequenceEqual(baseline.Outline!.Materials)?baseline.Outline.Materials:edgeMaterials),baseline.OutlineOptions,baseline.Options,flags);
@@ -795,6 +882,70 @@ public static class ProjectSceneAssembler
         var combined=new SceneAdditionalUvs(channelCount,values);
         additionalUvCompositions.Add(combined,new(models,vertexCount));
         return combined;
+    }
+    private static SceneVertexColors? CombineVertexColors(IReadOnlyList<OriginalFrameScene> models,int vertexCount)
+    {
+        bool present=false;
+        foreach(var model in models)
+            if(model.Surface.Snapshot.VertexColors is not null){present=true;break;}
+        if(!present)return null;
+        var values=new Vector4[vertexCount];int offset=0;
+        foreach(var model in models)
+        {
+            var snapshot=model.Surface.Snapshot;
+            int count=snapshot.VertexCount;
+            if(snapshot.VertexColors is {} stream)stream.Vertices.CopyTo(values.AsSpan(offset,count));
+            else values.AsSpan(offset,count).Fill(Vector4.One);
+            offset=checked(offset+count);
+        }
+        return new(values);
+    }
+    private static SceneSmoothNormals? CombineSmoothNormals(IReadOnlyList<OriginalFrameScene> models,int vertexCount)
+    {
+        bool present=false;
+        foreach(var model in models)
+            if(model.Surface.Snapshot.SmoothNormals is not null){present=true;break;}
+        if(!present)return null;
+        var values=new Vector3[vertexCount];int offset=0;
+        foreach(var model in models)
+        {
+            var snapshot=model.Surface.Snapshot;
+            int count=snapshot.VertexCount;
+            CopyTransformedSmoothNormals(snapshot,values.AsSpan(offset,count));
+            offset=checked(offset+count);
+        }
+        return new(values);
+    }
+    private static void CopyTransformedSmoothNormals(SceneSnapshot snapshot,Span<Vector3> destination)
+    {
+        var world=snapshot.World;
+        bool isIdentity=world==Matrix4x4.Identity;
+        Matrix4x4 normalTransform=Matrix4x4.Identity;
+        if(!isIdentity)
+        {
+            if(!Matrix4x4.Invert(world,out var inverse))throw new ArgumentException("Project model world transform must be invertible.",nameof(world));
+            normalTransform=Matrix4x4.Transpose(inverse);
+        }
+        if(snapshot.SmoothNormals is {} stream)
+        {
+            if(isIdentity){stream.Normals.CopyTo(destination);return;}
+            var src=stream.Normals;
+            for(int i=0;i<destination.Length;i++)
+            {
+                var n=Vector3.TransformNormal(src[i],normalTransform);
+                float lenSq=n.LengthSquared();
+                destination[i]=float.IsFinite(lenSq)&&lenSq>1e-12f?Vector3.Normalize(n):Vector3.Zero;
+            }
+            return;
+        }
+        var fallbackSource=snapshot.WholeDeformation is null?snapshot:snapshot.StaticVertexView;
+        for(int i=0;i<destination.Length;i++)
+        {
+            var raw=fallbackSource.GetVertex(i).Normal;
+            var n=isIdentity?raw:Vector3.TransformNormal(raw,normalTransform);
+            float lenSq=n.LengthSquared();
+            destination[i]=float.IsFinite(lenSq)&&lenSq>1e-12f?Vector3.Normalize(n):Vector3.Zero;
+        }
     }
     private static void CopyTransformedVertices(SceneSnapshot snapshot,Span<SceneVertex> destination,int sourceStart=0)
     {

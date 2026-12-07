@@ -163,5 +163,66 @@ public sealed class OutputGiSettingsTests : IAsyncDisposable
         return baseline with { Preset = preset, Request = new(baseline.Request.Plan, quality) };
     }
 
+    [Fact]
+    public async Task OutputSettingsPreservesModernV2PipelineAndOptionsAcrossApplyRoundTrip() => await session.Dispatch(() =>
+    {
+        var customV2 = new ViewModernV2Options(
+            ToneMapping: ModernV2ToneMappingMode.AgX,
+            ExposureEv: 0.5f,
+            LightingFeedbackStrength: 1.2f,
+            HairOnFaceShadow: true,
+            HairOnFaceShadowStrength: 0.7f,
+            EyeOverHairStencil: true,
+            EyeOverHairOpacity: 0.4f,
+            ContactShadow: false,
+            ContactShadowStrength: 0.35f);
+        var defaultModern = EditorRenderEngineOptions.DefaultExportQuality(EditorModernRenderEngine.Instance);
+        Assert.Equal(RenderPipelineMode.ModernV2, defaultModern.PipelineMode);
+
+        var sourceQuality = defaultModern with { ModernV2 = customV2 };
+        var sourcePreset = new ViewOutputPresetDefinition(
+            "test.output-v2",
+            "Output V2 test",
+            new(1280, 720, ViewQualityPresets.Create(BuiltInPreviewPresetKind.Balanced)),
+            new(1920, 1080, new(30), sourceQuality));
+        var sourceDraft = new OutputSettingsDraft(
+            sourcePreset,
+            sourcePreset.Export.CreateRequest(0u, 0u),
+            OutputMediaKind.PngImage,
+            "export-v2.png",
+            TransparentBackground: true,
+            BackgroundColor: new System.Numerics.Vector4(1, 1, 1, 0),
+            VideoOptions: null);
+
+        var vm = new OutputSettingsViewModel(sourceDraft)
+        {
+            AntialiasingIndex = 2,
+            SmaaIndex = 3
+        };
+        Assert.True(vm.TryCreate(out var updated), vm.ValidationMessage);
+        Assert.Equal(RenderPipelineMode.ModernV2, updated!.Request.Quality!.PipelineMode);
+        Assert.Equal(customV2, updated.Request.Quality.EffectiveModernV2);
+        Assert.Equal(RenderPipelineMode.ModernV2, updated.Preset.Export.Quality!.PipelineMode);
+        Assert.Equal(customV2, updated.Preset.Export.Quality.EffectiveModernV2);
+
+        // Classic default export remains Forward without ModernV2 takeover
+        string classicDir = Path.Combine(MdaWorkRoot.Path("compat/20261206/output-v2-tests"), Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(classicDir);
+        try
+        {
+            string[] libs = ["Mmd.Modern.D3D9.Compatibility.dll", "d3dx9_43.dll", "d3dcompiler_43.dll"];
+            foreach (string lib in libs) File.WriteAllBytes(Path.Combine(classicDir, lib), [1]);
+            var classicDefault = EditorRenderEngineOptions.DefaultExportQuality(
+                new EditorClassicRenderEngine(new(Path.Combine(classicDir, libs[0]), Path.Combine(classicDir, libs[1]), Path.Combine(classicDir, libs[2])), classicDir));
+            Assert.Equal(RenderPipelineMode.Forward, classicDefault.PipelineMode);
+            Assert.Null(classicDefault.ModernV2);
+            var classicVm = new OutputSettingsViewModel(defaultQuality: classicDefault);
+            Assert.True(classicVm.TryCreate(out var classicUpdated), classicVm.ValidationMessage);
+            Assert.Equal(RenderPipelineMode.Forward, classicUpdated!.Request.Quality!.PipelineMode);
+        }
+        finally { Directory.Delete(classicDir, recursive: true); }
+        return true;
+    }, Token).WaitAsync(TimeSpan.FromSeconds(15), Token);
+
     public async ValueTask DisposeAsync() => await Task.Run(session.Dispose).ConfigureAwait(false);
 }

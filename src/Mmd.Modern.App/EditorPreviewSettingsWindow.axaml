@@ -385,6 +385,7 @@
                 <ComboBox Name="PreviewAntialiasingBox" Grid.Column="1" ItemsSource="{Binding AntialiasingModes}" SelectedIndex="{Binding AntialiasingIndex}" IsEnabled="{Binding IsSpatialAaEnabled}" local:PreviewHelp.Topic="aa.mode" AutomationProperties.Name="{Binding AntialiasingLabel}" />
               </Grid>
               <TextBlock Name="AntialiasingConflictHintText" Text="{Binding AntialiasingConflictHint}" Classes="hintWarn" Margin="164,0,0,0" IsVisible="{Binding HasAntialiasingConflictHint}" />
+              <TextBlock Name="ModernV2MsaaHintText" Text="{Binding ModernV2MsaaHint}" Classes="caption" Margin="164,0,0,0" IsVisible="{Binding ShowModernV2MsaaHint}" />
               <Grid ColumnDefinitions="164,210,*" Background="Transparent" local:PreviewHelp.Topic="help.aa.smaaQuality">
                 <TextBlock Text="{Binding SmaaLabel}" Classes="label" />
                 <ComboBox Name="PreviewSmaaQualityBox" Grid.Column="1" ItemsSource="{Binding SmaaQualities}" SelectedIndex="{Binding SmaaIndex}" IsEnabled="{Binding IsSmaa}" local:PreviewHelp.Topic="help.aa.smaaQuality" AutomationProperties.Name="{Binding SmaaLabel}" />
@@ -476,6 +477,28 @@
               </Grid>
               <TextBlock Name="ShadowSoftnessHintText" Text="{Binding ShadowSoftnessHint}" Classes="caption" Margin="164,0,0,0" IsVisible="{Binding ShowShadowSoftnessHint}" />
               <TextBlock Name="ShadowDisabledHintText" Text="{Binding ShadowDisabledHint}" Classes="hintWarn" Margin="164,0,0,0" IsVisible="{Binding IsShadowDisabled}" />
+              <StackPanel Name="ModernV2AnimeShadowsPanel" Spacing="10" Margin="0,6,0,0" IsVisible="{Binding IsModernV2}">
+                <Separator />
+                <TextBlock Text="{Binding V2AnimeShadowsSectionLabel}" Classes="section" />
+                <CheckBox Name="V2HairOnFaceCheckBox" IsChecked="{Binding V2HairOnFaceShadow}" Content="{Binding V2HairOnFaceLabel}" IsEnabled="{Binding IsModernV2Editable}" local:PreviewHelp.Topic="help.v2.hairOnFace" />
+                <Grid ColumnDefinitions="164,130,*" Background="Transparent" local:PreviewHelp.Topic="help.v2.hairOnFaceStrength">
+                  <TextBlock Text="{Binding V2HairOnFaceStrengthLabel}" Classes="label" />
+                  <validated:EditorNumericUpDown Name="V2HairOnFaceStrengthBox" Grid.Column="1" MenuDefaultValue="0.85" Value="{Binding V2HairOnFaceShadowStrength}" Minimum="0" Maximum="1" Increment="0.05" FormatString="0.##" IsEnabled="{Binding IsV2HairOnFaceEditable}" local:PreviewHelp.Topic="help.v2.hairOnFaceStrength" AutomationProperties.Name="{Binding V2HairOnFaceStrengthLabel}" />
+                  <validated:EditorValueSlider Grid.Column="2" Margin="12,0,0,0" Minimum="0" Maximum="1" SmallChange="0.05" LargeChange="0.2" Step="0.05" DefaultValue="0.85" Number="{Binding V2HairOnFaceShadowStrength, Mode=TwoWay}" IsEnabled="{Binding IsV2HairOnFaceEditable}" local:PreviewHelp.Topic="help.v2.hairOnFaceStrength" ToolTip.Tip="{DynamicResource Mda.Text.Slider.Hint}" AutomationProperties.Name="{Binding V2HairOnFaceStrengthLabel}" />
+                </Grid>
+                <CheckBox Name="V2EyeOverHairCheckBox" IsChecked="{Binding V2EyeOverHairStencil}" Content="{Binding V2EyeOverHairLabel}" IsEnabled="{Binding IsModernV2Editable}" local:PreviewHelp.Topic="help.v2.eyeOverHair" />
+                <Grid ColumnDefinitions="164,130,*" Background="Transparent" local:PreviewHelp.Topic="help.v2.eyeOverHairOpacity">
+                  <TextBlock Text="{Binding V2EyeOverHairOpacityLabel}" Classes="label" />
+                  <validated:EditorNumericUpDown Name="V2EyeOverHairOpacityBox" Grid.Column="1" MenuDefaultValue="0.45" Value="{Binding V2EyeOverHairOpacity}" Minimum="0" Maximum="1" Increment="0.05" FormatString="0.##" IsEnabled="{Binding IsV2EyeOverHairEditable}" local:PreviewHelp.Topic="help.v2.eyeOverHairOpacity" AutomationProperties.Name="{Binding V2EyeOverHairOpacityLabel}" />
+                  <validated:EditorValueSlider Grid.Column="2" Margin="12,0,0,0" Minimum="0" Maximum="1" SmallChange="0.05" LargeChange="0.2" Step="0.05" DefaultValue="0.45" Number="{Binding V2EyeOverHairOpacity, Mode=TwoWay}" IsEnabled="{Binding IsV2EyeOverHairEditable}" local:PreviewHelp.Topic="help.v2.eyeOverHairOpacity" ToolTip.Tip="{DynamicResource Mda.Text.Slider.Hint}" AutomationProperties.Name="{Binding V2EyeOverHairOpacityLabel}" />
+                </Grid>
+                <CheckBox Name="V2ContactShadowCheckBox" IsChecked="{Binding V2ContactShadow}" Content="{Binding V2ContactShadowLabel}" IsEnabled="{Binding IsModernV2Editable}" local:PreviewHelp.Topic="help.v2.contactShadow" />
+                <Grid ColumnDefinitions="164,130,*" Background="Transparent" local:PreviewHelp.Topic="help.v2.contactShadowStrength">
+                  <TextBlock Text="{Binding V2ContactShadowStrengthLabel}" Classes="label" />
+                  <validated:EditorNumericUpDown Name="V2ContactShadowStrengthBox" Grid.Column="1" MenuDefaultValue="0.48" Value="{Binding V2ContactShadowStrength}" Minimum="0" Maximum="1" Increment="0.05" FormatString="0.##" IsEnabled="{Binding IsV2ContactShadowEditable}" local:PreviewHelp.Topic="help.v2.contactShadowStrength" AutomationProperties.Name="{Binding V2ContactShadowStrengthLabel}" />
+                  <validated:EditorValueSlider Grid.Column="2" Margin="12,0,0,0" Minimum="0" Maximum="1" SmallChange="0.05" LargeChange="0.2" Step="0.05" DefaultValue="0.48" Number="{Binding V2ContactShadowStrength, Mode=TwoWay}" IsEnabled="{Binding IsV2ContactShadowEditable}" local:PreviewHelp.Topic="help.v2.contactShadowStrength" ToolTip.Tip="{DynamicResource Mda.Text.Slider.Hint}" AutomationProperties.Name="{Binding V2ContactShadowStrengthLabel}" />
+                </Grid>
+              </StackPanel>
             </StackPanel>
             <Separator />
             <StackPanel Spacing="10">
@@ -526,6 +549,13 @@
                   <ComboBox Name="PreviewSsaoSampleCountBox" Grid.Column="1" ItemsSource="{Binding SsaoSampleCountChoices}" SelectedIndex="{Binding SsaoSampleCountIndex}" IsEnabled="{Binding IsSsaoEditable}" local:PreviewHelp.Topic="help.ssao.samples" AutomationProperties.Name="{Binding SsaoSampleCountLabel}" />
                 </Grid>
                 <TextBlock Text="{Binding SceneAppearanceHint}" Classes="caption" />
+                <StackPanel Name="ModernV2AdvancedShadowPanel" Spacing="8" Margin="0,4,0,0" IsVisible="{Binding IsModernV2}">
+                  <CheckBox Name="V2PcsmCheckBox" IsChecked="{Binding V2PerCharacterShadow}" Content="{Binding V2PcsmLabel}" IsEnabled="{Binding IsModernV2Editable}" local:PreviewHelp.Topic="help.v2.pcsm" />
+                  <CheckBox Name="V2SceneCsmCheckBox" IsChecked="{Binding V2SceneCsm}" Content="{Binding V2SceneCsmLabel}" IsEnabled="{Binding IsModernV2Editable}" local:PreviewHelp.Topic="help.v2.sceneCsm" />
+                  <CheckBox Name="V2SphereNormalFaceCheckBox" IsChecked="{Binding V2SphereNormalFace}" Content="{Binding V2SphereNormalFaceLabel}" IsEnabled="{Binding IsModernV2Editable}" local:PreviewHelp.Topic="help.v2.sphereNormalFace" />
+                  <CheckBox Name="V2SmoothNormalOutlineCheckBox" IsChecked="{Binding V2SmoothNormalOutline}" Content="{Binding V2SmoothNormalOutlineLabel}" IsEnabled="{Binding IsModernV2Editable}" local:PreviewHelp.Topic="help.v2.smoothNormalOutline" />
+                  <CheckBox Name="V2CharacterMipmapsCheckBox" IsChecked="{Binding V2CharacterMipmaps}" Content="{Binding V2CharacterMipmapsLabel}" IsEnabled="{Binding IsModernV2Editable}" local:PreviewHelp.Topic="help.v2.characterMipmaps" />
+                </StackPanel>
               </StackPanel>
             </Expander>
           </StackPanel>
@@ -541,6 +571,27 @@
               <TextBlock Text="{Binding PipelineModeHint}" Classes="caption" Margin="164,0,0,0" />
             </StackPanel>
             <Separator />
+            <StackPanel Name="ModernV2SettingsPanel" Spacing="10" IsVisible="{Binding IsModernV2}">
+              <TextBlock Text="{Binding V2ColorSectionLabel}" Classes="section" />
+              <Grid ColumnDefinitions="164,220,*" Background="Transparent" local:PreviewHelp.Topic="v2.toneMapping">
+                <TextBlock Text="{Binding V2ToneMappingLabel}" Classes="label" />
+                <ComboBox Name="V2ToneMappingBox" Grid.Column="1" ItemsSource="{Binding V2ToneMappingChoices}" SelectedIndex="{Binding V2ToneMappingIndex}" IsEnabled="{Binding IsModernV2Editable}" local:PreviewHelp.Topic="v2.toneMapping" AutomationProperties.Name="{Binding V2ToneMappingLabel}" />
+              </Grid>
+              <TextBlock Name="V2ToneMappingHintText" Text="{Binding V2ToneMappingHint}" Classes="caption" Margin="164,0,0,0" />
+              <Grid ColumnDefinitions="164,130,*" Background="Transparent" local:PreviewHelp.Topic="help.v2.exposureEv">
+                <TextBlock Text="{Binding V2ExposureEvLabel}" Classes="label" />
+                <validated:EditorNumericUpDown Name="V2ExposureEvBox" Grid.Column="1" MenuDefaultValue="0" Value="{Binding V2ExposureEv}" Minimum="-8" Maximum="8" Increment="0.1" FormatString="0.##" IsEnabled="{Binding IsModernV2Editable}" local:PreviewHelp.Topic="help.v2.exposureEv" AutomationProperties.Name="{Binding V2ExposureEvLabel}" />
+                <validated:EditorValueSlider Grid.Column="2" Margin="12,0,0,0" Minimum="-8" Maximum="8" SmallChange="0.1" LargeChange="1" Step="0.1" DefaultValue="0" Number="{Binding V2ExposureEv, Mode=TwoWay}" IsEnabled="{Binding IsModernV2Editable}" local:PreviewHelp.Topic="help.v2.exposureEv" ToolTip.Tip="{DynamicResource Mda.Text.Slider.Hint}" AutomationProperties.Name="{Binding V2ExposureEvLabel}" />
+              </Grid>
+              <TextBlock Name="V2ExposureEvHintText" Text="{Binding V2ExposureEvHint}" Classes="caption" Margin="164,0,0,0" />
+              <Grid ColumnDefinitions="164,130,*" Background="Transparent" local:PreviewHelp.Topic="help.v2.lightingFeedback">
+                <TextBlock Text="{Binding V2LightingFeedbackLabel}" Classes="label" />
+                <validated:EditorNumericUpDown Name="V2LightingFeedbackBox" Grid.Column="1" MenuDefaultValue="1" Value="{Binding V2LightingFeedbackStrength}" Minimum="0" Maximum="2" Increment="0.05" FormatString="0.##" IsEnabled="{Binding IsModernV2Editable}" local:PreviewHelp.Topic="help.v2.lightingFeedback" AutomationProperties.Name="{Binding V2LightingFeedbackLabel}" />
+                <validated:EditorValueSlider Grid.Column="2" Margin="12,0,0,0" Minimum="0" Maximum="2" SmallChange="0.05" LargeChange="0.25" Step="0.05" DefaultValue="1" Number="{Binding V2LightingFeedbackStrength, Mode=TwoWay}" IsEnabled="{Binding IsModernV2Editable}" local:PreviewHelp.Topic="help.v2.lightingFeedback" ToolTip.Tip="{DynamicResource Mda.Text.Slider.Hint}" AutomationProperties.Name="{Binding V2LightingFeedbackLabel}" />
+              </Grid>
+              <TextBlock Name="V2LightingFeedbackHintText" Text="{Binding V2LightingFeedbackHint}" Classes="caption" Margin="164,0,0,0" />
+            </StackPanel>
+            <Separator IsVisible="{Binding IsModernV2}" />
 
             <!-- Path Tracing Common Section -->
             <StackPanel Name="PathTracingSettingsPanel" Spacing="10" IsVisible="{Binding IsPathTracing}">

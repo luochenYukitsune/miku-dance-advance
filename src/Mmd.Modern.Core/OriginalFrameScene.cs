@@ -33,6 +33,8 @@ public sealed class OriginalFrameScene
         {
             if(!float.IsFinite(flags.OutlineWidthScale)||flags.OutlineWidthScale<0||flags.OutlineWidthScale>4)
                 throw new ArgumentException("Outline width scale must be finite and between zero and four.",nameof(materials));
+            if(flags.SemanticRole is {} semanticRole && !Enum.IsDefined(semanticRole))
+                throw new ArgumentException("Unknown material semantic role.",nameof(materials));
             if(flags.CharacterToonResponse is {} response) CharacterToonMath.Validate(response);
             if(flags.CharacterOutlineStyle is {} style) CharacterOutlineMath.Validate(style);
         }

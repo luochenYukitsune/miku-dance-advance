@@ -93,7 +93,23 @@ internal static class D3D12ViewScene
         bool forwardShadows = options.PipelineMode != RenderPipelineMode.PathTracing
             || options.PathTracing?.ShadingMode == PathTracingShadingMode.PhysicalWithStyledCharacters;
         if (!forwardShadows || quality.Shadow is { Resolution: 0 } || shadowPose is { Mode: 0 })
+        {
             options = options with { SelfShadow = null };
+            if (options.PipelineMode == RenderPipelineMode.ModernV2 && options.ModernV2 is { } v2Shadow)
+            {
+                options = options with
+                {
+                    ModernV2 = v2Shadow with
+                    {
+                        Shadow = v2Shadow.EffectiveShadow with
+                        {
+                            EnablePerCharacterShadow = false,
+                            EnableSceneCsm = false
+                        }
+                    }
+                };
+            }
+        }
         else if (sceneShadow)
         {
             // Resolve after the sampled main light above. Fit the complete composed world geometry,

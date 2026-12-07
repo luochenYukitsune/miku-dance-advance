@@ -4,6 +4,7 @@ using Mmd.Modern.Application;
 using Mmd.Modern.Core;
 using Mmd.Modern.Plugins.Contracts;
 using Mmd.Modern.Rendering.D3D12;
+using Mmd.Modern.Rendering.D3D12.ModernV2;
 using SceneSnapshot = Mmd.Modern.Core.SceneSnapshot;
 
 namespace Mmd.Modern.ViewOutput.D3D12;
@@ -249,7 +250,7 @@ internal sealed class D3D12ViewRenderingStylesCache
             var resultScene = bs.ResolveSceneMaterials(cfg, scene, pf.SurfaceStyles, validateGeometry);
             pf.LastValidatedSnapshot = snapshot;
 
-            var cachedResult = new D3D12ViewRenderingStylesResult(resultScene, pf.SurfaceStyles, bs.StaticDiagnostics);
+            var cachedResult = new D3D12ViewRenderingStylesResult(resultScene, pf.SurfaceStyles, bs.StaticDiagnostics, pf.ModernV2PluginStyles);
             lastExactScene = scene;
             lastExactResult = cachedResult;
             return cachedResult;
@@ -272,6 +273,7 @@ internal sealed class D3D12ViewRenderingStylesCache
         Vector3 cameraPosition = (scene.Options?.CameraOverride ?? snapshot.Camera).Eye;
 
         List<int>? observedTextureIndices = null;
+        List<D3D12V2MaterialSlotContext>? v2Slots = cfg.StyleCatalog.HasV2Styles ? [] : null;
         for (int i = 0; i < bs.OrderedPluginOrDeferredSteps.Length; i++)
         {
             var step = bs.OrderedPluginOrDeferredSteps[i];
@@ -300,12 +302,16 @@ internal sealed class D3D12ViewRenderingStylesCache
                 primaryLightColor,
                 cameraPosition,
                 cfg.GuessMaterialRoles,
+                out var drawContext,
                 slot.ClassificationCache,
                 observedTextureIndices);
             table.SetMaterial(slot.FrameIndex, resolvedStyle);
+            if (v2Slots is not null && drawContext is not null && cfg.StyleCatalog.TryGetV2Entry(slot.PipelineId, out var v2Entry))
+                v2Slots.Add(new D3D12V2MaterialSlotContext(slot.FrameIndex, v2Entry, drawContext));
         }
 
         var surfaceStyles = table.ToSurfaceStyleMap(cfg.EffectiveCatalog);
+        var v2Provider = D3D12V2StylePluginAdapter.CreateProvider(scene.Materials.Count, v2Slots);
 
         var resultScene = bs.ApplyTransformations(cfg, scene);
         surfaceStyles.Validate(resultScene);
@@ -315,13 +321,14 @@ internal sealed class D3D12ViewRenderingStylesCache
             inputsMap,
             bs,
             surfaceStyles,
+            v2Provider,
             primaryLightDirection,
             primaryLightColor,
             cameraPosition,
             observedTextureIndices);
         bs.CommitMaterialTransformCache(scene, resultScene, surfaceStyles, bs.HasEffectiveTreatment(surfaceStyles));
 
-        var result = new D3D12ViewRenderingStylesResult(resultScene, surfaceStyles, bs.StaticDiagnostics);
+        var result = new D3D12ViewRenderingStylesResult(resultScene, surfaceStyles, bs.StaticDiagnostics, v2Provider);
         lastExactScene = scene;
         lastExactResult = result;
         return result;
@@ -910,6 +917,7 @@ internal sealed class D3D12ViewRenderingStylesCache
         private readonly SceneInputSnapshot[] sceneInputSnapshots;
 
         public D3D12SurfaceStyleMap SurfaceStyles { get; }
+        public IModernV2PluginStyleProvider? ModernV2PluginStyles { get; }
         public bool NeedsAdditionalUvs { get; }
         public bool NeedsRawRadialSeeds { get; }
         public bool HasEmptyMikkBufferBinding { get; }
@@ -925,6 +933,7 @@ internal sealed class D3D12ViewRenderingStylesCache
             MaterialSnapshot[] materialSnapshots,
             SceneInputSnapshot[] sceneInputSnapshots,
             D3D12SurfaceStyleMap surfaceStyles,
+            IModernV2PluginStyleProvider? modernV2PluginStyles,
             bool needsAdditionalUvs,
             bool needsRawRadialSeeds,
             bool hasEmptyMikkBufferBinding,
@@ -939,6 +948,7 @@ internal sealed class D3D12ViewRenderingStylesCache
             this.materialSnapshots = materialSnapshots;
             this.sceneInputSnapshots = sceneInputSnapshots;
             SurfaceStyles = surfaceStyles;
+            ModernV2PluginStyles = modernV2PluginStyles;
             NeedsAdditionalUvs = needsAdditionalUvs;
             NeedsRawRadialSeeds = needsRawRadialSeeds;
             HasEmptyMikkBufferBinding = hasEmptyMikkBufferBinding;
@@ -951,6 +961,7 @@ internal sealed class D3D12ViewRenderingStylesCache
             IReadOnlyDictionary<Guid, SceneObjectRenderInputs> inputsMap,
             PreparedBindings bs,
             D3D12SurfaceStyleMap surfaceStyles,
+            IModernV2PluginStyleProvider? modernV2PluginStyles,
             Vector3 primaryLightDirection,
             Vector3 primaryLightColor,
             Vector3 cameraPosition,
@@ -1040,6 +1051,7 @@ internal sealed class D3D12ViewRenderingStylesCache
                 matSnapshots,
                 inputSnapshots,
                 surfaceStyles,
+                modernV2PluginStyles,
                 needsAdditionalUvs,
                 needsRawRadialSeeds,
                 hasEmptyMikkBufferBinding,

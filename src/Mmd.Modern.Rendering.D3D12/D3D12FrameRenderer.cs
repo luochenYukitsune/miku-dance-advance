@@ -58,8 +58,11 @@ public sealed partial class D3D12FrameRenderer : IDisposable
     private readonly MipmapTextureCache mipmapCache = new();
     private readonly PostEffectTargetRecorder targetRecorder = new();
     private D3D12SurfaceStyleMap? lastSubmittedSurfaceStyles;
+    private D3D12SurfaceStyleMap? lastSubmittedNativeTaaSurfaceStyles;
+    private ModernV2.IModernV2PluginStyleProvider? lastSubmittedModernV2PluginStyles;
+    private ModernV2.IModernV2PluginStyleProvider? lastSubmittedNativeTaaModernV2PluginStyles;
     private (int DisplayWidth, int DisplayHeight, string Loader, D3D12TemporalUpscalingMode Mode, D3D12FsrQualityPreset Quality,
-        D3D12XeSsQuality XeSsQuality, D3D12DlssQuality DlssQuality, string? DlssSdkDirectory)? temporalConfiguration;
+        D3D12XeSsQuality XeSsQuality, D3D12DlssQuality DlssQuality, string? DlssSdkDirectory, bool HdrInput)? temporalConfiguration;
     public D3D12TemporalUpscalingStatistics? TemporalUpscalingStatistics { get; private set; }
     public D3D12CaptureMemoryStatistics? CaptureMemoryStatistics { get; private set; }
     internal D3D12VisibilityStatistics? VisibilityStatistics=>originalRecorder.LastVisibilityStatistics;
@@ -90,6 +93,7 @@ public sealed partial class D3D12FrameRenderer : IDisposable
     public D3D12PathTracingStatistics? PathTracingStatistics => pathTracingRenderer?.LastStatistics;
     internal D3D12OriginalStyleRenderer OriginalRecorder => originalRecorder;
     internal bool LastNativeTaaReset => nativeTaaPass?.LastReset ?? false;
+    internal string LastNativeTaaResetReason { get; private set; } = "None";
     internal int NativeTaaPhase => nativeTaaHistory.Phase;
     public D3D12GpuSkinningStatistics? GpuSkinningStatistics => cache.ExistingGpuSkinning?.Statistics;
     public string? RayGiBackendIdentity => rayGiRenderer?.LastBackendIdentity;
@@ -210,10 +214,11 @@ public sealed partial class D3D12FrameRenderer : IDisposable
         return 1;
     }
 
-    private static void ValidateOutputModes(OriginalFrameScene frame, bool capture,
+    internal static void ValidateOutputModes(OriginalFrameScene frame, bool capture,
         D3D12SpatialUpscalingMode spatialMode, D3D12TemporalUpscalingMode temporalMode,
         RayGiOptions? rayGiOptions = null, float renderScale = 1f, D3D12DepthRimOptions? depthRim = null,
-        D3D12PostProcessStackDescriptor? postProcess = null)
+        D3D12PostProcessStackDescriptor? postProcess = null,
+        bool spatialEnableRcas = false, D3D12SharpeningOptions? sharpening = null)
     {
         var antialiasing = frame.Options?.Antialiasing ?? FrameAntialiasing.Off;
         bool pathTracing = frame.Options?.PipelineMode == RenderPipelineMode.PathTracing;
@@ -275,6 +280,8 @@ public sealed partial class D3D12FrameRenderer : IDisposable
             throw new NotSupportedException("MSAA cannot be combined with spatial supersampling, FSR1, or temporal upscaling.");
         if (spatialMode == D3D12SpatialUpscalingMode.Fsr1 && frame.Options?.BackgroundColor is { W: not 1f })
             throw new NotSupportedException("FSR1 currently requires an opaque background; transparent coverage reconstruction is not implemented.");
+        if (spatialMode == D3D12SpatialUpscalingMode.Fsr1 && spatialEnableRcas && sharpening is { IsActive: true })
+            throw new NotSupportedException("FSR1 RCAS (EnableRcas = true) cannot be combined with standalone RCAS sharpening (Sharpening.Enabled = true); disable one to avoid double RCAS sharpening.");
     }
 
     internal bool[] GetMipmapTextures(OriginalFrameScene frame, D3D12SurfaceStyleMap? surfaceStyles = null)

@@ -93,7 +93,8 @@ public sealed partial class SceneCompositionEditor
                 var input=SceneModelShadingPolicy.Apply(item.Source,item.Role);var snapshot=input.Surface.Snapshot;
                 var transformed=new SceneSnapshot(snapshot.Vertices,snapshot.Indices,snapshot.Materials,snapshot.Textures,
                     world:snapshot.World*item.World,camera:snapshot.Camera,lightDirection:snapshot.LightDirection,
-                    additionalUvs:snapshot.AdditionalUvs,rawRadialSeeds:snapshot.RawRadialSeeds);
+                    additionalUvs:snapshot.AdditionalUvs,rawRadialSeeds:snapshot.RawRadialSeeds,
+                    vertexColors:snapshot.VertexColors,smoothNormals:snapshot.SmoothNormals);
                 return new OriginalFrameScene(new(transformed,input.Surface.Materials,input.Surface.Profile),input.Outline,input.OutlineOptions,materials:input.Materials);
             }).ToArray();
             var first=objects[0].Source.Surface;

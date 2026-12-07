@@ -258,6 +258,281 @@ public sealed partial class EndfieldStyleDefinition
         _ => StylizedDefaults,
     };
 
+    public StyleV2DrawData? BuildV2MaterialDrawData(StyleDrawContext context, StyleV2SemanticRole semanticRole)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        var effectiveRole = ResolveEffectiveV2Role(context, semanticRole);
+        var active = FilterBindings(context.Bindings);
+        if (active.Count == 0 || !TryParseBindings(active, out var parsed, out _))
+            return BuildV2DefaultDrawData(context, effectiveRole);
+
+        if (parsed.FaceSdf is { } face)
+            return BuildV2FaceSdfDrawData(context, face, effectiveRole);
+
+        bool hasHair = parsed.Hair is not null;
+        bool hasRim = parsed.Rim is { EdgeStrength: not 0f };
+        bool hasMatcap = parsed.Matcap is not null;
+        bool hasPalette = hasMatcap && parsed.Palette is not null;
+        bool hasBaseImage = hasPalette && parsed.BaseImage is not null;
+
+        if (!hasHair && !hasRim && !hasMatcap)
+            return BuildV2DefaultDrawData(context, effectiveRole);
+
+        return BuildV2ComposableDrawData(context, parsed, effectiveRole, hasHair, hasRim, hasMatcap, hasPalette, hasBaseImage);
+    }
+
+    private static StyleV2DrawData BuildV2DefaultDrawData(StyleDrawContext context, StyleV2SemanticRole role)
+    {
+        var shading = ResolveGlobalStylizedOverride(context)
+            ?? context.StylizedShading
+            ?? ResolveDefaultShadingForRole(context.ResolvedRole);
+        var treatment = context.Treatment
+            ?? (RoleTreatments.TryGetValue(context.ResolvedRole, out var defaultTreatment) ? defaultTreatment : null);
+        float transitionWidth = ToonDefaults.TransitionWidth * (treatment?.TransitionWidthScale ?? 0.6f);
+        float faceNormalStrength = context.FaceEyeDefaults?.FaceNormalShadeStrength ?? FaceEyeDefaults.FaceNormalShadeStrength;
+        float shadowValueLinear = SrgbToLinearScalarV2(shading.ShadowValue);
+        float effectiveSaturation = shading.Saturation * (treatment?.Saturation ?? 1f);
+
+        var cb = new StyleConstantBufferBuilder()
+            .Write(new Vector4(shading.ShadowStrength, shadowValueLinear, shading.ShadowHue, shading.WarmStrength))
+            .Write(new Vector4(effectiveSaturation, shading.Contrast, shading.Brightness, transitionWidth))
+            .Write(new Vector4(SrgbToLinearV2(shading.ShadowTint), ToonDefaults.Threshold))
+            .Write(new Vector4(SrgbToLinearV2(shading.WarmColor), faceNormalStrength))
+            .Write(new Vector4(
+                treatment?.ValueContrast ?? 0f,
+                treatment?.ShadeGamma ?? 1f,
+                treatment?.HairHighlightStrength ?? 0f,
+                treatment?.HairHighlightWidth ?? 0.12f))
+            .ToArray();
+
+        return new StyleV2DrawData(
+            ShaderModuleId: EndfieldShaders.DefaultModuleId,
+            SurfaceContract: BuildV2SurfaceContract(role, isFaceSdf: false, customRimStrength: 0f),
+            ConstantBufferData: cb);
+    }
+
+    private static StyleV2DrawData BuildV2FaceSdfDrawData(StyleDrawContext context, ParsedFaceSdf face, StyleV2SemanticRole fallbackRole)
+    {
+        if (context.FaceEyeDefaults is { FaceNormalShadeStrength: 0f })
+            return BuildV2DefaultDrawData(context, fallbackRole);
+
+        int primaryComposed = ResolveComposedTextureIndex(context, face.PrimarySlot);
+        int secondaryComposed = ResolveComposedTextureIndex(context, face.SecondarySlot);
+        var (forward, right) = ResolveFaceBasis(context, face.BoneBinding);
+
+        var cb = new StyleConstantBufferBuilder()
+            .Write(new Vector4(forward, 0f))
+            .Write(new Vector4(right, 0f))
+            .Write(new Vector4(face.Transition, face.Offset, 1f, 0f))
+            .ToArray();
+
+        return new StyleV2DrawData(
+            ShaderModuleId: EndfieldShaders.FaceSdfModuleId,
+            SurfaceContract: BuildV2SurfaceContract(StyleV2SemanticRole.Face, isFaceSdf: true, customRimStrength: 0f),
+            ConstantBufferData: cb,
+            TextureBindings:
+            [
+                new StyleTextureBinding(0, primaryComposed, Encoding: StyleTextureEncoding.Linear, MipRule: StyleTextureMipRule.PointNoMip),
+                new StyleTextureBinding(1, secondaryComposed, Encoding: StyleTextureEncoding.Linear, MipRule: StyleTextureMipRule.PointNoMip),
+            ]);
+    }
+
+    private static StyleV2DrawData BuildV2ComposableDrawData(
+        StyleDrawContext context,
+        ParsedEndfieldBindings parsed,
+        StyleV2SemanticRole role,
+        bool hasHair,
+        bool hasRim,
+        bool hasMatcap,
+        bool hasPalette,
+        bool hasBaseImage)
+    {
+        string moduleId = EndfieldShaders.ResolveModuleId(hasHair, hasRim, hasMatcap, hasPalette, hasBaseImage);
+        var textures = new List<StyleTextureBinding>(8);
+
+        int AllocSlot(int composedIndex, StyleTextureEncoding encoding, bool allowDiffuseAlias = false)
+        {
+            if (composedIndex < 0)
+                return -1;
+            if (allowDiffuseAlias && composedIndex == context.BaseTextureIndex && encoding == StyleTextureEncoding.SrgbColor)
+                return 8;
+            for (int i = 0; i < textures.Count; i++)
+            {
+                if (textures[i].SceneTextureIndex == composedIndex && textures[i].Encoding == encoding)
+                    return textures[i].SlotIndex;
+            }
+            if (textures.Count < 8)
+            {
+                int slot = textures.Count;
+                textures.Add(new StyleTextureBinding(slot, composedIndex, Encoding: encoding, MipRule: StyleTextureMipRule.PointNoMip));
+                return slot;
+            }
+            if (composedIndex == context.BaseTextureIndex)
+                return 8;
+            return -1;
+        }
+
+        int hairGreenSlot = -1;
+        int matcapNormalSlot = -1, matcapPSlot = -1, matcapColorSlot = -1;
+        int paletteEmissionSlot = -1, paletteReceivedSlot = -1;
+        int baseImageColorSlot = -1, baseImageDetailSlot = -1, baseImageShadowSlot = -1;
+
+        var blocks = new Vector4[25];
+        float transitionWidth = ToonDefaults.TransitionWidth * (context.Treatment?.TransitionWidthScale ?? 0.6f);
+
+        if (hasHair)
+        {
+            var h = parsed.Hair!;
+            hairGreenSlot = AllocSlot(ResolveComposedTextureIndex(context, h.TextureSlot), StyleTextureEncoding.Linear);
+            blocks[3] = new Vector4(SrgbToLinearV2(h.PaletteColor), h.Brightness);
+        }
+
+        float customRimStrength = 0f;
+        if (hasRim)
+        {
+            var r = parsed.Rim!;
+            customRimStrength = r.EdgeStrength;
+            blocks[4] = new Vector4(SrgbToLinearV2(r.BaseColor), r.RangeStrength);
+            blocks[5] = new Vector4(SrgbToLinearV2(r.RimColor), r.RadialStrength);
+            blocks[6] = new Vector4(r.EdgeSize, r.EdgeStrength, r.DirectionRadians, 0f);
+        }
+
+        if (hasMatcap)
+        {
+            var m = parsed.Matcap!;
+            var hr = parsed.HighlightRange;
+            var lightCtrl = m.LightControlDirection is { } dir && float.IsFinite(dir.X) && float.IsFinite(dir.Y) && float.IsFinite(dir.Z) && dir.LengthSquared() > 1e-12f
+                ? Vector3.Normalize(dir)
+                : Vector3.UnitZ;
+            var matcapEncoding = ParseColorEncoding(m.MatcapEncoding, out bool matcapIsBgr);
+
+            matcapNormalSlot = AllocSlot(ResolveComposedTextureIndex(context, m.NormalSlot), StyleTextureEncoding.Linear);
+            matcapPSlot = AllocSlot(ResolveComposedTextureIndex(context, m.PSlot), StyleTextureEncoding.Linear);
+            matcapColorSlot = AllocSlot(ResolveComposedTextureIndex(context, m.MatcapSlot), matcapEncoding);
+
+            blocks[7] = new Vector4(SrgbToLinearV2(m.BaseColor), m.BaselineStrength);
+            blocks[8] = new Vector4(SrgbToLinearV2(m.HighlightColor), m.NormalStrength);
+            blocks[9] = new Vector4(m.RotationRadians, m.HighlightCoefficient, m.ShadowHardness, m.CoupleEndfieldPalette ? 1f : 0f);
+            blocks[10] = new Vector4(lightCtrl, 0f);
+            blocks[11] = hr is not null
+                ? new Vector4(1f, hr.OverallBrightness, hr.HighlightBrightness, hr.DirectionalShadowNormalStrength)
+                : Vector4.Zero;
+            blocks[12] = hr is not null
+                ? new Vector4(hr.DirectionalShadowWorldDirection, hr.DirectionalShadowWidth)
+                : Vector4.Zero;
+            blocks[13] = new Vector4(matcapIsBgr ? 1f : 0f, 0f, 0f, 0f);
+        }
+
+        if (hasPalette)
+        {
+            var p = parsed.Palette!;
+            float emissionMode = InputModeCode(p.EmissionInputMode);
+            float receivedMode = InputModeCode(p.ReceivedLightInputMode);
+            var primaryRadiance = string.Equals(p.ReceivedLightInputMode, "RendererDiffuse", StringComparison.Ordinal)
+                ? SrgbToLinearV2(context.PrimaryLightColor)
+                : Vector3.Zero;
+
+            if (p.ConsumesEmissionTexture && p.EmissionSlot is { } emSlot)
+                paletteEmissionSlot = AllocSlot(ResolveComposedTextureIndex(context, emSlot), StyleTextureEncoding.Linear);
+            if (p.ConsumesReceivedLightTexture && p.ReceivedLightSlot is { } rlSlot)
+                paletteReceivedSlot = AllocSlot(ResolveComposedTextureIndex(context, rlSlot), StyleTextureEncoding.Linear);
+
+            blocks[14] = new Vector4(p.EmissionStrength, p.UniformEmissionBlue, p.Density, emissionMode);
+            blocks[15] = new Vector4(p.ReceivedLightLinearRgb, p.LightInfluence);
+            blocks[16] = new Vector4(receivedMode, primaryRadiance.X, primaryRadiance.Y, primaryRadiance.Z);
+        }
+
+        if (hasBaseImage)
+        {
+            var b = parsed.BaseImage!;
+            var baseEncoding = ParseColorEncoding(b.BaseEncoding, out bool baseIsBgr);
+
+            if (b.ConsumesBaseTexture && b.BaseSlot is { } baseSlot)
+                baseImageColorSlot = AllocSlot(ResolveComposedTextureIndex(context, baseSlot), baseEncoding, allowDiffuseAlias: true);
+            if (b.ConsumesDetailTexture && b.DetailSlot is { } detailSlot)
+                baseImageDetailSlot = AllocSlot(ResolveComposedTextureIndex(context, detailSlot), StyleTextureEncoding.Linear);
+            if (b.ConsumesShadowTexture && b.ShadowSlot is { } shadowSlot)
+                baseImageShadowSlot = AllocSlot(ResolveComposedTextureIndex(context, shadowSlot), StyleTextureEncoding.Linear);
+
+            blocks[17] = new Vector4(b.BaseImageLinearRgb, b.Contrast);
+            blocks[18] = new Vector4(SrgbToLinearV2(b.ModelColor), b.ShadowFactor);
+            blocks[19] = new Vector4(SrgbToLinearV2(b.ShadowColor), b.WarmTint);
+            blocks[20] = new Vector4(b.ColorMultiplier, b.Saturation);
+            blocks[21] = new Vector4(b.DetailBlue, b.ShadowStrength, InputModeCode(b.BaseInputMode), InputModeCode(b.DetailInputMode));
+            blocks[22] = new Vector4(InputModeCode(b.ShadowInputMode), baseIsBgr ? 1f : 0f, 0f, 0f);
+            blocks[23] = new Vector4(b.DirectionalShadowWorldDirection ?? Vector3.UnitZ, b.DirectionalShadowWidth ?? 0.3f);
+            blocks[24] = new Vector4(b.HasFacingBase ? 1f : 0f, b.FacingBaseBlend, b.HasDirectionalShadow ? 1f : 0f, b.DirectionalShadowNormalStrength ?? 2f);
+        }
+
+        blocks[0] = new Vector4(hairGreenSlot, matcapNormalSlot, matcapPSlot, matcapColorSlot);
+        blocks[1] = new Vector4(paletteEmissionSlot, paletteReceivedSlot, baseImageColorSlot, baseImageDetailSlot);
+        blocks[2] = new Vector4(baseImageShadowSlot, transitionWidth, ToonDefaults.Threshold, 0f);
+
+        var cb = new StyleConstantBufferBuilder();
+        for (int i = 0; i < blocks.Length; i++)
+            cb.Write(blocks[i]);
+
+        return new StyleV2DrawData(
+            ShaderModuleId: moduleId,
+            SurfaceContract: BuildV2SurfaceContract(hasHair && !hasMatcap ? StyleV2SemanticRole.Hair : role, isFaceSdf: false, customRimStrength: customRimStrength),
+            ConstantBufferData: cb.ToArray(),
+            TextureBindings: textures.Count > 0 ? textures : null);
+    }
+
+    private static StyleV2SemanticRole ResolveEffectiveV2Role(StyleDrawContext context, StyleV2SemanticRole analyzerRole)
+    {
+        if (analyzerRole == StyleV2SemanticRole.Stage)
+            return StyleV2SemanticRole.Stage;
+        return context.ResolvedRole switch
+        {
+            StyleMaterialRole.Face => analyzerRole is StyleV2SemanticRole.Eyebrow or StyleV2SemanticRole.Eyelash ? analyzerRole : StyleV2SemanticRole.Face,
+            StyleMaterialRole.Eye => analyzerRole is StyleV2SemanticRole.Eyebrow or StyleV2SemanticRole.Eyelash ? analyzerRole : StyleV2SemanticRole.Eye,
+            StyleMaterialRole.Hair => StyleV2SemanticRole.Hair,
+            _ => analyzerRole,
+        };
+    }
+
+    private static StyleV2MaterialSurfaceContract BuildV2SurfaceContract(StyleV2SemanticRole role, bool isFaceSdf, float customRimStrength)
+    {
+        bool isFace = role == StyleV2SemanticRole.Face;
+        bool isEye = role == StyleV2SemanticRole.Eye;
+        bool isBrowOrLash = role is StyleV2SemanticRole.Eyebrow or StyleV2SemanticRole.Eyelash;
+        bool isEyeDetail = isEye || isBrowOrLash;
+        bool isHair = role == StyleV2SemanticRole.Hair;
+        bool isStage = role == StyleV2SemanticRole.Stage;
+        bool isTranslucent = role == StyleV2SemanticRole.Translucent;
+
+        float hairReceive = isFace ? 1f : 0f;
+        float sphereBlend = isFace && !isFaceSdf ? 0.94f : 0f;
+        float rimWeight = (isEyeDetail || isStage || isTranslucent)
+            ? 0f
+            : (isFace ? 0.40f : Math.Clamp(1.0f - Math.Clamp(customRimStrength, 0f, 0.85f), 0f, 1f));
+        float ssaoWeight = (isFace || isEyeDetail) ? 0f : (isHair || role == StyleV2SemanticRole.Skin ? 0.55f : (isStage ? 1f : 0.75f));
+        float reactive = isTranslucent ? 0.80f : (isEyeDetail ? 0.65f : (isHair ? 0.35f : 0.20f));
+
+        return new StyleV2MaterialSurfaceContract(
+            SemanticRole: role,
+            AmbientFeedbackStrength: 1f,
+            HairOnFaceShadowReceiveStrength: hairReceive,
+            SphereNormalBlendStrength: sphereBlend,
+            RimMaskWeight: rimWeight,
+            SsaoMaskWeight: ssaoWeight,
+            ReactiveMaskWeight: reactive,
+            EnableEyeOverHairStencil: isBrowOrLash,
+            UseSmoothNormalOutline: true,
+            EnableCharacterMipmaps: true,
+            MipBias: -0.5f);
+    }
+
+    private static float SrgbToLinearScalarV2(float c)
+    {
+        float v = Math.Clamp(c, 0f, 1f);
+        return v <= 0.04045f ? v / 12.92f : MathF.Pow((v + 0.055f) / 1.055f, 2.4f);
+    }
+
+    private static Vector3 SrgbToLinearV2(Vector3 srgb)
+        => new(SrgbToLinearScalarV2(srgb.X), SrgbToLinearScalarV2(srgb.Y), SrgbToLinearScalarV2(srgb.Z));
+
     private static bool TryApplyClamped(StyleMaterialBindingData global, string key, float min, float max, ref float target)
     {
         if (global.NumberValues is null || !global.NumberValues.TryGetValue(key, out double val) || !double.IsFinite(val))

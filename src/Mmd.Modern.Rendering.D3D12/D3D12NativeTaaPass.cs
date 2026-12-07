@@ -25,6 +25,7 @@ internal sealed class D3D12NativeTaaPass(D3D12GpuRuntime runtime, D3D12GpuCache 
     private bool hasCommittedHistory, hasPendingCommit, pendingWasReset;
     private ID3D12Resource? zeroReactiveFallback;
     private (byte[] Vertex, byte[] Pixel)? shaders;
+    private (byte[] Vertex, byte[] Pixel)? hdrShaders;
     private bool disposed;
 
     internal bool LastReset { get; private set; }
@@ -36,13 +37,48 @@ internal sealed class D3D12NativeTaaPass(D3D12GpuRuntime runtime, D3D12GpuCache 
         Vector2 jitterPixels,
         bool resetHistory)
     {
+        if (temporalInputs.Width != currentColor.Width || temporalInputs.Height != currentColor.Height)
+            throw new InvalidOperationException("Native TAA requires render-resolution temporal inputs matching scene color.");
+        return RecordCore(
+            context,
+            currentColor,
+            temporalInputs.Depth,
+            Format.R32_Float,
+            temporalInputs.MotionVectors,
+            temporalInputs.ReactiveMask,
+            jitterPixels,
+            resetHistory);
+    }
+
+    /// <summary>Linear FP16 HDR / unified GBuffer overload accepting arbitrary depth/velocity/reactive SRV resources
+    /// (avoids redundant temporal geometry re-rasterization in Modern V2).</summary>
+    internal Result RecordDirect(
+        D3D12RecordingContext context,
+        D3D12GpuTarget currentColor,
+        ID3D12Resource depthResource,
+        Format depthSrvFormat,
+        ID3D12Resource motionVectorsResource,
+        ID3D12Resource? reactiveMaskResource,
+        Vector2 jitterPixels,
+        bool resetHistory)
+        => RecordCore(context, currentColor, depthResource, depthSrvFormat, motionVectorsResource, reactiveMaskResource, jitterPixels, resetHistory);
+
+    private Result RecordCore(
+        D3D12RecordingContext context,
+        D3D12GpuTarget currentColor,
+        ID3D12Resource depthResource,
+        Format depthSrvFormat,
+        ID3D12Resource motionVectorsResource,
+        ID3D12Resource? reactiveMaskResource,
+        Vector2 jitterPixels,
+        bool resetHistory)
+    {
         ObjectDisposedException.ThrowIf(disposed, this);
         if (!ReferenceEquals(context.Runtime, runtime) || !runtime.IsRecording)
             throw new InvalidOperationException("Native TAA requires an open recording frame on the owning runtime.");
-        if (currentColor.Depth || currentColor.Format != Format.R8G8B8A8_UNorm || !currentColor.Initialized)
-            throw new InvalidOperationException("Native TAA requires initialized display RGBA8 scene color.");
-        if (temporalInputs.Width != currentColor.Width || temporalInputs.Height != currentColor.Height)
-            throw new InvalidOperationException("Native TAA requires render-resolution temporal inputs matching scene color.");
+        bool isLinearHdr = currentColor.Format == Format.R16G16B16A16_Float;
+        if (currentColor.Depth || (!isLinearHdr && currentColor.Format != Format.R8G8B8A8_UNorm) || !currentColor.Initialized)
+            throw new InvalidOperationException("Native TAA requires initialized RGBA8 or linear HDR RGBA16F scene color.");
 
         int width = currentColor.Width, height = currentColor.Height;
         var device = context.Device;
@@ -72,9 +108,9 @@ internal sealed class D3D12NativeTaaPass(D3D12GpuRuntime runtime, D3D12GpuCache 
         var historyRead = historyRing[readIdx]!;
         var historyWrite = historyRing[writeIdx]!;
 
-        var reactiveResource = temporalInputs.ReactiveMask ?? GetZeroReactiveFallback(context);
+        var reactiveResource = reactiveMaskResource ?? GetZeroReactiveFallback(context);
 
-        var compiled = GetShaders();
+        var compiled = isLinearHdr ? GetHdrShaders() : GetShaders();
         var root = cache.Get("native-taa:root", () => runtime.CreateRootSignature(
             new RootSignatureDescription(RootSignatureFlags.None,
                 [new(RootParameterType.ConstantBufferView, new RootDescriptor(0, 0), ShaderVisibility.All),
@@ -94,23 +130,32 @@ internal sealed class D3D12NativeTaaPass(D3D12GpuRuntime runtime, D3D12GpuCache 
         int srvStride = device.GetDescriptorHandleIncrementSize(DescriptorHeapType.ConstantBufferViewShaderResourceViewUnorderedAccessView);
         runtime.DescriptorHighWater = Math.Max(runtime.DescriptorHighWater, 5);
 
+        Format outputFormat = isLinearHdr ? Format.R16G16B16A16_Float : Format.R8G8B8A8_UNorm;
         var outputResource = runtime.Transients.Resource(context, HeapType.Default,
-            ResourceDescription.Texture2D(Format.R8G8B8A8_UNorm, (uint)width, (uint)height, mipLevels: 1, flags: ResourceFlags.AllowRenderTarget),
+            ResourceDescription.Texture2D(outputFormat, (uint)width, (uint)height, mipLevels: 1, flags: ResourceFlags.AllowRenderTarget),
             ResourceStates.RenderTarget);
         var outputRtv = rtvHeap.GetCPUDescriptorHandleForHeapStart();
         var historyRtv = outputRtv;
         historyRtv.Offset(1, rtvStride);
         device.CreateRenderTargetView(outputResource, null, outputRtv);
         device.CreateRenderTargetView(historyWrite, null, historyRtv);
-        var output = runtime.Transients.Track(new D3D12GpuTarget("$taa-output", outputResource, outputRtv, width, height, Format.R8G8B8A8_UNorm, false));
+        var output = runtime.Transients.Track(new D3D12GpuTarget(isLinearHdr ? "$taa-hdr-output" : "$taa-output", outputResource, outputRtv, width, height, outputFormat, false));
 
         device.CreateShaderResourceView(currentColor.Resource, null, srvHeap.GetCPUDescriptorHandleForHeapStart());
         device.CreateShaderResourceView(historyRead, null, srvHeap.GetCPUDescriptorHandleForHeapStart().Offset(1, srvStride));
-        device.CreateShaderResourceView(temporalInputs.Depth, null, srvHeap.GetCPUDescriptorHandleForHeapStart().Offset(2, srvStride));
-        device.CreateShaderResourceView(temporalInputs.MotionVectors, null, srvHeap.GetCPUDescriptorHandleForHeapStart().Offset(3, srvStride));
+        var depthSrvDesc = new ShaderResourceViewDescription
+        {
+            Format = depthSrvFormat,
+            ViewDimension = Vortice.Direct3D12.ShaderResourceViewDimension.Texture2D,
+            Shader4ComponentMapping = ShaderComponentMapping.Default,
+            Texture2D = new Texture2DShaderResourceView { MostDetailedMip = 0, MipLevels = 1 },
+        };
+        device.CreateShaderResourceView(depthResource, depthSrvDesc, srvHeap.GetCPUDescriptorHandleForHeapStart().Offset(2, srvStride));
+        device.CreateShaderResourceView(motionVectorsResource, null, srvHeap.GetCPUDescriptorHandleForHeapStart().Offset(3, srvStride));
         device.CreateShaderResourceView(reactiveResource, null, srvHeap.GetCPUDescriptorHandleForHeapStart().Offset(4, srvStride));
 
-        var pipeline = cache.Get("native-taa:pso", () =>
+        string psoKey = isLinearHdr ? "native-taa:pso:hdr16f" : "native-taa:pso";
+        var pipeline = cache.Get(psoKey, () =>
         {
             var pso = runtime.CreateGraphicsPipelineState(new GraphicsPipelineStateDescription
             {
@@ -122,7 +167,7 @@ internal sealed class D3D12NativeTaaPass(D3D12GpuRuntime runtime, D3D12GpuCache 
                 RasterizerState = RasterizerDescription.CullNone,
                 DepthStencilState = DepthStencilDescription.None,
                 PrimitiveTopologyType = PrimitiveTopologyType.Triangle,
-                RenderTargetFormats = [Format.R8G8B8A8_UNorm, Format.R16G16B16A16_Float],
+                RenderTargetFormats = [outputFormat, Format.R16G16B16A16_Float],
                 SampleDescription = new(1, 0),
             });
             runtime.PipelineCreations++;
@@ -262,6 +307,19 @@ internal sealed class D3D12NativeTaaPass(D3D12GpuRuntime runtime, D3D12GpuCache 
             D3D12FxcShaderCache.Compile(Source, "VSMain", "native-taa.hlsl", "vs_5_1", flags),
             D3D12FxcShaderCache.Compile(Source, "PSTaa", "native-taa.hlsl", "ps_5_1", flags));
         shaders = compiled;
+        runtime.ShaderCompilations += 2;
+        return compiled;
+    }
+
+    private (byte[] Vertex, byte[] Pixel) GetHdrShaders()
+    {
+        if (hdrShaders is { } compiled) return compiled;
+        const ShaderFlags flags = ShaderFlags.EnableStrictness | ShaderFlags.OptimizationLevel3;
+        string hdrSource = ModernV2.ModernV2ShaderLibrary.ReadEmbedded("NativeTaaHdr.hlsl");
+        compiled = (
+            D3D12FxcShaderCache.Compile(hdrSource, "VSMain", "native-taa-hdr.hlsl", "vs_5_1", flags),
+            D3D12FxcShaderCache.Compile(hdrSource, "PSTaaHdr", "native-taa-hdr.hlsl", "ps_5_1", flags));
+        hdrShaders = compiled;
         runtime.ShaderCompilations += 2;
         return compiled;
     }

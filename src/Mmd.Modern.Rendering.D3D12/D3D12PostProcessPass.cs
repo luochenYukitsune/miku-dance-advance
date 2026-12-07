@@ -148,9 +148,9 @@ internal sealed class D3D12PostProcessPass(D3D12GpuRuntime runtime, D3D12GpuCach
             throw new InvalidOperationException("Post-process execution requires an initialized 1x color target.");
 
         int width = input.Width, height = input.Height;
-        int straightAlphaMode = input.Format == Format.R16G16B16A16_Float
-            ? 1
-            : (straightAlpha ? 2 : 0);
+        int straightAlphaMode = straightAlpha
+            ? (input.Format == Format.R16G16B16A16_Float ? 1 : 2)
+            : 0;
 
         var scene = frame.Surface.Snapshot;
         var camera = frame.Options?.CameraOverride ?? scene.Camera;

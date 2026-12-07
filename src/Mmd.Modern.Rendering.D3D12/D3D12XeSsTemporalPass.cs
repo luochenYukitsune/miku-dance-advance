@@ -61,7 +61,7 @@ internal sealed class D3D12XeSsTemporalPass : IDisposable
     internal bool RequiresRecreation { get; private set; }
 
     internal D3D12XeSsTemporalPass(D3D12GpuRuntime runtime, string dllPath, int outputWidth, int outputHeight,
-        D3D12XeSsQuality quality = D3D12XeSsQuality.Quality, bool responsivePixelMask = false)
+        D3D12XeSsQuality quality = D3D12XeSsQuality.Quality, bool responsivePixelMask = false, bool hdrInput = false)
     {
         ArgumentNullException.ThrowIfNull(runtime);
         ArgumentException.ThrowIfNullOrWhiteSpace(dllPath);
@@ -75,12 +75,12 @@ internal sealed class D3D12XeSsTemporalPass : IDisposable
         this.responsivePixelMask = responsivePixelMask;
         DeviceQuery = new(runtime.AdapterName, quality);
         ValidateAbi();
-        D3D12XeSsDispatchThread.Invoke(() => Initialize(dllPath, quality));
+        D3D12XeSsDispatchThread.Invoke(() => Initialize(dllPath, quality, hdrInput));
     }
 
     // Intel's SR guide requires every SDK call on the initialization thread. The shared
     // dispatcher also prevents independent view sessions from entering its global API concurrently.
-    private void Initialize(string dllPath, D3D12XeSsQuality quality)
+    private void Initialize(string dllPath, D3D12XeSsQuality quality, bool hdrInput)
     {
         try
         {
@@ -111,7 +111,7 @@ internal sealed class D3D12XeSsTemporalPass : IDisposable
             if (InputWidth < 1 || InputHeight < 1 || InputWidth > outputWidth || InputHeight > outputHeight)
                 throw new InvalidOperationException("XeSS returned invalid input dimensions.");
             var init = new InitParameters { Output = output, Quality = quality,
-                Flags = (1u << 6) | (responsivePixelMask ? 1u << 3 : 0) };
+                Flags = (hdrInput ? 0u : (1u << 6)) | (responsivePixelMask ? 1u << 3 : 0) };
             code = Export<InitDelegate>("xessD3D12Init")(nativeContext, in init);
             DeviceQuery = DeviceQuery with { InitializeCode = code };
             Check(code, "xessD3D12Init");

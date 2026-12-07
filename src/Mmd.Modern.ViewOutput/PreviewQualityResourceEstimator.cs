@@ -62,6 +62,7 @@ public static class PreviewQualityResourceEstimator
         }
 
         bool pathTracing = quality.PipelineMode == RenderPipelineMode.PathTracing;
+        bool modernV2 = quality.PipelineMode == RenderPipelineMode.ModernV2;
         var temporal = quality.EffectiveTemporalUpscaling;
         var upscaling = quality.EffectiveUpscaling;
         int rawSpatialSamples = quality.SpatialSamples ?? 1;
@@ -115,7 +116,12 @@ public static class PreviewQualityResourceEstimator
             if (shadowRes > 0)
             {
                 long shadowPixels = (long)shadowRes * shadowRes;
-                bytes = checked(bytes + shadowPixels * 8L * InFlightFrames);
+                bytes = checked(bytes + shadowPixels * (modernV2 ? 12L : 8L) * InFlightFrames);
+            }
+            if (modernV2)
+            {
+                // Linear FP16 HDR + G-Buffer (Normal/Velocity/SemanticMask aliased inside RenderGraph).
+                bytes = checked(bytes + renderPixels * 16L * InFlightFrames);
             }
 
             if (quality.EffectiveScreenSpaceAo.IsActive)
@@ -247,6 +253,8 @@ public static class PreviewQualityResourceEstimator
         double cost = resFactor;
         if (quality.PipelineMode == RenderPipelineMode.ClusteredForward)
             cost *= 1.15;
+        else if (quality.PipelineMode == RenderPipelineMode.ModernV2)
+            cost += quality.EffectiveModernV2.ContactShadow ? 0.25 : 0.05;
 
         cost *= msaaSamples switch
         {

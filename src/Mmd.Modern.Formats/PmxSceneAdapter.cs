@@ -1,3 +1,4 @@
+using System.Numerics;
 using System.Runtime.ExceptionServices;
 using Mmd.Modern.Core;
 
@@ -105,7 +106,37 @@ public static class PmxSceneAdapter
 
     private static SceneAdaptationResult BuildResult(PmxModel model, SceneVertex[] vertices, uint[] indices, Func<int, string, SceneTexture?>? loadByIndex)
     {
-        var diagnostics = new List<string> { "PMX rest pose only: no SDEF/QDEF animation, morph, bone or physics evaluation. Sphere maps, edges, additional UVs and transparency sorting are not implemented." };
+        var diagnostics = new List<string> { "PMX rest pose only: no SDEF/QDEF animation, morph, bone or physics evaluation. Sphere maps, edges and transparency sorting are not implemented." };
+        SceneAdditionalUvs? additionalUvs = null;
+        int channelCount = model.Header.AdditionalUvCount;
+        if (channelCount is > 0 and <= 4 && vertices.Length > 0)
+        {
+            bool validUvs = true;
+            var uvValues = new SceneAdditionalUvVertex[vertices.Length];
+            for (int i = 0; i < vertices.Length; i++)
+            {
+                var uv = model.Vertices[i].AdditionalUvs;
+                if (uv.Count != channelCount) { validUvs = false; break; }
+                uvValues[i] = new(uv[0], channelCount > 1 ? uv[1] : default, channelCount > 2 ? uv[2] : default, channelCount > 3 ? uv[3] : default);
+            }
+            if (validUvs)
+                additionalUvs = new(channelCount, uvValues);
+        }
+        SceneVertexColors? vertexColors = null;
+        if (additionalUvs is not null && model.Materials.Any(m => (m.DrawMode & PmxDrawModeFlags.VertexColor) != 0))
+        {
+            var colors = new Vector4[vertices.Length];
+            var uvSpan = additionalUvs.Vertices;
+            for (int i = 0; i < colors.Length; i++) colors[i] = uvSpan[i].Uv1;
+            vertexColors = new(colors);
+        }
+        bool indicesInRange = vertices.Length > 0 && indices.Length > 0;
+        if (indicesInRange)
+        {
+            for (int i = 0; i < indices.Length; i++)
+                if (indices[i] >= (uint)vertices.Length) { indicesInRange = false; break; }
+        }
+        SceneSmoothNormals? smoothNormals = indicesInRange ? SmoothNormalBaker.Bake(vertices, indices) : null;
         var textures = new List<SceneTexture>();
         var cache = new Dictionary<int, int>();
         int Resolve(int index, string label)
@@ -127,19 +158,32 @@ public static class PmxSceneAdapter
             var m = model.Materials[i];
             int diffuse = Resolve(m.TextureIndex, "diffuse");
             int toon;
+            SceneToonRampMetadata toonRamp;
             if (m.ToonMode == PmxToonMode.Common)
             {
                 if (m.ToonTextureIndex is < 0 or > 9) throw new ArgumentException("PMX common toon index outside 0..9.");
-                toon = textures.Count; textures.Add(SceneTexture.ProceduralToon(m.ToonTextureIndex));
+                var procedural = SceneTexture.ProceduralToon(m.ToonTextureIndex);
+                toon = textures.Count; textures.Add(procedural);
+                toonRamp = new(SceneToonSourceKind.CommonPreset, m.ToonTextureIndex, procedural);
                 diagnostics.Add($"Material {i}: authored procedural common toon {m.ToonTextureIndex}; not an original MMD bitmap.");
             }
-            else if (m.ToonMode == PmxToonMode.Separate) toon = Resolve(m.ToonTextureIndex, "toon");
+            else if (m.ToonMode == PmxToonMode.Separate)
+            {
+                toon = Resolve(m.ToonTextureIndex, "toon");
+                toonRamp = m.ToonTextureIndex >= 0
+                    ? new(SceneToonSourceKind.AuthoredSeparate, -1, toon >= 0 ? textures[toon] : null, new Vector4(0, -1, 0, 1))
+                    : SceneToonRampMetadata.None;
+            }
             else throw new ArgumentException("Invalid PMX toon mode.");
             if (m.FaceVertexCount < 0 || m.FaceVertexCount > indices.Length - next) throw new ArgumentException("PMX material range outside indices.");
             materials[i] = new(m.Name, next, m.FaceVertexCount, m.Diffuse, m.Specular, m.Ambient, m.SpecularPower, diffuse, toon,
-                ToonUvTransform: m.ToonMode == PmxToonMode.Separate && toon >= 0 ? new(0, -1, 0, 1) : null);
+                ToonUvTransform: m.ToonMode == PmxToonMode.Separate && toon >= 0 ? new(0, -1, 0, 1) : null)
+            {
+                UseVertexColor = (m.DrawMode & PmxDrawModeFlags.VertexColor) != 0,
+                ToonRamp = toonRamp,
+            };
             next += m.FaceVertexCount;
         }
-        return new(new(vertices, indices, materials, textures), diagnostics.AsReadOnly());
+        return new(new(vertices, indices, materials, textures, additionalUvs: additionalUvs, vertexColors: vertexColors, smoothNormals: smoothNormals), diagnostics.AsReadOnly());
     }
 }

@@ -59,6 +59,7 @@ public sealed partial class CharacterAnimationController : IDisposable
     private PreparedMorphs? sampledMorphsPreparation;
     private IReadOnlyList<PmxAdditionalUvVertex>? preparedAdditionalUvRows;
     private SceneAdditionalUvs? preparedAdditionalUvStream;
+    private SceneVertexColors? preparedVertexColorStream;
     private (OriginalStyleScene Surface,OriginalOutlineData Outline) sampled;
     private IReadOnlyDictionary<int,Matrix4x4>? outsideParents;
     private IReadOnlyDictionary<int,OutsideParentTrackWindow>? outsideParentTrackWindows;
@@ -515,17 +516,29 @@ public sealed partial class CharacterAnimationController : IDisposable
         {
             if(!ReferenceEquals(preparedAdditionalUvRows,channels.AdditionalUvs))
             {
+                bool hasVertexColor=restSurface.Snapshot.VertexColors is not null;
+                if(!hasVertexColor)
+                {
+                    var mats=restSurface.Snapshot.Materials;
+                    for(int i=0;i<mats.Count;i++)
+                        if(mats[i].UseVertexColor){hasVertexColor=true;break;}
+                }
                 var values=new SceneAdditionalUvVertex[channels.AdditionalUvs.Count];
+                Vector4[]? colors=hasVertexColor?new Vector4[channels.AdditionalUvs.Count]:null;
                 for(int i=0;i<values.Length;i++)
                 {
                     var value=channels.AdditionalUvs[i];
                     values[i]=new(value.Uv1,value.Uv2,value.Uv3,value.Uv4);
+                    if(colors is not null) colors[i]=value.Uv1;
                 }
                 var stream=new SceneAdditionalUvs(extendedMorphs.AdditionalUvCount,values);
                 preparedAdditionalUvRows=channels.AdditionalUvs;preparedAdditionalUvStream=stream;
+                preparedVertexColorStream=colors is not null?new SceneVertexColors(colors):null;
             }
-            scene=(new(scene.Item1.Snapshot.WithAdditionalUvs(preparedAdditionalUvStream),
-                scene.Item1.Materials,scene.Item1.Profile),scene.Item2);
+            var updatedSnapshot=scene.Item1.Snapshot.WithAdditionalUvs(preparedAdditionalUvStream);
+            if(preparedVertexColorStream is not null)
+                updatedSnapshot=updatedSnapshot.WithVertexColors(preparedVertexColorStream);
+            scene=(new(updatedSnapshot,scene.Item1.Materials,scene.Item1.Profile),scene.Item2);
         }
         // Attach the already evaluated local-material accumulators before project composition.
         // Identity retains the established binding instances and does not change core morph arithmetic.

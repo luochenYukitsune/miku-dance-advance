@@ -14,6 +14,29 @@ public sealed class SceneAdditionalUvs
     public int ChannelCount { get; }
     public ReadOnlySpan<SceneAdditionalUvVertex> Vertices => vertices;
 
+    /// <summary>Returns true when the 1-based additional UV channel (1..4) is populated in this stream.</summary>
+    public bool HasChannel(int channelIndex) => channelIndex >= 1 && channelIndex <= ChannelCount;
+
+    /// <summary>Reads the 1-based additional UV channel (1..4) for <paramref name="vertexIndex"/>,
+    /// returning <see cref="Vector4.Zero"/> gracefully when the channel is absent.</summary>
+    public Vector4 GetUv(int vertexIndex, int channelIndex)
+    {
+        if ((uint)vertexIndex >= (uint)vertices.Length)
+            throw new ArgumentOutOfRangeException(nameof(vertexIndex));
+        if (channelIndex is < 1 or > 4)
+            throw new ArgumentOutOfRangeException(nameof(channelIndex), "Additional UV channel index must be between 1 and 4.");
+        if (channelIndex > ChannelCount)
+            return Vector4.Zero;
+        ref readonly var row = ref vertices[vertexIndex];
+        return channelIndex switch
+        {
+            1 => row.Uv1,
+            2 => row.Uv2,
+            3 => row.Uv3,
+            _ => row.Uv4,
+        };
+    }
+
     public SceneAdditionalUvs(int channelCount, ReadOnlySpan<SceneAdditionalUvVertex> vertices)
     {
         if (channelCount is < 1 or > 4) throw new ArgumentOutOfRangeException(nameof(channelCount));

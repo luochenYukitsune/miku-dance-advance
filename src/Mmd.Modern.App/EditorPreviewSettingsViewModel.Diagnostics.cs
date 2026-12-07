@@ -80,7 +80,15 @@ public sealed partial class EditorPreviewSettingsViewModel
         {
             RenderPipelineMode.ClusteredForward => "Mda.Text.Preview.Help.Pipeline.ClusteredForward",
             RenderPipelineMode.PathTracing => "Mda.Text.Preview.Help.Pipeline.PathTracing",
+            RenderPipelineMode.ModernV2 => "Mda.Text.Preview.Help.Pipeline.ModernV2",
             _ => "Mda.Text.Preview.Help.Pipeline.Forward"
+        },
+        "v2.toneMapping" => CurrentV2ToneMapping switch
+        {
+            ModernV2ToneMappingMode.PbrNeutral => "Mda.Text.Preview.Help.V2ToneMapping.PbrNeutral",
+            ModernV2ToneMappingMode.AgX => "Mda.Text.Preview.Help.V2ToneMapping.AgX",
+            ModernV2ToneMappingMode.None => "Mda.Text.Preview.Help.V2ToneMapping.None",
+            _ => "Mda.Text.Preview.Help.V2ToneMapping.Gt"
         },
         "pt.shading" => CurrentPtShadingMode switch
         {

@@ -13,6 +13,7 @@ public sealed class RenderPipelineAndPathTracingTests
         Assert.Equal(0, (int)RenderPipelineMode.Forward);
         Assert.Equal(1, (int)RenderPipelineMode.ClusteredForward);
         Assert.Equal(2, (int)RenderPipelineMode.PathTracing);
+        Assert.Equal(3, (int)RenderPipelineMode.ModernV2);
 
         Assert.Equal(0, (int)PathTracingShadingMode.ToonHybrid);
         Assert.Equal(1, (int)PathTracingShadingMode.Physical);
@@ -312,5 +313,73 @@ public sealed class RenderPipelineAndPathTracingTests
         root["preview"]!["quality"]!["antialiasing"] = "Smaa1X";
         var incompatible = Assert.Throws<InvalidDataException>(() => ViewOutputPresetJson.Deserialize(Encoding.UTF8.GetBytes(root.ToJsonString())));
         Assert.IsType<NotSupportedException>(incompatible.InnerException);
+    }
+
+    [Fact]
+    public void ModernV2OptionsValidateApplyAndRoundTripThroughPresetJson()
+    {
+        var customV2 = new ViewModernV2Options(
+            ToneMapping: ModernV2ToneMappingMode.AgX,
+            ExposureEv: 0.75f,
+            LightingFeedbackStrength: 1.4f,
+            HairOnFaceShadow: true,
+            HairOnFaceShadowStrength: 0.9f,
+            EyeOverHairStencil: true,
+            EyeOverHairOpacity: 0.6f,
+            ContactShadow: false,
+            ContactShadowStrength: 0.25f,
+            PerCharacterShadow: true,
+            SceneCsm: true,
+            SphereNormalFace: false,
+            SmoothNormalOutline: true,
+            CharacterMipmaps: false,
+            AllowV1FallbackOnUnsupportedHardware: true);
+
+        var quality = new ViewQualityOptions(
+            Antialiasing: FrameAntialiasing.Taa,
+            PipelineMode: RenderPipelineMode.ModernV2)
+        {
+            Shadow = new ViewShadowOptions(4096, OriginalTextureSampling.LinearClamp),
+            ShadowFilter = ShadowFilterMode.PcfSoft,
+            ShadowSoftness = 1.5f,
+            ModernV2 = customV2,
+        };
+        quality.Validate();
+        Assert.True(ViewQualityCompatibility.Evaluate(quality).IsValid);
+
+        var applied = quality.ApplyTo(null);
+        Assert.Equal(RenderPipelineMode.ModernV2, applied.PipelineMode);
+        Assert.NotNull(applied.ModernV2);
+        Assert.Equal(ModernV2ToneMappingMode.AgX, applied.ModernV2!.ToneMapping);
+        Assert.Equal(0.75f, applied.ModernV2.ExposureEv);
+        Assert.Equal(4096, applied.ModernV2.EffectiveShadow.PerCharacterShadowResolution);
+        Assert.Equal(1.5f, applied.ModernV2.EffectiveShadow.ShadowSoftness);
+        Assert.True(applied.ModernV2.EffectiveShadow.EnableHairOnFaceShadow);
+        Assert.Equal(0.9f, applied.ModernV2.EffectiveShadow.HairOnFaceShadowStrength);
+        Assert.False(applied.ModernV2.EffectiveShadow.EnableContactShadow);
+        Assert.False(applied.ModernV2.EffectiveShadow.EnableSphereNormalFace);
+        Assert.True(applied.ModernV2.EffectiveFeatures.EnableEyeOverHairStencil);
+        Assert.Equal(0.6f, applied.ModernV2.EffectiveFeatures.EyeOverHairOpacity);
+        Assert.False(applied.ModernV2.EffectiveFeatures.EnableCharacterMipmaps);
+        OriginalFrameMath.Validate(applied);
+
+        var def = new ViewOutputPresetDefinition(
+            "modern-v2.custom",
+            "Modern V2 Custom",
+            new ViewRenderRequest(1280, 720, quality),
+            new ViewExportPreset(1920, 1080, new(30), quality));
+        var roundTripped = ViewOutputPresetJson.Deserialize(ViewOutputPresetJson.Serialize(def));
+        Assert.Equal(quality, roundTripped.Preview.Quality);
+        Assert.Equal(quality, roundTripped.Export.Quality);
+
+        // Omitting optional ModernV2 fields in preset JSON must deserialize to ViewModernV2Options.Default (including ContactShadowStrength == 0.48f).
+        var minimalRoot = JsonNode.Parse(ViewOutputPresetJson.Serialize(def))!.AsObject();
+        minimalRoot["preview"]!["quality"]!["modernV2"] = new JsonObject();
+        var minimalRoundTrip = ViewOutputPresetJson.Deserialize(Encoding.UTF8.GetBytes(minimalRoot.ToJsonString()));
+        Assert.Equal(ViewModernV2Options.Default, minimalRoundTrip.Preview.Quality!.ModernV2);
+
+        var invalidEv = quality with { ModernV2 = customV2 with { ExposureEv = 12f } };
+        Assert.Throws<ArgumentOutOfRangeException>(() => invalidEv.Validate());
+        Assert.Contains("ModernV2Range", ViewQualityCompatibility.Evaluate(invalidEv).Issues.Select(i => i.Code));
     }
 }

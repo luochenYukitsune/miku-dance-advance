@@ -17,5 +17,9 @@ internal static class EditorRenderEngineOptions
 
     internal static ViewQualityOptions DefaultExportQuality(IEditorRenderEngine engine)
         => UsesModernQualityPreferences(engine)
-            ? new(Antialiasing: FrameAntialiasing.Off, SpatialSamples: 1) : ClassicQuality;
+            ? new(Antialiasing: FrameAntialiasing.Off, SpatialSamples: 1, PipelineMode: RenderPipelineMode.ModernV2)
+            {
+                ModernV2 = ViewModernV2Options.Default
+            }
+            : ClassicQuality;
 }
