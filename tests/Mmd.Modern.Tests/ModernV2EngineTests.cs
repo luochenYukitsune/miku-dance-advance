@@ -402,6 +402,73 @@ public sealed class ModernV2EngineTests
         }
     }
 
+    [Fact]
+    public void ComputeFaceBasisWorldMatchesDualQuaternionQdefAndSdefDeferredSkinning()
+    {
+        var restCenter = new Vector3(0f, 15f, 0f);
+        var restVerts = new SceneVertex[]
+        {
+            new(restCenter + new Vector3(-0.5f, -0.5f, 0f), -Vector3.UnitZ, new(0f, 1f)),
+            new(restCenter + new Vector3( 0.5f, -0.5f, 0f), -Vector3.UnitZ, new(1f, 1f)),
+            new(restCenter + new Vector3( 0.5f,  0.5f, 0f), -Vector3.UnitZ, new(1f, 0f)),
+            new(restCenter + new Vector3(-0.5f,  0.5f, 0f), -Vector3.UnitZ, new(0f, 0f)),
+        };
+        uint[] indices = [0, 2, 1, 0, 3, 2];
+        var faceMat = new SceneMaterial("FaceSkin", 0, 6, Vector4.One, Vector3.Zero, Vector3.Zero, 8f);
+        var restSnap = new SceneSnapshot(restVerts, indices, [faceMat]);
+
+        // 1. QDEF with all 4 influences (Bones 2 & 3 dominate) and antipodal sign on Bone 3.
+        // SkinMatrices are left Identity so any linear-matrix fallback fails immediately.
+        var q = Quaternion.CreateFromAxisAngle(Vector3.UnitY, MathF.PI * 0.5f);
+        var t = new Vector3(4f, 2f, -6f);
+        var qDual = new Quaternion(t.X, t.Y, t.Z, 0f) * q * 0.5f;
+        var qdefBindings = Enumerable.Repeat(
+            new SceneSkinBinding(SceneSkinKind.Qdef, 0, 1, 2, 3, new Vector4(0.15f, 0.15f, 0.35f, 0.35f)),
+            4).ToArray();
+        var qdefModel = new SceneSkinningModel(restVerts, qdefBindings, [], boneCount: 4);
+        var qdefDeformation = new SceneDeformation(
+            qdefModel,
+            [Matrix4x4.Identity, Matrix4x4.Identity, Matrix4x4.Identity, Matrix4x4.Identity],
+            [],
+            [q, q, q, -q],
+            [qDual, qDual, qDual, -qDual],
+            null,
+            static () => throw new InvalidOperationException("Must not materialize CPU reference."));
+        var qdefDeferred = restSnap.WithDeferredDeformation(qdefDeformation);
+
+        var (qCenter, qForward, _) = ModernV2SceneAnalyzer.ComputeFaceBasisWorld(qdefDeferred, [0]);
+        Vector3 expectedQForward = Vector3.Normalize(Vector3.Transform(-Vector3.UnitZ, q));
+        // ComputeFaceBasisWorld offsets boundsCenter by -headForward * max(faceRadius * 0.55, 0.35); faceRadius=0.5 -> 0.35.
+        Vector3 expectedQCenter = Vector3.Transform(restCenter, q) + t - expectedQForward * 0.35f;
+        Assert.True(Vector3.Distance(expectedQCenter, qCenter) < 1e-3f, $"QDEF Center mismatch: expected={expectedQCenter}, actual={qCenter}");
+        Assert.True(Vector3.Distance(expectedQForward, qForward) < 1e-3f, $"QDEF Forward mismatch: expected={expectedQForward}, actual={qForward}");
+        Assert.False(qdefDeformation.IsMaterialized);
+
+        // 2. SDEF with rotated SdefRotations and translated anchor SkinMatrices.
+        var sdefBindings = Enumerable.Repeat(
+            new SceneSkinBinding(SceneSkinKind.Sdef, 0, 1, -1, -1, new Vector4(0.5f, 0.5f, 0f, 0f)),
+            4).ToArray();
+        var sdefAnchors = Enumerable.Repeat(new SceneSdefBinding(restCenter, restCenter, restCenter), 4).ToArray();
+        var sdefModel = new SceneSkinningModel(restVerts, sdefBindings, sdefAnchors, boneCount: 2);
+        var sdefTrans = new Vector3(2f, -1f, 3f);
+        var sdefMat = Matrix4x4.CreateTranslation(sdefTrans);
+        var sdefDeformation = new SceneDeformation(
+            sdefModel,
+            [sdefMat, sdefMat],
+            [q, q],
+            [],
+            [],
+            null,
+            static () => throw new InvalidOperationException("Must not materialize CPU reference."));
+        var sdefDeferred = restSnap.WithDeferredDeformation(sdefDeformation);
+
+        var (sCenter, sForward, _) = ModernV2SceneAnalyzer.ComputeFaceBasisWorld(sdefDeferred, [0]);
+        Vector3 expectedSCenter = restCenter + sdefTrans - expectedQForward * 0.35f;
+        Assert.True(Vector3.Distance(expectedSCenter, sCenter) < 1e-3f, $"SDEF Center mismatch: expected={expectedSCenter}, actual={sCenter}");
+        Assert.True(Vector3.Distance(expectedQForward, sForward) < 1e-3f, $"SDEF Forward mismatch: expected={expectedQForward}, actual={sForward}");
+        Assert.False(sdefDeformation.IsMaterialized);
+    }
+
     private static (DxcShaderCompiler Compiler, string TempRoot) CreateIsolatedDxcCompiler()
     {
         string tempRoot = Path.Combine(Path.GetTempPath(), "mda-v2-dxc-test-" + Guid.NewGuid().ToString("N")[..8]);
