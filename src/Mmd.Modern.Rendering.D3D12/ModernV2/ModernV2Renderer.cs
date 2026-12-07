@@ -67,6 +67,20 @@ internal sealed class ModernV2Renderer : IDisposable
     private Matrix4x4 pendingWorld;
     private Vector2 pendingJitter;
     private bool hasPendingCommit;
+    private ID3D12Resource? committedPrevVertexBuffer;
+    private ulong committedPrevVertexCapacityBytes;
+    private int committedPrevVertexCount;
+    private int committedPrevIndexCount;
+    private ulong committedPrevTopologyHash;
+    private bool hasCommittedPrevVertices;
+    private ID3D12Resource? stagingPrevVertexBuffer;
+    private ulong stagingPrevVertexCapacityBytes;
+    private ID3D12Resource? pendingNewStagingVertexBuffer;
+    private ulong pendingNewStagingCapacityBytes;
+    private int pendingPrevVertexCount;
+    private int pendingPrevIndexCount;
+    private ulong pendingPrevTopologyHash;
+    private bool pendingPrevVertexCopied;
     private bool disposed;
 
     internal ModernV2CapabilityReport Capabilities => capabilities;
@@ -99,18 +113,145 @@ internal sealed class ModernV2Renderer : IDisposable
         committedPrevWorld = pendingWorld;
         committedPrevJitter = pendingJitter;
         hasCommittedPrev = true;
+
+        if (pendingPrevVertexCopied)
+        {
+            if (pendingNewStagingVertexBuffer is not null)
+            {
+                RetireBufferSafe(stagingPrevVertexBuffer);
+                stagingPrevVertexBuffer = pendingNewStagingVertexBuffer;
+                stagingPrevVertexCapacityBytes = pendingNewStagingCapacityBytes;
+                pendingNewStagingVertexBuffer = null;
+                pendingNewStagingCapacityBytes = 0;
+            }
+            (committedPrevVertexBuffer, stagingPrevVertexBuffer) = (stagingPrevVertexBuffer, committedPrevVertexBuffer);
+            (committedPrevVertexCapacityBytes, stagingPrevVertexCapacityBytes) = (stagingPrevVertexCapacityBytes, committedPrevVertexCapacityBytes);
+            committedPrevVertexCount = pendingPrevVertexCount;
+            committedPrevIndexCount = pendingPrevIndexCount;
+            committedPrevTopologyHash = pendingPrevTopologyHash;
+            hasCommittedPrevVertices = true;
+        }
+        else
+        {
+            hasCommittedPrevVertices = false;
+        }
+
+        pendingPrevVertexCopied = false;
         hasPendingCommit = false;
     }
 
     internal void AbortFrame()
     {
+        pendingNewStagingVertexBuffer?.Dispose();
+        pendingNewStagingVertexBuffer = null;
+        pendingNewStagingCapacityBytes = 0;
+        pendingPrevVertexCopied = false;
         hasPendingCommit = false;
     }
 
     internal void InvalidateHistory()
     {
+        pendingNewStagingVertexBuffer?.Dispose();
+        pendingNewStagingVertexBuffer = null;
+        pendingNewStagingCapacityBytes = 0;
         hasCommittedPrev = false;
+        hasCommittedPrevVertices = false;
+        pendingPrevVertexCopied = false;
         hasPendingCommit = false;
+    }
+
+    private void RetireBufferSafe(ID3D12Resource? resource)
+    {
+        if (resource is null) return;
+        try { runtime.RetireAfterFence(resource, runtime.SubmittedFence); }
+        catch (ObjectDisposedException) { resource.Dispose(); }
+    }
+
+    private static ulong ComputeVertexTopologyHash(SceneSnapshot scene)
+    {
+        const ulong offsetBasis = 14695981039346656037UL;
+        const ulong prime = 1099511628211UL;
+        ulong hash = offsetBasis;
+        void Mix(int value)
+        {
+            hash ^= unchecked((uint)value);
+            hash *= prime;
+        }
+        Mix(scene.VertexCount);
+        Mix(scene.Indices.Length);
+        Mix(scene.Materials.Count);
+        for (int i = 0; i < scene.Materials.Count; i++)
+        {
+            var mat = scene.Materials[i];
+            Mix((int)mat.StartIndex);
+            Mix((int)mat.IndexCount);
+        }
+        return hash;
+    }
+
+    private ID3D12Resource? ResolvePreviousVertexBuffer(
+        SceneSnapshot scene,
+        ID3D12Resource? currentVertexBuffer,
+        bool resetVelocityHistory,
+        ulong topologyHash)
+    {
+        if (!resetVelocityHistory
+            && hasCommittedPrev
+            && hasCommittedPrevVertices
+            && committedPrevVertexBuffer is not null
+            && committedPrevVertexCount == scene.VertexCount
+            && committedPrevIndexCount == scene.Indices.Length
+            && committedPrevTopologyHash == topologyHash)
+        {
+            return committedPrevVertexBuffer;
+        }
+        return currentVertexBuffer;
+    }
+
+    private void CapturePreviousVertexBuffer(
+        D3D12RecordingContext context,
+        SceneSnapshot scene,
+        ID3D12Resource vertexBuffer,
+        ulong topologyHash)
+    {
+        ulong requiredBytes = checked((ulong)scene.VertexCount * 32UL);
+        if (requiredBytes == 0UL)
+        {
+            pendingPrevVertexCopied = false;
+            return;
+        }
+
+        if (pendingNewStagingVertexBuffer is not null)
+        {
+            RetireBufferSafe(pendingNewStagingVertexBuffer);
+            pendingNewStagingVertexBuffer = null;
+            pendingNewStagingCapacityBytes = 0;
+        }
+
+        ID3D12Resource dst;
+        var commands = context.Commands;
+        if (stagingPrevVertexBuffer is not null && stagingPrevVertexCapacityBytes >= requiredBytes)
+        {
+            dst = stagingPrevVertexBuffer;
+            commands.ResourceBarrierTransition(dst, ResourceStates.VertexAndConstantBuffer, ResourceStates.CopyDest);
+        }
+        else
+        {
+            pendingNewStagingVertexBuffer = runtime.Device.CreateCommittedResource(
+                HeapType.Default, ResourceDescription.Buffer(requiredBytes), ResourceStates.CopyDest);
+            pendingNewStagingCapacityBytes = requiredBytes;
+            dst = pendingNewStagingVertexBuffer;
+        }
+
+        commands.ResourceBarrierTransition(vertexBuffer, ResourceStates.VertexAndConstantBuffer, ResourceStates.CopySource);
+        commands.CopyBufferRegion(dst, 0, vertexBuffer, 0, requiredBytes);
+        commands.ResourceBarrierTransition(vertexBuffer, ResourceStates.CopySource, ResourceStates.VertexAndConstantBuffer);
+        commands.ResourceBarrierTransition(dst, ResourceStates.CopyDest, ResourceStates.VertexAndConstantBuffer);
+
+        pendingPrevVertexCount = scene.VertexCount;
+        pendingPrevIndexCount = scene.Indices.Length;
+        pendingPrevTopologyHash = topologyHash;
+        pendingPrevVertexCopied = true;
     }
 
     internal readonly record struct RecordResult(
@@ -191,16 +332,19 @@ internal sealed class ModernV2Renderer : IDisposable
         var prepared = analyzer.Prepare(
             context, frame, options, bindless, renderWidth, renderHeight, surfaceStyles, preparedSky, pluginStyles);
 
-        // Camera & previous-frame velocity matrices
+        // Camera & previous-frame velocity matrices and previous-frame deformed vertices
         var (viewProj, invViewProj, viewMat, projMat) = ComputeCameraMatrices(camera, renderWidth, renderHeight);
 
         var prevViewProj = (!resetVelocityHistory && hasCommittedPrev) ? committedPrevViewProj : viewProj;
         var prevWorld = (!resetVelocityHistory && hasCommittedPrev) ? committedPrevWorld : scene.World;
         var prevJitter = (!resetVelocityHistory && hasCommittedPrev) ? committedPrevJitter : camera.ProjectionJitterPixels;
+        ulong topologyHash = emptyScene ? 0UL : ComputeVertexTopologyHash(scene);
+        var prevVertexBuffer = emptyScene ? null : ResolvePreviousVertexBuffer(scene, vertexBuffer, resetVelocityHistory, topologyHash);
         pendingViewProj = viewProj;
         pendingWorld = scene.World;
         pendingJitter = camera.ProjectionJitterPixels;
         hasPendingCommit = true;
+        runtime.OnAbort(AbortFrame);
 
         var bgSrgb = frame.Options?.BackgroundColor ?? new Vector4(20f / 255f, 24f / 255f, 32f / 255f, 1f);
         var bgLinearVec = ModernV2SceneAnalyzer.SrgbToLinear(bgSrgb);
@@ -253,7 +397,7 @@ internal sealed class ModernV2Renderer : IDisposable
         {
             rgStats = ExecuteUnifiedSingleGraph(
                 context, frame, options, prepared, displayOutput, renderWidth, renderHeight, msaaSamples,
-                vertexBuffer, indexBuffer, baseFrameCb, bgClearColor, prevWorld,
+                vertexBuffer, prevVertexBuffer, indexBuffer, baseFrameCb, bgClearColor, prevWorld,
                 preparedSky, depthRimOptions, bloomOptions, toneCurveOptions, diffusionOptions,
                 emptyScene, straightAlphaMode, skyBgActive, pcsmActive, csmCascadeCount,
                 hairDepthActive, eyeOverHairActive, outlineActive, translucentActive,
@@ -266,7 +410,7 @@ internal sealed class ModernV2Renderer : IDisposable
         {
             rgStats = ExecuteSplitExternalGraphs(
                 context, frame, options, prepared, displayOutput, renderWidth, renderHeight, displayWidth, displayHeight, msaaSamples,
-                vertexBuffer, indexBuffer, baseFrameCb, bgClearColor, prevWorld,
+                vertexBuffer, prevVertexBuffer, indexBuffer, baseFrameCb, bgClearColor, prevWorld,
                 preparedSky, depthRimOptions, bloomOptions, toneCurveOptions, diffusionOptions,
                 hdrUpscaleOrTaa, beforePostProcessHook, beforeBloomHook,
                 emptyScene, straightAlphaMode, skyBgActive, pcsmActive, csmCascadeCount,
@@ -276,6 +420,11 @@ internal sealed class ModernV2Renderer : IDisposable
             displayOutput.Initialized = true;
             onChannelRecorded?.Invoke("modern-v2:tonemap-srgb", displayOutput);
         }
+
+        if (!emptyScene)
+            CapturePreviousVertexBuffer(context, scene, vertexBuffer!, topologyHash);
+        else
+            pendingPrevVertexCopied = false;
 
         var stats = new ModernV2FrameStatistics(
             Active: true,
@@ -339,12 +488,15 @@ internal sealed class ModernV2Renderer : IDisposable
         var prevViewProj = (!resetVelocityHistory && hasCommittedPrev) ? committedPrevViewProj : viewProj;
         var prevWorld = (!resetVelocityHistory && hasCommittedPrev) ? committedPrevWorld : scene.World;
         var prevJitter = (!resetVelocityHistory && hasCommittedPrev) ? committedPrevJitter : camera.ProjectionJitterPixels;
+        ulong topologyHash = emptyScene ? 0UL : ComputeVertexTopologyHash(scene);
+        var prevVertexBuffer = emptyScene ? null : ResolvePreviousVertexBuffer(scene, vertexBuffer, resetVelocityHistory, topologyHash);
         if (recordPendingVelocity)
         {
             pendingViewProj = viewProj;
             pendingWorld = scene.World;
             pendingJitter = camera.ProjectionJitterPixels;
             hasPendingCommit = true;
+            runtime.OnAbort(AbortFrame);
         }
 
         var bgSrgb = frame.Options?.BackgroundColor ?? new Vector4(20f / 255f, 24f / 255f, 32f / 255f, 1f);
@@ -412,7 +564,7 @@ internal sealed class ModernV2Renderer : IDisposable
             () => activeFrameCbv, d => localSceneDraws += d);
 
         AddGeometryAndSkyWithOptionalMsaa(
-            frame, options, prepared, vertexBuffer, indexBuffer, prevWorld, bgClearColor,
+            frame, options, prepared, vertexBuffer, prevVertexBuffer, indexBuffer, prevWorld, bgClearColor,
             preparedSky, renderWidth, renderHeight, msaaSamples, emptyScene, skyBgActive,
             pcsmActive, csmCascadeCount, hairDepthActive, eyeOverHairActive, outlineActive, translucentActive,
             baseHdrTarget, rgNormal, rgVelocity, rgSemantic, rgSceneDepth, rgPcsm, rgCsm, rgHairDepth,
@@ -459,6 +611,13 @@ internal sealed class ModernV2Renderer : IDisposable
         }
 
         var stats = renderGraph.Execute(context);
+        if (recordPendingVelocity)
+        {
+            if (!emptyScene)
+                CapturePreviousVertexBuffer(context, scene, vertexBuffer!, topologyHash);
+            else
+                pendingPrevVertexCopied = false;
+        }
         sampleHdrOut.Initialized = true;
         sampleHdrOut.State = ResourceStates.NonPixelShaderResource;
         if (exportDepthR32Out is not null)
@@ -592,6 +751,7 @@ internal sealed class ModernV2Renderer : IDisposable
         int height,
         int msaaSamples,
         ID3D12Resource? vertexBuffer,
+        ID3D12Resource? prevVertexBuffer,
         ID3D12Resource? indexBuffer,
         ModernV2FrameConstants frameCbTemplate,
         Color4 bgClearColor,
@@ -659,7 +819,7 @@ internal sealed class ModernV2Renderer : IDisposable
 
         // 3. M2 Clear + Sky Background + Unified Opaque Base + Eye-over-Hair + Pre-Outline + Translucent (+ optional MSAA Resolve)
         AddGeometryAndSkyWithOptionalMsaa(
-            frame, options, prepared, vertexBuffer, indexBuffer, prevWorld, bgClearColor,
+            frame, options, prepared, vertexBuffer, prevVertexBuffer, indexBuffer, prevWorld, bgClearColor,
             preparedSky, width, height, msaaSamples, emptyScene, skyBgActive,
             pcsmActive, csmCascadeCount, hairDepthActive, eyeOverHairActive, outlineActive, translucentActive,
             rgHdrA, rgNormal, rgVelocity, rgSemantic, rgSceneDepth, rgPcsm, rgCsm, rgHairDepth,
@@ -717,6 +877,7 @@ internal sealed class ModernV2Renderer : IDisposable
         int displayHeight,
         int msaaSamples,
         ID3D12Resource? vertexBuffer,
+        ID3D12Resource? prevVertexBuffer,
         ID3D12Resource? indexBuffer,
         ModernV2FrameConstants frameCbTemplate,
         Color4 bgClearColor,
@@ -813,7 +974,7 @@ internal sealed class ModernV2Renderer : IDisposable
             () => activeFrameCbv, d => localSceneDraws += d);
 
         AddGeometryAndSkyWithOptionalMsaa(
-            frame, options, prepared, vertexBuffer, indexBuffer, prevWorld, bgClearColor,
+            frame, options, prepared, vertexBuffer, prevVertexBuffer, indexBuffer, prevWorld, bgClearColor,
             preparedSky, renderWidth, renderHeight, msaaSamples, emptyScene, skyBgActive,
             pcsmActive, csmCascadeCount, hairDepthActive, eyeOverHairActive, outlineActive, translucentActive,
             baseHdrTarget, rgNormal, rgVelocity, rgSemantic, rgSceneDepth, rgPcsm, rgCsm, rgHairDepth,
@@ -1083,6 +1244,7 @@ internal sealed class ModernV2Renderer : IDisposable
         ModernV2Options options,
         ModernV2PreparedScene prepared,
         ID3D12Resource? vertexBuffer,
+        ID3D12Resource? prevVertexBuffer,
         ID3D12Resource? indexBuffer,
         Matrix4x4 prevWorld,
         Color4 bgClearColor,
@@ -1114,7 +1276,7 @@ internal sealed class ModernV2Renderer : IDisposable
         if (msaaSamples <= 1)
         {
             AddGeometryAndSkyPasses(
-                frame, options, prepared, vertexBuffer, indexBuffer, prevWorld, bgClearColor,
+                frame, options, prepared, vertexBuffer, prevVertexBuffer, indexBuffer, prevWorld, bgClearColor,
                 preparedSky, width, height, sampleCount: 1, emptyScene, skyBgActive,
                 pcsmActive, csmCascadeCount, hairDepthActive, eyeOverHairActive, outlineActive, translucentActive,
                 rgHdrColor1x, rgNormal1x, rgVelocity1x, rgSemantic1x, rgSceneDepth1x, rgPcsm, rgCsm, rgHairDepth,
@@ -1146,7 +1308,7 @@ internal sealed class ModernV2Renderer : IDisposable
             DsvFormat: Format.D24_UNorm_S8_UInt, SrvFormat: Format.R24_UNorm_X8_Typeless, SampleCount: msaaSamples));
 
         AddGeometryAndSkyPasses(
-            frame, options, prepared, vertexBuffer, indexBuffer, prevWorld, bgClearColor,
+            frame, options, prepared, vertexBuffer, prevVertexBuffer, indexBuffer, prevWorld, bgClearColor,
             preparedSky, width, height, sampleCount: msaaSamples, emptyScene, skyBgActive,
             pcsmActive, csmCascadeCount, hairDepthActive, eyeOverHairActive, outlineActive, translucentActive,
             rgHdrMs, rgNormMs, rgVelMs, rgSemMs, rgDepthMs, rgPcsm, rgCsm, rgHairDepth,
@@ -1185,6 +1347,7 @@ internal sealed class ModernV2Renderer : IDisposable
         ModernV2Options options,
         ModernV2PreparedScene prepared,
         ID3D12Resource? vertexBuffer,
+        ID3D12Resource? prevVertexBuffer,
         ID3D12Resource? indexBuffer,
         Matrix4x4 prevWorld,
         Color4 bgClearColor,
@@ -1271,7 +1434,7 @@ internal sealed class ModernV2Renderer : IDisposable
 
                 CpuDescriptorHandle[] rtvs = [ctx.GetRtv(rgHdrColor), ctx.GetRtv(rgNormal), ctx.GetRtv(rgVelocity), ctx.GetRtv(rgSemantic)];
                 int d = geometryPasses.RecordOpaqueBasePass(
-                    ctx.RecordingContext, frame, prepared, vertexBuffer!, indexBuffer!,
+                    ctx.RecordingContext, frame, prepared, vertexBuffer!, prevVertexBuffer ?? vertexBuffer!, indexBuffer!,
                     rtvs, ctx.GetDsv(rgSceneDepth), width, height, getFrameCbv(), options, prevWorld, sampleCount);
                 addSceneDraws(d);
             });
@@ -1296,7 +1459,7 @@ internal sealed class ModernV2Renderer : IDisposable
                 {
                     CpuDescriptorHandle[] rtvs = [ctx.GetRtv(rgHdrColor), ctx.GetRtv(rgNormal), ctx.GetRtv(rgVelocity), ctx.GetRtv(rgSemantic)];
                     int d = geometryPasses.RecordEyeOverHairPass(
-                        ctx.RecordingContext, frame, prepared, vertexBuffer!, indexBuffer!,
+                        ctx.RecordingContext, frame, prepared, vertexBuffer!, prevVertexBuffer ?? vertexBuffer!, indexBuffer!,
                         rtvs, ctx.GetReadOnlyDsv(rgSceneDepth), width, height, getFrameCbv(), options, prevWorld, sampleCount);
                     addSceneDraws(d);
                 });
@@ -1318,7 +1481,7 @@ internal sealed class ModernV2Renderer : IDisposable
                 {
                     CpuDescriptorHandle[] rtvs = [ctx.GetRtv(rgHdrColor), ctx.GetRtv(rgNormal), ctx.GetRtv(rgVelocity), ctx.GetRtv(rgSemantic)];
                     int d = geometryPasses.RecordPreOutlinePass(
-                        ctx.RecordingContext, frame, prepared, vertexBuffer!, indexBuffer!,
+                        ctx.RecordingContext, frame, prepared, vertexBuffer!, prevVertexBuffer ?? vertexBuffer!, indexBuffer!,
                         rtvs, ctx.GetDsv(rgSceneDepth), width, height, getFrameCbv(), options, prevWorld, sampleCount);
                     addSceneDraws(d);
                 });
@@ -1344,7 +1507,7 @@ internal sealed class ModernV2Renderer : IDisposable
                 {
                     CpuDescriptorHandle[] rtvs = [ctx.GetRtv(rgHdrColor), ctx.GetRtv(rgNormal), ctx.GetRtv(rgVelocity), ctx.GetRtv(rgSemantic)];
                     int d = geometryPasses.RecordTranslucentPass(
-                        ctx.RecordingContext, frame, prepared, vertexBuffer!, indexBuffer!,
+                        ctx.RecordingContext, frame, prepared, vertexBuffer!, prevVertexBuffer ?? vertexBuffer!, indexBuffer!,
                         rtvs, ctx.GetReadOnlyDsv(rgSceneDepth), width, height, getFrameCbv(), options, prevWorld, sampleCount);
                     addSceneDraws(d);
                 });
@@ -1817,6 +1980,12 @@ internal sealed class ModernV2Renderer : IDisposable
     {
         if (disposed) return;
         disposed = true;
+        RetireBufferSafe(committedPrevVertexBuffer);
+        committedPrevVertexBuffer = null;
+        RetireBufferSafe(stagingPrevVertexBuffer);
+        stagingPrevVertexBuffer = null;
+        RetireBufferSafe(pendingNewStagingVertexBuffer);
+        pendingNewStagingVertexBuffer = null;
         renderGraph.Dispose();
         textures.Dispose();
         shaders.Dispose();

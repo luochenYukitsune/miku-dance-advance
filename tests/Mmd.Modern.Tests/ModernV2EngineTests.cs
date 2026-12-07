@@ -2392,4 +2392,146 @@ public sealed class ModernV2EngineGpuTests
             new OriginalFrameOptions(OriginalAlphaBlendMode.Normal, true, false, PipelineMode: RenderPipelineMode.ModernV2),
             flags);
     }
+
+    [Fact]
+    public void ModernV2MotionVectorsTrackDeformedVerticesWithStationaryCamera()
+    {
+        const int Width = 128;
+        const int Height = 96;
+        var camera = new SceneCamera(
+            new(0f, 0f, -5f), new(0f, 0f, 0f), Vector3.UnitY,
+            6f, 0.1f, 60f, VerticalFovDegrees: 45f, LeftHanded: true);
+        var tex = new SceneTexture("vel-diffuse", 4, 4,
+        [
+            220, 220, 220, 255, 220, 220, 220, 255, 220, 220, 220, 255, 220, 220, 220, 255,
+            220, 220, 220, 255, 220, 220, 220, 255, 220, 220, 220, 255, 220, 220, 220, 255,
+            220, 220, 220, 255, 220, 220, 220, 255, 220, 220, 220, 255, 220, 220, 220, 255,
+            220, 220, 220, 255, 220, 220, 220, 255, 220, 220, 220, 255, 220, 220, 220, 255,
+        ]);
+
+        OriginalFrameScene BuildFrameScene(Vector3 offset, bool addExtraTriangle = false)
+        {
+            var verts = new List<SceneVertex>
+            {
+                new(offset + new Vector3(-1f, -1f, 0f), -Vector3.UnitZ, new(0f, 1f)),
+                new(offset + new Vector3( 1f, -1f, 0f), -Vector3.UnitZ, new(1f, 1f)),
+                new(offset + new Vector3( 1f,  1f, 0f), -Vector3.UnitZ, new(1f, 0f)),
+                new(offset + new Vector3(-1f,  1f, 0f), -Vector3.UnitZ, new(0f, 0f)),
+            };
+            var indices = new List<uint> { 0, 2, 1, 0, 3, 2 };
+            if (addExtraTriangle)
+            {
+                verts.Add(new(new Vector3(-3f, -2f, 1f), -Vector3.UnitZ, new(0f, 1f)));
+                verts.Add(new(new Vector3(-2f, -2f, 1f), -Vector3.UnitZ, new(1f, 1f)));
+                verts.Add(new(new Vector3(-2.5f, -1f, 1f), -Vector3.UnitZ, new(0.5f, 0f)));
+                indices.AddRange([4u, 6u, 5u]);
+            }
+            var mat = new SceneMaterial("Body", 0, indices.Count, new(0.8f, 0.8f, 0.9f, 1f), Vector3.Zero, new(0.2f), 8f, DiffuseTexture: 0);
+            var snapshot = new SceneSnapshot(
+                verts.ToArray(), indices.ToArray(), [mat], [tex],
+                Matrix4x4.Identity, camera, Vector3.Normalize(new(0.2f, 0.6f, -0.8f)));
+            var flags = new[] { new OriginalFrameMaterialFlags(true, true, false) { SemanticRole = MaterialSemanticRole.Face } };
+            return new OriginalFrameScene(
+                new OriginalStyleScene(snapshot, [new OriginalStyleMaterialBinding(new(0.6f, 0.6f, 0.7f))]),
+                null,
+                null,
+                new OriginalFrameOptions(OriginalAlphaBlendMode.Normal, false, false, PipelineMode: RenderPipelineMode.ModernV2),
+                flags);
+        }
+
+        static Vector2 ProjectPixel(SceneCamera cam, Vector3 worldPos)
+        {
+            var clip = Vector4.Transform(new Vector4(worldPos, 1f), cam.ViewProjection(Width, Height));
+            var ndc = new Vector2(clip.X / clip.W, clip.Y / clip.W);
+            var uv = new Vector2(0.5f + 0.5f * ndc.X, 0.5f - 0.5f * ndc.Y);
+            return new Vector2(uv.X * Width, uv.Y * Height);
+        }
+
+        using var runtime = new D3D12GpuRuntime();
+        using var cache = new D3D12GpuCache(runtime);
+        using var v2 = new ModernV2Renderer(runtime, cache);
+
+        Vector2 CaptureCenterVelocity(Vector3 offset, bool resetHistory, bool addExtraTriangle = false)
+        {
+            var scene = BuildFrameScene(offset, addExtraTriangle);
+            var ctx = runtime.Begin();
+            try
+            {
+                var disp = CreateReadbackTarget(runtime, ctx, Width, Height);
+                var vb = cache.Buffer(MemoryMarshal.AsBytes(scene.Surface.Snapshot.Vertices), ResourceStates.VertexAndConstantBuffer);
+                var ib = cache.Buffer(MemoryMarshal.AsBytes(scene.Surface.Snapshot.Indices), ResourceStates.IndexBuffer);
+
+                ID3D12Resource? velReadback = null;
+                var footprints = new PlacedSubresourceFootPrint[1];
+                ulong totalBytes = 0;
+
+                v2.Record(ctx, scene, disp, Width, Height, vb, ib,
+                    resetVelocityHistory: resetHistory,
+                    hdrUpscaleOrTaa: (hdr, inputs) =>
+                    {
+                        var rows = new int[1];
+                        var rowSizes = new ulong[1];
+                        ctx.Device.GetCopyableFootprints(inputs.MotionVectors.Description, 0, 1, 0, footprints, rows, rowSizes, out totalBytes);
+                        velReadback = runtime.Transients.Resource(ctx, HeapType.Readback, ResourceDescription.Buffer(totalBytes), ResourceStates.CopyDest);
+                        ctx.Commands.ResourceBarrierTransition(inputs.MotionVectors, D3D12TemporalInputs.ShaderReadState, ResourceStates.CopySource);
+                        ctx.Commands.CopyTextureRegion(new TextureCopyLocation(velReadback, footprints[0]), 0, 0, 0, new TextureCopyLocation(inputs.MotionVectors, 0));
+                        ctx.Commands.ResourceBarrierTransition(inputs.MotionVectors, ResourceStates.CopySource, D3D12TemporalInputs.ShaderReadState);
+                        return hdr;
+                    });
+
+                ulong fence = runtime.Submit();
+                v2.CommitFrame();
+                runtime.Wait(fence);
+
+                Assert.NotNull(velReadback);
+                Vector2 pxPos = ProjectPixel(camera, offset);
+                int px = Math.Clamp((int)MathF.Floor(pxPos.X), 0, Width - 1);
+                int py = Math.Clamp((int)MathF.Floor(pxPos.Y), 0, Height - 1);
+
+                var mapped = velReadback!.Map<byte>(0, checked((int)totalBytes));
+                try
+                {
+                    int byteOffset = py * footprints[0].Footprint.RowPitch + px * 8;
+                    return MemoryMarshal.Read<Vector2>(mapped.Slice(byteOffset, 8));
+                }
+                finally { velReadback.Unmap(0); }
+            }
+            finally { runtime.Abort(); }
+        }
+
+        var prevOffset = Vector3.Zero;
+        var currOffset = new Vector3(0.5f, 0f, 0f);
+        Vector2 v0 = CaptureCenterVelocity(prevOffset, resetHistory: true);
+        Assert.InRange(MathF.Abs(v0.X), 0f, 1e-3f);
+        Assert.InRange(MathF.Abs(v0.Y), 0f, 1e-3f);
+
+        Vector2 v1 = CaptureCenterVelocity(currOffset, resetHistory: false);
+        Vector2 expectedV1 = ProjectPixel(camera, prevOffset) - ProjectPixel(camera, currOffset);
+        Assert.True(MathF.Abs(expectedV1.X) > 5f);
+        Assert.InRange(v1.X, expectedV1.X - 0.5f, expectedV1.X + 0.5f);
+        Assert.InRange(v1.Y, -0.25f, 0.25f);
+
+        Vector2 v2Reset = CaptureCenterVelocity(new Vector3(0.9f, 0f, 0f), resetHistory: true);
+        Assert.InRange(MathF.Abs(v2Reset.X), 0f, 1e-3f);
+        Assert.InRange(MathF.Abs(v2Reset.Y), 0f, 1e-3f);
+
+        Vector2 v3TopoChange = CaptureCenterVelocity(new Vector3(1.3f, 0f, 0f), resetHistory: false, addExtraTriangle: true);
+        Assert.InRange(MathF.Abs(v3TopoChange.X), 0f, 1e-3f);
+        Assert.InRange(MathF.Abs(v3TopoChange.Y), 0f, 1e-3f);
+
+        AssertZeroDebugErrors(runtime);
+
+        // Also exercise end-to-end TAA + dynamic vertex shift through D3D12FrameRenderer.
+        using var frameRenderer = new D3D12FrameRenderer();
+        for (int f = 0; f < 2; f++)
+        {
+            var baseFrame = BuildFrameScene(f == 0 ? Vector3.Zero : new Vector3(0.4f, 0f, 0f));
+            var taaOpts = baseFrame.Options! with { Antialiasing = FrameAntialiasing.Taa };
+            var taaFrame = new OriginalFrameScene(baseFrame.Surface, baseFrame.Outline, baseFrame.OutlineOptions, taaOpts, baseFrame.Materials);
+            var rendered = frameRenderer.Render(taaFrame, Width, Height);
+            Assert.Contains(rendered.Rgba, static b => b != 0);
+            Assert.True(frameRenderer.ModernV2Statistics!.Active);
+            Assert.Empty(frameRenderer.LastDebugMessages);
+        }
+    }
 }

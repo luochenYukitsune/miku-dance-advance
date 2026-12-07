@@ -23,9 +23,10 @@ cbuffer DrawCB : register(b2, space0)
 
 struct VSIn
 {
-    float3 Position : POSITION;
-    float3 Normal   : NORMAL;
-    float2 Uv       : TEXCOORD0;
+    float3 Position     : POSITION;
+    float3 Normal       : NORMAL;
+    float2 Uv           : TEXCOORD0;
+    float3 PrevPosition : POSITION1;
 #ifdef MDA_V2_HAS_VERTEX_EXTRAS
     float3 SmoothNormal  : NORMAL1;
     float  OutlineWeight : TEXCOORD1;
@@ -57,7 +58,7 @@ VSOut VSMainV2(VSIn input)
 {
     VSOut o;
     float4 worldPos = mul(float4(input.Position, 1.0), g_Draw.World);
-    float4 prevWorldPos = mul(float4(input.Position, 1.0), g_Draw.PrevWorld);
+    float4 prevWorldPos = mul(float4(input.PrevPosition, 1.0), g_Draw.PrevWorld);
 
     o.Position = mul(worldPos, g_ViewProjection);
     o.CurrClip = o.Position;

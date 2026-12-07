@@ -161,10 +161,16 @@ internal sealed class ModernV2ShaderLibrary : IDxcIncludeSource, IDisposable
         }
     }
 
-    internal static InputLayoutDescription StandardVertexInputLayout { get; } = new(
+    internal static InputLayoutDescription ShadowVertexInputLayout { get; } = new(
         new InputElementDescription("POSITION", 0, Format.R32G32B32_Float, 0, 0, InputClassification.PerVertexData, 0),
         new InputElementDescription("NORMAL", 0, Format.R32G32B32_Float, 12, 0, InputClassification.PerVertexData, 0),
         new InputElementDescription("TEXCOORD", 0, Format.R32G32_Float, 24, 0, InputClassification.PerVertexData, 0));
+
+    internal static InputLayoutDescription StandardVertexInputLayout { get; } = new(
+        new InputElementDescription("POSITION", 0, Format.R32G32B32_Float, 0, 0, InputClassification.PerVertexData, 0),
+        new InputElementDescription("NORMAL", 0, Format.R32G32B32_Float, 12, 0, InputClassification.PerVertexData, 0),
+        new InputElementDescription("TEXCOORD", 0, Format.R32G32_Float, 24, 0, InputClassification.PerVertexData, 0),
+        new InputElementDescription("POSITION", 1, Format.R32G32B32_Float, 0, 2, InputClassification.PerVertexData, 0));
 
     internal static InputLayoutDescription ExtendedVertexInputLayout { get; } = new(
         new InputElementDescription("POSITION", 0, Format.R32G32B32_Float, 0, 0, InputClassification.PerVertexData, 0),
@@ -172,7 +178,8 @@ internal sealed class ModernV2ShaderLibrary : IDxcIncludeSource, IDisposable
         new InputElementDescription("TEXCOORD", 0, Format.R32G32_Float, 24, 0, InputClassification.PerVertexData, 0),
         new InputElementDescription("NORMAL", 1, Format.R32G32B32_Float, 0, 1, InputClassification.PerVertexData, 0),
         new InputElementDescription("TEXCOORD", 1, Format.R32_Float, 12, 1, InputClassification.PerVertexData, 0),
-        new InputElementDescription("COLOR", 0, Format.R32G32B32A32_Float, 16, 1, InputClassification.PerVertexData, 0));
+        new InputElementDescription("COLOR", 0, Format.R32G32B32A32_Float, 16, 1, InputClassification.PerVertexData, 0),
+        new InputElementDescription("POSITION", 1, Format.R32G32B32_Float, 0, 2, InputClassification.PerVertexData, 0));
 
     public void Dispose()
     {

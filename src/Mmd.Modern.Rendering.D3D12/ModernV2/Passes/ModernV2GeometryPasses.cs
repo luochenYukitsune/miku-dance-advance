@@ -91,6 +91,7 @@ internal sealed class ModernV2GeometryPasses(ModernV2ShaderLibrary shaders, Mode
         OriginalFrameScene frame,
         ModernV2PreparedScene prepared,
         ID3D12Resource vertexBuffer,
+        ID3D12Resource prevVertexBuffer,
         ID3D12Resource indexBuffer,
         CpuDescriptorHandle[] rtvHandles,
         CpuDescriptorHandle dsvHandle,
@@ -114,7 +115,7 @@ internal sealed class ModernV2GeometryPasses(ModernV2ShaderLibrary shaders, Mode
         commands.RSSetViewport(0, 0, width, height, 0, 1);
         commands.RSSetScissorRect(new RawRect(0, 0, width, height));
         commands.IASetPrimitiveTopology(PrimitiveTopology.TriangleList);
-        BindVertexAndIndexBuffers(commands, scene, vertexBuffer, indexBuffer, prepared.VertexExtrasBuffer);
+        BindVertexAndIndexBuffers(commands, scene, vertexBuffer, prevVertexBuffer, indexBuffer, prepared.VertexExtrasBuffer);
 
         var psoSingle = GetOpaqueBasePso(doubleSided: false, fcc, hasExtras, sampleCount);
         var psoDouble = GetOpaqueBasePso(doubleSided: true, fcc, hasExtras, sampleCount);
@@ -161,6 +162,7 @@ internal sealed class ModernV2GeometryPasses(ModernV2ShaderLibrary shaders, Mode
         OriginalFrameScene frame,
         ModernV2PreparedScene prepared,
         ID3D12Resource vertexBuffer,
+        ID3D12Resource prevVertexBuffer,
         ID3D12Resource indexBuffer,
         CpuDescriptorHandle[] rtvHandles,
         CpuDescriptorHandle dsvHandle,
@@ -185,7 +187,7 @@ internal sealed class ModernV2GeometryPasses(ModernV2ShaderLibrary shaders, Mode
         commands.RSSetScissorRect(new RawRect(0, 0, width, height));
         commands.IASetPrimitiveTopology(PrimitiveTopology.TriangleList);
         commands.OMSetStencilRef(ModernV2StencilBits.HairMaskBit);
-        BindVertexAndIndexBuffers(commands, scene, vertexBuffer, indexBuffer, prepared.VertexExtrasBuffer);
+        BindVertexAndIndexBuffers(commands, scene, vertexBuffer, prevVertexBuffer, indexBuffer, prepared.VertexExtrasBuffer);
 
         var psoSingle = GetEyeOverHairPso(doubleSided: false, fcc, hasExtras, sampleCount);
         var psoDouble = GetEyeOverHairPso(doubleSided: true, fcc, hasExtras, sampleCount);
@@ -219,6 +221,7 @@ internal sealed class ModernV2GeometryPasses(ModernV2ShaderLibrary shaders, Mode
         OriginalFrameScene frame,
         ModernV2PreparedScene prepared,
         ID3D12Resource vertexBuffer,
+        ID3D12Resource prevVertexBuffer,
         ID3D12Resource indexBuffer,
         CpuDescriptorHandle[] rtvHandles,
         CpuDescriptorHandle dsvHandle,
@@ -242,7 +245,7 @@ internal sealed class ModernV2GeometryPasses(ModernV2ShaderLibrary shaders, Mode
         commands.RSSetViewport(0, 0, width, height, 0, 1);
         commands.RSSetScissorRect(new RawRect(0, 0, width, height));
         commands.IASetPrimitiveTopology(PrimitiveTopology.TriangleList);
-        BindVertexAndIndexBuffers(commands, scene, vertexBuffer, indexBuffer, prepared.VertexExtrasBuffer);
+        BindVertexAndIndexBuffers(commands, scene, vertexBuffer, prevVertexBuffer, indexBuffer, prepared.VertexExtrasBuffer);
 
         var defaultPso = GetOutlinePso(fcc, hasExtras, sampleCount);
         ID3D12PipelineState? activePso = null;
@@ -274,6 +277,7 @@ internal sealed class ModernV2GeometryPasses(ModernV2ShaderLibrary shaders, Mode
         OriginalFrameScene frame,
         ModernV2PreparedScene prepared,
         ID3D12Resource vertexBuffer,
+        ID3D12Resource prevVertexBuffer,
         ID3D12Resource indexBuffer,
         CpuDescriptorHandle[] rtvHandles,
         CpuDescriptorHandle dsvHandle,
@@ -297,7 +301,7 @@ internal sealed class ModernV2GeometryPasses(ModernV2ShaderLibrary shaders, Mode
         commands.RSSetViewport(0, 0, width, height, 0, 1);
         commands.RSSetScissorRect(new RawRect(0, 0, width, height));
         commands.IASetPrimitiveTopology(PrimitiveTopology.TriangleList);
-        BindVertexAndIndexBuffers(commands, scene, vertexBuffer, indexBuffer, prepared.VertexExtrasBuffer);
+        BindVertexAndIndexBuffers(commands, scene, vertexBuffer, prevVertexBuffer, indexBuffer, prepared.VertexExtrasBuffer);
 
         var psoSingle = GetTranslucentPso(doubleSided: false, fcc, hasExtras, sampleCount);
         var psoDouble = GetTranslucentPso(doubleSided: true, fcc, hasExtras, sampleCount);
@@ -330,21 +334,24 @@ internal sealed class ModernV2GeometryPasses(ModernV2ShaderLibrary shaders, Mode
         ID3D12GraphicsCommandList commands,
         SceneSnapshot scene,
         ID3D12Resource vertexBuffer,
+        ID3D12Resource prevVertexBuffer,
         ID3D12Resource indexBuffer,
         ID3D12Resource? extrasBuffer)
     {
+        int vertexBytes = checked(scene.VertexCount * 32);
         if (extrasBuffer is not null)
         {
             int extraStride = Marshal.SizeOf<ModernV2VertexExtra>();
             commands.IASetVertexBuffers(0, [
-                new VertexBufferView(vertexBuffer.GPUVirtualAddress, checked(scene.VertexCount * 32), 32),
+                new VertexBufferView(vertexBuffer.GPUVirtualAddress, vertexBytes, 32),
                 new VertexBufferView(extrasBuffer.GPUVirtualAddress, checked(scene.VertexCount * extraStride), extraStride),
             ]);
         }
         else
         {
-            commands.IASetVertexBuffers(0, new VertexBufferView(vertexBuffer.GPUVirtualAddress, checked(scene.VertexCount * 32), 32));
+            commands.IASetVertexBuffers(0, new VertexBufferView(vertexBuffer.GPUVirtualAddress, vertexBytes, 32));
         }
+        commands.IASetVertexBuffers(2, new VertexBufferView(prevVertexBuffer.GPUVirtualAddress, vertexBytes, 32));
         commands.IASetIndexBuffer(new IndexBufferView(indexBuffer.GPUVirtualAddress, checked(scene.Indices.Length * 4), Format.R32_UInt));
     }
 
@@ -460,7 +467,7 @@ internal sealed class ModernV2GeometryPasses(ModernV2ShaderLibrary shaders, Mode
             raster.SlopeScaledDepthBias = applyBias ? 0.38f : 0f;
             return new GraphicsPipelineStateDescription
             {
-                InputLayout = ModernV2ShaderLibrary.StandardVertexInputLayout,
+                InputLayout = ModernV2ShaderLibrary.ShadowVertexInputLayout,
                 VertexShader = shadowVs,
                 PixelShader = shadowPs,
                 BlendState = BlendDescription.Opaque,
