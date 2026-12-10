@@ -285,7 +285,7 @@ internal sealed class D3D12GpuRuntime:IDisposable
     internal void Abort()
     {
         if(!IsRecording)return;
-        try{Commands.Close();}finally{IsRecording=false;var slot=slots[slotIndex];foreach(var action in slot.AbortActions)action();slot.AbortActions.Clear();Retire(slot);}
+        try{Commands.Close();}finally{IsRecording=false;var slot=slots[slotIndex];for(int i=slot.AbortActions.Count-1;i>=0;i--)slot.AbortActions[i]();slot.AbortActions.Clear();Retire(slot);}
     }
     internal void Wait(ulong value)=>WaitForFence(value,CancellationToken.None);
 

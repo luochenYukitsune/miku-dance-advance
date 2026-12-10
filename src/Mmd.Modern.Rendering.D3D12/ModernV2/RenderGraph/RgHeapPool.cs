@@ -221,17 +221,20 @@ internal sealed class RgHeapPool : IDisposable
             selected.HasBeenUsed = true;
 
             var captured = selected;
-            runtime.OnAbort(() =>
+            if (previousFrameId != frameId)
             {
-                lock (gate)
+                runtime.OnAbort(() =>
                 {
-                    if (disposed) return;
-                    captured.LastFence = previousFence;
-                    captured.LastFrameId = previousFrameId;
-                    captured.LastGraphId = previousGraphId;
-                    captured.HasBeenUsed = previousHasBeenUsed;
-                }
-            });
+                    lock (gate)
+                    {
+                        if (disposed) return;
+                        captured.LastFence = previousFence;
+                        captured.LastFrameId = previousFrameId;
+                        captured.LastGraphId = previousGraphId;
+                        captured.HasBeenUsed = previousHasBeenUsed;
+                    }
+                });
+            }
 
             return selected.Heap;
         }
@@ -285,16 +288,19 @@ internal sealed class RgHeapPool : IDisposable
                     placed.LastGraphId = graphId;
 
                     var captured = placed;
-                    runtime.OnAbort(() =>
+                    if (prevFrame != frameId)
                     {
-                        lock (gate)
+                        runtime.OnAbort(() =>
                         {
-                            if (disposed) return;
-                            captured.CurrentState = prevState;
-                            captured.LastFrameId = prevFrame;
-                            captured.LastGraphId = prevGraph;
-                        }
-                    });
+                            lock (gate)
+                            {
+                                if (disposed) return;
+                                captured.CurrentState = prevState;
+                                captured.LastFrameId = prevFrame;
+                                captured.LastGraphId = prevGraph;
+                            }
+                        });
+                    }
                     return placed.Resource;
                 }
             }

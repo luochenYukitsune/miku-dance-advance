@@ -4,6 +4,7 @@ using System.Runtime.InteropServices;
 using Mmd.Modern.Core;
 using Mmd.Modern.Rendering.D3D12;
 using Mmd.Modern.Rendering.D3D12.ModernV2;
+using Mmd.Modern.Rendering.D3D12.ModernV2.RenderGraph;
 using Vortice.Direct3D12;
 using Vortice.DXGI;
 using Xunit;
@@ -285,6 +286,116 @@ public sealed class ModernV2Round3GpuRegressionTests
         Assert.True(superCenter[0] > 180 && superCenter[2] < 50, $"Expected red quad at 1.5x center, got [{string.Join(",", superCenter)}]");
         Assert.True(superTopLeft[2] >= 200 && superTopLeft[0] < 30, $"Expected blue background at 1.5x top-left, got [{string.Join(",", superTopLeft)}]");
         Assert.True(superBottomRight[2] >= 200 && superBottomRight[0] < 30, $"Expected blue background at 1.5x bottom-right, got [{string.Join(",", superBottomRight)}]");
+    }
+
+    [Fact]
+    public void RgHeapPoolRestoresPreRecordingPlacedResourceStateAfterMultiGraphAbort()
+    {
+        using var runtime = new D3D12GpuRuntime();
+        using var pool = new RgHeapPool(runtime);
+
+        var desc = ResourceDescription.Texture2D(
+            Format.R8G8B8A8_UNorm, 64, 64, arraySize: 1, mipLevels: 1, sampleCount: 1, sampleQuality: 0,
+            flags: ResourceFlags.AllowRenderTarget);
+        var key = new RgHeapPool.PlacedResourceKey(
+            RgResourceKind.Texture,
+            0UL, desc.Dimension, 65536UL, desc.Width, desc.Height,
+            desc.DepthOrArraySize, desc.MipLevels, desc.Format,
+            desc.SampleDescription.Count, desc.SampleDescription.Quality,
+            desc.Layout, desc.Flags,
+            HasClearValue: false, IsDepthClear: false, Format.Unknown, 0f, 0f, 0f, 0f, 0);
+
+        void BeginOnSlot(int targetSlot)
+        {
+            while (true)
+            {
+                runtime.Begin();
+                if (runtime.SlotIndex == targetSlot)
+                    return;
+                runtime.Abort();
+            }
+        }
+
+        (ResourceStates State, long FrameId, long GraphId) ReadPlacedEntryState(int slot)
+        {
+            var slotsField = typeof(RgHeapPool).GetField("slots", BindingFlags.Instance | BindingFlags.NonPublic)!;
+            var slotsArray = (Array)slotsField.GetValue(pool)!;
+            var list = (System.Collections.IList)slotsArray.GetValue(slot, (int)RgHeapCategory.RtDsTexture)!;
+            var pooledHeap = list[0]!;
+            var placedList = (System.Collections.IList)pooledHeap.GetType().GetField("PlacedResources")!.GetValue(pooledHeap)!;
+            var entry = Assert.Single(placedList.Cast<object>());
+            var t = entry.GetType();
+            return (
+                (ResourceStates)t.GetField("CurrentState")!.GetValue(entry)!,
+                (long)t.GetField("LastFrameId")!.GetValue(entry)!,
+                (long)t.GetField("LastGraphId")!.GetValue(entry)!);
+        }
+
+        // Recording 1: create placed resource in Graph 1 (RenderTarget -> PixelShaderResource),
+        // then reuse it in Graph 2 (CopySource) in the same recording, and abort.
+        runtime.Begin();
+        int targetSlot = runtime.SlotIndex;
+        var heap1 = pool.Acquire(RgHeapCategory.RtDsTexture, 1024UL * 1024UL, 65536UL, graphId: 1, out _, out _);
+        var res1 = pool.AcquirePlacedResource(
+            RgHeapCategory.RtDsTexture, heap1, in key, desc,
+            ResourceStates.RenderTarget, ResourceStates.PixelShaderResource,
+            clearValue: null, "rg-abort-probe", graphId: 1, out bool reused1, out ResourceStates prev1);
+        Assert.False(reused1);
+        Assert.Equal(ResourceStates.RenderTarget, prev1);
+
+        var heap2 = pool.Acquire(RgHeapCategory.RtDsTexture, 1024UL * 1024UL, 65536UL, graphId: 2, out _, out bool sameFrame2);
+        Assert.Same(heap1, heap2);
+        Assert.True(sameFrame2);
+        var res2 = pool.AcquirePlacedResource(
+            RgHeapCategory.RtDsTexture, heap2, in key, desc,
+            ResourceStates.RenderTarget, ResourceStates.CopySource,
+            clearValue: null, "rg-abort-probe", graphId: 2, out bool reused2, out ResourceStates prev2);
+        Assert.Same(res1, res2);
+        Assert.True(reused2);
+        Assert.Equal(ResourceStates.PixelShaderResource, prev2);
+        runtime.Abort();
+        Assert.Equal((ResourceStates.RenderTarget, -1L, -1L), ReadPlacedEntryState(targetSlot));
+
+        // Recording 2 (same slot): stale -1 entry from aborted creation is cleanly pruned,
+        // so acquisition recreates in RenderTarget and commits a valid transition to PixelShaderResource.
+        BeginOnSlot(targetSlot);
+        long committedFrame = runtime.FrameId;
+        var heap3 = pool.Acquire(RgHeapCategory.RtDsTexture, 1024UL * 1024UL, 65536UL, graphId: 3, out _, out _);
+        var res3 = pool.AcquirePlacedResource(
+            RgHeapCategory.RtDsTexture, heap3, in key, desc,
+            ResourceStates.RenderTarget, ResourceStates.PixelShaderResource,
+            clearValue: null, "rg-abort-probe", graphId: 3, out bool reused3, out ResourceStates prev3);
+        Assert.False(reused3);
+        Assert.Equal(ResourceStates.RenderTarget, prev3);
+        ulong fence = runtime.Submit();
+        runtime.Wait(fence);
+        Assert.Equal((ResourceStates.PixelShaderResource, committedFrame, 3L), ReadPlacedEntryState(targetSlot));
+
+        // Recording 4 (same slot): reuse committed resource across two graphs in one recording and abort.
+        BeginOnSlot(targetSlot);
+        var heap4 = pool.Acquire(RgHeapCategory.RtDsTexture, 1024UL * 1024UL, 65536UL, graphId: 4, out _, out _);
+        Assert.Same(heap3, heap4);
+        var res4 = pool.AcquirePlacedResource(
+            RgHeapCategory.RtDsTexture, heap4, in key, desc,
+            ResourceStates.RenderTarget, ResourceStates.RenderTarget,
+            clearValue: null, "rg-abort-probe", graphId: 4, out bool reused4, out ResourceStates prev4);
+        Assert.Same(res3, res4);
+        Assert.True(reused4);
+        Assert.Equal(ResourceStates.PixelShaderResource, prev4);
+
+        var heap5 = pool.Acquire(RgHeapCategory.RtDsTexture, 1024UL * 1024UL, 65536UL, graphId: 5, out _, out _);
+        Assert.Same(heap3, heap5);
+        var res5 = pool.AcquirePlacedResource(
+            RgHeapCategory.RtDsTexture, heap5, in key, desc,
+            ResourceStates.RenderTarget, ResourceStates.CopySource,
+            clearValue: null, "rg-abort-probe", graphId: 5, out bool reused5, out ResourceStates prev5);
+        Assert.Same(res3, res5);
+        Assert.True(reused5);
+        Assert.Equal(ResourceStates.RenderTarget, prev5);
+        runtime.Abort();
+
+        // Must roll back to last committed PixelShaderResource / committedFrame / graph 3 (not RenderTarget or CopySource).
+        Assert.Equal((ResourceStates.PixelShaderResource, committedFrame, 3L), ReadPlacedEntryState(targetSlot));
     }
 
     private static OriginalFrameScene Quad(float alpha, float? vertexAlpha = null)
