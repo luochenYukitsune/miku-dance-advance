@@ -236,8 +236,12 @@ public sealed class ModernV2Round3GpuRegressionTests
                 BackgroundColor: new Vector4(1f, 0f, 0f, 0.5f),
                 AlphaOutput: FrameAlphaOutput.Straight,
                 PipelineMode: RenderPipelineMode.ModernV2,
-                Antialiasing: FrameAntialiasing.Off));
+                Antialiasing: FrameAntialiasing.Off)
+            {
+                ModernV2 = new(ToneMapping: ModernV2ToneMappingMode.None),
+            });
         var partialImage = session.Capture(partialBg, 32, 24);
+        Assert.Equal(0, partialImage.DrawCalls);
         int center = (24 / 2 * 32 + 32 / 2) * 4;
         Assert.InRange(partialImage.Rgba[center], (byte)254, (byte)255);
         Assert.InRange(partialImage.Rgba[center + 1], (byte)0, (byte)1);
@@ -248,7 +252,80 @@ public sealed class ModernV2Round3GpuRegressionTests
             partialBg.Surface,
             options: partialBg.Options! with { BackgroundColor = new Vector4(1f, 0f, 0f, 0f) });
         var zeroImage = session.Capture(zeroAlphaBg, 32, 24);
+        Assert.Equal(0, zeroImage.DrawCalls);
         Assert.Equal(new byte[] { 0, 0, 0, 0 }, zeroImage.Rgba.AsSpan(center, 4).ToArray());
+    }
+
+    [Fact]
+    public void EmptySceneWithDisplayGradingMatchesNonFastPathBackground()
+    {
+        using var session = new D3D12FrameSession();
+        var camera = new SceneCamera(new(0, 0, -5), Vector3.Zero, Vector3.UnitY, 4f, 0.1f, 50f, LeftHanded: true);
+        var emptySnapshot = SceneSnapshot.CreateEmpty(camera);
+        var bgColor = new Vector4(0.5f, 0.25f, 0.1f, 1f);
+        byte[] rawBg = [128, 64, 26, 255];
+
+        static byte[] CenterPixel(RenderedFrame frame)
+            => frame.Rgba.AsSpan((frame.Height / 2 * frame.Width + frame.Width / 2) * 4, 4).ToArray();
+
+        static void AssertPixelNear(byte[] expected, byte[] actual)
+        {
+            for (int c = 0; c < 4; c++)
+                Assert.InRange(Math.Abs(expected[c] - actual[c]), 0, 1);
+        }
+
+        OriginalFrameScene EmptyScene(ModernV2Options modernV2, float renderScale = 1f) => new(
+            new(emptySnapshot, [], new(Vector3.One, Vector3.Zero, Matrix4x4.Identity, OriginalTextureSampling.PointClamp)),
+            options: new OriginalFrameOptions(OriginalAlphaBlendMode.Normal, true, false,
+                BackgroundColor: bgColor,
+                PipelineMode: RenderPipelineMode.ModernV2,
+                Antialiasing: FrameAntialiasing.Off,
+                RenderScale: renderScale)
+            {
+                ModernV2 = modernV2,
+            });
+
+        // 1. Default GtUchimura + positive ExposureEv: empty fast path must not bypass exposure/tone mapping.
+        var exposedOpts = new ModernV2Options(ModernV2ToneMappingMode.GtUchimura, ExposureEv: 1.2f);
+        var emptyExposed = session.Capture(EmptyScene(exposedOpts), 32, 24);
+        Assert.Equal(0, session.Statistics!.SceneDrawCalls);
+        var splitExposed = session.Capture(EmptyScene(exposedOpts, renderScale: 0.75f), 32, 24);
+        byte[] emptyExposedPx = CenterPixel(emptyExposed);
+        byte[] splitExposedPx = CenterPixel(splitExposed);
+        AssertPixelNear(splitExposedPx, emptyExposedPx);
+        Assert.True(emptyExposedPx[0] > rawBg[0] + 40,
+            $"Expected exposed empty background to be brighter than raw [{string.Join(",", rawBg)}], got [{string.Join(",", emptyExposedPx)}]");
+        Assert.Empty(session.LastDebugMessages);
+
+        // 2. ToneMapping=None + active D3D12ToneCurveOptions: must apply tone-curve display grading.
+        var curve = new D3D12ToneCurveOptions(
+            Enabled: true,
+            Contrast: 0.35f,
+            Shoulder: 0.25f,
+            Saturation: 1.25f,
+            ShadowTint: new(0.8f, 1f, 1.2f),
+            HighlightTint: new(1.1f, 0.95f, 0.9f));
+        var unmappedOpts = new ModernV2Options(ModernV2ToneMappingMode.None);
+        var emptyCurved = session.Capture(EmptyScene(unmappedOpts), 32, 24, toneCurve: curve);
+        Assert.Equal(0, session.Statistics!.SceneDrawCalls);
+        var splitCurved = session.Capture(EmptyScene(unmappedOpts, renderScale: 0.75f), 32, 24, toneCurve: curve);
+        byte[] emptyCurvedPx = CenterPixel(emptyCurved);
+        byte[] splitCurvedPx = CenterPixel(splitCurved);
+        AssertPixelNear(splitCurvedPx, emptyCurvedPx);
+        Assert.NotEqual(rawBg, emptyCurvedPx);
+        Assert.Empty(session.LastDebugMessages);
+
+        // 3. ToneMapping=None + active D3D12DiffusionOptions: must match non-fast-path diffusion lift.
+        var diffusion = new D3D12DiffusionOptions(Enabled: true, Strength: 0.8f, Extent: 0.01f);
+        var emptyDiffused = session.Capture(EmptyScene(unmappedOpts), 32, 24, diffusion: diffusion);
+        Assert.Equal(0, session.Statistics!.SceneDrawCalls);
+        var splitDiffused = session.Capture(EmptyScene(unmappedOpts, renderScale: 0.75f), 32, 24, diffusion: diffusion);
+        byte[] emptyDiffusedPx = CenterPixel(emptyDiffused);
+        byte[] splitDiffusedPx = CenterPixel(splitDiffused);
+        AssertPixelNear(splitDiffusedPx, emptyDiffusedPx);
+        Assert.True(emptyDiffusedPx[0] > rawBg[0] + 5,
+            $"Expected diffusion empty background to lift above raw [{string.Join(",", rawBg)}], got [{string.Join(",", emptyDiffusedPx)}]");
+        Assert.Empty(session.LastDebugMessages);
     }
 
     [Fact]

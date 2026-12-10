@@ -409,14 +409,33 @@ internal sealed class ModernV2Renderer : IDisposable
         bool splitForExternal = hdrUpscaleOrTaa is not null || beforePostProcessHook is not null || beforeBloomHook is not null;
         int straightAlphaMode = straightAlpha ? (deferStraightAlphaUnpremultiply ? 2 : 1) : 0;
 
-        if (emptyScene && !skyBgActive && !splitForExternal)
+        bool finiteBg = float.IsFinite(bgSrgb.X) && float.IsFinite(bgSrgb.Y)
+            && float.IsFinite(bgSrgb.Z) && float.IsFinite(bgSrgb.W);
+        float clampedBgAlpha = finiteBg ? Math.Clamp(bgSrgb.W, 0f, 1f) : 1f;
+        bool emptyStraightZeroAlpha = (straightAlphaMode == 1
+                && (clampedBgAlpha <= 1e-4f || MathF.Round(clampedBgAlpha * 255f) <= 0f))
+            || (straightAlphaMode == 2 && clampedBgAlpha <= 1e-4f);
+        bool emptyBlackBackground = emptyStraightZeroAlpha
+            || (bgSrgb.X <= 0f && bgSrgb.Y <= 0f && bgSrgb.Z <= 0f);
+        bool identityDisplayGrading = !diffusionActive
+            && MathF.Abs(totalExposureEv) <= 1e-6f
+            && options.ToneMapping == ModernV2ToneMappingMode.None
+            && toneCurveOptions is not { IsActive: true };
+        bool emptyFastPathEquivalent = finiteBg && (emptyBlackBackground || identityDisplayGrading);
+
+        if (emptyScene && !skyBgActive && !splitForExternal && emptyFastPathEquivalent)
         {
-            var clearSrgb = straightAlphaMode switch
-            {
-                2 => new Color4(bgSrgb.X * bgSrgb.W, bgSrgb.Y * bgSrgb.W, bgSrgb.Z * bgSrgb.W, bgSrgb.W),
-                1 when bgSrgb.W <= 1e-4f || MathF.Round(Math.Clamp(bgSrgb.W, 0f, 1f) * 255f) <= 0f => new Color4(0f, 0f, 0f, 0f),
-                _ => new Color4(bgSrgb.X, bgSrgb.Y, bgSrgb.Z, bgSrgb.W),
-            };
+            float r = Math.Clamp(bgSrgb.X, 0f, 1f);
+            float g = Math.Clamp(bgSrgb.Y, 0f, 1f);
+            float b = Math.Clamp(bgSrgb.Z, 0f, 1f);
+            var clearSrgb = emptyStraightZeroAlpha
+                ? new Color4(0f, 0f, 0f, 0f)
+                : straightAlphaMode switch
+                {
+                    2 => new Color4(r * clampedBgAlpha, g * clampedBgAlpha, b * clampedBgAlpha, clampedBgAlpha),
+                    1 => new Color4(r, g, b, MathF.Round(clampedBgAlpha * 255f) / 255f),
+                    _ => new Color4(r, g, b, clampedBgAlpha),
+                };
             if (displayOutput.State != ResourceStates.RenderTarget)
             {
                 context.Commands.ResourceBarrierTransition(displayOutput.Resource, displayOutput.State, ResourceStates.RenderTarget);
