@@ -372,6 +372,8 @@ public sealed record D3D12PluginDrawData(
     Vector4? ExtraSurfaceParams = null,
     bool? PreserveDirectLightPalette = null)
 {
+    internal bool IsShaderAbiV1 { get; init; }
+
     public void Validate()
     {
         D3D12StylePresetDefinition.ValidateIdentifier(ShaderModuleId, nameof(ShaderModuleId));
@@ -418,6 +420,15 @@ public sealed record D3D12PluginDrawData(
     }
 }
 
+internal interface IModernV2MaterialSlotBridge
+{
+    ModernV2.ModernV2PluginMaterialDrawData? ResolveMaterial(
+        OriginalFrameScene frame,
+        D3D12SurfaceStyleMap surfaceStyles,
+        int materialIndex,
+        MaterialSemanticRole defaultRole);
+}
+
 public sealed record D3D12PluginStyleRegistration(
     string StyleId,
     string DisplayName,
@@ -428,6 +439,7 @@ public sealed record D3D12PluginStyleRegistration(
     string? Diagnostic = null)
 {
     public bool RespectMaterialEdgeFlag { get; init; }
+    internal IModernV2MaterialSlotBridge? ModernV2Bridge { get; init; }
 
     public void Validate()
     {

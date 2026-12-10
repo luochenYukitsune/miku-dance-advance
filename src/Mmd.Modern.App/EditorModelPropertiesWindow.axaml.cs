@@ -146,6 +146,27 @@ public partial class EditorModelPropertiesWindow : Window
     private void ResetOutline(object? sender, RoutedEventArgs args)
     { if (ViewModel.SelectedMaterial is { SupportsOutlineScaling: true } material) material.OutlinePercent = 100; }
 
+    private void ResetEmission(object? sender, RoutedEventArgs args)
+    { if (ViewModel.SelectedMaterial is { SupportsEmission: true } material) material.ResetEmission(); }
+
+    private void ReplaceRedEmission(object? sender, RoutedEventArgs args)
+        => ReplaceEmissionChannel(sender, static material => material.EmissionR = 0m);
+
+    private void ReplaceGreenEmission(object? sender, RoutedEventArgs args)
+        => ReplaceEmissionChannel(sender, static material => material.EmissionG = 0m);
+
+    private void ReplaceBlueEmission(object? sender, RoutedEventArgs args)
+        => ReplaceEmissionChannel(sender, static material => material.EmissionB = 0m);
+
+    private static void ReplaceEmissionChannel(object? sender, Action<EditorMaterialPropertiesItem> replace)
+    {
+        if (sender is not Button { IsEffectivelyVisible: true, IsEffectivelyEnabled: true, DataContext: EditorMaterialPropertiesItem material } button)
+            return;
+        var editor = button.Tag as Control;
+        replace(material);
+        editor?.Focus();
+    }
+
     private void SampleBoneBasis(object? sender, RoutedEventArgs args)
     {
         try { ViewModel.CaptureBoneBasis(workspace?.Session ?? throw Error("当前工程已关闭。")); }

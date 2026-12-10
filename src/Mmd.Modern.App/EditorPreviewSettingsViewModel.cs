@@ -2,7 +2,6 @@ using System.Collections.ObjectModel;
 using System.ComponentModel;
 using System.Runtime.CompilerServices;
 using Mmd.Modern.Core;
-using Mmd.Modern.Rendering.D3D12;
 using Mmd.Modern.ViewOutput;
 using static Mmd.Modern.App.EditorLocalization;
 
@@ -29,10 +28,8 @@ public sealed partial class EditorPreviewSettingsViewModel : INotifyPropertyChan
     ];
     private static readonly RenderPipelineMode[] PipelineModeValues =
     [
-        RenderPipelineMode.Forward,
-        RenderPipelineMode.ClusteredForward,
-        RenderPipelineMode.PathTracing,
-        RenderPipelineMode.ModernV2
+        RenderPipelineMode.ModernV2,
+        RenderPipelineMode.PathTracing
     ];
     private static readonly ModernV2ToneMappingMode[] ToneMappingValues =
     [
@@ -44,7 +41,8 @@ public sealed partial class EditorPreviewSettingsViewModel : INotifyPropertyChan
     private static readonly PathTracingShadingMode[] PtShadingModeValues =
     [
         PathTracingShadingMode.ToonHybrid,
-        PathTracingShadingMode.Physical
+        PathTracingShadingMode.Physical,
+        PathTracingShadingMode.PhysicalWithStyledCharacters
     ];
 
     private readonly ViewQualityOptions appliedOptions;
@@ -52,6 +50,7 @@ public sealed partial class EditorPreviewSettingsViewModel : INotifyPropertyChan
     private readonly EditorPreviewRuntimeInfo? runtime;
     private readonly string? customPresetsPath;
     private readonly bool persistCustomPresets;
+    private readonly bool hasPhysicalStageMaterial;
     private readonly Func<ViewQualityOptions?>? getExportQuality;
     private readonly Action<ViewQualityOptions>? copyToExportQuality;
     private readonly ObservableCollection<EditorPreviewCustomPreset> customPresets = [];
@@ -70,11 +69,14 @@ public sealed partial class EditorPreviewSettingsViewModel : INotifyPropertyChan
     private decimal? shadowSoftness, ssaoStrength, ssaoRadius;
     private decimal? ptSamplesPerFrame, ptMaxBounces, ptMaxAccumulatedFrames, ptInteractiveSamplesPerFrame, ptFireflyClamp;
     private decimal? v2ExposureEv, v2LightingFeedbackStrength, v2HairOnFaceShadowStrength, v2EyeOverHairOpacity, v2ContactShadowStrength;
+    private decimal? v2ChromaticAmbientTintStrength, v2AmbientFloorConvergence, v2DarkSceneAmbientFloor, v2RimStrength, v2TerminatorWarmBandStrength, v2ShadowHueShift, v2HairAnisotropicSpecularStrength, v2MultiLightMaxContribution;
+    private decimal? bloomThreshold, bloomIntensity, bloomScatter, autoEmissiveIntensity, autoEmissiveThreshold;
     private bool previewGiAcceleration, diffusionEnabled, rcasEnabled, standaloneRcasEnabled, useEnvironmentMipmaps, adaptiveVramSampling, previewOutlineEnabled;
     private bool ssaoEnabled, ptProgressiveAccumulation, ptUseHardwareRayTracing;
-    private bool v2HairOnFaceShadow, v2EyeOverHairStencil, v2ContactShadow, v2PerCharacterShadow, v2SceneCsm, v2SphereNormalFace, v2SmoothNormalOutline, v2CharacterMipmaps;
+    private bool bloomEnabled, autoEmissiveEnabled;
+    private bool v2HairOnFaceShadow, v2EyeOverHairStencil, v2ContactShadow, v2PerCharacterShadow, v2SceneCsm, v2SphereNormalFace, v2SmoothNormalOutline, v2CharacterMipmaps, v2EnableToonMultiLightBanding;
     private bool refreshingLocalization, suppressCustomPresetLoad, pendingUltraGiFallback;
-    private bool hasExplicitShadow, hasExplicitShadowFilter, hasExplicitShadowSoftness, hasExplicitAnisotropicFiltering, hasExplicitSharpening, hasExplicitSsao, hasExplicitPathTracing, hasExplicitModernV2;
+    private bool hasExplicitShadow, hasExplicitShadowFilter, hasExplicitShadowSoftness, hasExplicitAnisotropicFiltering, hasExplicitSharpening, hasExplicitSsao, hasExplicitPathTracing, hasExplicitModernV2, hasExplicitBloom, hasExplicitAutoEmissive;
     private ViewTemporalUpscalingOptions loadedTemporalBaseline = ViewTemporalUpscalingOptions.Off;
     private bool isProbingCapabilities, canRefreshCapabilities;
     private Exception? validationError;
@@ -93,7 +95,8 @@ public sealed partial class EditorPreviewSettingsViewModel : INotifyPropertyChan
         string? customPresetsPath = null,
         Func<ViewQualityOptions?>? getExportQuality = null,
         Action<ViewQualityOptions>? copyToExportQuality = null,
-        bool persistCustomPresets = true)
+        bool persistCustomPresets = true,
+        bool hasPhysicalStageMaterial = false)
     {
         appliedOptions = current ?? new();
         appliedOptions.Validate();
@@ -105,6 +108,7 @@ public sealed partial class EditorPreviewSettingsViewModel : INotifyPropertyChan
         this.getExportQuality = getExportQuality;
         this.copyToExportQuality = copyToExportQuality;
         this.persistCustomPresets = persistCustomPresets;
+        this.hasPhysicalStageMaterial = hasPhysicalStageMaterial;
         isProbingCapabilities = capabilitiesPending;
         giValues = [];
         temporalValues = [];
@@ -134,6 +138,8 @@ public sealed partial class EditorPreviewSettingsViewModel : INotifyPropertyChan
             hasExplicitSsao = options.ScreenSpaceAo is not null;
             hasExplicitPathTracing = options.PathTracing is not null;
             hasExplicitModernV2 = options.ModernV2 is not null;
+            hasExplicitBloom = options.Bloom is not null;
+            hasExplicitAutoEmissive = options.AutoEmissive is not null;
 
             giValues = BuildGiValues(capabilities, appliedOptions.EffectiveGi.Mode, effectiveGi.Mode);
             giIndex = Array.IndexOf(giValues, effectiveGi.Mode);
@@ -200,6 +206,15 @@ public sealed partial class EditorPreviewSettingsViewModel : INotifyPropertyChan
             v2SphereNormalFace = v2.SphereNormalFace;
             v2SmoothNormalOutline = v2.SmoothNormalOutline;
             v2CharacterMipmaps = v2.CharacterMipmaps;
+            v2ChromaticAmbientTintStrength = (decimal)v2.ChromaticAmbientTintStrength;
+            v2AmbientFloorConvergence = (decimal)v2.AmbientFloorConvergence;
+            v2DarkSceneAmbientFloor = (decimal)v2.DarkSceneAmbientFloor;
+            v2RimStrength = (decimal)v2.RimStrength;
+            v2TerminatorWarmBandStrength = (decimal)v2.TerminatorWarmBandStrength;
+            v2ShadowHueShift = (decimal)v2.ShadowHueShift;
+            v2HairAnisotropicSpecularStrength = (decimal)v2.HairAnisotropicSpecularStrength;
+            v2EnableToonMultiLightBanding = v2.EnableToonMultiLightBanding;
+            v2MultiLightMaxContribution = (decimal)v2.MultiLightMaxContribution;
 
             giStrength = (decimal)effectiveGi.Strength;
             giSamples = effectiveGi.SamplesPerPixel;
@@ -217,6 +232,17 @@ public sealed partial class EditorPreviewSettingsViewModel : INotifyPropertyChan
             diffusionEnabled = options.EffectiveDiffusion.Enabled;
             diffusionStrength = (decimal)options.EffectiveDiffusion.Strength;
             diffusionExtent = (decimal)options.EffectiveDiffusion.Extent;
+
+            var bloom = options.EffectiveBloom;
+            bloomEnabled = bloom.Enabled;
+            bloomThreshold = (decimal)bloom.Threshold;
+            bloomIntensity = (decimal)bloom.Intensity;
+            bloomScatter = (decimal)bloom.Scatter;
+
+            var autoEmissive = options.EffectiveAutoEmissive;
+            autoEmissiveEnabled = autoEmissive.Enabled;
+            autoEmissiveIntensity = (decimal)autoEmissive.Intensity;
+            autoEmissiveThreshold = (decimal)autoEmissive.Threshold;
 
             if (resetCustomSelection)
             {
@@ -557,9 +583,59 @@ public sealed partial class EditorPreviewSettingsViewModel : INotifyPropertyChan
                     SceneCsm = V2SceneCsm,
                     SphereNormalFace = V2SphereNormalFace,
                     SmoothNormalOutline = V2SmoothNormalOutline,
-                    CharacterMipmaps = V2CharacterMipmaps
+                    CharacterMipmaps = V2CharacterMipmaps,
+                    ChromaticAmbientTintStrength = validateCompatibility && isModernV2
+                        ? FloatNumber(V2ChromaticAmbientTintStrength, 0m, 1m, "Mda.Text.Preview.V2ChromaticAmbientTintLabel", modernV2Options.ChromaticAmbientTintStrength)
+                        : Math.Clamp((float)(v2ChromaticAmbientTintStrength ?? (decimal)modernV2Options.ChromaticAmbientTintStrength), 0f, 1f),
+                    AmbientFloorConvergence = validateCompatibility && isModernV2
+                        ? FloatNumber(V2AmbientFloorConvergence, 0m, 1m, "Mda.Text.Preview.V2AmbientFloorConvergenceLabel", modernV2Options.AmbientFloorConvergence)
+                        : Math.Clamp((float)(v2AmbientFloorConvergence ?? (decimal)modernV2Options.AmbientFloorConvergence), 0f, 1f),
+                    DarkSceneAmbientFloor = validateCompatibility && isModernV2
+                        ? FloatNumber(V2DarkSceneAmbientFloor, 0m, 0.5m, "Mda.Text.Preview.V2DarkSceneAmbientFloorLabel", modernV2Options.DarkSceneAmbientFloor)
+                        : Math.Clamp((float)(v2DarkSceneAmbientFloor ?? (decimal)modernV2Options.DarkSceneAmbientFloor), 0f, 0.5f),
+                    RimStrength = validateCompatibility && isModernV2
+                        ? FloatNumber(V2RimStrength, 0m, 2m, "Mda.Text.Preview.V2RimStrengthLabel", modernV2Options.RimStrength)
+                        : Math.Clamp((float)(v2RimStrength ?? (decimal)modernV2Options.RimStrength), 0f, 2f),
+                    TerminatorWarmBandStrength = validateCompatibility && isModernV2
+                        ? FloatNumber(V2TerminatorWarmBandStrength, 0m, 1m, "Mda.Text.Preview.V2TerminatorWarmBandLabel", modernV2Options.TerminatorWarmBandStrength)
+                        : Math.Clamp((float)(v2TerminatorWarmBandStrength ?? (decimal)modernV2Options.TerminatorWarmBandStrength), 0f, 1f),
+                    ShadowHueShift = validateCompatibility && isModernV2
+                        ? FloatNumber(V2ShadowHueShift, -0.5m, 0.5m, "Mda.Text.Preview.V2ShadowHueShiftLabel", modernV2Options.ShadowHueShift)
+                        : Math.Clamp((float)(v2ShadowHueShift ?? (decimal)modernV2Options.ShadowHueShift), -0.5f, 0.5f),
+                    HairAnisotropicSpecularStrength = validateCompatibility && isModernV2
+                        ? FloatNumber(V2HairAnisotropicSpecularStrength, 0m, 2m, "Mda.Text.Preview.V2HairAnisotropicSpecularLabel", modernV2Options.HairAnisotropicSpecularStrength)
+                        : Math.Clamp((float)(v2HairAnisotropicSpecularStrength ?? (decimal)modernV2Options.HairAnisotropicSpecularStrength), 0f, 2f),
+                    EnableToonMultiLightBanding = V2EnableToonMultiLightBanding,
+                    MultiLightMaxContribution = validateCompatibility && isModernV2
+                        ? FloatNumber(V2MultiLightMaxContribution, 0m, 4m, "Mda.Text.Preview.V2MultiLightMaxContributionLabel", modernV2Options.MultiLightMaxContribution)
+                        : Math.Clamp((float)(v2MultiLightMaxContribution ?? (decimal)modernV2Options.MultiLightMaxContribution), 0f, 4f)
                 };
             }
+
+            var bloom = baseline.EffectiveBloom with
+            {
+                Enabled = BloomEnabled,
+                Threshold = BloomEnabled && validateCompatibility
+                    ? FloatNumber(BloomThreshold, 0.01m, 20m, "Mda.Text.Preview.BloomThresholdLabel", baseline.EffectiveBloom.Threshold)
+                    : Math.Clamp((float)(bloomThreshold ?? (decimal)baseline.EffectiveBloom.Threshold), 0.01f, 20f),
+                Intensity = BloomEnabled && validateCompatibility
+                    ? FloatNumber(BloomIntensity, 0m, 4m, "Mda.Text.Preview.BloomIntensityLabel", baseline.EffectiveBloom.Intensity)
+                    : Math.Clamp((float)(bloomIntensity ?? (decimal)baseline.EffectiveBloom.Intensity), 0f, 4f),
+                Scatter = BloomEnabled && validateCompatibility
+                    ? FloatNumber(BloomScatter, 0m, 1m, "Mda.Text.Preview.BloomScatterLabel", baseline.EffectiveBloom.Scatter)
+                    : Math.Clamp((float)(bloomScatter ?? (decimal)baseline.EffectiveBloom.Scatter), 0f, 1f)
+            };
+
+            var autoEmissive = baseline.EffectiveAutoEmissive with
+            {
+                Enabled = AutoEmissiveEnabled,
+                Intensity = AutoEmissiveEnabled && validateCompatibility
+                    ? FloatNumber(AutoEmissiveIntensity, 0m, 20m, "Mda.Text.Preview.AutoEmissiveIntensityLabel", baseline.EffectiveAutoEmissive.Intensity)
+                    : Math.Clamp((float)(autoEmissiveIntensity ?? (decimal)baseline.EffectiveAutoEmissive.Intensity), 0f, 20f),
+                Threshold = AutoEmissiveEnabled && validateCompatibility
+                    ? FloatNumber(AutoEmissiveThreshold, 0.05m, 1m, "Mda.Text.Preview.AutoEmissiveThresholdLabel", baseline.EffectiveAutoEmissive.Threshold)
+                    : Math.Clamp((float)(autoEmissiveThreshold ?? (decimal)baseline.EffectiveAutoEmissive.Threshold), 0.05f, 1f)
+            };
 
             float resolvedRenderScale = validateCompatibility && !pathTracing
                 ? FloatNumber(RenderScale, 0.5m, 1.5m, "Mda.Text.Preview.RenderScaleLabel", baseline.RenderScale)
@@ -596,6 +672,8 @@ public sealed partial class EditorPreviewSettingsViewModel : INotifyPropertyChan
                     ? modernV2Options
                     : (isModernV2 && baseline.ModernV2 is null ? modernV2Options : baseline.ModernV2),
                 Diffusion = diffusion == baseline.EffectiveDiffusion ? baseline.Diffusion : diffusion,
+                Bloom = (hasExplicitBloom || bloom != baseline.EffectiveBloom) ? bloom : baseline.Bloom,
+                AutoEmissive = (hasExplicitAutoEmissive || autoEmissive != baseline.EffectiveAutoEmissive) ? autoEmissive : baseline.AutoEmissive,
                 Sharpening = (hasExplicitSharpening || sharpening != baseline.EffectiveSharpening) ? sharpening : baseline.Sharpening,
                 AnisotropicFiltering = (hasExplicitAnisotropicFiltering || CurrentAnisotropicFiltering != baseline.EffectiveAnisotropicFiltering)
                     ? CurrentAnisotropicFiltering

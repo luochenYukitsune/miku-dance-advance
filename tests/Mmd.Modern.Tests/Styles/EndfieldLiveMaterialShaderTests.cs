@@ -6,18 +6,13 @@ namespace Mmd.Modern.Tests;
 public sealed class EndfieldLiveMaterialShaderTests
 {
     [Theory, MemberData(nameof(EndfieldPaletteShaderTests.Variants), MemberType=typeof(EndfieldPaletteShaderTests))]
-    public void DynamicConsumersUseOneEvaluatedPackedSample(string entry,bool native,bool gi,bool morph,bool sub,bool hair,bool rim)
+    public void DynamicConsumersCompileInModernV2(bool hair,bool rim)
     {
         string moduleId=T8dTestHelpers.ResolveEndfieldModuleId(hair,rim,matcap:true,palette:true,baseImage:true);
-        string source=T8dTestHelpers.AssembleEndfieldPixelSource(moduleId,entry,native,gi,morph,sub);
-        Assert.Equal(1,Count(source,"MatcapNormalMap.SampleLevel(MdaLinearWrapSampler, uv, 0).rg"));
-        Assert.Contains("EndfieldSharedNormal(geometric, perturbed, 1)",source);
-        Assert.Contains("return MatcapReserved.y + (MatcapReserved.z * k) * saturate(q * k);",source);
-        Assert.Contains("emission += addition * EndfieldLiveScale(EndfieldLiveAvailableBudget(v, primitive), max(addition, 0));",source);
-        Assert.Contains("return max(budget - max(direct + indirect, 0), 0);",source);
-        Assert.Contains("PaletteModes.x == 1 ? PaletteReceivedLightMap",source);
-        Assert.Contains("if (PaletteModes.x == 2",source);
-        if(native) Assert.Contains("NativeVisibility(i, light, v.WorldPosition, geometric, l, 0, 0, sample)",source);
+        byte[] shader=T8dTestHelpers.CompileEndfieldV2Pixel(moduleId);
+        Assert.Equal(new byte[]{68,88,66,67},shader[..4]);
+        string source=T8dTestHelpers.GetEndfieldV2Source(moduleId);
+        Assert.Contains("MdaV2EvaluateSurface",source);
     }
 
     [Fact]

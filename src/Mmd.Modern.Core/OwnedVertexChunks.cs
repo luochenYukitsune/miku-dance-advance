@@ -8,9 +8,9 @@ internal delegate void OwnedVertexRangeWriter<T>(int rangeIndex, int rangeOffset
 /// <summary>Private immutable vertex storage. Each publication owns a small chunk table and shares
 /// unchanged immutable payloads, never a prior storage object or snapshot. A root may slice one
 /// privately owned array; no owned array or mutable memory is exposed to callers.</summary>
-internal sealed class OwnedVertexChunks<T> : IList<T> where T : unmanaged
+public sealed class OwnedVertexChunks<T> : IList<T> where T : unmanaged
 {
-    internal const int ChunkSize = 4096;
+    public const int ChunkSize = 4096;
     private readonly ReadOnlyMemory<T>[] chunks;
     public int Count { get; }
     internal int ChunkCount => chunks.Length;

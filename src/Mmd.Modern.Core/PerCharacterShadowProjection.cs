@@ -212,7 +212,7 @@ public static class PerCharacterShadowProjection
         return anyVertex;
     }
 
-    internal static Matrix4x4 BuildOriginAnchoredLightView(Vector3 lightDirection)
+    public static Matrix4x4 BuildOriginAnchoredLightView(Vector3 lightDirection)
     {
         Vector3 towardLight = Vector3.Normalize(lightDirection);
         Vector3 z = -towardLight;
@@ -226,10 +226,10 @@ public static class PerCharacterShadowProjection
             0f, 0f, 0f, 1f);
     }
 
-    internal static bool Finite(Vector3 value) =>
+    public static bool Finite(Vector3 value) =>
         float.IsFinite(value.X) && float.IsFinite(value.Y) && float.IsFinite(value.Z);
 
-    internal static bool Finite(Matrix4x4 value) =>
+    public static bool Finite(Matrix4x4 value) =>
         float.IsFinite(value.M11) && float.IsFinite(value.M12) && float.IsFinite(value.M13) && float.IsFinite(value.M14) &&
         float.IsFinite(value.M21) && float.IsFinite(value.M22) && float.IsFinite(value.M23) && float.IsFinite(value.M24) &&
         float.IsFinite(value.M31) && float.IsFinite(value.M32) && float.IsFinite(value.M33) && float.IsFinite(value.M34) &&

@@ -4,7 +4,7 @@ using Avalonia.Controls.Templates;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Platform.Storage;
-using Mmd.Modern.Rendering.D3D9.Compatibility;
+using Mmd.Modern.Formats;
 
 namespace Mmd.Modern.App;
 
@@ -31,10 +31,11 @@ internal sealed class EditorClassicEffectsWindow : Window
         this.workspace = workspace;
         original = workspace.ProjectMetadata as EditorClassicDocumentState
             ?? throw new InvalidOperationException("A prepared Classic project is required.");
-        draft = original.Emm?.Document ?? throw new InvalidOperationException("EMM metadata is missing.");
-        foreach (var obj in original.Emm.ImportPlan.UnmatchedObjects)
+        draft = original.EmmDocument ?? throw new InvalidOperationException("EMM metadata is missing.");
+        var importPlan = original.EmmImportPlan ?? throw new InvalidOperationException("EMM import plan is missing.");
+        foreach (var obj in importPlan.UnmatchedObjects)
             draft = EmmDocumentEditor.AddObject(draft, obj.IsModel, obj.SourcePath);
-        var assignmentPlan = EmmImportPlan.WithAssignments(original.Emm.ImportPlan, draft);
+        var assignmentPlan = EmmImportPlan.WithAssignments(importPlan, draft);
         var session = workspace.Session!;
         var materialNames = session.CaptureAuthoredContent().Motions.ToDictionary(value => value.ObjectId,
             value => value.Model.Materials.Select(material => material.Name).ToArray());
@@ -142,7 +143,7 @@ internal sealed class EditorClassicEffectsWindow : Window
                 }
                 preparing = false;
                 // 指定的 FX 声明了离屏目标时，应用过程会自动增删命名页；有变化就留在窗口里让用户看到新页。
-                var applied = (workspace.ProjectMetadata as EditorClassicDocumentState)?.Emm?.Document;
+                var applied = (workspace.ProjectMetadata as EditorClassicDocumentState)?.EmmDocument;
                 var before = draft.EffectSections.Select(value => value.Name).ToHashSet(StringComparer.Ordinal);
                 var after = applied?.EffectSections.Select(value => value.Name).ToArray() ?? [];
                 var added = after.Where(name => !before.Contains(name)).ToArray();

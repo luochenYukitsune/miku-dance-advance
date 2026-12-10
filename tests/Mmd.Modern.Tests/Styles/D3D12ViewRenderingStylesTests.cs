@@ -273,7 +273,22 @@ public sealed class D3D12ViewRenderingStylesTests : IDisposable
         var darker = store.SaveAsNew("Darker", "mmd", new(), new(.7f, .1f));
         var wider = store.SaveAsNew("Wider", "mmd", new(1.5f), new());
         var catalog = store.Load();
-        var request = new ViewRenderRequest(width, height);
+        var request = new ViewRenderRequest(width, height, new(PipelineMode: RenderPipelineMode.ModernV2)
+        {
+            ModernV2 = new(
+                ToneMapping: ModernV2ToneMappingMode.None,
+                PerCharacterShadow: false,
+                SceneCsm: false,
+                ContactShadow: false,
+                ChromaticAmbientTintStrength: 0f,
+                AmbientFloorConvergence: 0f,
+                DarkSceneAmbientFloor: 0f,
+                RimStrength: 0f,
+                TerminatorWarmBandStrength: 0f,
+                ShadowHueShift: 0f,
+                HairAnisotropicSpecularStrength: 0f,
+                EnableToonMultiLightBanding: false)
+        });
         var plan = new OfflineFramePlan(width, height, new(30), 0, 10);
         var instance = Guid.NewGuid();
         OfflineFrame Selected(int index, string id) => new(plan.GetSample(index), width, height, source, null, null, null)
@@ -405,12 +420,20 @@ public sealed class D3D12ViewRenderingStylesTests : IDisposable
         var original = box.Surface.Snapshot;
         const float nDotL = .175f;
         var normal = new Vector3(nDotL, 0, -MathF.Sqrt(1 - nDotL * nDotL));
-        var vertices = original.Vertices.ToArray().Select(vertex => vertex with { Normal = normal }).ToArray();
+        var vertices = original.Vertices.ToArray().Select((vertex, index) => index < 4 ? vertex with { Normal = normal } : vertex).ToArray();
         var material = original.Materials[0] with { Diffuse = new(.6f, .4f, .2f, 1) };
         var mesh = new SceneSnapshot(vertices, original.Indices, [material], camera: original.Camera, lightDirection: Vector3.UnitX);
-        var surface = new OriginalStyleScene(mesh, [new(new(.2f))], box.Surface.Profile);
+        var surface = new OriginalStyleScene(mesh, [new(new(.2f))],
+            new(new(.602f), Vector3.Zero, Matrix4x4.Identity, OriginalTextureSampling.PointClamp));
         var options = D3D12OriginalFrameTests.Options(shadow: new(Matrix4x4.CreateScale(.2f, .2f, .1f),
-            32, 32, false, false, OriginalTextureSampling.PointClamp, OriginalDepthComparison.LessEqual));
+            32, 32, false, false, OriginalTextureSampling.PointClamp, OriginalDepthComparison.LessEqual)) with
+        {
+            ModernV2 = new(ToneMapping: ModernV2ToneMappingMode.None,
+                LightingFeedback: new(ChromaticAmbientTintStrength: 0f, AmbientFloorConvergence: 0f, DarkSceneAmbientFloor: 0f,
+                    RimStrength: 0f, TerminatorWarmBandStrength: 0f, ShadowHueShift: 0f, HairAnisotropicSpecularStrength: 0f,
+                    EnableToonMultiLightBanding: false),
+                Shadow: new(EnablePerCharacterShadow: false, EnableSceneCsm: false, EnableContactShadow: false))
+        };
         return new(surface, box.Outline, box.OutlineOptions, options);
     }
 

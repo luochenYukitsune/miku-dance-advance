@@ -1,6 +1,5 @@
 using Mmd.Modern.Application;
 using Mmd.Modern.Plugins.Contracts;
-using Mmd.Modern.Rendering.D3D12;
 using Mmd.Modern.ViewOutput;
 using Mmd.Modern.ViewOutput.D3D12;
 
@@ -36,17 +35,14 @@ internal interface IEditorViewportRenderer : IRealtimeViewRenderer
 }
 
 internal sealed class EditorViewportRenderer(
-    D3D12RealtimeViewRenderer native,
-    D3D12StylePresetCatalog? fallbackStylePresets = null) : IEditorViewportRenderer
+    IViewPluginRealtimeRenderer native,
+    D3D12ViewStyleCatalog? fallbackStyleCatalog = null) : IEditorViewportRenderer
 {
     public string AdapterName => native.AdapterName;
     public long AdapterLuid => native.AdapterLuid;
     public bool IsWarp => native.IsWarp;
-    // Full backend diagnostics stay on the modern adapter. The shared host contract
-    // exposes only feedback consumed by the editor, without requiring backend-specific capabilities.
-    internal D3D12PresentationStatistics NativeStatistics => native.Statistics;
-    public EditorViewportPresentationStatistics Statistics => ToPresentationStatistics(NativeStatistics);
-    public IReadOnlyList<SceneObjectRenderRequest> SceneInputRequests => native.SceneInputRequests;
+    public EditorViewportPresentationStatistics Statistics => ToPresentationStatistics(native.PresentationStatistics);
+    public IReadOnlyList<SceneObjectRenderRequest> SceneInputRequests => ((IViewRealtimeViewportRenderer)native).SceneInputRequests;
     public ViewRendererCapabilities Capabilities => native.Capabilities;
     public ValueTask WaitForNextFrameAsync(CancellationToken cancellationToken = default)
         => native.WaitForNextFrameAsync(cancellationToken);
@@ -59,9 +55,9 @@ internal sealed class EditorViewportRenderer(
 
     private PreviewFrame NormalizeFrame(PreviewFrame frame)
     {
-        if (fallbackStylePresets is null || frame.RenderingStyles.Count == 0)
+        if (fallbackStyleCatalog is null || frame.RenderingStyles.Count == 0)
             return frame;
-        var normalized = EditorModernRenderEngine.NormalizeRenderingStyles(frame.RenderingStyles, fallbackStylePresets);
+        var normalized = D3D12ViewRendererHost.NormalizeRenderingStyles(frame.RenderingStyles, fallbackStyleCatalog);
         return ReferenceEquals(normalized, frame.RenderingStyles)
             ? frame
             : frame with { RenderingStyles = normalized };
@@ -86,7 +82,7 @@ internal sealed class EditorViewportRenderer(
         => native.UpdateSkyEnvironmentAsync(skyEnvironment, skyCatalog, cancellationToken);
     public ValueTask DisposeAsync() => native.DisposeAsync();
 
-    internal static EditorViewportPresentationStatistics ToPresentationStatistics(D3D12PresentationStatistics statistics)
+    internal static EditorViewportPresentationStatistics ToPresentationStatistics(ViewPresentationStatistics statistics)
     {
         ArgumentNullException.ThrowIfNull(statistics);
         var frame = statistics.Frame;
@@ -105,8 +101,8 @@ internal sealed class EditorViewportRenderer(
                 LastSlotWaitMilliseconds = frame.LastSlotWaitMilliseconds,
                 SubmitCpuMilliseconds = frame.SubmitCpuMilliseconds,
                 SceneRecordCpu = frame.SceneRecordCpu is not { } scene ? null : new(
-                    new(scene.SurfaceBoundsBuild.CpuMilliseconds, scene.SurfaceBoundsBuild.AllocatedBytes, scene.SurfaceBoundsBuild.Calls),
-                    new(scene.OutlineBoundsBuild.CpuMilliseconds, scene.OutlineBoundsBuild.AllocatedBytes, scene.OutlineBoundsBuild.Calls)),
+                    new(scene.SurfaceBoundsBuild.CpuMilliseconds, scene.SurfaceBoundsBuild.AllocatedBytes, (int)Math.Min(int.MaxValue, scene.SurfaceBoundsBuild.Calls)),
+                    new(scene.OutlineBoundsBuild.CpuMilliseconds, scene.OutlineBoundsBuild.AllocatedBytes, (int)Math.Min(int.MaxValue, scene.OutlineBoundsBuild.Calls))),
                 SpatialSamples = frame.SpatialSamples,
                 Antialiasing = frame.Antialiasing,
                 SmaaQuality = frame.SmaaQuality,

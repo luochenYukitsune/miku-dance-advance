@@ -14,15 +14,15 @@ public sealed class NativeLightGroupRenderContractTests
         var member = NativeLightGiContractTests.Light(SceneLightKind.Directional) with { GroupId = group.Id, Intensity = 2 };
         var authoredOff = member with { Id = Guid.NewGuid(), Enabled = false, Intensity = 8 };
         var on = Frame(new([member, authoredOff], [group]));
-        Assert.True(D3D12OriginalStyleRenderer.HasNativeLights(on));
+        Assert.True(OriginalStyleHelpers.HasNativeLights(on));
         Assert.Equal(6, Assert.Single(NativeRayGiLights.From(on).Values).ColorIntensity.W);
         Assert.Equal(6, NativeRayGiLights.IrradianceBound(on));
         Assert.Equal(2, on.Lighting!.Lights[0].Intensity); Assert.True(on.Lighting.Lights[0].Enabled);
         var off = Frame(new(on.Lighting.Lights, [group with { Enabled = false }]));
-        Assert.False(D3D12OriginalStyleRenderer.HasNativeLights(off));
+        Assert.False(OriginalStyleHelpers.HasNativeLights(off));
         Assert.Empty(NativeRayGiLights.From(off).Values); Assert.Equal(0, NativeRayGiLights.IrradianceBound(off));
         var zero = Frame(new(on.Lighting.Lights, [group with { Intensity = 0 }]));
-        Assert.False(D3D12OriginalStyleRenderer.HasNativeLights(zero)); Assert.Empty(NativeRayGiLights.From(zero).Values);
+        Assert.False(OriginalStyleHelpers.HasNativeLights(zero)); Assert.Empty(NativeRayGiLights.From(zero).Values);
         // The original immutable render capture remains independently lit.
         Assert.Equal(6, Assert.Single(NativeRayGiLights.From(on).Values).ColorIntensity.W);
     }

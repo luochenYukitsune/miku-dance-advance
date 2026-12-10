@@ -45,6 +45,7 @@ public partial class EditorWindow
         };
         inspector.PreviewRequested = draft => lightController?.SetParameterPreview(draft) == true;
         inspector.PreviewQualityRequested = () => OpenPreviewSettings(this, new RoutedEventArgs());
+        inspector.RegeneratePhysicalStageLightsRequested = RegeneratePhysicalStageLightsFromInspector;
         inspector.CreationCameraProvider = () => this.FindControl<EditorViewportHost>("SceneViewport")!.LightCreationCamera;
         if (lightController is not null)
         {
@@ -136,6 +137,7 @@ public partial class EditorWindow
                 selected = active.SelectedLightId;
             }
             inspector.UseWorkspaceBrowser(shell.SupportsModernLightingWorkspace);
+            inspector.SetHasPhysicalStageModels(HasPhysicalStageMaterial(shell.Workspace.Session));
             bool trackLight = !shell.SupportsModernLightingWorkspace || selected is null && inspector.ViewModel?.SelectedGroupIds.Count is not > 0;
             shell.SceneInspector.SetPrimaryLightTrackActive(trackLight);
             if (lighting || lightController?.SelectedLightId is not null) _trackLightActive = trackLight;
@@ -318,6 +320,26 @@ public partial class EditorWindow
     private void CommitViewportLighting(EditorLightingDraft draft)
     {
         if (CommitInlineLighting(draft)) RefreshLightingInspector();
+    }
+
+    private void RegeneratePhysicalStageLightsFromInspector()
+    {
+        if (_shell is not { IsBusy: false, HasProject: true, SupportsModernLightingWorkspace: true } shell
+            || !CommitPendingInlineLighting()) return;
+        try
+        {
+            shell.StopPlayback();
+            shell.SynchronizePendingScrub();
+            int count = shell.Workspace.RegeneratePhysicalStageLights(shell.SceneInspector.CameraPose.LookAt);
+            shell.OperationStatus = count > 0
+                ? Format("Mda.Text.Context.Lighting.Global.RegeneratedPhysicalStageLightsStatus", count)
+                : Text("Mda.Text.Context.Lighting.Global.RegeneratedPhysicalStageLightsNone");
+            RefreshLightingInspector();
+        }
+        catch (Exception error)
+        {
+            shell.ReportActivityFailure(error);
+        }
     }
 
     private void AddDirectionalLight(object? sender, RoutedEventArgs args) => AddViewportLight(SceneLightKind.Directional);

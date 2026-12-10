@@ -24,7 +24,8 @@ public sealed record D3D12CharacterMaterialStyle(
     // Default MMD style tables have no authored material role. Keep an explicit Body tag
     // distinguishable from the shared placeholder, including on an otherwise unstyled model.
     internal static D3D12CharacterMaterialStyle Untagged { get; } = new() { InferStageLightRole = true };
-    private bool InferStageLightRole { get; init; }
+    internal bool InferStageLightRole { get; init; }
+    internal bool HasExplicitRole { get; init; }
 
     internal float StageLightResponse(string materialName) =>
         (InferStageLightRole && Role == D3D12CharacterMaterialRole.Body ? D3D12CharacterMaterialRoleGuess.Guess(materialName) : Role) switch

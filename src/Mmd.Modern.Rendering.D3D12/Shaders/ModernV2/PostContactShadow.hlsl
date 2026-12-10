@@ -20,7 +20,7 @@ float4 PSContactShadow(FullscreenVSOut input) : SV_Target0
 
     float4 sceneColor = LoadBindless2D(g_Post.TexIndices0.x, coord);
     float centerDepth = LoadBindlessDepth(g_Post.TexIndices0.y, coord);
-    if (centerDepth >= 0.99999 || g_Post.Params0.x <= 1e-4 || g_PrimaryLightDirAndStrength.w <= 1e-4)
+    if (centerDepth <= 0.0 || g_Post.Params0.x <= 1e-4 || g_PrimaryLightDirAndStrength.w <= 1e-4)
         return sceneColor;
 
     float4 semRaw = LoadBindless2D(g_Post.TexIndices0.w, coord);
@@ -81,7 +81,7 @@ float4 PSContactShadow(FullscreenVSOut input) : SV_Target0
             break;
 
         float sampleDevDepth = SampleBindlessDepthLevel(g_Post.TexIndices0.y, MDA_SAMPLER_POINT_CLAMP, sampleUv, 0.0);
-        if (sampleDevDepth >= 0.99999)
+        if (sampleDevDepth <= 0.0)
             continue;
 
         float3 sampleWorld = ReconstructWorldPosition(sampleUv, sampleDevDepth);

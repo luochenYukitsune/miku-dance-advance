@@ -17,9 +17,8 @@ internal sealed class D3D12GpuCache:IDisposable
     private readonly Dictionary<string,D3D12RetainedResource> replaceableObjects=[];
     private readonly D3D12BufferUploadStaging bufferUploadStaging;
     private readonly D3D12VertexBufferPool sceneVertexBuffers;
-    private readonly D3D12VertexBufferPool expandedPositionBuffers;
     // UAV-capable streams whose deferred ranges are overwritten by GPU skinning after the static upload.
-    private readonly D3D12VertexBufferPool skinnedVertexBuffers,skinnedExpandedBuffers,staticOutlineBuffers,writableGpuBuffers;
+    private readonly D3D12VertexBufferPool skinnedVertexBuffers,staticOutlineBuffers,writableGpuBuffers;
     private D3D12GpuSkinning? gpuSkinning;
     private long largeGiRetentionFrameId=-1;
     private bool retainLargeGiUploads;
@@ -31,8 +30,8 @@ internal sealed class D3D12GpuCache:IDisposable
         new (ID3D12GraphicsCommandList?,ID3D12GraphicsCommandList4?)[D3D12SsaaGiMemoryBudget.MaximumInFlightFrames];
     private bool disposed;
     internal D3D12GpuCache(D3D12GpuRuntime runtime)
-    {this.runtime=runtime;bufferUploadStaging=new(runtime);sceneVertexBuffers=new(runtime,bufferUploadStaging);expandedPositionBuffers=new(runtime,bufferUploadStaging);
-        skinnedVertexBuffers=new(runtime,bufferUploadStaging,unorderedAccess:true);skinnedExpandedBuffers=new(runtime,bufferUploadStaging,unorderedAccess:true);
+    {this.runtime=runtime;bufferUploadStaging=new(runtime);sceneVertexBuffers=new(runtime,bufferUploadStaging);
+        skinnedVertexBuffers=new(runtime,bufferUploadStaging,unorderedAccess:true);
         staticOutlineBuffers=new(runtime,bufferUploadStaging);writableGpuBuffers=new(runtime,bufferUploadStaging,unorderedAccess:true);}
     internal D3D12GpuSkinning GpuSkinning => gpuSkinning ??= new(runtime,this);
     internal D3D12GpuSkinning? ExistingGpuSkinning => gpuSkinning;
@@ -41,11 +40,6 @@ internal sealed class D3D12GpuCache:IDisposable
     {
         if(!runtime.IsRecording)throw new InvalidOperationException("Scene vertex uploads require an open GPU frame.");
         var buffer=skinnedVertexBuffers.Get(stream,staticView);wrote=skinnedVertexBuffers.LastGetWrote;return buffer;
-    }
-    internal ID3D12Resource SkinnedExpandedBuffer(string stream,D3D12ExpandedPositions positions,out bool wrote)
-    {
-        if(!runtime.IsRecording)throw new InvalidOperationException("Expanded position uploads require an open GPU frame.");
-        var buffer=skinnedExpandedBuffers.GetExpanded(stream,positions);wrote=skinnedExpandedBuffers.LastGetWrote;return buffer;
     }
     /// <summary>Frame-lifetime upload-heap bytes, usable directly as a root SRV by this recording.</summary>
     internal ID3D12Resource StaticOutlineBuffer(string stream,OriginalOutlineData staticOutline,out bool wrote)
@@ -142,7 +136,6 @@ internal sealed class D3D12GpuCache:IDisposable
         if(!retainLargeGiUploads)bufferUploadStaging.ClearLargeRetainedPages();
     }
     internal D3D12SceneVertexBufferStatistics SceneVertexBufferStatistics=>sceneVertexBuffers.Statistics;
-    internal D3D12SceneVertexBufferStatistics ExpandedPositionBufferStatistics=>expandedPositionBuffers.Statistics;
     private sealed record TextureIdentity(string Key,ID3D12Resource Resource);
     private readonly System.Runtime.CompilerServices.ConditionalWeakTable<SceneTexture,TextureIdentity> textureIdentities=new();
     private readonly System.Runtime.CompilerServices.ConditionalWeakTable<SceneTexture,TextureIdentity> mipmappedTextureIdentities=new();
@@ -154,47 +147,8 @@ internal sealed class D3D12GpuCache:IDisposable
     internal static string GetOrComputeTextureSha256(ConditionalWeakTable<SceneTexture,string> table,SceneTexture texture)
         =>table.GetValue(texture,static value=>Convert.ToHexString(SHA256.HashData(value.Rgba)));
     private string GetTextureSha256(SceneTexture texture)=>GetOrComputeTextureSha256(textureHashes,texture);
-    internal int LiveResourceCount=>objects.Count+dynamicBuffers.Count+replaceableObjects.Count+sceneVertexBuffers.RetainedBufferCount+expandedPositionBuffers.RetainedBufferCount
-        +skinnedVertexBuffers.RetainedBufferCount+skinnedExpandedBuffers.RetainedBufferCount+staticOutlineBuffers.RetainedBufferCount+writableGpuBuffers.RetainedBufferCount;
-    internal ID3D12Resource ExpandedPositionBuffer(string stream,Vector4[] positions)
-    {
-        ArgumentException.ThrowIfNullOrWhiteSpace(stream);ArgumentNullException.ThrowIfNull(positions);
-        if(!runtime.IsRecording)throw new InvalidOperationException("Expanded position uploads require an open GPU frame.");
-        if(!D3D12ExpandedPositionRevision.TryGet(positions,out var revision)||!revision!.SupportsIncrementalUpdates)
-        {
-            expandedPositionBuffers.Remove(stream);
-            return BufferByIdentity(stream,MemoryMarshal.AsBytes(positions.AsSpan()),ResourceStates.VertexAndConstantBuffer,positions);
-        }
-        RemoveReplaceable(stream);return expandedPositionBuffers.GetExpanded(stream,positions);
-    }
-    internal ID3D12Resource ExpandedPositionBuffer(string stream,D3D12ExpandedPositions positions)
-    {
-        ArgumentException.ThrowIfNullOrWhiteSpace(stream);ArgumentNullException.ThrowIfNull(positions);
-        if(!runtime.IsRecording)throw new InvalidOperationException("Expanded position uploads require an open GPU frame.");
-        if(positions.Length==0)throw new ArgumentException("An expanded buffer requires nonempty geometry.",nameof(positions));
-        if(!positions.Revision.SupportsIncrementalUpdates)
-        {
-            expandedPositionBuffers.Remove(stream);
-            return GetReplaceable(stream,positions,()=>CreateExpandedBuffer(positions));
-        }
-        RemoveReplaceable(stream);return expandedPositionBuffers.GetExpanded(stream,positions);
-    }
-    private ID3D12Resource CreateExpandedBuffer(D3D12ExpandedPositions positions)
-    {
-        var gpu=runtime.Device.CreateCommittedResource(HeapType.Default,ResourceDescription.Buffer(checked((ulong)positions.Length*16)),ResourceStates.CopyDest);
-        try
-        {
-            ulong offset=0;
-            for(int index=0;index<positions.ChunkCount;index++)
-            {
-                var bytes=MemoryMarshal.AsBytes(positions.GetChunk(index));var upload=bufferUploadStaging.Write(bytes);
-                runtime.Commands.CopyBufferRegion(gpu,offset,upload.Resource,upload.Offset,(ulong)bytes.Length);offset+=(ulong)bytes.Length;
-            }
-            runtime.Commands.ResourceBarrierTransition(gpu,ResourceStates.CopyDest,ResourceStates.VertexAndConstantBuffer);
-            runtime.BufferUploads++;return gpu;
-        }
-        catch{gpu.Dispose();throw;}
-    }
+    internal int LiveResourceCount=>objects.Count+dynamicBuffers.Count+replaceableObjects.Count+sceneVertexBuffers.RetainedBufferCount
+        +skinnedVertexBuffers.RetainedBufferCount+staticOutlineBuffers.RetainedBufferCount+writableGpuBuffers.RetainedBufferCount;
     internal ID3D12Resource SceneVertexBuffer(string stream,SceneSnapshot scene)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(stream);ArgumentNullException.ThrowIfNull(scene);
@@ -520,7 +474,7 @@ internal sealed class D3D12GpuCache:IDisposable
         dynamicBuffers[key]=(hash,gpu,identity);
         runtime.OnAbort(()=>{if(dynamicBuffers.Remove(key,out var aborted))aborted.Resource.Dispose();});return gpu;
     }
-    public void Dispose(){Volatile.Write(ref disposed,true);gpuSkinning?.Dispose();gpuSkinning=null;foreach(var value in replaceableObjects.Values)value.Dispose();replaceableObjects.Clear();foreach(var value in dynamicBuffers.Values)value.Resource.Dispose();dynamicBuffers.Clear();foreach(var value in objects.Values)value.Dispose();objects.Clear();for(int i=0;i<cachedCommandLists4.Length;i++){cachedCommandLists4[i].List4?.Dispose();cachedCommandLists4[i]=default;}lock(asBufferPoolGate){foreach(var bucket in asBufferPool.Values)foreach(var entry in bucket)entry.Resource.Dispose();asBufferPool.Clear();}sceneVertexBuffers.Dispose();expandedPositionBuffers.Dispose();skinnedVertexBuffers.Dispose();skinnedExpandedBuffers.Dispose();staticOutlineBuffers.Dispose();writableGpuBuffers.Dispose();bufferUploadStaging.Dispose();}
+    public void Dispose(){Volatile.Write(ref disposed,true);gpuSkinning?.Dispose();gpuSkinning=null;foreach(var value in replaceableObjects.Values)value.Dispose();replaceableObjects.Clear();foreach(var value in dynamicBuffers.Values)value.Resource.Dispose();dynamicBuffers.Clear();foreach(var value in objects.Values)value.Dispose();objects.Clear();for(int i=0;i<cachedCommandLists4.Length;i++){cachedCommandLists4[i].List4?.Dispose();cachedCommandLists4[i]=default;}lock(asBufferPoolGate){foreach(var bucket in asBufferPool.Values)foreach(var entry in bucket)entry.Resource.Dispose();asBufferPool.Clear();}sceneVertexBuffers.Dispose();skinnedVertexBuffers.Dispose();staticOutlineBuffers.Dispose();writableGpuBuffers.Dispose();bufferUploadStaging.Dispose();}
 }
 
 /// <summary>Snapshot topology arrays are private and immutable. Exact span origin permits constant-time reuse.</summary>

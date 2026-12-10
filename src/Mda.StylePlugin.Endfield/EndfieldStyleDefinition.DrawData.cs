@@ -73,7 +73,7 @@ public sealed partial class EndfieldStyleDefinition
             cb.Write(hr is not null
                 ? new Vector4(hr.DirectionalShadowWorldDirection, hr.DirectionalShadowWidth)
                 : Vector4.Zero);
-            cb.Write(new Vector4(matcapIsBgr ? 1f : 0f, 0f, 0f, 0f));
+            cb.Write(new Vector4(matcapIsBgr ? 1f : 0f, m.UvChannel, 0f, 0f));
 
             textures.Add(new StyleTextureBinding(1, ResolveComposedTextureIndex(context, m.NormalSlot), Encoding: StyleTextureEncoding.Linear, MipRule: StyleTextureMipRule.PointNoMip));
             textures.Add(new StyleTextureBinding(2, ResolveComposedTextureIndex(context, m.PSlot), Encoding: StyleTextureEncoding.Linear, MipRule: StyleTextureMipRule.PointNoMip));
@@ -281,23 +281,30 @@ public sealed partial class EndfieldStyleDefinition
         return BuildV2ComposableDrawData(context, parsed, effectiveRole, hasHair, hasRim, hasMatcap, hasPalette, hasBaseImage);
     }
 
+    private static readonly StyleStylizedShadingParameters InertV2StylizedShading = new(
+        0f, 1f, 0f, Vector3.One, 0f, Vector3.One, 0f, 0f, 0f, 1f, 0f, 1f, 1f, 1f);
+
     private static StyleV2DrawData BuildV2DefaultDrawData(StyleDrawContext context, StyleV2SemanticRole role)
     {
-        var shading = ResolveGlobalStylizedOverride(context)
-            ?? context.StylizedShading
-            ?? ResolveDefaultShadingForRole(context.ResolvedRole);
-        var treatment = context.Treatment
-            ?? (RoleTreatments.TryGetValue(context.ResolvedRole, out var defaultTreatment) ? defaultTreatment : null);
-        float transitionWidth = ToonDefaults.TransitionWidth * (treatment?.TransitionWidthScale ?? 0.6f);
-        float faceNormalStrength = context.FaceEyeDefaults?.FaceNormalShadeStrength ?? FaceEyeDefaults.FaceNormalShadeStrength;
+        var globalOverride = ResolveGlobalStylizedOverride(context);
+        var activeShading = globalOverride ?? context.StylizedShading;
+        bool hasActiveStylized = activeShading is not null;
+        var shading = activeShading ?? InertV2StylizedShading;
+        var defaultRoleTreatment = RoleTreatments.TryGetValue(context.ResolvedRole, out var defaultTreatment) ? defaultTreatment : null;
+        var treatment = context.Treatment ?? (hasActiveStylized ? defaultRoleTreatment : null);
+        float transitionWidth = context.CustomToonResponse?.TransitionWidth
+            ?? (ToonDefaults.TransitionWidth * ((context.Treatment ?? defaultRoleTreatment)?.TransitionWidthScale ?? 0.6f));
+        float threshold = context.CustomToonResponse?.Threshold ?? ToonDefaults.Threshold;
         float shadowValueLinear = SrgbToLinearScalarV2(shading.ShadowValue);
         float effectiveSaturation = shading.Saturation * (treatment?.Saturation ?? 1f);
+        float packedRim = (MathF.Round(Math.Clamp(shading.RimStrength, 0f, 1f) * 4095f) * 4096f)
+            + MathF.Round(Math.Clamp(shading.RimEdge, 0f, 1f) * 4095f);
 
         var cb = new StyleConstantBufferBuilder()
             .Write(new Vector4(shading.ShadowStrength, shadowValueLinear, shading.ShadowHue, shading.WarmStrength))
             .Write(new Vector4(effectiveSaturation, shading.Contrast, shading.Brightness, transitionWidth))
-            .Write(new Vector4(SrgbToLinearV2(shading.ShadowTint), ToonDefaults.Threshold))
-            .Write(new Vector4(SrgbToLinearV2(shading.WarmColor), faceNormalStrength))
+            .Write(new Vector4(SrgbToLinearV2(shading.ShadowTint), threshold))
+            .Write(new Vector4(SrgbToLinearV2(shading.WarmColor), packedRim))
             .Write(new Vector4(
                 treatment?.ValueContrast ?? 0f,
                 treatment?.ShadeGamma ?? 1f,
@@ -305,9 +312,10 @@ public sealed partial class EndfieldStyleDefinition
                 treatment?.HairHighlightWidth ?? 0.12f))
             .ToArray();
 
+        bool allowDepthRim = (globalOverride?.RimStrength ?? context.StylizedShading?.RimStrength ?? 1f) > 1e-4f;
         return new StyleV2DrawData(
             ShaderModuleId: EndfieldShaders.DefaultModuleId,
-            SurfaceContract: BuildV2SurfaceContract(role, isFaceSdf: false, customRimStrength: 0f),
+            SurfaceContract: BuildV2SurfaceContract(role, isFaceSdf: false, customRimStrength: 0f, allowDepthRim: allowDepthRim),
             ConstantBufferData: cb);
     }
 
@@ -420,7 +428,7 @@ public sealed partial class EndfieldStyleDefinition
             blocks[12] = hr is not null
                 ? new Vector4(hr.DirectionalShadowWorldDirection, hr.DirectionalShadowWidth)
                 : Vector4.Zero;
-            blocks[13] = new Vector4(matcapIsBgr ? 1f : 0f, 0f, 0f, 0f);
+            blocks[13] = new Vector4(matcapIsBgr ? 1f : 0f, m.UvChannel, 0f, 0f);
         }
 
         if (hasPalette)
@@ -492,7 +500,8 @@ public sealed partial class EndfieldStyleDefinition
         };
     }
 
-    private static StyleV2MaterialSurfaceContract BuildV2SurfaceContract(StyleV2SemanticRole role, bool isFaceSdf, float customRimStrength)
+    private static StyleV2MaterialSurfaceContract BuildV2SurfaceContract(
+        StyleV2SemanticRole role, bool isFaceSdf, float customRimStrength, bool allowDepthRim = true)
     {
         bool isFace = role == StyleV2SemanticRole.Face;
         bool isEye = role == StyleV2SemanticRole.Eye;
@@ -504,7 +513,7 @@ public sealed partial class EndfieldStyleDefinition
 
         float hairReceive = isFace ? 1f : 0f;
         float sphereBlend = isFace && !isFaceSdf ? 0.94f : 0f;
-        float rimWeight = (isEyeDetail || isStage || isTranslucent)
+        float rimWeight = (!allowDepthRim || isEyeDetail || isStage || isTranslucent)
             ? 0f
             : (isFace ? 0.40f : Math.Clamp(1.0f - Math.Clamp(customRimStrength, 0f, 0.85f), 0f, 1f));
         float ssaoWeight = (isFace || isEyeDetail) ? 0f : (isHair || role == StyleV2SemanticRole.Skin ? 0.55f : (isStage ? 1f : 0.75f));

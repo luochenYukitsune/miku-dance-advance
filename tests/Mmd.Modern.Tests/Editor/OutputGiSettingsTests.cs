@@ -69,7 +69,7 @@ public sealed class OutputGiSettingsTests : IAsyncDisposable
     {
         var source = Source(); var original = source.Preset.Export.Quality;
         var model = new OutputSettingsViewModel(source);
-        model.ApplyGiCapabilities(new(new(false, true, 60, 0, false, false, true, true, false, "no DXR")));
+        model.ApplyGiCapabilities(new(new(true, 60, false, true, false, UnavailableReason: "no DXR")));
         Assert.Equal(2, model.GiIndex); Assert.False(model.TryCreate(out _));
         Assert.True(model.HasValidationMessage); Assert.Equal(original, source.Preset.Export.Quality);
         model.GiIndex = 1;
@@ -146,7 +146,7 @@ public sealed class OutputGiSettingsTests : IAsyncDisposable
         return true;
     }, Token).WaitAsync(TimeSpan.FromSeconds(15), Token);
 
-    private static EditorPreviewCapabilities Hardware() => new(new(false, true, 65, 11, true, true, true, true, true, null));
+    private static EditorPreviewCapabilities Hardware() => new(new(true, 65, true, true, true));
 
     private static OutputSettingsDraft Source()
     {
@@ -205,7 +205,7 @@ public sealed class OutputGiSettingsTests : IAsyncDisposable
         Assert.Equal(RenderPipelineMode.ModernV2, updated.Preset.Export.Quality!.PipelineMode);
         Assert.Equal(customV2, updated.Preset.Export.Quality.EffectiveModernV2);
 
-        // Classic default export remains Forward without ModernV2 takeover
+        // Classic default export does not enable ModernV2 settings override
         string classicDir = Path.Combine(MdaWorkRoot.Path("compat/20261206/output-v2-tests"), Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(classicDir);
         try
@@ -214,11 +214,11 @@ public sealed class OutputGiSettingsTests : IAsyncDisposable
             foreach (string lib in libs) File.WriteAllBytes(Path.Combine(classicDir, lib), [1]);
             var classicDefault = EditorRenderEngineOptions.DefaultExportQuality(
                 new EditorClassicRenderEngine(new(Path.Combine(classicDir, libs[0]), Path.Combine(classicDir, libs[1]), Path.Combine(classicDir, libs[2])), classicDir));
-            Assert.Equal(RenderPipelineMode.Forward, classicDefault.PipelineMode);
+            Assert.Equal(RenderPipelineMode.ModernV2, classicDefault.PipelineMode);
             Assert.Null(classicDefault.ModernV2);
             var classicVm = new OutputSettingsViewModel(defaultQuality: classicDefault);
             Assert.True(classicVm.TryCreate(out var classicUpdated), classicVm.ValidationMessage);
-            Assert.Equal(RenderPipelineMode.Forward, classicUpdated!.Request.Quality!.PipelineMode);
+            Assert.Equal(RenderPipelineMode.ModernV2, classicUpdated!.Request.Quality!.PipelineMode);
         }
         finally { Directory.Delete(classicDir, recursive: true); }
         return true;

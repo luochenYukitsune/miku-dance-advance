@@ -25,14 +25,15 @@ public sealed class D3D12WutheringWavesParityTests
         Assert.Contains("BodyShadowWarm.w", bodyModule.HlslSource);
         Assert.Contains("3.333333969116211", bodyModule.HlslSource);
 
-        foreach (var variant in T8cTestHelpers.SurfaceVariants())
+        var v2 = (IModernV2RenderingStyleDefinition)style;
+        var v2Modules = v2.GetV2ShaderModules();
+        Assert.True(v2Modules.Count >= 4, $"Expected all WutheringWaves V2 shader modules, got {v2Modules.Count}.");
+        Assert.Contains(v2Modules, m => m.ModuleId == "body");
+        foreach (var module in v2Modules)
         {
-            string entry = (string)variant[0];
-            bool native = (bool)variant[1];
-            bool gi = (bool)variant[2];
-            bool morph = (bool)variant[3];
-            bool sub = (bool)variant[4];
-            var compiled = T8cTestHelpers.CompilePluginSurface(T8cTestHelpers.WutheringStyleId, "body", entry, native, gi, morph, sub);
+            if (!string.Equals(module.EntryPoint, StyleV2ShaderAbi.DefaultSurfaceEntryPoint, StringComparison.Ordinal))
+                continue;
+            var compiled = T8cTestHelpers.CompilePluginV2Surface(T8cTestHelpers.WutheringStyleId, module.ModuleId);
             Assert.Equal([(byte)'D', (byte)'X', (byte)'B', (byte)'C'], compiled[..4]);
         }
     }
@@ -115,11 +116,11 @@ public sealed class D3D12WutheringWavesParityTests
         Assert.True(defaultModule.Hooks.HasFlag(StyleShaderHookMask.FinalEntryPost));
         Assert.True(defaultModule.GeometryRequirements.HasFlag(StyleGeometryRequirements.FrontFace));
 
-        string source = T8cTestHelpers.AssemblePluginSurfaceSource(T8cTestHelpers.WutheringStyleId, "default", "PSSurface", false, false, false, false);
-        Assert.Contains("MdaStylePrimarySurfacePost(v, color)", source);
-        Assert.Contains("MdaStyleFinalEntryPost(v, mdaPrimitive, mdaFront, color)", source);
-        Assert.Contains("if (StylizedGradeParams.z <= 0 || StylizedShadeParams.x <= 0) return color;", source);
-        Assert.DoesNotContain("halfLambert =", source);
+        string source = T8cTestHelpers.GetPluginV2SurfaceSource(T8cTestHelpers.WutheringStyleId, "default");
+        Assert.Contains("MdaV2EvaluateSurface", source);
+        Assert.Contains("WutheringV2RawLightResponse", source);
+        Assert.Contains("WutheringV2ComposeTwoZoneCel", source);
+        Assert.Contains("rawBandLit = WutheringV2RawLightResponse(", source);
     }
 
     [Fact]
@@ -357,8 +358,13 @@ public sealed class D3D12WutheringWavesParityTests
             camera: new(new(0, 0, -5), Vector3.Zero, Vector3.UnitY, 3, 0.1f, 20),
             lightDirection: -Vector3.UnitZ);
         var frame = new OriginalFrameScene(
-            new(scene, [new(new(0.2f), DoubleSided: true)], new(Vector3.One, Vector3.Zero, Matrix4x4.Identity, OriginalTextureSampling.PointClamp)),
-            options: new(OriginalAlphaBlendMode.Normal, true, false, BackgroundColor: Vector4.Zero));
+            new(scene, [new(new(0.2f), DoubleSided: true)], new(new(0.602f), Vector3.Zero, Matrix4x4.Identity, OriginalTextureSampling.PointClamp)),
+            options: new(OriginalAlphaBlendMode.Normal, true, false, BackgroundColor: Vector4.Zero) {
+                ModernV2 = new(ToneMapping: ModernV2ToneMappingMode.None,
+                    LightingFeedback: new(ChromaticAmbientTintStrength: 0f, AmbientFloorConvergence: 0f, DarkSceneAmbientFloor: 0f,
+                        RimStrength: 0f, TerminatorWarmBandStrength: 0f, ShadowHueShift: 0f, HairAnisotropicSpecularStrength: 0f,
+                        EnableToonMultiLightBanding: false),
+                    Shadow: new(EnableContactShadow: false)) });
 
         var objId = Guid.NewGuid();
         var binding = new SceneRenderingStyleBinding(objId, new(T8cTestHelpers.WutheringStyleId), ModelRole.Character, 0, 1, true);
@@ -417,8 +423,13 @@ public sealed class D3D12WutheringWavesParityTests
             camera: new(new(0, 0, -5), Vector3.Zero, Vector3.UnitY, 3, .1f, 20),
             lightDirection: Vector3.UnitX);
         var faceScene = new OriginalFrameScene(
-            new(scene, [binding, binding], new(Vector3.One, Vector3.Zero, Matrix4x4.Identity, OriginalTextureSampling.PointClamp)),
-            options: new(OriginalAlphaBlendMode.Normal, true, false, BackgroundColor: Vector4.Zero));
+            new(scene, [binding, binding], new(new(0.602f), Vector3.Zero, Matrix4x4.Identity, OriginalTextureSampling.PointClamp)),
+            options: new(OriginalAlphaBlendMode.Normal, true, false, BackgroundColor: Vector4.Zero) {
+                ModernV2 = new(ToneMapping: ModernV2ToneMappingMode.None,
+                    LightingFeedback: new(ChromaticAmbientTintStrength: 0f, AmbientFloorConvergence: 0f, DarkSceneAmbientFloor: 0f,
+                        RimStrength: 0f, TerminatorWarmBandStrength: 0f, ShadowHueShift: 0f, HairAnisotropicSpecularStrength: 0f,
+                        EnableToonMultiLightBanding: false),
+                    Shadow: new(EnableContactShadow: false)) });
 
         D3D12SurfaceStyleMap FaceMap(StyleMaterialBindingData sdfBinding)
             => T8cTestHelpers.CreateDirectMap(
@@ -430,17 +441,24 @@ public sealed class D3D12WutheringWavesParityTests
         var alphaLeft = session.Capture(faceScene, Width, Height,
             surfaceStyles: FaceMap(T8cTestHelpers.FaceSdfBinding(T8cTestHelpers.WutheringStyleId, 0, transition: .1f, encoding: "Alpha")));
 
+        static float SrgbToLinear(float s) => s <= 0.04045f ? s / 12.92f : MathF.Pow((s + 0.055f) / 1.055f, 2.4f);
+        static float LinearToSrgb(float l) => l <= 0.0031308f ? l * 12.92f : 1.055f * MathF.Pow(MathF.Max(l, 0f), 1f / 2.4f) - 0.055f;
+        static Vector4 SrgbVec(Vector3 lin) => new(LinearToSrgb(lin.X), LinearToSrgb(lin.Y), LinearToSrgb(lin.Z), 1f);
+        Vector3 albedoLin = new(SrgbToLinear(0.6f), SrgbToLinear(0.4f), SrgbToLinear(0.2f));
+        Vector4 litExpected = SrgbVec(albedoLin * 1.05f);
+        Vector4 shadowExpected = SrgbVec(albedoLin * SrgbToLinear(0.2f) * 0.92f);
+
         // UV -0.375 -> 0.625 samples pixel 2 (R=200 lit, A=30 dark).
-        D3D12OriginalFrameTests.AssertPixel(grayLeft, Width / 2, Height / 3, new(0.6f, 0.4f, 0.2f, 1));
-        D3D12OriginalFrameTests.AssertPixel(alphaLeft, Width / 2, Height / 3, new(0.12f, 0.08f, 0.04f, 1));
+        D3D12OriginalFrameTests.AssertPixel(grayLeft, Width / 2, Height / 3, litExpected);
+        D3D12OriginalFrameTests.AssertPixel(alphaLeft, Width / 2, Height / 3, shadowExpected);
 
         // Reversing right basis flips UV to 0.375 (pixel 1: R=30 dark, A=200 lit).
         var grayRight = session.Capture(faceScene, Width, Height,
             surfaceStyles: FaceMap(T8cTestHelpers.FaceSdfBinding(T8cTestHelpers.WutheringStyleId, 0, right: -Vector3.UnitX, transition: .1f, encoding: "GrayRed")));
         var alphaRight = session.Capture(faceScene, Width, Height,
             surfaceStyles: FaceMap(T8cTestHelpers.FaceSdfBinding(T8cTestHelpers.WutheringStyleId, 0, right: -Vector3.UnitX, transition: .1f, encoding: "Alpha")));
-        D3D12OriginalFrameTests.AssertPixel(grayRight, Width / 2, Height / 3, new(0.12f, 0.08f, 0.04f, 1));
-        D3D12OriginalFrameTests.AssertPixel(alphaRight, Width / 2, Height / 3, new(0.6f, 0.4f, 0.2f, 1));
+        D3D12OriginalFrameTests.AssertPixel(grayRight, Width / 2, Height / 3, shadowExpected);
+        D3D12OriginalFrameTests.AssertPixel(alphaRight, Width / 2, Height / 3, litExpected);
     }
 
     [Fact]

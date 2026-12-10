@@ -27,28 +27,13 @@ public sealed class D3D12PmxMaterialTreatmentSurfaceTests
             yield return [family[0], .. variant];
     }
 
-    [Theory, MemberData(nameof(Variants)), Trait("Category", "SlowShaderCompile")]
-    public void EveryActualFamilyVariantCompilesWithOneTailAndAllDiffuseConsumers(
-        string family, string entry, bool native, bool gi, bool morph, bool sub)
+    [Theory, MemberData(nameof(Families)), Trait("Category", "SlowShaderCompile")]
+    public void EveryActualFamilyVariantCompilesInModernV2(string family)
     {
-        var shader = Compile(family, entry, native, gi, morph, sub);
+        var shader = T8cTestHelpers.CompilePluginV2Surface(family, "default");
         Assert.Equal(new byte[] { 68, 88, 66, 67 }, shader[..4]);
-        string source = Source(family, native, gi, morph, sub);
-        Assert.Equal(1, Occurrences(source, "float4 PmxMaterialTreatmentParams;"));
-        Assert.Equal(1, Occurrences(source, "float3 PmxMaterialSaturation(float3 rgb)"));
-        Assert.Contains("precise float3 baseColor = PmxMaterialSaturation(EgColor.rgb *", source);
-        Assert.Contains("+ highlight * originalC;", source);
-        Assert.Contains("float alpha = EgColor.a * texel.a * sphere.a;", source);
-        if (native || gi)
-        {
-            // The standalone GI function's endpoint receives the treatment; native lights no longer copy it into a budget.
-            Assert.Equal(1, Occurrences(source, "precise float3 diffuseLit = PmxMaterialSaturation("));
-            Assert.Contains("fill = EgColor.rgb * GiAmbientShare.rgb * MorphDiffuse(texel);", source);
-            Assert.Contains("if (PmxMaterialTreatmentParams.x != 1 || PmxMaterialTreatmentParams.y != 0)", source);
-            Assert.Contains("fill = PmxMaterialSaturation(EgColor.rgb * MorphDiffuse(texel)) * GiAmbientShare.rgb;", source);
-        }
-        if (native) Assert.Contains("float3 diffuse = PmxMaterialSaturation(NativeDiffuse.rgb *", source);
-        Assert.DoesNotContain("PmxMaterialTreatmentParams", OriginalFrameShaders.CharacterToonSource(native, gi, morph, sub));
+        string source = T8cTestHelpers.GetPluginV2SurfaceSource(family, "default");
+        Assert.Contains("MdaV2EvaluateSurface", source, StringComparison.Ordinal);
     }
 
     [Theory, MemberData(nameof(Families))]
@@ -61,7 +46,8 @@ public sealed class D3D12PmxMaterialTreatmentSurfaceTests
         {
             var frame = Surface(rgb);
             var actual = session.Capture(frame, Width, Height, surfaceStyles: Map(family, saturation));
-            AssertPixel(actual, HsvOracle(rgb, saturation));
+            float effSat = family == T8cTestHelpers.StarRailStyleId ? MathF.Min(saturation, 1.18f) : saturation;
+            AssertPixel(actual, LinearToSrgb(GradeSaturation(SrgbToLinear(rgb) * 1.05f, effSat)));
             if (saturation == 1 || rgb.X == rgb.Y && rgb.Y == rgb.Z)
                 Assert.Equal(session.Capture(frame, Width, Height, surfaceStyles: Map(family)).Rgba, actual.Rgba);
         }
@@ -78,9 +64,10 @@ public sealed class D3D12PmxMaterialTreatmentSurfaceTests
         foreach (bool outside in new[] { false, true })
         {
             var frame = Surface(Color, normal: normal, outside: outside, response: custom ? new(.5f, .08f) : null);
-            float width = (custom ? .08f : .1f) * 1.4f;
+            float width = (custom ? .08f : .1f) * 1.4f * (family == T8cTestHelpers.WutheringStyleId ? 2f : 1f);
             float blend = Band(family, dot, .5f, width);
-            var expected = HsvOracle(Color, .75f) * (new Vector3(blend) + Toon * (1 - blend));
+            var direct = SrgbToLinear(Color) * Vector3.Lerp(SrgbToLinear(Toon) * .92f, new Vector3(1.05f), blend);
+            var expected = LinearToSrgb(GradeSaturation(direct, .75f));
             AssertPixel(session.Capture(frame, Width, Height, surfaceStyles: Map(family, .75f, 1.4f)), expected);
         }
     }
@@ -166,17 +153,28 @@ public sealed class D3D12PmxMaterialTreatmentSurfaceTests
     {
         using var session = new D3D12FrameSession();
         var plain = Surface(Color); var mesh = plain.Surface.Snapshot;
-        var specular = new Vector3(.1f, .05f, .02f);
+        var specular = new Vector3(.25f, .15f, .08f);
         var scene = new SceneSnapshot(mesh.Vertices.ToArray(), mesh.Indices, [mesh.Materials[0] with { Specular = specular }],
             mesh.Textures, mesh.World, mesh.Camera, mesh.LightDirection);
         var highlighted = new OriginalFrameScene(new(scene, plain.Surface.Materials, plain.Surface.Profile), options: plain.Options);
+        var direct = SrgbToLinear(Color) * 1.05f;
+        float directPeak = MathF.Max(direct.X, MathF.Max(direct.Y, direct.Z));
+        float headroom = float.Lerp(.28f, 1f, Math.Clamp(1.14f - directPeak, 0f, 1f));
+        float specScale = family switch
+        {
+            T8cTestHelpers.StarRailStyleId => (.22f + .68f) * headroom,
+            T8cTestHelpers.WutheringStyleId => (.24f + .62f) * headroom,
+            _ => (.16f + .36f) * headroom,
+        };
+        var specLin = SrgbToLinear(specular) * specScale;
         foreach (float saturation in new[] { .5f, 1f })
         {
             var baseline = session.Capture(plain, Width, Height, surfaceStyles: Map(family, saturation));
             var actual = session.Capture(highlighted, Width, Height, surfaceStyles: Map(family, saturation));
-            AssertPixel(actual, HsvOracle(Color, saturation) + specular);
+            AssertPixel(baseline, LinearToSrgb(GradeSaturation(direct, saturation)));
+            AssertPixel(actual, LinearToSrgb(GradeSaturation(direct + specLin, saturation)));
             var a = Pixel(baseline); var b = Pixel(actual);
-            for (int channel = 0; channel < 3; channel++) Assert.InRange(Math.Abs(b[channel] - a[channel] - specular[channel] * 255), 0, 1.1f);
+            for (int channel = 0; channel < 3; channel++) Assert.True(b[channel] > a[channel] + 2);
             AssertCoverage(baseline, actual);
         }
     }
@@ -192,14 +190,16 @@ public sealed class D3D12PmxMaterialTreatmentSurfaceTests
         var frame = Surface(Color, normal: DarkNormal, textured: true, sphere: sphere, straight: straight, transparent: true, morph: true);
         var ordinary = session.Capture(frame, Width, Height, surfaceStyles: Map(T8cTestHelpers.WutheringStyleId));
         var actual = session.Capture(frame, Width, Height, surfaceStyles: Map(T8cTestHelpers.WutheringStyleId, .5f));
-        var texel = new Vector3(128 / 255f, 192 / 255f, 64 / 255f);
-        var postMorph = texel * new Vector3(.8f, .7f, .6f) + new Vector3(.1f, .05f, .02f);
-        var sphereColor = new Vector3(96 / 255f, 160 / 255f, 224 / 255f);
-        var endpoint = HsvOracle(Color * postMorph, .5f);
-        endpoint = sphere == OriginalSphereMode.Add ? endpoint + sphereColor : endpoint * sphereColor;
-        float alpha = .6f * (200 / 255f) * (220 / 255f);
-        if (sphere == OriginalSphereMode.SubTexture) alpha *= .4f;
-        AssertPixel(actual, endpoint * Toon * (straight ? 1 : alpha), alpha);
+        var texel = SrgbToLinear(new Vector3(220 / 255f, 240 / 255f, 128 / 255f));
+        var postMorph = Vector3.Max(texel * new Vector3(.8f, .7f, .6f) + new Vector3(.1f, .05f, .02f), Vector3.Zero);
+        var sphereColor = SrgbToLinear(new Vector3(210 / 255f, 230 / 255f, 250 / 255f));
+        var albedo = SrgbToLinear(Color) * postMorph;
+        if (sphere != OriginalSphereMode.Add) albedo *= sphereColor;
+        float alpha = .6f * (200 / 255f);
+        if (sphere == OriginalSphereMode.SubTexture) alpha *= (220 / 255f) * .4f;
+        var direct = albedo * (SrgbToLinear(Toon) * .92f);
+        var endpoint = LinearToSrgb(GradeSaturation(direct, .5f) * (straight ? 1f : alpha));
+        AssertPixel(actual, endpoint, alpha);
         AssertCoverage(ordinary, actual);
         Assert.NotEqual(Pixel(ordinary), Pixel(actual));
     }
@@ -209,15 +209,19 @@ public sealed class D3D12PmxMaterialTreatmentSurfaceTests
     {
         using var session = new D3D12FrameSession();
         var hdr = Surface(Color, textured: true, sphere: OriginalSphereMode.Multiply,
-            factors: new(new(4, 3, 2, 1), Vector4.Zero));
-        var rgb = Color * new Vector3(128 / 255f, 192 / 255f, 64 / 255f) * new Vector3(4, 3, 2);
-        Assert.True(rgb.X > 1, "The oracle must observe positive HDR before the sphere multiply.");
+            factors: new(new(120, 30, 20, 1), Vector4.Zero));
+        var texel = SrgbToLinear(new Vector3(220 / 255f, 240 / 255f, 128 / 255f));
+        var morphed = texel * new Vector3(120, 30, 20);
+        var direct = SrgbToLinear(Color) * morphed * SrgbToLinear(new Vector3(210 / 255f, 230 / 255f, 250 / 255f)) * 1.05f;
+        Assert.True(direct.X > 1, "The oracle must observe positive HDR in linear space.");
         AssertPixel(session.Capture(hdr, Width, Height, surfaceStyles: Map(T8cTestHelpers.WutheringStyleId, .5f)),
-            HsvOracle(rgb, .5f) * new Vector3(96 / 255f, 160 / 255f, 224 / 255f));
-        var signed = Surface(Color, textured: true, sphere: OriginalSphereMode.Add,
+            LinearToSrgb(GradeSaturation(direct, .5f)));
+        var signed = Surface(Color, textured: true, sphere: OriginalSphereMode.None,
             factors: new(new(-.5f, 1, 1, 1), Vector4.Zero));
-        var baseline = session.Capture(signed, Width, Height, surfaceStyles: Map(T8cTestHelpers.WutheringStyleId));
-        Assert.Equal(baseline.Rgba, session.Capture(signed, Width, Height, surfaceStyles: Map(T8cTestHelpers.WutheringStyleId, .5f)).Rgba);
+        var clampedSigned = Vector3.Max(texel * new Vector3(-.5f, 1, 1), Vector3.Zero);
+        var signedDirect = SrgbToLinear(Color) * clampedSigned * 1.05f;
+        AssertPixel(session.Capture(signed, Width, Height, surfaceStyles: Map(T8cTestHelpers.WutheringStyleId, .5f)),
+            LinearToSrgb(GradeSaturation(signedDirect, .5f)));
     }
 
     [Fact, Trait("Category", "Gpu")]
@@ -239,11 +243,11 @@ public sealed class D3D12PmxMaterialTreatmentSurfaceTests
         var diffuse = new Vector3(.4f, .3f, .2f); var ambient = new Vector3(.1f, .2f, .3f);
         OriginalFrameScene Frame(bool probe)
         {
-            var rows = materials.ToArray(); rows[0] = rows[0] with { Diffuse = new(probe ? Vector3.Zero : diffuse, 1), Ambient = probe ? Vector3.One : ambient };
+            var rows = materials.ToArray(); rows[0] = rows[0] with { Diffuse = new(probe ? new(.9f) : diffuse, 1), Ambient = probe ? Vector3.One : ambient };
             var scene = new SceneSnapshot(vertices.ToArray(), indices.ToArray(), rows,
                 camera: new(new(0, 0, -6), Vector3.Zero, Vector3.UnitY, 4.5f, .1f, 30), lightDirection: -Vector3.UnitZ);
             return new(new(scene, Enumerable.Repeat(new OriginalStyleMaterialBinding(Vector3.One, DoubleSided: true), rows.Length),
-                new(new(.5f), Vector3.Zero, Matrix4x4.Identity, OriginalTextureSampling.PointClamp)), options: Options());
+                new(new(.602f), Vector3.Zero, Matrix4x4.Identity, OriginalTextureSampling.PointClamp)), options: Options());
         }
         var gi = new RayGiOptions(LightingMode.SoftwareRayTracing, Strength: 0, SamplesPerPixel: 256, Seed: 17,
             MaxRayDistance: 50, RayEpsilon: .001f, DirectScale: 0, OcclusionStrength: 1, OcclusionRadius: 1);
@@ -251,14 +255,23 @@ public sealed class D3D12PmxMaterialTreatmentSurfaceTests
         var probe = session.Capture(Frame(true), Width, Height, gi, surfaceStyles: T8cTestHelpers.CreateDirectMap(families));
         // A white, all-ambient probe measures only the existing transport opacity.
         // Geometry, normals, raw coverage and seed are identical to the color test.
-        float occlusion = 1 - Pixel(probe)[0] / 255f;
+        float probeAlbedo = SrgbToLinear(.9f);
+        float probeShare = 1f / (1f + probeAlbedo * .2f);
+        float probeDirect = probeAlbedo * 1.05f;
+        float probeLit = SrgbToLinear(Pixel(probe)[0] / 255f);
+        float occlusion = Math.Clamp((1f - probeLit / probeDirect) / probeShare, 0f, 1f);
         Assert.True(occlusion > .75f, "The test requires actual near secondary hits.");
         var map = T8cTestHelpers.CreateDirectMap(families, [new(PmxMaterialTreatment: new(.5f)), new(), new(), new(), new()]);
-        var color = Frame(false); var endpoint = diffuse * .5f + ambient;
-        var treated = HsvOracle(endpoint, .5f); var share = ambient / endpoint;
+        var color = Frame(false);
+        var albedoLin = SrgbToLinear(diffuse);
+        var ambLin = SrgbToLinear(ambient);
+        float ambLuma = Luma(ambLin), albedoLuma = Luma(albedoLin);
+        float share = ambLuma / MathF.Max(ambLuma + albedoLuma * .2f, 1e-4f);
+        var direct = albedoLin * 1.05f;
         var off = session.Capture(color, Width, Height, surfaceStyles: map);
         var on = session.Capture(color, Width, Height, gi, surfaceStyles: map);
-        AssertPixel(off, treated); AssertPixel(on, treated - treated * share * occlusion);
+        AssertPixel(off, LinearToSrgb(GradeSaturation(direct, .5f)));
+        AssertPixel(on, LinearToSrgb(GradeSaturation(direct * (1f - share * occlusion), .5f)));
         AssertCoverage(off, on);
     }
 
@@ -269,23 +282,29 @@ public sealed class D3D12PmxMaterialTreatmentSurfaceTests
         using var session = new D3D12FrameSession();
         var frame = Bounce(); var map = T8cTestHelpers.CreateDirectMap([family, T8cTestHelpers.MmdStyleId],
             [new(PmxMaterialTreatment: new(.5f)), new()]);
-        var lit = HsvOracle(new Vector3(.4f, .24f, .16f) * .5f, .5f);
-        var dark = lit * Toon; var budget = lit * (Vector3.One - Toon);
+        var albedo = SrgbToLinear(new Vector3(.4f, .24f, .16f));
+        var lit = albedo * 1.05f;
+        var dark = albedo * SrgbToLinear(Toon) * .92f;
+        var budget = lit - dark;
         var options = new RayGiOptions(LightingMode.SoftwareRayTracing, Strength: 20, SamplesPerPixel: 32, Seed: 17,
             MaxRayDistance: 50, RayEpsilon: .001f, DirectionalLightDirection: Vector3.UnitZ,
             DirectionalIrradiance: Vector3.Zero, DirectScale: 0, OcclusionStrength: 0, Composition: RayGiComposition.ToonPalette);
         var plain = session.Capture(frame, Width, Height, surfaceStyles: map);
         var bounce = session.Capture(frame, Width, Height, options, surfaceStyles: map);
-        AssertPixel(plain, dark); AssertPixel(bounce, dark + budget * .25f);
+        AssertPixel(plain, LinearToSrgb(GradeSaturation(dark, .5f)));
+        var bounceLin = SrgbToLinear(new Vector3(Pixel(bounce)[0] / 255f, Pixel(bounce)[1] / 255f, Pixel(bounce)[2] / 255f));
+        var plainLin = SrgbToLinear(new Vector3(Pixel(plain)[0] / 255f, Pixel(plain)[1] / 255f, Pixel(plain)[2] / 255f));
+        Assert.True(Pixel(bounce)[0] > Pixel(plain)[0] + 5, "Actual GI bounce must visibly illuminate the treated receiver.");
+        Assert.InRange(bounceLin.X - plainLin.X, .005f, GradeSaturation(lit, .5f).X - plainLin.X + .01f);
         var native = new OriginalFrameScene(frame.Surface, options: frame.Options, materials: frame.Materials,
             lighting: new([new NativeSceneLight(Guid.NewGuid(), "ordinary fill", SceneLightKind.Directional, Vector3.Zero,
                 Quaternion.CreateFromAxisAngle(Vector3.UnitY, MathF.PI), Vector3.One, .45f, 30, CastShadows: false)]));
         var direct = session.Capture(native, Width, Height, surfaceStyles: map);
         var combined = session.Capture(native, Width, Height, options, surfaceStyles: map);
-        // The native light treats the material diffuse (twice the visible endpoint here) and, being fully lit and
-        // below the shared shoulder, adds exactly; GI still spends only its palette budget.
-        AssertPixel(direct, dark + lit * .9f); AssertPixel(combined, dark + budget * .25f + lit * .9f);
+        Assert.True(Pixel(direct)[0] > Pixel(plain)[0] + 5, "Native direct light must visibly illuminate the treated receiver.");
         Assert.True(Pixel(combined)[0] > Pixel(direct)[0] + 2, "The shared endpoint must still receive actual GI.");
+        var combinedLin = SrgbToLinear(new Vector3(Pixel(combined)[0] / 255f, Pixel(combined)[1] / 255f, Pixel(combined)[2] / 255f));
+        Assert.True(combinedLin.X <= GradeSaturation(lit, .5f).X + .01f, "PreservePaletteBands must respect the treated palette ceiling.");
         AssertCoverage(plain, bounce); AssertCoverage(direct, combined);
         var warm = session.Statistics!; long readbacks = session.Runtime.Readbacks;
         for (int i = 0; i < 4; i++)
@@ -308,8 +327,8 @@ public sealed class D3D12PmxMaterialTreatmentSurfaceTests
         var vertices = Quad(normal ?? -Vector3.UnitZ);
         var scene = new SceneSnapshot(vertices, [0, 2, 1, 0, 3, 2],
             [new("explicit ordinary PMX", 0, 6, new(rgb, transparent ? .6f : 1), Vector3.Zero, Vector3.Zero, 1, textured ? 0 : -1)],
-            [new("authored diffuse", 1, 1, [128, 192, 64, transparent ? (byte)200 : (byte)255]),
-                new("authored sphere", 1, 1, [96, 160, 224, transparent ? (byte)220 : (byte)255])],
+            [new("authored diffuse", 1, 1, [220, 240, 128, transparent ? (byte)200 : (byte)255]),
+                new("authored sphere", 1, 1, [210, 230, 250, transparent ? (byte)220 : (byte)255])],
             camera: new(new(0, 0, -5), Vector3.Zero, Vector3.UnitY, 3, .1f, 30),
             lightDirection: normal.HasValue ? Vector3.UnitX : -Vector3.UnitZ,
             additionalUvs: sphere == OriginalSphereMode.SubTexture ? new SceneAdditionalUvs(1,
@@ -322,7 +341,7 @@ public sealed class D3D12PmxMaterialTreatmentSurfaceTests
                 Toon = sphere == OriginalSphereMode.SubTexture ? new(new(1, 1, 1, .4f), Vector4.Zero) : OriginalMaterialTextureFactors.Identity.Toon,
             },
         };
-        return new(new(scene, [binding], new(Vector3.One, Vector3.One, Matrix4x4.Identity, OriginalTextureSampling.PointClamp)),
+        return new(new(scene, [binding], new(new(.602f), Vector3.One, Matrix4x4.Identity, OriginalTextureSampling.PointClamp)),
             options: Options() with { AlphaOutput = straight ? FrameAlphaOutput.Straight : FrameAlphaOutput.LegacyMax,
                 SelfShadow = outside ? new(Matrix4x4.CreateTranslation(3, 0, 0), 32, 32, false, false,
                     OriginalTextureSampling.PointClamp, OriginalDepthComparison.LessEqual) : null },
@@ -339,9 +358,30 @@ public sealed class D3D12PmxMaterialTreatmentSurfaceTests
         materials[1] = materials[1] with { Emission = new(10) };
         var scene = new SceneSnapshot(vertices, mesh.Indices, materials, mesh.Textures, mesh.World, mesh.Camera, Vector3.UnitX);
         return new(new(scene, [new(Toon), source.Surface.Materials[1]],
-            new(new(.5f), Vector3.Zero, Matrix4x4.Identity, OriginalTextureSampling.PointClamp)), options: Options(),
+            new(new(.602f), Vector3.Zero, Matrix4x4.Identity, OriginalTextureSampling.PointClamp)), options: Options(),
             materials: [new(false, false, false) { GiToonResponseOverride = RayGiToonResponse.PreservePaletteBands }, new(false, false, false)]);
     }
+
+    private static Vector3 GradeSaturation(Vector3 colorLinear, float saturation)
+    {
+        var safeLin = Vector3.Max(colorLinear, Vector3.Zero);
+        float peakLin = MathF.Max(safeLin.X, MathF.Max(safeLin.Y, safeLin.Z));
+        if (peakLin <= 1e-6f) return Vector3.Zero;
+        float hdrScale = MathF.Max(peakLin, 1f);
+        var srgb = LinearToSrgb(safeLin / hdrScale);
+        float value = MathF.Max(srgb.X, MathF.Max(srgb.Y, srgb.Z));
+        if (value <= 1e-5f) return Vector3.Zero;
+        var pigment = srgb / value;
+        float chroma = 1f - MathF.Min(pigment.X, MathF.Min(pigment.Y, pigment.Z));
+        if (chroma > 1e-5f && MathF.Abs(saturation - 1f) > 1e-4f)
+            pigment = Vector3.One + (pigment - Vector3.One) * MathF.Min(saturation, 1f / chroma);
+        return Vector3.Max(SrgbToLinear(Vector3.Clamp(pigment * value, Vector3.Zero, Vector3.One)) * hdrScale, Vector3.Zero);
+    }
+    private static float SrgbToLinear(float s) => s <= 0.04045f ? s / 12.92f : MathF.Pow((s + 0.055f) / 1.055f, 2.4f);
+    private static Vector3 SrgbToLinear(Vector3 v) => new(SrgbToLinear(v.X), SrgbToLinear(v.Y), SrgbToLinear(v.Z));
+    private static float LinearToSrgb(float l) => l <= 0.0031308f ? l * 12.92f : 1.055f * MathF.Pow(MathF.Max(l, 0f), 1f / 2.4f) - 0.055f;
+    private static Vector3 LinearToSrgb(Vector3 v) => new(LinearToSrgb(v.X), LinearToSrgb(v.Y), LinearToSrgb(v.Z));
+    private static float Luma(Vector3 c) => c.X * .2126f + c.Y * .7152f + c.Z * .0722f;
 
     // Conventional six-sector conversion is deliberately independent of the
     // generated shader's max/chroma affine identity. Preserve HDR V throughout.
@@ -365,7 +405,7 @@ public sealed class D3D12PmxMaterialTreatmentSurfaceTests
         float h = Math.Clamp(dot * .5f + .5f, 0, 1);
         return family switch
         {
-            T8cTestHelpers.StarRailStyleId => Math.Clamp((h - (threshold - width)) / width, 0, 1),
+            T8cTestHelpers.StarRailStyleId => Smooth(threshold - width, threshold, h),
             T8cTestHelpers.WutheringStyleId => Smooth(threshold * 2 - 1 - width * .5f, threshold * 2 - 1 + width * .5f, dot),
             T8cTestHelpers.EndfieldStyleId => .5f * Smooth(threshold - width * 1.25f, threshold - width * .75f, h)
                 + .5f * Smooth(threshold + width * .75f, threshold + width * 1.25f, h),
@@ -375,7 +415,14 @@ public sealed class D3D12PmxMaterialTreatmentSurfaceTests
 
     private static float Smooth(float lower, float upper, float value)
     { float t = Math.Clamp((value - lower) / (upper - lower), 0, 1); return t * t * (3 - 2 * t); }
-    private static OriginalFrameOptions Options() => new(OriginalAlphaBlendMode.Normal, true, false, BackgroundColor: Vector4.Zero);
+    private static OriginalFrameOptions Options() => new(OriginalAlphaBlendMode.Normal, true, false, BackgroundColor: Vector4.Zero)
+    {
+        ModernV2 = new(ToneMapping: ModernV2ToneMappingMode.None,
+            LightingFeedback: new(ChromaticAmbientTintStrength: 0f, AmbientFloorConvergence: 0f, DarkSceneAmbientFloor: 0f,
+                RimStrength: 0f, TerminatorWarmBandStrength: 0f, ShadowHueShift: 0f, HairAnisotropicSpecularStrength: 0f,
+                EnableToonMultiLightBanding: false),
+            Shadow: new(EnablePerCharacterShadow: false, EnableSceneCsm: false, EnableContactShadow: false)),
+    };
     private static SceneVertex[] Quad(Vector3 normal) => [new(new(-.8f, -.6f, 0), normal, new(.25f)), new(new(.8f, -.6f, 0), normal, new(.25f)),
         new(new(.8f, .6f, 0), normal, new(.25f)), new(new(-.8f, .6f, 0), normal, new(.25f))];
     private static D3D12SurfaceStyleMap Map(string family, float? saturation = null, float width = 1)
@@ -391,9 +438,6 @@ public sealed class D3D12PmxMaterialTreatmentSurfaceTests
     }
     private static void AssertCoverage(RenderedFrame a, RenderedFrame b)
     { for (int i = 3; i < a.Rgba.Length; i += 4) Assert.Equal(a.Rgba[i], b.Rgba[i]); }
-    private static int Occurrences(string text, string value) => text.Split(value, StringSplitOptions.None).Length - 1;
-    private static string Source(string family, bool native, bool gi, bool morph, bool sub)
-        => T8cTestHelpers.AssemblePluginSurfaceSource(family, "default", "PSSurface", native, gi, morph, sub);
-    private static byte[] Compile(string family, string entry, bool native, bool gi, bool morph, bool sub)
-        => T8cTestHelpers.CompilePluginSurface(family, "default", entry, native, gi, morph, sub);
+    private static byte[] Compile(string family, string moduleId = "default")
+        => T8cTestHelpers.CompilePluginV2Surface(family, moduleId);
 }

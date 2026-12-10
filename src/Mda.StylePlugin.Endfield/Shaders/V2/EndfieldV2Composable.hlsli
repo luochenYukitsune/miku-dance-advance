@@ -21,7 +21,7 @@
 //   [160] MatcapLightControl: lightCtrl.xyz, 0
 //   [176] MatcapReserved: hasHighlightRange, overallBrightness, highlightBrightness, dirShadowNormalStrength
 //   [192] MatcapRangeDirectionWidth: dirShadowWorldDir.xyz, dirShadowWidth
-//   [208] MatcapColorOptions: matcapIsBgr, 0, 0, 0
+//   [208] MatcapColorOptions: matcapIsBgr, uvChannel, 0, 0
 //   [224] PaletteEmission: emissionStrength, uniformEmissionBlue, density, emissionMode
 //   [240] PaletteLight: receivedLightLinearRgb.rgb, lightInfluence
 //   [256] PaletteModes: receivedMode, primaryRadiance.rgb
@@ -38,7 +38,7 @@
 float EndfieldV2RadialScalar(MdaV2SurfaceInput sIn, DrawConstantsData drawData, float hairSlot, float brightness, float3 camBackward, bool isOrtho)
 {
     float3 n = EndfieldV2SafeNormalize(sIn.WorldNormal, float3(0.0, 1.0, 0.0));
-    if (!sIn.IsFrontFace && drawData.ReactiveAndPolicy.w > 0.5)
+    if (!sIn.IsFrontFace && drawData.ReactiveAndPolicy.w > 0.5 && dot(n, sIn.ViewDir) < 0.0)
         n = -n;
     // Smooth crown-meridian strand tangent + C1 smoothstep highlight avoids hard polygonal cutoffs
     float3 upAxis = abs(n.y) < 0.95 ? float3(0.0, 1.0, 0.0) : float3(1.0, 0.0, 0.0);
@@ -112,6 +112,15 @@ float3 EndfieldV2BaseImageShadow(float4 modelShadow, float4 shadowTint, float q)
 }
 #endif
 
+float2 EndfieldV2SelectMatcapUv(MdaV2SurfaceInput sIn, uint uvChannel)
+{
+    if (uvChannel == 1u) return sIn.Uv1.xy;
+    if (uvChannel == 2u) return sIn.Uv2.xy;
+    if (uvChannel == 3u) return sIn.Uv3.xy;
+    if (uvChannel == 4u) return sIn.Uv4.xy;
+    return sIn.Uv;
+}
+
 MdaV2SurfaceOutput MdaV2EvaluateSurface(MdaV2SurfaceInput sIn, DrawConstantsData drawData)
 {
     MdaV2SurfaceOutput sOut = MdaV2CreateDefaultSurfaceOutput(sIn);
@@ -123,10 +132,17 @@ MdaV2SurfaceOutput MdaV2EvaluateSurface(MdaV2SurfaceInput sIn, DrawConstantsData
     bool isFace = (role == MDA_ROLE_FACE);
     bool isEye = (role == MDA_ROLE_EYE) || (role == MDA_ROLE_EYEBROW) || (role == MDA_ROLE_EYELASH);
 
+#ifdef ENDFIELD_MATCAP
+    float4 matcapColorOpts = MdaV2LoadPluginFloat4(drawData, 208u);
+    uint matcapUvChan = (uint)round(clamp(matcapColorOpts.y, 0.0, 4.0));
+    float2 matcapUv = EndfieldV2SelectMatcapUv(sIn, matcapUvChan);
+#else
+    float2 matcapUv = sIn.Uv;
+#endif
     float3 worldDx = ddx(sIn.WorldPosition);
     float3 worldDy = ddy(sIn.WorldPosition);
-    float2 uvDx = ddx(sIn.Uv);
-    float2 uvDy = ddy(sIn.Uv);
+    float2 uvDx = ddx(matcapUv);
+    float2 uvDy = ddy(matcapUv);
     float3 lightDir = EndfieldV2SafeNormalize(g_PrimaryLightDirAndStrength.xyz, float3(0.0, 1.0, 0.0));
     float animeFaceCelLit = EndfieldV2EvaluateFaceDimensionalLit(drawData, sIn.WorldPosition, lightDir);
 
@@ -139,7 +155,7 @@ MdaV2SurfaceOutput MdaV2EvaluateSurface(MdaV2SurfaceInput sIn, DrawConstantsData
 
     float3 rawGeoN = EndfieldV2SafeNormalize(sIn.WorldNormal, float3(0.0, 1.0, 0.0));
     float3 geoN = rawGeoN;
-    if (!sIn.IsFrontFace && drawData.ReactiveAndPolicy.w > 0.5)
+    if (!sIn.IsFrontFace && drawData.ReactiveAndPolicy.w > 0.5 && dot(geoN, sIn.ViewDir) < 0.0)
         geoN = -geoN;
 
     float4 albedoSample = MdaV2SampleLinearAlbedo(drawData, sIn.Uv, sIn.VertexColor);
@@ -150,14 +166,14 @@ MdaV2SurfaceOutput MdaV2EvaluateSurface(MdaV2SurfaceInput sIn, DrawConstantsData
     float subTexAlpha = 1.0;
     if ((matFlags & (MDA_MAT_SUB_TEXTURE_MULTIPLY | MDA_MAT_SUB_TEXTURE_ADD)) != 0u)
         albedo = MdaV2ApplySubTexture(drawData, albedo, sIn.AdditionalUv, subTexAlpha);
-    float alpha = EndfieldV2ClipAndResolveAlpha(drawData, albedoSample.a * sphereAlpha * subTexAlpha, matFlags);
+    float alpha = saturate(albedoSample.a * sphereAlpha * subTexAlpha);
 
     float3 shadingN = geoN;
     float3 fullPerturbed = geoN;
 
 #ifdef ENDFIELD_MATCAP
     float4 matcapHighlightNormal = MdaV2LoadPluginFloat4(drawData, 128u);
-    float2 normalRg = EndfieldV2SampleRoutedTex(drawData, slotMap0.y, MDA_SAMPLER_LINEAR_WRAP, sIn.Uv, float4(0.5, 0.5, 1.0, 1.0)).rg;
+    float2 normalRg = EndfieldV2SampleRoutedTex(drawData, slotMap0.y, MDA_SAMPLER_LINEAR_WRAP, matcapUv, float4(0.5, 0.5, 1.0, 1.0)).rg;
     shadingN = EndfieldV2PerturbNormal(geoN, normalRg, matcapHighlightNormal.w, worldDx, worldDy, uvDx, uvDy, fullPerturbed);
 #else
     if (isFace && drawData.FaceBasisForward.w > 1e-4)
@@ -171,6 +187,8 @@ MdaV2SurfaceOutput MdaV2EvaluateSurface(MdaV2SurfaceInput sIn, DrawConstantsData
     float hairVisDummy = 1.0;
     float shadowVis = EndfieldV2EvalPrimaryShadow(
         sIn, drawData, geoN, shadingN, lightDir, isFace, isEye, isStage, worldDx, worldDy, hairVisDummy);
+    MdaV2ClipGeometricCoverage(drawData, alpha, sIn.WorldNormal);
+    alpha = MdaV2ApplySubTextureToonAlpha(drawData, alpha, matFlags, dot(geoN, lightDir), shadowVis);
     float rawNdotL = dot(shadingN, lightDir);
     float litFactor = isEye
         ? smoothstep(0.10, 0.35, saturate(rawNdotL * 0.45 + 0.65)) * shadowVis
@@ -178,10 +196,13 @@ MdaV2SurfaceOutput MdaV2EvaluateSurface(MdaV2SurfaceInput sIn, DrawConstantsData
             ? animeFaceCelLit * shadowVis
             : EndfieldV2LightResponse(rawNdotL, shadowVis, threshold, transitionWidth, 1.0, 1.0));
 
-    float3 lowFreqAmbient = MdaV2ComputeLowFrequencyAmbient(shadingN, sIn.ScreenUv, !isStage);
-    float3 ambientBase = MdaV2ResolveAmbientBase(drawData, lowFreqAmbient, isStage);
+    MdaV2GiContext gi = MdaV2BeginRayGiAmbient(drawData, shadingN, sIn.ScreenUv, !isStage, isStage, matFlags);
+    float3 lowFreqAmbient = gi.LowFreqAmbient;
+    float3 ambientBase = gi.AmbientBase;
 
     float3 baseColor;
+    float3 liveBudgetFull = float3(64.0, 64.0, 64.0);
+    float3 nativePaletteBudget = float3(-1.0, -1.0, -1.0);
     if (isStage)
     {
         bool isPhysicalStage = (matFlags & MDA_MAT_PHYSICAL_STAGE) != 0u;
@@ -191,7 +212,8 @@ MdaV2SurfaceOutput MdaV2EvaluateSurface(MdaV2SurfaceInput sIn, DrawConstantsData
             ? (MdaV2SampleToonRamp(drawData, stageNdotL) * smoothstep(0.0, 0.15, stageNdotL))
             : float3(stageNdotL, stageNdotL, stageNdotL);
         float hemi = saturate(shadingN.y * 0.5 + 0.5);
-        baseColor = albedo * (lightColor * 1.55 * directRamp * shadowVis + ambientBase * lerp(0.65, 1.0, hemi));
+        float3 giDirect = MdaV2ComputeStageRayGiBounce(gi, albedo, directRamp);
+        baseColor = albedo * (lightColor * 1.55 * directRamp * shadowVis + ambientBase * lerp(0.65, 1.0, hemi)) + giDirect;
     }
     else
     {
@@ -200,7 +222,9 @@ MdaV2SurfaceOutput MdaV2EvaluateSurface(MdaV2SurfaceInput sIn, DrawConstantsData
         float3 shadowEnvTint = lerp(float3(1.0, 1.0, 1.0),
             max(lowFreqAmbient / max(LuminanceRec709(lowFreqAmbient), 0.15), 0.25),
             g_AmbientTintAndStrength.w * envTintWeight);
+        float3 litLight = max(lightColor * 1.05, ambientBase);
         baseColor = albedo * EndfieldV2ComposeTwoZoneCel(lightColor, toonShadow * shadowEnvTint, ambientBase, litFactor);
+        baseColor = MdaV2ApplyCharacterRayGiAndAo(drawData, gi, albedo, baseColor, litLight, toonShadow);
         float effectiveHairVis = lerp(1.0, hairVisDummy, smoothstep(0.18, 0.50, litFactor));
         if (isFace && effectiveHairVis < 0.999)
         {
@@ -210,9 +234,13 @@ MdaV2SurfaceOutput MdaV2EvaluateSurface(MdaV2SurfaceInput sIn, DrawConstantsData
         float hueShift = (isEye || isFace) ? 0.0 : g_LightingFeedback.z;
         baseColor = MdaV2ApplyTerminatorAndShadowHue(
             baseColor, albedo, litFactor, termStrength, hueShift, isFace || role == MDA_ROLE_SKIN);
+        liveBudgetFull = max(albedo * litLight - baseColor, 0.0);
+        nativePaletteBudget = MdaV2ComputeNativePaletteBudget(
+            drawData, matFlags, albedo, litLight, baseColor, toonShadow);
     }
 
-    float3 multiLight = MdaV2EvaluateAdditionalNativeLights(drawData, sIn.WorldPosition, shadingN, albedo, isFace || isEye, isStage);
+    float3 multiLight = MdaV2EvaluateAdditionalNativeLights(
+        drawData, sIn.WorldPosition, shadingN, albedo, isFace || isEye, isStage, nativePaletteBudget);
     float3 color = baseColor + multiLight;
     float3 lightScaleRef = max(lightColor, ambientBase);
 
@@ -240,7 +268,7 @@ MdaV2SurfaceOutput MdaV2EvaluateSurface(MdaV2SurfaceInput sIn, DrawConstantsData
     float4 rimParams = MdaV2LoadPluginFloat4(drawData, 96u);
     rimTint = max(rimColorRadial.rgb, 0.0);
     rimMask = EndfieldV2RimMask(rawGeoN, viewDir, sIn.IsFrontFace, rimParams, camRight, camUp, camForward);
-    if (rimMask > 1e-5)
+    if (abs(rimMask) > 1e-5)
     {
         float3 overlay = EndfieldV2Overlay(saturate(rimBaseRange.rgb), saturate(rimTint), saturate(rimMask));
         float baselineStrength = rimBaseRange.w + rimColorRadial.w;
@@ -256,7 +284,6 @@ MdaV2SurfaceOutput MdaV2EvaluateSurface(MdaV2SurfaceInput sIn, DrawConstantsData
     float4 matcapLightCtrl = MdaV2LoadPluginFloat4(drawData, 160u);
     float4 matcapReserved = MdaV2LoadPluginFloat4(drawData, 176u);
     float4 matcapRangeDir = MdaV2LoadPluginFloat4(drawData, 192u);
-    float4 matcapColorOpts = MdaV2LoadPluginFloat4(drawData, 208u);
 
     float3 nc = float3(dot(shadingN, camRight), dot(shadingN, camUp), -dot(shadingN, camForward));
     float sn, cs;
@@ -271,7 +298,7 @@ MdaV2SurfaceOutput MdaV2EvaluateSurface(MdaV2SurfaceInput sIn, DrawConstantsData
     float fromMax = aHard;
     float dirVal = 0.5 * dot(shadingN, matcapLightCtrl.xyz) + 0.5;
     float sGate = abs(fromMax - fromMin) <= 1e-5 ? 0.0 : 1.5 * saturate((dirVal - fromMin) / (fromMax - fromMin));
-    float4 pSample = EndfieldV2SampleRoutedTex(drawData, slotMap0.z, MDA_SAMPLER_LINEAR_WRAP, sIn.Uv, float4(0.5, 0.5, 0.0, 0.0));
+    float4 pSample = EndfieldV2SampleRoutedTex(drawData, slotMap0.z, MDA_SAMPLER_LINEAR_WRAP, matcapUv, float4(0.5, 0.5, 0.0, 0.0));
     float kMat = saturate(matcapRotGate.y + saturate(pSample.r + pSample.a));
     float rangeQ = matcapReserved.x > 0.5
         ? EndfieldV2DirectionalQ(EndfieldV2SharedNormal(geoN, fullPerturbed, matcapReserved.w), matcapRangeDir)
@@ -294,7 +321,7 @@ MdaV2SurfaceOutput MdaV2EvaluateSurface(MdaV2SurfaceInput sIn, DrawConstantsData
         float3 texColor = biBaseContrast.rgb;
         if (biOpts.z > 0.5)
         {
-            float4 rawBi = EndfieldV2SampleRoutedTex(drawData, slotMap1.z, MDA_SAMPLER_LINEAR_WRAP, sIn.Uv, float4(albedo, 1.0));
+            float4 rawBi = EndfieldV2SampleRoutedTex(drawData, slotMap1.z, MDA_SAMPLER_LINEAR_WRAP, matcapUv, float4(albedo, 1.0));
             texColor = biModes.y > 0.5 ? rawBi.bgr : rawBi.rgb;
         }
         float3 x = texColor;
@@ -316,14 +343,14 @@ MdaV2SurfaceOutput MdaV2EvaluateSurface(MdaV2SurfaceInput sIn, DrawConstantsData
         x = lerp(x, x * x, saturate(biBaseContrast.w));
         x = EndfieldV2AdjustHsv(x, biMulSat.w, 1.0) * biMulSat.rgb;
         float detail = biOpts.w > 0.5
-            ? EndfieldV2SampleRoutedTex(drawData, slotMap1.w, MDA_SAMPLER_LINEAR_WRAP, sIn.Uv, float4(1.0, 1.0, 1.0, 1.0)).b
+            ? EndfieldV2SampleRoutedTex(drawData, slotMap1.w, MDA_SAMPLER_LINEAR_WRAP, matcapUv, float4(1.0, 1.0, 1.0, 1.0)).b
             : biOpts.x;
         x = 0.5 * x + 0.5 * x * detail;
         float h = saturate(biOpts.y);
         if (h > 1e-5)
         {
             float qBi = biModes.x > 0.5
-                ? EndfieldV2SampleRoutedTex(drawData, slotMap2.x, MDA_SAMPLER_LINEAR_WRAP, sIn.Uv, float4(1.0, 1.0, 1.0, 1.0)).r
+                ? EndfieldV2SampleRoutedTex(drawData, slotMap2.x, MDA_SAMPLER_LINEAR_WRAP, matcapUv, float4(1.0, 1.0, 1.0, 1.0)).r
                 : biModelShadow.w;
             if (biSrcOpts.z > 0.5)
             {
@@ -349,29 +376,129 @@ MdaV2SurfaceOutput MdaV2EvaluateSurface(MdaV2SurfaceInput sIn, DrawConstantsData
         if (abs(palEmission.x) > 1e-5)
         {
             float blue = palEmission.w > 0.5
-                ? EndfieldV2SampleRoutedTex(drawData, slotMap1.x, MDA_SAMPLER_LINEAR_WRAP, sIn.Uv, float4(0.0, 0.0, palEmission.y, 1.0)).b
+                ? EndfieldV2SampleRoutedTex(drawData, slotMap1.x, MDA_SAMPLER_LINEAR_WRAP, matcapUv, float4(0.0, 0.0, palEmission.y, 1.0)).b
                 : palEmission.y;
             partial += (effectiveInitial * (2.0 * blue)) * palEmission.x;
         }
         float influence = saturate(palLight.w);
-        if (influence > 1e-5)
+        if (influence > 1e-5 && palModes.x <= 1.5)
         {
-            float3 received = palModes.x > 1.5
-                ? (max(palModes.yzw, 0.0) * saturate(dot(fullPerturbed, lightDir)) * shadowVis)
-                : (palModes.x > 0.5
-                    ? EndfieldV2SampleRoutedTex(drawData, slotMap1.y, MDA_SAMPLER_LINEAR_WRAP, sIn.Uv, float4(palLight.rgb, 1.0)).rgb
-                    : palLight.rgb);
+            float3 received = palModes.x > 0.5
+                ? EndfieldV2SampleRoutedTex(drawData, slotMap1.y, MDA_SAMPLER_LINEAR_WRAP, matcapUv, float4(palLight.rgb, 1.0)).rgb
+                : palLight.rgb;
             partial += influence * received;
         }
-        float3 litRim = EndfieldV2Overlay(saturate(partial), saturate(rimTint), saturate(rimMask));
+#ifdef ENDFIELD_RIM
+        float3 litRim = rimMask > 1e-5
+            ? EndfieldV2Overlay(saturate(partial), saturate(rimTint), saturate(rimMask))
+            : partial;
+#else
+        float3 litRim = partial;
+#endif
         float waveScale = 100.0 * palEmission.z;
         float waveFwidth = length(float2(uvDx.x, uvDy.x));
         float cyclesPerPx = waveFwidth * (waveScale * 0.999999 * 20.0 / (2.0 * MDA_PI));
         float waveAa = 1.0 - smoothstep(0.25, 0.75, cyclesPerPx);
-        float rawWave = 0.5 + 0.5 * sin(20.0 * ((sIn.Uv.x * waveScale + 1e-6) * 0.999999) - 1.57079633);
+        float rawWave = 0.5 + 0.5 * sin(20.0 * ((matcapUv.x * waveScale + 1e-6) * 0.999999) - 1.57079633);
         float wave = lerp(0.5, rawWave, waveAa);
         float3 paletteOut = lerp(litRim, EndfieldV2AdjustHsv(litRim, 1.0, 0.8), saturate(wave)) * (rangeStrength + rimMask + hairScalar);
         float3 composeDelta = (paletteOut - effectiveInitial * matcapBase.w) * lightScaleRef - addedHairHdr - addedRimHdr;
+        if (palModes.x > 1.5 && influence > 1e-5)
+        {
+            float3 liveIncident = max(palModes.yzw, 0.0) * saturate(dot(fullPerturbed, lightDir)) * shadowVis;
+            float3 directBudgetUsed = float3(0.0, 0.0, 0.0);
+            uint nativeCount = g_AuxResourceIndices.w;
+            uint nativeBuf = g_AuxResourceIndices.z;
+            float stageResponse = max(drawData.ReactiveAndPolicy.z, 0.0);
+            if (nativeCount > 0u && nativeBuf != MDA_INVALID_RESOURCE
+                && (drawData.LightReceiverMeta.x != 0u || (!isStage && drawData.LightReceiverMeta.y != 0u && stageResponse > 1e-4)))
+            {
+                uint clampedLights = min(nativeCount, 128u);
+                for (uint li = 0u; li < clampedLights; li++)
+                {
+                    NativeLightGpu nl = LoadNativeLight(nativeBuf, li);
+                    uint nlKind = (uint)round(nl.PositionAndKind.w);
+                    float nlIntensity = nl.ColorAndIntensity.w;
+                    if (isnan(nlIntensity) || isinf(nlIntensity) || nlIntensity <= 1e-5)
+                        continue;
+
+                    uint nlBit = 1u << min((uint)round(max(nl.ConeAndFlags.z, 0.0)), 31u);
+                    bool explicitMatch = (drawData.LightReceiverMeta.x & nlBit) != 0u;
+                    bool autoCharMatch = !isStage && ((drawData.LightReceiverMeta.y & nlBit) != 0u);
+                    if (!explicitMatch && !autoCharMatch)
+                        continue;
+
+                    float3 nlDir = EndfieldV2SafeNormalize(nl.DirectionAndRange.xyz, float3(0.0, -1.0, 0.0));
+                    float3 nlVec;
+                    float nlAtten = 1.0;
+                    if (nlKind == 0u)
+                    {
+                        nlVec = -nlDir;
+                    }
+                    else
+                    {
+                        float3 toLight = nl.PositionAndKind.xyz - sIn.WorldPosition;
+                        float distSq = dot(toLight, toLight);
+                        nlVec = distSq > 1e-8 ? (toLight * rsqrt(distSq)) : -nlDir;
+                        float nlRange = max(nl.DirectionAndRange.w, 0.01);
+                        float t = saturate(1.0 - distSq / max(nlRange * nlRange, 1e-6));
+                        nlAtten = t * t;
+                        if (nlKind == 2u)
+                        {
+                            float outerCos = nl.ConeAndFlags.y;
+                            float angular = saturate((dot(-nlVec, nlDir) - outerCos) / max(nl.ConeAndFlags.x - outerCos, 1e-5));
+                            nlAtten *= angular * angular;
+                        }
+                        else if (nlKind == 3u)
+                        {
+                            nlAtten *= saturate(dot(-nlVec, nlDir));
+                        }
+                    }
+
+                    if (nlAtten <= 1e-5)
+                        continue;
+
+                    float nlVis = MdaV2EvaluateNativeLightShadow(nl, nlKind, sIn.WorldPosition, rawGeoN, true);
+                    float3 nlColor = max(nl.ColorAndIntensity.rgb, 0.0);
+                    float nlWeight = explicitMatch ? 1.0 : stageResponse;
+                    float3 nlContrib = nlColor * (nlIntensity * nlAtten * saturate(dot(fullPerturbed, nlVec)) * nlWeight * nlVis);
+                    if (all(isfinite(nlContrib)))
+                        liveIncident += nlContrib;
+                    if (!isStage)
+                    {
+                        float nlResp = EndfieldV2LightResponse(dot(shadingN, nlVec), 1.0, threshold, transitionWidth, 1.0, 1.0);
+                        float3 nlUsed = albedo * nlColor * (nlIntensity * nlAtten * nlResp * nlWeight * nlVis);
+                        if (all(isfinite(nlUsed)))
+                            directBudgetUsed += nlUsed;
+                    }
+                }
+            }
+
+            float3 livePartial = partial + influence * max(partial, 0.0) * liveIncident;
+#ifdef ENDFIELD_RIM
+            float3 liveRim = rimMask > 1e-5
+                ? EndfieldV2Overlay(max(livePartial, 0.0), saturate(rimTint), saturate(rimMask))
+                : livePartial;
+#else
+            float3 liveRim = livePartial;
+#endif
+            float3 candidate = lerp(liveRim, EndfieldV2AdjustHsv(liveRim, 1.0, 0.8), saturate(wave)) * (rangeStrength + rimMask + hairScalar);
+            float3 liveAddition = candidate - paletteOut;
+            float liveScale = 1.0;
+            if (!isStage)
+            {
+                float3 availableBudget = max(liveBudgetFull - directBudgetUsed, 0.0);
+                float3 posAdd = max(liveAddition, 0.0);
+                if (any(posAdd > availableBudget))
+                {
+                    if (posAdd.x > 0.0) liveScale = min(liveScale, availableBudget.x / posAdd.x);
+                    if (posAdd.y > 0.0) liveScale = min(liveScale, availableBudget.y / posAdd.y);
+                    if (posAdd.z > 0.0) liveScale = min(liveScale, availableBudget.z / posAdd.z);
+                    liveScale = saturate(liveScale);
+                }
+            }
+            composeDelta += liveAddition * liveScale;
+        }
         color = max(color + composeDelta, 0.0);
     }
 #else

@@ -28,6 +28,7 @@ internal sealed class D3D12RayGiRenderer : IDisposable
     private D3D12RayGiDenoiser? denoiser;
     private D3D12RayGiTemporalPass? temporalDenoiser;
     private D3D12RayGiHalfResPass? halfResPass;
+    private D3D12RayGiGBufferPass? gbufferPass;
     private bool disposed;
     private sealed record DiagnosticReadback(string Name,ID3D12Resource Resource,int Bytes,int Width,int Height,int RowPitch);
     private readonly List<DiagnosticReadback> readbacks=[];
@@ -77,7 +78,7 @@ internal sealed class D3D12RayGiRenderer : IDisposable
         if(frame.Options?.Transp==true)throw new NotSupportedException("The alpha=.5 transparency diagnostic cannot be combined with ray-traced GI.");
         if(frame.Options?.WriteDepth==false)throw new NotSupportedException("Ray-traced GI requires surface depth writes; multilayer GI with WriteDepth=false is unsupported.");
         bool toonPalette=options.Composition==RayGiComposition.ToonPalette;
-        bool nativeLights=D3D12OriginalStyleRenderer.HasNativeLights(frame);
+        bool nativeLights=OriginalStyleHelpers.HasNativeLights(frame);
         // ToonPalette's bounds require a nonnegative diffuse lit endpoint and a toon palette in
         // [0,1]. Reject unsupported authored domains instead of silently clamping original inputs.
         double maxEmission=0;
@@ -90,7 +91,7 @@ internal sealed class D3D12RayGiRenderer : IDisposable
             maxEmission=Math.Max(maxEmission,Math.Max(material.Emission.X,Math.Max(material.Emission.Y,material.Emission.Z)));
             if(!toonPalette)continue;
             var eg=OriginalStyleMath.ResolveHostColors(material,frame.Surface.Profile,frame.Materials[i].UseSceneLighting).EgColor;
-            var endpoint=new Vector3(eg.X,eg.Y,eg.Z);var toon=frame.Materials[i].UseSceneLighting?Vector3.Zero:D3D12OriginalStyleRenderer.ResolveTextureMorphToon(frame.Surface.Materials[i]);
+            var endpoint=new Vector3(eg.X,eg.Y,eg.Z);var toon=frame.Materials[i].UseSceneLighting?Vector3.Zero:OriginalStyleHelpers.ResolveTextureMorphToon(frame.Surface.Materials[i]);
             static bool Finite(Vector3 v)=>float.IsFinite(v.X)&&float.IsFinite(v.Y)&&float.IsFinite(v.Z);
             if(!Finite(endpoint)||Vector3.Min(endpoint,Vector3.Zero)!=Vector3.Zero
                 ||Vector3.Min(toon,Vector3.Zero)!=Vector3.Zero||Vector3.Max(toon,Vector3.One)!=Vector3.One)
@@ -190,7 +191,7 @@ internal sealed class D3D12RayGiRenderer : IDisposable
             // while this separate product overflows; secondary GI does not use sphere RGB.
             if(nativeLights)_=Product(diffuseAlbedo,sphere);
         }
-        var toon=useSceneLighting?Vector3.Zero:D3D12OriginalStyleRenderer.ResolveTextureMorphToon(binding);
+        var toon=useSceneLighting?Vector3.Zero:OriginalStyleHelpers.ResolveTextureMorphToon(binding);
         if(!float.IsFinite(toon.X)||!float.IsFinite(toon.Y)||!float.IsFinite(toon.Z))throw Unsupported();
         if(toonPalette&&(Vector3.Min(budget.Min,Vector3.Zero)!=Vector3.Zero
             ||Vector3.Min(toon,Vector3.Zero)!=Vector3.Zero||Vector3.Max(toon,Vector3.One)!=Vector3.One))
@@ -213,11 +214,11 @@ internal sealed class D3D12RayGiRenderer : IDisposable
     [MethodImpl(MethodImplOptions.NoInlining)] private static float ScalarMultiply(float a,float b)=>a*b;
     [MethodImpl(MethodImplOptions.NoInlining)] private static float ScalarAdd(float a,float b)=>a+b;
 
-    internal Prepared Record(D3D12RecordingContext context,OriginalFrameScene frame,D3D12GpuTarget target,D3D12GpuTarget surfaceDepth,
-        RayGiOptions options,D3D12OriginalStyleRenderer original,ID3D12Resource vb,ID3D12Resource ib,
+    internal Prepared Record(D3D12RecordingContext context,OriginalFrameScene frame,int width,int height,Format targetFormat,
+        RayGiOptions options,ID3D12Resource vb,ID3D12Resource ib,
         ID3D12DescriptorHeap heap,int stride,int textureBase,int giSlot,bool capture=false,
-        D3D12OriginalStyleRenderer.PreparedFrame? preparedFrame=null,int sampleIndex=0,int spatialSampleCount=1,
-        D3D12RayGiWorkspace? workspace=null,D3D12SkyEnvironmentPass.PreparedSky? sky=null)
+        int sampleIndex=0,int spatialSampleCount=1,
+        D3D12RayGiWorkspace? workspace=null,D3D12SkyEnvironmentPass.PreparedSky? sky=null,int? gbufferShadowSlot=null)
     {
         ObjectDisposedException.ThrowIf(disposed,this);Validate(frame,options);var timer=Stopwatch.StartNew();
         bool stageTiming=capture&&Environment.GetEnvironmentVariable("MMD_RAYGI_TIMING_STAGES")=="1";
@@ -233,10 +234,9 @@ internal sealed class D3D12RayGiRenderer : IDisposable
             cpuStageStart=end;
         }
 
-        int width=target.Width,height=target.Height;
         if(!options.Enabled)throw new InvalidOperationException("A GI recording requires an enabled mode.");
-        if(target.Format!=Format.R8G8B8A8_UNorm && !(target.Format==Format.R16G16B16A16_Float && frame.Options?.AlphaOutput==FrameAlphaOutput.Straight))throw new NotSupportedException("Ray GI requires RGBA8 or an explicit straight-output FP16 scene target.");
-        if(width is <1 or >4096||height is <1 or >4096)throw new ArgumentOutOfRangeException(nameof(target));
+        if(targetFormat!=Format.R8G8B8A8_UNorm && targetFormat!=Format.R16G16B16A16_Float)throw new NotSupportedException("Ray GI requires RGBA8 or FP16 HDR scene target.");
+        if(width is <1 or >4096||height is <1 or >4096)throw new ArgumentOutOfRangeException(nameof(width));
         var support=QueryCapabilities();bool hardware=options.Mode==LightingMode.HardwareRayTracing;
         if(hardware?!support.HardwareAvailable:!support.SoftwareAvailable)throw new NotSupportedException(support.UnavailableReason??"The requested GPU GI backend is unavailable.");
         EndCpuStage("OtherUploadAndPreparation");
@@ -316,7 +316,8 @@ internal sealed class D3D12RayGiRenderer : IDisposable
         }
         EndCpuStage("OtherUploadAndPreparation");
         var gbufferTiming=BeginStage("GBuffer");
-        int gbufferDraws=original.RecordGiGBuffer(context,frame,width,height,vb,ib,heap,stride,textureBase,rtv,normalRtv,dsv,surfaceDepth.Format,preparedFrame);
+        int resolvedShadowSlot = gbufferShadowSlot ?? checked(textureBase + frame.Surface.Snapshot.Textures.Count + 2);
+        int gbufferDraws=(gbufferPass??=new(runtime,cache)).Record(context,frame,width,height,vb,ib,heap,stride,textureBase,resolvedShadowSlot,rtv,normalRtv,dsv);
         var commands=context.Commands;var shaderRead=ResourceStates.NonPixelShaderResource|ResourceStates.PixelShaderResource;
         workspace.Position.Transition(context,shaderRead);workspace.Normal.Transition(context,shaderRead);
         EndStage(gbufferTiming);
@@ -620,5 +621,5 @@ internal sealed class D3D12RayGiRenderer : IDisposable
         transient.BeginSample(context,width,height);
         return transient;
     }
-    public void Dispose(){if(disposed)return;disposed=true;for(int i=0;i<slotWorkspaces.Length;i++){slotWorkspaces[i]?.Dispose();slotWorkspaces[i]=null;}triangleScratch.Clear();temporalDenoiser?.Dispose();denoiser?.Dispose();halfResPass?.Dispose();foreach(var p in computePipelines.Values){p.State.Dispose();p.Root.Dispose();}computePipelines.Clear();}
+    public void Dispose(){if(disposed)return;disposed=true;for(int i=0;i<slotWorkspaces.Length;i++){slotWorkspaces[i]?.Dispose();slotWorkspaces[i]=null;}triangleScratch.Clear();gbufferPass?.Dispose();temporalDenoiser?.Dispose();denoiser?.Dispose();halfResPass?.Dispose();foreach(var p in computePipelines.Values){p.State.Dispose();p.Root.Dispose();}computePipelines.Clear();}
 }

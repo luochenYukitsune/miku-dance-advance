@@ -301,6 +301,7 @@ public sealed class D3D12PerfOptimizationTests
                 int sx0 = dx * 2;
                 int sumR = 0, sumG = 0, sumB = 0, sumA = 0;
                 int rawR = 0, rawG = 0, rawB = 0;
+                int nonZeroRgb = 0;
                 for (int oy = 0; oy < sampleYCount; oy++)
                 {
                     int rowBase = (sy0 + oy) * srcStride + sx0 * 4;
@@ -311,9 +312,13 @@ public sealed class D3D12PerfOptimizationTests
                         int g = srcRgba[p + 1];
                         int b = srcRgba[p + 2];
                         int a = srcRgba[p + 3];
-                        rawR += r;
-                        rawG += g;
-                        rawB += b;
+                        if ((r | g | b) != 0)
+                        {
+                            rawR += r;
+                            rawG += g;
+                            rawB += b;
+                            nonZeroRgb++;
+                        }
                         sumR += r * a;
                         sumG += g * a;
                         sumB += b * a;
@@ -330,11 +335,18 @@ public sealed class D3D12PerfOptimizationTests
                     dst[dstOffset + 1] = (byte)Math.Clamp((sumG + halfWeight) / sumA, 0, 255);
                     dst[dstOffset + 2] = (byte)Math.Clamp((sumB + halfWeight) / sumA, 0, 255);
                 }
+                else if (nonZeroRgb > 0)
+                {
+                    int halfNz = nonZeroRgb >> 1;
+                    dst[dstOffset] = (byte)Math.Clamp((rawR + halfNz) / nonZeroRgb, 0, 255);
+                    dst[dstOffset + 1] = (byte)Math.Clamp((rawG + halfNz) / nonZeroRgb, 0, 255);
+                    dst[dstOffset + 2] = (byte)Math.Clamp((rawB + halfNz) / nonZeroRgb, 0, 255);
+                }
                 else
                 {
-                    dst[dstOffset] = (byte)((rawR + halfSamples) / sampleCount);
-                    dst[dstOffset + 1] = (byte)((rawG + halfSamples) / sampleCount);
-                    dst[dstOffset + 2] = (byte)((rawB + halfSamples) / sampleCount);
+                    dst[dstOffset] = 0;
+                    dst[dstOffset + 1] = 0;
+                    dst[dstOffset + 2] = 0;
                 }
                 dst[dstOffset + 3] = (byte)Math.Clamp(outA, 0, 255);
             }

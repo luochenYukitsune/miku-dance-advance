@@ -36,8 +36,6 @@
   </Folder>
   <Folder Name="/tools/">
     <Project Path="tools/Mmd.Modern.ViewOutput.Stage/Mmd.Modern.ViewOutput.Stage.csproj" />
-    <Project Path="src/Mmd.Modern.Smoke/Mmd.Modern.Smoke.csproj" />
-    <Project Path="src/Mmd.Modern.Demo/Mmd.Modern.Demo.csproj" />
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/Mmd.Modern.PluginFixture/Mmd.Modern.PluginFixture.csproj" />

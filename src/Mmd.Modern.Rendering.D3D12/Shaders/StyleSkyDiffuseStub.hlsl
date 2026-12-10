@@ -1,1 +1,0 @@
-float3 MdaSampleSkyDiffuse(float3 worldNormal) { return float3(0, 0, 0); }

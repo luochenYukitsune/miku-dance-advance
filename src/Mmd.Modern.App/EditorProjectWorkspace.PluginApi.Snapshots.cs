@@ -6,7 +6,6 @@ using Mmd.Modern.Core;
 using Mmd.Modern.Formats;
 using Mmd.Modern.Plugins;
 using Mmd.Modern.Plugins.Contracts;
-using Mmd.Modern.Rendering.D3D12;
 using Mmd.Modern.ViewOutput.D3D12;
 using ContractSceneSnapshot = Mmd.Modern.Plugins.Contracts.SceneSnapshot;
 
@@ -413,7 +412,7 @@ public sealed partial class EditorProjectWorkspace
         var styleGlobalsDict = new ReadOnlyDictionary<string, StyleMaterialBindingData>(
             styleGlobals.ToDictionary(
                 static p => p.Key,
-                static p => D3D12StylePluginAdapter.DetachBindingData(p.Value),
+                static p => D3D12ViewRendererHost.DetachBindingData(p.Value),
                 StringComparer.Ordinal));
         var styleState = new StyleStateSnapshot(
             styles.DefaultStyle.StableId,
@@ -428,7 +427,7 @@ public sealed partial class EditorProjectWorkspace
             return new PostProcessEntrySnapshot(
                 entry.EffectId,
                 entry.Enabled,
-                entry.Parameters is null ? null : D3D12StylePluginAdapter.DetachBindingData(entry.Parameters),
+                entry.Parameters is null ? null : D3D12ViewRendererHost.DetachBindingData(entry.Parameters),
                 missing);
         }).ToArray();
 
@@ -437,7 +436,7 @@ public sealed partial class EditorProjectWorkspace
         var skySnap = new SkyEnvironmentStateSnapshot(
             sky.Enabled,
             sky.EnvironmentId,
-            sky.Parameters is null ? null : D3D12StylePluginAdapter.DetachBindingData(sky.Parameters),
+            sky.Parameters is null ? null : D3D12ViewRendererHost.DetachBindingData(sky.Parameters),
             skyMissing);
 
         var sceneSnap = new ContractSceneSnapshot(
@@ -545,12 +544,12 @@ public sealed partial class EditorProjectWorkspace
                 rowMap?.TryGetValue(i, out row);
                 bool explicitRole = row?.ExplicitRole ?? false;
                 StyleMaterialRole resolvedRole = explicitRole
-                    ? D3D12StylePluginAdapter.ToContractRole(row!.Role)
+                    ? D3D12ViewRendererHost.ToContractRole(row!.ViewRole)
                     : (guessMaterialRoles ? RenderingStyleDefinitionBase.GuessMaterialRole(mat.Name) : StyleMaterialRole.Body);
                 IReadOnlyList<StyleMaterialBindingData> bindings = row?.PluginBindings is { Count: > 0 }
-                    ? Array.AsReadOnly(row.PluginBindings.Select(D3D12StylePluginAdapter.DetachBindingData).ToArray())
+                    ? Array.AsReadOnly(row.PluginBindings.Select(D3D12ViewRendererHost.DetachBindingData).ToArray())
                     : Array.Empty<StyleMaterialBindingData>();
-                StyleMaterialTreatmentParameters? treatment = row?.PmxMaterialTreatment is { } t
+                StyleMaterialTreatmentParameters? treatment = row?.ViewPmxMaterialTreatment is { } t
                     ? new StyleMaterialTreatmentParameters(t.Saturation, t.TransitionWidthScale, t.ValueContrast, t.ShadeGamma, t.HairHighlightStrength, t.HairHighlightWidth)
                     : null;
                 StyleFaceEyeDefaults? faceEye = row is not null
@@ -597,7 +596,7 @@ public sealed partial class EditorProjectWorkspace
             rowMap?.TryGetValue(i, out row);
             bool explicitRole = row?.ExplicitRole ?? false;
             StyleMaterialRole resolvedRole = explicitRole
-                ? D3D12StylePluginAdapter.ToContractRole(row!.Role)
+                ? D3D12ViewRendererHost.ToContractRole(row!.ViewRole)
                 : StyleMaterialRole.Body;
             fallback[i] = new MaterialSnapshot(
                 i,
@@ -1095,7 +1094,7 @@ public sealed partial class EditorProjectWorkspace
         return new PostProcessEntryConfig(
             entry.EffectId,
             entry.Enabled,
-            entry.Parameters is null ? null : D3D12StylePluginAdapter.DetachBindingData(entry.Parameters));
+            entry.Parameters is null ? null : D3D12ViewRendererHost.DetachBindingData(entry.Parameters));
     }
 
     private static SkyEnvironmentConfig DetachSkyEnvironment(SkyEnvironmentConfig config)
@@ -1104,6 +1103,6 @@ public sealed partial class EditorProjectWorkspace
         return new SkyEnvironmentConfig(
             config.Enabled,
             config.EnvironmentId,
-            config.Parameters is null ? null : D3D12StylePluginAdapter.DetachBindingData(config.Parameters));
+            config.Parameters is null ? null : D3D12ViewRendererHost.DetachBindingData(config.Parameters));
     }
 }

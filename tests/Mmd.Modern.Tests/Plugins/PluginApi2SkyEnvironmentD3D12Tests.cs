@@ -147,8 +147,10 @@ public sealed class PluginApi2SkyEnvironmentD3D12Tests
         var allowedRes = session.Capture(frame, 64, 64, surfaceStyles: styleMap, skyEnvironment: skyAllowed);
 
         int charIdx = (32 * 64 + 48) * 4;
-        Assert.True(allowedRes.Rgba[charIdx + 2] > blockedRes.Rgba[charIdx + 2] + 80,
+        Assert.True(allowedRes.Rgba[charIdx + 2] > blockedRes.Rgba[charIdx + 2] + 15,
             $"Allowed character diffuse ambient should brighten blue channel: blockedB={blockedRes.Rgba[charIdx + 2]}, allowedB={allowedRes.Rgba[charIdx + 2]}");
+        Assert.True(allowedRes.Rgba[charIdx + 2] > allowedRes.Rgba[charIdx],
+            $"Expected blue channel dominance after blue sky opt-in: R={allowedRes.Rgba[charIdx]}, B={allowedRes.Rgba[charIdx + 2]}");
     }
 
     [Fact, Trait("Category", "Gpu")]

@@ -1,4 +1,5 @@
 using System.Text;
+using Mmd.Modern.Formats;
 using Mmd.Modern.Rendering.D3D9.Compatibility;
 using Xunit;
 

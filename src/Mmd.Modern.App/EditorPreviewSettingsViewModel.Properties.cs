@@ -1,5 +1,4 @@
 using Mmd.Modern.Core;
-using Mmd.Modern.Rendering.D3D12;
 using Mmd.Modern.ViewOutput;
 using static Mmd.Modern.App.EditorLocalization;
 
@@ -36,6 +35,8 @@ public sealed partial class EditorPreviewSettingsViewModel
         nameof(IsSsaoToggleEnabled), nameof(IsSsaoEditable), nameof(ShowSsaoNotice), nameof(SsaoNotice),
         nameof(IsPtProgressiveMaxFramesEditable), nameof(ShowPathTracingLocksGiNotice), nameof(ShowPtHardwareFallbackNotice),
         nameof(IsPreviewOutlineEditable), nameof(IsPreviewOutlineDisabled), nameof(IsDiffusionEditable),
+        nameof(IsBloomEditable), nameof(IsAutoEmissiveEditable),
+        nameof(HasPhysicalStageConflict), nameof(PhysicalStageConflictMessage), nameof(CanResolvePhysicalStageConflict),
         nameof(HasAntialiasingConflictHint), nameof(AntialiasingConflictHint),
         nameof(HasTemporalConflictHint), nameof(TemporalConflictHint),
         nameof(HasUpscalingOrSsaa), nameof(HasRenderScaleConflictHint), nameof(RenderScaleConflictHint),
@@ -49,6 +50,21 @@ public sealed partial class EditorPreviewSettingsViewModel
         nameof(IsLoadLight), nameof(IsLoadModerate), nameof(IsLoadHigh), nameof(IsLoadHeavy),
         nameof(ActiveHelpTitle), nameof(ActiveHelpBody)
     ];
+
+    private FrameAntialiasing? inheritedAntialiasing;
+    private int? inheritedSpatialSamples;
+
+    public FrameAntialiasing? InheritedAntialiasing
+    {
+        get => inheritedAntialiasing;
+        init => inheritedAntialiasing = value;
+    }
+
+    public int? InheritedSpatialSamples
+    {
+        get => inheritedSpatialSamples;
+        init => inheritedSpatialSamples = value;
+    }
 
     public bool IsClassicEngine { get; }
     public bool IsModernEngine => !IsClassicEngine;
@@ -114,6 +130,7 @@ public sealed partial class EditorPreviewSettingsViewModel
     public string RuntimeLabel => Text("当前视口");
     public string PerformanceDetailsLabel => Text("性能记录");
     public string SupportLabel => Text("支持情况");
+    internal EditorPreviewRuntimeInfo? RuntimeInfo => runtime;
     public bool HasRuntimeInfo => runtime is not null;
     public string DeviceSummary => runtime?.DeviceSummary ?? "";
     public string ResolutionSummary => runtime?.ResolutionSummary ?? "";
@@ -144,6 +161,16 @@ public sealed partial class EditorPreviewSettingsViewModel
     public string V2ExposureEvHint => Text("Mda.Text.Preview.V2ExposureEvHint");
     public string V2LightingFeedbackLabel => Text("Mda.Text.Preview.V2LightingFeedbackLabel");
     public string V2LightingFeedbackHint => Text("Mda.Text.Preview.V2LightingFeedbackHint");
+    public string V2LightingFeedbackAdvancedLabel => Text("Mda.Text.Preview.V2LightingFeedbackAdvanced");
+    public string V2ChromaticAmbientTintLabel => Text("Mda.Text.Preview.V2ChromaticAmbientTintLabel");
+    public string V2AmbientFloorConvergenceLabel => Text("Mda.Text.Preview.V2AmbientFloorConvergenceLabel");
+    public string V2DarkSceneAmbientFloorLabel => Text("Mda.Text.Preview.V2DarkSceneAmbientFloorLabel");
+    public string V2RimStrengthLabel => Text("Mda.Text.Preview.V2RimStrengthLabel");
+    public string V2TerminatorWarmBandLabel => Text("Mda.Text.Preview.V2TerminatorWarmBandLabel");
+    public string V2ShadowHueShiftLabel => Text("Mda.Text.Preview.V2ShadowHueShiftLabel");
+    public string V2HairAnisotropicSpecularLabel => Text("Mda.Text.Preview.V2HairAnisotropicSpecularLabel");
+    public string V2EnableToonMultiLightBandingLabel => Text("Mda.Text.Preview.V2EnableToonMultiLightBandingLabel");
+    public string V2MultiLightMaxContributionLabel => Text("Mda.Text.Preview.V2MultiLightMaxContributionLabel");
     public string V2AnimeShadowsSectionLabel => Text("Mda.Text.Preview.V2AnimeShadowsSection");
     public string V2HairOnFaceLabel => Text("Mda.Text.Preview.V2HairOnFaceLabel");
     public string V2HairOnFaceStrengthLabel => Text("Mda.Text.Preview.V2HairOnFaceStrengthLabel");
@@ -206,6 +233,18 @@ public sealed partial class EditorPreviewSettingsViewModel
     public string DiffusionEnabledLabel => Text("Mda.Text.1251a1baefb5");
     public string ExtentLabel => Text("范围");
     public string DiffusionHint => Text("最后处理场景画面，辅助标记保持清晰。");
+    public string BloomSectionLabel => Text("Mda.Text.Preview.BloomSection");
+    public string BloomEnabledLabel => Text("Mda.Text.Preview.BloomEnabledLabel");
+    public string BloomThresholdLabel => Text("Mda.Text.Preview.BloomThresholdLabel");
+    public string BloomIntensityLabel => Text("Mda.Text.Preview.BloomIntensityLabel");
+    public string BloomScatterLabel => Text("Mda.Text.Preview.BloomScatterLabel");
+    public string BloomHint => Text("Mda.Text.Preview.BloomHint");
+    public string AutoEmissiveSectionLabel => Text("Mda.Text.Preview.AutoEmissiveSection");
+    public string AutoEmissiveEnabledLabel => Text("Mda.Text.Preview.AutoEmissiveEnabledLabel");
+    public string AutoEmissiveIntensityLabel => Text("Mda.Text.Preview.AutoEmissiveIntensityLabel");
+    public string AutoEmissiveThresholdLabel => Text("Mda.Text.Preview.AutoEmissiveThresholdLabel");
+    public string AutoEmissiveHint => Text("Mda.Text.Preview.AutoEmissiveHint");
+    public string PhysicalStageConflictFixLabel => Text("Mda.Text.Preview.PhysicalStageConflict.FixAction");
     public string ShadowsSectionLabel => Text("Mda.Text.Preview.ShadowsSection");
     public string ShadowResolutionLabel => Text("Mda.Text.Preview.ShadowResolutionLabel");
     public string ShadowSamplingLabel => Text("Mda.Text.Preview.ShadowSamplingLabel");
@@ -309,10 +348,8 @@ public sealed partial class EditorPreviewSettingsViewModel
     public IReadOnlyList<string> SsaoSampleCountChoices => ["4", "8", "16"];
     public IReadOnlyList<string> PipelineModeChoices =>
     [
-        Text("Mda.Text.Preview.PipelineForward"),
-        Text("Mda.Text.Preview.PipelineClusteredForward"),
-        Text("Mda.Text.Preview.PipelinePathTracing"),
-        Text("Mda.Text.Preview.PipelineModernV2")
+        Text("Mda.Text.Preview.PipelineModernV2"),
+        Text("Mda.Text.Preview.PipelinePathTracing")
     ];
     public IReadOnlyList<string> V2ToneMappingChoices =>
     [
@@ -324,7 +361,8 @@ public sealed partial class EditorPreviewSettingsViewModel
     public IReadOnlyList<string> PtShadingModeChoices =>
     [
         Text("Mda.Text.Preview.PtShadingToonHybrid"),
-        Text("Mda.Text.Preview.PtShadingPhysical")
+        Text("Mda.Text.Preview.PtShadingPhysical"),
+        Text("Mda.Text.Preview.PtShadingPhysicalWithStyledCharacters")
     ];
     public IReadOnlyList<string> PtDenoiserChoices => [Text("Mda.Text.Context.OptionOff"), Text("空间降噪"), Text("时空降噪")];
     public IReadOnlyList<string> GiModes => giValues.Select(mode => WithAvailability(mode switch
@@ -698,6 +736,86 @@ public sealed partial class EditorPreviewSettingsViewModel
         get => v2CharacterMipmaps;
         set { if (Set(ref v2CharacterMipmaps, value)) hasExplicitModernV2 = true; }
     }
+    public decimal? V2ChromaticAmbientTintStrength
+    {
+        get => v2ChromaticAmbientTintStrength;
+        set { if (Set(ref v2ChromaticAmbientTintStrength, value)) hasExplicitModernV2 = true; }
+    }
+    public decimal? V2AmbientFloorConvergence
+    {
+        get => v2AmbientFloorConvergence;
+        set { if (Set(ref v2AmbientFloorConvergence, value)) hasExplicitModernV2 = true; }
+    }
+    public decimal? V2DarkSceneAmbientFloor
+    {
+        get => v2DarkSceneAmbientFloor;
+        set { if (Set(ref v2DarkSceneAmbientFloor, value)) hasExplicitModernV2 = true; }
+    }
+    public decimal? V2RimStrength
+    {
+        get => v2RimStrength;
+        set { if (Set(ref v2RimStrength, value)) hasExplicitModernV2 = true; }
+    }
+    public decimal? V2TerminatorWarmBandStrength
+    {
+        get => v2TerminatorWarmBandStrength;
+        set { if (Set(ref v2TerminatorWarmBandStrength, value)) hasExplicitModernV2 = true; }
+    }
+    public decimal? V2ShadowHueShift
+    {
+        get => v2ShadowHueShift;
+        set { if (Set(ref v2ShadowHueShift, value)) hasExplicitModernV2 = true; }
+    }
+    public decimal? V2HairAnisotropicSpecularStrength
+    {
+        get => v2HairAnisotropicSpecularStrength;
+        set { if (Set(ref v2HairAnisotropicSpecularStrength, value)) hasExplicitModernV2 = true; }
+    }
+    public bool V2EnableToonMultiLightBanding
+    {
+        get => v2EnableToonMultiLightBanding;
+        set { if (Set(ref v2EnableToonMultiLightBanding, value)) hasExplicitModernV2 = true; }
+    }
+    public decimal? V2MultiLightMaxContribution
+    {
+        get => v2MultiLightMaxContribution;
+        set { if (Set(ref v2MultiLightMaxContribution, value)) hasExplicitModernV2 = true; }
+    }
+    public bool BloomEnabled
+    {
+        get => bloomEnabled;
+        set { if (Set(ref bloomEnabled, value)) hasExplicitBloom = true; }
+    }
+    public decimal? BloomThreshold
+    {
+        get => bloomThreshold;
+        set { if (Set(ref bloomThreshold, value)) hasExplicitBloom = true; }
+    }
+    public decimal? BloomIntensity
+    {
+        get => bloomIntensity;
+        set { if (Set(ref bloomIntensity, value)) hasExplicitBloom = true; }
+    }
+    public decimal? BloomScatter
+    {
+        get => bloomScatter;
+        set { if (Set(ref bloomScatter, value)) hasExplicitBloom = true; }
+    }
+    public bool AutoEmissiveEnabled
+    {
+        get => autoEmissiveEnabled;
+        set { if (Set(ref autoEmissiveEnabled, value)) hasExplicitAutoEmissive = true; }
+    }
+    public decimal? AutoEmissiveIntensity
+    {
+        get => autoEmissiveIntensity;
+        set { if (Set(ref autoEmissiveIntensity, value)) hasExplicitAutoEmissive = true; }
+    }
+    public decimal? AutoEmissiveThreshold
+    {
+        get => autoEmissiveThreshold;
+        set { if (Set(ref autoEmissiveThreshold, value)) hasExplicitAutoEmissive = true; }
+    }
 
     // Derived enabling states
     public bool IsPathTracing => CurrentPipelineMode == RenderPipelineMode.PathTracing;
@@ -736,6 +854,43 @@ public sealed partial class EditorPreviewSettingsViewModel
     public bool IsPreviewOutlineEditable => IsModernEngine && PreviewOutlineEnabled;
     public bool IsPreviewOutlineDisabled => !PreviewOutlineEnabled;
     public bool IsDiffusionEditable => IsModernEngine && DiffusionEnabled;
+    public bool IsBloomEditable => IsModernEngine && BloomEnabled;
+    public bool IsAutoEmissiveEditable => IsModernEngine && AutoEmissiveEnabled;
+    public bool HasPhysicalStageConflict => EvaluateCurrentPhysicalStageConflict().HasConflict;
+    public string PhysicalStageConflictMessage
+    {
+        get
+        {
+            var eval = EvaluateCurrentPhysicalStageConflict();
+            return eval.HasConflict ? Text(eval.LocalizationKey ?? eval.DefaultMessage ?? "") : "";
+        }
+    }
+    public bool CanResolvePhysicalStageConflict => EvaluateCurrentPhysicalStageConflict().CanAutoResolveByDisablingIncompatibleFeatures;
+
+    public void ResolvePhysicalStageConflict()
+    {
+        if (IsClassicEngine || !TryBuildDraft(out var draft, validateCompatibility: false) || draft is null) return;
+        var eval = EvaluateCurrentPhysicalStageConflict();
+        if (!eval.HasConflict || !eval.CanAutoResolveByDisablingIncompatibleFeatures) return;
+        var resolved = eval.CreateResolvedQuality(draft);
+        LoadFromOptions(resolved, resetCustomSelection: false);
+        ClearStatusAndValidation();
+        NotifyAllChanged();
+    }
+
+    private PhysicalStageConflictEvaluation EvaluateCurrentPhysicalStageConflict()
+    {
+        if (IsClassicEngine || !hasPhysicalStageMaterial)
+            return new(false, false, PhysicalStageConflictReasonKind.None, false);
+        var current = TryBuildDraft(out var draft, validateCompatibility: false) && draft is not null ? draft : appliedOptions;
+        bool ptSoftwareAvailable = capabilities.PathTracingSoftwareAvailability != EditorCapabilityAvailability.Unavailable;
+        return ViewQualityCompatibility.EvaluatePhysicalStageConflict(
+            current,
+            hasPhysicalStageMaterial: true,
+            ptSoftwareAvailable,
+            inheritedAntialiasing,
+            inheritedSpatialSamples);
+    }
     public string ValidationMessage => validationError?.Message ?? Text(validationMessage);
     public bool HasValidationMessage => ValidationMessage.Length > 0;
     public string StatusMessage => string.IsNullOrEmpty(statusTemplate) ? statusMessage : Format(statusTemplate, statusArgs);
@@ -751,7 +906,7 @@ public sealed partial class EditorPreviewSettingsViewModel
     private int CurrentSsaoSampleCount => ssaoSampleCountIndex >= 0 && ssaoSampleCountIndex < SsaoSampleCounts.Length
         ? SsaoSampleCounts[ssaoSampleCountIndex] : 8;
     private RenderPipelineMode CurrentPipelineMode => pipelineModeIndex >= 0 && pipelineModeIndex < PipelineModeValues.Length
-        ? PipelineModeValues[pipelineModeIndex] : RenderPipelineMode.Forward;
+        ? PipelineModeValues[pipelineModeIndex] : RenderPipelineMode.ModernV2;
     private ModernV2ToneMappingMode CurrentV2ToneMapping => v2ToneMappingIndex >= 0 && v2ToneMappingIndex < ToneMappingValues.Length
         ? ToneMappingValues[v2ToneMappingIndex] : ModernV2ToneMappingMode.GtUchimura;
     private PathTracingShadingMode CurrentPtShadingMode => ptShadingModeIndex >= 0 && ptShadingModeIndex < PtShadingModeValues.Length
@@ -766,9 +921,8 @@ public sealed partial class EditorPreviewSettingsViewModel
         {
             IEnumerable<int> values = CurrentTemporalMode switch
             {
-                ViewTemporalUpscalingMode.XeSs => (capabilities.XeSsQueries ?? []).Where(query => query.Initialized && query.Failure is null)
-                    .Select(query => query.Quality == D3D12XeSsQuality.AntiAliasing ? (int)ViewXeSsQuality.NativeAa : (int)query.Quality - 100),
-                ViewTemporalUpscalingMode.Dlss => (capabilities.DlssQueries ?? []).Where(query => query.Available && query.Initialized && query.Failure is null).Select(query => (int)query.Quality),
+                ViewTemporalUpscalingMode.XeSs => capabilities.XeSs is { Available: true } xess ? xess.SupportedQualities : [],
+                ViewTemporalUpscalingMode.Dlss => capabilities.Dlss is { Available: true } dlss ? dlss.SupportedQualities : [],
                 _ => Enum.GetValues<ViewTemporalQualityPreset>().Select(value => (int)value)
             };
             var result = values.Distinct().Order().ToList();
@@ -800,9 +954,8 @@ public sealed partial class EditorPreviewSettingsViewModel
     private bool TemporalAvailable(ViewTemporalUpscalingMode mode) => ActualTemporalAvailable(mode) || (isProbingCapabilities && (mode == appliedOptions.EffectiveTemporalUpscaling.Mode || mode == baseline.EffectiveTemporalUpscaling.Mode || mode == loadedTemporalBaseline.Mode));
     private bool ActualTemporalQualityAvailable(int value) => CurrentTemporalMode switch
     {
-        ViewTemporalUpscalingMode.XeSs => (capabilities.XeSsQueries ?? []).Any(query => query.Initialized && query.Failure is null
-            && (query.Quality == D3D12XeSsQuality.AntiAliasing ? (int)ViewXeSsQuality.NativeAa : (int)query.Quality - 100) == value),
-        ViewTemporalUpscalingMode.Dlss => (capabilities.DlssQueries ?? []).Any(query => query.Available && query.Initialized && query.Failure is null && (int)query.Quality == value),
+        ViewTemporalUpscalingMode.XeSs => capabilities.XeSs is { Available: true } xess && xess.SupportedQualities.Contains(value),
+        ViewTemporalUpscalingMode.Dlss => capabilities.Dlss is { Available: true } dlss && dlss.SupportedQualities.Contains(value),
         _ => true
     };
     private bool TemporalQualityAvailable(int value) => ActualTemporalQualityAvailable(value)

@@ -149,12 +149,15 @@ float4 PSToneMap(FullscreenVSOut input) : SV_Target0
     float alpha = (isnan(sampleHdr.a) || isinf(sampleHdr.a)) ? 1.0 : saturate(sampleHdr.a);
     uint alphaMode = (uint)round(g_Post.Params1.x);
     bool hasPremulInput = alphaMode > 0u;
+    float quantizedAlpha = alphaMode == 1u ? round(saturate(alpha) * 255.0) / 255.0 : alpha;
 
     float3 linearRgb = SanitizeHdr(sampleHdr.rgb);
-    if (hasPremulInput && alpha > 1e-4)
+    if (hasPremulInput)
+    {
+        if ((alphaMode == 1u && quantizedAlpha <= 0.0) || alpha <= 1e-4)
+            return float4(0.0, 0.0, 0.0, 0.0);
         linearRgb = SanitizeHdr(linearRgb / alpha);
-    else if (hasPremulInput && alpha <= 1e-4)
-        return float4(0.0, 0.0, 0.0, 0.0);
+    }
 
     // Step 1: Linear HDR Exposure BEFORE ToneMapping!
     float exposureMul = max(g_Post.Params0.x, 0.0);
@@ -177,7 +180,7 @@ float4 PSToneMap(FullscreenVSOut input) : SV_Target0
 
     // Step 4: Optional display-domain D3D12ToneCurveOptions grading (matches ToneCurve.hlsl 1:1:
     // 0-centered S-curve contrastDelta, highlight shoulder, peak-preserving chroma saturation, split tints).
-    if (g_Post.Params1.y > 0.5)
+    if (g_Post.Params1.y > 0.5 && !(alphaMode == 0u && alpha <= 1e-5))
     {
         float contrastDelta = g_Post.Params0.z;
         float saturation = g_Post.Params0.w;
@@ -200,16 +203,8 @@ float4 PSToneMap(FullscreenVSOut input) : SV_Target0
         }
     }
 
-    // Subtle triangular IGN dithering eliminates 8-bit sky/wall gradient banding while leaving pure black/white exact.
-    float finalPeak = max(srgb.r, max(srgb.g, srgb.b));
-    if (alpha > 0.01 && finalPeak > (2.0 / 255.0) && finalPeak < (253.0 / 255.0))
-    {
-        float d0 = InterleavedGradientNoise(input.Position.xy);
-        float d1 = InterleavedGradientNoise(input.Position.xy + float2(5.588238, 11.42561));
-        srgb += (d0 - d1) * (0.5 / 255.0);
-    }
     srgb = saturate(srgb);
     if (alphaMode == 2u)
         srgb *= alpha;
-    return float4(srgb, alpha);
+    return float4(srgb, alphaMode == 1u ? quantizedAlpha : alpha);
 }

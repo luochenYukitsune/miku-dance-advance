@@ -5,6 +5,7 @@ using Mmd.Modern.Core;
 using Mmd.Modern.PluginApi2.E2E.Tests.Harness;
 using Mmd.Modern.Plugins.Contracts;
 using Mmd.Modern.Rendering.D3D12;
+using Mmd.Modern.Rendering.D3D12.ModernV2;
 using Mmd.Modern.ViewOutput;
 using Mmd.Modern.ViewOutput.D3D12;
 using Xunit;
@@ -18,45 +19,31 @@ public sealed class T1_F05_StyleCompilerTests
     private static CancellationToken Token => TestContext.Current.CancellationToken;
 
     [Fact]
-    public async Task T1_F05_03_FxcSm51ShaderCachePopulatesOnColdCompileAndReusesIdenticalBytecodeOnWarmCompile()
+    public async Task T1_F05_03_DxcSm60ShaderCachePopulatesOnColdCompileAndReusesIdenticalBytecodeOnWarmCompile()
     {
         using var scope = new E2ETempScope();
         string cacheDir = scope.Subdir("dxc-cache");
-        string fxcDir = Path.Combine(cacheDir, "Fxc");
         string uniqueTag = Guid.NewGuid().ToString("N");
 
-        var vsModule = new StyleShaderModule(
-            ModuleId: "e2e-vs-shift-" + uniqueTag,
-            HlslSource: $$"""
+        var v2Spec = new ModernV2PluginSurfaceShaderSpec(
+            ModuleId: "e2e-v2-cache-" + uniqueTag,
+            SurfaceHlslSource: $$"""
                 // cache-tag-{{uniqueTag}}
-                #ifdef MDA_STYLE_TARGET_VS
-                void MdaStyleVertexDeform(inout Input v)
+                MdaV2SurfaceOutput MdaV2EvaluateSurface(MdaV2SurfaceInput input, DrawConstantsData drawData)
                 {
-                    v.Position += float3(0.25, 0.0, 0.0);
+                    MdaV2SurfaceOutput o = EvaluateBuiltInModernV2Surface(input);
+                    o.ColorLinear *= float3(0.95, 0.98, 1.0);
+                    return o;
                 }
-                #endif
-                #ifdef MDA_STYLE_TARGET_PS
-                float4 MdaStyleFinalEntryPost(SurfaceOutput v, uint primId, bool isFront, float4 color)
-                {
-                    return color;
-                }
-                #endif
-                """,
-            Hooks: StyleShaderHookMask.HasStyleShaderCode
-                | StyleShaderHookMask.VertexDeform
-                | StyleShaderHookMask.FinalEntryPost);
-
-        var d3dModule = D3D12StylePluginAdapter.ToD3D12ShaderModule(vsModule);
-        d3dModule.Validate();
+                """);
 
         var spec = new D3D12ShaderWarmupSpec
         {
+            PipelineMode = RenderPipelineMode.ModernV2,
             Outline = false,
             CharacterOutline = false,
-            StylizedVariants =
-            [
-                new D3D12ShaderStyleWarmupVariant("e2e.cache." + uniqueTag, d3dModule)
-            ]
+            IncludeModernV2Core = false,
+            ModernV2PluginVariants = [v2Spec]
         };
 
         string? previousEnv = Environment.GetEnvironmentVariable("MMD_DXC_CACHE");
@@ -65,8 +52,8 @@ public sealed class T1_F05_StyleCompilerTests
         {
             await D3D12ShaderPrewarmer.PrewarmAsync(spec, maxParallelism: 1, cancellationToken: Token);
 
-            Assert.True(Directory.Exists(fxcDir), $"Expected FXC cache directory '{fxcDir}' to be created.");
-            string[] coldFiles = Directory.GetFiles(fxcDir, "*.bin", SearchOption.AllDirectories)
+            Assert.True(Directory.Exists(cacheDir), $"Expected DXC cache directory '{cacheDir}' to be created.");
+            string[] coldFiles = Directory.GetFiles(cacheDir, "cache.bin", SearchOption.AllDirectories)
                 .OrderBy(static p => p, StringComparer.Ordinal)
                 .ToArray();
             Assert.NotEmpty(coldFiles);
@@ -76,13 +63,13 @@ public sealed class T1_F05_StyleCompilerTests
             {
                 byte[] data = File.ReadAllBytes(file);
                 Assert.True(data.Length > 16);
-                Assert.Equal("MMDFXC1\0"u8.ToArray(), data[..8]);
+                Assert.Equal("MDDXCC1\0"u8.ToArray(), data[..8]);
                 coldHashes[file] = SHA256.HashData(data);
             }
 
             await D3D12ShaderPrewarmer.PrewarmAsync(spec, maxParallelism: 1, cancellationToken: Token);
 
-            string[] warmFiles = Directory.GetFiles(fxcDir, "*.bin", SearchOption.AllDirectories)
+            string[] warmFiles = Directory.GetFiles(cacheDir, "cache.bin", SearchOption.AllDirectories)
                 .OrderBy(static p => p, StringComparer.Ordinal)
                 .ToArray();
             Assert.Equal(coldFiles, warmFiles);
@@ -108,13 +95,14 @@ public sealed class T1_F05_StyleHooksAndGlobalParamsTests
 
     private sealed class HookedStyleDefinition(
         string styleId,
-        StyleShaderHookMask hooks,
-        string? hlslSource,
-        StyleOutlineDefaults? outlineDefaults = null) : RenderingStyleDefinitionBase
+        string surfaceHlslSource,
+        string? outlineHlslSource = null,
+        StyleOutlineDefaults? outlineDefaults = null) : RenderingStyleDefinitionBase, IModernV2RenderingStyleDefinition
     {
         public override string StyleId => styleId;
         public override LocalizedText DisplayName => LocalizedText.From(styleId);
         public override StyleOutlineDefaults DefaultOutline => outlineDefaults ?? base.DefaultOutline;
+        public StyleShaderAbiVersion SupportedShaderAbi => StyleShaderAbiVersion.V2;
 
         public override IReadOnlyList<StyleParameterDescriptor> StyleParameters { get; } =
         [
@@ -123,58 +111,70 @@ public sealed class T1_F05_StyleHooksAndGlobalParamsTests
         ];
 
         public override IReadOnlyList<StyleShaderModule> GetShaderModules()
-            => hlslSource is null
-                ? []
-                : [new StyleShaderModule("main-hook", hlslSource, hooks)];
+            => [new StyleShaderModule("default", null, StyleShaderHookMask.None)];
 
         public override StyleDrawData? BuildMaterialDrawData(StyleDrawContext context)
+            => new("default");
+
+        public IReadOnlyList<StyleV2ShaderModule> GetV2ShaderModules()
+        {
+            var list = new List<StyleV2ShaderModule>
+            {
+                new StyleV2ShaderModule(
+                    ModuleId: "main-hook",
+                    HlslSource: surfaceHlslSource,
+                    EntryPoint: StyleV2ShaderAbi.DefaultSurfaceEntryPoint,
+                    Features: StyleV2SurfaceFeatures.CustomSurfaceEval)
+            };
+            if (!string.IsNullOrWhiteSpace(outlineHlslSource))
+            {
+                list.Add(new StyleV2ShaderModule(
+                    ModuleId: "outline",
+                    HlslSource: outlineHlslSource,
+                    EntryPoint: StyleV2ShaderAbi.DefaultOutlineColorEntryPoint,
+                    Features: StyleV2SurfaceFeatures.CustomOutlineColor));
+            }
+            return list;
+        }
+
+        public StyleV2DrawData? BuildV2MaterialDrawData(StyleDrawContext context, StyleV2SemanticRole semanticRole)
         {
             var cb = new StyleConstantBufferBuilder();
             double sat = context.StyleGlobalParameters?.NumberValues?.GetValueOrDefault("saturationScale", 1.0) ?? 1.0;
             float[] tint = context.StyleGlobalParameters?.VectorValues?.GetValueOrDefault("shadowTint") ?? [1f, 1f, 1f];
             cb.WriteFloat((float)sat);
             cb.WriteVector3(new Vector3(tint[0], tint[1], tint[2]));
-            return new StyleDrawData("main-hook", cb.ToArray());
+            return new StyleV2DrawData(
+                ShaderModuleId: "main-hook",
+                SurfaceContract: new StyleV2MaterialSurfaceContract(semanticRole),
+                ConstantBufferData: cb.ToArray());
         }
     }
 
     [Fact, Trait("Category", "Gpu")]
-    public async Task T1_F05_01_OptInVertexShaderHookShiftsRenderedSilhouetteAlongPlusX()
+    public async Task T1_F05_01_OptInV2SurfaceHookModulatesRenderedSurfaceDeterministically()
     {
         const int width = 128, height = 96;
         var scene = D3D12GpuHarness.CreateSphereScene();
 
         var baselineStyle = new HookedStyleDefinition(
-            "e2e.vs.baseline",
-            StyleShaderHookMask.HasStyleShaderCode | StyleShaderHookMask.AllowStylizedShadingWrapper | StyleShaderHookMask.FinalEntryPost,
+            "e2e.v2.baseline",
             """
-            #ifdef MDA_STYLE_TARGET_PS
-            float4 MdaStyleFinalEntryPost(SurfaceOutput v, uint primId, bool isFront, float4 color)
+            MdaV2SurfaceOutput MdaV2EvaluateSurface(MdaV2SurfaceInput input, DrawConstantsData drawData)
             {
-                return color;
+                return EvaluateBuiltInModernV2Surface(input);
             }
-            #endif
             """);
 
         var shiftedStyle = new HookedStyleDefinition(
-            "e2e.vs.shift-x",
-            StyleShaderHookMask.HasStyleShaderCode
-                | StyleShaderHookMask.AllowStylizedShadingWrapper
-                | StyleShaderHookMask.VertexDeform
-                | StyleShaderHookMask.FinalEntryPost,
+            "e2e.v2.tint",
             """
-            #ifdef MDA_STYLE_TARGET_VS
-            void MdaStyleVertexDeform(inout Input v)
+            MdaV2SurfaceOutput MdaV2EvaluateSurface(MdaV2SurfaceInput input, DrawConstantsData drawData)
             {
-                v.Position += float3(0.65, 0.0, 0.0);
+                MdaV2SurfaceOutput o = EvaluateBuiltInModernV2Surface(input);
+                o.ColorLinear *= float3(0.25, 1.35, 0.25);
+                return o;
             }
-            #endif
-            #ifdef MDA_STYLE_TARGET_PS
-            float4 MdaStyleFinalEntryPost(SurfaceOutput v, uint primId, bool isFront, float4 color)
-            {
-                return color;
-            }
-            #endif
             """);
 
         byte[] baselinePixels = await RenderWithSingleStyleAsync(width, height, scene, baselineStyle);
@@ -194,47 +194,28 @@ public sealed class T1_F05_StyleHooksAndGlobalParamsTests
             outlineColor: new Vector4(0f, 0f, 0f, 1f),
             outlineWidthScale: 2f);
 
+        const string passthroughSurface = """
+            MdaV2SurfaceOutput MdaV2EvaluateSurface(MdaV2SurfaceInput input, DrawConstantsData drawData)
+            {
+                return EvaluateBuiltInModernV2Surface(input);
+            }
+            """;
+
         var baselineOutline = new HookedStyleDefinition(
             "e2e.outline.baseline",
-            StyleShaderHookMask.HasStyleShaderCode | StyleShaderHookMask.AllowStylizedShadingWrapper | StyleShaderHookMask.FinalEntryPost,
-            """
-            #ifdef MDA_STYLE_TARGET_PS
-            float4 MdaStyleFinalEntryPost(SurfaceOutput v, uint primId, bool isFront, float4 color)
-            {
-                return color;
-            }
-            #endif
-            """,
-            new StyleOutlineDefaults(Width: 0.2f, Color: new Vector4(0f, 0f, 0f, 1f), Enabled: true));
+            passthroughSurface,
+            outlineDefaults: new StyleOutlineDefaults(Width: 0.2f, Color: new Vector4(0f, 0f, 0f, 1f), Enabled: true));
 
         var overriddenOutline = new HookedStyleDefinition(
             "e2e.outline.hooked",
-            StyleShaderHookMask.HasStyleShaderCode
-                | StyleShaderHookMask.AllowStylizedShadingWrapper
-                | StyleShaderHookMask.FinalEntryPost
-                | StyleShaderHookMask.OutlineVertex
-                | StyleShaderHookMask.OutlineColor,
-            """
-            #ifdef MDA_STYLE_TARGET_OUTLINE_VS
-            void MdaStyleOutlineVertex(MdaOutlineVertexInput ov, inout float3 position)
-            {
-                position += ov.Normal * 0.25;
-            }
-            #endif
-            #ifdef MDA_STYLE_TARGET_OUTLINE_PS
-            float4 MdaStyleOutlineColor(SurfaceOutput v, float4 outlineColor)
-            {
-                return float4(0.1, 0.95, 0.2, 1.0);
-            }
-            #endif
-            #ifdef MDA_STYLE_TARGET_PS
-            float4 MdaStyleFinalEntryPost(SurfaceOutput v, uint primId, bool isFront, float4 color)
-            {
-                return color;
-            }
-            #endif
-            """,
-            new StyleOutlineDefaults(Width: 0.2f, Color: new Vector4(0f, 0f, 0f, 1f), Enabled: true));
+            passthroughSurface,
+            outlineHlslSource: """
+                float3 MdaV2EvaluateOutlineColor(MdaV2OutlineInput input, DrawConstantsData drawData)
+                {
+                    return float3(0.02, 0.95, 0.05);
+                }
+                """,
+            outlineDefaults: new StyleOutlineDefaults(Width: 0.2f, Color: new Vector4(0f, 0f, 0f, 1f), Enabled: true));
 
         byte[] basePixels = await RenderWithSingleStyleAsync(width, height, scene, baselineOutline);
         byte[] hookedPixels = await RenderWithSingleStyleAsync(width, height, scene, overriddenOutline);
@@ -262,19 +243,14 @@ public sealed class T1_F05_StyleHooksAndGlobalParamsTests
 
         var style = new HookedStyleDefinition(
             "e2e.global-params",
-            StyleShaderHookMask.HasStyleShaderCode | StyleShaderHookMask.FinalEntryPost,
             """
-            cbuffer StyleParams : register(b0, space2)
+            MdaV2SurfaceOutput MdaV2EvaluateSurface(MdaV2SurfaceInput input, DrawConstantsData drawData)
             {
-                float SaturationScale;
-                float3 ShadowTint;
-            };
-            #ifdef MDA_STYLE_TARGET_PS
-            float4 MdaStyleFinalEntryPost(SurfaceOutput v, uint primId, bool isFront, float4 color)
-            {
-                return float4(saturate(color.rgb * ShadowTint * SaturationScale), color.a);
+                MdaV2SurfaceOutput o = EvaluateBuiltInModernV2Surface(input);
+                float4 p = MdaV2LoadPluginFloat4(drawData, 0u);
+                o.ColorLinear *= max(p.yzw * p.x, 0.0);
+                return o;
             }
-            #endif
             """);
 
         var presetA = new StyleMaterialBindingData(
@@ -299,33 +275,25 @@ public sealed class T1_F05_StyleHooksAndGlobalParamsTests
     }
 
     [Fact, Trait("Category", "Gpu")]
-    public async Task T1_F05_05_StyleWithoutVertexOrOutlineHooksMatchesPixelBaselineWithZeroExtraPermutations()
+    public async Task T1_F05_05_StyleWithoutOutlineHooksMatchesSurfaceBaselineWithZeroOutlineModules()
     {
         const int width = 128, height = 96;
         var scene = D3D12GpuHarness.CreateSphereScene();
 
         var pixelOnly = new HookedStyleDefinition(
             "e2e.pixel-only",
-            StyleShaderHookMask.HasStyleShaderCode | StyleShaderHookMask.AllowStylizedShadingWrapper | StyleShaderHookMask.FinalEntryPost,
             """
-            #ifdef MDA_STYLE_TARGET_PS
-            float4 MdaStyleFinalEntryPost(SurfaceOutput v, uint primId, bool isFront, float4 color)
+            MdaV2SurfaceOutput MdaV2EvaluateSurface(MdaV2SurfaceInput input, DrawConstantsData drawData)
             {
-                return color;
+                return EvaluateBuiltInModernV2Surface(input);
             }
-            #endif
             """);
 
         var catalog = new D3D12ViewStyleCatalog([pixelOnly]);
-        var reg = catalog.FindRegistration("e2e.pixel-only");
-        Assert.NotNull(reg);
-        Assert.NotNull(reg!.ShaderModules);
-        Assert.All(reg.ShaderModules!.Values, m =>
-        {
-            Assert.False(m.Hooks.HasFlag(D3D12StyleShaderHookMask.VertexDeform));
-            Assert.False(m.Hooks.HasFlag(D3D12StyleShaderHookMask.OutlineVertex));
-            Assert.False(m.Hooks.HasFlag(D3D12StyleShaderHookMask.OutlineColor));
-        });
+        var modules = catalog.FindV2ShaderModules("e2e.pixel-only");
+        Assert.NotNull(modules);
+        Assert.Single(modules!);
+        Assert.DoesNotContain(modules.Values, static m => m.EntryPoint == StyleV2ShaderAbi.DefaultOutlineColorEntryPoint);
 
         byte[] pixels1 = await RenderWithSingleStyleAsync(width, height, scene, pixelOnly);
         byte[] pixels2 = await RenderWithSingleStyleAsync(width, height, scene, pixelOnly);

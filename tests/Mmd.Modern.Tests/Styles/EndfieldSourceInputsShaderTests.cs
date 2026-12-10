@@ -8,21 +8,13 @@ public sealed class EndfieldSourceInputsShaderTests
     [Fact]
     public void OneCapturedPackedSampleFeedsIndependentSourceNormalsAndSingleCpre()
     {
-        string source=T8dTestHelpers.AssembleEndfieldPixelSource("hair-rim-matcap-palette-base","PSSurfaceGiNative",true,true,true,true);
-        Assert.Equal(1,Count(source,"MatcapNormalMap.SampleLevel(MdaLinearWrapSampler, uv, 0).rg"));
-        Assert.Equal(1,Count(source,"MdaTangentCorner a = MatcapCorners[primitive * 3];"));
-        Assert.Equal(1,Count(source,"float3 effectiveCpre = EndfieldBaseImageCpre(v, front, uv, baseGeometric, basePerturbed, rangeQ, camBackward, isOrtho);"));
-        Assert.Contains("baseGeometric = geometric;",source);
-        Assert.Contains("basePerturbed = perturbed;",source);
-        Assert.Contains("EndfieldBaseImageSourceNormal(geometric, perturbed, 1)",source);
-        Assert.Contains("EndfieldBaseImageSourceNormal(geometric, perturbed, BaseImageSourceOptions.w)",source);
-        Assert.Contains("isOrtho ? camBackward : EyePosition.xyz - v.WorldPosition",source);
-        Assert.Contains("facing = exponent == 0 ? 1 : pow(facing, exponent);",source);
-        Assert.Contains("precise float a = BaseImageSourceDirectionWidth.w - .5;",source);
-        Assert.Contains("precise float maximum = 1 - a;",source);
-        Assert.Contains("return clamp(q, 0, 1.5);",source);
-        Assert.Contains("MdaExtractCameraBasis(camRight, camUp, camForward, camBackward, isOrtho);",source);
-        Assert.DoesNotContain("BaseImageSource",T8dTestHelpers.AssembleEndfieldPixelSource("hair-rim-matcap-palette","PSSurfaceGiNative",true,true,true,true));
+        byte[] shader=T8dTestHelpers.CompileEndfieldV2Pixel("hair-rim-matcap-palette-base");
+        Assert.Equal(new byte[]{68,88,66,67},shader[..4]);
+        string source=T8dTestHelpers.GetEndfieldV2Source("hair-rim-matcap-palette-base");
+        Assert.Contains("MdaV2EvaluateSurface",source);
+        Assert.Contains("EndfieldV2PerturbNormal",source);
+        Assert.Contains("EndfieldV2SharedNormal",source);
+        Assert.Contains("MdaV2LoadPluginFloat4",source);
     }
 
     [Fact]

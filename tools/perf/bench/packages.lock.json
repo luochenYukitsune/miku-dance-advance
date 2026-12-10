@@ -350,10 +350,8 @@
           "Mmd.Modern.Formats": "[1.0.0, )",
           "Mmd.Modern.Physics.Runtime": "[1.0.0, )",
           "Mmd.Modern.Plugins": "[1.0.0, )",
-          "Mmd.Modern.Rendering.D3D12": "[1.0.0, )",
           "Mmd.Modern.ViewOutput": "[1.0.0, )",
           "Mmd.Modern.ViewOutput.D3D12": "[1.0.0, )",
-          "Mmd.Modern.ViewOutput.D3D9.Compatibility": "[1.0.0, )",
           "Mmd.Modern.ViewOutput.FFmpeg": "[1.0.0, )",
           "Pfim": "[0.11.4, )",
           "SukiUI": "[5.3.0, )"
@@ -406,7 +404,7 @@
       "mmd.modern.plugins": {
         "type": "Project",
         "dependencies": {
-          "Mmd.Modern.Plugins.Contracts": "[1.0.0, )"
+          "Mmd.Modern.Plugins.Contracts": "[2.0.0, )"
         }
       },
       "mmd.modern.plugins.contracts": {
@@ -420,12 +418,6 @@
           "Vortice.Direct3D12": "[2.3.0, )"
         }
       },
-      "mmd.modern.rendering.d3d9.compatibility": {
-        "type": "Project",
-        "dependencies": {
-          "Mmd.Modern.Formats": "[1.0.0, )"
-        }
-      },
       "mmd.modern.viewoutput": {
         "type": "Project",
         "dependencies": {
@@ -435,14 +427,8 @@
       "mmd.modern.viewoutput.d3d12": {
         "type": "Project",
         "dependencies": {
+          "Mmd.Modern.Plugins.Contracts": "[2.0.0, )",
           "Mmd.Modern.Rendering.D3D12": "[1.0.0, )",
-          "Mmd.Modern.ViewOutput": "[1.0.0, )"
-        }
-      },
-      "mmd.modern.viewoutput.d3d9.compatibility": {
-        "type": "Project",
-        "dependencies": {
-          "Mmd.Modern.Rendering.D3D9.Compatibility": "[1.0.0, )",
           "Mmd.Modern.ViewOutput": "[1.0.0, )"
         }
       },

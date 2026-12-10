@@ -2,9 +2,8 @@ using Mmd.Modern.Application;
 using Mmd.Modern.Core;
 using Mmd.Modern.Formats;
 using Mmd.Modern.Plugins.Contracts;
-using Mmd.Modern.Rendering.D3D12;
+using Mmd.Modern.ViewOutput;
 using Mmd.Modern.ViewOutput.D3D12;
-using Mmd.Modern.ViewOutput.D3D9.Compatibility;
 
 namespace Mmd.Modern.App;
 
@@ -40,7 +39,6 @@ public sealed partial class EditorProjectWorkspace
         var beforeMetadata = ProjectMetadata;
         var initialMappings = SnapshotMappings();
         var styleCatalog = StyleCatalog;
-        var presetCatalog = PresetCatalog;
         var maxBytes = Preferences.PmxMaxBytes;
         var packageLimits = PackageLimits;
         var authoredMotions = session.CaptureAuthoredContent().Motions.ToDictionary(m => m.ObjectId, m => m.Model);
@@ -188,8 +186,7 @@ public sealed partial class EditorProjectWorkspace
                             obj.Name,
                             targetStyleIds[obj.Id],
                             ordinalMap,
-                            styleCatalog,
-                            presetCatalog);
+                            styleCatalog);
                     }
                 }
 
@@ -203,7 +200,7 @@ public sealed partial class EditorProjectWorkspace
             }
 
             SceneProjectAccessory[]? nextAccessories = null;
-            D3D9ClassicAccessoryAssetsState? nextAccessoryAssets = null;
+            IClassicCompatAccessoryAssets? nextAccessoryAssets = null;
             HashSet<Guid>? reloadedIds = null;
             if (includeAccessories
                 && classicEngine is not null
@@ -263,8 +260,7 @@ public sealed partial class EditorProjectWorkspace
                             reloadedList.Add(new SceneProjectAccessory(current.ObjectId, prepared));
                         }
 
-                        nextAccessoryAssets = D3D9ClassicAccessoryAssets.CaptureIncremental(
-                            classicState.AccessoryAssets,
+                        nextAccessoryAssets = classicState.AccessoryAssets.CaptureIncremental(
                             reloadedList,
                             (bytes, authoredToken) => EditorTextureLoader.Decode(bytes, authoredToken, token),
                             packageLimits,
@@ -643,8 +639,7 @@ public sealed partial class EditorProjectWorkspace
         string modelName,
         string styleStableId,
         IReadOnlyDictionary<int, int> textureOrdinalMap,
-        D3D12ViewStyleCatalog styleCatalog,
-        D3D12StylePresetCatalog presetCatalog)
+        D3D12ViewStyleCatalog styleCatalog)
     {
         var newLayout = D3D12MaterialBindingLayout.Capture(reloadedSource);
         var refreshedRows = new List<D3D12MaterialBindingProfileRow>(existingProfile.Materials.Count);
@@ -717,11 +712,10 @@ public sealed partial class EditorProjectWorkspace
             existingProfile.PipelineId,
             existingProfile.GuessMaterialRoles);
 
-        var effectivePresets = D3D12ViewRenderingStyles.MergePresetCatalog(presetCatalog, styleCatalog);
-        var resolvedPreset = effectivePresets.Find(styleStableId);
+        var resolvedPreset = styleCatalog.FindPreset(styleStableId);
         string pipelineId = resolvedPreset.IsAvailable && resolvedPreset.Definition is not null
             ? resolvedPreset.Definition.PipelineId
-            : D3D12SurfaceStyleMap.DefaultStyleId;
+            : ViewStyleConstants.DefaultStyleId;
 
         _ = D3D12MaterialBindingProfileResolver.Resolve(
             refreshedProfile,

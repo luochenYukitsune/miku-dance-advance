@@ -2,6 +2,7 @@ using System.Collections;
 using System.Reflection;
 using System.Runtime.ExceptionServices;
 using System.Text;
+using Mmd.Modern.Formats;
 using Xunit;
 
 namespace Mmd.Modern.Rendering.D3D9.Compatibility.Tests;
@@ -179,7 +180,7 @@ public sealed class EmmImportPlanTests
     private static object Document(string objects, string? effects = null)
     {
         var text = $"[Info]\nVersion = 3\n[Object]\n{objects}\n" + (effects ?? "[Effect]\nDefault = none\n");
-        var reader = typeof(ExperimentalD3D9SurfaceSession).Assembly.GetType("Mmd.Modern.Rendering.D3D9.Compatibility.EmmReader", throwOnError: true)!;
+        var reader = typeof(EmmReader).Assembly.GetType("Mmd.Modern.Formats.EmmReader", throwOnError: true)!;
         var method = reader.GetMethods(BindingFlags.Public | BindingFlags.Static)
             .Single(m => m.Name == "Read" && m.GetParameters()[0].ParameterType == typeof(Stream));
         using var stream = new MemoryStream(Encoding.ASCII.GetBytes(text));
@@ -220,7 +221,7 @@ public sealed class EmmImportPlanTests
         Assert.Equal(reason, Property(match, "Reason").ToString());
     }
 
-    private static Type CompatibilityType(string name) => typeof(ExperimentalD3D9SurfaceSession).Assembly.GetType($"Mmd.Modern.Rendering.D3D9.Compatibility.{name}", true)!;
+    private static Type CompatibilityType(string name) => typeof(EmmReader).Assembly.GetType($"Mmd.Modern.Formats.{name}", true)!;
     private static object Property(object value, string name) => value.GetType().GetProperty(name)!.GetValue(value)!;
     private static object[] Items(object value, string name) => ((IEnumerable)Property(value, name)).Cast<object>().ToArray();
     private static object? Invoke(MethodInfo method, object? target, object?[] args)

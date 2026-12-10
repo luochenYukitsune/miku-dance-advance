@@ -250,7 +250,10 @@ internal sealed class D3D12ViewRenderingStylesCache
             var resultScene = bs.ResolveSceneMaterials(cfg, scene, pf.SurfaceStyles, validateGeometry);
             pf.LastValidatedSnapshot = snapshot;
 
-            var cachedResult = new D3D12ViewRenderingStylesResult(resultScene, pf.SurfaceStyles, bs.StaticDiagnostics, pf.ModernV2PluginStyles);
+            var effectiveV2Styles = pf.ModernV2PluginStyles is not null
+                ? D3D12V2StylePluginAdapter.WithSceneToonResponses(pf.ModernV2PluginStyles, resultScene, pf.SurfaceStyles)
+                : null;
+            var cachedResult = new D3D12ViewRenderingStylesResult(resultScene, pf.SurfaceStyles, bs.StaticDiagnostics, effectiveV2Styles);
             lastExactScene = scene;
             lastExactResult = cachedResult;
             return cachedResult;
@@ -311,9 +314,10 @@ internal sealed class D3D12ViewRenderingStylesCache
         }
 
         var surfaceStyles = table.ToSurfaceStyleMap(cfg.EffectiveCatalog);
+        var resultScene = bs.ApplyTransformations(cfg, scene);
+        D3D12V2StylePluginAdapter.ApplyEffectiveToonResponses(v2Slots, resultScene, surfaceStyles);
         var v2Provider = D3D12V2StylePluginAdapter.CreateProvider(scene.Materials.Count, v2Slots);
 
-        var resultScene = bs.ApplyTransformations(cfg, scene);
         surfaceStyles.Validate(resultScene);
 
         pluginFrame = PluginFrameCache.Capture(

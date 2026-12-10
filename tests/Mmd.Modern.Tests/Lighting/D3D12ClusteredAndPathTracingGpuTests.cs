@@ -11,7 +11,7 @@ namespace Mmd.Modern.Tests;
 public sealed class D3D12ClusteredAndPathTracingGpuTests
 {
     [Fact]
-    public void ClusteredForwardMatchesForwardPixelOutputAcrossAllNativeLightTypes()
+    public void ModernV2MatchesNativeLightResponsesAcrossAllLightTypes()
     {
         using var session = new D3D12FrameSession();
         var baseFrame = CreateLitBoxScene();
@@ -29,64 +29,58 @@ public sealed class D3D12ClusteredAndPathTracingGpuTests
                 Quaternion.Identity, new Vector3(1f, 0f, 0f), 5f, 3f, CastShadows: false),
         };
 
-        var forwardFrame = new OriginalFrameScene(baseFrame.Surface,
-            options: baseFrame.Options! with { PipelineMode = RenderPipelineMode.Forward, Antialiasing = FrameAntialiasing.Smaa1X },
+        var unlitFrame = new OriginalFrameScene(baseFrame.Surface,
+            options: baseFrame.Options! with { PipelineMode = RenderPipelineMode.ModernV2, Antialiasing = FrameAntialiasing.Smaa1X },
+            materials: baseFrame.Materials);
+        var litFrame = new OriginalFrameScene(baseFrame.Surface,
+            options: baseFrame.Options! with { PipelineMode = RenderPipelineMode.ModernV2, Antialiasing = FrameAntialiasing.Smaa1X },
             materials: baseFrame.Materials, lighting: new SceneLightingSnapshot(lights));
-        var clusteredFrame = new OriginalFrameScene(baseFrame.Surface,
-            options: baseFrame.Options! with { PipelineMode = RenderPipelineMode.ClusteredForward, Antialiasing = FrameAntialiasing.Smaa1X },
-            materials: baseFrame.Materials, lighting: new SceneLightingSnapshot(lights));
 
-        var forwardImg = session.Capture(forwardFrame, 128, 96);
-        Assert.Null(session.ClusteredLightStatistics);
+        var unlitImg = session.Capture(unlitFrame, 128, 96);
+        Assert.Null(session.NativeLightStatistics);
+        Assert.True(session.ModernV2Statistics?.Active);
 
-        var clusteredImg = session.Capture(clusteredFrame, 128, 96);
-        var stats = session.ClusteredLightStatistics;
-        Assert.NotNull(stats);
-        Assert.True(stats!.Active);
-        Assert.Equal(16, stats.GridX);
-        Assert.Equal(9, stats.GridY);
-        Assert.Equal(24, stats.GridZ);
-        Assert.Equal(5, stats.ActiveLightCount);
-        Assert.Equal(2, stats.DispatchCount);
-
-        int maxChannelDiff = 0;
-        for (int i = 0; i < forwardImg.Rgba.Length; i++)
-            maxChannelDiff = Math.Max(maxChannelDiff, Math.Abs(forwardImg.Rgba[i] - clusteredImg.Rgba[i]));
-        Assert.InRange(maxChannelDiff, 0, 1);
+        var litImg = session.Capture(litFrame, 128, 96);
+        Assert.True(session.ModernV2Statistics?.Active);
+        var nativeStats = session.NativeLightStatistics;
+        Assert.NotNull(nativeStats);
+        Assert.Equal(5, nativeStats!.EnabledLights);
+        Assert.True(nativeStats.ShadowFaces > 0);
+        Assert.NotEqual(unlitImg.Rgba, litImg.Rgba);
+        Assert.Empty(session.LastDebugMessages);
     }
 
     [Fact]
-    public void ClusteredForwardSupportsOrthographicAndSpatialSupersampling()
+    public void ModernV2SupportsOrthographicAndSpatialSupersampling()
     {
         using var session = new D3D12FrameSession();
         var baseFrame = CreateLitBoxScene(orthographic: true);
         var light = new NativeSceneLight(Guid.NewGuid(), "pt", SceneLightKind.Point, new Vector3(0, 0, -2.5f),
             Quaternion.Identity, new Vector3(1f, 0.7f, 0.3f), 2f, 10f, CastShadows: false);
 
-        var forward = new OriginalFrameScene(baseFrame.Surface,
-            options: baseFrame.Options! with { PipelineMode = RenderPipelineMode.Forward, SpatialSamples = 2 },
-            materials: baseFrame.Materials, lighting: new SceneLightingSnapshot([light]));
-        var clustered = new OriginalFrameScene(baseFrame.Surface,
-            options: baseFrame.Options! with { PipelineMode = RenderPipelineMode.ClusteredForward, SpatialSamples = 2 },
+        var unlit = new OriginalFrameScene(baseFrame.Surface,
+            options: baseFrame.Options! with { PipelineMode = RenderPipelineMode.ModernV2, SpatialSamples = 2 },
+            materials: baseFrame.Materials);
+        var lit = new OriginalFrameScene(baseFrame.Surface,
+            options: baseFrame.Options! with { PipelineMode = RenderPipelineMode.ModernV2, SpatialSamples = 2 },
             materials: baseFrame.Materials, lighting: new SceneLightingSnapshot([light]));
 
-        var fwdImg = session.Capture(forward, 96, 72);
-        var cluImg = session.Capture(clustered, 96, 72);
-        Assert.True(session.ClusteredLightStatistics?.Active);
-        Assert.Equal(4, session.ClusteredLightStatistics!.DispatchCount);
-        int maxDiff = 0;
-        for (int i = 0; i < fwdImg.Rgba.Length; i++)
-            maxDiff = Math.Max(maxDiff, Math.Abs(fwdImg.Rgba[i] - cluImg.Rgba[i]));
-        Assert.InRange(maxDiff, 0, 1);
+        var unlitImg = session.Capture(unlit, 96, 72);
+        var litImg = session.Capture(lit, 96, 72);
+        Assert.True(session.ModernV2Statistics?.Active);
+        Assert.NotNull(session.NativeLightStatistics);
+        Assert.Equal(1, session.NativeLightStatistics!.EnabledLights);
+        Assert.NotEqual(unlitImg.Rgba, litImg.Rgba);
+        Assert.Empty(session.LastDebugMessages);
 
-        // Legacy Options == null Forward frame must clear previous ClusteredForward statistics.
-        var legacyNullOptionsFrame = new OriginalFrameScene(baseFrame.Surface);
-        _ = session.Capture(legacyNullOptionsFrame, 96, 72);
-        Assert.Null(session.ClusteredLightStatistics);
+        // Unlit frame must clear previous NativeLightStatistics.
+        var noLightsFrame = new OriginalFrameScene(baseFrame.Surface);
+        _ = session.Capture(noLightsFrame, 96, 72);
+        Assert.Null(session.NativeLightStatistics);
     }
 
     [Fact]
-    public void ClusteredForwardSupportsMsaaPcfSoftSsaoAndRenderScaleTogether()
+    public void ModernV2SupportsMsaaPcfSoftSsaoAndRenderScaleTogether()
     {
         using var session = new D3D12FrameSession();
         var baseFrame = CreateLitBoxScene(withOccluder: true);
@@ -102,7 +96,7 @@ public sealed class D3D12ClusteredAndPathTracingGpuTests
             baseFrame.Surface,
             options: baseFrame.Options! with
             {
-                PipelineMode = RenderPipelineMode.ClusteredForward,
+                PipelineMode = RenderPipelineMode.ModernV2,
                 Antialiasing = FrameAntialiasing.Msaa4X,
                 SelfShadow = selfShadow,
                 RenderScale = 0.75f,
@@ -117,8 +111,9 @@ public sealed class D3D12ClusteredAndPathTracingGpuTests
         var img = session.Capture(combinedFrame, 128, 96);
         Assert.Equal(128, img.Width);
         Assert.Equal(96, img.Height);
-        Assert.True(session.ClusteredLightStatistics?.Active);
-        Assert.Equal(2, session.ClusteredLightStatistics!.DispatchCount);
+        Assert.True(session.ModernV2Statistics?.Active);
+        Assert.True(session.ModernV2Statistics!.SemanticSsaoActive);
+        Assert.Empty(session.LastDebugMessages);
         int center = (48 * 128 + 64) * 4;
         Assert.True(img.Rgba[center] + img.Rgba[center + 1] + img.Rgba[center + 2] > 20);
     }
@@ -283,7 +278,7 @@ public sealed class D3D12ClusteredAndPathTracingGpuTests
     }
 
     [Fact]
-    public async Task ViewRendererExecutesClusteredForwardThroughViewQualityOptions()
+    public async Task ViewRendererExecutesModernV2ThroughViewQualityOptions()
     {
         var baseScene = CreateLitBoxScene(withOccluder: true);
         var ct = TestContext.Current.CancellationToken;
@@ -291,14 +286,14 @@ public sealed class D3D12ClusteredAndPathTracingGpuTests
             new Mmd.Modern.Application.OfflineFrameSample(0, new(0, 30), new(0, 1), new(0, 1)),
             64, 48, baseScene, null, null, null);
 
-        var clusteredReq = new ViewRenderRequest(64, 48, new ViewQualityOptions(
+        var v2Req = new ViewRenderRequest(64, 48, new ViewQualityOptions(
             Antialiasing: FrameAntialiasing.Smaa1X,
-            PipelineMode: RenderPipelineMode.ClusteredForward));
-        await using var renderer = new D3D12ViewRenderer(clusteredReq);
+            PipelineMode: RenderPipelineMode.ModernV2));
+        await using var renderer = new D3D12ViewRenderer(v2Req);
         using var lease = await renderer.CaptureAsync(offline, ct);
         Assert.Equal(64, lease.Width);
         Assert.Equal(48, lease.Height);
-        Assert.True(renderer.ClusteredLightStatistics?.Active);
+        Assert.True(renderer.ModernV2Statistics?.Active);
     }
 
     [Fact]
@@ -761,8 +756,11 @@ public sealed class D3D12ClusteredAndPathTracingGpuTests
         var addMorphedStyle = new OriginalStyleScene(snapshot, [addMorphedBinding], OriginalStyleProfile.SelectedReference);
         var addIdentityStyle = new OriginalStyleScene(snapshot, [addIdentityBinding], OriginalStyleProfile.SelectedReference);
 
-        var addMorphedFwd = session.Capture(new OriginalFrameScene(addMorphedStyle,
-            options: new OriginalFrameOptions(OriginalAlphaBlendMode.Normal, true, false, BackgroundColor: new Vector4(0, 0, 0, 1)),
+        var addNoneBinding = addMorphedBinding with { SphereMode = OriginalSphereMode.None, SphereTexture = -1, TextureFactors = OriginalMaterialTextureFactors.Identity };
+        var addNoneStyle = new OriginalStyleScene(snapshot, [addNoneBinding], OriginalStyleProfile.SelectedReference);
+        var addNonePt = session.Capture(new OriginalFrameScene(addNoneStyle,
+            options: new OriginalFrameOptions(OriginalAlphaBlendMode.Normal, true, false, BackgroundColor: new Vector4(0, 0, 0, 1),
+                PipelineMode: RenderPipelineMode.PathTracing, PathTracing: ptOptions),
             materials: flags), 64, 48);
         var addMorphedPt = session.Capture(new OriginalFrameScene(addMorphedStyle,
             options: new OriginalFrameOptions(OriginalAlphaBlendMode.Normal, true, false, BackgroundColor: new Vector4(0, 0, 0, 1),
@@ -774,7 +772,7 @@ public sealed class D3D12ClusteredAndPathTracingGpuTests
             materials: flags), 64, 48);
 
         for (int c = 0; c < 3; c++)
-            Assert.InRange(Math.Abs(addMorphedPt.Rgba[center + c] - addMorphedFwd.Rgba[center + c]), 0, 2);
+            Assert.InRange(Math.Abs(addMorphedPt.Rgba[center + c] - addNonePt.Rgba[center + c]), 0, 1);
         Assert.True(addIdentityPt.Rgba[center] > addMorphedPt.Rgba[center] + 30,
             $"Unmorphed white additive sphere ({addIdentityPt.Rgba[center]}) should exceed zero-morphed sphere ({addMorphedPt.Rgba[center]}).");
     }

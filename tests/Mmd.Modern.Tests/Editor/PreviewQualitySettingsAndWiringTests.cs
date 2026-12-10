@@ -188,7 +188,7 @@ public sealed class EditorPreviewSettingsUiRedesignTests : IAsyncDisposable
         {
             ViewQualityOptions? exportedQuality = ViewQualityPresets.Create(BuiltInPreviewPresetKind.Performance);
             var caps = new EditorPreviewCapabilities(
-                Gi: new(false, true, 65, 11, true, true, true, true, false, null), // Software GI only, no DXR
+                Gi: new(true, 65, true, true, false), // Software GI only, no DXR
                 SpatialUpscalingAvailable: true);
 
             var vm = new EditorPreviewSettingsViewModel(
@@ -389,7 +389,7 @@ public sealed class EditorPreviewSettingsUiRedesignTests : IAsyncDisposable
                 XeSsQuality = ViewXeSsQuality.UltraQualityPlus
             });
         var capsWithOnlyQualityXeSs = new EditorPreviewCapabilities(
-            XeSsQueries: [new D3D12XeSsDeviceQuery("Mock", D3D12XeSsQuality.Quality) { Initialized = true }]);
+            XeSs: new ViewTemporalUpscalerProbeResult(true, [(int)ViewXeSsQuality.Quality]));
         var temporalVm = new EditorPreviewSettingsViewModel(
             new ViewQualityOptions(),
             capsWithOnlyQualityXeSs,
@@ -432,7 +432,7 @@ public sealed class EditorPreviewSettingsUiRedesignTests : IAsyncDisposable
     public async Task InactiveCategoryAndCollapsedExpanderInvalidNumericIsRejectedAndRevealed() => await session.Dispatch(() =>
     {
         var capabilities = new EditorPreviewCapabilities(
-            Gi: new D3D12RayGiCapabilities(false, true, 66, 0, false, false, true, true, false, null));
+            Gi: new ViewRayGiCapabilitiesSnapshot(true, 66, false, true, false));
         var initial = new ViewQualityOptions(
             Gi: new RayGiOptions(LightingMode.SoftwareRayTracing));
         bool copyCalled = false;
@@ -502,8 +502,8 @@ public sealed class EditorPreviewSettingsUiRedesignTests : IAsyncDisposable
         var vm = new EditorPreviewSettingsViewModel(
             constructorSource,
             new EditorPreviewCapabilities(
-                Gi: new D3D12RayGiCapabilities(false, true, 66, 0, false, false, true, true, false, null),
-                XeSsQueries: [new D3D12XeSsDeviceQuery("Mock", D3D12XeSsQuality.Quality) { Initialized = true }]),
+                Gi: new ViewRayGiCapabilitiesSnapshot(true, 66, false, true, false),
+                XeSs: new ViewTemporalUpscalerProbeResult(true, [(int)ViewXeSsQuality.Quality])),
             persistCustomPresets: false,
             getExportQuality: () => exportOptions);
 
@@ -676,7 +676,7 @@ public sealed class EditorPreviewSettingsUiRedesignTests : IAsyncDisposable
         Assert.True(vm.NeedsCapabilitiesForApply);
 
         var softwareOnly = new EditorPreviewCapabilities(
-            Gi: new D3D12RayGiCapabilities(false, true, 66, 0, false, false, true, true, false, null));
+            Gi: new ViewRayGiCapabilitiesSnapshot(true, 66, false, true, false));
         vm.ApplyCapabilities(softwareOnly);
         Assert.False(vm.NeedsCapabilitiesForApply);
         Assert.True(vm.TryCreate(out var resolved));
@@ -748,15 +748,18 @@ public sealed class D3D12RenderScaleGpuTests
         var options = D3D12OriginalFrameTests.Options() with
         {
             RenderScale = 0.75f,
-            AlphaOutput = FrameAlphaOutput.Straight
+            AlphaOutput = FrameAlphaOutput.Straight,
+            BackgroundColor = Vector4.Zero
         };
         var scene = new OriginalFrameScene(box.Surface, box.Outline, box.OutlineOptions, options, box.Materials);
         using var session = new D3D12FrameSession();
         var captured = session.Capture(scene, 128, 72);
         Assert.Equal(128, captured.Width);
         Assert.Equal(72, captured.Height);
-        var straightAlphaTarget = Assert.Single(session.LastTargets, target => target.Name == "$straight-alpha");
-        Assert.Equal(128, straightAlphaTarget.Width);
-        Assert.Equal(72, straightAlphaTarget.Height);
+        var outputTarget = Assert.Single(session.LastTargets, target => target.Name == "$output");
+        Assert.Equal(128, outputTarget.Width);
+        Assert.Equal(72, outputTarget.Height);
+        Assert.Equal((byte)0, captured.Rgba[3]);
+        Assert.Contains(Enumerable.Range(0, 128 * 72), i => captured.Rgba[i * 4 + 3] == 255);
     }
 }

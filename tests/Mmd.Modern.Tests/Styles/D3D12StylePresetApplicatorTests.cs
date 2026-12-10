@@ -273,7 +273,7 @@ public sealed class D3D12StylePresetApplicatorTests : IDisposable
         var darkerPixels = session.Capture(Selected(darkerToon.StableId), width, height);
         int center = (height / 2 * width + width / 2) * 4;
         Assert.True(defaultPixels.Rgba[center] > darkerPixels.Rgba[center] + 50,
-            "The installed toon threshold must visibly darken the actual receiver interior.");
+            $"The installed toon threshold must visibly darken the actual receiver interior. orig={string.Join(",", originalPixels.Rgba.AsSpan(center, 4).ToArray())} def={string.Join(",", defaultPixels.Rgba.AsSpan(center, 4).ToArray())} dark={string.Join(",", darkerPixels.Rgba.AsSpan(center, 4).ToArray())}");
 
         var widerPixels = session.Capture(Selected(widerEdge.StableId), width, height);
         int borderChanges = 0;
@@ -297,12 +297,20 @@ public sealed class D3D12StylePresetApplicatorTests : IDisposable
         var original = box.Surface.Snapshot;
         const float nDotL = .175f;
         var normal = new Vector3(nDotL, 0, -MathF.Sqrt(1 - nDotL * nDotL));
-        var vertices = original.Vertices.ToArray().Select(vertex => vertex with { Normal = normal }).ToArray();
+        var vertices = original.Vertices.ToArray().Select((vertex, index) => index < 4 ? vertex with { Normal = normal } : vertex).ToArray();
         var material = original.Materials[0] with { Diffuse = new(.6f, .4f, .2f, 1) };
         var mesh = new SceneSnapshot(vertices, original.Indices, [material], camera: original.Camera, lightDirection: Vector3.UnitX);
-        var surface = new OriginalStyleScene(mesh, [new(new(.2f))], box.Surface.Profile);
+        var surface = new OriginalStyleScene(mesh, [new(new(.2f))],
+            new(new(.602f), Vector3.Zero, Matrix4x4.Identity, OriginalTextureSampling.PointClamp));
         var options = D3D12OriginalFrameTests.Options(shadow: new(Matrix4x4.CreateScale(.2f, .2f, .1f),
-            32, 32, false, false, OriginalTextureSampling.PointClamp, OriginalDepthComparison.LessEqual));
+            32, 32, false, false, OriginalTextureSampling.PointClamp, OriginalDepthComparison.LessEqual)) with
+        {
+            ModernV2 = new(ToneMapping: ModernV2ToneMappingMode.None,
+                LightingFeedback: new(ChromaticAmbientTintStrength: 0f, AmbientFloorConvergence: 0f, DarkSceneAmbientFloor: 0f,
+                    RimStrength: 0f, TerminatorWarmBandStrength: 0f, ShadowHueShift: 0f, HairAnisotropicSpecularStrength: 0f,
+                    EnableToonMultiLightBanding: false),
+                Shadow: new(EnablePerCharacterShadow: false, EnableSceneCsm: false, EnableContactShadow: false))
+        };
         return new(surface, box.Outline, box.OutlineOptions, options);
     }
 

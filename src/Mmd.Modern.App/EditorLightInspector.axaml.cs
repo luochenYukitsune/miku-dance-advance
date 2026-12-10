@@ -95,7 +95,14 @@ public partial class EditorLightInspector : UserControl
         set => SetValue(AdvancedExpandedProperty, value);
     }
 
-    private bool modernParameters, browserModeInitialized;
+    private bool modernParameters, browserModeInitialized, hasPhysicalStageModels;
+    internal void SetHasPhysicalStageModels(bool value)
+    {
+        if (hasPhysicalStageModels == value && ViewModel?.HasPhysicalStageModels == value) return;
+        hasPhysicalStageModels = value;
+        if (ViewModel is { } model) model.HasPhysicalStageModels = value;
+    }
+
     internal void UseWorkspaceBrowser(bool value)
     {
         if (browserModeInitialized && modernParameters == value) return;
@@ -105,6 +112,7 @@ public partial class EditorLightInspector : UserControl
         if (ViewModel is { } model)
         {
             model.IsModernWorkspace = value;
+            model.HasPhysicalStageModels = hasPhysicalStageModels;
             foreach (var item in model.Lights) item.UseModernControls = value;
         }
         RefreshParentControls();
@@ -153,6 +161,7 @@ public partial class EditorLightInspector : UserControl
                 };
                 RestorePendingInputs(model, previousDocument == documentId ? pending : null);
                 model.IsModernWorkspace = modernParameters;
+                model.HasPhysicalStageModels = hasPhysicalStageModels;
                 foreach (var item in model.Lights) item.UseModernControls = modernParameters;
                 RevealExplicitSelection(model, selectedId, selectionChanged, requestedIds);
                 // A light context may be open with no light selected; do not silently select a row.

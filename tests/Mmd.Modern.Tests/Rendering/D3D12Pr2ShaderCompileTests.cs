@@ -1,5 +1,6 @@
 using Mmd.Modern.Core;
 using Mmd.Modern.Rendering.D3D12;
+using Mmd.Modern.Rendering.D3D12.ModernV2;
 using Mmd.Modern.ViewOutput;
 using Mmd.Modern.ViewOutput.D3D12;
 using Xunit;
@@ -17,9 +18,8 @@ public sealed class D3D12Pr2ShaderCompileTests
         requests.AddRange(D3D12FxaaPass.GetPrewarmRequests(alphaCoverage: true));
         requests.AddRange(D3D12NativeTaaPass.GetPrewarmRequests());
         requests.AddRange(D3D12RcasPass.GetPrewarmRequests());
-        requests.AddRange(D3D12ScreenSpaceAoPass.GetPrewarmRequests());
 
-        Assert.True(requests.Count >= 12);
+        Assert.True(requests.Count >= 8);
         foreach (var req in requests)
         {
             byte[] bytecode = D3D12FxcShaderCache.Compile(req.Source, req.EntryPoint, req.SourceName, req.Profile, req.Flags,
@@ -29,48 +29,44 @@ public sealed class D3D12Pr2ShaderCompileTests
     }
 
     [Fact]
-    public void PcfShadowHelperCompilesAcrossAllOriginalAndStyleShaderVariants()
+    public async Task ModernV2CorePrewarmCompilesAllV2PostAndGeometryShadersViaDxc()
     {
-        Assert.NotEmpty(OriginalFrameShaders.Compile("VSSurface", true));
-        Assert.NotEmpty(OriginalFrameShaders.CompilePcfShadow("PSSurface", false, false, false, false, false, false));
-        Assert.NotEmpty(OriginalFrameShaders.CompilePcfShadow("PSSurfaceGi", false, true, false, false, false, false));
-        Assert.NotEmpty(OriginalFrameShaders.CompilePcfShadow("PSSurfaceNative", true, false, false, false, false, false));
-        Assert.NotEmpty(OriginalFrameShaders.CompilePcfShadow("PSSurfaceGiNative", true, true, false, false, false, false));
-        Assert.NotEmpty(OriginalFrameShaders.CompilePcfShadow("PSSurface", false, false, true, false, false, false));
-        Assert.NotEmpty(OriginalFrameShaders.CompilePcfShadow("PSSurfaceGiNative", true, true, true, false, false, false));
-        Assert.NotEmpty(OriginalFrameShaders.CompilePcfShadow("PSSurface", false, false, false, true, false, false));
-        Assert.NotEmpty(OriginalFrameShaders.CompilePcfShadow("PSSurfaceGiNative", true, true, false, true, false, false));
-        Assert.NotEmpty(OriginalFrameShaders.CompilePcfShadow("PSSurface", false, false, false, false, true, false));
-        Assert.NotEmpty(OriginalFrameShaders.CompilePcfShadow("PSSurfaceGiNative", true, true, true, true, true, true));
-
-        var hostModule = D3D12StyleShaderAssembler.DefaultStylizedHostModule;
-        const string pcfAnchorSample = """
-            struct Input { float4 Position : SV_Position; };
-            void f() {
-                precise float delta=max(q.z-ShadowMap.Sample(ShadowSampler,uv),0);
-                precise float weighted=delta*(ShadowOptions.y>0?8000:1500);
-                if(ShadowOptions.y>0) weighted=weighted*uv.y;
-                precise float visibility=1-saturate(weighted-.3);
-            }
-            """;
-        string pcfOriginalSource = OriginalPcfShadowShader.Apply(pcfAnchorSample);
-        Assert.Contains("maxSlopeBias=min(max(radius.x,radius.y)*2.5,0.15);", pcfOriginalSource, StringComparison.Ordinal);
-        Assert.Contains("saturate(receiverDepth+clamp(dot(receiverGrad,suv-uv),-maxSlopeBias,maxSlopeBias))", pcfOriginalSource, StringComparison.Ordinal);
-        string assembledStyleSource = D3D12StyleShaderAssembler.AssemblePixelSource(
-            "PSSurface", hostModule, hostModule.EffectiveHooks,
-            D3D12StyleGeometryRequirements.None, false, false, true, false, true, false);
-        Assert.Contains("maxSlopeBias = min(max(radius.x, radius.y) * 2.5, 0.15);", assembledStyleSource, StringComparison.Ordinal);
-        Assert.Contains("saturate(receiverDepth + clamp(dot(receiverGrad, suv - uv), -maxSlopeBias, maxSlopeBias))", assembledStyleSource, StringComparison.Ordinal);
-
-        foreach (string entry in new[] { "PSSurface", "PSSurfaceGi", "PSSurfaceNative", "PSSurfaceGiNative" })
+        var compiler = DxcShaderCompiler.GetOrCreateShared();
+        var requests = ModernV2ShaderLibrary.GetCorePrewarmRequests();
+        Assert.True(requests.Count >= 27, $"Expected at least 27 V2 core prewarm requests, got {requests.Count}.");
+        await compiler.PrewarmAsync(requests, maxParallelism: 2, cancellationToken: TestContext.Current.CancellationToken);
+        foreach (var req in requests)
         {
-            bool gi = entry.Contains("Gi", StringComparison.Ordinal);
-            bool native = entry.Contains("Native", StringComparison.Ordinal);
-            byte[] bytecode = D3D12StyleShaderAssembler.CompilePixel(
-                "stylized-test", entry, hostModule, hostModule.EffectiveHooks,
-                D3D12StyleGeometryRequirements.None, native, gi, true, false, true, native);
-            Assert.NotEmpty(bytecode);
+            var include = req.IncludeSource ?? ModernV2ShaderLibrary.SharedIncludeSource;
+            var result = req.Profile.StartsWith("vs_", StringComparison.Ordinal)
+                ? compiler.CompileVertex(req.Source, req.EntryPoint, req.Profile, include, req.Defines, req.SourceName)
+                : compiler.CompilePixel(req.Source, req.EntryPoint, req.Profile, include, req.Defines, req.SourceName);
+            Assert.NotEmpty(result.Dxil);
         }
+    }
+
+    [Fact]
+    public void PcfShadowAndReceiverPlaneBiasCompileAcrossV2CoreAndPluginShaders()
+    {
+        string shadowSampling = ModernV2ShaderLibrary.ReadEmbedded("ShadowSampling.hlsli");
+        Assert.Contains("MdaV2ComputeReceiverPlaneDepthGradient", shadowSampling, StringComparison.Ordinal);
+        Assert.Contains("MdaV2SampleShadowVogel16", shadowSampling, StringComparison.Ordinal);
+        Assert.Contains("float maxRpdb = (max(filterTexels * 2.5, 3.5) * max(texelWorldSize, 1e-4)) / safeRange;", shadowSampling, StringComparison.Ordinal);
+        Assert.Contains("clamp(dot(receiverDepthGrad, uvOff), -maxRpdb, maxRpdb)", shadowSampling, StringComparison.Ordinal);
+
+        foreach (string styleId in new[] { T8cTestHelpers.EndfieldStyleId, T8cTestHelpers.WutheringStyleId, T8cTestHelpers.StarRailStyleId })
+        {
+            var v2 = (Mmd.Modern.Plugins.Contracts.IModernV2RenderingStyleDefinition)TestStylePlugins.GetStyle(styleId);
+            foreach (var module in v2.GetV2ShaderModules())
+            {
+                if (!string.Equals(module.EntryPoint, Mmd.Modern.Plugins.Contracts.StyleV2ShaderAbi.DefaultSurfaceEntryPoint, StringComparison.Ordinal))
+                    continue;
+                byte[] dxil = T8cTestHelpers.CompilePluginV2Surface(styleId, module.ModuleId);
+                Assert.NotEmpty(dxil);
+            }
+        }
+        Assert.NotEmpty(T8cTestHelpers.CompileCoreV2Vertex(withExtras: true));
+        Assert.NotEmpty(T8cTestHelpers.CompileCoreV2Pixel(withExtras: true));
     }
 
     [Fact]
@@ -97,15 +93,12 @@ public sealed class D3D12Pr2ShaderCompileTests
         Assert.True(fxaaSpec.IncludeFxaa);
         Assert.False(fxaaSpec.IncludeNativeTaa);
         Assert.True(fxaaSpec.IncludeStandaloneRcas);
-        Assert.True(fxaaSpec.IncludeScreenSpaceAo);
+        Assert.True(fxaaSpec.IncludeModernV2Core);
 
         var taaSpec = D3D12ViewShaderPrewarm.BuildFromViewRequest(new ViewQualityOptions(Antialiasing: FrameAntialiasing.Taa));
-        Assert.True(taaSpec.IncludeNativeTaa);
-        Assert.True(taaSpec.IncludeTemporalInputs);
-        Assert.True(taaSpec.IncludeTemporalCharacter);
+        Assert.True(taaSpec.IncludeModernV2Core);
         Assert.False(taaSpec.IncludeFxaa);
         Assert.False(taaSpec.IncludeStandaloneRcas);
-        Assert.False(taaSpec.IncludeScreenSpaceAo);
 
         // Inherited scene options (FXAA, straight-alpha, active SSAO) are honored when view overrides are null.
         var inheritedScene = new OriginalFrameOptions(OriginalAlphaBlendMode.Normal, true, false,
@@ -116,6 +109,6 @@ public sealed class D3D12Pr2ShaderCompileTests
         var inheritedSpec = D3D12ViewShaderPrewarm.BuildFromViewRequest(new ViewQualityOptions(), sceneOptions: inheritedScene);
         Assert.True(inheritedSpec.IncludeFxaa);
         Assert.True(inheritedSpec.IncludeFxaaAlphaCoverage);
-        Assert.True(inheritedSpec.IncludeScreenSpaceAo);
+        Assert.True(inheritedSpec.IncludeModernV2Core);
     }
 }

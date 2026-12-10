@@ -268,31 +268,24 @@ public sealed class ClusteredLightingAndPathTracingMathTests
     }
 
     [Fact]
-    public void ClusteredComputeAndPixelShaderVariantsCompileCleanlyWithFxc()
+    public void ModernV2AndPathTracingResolveShadersCompileCleanly()
     {
         const ShaderFlags flags = ShaderFlags.EnableStrictness | ShaderFlags.IeeeStrictness;
         var ct = TestContext.Current.CancellationToken;
-        Assert.NotEmpty(D3D12FxcShaderCache.Compile(D3D12ClusteredLightPass.BuildSource, "CSBuildClusters", "clustered-build.hlsl", "cs_5_1", flags, cancellationToken: ct));
-        Assert.NotEmpty(D3D12FxcShaderCache.Compile(D3D12ClusteredLightPass.CullSource, "CSCullLights", "clustered-cull.hlsl", "cs_5_1", flags, cancellationToken: ct));
-
-        // Verify all clustered forward pixel shader families compile cleanly via FXC ps_5_1.
-        Assert.NotEmpty(OriginalFrameShaders.CompileNative("PSSurfaceNative", vertex: false, clustered: true));
-        Assert.NotEmpty(OriginalFrameShaders.CompileNative("PSSurfaceGiNative", vertex: false, clustered: true));
-        Assert.NotEmpty(OriginalFrameShaders.CompileTextureMorph("PSSurfaceNative", native: true, gi: false, clustered: true));
-        Assert.NotEmpty(OriginalFrameShaders.CompileSubTexture("PSSurfaceNative", vertex: false, native: true, gi: false, clustered: true));
-        Assert.NotEmpty(OriginalFrameShaders.CompileCharacterToon("PSSurfaceNative", native: true, gi: false, textureMorph: false, subTexture: false, clustered: true));
-        Assert.NotEmpty(OriginalFrameShaders.CompileCharacterDirectPalette("PSSurfaceNative", gi: false, textureMorph: false, subTexture: false, characterToon: true, clustered: true));
-        Assert.NotEmpty(OriginalFrameShaders.CompilePcfShadow("PSSurfaceNative", native: true, gi: false, textureMorph: false, subTexture: false, characterToon: false, characterDirectPalette: false, clustered: true));
-        Assert.NotEmpty(D3D12StyleShaderAssembler.CompilePixel(
-            "stylized-test", "PSSurfaceNative", D3D12StyleShaderAssembler.DefaultStylizedHostModule,
-            D3D12StyleShaderAssembler.DefaultStylizedHostModule.EffectiveHooks,
-            D3D12StyleGeometryRequirements.None,
-            nativeLights: true, gi: false, textureMorph: false, subTexture: false,
-            characterToon: true, preserveDirectLightPalette: true, clusteredLights: true));
 
         // Path tracing resolve shaders compile cleanly with FXC.
         Assert.NotEmpty(D3D12FxcShaderCache.Compile(D3D12PathTracingShaders.ResolveSource, "VSResolve", "pathtrace-resolve.hlsl", "vs_5_1", flags, cancellationToken: ct));
         Assert.NotEmpty(D3D12FxcShaderCache.Compile(D3D12PathTracingShaders.ResolveSource, "PSResolve", "pathtrace-resolve.hlsl", "ps_5_1", flags, cancellationToken: ct));
+
+        // Modern V2 core shaders compile cleanly with DXC.
+        var dxc = DxcShaderCompiler.GetOrCreateShared();
+        var compiled = dxc.CompilePixel(
+            Rendering.D3D12.ModernV2.ModernV2ShaderLibrary.ReadEmbedded("BasePass.hlsl"),
+            "PSMainV2",
+            "ps_6_0",
+            Rendering.D3D12.ModernV2.ModernV2ShaderLibrary.SharedIncludeSource,
+            sourceName: "ModernV2/BasePass.hlsl");
+        Assert.NotEmpty(compiled.Dxil);
     }
 
     [Fact]
@@ -312,8 +305,6 @@ public sealed class ClusteredLightingAndPathTracingMathTests
         Assert.Contains("float3 kD = (1.0 - FDiff) * (1.0 - metallic);", traceSrc, StringComparison.Ordinal);
         Assert.Contains("float3 centerRgb = straightAlpha ? (center.rgb / center.a) : center.rgb;", D3D12PathTracingShaders.DenoiserSource, StringComparison.Ordinal);
         Assert.Contains("straightAlpha ? (filteredRgb * center.a) : filteredRgb", D3D12PathTracingShaders.DenoiserSource, StringComparison.Ordinal);
-        Assert.Contains("1e-30", OriginalClusteredLightShader.HlslHeader, StringComparison.Ordinal);
-        Assert.Contains("abs(nearPoint.z) > 1e-30", D3D12ClusteredLightPass.BuildSource, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -379,53 +370,46 @@ public sealed class ClusteredLightingAndPathTracingMathTests
     }
 
     [Fact]
-    public void ClusteredStyleShaderPreservesPluginCommentsContainingNativeLoopAnchor()
+    public void ModernV2PluginShaderPreservesPluginCommentsContainingNativeLoopAnchor()
     {
-        const string commentAnchor = "// [loop] for(uint i=0;i<(uint)NativeInfo.x;i++) {";
-        const string commentNativeDirect = "// float3 NativeDirect(SurfaceOutput v)";
-        var plugin = new D3D12PluginShaderModule(
-            ModuleId: "comment-anchor-test",
-            HlslSource: $"{commentAnchor}\n{commentNativeDirect}\nfloat MdaStyleLightResponse(SurfaceOutput v, float3 n, float3 l, float visibility) {{ return MdaLightResponseDefault(v, n, l, visibility); }}",
-            Hooks: D3D12StyleShaderHookMask.LightResponse);
+        const string commentAnchor = "// [loop] for(uint i=0;i<g_AuxIndices.w;i++) {";
+        const string commentNativeDirect = "// float3 NativeDirect(MdaV2SurfaceInput input)";
+        var spec = new Rendering.D3D12.ModernV2.ModernV2PluginSurfaceShaderSpec(
+            "comment-anchor-v2-test",
+            $"{commentAnchor}\n{commentNativeDirect}\n"
+            + """
+            MdaV2SurfaceOutput MdaV2EvaluateSurface(MdaV2SurfaceInput input, DrawConstantsData drawData) {
+                return MdaV2CreateDefaultSurfaceOutput(input);
+            }
+            """);
 
-        string assembled = D3D12StyleShaderAssembler.AssemblePixelSource(
-            "PSSurfaceNative", plugin, plugin.EffectiveHooks, D3D12StyleGeometryRequirements.None,
-            nativeLights: true, gi: false, textureMorph: false, subTexture: false,
-            characterToon: false, preserveDirectLightPalette: false, clusteredLights: true);
-
-        Assert.Contains(commentAnchor, assembled, StringComparison.Ordinal);
-        Assert.Contains(commentNativeDirect, assembled, StringComparison.Ordinal);
-        Assert.Contains("ComputeClusterIndex(v.Position.xy, v.WorldPosition)", assembled, StringComparison.Ordinal);
-
-        byte[] bytecode = D3D12StyleShaderAssembler.CompilePixel(
-            "comment-anchor-test", "PSSurfaceNative", plugin, plugin.EffectiveHooks, D3D12StyleGeometryRequirements.None,
-            nativeLights: true, gi: false, textureMorph: false, subTexture: false,
-            characterToon: false, preserveDirectLightPalette: false, clusteredLights: true);
-        Assert.NotEmpty(bytecode);
+        var dxc = DxcShaderCompiler.GetOrCreateShared();
+        var compiled = Rendering.D3D12.ModernV2.ModernV2ShaderAbi.CompilePluginPixel(dxc, spec);
+        Assert.NotEmpty(compiled.Dxil);
     }
 
     [Fact]
     public void EmptySceneBackgroundResolverMatchesPathTracingResolveContract()
     {
+        static float SrgbToLinear(float c) => c <= 0.04045f ? c / 12.92f : MathF.Pow((c + 0.055f) / 1.055f, 2.4f);
         var bg = new Vector4(0.5f, 0.3f, 0.8f, 1f);
         var toon = D3D12PathTracingRenderer.ResolveEmptyBackground(bg, PathTracingShadingMode.ToonHybrid, straightAlpha: false);
-        Assert.Equal(0.5f, toon.R, 5);
-        Assert.Equal(0.3f, toon.G, 5);
-        Assert.Equal(0.8f, toon.B, 5);
+        Assert.Equal(SrgbToLinear(0.5f), toon.R, 5);
+        Assert.Equal(SrgbToLinear(0.3f), toon.G, 5);
+        Assert.Equal(SrgbToLinear(0.8f), toon.B, 5);
         Assert.Equal(1f, toon.A, 5);
 
-        static float Aces(float x) => Math.Clamp((x * (2.51f * x + 0.03f)) / (x * (2.43f * x + 0.59f) + 0.14f), 0f, 1f);
         var physical = D3D12PathTracingRenderer.ResolveEmptyBackground(bg, PathTracingShadingMode.Physical, straightAlpha: false);
-        Assert.Equal(Aces(0.5f), physical.R, 5);
-        Assert.Equal(Aces(0.3f), physical.G, 5);
-        Assert.Equal(Aces(0.8f), physical.B, 5);
+        Assert.Equal(SrgbToLinear(0.5f), physical.R, 5);
+        Assert.Equal(SrgbToLinear(0.3f), physical.G, 5);
+        Assert.Equal(SrgbToLinear(0.8f), physical.B, 5);
         Assert.Equal(1f, physical.A, 5);
 
         var semi = new Vector4(0.5f, 0.3f, 0.8f, 0.5f);
         var physicalStraight = D3D12PathTracingRenderer.ResolveEmptyBackground(semi, PathTracingShadingMode.Physical, straightAlpha: true);
-        Assert.Equal(Aces(0.5f) * 0.5f, physicalStraight.R, 5);
-        Assert.Equal(Aces(0.3f) * 0.5f, physicalStraight.G, 5);
-        Assert.Equal(Aces(0.8f) * 0.5f, physicalStraight.B, 5);
+        Assert.Equal(SrgbToLinear(0.5f) * 0.5f, physicalStraight.R, 5);
+        Assert.Equal(SrgbToLinear(0.3f) * 0.5f, physicalStraight.G, 5);
+        Assert.Equal(SrgbToLinear(0.8f) * 0.5f, physicalStraight.B, 5);
         Assert.Equal(0.5f, physicalStraight.A, 5);
 
         var transparent = D3D12PathTracingRenderer.ResolveEmptyBackground(new Vector4(0.5f, 0.5f, 0.5f, 0f), PathTracingShadingMode.Physical, straightAlpha: true);
@@ -457,7 +441,7 @@ public sealed class ClusteredLightingAndPathTracingMathTests
         foreach (var fallback in new[] { caps with { Compute = false }, caps with { ShaderModel = 51 }, caps with { CompilerAvailable = false },
                      caps with { IsWarp = true }, caps with { SoftwareImplementationReady = false } })
             Assert.Same(quality, ViewOutput.D3D12.D3D12ViewQuality.ResolvePhysicalStage(quality, stage, () => fallback));
-        foreach (var explicitQuality in new[] { quality with { PipelineMode = RenderPipelineMode.ClusteredForward },
+        foreach (var explicitQuality in new[] { quality with { Antialiasing = FrameAntialiasing.Taa },
                      quality with { Antialiasing = FrameAntialiasing.Msaa4X }, quality with { SpatialSamples = 4 },
                      quality with { PipelineMode = RenderPipelineMode.PathTracing, Antialiasing = FrameAntialiasing.Off,
                          PathTracing = new PathTracingOptions(PathTracingShadingMode.Physical) } })
@@ -522,20 +506,22 @@ public sealed class ClusteredLightingAndPathTracingMathTests
         var baseFrame = CreateUnitTestFrame();
         var light = new NativeSceneLight(Guid.NewGuid(), "pt", SceneLightKind.Point, new Vector3(0, 1, -2), Quaternion.Identity, Vector3.One, 2f, 10f);
 
-        // 1. Clustered Forward spec & prewarm
-        var clusteredFrame = new OriginalFrameScene(baseFrame.Surface,
-            options: baseFrame.Options! with { PipelineMode = RenderPipelineMode.ClusteredForward },
+        // 1. Modern V2 spec & prewarm
+        var modernV2Frame = new OriginalFrameScene(baseFrame.Surface,
+            options: baseFrame.Options! with { PipelineMode = RenderPipelineMode.ModernV2 },
             materials: baseFrame.Materials,
             lighting: new SceneLightingSnapshot([light]));
-        var clusteredSpec = D3D12ShaderPrewarmer.SpecFromScene(clusteredFrame);
-        Assert.Equal(RenderPipelineMode.ClusteredForward, clusteredSpec.PipelineMode);
-        Assert.True(clusteredSpec.NativeLights);
-        await D3D12ShaderPrewarmer.PrewarmAsync(clusteredSpec, maxParallelism: 2, cancellationToken: ct);
+        var modernV2Spec = D3D12ShaderPrewarmer.SpecFromScene(modernV2Frame);
+        Assert.Equal(RenderPipelineMode.ModernV2, modernV2Spec.PipelineMode);
+        Assert.True(modernV2Spec.NativeLights);
+        Assert.True(modernV2Spec.IncludeModernV2Core);
+        await D3D12ShaderPrewarmer.PrewarmAsync(modernV2Spec, maxParallelism: 2, cancellationToken: ct);
 
-        var clusteredViewSpec = Mmd.Modern.ViewOutput.D3D12.D3D12ViewShaderPrewarm.BuildFromViewRequest(
-            new Mmd.Modern.ViewOutput.ViewQualityOptions(PipelineMode: RenderPipelineMode.ClusteredForward),
+        var modernV2ViewSpec = Mmd.Modern.ViewOutput.D3D12.D3D12ViewShaderPrewarm.BuildFromViewRequest(
+            new Mmd.Modern.ViewOutput.ViewQualityOptions(PipelineMode: RenderPipelineMode.ModernV2),
             hasNativeLights: true);
-        Assert.Equal(RenderPipelineMode.ClusteredForward, clusteredViewSpec.PipelineMode);
+        Assert.Equal(RenderPipelineMode.ModernV2, modernV2ViewSpec.PipelineMode);
+        Assert.True(modernV2ViewSpec.IncludeModernV2Core);
 
         // 2. Path Tracing spec (both software and hardware flags, ToonHybrid & Physical) & prewarm
         var ptOptions = new PathTracingOptions(

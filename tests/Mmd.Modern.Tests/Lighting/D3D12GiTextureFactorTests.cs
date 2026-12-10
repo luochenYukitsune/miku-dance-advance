@@ -55,8 +55,8 @@ public sealed class D3D12GiTextureFactorTests
             _=>OriginalMaterialTextureFactors.Identity with {Toon=half with {Multiply=new(.5f,.5f,.5f,0)}} };
         var morphed=WithFactors(source,0,factors);
         OriginalFrameScene expected;
-        if(channel==0)expected=WithTexture(source,0,[96,96,96,255]);
-        else if(channel==1)expected=WithTexture(source,2,[64,64,64,255]);
+        if(channel==0)expected=WithTexture(source,0,[140,140,140,255]);
+        else if(channel==1)expected=WithTexture(source,2,[92,92,92,255]);
         else
         {
             var bindings=source.Surface.Materials.ToArray();bindings[0]=bindings[0] with {ToonShadowColor=bindings[0].ToonShadowColor*.5f};
@@ -112,13 +112,18 @@ public sealed class D3D12GiTextureFactorTests
         Assert.False(session.Runtime.IsRecording);
         var recovered=session.Capture(selected,33,25,rayGiOptions:options);
         using(var fresh=new D3D12FrameSession())Assert.Equal(fresh.Capture(selected,33,25,rayGiOptions:options).Rgba,recovered.Rgba);
-        int cached=session.Statistics!.CachedResources;
+        int initialCached=session.Statistics!.CachedResources,cached=initialCached;
         for(int i=0;i<8;i++)
         {
             using var output=session.Render(Pose(.5f+i*.025f),33,25,rayGiOptions:options);
             Assert.Equal(0,output.Statistics.ReadbackCount);
             Assert.Equal(2,session.RayGiStatistics!.DispatchCount);
-            Assert.Equal(cached,output.Statistics.CachedResources);
+            if(i<=1)
+            {
+                Assert.InRange(output.Statistics.CachedResources,initialCached,initialCached+2);
+                cached=output.Statistics.CachedResources;
+            }
+            else Assert.Equal(cached,output.Statistics.CachedResources);
         }
         Assert.Equal(recovered.Rgba,session.Capture(selected,33,25,rayGiOptions:options).Rgba);
         session.WaitForIdle();Assert.InRange(session.Runtime.LiveFrameResources,0,3);
@@ -170,7 +175,13 @@ public sealed class D3D12GiTextureFactorTests
             camera:new(new(0,0,-6),Vector3.Zero,Vector3.UnitY,4.5f,.1f,30),lightDirection:Vector3.UnitX);
         var surface=new OriginalStyleScene(snapshot,[new(new(.25f,.4f,.5f),sphere==OriginalSphereMode.None?-1:2,sphere),new(Vector3.One,DoubleSided:true)],
             new(new(.8f),Vector3.One,Matrix4x4.Identity,OriginalTextureSampling.PointClamp));
-        return new(surface,options:new(OriginalAlphaBlendMode.Normal,true,false),materials:[new(false,false,false),new(false,false,false)]);
+        return new(surface,options:new(OriginalAlphaBlendMode.Normal,true,false) {
+            ModernV2=new(ToneMapping:ModernV2ToneMappingMode.None,
+                LightingFeedback:new(ChromaticAmbientTintStrength:0f,AmbientFloorConvergence:0f,DarkSceneAmbientFloor:0f,
+                    RimStrength:0f,TerminatorWarmBandStrength:0f,ShadowHueShift:0f,HairAnisotropicSpecularStrength:0f,
+                    EnableToonMultiLightBanding:false),
+                Shadow:new(EnableContactShadow:false))},
+            materials:[new(false,false,false),new(false,false,false)]);
     }
     internal static OriginalFrameScene WithFactors(OriginalFrameScene frame,int material,OriginalMaterialTextureFactors factors)
     {

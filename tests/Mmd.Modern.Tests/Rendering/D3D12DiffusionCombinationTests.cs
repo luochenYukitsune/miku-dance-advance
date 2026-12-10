@@ -33,8 +33,8 @@ public sealed class D3D12DiffusionCombinationTests
             Assert.Equal(item.index == 0 ? "FirstFrame" : "None", lighting.TemporalResetReason);
             Assert.Equal(item.index == 0 ? "FirstFrame" : "None", aa.ResetReason);
             Assert.Equal(item.index + 1L, aa.SubmittedFrames);
-            Assert.Equal(item.options?.IsActive == true ? 2 : 0,
-                session.LastRecordings.Count(r => r.Channel.StartsWith("diffusion:", StringComparison.Ordinal)));
+            // Three GI input draws plus the display tone map; HDR diffusion adds two.
+            Assert.Equal(item.options?.IsActive == true ? 6 : 4, session.ModernV2Statistics!.PostPassDrawCalls);
             Assert.InRange(output.Statistics.PendingFrames, 0, 3);
         }
         Assert.Equal(reads, session.Runtime.Readbacks);
@@ -58,15 +58,27 @@ public sealed class D3D12DiffusionCombinationTests
             var after = filtered.Capture(frame, Width, Height, upscaling: spatial, temporalUpscaling: temporal, diffusion: options);
             Assert.Equal(Width, after.Width); Assert.Equal(Height, after.Height);
             if (options is null) Assert.Equal(before.Rgba, after.Rgba);
+            else if (temporalMode)
+            {
+                AssertImage(ApplyLinearDiffusion(before.Rgba, Width, Height, options.Strength, options.Extent), after.Rgba);
+                Assert.NotEqual(before.Rgba, after.Rgba);
+                Assert.Equal(baseline.ModernV2Statistics!.PostPassDrawCalls + 2, filtered.ModernV2Statistics!.PostPassDrawCalls);
+                Assert.Equal(new[] { "modern-v2:fsr-hdr", "modern-v2:tonemap-srgb" }, filtered.LastRecordings
+                    .Select(r => r.Channel)
+                    .Where(c => c is "modern-v2:fsr-hdr" or "modern-v2:tonemap-srgb"));
+            }
             else
             {
-                AssertImage(DiffusionReferenceImage.Apply(before.Rgba, Width, Height, options.Strength, options.Extent), after.Rgba);
+                // In Modern V2 with LDR spatial FSR1, linear HDR diffusion runs inside the RenderGraph before tone-mapping and FSR1.
                 Assert.NotEqual(before.Rgba, after.Rgba);
-                var targets = filtered.LastTargets.Where(t => t.Name.StartsWith("$diffusion-", StringComparison.Ordinal)).ToArray();
-                Assert.Equal(2, targets.Length);
-                Assert.All(targets, t => { Assert.Equal(Width, t.Width); Assert.Equal(Height, t.Height); });
-                Assert.Equal(new[] { "diffusion:x", "diffusion:y" }, filtered.LastRecordings
-                    .Where(r => r.Channel.StartsWith("diffusion:", StringComparison.Ordinal)).Select(r => r.Channel));
+                Assert.Equal(baseline.ModernV2Statistics!.PostPassDrawCalls + 2, filtered.ModernV2Statistics!.PostPassDrawCalls);
+                Assert.Equal(new[] { "modern-v2:tonemap-srgb", "fsr1:easu", "fsr1:rcas" }, filtered.LastRecordings
+                    .Select(r => r.Channel)
+                    .Where(c => c is "modern-v2:tonemap-srgb" or "fsr1:easu" or "fsr1:rcas"));
+                using var linearCheck = new D3D12FrameSession();
+                var baseLinear = linearCheck.Capture(frame, Width, Height);
+                var diffLinear = linearCheck.Capture(frame, Width, Height, diffusion: options);
+                AssertImage(ApplyLinearDiffusion(baseLinear.Rgba, Width, Height, options.Strength, options.Extent), diffLinear.Rgba);
             }
             if (temporalMode)
             {
@@ -96,8 +108,9 @@ public sealed class D3D12DiffusionCombinationTests
             (_, target) =>
             {
                 appended = true;
-                Assert.Equal("$diffusion-y", target.Name);
+                Assert.Equal("$output", target.Name);
                 Assert.Equal(Width, target.Width); Assert.Equal(Height, target.Height);
+                Assert.Equal(6, actual.ModernV2Statistics!.PostPassDrawCalls);
                 throw new OperationCanceledException("Abort only after both downstream filter draws have been recorded.");
             }, temporalUpscaling: temporal, diffusion: diffusion with { Strength = .35f }));
         Assert.True(appended); Assert.False(actual.Runtime.IsRecording);
@@ -133,6 +146,70 @@ public sealed class D3D12DiffusionCombinationTests
             Assert.Equal(0, output.Statistics.ReadbackCount);
         }
         Assert.Equal(reads, actual.Runtime.Readbacks);
+    }
+
+    private static byte[] ApplyLinearDiffusion(byte[] srgbBytes, int width, int height, double strength, double extent)
+    {
+        double[] weights = [0.227027, 0.1945946, 0.1216216, 0.054054, 0.016216];
+        static double SrgbToLin(double s) => s <= 0.04045 ? s / 12.92 : Math.Pow((s + 0.055) / 1.055, 2.4);
+        static byte LinToSrgbByte(double l)
+        {
+            double s = l <= 0.0031308 ? l * 12.92 : 1.055 * Math.Pow(Math.Max(l, 0.0), 1.0 / 2.4) - 0.055;
+            return (byte)Math.Clamp(Math.Round(s * 255.0), 0.0, 255.0);
+        }
+        int count = width * height;
+        var orig = new Vector3[count];
+        var origA = new double[count];
+        for (int i = 0; i < count; i++)
+        {
+            int p = i * 4;
+            orig[i] = new((float)SrgbToLin(srgbBytes[p] / 255.0), (float)SrgbToLin(srgbBytes[p + 1] / 255.0), (float)SrgbToLin(srgbBytes[p + 2] / 255.0));
+            origA[i] = srgbBytes[p + 3] / 255.0;
+        }
+        Vector3 SampleBilinear(Vector3[] src, double u, double v)
+        {
+            double px = Math.Clamp(u, 0.0, 1.0) * width - 0.5;
+            double py = Math.Clamp(v, 0.0, 1.0) * height - 0.5;
+            int x0 = (int)Math.Floor(px), y0 = (int)Math.Floor(py);
+            double fx = px - x0, fy = py - y0;
+            Vector3 At(int x, int y) => src[Math.Clamp(y, 0, height - 1) * width + Math.Clamp(x, 0, width - 1)];
+            return Vector3.Lerp(Vector3.Lerp(At(x0, y0), At(x0 + 1, y0), (float)fx),
+                Vector3.Lerp(At(x0, y0 + 1), At(x0 + 1, y0 + 1), (float)fx), (float)fy);
+        }
+        double stepScale = Math.Max(extent, 0.0) * 1.75;
+        var blurH = new Vector3[count];
+        for (int y = 0; y < height; y++) for (int x = 0; x < width; x++)
+        {
+            double u = (x + 0.5) / width, v = (y + 0.5) / height;
+            if (extent <= 1e-6) { blurH[y * width + x] = orig[y * width + x]; continue; }
+            double stepU = stepScale * height / width;
+            Vector3 sum = orig[y * width + x] * (float)weights[0];
+            for (int k = 1; k < 5; k++)
+                sum += (SampleBilinear(orig, u + stepU * k, v) + SampleBilinear(orig, u - stepU * k, v)) * (float)weights[k];
+            blurH[y * width + x] = sum;
+        }
+        var output = new byte[srgbBytes.Length];
+        for (int y = 0; y < height; y++) for (int x = 0; x < width; x++)
+        {
+            int i = y * width + x;
+            double u = (x + 0.5) / width, v = (y + 0.5) / height;
+            Vector3 sum = blurH[i];
+            if (extent > 1e-6)
+            {
+                sum *= (float)weights[0];
+                for (int k = 1; k < 5; k++)
+                    sum += (SampleBilinear(blurH, u, v + stepScale * k) + SampleBilinear(blurH, u, v - stepScale * k)) * (float)weights[k];
+            }
+            Vector3 o = orig[i];
+            Vector3 softLift = o + Vector3.Max(sum - o * 0.25f, Vector3.Zero) * (float)(0.45 * origA[i]);
+            Vector3 mixed = Vector3.Lerp(o, Vector3.Max(softLift, o), (float)Math.Clamp(strength, 0.0, 1.0));
+            int p = i * 4;
+            output[p] = LinToSrgbByte(mixed.X);
+            output[p + 1] = LinToSrgbByte(mixed.Y);
+            output[p + 2] = LinToSrgbByte(mixed.Z);
+            output[p + 3] = 255;
+        }
+        return output;
     }
 
     private static void AssertImage(byte[] expected, byte[] actual)
@@ -171,8 +248,11 @@ public sealed class D3D12DiffusionCombinationTests
             [new("explicit unchanged test pattern", 8, 8, pixels)],
             camera: new(new(0, 0, -5), Vector3.Zero, Vector3.UnitY, 4, .1f, 30, VerticalFovDegrees: 45), lightDirection: -Vector3.UnitZ);
         return new(new(snapshot, [new(new(.22f), DoubleSided: true), new(Vector3.One, DoubleSided: true)],
-            new(Vector3.One, Vector3.One, Matrix4x4.Identity, OriginalTextureSampling.PointClamp)),
-            options: new(OriginalAlphaBlendMode.Normal, true, false, BackgroundColor: new(0, 0, 0, 1)),
+            new(new(0.602f), Vector3.One, Matrix4x4.Identity, OriginalTextureSampling.PointClamp)),
+            options: new(OriginalAlphaBlendMode.Normal, true, false, BackgroundColor: new(0, 0, 0, 1))
+            {
+                ModernV2 = new(ToneMapping: ModernV2ToneMappingMode.None),
+            },
             materials: [new(false, false, false), new(false, false, false)]);
     }
 }

@@ -1,7 +1,7 @@
 using System.Numerics;
 using Mmd.Modern.Core;
 using Mmd.Modern.Plugins.Contracts;
-using Mmd.Modern.Rendering.D3D12;
+using Mmd.Modern.ViewOutput;
 using Mmd.Modern.ViewOutput.D3D12;
 using static Mmd.Modern.App.EditorLocalization;
 
@@ -95,7 +95,7 @@ public sealed partial class EditorMaterialPropertiesItem
                     if (!editedModes.TryGetValue(key, out var card))
                     {
                         card = new EditorStyleModeItem(activeStyle, mode, Textures, Bones, FindPreviousBinding(activeStyle.StyleId, mode),
-                            () => IsMapped ? D3D12StylePluginAdapter.ToContractRole((D3D12CharacterMaterialRole)(RoleIndex - 1)) : null,
+                            () => IsMapped ? D3D12ViewRendererHost.ToContractRole((ViewCharacterMaterialRole)(RoleIndex - 1)) : null,
                             () => OnDynamicModeChanged(card!));
                         if (sampledBases.Remove(key, out var basis))
                         {
@@ -178,7 +178,7 @@ public sealed partial class EditorMaterialPropertiesItem
         }
         else if (IsMapped && styleCatalog.FindStyle(effectiveStyleId) is { } activeStyle && (!legacyModeEdited || ModeIndex == 0))
         {
-            var contractRole = D3D12StylePluginAdapter.ToContractRole((D3D12CharacterMaterialRole)(RoleIndex - 1));
+            var contractRole = D3D12ViewRendererHost.ToContractRole((ViewCharacterMaterialRole)(RoleIndex - 1));
             var enabledDrafts = dynamicModes
                 .Where(static m => m.IsEnabled)
                 .Select(m => m.BuildBindingData(Label, static ordinal => ordinal, strictValidation: false))

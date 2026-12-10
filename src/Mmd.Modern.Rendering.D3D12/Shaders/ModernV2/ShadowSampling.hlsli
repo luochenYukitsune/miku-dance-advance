@@ -371,7 +371,7 @@ float MdaV2SampleHairOnFaceShadow(float3 worldPos, float2 screenUv, float faceRe
     {
         float2 tapUv = saturate(baseSampleUv + kHairTaps[t] * tapStep);
         float hairDeviceDepth = SampleBindlessDepthLevel(g_AuxResourceIndices.x, MDA_SAMPLER_POINT_CLAMP, tapUv, 0.0);
-        if (hairDeviceDepth >= 0.99999)
+        if (hairDeviceDepth <= 0.0)
             continue;
         float3 hairWorldPos = ReconstructWorldPosition(tapUv, hairDeviceDepth);
         float hairLinearDepth = LinearizeDepthFromWorldPos(hairWorldPos);

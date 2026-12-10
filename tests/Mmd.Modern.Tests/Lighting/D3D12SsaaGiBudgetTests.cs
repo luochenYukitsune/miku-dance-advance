@@ -127,7 +127,7 @@ public sealed class D3D12SsaaGiBudgetTests
         var noShadow=Measure(runtime,Frame(Light(false),Light(false),Light(false),Light(false)),2);
         var caster=Light(true);
         var packed=Measure(runtime,Frame(caster,Light(false),Light(false),Light(false)),2);
-        int tile=D3D12OriginalStyleRenderer.NativeShadowTileSize;
+        int tile=NativeLightShadowAtlasLayout.TileSize;
         ulong Atlas(int columns,int rows)=>ImageAllocation(runtime,Format.R32_Float,ResourceFlags.AllowRenderTarget,tile*columns,tile*rows)
             +ImageAllocation(runtime,Format.D32_Float,ResourceFlags.AllowDepthStencil,tile*columns,tile*rows);
         Assert.Equal(Atlas(3,2),packed.PerFrameBytes-noShadow.PerFrameBytes);
@@ -159,7 +159,7 @@ public sealed class D3D12SsaaGiBudgetTests
             Vector3.Zero,Quaternion.Identity,Vector3.One);
         var both=new OriginalFrameScene(baseline.Surface,options:baseline.Options! with {SelfShadow=shadow},
             materials:baseline.Materials,lighting:new([light]));
-        int tile=D3D12OriginalStyleRenderer.NativeShadowTileSize;
+        int tile=NativeLightShadowAtlasLayout.TileSize;
         ulong images=ImageAllocation(runtime,Format.R32_Float,ResourceFlags.AllowRenderTarget,1024,512)
             +ImageAllocation(runtime,Format.D24_UNorm_S8_UInt,ResourceFlags.AllowDepthStencil,1024,512)
             +ImageAllocation(runtime,Format.R32_Float,ResourceFlags.AllowRenderTarget,tile,tile)

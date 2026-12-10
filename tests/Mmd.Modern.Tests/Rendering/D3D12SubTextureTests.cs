@@ -9,16 +9,43 @@ public sealed class D3D12SubTextureTests
 {
     private const int Width=97,Height=73;
 
+    private static readonly ModernV2LightingFeedbackOptions NeutralFeedback=new(
+        ChromaticAmbientTintStrength:0f,AmbientFloorConvergence:0f,DarkSceneAmbientFloor:0f,
+        RimStrength:0f,TerminatorWarmBandStrength:0f,ShadowHueShift:0f,
+        HairAnisotropicSpecularStrength:0f,EnableToonMultiLightBanding:false);
+
+    private static float SrgbToLin(float c)=>c<=.04045f?c/12.92f:MathF.Pow((c+.055f)/1.055f,2.4f);
+    private static Vector3 SrgbToLin(Vector3 v)=>new(SrgbToLin(v.X),SrgbToLin(v.Y),SrgbToLin(v.Z));
+    private static float LinToSrgb(float c){c=Math.Clamp(c,0f,1f);return c<=.0031308f?c*12.92f:1.055f*MathF.Pow(c,1f/2.4f)-.055f;}
+    private static Vector3 LinToSrgb(Vector3 v)=>new(LinToSrgb(v.X),LinToSrgb(v.Y),LinToSrgb(v.Z));
+    private static float SmoothStep(float e0,float e1,float x){float t=Math.Clamp((x-e0)/(e1-e0),0f,1f);return t*t*(3f-2f*t);}
+
+    private static Vector3 DirectLight(float c)
+    {
+        float d=c/3f;
+        float litFactor=SmoothStep(-.04f,.58f,d);
+        float cel=SmoothStep(.45f,.55f,litFactor);
+        Vector3 toonShadow=SrgbToLin(new Vector3(.4f));
+        Vector3 toon=Vector3.Lerp(toonShadow,Vector3.One,cel);
+        Vector3 lc=new(.5f/.602f);
+        Vector3 lit=lc*1.05f;
+        Vector3 shadow=toon*(lc*.92f);
+        return Vector3.Lerp(shadow,lit*toon,litFactor);
+    }
+
     [Theory,InlineData(.25f,.25f,0),InlineData(.75f,.25f,1),InlineData(.25f,.75f,2),InlineData(.75f,.75f,3),Trait("Category","Gpu")]
     public void Uv1CoordinatesSelectQuadrantsWithoutBaseUvNormalProjectionOrYFlip(float u,float v,int quadrant)
     {
         using var session=new D3D12FrameSession();
         var frame=Fixture(new(u,v),1,1,1);
         byte[][] colors=[[160,32,16,255],[16,192,32,255],[32,16,224,255],[128,160,192,255]];
-        var expected=new Vector4(new Vector3(colors[quadrant][0],colors[quadrant][1],colors[quadrant][2])/255*.5f,1);
+        Vector3 mapLin=SrgbToLin(new Vector3(colors[quadrant][0],colors[quadrant][1],colors[quadrant][2])/255f);
+        Vector3 hdr=mapLin*DirectLight(1f);
+        var expected=new Vector4(LinToSrgb(hdr),1);
         Pixel(session.Capture(frame,Width,Height),expected);
-        // Null Options selects the distinct unblended original-style slice.
-        Pixel(session.Capture(new(frame.Surface),Width,Height),expected);
+        // Null Options uses ModernV2 default options cleanly without changing UV1 selection.
+        var noOpt=new OriginalFrameScene(frame.Surface,options:new(OriginalAlphaBlendMode.Normal,false,false,BackgroundColor:Vector4.Zero){ModernV2=frame.Options!.ModernV2});
+        Pixel(session.Capture(noOpt,Width,Height),expected);
     }
 
     [Theory,InlineData(0f,false,false),InlineData(.5f,false,false),InlineData(1f,false,false),
@@ -29,17 +56,14 @@ public sealed class D3D12SubTextureTests
         using var session=new D3D12FrameSession();
         var frame=Fixture(new(.25f,.25f),c,128/255f,.2f,noDiffuse:noDiffuse,transp:transp);
         float raw=(noDiffuse?1:128/255f)*(128/255f);
-        float alpha=transp?.5f:raw*(noDiffuse||c>=1?1:c+.2f*(1-c));
-        Vector3 map=new(160/255f,32/255f,16/255f);
-        Vector3 lit=.5f*map*(c+.4f*(1-c));
-        Pixel(session.Capture(frame,Width,Height),new(lit*alpha,alpha));
-        var nullFrame=new OriginalFrameScene(frame.Surface);
-        float nullAlpha=raw*(noDiffuse||c>=1?1:c+.2f*(1-c));
-        Pixel(session.Capture(nullFrame,Width,Height),new(lit,nullAlpha));
-        var outside=Matrix4x4.Identity;outside.M41=10;
-        var options=frame.Options! with {SelfShadow=new(outside,8,8,false,false,OriginalTextureSampling.PointClamp,OriginalDepthComparison.LessEqual)};
-        var outFrame=new OriginalFrameScene(frame.Surface,options:options,materials:frame.Materials);
-        Pixel(session.Capture(outFrame,Width,Height),new(.5f*map*raw,raw));
+        float alpha=raw*(noDiffuse||c>=1?1:c+.2f*(1-c));
+        Vector3 map=SrgbToLin(new Vector3(160/255f,32/255f,16/255f));
+        Vector3 hdr=map*DirectLight(c);
+        Pixel(session.Capture(frame,Width,Height),new(LinToSrgb(hdr*alpha),alpha));
+        // Unshadowed surface (c=1, d=1/3 -> subTexLit >= 1) keeps raw combined alpha without toonWeight scaling.
+        var litFrame=Fixture(new(.25f,.25f),1f,128/255f,.2f,noDiffuse:noDiffuse,transp:transp);
+        Vector3 litHdr=map*DirectLight(1f);
+        Pixel(session.Capture(litFrame,Width,Height),new(LinToSrgb(litHdr*raw),raw));
     }
 
     [Theory,InlineData(false,false),InlineData(true,false),InlineData(false,true),InlineData(true,true),Trait("Category","Gpu")]
@@ -51,10 +75,13 @@ public sealed class D3D12SubTextureTests
         var factors=new OriginalMaterialTextureFactors(new(new(.5f,.25f,.75f,.5f),new(.1f,.2f,.3f,.25f)),
             new(new(.4f,.6f,.8f,.5f),new(.2f,.1f,0,.25f)),OriginalTextureFactor.Identity);
         frame=new(new(frame.Surface.Snapshot,[original with {TextureFactors=factors}],frame.Surface.Profile),options:frame.Options);
-        Vector3 diffuse=noDiffuse?Vector3.One:(Vector3.One*new Vector3(.5f,.25f,.75f)+new Vector3(.1f,.2f,.3f))*.75f+new Vector3(.25f);
-        var sampled=new Vector3(16/255f,192/255f,32/255f);
-        var sphere=(sampled*new Vector3(.4f,.6f,.8f)+new Vector3(.2f,.1f,0))*.75f;
-        var expected=additive&&!noDiffuse?.5f*diffuse+sphere:.5f*diffuse*(sphere+new Vector3(.25f));
+        Vector3 diffuse=noDiffuse?Vector3.One:Vector3.Max((Vector3.One*new Vector3(.5f,.25f,.75f)+new Vector3(.1f,.2f,.3f))*.75f+new Vector3(.25f),Vector3.Zero);
+        var sampled=SrgbToLin(new Vector3(16/255f,192/255f,32/255f));
+        bool subAdd=additive&&!noDiffuse;
+        Vector3 weighted=(sampled*new Vector3(.4f,.6f,.8f)+new Vector3(.2f,.1f,0))*.75f;
+        Vector3 sphere=Vector3.Max(subAdd?weighted:weighted+new Vector3(.25f),Vector3.Zero);
+        Vector3 albedo=Vector3.Max(subAdd?diffuse+sphere:diffuse*sphere,Vector3.Zero);
+        Vector3 expected=LinToSrgb(albedo*DirectLight(1f));
         Pixel(session.Capture(frame,Width,Height),new(expected,1));
     }
 
@@ -115,7 +142,13 @@ public sealed class D3D12SubTextureTests
         var binding=new OriginalStyleMaterialBinding(new(.4f),1,OriginalSphereMode.SubTexture,true) {SubTextureAdditive=additive,
             TextureFactors=OriginalMaterialTextureFactors.Identity with {Toon=new(new(1,1,1,toonWeight),Vector4.Zero)}};
         var surface=new OriginalStyleScene(snapshot,[binding],new(new(.5f),Vector3.Zero,Matrix4x4.Identity,OriginalTextureSampling.PointClamp));
-        return new(surface,options:new(OriginalAlphaBlendMode.Normal,true,transp,BackgroundColor:Vector4.Zero));
+        return new(surface,options:new(OriginalAlphaBlendMode.Normal,true,transp,BackgroundColor:Vector4.Zero)
+        {
+            ModernV2=new ModernV2Options(
+                ToneMapping:ModernV2ToneMappingMode.None,
+                LightingFeedback:NeutralFeedback,
+                Shadow:new ModernV2ShadowOptions(EnableContactShadow:false))
+        });
     }
 
     private static void Pixel(RenderedFrame frame,Vector4 expected)

@@ -132,7 +132,7 @@ public sealed record ModernV2FeatureOptions(
     bool EnableSemanticMaskedSsao = true,
     bool EnableSemanticMaskedDepthRim = true,
     bool EnableExplicitReactiveMask = true,
-    bool AllowV1FallbackOnUnsupportedHardware = true)
+    bool UseWorldSpaceSphereMap = true)
 {
     public static ModernV2FeatureOptions Default { get; } = new();
 
@@ -159,10 +159,14 @@ public sealed record ModernV2Options(
     ModernV2FeatureOptions? Features = null)
 {
     public static ModernV2Options Default { get; } = new();
+    public BloomOptions? Bloom { get; init; }
+    public AutoEmissiveOptions? AutoEmissive { get; init; }
 
     public ModernV2ShadowOptions EffectiveShadow => Shadow ?? ModernV2ShadowOptions.Default;
     public ModernV2LightingFeedbackOptions EffectiveLightingFeedback => LightingFeedback ?? ModernV2LightingFeedbackOptions.Default;
     public ModernV2FeatureOptions EffectiveFeatures => Features ?? ModernV2FeatureOptions.Default;
+    public BloomOptions EffectiveBloom => Bloom ?? BloomOptions.Default;
+    public AutoEmissiveOptions EffectiveAutoEmissive => AutoEmissive ?? AutoEmissiveOptions.Default;
 
     public void Validate()
     {
@@ -173,5 +177,7 @@ public sealed record ModernV2Options(
         Shadow?.Validate();
         LightingFeedback?.Validate();
         Features?.Validate();
+        Bloom?.Validate();
+        AutoEmissive?.Validate();
     }
 }

@@ -107,12 +107,12 @@ public sealed class D3D12FenceWaitGpuTests
     }
 
     [Fact]
-    public void PreviewRuntimeAndMeshRendererChooseTheSameAdapter()
+    public void PreviewRuntimeAndFrameSessionChooseTheSameAdapter()
     {
         using var runtime = new D3D12GpuRuntime();
-        using var mesh = new D3D12MeshRenderer();
-        Assert.Equal(runtime.AdapterName, mesh.AdapterName);
-        Assert.Equal(runtime.IsWarp, mesh.IsWarp);
-        Assert.Equal(runtime.Device.AdapterLuid, mesh.AdapterLuid);
+        using var session = new D3D12FrameSession();
+        Assert.Equal(runtime.AdapterName, session.AdapterName);
+        Assert.Equal(runtime.IsWarp, session.IsWarp);
+        Assert.Equal(runtime.Device.AdapterLuid, session.AdapterLuid);
     }
 }

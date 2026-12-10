@@ -8,7 +8,7 @@ public sealed record ViewQualityOptions(RayGiOptions? Gi = null, FrameAntialiasi
     SmaaQuality? SmaaQuality = null, int? SpatialSamples = null, ViewUpscalingOptions? Upscaling = null,
     ViewTemporalUpscalingOptions? TemporalUpscaling = null, ViewDiffusionOptions? Diffusion = null,
     SurfaceDrawOrder SurfaceOrder = SurfaceDrawOrder.OpaqueFirst,
-    RenderPipelineMode PipelineMode = RenderPipelineMode.Forward,
+    RenderPipelineMode PipelineMode = RenderPipelineMode.ModernV2,
     PathTracingOptions? PathTracing = null)
 {
     public ViewShadowOptions? Shadow { get; init; }
@@ -23,6 +23,8 @@ public sealed record ViewQualityOptions(RayGiOptions? Gi = null, FrameAntialiasi
     public float? ShadowSoftness { get; init; }
     public ScreenSpaceAoOptions? ScreenSpaceAo { get; init; }
     public ViewModernV2Options? ModernV2 { get; init; }
+    public BloomOptions? Bloom { get; init; }
+    public AutoEmissiveOptions? AutoEmissive { get; init; }
 
     public ViewDiffusionOptions EffectiveDiffusion => Diffusion ?? ViewDiffusionOptions.Off;
     public RayGiOptions EffectiveGi => Gi ?? RayGiOptions.Off;
@@ -35,6 +37,8 @@ public sealed record ViewQualityOptions(RayGiOptions? Gi = null, FrameAntialiasi
     public float EffectiveShadowSoftness => ShadowSoftness ?? 1f;
     public ScreenSpaceAoOptions EffectiveScreenSpaceAo => ScreenSpaceAo ?? ScreenSpaceAoOptions.Off;
     public ViewModernV2Options EffectiveModernV2 => ModernV2 ?? ViewModernV2Options.Default;
+    public BloomOptions EffectiveBloom => Bloom ?? BloomOptions.Default;
+    public AutoEmissiveOptions EffectiveAutoEmissive => AutoEmissive ?? AutoEmissiveOptions.Default;
     public void Validate()
     {
         EffectiveDiffusion.Validate();
@@ -43,6 +47,8 @@ public sealed record ViewQualityOptions(RayGiOptions? Gi = null, FrameAntialiasi
         EffectiveUpscaling.Validate(); EffectiveTemporalUpscaling.Validate();
         EffectiveShadow.Validate(); EffectiveSharpening.Validate(); EffectiveScreenSpaceAo.Validate();
         EffectiveModernV2.Validate();
+        Bloom?.Validate();
+        AutoEmissive?.Validate();
         if (!Enum.IsDefined(SurfaceOrder)) throw new ArgumentOutOfRangeException(nameof(SurfaceOrder));
         if (!Enum.IsDefined(PipelineMode)) throw new ArgumentOutOfRangeException(nameof(PipelineMode));
         EffectivePathTracing.Validate();
@@ -111,11 +117,15 @@ public sealed record ViewQualityOptions(RayGiOptions? Gi = null, FrameAntialiasi
             };
         }
         float? v2ShadowSoftness = ShadowSoftness ?? (ShadowFilter == ShadowFilterMode.Point ? 0f : null);
+        BloomOptions? resolvedBloom = Bloom ?? options.Bloom;
+        AutoEmissiveOptions? resolvedAutoEmissive = AutoEmissive ?? options.AutoEmissive;
         ModernV2Options? modernV2 = PipelineMode == RenderPipelineMode.ModernV2
             ? (ModernV2 is null && Shadow is null && ShadowSoftness is null && ShadowFilter is null && options.ModernV2 is { } existingV2
                 ? existingV2
                 : EffectiveModernV2.ToCoreOptions(Shadow, v2ShadowSoftness))
             : (ModernV2?.ToCoreOptions(Shadow, v2ShadowSoftness) ?? options.ModernV2);
+        if (modernV2 is not null && (resolvedBloom is not null || resolvedAutoEmissive is not null))
+            modernV2 = modernV2 with { Bloom = resolvedBloom ?? modernV2.Bloom, AutoEmissive = resolvedAutoEmissive ?? modernV2.AutoEmissive };
         var resolved = options with
         {
             RayGi = pathTracing ? RayGiOptions.Off : EffectiveGi,
@@ -132,6 +142,8 @@ public sealed record ViewQualityOptions(RayGiOptions? Gi = null, FrameAntialiasi
             ShadowFilter = ShadowFilter ?? options.ShadowFilter,
             ShadowSoftness = resolvedShadowSoftness,
             ScreenSpaceAo = pathTracing ? ScreenSpaceAoOptions.Off : (ScreenSpaceAo ?? options.ScreenSpaceAo),
+            Bloom = resolvedBloom,
+            AutoEmissive = resolvedAutoEmissive,
         };
         if (EffectiveTemporalUpscaling.Mode != ViewTemporalUpscalingMode.Off
             && (resolved.Antialiasing != FrameAntialiasing.Off || resolved.SpatialSamples != 1))

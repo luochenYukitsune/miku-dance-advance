@@ -36,8 +36,6 @@ public sealed class ModernV2CoreTests
     [Fact]
     public void RenderPipelineModeAndModernV2OptionsDefaultsAndValidation()
     {
-        Assert.Equal(0, (int)RenderPipelineMode.Forward);
-        Assert.Equal(1, (int)RenderPipelineMode.ClusteredForward);
         Assert.Equal(2, (int)RenderPipelineMode.PathTracing);
         Assert.Equal(3, (int)RenderPipelineMode.ModernV2);
 

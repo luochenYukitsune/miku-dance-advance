@@ -27,7 +27,7 @@ title: 插件开发总览（API 2）
   </a>
   <a class="doc-card" href="plugins/rendering-d3d12.html">
     <strong>4. D3D12 渲染扩展</strong>
-    <span>V1（<code>space2</code> 钩子）与 Modern V2（DXC SM6.0+ 模块化 <code>.hlsli</code>）表面画风、4 挂点后处理、可选天空 IBL。</span>
+    <span>Modern V2（DXC SM6.0+ 模块化 <code>.hlsli</code>）表面画风、4 挂点后处理、可选天空 IBL。</span>
   </a>
   <a class="doc-card" href="plugins/io-and-export.html">
     <strong>5. 导入导出与离线渲染</strong>
@@ -95,7 +95,7 @@ title: 插件开发总览（API 2）
 | | `editor.menus` | 注册 `IPluginMenuContributor`（挂入顶栏菜单或右键菜单） |
 | | `editor.panels` | 注册 `IPluginPanelProvider`（右侧聚合页签或弹出式工具窗） |
 | | `editor.ui` | 获取 `IEditorUiService`（模态表单、文件/文件夹选择、进度条、状态通知） |
-| **Domain 3：D3D12 渲染扩展** | `rendering.styles` | 注册 `IRenderingStyleProvider`（支持 V1 `StyleShaderModule` 及 Modern V2 `IModernV2RenderingStyleDefinition`） |
+| **Domain 3：D3D12 渲染扩展** | `rendering.styles` | 注册 `IRenderingStyleProvider`（Modern V2 `IModernV2RenderingStyleDefinition`，并兼容仅提供调色板数值的 `IRenderingStyleDefinition`） |
 | | `rendering.postprocess` | 注册 `IPostProcessEffectProvider`（屏幕空间多 Pass 后处理效果） |
 | | `rendering.environment` | 注册 `ISkyEnvironmentProvider`（可选天空与环境光 IBL） |
 | **Domain 4：导入导出与离线钩子** | `io.importers` | 注册 `IPluginAssetImporter`（产出中立网格/动作/姿势/灯光包） |
@@ -115,6 +115,6 @@ title: 插件开发总览（API 2）
 - `examples/Mda.HelloPlugin`：最简命令插件，演示 `IMdaPlugin` 生命周期与 `IPluginCommand`。
 - `examples/Mda.CustomStylePlugin`：纯契约自定义画风（“水墨赛璐璐”），演示内联 LUT、全局画风参数、材质模式和可选描边着色器钩子。
 - `examples/Mda.Api2ShowcasePlugin`：覆盖五大能力域的综合示例，包含菜单、双形态面板、工作区灯光/后处理/天空事务、自定义导入导出、离线帧处理器与输出封装器、事件总线及配置存储。
-- `src/Mda.StylePlugin.StarRail` / `WutheringWaves` / `Endfield`：随程序发布的三套官方画风插件（同时实现 V1 与 Modern V2 `IModernV2RenderingStyleDefinition` 双轨着色器）。
+- `src/Mda.StylePlugin.StarRail` / `WutheringWaves` / `Endfield`：随程序发布的三套官方画风插件（实现 Modern V2 `IModernV2RenderingStyleDefinition` 模块化着色器）。
 
 随附插件存放在安装目录 `plugins/<plugin-id>/` 并默认启用；用户通过“帮助 → 插件”导入的第三方 `.zip` 插件包解压在个人目录 `Plugins/` 下，默认处于停用状态，需要手动点击启用后才会运行。启用记录保存在 `Plugins/enabled.json`。

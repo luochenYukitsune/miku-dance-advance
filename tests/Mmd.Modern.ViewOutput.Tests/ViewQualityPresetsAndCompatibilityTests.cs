@@ -198,8 +198,7 @@ public sealed class ViewQualityPresetsAndCompatibilityTests
         Assert.True(ultraDxr.UseEnvironmentMipmaps);
 
         // Altering PR2/PR3 fields breaks built-in preset matching.
-        Assert.False(ViewQualityPresets.TryMatchBuiltIn(balanced with { PipelineMode = RenderPipelineMode.ClusteredForward }, out _));
-        Assert.False(ViewQualityPresets.TryMatchBuiltIn(balanced with { PipelineMode = RenderPipelineMode.Forward }, out _));
+        Assert.False(ViewQualityPresets.TryMatchBuiltIn(balanced with { PipelineMode = RenderPipelineMode.PathTracing, Antialiasing = FrameAntialiasing.Off }, out _));
         Assert.False(ViewQualityPresets.TryMatchBuiltIn(balanced with { ModernV2 = new ViewModernV2Options(ToneMapping: ModernV2ToneMappingMode.AgX) }, out _));
         Assert.False(ViewQualityPresets.TryMatchBuiltIn(balanced with { AnisotropicFiltering = 16 }, out _));
         Assert.False(ViewQualityPresets.TryMatchBuiltIn(balanced with { ScreenSpaceAo = new ScreenSpaceAoOptions(true) }, out _));
@@ -344,5 +343,90 @@ public sealed class ViewQualityPresetsAndCompatibilityTests
         var cleanReport = ViewQualityCompatibility.Evaluate(compatible);
         Assert.True(cleanReport.IsValid);
         compatible.Validate();
+    }
+
+    [Fact]
+    public void PhysicalStageConflict_EvaluatesInheritedSceneQualityAndResolvesMultiConflictExplicitly()
+    {
+        var inheritScene = new ViewQualityOptions(
+            Antialiasing: null,
+            SpatialSamples: null,
+            Upscaling: ViewUpscalingOptions.Off,
+            TemporalUpscaling: ViewTemporalUpscalingOptions.Off,
+            PipelineMode: RenderPipelineMode.ModernV2);
+
+        // 1. Inheriting clean scene AA/SSAA reports no conflict.
+        var cleanEval = ViewQualityCompatibility.EvaluatePhysicalStageConflict(
+            inheritScene,
+            hasPhysicalStageMaterial: true,
+            pathTracingSoftwareAvailable: true,
+            inheritedAntialiasing: FrameAntialiasing.Smaa1X,
+            inheritedSpatialSamples: 1);
+        Assert.False(cleanEval.HasConflict);
+        Assert.True(cleanEval.PhysicalStageActive);
+
+        // 2. Single inherited conflict (TAA, MSAA, or SSAA > 1) flags conflict and writes explicit override.
+        var inheritedTaa = ViewQualityCompatibility.EvaluatePhysicalStageConflict(
+            inheritScene, true, true, FrameAntialiasing.Taa, 1);
+        Assert.True(inheritedTaa.HasConflict);
+        Assert.Equal(PhysicalStageConflictReasonKind.Taa, inheritedTaa.ConflictReasonKind);
+        var resolvedTaa = inheritedTaa.CreateResolvedQuality(inheritScene);
+        Assert.Equal(FrameAntialiasing.Off, resolvedTaa.Antialiasing);
+        Assert.Null(resolvedTaa.SpatialSamples);
+        Assert.False(ViewQualityCompatibility.EvaluatePhysicalStageConflict(
+            resolvedTaa, true, true, FrameAntialiasing.Taa, 1).HasConflict);
+
+        var inheritedMsaa = ViewQualityCompatibility.EvaluatePhysicalStageConflict(
+            inheritScene, true, true, FrameAntialiasing.Msaa4X, 1);
+        Assert.True(inheritedMsaa.HasConflict);
+        Assert.Equal(PhysicalStageConflictReasonKind.Msaa, inheritedMsaa.ConflictReasonKind);
+        var resolvedMsaa = inheritedMsaa.CreateResolvedQuality(inheritScene);
+        Assert.Equal(FrameAntialiasing.Off, resolvedMsaa.Antialiasing);
+        Assert.False(ViewQualityCompatibility.EvaluatePhysicalStageConflict(
+            resolvedMsaa, true, true, FrameAntialiasing.Msaa4X, 1).HasConflict);
+
+        var inheritedSsaa = ViewQualityCompatibility.EvaluatePhysicalStageConflict(
+            inheritScene, true, true, FrameAntialiasing.Fxaa, 4);
+        Assert.True(inheritedSsaa.HasConflict);
+        Assert.Equal(PhysicalStageConflictReasonKind.SpatialSupersampling, inheritedSsaa.ConflictReasonKind);
+        var resolvedSsaa = inheritedSsaa.CreateResolvedQuality(inheritScene);
+        Assert.Null(resolvedSsaa.Antialiasing);
+        Assert.Equal(1, resolvedSsaa.SpatialSamples);
+        Assert.False(ViewQualityCompatibility.EvaluatePhysicalStageConflict(
+            resolvedSsaa, true, true, FrameAntialiasing.Fxaa, 4).HasConflict);
+
+        // 3. Multi-conflict with inherited null ("沿用场景") AA + SSAA + spatial/temporal upscaling:
+        //    one-click fix must resolve ALL conflicting features simultaneously.
+        var multiInherited = inheritScene with
+        {
+            Upscaling = new ViewUpscalingOptions { Mode = ViewUpscalingMode.Fsr1 },
+            TemporalUpscaling = new ViewTemporalUpscalingOptions { Mode = ViewTemporalUpscalingMode.Fsr }
+        };
+        var multiEval = ViewQualityCompatibility.EvaluatePhysicalStageConflict(
+            multiInherited,
+            hasPhysicalStageMaterial: true,
+            pathTracingSoftwareAvailable: true,
+            inheritedAntialiasing: FrameAntialiasing.Msaa4X,
+            inheritedSpatialSamples: 4);
+        Assert.True(multiEval.HasConflict);
+        Assert.True(multiEval.CanAutoResolveByDisablingIncompatibleFeatures);
+        var multiResolved = multiEval.CreateResolvedQuality(multiInherited);
+        Assert.Equal(FrameAntialiasing.Off, multiResolved.Antialiasing);
+        Assert.Equal(1, multiResolved.SpatialSamples);
+        Assert.Equal(ViewUpscalingMode.Off, multiResolved.EffectiveUpscaling.Mode);
+        Assert.Equal(ViewTemporalUpscalingMode.Off, multiResolved.EffectiveTemporalUpscaling.Mode);
+        var afterMulti = ViewQualityCompatibility.EvaluatePhysicalStageConflict(
+            multiResolved, true, true, FrameAntialiasing.Msaa4X, 4);
+        Assert.False(afterMulti.HasConflict);
+        Assert.True(afterMulti.PhysicalStageActive);
+
+        // 4. Multi-conflict with explicit TAA + SSAA > 1 (no upscaling) resolves both AA and SSAA in one pass.
+        var explicitMulti = inheritScene with { Antialiasing = FrameAntialiasing.Taa, SpatialSamples = 2 };
+        var explicitMultiEval = ViewQualityCompatibility.EvaluatePhysicalStageConflict(explicitMulti, true, true);
+        Assert.True(explicitMultiEval.HasConflict);
+        var explicitMultiResolved = explicitMultiEval.CreateResolvedQuality(explicitMulti);
+        Assert.Equal(FrameAntialiasing.Off, explicitMultiResolved.Antialiasing);
+        Assert.Equal(1, explicitMultiResolved.SpatialSamples);
+        Assert.False(ViewQualityCompatibility.EvaluatePhysicalStageConflict(explicitMultiResolved, true, true).HasConflict);
     }
 }

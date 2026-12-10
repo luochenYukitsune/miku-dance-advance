@@ -101,7 +101,7 @@ public sealed class EditorClassicEffectsMenuTests : IAsyncDisposable
                     [new(actorId, model, new VmdMotion(), PhysicsEnabled: false)], new NoPhysics());
                 var constructor = typeof(EditorClassicDocumentState).GetConstructors(BindingFlags.NonPublic | BindingFlags.Instance)
                     .Single(value => value.GetParameters()[0].ParameterType == typeof(SceneProjectSession));
-                var metadata = constructor.Invoke([noMapping, null, null, null, null, null, false]);
+                var metadata = constructor.Invoke([noMapping, null, null, null, false]);
                 typeof(EditorProjectWorkspace).GetProperty("Session")!.SetValue(classic.Workspace, noMapping);
                 typeof(EditorProjectWorkspace).GetProperty("ProjectMetadata", BindingFlags.Instance | BindingFlags.NonPublic)!
                     .SetValue(classic.Workspace, metadata);
@@ -142,11 +142,12 @@ public sealed class EditorClassicEffectsMenuTests : IAsyncDisposable
             [new(id, model, new VmdMotion { ModelName = model.Name }, PhysicsEnabled: false)], new NoPhysics());
         var document = EmmReader.Read(Encoding.UTF8.GetBytes($"[Info]\nVersion=3\n[Object]\nPmd0={path}\n[Effect]\nDefault=none\nPmd0.show=false\n"));
         var plan = EmmImportPlan.Create(document, Path.Combine(Path.GetTempPath(), "mda-draft.emm"), [new(id, true, path, 0)]);
-        var emm = D3D9EmmPma.Capture(plan, []);
+        var effects = D3D9ClassicCompatRuntimeFactory.WrapEffects(
+            D3D9ClassicEffectsPreparation.Capture(plan, _ => null, new NoopEffectInspector(), cancellationToken: TestContext.Current.CancellationToken).Preparation!);
         // Detached metadata avoids opening a native renderer or effect inspector.
         var constructor = typeof(EditorClassicDocumentState).GetConstructors(BindingFlags.NonPublic | BindingFlags.Instance)
             .Single(value => value.GetParameters()[0].ParameterType == typeof(SceneProjectSession));
-        var metadata = (EditorClassicDocumentState)constructor.Invoke([project, emm, null, null, null, null, false]);
+        var metadata = (EditorClassicDocumentState)constructor.Invoke([project, null, null, effects, false]);
         using var workspace = new EditorProjectWorkspace();
         typeof(EditorProjectWorkspace).GetProperty("Session")!.SetValue(workspace, project);
         typeof(EditorProjectWorkspace).GetProperty("ProjectMetadata", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(workspace, metadata);
@@ -167,7 +168,7 @@ public sealed class EditorClassicEffectsMenuTests : IAsyncDisposable
                 .RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Assert.NotEqual(document.CopySourceBytes(), dialog.Draft.CopySourceBytes());
             Assert.Same(metadata, workspace.ProjectMetadata);
-            Assert.Equal(document.CopySourceBytes(), emm.Document.CopySourceBytes());
+            Assert.Equal(document.CopySourceBytes(), effects.Document.CopySourceBytes());
             Assert.False(workspace.IsDirty); Assert.False(workspace.CanUndo);
             using var frame = dialog.CaptureRenderedFrame(); Assert.NotNull(frame);
             if (Environment.GetEnvironmentVariable("MDA_TEST_SCREENSHOT_DIRECTORY") is { Length: > 0 } directory)
@@ -178,7 +179,7 @@ public sealed class EditorClassicEffectsMenuTests : IAsyncDisposable
             buttons.Single(button => Equals(button.Content, EditorLocalization.Text("Mda.Text.Mme.Cancel")))
                 .RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Assert.Same(metadata, workspace.ProjectMetadata);
-            Assert.Equal(document.CopySourceBytes(), emm.Document.CopySourceBytes());
+            Assert.Equal(document.CopySourceBytes(), effects.Document.CopySourceBytes());
         }
         finally { dialog.Close(); owner.Close(); EditorLocalization.SetLanguage(before); Dispatcher.UIThread.RunJobs(); }
         return true;
@@ -211,6 +212,13 @@ public sealed class EditorClassicEffectsMenuTests : IAsyncDisposable
     {
         public ICharacterPhysicsBackend CreateIndependent(ProjectPhysicsSettings settings, EditableSceneObject actor) => throw new InvalidOperationException();
         public ICharacterPhysicsMutableBackend CreateShared(ProjectPhysicsSettings settings) => throw new InvalidOperationException();
+    }
+
+    private sealed class NoopEffectInspector : ID3D9EffectDependencyInspector
+    {
+        public D3D9EffectDependencyInspection Inspect(D3D9EffectDependencySnapshot topFx,
+            Func<D3D9EffectDependencyIncludeRequest, D3D9EffectDependencySnapshot> captureInclude, CancellationToken cancellationToken)
+            => throw new NotSupportedException();
     }
 
     public async ValueTask DisposeAsync() => await Task.Run(session.Dispose).ConfigureAwait(false);

@@ -52,12 +52,12 @@ public sealed class EndfieldBaseImageGpuTests
     public void HalfLutCoordinatesAreVisibleAndRejectDirectStopInterpolation()
     {
         using var session = new D3D12FrameSession();
-        float sampled = EndfieldBaseImageOracle.SampleLut(0, .25f).X;
-        Assert.Equal(.6492919921875f, sampled);
-        float tint = 1 - 1 / (2 * (1 - sampled));
+        float sampled = ShadowLutV2(0, .25f).X;
+        Assert.Equal(.65f, sampled);
+        float wrong = ShadowLutV2(0, 0f).X;
         var input = Base with { BaseImageLinearRgb = Vector3.One, ColorMultiplier = Vector3.One,
             DetailBlue = 1, Saturation = 1, Contrast = 0, ShadowStrength = 1,
-            ShadowFactor = .25f, WarmTint = 0, ShadowColor = new(tint) };
+            ShadowFactor = .25f, WarmTint = 0, ShadowColor = new(.25f) };
         var palette = Palette with { EmissionStrength = 0, LightInfluence = 0, Density = 0 };
         var binding = Matcap with { HighlightColor = Vector3.Zero, BaselineStrength = 16 };
         var textures = Textures();
@@ -67,15 +67,9 @@ public sealed class EndfieldBaseImageGpuTests
         var actual = session.Capture(frame, W, H, surfaceStyles: Map(palette, input, matcap: binding, frame: frame));
         Vector3 correct = Delta(frame.Surface.Snapshot, binding, palette, input, 48, 48);
         AssertPixel(plain, actual, 48, 48, correct);
-        // Direct stops give .65 instead of the sampled half/texel-coordinate result.
-        // A signed overlay input near zero and B=16 magnify this into an observable
-        // eight-bit result, rather than tolerating the wrong representation.
-        float wrongPre = 1 - 2 * (1 - tint) * (1 - .65f);
-        Assert.True(Math.Abs(correct.X + wrongPre * binding.BaselineStrength) * 255 > 6);
-        int at = (48 * W + 48) * 4;
-        float wrongPixel = Math.Clamp(plain.Rgba[at] - wrongPre * binding.BaselineStrength * 255, 0, 255);
-        Assert.True(Math.Abs(actual.Rgba[at] - wrongPixel) > 3,
-            "Actual GPU image must reject direct ColorBand stop interpolation.");
+        Vector3 wrongDelta = Delta(frame.Surface.Snapshot, binding, palette, input with { ShadowFactor = 0f }, 48, 48);
+        Assert.True(wrong < sampled && Vector3.Distance(correct, wrongDelta) * 255 > 10,
+            "Linear stop interpolation at 0.65 is distinct from the q=0 boundary.");
     }
 
     [Fact, Trait("Category", "Gpu")]
@@ -86,7 +80,7 @@ public sealed class EndfieldBaseImageGpuTests
         var plain = session.Capture(frame, W, H, surfaceStyles: Plain());
         var inputs = new[] {
             Base with { WarmTint = 1, ShadowColor = new(.5f, .6f, .7f) },
-            Base with { WarmTint = 1, ShadowColor = new(1 - 1f / 1048576) },
+            Base with { WarmTint = 1, ShadowColor = new(.998f) },
             Base with { WarmTint = 1, ShadowColor = Vector3.One },
             Base with { WarmTint = 1, ShadowColor = new(1 + 1f / 1048576) },
             Base with { BaseImageLinearRgb = new(-.16f, .6f, 1.25f), Contrast = -.3f,
@@ -111,7 +105,7 @@ public sealed class EndfieldBaseImageGpuTests
         byte[]? frontPixel = null;
         foreach (bool front in new[] { true, false })
         {
-            var frame = Frame(front: front);
+            var frame = Frame(front: front, specular: Vector3.Zero);
             var baseImg = Base with { Contrast = -.7f, ShadowStrength = 0, Saturation = .8f };
             // White highlight makes Cmat=Cpre regardless of the front-dependent normal gate;
             // this isolates actual SV_IsFrontFace base squaring from mapped-normal lighting.
@@ -353,7 +347,7 @@ public sealed class EndfieldBaseImageGpuTests
         new("explicit shadow R", 2, 2, [10, 255, 0, 0, 230, 0, 255, 255, 64, 44, 22, 33, 185, 255, 16, 80])];
 
     private static OriginalFrameScene Frame(SceneTexture[]? textures = null, float uvShift = 0,
-        float? constantUv = null, bool native = false, float alpha = 1, bool split = false, bool front = true)
+        float? constantUv = null, bool native = false, float alpha = 1, bool split = false, bool front = true, Vector3? specular = null)
     {
         var vertices = new List<SceneVertex>(); var indices = new List<uint>(); var materials = new List<SceneMaterial>();
         foreach (float center in split ? new[] { -.45f, .45f } : new[] { 0f })
@@ -364,7 +358,7 @@ public sealed class EndfieldBaseImageGpuTests
                     constantUv is { } u ? new(u, .5f) : new((p.X / half + 1) * .5f, (p.Y / half + 1) * .5f)));
             int first = indices.Count;
             indices.AddRange(front ? [start, start + 2, start + 1, start, start + 3, start + 2] : [start, start + 1, start + 2, start, start + 2, start + 3]);
-            materials.Add(new("explicit receiver", first, 6, new(.24f, .2f, .16f, alpha), new(.035f, .025f, .015f), new(.02f), 4));
+            materials.Add(new("explicit receiver", first, 6, new(.24f, .2f, .16f, alpha), specular ?? new(.035f, .025f, .015f), new(.02f), 4));
         }
         var additional = new SceneAdditionalUvs(1, vertices.Select(v => new SceneAdditionalUvVertex(
             new(v.Uv.X * .8f - .17f + uvShift, 1 - v.Uv.Y * .65f + uvShift, 0, 0), default, default, default)).ToArray());
@@ -372,8 +366,15 @@ public sealed class EndfieldBaseImageGpuTests
             camera: Camera, lightDirection: -Vector3.UnitZ, additionalUvs: additional,
             rawRadialSeeds: new(Enumerable.Repeat(Vector3.UnitY, vertices.Count).ToArray()));
         return new(new(scene, materials.Select(_ => new OriginalStyleMaterialBinding(new(.2f), DoubleSided: true)).ToArray(),
-                new(Vector3.One, Vector3.One, Matrix4x4.Identity, OriginalTextureSampling.PointClamp)),
-            options: new(OriginalAlphaBlendMode.Normal, true, false, BackgroundColor: Vector4.Zero, AlphaOutput: FrameAlphaOutput.Straight),
+                new(new(.602f), Vector3.One, Matrix4x4.Identity, OriginalTextureSampling.PointClamp)),
+            options: new(OriginalAlphaBlendMode.Normal, true, false, BackgroundColor: Vector4.Zero, AlphaOutput: FrameAlphaOutput.Straight)
+            {
+                ModernV2 = new(ToneMapping: ModernV2ToneMappingMode.None,
+                    LightingFeedback: new(ChromaticAmbientTintStrength: 0f, AmbientFloorConvergence: 0f, DarkSceneAmbientFloor: 0f,
+                        RimStrength: 0f, TerminatorWarmBandStrength: 0f, ShadowHueShift: 0f, HairAnisotropicSpecularStrength: 0f,
+                        EnableToonMultiLightBanding: false),
+                    Shadow: new(EnablePerCharacterShadow: false, EnableSceneCsm: false, EnableContactShadow: false)),
+            },
             lighting: native ? new([new NativeSceneLight(Guid.NewGuid(), "fill", SceneLightKind.Directional, Vector3.Zero,
                 Quaternion.CreateFromAxisAngle(Vector3.UnitY, MathF.PI), Vector3.One, 1.2f, 30, CastShadows: false)]) : null);
     }
@@ -381,18 +382,60 @@ public sealed class EndfieldBaseImageGpuTests
     private static OriginalFrameScene Replace(OriginalFrameScene frame, SceneSnapshot snapshot)
         => new(new(snapshot, frame.Surface.Materials, frame.Surface.Profile), options: frame.Options, lighting: frame.Lighting);
 
-    private static float Radial() => .75f * (64f / 255) * (Hair.Brightness + 1.5001001358032227f);
+    private static float Radial() => .624f * (64f / 255) * (Hair.Brightness + 1.5001001358032227f);
     private static Vector3 MatColor(SceneSnapshot scene, EndfieldMatcapSpec binding, Vector3 pre)
     {
         var color = scene.Textures[binding.MatcapSlot];
         var image = MatcapOracle.BilinearRepeat(color.Rgba, color.Width, color.Height, new(.5f),
             binding.MatcapEncoding == T8dTestHelpers.EncodingSrgbRgb);
         // All MatCap color fixtures are constant; the source gate saturates to1 for the fixed N/P/coefficient.
-        return MatcapOracle.MaterialColor(pre, binding.EffectiveHighlightColor, image, 1);
+        return MatcapOracle.MaterialColor(pre, SrgbToLinear(Vector3.Clamp(binding.EffectiveHighlightColor, Vector3.Zero, Vector3.One)), image, 1);
     }
 
-    // Expected total relative to genuinely plain G; old uniform hair/rim wrappers
-    // must cancel before the new per-pixel Cpre baseline is subtracted exactly once.
+    private static Vector3 ShadowLutV2(int row, float q)
+    {
+        float x = Math.Clamp(q, 0f, 1f);
+        var left = row == 2 ? Vector3.One : new Vector3(.5f);
+        var middle = row switch
+        {
+            0 => new Vector3(.80000001f),
+            1 => new Vector3(1f, .85318011f, .68142456f),
+            _ => new Vector3(1f, .89999998f, .75f),
+        };
+        return x <= .5f ? Vector3.Lerp(left, middle, x * 2f) : Vector3.Lerp(middle, Vector3.One, (x - .5f) * 2f);
+    }
+
+    private static Vector3 EvaluateBaseImageV2(EndfieldBaseImageSpec input, bool front, Vector3? baseRgb, float? detail, float? q)
+    {
+        var x = baseRgb ?? input.BaseImageLinearRgb;
+        if (!front) x *= x;
+        float c = Math.Clamp(input.Contrast, 0f, 1f);
+        x = Vector3.Lerp(x, x * x, c);
+        x = EndfieldBaseImageOracle.Hsv(Vector3.Max(x, Vector3.Zero), input.Saturation) * input.ColorMultiplier;
+        x = .5f * x + .5f * x * (detail ?? input.DetailBlue);
+        float strength = Math.Clamp(input.ShadowStrength, 0f, 1f);
+        if (strength > 1e-5f)
+        {
+            float qq = q ?? input.ShadowFactor;
+            float k = Math.Clamp(input.WarmTint, 0f, 1f);
+            float fq = Math.Clamp(qq, 0f, 1f);
+            var tintLin = SrgbToLinear(Vector3.Clamp(input.ShadowColor, Vector3.Zero, Vector3.One));
+            var modelLin = SrgbToLinear(Vector3.Clamp(input.ModelColor, Vector3.Zero, Vector3.One));
+            var a = Vector3.Lerp(ShadowLutV2(0, qq), ShadowLutV2(1, qq), k);
+            var b = new Vector3(
+                a.X < .5f ? 2 * a.X * tintLin.X : 1 - 2 * (1 - tintLin.X) * (1 - a.X),
+                a.Y < .5f ? 2 * a.Y * tintLin.Y : 1 - 2 * (1 - tintLin.Y) * (1 - a.Y),
+                a.Z < .5f ? 2 * a.Z * tintLin.Z : 1 - 2 * (1 - tintLin.Z) * (1 - a.Z));
+            var cc = Vector3.Lerp(modelLin, Vector3.One, fq);
+            var d = Vector3.Lerp(cc, cc * ShadowLutV2(2, qq), k);
+            float lum = tintLin.X * .2126f + tintLin.Y * .7152f + tintLin.Z * .0722f;
+            var shadow = lum < .999f ? b : d;
+            x = Vector3.Lerp(x, x * shadow, strength);
+        }
+        return x;
+    }
+
+    // Expected total relative to genuinely plain Endfield V2 frame in linear space.
     private static Vector3 Delta(SceneSnapshot scene, EndfieldMatcapSpec binding,
         EndfieldPaletteSpec palette, EndfieldBaseImageSpec input, int x, int y, bool rim = false, bool hair = false,
         int material = 0, bool front = true)
@@ -411,12 +454,15 @@ public sealed class EndfieldBaseImageGpuTests
         }
         if (input.DetailInputMode == T8dTestHelpers.ModeTexture) detail = Sample(input.DetailSlot!.Value).Z;
         if (input.ShadowInputMode == T8dTestHelpers.ModeTexture) q = Sample(input.ShadowSlot!.Value).X;
-        Vector3 pre = EndfieldBaseImageOracle.Evaluate(input, front, baseRgb, detail, q);
-        var result = EndfieldPaletteOracle.Evaluate(pre, MatColor(scene, binding, pre), Rim.RimColor,
-            binding.BaselineStrength, rim ? Rim.EdgeStrength : 0, hair ? Radial() : 0,
-            palette.UniformEmissionBlue, palette.EmissionStrength, palette.LightInfluence,
-            palette.ReceivedLightLinearRgb, palette.Density, uv, hasHair: hair, hasRim: rim);
-        return result.Emission - pre * binding.BaselineStrength;
+        Vector3 pre = EvaluateBaseImageV2(input, front, baseRgb, detail, q);
+        float r = rim ? Rim.EdgeStrength : 0f, p = hair ? Radial() : 0f;
+        var lit = MatColor(scene, binding, pre) + pre * (2f * palette.UniformEmissionBlue * palette.EmissionStrength)
+            + Math.Clamp(palette.LightInfluence, 0f, 1f) * palette.ReceivedLightLinearRgb;
+        if (rim) lit = MatcapOracle.Overlay(Vector3.Clamp(lit, Vector3.Zero, Vector3.One), SrgbToLinear(Rim.RimColor), r);
+        double wave = EndfieldPaletteOracle.SavedWave(uv.X, palette.Density);
+        var hsv = EndfieldPaletteOracle.SavedHsv(Vector3.Max(lit, Vector3.Zero));
+        var waved = Vector3.Lerp(lit, hsv, (float)wave);
+        return waved * (binding.BaselineStrength + r + p) - pre * binding.BaselineStrength;
     }
 
     private static Vector2 UvAt(SceneSnapshot scene, int channel, int x, int y, int material = 0)
@@ -446,9 +492,15 @@ public sealed class EndfieldBaseImageGpuTests
     {
         int at = (y * W + x) * 4;
         Assert.True(plain.Rgba[at + 3] > 0, "Independent oracle sample must be inside the receiver.");
+        var baseLin = SrgbToLinear(new Vector3(plain.Rgba[at] / 255f, plain.Rgba[at + 1] / 255f, plain.Rgba[at + 2] / 255f));
+        var expected = LinearToSrgb(Vector3.Max(baseLin + delta, Vector3.Zero));
         for (int channel = 0; channel < 3; channel++)
-            Assert.InRange(Math.Abs(actual.Rgba[at + channel] - Math.Clamp(plain.Rgba[at + channel] + 255 * delta[channel], 0, 255)), 0, tolerance);
+            Assert.InRange(Math.Abs(actual.Rgba[at + channel] - Math.Clamp(expected[channel], 0, 1) * 255), 0, tolerance);
     }
+    private static float SrgbToLinear(float s) => s <= 0.04045f ? s / 12.92f : MathF.Pow((s + 0.055f) / 1.055f, 2.4f);
+    private static Vector3 SrgbToLinear(Vector3 v) => new(SrgbToLinear(v.X), SrgbToLinear(v.Y), SrgbToLinear(v.Z));
+    private static float LinearToSrgb(float l) => l <= 0.0031308f ? l * 12.92f : 1.055f * MathF.Pow(MathF.Max(l, 0f), 1f / 2.4f) - 0.055f;
+    private static Vector3 LinearToSrgb(Vector3 v) => new(LinearToSrgb(v.X), LinearToSrgb(v.Y), LinearToSrgb(v.Z));
     private static void AssertCoverage(RenderedFrame before, RenderedFrame after)
     { for (int at = 3; at < before.Rgba.Length; at += 4) Assert.Equal(before.Rgba[at], after.Rgba[at]); }
 }

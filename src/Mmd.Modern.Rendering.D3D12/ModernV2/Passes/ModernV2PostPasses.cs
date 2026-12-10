@@ -400,7 +400,7 @@ internal sealed class ModernV2PostPasses(ModernV2ShaderLibrary shaders, ModernV2
             TexIndices0 = new UInt4(msaaColorSrv, msaaNormalSrv, msaaVelocitySrv, msaaSemanticSrv),
             TexIndices1 = new UInt4(msaaDepthSrv, uint.MaxValue, uint.MaxValue, uint.MaxValue),
         };
-        var pso = shaders.GetOrCreateGraphicsPso("v2:resolve-msaa:mrt4-d24s8", () =>
+        var pso = shaders.GetOrCreateGraphicsPso("v2:resolve-msaa:mrt4-d32s8", () =>
         {
             fullscreenVs ??= shaders.CompileVertex("SkyBackground.hlsl", "FullscreenVSMain");
             resolveMsaaPs ??= shaders.CompilePixel("PostResolveMsaa.hlsl", "PSResolveMsaa");
@@ -427,7 +427,7 @@ internal sealed class ModernV2PostPasses(ModernV2ShaderLibrary shaders, ModernV2
                     Format.R32G32_Float,
                     Format.R8G8B8A8_UNorm,
                 ],
-                DepthStencilFormat = Format.D24_UNorm_S8_UInt,
+                DepthStencilFormat = Format.D32_Float_S8X24_UInt,
                 SampleDescription = new(1, 0),
             };
         });

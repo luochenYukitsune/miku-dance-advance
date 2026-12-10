@@ -1,5 +1,5 @@
 using Mmd.Modern.Rendering.D3D12;
-using Vortice.D3DCompiler;
+using Mmd.Modern.Rendering.D3D12.ModernV2;
 using Xunit;
 
 namespace Mmd.Modern.Tests;
@@ -7,21 +7,24 @@ namespace Mmd.Modern.Tests;
 public sealed class SubTextureTemporalShaderTests
 {
     [Theory]
-    [InlineData("VSCharacter", "vs_5_1")]
-    [InlineData("PSOpaque", "ps_5_1")]
-    [InlineData("PSReactive", "ps_5_1")]
-    public void SharedTemporalVariantCompilesExistingTechniqueAlphaWithoutChangingOrdinarySource(string entry, string profile)
+    [InlineData("BasePass.hlsl", "VSMainV2", "vs_6_0")]
+    [InlineData("BasePass.hlsl", "PSMainV2", "ps_6_0")]
+    [InlineData("OutlinePass.hlsl", "VSOutline", "vs_6_0")]
+    [InlineData("OutlinePass.hlsl", "PSOutline", "ps_6_0")]
+    [InlineData("PostExtractReactive.hlsl", "PSExtractReactive", "ps_6_0")]
+    public void ModernV2TemporalVelocityAndReactiveShadersCompileCleanly(string fileName, string entry, string profile)
     {
-        string ordinary = D3D12TemporalInputPass.CharacterShaderSource(false);
-        string source = D3D12TemporalInputPass.CharacterShaderSource(true);
-        Assert.Contains("float alpha = PSSurface(surface).a;", source);
-        Assert.Contains("Options.y>=3?v.AdditionalUv", source);
-        Assert.Contains("alpha*=c+ToonShadowColor.w*(1-c)", source);
-        Assert.Contains("original.Position = Extent.z == 3 ? v.SourcePosition : v.Current;", source);
-        Assert.DoesNotContain("PSSurface(surface)", ordinary);
-        Assert.DoesNotContain("CoverageInput original", ordinary);
-        Assert.NotEmpty(Compiler.Compile(source, entry, "SubTextureTemporal.hlsl", profile,
-            ShaderFlags.EnableStrictness | ShaderFlags.IeeeStrictness).ToArray());
-        Assert.Equal(ordinary, D3D12TemporalInputPass.CharacterShaderSource(false));
+        var dxc = DxcShaderCompiler.GetOrCreateShared();
+        string source = ModernV2ShaderLibrary.ReadEmbedded(fileName);
+        var compiled = profile.StartsWith("vs_", StringComparison.Ordinal)
+            ? dxc.CompileVertex(source, entry, profile, ModernV2ShaderLibrary.SharedIncludeSource, sourceName: $"ModernV2/{fileName}")
+            : dxc.CompilePixel(source, entry, profile, ModernV2ShaderLibrary.SharedIncludeSource, sourceName: $"ModernV2/{fileName}");
+        Assert.NotEmpty(compiled.Dxil);
+
+        if (fileName == "BasePass.hlsl")
+        {
+            Assert.Contains("ComputeVelocityPixels", source, StringComparison.Ordinal);
+            Assert.Contains("EncodeSemanticMask", source, StringComparison.Ordinal);
+        }
     }
 }

@@ -38,7 +38,19 @@ public sealed class D3D12GlobalLightingTests
         foreach(bool straight in new[]{false,true})
         {
             var frame=new OriginalFrameScene(source.Surface,options:source.Options! with {AlphaOutput=straight?FrameAlphaOutput.Straight:FrameAlphaOutput.LegacyMax,
-                BackgroundColor=straight?Vector4.Zero:new(.17f,.23f,.31f,1)},materials:source.Materials);
+                BackgroundColor=straight?Vector4.Zero:new(.17f,.23f,.31f,1),
+                ModernV2=new ModernV2Options(
+                    ToneMapping:ModernV2ToneMappingMode.None,
+                    LightingFeedback:new ModernV2LightingFeedbackOptions(
+                        ChromaticAmbientTintStrength:0f,
+                        AmbientFloorConvergence:0f,
+                        DarkSceneAmbientFloor:0f,
+                        RimStrength:0f,
+                        TerminatorWarmBandStrength:0f,
+                        ShadowHueShift:0f,
+                        HairAnisotropicSpecularStrength:0f,
+                        EnableToonMultiLightBanding:false),
+                    Shadow:new ModernV2ShadowOptions(EnableContactShadow:false))},materials:source.Materials);
             var baseline=session.Capture(frame,129,97);
             foreach(float ev in new[]{-2f,1f})
             {
@@ -46,15 +58,26 @@ public sealed class D3D12GlobalLightingTests
                 Assert.NotEqual(baseline.Rgba,adjusted.Rgba);
                 for(int i=0;i<adjusted.Rgba.Length;i++)
                     if(i%4==3)Assert.Equal(baseline.Rgba[i],adjusted.Rgba[i]);
-                    else Assert.InRange(Math.Abs(Oracle(baseline.Rgba[i],ev)-adjusted.Rgba[i]),0,1);
+                    else
+                    {
+                        var (lo, hi) = OracleRange(baseline.Rgba[i], ev);
+                        Assert.InRange(adjusted.Rgba[i], Math.Max(0, lo - 1), Math.Min(255, hi + 1));
+                    }
             }
             Assert.Equal(baseline.Rgba,session.Capture(WithSettings(frame,new()),129,97).Rgba);
         }
-        static int Oracle(byte value,float ev)
+        static (int Min, int Max) OracleRange(byte value, float ev)
         {
-            double c=value/255.0;double linear=c<=.04045?c/12.92:Math.Pow((c+.055)/1.055,2.4);
-            linear*=Math.Pow(2,ev);double display=linear<=.0031308?linear*12.92:1.055*Math.Pow(linear,1/2.4)-.055;
-            return (int)Math.Round(Math.Clamp(display,0,1)*255,MidpointRounding.ToEven);
+            double scale = Math.Pow(2, ev);
+            int Eval(double srgbByte)
+            {
+                double c = Math.Clamp(srgbByte, 0, 255) / 255.0;
+                double linear = c <= .04045 ? c / 12.92 : Math.Pow((c + .055) / 1.055, 2.4);
+                linear *= scale;
+                double display = linear <= .0031308 ? linear * 12.92 : 1.055 * Math.Pow(linear, 1 / 2.4) - .055;
+                return (int)Math.Round(Math.Clamp(display, 0, 1) * 255, MidpointRounding.ToEven);
+            }
+            return (Eval(value - 0.5), Eval(value + 0.5));
         }
     }
 

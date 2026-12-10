@@ -83,6 +83,7 @@ internal sealed class ModernV2Bindless : IDisposable
         internal readonly int UavCapacity = uavCapacity;
         internal int NextSrv;
         internal int NextUav;
+        internal long LastFrameId = -1;
 
         internal void Reset()
         {
@@ -285,12 +286,36 @@ internal sealed class ModernV2Bindless : IDisposable
         return wrap ? ModernV2SamplerSlot.LinearWrap : ModernV2SamplerSlot.LinearClamp;
     }
 
-    /// <summary>Resets the current frame slot's bindless descriptor allocator, growing the heap if required.</summary>
+    /// <summary>
+    /// Fence-safe idempotent per-frame bindless descriptor initialization.
+    /// Resets the current frame slot's descriptor cursor at most ONCE per <see cref="D3D12GpuRuntime.FrameId"/>;
+    /// subsequent calls within the same frame preserve prior descriptors while remaining capacity suffices,
+    /// or fence-retire the full heap and allocate a fresh grown heap for subsequent draws if remaining capacity
+    /// is insufficient (shader-visible D3D12 heaps cannot be used as <c>CopyDescriptorsSimple</c> sources).
+    /// </summary>
     internal void BeginFrame(int requiredSrvCapacity = InitialSrvCapacity)
     {
         ObjectDisposedException.ThrowIf(disposed, this);
         int slot = runtime.SlotIndex;
         var current = srvSlots[slot];
+        long frameId = runtime.FrameId;
+        if (current.LastFrameId == frameId && frameId > 0)
+        {
+            int remaining = current.SrvCapacity - current.NextSrv;
+            if (remaining < requiredSrvCapacity)
+            {
+                int newCapacity = Math.Max(requiredSrvCapacity, current.SrvCapacity * 2);
+                if (runtime.IsRecording)
+                    runtime.Own(current);
+                else
+                    runtime.RetireAfterFence(current, runtime.SubmittedFence);
+                current = CreateSrvSlotRing(newCapacity);
+                current.LastFrameId = frameId;
+                srvSlots[slot] = current;
+            }
+            return;
+        }
+
         if (requiredSrvCapacity > current.SrvCapacity)
         {
             int newCapacity = Math.Max(requiredSrvCapacity, current.SrvCapacity * 2);
@@ -299,6 +324,7 @@ internal sealed class ModernV2Bindless : IDisposable
             srvSlots[slot] = current;
         }
         current.Reset();
+        current.LastFrameId = frameId;
     }
 
     /// <summary>Binds the global Modern V2 descriptor heaps, root signature, sampler tables, and unbounded bindless SRV table.</summary>
@@ -406,19 +432,35 @@ internal sealed class ModernV2Bindless : IDisposable
 
     internal GpuDescriptorHandle AllocateUavTexture2D(ID3D12Resource resource, Format format, int mipSlice = 0)
     {
+        return AllocateUav(resource, new UnorderedAccessViewDescription
+        {
+            Format = format,
+            ViewDimension = UnorderedAccessViewDimension.Texture2D,
+            Texture2D = new Texture2DUnorderedAccessView { MipSlice = mipSlice, PlaneSlice = 0 },
+        });
+    }
+
+    internal GpuDescriptorHandle AllocateRawBufferUav(ID3D12Resource resource)
+        => AllocateUav(resource, new UnorderedAccessViewDescription
+        {
+            Format = Format.R32_Typeless,
+            ViewDimension = UnorderedAccessViewDimension.Buffer,
+            Buffer = new BufferUnorderedAccessView
+            {
+                NumElements = checked((int)(resource.Description.Width / 4)),
+                Flags = BufferUnorderedAccessViewFlags.Raw,
+            },
+        });
+
+    private GpuDescriptorHandle AllocateUav(ID3D12Resource resource, UnorderedAccessViewDescription description)
+    {
         var ring = srvSlots[runtime.SlotIndex];
         if (ring.NextUav + UavTableSize > ring.UavCapacity)
             throw new InvalidOperationException("Modern V2 UAV descriptor ring capacity exceeded.");
         int baseIndex = ring.UavStart + ring.NextUav;
         ring.NextUav += UavTableSize;
-
         var cpuHandle = ring.Heap.GetCPUDescriptorHandleForHeapStart().Offset(baseIndex, srvStride);
-        device.CreateUnorderedAccessView(resource, null, new UnorderedAccessViewDescription
-        {
-            Format = format,
-            ViewDimension = UnorderedAccessViewDimension.Texture2D,
-            Texture2D = new Texture2DUnorderedAccessView { MipSlice = mipSlice, PlaneSlice = 0 },
-        }, cpuHandle);
+        device.CreateUnorderedAccessView(resource, null, description, cpuHandle);
         return ring.Heap.GetGPUDescriptorHandleForHeapStart().Offset(baseIndex, srvStride);
     }
 

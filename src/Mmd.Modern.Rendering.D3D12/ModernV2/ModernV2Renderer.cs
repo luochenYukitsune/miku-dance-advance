@@ -85,6 +85,7 @@ internal sealed class ModernV2Renderer : IDisposable
 
     internal ModernV2CapabilityReport Capabilities => capabilities;
     internal ModernV2FrameStatistics? LastStatistics { get; private set; }
+    internal D3D12NativeLightStatistics? LastNativeLightStatistics { get; private set; }
     internal ModernV2ShaderLibrary ShaderLibrary => shaders;
 
     internal ModernV2Renderer(D3D12GpuRuntime runtime, D3D12GpuCache cache)
@@ -99,7 +100,7 @@ internal sealed class ModernV2Renderer : IDisposable
 
         bindless = new ModernV2Bindless(runtime);
         shaders = new ModernV2ShaderLibrary(runtime, bindless);
-        textures = new ModernV2TextureManager(runtime);
+        textures = new ModernV2TextureManager(runtime, bindless);
         analyzer = new ModernV2SceneAnalyzer(cache, textures);
         geometryPasses = new ModernV2GeometryPasses(shaders, bindless);
         postPasses = new ModernV2PostPasses(shaders, bindless);
@@ -276,8 +277,8 @@ internal sealed class ModernV2Renderer : IDisposable
     internal void BeginExternalFrame(int sceneTextureCount, int sampleCount, int sceneMaterialCount = 0)
     {
         ObjectDisposedException.ThrowIf(disposed, this);
-        int perSample = Math.Max(1024, sceneTextureCount * 4 + sceneMaterialCount * 4 + 256);
-        int estimatedSrvs = Math.Max(4096, checked(perSample * Math.Max(1, sampleCount) + 512));
+        int perSample = Math.Max(1024, checked(sceneTextureCount * 4 + sceneMaterialCount * 15 + 1024));
+        int estimatedSrvs = Math.Max(4096, checked(perSample * Math.Max(1, sampleCount) + 1024));
         bindless.BeginFrame(estimatedSrvs);
     }
 
@@ -304,7 +305,10 @@ internal sealed class ModernV2Renderer : IDisposable
         Func<D3D12GpuTarget, D3D12GpuTarget>? beforeBloomHook = null,
         Action<string, D3D12GpuTarget>? onChannelRecorded = null,
         IModernV2PluginStyleProvider? pluginStyles = null,
-        bool deferStraightAlphaUnpremultiply = false)
+        bool deferStraightAlphaUnpremultiply = false,
+        float? rayGiOcclusionStrength = null,
+        RayGiComposition? rayGiComposition = null,
+        RayGiToonResponse? rayGiToonResponse = null)
     {
         ObjectDisposedException.ThrowIf(disposed, this);
         ArgumentNullException.ThrowIfNull(context);
@@ -325,15 +329,16 @@ internal sealed class ModernV2Renderer : IDisposable
         bool emptyScene = scene.IsEmpty || vertexBuffer is null || indexBuffer is null;
         bool straightAlpha = frame.Options?.AlphaOutput == FrameAlphaOutput.Straight;
 
-        // Compute estimated bindless SRV slots and reset per-slot ring.
-        int estimatedSrvs = Math.Max(4096, scene.Textures.Count * 4 + scene.Materials.Count * 4 + 256);
+        // Compute estimated bindless SRV slots and initialize per-slot ring once per frame.
+        int estimatedSrvs = Math.Max(4096, checked(scene.Textures.Count * 4 + scene.Materials.Count * 15 + 1024));
         bindless.BeginFrame(estimatedSrvs);
-
-        var prepared = analyzer.Prepare(
-            context, frame, options, bindless, renderWidth, renderHeight, surfaceStyles, preparedSky, pluginStyles);
 
         // Camera & previous-frame velocity matrices and previous-frame deformed vertices
         var (viewProj, invViewProj, viewMat, projMat) = ComputeCameraMatrices(camera, renderWidth, renderHeight);
+
+        var prepared = analyzer.Prepare(
+            context, frame, options, bindless, renderWidth, renderHeight, surfaceStyles, preparedSky, pluginStyles,
+            cameraViewProjection: viewProj, transparentSamples: msaaSamples);
 
         var prevViewProj = (!resetVelocityHistory && hasCommittedPrev) ? committedPrevViewProj : viewProj;
         var prevWorld = (!resetVelocityHistory && hasCommittedPrev) ? committedPrevWorld : scene.World;
@@ -365,6 +370,7 @@ internal sealed class ModernV2Renderer : IDisposable
             && prepared.NativeShadowMatricesBufferSrv != uint.MaxValue;
         bool outlineActive = !emptyScene && prepared.OutlineDraws.Count > 0;
         bool translucentActive = !emptyScene && prepared.TranslucentDraws.Count > 0;
+        bool groundShadowActive = !emptyScene && frame.Options?.GroundShadow is { } gs && gs.ProjectionDirection.Y < 0f && prepared.GroundShadowDraws.Count > 0;
         bool ssaoActive = !emptyScene && frame.Options?.ScreenSpaceAo is { IsActive: true };
         bool contactShadowActive = !emptyScene && shadowOpts.EnableContactShadow && shadowOpts.ContactShadowStrength > 0f;
         bool depthRimActive = !emptyScene && ((depthRimOptions is { IsActive: true })
@@ -374,8 +380,13 @@ internal sealed class ModernV2Renderer : IDisposable
         bool skyBgActive = preparedSky is { Descriptor.RenderBackground: true } && !(straightAlpha && bgSrgb.W < 0.999f);
 
         float totalExposureEv = options.ExposureEv + (frame.Lighting?.Settings.ExposureEv ?? 0f);
+        float effectiveGiOcclusion = Math.Clamp(
+            rayGiOcclusionStrength ?? (frame.Options?.RayGi is { Enabled: true } rgiOpt ? rgiOpt.OcclusionStrength : 0f),
+            0f, 1f);
+        var effectiveGiComposition = rayGiComposition ?? frame.Options?.RayGi?.Composition ?? RayGiComposition.Additive;
+        var effectiveGiToonResponse = rayGiToonResponse ?? frame.Options?.RayGi?.ToonResponse ?? RayGiToonResponse.Continuous;
         ulong giBytes = checked((ulong)renderWidth * (ulong)renderHeight * 16UL);
-        uint rayGiBufSrv = rayGiBuffer is not null && rayGiStrength > 1e-4f
+        uint rayGiBufSrv = rayGiBuffer is not null && (rayGiStrength > 1e-4f || effectiveGiOcclusion > 1e-4f)
             ? bindless.AllocateRawBufferSrv(rayGiBuffer, giBytes)
             : uint.MaxValue;
 
@@ -388,7 +399,9 @@ internal sealed class ModernV2Renderer : IDisposable
         var baseFrameCb = BuildFrameConstants(
             frame, options, prepared, camera, renderWidth, renderHeight,
             viewProj, invViewProj, prevViewProj, viewMat, projMat, prevJitter,
-            totalExposureEv, rayGiBufSrv, rayGiStrength, pcsmActive, csmCascadeCount, hairDepthActive);
+            totalExposureEv, rayGiBufSrv, rayGiStrength,
+            pcsmActive, csmCascadeCount, hairDepthActive,
+            effectiveGiOcclusion, effectiveGiComposition, effectiveGiToonResponse);
 
         // If an external Linear HDR Temporal AA / FSR2 / XeSS / DLSS / RenderScale callback or BeforePostProcess/BeforeBloom
         // plugin hook is active, split into Graph 1 (Render-Res HDR) -> External Hooks/AA/Scale -> Graph 2 (Display-Res Bloom + ToneMap).
@@ -396,6 +409,45 @@ internal sealed class ModernV2Renderer : IDisposable
         bool splitForExternal = hdrUpscaleOrTaa is not null || beforePostProcessHook is not null || beforeBloomHook is not null;
         int straightAlphaMode = straightAlpha ? (deferStraightAlphaUnpremultiply ? 2 : 1) : 0;
 
+        if (emptyScene && !skyBgActive && !splitForExternal)
+        {
+            var clearSrgb = straightAlpha
+                ? new Color4(bgSrgb.X * bgSrgb.W, bgSrgb.Y * bgSrgb.W, bgSrgb.Z * bgSrgb.W, bgSrgb.W)
+                : new Color4(bgSrgb.X, bgSrgb.Y, bgSrgb.Z, bgSrgb.W);
+            if (displayOutput.State != ResourceStates.RenderTarget)
+            {
+                context.Commands.ResourceBarrierTransition(displayOutput.Resource, displayOutput.State, ResourceStates.RenderTarget);
+                displayOutput.State = ResourceStates.RenderTarget;
+            }
+            context.Commands.ClearRenderTargetView(displayOutput.Handle, clearSrgb);
+            displayOutput.Initialized = true;
+            onChannelRecorded?.Invoke("modern-v2:tonemap-srgb", displayOutput);
+            pendingPrevVertexCopied = false;
+            LastNativeLightStatistics = null;
+            var emptyStats = new ModernV2FrameStatistics(
+                Active: true,
+                UsedV1Fallback: false,
+                FallbackReason: null,
+                ToneMappingMode: options.ToneMapping,
+                PcsmActive: false,
+                CsmCascadeCount: 0,
+                HairDepthPrePassActive: false,
+                EyeOverHairStencilActive: false,
+                SmoothNormalOutlineActive: false,
+                ContactShadowActive: false,
+                SemanticSsaoActive: false,
+                SemanticDepthRimActive: false,
+                HdrBloomActive: bloomActive,
+                SceneDrawCalls: 0,
+                PostPassDrawCalls: 0,
+                RenderGraph: null,
+                PipelineLibraryHits: runtime.PipelineLibrary.LibraryHits - libHitsBefore,
+                PipelineLibraryStores: runtime.PipelineLibrary.LibraryStores - libStoresBefore);
+            LastStatistics = emptyStats;
+            return new RecordResult(displayOutput, 0, 0, emptyStats);
+        }
+
+        int nativeShadowDraws = 0;
         RgExecutionStatistics rgStats;
         if (!splitForExternal)
         {
@@ -404,9 +456,9 @@ internal sealed class ModernV2Renderer : IDisposable
                 vertexBuffer, prevVertexBuffer, indexBuffer, baseFrameCb, bgClearColor, prevWorld,
                 preparedSky, depthRimOptions, bloomOptions, toneCurveOptions, diffusionOptions,
                 emptyScene, straightAlphaMode, skyBgActive, pcsmActive, csmCascadeCount,
-                hairDepthActive, nativeShadowActive, eyeOverHairActive, outlineActive, translucentActive,
+                hairDepthActive, nativeShadowActive, eyeOverHairActive, outlineActive, translucentActive, groundShadowActive,
                 ssaoActive, contactShadowActive, depthRimActive, bloomActive, diffusionActive, totalExposureEv,
-                ref sceneDraws, ref postDraws);
+                ref sceneDraws, ref postDraws, d => nativeShadowDraws += d);
             displayOutput.Initialized = true;
             onChannelRecorded?.Invoke("modern-v2:tonemap-srgb", displayOutput);
         }
@@ -418,12 +470,24 @@ internal sealed class ModernV2Renderer : IDisposable
                 preparedSky, depthRimOptions, bloomOptions, toneCurveOptions, diffusionOptions,
                 hdrUpscaleOrTaa, beforePostProcessHook, beforeBloomHook,
                 emptyScene, straightAlphaMode, skyBgActive, pcsmActive, csmCascadeCount,
-                hairDepthActive, nativeShadowActive, eyeOverHairActive, outlineActive, translucentActive,
+                hairDepthActive, nativeShadowActive, eyeOverHairActive, outlineActive, translucentActive, groundShadowActive,
                 ssaoActive, contactShadowActive, depthRimActive, bloomActive, diffusionActive, totalExposureEv,
-                ref sceneDraws, ref postDraws, onChannelRecorded);
+                ref sceneDraws, ref postDraws, onChannelRecorded, d => nativeShadowDraws += d);
             displayOutput.Initialized = true;
             onChannelRecorded?.Invoke("modern-v2:tonemap-srgb", displayOutput);
         }
+
+        LastNativeLightStatistics = !emptyScene && (prepared.NativeLightCount > 0 || OriginalStyleHelpers.HasNativeLights(frame))
+            ? new D3D12NativeLightStatistics(
+                (int)prepared.NativeLightCount,
+                prepared.NativeShadowFaces.Count,
+                nativeShadowDraws,
+                NativeLightShadowAtlasLayout.TileSize,
+                rayGiBuffer is not null)
+            {
+                ShadowCasterDraws = prepared.NativeShadowFaces.Count * prepared.NativeShadowCasters.Count,
+            }
+            : null;
 
         if (!emptyScene)
             CapturePreviousVertexBuffer(context, scene, vertexBuffer!, topologyHash);
@@ -469,7 +533,10 @@ internal sealed class ModernV2Renderer : IDisposable
         D3D12DepthRimOptions? depthRimOptions = null,
         bool resetVelocityHistory = false,
         bool recordPendingVelocity = false,
-        IModernV2PluginStyleProvider? pluginStyles = null)
+        IModernV2PluginStyleProvider? pluginStyles = null,
+        float? rayGiOcclusionStrength = null,
+        RayGiComposition? rayGiComposition = null,
+        RayGiToonResponse? rayGiToonResponse = null)
     {
         ObjectDisposedException.ThrowIf(disposed, this);
         msaaSamples = msaaSamples is 2 or 4 or 8 ? msaaSamples : 1;
@@ -486,9 +553,10 @@ internal sealed class ModernV2Renderer : IDisposable
         bool emptyScene = scene.IsEmpty || vertexBuffer is null || indexBuffer is null;
         bool straightAlpha = frame.Options?.AlphaOutput == FrameAlphaOutput.Straight;
 
-        var prepared = analyzer.Prepare(
-            context, frame, options, bindless, renderWidth, renderHeight, surfaceStyles, preparedSky, pluginStyles);
         var (viewProj, invViewProj, viewMat, projMat) = ComputeCameraMatrices(camera, renderWidth, renderHeight);
+        var prepared = analyzer.Prepare(
+            context, frame, options, bindless, renderWidth, renderHeight, surfaceStyles, preparedSky, pluginStyles,
+            cameraViewProjection: viewProj, transparentSamples: msaaSamples);
         var prevViewProj = (!resetVelocityHistory && hasCommittedPrev) ? committedPrevViewProj : viewProj;
         var prevWorld = (!resetVelocityHistory && hasCommittedPrev) ? committedPrevWorld : scene.World;
         var prevJitter = (!resetVelocityHistory && hasCommittedPrev) ? committedPrevJitter : camera.ProjectionJitterPixels;
@@ -518,6 +586,7 @@ internal sealed class ModernV2Renderer : IDisposable
             && prepared.NativeShadowMatricesBufferSrv != uint.MaxValue;
         bool outlineActive = !emptyScene && prepared.OutlineDraws.Count > 0;
         bool translucentActive = !emptyScene && prepared.TranslucentDraws.Count > 0;
+        bool groundShadowActive = !emptyScene && frame.Options?.GroundShadow is { } gs && gs.ProjectionDirection.Y < 0f && prepared.GroundShadowDraws.Count > 0;
         bool ssaoActive = !emptyScene && frame.Options?.ScreenSpaceAo is { IsActive: true };
         bool contactShadowActive = !emptyScene && shadowOpts.EnableContactShadow && shadowOpts.ContactShadowStrength > 0f;
         bool depthRimActive = !emptyScene && ((depthRimOptions is { IsActive: true })
@@ -525,15 +594,22 @@ internal sealed class ModernV2Renderer : IDisposable
         bool skyBgActive = preparedSky is { Descriptor.RenderBackground: true } && !(straightAlpha && bgSrgb.W < 0.999f);
 
         float totalExposureEv = options.ExposureEv + (frame.Lighting?.Settings.ExposureEv ?? 0f);
+        float effectiveGiOcclusion = Math.Clamp(
+            rayGiOcclusionStrength ?? (frame.Options?.RayGi is { Enabled: true } rgiOpt ? rgiOpt.OcclusionStrength : 0f),
+            0f, 1f);
+        var effectiveGiComposition = rayGiComposition ?? frame.Options?.RayGi?.Composition ?? RayGiComposition.Additive;
+        var effectiveGiToonResponse = rayGiToonResponse ?? frame.Options?.RayGi?.ToonResponse ?? RayGiToonResponse.Continuous;
         ulong giBytes = checked((ulong)renderWidth * (ulong)renderHeight * 16UL);
-        uint rayGiBufSrv = rayGiBuffer is not null && rayGiStrength > 1e-4f
+        uint rayGiBufSrv = rayGiBuffer is not null && (rayGiStrength > 1e-4f || effectiveGiOcclusion > 1e-4f)
             ? bindless.AllocateRawBufferSrv(rayGiBuffer, giBytes)
             : uint.MaxValue;
 
         var activeFrameCb = BuildFrameConstants(
             frame, options, prepared, camera, renderWidth, renderHeight,
             viewProj, invViewProj, prevViewProj, viewMat, projMat, prevJitter,
-            totalExposureEv, rayGiBufSrv, rayGiStrength, pcsmActive, csmCascadeCount, hairDepthActive);
+            totalExposureEv, rayGiBufSrv, rayGiStrength,
+            pcsmActive, csmCascadeCount, hairDepthActive,
+            effectiveGiOcclusion, effectiveGiComposition, effectiveGiToonResponse);
         ulong activeFrameCbv = context.UploadConstants(activeFrameCb);
 
         int localSceneDraws = 0;
@@ -570,16 +646,17 @@ internal sealed class ModernV2Renderer : IDisposable
             activeFrameCbv = context.UploadConstants(activeFrameCb);
         }
 
+        int nativeShadowDraws = 0;
         AddShadowAndHairDepthPasses(
             frame, options, prepared, vertexBuffer, indexBuffer, prevWorld,
             rgPcsm, rgCsm, rgHairDepth, rgNativeShadow, renderWidth, renderHeight,
             pcsmActive, csmCascadeCount, hairDepthActive, nativeShadowActive,
-            () => activeFrameCbv, d => localSceneDraws += d);
+            () => activeFrameCbv, d => localSceneDraws += d, d => nativeShadowDraws += d);
 
         AddGeometryAndSkyWithOptionalMsaa(
             frame, options, prepared, vertexBuffer, prevVertexBuffer, indexBuffer, prevWorld, bgClearColor,
             preparedSky, renderWidth, renderHeight, msaaSamples, emptyScene, skyBgActive,
-            pcsmActive, csmCascadeCount, hairDepthActive, nativeShadowActive, eyeOverHairActive, outlineActive, translucentActive,
+            pcsmActive, csmCascadeCount, hairDepthActive, nativeShadowActive, eyeOverHairActive, outlineActive, translucentActive, groundShadowActive,
             baseHdrTarget, rgNormal, rgVelocity, rgSemantic, rgSceneDepth, rgPcsm, rgCsm, rgHairDepth, rgNativeShadow,
             (pSrv, c0, c1, c2, hSrv, nSrv) =>
             {
@@ -615,7 +692,7 @@ internal sealed class ModernV2Renderer : IDisposable
                 ctx =>
                 {
                     uint semSrv = bindless.AllocateTex2DSrv(ctx.GetResource(rgSemantic), Format.R8G8B8A8_UNorm);
-                    uint depthSrv = bindless.AllocateTex2DSrv(ctx.GetResource(rgSceneDepth), Format.R24_UNorm_X8_Typeless);
+                    uint depthSrv = bindless.AllocateTex2DSrv(ctx.GetResource(rgSceneDepth), Format.R32_Float_X8X24_Typeless);
                     postPasses.RecordExtractReactiveAndDepth(ctx.RecordingContext,
                         ctx.GetRtv(rgScratchReactive), ctx.GetRtv(rgDepthR32),
                         renderWidth, renderHeight, activeFrameCbv, semSrv, depthSrv);
@@ -624,6 +701,17 @@ internal sealed class ModernV2Renderer : IDisposable
         }
 
         var stats = renderGraph.Execute(context);
+        LastNativeLightStatistics = !emptyScene && (prepared.NativeLightCount > 0 || OriginalStyleHelpers.HasNativeLights(frame))
+            ? new D3D12NativeLightStatistics(
+                (int)prepared.NativeLightCount,
+                prepared.NativeShadowFaces.Count,
+                nativeShadowDraws,
+                NativeLightShadowAtlasLayout.TileSize,
+                rayGiBuffer is not null)
+            {
+                ShadowCasterDraws = prepared.NativeShadowFaces.Count * prepared.NativeShadowCasters.Count,
+            }
+            : null;
         if (recordPendingVelocity)
         {
             if (!emptyScene)
@@ -660,10 +748,13 @@ internal sealed class ModernV2Renderer : IDisposable
         D3D12BloomOptions? bloomOptions,
         D3D12ToneCurveOptions? toneCurveOptions,
         D3D12DiffusionOptions? diffusionOptions,
-        bool deferStraightAlphaUnpremultiply = false)
+        bool deferStraightAlphaUnpremultiply = false,
+        ModernV2ToneMappingMode? toneMappingOverride = null)
     {
         ObjectDisposedException.ThrowIf(disposed, this);
+        bindless.BeginFrame(256);
         var options = frame.Options?.ModernV2 ?? ModernV2Options.Default;
+        var effectiveToneMapping = toneMappingOverride ?? options.ToneMapping;
         int displayWidth = displayOutput.Width;
         int displayHeight = displayOutput.Height;
         bool straightAlpha = frame.Options?.AlphaOutput == FrameAlphaOutput.Straight;
@@ -675,7 +766,7 @@ internal sealed class ModernV2Renderer : IDisposable
         var dummyFrameCb = new ModernV2FrameConstants
         {
             ViewportMetrics = new Vector4(displayWidth, displayHeight, 1f / displayWidth, 1f / displayHeight),
-            ToneMapParams = new Vector4(MathF.Pow(2f, Math.Clamp(totalExposureEv, -10f, 10f)), (float)(uint)options.ToneMapping, 1f, 1f),
+            ToneMapParams = new Vector4(MathF.Pow(2f, Math.Clamp(totalExposureEv, -10f, 10f)), (float)(uint)effectiveToneMapping, 1f, 1f),
             ToneMapTints = Vector4.One,
             NativeShadowMeta = new UInt4(uint.MaxValue, uint.MaxValue, 0u, 0u),
         };
@@ -709,7 +800,7 @@ internal sealed class ModernV2Renderer : IDisposable
 
         AddToneMappingPass(
             displayWidth, displayHeight, postHdr, rgDisplayOut, displayOutput.Format,
-            options.ToneMapping, totalExposureEv, toneCurveOptions, straightAlphaMode,
+            effectiveToneMapping, totalExposureEv, toneCurveOptions, straightAlphaMode,
             () => frameCbv, d => localPostDraws += d);
 
         var stats = renderGraph.Execute(context);
@@ -720,12 +811,420 @@ internal sealed class ModernV2Renderer : IDisposable
         return (localPostDraws, stats);
     }
 
-    internal void PublishExternalStatistics(ModernV2FrameStatistics stats) => LastStatistics = stats;
-
-    private static (Matrix4x4 ViewProj, Matrix4x4 InvViewProj, Matrix4x4 View, Matrix4x4 Proj) ComputeCameraMatrices(
-        SceneCamera camera, int width, int height)
+    /// <summary>
+    /// Renders non-PhysicalStage stylized surfaces, shadows, and outlines on top of PathTracing's linear HDR color + Reverse-Z depth.
+    /// </summary>
+    internal (int SceneDraws, RgExecutionStatistics? RenderGraph) RecordStyledOverlayOnPathTracing(
+        D3D12RecordingContext context,
+        OriginalFrameScene frame,
+        D3D12GpuTarget hdrTarget,
+        D3D12GpuTarget depthTarget,
+        ID3D12Resource? vertexBuffer,
+        ID3D12Resource? indexBuffer,
+        D3D12SurfaceStyleMap? surfaceStyles = null,
+        D3D12SkyEnvironmentPass.PreparedSky? preparedSky = null,
+        IModernV2PluginStyleProvider? pluginStyles = null)
     {
-        var viewProj = camera.ViewProjection(width, height);
+        ObjectDisposedException.ThrowIf(disposed, this);
+        ArgumentNullException.ThrowIfNull(context);
+        ArgumentNullException.ThrowIfNull(frame);
+        ArgumentNullException.ThrowIfNull(hdrTarget);
+        ArgumentNullException.ThrowIfNull(depthTarget);
+        if (hdrTarget.Format != Format.R16G16B16A16_Float || depthTarget.Format != Format.D32_Float_S8X24_UInt)
+            throw new ArgumentException("Path tracing styled overlay requires R16G16B16A16_Float HDR target and D32_Float_S8X24_UInt depth.", nameof(hdrTarget));
+
+        var scene = frame.Surface.Snapshot;
+        if (scene.IsEmpty || vertexBuffer is null || indexBuffer is null)
+            return (0, null);
+
+        var options = frame.Options?.ModernV2 ?? ModernV2Options.Default;
+        options.Validate();
+        var shadowOpts = options.EffectiveShadow;
+        var featureOpts = options.EffectiveFeatures;
+        var camera = frame.Options?.CameraOverride ?? scene.Camera;
+        int width = hdrTarget.Width;
+        int height = hdrTarget.Height;
+
+        bindless.BeginFrame(Math.Max(4096, checked(scene.Textures.Count * 4 + scene.Materials.Count * 15 + 1024)));
+        var (viewProj, invViewProj, viewMat, projMat) = ComputeCameraMatrices(camera, width, height);
+        var prepared = analyzer.Prepare(
+            context, frame, options, bindless, width, height, surfaceStyles, preparedSky, pluginStyles,
+            cameraViewProjection: viewProj, excludePhysicalStage: true, transparentSamples: 1);
+
+        if (prepared.OpaqueDraws.Count == 0 && prepared.TranslucentDraws.Count == 0
+            && prepared.OutlineDraws.Count == 0 && prepared.EyeOverHairDraws.Count == 0)
+            return (0, null);
+
+        bool pcsmActive = shadowOpts.EnablePerCharacterShadow && prepared.Pcsm is not null && prepared.PcsmCasters.Count > 0;
+        int csmCascadeCount = shadowOpts.EnableSceneCsm && prepared.Csm is { Cascades.Count: > 0 } && prepared.CsmCasters.Count > 0
+            ? prepared.Csm.Cascades.Count : 0;
+        bool hairDepthActive = prepared.HairDepthDraws.Count > 0
+            && ((featureOpts.EnableEyeOverHairStencil && prepared.EyeOverHairDraws.Count > 0)
+                || (shadowOpts.EnableHairOnFaceShadow && prepared.Materials.Any(m => MaterialSemanticClassifier.ReceivesHairOnFaceShadow(m.CoreRole))));
+        bool nativeShadowActive = prepared.NativeShadowFaces.Count > 0 && prepared.NativeShadowCasters.Count > 0;
+        bool eyeOverHairActive = featureOpts.EnableEyeOverHairStencil && prepared.EyeOverHairDraws.Count > 0 && hairDepthActive;
+        bool outlineActive = prepared.OutlineDraws.Count > 0;
+        bool translucentActive = prepared.TranslucentDraws.Count > 0;
+        float totalExposureEv = options.ExposureEv + (frame.Lighting?.Settings.ExposureEv ?? 0f);
+
+        var frameCbTemplate = BuildFrameConstants(
+            frame, options, prepared, camera, width, height, viewProj, invViewProj, viewProj, viewMat, projMat,
+            Vector2.Zero, totalExposureEv, uint.MaxValue, 0f,
+            pcsmActive, csmCascadeCount, hairDepthActive);
+        var activeFrameCb = frameCbTemplate;
+        ulong activeFrameCbv = context.UploadConstants(activeFrameCb);
+
+        renderGraph.BeginGraph();
+        var rgHdr = renderGraph.ImportTexture(
+            hdrTarget.Name, hdrTarget.Resource,
+            hdrTarget.State, ResourceStates.PixelShaderResource,
+            width, height, hdrTarget.Format, rtv: hdrTarget.Handle);
+        var rgSceneDepth = renderGraph.ImportTexture(
+            depthTarget.Name, depthTarget.Resource,
+            depthTarget.State, ResourceStates.DepthWrite,
+            width, height, depthTarget.Format, dsv: depthTarget.Handle);
+
+        var zeroClearF4 = new ClearValue(Format.R16G16B16A16_Float, new Color4(0f, 0f, 0f, 0f));
+        var zeroClearF2 = new ClearValue(Format.R32G32_Float, new Color4(0f, 0f, 0f, 0f));
+        var zeroClearU4 = new ClearValue(Format.R8G8B8A8_UNorm, new Color4(0f, 0f, 0f, 0f));
+        var depth32Clear = new ClearValue(Format.D32_Float, new DepthStencilValue(1f, 0));
+        var hairDepthClear = new ClearValue(Format.D32_Float, new DepthStencilValue(0f, 0));
+
+        var rgNormal = renderGraph.CreateTransientTexture(new RgTextureDesc("V2.PtNormal", width, height, Format.R16G16B16A16_Float, ResourceFlags.AllowRenderTarget, OptimizedClearValue: zeroClearF4));
+        var rgVelocity = renderGraph.CreateTransientTexture(new RgTextureDesc("V2.PtVelocity", width, height, Format.R32G32_Float, ResourceFlags.AllowRenderTarget, OptimizedClearValue: zeroClearF2));
+        var rgSemantic = renderGraph.CreateTransientTexture(new RgTextureDesc("V2.PtSemantic", width, height, Format.R8G8B8A8_UNorm, ResourceFlags.AllowRenderTarget, OptimizedClearValue: zeroClearU4));
+        var rgPcsm = pcsmActive
+            ? renderGraph.CreateTransientTexture(new RgTextureDesc("V2.PtPCSM", prepared.Pcsm!.Resolution, prepared.Pcsm.Resolution, Format.R32_Typeless, ResourceFlags.AllowDepthStencil, OptimizedClearValue: depth32Clear, DsvFormat: Format.D32_Float, SrvFormat: Format.R32_Float))
+            : RgTextureHandle.Invalid;
+        var rgCsm = new RgTextureHandle[3] { RgTextureHandle.Invalid, RgTextureHandle.Invalid, RgTextureHandle.Invalid };
+        for (int c = 0; c < csmCascadeCount; c++)
+        {
+            rgCsm[c] = renderGraph.CreateTransientTexture(new RgTextureDesc($"V2.PtCSM.{c}", prepared.Csm!.Resolution, prepared.Csm.Resolution, Format.R32_Typeless, ResourceFlags.AllowDepthStencil, OptimizedClearValue: depth32Clear, DsvFormat: Format.D32_Float, SrvFormat: Format.R32_Float));
+        }
+        var rgHairDepth = hairDepthActive
+            ? renderGraph.CreateTransientTexture(new RgTextureDesc("V2.PtHairDepth", width, height, Format.R32_Typeless, ResourceFlags.AllowDepthStencil, OptimizedClearValue: hairDepthClear, DsvFormat: Format.D32_Float, SrvFormat: Format.R32_Float))
+            : RgTextureHandle.Invalid;
+        var rgNativeShadow = nativeShadowActive
+            ? renderGraph.CreateTransientTexture(new RgTextureDesc("V2.PtNativeShadow", prepared.NativeShadowAtlasLayout.Width, prepared.NativeShadowAtlasLayout.Height, Format.R32_Typeless, ResourceFlags.AllowDepthStencil, OptimizedClearValue: depth32Clear, DsvFormat: Format.D32_Float, SrvFormat: Format.R32_Float))
+            : RgTextureHandle.Invalid;
+
+        int localDraws = 0;
+        AddShadowAndHairDepthPasses(
+            frame, options, prepared, vertexBuffer, indexBuffer, scene.World,
+            rgPcsm, rgCsm, rgHairDepth, rgNativeShadow, width, height,
+            pcsmActive, csmCascadeCount, hairDepthActive, nativeShadowActive,
+            () => activeFrameCbv, d => localDraws += d);
+
+        renderGraph.AddPass("V2.PtStyled.ClearScratch",
+            b =>
+            {
+                b.Write(rgNormal, RgResourceUsage.RenderTarget);
+                b.Write(rgVelocity, RgResourceUsage.RenderTarget);
+                b.Write(rgSemantic, RgResourceUsage.RenderTarget);
+                b.Write(rgSceneDepth, RgResourceUsage.DepthWrite);
+            },
+            ctx =>
+            {
+                ctx.Commands.ClearRenderTargetView(ctx.GetRtv(rgNormal), new Color4(0f, 0f, 0f, 0f));
+                ctx.Commands.ClearRenderTargetView(ctx.GetRtv(rgVelocity), new Color4(0f, 0f, 0f, 0f));
+                ctx.Commands.ClearRenderTargetView(ctx.GetRtv(rgSemantic), new Color4(0f, 0f, 0f, 0f));
+                ctx.Commands.ClearDepthStencilView(ctx.GetDsv(rgSceneDepth), ClearFlags.Stencil, 0f, 0);
+            });
+
+        bool boundShadows = false;
+        void EnsureShadowSrvsBound(RgPassContext ctx)
+        {
+            if (boundShadows) return;
+            boundShadows = true;
+            uint pSrv = (pcsmActive && rgPcsm.IsValid) ? bindless.AllocateTex2DSrv(ctx.GetResource(rgPcsm), Format.R32_Float) : uint.MaxValue;
+            uint c0 = (csmCascadeCount > 0 && rgCsm[0].IsValid) ? bindless.AllocateTex2DSrv(ctx.GetResource(rgCsm[0]), Format.R32_Float) : uint.MaxValue;
+            uint c1 = (csmCascadeCount > 1 && rgCsm[1].IsValid) ? bindless.AllocateTex2DSrv(ctx.GetResource(rgCsm[1]), Format.R32_Float) : uint.MaxValue;
+            uint c2 = (csmCascadeCount > 2 && rgCsm[2].IsValid) ? bindless.AllocateTex2DSrv(ctx.GetResource(rgCsm[2]), Format.R32_Float) : uint.MaxValue;
+            uint hSrv = (hairDepthActive && rgHairDepth.IsValid) ? bindless.AllocateTex2DSrv(ctx.GetResource(rgHairDepth), Format.R32_Float) : uint.MaxValue;
+            uint nSrv = (nativeShadowActive && rgNativeShadow.IsValid) ? bindless.AllocateTex2DSrv(ctx.GetResource(rgNativeShadow), Format.R32_Float) : uint.MaxValue;
+            activeFrameCb.ShadowTexIndices = new UInt4(pSrv, c0, c1, c2);
+            activeFrameCb.AuxResourceIndices = new UInt4(hSrv, activeFrameCb.AuxResourceIndices.Y, activeFrameCb.AuxResourceIndices.Z, activeFrameCb.AuxResourceIndices.W);
+            activeFrameCb.NativeShadowMeta = new UInt4(nSrv, prepared.NativeShadowMatricesBufferSrv, (uint)prepared.NativeShadowAtlasLayout.Columns, (uint)prepared.NativeShadowAtlasLayout.Rows);
+            activeFrameCbv = context.UploadConstants(activeFrameCb);
+        }
+
+        void DeclareShadowReads(RgPassBuilder b)
+        {
+            if (pcsmActive && rgPcsm.IsValid) b.Read(rgPcsm, RgResourceUsage.PixelShaderRead);
+            for (int c = 0; c < csmCascadeCount; c++)
+                if (rgCsm[c].IsValid) b.Read(rgCsm[c], RgResourceUsage.PixelShaderRead);
+            if (hairDepthActive && rgHairDepth.IsValid) b.Read(rgHairDepth, RgResourceUsage.PixelShaderRead);
+            if (nativeShadowActive && rgNativeShadow.IsValid) b.Read(rgNativeShadow, RgResourceUsage.PixelShaderRead);
+        }
+
+        if (prepared.OpaqueDraws.Count > 0)
+        {
+            renderGraph.AddPass("V2.PtStyled.OpaqueBase",
+                b =>
+                {
+                    DeclareShadowReads(b);
+                    b.Write(rgHdr, RgResourceUsage.RenderTarget);
+                    b.Write(rgNormal, RgResourceUsage.RenderTarget);
+                    b.Write(rgVelocity, RgResourceUsage.RenderTarget);
+                    b.Write(rgSemantic, RgResourceUsage.RenderTarget);
+                    b.Write(rgSceneDepth, RgResourceUsage.DepthWrite);
+                },
+                ctx =>
+                {
+                    EnsureShadowSrvsBound(ctx);
+                    CpuDescriptorHandle[] rtvs = [ctx.GetRtv(rgHdr), ctx.GetRtv(rgNormal), ctx.GetRtv(rgVelocity), ctx.GetRtv(rgSemantic)];
+                    localDraws += geometryPasses.RecordOpaqueBasePass(
+                        ctx.RecordingContext, frame, prepared, vertexBuffer, vertexBuffer, indexBuffer,
+                        rtvs, ctx.GetDsv(rgSceneDepth), width, height, activeFrameCbv, options, scene.World, sampleCount: 1);
+                });
+        }
+
+        if (outlineActive)
+        {
+            renderGraph.AddPass("V2.PtStyled.PreOutline",
+                b =>
+                {
+                    b.Read(rgSceneDepth, RgResourceUsage.DepthRead);
+                    b.Write(rgHdr, RgResourceUsage.RenderTarget);
+                    b.Write(rgNormal, RgResourceUsage.RenderTarget);
+                    b.Write(rgVelocity, RgResourceUsage.RenderTarget);
+                    b.Write(rgSemantic, RgResourceUsage.RenderTarget);
+                },
+                ctx =>
+                {
+                    CpuDescriptorHandle[] rtvs = [ctx.GetRtv(rgHdr), ctx.GetRtv(rgNormal), ctx.GetRtv(rgVelocity), ctx.GetRtv(rgSemantic)];
+                    localDraws += geometryPasses.RecordPreOutlinePass(
+                        ctx.RecordingContext, frame, prepared, vertexBuffer, vertexBuffer, indexBuffer,
+                        rtvs, ctx.GetReadOnlyDsv(rgSceneDepth), width, height, activeFrameCbv, options, scene.World, sampleCount: 1);
+                });
+        }
+
+        if (translucentActive)
+        {
+            renderGraph.AddPass("V2.PtStyled.Translucent",
+                b =>
+                {
+                    DeclareShadowReads(b);
+                    b.Write(rgSceneDepth, RgResourceUsage.DepthWrite);
+                    b.Write(rgHdr, RgResourceUsage.RenderTarget);
+                    b.Write(rgNormal, RgResourceUsage.RenderTarget);
+                    b.Write(rgVelocity, RgResourceUsage.RenderTarget);
+                    b.Write(rgSemantic, RgResourceUsage.RenderTarget);
+                },
+                ctx =>
+                {
+                    EnsureShadowSrvsBound(ctx);
+                    CpuDescriptorHandle[] rtvs = [ctx.GetRtv(rgHdr), ctx.GetRtv(rgNormal), ctx.GetRtv(rgVelocity), ctx.GetRtv(rgSemantic)];
+                    localDraws += geometryPasses.RecordTranslucentPass(
+                        ctx.RecordingContext, frame, prepared, vertexBuffer, vertexBuffer, indexBuffer,
+                        rtvs, ctx.GetDsv(rgSceneDepth), width, height, activeFrameCbv, options, scene.World, sampleCount: 1);
+                });
+        }
+
+        if (eyeOverHairActive)
+        {
+            renderGraph.AddPass("V2.PtStyled.EyeOverHair",
+                b =>
+                {
+                    DeclareShadowReads(b);
+                    b.Read(rgSceneDepth, RgResourceUsage.DepthRead);
+                    b.Write(rgHdr, RgResourceUsage.RenderTarget);
+                    b.Write(rgNormal, RgResourceUsage.RenderTarget);
+                    b.Write(rgVelocity, RgResourceUsage.RenderTarget);
+                    b.Write(rgSemantic, RgResourceUsage.RenderTarget);
+                },
+                ctx =>
+                {
+                    EnsureShadowSrvsBound(ctx);
+                    CpuDescriptorHandle[] rtvs = [ctx.GetRtv(rgHdr), ctx.GetRtv(rgNormal), ctx.GetRtv(rgVelocity), ctx.GetRtv(rgSemantic)];
+                    localDraws += geometryPasses.RecordEyeOverHairPass(
+                        ctx.RecordingContext, frame, prepared, vertexBuffer, vertexBuffer, indexBuffer,
+                        rtvs, ctx.GetReadOnlyDsv(rgSceneDepth), width, height, activeFrameCbv, options, scene.World, sampleCount: 1);
+                });
+        }
+
+        bool ssaoActive = frame.Options?.ScreenSpaceAo is { IsActive: true };
+        bool contactShadowActive = shadowOpts.EnableContactShadow && shadowOpts.ContactShadowStrength > 0f;
+        bool depthRimActive = featureOpts.EnableSemanticMaskedDepthRim && options.EffectiveLightingFeedback.RimStrength > 0f;
+        if (ssaoActive || contactShadowActive || depthRimActive)
+        {
+            var postHdr = AddLinearScreenSpacePasses(
+                frame, options, width, height, depthRimOptions: null,
+                ssaoActive, contactShadowActive, depthRimActive,
+                rgHdr, rgSceneDepth, rgNormal, rgSemantic,
+                () => activeFrameCbv, _ => { });
+            if (postHdr != rgHdr)
+            {
+                renderGraph.AddPass("V2.PtStyled.CopyBack",
+                    b =>
+                    {
+                        b.Read(postHdr, RgResourceUsage.CopySource);
+                        b.Write(rgHdr, RgResourceUsage.CopyDest);
+                    },
+                    ctx => ctx.Commands.CopyResource(ctx.GetResource(rgHdr), ctx.GetResource(postHdr)));
+            }
+        }
+
+        var rgStats = renderGraph.Execute(context);
+        hdrTarget.State = ResourceStates.PixelShaderResource;
+        depthTarget.State = ResourceStates.DepthWrite;
+        return (localDraws, rgStats);
+    }
+
+    /// <summary>
+    /// Renders V2 outlines on top of PathTracing ToonHybrid linear HDR color + Reverse-Z depth.
+    /// </summary>
+    internal (int SceneDraws, RgExecutionStatistics? RenderGraph) RecordOutlineOverlayOnPathTracing(
+        D3D12RecordingContext context,
+        OriginalFrameScene frame,
+        D3D12GpuTarget hdrTarget,
+        D3D12GpuTarget depthTarget,
+        ID3D12Resource? vertexBuffer,
+        ID3D12Resource? indexBuffer,
+        D3D12SurfaceStyleMap? surfaceStyles = null,
+        IModernV2PluginStyleProvider? pluginStyles = null)
+    {
+        ObjectDisposedException.ThrowIf(disposed, this);
+        ArgumentNullException.ThrowIfNull(context);
+        ArgumentNullException.ThrowIfNull(frame);
+        ArgumentNullException.ThrowIfNull(hdrTarget);
+        ArgumentNullException.ThrowIfNull(depthTarget);
+        if (hdrTarget.Format != Format.R16G16B16A16_Float || depthTarget.Format != Format.D32_Float_S8X24_UInt)
+            throw new ArgumentException("Path tracing outline overlay requires R16G16B16A16_Float HDR target and D32_Float_S8X24_UInt depth.", nameof(hdrTarget));
+
+        var scene = frame.Surface.Snapshot;
+        if (scene.IsEmpty || vertexBuffer is null || indexBuffer is null)
+            return (0, null);
+
+        var options = frame.Options?.ModernV2 ?? ModernV2Options.Default;
+        options.Validate();
+        var camera = frame.Options?.CameraOverride ?? scene.Camera;
+        int width = hdrTarget.Width;
+        int height = hdrTarget.Height;
+
+        bindless.BeginFrame(Math.Max(4096, checked(scene.Textures.Count * 4 + scene.Materials.Count * 15 + 1024)));
+        var (viewProj, invViewProj, viewMat, projMat) = ComputeCameraMatrices(camera, width, height);
+        var prepared = analyzer.Prepare(
+            context, frame, options, bindless, width, height, surfaceStyles, preparedSky: null, pluginStyles,
+            cameraViewProjection: viewProj);
+        if (prepared.OutlineDraws.Count == 0)
+            return (0, null);
+
+        float totalExposureEv = options.ExposureEv + (frame.Lighting?.Settings.ExposureEv ?? 0f);
+        var frameCb = BuildFrameConstants(
+            frame, options, prepared, camera, width, height, viewProj, invViewProj, viewProj, viewMat, projMat,
+            Vector2.Zero, totalExposureEv, uint.MaxValue, 0f, false, 0, false);
+        ulong frameCbv = context.UploadConstants(frameCb);
+
+        renderGraph.BeginGraph();
+        var rgHdr = renderGraph.ImportTexture(hdrTarget.Name, hdrTarget.Resource, hdrTarget.State, ResourceStates.PixelShaderResource, width, height, hdrTarget.Format, rtv: hdrTarget.Handle);
+        var rgSceneDepth = renderGraph.ImportTexture(depthTarget.Name, depthTarget.Resource, depthTarget.State, ResourceStates.DepthRead, width, height, depthTarget.Format, dsv: depthTarget.Handle);
+        var rgNormal = renderGraph.CreateTransientTexture(new RgTextureDesc("V2.PtOutlineNormal", width, height, Format.R16G16B16A16_Float, ResourceFlags.AllowRenderTarget));
+        var rgVelocity = renderGraph.CreateTransientTexture(new RgTextureDesc("V2.PtOutlineVelocity", width, height, Format.R32G32_Float, ResourceFlags.AllowRenderTarget));
+        var rgSemantic = renderGraph.CreateTransientTexture(new RgTextureDesc("V2.PtOutlineSemantic", width, height, Format.R8G8B8A8_UNorm, ResourceFlags.AllowRenderTarget));
+
+        int localDraws = 0;
+        renderGraph.AddPass("V2.PtToonOutline",
+            b =>
+            {
+                b.Read(rgSceneDepth, RgResourceUsage.DepthRead);
+                b.Write(rgHdr, RgResourceUsage.RenderTarget);
+                b.Write(rgNormal, RgResourceUsage.RenderTarget);
+                b.Write(rgVelocity, RgResourceUsage.RenderTarget);
+                b.Write(rgSemantic, RgResourceUsage.RenderTarget);
+            },
+            ctx =>
+            {
+                CpuDescriptorHandle[] rtvs = [ctx.GetRtv(rgHdr), ctx.GetRtv(rgNormal), ctx.GetRtv(rgVelocity), ctx.GetRtv(rgSemantic)];
+                localDraws += geometryPasses.RecordPreOutlinePass(
+                    ctx.RecordingContext, frame, prepared, vertexBuffer, vertexBuffer, indexBuffer,
+                    rtvs, ctx.GetReadOnlyDsv(rgSceneDepth), width, height, frameCbv, options, scene.World, sampleCount: 1);
+            });
+
+        var rgStats = renderGraph.Execute(context);
+        hdrTarget.State = ResourceStates.PixelShaderResource;
+        depthTarget.State = ResourceStates.DepthRead;
+        return (localDraws, rgStats);
+    }
+
+    internal void ExtractLinearDepthForPostProcess(
+        D3D12RecordingContext context,
+        OriginalFrameScene frame,
+        D3D12GpuTarget reverseZDepth,
+        D3D12GpuTarget linearDepthR32Out)
+    {
+        ObjectDisposedException.ThrowIf(disposed, this);
+        int width = reverseZDepth.Width;
+        int height = reverseZDepth.Height;
+        bindless.BeginFrame(64);
+        var blackSemantic = textures.GetBlackLinear();
+        var dummyCb = new ModernV2FrameConstants
+        {
+            ViewportMetrics = new Vector4(width, height, 1f / width, 1f / height),
+            NativeShadowMeta = new UInt4(uint.MaxValue, uint.MaxValue, 0u, 0u),
+        };
+        ulong frameCbv = context.UploadConstants(dummyCb);
+
+        renderGraph.BeginGraph();
+        var rgDepthIn = renderGraph.ImportTexture(reverseZDepth.Name, reverseZDepth.Resource, reverseZDepth.State, ResourceStates.PixelShaderResource, width, height, reverseZDepth.Format, dsv: reverseZDepth.Handle);
+        var rgDepthOut = renderGraph.ImportTexture(linearDepthR32Out.Name, linearDepthR32Out.Resource, linearDepthR32Out.State, ResourceStates.PixelShaderResource, width, height, linearDepthR32Out.Format, rtv: linearDepthR32Out.Handle);
+        var rgScratchReactive = renderGraph.CreateTransientTexture(new RgTextureDesc("V2.PtScratchReactive", width, height, Format.R8_UNorm, ResourceFlags.AllowRenderTarget));
+
+        renderGraph.AddPass("V2.PtExtractDepthForHook",
+            b =>
+            {
+                b.Read(rgDepthIn, RgResourceUsage.PixelShaderRead);
+                b.Write(rgScratchReactive, RgResourceUsage.RenderTarget);
+                b.Write(rgDepthOut, RgResourceUsage.RenderTarget);
+            },
+            ctx =>
+            {
+                uint semSrv = bindless.AllocateTex2DSrv(blackSemantic, Format.R8G8B8A8_UNorm);
+                uint depthSrv = bindless.AllocateTex2DSrv(ctx.GetResource(rgDepthIn), D3D12DepthFormatUtility.DepthSrvFormat(reverseZDepth.Format));
+                postPasses.RecordExtractReactiveAndDepth(
+                    ctx.RecordingContext, ctx.GetRtv(rgScratchReactive), ctx.GetRtv(rgDepthOut),
+                    width, height, frameCbv, semSrv, depthSrv);
+            });
+
+        _ = renderGraph.Execute(context);
+        reverseZDepth.State = ResourceStates.PixelShaderResource;
+        linearDepthR32Out.Initialized = true;
+        linearDepthR32Out.State = ResourceStates.PixelShaderResource;
+    }
+
+    /// <summary>
+    /// Renders unjittered standard-Z [0..1] D32_Float depth for EditorOverlay depth-tested world guides.
+    /// </summary>
+    internal D3D12GpuTarget RecordEditorVisibilityDepth(
+        D3D12RecordingContext context,
+        OriginalFrameScene frame,
+        int width,
+        int height,
+        ID3D12Resource? vertexBuffer,
+        ID3D12Resource? indexBuffer,
+        D3D12SurfaceStyleMap? surfaceStyles = null,
+        IModernV2PluginStyleProvider? pluginStyles = null)
+    {
+        ObjectDisposedException.ThrowIf(disposed, this);
+        var depthRes = runtime.Transients.Resource(context, HeapType.Default,
+            ResourceDescription.Texture2D(Format.D32_Float, (uint)width, (uint)height, mipLevels: 1, flags: ResourceFlags.AllowDepthStencil),
+            ResourceStates.DepthWrite);
+        var dsvHeap = runtime.Transients.Heap(new(DescriptorHeapType.DepthStencilView, 1));
+        var dsv = dsvHeap.GetCPUDescriptorHandleForHeapStart();
+        context.Device.CreateDepthStencilView(depthRes, null, dsv);
+        var target = runtime.Transients.Track(new D3D12GpuTarget("$editor-visibility-depth", depthRes, dsv, width, height, Format.D32_Float, true));
+
+        var scene = frame.Surface.Snapshot;
+        if (scene.IsEmpty || vertexBuffer is null || indexBuffer is null || !(frame.Options?.WriteDepth ?? true))
+        {
+            context.Commands.ClearDepthStencilView(dsv, ClearFlags.Depth, 1f, 0);
+            target.Initialized = true;
+            return target;
+        }
+
+        var options = frame.Options?.ModernV2 ?? ModernV2Options.Default;
+        var camera = (frame.Options?.CameraOverride ?? scene.Camera) with { ProjectionJitterPixels = Vector2.Zero };
+        camera.Validate();
         var viewMat = camera.LeftHanded
             ? Matrix4x4.CreateLookAtLeftHanded(camera.Eye, camera.Target, camera.Up)
             : Matrix4x4.CreateLookAt(camera.Eye, camera.Target, camera.Up);
@@ -737,6 +1236,73 @@ internal sealed class ModernV2Renderer : IDisposable
             : (camera.VerticalFovDegrees is { } rhFov
                 ? Matrix4x4.CreatePerspectiveFieldOfView(rhFov * MathF.PI / 180f, aspect, camera.Near, camera.Far)
                 : Matrix4x4.CreateOrthographic(camera.OrthographicHeight * aspect, camera.OrthographicHeight, camera.Near, camera.Far));
+        var stdViewProj = viewMat * projMat;
+
+        bindless.BeginFrame(Math.Max(512, checked(scene.Textures.Count * 2 + scene.Materials.Count * 15 + 256)));
+        var prepared = analyzer.Prepare(context, frame, options, bindless, width, height, surfaceStyles,
+            preparedSky: null, pluginStyles, cameraViewProjection: stdViewProj);
+        Matrix4x4.Invert(stdViewProj, out var invStdViewProj);
+        var frameCb = BuildFrameConstants(
+            frame, options, prepared, camera, width, height,
+            stdViewProj, invStdViewProj, stdViewProj, viewMat, projMat,
+            Vector2.Zero, 0f, uint.MaxValue, 0f,
+            pcsmActive: false, csmCascadeCount: 0, hairDepthActive: false);
+        ulong frameCbv = context.UploadConstants(frameCb);
+
+        context.Commands.ClearDepthStencilView(dsv, ClearFlags.Depth, 1f, 0);
+        bool fcc = D3D12RasterWinding.FrontCounterClockwise(frame);
+        if (prepared.OpaqueDraws.Count > 0)
+        {
+            geometryPasses.RecordShadowDepthPass(
+                context, frame, prepared, prepared.OpaqueDraws,
+                vertexBuffer, indexBuffer, dsv, width, height,
+                projectionMode: 4u, frontCounterClockwise: fcc, applyDepthBias: false,
+                frameCbv, options, scene.World, reverseZ: false);
+        }
+        if (prepared.TranslucentDraws.Count > 0)
+        {
+            geometryPasses.RecordShadowDepthPass(
+                context, frame, prepared, prepared.TranslucentDraws,
+                vertexBuffer, indexBuffer, dsv, width, height,
+                projectionMode: 4u, frontCounterClockwise: fcc, applyDepthBias: false,
+                frameCbv, options, scene.World, reverseZ: false);
+        }
+        if (prepared.OutlineDraws.Count > 0)
+        {
+            geometryPasses.RecordOutlineDepthPass(
+                context, frame, prepared,
+                vertexBuffer, indexBuffer, dsv, width, height,
+                frameCbv, options, scene.World);
+        }
+        target.Initialized = true;
+        return target;
+    }
+
+    internal void PublishExternalStatistics(ModernV2FrameStatistics stats) => LastStatistics = stats;
+
+    private static (Matrix4x4 ViewProj, Matrix4x4 InvViewProj, Matrix4x4 View, Matrix4x4 Proj) ComputeCameraMatrices(
+        SceneCamera camera, int width, int height)
+    {
+        camera.Validate();
+        var viewMat = camera.LeftHanded
+            ? Matrix4x4.CreateLookAtLeftHanded(camera.Eye, camera.Target, camera.Up)
+            : Matrix4x4.CreateLookAt(camera.Eye, camera.Target, camera.Up);
+        float aspect = (float)width / height;
+        var projMat = camera.LeftHanded
+            ? (camera.VerticalFovDegrees is { } lhFov
+                ? Matrix4x4.CreatePerspectiveFieldOfViewLeftHanded(lhFov * MathF.PI / 180f, aspect, camera.Near, camera.Far)
+                : Matrix4x4.CreateOrthographicLeftHanded(camera.OrthographicHeight * aspect, camera.OrthographicHeight, camera.Near, camera.Far))
+            : (camera.VerticalFovDegrees is { } rhFov
+                ? Matrix4x4.CreatePerspectiveFieldOfView(rhFov * MathF.PI / 180f, aspect, camera.Near, camera.Far)
+                : Matrix4x4.CreateOrthographic(camera.OrthographicHeight * aspect, camera.OrthographicHeight, camera.Near, camera.Far));
+        // Reverse-Z depth mapping: Near -> 1.0, Far -> 0.0 (z' = w - z)
+        projMat.M13 = projMat.M14 - projMat.M13;
+        projMat.M23 = projMat.M24 - projMat.M23;
+        projMat.M33 = projMat.M34 - projMat.M33;
+        projMat.M43 = projMat.M44 - projMat.M43;
+        var viewProj = viewMat * projMat;
+        if (camera.ProjectionJitterPixels != Vector2.Zero)
+            viewProj *= Matrix4x4.CreateTranslation(2f * camera.ProjectionJitterPixels.X / width, -2f * camera.ProjectionJitterPixels.Y / height, 0f);
         Matrix4x4.Invert(viewProj, out var invViewProj);
         return (viewProj, invViewProj, viewMat, projMat);
     }
@@ -785,6 +1351,7 @@ internal sealed class ModernV2Renderer : IDisposable
         bool eyeOverHairActive,
         bool outlineActive,
         bool translucentActive,
+        bool groundShadowActive,
         bool ssaoActive,
         bool contactShadowActive,
         bool depthRimActive,
@@ -792,7 +1359,8 @@ internal sealed class ModernV2Renderer : IDisposable
         bool diffusionActive,
         float totalExposureEv,
         ref int sceneDraws,
-        ref int postDraws)
+        ref int postDraws,
+        Action<int>? onNativeShadowDraws = null)
     {
         renderGraph.BeginGraph();
 
@@ -836,13 +1404,14 @@ internal sealed class ModernV2Renderer : IDisposable
             rgPcsm, rgCsm, rgHairDepth, rgNativeShadow, width, height,
             pcsmActive, csmCascadeCount, hairDepthActive, nativeShadowActive,
             () => activeFrameCbv,
-            d => localSceneDraws += d);
+            d => localSceneDraws += d,
+            onNativeShadowDraws);
 
         // 3. M2 Clear + Sky Background + Unified Opaque Base + Eye-over-Hair + Pre-Outline + Translucent (+ optional MSAA Resolve)
         AddGeometryAndSkyWithOptionalMsaa(
             frame, options, prepared, vertexBuffer, prevVertexBuffer, indexBuffer, prevWorld, bgClearColor,
             preparedSky, width, height, msaaSamples, emptyScene, skyBgActive,
-            pcsmActive, csmCascadeCount, hairDepthActive, nativeShadowActive, eyeOverHairActive, outlineActive, translucentActive,
+            pcsmActive, csmCascadeCount, hairDepthActive, nativeShadowActive, eyeOverHairActive, outlineActive, translucentActive, groundShadowActive,
             rgHdrA, rgNormal, rgVelocity, rgSemantic, rgSceneDepth, rgPcsm, rgCsm, rgHairDepth, rgNativeShadow,
             (pSrv, c0, c1, c2, hSrv, nSrv) =>
             {
@@ -921,6 +1490,7 @@ internal sealed class ModernV2Renderer : IDisposable
         bool eyeOverHairActive,
         bool outlineActive,
         bool translucentActive,
+        bool groundShadowActive,
         bool ssaoActive,
         bool contactShadowActive,
         bool depthRimActive,
@@ -929,7 +1499,8 @@ internal sealed class ModernV2Renderer : IDisposable
         float totalExposureEv,
         ref int sceneDraws,
         ref int postDraws,
-        Action<string, D3D12GpuTarget>? onChannelRecorded)
+        Action<string, D3D12GpuTarget>? onChannelRecorded,
+        Action<int>? onNativeShadowDraws = null)
     {
         int localSceneDraws = 0;
         int localPostDraws = 0;
@@ -999,12 +1570,12 @@ internal sealed class ModernV2Renderer : IDisposable
             frame, options, prepared, vertexBuffer, indexBuffer, prevWorld,
             rgPcsm, rgCsm, rgHairDepth, rgNativeShadow, renderWidth, renderHeight,
             pcsmActive, csmCascadeCount, hairDepthActive, nativeShadowActive,
-            () => activeFrameCbv, d => localSceneDraws += d);
+            () => activeFrameCbv, d => localSceneDraws += d, onNativeShadowDraws);
 
         AddGeometryAndSkyWithOptionalMsaa(
             frame, options, prepared, vertexBuffer, prevVertexBuffer, indexBuffer, prevWorld, bgClearColor,
             preparedSky, renderWidth, renderHeight, msaaSamples, emptyScene, skyBgActive,
-            pcsmActive, csmCascadeCount, hairDepthActive, nativeShadowActive, eyeOverHairActive, outlineActive, translucentActive,
+            pcsmActive, csmCascadeCount, hairDepthActive, nativeShadowActive, eyeOverHairActive, outlineActive, translucentActive, groundShadowActive,
             baseHdrTarget, rgNormal, rgVelocity, rgSemantic, rgSceneDepth, rgPcsm, rgCsm, rgHairDepth, rgNativeShadow,
             (pSrv, c0, c1, c2, hSrv, nSrv) =>
             {
@@ -1043,7 +1614,7 @@ internal sealed class ModernV2Renderer : IDisposable
                 ctx =>
                 {
                     uint semSrv = bindless.AllocateTex2DSrv(ctx.GetResource(rgSemantic), Format.R8G8B8A8_UNorm);
-                    uint depthSrv = bindless.AllocateTex2DSrv(ctx.GetResource(rgSceneDepth), Format.R24_UNorm_X8_Typeless);
+                    uint depthSrv = bindless.AllocateTex2DSrv(ctx.GetResource(rgSceneDepth), Format.R32_Float_X8X24_Typeless);
                     postPasses.RecordExtractReactiveAndDepth(ctx.RecordingContext,
                         ctx.GetRtv(rgExportReactive), ctx.GetRtv(rgExportDepthR32),
                         renderWidth, renderHeight, activeFrameCbv, semSrv, depthSrv);
@@ -1144,8 +1715,9 @@ internal sealed class ModernV2Renderer : IDisposable
         var zeroClearF4 = new ClearValue(Format.R16G16B16A16_Float, new Color4(0f, 0f, 0f, 0f));
         var zeroClearF2 = new ClearValue(Format.R32G32_Float, new Color4(0f, 0f, 0f, 0f));
         var zeroClearU4 = new ClearValue(Format.R8G8B8A8_UNorm, new Color4(0f, 0f, 0f, 0f));
-        var depthStencilClear = new ClearValue(Format.D24_UNorm_S8_UInt, new DepthStencilValue(1f, 0));
+        var depthStencilClear = new ClearValue(Format.D32_Float_S8X24_UInt, new DepthStencilValue(0f, 0));
         var depth32Clear = new ClearValue(Format.D32_Float, new DepthStencilValue(1f, 0));
+        var hairDepthClear = new ClearValue(Format.D32_Float, new DepthStencilValue(0f, 0));
 
         var rgHdrA = renderGraph.CreateTransientTexture(new RgTextureDesc(
             "V2.HdrColorA", width, height, Format.R16G16B16A16_Float,
@@ -1160,9 +1732,9 @@ internal sealed class ModernV2Renderer : IDisposable
             "V2.SemanticMask", width, height, Format.R8G8B8A8_UNorm,
             ResourceFlags.AllowRenderTarget, OptimizedClearValue: zeroClearU4));
         var rgSceneDepth = renderGraph.CreateTransientTexture(new RgTextureDesc(
-            "V2.SceneDepthStencil", width, height, Format.R24G8_Typeless,
+            "V2.SceneDepthStencil", width, height, Format.R32G8X24_Typeless,
             ResourceFlags.AllowDepthStencil, OptimizedClearValue: depthStencilClear,
-            DsvFormat: Format.D24_UNorm_S8_UInt, SrvFormat: Format.R24_UNorm_X8_Typeless));
+            DsvFormat: Format.D32_Float_S8X24_UInt, SrvFormat: Format.R32_Float_X8X24_Typeless));
 
         var rgPcsm = pcsmActive
             ? renderGraph.CreateTransientTexture(new RgTextureDesc(
@@ -1183,7 +1755,7 @@ internal sealed class ModernV2Renderer : IDisposable
         var rgHairDepth = hairDepthActive
             ? renderGraph.CreateTransientTexture(new RgTextureDesc(
                 "V2.HairDepthPrePass", width, height, Format.R32_Typeless,
-                ResourceFlags.AllowDepthStencil, OptimizedClearValue: depth32Clear,
+                ResourceFlags.AllowDepthStencil, OptimizedClearValue: hairDepthClear,
                 DsvFormat: Format.D32_Float, SrvFormat: Format.R32_Float))
             : RgTextureHandle.Invalid;
 
@@ -1215,7 +1787,8 @@ internal sealed class ModernV2Renderer : IDisposable
         bool hairDepthActive,
         bool nativeShadowActive,
         Func<ulong> getFrameCbv,
-        Action<int> addSceneDraws)
+        Action<int> addSceneDraws,
+        Action<int>? onNativeShadowDraws = null)
     {
         if (pcsmActive && rgPcsm.IsValid)
         {
@@ -1265,12 +1838,12 @@ internal sealed class ModernV2Renderer : IDisposable
                 ctx =>
                 {
                     var dsv = ctx.GetDsv(rgHairDepth);
-                    ctx.Commands.ClearDepthStencilView(dsv, ClearFlags.Depth, 1f, 0);
+                    ctx.Commands.ClearDepthStencilView(dsv, ClearFlags.Depth, 0f, 0);
                     int d = geometryPasses.RecordShadowDepthPass(
                         ctx.RecordingContext, frame, prepared, prepared.HairDepthDraws,
                         vertexBuffer!, indexBuffer!, dsv, width, height,
                         projectionMode: 4u, frontCounterClockwise: camFcc, applyDepthBias: false,
-                        getFrameCbv(), options, prevWorld);
+                        getFrameCbv(), options, prevWorld, reverseZ: true);
                     addSceneDraws(d);
                 });
         }
@@ -1288,6 +1861,7 @@ internal sealed class ModernV2Renderer : IDisposable
                         vertexBuffer!, indexBuffer!, dsv,
                         getFrameCbv(), options, prevWorld);
                     addSceneDraws(d);
+                    onNativeShadowDraws?.Invoke(d);
                 });
         }
     }
@@ -1314,6 +1888,7 @@ internal sealed class ModernV2Renderer : IDisposable
         bool eyeOverHairActive,
         bool outlineActive,
         bool translucentActive,
+        bool groundShadowActive,
         RgTextureHandle rgHdrColor1x,
         RgTextureHandle rgNormal1x,
         RgTextureHandle rgVelocity1x,
@@ -1333,7 +1908,7 @@ internal sealed class ModernV2Renderer : IDisposable
             AddGeometryAndSkyPasses(
                 frame, options, prepared, vertexBuffer, prevVertexBuffer, indexBuffer, prevWorld, bgClearColor,
                 preparedSky, width, height, sampleCount: 1, emptyScene, skyBgActive,
-                pcsmActive, csmCascadeCount, hairDepthActive, nativeShadowActive, eyeOverHairActive, outlineActive, translucentActive,
+                pcsmActive, csmCascadeCount, hairDepthActive, nativeShadowActive, eyeOverHairActive, outlineActive, translucentActive, groundShadowActive,
                 rgHdrColor1x, rgNormal1x, rgVelocity1x, rgSemantic1x, rgSceneDepth1x, rgPcsm, rgCsm, rgHairDepth, rgNativeShadow,
                 bindShadowSrvs, getFrameCbv, addSceneDraws, addPostDraws);
             return;
@@ -1343,7 +1918,7 @@ internal sealed class ModernV2Renderer : IDisposable
         var zeroClearF4 = new ClearValue(Format.R16G16B16A16_Float, new Color4(0f, 0f, 0f, 0f));
         var zeroClearF2 = new ClearValue(Format.R32G32_Float, new Color4(0f, 0f, 0f, 0f));
         var zeroClearU4 = new ClearValue(Format.R8G8B8A8_UNorm, new Color4(0f, 0f, 0f, 0f));
-        var depthStencilClear = new ClearValue(Format.D24_UNorm_S8_UInt, new DepthStencilValue(1f, 0));
+        var depthStencilClear = new ClearValue(Format.D32_Float_S8X24_UInt, new DepthStencilValue(0f, 0));
 
         var rgHdrMs = renderGraph.CreateTransientTexture(new RgTextureDesc(
             "V2.MsaaHdrColor", width, height, Format.R16G16B16A16_Float,
@@ -1358,14 +1933,14 @@ internal sealed class ModernV2Renderer : IDisposable
             "V2.MsaaSemanticMask", width, height, Format.R8G8B8A8_UNorm,
             ResourceFlags.AllowRenderTarget, OptimizedClearValue: zeroClearU4, SampleCount: msaaSamples));
         var rgDepthMs = renderGraph.CreateTransientTexture(new RgTextureDesc(
-            "V2.MsaaSceneDepthStencil", width, height, Format.R24G8_Typeless,
+            "V2.MsaaSceneDepthStencil", width, height, Format.R32G8X24_Typeless,
             ResourceFlags.AllowDepthStencil, OptimizedClearValue: depthStencilClear,
-            DsvFormat: Format.D24_UNorm_S8_UInt, SrvFormat: Format.R24_UNorm_X8_Typeless, SampleCount: msaaSamples));
+            DsvFormat: Format.D32_Float_S8X24_UInt, SrvFormat: Format.R32_Float_X8X24_Typeless, SampleCount: msaaSamples));
 
         AddGeometryAndSkyPasses(
             frame, options, prepared, vertexBuffer, prevVertexBuffer, indexBuffer, prevWorld, bgClearColor,
             preparedSky, width, height, sampleCount: msaaSamples, emptyScene, skyBgActive,
-            pcsmActive, csmCascadeCount, hairDepthActive, nativeShadowActive, eyeOverHairActive, outlineActive, translucentActive,
+            pcsmActive, csmCascadeCount, hairDepthActive, nativeShadowActive, eyeOverHairActive, outlineActive, translucentActive, groundShadowActive,
             rgHdrMs, rgNormMs, rgVelMs, rgSemMs, rgDepthMs, rgPcsm, rgCsm, rgHairDepth, rgNativeShadow,
             bindShadowSrvs, getFrameCbv, addSceneDraws, addPostDraws);
 
@@ -1389,7 +1964,7 @@ internal sealed class ModernV2Renderer : IDisposable
                 uint nSrv = bindless.AllocateTex2DMsSrv(ctx.GetResource(rgNormMs), Format.R16G16B16A16_Float);
                 uint vSrv = bindless.AllocateTex2DMsSrv(ctx.GetResource(rgVelMs), Format.R32G32_Float);
                 uint sSrv = bindless.AllocateTex2DMsSrv(ctx.GetResource(rgSemMs), Format.R8G8B8A8_UNorm);
-                uint dSrv = bindless.AllocateTex2DMsSrv(ctx.GetResource(rgDepthMs), Format.R24_UNorm_X8_Typeless);
+                uint dSrv = bindless.AllocateTex2DMsSrv(ctx.GetResource(rgDepthMs), Format.R32_Float_X8X24_Typeless);
                 CpuDescriptorHandle[] rtvs = [ctx.GetRtv(rgHdrColor1x), ctx.GetRtv(rgNormal1x), ctx.GetRtv(rgVelocity1x), ctx.GetRtv(rgSemantic1x)];
                 postPasses.RecordResolveMsaa(ctx.RecordingContext, rtvs, ctx.GetDsv(rgSceneDepth1x),
                     width, height, msaaSamples, getFrameCbv(), cSrv, nSrv, vSrv, sSrv, dSrv);
@@ -1419,6 +1994,7 @@ internal sealed class ModernV2Renderer : IDisposable
         bool eyeOverHairActive,
         bool outlineActive,
         bool translucentActive,
+        bool groundShadowActive,
         RgTextureHandle rgHdrColor,
         RgTextureHandle rgNormal,
         RgTextureHandle rgVelocity,
@@ -1451,7 +2027,7 @@ internal sealed class ModernV2Renderer : IDisposable
                 ctx.Commands.ClearRenderTargetView(ctx.GetRtv(rgNormal), new Color4(0f, 0f, 0f, 0f));
                 ctx.Commands.ClearRenderTargetView(ctx.GetRtv(rgVelocity), new Color4(0f, 0f, 0f, 0f));
                 ctx.Commands.ClearRenderTargetView(ctx.GetRtv(rgSemantic), new Color4(0f, 0f, 0f, 0f));
-                ctx.Commands.ClearDepthStencilView(ctx.GetDsv(rgSceneDepth), ClearFlags.Depth | ClearFlags.Stencil, 1f, 0);
+                ctx.Commands.ClearDepthStencilView(ctx.GetDsv(rgSceneDepth), ClearFlags.Depth | ClearFlags.Stencil, 0f, 0);
 
                 if (skyBgActive && preparedSky is not null && prepared.SkyRadianceCubeSrv != uint.MaxValue)
                 {
@@ -1497,6 +2073,26 @@ internal sealed class ModernV2Renderer : IDisposable
                     rtvs, ctx.GetDsv(rgSceneDepth), width, height, getFrameCbv(), options, prevWorld, sampleCount);
                 addSceneDraws(d);
             });
+
+        // Pass: A.5.5 Ground Shadow Projection onto y = 0 plane
+        if (groundShadowActive && frame.Options?.GroundShadow is { } groundOpts)
+        {
+            bool straightAlpha = frame.Options?.AlphaOutput == FrameAlphaOutput.Straight;
+            renderGraph.AddPass("V2.GroundShadow",
+                b =>
+                {
+                    b.Write(rgHdrColor, RgResourceUsage.RenderTarget);
+                    b.Write(rgSceneDepth, RgResourceUsage.DepthWrite);
+                },
+                ctx =>
+                {
+                    int d = geometryPasses.RecordGroundShadowPass(
+                        ctx.RecordingContext, frame, prepared, vertexBuffer!, indexBuffer!,
+                        ctx.GetRtv(rgHdrColor), ctx.GetDsv(rgSceneDepth),
+                        width, height, getFrameCbv(), groundOpts, straightAlpha, sampleCount);
+                    addSceneDraws(d);
+                });
+        }
 
         // Pass: M4 Smooth-Normal clip.w-Clamped Lightweight Pre-Outline Pass
         if (outlineActive)
@@ -1628,7 +2224,7 @@ internal sealed class ModernV2Renderer : IDisposable
                 },
                 ctx =>
                 {
-                    uint depthSrv = bindless.AllocateTex2DSrv(ctx.GetResource(rgSceneDepth), Format.R24_UNorm_X8_Typeless);
+                    uint depthSrv = bindless.AllocateTex2DSrv(ctx.GetResource(rgSceneDepth), Format.R32_Float_X8X24_Typeless);
                     uint normSrv = bindless.AllocateTex2DSrv(ctx.GetResource(rgNormal), Format.R16G16B16A16_Float);
                     uint semSrv = bindless.AllocateTex2DSrv(ctx.GetResource(rgSemantic), Format.R8G8B8A8_UNorm);
                     postPasses.RecordSsaoRaw(
@@ -1652,7 +2248,7 @@ internal sealed class ModernV2Renderer : IDisposable
                 {
                     uint colorSrv = bindless.AllocateTex2DSrv(ctx.GetResource(src), Format.R16G16B16A16_Float);
                     uint rawAoSrv = bindless.AllocateTex2DSrv(ctx.GetResource(rawAo), Format.R8_UNorm);
-                    uint depthSrv = bindless.AllocateTex2DSrv(ctx.GetResource(rgSceneDepth), Format.R24_UNorm_X8_Typeless);
+                    uint depthSrv = bindless.AllocateTex2DSrv(ctx.GetResource(rgSceneDepth), Format.R32_Float_X8X24_Typeless);
                     uint normSrv = bindless.AllocateTex2DSrv(ctx.GetResource(rgNormal), Format.R16G16B16A16_Float);
                     uint semSrv = bindless.AllocateTex2DSrv(ctx.GetResource(rgSemantic), Format.R8G8B8A8_UNorm);
                     postPasses.RecordSsaoBilateralComposite(
@@ -1681,7 +2277,7 @@ internal sealed class ModernV2Renderer : IDisposable
                 ctx =>
                 {
                     uint colorSrv = bindless.AllocateTex2DSrv(ctx.GetResource(src), Format.R16G16B16A16_Float);
-                    uint depthSrv = bindless.AllocateTex2DSrv(ctx.GetResource(rgSceneDepth), Format.R24_UNorm_X8_Typeless);
+                    uint depthSrv = bindless.AllocateTex2DSrv(ctx.GetResource(rgSceneDepth), Format.R32_Float_X8X24_Typeless);
                     uint normSrv = bindless.AllocateTex2DSrv(ctx.GetResource(rgNormal), Format.R16G16B16A16_Float);
                     uint semSrv = bindless.AllocateTex2DSrv(ctx.GetResource(rgSemantic), Format.R8G8B8A8_UNorm);
                     postPasses.RecordContactShadow(
@@ -1709,7 +2305,7 @@ internal sealed class ModernV2Renderer : IDisposable
                 ctx =>
                 {
                     uint colorSrv = bindless.AllocateTex2DSrv(ctx.GetResource(src), Format.R16G16B16A16_Float);
-                    uint depthSrv = bindless.AllocateTex2DSrv(ctx.GetResource(rgSceneDepth), Format.R24_UNorm_X8_Typeless);
+                    uint depthSrv = bindless.AllocateTex2DSrv(ctx.GetResource(rgSceneDepth), Format.R32_Float_X8X24_Typeless);
                     uint normSrv = bindless.AllocateTex2DSrv(ctx.GetResource(rgNormal), Format.R16G16B16A16_Float);
                     uint semSrv = bindless.AllocateTex2DSrv(ctx.GetResource(rgSemantic), Format.R8G8B8A8_UNorm);
                     postPasses.RecordDepthRim(
@@ -1733,7 +2329,7 @@ internal sealed class ModernV2Renderer : IDisposable
         Func<ulong> getFrameCbv,
         Action<int> addPostDraws)
     {
-        var mips = D3D12BloomPass.ComputeMipChain(width, height);
+        var mips = D3D12MipChainUtility.ComputeMipChain(width, height);
         int count = mips.Count;
         var downHandles = new RgTextureHandle[count];
         for (int i = 0; i < count; i++)
@@ -1930,7 +2526,10 @@ internal sealed class ModernV2Renderer : IDisposable
         float rayGiStrength,
         bool pcsmActive,
         int csmCascadeCount,
-        bool hairDepthActive)
+        bool hairDepthActive,
+        float rayGiOcclusionStrength = 0f,
+        RayGiComposition rayGiComposition = RayGiComposition.Additive,
+        RayGiToonResponse rayGiToonResponse = RayGiToonResponse.Continuous)
     {
         var scene = frame.Surface.Snapshot;
         var shadowOpts = options.EffectiveShadow;
@@ -1980,9 +2579,7 @@ internal sealed class ModernV2Renderer : IDisposable
 
         float outlineBaseWidth = frame.OutlineOptions?.ModelWidth ?? 1.0f;
         float multiLightBands = lightOpts.EnableToonMultiLightBanding ? lightOpts.MultiLightBands : 0f;
-        float rayGiOcclusion = rayGiSrv != uint.MaxValue && frame.Options?.RayGi is { Enabled: true } rgi
-            ? Math.Clamp(rgi.OcclusionStrength, 0f, 1f)
-            : 0f;
+        float rayGiOcclusion = rayGiSrv != uint.MaxValue ? Math.Clamp(rayGiOcclusionStrength, 0f, 1f) : 0f;
 
         return new ModernV2FrameConstants
         {
@@ -1991,6 +2588,8 @@ internal sealed class ModernV2Renderer : IDisposable
             PrevViewProjection = prevViewProj,
             View = viewMat,
             Projection = projMat,
+            SphereRotation = frame.Options?.SphereRotationOverride
+                ?? (frame.Surface.Profile.SphereRotation != Matrix4x4.Identity ? frame.Surface.Profile.SphereRotation : viewMat),
 
             CameraEyeAndOrtho = new Vector4(camera.Eye, camera.VerticalFovDegrees is null ? 1f : 0f),
             CameraForwardAndNear = new Vector4(camForward, camera.Near),
@@ -2028,12 +2627,16 @@ internal sealed class ModernV2Renderer : IDisposable
 
             GlobalTexIndices = new UInt4(prepared.WhiteTexSrv, prepared.FlatNormalTexSrv, prepared.SkyIrradianceCubeSrv, prepared.SkyRadianceCubeSrv),
             ShadowTexIndices = new UInt4(uint.MaxValue, uint.MaxValue, uint.MaxValue, uint.MaxValue),
-            AuxResourceIndices = new UInt4(uint.MaxValue, rayGiSrv, prepared.NativeLightsBufferSrv, prepared.NativeLightCount),
+            AuxResourceIndices = new UInt4(uint.MaxValue, rayGiSrv, prepared.NativeLightsBufferSrv, prepared.NativeLightGpuCount),
             FrameFeatureFlags = new UInt4(
-                prepared.SkyIrradianceCubeSrv != uint.MaxValue ? 1u : 0u,
-                rayGiSrv != uint.MaxValue ? 1u : 0u,
+                (prepared.SkyIrradianceCubeSrv != uint.MaxValue ? 1u : 0u)
+                | (prepared.AllowCharacterSkyDiffuseAmbient ? 2u : 0u)
+                | (prepared.HasExplicitSkyOrEnvFill ? 4u : 0u),
+                (rayGiSrv != uint.MaxValue ? 1u : 0u)
+                | (rayGiComposition == RayGiComposition.Additive ? 2u : 0u)
+                | (rayGiComposition == RayGiComposition.ToonPalette && rayGiToonResponse == RayGiToonResponse.PreservePaletteBands ? 4u : 0u),
                 hairDepthActive ? 1u : 0u,
-                prepared.VertexExtrasBuffer is not null ? 1u : 0u),
+                (prepared.VertexExtrasBuffer is not null ? 1u : 0u) | (featureOpts.UseWorldSpaceSphereMap ? 2u : 0u)),
             NativeShadowMeta = new UInt4(
                 uint.MaxValue,
                 prepared.NativeShadowMatricesBufferSrv,
@@ -2053,6 +2656,7 @@ internal sealed class ModernV2Renderer : IDisposable
         RetireBufferSafe(pendingNewStagingVertexBuffer);
         pendingNewStagingVertexBuffer = null;
         renderGraph.Dispose();
+        geometryPasses.Dispose();
         textures.Dispose();
         shaders.Dispose();
         bindless.Dispose();

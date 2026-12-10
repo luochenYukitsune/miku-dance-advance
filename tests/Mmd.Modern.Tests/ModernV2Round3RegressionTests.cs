@@ -1,0 +1,275 @@
+using System.Numerics;
+using System.Reflection;
+using System.Runtime.InteropServices;
+using Mmd.Modern.Core;
+using Mmd.Modern.Rendering.D3D12;
+using Mmd.Modern.Rendering.D3D12.ModernV2;
+using Vortice.Direct3D12;
+using Vortice.DXGI;
+using Xunit;
+
+namespace Mmd.Modern.Tests;
+
+public sealed class ModernV2Round3RegressionTests
+{
+    [Fact]
+    public void VertexColorClassificationDoesNotReuseAnotherIndexStreamsAlpha()
+    {
+        var vertices = Enumerable.Repeat(
+            new SceneVertex(Vector3.Zero, Vector3.UnitZ, Vector2.Zero), 1819).ToArray();
+        var rgba = Enumerable.Repeat(Vector4.One, vertices.Length).ToArray();
+        rgba[6].W = 0.4f;
+        var colors = new SceneVertexColors(rgba);
+        var material = new SceneMaterial("Vertex alpha", 0, 6, Vector4.One, Vector3.Zero, Vector3.Zero, 8f)
+        {
+            UseVertexColor = true,
+        };
+        var camera = new SceneCamera(new(0, 0, -5), Vector3.Zero, Vector3.UnitY, 4f, 0.1f, 50f);
+
+        OriginalFrameScene Frame(uint[] indices) => new(
+            new(new SceneSnapshot(vertices, indices, [material], [], Matrix4x4.Identity, camera, -Vector3.UnitZ,
+                vertexColors: colors), [new(Vector3.One)]));
+
+        var opaque = Frame([0, 1, 2, 3, 4, 5]);
+        var translucent = Frame([0, 6, 2, 1818, 4, 5]);
+        Assert.False(OriginalStyleHelpers.ClassifyMaterialSurface(opaque, 0).IsTranslucent);
+        Assert.True(OriginalStyleHelpers.ClassifyMaterialSurface(translucent, 0).IsTranslucent);
+        Assert.False(OriginalStyleHelpers.ClassifyMaterialSurface(opaque, 0).IsTranslucent);
+    }
+}
+
+[Collection(RayGiTimingEnvironmentCollection.Name)]
+[Trait("Category", "Gpu")]
+public sealed class ModernV2Round3GpuRegressionTests
+{
+    private delegate SceneSnapshot? ReuseDeformation(SceneSnapshot previous, ReadOnlySpan<SceneVertex> vertices);
+
+    [Fact]
+    public void FrustumCullingDoesNotReuseBoundsForCollidingIndexStreamsWithSharedVertexRevision()
+    {
+        var vertices = Enumerable.Repeat(
+            new SceneVertex(new(200, 0, 0), -Vector3.UnitZ, Vector2.Zero), 1305).ToArray();
+        vertices[6] = vertices[6] with { Position = new(-1f, -1f, 0f) };
+        vertices[1304] = vertices[1304] with { Position = new(1f, 1f, 0f) };
+        var material = new SceneMaterial("Bounds", 0, 6, Vector4.One, Vector3.Zero, Vector3.Zero, 8f);
+        var camera = new SceneCamera(new(0, 0, -5), Vector3.Zero, Vector3.UnitY, 4f, 0.1f, 50f, LeftHanded: true);
+        SceneSnapshot Mesh(uint[] indices) => new(vertices, indices, [material], [], Matrix4x4.Identity, camera, -Vector3.UnitZ);
+        var outside = Mesh([0, 1, 2, 3, 4, 5]);
+        var reuse = typeof(SceneSnapshot).GetMethod("ReuseUnchangedDeformation", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .CreateDelegate<ReuseDeformation>(Mesh([0, 6, 2, 1304, 4, 5]));
+        var inside = Assert.IsType<SceneSnapshot>(reuse(outside, vertices));
+        Assert.Same(outside.VertexRevision, inside.VertexRevision);
+        var options = new OriginalFrameOptions(OriginalAlphaBlendMode.Normal, true, false,
+            EnableFrustumCulling: true, BackgroundColor: Vector4.Zero, PipelineMode: RenderPipelineMode.ModernV2);
+        OriginalFrameScene Frame(SceneSnapshot mesh) => new(new(mesh, [new(Vector3.One)]), options: options);
+        using var session = new D3D12FrameSession();
+        session.Capture(Frame(outside), 64, 48);
+        Assert.Equal(0, session.Statistics!.SceneDrawCalls);
+        session.Capture(Frame(inside), 64, 48);
+        Assert.Equal(1, session.Statistics!.SceneDrawCalls);
+        Assert.Empty(session.LastDebugMessages);
+    }
+
+    [Fact]
+    public void RayGiPrimaryShadowSrvCanBeReusedAsDepthAfterAFullRecordingSlotCycle()
+    {
+        using var session = new D3D12FrameSession();
+        var source = D3D12SubTextureGiReceiverTests.Fixture(noDiffuse: false, additive: false, receive: true);
+        var frame = new OriginalFrameScene(source.Surface,
+            options: source.Options! with { SpatialSamples = 2, PipelineMode = RenderPipelineMode.ModernV2 },
+            materials: source.Materials);
+        var gi = D3D12GiTextureFactorTests.Options(LightingMode.SoftwareRayTracing, true) with { SamplesPerPixel = 1 };
+        int slots = D3D12SsaaGiMemoryBudget.MaximumInFlightFrames;
+        using var directory = new DiagnosticDirectory();
+        var litSource = D3D12SubTextureGiReceiverTests.Fixture(noDiffuse: false, additive: false, receive: false);
+        var lit = new OriginalFrameScene(litSource.Surface, options: frame.Options, materials: litSource.Materials);
+        int center = 48 / 2 * 64 + 64 / 2;
+        session.Capture(lit, 64, 48, rayGiOptions: gi);
+        Assert.All(directory.ReadNormalIds(), ids => Assert.InRange(ids[center].W, 1f, 2f));
+        Assert.Empty(session.LastDebugMessages);
+        var shadow = frame.Options!.SelfShadow!;
+        var perSlot = new Dictionary<int, nint[]>();
+
+        for (int i = 0; i <= 2 * slots; i++)
+        {
+            session.Capture(frame, 64, 48, rayGiOptions: gi);
+            Assert.Empty(session.LastDebugMessages);
+            Assert.Equal(2, session.RayGiStatistics!.DispatchCount);
+            Assert.All(directory.ReadNormalIds(), ids => Assert.Equal(0f, ids[center].W));
+            var targets = session.Runtime.Transients.RecordedTextureStates()
+                .Where(t => t.Format == Format.R32_Typeless && t.Width == (uint)shadow.Width && t.Height == shadow.Height)
+                .ToArray();
+            Assert.NotEmpty(targets);
+            Assert.All(targets, t => Assert.Equal(ResourceStates.PixelShaderResource, t.EndState));
+            var identities = targets.Select(t => t.Identity).ToArray();
+            Assert.Equal(identities.Length, identities.Distinct().Count());
+            if (perSlot.TryGetValue(session.Runtime.SlotIndex, out var previous))
+                Assert.Equal(previous, identities);
+            else
+                perSlot.Add(session.Runtime.SlotIndex, identities);
+        }
+        Assert.Equal(slots, perSlot.Count);
+    }
+
+    [Fact]
+    public void RayGiGBufferKeepsOpaqueReceiverWithTwoNearOneAlphaFactors()
+    {
+        using var session = new D3D12FrameSession();
+        using var directory = new DiagnosticDirectory();
+        var frame = Quad(0.9992f, vertexAlpha: 0.9992f);
+        Assert.Equal(new(false, false), OriginalStyleHelpers.ClassifyMaterialSurface(frame, 0));
+        var gi = D3D12GiTextureFactorTests.Options(LightingMode.SoftwareRayTracing, true) with { SamplesPerPixel = 1 };
+        var image = session.Capture(frame, 64, 48, rayGiOptions: gi);
+        int center = 48 / 2 * 64 + 64 / 2;
+        Assert.InRange(image.Rgba[center * 4 + 3], 254, 255);
+        Assert.InRange(Assert.Single(directory.ReadNormalIds())[center].W, 1f, 2f);
+        Assert.Empty(session.LastDebugMessages);
+    }
+
+    [Theory]
+    [InlineData(ModernV2GeometryInputs.VertexColor)]
+    [InlineData(ModernV2GeometryInputs.SmoothNormal)]
+    public void PluginGeometryCannotEnableGloballyDisabledOutlineExtrusion(ModernV2GeometryInputs geometry)
+    {
+        using var runtime = new D3D12GpuRuntime();
+        using var cache = new D3D12GpuCache(runtime);
+        using var bindless = new ModernV2Bindless(runtime);
+        using var textures = new ModernV2TextureManager(runtime);
+        var analyzer = new ModernV2SceneAnalyzer(cache, textures);
+        var context = runtime.Begin();
+        try
+        {
+            bindless.BeginFrame();
+            var frame = Quad(1f, vertexAlpha: 1f);
+            var options = new ModernV2Options(Features: new ModernV2FeatureOptions(EnableSmoothNormalOutline: false));
+            var plugin = new ProbeProvider(new(
+                SurfaceShader: new("outline-contract", "", GeometryInputs: geometry),
+                Overrides: new(UseSmoothNormalOutline: true)));
+            var prepared = analyzer.Prepare(context, frame, options, bindless, 64, 48, null, null, plugin);
+            Assert.NotNull(prepared.VertexExtrasBuffer);
+            Assert.False(prepared.Materials[0].MaterialFlags.HasFlag(ModernV2MaterialFlags.UseSmoothNormalOutline));
+            Assert.Equal(geometry == ModernV2GeometryInputs.SmoothNormal,
+                prepared.Materials[0].MaterialFlags.HasFlag(ModernV2MaterialFlags.HasSmoothNormalStream));
+            Assert.Equal(geometry == ModernV2GeometryInputs.SmoothNormal, prepared.HasSmoothNormals);
+        }
+        finally { runtime.Abort(); }
+    }
+
+    [Fact]
+    public void ExplicitMikkRejectsTheSameKeyWithAShortBufferBeforeDrawing()
+    {
+        using var runtime = new D3D12GpuRuntime();
+        using var cache = new D3D12GpuCache(runtime);
+        using var bindless = new ModernV2Bindless(runtime);
+        using var textures = new ModernV2TextureManager(runtime);
+        var analyzer = new ModernV2SceneAnalyzer(cache, textures);
+        var context = runtime.Begin();
+        try
+        {
+            bindless.BeginFrame();
+            var frame = Quad(1f);
+            ProbeProvider Provider(int bytes) => new(new(Buffers:
+            [
+                new(0, ModernV2PluginBufferKind.MikkTangentCorners, "stable-key", Data: new byte[bytes]),
+            ]));
+
+            var valid = analyzer.Prepare(context, frame, ModernV2Options.Default, bindless, 64, 48, null, null,
+                Provider(6 * 64));
+            Assert.NotEqual(uint.MaxValue, valid.Materials[0].PluginBufferIndices.X);
+            Assert.Throws<ArgumentException>(() =>
+                analyzer.Prepare(context, frame, ModernV2Options.Default, bindless, 64, 48, null, null, Provider(3 * 64)));
+        }
+        finally { runtime.Abort(); }
+    }
+
+    [Theory]
+    [InlineData(ModernV2PluginBufferKind.MikkTangentCorners, 6 * 64)]
+    [InlineData(ModernV2PluginBufferKind.RawRadialSeeds, 4 * 12)]
+    public void ExplicitPluginBufferContentChangesEvenWithTheSameKeyAndSize(ModernV2PluginBufferKind kind, int size)
+    {
+        const string Shader = """
+            #include "ModernV2/SurfaceContract.hlsli"
+            MdaV2SurfaceOutput MdaV2EvaluateSurface(MdaV2SurfaceInput input, DrawConstantsData drawData)
+            {
+                MdaV2SurfaceOutput output = MdaV2CreateDefaultSurfaceOutput(input);
+                output.ColorLinear = MdaV2LoadPluginBufferFloat4(drawData, 0u, 32u).rgb;
+                output.Alpha = 1.0;
+                return output;
+            }
+            """;
+        using var session = new D3D12FrameSession();
+        var baseFrame = Quad(1f);
+        var frame = new OriginalFrameScene(baseFrame.Surface,
+            options: baseFrame.Options! with { ModernV2 = new(ModernV2ToneMappingMode.None) },
+            materials: baseFrame.Materials);
+        byte[] Capture(Vector4 value)
+        {
+            var bytes = new byte[size];
+            MemoryMarshal.Write(bytes.AsSpan(32), in value);
+            session.ModernV2PluginStyles = new ProbeProvider(new(
+                SurfaceShader: new("round3-explicit-buffer", Shader),
+                Buffers: [new(0, kind, "stable-key", Data: bytes)]));
+            const int width = 64, height = 48;
+            var img = session.Capture(frame, width, height);
+            Assert.Empty(session.LastDebugMessages);
+            return img.Rgba.AsSpan((height / 2 * width + width / 2) * 4, 4).ToArray();
+        }
+
+        var red = Capture(Vector4.UnitX);
+        Assert.Equal(new byte[] { 255, 0, 0, 255 }, red);
+        var green = Capture(Vector4.UnitY);
+        Assert.Equal(new byte[] { 0, 255, 0, 255 }, green);
+        Assert.Equal(red, Capture(Vector4.UnitX));
+    }
+
+    private static OriginalFrameScene Quad(float alpha, float? vertexAlpha = null)
+    {
+        var vertices = new SceneVertex[]
+        {
+            new(new(-1, -1, 0), -Vector3.UnitZ, Vector2.Zero),
+            new(new(1, -1, 0), -Vector3.UnitZ, Vector2.UnitX),
+            new(new(1, 1, 0), -Vector3.UnitZ, Vector2.One),
+            new(new(-1, 1, 0), -Vector3.UnitZ, Vector2.UnitY),
+        };
+        var material = new SceneMaterial("Quad", 0, 6, new(1f, 1f, 1f, alpha), Vector3.Zero, Vector3.Zero, 8f)
+        {
+            UseVertexColor = vertexAlpha.HasValue,
+        };
+        var camera = new SceneCamera(new(0, 0, -5), Vector3.Zero, Vector3.UnitY, 4f, 0.1f, 50f, LeftHanded: true);
+        var colors = vertexAlpha.HasValue
+            ? new SceneVertexColors(Enumerable.Repeat(new Vector4(1f, 1f, 1f, vertexAlpha.Value), 4).ToArray())
+            : null;
+        return new(new(new SceneSnapshot(vertices, [0, 2, 1, 0, 3, 2], [material], [],
+                Matrix4x4.Identity, camera, -Vector3.UnitZ, vertexColors: colors), [new(Vector3.One, DoubleSided: true)]),
+            options: new OriginalFrameOptions(OriginalAlphaBlendMode.Normal, true, false,
+                BackgroundColor: Vector4.Zero, PipelineMode: RenderPipelineMode.ModernV2));
+    }
+
+    private sealed class ProbeProvider(ModernV2PluginMaterialDrawData data) : IModernV2PluginStyleProvider
+    {
+        public ModernV2PluginMaterialDrawData ResolveMaterial(int materialIndex, MaterialSemanticRole defaultRole) => data;
+    }
+
+    private sealed class DiagnosticDirectory : IDisposable
+    {
+        private readonly string path = Path.Combine(AppContext.BaseDirectory, "raygi-round3-" + Guid.NewGuid().ToString("N"));
+        private readonly string? previous = Environment.GetEnvironmentVariable("MMD_RAYGI_DIAGNOSTICS");
+
+        internal DiagnosticDirectory() => Environment.SetEnvironmentVariable("MMD_RAYGI_DIAGNOSTICS", path);
+
+        internal Vector4[][] ReadNormalIds()
+        {
+            var files = Directory.GetFiles(path, "normal-id-*.bin", SearchOption.AllDirectories);
+            Assert.NotEmpty(files);
+            var result = files.Select(file => MemoryMarshal.Cast<byte, Vector4>(File.ReadAllBytes(file)).ToArray()).ToArray();
+            Directory.Delete(path, recursive: true);
+            return result;
+        }
+
+        public void Dispose()
+        {
+            Environment.SetEnvironmentVariable("MMD_RAYGI_DIAGNOSTICS", previous);
+            if (Directory.Exists(path)) Directory.Delete(path, recursive: true);
+        }
+    }
+}

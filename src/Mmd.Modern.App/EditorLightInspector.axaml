@@ -346,6 +346,12 @@
         </StackPanel>
       </StackPanel>
     </Expander>
+    <StackPanel IsVisible="{Binding IsModernWorkspace}" Spacing="4">
+      <Button Name="RegeneratePhysicalStageLightsButton" Classes="action" Content="{DynamicResource Mda.Text.Context.Lighting.Global.RegeneratePhysicalStageLights}"
+              ToolTip.Tip="{DynamicResource Mda.Text.Context.Lighting.Global.RegeneratePhysicalStageLightsHint}"
+              Click="RegeneratePhysicalStageLightsClick" IsVisible="{Binding HasPhysicalStageModels}"
+              Height="NaN" MinHeight="28" Padding="10,4" HorizontalAlignment="Left" />
+    </StackPanel>
     <TextBlock Text="{Binding ValidationMessage}" IsVisible="{Binding HasValidationMessage}" Classes="caption" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite" />
     <TextBlock Text="{DynamicResource Mda.Text.20a423f97da8}" Classes="caption" TextWrapping="Wrap" />
   </StackPanel>

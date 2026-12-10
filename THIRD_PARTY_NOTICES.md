@@ -21,6 +21,7 @@ GitHub Pages renders the documentation using the [Minimal theme](https://github.
 - Extracted original shaders, textures, icons and other `res` payloads are excluded. No original MMD/MMEffect binary or D3DX runtime binary is redistributed by this source foundation.
 - The native Classic bridge links this fixed host and supplies its MMD query adapters. Editor preview and export use that bridge only for the selected Classic engine. The optional Classic component has been delivered in the local installer; this public source snapshot contains its source and build support, not the installer or runtime binaries. This does not claim compatibility with every effect or pixel-identical rendering for every original project.
 - Original toon images are read from a local MMD directory explicitly selected by the user, and the images actually used are retained in the user's PMC project. They are not covered by the host's MIT license and are not bundled with MDA or the optional component. Their original terms remain applicable.
+- `src/Mmd.Modern.Formats/EmmReader.cs` adapts MikuDanceStudio's MIT `EmmFile` metadata parser (`third_party/mmeffect/src/mmeffect/emm_manager.{cpp,h}` at the same pinned commit above) into CPU-only managed C#. Its full MIT license notice is retained at `src/Mmd.Modern.Formats/LICENSE.MikuDanceStudio.txt` and copied alongside `Mmd.Modern.Formats` build and publish outputs (including Modern-only installations).
 
 ## FFmpeg (separate executable bundled with the installer)
 

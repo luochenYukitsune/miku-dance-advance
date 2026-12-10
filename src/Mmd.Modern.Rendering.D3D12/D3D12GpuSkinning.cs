@@ -442,7 +442,7 @@ internal sealed class D3D12GpuSkinning : IDisposable
 
         var staticOutline = data.StaticView;
         var staticRevision = staticOutline.VertexRevision;
-        bool hasAdditionalUv = modern && D3D12OriginalStyleRenderer.HasSubTexture(frame);
+        bool hasAdditionalUv = modern && OriginalStyleHelpers.HasSubTexture(frame);
         var additionalUvs = hasAdditionalUv ? scene.AdditionalUvs ?? throw new ArgumentException("SubTexture outline requires UV1.") : null;
 
         var slots = modern ? modernOutlineSlots : originalOutlineSlots;

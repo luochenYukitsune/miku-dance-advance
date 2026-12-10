@@ -2,7 +2,7 @@ using System.Numerics;
 using Mmd.Modern.Application;
 using Mmd.Modern.Core;
 using Mmd.Modern.Formats;
-using Mmd.Modern.ViewOutput.D3D9.Compatibility;
+using Mmd.Modern.ViewOutput;
 
 namespace Mmd.Modern.App;
 
@@ -60,11 +60,11 @@ internal sealed class EditorClassicPassInputs
         return new(models, source.Settings, document);
     }
 
-    internal D3D9ClassicPassInputs Resolve(OfflineFrame frame)
+    internal ClassicCompatPassInputs Resolve(OfflineFrame frame, IClassicCompatRuntimeFactory compatFactory)
     {
         ArgumentNullException.ThrowIfNull(frame);
-        var camera = D3D9ClassicPassInputs.ResolveCamera(frame);
-        var selected = new List<D3D9ClassicModelPassInputs>(models.Count);
+        var camera = compatFactory.ResolvePassCamera(frame);
+        var selected = new List<ClassicCompatModelPassInputs>(models.Count);
         foreach (var (id, controls) in models)
         {
             if (!frame.SceneInputs.TryGetValue(id, out var input))
@@ -110,12 +110,12 @@ internal sealed class EditorClassicPassInputs
             }
             else shadow = frame.Scene.Options!.SelfShadow;
         }
-        var material = new D3D9ClassicGroundMaterial(new(0, 0, 0, .5f),
+        var material = new ClassicCompatGroundMaterial(new(0, 0, 0, .5f),
             new(groundBrightness, groundBrightness, groundBrightness, 1), new(0, 0, 0, 1), Vector4.Zero, 0);
-        var ground = new D3D9ClassicGroundShadowInputs(groundShadow && direction.Y < 0, direction,
+        var ground = new ClassicCompatGroundShadowInputs(groundShadow && direction.Y < 0, direction,
             material, ambient, groundBrightness, translucentGround, true);
         // Mode zero and the global disable select original fixed-function drawing.
         // The global switch also controls PMX edge alpha independently of the mode.
-        return new(frame, effectFrame, shadow, ground, selected, globalSelfShadowEnabled: selfShadow);
+        return new(frame, effectFrame, shadow, ground, selected, GlobalSelfShadowEnabled: selfShadow);
     }
 }

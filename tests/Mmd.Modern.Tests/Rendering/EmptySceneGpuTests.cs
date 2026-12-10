@@ -31,11 +31,11 @@ public sealed class EmptySceneGpuTests
     }
 
     [Fact]
-    public void D3D12MeshRendererAcceptsExplicitEmptySnapshot()
+    public void D3D12FrameRendererAcceptsExplicitEmptySnapshot()
     {
-        using var d3d12 = new D3D12MeshRenderer();
-        var scene = SceneSnapshot.CreateEmpty();
-        AssertBackground(d3d12.Render(scene, 65, 49));
+        using var d3d12 = new D3D12FrameRenderer();
+        var frame = new OriginalFrameScene(new OriginalStyleScene(SceneSnapshot.CreateEmpty(), []));
+        AssertBackground(d3d12.Render(frame, 65, 49));
     }
 
     [Fact]

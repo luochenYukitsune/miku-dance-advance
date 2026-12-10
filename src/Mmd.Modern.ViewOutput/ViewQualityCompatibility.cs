@@ -13,9 +13,186 @@ public sealed record ViewQualityCompatibilityReport(IReadOnlyList<ViewQualityCom
     public bool IsValid => Issues.Count == 0;
 }
 
+public enum PhysicalStageConflictReasonKind
+{
+    None = 0,
+    Taa = 1,
+    Msaa = 2,
+    SpatialSupersampling = 3,
+    SpatialUpscaling = 4,
+    TemporalUpscaling = 5,
+    PathTracingUnavailable = 6,
+}
+
+public sealed record PhysicalStageConflictEvaluation(
+    bool HasConflict,
+    bool PhysicalStageActive,
+    PhysicalStageConflictReasonKind ConflictReasonKind,
+    bool CanAutoResolveByDisablingIncompatibleFeatures,
+    string? Code = null,
+    string? LocalizationKey = null,
+    string? DefaultMessage = null)
+{
+    internal bool EffectiveAntialiasingConflicts { get; init; }
+    internal bool EffectiveSpatialSamplesConflict { get; init; }
+
+    public ViewQualityOptions CreateResolvedQuality(ViewQualityOptions quality)
+    {
+        ArgumentNullException.ThrowIfNull(quality);
+        if (!HasConflict || !CanAutoResolveByDisablingIncompatibleFeatures)
+            return quality;
+
+        bool aaConflicts = EffectiveAntialiasingConflicts
+            || quality.Antialiasing == FrameAntialiasing.Taa
+            || (quality.Antialiasing is { } msaa && OriginalFrameMath.IsMsaa(msaa));
+        bool ssaaConflicts = EffectiveSpatialSamplesConflict || quality.SpatialSamples is > 1;
+
+        return quality with
+        {
+            Antialiasing = aaConflicts ? FrameAntialiasing.Off : quality.Antialiasing,
+            SpatialSamples = ssaaConflicts ? 1 : quality.SpatialSamples,
+            Upscaling = quality.EffectiveUpscaling.Mode != ViewUpscalingMode.Off ? ViewUpscalingOptions.Off : quality.Upscaling,
+            TemporalUpscaling = quality.EffectiveTemporalUpscaling.Mode != ViewTemporalUpscalingMode.Off
+                ? ViewTemporalUpscalingOptions.Off
+                : quality.TemporalUpscaling,
+        };
+    }
+}
+
 /// <summary>Evaluates ViewQualityOptions compatibility rules and produces clear localized issue descriptors.</summary>
 public static class ViewQualityCompatibility
 {
+    public static PhysicalStageConflictEvaluation EvaluatePhysicalStageConflict(
+        ViewQualityOptions quality,
+        bool hasPhysicalStageMaterial,
+        bool pathTracingSoftwareAvailable,
+        FrameAntialiasing? inheritedAntialiasing = null,
+        int? inheritedSpatialSamples = null)
+    {
+        ArgumentNullException.ThrowIfNull(quality);
+        if (!hasPhysicalStageMaterial)
+        {
+            return new(
+                HasConflict: false,
+                PhysicalStageActive: false,
+                ConflictReasonKind: PhysicalStageConflictReasonKind.None,
+                CanAutoResolveByDisablingIncompatibleFeatures: false);
+        }
+
+        if (quality.PipelineMode is not (RenderPipelineMode.ModernV2 or RenderPipelineMode.PathTracing))
+        {
+            return new(
+                HasConflict: false,
+                PhysicalStageActive: false,
+                ConflictReasonKind: PhysicalStageConflictReasonKind.None,
+                CanAutoResolveByDisablingIncompatibleFeatures: false);
+        }
+
+        if (!pathTracingSoftwareAvailable)
+        {
+            return new(
+                HasConflict: true,
+                PhysicalStageActive: false,
+                ConflictReasonKind: PhysicalStageConflictReasonKind.PathTracingUnavailable,
+                CanAutoResolveByDisablingIncompatibleFeatures: false,
+                Code: "PhysicalStagePathTracingUnavailable",
+                LocalizationKey: "Mda.Text.Preview.PhysicalStageConflict.PathTracingUnavailable",
+                DefaultMessage: "当前设备不支持路径追踪，无法为物理舞台启用路径追踪混合渲染。");
+        }
+
+        if (quality.PipelineMode == RenderPipelineMode.ModernV2)
+        {
+            var effectiveAa = quality.Antialiasing ?? inheritedAntialiasing ?? FrameAntialiasing.Off;
+            int effectiveSpatialSamples = quality.SpatialSamples ?? inheritedSpatialSamples ?? 1;
+            bool aaIsTaa = effectiveAa == FrameAntialiasing.Taa;
+            bool aaIsMsaa = OriginalFrameMath.IsMsaa(effectiveAa);
+            bool aaConflicts = aaIsTaa || aaIsMsaa;
+            bool ssaaConflicts = effectiveSpatialSamples > 1;
+
+            if (quality.EffectiveTemporalUpscaling.Mode != ViewTemporalUpscalingMode.Off)
+            {
+                return new(
+                    HasConflict: true,
+                    PhysicalStageActive: false,
+                    ConflictReasonKind: PhysicalStageConflictReasonKind.TemporalUpscaling,
+                    CanAutoResolveByDisablingIncompatibleFeatures: true,
+                    Code: "PhysicalStageConflictTemporalUpscaling",
+                    LocalizationKey: "Mda.Text.Preview.PhysicalStageConflict.TemporalUpscaling",
+                    DefaultMessage: "启用「时域重建」时无法自动切换为物理舞台路径追踪。关闭时域重建即可恢复物理舞台。")
+                {
+                    EffectiveAntialiasingConflicts = aaConflicts,
+                    EffectiveSpatialSamplesConflict = ssaaConflicts,
+                };
+            }
+            if (quality.EffectiveUpscaling.Mode != ViewUpscalingMode.Off)
+            {
+                return new(
+                    HasConflict: true,
+                    PhysicalStageActive: false,
+                    ConflictReasonKind: PhysicalStageConflictReasonKind.SpatialUpscaling,
+                    CanAutoResolveByDisablingIncompatibleFeatures: true,
+                    Code: "PhysicalStageConflictSpatialUpscaling",
+                    LocalizationKey: "Mda.Text.Preview.PhysicalStageConflict.SpatialUpscaling",
+                    DefaultMessage: "启用「FSR 1 空间超分」时无法自动切换为物理舞台路径追踪。关闭空间超分即可恢复物理舞台。")
+                {
+                    EffectiveAntialiasingConflicts = aaConflicts,
+                    EffectiveSpatialSamplesConflict = ssaaConflicts,
+                };
+            }
+            if (ssaaConflicts)
+            {
+                return new(
+                    HasConflict: true,
+                    PhysicalStageActive: false,
+                    ConflictReasonKind: PhysicalStageConflictReasonKind.SpatialSupersampling,
+                    CanAutoResolveByDisablingIncompatibleFeatures: true,
+                    Code: "PhysicalStageConflictSpatialSupersampling",
+                    LocalizationKey: "Mda.Text.Preview.PhysicalStageConflict.SpatialSupersampling",
+                    DefaultMessage: "启用「精细采样 (SSAA > 1×)」时无法自动切换为物理舞台路径追踪。将精细采样设为 1× 即可恢复物理舞台。")
+                {
+                    EffectiveAntialiasingConflicts = aaConflicts,
+                    EffectiveSpatialSamplesConflict = true,
+                };
+            }
+            if (aaIsTaa)
+            {
+                return new(
+                    HasConflict: true,
+                    PhysicalStageActive: false,
+                    ConflictReasonKind: PhysicalStageConflictReasonKind.Taa,
+                    CanAutoResolveByDisablingIncompatibleFeatures: true,
+                    Code: "PhysicalStageConflictTaa",
+                    LocalizationKey: "Mda.Text.Preview.PhysicalStageConflict.Taa",
+                    DefaultMessage: "启用「内置 TAA」时无法自动切换为物理舞台路径追踪。关闭 TAA 即可恢复物理舞台。")
+                {
+                    EffectiveAntialiasingConflicts = true,
+                    EffectiveSpatialSamplesConflict = ssaaConflicts,
+                };
+            }
+            if (aaIsMsaa)
+            {
+                return new(
+                    HasConflict: true,
+                    PhysicalStageActive: false,
+                    ConflictReasonKind: PhysicalStageConflictReasonKind.Msaa,
+                    CanAutoResolveByDisablingIncompatibleFeatures: true,
+                    Code: "PhysicalStageConflictMsaa",
+                    LocalizationKey: "Mda.Text.Preview.PhysicalStageConflict.Msaa",
+                    DefaultMessage: "启用「硬件 MSAA」时无法自动切换为物理舞台路径追踪。关闭 MSAA 即可恢复物理舞台。")
+                {
+                    EffectiveAntialiasingConflicts = true,
+                    EffectiveSpatialSamplesConflict = ssaaConflicts,
+                };
+            }
+        }
+
+        return new(
+            HasConflict: false,
+            PhysicalStageActive: true,
+            ConflictReasonKind: PhysicalStageConflictReasonKind.None,
+            CanAutoResolveByDisablingIncompatibleFeatures: false);
+    }
+
     public static ViewQualityCompatibilityReport Evaluate(ViewQualityOptions quality)
     {
         ArgumentNullException.ThrowIfNull(quality);
@@ -106,12 +283,43 @@ public static class ViewQualityCompatibility
             || !float.IsFinite(v2.LightingFeedbackStrength) || v2.LightingFeedbackStrength is < 0f or > 2f
             || !float.IsFinite(v2.HairOnFaceShadowStrength) || v2.HairOnFaceShadowStrength is < 0f or > 1f
             || !float.IsFinite(v2.EyeOverHairOpacity) || v2.EyeOverHairOpacity is < 0f or > 1f
-            || !float.IsFinite(v2.ContactShadowStrength) || v2.ContactShadowStrength is < 0f or > 1f)
+            || !float.IsFinite(v2.ContactShadowStrength) || v2.ContactShadowStrength is < 0f or > 1f
+            || !float.IsFinite(v2.ChromaticAmbientTintStrength) || v2.ChromaticAmbientTintStrength is < 0f or > 1f
+            || !float.IsFinite(v2.AmbientFloorConvergence) || v2.AmbientFloorConvergence is < 0f or > 1f
+            || !float.IsFinite(v2.DarkSceneAmbientFloor) || v2.DarkSceneAmbientFloor is < 0f or > 0.5f
+            || !float.IsFinite(v2.RimStrength) || v2.RimStrength is < 0f or > 2f
+            || !float.IsFinite(v2.TerminatorWarmBandStrength) || v2.TerminatorWarmBandStrength is < 0f or > 1f
+            || !float.IsFinite(v2.ShadowHueShift) || v2.ShadowHueShift is < -0.5f or > 0.5f
+            || !float.IsFinite(v2.HairAnisotropicSpecularStrength) || v2.HairAnisotropicSpecularStrength is < 0f or > 2f
+            || !float.IsFinite(v2.MultiLightMaxContribution) || v2.MultiLightMaxContribution is < 0f or > 4f)
         {
             issues.Add(new(
                 "ModernV2Range",
                 "Mda.Text.Preview.Conflict.ModernV2Range",
                 "Modern V2 画面与光照参数超出支持范围。",
+                "Gi"));
+        }
+
+        if (quality.Bloom is { } bloom
+            && (!float.IsFinite(bloom.Threshold) || bloom.Threshold is < 0.01f or > 20f
+                || !float.IsFinite(bloom.Intensity) || bloom.Intensity is < 0f or > 4f
+                || !float.IsFinite(bloom.Scatter) || bloom.Scatter is < 0f or > 1f))
+        {
+            issues.Add(new(
+                "BloomRange",
+                "Mda.Text.Preview.Conflict.BloomRange",
+                "HDR 辉光阈值须在 0.01–20、强度在 0–4、扩散在 0–1。",
+                "Gi"));
+        }
+
+        if (quality.AutoEmissive is { } autoEmissive
+            && (!float.IsFinite(autoEmissive.Intensity) || autoEmissive.Intensity is < 0f or > 20f
+                || !float.IsFinite(autoEmissive.Threshold) || autoEmissive.Threshold is < 0.05f or > 1f))
+        {
+            issues.Add(new(
+                "AutoEmissiveRange",
+                "Mda.Text.Preview.Conflict.AutoEmissiveRange",
+                "自动自发光强度须在 0–20、阈值在 0.05–1。",
                 "Gi"));
         }
 

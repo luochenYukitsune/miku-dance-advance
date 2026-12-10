@@ -48,9 +48,9 @@ public sealed class D3D12DebugLayerPolicyTests
         var frame = D3D12RayGiTests.Bounce();
         using var session = new D3D12FrameSession();
         var before = session.Capture(frame, 49, 37);
-        using (var mesh = new D3D12MeshRenderer())
+        using (var mesh = new D3D12FrameRenderer())
         {
-            var image = mesh.Render(frame.Surface.Snapshot, 49, 37);
+            var image = mesh.Render(frame, 49, 37);
             Assert.Equal(49 * 37 * 4, image.Rgba.Length);
             Assert.Equal(before.Rgba, session.Capture(frame, 49, 37).Rgba);
         }

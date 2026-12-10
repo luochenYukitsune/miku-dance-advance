@@ -10,7 +10,17 @@ Push-Location $projectRoot
 try {
     $indexPath = Join-Path $projectRoot 'src/SOURCE_INDEX.json'
     $index = Get-Content -LiteralPath $indexPath -Raw -Encoding UTF8 | ConvertFrom-Json
-    $rgCommand = Get-Command rg -CommandType Application -ErrorAction SilentlyContinue
+    $rgCommand = Get-Command rg -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    $rgPath = if ($null -ne $rgCommand) {
+        $rgCommand.Source
+    } else {
+        $workspaceTools = Join-Path (Split-Path $projectRoot -Parent) '.tools'
+        $localTools = Join-Path $projectRoot '.tools'
+        @($localTools, $workspaceTools) |
+            Where-Object { Test-Path -LiteralPath $_ -PathType Container } |
+            ForEach-Object { Get-ChildItem -LiteralPath $_ -Filter 'rg.exe' -Recurse -File -ErrorAction SilentlyContinue } |
+            Select-Object -First 1 -ExpandProperty FullName
+    }
 
     function Get-RepoFiles {
         param(
@@ -20,11 +30,11 @@ try {
         $existingRoots = @($Roots | Where-Object { Test-Path -LiteralPath $_ })
         if ($existingRoots.Count -eq 0) { return @() }
 
-        if ($rgCommand) {
+        if ($rgPath) {
             $rgArgs = [Collections.Generic.List[string]]@('--files')
             foreach ($r in $existingRoots) { $rgArgs.Add($r) }
             foreach ($pat in $Patterns) { $rgArgs.Add('-g'); $rgArgs.Add($pat) }
-            return @(& $rgCommand.Source @rgArgs | ForEach-Object { $_.Replace('\', '/') } | Sort-Object -Unique)
+            return @(& $rgPath @rgArgs | ForEach-Object { $_.Replace('\', '/') } | Sort-Object -Unique)
         }
 
         $found = [Collections.Generic.List[string]]::new()
@@ -78,7 +88,8 @@ try {
     foreach ($relative in @(
         'src/Mmd.Modern.Formats/Resources/cp932-duplicates.bin',
         'src/Mmd.Modern.Formats/Resources/README.md',
-        'src/Mmd.Modern.Formats/LICENSE.unicode.txt'
+        'src/Mmd.Modern.Formats/LICENSE.unicode.txt',
+        'src/Mmd.Modern.Formats/LICENSE.MikuDanceStudio.txt'
     )) {
         $expectedSupporting.Add([pscustomobject]@{
             path = $relative; project = 'Mmd.Modern.Formats'; role = 'product-support'; productModule = $formatsModule
@@ -191,6 +202,31 @@ try {
             if ($indexedRefs.Count -ne $expectedRefs.Count -or (($indexedRefs -join "`n") -cne ($expectedRefs -join "`n"))) {
                 $mismatches.Add("Project references mismatch for $($project.name): indexed=[$($indexedRefs -join ', ')], actual=[$($expectedRefs -join ', ')]")
             }
+            $linkedNodes = $projectXml.SelectNodes('//Compile[@Include and @Link]')
+            $expectedLinkedList = [Collections.Generic.List[string]]::new()
+            if ($null -ne $linkedNodes) {
+                foreach ($linkedNode in $linkedNodes) {
+                    $absolute = [IO.Path]::GetFullPath((Join-Path (Join-Path $projectRoot $project.directory) $linkedNode.GetAttribute('Include')))
+                    $relLinked = $absolute.Substring($projectRoot.Length + 1).Replace('\', '/')
+                    if (-not $expectedLinkedList.Contains($relLinked)) { $expectedLinkedList.Add($relLinked) }
+                }
+            }
+            $expectedLinkedList.Sort([StringComparer]::Ordinal)
+            $indexedLinkedList = [Collections.Generic.List[string]]::new()
+            if ($project.PSObject.Properties['linkedSources'] -and $null -ne $project.linkedSources) {
+                foreach ($item in @($project.linkedSources)) { $indexedLinkedList.Add([string]$item) }
+            }
+            if ($indexedLinkedList.Count -ne $expectedLinkedList.Count -or (($indexedLinkedList -join "`n") -cne ($expectedLinkedList -join "`n"))) {
+                $mismatches.Add("Linked sources mismatch for $($project.name): indexed=[$($indexedLinkedList -join ', ')], actual=[$($expectedLinkedList -join ', ')]")
+            }
+        }
+        if ($index.PSObject.Properties['verificationEntryPoints'] -and $index.verificationEntryPoints) {
+            foreach ($entryPoint in $index.verificationEntryPoints) {
+                $targetToken = ($entryPoint -split '\s+', 2)[0]
+                if (-not [string]::IsNullOrWhiteSpace($targetToken) -and -not (Test-Path -LiteralPath $targetToken -PathType Leaf)) {
+                    $mismatches.Add("Stale verificationEntryPoint missing on disk: $entryPoint")
+                }
+            }
         }
 
         $expectedSrcCount = @($paths | Where-Object { $_.StartsWith('src/') }).Count
@@ -292,6 +328,32 @@ try {
         $project.projectReferences = @($projectXml.SelectNodes('//ProjectReference') | ForEach-Object {
             $absolute = [IO.Path]::GetFullPath((Join-Path (Join-Path $projectRoot $project.directory) $_.GetAttribute('Include')))
             $absolute.Substring($projectRoot.Length + 1).Replace('\', '/')
+        })
+        $linkedNodes = $projectXml.SelectNodes('//Compile[@Include and @Link]')
+        $expectedLinkedList = [Collections.Generic.List[string]]::new()
+        if ($null -ne $linkedNodes) {
+            foreach ($linkedNode in $linkedNodes) {
+                $absolute = [IO.Path]::GetFullPath((Join-Path (Join-Path $projectRoot $project.directory) $linkedNode.GetAttribute('Include')))
+                $relLinked = $absolute.Substring($projectRoot.Length + 1).Replace('\', '/')
+                if (-not $expectedLinkedList.Contains($relLinked)) { $expectedLinkedList.Add($relLinked) }
+            }
+        }
+        $expectedLinkedList.Sort([StringComparer]::Ordinal)
+        if ($expectedLinkedList.Count -gt 0) {
+            $expectedLinkedArray = $expectedLinkedList.ToArray()
+            if ($project.PSObject.Properties['linkedSources']) {
+                $project.linkedSources = $expectedLinkedArray
+            } else {
+                Add-Member -InputObject $project -NotePropertyName 'linkedSources' -NotePropertyValue $expectedLinkedArray -Force
+            }
+        } elseif ($project.PSObject.Properties['linkedSources']) {
+            $project.PSObject.Properties.Remove('linkedSources')
+        }
+    }
+    if ($index.PSObject.Properties['verificationEntryPoints'] -and $index.verificationEntryPoints) {
+        $index.verificationEntryPoints = @($index.verificationEntryPoints | Where-Object {
+            $targetToken = ($_ -split '\s+', 2)[0]
+            [string]::IsNullOrWhiteSpace($targetToken) -or (Test-Path -LiteralPath $targetToken -PathType Leaf)
         })
     }
 

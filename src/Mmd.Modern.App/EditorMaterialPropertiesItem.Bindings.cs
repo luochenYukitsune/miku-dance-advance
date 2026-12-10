@@ -1,6 +1,7 @@
+using System.Numerics;
 using Mmd.Modern.Core;
 using Mmd.Modern.Plugins.Contracts;
-using Mmd.Modern.Rendering.D3D12;
+using Mmd.Modern.ViewOutput;
 using Mmd.Modern.ViewOutput.D3D12;
 using static Mmd.Modern.App.EditorLocalization;
 
@@ -19,16 +20,57 @@ public sealed partial class EditorMaterialPropertiesItem
     {
         if (legacyModeEdited && ModeIndex == 4 && styleCatalog.FindStyle("endfield") is null)
             throw Error("Mda.Text.ModelProps.PluginStyleUnavailableError", "endfield");
+        Vector3? nextEmission = null;
+        if (!emissionEnabledEdited && !emissionREdited && !emissionGEdited && !emissionBEdited && original?.EmissionColor is { } preservedEmission)
+        {
+            nextEmission = preservedEmission;
+        }
+        else if (EmissionEnabled)
+        {
+            if (!SupportsEmission) throw Error("Mda.Text.OutlineScale.ModernOnly");
+            Vector3? saved = original?.EmissionColor;
+            float ResolveChannel(bool edited, decimal? value, float? origValue, string labelKey)
+            {
+                if (!edited && origValue is { } preserved)
+                    return preserved;
+                if (origValue is { } orig && SafeDecimal(orig) is { } origDec && value == origDec)
+                    return orig;
+                float parsed = EditorModelPropertiesViewModel.Number(value, labelKey);
+                float maxComponent = D3D12MaterialBindingProfileRow.MaxUiEmissionComponent;
+                if (parsed < 0f || parsed > maxComponent)
+                    throw Error("Mda.Text.ModelProps.EmissionInvalid");
+                return parsed;
+            }
+            float r = ResolveChannel(emissionREdited, EmissionR, saved?.X, "Mda.Text.ModelProps.EmissionRed");
+            float g = ResolveChannel(emissionGEdited, EmissionG, saved?.Y, "Mda.Text.ModelProps.EmissionGreen");
+            float b = ResolveChannel(emissionBEdited, EmissionB, saved?.Z, "Mda.Text.ModelProps.EmissionBlue");
+            nextEmission = new Vector3(r, g, b);
+        }
         if (RoleIndex == 0)
         {
             if (legacyModeEdited && ModeIndex > 1)
                 throw Error("{0}：请选择有效材质角色与数据类型。", Label);
-            return null;
+            if (original is { ExplicitRole: false } preserved
+                && (preserved.PluginBindings.Count > 0 || preserved.ViewPmxMaterialTreatment is not null))
+            {
+                var preservedRow = preserved with { EmissionColor = nextEmission };
+                preservedRow.Validate();
+                return preservedRow == original ? original : preservedRow;
+            }
+            if (nextEmission is null)
+                return null;
+            var emissionOnlyRow = D3D12MaterialBindingProfileRow.Create(
+                LocalMaterialIndex,
+                ViewCharacterMaterialRole.Body,
+                explicitRole: false,
+                emissionColor: nextEmission);
+            emissionOnlyRow.Validate();
+            return emissionOnlyRow == original ? original : emissionOnlyRow;
         }
         int maxMode = 4 + legacyDynamicModes.Count;
         if (RoleIndex is < 1 or > 4 || ModeIndex < 0 || ModeIndex > maxMode)
             throw Error("{0}：请选择有效材质角色与数据类型。", Label);
-        var role = (D3D12CharacterMaterialRole)(RoleIndex - 1);
+        var role = (ViewCharacterMaterialRole)(RoleIndex - 1);
 
         var nextGuards = new Dictionary<int, D3D12MaterialBindingProfileTexture>();
         int CaptureSlot(EditorSourceChoice? choice, string slotLabel)
@@ -46,7 +88,7 @@ public sealed partial class EditorMaterialPropertiesItem
 
         IReadOnlyList<StyleMaterialBindingData> nextBindings;
         IReadOnlyList<D3D12MaterialBindingProfileTexture> resultGuards;
-        D3D12PmxMaterialTreatment? nextTreatment = BuildPmxTreatment(role);
+        ViewPmxMaterialTreatment? nextTreatment = BuildPmxTreatment(role);
 
         if (legacyModeEdited)
         {
@@ -99,7 +141,7 @@ public sealed partial class EditorMaterialPropertiesItem
             resultGuards = nextGuards.Values.ToArray();
         }
 
-        var row = new D3D12MaterialBindingProfileRow(
+        var row = D3D12MaterialBindingProfileRow.Create(
             LocalMaterialIndex,
             role,
             EditorModelPropertiesViewModel.Number(FaceNormal, "面部法线明暗"),
@@ -108,29 +150,30 @@ public sealed partial class EditorMaterialPropertiesItem
             pmxMaterialTreatment: nextTreatment,
             pluginBindings: nextBindings,
             textureGuards: resultGuards,
-            explicitRole: roleEdited || original?.ExplicitRole != false);
+            explicitRole: roleEdited || original?.ExplicitRole != false,
+            emissionColor: nextEmission);
 
         row.Validate();
         return row == original ? original : row;
     }
 
-    private D3D12PmxMaterialTreatment? BuildPmxTreatment(D3D12CharacterMaterialRole role)
+    private ViewPmxMaterialTreatment? BuildPmxTreatment(ViewCharacterMaterialRole role)
     {
-        if (role is not (D3D12CharacterMaterialRole.Body or D3D12CharacterMaterialRole.Hair) || pmxOverrides.Count == 0)
+        if (role is not (ViewCharacterMaterialRole.Body or ViewCharacterMaterialRole.Hair) || pmxOverrides.Count == 0)
             return null;
-        if (!pmxEdited && original?.PmxMaterialTreatment is { } saved && original.Role == role)
+        if (!pmxEdited && original?.ViewPmxMaterialTreatment is { } saved && original.ViewRole == role)
             return saved;
 
         float sat = EditorModelPropertiesViewModel.Number(PmxSaturation, Text("Mda.Text.ModelProps.PmxTreatmentSaturation"));
         float transition = EditorModelPropertiesViewModel.Number(PmxTransitionWidthScale, Text("Mda.Text.ModelProps.PmxTreatmentTransition"));
         float contrast = EditorModelPropertiesViewModel.Number(PmxValueContrast, Text("Mda.Text.ModelProps.PmxTreatmentContrast"));
         float gamma = EditorModelPropertiesViewModel.Number(PmxShadeGamma, Text("Mda.Text.ModelProps.PmxTreatmentGamma"));
-        float hairStrength = role == D3D12CharacterMaterialRole.Hair
+        float hairStrength = role == ViewCharacterMaterialRole.Hair
             ? EditorModelPropertiesViewModel.Number(PmxHairHighlightStrength, Text("Mda.Text.ModelProps.PmxTreatmentHairStrength"))
             : 0f;
         float hairWidth = EditorModelPropertiesViewModel.Number(PmxHairHighlightWidth, Text("Mda.Text.ModelProps.PmxTreatmentHairWidth"));
 
-        var candidate = new D3D12PmxMaterialTreatment(sat, transition, contrast, gamma, hairStrength, hairWidth);
+        var candidate = new ViewPmxMaterialTreatment(sat, transition, contrast, gamma, hairStrength, hairWidth);
         candidate.Validate();
         return candidate;
     }
@@ -310,13 +353,30 @@ public sealed partial class EditorMaterialPropertiesItem
 
     private string BuildExistingMappingSummary()
     {
-        if (!IsMapped) return OutlinePercent is { } percent && percent != 100m
-            ? Format("Mda.Text.ModelProps.OutlineOnly", percent.ToString("0.##")) : Text("此材质尚无显式映射。");
-        if (legacyModeEdited) return ModeIndex > 1 ? ModeChoices[ModeIndex] : Text("当前：显式材质角色与普通 PMX 参数");
-        var enabled = dynamicModes.Where(static m => m.IsEnabled).Select(static m => m.DisplayName).ToArray();
-        if (enabled.Length > 0) return Format("Mda.Text.ModelProps.ExistingBindingsList", string.Join(" + ", enabled));
-        return DormantBindingCount > 0 ? Format("Mda.Text.ModelProps.DormantBindings", DormantBindingCount)
-            : Text("当前：显式材质角色与普通 PMX 参数");
+        string baseSummary;
+        if (!IsMapped)
+        {
+            if (OutlinePercent is { } percent && percent != 100m)
+                baseSummary = Format("Mda.Text.ModelProps.OutlineOnly", percent.ToString("0.##"));
+            else if (EmissionEnabled)
+                return Text("Mda.Text.ModelProps.EmissionOnly");
+            else
+                return Text("此材质尚无显式映射。");
+        }
+        else if (legacyModeEdited)
+        {
+            baseSummary = ModeIndex > 1 ? ModeChoices[ModeIndex] : Text("当前：显式材质角色与普通 PMX 参数");
+        }
+        else
+        {
+            var enabled = dynamicModes.Where(static m => m.IsEnabled).Select(static m => m.DisplayName).ToArray();
+            baseSummary = enabled.Length > 0
+                ? Format("Mda.Text.ModelProps.ExistingBindingsList", string.Join(" + ", enabled))
+                : (DormantBindingCount > 0
+                    ? Format("Mda.Text.ModelProps.DormantBindings", DormantBindingCount)
+                    : Text("当前：显式材质角色与普通 PMX 参数"));
+        }
+        return EmissionEnabled ? $"{baseSummary} · {Text("Mda.Text.ModelProps.EmissionActiveTag")}" : baseSummary;
     }
 
     private PipelineEntry? SelectedPipelineEntry()

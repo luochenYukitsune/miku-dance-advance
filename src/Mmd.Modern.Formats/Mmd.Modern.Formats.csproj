@@ -3,4 +3,5 @@
   <ItemGroup><PackageReference Include="SharpZipLib" Version="1.4.2" /></ItemGroup>
   <ItemGroup><None Update="LICENSE.*.txt" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" /></ItemGroup>
   <ItemGroup><EmbeddedResource Include="Resources/cp932-duplicates.bin" LogicalName="Mmd.Modern.Formats.cp932-duplicates.bin" /></ItemGroup>
+  <ItemGroup><InternalsVisibleTo Include="Mmd.Modern.Rendering.D3D9.Compatibility.Tests" /></ItemGroup>
 </Project>

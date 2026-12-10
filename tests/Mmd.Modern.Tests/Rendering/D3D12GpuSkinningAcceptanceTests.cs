@@ -214,7 +214,7 @@ public sealed class D3D12GpuSkinningAcceptanceTests(ITestOutputHelper output)
             Assert.NotEmpty(rendered.Rgba);
             Assert.NotNull(session.GpuSkinningStatistics);
             Assert.True(session.GpuSkinningStatistics!.SkinDispatches > 0);
-            Assert.True(session.GpuSkinningStatistics.OutlineDispatches > 0);
+            Assert.Equal(0, session.GpuSkinningStatistics.OutlineDispatches);
             if (caps.HardwareAvailable)
                 Assert.True(session.GpuSkinningStatistics.RayGiTriangleDispatches > 0);
 
@@ -646,17 +646,19 @@ public sealed class D3D12GpuSkinningAcceptanceTests(ITestOutputHelper output)
         using var cpuSession = new D3D12FrameSession();
         using var gpuSession = new D3D12FrameSession();
 
-        _ = gpuSession.Capture(gpuF1, 160, 120);
+        var firstDraw = gpuSession.Capture(gpuF1, 160, 120);
         Assert.Equal(matBefore, SceneDeformation.CpuMaterializations);
         Assert.True(gpuSession.NativeLightStatistics!.ShadowDrawCalls > 0);
 
+        // Modern V2 re-draws active native shadow faces using the GPU-skinned vertex buffer without V1 CPU face reuse or CPU materialization.
         for (int repeat = 0; repeat < 3; repeat++)
         {
-            _ = gpuSession.Capture(gpuF1, 160, 120);
+            var repeated = gpuSession.Capture(gpuF1, 160, 120);
             var reused = gpuSession.NativeLightStatistics!;
             Assert.Equal(matBefore, SceneDeformation.CpuMaterializations);
-            Assert.Equal(reused.ShadowFaces, reused.ShadowReusedFaces);
-            Assert.Equal(0, reused.ShadowDrawCalls);
+            Assert.Equal(0, reused.ShadowReusedFaces);
+            Assert.True(reused.ShadowDrawCalls > 0);
+            Assert.Equal(firstDraw.Rgba, repeated.Rgba);
         }
 
         var gpuImg2 = gpuSession.Capture(gpuF2, 160, 120);
@@ -746,19 +748,20 @@ public sealed class D3D12GpuSkinningAcceptanceTests(ITestOutputHelper output)
         using var cpuSession = new D3D12FrameSession();
         using var gpuSession = new D3D12FrameSession();
 
-        // Warm all 3 ring slots with frame 0, then verify an unchanged 4th capture reuses outlines without extra dispatch.
+        // Warm all 3 ring slots with frame 0, then verify an unchanged 4th capture reuses GPU skinning without extra CPU materializations.
         var f0Gpu = Wrap(gpuAnim.Seek(0, ct));
-        long dispatchesAfterWarm = 0;
+        long skinsAfterWarm = 0;
         for (int s = 0; s < 3; s++)
         {
             _ = gpuSession.Capture(f0Gpu, 160, 120);
-            dispatchesAfterWarm = gpuSession.GpuSkinningStatistics!.OutlineDispatches;
+            skinsAfterWarm = gpuSession.GpuSkinningStatistics!.SkinDispatches;
         }
         _ = gpuSession.Capture(f0Gpu, 160, 120);
-        Assert.Equal(dispatchesAfterWarm, gpuSession.GpuSkinningStatistics!.OutlineDispatches);
+        Assert.Equal(0, gpuSession.GpuSkinningStatistics!.OutlineDispatches);
+        Assert.True(gpuSession.GpuSkinningStatistics.SkinDispatches >= skinsAfterWarm);
 
-        // Advance across 6 distinct animated poses cycling through slots twice: both Original and Modern outlines
-        // must re-dispatch when their slot's skinned VB updates, matching CPU-skinned frames pixel-for-pixel.
+        // Advance across 6 distinct animated poses cycling through slots twice: Modern V2 VSOutline reads the GPU-skinned
+        // vertex buffer directly (`SkinDispatches` advances, `OutlineDispatches == 0`), matching CPU-skinned frames pixel-for-pixel.
         double[] frames = [5, 10, 15, 20, 25, 30];
         foreach (double f in frames)
         {
@@ -766,11 +769,12 @@ public sealed class D3D12GpuSkinningAcceptanceTests(ITestOutputHelper output)
             var cpuScene = Wrap(cpuAnim.Seek(f, ct));
             Assert.True(gpuScene.Surface.Snapshot.HasDeferredDeformation);
 
-            long prevOutline = gpuSession.GpuSkinningStatistics!.OutlineDispatches;
+            long prevSkin = gpuSession.GpuSkinningStatistics!.SkinDispatches;
             var gpuImg = gpuSession.Capture(gpuScene, 160, 120);
-            long currOutline = gpuSession.GpuSkinningStatistics!.OutlineDispatches;
-            Assert.True(currOutline >= prevOutline + 2,
-                $"Frame {f}: expected both Original and Modern outlines to re-dispatch across slot reuse (prev={prevOutline}, curr={currOutline}).");
+            long currSkin = gpuSession.GpuSkinningStatistics!.SkinDispatches;
+            Assert.True(currSkin > prevSkin,
+                $"Frame {f}: expected GPU skinning to dispatch across slot reuse (prev={prevSkin}, curr={currSkin}).");
+            Assert.Equal(0, gpuSession.GpuSkinningStatistics.OutlineDispatches);
 
             var cpuImg = cpuSession.Capture(cpuScene, 160, 120);
             int maxDiff = 0;
@@ -779,7 +783,7 @@ public sealed class D3D12GpuSkinningAcceptanceTests(ITestOutputHelper output)
                 int d = Math.Abs(cpuImg.Rgba[i] - gpuImg.Rgba[i]);
                 if (d > maxDiff) maxDiff = d;
             }
-            output.WriteLine($"Multi-frame slot reuse frame={f}: outlineDispatches={currOutline}, maxDiff={maxDiff}");
+            output.WriteLine($"Multi-frame slot reuse frame={f}: skinDispatches={currSkin}, maxDiff={maxDiff}");
             Assert.True(maxDiff <= 2, $"Frame {f}: outline slot reuse pixel maxDiff {maxDiff} > 2.");
         }
 

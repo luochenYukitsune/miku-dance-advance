@@ -23,6 +23,7 @@ public sealed class D3D12ViewRenderer : IViewRenderer, IViewRenderingStylePrefli
     private IReadOnlyDictionary<string, StyleMaterialBindingData>? styleGlobalParameters;
     private readonly IReadOnlyDictionary<Guid, IReadOnlyDictionary<string, int>>? boneIndicesByObject;
     private readonly IReadOnlyList<D3D12ViewOutlineWidthBinding> outlineWidths;
+    private readonly IReadOnlyList<ViewMaterialEmissionOverride> materialEmissions;
     private readonly bool enableStylizedPolish;
     private D3D12ViewPostProcessCatalog postProcessCatalog;
     private IReadOnlyList<PostProcessEntrySnapshot> postProcessStack;
@@ -40,7 +41,6 @@ public sealed class D3D12ViewRenderer : IViewRenderer, IViewRenderingStylePrefli
     public ViewRendererDeviceInfo DeviceInfo { get; }
     public D3D12FrameStatistics? Statistics => session.Statistics;
     public D3D12RayGiStatistics? RayGiStatistics => session.RayGiStatistics;
-    public D3D12ClusteredLightStatistics? ClusteredLightStatistics => session.ClusteredLightStatistics;
     public D3D12PathTracingStatistics? PathTracingStatistics => session.PathTracingStatistics;
     public D3D12GpuSkinningStatistics? GpuSkinningStatistics => session.GpuSkinningStatistics;
     public ModernV2FrameStatistics? ModernV2Statistics => session.ModernV2Statistics;
@@ -63,7 +63,8 @@ public sealed class D3D12ViewRenderer : IViewRenderer, IViewRenderingStylePrefli
         D3D12ViewPostProcessCatalog? postProcessCatalog = null,
         IEnumerable<PostProcessEntrySnapshot>? postProcessStack = null,
         D3D12ViewSkyCatalog? skyCatalog = null,
-        SkyEnvironmentStateSnapshot? skyEnvironment = null)
+        SkyEnvironmentStateSnapshot? skyEnvironment = null,
+        IEnumerable<ViewMaterialEmissionOverride>? materialEmissions = null)
     {
         ArgumentNullException.ThrowIfNull(request); request.Validate();
         // These are the existing recorder's actual limits, even though D3D12 hardware permits larger textures.
@@ -85,6 +86,9 @@ public sealed class D3D12ViewRenderer : IViewRenderer, IViewRenderingStylePrefli
         this.styleCatalog = styleCatalog ?? D3D12ViewStyleCatalog.Empty;
         this.stylePresets = D3D12ViewRenderingStyles.MergePresetCatalog(stylePresets ?? D3D12StylePresetCatalog.BuiltIn, this.styleCatalog);
         this.outlineWidths = D3D12ViewOutlineWidths.Detach(outlineWidths);
+        this.materialEmissions = materialEmissions?.ToArray() ?? [];
+        foreach (var em in this.materialEmissions)
+            em.Validate();
         this.characterMaterials = D3D12ViewCharacterMaterials.Detach(characterMaterials);
         this.pluginBindings = D3D12ViewPluginMaterialBindings.Detach(pluginBindings);
         this.styleGlobalParameters = D3D12ViewPluginMaterialBindings.DetachGlobalParameters(styleGlobalParameters);
@@ -128,6 +132,8 @@ public sealed class D3D12ViewRenderer : IViewRenderer, IViewRenderingStylePrefli
             if (frame.Width != request.Width || frame.Height != request.Height) throw new InvalidOperationException("The offline frame dimensions differ from this renderer's configured output.");
             var quality = D3D12ViewQuality.ResolvePhysicalStage(request.EffectiveQuality, frame.Scene, queryCapabilities);
             var scene = D3D12ViewScene.Resolve(frame.Scene, frame.Camera, frame.Light, frame.SelfShadow, frame.MorphChannels, quality, frame.ResolvedCamera, frame.CameraParentTransform);
+            if (materialEmissions.Count > 0)
+                scene = D3D12ViewRenderingStyles.ApplyMaterialEmissions(scene, frame.RenderingStyles, materialEmissions);
             var style = D3D12ViewRenderingStyles.Resolve(
                 scene,
                 stylePresets,

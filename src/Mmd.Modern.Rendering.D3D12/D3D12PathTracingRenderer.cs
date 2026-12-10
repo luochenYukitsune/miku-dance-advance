@@ -175,9 +175,11 @@ internal sealed class D3D12PathTracingRenderer(D3D12GpuRuntime runtime, D3D12Gpu
     private HistoryBufferStateSnapshot? pendingStateRestore;
     private PathTracingHistoryKey? committedKey;
     private string? committedSkyHash;
+    private AutoEmissiveOptions? committedAutoEmissive;
     private int committedAccumulatedFrames;
     private PathTracingHistoryKey? pendingKey;
     private string? pendingSkyHash;
+    private AutoEmissiveOptions? pendingAutoEmissive;
     private int pendingAccumulatedFrames;
     private D3D12PathTracingStatistics? pendingStatistics;
     private bool hasPendingCommit;
@@ -214,10 +216,12 @@ internal sealed class D3D12PathTracingRenderer(D3D12GpuRuntime runtime, D3D12Gpu
         pendingStateRestore = null;
         committedKey = pendingKey;
         committedSkyHash = pendingSkyHash;
+        committedAutoEmissive = pendingAutoEmissive;
         committedAccumulatedFrames = pendingAccumulatedFrames;
         LastStatistics = pendingStatistics;
         pendingKey = null;
         pendingSkyHash = null;
+        pendingAutoEmissive = null;
         pendingAccumulatedFrames = 0;
         pendingStatistics = null;
         hasPendingCommit = false;
@@ -239,6 +243,7 @@ internal sealed class D3D12PathTracingRenderer(D3D12GpuRuntime runtime, D3D12Gpu
         }
         pendingKey = null;
         pendingSkyHash = null;
+        pendingAutoEmissive = null;
         pendingAccumulatedFrames = 0;
         pendingStatistics = null;
         hasPendingCommit = false;
@@ -250,6 +255,7 @@ internal sealed class D3D12PathTracingRenderer(D3D12GpuRuntime runtime, D3D12Gpu
         LastStatistics = null;
         committedKey = null;
         committedSkyHash = null;
+        committedAutoEmissive = null;
         committedAccumulatedFrames = 0;
         invalidationReason = reason;
     }
@@ -271,6 +277,9 @@ internal sealed class D3D12PathTracingRenderer(D3D12GpuRuntime runtime, D3D12Gpu
         var options = frame.Options?.PathTracing ?? PathTracingOptions.Default;
         options.Validate();
 
+        if (output.Format != Format.R16G16B16A16_Float || depth.Format != Format.D32_Float_S8X24_UInt)
+            throw new ArgumentException("Path tracing requires R16G16B16A16_Float linear HDR output and D32_Float_S8X24_UInt depth.", nameof(output));
+
         int width = output.Width, height = output.Height;
         var sceneSnapshot = frame.Surface.Snapshot;
         bool straightAlpha = frame.Options?.AlphaOutput == FrameAlphaOutput.Straight;
@@ -283,11 +292,14 @@ internal sealed class D3D12PathTracingRenderer(D3D12GpuRuntime runtime, D3D12Gpu
 
         var currentKey = PathTracingHistoryKey.Create(frame, width, height, options);
         string currentSkyHash = sky?.Descriptor.ComputeFullIdentityHash() ?? "off";
+        var autoEmissive = frame.Options?.AutoEmissive ?? frame.Options?.ModernV2?.AutoEmissive;
         string? resetReason = committedKey is null && !options.ResetHistory && options.ProgressiveAccumulation
             ? invalidationReason
             : PathTracingHistoryKey.EvaluateResetReason(committedKey, currentKey, options.ResetHistory);
         if (resetReason is null && options.ProgressiveAccumulation && !string.Equals(committedSkyHash, currentSkyHash, StringComparison.Ordinal))
             resetReason = "LightingChanged";
+        if (resetReason is null && options.ProgressiveAccumulation && committedAutoEmissive != autoEmissive)
+            resetReason = "SceneMaterialChanged";
         bool resetHistory = resetReason is not null;
 
         bool interactiveMotion = !capture && (options.Interactive
@@ -302,13 +314,14 @@ internal sealed class D3D12PathTracingRenderer(D3D12GpuRuntime runtime, D3D12Gpu
             context.Transition(output, ResourceStates.RenderTarget);
             context.Transition(depth, ResourceStates.DepthWrite);
             context.Commands.ClearRenderTargetView(output.Handle, clearColor);
-            context.Commands.ClearDepthStencilView(depth.Handle, ClearFlags.Depth | (depth.Format == Format.D24_UNorm_S8_UInt ? ClearFlags.Stencil : 0), 1f, 0);
+            context.Commands.ClearDepthStencilView(depth.Handle, ClearFlags.Depth | ClearFlags.Stencil, 0f, 0);
             output.Initialized = true;
             depth.Initialized = true;
             if (sky is { Descriptor.RenderBackground: true } && !(straightAlpha && background.W < 0.999f))
                 skyPass?.RecordBackground(context, output, frame, sky);
             pendingKey = currentKey;
             pendingSkyHash = currentSkyHash;
+            pendingAutoEmissive = autoEmissive;
             pendingAccumulatedFrames = 1;
             hasPendingCommit = true;
             pendingStatistics = new D3D12PathTracingStatistics(
@@ -363,7 +376,22 @@ internal sealed class D3D12PathTracingRenderer(D3D12GpuRuntime runtime, D3D12Gpu
                 triangles = Upload("triangles", ptScene.Triangles, ptScene.GeometryIdentity);
             }
 
-            var materials = Upload("materials", ptScene.Materials, ptScene.MaterialIdentity);
+            ID3D12Resource materials;
+            if (autoEmissive is { Enabled: true })
+            {
+                var ptMaterials = ptScene.Materials.ToArray();
+                for (int m = 0; m < ptMaterials.Length && m < sceneSnapshot.Materials.Count; m++)
+                {
+                    var src = ptMaterials[m];
+                    var effEmission = AutoEmissiveMath.ResolveEffectiveEmission(sceneSnapshot.Materials[m], autoEmissive);
+                    ptMaterials[m] = new(src.DiffuseFactor, new Vector4(effEmission, 0f), src.DiffuseTexture, src.SphereTexture, src.Parameters, src.Flags);
+                }
+                materials = context.Own(UploadFrameBuffer<RayGiMaterialGpu>(ptMaterials));
+            }
+            else
+            {
+                materials = Upload("materials", ptScene.Materials, ptScene.MaterialIdentity);
+            }
             var texels = Upload("texels", ptScene.Texels, ptScene.TexelIdentity);
 
             bool hasTextureMorph = !ptScene.DiffuseTextureFactors.IsEmpty;
@@ -411,7 +439,7 @@ internal sealed class D3D12PathTracingRenderer(D3D12GpuRuntime runtime, D3D12Gpu
 
             var lightDir = Vector3.Normalize(sceneSnapshot.LightDirection);
             var primaryColor = Vector3.Max(frame.Surface.Profile.LightAmbient, Vector3.Zero);
-            bool hasPrimaryLight = D3D12OriginalStyleRenderer.HasPrimaryLight(frame.Surface.Profile);
+            bool hasPrimaryLight = OriginalStyleHelpers.HasPrimaryLight(frame.Surface.Profile);
             uint flags = (options.ProgressiveAccumulation ? 1u : 0u)
                 | (resetHistory ? 2u : 0u)
                 | (nativeLights.HasReceiverMasks ? 4u : 0u)
@@ -421,6 +449,9 @@ internal sealed class D3D12PathTracingRenderer(D3D12GpuRuntime runtime, D3D12Gpu
 
             uint frameSeed = unchecked((uint)previousAccumulated * 0x9e3779b9u ^ 0x517cc1b7u);
             float maxRayDistance = MathF.Max(1000f, camera.Far);
+            var ptBackground = options.ShadingMode == PathTracingShadingMode.ToonHybrid
+                ? background
+                : new Vector4(SrgbToLinear(background.X), SrgbToLinear(background.Y), SrgbToLinear(background.Z), background.W);
             var constants = new PtConstantsGpu(
                 Dispatch: new((uint)width, (uint)height, (uint)effectiveSpp, frameSeed),
                 Counts: new((uint)ptScene.TriangleCount, (uint)ptScene.Materials.Length, (uint)nodes.Length, (uint)nativeLights.Values.Length),
@@ -428,7 +459,7 @@ internal sealed class D3D12PathTracingRenderer(D3D12GpuRuntime runtime, D3D12Gpu
                 LightDirDist: new(lightDir, maxRayDistance),
                 LightColorEnv: new(primaryColor, nativeLights.EnvironmentStrength),
                 Tuning: new(0.002f, options.FireflyClamp, 0.026f, options.MaxAccumulatedFrames),
-                Background: background,
+                Background: ptBackground,
                 CameraEye: new(camera.Eye, camera.VerticalFovDegrees is null ? 1f : 0f),
                 InvViewProj: invViewProj,
                 ViewProj: viewProj,
@@ -563,6 +594,7 @@ internal sealed class D3D12PathTracingRenderer(D3D12GpuRuntime runtime, D3D12Gpu
 
         pendingKey = currentKey;
         pendingSkyHash = currentSkyHash;
+        pendingAutoEmissive = autoEmissive;
         pendingAccumulatedFrames = nextAccumulated;
         hasPendingCommit = true;
 
@@ -588,33 +620,21 @@ internal sealed class D3D12PathTracingRenderer(D3D12GpuRuntime runtime, D3D12Gpu
 
     internal static Color4 ResolveEmptyBackground(Vector4 background, PathTracingShadingMode shadingMode, bool straightAlpha)
     {
-        static float AcesFilmChannel(float x)
-        {
-            x = MathF.Max(x, 0f);
-            return Math.Clamp((x * (2.51f * x + 0.03f)) / (x * (2.43f * x + 0.59f) + 0.14f), 0f, 1f);
-        }
-
         if (!float.IsFinite(background.X) || !float.IsFinite(background.Y) || !float.IsFinite(background.Z) || !float.IsFinite(background.W))
             background = new Vector4(0f, 0f, 0f, 1f);
         float a = Math.Clamp(background.W, 0f, 1f);
-        float r = MathF.Max(background.X, 0f);
-        float g = MathF.Max(background.Y, 0f);
-        float b = MathF.Max(background.Z, 0f);
+        float r = SrgbToLinear(Math.Clamp(background.X, 0f, 1f));
+        float g = SrgbToLinear(Math.Clamp(background.Y, 0f, 1f));
+        float b = SrgbToLinear(Math.Clamp(background.Z, 0f, 1f));
         if (straightAlpha && a <= 1e-4f)
             return new Color4(0f, 0f, 0f, a);
-        if (shadingMode != PathTracingShadingMode.ToonHybrid)
-        {
-            r = AcesFilmChannel(r);
-            g = AcesFilmChannel(g);
-            b = AcesFilmChannel(b);
-        }
-        else
-        {
-            r = Math.Clamp(r, 0f, 1f);
-            g = Math.Clamp(g, 0f, 1f);
-            b = Math.Clamp(b, 0f, 1f);
-        }
         return straightAlpha ? new Color4(r * a, g * a, b * a, a) : new Color4(r, g, b, a);
+    }
+
+    private static float SrgbToLinear(float c)
+    {
+        if (!float.IsFinite(c) || c <= 0f) return 0f;
+        return c <= 0.04045f ? c / 12.92f : MathF.Pow((c + 0.055f) / 1.055f, 2.4f);
     }
 
     private PersistentHistoryBuffers AcquireHistoryBuffers(D3D12RecordingContext context, int width, int height)
@@ -663,7 +683,7 @@ internal sealed class D3D12PathTracingRenderer(D3D12GpuRuntime runtime, D3D12Gpu
             var binding = frame.Surface.Materials[i];
             var flags = frame.Materials[i];
             var host = OriginalStyleMath.ResolveHostColors(mat, profile, flags.UseSceneLighting);
-            var toon = flags.UseSceneLighting ? Vector3.Zero : D3D12OriginalStyleRenderer.ResolveTextureMorphToon(binding);
+            var toon = flags.UseSceneLighting ? Vector3.Zero : OriginalStyleHelpers.ResolveTextureMorphToon(binding);
             float sphereMode = binding.SphereMode == OriginalSphereMode.SubTexture && binding.SubTextureAdditive
                 ? 4f : (float)binding.SphereMode;
             float roughness = Math.Clamp(MathF.Sqrt(2f / (MathF.Max(mat.Shininess, 0f) + 2f)), 0.05f, 1f);

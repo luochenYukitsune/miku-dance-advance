@@ -8,6 +8,7 @@ using Mmd.Modern.Core;
 using Mmd.Modern.Plugins;
 using Mmd.Modern.Plugins.Contracts;
 using Mmd.Modern.Rendering.D3D12;
+using Mmd.Modern.Rendering.D3D12.ModernV2;
 using Mmd.Modern.ViewOutput;
 using Mmd.Modern.ViewOutput.D3D12;
 using Xunit;
@@ -195,38 +196,28 @@ public sealed class ModernStylePluginArchitectureTests
             styleCatalog: viewCatalog,
             stylePresets: presetCatalog);
 
-        var customVariants = warmup.StylizedVariants.Where(v => v.StyleId == "custom-ink-cel").ToArray();
-        Assert.Contains(customVariants, v => v.Module.ModuleId == "default");
-        var accentVariant = Assert.Single(customVariants, v => v.Module.ModuleId == "ink-rim-accent");
-        Assert.Equal("1", accentVariant.Module.Defines!["INK_RIM_ACCENT"]);
-        Assert.True(accentVariant.Module.GeometryRequirements.HasFlag(
-            D3D12StyleGeometryRequirements.FrontFace | D3D12StyleGeometryRequirements.PrimitiveId));
-        var outlineTintVariant = Assert.Single(customVariants, v => v.Module.ModuleId == "ink-outline-tint");
-        Assert.True((outlineTintVariant.EffectiveHooksOverride ?? outlineTintVariant.Module.EffectiveHooks)
-            .HasFlag(D3D12StyleShaderHookMask.OutlineColor));
+        Assert.True(warmup.IncludeModernV2Core);
+        var customVariants = warmup.ModernV2PluginVariants
+            .Where(v => v.ModuleId.StartsWith("v2:custom-ink-cel:", StringComparison.Ordinal))
+            .ToArray();
+        Assert.Contains(customVariants, v => v.ModuleId.StartsWith("v2:custom-ink-cel:default:", StringComparison.Ordinal));
+        var accentVariant = Assert.Single(customVariants, v => v.ModuleId.StartsWith("v2:custom-ink-cel:ink-rim-accent:", StringComparison.Ordinal));
+        Assert.Equal("1", accentVariant.ExtraDefines!["INK_RIM_ACCENT"]);
+        Assert.True(accentVariant.GeometryInputs.HasFlag(ModernV2GeometryInputs.FrontFace));
+        var outlineVariant = Assert.Single(customVariants, v => v.ModuleId.StartsWith("v2:custom-ink-cel:ink-outline-tint-outline:", StringComparison.Ordinal));
 
+        var dxc = DxcShaderCompiler.GetOrCreateShared();
         foreach (var variant in customVariants)
         {
-            var hooks = variant.EffectiveHooksOverride ?? variant.Module.EffectiveHooks;
-            var geom = variant.EffectiveGeometryOverride ?? variant.Module.GeometryRequirements;
-            byte[] vs = D3D12StyleShaderAssembler.CompileVertex(variant.Module, geom, nativeLights: false, gi: false, subTexture: false);
-            byte[] psSurface = D3D12StyleShaderAssembler.CompilePixel(variant.StyleId, "PSSurface", variant.Module, hooks, geom,
-                nativeLights: false, gi: false, textureMorph: false, subTexture: false, variant.CharacterToon, variant.PreserveDirectLightPalette);
-            byte[] psGiNative = D3D12StyleShaderAssembler.CompilePixel(variant.StyleId, "PSSurfaceGiNative", variant.Module, hooks, geom,
-                nativeLights: true, gi: true, textureMorph: false, subTexture: false, variant.CharacterToon, variant.PreserveDirectLightPalette);
-            var (charOutlineVs, charOutlinePs) = D3D12StyleShaderAssembler.CompileCharacterOutline(
-                variant.StyleId, variant.Module, hooks, geom, subTexture: false, skyEnvironment: false);
-            Assert.NotEmpty(vs);
-            Assert.NotEmpty(psSurface);
-            Assert.NotEmpty(psGiNative);
-            Assert.NotEmpty(charOutlineVs);
-            Assert.NotEmpty(charOutlinePs);
-            if ((hooks & D3D12StyleShaderAssembler.OutlineHookFlags) != 0)
+            if (ReferenceEquals(variant, outlineVariant))
             {
-                var (origOutlineVs, origOutlinePs) = D3D12StyleShaderAssembler.CompileOriginalOutline(
-                    variant.StyleId, variant.Module, hooks, geom);
-                Assert.NotEmpty(origOutlineVs);
-                Assert.NotEmpty(origOutlinePs);
+                var compiledOutline = ModernV2ShaderAbi.CompilePluginOutlinePixel(dxc, variant);
+                Assert.NotEmpty(compiledOutline.Dxil);
+            }
+            else
+            {
+                var compiledSurface = ModernV2ShaderAbi.CompilePluginPixel(dxc, variant);
+                Assert.NotEmpty(compiledSurface.Dxil);
             }
         }
 

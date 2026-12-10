@@ -1,24 +1,19 @@
 using Mmd.Modern.Application;
-using Mmd.Modern.Rendering.D3D9.Compatibility;
-using Mmd.Modern.ViewOutput.D3D9.Compatibility;
+using Mmd.Modern.Formats;
+using Mmd.Modern.ViewOutput;
 
 namespace Mmd.Modern.App;
 
 internal sealed partial class EditorClassicDocumentState
 {
-    private EditorClassicDocumentState(SceneProjectEdit edit, D3D9ClassicEffectsPreparation effects,
-        D3D9ClassicAccessoryAssetsState? accessoryAssets, EditorClassicToonPackage? toons)
-        : this(edit, effects.Emm, effects.Tree, effects.FrozenEffects, accessoryAssets, effects, toons)
-    {
-    }
-
-    private EditorClassicDocumentState(SceneProjectEdit edit, D3D9EmmPmaState? emm,
-        D3D9EffectResourceTree? tree, D3D9FrozenEffectProjectState? frozenEffects,
-        D3D9ClassicAccessoryAssetsState? accessoryAssets, D3D9ClassicEffectsPreparation? effects,
+    private EditorClassicDocumentState(SceneProjectEdit edit, IClassicCompatPreparedProject? preparedProject,
+        IClassicCompatAccessoryAssets? accessoryAssets, IClassicCompatEffectsPreparation? effects,
         EditorClassicToonPackage? toons)
     {
-        Emm = emm; Tree = tree; FrozenEffects = frozenEffects;
-        Effects = effects; AccessoryAssets = accessoryAssets; Toons = toons;
+        PreparedProject = preparedProject;
+        Effects = effects ?? preparedProject?.Effects;
+        AccessoryAssets = accessoryAssets ?? preparedProject?.AccessoryAssets;
+        Toons = toons;
         var authored = edit.Motions.ToDictionary(value => value.ObjectId, value => value.Model);
         models = edit.Composition.Objects.ToDictionary(value => value.Id,
             value => new ModelIdentity(value.SourcePath, value.Source, authored.GetValueOrDefault(value.Id)));
@@ -32,7 +27,7 @@ internal sealed partial class EditorClassicDocumentState
     }
 
     internal EditorClassicDocumentState PrepareMaterialReload(SceneProjectEdit edit,
-        EditorClassicToonResources? toonResources, D3D9ClassicAccessoryAssetsState? accessoryAssets,
+        EditorClassicToonResources? toonResources, IClassicCompatAccessoryAssets? accessoryAssets,
         CancellationToken token)
     {
         ArgumentNullException.ThrowIfNull(edit);
@@ -40,7 +35,7 @@ internal sealed partial class EditorClassicDocumentState
         var toons = Toons is not null || toonResources is not null
             ? EditorClassicToonPackage.Capture(edit, toonResources, Toons, token)
             : null;
-        return new(edit, Emm, Tree, FrozenEffects, accessoryAssets ?? AccessoryAssets, Effects, toons);
+        return new(edit, PreparedProject, accessoryAssets ?? AccessoryAssets, Effects, toons);
     }
 
     /// <summary>Examines only this transaction's detached immutable inputs. A content-only edit keeps
@@ -64,9 +59,9 @@ internal sealed partial class EditorClassicDocumentState
                 !ReferenceEquals(value.Asset.SourceSnapshot, old.OriginalSource)))
             throw new NotSupportedException("Classic model edits must retain every prepared accessory unchanged.");
         if (changed.Count == 0 && edit.Composition.Objects.Count == models.Count) return this;
-        if (Effects is null || Emm is null)
+        if (Effects is null || EmmImportPlan is null)
             throw new NotSupportedException("Classic model edits require explicitly frozen effect assignments.");
-        var previous = Emm.ImportPlan.LiveObjects.ToDictionary(value => value.ObjectId);
+        var previous = EmmImportPlan.LiveObjects.ToDictionary(value => value.ObjectId);
         int nextOrder = previous.Values.Select(value => value.RenderOrder).DefaultIfEmpty(-1).Max();
         var bindings = new List<EmmObjectBinding>();
         foreach (var item in edit.Composition.Objects)
@@ -85,6 +80,9 @@ internal sealed partial class EditorClassicDocumentState
             materialCounts.Add(value.ObjectId, value.Asset.Document?.Materials.Count
                 ?? throw new InvalidDataException("Classic model edit validation requires each accessory's original X material table."));
         var effects = engine.PrepareObjectEdit(Effects, bindings, changed, materialCounts, token);
-        return new(edit, effects, AccessoryAssets, toons);
+        var nextPrepared = PreparedProject is not null
+            ? PreparedProject.WithEffects(effects, AccessoryAssets)
+            : engine.CompatFactory.CreatePreparedProject(effects, AccessoryAssets);
+        return new(edit, nextPrepared, AccessoryAssets, effects, toons);
     }
 }

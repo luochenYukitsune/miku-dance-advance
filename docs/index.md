@@ -6,7 +6,7 @@ title: MDA 使用文档
   <div class="gh-hero-copy">
     <span class="gh-hero-eyebrow">MikuDanceAdvance</span>
     <h1>MDA 使用与扩展文档</h1>
-    <p class="gh-hero-lead">运行在 Windows 64 位上的 MMD 动画制作与渲染工具。默认用「现代卡通 V2」出片——强光下稳住发色和白皙肤色、带刘海投脸与眉眼透发、踩地不飘浮；旧电脑可自动回退兼容模式，需要跑老式 .fx 特效也能选装传统引擎。内置 FFmpeg，装完就能导视频。</p>
+    <p class="gh-hero-lead">运行在 Windows 64 位上的 MMD 动画制作与渲染工具。现代引擎统一采用「现代卡通 V2」出片——强光下稳住发色和白皙肤色、带刘海投脸与眉眼透发、踩地不飘浮；需要跑老式 .fx 特效也能选装传统引擎。内置 FFmpeg，装完就能导视频。</p>
     <div class="gh-hero-actions">
       <a class="btn-primary" href="guide/first-animation.html">5 分钟上手教程</a>
       <a class="btn-secondary" href="guide/index.html">查看完整用户指南</a>
@@ -45,7 +45,7 @@ title: MDA 使用文档
 
 | 档位 | 系统与 CPU | 显卡要求 | 内存 / 硬盘 |
 |---|---|---|---|
-| **最低能跑（自动兼容）** | Windows 10 x64（内置 FFmpeg 基线为 Win10 22H2） | 支持 Direct3D 12 的显卡；老显卡不支持 `SM 6.0 / Tier 2+` 时会自动回退到经典前向，不闪退 | 建议 16 GB+ 内存，SSD 留 20 GB+ |
+| **最低能跑（硬件基线）** | Windows 10 x64（内置 FFmpeg 基线为 Win10 22H2） | 现代引擎需要支持 D3D12 + `SM 6.0 / Tier 2+ / Root Signature 1.1` 的显卡；老显卡改用可选装的传统引擎（D3D9） | 建议 16 GB+ 内存，SSD 留 20 GB+ |
 | **日常推荐（流畅体验 V2）** | Windows 11 x64，8 核 16 线程 CPU（单核性能很关键） | 支持 D3D12 + `Shader Model 6.0` + `Tier 2+`（约 RTX 20 系及同代或更新），8 GB 显存 | 32 GB 内存，SSD 至少 20 GB |
 | **开光追 / 4K 大工程** | Windows 11 x64，高单核 8 核 16 线程及以上 CPU | 支持 `DXR 1.1` + `Shader Model 6.5` 的光追显卡与驱动（程序自动检测，不支持会退回软件计算），建议 12–16 GB 显存 | 64 GB 内存，高速 SSD 另留充足导出空间 |
 
@@ -66,7 +66,7 @@ title: MDA 使用文档
   </a>
   <a class="gh-article-card" href="development/plugins/rendering-d3d12.html">
     <span class="gh-article-title">D3D12 渲染扩展</span>
-    <span class="gh-article-desc">编写 V1 与现代卡通 V2 画风插件、屏幕空间后处理效果栈与可选天空环境照明（IBL）。</span>
+    <span class="gh-article-desc">编写现代卡通 V2（DXC SM6.0+）画风插件、屏幕空间后处理效果栈与可选天空环境照明（IBL）。</span>
   </a>
   <a class="gh-article-card" href="development/plugins/io-and-export.html">
     <span class="gh-article-title">导入导出与离线渲染</span>

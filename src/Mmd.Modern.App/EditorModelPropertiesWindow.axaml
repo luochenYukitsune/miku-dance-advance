@@ -414,6 +414,12 @@
                         ToolTip.Tip="{DynamicResource Mda.Text.Context.Room.IndoorEnvironmentHelp}">
                 <TextBlock Text="{DynamicResource Mda.Text.Context.Room.IndoorEnvironment}" TextWrapping="Wrap" />
               </CheckBox>
+              <CheckBox Name="PhysicalStageEnvironment" IsVisible="{Binding SupportsPhysicalStage}" Margin="120,0,0,0"
+                        IsChecked="{Binding IsPhysicalStage, Mode=TwoWay}"
+                        AutomationProperties.Name="{DynamicResource Mda.Text.Context.Room.PhysicalStage}"
+                        ToolTip.Tip="{DynamicResource Mda.Text.Context.Room.PhysicalStageHelp}">
+                <TextBlock Text="{DynamicResource Mda.Text.Context.Room.PhysicalStage}" TextWrapping="Wrap" />
+              </CheckBox>
               <TextBlock Text="{DynamicResource Mda.Text.f36b2dcfe015}" Classes="caption" Margin="120,0,0,0" />
             </StackPanel>
             <Separator />
@@ -517,6 +523,45 @@
                     <TextBlock Text="{DynamicResource Mda.Text.OutlineScale.Hint}" Classes="caption" TextWrapping="Wrap" />
                   </StackPanel>
                   <TextBlock Text="{DynamicResource Mda.Text.OutlineScale.ModernOnly}" Classes="caption" IsVisible="{Binding OutlineScalingUnavailable}" />
+                  <StackPanel Name="MaterialEmissionSection" Spacing="8" IsVisible="{Binding SupportsEmission}">
+                    <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                      <CheckBox Name="MaterialEmissionEnabledBox" IsChecked="{Binding EmissionEnabled, Mode=TwoWay}"
+                                AutomationProperties.Name="{DynamicResource Mda.Text.ModelProps.EmissionEnable}">
+                        <TextBlock Text="{DynamicResource Mda.Text.ModelProps.EmissionEnable}" TextWrapping="Wrap" />
+                      </CheckBox>
+                      <Button Name="ResetMaterialEmissionButton" Grid.Column="1" Content="{DynamicResource Mda.Text.ModelProps.EmissionReset}" Click="ResetEmission" IsEnabled="{Binding EmissionEnabled}" />
+                    </Grid>
+                    <Grid ColumnDefinitions="Auto,*" RowDefinitions="Auto,Auto,Auto" ColumnSpacing="8" RowSpacing="6" IsEnabled="{Binding EmissionEnabled}">
+                      <TextBlock Text="{DynamicResource Mda.Text.ModelProps.EmissionRed}" Classes="label" VerticalAlignment="Center" />
+                      <validated:EditorNumericUpDown Name="MaterialEmissionRBox" Grid.Column="1" MenuDefaultValue="0" Minimum="0" Maximum="{Binding EmissionRMaximum}" Value="{Binding EmissionR, Mode=TwoWay}" Increment="0.1" FormatString="0.###" AutomationProperties.Name="{DynamicResource Mda.Text.ModelProps.EmissionRed}"
+                                                     IsVisible="{Binding LegacyEmissionR, Converter={x:Static StringConverters.IsNullOrEmpty}}" />
+                      <Grid Grid.Column="1" ColumnDefinitions="*,Auto" ColumnSpacing="8" IsVisible="{Binding LegacyEmissionR, Converter={x:Static StringConverters.IsNotNullOrEmpty}}">
+                        <TextBlock Name="LegacyEmissionRText" Text="{Binding LegacyEmissionR}" VerticalAlignment="Center" />
+                        <Button Name="ReplaceLegacyEmissionRButton" Grid.Column="1" Tag="{Binding #MaterialEmissionRBox}"
+                                Content="{DynamicResource Mda.Text.ModelProps.EmissionLegacyReplace}"
+                                ToolTip.Tip="{DynamicResource Mda.Text.ModelProps.EmissionLegacyHint}" Click="ReplaceRedEmission" />
+                      </Grid>
+                      <TextBlock Grid.Row="1" Text="{DynamicResource Mda.Text.ModelProps.EmissionGreen}" Classes="label" VerticalAlignment="Center" />
+                      <validated:EditorNumericUpDown Name="MaterialEmissionGBox" Grid.Row="1" Grid.Column="1" MenuDefaultValue="0" Minimum="0" Maximum="{Binding EmissionGMaximum}" Value="{Binding EmissionG, Mode=TwoWay}" Increment="0.1" FormatString="0.###" AutomationProperties.Name="{DynamicResource Mda.Text.ModelProps.EmissionGreen}"
+                                                     IsVisible="{Binding LegacyEmissionG, Converter={x:Static StringConverters.IsNullOrEmpty}}" />
+                      <Grid Grid.Row="1" Grid.Column="1" ColumnDefinitions="*,Auto" ColumnSpacing="8" IsVisible="{Binding LegacyEmissionG, Converter={x:Static StringConverters.IsNotNullOrEmpty}}">
+                        <TextBlock Name="LegacyEmissionGText" Text="{Binding LegacyEmissionG}" VerticalAlignment="Center" />
+                        <Button Name="ReplaceLegacyEmissionGButton" Grid.Column="1" Tag="{Binding #MaterialEmissionGBox}"
+                                Content="{DynamicResource Mda.Text.ModelProps.EmissionLegacyReplace}"
+                                ToolTip.Tip="{DynamicResource Mda.Text.ModelProps.EmissionLegacyHint}" Click="ReplaceGreenEmission" />
+                      </Grid>
+                      <TextBlock Grid.Row="2" Text="{DynamicResource Mda.Text.ModelProps.EmissionBlue}" Classes="label" VerticalAlignment="Center" />
+                      <validated:EditorNumericUpDown Name="MaterialEmissionBBox" Grid.Row="2" Grid.Column="1" MenuDefaultValue="0" Minimum="0" Maximum="{Binding EmissionBMaximum}" Value="{Binding EmissionB, Mode=TwoWay}" Increment="0.1" FormatString="0.###" AutomationProperties.Name="{DynamicResource Mda.Text.ModelProps.EmissionBlue}"
+                                                     IsVisible="{Binding LegacyEmissionB, Converter={x:Static StringConverters.IsNullOrEmpty}}" />
+                      <Grid Grid.Row="2" Grid.Column="1" ColumnDefinitions="*,Auto" ColumnSpacing="8" IsVisible="{Binding LegacyEmissionB, Converter={x:Static StringConverters.IsNotNullOrEmpty}}">
+                        <TextBlock Name="LegacyEmissionBText" Text="{Binding LegacyEmissionB}" VerticalAlignment="Center" />
+                        <Button Name="ReplaceLegacyEmissionBButton" Grid.Column="1" Tag="{Binding #MaterialEmissionBBox}"
+                                Content="{DynamicResource Mda.Text.ModelProps.EmissionLegacyReplace}"
+                                ToolTip.Tip="{DynamicResource Mda.Text.ModelProps.EmissionLegacyHint}" Click="ReplaceBlueEmission" />
+                      </Grid>
+                    </Grid>
+                    <TextBlock Text="{DynamicResource Mda.Text.ModelProps.EmissionHint}" Classes="caption" TextWrapping="Wrap" />
+                  </StackPanel>
                   <Border Background="{DynamicResource EditorInputSurface}" BorderBrush="{DynamicResource MdaDanger}" BorderThickness="1" CornerRadius="6" Padding="10"
                           IsVisible="{Binding HasStyleValidationMessage}">
                     <TextBlock Text="{Binding StyleValidationMessage}" TextWrapping="Wrap" />

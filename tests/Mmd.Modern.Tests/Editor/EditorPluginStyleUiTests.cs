@@ -629,15 +629,15 @@ public sealed class EditorPluginStyleUiTests : IAsyncDisposable
             vm.StyleIndex = Index(style);
             var row = vm.Materials[1];
             row.RoleIndex = 4;
-            var ordinary = D3D12StylePluginAdapter.ToD3D12Treatment(workspace.StyleCatalog.FindStyle(style)!.DefaultRoleTreatments[StyleMaterialRole.Hair]);
+            var ordinary = D3D12ViewRendererHost.ToViewTreatment(workspace.StyleCatalog.FindStyle(style)!.DefaultRoleTreatments[StyleMaterialRole.Hair]);
             Assert.True(row.CanEditOrdinaryPmxTreatment);
             Assert.Equal(ordinary, row.PmxDefaults);
             Assert.Equal((decimal)strength, row.PmxHairHighlightStrength);
             Assert.Equal((decimal)width, row.PmxHairHighlightWidth);
-            Assert.Null(row.Build()!.PmxMaterialTreatment);
+            Assert.Null(row.Build()!.ViewPmxMaterialTreatment);
 
             row.PmxHairHighlightWidth = 0.33m;
-            Assert.Equal(ordinary with { HairHighlightWidth = 0.33f }, row.Build()!.PmxMaterialTreatment);
+            Assert.Equal(ordinary with { HairHighlightWidth = 0.33f }, row.Build()!.ViewPmxMaterialTreatment);
             var hair = row.DynamicModes.Single(mode => mode.ModeId == "hair");
             hair.IsEnabled = true;
             Assert.False(row.CanEditOrdinaryPmxTreatment);
@@ -654,20 +654,20 @@ public sealed class EditorPluginStyleUiTests : IAsyncDisposable
             vm.StyleIndex = Index(style);
             Assert.False(row.CanEditOrdinaryPmxTreatment);
             hair.IsEnabled = false;
-            Assert.Equal(ordinary with { HairHighlightWidth = 0.33f }, row.Build()!.PmxMaterialTreatment);
+            Assert.Equal(ordinary with { HairHighlightWidth = 0.33f }, row.Build()!.ViewPmxMaterialTreatment);
             row.ResetPmxTreatment();
             Assert.Equal((decimal)width, row.PmxHairHighlightWidth);
-            Assert.Null(row.Build()!.PmxMaterialTreatment);
+            Assert.Null(row.Build()!.ViewPmxMaterialTreatment);
 
-            var neutral = new D3D12PmxMaterialTreatment();
-            var legacy = new EditorMaterialPropertiesItem(row.LocalMaterialIndex, row.Name, row.Build()! with { PmxMaterialTreatment = neutral },
+            var neutral = new Mmd.Modern.ViewOutput.ViewPmxMaterialTreatment();
+            var legacy = new EditorMaterialPropertiesItem(row.LocalMaterialIndex, row.Name, row.Build()! with { PmxMaterialTreatment = new D3D12PmxMaterialTreatment() },
                 D3D12MaterialBindingLayout.Capture(workspace.Session!.Objects[0].Source), vm.Textures, vm.Bones,
                 styleCatalog: workspace.StyleCatalog, effectiveStyleId: style);
             Assert.Equal(0m, legacy.PmxHairHighlightStrength);
-            Assert.Equal(neutral, legacy.Build()!.PmxMaterialTreatment);
+            Assert.Equal(neutral, legacy.Build()!.ViewPmxMaterialTreatment);
             legacy.ResetPmxTreatment();
             Assert.Equal((decimal)strength, legacy.PmxHairHighlightStrength);
-            Assert.Null(legacy.Build()!.PmxMaterialTreatment);
+            Assert.Null(legacy.Build()!.ViewPmxMaterialTreatment);
             return true;
         }, Token).WaitAsync(TimeSpan.FromSeconds(30), Token);
 

@@ -86,6 +86,31 @@ public sealed class D3D12ViewStyleCatalog
 
     public D3D12StylePresetCatalog ToD3D12PresetCatalog(IEnumerable<D3D12StylePresetResult>? local = null)
         => D3D12StylePresetCatalog.WithPlugins(Registrations, local);
+
+    public ViewStylePresetResult FindPreset(string stableId)
+    {
+        var raw = ToD3D12PresetCatalog().Find(stableId);
+        return ToViewPresetResult(raw);
+    }
+
+    public IReadOnlyList<ViewStylePresetResult> ListPresets()
+    {
+        var list = ToD3D12PresetCatalog().List();
+        var mapped = new ViewStylePresetResult[list.Count];
+        for (int i = 0; i < list.Count; i++)
+            mapped[i] = ToViewPresetResult(list[i]);
+        return Array.AsReadOnly(mapped);
+    }
+
+    public bool IsPresetAvailable(string stableId) => FindPreset(stableId).IsAvailable;
+
+    internal static ViewStylePresetResult ToViewPresetResult(D3D12StylePresetResult raw) => new(
+        raw.StableId,
+        (ViewStylePresetStatus)(int)raw.Status,
+        raw.Definition is { } d
+            ? new ViewStylePresetSummary(d.StableId, d.Name, d.PipelineId, d.CharacterOutlineStyle, d.CharacterToonResponse)
+            : null,
+        raw.Diagnostic);
 }
 
 /// <summary>
@@ -192,7 +217,12 @@ public static class D3D12StylePluginAdapter
             DefaultToonResponse: ToD3D12ToonResponse(style.DefaultToonResponse),
             DefaultStylizedShading: ToD3D12StylizedShading(style.DefaultStylizedShading),
             ShaderModules: modules.Count == 0 ? null : new ReadOnlyDictionary<string, D3D12PluginShaderModule>(modules))
-        { RespectMaterialEdgeFlag = style.DefaultOutline.RespectMaterialEdgeFlag };
+        {
+            RespectMaterialEdgeFlag = style.DefaultOutline.RespectMaterialEdgeFlag,
+            ModernV2Bridge = D3D12V2StylePluginAdapter.SupportsV2(style)
+                ? D3D12V2StylePluginAdapter.CreateSurfaceMapBridge((IModernV2RenderingStyleDefinition)style)
+                : null,
+        };
         registration.Validate();
         return registration;
     }
@@ -558,7 +588,10 @@ public static class D3D12StylePluginAdapter
             HookMaskOverride: drawData.HookMaskOverride is { } hooks ? ToD3D12HookMask(hooks) : null,
             DisableStylizedSphereMaps: drawData.DisableStylizedSphereMaps,
             ExtraSurfaceParams: drawData.ExtraSurfaceParams,
-            PreserveDirectLightPalette: drawData.PreserveDirectLightPalette);
+            PreserveDirectLightPalette: drawData.PreserveDirectLightPalette)
+        {
+            IsShaderAbiV1 = true,
+        };
         result.Validate();
         return result;
     }

@@ -22,7 +22,7 @@ float PSSsaoRaw(FullscreenVSOut input) : SV_Target0
     int2 coord = clamp(int2(input.Position.xy), int2(0, 0), maxCoord);
 
     float centerDepth = LoadBindlessDepth(g_Post.TexIndices0.x, coord);
-    if (centerDepth >= 0.99999 || g_Post.Params0.x <= 1e-4)
+    if (centerDepth <= 0.0 || g_Post.Params0.x <= 1e-4)
         return 1.0;
 
     float4 semRaw = LoadBindless2D(g_Post.TexIndices0.z, coord);
@@ -82,7 +82,7 @@ float PSSsaoRaw(FullscreenVSOut input) : SV_Target0
                     continue;
 
                 float d = SampleBindlessDepthLevel(g_Post.TexIndices0.x, MDA_SAMPLER_POINT_CLAMP, sampleUv, 0.0);
-                if (d >= 0.99999)
+                if (d <= 0.0)
                     continue;
 
                 float3 delta = ReconstructWorldPosition(sampleUv, d) - worldPos;
@@ -119,7 +119,7 @@ float4 PSSsaoBilateralComposite(FullscreenVSOut input) : SV_Target0
 
     float4 sceneColor = LoadBindless2D(g_Post.TexIndices0.x, coord);
     float centerDepth = LoadBindlessDepth(g_Post.TexIndices0.z, coord);
-    if (centerDepth >= 0.99999)
+    if (centerDepth <= 0.0)
         return sceneColor;
 
     float4 semRaw = LoadBindless2D(g_Post.TexIndices1.x, coord);
@@ -152,7 +152,7 @@ float4 PSSsaoBilateralComposite(FullscreenVSOut input) : SV_Target0
             int stepMul = (abs(dx) == 2 || abs(dy) == 2) ? 2 : 1;
             int2 sc = clamp(coord + int2(dx, dy) * stepMul, int2(0, 0), maxCoord);
             float sd = LoadBindlessDepth(g_Post.TexIndices0.z, sc);
-            if (sd >= 0.99999)
+            if (sd <= 0.0)
                 continue;
 
             if (shieldEnabled)

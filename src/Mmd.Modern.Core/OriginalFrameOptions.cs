@@ -81,7 +81,7 @@ public sealed record OriginalFrameOptions(OriginalAlphaBlendMode BlendMode,bool 
     FrameAntialiasing Antialiasing=FrameAntialiasing.Off,Vector4? BackgroundColor=null,
     SmaaQuality SmaaQuality=SmaaQuality.High,int SpatialSamples=1,FrameAlphaOutput AlphaOutput=FrameAlphaOutput.LegacyMax,
     SurfaceDrawOrder SurfaceOrder=SurfaceDrawOrder.Original,float RenderScale=1f,
-    RenderPipelineMode PipelineMode=RenderPipelineMode.Forward,PathTracingOptions? PathTracing=null)
+    RenderPipelineMode PipelineMode=RenderPipelineMode.ModernV2,PathTracingOptions? PathTracing=null)
 {
     /// <summary>Anisotropic texture filtering level (1, 2, 4, 8, or 16). Default 1 preserves original linear/point filtering.</summary>
     public int AnisotropicFiltering { get; init; } = 1;
@@ -94,6 +94,10 @@ public sealed record OriginalFrameOptions(OriginalAlphaBlendMode BlendMode,bool 
     /// <summary>Optional Modern V2 pipeline configuration; null uses <see cref="ModernV2Options.Default"/>
     /// when <see cref="PipelineMode"/> is <see cref="RenderPipelineMode.ModernV2"/>.</summary>
     public ModernV2Options? ModernV2 { get; init; }
+    /// <summary>Optional GPU-neutral linear HDR bloom configuration.</summary>
+    public BloomOptions? Bloom { get; init; }
+    /// <summary>Optional GPU-neutral auto-emissive heuristic configuration.</summary>
+    public AutoEmissiveOptions? AutoEmissive { get; init; }
 
     public ShadowFilterMode ResolveShadowFilter(OriginalSelfShadowOptions shadow)
         => ShadowFilter ?? shadow.EffectiveFilterMode;
@@ -173,6 +177,8 @@ public static class OriginalFrameMath
         if(!Enum.IsDefined(options.PipelineMode)) throw new ArgumentException("Unknown render pipeline mode.");
         options.PathTracing?.Validate();
         options.ModernV2?.Validate();
+        options.Bloom?.Validate();
+        options.AutoEmissive?.Validate();
         if(options.SpatialSamples is not (1 or 2 or 4 or 8 or 16 or 32)) throw new ArgumentException("Spatial samples must be 1, 2, 4, 8, 16 or 32.");
         if(!float.IsFinite(options.RenderScale)||options.RenderScale is <0.5f or >1.5f) throw new ArgumentOutOfRangeException(nameof(options), "Render scale must be finite and between 0.5 and 1.5.");
         if(!IsValidAnisotropicFiltering(options.AnisotropicFiltering)) throw new ArgumentException("Anisotropic filtering must be 1, 2, 4, 8 or 16.");

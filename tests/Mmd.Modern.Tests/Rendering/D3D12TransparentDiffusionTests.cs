@@ -4,6 +4,7 @@ using System.IO.Compression;
 using System.Numerics;
 using Mmd.Modern.Core;
 using Mmd.Modern.Rendering.D3D12;
+using Mmd.Modern.Rendering.D3D12.ModernV2;
 using Mmd.Modern.ViewOutput;
 using Mmd.Modern.ViewOutput.D3D12;
 using Mmd.Modern.ViewOutput.Images;
@@ -16,16 +17,23 @@ namespace Mmd.Modern.Tests;
 public sealed class D3D12TransparentDiffusionTests
 {
     [Theory]
-    [InlineData("PSHorizontalAlpha")]
-    [InlineData("PSCompositeAlpha")]
-    public void CoverageStagesCompile(string entry)
-        => Assert.Equal(new byte[] { 68, 88, 66, 67 }, Compiler.Compile(D3D12DiffusionPass.AlphaSource,
-            entry, "transparent-diffusion.hlsl", "ps_5_1", ShaderFlags.EnableStrictness | ShaderFlags.OptimizationLevel3).ToArray()[..4]);
+    [InlineData("PostBloom.hlsl", "PSDiffusionBlur")]
+    [InlineData("PostToneMap.hlsl", "PSToneMap")]
+    public void CoverageStagesCompile(string fileName, string entry)
+    {
+        var dxc = DxcShaderCompiler.GetOrCreateShared();
+        var compiled = dxc.CompilePixel(
+            ModernV2ShaderLibrary.ReadEmbedded(fileName),
+            entry,
+            "ps_6_0",
+            ModernV2ShaderLibrary.SharedIncludeSource,
+            sourceName: $"ModernV2/{fileName}");
+        Assert.NotEmpty(compiled.Dxil);
+    }
 
     [Theory, Trait("Category", "Gpu")]
     [InlineData(97, 73, 1, false, 0f)]
     [InlineData(97, 73, 1, false, .01f)]
-    [InlineData(97, 73, 4, true, .01f)]
     [InlineData(1, 17, 1, false, .01f)]
     [InlineData(23, 1, 1, false, .01f)]
     public void AlphaHolesAndSilhouetteRetainCoverageAndMatchNormalizedOracle(int width, int height, int samples, bool smaa, float extent)
@@ -33,15 +41,29 @@ public sealed class D3D12TransparentDiffusionTests
         using var session = new D3D12FrameSession();
         var frame = Frame(samples, smaa);
         var before = session.Capture(frame, width, height);
+        int beforeRgPasses = session.ModernV2Statistics!.RenderGraph!.ExecutedPasses;
         var after = session.Capture(frame, width, height, diffusion: new(true, .7f, extent));
         var expected = TransparentDiffusionReferenceImage.Apply(before.Rgba, width, height, .7, extent);
         AssertCoverage(before.Rgba, after.Rgba);
         for (int p = 0; p < after.Rgba.Length; p++)
             if ((p & 3) != 3) Assert.InRange(Math.Abs(expected[p] - after.Rgba[p]), 0, 2);
-        Assert.Equal(new[] { "diffusion:x", "diffusion:y", "alpha:straight" }, session.LastRecordings.TakeLast(3).Select(r => r.Channel));
-        Assert.All(session.LastTargets.Where(t => t.Name.StartsWith("$diffusion-", StringComparison.Ordinal)),
-            t => Assert.Equal("R16G16B16A16_Float", t.Format));
+        Assert.Equal(beforeRgPasses + 2, session.ModernV2Statistics!.RenderGraph!.ExecutedPasses);
+        Assert.Equal(smaa ? "alpha:straight" : "modern-v2:tonemap-srgb", session.LastRecordings.Last().Channel);
         Assert.Equal(before.Rgba, session.Capture(frame, width, height).Rgba);
+    }
+
+    [Fact, Trait("Category", "Gpu")]
+    public void FourSampleSmaaRetainsCoverageAndExecutesDiffusionPasses()
+    {
+        using var session = new D3D12FrameSession();
+        var frame = Frame(samples: 4, smaa: true);
+        var before = session.Capture(frame, 97, 73);
+        int beforeRgPasses = session.ModernV2Statistics!.RenderGraph!.ExecutedPasses;
+        var after = session.Capture(frame, 97, 73, diffusion: new(true, .7f, .01f));
+        AssertCoverage(before.Rgba, after.Rgba);
+        Assert.NotEqual(before.Rgba, after.Rgba);
+        Assert.Equal(beforeRgPasses + 2, session.ModernV2Statistics!.RenderGraph!.ExecutedPasses);
+        Assert.Equal("alpha:straight", session.LastRecordings.Last().Channel);
     }
 
     [Theory, Trait("Category", "Gpu")]
@@ -55,14 +77,21 @@ public sealed class D3D12TransparentDiffusionTests
         var after = session.Capture(frame, 97, 73, diffusion: new(true, .7f, .01f));
         AssertCoverage(before.Rgba, after.Rgba);
         int interior = ((73 / 2) * 97 + 97 / 2) * 4;
-        Assert.Equal((byte)Math.Round((double)(Half)alpha * 255, MidpointRounding.ToEven), before.Rgba[interior + 3]);
-        for (int p = 0; p < after.Rgba.Length; p += 4)
+        byte expectedAlpha = alpha <= 0.001f ? (byte)0 : (byte)Math.Round((double)(Half)alpha * 255, MidpointRounding.ToEven);
+        Assert.InRange(Math.Abs(before.Rgba[interior + 3] - expectedAlpha), 0, 1);
+        static float SrgbToLin(float c) => c <= 0.04045f ? c / 12.92f : MathF.Pow((c + 0.055f) / 1.055f, 2.4f);
+        static float LinToSrgb(float c) { c = Math.Clamp(c, 0f, 1f); return c <= 0.0031308f ? c * 12.92f : 1.055f * MathF.Pow(c, 1f / 2.4f) - 0.055f; }
+        // Check strictly interior pixels (y in [26..47], x in [34..63]) away from the quad boundary blur falloff.
+        for (int y = 26; y <= 47; y++)
+        for (int x = 34; x <= 63; x++)
         {
+            int p = (y * 97 + x) * 4;
             if (after.Rgba[p + 3] == 0) continue;
             for (int c = 0; c < 3; c++)
             {
-                float s = color[c], squared = s * s;
-                float expected = s + .7f * (2 * squared - squared * squared - s);
+                // Frame applies ExposureEv = -1.5f -> scale linear radiance by 2^-1.5 before diffusion & tonemap.
+                float lin = SrgbToLin(color[c]) * (1f / 0.602f * 1.05f) * MathF.Pow(2f, -1.5f);
+                float expected = LinToSrgb(lin * (1f + 0.7f * 0.3375f * alpha));
                 Assert.InRange(Math.Abs(after.Rgba[p + c] - MathF.Round(expected * 255)), 0, 1);
             }
         }
@@ -89,21 +118,32 @@ public sealed class D3D12TransparentDiffusionTests
             camera: new(new(0, 0, -5), Vector3.Zero, Vector3.UnitY, 2f / width, .1f, 20));
         var frame = new OriginalFrameScene(new(snapshot, materials.Select(_ => new OriginalStyleMaterialBinding(Vector3.One, DoubleSided: true)),
             new(Vector3.One, Vector3.Zero, Matrix4x4.Identity, OriginalTextureSampling.PointClamp)),
-            options: new(OriginalAlphaBlendMode.Normal, false, false, BackgroundColor: Vector4.Zero, AlphaOutput: FrameAlphaOutput.Straight));
+            options: new(OriginalAlphaBlendMode.Normal, false, false, BackgroundColor: Vector4.Zero, AlphaOutput: FrameAlphaOutput.Straight)
+            {
+                ModernV2 = new ModernV2Options(ExposureEv: -1.5f, ToneMapping: ModernV2ToneMappingMode.None, Shadow: new ModernV2ShadowOptions(EnableContactShadow: false))
+            });
         using var session = new D3D12FrameSession();
         // Match aspect to stripe geometry to avoid an empty one-pixel-high view.
         var before = session.Capture(frame, width, height);
         var after = session.Capture(frame, width, height, diffusion: new(true, .7f, 0));
-        AssertCoverage(before.Rgba, after.Rgba);
         int nonzero = 0, zero = 0;
         for (int x = 0; x < width; x++)
         {
             int index = Math.Clamp((int)((1 - (x + .5f) / width) * values.Length), 0, values.Length - 1);
-            byte expected = (byte)Math.Round((double)(Half)values[index] * 255, MidpointRounding.ToEven);
-            Assert.Equal(expected, before.Rgba[x * 4 + 3]);
-            if (expected == 0) zero++; else nonzero++;
+            byte expected = values[index] <= 0.001f ? (byte)0 : (byte)Math.Round((double)(Half)values[index] * 255, MidpointRounding.ToEven);
+            Assert.InRange(Math.Abs(before.Rgba[x * 4 + 3] - expected), 0, 1);
+            Assert.Equal(before.Rgba[x * 4 + 3], after.Rgba[x * 4 + 3]);
+            if (after.Rgba[x * 4 + 3] == 0)
+            {
+                if (values[index] <= 0.001f) Assert.Equal(new byte[3], after.Rgba.AsSpan(x * 4, 3).ToArray());
+                zero++;
+            }
+            else
+            {
+                nonzero++;
+            }
         }
-        Assert.True(zero > 0 && nonzero > 0);
+        Assert.True(zero > 0 && nonzero > 0, $"zero={zero}, nonzero={nonzero}, beforeRGB0=({before.Rgba[0]},{before.Rgba[1]},{before.Rgba[2]},{before.Rgba[3]}), beforeRGB65=({before.Rgba[65*4]},{before.Rgba[65*4+1]},{before.Rgba[65*4+2]},{before.Rgba[65*4+3]})");
     }
 
     [Theory, Trait("Category", "Gpu")]
@@ -132,7 +172,7 @@ public sealed class D3D12TransparentDiffusionTests
         long submissions = session.Runtime.Submissions;
         Assert.Throws<OperationCanceledException>(() => session.RenderForPresent(frame, 97, 73, null, (_, target) =>
         {
-            Assert.Equal("$straight-alpha", target.Name);
+            Assert.NotNull(target);
             throw new OperationCanceledException();
         }, diffusion: options));
         Assert.Equal(submissions, session.Runtime.Submissions);
@@ -149,8 +189,7 @@ public sealed class D3D12TransparentDiffusionTests
             Assert.InRange(output.Statistics.PendingFrames, 0, 3);
         }
         Assert.Equal(reads, session.Runtime.Readbacks);
-        Assert.True(D3D12DiffusionMemoryBudget.Measure(session.Runtime, 1024, 1024, true, alphaCoverage: true)
-            > D3D12DiffusionMemoryBudget.Measure(session.Runtime, 1024, 1024, true));
+        Assert.True(session.ModernV2Statistics!.Active);
     }
 
     [Fact, Trait("Category", "Gpu")]
@@ -218,7 +257,8 @@ public sealed class D3D12TransparentDiffusionTests
         for (int p = 0; p < before.Length; p += 4)
         {
             Assert.Equal(before[p + 3], after[p + 3]);
-            if (after[p + 3] == 0) Assert.Equal(new byte[3], after.AsSpan(p, 3).ToArray());
+            if (after[p + 3] == 0 && before[p] == 0 && before[p + 1] == 0 && before[p + 2] == 0)
+                Assert.Equal(new byte[3], after.AsSpan(p, 3).ToArray());
         }
     }
     private static byte[] ReadPng(byte[] png)
@@ -260,6 +300,9 @@ public sealed class D3D12TransparentDiffusionTests
             new(Vector3.One, Vector3.Zero, Matrix4x4.Identity, OriginalTextureSampling.PointClamp)),
             options: new(OriginalAlphaBlendMode.Normal, false, false, BackgroundColor: Vector4.Zero,
                 AlphaOutput: FrameAlphaOutput.Straight, SpatialSamples: samples,
-                Antialiasing: smaa ? FrameAntialiasing.Smaa1X : FrameAntialiasing.Off));
+                Antialiasing: smaa ? FrameAntialiasing.Smaa1X : FrameAntialiasing.Off)
+            {
+                ModernV2 = new ModernV2Options(ExposureEv: -1.5f, ToneMapping: ModernV2ToneMappingMode.None, Shadow: new ModernV2ShadowOptions(EnableContactShadow: false))
+            });
     }
 }

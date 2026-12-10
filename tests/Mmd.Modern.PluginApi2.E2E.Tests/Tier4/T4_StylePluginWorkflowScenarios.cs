@@ -171,7 +171,25 @@ public sealed class T4_StylePluginWorkflowScenarios
             await HeadlessUiHarness.DisposeSessionAsync(session);
         }
 
-        D3D12GpuHarness.AssertPixelsDiffer(fallbackRender, wwMigratedRender, minMeanAbsDiff: 1.0);
+        Assert.Equal(fallbackRender.Length, wwMigratedRender.Length);
+        byte bgR0 = fallbackRender[0], bgG0 = fallbackRender[1], bgB0 = fallbackRender[2];
+        byte bgR1 = wwMigratedRender[0], bgG1 = wwMigratedRender[1], bgB1 = wwMigratedRender[2];
+        long fgDiffSum = 0;
+        int fgCount = 0;
+        for (int i = 0; i < fallbackRender.Length; i += 4)
+        {
+            bool isFg = (Math.Abs(fallbackRender[i] - bgR0) + Math.Abs(fallbackRender[i + 1] - bgG0) + Math.Abs(fallbackRender[i + 2] - bgB0) > 3)
+                || (Math.Abs(wwMigratedRender[i] - bgR1) + Math.Abs(wwMigratedRender[i + 1] - bgG1) + Math.Abs(wwMigratedRender[i + 2] - bgB1) > 3);
+            if (!isFg)
+                continue;
+            fgDiffSum += Math.Abs(fallbackRender[i] - wwMigratedRender[i])
+                + Math.Abs(fallbackRender[i + 1] - wwMigratedRender[i + 1])
+                + Math.Abs(fallbackRender[i + 2] - wwMigratedRender[i + 2]);
+            fgCount++;
+        }
+        Assert.True(fgCount >= 20, $"Expected at least 20 foreground mesh pixels in 128x96 offline render, got {fgCount}.");
+        double fgMeanDiff = fgDiffSum / (3.0 * fgCount);
+        Assert.True(fgMeanDiff >= 5.0, $"Expected foreground WutheringWaves render to differ clearly from fallback render (fgPixels={fgCount}, fgMeanAbsDiff={fgMeanDiff:F2}).");
 
         PmaProjectStore.ConvertPackage(migratedPma, compatPmc, scope.Subdir("to-pmc"), Token);
         PmaProjectStore.ConvertPackage(compatPmc, finalPma, scope.Subdir("to-pma"), Token);
@@ -236,9 +254,9 @@ public sealed class T4_StylePluginWorkflowScenarios
 
         Assert.True(PixelLuma(efPx, bodyPt.X, bodyPt.Y) > PixelLuma(wwPx, bodyPt.X, bodyPt.Y),
             "Expected Endfield bright clear Body tone > WutheringWaves.");
-        Assert.True(PixelLuma(wwPx, hairBackPt.X, hairBackPt.Y) < PixelLuma(wwPx, hairFrontPt.X, hairFrontPt.Y) * 0.90,
+        Assert.True(PixelLinearLuma(wwPx, hairBackPt.X, hairBackPt.Y) < PixelLinearLuma(wwPx, hairFrontPt.X, hairFrontPt.Y) * 0.90,
             "Expected WutheringWaves backface darkening on Hair.");
-        Assert.True(PixelLuma(efPx, hairBackPt.X, hairBackPt.Y) < PixelLuma(efPx, hairFrontPt.X, hairFrontPt.Y) * 0.90,
+        Assert.True(PixelLinearLuma(efPx, hairBackPt.X, hairBackPt.Y) < PixelLinearLuma(efPx, hairFrontPt.X, hairFrontPt.Y) * 0.90,
             "Expected Endfield backface darkening on Hair.");
 
         // Coupled hair+matcap Endfield binding with MaterialName=null, GuessMaterialRoles=false classifies as Hair and renders cleanly.
@@ -381,5 +399,13 @@ public sealed class T4_StylePluginWorkflowScenarios
     {
         var (r, g, b, _) = D3D12GpuHarness.SamplePixel(rgba, Width, x, y);
         return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    }
+
+    private static double PixelLinearLuma(ReadOnlySpan<byte> rgba, int x, int y)
+    {
+        var (r, g, b, _) = D3D12GpuHarness.SamplePixel(rgba, Width, x, y);
+        return 0.2126 * D3D12GpuHarness.SrgbByteToLinear(r)
+            + 0.7152 * D3D12GpuHarness.SrgbByteToLinear(g)
+            + 0.0722 * D3D12GpuHarness.SrgbByteToLinear(b);
     }
 }

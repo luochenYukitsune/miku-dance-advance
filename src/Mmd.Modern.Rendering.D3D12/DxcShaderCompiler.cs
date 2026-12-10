@@ -181,7 +181,7 @@ public sealed class DxcShaderCompiler
                     try
                     {
                         if (!cancellationToken.IsCancellationRequested && TryProfileKind(req.Profile, out string kind))
-                            CompileProgram(req.Source, req.EntryPoint, req.Profile, req.Defines, kind, cancellationToken);
+                            CompileProgram(req.Source, req.EntryPoint, req.Profile, req.Defines, kind, cancellationToken, req.IncludeSource, req.SourceName);
                     }
                     catch (Exception) { }
                     finally { semaphore.Release(); }
@@ -196,7 +196,7 @@ public sealed class DxcShaderCompiler
         try
         {
             if (!cancellationToken.IsCancellationRequested && TryProfileKind(request.Profile, out string kind))
-                CompileProgram(request.Source, request.EntryPoint, request.Profile, request.Defines, kind, cancellationToken);
+                CompileProgram(request.Source, request.EntryPoint, request.Profile, request.Defines, kind, cancellationToken, request.IncludeSource, request.SourceName);
         }
         catch (Exception) { }
     }
@@ -832,7 +832,9 @@ public sealed record DxcShaderWarmupRequest(
     string Source,
     string EntryPoint = "CSMain",
     string Profile = "cs_6_5",
-    IReadOnlyDictionary<string, string?>? Defines = null);
+    IReadOnlyDictionary<string, string?>? Defines = null,
+    IDxcIncludeSource? IncludeSource = null,
+    string? SourceName = null);
 
 public sealed record DxcCompilerFile(string Name, string Sha256);
 

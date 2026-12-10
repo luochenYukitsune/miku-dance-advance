@@ -35,76 +35,92 @@ public sealed class CharacterOutlineTextureTests
     public void AutomaticOutlineUsesEachFragmentTextureHueInsteadOfOneMaterialAverage()
     {
         using var session = new D3D12FrameSession();
-        var frame = WithStyle(Sheet(new("atlas", 2, 1, [255, 32, 0, 255, 0, 32, 255, 255]), null), new(1));
+        var baseSheet = Sheet(new("atlas", 2, 1, [255, 32, 0, 255, 0, 32, 255, 255]), null, outlineColor: new(0, 0, 0, 1));
+        var frame = WithStyle(baseSheet, new(1));
         var image = session.Capture(frame, Width, Height);
         var first = Pixel(image, 100, Height / 2); var second = Pixel(image, 156, Height / 2);
-        Assert.True(first[0] > first[2] + 100 || first[2] > first[0] + 100);
+        Assert.True(first[0] > first[2] + 45 || first[2] > first[0] + 45);
         Assert.Equal(first[0], second[2]); Assert.Equal(first[2], second[0]);
         Assert.Equal(first[1], second[1]); Assert.Equal(255, first[3]); Assert.Equal(255, second[3]);
-        Assert.InRange(Math.Max(first[0], first[2]), 146, 147);
+        Assert.InRange(Math.Max(first[0], first[2]), 55, 58);
         var explicitImage = session.Capture(WithStyle(frame, new(1, Explicit)), Width, Height);
         Assert.Equal(Pixel(explicitImage, 100, Height / 2), Pixel(explicitImage, 156, Height / 2));
         Assert.Equal(new byte[] { 255, 0, 255, 255 }, Pixel(explicitImage, 100, Height / 2));
     }
 
     [Theory]
-    [InlineData(OriginalSphereMode.Multiply)]
-    [InlineData(OriginalSphereMode.Add)]
-    [InlineData(OriginalSphereMode.SubTexture)]
-    public void SecondaryTextureAlphaAndUv1ParticipateInHullCoverage(OriginalSphereMode mode)
+    [InlineData(OriginalSphereMode.Multiply, false)]
+    [InlineData(OriginalSphereMode.Add, false)]
+    [InlineData(OriginalSphereMode.SubTexture, false)]
+    [InlineData(OriginalSphereMode.SubTexture, true)]
+    public void DiffuseCutoutControlsHullCoverageAndSecondaryTextureAlphaFollowsSubTextureMultiplyPolicy(OriginalSphereMode mode, bool subTextureAdditive)
     {
         using var session = new D3D12FrameSession();
-        // Ordinary sphere projection is the centre (.5,.5), while SubTexture reads UV1=(.75,.5).
-        // Both chosen points are in the zero-alpha half, independent of UV0's opaque texture.
-        var mask = new SceneTexture("secondary-mask", 2, 1, [255, 255, 255, 255, 255, 255, 255, 0]);
-        var frame = WithStyle(Sheet(new("opaque", 1, 1, [255, 255, 255, 255]), mask, mode), new(1, Explicit));
-        Assert.Equal(new byte[4], Pixel(session.Capture(frame, Width, Height), Width / 2, Height / 2));
-        var opaque = new SceneTexture("secondary-opaque", 2, 1, [255, 255, 255, 255, 255, 255, 255, 255]);
-        var control = WithStyle(Sheet(new("opaque", 1, 1, [255, 255, 255, 255]), opaque, mode), new(1, Explicit));
-        Assert.Equal(new byte[] { 255, 0, 255, 255 }, Pixel(session.Capture(control, Width, Height), Width / 2, Height / 2));
+        // R1.4: OutlinePass samples diffuse alpha and SubTextureMultiply secondary alpha; ordinary .sph/.spa and SubTextureAdd exclude secondary alpha.
+        var cutoutDiff = new SceneTexture("diffuse-cutout", 2, 1, [255, 255, 255, 255, 255, 255, 255, 0]);
+        var opaqueMask = new SceneTexture("secondary-opaque", 2, 1, [255, 255, 255, 255, 255, 255, 255, 255]);
+        var cutoutFrame = WithStyle(Sheet(cutoutDiff, opaqueMask, mode, subTextureAdditive: subTextureAdditive, alphaCutoff: 0.5f), new(1, Explicit));
+        var cutoutImg = session.Capture(cutoutFrame, Width, Height);
+        // RH camera looking +Z maps -X (u < 0.5, opaque) to right half (x = 156) and +X (u > 0.5, alpha 0) to left half (x = 100).
+        Assert.Equal(new byte[] { 255, 0, 255, 255 }, Pixel(cutoutImg, 156, Height / 2));
+        Assert.Equal(new byte[4], Pixel(cutoutImg, 100, Height / 2));
+
+        var zeroSecondary = new SceneTexture("secondary-mask", 2, 1, [255, 255, 255, 255, 255, 255, 255, 0]);
+        var opaqueDiff = new SceneTexture("opaque", 1, 1, [255, 255, 255, 255]);
+        var frame = WithStyle(Sheet(opaqueDiff, zeroSecondary, mode, subTextureAdditive: subTextureAdditive, alphaCutoff: 0.5f), new(1, Explicit));
+        bool usesSecondaryAlpha = mode == OriginalSphereMode.SubTexture && !subTextureAdditive;
+        Assert.Equal(usesSecondaryAlpha ? new byte[4] : new byte[] { 255, 0, 255, 255 },
+            Pixel(session.Capture(frame, Width, Height), Width / 2, Height / 2));
+        if (usesSecondaryAlpha)
+        {
+            var opaqueUv1 = WithStyle(Sheet(opaqueDiff, zeroSecondary, mode, subTextureAdditive: false, alphaCutoff: 0.5f, additionalUv: new(.25f, .5f)), new(1, Explicit));
+            Assert.Equal(new byte[] { 255, 0, 255, 255 }, Pixel(session.Capture(opaqueUv1, Width, Height), Width / 2, Height / 2));
+        }
     }
 
     [Fact]
-    public void MaterialAndTextureAlphaBlendWhileExplicitColorAlphaRemainsAnIndependentMultiplier()
+    public void TranslucentMaterialOmitsHullWhileOpaqueCutoutAndExplicitColorAlphaBlendIndependently()
     {
         using var session = new D3D12FrameSession();
-        var source = Sheet(new("half", 1, 1, [255, 255, 255, 128]), null, materialAlpha: .5f);
-        var frame = WithStyle(source, new(1, new(1, 0, 1, .5f)));
-        var pixel = Pixel(session.Capture(frame, Width, Height), Width / 2, Height / 2);
-        // Source-over RGB over black, legacy MAX alpha: .5 material * 128/255 texel * .5 line alpha.
-        Assert.InRange(pixel[0], (byte)31, (byte)33); Assert.Equal(0, pixel[1]);
-        Assert.Equal(pixel[0], pixel[2]); Assert.InRange(pixel[3], (byte)31, (byte)33);
+        // Modern V2 omits outlines on partial-alpha translucent materials (ModernV2SceneAnalyzer: !isTranslucent).
+        var translucent = WithStyle(Sheet(new("half", 1, 1, [255, 255, 255, 128]), null, materialAlpha: .5f), new(1, new(1, 0, 1, .5f)));
+        Assert.Equal(new byte[4], Pixel(session.Capture(translucent, Width, Height), Width / 2, Height / 2));
+
+        // Opaque diffuse with explicit Color.W = 0.5 blends over black background (LinearToSrgb(0.5) = 188; alpha = 128).
+        var opaqueHalfAlpha = WithStyle(Sheet(new("opaque", 1, 1, [255, 255, 255, 255]), null), new(1, new(1, 0, 1, .5f)));
+        var pixel = Pixel(session.Capture(opaqueHalfAlpha, Width, Height), Width / 2, Height / 2);
+        Assert.InRange(pixel[0], (byte)186, (byte)190); Assert.Equal(0, pixel[1]);
+        Assert.Equal(pixel[0], pixel[2]); Assert.InRange(pixel[3], (byte)127, (byte)129);
+
+        // Textureless outline-only mesh with non-null style without explicit color blends 25% darkened white surface albedo (~230 sRGB).
         var absent = WithStyle(Sheet(null, null), new(1));
         var noTexture = Pixel(session.Capture(absent, Width, Height), Width / 2, Height / 2);
-        Assert.InRange(noTexture[0], (byte)146, (byte)147);
-        Assert.Equal(noTexture[0], noTexture[1]); Assert.Equal(noTexture[0], noTexture[2]); Assert.Equal(255, noTexture[3]);
+        Assert.InRange(noTexture[0], (byte)228, (byte)232);
+        Assert.Equal(noTexture[0], noTexture[1]); Assert.Equal(noTexture[0], noTexture[2]); Assert.Equal((byte)255, noTexture[3]);
     }
 
-    [Theory]
-    [InlineData(0f, false)]
-    [InlineData(.5f, false)]
-    [InlineData(.5f, true)]
-    public void SubTextureHullKeepsOriginalToonAlphaAndTranspOverride(float facing, bool transp)
+    [Fact]
+    public void SubTextureHullOmitsTranslucentMaterialAndRendersOpaqueMaterial()
     {
         using var session = new D3D12FrameSession();
-        var source = Sheet(new("diffuse-half", 1, 1, [255, 255, 255, 128]),
-            new("sphere-half", 1, 1, [255, 255, 255, 128]), OriginalSphereMode.SubTexture);
-        float z = facing / 3;
-        var snapshot = source.Surface.Snapshot.WithLighting(new(MathF.Sqrt(1 - z * z), 0, z));
-        var binding = source.Surface.Materials[0] with { TextureFactors = new(OriginalTextureFactor.Identity,
-            OriginalTextureFactor.Identity, new(new(1, 1, 1, .2f), Vector4.Zero)) };
-        var frame = WithStyle(new(new(snapshot, [binding], source.Surface.Profile), source.Outline, source.OutlineOptions,
-            source.Options! with { Transp = transp }, source.Materials), new(1, Explicit));
-        var pixel = Pixel(session.Capture(frame, Width, Height), Width / 2, Height / 2);
-        float alpha = transp ? .5f : (128 / 255f) * (128 / 255f) * (facing + .2f * (1 - facing));
-        int expected = (int)MathF.Round(alpha * 255);
-        Assert.InRange((int)pixel[0], expected - 1, expected + 1);
-        Assert.Equal(0, pixel[1]); Assert.Equal(pixel[0], pixel[2]);
-        Assert.InRange((int)pixel[3], expected - 1, expected + 1);
+        var translucent = WithStyle(Sheet(new("diffuse-half", 1, 1, [255, 255, 255, 128]),
+            new("sphere-half", 1, 1, [255, 255, 255, 128]), OriginalSphereMode.SubTexture), new(1, Explicit));
+        Assert.Equal(new byte[4], Pixel(session.Capture(translucent, Width, Height), Width / 2, Height / 2));
+
+        // R1.2/R1.4: SubTextureMultiply with partial secondary alpha (128) is translucent and omits its hull;
+        // SubTextureAdd with opaque diffuse ignores secondary alpha, stays opaque, and renders its hull.
+        var translucentSubMul = WithStyle(Sheet(new("diffuse-opaque", 1, 1, [255, 255, 255, 255]),
+            new("sphere-half", 1, 1, [255, 255, 255, 128]), OriginalSphereMode.SubTexture, subTextureAdditive: false), new(1, Explicit));
+        Assert.Equal(new byte[4], Pixel(session.Capture(translucentSubMul, Width, Height), Width / 2, Height / 2));
+
+        var opaqueSubAdd = WithStyle(Sheet(new("diffuse-opaque", 1, 1, [255, 255, 255, 255]),
+            new("sphere-half", 1, 1, [255, 255, 255, 128]), OriginalSphereMode.SubTexture, subTextureAdditive: true), new(1, Explicit));
+        Assert.Equal(new byte[] { 255, 0, 255, 255 }, Pixel(session.Capture(opaqueSubAdd, Width, Height), Width / 2, Height / 2));
     }
 
     private static OriginalFrameScene Sheet(SceneTexture? diffuse, SceneTexture? sphere,
-        OriginalSphereMode mode = OriginalSphereMode.None, float materialAlpha = 1)
+        OriginalSphereMode mode = OriginalSphereMode.None, float materialAlpha = 1,
+        Vector4? outlineColor = null, float alphaCutoff = 1f / 255f, bool subTextureAdditive = false, Vector2? additionalUv = null)
     {
         var box = D3D12OriginalOutlineTests.Box();
         Vector3[] positions = [new(-1, -1, 0), new(1, -1, 0), new(1, 1, 0), new(-1, 1, 0)];
@@ -115,16 +131,21 @@ public sealed class CharacterOutlineTextureTests
         if (diffuse is not null) textures.Add(diffuse);
         int sphereIndex = sphere is null ? -1 : textures.Count;
         if (sphere is not null) textures.Add(sphere);
+        var uv1 = additionalUv ?? new Vector2(.75f, .5f);
         var additional = mode == OriginalSphereMode.SubTexture ? new SceneAdditionalUvs(1,
-            vertices.Select(_ => new SceneAdditionalUvVertex(new(.75f, .5f, 0, 0), Vector4.Zero, Vector4.Zero, Vector4.Zero)).ToArray()) : null;
+            vertices.Select(_ => new SceneAdditionalUvVertex(new(uv1.X, uv1.Y, 0, 0), Vector4.Zero, Vector4.Zero, Vector4.Zero)).ToArray()) : null;
         var snapshot = new SceneSnapshot(vertices, indices,
-            [new("cutout-sheet", 0, indices.Length, new(1, 1, 1, materialAlpha), Vector3.Zero, Vector3.Zero, 1, diffuseIndex)],
+            [new("cutout-sheet", 0, indices.Length, new(1, 1, 1, materialAlpha), Vector3.Zero, Vector3.Zero, 1, diffuseIndex, AlphaCutoff: alphaCutoff)],
             textures, camera: box.Surface.Snapshot.Camera, lightDirection: Vector3.UnitZ, additionalUvs: additional);
-        var surface = new OriginalStyleScene(snapshot, [new(Vector3.One, sphereIndex, mode)], box.Surface.Profile);
+        var surface = new OriginalStyleScene(snapshot, [new(Vector3.One, sphereIndex, mode) { SubTextureAdditive = subTextureAdditive }], box.Surface.Profile);
         var outline = new OriginalOutlineData(vertices.Select(v => new OriginalOutlineVertex(v.Position,
-            new(v.Position.X, v.Position.Y, 0), OriginalOutlineVertexMode.Expand, 1, 0)), [new(1, Vector4.One, false)]);
-        return new(surface, outline, box.OutlineOptions,
-            D3D12OriginalFrameTests.Options() with { BackgroundColor = Vector4.Zero }, [new(false, false, false, SurfaceEnabled: false)]);
+            new(v.Position.X, v.Position.Y, 0), OriginalOutlineVertexMode.Expand, 1, 0)), [new(1, outlineColor ?? Vector4.One, false)]);
+        var options = D3D12OriginalFrameTests.Options() with
+        {
+            BackgroundColor = Vector4.Zero,
+            ModernV2 = new ModernV2Options(ToneMapping: ModernV2ToneMappingMode.None),
+        };
+        return new(surface, outline, box.OutlineOptions, options, [new(false, false, false, SurfaceEnabled: false)]);
     }
 
     private static OriginalFrameScene WithStyle(OriginalFrameScene frame, CharacterOutlineStyle? style) =>

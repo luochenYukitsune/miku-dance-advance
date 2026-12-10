@@ -35,12 +35,24 @@ internal static class D3D12ViewQuality
         D3D12SurfaceStyleMap surfaceStyles,
         ViewQualityOptions quality)
     {
-        if (!enabled || surfaceStyles.IsDefault || quality.PipelineMode == RenderPipelineMode.PathTracing)
-            return (null, null, null);
-
-        bool writeDepth = scene.Options?.WriteDepth ?? true;
         bool alphaSupported = scene.Options?.AlphaOutput == FrameAlphaOutput.Straight
             || (scene.Options?.BackgroundColor?.W ?? 1f) == 1f;
+
+        if (quality.Bloom is { } explicitBloom)
+        {
+            explicitBloom.Validate();
+            if (!explicitBloom.Enabled || explicitBloom.Intensity <= 0f || !alphaSupported)
+                return (null, null, null);
+            return (null, new D3D12BloomOptions(
+                Enabled: true,
+                Threshold: explicitBloom.Threshold,
+                SoftKnee: 0.25f,
+                Intensity: explicitBloom.Intensity,
+                Scatter: explicitBloom.Scatter), null);
+        }
+
+        if (!enabled || surfaceStyles.IsDefault || quality.PipelineMode == RenderPipelineMode.PathTracing)
+            return (null, null, null);
 
         if (quality.PipelineMode == RenderPipelineMode.ModernV2)
         {
@@ -48,10 +60,7 @@ internal static class D3D12ViewQuality
             return (null, alphaSupported ? D3D12StylizedPolishDefaults.Bloom : null, null);
         }
 
-        return (
-            writeDepth && alphaSupported ? D3D12StylizedPolishDefaults.DepthRim : null,
-            alphaSupported ? D3D12StylizedPolishDefaults.Bloom : null,
-            D3D12StylizedPolishDefaults.ToneCurve);
+        return (null, null, null);
     }
 
     internal static OriginalFrameScene ApplyFocusedCharacterShadow(
@@ -118,7 +127,7 @@ internal static class D3D12ViewQuality
     internal static ViewQualityOptions ResolvePhysicalStage(ViewQualityOptions quality, OriginalFrameScene scene,
         Func<D3D12RayGiCapabilities> queryCapabilities)
     {
-        if (quality.PipelineMode is not (RenderPipelineMode.Forward or RenderPipelineMode.ModernV2)) return quality;
+        if (quality.PipelineMode != RenderPipelineMode.ModernV2) return quality;
         var aa = quality.Antialiasing ?? scene.Options?.Antialiasing ?? FrameAntialiasing.Off;
         if (aa == FrameAntialiasing.Taa || OriginalFrameMath.IsMsaa(aa)
             || (quality.SpatialSamples ?? scene.Options?.SpatialSamples ?? 1) > 1

@@ -19,7 +19,7 @@ MdaV2SurfaceOutput MdaV2EvaluateSurface(MdaV2SurfaceInput sIn, DrawConstantsData
     float4 hairSel = MdaV2LoadPluginFloat4(drawData, 16u);
 
     float3 geoN = WutheringV2SafeNormalize(sIn.WorldNormal, float3(0.0, 1.0, 0.0));
-    if (!sIn.IsFrontFace && drawData.ReactiveAndPolicy.w > 0.5)
+    if (!sIn.IsFrontFace && drawData.ReactiveAndPolicy.w > 0.5 && dot(geoN, sIn.ViewDir) < 0.0)
         geoN = -geoN;
 
     float4 albedoSample = MdaV2SampleLinearAlbedo(drawData, sIn.Uv, sIn.VertexColor);
@@ -30,7 +30,7 @@ MdaV2SurfaceOutput MdaV2EvaluateSurface(MdaV2SurfaceInput sIn, DrawConstantsData
     float subTexAlpha = 1.0;
     if ((sIn.MaterialFlags & (MDA_MAT_SUB_TEXTURE_MULTIPLY | MDA_MAT_SUB_TEXTURE_ADD)) != 0u)
         albedo = MdaV2ApplySubTexture(drawData, albedo, sIn.AdditionalUv, subTexAlpha);
-    float alpha = WutheringV2ClipAndResolveAlpha(drawData, albedoSample.a * sphereAlpha * subTexAlpha, sIn.MaterialFlags);
+    float alpha = saturate(albedoSample.a * sphereAlpha * subTexAlpha);
 
     float3 lightDir = WutheringV2SafeNormalize(g_PrimaryLightDirAndStrength.xyz, float3(0.0, 1.0, 0.0));
     float3 lightColor = MdaV2ResolveCharacterPrimaryLight(
@@ -38,20 +38,27 @@ MdaV2SurfaceOutput MdaV2EvaluateSurface(MdaV2SurfaceInput sIn, DrawConstantsData
 
     float hairVisDummy = 1.0;
     float shadowVis = WutheringV2EvalPrimaryShadow(sIn, drawData, geoN, geoN, lightDir, false, false, false, worldDx, worldDy, hairVisDummy);
+    MdaV2ClipGeometricCoverage(drawData, alpha, sIn.WorldNormal);
+    alpha = MdaV2ApplySubTextureToonAlpha(drawData, alpha, sIn.MaterialFlags, dot(geoN, lightDir), shadowVis);
     float litFactor = WutheringV2RawLightResponse(dot(geoN, lightDir), shadowVis, 0.5, 0.24, 1.0, 1.0);
 
-    float3 lowFreqAmbient = MdaV2ComputeLowFrequencyAmbient(geoN, sIn.ScreenUv, true);
-    float3 ambientBase = MdaV2ResolveAmbientBase(drawData, lowFreqAmbient, false);
+    MdaV2GiContext gi = MdaV2BeginRayGiAmbient(drawData, geoN, sIn.ScreenUv, true, false, sIn.MaterialFlags);
+    float3 lowFreqAmbient = gi.LowFreqAmbient;
+    float3 ambientBase = gi.AmbientBase;
 
     float3 toonShadow = MdaV2SampleToonRamp(drawData, 0.0);
     float3 shadowEnvTint = lerp(float3(1.0, 1.0, 1.0),
         max(lowFreqAmbient / max(LuminanceRec709(lowFreqAmbient), 0.15), 0.25),
         g_AmbientTintAndStrength.w * 0.65);
+    float3 litLight = max(lightColor * 1.05, ambientBase);
     float3 directColor = albedo * WutheringV2ComposeTwoZoneCel(lightColor, toonShadow * shadowEnvTint, ambientBase, litFactor);
+    directColor = MdaV2ApplyCharacterRayGiAndAo(drawData, gi, albedo, directColor, litLight, toonShadow);
     bool hasPmxToon = (sIn.MaterialFlags & MDA_MAT_USE_PMX_TOON_RAMP) != 0u;
     float hueShift = g_LightingFeedback.z * (hasPmxToon ? 0.25 : 0.65);
     directColor = MdaV2ApplyTerminatorAndShadowHue(
         directColor, albedo, litFactor, g_LightingFeedback.y * 0.70 * smoothstep(0.18, 0.65, shadowVis), hueShift, false);
+    float3 nativePaletteBudget = MdaV2ComputeNativePaletteBudget(
+        drawData, sIn.MaterialFlags, albedo, litLight, directColor, toonShadow);
 
     // Wuthering Waves authored hair highlight mask evaluation using macro-blended crown normal
     float3 macroHairN = geoN;
@@ -84,7 +91,8 @@ MdaV2SurfaceOutput MdaV2EvaluateSurface(MdaV2SurfaceInput sIn, DrawConstantsData
         worldDx, worldDy, uvDx, uvDy) * lightColor;
     float3 totalHairSpec = MdaV2ApplyBoundedHairSpecular(directColor, authoredHairSpec + anisoSpec, shadowVis);
 
-    float3 multiLight = MdaV2EvaluateAdditionalNativeLights(drawData, sIn.WorldPosition, geoN, albedo, false, false);
+    float3 multiLight = MdaV2EvaluateAdditionalNativeLights(
+        drawData, sIn.WorldPosition, geoN, albedo, false, false, nativePaletteBudget);
     float3 finalHdr = SanitizeHdr(directColor + totalHairSpec + multiLight + max(drawData.EmissionAndCutoff.rgb, 0.0));
 
     sOut.ColorLinear = finalHdr;

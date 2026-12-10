@@ -84,7 +84,7 @@ internal static class D3D9SurfacePreflight
             throw new NotSupportedException("The isolated surface experiment accepts only the ordinary MMD rendering preset.");
     }
 
-    internal static void ValidateScene(OriginalFrameScene scene, ViewQualityOptions quality, bool hasClassicPassInputs = false)
+    internal static void ValidateScene(OriginalFrameScene scene, ViewQualityOptions quality, bool hasClassicPassInputs = false, bool allowMaterialEmission = false)
     {
         ArgumentNullException.ThrowIfNull(scene);
         ValidateQuality(quality);
@@ -116,7 +116,7 @@ internal static class D3D9SurfacePreflight
             throw new NotSupportedException("Native scene lights and editor overlays are unsupported by isolated surface capture.");
         if (scene.Surface.Profile.TextureSampling != OriginalTextureSampling.LinearWrap)
             throw new NotSupportedException("Isolated surface capture currently requires linear-wrap texture sampling.");
-        if (scene.Surface.Snapshot.Materials.Any(material => material.ToonUvTransform is not null || material.Emission != Vector3.Zero))
+        if (scene.Surface.Snapshot.Materials.Any(material => material.ToonUvTransform is not null || (!allowMaterialEmission && material.Emission != Vector3.Zero)))
             throw new NotSupportedException("Custom toon UV transforms and emission are unsupported by isolated surface capture.");
     }
 

@@ -943,10 +943,10 @@ public sealed class T2_F16_StylePluginGpuNegativeTests
         };
         Assert.NotNull(activeMap.EffectiveStylizedShading(0));
         var activeCapture = session.Capture(fbScene, Width, Height, surfaceStyles: activeMap);
-        double activeFront = D3D12GpuHarness.ComputeRegionMeanLuma(activeCapture.Rgba, Width, 44, 16, 84, 38);
-        double activeBack = D3D12GpuHarness.ComputeRegionMeanLuma(activeCapture.Rgba, Width, 44, 58, 84, 80);
+        double activeFront = D3D12GpuHarness.ComputeRegionMeanLinearLuma(activeCapture.Rgba, Width, 44, 16, 84, 38);
+        double activeBack = D3D12GpuHarness.ComputeRegionMeanLinearLuma(activeCapture.Rgba, Width, 44, 58, 84, 80);
         Assert.True(activeBack < activeFront * 0.85,
-            $"Expected active StylizedShading backface darkening: back={activeBack:F2} vs front={activeFront:F2}.");
+            $"Expected active StylizedShading backface darkening (linear): back={activeBack:F4} vs front={activeFront:F4}.");
         D3D12GpuHarness.AssertPixelsDiffer(nullCapture.Rgba, activeCapture.Rgba, minMeanAbsDiff: 5.0);
 
         // 2) Crisp step boundary (near-zero TransitionWidth = 1e-4f) vs wide softened TransitionWidth = 0.35f.
@@ -1202,10 +1202,10 @@ public sealed class T2_F16_StylePluginGpuNegativeTests
         };
         Assert.NotNull(activeMap.EffectiveStylizedShading(0));
         var activeCapture = session.Capture(fbScene, Width, Height, surfaceStyles: activeMap);
-        double activeFront = D3D12GpuHarness.ComputeRegionMeanLuma(activeCapture.Rgba, Width, 44, 16, 84, 38);
-        double activeBack = D3D12GpuHarness.ComputeRegionMeanLuma(activeCapture.Rgba, Width, 44, 58, 84, 80);
+        double activeFront = D3D12GpuHarness.ComputeRegionMeanLinearLuma(activeCapture.Rgba, Width, 44, 16, 84, 38);
+        double activeBack = D3D12GpuHarness.ComputeRegionMeanLinearLuma(activeCapture.Rgba, Width, 44, 58, 84, 80);
         Assert.True(activeBack < activeFront * 0.85,
-            $"Expected active StylizedShading backface darkening: back={activeBack:F2} vs front={activeFront:F2}.");
+            $"Expected active StylizedShading backface darkening (linear): back={activeBack:F4} vs front={activeFront:F4}.");
         D3D12GpuHarness.AssertPixelsDiffer(nullCapture.Rgba, activeCapture.Rgba, minMeanAbsDiff: 5.0);
     }
 

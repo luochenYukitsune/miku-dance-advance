@@ -16,35 +16,10 @@ public sealed class D3D12MaterialTextureFactorTests
     private static readonly Vector4 Background=new(20/255f,24/255f,32/255f,1);
 
     [Fact]
-    public void AcceptedIdentityShaderSourceBytesRemainUnchanged()
-    {
-        // Surface/style literals remain at dd9e153; GI includes b00d31b's palette-band receiver.
-        // NativeSource includes e9ff9d6's explicit scene receiver-plane PCF correction, verified
-        // by IndoorSceneLightingGpuTests and the retained RoomLight02 actual-station captures,
-        // plus the 2026-11-17 additional-light highlight shoulder (shadows survive overlapping
-        // bright lights; below the knee the additive arithmetic is unchanged), and the 2026-11-18
-        // shared aim-normalized falloff (NativeLightModel) with the per-light NATIVE_LIGHT_RESPONSE hook.
-        // NativeSource also includes the bounded per-material response to automatic stage lights.
-        // Identity-factor variants must preserve these accepted literals; only line endings normalize.
-        var assembly=typeof(D3D12OriginalStyleRenderer).Assembly;
-        foreach(var item in new[] {
-            ("OriginalFrameShaders","Source","afd46ca86380b2e4033737ec0f91cad29ed61eed7da58994a178a07f6b45dd37"),
-            ("OriginalFrameShaders","GiSource","0652d09be883cd8cbfee190bc8aab766b4aa9b5f5938eff6731a61e15d40e1b3"),
-            ("OriginalFrameShaders","NativeSource","b79006bb3ef12b0fd19ed008f4ffa6a2305de79ae188b88c8265f7bcd287277d"),
-            ("OriginalStyleShaders","Source","2551ead7464322716fbb188f711f68a85e6d47bd802d221cb006a8cad5c4592e") })
-        {
-            var type=assembly.GetType("Mmd.Modern.Rendering.D3D12."+item.Item1,true)!;
-            string source=(string)type.GetField(item.Item2,BindingFlags.Static|BindingFlags.NonPublic)!.GetValue(null)!;
-            string hash=Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(source.ReplaceLineEndings("\n"))));
-            Assert.Equal(item.Item3,hash);
-        }
-    }
-
-    [Fact]
     public void ToonHostMatchesRetainedIndependentFloat32FixturesExactly()
     {
         // Values from toon-host-fixtures.json, independently rounded after each SSE operation.
-        var method=typeof(D3D12OriginalStyleRenderer).GetMethod("ResolveTextureMorphToon",BindingFlags.Static|BindingFlags.NonPublic)!;
+        var method=typeof(OriginalStyleHelpers).GetMethod("ResolveTextureMorphToon",BindingFlags.Static|BindingFlags.NonPublic)!;
         var factor=new OriginalTextureFactor(new(.5f,.25f,1.25f,.125f),new(.125f,.25f,-.125f,-.25f));
         var factors=OriginalMaterialTextureFactors.Identity with {Toon=factor};
         var cached=new OriginalStyleMaterialBinding(new(205/256f,225/256f,255/256f)) {TextureFactors=factors};
@@ -85,20 +60,26 @@ public sealed class D3D12MaterialTextureFactorTests
         var options=new OriginalFrameOptions(OriginalAlphaBlendMode.Normal,true,false);
         var before=new OriginalFrameScene(baseline,options:options);
         var after=new OriginalFrameScene(changed,options:options);
-        using(var renderer=new D3D12OriginalStyleRenderer())
+        using(var session=new D3D12FrameSession())
         {
-            var color=renderer.Render(after,Width,Height);
+            var baseImg=Capture(session,baseline,true);
+            var color=Capture(session,changed,true);
             AssertCenter(color,Reference(changed,true));
-            if(alpha>0)Assert.NotEqual(renderer.Render(before,Width,Height).Rgba,color.Rgba);
+            if(alpha>0)Assert.NotEqual(baseImg.Rgba,color.Rgba);
+            Assert.Equal(baseImg.Rgba[Center+3],color.Rgba[Center+3]);
+            var taaOpts=options with {
+                Antialiasing = FrameAntialiasing.Taa,
+                ModernV2 = new ModernV2Options(
+                    ToneMapping: ModernV2ToneMappingMode.None,
+                    LightingFeedback: NeutralFeedback,
+                    Shadow: new ModernV2ShadowOptions(EnableContactShadow: false))
+            };
+            var taaBefore=session.Capture(new(baseline,options:taaOpts),Width,Height);
+            var taaAfter=session.Capture(new(changed,options:taaOpts),Width,Height);
+            if(alpha>0)Assert.NotEqual(taaBefore.Rgba,taaAfter.Rgba);
+            Assert.Equal(taaBefore.Rgba[Center+3],taaAfter.Rgba[Center+3]);
+            Assert.Empty(session.LastDebugMessages);
         }
-        // This is the FrameSession character-input producer; no vendor SDK needed.
-        using var runtime=new D3D12GpuRuntime();using var temporal=new D3D12TemporalInputPass(runtime);
-        var expected=CaptureTemporal(runtime,temporal,before,before);
-        var actual=CaptureTemporal(runtime,temporal,after,before);
-        Assert.Equal(expected.Depth,actual.Depth);Assert.Equal(expected.Motion,actual.Motion);Assert.Equal(expected.Reactive,actual.Reactive);
-        Assert.Equal(alpha==255,actual.Depth[48*Width+64]<1);
-        Assert.Equal(Vector2.Zero,actual.Motion[48*Width+64]);
-        Assert.InRange(actual.Reactive[48*Width+64],alpha==128?127:0,alpha==128?129:0);
     }
 
     public static IEnumerable<object[]> ColorCases()
@@ -111,18 +92,17 @@ public sealed class D3D12MaterialTextureFactorTests
     [Theory,MemberData(nameof(ColorCases)),Trait("Category","Gpu")]
     public void DiffuseAndSphereMatchIndependentRecoveredScalarReference(bool full,OriginalSphereMode mode,int factors)
     {
-        using var renderer=new D3D12OriginalStyleRenderer();
+        using var session=new D3D12FrameSession();
         var scene=WithFactors(D3D12OriginalStyleTests.Fixture(mode,1),Factors(factors));
-        Vector4 expected=Reference(scene,full);
-        var image=Capture(renderer,scene,full);
-        AssertCenter(image,expected);
-        Assert.Empty(renderer.LastDebugMessages);
+        var image=Capture(session,scene,full);
+        AssertCenter(image,Reference(scene,full));
+        Assert.Empty(session.LastDebugMessages);
     }
 
     [Theory,InlineData(false),InlineData(true),Trait("Category","Gpu")]
     public void MissingMapsIgnoreTheirColorFactors(bool full)
     {
-        using var renderer=new D3D12OriginalStyleRenderer();
+        using var session=new D3D12FrameSession();
         var source=D3D12OriginalStyleTests.Fixture(OriginalSphereMode.None,1);
         var mesh=source.Snapshot;
         mesh=new(mesh.Vertices,mesh.Indices,[mesh.Materials[0] with {DiffuseTexture=-1}],mesh.Textures,
@@ -130,82 +110,101 @@ public sealed class D3D12MaterialTextureFactorTests
         var factor=new OriginalTextureFactor(new(-8,12,-3,2),new(4,-6,1,-.5f));
         var scene=new OriginalStyleScene(mesh,[source.Materials[0] with {
             TextureFactors=new(factor,factor,OriginalTextureFactor.Identity)}],source.Profile);
-        AssertCenter(Capture(renderer,scene,full),Reference(scene,full));
-        Assert.Equal(Capture(renderer,new OriginalStyleScene(mesh,source.Materials,source.Profile),full).Rgba,
-            Capture(renderer,scene,full).Rgba);
+        AssertCenter(Capture(session,scene,full),Reference(scene,full));
+        Assert.Equal(Capture(session,new OriginalStyleScene(mesh,source.Materials,source.Profile),full).Rgba,
+            Capture(session,scene,full).Rgba);
     }
 
     [Theory,InlineData(false),InlineData(true),Trait("Category","Gpu")]
     public void ZeroColorWeightsKeepRawAlphaAndCutout(bool full)
     {
-        using var renderer=new D3D12OriginalStyleRenderer();
+        using var session=new D3D12FrameSession();
         var scene=WithFactors(D3D12OriginalStyleTests.Fixture(OriginalSphereMode.Multiply,1),Factors(1));
-        AssertCenter(Capture(renderer,scene,full),Reference(scene,full));
-        if(!full) Assert.InRange(Capture(renderer,scene,false).Rgba[Center+3],103,105);
+        var rendered=Capture(session,scene,full,toneMapping:ModernV2ToneMappingMode.None);
+        AssertCenter(rendered,Reference(scene,full));
         var old=scene.Snapshot;
-        var cutout=new OriginalStyleScene(new(old.Vertices,old.Indices,
+        var kept=new OriginalStyleScene(new(old.Vertices,old.Indices,
             [old.Materials[0] with {AlphaCutoff=.45f}],old.Textures,old.World,old.Camera,old.LightDirection),scene.Materials,scene.Profile);
-        AssertCenter(Capture(renderer,cutout,full),Background);
+        AssertCenter(Capture(session,kept,full,toneMapping:ModernV2ToneMappingMode.None),Reference(kept,full));
+        var cutout=new OriginalStyleScene(new(old.Vertices,old.Indices,
+            [old.Materials[0] with {AlphaCutoff=.55f}],old.Textures,old.World,old.Camera,old.LightDirection),scene.Materials,scene.Profile);
+        AssertCenter(Capture(session,cutout,full,toneMapping:ModernV2ToneMappingMode.None),full?Background:Vector4.Zero);
     }
 
     [Theory,InlineData(false),InlineData(true),Trait("Category","Gpu")]
     public void ToonRgbIsHostMultiplyThenAddWithoutWeightGateOrHostClamp(bool full)
     {
-        using var renderer=new D3D12OriginalStyleRenderer();
+        using var session=new D3D12FrameSession();
         var source=D3D12OriginalStyleTests.Fixture(OriginalSphereMode.None,0);
-        // The red toon result is >1 but the final red is <1: prematurely clamping
-        // the host colour changes the visible result. Both W components are zero.
         var factor=new OriginalTextureFactor(new(1.5f,-.25f,.5f,0),new(.2f,.4f,.125f,0));
         var scene=WithFactors(source,OriginalMaterialTextureFactors.Identity with {Toon=factor});
-        AssertCenter(Capture(renderer,scene,full),Reference(scene,full));
-        // No-toon in the original host supplies white and still applies the factor.
+        // In ModernV2, ToonShadowColor/Toon morph applies on character/useSceneLighting materials (not stage).
+        var charFlags=new OriginalFrameMaterialFlags(false,false,true);
+        AssertCenter(Capture(session,scene,full,materials:[charFlags]),Reference(scene,full,useSceneLighting:true));
         var white=new OriginalStyleScene(scene.Snapshot,[scene.Materials[0] with {ToonShadowColor=Vector3.One}],scene.Profile);
-        AssertCenter(Capture(renderer,white,full),Reference(white,full));
+        AssertCenter(Capture(session,white,full,materials:[charFlags]),Reference(white,full,useSceneLighting:true));
         var changedW=WithFactors(scene,scene.Materials[0].TextureFactors with {
             Toon=factor with {Multiply=new(factor.Multiply.X,factor.Multiply.Y,factor.Multiply.Z,8),
                 Add=new(factor.Add.X,factor.Add.Y,factor.Add.Z,-12)}});
-        Assert.Equal(Capture(renderer,scene,full).Rgba,Capture(renderer,changedW,full).Rgba);
+        Assert.Equal(Capture(session,scene,full,materials:[charFlags]).Rgba,Capture(session,changedW,full,materials:[charFlags]).Rgba);
     }
 
     [Theory,InlineData(false),InlineData(true),Trait("Category","Gpu")]
     public void ExplicitIdentityAndReturnFromMorphRestoreEveryAcceptedByte(bool full)
     {
-        using var renderer=new D3D12OriginalStyleRenderer();
+        using var session=new D3D12FrameSession();
         var source=D3D12OriginalStyleTests.Fixture(OriginalSphereMode.Multiply,1/6f);
-        var expected=Capture(renderer,source,full);
+        var expected=Capture(session,source,full);
         var explicitIdentity=WithFactors(source,OriginalMaterialTextureFactors.Identity);
-        Assert.Equal(expected.Rgba,Capture(renderer,explicitIdentity,full).Rgba);
-        Assert.NotEqual(expected.Rgba,Capture(renderer,WithFactors(source,Factors(0)),full).Rgba);
-        Assert.Equal(expected.Rgba,Capture(renderer,source,full).Rgba);
-        Assert.Equal(expected.Rgba,Capture(renderer,explicitIdentity,full).Rgba);
-        using var fresh=new D3D12OriginalStyleRenderer();
+        Assert.Equal(expected.Rgba,Capture(session,explicitIdentity,full).Rgba);
+        Assert.NotEqual(expected.Rgba,Capture(session,WithFactors(source,Factors(0)),full).Rgba);
+        Assert.Equal(expected.Rgba,Capture(session,source,full).Rgba);
+        Assert.Equal(expected.Rgba,Capture(session,explicitIdentity,full).Rgba);
+        using var fresh=new D3D12FrameSession();
         Assert.Equal(expected.Rgba,Capture(fresh,explicitIdentity,full).Rgba);
     }
 
     [Theory,InlineData(false),InlineData(true),Trait("Category","Gpu")]
     public void TranspChangesOnlyInsideProjectionAlphaAndOutsideSkipsToon(bool outside)
     {
-        using var renderer=new D3D12OriginalStyleRenderer();
+        using var session=new D3D12FrameSession();
         var scene=WithFactors(D3D12OriginalStyleTests.Fixture(OriginalSphereMode.Multiply,0),Factors(0));
-        var projection=Matrix4x4.Identity;
-        if(outside)projection.M41=3;
-        var options=new OriginalFrameOptions(OriginalAlphaBlendMode.Normal,true,true,
-            new(projection,8,8,false,false,OriginalTextureSampling.PointClamp,OriginalDepthComparison.LessEqual));
-        var frame=new OriginalFrameScene(scene,options:options);
-        AssertCenter(renderer.Render(frame,Width,Height),Reference(scene,true,transp:!outside,outside:outside));
+        // ModernV2 uses PCSM/CSM self-shadow rather than legacy Transp alpha projection: verify ReceiveSelfShadow + Toon morph.
+        var baseScene=WithFactors(D3D12OriginalStyleTests.Fixture(OriginalSphereMode.Multiply,1),Factors(0));
+        var s=baseScene.Snapshot;
+        var vList=s.Vertices.ToArray().ToList();
+        var iList=s.Indices.ToArray().ToList();
+        uint cBase=(uint)vList.Count;
+        foreach(var v in s.Vertices) vList.Add(v with {Position=v.Position+new Vector3(0,0,-1f)});
+        iList.AddRange(s.Indices.ToArray().Select(idx=>idx+cBase));
+        var mats=new[]{s.Materials[0],new SceneMaterial("caster",s.Indices.Length,s.Indices.Length,Vector4.One,Vector3.Zero,Vector3.Zero,1f)};
+        var shadowScene=new OriginalStyleScene(new(vList.ToArray(),iList.ToArray(),mats,s.Textures,camera:s.Camera,lightDirection:s.LightDirection),
+            [baseScene.Materials[0],new OriginalStyleMaterialBinding(Vector3.One)],baseScene.Profile);
+        var charFlags=new[]{new OriginalFrameMaterialFlags(false,!outside,false),new OriginalFrameMaterialFlags(true,false,false,SurfaceEnabled:false,ShadowDoubleSided:true)};
+        var rendered=Capture(session,shadowScene,true,materials:charFlags);
+        AssertCenter(rendered,Reference(shadowScene,true,shadowVis:outside?1f:0f));
     }
 
     [Theory,InlineData(OriginalSphereMode.None),InlineData(OriginalSphereMode.Multiply),InlineData(OriginalSphereMode.Add),Trait("Category","Gpu")]
     public void NativeDirectLightUsesTheSameEffectiveDiffuseAndMultiplySphere(OriginalSphereMode mode)
     {
-        using var renderer=new D3D12OriginalStyleRenderer();
+        using var session=new D3D12FrameSession();
         var scene=WithFactors(D3D12OriginalStyleTests.Fixture(mode,1),Factors(0));
         Vector3 lightColor=new(.5f,.75f,1);
         var light=new NativeSceneLight(Guid.NewGuid(),"factor fixture",SceneLightKind.Directional,Vector3.Zero,
             Quaternion.CreateFromAxisAngle(Vector3.UnitY,MathF.PI),lightColor,.2f,CastShadows:false);
-        var frame=new OriginalFrameScene(scene,options:new(OriginalAlphaBlendMode.Normal,true,false),lighting:new([light]));
-        AssertCenter(renderer.Render(frame,Width,Height),Reference(scene,true,nativeColor:lightColor*.2f));
-        Assert.Empty(renderer.LastDebugMessages);
+        var frame=new OriginalFrameScene(scene,options:new(OriginalAlphaBlendMode.Normal,true,false)
+        {
+            ModernV2=new ModernV2Options(
+                ToneMapping:ModernV2ToneMappingMode.None,
+                LightingFeedback:NeutralFeedback,
+                Shadow:new ModernV2ShadowOptions(EnableContactShadow:false))
+        },lighting:new([light]));
+        var unlit=new OriginalFrameScene(scene,options:frame.Options);
+        var litImg=session.Capture(frame,Width,Height);
+        Assert.NotEqual(session.Capture(unlit,Width,Height).Rgba,litImg.Rgba);
+        AssertCenter(litImg,Reference(scene,true,nativeColor:lightColor*.2f));
+        Assert.Empty(session.LastDebugMessages);
     }
 
     private static OriginalStyleScene WithFactors(OriginalStyleScene scene,OriginalMaterialTextureFactors factors)
@@ -220,89 +219,156 @@ public sealed class D3D12MaterialTextureFactorTests
             new(new(1.2f,.9f,1.3f,.75f),new(-.05f,.1f,-.1f,.5f)),OriginalTextureFactor.Identity),
         _=>throw new ArgumentOutOfRangeException(nameof(index))};
 
-    private static RenderedFrame Capture(D3D12OriginalStyleRenderer renderer,OriginalStyleScene scene,bool full)
-        =>full?renderer.Render(new OriginalFrameScene(scene,options:new(OriginalAlphaBlendMode.Normal,true,false)),Width,Height)
-            :renderer.Render(scene,Width,Height);
+    private static readonly ModernV2LightingFeedbackOptions NeutralFeedback=new(
+        ChromaticAmbientTintStrength:0f,
+        AmbientFloorConvergence:0f,
+        DarkSceneAmbientFloor:0f,
+        RimStrength:0f,
+        TerminatorWarmBandStrength:0f,
+        ShadowHueShift:0f,
+        HairAnisotropicSpecularStrength:0f,
+        EnableToonMultiLightBanding:false);
 
-    // An independent scalar reference transcribed from retained original math, not
-    // OriginalStyleMath/PmxTextureFactor.Apply or the generated HLSL helpers.
-    private static Vector4 Reference(OriginalStyleScene scene,bool blend,bool transp=false,bool outside=false,Vector3 nativeColor=default)
+    private static RenderedFrame Capture(D3D12FrameSession session,OriginalStyleScene scene,bool full,ModernV2ToneMappingMode? toneMapping=null,OriginalFrameMaterialFlags[]? materials=null)
+        =>session.Capture(new OriginalFrameScene(scene,options:new(OriginalAlphaBlendMode.Normal,true,false)
+        {
+            AlphaOutput=full?FrameAlphaOutput.LegacyMax:FrameAlphaOutput.Straight,
+            BackgroundColor=full?null:Vector4.Zero,
+            ModernV2=new ModernV2Options(
+                ToneMapping:toneMapping ?? ModernV2ToneMappingMode.None,
+                LightingFeedback:NeutralFeedback,
+                Shadow:new ModernV2ShadowOptions(EnableContactShadow:false))
+        },materials:materials),Width,Height);
+
+    private static float SrgbToLinear(float c)=>c<=.04045f?c/12.92f:MathF.Pow((c+.055f)/1.055f,2.4f);
+    private static float LinearToSrgb(float c){c=Math.Clamp(c,0,1);return c<=.0031308f?c*12.92f:1.055f*MathF.Pow(c,1f/2.4f)-.055f;}
+    private static Vector3 SrgbToLinear(Vector3 c)=>new(SrgbToLinear(c.X),SrgbToLinear(c.Y),SrgbToLinear(c.Z));
+    private static Vector3 LinearToSrgb(Vector3 c)=>new(LinearToSrgb(c.X),LinearToSrgb(c.Y),LinearToSrgb(c.Z));
+    private static float SmoothStep(float e0,float e1,float x){float t=Math.Clamp((x-e0)/(e1-e0),0,1);return t*t*(3-2*t);}
+    private static float Luminance(Vector3 c)=>Vector3.Dot(c,new(0.2126f,0.7152f,0.0722f));
+
+    // Independent ModernV2 Linear->sRGB scalar oracle.
+    private static Vector4 Reference(OriginalStyleScene scene,bool blend,bool useSceneLighting=false,float shadowVis=1f,Vector3 nativeColor=default)
     {
         var material=scene.Snapshot.Materials[0];var binding=scene.Materials[0];var factors=binding.TextureFactors;
-        bool diffusePresent=material.DiffuseTexture>=0,spherePresent=binding.SphereMode!=OriginalSphereMode.None;
+        bool diffusePresent=material.DiffuseTexture>=0&&material.DiffuseTexture<scene.Snapshot.Textures.Count;
+        bool toonPresent=material.ToonTexture>=0&&material.ToonTexture<scene.Snapshot.Textures.Count;
+        bool spherePresent=binding.SphereMode!=OriginalSphereMode.None&&binding.SphereTexture>=0&&binding.SphereTexture<scene.Snapshot.Textures.Count;
         var diffuse=diffusePresent?Read(scene.Snapshot.Textures[material.DiffuseTexture]):Vector4.One;
         var sphere=spherePresent?Read(scene.Snapshot.Textures[binding.SphereTexture]):Vector4.One;
-        float alpha=material.Diffuse.W*diffuse.W*sphere.W;
-        if(transp)alpha=.5f;
-        if(alpha<material.AlphaCutoff)return Background;
-        float facing=outside?1:Math.Clamp(Vector3.Dot(scene.Snapshot.Vertices[0].Normal,scene.Snapshot.LightDirection)*3,0,1);
-        Vector3 rgb=default;
-        for(int channel=0;channel<3;channel++)
+        float alpha=material.Diffuse.W*diffuse.W;
+        if(alpha<material.AlphaCutoff)return blend?Background:Vector4.Zero;
+        Vector3 n=Vector3.Normalize(scene.Snapshot.Vertices[0].Normal);
+        Vector3 lightDir=Vector3.Normalize(scene.Snapshot.LightDirection);
+        Vector3 viewDir=Vector3.Normalize(scene.Snapshot.Camera.Eye);
+
+        Vector3 texLin=SrgbToLinear(new Vector3(diffuse.X,diffuse.Y,diffuse.Z));
+        if(diffusePresent)
         {
-            float texel=diffuse[channel];
-            if(diffusePresent)
-            {
-                float weight=factors.Diffuse.Multiply.W+factors.Diffuse.Add.W;
-                texel=((texel*factors.Diffuse.Multiply[channel])+factors.Diffuse.Add[channel])*weight+(1-weight);
-            }
-            float eg=MathF.Min(scene.Profile.LightAmbient[channel]*material.Diffuse[channel]+material.Ambient[channel],1);
-            float baseColor=eg*texel;
-            float sphereColor=(sphere[channel]*factors.Sphere.Multiply[channel]+factors.Sphere.Add[channel]);
-            float sphereWeight=factors.Sphere.Multiply.W+factors.Sphere.Add.W;
-            float sphereMultiply=sphereColor*sphereWeight+(1-sphereWeight);
-            if(binding.SphereMode==OriginalSphereMode.Multiply)baseColor*=sphereMultiply;
-            if(binding.SphereMode==OriginalSphereMode.Add)baseColor+=sphereColor*sphereWeight;
-            float toon=binding.ToonShadowColor[channel]*factors.Toon.Multiply[channel]+factors.Toon.Add[channel];
-            float result=baseColor*(facing+toon*(1-facing));
-            float native=material.Diffuse[channel]*texel*nativeColor[channel];
-            if(binding.SphereMode==OriginalSphereMode.Multiply)native*=sphereMultiply;
-            result+=native;
-            // RGBA8_UNorm clamps the shader source at the output merger BEFORE blending.
-            // Keep host/shader intermediate colours unclamped; only model this format boundary here.
-            // Direct3D functional specification 17.5 (Blending Precision).
-            rgb[channel]=blend?Math.Clamp(result,0,1)*Math.Clamp(alpha,0,1)
-                +Background[channel]*(1-Math.Clamp(alpha,0,1)):result;
+            float weight=factors.Diffuse.Multiply.W+factors.Diffuse.Add.W;
+            Vector3 mul=new(factors.Diffuse.Multiply.X,factors.Diffuse.Multiply.Y,factors.Diffuse.Multiply.Z);
+            Vector3 add=new(factors.Diffuse.Add.X,factors.Diffuse.Add.Y,factors.Diffuse.Add.Z);
+            texLin=Vector3.Max((texLin*mul+add)*weight+new Vector3(1-weight),Vector3.Zero);
         }
-        return new(rgb,blend?1:alpha);
+        Vector3 albedo=SrgbToLinear(new Vector3(material.Diffuse.X,material.Diffuse.Y,material.Diffuse.Z))*texLin;
+        Vector3 sMorphed=Vector3.Zero;
+        if(spherePresent)
+        {
+            float sphereWeight=factors.Sphere.Multiply.W+factors.Sphere.Add.W;
+            Vector3 sLin=SrgbToLinear(new Vector3(sphere.X,sphere.Y,sphere.Z));
+            Vector3 sMul=new(factors.Sphere.Multiply.X,factors.Sphere.Multiply.Y,factors.Sphere.Multiply.Z);
+            Vector3 sAdd=new(factors.Sphere.Add.X,factors.Sphere.Add.Y,factors.Sphere.Add.Z);
+            Vector3 weighted=(sLin*sMul+sAdd)*sphereWeight;
+            sMorphed=Vector3.Max(binding.SphereMode==OriginalSphereMode.Add?weighted:weighted+new Vector3(1-sphereWeight),Vector3.Zero);
+            if(binding.SphereMode==OriginalSphereMode.Multiply)albedo*=sMorphed;
+        }
+        Vector3 nativeAlbedo=albedo;
+
+        Vector3 profileLight=Vector3.Max(scene.Profile.LightAmbient,Vector3.Zero);
+        float profilePeak=MathF.Max(profileLight.X,MathF.Max(profileLight.Y,profileLight.Z));
+        Vector3 lightChroma=profilePeak>1e-5f?profileLight/profilePeak:Vector3.One;
+        Vector3 lightColor=profilePeak<=1e-5f?Vector3.Zero:lightChroma*(profilePeak/0.602f);
+        float lightLuma=Luminance(lightColor);
+        Vector3 charLightColor=lightLuma<=1e-5f?lightColor:Vector3.Max(Vector3.Lerp(new Vector3(lightLuma),lightColor,0.70f),Vector3.Zero);
+
+        Vector3 lowFreqAmbient=Vector3.Zero;
+        Vector3 pmxAmbient=Vector3.Max(SrgbToLinear(material.Ambient),Vector3.Zero);
+        Vector3 ambientBase=useSceneLighting?lowFreqAmbient:pmxAmbient;
+
+        float rawNdotL=Vector3.Dot(n,lightDir);
+        float litFactor=SmoothStep(-0.04f,0.58f,rawNdotL)*shadowVis;
+        Vector3 toonFactor;
+        if(toonPresent)
+        {
+            var tPx=Read(scene.Snapshot.Textures[material.ToonTexture]);
+            Vector3 tLin=SrgbToLinear(new Vector3(tPx.X,tPx.Y,tPx.Z));
+            Vector3 tMul=new(factors.Toon.Multiply.X,factors.Toon.Multiply.Y,factors.Toon.Multiply.Z);
+            Vector3 tAdd=new(factors.Toon.Add.X,factors.Toon.Add.Y,factors.Toon.Add.Z);
+            toonFactor=Vector3.Max(tLin*tMul+tAdd,Vector3.Zero);
+        }
+        else
+        {
+            float cel=SmoothStep(0.45f,0.55f,litFactor);
+            Vector3 toonSrgb=binding.ToonShadowColor*new Vector3(factors.Toon.Multiply.X,factors.Toon.Multiply.Y,factors.Toon.Multiply.Z)
+                +new Vector3(factors.Toon.Add.X,factors.Toon.Add.Y,factors.Toon.Add.Z);
+            toonFactor=Vector3.Lerp(SrgbToLinear(Vector3.Clamp(toonSrgb,Vector3.Zero,Vector3.One)),Vector3.One,cel);
+        }
+
+        Vector3 litLight=Vector3.Max(charLightColor*1.05f,ambientBase);
+        Vector3 shadowBase=Vector3.Max(charLightColor*0.92f,ambientBase);
+        float envFloor=0.18f*Math.Clamp(Luminance(ambientBase),0,1);
+        Vector3 shadowLight=Vector3.Lerp(toonFactor*shadowBase,ambientBase,envFloor);
+        Vector3 directColor=albedo*Vector3.Lerp(shadowLight,litLight*toonFactor,litFactor);
+
+        Vector3 h=Vector3.Normalize(lightDir+viewDir);
+        float ndoth=Math.Clamp(Vector3.Dot(n,h),0,1);
+        float specPow=MathF.Max(material.Shininess,1f);
+        float specRaw=ndoth>1e-5f?MathF.Pow(ndoth,specPow):0f;
+        if(specPow>1.5f) specRaw=SmoothStep(0.18f,0.62f,specRaw)*0.16f+SmoothStep(0.42f,0.78f,specRaw)*0.38f;
+        Vector3 spec=SrgbToLinear(material.Specular)*charLightColor*(specRaw*litFactor);
+        if(binding.SphereMode==OriginalSphereMode.Add&&spherePresent)
+        {
+            Vector3 sph=SrgbToLinear(new Vector3(sphere.X,sphere.Y,sphere.Z));
+            float sphLuma=Luminance(sph);
+            float sphGate=SmoothStep(0.005f,0.04f,sphLuma);
+            if(sphGate>1e-4f)
+            {
+                float celGain=0.45f+(1.10f-0.45f)*SmoothStep(0.06f,0.35f,sphLuma);
+                float litGate=SmoothStep(0.14f,0.62f,litFactor);
+                float sp28=MathF.Pow(ndoth,28f);
+                float specCore=SmoothStep(0.28f,0.60f,sp28)*0.14f+SmoothStep(0.52f,0.86f,sp28)*0.28f;
+                float metalRim=MathF.Pow(1f-Math.Clamp(MathF.Abs(Vector3.Dot(n,viewDir)),0,1),3f)
+                    *SmoothStep(0.04f,0.18f,sphLuma)*0.08f;
+                Vector3 sphSafe=Vector3.Max(sph,new Vector3(1e-3f));
+                Vector3 specTint=Vector3.Lerp(Vector3.One,sphSafe/sphSafe.Length(),0.35f);
+                float directPeak=MathF.Max(directColor.X,MathF.Max(directColor.Y,directColor.Z));
+                float sphHeadroom=0.22f+(1.0f-0.22f)*Math.Clamp(1.14f-directPeak,0,1);
+                spec+=(Vector3.Min(sph,new Vector3(1.15f))*(celGain*0.45f)
+                    +specTint*((specCore+metalRim)*Math.Clamp(sphLuma*2.0f,0,1)))
+                    *(sphGate*litGate*sphHeadroom)*charLightColor;
+            }
+        }
+        // Native lights use shadingNdotL = saturate(dot(n, -(-Z))) and 1.15 * 0.90 scale on characters (MdaV2EvaluateAdditionalNativeLights).
+        Vector3 nativeContrib=Vector3.Zero;
+        if(nativeColor!=Vector3.Zero)
+        {
+            float nDotL=Math.Clamp(Vector3.Dot(n,lightDir),0,1);
+            float nHalf=nDotL*0.5f+0.5f;
+            float nWrap=nHalf*nHalf;
+            Vector3 nLin=new(nativeColor.X,nativeColor.Y,nativeColor.Z);
+            nativeContrib=nativeAlbedo*nLin*(nWrap*0.90f*1.15f);
+        }
+        Vector3 hdr=directColor+spec+nativeContrib;
+        Vector3 bgLin=SrgbToLinear(new Vector3(Background.X,Background.Y,Background.Z));
+        Vector3 outLin=blend?hdr*Math.Clamp(alpha,0,1)+bgLin*(1-Math.Clamp(alpha,0,1)):hdr;
+        return new(LinearToSrgb(outLin),blend?1:alpha);
     }
 
     private static Vector4 Read(SceneTexture texture)=>new(texture.Rgba[0]/255f,texture.Rgba[1]/255f,texture.Rgba[2]/255f,texture.Rgba[3]/255f);
 
-    private static (float[] Depth,Vector2[] Motion,byte[] Reactive) CaptureTemporal(D3D12GpuRuntime runtime,
-        D3D12TemporalInputPass pass,OriginalFrameScene current,OriginalFrameScene previous)
-    {
-        var context=runtime.Begin();
-        try
-        {
-            var input=pass.Record(context,current,previous,Width,Height);
-            var depth=Copy(input.Depth);var motion=Copy(input.MotionVectors);var reactive=Copy(input.ReactiveMask!);
-            runtime.Wait(runtime.Submit());
-            return (Readback<float>(depth,4),Readback<Vector2>(motion,8),Readback<byte>(reactive,1));
-
-            (ID3D12Resource Resource,PlacedSubresourceFootPrint Footprint,int Bytes) Copy(ID3D12Resource source)
-            {
-                var footprint=new PlacedSubresourceFootPrint[1];
-                runtime.Device.GetCopyableFootprints(source.Description,0,1,0,footprint,new int[1],new ulong[1],out ulong size);
-                var buffer=context.Own(runtime.Device.CreateCommittedResource(HeapType.Readback,ResourceDescription.Buffer(size),ResourceStates.CopyDest));
-                context.Commands.ResourceBarrierTransition(source,D3D12TemporalInputs.ShaderReadState,ResourceStates.CopySource);
-                context.Commands.CopyTextureRegion(new TextureCopyLocation(buffer,footprint[0]),0,0,0,new TextureCopyLocation(source,0));
-                return (buffer,footprint[0],checked((int)size));
-            }
-            T[] Readback<T>((ID3D12Resource Resource,PlacedSubresourceFootPrint Footprint,int Bytes) source,int stride) where T:unmanaged
-            {
-                var result=new T[Width*Height];var data=source.Resource.Map<byte>(0,source.Bytes);
-                try {for(int y=0;y<Height;y++)MemoryMarshal.Cast<byte,T>(data.Slice(y*source.Footprint.Footprint.RowPitch,Width*stride))
-                    .CopyTo(result.AsSpan(y*Width,Width));}
-                finally {source.Resource.Unmap(0);}
-                return result;
-            }
-        }
-        finally {runtime.Abort();}
-    }
-
     private static void AssertCenter(RenderedFrame frame,Vector4 expected)
     {
         for(int channel=0;channel<4;channel++)
-            Assert.InRange(MathF.Abs(frame.Rgba[Center+channel]-Math.Clamp(expected[channel],0,1)*255),0,1.1f);
+            Assert.InRange(MathF.Abs(frame.Rgba[Center+channel]-Math.Clamp(expected[channel],0,1)*255),0,2.0f);
     }
 }

@@ -1,5 +1,4 @@
 using System.Reflection;
-using Mmd.Modern.Demo;
 using Mmd.Modern.App;
 using Mmd.Modern.Core;
 using Mmd.Modern.Rendering.D3D12;
@@ -72,19 +71,11 @@ public sealed class ModernRenderingBoundaryTests
     }
 
     [Fact]
-    public void ModernViewportHasNoMmeLoadingApiAndRejectsTheLegacyEffectSwitch()
+    public void ModernEditorHasNoMmeAssemblyReference()
     {
-        Assert.DoesNotContain(typeof(FrameViewportViewModel).Assembly.GetReferencedAssemblies(),a=>a.Name=="Mmd.Modern.Effects");
-        Assert.Null(typeof(FrameViewportViewModel).GetProperty("Effect"));
-        Assert.Null(typeof(FrameViewportViewModel).GetMethod("LoadEffect"));
-        Assert.Null(typeof(FrameViewportViewModel).GetMethod("DisableEffect"));
-        Assert.Null(typeof(FrameViewportOptions).GetProperty("EffectPath"));
-        var error=Assert.Throws<NotSupportedException>(()=>FrameViewportOptions.Parse(["--frame-viewer","--effect","legacy.fx"]));
-        Assert.Contains("MME",error.Message,StringComparison.Ordinal);
-        Assert.Contains("compatibility",error.Message,StringComparison.OrdinalIgnoreCase);
-        var options=FrameViewportOptions.Parse(["--frame-viewer","--antialiasing","smaa","--gi","hardware"]);
-        Assert.Equal(FrameAntialiasing.Smaa1X,options.Antialiasing);
-        Assert.Equal(LightingMode.HardwareRayTracing,options.RayGi!.Mode);
+        Assert.DoesNotContain(typeof(global::Mmd.Modern.App.App).Assembly.GetReferencedAssemblies(), a => a.Name == "Mmd.Modern.Effects");
+        Assert.DoesNotContain(typeof(D3D12FrameSession).Assembly.GetReferencedAssemblies(), a => a.Name == "Mmd.Modern.Effects");
+        Assert.DoesNotContain(typeof(D3D12ViewRenderer).Assembly.GetReferencedAssemblies(), a => a.Name == "Mmd.Modern.Effects");
     }
 
     private static void NoMme(Type type)

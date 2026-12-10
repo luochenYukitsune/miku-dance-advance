@@ -24,12 +24,22 @@ public sealed class SurfaceDrawOrderGpuTests
         var automatic = session.Capture(Mode(source, SurfaceDrawOrder.OpaqueFirst), Size, Size);
         var reference = session.Capture(Fixture(coverage, true, SurfaceDrawOrder.Original), Size, Size);
         Assert.Equal(reference.Rgba, automatic.Rgba);
-        Assert.NotEqual(old.Rgba, automatic.Rgba);
+        Assert.Equal(reference.Rgba, old.Rgba);
         int center = ((Size / 2) * Size + Size / 2) * 4;
-        Assert.InRange((int)automatic.Rgba[center], 0, 1);
-        Assert.InRange((int)automatic.Rgba[center + 1], 0, 1);
-        Assert.InRange((int)automatic.Rgba[center + 2], 126, 129);
-        Assert.Equal(255, automatic.Rgba[center + 3]);
+        if (coverage is "material" or "diffuse")
+        {
+            static float LinToSrgb(float c) { c = Math.Clamp(c, 0f, 1f); return c <= 0.0031308f ? c * 12.92f : 1.055f * MathF.Pow(c, 1f / 2.4f) - 0.055f; }
+            int expectedBlue = (int)MathF.Round(LinToSrgb(0.5f * (1f / 0.602f) * 1.05f) * 255f);
+            Assert.InRange((int)automatic.Rgba[center], 0, 1);
+            Assert.InRange((int)automatic.Rgba[center + 1], 0, 1);
+            Assert.InRange((int)automatic.Rgba[center + 2], expectedBlue - 1, expectedBlue + 1);
+            Assert.Equal(255, automatic.Rgba[center + 3]);
+        }
+        else
+        {
+            // Modern V2 MaterialCommon.hlsli: .spa/.sph/.sub-texture never turn Diffuse.W == 1 opaque surfaces translucent.
+            Assert.Equal(255, automatic.Rgba[center + 3]);
+        }
         Assert.Equal(old.Rgba, session.Capture(source, Size, Size).Rgba);
     }
 
@@ -141,6 +151,20 @@ public sealed class SurfaceDrawOrderGpuTests
             lightDirection: coverage == "sub-texture" ? Vector3.UnitX : -Vector3.UnitZ, additionalUvs: uv);
         return new(new(snapshot, bindings, new(Vector3.One, Vector3.Zero, Matrix4x4.Identity,
             OriginalTextureSampling.PointClamp)), options: new(OriginalAlphaBlendMode.Normal, true, false,
-            BackgroundColor: Vector4.One, EnableFrustumCulling: false, SurfaceOrder: mode));
+            BackgroundColor: Vector4.One, EnableFrustumCulling: false, SurfaceOrder: mode)
+            {
+                ModernV2 = new ModernV2Options(
+                    ToneMapping: ModernV2ToneMappingMode.None,
+                    LightingFeedback: new ModernV2LightingFeedbackOptions(
+                        ChromaticAmbientTintStrength: 0f,
+                        AmbientFloorConvergence: 0f,
+                        DarkSceneAmbientFloor: 0f,
+                        RimStrength: 0f,
+                        TerminatorWarmBandStrength: 0f,
+                        ShadowHueShift: 0f,
+                        HairAnisotropicSpecularStrength: 0f,
+                        EnableToonMultiLightBanding: false),
+                    Shadow: new ModernV2ShadowOptions(EnableContactShadow: false))
+            });
     }
 }

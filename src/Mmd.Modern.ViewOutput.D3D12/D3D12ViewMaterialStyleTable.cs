@@ -44,7 +44,10 @@ internal readonly struct D3D12ViewMaterialStyleTable
                             Role: material.Role,
                             FaceNormalShadeStrength: material.FaceNormalShadeStrength,
                             FaceGeometricShadowStrength: material.FaceGeometricShadowStrength,
-                            EyeGeometricShadowStrength: material.EyeGeometricShadowStrength));
+                            EyeGeometricShadowStrength: material.EyeGeometricShadowStrength)
+                        {
+                            HasExplicitRole = material.ExplicitRole,
+                        });
                 }
             }
             return null;

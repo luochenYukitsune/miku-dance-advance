@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
 using Mmd.Modern.Core;
@@ -13,7 +14,7 @@ namespace Mmd.Modern.Rendering.D3D12.ModernV2;
 /// - Character diffuse textures get full mip chains (eliminating far-field aliasing/shimmering).
 /// - Numerical/data textures (SDF, masks, normals) stay <see cref="Format.R8G8B8A8_UNorm"/>.
 /// </summary>
-internal sealed class ModernV2TextureManager(D3D12GpuRuntime runtime) : IDisposable
+internal sealed class ModernV2TextureManager(D3D12GpuRuntime runtime, ModernV2Bindless? bindless = null) : IDisposable
 {
     private sealed record IdentityEntry(string Key, ID3D12Resource Resource);
 
@@ -43,6 +44,67 @@ internal sealed class ModernV2TextureManager(D3D12GpuRuntime runtime) : IDisposa
 
     internal ID3D12Resource GetLinearDataTexture(SceneTexture texture, bool generateMipmaps = false)
         => GetTextureInternal(texture, isSrgb: false, generateMipmaps: generateMipmaps);
+
+    internal uint ResolveInlineTextureSrv(ModernV2InlineTexture inlineTexture, bool isLinearData, bool generateMipmaps)
+    {
+        var (gpu, format) = GetOrCreateInlineTexture(inlineTexture, isLinearData, generateMipmaps);
+        if (bindless is null)
+            throw new InvalidOperationException("ModernV2TextureManager requires a ModernV2Bindless instance to allocate inline texture SRVs.");
+        return bindless.AllocateTex2DSrv(gpu, format);
+    }
+
+    internal (ID3D12Resource Resource, Format Format) GetOrCreateInlineTexture(
+        ModernV2InlineTexture inlineTexture,
+        bool isLinearData,
+        bool generateMipmaps)
+    {
+        ObjectDisposedException.ThrowIf(disposed, this);
+        ArgumentNullException.ThrowIfNull(inlineTexture);
+        if (!runtime.IsRecording)
+            throw new InvalidOperationException("Modern V2 texture uploads require an open GPU frame.");
+        if (string.IsNullOrWhiteSpace(inlineTexture.AssetKey))
+            throw new ArgumentException("Inline texture AssetKey must not be empty.", nameof(inlineTexture));
+        if (inlineTexture.Width <= 0 || inlineTexture.Height <= 0)
+            throw new ArgumentOutOfRangeException(nameof(inlineTexture), "Inline texture dimensions must be positive.");
+
+        (Format format, int bpp, bool isRgba8, bool isSrgb) = inlineTexture.Format switch
+        {
+            ModernV2InlineTextureFormat.Rgba8UnormSrgb => (Format.R8G8B8A8_UNorm_SRgb, 4, true, true),
+            ModernV2InlineTextureFormat.Rgba8Unorm => isLinearData
+                ? (Format.R8G8B8A8_UNorm, 4, true, false)
+                : (Format.R8G8B8A8_UNorm_SRgb, 4, true, true),
+            ModernV2InlineTextureFormat.Rgba16Float => (Format.R16G16B16A16_Float, 8, false, false),
+            ModernV2InlineTextureFormat.Rgba32Float => (Format.R32G32B32A32_Float, 16, false, false),
+            ModernV2InlineTextureFormat.R8Unorm => (Format.R8_UNorm, 1, false, false),
+            _ => throw new ArgumentOutOfRangeException(nameof(inlineTexture), $"Unsupported inline texture format: {inlineTexture.Format}"),
+        };
+
+        int expectedBytes = checked(inlineTexture.Width * inlineTexture.Height * bpp);
+        ReadOnlySpan<byte> pixelSpan = inlineTexture.Pixels.Span;
+        if (pixelSpan.Length != expectedBytes)
+            throw new ArgumentException(
+                $"Inline texture '{inlineTexture.AssetKey}' pixel buffer size {pixelSpan.Length} does not match expected {expectedBytes} bytes ({inlineTexture.Width}x{inlineTexture.Height}x{bpp}).",
+                nameof(inlineTexture));
+
+        bool useMips = isRgba8 && generateMipmaps && (inlineTexture.Width > 1 || inlineTexture.Height > 1);
+        string pixelHashHex = Convert.ToHexStringLower(SHA256.HashData(pixelSpan));
+        string key = $"v2-inline:{inlineTexture.AssetKey}:{format}:{(useMips ? "mip" : "m1")}:{inlineTexture.Width}x{inlineTexture.Height}:{pixelHashHex}";
+        if (!resources.TryGetValue(key, out var gpu))
+        {
+            gpu = isRgba8
+                ? UploadRgba8Texture(inlineTexture.Width, inlineTexture.Height, format, pixelSpan, useMips, srgbDownsample: isSrgb)
+                : UploadRawTexture2D(inlineTexture.Width, inlineTexture.Height, bpp, format, pixelSpan);
+            resources.Add(key, gpu);
+            runtime.TextureUploads++;
+            runtime.OnAbort(() =>
+            {
+                if (resources.Remove(key, out var aborted))
+                    aborted.Dispose();
+            });
+        }
+
+        return (gpu, format);
+    }
 
     private ID3D12Resource GetTextureInternal(SceneTexture texture, bool isSrgb, bool generateMipmaps)
     {
@@ -112,6 +174,30 @@ internal sealed class ModernV2TextureManager(D3D12GpuRuntime runtime) : IDisposa
         int width, int height, Format format, ReadOnlySpan<byte> pixels, bool useMips, bool srgbDownsample)
     {
         ushort mipCount = useMips ? checked((ushort)D3D12TextureMipmaps.MipLevelCount(width, height)) : (ushort)1;
+        byte[]? paddedScratch = null;
+        ReadOnlySpan<byte> mip0Pixels = pixels;
+        if (mipCount > 1 && srgbDownsample && width > 0 && height > 0)
+        {
+            bool hasTransparent = false;
+            bool hasOpaque = false;
+            for (int i = 3; i < pixels.Length; i += 4)
+            {
+                if (pixels[i] == 0)
+                    hasTransparent = true;
+                else
+                    hasOpaque = true;
+                if (hasTransparent && hasOpaque)
+                    break;
+            }
+            if (hasTransparent && hasOpaque)
+            {
+                paddedScratch = ArrayPool<byte>.Shared.Rent(pixels.Length);
+                pixels.CopyTo(paddedScratch);
+                D3D12TextureMipmaps.PadTransparentRgb(width, height, paddedScratch.AsSpan(0, pixels.Length));
+                mip0Pixels = paddedScratch.AsSpan(0, pixels.Length);
+            }
+        }
+
         var desc = ResourceDescription.Texture2D(format, (uint)width, (uint)height, mipLevels: mipCount);
         var gpu = runtime.Device.CreateCommittedResource(HeapType.Default, desc, ResourceStates.CopyDest);
         try
@@ -126,7 +212,7 @@ internal sealed class ModernV2TextureManager(D3D12GpuRuntime runtime) : IDisposa
             var mapped = upload.Map<byte>(0, checked((int)totalSize));
             try
             {
-                CopyMipRows(width, height, pixels, mapped, layouts[0]);
+                CopyMipRows(width, height, mip0Pixels, mapped, layouts[0]);
                 if (mipCount > 1)
                 {
                     int prevW = width, prevH = height;
@@ -139,7 +225,7 @@ internal sealed class ModernV2TextureManager(D3D12GpuRuntime runtime) : IDisposa
                         int byteCount = checked(mipW * mipH * 4);
                         byte[] dstBuf = nextPixels is not null && nextPixels.Length >= byteCount ? nextPixels : new byte[byteCount];
                         var dstSpan = dstBuf.AsSpan(0, byteCount);
-                        ReadOnlySpan<byte> srcSpan = prevPixels is null ? pixels : prevPixels.AsSpan(0, checked(prevW * prevH * 4));
+                        ReadOnlySpan<byte> srcSpan = prevPixels is null ? mip0Pixels : prevPixels.AsSpan(0, checked(prevW * prevH * 4));
                         D3D12TextureMipmaps.DownsampleBox2x2(prevW, prevH, srcSpan, mipW, mipH, dstSpan, srgb: srgbDownsample);
                         CopyMipRows(mipW, mipH, dstSpan, mapped, layouts[mip]);
                         nextPixels = prevPixels;
@@ -157,6 +243,51 @@ internal sealed class ModernV2TextureManager(D3D12GpuRuntime runtime) : IDisposa
             for (int mip = 0; mip < mipCount; mip++)
                 runtime.Commands.CopyTextureRegion(new TextureCopyLocation(gpu, mip), 0, 0, 0, new TextureCopyLocation(upload, layouts[mip]));
 
+            runtime.Commands.ResourceBarrierTransition(
+                gpu, ResourceStates.CopyDest, ResourceStates.PixelShaderResource | ResourceStates.NonPixelShaderResource);
+            return gpu;
+        }
+        catch
+        {
+            gpu.Dispose();
+            throw;
+        }
+        finally
+        {
+            if (paddedScratch is not null)
+                ArrayPool<byte>.Shared.Return(paddedScratch);
+        }
+    }
+
+    private ID3D12Resource UploadRawTexture2D(
+        int width, int height, int bytesPerPixel, Format format, ReadOnlySpan<byte> pixels)
+    {
+        var desc = ResourceDescription.Texture2D(format, (uint)width, (uint)height, mipLevels: 1);
+        var gpu = runtime.Device.CreateCommittedResource(HeapType.Default, desc, ResourceStates.CopyDest);
+        try
+        {
+            var layouts = new PlacedSubresourceFootPrint[1];
+            var rows = new int[1];
+            var sizes = new ulong[1];
+            runtime.Device.GetCopyableFootprints(desc, 0, 1, 0, layouts, rows, sizes, out ulong totalSize);
+
+            var upload = runtime.Own(runtime.Device.CreateCommittedResource(
+                HeapType.Upload, ResourceDescription.Buffer(totalSize), ResourceStates.GenericRead));
+            var mapped = upload.Map<byte>(0, checked((int)totalSize));
+            try
+            {
+                int rowBytes = checked(width * bytesPerPixel);
+                int baseOffset = checked((int)layouts[0].Offset);
+                int pitch = layouts[0].Footprint.RowPitch;
+                for (int y = 0; y < height; y++)
+                    pixels.Slice(y * rowBytes, rowBytes).CopyTo(mapped.Slice(baseOffset + y * pitch, rowBytes));
+            }
+            finally
+            {
+                upload.Unmap(0);
+            }
+
+            runtime.Commands.CopyTextureRegion(new TextureCopyLocation(gpu, 0), 0, 0, 0, new TextureCopyLocation(upload, layouts[0]));
             runtime.Commands.ResourceBarrierTransition(
                 gpu, ResourceStates.CopyDest, ResourceStates.PixelShaderResource | ResourceStates.NonPixelShaderResource);
             return gpu;

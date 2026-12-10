@@ -2,8 +2,7 @@ using System.Collections.ObjectModel;
 using System.Numerics;
 using Mmd.Modern.Application;
 using Mmd.Modern.Formats;
-using Mmd.Modern.Rendering.D3D9.Compatibility;
-using Mmd.Modern.ViewOutput.D3D9.Compatibility;
+using Mmd.Modern.ViewOutput;
 
 namespace Mmd.Modern.App;
 
@@ -276,7 +275,7 @@ public static class EditorProjectInterchange
         // tracks remain portable project data and do not claim playback/decoder support.
         EditorSceneAudioInputs.Validate(media);
         var accessoryAssets = classicEngine is null ? null
-            : PrepareClassicAccessories(plan, importOptions, accessoryReadOptions, token);
+            : PrepareClassicAccessories(plan, classicEngine.CompatFactory, importOptions, accessoryReadOptions, token);
         if (hasIndoorEnvironment)
             diagnostics.Add(EditorLocalization.Text("Mda.Text.Context.Room.BasicLightHelp"));
         token.ThrowIfCancellationRequested();
@@ -332,7 +331,8 @@ public static class EditorProjectInterchange
         return EmmImportPlan.RebindLiveObjects(retained, current);
     }
 
-    private static D3D9ClassicAccessoryAssetsState PrepareClassicAccessories(PmmProjectImportPlan plan,
+    private static IClassicCompatAccessoryAssets PrepareClassicAccessories(PmmProjectImportPlan plan,
+        IClassicCompatRuntimeFactory compatFactory,
         PmmImportOptions? importOptions, XTextReadOptions? readOptions, CancellationToken token)
     {
         var resolver = new PmmAssetPathResolver(plan.ProjectPath, importOptions);
@@ -356,7 +356,7 @@ public static class EditorProjectInterchange
                 readOptions: readOptions, diagnostics: resolution.Diagnostics, cancellationToken: token);
             accessories.Add(new(Guid.NewGuid(), asset));
         }
-        return D3D9ClassicAccessoryAssets.Capture(accessories,
+        return compatFactory.CaptureAccessoryAssets(accessories,
             (bytes, authoredToken) => EditorTextureLoader.Decode(bytes, authoredToken, token), cancellationToken: token);
     }
 

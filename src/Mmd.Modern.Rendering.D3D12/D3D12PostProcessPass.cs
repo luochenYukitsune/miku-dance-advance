@@ -260,7 +260,7 @@ internal sealed class D3D12PostProcessPass(D3D12GpuRuntime runtime, D3D12GpuCach
                 if (hasSceneDepth)
                 {
                     Format depthSrvFormat = depthTarget!.Depth
-                        ? D3D12ScreenSpaceAoPass.DepthSrvFormat(depthTarget.Format)
+                        ? D3D12DepthFormatUtility.DepthSrvFormat(depthTarget.Format)
                         : depthTarget.Format;
                     device.CreateShaderResourceView(depthTarget.Resource, new ShaderResourceViewDescription
                     {

@@ -43,7 +43,12 @@ MdaV2SurfaceOutput MdaV2EvaluateSurface(MdaV2SurfaceInput sIn, DrawConstantsData
     float saturation = hasPluginCb ? max(p1.x, 0.0) : 1.02;
     float contrast = hasPluginCb ? p1.y : 0.0;
     float brightness = hasPluginCb ? max(p1.z, 0.05) : 1.28;
-    float transitionWidth = hasPluginCb ? max(p1.w, 0.005) : 0.06;
+    float transitionWidth = hasPluginCb ? max(p1.w, 1e-4) : 0.06;
+    float packedRim = max(p3.w, 0.0);
+    float rimStrengthBits = floor((packedRim + 0.5) / 4096.0);
+    float rimEdgeBits = packedRim - rimStrengthBits * 4096.0;
+    float rimEdge = hasPluginCb ? saturate(rimEdgeBits / 4095.0) : 0.48;
+    float rimStrength = hasPluginCb ? saturate(rimStrengthBits / 4095.0) : 0.38;
     float3 shadowTint = (hasPluginCb && dot(p2.rgb, p2.rgb) > 1e-4) ? p2.rgb : float3(1.0, 0.91, 0.87);
     float threshold = (hasPluginCb && p2.w > 0.0) ? p2.w : 0.5;
     float3 warmColor = (hasPluginCb && dot(p3.rgb, p3.rgb) > 1e-4) ? p3.rgb : float3(1.0, 0.75, 0.51);
@@ -53,7 +58,7 @@ MdaV2SurfaceOutput MdaV2EvaluateSurface(MdaV2SurfaceInput sIn, DrawConstantsData
     float hairHlWidth = hasTreatmentCb ? clamp(p4.w, 0.05, 0.50) : 0.12;
 
     float3 geoN = EndfieldV2SafeNormalize(sIn.WorldNormal, float3(0.0, 1.0, 0.0));
-    if (!sIn.IsFrontFace && drawData.ReactiveAndPolicy.w > 0.5)
+    if (!sIn.IsFrontFace && drawData.ReactiveAndPolicy.w > 0.5 && dot(geoN, sIn.ViewDir) < 0.0)
         geoN = -geoN;
 
     float4 albedoSample = MdaV2SampleLinearAlbedo(drawData, sIn.Uv, sIn.VertexColor);
@@ -61,12 +66,21 @@ MdaV2SurfaceOutput MdaV2EvaluateSurface(MdaV2SurfaceInput sIn, DrawConstantsData
     float3 albedo = albedoSample.rgb;
     if ((matFlags & MDA_MAT_SPHERE_MULTIPLY) != 0u)
         albedo = MdaV2ApplySphereMap(drawData, albedo, geoN, sphereAlpha);
+    float3 nativeAlbedo = albedo;
     float subTexAlpha = 1.0;
     if ((matFlags & (MDA_MAT_SUB_TEXTURE_MULTIPLY | MDA_MAT_SUB_TEXTURE_ADD)) != 0u)
+    {
         albedo = MdaV2ApplySubTexture(drawData, albedo, sIn.AdditionalUv, subTexAlpha);
-    float alpha = EndfieldV2ClipAndResolveAlpha(drawData, albedoSample.a * sphereAlpha * subTexAlpha, matFlags);
+        if ((matFlags & MDA_MAT_SUB_TEXTURE_MULTIPLY) != 0u)
+            nativeAlbedo = albedo;
+    }
+    float alpha = saturate(albedoSample.a * sphereAlpha * subTexAlpha);
     if (!isStage && !isFace && !isEye)
+    {
         albedo = EndfieldV2ApplyTreatmentAlbedo(albedo, valueContrast);
+        if ((matFlags & MDA_MAT_SUB_TEXTURE_ADD) == 0u)
+            nativeAlbedo = albedo;
+    }
 
     float3 lightColor = max(g_PrimaryLightColorAndFloor.rgb, 0.0) * max(g_PrimaryLightDirAndStrength.w, 0.0);
     if (!isStage)
@@ -79,12 +93,24 @@ MdaV2SurfaceOutput MdaV2EvaluateSurface(MdaV2SurfaceInput sIn, DrawConstantsData
     float hairOnFaceVis = 1.0;
     float shadowVis = EndfieldV2EvalPrimaryShadow(
         sIn, drawData, geoN, shadingN, lightDir, isFace, isEye, isStage, worldDx, worldDy, hairOnFaceVis);
+    MdaV2ClipGeometricCoverage(drawData, alpha, sIn.WorldNormal);
+    alpha = MdaV2ApplySubTextureToonAlpha(drawData, alpha, matFlags, dot(geoN, lightDir), shadowVis);
 
     float rawNdotL = dot(shadingN, lightDir);
     float litFactor;
     if (isFace)
     {
-        litFactor = animeFaceCelLit * shadowVis;
+        float celLit = animeFaceCelLit * shadowVis;
+        if (drawData.StylizedLightParams.z > 0.5 && drawData.StylizedFaceLightDir.w > 0.5)
+        {
+            float3 flDir = EndfieldV2SafeNormalize(drawData.StylizedFaceLightDir.xyz, -g_CameraForwardAndNear.xyz);
+            float headDirLit = saturate(dot(flDir, lightDir));
+            litFactor = lerp(celLit, max(celLit, headDirLit * shadowVis), saturate(drawData.StylizedLightParams.y) * 0.55);
+        }
+        else
+        {
+            litFactor = celLit;
+        }
     }
     else if (isEye)
     {
@@ -103,10 +129,12 @@ MdaV2SurfaceOutput MdaV2EvaluateSurface(MdaV2SurfaceInput sIn, DrawConstantsData
         litFactor = pow(saturate(baseLit), shadeGamma);
     }
 
-    float3 lowFreqAmbient = MdaV2ComputeLowFrequencyAmbient(shadingN, sIn.ScreenUv, !isStage);
-    float3 ambientBase = MdaV2ResolveAmbientBase(drawData, lowFreqAmbient, isStage);
+    MdaV2GiContext gi = MdaV2BeginRayGiAmbient(drawData, shadingN, sIn.ScreenUv, !isStage, isStage, matFlags);
+    float3 lowFreqAmbient = gi.LowFreqAmbient;
+    float3 ambientBase = gi.AmbientBase;
 
     float3 directColor;
+    float3 nativePaletteBudget = float3(-1.0, -1.0, -1.0);
     if (isStage)
     {
         bool isPhysicalStage = (matFlags & MDA_MAT_PHYSICAL_STAGE) != 0u;
@@ -116,7 +144,8 @@ MdaV2SurfaceOutput MdaV2EvaluateSurface(MdaV2SurfaceInput sIn, DrawConstantsData
             ? (MdaV2SampleToonRamp(drawData, stageNdotL) * smoothstep(0.0, 0.15, stageNdotL))
             : float3(stageNdotL, stageNdotL, stageNdotL);
         float hemi = saturate(shadingN.y * 0.5 + 0.5);
-        directColor = albedo * (lightColor * 1.55 * directRamp * shadowVis + ambientBase * lerp(0.65, 1.0, hemi));
+        float3 giDirect = MdaV2ComputeStageRayGiBounce(gi, albedo, directRamp);
+        directColor = albedo * (lightColor * 1.55 * directRamp * shadowVis + ambientBase * lerp(0.65, 1.0, hemi)) + giDirect;
     }
     else
     {
@@ -136,7 +165,10 @@ MdaV2SurfaceOutput MdaV2EvaluateSurface(MdaV2SurfaceInput sIn, DrawConstantsData
         float3 styledShadow = max(chromaBoost * faceAwareShadowTint * effectiveShadowVal * envShadowChroma, float3(0.08, 0.08, 0.08));
         float3 celShadow = lerp(toonShadow * envShadowChroma, styledShadow, saturate(shadowStrength));
 
+        float3 litLight = max(lightColor * 1.05, ambientBase);
+        float3 giToonRef = shadowStrength > 1e-4 ? min(toonShadow, celShadow) : toonShadow;
         directColor = albedo * EndfieldV2ComposeTwoZoneCel(lightColor, celShadow, ambientBase, litFactor);
+        directColor = MdaV2ApplyCharacterRayGiAndAo(drawData, gi, albedo, directColor, litLight, giToonRef);
 
         // Warm peach-rose Hair-on-Face shadow tint on Face (attenuated in deep stage/cheek shadow so bangs never double-darken)
         float effectiveHairVis = lerp(1.0, hairOnFaceVis, smoothstep(0.18, 0.50, litFactor));
@@ -164,31 +196,41 @@ MdaV2SurfaceOutput MdaV2EvaluateSurface(MdaV2SurfaceInput sIn, DrawConstantsData
         float effectiveHueShift = (isEye || isFace) ? 0.0 : (g_LightingFeedback.z * 0.35);
         directColor = MdaV2ApplyTerminatorAndShadowHue(
             directColor, albedo, litFactor, 0.0, effectiveHueShift, isSkinOrFace);
+        nativePaletteBudget = MdaV2ComputeNativePaletteBudget(
+            drawData, matFlags, albedo, litLight, directColor, giToonRef);
 
-        // Endfield signature grazing edge thickness weight (non-face characters)
+        // Endfield signature grazing edge thickness weight + rim highlight (non-face characters)
         if (!isFace && !isEye)
         {
             float ndotv = saturate(abs(dot(shadingN, sIn.ViewDir)));
-            float facing = 1.0 - pow(max(ndotv, 1e-4), 0.4);
-            float thickWeight = facing * 0.32;
-            float peakLin = max(directColor.r, max(directColor.g, directColor.b));
-            float peakSrgb = LinearToSrgbExact(saturate(peakLin.xxx)).x;
-            float weightFactor = lerp(1.0, max(peakSrgb, 0.42), thickWeight);
-            directColor *= weightFactor;
+            if (shadowStrength > 0.0)
+            {
+                float facing = 1.0 - pow(max(ndotv, 1e-4), 0.4);
+                float thickWeight = facing * 0.62;
+                float peakLin = max(directColor.r, max(directColor.g, directColor.b));
+                float peakSrgb = LinearToSrgbExact(saturate(peakLin.xxx)).x;
+                float weightFactor = lerp(1.0, max(peakSrgb * 0.45, 0.22), thickWeight);
+                directColor *= weightFactor;
+            }
+
+            if (rimStrength > 1e-4)
+            {
+                float rimBand = smoothstep(saturate(1.0 - rimEdge), 1.0, 1.0 - ndotv);
+                float rimGate = smoothstep(0.0, 0.25, shadowVis + 0.15);
+                directColor += albedo * lightColor * (rimBand * saturate(rimStrength) * 0.35 * rimGate);
+            }
         }
 
-        // Endfield hair sheen (skip high-frequency UV.x moire striping on general PMX hair UVs; use smooth crown micro-variation instead)
-        if (isHair && dot(drawData.FaceCenterWorld.xyz, drawData.FaceCenterWorld.xyz) > 1e-6)
+        // Endfield Hair-only UV-X micro-striation sheen (calibrated to V1 Default.hlsl frequency with fwidth AA)
+        if (isHair && shadowStrength > 0.0)
         {
-            float3 radial = sIn.WorldPosition - drawData.FaceCenterWorld.xyz;
-            float r2 = dot(radial, radial);
-            if (r2 > 0.0025 && r2 < 1600.0)
-            {
-                float3 rOut = radial * rsqrt(r2);
-                float az = atan2(rOut.z, rOut.x);
-                float gentleStrands = 0.5 + 0.5 * cos(az * 24.0);
-                directColor *= lerp(0.97, 1.0, gentleStrands);
-            }
+            float waveX = (sIn.Uv.x * 200.0 + 1e-6) * 0.999999;
+            float hairWave = 0.5 + 0.5 * sin(20.0 * waveX - 1.57079633);
+            float duvX = abs(uvDx.x) + abs(uvDy.x);
+            float cyclesPerPixel = duvX * (200.0 * 0.999999 * 20.0 / 6.283185307);
+            float aa = 1.0 - smoothstep(0.25, 0.75, cyclesPerPixel);
+            float filteredWave = lerp(0.5, hairWave, aa);
+            directColor *= lerp(1.0, 0.70, filteredWave);
         }
     }
 
@@ -219,11 +261,12 @@ MdaV2SurfaceOutput MdaV2EvaluateSurface(MdaV2SurfaceInput sIn, DrawConstantsData
         specContrib += MdaV2EvaluateStylizedSphereAddSpecular(drawData, shadingN, sIn.ViewDir, halfVec, lightColor, litFactor, directPeak);
     }
 
-    float3 multiLight = MdaV2EvaluateAdditionalNativeLights(drawData, sIn.WorldPosition, shadingN, albedo, isFace || isEye, isStage);
+    float3 multiLight = MdaV2EvaluateAdditionalNativeLights(
+        drawData, sIn.WorldPosition, shadingN, nativeAlbedo, isFace || isEye, isStage, nativePaletteBudget);
     float3 litSum = isStage
         ? (directColor + specContrib + multiLight)
         : EndfieldV2ApplyLinearGrade(directColor + specContrib + multiLight, saturation, contrast, brightness, isFace);
-    if (!sIn.IsFrontFace && !isStage)
+    if (!sIn.IsFrontFace && !isStage && shadowStrength > 0.0)
         litSum *= 0.72;
     float3 finalHdr = SanitizeHdr(litSum + max(drawData.EmissionAndCutoff.rgb, 0.0));
 

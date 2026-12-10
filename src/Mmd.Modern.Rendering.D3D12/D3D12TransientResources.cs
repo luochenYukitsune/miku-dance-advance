@@ -49,6 +49,19 @@ internal sealed class D3D12TransientResources(D3D12GpuRuntime runtime) : IDispos
         }
     }
 
+    internal IReadOnlyList<(nint Identity, ulong Width, int Height, Format Format, ResourceStates EndState)> RecordedTextureStates()
+    {
+        lock (gate)
+        {
+            var result = new List<(nint, ulong, int, Format, ResourceStates)>();
+            if (recordedFrame != runtime.FrameId) return result;
+            foreach (var entry in recorded)
+                if (entry.Key is ResourceKey { Dimension: ResourceDimension.Texture2D } key && entry.Value is ID3D12Resource texture)
+                    result.Add((texture.NativePointer, key.Width, key.Height, key.Format, entry.End?.Invoke() ?? entry.State));
+            return result;
+        }
+    }
+
     /// <summary>Returns a resource in <paramref name="state"/> at this point of the open recording. Its previous
     /// contents are undefined; callers clear or completely overwrite it before reading.</summary>
     internal ID3D12Resource Resource(D3D12RecordingContext context, HeapType heap, ResourceDescription description, ResourceStates state)
@@ -58,12 +71,17 @@ internal sealed class D3D12TransientResources(D3D12GpuRuntime runtime) : IDispos
             description.SampleDescription.Quality, description.Layout, description.Flags);
         lock (gate)
         {
-            var entry = Acquire(key, () => runtime.Device.CreateCommittedResource(heap, description, state), state, isResource: true, shareAcrossSlots: heap == HeapType.Readback, out bool reused);
-            var resource = (ID3D12Resource)entry.Value;
-            // Upload and readback resources keep their creation state; default-heap buffers decay to COMMON after use.
             bool fixedState = heap != HeapType.Default;
-            if (reused && !fixedState && entry.State != state) context.Commands.ResourceBarrierTransition(resource, entry.State, state);
-            entry.End = !fixedState && description.Dimension == ResourceDimension.Buffer ? static () => ResourceStates.Common : () => state;
+            bool defaultBuffer = !fixedState && description.Dimension == ResourceDimension.Buffer;
+            var initialState = defaultBuffer ? ResourceStates.Common : state;
+            var entry = Acquire(key, () => runtime.Device.CreateCommittedResource(heap, description, initialState), initialState,
+                isResource: true, shareAcrossSlots: heap == HeapType.Readback, out bool reused);
+            var resource = (ID3D12Resource)entry.Value;
+            // Make the requested state explicit before handing out a buffer, including on first use.
+            if (!fixedState && (reused || defaultBuffer) && entry.State != state)
+                context.Commands.ResourceBarrierTransition(resource, entry.State, state);
+            // Default-heap buffers decay to COMMON after submission; fixed heaps keep their creation state.
+            entry.End = defaultBuffer ? static () => ResourceStates.Common : () => state;
             return resource;
         }
     }

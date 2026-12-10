@@ -34,10 +34,16 @@ public sealed class ToonRoleReceiverTests(ITestOutputHelper output)
         int red = character[0] - characterOff[0], green = character[1] - characterOff[1], blue = character[2] - characterOff[2];
         Assert.True(red > 3, "A neutral character response must still contain actual traced fill.");
         Assert.InRange(Math.Abs(red - green), 0, 1); Assert.InRange(Math.Abs(red - blue), 0, 1);
-        // Eg=.5 and toon=.4. The only permitted fill levels are 0, 1/16, 2/16, 3/16, 4/16.
+        // Modern V2 evaluates the 5 discrete palette-band steps (0, 1/16, 2/16, 3/16, 4/16) in linear space
+        // before IEC sRGB encoding. Compute headroom from the rendered baseline against litLight (0.8/0.602 * 1.05).
+        static float SrgbToLinear(float s) => s <= 0.04045f ? s / 12.92f : MathF.Pow((s + 0.055f) / 1.055f, 2.4f);
+        static float LinearToSrgb(float l) => l <= 0.0031308f ? l * 12.92f : 1.055f * MathF.Pow(MathF.Max(l, 0f), 1f / 2.4f) - 0.055f;
+        float baseLin = SrgbToLinear(characterOff[0] / 255f);
+        float litLin = SrgbToLinear(0.5f) * (0.8f / 0.602f) * 1.05f;
         Assert.Contains(Enumerable.Range(0, 5), level =>
-            Math.Abs(character[0] - 255 * .5f * (.4f + .6f * level / 16)) <= 1);
-        Assert.InRange(red, 1, 20);
+            Math.Abs(character[0] - LinearToSrgb(baseLin + (litLin - baseLin) * (level / 16f)) * 255f) <= 1.1f);
+        float charLin = SrgbToLinear(character[0] / 255f);
+        Assert.InRange(charLin - baseLin, 1e-4f, (litLin - baseLin) * .25f + .005f);
         Assert.True(environment[1] - environmentOff[1] > environment[0] - environmentOff[0] + 10,
             "The environment receiver must retain the shared green bounce as colored light.");
         var continuous = session.Capture(WithReceiverResponse(frame, RayGiToonResponse.Continuous), Size, Size, rayGiOptions: gi);
@@ -135,7 +141,12 @@ public sealed class ToonRoleReceiverTests(ITestOutputHelper output)
             camera: new(new(0,0,-6), Vector3.Zero, Vector3.UnitY, 4.5f, .1f, 30), lightDirection: Vector3.UnitX);
         var surface = new OriginalStyleScene(mesh, [new(new(.4f)), new(new(.4f)), new(Vector3.One, DoubleSided: true)],
             new(new(.8f), Vector3.One, Matrix4x4.Identity, OriginalTextureSampling.PointClamp));
-        return new(surface, options: new(OriginalAlphaBlendMode.Normal, true, false), materials:
+        return new(surface, options: new(OriginalAlphaBlendMode.Normal, true, false) {
+            ModernV2 = new(ToneMapping: ModernV2ToneMappingMode.None,
+                LightingFeedback: new(ChromaticAmbientTintStrength: 0f, AmbientFloorConvergence: 0f, DarkSceneAmbientFloor: 0f,
+                    RimStrength: 0f, TerminatorWarmBandStrength: 0f, ShadowHueShift: 0f, HairAnisotropicSpecularStrength: 0f,
+                    EnableToonMultiLightBanding: false),
+                Shadow: new(EnableContactShadow: false)) }, materials:
             [new(false,false,false) { GiToonResponseOverride = RayGiToonResponse.PreservePaletteBands },
              new(false,false,false) { GiToonResponseOverride = RayGiToonResponse.Continuous }, new(false,false,false)]);
     }

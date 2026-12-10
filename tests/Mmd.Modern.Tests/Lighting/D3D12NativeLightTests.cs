@@ -34,15 +34,16 @@ public sealed class D3D12NativeLightTests
     {
         using var session = new D3D12FrameSession();
         var light = Light(kind);
-        var shadow = session.Capture(WithLight(Fixture(), [light]), 129, 97);
+        var opaque = Fixture(nativeShadowsOnly: true);
+        var shadow = session.Capture(WithLight(opaque, [light]), 129, 97);
         var stats = session.NativeLightStatistics!;
         Assert.Equal(expectedFaces, stats.ShadowFaces);
         Assert.Equal(expectedFaces, stats.ShadowCasterDraws);
-        Assert.Equal(kind == SceneLightKind.Point ? 1 : expectedFaces, stats.ShadowDrawCalls);
+        Assert.Equal(expectedFaces, stats.ShadowDrawCalls);
         Assert.Equal(expectedFaces, stats.ShadowDrawCalls + stats.ShadowCulledDraws);
         Assert.False(stats.NativeLightsContributeToGi);
-        var transparentCaster = session.Capture(WithLight(Fixture(transparentCaster: true), [light]), 129, 97);
-        var noShadow = session.Capture(WithLight(Fixture(), [light with { CastShadows = false }]), 129, 97);
+        var transparentCaster = session.Capture(WithLight(Fixture(transparentCaster: true, nativeShadowsOnly: true), [light]), 129, 97);
+        var noShadow = session.Capture(WithLight(opaque, [light with { CastShadows = false }]), 129, 97);
         int center = (48 * 129 + 64) * 4;
         Assert.True(noShadow.Rgba[center] > shadow.Rgba[center] + 40, $"{kind}: lit={noShadow.Rgba[center]}, shadow={shadow.Rgba[center]}");
         Assert.Equal(noShadow.Rgba, transparentCaster.Rgba);
@@ -66,12 +67,20 @@ public sealed class D3D12NativeLightTests
         var lit = session.Capture(WithLight(fixture, [caster with { CastShadows = false }, .. fills]), 129, 97);
         Assert.True(lit.Rgba[center] < 255, $"lit={lit.Rgba[center]}");
         Assert.True(lit.Rgba[center] >= shadow.Rgba[center] + 10, $"lit={lit.Rgba[center]}, shadow={shadow.Rgba[center]}");
-        // Below the shoulder the accepted additive result is unchanged: a dim light adds exactly.
+        // Below the shoulder, linear-space native light addition is strictly linear (sRGB gamma compresses bright steps).
+        var noToneMap = new OriginalFrameScene(fixture.Surface, options: fixture.Options! with
+        {
+            ModernV2 = new ModernV2Options(ToneMapping: ModernV2ToneMappingMode.None, Shadow: new(EnableContactShadow: false))
+        }, materials: fixture.Materials);
         var dim = Light(SceneLightKind.Spot) with { Color = Vector3.One, Intensity = .125f, CastShadows = false, AimDistance = 2 };
-        var single = session.Capture(WithLight(fixture, [dim]), 129, 97);
-        var doubled = session.Capture(WithLight(fixture, [dim, dim with { Id = Guid.NewGuid() }]), 129, 97);
-        var original = session.Capture(fixture, 129, 97);
-        Assert.InRange(doubled.Rgba[center] - original.Rgba[center] - 2 * (single.Rgba[center] - original.Rgba[center]), -1, 1);
+        var single = session.Capture(WithLight(noToneMap, [dim]), 129, 97);
+        var doubled = session.Capture(WithLight(noToneMap, [dim, dim with { Id = Guid.NewGuid() }]), 129, 97);
+        var original = session.Capture(noToneMap, 129, 97);
+        static double SrgbToLin(byte b) { double c = b / 255.0; return c <= 0.04045 ? c / 12.92 : Math.Pow((c + 0.055) / 1.055, 2.4); }
+        double origLin = SrgbToLin(original.Rgba[center]);
+        double singleLin = SrgbToLin(single.Rgba[center]);
+        double doubledLin = SrgbToLin(doubled.Rgba[center]);
+        Assert.InRange((doubledLin - origLin) - 2.0 * (singleLin - origLin), -0.005, 0.005);
     }
 
     [Fact]
@@ -115,7 +124,7 @@ public sealed class D3D12NativeLightTests
     internal static OriginalFrameScene WithLight(OriginalFrameScene frame, IEnumerable<NativeSceneLight> lights) =>
         new(frame.Surface, options: frame.Options, materials: frame.Materials, lighting: new(lights));
 
-    internal static OriginalFrameScene Fixture(bool transparentCaster = false)
+    internal static OriginalFrameScene Fixture(bool transparentCaster = false, bool nativeShadowsOnly = false)
     {
         SceneVertex[] Quad(float z, float half) => [new(new(-half, -half, z), -Vector3.UnitZ, Vector2.Zero),
             new(new(half, -half, z), -Vector3.UnitZ, Vector2.Zero), new(new(half, half, z), -Vector3.UnitZ, Vector2.Zero),
@@ -126,7 +135,13 @@ public sealed class D3D12NativeLightTests
             [new("caster alpha", 1, 1, [255, 255, 255, transparentCaster ? (byte)0 : (byte)255])],
             camera: new(new(0, 0, -5), Vector3.Zero, Vector3.UnitY, 4, .1f, 20), lightDirection: -Vector3.UnitZ);
         var surface = new OriginalStyleScene(mesh, [new(new(.2f)), new(new(.2f))], new(new(.1f), Vector3.Zero, Matrix4x4.Identity, OriginalTextureSampling.PointClamp));
-        return new(surface, options: new(OriginalAlphaBlendMode.Normal, true, false),
+        var options = new OriginalFrameOptions(OriginalAlphaBlendMode.Normal, true, false);
+        if (nativeShadowsOnly)
+            options = options with
+            {
+                ModernV2 = new(Shadow: new(EnablePerCharacterShadow: false, EnableSceneCsm: false, EnableContactShadow: false)),
+            };
+        return new(surface, options: options,
             materials: [new(false, true, false), new(true, false, false, SurfaceEnabled: false, ShadowDoubleSided: true)]);
     }
 }

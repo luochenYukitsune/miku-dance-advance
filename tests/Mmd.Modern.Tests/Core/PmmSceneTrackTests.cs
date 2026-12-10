@@ -1,5 +1,4 @@
 using System.Numerics;
-using Mmd.Modern.Demo;
 using Mmd.Modern.App;
 using Mmd.Modern.Application;
 using Mmd.Modern.Formats;
@@ -41,13 +40,6 @@ public sealed class PmmSceneTrackTests
     {
         var tracks=new PmmSceneTracks(new(){Camera=new(){InitialKeyframe=new(){Fov=30,Distance=-10,Interpolation=Linear()},Keyframes=[new(){Frame=1,Fov=60,Distance=-50,Interpolation=Linear()}]}});
         Assert.Equal(-10,tracks.CameraAt(.9).Distance);Assert.Equal(-50,tracks.CameraAt(1).Distance);
-    }
-    [Fact] public void ProjectCommandLineCannotAccidentallyOverlayAnotherModelMotionOrRoom()
-    {
-        var options=FrameViewportOptions.Parse(["--frame-viewer","--project","a.pmm"]);Assert.Equal("a.pmm",options.ProjectPath);
-        Assert.Throws<ArgumentException>(()=>FrameViewportOptions.Parse(["--frame-viewer","--project","a.pmm","--model","b.pmx"]));
-        Assert.Throws<ArgumentException>(()=>FrameViewportOptions.Parse(["--frame-viewer","--project","a.pmm","--motion","b.vmd"]));
-        Assert.Throws<ArgumentException>(()=>FrameViewportOptions.Parse(["--frame-viewer","--project","a.pmm","--demo-room"]));
     }
     [Fact] public void ProjectBackgroundIsExplicitAndLegacyDefaultRemainsUnspecified()
     {

@@ -1,10 +1,11 @@
 using System.Collections.ObjectModel;
 using System.ComponentModel;
 using System.Globalization;
+using System.Numerics;
 using System.Runtime.CompilerServices;
 using Mmd.Modern.Core;
 using Mmd.Modern.Plugins.Contracts;
-using Mmd.Modern.Rendering.D3D12;
+using Mmd.Modern.ViewOutput;
 using Mmd.Modern.ViewOutput.D3D12;
 using static Mmd.Modern.App.EditorLocalization;
 
@@ -35,11 +36,15 @@ public sealed partial class EditorMaterialPropertiesItem : INotifyPropertyChange
     private bool refreshingLocalization, rebuildingDynamicModes;
     private decimal? faceNormal, faceShadow, eyeShadow;
     private decimal? outlinePercent;
-    private static readonly D3D12PmxMaterialTreatment NeutralTreatment = new();
+    private bool emissionEnabled;
+    private bool emissionEnabledEdited, emissionREdited, emissionGEdited, emissionBEdited;
+    private decimal? emissionR, emissionG, emissionB;
+    private readonly string? savedLegacyEmissionR, savedLegacyEmissionG, savedLegacyEmissionB;
+    private static readonly ViewPmxMaterialTreatment NeutralTreatment = new();
     // An absent field follows the active style. A present null is an unfinished numeric entry.
     private readonly Dictionary<string, decimal?> pmxOverrides = new(StringComparer.Ordinal);
     private bool pmxEdited;
-    public D3D12PmxMaterialTreatment PmxDefaults { get; private set; } = NeutralTreatment;
+    public ViewPmxMaterialTreatment PmxDefaults { get; private set; } = NeutralTreatment;
     public bool CanEditOrdinaryPmxTreatment { get; private set; }
     private string styleValidationMessage = "";
 
@@ -70,18 +75,32 @@ public sealed partial class EditorMaterialPropertiesItem : INotifyPropertyChange
         this.styleCatalog = styleCatalog ?? D3D12ViewStyleCatalog.Empty;
         this.objectId = objectId;
         this.textureDimensions = textureDimensions ?? [];
-        this.effectiveStyleId = effectiveStyleId ?? D3D12SurfaceStyleMap.DefaultStyleId;
+        this.effectiveStyleId = effectiveStyleId ?? ViewStyleConstants.DefaultStyleId;
         SupportsOutlineScaling = supportsOutlineScaling;
         outlinePercent = (decimal)outlineScale * 100m;
         Textures = textures;
         Bones = bones;
-        roleIndex = row is null ? 0 : (int)row.Role + 1;
+        roleIndex = row is null || !row.ExplicitRole ? 0 : (int)row.ViewRole + 1;
         faceNormal = (decimal)(row?.FaceNormalShadeStrength ?? .35f);
         faceShadow = (decimal)(row?.FaceGeometricShadowStrength ?? 1f);
         eyeShadow = (decimal)(row?.EyeGeometricShadowStrength ?? .2f);
+        if (row?.EmissionColor is { } savedEmission)
+        {
+            emissionEnabled = true;
+            emissionR = ReadEmissionChannel(savedEmission.X, out savedLegacyEmissionR);
+            emissionG = ReadEmissionChannel(savedEmission.Y, out savedLegacyEmissionG);
+            emissionB = ReadEmissionChannel(savedEmission.Z, out savedLegacyEmissionB);
+        }
+        else
+        {
+            emissionEnabled = false;
+            emissionR = 0m;
+            emissionG = 0m;
+            emissionB = 0m;
+        }
 
         // The package schema stores whole explicit groups, including intentionally neutral values.
-        if (row?.PmxMaterialTreatment is { } savedTreatment)
+        if (row?.ViewPmxMaterialTreatment is { } savedTreatment)
         {
             pmxOverrides[nameof(PmxSaturation)] = (decimal)savedTreatment.Saturation;
             pmxOverrides[nameof(PmxTransitionWidthScale)] = (decimal)savedTreatment.TransitionWidthScale;
@@ -157,7 +176,7 @@ public sealed partial class EditorMaterialPropertiesItem : INotifyPropertyChange
     public bool ShowMapRoleHint => !IsMapped && HasDynamicModes;
     public string EffectiveStyleDisplayName => styleCatalog.FindStyle(effectiveStyleId) is { } def
         ? ResolveLocalized(def.DisplayName, def.StyleId)
-        : (string.Equals(effectiveStyleId, D3D12SurfaceStyleMap.DefaultStyleId, StringComparison.Ordinal)
+        : (string.Equals(effectiveStyleId, ViewStyleConstants.DefaultStyleId, StringComparison.Ordinal)
             ? Text("Mda.Text.Context.Inspector.Style.Option.Mmd")
             : effectiveStyleId);
     public string DynamicModesHeaderHint => Format("Mda.Text.ModelProps.DynamicModesHint", EffectiveStyleDisplayName);
@@ -171,6 +190,7 @@ public sealed partial class EditorMaterialPropertiesItem : INotifyPropertyChange
     public bool HasCustomization =>
         IsMapped
         || OutlinePercent != 100m
+        || EmissionEnabled
         || dynamicModes.Any(static m => m.IsEnabled)
         || HasDormantPluginBindings
         || (legacyModeEdited && ModeIndex > 1)
@@ -274,6 +294,110 @@ public sealed partial class EditorMaterialPropertiesItem : INotifyPropertyChange
     public bool SupportsOutlineScaling { get; }
     public bool OutlineScalingUnavailable => !SupportsOutlineScaling;
     public decimal? OutlinePercent { get => outlinePercent; set { outlinePercent = value; Changed(); Changed(nameof(HasCustomization)); Changed(nameof(ExistingMapping)); } }
+    public bool SupportsEmission => SupportsOutlineScaling;
+    public decimal EmissionRMaximum => ResolveEmissionChannelMaximum(original?.EmissionColor?.X);
+    public decimal EmissionGMaximum => ResolveEmissionChannelMaximum(original?.EmissionColor?.Y);
+    public decimal EmissionBMaximum => ResolveEmissionChannelMaximum(original?.EmissionColor?.Z);
+    public decimal EmissionUiMaximum
+    {
+        get
+        {
+            decimal uiMax = (decimal)D3D12MaterialBindingProfileRow.MaxUiEmissionComponent;
+            if (original?.EmissionColor is not { } saved)
+                return uiMax;
+            if (SafeDecimal(saved.X) is { } x) uiMax = Math.Max(uiMax, x);
+            if (SafeDecimal(saved.Y) is { } y) uiMax = Math.Max(uiMax, y);
+            if (SafeDecimal(saved.Z) is { } z) uiMax = Math.Max(uiMax, z);
+            return uiMax;
+        }
+    }
+    private static decimal ResolveEmissionChannelMaximum(float? savedValue)
+    {
+        decimal uiMax = (decimal)D3D12MaterialBindingProfileRow.MaxUiEmissionComponent;
+        return savedValue is { } value && SafeDecimal(value) is { } dec
+            ? Math.Max(uiMax, dec)
+            : uiMax;
+    }
+    private static decimal? SafeDecimal(float value)
+    {
+        try { return (decimal)value; }
+        catch (OverflowException) { return null; }
+    }
+
+    private static decimal? ReadEmissionChannel(float value, out string? legacyText)
+    {
+        decimal? editable = SafeDecimal(value);
+        // Overflow uses a separate read-only display, never an active empty numeric input.
+        // Build still reads the untouched float from the original profile.
+        legacyText = editable is null ? value.ToString("R", CultureInfo.InvariantCulture) : null;
+        return editable;
+    }
+
+    public string? LegacyEmissionR => emissionREdited ? null : savedLegacyEmissionR;
+    public string? LegacyEmissionG => emissionGEdited ? null : savedLegacyEmissionG;
+    public string? LegacyEmissionB => emissionBEdited ? null : savedLegacyEmissionB;
+
+    public bool EmissionEnabled
+    {
+        get => emissionEnabled;
+        set
+        {
+            if (refreshingLocalization || emissionEnabled == value) return;
+            emissionEnabled = value;
+            emissionEnabledEdited = true;
+            Changed();
+            Changed(nameof(HasCustomization));
+            Changed(nameof(ExistingMapping));
+        }
+    }
+    public decimal? EmissionR
+    {
+        get => emissionR;
+        set => SetEmissionChannel(ref emissionR, ref emissionREdited, value, nameof(LegacyEmissionR));
+    }
+    public decimal? EmissionG
+    {
+        get => emissionG;
+        set => SetEmissionChannel(ref emissionG, ref emissionGEdited, value, nameof(LegacyEmissionG));
+    }
+    public decimal? EmissionB
+    {
+        get => emissionB;
+        set => SetEmissionChannel(ref emissionB, ref emissionBEdited, value, nameof(LegacyEmissionB));
+    }
+
+    private void SetEmissionChannel(ref decimal? field, ref bool edited, decimal? value,
+        string legacyProperty, [CallerMemberName] string property = "")
+    {
+        if (refreshingLocalization || field == value) return;
+        bool firstEdit = !edited;
+        field = value;
+        edited = true;
+        Changed(property);
+        if (firstEdit) Changed(legacyProperty);
+        Changed(nameof(HasCustomization));
+    }
+
+    public void ResetEmission()
+    {
+        emissionEnabled = false;
+        emissionR = 0m;
+        emissionG = 0m;
+        emissionB = 0m;
+        emissionEnabledEdited = true;
+        emissionREdited = true;
+        emissionGEdited = true;
+        emissionBEdited = true;
+        Changed(nameof(EmissionEnabled));
+        Changed(nameof(EmissionR));
+        Changed(nameof(EmissionG));
+        Changed(nameof(EmissionB));
+        Changed(nameof(LegacyEmissionR));
+        Changed(nameof(LegacyEmissionG));
+        Changed(nameof(LegacyEmissionB));
+        Changed(nameof(HasCustomization));
+        Changed(nameof(ExistingMapping));
+    }
 
     private decimal? ReadPmx(float inherited, [CallerMemberName] string property = "") =>
         pmxOverrides.GetValueOrDefault(property, (decimal)inherited);
@@ -312,14 +436,14 @@ public sealed partial class EditorMaterialPropertiesItem : INotifyPropertyChange
         bool editable = false;
         if (IsBodyOrHair && styleCatalog.FindStyle(effectiveStyleId) is { } style)
         {
-            var role = D3D12StylePluginAdapter.ToContractRole((D3D12CharacterMaterialRole)(RoleIndex - 1));
+            var role = D3D12ViewRendererHost.ToContractRole((ViewCharacterMaterialRole)(RoleIndex - 1));
             var modes = ActivePmxModes().Where(id => id != "default").Select(id => FindMode(style, id))
                 .Where(mode => mode is null || mode.AllowedRoles.Count == 0 || mode.AllowedRoles.Contains(role)).ToArray();
             bool dedicated = modes.Length != 0;
             bool replaces = modes.Any(mode => mode is { ReplacesOrdinaryPmxTreatment: true });
             editable = !replaces;
             // Keep dormant ordinary settings available for a later return from a dedicated mode.
-            next = D3D12ViewRenderingStyles.ResolveDefaultRoleTreatment(style, role, dedicated && !replaces) ?? NeutralTreatment;
+            next = D3D12ViewRenderingStyles.ResolveDefaultViewRoleTreatment(style, role, dedicated && !replaces) ?? NeutralTreatment;
         }
         if (CanEditOrdinaryPmxTreatment != editable)
         { CanEditOrdinaryPmxTreatment = editable; Changed(nameof(CanEditOrdinaryPmxTreatment)); }

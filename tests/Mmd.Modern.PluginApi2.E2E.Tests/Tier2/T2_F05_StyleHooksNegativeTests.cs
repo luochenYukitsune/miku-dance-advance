@@ -5,6 +5,7 @@ using Mmd.Modern.Core;
 using Mmd.Modern.PluginApi2.E2E.Tests.Harness;
 using Mmd.Modern.Plugins.Contracts;
 using Mmd.Modern.Rendering.D3D12;
+using Mmd.Modern.Rendering.D3D12.ModernV2;
 using Mmd.Modern.ViewOutput;
 using Mmd.Modern.ViewOutput.D3D12;
 using Xunit;
@@ -18,50 +19,43 @@ public sealed class T2_F05_StyleHooksNegativeTests
     private static CancellationToken Token => TestContext.Current.CancellationToken;
 
     [Fact]
-    public async Task T2_F05_01_BrokenHlslInVsOrOutlineHookFailsCompileCleanlyWithoutCrashingHost()
+    public async Task T2_F05_01_BrokenHlslInV2SurfaceHookFailsCompileCleanlyWithoutCrashingHost()
     {
         using var scope = new E2ETempScope();
         string cacheDir = scope.Subdir("dxc-cache");
-        string fxcDir = Path.Combine(cacheDir, "Fxc");
         string uniqueTag = Guid.NewGuid().ToString("N");
 
-        var brokenModule = new StyleShaderModule(
-            "e2e-broken-vs-" + uniqueTag,
+        var brokenSpec = new ModernV2PluginSurfaceShaderSpec(
+            "e2e-broken-v2-" + uniqueTag,
             """
             THIS IS INVALID HLSL EVERYWHERE ;;;
-            #ifdef MDA_STYLE_TARGET_VS
-            void MdaStyleVertexDeform(inout Input v) { THIS IS INVALID HLSL ;;; }
-            #endif
-            """,
-            StyleShaderHookMask.HasStyleShaderCode | StyleShaderHookMask.VertexDeform);
-
-        var d3dBroken = D3D12StylePluginAdapter.ToD3D12ShaderModule(brokenModule);
-        d3dBroken.Validate();
+            MdaV2SurfaceOutput MdaV2EvaluateSurface(MdaV2SurfaceInput input, DrawConstantsData drawData) { THIS IS INVALID HLSL ;;; }
+            """);
 
         string? previousEnv = Environment.GetEnvironmentVariable("MMD_DXC_CACHE");
         Environment.SetEnvironmentVariable("MMD_DXC_CACHE", cacheDir);
         try
         {
             await D3D12ShaderPrewarmer.PrewarmAsync(
-                new D3D12ShaderWarmupSpec { Outline = false, CharacterOutline = false },
+                new D3D12ShaderWarmupSpec { PipelineMode = RenderPipelineMode.ModernV2, IncludeModernV2Core = false },
                 maxParallelism: 1,
                 cancellationToken: Token);
-            int baselineCount = Directory.Exists(fxcDir)
-                ? Directory.GetFiles(fxcDir, "*.bin", SearchOption.AllDirectories).Length
+            int baselineCount = Directory.Exists(cacheDir)
+                ? Directory.GetFiles(cacheDir, "cache.bin", SearchOption.AllDirectories).Length
                 : 0;
 
             await D3D12ShaderPrewarmer.PrewarmAsync(
                 new D3D12ShaderWarmupSpec
                 {
-                    Outline = false,
-                    CharacterOutline = false,
-                    StylizedVariants = [new D3D12ShaderStyleWarmupVariant("e2e.broken." + uniqueTag, d3dBroken)]
+                    PipelineMode = RenderPipelineMode.ModernV2,
+                    IncludeModernV2Core = false,
+                    ModernV2PluginVariants = [brokenSpec]
                 },
                 maxParallelism: 1,
                 cancellationToken: Token);
 
-            int afterBrokenCount = Directory.Exists(fxcDir)
-                ? Directory.GetFiles(fxcDir, "*.bin", SearchOption.AllDirectories).Length
+            int afterBrokenCount = Directory.Exists(cacheDir)
+                ? Directory.GetFiles(cacheDir, "cache.bin", SearchOption.AllDirectories).Length
                 : 0;
             Assert.Equal(baselineCount, afterBrokenCount);
         }
@@ -150,36 +144,36 @@ public sealed class T2_F05_StyleHooksGpuNegativeTests
 {
     private static CancellationToken Token => TestContext.Current.CancellationToken;
 
-    private sealed class NanVertexStyle : RenderingStyleDefinitionBase
+    private sealed class NanVertexStyle : RenderingStyleDefinitionBase, IModernV2RenderingStyleDefinition
     {
         public override string StyleId => "e2e.nan-vs";
         public override LocalizedText DisplayName => LocalizedText.From("NaN VS");
+        public StyleShaderAbiVersion SupportedShaderAbi => StyleShaderAbiVersion.V2;
         public override IReadOnlyList<StyleShaderModule> GetShaderModules() =>
-        [
-            new StyleShaderModule(
-                "nan-vs",
-                """
-                #ifdef MDA_STYLE_TARGET_VS
-                void MdaStyleVertexDeform(inout Input v)
-                {
-                    if (v.Position.x > 0.0)
-                        v.Position = float3(asfloat(0x7fc00000), v.Position.y, v.Position.z);
-                }
-                #endif
-                #ifdef MDA_STYLE_TARGET_PS
-                float4 MdaStyleFinalEntryPost(SurfaceOutput v, uint primId, bool isFront, float4 color)
-                {
-                    return color;
-                }
-                #endif
-                """,
-                StyleShaderHookMask.HasStyleShaderCode
-                    | StyleShaderHookMask.VertexDeform
-                    | StyleShaderHookMask.FinalEntryPost)
-        ];
+            [new StyleShaderModule("default", null, StyleShaderHookMask.None)];
 
         public override StyleDrawData? BuildMaterialDrawData(StyleDrawContext context)
-            => new("nan-vs");
+            => new("default");
+
+        public IReadOnlyList<StyleV2ShaderModule> GetV2ShaderModules() =>
+        [
+            new StyleV2ShaderModule(
+                "nan-v2",
+                """
+                MdaV2SurfaceOutput MdaV2EvaluateSurface(MdaV2SurfaceInput input, DrawConstantsData drawData)
+                {
+                    MdaV2SurfaceOutput o = EvaluateBuiltInModernV2Surface(input);
+                    if (input.WorldPosition.x > 0.0)
+                        o.ColorLinear = float3(asfloat(0x7fc00000), o.ColorLinear.y, o.ColorLinear.z);
+                    return o;
+                }
+                """,
+                StyleV2ShaderAbi.DefaultSurfaceEntryPoint,
+                StyleV2SurfaceFeatures.CustomSurfaceEval)
+        ];
+
+        public StyleV2DrawData? BuildV2MaterialDrawData(StyleDrawContext context, StyleV2SemanticRole semanticRole)
+            => new("nan-v2", new StyleV2MaterialSurfaceContract(semanticRole));
     }
 
     [Fact, Trait("Category", "Gpu")]

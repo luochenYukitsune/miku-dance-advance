@@ -84,21 +84,6 @@ float3 EndfieldV2PerturbNormal(float3 worldPos, float3 geoNormal, float2 uv, flo
     return EndfieldV2PerturbNormal(geoNormal, normalRg, strength, dp1, dp2, duv1, duv2, fullPerturbed);
 }
 
-float EndfieldV2ClipAndResolveAlpha(DrawConstantsData drawData, float alpha, uint matFlags)
-{
-    float cutoff = drawData.EmissionAndCutoff.w;
-    if ((matFlags & MDA_MAT_IS_TRANSLUCENT) == 0u)
-    {
-        float effectiveCutoff = ((matFlags & MDA_MAT_IS_ALPHA_TEST) != 0u || cutoff > 0.0) ? max(cutoff, 0.004) : 0.004;
-        clip(alpha - effectiveCutoff);
-    }
-    else if (alpha <= 0.001)
-    {
-        discard;
-    }
-    return saturate(alpha);
-}
-
 // Endfield signature three-knot diffuse response.
 float EndfieldV2LightResponse(float ndotl, float visibility, float threshold, float transitionWidth, float normalWeight, float shadowWeight)
 {
@@ -161,10 +146,12 @@ float EndfieldV2EvalPrimaryShadow(
     if (!receiveSelfShadow)
         return 1.0;
 
-    if (!isStage)
-        return MdaV2SampleCharacterShadow(sIn.WorldPosition, geoN, lightDir, screenPixel, worldDx, worldDy);
-
-    return MdaV2SampleStageShadow(sIn.WorldPosition, geoN, lightDir, screenPixel, worldDx, worldDy);
+    float rawVis = !isStage
+        ? MdaV2SampleCharacterShadow(sIn.WorldPosition, geoN, lightDir, screenPixel, worldDx, worldDy)
+        : MdaV2SampleStageShadow(sIn.WorldPosition, geoN, lightDir, screenPixel, worldDx, worldDy);
+    return (drawData.StylizedLightParams.z > 0.5)
+        ? lerp(1.0, rawVis, saturate(drawData.StylizedLightParams.x))
+        : rawVis;
 }
 
 // Analytical exact Endfield 3-row Shadow ColorBand LUT (matches EndfieldShadowLut.cs without extra buffer bindings).
@@ -303,10 +290,17 @@ float3 EndfieldV2ApplyLinearGrade(float3 colorLinear, float saturation, float co
     if (abs(contrast) > 1e-4)
         gradedValue = saturate(lerp(gradedValue, gradedValue * gradedValue * (3.0 - 2.0 * gradedValue), contrast));
     float gain = max(brightness, 0.05);
+    float linearGain = 1.0;
     if (abs(gain - 1.0) > 1e-4)
+    {
         gradedValue = saturate((gradedValue * gain) / max(1.0 + (gain - 1.0) * gradedValue, 1e-5));
+        if (gain < 1.0)
+            linearGain = pow(gain, 0.75);
+        else if (gain > 1.30)
+            linearGain = 1.0 + (gain - 1.30) * 0.85;
+    }
 
-    return max(SrgbToLinearExact(saturate(pigment * gradedValue)) * hdrScale, 0.0);
+    return max(SrgbToLinearExact(saturate(pigment * gradedValue)) * hdrScale * linearGain, 0.0);
 }
 
 #endif

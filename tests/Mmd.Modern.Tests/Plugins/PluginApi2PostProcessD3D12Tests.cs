@@ -77,8 +77,8 @@ public sealed class PluginApi2PostProcessD3D12Tests
 
         var stack = new D3D12PostProcessStackDescriptor(
         [
-            MakeMarkerEffect("fx-before-pp", D3D12PostProcessHookPoint.BeforePostProcess, 1f, 0.2f),
-            MakeMarkerEffect("fx-before-bloom", D3D12PostProcessHookPoint.BeforeBloom, 1f, 0.2f),
+            MakeMarkerEffect("fx-before-pp", D3D12PostProcessHookPoint.BeforePostProcess, 1f, 0.1f),
+            MakeMarkerEffect("fx-before-bloom", D3D12PostProcessHookPoint.BeforeBloom, 1f, 0.1f),
             MakeMarkerEffect("fx-after-tc", D3D12PostProcessHookPoint.AfterToneCurve, 1f, 0.2f),
             MakeMarkerEffect("fx-final", D3D12PostProcessHookPoint.FinalOutput, 0.5f, 0.2f),
         ]);
@@ -132,7 +132,8 @@ public sealed class PluginApi2PostProcessD3D12Tests
         var stack = new D3D12PostProcessStackDescriptor([depthFx]);
 
         using var session = new D3D12FrameSession();
-        var frame1x = QuadFrame();
+        var q = QuadFrame();
+        var frame1x = new OriginalFrameScene(q.Surface, options: q.Options! with { ModernV2 = new(ToneMapping: ModernV2ToneMappingMode.None) });
         var noDepthFrame = new OriginalFrameScene(frame1x.Surface, options: frame1x.Options! with { WriteDepth = false });
         Assert.Throws<NotSupportedException>(() => session.Capture(noDepthFrame, 64, 64, postProcess: stack));
 

@@ -92,21 +92,6 @@ float3 StarRailV2PerturbNormal(float3 worldPos, float3 geoNormal, float2 uv, flo
     return StarRailV2PerturbNormal(geoNormal, normalRg, strength, dp1, dp2, duv1, duv2);
 }
 
-float StarRailV2ClipAndResolveAlpha(DrawConstantsData drawData, float alpha, uint matFlags)
-{
-    float cutoff = drawData.EmissionAndCutoff.w;
-    if ((matFlags & MDA_MAT_IS_TRANSLUCENT) == 0u)
-    {
-        float effectiveCutoff = ((matFlags & MDA_MAT_IS_ALPHA_TEST) != 0u || cutoff > 0.0) ? max(cutoff, 0.004) : 0.004;
-        clip(alpha - effectiveCutoff);
-    }
-    else if (alpha <= 0.001)
-    {
-        discard;
-    }
-    return saturate(alpha);
-}
-
 float StarRailV2LightResponse(float ndotl, float visibility, float threshold, float transitionWidth, float normalWeight, float shadowWeight)
 {
     float halfLambert = saturate(ndotl * 0.5 + 0.5);
@@ -165,10 +150,12 @@ float StarRailV2EvalPrimaryShadow(
     if (!receiveSelfShadow)
         return 1.0;
 
-    if (!isStage)
-        return MdaV2SampleCharacterShadow(sIn.WorldPosition, geoN, lightDir, screenPixel, worldDx, worldDy);
-
-    return MdaV2SampleStageShadow(sIn.WorldPosition, geoN, lightDir, screenPixel, worldDx, worldDy);
+    float rawVis = !isStage
+        ? MdaV2SampleCharacterShadow(sIn.WorldPosition, geoN, lightDir, screenPixel, worldDx, worldDy)
+        : MdaV2SampleStageShadow(sIn.WorldPosition, geoN, lightDir, screenPixel, worldDx, worldDy);
+    return (drawData.StylizedLightParams.z > 0.5)
+        ? lerp(1.0, rawVis, saturate(drawData.StylizedLightParams.x))
+        : rawVis;
 }
 
 float3 StarRailV2ApplyTreatmentAlbedo(float3 albedoLinear, float valueContrast)

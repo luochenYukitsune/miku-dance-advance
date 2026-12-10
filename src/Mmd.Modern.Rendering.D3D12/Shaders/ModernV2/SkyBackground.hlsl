@@ -17,13 +17,13 @@ float4 PSSkyBackground(FullscreenVSOut input) : SV_Target0
     float3 dir;
     if (g_Post.Params0.z > 0.5)
     {
-        float4 nearW = mul(float4(ndc, 0.0, 1.0), g_InvViewProjection);
-        float4 farW  = mul(float4(ndc, 1.0, 1.0), g_InvViewProjection);
+        float4 nearW = mul(float4(ndc, 1.0, 1.0), g_InvViewProjection);
+        float4 farW  = mul(float4(ndc, 0.0, 1.0), g_InvViewProjection);
         dir = SafeNormalize(farW.xyz / max(abs(farW.w), 1e-6) - nearW.xyz / max(abs(nearW.w), 1e-6), float3(0.0, 0.0, 1.0));
     }
     else
     {
-        float4 farW = mul(float4(ndc, 1.0, 1.0), g_InvViewProjection);
+        float4 farW = mul(float4(ndc, 0.0, 1.0), g_InvViewProjection);
         float3 worldPoint = farW.xyz / max(abs(farW.w), 1e-6);
         dir = SafeNormalize(worldPoint - g_CameraEyeAndOrtho.xyz, float3(0.0, 0.0, 1.0));
     }

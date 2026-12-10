@@ -1,4 +1,5 @@
 using System.Collections;
+using System.Numerics;
 using Mmd.Modern.Application;
 using Mmd.Modern.Core;
 using Mmd.Modern.Rendering.D3D12;
@@ -20,8 +21,52 @@ public sealed record D3D12ViewCharacterMaterial(
     CharacterToonResponse? ToonResponse = null,
     D3D12PmxMaterialTreatment? PmxTreatment = null,
     D3D12StylizedShading? StylizedShading = null,
-    bool PreserveDirectLightPalette = false)
+    bool PreserveDirectLightPalette = false,
+    Vector3? EmissionColor = null)
 {
+    public ViewCharacterMaterialRole ViewRole => (ViewCharacterMaterialRole)(int)Role;
+    public ViewPmxMaterialTreatment? ViewPmxTreatment => PmxTreatment is { } t
+        ? new(t.Saturation, t.TransitionWidthScale, t.ValueContrast, t.ShadeGamma, t.HairHighlightStrength, t.HairHighlightWidth)
+        : null;
+
+    public static D3D12ViewCharacterMaterial Create(
+        Guid objectId,
+        int localMaterialIndex,
+        ViewCharacterMaterialRole role = ViewCharacterMaterialRole.Body,
+        bool explicitRole = true,
+        float faceNormalShadeStrength = 0.35f,
+        float faceGeometricShadowStrength = 1f,
+        float eyeGeometricShadowStrength = 0.2f,
+        CharacterToonResponse? toonResponse = null,
+        ViewPmxMaterialTreatment? pmxTreatment = null,
+        ViewStylizedShading? stylizedShading = null,
+        bool preserveDirectLightPalette = false,
+        Vector3? emissionColor = null)
+    {
+        D3D12PmxMaterialTreatment? d3dTreatment = pmxTreatment is { } t
+            ? new(t.Saturation, t.TransitionWidthScale, t.ValueContrast, t.ShadeGamma, t.HairHighlightStrength, t.HairHighlightWidth)
+            : null;
+        D3D12StylizedShading? d3dShading = stylizedShading is { } s
+            ? new(s.ShadowStrength, s.ShadowValue, s.ShadowHue, s.ShadowTint, s.FaceFlatten,
+                s.WarmColor, s.WarmStrength, s.RimEdge, s.RimStrength,
+                s.Saturation, s.Contrast, s.Brightness,
+                s.OutlineValue, s.OutlineSaturation, s.CastShadowStrength, s.FaceLightStrength, s.FaceLightDirection)
+            : null;
+        return new(
+            objectId,
+            localMaterialIndex,
+            (D3D12CharacterMaterialRole)(int)role,
+            explicitRole,
+            faceNormalShadeStrength,
+            faceGeometricShadowStrength,
+            eyeGeometricShadowStrength,
+            toonResponse,
+            d3dTreatment,
+            d3dShading,
+            preserveDirectLightPalette,
+            emissionColor);
+    }
+
     public void Validate()
     {
         if (ObjectId == Guid.Empty || LocalMaterialIndex < 0)
@@ -45,6 +90,10 @@ public sealed record D3D12ViewCharacterMaterial(
                 throw new ArgumentException("Ordinary-PMX material treatment requires explicitly selected Body or Hair.", nameof(PmxTreatment));
         }
         StylizedShading?.Validate();
+        if (EmissionColor is { } ec
+            && (!float.IsFinite(ec.X) || !float.IsFinite(ec.Y) || !float.IsFinite(ec.Z)
+                || ec.X < 0f || ec.Y < 0f || ec.Z < 0f))
+            throw new ArgumentOutOfRangeException(nameof(EmissionColor), "Emission color must have finite non-negative components.");
     }
 }
 

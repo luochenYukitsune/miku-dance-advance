@@ -30,10 +30,21 @@ public sealed class T1_F12_Api2RoundTripTests
 
             namespace E2E.RoundTripLookdev;
 
-            public sealed class RtStyle : RenderingStyleDefinitionBase
+            public sealed class RtStyle : RenderingStyleDefinitionBase, IModernV2RenderingStyleDefinition
             {
                 public override string StyleId => "e2e.rt.style";
                 public override LocalizedText DisplayName => LocalizedText.From("RT Style");
+                public StyleShaderAbiVersion SupportedShaderAbi => StyleShaderAbiVersion.V2;
+                public IReadOnlyList<StyleV2ShaderModule> GetV2ShaderModules() => new[]
+                {
+                    new StyleV2ShaderModule(
+                        "default",
+                        "MdaV2SurfaceOutput MdaV2EvaluateSurface(MdaV2SurfaceInput input, DrawConstantsData drawData) { return EvaluateBuiltInModernV2Surface(input); }",
+                        StyleV2ShaderAbi.DefaultSurfaceEntryPoint,
+                        StyleV2SurfaceFeatures.CustomSurfaceEval)
+                };
+                public StyleV2DrawData? BuildV2MaterialDrawData(StyleDrawContext context, StyleV2SemanticRole semanticRole)
+                    => new("default", new StyleV2MaterialSurfaceContract(semanticRole));
             }
 
             public sealed class RtStyleProvider : IRenderingStyleProvider

@@ -70,8 +70,8 @@ public sealed class StarMcBodyGpuTests
             int at = (48 * Size + x) * 4;
             for (int ch = 0; ch < 3; ch++)
             {
-                float c = baseline.Rgba[at + ch] / 255f;
-                float expected = c + .5f * (2 * g - 1) * c * (1 - c);
+                float c = SrgbToLinear(baseline.Rgba[at + ch] / 255f) / 1.05f;
+                float expected = LinearToSrgb((c + .5f * (2 * g - 1) * c * (1 - c)) * 1.05f);
                 Assert.InRange(Math.Abs(actual.Rgba[at + ch] - expected * 255), 0, 1.7f);
             }
         }
@@ -87,35 +87,37 @@ public sealed class StarMcBodyGpuTests
         using var session = new D3D12FrameSession();
         var binding = Body(T8cTestHelpers.WutheringStyleId, highlightStrength: 0, detailStrength: 0,
             shadowCoefficient: .5f, shadowSoftness: .4f, warmBandStrength: 0f);
+        // Screen-space cotangent perturbation with N = -Z, dp1 = -X, duv1.x < 0 gives tangent = -X,
+        // so packed R < 128 tilts +X (128 is flat N=-Z -> dot=0; 26 tilts strongly toward +X -> dot=+0.8).
         var flat = Frame(normal: new("flat RG", 1, 1, [128, 128, 0, 0]), light: Vector3.UnitX);
-        var tilted = Frame(normal: new("tilted RG", 1, 1, [230, 128, 0, 0]), light: Vector3.UnitX);
-        // For this planar +X tangent and +X light, packed R is the half-Lambert signal.
-        // Coefficient .5 with softness .4 places flat RG inside the [0.6, 0.9] ramp and tilted RG fully lit.
+        var tilted = Frame(normal: new("tilted RG", 1, 1, [26, 128, 0, 0]), light: Vector3.UnitX);
         float edge = 1 - .5f * (220f / 255);
-        float qFlat = .05f + .95f * Math.Clamp(((128f / 255) - (edge - .4f)) / .4f, 0, 1);
-        float qTilted = .05f + .95f * Math.Clamp(((230f / 255) - (edge - .4f)) / .4f, 0, 1);
+        float qFlat = .05f + .95f * Math.Clamp((.5f - (edge - .4f)) / .4f, 0, 1);
+        float nxTilted = MathF.Max(-(26f / 255f * 2f - 1f), 0f);
+        float qTilted = .05f + .95f * Math.Clamp(((nxTilted * .5f + .5f) - (edge - .4f)) / .4f, 0, 1);
         float flatBlend = Math.Clamp(qFlat * 3.333333969116211f - 2.000000476837158f, 0, 1);
         float tiltedBlend = Math.Clamp(qTilted * 3.333333969116211f - 2.000000476837158f, 0, 1);
-        Assert.InRange(flatBlend, .79f, .82f);
+        Assert.InRange(flatBlend, .78f, .81f);
         Assert.Equal(1f, tiltedBlend);
-        var c = new Vector3(.25f, .17f, .10f);
+        var c = SrgbToLinear(new Vector3(.25f, .17f, .10f));
         float value = Math.Clamp(MathF.Max(c.X, MathF.Max(c.Y, c.Z)), 0f, 1f);
         var squared = Vector3.Lerp(c, c * c, Math.Clamp(value + .5f, 0f, 1f));
         float donorValue = MathF.Max(squared.X, MathF.Max(squared.Y, squared.Z));
         var recomposed = Vector3.Lerp(squared, new Vector3(donorValue), value * (1f - value) + .5f);
         var ratio = new Vector3(recomposed.X / c.X, recomposed.Y / c.Y, recomposed.Z / c.Z);
-        var shadowRgb = DefaultShadowColor * Vector3.Lerp(Vector3.One, Vector3.Clamp(ratio, Vector3.Zero, Vector3.One), .35f);
+        var shadowRgb = SrgbToLinear(DefaultShadowColor) * Vector3.Lerp(Vector3.One, Vector3.Clamp(ratio, Vector3.Zero, Vector3.One), .35f);
         var first = session.Capture(flat, Size, Size, surfaceStyles: Map(T8cTestHelpers.WutheringStyleId, binding, flat));
         var changed = session.Capture(tilted, Size, Size, surfaceStyles: Map(T8cTestHelpers.WutheringStyleId, binding, tilted));
         AssertVisibleDifference(first, changed);
         int center = (48 * Size + 48) * 4;
         for (int channel = 0; channel < 3; channel++)
         {
-            float shadow = shadowRgb[channel];
-            float expected = changed.Rgba[center + channel] * (shadow + (1 - shadow) * flatBlend);
+            float shadow = shadowRgb[channel] * .92f / 1.05f;
+            float changedLin = SrgbToLinear(changed.Rgba[center + channel] / 255f);
+            float expected = LinearToSrgb(changedLin * (shadow + (1 - shadow) * flatBlend)) * 255f;
             Assert.InRange(Math.Abs(first.Rgba[center + channel] - expected), 0, 1.7f);
         }
-        var ignored = Frame(normal: new("same RG ignored BA", 1, 1, [230, 128, 255, 255]), light: Vector3.UnitX);
+        var ignored = Frame(normal: new("same RG ignored BA", 1, 1, [26, 128, 255, 255]), light: Vector3.UnitX);
         Assert.Equal(changed.Rgba, session.Capture(ignored, Size, Size, surfaceStyles: Map(T8cTestHelpers.WutheringStyleId, binding, ignored)).Rgba);
         AssertCoverage(first, changed);
     }
@@ -212,11 +214,21 @@ public sealed class StarMcBodyGpuTests
             cap ?? new("camera normal cap",2,2,[20,190,80,0,230,50,150,255,80,10,240,0,250,220,30,255])];
         var scene = new SceneSnapshot(vertices,[0,2,1,0,3,2],[material],textures,
             camera:new(new(0,0,-5),Vector3.Zero,Vector3.UnitY,2.6f,.1f,30),lightDirection:light ?? -Vector3.UnitZ);
-        return new(new(scene,[new(new(.2f),DoubleSided:true)],new(Vector3.One,Vector3.One,Matrix4x4.Identity,OriginalTextureSampling.PointClamp)),
-            options:new(OriginalAlphaBlendMode.Normal,true,false,BackgroundColor:Vector4.Zero,AlphaOutput:FrameAlphaOutput.Straight),
+        return new(new(scene,[new(new(.2f),DoubleSided:true)],new(new(.602f),Vector3.One,Matrix4x4.Identity,OriginalTextureSampling.PointClamp)),
+            options:new(OriginalAlphaBlendMode.Normal,true,false,BackgroundColor:Vector4.Zero,AlphaOutput:FrameAlphaOutput.Straight)
+            {
+                ModernV2 = new(ToneMapping: ModernV2ToneMappingMode.None,
+                    LightingFeedback: new(ChromaticAmbientTintStrength: 0f, AmbientFloorConvergence: 0f, DarkSceneAmbientFloor: 0f,
+                        RimStrength: 0f, TerminatorWarmBandStrength: 0f, ShadowHueShift: 0f, HairAnisotropicSpecularStrength: 0f,
+                        EnableToonMultiLightBanding: false),
+                    Shadow: new(EnablePerCharacterShadow: false, EnableSceneCsm: false, EnableContactShadow: false)),
+            },
             lighting:native?new([new NativeSceneLight(Guid.NewGuid(),"fill",SceneLightKind.Directional,Vector3.Zero,
                 Quaternion.Identity,new(.3f,.4f,.5f),.2f,30,CastShadows:false)]):null);
     }
+    private static float SrgbToLinear(float s) => s <= 0.04045f ? s / 12.92f : MathF.Pow((s + 0.055f) / 1.055f, 2.4f);
+    private static Vector3 SrgbToLinear(Vector3 v) => new(SrgbToLinear(v.X), SrgbToLinear(v.Y), SrgbToLinear(v.Z));
+    private static float LinearToSrgb(float l) => l <= 0.0031308f ? l * 12.92f : 1.055f * MathF.Pow(MathF.Max(l, 0f), 1f / 2.4f) - 0.055f;
     private static void AssertVisibleDifference(RenderedFrame a, RenderedFrame b)
     {
         int changed = 0;

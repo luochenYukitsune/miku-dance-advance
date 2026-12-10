@@ -146,8 +146,14 @@ public sealed class D3D12StylizedShadingTests
             [new("paint", columns, 1, texels)], camera: camera, lightDirection: Vector3.UnitX);
         var binding = new OriginalStyleMaterialBinding(Vector3.One, DoubleSided: true);
         var frame = new OriginalFrameScene(new(mesh, [binding, binding],
-            new(Vector3.One, Vector3.Zero, Matrix4x4.Identity, OriginalTextureSampling.PointClamp)),
-            options: D3D12OriginalFrameTests.Options() with { BackgroundColor = Vector4.Zero });
+            new(new(0.602f * 0.85f), Vector3.Zero, Matrix4x4.Identity, OriginalTextureSampling.PointClamp)),
+            options: D3D12OriginalFrameTests.Options() with {
+                BackgroundColor = Vector4.Zero,
+                ModernV2 = new(ToneMapping: ModernV2ToneMappingMode.None,
+                    LightingFeedback: new(ChromaticAmbientTintStrength: 0f, AmbientFloorConvergence: 0f, DarkSceneAmbientFloor: 0f,
+                        RimStrength: 0f, TerminatorWarmBandStrength: 0f, ShadowHueShift: 0f, HairAnisotropicSpecularStrength: 0f,
+                        EnableToonMultiLightBanding: false),
+                    Shadow: new(EnableContactShadow: false)) });
         var styled = D3D12ViewRenderingStyles.Resolve(frame, TestStylePlugins.AllPresetCatalog,
             [new SceneRenderingStyleBinding(ObjectId, new(family), ModelRole.Character, 0, 2, true)],
             styleCatalog: TestStylePlugins.AllViewCatalog);
@@ -189,18 +195,43 @@ public sealed class D3D12StylizedShadingTests
                     $"{family}: painted highlights {col}/{col + 1} became {lit[peak]}/{next[peak]}");
             }
 
-            // The eye retains its original per-channel grade on the authored lit texel.
+            // The eye retains its V2 perceptual pigment grade on the authored lit texel.
+            static float SrgbToLinear(float s) => s <= 0.04045f ? s / 12.92f : MathF.Pow((s + 0.055f) / 1.055f, 2.4f);
+            static float LinearToSrgb(float l) => l <= 0.0031308f ? l * 12.92f : 1.055f * MathF.Pow(MathF.Max(l, 0f), 1f / 2.4f) - 0.055f;
             var eye = Pixel(-.65f, col);
-            var rgb = new Vector3(source[0], source[1], source[2]) / 255;
-            float luma = Vector3.Dot(rgb, new(.2126f, .7152f, .0722f));
-            var saturated = new Vector3(luma) + (rgb - new Vector3(luma)) * grade.Saturation;
-            for (int channel = 0; channel < 3; channel++)
+            var albedo = new Vector3(SrgbToLinear(source[0] / 255f), SrgbToLinear(source[1] / 255f), SrgbToLinear(source[2] / 255f));
+            var safeLin = Vector3.Max(albedo * (0.85f * 1.05f), Vector3.Zero);
+            float peakLin = MathF.Max(safeLin.X, MathF.Max(safeLin.Y, safeLin.Z));
+            float hdrScale = MathF.Max(peakLin, 1f);
+            var ldrLin = safeLin / hdrScale;
+            var srgb = new Vector3(LinearToSrgb(ldrLin.X), LinearToSrgb(ldrLin.Y), LinearToSrgb(ldrLin.Z));
+            float value = MathF.Max(srgb.X, MathF.Max(srgb.Y, srgb.Z));
+            var pigment = srgb / value;
+            float chroma = 1f - MathF.Min(pigment.X, MathF.Min(pigment.Y, pigment.Z));
+            float effSat = family == "star-rail" ? MathF.Min(grade.Saturation, 1.18f) : grade.Saturation;
+            if (chroma > 1e-5f && MathF.Abs(effSat - 1f) > 1e-4f)
+                pigment = Vector3.One + (pigment - Vector3.One) * MathF.Min(effSat, 1f / chroma);
+            float gradedValue = value;
+            float effContrast = family == "star-rail" ? grade.Contrast * 0.58f : grade.Contrast;
+            if (MathF.Abs(effContrast) > 1e-4f)
             {
-                float value = Math.Clamp(saturated[channel], 0, 1);
-                value = float.Lerp(value, value * value * (3 - 2 * value), grade.Contrast);
-                value = value * grade.Brightness / (1 + (grade.Brightness - 1) * value);
-                Assert.InRange(MathF.Abs(eye[channel] - value * 255), 0, 1.1f);
+                float sCurve = gradedValue * gradedValue * (3f - 2f * gradedValue);
+                gradedValue = family == "endfield"
+                    ? float.Lerp(gradedValue, sCurve, effContrast)
+                    : Math.Clamp(gradedValue + (sCurve - gradedValue) * effContrast * (0.35f + 0.65f * gradedValue), 0f, 1f);
             }
+            float gain = MathF.Max(grade.Brightness, 0.05f);
+            float linearGain = 1f;
+            if (MathF.Abs(gain - 1f) > 1e-4f)
+            {
+                gradedValue = Math.Clamp((gradedValue * gain) / MathF.Max(1f + (gain - 1f) * gradedValue, 1e-5f), 0f, 1f);
+                if (family == "wuthering-waves") linearGain = MathF.Pow(gain, 0.75f);
+                else if (family == "endfield") linearGain = gain < 1f ? MathF.Pow(gain, 0.75f) : (gain > 1.30f ? 1f + (gain - 1.30f) * 0.85f : 1f);
+            }
+            var gradedSrgb = Vector3.Clamp(pigment * gradedValue, Vector3.Zero, Vector3.One);
+            var gradedLin = new Vector3(SrgbToLinear(gradedSrgb.X), SrgbToLinear(gradedSrgb.Y), SrgbToLinear(gradedSrgb.Z)) * hdrScale * linearGain;
+            for (int channel = 0; channel < 3; channel++)
+                Assert.InRange(MathF.Abs(eye[channel] - LinearToSrgb(gradedLin[channel]) * 255f), 0, 1.1f);
         }
     }
 
@@ -245,7 +276,7 @@ public sealed class D3D12StylizedShadingTests
             camera: new(new(0, 0, -5), Vector3.Zero, Vector3.UnitY, 2.2f, .1f, 20),
             lightDirection: Vector3.Normalize(new(-.7f, .4f, -.6f)));
         return new(new(snapshot, [new OriginalStyleMaterialBinding(new(.7f))],
-            new(Vector3.One, Vector3.Zero, Matrix4x4.Identity, OriginalTextureSampling.PointClamp)),
+            new(new(0.602f), Vector3.Zero, Matrix4x4.Identity, OriginalTextureSampling.PointClamp)),
             options: D3D12OriginalFrameTests.Options());
     }
 }

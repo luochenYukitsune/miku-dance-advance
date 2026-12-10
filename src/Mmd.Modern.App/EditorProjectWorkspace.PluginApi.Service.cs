@@ -3,7 +3,6 @@ using Mmd.Modern.Core;
 using Mmd.Modern.Formats;
 using Mmd.Modern.Plugins;
 using Mmd.Modern.Plugins.Contracts;
-using Mmd.Modern.Rendering.D3D12;
 using Mmd.Modern.ViewOutput.D3D12;
 
 namespace Mmd.Modern.App;
@@ -138,7 +137,7 @@ public sealed partial class EditorProjectWorkspace
                             {
                                 if (!tx.StagedMappings.TryGetValue(obj.Id, out var profile)) continue;
                                 var activeStyle = styleMap.ModelOverrides.GetValueOrDefault(obj.Id, styleMap.DefaultStyle);
-                                var selectedPreset = workspace.PresetCatalog.Find(activeStyle.StableId);
+                                var selectedPreset = workspace.StyleCatalog.FindPreset(activeStyle.StableId);
                                 if (selectedPreset.IsAvailable && selectedPreset.Definition is not null)
                                     _ = D3D12MaterialBindingProfileResolver.Resolve(profile, obj.Source, obj.Id, selectedPreset.Definition.PipelineId, workspace.StyleCatalog);
                             }

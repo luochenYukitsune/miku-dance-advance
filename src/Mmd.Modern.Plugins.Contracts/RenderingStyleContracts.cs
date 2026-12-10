@@ -598,7 +598,8 @@ public sealed record StyleDrawContext(
     StyleFaceEyeDefaults? FaceEyeDefaults,
     IReadOnlyList<StyleSceneTextureInfo>? ResolvedTextures = null,
     StyleEvaluatedBoneTransform? EvaluatedBone = null,
-    StyleMaterialBindingData? StyleGlobalParameters = null);
+    StyleMaterialBindingData? StyleGlobalParameters = null,
+    StyleToonResponseDefaults? CustomToonResponse = null);
 
 public sealed record StyleDrawData(
     string ShaderModuleId,

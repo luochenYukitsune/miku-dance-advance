@@ -148,4 +148,80 @@ public static class D3D12ViewRenderingStyleReplacements
                 bindings.Where(item => item.Preset == preset).Select(item => item.ObjectId)));
         return new(references, catalog);
     }
+
+    public static ViewRenderingStyleReplacementInspection Inspect(SceneProjectSession project,
+        D3D12ViewStyleCatalog styleCatalog)
+    {
+        ArgumentNullException.ThrowIfNull(styleCatalog);
+        return ViewRenderingStyleReplacementInspection.FromNative(Inspect(project, styleCatalog.ToD3D12PresetCatalog()));
+    }
+
+    public static ViewRenderingStyleReplacementPlan Prepare(SceneProjectSession project,
+        D3D12ViewStyleCatalog styleCatalog, IEnumerable<KeyValuePair<string, string>> replacements)
+    {
+        ArgumentNullException.ThrowIfNull(styleCatalog);
+        return new ViewRenderingStyleReplacementPlan(Prepare(project, styleCatalog.ToD3D12PresetCatalog(), replacements));
+    }
+}
+
+public sealed class ViewRenderingStyleReference
+{
+    public RenderingPresetReference Preset { get; }
+    public ViewStylePresetResult Resolution { get; }
+    public bool IsDefault { get; }
+    public IReadOnlyList<Guid> ExplicitObjectIds { get; }
+    public IReadOnlyList<Guid> AffectedObjectIds { get; }
+
+    internal ViewRenderingStyleReference(D3D12ViewRenderingStyleReference native)
+    {
+        Preset = native.Preset;
+        Resolution = D3D12ViewStyleCatalog.ToViewPresetResult(native.Resolution);
+        IsDefault = native.IsDefault;
+        ExplicitObjectIds = native.ExplicitObjectIds;
+        AffectedObjectIds = native.AffectedObjectIds;
+    }
+}
+
+public sealed class ViewRenderingStyleReplacementInspection
+{
+    public IReadOnlyList<ViewRenderingStyleReference> References { get; }
+    public IReadOnlyList<ViewRenderingStyleReference> MissingStyles { get; }
+    public IReadOnlyList<ViewStylePresetResult> AvailableStyles { get; }
+
+    private ViewRenderingStyleReplacementInspection(
+        IReadOnlyList<ViewRenderingStyleReference> references,
+        IReadOnlyList<ViewRenderingStyleReference> missingStyles,
+        IReadOnlyList<ViewStylePresetResult> availableStyles)
+    {
+        References = references;
+        MissingStyles = missingStyles;
+        AvailableStyles = availableStyles;
+    }
+
+    internal static ViewRenderingStyleReplacementInspection FromNative(D3D12ViewRenderingStyleReplacementInspection native)
+    {
+        var refs = Array.AsReadOnly(native.References.Select(static r => new ViewRenderingStyleReference(r)).ToArray());
+        var missing = Array.AsReadOnly(native.MissingStyles.Select(static r => new ViewRenderingStyleReference(r)).ToArray());
+        var available = Array.AsReadOnly(native.AvailableStyles.Select(D3D12ViewStyleCatalog.ToViewPresetResult).ToArray());
+        return new(refs, missing, available);
+    }
+}
+
+public sealed class ViewRenderingStyleReplacementPlan
+{
+    private readonly D3D12ViewRenderingStyleReplacementPlan native;
+    public ViewRenderingStyleReplacementInspection Inspection { get; }
+    public IReadOnlyDictionary<string, string> Replacements => native.Replacements;
+    public IReadOnlyList<ViewRenderingStyleReference> UnresolvedStyles { get; }
+    public bool CanConfirm => native.CanConfirm;
+
+    internal ViewRenderingStyleReplacementPlan(D3D12ViewRenderingStyleReplacementPlan native)
+    {
+        this.native = native;
+        Inspection = ViewRenderingStyleReplacementInspection.FromNative(native.Inspection);
+        UnresolvedStyles = Array.AsReadOnly(native.UnresolvedStyles.Select(static r => new ViewRenderingStyleReference(r)).ToArray());
+    }
+
+    public void Confirm(SceneProjectSession project, CancellationToken cancellationToken = default)
+        => native.Confirm(project, cancellationToken);
 }

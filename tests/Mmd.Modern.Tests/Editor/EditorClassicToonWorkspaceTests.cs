@@ -63,8 +63,11 @@ public sealed partial class EditorClassicToonPackageTests
             await workspace.ApplyClassicToonAsync(id, [1, 2], replacementPath, Token);
             var after = Assert.IsType<EditorClassicDocumentState>(workspace.ProjectMetadata);
             Assert.NotSame(before, after); after.ValidateSession(session); after.Toons!.Validate(session);
-            Assert.Same(before.Effects, after.Effects); Assert.Same(before.FrozenEffects, after.FrozenEffects);
-            Assert.Same(before.Tree, after.Tree); Assert.Same(before.Emm, after.Emm);
+            Assert.Same(before.Effects, after.Effects);
+            Assert.Equal(before.HasFrozenEffects, after.HasFrozenEffects);
+            Assert.Equal(before.HasTree, after.HasTree);
+            Assert.Same(before.EmmDocument, after.EmmDocument);
+            Assert.Same(before.EmmImportPlan, after.EmmImportPlan);
             Assert.Same(beforeModel, session.CaptureAuthoredContent().Motions[0].Model);
             Assert.Same(beforeMotion, session.CaptureAuthoredContent().Motions[0].Motion);
             Assert.Equal(200, Pixel(session.Objects[0].Source, 2)); Assert.Equal(51, Pixel(beforeSource, 2));
@@ -78,8 +81,10 @@ public sealed partial class EditorClassicToonPackageTests
             var restored = Assert.IsType<EditorClassicDocumentState>(reopened.ProjectMetadata);
             restored.ValidateSession(reopened.Session!); restored.Toons!.Validate(reopened.Session!);
             Assert.Equal(200, Pixel(reopened.Session!.Objects[0].Source, 2));
-            Assert.NotNull(restored.FrozenEffects);
-            Assert.Equal(fxBytes, restored.Tree!.CopyFileBytes(Assert.Single(restored.Tree.DependencyGraph!.Nodes).RelativePath));
+            Assert.True(restored.HasFrozenEffects);
+            var restoredNative = D3D9ClassicCompatRuntimeFactory.UnwrapEffectsPreparation(restored.Effects!);
+            Assert.NotNull(restoredNative.FrozenEffects);
+            Assert.Equal(fxBytes, restoredNative.Tree!.CopyFileBytes(Assert.Single(restoredNative.Tree.DependencyGraph!.Nodes).RelativePath));
             Assert.Equal(inspections, inspector.Calls);
 
             // 十槽界面的“恢复默认”：Common 槽 5 写回原版图片，单独贴图材质 2 保持替换；可撤销/重做。
@@ -89,7 +94,7 @@ public sealed partial class EditorClassicToonPackageTests
             await workspace.RestoreClassicToonAsync(id, 5, original, Token);
             var reset = Assert.IsType<EditorClassicDocumentState>(workspace.ProjectMetadata);
             reset.ValidateSession(session); reset.Toons!.Validate(session);
-            Assert.Same(after.Effects, reset.Effects); Assert.Same(after.Tree, reset.Tree);
+            Assert.Same(after.Effects, reset.Effects); Assert.Equal(after.HasTree, reset.HasTree);
             Assert.False(reset.Toons.DescribeCommonSlots(id, beforeModel)[4].Replaced);
             Assert.Equal(51, Pixel(session.Objects[0].Source, 1)); Assert.Equal(200, Pixel(session.Objects[0].Source, 2));
             Assert.Same(beforeModel, session.CaptureAuthoredContent().Motions[0].Model);
@@ -110,8 +115,10 @@ public sealed partial class EditorClassicToonPackageTests
             reopened.Open(classicCopy, Token);
             var roundTrip = Assert.IsType<EditorClassicDocumentState>(reopened.ProjectMetadata);
             Assert.Equal(200, Pixel(reopened.Session!.Objects[0].Source, 2));
-            Assert.NotNull(roundTrip.FrozenEffects);
-            Assert.Equal(fxBytes, roundTrip.Tree!.CopyFileBytes(Assert.Single(roundTrip.Tree.DependencyGraph!.Nodes).RelativePath));
+            Assert.True(roundTrip.HasFrozenEffects);
+            var roundTripNative = D3D9ClassicCompatRuntimeFactory.UnwrapEffectsPreparation(roundTrip.Effects!);
+            Assert.NotNull(roundTripNative.FrozenEffects);
+            Assert.Equal(fxBytes, roundTripNative.Tree!.CopyFileBytes(Assert.Single(roundTripNative.Tree.DependencyGraph!.Nodes).RelativePath));
         }
         finally { Directory.Delete(directory, true); }
     }

@@ -160,7 +160,7 @@ public sealed class RayGiScene
         }
     }
     public ReadOnlySpan<RayGiTriangleGpu> Triangles => originalGeometry?.Triangles.Value ?? triangles;
-    internal int TriangleCount => originalGeometry?.TriangleCount ?? triangles!.Length;
+    public int TriangleCount => originalGeometry?.TriangleCount ?? triangles!.Length;
     public ReadOnlySpan<RayGiMaterialGpu> Materials => materials;
     /// <summary>Empty selects the accepted identity compute shader; otherwise one row per material.
     /// Only mapped diffuse colour is transformed. Raw alpha and sphere visibility remain in Materials.</summary>
@@ -256,11 +256,11 @@ public sealed class RayGiScene
     public static RayGiScene FromOriginal(OriginalFrameScene frame)
     { ArgumentNullException.ThrowIfNull(frame); return SceneCache.GetValue(frame.Surface, static _ => new()).Get(frame.Surface, frame, requireTriangles: true); }
 
-    internal static RayGiScene FromOriginalForGpu(OriginalFrameScene frame)
+    public static RayGiScene FromOriginalForGpu(OriginalFrameScene frame)
     { ArgumentNullException.ThrowIfNull(frame); return SceneCache.GetValue(frame.Surface, static _ => new()).Get(frame.Surface, frame, requireTriangles: false); }
 
     // A recorder can build the payload into a caller-owned buffer without storing it in the snapshot.
-    internal void WriteTriangleRows(RayGiTriangleGpu[] destination)
+    public void WriteTriangleRows(RayGiTriangleGpu[] destination)
     {
         ArgumentNullException.ThrowIfNull(destination);
         if (destination.Length != TriangleCount)

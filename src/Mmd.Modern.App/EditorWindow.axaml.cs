@@ -208,6 +208,10 @@ public partial class EditorWindow : Window
         {
             var settings = shell.CreateOutputSettingsViewModel();
             if (sender is MenuItem { Tag: OutputMediaKind kind }) settings.MediaKindIndex = (int)kind;
+            if (EditorRenderEngineOptions.UsesModernQualityPreferences(shell.Workspace.RenderEngine) &&
+                ObservedPreviewCapabilities(this.FindControl<EditorViewportHost>("SceneViewport")?.AdapterName) is
+                    { PathTracingSoftwareAvailability: not EditorCapabilityAvailability.Unknown } observed)
+                settings.ApplyGiCapabilities(observed);
             var dialog = new OutputSettingsWindow(settings, shell.HasProject);
             var result = await dialog.ShowDialog<OutputSettingsDraft?>(this);
             if (result is not null && ReferenceEquals(shell, _shell))
@@ -261,7 +265,11 @@ public partial class EditorWindow : Window
         else
             viewport.SetPluginRenderState(null);
         // Authored lighting does not depend on the frame; a pure playback advance leaves it unchanged.
-        if (!ReferenceEquals(args, EditorShellViewModel.PlaybackFrameAdvanced)) RefreshLightingInspector();
+        if (!ReferenceEquals(args, EditorShellViewModel.PlaybackFrameAdvanced))
+        {
+            RefreshLightingInspector();
+            RefreshPhysicalStageConflictBanner();
+        }
         viewport.RequestRender();
     }
 

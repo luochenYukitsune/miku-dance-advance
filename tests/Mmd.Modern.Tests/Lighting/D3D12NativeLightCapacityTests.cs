@@ -51,7 +51,7 @@ public sealed class D3D12NativeLightCapacityTests
         var stats = session.NativeLightStatistics!;
         Assert.Equal(32, stats.EnabledLights); Assert.Equal(faces, stats.ShadowFaces);
         Assert.Equal(faces, stats.ShadowCasterDraws);
-        Assert.Equal(32, stats.ShadowDrawCalls);
+        Assert.Equal(faces, stats.ShadowDrawCalls);
         Assert.Equal(faces, stats.ShadowDrawCalls + stats.ShadowCulledDraws);
         Evidence("shadow-" + kind, session, watch.Elapsed.TotalMilliseconds, shadowed);
         var noLastShadow = lights.Select((light, index) => index == 31 ? light with { CastShadows = false } : light).ToArray();

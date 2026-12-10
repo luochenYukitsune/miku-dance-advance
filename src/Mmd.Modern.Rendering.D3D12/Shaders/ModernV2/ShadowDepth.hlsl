@@ -1,16 +1,19 @@
 #include "Common.hlsli"
+#include "MaterialCommon.hlsli"
 
 // M3 Shadow Depth & Hair Depth Pre-Pass shader with Alpha Cutout support.
 // Used for:
 // - Per-Character Shadow Map (PCSM)
 // - Scene CSM cascades (2-3)
 // - Screen-Space Hair Depth Pre-Pass (Hair materials only)
+// - Native additional light shadow atlas (projectionMode == 5u)
 // RootConstants g_RootU0.x selects projection mode:
 //   0 = PCSM (g_PcsmLightViewProj)
 //   1 = CSM Cascade 0
 //   2 = CSM Cascade 1
 //   3 = CSM Cascade 2
 //   4 = Camera ViewProjection (Hair Depth Pre-Pass)
+//   5 = Native Light Shadow Atlas
 
 cbuffer DrawCB : register(b2, space0)
 {
@@ -22,6 +25,11 @@ struct VSIn
     float3 Position : POSITION;
     float3 Normal   : NORMAL;
     float2 Uv       : TEXCOORD0;
+#ifdef MDA_V2_HAS_VERTEX_EXTRAS
+    float3 SmoothNormal  : NORMAL1;
+    float  OutlineWeight : TEXCOORD1;
+    float4 VertexColor   : COLOR0;
+#endif
 };
 
 struct VSOut
@@ -29,6 +37,8 @@ struct VSOut
     float4 Position     : SV_POSITION;
     float2 Uv           : TEXCOORD0;
     float2 AdditionalUv : TEXCOORD1;
+    float3 WorldNormal  : TEXCOORD2;
+    float4 VertexColor  : COLOR0;
 };
 
 float4x4 SelectProjection(uint mode)
@@ -51,21 +61,19 @@ VSOut VSDepth(VSIn input, uint vertexId : SV_VertexID)
     o.AdditionalUv = input.Uv;
     if (g_Draw.LightReceiverMeta.w != MDA_INVALID_RESOURCE)
         o.AdditionalUv = asfloat(g_RawBuf[NonUniformResourceIndex(g_Draw.LightReceiverMeta.w)].Load2(vertexId * 64u));
+
+    float3 worldN = mul(float4(input.Normal, 0.0), g_Draw.NormalWorld).xyz;
+    o.WorldNormal = dot(worldN, worldN) > 1e-12 ? normalize(worldN) : float3(0.0, 1.0, 0.0);
+#ifdef MDA_V2_HAS_VERTEX_EXTRAS
+    o.VertexColor = input.VertexColor;
+#else
+    o.VertexColor = float4(1.0, 1.0, 1.0, 1.0);
+#endif
     return o;
 }
 
 void PSDepthCutout(VSOut input)
 {
-    float alpha = g_Draw.BaseColor.a;
-    if ((g_Draw.MaterialMeta.z & MDA_MAT_HAS_DIFFUSE_TEX) != 0u && g_Draw.TexIndices0.x != MDA_INVALID_RESOURCE)
-    {
-        float4 texel = SampleBindless2D(g_Draw.TexIndices0.x, g_Draw.TexIndices1.z, input.Uv);
-        alpha *= texel.a;
-    }
-    if ((g_Draw.MaterialMeta.z & (MDA_MAT_SUB_TEXTURE_MULTIPLY | MDA_MAT_SUB_TEXTURE_ADD)) != 0u && g_Draw.TexIndices0.z != MDA_INVALID_RESOURCE)
-    {
-        alpha *= SampleBindless2D(g_Draw.TexIndices0.z, g_Draw.TexIndices1.z, input.AdditionalUv).a;
-    }
-    float cutoff = max(g_Draw.EmissionAndCutoff.w, 0.01);
-    clip(alpha - cutoff);
+    float alpha = MdaV2SampleCutoutAlpha(g_Draw, input.Uv, input.AdditionalUv, input.VertexColor);
+    MdaV2ClipGeometricCoverage(g_Draw, alpha, input.WorldNormal);
 }

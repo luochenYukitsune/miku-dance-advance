@@ -83,7 +83,7 @@ public sealed class D3D12RayGiSubTextureVisibilityTests
         for(int i=0;i<D3D12SsaaGiMemoryBudget.MaximumInFlightFrames;i++)using(session.Render(selected,33,25,rayGiOptions:options)){}
         int cached=session.Statistics!.CachedResources;
         string initialKeys=CacheKeys(session);
-        Assert.Contains("original-native-shadow",initialKeys);
+        Assert.Contains("modern-v2:renderer",initialKeys);
         for(int i=0;i<8;i++)
         {
             using var output=session.Render(Fixture(.2f+i*.01f,true,false),33,25,rayGiOptions:options);

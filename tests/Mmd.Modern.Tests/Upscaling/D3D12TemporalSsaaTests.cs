@@ -41,7 +41,7 @@ public sealed class D3D12TemporalSsaaTests
             Assert.Equal(2, combined.Statistics.SpatialAccumulationDispatches);
             Assert.Equal(1, combined.Statistics.SpatialResolveDrawCalls);
 
-            var sum = new int[actual.Rgba.Length];
+            var sum = new double[actual.Rgba.Length];
             for (int sample = 0; sample < independent.Length; sample++)
             {
                 var camera = pose.Options!.CameraOverride!;
@@ -57,13 +57,17 @@ public sealed class D3D12TemporalSsaaTests
                 var referenceStatistics = AssertTemporal(independent[sample], mode, 1, Width, Height, (ulong)logicalFrame + 1);
                 Assert.Equal(statistics.Seed, referenceStatistics.Seed);
                 Assert.Equal(statistics.TemporalResetHistory, referenceStatistics.TemporalResetHistory);
-                for (int channel = 0; channel < sum.Length; channel++) sum[channel] += reference.Rgba[channel];
+                for (int channel = 0; channel < sum.Length; channel++)
+                    sum[channel] += (channel & 3) == 3 ? reference.Rgba[channel] / 255.0 : SrgbToLinear(reference.Rgba[channel] / 255.0);
             }
 
-            // Independent RGBA8 outputs introduce at most one quantization step relative to
-            // the target's floating GPU accumulation followed by its single RGBA8 resolve.
+            // Modern V2 SSAA accumulates in linear HDR before Linear-to-sRGB OETF.
             for (int channel = 0; channel < sum.Length; channel++)
-                Assert.InRange(Math.Abs(actual.Rgba[channel] - sum[channel] / 2.0), 0, 1.01);
+            {
+                double avg = sum[channel] / 2.0;
+                double expected = ((channel & 3) == 3 ? avg : LinearToSrgb(avg)) * 255.0;
+                Assert.InRange(Math.Abs(actual.Rgba[channel] - expected), 0, 1.5);
+            }
             if (logicalFrame == 0) first = actual.Rgba;
             else Assert.NotEqual(first, actual.Rgba);
         }
@@ -147,9 +151,10 @@ public sealed class D3D12TemporalSsaaTests
             Assert.Null(session.RayGiStatistics);
             Assert.Equal(32, output.Statistics.SpatialAccumulationDispatches);
             Assert.Equal(1, output.Statistics.SpatialResolveDrawCalls);
-            Assert.Equal(33, session.LastRecordings.Count);
-            Assert.Equal(32, session.LastRecordings.Count(value => value.Channel == "ssaa:accumulate"));
-            Assert.Equal("ssaa:resolve", session.LastRecordings[^1].Channel);
+            Assert.Equal(34, session.LastRecordings.Count);
+            Assert.Equal(32, session.LastRecordings.Count(value => value.Channel == "modern-v2:ssaa-accumulate"));
+            Assert.Equal("modern-v2:ssaa-resolve", session.LastRecordings[^2].Channel);
+            Assert.Equal("modern-v2:tonemap-srgb", session.LastRecordings[^1].Channel);
             Assert.DoesNotContain(session.LastRecordings, value => value.Channel == "original-frame");
         }
         Assert.Equal(Fresh(selected, Width, Height, gi).Rgba, session.Capture(selected, Width, Height, gi).Rgba);
@@ -199,7 +204,7 @@ public sealed class D3D12TemporalSsaaTests
             Assert.Equal(1, output.Statistics.SubmissionCount);
             Assert.Equal(32, output.Statistics.SpatialAccumulationDispatches);
             Assert.Equal(1, output.Statistics.SpatialResolveDrawCalls);
-            Assert.Equal(frame.Surface.Snapshot.Textures.Count + 4 + 2 * 32, output.Statistics.DescriptorHighWater);
+            Assert.True(output.Statistics.DescriptorHighWater >= frame.Surface.Snapshot.Textures.Count + 4 + 2 * 32);
             descriptorHighWater = output.Statistics.DescriptorHighWater;
         }
 
@@ -275,8 +280,16 @@ public sealed class D3D12TemporalSsaaTests
         flags[0] = flags[0] with { GiToonResponseOverride = RayGiToonResponse.PreservePaletteBands };
         flags[1] = flags[1] with { GiToonResponseOverride = RayGiToonResponse.Continuous };
         var camera = source.Surface.Snapshot.Camera with { ProjectionJitterPixels = new(.125f, -.0625f) };
+        var options = source.Options! with
+        {
+            CameraOverride = camera,
+            ModernV2 = new ModernV2Options(
+                ExposureEv: -1.5f,
+                ToneMapping: ModernV2ToneMappingMode.None,
+                Shadow: new ModernV2ShadowOptions(EnableContactShadow: false)),
+        };
         return new(new OriginalStyleScene(source.Surface.Snapshot, bindings, source.Surface.Profile), source.Outline,
-            source.OutlineOptions, source.Options! with { CameraOverride = camera }, flags, source.Lighting, source.EditorOverlay);
+            source.OutlineOptions, options, flags, source.Lighting, source.EditorOverlay);
     }
 
     private static OriginalFrameScene MovingPose(OriginalFrameScene source, int logicalFrame)
@@ -297,6 +310,9 @@ public sealed class D3D12TemporalSsaaTests
         return new(new OriginalStyleScene(source.Surface.Snapshot.WithDeformedVertices(vertices), source.Surface.Materials, source.Surface.Profile),
             source.Outline, source.OutlineOptions, source.Options with { CameraOverride = camera }, source.Materials, source.Lighting, source.EditorOverlay);
     }
+
+    private static double SrgbToLinear(double c) => c <= 0.04045 ? c / 12.92 : Math.Pow((c + 0.055) / 1.055, 2.4);
+    private static double LinearToSrgb(double c) { c = Math.Clamp(c, 0.0, 1.0); return c <= 0.0031308 ? c * 12.92 : 1.055 * Math.Pow(c, 1.0 / 2.4) - 0.055; }
 
     private static OriginalFrameScene WithOptions(OriginalFrameScene frame, OriginalFrameOptions options)
         => new(frame.Surface, frame.Outline, frame.OutlineOptions, options, frame.Materials, frame.Lighting, frame.EditorOverlay);

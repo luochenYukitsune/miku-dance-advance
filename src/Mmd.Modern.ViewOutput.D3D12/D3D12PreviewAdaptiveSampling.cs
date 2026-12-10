@@ -4,6 +4,7 @@ using System.Security.Cryptography;
 using System.Text;
 using Mmd.Modern.Core;
 using Mmd.Modern.Rendering.D3D12;
+using Mmd.Modern.Rendering.D3D12.ModernV2;
 
 namespace Mmd.Modern.ViewOutput.D3D12;
 
@@ -22,7 +23,7 @@ internal sealed class D3D12PreviewAdaptiveSampling
     internal string? LastAdjustmentReason { get; private set; }
 
     internal void Prepare(int width, int height, ViewQualityOptions quality, OriginalFrameScene scene,
-        D3D12SurfaceStyleMap? styles = null)
+        D3D12SurfaceStyleMap? styles = null, IModernV2PluginStyleProvider? v2PluginStyles = null)
     {
         int requested = scene.Options?.SpatialSamples ?? 1;
         if (requested is not (1 or 2 or 4 or 8 or 16 or 32))
@@ -31,11 +32,11 @@ internal sealed class D3D12PreviewAdaptiveSampling
         // layout reuse the admitted choice instead of attempting the rejected count every frame.
         if (this.width == width && this.height == height && this.quality == quality
             && adaptiveVramSampling == quality.AdaptiveVramSampling
-            && requestedSamples == requested && resources?.Matches(scene, styles) == true) return;
+            && requestedSamples == requested && resources?.Matches(scene, styles, v2PluginStyles) == true) return;
         this.width = width; this.height = height; this.quality = quality;
         adaptiveVramSampling = quality.AdaptiveVramSampling;
         requestedSamples = requested; SpatialSamples = requested; adjustmentReason = null;
-        resources = new(scene, styles);
+        resources = new(scene, styles, v2PluginStyles);
     }
 
     internal bool Reduce(string reason)
@@ -72,19 +73,22 @@ internal sealed class D3D12PreviewAdaptiveSampling
         private readonly ResourceShape shape;
         private readonly IReadOnlyList<SceneTexture> textures;
         private readonly MaterialSamplingKey[] materialResources;
+        private readonly IModernV2PluginStyleProvider? v2PluginStyles;
 
-        internal ResourceContext(OriginalFrameScene scene, D3D12SurfaceStyleMap? styles)
+        internal ResourceContext(OriginalFrameScene scene, D3D12SurfaceStyleMap? styles, IModernV2PluginStyleProvider? v2PluginStyles)
         {
             shape = ResourceShape.Create(scene);
             textures = scene.Surface.Snapshot.Textures;
+            this.v2PluginStyles = v2PluginStyles;
             materialResources = new MaterialSamplingKey[scene.Materials.Count];
             for (int index = 0; index < materialResources.Length; index++)
                 materialResources[index] = CreateMaterialKey(styles, index);
         }
 
-        internal bool Matches(OriginalFrameScene scene, D3D12SurfaceStyleMap? styles)
+        internal bool Matches(OriginalFrameScene scene, D3D12SurfaceStyleMap? styles, IModernV2PluginStyleProvider? nextV2PluginStyles)
         {
             if (shape != ResourceShape.Create(scene)) return false;
+            if (!ModernV2PluginStyleEquivalence.Equivalent(v2PluginStyles, nextV2PluginStyles)) return false;
             var nextTextures = scene.Surface.Snapshot.Textures;
             for (int index = 0; index < textures.Count; index++)
                 if (!ReferenceEquals(textures[index], nextTextures[index])) return false;

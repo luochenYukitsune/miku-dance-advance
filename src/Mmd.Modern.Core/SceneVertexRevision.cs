@@ -10,7 +10,7 @@ public readonly record struct SceneVertexRange(int Start, int Count);
 /// This metadata retains no snapshot, vertex array, parent revision or earlier frame.</summary>
 public sealed class SceneVertexRevision
 {
-    internal const int ChunkSize = 4096;
+    public const int ChunkSize = 4096;
     private static readonly ConditionalWeakTable<object, SceneVertexRevision> revisions = new();
     private readonly object[] chunks;
     public int VertexCount { get; }

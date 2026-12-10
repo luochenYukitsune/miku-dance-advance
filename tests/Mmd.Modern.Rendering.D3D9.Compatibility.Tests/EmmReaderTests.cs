@@ -230,7 +230,7 @@ public sealed class EmmReaderTests
     private static object ReadStream(Stream stream, params (string Name, object Value)[] settings)
     {
         var reader = ReaderType();
-        var optionType = reader.Assembly.GetType("Mmd.Modern.Rendering.D3D9.Compatibility.EmmReadOptions");
+        var optionType = reader.Assembly.GetType("Mmd.Modern.Formats.EmmReadOptions");
         Assert.NotNull(optionType);
         var options = Activator.CreateInstance(optionType);
         foreach (var (name, value) in settings) optionType.GetProperty(name)!.SetValue(options, value);
@@ -242,7 +242,7 @@ public sealed class EmmReaderTests
     }
     private static Type ReaderType()
     {
-        var type = typeof(ExperimentalD3D9SurfaceSession).Assembly.GetType("Mmd.Modern.Rendering.D3D9.Compatibility.EmmReader");
+        var type = typeof(EmmReader).Assembly.GetType("Mmd.Modern.Formats.EmmReader");
         Assert.NotNull(type);
         return type;
     }
@@ -270,7 +270,7 @@ public sealed class EmmReaderTests
     {
         var error = Record.Exception(() => Read(bytes, options));
         Assert.NotNull(error);
-        Assert.Equal("Mmd.Modern.Rendering.D3D9.Compatibility.EmmFormatException", error.GetType().FullName);
+        Assert.Equal("Mmd.Modern.Formats.EmmFormatException", error.GetType().FullName);
         Assert.Contains(Items(error, "Diagnostics"), d => Get<string>(d, "Code") == code);
     }
 

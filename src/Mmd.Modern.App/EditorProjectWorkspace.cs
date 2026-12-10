@@ -6,7 +6,7 @@ using Mmd.Modern.Formats;
 using Mmd.Modern.Physics;
 using Mmd.Modern.Physics.Runtime;
 using Mmd.Modern.Plugins.Contracts;
-using Mmd.Modern.Rendering.D3D12;
+using Mmd.Modern.ViewOutput;
 using Mmd.Modern.ViewOutput.D3D12;
 
 namespace Mmd.Modern.App;
@@ -122,7 +122,6 @@ public sealed partial class EditorProjectWorkspace : IDisposable
     public IReadOnlyList<SceneActorMotion> Motions => Session?.CaptureAuthoredContent().Motions ?? [];
     internal EditorPluginService? PluginService { get; private set; }
     internal D3D12ViewStyleCatalog StyleCatalog => PluginService?.CurrentStyleCatalog ?? D3D12ViewStyleCatalog.Empty;
-    internal D3D12StylePresetCatalog PresetCatalog => PluginService?.CurrentPresetCatalog ?? D3D12StylePresetCatalog.BuiltIn;
     internal D3D12ViewPostProcessCatalog PostProcessCatalog => PluginService?.CurrentPostProcessCatalog ?? D3D12ViewPostProcessCatalog.Empty;
     internal D3D12ViewSkyCatalog SkyCatalog => PluginService?.CurrentSkyCatalog ?? D3D12ViewSkyCatalog.Empty;
     private long pluginRenderRevision;
@@ -143,7 +142,7 @@ public sealed partial class EditorProjectWorkspace : IDisposable
             result[i] = new PostProcessEntrySnapshot(
                 entry.EffectId,
                 entry.Enabled,
-                entry.Parameters is null ? null : D3D12StylePluginAdapter.DetachBindingData(entry.Parameters),
+                entry.Parameters is null ? null : D3D12ViewRendererHost.DetachBindingData(entry.Parameters),
                 missing);
         }
         return result;
@@ -158,7 +157,7 @@ public sealed partial class EditorProjectWorkspace : IDisposable
         return new SkyEnvironmentStateSnapshot(
             sky.Enabled,
             sky.EnvironmentId,
-            sky.Parameters is null ? null : D3D12StylePluginAdapter.DetachBindingData(sky.Parameters),
+            sky.Parameters is null ? null : D3D12ViewRendererHost.DetachBindingData(sky.Parameters),
             missing);
     }
 
@@ -182,7 +181,7 @@ public sealed partial class EditorProjectWorkspace : IDisposable
         if (parameters is null)
             StyleGlobalParameters.Remove(styleId);
         else
-            StyleGlobalParameters[styleId] = D3D12StylePluginAdapter.DetachBindingData(parameters);
+            StyleGlobalParameters[styleId] = D3D12ViewRendererHost.DetachBindingData(parameters);
         var after = SnapshotStyleGlobals();
         pluginRenderRevision++;
         RecordHistory(new HistoryStep(
@@ -456,6 +455,50 @@ public sealed partial class EditorProjectWorkspace : IDisposable
         PluginService?.EventBus.Publish(new LightingChangedEvent(DateTimeOffset.UtcNow, DocumentId, draft.SelectedLightId));
     }
 
+    public int RegeneratePhysicalStageLights(Vector3? workingFocus = null)
+    {
+        RequireNoActivePluginTransaction();
+        var session = Session ?? throw new InvalidOperationException(EditorLocalization.Text("请先载入模型。"));
+        var stageObjects = session.Objects.Where(obj => session.GetModelPurpose(obj.Id).PhysicalStage).ToArray();
+        if (stageObjects.Length == 0) return 0;
+
+        int createdCount = 0;
+        bool changed = false;
+        Edit(edit =>
+        {
+            foreach (var obj in stageObjects)
+            {
+                var cleaned = EditorIndoorImportLighting.RemoveAutoPhysicalStageLights(edit.Lighting.Snapshot, obj.Id);
+                if (!ReferenceEquals(cleaned, edit.Lighting.Snapshot))
+                {
+                    edit.Lighting.ReplaceSnapshot(cleaned);
+                    changed = true;
+                }
+            }
+            foreach (var obj in stageObjects)
+            {
+                var lights = EditorIndoorImportLighting.CreatePhysicalStageLights(
+                    obj.Source, obj.Id, workingFocus, edit.Lighting.Snapshot,
+                    requestedCount: null, EditorIndoorImportLighting.DefaultPhysicalStageIntensity, forceRegenerate: true);
+                if (lights.Count == 0) continue;
+                Guid? groupId = null;
+                if (lights.Count > 1)
+                {
+                    groupId = Guid.NewGuid();
+                    string label = EditorLocalization.Text("Mda.Text.Context.Room.PhysicalStageLightName");
+                    edit.Lighting.AddGroup(new SceneLightGroup(groupId.Value, $"{obj.Name} · {label}"));
+                }
+                foreach (var light in lights)
+                    edit.Lighting.Add(light with { GroupId = groupId });
+                createdCount += lights.Count;
+                changed = true;
+            }
+        }, null, preservePoseDrafts: true, preserveRenderBinding: ReferenceEquals(RenderEngine, EditorModernRenderEngine.Instance));
+        if (changed)
+            PluginService?.EventBus.Publish(new LightingChangedEvent(DateTimeOffset.UtcNow, DocumentId, null));
+        return createdCount;
+    }
+
     private void Edit(Action<SceneProjectEdit> edit, Action? commitMappings, IReadOnlyList<(Guid ObjectId, int BoneIndex)>? preserveWorld = null,
         bool preservePoseDrafts = false, bool preserveRenderBinding = false, Action<bool>? poseDraftHistory = null, Action<bool>? postRefreshDraftHistory = null)
     {
@@ -512,10 +555,26 @@ public sealed partial class EditorProjectWorkspace : IDisposable
         var item = session.Objects.Single(obj => obj.Id == draft.ObjectId);
         var actor = Motions.Single(value => value.ObjectId == draft.ObjectId);
         var previousPurpose = session.GetModelPurpose(item.Id);
-        // Ordinary property edits preserve the imported stage. An explicit legacy lighting choice replaces it.
-        bool physicalStage = previousPurpose.PhysicalStage && draft.Role == ModelRole.Environment && draft.EnvironmentIndoor is null;
-        bool? environmentIndoor = draft.Role == ModelRole.Environment && !physicalStage
-            ? draft.EnvironmentIndoor ?? previousPurpose.EnvironmentIndoor : null;
+        bool physicalStage;
+        bool? environmentIndoor;
+        if (draft.Role != ModelRole.Environment)
+        {
+            physicalStage = false;
+            environmentIndoor = null;
+        }
+        else if (draft.PhysicalStage is { } explicitPhysicalStage)
+        {
+            physicalStage = explicitPhysicalStage;
+            environmentIndoor = physicalStage
+                ? null
+                : draft.EnvironmentIndoor ?? (previousPurpose.PhysicalStage ? null : previousPurpose.EnvironmentIndoor);
+        }
+        else
+        {
+            // Ordinary property edits preserve the imported stage. An explicit legacy lighting choice replaces it.
+            physicalStage = previousPurpose.PhysicalStage && draft.EnvironmentIndoor is null;
+            environmentIndoor = !physicalStage ? draft.EnvironmentIndoor ?? previousPurpose.EnvironmentIndoor : null;
+        }
         var oldStyle = session.RenderingStyles.ModelOverrides.TryGetValue(item.Id, out var style) ? style : (RenderingPresetReference?)null;
         MaterialBindings.TryGetValue(item.Id, out var oldProfile);
         if (item.Name == draft.Name && item.Role == draft.Role && item.Position == draft.Position && item.Rotation == draft.Rotation && item.Scale == draft.Scale
@@ -526,8 +585,7 @@ public sealed partial class EditorProjectWorkspace : IDisposable
         {
             if (profile.OutlineWidths.Count != 0 && !EditorRenderEngineOptions.UsesModernQualityPreferences(RenderEngine))
                 throw new NotSupportedException(EditorLocalization.Text("Mda.Text.OutlineScale.ModernOnly"));
-            var catalog = PresetCatalog;
-            var selected = catalog.Find((draft.StyleOverride ?? session.RenderingStyles.DefaultStyle).StableId);
+            var selected = StyleCatalog.FindPreset((draft.StyleOverride ?? session.RenderingStyles.DefaultStyle).StableId);
             if (!selected.IsAvailable || selected.Definition is null) throw new NotSupportedException(selected.Diagnostic);
             _ = D3D12MaterialBindingProfileResolver.Resolve(profile, item.Source, item.Id, selected.Definition.PipelineId, StyleCatalog);
         }
@@ -580,7 +638,7 @@ public sealed partial class EditorProjectWorkspace : IDisposable
 
     private void ValidateStyleForModels(RenderingPresetReference style, IEnumerable<EditableSceneObject> models)
     {
-        var selected = PresetCatalog.Find(style.StableId);
+        var selected = StyleCatalog.FindPreset(style.StableId);
         if (!selected.IsAvailable || selected.Definition is null)
             throw new NotSupportedException(EditorLocalization.Format("画风预设“{0}”不可用。{1}", style.StableId, selected.Diagnostic));
         var styleCatalog = StyleCatalog;
@@ -649,7 +707,7 @@ public sealed partial class EditorProjectWorkspace : IDisposable
     }
 
     /// <summary>Applies a validated style-replacement plan to the active session as one undoable edit.</summary>
-    public void ApplyRenderingStyleReplacements(D3D12ViewRenderingStyleReplacementPlan plan, CancellationToken cancellationToken = default)
+    public void ApplyRenderingStyleReplacements(ViewRenderingStyleReplacementPlan plan, CancellationToken cancellationToken = default)
     {
         RequireNoActivePluginTransaction();
         ArgumentNullException.ThrowIfNull(plan);

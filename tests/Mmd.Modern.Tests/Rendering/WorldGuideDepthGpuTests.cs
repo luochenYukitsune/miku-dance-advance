@@ -38,8 +38,8 @@ public sealed class WorldGuideDepthGpuTests
         AssertColor(shown, 64, 62, 0, 255, 0); // Selection helpers are always on top.
         Assert.Equal(2, session.EditorOverlayDrawCalls);
         Assert.Contains(session.LastRecordings, r => r.Channel == "editor:world-guide-depth");
-        Assert.Contains(session.LastTargets, t => t.Name == "$editor-guide-depth" && t.Width == 128 && t.Height == 96);
-        Assert.True(session.LastRecordings.ToList().FindIndex(r => r.Channel == "diffusion:y")
+        Assert.Contains(session.LastTargets, t => t.Name == "$editor-visibility-depth" && t.Width == 128 && t.Height == 96);
+        Assert.True(session.LastRecordings.ToList().FindIndex(r => r.Channel == "modern-v2:tonemap-srgb")
             < session.LastRecordings.ToList().FindIndex(r => r.Channel == "editor:world-guides"));
         Assert.Equal(session.Capture(frame, 128, 96, upscaling: upscale, diffusion: diffusion).Rgba,
             session.Capture(editing, 128, 96, upscaling: upscale, diffusion: diffusion).Rgba);
@@ -56,13 +56,13 @@ public sealed class WorldGuideDepthGpuTests
         using (session.Render(frame, 128, 96))
         {
             Assert.Equal(0, session.EditorOverlayDrawCalls);
-            Assert.DoesNotContain(session.LastTargets, t => t.Name == "$editor-guide-depth");
+            Assert.DoesNotContain(session.LastTargets, t => t.Name == "$editor-visibility-depth");
         }
         var helpers = WithOverlay(frame, new([new(new(.1f, .5f), new(.9f, .5f), new(1, 0, 1, 1), 2)]));
         var shown = ReadPreview(session, helpers);
         AssertColor(shown, 64, 48, 255, 0, 255);
         Assert.Equal(1, session.EditorOverlayDrawCalls);
-        Assert.DoesNotContain(session.LastTargets, t => t.Name == "$editor-guide-depth");
+        Assert.DoesNotContain(session.LastTargets, t => t.Name == "$editor-visibility-depth");
     }
 
     [Fact]
@@ -96,11 +96,11 @@ public sealed class WorldGuideDepthGpuTests
             Assert.False(session.TemporalUpscalingStatistics!.ResetHistory);
             AssertColor(shown, 20, 48, 255, 0, 255);
             Assert.False(IsColor(shown, 64, 48, 255, 0, 255));
-            Assert.Contains(session.LastTargets, t => t.Name == "$editor-guide-depth" && t.Width == 128 && t.Height == 96);
+            Assert.Contains(session.LastTargets, t => t.Name == "$editor-visibility-depth" && t.Width == 128 && t.Height == 96);
         }
         ReadPreview(session, frame, temporal: temporal);
         Assert.False(session.TemporalUpscalingStatistics!.ResetHistory);
-        Assert.DoesNotContain(session.LastTargets, t => t.Name == "$editor-guide-depth");
+        Assert.DoesNotContain(session.LastTargets, t => t.Name == "$editor-visibility-depth");
     }
 
     private static OriginalFrameScene Frame(bool leftHanded, byte alpha, int quality)

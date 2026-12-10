@@ -56,10 +56,18 @@ public sealed class D3D12RayGiRasterTests
     public void TransparentForegroundAttenuatesIndirectColorInOriginalSourceOrder()
     {
         using var session=new D3D12FrameSession();var baseFrame=Fixture();var overlay=Fixture(overlay:true);
+        static OriginalFrameScene NoToneMap(OriginalFrameScene s) => new(s.Surface, s.Outline, s.OutlineOptions,
+            s.Options! with { ModernV2 = new ModernV2Options(ToneMapping: ModernV2ToneMappingMode.None, Shadow: new(EnableContactShadow: false)) },
+            s.Materials, s.Lighting, s.EditorOverlay);
+        baseFrame = NoToneMap(baseFrame); overlay = NoToneMap(overlay);
+        static double SrgbToLin(byte b) { double c = b / 255.0; return c <= 0.04045 ? c / 12.92 : Math.Pow((c + 0.055) / 1.055, 2.4); }
         var b0=session.Capture(baseFrame,Width,Height);var b1=session.Capture(baseFrame,Width,Height,rayGiOptions:Gi);
         var o0=session.Capture(overlay,Width,Height);var o1=session.Capture(overlay,Width,Height,rayGiOptions:Gi);
-        int center=(Height/2*Width+Width/2)*4;int originalDelta=b1.Rgba[center]-b0.Rgba[center],overlayDelta=o1.Rgba[center]-o0.Rgba[center];
-        Assert.True(originalDelta>20);Assert.InRange(overlayDelta,originalDelta/2-2,originalDelta/2+2);
+        int center=(Height/2*Width+Width/2)*4;
+        double originalLinearDelta=SrgbToLin(b1.Rgba[center])-SrgbToLin(b0.Rgba[center]);
+        double overlayLinearDelta=SrgbToLin(o1.Rgba[center])-SrgbToLin(o0.Rgba[center]);
+        Assert.True(originalLinearDelta>0.03);
+        Assert.InRange(overlayLinearDelta,originalLinearDelta*0.5-0.01,originalLinearDelta*0.5+0.01);
         Assert.Equal(0,BackgroundChanges(o0,o1));
     }
 
@@ -67,8 +75,14 @@ public sealed class D3D12RayGiRasterTests
     public void SampledSphereAlphaUsesTheSameReceiverEligibilityAsDiffuseAlpha()
     {
         using var session=new D3D12FrameSession();PositiveControl(session);
-        var frame=Fixture(sphereAlpha:128);var off=session.Capture(frame,Width,Height);var on=session.Capture(frame,Width,Height,rayGiOptions:Gi);
-        Assert.Equal(off.Rgba,on.Rgba);
+        // R1.4: regular .sph (OriginalSphereMode.Multiply) never alters alpha/eligibility, while SubTextureMultiply does.
+        var mulFrame=Fixture(sphereAlpha:128,sphereMode:OriginalSphereMode.Multiply);
+        var offMul=session.Capture(mulFrame,Width,Height);var onMul=session.Capture(mulFrame,Width,Height,rayGiOptions:Gi);
+        Assert.True(Changes(offMul,onMul)>100);Assert.Equal(0,BackgroundChanges(offMul,onMul));
+
+        var subFrame=Fixture(sphereAlpha:128,sphereMode:OriginalSphereMode.SubTexture);
+        var offSub=session.Capture(subFrame,Width,Height);var onSub=session.Capture(subFrame,Width,Height,rayGiOptions:Gi);
+        Assert.Equal(offSub.Rgba,onSub.Rgba);
     }
 
     [Fact]
@@ -149,7 +163,8 @@ public sealed class D3D12RayGiRasterTests
     private static long RedDelta(RenderedFrame a,RenderedFrame b)=>Enumerable.Range(0,Width*Height).Sum(p=>(long)b.Rgba[p*4]-a.Rgba[p*4]);
 
     internal static OriginalFrameScene Fixture(float center=0,byte textureAlpha=255,float materialAlpha=1,bool overlay=false,bool outline=false,
-        float receiverZ=0,float far=30,OriginalTextureSampling sampling=OriginalTextureSampling.PointClamp,bool textureColors=false,byte sphereAlpha=255)
+        float receiverZ=0,float far=30,OriginalTextureSampling sampling=OriginalTextureSampling.PointClamp,bool textureColors=false,byte sphereAlpha=255,
+        OriginalSphereMode sphereMode=OriginalSphereMode.Multiply)
     {
         static SceneVertex[] Quad(float z,float x0,float x1,float halfY,Vector3 n,Vector2 uv)=>[
             new(new(x0,-halfY,z),n,uv),new(new(x1,-halfY,z),n,uv),new(new(x1,halfY,z),n,uv),new(new(x0,halfY,z),n,uv)];
@@ -167,8 +182,15 @@ public sealed class D3D12RayGiRasterTests
         if(outline)Add("outline foreground",Quad(-1,-1,1,1.5f,-Vector3.UnitZ,Vector2.Zero),Vector4.One,surface:false,reverse:true);
         var camera=new SceneCamera(new(0,0,-6),Vector3.Zero,Vector3.UnitY,4.5f,.1f,far);
         SceneTexture[] textures=textureColors?[new("red-green",2,1,[255,0,0,255,0,255,0,255])]:[new("half alpha",1,1,[255,255,255,textureAlpha])];
-        if(sphereAlpha<255){textures=[..textures,new("sphere alpha",1,1,[255,255,255,sphereAlpha])];bindings[0]=bindings[0] with {SphereTexture=1,SphereMode=OriginalSphereMode.Multiply};}
-        var snapshot=new SceneSnapshot(vertices.ToArray(),indices.ToArray(),materials,textures,camera:camera,lightDirection:Vector3.Normalize(new(.5f,1,.5f)));
+        SceneAdditionalUvs? additionalUvs=null;
+        if(sphereAlpha<255)
+        {
+            textures=[..textures,new("sphere alpha",1,1,[255,255,255,sphereAlpha])];
+            bindings[0]=bindings[0] with {SphereTexture=1,SphereMode=sphereMode};
+            if(sphereMode==OriginalSphereMode.SubTexture)
+                additionalUvs=new(1,Enumerable.Repeat(new SceneAdditionalUvVertex(new(.5f),default,default,default),vertices.Count).ToArray());
+        }
+        var snapshot=new SceneSnapshot(vertices.ToArray(),indices.ToArray(),materials,textures,camera:camera,lightDirection:Vector3.Normalize(new(.5f,1,.5f)),additionalUvs:additionalUvs);
         var surface=new OriginalStyleScene(snapshot,bindings,new(new(.602f),Vector3.Zero,Matrix4x4.Identity,sampling));
         var options=new OriginalFrameOptions(OriginalAlphaBlendMode.Normal,true,false,null,null);
         if(!outline)return new(surface,options:options,materials:flags);

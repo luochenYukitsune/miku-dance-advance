@@ -532,12 +532,23 @@ public sealed class T4_NonGpuUiWorkflowScenarios
                 public IReadOnlyList<IPostProcessEffectDefinition> GetEffects() => [new LookDevPostProcess()];
                 public IReadOnlyList<ISkyEnvironmentDefinition> GetEnvironments() => [new LookDevSky()];
 
-                private sealed class LookDevStyle : RenderingStyleDefinitionBase
+                private sealed class LookDevStyle : RenderingStyleDefinitionBase, IModernV2RenderingStyleDefinition
                 {
                     public override string StyleId => "com.e2e.lookdev.style";
                     public override LocalizedText DisplayName => LocalizedText.From("LookDev Style");
+                    public StyleShaderAbiVersion SupportedShaderAbi => StyleShaderAbiVersion.V2;
                     public override IReadOnlyList<StyleParameterDescriptor> StyleParameters =>
                         [new("ShadowStrength", LocalizedText.From("Shadow Strength"), StyleParameterKind.Float, DefaultNumber: 0.5, MinNumber: 0.0, MaxNumber: 1.0)];
+                    public IReadOnlyList<StyleV2ShaderModule> GetV2ShaderModules() =>
+                    [
+                        new StyleV2ShaderModule(
+                            "default",
+                            "MdaV2SurfaceOutput MdaV2EvaluateSurface(MdaV2SurfaceInput input, DrawConstantsData drawData) { return EvaluateBuiltInModernV2Surface(input); }",
+                            StyleV2ShaderAbi.DefaultSurfaceEntryPoint,
+                            StyleV2SurfaceFeatures.CustomSurfaceEval)
+                    ];
+                    public StyleV2DrawData? BuildV2MaterialDrawData(StyleDrawContext context, StyleV2SemanticRole semanticRole)
+                        => new("default", new StyleV2MaterialSurfaceContract(semanticRole));
                 }
 
                 private sealed class LookDevPostProcess : IPostProcessEffectDefinition

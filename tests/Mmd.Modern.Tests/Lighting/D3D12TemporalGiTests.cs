@@ -70,7 +70,7 @@ public sealed class D3D12TemporalGiTests
         Assert.True(session.TemporalUpscalingStatistics.ResetHistory);
         Assert.True(CenterRed(enabled) > CenterRed(off) + 20, "GI must change the actual reconstructed receiver, not only reported mode.");
         Assert.Equal(mode, session.RayGiStatistics!.Effective);
-        Assert.Contains(session.LastRecordings, p => p.Channel == (vendor == D3D12TemporalUpscalingMode.Fsr ? "fsr:temporal" : "xess:temporal"));
+        Assert.Contains(session.LastRecordings, p => p.Channel == (vendor == D3D12TemporalUpscalingMode.Fsr ? "modern-v2:fsr-hdr" : "modern-v2:xess-hdr"));
         var dimensions = session.TemporalUpscalingStatistics!;
         Assert.Equal(Width, dimensions.DisplayWidth); Assert.Equal(Height, dimensions.DisplayHeight);
         Assert.Equal(Width, dimensions.RenderWidth); Assert.Equal(Height, dimensions.RenderHeight); // NativeAA.
@@ -106,7 +106,7 @@ public sealed class D3D12TemporalGiTests
             Assert.False(same.Statistics.TemporalUpscaling!.ResetHistory);
         // Off removes both optional paths and restores the unchanged accepted raster bytes.
         var baseline = session.Capture(frame, Width, Height);
-        using var original = new D3D12OriginalStyleRenderer();
+        using var original = new D3D12FrameRenderer();
         Assert.Equal(original.Render(frame, Width, Height).Rgba, baseline.Rgba);
     }
 

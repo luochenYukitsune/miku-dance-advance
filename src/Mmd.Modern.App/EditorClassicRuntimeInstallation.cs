@@ -77,6 +77,7 @@ internal sealed class EditorClassicRuntimeInstallation
             }
             if (!manifest.GetProperty("productionReady").GetBoolean())
                 return new(null, "Mda.Text.RenderEngineSelection.CompatibilityNotReady", null);
+            _ = EditorClassicCompatHost.ResolveManagedHostDirectory(applicationDirectory, allowTestHostBaseFallback: false);
             return new(new(Path.Combine(directory, "Mmd.Modern.D3D9.Compatibility.dll"),
                 Path.Combine(directory, "d3dx9_43.dll"), Path.Combine(directory, "d3dcompiler_43.dll")), null, null);
         }

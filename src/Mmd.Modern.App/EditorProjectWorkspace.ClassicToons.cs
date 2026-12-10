@@ -85,6 +85,9 @@ internal sealed partial class EditorClassicDocumentState
     {
         var effects = Effects ?? throw new InvalidOperationException("Frozen Classic effects are required.");
         var toons = EditorClassicToonPackage.Capture(edit, null, package, token);
-        return new(edit, effects, AccessoryAssets, toons);
+        var nextPrepared = PreparedProject is not null
+            ? PreparedProject.WithEffects(effects, AccessoryAssets)
+            : EditorClassicCompatHost.LoadFactory().CreatePreparedProject(effects, AccessoryAssets);
+        return new(edit, nextPrepared, AccessoryAssets, effects, toons);
     }
 }

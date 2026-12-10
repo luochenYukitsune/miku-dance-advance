@@ -1,5 +1,4 @@
 using Mmd.Modern.Core;
-using Mmd.Modern.Rendering.D3D12;
 using Mmd.Modern.ViewOutput;
 using static Mmd.Modern.App.EditorLocalization;
 
@@ -78,10 +77,8 @@ public sealed partial class EditorPreviewSettingsViewModel
         "aniso" => CurrentAnisotropicFiltering > 1 ? "Mda.Text.Preview.Help.Aniso.On" : "Mda.Text.Preview.Help.Aniso.Off",
         "pipeline.mode" => CurrentPipelineMode switch
         {
-            RenderPipelineMode.ClusteredForward => "Mda.Text.Preview.Help.Pipeline.ClusteredForward",
             RenderPipelineMode.PathTracing => "Mda.Text.Preview.Help.Pipeline.PathTracing",
-            RenderPipelineMode.ModernV2 => "Mda.Text.Preview.Help.Pipeline.ModernV2",
-            _ => "Mda.Text.Preview.Help.Pipeline.Forward"
+            _ => "Mda.Text.Preview.Help.Pipeline.ModernV2"
         },
         "v2.toneMapping" => CurrentV2ToneMapping switch
         {
@@ -93,6 +90,7 @@ public sealed partial class EditorPreviewSettingsViewModel
         "pt.shading" => CurrentPtShadingMode switch
         {
             PathTracingShadingMode.Physical => "Mda.Text.Preview.Help.Pt.ShadingPhysical",
+            PathTracingShadingMode.PhysicalWithStyledCharacters => "Mda.Text.Preview.Help.Pt.ShadingPhysicalWithStyledCharacters",
             _ => "Mda.Text.Preview.Help.Pt.ShadingToonHybrid"
         },
         "pt.denoiser" => (RayGiDenoiser)Math.Clamp(ptDenoiserIndex, 0, 2) switch

@@ -90,11 +90,15 @@ public static partial class D3D12MaterialBindingProfileJson
             row,
             ["localMaterialIndex", "role", "faceNormalShadeStrength", "faceGeometricShadowStrength",
              "eyeGeometricShadowStrength", "pmxMaterialTreatment", "pluginBindings"],
-            ["explicitRole", "textureGuards"]);
+            ["explicitRole", "textureGuards", "emissionColor"]);
 
         bool explicitRole = row.TryGetProperty("explicitRole", out var explicitProp)
             ? ParseBoolElement(explicitProp, "explicitRole")
             : true;
+
+        Vector3? emissionColor = null;
+        if (row.TryGetProperty("emissionColor", out var emissionProp) && emissionProp.ValueKind != JsonValueKind.Null)
+            emissionColor = Vector(emissionProp);
 
         var bindingsElement = Required(row, "pluginBindings");
         if (bindingsElement.ValueKind != JsonValueKind.Array || bindingsElement.GetArrayLength() > D3D12MaterialBindingProfile.MaxMaterials)
@@ -118,7 +122,8 @@ public static partial class D3D12MaterialBindingProfileJson
             Optional(row, "pmxMaterialTreatment", static value => Treatment(value, 14)),
             pluginBindings,
             textureGuards,
-            explicitRole);
+            explicitRole,
+            emissionColor);
     }
 
     private static StyleMaterialBindingData DecodePluginBinding(JsonElement value)
@@ -376,6 +381,9 @@ public static partial class D3D12MaterialBindingProfileJson
                         WriteTextureObject(writer, guard);
                     writer.WriteEndArray();
                 }
+
+                if (row.EmissionColor is { } emissionColor)
+                    WriteVector(writer, "emissionColor", emissionColor);
 
                 writer.WriteEndObject();
                 if (writer.BytesCommitted + writer.BytesPending > MaxProfileBytes)

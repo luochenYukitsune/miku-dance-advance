@@ -830,7 +830,7 @@ public sealed class T5_AdversarialHeadlessHardeningTests
         File.WriteAllText(compilerPath, "fixture");
         return new EditorCompatibilityRenderEngine(
             new EditorCompatibilityRuntimeSource(nativePath, d3dxPath, compilerPath),
-            D3D9SurfaceIsolation.NoConfiguredMmeOrEmm);
+            ClassicCompatSurfaceIsolation.NoConfiguredMmeOrEmm);
     }
 
     private sealed class TrackingPhysicsProvider : IProjectPhysicsBackendProvider
@@ -1118,11 +1118,12 @@ public sealed class T5_AdversarialUiHardeningTests
 
             namespace T504Fixture;
 
-            public sealed class T504StylePlugin : RenderingStyleDefinitionBase, IMdaPlugin, IRenderingStyleProvider
+            public sealed class T504StylePlugin : RenderingStyleDefinitionBase, IModernV2RenderingStyleDefinition, IMdaPlugin, IRenderingStyleProvider
             {
                 public override string StyleId => "t504.style";
                 public override LocalizedText DisplayName => LocalizedText.From("T5-04 Style");
                 public override string? Author => "T5";
+                public StyleShaderAbiVersion SupportedShaderAbi => StyleShaderAbiVersion.V2;
                 public override IReadOnlyList<StyleMaterialModeDescriptor> MaterialModes { get; } =
                 [
                     new StyleMaterialModeDescriptor(
@@ -1140,6 +1141,18 @@ public sealed class T5_AdversarialUiHardeningTests
                         null,
                         StyleShaderHookMask.AllowStylizedShadingWrapper)
                 ];
+
+                public IReadOnlyList<StyleV2ShaderModule> GetV2ShaderModules() =>
+                [
+                    new StyleV2ShaderModule(
+                        "default",
+                        "MdaV2SurfaceOutput MdaV2EvaluateSurface(MdaV2SurfaceInput input, DrawConstantsData drawData) { return EvaluateBuiltInModernV2Surface(input); }",
+                        StyleV2ShaderAbi.DefaultSurfaceEntryPoint,
+                        StyleV2SurfaceFeatures.CustomSurfaceEval)
+                ];
+
+                public StyleV2DrawData? BuildV2MaterialDrawData(StyleDrawContext context, StyleV2SemanticRole semanticRole)
+                    => new("default", new StyleV2MaterialSurfaceContract(semanticRole));
 
                 public ValueTask StartAsync(IPluginContext context, CancellationToken cancellationToken)
                 {
@@ -1232,8 +1245,7 @@ public sealed class T5_AdversarialUiHardeningTests
                     var resolvedDisabled = EditorModernRenderEngine.ResolveBindings(
                         shell2.Workspace.Session!,
                         shell2.Workspace.MaterialBindings,
-                        shell2.Workspace.StyleCatalog,
-                        shell2.Workspace.PresetCatalog);
+                        shell2.Workspace.StyleCatalog);
                     Assert.Empty(Assert.Single(resolvedDisabled).PluginBindings);
                     Assert.True(shell2.StyleInspector.HasMissingStyle);
                     Assert.Equal("t504.style", shell2.Workspace.Session!.RenderingStyles.ModelOverrides[objId].StableId);
@@ -1253,8 +1265,7 @@ public sealed class T5_AdversarialUiHardeningTests
                     var resolvedEnabled = EditorModernRenderEngine.ResolveBindings(
                         shell2.Workspace.Session,
                         shell2.Workspace.MaterialBindings,
-                        shell2.Workspace.StyleCatalog,
-                        shell2.Workspace.PresetCatalog);
+                        shell2.Workspace.StyleCatalog);
                     Assert.NotEmpty(Assert.Single(resolvedEnabled).PluginBindings);
                 }
                 finally

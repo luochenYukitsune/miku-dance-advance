@@ -78,21 +78,6 @@ float3 WutheringV2PerturbNormal(float3 worldPos, float3 geoNormal, float2 uv, fl
     return WutheringV2PerturbNormal(geoNormal, normalRg, strength, dp1, dp2, duv1, duv2);
 }
 
-float WutheringV2ClipAndResolveAlpha(DrawConstantsData drawData, float alpha, uint matFlags)
-{
-    float cutoff = drawData.EmissionAndCutoff.w;
-    if ((matFlags & MDA_MAT_IS_TRANSLUCENT) == 0u)
-    {
-        float effectiveCutoff = ((matFlags & MDA_MAT_IS_ALPHA_TEST) != 0u || cutoff > 0.0) ? max(cutoff, 0.004) : 0.004;
-        clip(alpha - effectiveCutoff);
-    }
-    else if (alpha <= 0.001)
-    {
-        discard;
-    }
-    return saturate(alpha);
-}
-
 // Wuthering Waves signature raw [-1, 1] NdotL Hermite smoothstep light response.
 float WutheringV2RawLightResponse(float ndotl, float visibility, float threshold01, float width, float normalWeight, float shadowWeight)
 {
@@ -152,10 +137,12 @@ float WutheringV2EvalPrimaryShadow(
     if (!receiveSelfShadow)
         return 1.0;
 
-    if (!isStage)
-        return MdaV2SampleCharacterShadow(sIn.WorldPosition, geoN, lightDir, screenPixel, worldDx, worldDy);
-
-    return MdaV2SampleStageShadow(sIn.WorldPosition, geoN, lightDir, screenPixel, worldDx, worldDy);
+    float rawVis = !isStage
+        ? MdaV2SampleCharacterShadow(sIn.WorldPosition, geoN, lightDir, screenPixel, worldDx, worldDy)
+        : MdaV2SampleStageShadow(sIn.WorldPosition, geoN, lightDir, screenPixel, worldDx, worldDy);
+    return (drawData.StylizedLightParams.z > 0.5)
+        ? lerp(1.0, rawVis, saturate(drawData.StylizedLightParams.x))
+        : rawVis;
 }
 
 float3 WutheringV2ApplyTreatmentAlbedo(float3 albedoLinear, float valueContrast)
@@ -243,10 +230,14 @@ float3 WutheringV2ApplyLinearGrade(float3 colorLinear, float saturation, float c
         gradedValue = saturate(gradedValue + (sCurve - gradedValue) * contrast * (0.35 + 0.65 * gradedValue));
     }
     float gain = max(brightness, 0.05);
+    float linearGain = 1.0;
     if (abs(gain - 1.0) > 1e-4)
+    {
         gradedValue = saturate((gradedValue * gain) / max(1.0 + (gain - 1.0) * gradedValue, 1e-5));
+        linearGain = pow(gain, 0.75);
+    }
 
-    return max(SrgbToLinearExact(saturate(pigment * gradedValue)) * hdrScale, 0.0);
+    return max(SrgbToLinearExact(saturate(pigment * gradedValue)) * hdrScale * linearGain, 0.0);
 }
 
 #endif

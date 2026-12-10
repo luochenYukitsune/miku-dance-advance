@@ -9,7 +9,7 @@ using Mmd.Modern.Core;
 using Mmd.Modern.Formats;
 using Mmd.Modern.Physics.Bullet;
 using Mmd.Modern.Rendering.D3D12;
-using Mmd.Modern.Smoke;
+using Mmd.Modern.Perf;
 using Mmd.Modern.ViewOutput;
 using Mmd.Modern.ViewOutput.D3D12;
 using Mmd.Modern.ViewOutput.FFmpeg;
@@ -26,7 +26,7 @@ var json = new JsonSerializerOptions { WriteIndented = true };
 void Save(string name, object data) => File.WriteAllText(Path.Combine(directory, name + ".json"), JsonSerializer.Serialize(data, json));
 
 var model = PmxReader.Read(path);
-var style = PmxOriginalStyleAdapter.FromRestPose(model, relative => SceneTextureLoader.Load(Path.GetDirectoryName(path)!, relative));
+var style = PmxOriginalStyleAdapter.FromRestPose(model, relative => FrameStudySceneTextureLoader.Load(Path.GetDirectoryName(path)!, relative));
 var mesh = style.Scene.Snapshot;
 Vector3 min = new(float.MaxValue), max = new(float.MinValue);
 foreach (var v in mesh.Vertices) { min = Vector3.Min(min, v.Position); max = Vector3.Max(max, v.Position); }

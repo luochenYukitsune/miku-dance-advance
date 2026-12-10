@@ -52,7 +52,17 @@ public sealed class D3D12ViewSceneLightingCacheTests
         Assert.Equal(RayGiScene.FromOriginal(first).GeometryIdentity, RayGiScene.FromOriginal(second).GeometryIdentity);
         Assert.Equal(a, first.Options!.CameraOverride);
         Assert.Equal(b, second.Options!.CameraOverride);
-        Assert.NotEqual(first.Options.SphereRotationOverride, second.Options.SphereRotationOverride);
+        Assert.Null(first.Options.SphereRotationOverride);
+        Assert.Null(second.Options.SphereRotationOverride);
+        var unanchoredSource = new OriginalFrameScene(source.Surface,
+            options: (source.Options ?? new OriginalFrameOptions(OriginalAlphaBlendMode.Normal, true, false)) with
+            {
+                ModernV2 = new ModernV2Options(Features: new ModernV2FeatureOptions(UseWorldSpaceSphereMap: false))
+            },
+            materials: source.Materials, lighting: source.Lighting);
+        Assert.NotEqual(
+            Resolve(unanchoredSource, Light, a).Options!.SphereRotationOverride,
+            Resolve(unanchoredSource, Light, b).Options!.SphereRotationOverride);
         AssertLight(first, Light);
         AssertLight(second, Light);
         Assert.Equal(a, source.Surface.Snapshot.Camera);

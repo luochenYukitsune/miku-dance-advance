@@ -1,5 +1,5 @@
 using Mmd.Modern.Application;
-using Mmd.Modern.Rendering.D3D9.Compatibility;
+using Mmd.Modern.Formats;
 
 namespace Mmd.Modern.App;
 

@@ -1,63 +1,79 @@
 namespace Mmd.Modern.Tests;
 
-// Test-only double precision oracle. Input is a captured straight RGBA8 witness;
-// its quantization is independent of the production FP16 source (up to 2 RGB bytes).
+// Test-only double precision oracle matching Modern V2 PSDiffusionBlur on premultiplied Linear FP16 HDR.
 internal static class TransparentDiffusionReferenceImage
 {
+    private static readonly double[] Weights = [0.227027, 0.1945946, 0.1216216, 0.054054, 0.016216];
+
     internal static byte[] Apply(byte[] rgba, int width, int height, double strength, double extent)
     {
         var input = new double[rgba.Length];
         for (int p = 0; p < rgba.Length; p += 4)
         {
             double a = rgba[p + 3] / 255d;
-            for (int c = 0; c < 3; c++) input[p + c] = rgba[p + c] / 255d * a;
+            for (int c = 0; c < 3; c++) input[p + c] = SrgbToLinear(rgba[p + c] / 255d) * a;
             input[p + 3] = a;
         }
+        double stepPx = extent * 1.75 * height;
         var horizontal = new double[input.Length];
-        double[] weights = Enumerable.Range(-7, 15).Select(i => Math.Exp(-.5 * Math.Pow(i / 3.5, 2))).ToArray();
-        double total = weights.Sum(), step = extent * height;
-        for (int y = 0; y < height; y++) for (int x = 0; x < width; x++)
+        for (int y = 0; y < height; y++)
+        for (int x = 0; x < width; x++)
         {
             int p = (y * width + x) * 4;
-            for (int tap = -7; tap <= 7; tap++)
+            for (int c = 0; c < 4; c++)
             {
-                double a = Sample(input, width, height, x + tap * step, y, 3), w = weights[tap + 7];
-                for (int c = 0; c < 3; c++)
+                if (extent <= 1e-6)
                 {
-                    double straight = a > 0 ? Math.Clamp(Sample(input, width, height, x + tap * step, y, c) / a, 0, 1) : 0;
-                    horizontal[p + c] += w * a * straight * straight / total;
+                    horizontal[p + c] = (double)(Half)input[p + c];
                 }
-                horizontal[p + 3] += w * a / total;
+                else
+                {
+                    double sum = Sample(input, width, height, x, y, c) * Weights[0];
+                    for (int k = 1; k < 5; k++)
+                    {
+                        sum += Sample(input, width, height, x + k * stepPx, y, c) * Weights[k];
+                        sum += Sample(input, width, height, x - k * stepPx, y, c) * Weights[k];
+                    }
+                    horizontal[p + c] = (double)(Half)sum;
+                }
             }
-            for (int c = 0; c < 4; c++) horizontal[p + c] = (double)(Half)horizontal[p + c];
         }
         var output = new byte[rgba.Length];
-        for (int y = 0; y < height; y++) for (int x = 0; x < width; x++)
+        for (int y = 0; y < height; y++)
+        for (int x = 0; x < width; x++)
         {
             int p = (y * width + x) * 4;
-            double a = input[p + 3];
-            if (a == 0) continue;
-            var sums = new double[4];
-            for (int tap = -7; tap <= 7; tap++) for (int c = 0; c < 4; c++)
-                sums[c] += weights[tap + 7] * Sample(horizontal, width, height, x, y + tap * step, c);
-            var squared = new double[3]; var screen = new double[3];
+            double origAlpha = input[p + 3];
+            if (origAlpha <= 1e-4) continue;
             for (int c = 0; c < 3; c++)
             {
-                double original = rgba[p + c] / 255d, blur = sums[3] > 0 ? sums[c] / sums[3] : 0;
-                squared[c] = original * original;
-                screen[c] = blur + squared[c] - blur * squared[c];
-            }
-            bool replace = Luma(squared) > Luma(screen);
-            for (int c = 0; c < 3; c++)
-            {
-                double original = rgba[p + c] / 255d;
-                output[p + c] = Quantize(original + strength * ((replace ? squared[c] : screen[c]) - original));
+                double sum;
+                if (extent <= 1e-6)
+                {
+                    sum = horizontal[p + c];
+                }
+                else
+                {
+                    sum = Sample(horizontal, width, height, x, y, c) * Weights[0];
+                    for (int k = 1; k < 5; k++)
+                    {
+                        sum += Sample(horizontal, width, height, x, y + k * stepPx, c) * Weights[k];
+                        sum += Sample(horizontal, width, height, x, y - k * stepPx, c) * Weights[k];
+                    }
+                }
+                double o = input[p + c];
+                double softLift = o + Math.Max(sum - o * 0.25, 0.0) * (0.45 * origAlpha);
+                double mixed = o + strength * (Math.Max(softLift, o) - o);
+                double unpremul = mixed / origAlpha;
+                output[p + c] = Quantize(LinearToSrgb(unpremul));
             }
             output[p + 3] = rgba[p + 3];
         }
         return output;
     }
-    private static double Luma(double[] c) => .29 * c[0] + .59 * c[1] + .12 * c[2];
+
+    private static double SrgbToLinear(double c) => c <= 0.04045 ? c / 12.92 : Math.Pow((c + 0.055) / 1.055, 2.4);
+    private static double LinearToSrgb(double c) { c = Math.Clamp(c, 0, 1); return c <= 0.0031308 ? c * 12.92 : 1.055 * Math.Pow(c, 1.0 / 2.4) - 0.055; }
     private static byte Quantize(double v) => (byte)Math.Round(Math.Clamp(v, 0, 1) * 255, MidpointRounding.ToEven);
     private static double Sample(double[] image, int width, int height, double x, double y, int channel)
     {

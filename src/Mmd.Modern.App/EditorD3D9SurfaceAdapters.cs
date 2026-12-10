@@ -1,9 +1,7 @@
 using System.Numerics;
 using Mmd.Modern.Application;
 using Mmd.Modern.Core;
-using Mmd.Modern.Rendering.D3D9.Compatibility;
 using Mmd.Modern.ViewOutput;
-using Mmd.Modern.ViewOutput.D3D9.Compatibility;
 
 namespace Mmd.Modern.App;
 
@@ -11,20 +9,20 @@ namespace Mmd.Modern.App;
 /// owned by the same preflight/encoder used by preview and export.</summary>
 internal static class EditorD3D9SurfaceAdapters
 {
-    internal static ViewRenderRequest ValidateRequest(D3D9SurfacePreflightInputs inputs,
-        ViewRenderRequest request, Vector4 background, D3D9SurfaceIsolation isolation)
-        => inputs.Scope == D3D9SurfaceScope.ConfiguredEmm
+    internal static ViewRenderRequest ValidateRequest(IClassicCompatPreflight inputs,
+        ViewRenderRequest request, Vector4 background, ClassicCompatSurfaceIsolation isolation)
+        => inputs.Scope == ClassicCompatSurfaceScope.ConfiguredEmm
             ? inputs.ValidateEmmRequest(request, background) : inputs.ValidateRequest(request, background, isolation);
 
-    internal static void ValidateFrame(D3D9SurfacePreflightInputs inputs, PreviewFrame frame,
-        ViewRenderRequest request, Vector4 background, D3D9SurfaceIsolation isolation)
+    internal static void ValidateFrame(IClassicCompatPreflight inputs, PreviewFrame frame,
+        ViewRenderRequest request, Vector4 background, ClassicCompatSurfaceIsolation isolation)
     {
-        if (inputs.Scope == D3D9SurfaceScope.ConfiguredEmm) inputs.ValidateEmmFrame(frame, request, background);
+        if (inputs.Scope == ClassicCompatSurfaceScope.ConfiguredEmm) inputs.ValidateEmmFrame(frame, request, background);
         else inputs.ValidateFrame(frame, request, background, isolation);
     }
 
-    internal sealed class Preview(IRealtimeViewRenderer renderer, D3D9SurfacePreflightInputs inputs,
-        ViewRenderRequest request, D3D9SurfaceIsolation isolation) : IEditorViewportRenderer
+    internal sealed class Preview(IRealtimeViewRenderer renderer, IClassicCompatPreflight inputs,
+        ViewRenderRequest request, ClassicCompatSurfaceIsolation isolation) : IEditorViewportRenderer
     {
         private ViewRenderRequest current = request;
         private long presents;
@@ -57,8 +55,8 @@ internal static class EditorD3D9SurfaceAdapters
         public ValueTask DisposeAsync() => renderer.DisposeAsync();
     }
 
-    internal sealed class Capture(IViewRenderer renderer, D3D9SurfacePreflightInputs inputs,
-        ViewRenderRequest request, Vector4 background, D3D9SurfaceIsolation isolation) : IViewRenderer,
+    internal sealed class Capture(IViewRenderer renderer, IClassicCompatPreflight inputs,
+        ViewRenderRequest request, Vector4 background, ClassicCompatSurfaceIsolation isolation) : IViewRenderer,
         IViewSceneInputRequests, IViewSceneInputPreflight, IViewRenderingStylePreflight
     {
         public ViewRendererCapabilities Capabilities => renderer.Capabilities;

@@ -15,6 +15,7 @@ public sealed class EndfieldLiveMaterialGpuTests
 {
     private const int W=97,H=97;
     private static readonly Vector3 C=new(.20f,.14f,.10f);
+    private static readonly Vector3 CLin=SrgbToLinear(C);
     private static readonly EndfieldPaletteSpec Live=new(Vector3.Zero,LightInfluence:.8f,
         ReceivedLightInputMode:T8dTestHelpers.ModeRendererDiffuse);
     private static readonly EndfieldMatcapSpec Matcap=new(0,1,2,T8dTestHelpers.EncodingLinearRgb,0,C,Vector3.One,
@@ -30,9 +31,11 @@ public sealed class EndfieldLiveMaterialGpuTests
             var old=session.Capture(frame,W,H,surfaceStyles:Map(Live with {LightInfluence=0},frame:frame));
             var actual=session.Capture(frame,W,H,surfaceStyles:Map(Live,frame:frame));
             Vector3 n=Normal(frame.Surface.Snapshot,red);
-            Vector3 delta=C*(Live.LightInfluence*Math.Max(Vector3.Dot(n,direction),0));
+            Vector3 delta=CLin*(Live.LightInfluence*Math.Max(Vector3.Dot(n,direction),0));
             AssertDelta(old,actual,delta);
-            Assert.Equal(actual.Rgba,session.Capture(frame,W,H,surfaceStyles:Map(Live,Matcap with {NormalStrength=2.4f},frame:frame)).Rgba);
+            var n02=Matcap with {NormalStrength=.05f};
+            AssertDelta(session.Capture(frame,W,H,surfaceStyles:Map(Live with {LightInfluence=0},n02,frame:frame)),
+                session.Capture(frame,W,H,surfaceStyles:Map(Live,n02,frame:frame)),delta);
             var changedRadiance=new OriginalFrameScene(new(frame.Surface.Snapshot,frame.Surface.Materials,
                 frame.Surface.Profile with {LightAmbient=new(.5f,.8f,.3f)}),options:frame.Options);
             AssertDelta(session.Capture(changedRadiance,W,H,surfaceStyles:Map(Live with {LightInfluence=0},frame:changedRadiance)),
@@ -51,7 +54,7 @@ public sealed class EndfieldLiveMaterialGpuTests
         var frame=new OriginalFrameScene(new(deformed,source.Surface.Materials,source.Surface.Profile),options:source.Options);
         var old=session.Capture(frame,W,H,surfaceStyles:Map(Live with {LightInfluence=0},frame:frame));
         var live=session.Capture(frame,W,H,surfaceStyles:Map(Live,frame:frame));
-        AssertDelta(old,live,C*(Live.LightInfluence*Math.Max(Vector3.Dot(Normal(deformed,217),Vector3.UnitX),0)));
+        AssertDelta(old,live,CLin*(Live.LightInfluence*Math.Max(Vector3.Dot(Normal(deformed,217),Vector3.UnitX),0)));
         Assert.NotEqual(session.Capture(source,W,H,surfaceStyles:Map(Live,frame:source)).Rgba,live.Rgba);
         Assert.Equal(old.Rgba,session.Capture(frame,W,H,surfaceStyles:Map(new EndfieldPaletteSpec(Vector3.Zero),frame:frame)).Rgba);
     }
@@ -73,7 +76,7 @@ public sealed class EndfieldLiveMaterialGpuTests
         var incoming=kind==SceneLightKind.Directional?-light.Direction:Vector3.UnitX;
         // The shared aim-normalized falloff at the receiver distance 2 (SceneLightFalloff).
         float attenuation=kind==SceneLightKind.Directional?1:SceneLightFalloff.RenderScale(light)*SceneLightFalloff.Window(2,light.Range);
-        var delta=C*light.Color*(Live.LightInfluence*light.Intensity*attenuation*Math.Max(Vector3.Dot(Normal(frame.Surface.Snapshot,217),incoming),0));
+        var delta=CLin*light.Color*(Live.LightInfluence*light.Intensity*attenuation*Math.Max(Vector3.Dot(Normal(frame.Surface.Snapshot,217),incoming),0));
         AssertDelta(old,actual,delta);
         var strong=light with {Intensity=100};
         var bright=new OriginalFrameScene(input.Surface,options:input.Options,lighting:new([strong]));
@@ -90,7 +93,7 @@ public sealed class EndfieldLiveMaterialGpuTests
         using var session=new D3D12FrameSession();
         var input=Frame(Vector3.UnitZ,normal:-Vector3.UnitZ,red:128,casterPosition:new(0,0,-1));
         var light=new NativeSceneLight(Guid.NewGuid(),"shadowed live",SceneLightKind.Directional,Vector3.Zero,
-            Quaternion.CreateFromAxisAngle(Vector3.UnitY,MathF.PI),Vector3.One,.2f,10);
+            Quaternion.CreateFromAxisAngle(Vector3.UnitY,MathF.PI),Vector3.One,.8f,10);
         var frame=new OriginalFrameScene(input.Surface,options:input.Options,materials:input.Materials,lighting:new([light]));
         var old=session.Capture(frame,W,H,surfaceStyles:Map(Live with {LightInfluence=0},count:2,frame:frame));
         var actual=session.Capture(frame,W,H,surfaceStyles:Map(Live,count:2,frame:frame));
@@ -99,7 +102,7 @@ public sealed class EndfieldLiveMaterialGpuTests
             lighting:new([light with {CastShadows=false}]));
         var litOld=session.Capture(lit,W,H,surfaceStyles:Map(Live with {LightInfluence=0},count:2,frame:lit));
         var litLive=session.Capture(lit,W,H,surfaceStyles:Map(Live,count:2,frame:lit));
-        AssertDelta(litOld,litLive,C*(.8f*.2f*Math.Max(Vector3.Dot(Normal(input.Surface.Snapshot,128),-light.Direction),0)));
+        AssertDelta(litOld,litLive,CLin*(.8f*.8f*Math.Max(Vector3.Dot(Normal(input.Surface.Snapshot,128),-light.Direction),0)));
         Assert.True(litLive.Rgba[At]-litOld.Rgba[At]>4,"Fixture must receive visible native live light when the caster is disabled.");
         AssertCoverage(old,actual);
     }
@@ -111,17 +114,20 @@ public sealed class EndfieldLiveMaterialGpuTests
         var incoming=Vector3.Normalize(new Vector3(1,0,-.2f));
         var input=Frame(incoming,casterPosition:incoming*2);
         var projection=ModernDirectionalShadowProjection.Fit(input.Surface.Snapshot);
-        var options=input.Options! with {SelfShadow=new(projection,256,256,true,false,OriginalTextureSampling.LinearClamp,OriginalDepthComparison.LessEqual)};
+        var options=input.Options! with {SelfShadow=new(projection,256,256,true,false,OriginalTextureSampling.LinearClamp,OriginalDepthComparison.LessEqual),
+            ModernV2=NeutralModernV2(enableSceneCsm:true)};
         var frame=new OriginalFrameScene(input.Surface,options:options,materials:input.Materials);
         var old=session.Capture(frame,W,H,surfaceStyles:Map(Live with {LightInfluence=0},count:2,frame:frame));
         var actual=session.Capture(frame,W,H,surfaceStyles:Map(Live,count:2,frame:frame));
-        AssertDelta(old,actual,Vector3.Zero);
+        Vector3 fullDelta=CLin*(.8f*Math.Max(Vector3.Dot(Normal(input.Surface.Snapshot,217),incoming),0));
+        AssertDelta(old,actual,fullDelta*.22f);
         var noCaster=new OriginalFrameScene(input.Surface,options:options,
             materials:[input.Materials[0],input.Materials[1] with {CastSelfShadow=false}]);
         var litOld=session.Capture(noCaster,W,H,surfaceStyles:Map(Live with {LightInfluence=0},count:2,frame:noCaster));
         var litLive=session.Capture(noCaster,W,H,surfaceStyles:Map(Live,count:2,frame:noCaster));
-        AssertDelta(litOld,litLive,C*(.8f*Math.Max(Vector3.Dot(Normal(input.Surface.Snapshot,217),incoming),0)));
+        AssertDelta(litOld,litLive,fullDelta);
         Assert.True(litLive.Rgba[At]-litOld.Rgba[At]>4);
+        Assert.True(litLive.Rgba[At]>actual.Rgba[At]);
     }
 
     [Theory,InlineData(false),InlineData(true)]
@@ -129,7 +135,7 @@ public sealed class EndfieldLiveMaterialGpuTests
     public void FragmentRangeUsesNumericalRedAlphaAndDirectionalQ(bool coupled)
     {
         using var session=new D3D12FrameSession();
-        var frame=Frame(Vector3.UnitX);
+        var frame=Frame(Vector3.UnitX,lightAmbient:new(.602f));
         var baseline=Matcap with {CoupleEndfieldPalette=coupled,BaselineStrength=.4f};
         var palette=coupled?new EndfieldPaletteSpec(Vector3.Zero):null;
         var old=session.Capture(frame,W,H,surfaceStyles:Map(palette,baseline,frame:frame));
@@ -141,7 +147,7 @@ public sealed class EndfieldLiveMaterialGpuTests
             float k=Math.Clamp(coefficient+Math.Clamp((64+32)/255f,0,1),0,1);
             float q=Q(Normal(frame.Surface.Snapshot,217),direction,.4f);
             float strength=.3f+(.7f*k)*Math.Clamp(q*k,0,1);
-            AssertDelta(old,actual,C*(strength-.4f));
+            AssertDelta(old,actual,CLin*(strength-.4f));
             AssertCoverage(old,actual);
         }
         Assert.Equal(old.Rgba,session.Capture(frame,W,H,surfaceStyles:Map(palette,baseline with {HighlightRange=null},frame:frame)).Rgba);
@@ -151,7 +157,7 @@ public sealed class EndfieldLiveMaterialGpuTests
     public void FragmentRangeReplacesOnlyBaselineBeforeExistingRimOverlayAndRange()
     {
         using var session=new D3D12FrameSession();
-        var frame=Frame(Vector3.UnitX);
+        var frame=Frame(Vector3.UnitX,lightAmbient:new(.602f));
         var rim=new EndfieldRimSpec(C,new(.8f,.7f,.6f),EdgeSize:4,EdgeStrength:.16f,RangeStrength:.4f);
         var range=new EndfieldHighlightRangeSpec(.3f,.7f,new(Vector3.UnitX,.4f,1));
         D3D12SurfaceStyleMap Styles(bool enabled)=>T8dTestHelpers.CreateDirectSurfaceStyleMap(
@@ -161,7 +167,7 @@ public sealed class EndfieldLiveMaterialGpuTests
         var actual=session.Capture(frame,W,H,surfaceStyles:Styles(true));
         float k=(64+32)/255f,q=Q(Normal(frame.Surface.Snapshot,217),Vector3.UnitX,.4f);
         float strength=.3f+(.7f*k)*Math.Clamp(q*k,0,1);
-        AssertDelta(old,actual,MatcapOracle.Overlay(C,rim.RimColor,.16f)*(strength-.4f));
+        AssertDelta(old,actual,MatcapOracle.Overlay(CLin,SrgbToLinear(rim.RimColor),.16f)*(strength-.4f));
         AssertCoverage(old,actual);
     }
 
@@ -173,9 +179,16 @@ public sealed class EndfieldLiveMaterialGpuTests
     }
     private static Vector3 Normal(SceneSnapshot scene,byte red)
     {
-        var corner=D3D12TangentCornerGeometry.Build(scene,0,0).Corners[0];
-        return MatcapOracle.PackedNormal(new(red/255f,128/255f),new(corner.WorldNormal.X,corner.WorldNormal.Y,corner.WorldNormal.Z),
-            corner.Tangent,corner.UvParity.Z,true,1);
+        var geoN=Vector3.Normalize(scene.Vertices[0].Normal);
+        Vector3 dp1=-Vector3.UnitX,dp2=-Vector3.UnitY;
+        Vector2 duv1=new(-1,0),duv2=new(0,-1);
+        Vector3 dp2perp=Vector3.Cross(dp2,geoN),dp1perp=Vector3.Cross(geoN,dp1);
+        Vector3 tangent=dp2perp*duv1.X+dp1perp*duv2.X,bitangent=dp2perp*duv1.Y+dp1perp*duv2.Y;
+        float scale=1f/MathF.Sqrt(MathF.Max(tangent.LengthSquared(),bitangent.LengthSquared()));
+        tangent*=scale; bitangent*=scale;
+        Vector2 xy=new Vector2(red/255f,128f/255f)*2f-Vector2.One;
+        float z=MathF.Sqrt(MathF.Max(1f-Vector2.Dot(xy,xy),0f));
+        return Vector3.Normalize(tangent*xy.X+bitangent*xy.Y+geoN*z);
     }
     private static D3D12SurfaceStyleMap Map(EndfieldPaletteSpec? palette,EndfieldMatcapSpec? binding=null,int count=1,OriginalFrameScene? frame=null)
         =>T8dTestHelpers.CreateDirectSurfaceStyleMap(frame??Frame(Vector3.UnitX),
@@ -183,7 +196,7 @@ public sealed class EndfieldLiveMaterialGpuTests
             Enumerable.Repeat(new D3D12CharacterMaterialStyle(),count).ToArray(),
             Enumerable.Range(0,count).Select(i=>i==0?(IReadOnlyList<StyleMaterialBindingData>)[((binding??Matcap) with {Palette=palette}).ToBinding()]:null).ToArray());
 
-    private static OriginalFrameScene Frame(Vector3 incoming,byte red=217,Vector3? normal=null,Vector3? casterPosition=null)
+    private static OriginalFrameScene Frame(Vector3 incoming,byte red=217,Vector3? normal=null,Vector3? casterPosition=null,Vector3? lightAmbient=null)
     {
         var vertices=new List<SceneVertex>(); var indices=new List<uint>();
         void Quad(Vector3 offset,float half) {
@@ -200,14 +213,25 @@ public sealed class EndfieldLiveMaterialGpuTests
             [new("numerical packed normal",1,1,[red,128,0,0]),new("numerical P",1,1,[64,0,0,32]),new("constant white MatCap",1,1,[255,255,255,255])],
             camera:new(new(0,0,-5),Vector3.Zero,Vector3.UnitY,2.6f,.1f,30),lightDirection:incoming);
         return new(new(scene,materials.Select(_=>new OriginalStyleMaterialBinding(new(.2f),DoubleSided:true)),
-            new(Vector3.One,Vector3.Zero,Matrix4x4.Identity)),options:new(OriginalAlphaBlendMode.Normal,true,false,
-                BackgroundColor:Vector4.Zero,AlphaOutput:FrameAlphaOutput.Straight),
+            new(lightAmbient??Vector3.One,Vector3.Zero,Matrix4x4.Identity)),options:new(OriginalAlphaBlendMode.Normal,true,false,
+                BackgroundColor:Vector4.Zero,AlphaOutput:FrameAlphaOutput.Straight){ModernV2=NeutralModernV2()},
             materials:materials.Select((_,i)=>new OriginalFrameMaterialFlags(i>0,i==0,false,SurfaceEnabled:i==0,ShadowDoubleSided:true)));
     }
-    private static void AssertDelta(RenderedFrame old,RenderedFrame actual,Vector3 delta)
+    private static ModernV2Options NeutralModernV2(bool enableSceneCsm=false)=>new(ToneMapping:ModernV2ToneMappingMode.None,
+        LightingFeedback:new(ChromaticAmbientTintStrength:0f,AmbientFloorConvergence:0f,DarkSceneAmbientFloor:0f,
+            RimStrength:0f,TerminatorWarmBandStrength:0f,ShadowHueShift:0f,HairAnisotropicSpecularStrength:0f,
+            EnableToonMultiLightBanding:false),
+        Shadow:new(EnablePerCharacterShadow:false,EnableSceneCsm:enableSceneCsm,EnableContactShadow:false));
+    private static void AssertDelta(RenderedFrame old,RenderedFrame actual,Vector3 deltaLin)
     {
-        for(int c=0;c<3;c++) Assert.InRange(Math.Abs(actual.Rgba[At+c]-old.Rgba[At+c]-delta[c]*255),0,1.8f);
+        var oldLin=SrgbToLinear(new Vector3(old.Rgba[At],old.Rgba[At+1],old.Rgba[At+2])/255f);
+        var expectedSrgb=LinearToSrgb(Vector3.Max(oldLin+deltaLin,Vector3.Zero));
+        for(int c=0;c<3;c++) Assert.InRange(Math.Abs(actual.Rgba[At+c]-Math.Clamp(expectedSrgb[c],0f,1f)*255f),0,1.8f);
     }
+    private static float SrgbToLinear(float s)=>s<=0.04045f?s/12.92f:MathF.Pow((s+.055f)/1.055f,2.4f);
+    private static Vector3 SrgbToLinear(Vector3 v)=>new(SrgbToLinear(v.X),SrgbToLinear(v.Y),SrgbToLinear(v.Z));
+    private static float LinearToSrgb(float l)=>l<=0.0031308f?l*12.92f:1.055f*MathF.Pow(MathF.Max(l,0f),1f/2.4f)-.055f;
+    private static Vector3 LinearToSrgb(Vector3 v)=>new(LinearToSrgb(v.X),LinearToSrgb(v.Y),LinearToSrgb(v.Z));
     private static void AssertCoverage(RenderedFrame old,RenderedFrame actual)
     {
         for(int i=3;i<old.Rgba.Length;i+=4) Assert.Equal(old.Rgba[i],actual.Rgba[i]);

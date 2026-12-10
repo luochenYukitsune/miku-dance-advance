@@ -131,12 +131,15 @@ public sealed class OutputSettingsViewModel : INotifyPropertyChanged
     private int _selectedSinkIndex;
     private StyleMaterialBindingData? _sinkOptionsData;
     private readonly ViewOutputPresetDefinition _sourcePreset;
-    private readonly ViewQualityOptions _sourceQuality;
+    private ViewQualityOptions _sourceQuality;
     private readonly FfmpegOutputOptions _sourceEncoding;
     private readonly Vector4 _sourceBackground;
     private readonly decimal _initialFramesPerSecond;
     private readonly bool _hasPaletteReceiver;
     private readonly bool _supportsCaptureMemory;
+    private readonly bool _hasPhysicalStageMaterial;
+    private readonly FrameAntialiasing? _inheritedAntialiasing;
+    private readonly int? _inheritedSpatialSamples;
     private readonly FrameAntialiasing? _preservedAntialiasing;
     private int _captureMemoryIndex;
     private int _mediaKindIndex = 2, _encoderIndex = 2, _rateControlIndex, _speedIndex = 1, _profileIndex, _levelIndex;
@@ -150,7 +153,10 @@ public sealed class OutputSettingsViewModel : INotifyPropertyChanged
     private bool _endFrameFollowsAnimation;
     private decimal? _targetBitrate = 12_000_000, _maximumBitrate = 20_000_000, _bufferSize = 40_000_000, _keyframeInterval = 60;
     private decimal? _diffusionStrength = .7m, _diffusionExtent = .002m;
+    private decimal? _bloomThreshold = 1.05m, _bloomIntensity = 0.25m, _bloomScatter = 0.65m;
+    private decimal? _autoEmissiveIntensity = 1.5m, _autoEmissiveThreshold = 0.65m;
     private bool _transparentBackground, _limitBitrate, _customKeyframeInterval, _diffusionEnabled;
+    private bool _bloomEnabled, _autoEmissiveEnabled, _hasExplicitBloom, _hasExplicitAutoEmissive;
     private string _destination = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), "MDA-output.mp4");
     private string _validationMessage = string.Empty;
     private Exception? _validationError;
@@ -169,12 +175,18 @@ public sealed class OutputSettingsViewModel : INotifyPropertyChanged
 
     internal OutputSettingsViewModel(OutputSettingsDraft? current, uint currentFrame, uint lastKeyframe,
         bool hasPaletteReceiver, ViewQualityOptions? defaultQuality, bool supportsCaptureMemory,
-        EditorPluginService? pluginService)
+        EditorPluginService? pluginService,
+        bool hasPhysicalStageMaterial = false,
+        FrameAntialiasing? inheritedAntialiasing = null,
+        int? inheritedSpatialSamples = null)
     {
         _pluginService = pluginService;
         _preservedPluginOptions = current?.PluginOptions;
         _hasPaletteReceiver = hasPaletteReceiver;
         _supportsCaptureMemory = supportsCaptureMemory;
+        _hasPhysicalStageMaterial = hasPhysicalStageMaterial;
+        _inheritedAntialiasing = inheritedAntialiasing;
+        _inheritedSpatialSamples = inheritedSpatialSamples;
         _sourcePreset = current?.Preset ?? new("local.editor-output", Text("编辑器输出"), new(1280, 720),
             new(1920, 1080, new(30), defaultQuality ?? new(Antialiasing: FrameAntialiasing.Off, SpatialSamples: 1)));
         _sourceQuality = _sourcePreset.Export.Quality ?? new();
@@ -238,6 +250,17 @@ public sealed class OutputSettingsViewModel : INotifyPropertyChanged
         _diffusionEnabled = _sourceQuality.EffectiveDiffusion.Enabled;
         _diffusionStrength = (decimal)_sourceQuality.EffectiveDiffusion.Strength;
         _diffusionExtent = (decimal)_sourceQuality.EffectiveDiffusion.Extent;
+        _hasExplicitBloom = _sourceQuality.Bloom is not null;
+        var bloom = _sourceQuality.EffectiveBloom;
+        _bloomEnabled = bloom.Enabled;
+        _bloomThreshold = (decimal)bloom.Threshold;
+        _bloomIntensity = (decimal)bloom.Intensity;
+        _bloomScatter = (decimal)bloom.Scatter;
+        _hasExplicitAutoEmissive = _sourceQuality.AutoEmissive is not null;
+        var autoEmissive = _sourceQuality.EffectiveAutoEmissive;
+        _autoEmissiveEnabled = autoEmissive.Enabled;
+        _autoEmissiveIntensity = (decimal)autoEmissive.Intensity;
+        _autoEmissiveThreshold = (decimal)autoEmissive.Threshold;
         var gi = _sourceQuality.EffectiveGi;
         _giIndex = Array.IndexOf(GiValues, gi.Mode);
         _giStrength = (decimal)gi.Strength; _giSamples = gi.SamplesPerPixel;
@@ -351,7 +374,7 @@ public sealed class OutputSettingsViewModel : INotifyPropertyChanged
     public bool ShowGiPaletteNotice => _hasPaletteReceiver && IsGiEnabled && GiStrength is > 0
         && GiCompositionIndex == (int)RayGiComposition.Additive;
     public string GiCapabilityStatus => !_giCapabilitiesReady ? Text("Mda.Text.OutputGi.Checking")
-        : _giCapabilities.Reasons.Count != 0 ? string.Join(Environment.NewLine, _giCapabilities.Reasons.Select(Text))
+        : (_giCapabilities.DeviceUnavailableReason ?? _giCapabilities.GiUnavailableReason) is { } reason ? Text(reason)
         : _giCapabilities.Gi?.HardwareAvailable == true ? Text("Mda.Text.OutputGi.Ready")
         : Text(_giCapabilities.Gi?.SoftwareAvailable == true
             ? "硬件 GI：当前设备未通过 DXR 检查，可使用软件 GI。" : "GI：设备查询未完成，当前未开放。");
@@ -434,13 +457,16 @@ public sealed class OutputSettingsViewModel : INotifyPropertyChanged
         foreach (var choice in GiModes) choice.RefreshLabel();
         PropertyChanged?.Invoke(this, new(nameof(GiCapabilityStatus)));
         PropertyChanged?.Invoke(this, new(nameof(GiCapabilitiesReady)));
+        PropertyChanged?.Invoke(this, new(nameof(HasPhysicalStageConflict)));
+        PropertyChanged?.Invoke(this, new(nameof(PhysicalStageConflictMessage)));
+        PropertyChanged?.Invoke(this, new(nameof(CanResolvePhysicalStageConflict)));
     }
 
     private bool GiAvailable(LightingMode mode) => mode switch
     {
         LightingMode.Legacy => true,
-        LightingMode.SoftwareRayTracing => _giCapabilities.Gi?.SoftwareAvailable == true,
-        _ => _giCapabilities.Gi?.HardwareAvailable == true
+        LightingMode.SoftwareRayTracing => _giCapabilities.PathTracingSoftwareAvailability == EditorCapabilityAvailability.Available,
+        _ => _giCapabilities.DeviceUnavailableReason is null && _giCapabilities.Gi?.HardwareAvailable == true
     };
 
     public int MediaKindIndex
@@ -491,6 +517,13 @@ public sealed class OutputSettingsViewModel : INotifyPropertyChanged
     public decimal? KeyframeInterval { get => _keyframeInterval; set => Set(ref _keyframeInterval, value); }
     public decimal? DiffusionStrength { get => _diffusionStrength; set => Set(ref _diffusionStrength, value); }
     public decimal? DiffusionExtent { get => _diffusionExtent; set => Set(ref _diffusionExtent, value); }
+    public bool BloomEnabled { get => _bloomEnabled; set { if (Set(ref _bloomEnabled, value)) _hasExplicitBloom = true; } }
+    public decimal? BloomThreshold { get => _bloomThreshold; set { if (Set(ref _bloomThreshold, value)) _hasExplicitBloom = true; } }
+    public decimal? BloomIntensity { get => _bloomIntensity; set { if (Set(ref _bloomIntensity, value)) _hasExplicitBloom = true; } }
+    public decimal? BloomScatter { get => _bloomScatter; set { if (Set(ref _bloomScatter, value)) _hasExplicitBloom = true; } }
+    public bool AutoEmissiveEnabled { get => _autoEmissiveEnabled; set { if (Set(ref _autoEmissiveEnabled, value)) _hasExplicitAutoEmissive = true; } }
+    public decimal? AutoEmissiveIntensity { get => _autoEmissiveIntensity; set { if (Set(ref _autoEmissiveIntensity, value)) _hasExplicitAutoEmissive = true; } }
+    public decimal? AutoEmissiveThreshold { get => _autoEmissiveThreshold; set { if (Set(ref _autoEmissiveThreshold, value)) _hasExplicitAutoEmissive = true; } }
     public bool TransparentBackground { get => _transparentBackground; set => Set(ref _transparentBackground, value); }
     public bool LimitBitrate { get => _limitBitrate; set => Set(ref _limitBitrate, value); }
     public bool CustomKeyframeInterval { get => _customKeyframeInterval; set => Set(ref _customKeyframeInterval, value); }
@@ -545,6 +578,70 @@ public sealed class OutputSettingsViewModel : INotifyPropertyChanged
         : _sourceQuality.EffectiveUpscaling.Mode != ViewUpscalingMode.Off
             ? "已保留原配置的空间超分；本页暂不切换设备相关选项。"
             : "超分与时域重建暂不可用。");
+    public bool HasPhysicalStageConflict => EvaluateCurrentPhysicalStageConflict().HasConflict;
+    public string PhysicalStageConflictMessage
+    {
+        get
+        {
+            var eval = EvaluateCurrentPhysicalStageConflict();
+            return eval.HasConflict ? Text(eval.LocalizationKey ?? eval.DefaultMessage ?? "") : "";
+        }
+    }
+    public bool CanResolvePhysicalStageConflict => EvaluateCurrentPhysicalStageConflict().CanAutoResolveByDisablingIncompatibleFeatures;
+    public string PhysicalStageConflictFixLabel => Text("Mda.Text.Preview.PhysicalStageConflict.FixAction");
+
+    public void ResolvePhysicalStageConflict()
+    {
+        var eval = EvaluateCurrentPhysicalStageConflict();
+        if (!eval.HasConflict || !eval.CanAutoResolveByDisablingIncompatibleFeatures)
+            return;
+        var resolved = eval.CreateResolvedQuality(BuildConflictProbeQuality());
+        _sourceQuality = resolved;
+        if (resolved.Antialiasing == FrameAntialiasing.Off)
+            _antialiasingIndex = 1;
+        if (resolved.SpatialSamples == 1)
+            _spatialIndex = 1;
+        PropertyChanged?.Invoke(this, new(nameof(AntialiasingIndex)));
+        PropertyChanged?.Invoke(this, new(nameof(SpatialIndex)));
+        PropertyChanged?.Invoke(this, new(nameof(InheritedQualityStatus)));
+        foreach (string derived in DerivedProperties)
+            PropertyChanged?.Invoke(this, new(derived));
+    }
+
+    private ViewQualityOptions BuildConflictProbeQuality()
+    {
+        var aa = AntialiasingIndex switch
+        {
+            0 => null,
+            1 => FrameAntialiasing.Off,
+            2 => FrameAntialiasing.Smaa1X,
+            3 when _preservedAntialiasing is { } preserved => preserved,
+            _ => _sourceQuality.Antialiasing
+        };
+        int? spatialSamples = SpatialIndex == 0 ? null : SpatialIndex > 0 && SpatialIndex <= SpatialValues.Length
+            ? SpatialValues[SpatialIndex - 1]
+            : _sourceQuality.SpatialSamples;
+        var giMode = _giIndex >= 0 && _giIndex < GiValues.Length ? GiValues[_giIndex] : _sourceQuality.EffectiveGi.Mode;
+        return _sourceQuality with
+        {
+            Antialiasing = aa,
+            SpatialSamples = spatialSamples,
+            Gi = _sourceQuality.EffectiveGi with { Mode = giMode },
+        };
+    }
+
+    private PhysicalStageConflictEvaluation EvaluateCurrentPhysicalStageConflict()
+    {
+        if (!_supportsCaptureMemory || !_hasPhysicalStageMaterial)
+            return new(false, false, PhysicalStageConflictReasonKind.None, false);
+        bool ptAvailable = _giCapabilities.PathTracingSoftwareAvailability != EditorCapabilityAvailability.Unavailable;
+        return ViewQualityCompatibility.EvaluatePhysicalStageConflict(
+            BuildConflictProbeQuality(),
+            hasPhysicalStageMaterial: true,
+            ptAvailable,
+            _inheritedAntialiasing,
+            _inheritedSpatialSamples);
+    }
 
     public void ClearValidation() => ValidationMessage = string.Empty;
     public void SetValidationMessage(string message) => ValidationMessage = message;
@@ -572,6 +669,18 @@ public sealed class OutputSettingsViewModel : INotifyPropertyChanged
                     ToonResponse = composition == RayGiComposition.ToonPalette ? gi.ToonResponse : RayGiToonResponse.Continuous
                 };
             }
+            var bloom = new BloomOptions(BloomEnabled,
+                (float)(BloomEnabled ? Number(BloomThreshold, 0.01m, 20m, "Mda.Text.Preview.BloomThresholdLabel")
+                    : RetainedNumber(BloomThreshold, 0.01m, 20m, (decimal)_sourceQuality.EffectiveBloom.Threshold)),
+                (float)(BloomEnabled ? Number(BloomIntensity, 0m, 4m, "Mda.Text.Preview.BloomIntensityLabel")
+                    : RetainedNumber(BloomIntensity, 0m, 4m, (decimal)_sourceQuality.EffectiveBloom.Intensity)),
+                (float)(BloomEnabled ? Number(BloomScatter, 0m, 1m, "Mda.Text.Preview.BloomScatterLabel")
+                    : RetainedNumber(BloomScatter, 0m, 1m, (decimal)_sourceQuality.EffectiveBloom.Scatter)));
+            var autoEmissive = new AutoEmissiveOptions(AutoEmissiveEnabled,
+                (float)(AutoEmissiveEnabled ? Number(AutoEmissiveIntensity, 0m, 20m, "Mda.Text.Preview.AutoEmissiveIntensityLabel")
+                    : RetainedNumber(AutoEmissiveIntensity, 0m, 20m, (decimal)_sourceQuality.EffectiveAutoEmissive.Intensity)),
+                (float)(AutoEmissiveEnabled ? Number(AutoEmissiveThreshold, 0.05m, 1m, "Mda.Text.Preview.AutoEmissiveThresholdLabel")
+                    : RetainedNumber(AutoEmissiveThreshold, 0.05m, 1m, (decimal)_sourceQuality.EffectiveAutoEmissive.Threshold)));
             var quality = _sourceQuality with
             {
                 Gi = gi == _sourceQuality.EffectiveGi ? _sourceQuality.Gi : gi,
@@ -591,7 +700,9 @@ public sealed class OutputSettingsViewModel : INotifyPropertyChanged
                     (float)(DiffusionEnabled ? Number(DiffusionStrength, 0, 1, "柔光强度")
                         : RetainedNumber(DiffusionStrength, 0, 1, (decimal)_sourceQuality.EffectiveDiffusion.Strength)),
                     (float)(DiffusionEnabled ? Number(DiffusionExtent, 0, .01m, "柔光范围")
-                        : RetainedNumber(DiffusionExtent, 0, .01m, (decimal)_sourceQuality.EffectiveDiffusion.Extent)))
+                        : RetainedNumber(DiffusionExtent, 0, .01m, (decimal)_sourceQuality.EffectiveDiffusion.Extent))),
+                Bloom = (_hasExplicitBloom || bloom != _sourceQuality.EffectiveBloom) ? bloom : _sourceQuality.Bloom,
+                AutoEmissive = (_hasExplicitAutoEmissive || autoEmissive != _sourceQuality.EffectiveAutoEmissive) ? autoEmissive : _sourceQuality.AutoEmissive
             };
             quality.Validate();
             var captureMemory = Choice<ViewCaptureMemoryMode>(CaptureMemoryIndex, "Mda.Text.CaptureMemory.Label");
@@ -765,7 +876,8 @@ public sealed class OutputSettingsViewModel : INotifyPropertyChanged
     private static readonly string[] DerivedProperties = [nameof(IsVideo), nameof(IsImage), nameof(IsSequence), nameof(IsInterval),
         nameof(IsCompressed), nameof(IsConstantQuality), nameof(IsTargetBitrate), nameof(IsLimitedBitrate), nameof(IsCustomKeyframeInterval),
         nameof(IsSmaa), nameof(IsGiEnabled), nameof(IsGiDenoiserEnabled), nameof(ShowGiPaletteNotice), nameof(RequiredExtension), nameof(DestinationLabel), nameof(DestinationHint),
-        nameof(QualityHint), nameof(MaximumBitrateHint), nameof(BufferSizeHint), nameof(CaptureMemoryHint), nameof(Summary), nameof(HasValidationMessage)];
+        nameof(QualityHint), nameof(MaximumBitrateHint), nameof(BufferSizeHint), nameof(CaptureMemoryHint), nameof(Summary), nameof(HasValidationMessage),
+        nameof(HasPhysicalStageConflict), nameof(PhysicalStageConflictMessage), nameof(CanResolvePhysicalStageConflict)];
     public event PropertyChangedEventHandler? PropertyChanged;
 
     private static string FormatBitrateHint(decimal? bitsPerSecond)

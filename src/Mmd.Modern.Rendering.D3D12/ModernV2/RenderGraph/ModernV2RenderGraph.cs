@@ -281,6 +281,7 @@ internal sealed class ModernV2RenderGraph : IDisposable
         var heapCategoryReusedInSameFrame = new bool[3];
 
         // 1. Bind imported resources and their externally provided RTV/DSV descriptors.
+        var importedReadOnlyDsvIndices = new List<int>();
         for (int i = 0; i < textures.Count; i++)
         {
             if (!textures[i].IsImported) continue;
@@ -288,6 +289,8 @@ internal sealed class ModernV2RenderGraph : IDisposable
                 ?? throw new InvalidOperationException($"Imported texture '{textures[i].Desc.Name}' has no backing ID3D12Resource.");
             textureRtvs[i] = textures[i].ImportedRtv;
             textureDsvs[i] = textures[i].ImportedDsv;
+            if (textures[i].ImportedDsv.HasValue && (textures[i].Desc.Flags & ResourceFlags.AllowDepthStencil) != 0)
+                importedReadOnlyDsvIndices.Add(i);
         }
 
         for (int i = 0; i < buffers.Count; i++)
@@ -312,11 +315,12 @@ internal sealed class ModernV2RenderGraph : IDisposable
             heapCategoryReusedInSameFrame[(int)category] = reusedInSameFrame;
         }
 
-        // 3. Materialize placed resources (owned by the current recording slot so they retire on slot fence/abort).
+        // 3. Acquire/reuse placed resources on pooled heaps (zero per-sample FrameOwnedAllocations bloat).
         int transientRtvCount = 0;
         int transientDsvCount = 0;
         var transientRtvIndices = new List<int>();
         var transientDsvIndices = new List<int>();
+        var firstUseReusedStateFixup = new List<(RgResourceId ResId, ResourceStates Before, ResourceStates After)>[compiled.ExecutedPasses.Count];
 
         foreach (var (resId, placement) in compiled.Placements)
         {
@@ -330,15 +334,24 @@ internal sealed class ModernV2RenderGraph : IDisposable
                 var d3dDesc = ToD3D12Description(entry.Desc);
                 bool allowsClearValue = (entry.Desc.Flags & (ResourceFlags.AllowRenderTarget | ResourceFlags.AllowDepthStencil)) != 0;
                 ClearValue? clearValue = allowsClearValue ? entry.Desc.OptimizedClearValue : null;
+                bool isDepthClear = (entry.Desc.Flags & ResourceFlags.AllowDepthStencil) != 0;
+                var key = BuildPlacedKey(RgResourceKind.Texture, placement.Offset, d3dDesc, clearValue, isDepthClear);
 
-                var placed = context.Own(device.CreatePlacedResource<ID3D12Resource>(
+                var placed = heapPool.AcquirePlacedResource(
+                    placement.HeapCategory,
                     heap,
-                    placement.Offset,
+                    key,
                     d3dDesc,
                     lifetime.InitialState,
-                    clearValue));
-                placed.Name = $"ModernV2.RgTex.{entry.Desc.Name}";
+                    lifetime.FinalState,
+                    clearValue,
+                    $"ModernV2.RgTex.{entry.Desc.Name}",
+                    graphId,
+                    out bool placedReused,
+                    out ResourceStates prevState);
                 textureResources[resId.Index] = placed;
+                if (placedReused && prevState != lifetime.InitialState && (uint)placement.FirstPassIndex < (uint)firstUseReusedStateFixup.Length)
+                    (firstUseReusedStateFixup[placement.FirstPassIndex] ??= []).Add((resId, prevState, lifetime.InitialState));
 
                 if ((entry.Desc.Flags & ResourceFlags.AllowRenderTarget) != 0)
                 {
@@ -355,15 +368,23 @@ internal sealed class ModernV2RenderGraph : IDisposable
             {
                 var entry = buffers[resId.Index];
                 var d3dDesc = ToD3D12Description(entry.Desc);
+                var key = BuildPlacedKey(RgResourceKind.Buffer, placement.Offset, d3dDesc, null, isDepthClear: false);
 
-                var placed = context.Own(device.CreatePlacedResource<ID3D12Resource>(
+                var placed = heapPool.AcquirePlacedResource(
+                    placement.HeapCategory,
                     heap,
-                    placement.Offset,
+                    key,
                     d3dDesc,
                     lifetime.InitialState,
-                    null));
-                placed.Name = $"ModernV2.RgBuf.{entry.Desc.Name}";
+                    lifetime.FinalState,
+                    clearValue: null,
+                    $"ModernV2.RgBuf.{entry.Desc.Name}",
+                    graphId,
+                    out bool placedReused,
+                    out ResourceStates prevState);
                 bufferResources[resId.Index] = placed;
+                if (placedReused && prevState != lifetime.InitialState && (uint)placement.FirstPassIndex < (uint)firstUseReusedStateFixup.Length)
+                    (firstUseReusedStateFixup[placement.FirstPassIndex] ??= []).Add((resId, prevState, lifetime.InitialState));
             }
         }
 
@@ -433,29 +454,18 @@ internal sealed class ModernV2RenderGraph : IDisposable
             }
         }
 
-        if (transientDsvCount > 0)
+        int totalDsvDescriptors = transientDsvCount * 2 + importedReadOnlyDsvIndices.Count;
+        if (totalDsvDescriptors > 0)
         {
-            var dsvHeap = runtime.Transients.Heap(new DescriptorHeapDescription(DescriptorHeapType.DepthStencilView, transientDsvCount * 2));
+            var dsvHeap = runtime.Transients.Heap(new DescriptorHeapDescription(DescriptorHeapType.DepthStencilView, totalDsvDescriptors));
             int dsvStride = device.GetDescriptorHandleIncrementSize(DescriptorHeapType.DepthStencilView);
             var start = dsvHeap.GetCPUDescriptorHandleForHeapStart();
-            for (int i = 0; i < transientDsvIndices.Count; i++)
+
+            static DepthStencilViewDescription BuildBaseDsvDescription(RgTextureDesc desc, Format resolvedDsvFormat)
             {
-                int texIdx = transientDsvIndices[i];
-                var desc = textures[texIdx].Desc;
-                var resource = textureResources[texIdx]!;
-                var handle = start;
-                handle.Offset(i, dsvStride);
-                var handleRo = start;
-                handleRo.Offset(transientDsvCount + i, dsvStride);
-
-                var resolvedDsvFormat = RgResourceHelper.ResolveDsvFormat(desc);
-                var roFlags = DepthStencilViewFlags.ReadOnlyDepth
-                    | (RgResourceHelper.HasStencil(resolvedDsvFormat) ? DepthStencilViewFlags.ReadOnlyStencil : DepthStencilViewFlags.None);
-
-                DepthStencilViewDescription baseDsvDesc;
                 if (desc.SampleCount > 1)
                 {
-                    baseDsvDesc = desc.ArraySize > 1
+                    return desc.ArraySize > 1
                         ? new DepthStencilViewDescription
                         {
                             Format = resolvedDsvFormat,
@@ -472,27 +482,41 @@ internal sealed class ModernV2RenderGraph : IDisposable
                             ViewDimension = DepthStencilViewDimension.Texture2DMultisampled,
                         };
                 }
-                else
-                {
-                    baseDsvDesc = desc.ArraySize > 1
-                        ? new DepthStencilViewDescription
+
+                return desc.ArraySize > 1
+                    ? new DepthStencilViewDescription
+                    {
+                        Format = resolvedDsvFormat,
+                        ViewDimension = DepthStencilViewDimension.Texture2DArray,
+                        Texture2DArray = new Texture2DArrayDepthStencilView
                         {
-                            Format = resolvedDsvFormat,
-                            ViewDimension = DepthStencilViewDimension.Texture2DArray,
-                            Texture2DArray = new Texture2DArrayDepthStencilView
-                            {
-                                FirstArraySlice = 0,
-                                ArraySize = desc.ArraySize,
-                                MipSlice = 0,
-                            },
-                        }
-                        : new DepthStencilViewDescription
-                        {
-                            Format = resolvedDsvFormat,
-                            ViewDimension = DepthStencilViewDimension.Texture2D,
-                            Texture2D = new Texture2DDepthStencilView { MipSlice = 0 },
-                        };
-                }
+                            FirstArraySlice = 0,
+                            ArraySize = desc.ArraySize,
+                            MipSlice = 0,
+                        },
+                    }
+                    : new DepthStencilViewDescription
+                    {
+                        Format = resolvedDsvFormat,
+                        ViewDimension = DepthStencilViewDimension.Texture2D,
+                        Texture2D = new Texture2DDepthStencilView { MipSlice = 0 },
+                    };
+            }
+
+            for (int i = 0; i < transientDsvIndices.Count; i++)
+            {
+                int texIdx = transientDsvIndices[i];
+                var desc = textures[texIdx].Desc;
+                var resource = textureResources[texIdx]!;
+                var handle = start;
+                handle.Offset(i, dsvStride);
+                var handleRo = start;
+                handleRo.Offset(transientDsvCount + i, dsvStride);
+
+                var resolvedDsvFormat = RgResourceHelper.ResolveDsvFormat(desc);
+                var roFlags = DepthStencilViewFlags.ReadOnlyDepth
+                    | (RgResourceHelper.HasStencil(resolvedDsvFormat) ? DepthStencilViewFlags.ReadOnlyStencil : DepthStencilViewFlags.None);
+                var baseDsvDesc = BuildBaseDsvDescription(desc, resolvedDsvFormat);
 
                 if (desc.SampleCount > 1 || desc.DsvFormat is not null || RgResourceHelper.IsTypelessDepthFormat(desc.Format) || desc.ArraySize > 1)
                 {
@@ -508,6 +532,23 @@ internal sealed class ModernV2RenderGraph : IDisposable
                 device.CreateDepthStencilView(resource, roDsvDesc, handleRo);
 
                 textureDsvs[texIdx] = handle;
+                textureReadOnlyDsvs[texIdx] = handleRo;
+            }
+
+            for (int i = 0; i < importedReadOnlyDsvIndices.Count; i++)
+            {
+                int texIdx = importedReadOnlyDsvIndices[i];
+                var desc = textures[texIdx].Desc;
+                var resource = textureResources[texIdx]!;
+                var handleRo = start;
+                handleRo.Offset(transientDsvCount * 2 + i, dsvStride);
+
+                var resolvedDsvFormat = RgResourceHelper.ResolveDsvFormat(desc);
+                var roFlags = DepthStencilViewFlags.ReadOnlyDepth
+                    | (RgResourceHelper.HasStencil(resolvedDsvFormat) ? DepthStencilViewFlags.ReadOnlyStencil : DepthStencilViewFlags.None);
+                var roDsvDesc = BuildBaseDsvDescription(desc, resolvedDsvFormat);
+                roDsvDesc.Flags = roFlags;
+                device.CreateDepthStencilView(resource, roDsvDesc, handleRo);
                 textureReadOnlyDsvs[texIdx] = handleRo;
             }
         }
@@ -592,9 +633,21 @@ internal sealed class ModernV2RenderGraph : IDisposable
                     commands.ResourceBarrier(CollectionsMarshal.AsSpan(barrierScratch));
             }
 
-            if (compiledPass.TransitionBarriers.Count > 0 || compiledPass.UavBarriers.Count > 0)
+            var stateFixups = firstUseReusedStateFixup[compiledPass.ExecutedIndex];
+            if (stateFixups is not null || compiledPass.TransitionBarriers.Count > 0 || compiledPass.UavBarriers.Count > 0)
             {
                 barrierScratch.Clear();
+                if (stateFixups is not null)
+                {
+                    for (int fi = 0; fi < stateFixups.Count; fi++)
+                    {
+                        var fixup = stateFixups[fi];
+                        barrierScratch.Add(ResourceBarrier.BarrierTransition(
+                            ResolveResource(fixup.ResId, textureResources, bufferResources),
+                            fixup.Before,
+                            fixup.After));
+                    }
+                }
                 foreach (var tb in compiledPass.TransitionBarriers)
                 {
                     barrierScratch.Add(ResourceBarrier.BarrierTransition(
@@ -742,6 +795,63 @@ internal sealed class ModernV2RenderGraph : IDisposable
 
     internal static ResourceDescription ToD3D12Description(RgBufferDesc desc) =>
         ResourceDescription.Buffer(desc.SizeInBytes, desc.Flags);
+
+    private static RgHeapPool.PlacedResourceKey BuildPlacedKey(
+        RgResourceKind kind,
+        ulong offset,
+        in ResourceDescription desc,
+        ClearValue? clearValue,
+        bool isDepthClear)
+    {
+        if (clearValue is { } cv)
+        {
+            return new RgHeapPool.PlacedResourceKey(
+                kind,
+                offset,
+                desc.Dimension,
+                desc.Alignment,
+                desc.Width,
+                desc.Height,
+                desc.DepthOrArraySize,
+                desc.MipLevels,
+                desc.Format,
+                desc.SampleDescription.Count,
+                desc.SampleDescription.Quality,
+                desc.Layout,
+                desc.Flags,
+                HasClearValue: true,
+                IsDepthClear: isDepthClear,
+                ClearFormat: cv.Format,
+                Clear0: isDepthClear ? cv.DepthStencil.Depth : cv.Color.R,
+                Clear1: isDepthClear ? 0f : cv.Color.G,
+                Clear2: isDepthClear ? 0f : cv.Color.B,
+                Clear3: isDepthClear ? 0f : cv.Color.A,
+                ClearStencil: isDepthClear ? cv.DepthStencil.Stencil : (byte)0);
+        }
+
+        return new RgHeapPool.PlacedResourceKey(
+            kind,
+            offset,
+            desc.Dimension,
+            desc.Alignment,
+            desc.Width,
+            desc.Height,
+            desc.DepthOrArraySize,
+            desc.MipLevels,
+            desc.Format,
+            desc.SampleDescription.Count,
+            desc.SampleDescription.Quality,
+            desc.Layout,
+            desc.Flags,
+            HasClearValue: false,
+            IsDepthClear: false,
+            ClearFormat: Format.Unknown,
+            Clear0: 0f,
+            Clear1: 0f,
+            Clear2: 0f,
+            Clear3: 0f,
+            ClearStencil: 0);
+    }
 
     private static ID3D12Resource ResolveResource(
         RgResourceId id,

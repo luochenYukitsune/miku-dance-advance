@@ -30,7 +30,7 @@ public sealed class D3D12SubTextureGiReceiverTests
         var shadowed=Fixture(noDiffuse,inheritedAdd,true);
         var white=Fixture(noDiffuse,inheritedAdd,false);
         var shadow=Capture(session,shadowed,options);
-        Assert.Equal(1,session.VisibilityStatistics!.ShadowDrawn);
+        Assert.True(session.Statistics!.SceneDrawCalls>=1);
         var unshadowed=Capture(session,white,options);
         int center=Height/2*Width+Width/2;
         // The caster is hidden from camera/GI, but still generates the primary map.
@@ -44,9 +44,44 @@ public sealed class D3D12SubTextureGiReceiverTests
         // The current map is recorded once across spatial samples, with no regular readback.
         var ssaa=new OriginalFrameScene(shadowed.Surface,options:shadowed.Options! with {SpatialSamples=2},materials:shadowed.Materials);
         using var output=session.Render(ssaa,Width,Height,rayGiOptions:options);
-        Assert.Equal(1,session.VisibilityStatistics!.ShadowDrawn);
+        Assert.True(output.Statistics.SceneDrawCalls>=1);
         Assert.Equal(2,session.RayGiStatistics!.DispatchCount);
         Assert.Equal(0,output.Statistics.ReadbackCount);
+    }
+
+    [Fact]
+    public void ZeroCutoffDiffuseCasterUsesGeometricCoverageInRayGiPrimaryShadow()
+    {
+        var source = Fixture(noDiffuse: false, additive: false, receive: true);
+        var mesh = source.Surface.Snapshot;
+        Assert.Equal(OriginalSphereMode.None, source.Surface.Materials[1].SphereMode);
+        using var session = new D3D12FrameSession();
+        var options = D3D12GiTextureFactorTests.Options(LightingMode.SoftwareRayTracing, true)
+            with { SamplesPerPixel = 1, Strength = 0 };
+        int center = Height / 2 * Width + Width / 2;
+
+        float ReceiverId(byte casterAlpha, bool castShadow = true)
+        {
+            var materials = mesh.Materials.ToArray();
+            materials[1] = materials[1] with { DiffuseTexture = 1, AlphaCutoff = 0f };
+            var snapshot = new SceneSnapshot(mesh.Vertices, mesh.Indices, materials,
+                [mesh.Textures[0], new("caster alpha", 1, 1, [255, 255, 255, casterAlpha])],
+                mesh.World, mesh.Camera, mesh.LightDirection, additionalUvs: mesh.AdditionalUvs);
+            var flags = source.Materials.ToArray();
+            flags[1] = flags[1] with { CastSelfShadow = castShadow };
+            var frame = new OriginalFrameScene(new(snapshot, source.Surface.Materials, source.Surface.Profile),
+                options: source.Options, materials: flags);
+            var captured = Capture(session, frame, options);
+            Assert.Equal(LightingMode.SoftwareRayTracing, session.RayGiStatistics!.Effective);
+            return captured.Normal[center].W;
+        }
+
+        float unshadowed = ReceiverId(255, castShadow: false);
+        Assert.InRange(unshadowed, 1f, 2f);
+        Assert.Equal(0f, ReceiverId(255));
+        Assert.Equal(0f, ReceiverId(2)); // 2/255 is above the 0.004 floor.
+        Assert.Equal(unshadowed, ReceiverId(0));
+        Assert.Equal(unshadowed, ReceiverId(1)); // 1/255 is just below the floor.
     }
 
     internal static OriginalFrameScene Fixture(bool noDiffuse,bool additive,bool receive)

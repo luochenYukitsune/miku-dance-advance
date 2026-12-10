@@ -13,22 +13,16 @@ public sealed class D3D12EndfieldRimSurfaceTests
     private static readonly Vector3 Normal=new(-.7f,.7f,-.14f);
     private static readonly EndfieldRimSpec Rim=new(new(.12f,.07f,.035f),new(.8f,.7f,.6f),1.25f,.18f,0);
 
-    public static IEnumerable<object[]> Variants()=>T8dTestHelpers.SurfaceVariants();
-    [Theory,MemberData(nameof(Variants)),Trait("Category","SlowShaderCompile")]
-    public void ExactMaskCompilesForEveryActualSelectedPixelEntryAndOptionalRadialHair(string entry,bool native,bool gi,bool morph,bool sub)
+    [Theory,InlineData(false),InlineData(true),Trait("Category","SlowShaderCompile")]
+    public void ExactMaskCompilesForEveryActualSelectedPixelEntryAndOptionalRadialHair(bool hair)
     {
-        foreach(bool hair in new[]{false,true})
-        {
-            string moduleId=T8dTestHelpers.ResolveEndfieldModuleId(hair,rim:true,matcap:false,palette:false,baseImage:false);
-            byte[] bytes=T8dTestHelpers.CompileEndfieldPixel(moduleId,entry,native,gi,morph,sub);
-            Assert.Equal(new byte[]{68,88,66,67},bytes[..4]);
-            string source=T8dTestHelpers.AssembleEndfieldPixelSource(moduleId,entry,native,gi,morph,sub);
-            Assert.Contains("bool mdaFront : SV_IsFrontFace",source);
-            Assert.Contains("register(b0, space2)",source);
-            Assert.Equal(1,source.Split("color.rgb += EndfieldRimDelta(v, mdaFront, camRight, camUp, camForward, camBackward, isOrtho);",StringSplitOptions.None).Length-1);
-            Assert.DoesNotContain("pow(1-",source);
-            if(!hair)Assert.DoesNotContain("MDA_STYLE_GEOM_RAW_RADIAL_SEEDS",source);
-        }
+        string moduleId=T8dTestHelpers.ResolveEndfieldModuleId(hair,rim:true,matcap:false,palette:false,baseImage:false);
+        byte[] bytes=T8dTestHelpers.CompileEndfieldV2Pixel(moduleId);
+        Assert.Equal(new byte[]{68,88,66,67},bytes[..4]);
+        string source=T8dTestHelpers.GetEndfieldV2Source(moduleId);
+        Assert.Contains("MdaV2EvaluateSurface",source);
+        var spec=T8dTestHelpers.GetEndfieldV2Spec(moduleId);
+        Assert.Equal(hair,spec.ExtraDefines is not null && spec.ExtraDefines.ContainsKey("ENDFIELD_HAIR"));
     }
 
     [Fact]
@@ -82,7 +76,7 @@ public sealed class D3D12EndfieldRimSurfaceTests
             {
                 Vector3 point=WorldAtPixel(frame.Surface.Snapshot,x,y);
                 Vector3 incoming=perspective?camera.Eye-point:camera.Eye-camera.Target;
-                Vector3 delta=Delta(Rim,Mask(normal,incoming,front,view,Rim));
+                Vector3 delta=DeltaLinear(Rim,Mask(normal,incoming,front,view,Rim));
                 AssertPixel(baseline,actual,x,y,delta);
                 if(delta.LengthSquared()>.000001f)changed++;
             }
@@ -101,7 +95,7 @@ public sealed class D3D12EndfieldRimSurfaceTests
         var baseline=session.Capture(frame,W,H,options,surfaceStyles:Map(null));
         var actual=session.Capture(frame,W,H,options,surfaceStyles:Map(Rim));
         var view=Matrix4x4.CreateLookAt(Camera.Eye,Camera.Target,Camera.Up);
-        Vector3 delta=Delta(Rim,Mask(Normal,Camera.Eye-Camera.Target,Front(frame.Surface.Snapshot),view,Rim));
+        Vector3 delta=DeltaLinear(Rim,Mask(Normal,Camera.Eye-Camera.Target,Front(frame.Surface.Snapshot),view,Rim));
         AssertPixel(baseline,actual,W/2,H/2,delta,2.1);
         AssertAlpha(baseline,actual);
         Assert.InRange(actual.Rgba[(H/2*W+W/2)*4+3],108,111);
@@ -162,7 +156,7 @@ public sealed class D3D12EndfieldRimSurfaceTests
         var baseline=session.Capture(frame,W,H,surfaceStyles:Styles(false));
         var actual=session.Capture(frame,W,H,surfaceStyles:Styles(true));
         var view=Matrix4x4.CreateLookAt(Camera.Eye,Camera.Target,Camera.Up);
-        AssertPixel(baseline,actual,W/2,H/2,Delta(Rim,Mask(Normal,Camera.Eye-Camera.Target,Front(scene),view,Rim)));
+        AssertPixel(baseline,actual,W/2,H/2,DeltaLinear(Rim,Mask(Normal,Camera.Eye-Camera.Target,Front(scene),view,Rim)));
         AssertAlpha(baseline,actual);
     }
 
@@ -176,8 +170,8 @@ public sealed class D3D12EndfieldRimSurfaceTests
             EdgeStrength=strength,RangeStrength=.7f,RadialStrength=-.2f};
         var baseline=session.Capture(frame,W,H,surfaceStyles:Map(null));
         var actual=session.Capture(frame,W,H,surfaceStyles:Map(binding));
-        Vector3 delta=Delta(binding,strength);
-        Assert.True(Vector3.Distance(delta,binding.RimColor*strength)>.02f);
+        Vector3 delta=DeltaLinear(binding,strength);
+        Assert.True(Vector3.Distance(delta,SrgbToLinear(Vector3.Clamp(binding.RimColor,Vector3.Zero,Vector3.One))*strength)>.02f);
         AssertPixel(baseline,actual,W/2,H/2,delta,2.1);AssertAlpha(baseline,actual);
     }
 
@@ -189,9 +183,9 @@ public sealed class D3D12EndfieldRimSurfaceTests
             reverse?[0,1,2,0,2,3]:[0,2,1,0,3,2],
             [new("explicit rim receiver",0,6,new(.16f,.14f,.12f,alpha),new(.01f),Vector3.Zero,4)],[],
             world:world,camera:camera,lightDirection:-Vector3.UnitZ);
-        return new(new(scene,[new(new(.2f),DoubleSided:true)],new(Vector3.One,Vector3.One,Matrix4x4.Identity,OriginalTextureSampling.PointClamp)),
+        return new(new(scene,[new(new(.2f),DoubleSided:true)],new(new(.602f),Vector3.One,Matrix4x4.Identity,OriginalTextureSampling.PointClamp)),
             options:new(OriginalAlphaBlendMode.Normal,true,false,BackgroundColor:Vector4.Zero,
-                AlphaOutput:straight?FrameAlphaOutput.Straight:FrameAlphaOutput.LegacyMax),
+                AlphaOutput:straight?FrameAlphaOutput.Straight:FrameAlphaOutput.LegacyMax){ModernV2=NeutralModernV2()},
             lighting:native?new([new NativeSceneLight(Guid.NewGuid(),"fill",SceneLightKind.Directional,Vector3.Zero,
                 Quaternion.CreateFromAxisAngle(Vector3.UnitY,MathF.PI),Vector3.One,2,30,CastShadows:false)]):null);
     }
@@ -235,10 +229,30 @@ public sealed class D3D12EndfieldRimSurfaceTests
             c[i]=b.BaseColor[i]<.5f?b.BaseColor[i]*((1-f)+2*f*b.RimColor[i]):1-((1-f)+2*f*(1-b.RimColor[i]))*(1-b.BaseColor[i]);
         return c*(b.RangeStrength+b.RadialStrength+scalar)-b.BaseColor*(b.RangeStrength+b.RadialStrength);
     }
+    private static Vector3 DeltaLinear(EndfieldRimSpec b,float scalar)
+    {
+        var baseLin=SrgbToLinear(Vector3.Clamp(b.BaseColor,Vector3.Zero,Vector3.One));
+        var rimLin=SrgbToLinear(Vector3.Clamp(b.RimColor,Vector3.Zero,Vector3.One));
+        float f=Math.Clamp(scalar,0,1);var c=Vector3.Zero;
+        for(int i=0;i<3;i++)
+            c[i]=baseLin[i]<.5f?baseLin[i]*((1-f)+2*f*rimLin[i]):1-((1-f)+2*f*(1-rimLin[i]))*(1-baseLin[i]);
+        return c*(b.RangeStrength+b.RadialStrength+scalar)-baseLin*(b.RangeStrength+b.RadialStrength);
+    }
     private static void AssertPixel(RenderedFrame baseline,RenderedFrame actual,int x,int y,Vector3 delta,double tolerance=1.6)
     {
         int offset=(y*W+x)*4;
-        for(int c=0;c<3;c++)Assert.InRange(Math.Abs(actual.Rgba[offset+c]-Math.Clamp(baseline.Rgba[offset+c]+delta[c]*255,0,255)),0,tolerance);
+        var baseLin=SrgbToLinear(new Vector3(baseline.Rgba[offset]/255f,baseline.Rgba[offset+1]/255f,baseline.Rgba[offset+2]/255f));
+        var expected=LinearToSrgb(Vector3.Max(baseLin+delta,Vector3.Zero));
+        for(int c=0;c<3;c++)Assert.InRange(Math.Abs(actual.Rgba[offset+c]-Math.Clamp(expected[c],0,1)*255),0,tolerance);
     }
+    private static ModernV2Options NeutralModernV2()=>new(ToneMapping:ModernV2ToneMappingMode.None,
+        LightingFeedback:new(ChromaticAmbientTintStrength:0f,AmbientFloorConvergence:0f,DarkSceneAmbientFloor:0f,
+            RimStrength:0f,TerminatorWarmBandStrength:0f,ShadowHueShift:0f,HairAnisotropicSpecularStrength:0f,
+            EnableToonMultiLightBanding:false),
+        Shadow:new(EnablePerCharacterShadow:false,EnableSceneCsm:false,EnableContactShadow:false));
+    private static float SrgbToLinear(float s)=>s<=0.04045f?s/12.92f:MathF.Pow((s+0.055f)/1.055f,2.4f);
+    private static Vector3 SrgbToLinear(Vector3 v)=>new(SrgbToLinear(v.X),SrgbToLinear(v.Y),SrgbToLinear(v.Z));
+    private static float LinearToSrgb(float l)=>l<=0.0031308f?l*12.92f:1.055f*MathF.Pow(MathF.Max(l,0f),1f/2.4f)-0.055f;
+    private static Vector3 LinearToSrgb(Vector3 v)=>new(LinearToSrgb(v.X),LinearToSrgb(v.Y),LinearToSrgb(v.Z));
     private static void AssertAlpha(RenderedFrame a,RenderedFrame b){for(int i=3;i<a.Rgba.Length;i+=4)Assert.Equal(a.Rgba[i],b.Rgba[i]);}
 }

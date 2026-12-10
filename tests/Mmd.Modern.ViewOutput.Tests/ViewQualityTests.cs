@@ -13,7 +13,8 @@ public sealed class ViewQualityTests
         var quality = new ViewQualityOptions();
         var resolved = quality.ApplyTo(scene);
         Assert.Null(quality.Antialiasing); Assert.Null(quality.SmaaQuality); Assert.Null(quality.SpatialSamples);
-        Assert.Equal(scene with { RayGi = RayGiOptions.Off, SurfaceOrder = SurfaceDrawOrder.OpaqueFirst }, resolved);
+        Assert.NotNull(resolved.ModernV2);
+        Assert.Equal(scene with { RayGi = RayGiOptions.Off, SurfaceOrder = SurfaceDrawOrder.OpaqueFirst, ModernV2 = quality.EffectiveModernV2.ToCoreOptions(quality.Shadow, quality.EffectiveShadowSoftness) }, resolved);
         Assert.Equal(ViewUpscalingMode.Off, quality.EffectiveUpscaling.Mode);
     }
 

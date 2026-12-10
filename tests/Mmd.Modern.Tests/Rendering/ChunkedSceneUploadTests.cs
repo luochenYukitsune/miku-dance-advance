@@ -13,41 +13,6 @@ public sealed class ChunkedSceneUploadTests
     private const int chunk=4096;
     private const string stream="chunked-scene-upload";
 
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void EqualCopiedIndexOwnersReuseTheMaterialMapAndChangedTopologyDoesNot(bool outline)
-    {
-        var scene=Scene();var cache=new D3D12VisibilityBoundsCache(1);
-        var positions=Vertices(scene).Select(vertex=>new Vector4(vertex.Position,1)).ToArray();
-        var first=Get(scene);var firstMap=Map(cache);
-        Assert.False(IsMaterialized(scene));
-        var equal=new SceneSnapshot(Vertices(scene),scene.Indices.ToArray(),scene.Materials,
-            scene.Textures,scene.World,scene.Camera,scene.LightDirection);
-        Assert.Same(first,Get(equal));Assert.False(cache.LastTopologyRebuilt);
-        Assert.Same(firstMap.Offsets,Map(cache).Offsets);Assert.Same(firstMap.Materials,Map(cache).Materials);
-        Assert.Equal(0,cache.LastRebuiltMaterials);Assert.Equal(scene.Materials.Count,cache.LastMaterialRangeComparisons);
-        Assert.False(IsMaterialized(scene));
-
-        // The cache advances to the accepted owner, so metadata wrappers take its
-        // constant-time identity path on the next request.
-        Assert.Same(first,Get(equal.WithWorld(Matrix4x4.CreateTranslation(1,0,0))));
-        Assert.Equal(0,cache.LastMaterialRangeComparisons);Assert.False(cache.LastTopologyRebuilt);
-
-        var changedIndices=equal.Indices.ToArray();changedIndices[2]=3;
-        var changed=new SceneSnapshot(Vertices(equal),changedIndices,equal.Materials,
-            equal.Textures,equal.World,equal.Camera,equal.LightDirection);
-        Get(changed);Assert.True(cache.LastTopologyRebuilt);
-        Assert.NotSame(firstMap.Offsets,Map(cache).Offsets);
-        var changedMap=Map(cache);
-        var repartitioned=changed.WithMaterials([
-            changed.Materials[0] with {IndexCount=6},changed.Materials[1] with {StartIndex=6,IndexCount=0}]);
-        Get(repartitioned);Assert.True(cache.LastTopologyRebuilt);
-        Assert.NotSame(changedMap.Offsets,Map(cache).Offsets);
-
-        OriginalVisibilityBounds[] Get(SceneSnapshot input)=>outline?cache.GetOutline(input,positions):cache.GetSurface(input);
-    }
-
     [Fact]
     public void VertexIdentityAndBoundsReadComposedStorageWithoutAFlatCopy()
     {
@@ -55,10 +20,7 @@ public sealed class ChunkedSceneUploadTests
         var identity=new D3D12VertexStreamIdentity(scene);
         Assert.True(identity.Equals(new D3D12VertexStreamIdentity(wrapped)));
         Assert.Equal(identity.GetHashCode(),new D3D12VertexStreamIdentity(wrapped).GetHashCode());
-        var cache=new D3D12VisibilityBoundsCache(1);cache.GetSurface(scene);
-        var changed=Patch(scene,chunk+7,1,.5f);cache.GetSurface(changed);
-        Assert.False(cache.LastTopologyRebuilt);
-        Assert.InRange(cache.LastComparedVertices,1,chunk);
+        var changed=Patch(scene,chunk+7,1,.5f);
         Assert.False(IsMaterialized(scene));Assert.False(IsMaterialized(wrapped));Assert.False(IsMaterialized(changed));
     }
 
@@ -170,14 +132,6 @@ public sealed class ChunkedSceneUploadTests
     {
         var storage=typeof(SceneSnapshot).GetField("vertexStorage",BindingFlags.Instance|BindingFlags.NonPublic)!.GetValue(scene)!;
         return (bool)storage.GetType().GetProperty("IsMaterialized",BindingFlags.Instance|BindingFlags.Public|BindingFlags.NonPublic)!.GetValue(storage)!;
-    }
-    private static (int[] Offsets,int[] Materials) Map(D3D12VisibilityBoundsCache cache)
-    {
-        var entries=(Array)typeof(D3D12VisibilityBoundsCache).GetField("entries",BindingFlags.Instance|BindingFlags.NonPublic)!.GetValue(cache)!;
-        var entry=entries.GetValue(0)!;
-        var map = entry.GetType().GetField("Map", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(entry)!;
-        var type = map.GetType();
-        return ((int[])type.GetProperty("Offsets")!.GetValue(map)!, (int[])type.GetProperty("Materials")!.GetValue(map)!);
     }
     private static ID3D12Resource Copy(D3D12GpuRuntime runtime,ID3D12Resource source,int count)
     {

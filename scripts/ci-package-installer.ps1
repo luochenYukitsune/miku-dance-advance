@@ -10,10 +10,13 @@ param(
     [Parameter(Mandatory = $true)][string]$StageDirectory,
     [Parameter(Mandatory = $true)][string]$InstallerOutputDirectory,
     [string]$NugetPackages,
-    [string]$IsccPath
+    [string]$IsccPath,
+    [switch]$ModernOnly
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'installer-components.ps1')
+$includeClassic = -not $ModernOnly
 
 $repo = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 $published = (Resolve-Path -LiteralPath $PublishedDirectory).Path.TrimEnd('\', '/')
@@ -29,22 +32,35 @@ function Copy-CleanFile([string]$Source, [string]$Destination) {
     Copy-Item -LiteralPath $Source -Destination $Destination -Force
 }
 
-$requiredRootFiles = @(
+$requiredExactFiles = @(
     'Mmd.Modern.App.exe', 'Mmd.Modern.App.dll', 'Mmd.Modern.App.deps.json',
     'Mmd.Modern.App.runtimeconfig.json', 'coreclr.dll', 'hostfxr.dll', 'hostpolicy.dll',
     'System.Private.CoreLib.dll', 'Mmd.Modern.Rendering.D3D12.dll', 'Mmd.Modern.ViewOutput.D3D12.dll',
-    'mmd_bullet.dll', 'mmd_bullet_soft.dll', 'mmd_mikktspace.dll',
     'tools/dxc/dxc.exe', 'tools/dxc/dxcompiler.dll', 'tools/dxc/dxil.dll',
     'tools/ffmpeg/ffmpeg.exe', 'tools/ffmpeg/ffprobe.exe',
-    'tools/upscaling/installed.json', 'tools/classic/classic-runtime.json'
+    'tools/upscaling/installed.json'
 )
-foreach ($rel in $requiredRootFiles) {
-    $candidate1 = Join-Path $published $rel
-    $candidate2 = Join-Path $published ("runtimes/win-x64/native/" + [IO.Path]::GetFileName($rel))
-    if (-not (Test-Path -LiteralPath $candidate1 -PathType Leaf) -and -not (Test-Path -LiteralPath $candidate2 -PathType Leaf)) {
+foreach ($rel in $requiredExactFiles) {
+    $candidate = Join-Path $published $rel
+    if (-not (Test-Path -LiteralPath $candidate -PathType Leaf)) {
         throw "自包含发布目录缺少必要组件：$rel"
     }
 }
+
+$requiredNativeRidFiles = @('mmd_bullet.dll', 'mmd_bullet_soft.dll', 'mmd_mikktspace.dll')
+foreach ($name in $requiredNativeRidFiles) {
+    $candidate1 = Join-Path $published $name
+    $candidate2 = Join-Path $published ("runtimes/win-x64/native/" + $name)
+    if (-not (Test-Path -LiteralPath $candidate1 -PathType Leaf) -and -not (Test-Path -LiteralPath $candidate2 -PathType Leaf)) {
+        throw "自包含发布目录缺少必要原生库：$name"
+    }
+}
+
+$publishedFiles = @(Get-ChildItem -LiteralPath $published -Recurse -File)
+foreach ($file in $publishedFiles) {
+    $null = Get-InstallerFileComponent ($file.FullName.Substring($published.Length + 1))
+}
+if ($includeClassic) { Assert-ClassicPayload $published $true }
 
 & (Join-Path $PSScriptRoot 'verify-bundled-plugins.ps1') -AppDirectory $published -SkipRuntimeLoad
 
@@ -72,10 +88,13 @@ $payload = Join-Path $stage 'payload'
 New-Item -ItemType Directory -Force -Path $payload | Out-Null
 
 $excluded = [Collections.Generic.List[string]]::new()
-foreach ($file in Get-ChildItem -LiteralPath $published -Recurse -File) {
+foreach ($file in $publishedFiles) {
     $rel = $file.FullName.Substring($published.Length + 1).Replace('\', '/')
+    $component = Get-InstallerFileComponent $rel
     if ($rel -match '(^|/)(fixtures|tests|artifacts)(/|$)' -or
         $file.Extension -ieq '.pdb' -or
+        $component -eq 'LooseClassicNative' -or
+        (-not $includeClassic -and $component -in @('ClassicRuntime', 'ClassicHost')) -or
         $file.Name -match '^Mmd\.Modern\.(Demo|Smoke)\.') {
         $excluded.Add($rel)
         continue
@@ -108,7 +127,7 @@ $sourceNotices = @(
     'third_party/smaa/LICENSE.txt', 'third_party/fsr1/LICENSE.txt', 'third_party/fsr-api/LICENSE.md',
     'third_party/xess-api/LICENSE.txt', 'third_party/dlss-api/LICENSE.txt', 'third_party/saba/LICENCE.txt',
     'third_party/nanoem-pmm/LICENSE.MIT', 'third_party/bullet-2.75/BulletLicense.txt',
-    'src/Mmd.Modern.Formats/LICENSE.unicode.txt', 'src/Mmd.Modern.Formats/Resources/README.md',
+    'src/Mmd.Modern.Formats/LICENSE.unicode.txt', $mikuDanceStudioNotice, 'src/Mmd.Modern.Formats/Resources/README.md',
     'src/Mmd.Modern.App/Assets/Icons/LICENSE-Phosphor.txt', 'src/Mmd.Modern.App/Assets/Icons/LICENSE-SukiUI.txt'
 )
 foreach ($rel in $sourceNotices) {
@@ -144,6 +163,7 @@ foreach ($f in $runtimeNotices) {
     Copy-CleanFile $f.FullName (Join-Path $payload ('licenses/dotnet-runtime/' + $f.Name))
 }
 
+Assert-ClassicPayload $payload $includeClassic
 $stagedFiles = @(Get-ChildItem -LiteralPath $payload -Recurse -File | Sort-Object FullName | ForEach-Object {
     [ordered]@{
         path = $_.FullName.Substring($payload.Length + 1).Replace('\', '/')
@@ -170,8 +190,8 @@ Write-JsonUtf8 ([ordered]@{
     installerCompiled = $true
     generatedUtc = [DateTime]::UtcNow.ToString('O')
     ffmpegLicense = 'GPL-3.0-or-later'
-    classicComponentIncluded = $true
-    classicProductionReady = $true
+    classicComponentIncluded = $includeClassic
+    classicProductionReady = $includeClassic
     bundledStylePlugins = @('mda.style.star-rail', 'mda.style.wuthering-waves', 'mda.style.endfield')
     excludedDevelopmentFiles = @($excluded)
     files = $stagedFiles

@@ -103,7 +103,7 @@ public sealed class D3D12FaceMaterialTests
             else if (!before.SequenceEqual(after)) changed++;
         }
         Assert.True(changed > 100); Assert.True(unaffected > 200);
-        Assert.Equal(body.Rgba, session.Capture(frame, Width, Height, surfaceStyles: Map(1)).Rgba);
+        Assert.Equal(face.Rgba, session.Capture(frame, Width, Height, surfaceStyles: Map(.35f)).Rgba);
         Assert.Equal(body.Rgba, session.Capture(frame, Width, Height, surfaceStyles: bodyMap).Rgba);
 
         var warm = session.Statistics!; long readbacks = session.Runtime.Readbacks;
@@ -145,19 +145,23 @@ public sealed class D3D12FaceMaterialTests
         var halfVector = Vector3.Normalize(light + Vector3.Normalize(camera.Eye - position));
         var host = OriginalStyleMath.ResolveHostColors(mesh.Materials[0], specular.Surface.Profile);
         float lobe = MathF.Pow(MathF.Max(0, Vector3.Dot(normal, halfVector)), host.SpecularPower.W);
-        float bandT = Math.Clamp((lobe * lobe - .10f) / .20f, 0, 1);
-        float highlightBand = lobe * (bandT * bandT * (3 - 2 * bandT));
-        float originalC = Math.Clamp(Vector3.Dot(normal, light) * 3, 0, 1);
-        var expected = Vector3.Clamp(new Vector3(host.SpecularPower.X, host.SpecularPower.Y,
-            host.SpecularPower.Z) * lobe, Vector3.Zero, Vector3.One) * (highlightBand * originalC * 255);
+        float rawNdotL = Vector3.Dot(normal, light);
+        float wutheringT = Math.Clamp((rawNdotL + .15f) / .30f, 0, 1);
+        float band = wutheringT * wutheringT * (3f - 2f * wutheringT);
+        var diffLin = SrgbToLinear(new Vector3(.6f, .4f, .2f));
+        var directLin = diffLin * float.Lerp(SrgbToLinear(.2f) * .92f, 1.05f, band);
+        float directPeak = MathF.Max(directLin.X, MathF.Max(directLin.Y, directLin.Z));
+        float headroom = float.Lerp(.28f, 1f, Math.Clamp(1.14f - directPeak, 0f, 1f));
+        float specGate = Smoothstep(.12f, .48f, lobe) * .24f + Smoothstep(.36f, .74f, lobe) * .62f;
+        var specLin = SrgbToLinear(new Vector3(host.SpecularPower.X, host.SpecularPower.Y, host.SpecularPower.Z)) * (specGate * band * headroom);
+        var expectedBodySpec = LinearToSrgb(directLin + specLin);
         for (int channel = 0; channel < 3; channel++)
         {
-            Assert.True(b[channel] > a[channel], "A nonzero authored highlight must actually be observable.");
-            Assert.True(expected[channel] > 2, "The fixture must produce a visible Blinn increment before quantization.");
-            Assert.InRange(Math.Abs((b[channel] - a[channel]) - expected[channel]), 0, 1.1f);
-            Assert.InRange(Math.Abs((d[channel] - c[channel]) - expected[channel]), 0, 1.1f);
-            Assert.InRange(Math.Abs((d[channel] - c[channel]) - (b[channel] - a[channel])), 0, 1);
+            Assert.True(b[channel] > a[channel] + 2, "A nonzero authored highlight must actually be observable on Body.");
+            Assert.InRange(Math.Abs(b[channel] - expectedBodySpec[channel] * 255), 0, 1.2f);
         }
+        // V2 keeps Face free of plastic Blinn highlights while Body preserves Blinn.
+        Assert.Equal(c, d);
         Assert.True(c[0] > a[0]);
         Assert.Equal(a[3], c[3]); Assert.Equal(b[3], d[3]);
     }
@@ -166,27 +170,36 @@ public sealed class D3D12FaceMaterialTests
     public void ZeroFaceNormalShadeStillReceivesTheActualGeneratedGeometricShadow()
     {
         using var session = new D3D12FrameSession();
-        var source = D3D12OriginalFrameTests.Shadow(true);
-        var mesh = source.Surface.Snapshot;
-        const float nDotL = -.175f;
-        var normal = new Vector3(nDotL, 0, -MathF.Sqrt(1 - nDotL * nDotL));
-        var vertices = mesh.Vertices.ToArray().Select(vertex => vertex with { Normal = normal }).ToArray();
-        var surface = new OriginalStyleScene(new(vertices, mesh.Indices, mesh.Materials,
-            camera: mesh.Camera, lightDirection: Vector3.UnitX), source.Surface.Materials, source.Surface.Profile);
-        var shadowed = new OriginalFrameScene(surface, options: source.Options, materials: source.Materials);
-        var flags = source.Materials.ToArray(); flags[0] = flags[0] with { ReceiveSelfShadow = false };
-        var unshadowed = new OriginalFrameScene(surface, options: source.Options, materials: flags);
-        var map = T8cTestHelpers.CreateDirectMap([T8cTestHelpers.WutheringStyleId, T8cTestHelpers.MmdStyleId],
-            [new(D3D12CharacterMaterialRole.Face, 0), new()]);
+        SceneVertex[] Quad(float left, float right, float z) =>
+            [new(new(left, -.8f, z), -Vector3.UnitZ, Vector2.Zero), new(new(right, -.8f, z), -Vector3.UnitZ, Vector2.Zero),
+                new(new(right, .8f, z), -Vector3.UnitZ, Vector2.Zero), new(new(left, .8f, z), -Vector3.UnitZ, Vector2.Zero)];
+        var vertices = Quad(-1.8f, -.2f, 0).Concat(Quad(.2f, 1.8f, 0)).Concat(Quad(-1.8f, 1.8f, -4)).ToArray();
+        var mesh = new SceneSnapshot(vertices, [0, 2, 1, 0, 3, 2, 4, 6, 5, 4, 7, 6, 8, 10, 9, 8, 11, 10],
+            Enumerable.Range(0, 3).Select(i => new SceneMaterial(i == 2 ? "stage occluder" : "explicit " + i,
+                i * 6, 6, Vector4.One, Vector3.Zero, Vector3.Zero, 1)).ToArray(),
+            camera: new(new(0, 0, -5), Vector3.Zero, Vector3.UnitY, 3.6f, .1f, 20), lightDirection: -Vector3.UnitZ);
+        var projection = Matrix4x4.CreateLookAt(new(0, 0, -5), Vector3.Zero, Vector3.UnitY) * Matrix4x4.CreateOrthographic(4, 4, .1f, 20);
+        var surface = new OriginalStyleScene(mesh, [new(new(.2f)), new(new(.2f)), new(new(.2f))],
+            new(new(.602f), Vector3.Zero, Matrix4x4.Identity, OriginalTextureSampling.PointClamp));
+        var options = new OriginalFrameOptions(OriginalAlphaBlendMode.Normal, true, false,
+            SelfShadow: new(projection, 64, 64, true, false, OriginalTextureSampling.PointClamp, OriginalDepthComparison.LessEqual),
+            BackgroundColor: Vector4.Zero) with { ModernV2 = NeutralModernV2(enableSceneCsm: true) };
+        var shadowed = new OriginalFrameScene(surface, options: options,
+            materials: [new(false, true, false), new(false, true, false), new(true, false, false, SurfaceEnabled: false, ShadowDoubleSided: true)]);
+        var unshadowed = new OriginalFrameScene(surface, options: options,
+            materials: [new(false, false, false), new(false, false, false), new(true, false, false, SurfaceEnabled: false, ShadowDoubleSided: true)]);
+        var map = T8cTestHelpers.CreateDirectMap([T8cTestHelpers.WutheringStyleId, T8cTestHelpers.MmdStyleId, T8cTestHelpers.MmdStyleId],
+            [new(D3D12CharacterMaterialRole.Face, 0), new(), new()]);
         var on = session.Capture(shadowed, Width, Height, surfaceStyles: map);
         var off = session.Capture(unshadowed, Width, Height, surfaceStyles: map);
-        D3D12OriginalFrameTests.AssertPixel(on, Width / 2, Height / 2, new(.2f, .2f, .2f, 1));
-        D3D12OriginalFrameTests.AssertPixel(off, Width / 2, Height / 2, Vector4.One);
+        var sample = Project(shadowed, new(-.9f, 0, 0));
+        var expectedFaceShadow = LinearToSrgb(new Vector3(float.Lerp(SrgbToLinear(.2f) * .92f, 1.05f, .26f)));
+        var expectedBodyShadow = LinearToSrgb(new Vector3(float.Lerp(SrgbToLinear(.2f) * .92f, 1.05f, .22f)));
+        D3D12OriginalFrameTests.AssertPixel(on, sample.X, sample.Y, new(expectedFaceShadow, 1));
+        D3D12OriginalFrameTests.AssertPixel(off, sample.X, sample.Y, Vector4.One);
         var body = session.Capture(shadowed, Width, Height,
-            surfaceStyles: T8cTestHelpers.CreateDirectMap([T8cTestHelpers.WutheringStyleId, T8cTestHelpers.MmdStyleId]));
-        // The fully occluded interior retains its exact dark endpoint. Edge penumbra
-        // pixels may brighten through their remaining unoccluded light by design.
-        Assert.Equal(Pixel(on, Width / 2, Height / 2), Pixel(body, Width / 2, Height / 2));
+            surfaceStyles: T8cTestHelpers.CreateDirectMap([T8cTestHelpers.WutheringStyleId, T8cTestHelpers.MmdStyleId, T8cTestHelpers.MmdStyleId]));
+        D3D12OriginalFrameTests.AssertPixel(body, sample.X, sample.Y, new(expectedBodyShadow, 1));
     }
 
     [Fact, Trait("Category", "Gpu")]
@@ -267,9 +280,20 @@ public sealed class D3D12FaceMaterialTests
             subTexture ? [new("diffuse alpha", 1, 1, [255, 255, 255, 128]), new("sphere alpha", 1, 1, [128, 128, 128, 128])] : null,
             camera: new(new(0, 0, -5), Vector3.Zero, Vector3.UnitY, 3.6f, .1f, 20), lightDirection: Vector3.UnitX, additionalUvs: additional);
         return new(new(scene, [binding, binding, binding],
-            new(Vector3.One, Vector3.One, Matrix4x4.Identity, OriginalTextureSampling.PointClamp)),
-            options: new(OriginalAlphaBlendMode.Normal, true, false, BackgroundColor: Vector4.Zero));
+            new(new(.602f), Vector3.One, Matrix4x4.Identity, OriginalTextureSampling.PointClamp)),
+            options: new OriginalFrameOptions(OriginalAlphaBlendMode.Normal, true, false, BackgroundColor: Vector4.Zero) with { ModernV2 = NeutralModernV2() });
     }
+
+    private static ModernV2Options NeutralModernV2(bool enableSceneCsm = false) => new(ToneMapping: ModernV2ToneMappingMode.None,
+        LightingFeedback: new(ChromaticAmbientTintStrength: 0f, AmbientFloorConvergence: 0f, DarkSceneAmbientFloor: 0f,
+            RimStrength: 0f, TerminatorWarmBandStrength: 0f, ShadowHueShift: 0f, HairAnisotropicSpecularStrength: 0f,
+            EnableToonMultiLightBanding: false),
+        Shadow: new(EnablePerCharacterShadow: false, EnableSceneCsm: enableSceneCsm, EnableContactShadow: false));
+    private static float SrgbToLinear(float s) => s <= 0.04045f ? s / 12.92f : MathF.Pow((s + 0.055f) / 1.055f, 2.4f);
+    private static Vector3 SrgbToLinear(Vector3 v) => new(SrgbToLinear(v.X), SrgbToLinear(v.Y), SrgbToLinear(v.Z));
+    private static float LinearToSrgb(float l) => l <= 0.0031308f ? l * 12.92f : 1.055f * MathF.Pow(MathF.Max(l, 0f), 1f / 2.4f) - 0.055f;
+    private static Vector3 LinearToSrgb(Vector3 v) => new(LinearToSrgb(v.X), LinearToSrgb(v.Y), LinearToSrgb(v.Z));
+    private static float Smoothstep(float e0, float e1, float x) { float t = Math.Clamp((x - e0) / (e1 - e0), 0f, 1f); return t * t * (3f - 2f * t); }
 
     private static (int X, int Y) Project(OriginalFrameScene frame, Vector3 point)
     {

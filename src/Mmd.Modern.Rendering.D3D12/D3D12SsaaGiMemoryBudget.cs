@@ -133,7 +133,7 @@ internal static class D3D12SsaaGiMemoryBudget
         // covers descriptor/query heaps and reusable constant upload pages; cached scene assets
         // are excluded here and protected by the half-budget policy and current process usage.
         var surfaceDepth = frame?.Options?.GroundShadow?.UseStencil==true
-            ? Texture(Format.D24_UNorm_S8_UInt, ResourceFlags.AllowDepthStencil, width, height) : depth;
+            ? Texture(Format.D32_Float_S8X24_UInt, ResourceFlags.AllowDepthStencil, width, height) : depth;
         ulong workspace = checked(2 * Allocation(color) + Allocation(surfaceDepth)
             + Buffer(indirectBytes, ResourceFlags.AllowUnorderedAccess) + MetadataHeadroomBytes);
         // RecordFrame shares its prepared white/shadow resources across all spatial samples.
@@ -145,7 +145,7 @@ internal static class D3D12SsaaGiMemoryBudget
             if(frame.Options.SelfShadow is {Generate:true} shadow)
                 workspace=checked(workspace
                     +Allocation(Texture(Format.R32_Float, ResourceFlags.AllowRenderTarget, shadow.Width, shadow.Height))
-                    +Allocation(Texture(Format.D24_UNorm_S8_UInt, ResourceFlags.AllowDepthStencil, shadow.Width, shadow.Height)));
+                    +Allocation(Texture(Format.D32_Float_S8X24_UInt, ResourceFlags.AllowDepthStencil, shadow.Width, shadow.Height)));
             var nativeAtlas=NativeLightShadowAtlasLayout.Create(frame.Lighting);
             if(nativeAtlas.FaceCount>0)
             {

@@ -82,7 +82,7 @@ public sealed record SceneCamera(Vector3 Eye, Vector3 Target, Vector3 Up, float 
             :viewProjection*Matrix4x4.CreateTranslation(2*ProjectionJitterPixels.X/width,-2*ProjectionJitterPixels.Y/height,0);
     }
 
-    internal void Validate()
+    public void Validate()
     {
         if(VerticalFovDegrees is {} fov&&(!float.IsFinite(fov)||fov<=0||fov>=180))
             throw new ArgumentOutOfRangeException(nameof(VerticalFovDegrees));
@@ -107,7 +107,13 @@ public sealed class SceneSnapshot
     // The geometry value is immutable; only the optional contiguous compatibility view is
     // memoized. All metadata wrappers share this owner and its lazy result.
     private readonly VertexStorage vertexStorage;
-    private readonly uint[] indices;
+    private sealed class IndexStorage(uint[] data)
+    {
+        internal uint[] Data { get; } = data;
+    }
+
+    private readonly IndexStorage indexStorage;
+    private uint[] indices => indexStorage.Data;
     private sealed class VertexStorage
     {
         private readonly OwnedVertexChunks<SceneVertex>? eager;
@@ -269,7 +275,7 @@ public sealed class SceneSnapshot
         camera.Validate();
         if (!Finite(lightDirection) || !Finite(lightDirection.LengthSquared()) || lightDirection.LengthSquared() < 1e-12f)
             throw new ArgumentException("Invalid light.", nameof(lightDirection));
-        vertexStorage = new(Array.Empty<SceneVertex>()); indices = []; Materials = Array.AsReadOnly<SceneMaterial>([]); Textures = Array.AsReadOnly<SceneTexture>([]);
+        vertexStorage = new(Array.Empty<SceneVertex>()); indexStorage = new([]); Materials = Array.AsReadOnly<SceneMaterial>([]); Textures = Array.AsReadOnly<SceneTexture>([]);
         World = Matrix4x4.Identity; Camera = camera; LightDirection = lightDirection;
     }
 
@@ -300,7 +306,7 @@ public sealed class SceneSnapshot
     }
     private SceneSnapshot(SceneSnapshot source,SceneVertex[] ownedDeformed)
     {
-        vertexStorage=new(ownedDeformed);indices=source.indices;Materials=source.Materials;Textures=source.Textures;
+        vertexStorage=new(ownedDeformed);indexStorage=source.indexStorage;Materials=source.Materials;Textures=source.Textures;
         World=source.World;Camera=source.Camera;LightDirection=source.LightDirection;HasDynamicVertices=true;
         AdditionalUvs=source.AdditionalUvs;RawRadialSeeds=source.RawRadialSeeds;
         VertexColors=source.VertexColors;SmoothNormals=null;
@@ -322,7 +328,10 @@ public sealed class SceneSnapshot
         }
         return new SceneSnapshot(this,previous.vertexStorage,dynamicVertices:true).WithSmoothNormals(previous.SmoothNormals);
     }
-    internal bool SharesIndexStorage(SceneSnapshot other) => ReferenceEquals(indices, other.indices);
+    /// <summary>Opaque identity shared by snapshots that reuse the same immutable index storage.
+    /// Use reference equality; distinct identities can still contain equal index values.</summary>
+    public object IndexStorageIdentity => indexStorage;
+    internal bool SharesIndexStorage(SceneSnapshot other) => ReferenceEquals(indexStorage, other.indexStorage);
     /// <summary>Deferred counterpart of ReuseUnchangedDeformation: equal deformation inputs keep the published storage.</summary>
     internal SceneSnapshot? ReuseUnchangedDeferredDeformation(SceneSnapshot previous, SceneDeformation deformation)
         => previous.VertexCount == VertexCount && previous.WholeDeformation is { } prior && prior.HasSameInputs(deformation)
@@ -404,7 +413,7 @@ public sealed class SceneSnapshot
     }
     private SceneSnapshot(SceneSnapshot source, VertexStorage storage, bool dynamicVertices)
     {
-        vertexStorage = storage; indices = source.indices; Materials = source.Materials; Textures = source.Textures;
+        vertexStorage = storage; indexStorage = source.indexStorage; Materials = source.Materials; Textures = source.Textures;
         World = source.World; Camera = source.Camera; LightDirection = source.LightDirection; HasDynamicVertices = dynamicVertices;
         AdditionalUvs = source.AdditionalUvs; RawRadialSeeds = source.RawRadialSeeds;
         VertexColors = source.VertexColors; SmoothNormals = source.SmoothNormals;
@@ -416,7 +425,7 @@ public sealed class SceneSnapshot
     }
     private SceneSnapshot(SceneSnapshot source,Vector3 lightDirection)
     {
-        vertexStorage=source.vertexStorage;indices=source.indices;Materials=source.Materials;Textures=source.Textures;
+        vertexStorage=source.vertexStorage;indexStorage=source.indexStorage;Materials=source.Materials;Textures=source.Textures;
         World=source.World;Camera=source.Camera;HasDynamicVertices=source.HasDynamicVertices;LightDirection=lightDirection;
         AdditionalUvs=source.AdditionalUvs;RawRadialSeeds=source.RawRadialSeeds;
         VertexColors=source.VertexColors;SmoothNormals=source.SmoothNormals;
@@ -430,7 +439,7 @@ public sealed class SceneSnapshot
     }
     private SceneSnapshot(SceneSnapshot source,SceneCamera camera)
     {
-        vertexStorage=source.vertexStorage;indices=source.indices;Materials=source.Materials;Textures=source.Textures;
+        vertexStorage=source.vertexStorage;indexStorage=source.indexStorage;Materials=source.Materials;Textures=source.Textures;
         World=source.World;Camera=camera;HasDynamicVertices=source.HasDynamicVertices;LightDirection=source.LightDirection;
         AdditionalUvs=source.AdditionalUvs;RawRadialSeeds=source.RawRadialSeeds;
         VertexColors=source.VertexColors;SmoothNormals=source.SmoothNormals;
@@ -443,7 +452,7 @@ public sealed class SceneSnapshot
     }
     private SceneSnapshot(SceneSnapshot source,Matrix4x4 world)
     {
-        vertexStorage=source.vertexStorage;indices=source.indices;Materials=source.Materials;Textures=source.Textures;
+        vertexStorage=source.vertexStorage;indexStorage=source.indexStorage;Materials=source.Materials;Textures=source.Textures;
         World=world;Camera=source.Camera;HasDynamicVertices=source.HasDynamicVertices;LightDirection=source.LightDirection;
         AdditionalUvs=source.AdditionalUvs;RawRadialSeeds=source.RawRadialSeeds;
         VertexColors=source.VertexColors;SmoothNormals=source.SmoothNormals;
@@ -454,7 +463,7 @@ public sealed class SceneSnapshot
     }
     private SceneSnapshot(SceneSnapshot source,ReadOnlyCollection<SceneMaterial> materials)
     {
-        vertexStorage=source.vertexStorage;indices=source.indices;Materials=materials;Textures=source.Textures;
+        vertexStorage=source.vertexStorage;indexStorage=source.indexStorage;Materials=materials;Textures=source.Textures;
         World=source.World;Camera=source.Camera;HasDynamicVertices=source.HasDynamicVertices;LightDirection=source.LightDirection;
         AdditionalUvs=source.AdditionalUvs;RawRadialSeeds=source.RawRadialSeeds;
         VertexColors=source.VertexColors;SmoothNormals=source.SmoothNormals;
@@ -470,7 +479,7 @@ public sealed class SceneSnapshot
     }
     private SceneSnapshot(SceneSnapshot source, SceneAdditionalUvs? additionalUvs)
     {
-        vertexStorage=source.vertexStorage;indices=source.indices;Materials=source.Materials;Textures=source.Textures;
+        vertexStorage=source.vertexStorage;indexStorage=source.indexStorage;Materials=source.Materials;Textures=source.Textures;
         World=source.World;Camera=source.Camera;HasDynamicVertices=source.HasDynamicVertices;LightDirection=source.LightDirection;
         AdditionalUvs=additionalUvs;RawRadialSeeds=source.RawRadialSeeds;
         VertexColors=source.VertexColors;SmoothNormals=source.SmoothNormals;
@@ -484,7 +493,7 @@ public sealed class SceneSnapshot
     }
     private SceneSnapshot(SceneSnapshot source, SceneRawRadialSeeds? rawRadialSeeds)
     {
-        vertexStorage=source.vertexStorage;indices=source.indices;Materials=source.Materials;Textures=source.Textures;
+        vertexStorage=source.vertexStorage;indexStorage=source.indexStorage;Materials=source.Materials;Textures=source.Textures;
         World=source.World;Camera=source.Camera;HasDynamicVertices=source.HasDynamicVertices;LightDirection=source.LightDirection;
         AdditionalUvs=source.AdditionalUvs;RawRadialSeeds=rawRadialSeeds;
         VertexColors=source.VertexColors;SmoothNormals=source.SmoothNormals;
@@ -498,7 +507,7 @@ public sealed class SceneSnapshot
     }
     private SceneSnapshot(SceneSnapshot source, SceneVertexColors? vertexColors)
     {
-        vertexStorage=source.vertexStorage;indices=source.indices;Materials=source.Materials;Textures=source.Textures;
+        vertexStorage=source.vertexStorage;indexStorage=source.indexStorage;Materials=source.Materials;Textures=source.Textures;
         World=source.World;Camera=source.Camera;HasDynamicVertices=source.HasDynamicVertices;LightDirection=source.LightDirection;
         AdditionalUvs=source.AdditionalUvs;RawRadialSeeds=source.RawRadialSeeds;
         VertexColors=vertexColors;SmoothNormals=source.SmoothNormals;
@@ -512,7 +521,7 @@ public sealed class SceneSnapshot
     }
     private SceneSnapshot(SceneSnapshot source, SceneSmoothNormals? smoothNormals)
     {
-        vertexStorage=source.vertexStorage;indices=source.indices;Materials=source.Materials;Textures=source.Textures;
+        vertexStorage=source.vertexStorage;indexStorage=source.indexStorage;Materials=source.Materials;Textures=source.Textures;
         World=source.World;Camera=source.Camera;HasDynamicVertices=source.HasDynamicVertices;LightDirection=source.LightDirection;
         AdditionalUvs=source.AdditionalUvs;RawRadialSeeds=source.RawRadialSeeds;
         VertexColors=source.VertexColors;SmoothNormals=smoothNormals;
@@ -542,7 +551,7 @@ public sealed class SceneSnapshot
         SceneSnapshot? textureSource, bool dynamicVertices)
     {
         ArgumentNullException.ThrowIfNull(materials);
-        vertexStorage = new(vertices.ToArray()); this.indices = indices.ToArray();
+        vertexStorage = new(vertices.ToArray()); indexStorage = new(indices.ToArray());
         Materials = Array.AsReadOnly(materials.ToArray());
         var ownedTextures = textures?.ToArray() ?? [];
         // Material slots keep their meaning only when the immutable textures match in order.

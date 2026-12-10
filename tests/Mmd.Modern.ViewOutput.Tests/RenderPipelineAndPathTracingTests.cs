@@ -10,10 +10,10 @@ public sealed class RenderPipelineAndPathTracingTests
     [Fact]
     public void EnumNumericContractsMatchSpecDefaults()
     {
-        Assert.Equal(0, (int)RenderPipelineMode.Forward);
-        Assert.Equal(1, (int)RenderPipelineMode.ClusteredForward);
         Assert.Equal(2, (int)RenderPipelineMode.PathTracing);
         Assert.Equal(3, (int)RenderPipelineMode.ModernV2);
+        Assert.Equal(RenderPipelineMode.ModernV2, new ViewQualityOptions().PipelineMode);
+        Assert.Equal(RenderPipelineMode.ModernV2, new OriginalFrameOptions(OriginalAlphaBlendMode.Normal, true, false).PipelineMode);
 
         Assert.Equal(0, (int)PathTracingShadingMode.ToonHybrid);
         Assert.Equal(1, (int)PathTracingShadingMode.Physical);
@@ -60,7 +60,7 @@ public sealed class RenderPipelineAndPathTracingTests
     }
 
     [Fact]
-    public void ClusteredForwardRetainsFullForwardCompatibility()
+    public void ModernV2RetainsFullPostAndAaCompatibility()
     {
         new ViewQualityOptions(
             Gi: new RayGiOptions(LightingMode.SoftwareRayTracing, Strength: 2f, SamplesPerPixel: 4),
@@ -69,27 +69,27 @@ public sealed class RenderPipelineAndPathTracingTests
             SpatialSamples: 4,
             Upscaling: new() { Mode = ViewUpscalingMode.Fsr1 },
             Diffusion: new(true, 0.5f, 0.002f),
-            PipelineMode: RenderPipelineMode.ClusteredForward).Validate();
+            PipelineMode: RenderPipelineMode.ModernV2).Validate();
 
         new ViewQualityOptions(
             Antialiasing: FrameAntialiasing.Off,
             SpatialSamples: 1,
             TemporalUpscaling: new() { Mode = ViewTemporalUpscalingMode.Fsr },
-            PipelineMode: RenderPipelineMode.ClusteredForward).Validate();
+            PipelineMode: RenderPipelineMode.ModernV2).Validate();
 
         var applied = new ViewQualityOptions(
             Antialiasing: FrameAntialiasing.Smaa1X,
             SpatialSamples: 2,
-            PipelineMode: RenderPipelineMode.ClusteredForward).ApplyTo(null);
-        Assert.Equal(RenderPipelineMode.ClusteredForward, applied.PipelineMode);
+            PipelineMode: RenderPipelineMode.ModernV2).ApplyTo(null);
+        Assert.Equal(RenderPipelineMode.ModernV2, applied.PipelineMode);
         Assert.Equal(FrameAntialiasing.Smaa1X, applied.Antialiasing);
         Assert.Equal(2, applied.SpatialSamples);
         OriginalFrameMath.Validate(applied);
 
-        // ClusteredForward composes cleanly with PR1/PR2 features: MSAA, TAA, FXAA, PCF, AF, SSAO, RenderScale, RCAS.
-        var clusteredPr12 = new ViewQualityOptions(
+        // ModernV2 composes cleanly with PR1/PR2 features: MSAA, TAA, FXAA, PCF, AF, SSAO, RenderScale, RCAS.
+        var v2Pr12 = new ViewQualityOptions(
             Antialiasing: FrameAntialiasing.Msaa4X,
-            PipelineMode: RenderPipelineMode.ClusteredForward)
+            PipelineMode: RenderPipelineMode.ModernV2)
         {
             Shadow = new(2048, OriginalTextureSampling.LinearClamp),
             UseEnvironmentMipmaps = true,
@@ -101,19 +101,19 @@ public sealed class RenderPipelineAndPathTracingTests
             ShadowSoftness = 1.5f,
             ScreenSpaceAo = new(true, 0.6f, 0.5f, 8),
         };
-        clusteredPr12.Validate();
-        var clusteredApplied = clusteredPr12.ApplyTo(null);
-        Assert.Equal(RenderPipelineMode.ClusteredForward, clusteredApplied.PipelineMode);
-        Assert.Equal(FrameAntialiasing.Msaa4X, clusteredApplied.Antialiasing);
-        Assert.Equal(0.75f, clusteredApplied.RenderScale);
-        Assert.Equal(16, clusteredApplied.AnisotropicFiltering);
-        Assert.Equal(ShadowFilterMode.PcfSoft, clusteredApplied.ShadowFilter);
-        Assert.Equal(1.5f, clusteredApplied.ShadowSoftness);
-        Assert.True(clusteredApplied.ScreenSpaceAo?.IsActive);
-        OriginalFrameMath.Validate(clusteredApplied);
+        v2Pr12.Validate();
+        var v2Applied = v2Pr12.ApplyTo(null);
+        Assert.Equal(RenderPipelineMode.ModernV2, v2Applied.PipelineMode);
+        Assert.Equal(FrameAntialiasing.Msaa4X, v2Applied.Antialiasing);
+        Assert.Equal(0.75f, v2Applied.RenderScale);
+        Assert.Equal(16, v2Applied.AnisotropicFiltering);
+        Assert.Equal(ShadowFilterMode.PcfSoft, v2Applied.ShadowFilter);
+        Assert.Equal(1.5f, v2Applied.ShadowSoftness);
+        Assert.True(v2Applied.ScreenSpaceAo?.IsActive);
+        OriginalFrameMath.Validate(v2Applied);
 
-        new ViewQualityOptions(Antialiasing: FrameAntialiasing.Taa, PipelineMode: RenderPipelineMode.ClusteredForward).Validate();
-        new ViewQualityOptions(Antialiasing: FrameAntialiasing.Fxaa, PipelineMode: RenderPipelineMode.ClusteredForward).Validate();
+        new ViewQualityOptions(Antialiasing: FrameAntialiasing.Taa, PipelineMode: RenderPipelineMode.ModernV2).Validate();
+        new ViewQualityOptions(Antialiasing: FrameAntialiasing.Fxaa, PipelineMode: RenderPipelineMode.ModernV2).Validate();
 
         // PathTracing composes with RenderScale/Sharpening and takes over RayGi, ScreenSpaceAo, and raster SelfShadow.
         var ptPr12 = new ViewQualityOptions(
@@ -140,10 +140,10 @@ public sealed class RenderPipelineAndPathTracingTests
         var preset = new ViewOutputPresetDefinition(
             "pr123-combined",
             "PR123 Combined",
-            new ViewRenderRequest(1280, 720, clusteredPr12),
+            new ViewRenderRequest(1280, 720, v2Pr12),
             new ViewExportPreset(1920, 1080, new(60), ptPr12));
         var roundTripped = ViewOutputPresetJson.Deserialize(ViewOutputPresetJson.Serialize(preset));
-        Assert.Equal(RenderPipelineMode.ClusteredForward, roundTripped.Preview.EffectiveQuality.PipelineMode);
+        Assert.Equal(RenderPipelineMode.ModernV2, roundTripped.Preview.EffectiveQuality.PipelineMode);
         Assert.Equal(FrameAntialiasing.Msaa4X, roundTripped.Preview.EffectiveQuality.Antialiasing);
         Assert.Equal(ShadowFilterMode.PcfSoft, roundTripped.Preview.EffectiveQuality.ShadowFilter);
         Assert.Equal(16, roundTripped.Preview.EffectiveQuality.AnisotropicFiltering);
@@ -241,20 +241,27 @@ public sealed class RenderPipelineAndPathTracingTests
     }
 
     [Fact]
-    public void PresetJsonRoundTripsClusteredAndPathTracingWithStrictBackwardsCompatibility()
+    public void PresetJsonRoundTripsModernV2AndPathTracingWithStrictBackwardsCompatibility()
     {
-        // 1. Default Forward omits new fields so existing JSON presets remain untouched.
-        var forwardPreset = new ViewOutputPresetDefinition("fwd", "Forward",
+        // 1. Default ModernV2 omits pathTracing and defaults missing pipelineMode to ModernV2.
+        var v2Preset = new ViewOutputPresetDefinition("v2", "ModernV2",
             new(1280, 720, new ViewQualityOptions()),
             new(1920, 1080, new(30), new ViewQualityOptions()));
-        string forwardJson = Encoding.UTF8.GetString(ViewOutputPresetJson.Serialize(forwardPreset));
-        Assert.DoesNotContain("pipelineMode", forwardJson, StringComparison.Ordinal);
-        Assert.DoesNotContain("pathTracing", forwardJson, StringComparison.Ordinal);
-        var forwardCopy = ViewOutputPresetJson.Deserialize(Encoding.UTF8.GetBytes(forwardJson));
-        Assert.Equal(RenderPipelineMode.Forward, forwardCopy.Preview.Quality!.PipelineMode);
-        Assert.Null(forwardCopy.Preview.Quality.PathTracing);
+        string v2Json = Encoding.UTF8.GetString(ViewOutputPresetJson.Serialize(v2Preset));
+        Assert.DoesNotContain("pathTracing", v2Json, StringComparison.Ordinal);
+        var v2Copy = ViewOutputPresetJson.Deserialize(Encoding.UTF8.GetBytes(v2Json));
+        Assert.Equal(RenderPipelineMode.ModernV2, v2Copy.Preview.Quality!.PipelineMode);
+        Assert.Null(v2Copy.Preview.Quality.PathTracing);
 
-        // 2. ClusteredForward & PathTracing round-trip cleanly and strip transient runtime properties.
+        // Omitting pipelineMode explicitly still defaults to ModernV2.
+        var noModeNode = JsonNode.Parse(v2Json)!.AsObject();
+        noModeNode["preview"]!["quality"]!.AsObject().Remove("pipelineMode");
+        noModeNode["export"]!["quality"]!.AsObject().Remove("pipelineMode");
+        var omittedModeCopy = ViewOutputPresetJson.Deserialize(Encoding.UTF8.GetBytes(noModeNode.ToJsonString()));
+        Assert.Equal(RenderPipelineMode.ModernV2, omittedModeCopy.Preview.Quality!.PipelineMode);
+        Assert.Equal(RenderPipelineMode.ModernV2, omittedModeCopy.Export.Quality!.PipelineMode);
+
+        // 2. ModernV2 & PathTracing round-trip cleanly and strip transient runtime properties.
         var pt = new PathTracingOptions(
             ShadingMode: PathTracingShadingMode.Physical,
             SamplesPerFrame: 8,
@@ -272,7 +279,7 @@ public sealed class RenderPipelineAndPathTracingTests
             Interactive = true,
         };
 
-        var richPreset = new ViewOutputPresetDefinition("pt-and-clustered", "PT & Clustered",
+        var richPreset = new ViewOutputPresetDefinition("pt-and-v2", "PT & ModernV2",
             new(1280, 720, new ViewQualityOptions(
                 Antialiasing: FrameAntialiasing.Off,
                 SpatialSamples: 1,
@@ -281,7 +288,7 @@ public sealed class RenderPipelineAndPathTracingTests
             new(1920, 1080, new(60), new ViewQualityOptions(
                 Antialiasing: FrameAntialiasing.Smaa1X,
                 SpatialSamples: 2,
-                PipelineMode: RenderPipelineMode.ClusteredForward)));
+                PipelineMode: RenderPipelineMode.ModernV2)));
 
         byte[] bytes = ViewOutputPresetJson.Serialize(richPreset);
         string richJson = Encoding.UTF8.GetString(bytes);
@@ -293,7 +300,7 @@ public sealed class RenderPipelineAndPathTracingTests
         var copy = ViewOutputPresetJson.Deserialize(bytes);
         Assert.Equal(RenderPipelineMode.PathTracing, copy.Preview.Quality!.PipelineMode);
         Assert.Equal(pt.StripRuntimeState(), copy.Preview.Quality.PathTracing);
-        Assert.Equal(RenderPipelineMode.ClusteredForward, copy.Export.Quality!.PipelineMode);
+        Assert.Equal(RenderPipelineMode.ModernV2, copy.Export.Quality!.PipelineMode);
         Assert.Null(copy.Export.Quality.PathTracing);
 
         // 3. Reject unknown fields, numeric enums, and incompatible combinations in JSON.
@@ -332,8 +339,7 @@ public sealed class RenderPipelineAndPathTracingTests
             SceneCsm: true,
             SphereNormalFace: false,
             SmoothNormalOutline: true,
-            CharacterMipmaps: false,
-            AllowV1FallbackOnUnsupportedHardware: true);
+            CharacterMipmaps: false);
 
         var quality = new ViewQualityOptions(
             Antialiasing: FrameAntialiasing.Taa,
@@ -381,5 +387,109 @@ public sealed class RenderPipelineAndPathTracingTests
         var invalidEv = quality with { ModernV2 = customV2 with { ExposureEv = 12f } };
         Assert.Throws<ArgumentOutOfRangeException>(() => invalidEv.Validate());
         Assert.Contains("ModernV2Range", ViewQualityCompatibility.Evaluate(invalidEv).Issues.Select(i => i.Code));
+    }
+
+    [Theory]
+    [InlineData("\"ClusteredForward\"", true)]
+    [InlineData("\"ClusteredForward\"", false)]
+    [InlineData("\"Forward\"", true)]
+    [InlineData("0", false)]
+    [InlineData("1", true)]
+    public void LegacySchema1PresetsMigrateAllowV1FallbackAndRetiredPipelineModesCleanly(
+        string legacyPipelineModeJson, bool allowV1Fallback)
+    {
+        var baseline = new ViewOutputPresetDefinition(
+            "legacy.v1",
+            "Legacy Schema 1",
+            new ViewRenderRequest(1280, 720, new ViewQualityOptions(PipelineMode: RenderPipelineMode.ModernV2)
+            {
+                ModernV2 = ViewModernV2Options.Default with { ExposureEv = 0.25f }
+            }),
+            new ViewExportPreset(1920, 1080, new(30), new ViewQualityOptions(PipelineMode: RenderPipelineMode.ModernV2)
+            {
+                ModernV2 = ViewModernV2Options.Default
+            }));
+
+        var root = JsonNode.Parse(ViewOutputPresetJson.Serialize(baseline))!.AsObject();
+        foreach (string section in new[] { "preview", "export" })
+        {
+            var qualityObj = root[section]!["quality"]!.AsObject();
+            qualityObj["pipelineMode"] = JsonNode.Parse(legacyPipelineModeJson);
+            qualityObj["modernV2"]!.AsObject()["allowV1FallbackOnUnsupportedHardware"] = allowV1Fallback;
+        }
+
+        var migrated = ViewOutputPresetJson.Deserialize(Encoding.UTF8.GetBytes(root.ToJsonString()));
+        Assert.Equal(1, migrated.SchemaVersion);
+        Assert.Equal(RenderPipelineMode.ModernV2, migrated.Preview.EffectiveQuality.PipelineMode);
+        Assert.Equal(RenderPipelineMode.ModernV2, migrated.Export.Quality!.PipelineMode);
+        Assert.Equal(0.25f, migrated.Preview.EffectiveQuality.EffectiveModernV2.ExposureEv);
+
+        byte[] reserialized = ViewOutputPresetJson.Serialize(migrated);
+        string reserializedJson = Encoding.UTF8.GetString(reserialized);
+        Assert.DoesNotContain("allowV1FallbackOnUnsupportedHardware", reserializedJson, StringComparison.Ordinal);
+        Assert.Contains("\"schemaVersion\":1", reserializedJson, StringComparison.Ordinal);
+        Assert.Contains("\"ModernV2\"", reserializedJson, StringComparison.Ordinal);
+
+        var roundTripped = ViewOutputPresetJson.Deserialize(reserialized);
+        Assert.Equal(migrated.SchemaVersion, roundTripped.SchemaVersion);
+        Assert.Equal(migrated.StableId, roundTripped.StableId);
+        Assert.Equal(migrated.Name, roundTripped.Name);
+        Assert.Equal(migrated.Preview, roundTripped.Preview);
+        Assert.Equal(migrated.Export, roundTripped.Export);
+        Assert.Equal(reserialized, ViewOutputPresetJson.Serialize(roundTripped));
+    }
+
+    [Fact]
+    public void LegacySchema1PresetMigrationPreservesStrictValidationAndVersionRejection()
+    {
+        var baseline = new ViewOutputPresetDefinition(
+            "legacy.strict",
+            "Legacy Strict",
+            new ViewRenderRequest(1280, 720, new ViewQualityOptions
+            {
+                ModernV2 = ViewModernV2Options.Default
+            }),
+            new ViewExportPreset(1920, 1080, new(30), new ViewQualityOptions
+            {
+                ModernV2 = ViewModernV2Options.Default
+            }));
+        string cleanJson = Encoding.UTF8.GetString(ViewOutputPresetJson.Serialize(baseline));
+
+        // 1. Non-boolean allowV1FallbackOnUnsupportedHardware is rejected.
+        foreach (string invalidFallback in new[] { "\"true\"", "1", "null", "{}" })
+        {
+            var badFallback = JsonNode.Parse(cleanJson)!.AsObject();
+            badFallback["preview"]!["quality"]!["modernV2"]!.AsObject()["allowV1FallbackOnUnsupportedHardware"] =
+                JsonNode.Parse(invalidFallback);
+            Assert.Throws<InvalidDataException>(() =>
+                ViewOutputPresetJson.Deserialize(Encoding.UTF8.GetBytes(badFallback.ToJsonString())));
+        }
+
+        // 2. Genuine unknown fields still fail (JsonUnmappedMemberHandling.Disallow), even during migration.
+        foreach (Action<JsonObject> mutate in new Action<JsonObject>[]
+        {
+            r => r["unknownRoot"] = 1,
+            r => r["preview"]!["quality"]!.AsObject()["unknownQuality"] = true,
+            r => r["preview"]!["quality"]!["modernV2"]!.AsObject()["unknownModernV2"] = "nope"
+        })
+        {
+            var withUnknown = JsonNode.Parse(cleanJson)!.AsObject();
+            withUnknown["preview"]!["quality"]!.AsObject()["pipelineMode"] = "ClusteredForward";
+            withUnknown["preview"]!["quality"]!["modernV2"]!.AsObject()["allowV1FallbackOnUnsupportedHardware"] = false;
+            mutate(withUnknown);
+            Assert.Throws<InvalidDataException>(() =>
+                ViewOutputPresetJson.Deserialize(Encoding.UTF8.GetBytes(withUnknown.ToJsonString())));
+        }
+
+        // 3. schemaVersion != 1 still throws NotSupportedException, even when legacy fields exist.
+        foreach (int unsupportedVersion in new[] { 0, 2, 99 })
+        {
+            var wrongSchema = JsonNode.Parse(cleanJson)!.AsObject();
+            wrongSchema["schemaVersion"] = unsupportedVersion;
+            wrongSchema["preview"]!["quality"]!.AsObject()["pipelineMode"] = "ClusteredForward";
+            wrongSchema["preview"]!["quality"]!["modernV2"]!.AsObject()["allowV1FallbackOnUnsupportedHardware"] = true;
+            Assert.Throws<NotSupportedException>(() =>
+                ViewOutputPresetJson.Deserialize(Encoding.UTF8.GetBytes(wrongSchema.ToJsonString())));
+        }
     }
 }

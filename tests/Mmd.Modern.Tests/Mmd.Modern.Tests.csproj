@@ -1,5 +1,5 @@
 ﻿<Project Sdk="Microsoft.NET.Sdk">
-  <PropertyGroup><IsTestProject>true</IsTestProject><OutputType>Exe</OutputType><MdaStageBundledStylePlugins Condition="'$(MdaStageBundledStylePlugins)' == ''">true</MdaStageBundledStylePlugins></PropertyGroup>
+  <PropertyGroup><IsTestProject>true</IsTestProject><OutputType>Exe</OutputType><MdaStageBundledStylePlugins Condition="'$(MdaStageBundledStylePlugins)' == ''">true</MdaStageBundledStylePlugins><MdaStageClassicHost Condition="'$(MdaStageClassicHost)' == ''">true</MdaStageClassicHost></PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../../src/Mmd.Modern.Core/Mmd.Modern.Core.csproj" />
     <ProjectReference Include="../../src/Mmd.Modern.Animation/Mmd.Modern.Animation.csproj" />
@@ -8,9 +8,10 @@
     <ProjectReference Include="../../src/Mmd.Modern.Physics.Bullet/Mmd.Modern.Physics.Bullet.csproj" />
     <ProjectReference Include="../../src/Mmd.Modern.Physics.Runtime/Mmd.Modern.Physics.Runtime.csproj" />
     <ProjectReference Include="../../src/Mmd.Modern.Rendering.D3D12/Mmd.Modern.Rendering.D3D12.csproj" />
+    <ProjectReference Include="../../src/Mmd.Modern.Rendering.D3D9.Compatibility/Mmd.Modern.Rendering.D3D9.Compatibility.csproj" />
     <ProjectReference Include="../../src/Mmd.Modern.ViewOutput.D3D12/Mmd.Modern.ViewOutput.D3D12.csproj" />
+    <ProjectReference Include="../../src/Mmd.Modern.ViewOutput.D3D9.Compatibility/Mmd.Modern.ViewOutput.D3D9.Compatibility.csproj" />
     <ProjectReference Include="../../src/Mmd.Modern.App/Mmd.Modern.App.csproj" />
-    <ProjectReference Include="../../src/Mmd.Modern.Demo/Mmd.Modern.Demo.csproj" />
     <ProjectReference Include="../Mmd.Modern.PluginFixture/Mmd.Modern.PluginFixture.csproj" ReferenceOutputAssembly="false" />
     <PackageReference Include="Avalonia.Headless" Version="$(AvaloniaVersion)" />
     <PackageReference Include="xunit.v3" Version="3.2.2" />
@@ -19,7 +20,6 @@
     <None Include="../../fixtures/humanoid.pmd" Link="fixtures/humanoid.pmd" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../Mmd.Modern.Formats.Tests/Fixtures/rich-w1-uv4.pmx" Link="fixtures/rich-w1-uv4.pmx" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../Mmd.Modern.Application.Tests/Fixtures/pmm-v1-one-model.pmm" Link="fixtures/pmm-v1-one-model.pmm" CopyToOutputDirectory="PreserveNewest" />
-    <Compile Include="../../src/Mmd.Modern.Smoke/SceneTextureLoader.cs" Link="Smoke/SceneTextureLoader.cs" />
   </ItemGroup>
   <ItemGroup>
     <_TestStylePlugin Include="../../src/Mda.StylePlugin.StarRail/Mda.StylePlugin.StarRail.csproj"
@@ -82,5 +82,37 @@
       <_StrayTestPluginFiles Include="$(TargetDir)plugins/*/*.pdb;$(TargetDir)plugins/*/Mmd.Modern.Plugins.Contracts.dll;$(TargetDir)ExampleStylePlugins/*/*.pdb;$(TargetDir)ExampleStylePlugins/*/Mmd.Modern.Plugins.Contracts.dll;$(TargetDir)ExampleShowcasePlugins/*/*.pdb;$(TargetDir)ExampleShowcasePlugins/*/Mmd.Modern.Plugins.Contracts.dll" />
     </ItemGroup>
     <Delete Files="@(_StrayTestPluginFiles)" />
+  </Target>
+  <Target Name="_BuildClassicHostForTests"
+          Condition="'$(DesignTimeBuild)' != 'true' and '$(MdaStageClassicHost)' == 'true'">
+    <PropertyGroup>
+      <_ClassicHostPlatformSegment Condition="'$(Platform)' != '' and '$(Platform)' != 'AnyCPU' and '$(Platform)' != 'Any CPU'">$(Platform)/</_ClassicHostPlatformSegment>
+      <_ClassicHostCacheRoot>$([System.IO.Path]::Combine('$(ModernCacheRoot)', 'classic-host-tests'))</_ClassicHostCacheRoot>
+      <_ClassicHostRestoreLockedMode Condition="'$(RestorePackagesWithLockFile)' != 'false'">true</_ClassicHostRestoreLockedMode>
+      <_ClassicHostRestoreLockedMode Condition="'$(RestorePackagesWithLockFile)' == 'false'">false</_ClassicHostRestoreLockedMode>
+    </PropertyGroup>
+    <MSBuild Condition="!Exists('$(_ClassicHostCacheRoot)/obj/Mmd.Modern.ViewOutput.D3D9.Compatibility/project.assets.json')"
+             Projects="../../src/Mmd.Modern.ViewOutput.D3D9.Compatibility/Mmd.Modern.ViewOutput.D3D9.Compatibility.csproj"
+             Targets="Restore"
+             Properties="Configuration=$(Configuration);Platform=$(Platform);ModernCacheRoot=$(_ClassicHostCacheRoot);RestorePackagesWithLockFile=$(RestorePackagesWithLockFile);RestoreLockedMode=$(_ClassicHostRestoreLockedMode)"
+             RemoveProperties="RuntimeIdentifier;SelfContained;PublishSingleFile;PublishReadyToRun;PublishDir;OutDir;OutputPath;TargetDir"
+             BuildInParallel="false" />
+    <MSBuild Projects="../../src/Mmd.Modern.ViewOutput.D3D9.Compatibility/Mmd.Modern.ViewOutput.D3D9.Compatibility.csproj"
+             Targets="Build"
+             Properties="Configuration=$(Configuration);Platform=$(Platform);ModernCacheRoot=$(_ClassicHostCacheRoot)"
+             RemoveProperties="RuntimeIdentifier;SelfContained;PublishSingleFile;PublishReadyToRun;PublishDir;OutDir;OutputPath;TargetDir"
+             BuildInParallel="false" />
+  </Target>
+  <Target Name="_StageClassicHostForTests"
+          AfterTargets="Build"
+          DependsOnTargets="_BuildClassicHostForTests"
+          Condition="'$(DesignTimeBuild)' != 'true' and '$(MdaStageClassicHost)' == 'true'">
+    <PropertyGroup>
+      <_ClassicHostPlatformSegment Condition="'$(Platform)' != '' and '$(Platform)' != 'AnyCPU' and '$(Platform)' != 'Any CPU'">$(Platform)/</_ClassicHostPlatformSegment>
+      <_ClassicHostOutDir>$(_ClassicHostCacheRoot)/bin/Mmd.Modern.ViewOutput.D3D9.Compatibility/$(_ClassicHostPlatformSegment)$(Configuration)/$(TargetFramework)/</_ClassicHostOutDir>
+    </PropertyGroup>
+    <Copy SourceFiles="$(_ClassicHostOutDir)Mmd.Modern.ViewOutput.D3D9.Compatibility.dll;$(_ClassicHostOutDir)Mmd.Modern.ViewOutput.D3D9.Compatibility.deps.json;$(_ClassicHostOutDir)Mmd.Modern.Rendering.D3D9.Compatibility.dll"
+          DestinationFolder="$(TargetDir)classic-host"
+          SkipUnchangedFiles="true" />
   </Target>
 </Project>

@@ -22,7 +22,7 @@ public sealed class D3D12Fsr1Tests
         for(int i=0;i<image.Rgba.Length;i+=4)
         {Assert.InRange(image.Rgba[i],40,42);Assert.InRange(image.Rgba[i+1],87,89);Assert.InRange(image.Rgba[i+2],176,178);Assert.Equal(255,image.Rgba[i+3]);}
         Assert.Equal(2,session.Statistics!.UpscalingPassDrawCalls);
-        Assert.Equal(new[]{"fsr1:easu","fsr1:rcas"},session.LastRecordings.Select(r=>r.Channel));
+        Assert.Equal(new[]{"modern-v2:tonemap-srgb","fsr1:easu","fsr1:rcas"},session.LastRecordings.Select(r=>r.Channel));
     }
     [Fact]
     public void OffIsExactAndToggleResizeRetainedOutputNeverReadsBack()
@@ -47,9 +47,11 @@ public sealed class D3D12Fsr1Tests
         Assert.Throws<NotSupportedException>(()=>session.Capture(Empty(new(1,1,1,.5f)),97,73,upscaling:Fsr));
         var frame=Empty(Vector4.One);frame=new(frame.Surface,options:frame.Options! with {Antialiasing=FrameAntialiasing.Smaa1X});
         session.Capture(frame,97,73,upscaling:Fsr with {EnableRcas=false});
-        Assert.Equal(new[]{"smaa:edges","smaa:weights","smaa:neighborhood","fsr1:easu"},session.LastRecordings.Select(r=>r.Channel));
+        Assert.Equal(new[]{"modern-v2:tonemap-srgb","fsr1:easu","smaa:edges","smaa:weights","smaa:neighborhood"},session.LastRecordings.Select(r=>r.Channel));
         Assert.Equal(3,session.Statistics!.AntialiasingPassDrawCalls);Assert.Equal(1,session.Statistics.UpscalingPassDrawCalls);
         Assert.Equal(64,session.Statistics.UpscalingInputWidth);Assert.Equal(48,session.Statistics.UpscalingInputHeight);
+        Assert.All(session.LastTargets.Where(t=>t.Name.StartsWith("$smaa",StringComparison.Ordinal)||t.Name=="$fsr1-easu"),t=>{Assert.Equal(97,t.Width);Assert.Equal(73,t.Height);});
+        Assert.Empty(session.LastDebugMessages);
     }
 
     [Fact]
@@ -89,18 +91,25 @@ public sealed class D3D12Fsr1Tests
     public void SsaaThenSmaaAtInputExtentMatchesIndependentLowResolutionCaptureThenEasu()
     {
         using var session=new D3D12FrameSession();var original=Diagonal();
-        var frame=new OriginalFrameScene(original.Surface,options:original.Options! with {SpatialSamples=4,Antialiasing=FrameAntialiasing.Smaa1X});
+        var frameSsaa=new OriginalFrameScene(original.Surface,options:original.Options! with {SpatialSamples=4});
+        var frameSmaa=new OriginalFrameScene(original.Surface,options:frameSsaa.Options! with {Antialiasing=FrameAntialiasing.Smaa1X});
         var options=Fsr with {EnableRcas=false};var dimensions=options.GetDimensions(97,73);
-        var low=session.Capture(frame,dimensions.RenderWidth,dimensions.RenderHeight);
-        byte[] reference=Filter(low.Rgba,low.Width,low.Height,97,73,options);
-        var actual=session.Capture(frame,97,73,upscaling:options);
+        var low=session.Capture(frameSsaa,dimensions.RenderWidth,dimensions.RenderHeight);
+        byte[] easuOnly=Filter(low.Rgba,low.Width,low.Height,97,73,options);
+        byte[] reference=Filter(low.Rgba,low.Width,low.Height,97,73,options,applySmaa:true);
+        var actual=session.Capture(frameSmaa,97,73,upscaling:options);
+        Assert.NotEqual(easuOnly,actual.Rgba);
         Assert.Equal(reference,actual.Rgba);
         Assert.Equal(4,session.Statistics!.SpatialAccumulationDispatches);
         Assert.Equal(1,session.Statistics.SpatialResolveDrawCalls);
         Assert.Equal(3,session.Statistics.AntialiasingPassDrawCalls);
-        Assert.Equal(new[]{"smaa:edges","smaa:weights","smaa:neighborhood","fsr1:easu"},session.LastRecordings.TakeLast(4).Select(r=>r.Channel));
-        Assert.All(session.LastTargets.Where(t=>!t.Name.StartsWith("$fsr1",StringComparison.Ordinal)),t=>
-        {Assert.Equal(dimensions.RenderWidth,t.Width);Assert.Equal(dimensions.RenderHeight,t.Height);});
+        Assert.Equal(new[]{"modern-v2:tonemap-srgb","fsr1:easu","smaa:edges","smaa:weights","smaa:neighborhood"},session.LastRecordings.TakeLast(5).Select(r=>r.Channel));
+        Assert.All(session.LastTargets.Where(t=>t.Name.StartsWith("$v2",StringComparison.Ordinal)||t.Name=="$fsr1-easu"||t.Name.StartsWith("$smaa",StringComparison.Ordinal)),t=>
+        {
+            if(t.Name=="$fsr1-easu"||t.Name.StartsWith("$smaa",StringComparison.Ordinal)){Assert.Equal(97,t.Width);Assert.Equal(73,t.Height);}
+            else{Assert.Equal(dimensions.RenderWidth,t.Width);Assert.Equal(dimensions.RenderHeight,t.Height);}
+        });
+        Assert.Empty(session.LastDebugMessages);
     }
 
     [Fact]
@@ -129,7 +138,7 @@ public sealed class D3D12Fsr1Tests
         Assert.Equal(baseline.Rgba,fresh.Capture(frame,97,73,upscaling:Fsr).Rgba);
     }
 
-    private static byte[] Filter(byte[] pixels,int inputWidth,int inputHeight,int width,int height,D3D12SpatialUpscalingOptions options)
+    private static byte[] Filter(byte[] pixels,int inputWidth,int inputHeight,int width,int height,D3D12SpatialUpscalingOptions options,bool applySmaa=false)
     {
         using var runtime=new D3D12GpuRuntime();using var cache=new D3D12GpuCache(runtime);
         var context=runtime.Begin();
@@ -138,6 +147,7 @@ public sealed class D3D12Fsr1Tests
             var input=new D3D12GpuTarget("synthetic-input",cache.Texture(new("synthetic",inputWidth,inputHeight,pixels)),default,
                 inputWidth,inputHeight,Format.R8G8B8A8_UNorm,false){State=ResourceStates.PixelShaderResource,Initialized=true};
             var result=new D3D12Fsr1Pass(runtime,cache).Record(context,input,width,height,options).Output;
+            if(applySmaa)result=new D3D12SmaaPass(runtime,cache).Record(context,result,SmaaQuality.High,alphaCoverage:false).Output;
             context.Transition(result,ResourceStates.CopySource);
             var footprint=new PlacedSubresourceFootPrint[1];
             runtime.Device.GetCopyableFootprints(result.Resource.Description,0,1,0,footprint,new int[1],new ulong[1],out ulong size);

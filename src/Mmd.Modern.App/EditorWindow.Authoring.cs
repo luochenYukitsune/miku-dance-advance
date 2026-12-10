@@ -67,13 +67,14 @@ public partial class EditorWindow
         var viewport = this.FindControl<EditorViewportHost>("SceneViewport")!;
         var runtime = CapturePreviewRuntimeInfo();
         bool isClassic = !EditorRenderEngineOptions.UsesModernQualityPreferences(shell.Workspace.RenderEngine);
-        EditorPreviewCapabilities.TryGetCached(EditorOptionalRuntimePaths.Resolve(), runtime.AdapterName, out var cached);
+        var cached = ObservedPreviewCapabilities(runtime.AdapterName);
         ViewQualityOptions? GetExportQuality() =>
             shell.OutputSettings?.Preset.Export.Quality
             ?? (_persistPreferences ? EditorPreferences.LoadOutputSettings(out _)?.Preset.Export.Quality : null)
             ?? EditorRenderEngineOptions.DefaultExportQuality(shell.Workspace.RenderEngine);
         void CopyToExportQuality(ViewQualityOptions previewQuality)
             => CopyPreviewQualityToExport(shell, previewQuality, _persistPreferences, isClassic);
+        var (inheritedAa, inheritedSpatial) = CaptureInheritedSceneQuality(shell.Workspace.Session);
         var viewModel = new EditorPreviewSettingsViewModel(
             viewport.Quality,
             cached,
@@ -83,12 +84,21 @@ public partial class EditorWindow
             customPresetsPath: null,
             getExportQuality: GetExportQuality,
             copyToExportQuality: CopyToExportQuality,
-            persistCustomPresets: _persistPreferences);
+            persistCustomPresets: _persistPreferences,
+            hasPhysicalStageMaterial: HasPhysicalStageMaterial(shell.Workspace.Session))
+        {
+            InheritedAntialiasing = inheritedAa,
+            InheritedSpatialSamples = inheritedSpatial
+        };
         var dialog = new EditorPreviewSettingsWindow(viewModel,
             (forceRefresh, token) => Task.Run(() =>
                 EditorPreviewCapabilities.QueryInstalledCached(runtime.Width, runtime.Height, runtime.AdapterName, forceRefresh, token), token));
         var quality = await dialog.ShowDialog<ViewQualityOptions?>(owner);
-        if (quality is null) return;
+        if (quality is null)
+        {
+            RefreshPhysicalStageConflictBanner();
+            return;
+        }
         try
         {
             if (_persistPreferences && !isClassic)
@@ -139,6 +149,87 @@ public partial class EditorWindow
         _shell?.BeginPreviewAttempt();
         viewport.Quality = quality;
         if (viewport.HasRendererError) viewport.RestartRenderer();
+        RefreshPhysicalStageConflictBanner();
+    }
+
+    internal static bool HasPhysicalStageMaterial(SceneProjectSession? session)
+    {
+        if (session is null || session.IsFaulted)
+            return false;
+        var frame = session.Frame;
+        int count = Math.Min(frame.Materials.Count, frame.Surface.Snapshot.Materials.Count);
+        for (int i = 0; i < count; i++)
+        {
+            if (frame.Materials[i].PhysicalStage
+                && frame.Materials[i].SurfaceEnabled
+                && frame.Surface.Snapshot.Materials[i].IndexCount > 0)
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    internal static (Core.FrameAntialiasing? Antialiasing, int? SpatialSamples) CaptureInheritedSceneQuality(SceneProjectSession? session)
+    {
+        if (session is null || session.IsFaulted)
+            return (null, null);
+        var options = session.Frame.Options;
+        return (options?.Antialiasing, options?.SpatialSamples);
+    }
+
+    private PhysicalStageConflictEvaluation EvaluateWindowPhysicalStageConflict()
+    {
+        if (_shell is not { } shell || !EditorRenderEngineOptions.UsesModernQualityPreferences(shell.Workspace.RenderEngine))
+            return new(false, false, PhysicalStageConflictReasonKind.None, false);
+        bool hasPhysicalStage = HasPhysicalStageMaterial(shell.Workspace.Session);
+        if (!hasPhysicalStage)
+            return new(false, false, PhysicalStageConflictReasonKind.None, false);
+        var viewport = this.FindControl<EditorViewportHost>("SceneViewport");
+        if (viewport is null)
+            return new(false, false, PhysicalStageConflictReasonKind.None, false);
+        // Unknown does not report a device failure. A completed failure remains unavailable
+        // even when the preview dialog was closed without applying quality settings.
+        bool ptAvailable = ObservedPreviewCapabilities(viewport.AdapterName)?.PathTracingSoftwareAvailability
+            != EditorCapabilityAvailability.Unavailable;
+        var (inheritedAa, inheritedSpatial) = CaptureInheritedSceneQuality(shell.Workspace.Session);
+        return ViewQualityCompatibility.EvaluatePhysicalStageConflict(
+            viewport.Quality, hasPhysicalStage, ptAvailable, inheritedAa, inheritedSpatial);
+    }
+
+    private static EditorPreviewCapabilities? ObservedPreviewCapabilities(string? adapterName)
+        => EditorPreviewCapabilities.TryGetCached(EditorOptionalRuntimePaths.Resolve(), adapterName, out var capabilities)
+            ? capabilities : null;
+
+    private void RefreshPhysicalStageConflictBanner()
+    {
+        if (this.FindControl<Border>("PhysicalStageConflictBanner") is not { } banner) return;
+        var eval = EvaluateWindowPhysicalStageConflict();
+        banner.IsVisible = eval.HasConflict;
+        if (!eval.HasConflict) return;
+        if (this.FindControl<TextBlock>("PhysicalStageConflictText") is { } text)
+            text.Text = Text(eval.LocalizationKey ?? eval.DefaultMessage ?? "");
+        if (this.FindControl<Button>("PhysicalStageConflictFixButton") is { } button)
+            button.IsVisible = eval.CanAutoResolveByDisablingIncompatibleFeatures;
+    }
+
+    private async void ResolvePhysicalStageConflictClicked(object? sender, RoutedEventArgs args)
+    {
+        if (_shell is not { } shell) return;
+        var viewport = this.FindControl<EditorViewportHost>("SceneViewport")!;
+        var eval = EvaluateWindowPhysicalStageConflict();
+        if (!eval.HasConflict || !eval.CanAutoResolveByDisablingIncompatibleFeatures) return;
+        var resolved = eval.CreateResolvedQuality(viewport.Quality);
+        try
+        {
+            if (_persistPreferences && EditorRenderEngineOptions.UsesModernQualityPreferences(shell.Workspace.RenderEngine))
+                EditorPreferences.SavePreviewQuality(resolved);
+            ApplyPreviewQuality(viewport, resolved);
+        }
+        catch (Exception error)
+        {
+            await ShowErrorAsync(error, this);
+        }
     }
 
     private SceneProjectRenderSnapshot CaptureEditorSnapshot(IReadOnlyList<Mmd.Modern.Application.SceneObjectRenderRequest> requests)

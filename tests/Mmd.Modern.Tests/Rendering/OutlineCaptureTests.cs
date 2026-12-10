@@ -25,8 +25,9 @@ public sealed class OutlineCaptureTests
     {
         var box = D3D12OriginalOutlineTests.Box();
         var source = new OriginalFrameScene(box.Surface,
-            new OriginalOutlineData(box.Outline!.Vertices, [new(2, Red)]), box.OutlineOptions,
-            D3D12OriginalFrameTests.Options(),
+            new OriginalOutlineData(box.Outline!.Vertices, [new(2, Red)]),
+            box.OutlineOptions! with { ModelWidth = 1f },
+            D3D12OriginalFrameTests.Options() with { ModernV2 = new ModernV2Options(ToneMapping: ModernV2ToneMappingMode.None) },
             [new(false, false, false) { CharacterOutlineStyle = modern ? new(2, Red) : null }]);
         var baseline = Configured(source, 1);
         var quarter = Configured(source, .25f);
@@ -40,8 +41,8 @@ public sealed class OutlineCaptureTests
 
         Assert.Equal(manualPixels.Rgba, quarterPixels.Rgba);
         Assert.NotEqual(fullPixels.Rgba, quarterPixels.Rgba);
-        Assert.True(CountColor(quarterPixels, Red) > 0, "The quarter-width control must retain an actual visible contour.");
-        Assert.True(CountColor(fullPixels, Red) > CountColor(quarterPixels, Red));
+        Assert.True(CountRedContour(quarterPixels, modern) > 0, "The quarter-width control must retain an actual visible contour.");
+        Assert.True(CountRedContour(fullPixels, modern) > CountRedContour(quarterPixels, modern));
         Assert.Equal(fullPixels.Rgba, restoredPixels.Rgba);
         session.WaitForIdle();
     }
@@ -67,14 +68,13 @@ public sealed class OutlineCaptureTests
 
         Assert.Equal(manualPixels.Rgba, quarterPixels.Rgba);
         Assert.NotEqual(fullPixels.Rgba, quarterPixels.Rgba);
-        Assert.True(CountColor(fullPixels, Red) > 100);
-        Assert.True(CountColor(fullPixels, Blue) > 100);
+        Assert.True(CountRedContour(fullPixels, modern) > 100);
+        Assert.True(CountBlueContour(fullPixels, modern) > 100);
         // Blue is the second draw, so every existing blue pixel belongs to the untouched
         // triangle and cannot disappear merely because the first red triangle shrinks.
-        Assert.Equal(CountColor(fullPixels, Blue), CountColor(quarterPixels, Blue));
+        Assert.Equal(CountBlueContour(fullPixels, modern), CountBlueContour(quarterPixels, modern));
         for (int offset = 0; offset < fullPixels.Rgba.Length; offset += 4)
-            if (fullPixels.Rgba[offset] == 0 && fullPixels.Rgba[offset + 1] == 0
-                && fullPixels.Rgba[offset + 2] == 255 && fullPixels.Rgba[offset + 3] == 255)
+            if (IsBlueContour(fullPixels, offset, modern))
                 Assert.True(fullPixels.Rgba.AsSpan(offset, 4).SequenceEqual(quarterPixels.Rgba.AsSpan(offset, 4)));
         Assert.Equal(fullPixels.Rgba, restoredPixels.Rgba);
         session.WaitForIdle();
@@ -116,7 +116,8 @@ public sealed class OutlineCaptureTests
         OriginalFrameMaterialFlags[] flags = [
             new(false, false, false, SurfaceEnabled: false) { CharacterOutlineStyle = modern ? new(.5f, Red) : null },
             new(false, false, false, SurfaceEnabled: false) { CharacterOutlineStyle = modern ? new(.5f, Blue) : null }];
-        return new(surface, outline, template.OutlineOptions, D3D12OriginalFrameTests.Options(), flags);
+        return new(surface, outline, template.OutlineOptions! with { ModelWidth = 1f },
+            D3D12OriginalFrameTests.Options() with { ModernV2 = new ModernV2Options(ToneMapping: ModernV2ToneMappingMode.None) }, flags);
     }
 
     private static OriginalFrameScene IndependentTriangles(OriginalFrameScene source, bool modern)
@@ -133,6 +134,28 @@ public sealed class OutlineCaptureTests
         var flags = source.Materials.ToArray();
         if (modern) flags[0] = flags[0] with { CharacterOutlineStyle = new(.125f, Red) };
         return new(surface, outline, source.OutlineOptions, source.Options, flags);
+    }
+
+    private static int CountRedContour(RenderedFrame frame, bool modern)
+    {
+        if (modern) return CountColor(frame, Red);
+        int result = 0;
+        for (int offset = 0; offset < frame.Rgba.Length; offset += 4)
+            if (frame.Rgba[offset] > 180 && frame.Rgba[offset + 1] < 80 && frame.Rgba[offset + 2] < 80 && frame.Rgba[offset + 3] == 255) result++;
+        return result;
+    }
+
+    private static bool IsBlueContour(RenderedFrame frame, int offset, bool modern)
+        => modern
+            ? (frame.Rgba[offset] == 0 && frame.Rgba[offset + 1] == 0 && frame.Rgba[offset + 2] == 255 && frame.Rgba[offset + 3] == 255)
+            : (frame.Rgba[offset] < 80 && frame.Rgba[offset + 1] < 80 && frame.Rgba[offset + 2] > 180 && frame.Rgba[offset + 3] == 255);
+
+    private static int CountBlueContour(RenderedFrame frame, bool modern)
+    {
+        int result = 0;
+        for (int offset = 0; offset < frame.Rgba.Length; offset += 4)
+            if (IsBlueContour(frame, offset, modern)) result++;
+        return result;
     }
 
     private static int CountColor(RenderedFrame frame, Vector4 color)

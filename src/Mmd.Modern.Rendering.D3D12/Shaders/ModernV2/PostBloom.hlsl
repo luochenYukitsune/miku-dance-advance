@@ -35,9 +35,13 @@ float3 PrefilterTap(uint src, uint semIdx, float2 uv, float threshold, float kne
     // while still permitting intentional strong HDR emissives (> 2.0 linear).
     if (semIdx != MDA_INVALID_RESOURCE && any(extracted > 1e-5))
     {
+        float4 semRaw = SampleBindless2DLevel(semIdx, MDA_SAMPLER_POINT_CLAMP, uv, 0.0);
+        // Uncovered sky / clear background carries SemanticMask = 0; suppress sky bleed over foreground characters.
+        if (dot(semRaw, semRaw) < 1e-6)
+            return float3(0.0, 0.0, 0.0);
         uint role, semFlags;
         float reactive, aoW;
-        DecodeSemanticMask(SampleBindless2DLevel(semIdx, MDA_SAMPLER_POINT_CLAMP, uv, 0.0), role, semFlags, reactive, aoW);
+        DecodeSemanticMask(semRaw, role, semFlags, reactive, aoW);
         if (role == MDA_ROLE_FACE || role == MDA_ROLE_SKIN || (semFlags & MDA_SEM_IS_FACE_OR_EYE) != 0u)
         {
             float peak = max(hdr.r, max(hdr.g, hdr.b));

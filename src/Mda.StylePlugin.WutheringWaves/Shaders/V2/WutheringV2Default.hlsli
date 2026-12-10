@@ -45,7 +45,7 @@ MdaV2SurfaceOutput MdaV2EvaluateSurface(MdaV2SurfaceInput sIn, DrawConstantsData
     float saturation = hasPluginCb ? max(p1.x, 0.0) : 1.10;
     float contrast = hasPluginCb ? p1.y : 0.10;
     float brightness = hasPluginCb ? max(p1.z, 0.05) : 1.10;
-    float transitionWidth = hasPluginCb ? max(p1.w, 0.02) : 0.30;
+    float transitionWidth = hasPluginCb ? max(p1.w, 1e-4) : 0.30;
     float3 shadowTint = (hasPluginCb && dot(p2.rgb, p2.rgb) > 1e-4) ? p2.rgb : float3(0.83, 0.71, 0.95);
     float threshold = (hasPluginCb && p2.w > 0.0) ? p2.w : 0.5;
     float3 warmColor = (hasPluginCb && dot(p3.rgb, p3.rgb) > 1e-4) ? p3.rgb : float3(1.0, 0.69, 0.42);
@@ -55,7 +55,7 @@ MdaV2SurfaceOutput MdaV2EvaluateSurface(MdaV2SurfaceInput sIn, DrawConstantsData
     float hairHlWidth = hasTreatmentCb ? clamp(p4.w, 0.06, 0.55) : 0.30;
 
     float3 geoN = WutheringV2SafeNormalize(sIn.WorldNormal, float3(0.0, 1.0, 0.0));
-    if (!sIn.IsFrontFace && drawData.ReactiveAndPolicy.w > 0.5)
+    if (!sIn.IsFrontFace && drawData.ReactiveAndPolicy.w > 0.5 && dot(geoN, sIn.ViewDir) < 0.0)
         geoN = -geoN;
 
     float4 albedoSample = MdaV2SampleLinearAlbedo(drawData, sIn.Uv, sIn.VertexColor);
@@ -63,12 +63,21 @@ MdaV2SurfaceOutput MdaV2EvaluateSurface(MdaV2SurfaceInput sIn, DrawConstantsData
     float3 albedo = albedoSample.rgb;
     if ((matFlags & MDA_MAT_SPHERE_MULTIPLY) != 0u)
         albedo = MdaV2ApplySphereMap(drawData, albedo, geoN, sphereAlpha);
+    float3 nativeAlbedo = albedo;
     float subTexAlpha = 1.0;
     if ((matFlags & (MDA_MAT_SUB_TEXTURE_MULTIPLY | MDA_MAT_SUB_TEXTURE_ADD)) != 0u)
+    {
         albedo = MdaV2ApplySubTexture(drawData, albedo, sIn.AdditionalUv, subTexAlpha);
-    float alpha = WutheringV2ClipAndResolveAlpha(drawData, albedoSample.a * sphereAlpha * subTexAlpha, matFlags);
+        if ((matFlags & MDA_MAT_SUB_TEXTURE_MULTIPLY) != 0u)
+            nativeAlbedo = albedo;
+    }
+    float alpha = saturate(albedoSample.a * sphereAlpha * subTexAlpha);
     if (!isStage && !isFace && !isEye)
+    {
         albedo = WutheringV2ApplyTreatmentAlbedo(albedo, valueContrast);
+        if ((matFlags & MDA_MAT_SUB_TEXTURE_ADD) == 0u)
+            nativeAlbedo = albedo;
+    }
 
     float3 lightColor = max(g_PrimaryLightColorAndFloor.rgb, 0.0) * max(g_PrimaryLightDirAndStrength.w, 0.0);
     if (!isStage)
@@ -81,13 +90,25 @@ MdaV2SurfaceOutput MdaV2EvaluateSurface(MdaV2SurfaceInput sIn, DrawConstantsData
     float hairOnFaceVis = 1.0;
     float shadowVis = WutheringV2EvalPrimaryShadow(
         sIn, drawData, geoN, shadingN, lightDir, isFace, isEye, isStage, worldDx, worldDy, hairOnFaceVis);
+    MdaV2ClipGeometricCoverage(drawData, alpha, sIn.WorldNormal);
+    alpha = MdaV2ApplySubTextureToonAlpha(drawData, alpha, matFlags, dot(geoN, lightDir), shadowVis);
 
     float rawNdotL = dot(shadingN, lightDir);
     float rawBandLit;
     float litFactor;
     if (isFace)
     {
-        litFactor = animeFaceCelLit * shadowVis;
+        float celLit = animeFaceCelLit * shadowVis;
+        if (drawData.StylizedLightParams.z > 0.5 && drawData.StylizedFaceLightDir.w > 0.5)
+        {
+            float3 flDir = WutheringV2SafeNormalize(drawData.StylizedFaceLightDir.xyz, -g_CameraForwardAndNear.xyz);
+            float headDirLit = saturate(dot(flDir, lightDir));
+            litFactor = lerp(celLit, max(celLit, headDirLit * shadowVis), saturate(drawData.StylizedLightParams.y) * 0.55);
+        }
+        else
+        {
+            litFactor = celLit;
+        }
         rawBandLit = litFactor;
     }
     else if (isEye)
@@ -109,10 +130,12 @@ MdaV2SurfaceOutput MdaV2EvaluateSurface(MdaV2SurfaceInput sIn, DrawConstantsData
         litFactor = pow(saturate(rawBandLit), shadeGamma);
     }
 
-    float3 lowFreqAmbient = MdaV2ComputeLowFrequencyAmbient(shadingN, sIn.ScreenUv, !isStage);
-    float3 ambientBase = MdaV2ResolveAmbientBase(drawData, lowFreqAmbient, isStage);
+    MdaV2GiContext gi = MdaV2BeginRayGiAmbient(drawData, shadingN, sIn.ScreenUv, !isStage, isStage, matFlags);
+    float3 lowFreqAmbient = gi.LowFreqAmbient;
+    float3 ambientBase = gi.AmbientBase;
 
     float3 directColor;
+    float3 nativePaletteBudget = float3(-1.0, -1.0, -1.0);
     if (isStage)
     {
         bool isPhysicalStage = (matFlags & MDA_MAT_PHYSICAL_STAGE) != 0u;
@@ -122,7 +145,8 @@ MdaV2SurfaceOutput MdaV2EvaluateSurface(MdaV2SurfaceInput sIn, DrawConstantsData
             ? (MdaV2SampleToonRamp(drawData, stageNdotL) * smoothstep(0.0, 0.15, stageNdotL))
             : float3(stageNdotL, stageNdotL, stageNdotL);
         float hemi = saturate(shadingN.y * 0.5 + 0.5);
-        directColor = albedo * (lightColor * 1.55 * directRamp * shadowVis + ambientBase * lerp(0.65, 1.0, hemi));
+        float3 giDirect = MdaV2ComputeStageRayGiBounce(gi, albedo, directRamp);
+        directColor = albedo * (lightColor * 1.55 * directRamp * shadowVis + ambientBase * lerp(0.65, 1.0, hemi)) + giDirect;
     }
     else
     {
@@ -187,7 +211,10 @@ MdaV2SurfaceOutput MdaV2EvaluateSurface(MdaV2SurfaceInput sIn, DrawConstantsData
         float3 styledShadow = max(chromaBoost * styleShadow * envShadowChroma, float3(0.04, 0.035, 0.045));
         float3 celShadow = lerp(toonShadow * envShadowChroma, styledShadow, saturate(shadowStrength));
 
+        float3 litLight = max(lightColor * 1.05, ambientBase);
+        float3 giToonRef = shadowStrength > 1e-4 ? min(toonShadow, celShadow) : toonShadow;
         directColor = albedo * WutheringV2ComposeTwoZoneCel(lightColor, celShadow, ambientBase, litFactor);
+        directColor = MdaV2ApplyCharacterRayGiAndAo(drawData, gi, albedo, directColor, litLight, giToonRef);
 
         // Warm peach-rose Hair-on-Face shadow tint on Face (attenuated in deep stage/cheek shadow so bangs never double-darken)
         float effectiveHairVis = lerp(1.0, hairOnFaceVis, smoothstep(0.18, 0.50, litFactor));
@@ -198,7 +225,7 @@ MdaV2SurfaceOutput MdaV2EvaluateSurface(MdaV2SurfaceInput sIn, DrawConstantsData
 
         // Wuthering Waves C1-smooth dual-layer warm-amber terminator band (driven by NdotL transition gated by shadowVis,
         // attenuated gently on hair so pale green/pink hair avoids dirty yellow-green overlay patches)
-        if (!isFace && !isEye)
+        if (!isFace && !isEye && warmStrength > 1e-4)
         {
             float t = saturate(WutheringV2RawLightResponse(rawNdotL, 1.0, threshold, transitionWidth, 1.0, 1.0));
             float sunShadowGate = smoothstep(0.22, 0.58, shadowVis);
@@ -245,6 +272,8 @@ MdaV2SurfaceOutput MdaV2EvaluateSurface(MdaV2SurfaceInput sIn, DrawConstantsData
         float effectiveHueShift = (isEye || isFace) ? 0.0 : (g_LightingFeedback.z * 0.20);
         directColor = MdaV2ApplyTerminatorAndShadowHue(
             directColor, albedo, litFactor, faceTermStrength, effectiveHueShift, isSkinOrFace);
+        nativePaletteBudget = MdaV2ComputeNativePaletteBudget(
+            drawData, matFlags, albedo, litLight, directColor, giToonRef);
     }
 
     // Specular (silky Kajiya-Kay hair + soft bounded cel specular + Sphere-Add accents)
@@ -279,11 +308,12 @@ MdaV2SurfaceOutput MdaV2EvaluateSurface(MdaV2SurfaceInput sIn, DrawConstantsData
         }
     }
 
-    float3 multiLight = MdaV2EvaluateAdditionalNativeLights(drawData, sIn.WorldPosition, shadingN, albedo, isFace || isEye, isStage);
+    float3 multiLight = MdaV2EvaluateAdditionalNativeLights(
+        drawData, sIn.WorldPosition, shadingN, nativeAlbedo, isFace || isEye, isStage, nativePaletteBudget);
     float3 litSum = isStage
         ? (directColor + specContrib + multiLight)
         : WutheringV2ApplyLinearGrade(directColor + specContrib + multiLight, saturation, contrast, brightness, isFace);
-    if (!sIn.IsFrontFace && !isStage)
+    if (!sIn.IsFrontFace && !isStage && shadowStrength > 0.0)
         litSum *= 0.72;
     float3 finalHdr = SanitizeHdr(litSum + max(drawData.EmissionAndCutoff.rgb, 0.0));
 

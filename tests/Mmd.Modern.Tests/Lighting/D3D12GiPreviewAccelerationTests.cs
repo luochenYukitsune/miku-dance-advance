@@ -88,7 +88,7 @@ public sealed class PreviewGiAccelerationSettingsTests : IAsyncDisposable
         Assert.False(defaultQuality!.EffectiveGi.PreviewAcceleration);
 
         var caps = new EditorPreviewCapabilities(
-            Gi: new(false, true, 65, 11, true, true, true, true, true, null),
+            Gi: new(true, 65, true, true, true),
             SpatialUpscalingAvailable: true);
         var vm = new EditorPreviewSettingsViewModel(defaultQuality, caps);
         var dialog = new EditorPreviewSettingsWindow(vm);

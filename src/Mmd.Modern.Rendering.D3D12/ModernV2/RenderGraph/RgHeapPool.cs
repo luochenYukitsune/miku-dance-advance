@@ -1,4 +1,5 @@
 using Vortice.Direct3D12;
+using Vortice.DXGI;
 
 namespace Mmd.Modern.Rendering.D3D12.ModernV2.RenderGraph;
 
@@ -26,6 +27,44 @@ internal sealed class RgHeapPool : IDisposable
         public long LastFrameId = -1;
         public long LastGraphId = -1;
         public bool HasBeenUsed;
+        public readonly List<PlacedEntry> PlacedResources = [];
+    }
+
+    internal readonly record struct PlacedResourceKey(
+        RgResourceKind Kind,
+        ulong Offset,
+        ResourceDimension Dimension,
+        ulong Alignment,
+        ulong Width,
+        int Height,
+        ushort DepthOrArraySize,
+        ushort MipLevels,
+        Format Format,
+        int SampleCount,
+        int SampleQuality,
+        TextureLayout Layout,
+        ResourceFlags Flags,
+        bool HasClearValue,
+        bool IsDepthClear,
+        Format ClearFormat,
+        float Clear0,
+        float Clear1,
+        float Clear2,
+        float Clear3,
+        byte ClearStencil);
+
+    internal sealed class PlacedEntry(
+        PlacedResourceKey key,
+        ID3D12Resource resource,
+        ResourceStates currentState,
+        long lastFrameId,
+        long lastGraphId)
+    {
+        public readonly PlacedResourceKey Key = key;
+        public readonly ID3D12Resource Resource = resource;
+        public ResourceStates CurrentState = currentState;
+        public long LastFrameId = lastFrameId;
+        public long LastGraphId = lastGraphId;
     }
 
     private readonly D3D12GpuRuntime runtime;
@@ -127,6 +166,9 @@ internal sealed class RgHeapPool : IDisposable
 
                 var oldHeap = growCandidate.Heap;
                 ulong oldFence = growCandidate.LastFence;
+                foreach (var placed in growCandidate.PlacedResources)
+                    runtime.RetireAfterFence(placed.Resource, oldFence);
+                growCandidate.PlacedResources.Clear();
                 growCandidate.Heap = newHeap;
                 growCandidate.SizeInBytes = d3dSize;
                 growCandidate.Alignment = d3dAlignment;
@@ -152,6 +194,20 @@ internal sealed class RgHeapPool : IDisposable
                 list.Add(selected);
                 wasReused = false;
                 reusedInSameFrame = false;
+            }
+
+            if (!reusedInSameFrame && selected.LastFence <= completed && selected.PlacedResources.Count > 0)
+            {
+                long staleCutoff = frameId - D3D12SsaaGiMemoryBudget.MaximumInFlightFrames;
+                for (int pi = selected.PlacedResources.Count - 1; pi >= 0; pi--)
+                {
+                    var placed = selected.PlacedResources[pi];
+                    if (placed.LastFrameId < staleCutoff)
+                    {
+                        placed.Resource.Dispose();
+                        selected.PlacedResources.RemoveAt(pi);
+                    }
+                }
             }
 
             ulong previousFence = selected.LastFence;
@@ -181,6 +237,93 @@ internal sealed class RgHeapPool : IDisposable
         }
     }
 
+    internal ID3D12Resource AcquirePlacedResource(
+        RgHeapCategory category,
+        ID3D12Heap heap,
+        in PlacedResourceKey key,
+        ResourceDescription d3dDesc,
+        ResourceStates initialState,
+        ResourceStates finalState,
+        ClearValue? clearValue,
+        string debugName,
+        long graphId,
+        out bool wasReused,
+        out ResourceStates previousState)
+    {
+        lock (gate)
+        {
+            ObjectDisposedException.ThrowIf(disposed, this);
+            if (!runtime.IsRecording)
+                throw new InvalidOperationException("RenderGraph placed resource acquisition requires an open GPU recording.");
+
+            int slot = runtime.SlotIndex;
+            long frameId = runtime.FrameId;
+            PooledHeap? owner = null;
+            foreach (var entry in slots[slot, (int)category])
+            {
+                if (ReferenceEquals(entry.Heap, heap))
+                {
+                    owner = entry;
+                    break;
+                }
+            }
+            if (owner is null)
+                throw new InvalidOperationException($"Heap for category {category} does not belong to slot {slot}.");
+
+            foreach (var placed in owner.PlacedResources)
+            {
+                if (placed.LastGraphId != graphId && placed.Key.Equals(key))
+                {
+                    wasReused = true;
+                    previousState = placed.CurrentState;
+                    ResourceStates prevState = placed.CurrentState;
+                    long prevFrame = placed.LastFrameId;
+                    long prevGraph = placed.LastGraphId;
+
+                    placed.CurrentState = finalState;
+                    placed.LastFrameId = frameId;
+                    placed.LastGraphId = graphId;
+
+                    var captured = placed;
+                    runtime.OnAbort(() =>
+                    {
+                        lock (gate)
+                        {
+                            if (disposed) return;
+                            captured.CurrentState = prevState;
+                            captured.LastFrameId = prevFrame;
+                            captured.LastGraphId = prevGraph;
+                        }
+                    });
+                    return placed.Resource;
+                }
+            }
+
+            wasReused = false;
+            previousState = initialState;
+            var res = runtime.Device.CreatePlacedResource<ID3D12Resource>(
+                heap,
+                key.Offset,
+                d3dDesc,
+                initialState,
+                clearValue);
+            res.Name = debugName;
+            var created = new PlacedEntry(key, res, finalState, frameId, graphId);
+            owner.PlacedResources.Add(created);
+            runtime.OnAbort(() =>
+            {
+                lock (gate)
+                {
+                    if (disposed) return;
+                    created.CurrentState = initialState;
+                    created.LastFrameId = -1;
+                    created.LastGraphId = -1;
+                }
+            });
+            return res;
+        }
+    }
+
     public void Dispose()
     {
         lock (gate)
@@ -206,7 +349,22 @@ internal sealed class RgHeapPool : IDisposable
                     var list = slots[s, c];
                     foreach (var entry in list)
                     {
-                        if (runtimeAlive && entry.LastFence > completed && completed != ulong.MaxValue)
+                        bool deferRetire = runtimeAlive && entry.LastFence > completed && completed != ulong.MaxValue;
+                        foreach (var placed in entry.PlacedResources)
+                        {
+                            if (deferRetire)
+                            {
+                                try { runtime.RetireAfterFence(placed.Resource, entry.LastFence); }
+                                catch { placed.Resource.Dispose(); }
+                            }
+                            else
+                            {
+                                placed.Resource.Dispose();
+                            }
+                        }
+                        entry.PlacedResources.Clear();
+
+                        if (deferRetire)
                         {
                             try
                             {

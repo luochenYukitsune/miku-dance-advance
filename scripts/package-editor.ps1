@@ -32,6 +32,8 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
+. (Join-Path $PSScriptRoot 'installer-components.ps1')
+$includeClassic = [bool]$ClassicNativeBuildDirectory -and [bool]$ClassicDirectXPackageDirectory
 $projectRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 $workspaceRoot = [IO.Path]::GetFullPath((Join-Path $projectRoot '..'))
 $cacheBase = if ($env:ModernCacheRoot) { [IO.Path]::GetFullPath($env:ModernCacheRoot) } else { Join-Path $workspaceRoot '.dev-cache' }
@@ -52,11 +54,14 @@ function Find-PayloadFile([string]$Name) {
     return @($candidates | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1)
 }
 function Test-ExcludedPublishFile([string]$RelativePath) {
+    $fileName = [IO.Path]::GetFileName($RelativePath)
+    $component = Get-InstallerFileComponent $RelativePath
+    # Native Classic files require independently verified local inputs, never the publish copy.
     return $RelativePath -match '(^|[\\/])(fixtures|tests|artifacts)([\\/]|$)' -or
-        $RelativePath -match '(^|[\\/])tools[\\/]classic([\\/]|$)' -or
-        [IO.Path]::GetFileName($RelativePath) -in @('Mmd.Modern.D3D9.Compatibility.dll', 'd3dx9_43.dll', 'd3dcompiler_43.dll') -or
+        $component -in @('ClassicRuntime', 'LooseClassicNative') -or
+        ($component -eq 'ClassicHost' -and -not $includeClassic) -or
         [IO.Path]::GetExtension($RelativePath) -eq '.pdb' -or
-        [IO.Path]::GetFileName($RelativePath) -match '^Mmd\.Modern\.(Demo|Smoke)\.'
+        $fileName -match '^Mmd\.Modern\.(Demo|Smoke)\.'
 }
 function Assert-ReleasePayloadBinding([object[]]$BoundFiles) {
     $publishFiles = @{}
@@ -194,7 +199,13 @@ if ([bool]$ClassicNativeBuildDirectory -ne [bool]$ClassicDirectXPackageDirectory
     throw 'Supply both -ClassicNativeBuildDirectory and -ClassicDirectXPackageDirectory, or neither.'
 }
 if ($ClassicReleaseEvidence -and -not $ClassicNativeBuildDirectory) { throw 'Classic release evidence requires its explicit runtime inputs.' }
-if ($ClassicNativeBuildDirectory) {
+if ($includeClassic) {
+    foreach ($name in $classicHostFiles) {
+        $relative = "$classicHostDirectory/$name"
+        if (-not (Test-Path -LiteralPath (Join-Path $published $relative) -PathType Leaf)) {
+            throw "Required Classic publish file missing: $relative"
+        }
+    }
     $classicBuild = (Resolve-Path -LiteralPath $ClassicNativeBuildDirectory).Path
     $classicPackage = (Resolve-Path -LiteralPath $ClassicDirectXPackageDirectory).Path
     $classicSummary = Get-Content -LiteralPath (Join-Path $classicBuild 'summary.json') -Raw -Encoding UTF8 | ConvertFrom-Json
@@ -390,7 +401,7 @@ foreach ($file in Get-ChildItem -LiteralPath $published -Recurse -File) {
 }
 foreach ($file in $dxcFiles) { Copy-One $file.Source (Join-Path $payload ('tools/dxc/' + $file.Name)) }
 if ($classicFiles.Count -ne 0) {
-    $classicDestination = Join-Path $payload 'tools/classic'
+    $classicDestination = Join-Path $payload $classicRuntimeDirectory
     foreach ($file in $classicFiles) {
         if ((Get-FileHash -LiteralPath $file.source -Algorithm SHA256).Hash -ne $file.sha256) { throw "Classic source changed during staging: $($file.path)" }
         Copy-One $file.source (Join-Path $classicDestination $file.path)
@@ -403,7 +414,7 @@ if ($classicFiles.Count -ne 0) {
     Write-JsonFile ([ordered]@{ schemaVersion = 1; component = 'MDA.Classic'; architecture = 'win-x64'; abiVersion = 1;
         hostRevision = 'bfb6297aa63a37770efcd3f7a599de5dd39be12b'; productionReady = $classicReady;
         appSha256 = (Get-FileHash -LiteralPath (Join-Path $published 'Mmd.Modern.App.dll') -Algorithm SHA256).Hash.ToLowerInvariant();
-        files = $classicIdentities }) (Join-Path $classicDestination 'classic-runtime.json')
+        files = $classicIdentities }) (Join-Path $classicDestination $classicRuntimeMarker)
 }
 Copy-One $dxcManifestPath (Join-Path $payload 'tools/dxc/upstream-manifest.json')
 foreach ($name in @('ffmpeg.exe', 'ffprobe.exe')) { Copy-One (Join-Path $FfmpegDirectory $name) (Join-Path $payload ('tools/ffmpeg/' + $name)) }
@@ -430,7 +441,7 @@ Copy-One (Join-Path $projectRoot 'THIRD_PARTY_NOTICES.md') (Join-Path $payload '
 $notices = @('third_party/smaa/LICENSE.txt', 'third_party/fsr1/LICENSE.txt', 'third_party/fsr-api/LICENSE.md',
     'third_party/xess-api/LICENSE.txt', 'third_party/dlss-api/LICENSE.txt', 'third_party/saba/LICENCE.txt',
     'third_party/nanoem-pmm/LICENSE.MIT', 'third_party/bullet-2.75/BulletLicense.txt',
-    'src/Mmd.Modern.Formats/LICENSE.unicode.txt', 'src/Mmd.Modern.Formats/Resources/README.md',
+    'src/Mmd.Modern.Formats/LICENSE.unicode.txt', $mikuDanceStudioNotice, 'src/Mmd.Modern.Formats/Resources/README.md',
     'src/Mmd.Modern.App/Assets/Icons/LICENSE-Phosphor.txt', 'src/Mmd.Modern.App/Assets/Icons/LICENSE-SukiUI.txt')
 foreach ($relative in $notices) { Copy-One (Join-Path $projectRoot $relative) (Join-Path $payload ('licenses/source/' + $relative)) }
 
@@ -505,13 +516,14 @@ $releaseNotesSource = Join-Path $projectRoot 'docs/RELEASE_NOTES_V1.md'
 if (-not (Test-Path -LiteralPath $releaseNotesSource -PathType Leaf)) { $releaseNotesSource = Join-Path $projectRoot 'CHANGELOG.md' }
 Copy-One $releaseNotesSource (Join-Path $payload 'RELEASE_NOTES.md')
 if ($CompileInstaller) { Copy-One (Resolve-Path -LiteralPath $ReleaseEvidence).Path (Join-Path $payload 'release-acceptance.json') }
+Assert-ClassicPayload $payload $includeClassic
 $files = @(Get-ChildItem -LiteralPath $payload -Recurse -File | Sort-Object FullName | ForEach-Object {
     [pscustomobject]@{ path = $_.FullName.Substring($payload.Length + 1).Replace('\', '/'); bytes = $_.Length; sha256 = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant() }
 })
 Write-JsonFile ([ordered]@{ schemaVersion = 1; product = 'MDA'; version = $Version; runtime = 'win-x64'; selfContained = $true;
     installerCompiled = $false; generatedUtc = [DateTime]::UtcNow.ToString('O'); ffmpegLicense = 'GPL-3.0-or-later';
     releaseEvidencePayloadBound = ($releasePayloadIdentities.Count -ne 0);
-    classicComponentIncluded = ($classicFiles.Count -ne 0); classicProductionReady = $classicReady;
+    classicComponentIncluded = $includeClassic; classicProductionReady = $classicReady;
     # Copying a supplied folder proves transport only. This script does not yet verify
     # exact FFmpeg/static-dependency revisions, modifications and build materials.
     ffmpegSourceMaterialIncluded = ($ffmpegSourceMaterialFileCount -gt 0);
