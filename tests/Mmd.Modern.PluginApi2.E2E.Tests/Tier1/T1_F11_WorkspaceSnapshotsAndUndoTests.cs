@@ -96,15 +96,26 @@ public sealed class T1_F11_WorkspaceSnapshotsAndUndoTests
 
             namespace E2E.MatStyles;
 
-            public sealed class StyleDef(string id) : RenderingStyleDefinitionBase
+            public sealed class StyleDef(string id) : RenderingStyleDefinitionBase, IModernV2RenderingStyleDefinition
             {
                 public override string StyleId => id;
                 public override LocalizedText DisplayName => LocalizedText.From(id);
+                public StyleShaderAbiVersion SupportedShaderAbi => StyleShaderAbiVersion.V2;
                 public override IReadOnlyList<StyleMaterialModeDescriptor> MaterialModes { get; } = new[]
                 {
                     new StyleMaterialModeDescriptor("default", LocalizedText.From("Default"), [StyleMaterialRole.Body], [], []),
                     new StyleMaterialModeDescriptor("cel", LocalizedText.From("Cel"), [StyleMaterialRole.Body], [], [])
                 };
+                public IReadOnlyList<StyleV2ShaderModule> GetV2ShaderModules() => new[]
+                {
+                    new StyleV2ShaderModule(
+                        "default",
+                        "MdaV2SurfaceOutput MdaV2EvaluateSurface(MdaV2SurfaceInput input, DrawConstantsData drawData) { return EvaluateBuiltInModernV2Surface(input); }",
+                        StyleV2ShaderAbi.DefaultSurfaceEntryPoint,
+                        StyleV2SurfaceFeatures.CustomSurfaceEval)
+                };
+                public StyleV2DrawData? BuildV2MaterialDrawData(StyleDrawContext context, StyleV2SemanticRole semanticRole)
+                    => new("default", new StyleV2MaterialSurfaceContract(semanticRole));
             }
 
             public sealed class Provider : IRenderingStyleProvider

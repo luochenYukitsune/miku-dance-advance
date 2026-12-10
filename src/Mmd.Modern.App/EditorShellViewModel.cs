@@ -60,11 +60,15 @@ public sealed partial class EditorShellViewModel : INotifyPropertyChanged
     public OutputSettingsViewModel CreateOutputSettingsViewModel()
     {
         var project = Workspace.Session ?? _projectSession;
+        var (inheritedAa, inheritedSpatial) = EditorWindow.CaptureInheritedSceneQuality(project);
         return new(OutputSettings, (uint)CurrentFrame, EditorExportRange.GetLastKeyframe(project),
             project is not null && EditorExportService.HasPaletteReceiver(project),
             defaultQuality: EditorRenderEngineOptions.DefaultExportQuality(Workspace.RenderEngine),
             supportsCaptureMemory: EditorRenderEngineOptions.UsesModernQualityPreferences(Workspace.RenderEngine),
-            pluginService: PluginService);
+            pluginService: PluginService,
+            hasPhysicalStageMaterial: EditorWindow.HasPhysicalStageMaterial(project),
+            inheritedAntialiasing: inheritedAa,
+            inheritedSpatialSamples: inheritedSpatial);
     }
     public void ApplyOutputSettings(OutputSettingsDraft settings)
     {

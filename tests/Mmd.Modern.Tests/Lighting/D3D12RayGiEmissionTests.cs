@@ -27,8 +27,9 @@ public sealed class D3D12RayGiEmissionTests
         var red = Fixture(new(.3f, .015f, .015f));
         var lit = Capture(red);
         Assert.True(lit[0] - original[0] > 8);
-        Assert.InRange(lit[1] - original[1], 0, 2);
-        Assert.InRange(lit[2] - original[2], 0, 2);
+        static float SrgbToLin(byte b) { float c = b / 255f; return c <= 0.04045f ? c / 12.92f : MathF.Pow((c + 0.055f) / 1.055f, 2.4f); }
+        Assert.InRange(SrgbToLin(lit[1]) - SrgbToLin(original[1]), 0f, 2f / 255f);
+        Assert.InRange(SrgbToLin(lit[2]) - SrgbToLin(original[2]), 0f, 2f / 255f);
         Assert.All(lit.Take(3), value => Assert.InRange(value, (byte)0, (byte)128));
         Assert.Equal(original[3], lit[3]);
         Assert.Equal(original, Capture(Fixture(new(.3f, .015f, .015f), blocker: true)));

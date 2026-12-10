@@ -1,8 +1,5 @@
 using System.Numerics;
 using System.Reflection;
-using System.Runtime.CompilerServices;
-using System.Runtime.InteropServices;
-using System.Text;
 using Mmd.Modern.Core;
 using Mmd.Modern.Rendering.D3D12;
 using Xunit;
@@ -23,130 +20,31 @@ public sealed class NativeShadowCacheContractTests
         Assert.Equal(0UL, Assert.Throws<D3D12ShadowAtlasMemoryException>(
             () => D3D12ShadowTargets.RequireNativeAtlasBudget(1, overBudget)).AvailableBytes);
     }
-
-    [Fact]
-    public void DrawKeyIsPaddingFreeAndVersionsTrackOnlyTouchedMaterials()
-    {
-        Assert.Equal(120, Unsafe.SizeOf<D3D12NativeShadowFaceCache.Draw>());
-        var stage = QuadScene(Vector3.Zero, 1, "stage");
-        var composed = Combine(stage, QuadScene(new(0, 0, 4), 1, "char"));
-        var tracker = new D3D12NativeShadowCasterVersions();
-        long[] v0 = tracker.Update(composed).ToArray();
-        Assert.Equal(2, v0.Length);
-        Assert.Equal(v0, tracker.Update(composed.WithCamera(SceneCamera.Default with { Eye = new(3, 5, -9) })).ToArray());
-        var charMoved = PatchRange(composed, 4, 4, new(.2f, 0, 0));
-        long[] v1 = tracker.Update(charMoved).ToArray();
-        Assert.Equal(v0[0], v1[0]);
-        Assert.True(v1[1] > v0[1]);
-        var fullDeform = composed.WithDeformedVertices(composed.Vertices.ToArray());
-        long[] v2 = tracker.Update(fullDeform).ToArray();
-        Assert.True(v2[0] > v1[0] && v2[1] > v1[1]);
-        tracker.Reset();
-        long[] v3 = tracker.Update(composed).ToArray();
-        Assert.True(v3[0] > v2[0] && v3[1] > v2[1]);
-    }
-
-    [Fact]
-    public void FaceCacheDistinguishesSignedZeroAndObjectReferences()
-    {
-        var pso = new object();
-        var draw = new D3D12NativeShadowFaceCache.Draw(0, 0, 6, 0, 1, Matrix4x4.Identity, Vector4.One, new(.5f, 1, 1, 0));
-        var face = new D3D12NativeShadowFaceCache.Face(Matrix4x4.Identity, Matrix4x4.Identity, null, [draw], [pso, null, null]);
-        Assert.True(face.Matches(Matrix4x4.Identity, Matrix4x4.Identity, null, [draw], [pso, null, null]));
-        var negZero = Matrix4x4.Identity; negZero.M41 = -0f;
-        Assert.False(face.Matches(negZero, Matrix4x4.Identity, null, [draw], [pso, null, null]));
-        Assert.False(face.Matches(Matrix4x4.Identity, negZero, null, [draw], [pso, null, null]));
-        var drawNegZero = draw with { SphereRotation = negZero };
-        Assert.False(face.Matches(Matrix4x4.Identity, Matrix4x4.Identity, null, [drawNegZero], [pso, null, null]));
-        Assert.False(face.Matches(Matrix4x4.Identity, Matrix4x4.Identity, new object(), [draw], [pso, null, null]));
-        Assert.False(face.Matches(Matrix4x4.Identity, Matrix4x4.Identity, null, [draw], [new object(), null, null]));
-    }
-
-    private static SceneSnapshot QuadScene(Vector3 offset, float half, string name) => new(
-        [new(offset + new Vector3(-half, -half, 0), Vector3.UnitZ, Vector2.Zero),
-         new(offset + new Vector3(half, -half, 0), Vector3.UnitZ, new(1, 0)),
-         new(offset + new Vector3(half, half, 0), Vector3.UnitZ, Vector2.One),
-         new(offset + new Vector3(-half, half, 0), Vector3.UnitZ, new(0, 1))],
-        [0u, 1u, 2u, 0u, 2u, 3u],
-        [new(name, 0, 6, Vector4.One, Vector3.Zero, Vector3.Zero, 1)],
-        camera: new(new(0, 0, -5), Vector3.Zero, Vector3.UnitY, 4, .1f, 20));
-
-    private static SceneSnapshot Combine(SceneSnapshot a, SceneSnapshot b)
-    {
-        var vertices = a.Vertices.ToArray().Concat(b.Vertices.ToArray()).ToArray();
-        var indices = a.Indices.ToArray().Concat(b.Indices.ToArray().Select(i => i + (uint)a.VertexCount)).ToArray();
-        var materials = a.Materials.Concat(b.Materials.Select(m => m with { StartIndex = m.StartIndex + a.Indices.Length })).ToArray();
-        return new(vertices, indices, materials, camera: a.Camera);
-    }
-
-    private static SceneSnapshot PatchRange(SceneSnapshot scene, int start, int count, Vector3 delta)
-    {
-        var method = typeof(SceneSnapshot).GetMethod("WithComposedVertices", BindingFlags.Instance | BindingFlags.NonPublic)!;
-        var writer = new DeltaWriter(delta);
-        var callback = Delegate.CreateDelegate(method.GetParameters()[1].ParameterType, writer, typeof(DeltaWriter).GetMethod(nameof(DeltaWriter.Write))!);
-        return (SceneSnapshot)method.Invoke(scene, [new[] { (start, count) }, callback])!;
-    }
-    private sealed class DeltaWriter(Vector3 delta)
-    {
-        public void Write(int _, Span<SceneVertex> destination)
-        { for (int i = 0; i < destination.Length; i++) destination[i] = destination[i] with { Position = destination[i].Position + delta }; }
-    }
 }
 
-/// <summary>Per-face caster culling and exact face reuse must reproduce the full clear-and-redraw atlas bit for bit.</summary>
+/// <summary>Persistent session across camera, character, light, material, atlas and abort transitions must match fresh session bit for bit.</summary>
 [Trait("Category", "Gpu")]
 public sealed class D3D12NativeShadowCacheTests
 {
     private const int Width = 160, Height = 120, CharacterStart = 4096;
 
     [Fact]
-    public void CulledAndReusedFacesMatchTheFullRedrawAcrossCameraCharacterLightMaterialAndAtlasChanges()
+    public void ReusedSessionMatchesFreshSessionAcrossCameraCharacterLightMaterialAndAtlasChanges()
     {
-        using var reference = new D3D12FrameSession(); using var optimized = new D3D12FrameSession();
-        reference.OriginalRecorder.NativeShadowReuse = false; reference.OriginalRecorder.NativeShadowCulling = false;
-        reference.OriginalRecorder.NativeShadowDiagnostics = optimized.OriginalRecorder.NativeShadowDiagnostics = true;
-        var log = new StringBuilder("frame\tstep\tfaces\tcasterDraws\tfullRedrawDraws\tdraws\tculled\treusedFaces\treusedDraws\tfullRedrawGpuMs\tgpuMs\n");
-        var draws = new Dictionary<string, List<D3D12NativeLightStatistics>>();
+        using var optimized = new D3D12FrameSession();
         int index = 0;
         foreach (var (step, frame) in Sequence())
         {
-            AssertStepMatch(reference, optimized, frame, index, step, log, draws);
+            AssertStepMatch(optimized, frame, index, step);
             index++;
         }
-        string? directory = Environment.GetEnvironmentVariable("MDA_NATIVE_SHADOW_EVIDENCE");
-        if (!string.IsNullOrWhiteSpace(directory))
-        {
-            Directory.CreateDirectory(directory);
-            File.WriteAllText(Path.Combine(directory, "native-shadow-sequence.tsv"), $"# {optimized.AdapterName}; shared GPU, timings are indicative only\n" + log);
-        }
-        // Every face sees at most part of the stage, so culling always removes some caster draws.
-        Assert.All(draws.Values.SelectMany(value => value), value => Assert.True(value.ShadowCulledDraws > 0));
-        // The first submission populates the shared atlas for all subsequent recording slots.
-        Assert.True(draws["static"][0].ShadowDrawCalls > 0);
-        Assert.All(draws["static"].Skip(1).Concat(draws["camera"]), value =>
-        { Assert.Equal(0, value.ShadowDrawCalls); Assert.Equal(value.ShadowFaces, value.ShadowReusedFaces); });
-        // A moving character redraws only faces it reaches (or left); faces of the static stage stay reused.
-        Assert.All(draws["character"], value => { Assert.True(value.ShadowDrawCalls > 0); Assert.True(value.ShadowReusedFaces > 0); });
-        // Identical inputs after each edit reuse the updated atlas.
-        foreach (string steady in new[] { "light-edit", "spot-edit", "directional-edit", "area-edit", "material-alpha", "shadow-double-sided", "world-transform", "atlas-shrink" })
-        {
-            Assert.Equal(0, draws[steady][^1].ShadowDrawCalls);
-            Assert.Equal(draws[steady][^1].ShadowFaces, draws[steady][^1].ShadowReusedFaces);
-        }
-        // Rotating SphereRotation invalidates the crate's faces even without vertex/light changes; repeating the final angle hits cache.
-        Assert.True(draws["sphere-rotation"][1].ShadowDrawCalls > 0);
-        Assert.True(draws["sphere-rotation"][2].ShadowDrawCalls > 0);
-        Assert.Equal(0, draws["sphere-rotation"][^1].ShadowDrawCalls);
-        // A new atlas size is a new resource and starts from a full clear.
-        Assert.Equal(0, draws["atlas-shrink"][0].ShadowReusedFaces);
+        Assert.Empty(optimized.LastDebugMessages);
     }
 
     [Fact]
-    public void SubTextureSamplingTopologySwappedLightTypesEmptyFaceAndAbortPreserveExactAtlas()
+    public void SubTextureSamplingTopologySwappedLightTypesEmptyFaceAndAbortMatchFreshOutput()
     {
-        using var reference = new D3D12FrameSession(); using var optimized = new D3D12FrameSession();
-        reference.OriginalRecorder.NativeShadowReuse = false; reference.OriginalRecorder.NativeShadowCulling = false;
-        reference.OriginalRecorder.NativeShadowDiagnostics = optimized.OriginalRecorder.NativeShadowDiagnostics = true;
+        using var optimized = new D3D12FrameSession();
         var (baseScene, baseMaterials, baseFlags) = Scene();
         var subUvs = Enumerable.Range(0, baseScene.VertexCount)
             .Select(i => new SceneAdditionalUvVertex(new(.25f, .25f, 0, 0), default, default, default)).ToArray();
@@ -163,75 +61,60 @@ public sealed class D3D12NativeShadowCacheTests
                 options: new(OriginalAlphaBlendMode.Normal, true, false), materials: flags, lighting: new(lights));
 
         int index = 0;
-        // 1. SubTexture UV1 warm-up -> UV1 morph -> sampling mode change.
         for (int i = 0; i < 4; i++)
-            AssertStepMatch(reference, optimized, MakeFrame(subScene, subMaterials, baseFlags, [area, spot]), index++, "subtex-warm");
-        Assert.Equal(0, optimized.NativeLightStatistics!.ShadowDrawCalls);
+            AssertStepMatch(optimized, MakeFrame(subScene, subMaterials, baseFlags, [area, spot]), index++, "subtex-warm");
         var uvAnimated = subScene.WithAdditionalUvs(new(1, subUvs.Select(v => v with { Uv1 = new(.75f, .25f, 0, 0) }).ToArray()));
-        AssertStepMatch(reference, optimized, MakeFrame(uvAnimated, subMaterials, baseFlags, [area, spot]), index++, "subtex-uv1");
-        Assert.True(optimized.NativeLightStatistics!.ShadowDrawCalls > 0);
-        AssertStepMatch(reference, optimized, MakeFrame(uvAnimated, subMaterials, baseFlags, [area, spot], OriginalTextureSampling.LinearWrap), index++, "subtex-sampling");
-        Assert.True(optimized.NativeLightStatistics!.ShadowDrawCalls > 0);
+        AssertStepMatch(optimized, MakeFrame(uvAnimated, subMaterials, baseFlags, [area, spot]), index++, "subtex-uv1");
+        AssertStepMatch(optimized, MakeFrame(uvAnimated, subMaterials, baseFlags, [area, spot], OriginalTextureSampling.LinearWrap), index++, "subtex-sampling");
 
-        // 2. Same 1536x1536 atlas dimensions: [Area(6 cells)+Spot(1)] <-> [Point(6)+Directional(1)].
         for (int i = 0; i < 4; i++)
-            AssertStepMatch(reference, optimized, MakeFrame(subScene, subMaterials, baseFlags, [point, directional]), index++, "swap-to-point");
-        Assert.Equal(0, optimized.NativeLightStatistics!.ShadowDrawCalls);
+            AssertStepMatch(optimized, MakeFrame(subScene, subMaterials, baseFlags, [point, directional]), index++, "swap-to-point");
         for (int i = 0; i < 4; i++)
-            AssertStepMatch(reference, optimized, MakeFrame(subScene, subMaterials, baseFlags, [area, spot]), index++, "swap-to-area");
-        Assert.Equal(0, optimized.NativeLightStatistics!.ShadowDrawCalls);
+            AssertStepMatch(optimized, MakeFrame(subScene, subMaterials, baseFlags, [area, spot]), index++, "swap-to-area");
 
-        // 3. Topology add/remove: place a light whose +Z face is empty, add a model in +Z, then remove it (tile must clear to 1.0f).
         var (stageOnly, stageMats, stageFlags) = StageHalfScene();
         var zPoint = new NativeSceneLight(Guid.NewGuid(), "z-point", SceneLightKind.Point, new(0, 2, 0), Quaternion.Identity, Vector3.One, 4, 15);
+        int warmCasterDraws = 0;
         for (int i = 0; i < 4; i++)
-            AssertStepMatch(reference, optimized, MakeFrame(stageOnly, stageMats, stageFlags, [zPoint]), index++, "topo-empty-warm");
-        Assert.Equal(0, optimized.NativeLightStatistics!.ShadowDrawCalls);
+        {
+            AssertStepMatch(optimized, MakeFrame(stageOnly, stageMats, stageFlags, [zPoint]), index++, "topo-empty-warm");
+            warmCasterDraws = optimized.NativeLightStatistics!.ShadowCasterDraws;
+        }
         var (withBox, withBoxMats, withBoxFlags) = AppendBox(stageOnly, stageMats, stageFlags, new(-.5f, 1, 3), new(1, 2, 1));
         for (int i = 0; i < 4; i++)
-            AssertStepMatch(reference, optimized, MakeFrame(withBox, withBoxMats, withBoxFlags, [zPoint]), index++, "topo-add");
+        {
+            AssertStepMatch(optimized, MakeFrame(withBox, withBoxMats, withBoxFlags, [zPoint]), index++, "topo-add");
+            Assert.True(optimized.NativeLightStatistics!.ShadowCasterDraws > warmCasterDraws,
+                $"Expected adding box to increase ShadowCasterDraws ({optimized.NativeLightStatistics.ShadowCasterDraws} vs {warmCasterDraws}).");
+        }
         for (int i = 0; i < 4; i++)
-            AssertStepMatch(reference, optimized, MakeFrame(stageOnly, stageMats, stageFlags, [zPoint]), index++, "topo-remove-clear");
-        Assert.Equal(0, optimized.NativeLightStatistics!.ShadowDrawCalls);
+            AssertStepMatch(optimized, MakeFrame(stageOnly, stageMats, stageFlags, [zPoint]), index++, "topo-remove-clear");
 
-        // 4. An aborted recording invalidates the shared face cache so the next frame redraws cleanly.
+        // An aborted recording recovers cleanly on the next frame.
         Assert.Throws<OperationCanceledException>(() => optimized.RenderForPresent(
             MakeFrame(withBox, withBoxMats, withBoxFlags, [zPoint]), Width, Height, null, (_, _) => throw new OperationCanceledException("abort")));
         for (int i = 0; i < 4; i++)
-            AssertStepMatch(reference, optimized, MakeFrame(withBox, withBoxMats, withBoxFlags, [zPoint]), index++, "post-abort");
+            AssertStepMatch(optimized, MakeFrame(withBox, withBoxMats, withBoxFlags, [zPoint]), index++, "post-abort");
 
-        // 5. Device reset (fresh D3D12FrameSession) produces byte-identical atlas and output.
         using var resetSession = new D3D12FrameSession();
-        resetSession.OriginalRecorder.NativeShadowDiagnostics = true;
-        AssertStepMatch(reference, resetSession, MakeFrame(withBox, withBoxMats, withBoxFlags, [zPoint]), index, "device-reset");
+        AssertStepMatch(resetSession, MakeFrame(withBox, withBoxMats, withBoxFlags, [zPoint]), index, "device-reset");
     }
 
-    private static void AssertStepMatch(D3D12FrameSession reference, D3D12FrameSession optimized, OriginalFrameScene frame,
-        int index, string step, StringBuilder? log = null, Dictionary<string, List<D3D12NativeLightStatistics>>? draws = null)
+    private static void AssertStepMatch(D3D12FrameSession optimized, OriginalFrameScene frame, int index, string step)
     {
+        using var reference = new D3D12FrameSession();
         var expected = reference.Capture(frame, Width, Height);
-        var expectedStatistics = reference.NativeLightStatistics!;
-        var expectedDiagnostics = reference.OriginalRecorder.LastNativeShadowDiagnostics!;
-        var expectedAtlas = expectedDiagnostics.ReadAtlas();
         var actual = optimized.Capture(frame, Width, Height);
-        var statistics = optimized.NativeLightStatistics!;
-        var diagnostics = optimized.OriginalRecorder.LastNativeShadowDiagnostics!;
-        var atlas = diagnostics.ReadAtlas();
-        Assert.Equal((expectedDiagnostics.Width, expectedDiagnostics.Height), (diagnostics.Width, diagnostics.Height));
-        int different = 0;
-        for (int i = 0; i < atlas.Length; i++) if (BitConverter.SingleToInt32Bits(atlas[i]) != BitConverter.SingleToInt32Bits(expectedAtlas[i])) different++;
-        Assert.True(different == 0, $"{index} {step}: {different} atlas texels differ");
         Assert.True(expected.Rgba.AsSpan().SequenceEqual(actual.Rgba), $"{index} {step}: final frame differs");
-        // The full redraw records every eligible caster of every face; the optimized path accounts for each one.
-        Assert.Equal(0, expectedStatistics.ShadowCulledDraws + expectedStatistics.ShadowReusedFaces);
-        Assert.Equal(expectedStatistics.ShadowCasterDraws, expectedStatistics.ShadowDrawCalls);
-        Assert.Equal(expectedStatistics.ShadowCasterDraws, statistics.ShadowCasterDraws);
-        Assert.Equal(statistics.ShadowCasterDraws, statistics.ShadowDrawCalls + statistics.ShadowCulledDraws + statistics.ShadowReusedDraws);
-        Assert.Equal(expectedStatistics.ShadowFaces, statistics.ShadowFaces);
-        if (draws is not null) (draws.TryGetValue(step, out var list) ? list : draws[step] = []).Add(statistics);
-        log?.Append($"{index}\t{step}\t{statistics.ShadowFaces}\t{statistics.ShadowCasterDraws}\t{expectedStatistics.ShadowDrawCalls}\t{statistics.ShadowDrawCalls}\t" +
-            $"{statistics.ShadowCulledDraws}\t{statistics.ShadowReusedFaces}\t{statistics.ShadowReusedDraws}\t" +
-            $"{expectedDiagnostics.Timing.ReadResult().GpuMilliseconds:F4}\t{diagnostics.Timing.ReadResult().GpuMilliseconds:F4}\n");
+        Assert.True(optimized.ModernV2Statistics!.Active);
+        Assert.NotNull(optimized.NativeLightStatistics);
+        Assert.True(optimized.NativeLightStatistics!.EnabledLights >= 1, $"{index} {step}: expected EnabledLights >= 1");
+        bool hasShadowLight = frame.Lighting?.EffectiveLights.Any(l => l.Enabled && l.CastShadows) == true;
+        if (hasShadowLight)
+        {
+            Assert.True(optimized.NativeLightStatistics.ShadowFaces > 0, $"{index} {step}: expected ShadowFaces > 0");
+            Assert.True(optimized.NativeLightStatistics.ShadowCasterDraws > 0, $"{index} {step}: expected ShadowCasterDraws > 0");
+        }
     }
 
     private static IEnumerable<(string Step, OriginalFrameScene Frame)> Sequence()

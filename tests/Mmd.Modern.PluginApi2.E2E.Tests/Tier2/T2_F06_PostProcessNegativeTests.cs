@@ -98,7 +98,11 @@ public sealed class T2_F06_PostProcessGpuNegativeTests
     public async Task T2_F06_02_UndeclaredDepthOrBrokenHlslInPostProcessFailsSafelyWithoutDeviceRemoval()
     {
         const int width = 64, height = 64;
-        var scene = D3D12GpuHarness.CreateSphereScene();
+        var scene = D3D12GpuHarness.CreateSphereScene(
+            options: new OriginalFrameOptions(OriginalAlphaBlendMode.Normal, true, false)
+            {
+                ModernV2 = new ModernV2Options(ToneMapping: ModernV2ToneMappingMode.None)
+            });
         var frame = D3D12GpuHarness.CreateOfflineFrame(width, height, scene);
 
         var undeclaredDepth = new CallbackPostEffect(

@@ -4,7 +4,7 @@ using System.Text.Json.Serialization;
 using Mmd.Modern.Application;
 using Mmd.Modern.Plugins;
 using Mmd.Modern.Plugins.Contracts;
-using Mmd.Modern.Rendering.D3D12;
+using Mmd.Modern.ViewOutput;
 using Mmd.Modern.ViewOutput.D3D12;
 
 namespace Mmd.Modern.App;
@@ -65,7 +65,6 @@ internal sealed class EditorPluginService : IAsyncDisposable
     private bool preferencesBlocked;
     private bool initialized, disposed;
     private D3D12ViewStyleCatalog cachedStyleCatalog = D3D12ViewStyleCatalog.Empty;
-    private D3D12StylePresetCatalog cachedPresetCatalog = D3D12StylePresetCatalog.BuiltIn;
     private string? cachedCatalogLanguage;
     private D3D12ViewPostProcessCatalog cachedPostProcessCatalog = D3D12ViewPostProcessCatalog.Empty;
     private string? cachedPostProcessCatalogLanguage;
@@ -104,22 +103,6 @@ internal sealed class EditorPluginService : IAsyncDisposable
                     return cachedStyleCatalog;
             }
             return BuildActiveStyleCatalog(language);
-        }
-    }
-
-    public D3D12StylePresetCatalog CurrentPresetCatalog
-    {
-        get
-        {
-            string language = CurrentLanguage;
-            lock (catalogLock)
-            {
-                if (string.Equals(cachedCatalogLanguage, language, StringComparison.Ordinal))
-                    return cachedPresetCatalog;
-            }
-            BuildActiveStyleCatalog(language);
-            lock (catalogLock)
-                return cachedPresetCatalog;
         }
     }
 
@@ -338,7 +321,7 @@ internal sealed class EditorPluginService : IAsyncDisposable
                 if (style is null) continue;
                 try
                 {
-                    D3D12StylePluginAdapter.ToRegistration(style, effectiveLanguage);
+                    _ = new D3D12ViewStyleCatalog([style], effectiveLanguage);
                     if (seen.Add(style.StyleId))
                         definitions.Add(style);
                 }
@@ -352,11 +335,9 @@ internal sealed class EditorPluginService : IAsyncDisposable
         var catalog = new D3D12ViewStyleCatalog(definitions, effectiveLanguage);
         if (language is null || string.Equals(effectiveLanguage, CurrentLanguage, StringComparison.Ordinal))
         {
-            var presetCatalog = catalog.ToD3D12PresetCatalog();
             lock (catalogLock)
             {
                 cachedStyleCatalog = catalog;
-                cachedPresetCatalog = presetCatalog;
                 cachedCatalogLanguage = effectiveLanguage;
             }
         }
@@ -458,7 +439,7 @@ internal sealed class EditorPluginService : IAsyncDisposable
 
     public PluginInfo? FindPluginForStyle(string styleId)
     {
-        if (string.IsNullOrWhiteSpace(styleId) || string.Equals(styleId, D3D12SurfaceStyleMap.DefaultStyleId, StringComparison.Ordinal))
+        if (string.IsNullOrWhiteSpace(styleId) || string.Equals(styleId, ViewStyleConstants.DefaultStyleId, StringComparison.Ordinal))
             return null;
 
         var byId = Manager.Plugins.ToDictionary(plugin => plugin.Id, StringComparer.Ordinal);
@@ -497,7 +478,7 @@ internal sealed class EditorPluginService : IAsyncDisposable
 
     public async Task<PluginOperationResult> EnablePluginForStyleAsync(string styleId, CancellationToken cancellationToken = default)
     {
-        if (string.IsNullOrWhiteSpace(styleId) || string.Equals(styleId, D3D12SurfaceStyleMap.DefaultStyleId, StringComparison.Ordinal))
+        if (string.IsNullOrWhiteSpace(styleId) || string.Equals(styleId, ViewStyleConstants.DefaultStyleId, StringComparison.Ordinal))
             return new(true);
 
         var plugin = FindPluginForStyle(styleId);

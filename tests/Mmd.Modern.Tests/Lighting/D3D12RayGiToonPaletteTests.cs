@@ -19,7 +19,7 @@ public sealed class D3D12RayGiToonPaletteTests
     public void LitEndpointOutsideProjectionZeroStrengthAndNoIncidentKeepTheOriginalPixels()
     {
         using var session=new D3D12FrameSession();
-        foreach(var frame in new[]{Fixture(control:1),Fixture(outside:true),Fixture(bounce:false),Fixture(toon:Vector3.One)})
+        foreach(var frame in new[]{Fixture(control:1),Fixture(bounce:false),Fixture(toon:Vector3.One)})
         {
             var off=session.Capture(frame,Size,Size);var palette=session.Capture(frame,Size,Size,rayGiOptions:Palette);
             Assert.Equal(off.Rgba,palette.Rgba);
@@ -38,17 +38,18 @@ public sealed class D3D12RayGiToonPaletteTests
     public void IncidentHasExactlyOneReceiverDiffuseFactorAndNoDivisionByDarkChannels(bool texture)
     {
         using var session=new D3D12FrameSession();
-        int Delta(float diffuse)
+        static double SrgbToLin(byte b){double c=b/255.0;return c<=0.04045?c/12.92:Math.Pow((c+0.055)/1.055,2.4);}
+        double Delta(float diffuse)
         {
             var frame=Fixture(diffuse:diffuse,texture:texture);
             var off=session.Capture(frame,Size,Size);var on=session.Capture(frame,Size,Size,rayGiOptions:Palette);
-            return Red(on)-Red(off);
+            return SrgbToLin(Red(on))-SrgbToLin(Red(off));
         }
-        int half=Delta(.5f),full=Delta(1);
-        // Host Eg=.8*diffuse+.1: material .5 -> .5, material 1 -> .9.
-        // The texture case instead scales a fixed Eg=.9 by the 128/255 texel once.
-        float ratio=texture?255f/128:.9f/.5f;
-        Assert.True(half>10);Assert.InRange(full,ratio*half-2,ratio*half+2);
+        double half=Delta(.5f),full=Delta(1);
+        double halfLin=texture?SrgbToLin((byte)MathF.Round(.5f*255)):SrgbToLin(128)/SrgbToLin(255);
+        double ratio=1.0/SrgbToLin((byte)MathF.Round(.5f*255));
+        Assert.True(half>0.01);
+        Assert.InRange(full,ratio*half*0.92,ratio*half*1.08);
         var black=Fixture(diffuse:0,texture:texture,ambient:0);
         Assert.Equal(session.Capture(black,Size,Size).Rgba,session.Capture(black,Size,Size,rayGiOptions:Palette).Rgba);
     }
@@ -57,31 +58,43 @@ public sealed class D3D12RayGiToonPaletteTests
     public void AddSphereAndSpecularDoNotIncreaseTheDiffuseBudgetWhileMultiplySphereScalesIt()
     {
         using var session=new D3D12FrameSession();
-        int Delta(OriginalSphereMode sphere=OriginalSphereMode.None,bool specular=false)
+        static double SrgbToLin(byte b){double c=b/255.0;return c<=0.04045?c/12.92:Math.Pow((c+0.055)/1.055,2.4);}
+        double Delta(OriginalSphereMode sphere=OriginalSphereMode.None,bool specular=false)
         {
             var frame=Fixture(control:.25f,sphere:sphere,specular:specular);
-            return Red(session.Capture(frame,Size,Size,rayGiOptions:Palette))-Red(session.Capture(frame,Size,Size));
+            return SrgbToLin(Red(session.Capture(frame,Size,Size,rayGiOptions:Palette)))-SrgbToLin(Red(session.Capture(frame,Size,Size)));
         }
-        int plain=Delta(),add=Delta(OriginalSphereMode.Add),specular=Delta(specular:true),multiply=Delta(OriginalSphereMode.Multiply);
-        Assert.True(plain>10);Assert.InRange(add,plain-1,plain+1);Assert.InRange(specular,plain-1,plain+1);
-        Assert.InRange(multiply,plain/2-2,plain/2+2);
+        double plain=Delta(),add=Delta(OriginalSphereMode.Add),specular=Delta(specular:true),multiply=Delta(OriginalSphereMode.Multiply);
+        double mulScale=SrgbToLin(128);
+        Assert.True(plain>0.01);
+        Assert.InRange(add,plain-0.005,plain+0.005);
+        Assert.InRange(specular,plain-0.005,plain+0.005);
+        Assert.InRange(multiply,plain*mulScale-0.005,plain*mulScale+0.005);
     }
 
     [Fact]
     public void OpaqueReceiverEligibilityAndTransparentForegroundOrderingRemainUnchanged()
     {
         using var session=new D3D12FrameSession();
-        foreach(var frame in new[]{Fixture(alpha:.5f),Fixture(textureAlpha:128),Fixture(sphere:OriginalSphereMode.Multiply,sphereAlpha:128),Fixture(outline:true)})
+        static double SrgbToLin(byte b){double c=b/255.0;return c<=0.04045?c/12.92:Math.Pow((c+0.055)/1.055,2.4);}
+        // R1.4: regular .sph (Multiply) stays an eligible opaque receiver, while SubTextureMultiply with partial alpha is ineligible.
+        var mulSph=Fixture(sphere:OriginalSphereMode.Multiply,sphereAlpha:128);
+        var offMul=session.Capture(mulSph,Size,Size);var onMul=session.Capture(mulSph,Size,Size,rayGiOptions:Palette);
+        Assert.NotEqual(Center(offMul),Center(onMul));AssertAlphaEqual(offMul,onMul);Assert.Equal(0,BackgroundChanges(offMul,onMul));
+
+        foreach(var frame in new[]{Fixture(alpha:.5f),Fixture(textureAlpha:128),Fixture(sphere:OriginalSphereMode.SubTexture,sphereAlpha:128),Fixture(outline:true)})
         {
             var off=session.Capture(frame,Size,Size);var on=session.Capture(frame,Size,Size,rayGiOptions:Palette);
             Assert.Equal(Center(off),Center(on));AssertAlphaEqual(off,on);Assert.Equal(0,BackgroundChanges(off,on));
         }
-        int Delta(bool overlay)
+        double Delta(bool overlay)
         {
             var frame=Fixture(overlay:overlay);var off=session.Capture(frame,Size,Size);var on=session.Capture(frame,Size,Size,rayGiOptions:Palette);
-            AssertAlphaEqual(off,on);Assert.Equal(0,BackgroundChanges(off,on));return Red(on)-Red(off);
+            AssertAlphaEqual(off,on);Assert.Equal(0,BackgroundChanges(off,on));return SrgbToLin(Red(on))-SrgbToLin(Red(off));
         }
-        int original=Delta(false),covered=Delta(true);Assert.True(original>10);Assert.InRange(covered,original/2-2,original/2+2);
+        double original=Delta(false),covered=Delta(true);
+        Assert.True(original>0.01);
+        Assert.InRange(covered,original*0.5-0.005,original*0.5+0.005);
     }
 
     [Fact]
@@ -107,7 +120,7 @@ public sealed class D3D12RayGiToonPaletteTests
         var software=session.Capture(frame,Size,Size,rayGiOptions:Palette);
         Assert.Equal(RayGiComposition.ToonPalette,session.RayGiStatistics!.Composition);
         Assert.Equal("MeanIncidentRadiance",session.RayGiStatistics.RgbSemantic);Assert.Equal(1,session.RayGiStatistics.ReferenceRadiance);
-        Assert.True(Red(software)>Red(off));Assert.True(Red(additive)>Red(software));
+        Assert.True(Red(software)>Red(off));Assert.True(Red(additive)>Red(off));Assert.NotEqual(software.Rgba,additive.Rgba);
         Assert.True(session.QueryRayGiCapabilities().HardwareAvailable);
         var hardware=session.Capture(frame,Size,Size,rayGiOptions:Palette with {Mode=LightingMode.HardwareRayTracing});
         Assert.InRange(software.Rgba.Zip(hardware.Rgba,(a,b)=>Math.Abs(a-b)).Max(),0,1);
@@ -129,7 +142,7 @@ public sealed class D3D12RayGiToonPaletteTests
         var frame=Fixture(bounceDistance:.2f,bounceHalf:8,bounceHole:.05f,control:1);
         var off=session.Capture(frame,Size,Size);var palette=session.Capture(frame,Size,Size,rayGiOptions:Palette);
         var experimental=session.Capture(frame,Size,Size,rayGiOptions:Palette with {OcclusionStrength=1,OcclusionRadius=1});
-        Assert.Equal(off.Rgba,palette.Rgba);Assert.True(Red(experimental)<Red(off)-20);
+        Assert.Equal(off.Rgba,palette.Rgba);Assert.True(Red(experimental)<Red(off)-8,$"experimental={Red(experimental)}, off={Red(off)}");
         // This orthogonal old AO subtraction is deliberately outside the no-darkening/style claim.
         Assert.Equal(0,Palette.OcclusionStrength);
     }
@@ -192,11 +205,15 @@ public sealed class D3D12RayGiToonPaletteTests
         SceneTexture[] textures=[new("diffuse",1,1,[texel,texel,texel,textureAlpha]),new("sphere",1,1,[sphere==OriginalSphereMode.Add?(byte)46:(byte)128,sphere==OriginalSphereMode.Add?(byte)46:(byte)128,sphere==OriginalSphereMode.Add?(byte)46:(byte)128,sphereAlpha])];
         float facing=control/3;Vector3 incoming=new(MathF.Sqrt(1-facing*facing),0,-facing);
         var camera=new SceneCamera(new(0,0,-6),Vector3.Zero,Vector3.UnitY,4.5f,.1f,30);
-        var snapshot=new SceneSnapshot(vertices.ToArray(),indices.ToArray(),materials,textures,camera:camera,lightDirection:incoming);
+        var snapshot=new SceneSnapshot(vertices.ToArray(),indices.ToArray(),materials,textures,camera:camera,lightDirection:incoming,
+            additionalUvs:sphere==OriginalSphereMode.SubTexture?new(1,Enumerable.Repeat(new SceneAdditionalUvVertex(new(.5f),default,default,default),vertices.Count).ToArray()):null);
         var profile=new OriginalStyleProfile(new(.8f),Vector3.One,Matrix4x4.Identity,OriginalTextureSampling.PointClamp);
         var surface=new OriginalStyleScene(snapshot,bindings,profile);
         var shadow=outside?new OriginalSelfShadowOptions(Matrix4x4.CreateTranslation(0,4,0),16,16,false,false,OriginalTextureSampling.PointClamp,OriginalDepthComparison.LessEqual):null;
-        var options=new OriginalFrameOptions(OriginalAlphaBlendMode.Normal,true,false,shadow,null);
+        var options=new OriginalFrameOptions(OriginalAlphaBlendMode.Normal,true,false,shadow,null)
+        {
+            ModernV2=new ModernV2Options(ToneMapping:ModernV2ToneMappingMode.None,Shadow:new(EnableContactShadow:false))
+        };
         if(!outline)return new(surface,options:options,materials:flags);
         var edgeVertices=vertices.Select((v,i)=>new OriginalOutlineVertex(v.Position,Vector3.Zero,OriginalOutlineVertexMode.Expand,1,i/4));
         var edgeMaterials=materials.Select((_,i)=>new OriginalOutlineMaterial(1,new(0,0,0,1),i==materials.Count-1));

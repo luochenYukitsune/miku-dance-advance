@@ -23,7 +23,7 @@ public sealed class EditorCompatibilityRenderEngineTests : IAsyncDisposable
     {
         using var files = new RuntimeFiles();
         Assert.Throws<NotSupportedException>(() => new EditorCompatibilityRenderEngine(files.Source,
-            (D3D9SurfaceIsolation)isolation, new RecordingFactory()));
+            (ClassicCompatSurfaceIsolation)isolation, new RecordingFactory()));
     }
 
     [Fact]
@@ -57,7 +57,7 @@ public sealed class EditorCompatibilityRenderEngineTests : IAsyncDisposable
         {
             using var files = new RuntimeFiles();
             var factory = new RecordingFactory();
-            var engine = new EditorCompatibilityRenderEngine(files.Source, D3D9SurfaceIsolation.NoConfiguredMmeOrEmm, factory);
+            var engine = new EditorCompatibilityRenderEngine(files.Source, ClassicCompatSurfaceIsolation.NoConfiguredMmeOrEmm, factory);
             var workspace = new EditorProjectWorkspace(engine);
             string path = Path.Combine(files.Directory, "fixture.pmx");
             var asset = PlainAsset(path);
@@ -81,8 +81,8 @@ public sealed class EditorCompatibilityRenderEngineTests : IAsyncDisposable
                 Assert.Equal(files.Source, factory.Runtime);
                 var frozen = Assert.Single(factory.Bindings!);
                 Assert.Equal(id, frozen.ObjectId);
-                Assert.Equal("fixture", frozen.Name);
-                Assert.Equal(Path.GetFullPath(path), frozen.SourcePath);
+                Assert.Equal("fixture", frozen.DisplayName);
+                Assert.Equal(Path.GetFullPath(path), frozen.AbsolutePath);
                 Assert.Equal(new[] { "root" }, frozen.BoneNames);
                 Assert.Equal(new[] { 0 }, Assert.Single(preview.SceneInputRequests).BoneIndices);
                 Assert.True(Assert.Single(preview.SceneInputRequests).IncludeSourceGeometry);
@@ -103,7 +103,7 @@ public sealed class EditorCompatibilityRenderEngineTests : IAsyncDisposable
         {
             using var files = new RuntimeFiles();
             var factory = new RecordingFactory();
-            var engine = new EditorCompatibilityRenderEngine(files.Source, D3D9SurfaceIsolation.NoConfiguredMmeOrEmm, factory);
+            var engine = new EditorCompatibilityRenderEngine(files.Source, ClassicCompatSurfaceIsolation.NoConfiguredMmeOrEmm, factory);
             var binding = engine.EmptyBinding;
             var request = new ViewRenderRequest(4, 3, invalid == "quality" ? new(SpatialSamples: 2) : null);
             if (invalid == "runtime") File.AppendAllText(files.Native, "changed");
@@ -123,7 +123,7 @@ public sealed class EditorCompatibilityRenderEngineTests : IAsyncDisposable
         {
             using var files = new RuntimeFiles();
             var factory = new RecordingFactory();
-            var engine = new EditorCompatibilityRenderEngine(files.Source, D3D9SurfaceIsolation.NoConfiguredMmeOrEmm, factory);
+            var engine = new EditorCompatibilityRenderEngine(files.Source, ClassicCompatSurfaceIsolation.NoConfiguredMmeOrEmm, factory);
             using var workspace = new EditorProjectWorkspace(engine);
             string path = Path.Combine(files.Directory, "fixture.pmx");
             workspace.AddModel(path, PlainAsset(path), ModelRole.Character);
@@ -145,7 +145,7 @@ public sealed class EditorCompatibilityRenderEngineTests : IAsyncDisposable
         {
             using var files = new RuntimeFiles();
             var factory = new RecordingFactory();
-            var engine = new EditorCompatibilityRenderEngine(files.Source, D3D9SurfaceIsolation.NoConfiguredMmeOrEmm, factory);
+            var engine = new EditorCompatibilityRenderEngine(files.Source, ClassicCompatSurfaceIsolation.NoConfiguredMmeOrEmm, factory);
             using var workspace = new EditorProjectWorkspace(engine);
             string path = Path.Combine(files.Directory, "fixture.pmx");
             workspace.AddModel(path, PlainAsset(path), ModelRole.Character);
@@ -166,7 +166,7 @@ public sealed class EditorCompatibilityRenderEngineTests : IAsyncDisposable
         {
             using var files = new RuntimeFiles();
             var factory = new RecordingFactory();
-            var engine = new EditorCompatibilityRenderEngine(files.Source, D3D9SurfaceIsolation.NoConfiguredMmeOrEmm, factory);
+            var engine = new EditorCompatibilityRenderEngine(files.Source, ClassicCompatSurfaceIsolation.NoConfiguredMmeOrEmm, factory);
             using var workspace = new EditorProjectWorkspace(engine);
             string path = Path.Combine(files.Directory, "hidden.pmx");
             var asset = SphereAsset(path, sphere);
@@ -196,7 +196,7 @@ public sealed class EditorCompatibilityRenderEngineTests : IAsyncDisposable
         {
             using var files = new RuntimeFiles();
             var factory = new RecordingFactory();
-            var engine = new EditorCompatibilityRenderEngine(files.Source, D3D9SurfaceIsolation.NoConfiguredMmeOrEmm, factory);
+            var engine = new EditorCompatibilityRenderEngine(files.Source, ClassicCompatSurfaceIsolation.NoConfiguredMmeOrEmm, factory);
             Assert.Throws<InvalidOperationException>(() => engine.EmptyBinding.CreatePreview(123, new(4, 3)));
             Assert.Throws<InvalidOperationException>(() => engine.EmptyBinding.CreateCapture(new(4, 3), Vector4.One));
             Assert.Equal(0, factory.PreviewCreates + factory.CaptureCreates);
@@ -231,15 +231,17 @@ public sealed class EditorCompatibilityRenderEngineTests : IAsyncDisposable
         internal int PreviewCreates, CaptureCreates;
         internal nint Window;
         internal EditorCompatibilityRuntimeSource? Runtime;
-        internal IReadOnlyList<D3D9SurfaceObjectBinding>? Bindings;
+        internal IReadOnlyList<ClassicCompatObjectBinding>? Bindings;
         internal PreviewRenderer Preview { get; } = new();
         internal CaptureRenderer Capture { get; } = new();
         public Task<IRealtimeViewRenderer> CreatePreviewAsync(EditorCompatibilityRuntimeSource runtime, nint window,
-            ViewRenderRequest request, D3D9SurfacePreflightInputs inputs, Vector4 background, D3D9SurfaceIsolation isolation)
-        { PreviewCreates++; Runtime = runtime; Window = window; Bindings = inputs.Bindings; return Task.FromResult<IRealtimeViewRenderer>(Preview); }
+            ViewRenderRequest request, IClassicCompatPreflight preflight, IReadOnlyList<ClassicCompatObjectBinding> bindings,
+            Vector4 background, ClassicCompatSurfaceIsolation isolation)
+        { PreviewCreates++; Runtime = runtime; Window = window; Bindings = bindings; return Task.FromResult<IRealtimeViewRenderer>(Preview); }
         public Task<IViewRenderer> CreateCaptureAsync(EditorCompatibilityRuntimeSource runtime, ViewRenderRequest request,
-            D3D9SurfacePreflightInputs inputs, Vector4 background, D3D9SurfaceIsolation isolation)
-        { CaptureCreates++; Runtime = runtime; Bindings = inputs.Bindings; return Task.FromResult<IViewRenderer>(Capture); }
+            IClassicCompatPreflight preflight, IReadOnlyList<ClassicCompatObjectBinding> bindings,
+            Vector4 background, ClassicCompatSurfaceIsolation isolation)
+        { CaptureCreates++; Runtime = runtime; Bindings = bindings; return Task.FromResult<IViewRenderer>(Capture); }
     }
 
     private sealed class PreviewRenderer : IRealtimeViewRenderer

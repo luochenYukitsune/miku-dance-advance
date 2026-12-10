@@ -297,6 +297,8 @@ internal sealed class D3D12NativeTaaPass(D3D12GpuRuntime runtime, D3D12GpuCache 
         const ShaderFlags flags = ShaderFlags.EnableStrictness | ShaderFlags.OptimizationLevel3;
         yield return new(Source, "VSMain", "native-taa.hlsl", "vs_5_1", flags);
         yield return new(Source, "PSTaa", "native-taa.hlsl", "ps_5_1", flags);
+        yield return new(HdrSource, "VSMain", "native-taa-hdr.hlsl", "vs_5_1", flags);
+        yield return new(HdrSource, "PSTaaHdr", "native-taa-hdr.hlsl", "ps_5_1", flags);
     }
 
     private (byte[] Vertex, byte[] Pixel) GetShaders()
@@ -315,10 +317,9 @@ internal sealed class D3D12NativeTaaPass(D3D12GpuRuntime runtime, D3D12GpuCache 
     {
         if (hdrShaders is { } compiled) return compiled;
         const ShaderFlags flags = ShaderFlags.EnableStrictness | ShaderFlags.OptimizationLevel3;
-        string hdrSource = ModernV2.ModernV2ShaderLibrary.ReadEmbedded("NativeTaaHdr.hlsl");
         compiled = (
-            D3D12FxcShaderCache.Compile(hdrSource, "VSMain", "native-taa-hdr.hlsl", "vs_5_1", flags),
-            D3D12FxcShaderCache.Compile(hdrSource, "PSTaaHdr", "native-taa-hdr.hlsl", "ps_5_1", flags));
+            D3D12FxcShaderCache.Compile(HdrSource, "VSMain", "native-taa-hdr.hlsl", "vs_5_1", flags),
+            D3D12FxcShaderCache.Compile(HdrSource, "PSTaaHdr", "native-taa-hdr.hlsl", "ps_5_1", flags));
         hdrShaders = compiled;
         runtime.ShaderCompilations += 2;
         return compiled;
@@ -338,4 +339,5 @@ internal sealed class D3D12NativeTaaPass(D3D12GpuRuntime runtime, D3D12GpuCache 
     }
 
     internal static readonly string Source = D3D12EmbeddedShaders.ReadWithLineDirective("NativeTaa.hlsl");
+    internal static readonly string HdrSource = ModernV2.ModernV2ShaderLibrary.ReadEmbedded("NativeTaaHdr.hlsl");
 }

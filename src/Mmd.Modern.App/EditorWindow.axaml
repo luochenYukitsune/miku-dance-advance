@@ -780,20 +780,32 @@
                 </StackPanel>
               </WrapPanel>
             </Border>
-            <Border Name="CameraPilotBanner" Grid.Row="1" IsVisible="False" Background="{DynamicResource EditorSelectedSurface}"
-                    BorderBrush="{DynamicResource EditorSelection}" BorderThickness="0,0,0,1" Padding="10,4">
-              <Grid ColumnDefinitions="Auto,*,Auto,Auto" ColumnSpacing="8">
-                <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
-                  <PathIcon Data="{StaticResource Mda.Icon.Camera}" Width="14" Height="14" Foreground="{DynamicResource EditorSelection}" />
-                  <TextBlock Text="{DynamicResource Mda.Text.CameraPilot.BannerTitle}" FontWeight="SemiBold" VerticalAlignment="Center" />
-                </StackPanel>
-                <TextBlock Grid.Column="1" Text="{DynamicResource Mda.Text.CameraPilot.BannerHint}" Classes="caption" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
-                <Button Name="CameraPilotBannerRegisterButton" Grid.Column="2" Classes="action accentAction" Height="22" MinHeight="20" Padding="8,0" FontSize="12"
-                        Content="{DynamicResource Mda.Text.Layout.Register}" Command="{Binding SceneInspector.RegisterCameraKeyframeCommand}" />
-                <Button Name="CameraPilotBannerExitButton" Grid.Column="3" Classes="action" Height="22" MinHeight="20" Padding="8,0" FontSize="12"
-                        Content="{DynamicResource Mda.Text.CameraPilot.Exit}" Click="ExitCameraPilotModeClicked" />
-              </Grid>
-            </Border>
+            <StackPanel Grid.Row="1">
+              <Border Name="PhysicalStageConflictBanner" IsVisible="False" Background="{DynamicResource EditorInputSurface}"
+                      BorderBrush="{DynamicResource MdaDanger}" BorderThickness="0,0,0,1" Padding="10,5">
+                <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="8">
+                  <TextBlock Name="PhysicalStageConflictText" VerticalAlignment="Center" TextWrapping="Wrap" />
+                  <Button Name="PhysicalStageConflictFixButton" Grid.Column="1" Classes="action accentAction" Height="22" MinHeight="20" Padding="8,0" FontSize="12"
+                          Content="{DynamicResource Mda.Text.Preview.PhysicalStageConflict.FixAction}" Click="ResolvePhysicalStageConflictClicked" />
+                  <Button Name="PhysicalStageConflictSettingsButton" Grid.Column="2" Classes="action" Height="22" MinHeight="20" Padding="8,0" FontSize="12"
+                          Content="{DynamicResource Mda.Text.Layout.Quality}" Click="OpenPreviewSettings" />
+                </Grid>
+              </Border>
+              <Border Name="CameraPilotBanner" IsVisible="False" Background="{DynamicResource EditorSelectedSurface}"
+                      BorderBrush="{DynamicResource EditorSelection}" BorderThickness="0,0,0,1" Padding="10,4">
+                <Grid ColumnDefinitions="Auto,*,Auto,Auto" ColumnSpacing="8">
+                  <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                    <PathIcon Data="{StaticResource Mda.Icon.Camera}" Width="14" Height="14" Foreground="{DynamicResource EditorSelection}" />
+                    <TextBlock Text="{DynamicResource Mda.Text.CameraPilot.BannerTitle}" FontWeight="SemiBold" VerticalAlignment="Center" />
+                  </StackPanel>
+                  <TextBlock Grid.Column="1" Text="{DynamicResource Mda.Text.CameraPilot.BannerHint}" Classes="caption" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+                  <Button Name="CameraPilotBannerRegisterButton" Grid.Column="2" Classes="action accentAction" Height="22" MinHeight="20" Padding="8,0" FontSize="12"
+                          Content="{DynamicResource Mda.Text.Layout.Register}" Command="{Binding SceneInspector.RegisterCameraKeyframeCommand}" />
+                  <Button Name="CameraPilotBannerExitButton" Grid.Column="3" Classes="action" Height="22" MinHeight="20" Padding="8,0" FontSize="12"
+                          Content="{DynamicResource Mda.Text.CameraPilot.Exit}" Click="ExitCameraPilotModeClicked" />
+                </Grid>
+              </Border>
+            </StackPanel>
             <Border Grid.Row="2" Background="White" ClipToBounds="True"><local:EditorViewportHost Name="SceneViewport" /></Border>
           </Grid>
         </Border>

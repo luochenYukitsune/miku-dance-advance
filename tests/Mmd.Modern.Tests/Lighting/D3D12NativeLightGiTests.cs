@@ -104,7 +104,13 @@ public sealed class NativeLightGiContractTests
         materials[1]=materials[1] with {Diffuse=Vector4.One};
         var mesh=old.WithMaterials(materials);
         var bindings=original.Surface.Materials.ToArray();bindings[0]=bindings[0] with {ToonShadowColor=new(.2f)};
-        return new(new(mesh,bindings,original.Surface.Profile),options:original.Options,materials:original.Materials,lighting:new(lights));
+        var options=(original.Options ?? new(OriginalAlphaBlendMode.Normal,true,false)) with {
+            ModernV2=new(ToneMapping:ModernV2ToneMappingMode.None,
+                LightingFeedback:new(ChromaticAmbientTintStrength:0f,AmbientFloorConvergence:0f,DarkSceneAmbientFloor:0f,
+                    RimStrength:0f,TerminatorWarmBandStrength:0f,ShadowHueShift:0f,HairAnisotropicSpecularStrength:0f,
+                    EnableToonMultiLightBanding:false),
+                Shadow:new(EnableContactShadow:false))};
+        return new(new(mesh,bindings,original.Surface.Profile),options:options,materials:original.Materials,lighting:new(lights));
     }
     internal static RayGiOptions Gi(LightingMode mode)=>new(mode,Strength:1,SamplesPerPixel:64,Seed:17,
         MaxRayDistance:50,RayEpsilon:.001f,DirectionalIrradiance:Vector3.Zero,Composition:RayGiComposition.ToonPalette);

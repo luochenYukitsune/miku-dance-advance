@@ -3,6 +3,7 @@ using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.Platform.Storage;
 using Avalonia.Threading;
+using Mmd.Modern.Formats;
 
 namespace Mmd.Modern.App;
 
@@ -35,7 +36,7 @@ public partial class EditorWindow
         if (_shell?.Workspace.RenderEngine is EditorClassicRenderEngine engine)
             this.FindControl<MenuItem>("ClassicEffectsEnabled")!.IsChecked = engine.EffectsEnabled;
         bool project = classic && _shell?.Workspace.ProjectMetadata is EditorClassicDocumentState;
-        bool hasMapping = classic && _shell?.Workspace.ProjectMetadata is EditorClassicDocumentState { Emm: not null };
+        bool hasMapping = classic && _shell?.Workspace.ProjectMetadata is EditorClassicDocumentState { HasEmm: true };
         this.FindControl<MenuItem>("ClassicEffectAssignment")!.IsEnabled = hasMapping;
         this.FindControl<MenuItem>("ClassicEffectsReload")!.IsEnabled = hasMapping;
         this.FindControl<MenuItem>("ClassicEffectsAutoReload")!.IsEnabled = hasMapping;
@@ -73,12 +74,12 @@ public partial class EditorWindow
     private async Task ReloadClassicEffectsAsync(bool showError)
     {
         if (classicReloadRunning || classicEffectsDialogOpen || _shell is not { IsBusy: false } shell
-            || shell.Workspace.ProjectMetadata is not EditorClassicDocumentState { Emm: { } emm }) return;
+            || shell.Workspace.ProjectMetadata is not EditorClassicDocumentState { EmmDocument: { } emmDocument }) return;
         classicReloadRunning = true;
         try
         {
             shell.StopPlayback();
-            await shell.RunOperationAsync(MmeText("Preparing"), () => shell.Workspace.ApplyClassicAssignmentsAsync(emm.Document, true));
+            await shell.RunOperationAsync(MmeText("Preparing"), () => shell.Workspace.ApplyClassicAssignmentsAsync(emmDocument, true));
             LogClassicEffect(MmeText("Reloaded")); CaptureClassicEffectStamps();
         }
         catch (Exception error) { nextClassicReloadAttempt = DateTime.UtcNow.AddSeconds(10); LogClassicEffect(error.ToString()); if (showError) await ShowErrorAsync(error); }
@@ -90,8 +91,8 @@ public partial class EditorWindow
         classicEffectStamps = new(StringComparer.OrdinalIgnoreCase);
         if (_shell?.Workspace.ProjectMetadata is not EditorClassicDocumentState state) return;
         classicStampMetadata = state;
-        foreach (var node in state.Tree?.DependencyGraph?.Nodes ?? [])
-            if (File.Exists(node.OriginAbsolutePath)) classicEffectStamps[node.OriginAbsolutePath] = File.GetLastWriteTimeUtc(node.OriginAbsolutePath);
+        foreach (string path in state.Effects?.DependencyOriginPaths ?? [])
+            if (File.Exists(path)) classicEffectStamps[path] = File.GetLastWriteTimeUtc(path);
     }
     private async void PollClassicEffects(object? sender, EventArgs args)
     {
@@ -148,9 +149,9 @@ public partial class EditorWindow
         {
         if (classicMappingExportPath is not { } path || classicMappingDocument != _shell?.Workspace.DocumentId
             || this.FindControl<MenuItem>("ClassicMappingAutoSave")!.IsChecked != true
-            || _shell?.Workspace.ProjectMetadata is not EditorClassicDocumentState { Emm: { } emm }) return;
+            || _shell?.Workspace.ProjectMetadata is not EditorClassicDocumentState { EmmImportPlan: { } emmPlan }) return;
         // Explicitly selected sidecar only. PMC embeds EMM independently of this switch.
-        byte[] bytes = Mmd.Modern.Rendering.D3D9.Compatibility.EmmDocumentEditor.ExportAbsolutePaths(emm.ImportPlan);
+        byte[] bytes = EmmDocumentEditor.ExportAbsolutePaths(emmPlan);
         await Task.Run(() =>
         {
             string temporary = Path.Combine(Path.GetDirectoryName(path)!, ".mda-emm-" + Guid.NewGuid().ToString("N") + ".tmp");

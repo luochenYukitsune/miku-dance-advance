@@ -2,9 +2,7 @@ using System.Numerics;
 using Avalonia.Threading;
 using Mmd.Modern.Application;
 using Mmd.Modern.Core;
-using Mmd.Modern.Rendering.D3D9.Compatibility;
 using Mmd.Modern.ViewOutput;
-using Mmd.Modern.ViewOutput.D3D9.Compatibility;
 
 namespace Mmd.Modern.App;
 
@@ -13,7 +11,8 @@ namespace Mmd.Modern.App;
 internal sealed class EditorCompatibilityRenderEngine : IEditorRenderEngine
 {
     private readonly EditorCompatibilityRuntimeSource runtime;
-    private readonly D3D9SurfaceIsolation isolation;
+    private readonly ClassicCompatSurfaceIsolation isolation;
+    private readonly IClassicCompatRuntimeFactory compatFactory;
     private readonly IEditorCompatibilityRendererFactory factory;
     private readonly Dictionary<Guid, ulong> nativeIds = [];
     private ulong nextNativeId = 1;
@@ -22,18 +21,20 @@ internal sealed class EditorCompatibilityRenderEngine : IEditorRenderEngine
     public IEditorProjectPersistence Persistence { get; }
     public IEditorRenderBinding EmptyBinding => empty.Value;
 
-    internal EditorCompatibilityRenderEngine(EditorCompatibilityRuntimeSource runtime, D3D9SurfaceIsolation isolation)
-        : this(runtime, isolation, new NativeFactory()) { }
+    internal EditorCompatibilityRenderEngine(EditorCompatibilityRuntimeSource runtime, ClassicCompatSurfaceIsolation isolation,
+        IClassicCompatRuntimeFactory? compatFactory = null)
+        : this(runtime, isolation, new NativeFactory(compatFactory), compatFactory) { }
 
-    internal EditorCompatibilityRenderEngine(EditorCompatibilityRuntimeSource runtime, D3D9SurfaceIsolation isolation,
-        IEditorCompatibilityRendererFactory factory)
+    internal EditorCompatibilityRenderEngine(EditorCompatibilityRuntimeSource runtime, ClassicCompatSurfaceIsolation isolation,
+        IEditorCompatibilityRendererFactory factory, IClassicCompatRuntimeFactory? compatFactory = null)
     {
         ArgumentNullException.ThrowIfNull(runtime); ArgumentNullException.ThrowIfNull(factory);
-        if (isolation != D3D9SurfaceIsolation.NoConfiguredMmeOrEmm)
+        if (isolation != ClassicCompatSurfaceIsolation.NoConfiguredMmeOrEmm)
             throw new NotSupportedException("Unknown or configured MME/EMM effects cannot enter the isolated ordinary-surface engine.");
         this.runtime = runtime; this.isolation = isolation; this.factory = factory;
-        Persistence = new EditorClassicProjectPersistence(this);
-        empty = new(() => new Binding(this, new([]), [], EmptyFrame()));
+        this.compatFactory = compatFactory ?? EditorClassicCompatHost.LoadFactory();
+        Persistence = new EditorClassicProjectPersistence(this, this.compatFactory);
+        empty = new(() => new Binding(this, this.compatFactory.CreateIsolatedPreflight([]), [], [], EmptyFrame()));
     }
 
     public IEditorRenderBinding Bind(EditorProjectWorkspace workspace)
@@ -48,7 +49,7 @@ internal sealed class EditorCompatibilityRenderEngine : IEditorRenderEngine
         var objects = source.Objects.ToArray();
         var authored = source.CaptureAuthoredContent();
         var models = authored.Motions.ToDictionary(actor => actor.ObjectId, actor => actor.Model);
-        var bindings = new List<D3D9SurfaceObjectBinding>(objects.Length);
+        var bindings = new List<ClassicCompatObjectBinding>(objects.Length);
         var sources = new List<(OriginalFrameScene Scene, SceneRenderingStyleBinding Style)>(objects.Length);
         foreach (var item in objects)
         {
@@ -59,7 +60,7 @@ internal sealed class EditorCompatibilityRenderEngine : IEditorRenderEngine
                 if (nextNativeId == 0) throw new InvalidOperationException("Native object identities are exhausted.");
                 nativeIds.Add(item.Id, nativeId = nextNativeId++);
             }
-            bindings.Add(new(item.Id, nativeId, Path.GetFullPath(item.SourcePath), item.Name, model.Bones.Select(bone => bone.Name)));
+            bindings.Add(new(item.Id, nativeId, Path.GetFullPath(item.SourcePath), item.Name, model.Bones.Select(bone => bone.Name).ToArray()));
             var input = SceneModelShadingPolicy.Apply(item.Source, source.GetModelPurpose(item.Id));
             // Preserve the source's own World and apply placement exactly once, including for
             // actors currently hidden by VMD. Core WithWorld validates and shares immutable streams.
@@ -69,7 +70,7 @@ internal sealed class EditorCompatibilityRenderEngine : IEditorRenderEngine
             sources.Add((potentialSource,
                 new(item.Id, source.GetRenderingStyle(item.Id), item.Role, 0, item.Source.Materials.Count, true)));
         }
-        var inputs = new D3D9SurfacePreflightInputs(bindings);
+        var inputs = compatFactory.CreateIsolatedPreflight(bindings);
         // Validate even sources not present in the current combined geometry. No GI, shadows,
         // outlines or modern responses are silently removed to make this experiment render.
         foreach (var item in sources) inputs.ValidatePotentialSource(item.Scene, [item.Style], new());
@@ -88,7 +89,7 @@ internal sealed class EditorCompatibilityRenderEngine : IEditorRenderEngine
             MorphChannels = snapshot.MorphChannels, RenderingStyles = snapshot.RenderingStyles, SceneInputs = snapshot.SceneInputs
         };
         inputs.ValidateFrame(frame, new(1, 1), Vector4.One, isolation);
-        return new Binding(this, inputs, sources.ToArray(), frame);
+        return new Binding(this, inputs, bindings, sources.ToArray(), frame);
     }
 
     private static PreviewFrame EmptyFrame()
@@ -97,7 +98,8 @@ internal sealed class EditorCompatibilityRenderEngine : IEditorRenderEngine
         return new(1, 1, 0, new(new(SceneSnapshot.CreateEmpty(camera), [])), null, null, null) { ResolvedCamera = camera };
     }
 
-    private sealed class Binding(EditorCompatibilityRenderEngine owner, D3D9SurfacePreflightInputs inputs,
+    private sealed class Binding(EditorCompatibilityRenderEngine owner, IClassicCompatPreflight inputs,
+        IReadOnlyList<ClassicCompatObjectBinding> bindings,
         (OriginalFrameScene Scene, SceneRenderingStyleBinding Style)[] sources, PreviewFrame sample) : IEditorRenderBinding
     {
         public IEditorRenderEngine Engine => owner;
@@ -116,7 +118,7 @@ internal sealed class EditorCompatibilityRenderEngine : IEditorRenderEngine
             if (window == 0) throw new ArgumentException("A borrowed native HWND is required.", nameof(window));
             var frozen = Validate(request, Vector4.One);
             owner.runtime.ValidateFiles();
-            var renderer = owner.factory.CreatePreviewAsync(owner.runtime, window, frozen, inputs, Vector4.One, owner.isolation)
+            var renderer = owner.factory.CreatePreviewAsync(owner.runtime, window, frozen, inputs, bindings, Vector4.One, owner.isolation)
                 .ConfigureAwait(false).GetAwaiter().GetResult() ?? throw new InvalidOperationException("No compatibility preview renderer was created.");
             return new EditorD3D9SurfaceAdapters.Preview(renderer, inputs, frozen, owner.isolation);
         }
@@ -125,7 +127,7 @@ internal sealed class EditorCompatibilityRenderEngine : IEditorRenderEngine
             RequireWorker();
             var frozen = Validate(request, background);
             owner.runtime.ValidateFiles();
-            var renderer = owner.factory.CreateCaptureAsync(owner.runtime, frozen, inputs, background, owner.isolation)
+            var renderer = owner.factory.CreateCaptureAsync(owner.runtime, frozen, inputs, bindings, background, owner.isolation)
                 .ConfigureAwait(false).GetAwaiter().GetResult() ?? throw new InvalidOperationException("No compatibility capture renderer was created.");
             return new EditorD3D9SurfaceAdapters.Capture(renderer, inputs, frozen, background, owner.isolation);
         }
@@ -136,34 +138,38 @@ internal sealed class EditorCompatibilityRenderEngine : IEditorRenderEngine
         }
     }
 
-    private sealed class NativeFactory : IEditorCompatibilityRendererFactory
+    private sealed class NativeFactory(IClassicCompatRuntimeFactory? explicitFactory = null) : IEditorCompatibilityRendererFactory
     {
+        private IClassicCompatRuntimeFactory Host => explicitFactory ?? EditorClassicCompatHost.LoadFactory();
+
         public async Task<IRealtimeViewRenderer> CreatePreviewAsync(EditorCompatibilityRuntimeSource runtime, nint window,
-            ViewRenderRequest request, D3D9SurfacePreflightInputs inputs, Vector4 background, D3D9SurfaceIsolation isolation)
+            ViewRenderRequest request, IClassicCompatPreflight inputs, IReadOnlyList<ClassicCompatObjectBinding> bindings,
+            Vector4 background, ClassicCompatSurfaceIsolation isolation)
         {
             var dependencies = runtime.LoadDependencies();
             try
             {
-                var renderer = await ExperimentalD3D9SurfacePreviewRenderer.CreateAsync(request, runtime.NativeLibraryPath,
-                    window, inputs.Bindings, background, isolation).ConfigureAwait(false);
+                var nativePaths = new ClassicCompatNativePaths(runtime.NativeLibraryPath, runtime.D3dxLibraryPath, runtime.CompilerLibraryPath);
+                var renderer = await Host.CreatePreviewRendererAsync(nativePaths, window, request, inputs, background, isolation).ConfigureAwait(false);
                 return new RuntimePreview(renderer, dependencies);
             }
-            catch (D3D9SurfaceInitializationCleanupException error)
-            { throw new EditorCompatibilityInitializationCleanupException(error, dependencies); }
+            catch (ClassicCompatInitializationCleanupException error)
+            { throw new EditorCompatibilityInitializationCleanupException(error, error.FailedCleanupOwner ?? EditorCompatibilityCompletedOwner.Instance, dependencies); }
             catch { dependencies.Dispose(); throw; }
         }
         public async Task<IViewRenderer> CreateCaptureAsync(EditorCompatibilityRuntimeSource runtime, ViewRenderRequest request,
-            D3D9SurfacePreflightInputs inputs, Vector4 background, D3D9SurfaceIsolation isolation)
+            IClassicCompatPreflight inputs, IReadOnlyList<ClassicCompatObjectBinding> bindings,
+            Vector4 background, ClassicCompatSurfaceIsolation isolation)
         {
             var dependencies = runtime.LoadDependencies();
             try
             {
-                var renderer = await ExperimentalD3D9SurfaceViewRenderer.CreateAsync(request, runtime.NativeLibraryPath,
-                    inputs.Bindings, background, isolation).ConfigureAwait(false);
+                var nativePaths = new ClassicCompatNativePaths(runtime.NativeLibraryPath, runtime.D3dxLibraryPath, runtime.CompilerLibraryPath);
+                var renderer = await Host.CreateCaptureRendererAsync(nativePaths, request, inputs, background, isolation).ConfigureAwait(false);
                 return new RuntimeCapture(renderer, dependencies);
             }
-            catch (D3D9SurfaceInitializationCleanupException error)
-            { throw new EditorCompatibilityInitializationCleanupException(error, dependencies); }
+            catch (ClassicCompatInitializationCleanupException error)
+            { throw new EditorCompatibilityInitializationCleanupException(error, error.FailedCleanupOwner ?? EditorCompatibilityCompletedOwner.Instance, dependencies); }
             catch { dependencies.Dispose(); throw; }
         }
     }
@@ -209,8 +215,6 @@ internal sealed class EditorCompatibilityRuntimeLifetime(IAsyncDisposable owner,
 internal sealed class EditorCompatibilityInitializationCleanupException : Exception, IDisposable, IEditorRenderInitializationCleanup
 {
     private readonly EditorCompatibilityRuntimeLifetime lifetime;
-    internal EditorCompatibilityInitializationCleanupException(D3D9SurfaceInitializationCleanupException error, IDisposable dependencies)
-        : this(error, error, dependencies) { }
     internal EditorCompatibilityInitializationCleanupException(Exception error, IAsyncDisposable owner, IDisposable dependencies)
         : base("Compatibility initialization cleanup failed. Dispose this exception to retry owner cleanup before releasing its runtimes.", error)
         => lifetime = new(owner, dependencies);
@@ -221,7 +225,9 @@ internal sealed class EditorCompatibilityInitializationCleanupException : Except
 internal interface IEditorCompatibilityRendererFactory
 {
     Task<IRealtimeViewRenderer> CreatePreviewAsync(EditorCompatibilityRuntimeSource runtime, nint window,
-        ViewRenderRequest request, D3D9SurfacePreflightInputs inputs, Vector4 background, D3D9SurfaceIsolation isolation);
+        ViewRenderRequest request, IClassicCompatPreflight inputs, IReadOnlyList<ClassicCompatObjectBinding> bindings,
+        Vector4 background, ClassicCompatSurfaceIsolation isolation);
     Task<IViewRenderer> CreateCaptureAsync(EditorCompatibilityRuntimeSource runtime, ViewRenderRequest request,
-        D3D9SurfacePreflightInputs inputs, Vector4 background, D3D9SurfaceIsolation isolation);
+        IClassicCompatPreflight inputs, IReadOnlyList<ClassicCompatObjectBinding> bindings,
+        Vector4 background, ClassicCompatSurfaceIsolation isolation);
 }

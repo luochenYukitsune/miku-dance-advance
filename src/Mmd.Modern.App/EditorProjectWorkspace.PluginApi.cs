@@ -5,7 +5,6 @@ using Mmd.Modern.Core;
 using Mmd.Modern.Formats;
 using Mmd.Modern.Plugins;
 using Mmd.Modern.Plugins.Contracts;
-using Mmd.Modern.Rendering.D3D12;
 using Mmd.Modern.ViewOutput.D3D12;
 
 namespace Mmd.Modern.App;
@@ -94,7 +93,7 @@ public sealed partial class EditorProjectWorkspace
         if (styleGlobals is not null)
         {
             foreach (var pair in styleGlobals)
-                StyleGlobalParameters[pair.Key] = D3D12StylePluginAdapter.DetachBindingData(pair.Value);
+                StyleGlobalParameters[pair.Key] = D3D12ViewRendererHost.DetachBindingData(pair.Value);
         }
 
         postProcessStack.Clear();
@@ -449,7 +448,7 @@ public sealed partial class EditorProjectWorkspace
     private Dictionary<string, StyleMaterialBindingData> SnapshotStyleGlobals()
         => StyleGlobalParameters.ToDictionary(
             static p => p.Key,
-            static p => D3D12StylePluginAdapter.DetachBindingData(p.Value),
+            static p => D3D12ViewRendererHost.DetachBindingData(p.Value),
             StringComparer.Ordinal);
 
     private void RestoreStyleGlobals(Dictionary<string, StyleMaterialBindingData>? values)
@@ -457,7 +456,7 @@ public sealed partial class EditorProjectWorkspace
         StyleGlobalParameters.Clear();
         if (values is null) return;
         foreach (var pair in values)
-            StyleGlobalParameters[pair.Key] = D3D12StylePluginAdapter.DetachBindingData(pair.Value);
+            StyleGlobalParameters[pair.Key] = D3D12ViewRendererHost.DetachBindingData(pair.Value);
     }
 
     private void RestorePostProcessStack(IReadOnlyList<PostProcessEntryConfig>? entries)

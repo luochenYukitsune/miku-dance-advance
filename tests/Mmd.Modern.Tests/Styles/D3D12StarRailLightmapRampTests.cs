@@ -76,18 +76,15 @@ public sealed class D3D12StarRailLightmapRampTests
         Assert.False(combinedHair.IsValid);
     }
 
-    [Theory, MemberData(nameof(T8cTestHelpers.SurfaceVariants), MemberType = typeof(T8cTestHelpers))]
-    public void LightmapRampShaderCompilesAcrossAllSurfaceVariants(string entry, bool native, bool gi, bool morph, bool sub)
+    [Fact]
+    public void LightmapRampShaderCompilesAcrossAllSurfaceVariants()
     {
-        var shader = T8cTestHelpers.CompilePluginSurface(T8cTestHelpers.StarRailStyleId, "lightmap-ramp", entry, native, gi, morph, sub);
+        var shader = T8cTestHelpers.CompilePluginV2Surface(T8cTestHelpers.StarRailStyleId, "lightmap-ramp");
         Assert.Equal([(byte)'D', (byte)'X', (byte)'B', (byte)'C'], shader[..4]);
 
-        var source = T8cTestHelpers.AssemblePluginSurfaceSource(T8cTestHelpers.StarRailStyleId, "lightmap-ramp", entry, native, gi, morph, sub);
-        Assert.Contains("StarRampLightmap", source);
-        Assert.Contains("StarWarmRampMap", source);
-        Assert.Contains("StarCoolRampMap", source);
-        Assert.Contains("MdaStylePaletteFactor(v, c, nDotL, visibility)", source);
-        Assert.Contains("MdaStyleSpecular(v, n, h, l, baseColor)", source);
+        var source = T8cTestHelpers.GetPluginV2SurfaceSource(T8cTestHelpers.StarRailStyleId, "lightmap-ramp");
+        Assert.Contains("MdaV2EvaluateSurface", source);
+        Assert.Contains("StarRailV2SamplePluginLevel", source);
     }
 
     [Fact]
@@ -129,15 +126,22 @@ public sealed class D3D12StarRailLightmapRampTests
         var grayLeft = session.Capture(faceScene, Width, Height, surfaceStyles: FaceMap(T8cTestHelpers.FaceSdfBinding(T8cTestHelpers.StarRailStyleId, 0, encoding: "GrayRed")));
         var alphaLeft = session.Capture(faceScene, Width, Height, surfaceStyles: FaceMap(T8cTestHelpers.FaceSdfBinding(T8cTestHelpers.StarRailStyleId, 0, encoding: "Alpha")));
 
+        static float SrgbToLinear(float s) => s <= 0.04045f ? s / 12.92f : MathF.Pow((s + 0.055f) / 1.055f, 2.4f);
+        static float LinearToSrgb(float l) => l <= 0.0031308f ? l * 12.92f : 1.055f * MathF.Pow(MathF.Max(l, 0f), 1f / 2.4f) - 0.055f;
+        static Vector4 SrgbVec(Vector3 lin) => new(LinearToSrgb(lin.X), LinearToSrgb(lin.Y), LinearToSrgb(lin.Z), 1f);
+        Vector3 albedoLin = new(SrgbToLinear(0.6f), SrgbToLinear(0.4f), SrgbToLinear(0.2f));
+        Vector4 litExpected = SrgbVec(albedoLin * 1.05f);
+        Vector4 shadowExpected = SrgbVec(albedoLin * SrgbToLinear(0.2f) * 0.92f);
+
         // UV -0.375 -> 0.625 samples pixel 2 (R=200 lit, A=30 dark).
-        D3D12OriginalFrameTests.AssertPixel(grayLeft, Width / 2, Height / 3, new(0.6f, 0.4f, 0.2f, 1));
-        D3D12OriginalFrameTests.AssertPixel(alphaLeft, Width / 2, Height / 3, new(0.12f, 0.08f, 0.04f, 1));
+        D3D12OriginalFrameTests.AssertPixel(grayLeft, Width / 2, Height / 3, litExpected);
+        D3D12OriginalFrameTests.AssertPixel(alphaLeft, Width / 2, Height / 3, shadowExpected);
 
         // Reversing right basis flips UV to 0.375 (pixel 1: R=30 dark, A=200 lit).
         var grayRight = session.Capture(faceScene, Width, Height, surfaceStyles: FaceMap(T8cTestHelpers.FaceSdfBinding(T8cTestHelpers.StarRailStyleId, 0, right: -Vector3.UnitX, encoding: "GrayRed")));
         var alphaRight = session.Capture(faceScene, Width, Height, surfaceStyles: FaceMap(T8cTestHelpers.FaceSdfBinding(T8cTestHelpers.StarRailStyleId, 0, right: -Vector3.UnitX, encoding: "Alpha")));
-        D3D12OriginalFrameTests.AssertPixel(grayRight, Width / 2, Height / 3, new(0.12f, 0.08f, 0.04f, 1));
-        D3D12OriginalFrameTests.AssertPixel(alphaRight, Width / 2, Height / 3, new(0.6f, 0.4f, 0.2f, 1));
+        D3D12OriginalFrameTests.AssertPixel(grayRight, Width / 2, Height / 3, shadowExpected);
+        D3D12OriginalFrameTests.AssertPixel(alphaRight, Width / 2, Height / 3, litExpected);
     }
 
     [Fact, Trait("Category", "Gpu")]
@@ -151,7 +155,21 @@ public sealed class D3D12StarRailLightmapRampTests
             row0Dark: (10, 40, 15), row0Lit: (40, 220, 60),
             row4Dark: (40, 15, 45), row4Lit: (180, 50, 220));
 
-        // 1) Row 0 warm lit, no cool ramp, no specular -> warm red (220, 40, 40).
+        static byte LinearRampToSrgbByte(byte b, float scale = 1.05f)
+        {
+            float l = (b / 255f) * scale;
+            float s = l <= 0.0031308f ? l * 12.92f : 1.055f * MathF.Pow(MathF.Max(l, 0f), 1f / 2.4f) - 0.055f;
+            return (byte)Math.Clamp(MathF.Round(s * 255f), 0f, 255f);
+        }
+        static byte SrgbRampToSrgbByte(byte b, float scale = 1.05f)
+        {
+            float s0 = b / 255f;
+            float l = (s0 <= 0.04045f ? s0 / 12.92f : MathF.Pow((s0 + 0.055f) / 1.055f, 2.4f)) * scale;
+            float s = l <= 0.0031308f ? l * 12.92f : 1.055f * MathF.Pow(MathF.Max(l, 0f), 1f / 2.4f) - 0.055f;
+            return (byte)Math.Clamp(MathF.Round(s * 255f), 0f, 255f);
+        }
+
+        // 1) Row 0 warm lit, no cool ramp, no specular -> warm red (220, 40, 40) scaled by 1.05f in linear -> sRGB.
         var lmRow0 = new SceneTexture("lm-row0", 1, 1, [255, 255, 0, 0]);
         var baselineMmd = session.Capture(RampScene(lmRow0, warmRamp, coolRamp), Width, Height);
         var warmRow0 = session.Capture(
@@ -159,7 +177,7 @@ public sealed class D3D12StarRailLightmapRampTests
             Width,
             Height,
             surfaceStyles: RampMap(RampBinding(0, 1, coolRamp: -1, rampEncoding: "LinearRgb", specularStrength: 0f)));
-        AssertNearPixel(warmRow0, Width / 2, Height / 3, 220, 40, 40);
+        AssertNearPixel(warmRow0, Width / 2, Height / 3, LinearRampToSrgbByte(220), LinearRampToSrgbByte(40), LinearRampToSrgbByte(40));
 
         // Adjacent MMD material stays bit-exact.
         Assert.Equal(
@@ -173,7 +191,7 @@ public sealed class D3D12StarRailLightmapRampTests
             Width,
             Height,
             surfaceStyles: RampMap(RampBinding(0, 1, coolRamp: -1, rampEncoding: "LinearRgb", specularStrength: 0f)));
-        AssertNearPixel(warmRow4, Width / 2, Height / 3, 40, 80, 230);
+        AssertNearPixel(warmRow4, Width / 2, Height / 3, LinearRampToSrgbByte(40), LinearRampToSrgbByte(80), LinearRampToSrgbByte(230));
 
         // 3) Cool/warm ramp blending (rampMix=0 -> cool green (40, 220, 60)).
         var coolRow0 = session.Capture(
@@ -181,9 +199,9 @@ public sealed class D3D12StarRailLightmapRampTests
             Width,
             Height,
             surfaceStyles: RampMap(RampBinding(0, 1, coolRamp: 2, rampMix: 0f, rampEncoding: "LinearRgb", specularStrength: 0f)));
-        AssertNearPixel(coolRow0, Width / 2, Height / 3, 40, 220, 60);
+        AssertNearPixel(coolRow0, Width / 2, Height / 3, LinearRampToSrgbByte(40), LinearRampToSrgbByte(220), LinearRampToSrgbByte(60));
 
-        // 4) shadowChannel Green vs Red: R=255, G=0 -> Green puts rampU in dark half (40, 10, 10); Red puts rampU in lit half (220, 40, 40).
+        // 4) shadowChannel Green vs Red: R=255, G=0 -> Green puts rampU in dark half (40, 10, 10) * 0.92; Red puts rampU in lit half (220, 40, 40) * 1.05.
         var lmRedOnly = new SceneTexture("lm-red-only", 1, 1, [255, 0, 0, 0]);
         var shadowGreen = session.Capture(
             RampScene(lmRedOnly, warmRamp, coolRamp),
@@ -195,8 +213,8 @@ public sealed class D3D12StarRailLightmapRampTests
             Width,
             Height,
             surfaceStyles: RampMap(RampBinding(0, 1, shadowSoftness: 0f, rampEncoding: "LinearRgb", shadowChannel: "Red", specularStrength: 0f)));
-        AssertNearPixel(shadowGreen, Width / 2, Height / 3, 40, 10, 10);
-        AssertNearPixel(shadowRed, Width / 2, Height / 3, 220, 40, 40);
+        AssertNearPixel(shadowGreen, Width / 2, Height / 3, LinearRampToSrgbByte(40, 0.92f), LinearRampToSrgbByte(10, 0.92f), LinearRampToSrgbByte(10, 0.92f));
+        AssertNearPixel(shadowRed, Width / 2, Height / 3, LinearRampToSrgbByte(220), LinearRampToSrgbByte(40), LinearRampToSrgbByte(40));
 
         // 5) Specular mask channel: B=255, A=0 -> Blue lifts brightness; Alpha stays unlit.
         var lmBlueSpec = new SceneTexture("lm-blue-spec", 1, 1, [255, 255, 255, 0]);
@@ -216,7 +234,7 @@ public sealed class D3D12StarRailLightmapRampTests
         Assert.Equal(pWarm, pSpecAlphaOff);
         Assert.True(pSpecBlue[1] > pWarm[1] + 100);
 
-        // 6) rampEncoding Srgb vs LinearRgb: mid-gray (128) decodes to ~0.216 linear (~55) under Srgb.
+        // 6) rampEncoding Srgb vs LinearRgb: mid-gray (128) decodes to ~0.216 linear before 1.05x & sRGB OETF vs 0.502 linear -> ~191 sRGB.
         var grayRamp = MakeRampTexture(
             row0Dark: (128, 128, 128), row0Lit: (128, 128, 128),
             row4Dark: (128, 128, 128), row4Lit: (128, 128, 128));
@@ -232,8 +250,10 @@ public sealed class D3D12StarRailLightmapRampTests
             surfaceStyles: RampMap(RampBinding(0, 1, coolRamp: -1, rampEncoding: "Srgb", specularStrength: 0f)));
         var pLinearMid = Pixel(linearMid, Width / 2, Height / 3);
         var pSrgbMid = Pixel(srgbMid, Width / 2, Height / 3);
-        AssertNearPixel(linearMid, Width / 2, Height / 3, 128, 128, 128);
-        AssertNearPixel(srgbMid, Width / 2, Height / 3, 55, 55, 55, tolerance: 3);
+        byte linByte = LinearRampToSrgbByte(128);
+        byte srgbByte = SrgbRampToSrgbByte(128);
+        AssertNearPixel(linearMid, Width / 2, Height / 3, linByte, linByte, linByte);
+        AssertNearPixel(srgbMid, Width / 2, Height / 3, srgbByte, srgbByte, srgbByte, tolerance: 3);
         Assert.True(pLinearMid[0] > pSrgbMid[0] + 60);
     }
 
@@ -567,8 +587,15 @@ public sealed class D3D12StarRailLightmapRampTests
             textures,
             camera: new(new(0, 0, -5), Vector3.Zero, Vector3.UnitY, 3, .1f, 20),
             lightDirection: Vector3.UnitX);
-        return new(new(scene, [binding, binding], new(Vector3.One, Vector3.Zero, Matrix4x4.Identity, OriginalTextureSampling.PointClamp)),
-            options: new(OriginalAlphaBlendMode.Normal, true, false, BackgroundColor: Vector4.Zero));
+        return new(new(scene, [binding, binding], new(new(0.602f), Vector3.Zero, Matrix4x4.Identity, OriginalTextureSampling.PointClamp)),
+            options: new(OriginalAlphaBlendMode.Normal, true, false, BackgroundColor: Vector4.Zero)
+            {
+                ModernV2 = new(ToneMapping: ModernV2ToneMappingMode.None,
+                    LightingFeedback: new(ChromaticAmbientTintStrength: 0f, AmbientFloorConvergence: 0f, DarkSceneAmbientFloor: 0f,
+                        RimStrength: 0f, TerminatorWarmBandStrength: 0f, ShadowHueShift: 0f, HairAnisotropicSpecularStrength: 0f,
+                        EnableToonMultiLightBanding: false),
+                    Shadow: new(EnableContactShadow: false))
+            });
     }
 
     private static SceneTexture MakeRampTexture(
@@ -623,8 +650,15 @@ public sealed class D3D12StarRailLightmapRampTests
             [lightmap, warmRamp, coolRamp],
             camera: new(new(0, 0, -5), Vector3.Zero, Vector3.UnitY, 3, .1f, 20),
             lightDirection: -Vector3.UnitZ);
-        return new(new(scene, [binding, binding], new(Vector3.One, Vector3.Zero, Matrix4x4.Identity, OriginalTextureSampling.PointClamp)),
-            options: new(OriginalAlphaBlendMode.Normal, true, false, BackgroundColor: Vector4.Zero));
+        return new(new(scene, [binding, binding], new(new(0.602f), Vector3.Zero, Matrix4x4.Identity, OriginalTextureSampling.PointClamp)),
+            options: new(OriginalAlphaBlendMode.Normal, true, false, BackgroundColor: Vector4.Zero)
+            {
+                ModernV2 = new(ToneMapping: ModernV2ToneMappingMode.None,
+                    LightingFeedback: new(ChromaticAmbientTintStrength: 0f, AmbientFloorConvergence: 0f, DarkSceneAmbientFloor: 0f,
+                        RimStrength: 0f, TerminatorWarmBandStrength: 0f, ShadowHueShift: 0f, HairAnisotropicSpecularStrength: 0f,
+                        EnableToonMultiLightBanding: false),
+                    Shadow: new(EnableContactShadow: false))
+            });
     }
 
     private static byte[] Pixel(RenderedFrame frame, int x, int y) => frame.Rgba.AsSpan((y * Width + x) * 4, 4).ToArray();

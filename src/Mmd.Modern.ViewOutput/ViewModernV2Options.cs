@@ -19,7 +19,15 @@ public sealed record ViewModernV2Options(
     bool SphereNormalFace = true,
     bool SmoothNormalOutline = true,
     bool CharacterMipmaps = true,
-    bool AllowV1FallbackOnUnsupportedHardware = true)
+    float ChromaticAmbientTintStrength = 0.45f,
+    float AmbientFloorConvergence = 0.65f,
+    float DarkSceneAmbientFloor = 0.06f,
+    float RimStrength = 0.35f,
+    float TerminatorWarmBandStrength = 0.18f,
+    float ShadowHueShift = 0.08f,
+    float HairAnisotropicSpecularStrength = 0.35f,
+    bool EnableToonMultiLightBanding = true,
+    float MultiLightMaxContribution = 0.85f)
 {
     public static ViewModernV2Options Default { get; } = new();
 
@@ -37,6 +45,22 @@ public sealed record ViewModernV2Options(
             throw new ArgumentOutOfRangeException(nameof(EyeOverHairOpacity), "EyeOverHairOpacity must be finite and between 0 and 1.");
         if (!float.IsFinite(ContactShadowStrength) || ContactShadowStrength is < 0f or > 1f)
             throw new ArgumentOutOfRangeException(nameof(ContactShadowStrength), "ContactShadowStrength must be finite and between 0 and 1.");
+        if (!float.IsFinite(ChromaticAmbientTintStrength) || ChromaticAmbientTintStrength is < 0f or > 1f)
+            throw new ArgumentOutOfRangeException(nameof(ChromaticAmbientTintStrength), "ChromaticAmbientTintStrength must be finite and between 0 and 1.");
+        if (!float.IsFinite(AmbientFloorConvergence) || AmbientFloorConvergence is < 0f or > 1f)
+            throw new ArgumentOutOfRangeException(nameof(AmbientFloorConvergence), "AmbientFloorConvergence must be finite and between 0 and 1.");
+        if (!float.IsFinite(DarkSceneAmbientFloor) || DarkSceneAmbientFloor is < 0f or > 0.5f)
+            throw new ArgumentOutOfRangeException(nameof(DarkSceneAmbientFloor), "DarkSceneAmbientFloor must be finite and between 0 and 0.5.");
+        if (!float.IsFinite(RimStrength) || RimStrength is < 0f or > 2f)
+            throw new ArgumentOutOfRangeException(nameof(RimStrength), "RimStrength must be finite and between 0 and 2.");
+        if (!float.IsFinite(TerminatorWarmBandStrength) || TerminatorWarmBandStrength is < 0f or > 1f)
+            throw new ArgumentOutOfRangeException(nameof(TerminatorWarmBandStrength), "TerminatorWarmBandStrength must be finite and between 0 and 1.");
+        if (!float.IsFinite(ShadowHueShift) || ShadowHueShift is < -0.5f or > 0.5f)
+            throw new ArgumentOutOfRangeException(nameof(ShadowHueShift), "ShadowHueShift must be finite and between -0.5 and 0.5.");
+        if (!float.IsFinite(HairAnisotropicSpecularStrength) || HairAnisotropicSpecularStrength is < 0f or > 2f)
+            throw new ArgumentOutOfRangeException(nameof(HairAnisotropicSpecularStrength), "HairAnisotropicSpecularStrength must be finite and between 0 and 2.");
+        if (!float.IsFinite(MultiLightMaxContribution) || MultiLightMaxContribution is < 0f or > 4f)
+            throw new ArgumentOutOfRangeException(nameof(MultiLightMaxContribution), "MultiLightMaxContribution must be finite and between 0 and 4.");
     }
 
     /// <summary>Projects these neutral view options onto <see cref="ModernV2Options"/> for frame execution.</summary>
@@ -65,17 +89,25 @@ public sealed record ViewModernV2Options(
 
         var fbDefaults = ModernV2LightingFeedbackOptions.Default;
         var feedback = new ModernV2LightingFeedbackOptions(
-            ChromaticAmbientTintStrength: Math.Clamp(fbDefaults.ChromaticAmbientTintStrength * LightingFeedbackStrength, 0f, 1f),
-            RimStrength: Math.Clamp(fbDefaults.RimStrength * LightingFeedbackStrength, 0f, 2f),
-            TerminatorWarmBandStrength: Math.Clamp(fbDefaults.TerminatorWarmBandStrength * LightingFeedbackStrength, 0f, 1f),
-            HairAnisotropicSpecularStrength: Math.Clamp(fbDefaults.HairAnisotropicSpecularStrength * LightingFeedbackStrength, 0f, 2f));
+            ChromaticAmbientTintStrength: Math.Clamp(ChromaticAmbientTintStrength * LightingFeedbackStrength, 0f, 1f),
+            AmbientClampMaxBrightness: fbDefaults.AmbientClampMaxBrightness,
+            AmbientMaxSaturation: fbDefaults.AmbientMaxSaturation,
+            RimStrength: Math.Clamp(RimStrength * LightingFeedbackStrength, 0f, 2f),
+            RimEdge: fbDefaults.RimEdge,
+            AmbientFloorConvergence: AmbientFloorConvergence,
+            DarkSceneAmbientFloor: DarkSceneAmbientFloor,
+            EnableToonMultiLightBanding: EnableToonMultiLightBanding,
+            MultiLightBands: fbDefaults.MultiLightBands,
+            MultiLightMaxContribution: MultiLightMaxContribution,
+            TerminatorWarmBandStrength: Math.Clamp(TerminatorWarmBandStrength * LightingFeedbackStrength, 0f, 1f),
+            ShadowHueShift: ShadowHueShift,
+            HairAnisotropicSpecularStrength: Math.Clamp(HairAnisotropicSpecularStrength * LightingFeedbackStrength, 0f, 2f));
 
         var features = new ModernV2FeatureOptions(
             EnableEyeOverHairStencil: EyeOverHairStencil,
             EyeOverHairOpacity: EyeOverHairOpacity,
             EnableCharacterMipmaps: CharacterMipmaps,
-            EnableSmoothNormalOutline: SmoothNormalOutline,
-            AllowV1FallbackOnUnsupportedHardware: AllowV1FallbackOnUnsupportedHardware);
+            EnableSmoothNormalOutline: SmoothNormalOutline);
 
         var core = new ModernV2Options(ToneMapping, ExposureEv, shadow, feedback, features);
         core.Validate();

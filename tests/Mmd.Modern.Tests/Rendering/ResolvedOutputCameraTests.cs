@@ -35,9 +35,19 @@ public sealed class ResolvedOutputCameraTests
         Assert.Same(camera, result.Options!.CameraOverride);
         Assert.Equal(camera.Eye, result.OutlineOptions!.CameraPosition);
         Assert.Equal(perspective ? 61 : 45, result.OutlineOptions.FovDegrees);
+        // Modern V2 anchors sphere maps in world space by default; SphereRotationOverride stays null unless disabled.
+        Assert.Null(result.Options.SphereRotationOverride);
+        var unanchoredScene = new OriginalFrameScene(scene.Surface, scene.Outline, scene.OutlineOptions,
+            (scene.Options ?? new OriginalFrameOptions(OriginalAlphaBlendMode.Normal, true, false)) with
+            {
+                ModernV2 = new ModernV2Options(Features: new ModernV2FeatureOptions(UseWorldSpaceSphereMap: false))
+            },
+            scene.Materials, scene.Lighting, scene.EditorOverlay);
+        var unanchoredResult = D3D12ViewScene.Resolve(unanchoredScene, pose, null, null,
+            new Dictionary<Guid, CharacterMorphChannels>(), new(), camera);
         var expectedRotation = Matrix4x4.CreateLookAtLeftHanded(camera.Eye, camera.Target, camera.Up);
         expectedRotation.M41 = expectedRotation.M42 = expectedRotation.M43 = 0;
-        Assert.Equal(expectedRotation, result.Options.SphereRotationOverride);
+        Assert.Equal(expectedRotation, unanchoredResult.Options!.SphereRotationOverride);
         Assert.NotEqual(camera.Eye, scene.OutlineOptions!.CameraPosition);
         Assert.Equal(7, pose.ParentModelIndex);
         Assert.Equal(new Vector3(2, 3, 4), pose.LookAt);
@@ -91,7 +101,10 @@ public sealed class ResolvedOutputCameraTests
         foreach (int frame in new[] { 0, 10 })
         {
             playback.Seek(frame);
-            var scene = D3D12OriginalOutlineTests.Box();
+            var rawBox = D3D12OriginalOutlineTests.Box();
+            var scene = new OriginalFrameScene(rawBox.Surface, rawBox.Outline,
+                rawBox.OutlineOptions! with { ModelWidth = 1f },
+                rawBox.Options, rawBox.Materials, rawBox.Lighting, rawBox.EditorOverlay);
             var camera = playback.Camera;
             var rotation = Matrix4x4.CreateLookAtLeftHanded(camera.Eye, camera.Target, camera.Up);
             rotation.M41 = rotation.M42 = rotation.M43 = 0;
@@ -105,7 +118,7 @@ public sealed class ResolvedOutputCameraTests
             using var actual = await renderer.CaptureAsync(packet, TestContext.Current.CancellationToken);
             byte[] pixels = actual.Pixels.ToArray();
             Assert.Equal(reference.Capture(expected, 96, 72).Rgba, pixels);
-            Assert.Equal(new byte[] { 20, 24, 32, 255 }, pixels[..4]);
+            Assert.Equal(new byte[] { 19, 23, 30, 255 }, pixels[..4]);
             uint background = BitConverter.ToUInt32(pixels, 0);
             Assert.Contains(Enumerable.Range(1, pixels.Length / 4 - 1), i => BitConverter.ToUInt32(pixels, 4 * i) != background);
             if (first is null) first = pixels; else Assert.NotEqual(first, pixels);

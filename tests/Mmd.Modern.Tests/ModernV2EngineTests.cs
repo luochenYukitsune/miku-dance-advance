@@ -25,7 +25,7 @@ public sealed class ModernV2EngineTests
     public void V2EmbeddedShadersAreIsolatedFromV1EmbeddedShaderCount()
     {
         var v1Names = D3D12EmbeddedShaders.ListEmbeddedShaderNames();
-        Assert.Equal(108, v1Names.Count);
+        Assert.Equal(51, v1Names.Count);
 
         var v2Names = ModernV2ShaderLibrary.ListEmbeddedV2ShaderNames();
         Assert.Contains("ShaderInterop.hlsli", v2Names);
@@ -2503,7 +2503,7 @@ public sealed class ModernV2EngineGpuTests
                 new OriginalStyleScene(snapshot, [new OriginalStyleMaterialBinding(new(0.6f, 0.6f, 0.7f))]),
                 null,
                 null,
-                new OriginalFrameOptions(OriginalAlphaBlendMode.Normal, false, false, PipelineMode: RenderPipelineMode.ModernV2),
+                new OriginalFrameOptions(OriginalAlphaBlendMode.Normal, true, false, PipelineMode: RenderPipelineMode.ModernV2),
                 flags);
         }
 
@@ -2897,7 +2897,7 @@ public sealed class ModernV2EngineGpuTests
             new OriginalFrameMaterialFlags(false, false, false) { SemanticRole = MaterialSemanticRole.Stage },
             new OriginalFrameMaterialFlags(false, false, false) { SemanticRole = MaterialSemanticRole.Cloth },
         };
-        var frameOpts = new OriginalFrameOptions(OriginalAlphaBlendMode.Normal, false, false, PipelineMode: RenderPipelineMode.ModernV2)
+        var frameOpts = new OriginalFrameOptions(OriginalAlphaBlendMode.Normal, true, false, PipelineMode: RenderPipelineMode.ModernV2)
         {
             ModernV2 = new ModernV2Options(
                 ModernV2ToneMappingMode.GtUchimura,
@@ -2905,10 +2905,10 @@ public sealed class ModernV2EngineGpuTests
         };
         var frame = new OriginalFrameScene(new OriginalStyleScene(snapshot, bindings), null, null, frameOpts, flags);
 
-        // Forward parity check: partial-alpha texture with Diffuse.W == 1 must classify as translucent, while binary cutout must not.
-        Assert.True(D3D12OriginalStyleRenderer.IsTranslucentMaterial(frame, 0));
-        Assert.False(D3D12OriginalStyleRenderer.IsTranslucentMaterial(frame, 1));
-        Assert.False(D3D12OriginalStyleRenderer.IsTranslucentMaterial(frame, 2));
+        // Translucent parity check: partial-alpha texture with Diffuse.W == 1 must classify as translucent, while binary cutout must not.
+        Assert.True(OriginalStyleHelpers.IsTranslucentMaterial(frame, 0));
+        Assert.False(OriginalStyleHelpers.IsTranslucentMaterial(frame, 1));
+        Assert.False(OriginalStyleHelpers.IsTranslucentMaterial(frame, 2));
 
         using var renderer = new D3D12FrameRenderer();
         var rendered = renderer.Render(frame, Width, Height);
@@ -2949,7 +2949,7 @@ public sealed class ModernV2EngineGpuTests
             new OriginalStyleScene(browSnap, [new(new(0.15f, 0.25f, 0.85f)), new(new(0.95f, 0.90f, 0.15f))]),
             null,
             null,
-            new OriginalFrameOptions(OriginalAlphaBlendMode.Normal, false, false, PipelineMode: RenderPipelineMode.ModernV2)
+            new OriginalFrameOptions(OriginalAlphaBlendMode.Normal, true, false, PipelineMode: RenderPipelineMode.ModernV2)
             {
                 ModernV2 = new ModernV2Options(
                     ModernV2ToneMappingMode.GtUchimura,
@@ -3110,7 +3110,7 @@ public sealed class ModernV2EngineGpuTests
         uint[] indices = [0, 2, 1, 0, 3, 2];
         var lightDir = Vector3.Normalize(new(0f, 0.2f, -1f));
         var flags = new[] { new OriginalFrameMaterialFlags(false, false, false) { SemanticRole = MaterialSemanticRole.Cloth } };
-        var frameOpts = new OriginalFrameOptions(OriginalAlphaBlendMode.Normal, false, false, PipelineMode: RenderPipelineMode.ModernV2)
+        var frameOpts = new OriginalFrameOptions(OriginalAlphaBlendMode.Normal, true, false, PipelineMode: RenderPipelineMode.ModernV2)
         {
             ModernV2 = new ModernV2Options(
                 ModernV2ToneMappingMode.GtUchimura,
@@ -3536,7 +3536,7 @@ public sealed class ModernV2EngineGpuTests
             new OriginalStyleScene(snap, bindings),
             null,
             null,
-            new OriginalFrameOptions(OriginalAlphaBlendMode.Normal, false, false, PipelineMode: RenderPipelineMode.ModernV2)
+            new OriginalFrameOptions(OriginalAlphaBlendMode.Normal, true, false, PipelineMode: RenderPipelineMode.ModernV2)
             {
                 ModernV2 = new ModernV2Options(
                     ModernV2ToneMappingMode.GtUchimura,
@@ -3547,7 +3547,7 @@ public sealed class ModernV2EngineGpuTests
 
         var frameOff = Build(false);
         var frameOn = Build(true);
-        Assert.True(D3D12OriginalStyleRenderer.IsTranslucentMaterial(frameOn, 2));
+        Assert.True(OriginalStyleHelpers.IsTranslucentMaterial(frameOn, 2));
 
         using var renderer = new D3D12FrameRenderer();
         var offImg = renderer.Render(frameOff, Width, Height);

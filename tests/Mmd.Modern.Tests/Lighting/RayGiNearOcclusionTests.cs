@@ -1,10 +1,8 @@
 using System.Numerics;
 using System.Text.Json;
-using Mmd.Modern.Demo;
-using Mmd.Modern.App;
 using Mmd.Modern.Core;
 using Mmd.Modern.Rendering.D3D12;
-using System.Runtime.InteropServices;
+using Mmd.Modern.ViewOutput;
 using Xunit;
 
 namespace Mmd.Modern.Tests;
@@ -57,31 +55,13 @@ public sealed class RayGiNearOcclusionTests
     [Fact]
     public void PreviewStartsOffAndNearOcclusionRequiresAnExplicitChoice()
     {
-        using var vm=new FrameViewportViewModel(new());
-        Assert.False(vm.GiEnabled);
-        Assert.Equal(.5f,vm.RayGiOptions.Strength);
-        Assert.Equal(16,vm.RayGiOptions.SamplesPerPixel);
-        Assert.Equal(0,vm.RayGiOptions.OcclusionStrength);
-        Assert.False(vm.NearOcclusionEnabled);
-        vm.NearOcclusionEnabled=true;
-        Assert.Equal(1,vm.RayGiOptions.OcclusionStrength);
-        vm.NearOcclusionEnabled=false;
-        Assert.Equal(0,vm.RayGiOptions.OcclusionStrength);
-        Assert.Equal(0,FrameViewportOptions.Parse(["--frame-viewer"]).RayGi!.OcclusionStrength);
-        Assert.Equal(0,FrameViewportOptions.Parse(["--frame-viewer","--gi-occlusion","off"]).RayGi!.OcclusionStrength);
-        Assert.Equal(1,FrameViewportOptions.Parse(["--frame-viewer","--gi-occlusion","on"]).RayGi!.OcclusionStrength);
-        Assert.Throws<ArgumentException>(()=>FrameViewportOptions.Parse(["--frame-viewer","--gi-occlusion","invalid"]));
-    }
-
-    [Fact]
-    public void SurfaceConstantsUseTwoAlignedRegisters()
-    {
-        Assert.Equal(32,Marshal.SizeOf<D3D12OriginalStyleRenderer.GiSurfaceConstants>());
-        var value=new D3D12OriginalStyleRenderer.GiSurfaceConstants(1,129,.5f,.75f,new(.2f,.3f,.4f,0));
-        var bytes=MemoryMarshal.AsBytes(MemoryMarshal.CreateReadOnlySpan(ref value,1));
-        Assert.Equal(.75f,BitConverter.ToSingle(bytes.Slice(12,4)));
-        Assert.Equal(.2f,BitConverter.ToSingle(bytes.Slice(16,4)));
-        Assert.Equal(.4f,BitConverter.ToSingle(bytes.Slice(24,4)));
+        var defaults = new ViewQualityOptions();
+        Assert.False(defaults.EffectiveGi.Enabled);
+        Assert.Equal(0f, defaults.EffectiveGi.OcclusionStrength);
+        Assert.Equal(16, defaults.EffectiveGi.SamplesPerPixel);
+        var explicitOcclusion = new RayGiOptions(LightingMode.HardwareRayTracing, Strength: 0.5f, OcclusionStrength: 1f);
+        explicitOcclusion.Validate();
+        Assert.Equal(1f, explicitOcclusion.OcclusionStrength);
     }
 
     [Fact]

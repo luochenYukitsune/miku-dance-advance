@@ -82,9 +82,9 @@ public sealed class EditorPreviewSettingsAsyncTests : IAsyncDisposable
             vm.SurfaceOrderIndex = 1;
 
             initialGate.SetResult(new EditorPreviewCapabilities(
-                Gi: new(false, true, 65, 11, true, true, true, true, true, null),
+                Gi: new(true, 65, true, true, true),
                 SpatialUpscalingAvailable: true,
-                Fsr: new(D3D12FsrRuntimeStatus.ContextCreated, "mock-fsr", "Mock Adapter", null, Array.Empty<D3D12FsrProviderProbe>(), null, "ok")));
+                FsrStatus: ViewFsrRuntimeStatus.ContextCreated));
 
             await UntilAsync(() => vm.CapabilitiesReady);
             Assert.True(refreshButton.IsEnabled);
@@ -100,7 +100,7 @@ public sealed class EditorPreviewSettingsAsyncTests : IAsyncDisposable
             Assert.False(refreshButton.IsEnabled);
 
             refreshGate.SetResult(new EditorPreviewCapabilities(
-                Gi: new(false, true, 65, 11, true, true, true, true, false, null),
+                Gi: new(true, 65, true, true, false),
                 SpatialUpscalingAvailable: true));
 
             await UntilAsync(() => vm.CapabilitiesReady);
@@ -114,6 +114,67 @@ public sealed class EditorPreviewSettingsAsyncTests : IAsyncDisposable
             dialog.Close();
             Dispatcher.UIThread.RunJobs();
         }
+        return true;
+    }, Token).WaitAsync(TimeSpan.FromSeconds(15), Token);
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ObservedCapabilityFailureSurvivesClosingPreviewAndReachesOutput(bool faultedTask) => await session.Dispatch(async () =>
+    {
+        var adapter = $"probe-fixture-{Guid.NewGuid():N}";
+        var runtime = new EditorPreviewRuntimeInfo(adapter, false, 96, 64);
+        var paths = EditorOptionalRuntimePaths.Resolve();
+        Assert.False(EditorPreviewCapabilities.TryGetCached(paths, adapter, out _));
+        var quality = EditorPreferences.DefaultPreviewQuality with { Antialiasing = FrameAntialiasing.Taa };
+        var vm = new EditorPreviewSettingsViewModel(quality, runtime: runtime,
+            capabilitiesPending: true, hasPhysicalStageMaterial: true);
+        var dialog = new EditorPreviewSettingsWindow(vm, (_, _) => faultedTask
+            ? Task.FromException<EditorPreviewCapabilities>(new InvalidOperationException("Probe fixture failure"))
+            : Task.FromResult(new EditorPreviewCapabilities { DeviceUnavailableReason = "Probe fixture failure" }));
+        dialog.Show();
+        try
+        {
+            await UntilAsync(() => vm.CapabilitiesReady);
+            Assert.True(vm.HasPhysicalStageConflict);
+            Assert.False(vm.CanResolvePhysicalStageConflict);
+        }
+        finally
+        {
+            dialog.Close();
+            Dispatcher.UIThread.RunJobs();
+        }
+
+        Assert.True(EditorPreviewCapabilities.TryGetCached(paths, adapter, out var observed));
+        Assert.NotNull(observed?.DeviceUnavailableReason);
+        Assert.Equal(EditorCapabilityAvailability.Unavailable, observed!.PathTracingSoftwareAvailability);
+        var output = new OutputSettingsViewModel(null, 0, 0, false, quality, true, null,
+            hasPhysicalStageMaterial: true);
+        output.ApplyGiCapabilities(observed);
+        Assert.True(output.GiCapabilitiesReady);
+        Assert.True(output.HasPhysicalStageConflict);
+        Assert.False(output.CanResolvePhysicalStageConflict);
+        return true;
+    }, Token).WaitAsync(TimeSpan.FromSeconds(15), Token);
+
+    [Fact]
+    public async Task ClosingBeforeProbeCompletionDoesNotPublishANewCapabilityState() => await session.Dispatch(async () =>
+    {
+        var adapter = $"probe-fixture-{Guid.NewGuid():N}";
+        var runtime = new EditorPreviewRuntimeInfo(adapter, false, 96, 64);
+        var gate = new TaskCompletionSource<EditorPreviewCapabilities>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var vm = new EditorPreviewSettingsViewModel(EditorPreferences.DefaultPreviewQuality,
+            runtime: runtime, capabilitiesPending: true);
+        var dialog = new EditorPreviewSettingsWindow(vm, (_, _) => gate.Task);
+        dialog.Show();
+        Dispatcher.UIThread.RunJobs();
+        dialog.Close();
+        gate.SetResult(new EditorPreviewCapabilities { DeviceUnavailableReason = "Late stale failure" });
+        await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Background);
+        Assert.False(EditorPreviewCapabilities.TryGetCached(EditorOptionalRuntimePaths.Resolve(), adapter, out _));
+        Assert.Equal(EditorCapabilityAvailability.Unknown, new EditorPreviewCapabilities().PathTracingSoftwareAvailability);
+        Assert.Equal(EditorCapabilityAvailability.Available,
+            new EditorPreviewCapabilities(Gi: new(true, 65, true, true, false)).PathTracingSoftwareAvailability);
         return true;
     }, Token).WaitAsync(TimeSpan.FromSeconds(15), Token);
 

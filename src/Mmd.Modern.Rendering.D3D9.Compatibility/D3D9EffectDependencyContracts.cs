@@ -1,3 +1,5 @@
+using Mmd.Modern.Formats;
+
 namespace Mmd.Modern.Rendering.D3D9.Compatibility;
 
 public enum D3D9EffectDependencyStatus { Complete, Incomplete, Unsupported, Cancelled }

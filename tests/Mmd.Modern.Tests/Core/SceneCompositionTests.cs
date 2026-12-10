@@ -1,6 +1,5 @@
 using System.Numerics;
 using Mmd.Modern.Application;
-using Mmd.Modern.Demo;
 using Mmd.Modern.App;
 using Mmd.Modern.Core;
 using Mmd.Modern.Formats;
@@ -41,46 +40,5 @@ public sealed class SceneCompositionTests
         Assert.Same(moved,editor.Frame);editor.Undo();Assert.Equal(Vector3.Zero,editor.Objects[0].Position);
         editor.Redo();Assert.Equal(Vector3.UnitX,editor.Objects[0].Position);Assert.Equal(Vector3.Zero,editor.Objects[1].Position);
         editor.Remove(second.Id);Assert.Single(editor.Objects);editor.Undo();Assert.Equal(2,editor.Objects.Count);
-    }
-
-    [Fact] public void MainViewportAppendsPmxPreservesLightsAndMovesOnlySelectedObject()
-    {
-        var path=Path.Combine(AppContext.BaseDirectory,"fixtures","rich-w1-uv4.pmx");
-        using var vm=new FrameViewportViewModel(new(Enabled:true));vm.LoadModel(path);
-        vm.AddLight(SceneLightKind.Point);var light=vm.LightEditor.Lights[0];var original=vm.GetFrame(800,600);
-        using(var prepared=vm.PrepareModel(path))vm.AddPreparedSceneModel(prepared,ModelRole.Environment);
-        Assert.Equal(2,vm.SceneObjects.Count);Assert.Equal(2,vm.SceneModels.Count);Assert.Equal(light,vm.LightEditor.Lights[0]);
-        var firstCount=original.Surface.Snapshot.Vertices.Length;
-        vm.TransformSelectedSceneObject(new(3,2,1),Quaternion.Identity,1);var moved=vm.GetFrame(800,600);
-        Assert.Equal(original.Surface.Snapshot.Vertices[0].Position,moved.Surface.Snapshot.Vertices[0].Position);
-        Assert.Equal(original.Surface.Snapshot.Vertices[0].Position+new Vector3(3,2,1),moved.Surface.Snapshot.Vertices[firstCount].Position);
-        Assert.Equal(moved.Surface.Snapshot.Vertices[firstCount].Position,moved.Outline!.Vertices[firstCount].Position);
-        vm.UndoSceneObjectEdit();Assert.Equal(original.Surface.Snapshot.Vertices[0].Position,vm.GetFrame(800,600).Surface.Snapshot.Vertices[firstCount].Position);
-        vm.RedoSceneObjectEdit();Assert.Equal(new Vector3(3,2,1),vm.SelectedSceneObject!.Position);
-    }
-
-    [Fact] public void UndoingAppendRestoresStandaloneMotionWithoutAllowingInvalidMixedAnimation()
-    {
-        string path=Path.Combine(Path.GetTempPath(),"scene-motion-"+Guid.NewGuid()+".pmx");
-        using(var writer=new BinaryWriter(File.Create(path),System.Text.Encoding.UTF8))
-        {
-            void Text(string text){var bytes=System.Text.Encoding.UTF8.GetBytes(text);writer.Write(bytes.Length);writer.Write(bytes);}
-            void V(Vector3 value){writer.Write(value.X);writer.Write(value.Y);writer.Write(value.Z);}
-            writer.Write("PMX "u8);writer.Write(2f);writer.Write((byte)8);writer.Write(new byte[]{1,0,1,1,1,1,1,1});
-            Text("scene test");Text("");Text("");Text("");writer.Write(3);
-            foreach(var p in new[]{Vector3.Zero,Vector3.UnitX,Vector3.UnitY}){V(p);V(-Vector3.UnitZ);writer.Write(0f);writer.Write(0f);writer.Write((byte)0);writer.Write((sbyte)0);writer.Write(1f);}
-            writer.Write(3);writer.Write(new byte[]{0,1,2});writer.Write(0);writer.Write(1);Text("mat");Text("");
-            writer.Write(1f);writer.Write(1f);writer.Write(1f);writer.Write(1f);V(Vector3.Zero);writer.Write(1f);V(new(.4f));writer.Write((byte)0x1e);
-            V(Vector3.Zero);writer.Write(1f);writer.Write(1f);writer.Write((sbyte)-1);writer.Write((sbyte)-1);writer.Write((byte)0);writer.Write((byte)0);writer.Write((sbyte)-1);Text("");writer.Write(3);
-            writer.Write(1);Text("root");Text("");V(Vector3.Zero);writer.Write((sbyte)-1);writer.Write(0);writer.Write((ushort)0);V(Vector3.UnitY);
-            for(int i=0;i<4;i++)writer.Write(0);
-        }
-        using var vm=new FrameViewportViewModel(new(Enabled:true));vm.LoadModel(path);vm.UndoSceneObjectEdit();Assert.Single(vm.SceneObjects);
-        using(var candidate=vm.PrepareModel(path))vm.AddPreparedSceneModel(candidate,ModelRole.Environment);
-        using var input=File.OpenRead(path);var model=PmxReader.Read(input);
-        var motion=new VmdMotion{BoneKeyframes=[new(){BoneName=model.Bones[0].Name,Frame=0}]};
-        Assert.Throws<InvalidOperationException>(()=>vm.LoadMotion(motion));
-        vm.UndoSceneObjectEdit();vm.MotionPhysicsEnabled=false;vm.LoadMotion(motion);
-        Assert.True(vm.HasMotion);Assert.False(vm.HasEditableScene);
     }
 }

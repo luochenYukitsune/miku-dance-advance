@@ -8,7 +8,7 @@ using Mmd.Modern.Application;
 using Mmd.Modern.Core;
 using Mmd.Modern.Formats;
 using Mmd.Modern.Physics;
-using Mmd.Modern.Rendering.D3D9.Compatibility;
+using Mmd.Modern.ViewOutput;
 
 namespace Mmd.Modern.PluginApi2.E2E.Tests.Harness;
 
@@ -558,7 +558,7 @@ public static class SyntheticAssetBuilders
         File.WriteAllText(compilerPath, "fixture");
         var engine = new EditorCompatibilityRenderEngine(
             new EditorCompatibilityRuntimeSource(nativePath, d3dxPath, compilerPath),
-            D3D9SurfaceIsolation.NoConfiguredMmeOrEmm);
+            ClassicCompatSurfaceIsolation.NoConfiguredMmeOrEmm);
 
         var workspace = new EditorProjectWorkspace(engine)
         {

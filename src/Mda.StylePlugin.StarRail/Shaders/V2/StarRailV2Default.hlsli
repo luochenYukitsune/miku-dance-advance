@@ -54,7 +54,7 @@ MdaV2SurfaceOutput MdaV2EvaluateSurface(MdaV2SurfaceInput sIn, DrawConstantsData
 
     // 1. Flip double-sided geometry normal BEFORE sphere-map sampling + linear albedo
     float3 geoN = StarRailV2SafeNormalize(sIn.WorldNormal, float3(0.0, 1.0, 0.0));
-    if (!sIn.IsFrontFace && drawData.ReactiveAndPolicy.w > 0.5)
+    if (!sIn.IsFrontFace && drawData.ReactiveAndPolicy.w > 0.5 && dot(geoN, sIn.ViewDir) < 0.0)
         geoN = -geoN;
 
     float4 albedoSample = MdaV2SampleLinearAlbedo(drawData, sIn.Uv, sIn.VertexColor);
@@ -62,12 +62,21 @@ MdaV2SurfaceOutput MdaV2EvaluateSurface(MdaV2SurfaceInput sIn, DrawConstantsData
     float3 albedo = albedoSample.rgb;
     if ((matFlags & MDA_MAT_SPHERE_MULTIPLY) != 0u)
         albedo = MdaV2ApplySphereMap(drawData, albedo, geoN, sphereAlpha);
+    float3 nativeAlbedo = albedo;
     float subTexAlpha = 1.0;
     if ((matFlags & (MDA_MAT_SUB_TEXTURE_MULTIPLY | MDA_MAT_SUB_TEXTURE_ADD)) != 0u)
+    {
         albedo = MdaV2ApplySubTexture(drawData, albedo, sIn.AdditionalUv, subTexAlpha);
-    float alpha = StarRailV2ClipAndResolveAlpha(drawData, albedoSample.a * sphereAlpha * subTexAlpha, matFlags);
+        if ((matFlags & MDA_MAT_SUB_TEXTURE_MULTIPLY) != 0u)
+            nativeAlbedo = albedo;
+    }
+    float alpha = saturate(albedoSample.a * sphereAlpha * subTexAlpha);
     if (!isStage && !isFace && !isEye)
+    {
         albedo = StarRailV2ApplyTreatmentAlbedo(albedo, valueContrast);
+        if ((matFlags & MDA_MAT_SUB_TEXTURE_ADD) == 0u)
+            nativeAlbedo = albedo;
+    }
 
     float lightStrength = max(g_PrimaryLightDirAndStrength.w, 0.0);
     float3 lightColor = max(g_PrimaryLightColorAndFloor.rgb, 0.0) * lightStrength;
@@ -84,12 +93,24 @@ MdaV2SurfaceOutput MdaV2EvaluateSurface(MdaV2SurfaceInput sIn, DrawConstantsData
     float hairOnFaceVis = 1.0;
     float shadowVis = StarRailV2EvalPrimaryShadow(
         sIn, drawData, geoN, shadingN, lightDir, isFace, isEye, isStage, worldDx, worldDy, hairOnFaceVis);
+    MdaV2ClipGeometricCoverage(drawData, alpha, sIn.WorldNormal);
+    alpha = MdaV2ApplySubTextureToonAlpha(drawData, alpha, matFlags, dot(geoN, lightDir), shadowVis);
 
     float rawNdotL = dot(shadingN, lightDir);
     float litFactor;
     if (isFace)
     {
-        litFactor = animeFaceCelLit * shadowVis;
+        float celLit = animeFaceCelLit * shadowVis;
+        if (drawData.StylizedLightParams.z > 0.5 && drawData.StylizedFaceLightDir.w > 0.5)
+        {
+            float3 flDir = StarRailV2SafeNormalize(drawData.StylizedFaceLightDir.xyz, -g_CameraForwardAndNear.xyz);
+            float headDirLit = saturate(dot(flDir, lightDir));
+            litFactor = lerp(celLit, max(celLit, headDirLit * shadowVis), saturate(drawData.StylizedLightParams.y) * 0.55);
+        }
+        else
+        {
+            litFactor = celLit;
+        }
     }
     else if (isEye)
     {
@@ -108,11 +129,13 @@ MdaV2SurfaceOutput MdaV2EvaluateSurface(MdaV2SurfaceInput sIn, DrawConstantsData
         litFactor = pow(saturate(baseLit), shadeGamma);
     }
 
-    // 4. Low-frequency chromatic scene ambient (NEVER realistic specular IBL on characters!)
-    float3 lowFreqAmbient = MdaV2ComputeLowFrequencyAmbient(shadingN, sIn.ScreenUv, !isStage);
-    float3 ambientBase = MdaV2ResolveAmbientBase(drawData, lowFreqAmbient, isStage);
+    // 4. Low-frequency chromatic scene ambient + RayGI (NEVER realistic specular IBL on characters!)
+    MdaV2GiContext gi = MdaV2BeginRayGiAmbient(drawData, shadingN, sIn.ScreenUv, !isStage, isStage, matFlags);
+    float3 lowFreqAmbient = gi.LowFreqAmbient;
+    float3 ambientBase = gi.AmbientBase;
 
     float3 directColor;
+    float3 nativePaletteBudget = float3(-1.0, -1.0, -1.0);
     if (isStage)
     {
         bool isPhysicalStage = (matFlags & MDA_MAT_PHYSICAL_STAGE) != 0u;
@@ -122,7 +145,8 @@ MdaV2SurfaceOutput MdaV2EvaluateSurface(MdaV2SurfaceInput sIn, DrawConstantsData
             ? (MdaV2SampleToonRamp(drawData, stageNdotL) * smoothstep(0.0, 0.15, stageNdotL))
             : float3(stageNdotL, stageNdotL, stageNdotL);
         float hemi = saturate(shadingN.y * 0.5 + 0.5);
-        directColor = albedo * (lightColor * 1.55 * directRamp * shadowVis + ambientBase * lerp(0.65, 1.0, hemi));
+        float3 giDirect = MdaV2ComputeStageRayGiBounce(gi, albedo, directRamp);
+        directColor = albedo * (lightColor * 1.55 * directRamp * shadowVis + ambientBase * lerp(0.65, 1.0, hemi)) + giDirect;
     }
     else
     {
@@ -183,11 +207,14 @@ MdaV2SurfaceOutput MdaV2EvaluateSurface(MdaV2SurfaceInput sIn, DrawConstantsData
         float3 styledShadow = max(chromaBoost * shadowColor * envShadowChroma, float3(0.03, 0.03, 0.04));
         float3 celShadow = lerp(toonShadow * envShadowChroma, styledShadow, saturate(shadowStrength));
 
+        float3 litLight = max(lightColor * 1.05, ambientBase);
+        float3 giToonRef = shadowStrength > 1e-4 ? min(toonShadow, celShadow) : toonShadow;
         directColor = albedo * StarRailV2ComposeTwoZoneCel(lightColor, celShadow, ambientBase, litFactor);
+        directColor = MdaV2ApplyCharacterRayGiAndAo(drawData, gi, albedo, directColor, litLight, giToonRef);
 
         // Gentle StarRail porcelain face floor preserving crisp two-zone warm-peach cel shadow under direct sunlight
         float effectiveHairVis = lerp(1.0, hairOnFaceVis, smoothstep(0.18, 0.50, litFactor));
-        if (isFace)
+        if (isFace && shadowStrength > 0.0)
         {
             float3 faceSoftFloor = albedo * max(lightColor, ambientBase) * float3(0.56, 0.48, 0.46);
             directColor = lerp(directColor, max(directColor, faceSoftFloor), 0.14 * effectiveHairVis * smoothstep(0.18, 0.85, shadowVis));
@@ -219,6 +246,8 @@ MdaV2SurfaceOutput MdaV2EvaluateSurface(MdaV2SurfaceInput sIn, DrawConstantsData
         float effectiveHueShift = (isEye || isFace) ? 0.0 : (g_LightingFeedback.z * 0.20);
         directColor = MdaV2ApplyTerminatorAndShadowHue(
             directColor, albedo, litFactor, 0.0, effectiveHueShift, isSkinOrFace);
+        nativePaletteBudget = MdaV2ComputeNativePaletteBudget(
+            drawData, matFlags, albedo, litLight, directColor, giToonRef);
     }
 
     // 6. Specular & Stylized Additive Sphere Map accents (silky Kajiya-Kay hair + dual-layer cel cloth specular)
@@ -255,13 +284,13 @@ MdaV2SurfaceOutput MdaV2EvaluateSurface(MdaV2SurfaceInput sIn, DrawConstantsData
 
     // 7. Additional Scene Native Lights with Toon Multi-Light Banding & Clamp
     float3 multiLight = MdaV2EvaluateAdditionalNativeLights(
-        drawData, sIn.WorldPosition, shadingN, albedo, isFace || isEye, isStage);
+        drawData, sIn.WorldPosition, shadingN, nativeAlbedo, isFace || isEye, isStage, nativePaletteBudget);
 
     // 8. Perceptual pigment grade + backface darkening + HDR emission
     float3 litSum = isStage
         ? (directColor + specContrib + multiLight)
         : StarRailV2ApplyLinearGrade(directColor + specContrib + multiLight, saturation, contrast, brightness, isFace);
-    if (!sIn.IsFrontFace && !isStage)
+    if (!sIn.IsFrontFace && !isStage && shadowStrength > 0.0)
         litSum *= 0.72;
     float3 finalHdr = SanitizeHdr(litSum + max(drawData.EmissionAndCutoff.rgb, 0.0));
 

@@ -1,7 +1,7 @@
 using System.Numerics;
 using Mmd.Modern.Core;
 using Mmd.Modern.Rendering.D3D12;
-using Vortice.D3DCompiler;
+using Mmd.Modern.Rendering.D3D12.ModernV2;
 using Xunit;
 
 namespace Mmd.Modern.Tests;
@@ -11,14 +11,18 @@ namespace Mmd.Modern.Tests;
 public sealed class D3D12DiffusionGpuTests
 {
     [Theory]
-    [InlineData("VSMain", "vs_5_1")]
-    [InlineData("PSHorizontal", "ps_5_1")]
-    [InlineData("PSComposite", "ps_5_1")]
-    public void NativeStagesCompile(string entry,string target)
+    [InlineData("PostBloom.hlsl", "PSDiffusionBlur", "ps_6_0")]
+    [InlineData("PostToneMap.hlsl", "PSToneMap", "ps_6_0")]
+    public void NativeStagesCompile(string fileName, string entry, string target)
     {
-        var code=Compiler.Compile(D3D12DiffusionPass.Source,entry,"diffusion-test.hlsl",target,
-            ShaderFlags.EnableStrictness|ShaderFlags.OptimizationLevel3).ToArray();
-        Assert.Equal(new byte[]{68,88,66,67},code[..4]);
+        var dxc = DxcShaderCompiler.GetOrCreateShared();
+        var compiled = dxc.CompilePixel(
+            ModernV2ShaderLibrary.ReadEmbedded(fileName),
+            entry,
+            target,
+            ModernV2ShaderLibrary.SharedIncludeSource,
+            sourceName: $"ModernV2/{fileName}");
+        Assert.NotEmpty(compiled.Dxil);
     }
 
     [Theory, Trait("Category","Gpu")]
@@ -33,6 +37,7 @@ public sealed class D3D12DiffusionGpuTests
         using var session=new D3D12FrameSession();
         var frame=Frame();
         var baseline=session.Capture(frame,width,height);
+        int baselineRgPasses=session.ModernV2Statistics!.RenderGraph!.ExecutedPasses;
         var actual=session.Capture(frame,width,height,diffusion:new(true,strength,extent));
         var expected=DiffusionReferenceImage.Apply(baseline.Rgba,width,height,strength,extent);
         for(int i=0;i<actual.Rgba.Length;i++)
@@ -43,7 +48,8 @@ public sealed class D3D12DiffusionGpuTests
             else Assert.InRange(Math.Abs(actual.Rgba[i]-expected[i]),0,2);
         }
         Assert.Equal(baseline.DrawCalls+2,actual.DrawCalls);
-        Assert.Equal(2,session.LastRecordings.Count(r=>r.Channel.StartsWith("diffusion:")));
+        Assert.Equal(baselineRgPasses+2,session.ModernV2Statistics!.RenderGraph!.ExecutedPasses);
+        Assert.Contains(session.LastRecordings,r=>r.Channel=="modern-v2:tonemap-srgb");
         Assert.Equal(baseline.Rgba,session.Capture(frame,width,height).Rgba);
     }
 
@@ -56,16 +62,16 @@ public sealed class D3D12DiffusionGpuTests
         // Compare bypass modes to the established warm path, not cold staging.
         Assert.Equal(baseline.Rgba,session.Capture(frame,65,49).Rgba);
         var warm=session.Statistics!;
+        int warmGraphPasses=session.ModernV2Statistics!.RenderGraph!.ExecutedPasses;
         foreach(var options in new D3D12DiffusionOptions[]{D3D12DiffusionOptions.Off,new(false,1,.01f),new(true,0,.01f)})
         {
             Assert.Equal(baseline.Rgba,session.Capture(frame,65,49,diffusion:options).Rgba);
             Assert.Equal(warm.ShaderCompilations,session.Statistics!.ShaderCompilations);
             Assert.Equal(warm.PipelineCreations,session.Statistics!.PipelineCreations);
-            Assert.DoesNotContain(session.LastRecordings,r=>r.Channel.StartsWith("diffusion:"));
+            Assert.Equal(warmGraphPasses,session.ModernV2Statistics!.RenderGraph!.ExecutedPasses);
             Assert.Equal(warm.FrameOwnedAllocations,session.Statistics!.FrameOwnedAllocations);
         }
-        Assert.Equal(0UL,D3D12DiffusionMemoryBudget.Measure(session.Runtime,65,49,false));
-        Assert.True(D3D12DiffusionMemoryBudget.Measure(session.Runtime,65,49,true)>0);
+        Assert.True(session.ModernV2Statistics!.Active);
     }
 
     [Fact, Trait("Category","Gpu")]
@@ -108,12 +114,15 @@ public sealed class D3D12DiffusionGpuTests
         var frame=new OriginalFrameScene(source.Surface,options:source.Options! with
             {Antialiasing=FrameAntialiasing.Smaa1X,SpatialSamples=2});
         var baseline=session.Capture(frame,65,49);
+        int baselinePasses=session.ModernV2Statistics!.RenderGraph!.ExecutedPasses;
         var actual=session.Capture(frame,65,49,diffusion:new(true,.7f,.01f));
         var expected=DiffusionReferenceImage.Apply(baseline.Rgba,65,49,.7,.01);
         for(int i=0;i<actual.Rgba.Length;i++)Assert.InRange(Math.Abs(actual.Rgba[i]-expected[i]),0,2);
-        Assert.Equal(2,session.LastRecordings.Count(r=>r.Channel.StartsWith("diffusion:")));
-        Assert.All(session.LastTargets.Where(t=>t.Name.StartsWith("$diffusion-")),t=>
-            {Assert.Equal(65,t.Width);Assert.Equal(49,t.Height);});
+        Assert.Equal(baselinePasses+2,session.ModernV2Statistics!.RenderGraph!.ExecutedPasses);
+        var channels=session.LastRecordings.Select(r=>r.Channel).ToList();
+        int tonemapIdx=channels.IndexOf("modern-v2:tonemap-srgb");
+        int smaaIdx=channels.IndexOf("smaa:neighborhood");
+        Assert.True(tonemapIdx>=0 && smaaIdx>tonemapIdx,$"Expected modern-v2:tonemap-srgb before smaa:neighborhood, got {string.Join(" -> ",channels)}");
     }
 
     private static OriginalFrameScene Frame()
@@ -129,6 +138,9 @@ public sealed class D3D12DiffusionGpuTests
             [new("authored test pattern",8,8,pixels)],camera:new(new(0,0,-5),Vector3.Zero,Vector3.UnitY,3,.1f,30),
             lightDirection:-Vector3.UnitZ);
         return new(new(scene,[new(Vector3.One)],new(Vector3.One,Vector3.Zero,Matrix4x4.Identity,OriginalTextureSampling.PointClamp)),
-            options:new(OriginalAlphaBlendMode.Normal,true,false));
+            options:new(OriginalAlphaBlendMode.Normal,true,false)
+            {
+                ModernV2=new ModernV2Options(ExposureEv:-1.5f,ToneMapping:ModernV2ToneMappingMode.None,Shadow:new ModernV2ShadowOptions(EnableContactShadow:false))
+            });
     }
 }

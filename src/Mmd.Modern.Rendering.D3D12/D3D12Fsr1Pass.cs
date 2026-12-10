@@ -18,8 +18,8 @@ internal sealed class D3D12Fsr1Pass(D3D12GpuRuntime runtime, D3D12GpuCache cache
 
     internal Result Record(D3D12RecordingContext context, D3D12GpuTarget input, int width, int height, D3D12SpatialUpscalingOptions options)
     {
-        if (input.Depth || input.Format != Format.R8G8B8A8_UNorm || !input.Initialized)
-            throw new InvalidOperationException("FSR1 requires initialized RGBA8 scene color.");
+        if (input.Depth || input.Format is not (Format.R8G8B8A8_UNorm or Format.R16G16B16A16_Float) || !input.Initialized)
+            throw new InvalidOperationException("FSR1 requires initialized RGBA8 or RGBA16F scene color.");
         var device = context.Device; var commands = context.Commands;
         var compiled = GetShaders();
         var root = cache.Get("fsr1:root", () => runtime.CreateRootSignature(
@@ -42,9 +42,12 @@ internal sealed class D3D12Fsr1Pass(D3D12GpuRuntime runtime, D3D12GpuCache cache
             device.CreateRenderTargetView(resource, null, handle);
             return runtime.Transients.Track(new(name, resource, handle, width, height, format, false));
         }
-        // Keep reconstructed samples at float precision between filters. Final output follows the existing RGBA8 contract.
-        var easu = Allocate("$fsr1-easu", 0, options.EnableRcas ? Format.R32G32B32A32_Float : Format.R8G8B8A8_UNorm);
-        var rcas = options.EnableRcas ? Allocate("$fsr1-rcas", 1, Format.R8G8B8A8_UNorm) : null;
+        Format outputFormat = input.Format == Format.R16G16B16A16_Float
+            ? Format.R16G16B16A16_Float
+            : Format.R8G8B8A8_UNorm;
+        // Keep reconstructed samples at float precision between filters. Final output follows the input precision contract.
+        var easu = Allocate("$fsr1-easu", 0, options.EnableRcas ? Format.R32G32B32A32_Float : outputFormat);
+        var rcas = options.EnableRcas ? Allocate("$fsr1-rcas", 1, outputFormat) : null;
         device.CreateShaderResourceView(input.Resource, null, srv.GetCPUDescriptorHandleForHeapStart());
         if (rcas is not null) device.CreateShaderResourceView(easu.Resource, null, srv.GetCPUDescriptorHandleForHeapStart().Offset(1, srvStride));
         commands.UnsetRenderTargets(); context.Transition(input, ResourceStates.PixelShaderResource);
@@ -52,7 +55,8 @@ internal sealed class D3D12Fsr1Pass(D3D12GpuRuntime runtime, D3D12GpuCache cache
         commands.IASetPrimitiveTopology(PrimitiveTopology.TriangleList);
         commands.RSSetViewport(0, 0, width, height, 0, 1);
         commands.RSSetScissorRect(new RawRect(0, 0, width, height));
-        Vector4[] constants = [new(input.Width, input.Height, width, height), new(options.RcasSharpness, 0, 0, 0)];
+        bool preserveAlpha = input.Format == Format.R16G16B16A16_Float;
+        Vector4[] constants = [new(input.Width, input.Height, width, height), new(options.RcasSharpness, preserveAlpha ? 1f : 0f, 0, 0)];
         ulong address = context.UploadConstants(MemoryMarshal.AsBytes(constants.AsSpan()));
         void Draw(string pass, D3D12GpuTarget target, int descriptor, byte[] pixel)
         {

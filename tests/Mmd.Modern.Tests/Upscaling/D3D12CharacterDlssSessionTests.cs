@@ -40,7 +40,7 @@ public sealed class D3D12CharacterDlssSessionTests(ITestOutputHelper output)
     public void FullCharacterUsesActualQueriedDimensionsAndRestoresOffBytes(D3D12DlssQuality quality)
     {
         var frame = D3D12CharacterFsrSessionTests.Character(); var options = Options(quality);
-        using var session = new D3D12FrameSession(); using var original = new D3D12OriginalStyleRenderer();
+        using var session = new D3D12FrameSession(); using var original = new D3D12FrameRenderer();
         var baseline = original.Render(frame, Width, Height);
         Assert.Equal(baseline.Rgba, session.Capture(frame, Width, Height).Rgba);
         var query = session.QueryDlssCapabilities(Width, Height, options);
@@ -65,9 +65,9 @@ public sealed class D3D12CharacterDlssSessionTests(ITestOutputHelper output)
         { Assert.Equal(Width, stats.RenderWidth); Assert.Equal(Height, stats.RenderHeight); }
         else
         { Assert.InRange(stats.RenderWidth, 1, Width - 1); Assert.InRange(stats.RenderHeight, 1, Height - 1); }
-        Assert.Contains(session.LastRecordings, item => item.Channel == "original-frame");
-        Assert.Contains(session.LastRecordings, item => item.Channel == "dlss:temporal");
-        Assert.DoesNotContain(session.LastRecordings, item => item.Channel is "fsr:temporal" or "xess:temporal");
+        Assert.True(session.ModernV2Statistics is { Active: true, SceneDrawCalls: > 0 });
+        Assert.Contains(session.LastRecordings, item => item.Channel == "modern-v2:dlss-hdr");
+        Assert.DoesNotContain(session.LastRecordings, item => item.Channel is "modern-v2:fsr-hdr" or "modern-v2:xess-hdr");
         Assert.Equal(Width * Height * 4, captured.Rgba.Length); Assert.Equal(1, session.Statistics!.ReadbackCount);
         // Stable composited background and interior body color exercise the shared linear color bridge.
         for (int channel = 0; channel < 3; channel++)

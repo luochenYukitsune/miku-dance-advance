@@ -6,6 +6,7 @@
   <ItemGroup>
     <!-- Reference only the zero-dependency plugin contracts assembly; the host provides it at load time. -->
     <ProjectReference Include="../../src/Mmd.Modern.Plugins.Contracts/Mmd.Modern.Plugins.Contracts.csproj" Private="false" />
+    <EmbeddedResource Include="Shaders\V2\*.hlsli" LogicalName="Shaders.V2.%(Filename)%(Extension)" />
     <None Update="mda-plugin.json" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

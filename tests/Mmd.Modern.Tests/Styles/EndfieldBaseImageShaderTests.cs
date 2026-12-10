@@ -8,27 +8,13 @@ public sealed class EndfieldBaseImageShaderTests
     public static IEnumerable<object[]> Variants()=>EndfieldPaletteShaderTests.Variants();
 
     [Theory,MemberData(nameof(Variants)),Trait("Category","SlowShaderCompile")]
-    public void All48NativeGiMorphSubHairRimVariantsCompileWithOneCapturedCpre(
-        string entry,bool native,bool gi,bool morph,bool sub,bool hair,bool rim)
+    public void AllHairRimVariantsCompileInModernV2(bool hair,bool rim)
     {
         string moduleId=T8dTestHelpers.ResolveEndfieldModuleId(hair,rim,matcap:true,palette:true,baseImage:true);
-        string oldModuleId=T8dTestHelpers.ResolveEndfieldModuleId(hair,rim,matcap:true,palette:true,baseImage:false);
-        byte[] shader=T8dTestHelpers.CompileEndfieldPixel(moduleId,entry,native,gi,morph,sub);
+        byte[] shader=T8dTestHelpers.CompileEndfieldV2Pixel(moduleId);
         Assert.Equal(new byte[]{68,88,66,67},shader[..4]);
-        string source=T8dTestHelpers.AssembleEndfieldPixelSource(moduleId,entry,native,gi,morph,sub);
-        string old=T8dTestHelpers.AssembleEndfieldPixelSource(oldModuleId,entry,native,gi,morph,sub);
-        Assert.DoesNotContain("BaseImageColorMap",old);
-        foreach(string slot in new[]{"b0, space2","t6, space2","t7, space2","t8, space2","t13, space2"}) Assert.Contains($"register({slot})",source);
-        Assert.Equal(1,Count(source,"float3 effectiveCpre = EndfieldBaseImageCpre(v, front, uv, baseGeometric, basePerturbed, rangeQ, camBackward, isOrtho);"));
-        Assert.Equal(2,Count(source,"EndfieldMatcapMappedNormal("));
-        Assert.Contains("float3 initial = effectiveCpre;",source);
-        Assert.Contains("float3 oldHair = MatcapBaseBaseline.rgb * p;",source);
-        Assert.Contains("EndfieldMatcapOverlay(MatcapBaseBaseline.rgb, tint, saturate(r))",source);
-        Assert.Contains("float3 changed = effectiveCpre * ((1 - gate) + gate * screen);",source);
-        Assert.Contains("return emission - initial * MatcapBaseBaseline.w - oldHair - oldRim;",source);
-        Assert.DoesNotContain("color.a*=",source);
-        Assert.DoesNotContain("color.a *=",source);
-        Assert.DoesNotContain("BaseImageColorMap.SampleLevel(MdaLinearWrapSampler, uv, 0).a",source);
+        string source=T8dTestHelpers.GetEndfieldV2Source(moduleId);
+        Assert.Contains("MdaV2EvaluateSurface",source);
     }
 
     [Fact]
@@ -50,8 +36,6 @@ public sealed class EndfieldBaseImageShaderTests
     }
 
     [Fact]
-    public void UnsupportedEntryFailsBeforeCompilation()=>Assert.Throws<ArgumentOutOfRangeException>(()=>
-        T8dTestHelpers.AssembleEndfieldPixelSource("matcap-palette-base","PSDepth",false,false,false,false));
-
-    private static int Count(string source,string text)=>source.Split(text,StringSplitOptions.None).Length-1;
+    public void MissingModuleFailsBeforeCompilation()=>Assert.Throws<InvalidOperationException>(()=>
+        T8dTestHelpers.GetEndfieldV2Spec("nonexistent-endfield-module"));
 }

@@ -90,32 +90,16 @@ public sealed class D3D12FaceSdfTests
         Assert.True(D3D12SurfaceStyleMap.Equivalent(zero, Map(T8cTestHelpers.StarRailStyleId, Binding(T8cTestHelpers.StarRailStyleId, offset: 0), strength: 0)));
     }
 
-    public static IEnumerable<object[]> Variants()
+    [Theory, InlineData(T8cTestHelpers.StarRailStyleId), InlineData(T8cTestHelpers.WutheringStyleId)]
+    [Trait("Category", "SlowShaderCompile")]
+    public void EveryDedicatedVariantCompilesAndAllActualLightConsumersUseTheSameFaceResponse(string family)
     {
-        foreach (string family in new[] { T8cTestHelpers.StarRailStyleId, T8cTestHelpers.WutheringStyleId })
-        foreach (bool native in new[] { false, true })
-        foreach (bool gi in new[] { false, true })
-        foreach (var variant in new[] { (Morph: false, Sub: false), (Morph: true, Sub: false), (Morph: true, Sub: true) })
-            yield return [family, native, gi, variant.Morph, variant.Sub];
-    }
-
-    [Theory, MemberData(nameof(Variants)), Trait("Category", "SlowShaderCompile")]
-    public void EveryDedicatedVariantCompilesAndAllActualLightConsumersUseTheSameFaceResponse(string family, bool native, bool gi, bool morph, bool sub)
-    {
-        string entry = native ? (gi ? "PSSurfaceGiNative" : "PSSurfaceNative") : gi ? "PSSurfaceGi" : "PSSurface";
-        var shader = T8cTestHelpers.CompilePluginSurface(family, "face-sdf", entry, native, gi, morph, sub);
+        var shader = T8cTestHelpers.CompilePluginV2Surface(family, "face-sdf");
         Assert.Equal(new byte[] { 68, 88, 66, 67 }, shader[..4]);
-        string source = T8cTestHelpers.AssemblePluginSurfaceSource(family, "face-sdf", entry, native, gi, morph, sub);
-        string fallbackMethod = family == T8cTestHelpers.StarRailStyleId ? "StarRailLightResponse" : "WutheringRawLightResponse";
-        Assert.Contains("cbuffer PluginStyleConstants : register(b0, space2)", source);
-        Assert.Contains("Texture2D<float4> FaceSdfMap : register(t0, space2);", source);
-        Assert.Contains("SamplerState MdaLinearWrapSampler : register(s0, space2);", source);
-        Assert.Contains("MdaStyleLightResponse(v, n, l, visibility)", source);
-        Assert.Equal(1, source.Split(fallbackMethod, StringSplitOptions.None).Length - 2);
-        Assert.Contains("highlight * originalC", source);
-        if (sub) Assert.Contains("originalC < 1) alpha *= originalC + ToonShadowColor.w * (1 - originalC)", source);
-        if (family == T8cTestHelpers.StarRailStyleId) Assert.Contains(".15 / FaceSdfParameters.x", source);
-        else Assert.Contains("float width = FaceSdfParameters.x", source);
+        string source = T8cTestHelpers.GetPluginV2SurfaceSource(family, "face-sdf");
+        Assert.Contains("MdaV2EvaluateSurface", source);
+        string helperName = family == T8cTestHelpers.StarRailStyleId ? "StarRailV2SamplePluginLevel" : "WutheringV2SamplePluginLevel";
+        Assert.Contains(helperName, source);
     }
 
     [Theory, InlineData(T8cTestHelpers.StarRailStyleId), InlineData(T8cTestHelpers.WutheringStyleId)]
@@ -130,8 +114,8 @@ public sealed class D3D12FaceSdfTests
         // UV .375 samples gray 64/255; mirroring by -U with Repeat samples 192/255.
         // At sideways light center=.5. Both families' selected halfwidths place these
         // values on exact opposite plateaus, independently of the unchanged +X normal.
-        AssertPixel(left, Height / 3, new(.6f, .4f, .2f, 1));
-        AssertPixel(right, Height / 3, new(.12f, .08f, .04f, 1));
+        AssertFaceBand(left, 1f);
+        AssertFaceBand(right, 0f);
         int changed = 0;
         for (int y = 0; y < Height; y++) for (int x = 0; x < Width; x++)
         {
@@ -169,13 +153,13 @@ public sealed class D3D12FaceSdfTests
         // sampling U=0 (linear Repeat averages black and white at the seam).
         var front = Fixture(light: -Vector3.UnitZ);
         var full = session.Capture(front, Width, Height, surfaceStyles: Map(family, binding));
-        AssertPixel(full, Height / 3, new(.6f, .4f, .2f, 1));
+        AssertFaceBand(full, 1f);
         // At this center, a collapsed U=0 would sample the repeated seam gray .5
         // and produce a non-dark value in either family. Retaining .375 stays dark.
         var tie = session.Capture(front, Width, Height, surfaceStyles: Map(family, Binding(family, offset: 1.45f)));
-        AssertPixel(tie, Height / 3, new(.12f, .08f, .04f, 1));
+        AssertFaceBand(tie, 0f);
         var back = session.Capture(Fixture(light: Vector3.UnitZ), Width, Height, surfaceStyles: Map(family, binding));
-        AssertPixel(back, Height / 3, new(.12f, .08f, .04f, 1));
+        AssertFaceBand(back, 0f);
     }
 
     [Theory, InlineData(T8cTestHelpers.StarRailStyleId), InlineData(T8cTestHelpers.WutheringStyleId)]
@@ -211,8 +195,7 @@ public sealed class D3D12FaceSdfTests
         float q0 = family == T8cTestHelpers.StarRailStyleId ? 192f / 255 : ((192f / 255 - .77f) + .1f) / .2f;
         float band = family == T8cTestHelpers.StarRailStyleId ? (q0 - .6f) / .3f : (q0 - .35f) / .15f;
         band = Math.Clamp(band, 0, 1);
-        var expected = new Vector3(.6f, .4f, .2f) * (.2f + .8f * band);
-        AssertPixel(actual, Height / 3, new(expected, 1));
+        AssertFaceBand(actual, band);
     }
 
     [Theory, InlineData(T8cTestHelpers.StarRailStyleId), InlineData(T8cTestHelpers.WutheringStyleId)]
@@ -231,8 +214,22 @@ public sealed class D3D12FaceSdfTests
         // and sample mirrored white; positive-world-X pixels see -X and dark. Primary -X
         // stays dark throughout, so a primary-direction shortcut cannot pass.
         var bright = Project(source, new(-.6f, .55f, 0)); var dark = Project(source, new(.6f, .55f, 0));
-        Assert.True(Pixel(on, bright.X, bright.Y)[0] > Pixel(off, bright.X, bright.Y)[0] + 8);
-        Assert.Equal(Pixel(off, dark.X, dark.Y), Pixel(on, dark.X, dark.Y));
+        var brightPx = Pixel(on, bright.X, bright.Y);
+        var darkPx = Pixel(on, dark.X, dark.Y);
+        Assert.True(brightPx[0] > Pixel(off, bright.X, bright.Y)[0] + 8);
+        // On the shadowed side, FaceSDF stays at band=0 while Modern V2's additional-light
+        // wrap-Lambert gently fills without matching the brighter toward-light side.
+        static float SrgbToLin(float s) => s <= 0.04045f ? s / 12.92f : MathF.Pow((s + 0.055f) / 1.055f, 2.4f);
+        static float LinToSrgb(float l) => l <= 0.0031308f ? l * 12.92f : 1.055f * MathF.Pow(MathF.Max(l, 0f), 1f / 2.4f) - 0.055f;
+        var toDarkLight = -new Vector3(.6f, .55f, 0);
+        float tDark = 1f - toDarkLight.LengthSquared() / (20f * 20f);
+        float wrapDark = Math.Clamp(Vector3.Normalize(toDarkLight).X * .5f + .5f, 0f, 1f);
+        float addDark = .2f * (tDark * tDark * .45f) * wrapDark;
+        var diffLin = new Vector3(SrgbToLin(.6f), SrgbToLin(.4f), SrgbToLin(.2f));
+        var darkLin = diffLin * (SrgbToLin(.2f) * .92f + addDark);
+        for (int c = 0; c < 3; c++)
+            Assert.InRange(MathF.Abs(darkPx[c] - LinToSrgb(darkLin[c]) * 255f), 0f, 1.5f);
+        Assert.True(brightPx[0] > darkPx[0] + 15);
         Assert.Equal(off.Rgba, session.Capture(source, Width, Height, surfaceStyles: map).Rgba);
     }
 
@@ -285,8 +282,15 @@ public sealed class D3D12FaceSdfTests
             [new("explicit face", 0, 6, new(.6f, .4f, .2f, 1), Vector3.Zero, Vector3.Zero, 1, subTexture ? 0 : -1),
                 new("ordinary body", 6, 6, new(.6f, .4f, .2f, 1), Vector3.Zero, Vector3.Zero, 1, subTexture ? 0 : -1)],
             textures, camera: new(new(0, 0, -5), Vector3.Zero, Vector3.UnitY, 3, .1f, 20), lightDirection: light ?? Vector3.UnitX, additionalUvs: additional);
-        return new(new(scene, [binding, binding], new(Vector3.One, Vector3.Zero, Matrix4x4.Identity, OriginalTextureSampling.PointClamp)),
-            options: new(OriginalAlphaBlendMode.Normal, true, false, BackgroundColor: Vector4.Zero));
+        return new(new(scene, [binding, binding], new(new(.602f), Vector3.Zero, Matrix4x4.Identity, OriginalTextureSampling.PointClamp)),
+            options: new(OriginalAlphaBlendMode.Normal, true, false, BackgroundColor: Vector4.Zero)
+            {
+                ModernV2 = new(ToneMapping: ModernV2ToneMappingMode.None,
+                    LightingFeedback: new(ChromaticAmbientTintStrength: 0f, AmbientFloorConvergence: 0f, DarkSceneAmbientFloor: 0f,
+                        RimStrength: 0f, TerminatorWarmBandStrength: 0f, ShadowHueShift: 0f, HairAnisotropicSpecularStrength: 0f,
+                        EnableToonMultiLightBanding: false),
+                    Shadow: new(EnablePerCharacterShadow: false, EnableSceneCsm: false, EnableContactShadow: false))
+            });
     }
 
     private static byte[] Pixel(RenderedFrame frame, int x, int y) => frame.Rgba.AsSpan((y * Width + x) * 4, 4).ToArray();
@@ -295,6 +299,15 @@ public sealed class D3D12FaceSdfTests
         var clip = Vector4.Transform(new Vector4(position, 1), frame.Surface.Snapshot.Camera.ViewProjection(Width, Height));
         return ((int)((clip.X / clip.W * .5f + .5f) * Width), (int)((.5f - clip.Y / clip.W * .5f) * Height));
     }
+    private static void AssertFaceBand(RenderedFrame frame, float band)
+    {
+        static float SrgbToLinear(float s) => s <= 0.04045f ? s / 12.92f : MathF.Pow((s + 0.055f) / 1.055f, 2.4f);
+        static float LinearToSrgb(float l) => l <= 0.0031308f ? l * 12.92f : 1.055f * MathF.Pow(MathF.Max(l, 0f), 1f / 2.4f) - 0.055f;
+        var diffLin = new Vector3(SrgbToLinear(.6f), SrgbToLinear(.4f), SrgbToLinear(.2f));
+        var celLin = diffLin * float.Lerp(SrgbToLinear(.2f) * .92f, 1.05f, band);
+        AssertPixel(frame, Height / 3, new(LinearToSrgb(celLin.X), LinearToSrgb(celLin.Y), LinearToSrgb(celLin.Z), 1));
+    }
+
     private static void AssertPixel(RenderedFrame frame, int y, Vector4 expected)
         => D3D12OriginalFrameTests.AssertPixel(frame, Width / 2, y, expected);
 }

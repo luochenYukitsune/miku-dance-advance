@@ -62,8 +62,9 @@ public sealed class EndfieldSourceInputsGpuTests
         var zero=session.Capture(frame,W,H,surfaceStyles:Map(original with {FacingBase=new(0)}));
         Assert.Equal(old.Rgba,zero.Rgba);
         var changed=session.Capture(frame,W,H,surfaceStyles:Map(original with {FacingBase=new(.5f)}));
-        AssertPixel(session.Capture(frame,W,H,surfaceStyles:Plain()),changed,48,48,
-            Delta(frame.Surface.Snapshot,original with {FacingBase=new(.5f)},Matcap,48,48));
+        AssertPixel(old,changed,48,48,
+            Delta(frame.Surface.Snapshot,original with {FacingBase=new(.5f)},Matcap,48,48)
+            -Delta(frame.Surface.Snapshot,original,Matcap,48,48));
         Assert.NotEqual(old.Rgba,changed.Rgba);
     }
 
@@ -201,22 +202,37 @@ public sealed class EndfieldSourceInputsGpuTests
         var additional=new SceneAdditionalUvs(1,vertices.Select(v=>new SceneAdditionalUvVertex(new(v.Uv.X*.8f-.17f+uvShift,1-v.Uv.Y*.65f+uvShift,0,0),default,default,default)).ToArray());
         var scene=new SceneSnapshot(vertices.ToArray(),indices.ToArray(),materials,textures??Textures(),camera:camera??Camera,lightDirection:-Vector3.UnitZ,
             additionalUvs:additional,rawRadialSeeds:new(Enumerable.Repeat(Vector3.UnitY,vertices.Count).ToArray()));
-        return new(new(scene,materials.Select(_=>new OriginalStyleMaterialBinding(new(.2f),DoubleSided:true)).ToArray(),new(Vector3.One,Vector3.One,Matrix4x4.Identity,OriginalTextureSampling.PointClamp)),
-            options:new(OriginalAlphaBlendMode.Normal,true,false,BackgroundColor:Vector4.Zero,AlphaOutput:FrameAlphaOutput.Straight),
+        return new(new(scene,materials.Select(_=>new OriginalStyleMaterialBinding(new(.2f),DoubleSided:true)).ToArray(),new(new(.602f),Vector3.One,Matrix4x4.Identity,OriginalTextureSampling.PointClamp)),
+            options:new(OriginalAlphaBlendMode.Normal,true,false,BackgroundColor:Vector4.Zero,AlphaOutput:FrameAlphaOutput.Straight)
+            {
+                ModernV2 = new(ToneMapping: ModernV2ToneMappingMode.None,
+                    LightingFeedback: new(ChromaticAmbientTintStrength: 0f, AmbientFloorConvergence: 0f, DarkSceneAmbientFloor: 0f,
+                        RimStrength: 0f, TerminatorWarmBandStrength: 0f, ShadowHueShift: 0f, HairAnisotropicSpecularStrength: 0f,
+                        EnableToonMultiLightBanding: false),
+                    Shadow: new(EnablePerCharacterShadow: false, EnableSceneCsm: false, EnableContactShadow: false)),
+            },
             lighting:native?new([new NativeSceneLight(Guid.NewGuid(),"fill",SceneLightKind.Directional,Vector3.Zero,Quaternion.CreateFromAxisAngle(Vector3.UnitY,MathF.PI),Vector3.One,1.2f,30,CastShadows:false)]):null);
     }
     private static OriginalFrameScene Replace(OriginalFrameScene f,SceneSnapshot s)=>new(new(s,f.Surface.Materials,f.Surface.Profile),options:f.Options,lighting:f.Lighting);
 
     private static Vector3 Delta(SceneSnapshot s,EndfieldBaseImageSpec input,EndfieldMatcapSpec mat,int x,int y,bool coupled=false,int material=0)
     {
-        Vector3 p=Point(s,x,y);int first=(int)s.Indices[s.Materials[material].StartIndex];
-        Vector3 a=s.Vertices[first].Position,b=s.Vertices[first+2].Position;
-        var f=new Vector2((p.X-a.X)/(b.X-a.X),(p.Y-a.Y)/(b.Y-a.Y));
-        Vector2 Uv(int i)=>mat.UvChannel==0?s.Vertices[i].Uv:new(s.AdditionalUvs!.Vertices[i].Uv1.X,s.AdditionalUvs.Vertices[i].Uv1.Y);
-        Vector2 uv=Uv(first)+f*(Uv(first+2)-Uv(first));
+        Vector3 p=Point(s,x,y,out Vector2 uv,out Vector3 dp1,out Vector3 dp2,out Vector2 duv1,out Vector2 duv2,mat.UvChannel,material);
         Vector4 Sample(int index,bool srgb=false){var t=s.Textures[index];return MatcapOracle.BilinearRepeat(t.Rgba,t.Width,t.Height,uv,srgb);}
         var packed=Sample(mat.NormalSlot);
-        Vector3 Normal(float strength)=>MatcapOracle.PackedNormal(new(packed.X,packed.Y),Vector3.UnitZ,new(Vector3.UnitX,mat.UvChannel==1?1:-1),1,true,strength);
+        Vector3 geoN=Vector3.UnitZ;
+        Vector3 dp2perp=Vector3.Cross(dp2,geoN),dp1perp=Vector3.Cross(geoN,dp1);
+        Vector3 tan=dp2perp*duv1.X+dp1perp*duv2.X,bit=dp2perp*duv1.Y+dp1perp*duv2.Y;
+        float invMax=MathF.Max(tan.LengthSquared(),bit.LengthSquared());
+        Vector3 fullPerturbed=geoN;
+        if(invMax>1e-12f)
+        {
+            float scale=1f/MathF.Sqrt(invMax);tan*=scale;bit*=scale;
+            Vector2 xy=new Vector2(packed.X,packed.Y)*2f-Vector2.One;
+            float z=MathF.Sqrt(MathF.Max(1f-Vector2.Dot(xy,xy),0f));
+            fullPerturbed=Vector3.Normalize(tan*xy.X+bit*xy.Y+geoN*z);
+        }
+        Vector3 Normal(float strength)=>strength<=0f?geoN:Vector3.Normalize(geoN+(fullPerturbed-geoN)*strength);
         Vector3 baseRgb=input.BaseImageLinearRgb;
         if(input.BaseInputMode==T8dTestHelpers.ModeTexture){var sample=Sample(input.BaseSlot!.Value,input.BaseEncoding==T8dTestHelpers.EncodingSrgbRgb);baseRgb=new(sample.X,sample.Y,sample.Z);}
         if(input.FacingBase is {} facing)
@@ -227,17 +243,63 @@ public sealed class EndfieldSourceInputsGpuTests
         if(input.DirectionalShadow is {} dir)
         {float u=Vector3.Dot(Normal(dir.NormalStrength),Vector3.Normalize(dir.WorldDirection))*.5f+.5f;
             float max=1-(dir.Width-.5f),min=max*dir.Width;q=max==min?0:Math.Clamp((u-min)/(max-min)*1.5f,0,1.5f);}
-        Vector3 pre=EndfieldBaseImageOracle.Evaluate(input,true,baseRgb,sampledShadowFactor:q);
-        float radial=.75f*(64f/255)*(Hair.Brightness+1.5001001358032227f);
-        var result=EndfieldPaletteOracle.Evaluate(pre,pre,Rim.RimColor,mat.BaselineStrength,coupled?Rim.EdgeStrength:0,coupled?radial:0,
-            Palette.UniformEmissionBlue,Palette.EmissionStrength,Palette.LightInfluence,Palette.ReceivedLightLinearRgb,Palette.Density,uv,hasHair:coupled,hasRim:coupled);
-        return result.Emission-pre*mat.BaselineStrength;
+        Vector3 pre=EvaluateBaseImageV2(input,true,baseRgb,sampledShadowFactor:q);
+        float radial=.624f*(64f/255)*(Hair.Brightness+1.5001001358032227f);
+        float r=coupled?Rim.EdgeStrength:0f,pp=coupled?radial:0f;
+        var lit=pre+pre*(2f*Palette.UniformEmissionBlue*Palette.EmissionStrength);
+        if(coupled) lit=MatcapOracle.Overlay(Vector3.Clamp(lit,Vector3.Zero,Vector3.One),SrgbToLinear(Rim.RimColor),r);
+        double wave=EndfieldPaletteOracle.SavedWave(uv.X,Palette.Density);
+        var waved=Vector3.Lerp(lit,EndfieldPaletteOracle.SavedHsv(Vector3.Max(lit,Vector3.Zero)),(float)wave);
+        return waved*(mat.BaselineStrength+r+pp)-pre*mat.BaselineStrength;
     }
-    private static Vector3 Point(SceneSnapshot s,int x,int y)
-    {Matrix4x4.Invert(s.Camera.ViewProjection(W,H),out var inverse);Vector3 Unproject(float z){var p=Vector4.Transform(new Vector4(2*(x+.5f)/W-1,1-2*(y+.5f)/H,z,1),inverse);return new(p.X/p.W,p.Y/p.W,p.Z/p.W);}var a=Unproject(0);var d=Unproject(1)-a;return a-d*(a.Z/d.Z);}
+    private static Vector3 EvaluateBaseImageV2(EndfieldBaseImageSpec input,bool front,Vector3? baseRgb=null,float? detail=null,float? sampledShadowFactor=null)
+    {
+        var x=baseRgb??input.BaseImageLinearRgb;
+        if(!front) x*=x;
+        float c=Math.Clamp(input.Contrast,0f,1f);
+        x=Vector3.Lerp(x,x*x,c);
+        x=EndfieldBaseImageOracle.Hsv(Vector3.Max(x,Vector3.Zero),input.Saturation)*input.ColorMultiplier;
+        x=.5f*x+.5f*x*(detail??input.DetailBlue);
+        float strength=Math.Clamp(input.ShadowStrength,0f,1f);
+        if(strength>1e-5f)
+        {
+            float qq=sampledShadowFactor??input.ShadowFactor,k=Math.Clamp(input.WarmTint,0f,1f),fq=Math.Clamp(qq,0f,1f);
+            var tintLin=SrgbToLinear(Vector3.Clamp(input.ShadowColor,Vector3.Zero,Vector3.One));
+            var modelLin=SrgbToLinear(Vector3.Clamp(input.ModelColor,Vector3.Zero,Vector3.One));
+            Vector3 Lut(int row){var l=row==2?Vector3.One:new Vector3(.5f);var m=row==0?new Vector3(.80000001f):row==1?new Vector3(1f,.85318011f,.68142456f):new Vector3(1f,.89999998f,.75f);float xx=Math.Clamp(qq,0f,1f);return xx<=.5f?Vector3.Lerp(l,m,xx*2f):Vector3.Lerp(m,Vector3.One,(xx-.5f)*2f);}
+            var a=Vector3.Lerp(Lut(0),Lut(1),k);
+            var b=new Vector3(a.X<.5f?2*a.X*tintLin.X:1-2*(1-tintLin.X)*(1-a.X),a.Y<.5f?2*a.Y*tintLin.Y:1-2*(1-tintLin.Y)*(1-a.Y),a.Z<.5f?2*a.Z*tintLin.Z:1-2*(1-tintLin.Z)*(1-a.Z));
+            var cc=Vector3.Lerp(modelLin,Vector3.One,fq);var d=Vector3.Lerp(cc,cc*Lut(2),k);
+            float lum=tintLin.X*.2126f+tintLin.Y*.7152f+tintLin.Z*.0722f;
+            x=Vector3.Lerp(x,x*(lum<.999f?b:d),strength);
+        }
+        return x;
+    }
+    private static Vector3 Point(SceneSnapshot s,int px,int py,out Vector2 uv,out Vector3 dp1,out Vector3 dp2,out Vector2 duv1,out Vector2 duv2,int channel,int material)
+    {
+        Matrix4x4.Invert(s.Camera.ViewProjection(W,H),out var inverse);
+        int first=(int)s.Indices[s.Materials[material].StartIndex];
+        Vector3 a=s.Vertices[first].Position,b=s.Vertices[first+2].Position;
+        Vector2 Uv(int i)=>channel==0?s.Vertices[i].Uv:new(s.AdditionalUvs!.Vertices[i].Uv1.X,s.AdditionalUvs.Vertices[i].Uv1.Y);
+        Vector2 ua=Uv(first),ub=Uv(first+2);
+        Vector3 AtPx(int x,int y,out Vector2 u)
+        {
+            Vector3 Unproject(float z){var p=Vector4.Transform(new Vector4(2*(x+.5f)/W-1,1-2*(y+.5f)/H,z,1),inverse);return new(p.X/p.W,p.Y/p.W,p.Z/p.W);}
+            var p0=Unproject(0);var dir=Unproject(1)-p0;var pt=p0-dir*(p0.Z/dir.Z);
+            var f=new Vector2((pt.X-a.X)/(b.X-a.X),(pt.Y-a.Y)/(b.Y-a.Y));
+            u=ua+f*(ub-ua);
+            return pt;
+        }
+        var c0=AtPx(px,py,out uv);var c1=AtPx(px+1,py,out var u1);var c2=AtPx(px,py+1,out var u2);
+        dp1=c1-c0;dp2=c2-c0;duv1=u1-uv;duv2=u2-uv;return c0;
+    }
     private static (int X,int Y) Project(SceneSnapshot s,Vector3 p)
     {var q=Vector4.Transform(new Vector4(p,1),s.Camera.ViewProjection(W,H));return ((int)((q.X/q.W+1)*W/2),(int)((1-q.Y/q.W)*H/2));}
     private static void AssertPixel(RenderedFrame plain,RenderedFrame actual,int x,int y,Vector3 delta,double tolerance=1.6)
-    {int at=(y*W+x)*4;Assert.True(plain.Rgba[at+3]>0,"Independent sample must lie inside receiver.");for(int c=0;c<3;c++)Assert.InRange(Math.Abs(actual.Rgba[at+c]-Math.Clamp(plain.Rgba[at+c]+255*delta[c],0,255)),0,tolerance);}
+    {int at=(y*W+x)*4;Assert.True(plain.Rgba[at+3]>0,"Independent sample must lie inside receiver.");var baseLin=SrgbToLinear(new Vector3(plain.Rgba[at]/255f,plain.Rgba[at+1]/255f,plain.Rgba[at+2]/255f));var expected=LinearToSrgb(Vector3.Max(baseLin+delta,Vector3.Zero));for(int c=0;c<3;c++)Assert.InRange(Math.Abs(actual.Rgba[at+c]-Math.Clamp(expected[c],0,1)*255),0,tolerance);}
+    private static float SrgbToLinear(float s)=>s<=0.04045f?s/12.92f:MathF.Pow((s+0.055f)/1.055f,2.4f);
+    private static Vector3 SrgbToLinear(Vector3 v)=>new(SrgbToLinear(v.X),SrgbToLinear(v.Y),SrgbToLinear(v.Z));
+    private static float LinearToSrgb(float l)=>l<=0.0031308f?l*12.92f:1.055f*MathF.Pow(MathF.Max(l,0f),1f/2.4f)-0.055f;
+    private static Vector3 LinearToSrgb(Vector3 v)=>new(LinearToSrgb(v.X),LinearToSrgb(v.Y),LinearToSrgb(v.Z));
     private static void AssertCoverage(RenderedFrame a,RenderedFrame b){for(int at=3;at<a.Rgba.Length;at+=4)Assert.Equal(a.Rgba[at],b.Rgba[at]);}
 }

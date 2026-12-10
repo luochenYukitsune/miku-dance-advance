@@ -295,12 +295,23 @@ public sealed class T1_F15_StyleInspectorAndBadgesTests
                 using System.Threading.Tasks;
                 using Mmd.Modern.Plugins.Contracts;
                 namespace E2E.StyleHost;
-                public sealed class StyleDef : RenderingStyleDefinitionBase
+                public sealed class StyleDef : RenderingStyleDefinitionBase, IModernV2RenderingStyleDefinition
                 {
                     public override string StyleId => "e2e.style";
                     public override LocalizedText DisplayName => LocalizedText.From("E2E Style");
+                    public StyleShaderAbiVersion SupportedShaderAbi => StyleShaderAbiVersion.V2;
                     public override IReadOnlyList<StyleParameterDescriptor> StyleParameters =>
                         [new StyleParameterDescriptor("saturationScale", LocalizedText.From("Saturation Scale"), StyleParameterKind.Float, DefaultNumber: 1.0, MinNumber: 0.0, MaxNumber: 2.0, Step: 0.05)];
+                    public IReadOnlyList<StyleV2ShaderModule> GetV2ShaderModules() =>
+                    [
+                        new StyleV2ShaderModule(
+                            "default",
+                            "MdaV2SurfaceOutput MdaV2EvaluateSurface(MdaV2SurfaceInput input, DrawConstantsData drawData) { return EvaluateBuiltInModernV2Surface(input); }",
+                            StyleV2ShaderAbi.DefaultSurfaceEntryPoint,
+                            StyleV2SurfaceFeatures.CustomSurfaceEval)
+                    ];
+                    public StyleV2DrawData? BuildV2MaterialDrawData(StyleDrawContext context, StyleV2SemanticRole semanticRole)
+                        => new("default", new StyleV2MaterialSurfaceContract(semanticRole));
                 }
                 public sealed class StylePlugin : IMdaPlugin, IRenderingStyleProvider
                 {

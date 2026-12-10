@@ -22,6 +22,8 @@ public sealed class D3D12SurfaceStyleMap
     /// Null disables automatic per-role stylized shading derivation.</summary>
     public IReadOnlyList<D3D12CharacterMaterialRole>? StylizedRoles { get; init; }
 
+    internal ModernV2.IModernV2PluginStyleProvider? V2PluginStylesOverride { get; set; }
+
     private SceneTexture?[][]? capturedPluginTextures;
     private string?[][]? capturedMikkFingerprints;
     private Vector3[]? capturedRawRadialSeeds;
@@ -79,6 +81,38 @@ public sealed class D3D12SurfaceStyleMap
         => IsDefaultStyle(materialIndex) ? null
             : RegisteredStyles.TryGetValue(StyleIds[materialIndex], out var reg) ? reg : null;
 
+    private static readonly D3D12PluginShaderModule DefaultStylizedHostModule = new(
+        ModuleId: "__host_stylized",
+        HlslSource: null,
+        Hooks: D3D12StyleShaderHookMask.AllowStylizedShadingWrapper
+            | D3D12StyleShaderHookMask.DisableStylizedSphereMaps
+            | D3D12StyleShaderHookMask.RequiresOutlineColorScale
+            | D3D12StyleShaderHookMask.RequiresSkinShadeBlend,
+        GeometryRequirements: D3D12StyleGeometryRequirements.None);
+
+    private static D3D12StyleShaderHookMask ResolveEffectiveHooks(
+        D3D12PluginShaderModule module,
+        D3D12PluginDrawData? drawData)
+    {
+        var hooks = drawData?.HookMaskOverride ?? module.EffectiveHooks;
+        if (!string.IsNullOrWhiteSpace(module.HlslSource))
+            hooks |= D3D12StyleShaderHookMask.HasStyleShaderCode;
+        if (drawData?.DisableStylizedSphereMaps is { } disableSphere)
+        {
+            if (disableSphere) hooks |= D3D12StyleShaderHookMask.DisableStylizedSphereMaps;
+            else hooks &= ~D3D12StyleShaderHookMask.DisableStylizedSphereMaps;
+        }
+        else if (module.DisableStylizedSphereMaps && drawData?.HookMaskOverride is null)
+        {
+            hooks |= D3D12StyleShaderHookMask.DisableStylizedSphereMaps;
+        }
+        if (drawData?.PreserveDirectLightPalette == true)
+            hooks |= D3D12StyleShaderHookMask.PreserveDirectLightPalette;
+        else if (drawData?.PreserveDirectLightPalette == false)
+            hooks &= ~D3D12StyleShaderHookMask.PreserveDirectLightPalette;
+        return hooks;
+    }
+
     internal D3D12PluginShaderModule? ResolveShaderModule(int materialIndex)
     {
         if (IsDefaultStyle(materialIndex)) return null;
@@ -91,12 +125,12 @@ public sealed class D3D12SurfaceStyleMap
         }
         if (reg?.ShaderModules is not null && reg.ShaderModules.TryGetValue("default", out var defaultModule))
             return defaultModule;
-        return D3D12StyleShaderAssembler.DefaultStylizedHostModule;
+        return DefaultStylizedHostModule;
     }
 
     internal D3D12StyleShaderHookMask EffectiveHookMask(int materialIndex)
         => ResolveShaderModule(materialIndex) is { } module
-            ? D3D12StyleShaderAssembler.ResolveEffectiveHooks(module, CharacterMaterials[materialIndex].PluginDraw)
+            ? ResolveEffectiveHooks(module, CharacterMaterials[materialIndex].PluginDraw)
             : D3D12StyleShaderHookMask.None;
 
     internal D3D12StyleGeometryRequirements EffectiveGeometryRequirements(int materialIndex)
@@ -319,6 +353,7 @@ public sealed class D3D12SurfaceStyleMap
         var captured = new D3D12SurfaceStyleMap(StyleIds, CharacterMaterials, RegisteredStyles)
         {
             StylizedRoles = StylizedRoles,
+            V2PluginStylesOverride = V2PluginStylesOverride,
         };
 
         if (hasTextures)
@@ -491,6 +526,47 @@ public sealed class D3D12SurfaceStyleMap
         }
 
         return true;
+    }
+
+    internal ModernV2.IModernV2PluginStyleProvider? TryCreateModernV2Provider(OriginalFrameScene frame)
+    {
+        if (V2PluginStylesOverride is not null)
+        {
+            return V2PluginStylesOverride is ModernV2.IModernV2FrameBindablePluginStyleProvider bindable
+                ? bindable.BindToFrame(frame, this)
+                : V2PluginStylesOverride;
+        }
+
+        if (IsDefault || RegisteredStyles.Count == 0)
+            return null;
+
+        bool anyBridge = false;
+        for (int i = 0; i < Count; i++)
+        {
+            if (!IsDefaultStyle(i) && ResolvePlugin(i)?.ModernV2Bridge is not null)
+            {
+                anyBridge = true;
+                break;
+            }
+        }
+        return anyBridge ? new SurfaceMapV2Provider(frame, this) : null;
+    }
+
+    private sealed class SurfaceMapV2Provider(OriginalFrameScene frame, D3D12SurfaceStyleMap map)
+        : ModernV2.IModernV2PluginStyleProvider, ModernV2.IModernV2PluginStyleEquatable
+    {
+        private readonly D3D12SurfaceStyleMap ownerMap = map;
+
+        public ModernV2.ModernV2PluginMaterialDrawData? ResolveMaterial(int materialIndex, MaterialSemanticRole defaultRole)
+        {
+            if ((uint)materialIndex >= (uint)ownerMap.Count || ownerMap.IsDefaultStyle(materialIndex))
+                return null;
+            var bridge = ownerMap.ResolvePlugin(materialIndex)?.ModernV2Bridge;
+            return bridge?.ResolveMaterial(frame, ownerMap, materialIndex, defaultRole);
+        }
+
+        public bool Matches(ModernV2.IModernV2PluginStyleProvider other)
+            => other is SurfaceMapV2Provider p && Equivalent(ownerMap, p.ownerMap);
     }
 
     private static bool SameTextureBytes(SceneTexture? left, SceneTexture? right)

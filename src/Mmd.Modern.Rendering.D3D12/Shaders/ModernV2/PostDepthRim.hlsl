@@ -69,11 +69,11 @@ float EvalRingRimV2(
         bool outP = any(coordP < 0) || any(coordP >= size);
         bool outM = any(coordM < 0) || any(coordM >= size);
 
-        float rawP = outP ? 1.0 : LoadBindlessDepth(g_Post.TexIndices0.y, coordP);
-        float rawM = outM ? 1.0 : LoadBindlessDepth(g_Post.TexIndices0.y, coordM);
+        float rawP = outP ? 0.0 : LoadBindlessDepth(g_Post.TexIndices0.y, coordP);
+        float rawM = outM ? 0.0 : LoadBindlessDepth(g_Post.TexIndices0.y, coordM);
 
-        bool bgP = !outP && rawP >= 0.999999;
-        bool bgM = !outM && rawM >= 0.999999;
+        bool bgP = !outP && rawP <= 0.0;
+        bool bgM = !outM && rawM <= 0.0;
 
         float2 uvP = (float2(coordP) + 0.5) * g_Post.Metrics.zw;
         float2 uvM = (float2(coordM) + 0.5) * g_Post.Metrics.zw;
@@ -107,7 +107,7 @@ float4 PSDepthRim(FullscreenVSOut input) : SV_Target0
 
     float4 sceneColor = LoadBindless2D(g_Post.TexIndices0.x, coord);
     float centerDepth = LoadBindlessDepth(g_Post.TexIndices0.y, coord);
-    if (centerDepth >= 0.999999 || g_Post.Params0.x <= 1e-4)
+    if (centerDepth <= 0.0 || g_Post.Params0.x <= 1e-4)
         return sceneColor;
 
     float4 semRaw = LoadBindless2D(g_Post.TexIndices0.w, coord);

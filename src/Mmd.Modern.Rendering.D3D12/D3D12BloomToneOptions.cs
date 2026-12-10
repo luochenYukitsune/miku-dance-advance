@@ -19,14 +19,14 @@ public sealed record D3D12BloomOptions(
 
     public void Validate()
     {
-        if (!float.IsFinite(Threshold) || Threshold is < 0f or > 1f)
-            throw new ArgumentOutOfRangeException(nameof(Threshold), "Bloom threshold must be finite and between 0 and 1.");
+        if (!float.IsFinite(Threshold) || Threshold is < 0f or > 20f)
+            throw new ArgumentOutOfRangeException(nameof(Threshold), "Bloom threshold must be finite and between 0 and 20.");
         if (!float.IsFinite(SoftKnee) || SoftKnee is < 0f or > 1f)
             throw new ArgumentOutOfRangeException(nameof(SoftKnee), "Bloom soft knee must be finite and between 0 and 1.");
-        if (!float.IsFinite(Intensity) || Intensity is < 0f or > 2f)
-            throw new ArgumentOutOfRangeException(nameof(Intensity), "Bloom intensity must be finite and between 0 and 2.");
-        if (!float.IsFinite(Scatter) || Scatter is < 0.1f or > 0.95f)
-            throw new ArgumentOutOfRangeException(nameof(Scatter), "Bloom scatter must be finite and between 0.1 and 0.95.");
+        if (!float.IsFinite(Intensity) || Intensity is < 0f or > 4f)
+            throw new ArgumentOutOfRangeException(nameof(Intensity), "Bloom intensity must be finite and between 0 and 4.");
+        if (!float.IsFinite(Scatter) || Scatter is < 0f or > 1f)
+            throw new ArgumentOutOfRangeException(nameof(Scatter), "Bloom scatter must be finite and between 0 and 1.");
     }
 
     internal void ValidateOutput(FrameAlphaOutput alphaOutput, float effectiveBackgroundAlpha)

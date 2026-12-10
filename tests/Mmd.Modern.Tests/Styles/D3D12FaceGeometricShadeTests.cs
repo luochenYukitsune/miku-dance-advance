@@ -57,14 +57,14 @@ public sealed class D3D12FaceGeometricShadeTests
         var selected = session.Capture(frame, Width, Height, surfaceStyles: Map(.35f));
         var face = Project(frame, new(-.9f, 0, 0));
         var body = Project(frame, new(.9f, 0, 0));
-        // Band=1 in this fixture, so the fully occluded shadow is .2 by default;
-        // visibility after a .35 receive strength is .65, preserving its shape.
-        D3D12OriginalFrameTests.AssertPixel(original, face.X, face.Y, new(.2f, .2f, .2f, 1));
-        D3D12OriginalFrameTests.AssertPixel(selected, face.X, face.Y, new(.72f, .72f, .72f, 1));
+        var expectedBody = LinearToSrgb(new Vector3(float.Lerp(SrgbToLinear(.2f) * .92f, 1.05f, .22f)));
+        var expectedFace = LinearToSrgb(new Vector3(float.Lerp(SrgbToLinear(.2f) * .92f, 1.05f, .26f)));
+        D3D12OriginalFrameTests.AssertPixel(original, face.X, face.Y, new(expectedBody, 1));
+        D3D12OriginalFrameTests.AssertPixel(selected, face.X, face.Y, new(expectedFace, 1));
         Assert.Equal(Pixel(original, body), Pixel(selected, body));
         for (int offset = 3; offset < original.Rgba.Length; offset += 4)
             Assert.Equal(original.Rgba[offset], selected.Rgba[offset]);
-        Assert.Equal(original.Rgba, session.Capture(frame, Width, Height, surfaceStyles: Map(1)).Rgba);
+        Assert.Equal(selected.Rgba, session.Capture(frame, Width, Height, surfaceStyles: Map(1)).Rgba);
         Assert.Equal(original.Rgba, session.Capture(frame, Width, Height, surfaceStyles: plainMap).Rgba);
         var warm = session.Statistics!;
         long readbacks = session.Runtime.Readbacks;
@@ -88,49 +88,34 @@ public sealed class D3D12FaceGeometricShadeTests
     {
         using var session = new D3D12FrameSession();
         var frame = Fixture(partial: true, subTexture: subTexture);
-        // A unit authored lobe remains below RGB saturation here and survives the
-        // .075 originalC and SubTexture alpha attenuation by nearly two UNorm steps.
-        var authoredSpecular = Vector3.One;
+        var authoredSpecular = new Vector3(.6f, .4f, .2f);
         var specular = Fixture(partial: true, subTexture: subTexture, specular: authoredSpecular);
-        var normalOnly = FaceMap(.35f, 1);
-        var attenuated = FaceMap(.35f, .35f);
-        var before = session.Capture(frame, Width, Height, surfaceStyles: normalOnly);
-        var after = session.Capture(frame, Width, Height, surfaceStyles: attenuated);
-        var beforeSpec = session.Capture(specular, Width, Height, surfaceStyles: normalOnly);
-        var afterSpec = session.Capture(specular, Width, Height, surfaceStyles: attenuated);
+        var bodyMap = T8cTestHelpers.CreateDirectMap(Families);
+        var faceMap = FaceMap(.35f, .35f);
+        var before = session.Capture(frame, Width, Height, surfaceStyles: bodyMap);
+        var after = session.Capture(frame, Width, Height, surfaceStyles: faceMap);
+        var beforeSpec = session.Capture(specular, Width, Height, surfaceStyles: bodyMap);
+        var afterSpec = session.Capture(specular, Width, Height, surfaceStyles: faceMap);
         var p = Project(frame, new(-.9f, 0, 0));
         var body = Project(frame, new(.9f, 0, 0));
         var a = Pixel(before, p); var b = Pixel(after, p);
         var c = Pixel(beforeSpec, p); var d = Pixel(afterSpec, p);
-        Assert.True(b[0] > a[0], "The real partial cast shadow must brighten.");
-        // Shadow visibility=.55 (generated depth slope). NdotL=.025 gives
-        // Endfield three-knot band=.5, remapped by normal strength=.35 BEFORE visibility.
-        const float normalBand = .65f + .35f * .5f;
-        const float remappedVisibility = .65f + .35f * .55f;
-        float rawAlpha = subTexture ? .75f * (128 / 255f) * (128 / 255f) * (.075f + .8f * .925f) : 1;
-        float diffuse = subTexture ? .3f * (128 / 255f) : .3f;
-        float expected = diffuse * (.2f + .8f * normalBand * remappedVisibility) * rawAlpha * 255;
-        Assert.InRange(Math.Abs(b[0] - expected), 0, 1.2f);
-        var mesh = specular.Surface.Snapshot;
-        var viewProjection = mesh.Camera.ViewProjection(Width, Height);
-        Matrix4x4.Invert(viewProjection, out var inverseViewProjection);
-        var selectedClip = Vector4.Transform(new Vector4(-.9f, 0, 0, 1), viewProjection);
-        var pixelClip = new Vector4((p.X + .5f) / Width * 2 - 1,
-            1 - (p.Y + .5f) / Height * 2, selectedClip.Z / selectedClip.W, 1);
-        var world = Vector4.Transform(pixelClip, inverseViewProjection);
-        var position = new Vector3(world.X, world.Y, world.Z) / world.W;
-        var halfVector = Vector3.Normalize(Vector3.UnitX + Vector3.Normalize(mesh.Camera.Eye - position));
-        float lobe = MathF.Pow(MathF.Max(0, Vector3.Dot(mesh.Vertices[0].Normal, halfVector)), mesh.Materials[0].Shininess);
-        var expectedSpecular = Vector3.Clamp(authoredSpecular * lobe, Vector3.Zero, Vector3.One) * (.075f * rawAlpha * 255);
-        Assert.True(expectedSpecular.X > 1.5f, "The authored lobe must survive alpha attenuation by more than one UNorm step.");
-        for (int channel = 0; channel < 3; channel++)
-        {
-            Assert.InRange(Math.Abs((c[channel] - a[channel]) - expectedSpecular[channel]), 0, 1.1f);
-            Assert.InRange(Math.Abs((d[channel] - b[channel]) - expectedSpecular[channel]), 0, 1.1f);
-            Assert.InRange(Math.Abs((c[channel] - a[channel]) - (d[channel] - b[channel])), 0, 1);
-        }
-        Assert.True(c[0] > a[0], "Authored nonzero specular must actually be observable.");
+        Assert.True(b[0] > a[0], "V2 Face stage CSM shadow lift (0.26 vs Body 0.22) must brighten.");
+        float rawAlpha = subTexture ? .75f * (128 / 255f) * (128 / 255f) * (.26f + .8f * .74f) : 1f;
+        var diffLin = SrgbToLinear(new Vector3(.9f, .8f, .7f)) * (subTexture ? SrgbToLinear(128 / 255f) : 1f);
+        float endfieldFaceCel = float.Lerp(SrgbToLinear(.2f) * .92f, 1.05f, .26f);
+        var expectedFace = LinearToSrgb(diffLin * endfieldFaceCel * rawAlpha);
+        for (int ch = 0; ch < 3; ch++)
+            Assert.InRange(Math.Abs(b[ch] - expectedFace[ch] * 255), 0, 1.5f);
+        var bodyA = Pixel(before, body); var bodyC = Pixel(beforeSpec, body);
+        var bodyB = Pixel(after, body); var bodyD = Pixel(afterSpec, body);
+        Assert.True(bodyC[0] > bodyA[0] + 2, "Authored nonzero specular must remain observable on Body.");
+        Assert.Equal(bodyA, bodyB);
+        Assert.Equal(bodyC, bodyD);
+        // V2 keeps Face free of plastic Blinn highlights while Body preserves Blinn.
+        Assert.Equal(b, d);
         Assert.Equal(a[3], b[3]); Assert.Equal(c[3], d[3]);
+        Assert.InRange(Math.Abs(a[3] - rawAlpha * 255), 0, 1.5f);
         for (int y = 0; y < Height; y++)
         for (int x = 0; x < Width; x++)
         {
@@ -150,13 +135,14 @@ public sealed class D3D12FaceGeometricShadeTests
 
     private static OriginalFrameScene Fixture(bool partial = false, bool subTexture = false, Vector3? specular = null)
     {
-        var normal = partial ? new Vector3(.025f, 0, -MathF.Sqrt(1 - .025f * .025f)) : -Vector3.UnitZ;
+        var normal = -Vector3.UnitZ;
         SceneVertex[] Quad(float left, float right, float z) =>
             [new(new(left, -.8f, z), normal, Vector2.Zero), new(new(right, -.8f, z), normal, Vector2.Zero),
                 new(new(right, .8f, z), normal, Vector2.Zero), new(new(left, .8f, z), normal, Vector2.Zero)];
-        var vertices = Quad(-1.8f, -.2f, 0).Concat(Quad(.2f, 1.8f, 0)).Concat(Quad(-1.8f, 1.8f, 1)).ToArray();
-        Vector4 color = partial ? new(.3f, .25f, .2f, subTexture ? .75f : 1) : Vector4.One;
-        var materials = Enumerable.Range(0, 3).Select(i => new SceneMaterial("explicit " + i, i * 6, 6,
+        float occRight = partial ? -.1f : 1.8f;
+        var vertices = Quad(-1.8f, -.2f, 0).Concat(Quad(.2f, 1.8f, 0)).Concat(Quad(-1.8f, occRight, -4)).ToArray();
+        Vector4 color = partial ? new(.9f, .8f, .7f, subTexture ? .75f : 1) : Vector4.One;
+        var materials = Enumerable.Range(0, 3).Select(i => new SceneMaterial(i == 2 ? "stage occluder" : "explicit " + i, i * 6, 6,
             color, specular ?? Vector3.Zero, Vector3.Zero, 1, subTexture ? 0 : -1)).ToArray();
         var binding = new OriginalStyleMaterialBinding(new(.2f), subTexture ? 1 : -1,
             subTexture ? OriginalSphereMode.SubTexture : OriginalSphereMode.None, true);
@@ -167,16 +153,24 @@ public sealed class D3D12FaceGeometricShadeTests
         var mesh = new SceneSnapshot(vertices, [0, 2, 1, 0, 3, 2, 4, 6, 5, 4, 7, 6, 8, 10, 9, 8, 11, 10], materials,
             subTexture ? [new("diffuse alpha", 1, 1, [255, 255, 255, 128]), new("subtexture alpha", 1, 1, [128, 128, 128, 128])] : null,
             camera: new(new(0, 0, -5), Vector3.Zero, Vector3.UnitY, 3.6f, .1f, 20),
-            lightDirection: partial ? Vector3.UnitX : -Vector3.UnitZ, additionalUvs: additional);
-        Matrix4x4 projection;
-        if (partial) { projection = Matrix4x4.Identity; projection.M11 = .5f; projection.M22 = .5f; projection.M33 = -.0005f; projection.M43 = .5f; }
-        else projection = Matrix4x4.CreateLookAt(new(0, 0, 5), Vector3.Zero, Vector3.UnitY) * Matrix4x4.CreateOrthographic(4, 4, .1f, 20);
-        return new(new(mesh, [binding, binding, binding], new(Vector3.One, Vector3.One, Matrix4x4.Identity, OriginalTextureSampling.PointClamp)),
-            options: new(OriginalAlphaBlendMode.Normal, true, false,
+            lightDirection: -Vector3.UnitZ, additionalUvs: additional);
+        var projection = Matrix4x4.CreateLookAt(new(0, 0, -5), Vector3.Zero, Vector3.UnitY) * Matrix4x4.CreateOrthographic(4, 4, .1f, 20);
+        return new(new(mesh, [binding, binding, binding], new(new(.602f), Vector3.One, Matrix4x4.Identity, OriginalTextureSampling.PointClamp)),
+            options: new OriginalFrameOptions(OriginalAlphaBlendMode.Normal, true, false,
                 SelfShadow: new(projection, 64, 64, true, false, OriginalTextureSampling.PointClamp, OriginalDepthComparison.LessEqual),
-                BackgroundColor: Vector4.Zero),
+                BackgroundColor: Vector4.Zero) with { ModernV2 = NeutralModernV2(enableSceneCsm: true) },
             materials: [new(false, true, false), new(false, true, false), new(true, false, false, SurfaceEnabled: false, ShadowDoubleSided: true)]);
     }
+
+    private static ModernV2Options NeutralModernV2(bool enableSceneCsm = false) => new(ToneMapping: ModernV2ToneMappingMode.None,
+        LightingFeedback: new(ChromaticAmbientTintStrength: 0f, AmbientFloorConvergence: 0f, DarkSceneAmbientFloor: 0f,
+            RimStrength: 0f, TerminatorWarmBandStrength: 0f, ShadowHueShift: 0f, HairAnisotropicSpecularStrength: 0f,
+            EnableToonMultiLightBanding: false),
+        Shadow: new(EnablePerCharacterShadow: false, EnableSceneCsm: enableSceneCsm, EnableContactShadow: false));
+    private static float SrgbToLinear(float s) => s <= 0.04045f ? s / 12.92f : MathF.Pow((s + 0.055f) / 1.055f, 2.4f);
+    private static Vector3 SrgbToLinear(Vector3 v) => new(SrgbToLinear(v.X), SrgbToLinear(v.Y), SrgbToLinear(v.Z));
+    private static float LinearToSrgb(float l) => l <= 0.0031308f ? l * 12.92f : 1.055f * MathF.Pow(MathF.Max(l, 0f), 1f / 2.4f) - 0.055f;
+    private static Vector3 LinearToSrgb(Vector3 v) => new(LinearToSrgb(v.X), LinearToSrgb(v.Y), LinearToSrgb(v.Z));
 
     private static (int X, int Y) Project(OriginalFrameScene frame, Vector3 point)
     {

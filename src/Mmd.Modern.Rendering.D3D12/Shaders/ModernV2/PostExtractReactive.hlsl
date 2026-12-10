@@ -20,11 +20,13 @@ TemporalExtractOut PSExtractReactive(FullscreenVSOut input)
 {
     int2 maxCoord = max(int2(g_Post.Metrics.xy) - 1, int2(0, 0));
     int2 coord = clamp(int2(input.Position.xy), int2(0, 0), maxCoord);
-    float4 sem = LoadBindless2D(g_Post.TexIndices0.x, coord);
+    float4 sem = g_Post.TexIndices0.x != MDA_INVALID_RESOURCE
+        ? LoadBindless2D(g_Post.TexIndices0.x, coord)
+        : float4(0.0, 0.0, 0.0, 0.0);
     float depth = LoadBindlessDepth(g_Post.TexIndices0.y, coord);
 
     TemporalExtractOut o;
     o.Reactive = saturate(sem.b);
-    o.Depth = saturate(depth);
+    o.Depth = saturate(1.0 - depth);
     return o;
 }

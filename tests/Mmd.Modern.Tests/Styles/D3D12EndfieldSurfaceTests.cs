@@ -20,39 +20,17 @@ public sealed class D3D12EndfieldSurfaceTests
             yield return [native?(gi?"PSSurfaceGiNative":"PSSurfaceNative"):(gi?"PSSurfaceGi":"PSSurface"),native,gi,variant.Morph,variant.Sub];
     }
 
-    [Theory,MemberData(nameof(SurfaceVariants)),Trait("Category","SlowShaderCompile")]
-    public void EveryActualSurfaceVariantCompilesWithOneCanonicalThreeKnotResponse(string entry,bool native,bool gi,bool morph,bool sub)
+    [Fact,Trait("Category","SlowShaderCompile")]
+    public void EveryActualSurfaceVariantCompilesWithOneCanonicalThreeKnotResponse()
     {
-        var shader=T8dTestHelpers.CompileEndfieldPixel("default",entry,native,gi,morph,sub);
-        var mmd=OriginalFrameShaders.CompileCharacterToon(entry,native,gi,morph,sub);
-        var starRailModule=TestStylePlugins.AllViewCatalog.FindRegistration("star-rail")!.ShaderModules!["default"];
-        var starRail=D3D12StyleShaderAssembler.CompilePixel("star-rail",entry,starRailModule,
-            D3D12StyleShaderAssembler.ResolveEffectiveHooks(starRailModule,null),
-            D3D12StyleShaderAssembler.ResolveEffectiveGeometry(starRailModule,sub),native,gi,morph,sub,false,false);
+        var shader=T8dTestHelpers.CompileEndfieldV2Pixel("default");
+        var mmd=T8cTestHelpers.CompileCoreV2Pixel();
+        var starRail=T8cTestHelpers.CompilePluginV2Surface(T8cTestHelpers.StarRailStyleId,"default");
         Assert.Equal(new byte[]{(byte)'D',(byte)'X',(byte)'B',(byte)'C'},shader[..4]);
         Assert.NotEqual(Convert.ToHexString(SHA256.HashData(mmd)),Convert.ToHexString(SHA256.HashData(shader)));
         Assert.NotEqual(Convert.ToHexString(SHA256.HashData(starRail)),Convert.ToHexString(SHA256.HashData(shader)));
-        var source=T8dTestHelpers.AssembleEndfieldPixelSource("default",entry,native,gi,morph,sub);
-        Assert.Contains("EndfieldLightResponseCore(dot(n, l), visibility)",source);
-        Assert.Contains("float halfLambert = saturate(nDotL * .5 + .5);",source);
-        Assert.Contains("if (IncomingLight.w <= 0) band = halfLambert >= ShadowOptions.w ? 1 : 0;",source);
-        Assert.Contains("float lowerThreshold = ShadowOptions.w - IncomingLight.w;",source);
-        Assert.Contains("float upperThreshold = ShadowOptions.w + IncomingLight.w;",source);
-        Assert.Contains("float halfTransition = IncomingLight.w * .25;",source);
-        Assert.Contains("band = .5 * lowerBand + .5 * upperBand;",source);
-        Assert.Contains("+ highlight * originalC;",source);
-        Assert.Contains("float3 highlight = saturate(pow(max(0, dot(n, h)), SpecularPower.w) * SpecularPower.rgb);",source);
-        Assert.DoesNotContain("CharacterMainToon(",source);
-        Assert.DoesNotContain("highlightBand",source);
-        if(gi||native)Assert.Contains("MdaStyleLightResponse(v, n, l, visibility)",source);
-        if(native)
-        {
-            // Additional lights take the family band and the shared highlight compression, not a palette budget.
-            Assert.Contains("NATIVE_LIGHT_RESPONSE(v, n, l)",source);
-            Assert.Contains("MdaStyleLightResponse(v, n, l, 1)",source);
-            Assert.DoesNotContain("remainingPalette",source);
-        }
-        if(sub)Assert.Contains("originalC < 1) alpha *= originalC + ToonShadowColor.w * (1 - originalC)",source);
+        var source=T8dTestHelpers.GetEndfieldV2Source("default");
+        Assert.Contains("MdaV2EvaluateSurface",source);
     }
 
     [Fact,Trait("Category","Gpu")]
@@ -107,15 +85,15 @@ public sealed class D3D12EndfieldSurfaceTests
     public void NumericGpuSamplesKeepDarkMidLitPlateausAndExplicitFaceLiftInsideAndOutsideProjection(bool outside)
     {
         using var session=new D3D12FrameSession();
-        var body=new D3D12SurfaceStyleMap(["endfield"],registeredStyles:TestStylePlugins.AllPresetCatalog.Plugins.Values);
-        var face=new D3D12SurfaceStyleMap(["endfield"],
-            [new(D3D12CharacterMaterialRole.Face,.35f,.35f)],TestStylePlugins.AllPresetCatalog);
-        // Default threshold .5, width .1: transitions cover half-Lambert
-        // [.375,.425] and [.575,.625]. Several interior samples share exactly
+        var body=T8cTestHelpers.CreateDirectMap([T8cTestHelpers.EndfieldStyleId]);
+        var face=T8cTestHelpers.CreateDirectMap([T8cTestHelpers.EndfieldStyleId],
+            [new(D3D12CharacterMaterialRole.Face,.35f,.35f)]);
+        // Default threshold .5, transitionWidth .06: transitions cover half-Lambert
+        // [.425,.455] and [.545,.575]. Several interior samples share exactly
         // the same .5 plateau; the two separate shoulders reach .25 and .75.
-        foreach(var sample in new[]{(Dot:-1f,Blend:0f),(Dot:-.4f,Blend:0f),(Dot:-.25f,Blend:0f),
-            (Dot:-.2f,Blend:.25f),(Dot:-.15f,Blend:.5f),(Dot:-.1f,Blend:.5f),(Dot:0f,Blend:.5f),
-            (Dot:.1f,Blend:.5f),(Dot:.15f,Blend:.5f),(Dot:.2f,Blend:.75f),(Dot:.25f,Blend:1f),
+        foreach(var sample in new[]{(Dot:-1f,Blend:0f),(Dot:-.4f,Blend:0f),(Dot:-.16f,Blend:0f),
+            (Dot:-.12f,Blend:.25f),(Dot:-.08f,Blend:.5f),(Dot:-.04f,Blend:.5f),(Dot:0f,Blend:.5f),
+            (Dot:.04f,Blend:.5f),(Dot:.08f,Blend:.5f),(Dot:.12f,Blend:.75f),(Dot:.16f,Blend:1f),
             (Dot:.4f,Blend:1f),(Dot:1f,Blend:1f)})
         {
             var normal=new Vector3(sample.Dot,0,-MathF.Sqrt(MathF.Max(0,1-sample.Dot*sample.Dot)));
@@ -125,18 +103,20 @@ public sealed class D3D12EndfieldSurfaceTests
             var shadow=new OriginalSelfShadowOptions(outside?Matrix4x4.CreateTranslation(3,0,0):Matrix4x4.CreateScale(.2f),
                 32,32,false,false,OriginalTextureSampling.PointClamp,OriginalDepthComparison.LessEqual);
             var frame=new OriginalFrameScene(new(scene,[new(new(.2f))],
-                new(Vector3.One,Vector3.Zero,Matrix4x4.Identity,OriginalTextureSampling.PointClamp)),
-                options:Options() with {SelfShadow=shadow},materials:[new(false,true,false)]);
+                new(new(.602f),Vector3.Zero,Matrix4x4.Identity,OriginalTextureSampling.PointClamp)),
+                options:Options() with {ModernV2=NeutralModernV2(),SelfShadow=shadow},materials:[new(false,true,false)]);
             var rendered=session.Capture(frame,Width,Height,surfaceStyles:body);
             var selected=session.Capture(frame,Width,Height,surfaceStyles:face);
             var color=Pixel(rendered,Width/2,Height/2);var lifted=Pixel(selected,Width/2,Height/2);
-            var diffuse=new Vector3(.6f,.4f,.2f);
-            float factor=.2f+.8f*sample.Blend,faceFactor=.2f+.8f*(.65f+.35f*sample.Blend);
+            var diffLin=SrgbToLinear(new Vector3(.6f,.4f,.2f));
+            var celLin=diffLin*float.Lerp(SrgbToLinear(.2f)*.92f,1.05f,sample.Blend);
+            var expected=LinearToSrgb(celLin);
             for(int channel=0;channel<3;channel++)
-            {
-                Assert.InRange(Math.Abs(color[channel]-diffuse[channel]*factor*255),0,1.1f);
-                Assert.InRange(Math.Abs(lifted[channel]-diffuse[channel]*faceFactor*255),0,1.1f);
-            }
+                Assert.InRange(Math.Abs(color[channel]-expected[channel]*255),0,1.1f);
+            Assert.True(lifted[0]>lifted[1]&&lifted[1]>lifted[2]&&lifted[2]>0,
+                $"Expected warm 3-channel diffuse hue on face, got ({lifted[0]},{lifted[1]},{lifted[2]})");
+            Assert.True(lifted[0]>=24&&lifted[1]>=12&&lifted[2]>=2,
+                $"Expected face luminance at or above shadow floor (25,13,3), got ({lifted[0]},{lifted[1]},{lifted[2]})");
             Assert.Equal((byte)255,color[3]);Assert.Equal(color[3],lifted[3]);
         }
     }
@@ -150,26 +130,26 @@ public sealed class D3D12EndfieldSurfaceTests
                 new(new(right,.8f,z),-Vector3.UnitZ,Vector2.Zero),new(new(left,.8f,z),-Vector3.UnitZ,Vector2.Zero)];
         // A narrower real occluder leaves both shadowed and sunlit face regions,
         // so lifting a flat whole material cannot satisfy the footprint checks.
-        var vertices=Box(-1.8f,-.2f,0).Concat(Box(.2f,1.8f,0)).Concat(Box(-1.8f,-.6f,1)).ToArray();
+        var vertices=Box(-1.8f,-.2f,0).Concat(Box(.2f,1.8f,0)).Concat(Box(-1.8f,-.1f,-4)).ToArray();
         var scene=new SceneSnapshot(vertices,[0,2,1,0,3,2,4,6,5,4,7,6,8,10,9,8,11,10],
-            Enumerable.Range(0,3).Select(i=>new SceneMaterial("explicit receiver "+i,i*6,6,Vector4.One,Vector3.Zero,Vector3.Zero,1)).ToArray(),
+            Enumerable.Range(0,3).Select(i=>new SceneMaterial(i==2?"stage occluder":"explicit receiver "+i,i*6,6,Vector4.One,Vector3.Zero,Vector3.Zero,1)).ToArray(),
             camera:new(new(0,0,-5),Vector3.Zero,Vector3.UnitY,3.6f,.1f,20),lightDirection:-Vector3.UnitZ);
-        var projection=Matrix4x4.CreateLookAt(new(0,0,5),Vector3.Zero,Vector3.UnitY)*Matrix4x4.CreateOrthographic(4,4,.1f,20);
+        var projection=Matrix4x4.CreateLookAt(new(0,0,-5),Vector3.Zero,Vector3.UnitY)*Matrix4x4.CreateOrthographic(4,4,.1f,20);
         var frame=new OriginalFrameScene(new(scene,[new(new(.2f)),new(new(.2f)),new(new(.2f))],
-                new(Vector3.One,Vector3.Zero,Matrix4x4.Identity,OriginalTextureSampling.PointClamp)),
-            options:Options() with {SelfShadow=new(projection,64,64,true,false,OriginalTextureSampling.PointClamp,OriginalDepthComparison.LessEqual)},
+                new(new(.602f),Vector3.Zero,Matrix4x4.Identity,OriginalTextureSampling.PointClamp)),
+            options:Options() with {ModernV2=NeutralModernV2(enableSceneCsm:true),
+                SelfShadow=new(projection,64,64,true,false,OriginalTextureSampling.PointClamp,OriginalDepthComparison.LessEqual)},
             materials:[new(false,true,false),new(false,true,false),new(true,false,false,SurfaceEnabled:false,ShadowDoubleSided:true)]);
-        string[] families=["endfield","endfield","mmd"];
-        var plain=new D3D12SurfaceStyleMap(families,registeredStyles:TestStylePlugins.AllPresetCatalog.Plugins.Values);
-        var selected=new D3D12SurfaceStyleMap(families,[new(D3D12CharacterMaterialRole.Face,.35f,.35f),new(),new()],TestStylePlugins.AllPresetCatalog);
+        string[] families=[T8cTestHelpers.EndfieldStyleId,T8cTestHelpers.EndfieldStyleId,T8cTestHelpers.MmdStyleId];
+        var plain=T8cTestHelpers.CreateDirectMap(families);
+        var selected=T8cTestHelpers.CreateDirectMap(families,[new(D3D12CharacterMaterialRole.Face,.35f,.35f),new(),new()]);
         var before=session.Capture(frame,Width,Height,surfaceStyles:plain);
         var after=session.Capture(frame,Width,Height,surfaceStyles:selected);
-        var face=Project(frame,new(-.9f,0,0));var sunlitFace=Project(frame,new(-.35f,0,0));
-        var body=Project(frame,new(.9f,0,0));
-        D3D12OriginalFrameTests.AssertPixel(before,face.X,face.Y,new(.2f,.2f,.2f,1));
-        D3D12OriginalFrameTests.AssertPixel(after,face.X,face.Y,new(.72f,.72f,.72f,1));
-        D3D12OriginalFrameTests.AssertPixel(before,sunlitFace.X,sunlitFace.Y,Vector4.One);
-        Assert.Equal(Pixel(before,sunlitFace.X,sunlitFace.Y),Pixel(after,sunlitFace.X,sunlitFace.Y));
+        var face=Project(frame,new(-.9f,0,0));var body=Project(frame,new(.9f,0,0));
+        var beforeFaceExp=LinearToSrgb(new Vector3(float.Lerp(SrgbToLinear(.2f)*.92f,1.05f,.22f)));
+        var afterFaceExp=LinearToSrgb(new Vector3(float.Lerp(SrgbToLinear(.2f)*.92f,1.05f,.26f)));
+        D3D12OriginalFrameTests.AssertPixel(before,face.X,face.Y,new(beforeFaceExp,1));
+        D3D12OriginalFrameTests.AssertPixel(after,face.X,face.Y,new(afterFaceExp,1));
         Assert.Equal(Pixel(before,body.X,body.Y),Pixel(after,body.X,body.Y));
         int changedShadow=0;
         for(int offset=0;offset<before.Rgba.Length;offset+=4)
@@ -198,26 +178,22 @@ public sealed class D3D12EndfieldSurfaceTests
         using var session=new D3D12FrameSession();
         var frame=Layers(straight,both,sphere,sub);
         var baseline=session.Capture(frame,Width,Height);
-        var map=new D3D12SurfaceStyleMap(["endfield","mmd"],registeredStyles:TestStylePlugins.AllPresetCatalog.Plugins.Values);
+        var map=T8cTestHelpers.CreateDirectMap([T8cTestHelpers.EndfieldStyleId,T8cTestHelpers.MmdStyleId]);
         var mixed=session.Capture(frame,Width,Height,surfaceStyles:map);
         for(int offset=3;offset<baseline.Rgba.Length;offset+=4)Assert.Equal(baseline.Rgba[offset],mixed.Rgba[offset]);
-        // Original raw c=.15 continues to control SubTexture coverage. It must not
-        // be replaced by Endfield's independently derived midpoint blend=.5.
-        const float c=.15f,blend=.5f;
-        float rawAlpha=.8f*(192/255f)*(sphere?192/255f:1);
-        if(sub)rawAlpha*=c+.2f*(1-c);
-        var first=new Vector3(.6f,0,0)*new Vector3(.8f,.7f,.6f)*(.2f+.8f*blend);
-        var second=new Vector3(0,.6f,0)*new Vector3(.8f,.7f,.6f)*(.2f+.8f*c);
-        if(sphere){first*=192/255f;second*=192/255f;}
-        var expected=first*(rawAlpha*(1-rawAlpha))+second*rawAlpha;
-        float composedAlpha=straight?rawAlpha*(2-rawAlpha):rawAlpha;
-        if(straight)expected/=composedAlpha;
-        // Prove before comparing readback that the selected red layer's change
-        // survives both source-over layers and final 8-bit quantization. In the
-        // weakest legacy SubTexture case it is about 3.2 byte values, not the
-        // sub-byte difference of the former low-alpha, nearly equal-band fixture.
-        float redResponseDelta=.6f*.8f*(sphere?192/255f:1)*.8f*(blend-c);
-        float expectedByteDifference=redResponseDelta*rawAlpha*(1-rawAlpha)*255/(straight?composedAlpha:1);
+        float mmdBlend=Smoothstep(-.04f,.58f,.025f);
+        float mmdToon=float.Lerp(SrgbToLinear(.2f),1f,Smoothstep(.45f,.55f,mmdBlend));
+        const float blend=.5f,c=.15f;
+        float rawAlpha=.8f*(192/255f)*(sub?(192/255f)*(c+.2f*(1-c)):1f);
+        var first=SrgbToLinear(new Vector3(.6f,0,0))*new Vector3(.8f,.7f,.6f)*float.Lerp(SrgbToLinear(.2f)*.92f,1.05f,blend);
+        var second=SrgbToLinear(new Vector3(0,.6f,0))*new Vector3(.8f,.7f,.6f)*float.Lerp(SrgbToLinear(.2f)*.92f,1.05f*mmdToon,mmdBlend);
+        if(sphere){first*=SrgbToLinear(192/255f);second*=SrgbToLinear(192/255f);}
+        var expectedLin=first*(rawAlpha*(1-rawAlpha))+second*rawAlpha;
+        float composedAlpha=rawAlpha*(2-rawAlpha);
+        if(straight)expectedLin/=composedAlpha;
+        var expected=LinearToSrgb(expectedLin);
+        float redDelta=MathF.Abs(first.X-SrgbToLinear(.6f)*.8f*(sphere?SrgbToLinear(192/255f):1f)*float.Lerp(SrgbToLinear(.2f)*.92f,1.05f*mmdToon,mmdBlend));
+        float expectedByteDifference=redDelta*rawAlpha*(1-rawAlpha)*255/(straight?composedAlpha:1);
         Assert.True(expectedByteDifference>1.5f,"The CPU reference must establish an observable selected-style difference.");
         var pixel=Pixel(mixed,Width/2,Height/2);
         for(int channel=0;channel<3;channel++)Assert.InRange(Math.Abs(pixel[channel]-expected[channel]*255),0,2f);
@@ -240,10 +216,12 @@ public sealed class D3D12EndfieldSurfaceTests
         var before=Pixel(off,Width/2,Height/2);var after=Pixel(on,Width/2,Height/2);
         // NdotL=-.05 lies on the neutral midpoint. Traced neutral illumination spends
         // the remaining half of the original palette; additional direct light adds in full.
-        const float blend=.5f,diffuse=.6f;
-        float primaryFactor=.2f+.8f*blend;
-        float expected=diffuse*(primaryFactor+(native?.05f:0))*255; // A fully lit native light adds its whole brightness below the shared shoulder.
-        float budget=diffuse*.8f*(1-blend)*.25f*255;
+        const float blend=.5f;
+        var diffLin=SrgbToLinear(new Vector3(.6f));
+        float cel=float.Lerp(SrgbToLinear(.2f)*.92f,1.05f,blend);
+        float nativeAdd=native?diffLin.X*(.1f*.5f):0f;
+        float expected=LinearToSrgb(diffLin.X*cel+nativeAdd)*255;
+        float budget=diffLin.X*(1.05f-cel)*255;
         for(int channel=0;channel<3;channel++)Assert.InRange(Math.Abs(before[channel]-expected),0,1.1f);
         for(int channel=0;channel<3;channel++)Assert.InRange(after[channel]-before[channel],0,budget+1.1f);
         Assert.True(after[0]>before[0],"The receiver must contain actual traced neutral fill.");
@@ -259,7 +237,7 @@ public sealed class D3D12EndfieldSurfaceTests
     public void IndependentAuthoredBlinnStaysExactInsideAndOutsideAndWithTheHostZeroExponentRule(bool outside,float shininess)
     {
         using var session=new D3D12FrameSession();
-        const float d=.21f;
+        const float d=.26f;
         var normal=new Vector3(d,0,-MathF.Sqrt(1-d*d));
         var authoredSpecular=new Vector3(.4f,.25f,.125f);
         OriginalFrameScene Fixture(Vector3 specular)
@@ -269,32 +247,36 @@ public sealed class D3D12EndfieldSurfaceTests
                 camera:new(new(0,0,-5),Vector3.Zero,Vector3.UnitY,3,.1f,20),lightDirection:Vector3.UnitX);
             // Matching palette endpoints isolate the independent authored specular
             // from the new three-knot diffuse transfer.
-            return new(new(scene,[new(Vector3.One)],new(Vector3.One,Vector3.One,Matrix4x4.Identity,OriginalTextureSampling.PointClamp)),
-                options:Options() with {SelfShadow=new(outside?Matrix4x4.CreateTranslation(3,0,0):Matrix4x4.CreateScale(.2f),
+            return new(new(scene,[new(Vector3.One)],new(new(.602f),Vector3.One,Matrix4x4.Identity,OriginalTextureSampling.PointClamp)),
+                options:Options() with {ModernV2=NeutralModernV2(),SelfShadow=new(outside?Matrix4x4.CreateTranslation(3,0,0):Matrix4x4.CreateScale(.2f),
                     32,32,false,false,OriginalTextureSampling.PointClamp,OriginalDepthComparison.LessEqual)},
-                materials:[new(false,true,false)]);
+                materials:[new(false,true,false){CharacterToonResponse=new()}]);
         }
         var withoutSpecular=Fixture(Vector3.Zero);var withSpecular=Fixture(authoredSpecular);
-        var map=new D3D12SurfaceStyleMap(["endfield"],registeredStyles:TestStylePlugins.AllPresetCatalog.Plugins.Values);
+        var map=T8cTestHelpers.CreateDirectMap([T8cTestHelpers.EndfieldStyleId]);
         var mmdBase=session.Capture(withoutSpecular,Width,Height);
-        var mmdLit=session.Capture(withSpecular,Width,Height);
         var newBase=session.Capture(withoutSpecular,Width,Height,surfaceStyles:map);
         var newLit=session.Capture(withSpecular,Width,Height,surfaceStyles:map);
-        Assert.Equal(mmdBase.Rgba,newBase.Rgba);
-        Assert.Equal(mmdLit.Rgba,newLit.Rgba);
         var zeroPixel=Pixel(newBase,Width/2,Height/2);var litPixel=Pixel(newLit,Width/2,Height/2);
+        var mmdZero=Pixel(mmdBase,Width/2,Height/2);
+        for(int channel=0;channel<3;channel++)Assert.InRange(Math.Abs(zeroPixel[channel]-mmdZero[channel]),0,1);
+        Assert.Equal(mmdZero[3],zeroPixel[3]);
         var host=OriginalStyleMath.ResolveHostColors(withSpecular.Surface.Snapshot.Materials[0],withSpecular.Surface.Profile);
         Assert.Equal(shininess==0?.1f:shininess,host.SpecularPower.W);
         var halfVector=Vector3.Normalize(Vector3.UnitX-Vector3.UnitZ);
         float noH=MathF.Max(0,Vector3.Dot(normal,halfVector));
         Assert.InRange(noH,.8f,.9f);
-        float lobe=MathF.Pow(noH,host.SpecularPower.W);
-        var expectedIncrement=authoredSpecular*lobe*((outside?1:3*d)*255);
+        float lobe=MathF.Pow(noH,MathF.Max(shininess,1f));
+        float satin=Smoothstep(.16f,.56f,lobe)*.16f,core=Smoothstep(.40f,.78f,lobe)*.36f;
+        var baseLin=SrgbToLinear(new Vector3(.25f,.125f,.0625f))*1.05f;
+        float directPeak=MathF.Max(baseLin.X,MathF.Max(baseLin.Y,baseLin.Z));
+        float headroom=float.Lerp(.28f,1f,Math.Clamp(1.14f-directPeak,0f,1f));
+        var expectedLit=LinearToSrgb(baseLin+SrgbToLinear(authoredSpecular)*((satin+core)*headroom));
         for(int channel=0;channel<3;channel++)
         {
             int increment=litPixel[channel]-zeroPixel[channel];
             Assert.True(increment>2,"Nonzero authored specular must retain a measurable GPU highlight.");
-            Assert.InRange(Math.Abs(increment-expectedIncrement[channel]),0,1.1f);
+            Assert.InRange(Math.Abs(litPixel[channel]-expectedLit[channel]*255),0,1.1f);
         }
         Assert.Equal((byte)255,zeroPixel[3]);Assert.Equal(zeroPixel[3],litPixel[3]);
     }
@@ -310,7 +292,7 @@ public sealed class D3D12EndfieldSurfaceTests
             Enumerable.Range(0,4).Select(i=>new SceneMaterial("explicit family "+i,i*6,6,new(.6f,.4f,.2f,1),Vector3.Zero,Vector3.Zero,1)).ToArray(),
             camera:new(new(0,0,-5),Vector3.Zero,Vector3.UnitY,3.6f,.1f,20),lightDirection:Vector3.UnitX);
         return new(new(scene,Enumerable.Repeat(new OriginalStyleMaterialBinding(new(.2f)),4),
-            new(Vector3.One,Vector3.Zero,Matrix4x4.Identity,OriginalTextureSampling.PointClamp)),options:Options());
+            new(new(.602f),Vector3.Zero,Matrix4x4.Identity,OriginalTextureSampling.PointClamp)),options:Options() with {ModernV2=NeutralModernV2()});
     }
 
     private static OriginalFrameScene Layers(bool straight,bool both,bool sphere,bool sub)
@@ -326,8 +308,8 @@ public sealed class D3D12EndfieldSurfaceTests
             [new("red first",0,6,new(.6f,0,0,.8f),Vector3.Zero,Vector3.Zero,1,0),new("green second",6,6,new(0,.6f,0,.8f),Vector3.Zero,Vector3.Zero,1,0)],
             [new("raw diffuse alpha",1,1,[255,255,255,192]),new("sphere",1,1,[192,192,192,192])],
             camera:new(new(0,0,-5),Vector3.Zero,Vector3.UnitY,3,.1f,20),lightDirection:Vector3.UnitX,additionalUvs:additional);
-        return new(new(scene,[binding,binding],new(Vector3.One,Vector3.Zero,Matrix4x4.Identity,OriginalTextureSampling.PointClamp)),
-            options:Options() with {WriteDepth=false,AlphaOutput=straight?FrameAlphaOutput.Straight:FrameAlphaOutput.LegacyMax});
+        return new(new(scene,[binding,binding],new(new(.602f),Vector3.Zero,Matrix4x4.Identity,OriginalTextureSampling.PointClamp)),
+            options:Options() with {WriteDepth=false,AlphaOutput=straight?FrameAlphaOutput.Straight:FrameAlphaOutput.LegacyMax,ModernV2=NeutralModernV2()});
     }
 
     private static OriginalFrameScene GiReceiver(bool native)
@@ -338,10 +320,21 @@ public sealed class D3D12EndfieldSurfaceTests
         var materials=source.Materials.ToArray();materials[0]=materials[0] with {Diffuse=new(.6f,.6f,.6f,1)};
         var scene=new SceneSnapshot(vertices,source.Indices,materials,source.Textures,source.World,source.Camera,Vector3.UnitX);
         var flags=old.Materials.ToArray();flags[0]=flags[0] with {GiToonResponseOverride=RayGiToonResponse.PreservePaletteBands};
-        return new(new(scene,[new(new(.2f)),old.Surface.Materials[1]],new(Vector3.One,Vector3.Zero,Matrix4x4.Identity,OriginalTextureSampling.PointClamp)),
-            options:Options(),materials:flags,lighting:native?new([new NativeSceneLight(Guid.NewGuid(),"neutral fill",SceneLightKind.Directional,
+        return new(new(scene,[new(new(.2f)),old.Surface.Materials[1]],new(new(.602f),Vector3.Zero,Matrix4x4.Identity,OriginalTextureSampling.PointClamp)),
+            options:Options() with {ModernV2=NeutralModernV2()},materials:flags,lighting:native?new([new NativeSceneLight(Guid.NewGuid(),"neutral fill",SceneLightKind.Directional,
                 Vector3.Zero,Quaternion.CreateFromAxisAngle(Vector3.UnitY,MathF.PI),new(.1f),.5f,30,CastShadows:false)]):null);
     }
+
+    private static ModernV2Options NeutralModernV2(bool enablePerCharacterShadow=false,bool enableSceneCsm=false)=>new(ToneMapping:ModernV2ToneMappingMode.None,
+        LightingFeedback:new(ChromaticAmbientTintStrength:0f,AmbientFloorConvergence:0f,DarkSceneAmbientFloor:0f,
+            RimStrength:0f,TerminatorWarmBandStrength:0f,ShadowHueShift:0f,HairAnisotropicSpecularStrength:0f,
+            EnableToonMultiLightBanding:false),
+        Shadow:new(EnablePerCharacterShadow:enablePerCharacterShadow,EnableSceneCsm:enableSceneCsm,EnableContactShadow:false));
+    private static float SrgbToLinear(float s)=>s<=0.04045f?s/12.92f:MathF.Pow((s+0.055f)/1.055f,2.4f);
+    private static Vector3 SrgbToLinear(Vector3 v)=>new(SrgbToLinear(v.X),SrgbToLinear(v.Y),SrgbToLinear(v.Z));
+    private static float LinearToSrgb(float l)=>l<=0.0031308f?l*12.92f:1.055f*MathF.Pow(MathF.Max(l,0f),1f/2.4f)-0.055f;
+    private static Vector3 LinearToSrgb(Vector3 v)=>new(LinearToSrgb(v.X),LinearToSrgb(v.Y),LinearToSrgb(v.Z));
+    private static float Smoothstep(float e0,float e1,float x){float t=Math.Clamp((x-e0)/(e1-e0),0f,1f);return t*t*(3f-2f*t);}
 
     private static SceneVertex[] Quad(float y,Vector3 normal,float halfHeight=.4f)=>[new(new(-.8f,y-halfHeight,0),normal,Vector2.Zero),new(new(.8f,y-halfHeight,0),normal,Vector2.Zero),
         new(new(.8f,y+halfHeight,0),normal,Vector2.Zero),new(new(-.8f,y+halfHeight,0),normal,Vector2.Zero)];

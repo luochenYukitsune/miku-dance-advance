@@ -45,6 +45,11 @@ static const uint MDA_MAT_HAS_TEXTURE_MORPH    = 1u << 14;
 static const uint MDA_MAT_EXPLICIT_OUTLINE_COL = 1u << 15;
 static const uint MDA_MAT_SUB_TEXTURE_MULTIPLY = 1u << 16;
 static const uint MDA_MAT_SUB_TEXTURE_ADD      = 1u << 17;
+static const uint MDA_MAT_PRESERVE_GI_BANDS    = 1u << 18;
+static const uint MDA_MAT_FORCE_CONTINUOUS_GI  = 1u << 19;
+static const uint MDA_MAT_PRESERVE_DIRECT_LIGHT_PALETTE = 1u << 20;
+static const uint MDA_MAT_OUT_OF_DOMAIN_PALETTE = 1u << 21;
+static const uint MDA_MAT_USE_SMOOTH_NORMAL_OUTLINE = 1u << 22;
 
 static const uint MDA_SAMPLER_POINT_CLAMP         = 0u;
 static const uint MDA_SAMPLER_POINT_WRAP          = 1u;
@@ -81,6 +86,7 @@ cbuffer FrameConstantsCB : register(b1, space0)
     row_major float4x4 g_PrevViewProjection;
     row_major float4x4 g_View;
     row_major float4x4 g_Projection;
+    row_major float4x4 g_SphereRotation;
 
     float4 g_CameraEyeAndOrtho;          // xyz = eye, w = 1 if ortho
     float4 g_CameraForwardAndNear;       // xyz = forward, w = near
@@ -117,7 +123,7 @@ cbuffer FrameConstantsCB : register(b1, space0)
     uint4  g_GlobalTexIndices;           // x=whiteTex, y=flatNormalTex, z=skyIrradianceCube, w=skyRadianceCube
     uint4  g_ShadowTexIndices;           // x=pcsmTex, y=csmTex0, z=csmTex1, w=csmTex2
     uint4  g_AuxResourceIndices;         // x=hairDepthTex, y=rayGiTex, z=nativeLightsBuf, w=nativeLightCount
-    uint4  g_FrameFeatureFlags;          // x=hasSkyEnv, y=hasRayGi, z=hasHairDepth, w=hasVertexExtras
+    uint4  g_FrameFeatureFlags;          // x=hasSkyEnv, y=hasRayGi, z=hasHairDepth, w=bit0:hasVertexExtras | bit1:useWorldSpaceSphereMap
     uint4  g_NativeShadowMeta;           // x=nativeShadowAtlasSrv, y=nativeShadowMatricesBufSrv, z=atlasColumns, w=atlasRows
 };
 
@@ -154,8 +160,13 @@ struct DrawConstantsData
     float4 ReactiveAndPolicy; // x=reactiveWeight, y=aoWeight, z=stageLightResponse, w=isDoubleSided
     uint4  PluginTexIndices0; // Bindless plugin Texture2D slots 0..3 (MDA_INVALID_RESOURCE if unbound)
     uint4  PluginTexIndices1; // Bindless plugin Texture2D slots 4..7 (MDA_INVALID_RESOURCE if unbound)
-    uint4  PluginBufferMeta;  // x=pluginRawBufSrv, y=pluginBufBytes, z=pluginTexCount, w=pluginFeatureFlags
-    uint4  LightReceiverMeta; // x=receiverMask, y=autoCharLightMask, z=ambientFeedbackScaleBits, w=additionalUvBufSrv
+    uint4  PluginBufferMeta;    // x=pluginRawBufSrv, y=pluginBufBytes, z=pluginTexCount, w=pluginFeatureFlags
+    uint4  LightReceiverMeta;   // x=receiverMask, y=autoCharLightMask, z=ambientFeedbackScaleBits, w=additionalUvBufSrv
+    uint4  PluginBufferIndices; // Bindless ByteAddressBuffer SRVs for plugin buffer slots 0..3 (MDA_INVALID_RESOURCE if unbound)
+    uint4  PluginGeometryMeta;  // x=rawRadialSeedsBufSrv, y=materialStartIndex, z=geometryInputFlags, w=0
+    float4 StylizedLightParams; // x=castShadowStrength [0..1], y=faceLightStrength [0..1], z=hasStylizedLightControl (0/1), w=0
+    float4 StylizedFaceLightDir;// xyz=normalized face light direction, w=hasDir (0/1)
+    uint4  TranslucentRemapMeta;// x=primIdMapBufSrv (MDA_INVALID_RESOURCE if none), y=runTriangleBase, z=0, w=0
 };
 
 struct PostConstantsData

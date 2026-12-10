@@ -2,6 +2,7 @@ using System.Numerics;
 using Mmd.Modern.Application;
 using Mmd.Modern.Core;
 using Mmd.Modern.Rendering.D3D12;
+using Mmd.Modern.Rendering.D3D12.ModernV2;
 using Mmd.Modern.ViewOutput.D3D12;
 using Xunit;
 
@@ -192,16 +193,85 @@ public sealed class OutlineViewScaleTests
     }
 
     [Fact]
-    public void SharedVerticesUseAnIndependentDrawFactorAndInwardPositionsKeepTheirFixedOffset()
+    public void SharedVerticesUseAnIndependentDrawFactorInModernV2OutlinePass()
     {
-        var source = Frame();
-        var vertex = source.Outline!.Vertices[0];
-        Vector4 expanded = new(vertex.Position + new Vector3(0, 0, 2), 1);
-        Assert.Equal(new Vector3(expanded.X, expanded.Y, expanded.Z), D3D12OutlineDrawScale.Position(vertex, expanded, 1));
-        Assert.Equal(vertex.Position + new Vector3(0, 0, .5f), D3D12OutlineDrawScale.Position(vertex, expanded, .25f));
-        Assert.Equal(new Vector3(expanded.X, expanded.Y, expanded.Z),
-            D3D12OutlineDrawScale.Position(vertex with { Mode = OriginalOutlineVertexMode.Inward }, expanded, .25f));
-        Assert.Equal(new Vector3(expanded.X, expanded.Y, expanded.Z), D3D12OutlineDrawScale.Position(vertex, expanded, 1));
+        string outlineHlsl = ModernV2ShaderLibrary.ReadEmbedded("OutlinePass.hlsl");
+        Assert.Contains("g_Draw.OutlineColorAndWidth.w", outlineHlsl, StringComparison.Ordinal);
+        Assert.Contains("float vertexWeight = input.OutlineWeight;", outlineHlsl, StringComparison.Ordinal);
+        Assert.Contains("min(baseWidthPx * max(g_OutlineGlobal.x, 0.0) * max(vertexWeight, 0.0), 48.0)", outlineHlsl, StringComparison.Ordinal);
+        var dxc = DxcShaderCompiler.GetOrCreateShared();
+        var extDefines = new Dictionary<string, string?>(StringComparer.Ordinal) { ["MDA_V2_HAS_VERTEX_EXTRAS"] = "1" };
+        var compiled = dxc.CompileVertex(
+            outlineHlsl,
+            "VSOutline",
+            "vs_6_0",
+            ModernV2ShaderLibrary.SharedIncludeSource,
+            extDefines,
+            sourceName: "ModernV2/OutlinePass.hlsl");
+        Assert.NotEmpty(compiled.Dxil);
+    }
+
+    [Fact, Trait("Category", "Gpu")]
+    public void ModernV2_OutlineVertexWeightScalesExpandProportionallyAndKeepsInwardZero()
+    {
+        OriginalFrameScene BuildOutlineQuad(OriginalOutlineVertexMode mode, float vertexScale, float drawScale)
+        {
+            const float h = 0.45f;
+            SceneVertex[] verts =
+            [
+                new(new(-h, -h, 0f), -Vector3.UnitZ, Vector2.Zero),
+                new(new( h, -h, 0f), -Vector3.UnitZ, Vector2.UnitX),
+                new(new( h,  h, 0f), -Vector3.UnitZ, Vector2.One),
+                new(new(-h,  h, 0f), -Vector3.UnitZ, Vector2.UnitY),
+            ];
+            var snapshot = new SceneSnapshot(
+                verts,
+                [0, 2, 1, 0, 3, 2, 0, 1, 2, 0, 2, 3],
+                [new("quad", 0, 12, Vector4.One, Vector3.Zero, Vector3.Zero, 1f)],
+                camera: new(new(0f, 0f, -5f), Vector3.Zero, Vector3.UnitY, 3f, 0.1f, 20f),
+                lightDirection: -Vector3.UnitZ);
+            var outlineVerts = verts.Select(v => new OriginalOutlineVertex(
+                v.Position,
+                Vector3.Normalize(new Vector3(v.Position.X, v.Position.Y, 0f)),
+                mode,
+                vertexScale,
+                0)).ToArray();
+            var outline = new OriginalOutlineData(outlineVerts, [new OriginalOutlineMaterial(2f, new Vector4(0f, 1f, 0f, 1f), DrawEnabled: true)]);
+            var outlineOpts = new OriginalOutlineOptions(new Vector4(0f, 0f, 0f, 1f), Matrix4x4.Identity, snapshot.Camera.Eye, 30f, 20f, Eligible: true);
+            var matFlags = new OriginalFrameMaterialFlags(false, false, false) { OutlineWidthScale = drawScale };
+            return new OriginalFrameScene(
+                new OriginalStyleScene(snapshot, [new OriginalStyleMaterialBinding(Vector3.One, DoubleSided: false)]),
+                outline: outline,
+                outlineOptions: outlineOpts,
+                options: new OriginalFrameOptions(OriginalAlphaBlendMode.Normal, true, false, BackgroundColor: Vector4.Zero)
+                {
+                    ModernV2 = new ModernV2Options(ToneMapping: ModernV2ToneMappingMode.None)
+                },
+                materials: [matFlags]);
+        }
+
+        static int CountGreenOutlinePixels(byte[] rgba)
+        {
+            int count = 0;
+            for (int i = 0; i < rgba.Length; i += 4)
+            {
+                if (rgba[i + 1] > 180 && rgba[i] < 60 && rgba[i + 2] < 60)
+                    count++;
+            }
+            return count;
+        }
+
+        using var session = new D3D12FrameSession();
+        int expandFull = CountGreenOutlinePixels(session.Capture(BuildOutlineQuad(OriginalOutlineVertexMode.Expand, 1f, 1f), 128, 128).Rgba);
+        int expandQuarterVertex = CountGreenOutlinePixels(session.Capture(BuildOutlineQuad(OriginalOutlineVertexMode.Expand, 0.25f, 1f), 128, 128).Rgba);
+        int expandQuarterDraw = CountGreenOutlinePixels(session.Capture(BuildOutlineQuad(OriginalOutlineVertexMode.Expand, 1f, 0.25f), 128, 128).Rgba);
+        int inwardQuarterDraw = CountGreenOutlinePixels(session.Capture(BuildOutlineQuad(OriginalOutlineVertexMode.Inward, 1f, 0.25f), 128, 128).Rgba);
+
+        Assert.True(expandFull > 100, $"Expected visible green outline ring at 1.0x, got {expandFull} pixels.");
+        Assert.True(expandQuarterVertex > 0 && expandQuarterVertex < expandFull,
+            $"Expected 0.25x VertexScale outline ({expandQuarterVertex}) to be narrower than 1.0x ({expandFull}).");
+        Assert.Equal(expandQuarterVertex, expandQuarterDraw);
+        Assert.Equal(0, inwardQuarterDraw);
     }
 
     [Theory]

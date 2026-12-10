@@ -1,8 +1,8 @@
 using System.Text.Json;
 using Mmd.Modern.Application;
 using Mmd.Modern.Core;
-using Mmd.Modern.Rendering.D3D9.Compatibility;
-using Mmd.Modern.ViewOutput.D3D9.Compatibility;
+using Mmd.Modern.Formats;
+using Mmd.Modern.ViewOutput;
 
 namespace Mmd.Modern.App;
 
@@ -10,8 +10,10 @@ namespace Mmd.Modern.App;
 /// separate from renderer bindings; loading never creates a device or executes an effect.</summary>
 internal sealed class EditorMmeProjectPersistence(IEditorRenderEngine engine,
     Func<int, SceneTexture?>? loadCommonToon = null, Func<SceneTexture?>? loadDefaultToon = null,
-    EditorClassicToonResources? localToonResources = null) : IEditorProjectPersistence
+    EditorClassicToonResources? localToonResources = null,
+    IClassicCompatRuntimeFactory? compatFactory = null) : IEditorProjectPersistence
 {
+    private IClassicCompatRuntimeFactory Factory => compatFactory ?? EditorClassicCompatHost.LoadFactory();
     public IEditorRenderEngine Engine => engine;
     public EditorProjectFormat Format => EditorProjectFormat.Classic;
 
@@ -20,14 +22,14 @@ internal sealed class EditorMmeProjectPersistence(IEditorRenderEngine engine,
         string fullPath = Format.RequirePath(path);
         var session = EditorProjectPersistence.RequireSession(this, workspace);
         var preparedOptions = RequireDocument(workspace).CreateSaveOptions(session, options, token);
-        D3D9ClassicProjectStore.Save(fullPath, session, preparedOptions, token);
+        Factory.SaveProject(fullPath, session, preparedOptions, token);
     }
 
     public PmaSaveSnapshot CaptureSnapshot(EditorProjectWorkspace workspace, PmaSaveOptions options, CancellationToken token)
     {
         var session = EditorProjectPersistence.RequireSession(this, workspace);
         var preparedOptions = RequireDocument(workspace).CreateSaveOptions(session, options, token);
-        return D3D9ClassicProjectStore.CaptureSnapshot(session, preparedOptions, token);
+        return Factory.CaptureProjectSnapshot(session, preparedOptions, token);
     }
 
     public EditorProjectLoadedCandidate Load(string path, string cacheDirectory,
@@ -40,7 +42,7 @@ internal sealed class EditorMmeProjectPersistence(IEditorRenderEngine engine,
         // The neutral store synchronously calls the host loader, then its per-instance transform,
         // in validated layout order. The context supplies the Guid; this path is that same call's PMX.
         string? currentModelPath = null;
-        var prepared = D3D9ClassicProjectStore.LoadPreparedWithAccessories(Format.RequirePath(path), cacheDirectory,
+        var prepared = Factory.LoadPreparedProject(Format.RequirePath(path), cacheDirectory,
             (modelPath, cancellation) =>
             {
                 currentModelPath = modelPath;
@@ -68,7 +70,7 @@ internal sealed class EditorMmeProjectPersistence(IEditorRenderEngine engine,
             token.ThrowIfCancellationRequested();
             EditorSceneAudioInputs.Validate(package.Session.Media);
             var state = EditorClassicDocumentState.FromPrepared(prepared);
-            if (state.Emm is null && state.Tree is null && state.FrozenEffects is null
+            if (!state.HasEmm && !state.HasTree && !state.HasFrozenEffects
                 && package.OptionalExtensions.TryGetValue(PmaProjectStore.ConversionExtensionName, out var marker)
                 && marker.ValueKind == JsonValueKind.Object && marker.TryGetProperty("version", out var version)
                 && version.ValueKind == JsonValueKind.Number && version.TryGetInt32(out int schema) && schema == 1)
@@ -79,7 +81,7 @@ internal sealed class EditorMmeProjectPersistence(IEditorRenderEngine engine,
                     new EmmObjectBinding(item.Id, true, models[item.Id].OriginalSourcePath, index))
                     .Concat(session.Accessories.Select((item, index) => new EmmObjectBinding(item.ObjectId, false,
                         item.Asset.RequirePortableSource().OriginalPath, session.Objects.Count + index)));
-                state = state.WithEffects(session, D3D9ClassicEffectsPreparation.CreateUnassigned(
+                state = state.WithEffects(session, Factory.CreateUnassignedEffects(
                     Path.ChangeExtension(Path.GetFullPath(path), ".emm"), bindings, token));
             }
             state = toons is not null ? state.WithToons(package.Session, toons)

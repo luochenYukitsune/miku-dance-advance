@@ -55,7 +55,21 @@ public sealed class ViewTextureFactorOutputTests
             var snapshot = new SceneSnapshot(mesh.Vertices, mesh.Indices, [material], textures,
                 mesh.World, mesh.Camera, mesh.LightDirection, stream);
             return new(new(snapshot, [new(Vector3.One, 1, OriginalSphereMode.SubTexture, true)], source.Profile),
-                options: new(OriginalAlphaBlendMode.Normal, true, false));
+                options: new(OriginalAlphaBlendMode.Normal, true, false)
+                {
+                    ModernV2 = new ModernV2Options(
+                        ToneMapping: ModernV2ToneMappingMode.None,
+                        LightingFeedback: new ModernV2LightingFeedbackOptions(
+                            ChromaticAmbientTintStrength: 0f,
+                            AmbientFloorConvergence: 0f,
+                            DarkSceneAmbientFloor: 0f,
+                            RimStrength: 0f,
+                            TerminatorWarmBandStrength: 0f,
+                            ShadowHueShift: 0f,
+                            HairAnisotropicSpecularStrength: 0f,
+                            EnableToonMultiLightBanding: false),
+                        Shadow: new ModernV2ShadowOptions(EnableContactShadow: false))
+                });
         }
         var sample = new OfflineFramePlan(96, 72, new(30), 0, 0).GetSample(0);
         var channels = new Dictionary<Guid, CharacterMorphChannels> {

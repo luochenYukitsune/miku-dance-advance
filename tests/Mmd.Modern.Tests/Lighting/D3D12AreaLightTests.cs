@@ -60,7 +60,7 @@ public sealed class D3D12AreaLightTests
     {
         using var session=new D3D12FrameSession();
         var area=Area with {AreaSize=new(.05f,.05f)};
-        RenderedFrame Capture(NativeSceneLight light,bool alpha=false)=>session.Capture(D3D12NativeLightTests.WithLight(D3D12NativeLightTests.Fixture(alpha),[light]),129,97);
+        RenderedFrame Capture(NativeSceneLight light,bool alpha=false)=>session.Capture(D3D12NativeLightTests.WithLight(D3D12NativeLightTests.Fixture(alpha,nativeShadowsOnly:true),[light]),129,97);
         var hard=Capture(area); Assert.Equal(24,session.NativeLightStatistics!.ShadowFaces);
         area=area with {AreaSize=new(2,2)}; var soft=Capture(area);
         var lit=Capture(area with {CastShadows=false}); Assert.NotEqual(hard.Rgba,soft.Rgba); Assert.NotEqual(soft.Rgba,lit.Rgba);

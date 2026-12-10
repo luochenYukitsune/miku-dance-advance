@@ -1,5 +1,5 @@
-using Mmd.Modern.Rendering.D3D9.Compatibility;
-using Mmd.Modern.ViewOutput.D3D9.Compatibility;
+using Mmd.Modern.Formats;
+using Mmd.Modern.ViewOutput;
 
 namespace Mmd.Modern.App;
 
@@ -32,24 +32,22 @@ public sealed partial class EditorProjectWorkspace
 internal sealed partial class EditorClassicDocumentState
 {
     internal EditorClassicDocumentState WithEffects(Mmd.Modern.Application.SceneProjectSession session,
-        D3D9ClassicEffectsPreparation effects)
+        IClassicCompatEffectsPreparation effects)
     {
         ValidateSession(session);
-        return new(session, effects.Emm, effects.Tree, effects.FrozenEffects, AccessoryAssets,
-            effects, originalModelPaths: false) { Toons = Toons };
+        return CreateWithEffects(session, effects);
     }
 }
 
 internal sealed partial class EditorClassicRenderEngine
 {
-    internal D3D9ClassicEffectsPreparation PrepareAssignments(D3D9ClassicEffectsPreparation previous,
+    internal IClassicCompatEffectsPreparation PrepareAssignments(IClassicCompatEffectsPreparation previous,
         EmmDocument document, bool reloadAll, IReadOnlyDictionary<Guid, int> materialCounts, CancellationToken token,
         bool removeEditedPages = false)
     {
         token.ThrowIfCancellationRequested(); runtime.ValidateFiles();
-        using var inspector = new D3D9NativeEffectDependencyInspector(runtime.NativeLibraryPath,
-            runtime.D3dxLibraryPath, runtime.CompilerLibraryPath);
-        var result = previous.PrepareAssignments(document, inspector, reloadAll, materialCounts, token, removeEditedPages);
+        var nativePaths = new ClassicCompatNativePaths(runtime.NativeLibraryPath, runtime.D3dxLibraryPath, runtime.CompilerLibraryPath);
+        var result = previous.PrepareAssignments(document, nativePaths, reloadAll, materialCounts, token, removeEditedPages);
         if (result.Preparation is { } prepared) return prepared;
         var error = new InvalidDataException(string.Join(Environment.NewLine,
             result.Diagnostics.Select(value => value.Message).Distinct().Take(12)));

@@ -59,7 +59,7 @@ public sealed class D3D12CharacterFsrSessionTests(ITestOutputHelper output)
     public void CompleteToonOutlineAndTransparentCharacterCapturesAndOffRetainsEveryByte()
     {
         var frame=Character();using var session=new D3D12FrameSession();
-        using var reference=new D3D12OriginalStyleRenderer();var baseline=reference.Render(frame,96,72);
+        using var reference=new D3D12FrameRenderer();var baseline=reference.Render(frame,96,72);
         Assert.Equal(baseline.Rgba,session.Capture(frame,96,72,temporalUpscaling:D3D12TemporalUpscalingOptions.Off).Rgba);
         var options=Options;
         for(int i=0;i<8;i++)
@@ -72,11 +72,12 @@ public sealed class D3D12CharacterFsrSessionTests(ITestOutputHelper output)
         Assert.Equal(96,captured.Width);Assert.Equal(72,captured.Height);Assert.Equal(96*72*4,captured.Rgba.Length);
         var stats=session.Statistics!;Assert.Equal(1,stats.ReadbackCount);Assert.Equal(64,stats.UpscalingInputWidth);Assert.Equal(48,stats.UpscalingInputHeight);
         Assert.NotEqual(0ul,stats.TemporalUpscaling!.ProviderId);Assert.False(string.IsNullOrWhiteSpace(stats.TemporalUpscaling.ProviderName));
-        Assert.Contains(session.LastRecordings,r=>r.Channel=="original-frame");
-        Assert.Contains(session.LastRecordings,r=>r.Channel=="fsr:temporal");
+        Assert.True(session.ModernV2Statistics is { Active: true, SceneDrawCalls: > 0 });
+        Assert.Contains(session.LastRecordings,r=>r.Channel=="modern-v2:fsr-hdr");
         Assert.Contains(session.LastTargets,t=>t.Format=="R16G16B16A16_Float");
-        // Independent stable regions: opaque composited background and the solid body survive the color bridge.
-        for(int channel=0;channel<3;channel++) Assert.InRange(Math.Abs(captured.Rgba[channel]-baseline.Rgba[channel]),0,2);
+        // Compare interior pixels, away from both the raster boundary and the character.
+        foreach (int backgroundPixel in new[] {(10*96+12)*4, (12*96+76)*4, (64*96+88)*4})
+            for(int channel=0;channel<3;channel++) Assert.InRange(Math.Abs(captured.Rgba[backgroundPixel+channel]-baseline.Rgba[backgroundPixel+channel]),0,2);
         // This point is inside both the translucent textured triangle and the solid body, away from their edges.
         // Reconstruction must retain the accepted display-domain alpha composite after the linear FSR bridge.
         int transparentPixel=(40*96+36)*4;
@@ -157,22 +158,26 @@ public sealed class D3D12CharacterFsrSessionTests(ITestOutputHelper output)
     [Fact]
     public void EditorOverlayDrawsAfterUpscalingAndNeverEntersCaptureOrHistory()
     {
-        using var session=new D3D12FrameSession();var frame=Character();var options=Options;
+        using var session=new D3D12FrameSession();using var control=new D3D12FrameSession();
+        var frame=Character();var options=Options;
         var overlay=new ViewportOverlaySnapshot([new(new(.1f,.15f),new(.9f,.15f),new(1,0,0,1))]);
         var editing=new OriginalFrameScene(frame.Surface,frame.Outline,frame.OutlineOptions,frame.Options,frame.Materials,frame.Lighting,overlay);
         using(var initial=session.Render(frame,96,72,temporalUpscaling:options)){}
-        byte[]? pixels=null;
+        using(var initial=control.Render(frame,96,72,temporalUpscaling:options)){}
         using(var shown=session.RenderForPresent(editing,96,72,null,(context,target)=>
         {
             Assert.Equal(96,target.Width);Assert.Equal(72,target.Height);
             Assert.Equal(1,session.EditorOverlayDrawCalls);
-            Assert.Equal("$temporal-color-display",target.Name);
+            Assert.Equal("$output",target.Name);
+            Assert.Equal(Vortice.DXGI.Format.R8G8B8A8_UNorm, target.Format);
         },temporalUpscaling:options))
         {Assert.Equal(0,shown.Statistics.ReadbackCount);Assert.False(shown.Statistics.TemporalUpscaling!.ResetHistory);}
-        var captured=session.Capture(editing,96,72,temporalUpscaling:options);pixels=captured.Rgba;
+        using(var shown=control.Render(frame,96,72,temporalUpscaling:options)){}
+        var captured=session.Capture(editing,96,72,temporalUpscaling:options);
         Assert.Equal(0,session.EditorOverlayDrawCalls);Assert.False(session.TemporalUpscalingStatistics!.ResetHistory);
-        // A horizontal opaque red editor line would replace the background here if it entered capture/history.
-        int location=(10*96+12)*4;Assert.InRange(pixels[location],18,22);Assert.InRange(pixels[location+1],22,26);
+        // Exact comparison against an independently replayed vendor history without the line.
+        var expected=control.Capture(frame,96,72,temporalUpscaling:options);
+        Assert.Equal(expected.Rgba,captured.Rgba);
     }
 
     [Fact]
@@ -181,7 +186,7 @@ public sealed class D3D12CharacterFsrSessionTests(ITestOutputHelper output)
         var source=D3D12OriginalOutlineTests.Box();
         var snapshot=source.Surface.Snapshot.WithCamera(source.Surface.Snapshot.Camera with {VerticalFovDegrees=45});
         var frame=new OriginalFrameScene(new OriginalStyleScene(snapshot,source.Surface.Materials,source.Surface.Profile),source.Outline,source.OutlineOptions);
-        using var reference=new D3D12OriginalStyleRenderer();var baseline=reference.Render(frame,96,72);
+        using var reference=new D3D12FrameRenderer();var baseline=reference.Render(frame,96,72);
         using var session=new D3D12FrameSession();var options=Options with {QualityPreset=D3D12FsrQualityPreset.NativeAa};
         for(int i=0;i<3;i++){using var gpu=session.Render(frame,96,72,temporalUpscaling:options);Assert.Equal(i==0,gpu.Statistics.TemporalUpscaling!.ResetHistory);}
         var captured=session.Capture(frame,96,72,temporalUpscaling:options);int center=(36*96+48)*4;

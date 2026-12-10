@@ -32,7 +32,22 @@ public sealed class D3D12FaceSdfViewTests
         project.SetDefaultRenderingStyle(new(preset), token);
         var instance = new SceneRenderingStyleBinding(item.Id, new(preset), ModelRole.Character, 0, 2, true);
         var quality = new ViewQualityOptions(Antialiasing: FrameAntialiasing.Smaa1X,
-            SmaaQuality: SmaaQuality.High, SpatialSamples: 2);
+            SmaaQuality: SmaaQuality.High, SpatialSamples: 2, PipelineMode: RenderPipelineMode.ModernV2)
+        {
+            ModernV2 = new(
+                ToneMapping: ModernV2ToneMappingMode.None,
+                PerCharacterShadow: false,
+                SceneCsm: false,
+                ContactShadow: false,
+                ChromaticAmbientTintStrength: 0f,
+                AmbientFloorConvergence: 0f,
+                DarkSceneAmbientFloor: 0f,
+                RimStrength: 0f,
+                TerminatorWarmBandStrength: 0f,
+                ShadowHueShift: 0f,
+                HairAnisotropicSpecularStrength: 0f,
+                EnableToonMultiLightBanding: false),
+        };
         var request = new ViewRenderRequest(Width, Height, quality);
         var plan = new OfflineFramePlan(Width, Height, new(30), 0, 2);
         Dictionary<Guid, SceneObjectRenderInputs>? sceneInputs = null;
@@ -68,8 +83,12 @@ public sealed class D3D12FaceSdfViewTests
         // Independent oracle: +X light gives center=.5. UV=.375 reads gray64/255;
         // -U with Repeat reads gray192/255. Both audited family ranges place these
         // on opposite plateaus despite unchanged +X geometric normals and diffuse.
-        AssertRgb(left, Height / 3, new(.6f, .4f, .2f));
-        AssertRgb(right, Height / 3, new(.12f, .08f, .04f));
+        static float SrgbToLinear(float s) => s <= 0.04045f ? s / 12.92f : MathF.Pow((s + 0.055f) / 1.055f, 2.4f);
+        static float LinearToSrgb(float l) => l <= 0.0031308f ? l * 12.92f : 1.055f * MathF.Pow(MathF.Max(l, 0f), 1f / 2.4f) - 0.055f;
+        static Vector3 ToSrgb(Vector3 lin) => new(LinearToSrgb(lin.X), LinearToSrgb(lin.Y), LinearToSrgb(lin.Z));
+        var diffLin = new Vector3(SrgbToLinear(.6f), SrgbToLinear(.4f), SrgbToLinear(.2f));
+        AssertRgb(left, Height / 3, ToSrgb(diffLin * 1.05f));
+        AssertRgb(right, Height / 3, ToSrgb(diffLin * (SrgbToLinear(.2f) * .92f)));
         // The Face/SDF material skips stylized shading. In the baseline the same
         // material is an unbound Body with stylized shading, so compare only coverage.
         for (int i = 3; i < left.Length; i += 4) Assert.Equal(baseline.Pixels.Span[i], left[i]);
@@ -112,7 +131,7 @@ public sealed class D3D12FaceSdfViewTests
             camera: new(new(0, 0, -5), Vector3.Zero, Vector3.UnitY, 3, .1f, 20),
             lightDirection: Vector3.UnitX);
         return new(new(snapshot, [new(new(.2f)), new(new(.2f))],
-            new(Vector3.One, Vector3.Zero, Matrix4x4.Identity, OriginalTextureSampling.PointClamp)),
+            new(new(.602f), Vector3.Zero, Matrix4x4.Identity, OriginalTextureSampling.PointClamp)),
             options: new(OriginalAlphaBlendMode.Normal, true, false, BackgroundColor: Vector4.Zero));
     }
 

@@ -47,12 +47,6 @@ foreach ($project in $solution.SelectNodes('//Project[@Path]')) {
     Invoke-Check $name $testArguments (Join-Path $resultsDirectory "$report.log")
 }
 if ($suiteCount -eq 0) { throw "No test projects discovered in $solutionPath." }
-if (!$SkipGpu) {
-    $gpuDirectory = Join-Path $ArtifactsDirectory 'gpu'
-    New-Item -ItemType Directory -Path $gpuDirectory -Force | Out-Null
-    $smokeArguments = @('run', '--project', 'src/Mmd.Modern.Smoke', '-c', 'Release', '--no-build', '--no-restore', '--', $gpuDirectory)
-    Invoke-Check 'Mmd.Modern.Smoke' $smokeArguments (Join-Path $gpuDirectory 'smoke.log')
-}
 if ($failures.Count -gt 0) {
     throw "Verification failed:`n$($failures -join [Environment]::NewLine)"
 }

@@ -155,7 +155,22 @@ public sealed class D3D12StarRailViewTests : IDisposable
         const int width = 257, height = 129;
         var source = Frame();
         var objects = new[] { Binding(0, 1, "mmd"), Binding(1, 1, "wuthering-waves"), Binding(2, 1, "star-rail") };
-        var request = new ViewRenderRequest(width, height);
+        var request = new ViewRenderRequest(width, height, new(PipelineMode: RenderPipelineMode.ModernV2)
+        {
+            ModernV2 = new(
+                ToneMapping: ModernV2ToneMappingMode.None,
+                PerCharacterShadow: false,
+                SceneCsm: false,
+                ContactShadow: false,
+                ChromaticAmbientTintStrength: 0f,
+                AmbientFloorConvergence: 0f,
+                DarkSceneAmbientFloor: 0f,
+                RimStrength: 0f,
+                TerminatorWarmBandStrength: 0f,
+                ShadowHueShift: 0f,
+                HairAnisotropicSpecularStrength: 0f,
+                EnableToonMultiLightBanding: false)
+        });
         var plan = new OfflineFramePlan(width, height, new(30), 0, 3);
         OfflineFrame At(int index, IReadOnlyList<SceneRenderingStyleBinding> bindings) => new(plan.GetSample(index), width, height, source, null, null, null)
         { RenderingStyles = bindings };
@@ -207,7 +222,22 @@ public sealed class D3D12StarRailViewTests : IDisposable
         var store = new D3D12StylePresetStore(directory);
         var darker = store.SaveAsNew("Later one-sided ramp", "star-rail", new(), new(.7f, .1f));
         var presets = store.Load(ViewCatalog.Registrations);
-        var request = new ViewRenderRequest(width, height);
+        var request = new ViewRenderRequest(width, height, new(PipelineMode: RenderPipelineMode.ModernV2)
+        {
+            ModernV2 = new(
+                ToneMapping: ModernV2ToneMappingMode.None,
+                PerCharacterShadow: false,
+                SceneCsm: false,
+                ContactShadow: false,
+                ChromaticAmbientTintStrength: 0f,
+                AmbientFloorConvergence: 0f,
+                DarkSceneAmbientFloor: 0f,
+                RimStrength: 0f,
+                TerminatorWarmBandStrength: 0f,
+                ShadowHueShift: 0f,
+                HairAnisotropicSpecularStrength: 0f,
+                EnableToonMultiLightBanding: false)
+        });
         var plan = new OfflineFramePlan(width, height, new(30), 0, 3);
         OfflineFrame At(int index, string id) => new(plan.GetSample(index), width, height, source, null, null, null)
         { RenderingStyles = Array.AsReadOnly(new[] { binding with { Preset = new(id) } }) };
@@ -219,7 +249,8 @@ public sealed class D3D12StarRailViewTests : IDisposable
         int center = (height / 2 * width + width / 2) * 4;
         // 中间的材质 1 是脸，风格化明暗几乎压平脸部，阈值的变化在身体材质（材质 2）上检查。
         int bodyPixel = (height / 2 * width + ProjectX(source, 1.1f, width, height)) * 4;
-        Assert.True(original.Pixels.Span[bodyPixel] > dark.Pixels.Span[bodyPixel] + 20);
+        Assert.True(original.Pixels.Span[bodyPixel] > dark.Pixels.Span[bodyPixel] + 20,
+            $"orig={string.Join(",", original.Pixels.Span.Slice(bodyPixel, 4).ToArray())} dark={string.Join(",", dark.Pixels.Span.Slice(bodyPixel, 4).ToArray())}");
         var viewScene = D3D12ViewScene.Resolve(source, null, null, null,
             new Dictionary<Guid, CharacterMorphChannels>(), request.EffectiveQuality);
         var resolved = D3D12ViewRenderingStyles.Resolve(viewScene, presets, [binding], face, styleCatalog: ViewCatalog);
@@ -270,7 +301,7 @@ public sealed class D3D12StarRailViewTests : IDisposable
 
     private static OriginalFrameScene Frame()
     {
-        const float d = -.05f;
+        const float d = -.01f;
         var normal = new Vector3(d, 0, -MathF.Sqrt(1 - d * d));
         SceneVertex[] Quad(float x) => [new(new(x - .4f, -.8f, 0), normal, Vector2.Zero),
             new(new(x + .4f, -.8f, 0), normal, Vector2.UnitX), new(new(x + .4f, .8f, 0), normal, Vector2.One),
@@ -281,9 +312,16 @@ public sealed class D3D12StarRailViewTests : IDisposable
                 new(.6f, .4f, .2f, 1), Vector3.Zero, Vector3.Zero, 1)),
             camera: new(new(0, 0, -5), Vector3.Zero, Vector3.UnitY, 2.4f, .1f, 20), lightDirection: Vector3.UnitX);
         return new(new(snapshot, Enumerable.Repeat(new OriginalStyleMaterialBinding(new(.2f)), 3),
-            new(Vector3.One, Vector3.Zero, Matrix4x4.Identity, OriginalTextureSampling.PointClamp)),
+            new(new(.602f), Vector3.Zero, Matrix4x4.Identity, OriginalTextureSampling.PointClamp)),
             options: D3D12OriginalFrameTests.Options(shadow: new(Matrix4x4.CreateScale(.2f), 32, 32,
-                false, false, OriginalTextureSampling.PointClamp, OriginalDepthComparison.LessEqual)));
+                false, false, OriginalTextureSampling.PointClamp, OriginalDepthComparison.LessEqual)) with
+            {
+                ModernV2 = new(ToneMapping: ModernV2ToneMappingMode.None,
+                    LightingFeedback: new(ChromaticAmbientTintStrength: 0f, AmbientFloorConvergence: 0f, DarkSceneAmbientFloor: 0f,
+                        RimStrength: 0f, TerminatorWarmBandStrength: 0f, ShadowHueShift: 0f, HairAnisotropicSpecularStrength: 0f,
+                        EnableToonMultiLightBanding: false),
+                    Shadow: new(EnablePerCharacterShadow: false, EnableSceneCsm: false, EnableContactShadow: false))
+            });
     }
 
     private static int ProjectX(OriginalFrameScene scene, float x, int width, int height)

@@ -1,15 +1,13 @@
 param(
-    [string]$Model,
-    [string]$Project,
-    [string]$Motion,
-    [switch]$PlayMotion,
-    [string]$ToonDirectory,
-    [switch]$DemoRoom,
-    [ValidateSet('legacy','fit')][string]$ShadowProjection = 'legacy',
-    [ValidateSet('additive','toon')][string]$GiComposition = 'additive',
-    [ValidateSet('off','spatial')][string]$GiDenoiser = 'off',
-    [ValidateSet('off','smaa')][string]$Antialiasing = 'off',
-    [ValidateRange(0,1)][double]$RoomEmission = 0
+    [string]$CacheRoot,
+    [Parameter(ValueFromRemainingArguments = $true)]
+    [string[]]$AppArguments = @()
 )
 $ErrorActionPreference = 'Stop'
-& (Join-Path $PSScriptRoot 'run-frame-viewer.ps1') -Model $Model -Project $Project -Motion $Motion -PlayMotion:$PlayMotion -ToonDirectory $ToonDirectory -DemoRoom:$DemoRoom -ShadowProjection $ShadowProjection -GiComposition $GiComposition -GiDenoiser $GiDenoiser -Antialiasing $Antialiasing -RoomEmission $RoomEmission
+$arguments = @('run', '--project', 'src/Mmd.Modern.App', '-c', 'Release')
+if ($CacheRoot) { $arguments += "-p:ModernCacheRoot=$([IO.Path]::GetFullPath($CacheRoot))/" }
+if ($AppArguments.Count -gt 0) {
+    $arguments += '--'
+    $arguments += $AppArguments
+}
+& (Join-Path $PSScriptRoot 'dotnet.ps1') -DotNetArguments $arguments

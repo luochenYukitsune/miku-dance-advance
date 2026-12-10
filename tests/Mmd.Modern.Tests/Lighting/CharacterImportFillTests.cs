@@ -192,7 +192,7 @@ public sealed class CharacterImportFillTests : IAsyncDisposable
             }
             var runtime = new EditorCompatibilityRuntimeSource(RuntimeFile("Mmd.Modern.D3D9.Compatibility.dll"),
                 RuntimeFile("d3dx9_43.dll"), RuntimeFile("d3dcompiler_43.dll"));
-            using var workspace = new EditorProjectWorkspace(new EditorCompatibilityRenderEngine(runtime, D3D9SurfaceIsolation.NoConfiguredMmeOrEmm));
+            using var workspace = new EditorProjectWorkspace(new EditorCompatibilityRenderEngine(runtime, Mmd.Modern.ViewOutput.ClassicCompatSurfaceIsolation.NoConfiguredMmeOrEmm));
             var actor = Import(workspace, ModelRole.Character);
             Assert.Same(EditorProjectFormat.Classic, workspace.ProjectFormat);
             Assert.Equal(actor, Assert.Single(workspace.Session!.Objects).Id);

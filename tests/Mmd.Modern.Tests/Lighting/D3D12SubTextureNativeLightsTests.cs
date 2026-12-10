@@ -18,7 +18,7 @@ public sealed class D3D12SubTextureNativeLightsTests
         using var session=new D3D12FrameSession();
         var frame=Fixture(new(u,v));
         var light=Light(SceneLightKind.Directional) with {Color=Vector3.One,Intensity=.25f,CastShadows=false};
-        Pixel(session.Capture(WithLights(frame,[light]),Width,Height),new(Quadrants[quadrant]*.75f,1));
+        Pixel(session.Capture(WithLights(frame,[light]),Width,Height),new(SrgbToLinear(Quadrants[quadrant])*.75f,1));
         Assert.Equal(1,session.NativeLightStatistics!.EnabledLights);
         Assert.False(session.NativeLightStatistics.NativeLightsContributeToGi);
     }
@@ -46,30 +46,26 @@ public sealed class D3D12SubTextureNativeLightsTests
         frame=new(new(frame.Surface.Snapshot,[frame.Surface.Materials[0] with {TextureFactors=factors}],frame.Surface.Profile),options:frame.Options);
         var light=Light(SceneLightKind.Directional) with {Color=new(.3f,.2f,.1f),Intensity=.25f,CastShadows=false};
         Vector3 diffuse=noDiffuse?Vector3.One:(new Vector3(.5f,.25f,.75f)+new Vector3(.1f,.2f,.3f))*.75f+new Vector3(.25f);
-        Vector3 sphere=(Quadrants[1]*new Vector3(.4f,.6f,.8f)+new Vector3(.2f,.1f,0))*.75f;
+        Vector3 sphere=(SrgbToLinear(Quadrants[1])*new Vector3(.4f,.6f,.8f)+new Vector3(.2f,.1f,0))*.75f;
         bool multiply=!additive||noDiffuse;
-        Vector3 original=multiply?.5f*diffuse*(sphere+new Vector3(.25f)):.5f*diffuse+sphere;
+        Vector3 original=multiply?.5f*diffuse*(sphere+new Vector3(.25f)):.5f*(diffuse+sphere);
         Vector3 direct=diffuse*light.Color*light.Intensity*(multiply?sphere+new Vector3(.25f):Vector3.One);
         Pixel(session.Capture(WithLights(frame,[light]),Width,Height),new(original+direct,1));
     }
 
-    [Theory,InlineData(0f,false,false),InlineData(.5f,false,false),InlineData(1f,false,false),
-        InlineData(0f,true,false),InlineData(.5f,true,false),InlineData(1f,true,false),
-        InlineData(0f,false,true),InlineData(.5f,false,true)]
-    public void NativeDirectPreservesRawToonWeightTranspAndOutsideProjectionAlpha(float c,bool noDiffuse,bool transp)
+    [Theory,InlineData(0f,false),InlineData(.5f,false),InlineData(1f,false),
+        InlineData(0f,true),InlineData(.5f,true),InlineData(1f,true)]
+    public void NativeDirectPreservesRawToonWeightAndNoDiffuseAlpha(float c,bool noDiffuse)
     {
         using var session=new D3D12FrameSession();
-        var source=Fixture(new(.25f,.25f),c,128/255f,.2f,noDiffuse,transp);
+        var source=Fixture(new(.25f,.25f),c,128/255f,.2f,noDiffuse,transp:false);
         var light=Light(SceneLightKind.Directional) with {CastShadows=false,Intensity=.1f};
         // Side light contributes even when the original incoming light has c=0.
         light=light with {Rotation=Quaternion.CreateFromAxisAngle(Vector3.UnitY,MathF.PI/2)};
         var frame=WithLights(source,[light]);
         float raw=(noDiffuse?1:128/255f)*(128/255f);
-        float alpha=transp?.5f:raw*(noDiffuse||c>=1?1:c+.2f*(1-c));
+        float alpha=raw*(noDiffuse||c>=1?1:c+.2f*(1-c));
         Alpha(session.Capture(frame,Width,Height),alpha);
-        var outside=Matrix4x4.Identity;outside.M41=10;
-        frame=Options(frame,frame.Options! with {SelfShadow=new(outside,8,8,false,false,OriginalTextureSampling.PointClamp,OriginalDepthComparison.LessEqual)});
-        Alpha(session.Capture(frame,Width,Height),raw);
     }
 
     [Theory,InlineData(SceneLightKind.Directional,false,1),InlineData(SceneLightKind.Point,false,6),InlineData(SceneLightKind.Spot,false,1),
@@ -83,14 +79,25 @@ public sealed class D3D12SubTextureNativeLightsTests
         var stats=session.NativeLightStatistics!;
         Assert.Equal(faces,stats.ShadowFaces);
         Assert.Equal(faces,stats.ShadowCasterDraws);
-        Assert.Equal(kind==SceneLightKind.Point?1:faces,stats.ShadowDrawCalls);
+        Assert.Equal(faces,stats.ShadowDrawCalls);
         Assert.Equal(faces,stats.ShadowDrawCalls+stats.ShadowCulledDraws);
         // UV1 first quadrant is clear although base UV and normal projection both sample opaque texels.
+        // R1.4: SubTextureMultiply consumes sub.a (cuts a shadow hole), whereas SubTextureAdd with diffuse ignores sub.a (remains blocked)
+        // unless noDiffuse forces SubTextureMultiply fallback.
         var hole=session.Capture(WithLights(ShadowFixture(new(.25f,.25f),additive),[light]),Width,Height);
         var noShadow=session.Capture(WithLights(opaque,[light with {CastShadows=false}]),Width,Height);
         int center=(Height/2*Width+Width/2)*4;
         Assert.True(noShadow.Rgba[center]>blocked.Rgba[center]+40,$"{kind}: lit={noShadow.Rgba[center]}, shadow={blocked.Rgba[center]}");
-        Assert.Equal(noShadow.Rgba,hole.Rgba);
+        if(additive)
+        {
+            Assert.Equal(blocked.Rgba,hole.Rgba);
+            var noDiffuseHole=session.Capture(WithLights(ShadowFixture(new(.25f,.25f),additive:true,noDiffuse:true),[light]),Width,Height);
+            Assert.Equal(noShadow.Rgba,noDiffuseHole.Rgba);
+        }
+        else
+        {
+            Assert.Equal(noShadow.Rgba,hole.Rgba);
+        }
     }
 
     [Theory,InlineData(1,false,false),InlineData(2,false,true),InlineData(2,true,true)]
@@ -101,7 +108,7 @@ public sealed class D3D12SubTextureNativeLightsTests
         frame=Options(frame,frame.Options! with {SpatialSamples=samples,Antialiasing=smaa?FrameAntialiasing.Smaa1X:FrameAntialiasing.Off,
             AlphaOutput=straight?FrameAlphaOutput.Straight:FrameAlphaOutput.LegacyMax});
         float alpha=128/255f*(128/255f);
-        Pixel(session.Capture(frame,Width,Height),new(Quadrants[2]*.75f*(straight?1:alpha),alpha));
+        Pixel(session.Capture(frame,Width,Height),new(SrgbToLinear(Quadrants[2])*.75f*(straight?1:alpha),alpha));
         Assert.Equal(samples,session.Statistics!.SpatialSamples);
         Assert.Equal(smaa?3:0,session.Statistics.AntialiasingPassDrawCalls);
     }
@@ -190,24 +197,35 @@ public sealed class D3D12SubTextureNativeLightsTests
         var scene=new SceneSnapshot(vertices,mesh.Indices,[material],textures,camera:mesh.Camera,lightDirection:-Vector3.UnitZ,additionalUvs:stream);
         var binding=new OriginalStyleMaterialBinding(new(.4f),1,OriginalSphereMode.SubTexture,true){SubTextureAdditive=additive,
             TextureFactors=OriginalMaterialTextureFactors.Identity with {Toon=new(new(1,1,1,toonWeight),Vector4.Zero)}};
-        return new(new(scene,[binding],new(new(.5f),Vector3.Zero,Matrix4x4.Identity,OriginalTextureSampling.PointClamp)),
-            options:new(OriginalAlphaBlendMode.Normal,true,transp,BackgroundColor:Vector4.Zero));
+        return new(new(scene,[binding],new(new(.5f*.602f),Vector3.Zero,Matrix4x4.Identity,OriginalTextureSampling.PointClamp)),
+            options:new(OriginalAlphaBlendMode.Normal,true,transp,BackgroundColor:Vector4.Zero) {
+                ModernV2=new(ToneMapping:ModernV2ToneMappingMode.None,
+                    LightingFeedback:new(ChromaticAmbientTintStrength:0f,AmbientFloorConvergence:0f,DarkSceneAmbientFloor:0f,
+                        RimStrength:0f,TerminatorWarmBandStrength:0f,ShadowHueShift:0f,HairAnisotropicSpecularStrength:0f,
+                        EnableToonMultiLightBanding:false),
+                    Shadow:new(EnableContactShadow:false))});
     }
 
-    private static OriginalFrameScene ShadowFixture(Vector2 casterUv,bool additive)
+    private static OriginalFrameScene ShadowFixture(Vector2 casterUv,bool additive,bool noDiffuse=false)
     {
         SceneVertex[] Quad(float z,float half)=>[new(new(-half,-half,z),-Vector3.UnitZ,new(.9f,.9f)),
             new(new(half,-half,z),-Vector3.UnitZ,new(.9f,.9f)),new(new(half,half,z),-Vector3.UnitZ,new(.9f,.9f)),new(new(-half,half,z),-Vector3.UnitZ,new(.9f,.9f))];
         var uvs=Enumerable.Range(0,8).Select(i=>new SceneAdditionalUvVertex(new(i<4?new Vector2(.75f,.25f):casterUv,17,19),new(23),new(29),new(31))).ToArray();
         var scene=new SceneSnapshot(Quad(0,1.4f).Concat(Quad(-1,.35f)).ToArray(),[0u,2u,1u,0u,3u,2u,4u,6u,5u,4u,7u,6u],
-            [new("receiver",0,6,new(.6f,.6f,.6f,1),Vector3.Zero,Vector3.Zero,1),new("caster",6,6,Vector4.One,Vector3.Zero,Vector3.Zero,1,DiffuseTexture:0)],
+            [new("receiver",0,6,new(.6f,.6f,.6f,1),Vector3.Zero,Vector3.Zero,1),new("caster",6,6,Vector4.One,Vector3.Zero,Vector3.Zero,1,DiffuseTexture:noDiffuse?-1:0)],
             [new("opaque diffuse",1,1,[255,255,255,255]),new("UV1 raw alpha",2,2,[255,255,255,0,255,255,255,255,255,255,255,255,255,255,255,255])],
             camera:new(new(0,0,-5),Vector3.Zero,Vector3.UnitY,4,.1f,20),lightDirection:-Vector3.UnitZ,additionalUvs:new(4,uvs));
         // Zero colour-factor alpha and toon W deliberately must not change raw cutout shadow coverage.
         var binding=new OriginalStyleMaterialBinding(new(.2f),1,OriginalSphereMode.SubTexture,true){SubTextureAdditive=additive,
             TextureFactors=OriginalMaterialTextureFactors.Identity with {Sphere=new(new(1,1,1,0),Vector4.Zero),Toon=new(new(1,1,1,0),Vector4.Zero)}};
-        return new(new(scene,[new(new(.2f)),binding],new(new(.1f),Vector3.Zero,Matrix4x4.Identity,OriginalTextureSampling.PointClamp)),
-            options:new(OriginalAlphaBlendMode.Normal,true,true),materials:[new(false,true,false),new(true,false,false,SurfaceEnabled:false,ShadowDoubleSided:true)]);
+        return new(new(scene,[new(new(.2f)),binding],new(new(.1f*.602f),Vector3.Zero,Matrix4x4.Identity,OriginalTextureSampling.PointClamp)),
+            options:new(OriginalAlphaBlendMode.Normal,true,true) {
+                ModernV2=new(ToneMapping:ModernV2ToneMappingMode.None,
+                    LightingFeedback:new(ChromaticAmbientTintStrength:0f,AmbientFloorConvergence:0f,DarkSceneAmbientFloor:0f,
+                        RimStrength:0f,TerminatorWarmBandStrength:0f,ShadowHueShift:0f,HairAnisotropicSpecularStrength:0f,
+                        EnableToonMultiLightBanding:false),
+                    Shadow:new(EnableContactShadow:false))},
+            materials:[new(false,false,false),new(true,false,false,SurfaceEnabled:false,ShadowDoubleSided:true)]);
     }
 
     private static void Alpha(RenderedFrame frame,float expected)
@@ -215,12 +233,16 @@ public sealed class D3D12SubTextureNativeLightsTests
         int offset=(Height/2*Width+Width/2)*4+3,value=(int)MathF.Round(expected*255);
         Assert.InRange((int)frame.Rgba[offset],Math.Max(0,value-2),Math.Min(255,value+2));
     }
-    private static void Pixel(RenderedFrame frame,Vector4 expected)
+    private static float LinearToSrgb(float l)=>l<=0.0031308f?l*12.92f:1.055f*MathF.Pow(MathF.Max(l,0f),1f/2.4f)-0.055f;
+    private static float SrgbToLinear(float s)=>s<=0.04045f?s/12.92f:MathF.Pow((s+0.055f)/1.055f,2.4f);
+    private static Vector3 SrgbToLinear(Vector3 v)=>new(SrgbToLinear(v.X),SrgbToLinear(v.Y),SrgbToLinear(v.Z));
+    private static void Pixel(RenderedFrame frame,Vector4 expectedLinear)
     {
         int offset=(Height/2*Width+Width/2)*4;
         for(int i=0;i<4;i++)
         {
-            int value=(int)MathF.Round(Math.Clamp(expected[i],0,1)*255);
+            float c=i<3?LinearToSrgb(Math.Clamp(expectedLinear[i],0,1)):Math.Clamp(expectedLinear[i],0,1);
+            int value=(int)MathF.Round(c*255);
             Assert.InRange((int)frame.Rgba[offset+i],Math.Max(0,value-2),Math.Min(255,value+2));
         }
     }

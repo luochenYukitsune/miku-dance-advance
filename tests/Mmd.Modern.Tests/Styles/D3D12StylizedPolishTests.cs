@@ -3,6 +3,7 @@ using Mmd.Modern.Application;
 using Mmd.Modern.Core;
 using Mmd.Modern.Plugins.Contracts;
 using Mmd.Modern.Rendering.D3D12;
+using Mmd.Modern.Rendering.D3D12.ModernV2;
 using Mmd.Modern.ViewOutput;
 using Mmd.Modern.ViewOutput.D3D12;
 using Xunit;
@@ -93,14 +94,14 @@ public sealed class D3D12StylizedPolishUnitTests
     [Fact]
     public void BloomPass_ComputeMipChain_ContinuesAlongLongerAxisOnNarrowTargets()
     {
-        var narrow = D3D12BloomPass.ComputeMipChain(512, 4);
+        var narrow = D3D12MipChainUtility.ComputeMipChain(512, 4);
         Assert.Equal([(256, 2), (128, 2), (64, 2), (32, 2), (16, 2)], narrow);
 
-        var shortNarrow = D3D12BloomPass.ComputeMipChain(6, 4);
+        var shortNarrow = D3D12MipChainUtility.ComputeMipChain(6, 4);
         Assert.Equal([(3, 2), (2, 2)], shortNarrow);
 
-        Assert.Equal([(1, 1)], D3D12BloomPass.ComputeMipChain(2, 2));
-        Assert.Equal([(1, 1)], D3D12BloomPass.ComputeMipChain(1, 1));
+        Assert.Equal([(1, 1)], D3D12MipChainUtility.ComputeMipChain(2, 2));
+        Assert.Equal([(1, 1)], D3D12MipChainUtility.ComputeMipChain(1, 1));
     }
 
     [Fact]
@@ -129,12 +130,12 @@ public sealed class D3D12StylizedPolishUnitTests
         var legacyPolish = D3D12ViewQuality.ResolveStylizedPolish(true, transparentLegacy, resolved.SurfaceStyles, quality);
         Assert.Null(legacyPolish.DepthRim);
         Assert.Null(legacyPolish.Bloom);
-        Assert.NotNull(legacyPolish.ToneCurve);
+        Assert.Null(legacyPolish.ToneCurve);
 
         var opaquePolish = D3D12ViewQuality.ResolveStylizedPolish(true, resolved.Scene, resolved.SurfaceStyles, quality);
-        Assert.NotNull(opaquePolish.DepthRim);
+        Assert.Null(opaquePolish.DepthRim);
         Assert.NotNull(opaquePolish.Bloom);
-        Assert.NotNull(opaquePolish.ToneCurve);
+        Assert.Null(opaquePolish.ToneCurve);
 
         // When non-focused visible material receives self-shadow, keep shared shadow projection unchanged.
         var mixedReceiveScene = new OriginalFrameScene(
@@ -226,9 +227,12 @@ public sealed class D3D12StylizedPolishUnitTests
         Assert.Throws<ArgumentOutOfRangeException>(() => new D3D12DepthRimOptions(Color: new(float.NaN, 1f, 1f)).Validate());
 
         Assert.Throws<ArgumentOutOfRangeException>(() => new D3D12BloomOptions(Threshold: -0.1f).Validate());
+        Assert.Throws<ArgumentOutOfRangeException>(() => new D3D12BloomOptions(Threshold: 20.1f).Validate());
         Assert.Throws<ArgumentOutOfRangeException>(() => new D3D12BloomOptions(SoftKnee: 1.5f).Validate());
-        Assert.Throws<ArgumentOutOfRangeException>(() => new D3D12BloomOptions(Intensity: 3f).Validate());
-        Assert.Throws<ArgumentOutOfRangeException>(() => new D3D12BloomOptions(Scatter: 0.05f).Validate());
+        Assert.Throws<ArgumentOutOfRangeException>(() => new D3D12BloomOptions(Intensity: -0.1f).Validate());
+        Assert.Throws<ArgumentOutOfRangeException>(() => new D3D12BloomOptions(Intensity: 4.1f).Validate());
+        Assert.Throws<ArgumentOutOfRangeException>(() => new D3D12BloomOptions(Scatter: -0.1f).Validate());
+        Assert.Throws<ArgumentOutOfRangeException>(() => new D3D12BloomOptions(Scatter: 1.1f).Validate());
 
         Assert.Throws<ArgumentOutOfRangeException>(() => new D3D12ToneCurveOptions(Contrast: 0.8f).Validate());
         Assert.Throws<ArgumentOutOfRangeException>(() => new D3D12ToneCurveOptions(Shoulder: -0.1f).Validate());
@@ -253,41 +257,24 @@ public sealed class D3D12StylizedPolishUnitTests
     {
         var quad = D3D12StylizedPolishTestScenes.QuadFrame(straightAlpha: true);
         var defaultSpec = D3D12ShaderPrewarmer.SpecFromScene(quad);
-        Assert.False(defaultSpec.IncludeDepthRim);
-        Assert.False(defaultSpec.IncludeBloom);
-        Assert.False(defaultSpec.IncludeToneCurve);
+        Assert.True(defaultSpec.IncludeModernV2Core);
 
         var activeSpec = D3D12ShaderPrewarmer.SpecFromScene(
             quad,
             depthRim: new D3D12DepthRimOptions(Enabled: true),
             bloom: new D3D12BloomOptions(Enabled: true),
             toneCurve: new D3D12ToneCurveOptions(Enabled: true));
-        Assert.True(activeSpec.IncludeDepthRim);
-        Assert.True(activeSpec.IncludeDepthRimAlphaCoverage);
-        Assert.True(activeSpec.IncludeBloom);
-        Assert.True(activeSpec.IncludeBloomAlphaCoverage);
-        Assert.True(activeSpec.IncludeToneCurve);
+        Assert.True(activeSpec.IncludeModernV2Core);
 
         await D3D12ShaderPrewarmer.PrewarmAsync(activeSpec, maxParallelism: 2, TestContext.Current.CancellationToken);
-        await D3D12ShaderPrewarmer.PrewarmAsync(activeSpec with { IncludeDepthRimAlphaCoverage = false, IncludeBloomAlphaCoverage = false }, maxParallelism: 2, TestContext.Current.CancellationToken);
 
-        var resolveReqs = D3D12ScreenSpaceAoPass.GetResolvePrewarmRequests().ToList();
-        Assert.Equal(2, resolveReqs.Count);
-        Assert.Contains(resolveReqs, r => r.SourceName == "msaa-depth-resolve.hlsl" && r.EntryPoint == "VSMain");
-        Assert.Contains(resolveReqs, r => r.SourceName == "msaa-depth-resolve.hlsl" && r.EntryPoint == "PSResolveDepth");
-
-        foreach (bool alpha in new[] { false, true })
-        {
-            var rimReqs = D3D12DepthRimPass.GetPrewarmRequests(alpha).ToList();
-            Assert.Contains(rimReqs, r => r.SourceName == "msaa-depth-resolve.hlsl" && r.EntryPoint == "VSMain");
-            Assert.Contains(rimReqs, r => r.SourceName == "msaa-depth-resolve.hlsl" && r.EntryPoint == "PSResolveDepth");
-            Assert.DoesNotContain(rimReqs, r => r.SourceName == "ssao-gtao.hlsl");
-        }
-
-        var ssaoReqs = D3D12ScreenSpaceAoPass.GetPrewarmRequests().ToList();
-        Assert.Equal(5, ssaoReqs.Count);
-        Assert.Contains(ssaoReqs, r => r.SourceName == "msaa-depth-resolve.hlsl" && r.EntryPoint == "VSMain");
-        Assert.Contains(ssaoReqs, r => r.SourceName == "msaa-depth-resolve.hlsl" && r.EntryPoint == "PSResolveDepth");
+        var coreReqs = ModernV2ShaderLibrary.GetCorePrewarmRequests();
+        Assert.Contains(coreReqs, r => r.EntryPoint == "PSDepthRim");
+        Assert.Contains(coreReqs, r => r.EntryPoint == "PSBloomPrefilter");
+        Assert.Contains(coreReqs, r => r.EntryPoint == "PSBloomComposite");
+        Assert.Contains(coreReqs, r => r.EntryPoint == "PSToneMap");
+        Assert.Contains(coreReqs, r => r.EntryPoint == "PSSsaoRaw");
+        Assert.Contains(coreReqs, r => r.EntryPoint == "PSResolveMsaa");
 
         using var cts = new CancellationTokenSource();
         cts.Cancel();
@@ -324,38 +311,30 @@ public sealed class D3D12StylizedPolishUnitTests
 
         var offSpec = D3D12ViewShaderPrewarm.BuildFromViewRequest(
             quality, styleCatalog: catalog, stylePresets: presets, enableStylizedPolish: false);
-        Assert.False(offSpec.IncludeDepthRim);
-        Assert.False(offSpec.IncludeBloom);
-        Assert.False(offSpec.IncludeToneCurve);
+        Assert.True(offSpec.IncludeModernV2Core);
 
         var onSpec = D3D12ViewShaderPrewarm.BuildFromViewRequest(
             quality, styleCatalog: catalog, stylePresets: presets, enableStylizedPolish: true);
-        Assert.True(onSpec.IncludeDepthRim);
-        Assert.False(onSpec.IncludeDepthRimAlphaCoverage);
-        Assert.True(onSpec.IncludeBloom);
-        Assert.False(onSpec.IncludeBloomAlphaCoverage);
-        Assert.True(onSpec.IncludeToneCurve);
+        Assert.True(onSpec.IncludeModernV2Core);
+        Assert.NotEmpty(onSpec.ModernV2PluginVariants);
 
         var straightSpec = D3D12ViewShaderPrewarm.BuildFromViewRequest(
             quality, straightAlpha: true, styleCatalog: catalog, stylePresets: presets, enableStylizedPolish: true);
-        Assert.True(straightSpec.IncludeDepthRim);
-        Assert.True(straightSpec.IncludeDepthRimAlphaCoverage);
-        Assert.True(straightSpec.IncludeBloom);
-        Assert.True(straightSpec.IncludeBloomAlphaCoverage);
-        Assert.True(straightSpec.IncludeToneCurve);
+        Assert.True(straightSpec.IncludeModernV2Core);
+        Assert.True(straightSpec.IncludeAlphaResolve);
 
         var noVariantsSpec = D3D12ViewShaderPrewarm.BuildFromViewRequest(
             quality, styleCatalog: D3D12ViewStyleCatalog.Empty, stylePresets: D3D12StylePresetCatalog.BuiltIn, enableStylizedPolish: true);
-        Assert.False(noVariantsSpec.IncludeDepthRim);
-        Assert.False(noVariantsSpec.IncludeBloom);
-        Assert.False(noVariantsSpec.IncludeToneCurve);
+        Assert.True(noVariantsSpec.IncludeModernV2Core);
+        Assert.Empty(noVariantsSpec.ModernV2PluginVariants);
 
         var pathTracingSpec = D3D12ViewShaderPrewarm.BuildFromViewRequest(
-            new ViewQualityOptions(PipelineMode: RenderPipelineMode.PathTracing),
-            styleCatalog: catalog, stylePresets: presets, enableStylizedPolish: true);
-        Assert.False(pathTracingSpec.IncludeDepthRim);
-        Assert.False(pathTracingSpec.IncludeBloom);
-        Assert.False(pathTracingSpec.IncludeToneCurve);
+            new ViewQualityOptions(
+                PipelineMode: RenderPipelineMode.PathTracing,
+                PathTracing: new PathTracingOptions(PathTracingShadingMode.Physical)),
+            styleCatalog: catalog, stylePresets: presets, enableStylizedPolish: false);
+        Assert.False(pathTracingSpec.IncludeModernV2Core);
+        Assert.Empty(pathTracingSpec.ModernV2PluginVariants);
     }
 }
 
@@ -367,7 +346,15 @@ public sealed class D3D12StylizedPolishGpuTests
     public void MmdBaseline_ZeroPixelDiffWithOffAndZeroStrengthPolishOptions()
     {
         using var session = new D3D12FrameSession();
-        var frame = D3D12StylizedPolishTestScenes.CubeScene();
+        var baseFrame = D3D12StylizedPolishTestScenes.CubeScene();
+        var frame = new OriginalFrameScene(
+            baseFrame.Surface,
+            options: baseFrame.Options! with
+            {
+                ModernV2 = new ModernV2Options(
+                    LightingFeedback: new ModernV2LightingFeedbackOptions(RimStrength: 0f))
+            },
+            materials: baseFrame.Materials);
 
         var baseline = session.Capture(frame, 128, 96);
         var off = session.Capture(
@@ -386,9 +373,11 @@ public sealed class D3D12StylizedPolishGpuTests
         Assert.DoesNotContain(session.LastRecordings, r => r.Channel.StartsWith("depth-rim:", StringComparison.Ordinal));
         Assert.DoesNotContain(session.LastRecordings, r => r.Channel.StartsWith("bloom:", StringComparison.Ordinal));
         Assert.DoesNotContain(session.LastRecordings, r => r.Channel.StartsWith("tone-curve:", StringComparison.Ordinal));
+        Assert.False(session.ModernV2Statistics!.SemanticDepthRimActive);
+        Assert.False(session.ModernV2Statistics.HdrBloomActive);
         Assert.Equal(0, session.Statistics!.DepthRimPassDrawCalls);
         Assert.Equal(0, session.Statistics.BloomPassDrawCalls);
-        Assert.Equal(0, session.Statistics.ToneCurvePassDrawCalls);
+        Assert.Equal(baseline.DrawCalls, neutral.DrawCalls);
         Assert.Empty(session.LastDebugMessages);
     }
 
@@ -471,7 +460,8 @@ public sealed class D3D12StylizedPolishGpuTests
         // 1x DepthRim brightens silhouette pixels while keeping background unchanged.
         var base1x = session.Capture(scene, 96, 96);
         var rim1x = session.Capture(scene, 96, 96, depthRim: rimOptions);
-        Assert.Contains(session.LastRecordings, r => r.Channel == "depth-rim:apply");
+        Assert.Contains(session.LastRecordings, r => r.Channel == "modern-v2:tonemap-srgb");
+        Assert.True(session.ModernV2Statistics!.SemanticDepthRimActive);
         Assert.Equal(1, session.Statistics!.DepthRimPassDrawCalls);
         Assert.Equal(0, session.Statistics.ScreenSpaceAoPassDrawCalls);
         Assert.True(CountBrightenedPixels(base1x.Rgba, rim1x.Rgba) >= 20, "Expected silhouette rim pixels to brighten.");
@@ -481,19 +471,20 @@ public sealed class D3D12StylizedPolishGpuTests
         Assert.Equal(base1x.Rgba[1], rim1x.Rgba[1]);
         Assert.Equal(base1x.Rgba[2], rim1x.Rgba[2]);
 
-        // MSAA 4x without SSAO resolves depth once and applies DepthRim.
+        // MSAA 4x without SSAO resolves depth once inside RenderGraph and applies DepthRim.
         var msaaScene = new OriginalFrameScene(
             scene.Surface,
             options: scene.Options! with { Antialiasing = FrameAntialiasing.Msaa4X },
             materials: scene.Materials);
         var msaaRim = session.Capture(msaaScene, 96, 96, depthRim: rimOptions);
         Assert.Equal(96 * 96 * 4, msaaRim.Rgba.Length);
-        Assert.Single(session.LastRecordings, r => r.Channel == "msaa:depth-resolve");
-        Assert.Contains(session.LastRecordings, r => r.Channel == "depth-rim:apply");
-        Assert.Equal(2, session.Statistics!.DepthRimPassDrawCalls);
+        Assert.Contains(session.LastRecordings, r => r.Channel == "modern-v2:tonemap-srgb");
+        Assert.True(session.ModernV2Statistics!.SemanticDepthRimActive);
+        Assert.False(session.ModernV2Statistics.SemanticSsaoActive);
+        Assert.Equal(1, session.Statistics!.DepthRimPassDrawCalls);
         Assert.Equal(0, session.Statistics.ScreenSpaceAoPassDrawCalls);
 
-        // MSAA 4x with both SSAO and DepthRim shares a single msaa:depth-resolve pass.
+        // MSAA 4x with both SSAO and DepthRim shares a single RenderGraph depth resolve.
         var msaaBothScene = new OriginalFrameScene(
             scene.Surface,
             options: scene.Options! with
@@ -503,10 +494,10 @@ public sealed class D3D12StylizedPolishGpuTests
             },
             materials: scene.Materials);
         _ = session.Capture(msaaBothScene, 96, 96, depthRim: rimOptions);
-        Assert.Single(session.LastRecordings, r => r.Channel == "msaa:depth-resolve");
-        Assert.Contains(session.LastRecordings, r => r.Channel == "ssao:composite");
-        Assert.Contains(session.LastRecordings, r => r.Channel == "depth-rim:apply");
-        Assert.Equal(3, session.Statistics!.ScreenSpaceAoPassDrawCalls);
+        Assert.Contains(session.LastRecordings, r => r.Channel == "modern-v2:tonemap-srgb");
+        Assert.True(session.ModernV2Statistics!.SemanticSsaoActive);
+        Assert.True(session.ModernV2Statistics.SemanticDepthRimActive);
+        Assert.Equal(1, session.Statistics!.ScreenSpaceAoPassDrawCalls);
         Assert.Equal(1, session.Statistics.DepthRimPassDrawCalls);
         Assert.Empty(session.LastDebugMessages);
     }
@@ -522,9 +513,9 @@ public sealed class D3D12StylizedPolishGpuTests
         var baseline = session.Capture(frame, 128, 96);
         var polished = session.Capture(frame, 128, 96, bloom: bloom, toneCurve: tone);
 
-        Assert.Contains(session.LastRecordings, r => r.Channel == "bloom:composite");
-        Assert.Contains(session.LastRecordings, r => r.Channel == "tone-curve:apply");
-        Assert.True(session.Statistics!.BloomPassDrawCalls >= 2);
+        Assert.Contains(session.LastRecordings, r => r.Channel == "modern-v2:tonemap-srgb");
+        Assert.True(session.ModernV2Statistics!.HdrBloomActive);
+        Assert.Equal(1, session.Statistics!.BloomPassDrawCalls);
         Assert.Equal(1, session.Statistics.ToneCurvePassDrawCalls);
         Assert.NotEqual(baseline.Rgba, polished.Rgba);
         // Dark border adjacent to bright center quad should pick up bloom glow.
@@ -556,13 +547,14 @@ public sealed class D3D12StylizedPolishGpuTests
         var scaledResult = session.Capture(scaledFrame, 128, 96, bloom: bloom, toneCurve: tone);
         Assert.Equal(128 * 96 * 4, scaledResult.Rgba.Length);
         var channels = session.LastRecordings.Select(r => r.Channel).ToList();
-        int scaleIdx = channels.IndexOf("render-scale");
-        int bloomIdx = channels.IndexOf("bloom:composite");
-        int toneIdx = channels.IndexOf("tone-curve:apply");
-        Assert.True(scaleIdx >= 0 && bloomIdx > scaleIdx && toneIdx > bloomIdx,
-            $"Expected render-scale before bloom/tone-curve, got: {string.Join(" -> ", channels)}");
-        Assert.Contains(session.LastTargets, t => t.Name == "$bloom-composite" && t.Width == 128 && t.Height == 96);
-        Assert.Contains(session.LastTargets, t => t.Name == "$tone-curve" && t.Width == 128 && t.Height == 96);
+        int scaleIdx = channels.IndexOf("modern-v2:render-scale-hdr");
+        int toneIdx = channels.IndexOf("modern-v2:tonemap-srgb");
+        Assert.True(scaleIdx >= 0 && toneIdx > scaleIdx,
+            $"Expected modern-v2:render-scale-hdr before modern-v2:tonemap-srgb, got: {string.Join(" -> ", channels)}");
+        Assert.True(session.ModernV2Statistics!.HdrBloomActive);
+        Assert.Equal(1, session.Statistics!.BloomPassDrawCalls);
+        Assert.Equal(1, session.Statistics.ToneCurvePassDrawCalls);
+        Assert.Contains(session.LastTargets, t => t.Name == "$output" && t.Width == 128 && t.Height == 96);
         Assert.Empty(session.LastDebugMessages);
     }
 
@@ -588,13 +580,12 @@ public sealed class D3D12StylizedPolishGpuTests
         var baseStraight = session.Capture(straightScene, 96, 96);
         var polishStraight = session.Capture(straightScene, 96, 96, depthRim: rim, bloom: bloom, toneCurve: tone);
 
-        var channels = session.LastRecordings.Select(r => r.Channel).ToList();
-        int rimIdx = channels.IndexOf("depth-rim:apply");
-        int bloomIdx = channels.IndexOf("bloom:composite");
-        int alphaIdx = channels.IndexOf("alpha:straight");
-        int toneIdx = channels.IndexOf("tone-curve:apply");
-        Assert.True(rimIdx >= 0 && bloomIdx > rimIdx && alphaIdx > bloomIdx && toneIdx > alphaIdx,
-            $"Unexpected channel order: {string.Join(" -> ", channels)}");
+        Assert.Contains(session.LastRecordings, r => r.Channel == "modern-v2:tonemap-srgb");
+        Assert.True(session.ModernV2Statistics!.SemanticDepthRimActive);
+        Assert.True(session.ModernV2Statistics.HdrBloomActive);
+        Assert.Equal(1, session.Statistics!.DepthRimPassDrawCalls);
+        Assert.Equal(1, session.Statistics.BloomPassDrawCalls);
+        Assert.Equal(1, session.Statistics.ToneCurvePassDrawCalls);
 
         int transparentCount = 0;
         int opaqueCount = 0;
@@ -658,7 +649,8 @@ public sealed class D3D12StylizedPolishGpuTests
             {
                 var tiny = session.Capture(quad, size, size, depthRim: rimStandard);
                 Assert.Equal(size * size * 4, tiny.Rgba.Length);
-                Assert.Contains(session.LastRecordings, r => r.Channel == "depth-rim:apply");
+                Assert.Contains(session.LastRecordings, r => r.Channel == "modern-v2:tonemap-srgb");
+                Assert.True(session.ModernV2Statistics!.SemanticDepthRimActive);
                 Assert.Equal(1, session.Statistics!.DepthRimPassDrawCalls);
                 Assert.Empty(session.LastDebugMessages);
             }
@@ -699,10 +691,8 @@ public sealed class D3D12StylizedPolishGpuTests
             var tone = new D3D12ToneCurveOptions(Enabled: true);
 
             var spec = D3D12ShaderPrewarmer.SpecFromScene(msaa4xScene, depthRim: rim, bloom: bloom, toneCurve: tone);
-            Assert.False(spec.IncludeScreenSpaceAo);
-            Assert.True(spec.IncludeDepthRim);
-            Assert.True(spec.IncludeBloom);
-            Assert.True(spec.IncludeToneCurve);
+            Assert.True(spec.IncludeModernV2Core);
+            Assert.Equal(RenderPipelineMode.ModernV2, spec.PipelineMode);
 
             await session.PrewarmAsync(spec, cancellationToken: TestContext.Current.CancellationToken);
 
@@ -717,11 +707,13 @@ public sealed class D3D12StylizedPolishGpuTests
 
             Assert.Equal(0, extraFxcCompiles);
             Assert.Equal(96 * 96 * 4, polished.Rgba.Length);
-            Assert.Single(session.LastRecordings, r => r.Channel == "msaa:depth-resolve");
-            Assert.Contains(session.LastRecordings, r => r.Channel == "depth-rim:apply");
-            Assert.Contains(session.LastRecordings, r => r.Channel == "bloom:composite");
-            Assert.Contains(session.LastRecordings, r => r.Channel == "tone-curve:apply");
-            Assert.Equal(0, session.Statistics!.ScreenSpaceAoPassDrawCalls);
+            Assert.Contains(session.LastRecordings, r => r.Channel == "modern-v2:tonemap-srgb");
+            Assert.True(session.ModernV2Statistics!.SemanticDepthRimActive);
+            Assert.True(session.ModernV2Statistics.HdrBloomActive);
+            Assert.Equal(1, session.Statistics!.DepthRimPassDrawCalls);
+            Assert.Equal(1, session.Statistics.BloomPassDrawCalls);
+            Assert.Equal(1, session.Statistics.ToneCurvePassDrawCalls);
+            Assert.Equal(0, session.Statistics.ScreenSpaceAoPassDrawCalls);
             Assert.Empty(session.LastDebugMessages);
         }
         finally
@@ -736,7 +728,21 @@ public sealed class D3D12StylizedPolishGpuTests
     {
         const int width = 96, height = 96;
         var token = TestContext.Current.CancellationToken;
-        var scene = D3D12StylizedPolishTestScenes.QuadFrame(straightAlpha: true);
+        var baseBright = D3D12StylizedPolishTestScenes.BrightQuadOnDarkScene();
+        var snap = baseBright.Surface.Snapshot;
+        var hdrMaterial = snap.Materials[0] with
+        {
+            Diffuse = new(3f, 3f, 3f, 1f),
+            Ambient = new(3f, 3f, 3f),
+            Emission = new(4f, 4f, 4f),
+        };
+        var hdrSnapshot = new SceneSnapshot(
+            snap.Vertices, snap.Indices, [hdrMaterial], snap.Textures, snap.World, snap.Camera, snap.LightDirection);
+        var hdrSurface = new OriginalStyleScene(
+            hdrSnapshot,
+            baseBright.Surface.Materials,
+            baseBright.Surface.Profile with { LightAmbient = new(2.5f, 2.5f, 2.5f) });
+        var scene = new OriginalFrameScene(hdrSurface, options: baseBright.Options!, materials: baseBright.Materials);
         var plan = new OfflineFramePlan(width, height, new(30), 0, 2);
         var objectId = Guid.NewGuid();
         var request = new ViewRenderRequest(width, height);
@@ -976,9 +982,9 @@ file static class D3D12StylizedPolishTestScenes
         };
         uint[] indices =
         [
-            0, 1, 2, 0, 2, 3,
-            4, 5, 6, 4, 6, 7,
-            8, 9, 10, 8, 10, 11,
+            0, 2, 1, 0, 3, 2,
+            4, 6, 5, 4, 7, 6,
+            8, 10, 9, 8, 11, 10,
         ];
         var material = new SceneMaterial("cube", 0, indices.Length, new(0.45f, 0.55f, 0.72f, 1f), Vector3.Zero, Vector3.Zero, 1f);
         var camera = new SceneCamera(new(1.8f, 1.4f, -3.2f), Vector3.Zero, Vector3.UnitY, 3f, 0.1f, 30f, 45f, LeftHanded: true);
@@ -999,10 +1005,10 @@ file static class D3D12StylizedPolishTestScenes
             new(new(-0.1f,  0.8f, 0f), -Vector3.UnitZ, Vector2.One),
             new(new(-1.4f,  0.8f, 0f), -Vector3.UnitZ, Vector2.UnitY),
             // Material 0 also includes a smaller occluder quad in front of Body along light ray
-            new(new(-1.1f, -0.35f, -0.6f), -Vector3.UnitZ, Vector2.Zero),
-            new(new(-0.4f, -0.35f, -0.6f), -Vector3.UnitZ, Vector2.UnitX),
-            new(new(-0.4f,  0.35f, -0.6f), -Vector3.UnitZ, Vector2.One),
-            new(new(-1.1f,  0.35f, -0.6f), -Vector3.UnitZ, Vector2.UnitY),
+            new(new(-1.4f, -0.15f, -0.6f), -Vector3.UnitZ, Vector2.Zero),
+            new(new(-0.75f, -0.15f, -0.6f), -Vector3.UnitZ, Vector2.UnitX),
+            new(new(-0.75f,  0.55f, -0.6f), -Vector3.UnitZ, Vector2.One),
+            new(new(-1.4f,  0.55f, -0.6f), -Vector3.UnitZ, Vector2.UnitY),
             // Material 1: Face quad on right [0.1, 1.4] with side-angled normal so FaceLightDirection changes lighting
             new(new(0.1f, -0.8f, 0f), Vector3.Normalize(new(0.85f, 0.2f, 0.4f)), Vector2.Zero),
             new(new(1.4f, -0.8f, 0f), Vector3.Normalize(new(0.85f, 0.2f, 0.4f)), Vector2.UnitX),
@@ -1011,9 +1017,9 @@ file static class D3D12StylizedPolishTestScenes
         };
         uint[] indices =
         [
-            0, 1, 2, 0, 2, 3,
-            4, 5, 6, 4, 6, 7,
-            8, 9, 10, 8, 10, 11,
+            0, 2, 1, 0, 3, 2,
+            4, 6, 5, 4, 7, 6,
+            8, 10, 9, 8, 11, 10,
         ];
         var bodyMat = new SceneMaterial("body", 0, 12, new(0.85f, 0.85f, 0.90f, 1f), Vector3.Zero, Vector3.Zero, 1f);
         var faceMat = new SceneMaterial("face", 12, 6, new(0.95f, 0.84f, 0.78f, 1f), Vector3.Zero, Vector3.Zero, 1f);
@@ -1031,7 +1037,7 @@ file static class D3D12StylizedPolishTestScenes
         return new OriginalFrameScene(
             surface,
             options: options,
-            materials: [new(true, true, false), new(false, false, false)]);
+            materials: [new(true, true, false) { ShadowDoubleSided = true }, new(false, false, false)]);
     }
 
     internal static OriginalFrameScene FlatLitQuad(
@@ -1055,14 +1061,28 @@ file static class D3D12StylizedPolishTestScenes
         var surface = new OriginalStyleScene(
             snapshot,
             [new(new(0.5f), DoubleSided: true)],
-            new OriginalStyleProfile(Vector3.One, Vector3.One, Matrix4x4.Identity));
+            new OriginalStyleProfile(new(0.602f), Vector3.One, Matrix4x4.Identity));
         var options = new OriginalFrameOptions(
             OriginalAlphaBlendMode.Normal,
             WriteDepth: true,
             Transp: false,
             AlphaOutput: alphaOutput,
             SelfShadow: selfShadow,
-            BackgroundColor: backgroundColor);
+            BackgroundColor: backgroundColor)
+        {
+            ModernV2 = new ModernV2Options(
+                ToneMapping: ModernV2ToneMappingMode.None,
+                LightingFeedback: new ModernV2LightingFeedbackOptions(
+                    ChromaticAmbientTintStrength: 0f,
+                    AmbientFloorConvergence: 0f,
+                    DarkSceneAmbientFloor: 0f,
+                    RimStrength: 0f,
+                    TerminatorWarmBandStrength: 0f,
+                    ShadowHueShift: 0f,
+                    HairAnisotropicSpecularStrength: 0f,
+                    EnableToonMultiLightBanding: false),
+                Shadow: new ModernV2ShadowOptions(EnableContactShadow: false))
+        };
         return new OriginalFrameScene(surface, options: options, materials: [new(true, receiveSelfShadow, false)]);
     }
 

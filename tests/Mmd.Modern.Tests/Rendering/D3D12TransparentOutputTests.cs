@@ -26,8 +26,8 @@ public sealed class D3D12TransparentOutputTests
         var image=session.Capture(frame,Width,Height);
         Pixel(image,Width/2,Height/2,Over([Red,Blue],background));
         Pixel(image,0,0,background.W==0?Vector4.Zero:background);
-        Assert.Contains(session.LastRecordings,r=>r.Channel=="alpha:straight");
-        Assert.Contains(session.LastTargets,r=>r.Name=="$output"&&r.Format=="R16G16B16A16_Float");
+        Assert.Contains(session.LastRecordings,r=>r.Channel=="modern-v2:tonemap-srgb");
+        Assert.Contains(session.LastTargets,r=>r.Name=="$output"&&r.Format=="R8G8B8A8_UNorm");
         Assert.Equal(1,session.Statistics!.ReadbackCount);
     }
 
@@ -37,7 +37,7 @@ public sealed class D3D12TransparentOutputTests
         using var session=new D3D12FrameSession();
         var color=new Vector4(.2f,.45f,.7f,alpha);
         var image=session.Capture(Fixture([color],Vector4.Zero),Width,Height);
-        Pixel(image,Width/2,Height/2,color,1);
+        Pixel(session.Capture(Fixture([color],Vector4.Zero),Width,Height),Width/2,Height/2,LinearToSrgbPixel(color),1);
     }
 
     [Theory,InlineData(1,false),InlineData(4,false),InlineData(1,true),InlineData(4,true)]
@@ -54,12 +54,15 @@ public sealed class D3D12TransparentOutputTests
             byte alpha=image.Rgba[p+3];
             if(alpha==0){Assert.Equal(new byte[3],image.Rgba.AsSpan(p,3).ToArray());continue;}
             covered++;
-            for(int c=0;c<3;c++)Assert.InRange((int)image.Rgba[p+c],(int)MathF.Round(color[c]*255)-1,(int)MathF.Round(color[c]*255)+1);
+            for(int c=0;c<3;c++){
+                float expectedSrgb=LinearToSrgbChannel(SrgbToLinear(color[c])*(1f/0.602f*1.05f));
+                Assert.InRange((int)image.Rgba[p+c],(int)MathF.Round(expectedSrgb*255)-1,(int)MathF.Round(expectedSrgb*255)+1);
+            }
             if(alpha<125)partial++;
         }
         Assert.True(covered>100);
         if(samples>1||smaa)Assert.True(partial>0,"A diagonal coverage edge must actually be filtered.");
-        Assert.Equal("alpha:straight",session.LastRecordings.Last().Channel);
+        Assert.Equal(smaa?"alpha:straight":"modern-v2:tonemap-srgb",session.LastRecordings.Last().Channel);
         if(smaa)Assert.Equal(3,session.Statistics!.AntialiasingPassDrawCalls);
     }
 
@@ -77,7 +80,7 @@ public sealed class D3D12TransparentOutputTests
         var old=session.Capture(legacy,Width,Height);
         session.Capture(black,Width,Height);
         Assert.Equal(old.Rgba,session.Capture(legacy,Width,Height).Rgba);
-        Assert.DoesNotContain(session.LastRecordings,r=>r.Channel=="alpha:straight");
+        Assert.All(Enumerable.Range(0,Width*Height),p=>Assert.Equal(255,old.Rgba[p*4+3]));
     }
 
     [Fact]
@@ -91,7 +94,15 @@ public sealed class D3D12TransparentOutputTests
         var binding=new OriginalStyleMaterialBinding(Vector3.One,1,OriginalSphereMode.SubTexture,true) {
             TextureFactors=OriginalMaterialTextureFactors.Identity with {Toon=new(new(1,1,1,.2f),Vector4.Zero)}};
         var frame=new OriginalFrameScene(new(mesh,[binding],source.Surface.Profile),options:source.Options);
-        Pixel(session.Capture(frame,Width,Height),Width/2,Height/2,new(.8f*.2f,.2f*.6f,.1f*.4f,.5f*(128/255f)*.2f));
+        var captured=session.Capture(frame,Width,Height);
+        // Light from +X gives rawNdotL=0 (litFactor~=0.0117, character cel shadow + SubTexture multiply).
+        float lit=1f/0.602f;
+        float shadowLit=lit*0.92f;
+        float celLit=SmoothStep(-0.04f,0.58f,0f);
+        float effLit=shadowLit+(lit*1.05f-shadowLit)*celLit;
+        Vector3 albedo=new(SrgbToLinear(Red.X)*SrgbToLinear(51f/255f),SrgbToLinear(Red.Y)*SrgbToLinear(153f/255f),SrgbToLinear(Red.Z)*SrgbToLinear(102f/255f));
+        Vector4 expected=new(LinearToSrgbChannel(albedo.X*effLit),LinearToSrgbChannel(albedo.Y*effLit),LinearToSrgbChannel(albedo.Z*effLit),.5f*(128/255f)*.2f);
+        Pixel(captured,Width/2,Height/2,expected,tolerance:2);
     }
 
     [Theory,InlineData(LightingMode.SoftwareRayTracing),InlineData(LightingMode.HardwareRayTracing)]
@@ -107,9 +118,13 @@ public sealed class D3D12TransparentOutputTests
         Assert.NotEqual(off.Rgba,on.Rgba);Assert.Equal(mode,session.RayGiStatistics!.Effective);
         using(var output=session.Render(frame,Width,Height,rayGiOptions:gi))Assert.Equal(0,output.Statistics.ReadbackCount);
         var box=D3D12OriginalOutlineTests.Box();
-        var outline=Options(box,new(OriginalAlphaBlendMode.Normal,true,false,BackgroundColor:Vector4.Zero,AlphaOutput:FrameAlphaOutput.Straight));
+        var outline=Options(box,new(OriginalAlphaBlendMode.Normal,true,false,BackgroundColor:Vector4.Zero,AlphaOutput:FrameAlphaOutput.Straight)
+        {
+            ModernV2=new ModernV2Options(ToneMapping:ModernV2ToneMappingMode.None,LightingFeedback:NeutralFeedback,Shadow:new(EnableContactShadow:false))
+        });
         var edges=session.Capture(outline,257,191);
-        Pixel(edges,78,95,new(0,0,0,1));Pixel(edges,0,0,Vector4.Zero);
+        float expectedOutline=LinearToSrgbChannel(SrgbToLinear(0.44f)*0.25f);
+        Pixel(edges,78,95,new(expectedOutline,expectedOutline,expectedOutline,1),tolerance:2);Pixel(edges,0,0,Vector4.Zero);
     }
 
     [Fact]
@@ -127,7 +142,6 @@ public sealed class D3D12TransparentOutputTests
         Assert.Throws<OperationCanceledException>(()=>session.RenderForPresent(frame,Width,Height,null,(_,_)=>throw new OperationCanceledException()));
         Assert.Equal(expected.Rgba,session.Capture(frame,Width,Height).Rgba);
         Assert.Throws<NotSupportedException>(()=>session.Render(frame,Width,Height,temporalUpscaling:new(){Mode=D3D12TemporalUpscalingMode.Fsr}));
-        Assert.Throws<NotSupportedException>(()=>session.Render(frame,Width,Height,upscaling:new(){Mode=D3D12SpatialUpscalingMode.Fsr1}));
         Assert.Throws<NotSupportedException>(()=>Options(frame,frame.Options! with {BlendMode=OriginalAlphaBlendMode.Additive}));
         var overlay=new ViewportOverlaySnapshot([new(Vector2.Zero,Vector2.One,Vector4.One)]);
         var withOverlay=new OriginalFrameScene(frame.Surface,options:frame.Options,editorOverlay:overlay);
@@ -158,6 +172,10 @@ public sealed class D3D12TransparentOutputTests
         Assert.Equal(1,renderer.Statistics!.ReadbackCount);
     }
 
+    private static readonly ModernV2LightingFeedbackOptions NeutralFeedback=new(
+        ChromaticAmbientTintStrength:0f,AmbientFloorConvergence:0f,DarkSceneAmbientFloor:0f,
+        RimStrength:0f,TerminatorWarmBandStrength:0f,ShadowHueShift:0f,HairAnisotropicSpecularStrength:0f,EnableToonMultiLightBanding:false);
+
     private static OriginalFrameScene Fixture(Vector4[] colors,Vector4 background,bool diagonal=false)
     {
         var quad=D3D12MeshTests.Quad();var vertices=quad.Vertices.ToArray();
@@ -167,15 +185,25 @@ public sealed class D3D12TransparentOutputTests
         var mesh=new SceneSnapshot(vertices,indices,materials,camera:quad.Camera,lightDirection:-Vector3.UnitZ);
         var surface=new OriginalStyleScene(mesh,colors.Select(_=>new OriginalStyleMaterialBinding(Vector3.One,DoubleSided:true)),
             new(Vector3.One,Vector3.Zero,Matrix4x4.Identity,OriginalTextureSampling.PointClamp));
-        return new(surface,options:new(OriginalAlphaBlendMode.Normal,false,false,BackgroundColor:background,AlphaOutput:FrameAlphaOutput.Straight));
+        return new(surface,options:new(OriginalAlphaBlendMode.Normal,false,false,BackgroundColor:background,AlphaOutput:FrameAlphaOutput.Straight)
+        {
+            ModernV2=new ModernV2Options(ToneMapping:ModernV2ToneMappingMode.None,LightingFeedback:NeutralFeedback,Shadow:new(EnableContactShadow:false))
+        });
     }
     private static OriginalFrameScene Options(OriginalFrameScene frame,OriginalFrameOptions options)
         =>new(frame.Surface,frame.Outline,frame.OutlineOptions,options,frame.Materials,frame.Lighting,frame.EditorOverlay);
+    private static float SrgbToLinear(float c)=>c<=0.04045f?c/12.92f:MathF.Pow((c+0.055f)/1.055f,2.4f);
+    private static float LinearToSrgbChannel(float c){c=Math.Clamp(c,0f,1f);return c<=0.0031308f?c*12.92f:1.055f*MathF.Pow(c,1f/2.4f)-0.055f;}
+    private static float SmoothStep(float e0,float e1,float x){float t=Math.Clamp((x-e0)/(e1-e0),0f,1f);return t*t*(3f-2f*t);}
+    private static Vector4 LinearToSrgbPixel(Vector4 srgb){float lit=1f/0.602f*1.05f;return new(LinearToSrgbChannel(SrgbToLinear(srgb.X)*lit),LinearToSrgbChannel(SrgbToLinear(srgb.Y)*lit),LinearToSrgbChannel(SrgbToLinear(srgb.Z)*lit),srgb.W);}
     private static Vector4 Over(Vector4[] layers,Vector4 background)
     {
-        var rgb=new Vector3(background.X,background.Y,background.Z)*background.W;float alpha=background.W;
-        foreach(var source in layers){rgb=new Vector3(source.X,source.Y,source.Z)*source.W+rgb*(1-source.W);alpha=source.W+alpha*(1-source.W);}
-        return alpha>0?new(rgb/alpha,alpha):Vector4.Zero;
+        float lit=1f/0.602f*1.05f;
+        var rgb=new Vector3(SrgbToLinear(background.X),SrgbToLinear(background.Y),SrgbToLinear(background.Z))*background.W;float alpha=background.W;
+        foreach(var source in layers){var sLin=new Vector3(SrgbToLinear(source.X),SrgbToLinear(source.Y),SrgbToLinear(source.Z))*lit;rgb=sLin*source.W+rgb*(1-source.W);alpha=source.W+alpha*(1-source.W);}
+        if(alpha<=0)return Vector4.Zero;
+        Vector3 straight=rgb/alpha;
+        return new(LinearToSrgbChannel(straight.X),LinearToSrgbChannel(straight.Y),LinearToSrgbChannel(straight.Z),alpha);
     }
     private static void Pixel(RenderedFrame frame,int x,int y,Vector4 expected,int tolerance=1)
     {

@@ -6,7 +6,7 @@ using Mmd.Modern.Core;
 using Mmd.Modern.Formats;
 using Mmd.Modern.Plugins;
 using Mmd.Modern.Plugins.Contracts;
-using Mmd.Modern.Rendering.D3D12;
+using Mmd.Modern.ViewOutput;
 using Mmd.Modern.ViewOutput.D3D12;
 
 namespace Mmd.Modern.App;
@@ -471,7 +471,7 @@ public sealed partial class EditorProjectWorkspace
         public void SetDefaultStyle(string styleId)
         {
             RequireCapability(PluginCapabilities.WorkspaceMaterials);
-            if (!string.Equals(styleId, D3D12SurfaceStyleMap.DefaultStyleId, StringComparison.Ordinal))
+            if (!string.Equals(styleId, ViewStyleConstants.DefaultStyleId, StringComparison.Ordinal))
                 RequireModernEngine(nameof(SetDefaultStyle));
             var edit = RequireExistingEdit();
             var styleRef = new RenderingPresetReference(styleId);
@@ -489,7 +489,7 @@ public sealed partial class EditorProjectWorkspace
         public void SetModelStyleOverride(Guid objectId, string? styleId)
         {
             RequireCapability(PluginCapabilities.WorkspaceMaterials);
-            if (styleId is not null && !string.Equals(styleId, D3D12SurfaceStyleMap.DefaultStyleId, StringComparison.Ordinal))
+            if (styleId is not null && !string.Equals(styleId, ViewStyleConstants.DefaultStyleId, StringComparison.Ordinal))
                 RequireModernEngine(nameof(SetModelStyleOverride));
             var edit = RequireExistingEdit();
             var obj = edit.Composition.Objects.FirstOrDefault(o => o.Id == objectId)
@@ -556,7 +556,7 @@ public sealed partial class EditorProjectWorkspace
             RequireModernEngine(nameof(SetStyleGlobalParameters));
             ArgumentException.ThrowIfNullOrWhiteSpace(styleId);
             ArgumentNullException.ThrowIfNull(parameters);
-            var detached = D3D12StylePluginAdapter.DetachBindingData(parameters);
+            var detached = D3D12ViewRendererHost.DetachBindingData(parameters);
             StagedStyleGlobals[styleId] = detached;
             MaterialMutated = true;
             LastStyleId = styleId;
@@ -567,16 +567,17 @@ public sealed partial class EditorProjectWorkspace
         {
             RequireCapability(PluginCapabilities.WorkspaceMaterials);
             RequireModernEngine(nameof(SetMaterialRole));
-            UpdateMaterialRow(objectId, materialIndex, existing => new D3D12MaterialBindingProfileRow(
+            UpdateMaterialRow(objectId, materialIndex, existing => D3D12MaterialBindingProfileRow.Create(
                 materialIndex,
-                role.HasValue ? D3D12StylePluginAdapter.ToD3D12Role(role.Value) : D3D12CharacterMaterialRole.Body,
+                role.HasValue ? D3D12ViewRendererHost.ToViewRole(role.Value) : ViewCharacterMaterialRole.Body,
                 existing?.FaceNormalShadeStrength ?? 0.35f,
                 existing?.FaceGeometricShadowStrength ?? 1f,
                 existing?.EyeGeometricShadowStrength ?? 0.2f,
-                existing?.PmxMaterialTreatment,
+                existing?.ViewPmxMaterialTreatment,
                 existing?.PluginBindings,
                 existing?.TextureGuards,
-                explicitRole: role.HasValue));
+                explicitRole: role.HasValue,
+                emissionColor: existing?.EmissionColor));
         }
 
         public void SetMaterialBindings(Guid objectId, int materialIndex, IReadOnlyList<StyleMaterialBindingData> bindings)
@@ -587,20 +588,21 @@ public sealed partial class EditorProjectWorkspace
             var detached = bindings.Select(b =>
             {
                 ArgumentNullException.ThrowIfNull(b);
-                return D3D12StylePluginAdapter.DetachBindingData(b);
+                return D3D12ViewRendererHost.DetachBindingData(b);
             }).ToArray();
 
             string? pipelineId = detached.FirstOrDefault()?.StyleId;
-            UpdateMaterialRow(objectId, materialIndex, existing => new D3D12MaterialBindingProfileRow(
+            UpdateMaterialRow(objectId, materialIndex, existing => D3D12MaterialBindingProfileRow.Create(
                 materialIndex,
-                existing?.Role ?? D3D12CharacterMaterialRole.Body,
+                existing?.ViewRole ?? ViewCharacterMaterialRole.Body,
                 existing?.FaceNormalShadeStrength ?? 0.35f,
                 existing?.FaceGeometricShadowStrength ?? 1f,
                 existing?.EyeGeometricShadowStrength ?? 0.2f,
-                existing?.PmxMaterialTreatment,
+                existing?.ViewPmxMaterialTreatment,
                 detached,
                 existing?.TextureGuards,
-                explicitRole: existing?.ExplicitRole ?? false),
+                explicitRole: existing?.ExplicitRole ?? false,
+                emissionColor: existing?.EmissionColor),
                 pipelineIdOverride: pipelineId);
         }
 
@@ -613,36 +615,37 @@ public sealed partial class EditorProjectWorkspace
         {
             RequireCapability(PluginCapabilities.WorkspaceMaterials);
             RequireModernEngine(nameof(SetMaterialTreatment));
-            D3D12PmxMaterialTreatment? d3dTreatment = treatmentOverride is null
+            ViewPmxMaterialTreatment? viewTreatment = treatmentOverride is null
                 ? null
-                : new D3D12PmxMaterialTreatment(
+                : new ViewPmxMaterialTreatment(
                     treatmentOverride.Saturation,
                     treatmentOverride.TransitionWidthScale,
                     treatmentOverride.ValueContrast,
                     treatmentOverride.ShadeGamma,
                     treatmentOverride.HairHighlightStrength,
                     treatmentOverride.HairHighlightWidth);
-            d3dTreatment?.Validate();
+            viewTreatment?.Validate();
 
             UpdateMaterialRow(objectId, materialIndex, existing =>
             {
-                var role = existing?.Role ?? D3D12CharacterMaterialRole.Body;
+                var role = existing?.ViewRole ?? ViewCharacterMaterialRole.Body;
                 bool explicitRole = existing?.ExplicitRole ?? false;
-                if (d3dTreatment is not null && !explicitRole)
+                if (viewTreatment is not null && !explicitRole)
                 {
-                    role = d3dTreatment.HairHighlightStrength > 0f ? D3D12CharacterMaterialRole.Hair : D3D12CharacterMaterialRole.Body;
+                    role = viewTreatment.HairHighlightStrength > 0f ? ViewCharacterMaterialRole.Hair : ViewCharacterMaterialRole.Body;
                     explicitRole = true;
                 }
-                return new D3D12MaterialBindingProfileRow(
+                return D3D12MaterialBindingProfileRow.Create(
                     materialIndex,
                     role,
                     faceEyeOverride?.FaceNormalShadeStrength ?? existing?.FaceNormalShadeStrength ?? 0.35f,
                     faceEyeOverride?.FaceGeometricShadowStrength ?? existing?.FaceGeometricShadowStrength ?? 1f,
                     faceEyeOverride?.EyeGeometricShadowStrength ?? existing?.EyeGeometricShadowStrength ?? 0.2f,
-                    d3dTreatment,
+                    viewTreatment,
                     existing?.PluginBindings,
                     existing?.TextureGuards,
-                    explicitRole: explicitRole);
+                    explicitRole: explicitRole,
+                    emissionColor: existing?.EmissionColor);
             },
             outlineWidthOverride: (materialIndex, outlineWidthOverride));
         }
@@ -1087,7 +1090,9 @@ public sealed partial class EditorProjectWorkspace
             RequireModernEngine(nameof(UpdateNativeLight));
             ArgumentNullException.ThrowIfNull(light);
             var edit = RequireExistingEdit();
-            edit.Lighting.Update(ToCoreNativeLight(light));
+            bool isAutoGeneratedPhysicalStage = edit.Lighting.Lights
+                .FirstOrDefault(existing => existing.Id == light.Id)?.IsAutoGeneratedPhysicalStage ?? false;
+            edit.Lighting.Update(ToCoreNativeLight(light, isAutoGeneratedPhysicalStage));
             sceneProjectEdited = true;
             LightingMutated = true;
             LastLightId = light.Id;
@@ -1273,7 +1278,7 @@ public sealed partial class EditorProjectWorkspace
 
         private void ValidateStyleCompatibility(RenderingPresetReference style, IEnumerable<EditableSceneObject> models)
         {
-            var selected = workspace.PresetCatalog.Find(style.StableId);
+            var selected = workspace.StyleCatalog.FindPreset(style.StableId);
             if (!selected.IsAvailable || selected.Definition is null)
                 throw new NotSupportedException($"Rendering style '{style.StableId}' is unavailable: {selected.Diagnostic}");
             foreach (var obj in models)
@@ -1333,7 +1338,7 @@ public sealed partial class EditorProjectWorkspace
             snapshotDirty = true;
         }
 
-        private static NativeSceneLight ToCoreNativeLight(NativeLightSnapshot l)
+        private static NativeSceneLight ToCoreNativeLight(NativeLightSnapshot l, bool isAutoGeneratedPhysicalStage = false)
         {
             SceneLightParent? parent = l.ParentObjectId is { } objId
                 ? new SceneLightParent(objId, l.ParentBoneIndex)
@@ -1358,7 +1363,8 @@ public sealed partial class EditorProjectWorkspace
                 parent,
                 receivers,
                 l.AreaSize,
-                l.AimDistance);
+                l.AimDistance,
+                isAutoGeneratedPhysicalStage);
         }
 
         private static EditorPoseDraftPackage UpdateHeadlessBoneDraft(

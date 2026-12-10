@@ -97,7 +97,7 @@ public static class ModernDirectionalShadowProjection
         return FitFromWorldBounds(scene, minimum, maximum, paddingFraction, fullMin, fullMax);
     }
 
-    internal static (Vector3 Min, Vector3 Max) ComputeFullSceneWorldBounds(SceneSnapshot scene)
+    public static (Vector3 Min, Vector3 Max) ComputeFullSceneWorldBounds(SceneSnapshot scene)
     {
         Vector3 minimum = new(float.MaxValue), maximum = new(float.MinValue);
         if (!scene.HasDeferredDeformation)
@@ -184,7 +184,7 @@ public static class ModernDirectionalShadowProjection
         return result;
     }
 
-    internal static void ComputeDeferredWorldBounds(SceneSnapshot scene, ref Vector3 minimum, ref Vector3 maximum)
+    public static void ComputeDeferredWorldBounds(SceneSnapshot scene, ref Vector3 minimum, ref Vector3 maximum)
     {
         var ranges = scene.DeformationRanges;
         // SceneSnapshot has validated that ranges are disjoint and inside the vertex buffer.

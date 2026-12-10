@@ -13,7 +13,7 @@ namespace Mmd.Modern.Rendering.D3D12.ModernV2.Passes;
 /// Records Modern V2 geometry & shadow passes using the single global Root Signature 1.1
 /// and DXC SM6.0+ shaders (zero StaticSamplers -> full ID3D12PipelineLibrary disk caching).
 /// </summary>
-internal sealed class ModernV2GeometryPasses(ModernV2ShaderLibrary shaders, ModernV2Bindless bindless)
+internal sealed partial class ModernV2GeometryPasses(ModernV2ShaderLibrary shaders, ModernV2Bindless bindless) : IDisposable
 {
     private static readonly Format[] BaseMrtFormats =
     [
@@ -23,11 +23,38 @@ internal sealed class ModernV2GeometryPasses(ModernV2ShaderLibrary shaders, Mode
         Format.R8G8B8A8_UNorm,     // SemanticMask
     ];
 
-    private byte[]? shadowVs, shadowPs;
+    private sealed class TranslucentSlotIndexBuffer : IDisposable
+    {
+        public ID3D12Resource Resource = null!;
+        public nint MappedPtr;
+        public int CapacityIndices;
+        public uint[]? LastUploadedData;
+        public long LastFrameId = -1;
+
+        public void Dispose()
+        {
+            if (MappedPtr != 0)
+            {
+                Resource.Unmap(0);
+                MappedPtr = 0;
+            }
+            Resource?.Dispose();
+        }
+    }
+
+    private readonly TranslucentSlotIndexBuffer?[] translucentSlotIbs =
+        new TranslucentSlotIndexBuffer?[D3D12SsaaGiMemoryBudget.MaximumInFlightFrames];
+    private readonly TranslucentSlotIndexBuffer?[] translucentSlotPrimIds =
+        new TranslucentSlotIndexBuffer?[D3D12SsaaGiMemoryBudget.MaximumInFlightFrames];
+    private bool disposed;
+
+    private byte[]? shadowVsStd, shadowPsStd, shadowVsExt, shadowPsExt;
+    private byte[]? groundShadowVs, groundShadowPs;
     private byte[]? baseVsStd, basePsStd;
     private byte[]? baseVsExt, basePsExt;
     private byte[]? eyeOverHairPsStd, eyeOverHairPsExt;
     private byte[]? outlineVsStd, outlineVsExt, outlinePs;
+    private byte[]? outlineDepthVsStd, outlineDepthVsExt, outlineDepthPs;
 
     internal int RecordShadowDepthPass(
         D3D12RecordingContext context,
@@ -44,13 +71,15 @@ internal sealed class ModernV2GeometryPasses(ModernV2ShaderLibrary shaders, Mode
         bool applyDepthBias,
         ulong frameCbvAddress,
         ModernV2Options options,
-        Matrix4x4 prevWorld)
+        Matrix4x4 prevWorld,
+        bool reverseZ = false)
     {
         if (drawMaterialIndices.Count == 0)
             return 0;
 
         var commands = context.Commands;
         var scene = frame.Surface.Snapshot;
+        bool hasExtras = prepared.VertexExtrasBuffer is not null;
 
         bindless.BindGraphics(commands, frameCbvAddress);
         commands.SetGraphicsRoot32BitConstant(ModernV2Bindless.RootParamConstants, projectionMode, 0);
@@ -58,18 +87,18 @@ internal sealed class ModernV2GeometryPasses(ModernV2ShaderLibrary shaders, Mode
         commands.RSSetViewport(0, 0, width, height, 0, 1);
         commands.RSSetScissorRect(new RawRect(0, 0, width, height));
         commands.IASetPrimitiveTopology(PrimitiveTopology.TriangleList);
-        commands.IASetVertexBuffers(0, new VertexBufferView(vertexBuffer.GPUVirtualAddress, checked(scene.VertexCount * 32), 32));
-        commands.IASetIndexBuffer(new IndexBufferView(indexBuffer.GPUVirtualAddress, checked(scene.Indices.Length * 4), Format.R32_UInt));
+        BindShadowVertexAndIndexBuffers(commands, scene, vertexBuffer, indexBuffer, prepared.VertexExtrasBuffer);
 
-        var psoSingle = GetShadowPso(doubleSided: false, frontCounterClockwise, applyDepthBias);
-        var psoDouble = GetShadowPso(doubleSided: true, frontCounterClockwise, applyDepthBias);
+        var psoSingle = GetShadowPso(doubleSided: false, frontCounterClockwise, applyDepthBias, reverseZ, hasExtras);
+        var psoDouble = GetShadowPso(doubleSided: true, frontCounterClockwise, applyDepthBias, reverseZ, hasExtras);
         ID3D12PipelineState? activePso = null;
         int draws = 0;
 
         for (int idx = 0; idx < drawMaterialIndices.Count; idx++)
         {
             var rm = prepared.Materials[drawMaterialIndices[idx]];
-            var pso = rm.IsShadowDoubleSided ? psoDouble : psoSingle;
+            bool doubleSided = projectionMode == 4u ? rm.IsDoubleSided : rm.IsShadowDoubleSided;
+            var pso = doubleSided ? psoDouble : psoSingle;
             if (!ReferenceEquals(activePso, pso))
             {
                 commands.SetPipelineState(pso);
@@ -102,17 +131,18 @@ internal sealed class ModernV2GeometryPasses(ModernV2ShaderLibrary shaders, Mode
 
         var commands = context.Commands;
         var scene = frame.Surface.Snapshot;
+        bool hasExtras = prepared.VertexExtrasBuffer is not null;
 
         bindless.BindGraphics(commands, frameCbvAddress);
         commands.SetGraphicsRoot32BitConstant(ModernV2Bindless.RootParamConstants, 5u, 0);
         commands.OMSetRenderTargets(Array.Empty<CpuDescriptorHandle>(), dsvHandle);
         commands.IASetPrimitiveTopology(PrimitiveTopology.TriangleList);
-        commands.IASetVertexBuffers(0, new VertexBufferView(vertexBuffer.GPUVirtualAddress, checked(scene.VertexCount * 32), 32));
-        commands.IASetIndexBuffer(new IndexBufferView(indexBuffer.GPUVirtualAddress, checked(scene.Indices.Length * 4), Format.R32_UInt));
+        BindShadowVertexAndIndexBuffers(commands, scene, vertexBuffer, indexBuffer, prepared.VertexExtrasBuffer);
 
-        bool fcc = scene.World.GetDeterminant() >= 0f;
-        var psoSingle = GetShadowPso(doubleSided: false, fcc, applyBias: false);
-        var psoDouble = GetShadowPso(doubleSided: true, fcc, applyBias: false);
+        var psoSingleCcw = GetShadowPso(doubleSided: false, fcc: true, applyBias: false, hasExtras: hasExtras);
+        var psoSingleCw = GetShadowPso(doubleSided: false, fcc: false, applyBias: false, hasExtras: hasExtras);
+        var psoDoubleCcw = GetShadowPso(doubleSided: true, fcc: true, applyBias: false, hasExtras: hasExtras);
+        var psoDoubleCw = GetShadowPso(doubleSided: true, fcc: false, applyBias: false, hasExtras: hasExtras);
         ID3D12PipelineState? activePso = null;
 
         var casterCbvs = new ulong[prepared.NativeShadowCasters.Count];
@@ -127,6 +157,9 @@ internal sealed class ModernV2GeometryPasses(ModernV2ShaderLibrary shaders, Mode
         for (int f = 0; f < prepared.NativeShadowFaces.Count; f++)
         {
             var face = prepared.NativeShadowFaces[f];
+            bool faceFcc = (scene.World * face.Projection).GetDeterminant() < 0f;
+            var facePsoSingle = faceFcc ? psoSingleCcw : psoSingleCw;
+            var facePsoDouble = faceFcc ? psoDoubleCcw : psoDoubleCw;
             commands.RSSetViewport(face.X, face.Y, face.Size, face.Size, 0, 1);
             commands.RSSetScissorRect(new RawRect(face.X, face.Y, face.X + face.Size, face.Y + face.Size));
             commands.SetGraphicsRoot32BitConstant(ModernV2Bindless.RootParamConstants, (uint)face.MatrixIndex, 1);
@@ -134,7 +167,7 @@ internal sealed class ModernV2GeometryPasses(ModernV2ShaderLibrary shaders, Mode
             for (int k = 0; k < prepared.NativeShadowCasters.Count; k++)
             {
                 var rm = prepared.Materials[prepared.NativeShadowCasters[k]];
-                var pso = rm.IsShadowDoubleSided ? psoDouble : psoSingle;
+                var pso = rm.IsShadowDoubleSided ? facePsoDouble : facePsoSingle;
                 if (!ReferenceEquals(activePso, pso))
                 {
                     commands.SetPipelineState(pso);
@@ -173,6 +206,8 @@ internal sealed class ModernV2GeometryPasses(ModernV2ShaderLibrary shaders, Mode
         var scene = frame.Surface.Snapshot;
         bool hasExtras = prepared.VertexExtrasBuffer is not null;
         bool fcc = D3D12RasterWinding.FrontCounterClockwise(frame);
+        bool writeDepth = frame.Options?.WriteDepth ?? true;
+        var blendMode = frame.Options?.BlendMode ?? OriginalAlphaBlendMode.Normal;
 
         bindless.BindGraphics(commands, frameCbvAddress);
         commands.OMSetRenderTargets(rtvHandles, dsvHandle);
@@ -181,8 +216,8 @@ internal sealed class ModernV2GeometryPasses(ModernV2ShaderLibrary shaders, Mode
         commands.IASetPrimitiveTopology(PrimitiveTopology.TriangleList);
         BindVertexAndIndexBuffers(commands, scene, vertexBuffer, prevVertexBuffer, indexBuffer, prepared.VertexExtrasBuffer);
 
-        var psoSingle = GetOpaqueBasePso(doubleSided: false, fcc, hasExtras, sampleCount);
-        var psoDouble = GetOpaqueBasePso(doubleSided: true, fcc, hasExtras, sampleCount);
+        var psoSingle = GetOpaqueBasePso(doubleSided: false, fcc, hasExtras, isHair: false, writeDepth, blendMode, sampleCount);
+        var psoDouble = GetOpaqueBasePso(doubleSided: true, fcc, hasExtras, isHair: false, writeDepth, blendMode, sampleCount);
         ID3D12PipelineState? activePso = null;
         uint activeStencil = uint.MaxValue;
         int draws = 0;
@@ -190,21 +225,21 @@ internal sealed class ModernV2GeometryPasses(ModernV2ShaderLibrary shaders, Mode
         for (int idx = 0; idx < prepared.OpaqueDraws.Count; idx++)
         {
             var rm = prepared.Materials[prepared.OpaqueDraws[idx]];
+            bool isHair = MaterialSemanticClassifier.CastsHairOnFaceShadow(rm.CoreRole) && rm.CharacterStencilId != 0;
             var pso = rm.PluginSurfaceShader is { } plugSpec
-                ? GetOpaqueBasePso(rm.IsDoubleSided, fcc, hasExtras, sampleCount, plugSpec)
-                : (rm.IsDoubleSided ? psoDouble : psoSingle);
+                ? GetOpaqueBasePso(rm.IsDoubleSided, fcc, hasExtras, isHair, writeDepth, blendMode, sampleCount, plugSpec)
+                : (isHair
+                    ? GetOpaqueBasePso(rm.IsDoubleSided, fcc, hasExtras, isHair: true, writeDepth, blendMode, sampleCount)
+                    : (rm.IsDoubleSided ? psoDouble : psoSingle));
             if (!ReferenceEquals(activePso, pso))
             {
                 commands.SetPipelineState(pso);
                 activePso = pso;
             }
 
-            uint stencilRef = rm.CoreRole switch
-            {
-                MaterialSemanticRole.Hair => ModernV2StencilBits.HairMaskBit,
-                MaterialSemanticRole.Face => ModernV2StencilBits.FaceMaskBit,
-                _ => 0u,
-            };
+            uint stencilRef = isHair
+                ? (uint)(ModernV2StencilBits.HairMaskBit | (rm.CharacterStencilId << ModernV2StencilBits.CharacterStencilIdShift))
+                : (rm.CoreRole == MaterialSemanticRole.Face ? ModernV2StencilBits.FaceMaskBit : 0u);
             if (activeStencil != stencilRef)
             {
                 commands.OMSetStencilRef((int)stencilRef);
@@ -214,6 +249,63 @@ internal sealed class ModernV2GeometryPasses(ModernV2ShaderLibrary shaders, Mode
             var drawCb = BuildDrawConstants(frame, rm, options, prevWorld, prepared.AdditionalUvBufferSrv);
             commands.SetGraphicsRootConstantBufferView(ModernV2Bindless.RootParamPassCbv, context.UploadConstants(drawCb));
             commands.DrawIndexedInstanced(rm.Material.IndexCount, 1, rm.Material.StartIndex, 0, 0);
+            draws++;
+        }
+
+        commands.UnsetRenderTargets();
+        return draws;
+    }
+
+    internal int RecordGroundShadowPass(
+        D3D12RecordingContext context,
+        OriginalFrameScene frame,
+        ModernV2PreparedScene prepared,
+        ID3D12Resource vertexBuffer,
+        ID3D12Resource indexBuffer,
+        CpuDescriptorHandle hdrRtvHandle,
+        CpuDescriptorHandle dsvHandle,
+        int width,
+        int height,
+        ulong frameCbvAddress,
+        OriginalGroundShadowOptions ground,
+        bool straightAlpha,
+        int sampleCount = 1)
+    {
+        if (prepared.GroundShadowDraws.Count == 0 || ground.ProjectionDirection.Y >= 0f)
+            return 0;
+
+        var commands = context.Commands;
+        var scene = frame.Surface.Snapshot;
+
+        bindless.BindGraphics(commands, frameCbvAddress);
+        commands.SetGraphicsRoot32BitConstant(ModernV2Bindless.RootParamConstants, (!ground.AlphaBlend && straightAlpha) ? 1u : 0u, 0);
+        commands.SetGraphicsRoot32BitConstant(ModernV2Bindless.RootParamConstants, BitConverter.SingleToUInt32Bits(ground.ProjectionDirection.X), 12);
+        commands.SetGraphicsRoot32BitConstant(ModernV2Bindless.RootParamConstants, BitConverter.SingleToUInt32Bits(ground.ProjectionDirection.Y), 13);
+        commands.SetGraphicsRoot32BitConstant(ModernV2Bindless.RootParamConstants, BitConverter.SingleToUInt32Bits(ground.ProjectionDirection.Z), 14);
+        commands.OMSetRenderTargets(hdrRtvHandle, dsvHandle);
+        commands.RSSetViewport(0, 0, width, height, 0, 1);
+        commands.RSSetScissorRect(new RawRect(0, 0, width, height));
+        commands.IASetPrimitiveTopology(PrimitiveTopology.TriangleList);
+        commands.OMSetStencilRef(ModernV2StencilBits.GroundShadowBit);
+        commands.IASetVertexBuffers(0, new VertexBufferView(vertexBuffer.GPUVirtualAddress, checked(scene.VertexCount * 32), 32));
+        commands.IASetIndexBuffer(new IndexBufferView(indexBuffer.GPUVirtualAddress, checked(scene.Indices.Length * 4), Format.R32_UInt));
+
+        commands.SetPipelineState(GetGroundShadowPso(ground.AlphaBlend, ground.UseStencil, sampleCount));
+
+        Vector3 linearGroundRgb = ModernV2SceneAnalyzer.SrgbToLinear(new Vector3(ground.Color.X, ground.Color.Y, ground.Color.Z));
+        float groundAlpha = float.IsFinite(ground.Color.W) ? Math.Clamp(ground.Color.W, 0f, 1f) : 1f;
+        var drawCb = new ModernV2DrawConstants
+        {
+            World = scene.World,
+            BaseColor = new Vector4(linearGroundRgb, groundAlpha),
+        };
+        commands.SetGraphicsRootConstantBufferView(ModernV2Bindless.RootParamPassCbv, context.UploadConstants(drawCb));
+
+        int draws = 0;
+        for (int idx = 0; idx < prepared.GroundShadowDraws.Count; idx++)
+        {
+            var mat = scene.Materials[prepared.GroundShadowDraws[idx]];
+            commands.DrawIndexedInstanced(mat.IndexCount, 1, mat.StartIndex, 0, 0);
             draws++;
         }
 
@@ -250,17 +342,19 @@ internal sealed class ModernV2GeometryPasses(ModernV2ShaderLibrary shaders, Mode
         commands.RSSetViewport(0, 0, width, height, 0, 1);
         commands.RSSetScissorRect(new RawRect(0, 0, width, height));
         commands.IASetPrimitiveTopology(PrimitiveTopology.TriangleList);
-        commands.OMSetStencilRef(ModernV2StencilBits.HairMaskBit);
         BindVertexAndIndexBuffers(commands, scene, vertexBuffer, prevVertexBuffer, indexBuffer, prepared.VertexExtrasBuffer);
 
         var psoSingle = GetEyeOverHairPso(doubleSided: false, fcc, hasExtras, sampleCount);
         var psoDouble = GetEyeOverHairPso(doubleSided: true, fcc, hasExtras, sampleCount);
         ID3D12PipelineState? activePso = null;
+        uint activeStencil = uint.MaxValue;
         int draws = 0;
 
         for (int idx = 0; idx < prepared.EyeOverHairDraws.Count; idx++)
         {
             var rm = prepared.Materials[prepared.EyeOverHairDraws[idx]];
+            if (rm.CharacterStencilId == 0)
+                continue;
             var pso = rm.PluginSurfaceShader is { } plugSpec
                 ? GetEyeOverHairPso(rm.IsDoubleSided, fcc, hasExtras, sampleCount, plugSpec)
                 : (rm.IsDoubleSided ? psoDouble : psoSingle);
@@ -268,6 +362,13 @@ internal sealed class ModernV2GeometryPasses(ModernV2ShaderLibrary shaders, Mode
             {
                 commands.SetPipelineState(pso);
                 activePso = pso;
+            }
+
+            uint stencilRef = (uint)(ModernV2StencilBits.HairMaskBit | (rm.CharacterStencilId << ModernV2StencilBits.CharacterStencilIdShift));
+            if (activeStencil != stencilRef)
+            {
+                commands.OMSetStencilRef((int)stencilRef);
+                activeStencil = stencilRef;
             }
 
             var drawCb = BuildDrawConstants(frame, rm, options, prevWorld, prepared.AdditionalUvBufferSrv);
@@ -336,6 +437,49 @@ internal sealed class ModernV2GeometryPasses(ModernV2ShaderLibrary shaders, Mode
         return draws;
     }
 
+    internal int RecordOutlineDepthPass(
+        D3D12RecordingContext context,
+        OriginalFrameScene frame,
+        ModernV2PreparedScene prepared,
+        ID3D12Resource vertexBuffer,
+        ID3D12Resource indexBuffer,
+        CpuDescriptorHandle dsvHandle,
+        int width,
+        int height,
+        ulong frameCbvAddress,
+        ModernV2Options options,
+        Matrix4x4 prevWorld)
+    {
+        if (prepared.OutlineDraws.Count == 0)
+            return 0;
+
+        var commands = context.Commands;
+        var scene = frame.Surface.Snapshot;
+        bool hasExtras = prepared.VertexExtrasBuffer is not null;
+        bool fcc = D3D12RasterWinding.FrontCounterClockwise(frame);
+
+        bindless.BindGraphics(commands, frameCbvAddress);
+        commands.OMSetRenderTargets(Array.Empty<CpuDescriptorHandle>(), dsvHandle);
+        commands.RSSetViewport(0, 0, width, height, 0, 1);
+        commands.RSSetScissorRect(new RawRect(0, 0, width, height));
+        commands.IASetPrimitiveTopology(PrimitiveTopology.TriangleList);
+        BindVertexAndIndexBuffers(commands, scene, vertexBuffer, vertexBuffer, indexBuffer, prepared.VertexExtrasBuffer);
+        commands.SetPipelineState(GetOutlineDepthPso(fcc, hasExtras));
+
+        int draws = 0;
+        for (int idx = 0; idx < prepared.OutlineDraws.Count; idx++)
+        {
+            var rm = prepared.Materials[prepared.OutlineDraws[idx]];
+            var drawCb = BuildDrawConstants(frame, rm, options, prevWorld, prepared.AdditionalUvBufferSrv);
+            commands.SetGraphicsRootConstantBufferView(ModernV2Bindless.RootParamPassCbv, context.UploadConstants(drawCb));
+            commands.DrawIndexedInstanced(rm.Material.IndexCount, 1, rm.Material.StartIndex, 0, 0);
+            draws++;
+        }
+
+        commands.UnsetRenderTargets();
+        return draws;
+    }
+
     internal int RecordTranslucentPass(
         D3D12RecordingContext context,
         OriginalFrameScene frame,
@@ -354,33 +498,56 @@ internal sealed class ModernV2GeometryPasses(ModernV2ShaderLibrary shaders, Mode
     {
         if (prepared.TranslucentDraws.Count == 0)
             return 0;
+        if (prepared.TransparencyPlan is { } exact)
+            return RecordExactTransparency(context, frame, prepared, vertexBuffer, prevVertexBuffer, indexBuffer,
+                rtvHandles, dsvHandle, width, height, frameCbvAddress, options, prevWorld, sampleCount, exact);
+        if (prepared.TranslucentDrawRuns.Count == 0)
+            return 0;
 
         var commands = context.Commands;
         var scene = frame.Surface.Snapshot;
         bool hasExtras = prepared.VertexExtrasBuffer is not null;
         bool fcc = D3D12RasterWinding.FrontCounterClockwise(frame);
+        var blendMode = frame.Options?.BlendMode ?? OriginalAlphaBlendMode.Normal;
 
         bindless.BindGraphics(commands, frameCbvAddress);
         commands.OMSetRenderTargets(rtvHandles, dsvHandle);
         commands.RSSetViewport(0, 0, width, height, 0, 1);
         commands.RSSetScissorRect(new RawRect(0, 0, width, height));
         commands.IASetPrimitiveTopology(PrimitiveTopology.TriangleList);
-        commands.OMSetStencilRef(ModernV2StencilBits.HairMaskBit);
-        BindVertexAndIndexBuffers(commands, scene, vertexBuffer, prevVertexBuffer, indexBuffer, prepared.VertexExtrasBuffer);
+        ID3D12Resource activeIb = indexBuffer;
+        int activeIbCount = scene.Indices.Length;
+        uint primIdMapSrv = uint.MaxValue;
+        if (prepared.TranslucentNeedsCustomIndexBuffer && prepared.TranslucentSortedIndices is { Length: > 0 } sortedIndices)
+        {
+            activeIb = GetOrUploadTranslucentUintBuffer(
+                translucentSlotIbs, context, sortedIndices);
+            activeIbCount = sortedIndices.Length;
+            if (prepared.TranslucentSortedPrimitiveIds is { Length: > 0 } sortedPrimIds)
+            {
+                var primBuf = GetOrUploadTranslucentUintBuffer(
+                    translucentSlotPrimIds, context, sortedPrimIds);
+                primIdMapSrv = bindless.AllocateRawBufferSrv(primBuf, checked((ulong)sortedPrimIds.Length * 4UL));
+            }
+        }
+        BindVertexAndIndexBuffers(commands, scene, vertexBuffer, prevVertexBuffer, activeIb, prepared.VertexExtrasBuffer, activeIbCount);
 
-        var psoSingle = GetTranslucentPso(doubleSided: false, fcc, hasExtras, writeHairStencil: false, sampleCount);
-        var psoDouble = GetTranslucentPso(doubleSided: true, fcc, hasExtras, writeHairStencil: false, sampleCount);
+        var psoSingle = GetTranslucentPso(doubleSided: false, fcc, hasExtras, writeHairStencil: false, blendMode, sampleCount);
+        var psoDouble = GetTranslucentPso(doubleSided: true, fcc, hasExtras, writeHairStencil: false, blendMode, sampleCount);
         ID3D12PipelineState? activePso = null;
+        uint activeStencil = uint.MaxValue;
         int draws = 0;
 
-        for (int idx = 0; idx < prepared.TranslucentDraws.Count; idx++)
+        var runs = prepared.TranslucentDrawRuns;
+        for (int idx = 0; idx < runs.Count; idx++)
         {
-            var rm = prepared.Materials[prepared.TranslucentDraws[idx]];
-            bool writeHairStencil = MaterialSemanticClassifier.CastsHairOnFaceShadow(rm.CoreRole);
+            var run = runs[idx];
+            var rm = prepared.Materials[run.MaterialIndex];
+            bool writeHairStencil = MaterialSemanticClassifier.CastsHairOnFaceShadow(rm.CoreRole) && rm.CharacterStencilId != 0;
             var pso = rm.PluginSurfaceShader is { } plugSpec
-                ? GetTranslucentPso(rm.IsDoubleSided, fcc, hasExtras, writeHairStencil, sampleCount, plugSpec)
+                ? GetTranslucentPso(rm.IsDoubleSided, fcc, hasExtras, writeHairStencil, blendMode, sampleCount, plugSpec)
                 : (writeHairStencil
-                    ? GetTranslucentPso(rm.IsDoubleSided, fcc, hasExtras, writeHairStencil: true, sampleCount)
+                    ? GetTranslucentPso(rm.IsDoubleSided, fcc, hasExtras, writeHairStencil: true, blendMode, sampleCount)
                     : (rm.IsDoubleSided ? psoDouble : psoSingle));
             if (!ReferenceEquals(activePso, pso))
             {
@@ -388,9 +555,20 @@ internal sealed class ModernV2GeometryPasses(ModernV2ShaderLibrary shaders, Mode
                 activePso = pso;
             }
 
+            uint stencilRef = writeHairStencil
+                ? (uint)(ModernV2StencilBits.HairMaskBit | (rm.CharacterStencilId << ModernV2StencilBits.CharacterStencilIdShift))
+                : 0u;
+            if (activeStencil != stencilRef)
+            {
+                commands.OMSetStencilRef((int)stencilRef);
+                activeStencil = stencilRef;
+            }
+
             var drawCb = BuildDrawConstants(frame, rm, options, prevWorld, prepared.AdditionalUvBufferSrv);
+            if (primIdMapSrv != uint.MaxValue)
+                drawCb.TranslucentRemapMeta = new UInt4(primIdMapSrv, (uint)(run.StartIndex / 3), 0u, 0u);
             commands.SetGraphicsRootConstantBufferView(ModernV2Bindless.RootParamPassCbv, context.UploadConstants(drawCb));
-            commands.DrawIndexedInstanced(rm.Material.IndexCount, 1, rm.Material.StartIndex, 0, 0);
+            commands.DrawIndexedInstanced(run.IndexCount, 1, run.StartIndex, 0, 0);
             draws++;
         }
 
@@ -398,11 +576,80 @@ internal sealed class ModernV2GeometryPasses(ModernV2ShaderLibrary shaders, Mode
         return draws;
     }
 
-    private static void BindVertexAndIndexBuffers(
+    private ID3D12Resource GetOrUploadTranslucentUintBuffer(
+        TranslucentSlotIndexBuffer?[] slotEntries,
+        D3D12RecordingContext context,
+        uint[] data)
+    {
+        ObjectDisposedException.ThrowIf(disposed, this);
+        int slot = context.Runtime.SlotIndex;
+        int neededCount = data.Length;
+        var entry = slotEntries[slot];
+        bool sameFrame = entry is not null && entry.LastFrameId == context.Runtime.FrameId;
+        bool sameData = entry?.LastUploadedData is { } previous &&
+            (ReferenceEquals(previous, data) || data.AsSpan().SequenceEqual(previous));
+
+        if (entry is null || entry.CapacityIndices < neededCount || (sameFrame && !sameData))
+        {
+            bool needsGrow = entry is null || entry.CapacityIndices < neededCount;
+            int newCap = needsGrow
+                ? Math.Max(neededCount, entry is not null ? entry.CapacityIndices * 2 : 256)
+                : entry!.CapacityIndices;
+            ulong byteSize = checked((ulong)newCap * 4UL);
+            var res = context.Device.CreateCommittedResource(
+                HeapType.Upload,
+                ResourceDescription.Buffer(byteSize),
+                ResourceStates.GenericRead);
+            nint ptr;
+            try
+            {
+                unsafe
+                {
+                    var mapped = res.Map<byte>(0, checked((int)byteSize));
+                    fixed (byte* p = mapped) ptr = (nint)p;
+                }
+            }
+            catch
+            {
+                res.Dispose();
+                throw;
+            }
+
+            var nextEntry = new TranslucentSlotIndexBuffer
+            {
+                Resource = res,
+                MappedPtr = ptr,
+                CapacityIndices = newCap,
+            };
+            if (entry is not null)
+            {
+                if (sameFrame)
+                    context.Own(entry);
+                else
+                    entry.Dispose();
+            }
+            entry = nextEntry;
+            slotEntries[slot] = entry;
+            sameData = false;
+        }
+
+        if (!sameData)
+        {
+            unsafe
+            {
+                var dst = new Span<uint>((void*)entry.MappedPtr, neededCount);
+                data.AsSpan().CopyTo(dst);
+            }
+        }
+        entry.LastUploadedData = data;
+        entry.LastFrameId = context.Runtime.FrameId;
+        return entry.Resource;
+    }
+
+    private static void BindShadowVertexAndIndexBuffers(
         ID3D12GraphicsCommandList commands,
         SceneSnapshot scene,
         ID3D12Resource vertexBuffer,
-        ID3D12Resource prevVertexBuffer,
         ID3D12Resource indexBuffer,
         ID3D12Resource? extrasBuffer)
     {
@@ -419,8 +666,34 @@ internal sealed class ModernV2GeometryPasses(ModernV2ShaderLibrary shaders, Mode
         {
             commands.IASetVertexBuffers(0, new VertexBufferView(vertexBuffer.GPUVirtualAddress, vertexBytes, 32));
         }
-        commands.IASetVertexBuffers(2, new VertexBufferView(prevVertexBuffer.GPUVirtualAddress, vertexBytes, 32));
         commands.IASetIndexBuffer(new IndexBufferView(indexBuffer.GPUVirtualAddress, checked(scene.Indices.Length * 4), Format.R32_UInt));
+    }
+
+    private static void BindVertexAndIndexBuffers(
+        ID3D12GraphicsCommandList commands,
+        SceneSnapshot scene,
+        ID3D12Resource vertexBuffer,
+        ID3D12Resource prevVertexBuffer,
+        ID3D12Resource indexBuffer,
+        ID3D12Resource? extrasBuffer,
+        int indexCount = -1)
+    {
+        int vertexBytes = checked(scene.VertexCount * 32);
+        if (extrasBuffer is not null)
+        {
+            int extraStride = Marshal.SizeOf<ModernV2VertexExtra>();
+            commands.IASetVertexBuffers(0, [
+                new VertexBufferView(vertexBuffer.GPUVirtualAddress, vertexBytes, 32),
+                new VertexBufferView(extrasBuffer.GPUVirtualAddress, checked(scene.VertexCount * extraStride), extraStride),
+            ]);
+        }
+        else
+        {
+            commands.IASetVertexBuffers(0, new VertexBufferView(vertexBuffer.GPUVirtualAddress, vertexBytes, 32));
+        }
+        commands.IASetVertexBuffers(2, new VertexBufferView(prevVertexBuffer.GPUVirtualAddress, vertexBytes, 32));
+        int effectiveIndexCount = indexCount >= 0 ? indexCount : scene.Indices.Length;
+        commands.IASetIndexBuffer(new IndexBufferView(indexBuffer.GPUVirtualAddress, checked(effectiveIndexCount * 4), Format.R32_UInt));
     }
 
     private static ModernV2DrawConstants BuildDrawConstants(
@@ -449,7 +722,7 @@ internal sealed class ModernV2GeometryPasses(ModernV2ShaderLibrary shaders, Mode
                     shadowOverride.X * toonFactor.Multiply.X + toonFactor.Add.X,
                     shadowOverride.Y * toonFactor.Multiply.Y + toonFactor.Add.Y,
                     shadowOverride.Z * toonFactor.Multiply.Z + toonFactor.Add.Z))
-            : D3D12OriginalStyleRenderer.ResolveTextureMorphToon(rm.Binding);
+            : OriginalStyleHelpers.ResolveTextureMorphToon(rm.Binding);
         Vector3 toonShadowLinear = ModernV2SceneAnalyzer.SrgbToLinear(toonShadowBase);
 
         Vector3 outlineColorLinear = new(0.04f, 0.03f, 0.035f);
@@ -482,8 +755,8 @@ internal sealed class ModernV2GeometryPasses(ModernV2ShaderLibrary shaders, Mode
         };
         float widthScale = float.IsFinite(rm.Flags.OutlineWidthScale) ? MathF.Max(rm.Flags.OutlineWidthScale, 0f) : 0f;
         float outlineWidth = hasOutlineWidth
-            ? Math.Clamp(MathF.Min(rawWidth, 4.5f) * widthScale * roleWidthScale, 0f, 6.0f)
-            : Math.Clamp(rawWidth * widthScale * roleWidthScale, 0f, 6.0f);
+            ? Math.Clamp(rawWidth * widthScale * roleWidthScale, 0f, 16.0f)
+            : Math.Clamp(rawWidth * widthScale * roleWidthScale, 0f, 16.0f);
 
         float sphereNormalBlend = rm.SphereNormalOverride
             ?? (rm.CoreRole == MaterialSemanticRole.Face && shadowOpts.EnableSphereNormalFace
@@ -513,12 +786,16 @@ internal sealed class ModernV2GeometryPasses(ModernV2ShaderLibrary shaders, Mode
             AmbientAndConvergence = new Vector4(ambientLinear, lightOpts.AmbientFloorConvergence),
             SpecularAndPower = new Vector4(specLinear, float.IsFinite(mat.Shininess) ? MathF.Max(mat.Shininess, 1f) : 1f),
             EmissionAndCutoff = new Vector4(
-                ModernV2SceneAnalyzer.SanitizeFiniteNonNegative(mat.Emission),
+                ModernV2SceneAnalyzer.SanitizeFiniteNonNegative(rm.EffectiveEmission),
                 float.IsFinite(mat.AlphaCutoff) ? Math.Clamp(mat.AlphaCutoff, 0f, 1f) : 0f),
             ToonShadowColorAndSharp = new Vector4(toonShadowLinear, rm.IsCharacter ? 10.0f : 3.0f),
             RimColorAndWeight = new Vector4(1f, 0.96f, 0.92f, rimWeight),
             OutlineColorAndWidth = new Vector4(outlineColorLinear, outlineWidth),
-            OutlineParams = new Vector4(outlineAlpha, 0f, 0f, 0f),
+            OutlineParams = new Vector4(
+                outlineAlpha,
+                rm.ToonResponse?.Threshold ?? 0f,
+                rm.ToonResponse?.TransitionWidth ?? 0f,
+                rm.ToonResponse is not null ? 1f : 0f),
             FaceBasisForward = new Vector4(rm.FaceForwardWorld, sphereNormalBlend),
             FaceBasisRight = new Vector4(rm.FaceRightWorld, (rm.MaterialFlags & ModernV2MaterialFlags.HasFaceSdfTex) != 0 ? 1f : 0f),
             FaceCenterWorld = new Vector4(rm.FaceCenterWorld, hairReceiveWeight),
@@ -533,38 +810,53 @@ internal sealed class ModernV2GeometryPasses(ModernV2ShaderLibrary shaders, Mode
             TexIndices1 = new UInt4(uint.MaxValue, uint.MaxValue, rm.DiffuseSamplerIdx, rm.ToonSamplerIdx),
             MaterialMeta = new UInt4((uint)rm.GpuRole, (uint)rm.SemanticFlags, (uint)rm.MaterialFlags, (uint)rm.Index),
             ReactiveAndPolicy = new Vector4(rm.ReactiveWeight, rm.AoWeight, rm.StageLightResponse, rm.IsDoubleSided ? 1f : 0f),
-            PluginTexIndices0 = rm.PluginTex0.X == 0u && rm.PluginTex0.Y == 0u && rm.PluginTex0.Z == 0u && rm.PluginTex0.W == 0u && rm.PluginSurfaceShader is null
+            PluginTexIndices0 = rm.PluginTex0.X == 0u && rm.PluginTex0.Y == 0u && rm.PluginTex0.Z == 0u && rm.PluginTex0.W == 0u && rm.PluginSurfaceShader is null && rm.PluginOutlineShader is null
                 ? new UInt4(uint.MaxValue, uint.MaxValue, uint.MaxValue, uint.MaxValue)
                 : rm.PluginTex0,
-            PluginTexIndices1 = rm.PluginTex1.X == 0u && rm.PluginTex1.Y == 0u && rm.PluginTex1.Z == 0u && rm.PluginTex1.W == 0u && rm.PluginSurfaceShader is null
+            PluginTexIndices1 = rm.PluginTex1.X == 0u && rm.PluginTex1.Y == 0u && rm.PluginTex1.Z == 0u && rm.PluginTex1.W == 0u && rm.PluginSurfaceShader is null && rm.PluginOutlineShader is null
                 ? new UInt4(uint.MaxValue, uint.MaxValue, uint.MaxValue, uint.MaxValue)
                 : rm.PluginTex1,
             PluginBufferMeta = new UInt4(rm.PluginBufferSrv, rm.PluginBufferBytes, rm.PluginTexCount, rm.PluginFeatureFlags),
             LightReceiverMeta = new UInt4(rm.LightReceiverMask, rm.AutoCharacterLightMask, unchecked((uint)BitConverter.SingleToInt32Bits(rm.AmbientFeedbackScale)), additionalUvBufferSrv),
+            PluginBufferIndices = rm.PluginBufferIndices.X == 0u && rm.PluginBufferIndices.Y == 0u && rm.PluginBufferIndices.Z == 0u && rm.PluginBufferIndices.W == 0u && rm.PluginSurfaceShader is null
+                ? new UInt4(uint.MaxValue, uint.MaxValue, uint.MaxValue, uint.MaxValue)
+                : rm.PluginBufferIndices,
+            PluginGeometryMeta = new UInt4(rm.RawRadialSeedsSrv, (uint)rm.Material.StartIndex, (uint)rm.PluginGeometryInputs, 0u),
+            StylizedLightParams = new Vector4(
+                rm.CastShadowStrength,
+                rm.FaceLightStrength,
+                rm.HasStylizedLightControl ? 1f : 0f,
+                0f),
+            StylizedFaceLightDir = rm.StylizedFaceLightDirection is { } flDir
+                ? new Vector4(flDir, 1f)
+                : default,
+            TranslucentRemapMeta = new UInt4(uint.MaxValue, 0u, 0u, 0u),
         };
     }
 
-    private ID3D12PipelineState GetShadowPso(bool doubleSided, bool fcc, bool applyBias)
+    private ID3D12PipelineState GetShadowPso(bool doubleSided, bool fcc, bool applyBias, bool reverseZ = false, bool hasExtras = false)
     {
-        string key = $"v2:shadow:ds={doubleSided}:fcc={fcc}:bias={applyBias}";
+        string key = $"v2:shadow:ds={doubleSided}:fcc={fcc}:bias={applyBias}:rz={reverseZ}:ext={hasExtras}";
         return shaders.GetOrCreateGraphicsPso(key, () =>
         {
-            shadowVs ??= shaders.CompileVertex("ShadowDepth.hlsl", "VSDepth");
-            shadowPs ??= shaders.CompilePixel("ShadowDepth.hlsl", "PSDepthCutout");
+            var (vs, ps) = GetShadowShaders(hasExtras);
             var raster = RasterizerDescription.CullCounterClockwise;
             raster.CullMode = doubleSided ? CullMode.None : CullMode.Back;
             raster.FrontCounterClockwise = fcc;
             raster.DepthBias = applyBias ? 8 : 0;
             raster.SlopeScaledDepthBias = applyBias ? 0.38f : 0f;
+            var ds = DepthStencilDescription.Default;
+            if (reverseZ)
+                ds.DepthFunc = ComparisonFunction.GreaterEqual;
             return new GraphicsPipelineStateDescription
             {
-                InputLayout = ModernV2ShaderLibrary.ShadowVertexInputLayout,
-                VertexShader = shadowVs,
-                PixelShader = shadowPs,
+                InputLayout = hasExtras ? ModernV2ShaderLibrary.ShadowExtendedVertexInputLayout : ModernV2ShaderLibrary.ShadowVertexInputLayout,
+                VertexShader = vs,
+                PixelShader = ps,
                 BlendState = BlendDescription.Opaque,
                 SampleMask = uint.MaxValue,
                 RasterizerState = raster,
-                DepthStencilState = DepthStencilDescription.Default,
+                DepthStencilState = ds,
                 PrimitiveTopologyType = PrimitiveTopologyType.Triangle,
                 RenderTargetFormats = [],
                 DepthStencilFormat = Format.D32_Float,
@@ -573,12 +865,98 @@ internal sealed class ModernV2GeometryPasses(ModernV2ShaderLibrary shaders, Mode
         });
     }
 
-    private ID3D12PipelineState GetOpaqueBasePso(bool doubleSided, bool fcc, bool hasExtras, int sampleCount = 1, ModernV2PluginSurfaceShaderSpec? pluginSpec = null)
+    private (byte[] Vs, byte[] Ps) GetShadowShaders(bool hasExtras)
+    {
+        if (hasExtras)
+        {
+            var defines = new Dictionary<string, string?> { ["MDA_V2_HAS_VERTEX_EXTRAS"] = "1" };
+            shadowVsExt ??= shaders.CompileVertex("ShadowDepth.hlsl", "VSDepth", defines);
+            shadowPsExt ??= shaders.CompilePixel("ShadowDepth.hlsl", "PSDepthCutout", defines);
+            return (shadowVsExt, shadowPsExt);
+        }
+        shadowVsStd ??= shaders.CompileVertex("ShadowDepth.hlsl", "VSDepth");
+        shadowPsStd ??= shaders.CompilePixel("ShadowDepth.hlsl", "PSDepthCutout");
+        return (shadowVsStd, shadowPsStd);
+    }
+
+    private ID3D12PipelineState GetGroundShadowPso(bool alphaBlend, bool useStencil, int sampleCount = 1)
+    {
+        string msaaTag = sampleCount > 1 ? $":ms={sampleCount}" : string.Empty;
+        string key = $"v2:ground-shadow:ab={alphaBlend}:st={useStencil}{msaaTag}";
+        return shaders.GetOrCreateGraphicsPso(key, () =>
+        {
+            groundShadowVs ??= shaders.CompileVertex("GroundShadow.hlsl", "VSGroundShadow");
+            groundShadowPs ??= shaders.CompilePixel("GroundShadow.hlsl", "PSGroundShadow");
+
+            var raster = RasterizerDescription.CullNone;
+            raster.MultisampleEnable = sampleCount > 1;
+
+            var ds = new DepthStencilDescription
+            {
+                DepthEnable = true,
+                DepthWriteMask = DepthWriteMask.Zero,
+                DepthFunc = ComparisonFunction.GreaterEqual,
+                StencilEnable = useStencil,
+            };
+            if (useStencil)
+            {
+                ds.StencilReadMask = ModernV2StencilBits.GroundShadowBit;
+                ds.StencilWriteMask = ModernV2StencilBits.GroundShadowBit;
+                ds.FrontFace = new DepthStencilOperationDescription(
+                    StencilOperation.Keep, StencilOperation.Keep, StencilOperation.Replace, ComparisonFunction.NotEqual);
+                ds.BackFace = ds.FrontFace;
+            }
+
+            var blend = new BlendDescription();
+            blend.RenderTarget[0] = alphaBlend
+                ? new RenderTargetBlendDescription
+                {
+                    BlendEnable = true,
+                    SrcBlend = Blend.SourceAlpha,
+                    DestBlend = Blend.InverseSourceAlpha,
+                    BlendOp = BlendOperation.Add,
+                    SrcBlendAlpha = Blend.One,
+                    DestBlendAlpha = Blend.InverseSourceAlpha,
+                    BlendOpAlpha = BlendOperation.Add,
+                    RenderTargetWriteMask = ColorWriteEnable.All,
+                }
+                : new RenderTargetBlendDescription
+                {
+                    BlendEnable = false,
+                    RenderTargetWriteMask = ColorWriteEnable.All,
+                };
+
+            return new GraphicsPipelineStateDescription
+            {
+                InputLayout = ModernV2ShaderLibrary.ShadowVertexInputLayout,
+                VertexShader = groundShadowVs,
+                PixelShader = groundShadowPs,
+                BlendState = blend,
+                SampleMask = uint.MaxValue,
+                RasterizerState = raster,
+                DepthStencilState = ds,
+                PrimitiveTopologyType = PrimitiveTopologyType.Triangle,
+                RenderTargetFormats = [Format.R16G16B16A16_Float],
+                DepthStencilFormat = Format.D32_Float_S8X24_UInt,
+                SampleDescription = new(sampleCount, 0),
+            };
+        });
+    }
+
+    private ID3D12PipelineState GetOpaqueBasePso(
+        bool doubleSided,
+        bool fcc,
+        bool hasExtras,
+        bool isHair = false,
+        bool writeDepth = true,
+        OriginalAlphaBlendMode blendMode = OriginalAlphaBlendMode.Normal,
+        int sampleCount = 1,
+        ModernV2PluginSurfaceShaderSpec? pluginSpec = null)
     {
         string msaaTag = sampleCount > 1 ? $":ms={sampleCount}" : string.Empty;
         string key = pluginSpec is null
-            ? $"v2:base:opaque:ds={doubleSided}:fcc={fcc}:ext={hasExtras}{msaaTag}"
-            : $"v2:base:opaque:plug={pluginSpec.ModuleId}:ds={doubleSided}:fcc={fcc}:ext={hasExtras}{msaaTag}";
+            ? $"v2:base:opaque:ds={doubleSided}:fcc={fcc}:ext={hasExtras}:hair={isHair}:wd={writeDepth}:bm={(int)blendMode}{msaaTag}"
+            : $"v2:base:opaque:plug={pluginSpec.ModuleId}:geom={(uint)pluginSpec.GeometryInputs}:ds={doubleSided}:fcc={fcc}:ext={hasExtras}:hair={isHair}:wd={writeDepth}:bm={(int)blendMode}{msaaTag}";
         return shaders.GetOrCreateGraphicsPso(key, () =>
         {
             var (vs, defaultPs) = GetBaseShaders(hasExtras);
@@ -590,10 +968,13 @@ internal sealed class ModernV2GeometryPasses(ModernV2ShaderLibrary shaders, Mode
             raster.FrontCounterClockwise = fcc;
 
             var ds = DepthStencilDescription.Default;
-            ds.DepthFunc = ComparisonFunction.LessEqual;
+            ds.DepthWriteMask = writeDepth ? DepthWriteMask.All : DepthWriteMask.Zero;
+            ds.DepthFunc = ComparisonFunction.GreaterEqual;
             ds.StencilEnable = true;
             ds.StencilReadMask = 0xFF;
-            ds.StencilWriteMask = 0xFF;
+            ds.StencilWriteMask = isHair
+                ? (byte)(ModernV2StencilBits.HairMaskBit | ModernV2StencilBits.CharacterStencilIdMask)
+                : ModernV2StencilBits.NonHairOpaqueWriteMask;
             var stencilOp = new DepthStencilOperationDescription(
                 StencilOperation.Keep, StencilOperation.Keep, StencilOperation.Replace, ComparisonFunction.Always);
             ds.FrontFace = stencilOp;
@@ -602,14 +983,15 @@ internal sealed class ModernV2GeometryPasses(ModernV2ShaderLibrary shaders, Mode
             // Blend RT0 so soft-edge PMX eyelashes/blush decals blend cleanly while solid alpha==1 pixels overwrite identically;
             // keep G-Buffer MRTs (Normal, Velocity, SemanticMask) opaque non-blended.
             var blend = new BlendDescription { IndependentBlendEnable = true };
+            bool isAdditive = blendMode == OriginalAlphaBlendMode.Additive;
             blend.RenderTarget[0] = new RenderTargetBlendDescription
             {
                 BlendEnable = true,
                 SrcBlend = Blend.SourceAlpha,
-                DestBlend = Blend.InverseSourceAlpha,
+                DestBlend = isAdditive ? Blend.One : Blend.InverseSourceAlpha,
                 BlendOp = BlendOperation.Add,
                 SrcBlendAlpha = Blend.One,
-                DestBlendAlpha = Blend.InverseSourceAlpha,
+                DestBlendAlpha = isAdditive ? Blend.One : Blend.InverseSourceAlpha,
                 BlendOpAlpha = BlendOperation.Add,
                 RenderTargetWriteMask = ColorWriteEnable.All,
             };
@@ -628,7 +1010,7 @@ internal sealed class ModernV2GeometryPasses(ModernV2ShaderLibrary shaders, Mode
                 DepthStencilState = ds,
                 PrimitiveTopologyType = PrimitiveTopologyType.Triangle,
                 RenderTargetFormats = BaseMrtFormats,
-                DepthStencilFormat = Format.D24_UNorm_S8_UInt,
+                DepthStencilFormat = Format.D32_Float_S8X24_UInt,
                 SampleDescription = new(sampleCount, 0),
             };
         });
@@ -639,7 +1021,7 @@ internal sealed class ModernV2GeometryPasses(ModernV2ShaderLibrary shaders, Mode
         string msaaTag = sampleCount > 1 ? $":ms={sampleCount}" : string.Empty;
         string key = pluginSpec is null
             ? $"v2:eye-over-hair:ds={doubleSided}:fcc={fcc}:ext={hasExtras}{msaaTag}"
-            : $"v2:eye-over-hair:plug={pluginSpec.ModuleId}:ds={doubleSided}:fcc={fcc}:ext={hasExtras}{msaaTag}";
+            : $"v2:eye-over-hair:plug={pluginSpec.ModuleId}:geom={(uint)pluginSpec.GeometryInputs}:ds={doubleSided}:fcc={fcc}:ext={hasExtras}{msaaTag}";
         return shaders.GetOrCreateGraphicsPso(key, () =>
         {
             var (vs, _) = GetBaseShaders(hasExtras);
@@ -650,15 +1032,16 @@ internal sealed class ModernV2GeometryPasses(ModernV2ShaderLibrary shaders, Mode
             raster.CullMode = doubleSided ? CullMode.None : CullMode.Back;
             raster.FrontCounterClockwise = fcc;
 
-            // Render behind Hair (DepthWriteMask = Zero) where Stencil == HairMaskBit; PSEyeOverHair also validates against rgHairDepth
-            // so alpha-textured hair (which writes HairMaskBit without writing SceneDepth) properly reveals occluded eyes/brows.
+            // Render behind Hair (DepthWriteMask = Zero, DepthFunc = Always) where Stencil == (HairMaskBit | charGroupId);
+            // PSEyeOverHair validates against Reverse-Z rgHairDepth so both opaque and alpha-textured hair (which writes
+            // HairMaskBit without writing SceneDepth) properly reveal occluded eyes/brows while non-hair opaque clears HairMaskBit.
             var ds = new DepthStencilDescription
             {
                 DepthEnable = true,
                 DepthWriteMask = DepthWriteMask.Zero,
                 DepthFunc = ComparisonFunction.Always,
                 StencilEnable = true,
-                StencilReadMask = ModernV2StencilBits.HairMaskBit,
+                StencilReadMask = (byte)(ModernV2StencilBits.HairMaskBit | ModernV2StencilBits.CharacterStencilIdMask),
                 StencilWriteMask = 0,
                 FrontFace = new DepthStencilOperationDescription(
                     StencilOperation.Keep, StencilOperation.Keep, StencilOperation.Keep, ComparisonFunction.Equal),
@@ -693,7 +1076,7 @@ internal sealed class ModernV2GeometryPasses(ModernV2ShaderLibrary shaders, Mode
                 DepthStencilState = ds,
                 PrimitiveTopologyType = PrimitiveTopologyType.Triangle,
                 RenderTargetFormats = BaseMrtFormats,
-                DepthStencilFormat = Format.D24_UNorm_S8_UInt,
+                DepthStencilFormat = Format.D32_Float_S8X24_UInt,
                 SampleDescription = new(sampleCount, 0),
             };
         });
@@ -704,7 +1087,7 @@ internal sealed class ModernV2GeometryPasses(ModernV2ShaderLibrary shaders, Mode
         string msaaTag = sampleCount > 1 ? $":ms={sampleCount}" : string.Empty;
         string key = pluginSpec is null
             ? $"v2:outline:fcc={fcc}:ext={hasExtras}{msaaTag}"
-            : $"v2:outline:plug={pluginSpec.ModuleId}:fcc={fcc}:ext={hasExtras}{msaaTag}";
+            : $"v2:outline:plug={pluginSpec.ModuleId}:geom={(uint)pluginSpec.GeometryInputs}:fcc={fcc}:ext={hasExtras}{msaaTag}";
         return shaders.GetOrCreateGraphicsPso(key, () =>
         {
             var vs = hasExtras
@@ -716,14 +1099,16 @@ internal sealed class ModernV2GeometryPasses(ModernV2ShaderLibrary shaders, Mode
                 : (outlinePs ??= shaders.CompilePixel("OutlinePass.hlsl", "PSOutline"));
 
             // Inverted hull: cull front faces, render back faces extruded outward along SmoothNormal.
+            // Reverse-Z: negated depth bias and DepthWriteMask.Zero so outlines never pollute SceneDepth.
             var raster = RasterizerDescription.CullClockwise;
             raster.CullMode = CullMode.Front;
             raster.FrontCounterClockwise = fcc;
-            raster.DepthBias = CharacterOutlineRasterization.DepthBias;
-            raster.SlopeScaledDepthBias = 0.5f;
+            raster.DepthBias = -CharacterOutlineRasterization.DepthBias;
+            raster.SlopeScaledDepthBias = -0.5f;
 
             var ds = DepthStencilDescription.Default;
-            ds.DepthFunc = ComparisonFunction.LessEqual;
+            ds.DepthWriteMask = DepthWriteMask.Zero;
+            ds.DepthFunc = ComparisonFunction.GreaterEqual;
 
             var blend = new BlendDescription { IndependentBlendEnable = true };
             blend.RenderTarget[0] = new RenderTargetBlendDescription
@@ -752,70 +1137,124 @@ internal sealed class ModernV2GeometryPasses(ModernV2ShaderLibrary shaders, Mode
                 DepthStencilState = ds,
                 PrimitiveTopologyType = PrimitiveTopologyType.Triangle,
                 RenderTargetFormats = BaseMrtFormats,
-                DepthStencilFormat = Format.D24_UNorm_S8_UInt,
+                DepthStencilFormat = Format.D32_Float_S8X24_UInt,
                 SampleDescription = new(sampleCount, 0),
             };
         });
     }
 
-    private ID3D12PipelineState GetTranslucentPso(bool doubleSided, bool fcc, bool hasExtras, bool writeHairStencil = false, int sampleCount = 1, ModernV2PluginSurfaceShaderSpec? pluginSpec = null)
+    private ID3D12PipelineState GetOutlineDepthPso(bool fcc, bool hasExtras)
+    {
+        string key = $"v2:outline-depth:stdz:fcc={fcc}:ext={hasExtras}";
+        return shaders.GetOrCreateGraphicsPso(key, () =>
+        {
+            var vs = hasExtras
+                ? (outlineDepthVsExt ??= shaders.CompileVertex("OutlinePass.hlsl", "VSOutline",
+                    new Dictionary<string, string?>
+                    {
+                        ["MDA_STANDARD_Z"] = "1",
+                        ["MDA_V2_HAS_VERTEX_EXTRAS"] = "1",
+                    }))
+                : (outlineDepthVsStd ??= shaders.CompileVertex("OutlinePass.hlsl", "VSOutline",
+                    new Dictionary<string, string?> { ["MDA_STANDARD_Z"] = "1" }));
+            var ps = outlineDepthPs ??= shaders.CompilePixel("OutlinePass.hlsl", "PSOutlineDepth");
+
+            var raster = RasterizerDescription.CullClockwise;
+            raster.CullMode = CullMode.Front;
+            raster.FrontCounterClockwise = fcc;
+            raster.DepthBias = CharacterOutlineRasterization.DepthBias;
+            raster.SlopeScaledDepthBias = 0.5f;
+
+            var ds = DepthStencilDescription.Default;
+            ds.DepthWriteMask = DepthWriteMask.All;
+            ds.DepthFunc = ComparisonFunction.LessEqual;
+
+            return new GraphicsPipelineStateDescription
+            {
+                InputLayout = hasExtras ? ModernV2ShaderLibrary.ExtendedVertexInputLayout : ModernV2ShaderLibrary.StandardVertexInputLayout,
+                VertexShader = vs,
+                PixelShader = ps,
+                BlendState = BlendDescription.Opaque,
+                SampleMask = uint.MaxValue,
+                RasterizerState = raster,
+                DepthStencilState = ds,
+                PrimitiveTopologyType = PrimitiveTopologyType.Triangle,
+                RenderTargetFormats = [],
+                DepthStencilFormat = Format.D32_Float,
+                SampleDescription = new(1, 0),
+            };
+        });
+    }
+
+    private ID3D12PipelineState GetTranslucentPso(
+        bool doubleSided,
+        bool fcc,
+        bool hasExtras,
+        bool writeHairStencil = false,
+        OriginalAlphaBlendMode blendMode = OriginalAlphaBlendMode.Normal,
+        int sampleCount = 1,
+        ModernV2PluginSurfaceShaderSpec? pluginSpec = null,
+        TranslucentPassMode passMode = TranslucentPassMode.Sorted)
     {
         string msaaTag = sampleCount > 1 ? $":ms={sampleCount}" : string.Empty;
         string key = pluginSpec is null
-            ? $"v2:base:trans:ds={doubleSided}:fcc={fcc}:ext={hasExtras}:hs={writeHairStencil}{msaaTag}"
-            : $"v2:base:trans:plug={pluginSpec.ModuleId}:ds={doubleSided}:fcc={fcc}:ext={hasExtras}:hs={writeHairStencil}{msaaTag}";
+            ? $"v2:base:trans:ds={doubleSided}:fcc={fcc}:ext={hasExtras}:hs={writeHairStencil}:bm={(int)blendMode}{msaaTag}"
+            : $"v2:base:trans:plug={pluginSpec.ModuleId}:geom={(uint)pluginSpec.GeometryInputs}:ds={doubleSided}:fcc={fcc}:ext={hasExtras}:hs={writeHairStencil}:bm={(int)blendMode}{msaaTag}";
+        if (passMode != TranslucentPassMode.Sorted)
+            key += $":{passMode}";
         return shaders.GetOrCreateGraphicsPso(key, () =>
         {
             var (vs, defaultPs) = GetBaseShaders(hasExtras);
-            byte[] ps = pluginSpec is not null
-                ? shaders.CompilePluginPixel(pluginSpec, hasExtras, ModernV2ShaderAbi.DefaultPixelEntry)
-                : defaultPs;
+            byte[] ps = passMode == TranslucentPassMode.Gather
+                ? CompileOitGather(pluginSpec, hasExtras, sampleCount)
+                : pluginSpec is not null ? shaders.CompilePluginPixel(pluginSpec, hasExtras, ModernV2ShaderAbi.DefaultPixelEntry) : defaultPs;
             var raster = RasterizerDescription.CullCounterClockwise;
             raster.CullMode = doubleSided ? CullMode.None : CullMode.Back;
             raster.FrontCounterClockwise = fcc;
 
-            // Translucent NEVER writes depth (DepthWriteMask.Zero!), but Hair still writes HairMaskBit stencil for Eye-over-Hair.
+            // Translucent NEVER writes depth (DepthWriteMask.Zero!), but Hair still writes HairMaskBit + CharacterStencilId stencil for Eye-over-Hair.
             var ds = new DepthStencilDescription
             {
                 DepthEnable = true,
                 DepthWriteMask = DepthWriteMask.Zero,
-                DepthFunc = ComparisonFunction.LessEqual,
+                DepthFunc = ComparisonFunction.GreaterEqual,
                 StencilEnable = writeHairStencil,
             };
             if (writeHairStencil)
             {
                 ds.StencilReadMask = 0xFF;
-                ds.StencilWriteMask = ModernV2StencilBits.HairMaskBit;
+                ds.StencilWriteMask = (byte)(ModernV2StencilBits.HairMaskBit | ModernV2StencilBits.CharacterStencilIdMask);
                 ds.FrontFace = new DepthStencilOperationDescription(
                     StencilOperation.Keep, StencilOperation.Keep, StencilOperation.Replace, ComparisonFunction.Always);
                 ds.BackFace = ds.FrontFace;
             }
 
             var blend = new BlendDescription { IndependentBlendEnable = true };
+            bool isAdditive = blendMode == OriginalAlphaBlendMode.Additive;
             blend.RenderTarget[0] = new RenderTargetBlendDescription
             {
-                BlendEnable = true,
+                BlendEnable = passMode == TranslucentPassMode.Sorted,
                 SrcBlend = Blend.SourceAlpha,
-                DestBlend = Blend.InverseSourceAlpha,
+                DestBlend = isAdditive ? Blend.One : Blend.InverseSourceAlpha,
                 BlendOp = BlendOperation.Add,
                 SrcBlendAlpha = Blend.One,
-                DestBlendAlpha = Blend.InverseSourceAlpha,
+                DestBlendAlpha = isAdditive ? Blend.One : Blend.InverseSourceAlpha,
                 BlendOpAlpha = BlendOperation.Add,
-                RenderTargetWriteMask = ColorWriteEnable.All,
+                RenderTargetWriteMask = passMode == TranslucentPassMode.Sorted ? ColorWriteEnable.All : ColorWriteEnable.None,
             };
             blend.RenderTarget[1] = new RenderTargetBlendDescription { RenderTargetWriteMask = ColorWriteEnable.None };
             blend.RenderTarget[2] = new RenderTargetBlendDescription { RenderTargetWriteMask = ColorWriteEnable.None };
             // Raise ReactiveMask (Blue channel of SemanticMask) via Max blend without clobbering opaque Role/Flags underneath!
             blend.RenderTarget[3] = new RenderTargetBlendDescription
             {
-                BlendEnable = true,
+                BlendEnable = passMode != TranslucentPassMode.StencilOnly,
                 SrcBlend = Blend.One,
                 DestBlend = Blend.One,
                 BlendOp = BlendOperation.Max,
                 SrcBlendAlpha = Blend.One,
                 DestBlendAlpha = Blend.One,
                 BlendOpAlpha = BlendOperation.Max,
-                RenderTargetWriteMask = ColorWriteEnable.Blue,
+                RenderTargetWriteMask = passMode != TranslucentPassMode.StencilOnly ? ColorWriteEnable.Blue : ColorWriteEnable.None,
             };
 
             return new GraphicsPipelineStateDescription
@@ -829,7 +1268,7 @@ internal sealed class ModernV2GeometryPasses(ModernV2ShaderLibrary shaders, Mode
                 DepthStencilState = ds,
                 PrimitiveTopologyType = PrimitiveTopologyType.Triangle,
                 RenderTargetFormats = BaseMrtFormats,
-                DepthStencilFormat = Format.D24_UNorm_S8_UInt,
+                DepthStencilFormat = Format.D32_Float_S8X24_UInt,
                 SampleDescription = new(sampleCount, 0),
             };
         });
@@ -857,5 +1296,18 @@ internal sealed class ModernV2GeometryPasses(ModernV2ShaderLibrary shaders, Mode
             return eyeOverHairPsExt ??= shaders.CompilePixel("BasePass.hlsl", "PSEyeOverHair", defines);
         }
         return eyeOverHairPsStd ??= shaders.CompilePixel("BasePass.hlsl", "PSEyeOverHair");
+    }
+
+    public void Dispose()
+    {
+        if (disposed) return;
+        disposed = true;
+        for (int i = 0; i < translucentSlotIbs.Length; i++)
+        {
+            translucentSlotIbs[i]?.Dispose();
+            translucentSlotIbs[i] = null;
+            translucentSlotPrimIds[i]?.Dispose();
+            translucentSlotPrimIds[i] = null;
+        }
     }
 }

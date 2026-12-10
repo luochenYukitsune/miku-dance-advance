@@ -14,10 +14,15 @@ public partial class EditorLightInspector
     private GlobalParameterEdit? globalParameterEdit;
     private ImmutableSortedDictionary<string, string> rawGlobalNumericText = ImmutableSortedDictionary<string, string>.Empty;
     public Action? PreviewQualityRequested { get; set; }
+    public Action? RegeneratePhysicalStageLightsRequested { get; set; }
 
     private void OpenGlobalPreviewQuality(object? sender, RoutedEventArgs args)
     {
         if (modernParameters && recoveryRestoreDepth == 0) PreviewQualityRequested?.Invoke();
+    }
+    private void RegeneratePhysicalStageLightsClick(object? sender, RoutedEventArgs args)
+    {
+        if (modernParameters && recoveryRestoreDepth == 0) RegeneratePhysicalStageLightsRequested?.Invoke();
     }
     private void CommitGlobalInput(object? sender, RoutedEventArgs args)
     {

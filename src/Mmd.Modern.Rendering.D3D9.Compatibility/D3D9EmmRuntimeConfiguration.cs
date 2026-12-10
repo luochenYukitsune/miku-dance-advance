@@ -1,4 +1,5 @@
 using System.Collections.ObjectModel;
+using Mmd.Modern.Formats;
 
 namespace Mmd.Modern.Rendering.D3D9.Compatibility;
 

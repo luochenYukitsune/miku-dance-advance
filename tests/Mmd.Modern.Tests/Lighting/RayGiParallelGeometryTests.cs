@@ -70,23 +70,19 @@ public sealed class RayGiParallelGeometryTests
         var expectedSecond = MemoryMarshal.AsBytes(Legacy(secondPose).AsSpan());
         Assert.False(expectedFirst.SequenceEqual(expectedSecond));
 
-        var forGpu = typeof(RayGiScene).GetMethod("FromOriginalForGpu", BindingFlags.NonPublic | BindingFlags.Static)!
-            .CreateDelegate<Func<OriginalFrameScene, RayGiScene>>();
-        var write = typeof(RayGiScene).GetMethod("WriteTriangleRows", BindingFlags.NonPublic | BindingFlags.Instance)!
-            .CreateDelegate<Action<RayGiScene, RayGiTriangleGpu[]>>();
         var scratch = new D3D12RayGiTriangleScratch();
-        var first = forGpu(firstFrame);
+        var first = RayGiScene.FromOriginalForGpu(firstFrame);
         var firstRows = scratch.GetBuffer(firstPose.Indices.Length / 3);
         Assert.NotNull(firstRows);
-        write(first, firstRows);
+        first.WriteTriangleRows(firstRows);
         Assert.True(expectedFirst.SequenceEqual(MemoryMarshal.AsBytes(firstRows.AsSpan())));
         var firstImmutable = RayGiScene.FromOriginal(firstFrame);
         Assert.Equal(first.GeometryIdentity, firstImmutable.GeometryIdentity);
 
         long before = GC.GetAllocatedBytesForCurrentThread();
-        var second = forGpu(secondFrame);
+        var second = RayGiScene.FromOriginalForGpu(secondFrame);
         var secondRows = scratch.GetBuffer(secondPose.Indices.Length / 3);
-        write(second, secondRows!);
+        second.WriteTriangleRows(secondRows!);
         long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
 
         Assert.Same(firstRows, secondRows);

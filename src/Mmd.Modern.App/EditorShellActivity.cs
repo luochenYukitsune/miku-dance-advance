@@ -1,4 +1,6 @@
 using Mmd.Modern.Plugins.Contracts;
+using Mmd.Modern.ViewOutput;
+using Mmd.Modern.ViewOutput.D3D12;
 
 namespace Mmd.Modern.App;
 
@@ -22,11 +24,12 @@ public sealed partial class EditorShellViewModel
     public string ActivityFailureSummary => DescribeActivityFailure(activityError, previewFailure);
 
     internal static string DescribeActivityFailure(Exception? activityError, bool previewFailure)
-        => activityError is Mmd.Modern.Rendering.D3D12.D3D12GiMemoryBudgetExceededException budget
-        ? EditorPreviewFeedback.BudgetSummary(budget)
-        : activityError is Mmd.Modern.Rendering.D3D12.D3D12ShadowAtlasMemoryException atlas
-            ? EditorLocalization.Format("Mda.Text.Preview.ShadowAtlasBudgetExceeded",
-                atlas.RequiredBytes / (1024d * 1024), atlas.AvailableBytes / (1024d * 1024))
+        => D3D12ViewDeviceCapabilitiesService.Instance.TryClassifyMemoryBudgetException(activityError, out var budgetFailure)
+            && budgetFailure is not null
+        ? budgetFailure.Kind == ViewMemoryBudgetKind.RayGi
+            ? EditorPreviewFeedback.BudgetSummary(budgetFailure)
+            : EditorLocalization.Format("Mda.Text.Preview.ShadowAtlasBudgetExceeded",
+                budgetFailure.RequiredBytes / (1024d * 1024), budgetFailure.AvailableBytes / (1024d * 1024))
         : activityError is EditorLocalizedArgumentException localized ? localized.Message
         : activityError?.GetBaseException() is Mmd.Modern.Physics.Runtime.ProjectPhysicsCapabilityException
             { Capability: "coupledSoftBodies" }

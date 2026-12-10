@@ -68,17 +68,17 @@ public sealed class NewCommand : IPluginCommand
 - **事件监听里的动作逻辑拖慢了 UI，或者在后台线程调用编辑失败**
   不要自己跨线程直接操作主界面；修改工程务必通过 `IWorkspaceService.EditAsync(...)`，由宿主统一调度至 UI 线程并在单个撤销事务里执行。另外 `FrameChangedEvent` 在连续播放时会按最新帧合批，不要依赖逐帧计数。
 
-### 现代卡通 V2（Modern V2）与双代画风排错
+### 现代卡通 V2（Modern V2）与画风排错
 
-- **为什么在部分旧显卡上“现代卡通 V2”表现得像经典前向，或启动时提示硬件回退？**
-  现代卡通 V2 需要显卡驱动支持 `Shader Model 6.0+`、`ResourceBindingTier >= Tier2`、`Root Signature 1.1` 以及可用 DXC 编译器。如果不满足（且默认允许 `AllowV1FallbackOnUnsupportedHardware`），宿主会自动回退到 V1 经典前向以保证正常预览与导出。
-- **V1 画风插件在现代卡通 V2 下没有执行自定义 `space2` HLSL 钩子**
-  这是预期行为：V1 的 `StyleShaderModule`（FXC SM 5.1）仅在 V1 前向 / 分簇前向管线中编译执行；在现代卡通 V2 下，宿主只会读取其调色板与描边数值传给内置 V2 表面。要让画风插件在现代卡通 V2 下运行完整自定义着色器，请按[D3D12 渲染扩展](rendering-d3d12.md)在同一定制类上实现 `IModernV2RenderingStyleDefinition`。
+- **如果显卡不满足 Modern V2 硬件要求会怎样？**
+  现代卡通 V2 需要驱动支持 `Shader Model 6.0+`、`ResourceBindingTier >= Tier2`、`Root Signature 1.1` 以及可用的 DXC 编译器。V1 管线及自动硬件回退已移除；可另行安装和选择独立的传统渲染引擎（Classic，D3D9 / MME），但它不执行 Modern 的画风、后处理或环境光插件。
+- **插件已启用，但预览或导出提示 `NotSupportedException`，画风只支持 legacy Shader ABI v1**
+  选中的已注册画风若只支持 V1，Modern V2 会在画风预检中拒绝它，不会执行旧 `space2` 钩子或仅套用旧调色板、描边数值。请换用内置画风，或按[D3D12 渲染扩展](rendering-d3d12.md)实现 `IModernV2RenderingStyleDefinition`，令 `SupportedShaderAbi` 返回 `StyleShaderAbiVersion.V2`，注册 V2 模块并提供对应的逐材质绘制数据。仅更新插件清单的 API 版本不能修复这个问题。
 - **V2 模块读取不到插件常量或第 9 张贴图**
   V2 画风模块的常量缓冲改用 `MdaV2LoadPluginFloat4(drawData, byteOffset)` 从 `ByteAddressBuffer` 读取，请确保 `ConstantBufferData` 按 16 字节对齐写入（例如使用 `StyleConstantBufferBuilder` 并 `.PadTo16()`）；纹理槽位 `SlotIndex` 上限为 `[0..7]`（最多 8 个），超出会在适配校验时抛出 `ArgumentOutOfRangeException`。
-- **启用了 V1 的 `OutlineVertex` / `OutlineColor` 后，编译时报 FXC `error X3004: undeclared identifier`（如 `IncomingLight`、`EyePosition`、`ShadowOptions`）**
-  你的 `StyleShaderModule` 把访问 `FrameConstants` 的表面像素钩子（如 `MdaStyleLightResponse`）和描边钩子放在了同一份 HLSL 里，且没有用 `#ifdef MDA_STYLE_TARGET_PS` 包裹表面像素钩子。加上 `#ifdef MDA_STYLE_TARGET_PS ... #endif` 即可解决。
+- **V2 自定义描边颜色没有生效，或描边模块报 DXC 错误**
+  确认 `GetV2ShaderModules()` 已注册相应的 `<ShaderModuleId>-outline` 或默认的 `outline` 模块，入口为 `MdaV2EvaluateOutlineColor`，且指定了 `FeatureOverride` 时未排除 `CustomOutlineColor`。若 DXC 报错，按诊断检查该模块的 `IncludeFiles` 路径和入口签名；描边模块用 `MdaV2OutlineInput` 和 `DrawConstantsData`，不应直接调用仅在表面模块中定义的函数。旧 V1 的顶点描边钩子不能通过增加编译宏迁入 V2。
 - **打开别人发来的 `.pma` 工程时，画风退回 `MMD 原版` 或后处理列表出现灰色项**
-  这是因为本机未安装或未启用工程中引用的插件，属于正常的安全回退行为。原工程中的参数、绑定和顺序都没有丢失；在“帮助 → 插件”导入或启用对应插件后重新加载即可恢复原效果。
+  先确认本机是否安装并启用了工程引用的插件。在“帮助 → 插件”导入或启用支持对应扩展的版本后重新加载工程；若画风插件已启用但仍报告 ABI v1 不受支持，应升级画风插件或在工程中换用其他画风。
 - **新建或启用 `ISkyEnvironmentProvider` 后，角色皮肤/头发上看不到天空高光反射**
   这是 MDA 的有意隔离：为保留三渲二观感，角色材质默认不接写实环境镜面反射。只有场景材质默认采样天空；若希望在画风里加入柔和的漫反射环境光，可在 `SkyEnvironmentBuildResult` 设置 `AllowCharacterDiffuseAmbient = true`，并在自定义风格着色器中调用 `MdaSampleSkyDiffuse(worldNormal)`。

@@ -251,9 +251,7 @@ public static class PreviewQualityResourceEstimator
         }
 
         double cost = resFactor;
-        if (quality.PipelineMode == RenderPipelineMode.ClusteredForward)
-            cost *= 1.15;
-        else if (quality.PipelineMode == RenderPipelineMode.ModernV2)
+        if (quality.PipelineMode == RenderPipelineMode.ModernV2)
             cost += quality.EffectiveModernV2.ContactShadow ? 0.25 : 0.05;
 
         cost *= msaaSamples switch

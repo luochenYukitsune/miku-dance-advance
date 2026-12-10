@@ -416,9 +416,9 @@ public static class D3D12GpuHarness
             new(new(left, 0.8f, z), -Vector3.UnitZ, Vector2.Zero)
         ];
 
-        // Material 0: shadow caster at z = +1 covering x in [-1.5, 0.0] (SurfaceEnabled=false).
+        // Material 0: shadow caster at z = -1 covering x in [-1.5, 0.0] (SurfaceEnabled=false), between light (-Z) and receiver.
         // Material 1: receiver at z = 0 spanning x in [-1.5, 1.5], leaving x in [-1.5, 0.0] shadowed and [0.0, 1.5] sunlit.
-        SceneVertex[] vertices = [.. MakeBox(-1.5f, 0.0f, 1f), .. MakeBox(-1.5f, 1.5f, 0f)];
+        SceneVertex[] vertices = [.. MakeBox(-1.5f, 0.0f, -1f), .. MakeBox(-1.5f, 1.5f, 0f)];
         uint[] indices = [0, 2, 1, 0, 3, 2, 4, 6, 5, 4, 7, 6];
         var snapshot = new SceneSnapshot(
             vertices,
@@ -430,7 +430,7 @@ public static class D3D12GpuHarness
             camera: new(new(0f, 0f, -5f), Vector3.Zero, Vector3.UnitY, 3.6f, 0.1f, 20f),
             lightDirection: -Vector3.UnitZ);
 
-        var projection = Matrix4x4.CreateLookAt(new(0f, 0f, 5f), Vector3.Zero, Vector3.UnitY)
+        var projection = Matrix4x4.CreateLookAt(new(0f, 0f, -5f), Vector3.Zero, Vector3.UnitY)
             * Matrix4x4.CreateOrthographic(4f, 4f, 0.1f, 20f);
         var selfShadow = new OriginalSelfShadowOptions(
             projection,
@@ -747,6 +747,32 @@ public static class D3D12GpuHarness
     {
         int idx = (y * width + x) * 4;
         return (rgba[idx], rgba[idx + 1], rgba[idx + 2], rgba[idx + 3]);
+    }
+
+    public static double SrgbByteToLinear(byte value)
+    {
+        double s = value / 255.0;
+        return s <= 0.04045 ? s / 12.92 : Math.Pow((s + 0.055) / 1.055, 2.4);
+    }
+
+    public static double ComputeRegionMeanLinearLuma(ReadOnlySpan<byte> rgba, int width, int x0, int y0, int x1, int y1, bool skipTransparent = true)
+    {
+        double sum = 0;
+        int count = 0;
+        for (int y = y0; y < y1; y++)
+        {
+            for (int x = x0; x < x1; x++)
+            {
+                int idx = (y * width + x) * 4;
+                if (skipTransparent && rgba[idx + 3] == 0)
+                    continue;
+                sum += 0.2126 * SrgbByteToLinear(rgba[idx])
+                    + 0.7152 * SrgbByteToLinear(rgba[idx + 1])
+                    + 0.0722 * SrgbByteToLinear(rgba[idx + 2]);
+                count++;
+            }
+        }
+        return count == 0 ? 0.0 : sum / count;
     }
 
     public static double ComputeRegionMeanLuma(ReadOnlySpan<byte> rgba, int width, int x0, int y0, int x1, int y1, bool skipTransparent = true)

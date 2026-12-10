@@ -49,7 +49,7 @@ public sealed class EditorClassicToonSlotsWindowTests : IAsyncDisposable
                     new(id, model, new VmdMotion { ModelName = model.Name }, PhysicsEnabled: false)], new NoPhysics());
             var constructor = typeof(EditorClassicDocumentState).GetConstructors(BindingFlags.NonPublic | BindingFlags.Instance)
                 .Single(value => value.GetParameters()[0].ParameterType == typeof(SceneProjectSession));
-            var metadata = ((EditorClassicDocumentState)constructor.Invoke([project, null, null, null, null, null, false]))
+            var metadata = ((EditorClassicDocumentState)constructor.Invoke([project, null, null, null, false]))
                 .WithToons(project, toons);
             string[] names = ["Mmd.Modern.D3D9.Compatibility.dll", "d3dx9_43.dll", "d3dcompiler_43.dll"];
             foreach (string name in names) File.WriteAllBytes(Path.Combine(directory, name), [1]);

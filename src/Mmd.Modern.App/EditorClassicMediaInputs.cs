@@ -1,5 +1,5 @@
 using Mmd.Modern.Application;
-using Mmd.Modern.ViewOutput.D3D9.Compatibility;
+using Mmd.Modern.ViewOutput;
 
 namespace Mmd.Modern.App;
 
@@ -7,12 +7,12 @@ namespace Mmd.Modern.App;
 /// reaches back into the workspace or the original PMM/media directory.</summary>
 internal static class EditorClassicMediaInputs
 {
-    internal static IReadOnlyList<D3D9ClassicMediaSource> Capture(SceneProjectSession source,
-        out D3D9ClassicScreenCaptureMode screenCaptureMode)
+    internal static IReadOnlyList<ClassicCompatMediaSource> Capture(SceneProjectSession source,
+        out ClassicCompatScreenCaptureMode screenCaptureMode)
     {
         ArgumentNullException.ThrowIfNull(source);
         var document = source.PmmControls?.ExportDocument();
-        screenCaptureMode = (D3D9ClassicScreenCaptureMode)(document?.Settings.ScreenCaptureMode ?? 0);
+        screenCaptureMode = (ClassicCompatScreenCaptureMode)(document?.Settings.ScreenCaptureMode ?? 0);
         if (!Enum.IsDefined(screenCaptureMode))
             throw new NotSupportedException("Unknown original PMM screen capture mode.");
         EditorSceneAudioInputs.Validate(source.Media);
@@ -21,8 +21,8 @@ internal static class EditorClassicMediaInputs
         if (document is null)
             throw new NotSupportedException("Classic backgrounds require their captured original PMM layout.");
         var settings = document.Settings;
-        bool refreshVideo = screenCaptureMode == D3D9ClassicScreenCaptureMode.BackgroundRefresh;
-        var captured = visualMedia.Select(track => new D3D9ClassicMediaSource(
+        bool refreshVideo = screenCaptureMode == ClassicCompatScreenCaptureMode.BackgroundRefresh;
+        var captured = visualMedia.Select(track => new ClassicCompatMediaSource(
             // The original AVI background gate is exactly == 1, not nonzero;
             // another retained PMM raw value must not become a visible layer.
             track.Kind == SceneMediaKind.Video ? track with { Enabled = (track.Enabled && settings.VideoEnabledRaw == 1) || refreshVideo } : track,

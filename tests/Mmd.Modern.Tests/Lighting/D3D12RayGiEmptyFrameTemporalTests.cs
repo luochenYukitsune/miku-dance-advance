@@ -36,7 +36,7 @@ public sealed class D3D12RayGiEmptyFrameTemporalTests
             Assert.Equal(captureEmpty ? 1 : 0, session.Statistics.ReadbackCount);
             Assert.Null(session.RayGiStatistics);
             Assert.Null(session.RayGiBackendIdentity);
-            Assert.Empty(session.LastRecordings);
+            Assert.DoesNotContain(session.LastRecordings, record => record.Channel.Contains("raygi", StringComparison.OrdinalIgnoreCase));
         }
 
         // Returning the exact old immutable scene must not resurrect its pre-empty history.

@@ -8,7 +8,7 @@ using Mmd.Modern.Rendering.D3D12.ModernV2;
 namespace Mmd.Modern.ViewOutput.D3D12;
 
 /// <summary>Backend-only HWND binding. Present uses the existing GPU swapchain path with no routine CPU capture.</summary>
-public sealed class D3D12RealtimeViewRenderer : IRealtimeViewRenderer, IViewRenderingStylePreflight, IViewSceneInputRequests, IViewSceneInputPreflight
+public sealed class D3D12RealtimeViewRenderer : IViewRealtimeViewportRenderer, IViewRenderingStylePreflight, IViewSceneInputRequests, IViewSceneInputPreflight
 {
     private readonly D3D12SwapchainPresenter presenter;
     private readonly Func<D3D12RayGiCapabilities> queryCapabilities;
@@ -26,6 +26,7 @@ public sealed class D3D12RealtimeViewRenderer : IRealtimeViewRenderer, IViewRend
     private IReadOnlyDictionary<string, StyleMaterialBindingData>? styleGlobalParameters;
     private readonly IReadOnlyDictionary<Guid, IReadOnlyDictionary<string, int>>? boneIndicesByObject;
     private readonly IReadOnlyList<D3D12ViewOutlineWidthBinding> outlineWidths;
+    private readonly IReadOnlyList<ViewMaterialEmissionOverride> materialEmissions;
     private readonly D3D12ViewRenderingStylesCache styleCache;
     private readonly bool enableStylizedPolish;
     private D3D12ViewPostProcessCatalog postProcessCatalog;
@@ -51,6 +52,53 @@ public sealed class D3D12RealtimeViewRenderer : IRealtimeViewRenderer, IViewRend
         EffectiveSpatialSamples = previewSampling.LastEffectiveSpatialSamples,
         PreviewSamplingAdjustmentReason = previewSampling.LastAdjustmentReason
     };
+    public ViewPresentationStatistics PresentationStatistics => ToViewPresentationStatistics(Statistics);
+
+    private static ViewPresentationStatistics ToViewPresentationStatistics(D3D12PresentationStatistics stats)
+    {
+        var frame = stats.Frame;
+        return new ViewPresentationStatistics(
+            stats.PresentCount,
+            stats.ExplicitCaptureCount,
+            stats.ResizeCount,
+            stats.IdleWaitCount,
+            stats.Width,
+            stats.Height,
+            stats.BackbufferCount,
+            frame is null ? null : new ViewViewportFrameStatistics
+            {
+                FrameId = frame.FrameId,
+                SubmissionCount = frame.SubmissionCount,
+                SubmittedFence = frame.SubmittedFence,
+                CompletedFence = frame.CompletedFence,
+                PendingFrames = frame.PendingFrames,
+                RecordCpuMilliseconds = frame.RecordCpuMilliseconds,
+                GeometryCacheMilliseconds = frame.GeometryCacheMilliseconds,
+                RecordAllocatedBytes = frame.RecordAllocatedBytes,
+                LastSlotWaitMilliseconds = frame.LastSlotWaitMilliseconds,
+                SubmitCpuMilliseconds = frame.SubmitCpuMilliseconds,
+                SceneRecordCpu = frame.SceneRecordCpu is not { } sc ? null : new ViewSceneRecordTiming(
+                    new ViewViewportBoundsBuildTiming(sc.SurfaceBoundsBuild.CpuMilliseconds, sc.SurfaceBoundsBuild.AllocatedBytes, sc.SurfaceBoundsBuild.Calls),
+                    new ViewViewportBoundsBuildTiming(sc.OutlineBoundsBuild.CpuMilliseconds, sc.OutlineBoundsBuild.AllocatedBytes, sc.OutlineBoundsBuild.Calls)),
+                SpatialSamples = frame.SpatialSamples,
+                Antialiasing = frame.Antialiasing,
+                SmaaQuality = frame.SmaaQuality,
+                UpscalingInputWidth = frame.UpscalingInputWidth,
+                UpscalingInputHeight = frame.UpscalingInputHeight,
+                TemporalUpscaling = frame.TemporalUpscaling is not { } tu ? null : new ViewTemporalRenderDimensions(tu.RenderWidth, tu.RenderHeight),
+            })
+        {
+            Timing = stats.Timing is not { } t ? null : new ViewPresentationTiming(
+                t.RecordAndSubmitMilliseconds, t.PresentWaitMilliseconds, t.TotalMilliseconds)
+            {
+                InterPresentMilliseconds = t.InterPresentMilliseconds,
+                PrePresentGateMilliseconds = t.PrePresentGateMilliseconds,
+            },
+            RequestedSpatialSamples = stats.RequestedSpatialSamples,
+            EffectiveSpatialSamples = stats.EffectiveSpatialSamples,
+            PreviewSamplingAdjustmentReason = stats.PreviewSamplingAdjustmentReason,
+        };
+    }
 
     public D3D12RealtimeViewRenderer(
         nint windowHandle,
@@ -70,7 +118,8 @@ public sealed class D3D12RealtimeViewRenderer : IRealtimeViewRenderer, IViewRend
         D3D12ViewPostProcessCatalog? postProcessCatalog = null,
         IEnumerable<PostProcessEntrySnapshot>? postProcessStack = null,
         D3D12ViewSkyCatalog? skyCatalog = null,
-        SkyEnvironmentStateSnapshot? skyEnvironment = null)
+        SkyEnvironmentStateSnapshot? skyEnvironment = null,
+        IEnumerable<ViewMaterialEmissionOverride>? materialEmissions = null)
     {
         ArgumentNullException.ThrowIfNull(request);
         new ViewRendererCapabilities("d3d12", 4096, 4096, false, true).Validate(request, capture: false);
@@ -91,6 +140,9 @@ public sealed class D3D12RealtimeViewRenderer : IRealtimeViewRenderer, IViewRend
         this.styleCatalog = styleCatalog ?? D3D12ViewStyleCatalog.Empty;
         this.stylePresets = D3D12ViewRenderingStyles.MergePresetCatalog(stylePresets ?? D3D12StylePresetCatalog.BuiltIn, this.styleCatalog);
         this.outlineWidths = D3D12ViewOutlineWidths.Detach(outlineWidths);
+        this.materialEmissions = materialEmissions?.ToArray() ?? [];
+        foreach (var em in this.materialEmissions)
+            em.Validate();
         this.characterMaterials = D3D12ViewCharacterMaterials.Detach(characterMaterials);
         this.pluginBindings = D3D12ViewPluginMaterialBindings.Detach(pluginBindings);
         this.styleGlobalParameters = D3D12ViewPluginMaterialBindings.DetachGlobalParameters(styleGlobalParameters);
@@ -130,6 +182,9 @@ public sealed class D3D12RealtimeViewRenderer : IRealtimeViewRenderer, IViewRend
     internal ValueTask PresentRecordedAheadAsync(PreviewFrame frame, CancellationToken cancellationToken)
         => PresentCoreAsync(frame, true, cancellationToken);
 
+    ValueTask IViewRealtimeViewportRenderer.PresentRecordedAheadAsync(PreviewFrame frame, CancellationToken cancellationToken)
+        => PresentRecordedAheadAsync(frame, cancellationToken);
+
     private async ValueTask PresentCoreAsync(PreviewFrame frame, bool recordAhead, CancellationToken cancellationToken)
     {
         await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
@@ -139,12 +194,14 @@ public sealed class D3D12RealtimeViewRenderer : IRealtimeViewRenderer, IViewRend
             if (frame.Width != request.Width || frame.Height != request.Height) throw new InvalidOperationException("Resize the realtime renderer before presenting new dimensions.");
             var quality = D3D12ViewQuality.ResolvePhysicalStage(request.EffectiveQuality, frame.Scene, queryCapabilities);
             var scene = D3D12ViewScene.Resolve(frame.Scene, frame.Camera, frame.Light, frame.SelfShadow, frame.MorphChannels, quality, frame.ResolvedCamera, frame.CameraParentTransform);
+            if (materialEmissions.Count > 0)
+                scene = D3D12ViewRenderingStyles.ApplyMaterialEmissions(scene, frame.RenderingStyles, materialEmissions);
             var style = styleCache.Resolve(scene, frame.RenderingStyles, frame.SceneInputs);
             scene = D3D12ViewScene.ApplyPostStyleOutlineOverrides(style.Scene, quality, frame.RenderingStyles, outlineWidths);
             scene = D3D12ViewQuality.ApplyFocusedCharacterShadow(enableStylizedPolish, scene, style.SurfaceStyles);
             D3D12ViewQuality.ValidateDiffusion(scene, quality);
             var polish = D3D12ViewQuality.ResolveStylizedPolish(enableStylizedPolish, scene, style.SurfaceStyles, quality);
-            previewSampling.Prepare(frame.Width, frame.Height, quality, scene, style.SurfaceStyles);
+            previewSampling.Prepare(frame.Width, frame.Height, quality, scene, style.SurfaceStyles, style.ModernV2PluginStyles);
             while (true)
             {
                 cancellationToken.ThrowIfCancellationRequested();

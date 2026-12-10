@@ -1,10 +1,11 @@
 #include "Common.hlsli"
 #include "SurfaceContract.hlsli"
+#include "MaterialCommon.hlsli"
 
 // M4 Smooth-Normal, Distance-Scaled, Lightweight Pre-Outline Pass:
 // - Extrudes inverted hull along angle-blended Smooth Normal (falls back to vertex normal on thin double-sided edges).
 // - Applies resolution-aware isotropic pixel extrusion with closeDamp * farTaper distance scaling derived from [minClipW, maxClipW].
-// - Lightweight Outline PS samples ONLY diffuse alpha for cutout + tinted outline color (ZERO PSSurface re-run!).
+// - Lightweight Outline PS samples cutout alpha (diffuse, vertex color, SubTextureMultiply, ToonAlpha) + tinted outline color (ZERO PSSurface re-run!).
 // - Writes SemanticMask with MDA_ROLE_OUTLINE | MDA_SEM_SHIELD_SSAO | MDA_SEM_IS_OUTLINE and high ReactiveMask.
 
 cbuffer DrawCB : register(b2, space0)
@@ -27,13 +28,15 @@ struct VSIn
 
 struct VSOut
 {
-    float4 Position : SV_POSITION;
-    float2 Uv       : TEXCOORD0;
-    float4 CurrClip : TEXCOORD1;
-    float4 PrevClip : TEXCOORD2;
-    float3 WorldPos : TEXCOORD3;
-    float3 WorldN   : TEXCOORD4;
-    float4 VertexColor : COLOR0;
+    float4 Position     : SV_POSITION;
+    float2 Uv           : TEXCOORD0;
+    float4 CurrClip     : TEXCOORD1;
+    float4 PrevClip     : TEXCOORD2;
+    float3 WorldPos     : TEXCOORD3;
+    float3 WorldN       : TEXCOORD4;
+    float2 AdditionalUv : TEXCOORD5;
+    float3 CoverageN    : TEXCOORD6;
+    float4 VertexColor  : COLOR0;
 };
 
 struct OutlineMRT
@@ -44,7 +47,7 @@ struct OutlineMRT
     float4 SemanticMask : SV_Target3;
 };
 
-VSOut VSOutline(VSIn input)
+VSOut VSOutline(VSIn input, uint vertexId : SV_VertexID)
 {
     VSOut o;
     float4 worldPos = mul(float4(input.Position, 1.0), g_Draw.World);
@@ -53,11 +56,11 @@ VSOut VSOutline(VSIn input)
     float3 rawN = SafeNormalize(input.Normal, float3(0.0, 1.0, 0.0));
 #ifdef MDA_V2_HAS_VERTEX_EXTRAS
     float3 extrudeLocal = rawN;
-    if ((g_Draw.MaterialMeta.z & MDA_MAT_HAS_SMOOTH_NORMAL) != 0u && dot(input.SmoothNormal, input.SmoothNormal) > 1e-8)
+    if ((g_Draw.MaterialMeta.z & MDA_MAT_USE_SMOOTH_NORMAL_OUTLINE) != 0u && dot(input.SmoothNormal, input.SmoothNormal) > 1e-8)
     {
         float3 smoothN = SafeNormalize(input.SmoothNormal, rawN);
         float align = dot(smoothN, rawN);
-        extrudeLocal = SafeNormalize(lerp(rawN, smoothN, smoothstep(0.10, 0.45, align)), rawN);
+        extrudeLocal = SafeNormalize(lerp(rawN, smoothN, smoothstep(-0.35, 0.05, align)), rawN);
     }
     float vertexWeight = input.OutlineWeight;
     o.VertexColor = input.VertexColor;
@@ -78,7 +81,6 @@ VSOut VSOutline(VSIn input)
     float4 clipNormal4 = mul(float4(worldN, 0.0), g_ViewProjection);
     float2 pxNormal2 = clipNormal4.xy * g_ViewportMetrics.xy;
     float pnLenSq = dot(pxNormal2, pxNormal2);
-    float2 dirPx = pnLenSq > 1e-10 ? pxNormal2 * rsqrt(pnLenSq) : float2(0.0, 0.0);
 
     // MMD-scale distance curve respecting g_OutlineGlobal.yz without crushing lines at portrait distances.
     float absW = max(abs(clipPos.w), 0.05);
@@ -90,18 +92,38 @@ VSOut VSOutline(VSIn input)
     float farTaper = lerp(1.0, 0.52, smoothstep(refFar * 0.65, refFar * 3.2, absW));
     float distanceScale = (g_CameraEyeAndOrtho.w > 0.5) ? 1.0 : (closeDamp * farTaper);
     float resScale = clamp(sqrt(g_ViewportMetrics.y / 1080.0), 0.78, 1.85);
-    float widthPx = clamp(g_Draw.OutlineColorAndWidth.w * max(g_OutlineGlobal.x, 0.0) * max(vertexWeight, 0.0) * resScale * distanceScale, 0.0, 6.0);
-    float2 ndcOffset = dirPx * (widthPx * 2.0 * g_ViewportMetrics.zw);
+    float baseWidthPx = clamp(g_Draw.OutlineColorAndWidth.w * resScale * distanceScale, 0.0, 8.0);
+    float widthPx = min(baseWidthPx * max(g_OutlineGlobal.x, 0.0) * max(vertexWeight, 0.0), 48.0);
 
-    clipPos.xy += ndcOffset * clipPos.w;
+    // Extrude in full 4D clip space (proportional z/w along clipNormal4) so sloped coplanar surfaces keep
+    // identical surface depth before the back-push instead of flattening dz/dx and bleeding through.
+    float extrudeScale = pnLenSq > 1e-10 ? (widthPx * 2.0 * rsqrt(pnLenSq)) * clipPos.w : 0.0;
+    if (clipPos.w > 0.0 && clipNormal4.w < 0.0)
+    {
+        float maxScale = (0.9 * clipPos.w) / max(-clipNormal4.w, 1e-6);
+        extrudeScale = min(extrudeScale, maxScale);
+    }
+    clipPos += clipNormal4 * extrudeScale;
+#ifdef MDA_STANDARD_Z
     clipPos.z += 0.000015 * clipPos.w;
+    if (unextrudedClipPos.z <= clipPos.w && clipPos.w > 0.0)
+        clipPos.z = min(clipPos.z, clipPos.w);
+#else
+    clipPos.z -= 0.000015 * clipPos.w;
+    if (unextrudedClipPos.z >= 0.0 && clipPos.w > 0.0)
+        clipPos.z = max(clipPos.z, 0.0);
+#endif
 
     o.Position = clipPos;
     o.CurrClip = unextrudedClipPos;
     o.PrevClip = prevClipPos;
     o.WorldPos = worldPos.xyz;
     o.WorldN = worldN;
+    o.CoverageN = SafeNormalize(mul(float4(input.Normal, 0.0), g_Draw.NormalWorld).xyz, float3(0.0, 1.0, 0.0));
     o.Uv = input.Uv;
+    o.AdditionalUv = input.Uv;
+    if (g_Draw.LightReceiverMeta.w != MDA_INVALID_RESOURCE)
+        o.AdditionalUv = asfloat(g_RawBuf[NonUniformResourceIndex(g_Draw.LightReceiverMeta.w)].Load2(vertexId * 64u));
     return o;
 }
 
@@ -109,30 +131,34 @@ VSOut VSOutline(VSIn input)
 #include "PluginV2Outline.hlsli"
 #endif
 
-OutlineMRT PSOutline(VSOut input)
+float EvaluateOutlineCutoutAlpha(VSOut input, out float3 baseTint)
 {
-    // Lightweight Outline PS: ONLY sample diffuse alpha for cutout — ZERO full surface lighting!
+    uint matFlags = g_Draw.MaterialMeta.z;
     float alpha = g_Draw.BaseColor.a;
-    float3 baseTint = g_Draw.BaseColor.rgb;
-    if ((g_Draw.MaterialMeta.z & MDA_MAT_HAS_DIFFUSE_TEX) != 0u && g_Draw.TexIndices0.x != MDA_INVALID_RESOURCE)
+    baseTint = g_Draw.BaseColor.rgb;
+    if ((matFlags & MDA_MAT_HAS_DIFFUSE_TEX) != 0u && g_Draw.TexIndices0.x != MDA_INVALID_RESOURCE)
     {
         float4 texel = SampleBindless2D(g_Draw.TexIndices0.x, g_Draw.TexIndices1.z, input.Uv);
-        if ((g_Draw.MaterialMeta.z & MDA_MAT_HAS_TEXTURE_MORPH) != 0u)
-        {
-            float weight = g_Draw.DiffuseMulFactor.a + g_Draw.DiffuseAddFactor.a;
-            float3 weighted = (texel.rgb * g_Draw.DiffuseMulFactor.rgb + g_Draw.DiffuseAddFactor.rgb) * weight;
-            texel.rgb = max(weighted + (1.0 - weight), 0.0);
-        }
+        texel.rgb = MdaV2MorphDiffuseColor(g_Draw, texel.rgb);
         alpha *= texel.a;
         baseTint *= texel.rgb;
     }
-    if ((g_Draw.MaterialMeta.z & MDA_MAT_HAS_VERTEX_COLOR) != 0u)
+    if ((matFlags & MDA_MAT_HAS_VERTEX_COLOR) != 0u)
     {
         baseTint *= saturate(input.VertexColor.rgb);
         alpha *= saturate(input.VertexColor.a);
     }
-    float cutoff = max(g_Draw.EmissionAndCutoff.w, 0.01);
-    clip(alpha - cutoff);
+    if ((matFlags & MDA_MAT_SUB_TEXTURE_MULTIPLY) != 0u && g_Draw.TexIndices0.z != MDA_INVALID_RESOURCE)
+    {
+        alpha *= SampleBindless2D(g_Draw.TexIndices0.z, g_Draw.TexIndices1.z, input.AdditionalUv).a;
+    }
+    return MdaV2ClipGeometricCoverage(g_Draw, saturate(alpha), input.CoverageN);
+}
+
+OutlineMRT PSOutline(VSOut input)
+{
+    float3 baseTint;
+    float alpha = EvaluateOutlineCutoutAlpha(input, baseTint);
 
     // Subtle colored anime outline modulated by scene ambient floor so outlines never glow in dark rooms.
     float3 outlineColor = max(g_Draw.OutlineColorAndWidth.rgb, 0.0);
@@ -176,4 +202,14 @@ OutlineMRT PSOutline(VSOut input)
         0.90,
         0.0);
     return o;
+}
+
+void PSOutlineDepth(VSOut input)
+{
+    float alpha = MdaV2SampleCutoutAlpha(g_Draw, input.Uv, input.AdditionalUv, input.VertexColor);
+    alpha = MdaV2ClipGeometricCoverage(g_Draw, alpha, input.CoverageN);
+
+    float outlineAlpha = saturate(g_Draw.OutlineParams.x);
+    float outAlpha = saturate(alpha * outlineAlpha);
+    clip(outAlpha - 0.004);
 }

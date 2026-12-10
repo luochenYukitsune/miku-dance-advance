@@ -1,3 +1,4 @@
+using System.Numerics;
 using Mmd.Modern.Core;
 using Mmd.Modern.Plugins.Contracts;
 using Mmd.Modern.Rendering.D3D12;
@@ -13,15 +14,48 @@ public sealed class D3D12ResolvedMaterialBindingProfile
     public IReadOnlyList<D3D12ViewCharacterMaterial> CharacterMaterials { get; }
     public IReadOnlyList<D3D12ViewPluginMaterialBinding> PluginBindings { get; }
     public IReadOnlyList<D3D12ViewOutlineWidthBinding> OutlineWidths { get; }
+    public IReadOnlyList<ViewMaterialEmissionOverride> MaterialEmissions { get; }
 
     internal D3D12ResolvedMaterialBindingProfile(
         IEnumerable<D3D12ViewCharacterMaterial> materials,
         IEnumerable<D3D12ViewPluginMaterialBinding> pluginBindings,
-        IEnumerable<D3D12ViewOutlineWidthBinding> outlineWidths)
+        IEnumerable<D3D12ViewOutlineWidthBinding> outlineWidths,
+        IEnumerable<ViewMaterialEmissionOverride>? materialEmissions = null)
     {
         CharacterMaterials = D3D12ViewCharacterMaterials.Detach(materials);
         PluginBindings = D3D12ViewPluginMaterialBindings.Detach(pluginBindings);
         OutlineWidths = Array.AsReadOnly(outlineWidths.ToArray());
+        MaterialEmissions = materialEmissions is null
+            ? Array.Empty<ViewMaterialEmissionOverride>()
+            : Array.AsReadOnly(materialEmissions.ToArray());
+    }
+
+    public OriginalFrameScene ApplyMaterialEmissions(OriginalFrameScene sourceRest)
+    {
+        ArgumentNullException.ThrowIfNull(sourceRest);
+        if (MaterialEmissions.Count == 0)
+            return sourceRest;
+        var materials = sourceRest.Surface.Snapshot.Materials.ToArray();
+        bool changed = false;
+        foreach (var em in MaterialEmissions)
+        {
+            if ((uint)em.LocalMaterialIndex < (uint)materials.Length && materials[em.LocalMaterialIndex].Emission != em.EmissionColor)
+            {
+                materials[em.LocalMaterialIndex] = materials[em.LocalMaterialIndex] with { Emission = em.EmissionColor };
+                changed = true;
+            }
+        }
+        if (!changed)
+            return sourceRest;
+        var updatedSnapshot = sourceRest.Surface.Snapshot.WithMaterials(materials);
+        return new(
+            new(updatedSnapshot, sourceRest.Surface.Materials, sourceRest.Surface.Profile),
+            sourceRest.Outline,
+            sourceRest.OutlineOptions,
+            sourceRest.Options,
+            sourceRest.Materials,
+            sourceRest.Lighting,
+            sourceRest.EditorOverlay);
     }
 }
 
@@ -52,6 +86,7 @@ public static class D3D12MaterialBindingProfileResolver
         var materials = new List<D3D12ViewCharacterMaterial>(profile.Materials.Count);
         var activeBindings = new List<D3D12ViewPluginMaterialBinding>();
         var outlineWidths = new List<D3D12ViewOutlineWidthBinding>(profile.OutlineWidths.Count);
+        var materialEmissions = new List<ViewMaterialEmissionOverride>();
 
         foreach (var outline in profile.OutlineWidths)
         {
@@ -75,8 +110,11 @@ public static class D3D12MaterialBindingProfileResolver
                 row.FaceNormalShadeStrength,
                 row.FaceGeometricShadowStrength,
                 row.EyeGeometricShadowStrength,
-                PmxTreatment: row.PmxMaterialTreatment);
+                PmxTreatment: row.PmxMaterialTreatment,
+                EmissionColor: row.EmissionColor);
             materials.Add(charMat);
+            if (row.EmissionColor is { } emissionColor)
+                materialEmissions.Add(new(objectId, row.LocalMaterialIndex, emissionColor));
 
             foreach (var guard in row.TextureGuards)
                 layout.ValidateTexture(guard);
@@ -174,6 +212,6 @@ public static class D3D12MaterialBindingProfileResolver
             }
         }
 
-        return new D3D12ResolvedMaterialBindingProfile(materials, activeBindings, outlineWidths);
+        return new D3D12ResolvedMaterialBindingProfile(materials, activeBindings, outlineWidths, materialEmissions);
     }
 }

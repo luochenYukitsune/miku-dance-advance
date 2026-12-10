@@ -1,3 +1,4 @@
+using System.Buffers;
 using Mmd.Modern.Core;
 
 namespace Mmd.Modern.Rendering.D3D12;
@@ -90,6 +91,96 @@ internal static class D3D12TextureMipmaps
         return chain;
     }
 
+    /// <summary>O(W*H) 8-connected BFS edge-color dilation into alpha==0 texels for textures containing mixed transparent and opaque texels.</summary>
+    internal static void PadTransparentRgb(int width, int height, Span<byte> rgba)
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThan(width, 1);
+        ArgumentOutOfRangeException.ThrowIfLessThan(height, 1);
+        long expected = (long)width * height * 4;
+        if (rgba.Length != expected)
+            throw new ArgumentException($"Expected {expected} RGBA8 bytes for {width}x{height}, got {rgba.Length}.", nameof(rgba));
+
+        int total = checked(width * height);
+        bool hasZeroAlpha = false;
+        bool hasNonZeroAlpha = false;
+        for (int i = 0; i < total; i++)
+        {
+            byte a = rgba[i * 4 + 3];
+            if (a == 0) hasZeroAlpha = true;
+            else hasNonZeroAlpha = true;
+            if (hasZeroAlpha && hasNonZeroAlpha) break;
+        }
+        if (!hasZeroAlpha || !hasNonZeroAlpha)
+            return;
+
+        byte[] visited = ArrayPool<byte>.Shared.Rent(total);
+        int[] queue = ArrayPool<int>.Shared.Rent(total);
+        try
+        {
+            visited.AsSpan(0, total).Clear();
+            int head = 0;
+            int tail = 0;
+
+            for (int y = 0; y < height; y++)
+            {
+                int rowBase = y * width;
+                for (int x = 0; x < width; x++)
+                {
+                    int idx = rowBase + x;
+                    if (rgba[idx * 4 + 3] == 0)
+                        continue;
+
+                    visited[idx] = 1;
+                    bool bordersTransparent =
+                        (x > 0 && rgba[(idx - 1) * 4 + 3] == 0) ||
+                        (x + 1 < width && rgba[(idx + 1) * 4 + 3] == 0) ||
+                        (y > 0 && rgba[(idx - width) * 4 + 3] == 0) ||
+                        (y + 1 < height && rgba[(idx + width) * 4 + 3] == 0);
+                    if (bordersTransparent)
+                        queue[tail++] = idx;
+                }
+            }
+
+            while (head < tail)
+            {
+                int cur = queue[head++];
+                int cx = cur % width;
+                int cy = cur / width;
+                int curByte = cur * 4;
+                byte r = rgba[curByte];
+                byte g = rgba[curByte + 1];
+                byte b = rgba[curByte + 2];
+
+                int yMin = Math.Max(0, cy - 1);
+                int yMax = Math.Min(height - 1, cy + 1);
+                int xMin = Math.Max(0, cx - 1);
+                int xMax = Math.Min(width - 1, cx + 1);
+
+                for (int ny = yMin; ny <= yMax; ny++)
+                {
+                    int nRow = ny * width;
+                    for (int nx = xMin; nx <= xMax; nx++)
+                    {
+                        int nIdx = nRow + nx;
+                        if (visited[nIdx] != 0)
+                            continue;
+                        visited[nIdx] = 1;
+                        int nByte = nIdx * 4;
+                        rgba[nByte] = r;
+                        rgba[nByte + 1] = g;
+                        rgba[nByte + 2] = b;
+                        queue[tail++] = nIdx;
+                    }
+                }
+            }
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(visited);
+            ArrayPool<int>.Shared.Return(queue);
+        }
+    }
+
     internal static void DownsampleBox2x2(
         int srcWidth, int srcHeight, ReadOnlySpan<byte> srcRgba,
         int dstWidth, int dstHeight, Span<byte> dstRgba,
@@ -166,6 +257,7 @@ internal static class D3D12TextureMipmaps
                 int sx0 = dx * 2;
                 int sumR = 0, sumG = 0, sumB = 0, sumA = 0;
                 int rawR = 0, rawG = 0, rawB = 0;
+                int nonZeroRgb = 0;
                 for (int oy = 0; oy < sampleYCount; oy++)
                 {
                     byte* rowBase = src + (nuint)((long)(sy0 + oy) * srcStride + (long)sx0 * 4);
@@ -176,9 +268,13 @@ internal static class D3D12TextureMipmaps
                         int g = p[1];
                         int b = p[2];
                         int a = p[3];
-                        rawR += r;
-                        rawG += g;
-                        rawB += b;
+                        if ((r | g | b) != 0)
+                        {
+                            rawR += r;
+                            rawG += g;
+                            rawB += b;
+                            nonZeroRgb++;
+                        }
                         sumR += r * a;
                         sumG += g * a;
                         sumB += b * a;
@@ -195,11 +291,18 @@ internal static class D3D12TextureMipmaps
                     dstPixel[1] = (byte)Math.Clamp((sumG + halfWeight) / sumA, 0, 255);
                     dstPixel[2] = (byte)Math.Clamp((sumB + halfWeight) / sumA, 0, 255);
                 }
+                else if (nonZeroRgb > 0)
+                {
+                    int halfNz = nonZeroRgb >> 1;
+                    dstPixel[0] = (byte)Math.Clamp((rawR + halfNz) / nonZeroRgb, 0, 255);
+                    dstPixel[1] = (byte)Math.Clamp((rawG + halfNz) / nonZeroRgb, 0, 255);
+                    dstPixel[2] = (byte)Math.Clamp((rawB + halfNz) / nonZeroRgb, 0, 255);
+                }
                 else
                 {
-                    dstPixel[0] = (byte)((rawR + halfSamples) / sampleCount);
-                    dstPixel[1] = (byte)((rawG + halfSamples) / sampleCount);
-                    dstPixel[2] = (byte)((rawB + halfSamples) / sampleCount);
+                    dstPixel[0] = 0;
+                    dstPixel[1] = 0;
+                    dstPixel[2] = 0;
                 }
                 dstPixel[3] = (byte)Math.Clamp(outA, 0, 255);
             }
@@ -225,6 +328,7 @@ internal static class D3D12TextureMipmaps
                 float sumR = 0f, sumG = 0f, sumB = 0f;
                 float rawR = 0f, rawG = 0f, rawB = 0f;
                 int sumA = 0;
+                int nonZeroRgb = 0;
                 for (int oy = 0; oy < sampleYCount; oy++)
                 {
                     byte* rowBase = src + (nuint)((long)(sy0 + oy) * srcStride + (long)sx0 * 4);
@@ -235,9 +339,13 @@ internal static class D3D12TextureMipmaps
                         float g = toLinear[p[1]];
                         float b = toLinear[p[2]];
                         int a = p[3];
-                        rawR += r;
-                        rawG += g;
-                        rawB += b;
+                        if ((p[0] | p[1] | p[2]) != 0)
+                        {
+                            rawR += r;
+                            rawG += g;
+                            rawB += b;
+                            nonZeroRgb++;
+                        }
                         sumR += r * a;
                         sumG += g * a;
                         sumB += b * a;
@@ -255,11 +363,18 @@ internal static class D3D12TextureMipmaps
                     linG = sumG * invW;
                     linB = sumB * invW;
                 }
+                else if (nonZeroRgb > 0)
+                {
+                    float invNz = 1f / nonZeroRgb;
+                    linR = rawR * invNz;
+                    linG = rawG * invNz;
+                    linB = rawB * invNz;
+                }
                 else
                 {
-                    linR = rawR * invSamples;
-                    linG = rawG * invSamples;
-                    linB = rawB * invSamples;
+                    linR = 0f;
+                    linG = 0f;
+                    linB = 0f;
                 }
                 dstPixel[0] = linR <= 0.0031308f ? (byte)Math.Clamp((int)(linR * (12.92f * 255f) + 0.5f), 0, 255) : toSrgb[Math.Clamp((int)(linR * LinearToSrgbLutSize + 0.5f), 0, LinearToSrgbLutSize)];
                 dstPixel[1] = linG <= 0.0031308f ? (byte)Math.Clamp((int)(linG * (12.92f * 255f) + 0.5f), 0, 255) : toSrgb[Math.Clamp((int)(linG * LinearToSrgbLutSize + 0.5f), 0, LinearToSrgbLutSize)];

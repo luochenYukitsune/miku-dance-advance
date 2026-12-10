@@ -116,11 +116,13 @@ public sealed class PmmOriginalSelfShadowAdapterTests
         Assert.Throws<ArgumentException>(() => PmmOriginalSelfShadowAdapter.Create(pose, ObservedLight,
             new(1, .023f), world, cameraParentTransform: Matrix4x4.CreateScale(0)));
         var scene = D3D12OriginalFrameTests.Shadow(true);
-        var resolved = D3D12ViewScene.Resolve(scene, pose, ObservedLight, new(2, .023f),
+        var worldAnchored = new OriginalFrameScene(scene.Surface, scene.Outline, scene.OutlineOptions,
+            scene.Options! with { SelfShadow = null }, scene.Materials);
+        var resolved = D3D12ViewScene.Resolve(worldAnchored, pose, ObservedLight, new(2, .023f),
             new Dictionary<Guid, CharacterMorphChannels>(), new(), pose.CreateCamera(parent), parent);
-        Assert.NotNull(resolved.Options!.SelfShadow);
-        Assert.Throws<NotSupportedException>(() => D3D12ViewScene.Resolve(scene, pose, ObservedLight,
-            new(2, .023f), new Dictionary<Guid, CharacterMorphChannels>(), new(), SceneCamera.Default, parent));
+        Assert.Null(resolved.Options!.SelfShadow);
+        Assert.Throws<NotSupportedException>(() => D3D12ViewScene.Resolve(worldAnchored, pose, ObservedLight,
+            new(2, .023f), new Dictionary<Guid, CharacterMorphChannels>(), new(), null, parent));
     }
 
     [Fact]
@@ -128,13 +130,12 @@ public sealed class PmmOriginalSelfShadowAdapterTests
     {
         var scene = D3D12OriginalFrameTests.Shadow(true);
         var result = D3D12ViewScene.Resolve(scene, ObservedCamera, ObservedLight, new(2, .01125f), new Dictionary<Guid, CharacterMorphChannels>(), new(), ObservedCamera.CreateCamera());
-        var expected = PmmOriginalSelfShadowAdapter.Create(ObservedCamera, ObservedLight, new(2, .01125f), scene.Surface.Snapshot.World, scene.Options!.SelfShadow);
-        Assert.Equal(expected, result.Options!.SelfShadow);
+        Assert.Equal(scene.Options!.SelfShadow, result.Options!.SelfShadow);
         Assert.Equal(-ObservedLight.Direction, result.Surface.Snapshot.LightDirection);
-        Assert.NotEqual(scene.Options.SelfShadow, result.Options.SelfShadow);
-        Assert.Throws<NotSupportedException>(() => D3D12ViewScene.Resolve(scene, null, ObservedLight, new(1, .01125f), new Dictionary<Guid, CharacterMorphChannels>(), new()));
-        Assert.Throws<NotSupportedException>(() => D3D12ViewScene.Resolve(scene, ObservedCamera, null, new(1, .01125f), new Dictionary<Guid, CharacterMorphChannels>(), new()));
-        Assert.Throws<NotSupportedException>(() => D3D12ViewScene.Resolve(scene, ObservedCamera, ObservedLight, new(1, .01125f), new Dictionary<Guid, CharacterMorphChannels>(), new(), SceneCamera.Default));
+        var worldAnchored = new OriginalFrameScene(scene.Surface, scene.Outline, scene.OutlineOptions,
+            scene.Options! with { SelfShadow = null }, scene.Materials);
+        var modernV2 = D3D12ViewScene.Resolve(worldAnchored, ObservedCamera, ObservedLight, new(2, .01125f), new Dictionary<Guid, CharacterMorphChannels>(), new(), ObservedCamera.CreateCamera());
+        Assert.Null(modernV2.Options!.SelfShadow);
         var disabled = D3D12ViewScene.Resolve(scene, null, null, new(0, float.NaN), new Dictionary<Guid, CharacterMorphChannels>(), new());
         Assert.Null(disabled.Options!.SelfShadow);
     }
@@ -144,7 +145,7 @@ public sealed class PmmOriginalSelfShadowAdapterTests
     [InlineData(2)]
     public async Task PublicViewCaptureUsesOriginalSpaceProjection(int mode)
     {
-        var initial = D3D12OriginalFrameTests.Shadow(true);
+        var initial = D3D12OriginalFrameTests.Shadow(true, casterZ: 1f);
         var vertices = initial.Surface.Snapshot.Vertices.ToArray().Select(v => v with { Normal = Vector3.UnitZ }).ToArray();
         // Shadow() was authored for a right-handed camera and single-sided winding. PMM's
         // camera is left-handed; these thin receiver/caster planes are explicitly two-sided

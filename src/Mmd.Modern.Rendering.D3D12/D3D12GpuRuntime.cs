@@ -128,8 +128,7 @@ public sealed record D3D12FrameStatistics(long FrameId,int SubmissionCount,int R
     public int UpscalingOutputHeight {get;init;}
     public int UpscalingPassDrawCalls {get;init;}
     public D3D12TemporalUpscalingStatistics? TemporalUpscaling {get;init;}
-    public RenderPipelineMode PipelineMode {get;init;}=RenderPipelineMode.Forward;
-    public D3D12ClusteredLightStatistics? ClusteredLights {get;init;}
+    public RenderPipelineMode PipelineMode {get;init;}=RenderPipelineMode.ModernV2;
     public D3D12PathTracingStatistics? PathTracing {get;init;}
 }
 
@@ -286,7 +285,7 @@ internal sealed class D3D12GpuRuntime:IDisposable
     internal void Abort()
     {
         if(!IsRecording)return;
-        try{Commands.Close();}finally{IsRecording=false;var slot=slots[slotIndex];foreach(var action in slot.AbortActions)action();slot.AbortActions.Clear();Retire(slot);}
+        try{Commands.Close();}finally{IsRecording=false;var slot=slots[slotIndex];for(int i=slot.AbortActions.Count-1;i>=0;i--)slot.AbortActions[i]();slot.AbortActions.Clear();Retire(slot);}
     }
     internal void Wait(ulong value)=>WaitForFence(value,CancellationToken.None);
 

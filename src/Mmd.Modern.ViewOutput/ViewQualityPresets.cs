@@ -199,6 +199,8 @@ public static class ViewQualityPresets
         Sharpening = q.EffectiveSharpening,
         ScreenSpaceAo = q.ScreenSpaceAo,
         ModernV2 = q.PipelineMode == RenderPipelineMode.ModernV2 ? q.EffectiveModernV2 : q.ModernV2,
+        Bloom = q.Bloom,
+        AutoEmissive = q.AutoEmissive,
         UseEnvironmentMipmaps = q.UseEnvironmentMipmaps,
         AdaptiveVramSampling = q.AdaptiveVramSampling,
         RenderScale = q.RenderScale,

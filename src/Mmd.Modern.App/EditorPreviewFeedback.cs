@@ -1,4 +1,4 @@
-using Mmd.Modern.Rendering.D3D12;
+using Mmd.Modern.ViewOutput;
 
 namespace Mmd.Modern.App;
 
@@ -12,8 +12,8 @@ internal static class EditorPreviewFeedback
         ? EditorLocalization.Format("Mda.Text.Preview.SamplingAdjusted", statistics.EffectiveSpatialSamples, statistics.RequestedSpatialSamples)
         : EditorLocalization.Format("Mda.Text.Preview.SamplingActual", statistics.EffectiveSpatialSamples);
 
-    internal static string BudgetSummary(D3D12GiMemoryBudgetExceededException error) => EditorLocalization.Format(
-        "Mda.Text.Preview.GiBudgetExceeded", error.RequiredBytes / (1024d * 1024), error.AvailableBytes / (1024d * 1024));
+    internal static string BudgetSummary(ViewMemoryBudgetFailure failure) => EditorLocalization.Format(
+        "Mda.Text.Preview.GiBudgetExceeded", failure.RequiredBytes / (1024d * 1024), failure.AvailableBytes / (1024d * 1024));
 }
 
 public sealed partial class EditorShellViewModel

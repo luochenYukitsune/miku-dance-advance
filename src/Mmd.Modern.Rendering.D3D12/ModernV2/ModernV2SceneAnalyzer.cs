@@ -1,6 +1,7 @@
 using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
 using Mmd.Modern.Core;
 using Vortice.Direct3D12;
 using Vortice.DXGI;
@@ -48,7 +49,20 @@ internal sealed record ModernV2ResolvedMaterial(
     uint PluginFeatureFlags = 0u,
     float AmbientFeedbackScale = 1f,
     uint LightReceiverMask = uint.MaxValue,
-    uint AutoCharacterLightMask = 0u);
+    uint AutoCharacterLightMask = 0u,
+    byte CharacterStencilId = 0,
+    UInt4 PluginBufferIndices = default,
+    uint RawRadialSeedsSrv = uint.MaxValue,
+    ModernV2GeometryInputs PluginGeometryInputs = ModernV2GeometryInputs.None,
+    Vector3 EffectiveEmission = default,
+    CharacterToonResponse? ToonResponse = null,
+    float CastShadowStrength = 1f,
+    float FaceLightStrength = 0f,
+    Vector3? StylizedFaceLightDirection = null,
+    bool HasStylizedLightControl = false)
+{
+    public ModernV2MaterialFlags MaterialFlags { get; internal set; } = MaterialFlags;
+}
 
 /// <summary>Viewport and matrix slot for one rendered face of a Modern V2 native scene light shadow atlas.</summary>
 internal readonly record struct ModernV2NativeShadowFace(
@@ -57,6 +71,12 @@ internal readonly record struct ModernV2NativeShadowFace(
     int Y,
     int Size,
     Matrix4x4 Projection);
+
+/// <summary>Contiguous same-material run inside the Modern V2 translucent pass.</summary>
+internal readonly record struct ModernV2TranslucentDraw(
+    int MaterialIndex,
+    int StartIndex,
+    int IndexCount);
 
 /// <summary>Analyzed Modern V2 frame buckets, shadow projections, vertex extras, and light buffers.</summary>
 internal sealed class ModernV2PreparedScene
@@ -69,13 +89,21 @@ internal sealed class ModernV2PreparedScene
     internal required IReadOnlyList<int> EyeOverHairDraws { get; init; }
     internal required IReadOnlyList<int> OutlineDraws { get; init; }
     internal required IReadOnlyList<int> TranslucentDraws { get; init; }
+    internal IReadOnlyList<ModernV2TranslucentDraw> TranslucentDrawRuns { get; init; } = [];
+    internal uint[]? TranslucentSortedIndices { get; init; }
+    internal uint[]? TranslucentSortedPrimitiveIds { get; init; }
+    internal bool TranslucentNeedsCustomIndexBuffer { get; init; }
+    internal ModernV2TransparencyPlan? TransparencyPlan { get; init; }
+    internal IReadOnlyList<int> GroundShadowDraws { get; init; } = [];
     internal PerCharacterShadowResult? Pcsm { get; init; }
     internal SceneCsmResult? Csm { get; init; }
     internal ID3D12Resource? VertexExtrasBuffer { get; init; }
     internal bool HasSmoothNormals { get; init; }
     internal uint AdditionalUvBufferSrv { get; init; } = uint.MaxValue;
+    internal uint RawRadialSeedsBufferSrv { get; init; } = uint.MaxValue;
     internal uint NativeLightsBufferSrv { get; init; } = uint.MaxValue;
     internal uint NativeLightCount { get; init; }
+    internal uint NativeLightGpuCount { get; init; }
     internal NativeLightShadowAtlasLayout NativeShadowAtlasLayout { get; init; }
     internal IReadOnlyList<ModernV2NativeShadowFace> NativeShadowFaces { get; init; } = [];
     internal IReadOnlyList<int> NativeShadowCasters { get; init; } = [];
@@ -87,6 +115,8 @@ internal sealed class ModernV2PreparedScene
     internal uint FlatNormalTexSrv { get; init; }
     internal uint SkyIrradianceCubeSrv { get; init; } = uint.MaxValue;
     internal uint SkyRadianceCubeSrv { get; init; } = uint.MaxValue;
+    internal bool AllowCharacterSkyDiffuseAmbient { get; init; } = true;
+    internal bool HasExplicitSkyOrEnvFill { get; init; }
 }
 
 /// <summary>
@@ -96,37 +126,81 @@ internal sealed class ModernV2PreparedScene
 /// </summary>
 internal sealed class ModernV2SceneAnalyzer(D3D12GpuCache cache, ModernV2TextureManager textures)
 {
-    private sealed class CachedSceneBounds
+    private sealed class IntArraySequenceComparer : IEqualityComparer<int[]>
     {
-        public SceneVertexRevision? VertexRevision;
-        public Matrix4x4 World;
+        internal static readonly IntArraySequenceComparer Instance = new();
+
+        public bool Equals(int[]? x, int[]? y)
+        {
+            if (ReferenceEquals(x, y)) return true;
+            if (x is null || y is null) return false;
+            return x.AsSpan().SequenceEqual(y.AsSpan());
+        }
+
+        public int GetHashCode(int[] obj)
+        {
+            var hc = new HashCode();
+            for (int i = 0; i < obj.Length; i++)
+                hc.Add(obj[i]);
+            return hc.ToHashCode();
+        }
+    }
+
+    private sealed class CachedSceneBounds(SceneSnapshot scene)
+    {
+        public readonly SceneVertexRevision VertexRevision = scene.VertexRevision;
+        public readonly Matrix4x4 World = scene.World;
+        public readonly object IndexStorage = scene.IndexStorageIdentity;
+        public readonly IReadOnlyList<SceneMaterial> Materials = scene.Materials;
 
         public bool HasFullBounds;
         public Vector3 FullMin;
         public Vector3 FullMax;
 
-        public bool HasPcsmBounds;
-        public ulong PcsmFingerprint;
-        public Vector3 PcsmMin;
-        public Vector3 PcsmMax;
+        public int[]? LastMaterialBoundsKey;
+        public (Vector3 Min, Vector3 Max) LastMaterialBoundsValue;
+        public Dictionary<int[], (Vector3 Min, Vector3 Max)>? MaterialWorldBounds;
 
         public bool HasFaceBasis;
-        public ulong FaceFingerprint;
+        public int[]? FaceMaterialIndices;
         public Vector3 FaceCenter;
         public Vector3 FaceForward;
         public Vector3 FaceRight;
+
+        public bool HasSurfaceBounds;
+        public OriginalVisibilityBounds[]? SurfaceBounds;
     }
 
-    private readonly ConditionalWeakTable<SceneSnapshot, SceneSmoothNormals> bakedSmoothNormalsCache = new();
+    private readonly record struct TranslucentTriSortEntry(
+        int MaterialIndex,
+        int MaterialDrawOrder,
+        int TriangleOrdinal,
+        uint I0,
+        uint I1,
+        uint I2,
+        float ViewDepth);
+
+    private readonly ConditionalWeakTable<SceneVertexRevision, ConditionalWeakTable<object, SceneSmoothNormals>> bakedSmoothNormalsCache = new();
     private readonly ConditionalWeakTable<SceneSnapshot, CachedSceneBounds> sceneBoundsCache = new();
     private CachedSceneBounds? lastSceneBounds;
 
-    // Reusable scratch arrays for coalescing V2 plugin constants and native lights;
+    // Reusable scratch arrays for coalescing V2 plugin constants, translucent sorting, and native lights;
     // GPU uploads use D3D12GpuCache.DynamicBuffer so animated streams never leak committed resources.
     private byte[] pluginConstScratch = [];
     private readonly List<ModernV2NativeLightGpu> nativeLightsScratch = new(32);
     private readonly List<Matrix4x4> nativeShadowMatricesScratch = new(64);
     private readonly List<ModernV2NativeShadowFace> nativeShadowFacesScratch = new(64);
+    private readonly List<TranslucentTriSortEntry> translucentTriScratch = new(64);
+    private readonly List<ModernV2TranslucentDraw> translucentRunScratch = new(32);
+    private readonly Dictionary<int, Vector3> translucentPosedScratch = [];
+    private readonly HashSet<int> translucentSeenScratch = [];
+    private readonly List<int> translucentOrderScratch = [];
+    private ModernV2TranslucentDraw[] lastTranslucentRuns = [];
+    private uint[] lastTranslucentIndices = [];
+    private uint[] lastTranslucentPrimitiveIds = [];
+    private readonly List<ModernV2TransparencyPlan.Bounds> translucentBoundsScratch = [];
+    private readonly List<ModernV2TransparencyPlan.PrimitiveCoverage> translucentCoverageScratch = [];
+    private readonly List<ModernV2TransparencyPlan.Tile> translucentTileScratch = [];
 
     internal ModernV2PreparedScene Prepare(
         D3D12RecordingContext context,
@@ -137,7 +211,10 @@ internal sealed class ModernV2SceneAnalyzer(D3D12GpuCache cache, ModernV2Texture
         int renderHeight,
         D3D12SurfaceStyleMap? surfaceStyles,
         D3D12SkyEnvironmentPass.PreparedSky? preparedSky,
-        IModernV2PluginStyleProvider? pluginStyles = null)
+        IModernV2PluginStyleProvider? pluginStyles = null,
+        Matrix4x4? cameraViewProjection = null,
+        bool excludePhysicalStage = false,
+        int transparentSamples = 0)
     {
         var scene = frame.Surface.Snapshot;
         var shadowOpts = options.EffectiveShadow;
@@ -194,6 +271,7 @@ internal sealed class ModernV2SceneAnalyzer(D3D12GpuCache cache, ModernV2Texture
         }
 
         Dictionary<SceneTexture, uint>? embeddedToonSrvs = null;
+        Dictionary<ID3D12Resource, (Format Format, uint Srv)>? inlineTexSrvs = null;
 
         uint GetToonRampSrv(SceneMaterial mat, out bool hasRampTex, out SceneTexture? resolvedToonTex)
         {
@@ -224,12 +302,14 @@ internal sealed class ModernV2SceneAnalyzer(D3D12GpuCache cache, ModernV2Texture
         // Pack contributing Native Scene Lights (including per-light shadow atlas projections) before resolving per-material receiver masks.
         uint nativeLightsSrv = uint.MaxValue;
         uint nativeLightCount = 0;
+        uint nativeLightGpuCount = 0;
         uint nativeShadowMatricesSrv = uint.MaxValue;
         var nativeShadowLayout = !scene.IsEmpty ? NativeLightShadowAtlasLayout.Create(frame.Lighting) : default;
         uint automaticCharacterLights = PackContributingNativeLights(
             frame.Lighting,
             scene.IsEmpty ? null : scene,
             nativeLightsScratch,
+            out nativeLightCount,
             nativeShadowMatricesScratch,
             nativeShadowFacesScratch);
         if (nativeLightsScratch.Count > 0)
@@ -238,7 +318,7 @@ internal sealed class ModernV2SceneAnalyzer(D3D12GpuCache cache, ModernV2Texture
             var bytes = MemoryMarshal.AsBytes(span);
             var gpuBuf = GetOrUploadDynamicRawBuffer("modern-v2:native-lights", bytes);
             nativeLightsSrv = bindless.AllocateRawBufferSrv(gpuBuf, (ulong)bytes.Length);
-            nativeLightCount = (uint)nativeLightsScratch.Count;
+            nativeLightGpuCount = (uint)nativeLightsScratch.Count;
         }
         if (nativeShadowMatricesScratch.Count > 0)
         {
@@ -258,12 +338,15 @@ internal sealed class ModernV2SceneAnalyzer(D3D12GpuCache cache, ModernV2Texture
         var eyeOverHairDraws = new List<int>(8);
         var outlineDraws = new List<int>(matCount);
         var translucentDraws = new List<int>(16);
+        var groundShadowDraws = new List<int>(16);
         var faceMatIndices = new List<int>(4);
         var faceMatsByGroup = new Dictionary<(int RangeIdx, Guid ObjectId), List<int>>();
         var groupKeyByMaterial = new (int RangeIdx, Guid ObjectId)[matCount];
 
         var coreRoles = new MaterialSemanticRole[matCount];
         var pluginDraws = pluginStyles is not null ? new ModernV2PluginMaterialDrawData?[matCount] : null;
+        bool pluginNeedsExtras = false;
+        bool pluginNeedsSmoothNormals = false;
         for (int i = 0; i < matCount; i++)
         {
             var mat = scene.Materials[i];
@@ -275,14 +358,23 @@ internal sealed class ModernV2SceneAnalyzer(D3D12GpuCache cache, ModernV2Texture
                 pluginDraws![i] = pd;
                 if (pd?.Overrides?.SemanticRole is { } overrideRole)
                     baseRole = overrideRole;
+                if (pd is not null)
+                {
+                    var surfGeom = pd.SurfaceShader?.GeometryInputs ?? ModernV2GeometryInputs.None;
+                    var outGeom = pd.OutlineShader?.GeometryInputs ?? ModernV2GeometryInputs.None;
+                    var combinedGeom = surfGeom | outGeom;
+                    if ((combinedGeom & (ModernV2GeometryInputs.SmoothNormal | ModernV2GeometryInputs.VertexColor)) != 0)
+                        pluginNeedsExtras = true;
+                    if ((combinedGeom & ModernV2GeometryInputs.SmoothNormal) != 0)
+                        pluginNeedsSmoothNormals = true;
+                }
             }
             coreRoles[i] = baseRole;
-            int rangeIdx = FindMaterialDeformationRange(scene, mat);
-            var groupKey = rangeIdx >= 0
-                ? (rangeIdx, Guid.Empty)
-                : (-1, flags.LightReceiverObjectId ?? Guid.Empty);
+            var groupKey = flags.LightReceiverObjectId is { } receiverId && receiverId != Guid.Empty
+                ? (-1, receiverId)
+                : (FindMaterialDeformationRange(scene, mat), Guid.Empty);
             groupKeyByMaterial[i] = groupKey;
-            if (coreRoles[i] == MaterialSemanticRole.Face)
+            if (coreRoles[i] == MaterialSemanticRole.Face && !(excludePhysicalStage && flags.PhysicalStage))
             {
                 faceMatIndices.Add(i);
                 if (!faceMatsByGroup.TryGetValue(groupKey, out var list))
@@ -292,6 +384,49 @@ internal sealed class ModernV2SceneAnalyzer(D3D12GpuCache cache, ModernV2Texture
                 }
                 list.Add(i);
             }
+        }
+
+        // Assign per-character Stencil Group IDs (1..31) ONLY to groups having BOTH Hair and Eye/Eyebrow/Eyelash.
+        // Prioritize explicit groups (LightReceiverObjectId != Guid.Empty or DeformationRange >= 0) first,
+        // then fallback group (-1, Guid.Empty) if slots remain; overflow (>31) gets 0 with no % 31 wrapping.
+        var groupParticipation = new Dictionary<(int RangeIdx, Guid ObjectId), (bool HasHair, bool HasEyeOverHair)>();
+        var groupOrder = new List<(int RangeIdx, Guid ObjectId)>();
+        for (int i = 0; i < matCount; i++)
+        {
+            var flags = frame.Materials[i];
+            if (!flags.SurfaceEnabled || scene.Materials[i].IndexCount <= 0 || (excludePhysicalStage && flags.PhysicalStage))
+                continue;
+            var role = coreRoles[i];
+            bool isHairMat = MaterialSemanticClassifier.CastsHairOnFaceShadow(role);
+            bool isEyeOverHairMat = pluginDraws?[i]?.Overrides?.EnableEyeOverHairStencil
+                ?? MaterialSemanticClassifier.ParticipatesInEyeOverHairStencil(role);
+            if (!isHairMat && !isEyeOverHairMat)
+                continue;
+            var gk = groupKeyByMaterial[i];
+            if (!groupParticipation.TryGetValue(gk, out var part))
+                groupOrder.Add(gk);
+            groupParticipation[gk] = (part.HasHair || isHairMat, part.HasEyeOverHair || isEyeOverHairMat);
+        }
+
+        var charStencilIdByGroup = new Dictionary<(int RangeIdx, Guid ObjectId), byte>();
+        int nextCharStencilId = 1;
+        bool hasFallbackGroup = false;
+        for (int g = 0; g < groupOrder.Count && nextCharStencilId <= ModernV2StencilBits.MaxActiveCharacterStencilIds; g++)
+        {
+            var gk = groupOrder[g];
+            var part = groupParticipation[gk];
+            if (!part.HasHair || !part.HasEyeOverHair)
+                continue;
+            if (gk.RangeIdx < 0 && gk.ObjectId == Guid.Empty)
+            {
+                hasFallbackGroup = true;
+                continue;
+            }
+            charStencilIdByGroup[gk] = (byte)nextCharStencilId++;
+        }
+        if (hasFallbackGroup && nextCharStencilId <= ModernV2StencilBits.MaxActiveCharacterStencilIds)
+        {
+            charStencilIdByGroup[(-1, Guid.Empty)] = (byte)nextCharStencilId++;
         }
 
         // Coalesce all active V2 plugin constant payloads into ONE single 16-byte-aligned GPU ByteAddressBuffer
@@ -358,16 +493,7 @@ internal sealed class ModernV2SceneAnalyzer(D3D12GpuCache cache, ModernV2Texture
             }
         }
 
-        // Upload optional vertex extras (SmoothNormal + OutlineWeight + VertexColor)
-        ID3D12Resource? vertexExtrasBuffer = null;
-        bool hasSmoothNormals = false;
-        bool hasOutlineVerts = frame.Outline?.StaticView.Vertices is { Count: > 0 };
-        if (!scene.IsEmpty && (featureOpts.EnableSmoothNormalOutline || scene.VertexColors is not null || hasOutlineVerts))
-        {
-            vertexExtrasBuffer = GetOrUploadVertexExtras(scene, frame, featureOpts.EnableSmoothNormalOutline, out hasSmoothNormals);
-        }
-
-        // Upload optional PMX additional UV1 stream for OriginalSphereMode.SubTexture (4x float4 per vertex = 64B stride).
+        // Upload optional PMX additional UV1..UV4 stream (4x float4 per vertex = 64B stride).
         uint additionalUvBufSrv = uint.MaxValue;
         if (!scene.IsEmpty && scene.AdditionalUvs is { } addUvs && addUvs.Vertices.Length == scene.VertexCount)
         {
@@ -379,8 +505,41 @@ internal sealed class ModernV2SceneAnalyzer(D3D12GpuCache cache, ModernV2Texture
             additionalUvBufSrv = bindless.AllocateRawBufferSrv(addUvGpu, checked((ulong)addUvs.Vertices.Length * 64UL));
         }
 
+        // Upload optional RawRadialSeeds stream when requested by V2 plugin GeometryInputs or BufferBindings.
+        uint rawRadialSeedsBufSrv = uint.MaxValue;
+        uint EnsureRawRadialSeedsSrv()
+        {
+            if (rawRadialSeedsBufSrv != uint.MaxValue || scene.IsEmpty)
+                return rawRadialSeedsBufSrv;
+            var seeds = D3D12TangentCornerGeometry.GetOrComputeRawRadialSeeds(scene, out var seedIdentity);
+            var seedBytes = MemoryMarshal.AsBytes(seeds);
+            var seedGpu = cache.BufferByIdentity(
+                "modern-v2:raw-radial-seeds",
+                seedBytes,
+                ResourceStates.PixelShaderResource | ResourceStates.NonPixelShaderResource,
+                seedIdentity);
+            rawRadialSeedsBufSrv = bindless.AllocateRawBufferSrv(seedGpu, (ulong)seedBytes.Length);
+            return rawRadialSeedsBufSrv;
+        }
+        bool enableFrustumCulling = !scene.IsEmpty && (frame.Options?.EnableFrustumCulling ?? true);
+        var activeCamera = frame.Options?.CameraOverride ?? scene.Camera;
+        Vector3 activeCameraForward = SafeNormalizeOrZero(activeCamera.Target - activeCamera.Eye);
+        if (activeCameraForward.LengthSquared() < 1e-6f)
+            activeCameraForward = Vector3.UnitZ;
+        Matrix4x4 cullingViewProj = enableFrustumCulling
+            ? (cameraViewProjection ?? activeCamera.ViewProjection(renderWidth, renderHeight))
+            : Matrix4x4.Identity;
+        OriginalVisibilityBounds[]? cachedSurfaceBounds = enableFrustumCulling
+            ? GetCachedSurfaceBounds(scene)
+            : null;
+
         bool outlineEnabled = frame.Outline is not null && frame.OutlineOptions is { Eligible: true, ModelWidth: > 0f };
         bool isWrapSampling = frame.Surface.Profile.TextureSampling is OriginalTextureSampling.LinearWrap or OriginalTextureSampling.PointWrap;
+        bool isPointSampling = frame.Surface.Profile.TextureSampling is OriginalTextureSampling.PointClamp or OriginalTextureSampling.PointWrap;
+        bool[] allowedMips = (!scene.IsEmpty && !isPointSampling)
+            ? D3D12FrameRenderer.ComputeMipmapTextures(frame, surfaceStyles)
+            : [];
+        var autoEmissive = frame.Options?.AutoEmissive ?? frame.Options?.ModernV2?.AutoEmissive;
 
         for (int i = 0; i < matCount; i++)
         {
@@ -395,10 +554,11 @@ internal sealed class ModernV2SceneAnalyzer(D3D12GpuCache cache, ModernV2Texture
             bool isEyeOverHair = pluginDraws?[i]?.Overrides?.EnableEyeOverHairStencil
                 ?? MaterialSemanticClassifier.ParticipatesInEyeOverHairStencil(coreRole);
 
+            // Classify opaque depth-write vs translucent consistently via OriginalStyleHelpers.ClassifyMaterialSurface.
             bool hasDiffuseTex = mat.DiffuseTexture >= 0 && mat.DiffuseTexture < texCount;
-            bool isTranslucent = coreRole == MaterialSemanticRole.Translucent
-                || D3D12OriginalStyleRenderer.IsTranslucentMaterial(frame, i);
-            bool isAlphaTest = !isTranslucent && hasDiffuseTex && mat.AlphaCutoff > 0.01f;
+            var surfaceClass = OriginalStyleHelpers.ClassifyMaterialSurface(frame, i, coreRole);
+            bool isTranslucent = surfaceClass.IsTranslucent;
+            bool isAlphaTest = !isTranslucent && surfaceClass.IsAlphaTest;
 
             var gpuRole = (ModernV2SemanticRole)((byte)coreRole + 1);
             var semFlags = BuildSemanticFlags(coreRole, isTranslucent);
@@ -420,24 +580,58 @@ internal sealed class ModernV2SceneAnalyzer(D3D12GpuCache cache, ModernV2Texture
             if (flags.CastSelfShadow) matFlags |= ModernV2MaterialFlags.CastSelfShadow;
             if (flags.UseSceneLighting) matFlags |= ModernV2MaterialFlags.UseSceneLighting;
             if (flags.PhysicalStage) matFlags |= ModernV2MaterialFlags.PhysicalStage;
-            if (hasSmoothNormals) matFlags |= ModernV2MaterialFlags.HasSmoothNormalStream;
             if (mat.UseVertexColor && scene.VertexColors is not null) matFlags |= ModernV2MaterialFlags.HasVertexColor;
             if (isAlphaTest) matFlags |= ModernV2MaterialFlags.IsAlphaTest;
             if (isTranslucent) matFlags |= ModernV2MaterialFlags.IsTranslucent;
             if (!binding.TextureFactors.IsIdentity) matFlags |= ModernV2MaterialFlags.HasTextureMorph;
+            if (flags.GiToonResponseOverride == RayGiToonResponse.PreservePaletteBands)
+                matFlags |= ModernV2MaterialFlags.PreserveGiPaletteBands;
+            else if (flags.GiToonResponseOverride == RayGiToonResponse.Continuous)
+                matFlags |= ModernV2MaterialFlags.ForceContinuousGi;
+            bool preserveDirectLightPalette = surfaceStyles?.EffectivePreserveDirectLightPalette(i, flags.PreserveDirectLightPalette)
+                ?? flags.PreserveDirectLightPalette;
+            if (preserveDirectLightPalette)
+                matFlags |= ModernV2MaterialFlags.PreserveDirectLightPalette;
+            var texFactors = binding.TextureFactors;
+            Vector3 rawToonShadowBase = mat.ToonRamp?.ShadowColorOverride is { } shadowOverride
+                ? (texFactors.Toon.IsIdentity
+                    ? shadowOverride
+                    : new Vector3(
+                        shadowOverride.X * texFactors.Toon.Multiply.X + texFactors.Toon.Add.X,
+                        shadowOverride.Y * texFactors.Toon.Multiply.Y + texFactors.Toon.Add.Y,
+                        shadowOverride.Z * texFactors.Toon.Multiply.Z + texFactors.Toon.Add.Z))
+                : OriginalStyleHelpers.ResolveTextureMorphToon(binding);
+            if (HasOutOfDomainRgb(mat.Diffuse)
+                || HasOutOfDomainRgb(rawToonShadowBase)
+                || HasOutOfDomainRgb(texFactors.Diffuse.Multiply)
+                || HasOutOfDomainRgb(texFactors.Diffuse.Add)
+                || HasOutOfDomainRgb(texFactors.Toon.Multiply)
+                || HasOutOfDomainRgb(texFactors.Toon.Add))
+            {
+                matFlags |= ModernV2MaterialFlags.OutOfDomainPalette;
+            }
 
             var pdDraw = pluginDraws?[i];
             var pdOverride = pdDraw?.Overrides;
 
             bool matCharMips = charMips && (pdOverride?.EnableCharacterMipmaps ?? true);
-            bool wantMips = isStage ? flags.UseMipmaps : matCharMips;
+            bool wantMips = !isPointSampling
+                && hasDiffuseTex
+                && (uint)mat.DiffuseTexture < (uint)allowedMips.Length
+                && allowedMips[mat.DiffuseTexture]
+                && (isStage || matCharMips);
             bool matNegMipBias = (pdOverride?.MipBias ?? featureOpts.CharacterMipBias) < -0.05f;
             uint diffSrv = hasDiffuseTex ? GetColorSrv(mat.DiffuseTexture, wantMips) : whiteSrv;
             uint toonSrv = GetToonRampSrv(mat, out bool hasToonRamp, out var resolvedToonTex);
             if (hasToonRamp) matFlags |= ModernV2MaterialFlags.HasToonTex | ModernV2MaterialFlags.UsePmxToonRampTex;
             Vector4 toonUvTransform = ResolveToonUvTransform(mat, resolvedToonTex);
             uint sphereSrv = hasSphereTex
-                ? GetColorSrv(binding.SphereTexture, wantMip: binding.SphereMode == OriginalSphereMode.SubTexture && wantMips)
+                ? GetColorSrv(
+                    binding.SphereTexture,
+                    wantMip: !isPointSampling
+                        && binding.SphereMode == OriginalSphereMode.SubTexture
+                        && (uint)binding.SphereTexture < (uint)allowedMips.Length
+                        && allowedMips[binding.SphereTexture])
                 : whiteSrv;
 
             // Optional FaceSDF texture from SurfaceStyleMap plugin bindings if present
@@ -457,18 +651,34 @@ internal sealed class ModernV2SceneAnalyzer(D3D12GpuCache cache, ModernV2Texture
                 }
             }
 
-            uint diffSampler = (uint)ModernV2Bindless.SelectCharacterSampler(
-                anisoLevel, isWrapSampling, negativeMipBias: isCharacter && matNegMipBias);
+            uint diffSampler = isPointSampling
+                ? (uint)(isWrapSampling ? ModernV2SamplerSlot.PointWrap : ModernV2SamplerSlot.PointClamp)
+                : (uint)ModernV2Bindless.SelectCharacterSampler(
+                    anisoLevel, isWrapSampling, negativeMipBias: isCharacter && matNegMipBias);
             uint toonSampler = (uint)ModernV2SamplerSlot.LinearClamp;
 
             float stageLightResp = coreRole switch
             {
-                MaterialSemanticRole.Eye => 0.15f,
+                MaterialSemanticRole.Eye => 0f,
                 MaterialSemanticRole.Eyebrow or MaterialSemanticRole.Eyelash => 0.25f,
                 MaterialSemanticRole.Face => 0.45f,
                 MaterialSemanticRole.Stage => 1.0f,
                 _ => 0.85f,
             };
+            if (!isStage && surfaceStyles is not null && (uint)i < (uint)surfaceStyles.CharacterMaterials.Count)
+            {
+                var cm = surfaceStyles.CharacterMaterials[i];
+                if (!cm.InferStageLightRole && cm.Role != D3D12CharacterMaterialRole.Body)
+                {
+                    float explicitRoleResp = cm.Role switch
+                    {
+                        D3D12CharacterMaterialRole.Eye => 0f,
+                        D3D12CharacterMaterialRole.Face => 0.12f,
+                        _ => stageLightResp,
+                    };
+                    stageLightResp = MathF.Min(stageLightResp, explicitRoleResp);
+                }
+            }
 
             float reactiveWeight = 0f;
             if (featureOpts.EnableExplicitReactiveMask)
@@ -493,7 +703,7 @@ internal sealed class ModernV2SceneAnalyzer(D3D12GpuCache cache, ModernV2Texture
             bool isDoubleSided = binding.DrawsBothSides(flags, mat.Diffuse.W);
             bool isShadowDoubleSided = isDoubleSided || flags.ShadowDoubleSided;
 
-            // Upload optional V2 plugin bindless textures [0..7] and ByteAddressBuffer constants.
+            // Upload optional V2 plugin bindless textures [0..7] (SceneTextureIndex or InlineTexture) and ByteAddressBuffer constants/buffers.
             uint pTex0 = uint.MaxValue, pTex1 = uint.MaxValue, pTex2 = uint.MaxValue, pTex3 = uint.MaxValue;
             uint pTex4 = uint.MaxValue, pTex5 = uint.MaxValue, pTex6 = uint.MaxValue, pTex7 = uint.MaxValue;
             uint pluginTexCount = 0u;
@@ -503,11 +713,33 @@ internal sealed class ModernV2SceneAnalyzer(D3D12GpuCache cache, ModernV2Texture
                 for (int t = 0; t < pTexSlots.Count; t++)
                 {
                     var slot = pTexSlots[t];
-                    if (slot.SlotIndex < 0 || slot.SlotIndex >= 8 || slot.SceneTextureIndex < 0 || slot.SceneTextureIndex >= texCount)
+                    if (slot.SlotIndex < 0 || slot.SlotIndex >= 8)
                         continue;
-                    uint srv = slot.IsLinearData
-                        ? GetLinearDataSrv(slot.SceneTextureIndex, slot.GenerateMipmaps)
-                        : GetColorSrv(slot.SceneTextureIndex, slot.GenerateMipmaps);
+                    uint srv;
+                    if (slot.InlineTexture is { } inlineTex)
+                    {
+                        var (gpuTex, texFmt) = textures.GetOrCreateInlineTexture(inlineTex, slot.IsLinearData, slot.GenerateMipmaps);
+                        inlineTexSrvs ??= new Dictionary<ID3D12Resource, (Format Format, uint Srv)>(ReferenceEqualityComparer.Instance);
+                        if (inlineTexSrvs.TryGetValue(gpuTex, out var cachedSrv) && cachedSrv.Format == texFmt)
+                        {
+                            srv = cachedSrv.Srv;
+                        }
+                        else
+                        {
+                            srv = bindless.AllocateTex2DSrv(gpuTex, texFmt);
+                            inlineTexSrvs[gpuTex] = (texFmt, srv);
+                        }
+                    }
+                    else if (slot.SceneTextureIndex >= 0 && slot.SceneTextureIndex < texCount)
+                    {
+                        srv = slot.IsLinearData
+                            ? GetLinearDataSrv(slot.SceneTextureIndex, slot.GenerateMipmaps)
+                            : GetColorSrv(slot.SceneTextureIndex, slot.GenerateMipmaps);
+                    }
+                    else
+                    {
+                        continue;
+                    }
                     boundMask |= (byte)(1 << slot.SlotIndex);
                     switch (slot.SlotIndex)
                     {
@@ -523,6 +755,33 @@ internal sealed class ModernV2SceneAnalyzer(D3D12GpuCache cache, ModernV2Texture
                 }
                 pluginTexCount = (uint)System.Numerics.BitOperations.PopCount(boundMask);
             }
+
+            uint pBuf0 = uint.MaxValue, pBuf1 = uint.MaxValue, pBuf2 = uint.MaxValue, pBuf3 = uint.MaxValue;
+            ModernV2GeometryInputs matGeomInputs =
+                (pdDraw?.SurfaceShader?.GeometryInputs ?? ModernV2GeometryInputs.None)
+                | (pdDraw?.OutlineShader?.GeometryInputs ?? ModernV2GeometryInputs.None);
+            uint matRawRadialSeedsSrv = uint.MaxValue;
+            if (pdDraw?.Buffers is { Count: > 0 } pBufSlots)
+            {
+                for (int b = 0; b < pBufSlots.Count; b++)
+                {
+                    var bSlot = pBufSlots[b];
+                    if (bSlot.SlotIndex < 0 || bSlot.SlotIndex >= 4)
+                        continue;
+                    uint bSrv = ResolvePluginBufferSrv(scene, i, bSlot, bindless, EnsureRawRadialSeedsSrv);
+                    if (bSlot.Kind == ModernV2PluginBufferKind.RawRadialSeeds && matRawRadialSeedsSrv == uint.MaxValue)
+                        matRawRadialSeedsSrv = bSrv;
+                    switch (bSlot.SlotIndex)
+                    {
+                        case 0: pBuf0 = bSrv; break;
+                        case 1: pBuf1 = bSrv; break;
+                        case 2: pBuf2 = bSrv; break;
+                        case 3: pBuf3 = bSrv; break;
+                    }
+                }
+            }
+            if (matRawRadialSeedsSrv == uint.MaxValue && (matGeomInputs & ModernV2GeometryInputs.RawRadialSeeds) != 0)
+                matRawRadialSeedsSrv = EnsureRawRadialSeedsSrv();
             uint pluginBufSrv = uint.MaxValue;
             uint pluginBufBytes = 0u;
             if (coalescedPluginConstGpu is not null && pluginSliceLengths is not null && pluginSliceLengths[i] > 0)
@@ -533,26 +792,24 @@ internal sealed class ModernV2SceneAnalyzer(D3D12GpuCache cache, ModernV2Texture
                 pluginBufBytes = (uint)sliceLen;
             }
 
-            if (flags.CharacterOutlineStyle?.Color is not null)
+            if (flags.CharacterOutlineStyle?.Color is not null || (!flags.SurfaceEnabled && !hasDiffuseTex && flags.CharacterOutlineStyle is null))
                 matFlags |= ModernV2MaterialFlags.ExplicitOutlineColor;
 
             bool matOutlineEligible = outlineEnabled
-                && isCharacter
+                && !(excludePhysicalStage && flags.PhysicalStage)
                 && !isTranslucent
                 && !isEyeOverHair
                 && !MaterialSemanticClassifier.IsFacialDetailRole(coreRole)
-                && flags.SurfaceEnabled
+                && mat.Diffuse.W > 0.004f
                 && flags.OutlineWidthScale > 0f
                 && frame.Outline is not null
-                && i < frame.Outline.Materials.Count;
+                && i < frame.Outline.Materials.Count
+                && (flags.SurfaceEnabled || flags.CharacterOutlineStyle is not null || frame.Outline.Materials[i].DrawEnabled);
             if (matOutlineEligible)
             {
                 var resolvedEdge = CharacterOutlineMath.ResolveMaterial(frame.Outline!.Materials[i], flags.CharacterOutlineStyle);
                 matOutlineEligible = resolvedEdge.DrawEnabled && resolvedEdge.Width > 0f && resolvedEdge.Color.W > 0.001f;
             }
-
-            if (pdOverride?.UseSmoothNormalOutline == false)
-                matFlags &= ~ModernV2MaterialFlags.HasSmoothNormalStream;
 
             uint matReceiverMask = frame.Lighting is not null
                 ? frame.Lighting.ReceiverMask(flags.LightReceiverObjectId)
@@ -565,6 +822,28 @@ internal sealed class ModernV2SceneAnalyzer(D3D12GpuCache cache, ModernV2Texture
                 && faceBasisByGroup.TryGetValue(groupKeyByMaterial[i], out var grpBasis)
                 ? grpBasis
                 : defaultFaceBasis;
+
+            byte charStencilId = charStencilIdByGroup.TryGetValue(groupKeyByMaterial[i], out var cid) ? cid : (byte)0;
+            CharacterToonResponse? resolvedToonResponse = surfaceStyles?.EffectiveToonResponse(i, flags.CharacterToonResponse)
+                ?? flags.CharacterToonResponse;
+            var effStylizedShading = surfaceStyles?.EffectiveStylizedShading(i);
+            bool hasStylizedLightControl = effStylizedShading is not null;
+            float castShadowStrength = effStylizedShading is not null && float.IsFinite(effStylizedShading.CastShadowStrength)
+                ? Math.Clamp(effStylizedShading.CastShadowStrength, 0f, 1f)
+                : 1f;
+            float faceLightStrength = effStylizedShading is not null && float.IsFinite(effStylizedShading.FaceLightStrength)
+                ? Math.Clamp(effStylizedShading.FaceLightStrength, 0f, 1f)
+                : 0f;
+            Vector3? stylizedFaceLightDir = null;
+            if (effStylizedShading is not null)
+            {
+                if (effStylizedShading.FaceLightDirection is { } explicitFaceDir && explicitFaceDir.LengthSquared() > 1e-8f)
+                    stylizedFaceLightDir = Vector3.Normalize(explicitFaceDir);
+                else
+                    stylizedFaceLightDir = Vector3.Dot(matFaceForward, activeCameraForward) < 0f
+                        ? matFaceForward
+                        : -activeCameraForward;
+            }
 
             resolvedMaterials.Add(new ModernV2ResolvedMaterial(
                 Index: i,
@@ -606,19 +885,47 @@ internal sealed class ModernV2SceneAnalyzer(D3D12GpuCache cache, ModernV2Texture
                 PluginFeatureFlags: pdDraw?.FeatureFlags ?? 0u,
                 AmbientFeedbackScale: pdOverride?.AmbientFeedbackStrength ?? 1f,
                 LightReceiverMask: matReceiverMask,
-                AutoCharacterLightMask: matAutoCharMask));
+                AutoCharacterLightMask: matAutoCharMask,
+                CharacterStencilId: charStencilId,
+                PluginBufferIndices: new UInt4(pBuf0, pBuf1, pBuf2, pBuf3),
+                RawRadialSeedsSrv: matRawRadialSeedsSrv,
+                PluginGeometryInputs: matGeomInputs,
+                EffectiveEmission: AutoEmissiveMath.ResolveEffectiveEmission(mat, autoEmissive),
+                ToonResponse: resolvedToonResponse,
+                CastShadowStrength: castShadowStrength,
+                FaceLightStrength: faceLightStrength,
+                StylizedFaceLightDirection: stylizedFaceLightDir,
+                HasStylizedLightControl: hasStylizedLightControl));
 
-            if (!flags.SurfaceEnabled || mat.IndexCount <= 0)
-                continue;
+            if (flags.CastGroundShadow && mat.IndexCount > 0 && !(excludePhysicalStage && flags.PhysicalStage))
+                groundShadowDraws.Add(i);
 
-            if (flags.CastSelfShadow)
+            bool skipPoint98Shadow = mat.Diffuse.W == 0.98f;
+            if (flags.CastSelfShadow && mat.IndexCount > 0 && !skipPoint98Shadow)
             {
                 csmCasters.Add(i);
-                if (isCharacter)
+                if (isCharacter && !(excludePhysicalStage && flags.PhysicalStage))
                     pcsmCasters.Add(i);
-                if (coreRole != MaterialSemanticRole.Translucent && mat.Diffuse.W >= 0.5f)
-                    nativeShadowCasters.Add(i);
             }
+            if (flags.CastSelfShadow && mat.IndexCount > 0 && !skipPoint98Shadow
+                && coreRole != MaterialSemanticRole.Translucent && mat.Diffuse.W >= 0.5f)
+                nativeShadowCasters.Add(i);
+
+            if (mat.IndexCount <= 0 || (excludePhysicalStage && flags.PhysicalStage))
+                continue;
+
+            if (enableFrustumCulling && cachedSurfaceBounds is not null
+                && !OriginalFrustumVisibility.IsPotentiallyVisible(cachedSurfaceBounds[i], scene.World, cullingViewProj))
+            {
+                continue;
+            }
+
+            if (matOutlineEligible)
+                outlineDraws.Add(i);
+
+            if (!flags.SurfaceEnabled)
+                continue;
+
             if (isHair)
                 hairDepthDraws.Add(i);
 
@@ -630,11 +937,55 @@ internal sealed class ModernV2SceneAnalyzer(D3D12GpuCache cache, ModernV2Texture
             {
                 opaqueDraws.Add(i);
             }
-            if (isEyeOverHair)
+            if (isEyeOverHair && charStencilId != 0)
                 eyeOverHairDraws.Add(i);
+        }
 
-            if (matOutlineEligible)
-                outlineDraws.Add(i);
+        // The hull is the only built-in consumer of outline weights and smoothed normals.
+        // Defer packing until after culling; vertex colors and explicitly requested plugin streams
+        // remain available independently of outline visibility.
+        ID3D12Resource? vertexExtrasBuffer = null;
+        bool hasSmoothNormals = false;
+        bool needsSmoothOutline = outlineDraws.Count > 0 && featureOpts.EnableSmoothNormalOutline;
+        bool needsOutlineWeights = outlineDraws.Count > 0 && frame.Outline?.StaticView.Vertices is { Count: > 0 };
+        if (!scene.IsEmpty && (needsSmoothOutline || needsOutlineWeights || scene.VertexColors is not null || pluginNeedsExtras))
+        {
+            vertexExtrasBuffer = GetOrUploadVertexExtras(scene, frame,
+                needsSmoothOutline || pluginNeedsSmoothNormals, out hasSmoothNormals);
+        }
+        if (hasSmoothNormals)
+        {
+            for (int i = 0; i < resolvedMaterials.Count; i++)
+            {
+                var material = resolvedMaterials[i];
+                var flags = material.MaterialFlags | ModernV2MaterialFlags.HasSmoothNormalStream;
+                if (needsSmoothOutline && pluginDraws?[i]?.Overrides?.UseSmoothNormalOutline != false)
+                    flags |= ModernV2MaterialFlags.UseSmoothNormalOutline;
+                material.MaterialFlags = flags;
+            }
+        }
+
+        // R1.1: Sort translucent triangles back-to-front by centroid view depth whenever translucentDraws.Count >= 1,
+        // compacting adjacent same-MaterialIndex triangles into contiguous runs and only building a custom IB on split/reorder.
+        IReadOnlyList<ModernV2TranslucentDraw> translucentDrawRuns = [];
+        uint[]? translucentSortedIndices = null;
+        uint[]? translucentSortedPrimitiveIds = null;
+        bool translucentNeedsCustomIb = false;
+        ModernV2TransparencyPlan? transparencyPlan = null;
+        if (transparentSamples > 0 && translucentDraws.Count > 1 && !scene.IsEmpty
+            && (frame.Options?.BlendMode ?? OriginalAlphaBlendMode.Normal) == OriginalAlphaBlendMode.Normal)
+            transparencyPlan = PlanTransparency(scene, translucentDraws,
+                cameraViewProjection ?? activeCamera.ViewProjection(renderWidth, renderHeight), renderWidth, renderHeight, transparentSamples);
+        if (transparencyPlan is null && translucentDraws.Count >= 1 && !scene.IsEmpty)
+        {
+            BuildSortedTranslucentDraws(
+                scene,
+                activeCamera,
+                translucentDraws,
+                out translucentDrawRuns,
+                out translucentSortedIndices,
+                out translucentSortedPrimitiveIds,
+                out translucentNeedsCustomIb);
         }
 
         // Fit M3 Per-Character Shadow Map (PCSM) around character materials ONLY (cached bounds on steady-state frames)
@@ -695,7 +1046,8 @@ internal sealed class ModernV2SceneAnalyzer(D3D12GpuCache cache, ModernV2Texture
         float rawEnvStrength = frame.Lighting is { Settings: { } ls } && float.IsFinite(ls.EnvironmentStrength)
             ? ls.EnvironmentStrength
             : 1.0f;
-        float envStrength = Math.Clamp(rawEnvStrength, 0f, 2f);
+        float envStrength = Math.Clamp(rawEnvStrength, 0f, SceneLightingSettings.MaxEnvironmentStrength);
+        float darkFloor = Math.Clamp(lightOpts.DarkSceneAmbientFloor, 0f, 0.5f);
 
         Vector3 skyTint = new(0.24f, 0.27f, 0.34f);
         Vector3 groundTint = new(0.14f, 0.13f, 0.16f);
@@ -707,7 +1059,7 @@ internal sealed class ModernV2SceneAnalyzer(D3D12GpuCache cache, ModernV2Texture
                 : 1.0f;
             float skyActivity = Math.Clamp(rawSkyIntensity, 0f, 2f);
             float targetMinLuma = 0.26f * MathF.Max(dayScale, skyActivity * 0.75f) * MathF.Min(skyActivity, 1.25f) * envStrength;
-            targetMinLuma = Math.Clamp(targetMinLuma, lightOpts.DarkSceneAmbientFloor, 0.34f);
+            targetMinLuma = Math.Clamp(targetMinLuma, darkFloor, MathF.Max(0.34f, darkFloor));
 
             var effTint = preparedSky.Descriptor.EffectiveAmbientTint;
             bool isDefaultNeutralTint = preparedSky.Descriptor.AmbientTint is null
@@ -732,35 +1084,33 @@ internal sealed class ModernV2SceneAnalyzer(D3D12GpuCache cache, ModernV2Texture
                 }
                 else
                 {
-                    skyTint = Vector3.Max(rawSky, new Vector3(lightOpts.DarkSceneAmbientFloor));
+                    skyTint = Vector3.Max(rawSky, new Vector3(darkFloor));
                 }
             }
             groundTint = skyTint * 0.58f;
             skyIntensity = rawSkyIntensity;
         }
-        else if (frame.Lighting is { Settings: { } })
-        {
-            if (envStrength <= 1e-5f)
-            {
-                skyTint = new Vector3(lightOpts.DarkSceneAmbientFloor);
-                groundTint = skyTint * 0.55f;
-                skyIntensity = 0f;
-            }
-            else
-            {
-                Vector3 outdoorFloor = new Vector3(0.24f, 0.27f, 0.34f) * MathF.Min(dayScale, 1.25f);
-                var envBase = Vector3.Max(SrgbToLinear(profileLight), Vector3.Max(outdoorFloor, new Vector3(lightOpts.DarkSceneAmbientFloor)));
-                skyTint = envBase * envStrength;
-                groundTint = skyTint * 0.55f;
-            }
-        }
         else
         {
             var profileAmb = SrgbToLinear(profileLight);
             Vector3 outdoorFloor = new Vector3(0.24f, 0.27f, 0.34f) * MathF.Min(dayScale, 1.25f);
-            skyTint = Vector3.Max(Vector3.Max(profileAmb, outdoorFloor), new Vector3(lightOpts.DarkSceneAmbientFloor));
-            groundTint = skyTint * 0.65f;
+            var baseEnv = Vector3.Max(Vector3.Max(profileAmb, outdoorFloor), new Vector3(darkFloor));
+            if (frame.Lighting is { Settings: { } })
+            {
+                // EnvironmentStrength adds uniform diffuse fill on top of baseline ambient (0 = neutral baseline).
+                skyTint = baseEnv + new Vector3(envStrength);
+                groundTint = skyTint * 0.65f;
+                skyIntensity = envStrength;
+            }
+            else
+            {
+                skyTint = baseEnv;
+                groundTint = skyTint * 0.65f;
+                skyIntensity = 0f;
+            }
         }
+
+        bool hasExplicitSkyOrEnvFill = preparedSky is not null || (frame.Lighting is { Settings.EnvironmentStrength: > 1e-6f });
 
         return new ModernV2PreparedScene
         {
@@ -772,13 +1122,21 @@ internal sealed class ModernV2SceneAnalyzer(D3D12GpuCache cache, ModernV2Texture
             EyeOverHairDraws = eyeOverHairDraws,
             OutlineDraws = outlineDraws,
             TranslucentDraws = translucentDraws,
+            TranslucentDrawRuns = translucentDrawRuns,
+            TranslucentSortedIndices = translucentSortedIndices,
+            TranslucentSortedPrimitiveIds = translucentSortedPrimitiveIds,
+            TranslucentNeedsCustomIndexBuffer = translucentNeedsCustomIb,
+            TransparencyPlan = transparencyPlan,
+            GroundShadowDraws = groundShadowDraws,
             Pcsm = pcsm,
             Csm = csm,
             VertexExtrasBuffer = vertexExtrasBuffer,
             HasSmoothNormals = hasSmoothNormals,
             AdditionalUvBufferSrv = additionalUvBufSrv,
+            RawRadialSeedsBufferSrv = rawRadialSeedsBufSrv,
             NativeLightsBufferSrv = nativeLightsSrv,
             NativeLightCount = nativeLightCount,
+            NativeLightGpuCount = nativeLightGpuCount,
             NativeShadowAtlasLayout = nativeShadowLayout,
             NativeShadowFaces = nativeShadowFacesScratch.Count > 0 ? nativeShadowFacesScratch.ToArray() : [],
             NativeShadowCasters = nativeShadowCasters,
@@ -790,13 +1148,15 @@ internal sealed class ModernV2SceneAnalyzer(D3D12GpuCache cache, ModernV2Texture
             FlatNormalTexSrv = flatNormalSrv,
             SkyIrradianceCubeSrv = skyIrrSrv,
             SkyRadianceCubeSrv = skyRadSrv,
+            AllowCharacterSkyDiffuseAmbient = preparedSky?.Descriptor.AllowCharacterDiffuseAmbient ?? true,
+            HasExplicitSkyOrEnvFill = hasExplicitSkyOrEnvFill,
         };
     }
 
     internal static uint PackContributingNativeLights(
         SceneLightingSnapshot? lighting,
         List<ModernV2NativeLightGpu> scratch)
-        => PackContributingNativeLights(lighting, scene: null, scratch, shadowMatrices: null, shadowFaces: null);
+        => PackContributingNativeLights(lighting, scene: null, scratch, out _, shadowMatrices: null, shadowFaces: null);
 
     internal static uint PackContributingNativeLights(
         SceneLightingSnapshot? lighting,
@@ -804,10 +1164,20 @@ internal sealed class ModernV2SceneAnalyzer(D3D12GpuCache cache, ModernV2Texture
         List<ModernV2NativeLightGpu> scratch,
         List<Matrix4x4>? shadowMatrices,
         List<ModernV2NativeShadowFace>? shadowFaces)
+        => PackContributingNativeLights(lighting, scene, scratch, out _, shadowMatrices, shadowFaces);
+
+    internal static uint PackContributingNativeLights(
+        SceneLightingSnapshot? lighting,
+        SceneSnapshot? scene,
+        List<ModernV2NativeLightGpu> scratch,
+        out uint logicalLightCount,
+        List<Matrix4x4>? shadowMatrices,
+        List<ModernV2NativeShadowFace>? shadowFaces)
     {
         scratch.Clear();
         shadowMatrices?.Clear();
         shadowFaces?.Clear();
+        logicalLightCount = 0u;
         if (lighting is not { EffectiveLights.Count: > 0 })
             return 0u;
 
@@ -929,6 +1299,7 @@ internal sealed class ModernV2SceneAnalyzer(D3D12GpuCache cache, ModernV2Texture
             logicalIndex++;
         }
 
+        logicalLightCount = (uint)logicalIndex;
         return automaticCharacterLights;
     }
 
@@ -956,10 +1327,45 @@ internal sealed class ModernV2SceneAnalyzer(D3D12GpuCache cache, ModernV2Texture
         if (flags.SemanticRole is { } explicitRole)
             return explicitRole;
         var classified = MaterialSemanticClassifier.Resolve(mat, flags);
+        if (surfaceStyles is null ||
+            ((uint)index < (uint)surfaceStyles.StyleIds.Count && surfaceStyles.IsDefaultStyle(index)))
+        {
+            return classified;
+        }
+        var charMat = surfaceStyles.CharacterMaterials is { } charMats && index < charMats.Count
+            ? charMats[index]
+            : null;
+        if (charMat is { HasExplicitRole: true })
+        {
+            return charMat.Role switch
+            {
+                D3D12CharacterMaterialRole.Face => MaterialSemanticRole.Face,
+                D3D12CharacterMaterialRole.Eye => MaterialSemanticRole.Eye,
+                D3D12CharacterMaterialRole.Hair => MaterialSemanticRole.Hair,
+                D3D12CharacterMaterialRole.Body => MaterialSemanticRole.Body,
+                _ => classified,
+            };
+        }
         if (surfaceStyles?.StylizedRoles is { } roles && index < roles.Count)
         {
             var styleRole = roles[index];
             // Preserve finer Eyebrow/Eyelash semantics even when coarse V1 StylizedRoles groups brows under Face or lashes under Eye.
+            if (classified is MaterialSemanticRole.Eyebrow or MaterialSemanticRole.Eyelash)
+                return classified;
+            if (styleRole != D3D12CharacterMaterialRole.Body)
+            {
+                return styleRole switch
+                {
+                    D3D12CharacterMaterialRole.Face => MaterialSemanticRole.Face,
+                    D3D12CharacterMaterialRole.Eye => MaterialSemanticRole.Eye,
+                    D3D12CharacterMaterialRole.Hair => MaterialSemanticRole.Hair,
+                    _ => classified,
+                };
+            }
+        }
+        else if (charMat is not null)
+        {
+            var styleRole = charMat.Role;
             if (classified is MaterialSemanticRole.Eyebrow or MaterialSemanticRole.Eyelash)
                 return classified;
             if (styleRole != D3D12CharacterMaterialRole.Body)
@@ -979,40 +1385,406 @@ internal sealed class ModernV2SceneAnalyzer(D3D12GpuCache cache, ModernV2Texture
     private ID3D12Resource GetOrUploadDynamicRawBuffer(string stream, ReadOnlySpan<byte> payload)
         => cache.DynamicBuffer(stream, payload, ResourceStates.PixelShaderResource | ResourceStates.NonPixelShaderResource);
 
+    private static bool SameMaterialRanges(IReadOnlyList<SceneMaterial> first, IReadOnlyList<SceneMaterial> second)
+    {
+        if (ReferenceEquals(first, second)) return true;
+        if (first.Count != second.Count) return false;
+        for (int i = 0; i < first.Count; i++)
+            if (first[i].StartIndex != second[i].StartIndex || first[i].IndexCount != second[i].IndexCount)
+                return false;
+        return true;
+    }
+
     private CachedSceneBounds GetOrCreateBoundsEntry(SceneSnapshot scene)
     {
-        var rev = scene.VertexRevision;
-        var world = scene.World;
-
-        if (lastSceneBounds is { } mru
-            && Equals(mru.VertexRevision, rev)
-            && mru.World == world)
+        if (!sceneBoundsCache.TryGetValue(scene, out var entry))
         {
-            return mru;
-        }
-
-        var entry = sceneBoundsCache.GetOrCreateValue(scene);
-        if (!Equals(entry.VertexRevision, rev) || entry.World != world)
-        {
-            entry.VertexRevision = rev;
-            entry.World = world;
-            entry.HasFullBounds = false;
-            entry.HasPcsmBounds = false;
-            entry.HasFaceBasis = false;
+            entry = lastSceneBounds is { } mru
+                && ReferenceEquals(mru.VertexRevision, scene.VertexRevision)
+                && mru.World == scene.World
+                && ReferenceEquals(mru.IndexStorage, scene.IndexStorageIdentity)
+                && SameMaterialRanges(mru.Materials, scene.Materials)
+                ? mru : new CachedSceneBounds(scene);
+            sceneBoundsCache.Add(scene, entry);
         }
         lastSceneBounds = entry;
         return entry;
     }
 
-    private static ulong FingerprintIndices(List<int> indices)
+    private static int ResolveMikkUvChannel(string? dataKey)
     {
-        ulong hash = 14695981039346656037UL ^ (ulong)indices.Count;
-        for (int i = 0; i < indices.Count; i++)
+        if (string.IsNullOrWhiteSpace(dataKey)) return 0;
+        string key = dataKey.Trim();
+        if (key.Equals("default", StringComparison.OrdinalIgnoreCase)) return 0;
+        if (key.Length == 1 && key[0] is >= '0' and <= '4') return key[0] - '0';
+        int uvIndex = key.LastIndexOf("uv", StringComparison.OrdinalIgnoreCase);
+        if (uvIndex >= 0 && uvIndex + 3 == key.Length && key[uvIndex + 2] is >= '0' and <= '4')
+            return key[uvIndex + 2] - '0';
+        throw new ArgumentException($"Unsupported MikkTangentCorners DataKey '{dataKey}'. Expected empty or uv0..uv4.", nameof(dataKey));
+    }
+
+    private uint ResolvePluginBufferSrv(
+        SceneSnapshot scene,
+        int materialIndex,
+        ModernV2PluginBufferSlot slot,
+        ModernV2Bindless bindless,
+        Func<uint> ensureRawRadialSeedsSrv)
+    {
+        const ResourceStates shaderRead = ResourceStates.PixelShaderResource | ResourceStates.NonPixelShaderResource;
+        if (slot.Kind == ModernV2PluginBufferKind.MikkTangentCorners)
         {
-            hash ^= (uint)indices[i];
-            hash *= 1099511628211UL;
+            if (!slot.Data.IsEmpty)
+                return UploadExplicit(
+                    $"v2-plugin-mikk-raw-{materialIndex}-s{slot.SlotIndex}",
+                    checked(scene.Materials[materialIndex].IndexCount * Unsafe.SizeOf<D3D12TangentCorner>()));
+            int uvChannel = ResolveMikkUvChannel(slot.DataKey);
+            var data = D3D12TangentCornerGeometry.Build(scene, materialIndex, uvChannel);
+            if (data.Corners.IsEmpty)
+                return uint.MaxValue;
+            var cornerBytes = MemoryMarshal.AsBytes(data.Corners);
+            var cornerGpu = cache.BufferByIdentity(
+                $"v2-plugin-mikk-corners-{materialIndex}-s{slot.SlotIndex}-uv{uvChannel}",
+                cornerBytes, shaderRead, data.Fingerprint);
+            return bindless.AllocateRawBufferSrv(cornerGpu, (ulong)cornerBytes.Length);
         }
-        return hash;
+
+        if (slot.Kind == ModernV2PluginBufferKind.RawRadialSeeds)
+        {
+            if (!slot.Data.IsEmpty)
+                return UploadExplicit(
+                    $"v2-plugin-radial-raw-{materialIndex}-s{slot.SlotIndex}",
+                    checked(scene.VertexCount * Unsafe.SizeOf<Vector3>()));
+            return ensureRawRadialSeedsSrv();
+        }
+
+        if (!slot.Data.IsEmpty)
+        {
+            string identity = $"{slot.DataKey}:{slot.ElementStrideBytes}:{slot.ElementCount}:{Convert.ToHexString(SHA256.HashData(slot.Data.Span))}";
+            var gpuBuf = cache.BufferByIdentity($"v2-plugin-struct:{slot.DataKey}", slot.Data.Span, shaderRead, identity);
+            return bindless.AllocateRawBufferSrv(gpuBuf, (ulong)slot.Data.Length);
+        }
+
+        int byteCount = Math.Max(checked(slot.ElementStrideBytes * slot.ElementCount), 16);
+        var zeroBuf = cache.BufferByIdentity(
+            $"v2-plugin-struct:{slot.DataKey}",
+            new byte[byteCount], shaderRead, $"{slot.DataKey}:zero:{byteCount}");
+        return bindless.AllocateRawBufferSrv(zeroBuf, (ulong)byteCount);
+
+        uint UploadExplicit(string stream, int expectedBytes)
+        {
+            var data = slot.Data.Span;
+            if (data.Length != expectedBytes)
+                throw new ArgumentException($"Material {materialIndex} buffer {slot.Kind} in slot {slot.SlotIndex} has {data.Length} bytes, expected {expectedBytes}.", nameof(slot));
+            var identity = (slot.DataKey, data.Length, Convert.ToHexString(SHA256.HashData(data)));
+            var resource = cache.BufferByIdentity(stream, data, shaderRead, identity);
+            return bindless.AllocateRawBufferSrv(resource, (ulong)expectedBytes);
+        }
+    }
+
+    private OriginalVisibilityBounds[] GetCachedSurfaceBounds(SceneSnapshot scene)
+    {
+        var entry = GetOrCreateBoundsEntry(scene);
+        if (entry.HasSurfaceBounds && entry.SurfaceBounds is not null)
+            return entry.SurfaceBounds;
+
+        int matCount = scene.Materials.Count;
+        var bounds = new OriginalVisibilityBounds[matCount];
+        var unknown = new OriginalVisibilityBounds(new Vector3(float.NaN), new Vector3(float.NaN));
+
+        if (!scene.HasDeferredDeformation)
+        {
+            var localBounds = OriginalFrustumVisibility.SurfaceMaterialBounds(scene);
+            for (int m = 0; m < matCount; m++)
+            {
+                bounds[m] = localBounds[m];
+            }
+        }
+        else
+        {
+            var staticView = scene.StaticVertexView;
+            var ranges = scene.DeformationRanges;
+            var indices = scene.Indices;
+            for (int m = 0; m < matCount; m++)
+            {
+                var mat = scene.Materials[m];
+                if (mat.IndexCount <= 0)
+                {
+                    bounds[m] = unknown;
+                    continue;
+                }
+                bool hasDeferred = false;
+                var min = new Vector3(float.PositiveInfinity);
+                var max = new Vector3(float.NegativeInfinity);
+                int end = Math.Min(mat.StartIndex + mat.IndexCount, indices.Length);
+                for (int j = mat.StartIndex; j < end; j++)
+                {
+                    int vi = (int)indices[j];
+                    if (FindDeformationRange(ranges, vi) >= 0)
+                    {
+                        hasDeferred = true;
+                        break;
+                    }
+                    var p = staticView.GetVertex(vi).Position;
+                    min = Vector3.Min(min, p);
+                    max = Vector3.Max(max, p);
+                }
+                bounds[m] = hasDeferred ? unknown : new OriginalVisibilityBounds(min, max);
+            }
+        }
+
+        entry.SurfaceBounds = bounds;
+        entry.HasSurfaceBounds = true;
+        return bounds;
+    }
+
+    private ModernV2TransparencyPlan? PlanTransparency(SceneSnapshot scene, List<int> draws,
+        Matrix4x4 viewProjection, int width, int height, int samples)
+    {
+        var localBounds = GetCachedSurfaceBounds(scene);
+        var projection = scene.World * viewProjection;
+        var indices = scene.Indices;
+        var ranges = scene.DeformationRanges;
+        var staticView = scene.StaticVertexView;
+        var normalWorld = scene.HasDeferredDeformation && Matrix4x4.Invert(scene.World, out var inv)
+            ? Matrix4x4.Transpose(inv) : scene.World;
+        translucentPosedScratch.Clear();
+        translucentBoundsScratch.Clear();
+        bool crosses = false;
+        foreach (int i in draws)
+        {
+            var local = localBounds[i];
+            ModernV2TransparencyPlan.Bounds bounds;
+            if (scene.HasDeferredDeformation && !PerCharacterShadowProjection.Finite(local.Minimum))
+            {
+                var min = new Vector3(float.PositiveInfinity);
+                var max = new Vector3(float.NegativeInfinity);
+                var mat = scene.Materials[i];
+                for (int j = mat.StartIndex; j < mat.StartIndex + mat.IndexCount; j++)
+                {
+                    var p = PosedWorldPosition((int)indices[j]);
+                    min = Vector3.Min(min, p);
+                    max = Vector3.Max(max, p);
+                }
+                bounds = ModernV2TransparencyPlan.Project(new OriginalVisibilityBounds(min, max), viewProjection, width, height);
+            }
+            else
+                bounds = ModernV2TransparencyPlan.Project(local, projection, width, height);
+            if (!crosses)
+                foreach (var other in translucentBoundsScratch)
+                    if (bounds.Overlaps(other)) { crosses = true; break; }
+            translucentBoundsScratch.Add(bounds);
+        }
+        if (!crosses)
+            return null;
+
+        translucentCoverageScratch.Clear();
+        Span<Vector3> corners = stackalloc Vector3[3];
+        for (int d = 0; d < draws.Count; d++)
+        {
+            var mat = scene.Materials[draws[d]];
+            bool posed = scene.HasDeferredDeformation && !PerCharacterShadowProjection.Finite(localBounds[draws[d]].Minimum);
+            int end = mat.StartIndex + mat.IndexCount - 2;
+            for (int j = mat.StartIndex; j < end; j += 3)
+            {
+                for (int k = 0; k < corners.Length; k++)
+                    corners[k] = posed ? PosedWorldPosition((int)indices[j + k]) : staticView.GetVertex((int)indices[j + k]).Position;
+                var projected = ModernV2TransparencyPlan.Project(corners, posed ? viewProjection : projection, width, height);
+                if (!projected.Rect.IsEmpty)
+                    translucentCoverageScratch.Add(new(projected.Rect, 1));
+            }
+        }
+
+        return ModernV2TransparencyPlan.Create(width, height, samples, translucentCoverageScratch, translucentTileScratch);
+
+        Vector3 PosedWorldPosition(int vertex)
+        {
+            if (!translucentPosedScratch.TryGetValue(vertex, out var p))
+            {
+                p = SkinDeferredVertexWorld(vertex, ranges, staticView, scene.World, normalWorld).Pos;
+                translucentPosedScratch.Add(vertex, p);
+            }
+            return p;
+        }
+    }
+
+    private void BuildSortedTranslucentDraws(
+        SceneSnapshot scene,
+        SceneCamera camera,
+        List<int> translucentDraws,
+        out IReadOnlyList<ModernV2TranslucentDraw> drawRuns,
+        out uint[]? sortedIndices,
+        out uint[]? sortedPrimitiveIds,
+        out bool needsCustomIndexBuffer)
+    {
+        Vector3 camForward = SafeNormalizeOrZero(camera.Target - camera.Eye);
+        if (camForward.LengthSquared() < 1e-6f)
+            camForward = Vector3.UnitZ;
+
+        var indices = scene.Indices;
+        bool deferred = scene.HasDeferredDeformation;
+        var ranges = deferred ? scene.DeformationRanges : [];
+        var staticView = deferred ? scene.StaticVertexView : scene;
+        Matrix4x4 normalWorld = deferred
+            ? (Matrix4x4.Invert(scene.World, out var invW) ? Matrix4x4.Transpose(invW) : scene.World)
+            : Matrix4x4.Identity;
+        var posedPosCache = deferred ? translucentPosedScratch : null;
+        posedPosCache?.Clear();
+
+        Vector3 GetWorldPos(int vi)
+        {
+            if (posedPosCache is not null)
+            {
+                if (!posedPosCache.TryGetValue(vi, out var wp))
+                {
+                    wp = SkinDeferredVertexWorld(vi, ranges, staticView, scene.World, normalWorld).Pos;
+                    posedPosCache[vi] = wp;
+                }
+                return wp;
+            }
+            return Vector3.Transform(scene.GetVertex(vi).Position, scene.World);
+        }
+
+        translucentTriScratch.Clear();
+        for (int drawOrder = 0; drawOrder < translucentDraws.Count; drawOrder++)
+        {
+            int matIdx = translucentDraws[drawOrder];
+            var mat = scene.Materials[matIdx];
+            int end = Math.Min(mat.StartIndex + mat.IndexCount, indices.Length);
+            int triOrdinal = 0;
+            for (int i = mat.StartIndex; i + 2 < end; i += 3)
+            {
+                uint i0 = indices[i];
+                uint i1 = indices[i + 1];
+                uint i2 = indices[i + 2];
+                Vector3 p0 = GetWorldPos((int)i0);
+                Vector3 p1 = GetWorldPos((int)i1);
+                Vector3 p2 = GetWorldPos((int)i2);
+                Vector3 centroidWorld = (p0 + p1 + p2) * (1f / 3f);
+                float depth = Vector3.Dot(centroidWorld - camera.Eye, camForward);
+                if (!float.IsFinite(depth))
+                    depth = 0f;
+                translucentTriScratch.Add(new TranslucentTriSortEntry(matIdx, drawOrder, triOrdinal++, i0, i1, i2, depth));
+            }
+        }
+
+        if (translucentTriScratch.Count == 0)
+        {
+            drawRuns = [];
+            sortedIndices = null;
+            sortedPrimitiveIds = null;
+            needsCustomIndexBuffer = false;
+            return;
+        }
+
+        translucentTriScratch.Sort(static (a, b) =>
+        {
+            int cmp = b.ViewDepth.CompareTo(a.ViewDepth); // Descending (farther first)
+            if (cmp != 0) return cmp;
+            cmp = a.MaterialDrawOrder.CompareTo(b.MaterialDrawOrder);
+            if (cmp != 0) return cmp;
+            return a.TriangleOrdinal.CompareTo(b.TriangleOrdinal);
+        });
+
+        translucentRunScratch.Clear();
+        var seenMats = translucentSeenScratch;
+        var uniqueOrderedMats = translucentOrderScratch;
+        seenMats.Clear();
+        uniqueOrderedMats.Clear();
+        bool splitOrReordered = false;
+
+        int runStartTri = 0;
+        while (runStartTri < translucentTriScratch.Count)
+        {
+            int runMat = translucentTriScratch[runStartTri].MaterialIndex;
+            if (!seenMats.Add(runMat))
+                splitOrReordered = true;
+            else
+                uniqueOrderedMats.Add(runMat);
+
+            int runEndTri = runStartTri + 1;
+            while (runEndTri < translucentTriScratch.Count && translucentTriScratch[runEndTri].MaterialIndex == runMat)
+                runEndTri++;
+
+            int runTriCount = runEndTri - runStartTri;
+            if (!splitOrReordered)
+            {
+                var mat = scene.Materials[runMat];
+                int expectedTriCount = Math.Max(0, (Math.Min(mat.StartIndex + mat.IndexCount, indices.Length) - mat.StartIndex) / 3);
+                if (runTriCount != expectedTriCount)
+                {
+                    splitOrReordered = true;
+                }
+                else
+                {
+                    for (int t = 0; t < runTriCount; t++)
+                    {
+                        if (translucentTriScratch[runStartTri + t].TriangleOrdinal != t)
+                        {
+                            splitOrReordered = true;
+                            break;
+                        }
+                    }
+                }
+            }
+
+            translucentRunScratch.Add(new ModernV2TranslucentDraw(runMat, runStartTri * 3, runTriCount * 3));
+            runStartTri = runEndTri;
+        }
+
+        translucentDraws.Clear();
+        translucentDraws.AddRange(uniqueOrderedMats);
+
+        if (!splitOrReordered)
+        {
+            for (int r = 0; r < translucentRunScratch.Count; r++)
+            {
+                var run = translucentRunScratch[r];
+                var mat = scene.Materials[run.MaterialIndex];
+                translucentRunScratch[r] = new ModernV2TranslucentDraw(run.MaterialIndex, mat.StartIndex, mat.IndexCount);
+            }
+            drawRuns = CaptureTranslucentRuns();
+            sortedIndices = null;
+            sortedPrimitiveIds = null;
+            needsCustomIndexBuffer = false;
+            return;
+        }
+
+        int indexCount = checked(translucentTriScratch.Count * 3);
+        bool sameOrdering = lastTranslucentIndices.Length == indexCount;
+        for (int t = 0; sameOrdering && t < translucentTriScratch.Count; t++)
+        {
+            var tri = translucentTriScratch[t];
+            int dst = t * 3;
+            sameOrdering = lastTranslucentIndices[dst] == tri.I0
+                && lastTranslucentIndices[dst + 1] == tri.I1 && lastTranslucentIndices[dst + 2] == tri.I2
+                && lastTranslucentPrimitiveIds[t] == (uint)tri.TriangleOrdinal;
+        }
+        if (!sameOrdering)
+        {
+            lastTranslucentIndices = new uint[indexCount];
+            lastTranslucentPrimitiveIds = new uint[translucentTriScratch.Count];
+            for (int t = 0; t < translucentTriScratch.Count; t++)
+            {
+                var tri = translucentTriScratch[t];
+                int dst = t * 3;
+                lastTranslucentIndices[dst] = tri.I0;
+                lastTranslucentIndices[dst + 1] = tri.I1;
+                lastTranslucentIndices[dst + 2] = tri.I2;
+                lastTranslucentPrimitiveIds[t] = (uint)tri.TriangleOrdinal;
+            }
+        }
+        sortedIndices = lastTranslucentIndices;
+        sortedPrimitiveIds = lastTranslucentPrimitiveIds;
+        drawRuns = CaptureTranslucentRuns();
+        needsCustomIndexBuffer = true;
+    }
+
+    private ModernV2TranslucentDraw[] CaptureTranslucentRuns()
+    {
+        var runs = CollectionsMarshal.AsSpan(translucentRunScratch);
+        if (!runs.SequenceEqual(lastTranslucentRuns))
+            lastTranslucentRuns = runs.ToArray();
+        return lastTranslucentRuns;
     }
 
     private bool TryGetCachedFullSceneBounds(SceneSnapshot scene, out Vector3 worldMin, out Vector3 worldMax)
@@ -1044,20 +1816,37 @@ internal sealed class ModernV2SceneAnalyzer(D3D12GpuCache cache, ModernV2Texture
     private bool TryGetCachedMaterialBounds(SceneSnapshot scene, List<int> materialIndices, out Vector3 worldMin, out Vector3 worldMax)
     {
         var entry = GetOrCreateBoundsEntry(scene);
-        ulong fp = FingerprintIndices(materialIndices);
-        if (entry.HasPcsmBounds && entry.PcsmFingerprint == fp)
+        var span = CollectionsMarshal.AsSpan(materialIndices);
+        if (entry.LastMaterialBoundsKey is { } lastKey && span.SequenceEqual(lastKey))
         {
-            worldMin = entry.PcsmMin;
-            worldMax = entry.PcsmMax;
+            worldMin = entry.LastMaterialBoundsValue.Min;
+            worldMax = entry.LastMaterialBoundsValue.Max;
+            return true;
+        }
+
+        var sortedKey = span.ToArray();
+        Array.Sort(sortedKey);
+        entry.MaterialWorldBounds ??= new Dictionary<int[], (Vector3 Min, Vector3 Max)>(IntArraySequenceComparer.Instance);
+        if (entry.MaterialWorldBounds.TryGetValue(sortedKey, out var cached))
+        {
+            if (span.SequenceEqual(sortedKey))
+            {
+                entry.LastMaterialBoundsKey = sortedKey;
+                entry.LastMaterialBoundsValue = cached;
+            }
+            worldMin = cached.Min;
+            worldMax = cached.Max;
             return true;
         }
 
         if (PerCharacterShadowProjection.TryComputeMaterialWorldBounds(scene, materialIndices, out var min, out var max))
         {
-            entry.PcsmMin = min;
-            entry.PcsmMax = max;
-            entry.PcsmFingerprint = fp;
-            entry.HasPcsmBounds = true;
+            entry.MaterialWorldBounds[sortedKey] = (min, max);
+            if (span.SequenceEqual(sortedKey))
+            {
+                entry.LastMaterialBoundsKey = sortedKey;
+                entry.LastMaterialBoundsValue = (min, max);
+            }
             worldMin = min;
             worldMax = max;
             return true;
@@ -1076,15 +1865,15 @@ internal sealed class ModernV2SceneAnalyzer(D3D12GpuCache cache, ModernV2Texture
             return ComputeFaceBasisWorld(scene, faceMatIndices);
 
         var entry = GetOrCreateBoundsEntry(scene);
-        ulong fp = FingerprintIndices(faceMatIndices);
-        if (entry.HasFaceBasis && entry.FaceFingerprint == fp)
+        var span = CollectionsMarshal.AsSpan(faceMatIndices);
+        if (entry.HasFaceBasis && entry.FaceMaterialIndices is { } cachedIndices && span.SequenceEqual(cachedIndices))
             return (entry.FaceCenter, entry.FaceForward, entry.FaceRight);
 
         var basis = ComputeFaceBasisWorld(scene, faceMatIndices);
         entry.FaceCenter = basis.Center;
         entry.FaceForward = basis.Forward;
         entry.FaceRight = basis.Right;
-        entry.FaceFingerprint = fp;
+        entry.FaceMaterialIndices = span.ToArray();
         entry.HasFaceBasis = true;
         return basis;
     }
@@ -1432,7 +2221,7 @@ internal sealed class ModernV2SceneAnalyzer(D3D12GpuCache cache, ModernV2Texture
         if (smooth is null && !suppressSmoothNormals)
         {
             var baseSnapshot = scene.HasDeferredDeformation ? scene.StaticVertexView : scene;
-            smooth = bakedSmoothNormalsCache.GetValue(baseSnapshot, static s => SmoothNormalBaker.Bake(s.Vertices, s.Indices));
+            smooth = GetOrBakeSmoothNormals(baseSnapshot);
         }
         hasSmoothNormals = !suppressSmoothNormals && smooth is not null && smooth.Normals.Length == count;
 
@@ -1460,6 +2249,7 @@ internal sealed class ModernV2SceneAnalyzer(D3D12GpuCache cache, ModernV2Texture
                         isDeferredVertex[v] = true;
                 }
             }
+            var staticSnapshot = scene.HasDeferredDeformation ? scene.StaticVertexView : scene;
             for (int v = 0; v < count; v++)
             {
                 // Dynamic/skinned vertices have posed normals computed in-place; clear stale bind-pose SmoothNormal so VSOutline and BasePass use posed input.Normal.
@@ -1471,6 +2261,14 @@ internal sealed class ModernV2SceneAnalyzer(D3D12GpuCache cache, ModernV2Texture
                 {
                     var ov = outlineVerts![v];
                     weight = ov.Mode == OriginalOutlineVertexMode.Inward ? 0f : MathF.Max(ov.VertexScale, 0f);
+                    if (localHasSmooth
+                        && !(isDeferredVertex is not null && isDeferredVertex[v])
+                        && ov.Mode == OriginalOutlineVertexMode.Expand
+                        && ov.Normal.LengthSquared() > 1e-8f
+                        && (ov.Normal - staticSnapshot.GetVertex(v).Normal).LengthSquared() > 1e-4f)
+                    {
+                        sn = Vector3.Normalize(ov.Normal);
+                    }
                 }
                 Vector4 vc = hasVertexColors ? colorSpan[v] : Vector4.One;
                 extras[v] = new ModernV2VertexExtra
@@ -1482,6 +2280,15 @@ internal sealed class ModernV2SceneAnalyzer(D3D12GpuCache cache, ModernV2Texture
             }
             return extras;
         });
+    }
+
+    private SceneSmoothNormals GetOrBakeSmoothNormals(SceneSnapshot baseSnapshot)
+    {
+        var byIndexStorage = bakedSmoothNormalsCache.GetOrCreateValue(baseSnapshot.VertexRevision);
+        object identity = baseSnapshot.IndexStorageIdentity;
+        return byIndexStorage.TryGetValue(identity, out var cached)
+            ? cached
+            : byIndexStorage.GetValue(identity, _ => SmoothNormalBaker.Bake(baseSnapshot.Vertices, baseSnapshot.Indices));
     }
 
     internal static Vector4 ResolveToonUvTransform(SceneMaterial mat, SceneTexture? resolvedToonTex)
@@ -1512,6 +2319,15 @@ internal sealed class ModernV2SceneAnalyzer(D3D12GpuCache cache, ModernV2Texture
         SrgbChannelToLinear(srgba.Y),
         SrgbChannelToLinear(srgba.Z),
         float.IsFinite(srgba.W) ? Math.Clamp(srgba.W, 0f, 1f) : 0f);
+
+    private static bool HasOutOfDomainRgb(Vector4 v) =>
+        IsOutOfDomainChannel(v.X) || IsOutOfDomainChannel(v.Y) || IsOutOfDomainChannel(v.Z);
+
+    private static bool HasOutOfDomainRgb(Vector3 v) =>
+        IsOutOfDomainChannel(v.X) || IsOutOfDomainChannel(v.Y) || IsOutOfDomainChannel(v.Z);
+
+    private static bool IsOutOfDomainChannel(float c) =>
+        !float.IsFinite(c) || c < -1e-4f || c > 1.0001f;
 
     private static float SrgbChannelToLinear(float s)
     {

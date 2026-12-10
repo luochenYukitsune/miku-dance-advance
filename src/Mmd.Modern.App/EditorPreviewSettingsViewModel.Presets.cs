@@ -1,6 +1,5 @@
 using System.Collections.ObjectModel;
 using Mmd.Modern.Core;
-using Mmd.Modern.Rendering.D3D12;
 using Mmd.Modern.ViewOutput;
 using static Mmd.Modern.App.EditorLocalization;
 

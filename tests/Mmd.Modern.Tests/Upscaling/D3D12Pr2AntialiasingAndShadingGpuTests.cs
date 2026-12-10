@@ -25,7 +25,8 @@ public sealed class D3D12Pr2AntialiasingAndShadingGpuTests
 
         Assert.Equal(mode, session.Statistics!.Antialiasing);
         Assert.InRange(session.Statistics.MsaaSampleCount, 2, expectedMaxSamples);
-        Assert.Contains("msaa:resolve", session.LastRecordings.Select(r => r.Channel));
+        Assert.True(session.ModernV2Statistics!.Active);
+        Assert.Contains("modern-v2:tonemap-srgb", session.LastRecordings.Select(r => r.Channel));
         Assert.NotEqual(baseline.Rgba, resolved.Rgba);
 
         // Intermediate fractional edge pixels must appear after hardware MSAA resolve.
@@ -48,7 +49,7 @@ public sealed class D3D12Pr2AntialiasingAndShadingGpuTests
         var msaaGiFrame = WithOptions(corner, corner.Options! with { Antialiasing = FrameAntialiasing.Msaa4X, RayGi = gi });
         var msaaGi = session.Capture(msaaGiFrame, 96, 72, rayGiOptions: gi);
         Assert.Equal(96 * 72 * 4, msaaGi.Rgba.Length);
-        Assert.Contains("msaa:resolve", session.LastRecordings.Select(r => r.Channel));
+        Assert.Contains("modern-v2:tonemap-srgb", session.LastRecordings.Select(r => r.Channel));
         Assert.NotNull(session.RayGiStatistics);
 
         // MSAA 4x + SSAO (1x depth resolve + GTAO).
@@ -59,11 +60,9 @@ public sealed class D3D12Pr2AntialiasingAndShadingGpuTests
         });
         var msaaSsao = session.Capture(msaaSsaoFrame, 96, 72);
         Assert.Equal(96 * 72 * 4, msaaSsao.Rgba.Length);
-        Assert.Contains("msaa:resolve", session.LastRecordings.Select(r => r.Channel));
-        Assert.Contains("msaa:depth-resolve", session.LastRecordings.Select(r => r.Channel));
-        Assert.Contains("ssao:raw", session.LastRecordings.Select(r => r.Channel));
-        Assert.Contains("ssao:composite", session.LastRecordings.Select(r => r.Channel));
-        Assert.Equal(3, session.Statistics!.ScreenSpaceAoPassDrawCalls);
+        Assert.Contains("modern-v2:tonemap-srgb", session.LastRecordings.Select(r => r.Channel));
+        Assert.True(session.ModernV2Statistics!.SemanticSsaoActive);
+        Assert.Equal(1, session.Statistics!.ScreenSpaceAoPassDrawCalls);
     }
 
     [Fact]
@@ -103,7 +102,7 @@ public sealed class D3D12Pr2AntialiasingAndShadingGpuTests
         var frame0 = session.Capture(taaFrame, 97, 73);
         Assert.Equal(FrameAntialiasing.Taa, session.Statistics!.Antialiasing);
         Assert.Equal(1, session.Statistics.AntialiasingPassDrawCalls);
-        Assert.Contains("taa:resolve", session.LastRecordings.Select(r => r.Channel));
+        Assert.Contains("modern-v2:taa-hdr", session.LastRecordings.Select(r => r.Channel));
 
         RenderedFrame accumulated = frame0;
         for (int i = 0; i < 6; i++)
@@ -148,7 +147,8 @@ public sealed class D3D12Pr2AntialiasingAndShadingGpuTests
         var baseline = session.Capture(ssaaNoAo, 80, 60);
         var occluded = session.Capture(ssaaWithAo, 80, 60);
         Assert.Equal(2, session.Statistics!.SpatialSamples);
-        Assert.Equal(4, session.Statistics.ScreenSpaceAoPassDrawCalls);
+        Assert.Equal(1, session.Statistics.ScreenSpaceAoPassDrawCalls);
+        Assert.True(session.ModernV2Statistics!.SemanticSsaoActive);
         Assert.NotEqual(baseline.Rgba, occluded.Rgba);
     }
 
@@ -221,7 +221,11 @@ public sealed class D3D12Pr2AntialiasingAndShadingGpuTests
             { FilterMode = mode, ShadowSoftness = softness };
             return new(new(snapshot, [new(new Vector3(0.2f), DoubleSided: true)]),
                 options: new(OriginalAlphaBlendMode.Normal, true, false, SelfShadow: shadow)
-                { ShadowFilter = mode, ShadowSoftness = softness },
+                {
+                    ShadowFilter = mode,
+                    ShadowSoftness = softness,
+                    ModernV2 = new ModernV2Options(Shadow: new ModernV2ShadowOptions(ShadowSoftness: softness)),
+                },
                 materials: [new OriginalFrameMaterialFlags(CastSelfShadow: true, ReceiveSelfShadow: true, CastGroundShadow: false)]);
         }
 
@@ -294,7 +298,11 @@ public sealed class D3D12Pr2AntialiasingAndShadingGpuTests
             ]);
             return new(style,
                 options: new(OriginalAlphaBlendMode.Normal, true, false, SelfShadow: shadow)
-                { ShadowFilter = mode, ShadowSoftness = softness },
+                {
+                    ShadowFilter = mode,
+                    ShadowSoftness = softness,
+                    ModernV2 = new ModernV2Options(Shadow: new ModernV2ShadowOptions(ShadowSoftness: softness)),
+                },
                 materials:
                 [
                     new OriginalFrameMaterialFlags(CastSelfShadow: true, ReceiveSelfShadow: true, CastGroundShadow: false),
@@ -388,7 +396,10 @@ public sealed class D3D12Pr2AntialiasingAndShadingGpuTests
         var flatScene = new OriginalFrameScene(
             new OriginalStyleScene(flatSnapshot, [new(new Vector3(0.5f), DoubleSided: true)]),
             options: new(OriginalAlphaBlendMode.Normal, true, false,
-                Antialiasing: FrameAntialiasing.Off, AlphaOutput: FrameAlphaOutput.Straight, BackgroundColor: new(0, 0, 0, 0)));
+                Antialiasing: FrameAntialiasing.Off, AlphaOutput: FrameAlphaOutput.Straight, BackgroundColor: new(0, 0, 0, 0))
+            {
+                ModernV2 = new ModernV2Options(LightingFeedback: new ModernV2LightingFeedbackOptions(RimStrength: 0f)),
+            });
 
         var unsharpened = session.Capture(flatScene, 96, 96, sharpening: D3D12SharpeningOptions.Off);
         var sharpened = session.Capture(flatScene, 96, 96, sharpening: new D3D12SharpeningOptions(true, 0.0f));
@@ -568,10 +579,10 @@ public sealed class D3D12Pr2AntialiasingAndShadingGpuTests
         var linear = session.Capture(shadowScene, 96, 96);
         Assert.Equal(ShadowFilterMode.Linear, session.Statistics!.ShadowFilter);
 
-        var point = session.Capture(SelfShadowScene(ShadowFilterMode.Point, 1.0f), 96, 96);
+        var point = session.Capture(SelfShadowScene(ShadowFilterMode.Point, 0.0f), 96, 96);
         Assert.Equal(ShadowFilterMode.Point, session.Statistics.ShadowFilter);
 
-        var pcf = session.Capture(SelfShadowScene(ShadowFilterMode.PcfSoft, 2.5f), 96, 96);
+        var pcf = session.Capture(SelfShadowScene(ShadowFilterMode.PcfSoft, 3.5f), 96, 96);
         Assert.Equal(ShadowFilterMode.PcfSoft, session.Statistics.ShadowFilter);
 
         Assert.NotEqual(point.Rgba, pcf.Rgba);
@@ -593,9 +604,8 @@ public sealed class D3D12Pr2AntialiasingAndShadingGpuTests
         });
         var withAo = session.Capture(withAoFrame, 96, 72);
 
-        Assert.Equal(2, session.Statistics!.ScreenSpaceAoPassDrawCalls);
-        Assert.Contains("ssao:raw", session.LastRecordings.Select(r => r.Channel));
-        Assert.Contains("ssao:composite", session.LastRecordings.Select(r => r.Channel));
+        Assert.Equal(1, session.Statistics!.ScreenSpaceAoPassDrawCalls);
+        Assert.True(session.ModernV2Statistics!.SemanticSsaoActive);
 
         // Background top-left pixel (0, 0) must remain completely unchanged.
         for (int c = 0; c < 4; c++)
@@ -733,7 +743,11 @@ public sealed class D3D12Pr2AntialiasingAndShadingGpuTests
             [new(new Vector3(0.2f, 0.2f, 0.2f), DoubleSided: true), new(new Vector3(0.2f, 0.2f, 0.2f), DoubleSided: true)]);
         return new(style,
             options: new(OriginalAlphaBlendMode.Normal, true, false, SelfShadow: shadow)
-            { ShadowFilter = filterMode, ShadowSoftness = softness },
+            {
+                ShadowFilter = filterMode,
+                ShadowSoftness = softness,
+                ModernV2 = new ModernV2Options(Shadow: new ModernV2ShadowOptions(ShadowSoftness: softness)),
+            },
             materials:
             [
                 new OriginalFrameMaterialFlags(CastSelfShadow: false, ReceiveSelfShadow: true, CastGroundShadow: false),

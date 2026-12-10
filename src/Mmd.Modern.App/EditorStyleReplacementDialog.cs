@@ -7,7 +7,7 @@ using Avalonia.Media;
 using Avalonia.Styling;
 using Mmd.Modern.Application;
 using Mmd.Modern.Plugins;
-using Mmd.Modern.Rendering.D3D12;
+using Mmd.Modern.ViewOutput;
 using Mmd.Modern.ViewOutput.D3D12;
 using static Mmd.Modern.App.EditorLocalization;
 
@@ -30,8 +30,8 @@ internal sealed class EditorStyleReplacementDialog : Window
     private readonly TextBlock statusText = new() { TextWrapping = TextWrapping.Wrap, FontSize = 12 };
     private readonly Button cancelButton = new() { Name = "CancelStyleReplacementButton", IsCancel = true, MinWidth = 88 };
     private readonly Button confirmButton = new() { Name = "ConfirmStyleReplacementButton", IsDefault = true, MinWidth = 112 };
-    private D3D12ViewRenderingStyleReplacementInspection? currentInspection;
-    private D3D12ViewRenderingStyleReplacementPlan? currentPlan;
+    private ViewRenderingStyleReplacementInspection? currentInspection;
+    private ViewRenderingStyleReplacementPlan? currentPlan;
     private bool busy;
 
     private EditorStyleReplacementDialog(Window owner, EditorProjectWorkspace workspace, EditorPluginService? pluginService)
@@ -107,11 +107,8 @@ internal sealed class EditorStyleReplacementDialog : Window
         return dialog.ShowDialog<bool>(owner);
     }
 
-    private (D3D12ViewStyleCatalog StyleCatalog, D3D12StylePresetCatalog PresetCatalog) GetLiveCatalogs()
-    {
-        return (pluginService?.CurrentStyleCatalog ?? workspace.StyleCatalog,
-            pluginService?.CurrentPresetCatalog ?? workspace.PresetCatalog);
-    }
+    private D3D12ViewStyleCatalog GetLiveStyleCatalog()
+        => pluginService?.CurrentStyleCatalog ?? workspace.StyleCatalog;
 
     private void RebuildState()
     {
@@ -129,8 +126,8 @@ internal sealed class EditorStyleReplacementDialog : Window
             return;
         }
 
-        var (styleCatalog, presetCatalog) = GetLiveCatalogs();
-        currentInspection = D3D12ViewRenderingStyleReplacements.Inspect(session, presetCatalog);
+        var styleCatalog = GetLiveStyleCatalog();
+        currentInspection = D3D12ViewRenderingStyleReplacements.Inspect(session, styleCatalog);
         var objectNames = session.Objects.ToDictionary(item => item.Id, item => item.Name);
         var availableChoices = BuildAvailableChoices(currentInspection.AvailableStyles, styleCatalog);
         var validTargets = availableChoices.Select(c => c.StableId).ToHashSet(StringComparer.Ordinal);
@@ -176,7 +173,7 @@ internal sealed class EditorStyleReplacementDialog : Window
     }
 
     private Border BuildMissingStyleCard(
-        D3D12ViewRenderingStyleReference missing,
+        ViewRenderingStyleReference missing,
         IReadOnlyList<TargetStyleChoice> availableChoices,
         IReadOnlyDictionary<Guid, string> objectNames,
         string lang)
@@ -313,7 +310,7 @@ internal sealed class EditorStyleReplacementDialog : Window
     }
 
     private IReadOnlyList<TargetStyleChoice> BuildAvailableChoices(
-        IReadOnlyList<D3D12StylePresetResult> available,
+        IReadOnlyList<ViewStylePresetResult> available,
         D3D12ViewStyleCatalog styleCatalog)
     {
         string lang = CurrentLanguage;
@@ -323,7 +320,7 @@ internal sealed class EditorStyleReplacementDialog : Window
             if (preset.StableId is not { Length: > 0 } stableId)
                 continue;
             string label;
-            if (string.Equals(stableId, D3D12SurfaceStyleMap.DefaultStyleId, StringComparison.Ordinal))
+            if (string.Equals(stableId, ViewStyleConstants.DefaultStyleId, StringComparison.Ordinal))
             {
                 label = Text("Mda.Text.Context.Inspector.Style.Option.Mmd");
             }
@@ -350,8 +347,8 @@ internal sealed class EditorStyleReplacementDialog : Window
             return;
         }
 
-        var (_, presetCatalog) = GetLiveCatalogs();
-        currentPlan = D3D12ViewRenderingStyleReplacements.Prepare(session, presetCatalog, selectedReplacements);
+        var styleCatalog = GetLiveStyleCatalog();
+        currentPlan = D3D12ViewRenderingStyleReplacements.Prepare(session, styleCatalog, selectedReplacements);
         confirmButton.IsEnabled = !busy && currentPlan.CanConfirm;
         statusText.Text = currentPlan.CanConfirm
             ? ""

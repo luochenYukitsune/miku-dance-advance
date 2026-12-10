@@ -81,12 +81,12 @@ public partial class EditorPreviewSettingsWindow : Window
         if (forceRefresh || ViewModel.CapabilitiesReady)
             ViewModel.BeginCapabilitiesProbe();
 
+        var runtime = ViewModel.RuntimeInfo;
+        var paths = runtime is null ? null : EditorOptionalRuntimePaths.Resolve();
+        EditorPreviewCapabilities capabilities;
         try
         {
-            var capabilities = await queryCapabilities(forceRefresh, cts.Token);
-            if (closed || cts.IsCancellationRequested || generation != probeGeneration) return false;
-            ViewModel.ApplyCapabilities(capabilities);
-            return true;
+            capabilities = await queryCapabilities(forceRefresh, cts.Token);
         }
         catch (OperationCanceledException) when (closed || cts.IsCancellationRequested || generation != probeGeneration)
         {
@@ -94,16 +94,19 @@ public partial class EditorPreviewSettingsWindow : Window
         }
         catch (Exception error) when (error is not OutOfMemoryException)
         {
-            if (closed || generation != probeGeneration) return false;
-            ViewModel.ApplyCapabilities(new() { DeviceUnavailableReason = "D3D12 设备检查未完成，可重试或检查显卡驱动。" });
-            return true;
+            capabilities = new() { DeviceUnavailableReason = "D3D12 设备检查未完成，可重试或检查显卡驱动。" };
         }
         finally
         {
-            cts.Dispose();
             if (ReferenceEquals(probeCts, cts))
                 probeCts = null;
+            cts.Dispose();
         }
+        if (closed || cts.IsCancellationRequested || generation != probeGeneration) return false;
+        if (paths is not null)
+            EditorPreviewCapabilities.CacheObserved(paths, runtime?.AdapterName, capabilities);
+        ViewModel.ApplyCapabilities(capabilities);
+        return true;
     }
 
     private async void RefreshCapabilities(object? sender, RoutedEventArgs args)
@@ -116,6 +119,7 @@ public partial class EditorPreviewSettingsWindow : Window
     private void ApplyBalancedPreset(object? sender, RoutedEventArgs args) => ViewModel.ApplyBuiltInPreset(BuiltInPreviewPresetKind.Balanced);
     private void ApplyHighPreset(object? sender, RoutedEventArgs args) => ViewModel.ApplyBuiltInPreset(BuiltInPreviewPresetKind.High);
     private void ApplyUltraRayTracedPreset(object? sender, RoutedEventArgs args) => ViewModel.ApplyBuiltInPreset(BuiltInPreviewPresetKind.UltraRayTraced);
+    private void ResolvePhysicalStageConflictClick(object? sender, RoutedEventArgs args) => ViewModel.ResolvePhysicalStageConflict();
 
     private bool RejectInvalidInputs()
     {

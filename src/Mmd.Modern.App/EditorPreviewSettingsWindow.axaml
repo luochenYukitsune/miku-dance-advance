@@ -338,6 +338,12 @@
       <ScrollViewer Name="MiddleSettingsScroll" Grid.Column="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
         <StackPanel Margin="20,18,20,24" Spacing="16">
           <TextBlock Name="PreviewCapabilityProbingNotice" Text="{Binding CapabilityProbingNotice}" Classes="caption" IsVisible="{Binding IsProbingCapabilities}" />
+          <Border Name="PhysicalStageConflictBanner" Background="{DynamicResource EditorInputSurface}" BorderBrush="{DynamicResource MdaDanger}" BorderThickness="1" CornerRadius="6" Padding="12,10" IsVisible="{Binding HasPhysicalStageConflict}">
+            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+              <TextBlock Name="PhysicalStageConflictMessageText" Text="{Binding PhysicalStageConflictMessage}" TextWrapping="Wrap" VerticalAlignment="Center" />
+              <Button Name="ResolvePhysicalStageConflictButton" Grid.Column="1" Content="{Binding PhysicalStageConflictFixLabel}" Click="ResolvePhysicalStageConflictClick" IsVisible="{Binding CanResolvePhysicalStageConflict}" VerticalAlignment="Center" />
+            </Grid>
+          </Border>
 
           <!-- Category 0: Overview & Presets -->
           <StackPanel Name="CategoryOverviewPanel" Spacing="16" IsVisible="{Binding IsCategoryOverview}">
@@ -590,6 +596,53 @@
                 <validated:EditorValueSlider Grid.Column="2" Margin="12,0,0,0" Minimum="0" Maximum="2" SmallChange="0.05" LargeChange="0.25" Step="0.05" DefaultValue="1" Number="{Binding V2LightingFeedbackStrength, Mode=TwoWay}" IsEnabled="{Binding IsModernV2Editable}" local:PreviewHelp.Topic="help.v2.lightingFeedback" ToolTip.Tip="{DynamicResource Mda.Text.Slider.Hint}" AutomationProperties.Name="{Binding V2LightingFeedbackLabel}" />
               </Grid>
               <TextBlock Name="V2LightingFeedbackHintText" Text="{Binding V2LightingFeedbackHint}" Classes="caption" Margin="164,0,0,0" />
+              <Expander Classes="outputAdvanced" Name="V2LightingFeedbackExpander" Header="{Binding V2LightingFeedbackAdvancedLabel}" IsExpanded="True">
+                <StackPanel Spacing="10">
+                  <Grid ColumnDefinitions="164,130,*" Background="Transparent" local:PreviewHelp.Topic="help.v2.lightingFeedback">
+                    <TextBlock Text="{Binding V2ChromaticAmbientTintLabel}" Classes="label" />
+                    <validated:EditorNumericUpDown Name="V2ChromaticAmbientTintBox" Grid.Column="1" MenuDefaultValue="0.45" Value="{Binding V2ChromaticAmbientTintStrength}" Minimum="0" Maximum="1" Increment="0.05" FormatString="0.##" IsEnabled="{Binding IsModernV2Editable}" AutomationProperties.Name="{Binding V2ChromaticAmbientTintLabel}" />
+                    <validated:EditorValueSlider Grid.Column="2" Margin="12,0,0,0" Minimum="0" Maximum="1" SmallChange="0.01" LargeChange="0.1" Step="0.01" DefaultValue="0.45" Number="{Binding V2ChromaticAmbientTintStrength, Mode=TwoWay}" IsEnabled="{Binding IsModernV2Editable}" ToolTip.Tip="{DynamicResource Mda.Text.Slider.Hint}" AutomationProperties.Name="{Binding V2ChromaticAmbientTintLabel}" />
+                  </Grid>
+                  <Grid ColumnDefinitions="164,130,*" Background="Transparent" local:PreviewHelp.Topic="help.v2.lightingFeedback">
+                    <TextBlock Text="{Binding V2AmbientFloorConvergenceLabel}" Classes="label" />
+                    <validated:EditorNumericUpDown Name="V2AmbientFloorConvergenceBox" Grid.Column="1" MenuDefaultValue="0.65" Value="{Binding V2AmbientFloorConvergence}" Minimum="0" Maximum="1" Increment="0.05" FormatString="0.##" IsEnabled="{Binding IsModernV2Editable}" AutomationProperties.Name="{Binding V2AmbientFloorConvergenceLabel}" />
+                    <validated:EditorValueSlider Grid.Column="2" Margin="12,0,0,0" Minimum="0" Maximum="1" SmallChange="0.01" LargeChange="0.1" Step="0.01" DefaultValue="0.65" Number="{Binding V2AmbientFloorConvergence, Mode=TwoWay}" IsEnabled="{Binding IsModernV2Editable}" ToolTip.Tip="{DynamicResource Mda.Text.Slider.Hint}" AutomationProperties.Name="{Binding V2AmbientFloorConvergenceLabel}" />
+                  </Grid>
+                  <Grid ColumnDefinitions="164,130,*" Background="Transparent" local:PreviewHelp.Topic="help.v2.lightingFeedback">
+                    <TextBlock Text="{Binding V2DarkSceneAmbientFloorLabel}" Classes="label" />
+                    <validated:EditorNumericUpDown Name="V2DarkSceneAmbientFloorBox" Grid.Column="1" MenuDefaultValue="0.06" Value="{Binding V2DarkSceneAmbientFloor}" Minimum="0" Maximum="0.5" Increment="0.01" FormatString="0.###" IsEnabled="{Binding IsModernV2Editable}" AutomationProperties.Name="{Binding V2DarkSceneAmbientFloorLabel}" />
+                    <validated:EditorValueSlider Grid.Column="2" Margin="12,0,0,0" Minimum="0" Maximum="0.5" SmallChange="0.01" LargeChange="0.05" Step="0.01" DefaultValue="0.06" Number="{Binding V2DarkSceneAmbientFloor, Mode=TwoWay}" IsEnabled="{Binding IsModernV2Editable}" ToolTip.Tip="{DynamicResource Mda.Text.Slider.Hint}" AutomationProperties.Name="{Binding V2DarkSceneAmbientFloorLabel}" />
+                  </Grid>
+                  <Grid ColumnDefinitions="164,130,*" Background="Transparent" local:PreviewHelp.Topic="help.v2.lightingFeedback">
+                    <TextBlock Text="{Binding V2RimStrengthLabel}" Classes="label" />
+                    <validated:EditorNumericUpDown Name="V2RimStrengthBox" Grid.Column="1" MenuDefaultValue="0.35" Value="{Binding V2RimStrength}" Minimum="0" Maximum="2" Increment="0.05" FormatString="0.##" IsEnabled="{Binding IsModernV2Editable}" AutomationProperties.Name="{Binding V2RimStrengthLabel}" />
+                    <validated:EditorValueSlider Grid.Column="2" Margin="12,0,0,0" Minimum="0" Maximum="2" SmallChange="0.05" LargeChange="0.2" Step="0.05" DefaultValue="0.35" Number="{Binding V2RimStrength, Mode=TwoWay}" IsEnabled="{Binding IsModernV2Editable}" ToolTip.Tip="{DynamicResource Mda.Text.Slider.Hint}" AutomationProperties.Name="{Binding V2RimStrengthLabel}" />
+                  </Grid>
+                  <Grid ColumnDefinitions="164,130,*" Background="Transparent" local:PreviewHelp.Topic="help.v2.lightingFeedback">
+                    <TextBlock Text="{Binding V2TerminatorWarmBandLabel}" Classes="label" />
+                    <validated:EditorNumericUpDown Name="V2TerminatorWarmBandBox" Grid.Column="1" MenuDefaultValue="0.18" Value="{Binding V2TerminatorWarmBandStrength}" Minimum="0" Maximum="1" Increment="0.02" FormatString="0.##" IsEnabled="{Binding IsModernV2Editable}" AutomationProperties.Name="{Binding V2TerminatorWarmBandLabel}" />
+                    <validated:EditorValueSlider Grid.Column="2" Margin="12,0,0,0" Minimum="0" Maximum="1" SmallChange="0.01" LargeChange="0.1" Step="0.01" DefaultValue="0.18" Number="{Binding V2TerminatorWarmBandStrength, Mode=TwoWay}" IsEnabled="{Binding IsModernV2Editable}" ToolTip.Tip="{DynamicResource Mda.Text.Slider.Hint}" AutomationProperties.Name="{Binding V2TerminatorWarmBandLabel}" />
+                  </Grid>
+                  <Grid ColumnDefinitions="164,130,*" Background="Transparent" local:PreviewHelp.Topic="help.v2.lightingFeedback">
+                    <TextBlock Text="{Binding V2ShadowHueShiftLabel}" Classes="label" />
+                    <validated:EditorNumericUpDown Name="V2ShadowHueShiftBox" Grid.Column="1" MenuDefaultValue="0.08" Value="{Binding V2ShadowHueShift}" Minimum="-0.5" Maximum="0.5" Increment="0.02" FormatString="0.##" IsEnabled="{Binding IsModernV2Editable}" AutomationProperties.Name="{Binding V2ShadowHueShiftLabel}" />
+                    <validated:EditorValueSlider Grid.Column="2" Margin="12,0,0,0" Minimum="-0.5" Maximum="0.5" SmallChange="0.01" LargeChange="0.1" Step="0.01" DefaultValue="0.08" Number="{Binding V2ShadowHueShift, Mode=TwoWay}" IsEnabled="{Binding IsModernV2Editable}" ToolTip.Tip="{DynamicResource Mda.Text.Slider.Hint}" AutomationProperties.Name="{Binding V2ShadowHueShiftLabel}" />
+                  </Grid>
+                  <Grid ColumnDefinitions="164,130,*" Background="Transparent" local:PreviewHelp.Topic="help.v2.lightingFeedback">
+                    <TextBlock Text="{Binding V2HairAnisotropicSpecularLabel}" Classes="label" />
+                    <validated:EditorNumericUpDown Name="V2HairAnisotropicSpecularBox" Grid.Column="1" MenuDefaultValue="0.35" Value="{Binding V2HairAnisotropicSpecularStrength}" Minimum="0" Maximum="2" Increment="0.05" FormatString="0.##" IsEnabled="{Binding IsModernV2Editable}" AutomationProperties.Name="{Binding V2HairAnisotropicSpecularLabel}" />
+                    <validated:EditorValueSlider Grid.Column="2" Margin="12,0,0,0" Minimum="0" Maximum="2" SmallChange="0.05" LargeChange="0.2" Step="0.05" DefaultValue="0.35" Number="{Binding V2HairAnisotropicSpecularStrength, Mode=TwoWay}" IsEnabled="{Binding IsModernV2Editable}" ToolTip.Tip="{DynamicResource Mda.Text.Slider.Hint}" AutomationProperties.Name="{Binding V2HairAnisotropicSpecularLabel}" />
+                  </Grid>
+                  <Grid Background="Transparent" local:PreviewHelp.Topic="help.v2.lightingFeedback">
+                    <CheckBox Name="V2EnableToonMultiLightBandingCheckBox" Content="{Binding V2EnableToonMultiLightBandingLabel}" IsChecked="{Binding V2EnableToonMultiLightBanding}" IsEnabled="{Binding IsModernV2Editable}" />
+                  </Grid>
+                  <Grid ColumnDefinitions="164,130,*" Background="Transparent" local:PreviewHelp.Topic="help.v2.lightingFeedback">
+                    <TextBlock Text="{Binding V2MultiLightMaxContributionLabel}" Classes="label" />
+                    <validated:EditorNumericUpDown Name="V2MultiLightMaxContributionBox" Grid.Column="1" MenuDefaultValue="0.85" Value="{Binding V2MultiLightMaxContribution}" Minimum="0" Maximum="4" Increment="0.05" FormatString="0.##" IsEnabled="{Binding IsModernV2Editable}" AutomationProperties.Name="{Binding V2MultiLightMaxContributionLabel}" />
+                    <validated:EditorValueSlider Grid.Column="2" Margin="12,0,0,0" Minimum="0" Maximum="4" SmallChange="0.05" LargeChange="0.5" Step="0.05" DefaultValue="0.85" Number="{Binding V2MultiLightMaxContribution, Mode=TwoWay}" IsEnabled="{Binding IsModernV2Editable}" ToolTip.Tip="{DynamicResource Mda.Text.Slider.Hint}" AutomationProperties.Name="{Binding V2MultiLightMaxContributionLabel}" />
+                  </Grid>
+                </StackPanel>
+              </Expander>
             </StackPanel>
             <Separator IsVisible="{Binding IsModernV2}" />
 
@@ -736,6 +789,43 @@
               </Grid>
             </Expander>
             <TextBlock Text="{Binding DiffusionHint}" Classes="caption" />
+            <Separator />
+            <StackPanel Spacing="10">
+              <TextBlock Text="{Binding BloomSectionLabel}" Classes="section" />
+              <CheckBox Name="PreviewBloomEnabledBox" Content="{Binding BloomEnabledLabel}" IsChecked="{Binding BloomEnabled}" IsEnabled="{Binding IsModernEngine}" />
+              <Grid ColumnDefinitions="164,130,*">
+                <TextBlock Text="{Binding BloomThresholdLabel}" Classes="label" />
+                <validated:EditorNumericUpDown Name="PreviewBloomThresholdBox" Grid.Column="1" MenuDefaultValue="1.05" Value="{Binding BloomThreshold}" Minimum="0.01" Maximum="20" Increment="0.05" FormatString="0.##" IsEnabled="{Binding IsBloomEditable}" AutomationProperties.Name="{Binding BloomThresholdLabel}" />
+                <validated:EditorValueSlider Grid.Column="2" Margin="12,0,0,0" Minimum="0.01" Maximum="5" SmallChange="0.05" LargeChange="0.5" Step="0.05" DefaultValue="1.05" Number="{Binding BloomThreshold, Mode=TwoWay}" IsEnabled="{Binding IsBloomEditable}" ToolTip.Tip="{DynamicResource Mda.Text.Slider.Hint}" AutomationProperties.Name="{Binding BloomThresholdLabel}" />
+              </Grid>
+              <Grid ColumnDefinitions="164,130,*">
+                <TextBlock Text="{Binding BloomIntensityLabel}" Classes="label" />
+                <validated:EditorNumericUpDown Name="PreviewBloomIntensityBox" Grid.Column="1" MenuDefaultValue="0.25" Value="{Binding BloomIntensity}" Minimum="0" Maximum="4" Increment="0.05" FormatString="0.##" IsEnabled="{Binding IsBloomEditable}" AutomationProperties.Name="{Binding BloomIntensityLabel}" />
+                <validated:EditorValueSlider Grid.Column="2" Margin="12,0,0,0" Minimum="0" Maximum="4" SmallChange="0.05" LargeChange="0.5" Step="0.05" DefaultValue="0.25" Number="{Binding BloomIntensity, Mode=TwoWay}" IsEnabled="{Binding IsBloomEditable}" ToolTip.Tip="{DynamicResource Mda.Text.Slider.Hint}" AutomationProperties.Name="{Binding BloomIntensityLabel}" />
+              </Grid>
+              <Grid ColumnDefinitions="164,130,*">
+                <TextBlock Text="{Binding BloomScatterLabel}" Classes="label" />
+                <validated:EditorNumericUpDown Name="PreviewBloomScatterBox" Grid.Column="1" MenuDefaultValue="0.65" Value="{Binding BloomScatter}" Minimum="0" Maximum="1" Increment="0.05" FormatString="0.##" IsEnabled="{Binding IsBloomEditable}" AutomationProperties.Name="{Binding BloomScatterLabel}" />
+                <validated:EditorValueSlider Grid.Column="2" Margin="12,0,0,0" Minimum="0" Maximum="1" SmallChange="0.01" LargeChange="0.1" Step="0.01" DefaultValue="0.65" Number="{Binding BloomScatter, Mode=TwoWay}" IsEnabled="{Binding IsBloomEditable}" ToolTip.Tip="{DynamicResource Mda.Text.Slider.Hint}" AutomationProperties.Name="{Binding BloomScatterLabel}" />
+              </Grid>
+              <TextBlock Text="{Binding BloomHint}" Classes="caption" TextWrapping="Wrap" />
+            </StackPanel>
+            <Separator />
+            <StackPanel Spacing="10">
+              <TextBlock Text="{Binding AutoEmissiveSectionLabel}" Classes="section" />
+              <CheckBox Name="PreviewAutoEmissiveEnabledBox" Content="{Binding AutoEmissiveEnabledLabel}" IsChecked="{Binding AutoEmissiveEnabled}" IsEnabled="{Binding IsModernEngine}" />
+              <Grid ColumnDefinitions="164,130,*">
+                <TextBlock Text="{Binding AutoEmissiveIntensityLabel}" Classes="label" />
+                <validated:EditorNumericUpDown Name="PreviewAutoEmissiveIntensityBox" Grid.Column="1" MenuDefaultValue="1.5" Value="{Binding AutoEmissiveIntensity}" Minimum="0" Maximum="20" Increment="0.1" FormatString="0.##" IsEnabled="{Binding IsAutoEmissiveEditable}" AutomationProperties.Name="{Binding AutoEmissiveIntensityLabel}" />
+                <validated:EditorValueSlider Grid.Column="2" Margin="12,0,0,0" Minimum="0" Maximum="10" SmallChange="0.1" LargeChange="1" Step="0.1" DefaultValue="1.5" Number="{Binding AutoEmissiveIntensity, Mode=TwoWay}" IsEnabled="{Binding IsAutoEmissiveEditable}" ToolTip.Tip="{DynamicResource Mda.Text.Slider.Hint}" AutomationProperties.Name="{Binding AutoEmissiveIntensityLabel}" />
+              </Grid>
+              <Grid ColumnDefinitions="164,130,*">
+                <TextBlock Text="{Binding AutoEmissiveThresholdLabel}" Classes="label" />
+                <validated:EditorNumericUpDown Name="PreviewAutoEmissiveThresholdBox" Grid.Column="1" MenuDefaultValue="0.65" Value="{Binding AutoEmissiveThreshold}" Minimum="0.05" Maximum="1" Increment="0.05" FormatString="0.##" IsEnabled="{Binding IsAutoEmissiveEditable}" AutomationProperties.Name="{Binding AutoEmissiveThresholdLabel}" />
+                <validated:EditorValueSlider Grid.Column="2" Margin="12,0,0,0" Minimum="0.05" Maximum="1" SmallChange="0.01" LargeChange="0.1" Step="0.01" DefaultValue="0.65" Number="{Binding AutoEmissiveThreshold, Mode=TwoWay}" IsEnabled="{Binding IsAutoEmissiveEditable}" ToolTip.Tip="{DynamicResource Mda.Text.Slider.Hint}" AutomationProperties.Name="{Binding AutoEmissiveThresholdLabel}" />
+              </Grid>
+              <TextBlock Text="{Binding AutoEmissiveHint}" Classes="caption" TextWrapping="Wrap" />
+            </StackPanel>
           </StackPanel>
 
           <!-- Category 5: Hardware & Diagnostics -->

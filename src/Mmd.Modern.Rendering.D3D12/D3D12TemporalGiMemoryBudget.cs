@@ -162,7 +162,7 @@ internal static class D3D12TemporalGiMemoryBudget
         ulong Buffer(ulong bytes)=>Allocation(ResourceDescription.Buffer(bytes));
         ulong Image(Format format,ResourceFlags flags,int w,int h)
             =>Allocation(ResourceDescription.Texture2D(format,(uint)w,(uint)h,mipLevels:1,flags:flags));
-        var depthFormat=frame?.Options?.GroundShadow?.UseStencil==true?Format.D24_UNorm_S8_UInt:Format.D32_Float;
+        var depthFormat=frame?.Options?.GroundShadow?.UseStencil==true?Format.D32_Float_S8X24_UInt:Format.D32_Float;
         ulong workspace=checked(Image(Format.R32_Float,ResourceFlags.AllowRenderTarget,width,height)
             +Image(Format.R32G32_Float,ResourceFlags.AllowRenderTarget,width,height)
             +Image(Format.R8_UNorm,ResourceFlags.AllowRenderTarget,width,height)

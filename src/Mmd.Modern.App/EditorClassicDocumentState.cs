@@ -1,8 +1,7 @@
 using Mmd.Modern.Application;
 using Mmd.Modern.Core;
 using Mmd.Modern.Formats;
-using Mmd.Modern.Rendering.D3D9.Compatibility;
-using Mmd.Modern.ViewOutput.D3D9.Compatibility;
+using Mmd.Modern.ViewOutput;
 
 namespace Mmd.Modern.App;
 
@@ -17,20 +16,24 @@ internal sealed partial class EditorClassicDocumentState : IEditorPreparedProjec
     private readonly Dictionary<Guid, ModelIdentity> models;
     private readonly Dictionary<Guid, AccessoryIdentity> accessories;
 
-    internal D3D9EmmPmaState? Emm { get; }
-    internal D3D9EffectResourceTree? Tree { get; }
-    internal D3D9FrozenEffectProjectState? FrozenEffects { get; }
-    internal D3D9ClassicAccessoryAssetsState? AccessoryAssets { get; }
-    internal D3D9ClassicEffectsPreparation? Effects { get; }
+    internal IClassicCompatPreparedProject? PreparedProject { get; }
+    internal IClassicCompatAccessoryAssets? AccessoryAssets { get; }
+    internal IClassicCompatEffectsPreparation? Effects { get; }
+    internal EmmImportPlan? EmmImportPlan => Effects?.ImportPlan ?? PreparedProject?.EmmImportPlan;
+    internal EmmDocument? EmmDocument => Effects?.Document ?? PreparedProject?.EmmDocument;
+    internal bool HasEmm => Effects is not null || PreparedProject?.HasEmm == true;
+    internal bool HasTree => Effects?.HasTree == true || PreparedProject?.HasTree == true;
+    internal bool HasFrozenEffects => Effects?.HasFrozenEffects == true || PreparedProject?.HasFrozenEffects == true;
     public EditorProjectFormat Format => EditorProjectFormat.Classic;
 
-    private EditorClassicDocumentState(SceneProjectSession session, D3D9EmmPmaState? emm,
-        D3D9EffectResourceTree? tree, D3D9FrozenEffectProjectState? frozenEffects,
-        D3D9ClassicAccessoryAssetsState? accessoryAssets, D3D9ClassicEffectsPreparation? effects,
+    private EditorClassicDocumentState(SceneProjectSession session, IClassicCompatPreparedProject? preparedProject,
+        IClassicCompatAccessoryAssets? accessoryAssets, IClassicCompatEffectsPreparation? effects,
         bool originalModelPaths)
     {
         ArgumentNullException.ThrowIfNull(session);
-        Emm = emm; Tree = tree; FrozenEffects = frozenEffects; AccessoryAssets = accessoryAssets; Effects = effects;
+        PreparedProject = preparedProject;
+        AccessoryAssets = accessoryAssets ?? preparedProject?.AccessoryAssets;
+        Effects = effects ?? preparedProject?.Effects;
         var authored = session.CaptureAuthoredContent().Motions.ToDictionary(value => value.ObjectId, value => value.Model);
         models = session.Objects.ToDictionary(value => value.Id,
             value => new ModelIdentity(value.SourcePath, value.Source, authored.GetValueOrDefault(value.Id)));
@@ -41,24 +44,34 @@ internal sealed partial class EditorClassicDocumentState : IEditorPreparedProjec
         ValidateAccessoryAssets(session);
     }
 
+    internal static EditorClassicDocumentState CreateEmptyForTests(SceneProjectSession session)
+        => new(session, null, null, null, originalModelPaths: false);
+
+    private EditorClassicDocumentState CreateWithEffects(SceneProjectSession session, IClassicCompatEffectsPreparation effects)
+    {
+        var updatedPrepared = PreparedProject is not null
+            ? PreparedProject.WithEffects(effects, AccessoryAssets)
+            : EditorClassicCompatHost.LoadFactory().CreatePreparedProject(effects, AccessoryAssets);
+        return new(session, updatedPrepared, AccessoryAssets, effects, originalModelPaths: false) { Toons = Toons };
+    }
+
     /// <summary>Retains exactly the metadata validated by the store. Recover does not inspect originals,
     /// and is called only when the package actually has frozen effect decisions.</summary>
-    internal static EditorClassicDocumentState FromPrepared(D3D9ClassicPreparedProject prepared)
+    internal static EditorClassicDocumentState FromPrepared(IClassicCompatPreparedProject prepared)
     {
         ArgumentNullException.ThrowIfNull(prepared);
-        var effects = prepared.FrozenEffects is not null ? D3D9ClassicEffectsPreparation.Recover(prepared) : null;
-        return new(prepared.Package.Session, prepared.Emm, prepared.Tree, prepared.FrozenEffects,
-            prepared.AccessoryAssets, effects, originalModelPaths: false);
+        return new(prepared.Package.Session, prepared, prepared.AccessoryAssets, prepared.Effects, originalModelPaths: false);
     }
 
     /// <summary>Adopts an explicitly captured production import. Its model source paths must identify
     /// the same originals used to plan effects; this method never searches a model's directory.</summary>
     internal static EditorClassicDocumentState Capture(SceneProjectSession session,
-        D3D9ClassicEffectsPreparation effects, D3D9ClassicAccessoryAssetsState? accessoryAssets = null)
+        IClassicCompatEffectsPreparation effects, IClassicCompatAccessoryAssets? accessoryAssets = null,
+        IClassicCompatRuntimeFactory? compatFactory = null)
     {
         ArgumentNullException.ThrowIfNull(effects);
-        var state = new EditorClassicDocumentState(session, effects.Emm, effects.Tree, effects.FrozenEffects,
-            accessoryAssets, effects, originalModelPaths: true);
+        var prepared = (compatFactory ?? EditorClassicCompatHost.LoadFactory()).CreatePreparedProject(effects, accessoryAssets);
+        var state = new EditorClassicDocumentState(session, prepared, accessoryAssets, effects, originalModelPaths: true);
         if (session.UnpreparedAccessoryIndices.Count != 0)
             throw new NotSupportedException("Classic import requires every declared accessory to have its prepared original assets.");
         return state;
@@ -95,7 +108,7 @@ internal sealed partial class EditorClassicDocumentState : IEditorPreparedProjec
 
     /// <summary>Legacy metadata stays available for inspection and preservation; execution requires an
     /// explicit frozen positive or null assignment for every live object.</summary>
-    internal D3D9ClassicEffectsPreparation RequireEffects(SceneProjectSession session)
+    internal IClassicCompatEffectsPreparation RequireEffects(SceneProjectSession session)
     {
         ValidateSession(session);
         if (session.UnpreparedAccessoryIndices.Count != 0)
@@ -117,17 +130,11 @@ internal sealed partial class EditorClassicDocumentState : IEditorPreparedProjec
                 || !ReferenceEquals(pair.Value, expected.Model))
                 throw new InvalidDataException("A Classic save-only model override differs from its frozen document model. Prepare the changed document explicitly.");
         if (Effects is not null) options = Effects.CreateSaveOptions(session, options, token);
-        else
-        {
-            // Preserve validated legacy metadata without inventing missing frozen choices. It still
-            // cannot execute, and unknown package data remains owned by the neutral retained state.
-            options = D3D9ClassicProjectStore.CreateSaveOptions(options);
-            if (Emm is not null) options = D3D9EmmPma.CreateSaveOptions(session, Emm, options);
-            if (Tree is not null) options = D3D9EffectResourceTree.CreateSaveOptions(session, Tree, options);
-        }
+        else if (PreparedProject is not null) options = PreparedProject.CreatePreserveMetadataSaveOptions(session, options);
+        else options = EditorClassicCompatHost.LoadFactory().CreateProjectSaveOptions(options);
         token.ThrowIfCancellationRequested();
         if (AccessoryAssets is not null)
-            options = D3D9ClassicAccessoryAssets.CreateSaveOptions(session, AccessoryAssets, options);
+            options = AccessoryAssets.CreateSaveOptions(session, options);
         return CreateToonSaveOptions(session, options, token);
     }
 
@@ -135,16 +142,15 @@ internal sealed partial class EditorClassicDocumentState : IEditorPreparedProjec
     {
         if (models.Keys.Any(accessories.ContainsKey))
             throw new InvalidDataException("Classic models and accessories require independent object identities.");
-        if (Emm is null)
+        if (!HasEmm)
         {
-            if (FrozenEffects is not null || Effects is not null)
+            if (HasFrozenEffects || Effects is not null)
                 throw new InvalidDataException("Frozen Classic effects require their exact EMM import metadata.");
             return;
         }
-        if (Effects is not null && (!ReferenceEquals(Effects.Emm, Emm)
-            || !ReferenceEquals(Effects.FrozenEffects, FrozenEffects) || !ReferenceEquals(Effects.Tree, Tree)))
+        if (Effects is not null && PreparedProject is not null && !PreparedProject.MatchesEffects(Effects))
             throw new InvalidDataException("Classic effect preparation does not own the retained document metadata.");
-        var plan = Emm.ImportPlan;
+        var plan = EmmImportPlan ?? throw new InvalidDataException("Classic EMM import plan is missing.");
         if (plan.LiveObjects.Count != models.Count + accessories.Count)
             throw new InvalidDataException("Classic EMM bindings must cover the complete live model/accessory set.");
         foreach (var binding in plan.LiveObjects)

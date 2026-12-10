@@ -34,7 +34,7 @@ MdaV2SurfaceOutput MdaV2EvaluateSurface(MdaV2SurfaceInput sIn, DrawConstantsData
     float3 albedo = albedoSample.rgb;
     if ((sIn.MaterialFlags & (MDA_MAT_SUB_TEXTURE_MULTIPLY | MDA_MAT_SUB_TEXTURE_ADD)) != 0u)
         albedo = MdaV2ApplySubTexture(drawData, albedo, sIn.AdditionalUv, subTexAlpha);
-    float alpha = WutheringV2ClipAndResolveAlpha(drawData, albedoSample.a * subTexAlpha, sIn.MaterialFlags);
+    float alpha = saturate(albedoSample.a * subTexAlpha);
 
     // Wuthering Waves detail micro-contrast albedo transform
     if (bodyDetailMetal.x > 1e-4)
@@ -45,7 +45,7 @@ MdaV2SurfaceOutput MdaV2EvaluateSurface(MdaV2SurfaceInput sIn, DrawConstantsData
     }
 
     float3 geoN = WutheringV2SafeNormalize(sIn.WorldNormal, float3(0.0, 1.0, 0.0));
-    if (!sIn.IsFrontFace)
+    if (!sIn.IsFrontFace && drawData.ReactiveAndPolicy.w > 0.5 && dot(geoN, sIn.ViewDir) < 0.0)
         geoN = -geoN;
 
     // Clean cotangent-frame normal perturbation (eliminates MikkTangentCorners PS barycentric interpolation)
@@ -58,6 +58,8 @@ MdaV2SurfaceOutput MdaV2EvaluateSurface(MdaV2SurfaceInput sIn, DrawConstantsData
 
     float hairVisDummy = 1.0;
     float shadowVis = WutheringV2EvalPrimaryShadow(sIn, drawData, geoN, shadingN, lightDir, false, false, false, worldDx, worldDy, hairVisDummy);
+    MdaV2ClipGeometricCoverage(drawData, alpha, sIn.WorldNormal);
+    alpha = MdaV2ApplySubTextureToonAlpha(drawData, alpha, sIn.MaterialFlags, dot(geoN, lightDir), shadowVis);
 
     float4 maskMap = WutheringV2SamplePluginLevel(drawData, 2u, MDA_SAMPLER_LINEAR_WRAP, sIn.Uv, float4(0.5, 0.5, 0.0, 1.0));
     float edge = 1.0 - bodyShadowWarm.x * maskMap.r;
@@ -82,14 +84,18 @@ MdaV2SurfaceOutput MdaV2EvaluateSurface(MdaV2SurfaceInput sIn, DrawConstantsData
     factor *= lerp(1.0, bandA * bandB, saturate(bodyShadowWarm.w));
     float3 paletteFactor = lerp(float3(1.0, 1.0, 1.0), max(factor, 0.0), saturate(bodyShadowWarm.z));
 
-    float3 lowFreqAmbient = MdaV2ComputeLowFrequencyAmbient(shadingN, sIn.ScreenUv, true);
-    float3 ambientBase = MdaV2ResolveAmbientBase(drawData, lowFreqAmbient, false);
+    MdaV2GiContext gi = MdaV2BeginRayGiAmbient(drawData, shadingN, sIn.ScreenUv, true, false, sIn.MaterialFlags);
+    float3 lowFreqAmbient = gi.LowFreqAmbient;
+    float3 ambientBase = gi.AmbientBase;
     float3 shadowEnvTint = lerp(float3(1.0, 1.0, 1.0),
         max(lowFreqAmbient / max(LuminanceRec709(lowFreqAmbient), 0.15), 0.25),
         g_AmbientTintAndStrength.w * 0.55);
     float3 litEnergy = max(lightColor * 1.05, ambientBase);
     float3 shadowEnergy = shadowEnvTint * max(lightColor * 0.92, ambientBase);
     float3 directColor = albedo * paletteFactor * lerp(shadowEnergy, litEnergy, saturate(litFactor));
+    directColor = MdaV2ApplyCharacterRayGiAndAo(drawData, gi, albedo, directColor, litEnergy, paletteFactor);
+    float3 nativePaletteBudget = MdaV2ComputeNativePaletteBudget(
+        drawData, sIn.MaterialFlags, albedo, litEnergy, directColor, paletteFactor);
 
     float3 halfVec = WutheringV2SafeNormalize(lightDir + sIn.ViewDir, shadingN);
     float directPeak = max(directColor.r, max(directColor.g, directColor.b));
@@ -120,7 +126,8 @@ MdaV2SurfaceOutput MdaV2EvaluateSurface(MdaV2SurfaceInput sIn, DrawConstantsData
         matcapDelta = (changed - c) * gate * max(lightColor, ambientBase);
     }
 
-    float3 multiLight = MdaV2EvaluateAdditionalNativeLights(drawData, sIn.WorldPosition, shadingN, albedo, false, false);
+    float3 multiLight = MdaV2EvaluateAdditionalNativeLights(
+        drawData, sIn.WorldPosition, shadingN, albedo, false, false, nativePaletteBudget);
     float3 color = max(directColor + specContrib + matcapDelta + multiLight + max(drawData.EmissionAndCutoff.rgb, 0.0), 0.0);
 
     // Wuthering Waves polar-angle directional Fresnel rim

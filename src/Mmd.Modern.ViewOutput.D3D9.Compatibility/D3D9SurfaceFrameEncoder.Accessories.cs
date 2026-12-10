@@ -55,7 +55,7 @@ internal sealed partial class D3D9SurfaceFrameEncoder
             var binding = objects[item.ObjectId]; var inputs = item.Inputs;
             var source = inputs.SourceGeometry;
             var document = inputs.Document ?? throw new InvalidDataException("Accessory rendering requires the original parsed X document.");
-            D3D9SurfacePreflight.ValidateScene(inputs.Source, request.EffectiveQuality, HasClassicPassInputs);
+            D3D9SurfacePreflight.ValidateScene(inputs.Source, request.EffectiveQuality, HasClassicPassInputs, allowMaterialEmission: true);
             if (!ReferenceEquals(document, item.Asset.Document) || item.Asset.Index != item.Sample.Index
                 || sourceFrame != inputs.SourceFrame || item.Sample.Visible != inputs.Pose.Visible
                 || item.Sample.Opacity != inputs.Pose.Opacity || source.AdditionalUvs is not null

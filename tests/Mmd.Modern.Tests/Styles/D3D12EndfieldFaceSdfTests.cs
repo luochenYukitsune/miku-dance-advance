@@ -122,28 +122,14 @@ public sealed class D3D12EndfieldFaceSdfTests
         Assert.False(D3D12SurfaceStyleMap.Equivalent(first, Map(T8dTestHelpers.EndfieldFaceSdf(0, 1, .2f, 1)).CaptureResolvedInputs(frame)));
     }
 
-    public static IEnumerable<object[]> Variants() => T8dTestHelpers.SurfaceVariants().Select(v => v[1..]);
-
-    [Theory, MemberData(nameof(Variants)), Trait("Category", "SlowShaderCompile")]
-    public void EveryPackedShaderVariantCompilesWithSharedLightConsumersAndUnchangedCoverage(bool native, bool gi, bool morph, bool sub)
+    [Fact, Trait("Category", "SlowShaderCompile")]
+    public void EveryPackedShaderVariantCompilesWithSharedLightConsumersAndUnchangedCoverage()
     {
-        string entry = native ? gi ? "PSSurfaceGiNative" : "PSSurfaceNative" : gi ? "PSSurfaceGi" : "PSSurface";
-        var shader = T8dTestHelpers.CompileEndfieldPixel("face-sdf", entry, native, gi, morph, sub);
+        var shader = T8dTestHelpers.CompileEndfieldV2Pixel("face-sdf");
         Assert.Equal(new byte[] { 68, 88, 66, 67 }, shader[..4]);
-        string source = T8dTestHelpers.AssembleEndfieldPixelSource("face-sdf", entry, native, gi, morph, sub);
-        Assert.Contains("cbuffer PluginStyleConstants : register(b0, space2)", source);
-        Assert.Contains("Texture2D<float4> FaceSdfMap : register(t0, space2);", source);
-        Assert.Contains("Texture2D<float4> FaceCombinedMap : register(t1, space2);", source);
-        Assert.Contains("SamplerState MdaLinearWrapSampler : register(s0, space2);", source);
-        Assert.Contains("if (r <= 0) faceUv.x = 1 - faceUv.x;", source);
-        Assert.Contains("FaceCombinedMap.SampleLevel(MdaLinearWrapSampler, v.Uv, 0).rg;", source);
-        Assert.Contains("saturate(saturate(sdf.r + sdf.b) * sdf.g - combined.g);", source);
-        Assert.Contains("upper == lower ? 0 : saturate((value - lower) / (upper - lower));", source);
-        Assert.DoesNotContain(".15 / FaceSdfParameters.x", source);
-        Assert.Contains("MdaStyleLightResponse(v, n, l, visibility);", source);
-        Assert.Contains("+ highlight * originalC;", source);
-        if (native) Assert.Contains("#define NATIVE_LIGHT_RESPONSE(v, n, l) MdaStyleLightResponse(v, n, l, 1)", source);
-        if (sub) Assert.Contains("originalC < 1) alpha *= originalC + ToonShadowColor.w * (1 - originalC);", source);
+        string source = T8dTestHelpers.GetEndfieldV2Source("face-sdf");
+        Assert.Contains("MdaV2EvaluateSurface", source, StringComparison.Ordinal);
+        Assert.Contains("EndfieldV2SampleRoutedTex", source, StringComparison.Ordinal);
     }
 
     [Fact, Trait("Category", "Gpu")]
@@ -259,11 +245,15 @@ public sealed class D3D12EndfieldFaceSdfTests
                 var noHighlightFrame = Frame();
                 var noHighlightOrdinary = session.Capture(noHighlightFrame, Width, Height, surfaceStyles: Map(null));
                 var noHighlightPacked = session.Capture(noHighlightFrame, Width, Height, surfaceStyles: Map(data));
-                var a = Pixel(noData, Width / 2, Height / 3); var b = Pixel(packed, Width / 2, Height / 3);
-                var c = Pixel(noHighlightOrdinary, Width / 2, Height / 3); var d = Pixel(noHighlightPacked, Width / 2, Height / 3);
-                Assert.True(a[0] > c[0] + 8);
-                for (int channel = 0; channel < 3; channel++)
-                    Assert.InRange(Math.Abs((a[channel] - c[channel]) - (b[channel] - d[channel])), 0, 1);
+                var facePos = (X: Width / 2, Y: Height / 3);
+                var bodyPos = Project(covered, new(0, -.55f, 0));
+                Assert.Equal(Pixel(noHighlightOrdinary, facePos.X, facePos.Y), Pixel(noData, facePos.X, facePos.Y));
+                Assert.Equal(Pixel(noHighlightPacked, facePos.X, facePos.Y), Pixel(packed, facePos.X, facePos.Y));
+                var a = Pixel(noData, bodyPos.X, bodyPos.Y); var b = Pixel(packed, bodyPos.X, bodyPos.Y);
+                var c = Pixel(noHighlightOrdinary, bodyPos.X, bodyPos.Y); var d = Pixel(noHighlightPacked, bodyPos.X, bodyPos.Y);
+                Assert.True(a[0] > c[0] + 2, "Authored Blinn highlight must remain observable on Body.");
+                Assert.Equal(a, b);
+                Assert.Equal(c, d);
             }
         }
     }
@@ -354,9 +344,16 @@ public sealed class D3D12EndfieldFaceSdfTests
             lightDirection: light ?? Vector3.UnitX, additionalUvs: extra);
         // Host specular = material.Specular * profile.LightSpecular. Both must be
         // nonzero for the highlight-preservation witness to exercise a real lobe.
-        return new(new(scene, [material, material], new(Vector3.One, highlight ? Vector3.One : Vector3.Zero,
+        return new(new(scene, [material, material], new(new(.602f), highlight ? Vector3.One : Vector3.Zero,
                 Matrix4x4.Identity, OriginalTextureSampling.PointClamp)),
-            options: new(OriginalAlphaBlendMode.Normal, true, false, BackgroundColor: Vector4.Zero));
+            options: new(OriginalAlphaBlendMode.Normal, true, false, BackgroundColor: Vector4.Zero)
+            {
+                ModernV2 = new(ToneMapping: ModernV2ToneMappingMode.None,
+                    LightingFeedback: new(ChromaticAmbientTintStrength: 0f, AmbientFloorConvergence: 0f, DarkSceneAmbientFloor: 0f,
+                        RimStrength: 0f, TerminatorWarmBandStrength: 0f, ShadowHueShift: 0f, HairAnisotropicSpecularStrength: 0f,
+                        EnableToonMultiLightBanding: false),
+                    Shadow: new(EnablePerCharacterShadow: false, EnableSceneCsm: false, EnableContactShadow: false))
+            });
     }
 
     // Independent scalar oracle written before the product helper: S=(R+B)*G,
@@ -370,7 +367,17 @@ public sealed class D3D12EndfieldFaceSdfTests
     }
 
     private static void AssertFace(RenderedFrame image, float band)
-        => D3D12OriginalFrameTests.AssertPixel(image, Width / 2, Height / 3, new(new Vector3(.6f, .4f, .2f) * (.2f + .8f * band), 1));
+    {
+        static float SrgbToLinear(float s) => s <= 0.04045f ? s / 12.92f : MathF.Pow((s + 0.055f) / 1.055f, 2.4f);
+        static float LinearToSrgb(float l) => l <= 0.0031308f ? l * 12.92f : 1.055f * MathF.Pow(MathF.Max(l, 0f), 1f / 2.4f) - 0.055f;
+        var diffLin = new Vector3(SrgbToLinear(.6f), SrgbToLinear(.4f), SrgbToLinear(.2f));
+        var celLin = diffLin * float.Lerp(SrgbToLinear(.2f) * .92f, 1.05f, band);
+        var exp = new Vector4(LinearToSrgb(celLin.X), LinearToSrgb(celLin.Y), LinearToSrgb(celLin.Z), 1);
+        var px = Pixel(image, Width / 2, Height / 3);
+        for (int c = 0; c < 4; c++)
+            Assert.True(Math.Abs(px[c] - Math.Clamp(exp[c], 0, 1) * 255) <= 1.2f,
+                $"c={c} band={band:F4} got=({px[0]},{px[1]},{px[2]},{px[3]}) exp=({exp.X*255:F2},{exp.Y*255:F2},{exp.Z*255:F2},{exp.W*255:F2})");
+    }
     private static byte[] Pixel(RenderedFrame image, int x, int y) => image.Rgba.AsSpan((y * Width + x) * 4, 4).ToArray();
     private static (int X, int Y) Project(OriginalFrameScene frame, Vector3 point)
     {

@@ -4,7 +4,7 @@
   <PropertyGroup>
     <TieredCompilationQuickJitForLoops>false</TieredCompilationQuickJitForLoops>
   </PropertyGroup>
-  <PropertyGroup><OutputType>WinExe</OutputType><AvaloniaUseCompiledBindingsByDefault>true</AvaloniaUseCompiledBindingsByDefault><ApplicationManifest>app.manifest</ApplicationManifest><ApplicationIcon>Assets/Branding/mda.ico</ApplicationIcon><MdaStageBundledStylePlugins Condition="'$(MdaStageBundledStylePlugins)' == ''">true</MdaStageBundledStylePlugins></PropertyGroup>
+  <PropertyGroup><OutputType>WinExe</OutputType><AvaloniaUseCompiledBindingsByDefault>true</AvaloniaUseCompiledBindingsByDefault><ApplicationManifest>app.manifest</ApplicationManifest><ApplicationIcon>Assets/Branding/mda.ico</ApplicationIcon><MdaStageBundledStylePlugins Condition="'$(MdaStageBundledStylePlugins)' == ''">true</MdaStageBundledStylePlugins><MdaStageClassicHost Condition="'$(MdaStageClassicHost)' == ''">true</MdaStageClassicHost></PropertyGroup>
   <PropertyGroup Condition="'$(MdaAppVersion)' != ''">
     <MdaAppNumericVersion Condition="'$(MdaAppNumericVersion)' == ''">$(MdaAppVersion.Split('-')[0])</MdaAppNumericVersion>
     <Version>$(MdaAppVersion)</Version>
@@ -24,9 +24,7 @@
     <ProjectReference Include="../Mmd.Modern.ViewOutput/Mmd.Modern.ViewOutput.csproj" />
     <ProjectReference Include="../Mmd.Modern.ViewOutput.FFmpeg/Mmd.Modern.ViewOutput.FFmpeg.csproj" />
     <ProjectReference Include="../Mmd.Modern.ViewOutput.D3D12/Mmd.Modern.ViewOutput.D3D12.csproj" />
-    <ProjectReference Include="../Mmd.Modern.ViewOutput.D3D9.Compatibility/Mmd.Modern.ViewOutput.D3D9.Compatibility.csproj" />
     <ProjectReference Include="../Mmd.Modern.Physics.Runtime/Mmd.Modern.Physics.Runtime.csproj" />
-    <ProjectReference Include="../Mmd.Modern.Rendering.D3D12/Mmd.Modern.Rendering.D3D12.csproj" />
     <ProjectReference Include="../Mmd.Modern.Formats/Mmd.Modern.Formats.csproj" />
     <PackageReference Include="Avalonia.Desktop" Version="$(AvaloniaVersion)" />
     <PackageReference Include="Avalonia.Themes.Fluent" Version="$(AvaloniaVersion)" />
@@ -41,6 +39,8 @@
     <None Update="Assets/Fonts/provenance.json" TargetPath="licenses/HarmonyOS-Sans/provenance.json" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
   <ItemGroup>
+    <_ClassicHostProject Include="../Mmd.Modern.ViewOutput.D3D9.Compatibility/Mmd.Modern.ViewOutput.D3D9.Compatibility.csproj"
+                         ProjectName="Mmd.Modern.ViewOutput.D3D9.Compatibility" />
     <_BundledStylePlugin Include="../Mda.StylePlugin.StarRail/Mda.StylePlugin.StarRail.csproj"
                          PluginId="mda.style.star-rail"
                          ProjectName="Mda.StylePlugin.StarRail" />
@@ -113,5 +113,58 @@
            Text="Bundled style plugin manifest missing after publish staging: %(_BundledStylePlugin.PluginId)/mda-plugin.json" />
     <Error Condition="Exists('$(_StagePublishDir)plugins/%(_BundledStylePlugin.PluginId)/Mmd.Modern.Plugins.Contracts.dll')"
            Text="Private copy of Mmd.Modern.Plugins.Contracts.dll must not be staged inside plugin %(_BundledStylePlugin.PluginId)." />
+  </Target>
+  <Target Name="_BuildClassicHost"
+          Condition="'$(DesignTimeBuild)' != 'true' and '$(MdaStageClassicHost)' == 'true'">
+    <PropertyGroup>
+      <_ClassicHostPlatformSegment Condition="'$(Platform)' != '' and '$(Platform)' != 'AnyCPU' and '$(Platform)' != 'Any CPU'">$(Platform)/</_ClassicHostPlatformSegment>
+      <_ClassicHostCacheRoot Condition="'$(ModernCacheRoot)' != ''">$([System.IO.Path]::Combine('$(ModernCacheRoot)', 'classic-host'))</_ClassicHostCacheRoot>
+      <_ClassicHostCacheRoot Condition="'$(ModernCacheRoot)' == ''">$([System.IO.Path]::Combine('$(MSBuildProjectDirectory)', '../../.dev-cache/modern-dotnet/classic-host'))</_ClassicHostCacheRoot>
+      <_ClassicHostRestoreLockedMode Condition="'$(RuntimeIdentifier)' == '' and '$(RestorePackagesWithLockFile)' != 'false'">true</_ClassicHostRestoreLockedMode>
+      <_ClassicHostRestoreLockedMode Condition="'$(RuntimeIdentifier)' != '' or '$(RestorePackagesWithLockFile)' == 'false'">false</_ClassicHostRestoreLockedMode>
+    </PropertyGroup>
+    <ItemGroup>
+      <_ClassicHostToRestore Include="@(_ClassicHostProject)"
+                             Condition="!Exists('$(_ClassicHostCacheRoot)/obj/%(ProjectName)/project.assets.json')" />
+    </ItemGroup>
+    <MSBuild Condition="'@(_ClassicHostToRestore)' != ''"
+             Projects="@(_ClassicHostToRestore)"
+             Targets="Restore"
+             Properties="Configuration=$(Configuration);Platform=$(Platform);ModernCacheRoot=$(_ClassicHostCacheRoot);RestorePackagesWithLockFile=$(RestorePackagesWithLockFile);RestoreLockedMode=$(_ClassicHostRestoreLockedMode)"
+             RemoveProperties="RuntimeIdentifier;SelfContained;PublishSingleFile;PublishReadyToRun;PublishDir;OutDir;OutputPath;TargetDir;MdaAppVersion;MdaAppInformationalVersion;Version;AssemblyVersion;FileVersion;InformationalVersion;VersionPrefix;VersionSuffix;SourceRevisionId"
+             BuildInParallel="false" />
+    <MSBuild Projects="@(_ClassicHostProject)"
+             Targets="Build"
+             Properties="Configuration=$(Configuration);Platform=$(Platform);ModernCacheRoot=$(_ClassicHostCacheRoot)"
+             RemoveProperties="RuntimeIdentifier;SelfContained;PublishSingleFile;PublishReadyToRun;PublishDir;OutDir;OutputPath;TargetDir;MdaAppVersion;MdaAppInformationalVersion;Version;AssemblyVersion;FileVersion;InformationalVersion;VersionPrefix;VersionSuffix;SourceRevisionId"
+             BuildInParallel="false" />
+  </Target>
+  <Target Name="StageClassicHost"
+          AfterTargets="Build"
+          DependsOnTargets="_BuildClassicHost"
+          Condition="'$(DesignTimeBuild)' != 'true' and '$(MdaStageClassicHost)' == 'true'">
+    <PropertyGroup>
+      <_StageClassicTargetDir>$([MSBuild]::EnsureTrailingSlash('$(TargetDir)'))</_StageClassicTargetDir>
+      <_ClassicHostOutDir>$(_ClassicHostCacheRoot)/bin/Mmd.Modern.ViewOutput.D3D9.Compatibility/$(_ClassicHostPlatformSegment)$(Configuration)/$(TargetFramework)/</_ClassicHostOutDir>
+    </PropertyGroup>
+    <Copy SourceFiles="$(_ClassicHostOutDir)Mmd.Modern.ViewOutput.D3D9.Compatibility.dll;$(_ClassicHostOutDir)Mmd.Modern.ViewOutput.D3D9.Compatibility.deps.json;$(_ClassicHostOutDir)Mmd.Modern.Rendering.D3D9.Compatibility.dll"
+          DestinationFolder="$(_StageClassicTargetDir)classic-host"
+          SkipUnchangedFiles="true" />
+  </Target>
+  <Target Name="StageClassicHostForPublish"
+          AfterTargets="Publish"
+          DependsOnTargets="_BuildClassicHost"
+          Condition="'$(DesignTimeBuild)' != 'true' and '$(PublishDir)' != '' and '$(MdaStageClassicHost)' == 'true'">
+    <PropertyGroup>
+      <_StageClassicPublishDir>$([MSBuild]::EnsureTrailingSlash('$(PublishDir)'))</_StageClassicPublishDir>
+      <_ClassicHostOutDir>$(_ClassicHostCacheRoot)/bin/Mmd.Modern.ViewOutput.D3D9.Compatibility/$(_ClassicHostPlatformSegment)$(Configuration)/$(TargetFramework)/</_ClassicHostOutDir>
+    </PropertyGroup>
+    <Copy SourceFiles="$(_ClassicHostOutDir)Mmd.Modern.ViewOutput.D3D9.Compatibility.dll;$(_ClassicHostOutDir)Mmd.Modern.ViewOutput.D3D9.Compatibility.deps.json;$(_ClassicHostOutDir)Mmd.Modern.Rendering.D3D9.Compatibility.dll"
+          DestinationFolder="$(_StageClassicPublishDir)classic-host"
+          SkipUnchangedFiles="true" />
+    <Error Condition="!Exists('$(_StageClassicPublishDir)classic-host/Mmd.Modern.ViewOutput.D3D9.Compatibility.dll')"
+           Text="Classic compatibility host assembly missing after publish staging: classic-host/Mmd.Modern.ViewOutput.D3D9.Compatibility.dll" />
+    <Error Condition="!Exists('$(_StageClassicPublishDir)classic-host/Mmd.Modern.Rendering.D3D9.Compatibility.dll')"
+           Text="Classic compatibility rendering assembly missing after publish staging: classic-host/Mmd.Modern.Rendering.D3D9.Compatibility.dll" />
   </Target>
 </Project>

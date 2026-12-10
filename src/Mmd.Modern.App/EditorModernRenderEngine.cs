@@ -2,7 +2,6 @@ using System.Numerics;
 using Mmd.Modern.Application;
 using Mmd.Modern.Core;
 using Mmd.Modern.Plugins.Contracts;
-using Mmd.Modern.Rendering.D3D12;
 using Mmd.Modern.ViewOutput;
 using Mmd.Modern.ViewOutput.D3D12;
 
@@ -31,7 +30,6 @@ internal sealed class EditorModernRenderEngine : IEditorRenderEngine
     internal static IEditorRenderBinding CreatePreviewBinding(
         IEnumerable<D3D12ResolvedMaterialBindingProfile> bindings,
         D3D12ViewStyleCatalog? styleCatalog = null,
-        D3D12StylePresetCatalog? stylePresets = null,
         IReadOnlyDictionary<string, StyleMaterialBindingData>? styleGlobalParameters = null,
         IReadOnlyDictionary<Guid, IReadOnlyDictionary<string, int>>? boneIndicesByObject = null,
         D3D12ViewPostProcessCatalog? postProcessCatalog = null,
@@ -47,7 +45,6 @@ internal sealed class EditorModernRenderEngine : IEditorRenderEngine
             detached,
             false,
             styleCatalog,
-            stylePresets,
             styleGlobalParameters,
             boneIndicesByObject,
             overrideCharacterMaterials: null,
@@ -64,15 +61,13 @@ internal sealed class EditorModernRenderEngine : IEditorRenderEngine
             return EmptyBinding;
 
         var styleCatalog = workspace.StyleCatalog;
-        var stylePresets = workspace.PresetCatalog;
-        var resolvedBindings = ResolveBindings(source, workspace.MaterialBindings, styleCatalog, stylePresets);
+        var resolvedBindings = ResolveBindings(source, workspace.MaterialBindings, styleCatalog);
         var overrideCharacterMaterials = BuildEffectiveCharacterMaterials(
-            source, resolvedBindings, workspace.MaterialBindings, workspace.GuessMaterialRoles, styleCatalog, stylePresets);
+            source, resolvedBindings, workspace.MaterialBindings, workspace.GuessMaterialRoles, styleCatalog);
         return new ModernBinding(
             resolvedBindings,
             HasPaletteReceiver(source),
             styleCatalog,
-            stylePresets,
             workspace.StyleGlobalParameters,
             BuildBoneIndicesByObject(source),
             overrideCharacterMaterials,
@@ -168,7 +163,6 @@ internal sealed class EditorModernRenderEngine : IEditorRenderEngine
         ArgumentNullException.ThrowIfNull(session);
         ArgumentNullException.ThrowIfNull(mappings);
         var activeCatalog = styleCatalog ?? D3D12ViewStyleCatalog.Empty;
-        var presetCatalog = activeCatalog.ToD3D12PresetCatalog();
         bool nativeLights = session.Lighting.Settings.EnvironmentStrength > 0
             || session.Lighting.EffectiveLights.Any(l => l.Enabled && l.Intensity > 0 && l.Color != Vector3.Zero);
         bool hasPaletteReceiver = false;
@@ -211,7 +205,7 @@ internal sealed class EditorModernRenderEngine : IEditorRenderEngine
                         AddReferencedStyle(binding.StyleId);
                 }
 
-                var resolvedPreset = presetCatalog.Find(objectStyleRef.StableId);
+                var resolvedPreset = activeCatalog.FindPreset(objectStyleRef.StableId);
                 if (resolvedPreset.IsAvailable && resolvedPreset.Definition is not null)
                 {
                     try
@@ -251,7 +245,7 @@ internal sealed class EditorModernRenderEngine : IEditorRenderEngine
             if (string.IsNullOrWhiteSpace(styleOrPresetId))
                 return;
             usedStyleIds.Add(styleOrPresetId);
-            var resolved = presetCatalog.Find(styleOrPresetId);
+            var resolved = activeCatalog.FindPreset(styleOrPresetId);
             if (resolved.IsAvailable && resolved.Definition is not null && !string.IsNullOrWhiteSpace(resolved.Definition.PipelineId))
                 usedStyleIds.Add(resolved.Definition.PipelineId);
         }
@@ -284,12 +278,11 @@ internal sealed class EditorModernRenderEngine : IEditorRenderEngine
                     dynamicVerts |= obj.HasDynamicVertices;
                 }
 
-                var spec = D3D12ViewShaderPrewarm.BuildFromViewRequest(
+                await D3D12ViewRendererHost.PrewarmProjectAsync(
                     quality,
                     styleCatalog: snapshot.StyleCatalog,
                     characterMaterials: snapshot.CharacterMaterials,
                     pluginBindings: snapshot.PluginBindings,
-                    stylePresets: snapshot.StyleCatalog.ToD3D12PresetCatalog(),
                     hasNativeLights: snapshot.NativeLights,
                     hasTextureMorph: textureMorph,
                     hasSubTexture: subTexture,
@@ -298,8 +291,9 @@ internal sealed class EditorModernRenderEngine : IEditorRenderEngine
                     hasOutline: outline,
                     hasCharacterOutline: charOutline,
                     hasDynamicVertices: dynamicVerts,
-                    enableStylizedPolish: true);
-                await D3D12ShaderPrewarmer.PrewarmAsync(spec, 0, cancellationToken).ConfigureAwait(false);
+                    enableStylizedPolish: true,
+                    delayMilliseconds: 0,
+                    cancellationToken: cancellationToken).ConfigureAwait(false);
             }
             catch (OperationCanceledException) { }
             catch (Exception) { }
@@ -309,15 +303,11 @@ internal sealed class EditorModernRenderEngine : IEditorRenderEngine
     internal static IReadOnlyList<D3D12ResolvedMaterialBindingProfile> ResolveBindings(
         SceneProjectSession session,
         IReadOnlyDictionary<Guid, D3D12MaterialBindingProfile> mappings,
-        D3D12ViewStyleCatalog? styleCatalog = null,
-        D3D12StylePresetCatalog? stylePresets = null)
+        D3D12ViewStyleCatalog? styleCatalog = null)
     {
         ArgumentNullException.ThrowIfNull(session);
         ArgumentNullException.ThrowIfNull(mappings);
         var effectiveStyleCatalog = styleCatalog ?? D3D12ViewStyleCatalog.Empty;
-        var effectivePresets = D3D12ViewRenderingStyles.MergePresetCatalog(
-            stylePresets ?? effectiveStyleCatalog.ToD3D12PresetCatalog(),
-            effectiveStyleCatalog);
         _ = ResolvePipelineOrFallback(session.RenderingStyles.DefaultStyle);
         var objects = session.Objects.ToDictionary(value => value.Id);
         if (mappings.Keys.Any(id => !objects.ContainsKey(id)))
@@ -333,40 +323,11 @@ internal sealed class EditorModernRenderEngine : IEditorRenderEngine
 
         string ResolvePipelineOrFallback(RenderingPresetReference reference)
         {
-            var resolved = effectivePresets.Find(reference.StableId);
+            var resolved = effectiveStyleCatalog.FindPreset(reference.StableId);
             if (resolved.IsAvailable && resolved.Definition is not null)
                 return resolved.Definition.PipelineId;
-            return D3D12SurfaceStyleMap.DefaultStyleId;
+            return ViewStyleConstants.DefaultStyleId;
         }
-    }
-
-    internal static IReadOnlyList<SceneRenderingStyleBinding> NormalizeRenderingStyles(
-        IReadOnlyList<SceneRenderingStyleBinding> bindings,
-        D3D12StylePresetCatalog stylePresets)
-    {
-        if (bindings.Count == 0)
-            return bindings;
-
-        SceneRenderingStyleBinding[]? updated = null;
-        for (int i = 0; i < bindings.Count; i++)
-        {
-            var binding = bindings[i];
-            if (stylePresets.Find(binding.Preset.StableId).IsAvailable)
-            {
-                if (updated is not null)
-                    updated[i] = binding;
-                continue;
-            }
-
-            if (updated is null)
-            {
-                updated = new SceneRenderingStyleBinding[bindings.Count];
-                for (int j = 0; j < i; j++)
-                    updated[j] = bindings[j];
-            }
-            updated[i] = binding with { Preset = RenderingPresetReference.BuiltIn(RenderingStyleId.Mmd) };
-        }
-        return updated is null ? bindings : Array.AsReadOnly(updated);
     }
 
     private static D3D12ViewCharacterMaterial[]? BuildEffectiveCharacterMaterials(
@@ -374,13 +335,11 @@ internal sealed class EditorModernRenderEngine : IEditorRenderEngine
         IReadOnlyList<D3D12ResolvedMaterialBindingProfile> resolvedBindings,
         IReadOnlyDictionary<Guid, D3D12MaterialBindingProfile> mappings,
         bool guessMaterialRoles,
-        D3D12ViewStyleCatalog styleCatalog,
-        D3D12StylePresetCatalog stylePresets)
+        D3D12ViewStyleCatalog styleCatalog)
     {
         if (guessMaterialRoles && mappings.Values.All(static profile => profile.GuessMaterialRoles))
             return null;
 
-        var effectivePresets = D3D12ViewRenderingStyles.MergePresetCatalog(stylePresets, styleCatalog);
         var map = new Dictionary<(Guid ObjectId, int LocalMaterialIndex), D3D12ViewCharacterMaterial>();
         foreach (var profile in resolvedBindings)
         {
@@ -413,7 +372,7 @@ internal sealed class EditorModernRenderEngine : IEditorRenderEngine
                 continue;
 
             var styleRef = session.GetRenderingStyle(item.Id);
-            string pipelineId = effectivePresets.Find(styleRef.StableId).Definition?.PipelineId ?? D3D12SurfaceStyleMap.DefaultStyleId;
+            string pipelineId = styleCatalog.FindPreset(styleRef.StableId).Definition?.PipelineId ?? ViewStyleConstants.DefaultStyleId;
             var style = styleCatalog.FindStyle(pipelineId);
             var surfaceMaterials = item.Source.Surface.Snapshot.Materials;
 
@@ -423,7 +382,7 @@ internal sealed class EditorModernRenderEngine : IEditorRenderEngine
                 if (map.TryGetValue(key, out var existing) && existing.ExplicitRole)
                     continue;
 
-                D3D12CharacterMaterialRole nonGuessedRole;
+                ViewCharacterMaterialRole nonGuessedRole;
                 if (style is not null)
                 {
                     IReadOnlyList<StyleMaterialBindingData>? matBindings = activePluginBindings.TryGetValue(key, out var list)
@@ -436,25 +395,37 @@ internal sealed class EditorModernRenderEngine : IEditorRenderEngine
                         ExplicitRole: null,
                         GuessMaterialRoles: false,
                         matBindings));
-                    nonGuessedRole = D3D12StylePluginAdapter.ToD3D12Role(classification.ResolvedRole);
+                    nonGuessedRole = D3D12ViewRendererHost.ToViewRole(classification.ResolvedRole);
                 }
                 else
                 {
-                    nonGuessedRole = D3D12CharacterMaterialRole.Body;
+                    nonGuessedRole = ViewCharacterMaterialRole.Body;
                 }
 
                 if (existing is not null)
                 {
-                    var treatment = nonGuessedRole is D3D12CharacterMaterialRole.Body or D3D12CharacterMaterialRole.Hair
-                        ? (nonGuessedRole == D3D12CharacterMaterialRole.Body && existing.PmxTreatment is { HairHighlightStrength: > 0f } t
+                    var existingTreatment = existing.ViewPmxTreatment;
+                    var treatment = nonGuessedRole is ViewCharacterMaterialRole.Body or ViewCharacterMaterialRole.Hair
+                        ? (nonGuessedRole == ViewCharacterMaterialRole.Body && existingTreatment is { HairHighlightStrength: > 0f } t
                             ? t with { HairHighlightStrength = 0f }
-                            : existing.PmxTreatment)
+                            : existingTreatment)
                         : null;
-                    map[key] = existing with { Role = nonGuessedRole, ExplicitRole = true, PmxTreatment = treatment };
+                    map[key] = D3D12ViewCharacterMaterial.Create(
+                        existing.ObjectId,
+                        existing.LocalMaterialIndex,
+                        nonGuessedRole,
+                        explicitRole: true,
+                        existing.FaceNormalShadeStrength,
+                        existing.FaceGeometricShadowStrength,
+                        existing.EyeGeometricShadowStrength,
+                        existing.ToonResponse,
+                        treatment,
+                        preserveDirectLightPalette: existing.PreserveDirectLightPalette,
+                        emissionColor: existing.EmissionColor);
                 }
                 else
                 {
-                    map[key] = new D3D12ViewCharacterMaterial(item.Id, localIdx, nonGuessedRole, ExplicitRole: true);
+                    map[key] = D3D12ViewCharacterMaterial.Create(item.Id, localIdx, nonGuessedRole, explicitRole: true);
                 }
             }
         }
@@ -465,10 +436,10 @@ internal sealed class EditorModernRenderEngine : IEditorRenderEngine
     private sealed class ModernBinding : IEditorRenderBinding
     {
         private readonly D3D12ViewStyleCatalog styleCatalog;
-        private readonly D3D12StylePresetCatalog stylePresets;
         private readonly D3D12ViewCharacterMaterial[] characterMaterials;
         private readonly D3D12ViewPluginMaterialBinding[] pluginBindings;
         private readonly D3D12ViewOutlineWidthBinding[] outlineWidths;
+        private readonly ViewMaterialEmissionOverride[] materialEmissions;
         private readonly IReadOnlyDictionary<string, StyleMaterialBindingData>? styleGlobalParameters;
         private readonly IReadOnlyDictionary<Guid, IReadOnlyDictionary<string, int>>? boneIndicesByObject;
         private readonly D3D12ViewPostProcessCatalog postProcessCatalog;
@@ -483,7 +454,6 @@ internal sealed class EditorModernRenderEngine : IEditorRenderEngine
             IReadOnlyList<D3D12ResolvedMaterialBindingProfile> bindings,
             bool hasPaletteReceiver,
             D3D12ViewStyleCatalog? styleCatalog = null,
-            D3D12StylePresetCatalog? stylePresets = null,
             IReadOnlyDictionary<string, StyleMaterialBindingData>? styleGlobalParameters = null,
             IReadOnlyDictionary<Guid, IReadOnlyDictionary<string, int>>? boneIndicesByObject = null,
             D3D12ViewCharacterMaterial[]? overrideCharacterMaterials = null,
@@ -493,12 +463,10 @@ internal sealed class EditorModernRenderEngine : IEditorRenderEngine
             SkyEnvironmentStateSnapshot? skyEnvironment = null)
         {
             this.styleCatalog = styleCatalog ?? D3D12ViewStyleCatalog.Empty;
-            this.stylePresets = D3D12ViewRenderingStyles.MergePresetCatalog(
-                stylePresets ?? this.styleCatalog.ToD3D12PresetCatalog(),
-                this.styleCatalog);
             characterMaterials = overrideCharacterMaterials ?? bindings.SelectMany(value => value.CharacterMaterials).ToArray();
             pluginBindings = bindings.SelectMany(value => value.PluginBindings).ToArray();
             outlineWidths = bindings.SelectMany(value => value.OutlineWidths).ToArray();
+            materialEmissions = bindings.SelectMany(value => value.MaterialEmissions).ToArray();
             this.styleGlobalParameters = styleGlobalParameters;
             this.boneIndicesByObject = boneIndicesByObject;
             this.postProcessCatalog = postProcessCatalog ?? D3D12ViewPostProcessCatalog.Empty;
@@ -513,35 +481,37 @@ internal sealed class EditorModernRenderEngine : IEditorRenderEngine
             => BuildExportRequest(request, hasPaletteReceiver);
 
         public IEditorViewportRenderer CreatePreview(nint window, ViewRenderRequest request)
-            => new EditorViewportRenderer(new D3D12RealtimeViewRenderer(window, request,
+            => new EditorViewportRenderer(D3D12ViewRendererHost.CreateRealtimeRenderer(window, request,
                 fsrLoaderPath: paths.FsrLoaderPath, xessLibraryPath: paths.XessLibraryPath,
                 dlssBridgePath: paths.DlssBridgePath, dlssSdkDirectory: paths.DlssSdkDirectory,
-                stylePresets: stylePresets, characterMaterials: characterMaterials,
+                styleCatalog: styleCatalog, characterMaterials: characterMaterials,
                 pluginBindings: pluginBindings, outlineWidths: outlineWidths,
-                styleCatalog: styleCatalog, styleGlobalParameters: styleGlobalParameters,
+                styleGlobalParameters: styleGlobalParameters,
                 boneIndicesByObject: boneIndicesByObject,
                 enableStylizedPolish: true,
                 postProcessCatalog: postProcessCatalog,
                 postProcessStack: postProcessStack,
                 skyCatalog: skyCatalog,
-                skyEnvironment: skyEnvironment), stylePresets);
+                skyEnvironment: skyEnvironment,
+                materialEmissions: materialEmissions), styleCatalog);
 
         public IViewRenderer CreateCapture(ViewRenderRequest request, Vector4 background)
-            => new OutputRenderer(new D3D12ViewRenderer(request,
+            => new OutputRenderer(D3D12ViewRendererHost.CreateCaptureRenderer(request,
                 fsrLoaderPath: paths.FsrLoaderPath, xessLibraryPath: paths.XessLibraryPath,
                 dlssBridgePath: paths.DlssBridgePath, dlssSdkDirectory: paths.DlssSdkDirectory,
-                stylePresets: stylePresets, characterMaterials: characterMaterials,
+                styleCatalog: styleCatalog, characterMaterials: characterMaterials,
                 pluginBindings: pluginBindings, outlineWidths: outlineWidths,
-                styleCatalog: styleCatalog, styleGlobalParameters: styleGlobalParameters,
+                styleGlobalParameters: styleGlobalParameters,
                 boneIndicesByObject: boneIndicesByObject,
                 enableStylizedPolish: true,
                 postProcessCatalog: postProcessCatalog,
                 postProcessStack: postProcessStack,
                 skyCatalog: skyCatalog,
-                skyEnvironment: skyEnvironment), background, stylePresets);
+                skyEnvironment: skyEnvironment,
+                materialEmissions: materialEmissions), background, styleCatalog);
     }
 
-    private sealed class OutputRenderer(D3D12ViewRenderer renderer, Vector4 background, D3D12StylePresetCatalog stylePresets) : IViewRenderer,
+    private sealed class OutputRenderer(IViewPluginCaptureRenderer renderer, Vector4 background, D3D12ViewStyleCatalog styleCatalog) : IViewRenderer,
         IViewRenderingStylePreflight, IViewSceneInputRequests, IViewSceneInputPreflight, IViewRendererDeviceInfoProvider
     {
         public ViewRendererCapabilities Capabilities => renderer.Capabilities;
@@ -549,17 +519,17 @@ internal sealed class EditorModernRenderEngine : IEditorRenderEngine
         public IReadOnlyList<SceneObjectRenderRequest> SceneInputRequests => renderer.SceneInputRequests;
         public ValueTask<FrameBufferLease> CaptureAsync(OfflineFrame frame, CancellationToken cancellationToken = default)
         {
-            var normalized = NormalizeRenderingStyles(frame.RenderingStyles, stylePresets);
+            var normalized = D3D12ViewRendererHost.NormalizeRenderingStyles(frame.RenderingStyles, styleCatalog);
             var effective = ReferenceEquals(normalized, frame.RenderingStyles)
                 ? frame with { Scene = ApplyBackground(frame.Scene) }
                 : frame with { Scene = ApplyBackground(frame.Scene), RenderingStyles = normalized };
             return renderer.CaptureAsync(effective, cancellationToken);
         }
         public void ValidateRenderingStyles(OriginalFrameScene scene, IReadOnlyList<SceneRenderingStyleBinding> bindings)
-            => renderer.ValidateRenderingStyles(ApplyBackground(scene), NormalizeRenderingStyles(bindings, stylePresets));
+            => renderer.ValidateRenderingStyles(ApplyBackground(scene), D3D12ViewRendererHost.NormalizeRenderingStyles(bindings, styleCatalog));
         public void ValidateSceneInputs(PreviewFrame frame)
         {
-            var normalized = NormalizeRenderingStyles(frame.RenderingStyles, stylePresets);
+            var normalized = D3D12ViewRendererHost.NormalizeRenderingStyles(frame.RenderingStyles, styleCatalog);
             var effective = ReferenceEquals(normalized, frame.RenderingStyles)
                 ? frame with { Scene = ApplyBackground(frame.Scene) }
                 : frame with { Scene = ApplyBackground(frame.Scene), RenderingStyles = normalized };

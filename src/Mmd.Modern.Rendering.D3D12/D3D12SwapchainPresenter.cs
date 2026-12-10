@@ -62,7 +62,6 @@ public sealed class D3D12SwapchainPresenter : IDisposable
     public D3D12RayGiStatistics? RayGiStatistics => session.RayGiStatistics;
     public int EditorOverlayDrawCalls=>session.EditorOverlayDrawCalls;
     public D3D12NativeLightStatistics? NativeLightStatistics=>session.NativeLightStatistics;
-    public D3D12ClusteredLightStatistics? ClusteredLightStatistics=>session.ClusteredLightStatistics;
     public D3D12PathTracingStatistics? PathTracingStatistics=>session.PathTracingStatistics;
     public ModernV2.ModernV2FrameStatistics? ModernV2Statistics=>session.ModernV2Statistics;
     public ModernV2.IModernV2PluginStyleProvider? ModernV2PluginStyles

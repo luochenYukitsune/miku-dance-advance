@@ -9,9 +9,11 @@ float4 VSResolve(uint id : SV_VertexID) : SV_Position {
     return float4(uv * float2(2.0, -2.0) + float2(-1.0, 1.0), 0.0, 1.0);
 }
 
-float3 AcesFilm(float3 x) {
-    float a = 2.51, b = 0.03, c = 2.43, d = 0.59, e = 0.14;
-    return saturate((x * (a * x + b)) / (x * (c * x + d) + e));
+float3 PtSrgbToLinearExact(float3 srgb) {
+    float3 c = saturate(srgb);
+    float3 low = c / 12.92;
+    float3 high = pow((c + 0.055) / 1.055, 2.4);
+    return float3(c.x <= 0.04045 ? low.x : high.x, c.y <= 0.04045 ? low.y : high.y, c.z <= 0.04045 ? low.z : high.z);
 }
 
 struct ResolveOutput {
@@ -26,16 +28,20 @@ ResolveOutput PSResolve(float4 pos : SV_Position) {
     if (!all(isfinite(col))) col = float4(0, 0, 0, 1);
     float alpha = saturate(col.a);
     float3 rgb = max(col.rgb, 0.0);
-    if (Dimensions.w != 0u) {
-        // Unpremultiply before tone mapping / clamping, then re-premultiply for FP16 straight-alpha resolve.
-        float3 unpremul = alpha > 1e-4 ? (rgb / alpha) : float3(0, 0, 0);
-        unpremul = Dimensions.z != 0u ? AcesFilm(unpremul) : saturate(unpremul);
-        rgb = unpremul * alpha;
-    } else {
-        rgb = Dimensions.z != 0u ? AcesFilm(rgb) : saturate(rgb);
+    // Output un-tonemapped linear HDR R16G16B16A16_Float into V2's PostToneMap pipeline:
+    // ToonHybrid traces in display sRGB so convert unpremultiplied color to linear before PostToneMap(None) OETF;
+    // Physical & PhysicalWithStyledCharacters already accumulate un-tonemapped linear HDR.
+    if (Dimensions.z == 0u) {
+        if (Dimensions.w != 0u) {
+            float3 unpremul = alpha > 1e-4 ? (rgb / alpha) : float3(0, 0, 0);
+            rgb = PtSrgbToLinearExact(unpremul) * alpha;
+        } else {
+            rgb = PtSrgbToLinearExact(rgb);
+        }
     }
     ResolveOutput o;
     o.Color = float4(rgb, alpha);
-    o.Depth = saturate(GuidePosDepth[idx].w);
+    // Reverse-Z depth (1.0 = Near, 0.0 = Far) for V2 styled/outline overlay compositing.
+    o.Depth = 1.0 - saturate(GuidePosDepth[idx].w);
     return o;
 }

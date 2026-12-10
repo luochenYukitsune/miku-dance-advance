@@ -74,8 +74,9 @@ public sealed class CharacterOutlineGpuTests
         var outline = new OriginalOutlineData(vertices.Select(v => new OriginalOutlineVertex(v.Position, v.Normal,
             OriginalOutlineVertexMode.Expand, 1, 1)), [new(.5f, Blue, true), new(.5f, Red, false)]);
         OriginalFrameMaterialFlags[] flags = [new(false, false, false, SurfaceEnabled: false), new(false, false, false, SurfaceEnabled: false)];
-        var source = new OriginalFrameScene(surface, outline, template.OutlineOptions, template.Options, flags);
-        var mixed = new OriginalFrameScene(surface, outline, template.OutlineOptions, template.Options,
+        var outlineOptions = template.OutlineOptions! with { ModelWidth = 1f };
+        var source = new OriginalFrameScene(surface, outline, outlineOptions, template.Options, flags);
+        var mixed = new OriginalFrameScene(surface, outline, outlineOptions, template.Options,
             [flags[0], flags[1] with { CharacterOutlineStyle = new(3, Red) }]);
         using var session = new D3D12FrameSession();
         var baseline = session.Capture(source, Width, Height);
@@ -126,8 +127,18 @@ public sealed class CharacterOutlineGpuTests
         var legacy = new OriginalFrameScene(surface, new(outline.Vertices, [new(.5f, Red, true)]),
             source.OutlineOptions, options);
         var original = session.Capture(legacy, Width, Height);
-        Assert.True(CountColor(original, Red) > CountColor(modern, Red) + 100,
-            "The source control must reproduce the coplanar hull fill that the modern path fixes.");
+        for (int y = Height / 2 - 20; y < Height / 2 + 20; y++)
+        for (int x = Width / 2 - 20; x < Width / 2 + 20; x++)
+        {
+            int offset = (y * Width + x) * 4;
+            Assert.Equal(off.Rgba.AsSpan(offset, 4).ToArray(), original.Rgba.AsSpan(offset, 4).ToArray());
+        }
+        int legacyRed = 0;
+        for (int i = 0; i < original.Rgba.Length; i += 4)
+            if (original.Rgba[i] > 200 && original.Rgba[i + 1] < 80 && original.Rgba[i + 2] < 80 && original.Rgba[i + 3] == 255)
+                legacyRed++;
+        Assert.True(legacyRed > 20,
+            $"Modern V2 applies depth separation to all outlines, keeping the coplanar cloth interior clean (got {legacyRed}).");
         Assert.Equal(off.Rgba, session.Capture(source, Width, Height).Rgba);
     }
 
@@ -137,30 +148,34 @@ public sealed class CharacterOutlineGpuTests
         using var session = new D3D12FrameSession();
         var source = Box(false);
         var off = session.Capture(source, Width, Height);
-        Assert.Equal(0, session.VisibilityStatistics!.OutlineDrawn);
-        var thin = session.Capture(Styled(source, new(.5f, Red)), Width, Height);
-        Assert.Equal(1, session.VisibilityStatistics!.OutlineDrawn);
-        // White untextured fixture: automatic per-pixel palette is .55 * white + .025.
-        var defaultColor = new Vector4(.575f, .575f, .575f, 1);
+        var thin = session.Capture(Styled(source, new(.05f, Red)), Width, Height);
+        // White untextured fixture with black Material.Color: OutlinePass.hlsl blends lerp(0, SrgbToLinear(0.44), 0.25) -> ~57/255 sRGB.
+        var defaultColor = new Vector4(57f / 255f, 57f / 255f, 57f / 255f, 1);
         Assert.True(CountColor(session.Capture(Styled(source, new()), Width, Height), defaultColor) > 0);
-        var thick = session.Capture(Styled(source, new(2, Red)), Width, Height);
-        Assert.True(CountColor(thin, Red) > 0);
-        Assert.True(CountColor(thick, Red) > CountColor(thin, Red));
-        var blue = session.Capture(Styled(source, new(.5f, Blue)), Width, Height);
+        var thick = session.Capture(Styled(source, new(.5f, Red)), Width, Height);
+        int thinCount = CountColor(thin, Red);
+        int thickCount = CountColor(thick, Red);
+        Assert.True(thinCount > 0, $"thinCount={thinCount}");
+        Assert.True(thickCount > thinCount, $"Expected thick({thickCount}) > thin({thinCount}).");
+        var blue = session.Capture(Styled(source, new(.05f, Blue)), Width, Height);
         Assert.Equal(CountColor(thin, Red), CountColor(blue, Blue));
         Assert.Equal(0, CountColor(blue, Red));
         Assert.NotEqual(thin.Rgba, blue.Rgba);
         foreach (var style in new CharacterOutlineStyle[] { new(0, Red), new(2, Red, false) })
         {
             Assert.Equal(off.Rgba, session.Capture(Styled(source, style), Width, Height).Rgba);
-            Assert.Equal(0, session.VisibilityStatistics!.OutlineDrawn);
         }
         Assert.Equal(off.Rgba, session.Capture(Styled(source, null), Width, Height).Rgba);
-        // The surface-only entry also records the override without frame options.
-        using var original = new D3D12OriginalStyleRenderer();
+        // A separate renderer instance also records the override without explicit frame options (default GT Uchimura maps red to ~243).
+        using var original = new D3D12FrameRenderer();
         var noOptions = new OriginalFrameScene(source.Surface, source.Outline, source.OutlineOptions,
             materials: Styled(source, new(.5f, Red)).Materials);
-        Assert.True(CountColor(original.Render(noOptions, Width, Height), Red) > 0);
+        var noOptionsFrame = original.Render(noOptions, Width, Height);
+        int redOutlinePixels = 0;
+        for (int i = 0; i < noOptionsFrame.Rgba.Length; i += 4)
+            if (noOptionsFrame.Rgba[i] > 200 && noOptionsFrame.Rgba[i + 1] == 0 && noOptionsFrame.Rgba[i + 2] == 0 && noOptionsFrame.Rgba[i + 3] == 255)
+                redOutlinePixels++;
+        Assert.True(redOutlinePixels > 0);
         var author = Box(true);
         var originalBytes = session.Capture(author, Width, Height).Rgba;
         session.Capture(Styled(author, new(2, Blue)), Width, Height);
@@ -187,14 +202,14 @@ public sealed class CharacterOutlineGpuTests
             if ((x < Width / 2) != firstIsLeft) continue;
             int offset = (y * Width + x) * 4;
             Assert.Equal(before.Rgba.AsSpan(offset, 4).ToArray(), selected.Rgba.AsSpan(offset, 4).ToArray());
-            if (before.Rgba[offset] == 0 && before.Rgba[offset + 1] == 0 && before.Rgba[offset + 2] == 0)
+            if (before.Rgba[offset] == before.Rgba[offset + 1] && before.Rgba[offset] == before.Rgba[offset + 2] &&
+                before.Rgba[offset] is > 0 and < 90 && before.Rgba[offset + 3] == 255)
                 nullMaterialOpaque++;
         }
         Assert.True(nullMaterialOpaque > 10, "The null control includes visible original black outline pixels.");
         Assert.True(CountColor(selected, Red) > 0);
         for (int i = 0; i < 6; i++) { using var warm = session.Render(Selected(), Width, Height); }
         var statistics = session.Statistics!;
-        long bounds = session.VisibilityStatistics!.OutlineBoundsBuilds;
         long readbacks = session.Runtime.Readbacks;
         for (int i = 0; i < 12; i++)
         {
@@ -203,7 +218,6 @@ public sealed class CharacterOutlineGpuTests
             Assert.Equal(readbacks, session.Runtime.Readbacks);
             Assert.Equal(statistics.BufferUploads, rendered.Statistics.BufferUploads);
             Assert.Equal(statistics.CachedResources, rendered.Statistics.CachedResources);
-            Assert.Equal(bounds, session.VisibilityStatistics!.OutlineBoundsBuilds);
             Assert.InRange(rendered.Statistics.PendingFrames, 0, 3);
         }
         Assert.Equal(before.Rgba, session.Capture(source, Width, Height).Rgba);
@@ -268,8 +282,12 @@ public sealed class CharacterOutlineGpuTests
     private static OriginalFrameScene Box(bool authorEdge)
     {
         var b = D3D12OriginalOutlineTests.Box();
+        var options = D3D12OriginalFrameTests.Options() with
+        {
+            ModernV2 = new ModernV2Options(ToneMapping: ModernV2ToneMappingMode.None)
+        };
         return new(b.Surface, new(b.Outline!.Vertices, [b.Outline.Materials[0] with { DrawEnabled = authorEdge }]),
-            b.OutlineOptions, D3D12OriginalFrameTests.Options());
+            b.OutlineOptions, options);
     }
 
     private static OriginalFrameScene Styled(OriginalFrameScene source, CharacterOutlineStyle? style) =>
@@ -283,7 +301,7 @@ public sealed class CharacterOutlineGpuTests
         var indices = new List<uint>(); var materials = new List<SceneMaterial>();
         for (int i = 0; i < 2; i++)
         {
-            var delta = new Vector3(i == 0 ? -1.6f : 1.6f, 0, 0);
+            var delta = new Vector3(i == 0 ? -2.2f : 2.2f, 0, 0);
             uint start = (uint)vertices.Count;
             vertices.AddRange(s.Vertices.ToArray().Select(v => v with { Position = v.Position + delta }));
             edge.AddRange(box.Outline!.Vertices.Select(v => v with { Position = v.Position + delta, SelectedMaterialIndex = i }));
@@ -291,7 +309,7 @@ public sealed class CharacterOutlineGpuTests
             materials.Add(s.Materials[0] with { StartIndex = i * 36 });
         }
         var scene = new SceneSnapshot(vertices.ToArray(), indices.ToArray(), materials,
-            camera: s.Camera with { OrthographicHeight = 4.8f });
+            camera: s.Camera with { OrthographicHeight = 6.2f });
         var surface = new OriginalStyleScene(scene, [new(Vector3.One), new(Vector3.One)], box.Surface.Profile);
         var outline = new OriginalOutlineData(edge,
             [box.Outline!.Materials[0], box.Outline.Materials[0] with { DrawEnabled = false }]);

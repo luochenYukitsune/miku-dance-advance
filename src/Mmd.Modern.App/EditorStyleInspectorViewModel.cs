@@ -4,7 +4,7 @@ using System.Runtime.CompilerServices;
 using Mmd.Modern.Application;
 using Mmd.Modern.Plugins;
 using Mmd.Modern.Plugins.Contracts;
-using Mmd.Modern.Rendering.D3D12;
+using Mmd.Modern.ViewOutput;
 using Mmd.Modern.ViewOutput.D3D12;
 using static Mmd.Modern.App.EditorLocalization;
 
@@ -15,7 +15,7 @@ internal static class EditorStyleCatalogOrdering
 {
     internal static IReadOnlyList<IRenderingStyleDefinition> OrderStyles(IEnumerable<IRenderingStyleDefinition> styles)
         => styles
-            .Where(static style => style is not null && !string.Equals(style.StyleId, D3D12SurfaceStyleMap.DefaultStyleId, StringComparison.Ordinal))
+            .Where(static style => style is not null && !string.Equals(style.StyleId, ViewStyleConstants.DefaultStyleId, StringComparison.Ordinal))
             .OrderBy(static style => BundledSortOrder(style.StyleId))
             .ThenBy(static style => style.StyleId, StringComparer.Ordinal)
             .ToArray();
@@ -50,7 +50,7 @@ public sealed class EditorStyleInspectorChoice : INotifyPropertyChanged
 
     public string StableId { get; }
     public RenderingPresetReference Reference { get; }
-    public bool IsBuiltIn => string.Equals(StableId, D3D12SurfaceStyleMap.DefaultStyleId, StringComparison.Ordinal);
+    public bool IsBuiltIn => string.Equals(StableId, ViewStyleConstants.DefaultStyleId, StringComparison.Ordinal);
     public bool IsRetained
     {
         get => isRetained;
@@ -972,7 +972,7 @@ public sealed class EditorStyleInspectorViewModel : INotifyPropertyChanged
         => IsKnownActive(reference, activeCatalog);
 
     private static bool IsKnownActive(RenderingPresetReference reference, D3D12ViewStyleCatalog catalog)
-        => string.Equals(reference.StableId, D3D12SurfaceStyleMap.DefaultStyleId, StringComparison.Ordinal)
+        => string.Equals(reference.StableId, ViewStyleConstants.DefaultStyleId, StringComparison.Ordinal)
             || catalog.FindStyle(reference.StableId) is not null;
 
     private static string ResolveActiveStyleLabel(IRenderingStyleDefinition definition, string? language = null)
@@ -985,10 +985,7 @@ public sealed class EditorStyleInspectorViewModel : INotifyPropertyChanged
     private string ResolveActivePipelineId()
     {
         if (defaultStyle is not { } def) return "";
-        var merged = D3D12ViewRenderingStyles.MergePresetCatalog(
-            pluginService?.CurrentPresetCatalog ?? activeCatalog.ToD3D12PresetCatalog(),
-            activeCatalog);
-        var resolved = merged.Find(def.StableId);
+        var resolved = activeCatalog.FindPreset(def.StableId);
         return resolved.IsAvailable && resolved.Definition is not null
             ? resolved.Definition.PipelineId
             : def.StableId;
@@ -1133,7 +1130,7 @@ public sealed class EditorStyleInspectorViewModel : INotifyPropertyChanged
     private static string StyleLabel(RenderingPresetReference? reference, D3D12ViewStyleCatalog catalog, string language)
     {
         if (reference is not { } value) return "";
-        if (string.Equals(value.StableId, D3D12SurfaceStyleMap.DefaultStyleId, StringComparison.Ordinal))
+        if (string.Equals(value.StableId, ViewStyleConstants.DefaultStyleId, StringComparison.Ordinal))
             return Text("Mda.Text.Context.Inspector.Style.Option.Mmd");
         if (catalog.FindStyle(value.StableId) is { } definition)
             return ResolveActiveStyleLabel(definition, language);

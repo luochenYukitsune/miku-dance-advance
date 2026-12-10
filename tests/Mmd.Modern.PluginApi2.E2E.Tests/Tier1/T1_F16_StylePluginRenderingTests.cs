@@ -417,9 +417,9 @@ public sealed class T1_F16_StylePluginRenderingTests
         double mmdBack = D3D12GpuHarness.ComputeRegionMeanLuma(mmdPixels, Width, 44, 58, 84, 80);
         Assert.InRange(Math.Abs(mmdFront - mmdBack), 0.0, 2.0);
 
-        double wwFront = D3D12GpuHarness.ComputeRegionMeanLuma(wwPixels, Width, 44, 16, 84, 38);
-        double wwBack = D3D12GpuHarness.ComputeRegionMeanLuma(wwPixels, Width, 44, 58, 84, 80);
-        Assert.True(wwBack < wwFront * 0.85, $"Expected WW backface darkening: back={wwBack:F2} vs front={wwFront:F2}.");
+        double wwFront = D3D12GpuHarness.ComputeRegionMeanLinearLuma(wwPixels, Width, 44, 16, 84, 38);
+        double wwBack = D3D12GpuHarness.ComputeRegionMeanLinearLuma(wwPixels, Width, 44, 58, 84, 80);
+        Assert.True(wwBack < wwFront * 0.85, $"Expected WW backface darkening (linear): back={wwBack:F4} vs front={wwFront:F4}.");
     }
 
     [Fact, Trait("Category", "Gpu")]
@@ -562,9 +562,9 @@ public sealed class T1_F16_StylePluginRenderingTests
         var catalog = new D3D12ViewStyleCatalog([ef]);
         var fbScene = D3D12GpuHarness.CreateDoubleSidedLightScene();
         byte[] fbPixels = await CaptureAsync(fbScene, "endfield", catalog);
-        double frontLuma = D3D12GpuHarness.ComputeRegionMeanLuma(fbPixels, Width, 44, 16, 84, 38);
-        double backLuma = D3D12GpuHarness.ComputeRegionMeanLuma(fbPixels, Width, 44, 58, 84, 80);
-        Assert.True(backLuma < frontLuma * 0.85, $"Expected Endfield backface darkening: back={backLuma:F2} vs front={frontLuma:F2}.");
+        double frontLuma = D3D12GpuHarness.ComputeRegionMeanLinearLuma(fbPixels, Width, 44, 16, 84, 38);
+        double backLuma = D3D12GpuHarness.ComputeRegionMeanLinearLuma(fbPixels, Width, 44, 58, 84, 80);
+        Assert.True(backLuma < frontLuma * 0.85, $"Expected Endfield backface darkening (linear): back={backLuma:F4} vs front={frontLuma:F4}.");
 
         // Null StylizedShading guard: D3D12FrameSession with StylizedRoles == null leaves EffectiveStylizedShading == null.
         using var frameSession = new D3D12FrameSession();

@@ -37,12 +37,16 @@ internal enum ModernV2SemanticFlags : byte
     IsFaceOrEye = 1 << 7,
 }
 
-/// <summary>Stencil bit allocation for Modern V2 D24_UNorm_S8_UInt buffer.</summary>
+/// <summary>Stencil bit allocation for Modern V2 D32_Float_S8X24_UInt buffer.</summary>
 internal static class ModernV2StencilBits
 {
     internal const byte GroundShadowBit = 0x01;
-    internal const byte HairMaskBit = 0x04;
-    internal const byte FaceMaskBit = 0x08;
+    internal const byte HairMaskBit = 0x02;
+    internal const byte FaceMaskBit = 0x04;
+    internal const byte CharacterStencilIdMask = 0xF8;
+    internal const int CharacterStencilIdShift = 3;
+    internal const int MaxActiveCharacterStencilIds = 31;
+    internal const byte NonHairOpaqueWriteMask = 0xFE;
 }
 
 /// <summary>Color-preserving tone mapping modes mirroring ShaderInterop.hlsli.</summary>
@@ -73,6 +77,7 @@ internal struct ModernV2FrameConstants
     public Matrix4x4 PrevViewProjection;
     public Matrix4x4 View;
     public Matrix4x4 Projection;
+    public Matrix4x4 SphereRotation;
 
     public Vector4 CameraEyeAndOrtho;         // xyz = eye, w = 1 if ortho
     public Vector4 CameraForwardAndNear;      // xyz = forward, w = near
@@ -109,7 +114,7 @@ internal struct ModernV2FrameConstants
     public UInt4 GlobalTexIndices;            // x=whiteTex, y=flatNormalTex, z=skyIrradianceCube, w=skyRadianceCube
     public UInt4 ShadowTexIndices;            // x=pcsmTex, y=csmTex0, z=csmTex1, w=csmTex2
     public UInt4 AuxResourceIndices;          // x=hairDepthTex, y=rayGiTex, z=nativeLightsBuf, w=nativeLightCount
-    public UInt4 FrameFeatureFlags;           // x=hasSkyEnv, y=hasRayGi, z=hasHairDepth, w=hasVertexExtras
+    public UInt4 FrameFeatureFlags;           // x=hasSkyEnv, y=hasRayGi, z=hasHairDepth, w=bit0:hasVertexExtras | bit1:useWorldSpaceSphereMap
     public UInt4 NativeShadowMeta;            // x=nativeShadowAtlasSrv, y=nativeShadowMatricesBufSrv, z=atlasColumns, w=atlasRows
 }
 
@@ -159,6 +164,11 @@ internal struct ModernV2DrawConstants
     public UInt4 PluginTexIndices1;           // Up to 8 bindless plugin Texture2D slots (4..7)
     public UInt4 PluginBufferMeta;            // x=pluginRawBufSrv, y=pluginBufBytes, z=pluginTexCount, w=pluginFeatureFlags
     public UInt4 LightReceiverMeta;           // x=receiverMask, y=autoCharLightMask, z=ambientFeedbackScaleBits, w=additionalUvBufSrv
+    public UInt4 PluginBufferIndices;         // Up to 4 bindless ByteAddressBuffer SRVs for plugin buffer slots (0..3)
+    public UInt4 PluginGeometryMeta;          // x=rawRadialSeedsBufSrv, y=materialStartIndex, z=geometryInputFlags, w=0
+    public Vector4 StylizedLightParams;       // x=castShadowStrength [0..1], y=faceLightStrength [0..1], z=hasStylizedLightControl (0/1), w=0
+    public Vector4 StylizedFaceLightDir;      // xyz=normalized face light direction, w=hasDir (0/1)
+    public UInt4 TranslucentRemapMeta;        // x=primIdMapBufSrv (MDA_INVALID_RESOURCE if none), y=runTriangleBase, z=0, w=0
 }
 
 /// <summary>Bit flags stored in DrawConstants.MaterialMeta.z.</summary>
@@ -184,6 +194,11 @@ internal enum ModernV2MaterialFlags : uint
     ExplicitOutlineColor = 1 << 15,
     SubTextureMultiply = 1 << 16,
     SubTextureAdd = 1 << 17,
+    PreserveGiPaletteBands = 1 << 18,
+    ForceContinuousGi = 1 << 19,
+    PreserveDirectLightPalette = 1 << 20,
+    OutOfDomainPalette = 1 << 21,
+    UseSmoothNormalOutline = 1 << 22,
 }
 
 /// <summary>Native additional scene light packed in ByteAddressBuffer (80 bytes per light).</summary>

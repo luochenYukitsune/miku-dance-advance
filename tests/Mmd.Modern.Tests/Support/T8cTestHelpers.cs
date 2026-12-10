@@ -4,6 +4,7 @@ using System.Runtime.InteropServices;
 using Mmd.Modern.Core;
 using Mmd.Modern.Plugins.Contracts;
 using Mmd.Modern.Rendering.D3D12;
+using Mmd.Modern.Rendering.D3D12.ModernV2;
 using Mmd.Modern.ViewOutput.D3D12;
 
 using SceneSnapshot = Mmd.Modern.Core.SceneSnapshot;
@@ -62,79 +63,63 @@ internal static class T8cTestHelpers
             materials: [new(false, false, false)]);
     }
 
-    public static D3D12PluginShaderModule GetD3D12ShaderModule(string styleId, string moduleId = "default")
+    public static ModernV2PluginSurfaceShaderSpec GetV2ShaderSpec(string styleId, string moduleId = "default")
     {
         var style = TestStylePlugins.GetStyle(styleId);
-        var module = style.GetShaderModules().Single(m => string.Equals(m.ModuleId, moduleId, StringComparison.Ordinal));
-        return D3D12StylePluginAdapter.ToD3D12ShaderModule(module);
+        if (style is not IModernV2RenderingStyleDefinition v2)
+            throw new InvalidOperationException($"Style '{styleId}' does not implement IModernV2RenderingStyleDefinition.");
+        var module = v2.GetV2ShaderModules().SingleOrDefault(m => string.Equals(m.ModuleId, moduleId, StringComparison.Ordinal))
+            ?? throw new InvalidOperationException($"Style '{styleId}' has no V2 shader module '{moduleId}'.");
+        return D3D12V2StylePluginAdapter.ToSurfaceShaderSpec(styleId, module);
     }
 
-    public static byte[] CompilePluginSurface(
-        string styleId,
-        string moduleId,
-        string entryPoint,
-        bool nativeLights,
-        bool gi,
-        bool textureMorph,
-        bool subTexture,
-        bool characterToon = false,
-        bool preserveDirectLightPalette = false)
+    public static byte[] CompilePluginV2Surface(string styleId, string moduleId = "default")
     {
-        var module = GetD3D12ShaderModule(styleId, moduleId);
-        var hooks = D3D12StyleShaderAssembler.ResolveEffectiveHooks(module, null);
-        var geometry = D3D12StyleShaderAssembler.ResolveEffectiveGeometry(module, subTexture);
-        return D3D12StyleShaderAssembler.CompilePixel(
-            styleId,
-            entryPoint,
-            module,
-            hooks,
-            geometry,
-            nativeLights,
-            gi,
-            textureMorph,
-            subTexture,
-            characterToon,
-            preserveDirectLightPalette);
+        var spec = GetV2ShaderSpec(styleId, moduleId);
+        var dxc = DxcShaderCompiler.GetOrCreateShared();
+        var result = spec.SurfaceHlslSource.Contains(ModernV2ShaderAbi.DefaultOutlineHookFunction, StringComparison.Ordinal)
+            && !spec.SurfaceHlslSource.Contains(ModernV2ShaderAbi.DefaultSurfaceHookFunction, StringComparison.Ordinal)
+            ? ModernV2ShaderAbi.CompilePluginOutlinePixel(dxc, spec)
+            : ModernV2ShaderAbi.CompilePluginPixel(dxc, spec);
+        return result.Dxil;
     }
 
-    public static string AssemblePluginSurfaceSource(
-        string styleId,
-        string moduleId,
-        string entryPoint,
-        bool nativeLights,
-        bool gi,
-        bool textureMorph,
-        bool subTexture,
-        bool characterToon = false,
-        bool preserveDirectLightPalette = false)
+    public static string GetPluginV2SurfaceSource(string styleId, string moduleId = "default")
     {
-        var module = GetD3D12ShaderModule(styleId, moduleId);
-        var hooks = D3D12StyleShaderAssembler.ResolveEffectiveHooks(module, null);
-        var geometry = D3D12StyleShaderAssembler.ResolveEffectiveGeometry(module, subTexture);
-        bool directPalette = nativeLights && (preserveDirectLightPalette || hooks.HasFlag(D3D12StyleShaderHookMask.PreserveDirectLightPalette));
-        return D3D12StyleShaderAssembler.AssemblePixelSource(
-            entryPoint,
-            module,
-            hooks,
-            geometry,
-            nativeLights,
-            gi,
-            textureMorph || subTexture,
-            subTexture,
-            characterToon,
-            directPalette);
+        var spec = GetV2ShaderSpec(styleId, moduleId);
+        if (spec.VirtualIncludes is not { Count: > 0 })
+            return spec.SurfaceHlslSource;
+        return string.Join("\n", spec.VirtualIncludes.Values) + "\n" + spec.SurfaceHlslSource;
     }
 
-    public static byte[] CompilePluginVertex(
-        string styleId,
-        string moduleId,
-        bool nativeLights,
-        bool gi,
-        bool subTexture)
+    public static byte[] CompileCoreV2Vertex(bool withExtras = true)
     {
-        var module = GetD3D12ShaderModule(styleId, moduleId);
-        var geometry = D3D12StyleShaderAssembler.ResolveEffectiveGeometry(module, subTexture);
-        return D3D12StyleShaderAssembler.CompileVertex(module, geometry, nativeLights, gi, subTexture);
+        var dxc = DxcShaderCompiler.GetOrCreateShared();
+        var defines = withExtras
+            ? new Dictionary<string, string?>(StringComparer.Ordinal) { ["MDA_V2_HAS_VERTEX_EXTRAS"] = "1" }
+            : null;
+        return dxc.CompileVertex(
+            ModernV2ShaderLibrary.ReadEmbedded("BasePass.hlsl"),
+            "VSMainV2",
+            "vs_6_0",
+            ModernV2ShaderLibrary.SharedIncludeSource,
+            defines,
+            "ModernV2/BasePass.hlsl").Dxil;
+    }
+
+    public static byte[] CompileCoreV2Pixel(bool withExtras = false)
+    {
+        var dxc = DxcShaderCompiler.GetOrCreateShared();
+        var defines = withExtras
+            ? new Dictionary<string, string?>(StringComparer.Ordinal) { ["MDA_V2_HAS_VERTEX_EXTRAS"] = "1" }
+            : null;
+        return dxc.CompilePixel(
+            ModernV2ShaderLibrary.ReadEmbedded("BasePass.hlsl"),
+            "PSMainV2",
+            "ps_6_0",
+            ModernV2ShaderLibrary.SharedIncludeSource,
+            defines,
+            "ModernV2/BasePass.hlsl").Dxil;
     }
 
     public static D3D12PmxMaterialTreatment? GetDefaultTreatment(string styleId, D3D12CharacterMaterialRole role)

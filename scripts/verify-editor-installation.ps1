@@ -54,6 +54,7 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
+. (Join-Path $PSScriptRoot 'installer-components.ps1')
 if ($SkipReinstall -and $RemoveReinstalledApplication) { throw '-SkipReinstall cannot be combined with -RemoveReinstalledApplication.' }
 $taskWorkspace = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../..'))
 $taskRunId = (Get-Date -Format 'yyyyMMdd-HHmmss') + '-' + [Guid]::NewGuid().ToString('N').Substring(0, 8)
@@ -322,10 +323,9 @@ function Assert-InstalledPayload([string]$ExpectedVersion, [bool]$ClassicSelecte
     foreach ($taskItem in @(Get-Item -LiteralPath $taskInstall -Force) + @(Get-ChildItem -LiteralPath $taskInstall -Recurse -Force)) {
         if (($taskItem.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) { throw "Installed reparse point is not accepted: $($taskItem.FullName)" }
     }
-    $taskClassicDirectory = Join-Path $taskInstall 'tools/classic'
     $taskClassicIncluded = $taskManifest.PSObject.Properties.Name -contains 'classicComponentIncluded' -and $taskManifest.classicComponentIncluded -eq $true
     if ($ClassicSelected -and -not $taskClassicIncluded) { throw 'Classic was selected but this installer manifest has no Classic component.' }
-    if (-not $ClassicSelected -and (Test-Path -LiteralPath $taskClassicDirectory)) { throw 'Unselected Classic component is present in the installation.' }
+    if (-not $ClassicSelected) { Assert-ClassicPayload $taskInstall $false }
     $taskSeen = @{}
     $taskInstalledSeen = @{}
     $taskClassicFiles = 0
@@ -335,7 +335,10 @@ function Assert-InstalledPayload([string]$ExpectedVersion, [bool]$ClassicSelecte
         $taskPath = [IO.Path]::GetFullPath((Join-Path $taskInstall $taskFile.path))
         if (-not (Test-ChildPath $taskPath $taskInstall) -or $taskSeen.ContainsKey($taskPath)) { throw "Invalid/duplicate manifest path: $($taskFile.path)" }
         $taskSeen[$taskPath] = $true
-        if (Test-ChildPath $taskPath $taskClassicDirectory) {
+        $relative = $taskPath.Substring($taskInstall.TrimEnd('\', '/').Length + 1)
+        $component = Get-InstallerFileComponent $relative
+        if ($component -eq 'LooseClassicNative') { throw "Classic native file is outside its component: $relative" }
+        if ($component -in @('ClassicHost', 'ClassicRuntime')) {
             $taskClassicFiles++
             if (-not $taskClassicIncluded) { throw 'Classic manifest files require classicComponentIncluded=true.' }
             if (-not $ClassicSelected) { continue }
@@ -346,14 +349,10 @@ function Assert-InstalledPayload([string]$ExpectedVersion, [bool]$ClassicSelecte
         }
         $taskInstalledSeen[$taskPath] = $true
     }
-    if ($taskClassicIncluded -and $taskClassicFiles -eq 0) { throw 'Classic component is declared but has no manifest-bound files.' }
-    if ($ClassicSelected) {
-        foreach ($taskRequired in 'classic-runtime.json', 'Mmd.Modern.D3D9.Compatibility.dll', 'd3dx9_43.dll', 'd3dcompiler_43.dll',
-            'provenance.json', 'licenses/Microsoft.DXSDK.D3DX/LICENSE.txt', 'licenses/Microsoft.DXSDK.D3DX/NOTICE.md',
-            'licenses/Microsoft.DXSDK.D3DX/README.md', 'licenses/Microsoft.DXSDK.D3DX/Microsoft.DXSDK.D3DX.nuspec',
-            'licenses/MikuDanceStudio/LICENSE') {
-            if (-not $taskInstalledSeen.ContainsKey([IO.Path]::GetFullPath((Join-Path $taskClassicDirectory $taskRequired)))) {
-                throw "Required installed Classic file is not manifest-bound: $taskRequired"
+    if ($taskClassicIncluded) {
+        foreach ($taskRequired in $classicComponentRequiredFiles) {
+            if (-not $taskSeen.ContainsKey([IO.Path]::GetFullPath((Join-Path $taskInstall $taskRequired)))) {
+                throw "Required Classic file is not manifest-bound: $taskRequired"
             }
         }
     }
@@ -370,7 +369,8 @@ function Assert-InstalledPayload([string]$ExpectedVersion, [bool]$ClassicSelecte
         'plugins/mda.style.wuthering-waves/mda-plugin.json',
         'plugins/mda.style.endfield/Mda.StylePlugin.Endfield.dll',
         'plugins/mda.style.endfield/Mda.StylePlugin.Endfield.deps.json',
-        'plugins/mda.style.endfield/mda-plugin.json') {
+        'plugins/mda.style.endfield/mda-plugin.json',
+        "licenses/source/$mikuDanceStudioNotice") {
         if (-not $taskInstalledSeen.ContainsKey([IO.Path]::GetFullPath((Join-Path $taskInstall $taskRequired)))) {
             throw "Required installed file is not manifest-bound: $taskRequired"
         }
@@ -601,9 +601,6 @@ try {
         }
         if ($VerifyClassicLicenseRejection -and -not ($BaseClassicComponent -or $UpgradeClassicComponent)) {
             throw '-VerifyClassicLicenseRejection requires a selected Classic-bearing base or upgrade installer.'
-        }
-        if ($BaseClassicComponent -and -not $UpgradeClassicComponent) {
-            throw 'Classic deselection during upgrade needs a separate component-removal test; use a fresh lifecycle with Classic omitted instead.'
         }
         $taskExisting = @(Get-MdaRegistrations)
         if ($taskExisting.Count -ne 0) {

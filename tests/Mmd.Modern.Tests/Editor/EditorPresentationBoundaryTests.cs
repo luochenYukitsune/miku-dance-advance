@@ -157,9 +157,12 @@ public sealed class EditorPresentationBoundaryTests : IAsyncDisposable
 
     private static object Convert(D3D12PresentationStatistics native)
     {
+        var toView = typeof(Mmd.Modern.ViewOutput.D3D12.D3D12RealtimeViewRenderer).GetMethod("ToViewPresentationStatistics", InternalStatic);
+        Assert.NotNull(toView);
+        var viewStats = toView.Invoke(null, [native])!;
         var conversion = typeof(EditorViewportRenderer).GetMethod("ToPresentationStatistics", InternalStatic);
         Assert.NotNull(conversion);
-        return conversion.Invoke(null, [native])!;
+        return conversion.Invoke(null, [viewStats])!;
     }
 
     private static Task WaitForFirstPresentation(EditorViewportHost viewport, Action request, CancellationToken token)

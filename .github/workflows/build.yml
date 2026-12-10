@@ -168,13 +168,21 @@ jobs:
             projects: Mmd.Modern.Rendering.D3D9.Compatibility.Tests Mmd.Modern.ViewOutput.D3D9.Compatibility.Tests
             filter: Category!=Gpu
             required: true
-          - name: 编辑器与渲染
+          - name: 编辑器与渲染（编辑器）
             projects: Mmd.Modern.Tests
-            filter: Category!=Gpu&Category!=SlowShaderCompile
+            filter: Category!=Gpu&Category!=SlowShaderCompile&FullyQualifiedName~Editor
             required: true
-          - name: 插件 API2 端到端
+          - name: 编辑器与渲染（核心与渲染）
+            projects: Mmd.Modern.Tests
+            filter: Category!=Gpu&Category!=SlowShaderCompile&FullyQualifiedName!~Editor
+            required: true
+          - name: 插件 API2 端到端（Tier1）
             projects: Mmd.Modern.PluginApi2.E2E.Tests
-            filter: Category!=Gpu
+            filter: Category!=Gpu&FullyQualifiedName~Mmd.Modern.PluginApi2.E2E.Tests.Tier1.
+            required: true
+          - name: 插件 API2 端到端（Tier2-5）
+            projects: Mmd.Modern.PluginApi2.E2E.Tests
+            filter: Category!=Gpu&FullyQualifiedName!~Mmd.Modern.PluginApi2.E2E.Tests.Tier1.
             required: true
     name: 测试（${{ matrix.name }}）
     steps:

@@ -27,9 +27,9 @@ public sealed class T5_GpuAdversarialHardeningTests
         var outlineScene = WithGeometryStreams(D3D12GpuHarness.CreateSphereScene(
             options: new OriginalFrameOptions(OriginalAlphaBlendMode.Normal, true, true),
             includeOutline: true,
-            outlineWidth: 0.25f,
+            outlineWidth: 3.0f,
             outlineColor: new Vector4(0f, 0f, 0f, 1f),
-            characterOutlineStyle: new CharacterOutlineStyle(0.18f, new Vector4(0f, 0f, 0f, 1f), true),
+            characterOutlineStyle: new CharacterOutlineStyle(2.5f, new Vector4(0f, 0f, 0f, 1f), true),
             outlineWidthScale: 2f));
 
         var greenOutlineStyle = new RawRadialCharacterOutlineStyle(
@@ -120,49 +120,54 @@ public sealed class T5_GpuAdversarialHardeningTests
         return lease.Pixels.ToArray();
     }
 
-    private sealed class RawRadialCharacterOutlineStyle(string styleId, string outlineRgba) : RenderingStyleDefinitionBase
+    private sealed class RawRadialCharacterOutlineStyle(string styleId, string outlineRgba)
+        : RenderingStyleDefinitionBase, IModernV2RenderingStyleDefinition
     {
         public override string StyleId => styleId;
         public override LocalizedText DisplayName => LocalizedText.From(styleId);
-        public override StyleOutlineDefaults DefaultOutline { get; } = new(Width: 0.2f, Color: new Vector4(0f, 0f, 0f, 1f), Enabled: true);
-
-        public override StyleDrawData? BuildMaterialDrawData(StyleDrawContext context)
-            => new("raw-radial-outline");
+        public override StyleOutlineDefaults DefaultOutline { get; } = new(Width: 2.5f, Color: new Vector4(0f, 0f, 0f, 1f), Enabled: true);
+        public StyleShaderAbiVersion SupportedShaderAbi => StyleShaderAbiVersion.V2;
 
         public override IReadOnlyList<StyleShaderModule> GetShaderModules() =>
+            [new StyleShaderModule("default", null, StyleShaderHookMask.None)];
+
+        public override StyleDrawData? BuildMaterialDrawData(StyleDrawContext context)
+            => new("default");
+
+        public IReadOnlyList<StyleV2ShaderModule> GetV2ShaderModules() =>
         [
-            new StyleShaderModule(
-                "raw-radial-outline",
-                $$"""
-                #ifdef MDA_STYLE_TARGET_OUTLINE_VS
-                void MdaStyleOutlineVertex(MdaOutlineVertexInput ov, inout float3 position)
+            new StyleV2ShaderModule(
+                "raw-radial-surface",
+                """
+                MdaV2SurfaceOutput MdaV2EvaluateSurface(MdaV2SurfaceInput input, DrawConstantsData drawData)
                 {
-                    position += ov.Normal * 0.25;
+                    MdaV2SurfaceOutput o = EvaluateBuiltInModernV2Surface(input);
+                    float3 geomBias = saturate(abs(input.RawRadialSeed) * 0.05 + abs(input.ModelPosition) * 0.02 + abs(input.ModelNormal) * 0.02);
+                    o.ColorLinear = max(o.ColorLinear + geomBias * 0.01, 0.0);
+                    return o;
                 }
-                #endif
-                #ifdef MDA_STYLE_TARGET_OUTLINE_PS
-                float4 MdaStyleOutlineColor(SurfaceOutput v, float4 outlineColor)
-                {
-                    return float4({{outlineRgba}});
-                }
-                #endif
-                #ifdef MDA_STYLE_TARGET_PS
-                float4 MdaStyleFinalEntryPost(SurfaceOutput v, uint primId, bool isFront, float4 color)
-                {
-                    float3 geomBias = saturate(abs(v.RawSeed) * 0.05 + abs(v.ModelPosition) * 0.02 + abs(v.ModelNormal) * 0.02);
-                    return float4(saturate(color.rgb + geomBias * 0.01), color.a);
-                }
-                #endif
                 """,
-                StyleShaderHookMask.HasStyleShaderCode
-                    | StyleShaderHookMask.AllowStylizedShadingWrapper
-                    | StyleShaderHookMask.FinalEntryPost
-                    | StyleShaderHookMask.OutlineVertex
-                    | StyleShaderHookMask.OutlineColor,
-                StyleGeometryRequirements.RawRadialSeeds
-                    | StyleGeometryRequirements.SubTextureUv
-                    | StyleGeometryRequirements.ModelSpacePosition
-                    | StyleGeometryRequirements.ModelSpaceNormal)
+                StyleV2ShaderAbi.DefaultSurfaceEntryPoint,
+                StyleV2SurfaceFeatures.CustomSurfaceEval,
+                StyleV2GeometryInputs.RawRadialSeeds
+                    | StyleV2GeometryInputs.Uv1
+                    | StyleV2GeometryInputs.ModelSpacePosition
+                    | StyleV2GeometryInputs.ModelSpaceNormal),
+            new StyleV2ShaderModule(
+                "raw-radial-surface-outline",
+                $$"""
+                float3 MdaV2EvaluateOutlineColor(MdaV2OutlineInput input, DrawConstantsData drawData)
+                {
+                    return float4({{outlineRgba}}).rgb;
+                }
+                """,
+                StyleV2ShaderAbi.DefaultOutlineColorEntryPoint,
+                StyleV2SurfaceFeatures.CustomOutlineColor)
         ];
+
+        public StyleV2DrawData? BuildV2MaterialDrawData(StyleDrawContext context, StyleV2SemanticRole semanticRole)
+            => new(
+                "raw-radial-surface",
+                new StyleV2MaterialSurfaceContract(semanticRole));
     }
 }

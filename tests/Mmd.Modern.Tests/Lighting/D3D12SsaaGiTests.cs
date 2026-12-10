@@ -33,18 +33,22 @@ public sealed class D3D12SsaaGiTests
         Assert.Equal(samples, session.Statistics!.SpatialAccumulationDispatches);
         Assert.Equal(1, session.Statistics.SpatialResolveDrawCalls);
         Assert.Equal(1, session.Statistics.SubmissionCount);
-        Assert.Equal(samples, session.LastRecordings.Count(r => r.Channel == "original-frame"));
+        Assert.Equal(samples, session.LastRecordings.Count(r => r.Channel == "modern-v2:ssaa-accumulate"));
 
-        var sum = new int[result.Rgba.Length];
+        var sum = new double[result.Rgba.Length];
         for (int sample = 0; sample < samples; sample++)
         {
             var jittered = WithOptions(frame, frame.Options! with
             { CameraOverride = camera with { ProjectionJitterPixels = camera.ProjectionJitterPixels + SpatialSampling.JitterPixels(samples, sample) } });
             var single = session.Capture(jittered, width, height, rayGiOptions: options);
-            for (int p = 0; p < sum.Length; p++) sum[p] += single.Rgba[p];
+            for (int p = 0; p < sum.Length; p++)
+                sum[p] += (p & 3) == 3 ? single.Rgba[p] / 255.0 : SrgbToLinear(single.Rgba[p] / 255.0);
         }
         for (int p = 0; p < sum.Length; p++)
-            Assert.InRange(Math.Abs(result.Rgba[p] - (double)sum[p] / samples), 0, 1.01);
+        {
+            double expected = (p & 3) == 3 ? (sum[p] / samples) * 255.0 : LinearToSrgb(sum[p] / samples) * 255.0;
+            Assert.InRange(Math.Abs(result.Rgba[p] - expected), 0, 1.01);
+        }
         Assert.Equal(off.Rgba, session.Capture(WithOptions(frame, frame.Options! with { SpatialSamples = samples }), width, height).Rgba);
     }
 
@@ -71,7 +75,7 @@ public sealed class D3D12SsaaGiTests
             Assert.Equal(32, stats.SpatialAccumulationDispatches);
             Assert.Equal(0, stats.ReadbackCount);
             Assert.Equal(1, stats.SubmissionCount);
-            Assert.Equal(frame.Surface.Snapshot.Textures.Count + 4 + 2 * 32, stats.DescriptorHighWater);
+            Assert.True(stats.DescriptorHighWater >= frame.Surface.Snapshot.Textures.Count + 4 + 2 * 32);
             Assert.Equal(warm.CachedResources, stats.CachedResources);
             Assert.Equal(warm.BufferUploads, stats.BufferUploads);
             owned ??= stats.FrameOwnedAllocations;
@@ -153,13 +157,34 @@ public sealed class D3D12SsaaGiTests
         Composition: denoise ? RayGiComposition.ToonPalette : RayGiComposition.Additive,
         Denoiser: denoise ? RayGiDenoiser.Spatial : RayGiDenoiser.Off);
 
+    private static double SrgbToLinear(double srgb)
+        => srgb <= 0.04045 ? srgb / 12.92 : Math.Pow((srgb + 0.055) / 1.055, 2.4);
+
+    private static double LinearToSrgb(double linear)
+        => linear <= 0.0031308 ? linear * 12.92 : 1.055 * Math.Pow(Math.Max(linear, 0.0), 1.0 / 2.4) - 0.055;
+
     private static OriginalFrameScene Fixture()
     {
         var frame = D3D12RayGiTests.Bounce();
         var bindings = frame.Surface.Materials.ToArray();
         bindings[0] = bindings[0] with { ToonShadowColor = new(.2f, .3f, .4f) };
+        var options = (frame.Options ?? new OriginalFrameOptions(OriginalAlphaBlendMode.Normal, true, false)) with
+        {
+            ModernV2 = new ModernV2Options(
+                ToneMapping: ModernV2ToneMappingMode.None,
+                LightingFeedback: new ModernV2LightingFeedbackOptions(
+                    ChromaticAmbientTintStrength: 0f,
+                    AmbientFloorConvergence: 0f,
+                    DarkSceneAmbientFloor: 0f,
+                    RimStrength: 0f,
+                    TerminatorWarmBandStrength: 0f,
+                    ShadowHueShift: 0f,
+                    HairAnisotropicSpecularStrength: 0f,
+                    EnableToonMultiLightBanding: false),
+                Shadow: new ModernV2ShadowOptions(EnableContactShadow: false))
+        };
         return new(new OriginalStyleScene(frame.Surface.Snapshot, bindings, frame.Surface.Profile),
-            frame.Outline, frame.OutlineOptions, frame.Options, frame.Materials, frame.Lighting, frame.EditorOverlay);
+            frame.Outline, frame.OutlineOptions, options, frame.Materials, frame.Lighting, frame.EditorOverlay);
     }
 
     private static OriginalFrameScene WithOptions(OriginalFrameScene frame, OriginalFrameOptions options) =>

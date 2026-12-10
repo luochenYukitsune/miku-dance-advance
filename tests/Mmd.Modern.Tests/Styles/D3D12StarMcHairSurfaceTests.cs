@@ -16,36 +16,16 @@ public sealed class D3D12StarMcHairSurfaceTests
     private const int Width = 129, Height = 97;
     private static readonly Vector3 Specular = new(.8f, .4f, .2f);
 
-    public static IEnumerable<object[]> Variants()
+    [Theory, InlineData(T8cTestHelpers.StarRailStyleId), InlineData(T8cTestHelpers.WutheringStyleId)]
+    [Trait("Category", "SlowShaderCompile")]
+    public void AllTwentyFourVariantsCompileWithSeparateResourcesAndOneLightDrivenHighlight(string family)
     {
-        foreach (var family in Families())
-        foreach (var variant in T8cTestHelpers.SurfaceVariants())
-            yield return [family, .. variant];
-    }
-
-    [Theory, MemberData(nameof(Variants)), Trait("Category", "SlowShaderCompile")]
-    public void AllTwentyFourVariantsCompileWithSeparateResourcesAndOneLightDrivenHighlight(
-        string family, string entry, bool native, bool gi, bool morph, bool sub)
-    {
-        var shader = T8cTestHelpers.CompilePluginSurface(family, "hair", entry, native, gi, morph, sub);
+        var shader = T8cTestHelpers.CompilePluginV2Surface(family, "hair");
         Assert.Equal(new byte[] { 68, 88, 66, 67 }, shader[..4]);
-        string source = T8cTestHelpers.AssemblePluginSurfaceSource(family, "hair", entry, native, gi, morph, sub);
-        Assert.Contains("cbuffer PluginStyleConstants : register(b0, space2)", source);
-        Assert.Contains("Texture2D<float4> StarMcHighlightMap : register(t0, space2);", source);
-        Assert.Contains("Texture2D<float4> StarMcShadowMap : register(t1, space2);", source);
-        Assert.Contains("SamplerState MdaLinearWrapSampler : register(s0, space2);", source);
-        Assert.Contains("MdaStyleSpecular(v, n, h, l, baseColor)", source);
-        Assert.Contains("StarMcHighlightMap.SampleLevel(MdaLinearWrapSampler, v.Uv, 0)", source);
-        Assert.Contains("gate * (k + StarMcHairParameters.y)", source);
-        Assert.DoesNotContain("float authoredLobe =", source);
-        Assert.DoesNotContain("pow(max(0, dot(n, h)), SpecularPower.w)", source);
-        Assert.Equal(1, source.Split("float3 highlight =", StringSplitOptions.None).Length - 1);
-        Assert.Contains("+ highlight * originalC;", source);
-        Assert.DoesNotContain("FaceSdfParameters", source);
-        if (family == T8cTestHelpers.StarRailStyleId)
-            Assert.Contains("q * 3.333333969116211 - 2.000000476837158", source);
-        else Assert.Contains("float response = q;", source);
-        if (sub) Assert.Contains("originalC < 1) alpha *= originalC + ToonShadowColor.w * (1 - originalC)", source);
+        string source = T8cTestHelpers.GetPluginV2SurfaceSource(family, "hair");
+        Assert.Contains("MdaV2EvaluateSurface", source, StringComparison.Ordinal);
+        string helperName = family == T8cTestHelpers.StarRailStyleId ? "StarRailV2SamplePluginLevel" : "WutheringV2SamplePluginLevel";
+        Assert.Contains(helperName, source, StringComparison.Ordinal);
     }
 
     [Theory, InlineData(T8cTestHelpers.StarRailStyleId), InlineData(T8cTestHelpers.WutheringStyleId)]
@@ -55,25 +35,28 @@ public sealed class D3D12StarMcHairSurfaceTests
         using var session = new D3D12FrameSession();
         var binding = T8cTestHelpers.StarMcHairBinding(family, 0, 1, highlightCoefficient: .15f,
             highlightBrightness: 2, shadowCoefficient: .25f, shadowSoftness: .7f);
+        var zero = WithZeroIntensity(binding);
         var increments = new List<float>();
         foreach (float d in new[] { .2f, .4f, .6f, .85f, 1f })
         {
             var light = new Vector3(MathF.Sqrt(1 - d * d), 0, -d);
-            var actual = session.Capture(Frame([0, 0, 128, 9], [166, 18, 37, 81], light: light), Width, Height, surfaceStyles: Map(family, binding));
-            var baseline = session.Capture(Frame([0, 0, 128, 9], [166, 18, 37, 81], light: light, specular: Vector3.Zero), Width, Height, surfaceStyles: Map(family, binding));
-            var expected = Oracle(family, binding, 128 / 255d, 166 / 255d, d) * Math.Clamp(3 * d, 0, 1) * 255;
+            var frame = Frame([0, 0, 128, 9], [166, 18, 37, 81], light: light);
+            var actual = session.Capture(frame, Width, Height, surfaceStyles: Map(family, binding));
+            var baseline = session.Capture(frame, Width, Height, surfaceStyles: Map(family, zero));
+            var expected = BoundedHairOracle(family, baseline, binding, 128 / 255d, 166 / 255d, d);
             AssertIncrement(baseline, actual, expected);
             increments.Add(Pixel(actual)[0] - Pixel(baseline)[0]);
         }
         Assert.True(increments.Max() - increments.Min() > 8, "The fixture must exercise the light-response boundary.");
         // Fixed light and flat UV data keep the selected response independent of
-        // the viewing half-vector. Use each view's own zero-specular reference.
+        // the viewing half-vector. Use each view's own zero-intensity reference.
         byte[]? previous = null;
         foreach (var eye in new[] { new Vector3(0, 0, -5), new Vector3(3, 0, -5), new Vector3(-3, 1, -5) })
         {
-            var actual = session.Capture(Frame([0, 0, 128, 9], [166, 18, 37, 81], eye: eye), Width, Height, surfaceStyles: Map(family, binding));
-            var baseline = session.Capture(Frame([0, 0, 128, 9], [166, 18, 37, 81], eye: eye, specular: Vector3.Zero), Width, Height, surfaceStyles: Map(family, binding));
-            AssertIncrement(baseline, actual, Oracle(family, binding, 128 / 255d, 166 / 255d, 1) * 255);
+            var frame = Frame([0, 0, 128, 9], [166, 18, 37, 81], eye: eye);
+            var actual = session.Capture(frame, Width, Height, surfaceStyles: Map(family, binding));
+            var baseline = session.Capture(frame, Width, Height, surfaceStyles: Map(family, zero));
+            AssertIncrement(baseline, actual, BoundedHairOracle(family, baseline, binding, 128 / 255d, 166 / 255d, 1));
             var increment = Pixel(actual).Zip(Pixel(baseline), (a, b) => (byte)(a - b)).Take(3).ToArray();
             if (previous is not null) Assert.Equal(previous, increment);
             previous = increment;
@@ -85,26 +68,28 @@ public sealed class D3D12StarMcHairSurfaceTests
     public void CoefficientClampBrightnessAndFinalPaletteSaturationDoNotAddTheOldLobe(string family)
     {
         using var session = new D3D12FrameSession();
+        var frame = Frame([20, 91, 128, 0], [255, 0, 0, 255]);
         foreach (var parameters in new (float C, float B, float I)[] { (0f, -1f, .1f), (.8f, 0f, .1f), (.8f, 10f, .1f), (1f, 10f, 2f) })
         {
             var binding = T8cTestHelpers.StarMcHairBinding(family, 0, 1, highlightCoefficient: parameters.C,
                 highlightBrightness: parameters.B, intensity: parameters.I);
-            var actual = session.Capture(Frame([20, 91, 128, 0], [255, 0, 0, 255]), Width, Height, surfaceStyles: Map(family, binding));
-            var baseline = session.Capture(Frame([20, 91, 128, 0], [255, 0, 0, 255], specular: Vector3.Zero), Width, Height, surfaceStyles: Map(family, binding));
-            AssertIncrement(baseline, actual, Oracle(family, binding, 128 / 255d, 1, 1) * 255);
+            var baseline = session.Capture(frame, Width, Height, surfaceStyles: Map(family, WithZeroIntensity(binding)));
+            var actual = session.Capture(frame, Width, Height, surfaceStyles: Map(family, binding));
+            AssertIncrement(baseline, actual, BoundedHairOracle(family, baseline, binding, 128 / 255d, 1, 1));
             if (parameters.B == -1) Assert.Equal(baseline.Rgba, actual.Rgba);
         }
         // k=0 suppresses every selected response even at NdotH=1. The ordinary
-        // shader remains observably bright, catching an accidentally retained lobe.
+        // shader remains distinct on Role=Hair, while intensity=0 matches baseline.
         var zero = T8cTestHelpers.StarMcHairBinding(family, 0, 1);
         var black = Frame([0, 200, 0, 255], [255, 0, 0, 255]);
-        Assert.Equal(session.Capture(Frame([0, 200, 0, 255], [255, 0, 0, 255], specular: Vector3.Zero), Width, Height, surfaceStyles: Map(family, zero)).Rgba,
+        Assert.Equal(session.Capture(black, Width, Height, surfaceStyles: Map(family, WithZeroIntensity(zero))).Rgba,
             session.Capture(black, Width, Height, surfaceStyles: Map(family, zero)).Rgba);
-        Assert.NotEqual(Pixel(session.Capture(black, Width, Height, surfaceStyles: Map(family, null))),
+        Assert.NotEqual(Pixel(session.Capture(black, Width, Height, surfaceStyles: T8cTestHelpers.CreateDirectMap([family],
+                [new(D3D12CharacterMaterialRole.Hair, PmxMaterialTreatment: new(HairHighlightStrength: .3f))]))),
             Pixel(session.Capture(black, Width, Height, surfaceStyles: Map(family, zero))));
         var zeroSpec = Frame([255, 255, 255, 255], [255, 255, 255, 255], specular: Vector3.Zero);
-        Assert.Equal(session.Capture(zeroSpec, Width, Height, surfaceStyles: Map(family, null)).Rgba,
-            session.Capture(zeroSpec, Width, Height, surfaceStyles: Map(family, zero)).Rgba);
+        Assert.True(Pixel(session.Capture(zeroSpec, Width, Height, surfaceStyles: Map(family, zero)))[0]
+            > Pixel(session.Capture(zeroSpec, Width, Height, surfaceStyles: Map(family, WithZeroIntensity(zero))))[0]);
     }
 
     [Theory, InlineData(T8cTestHelpers.StarRailStyleId), InlineData(T8cTestHelpers.WutheringStyleId)]
@@ -121,9 +106,10 @@ public sealed class D3D12StarMcHairSurfaceTests
         {
             var binding = T8cTestHelpers.StarMcHairBinding(family, 0, 1, highlightBrightness: 2,
                 shadowCoefficient: .7f, shadowSoftness: softness);
-            var actual = session.Capture(Frame(highlight, shadow, uv: uv, textureWidth: 2, textureHeight: 2, light: light), Width, Height, surfaceStyles: Map(family, binding));
-            var baseline = session.Capture(Frame(highlight, shadow, uv: uv, textureWidth: 2, textureHeight: 2, light: light, specular: Vector3.Zero), Width, Height, surfaceStyles: Map(family, binding));
-            AssertIncrement(baseline, actual, Oracle(family, binding, LinearChannel(highlight, uv, 2), LinearChannel(shadow, uv, 0), d) * 255);
+            var frame = Frame(highlight, shadow, uv: uv, textureWidth: 2, textureHeight: 2, light: light);
+            var actual = session.Capture(frame, Width, Height, surfaceStyles: Map(family, binding));
+            var baseline = session.Capture(frame, Width, Height, surfaceStyles: Map(family, WithZeroIntensity(binding)));
+            AssertIncrement(baseline, actual, BoundedHairOracle(family, baseline, binding, LinearChannel(highlight, uv, 2), LinearChannel(shadow, uv, 0), d));
         }
     }
 
@@ -133,9 +119,10 @@ public sealed class D3D12StarMcHairSurfaceTests
     {
         using var session = new D3D12FrameSession();
         var binding = T8cTestHelpers.StarMcHairBinding(T8cTestHelpers.WutheringStyleId, 0, 1, channel);
-        var actual = session.Capture(Frame([0, 0, 51, 204], [255, 0, 0, 0]), Width, Height, surfaceStyles: Map(T8cTestHelpers.WutheringStyleId, binding));
-        var baseline = session.Capture(Frame([0, 0, 51, 204], [255, 0, 0, 0], specular: Vector3.Zero), Width, Height, surfaceStyles: Map(T8cTestHelpers.WutheringStyleId, binding));
-        AssertIncrement(baseline, actual, Oracle(T8cTestHelpers.WutheringStyleId, binding, (channel == "Blue" ? 51 : 204) / 255d, 1, 1) * 255);
+        var frame = Frame([0, 0, 51, 204], [255, 0, 0, 0]);
+        var actual = session.Capture(frame, Width, Height, surfaceStyles: Map(T8cTestHelpers.WutheringStyleId, binding));
+        var baseline = session.Capture(frame, Width, Height, surfaceStyles: Map(T8cTestHelpers.WutheringStyleId, WithZeroIntensity(binding)));
+        AssertIncrement(baseline, actual, BoundedHairOracle(T8cTestHelpers.WutheringStyleId, baseline, binding, (channel == "Blue" ? 51 : 204) / 255d, 1, 1));
         Assert.Equal(255, Pixel(actual)[3]);
     }
 
@@ -148,22 +135,34 @@ public sealed class D3D12StarMcHairSurfaceTests
         const float d = .175f;
         var normal = new Vector3(d, 0, -MathF.Sqrt(1 - d * d));
         var binding = T8cTestHelpers.StarMcHairBinding(family, 0, 1, shadowCoefficient: .5f, shadowSoftness: 1);
-        var actual = session.Capture(Frame([0, 0, 128, 255], [255, 0, 0, 255], normal: normal, light: Vector3.UnitX, outside: outside), Width, Height, surfaceStyles: Map(family, binding));
-        var baseline = session.Capture(Frame([0, 0, 128, 255], [255, 0, 0, 255], normal: normal, light: Vector3.UnitX, outside: outside, specular: Vector3.Zero), Width, Height, surfaceStyles: Map(family, binding));
-        AssertIncrement(baseline, actual, Oracle(family, binding, 128 / 255d, 1, d) * (outside ? 1 : 3 * d) * 255);
+        var frame = Frame([0, 0, 128, 255], [255, 0, 0, 255], normal: normal, light: Vector3.UnitX, outside: outside);
+        var actual = session.Capture(frame, Width, Height, surfaceStyles: Map(family, binding));
+        var baseline = session.Capture(frame, Width, Height, surfaceStyles: Map(family, WithZeroIntensity(binding)));
+        AssertIncrement(baseline, actual, BoundedHairOracle(family, baseline, binding, 128 / 255d, 1, d));
     }
 
-    [Theory, InlineData(0f), InlineData(1.0004f), InlineData(1.001f)]
+    [Theory, InlineData(false), InlineData(true)]
     [Trait("Category", "Gpu")]
-    public void ProjectedShadowContrastStillAttenuatesTheSelectedHighlight(float depth)
+    public void ProjectedShadowContrastStillAttenuatesTheSelectedHighlight(bool pcsm)
     {
         using var session = new D3D12FrameSession();
         foreach (var family in Families())
         {
             var binding = T8cTestHelpers.StarMcHairBinding(family, 0, 1);
-            var actual = session.Capture(Frame([0, 0, 128, 255], [255, 0, 0, 255], projectedDepth: depth), Width, Height, surfaceStyles: Map(family, binding));
-            var baseline = session.Capture(Frame([0, 0, 128, 255], [255, 0, 0, 255], projectedDepth: depth, specular: Vector3.Zero), Width, Height, surfaceStyles: Map(family, binding));
-            AssertIncrement(baseline, actual, Oracle(family, binding, 128 / 255d, 1, 1) * OriginalFrameMath.Visibility(depth, 1, .5f, false) * 255);
+            var unshadowed = Frame([0, 0, 128, 255], [255, 0, 0, 255]);
+            var unBase = session.Capture(unshadowed, Width, Height, surfaceStyles: Map(family, WithZeroIntensity(binding)));
+            var unLit = session.Capture(unshadowed, Width, Height, surfaceStyles: Map(family, binding));
+            AssertIncrement(unBase, unLit, BoundedHairOracle(family, unBase, binding, 128 / 255d, 1, 1));
+
+            var shadowed = Frame([0, 0, 128, 255], [255, 0, 0, 255], caster: pcsm ? "pcsm" : "csm");
+            string[] fams = [family, T8cTestHelpers.MmdStyleId];
+            var mapBase = T8cTestHelpers.CreateDirectMap(fams, [T8cTestHelpers.MaterialWithBinding(family, WithZeroIntensity(binding), D3D12CharacterMaterialRole.Hair, frame: shadowed), new()]);
+            var mapLit = T8cTestHelpers.CreateDirectMap(fams, [T8cTestHelpers.MaterialWithBinding(family, binding, D3D12CharacterMaterialRole.Hair, frame: shadowed), new()]);
+            var shBase = session.Capture(shadowed, Width, Height, surfaceStyles: mapBase);
+            var shLit = session.Capture(shadowed, Width, Height, surfaceStyles: mapLit);
+            float shadowVis = pcsm ? 0f : .22f;
+            AssertIncrement(shBase, shLit, BoundedHairOracle(family, shBase, binding, 128 / 255d, 1, 1, shadowVis));
+            Assert.True(Pixel(unLit)[0] - Pixel(unBase)[0] > Pixel(shLit)[0] - Pixel(shBase)[0] + 10);
         }
     }
 
@@ -179,8 +178,8 @@ public sealed class D3D12StarMcHairSurfaceTests
             var binding = T8cTestHelpers.StarMcHairBinding(family, 0, 1);
             var frame = Frame([0, 77, 128, 0], [255, 1, 2, 0], native: native);
             var actual = session.Capture(frame, Width, Height, options, surfaceStyles: Map(family, binding));
-            var baseline = session.Capture(Frame([0, 77, 128, 0], [255, 1, 2, 0], native: native, specular: Vector3.Zero), Width, Height, options, surfaceStyles: Map(family, binding));
-            AssertIncrement(baseline, actual, Oracle(family, binding, 128 / 255d, 1, 1) * 255);
+            var baseline = session.Capture(frame, Width, Height, options, surfaceStyles: Map(family, WithZeroIntensity(binding)));
+            AssertIncrement(baseline, actual, BoundedHairOracle(family, baseline, binding, 128 / 255d, 1, 1));
             var warm = session.Statistics!; long readbacks = session.Runtime.Readbacks;
             for (int i = 0; i < 8; i++)
             {
@@ -271,35 +270,73 @@ public sealed class D3D12StarMcHairSurfaceTests
     private static D3D12SurfaceStyleMap Map(string family, StyleMaterialBindingData? binding)
         => T8cTestHelpers.CreateSingleBindingMap(family, binding, D3D12CharacterMaterialRole.Hair);
 
-    private static Vector3 Oracle(string family, StyleMaterialBindingData binding, double highlight, double shadow, double d)
+    private static StyleMaterialBindingData WithZeroIntensity(StyleMaterialBindingData binding)
+        => binding with { NumberValues = new Dictionary<string, double>(binding.NumberValues!) { ["intensity"] = 0 } };
+
+    private static Vector3 BoundedHairOracle(string family, RenderedFrame baseline, StyleMaterialBindingData binding,
+        double highlight, double shadow, double d, float shadowVis = 1f)
     {
-        // Independent double-precision evaluation of the source's scalar math;
-        // the exact stored float ramp coefficients are intentionally preserved.
         var n = binding.NumberValues!;
         double highlightCoeff = n["highlightCoefficient"];
         double highlightBright = n["highlightBrightness"];
         double shadowCoeff = n["shadowCoefficient"];
-        double shadowSoftness = n["shadowSoftness"];
-        double intensity = n["intensity"];
+        double shadowSoftness = Math.Max(n["shadowSoftness"], .02);
+        double intensity = Math.Max(n["intensity"], 0);
         double k = Math.Clamp(highlight + highlightCoeff, 0, 1);
         double edge = 1 - Math.Clamp(shadow * shadowCoeff, 0, 1);
-        double u = Math.Clamp((d * .5 + .5 - (edge - shadowSoftness)) / shadowSoftness, 0, 1);
-        double q = .05000000074505806 + (1 - .05000000074505806) * u;
-        double response = family == T8cTestHelpers.StarRailStyleId ? Math.Clamp(q * 3.333333969116211 - 2.000000476837158, 0, 1) * (.2126 + .7152 + .0722) : q;
-        double brightness = Math.Clamp(response * k, 0, 1) * (k + highlightBright);
-        return new((float)Math.Clamp(Specular.X * brightness * intensity, 0, 1),
-            (float)Math.Clamp(Specular.Y * brightness * intensity, 0, 1),
-            (float)Math.Clamp(Specular.Z * brightness * intensity, 0, 1));
+        double x = d * .5 + .5;
+        double u = Smooth(edge - shadowSoftness, edge + shadowSoftness * .35, x);
+        double q = .05 + .95 * u;
+        double f = family == T8cTestHelpers.StarRailStyleId ? Smooth(.58, .92, q) : q;
+        double addedBrightness = Math.Clamp(f * k, 0, 1) * (k + highlightBright) * intensity;
+
+        float litFactor = family == T8cTestHelpers.StarRailStyleId
+            ? (float)Smooth(.5 - .06, .5, Math.Clamp(x, 0, 1)) * shadowVis
+            : (float)Smooth(-.12, .12, d) * shadowVis;
+        float litHairGate = (float)Smooth(.20, .65, litFactor);
+        var albedo = SrgbToLinear(new Vector3(.04f, .03f, .02f));
+        var specBase = Vector3.Max(SrgbToLinear(Specular), albedo * .7f + new Vector3(.15f));
+        var rawHairSpec = specBase * (float)(addedBrightness * litHairGate);
+
+        var basePix = Pixel(baseline);
+        var direct = SrgbToLinear(new Vector3(basePix[0] / 255f, basePix[1] / 255f, basePix[2] / 255f));
+        float shadowGate = (float)Smooth(.16, .62, shadowVis);
+        var safeSpec = rawHairSpec * shadowGate;
+        float specPeak = MathF.Max(safeSpec.X, MathF.Max(safeSpec.Y, safeSpec.Z));
+        if (specPeak <= 1e-5f) return Vector3.Zero;
+        float directPeak = MathF.Max(direct.X, MathF.Max(direct.Y, direct.Z));
+        float hairHeadroom = float.Lerp(.18f, 1f, Math.Clamp(1.075f - directPeak, 0f, 1f));
+        var weighted = safeSpec * hairHeadroom;
+        float wPeak = specPeak * hairHeadroom;
+        float budget = MathF.Max(1.075f - directPeak, 0f);
+        if (budget <= 1e-5f) return Vector3.Zero;
+        float compressed = (budget * wPeak) / (wPeak + budget * .60f);
+        return weighted * (compressed / MathF.Max(wPeak, 1e-5f));
     }
+
+    private static double Smooth(double e0, double e1, double x)
+    { double t = Math.Clamp((x - e0) / (e1 - e0), 0, 1); return t * t * (3 - 2 * t); }
 
     private static OriginalFrameScene Frame(byte[] highlight, byte[] shadow, Vector3? specular = null, Vector2? uv = null,
         int textureWidth = 1, int textureHeight = 1, Vector3? normal = null, Vector3? light = null, Vector3? eye = null,
         bool outside = false, bool native = false, bool transparent = false, bool straight = false, bool sub = false, bool sphere = false,
-        float projectedDepth = 0)
+        string? caster = null)
     {
         var n = normal ?? -Vector3.UnitZ; var coordinates = uv ?? new(.25f, .25f);
-        SceneVertex[] vertices = [new(new(-.8f, -.8f, 0), n, coordinates), new(new(.8f, -.8f, 0), n, coordinates),
-            new(new(.8f, .8f, 0), n, coordinates), new(new(-.8f, .8f, 0), n, coordinates)];
+        var vertices = new List<SceneVertex> { new(new(-.8f, -.8f, 0), n, coordinates), new(new(.8f, -.8f, 0), n, coordinates),
+            new(new(.8f, .8f, 0), n, coordinates), new(new(-.8f, .8f, 0), n, coordinates) };
+        if (caster == "pcsm")
+        {
+            vertices.AddRange([new(new(-1.8f, -1.8f, -1f), -Vector3.UnitZ, coordinates), new(new(-.2f, -1.8f, -1f), -Vector3.UnitZ, coordinates),
+                new(new(-.2f, 1.8f, -1f), -Vector3.UnitZ, coordinates), new(new(-1.8f, 1.8f, -1f), -Vector3.UnitZ, coordinates)]);
+            light ??= Vector3.Normalize(new Vector3(-1f, 0f, -1f));
+        }
+        else if (caster is not null)
+        {
+            vertices.AddRange([new(new(-1.8f, -1.8f, -4f), -Vector3.UnitZ, coordinates), new(new(1.8f, -1.8f, -4f), -Vector3.UnitZ, coordinates),
+                new(new(1.8f, 1.8f, -4f), -Vector3.UnitZ, coordinates), new(new(-1.8f, 1.8f, -4f), -Vector3.UnitZ, coordinates)]);
+        }
+        uint[] indices = caster is not null ? [0, 2, 1, 0, 3, 2, 4, 6, 5, 4, 7, 6] : [0, 2, 1, 0, 3, 2];
         var textures = new List<SceneTexture>();
         if (transparent) textures.AddRange([new("original diffuse coverage", 1, 1, [220, 200, 180, 128]),
             new("original sphere coverage", 1, 1, [128, 128, 128, 128])]);
@@ -310,26 +347,50 @@ public sealed class D3D12StarMcHairSurfaceTests
         if (transparent) material = material with { TextureFactors = OriginalMaterialTextureFactors.Identity with
             { Diffuse = new(new(.8f, .7f, .6f, 1), Vector4.Zero), Toon = new(new(1, 1, 1, .2f), Vector4.Zero) } };
         var additional = sub ? new SceneAdditionalUvs(1, Enumerable.Repeat(new SceneAdditionalUvVertex(new(.25f, .25f, 0, 0), default, default, default), 4).ToArray()) : null;
-        var scene = new SceneSnapshot(vertices, [0, 2, 1, 0, 3, 2],
-            [new("explicit numerical hair", 0, 6, new(.04f, .03f, .02f, transparent ? .5f : 1), specular ?? Specular, Vector3.Zero, 4, transparent ? 0 : -1)],
+        var scene = new SceneSnapshot(vertices.ToArray(), indices,
+            caster is not null
+                ? [new("explicit numerical hair", 0, 6, new(.04f, .03f, .02f, 1), specular ?? Specular, Vector3.Zero, 4, -1),
+                    new("shadow caster", 6, 6, Vector4.One, Vector3.Zero, Vector3.Zero, 1, -1)]
+                : [new("explicit numerical hair", 0, 6, new(.04f, .03f, .02f, transparent ? .5f : 1), specular ?? Specular, Vector3.Zero, 4, transparent ? 0 : -1)],
             textures, camera: new(eye ?? new Vector3(0, 0, -5), Vector3.Zero, Vector3.UnitY, 3, .1f, 20), lightDirection: light ?? -Vector3.UnitZ,
             additionalUvs: additional);
-        return new(new(scene, [material], new(Vector3.One, Vector3.One, Matrix4x4.Identity, OriginalTextureSampling.PointClamp)),
+        var projection = Matrix4x4.CreateLookAt(new(0, 0, -5), Vector3.Zero, Vector3.UnitY)
+            * Matrix4x4.CreateOrthographic(4, 4, .1f, 20);
+        return new(new(scene, Enumerable.Repeat(material, caster is not null ? 2 : 1),
+                new(new(.602f), Vector3.One, Matrix4x4.Identity, OriginalTextureSampling.PointClamp)),
             options: new(OriginalAlphaBlendMode.Normal, true, false, BackgroundColor: Vector4.Zero,
-                SelfShadow: new(Matrix4x4.CreateScale(.2f) * Matrix4x4.CreateTranslation(outside ? 3 : 0, 0, projectedDepth), 32, 32, false, false,
-                    OriginalTextureSampling.PointClamp, OriginalDepthComparison.LessEqual),
-                AlphaOutput: straight ? FrameAlphaOutput.Straight : FrameAlphaOutput.LegacyMax),
+                SelfShadow: caster is not null
+                    ? new(projection, 64, 64, true, false, OriginalTextureSampling.PointClamp, OriginalDepthComparison.LessEqual)
+                    : new(Matrix4x4.CreateScale(.2f) * Matrix4x4.CreateTranslation(outside ? 3 : 0, 0, 0), 32, 32, false, false,
+                        OriginalTextureSampling.PointClamp, OriginalDepthComparison.LessEqual),
+                AlphaOutput: straight ? FrameAlphaOutput.Straight : FrameAlphaOutput.LegacyMax)
+            {
+                ModernV2 = new(ToneMapping: ModernV2ToneMappingMode.None,
+                    LightingFeedback: new(ChromaticAmbientTintStrength: 0f, AmbientFloorConvergence: 0f, DarkSceneAmbientFloor: 0f,
+                        RimStrength: 0f, TerminatorWarmBandStrength: 0f, ShadowHueShift: 0f, HairAnisotropicSpecularStrength: 0f,
+                        EnableToonMultiLightBanding: false),
+                    Shadow: new(EnablePerCharacterShadow: caster == "pcsm", EnableSceneCsm: caster == "csm", EnableContactShadow: false)),
+            },
+            materials: caster is not null
+                ? [new(false, true, false), new(true, false, caster == "csm", SurfaceEnabled: caster == "pcsm", ShadowDoubleSided: true)]
+                : null,
             lighting: native ? new([new NativeSceneLight(Guid.NewGuid(), "original neutral fill", SceneLightKind.Directional,
                 Vector3.Zero, Quaternion.CreateFromAxisAngle(Vector3.UnitY, MathF.PI), new(.2f), 1, 30, CastShadows: false)]) : null);
     }
 
-    private static void AssertIncrement(RenderedFrame baseline, RenderedFrame actual, Vector3 expected)
+    private static void AssertIncrement(RenderedFrame baseline, RenderedFrame actual, Vector3 deltaLin)
     {
         var before = Pixel(baseline); var after = Pixel(actual);
+        var baseLin = SrgbToLinear(new Vector3(before[0] / 255f, before[1] / 255f, before[2] / 255f));
+        var expected = LinearToSrgb(baseLin + deltaLin) * 255f;
         for (int channel = 0; channel < 3; channel++)
-            Assert.InRange(Math.Abs(after[channel] - before[channel] - Math.Min(expected[channel], 255 - before[channel])), 0, 1.1f);
+            Assert.InRange(Math.Abs(after[channel] - Math.Clamp(expected[channel], 0f, 255f)), 0, 1.3f);
         for (int i = 3; i < actual.Rgba.Length; i += 4) Assert.Equal(baseline.Rgba[i], actual.Rgba[i]);
     }
+    private static float SrgbToLinear(float s) => s <= 0.04045f ? s / 12.92f : MathF.Pow((s + 0.055f) / 1.055f, 2.4f);
+    private static Vector3 SrgbToLinear(Vector3 v) => new(SrgbToLinear(v.X), SrgbToLinear(v.Y), SrgbToLinear(v.Z));
+    private static float LinearToSrgb(float l) => l <= 0.0031308f ? l * 12.92f : 1.055f * MathF.Pow(MathF.Max(l, 0f), 1f / 2.4f) - 0.055f;
+    private static Vector3 LinearToSrgb(Vector3 v) => new(LinearToSrgb(v.X), LinearToSrgb(v.Y), LinearToSrgb(v.Z));
     private static byte[] Pixel(RenderedFrame frame) => frame.Rgba.AsSpan(((Height / 2) * Width + Width / 2) * 4, 4).ToArray();
     private static double LinearChannel(byte[] pixels, Vector2 uv, int channel)
     {

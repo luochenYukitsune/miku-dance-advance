@@ -1,4 +1,5 @@
 using System.Collections.ObjectModel;
+using System.Numerics;
 using System.Text;
 using Mmd.Modern.Core;
 using Mmd.Modern.Plugins.Contracts;
@@ -27,6 +28,7 @@ public sealed record D3D12MaterialBindingProfileTexture(int SourceSceneTextureOr
 /// </summary>
 public sealed record D3D12MaterialBindingProfileRow : IEquatable<D3D12MaterialBindingProfileRow>
 {
+    public const float MaxUiEmissionComponent = 100f;
     private readonly IReadOnlyList<StyleMaterialBindingData> pluginBindings = Array.Empty<StyleMaterialBindingData>();
     private readonly IReadOnlyList<D3D12MaterialBindingProfileTexture> textureGuards = Array.Empty<D3D12MaterialBindingProfileTexture>();
 
@@ -37,6 +39,12 @@ public sealed record D3D12MaterialBindingProfileRow : IEquatable<D3D12MaterialBi
     public float FaceGeometricShadowStrength { get; init; }
     public float EyeGeometricShadowStrength { get; init; }
     public D3D12PmxMaterialTreatment? PmxMaterialTreatment { get; init; }
+    public Vector3? EmissionColor { get; init; }
+
+    public ViewCharacterMaterialRole ViewRole => (ViewCharacterMaterialRole)(int)Role;
+    public ViewPmxMaterialTreatment? ViewPmxMaterialTreatment => PmxMaterialTreatment is { } t
+        ? new(t.Saturation, t.TransitionWidthScale, t.ValueContrast, t.ShadeGamma, t.HairHighlightStrength, t.HairHighlightWidth)
+        : null;
 
     public IReadOnlyList<StyleMaterialBindingData> PluginBindings
     {
@@ -50,6 +58,34 @@ public sealed record D3D12MaterialBindingProfileRow : IEquatable<D3D12MaterialBi
         init => textureGuards = DetachTextureGuards(value);
     }
 
+    public static D3D12MaterialBindingProfileRow Create(
+        int localMaterialIndex,
+        ViewCharacterMaterialRole role = ViewCharacterMaterialRole.Body,
+        float faceNormalShadeStrength = .35f,
+        float faceGeometricShadowStrength = 1f,
+        float eyeGeometricShadowStrength = .2f,
+        ViewPmxMaterialTreatment? pmxMaterialTreatment = null,
+        IEnumerable<StyleMaterialBindingData>? pluginBindings = null,
+        IEnumerable<D3D12MaterialBindingProfileTexture>? textureGuards = null,
+        bool explicitRole = true,
+        Vector3? emissionColor = null)
+    {
+        D3D12PmxMaterialTreatment? d3dTreatment = pmxMaterialTreatment is { } t
+            ? new(t.Saturation, t.TransitionWidthScale, t.ValueContrast, t.ShadeGamma, t.HairHighlightStrength, t.HairHighlightWidth)
+            : null;
+        return new(
+            localMaterialIndex,
+            (D3D12CharacterMaterialRole)(int)role,
+            faceNormalShadeStrength,
+            faceGeometricShadowStrength,
+            eyeGeometricShadowStrength,
+            d3dTreatment,
+            pluginBindings,
+            textureGuards,
+            explicitRole,
+            emissionColor);
+    }
+
     public D3D12MaterialBindingProfileRow(
         int localMaterialIndex,
         D3D12CharacterMaterialRole role = D3D12CharacterMaterialRole.Body,
@@ -59,7 +95,8 @@ public sealed record D3D12MaterialBindingProfileRow : IEquatable<D3D12MaterialBi
         D3D12PmxMaterialTreatment? pmxMaterialTreatment = null,
         IEnumerable<StyleMaterialBindingData>? pluginBindings = null,
         IEnumerable<D3D12MaterialBindingProfileTexture>? textureGuards = null,
-        bool explicitRole = true)
+        bool explicitRole = true,
+        Vector3? emissionColor = null)
     {
         LocalMaterialIndex = localMaterialIndex;
         Role = role;
@@ -68,6 +105,7 @@ public sealed record D3D12MaterialBindingProfileRow : IEquatable<D3D12MaterialBi
         FaceGeometricShadowStrength = faceGeometricShadowStrength;
         EyeGeometricShadowStrength = eyeGeometricShadowStrength;
         PmxMaterialTreatment = pmxMaterialTreatment;
+        EmissionColor = emissionColor;
         PluginBindings = DetachPluginBindings(pluginBindings);
         TextureGuards = DetachTextureGuards(textureGuards);
     }
@@ -83,6 +121,10 @@ public sealed record D3D12MaterialBindingProfileRow : IEquatable<D3D12MaterialBi
             throw new ArgumentOutOfRangeException(nameof(FaceGeometricShadowStrength), "Face geometric shadow strength must be finite and in [0,1].");
         if (!float.IsFinite(EyeGeometricShadowStrength) || EyeGeometricShadowStrength is < 0f or > 1f)
             throw new ArgumentOutOfRangeException(nameof(EyeGeometricShadowStrength), "Eye geometric shadow strength must be finite and in [0,1].");
+        if (EmissionColor is { } emission
+            && (!float.IsFinite(emission.X) || !float.IsFinite(emission.Y) || !float.IsFinite(emission.Z)
+                || emission.X < 0f || emission.Y < 0f || emission.Z < 0f))
+            throw new ArgumentOutOfRangeException(nameof(EmissionColor), "Material emission color must have finite non-negative components.");
 
         PmxMaterialTreatment?.Validate();
         if (ExplicitRole)
@@ -117,6 +159,7 @@ public sealed record D3D12MaterialBindingProfileRow : IEquatable<D3D12MaterialBi
             || FaceGeometricShadowStrength != other.FaceGeometricShadowStrength
             || EyeGeometricShadowStrength != other.EyeGeometricShadowStrength
             || !Equals(PmxMaterialTreatment, other.PmxMaterialTreatment)
+            || !Nullable.Equals(EmissionColor, other.EmissionColor)
             || PluginBindings.Count != other.PluginBindings.Count
             || TextureGuards.Count != other.TextureGuards.Count)
             return false;
@@ -146,6 +189,7 @@ public sealed record D3D12MaterialBindingProfileRow : IEquatable<D3D12MaterialBi
         hash.Add(FaceGeometricShadowStrength);
         hash.Add(EyeGeometricShadowStrength);
         hash.Add(PmxMaterialTreatment);
+        hash.Add(EmissionColor);
         hash.Add(PluginBindings.Count);
         foreach (var b in PluginBindings)
         {
@@ -262,7 +306,10 @@ public sealed class D3D12MaterialBindingProfile
         OutlineWidths = new ReadOnlyCollection<D3D12MaterialBindingProfileOutline>(outlines);
     }
 
-    internal static void ValidateIdentifier(string id)
+    public static bool IsCanonicalIdentifier(string id)
+        => id is not null && id.Length is >= 1 and <= 128 && id.All(c => char.IsAsciiLetterOrDigit(c) || c is '.' or '_' or '-');
+
+    public static void ValidateIdentifier(string id)
     {
         if (id is null || id.Length is < 1 or > 128 || id.Any(c => !char.IsAsciiLetterOrDigit(c) && c is not ('.' or '_' or '-')))
             throw new ArgumentException("A profile ID must be 1 to 128 ASCII letters, digits, dots, underscores or hyphens.", nameof(id));

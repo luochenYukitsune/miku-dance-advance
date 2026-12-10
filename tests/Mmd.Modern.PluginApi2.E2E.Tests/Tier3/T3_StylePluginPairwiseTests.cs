@@ -408,12 +408,12 @@ public sealed class T3_StylePluginGpuPairwiseTests
         foreach (string styleId in new[] { "mmd", "wuthering-waves", "endfield" })
         {
             byte[] fbPx = await CaptureAsync(fbScene, styleId, catalog);
-            double front = D3D12GpuHarness.ComputeRegionMeanLuma(fbPx, Width, 44, 16, 84, 38);
-            double back = D3D12GpuHarness.ComputeRegionMeanLuma(fbPx, Width, 44, 58, 84, 80);
+            double front = D3D12GpuHarness.ComputeRegionMeanLinearLuma(fbPx, Width, 44, 16, 84, 38);
+            double back = D3D12GpuHarness.ComputeRegionMeanLinearLuma(fbPx, Width, 44, 58, 84, 80);
             if (styleId == "mmd")
-                Assert.InRange(Math.Abs(front - back), 0.0, 2.0);
+                Assert.InRange(Math.Abs(front - back), 0.0, 0.02);
             else
-                Assert.True(back < front * 0.85, $"{styleId}: back={back:F2} vs front={front:F2}");
+                Assert.True(back < front * 0.85, $"{styleId} (linear): back={back:F4} vs front={front:F4}");
         }
 
         // Hair UV striation: present on Endfield Hair only.

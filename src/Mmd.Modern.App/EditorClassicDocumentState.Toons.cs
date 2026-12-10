@@ -16,7 +16,7 @@ internal sealed partial class EditorClassicDocumentState
     {
         ValidateSession(session);
         toons?.Validate(session);
-        return new(session, Emm, Tree, FrozenEffects, AccessoryAssets, Effects, originalModelPaths: false)
+        return new(session, PreparedProject, AccessoryAssets, Effects, originalModelPaths: false)
         { Toons = toons };
     }
 

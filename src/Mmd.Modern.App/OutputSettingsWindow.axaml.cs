@@ -254,6 +254,9 @@ public partial class OutputSettingsWindow : Window
 
     private void CancelConfiguration(object? sender, RoutedEventArgs args) => Close(null);
 
+    private void ResolveOutputPhysicalStageConflictClick(object? sender, RoutedEventArgs args)
+        => ViewModel.ResolvePhysicalStageConflict();
+
     private async void BrowseDestination(object? sender, RoutedEventArgs args)
     {
         if (sender is not Button button) return;

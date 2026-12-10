@@ -133,7 +133,7 @@ public sealed class D3D12FrameRendererOptionsTests
             Assert.NotNull(rendererType.GetMethod(stage, BindingFlags.NonPublic | BindingFlags.Instance));
 
         Assert.NotNull(rendererType.GetField("cache", BindingFlags.NonPublic | BindingFlags.Instance));
-        Assert.NotNull(rendererType.GetField("originalRecorder", BindingFlags.NonPublic | BindingFlags.Instance));
+        Assert.NotNull(rendererType.GetMethod("TryGetModernV2Renderer", BindingFlags.NonPublic | BindingFlags.Instance));
         Assert.NotNull(rendererType.GetMethod("ComputeMipmapTextures", BindingFlags.NonPublic | BindingFlags.Static));
         Assert.NotNull(rendererType.GetNestedType("MipmapTextureCache", BindingFlags.NonPublic));
         Assert.NotNull(rendererType.GetNestedType("PostEffectTargetRecorder", BindingFlags.NonPublic));

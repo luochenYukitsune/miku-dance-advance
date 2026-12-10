@@ -1,15 +1,16 @@
 using System.Collections.ObjectModel;
 using System.Numerics;
+using System.Text;
 using Mmd.Modern.Plugins.Contracts;
 
 namespace Mda.CustomStylePlugin;
 
 /// <summary>
-/// Reference third-party rendering style ("custom-ink-cel") built exclusively on <c>Mmd.Modern.Plugins.Contracts</c>.
+/// Reference third-party Modern V2 rendering style ("custom-ink-cel") built exclusively on <c>Mmd.Modern.Plugins.Contracts</c>.
 /// Demonstrates procedural inline LUT textures, tunable style-wide parameters, per-material custom modes,
-/// constant buffer packing with <see cref="StyleConstantBufferBuilder"/>, and HLSL shading hooks.
+/// constant buffer packing with <see cref="StyleConstantBufferBuilder"/>, and modular DXC SM 6.0+ <c>.hlsli</c> shaders.
 /// </summary>
-public sealed class CustomInkCelStyleDefinition : RenderingStyleDefinitionBase
+public sealed class CustomInkCelStyleDefinition : RenderingStyleDefinitionBase, IModernV2RenderingStyleDefinition
 {
     public const string CanonicalStyleId = "custom-ink-cel";
 
@@ -308,7 +309,48 @@ public sealed class CustomInkCelStyleDefinition : RenderingStyleDefinitionBase
     public override IReadOnlyList<StyleParameterDescriptor> StyleParameters => GlobalStyleParameters;
     public override IReadOnlyList<StyleMaterialModeDescriptor> MaterialModes => Modes;
 
+    private static readonly string V2SurfaceShaderSource = LoadEmbeddedV2Shader("Shaders.V2.CustomInkCelV2.hlsli");
+    private static readonly string V2OutlineShaderSource = LoadEmbeddedV2Shader("Shaders.V2.CustomInkCelV2Outline.hlsli");
+
+    private static readonly IReadOnlyList<StyleV2ShaderModule> V2ShaderModules =
+    [
+        new(
+            ModuleId: DefaultModuleId,
+            HlslSource: V2SurfaceShaderSource,
+            EntryPoint: StyleV2ShaderAbi.DefaultSurfaceEntryPoint,
+            Features: StyleV2SurfaceFeatures.CustomSurfaceEval | StyleV2SurfaceFeatures.PreserveV2AmbientFeedback,
+            GeometryInputs: StyleV2GeometryInputs.FrontFace),
+        new(
+            ModuleId: AccentModeId,
+            HlslSource: V2SurfaceShaderSource,
+            EntryPoint: StyleV2ShaderAbi.DefaultSurfaceEntryPoint,
+            Features: StyleV2SurfaceFeatures.CustomSurfaceEval | StyleV2SurfaceFeatures.PreserveV2AmbientFeedback,
+            GeometryInputs: StyleV2GeometryInputs.FrontFace,
+            Defines: new ReadOnlyDictionary<string, string>(new Dictionary<string, string>
+            {
+                ["INK_RIM_ACCENT"] = "1"
+            }),
+            CacheKeySuffix: "accent"),
+        new(
+            ModuleId: OutlineTintModeId,
+            HlslSource: V2SurfaceShaderSource,
+            EntryPoint: StyleV2ShaderAbi.DefaultSurfaceEntryPoint,
+            Features: StyleV2SurfaceFeatures.CustomSurfaceEval | StyleV2SurfaceFeatures.PreserveV2AmbientFeedback | StyleV2SurfaceFeatures.CustomOutlineColor,
+            GeometryInputs: StyleV2GeometryInputs.FrontFace,
+            CacheKeySuffix: "outline-tint"),
+        new(
+            ModuleId: OutlineTintModeId + "-outline",
+            HlslSource: V2OutlineShaderSource,
+            EntryPoint: StyleV2ShaderAbi.DefaultOutlineColorEntryPoint,
+            Features: StyleV2SurfaceFeatures.CustomOutlineColor,
+            CacheKeySuffix: "outline-tint-outline"),
+    ];
+
+    public StyleShaderAbiVersion SupportedShaderAbi => StyleShaderAbiVersion.V2;
+
     public override IReadOnlyList<StyleShaderModule> GetShaderModules() => ShaderModules;
+
+    public IReadOnlyList<StyleV2ShaderModule> GetV2ShaderModules() => V2ShaderModules;
 
     public override StyleValidationResult ValidateMaterial(StyleMaterialValidationContext context)
     {
@@ -397,6 +439,75 @@ public sealed class CustomInkCelStyleDefinition : RenderingStyleDefinitionBase
             ShaderModuleId: moduleId,
             ConstantBufferData: cbuffer,
             TextureBindings: SharedTextureBindings);
+    }
+
+    public StyleV2DrawData? BuildV2MaterialDrawData(StyleDrawContext context, StyleV2SemanticRole semanticRole)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+
+        var accentBinding = context.Bindings.FirstOrDefault(
+            b => b is not null
+                && string.Equals(b.StyleId, CanonicalStyleId, StringComparison.Ordinal)
+                && string.Equals(b.ModeId, AccentModeId, StringComparison.Ordinal));
+        var outlineTintBinding = context.Bindings.FirstOrDefault(
+            b => b is not null
+                && string.Equals(b.StyleId, CanonicalStyleId, StringComparison.Ordinal)
+                && string.Equals(b.ModeId, OutlineTintModeId, StringComparison.Ordinal));
+
+        float inkEdgeStrength = ClampFinite(
+            ReadNumber(context.StyleGlobalParameters, InkEdgeStrengthKey, DefaultInkEdgeStrength), 0f, 1f);
+        float rimHighlightIntensity = ClampFinite(
+            ReadNumber(context.StyleGlobalParameters, RimHighlightIntensityKey, DefaultRimHighlightIntensity), 0f, 1.5f);
+        Vector3 inkWarmTintSrgb = ReadVector3(context.StyleGlobalParameters, InkWarmTintKey, DefaultInkWarmTint);
+        Vector3 inkWarmTintLinear = new(
+            SrgbChannelToLinear(inkWarmTintSrgb.X),
+            SrgbChannelToLinear(inkWarmTintSrgb.Y),
+            SrgbChannelToLinear(inkWarmTintSrgb.Z));
+        float accentBoost = accentBinding is not null
+            ? ClampFinite(ReadNumber(accentBinding, AccentBoostKey, DefaultAccentBoost), 0f, 3f)
+            : 0f;
+
+        var cbuffer = new StyleConstantBufferBuilder()
+            .Write(new Vector4(
+                inkEdgeStrength,
+                rimHighlightIntensity,
+                accentBoost,
+                accentBinding is not null ? 1f : 0f))
+            .Write(new Vector4(inkWarmTintLinear, 1f))
+            .PadTo16()
+            .ToArray();
+
+        string moduleId = accentBinding is not null
+            ? AccentModeId
+            : outlineTintBinding is not null
+                ? OutlineTintModeId
+                : DefaultModuleId;
+
+        var features = StyleV2SurfaceFeatures.CustomSurfaceEval | StyleV2SurfaceFeatures.PreserveV2AmbientFeedback;
+        if (outlineTintBinding is not null)
+            features |= StyleV2SurfaceFeatures.CustomOutlineColor;
+
+        return new StyleV2DrawData(
+            ShaderModuleId: moduleId,
+            SurfaceContract: new StyleV2MaterialSurfaceContract(SemanticRole: semanticRole),
+            ConstantBufferData: cbuffer,
+            TextureBindings: SharedTextureBindings,
+            FeatureOverride: features);
+    }
+
+    private static string LoadEmbeddedV2Shader(string resourceName)
+    {
+        using var stream = typeof(CustomInkCelStyleDefinition).Assembly.GetManifestResourceStream(resourceName)
+            ?? throw new InvalidOperationException($"Missing embedded V2 shader resource '{resourceName}'.");
+        using var reader = new StreamReader(stream, Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
+        return reader.ReadToEnd().ReplaceLineEndings("\n");
+    }
+
+    private static float SrgbChannelToLinear(float c)
+    {
+        if (!float.IsFinite(c) || c <= 0f) return 0f;
+        c = MathF.Min(c, 2f);
+        return c <= 0.04045f ? c / 12.92f : MathF.Pow((c + 0.055f) / 1.055f, 2.4f);
     }
 
     private static StyleInlineTexture CreateInkRampLut()

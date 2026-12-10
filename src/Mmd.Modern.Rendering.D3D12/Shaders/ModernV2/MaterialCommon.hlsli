@@ -53,7 +53,17 @@ float3 MdaV2MorphSphereColor(DrawConstantsData mat, float3 sampleColor, bool add
     return max(additive ? weighted : weighted + (1.0 - alpha), 0.0);
 }
 
-// Applies PMX Multiply / Add sphere map in linear space using view-space normal projection.
+// Computes sphere-map UV using world-space normal basis when (g_FrameFeatureFlags.w & 2u) != 0,
+// or g_SphereRotation normal projection otherwise.
+float2 MdaV2ComputeSphereMapUv(float3 worldNormal)
+{
+    float3 projN = ((g_FrameFeatureFlags.w & 2u) != 0u)
+        ? SafeNormalize(worldNormal, float3(0.0, 0.0, -1.0))
+        : SafeNormalize(mul(float4(worldNormal, 0.0), g_SphereRotation).xyz, float3(0.0, 0.0, -1.0));
+    return float2(0.5 * projN.x + 0.5, -0.5 * projN.y + 0.5);
+}
+
+// Applies PMX Multiply / Add sphere map in linear space; .spa/.sph NEVER modify material alpha.
 float3 MdaV2ApplySphereMap(DrawConstantsData mat, float3 albedoLinear, float3 worldNormal, out float sphereAlpha)
 {
     sphereAlpha = 1.0;
@@ -63,10 +73,8 @@ float3 MdaV2ApplySphereMap(DrawConstantsData mat, float3 albedoLinear, float3 wo
     if ((!mulMode && !addMode) || mat.TexIndices0.z == MDA_INVALID_RESOURCE)
         return albedoLinear;
 
-    float3 viewNormal = SafeNormalize(mul(float4(worldNormal, 0.0), g_View).xyz, float3(0.0, 0.0, -1.0));
-    float2 sphereUv = float2(0.5 * viewNormal.x + 0.5, -0.5 * viewNormal.y + 0.5);
+    float2 sphereUv = MdaV2ComputeSphereMapUv(worldNormal);
     float4 sp = SampleBindless2D(mat.TexIndices0.z, MDA_SAMPLER_LINEAR_CLAMP, sphereUv);
-    sphereAlpha = sp.a;
     float3 morphed = MdaV2MorphSphereColor(mat, sp.rgb, addMode);
 
     if (mulMode)
@@ -76,6 +84,7 @@ float3 MdaV2ApplySphereMap(DrawConstantsData mat, float3 albedoLinear, float3 wo
 }
 
 // Applies PMX UV1 SubTexture in linear space (multiply or additive over primary albedo).
+// SubTextureAdd never modifies alpha; SubTextureMultiply preserves albedoSample.a unless explicit cutout mode is active.
 float3 MdaV2ApplySubTexture(DrawConstantsData mat, float3 albedoLinear, float2 additionalUv, out float subTexAlpha)
 {
     subTexAlpha = 1.0;
@@ -86,11 +95,72 @@ float3 MdaV2ApplySubTexture(DrawConstantsData mat, float3 albedoLinear, float2 a
         return albedoLinear;
 
     float4 sub = SampleBindless2D(mat.TexIndices0.z, mat.TexIndices1.z, additionalUv);
-    subTexAlpha = sub.a;
+    if (mulMode)
+        subTexAlpha = sub.a;
     float3 morphed = MdaV2MorphSphereColor(mat, sub.rgb, addMode);
     if (addMode)
         return max(albedoLinear + morphed, 0.0);
     return max(albedoLinear * morphed, 0.0);
+}
+
+// Modulates alpha by primary directional lit factor and PMX toon texture alpha weight for UV1 SubTexture materials.
+float MdaV2ApplySubTextureToonAlpha(DrawConstantsData mat, float alpha, uint matFlags, float rawNdotL, float shadowVis)
+{
+    if ((matFlags & (MDA_MAT_SUB_TEXTURE_MULTIPLY | MDA_MAT_SUB_TEXTURE_ADD)) != 0u
+        && (matFlags & MDA_MAT_HAS_DIFFUSE_TEX) != 0u)
+    {
+        float subTexLit = saturate(rawNdotL * 3.0) * shadowVis;
+        float toonWeight = saturate(mat.ToonMulFactor.a + mat.ToonAddFactor.a);
+        if (subTexLit < 1.0 && toonWeight < 0.999)
+            alpha *= subTexLit + toonWeight * (1.0 - subTexLit);
+    }
+    return alpha;
+}
+
+// Samples unified base raster alpha (BaseColor.a * DiffuseTex.a * VertexColor.a * SubTextureMultiply.a).
+// Regular .sph/.spa and SubTextureAdd never modify alpha.
+float MdaV2SampleCutoutAlpha(DrawConstantsData mat, float2 uv, float2 additionalUv, float4 vertexColor)
+{
+    uint matFlags = mat.MaterialMeta.z;
+    float alpha = mat.BaseColor.a;
+    if ((matFlags & MDA_MAT_HAS_DIFFUSE_TEX) != 0u && mat.TexIndices0.x != MDA_INVALID_RESOURCE)
+        alpha *= SampleBindless2D(mat.TexIndices0.x, mat.TexIndices1.z, uv).a;
+    if ((matFlags & MDA_MAT_HAS_VERTEX_COLOR) != 0u)
+        alpha *= saturate(vertexColor.a);
+    if ((matFlags & MDA_MAT_SUB_TEXTURE_MULTIPLY) != 0u && mat.TexIndices0.z != MDA_INVALID_RESOURCE)
+        alpha *= SampleBindless2D(mat.TexIndices0.z, mat.TexIndices1.z, additionalUv).a;
+    return saturate(alpha);
+}
+
+float MdaV2ResolveEffectiveCutoff(DrawConstantsData mat)
+{
+    float cutoff = mat.EmissionAndCutoff.w;
+    return ((mat.MaterialMeta.z & MDA_MAT_IS_ALPHA_TEST) != 0u || cutoff > 0.0) ? max(cutoff, 0.004) : 0.004;
+}
+
+void MdaV2ApplyCutoutClip(DrawConstantsData mat, float alpha)
+{
+    uint matFlags = mat.MaterialMeta.z;
+    float cutoff = mat.EmissionAndCutoff.w;
+    if ((matFlags & MDA_MAT_IS_TRANSLUCENT) == 0u || cutoff > 0.01)
+    {
+        clip(alpha - MdaV2ResolveEffectiveCutoff(mat));
+    }
+    else if (alpha <= 0.001)
+    {
+        discard;
+    }
+}
+
+// Geometry uses authored alpha plus the unoccluded PMX toon response. Visibility from the
+// chosen style's lighting/shadow algorithm may still modulate blend alpha, never coverage.
+float MdaV2ClipGeometricCoverage(DrawConstantsData mat, float alpha, float3 worldNormal)
+{
+    float3 normal = SafeNormalize(worldNormal, float3(0.0, 1.0, 0.0));
+    float3 lightDir = SafeNormalize(g_PrimaryLightDirAndStrength.xyz, float3(0.0, 1.0, 0.0));
+    float coverage = MdaV2ApplySubTextureToonAlpha(mat, alpha, mat.MaterialMeta.z, dot(normal, lightDir), 1.0);
+    MdaV2ApplyCutoutClip(mat, coverage);
+    return coverage;
 }
 
 // Samples the full PMX ToonTexture ramp curve (in linear space via sRGB texture) or falls back to ToonShadowColor.
@@ -370,8 +440,7 @@ float3 MdaV2EvaluateStylizedSphereAddSpecular(
     if ((drawData.MaterialMeta.z & MDA_MAT_SPHERE_ADD) == 0u || drawData.TexIndices0.z == MDA_INVALID_RESOURCE)
         return float3(0.0, 0.0, 0.0);
 
-    float3 viewN = SafeNormalize(mul(float4(shadingN, 0.0), g_View).xyz, float3(0.0, 0.0, 1.0));
-    float2 sphUv = float2(0.5 * viewN.x + 0.5, -0.5 * viewN.y + 0.5);
+    float2 sphUv = MdaV2ComputeSphereMapUv(shadingN);
     float3 sph = max(SampleBindless2DLevel(drawData.TexIndices0.z, MDA_SAMPLER_LINEAR_CLAMP, sphUv, 0.0).rgb, 0.0);
     float sphLuma = LuminanceRec709(sph);
     float sphGate = smoothstep(0.005, 0.04, sphLuma);

@@ -232,6 +232,12 @@ public static class D3D12ViewRenderingStyles
                     continue;
                 }
 
+                if (!D3D12V2StylePluginAdapter.SupportsV2(style))
+                {
+                    throw new NotSupportedException(
+                        $"Style plugin '{pipelineId}' targets legacy Shader ABI v1 only and is not supported by Modern V2. Implement {nameof(IModernV2RenderingStyleDefinition)} ({nameof(StyleShaderAbiVersion.V2)}).");
+                }
+
                 var resolvedStyle = BuildPluginMaterialStyle(
                     style,
                     instance.ObjectId,
@@ -257,15 +263,86 @@ public static class D3D12ViewRenderingStyles
         }
 
         var surfaceStyles = table.ToSurfaceStyleMap(effectiveCatalog);
-        var v2Provider = D3D12V2StylePluginAdapter.CreateProvider(scene.Materials.Count, v2Slots);
-
         var result = ApplySceneTransformations(scene, effectiveCatalog, selected, outlineScales);
+        result = ApplyCharacterMaterialEmissions(result, selected, charMatMap);
+        D3D12V2StylePluginAdapter.ApplyEffectiveToonResponses(v2Slots, result, surfaceStyles);
+        var v2Provider = D3D12V2StylePluginAdapter.CreateProvider(scene.Materials.Count, v2Slots);
+        surfaceStyles.V2PluginStylesOverride = v2Provider;
 
         // Validate the consumed response after the preset supplies its actual
         // threshold/width. Validating the incoming source interval can reject a
         // valid replacement or miss an invalid resulting treatment interval.
         surfaceStyles.Validate(result);
         return new(result, surfaceStyles, diagnostics, v2Provider);
+    }
+
+    internal static OriginalFrameScene ApplyCharacterMaterialEmissions(
+        OriginalFrameScene scene,
+        IReadOnlyList<SceneRenderingStyleBinding> selected,
+        Dictionary<(Guid ObjectId, int LocalMaterialIndex), D3D12ViewCharacterMaterial> charMatMap)
+    {
+        if (charMatMap.Count == 0 || selected.Count == 0)
+            return scene;
+        List<ViewMaterialEmissionOverride>? overrides = null;
+        foreach (var (_, cm) in charMatMap)
+        {
+            if (cm.EmissionColor is { } ec)
+            {
+                overrides ??= [];
+                overrides.Add(new(cm.ObjectId, cm.LocalMaterialIndex, ec));
+            }
+        }
+        return overrides is null ? scene : ApplyMaterialEmissions(scene, selected, overrides);
+    }
+
+    public static OriginalFrameScene ApplyMaterialEmissions(
+        OriginalFrameScene scene,
+        IReadOnlyList<SceneRenderingStyleBinding> bindings,
+        IEnumerable<ViewMaterialEmissionOverride> overrides)
+    {
+        ArgumentNullException.ThrowIfNull(scene);
+        ArgumentNullException.ThrowIfNull(bindings);
+        ArgumentNullException.ThrowIfNull(overrides);
+
+        var overrideMap = new Dictionary<(Guid ObjectId, int LocalMaterialIndex), Vector3>();
+        foreach (var item in overrides)
+        {
+            ArgumentNullException.ThrowIfNull(item);
+            item.Validate();
+            overrideMap[(item.ObjectId, item.LocalMaterialIndex)] = item.EmissionColor;
+        }
+        if (overrideMap.Count == 0 || bindings.Count == 0)
+            return scene;
+
+        SceneMaterial[]? updated = null;
+        var sourceMats = scene.Surface.Snapshot.Materials;
+        foreach (var instance in bindings)
+        {
+            if (!instance.Visible || instance.MaterialCount <= 0)
+                continue;
+            for (int localIdx = 0; localIdx < instance.MaterialCount; localIdx++)
+            {
+                if (!overrideMap.TryGetValue((instance.ObjectId, localIdx), out var emissionColor))
+                    continue;
+                int frameIdx = instance.MaterialStart + localIdx;
+                if ((uint)frameIdx >= (uint)sourceMats.Count || sourceMats[frameIdx].Emission == emissionColor)
+                    continue;
+                updated ??= sourceMats.ToArray();
+                updated[frameIdx] = updated[frameIdx] with { Emission = emissionColor };
+            }
+        }
+        if (updated is null)
+            return scene;
+
+        var snapshot = scene.Surface.Snapshot.WithMaterials(updated);
+        return new(
+            new(snapshot, scene.Surface.Materials, scene.Surface.Profile),
+            scene.Outline,
+            scene.OutlineOptions,
+            scene.Options,
+            scene.Materials,
+            scene.Lighting,
+            scene.EditorOverlay);
     }
 
     internal static D3D12CharacterMaterialStyle BuildFallbackMaterialStyle(
@@ -462,7 +539,9 @@ public static class D3D12ViewRenderingStyles
                 ? D3D12StylePluginAdapter.ToD3D12StylizedShading(drawShading)
                 : classification.StylizedShadingOverride is { } classShading
                     ? D3D12StylePluginAdapter.ToD3D12StylizedShading(classShading)
-                    : null);
+                    : D3D12StylizedShadingCatalog.ResolveForRole(
+                        D3D12StylePluginAdapter.ToD3D12StylizedShading(style.DefaultStylizedShading),
+                        d3dRole));
 
         StyleFaceEyeDefaults finalFaceEye = rawDrawData?.FaceEyeOverride ?? baseFaceEye;
         D3D12StylePluginAdapter.ValidateFaceEye(finalFaceEye);
@@ -476,7 +555,10 @@ public static class D3D12ViewRenderingStyles
             StylizedShading: stylizedOverrideForStyle,
             ToonResponse: charMat?.ToonResponse,
             PreserveDirectLightPalette: (charMat?.PreserveDirectLightPalette ?? false) || (rawDrawData?.PreserveDirectLightPalette ?? false),
-            PluginDraw: pluginDraw);
+            PluginDraw: pluginDraw)
+        {
+            HasExplicitRole = charMat is { ExplicitRole: true },
+        };
     }
 
     internal static OriginalFrameScene ApplySceneTransformations(
@@ -759,6 +841,14 @@ public static class D3D12ViewRenderingStyles
         List<string>? diagnostics = null)
     {
         D3D12ViewCharacterMaterials.ValidateObjects(selected, materials, diagnostics);
+        foreach (var instance in selected)
+        {
+            if (styles.FindStyle(instance.Preset.StableId) is { } style && !D3D12V2StylePluginAdapter.SupportsV2(style))
+            {
+                throw new NotSupportedException(
+                    $"Style plugin '{instance.Preset.StableId}' targets legacy Shader ABI v1 only and is not supported by Modern V2. Implement {nameof(IModernV2RenderingStyleDefinition)} ({nameof(StyleShaderAbiVersion.V2)}).");
+            }
+        }
         D3D12ViewPluginMaterialBindings.ValidateSceneObjects(scene, selected, pluginBindings, presets, styles, materials, guessMaterialRoles);
         D3D12ViewPluginMaterialBindings.Validate(materials, FilterVisibleBindings(selected, pluginBindings), styles);
         return ResolveAvailability(presets, selected);
@@ -819,6 +909,14 @@ public static class D3D12ViewRenderingStyles
 
         return null;
     }
+
+    public static ViewPmxMaterialTreatment? ResolveDefaultViewRoleTreatment(
+        IRenderingStyleDefinition style,
+        StyleMaterialRole role,
+        bool hasDedicatedBinding)
+        => ResolveDefaultRoleTreatment(style, role, hasDedicatedBinding) is { } t
+            ? new(t.Saturation, t.TransitionWidthScale, t.ValueContrast, t.ShadeGamma, t.HairHighlightStrength, t.HairHighlightWidth)
+            : null;
 
     private static bool HasValidMaterialRange(SceneRenderingStyleBinding binding, int materialCount)
         => binding.MaterialStart >= 0 && binding.MaterialStart <= materialCount && binding.MaterialCount >= 0

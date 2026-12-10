@@ -5,6 +5,7 @@ using System.Text;
 using System.Text.Json;
 using Mmd.Modern.Core;
 using Mmd.Modern.Rendering.D3D12;
+using Mmd.Modern.Rendering.D3D12.ModernV2;
 using Xunit;
 
 namespace Mmd.Modern.Tests;
@@ -113,13 +114,16 @@ public sealed class RayGiToonPaletteTests
     }
 
     [Fact]
-    public void OffShaderSourceIsTheAcceptedUnmodifiedContract()
+    public void ModernV2SurfaceShaderCompilesCleanlyViaDxc()
     {
-        var source=(string)typeof(OriginalFrameShaders).GetField("Source",BindingFlags.Static|BindingFlags.NonPublic)!.GetValue(null)!;
-        // Runtime C# raw string has its indentation removed. The source-file literal, including
-        // its outer newline/indentation, separately retains historical hash 5027460e... .
-        Assert.Equal("afd46ca86380b2e4033737ec0f91cad29ed61eed7da58994a178a07f6b45dd37",
-            Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(source))).ToLowerInvariant());
+        var compiler = DxcShaderCompiler.GetOrCreateShared();
+        var basePass = compiler.CompilePixel(
+            ModernV2ShaderLibrary.ReadEmbedded("BasePass.hlsl"),
+            "PSMainV2",
+            "ps_6_0",
+            ModernV2ShaderLibrary.SharedIncludeSource,
+            sourceName: "ModernV2/BasePass.hlsl");
+        Assert.NotEmpty(basePass.Dxil);
     }
 
     [Theory]
@@ -141,6 +145,12 @@ public sealed class RayGiToonPaletteTests
         var palette=compiler.CompileCompute(D3D12RayGiShaders.Source(hardware),"CSMain",hardware?"cs_6_5":"cs_6_0",defines);
         File.WriteAllBytes(Path.Combine(output,stem+"-incident.dxil"),palette.Dxil);
         Assert.False(additive.Dxil.AsSpan().SequenceEqual(palette.Dxil),"Toon mode must compile a separate incident-radiance signal.");
-        Assert.NotEmpty(OriginalFrameShaders.CompileGi("PSSurfaceGi",false));
+        var compiledV2 = compiler.CompilePixel(
+            ModernV2ShaderLibrary.ReadEmbedded("BasePass.hlsl"),
+            "PSMainV2",
+            "ps_6_0",
+            ModernV2ShaderLibrary.SharedIncludeSource,
+            sourceName: "ModernV2/BasePass.hlsl");
+        Assert.NotEmpty(compiledV2.Dxil);
     }
 }

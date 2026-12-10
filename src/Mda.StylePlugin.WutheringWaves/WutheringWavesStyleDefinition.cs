@@ -113,14 +113,19 @@ public sealed class WutheringWavesStyleDefinition : RenderingStyleDefinitionBase
         };
     }
 
+    private static readonly StyleStylizedShadingParameters InertV2StylizedShading = new(
+        0f, 1f, 0f, Vector3.One, 0f, Vector3.One, 0f, 0f, 0f, 1f, 0f, 1f, 1f, 1f);
+
     private static StyleV2DrawData BuildV2DefaultDrawData(StyleDrawContext context, StyleV2SemanticRole role)
     {
-        var shading = ResolveGlobalStylizedOverride(context)
-            ?? context.StylizedShading
-            ?? ResolveDefaultShadingForRole(context.ResolvedRole);
-        var treatment = context.Treatment
-            ?? (RoleTreatments.TryGetValue(context.ResolvedRole, out var defaultTreatment) ? defaultTreatment : null);
-        float wideTransition = ToonDefaults.TransitionWidth * (treatment?.TransitionWidthScale ?? 1.5f) * 2.0f;
+        var activeShading = ResolveGlobalStylizedOverride(context) ?? context.StylizedShading;
+        bool hasActiveStylized = activeShading is not null;
+        var shading = activeShading ?? InertV2StylizedShading;
+        var defaultRoleTreatment = RoleTreatments.TryGetValue(context.ResolvedRole, out var defaultTreatment) ? defaultTreatment : null;
+        var treatment = context.Treatment ?? (hasActiveStylized ? defaultRoleTreatment : null);
+        float wideTransition = (context.CustomToonResponse?.TransitionWidth
+            ?? (ToonDefaults.TransitionWidth * ((context.Treatment ?? defaultRoleTreatment)?.TransitionWidthScale ?? 1.5f))) * 2.0f;
+        float threshold = context.CustomToonResponse?.Threshold ?? ToonDefaults.Threshold;
         float faceNormalStrength = context.FaceEyeDefaults?.FaceNormalShadeStrength ?? FaceEyeDefaults.FaceNormalShadeStrength;
         float shadowValueLinear = SrgbToLinearScalarV2(shading.ShadowValue);
         float effectiveSaturation = shading.Saturation * (treatment?.Saturation ?? 1f);
@@ -129,7 +134,7 @@ public sealed class WutheringWavesStyleDefinition : RenderingStyleDefinitionBase
         var cb = new StyleConstantBufferBuilder()
             .Write(new Vector4(shading.ShadowStrength, shadowValueLinear, shading.ShadowHue, shading.WarmStrength))
             .Write(new Vector4(effectiveSaturation, shading.Contrast, shading.Brightness, wideTransition))
-            .Write(new Vector4(SrgbToLinearV2(shading.ShadowTint), ToonDefaults.Threshold))
+            .Write(new Vector4(SrgbToLinearV2(shading.ShadowTint), threshold))
             .Write(new Vector4(SrgbToLinearV2(shading.WarmColor), faceNormalStrength))
             .Write(new Vector4(
                 v2ValueContrast,
@@ -155,11 +160,13 @@ public sealed class WutheringWavesStyleDefinition : RenderingStyleDefinitionBase
         var offset = (float)GetDouble(binding, "offset", 1.0);
         var useAlpha = string.Equals(GetString(binding, "encoding"), "Alpha", StringComparison.Ordinal) ? 1f : 0f;
 
-        var cb = new StyleConstantBufferBuilder()
+        var cbBuilder = new StyleConstantBufferBuilder()
             .Write(new Vector4(forward, 0f))
             .Write(new Vector4(right, 0f))
-            .Write(new Vector4(transition, offset, useAlpha, 1f))
-            .ToArray();
+            .Write(new Vector4(transition, offset, useAlpha, 1f));
+        if (ResolveGlobalStylizedOverride(context) is { } globalOverride)
+            cbBuilder.Write(new Vector4(globalOverride.Saturation, globalOverride.Contrast, globalOverride.Brightness, globalOverride.WarmStrength));
+        var cb = cbBuilder.ToArray();
 
         return new StyleV2DrawData(
             ShaderModuleId: WutheringWavesShaders.FaceSdfModuleId,
@@ -470,10 +477,15 @@ public sealed class WutheringWavesStyleDefinition : RenderingStyleDefinitionBase
         var offset = (float)GetDouble(binding, "offset", 1.0);
         var useAlpha = string.Equals(GetString(binding, "encoding"), "Alpha", StringComparison.Ordinal) ? 1f : 0f;
 
+        var shading = ResolveGlobalStylizedOverride(context)
+            ?? context.StylizedShading
+            ?? ResolveDefaultShadingForRole(context.ResolvedRole);
+
         var cb = new StyleConstantBufferBuilder()
             .Write(new Vector4(forward, 0f))
             .Write(new Vector4(right, 0f))
             .Write(new Vector4(transition, offset, useAlpha, 0f))
+            .Write(new Vector4(shading.Saturation, shading.Contrast, shading.Brightness, 0f))
             .ToArray();
 
         return new StyleDrawData(

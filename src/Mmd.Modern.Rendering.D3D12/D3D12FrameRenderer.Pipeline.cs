@@ -61,9 +61,6 @@ public sealed partial class D3D12FrameRenderer
         public float ExposureEv;
         public RenderPipelineMode PipelineMode;
         public bool PathTracing;
-        public bool ModernV2Requested;
-        public bool ModernV2Active;
-        public string? ModernV2FallbackReason;
         public bool DepthRimActive;
         public SceneSnapshot Scene = null!;
         public RayGiOptions? HistoryRayGiOptions;
@@ -132,38 +129,23 @@ public sealed partial class D3D12FrameRenderer
         public int ToneCurvePassDrawCalls;
         public int SharpeningPassDrawCalls;
         public int PluginPostProcessDrawCalls;
-        public int SkyBackgroundDrawCalls;
         public readonly List<D3D12RecordingRecord> RecordingRecords = new();
 
         public const int TextureSlots = 0;
         public int DescriptorCount;
         public int GiNextSlot;
         public D3D12FrameDescriptorHeaps.Set Heaps = null!;
-        public ID3D12DescriptorHeap RtvHeap = null!;
-        public ID3D12DescriptorHeap DsvHeap = null!;
         public ID3D12DescriptorHeap SrvHeap = null!;
         public int SrvStride;
-        public int RtvStride;
-        public int DsvStride;
         public int DescriptorWrites;
         public int DescriptorSkips;
         public bool PostProcessNeedsDepth;
-        public bool NeedsDepthSrv;
         public D3D12GpuTarget Output = null!;
         public D3D12GpuTarget DefaultDepth = null!;
-        public D3D12GpuTarget? MsaaColor;
-        public D3D12GpuTarget? MsaaDepth;
         public ID3D12Resource? Vb;
         public ID3D12Resource? Ib;
         public D3D12SkyEnvironmentPass.PreparedSky? PreparedSky;
-        public D3D12OriginalStyleRenderer.PreparedFrame? PreparedFrame;
         public D3D12RayGiWorkspace? SharedGiWorkspace;
-        public D3D12GpuTarget Current = null!;
-        public D3D12GpuTarget CurrentDepth = null!;
-        public D3D12GpuTarget SceneDepth1x = null!;
-        public Vector4 Background;
-        public D3D12ScreenSpaceAoPass.Result? SsaoReusable;
-        public D3D12GpuTarget? DepthRimReusable;
     }
 
     private void ValidateAndResolveRequest(FrameExecutionState state)
@@ -172,6 +154,16 @@ public sealed partial class D3D12FrameRenderer
         state.Sharpening?.Validate();
         state.CaptureMemory.Validate();
         CaptureMemoryStatistics = null;
+        if (state.Bloom is null && (state.Frame.Options?.Bloom ?? state.Frame.Options?.ModernV2?.Bloom) is { Enabled: true, Intensity: > 0f } coreBloom)
+        {
+            coreBloom.Validate();
+            state.Bloom = new D3D12BloomOptions(
+                Enabled: true,
+                Threshold: coreBloom.Threshold,
+                SoftKnee: 0.25f,
+                Intensity: coreBloom.Intensity,
+                Scatter: coreBloom.Scatter);
+        }
         state.Diffusion?.ValidateFrame(state.Frame); // Before captures, SDK recreation or any recording.
         state.DepthRim?.ValidateFrame(state.Frame);
         state.Bloom?.ValidateFrame(state.Frame);
@@ -182,28 +174,17 @@ public sealed partial class D3D12FrameRenderer
         state.BloomActive = state.Bloom is { IsActive: true };
         state.ToneCurveActive = state.ToneCurve is { IsActive: true };
         state.ExposureEv = state.Frame.Lighting?.Settings.ExposureEv ?? 0;
-        state.PipelineMode = state.Frame.Options?.PipelineMode ?? RenderPipelineMode.Forward;
+        state.PipelineMode = state.Frame.Options?.PipelineMode ?? RenderPipelineMode.ModernV2;
         state.PathTracing = state.PipelineMode == RenderPipelineMode.PathTracing;
-        state.ModernV2Requested = state.PipelineMode == RenderPipelineMode.ModernV2;
-        if (state.ModernV2Requested)
-        {
-            var v2Options = state.Frame.Options?.ModernV2 ?? ModernV2Options.Default;
-            v2Options.Validate();
-            var v2Caps = QueryModernV2Capabilities();
-            if (v2Caps.Supported)
-            {
-                state.ModernV2Active = true;
-            }
-            else if (v2Options.EffectiveFeatures.AllowV1FallbackOnUnsupportedHardware)
-            {
-                state.ModernV2Active = false;
-                state.ModernV2FallbackReason = v2Caps.FallbackReason;
-            }
-            else
-            {
-                throw new NotSupportedException(v2Caps.FallbackReason ?? "Modern V2 pipeline is unsupported on this adapter.");
-            }
-        }
+        if (!state.PathTracing && state.PipelineMode != RenderPipelineMode.ModernV2)
+            throw new NotSupportedException($"Unsupported render pipeline mode '{state.PipelineMode}'. Only ModernV2 and PathTracing are supported.");
+
+        var v2Options = state.Frame.Options?.ModernV2 ?? ModernV2Options.Default;
+        v2Options.Validate();
+        var v2Caps = QueryModernV2Capabilities();
+        if (!v2Caps.Supported)
+            throw new NotSupportedException(v2Caps.FallbackReason ?? "Modern V2 pipeline is unsupported on this adapter.");
+
         state.DepthRimActive = !state.PathTracing && state.DepthRim is { IsActive: true };
         if (state.PathTracing)
         {
@@ -226,27 +207,22 @@ public sealed partial class D3D12FrameRenderer
         // These request-only resets must not become the next AA configuration comparison.
         // Commit the requested GI settings and actual families only after successful Submit.
         state.HistoryRayGiOptions = state.RayGiOptions;
-        bool v2PluginStyleChanged = state.ModernV2Active && !ModernV2.ModernV2PluginStyleEquivalence.Equivalent(lastSubmittedModernV2PluginStyles, ModernV2PluginStyles);
+        bool v2PluginStyleChanged = !state.PathTracing && !ModernV2.ModernV2PluginStyleEquivalence.Equivalent(lastSubmittedModernV2PluginStyles, ModernV2PluginStyles);
         state.SurfaceStyleChanged = !D3D12SurfaceStyleMap.Equivalent(lastSubmittedSurfaceStyles, state.SurfaceStyles) || v2PluginStyleChanged;
         if (state.SurfaceStyleChanged && state.RayGiOptions is not null)
             state.RayGiOptions = state.RayGiOptions with { ResetTemporalHistory = true };
-        D3D12OriginalStyleRenderer.ValidateSubTexture(state.Frame, state.RayGiOptions, state.TemporalUpscaling);
+        OriginalStyleHelpers.ValidateSubTexture(state.Frame, state.RayGiOptions, state.TemporalUpscaling);
         if (state.RayGiOptions is not null) D3D12RayGiRenderer.Validate(state.Frame, state.RayGiOptions);
-        if ((state.RayGiOptions?.Enabled == true || D3D12OriginalStyleRenderer.HasNativeLights(state.Frame) || state.Frame.UsesSceneLighting || state.SkyEnvironment is { IsActive: true }) && state.Frame.Options is null)
+        if ((state.RayGiOptions?.Enabled == true || OriginalStyleHelpers.HasNativeLights(state.Frame) || state.Frame.UsesSceneLighting || state.SkyEnvironment is { IsActive: true }) && state.Frame.Options is null)
             state.Frame = new OriginalFrameScene(state.Frame.Surface, state.Frame.Outline, state.Frame.OutlineOptions, new(OriginalAlphaBlendMode.Normal, true, false), state.Frame.Materials, state.Frame.Lighting, state.Frame.EditorOverlay);
         state.EmptyScene = state.Scene.Indices.Length == 0;
         state.RetainTriangleScratch = !state.EmptyScene && D3D12RayGiRenderer.UsesTriangleScratch(state.Scene, state.RayGiOptions, state.Capture);
         rayGiRenderer?.BeginFrame(state.RetainTriangleScratch);
         pathTracingRenderer?.BeginFrame();
-        originalRecorder.ResetClusteredLightStatistics();
         if (state.Width is < 1 or > 4096 || state.Height is < 1 or > 4096) throw new ArgumentOutOfRangeException("width");
         state.StraightAlpha = state.Frame.Options?.AlphaOutput == FrameAlphaOutput.Straight;
-        ulong diffusionReservation = D3D12DiffusionMemoryBudget.Measure(runtime, state.Width, state.Height, state.DiffusionActive,
-            alphaCoverage: state.StraightAlpha);
-        ulong bloomReservation = D3D12BloomPass.Measure(runtime, state.Width, state.Height, state.BloomActive, alphaCoverage: state.StraightAlpha);
-        ulong toneCurveReservation = D3D12ToneCurvePass.Measure(runtime, state.Width, state.Height, state.ToneCurveActive);
-        state.DisplayReservation = checked(radialReservation + pluginStyleReservation + diffusionReservation + bloomReservation + toneCurveReservation
-            + D3D12ExposurePass.Measure(runtime, state.Width, state.Height, state.ExposureEv != 0));
+        ulong v2PostReservation = EstimateV2PostMemory(runtime, state.Width, state.Height, state.DiffusionActive, state.BloomActive);
+        state.DisplayReservation = checked(radialReservation + pluginStyleReservation + v2PostReservation);
         state.AdditionalValidatedEarly = state.DisplayReservation > 0 && (!state.Capture || state.CaptureMemory.Mode == D3D12CaptureMemoryMode.Default);
         if (state.AdditionalValidatedEarly) D3D12SsaaGiMemoryBudget.RequireFits(new(0, 0, state.DisplayReservation), D3D12SsaaGiMemoryBudget.Query(runtime), state.Width, state.Height, 1);
         var dimensions = state.Upscaling.GetDimensions(state.Width, state.Height);
@@ -277,11 +253,9 @@ public sealed partial class D3D12FrameRenderer
         state.SsaoActive = !state.PathTracing && state.Frame.Options?.ScreenSpaceAo is { IsActive: true };
         state.SsaoOptions = state.Frame.Options?.ScreenSpaceAo;
         state.ColorFormat = state.StraightAlpha ? Format.R16G16B16A16_Float : Format.R8G8B8A8_UNorm;
-        state.DepthFormat = state.Frame.Options?.GroundShadow?.UseStencil == true ? Format.D24_UNorm_S8_UInt : Format.D32_Float;
-        state.MsaaSamples = state.ModernV2Active
-            ? ResolveSupportedMsaaSamples(device, Format.R16G16B16A16_Float, Format.D24_UNorm_S8_UInt, OriginalFrameMath.MsaaSampleCount(state.Antialiasing))
-            : ResolveSupportedMsaaSamples(device, state.ColorFormat, state.DepthFormat, OriginalFrameMath.MsaaSampleCount(state.Antialiasing));
-        state.DepthRimReservation = D3D12DepthRimPass.Measure(runtime, state.Width, state.Height, state.DepthRimActive, alphaCoverage: state.StraightAlpha, msaaResolve: state.MsaaSamples > 1 && !state.SsaoActive);
+        state.DepthFormat = Format.D32_Float_S8X24_UInt;
+        state.MsaaSamples = ResolveSupportedMsaaSamples(device, Format.R16G16B16A16_Float, Format.D32_Float_S8X24_UInt, OriginalFrameMath.MsaaSampleCount(state.Antialiasing));
+        state.DepthRimReservation = EstimateV2DepthRimMemory(runtime, state.Width, state.Height, state.DepthRimActive, state.MsaaSamples > 1 && !state.SsaoActive);
         state.AdditionalReservation = checked(state.DisplayReservation + state.DepthRimReservation);
     }
 
@@ -311,7 +285,7 @@ public sealed partial class D3D12FrameRenderer
                 ?? throw new InvalidOperationException(xess
                     ? "Set LoaderPath to the installed official libxess.dll before enabling XeSS."
                     : "Set LoaderPath to the installed amd_fidelityfx_loader_dx12.dll before enabling temporal FSR.");
-            bool hdrInput = state.ModernV2Active;
+            bool hdrInput = !state.PathTracing;
             var configuration = (state.DisplayWidth, state.DisplayHeight, Path.GetFullPath(loader), temporalUpscaling.Mode, temporalUpscaling.QualityPreset,
                 temporalUpscaling.XeSsQuality, temporalUpscaling.DlssQuality, dlss ? Path.GetFullPath(dlssPaths.SdkDirectory) : null, hdrInput);
             bool needsRecreation = temporalPass?.RequiresRecreation == true || xeSsTemporalPass?.RequiresRecreation == true || dlssTemporalPass?.RequiresRecreation == true;
@@ -356,7 +330,7 @@ public sealed partial class D3D12FrameRenderer
         {
             bool taaStyleChanged = state.SurfaceStyleChanged
                 || !D3D12SurfaceStyleMap.Equivalent(lastSubmittedNativeTaaSurfaceStyles, state.SurfaceStyles)
-                || (state.ModernV2Active && !ModernV2.ModernV2PluginStyleEquivalence.Equivalent(lastSubmittedNativeTaaModernV2PluginStyles, ModernV2PluginStyles));
+                || (!state.PathTracing && !ModernV2.ModernV2PluginStyleEquivalence.Equivalent(lastSubmittedNativeTaaModernV2PluginStyles, ModernV2PluginStyles));
             var taaOptions = taaStyleChanged
                 ? temporalUpscaling with { ResetHistory = true }
                 : temporalUpscaling;
@@ -385,9 +359,9 @@ public sealed partial class D3D12FrameRenderer
             lastSubmittedNativeTaaSurfaceStyles = null;
             lastSubmittedNativeTaaModernV2PluginStyles = null;
         }
-        state.DepthRimReservation = D3D12DepthRimPass.Measure(runtime, state.Width, state.Height, state.DepthRimActive, alphaCoverage: state.StraightAlpha, msaaResolve: state.MsaaSamples > 1 && !state.SsaoActive);
+        state.DepthRimReservation = EstimateV2DepthRimMemory(runtime, state.Width, state.Height, state.DepthRimActive, state.MsaaSamples > 1 && !state.SsaoActive);
         ulong postProcessReservation = D3D12PostProcessPass.Measure(runtime, state.Width, state.Height, state.DisplayWidth, state.DisplayHeight,
-            state.ModernV2Active ? Format.R16G16B16A16_Float : state.ColorFormat, state.ColorFormat, state.PostProcess, state.Scene);
+            Format.R16G16B16A16_Float, state.ColorFormat, state.PostProcess, state.Scene);
         ulong skyReservation = D3D12SkyEnvironmentPass.Measure(runtime, state.SkyEnvironment);
         state.AdditionalReservation = checked(state.DisplayReservation + state.DepthRimReservation + postProcessReservation + skyReservation);
         state.EffectiveShadowFilter = state.Frame.Options?.SelfShadow is { } shadowSpec
@@ -472,9 +446,48 @@ public sealed partial class D3D12FrameRenderer
         state.RecordAllocatedStart = GC.GetAllocatedBytesForCurrentThread();
         state.RecordTimer = System.Diagnostics.Stopwatch.StartNew();
         state.Context = runtime.Begin();
-        originalRecorder.ResetSceneRecordCpuStatistics();
+        NativeLightStatistics = null;
         state.BeginFrameMilliseconds = state.RecordTimer.Elapsed.TotalMilliseconds - runtime.LastSlotWaitMilliseconds;
         rendering = true;
+    }
+
+    private static ulong EstimateV2PostMemory(D3D12GpuRuntime runtime, int width, int height, bool diffusionActive, bool bloomActive)
+    {
+        ulong total = 0;
+        static ulong MeasureTarget(D3D12GpuRuntime rt, int w, int h, Format format)
+        {
+            ulong bytes = rt.Device.GetResourceAllocationInfo(0,
+                [ResourceDescription.Texture2D(format, (uint)w, (uint)h, mipLevels: 1, flags: ResourceFlags.AllowRenderTarget)]).SizeInBytes;
+            return bytes is 0 or ulong.MaxValue ? 0 : bytes;
+        }
+        if (diffusionActive)
+            total = checked(total + MeasureTarget(runtime, width, height, Format.R16G16B16A16_Float) * 2UL);
+        if (bloomActive)
+        {
+            foreach (var mip in D3D12MipChainUtility.ComputeMipChain(width, height))
+                total = checked(total + MeasureTarget(runtime, mip.Width, mip.Height, Format.R16G16B16A16_Float) * 2UL);
+        }
+        return total;
+    }
+
+    private static ulong EstimateV2DepthRimMemory(D3D12GpuRuntime runtime, int width, int height, bool depthRimActive, bool msaaDepthResolve)
+    {
+        ulong total = 0;
+        if (depthRimActive)
+        {
+            ulong bytes = runtime.Device.GetResourceAllocationInfo(0,
+                [ResourceDescription.Texture2D(Format.R16G16B16A16_Float, (uint)width, (uint)height, mipLevels: 1, flags: ResourceFlags.AllowRenderTarget)]).SizeInBytes;
+            if (bytes is not (0 or ulong.MaxValue))
+                total = checked(total + bytes);
+        }
+        if (msaaDepthResolve)
+        {
+            ulong bytes = runtime.Device.GetResourceAllocationInfo(0,
+                [ResourceDescription.Texture2D(Format.R32_Float, (uint)width, (uint)height, mipLevels: 1, flags: ResourceFlags.AllowRenderTarget)]).SizeInBytes;
+            if (bytes is not (0 or ulong.MaxValue))
+                total = checked(total + bytes);
+        }
+        return total;
     }
 
     private void AllocateFrameResourcesAndBindInputs(FrameExecutionState state)
@@ -486,299 +499,165 @@ public sealed partial class D3D12FrameRenderer
         long frameTargetStart = System.Diagnostics.Stopwatch.GetTimestamp();
         D3D12ShadowTargets.ReleaseInactive(cache, frame);
         debugQueue?.ClearStoredMessages();
-        if (state.ModernV2Active)
-        {
-            targetRecorder.Begin();
-            int v2OutW = state.Upscale ? state.Width : state.DisplayWidth;
-            int v2OutH = state.Upscale ? state.Height : state.DisplayHeight;
-            bool deferStraightAlpha = state.StraightAlpha && (state.Upscale || state.Antialiasing is FrameAntialiasing.Smaa1X or FrameAntialiasing.Fxaa);
-            Format v2OutFormat = deferStraightAlpha ? Format.R16G16B16A16_Float : Format.R8G8B8A8_UNorm;
-            var outRes = runtime.Transients.Resource(context, HeapType.Default,
-                ResourceDescription.Texture2D(v2OutFormat, (uint)v2OutW, (uint)v2OutH, mipLevels: 1, flags: ResourceFlags.AllowRenderTarget),
-                ResourceStates.RenderTarget);
-            var outRtvHeap = runtime.Transients.Heap(new(DescriptorHeapType.RenderTargetView, 1));
-            var outRtv = outRtvHeap.GetCPUDescriptorHandleForHeapStart();
-            device.CreateRenderTargetView(outRes, null, outRtv);
-            state.Output = runtime.Transients.Track(new D3D12GpuTarget("$output", outRes, outRtv, v2OutW, v2OutH, v2OutFormat, false));
-            targetRecorder.Add("$output", v2OutW, v2OutH, v2OutFormat);
-
-            var depthRes = runtime.Transients.Resource(context, HeapType.Default,
-                ResourceDescription.Texture2D(Format.D24_UNorm_S8_UInt, (uint)v2OutW, (uint)v2OutH, mipLevels: 1, flags: ResourceFlags.AllowDepthStencil),
-                ResourceStates.DepthWrite);
-            var depthDsvHeap = runtime.Transients.Heap(new(DescriptorHeapType.DepthStencilView, 1));
-            var depthDsv = depthDsvHeap.GetCPUDescriptorHandleForHeapStart();
-            device.CreateDepthStencilView(depthRes, null, depthDsv);
-            state.DefaultDepth = runtime.Transients.Track(new D3D12GpuTarget("$depth", depthRes, depthDsv, v2OutW, v2OutH, Format.D24_UNorm_S8_UInt, true));
-            state.Current = state.Output;
-            state.CurrentDepth = state.DefaultDepth;
-            state.SceneDepth1x = state.DefaultDepth;
-            state.FrameTargetMilliseconds = System.Diagnostics.Stopwatch.GetElapsedTime(frameTargetStart).TotalMilliseconds;
-
-            var v2StageTimer = System.Diagnostics.Stopwatch.StartNew();
-            var v2Geometry = state.EmptyScene ? null : GetGeometry(scene);
-            state.Vb = v2Geometry?.Vertex;
-            state.Ib = v2Geometry?.Index;
-            state.GeometryMilliseconds = v2StageTimer.Elapsed.TotalMilliseconds;
-            v2StageTimer.Restart();
-            state.PreparedSky = state.SkyEnvironment is { IsActive: true } v2SkyEnv
-                ? (skyEnvironmentPass ??= new(runtime, cache)).Prepare(context, frame, v2SkyEnv)
-                : null;
-            if (!state.EmptyScene && state.RayGiOptions?.Enabled == true)
-            {
-                // Prepare minimal V1 texture descriptors required by D3D12RayGiRenderer's alpha-aware receiver G-buffer.
-                state.GiNextSlot = checked(FrameExecutionState.TextureSlots + scene.Textures.Count + 4);
-                state.DescriptorCount = checked(state.GiNextSlot + 2 * state.SpatialSamples);
-                state.Heaps = frameDescriptors.Get(state.DescriptorCount);
-                state.Heaps.UseLayout((scene.Textures.Count, 0, 0, 0));
-                state.SrvHeap = state.Heaps.Srv;
-                state.SrvStride = device.GetDescriptorHandleIncrementSize(DescriptorHeapType.ConstantBufferViewShaderResourceViewUnorderedAccessView);
-                runtime.DescriptorHighWater = Math.Max(runtime.DescriptorHighWater, state.DescriptorCount);
-
-                bool[] mipmapTextures = GetMipmapTextures(frame, state.SurfaceStyles);
-                void CountedGi(bool written) { if (written) state.DescriptorWrites++; else state.DescriptorSkips++; }
-                CountedGi(state.Heaps.WriteSrv(device, FrameExecutionState.TextureSlots, cache.Texture(WhiteTexture, false), state.SrvStride, Format.R8G8B8A8_UNorm));
-                CountedGi(state.Heaps.WriteSrv(device, FrameExecutionState.TextureSlots + 1, cache.Texture(WhiteSphereTexture, false), state.SrvStride, Format.R8G8B8A8_UNorm));
-                for (int i = 0; i < scene.Textures.Count; i++)
-                    CountedGi(state.Heaps.WriteSrv(device, FrameExecutionState.TextureSlots + i + 2, cache.Texture(scene.Textures[i], mipmapTextures[i]), state.SrvStride, Format.R8G8B8A8_UNorm));
-            }
-            state.TextureMilliseconds = v2StageTimer.Elapsed.TotalMilliseconds;
-            return;
-        }
-        int nativeDescriptors = D3D12OriginalStyleRenderer.HasNativeLights(frame) ? 2 : 0;
-        int pluginSlotBase = checked(FrameExecutionState.TextureSlots + scene.Textures.Count + 4 + nativeDescriptors);
-        int[]? pluginTableSlots = D3D12OriginalStyleRenderer.ComputePluginTextureTableSlots(state.SurfaceStyles, pluginSlotBase, out int pluginDescriptors);
-        int skySlotBase = checked(pluginSlotBase + pluginDescriptors);
-        int skyDescriptors = state.SkyEnvironment is { IsActive: true } ? 2 : 0;
-        state.GiNextSlot = checked(skySlotBase + skyDescriptors);
-        // Each recorded GI receiver keeps its own SRV pair for the whole submission. Later
-        // SSAA samples must not overwrite descriptors referenced by earlier queued work.
-        int giRecordings = state.SpatialSamples;
-        int giDescriptors = state.RayGiOptions?.Enabled == true ? checked(2 * giRecordings) : 0;
-        state.DescriptorCount = checked(state.GiNextSlot + giDescriptors);
-        state.Heaps = frameDescriptors.Get(state.DescriptorCount);
-        state.Heaps.UseLayout((scene.Textures.Count, nativeDescriptors, pluginDescriptors, skyDescriptors));
-        state.RtvHeap = state.Heaps.Rtv;
-        state.DsvHeap = state.Heaps.Dsv;
-        state.SrvHeap = state.Heaps.Srv;
-        runtime.DescriptorHighWater = Math.Max(runtime.DescriptorHighWater, state.DescriptorCount);
-        state.SrvStride = device.GetDescriptorHandleIncrementSize(DescriptorHeapType.ConstantBufferViewShaderResourceViewUnorderedAccessView);
-        state.RtvStride = device.GetDescriptorHandleIncrementSize(DescriptorHeapType.RenderTargetView);
-        state.DsvStride = device.GetDescriptorHandleIncrementSize(DescriptorHeapType.DepthStencilView);
         targetRecorder.Begin();
-        int colorIndex = 0, depthIndex = 0;
-        void Counted(bool written) { if (written) state.DescriptorWrites++; else state.DescriptorSkips++; }
-        D3D12GpuTarget Allocate(string name, int w, int h, Format format, bool depth)
-        {
-            // Both targets are cleared before use; the pool reuses them after their last fence.
-            var resource = runtime.Transients.Resource(context, HeapType.Default, ResourceDescription.Texture2D(format, (uint)w, (uint)h,
-                mipLevels: 1, flags: depth ? ResourceFlags.AllowDepthStencil : ResourceFlags.AllowRenderTarget),
-                depth ? ResourceStates.DepthWrite : ResourceStates.RenderTarget);
-            var handle = depth ? state.DsvHeap.GetCPUDescriptorHandleForHeapStart().Offset(depthIndex++, state.DsvStride)
-                : state.RtvHeap.GetCPUDescriptorHandleForHeapStart().Offset(colorIndex++, state.RtvStride);
-            Counted(state.Heaps.WriteTarget(device, resource, depth));
-            var target = runtime.Transients.Track(new D3D12GpuTarget(name, resource, handle, w, h, format, depth));
-            targetRecorder.Add(name, w, h, format);
-            return target;
-        }
-        D3D12GpuTarget AllocateDepthTarget(string name, int w, int h, Format dsvFormat, bool typelessForSrv, int sampleCount)
-        {
-            Format resourceFormat = typelessForSrv ? D3D12ScreenSpaceAoPass.DepthResourceFormat(dsvFormat) : dsvFormat;
-            var resource = runtime.Transients.Resource(context, HeapType.Default, ResourceDescription.Texture2D(resourceFormat, (uint)w, (uint)h,
-                mipLevels: 1, sampleCount: sampleCount, sampleQuality: 0, flags: ResourceFlags.AllowDepthStencil),
-                ResourceStates.DepthWrite);
-            CpuDescriptorHandle handle;
-            if (!typelessForSrv && sampleCount == 1)
-            {
-                handle = state.DsvHeap.GetCPUDescriptorHandleForHeapStart().Offset(depthIndex++, state.DsvStride);
-                Counted(state.Heaps.WriteTarget(device, resource, true));
-            }
-            else
-            {
-                var localDsv = runtime.Transients.Heap(new(DescriptorHeapType.DepthStencilView, 1));
-                handle = localDsv.GetCPUDescriptorHandleForHeapStart();
-                device.CreateDepthStencilView(resource, new DepthStencilViewDescription
-                {
-                    Format = dsvFormat,
-                    ViewDimension = sampleCount > 1 ? DepthStencilViewDimension.Texture2DMultisampled : DepthStencilViewDimension.Texture2D,
-                }, handle);
-            }
-            var target = runtime.Transients.Track(new D3D12GpuTarget(name, resource, handle, w, h, dsvFormat, true, sampleCount));
-            targetRecorder.Add(name, w, h, dsvFormat);
-            return target;
-        }
+
+        bool deferStraightAlpha = state.StraightAlpha && (state.Upscale || state.Antialiasing is FrameAntialiasing.Smaa1X or FrameAntialiasing.Fxaa);
+        Format outFormat = deferStraightAlpha ? Format.R16G16B16A16_Float : Format.R8G8B8A8_UNorm;
+        int outW = state.PathTracing || !state.Upscale ? state.DisplayWidth : state.Width;
+        int outH = state.PathTracing || !state.Upscale ? state.DisplayHeight : state.Height;
+        if (!state.PathTracing && state.Upscale) { outW = state.Width; outH = state.Height; }
+        else if (!state.PathTracing && !state.Temporal && !state.UseRenderScale && !state.NativeTaa) { outW = state.DisplayWidth; outH = state.DisplayHeight; }
+
+        var outRes = runtime.Transients.Resource(context, HeapType.Default,
+            ResourceDescription.Texture2D(outFormat, (uint)outW, (uint)outH, mipLevels: 1, flags: ResourceFlags.AllowRenderTarget),
+            ResourceStates.RenderTarget);
+        var outRtvHeap = runtime.Transients.Heap(new(DescriptorHeapType.RenderTargetView, 1));
+        var outRtv = outRtvHeap.GetCPUDescriptorHandleForHeapStart();
+        device.CreateRenderTargetView(outRes, null, outRtv);
+        state.Output = runtime.Transients.Track(new D3D12GpuTarget("$output", outRes, outRtv, outW, outH, outFormat, false));
+        targetRecorder.Add("$output", outW, outH, outFormat);
+
         state.PostProcessNeedsDepth = state.PostProcess is { NeedsSceneDepthAtBeforePostProcess: true };
-        state.NeedsDepthSrv = state.SsaoActive || state.DepthRimActive || state.PostProcessNeedsDepth;
-        state.Output = Allocate("$output", state.Width, state.Height, state.ColorFormat, false);
-        state.DefaultDepth = AllocateDepthTarget("$depth", state.Width, state.Height, state.DepthFormat, state.NeedsDepthSrv && state.MsaaSamples == 1, 1);
-        if (state.MsaaSamples > 1)
+        bool ptTypelessDepth = state.PathTracing && (state.PostProcessNeedsDepth
+            || (state.Frame.Options?.PathTracing?.ShadingMode == PathTracingShadingMode.PhysicalWithStyledCharacters));
+        var depthResFormat = ptTypelessDepth ? Format.R32G8X24_Typeless : Format.D32_Float_S8X24_UInt;
+        var depthRes = runtime.Transients.Resource(context, HeapType.Default,
+            ResourceDescription.Texture2D(depthResFormat, (uint)state.Width, (uint)state.Height, mipLevels: 1, flags: ResourceFlags.AllowDepthStencil),
+            ResourceStates.DepthWrite);
+        var depthDsvHeap = runtime.Transients.Heap(new(DescriptorHeapType.DepthStencilView, 1));
+        var depthDsv = depthDsvHeap.GetCPUDescriptorHandleForHeapStart();
+        device.CreateDepthStencilView(depthRes, new DepthStencilViewDescription
         {
-            var msaaColorRes = runtime.Transients.Resource(context, HeapType.Default, ResourceDescription.Texture2D(state.ColorFormat, (uint)state.Width, (uint)state.Height,
-                mipLevels: 1, sampleCount: state.MsaaSamples, sampleQuality: 0, flags: ResourceFlags.AllowRenderTarget),
-                ResourceStates.RenderTarget);
-            var msaaRtv = runtime.Transients.Heap(new(DescriptorHeapType.RenderTargetView, 1));
-            var msaaRtvHandle = msaaRtv.GetCPUDescriptorHandleForHeapStart();
-            device.CreateRenderTargetView(msaaColorRes, null, msaaRtvHandle);
-            state.MsaaColor = runtime.Transients.Track(new D3D12GpuTarget("$msaa-color", msaaColorRes, msaaRtvHandle, state.Width, state.Height, state.ColorFormat, false, state.MsaaSamples));
-            targetRecorder.Add("$msaa-color", state.Width, state.Height, state.ColorFormat);
-            state.MsaaDepth = AllocateDepthTarget("$msaa-depth", state.Width, state.Height, state.DepthFormat, state.NeedsDepthSrv, state.MsaaSamples);
-        }
-        commands.SetDescriptorHeaps(state.SrvHeap);
+            Format = Format.D32_Float_S8X24_UInt,
+            ViewDimension = DepthStencilViewDimension.Texture2D,
+        }, depthDsv);
+        state.DefaultDepth = runtime.Transients.Track(new D3D12GpuTarget("$depth", depthRes, depthDsv, state.Width, state.Height, Format.D32_Float_S8X24_UInt, true));
         state.FrameTargetMilliseconds = System.Diagnostics.Stopwatch.GetElapsedTime(frameTargetStart).TotalMilliseconds;
+
         var stageTimer = System.Diagnostics.Stopwatch.StartNew();
         var geometry = state.EmptyScene ? null : GetGeometry(scene);
-        state.Vb = geometry?.Vertex; state.Ib = geometry?.Index;
-        state.GeometryMilliseconds = stageTimer.Elapsed.TotalMilliseconds; stageTimer.Restart();
-        if (!state.ModernV2Active)
+        state.Vb = geometry?.Vertex;
+        state.Ib = geometry?.Index;
+        state.GeometryMilliseconds = stageTimer.Elapsed.TotalMilliseconds;
+        stageTimer.Restart();
+        state.PreparedSky = state.SkyEnvironment is { IsActive: true } skyEnv
+            ? (skyEnvironmentPass ??= new(runtime, cache)).Prepare(context, frame, skyEnv)
+            : null;
+        if (!state.PathTracing && !state.EmptyScene && state.RayGiOptions?.Enabled == true)
         {
+            state.GiNextSlot = checked(FrameExecutionState.TextureSlots + scene.Textures.Count + 4);
+            state.DescriptorCount = checked(state.GiNextSlot + 3 * state.SpatialSamples);
+            state.Heaps = frameDescriptors.Get(state.DescriptorCount);
+            state.Heaps.UseLayout((scene.Textures.Count, 0, 0, 0));
+            state.SrvHeap = state.Heaps.Srv;
+            state.SrvStride = device.GetDescriptorHandleIncrementSize(DescriptorHeapType.ConstantBufferViewShaderResourceViewUnorderedAccessView);
+            runtime.DescriptorHighWater = Math.Max(runtime.DescriptorHighWater, state.DescriptorCount);
+
             bool[] mipmapTextures = GetMipmapTextures(frame, state.SurfaceStyles);
-            void UploadTexture(SceneTexture texture, int slot, bool generateMipmaps)
-                => Counted(state.Heaps.WriteSrv(device, slot, cache.Texture(texture, generateMipmaps), state.SrvStride, Format.R8G8B8A8_UNorm));
-            var whiteGpu = cache.Texture(WhiteTexture, false);
-            Counted(state.Heaps.WriteSrv(device, FrameExecutionState.TextureSlots, whiteGpu, state.SrvStride, Format.R8G8B8A8_UNorm));
-            UploadTexture(WhiteSphereTexture, FrameExecutionState.TextureSlots + 1, false);
-            for (int i = 0; i < scene.Textures.Count; i++) UploadTexture(scene.Textures[i], FrameExecutionState.TextureSlots + i + 2, mipmapTextures[i]);
-            if (pluginDescriptors > 0)
-            {
-                for (int s = 0; s < D3D12PluginResourceLimits.MaxTextureSlots; s++)
-                    Counted(state.Heaps.WriteSrv(device, pluginSlotBase + s, whiteGpu, state.SrvStride, Format.R8G8B8A8_UNorm));
-                for (int i = 0; i < state.SurfaceStyles!.Count; i++)
-                {
-                    int tableSlot = pluginTableSlots![i];
-                    if (tableSlot == pluginSlotBase) continue;
-                    var bindings = state.SurfaceStyles.GetPluginDraw(i)?.TextureBindings;
-                    for (int s = 0; s < D3D12PluginResourceLimits.MaxTextureSlots; s++)
-                    {
-                        D3D12PluginTextureBinding? found = null;
-                        if (bindings is not null)
-                            for (int j = 0; j < bindings.Count; j++)
-                                if (bindings[j].SlotIndex == s) { found = bindings[j]; break; }
-                        if (found is null || (found.SceneTextureIndex < 0 && found.InlineTexture is null))
-                        {
-                            Counted(state.Heaps.WriteSrv(device, tableSlot + s, whiteGpu, state.SrvStride, Format.R8G8B8A8_UNorm));
-                            continue;
-                        }
-                        if (found.InlineTexture is { } inlineTex)
-                        {
-                            var effectiveMip = found.MipRule != D3D12PluginTextureMipRule.FromSource ? found.MipRule : inlineTex.MipRule;
-                            var gpuTex = cache.PluginInlineTexture(inlineTex, found.Encoding, effectiveMip);
-                            int mipOverride = effectiveMip == D3D12PluginTextureMipRule.PointNoMip ? 1 : -1;
-                            Counted(state.Heaps.WriteSrv(device, tableSlot + s, gpuTex, state.SrvStride, gpuTex.Description.Format, mipOverride));
-                        }
-                        else
-                        {
-                            var sceneTex = scene.Textures[found.SceneTextureIndex];
-                            bool genMips = found.MipRule == D3D12PluginTextureMipRule.GenerateMips && sceneTex.Kind == SceneTextureKind.Image;
-                            if (found.MipRule == D3D12PluginTextureMipRule.FromSource) genMips = mipmapTextures[found.SceneTextureIndex];
-                            var gpuTex = cache.TextureColor(sceneTex, found.Encoding, genMips);
-                            int mipOverride = found.MipRule == D3D12PluginTextureMipRule.PointNoMip ? 1 : -1;
-                            Format viewFormat = found.Encoding == D3D12PluginTextureEncoding.SrgbColor
-                                ? Format.R8G8B8A8_UNorm_SRgb : Format.R8G8B8A8_UNorm;
-                            Counted(state.Heaps.WriteSrv(device, tableSlot + s, gpuTex, state.SrvStride, viewFormat, mipOverride));
-                        }
-                    }
-                }
-            }
+            void CountedGi(bool written) { if (written) state.DescriptorWrites++; else state.DescriptorSkips++; }
+            CountedGi(state.Heaps.WriteSrv(device, FrameExecutionState.TextureSlots, cache.Texture(WhiteTexture, false), state.SrvStride, Format.R8G8B8A8_UNorm));
+            CountedGi(state.Heaps.WriteSrv(device, FrameExecutionState.TextureSlots + 1, cache.Texture(WhiteSphereTexture, false), state.SrvStride, Format.R8G8B8A8_UNorm));
+            for (int i = 0; i < scene.Textures.Count; i++)
+                CountedGi(state.Heaps.WriteSrv(device, FrameExecutionState.TextureSlots + i + 2, cache.Texture(scene.Textures[i], mipmapTextures[i]), state.SrvStride, Format.R8G8B8A8_UNorm));
         }
         state.TextureMilliseconds = stageTimer.Elapsed.TotalMilliseconds;
-        state.PreparedSky = state.SkyEnvironment is { IsActive: true } skyEnv ? (skyEnvironmentPass ??= new(runtime, cache)).Prepare(context, frame, skyEnv) : null;
-        if (!state.ModernV2Active && state.PreparedSky is not null)
-        {
-            Counted(state.Heaps.WriteCubemapSrv(device, skySlotBase, state.PreparedSky.IrradianceCube, state.SrvStride, Format.R16G16B16A16_Float));
-            Counted(state.Heaps.WriteCubemapSrv(device, skySlotBase + 1, state.PreparedSky.RadianceCube, state.SrvStride, state.PreparedSky.RadianceFormat));
-            commands.SetDescriptorHeaps(state.SrvHeap);
-        }
-        state.Current = state.Output;
-        state.CurrentDepth = state.DefaultDepth;
-        state.SceneDepth1x = state.DefaultDepth;
     }
 
     private void RecordSceneAndSamplingPasses(FrameExecutionState state)
     {
-        if (state.ModernV2Active)
-        {
-            RecordModernV2Pipeline(state);
-            return;
-        }
-        var background = state.Frame.Options?.BackgroundColor ?? new Vector4(20f / 255, 24f / 255, 32f / 255, 1);
-        if (state.StraightAlpha) background = new(background.X * background.W, background.Y * background.W, background.Z * background.W, background.W);
-        state.Background = background;
-
-        if (state.MsaaSamples > 1)
-        {
-            var msaaColor = state.MsaaColor!;
-            var msaaDepth = state.MsaaDepth!;
-            state.Current = msaaColor;
-            state.CurrentDepth = msaaDepth;
-            commands.ClearRenderTargetView(msaaColor.Handle, new Color4(background.X, background.Y, background.Z, background.W));
-            commands.ClearDepthStencilView(msaaDepth.Handle, ClearFlags.Depth | (msaaDepth.Format == Format.D24_UNorm_S8_UInt ? ClearFlags.Stencil : 0), 1, 0);
-            msaaColor.Initialized = true; msaaDepth.Initialized = true;
-            msaaDepth.StencilInitialized = msaaDepth.Format == Format.D24_UNorm_S8_UInt;
-            RecordSkyBackgroundIfNeeded(state, msaaColor, msaaDepth, state.Frame);
-            RecordSceneTimed(state);
-            commands.UnsetRenderTargets();
-            Transition(msaaColor, ResourceStates.ResolveSource);
-            Transition(state.Output, ResourceStates.ResolveDest);
-            commands.ResolveSubresource(state.Output.Resource, 0, msaaColor.Resource, 0, state.Output.Format);
-            state.Output.Initialized = true;
-            Recorded(state, "msaa:resolve", state.Output, state.DefaultDepth);
-            if (state.SsaoActive || state.DepthRimActive || state.PostProcessNeedsDepth)
-            {
-                var depth1x = (ssaoPass ??= new(runtime, cache)).ResolveMsaaDepth(state.Context, msaaDepth, state.MsaaSamples);
-                Recorded(state, "msaa:depth-resolve", state.Output, depth1x);
-                targetRecorder.Add(depth1x);
-                if (state.SsaoActive) state.SsaoPassDrawCalls++;
-                else if (state.DepthRimActive) state.DepthRimPassDrawCalls++;
-                LastPassDrawCalls++;
-                state.SceneDepth1x = depth1x;
-                if (state.SsaoActive) state.Output = RunSsao(state, state.Output, depth1x, state.Frame);
-                if (state.DepthRimActive) state.Output = RunDepthRim(state, state.Output, depth1x, state.Frame);
-            }
-        }
+        if (state.PathTracing)
+            RecordPathTracingPipeline(state);
         else
+            RecordModernV2Pipeline(state);
+    }
+
+    private void RecordPathTracingPipeline(FrameExecutionState state)
+    {
+        long allocatedStart = GC.GetAllocatedBytesForCurrentThread();
+        var timer = System.Diagnostics.Stopwatch.StartNew();
+        try
         {
-            commands.ClearRenderTargetView(state.Output.Handle, new Color4(background.X, background.Y, background.Z, background.W));
-            commands.ClearDepthStencilView(state.DefaultDepth.Handle, ClearFlags.Depth | (state.DefaultDepth.Format == Format.D24_UNorm_S8_UInt ? ClearFlags.Stencil : 0), 1, 0);
-            state.Output.Initialized = true; state.DefaultDepth.Initialized = true;
-            state.DefaultDepth.StencilInitialized = state.DefaultDepth.Format == Format.D24_UNorm_S8_UInt;
-            if (state.SpatialSamples == 1)
+            var v2 = GetOrCreateModernV2Renderer();
+            int v2FrameSamples = 1 + (NeedsEditorVisibilityDepth(state) ? 1 : 0);
+            v2.BeginExternalFrame(state.Scene.Textures.Count, v2FrameSamples, state.Scene.Materials.Count);
+            var ptHdrRes = runtime.Transients.Resource(state.Context, HeapType.Default,
+                ResourceDescription.Texture2D(Format.R16G16B16A16_Float, (uint)state.Width, (uint)state.Height,
+                    mipLevels: 1, flags: ResourceFlags.AllowRenderTarget),
+                ResourceStates.RenderTarget);
+            var ptRtvHeap = runtime.Transients.Heap(new(DescriptorHeapType.RenderTargetView, 1));
+            var ptRtv = ptRtvHeap.GetCPUDescriptorHandleForHeapStart();
+            device.CreateRenderTargetView(ptHdrRes, null, ptRtv);
+            var ptHdr = runtime.Transients.Track(new D3D12GpuTarget("$pt-hdr", ptHdrRes, ptRtv, state.Width, state.Height, Format.R16G16B16A16_Float, false));
+            targetRecorder.Add(ptHdr);
+
+            (pathTracingRenderer ??= new(runtime, cache)).Record(state.Context, state.Frame, ptHdr, state.DefaultDepth, state.Vb, state.Ib, state.Capture, state.PreparedSky, skyEnvironmentPass);
+            Recorded(state, "path-tracing", ptHdr, state.DefaultDepth);
+
+            var ptOptions = state.Frame.Options?.PathTracing ?? PathTracingOptions.Default;
+            var effectiveV2Plugins = ResolveEffectiveV2Plugins(state);
+            if (!state.EmptyScene && ptOptions.ShadingMode == PathTracingShadingMode.PhysicalWithStyledCharacters
+                && state.Frame.Materials.Any(flags => !flags.PhysicalStage))
             {
-                RecordSkyBackgroundIfNeeded(state, state.Output, state.DefaultDepth, state.Frame);
-                RecordSceneTimed(state);
-                if (state.SsaoActive) state.Output = RunSsao(state, state.Output, state.DefaultDepth, state.Frame);
-                if (state.DepthRimActive) state.Output = RunDepthRim(state, state.Output, state.DefaultDepth, state.Frame);
+                var (styledDraws, _) = v2.RecordStyledOverlayOnPathTracing(
+                    state.Context, state.Frame, ptHdr, state.DefaultDepth, state.Vb, state.Ib,
+                    state.SurfaceStyles, state.PreparedSky, effectiveV2Plugins);
+                LastSceneDrawCalls += styledDraws;
+                Recorded(state, "path-tracing:styled-surfaces", ptHdr, state.DefaultDepth);
             }
-            else
+            else if (!state.EmptyScene && ptOptions.ShadingMode == PathTracingShadingMode.ToonHybrid
+                && state.Frame.Outline is not null && state.Frame.OutlineOptions is { Eligible: true, ModelWidth: > 0 })
             {
-                var sourceFrame = state.Frame;
-                var sourceOptions = sourceFrame.Options!;
-                var camera = sourceOptions.CameraOverride ?? state.Scene.Camera;
-                var accumulation = (spatialPass ??= new(runtime, cache)).Begin(state.Context, state.Width, state.Height, state.SpatialSamples, state.Output.Format);
-                for (int sample = 0; sample < state.SpatialSamples; sample++)
+                var (outlineDraws, _) = v2.RecordOutlineOverlayOnPathTracing(
+                    state.Context, state.Frame, ptHdr, state.DefaultDepth, state.Vb, state.Ib,
+                    state.SurfaceStyles, effectiveV2Plugins);
+                LastSceneDrawCalls += outlineDraws;
+            }
+
+            D3D12GpuTarget currentHdr = ptHdr;
+            if (state.PostProcess?.HasActiveAt(D3D12PostProcessHookPoint.BeforePostProcess) == true)
+            {
+                D3D12GpuTarget? hookDepth = null;
+                if (state.PostProcessNeedsDepth)
                 {
-                    if (sample > 0)
-                    {
-                        Transition(state.Output, ResourceStates.RenderTarget);
-                        Transition(state.DefaultDepth, ResourceStates.DepthWrite);
-                        commands.ClearRenderTargetView(state.Output.Handle, new Color4(background.X, background.Y, background.Z, background.W));
-                        commands.ClearDepthStencilView(state.DefaultDepth.Handle, ClearFlags.Depth | (state.DefaultDepth.Format == Format.D24_UNorm_S8_UInt ? ClearFlags.Stencil : 0), 1, 0);
-                    }
-                    state.Frame = new(sourceFrame.Surface, sourceFrame.Outline, sourceFrame.OutlineOptions,
-                        sourceOptions with { CameraOverride = camera with { ProjectionJitterPixels = camera.ProjectionJitterPixels + SpatialSampling.JitterPixels(state.SpatialSamples, sample) } },
-                        sourceFrame.Materials, sourceFrame.Lighting, sourceFrame.EditorOverlay);
-                    commands.SetDescriptorHeaps(state.SrvHeap);
-                    RecordSkyBackgroundIfNeeded(state, state.Output, state.DefaultDepth, state.Frame);
-                    RecordSceneTimed(state, sample);
-                    var sampleColor = state.SsaoActive ? RunSsao(state, state.Output, state.DefaultDepth, state.Frame, reuseAcrossSamples: true) : state.Output;
-                    if (state.DepthRimActive) sampleColor = RunDepthRim(state, sampleColor, state.DefaultDepth, state.Frame, reuseAcrossSamples: true);
-                    accumulation.Accumulate(state.Context, sampleColor, sample);
-                    Recorded(state, "ssaa:accumulate", sampleColor, state.DefaultDepth);
+                    var depthR32Res = runtime.Transients.Resource(state.Context, HeapType.Default,
+                        ResourceDescription.Texture2D(Format.R32_Float, (uint)state.Width, (uint)state.Height,
+                            mipLevels: 1, flags: ResourceFlags.AllowRenderTarget),
+                        ResourceStates.RenderTarget);
+                    var depthRtvHeap = runtime.Transients.Heap(new(DescriptorHeapType.RenderTargetView, 1));
+                    var depthRtv = depthRtvHeap.GetCPUDescriptorHandleForHeapStart();
+                    device.CreateRenderTargetView(depthR32Res, null, depthRtv);
+                    hookDepth = runtime.Transients.Track(new D3D12GpuTarget("$pt-depth-r32", depthR32Res, depthRtv, state.Width, state.Height, Format.R32_Float, false));
+                    v2.ExtractLinearDepthForPostProcess(state.Context, state.Frame, state.DefaultDepth, hookDepth);
                 }
-                state.Frame = sourceFrame;
-                state.Output = accumulation.Resolve(state.Context);
-                state.SpatialResolveDrawCalls = 1;
-                Recorded(state, "ssaa:resolve", state.Output, state.DefaultDepth);
-                targetRecorder.Add(state.Output.Name, state.Width, state.Height, state.Output.Format);
+                currentHdr = RunPostProcessHook(state, currentHdr, hookDepth, D3D12PostProcessHookPoint.BeforePostProcess);
             }
+            if (currentHdr.Width != state.Output.Width || currentHdr.Height != state.Output.Height)
+            {
+                currentHdr = (renderScalePass ??= new(runtime, cache)).Record(state.Context, currentHdr, state.Output.Width, state.Output.Height);
+                Recorded(state, "path-tracing:render-scale-hdr", currentHdr, state.DefaultDepth);
+                targetRecorder.Add(currentHdr);
+                state.UpscalingDrawCalls = 1;
+            }
+            currentHdr = RunPostProcessHook(state, currentHdr, null, D3D12PostProcessHookPoint.BeforeBloom);
+
+            bool deferStraightAlpha = state.StraightAlpha && (state.Upscale || state.Antialiasing is FrameAntialiasing.Smaa1X or FrameAntialiasing.Fxaa);
+            ModernV2ToneMappingMode? ptToneMap = ptOptions.ShadingMode == PathTracingShadingMode.ToonHybrid
+                ? ModernV2ToneMappingMode.None
+                : null;
+            var (displayPostDraws, _) = v2.RecordDisplayPostAndToneMap(
+                state.Context, state.Frame, currentHdr, semanticMaskInput: null, state.Output,
+                state.Bloom, state.ToneCurve, state.Diffusion,
+                deferStraightAlphaUnpremultiply: deferStraightAlpha,
+                toneMappingOverride: ptToneMap);
+            LastPassDrawCalls += displayPostDraws;
+            if (state.BloomActive) state.BloomPassDrawCalls = 1;
+            state.ToneCurvePassDrawCalls = 1;
+            Recorded(state, "path-tracing:tonemap-srgb", state.Output, state.DefaultDepth);
+        }
+        finally
+        {
+            state.SceneMilliseconds += timer.Elapsed.TotalMilliseconds;
+            state.SceneAllocatedBytes += GC.GetAllocatedBytesForCurrentThread() - allocatedStart;
         }
     }
 
@@ -788,8 +667,9 @@ public sealed partial class D3D12FrameRenderer
         var timer = System.Diagnostics.Stopwatch.StartNew();
         try
         {
-            originalRecorder.ResetNativeLightStatistics();
             var v2 = GetOrCreateModernV2Renderer();
+            int totalV2Passes = Math.Max(1, state.SpatialSamples) + (NeedsEditorVisibilityDepth(state) ? 1 : 0);
+            v2.BeginExternalFrame(state.Scene.Textures.Count, totalV2Passes, state.Scene.Materials.Count);
 
             ModernV2.ModernV2HdrUpscaleCallback? hdrUpscaleOrTaa = null;
             if (state.NativeTaa)
@@ -897,23 +777,27 @@ public sealed partial class D3D12FrameRenderer
                 diffusionOptions: state.Diffusion,
                 rayGiBuffer: gi?.Indirect,
                 rayGiStrength: gi?.Strength ?? 0f,
+                rayGiOcclusionStrength: gi?.OcclusionStrength ?? state.RayGiOptions?.OcclusionStrength ?? state.Frame.Options?.RayGi?.OcclusionStrength ?? 0f,
+                rayGiComposition: gi?.Composition ?? state.RayGiOptions?.Composition ?? state.Frame.Options?.RayGi?.Composition ?? RayGiComposition.Additive,
+                rayGiToonResponse: gi?.ToonResponse ?? state.RayGiOptions?.ToonResponse ?? state.Frame.Options?.RayGi?.ToonResponse ?? RayGiToonResponse.Continuous,
                 msaaSamples: state.MsaaSamples,
                 resetVelocityHistory: state.SurfaceStyleChanged || state.TaaReset || state.TemporalReset,
                 hdrUpscaleOrTaa: hdrUpscaleOrTaa,
                 beforePostProcessHook: beforePostHook,
                 beforeBloomHook: beforeBloomHook,
                 onChannelRecorded: (channel, target) => Recorded(state, channel, target, state.DefaultDepth),
-                pluginStyles: ModernV2PluginStyles,
+                pluginStyles: ResolveEffectiveV2Plugins(state),
                 deferStraightAlphaUnpremultiply: deferStraightAlpha);
 
             state.Output = v2Result.DisplaySrgbOutput;
             LastSceneDrawCalls += v2Result.SceneDrawCalls;
             LastPassDrawCalls += v2Result.PostPassDrawCalls;
             ModernV2Statistics = v2Result.Statistics;
+            NativeLightStatistics = v2.LastNativeLightStatistics;
             if (v2Result.Statistics.SemanticSsaoActive) state.SsaoPassDrawCalls = 1;
             if (v2Result.Statistics.SemanticDepthRimActive) state.DepthRimPassDrawCalls = 1;
             if (v2Result.Statistics.HdrBloomActive) state.BloomPassDrawCalls = 1;
-            state.ToneCurvePassDrawCalls = 1;
+            if (v2Result.PostPassDrawCalls > 0) state.ToneCurvePassDrawCalls = 1;
         }
         finally
         {
@@ -926,28 +810,22 @@ public sealed partial class D3D12FrameRenderer
     {
         if (state.EmptyScene || state.RayGiOptions?.Enabled != true)
             return null;
-        if (state.GiNextSlot > state.DescriptorCount - 2)
+        if (state.GiNextSlot > state.DescriptorCount - 3)
             throw new InvalidOperationException("The GI recording exceeds its frame descriptor reservation.");
-
-        if (D3D12OriginalStyleRenderer.HasSubTexture(state.Frame))
-            LastSceneDrawCalls += originalRecorder.PrepareGiFrame(state.Context, state.Frame, state.DefaultDepth.Format,
-                state.Vb!, state.Ib!, state.SrvHeap, state.SrvStride, FrameExecutionState.TextureSlots, cache, ref state.PreparedFrame, state.SurfaceStyles);
 
         rayGiRenderer ??= new(runtime, cache);
         if (state.CaptureLowMemory)
             state.SharedGiWorkspace ??= new(state.Context, state.Width, state.Height);
 
-        var giTargetProxy = (state.Output.Width == state.Width && state.Output.Height == state.Height && state.Output.Format == Format.R8G8B8A8_UNorm)
-            ? state.Output
-            : new D3D12GpuTarget("$v2-gi-proxy", state.Output.Resource, state.Output.Handle, state.Width, state.Height, Format.R8G8B8A8_UNorm, false);
-
+        int shadowSrvSlot = state.GiNextSlot + 2;
         var gi = rayGiRenderer.Record(
-            state.Context, state.Frame, giTargetProxy, state.DefaultDepth, state.RayGiOptions,
-            originalRecorder, state.Vb!, state.Ib!, state.SrvHeap, state.SrvStride,
-            FrameExecutionState.TextureSlots, state.GiNextSlot, state.Capture, state.PreparedFrame,
-            sampleIndex, state.SpatialSamples, state.SharedGiWorkspace, state.PreparedSky);
-        state.GiNextSlot += 2;
-        Recorded(state, "modern-v2:ray-gi", giTargetProxy, state.DefaultDepth);
+            state.Context, state.Frame, state.Width, state.Height, Format.R16G16B16A16_Float,
+            state.RayGiOptions, state.Vb!, state.Ib!, state.SrvHeap, state.SrvStride,
+            FrameExecutionState.TextureSlots, state.GiNextSlot, state.Capture,
+            sampleIndex, state.SpatialSamples, state.SharedGiWorkspace, state.PreparedSky,
+            gbufferShadowSlot: shadowSrvSlot);
+        state.GiNextSlot += 3;
+        Recorded(state, "modern-v2:ray-gi", state.Output, state.DefaultDepth);
         return gi;
     }
 
@@ -965,8 +843,6 @@ public sealed partial class D3D12FrameRenderer
         int libHitsBefore = runtime.PipelineLibrary.LibraryHits;
         int libStoresBefore = runtime.PipelineLibrary.LibraryStores;
 
-        v2.BeginExternalFrame(state.Scene.Textures.Count, state.SpatialSamples, state.Scene.Materials.Count);
-
         // Allocate ONE reused FP16 Linear HDR sample target so D3D12SpatialAccumulationPass averages
         // premultiplied linear HDR samples accurately (exact gamma & StraightAlpha!) before ToneMap.
         var ssaaRtvHeap = runtime.Transients.Heap(new(DescriptorHeapType.RenderTargetView, 3));
@@ -982,7 +858,8 @@ public sealed partial class D3D12FrameRenderer
         }
 
         var sampleHdr = AllocSsaaTarget("$v2-ssaa-sample-hdr", Format.R16G16B16A16_Float, 0);
-        var sampleDepthR32 = beforePostHook is not null ? AllocSsaaTarget("$v2-ssaa-depth-r32", Format.R32_Float, 1) : null;
+        bool needSampleDepthR32 = beforePostHook is not null || hdrUpscaleOrTaa is not null;
+        var sampleDepthR32 = needSampleDepthR32 ? AllocSsaaTarget("$v2-ssaa-depth-r32", Format.R32_Float, 1) : null;
         var sampleSemantic = state.BloomActive ? AllocSsaaTarget("$v2-ssaa-semantic", Format.R8G8B8A8_UNorm, 2) : null;
 
         var accumulation = (spatialPass ??= new(runtime, cache)).Begin(
@@ -995,6 +872,7 @@ public sealed partial class D3D12FrameRenderer
         int csmCascadeCount = 0;
         ModernV2.RenderGraph.RgExecutionStatistics? combinedRg = null;
 
+        var effectiveV2Plugins = ResolveEffectiveV2Plugins(state);
         try
         {
             for (int sample = 0; sample < state.SpatialSamples; sample++)
@@ -1015,12 +893,15 @@ public sealed partial class D3D12FrameRenderer
                     msaaSamples: state.MsaaSamples,
                     rayGiBuffer: gi?.Indirect,
                     rayGiStrength: gi?.Strength ?? 0f,
+                    rayGiOcclusionStrength: gi?.OcclusionStrength ?? state.RayGiOptions?.OcclusionStrength ?? state.Frame.Options?.RayGi?.OcclusionStrength ?? 0f,
+                    rayGiComposition: gi?.Composition ?? state.RayGiOptions?.Composition ?? state.Frame.Options?.RayGi?.Composition ?? RayGiComposition.Additive,
+                    rayGiToonResponse: gi?.ToonResponse ?? state.RayGiOptions?.ToonResponse ?? state.Frame.Options?.RayGi?.ToonResponse ?? RayGiToonResponse.Continuous,
                     surfaceStyles: state.SurfaceStyles,
                     preparedSky: state.PreparedSky,
                     depthRimOptions: state.DepthRim,
                     resetVelocityHistory: state.SurfaceStyleChanged || sample == 0,
                     recordPendingVelocity: sample == 0,
-                    pluginStyles: ModernV2PluginStyles);
+                    pluginStyles: effectiveV2Plugins);
 
                 accumulation.Accumulate(state.Context, sampleHdr, sample);
                 Recorded(state, "modern-v2:ssaa-accumulate", sampleHdr, state.DefaultDepth);
@@ -1056,7 +937,7 @@ public sealed partial class D3D12FrameRenderer
         if (hdrUpscaleOrTaa is not null)
         {
             // RenderScale >1x/<1x linear HDR down/upsampling on resolved SSAA HDR image.
-            var dummyInputs = new D3D12TemporalInputs(state.DefaultDepth.Resource, state.DefaultDepth.Resource, state.Width, state.Height);
+            var dummyInputs = new D3D12TemporalInputs(sampleDepthR32!.Resource, sampleDepthR32.Resource, state.Width, state.Height);
             currentHdr = hdrUpscaleOrTaa(currentHdr, dummyInputs);
         }
 
@@ -1100,152 +981,27 @@ public sealed partial class D3D12FrameRenderer
         LastSceneDrawCalls += totalSceneDraws;
         LastPassDrawCalls += totalPostDraws;
         ModernV2Statistics = stats;
+        NativeLightStatistics = v2.LastNativeLightStatistics;
         if (ssaoActive) state.SsaoPassDrawCalls = 1;
         if (depthRimActive) state.DepthRimPassDrawCalls = 1;
         if (state.BloomActive) state.BloomPassDrawCalls = 1;
         state.ToneCurvePassDrawCalls = 1;
     }
 
-    private void RecordPostProcessAndOverlayPasses(FrameExecutionState state)
+    private ModernV2.IModernV2PluginStyleProvider? ResolveEffectiveV2Plugins(FrameExecutionState state)
     {
-        if (state.ModernV2Active)
+        if (ModernV2PluginStyles is { } explicitPlugins)
         {
-            RecordModernV2PostTonemapLdrPasses(state);
-            return;
+            return explicitPlugins is ModernV2.IModernV2FrameBindablePluginStyleProvider bindable && state.SurfaceStyles is not null
+                ? bindable.BindToFrame(state.Frame, state.SurfaceStyles)
+                : explicitPlugins;
         }
-        state.Output = RunPostProcessHook(state, state.Output, state.SceneDepth1x, D3D12PostProcessHookPoint.BeforePostProcess);
-        if (state.Antialiasing == FrameAntialiasing.Smaa1X)
-        {
-            long antialiasingStart = System.Diagnostics.Stopwatch.GetTimestamp();
-            var aa = (smaaPass ??= new(runtime, cache)).Record(state.Context, state.Output, state.SmaaQuality, alphaCoverage: state.StraightAlpha);
-            Recorded(state, "smaa:edges", aa.Edges, state.DefaultDepth);
-            Recorded(state, "smaa:weights", aa.Weights, state.DefaultDepth);
-            Recorded(state, "smaa:neighborhood", aa.Output, state.DefaultDepth);
-            targetRecorder.Add(aa.Edges);
-            targetRecorder.Add(aa.Weights);
-            targetRecorder.Add(aa.Output);
-            state.Output = aa.Output; state.AntialiasingDrawCalls = 3;
-            state.AntialiasingMilliseconds = System.Diagnostics.Stopwatch.GetElapsedTime(antialiasingStart).TotalMilliseconds;
-        }
-        else if (state.Antialiasing == FrameAntialiasing.Fxaa)
-        {
-            long antialiasingStart = System.Diagnostics.Stopwatch.GetTimestamp();
-            var fxaaOut = (fxaaPass ??= new(runtime, cache)).Record(state.Context, state.Output, alphaCoverage: state.StraightAlpha);
-            Recorded(state, "fxaa:apply", fxaaOut, state.DefaultDepth);
-            targetRecorder.Add(fxaaOut);
-            state.Output = fxaaOut; state.AntialiasingDrawCalls = 1;
-            state.AntialiasingMilliseconds = System.Diagnostics.Stopwatch.GetElapsedTime(antialiasingStart).TotalMilliseconds;
-        }
-        else if (state.NativeTaa)
-        {
-            long antialiasingStart = System.Diagnostics.Stopwatch.GetTimestamp();
-            var currentTaaFrame = state.Frame;
-            var prevTaaFrame = state.TaaReset ? currentTaaFrame : nativeTaaHistory.Previous!;
-            var skinningForTaa = (currentTaaFrame.Surface.Snapshot.HasDeferredDeformation || prevTaaFrame.Surface.Snapshot.HasDeferredDeformation)
-                ? cache.GpuSkinning : null;
-            var coverage = (temporalInputs ??= new(runtime)).Record(state.Context, currentTaaFrame, prevTaaFrame, state.Width, state.Height, state.PreparedFrame, skinningForTaa, state.Vb);
-            var taaResult = (nativeTaaPass ??= new(runtime, cache)).Record(state.Context, state.Output, coverage, state.TaaJitter, state.TaaReset);
-            Recorded(state, "taa:resolve", taaResult.Output, state.DefaultDepth);
-            targetRecorder.Add(taaResult.Output);
-            state.Output = taaResult.Output; state.AntialiasingDrawCalls = 1;
-            state.AntialiasingMilliseconds = System.Diagnostics.Stopwatch.GetElapsedTime(antialiasingStart).TotalMilliseconds;
-        }
-        if (state.Upscale)
-        {
-            var reconstructed = (fsr1Pass ??= new(runtime, cache)).Record(state.Context, state.Output, state.DisplayWidth, state.DisplayHeight, state.Upscaling);
-            Recorded(state, "fsr1:easu", reconstructed.Easu, state.DefaultDepth);
-            targetRecorder.Add(reconstructed.Easu);
-            if (reconstructed.Rcas is { } rcas)
-            {
-                Recorded(state, "fsr1:rcas", rcas, state.DefaultDepth);
-                targetRecorder.Add(rcas);
-            }
-            state.Output = reconstructed.Output; state.UpscalingDrawCalls = state.Upscaling.EnableRcas ? 2 : 1;
-        }
-        if (state.Temporal)
-        {
-            var currentFrame = state.Frame;
-            var prevTemporalFrame = state.TemporalReset ? currentFrame : temporalHistory.Previous!;
-            var skinningForTemporal = (currentFrame.Surface.Snapshot.HasDeferredDeformation || prevTemporalFrame.Surface.Snapshot.HasDeferredDeformation)
-                ? cache.GpuSkinning : null;
-            var coverage = (temporalInputs ??= new(runtime)).Record(state.Context, currentFrame, prevTemporalFrame, state.Width, state.Height, state.PreparedFrame, skinningForTemporal, state.Vb);
-            var transfer = temporalColor ??= new(runtime, cache);
-            var linear = transfer.Decode(state.Context, state.Output);
-            var camera = currentFrame.Options?.CameraOverride ?? currentFrame.Surface.Snapshot.Camera;
-            var temporalUpscaling = state.TemporalUpscaling!;
-            bool xess = temporalUpscaling.Mode == D3D12TemporalUpscalingMode.XeSs;
-            bool dlss = temporalUpscaling.Mode == D3D12TemporalUpscalingMode.Dlss;
-            var reconstructed = dlss ? dlssTemporalPass!.Record(state.Context, linear, coverage, state.TemporalJitter, temporalUpscaling.FrameTimeMilliseconds, state.TemporalReset)
-                : xess ? xeSsTemporalPass!.Record(state.Context, linear, coverage, state.TemporalJitter, 1, state.TemporalReset)
-                : temporalPass!.Record(state.Context, linear, coverage, state.TemporalJitter, temporalUpscaling.FrameTimeMilliseconds,
-                    state.TemporalReset, camera.Near, camera.Far, camera.VerticalFovDegrees!.Value * MathF.PI / 180);
-            state.Output = transfer.Encode(state.Context, reconstructed);
-            string vendor = dlss ? "dlss" : xess ? "xess" : "fsr";
-            Recorded(state, vendor + ":decode", linear, state.DefaultDepth);
-            Recorded(state, vendor + ":temporal", reconstructed, state.DefaultDepth);
-            Recorded(state, vendor + ":encode", state.Output, state.DefaultDepth);
-            targetRecorder.Add(linear);
-            targetRecorder.Add(reconstructed);
-            targetRecorder.Add(state.Output);
-            state.UpscalingDrawCalls = 2;
-        }
-        if (state.UseRenderScale && (state.Output.Width != state.DisplayWidth || state.Output.Height != state.DisplayHeight))
-        {
-            state.Output = (renderScalePass ??= new(runtime, cache)).Record(state.Context, state.Output, state.DisplayWidth, state.DisplayHeight);
-            Recorded(state, "render-scale", state.Output, state.DefaultDepth);
-            targetRecorder.Add(state.Output);
-            state.UpscalingDrawCalls = 1;
-        }
-        if (state.DiffusionActive)
-        {
-            var filtered = (diffusionPass ??= new(runtime, cache)).Record(state.Context, state.Output, state.Diffusion!);
-            Recorded(state, "diffusion:x", filtered.Horizontal, state.DefaultDepth);
-            Recorded(state, "diffusion:y", filtered.Output, state.DefaultDepth);
-            targetRecorder.Add(filtered.Horizontal);
-            targetRecorder.Add(filtered.Output);
-            state.Output = filtered.Output; LastPassDrawCalls += 2;
-        }
-        state.Output = RunPostProcessHook(state, state.Output, null, D3D12PostProcessHookPoint.BeforeBloom);
-        if (state.BloomActive)
-        {
-            var bloomResult = (bloomPass ??= new(runtime, cache)).Record(state.Context, state.Output, state.Bloom!);
-            Recorded(state, "bloom:composite", bloomResult.Output, state.DefaultDepth);
-            targetRecorder.Add(bloomResult.Output);
-            state.Output = bloomResult.Output;
-            state.BloomPassDrawCalls += bloomResult.DrawCalls;
-            LastPassDrawCalls += bloomResult.DrawCalls;
-        }
-        if (state.StraightAlpha)
-        {
-            state.Output = (alphaResolvePass ??= new(runtime, cache)).Record(state.Context, state.Output);
-            LastPassDrawCalls++; Recorded(state, "alpha:straight", state.Output, state.DefaultDepth);
-            targetRecorder.Add(state.Output);
-        }
-        if (state.ToneCurveActive)
-        {
-            state.Output = (toneCurvePass ??= new(runtime, cache)).Record(state.Context, state.Output, state.ToneCurve!);
-            state.ToneCurvePassDrawCalls++;
-            LastPassDrawCalls++;
-            Recorded(state, "tone-curve:apply", state.Output, state.DefaultDepth);
-            targetRecorder.Add(state.Output);
-        }
-        state.Output = RunPostProcessHook(state, state.Output, null, D3D12PostProcessHookPoint.AfterToneCurve);
-        if (state.Sharpening is { IsActive: true } sharpening)
-        {
-            state.Output = (rcasPass ??= new(runtime, cache)).Record(state.Context, state.Output, sharpening, alphaCoverage: state.StraightAlpha);
-            state.SharpeningPassDrawCalls = 1; LastPassDrawCalls++;
-            Recorded(state, "sharpening:rcas", state.Output, state.DefaultDepth);
-            targetRecorder.Add(state.Output);
-        }
-        if (state.ExposureEv != 0)
-        {
-            state.Output = (exposurePass ??= new(runtime, cache)).Record(state.Context, state.Output, state.ExposureEv);
-            LastPassDrawCalls++; Recorded(state, "lighting:exposure", state.Output, state.DefaultDepth);
-            targetRecorder.Add(state.Output);
-        }
-        state.Output = RunPostProcessHook(state, state.Output, null, D3D12PostProcessHookPoint.FinalOutput);
-        RecordEditorOverlayIfNeeded(state);
+
+        return state.SurfaceStyles?.TryCreateModernV2Provider(state.Frame);
     }
+
+    private void RecordPostProcessAndOverlayPasses(FrameExecutionState state)
+        => RecordModernV2PostTonemapLdrPasses(state);
 
     private void RecordModernV2PostTonemapLdrPasses(FrameExecutionState state)
     {
@@ -1310,6 +1066,11 @@ public sealed partial class D3D12FrameRenderer
         RecordEditorOverlayIfNeeded(state);
     }
 
+    private static bool NeedsEditorVisibilityDepth(FrameExecutionState state)
+        => !state.Capture
+            && state.Frame.EditorOverlay is { Lines.Count: > 0 } overlay
+            && overlay.Lines.Any(static line => line.DeviceDepth is not null);
+
     private void RecordEditorOverlayIfNeeded(FrameExecutionState state)
     {
         if (!state.Capture && state.Frame.EditorOverlay is { Lines.Count: > 0 } overlay)
@@ -1321,16 +1082,9 @@ public sealed partial class D3D12FrameRenderer
                 long visibilityStart = System.Diagnostics.Stopwatch.GetTimestamp();
                 // Scene depth can be render-sized or jittered by the final SSAA/temporal sample.
                 // Reuse exact character alpha/culling coverage at output resolution, without jitter.
-                if (state.ModernV2Active && state.PreparedFrame is null && !state.EmptyScene
-                    && D3D12OriginalStyleRenderer.HasSubTexture(state.Frame)
-                    && state.Frame.Options?.SelfShadow?.Generate == true)
-                {
-                    LastSceneDrawCalls += originalRecorder.PrepareGiFrame(
-                        state.Context, state.Frame, state.DefaultDepth.Format,
-                        state.Vb!, state.Ib!, cache, ref state.PreparedFrame);
-                }
-                var editorGeometry = state.EmptyScene ? null : originalRecorder.BorrowEditorGeometry(state.Context, state.Frame, state.Vb!, state.Ib!, cache);
-                guideDepth = (temporalInputs ??= new(runtime)).RecordEditorVisibility(state.Context, state.Frame, state.Output.Width, state.Output.Height, state.PreparedFrame, editorGeometry);
+                guideDepth = GetOrCreateModernV2Renderer().RecordEditorVisibilityDepth(
+                    state.Context, state.Frame, state.Output.Width, state.Output.Height,
+                    state.Vb, state.Ib, state.SurfaceStyles, ResolveEffectiveV2Plugins(state));
                 Recorded(state, "editor:world-guide-depth", state.Output, guideDepth);
                 targetRecorder.Add(guideDepth);
                 state.EditorVisibilityMilliseconds = System.Diagnostics.Stopwatch.GetElapsedTime(visibilityStart).TotalMilliseconds;
@@ -1366,30 +1120,16 @@ public sealed partial class D3D12FrameRenderer
         long recordAllocatedBytes = GC.GetAllocatedBytesForCurrentThread() - state.RecordAllocatedStart;
         var submitTimer = System.Diagnostics.Stopwatch.StartNew(); var completion = runtime.Submit(); LastSubmissionCount++; state.SubmitMilliseconds = submitTimer.Elapsed.TotalMilliseconds;
         lastSubmittedSurfaceStyles = state.SurfaceStyles;
-        lastSubmittedModernV2PluginStyles = state.ModernV2Active ? ModernV2PluginStyles : null;
+        lastSubmittedModernV2PluginStyles = !state.PathTracing ? ModernV2PluginStyles : null;
         if (D3D12RayGiRenderer.IsTemporalEnabled(state.RayGiOptions)) rayGiRenderer?.CommitFrame();
         else rayGiRenderer?.InvalidateTemporalHistory("ModeChanged");
         if (state.PathTracing) pathTracingRenderer?.CommitFrame();
         else pathTracingRenderer?.InvalidateHistory("ModeChanged");
-        if (state.ModernV2Active) TryGetModernV2Renderer()?.CommitFrame();
+        if (!state.PathTracing) TryGetModernV2Renderer()?.CommitFrame();
         else
         {
             TryGetModernV2Renderer()?.InvalidateHistory();
-            if (state.ModernV2Requested)
-            {
-                ModernV2Statistics = new ModernV2.ModernV2FrameStatistics(
-                    Active: false, UsedV1Fallback: true, FallbackReason: state.ModernV2FallbackReason,
-                    ToneMappingMode: (state.Frame.Options?.ModernV2 ?? ModernV2Options.Default).ToneMapping,
-                    PcsmActive: false, CsmCascadeCount: 0, HairDepthPrePassActive: false,
-                    EyeOverHairStencilActive: false, SmoothNormalOutlineActive: false, ContactShadowActive: false,
-                    SemanticSsaoActive: false, SemanticDepthRimActive: false, HdrBloomActive: false,
-                    SceneDrawCalls: LastSceneDrawCalls, PostPassDrawCalls: LastPassDrawCalls,
-                    RenderGraph: null, PipelineLibraryHits: 0, PipelineLibraryStores: 0);
-            }
-            else
-            {
-                ModernV2Statistics = null;
-            }
+            ModernV2Statistics = null;
         }
         var temporalUpscaling = state.TemporalUpscaling!;
         if (state.NativeTaa)
@@ -1397,7 +1137,7 @@ public sealed partial class D3D12FrameRenderer
             nativeTaaHistory.Commit(state.Frame, temporalUpscaling, state.TaaPhase, FrameExecutionState.TaaPhaseCount, state.HistoryRayGiOptions);
             nativeTaaPass?.CommitHistory(completion);
             lastSubmittedNativeTaaSurfaceStyles = state.SurfaceStyles;
-            lastSubmittedNativeTaaModernV2PluginStyles = state.ModernV2Active ? ModernV2PluginStyles : null;
+            lastSubmittedNativeTaaModernV2PluginStyles = !state.PathTracing ? ModernV2PluginStyles : null;
             LastNativeTaaResetReason = state.TaaResetReason;
         }
         if (state.Temporal)
@@ -1429,7 +1169,6 @@ public sealed partial class D3D12FrameRenderer
             TextureDescriptorSkips = state.DescriptorSkips,
             SceneRecordMilliseconds = state.SceneMilliseconds,
             SubmitCpuMilliseconds = state.SubmitMilliseconds,
-            SceneRecordCpu = originalRecorder.SceneRecordCpuStatistics,
             BeginFrameCpuMilliseconds = state.BeginFrameMilliseconds,
             FrameTargetMilliseconds = state.FrameTargetMilliseconds,
             AntialiasingCpuMilliseconds = state.AntialiasingMilliseconds,
@@ -1450,7 +1189,7 @@ public sealed partial class D3D12FrameRenderer
             ToneCurvePassDrawCalls = state.ToneCurvePassDrawCalls,
             SharpeningPassDrawCalls = state.SharpeningPassDrawCalls,
             PluginPostProcessDrawCalls = state.PluginPostProcessDrawCalls,
-            SkyBackgroundDrawCalls = state.SkyBackgroundDrawCalls,
+            SkyBackgroundDrawCalls = (!state.PathTracing && state.PreparedSky is { Descriptor.RenderBackground: true } && !(state.StraightAlpha && (state.Frame.Options?.BackgroundColor?.W ?? 1f) < 0.999f)) ? 1 : 0,
             SmaaQuality = state.SmaaQuality,
             SpatialSamples = state.SpatialSamples,
             SpatialAccumulationDispatches = state.SpatialSamples > 1 ? state.SpatialSamples : 0,
@@ -1471,7 +1210,6 @@ public sealed partial class D3D12FrameRenderer
             CaptureRetirementMilliseconds = state.CaptureRetirementMilliseconds,
             TemporalUpscaling = TemporalUpscalingStatistics,
             PipelineMode = state.PipelineMode,
-            ClusteredLights = ClusteredLightStatistics,
             PathTracing = PathTracingStatistics
         };
         LastTargets = targetRecorder.Commit();
@@ -1510,126 +1248,6 @@ public sealed partial class D3D12FrameRenderer
 
     private void Transition(D3D12GpuTarget t, ResourceStates state)
     { if (t.State != state) { commands.ResourceBarrierTransition(t.Resource, t.State, state); t.State = state; } }
-
-    private void BindTarget(FrameExecutionState state, bool depth)
-    {
-        commands.UnsetRenderTargets(); Transition(state.Current, ResourceStates.RenderTarget);
-        if (depth) { Transition(state.CurrentDepth, ResourceStates.DepthWrite); commands.OMSetRenderTargets(state.Current.Handle, state.CurrentDepth.Handle); }
-        else commands.OMSetRenderTargets(state.Current.Handle);
-        commands.RSSetViewport(0, 0, state.Current.Width, state.Current.Height, 0, 1);
-        commands.RSSetScissorRect(new RawRect(0, 0, state.Current.Width, state.Current.Height));
-    }
-
-    private void RecordSceneTimed(FrameExecutionState state, int sampleIndex = 0)
-    {
-        long allocatedStart = GC.GetAllocatedBytesForCurrentThread();
-        var timer = System.Diagnostics.Stopwatch.StartNew();
-        originalRecorder.BeginSceneRecordCpu();
-        try
-        {
-            RecordSceneCore(state, sampleIndex);
-        }
-        finally
-        {
-            originalRecorder.EndSceneRecordCpu();
-            state.SceneMilliseconds += timer.Elapsed.TotalMilliseconds;
-            state.SceneAllocatedBytes += GC.GetAllocatedBytesForCurrentThread() - allocatedStart;
-        }
-    }
-
-    private void RecordSceneCore(FrameExecutionState state, int sampleIndex)
-    {
-        var frame = state.Frame;
-        if (state.PathTracing)
-        {
-            originalRecorder.ResetNativeLightStatistics();
-            (pathTracingRenderer ??= new(runtime, cache)).Record(state.Context, frame, state.Current, state.CurrentDepth, state.Vb, state.Ib, state.Capture, state.PreparedSky, skyEnvironmentPass);
-            Recorded(state, "path-tracing", state.Current, state.CurrentDepth);
-            var ptOptions = frame.Options?.PathTracing ?? PathTracingOptions.Default;
-            if (!state.EmptyScene && ptOptions.ShadingMode == PathTracingShadingMode.PhysicalWithStyledCharacters
-                && frame.Materials.Any(flags => !flags.PhysicalStage))
-            {
-                // The PT resolve supplies the stage color and camera depth. Keep original
-                // material indices so native light masks and plugin bindings still match.
-                LastSceneDrawCalls += originalRecorder.RecordBorrowed(state.Context, state.Current, state.CurrentDepth, frame, state.Vb!, state.Ib!, state.SrvHeap, state.SrvStride,
-                    FrameExecutionState.TextureSlots, cache, ref state.PreparedFrame, surfaceStyles: state.SurfaceStyles, sky: state.PreparedSky, excludePhysicalStage: true);
-                Recorded(state, "path-tracing:styled-surfaces", state.Current, state.CurrentDepth);
-            }
-            else if (!state.EmptyScene && ptOptions.ShadingMode == PathTracingShadingMode.ToonHybrid
-                && frame.Outline is not null && frame.OutlineOptions is { Eligible: true, ModelWidth: > 0 })
-            {
-                LastSceneDrawCalls += originalRecorder.RecordOutlineOnly(state.Context, state.Current, state.CurrentDepth, frame, state.Vb!, state.Ib!, state.SrvHeap, state.SrvStride, FrameExecutionState.TextureSlots, cache, state.SurfaceStyles);
-            }
-            return;
-        }
-        // All actors may be hidden. Keep the real cleared GPU target and built-in passes,
-        // without allocating empty geometry or tracing hidden surfaces.
-        if (state.EmptyScene) { originalRecorder.ResetNativeLightStatistics(); return; }
-        if (!state.Current.Initialized || !state.CurrentDepth.Initialized) throw new InvalidOperationException("Scene targets must be explicitly cleared before their first draw.");
-        if (state.Current.Format != (state.StraightAlpha ? Format.R16G16B16A16_Float : Format.R8G8B8A8_UNorm)) throw new InvalidOperationException("Scene injection requires the selected scene color target format.");
-        if (state.CurrentDepth.Width < state.Current.Width || state.CurrentDepth.Height < state.Current.Height) throw new InvalidOperationException("Scene depth target is smaller than scene color target.");
-        // Ground stencil is initialized independently from depth before its first use.
-        if (frame.Options?.GroundShadow is { UseStencil: true } && !state.CurrentDepth.StencilInitialized)
-        {
-            if (state.CurrentDepth.Format != Format.D24_UNorm_S8_UInt) throw new InvalidOperationException("Stencil ground requires D24S8 target.");
-            Transition(state.CurrentDepth, ResourceStates.DepthWrite);
-            commands.ClearDepthStencilView(state.CurrentDepth.Handle, ClearFlags.Stencil, 1, 0); state.CurrentDepth.StencilInitialized = true;
-        }
-        BindTarget(state, true);
-        Recorded(state, "original-frame", state.Current, state.CurrentDepth);
-        D3D12RayGiRenderer.Prepared? gi = null;
-        if (state.RayGiOptions?.Enabled == true)
-        {
-            if (state.GiNextSlot > state.DescriptorCount - 2) throw new InvalidOperationException("The GI recording exceeds its frame descriptor reservation.");
-            if (D3D12OriginalStyleRenderer.HasSubTexture(frame))
-                LastSceneDrawCalls += originalRecorder.PrepareGiFrame(state.Context, frame, state.CurrentDepth.Format, state.Vb!, state.Ib!, state.SrvHeap, state.SrvStride, FrameExecutionState.TextureSlots, cache, ref state.PreparedFrame, state.SurfaceStyles);
-            rayGiRenderer ??= new(runtime, cache);
-            if (state.CaptureLowMemory) state.SharedGiWorkspace ??= new(state.Context, state.Current.Width, state.Current.Height);
-            gi = rayGiRenderer.Record(state.Context, frame, state.Current, state.CurrentDepth, state.RayGiOptions, originalRecorder, state.Vb!, state.Ib!, state.SrvHeap, state.SrvStride, FrameExecutionState.TextureSlots, state.GiNextSlot, state.Capture, state.PreparedFrame, sampleIndex, state.SpatialSamples, state.SharedGiWorkspace, state.PreparedSky);
-            state.GiNextSlot += 2;
-        }
-        LastSceneDrawCalls += originalRecorder.RecordBorrowed(state.Context, state.Current, state.CurrentDepth, frame, state.Vb!, state.Ib!, state.SrvHeap, state.SrvStride, FrameExecutionState.TextureSlots, cache, ref state.PreparedFrame, gi, state.SurfaceStyles, state.PreparedSky);
-    }
-
-    private D3D12GpuTarget RunSsao(FrameExecutionState state, D3D12GpuTarget sceneColor, D3D12GpuTarget sceneDepth1x, OriginalFrameScene activeFrame, bool reuseAcrossSamples = false)
-    {
-        var activeCamera = activeFrame.Options?.CameraOverride ?? activeFrame.Surface.Snapshot.Camera;
-        var ssaoResult = (ssaoPass ??= new(runtime, cache)).Record(state.Context, sceneColor, sceneDepth1x, activeCamera, state.SsaoOptions!, reuseAcrossSamples ? state.SsaoReusable : null);
-        if (reuseAcrossSamples && state.SsaoReusable is null) state.SsaoReusable = ssaoResult;
-        Recorded(state, "ssao:raw", ssaoResult.RawAo, sceneDepth1x);
-        Recorded(state, "ssao:composite", ssaoResult.Output, sceneDepth1x);
-        targetRecorder.Add(ssaoResult.RawAo);
-        targetRecorder.Add(ssaoResult.Output);
-        state.SsaoPassDrawCalls += 2;
-        LastPassDrawCalls += 2;
-        return ssaoResult.Output;
-    }
-
-    private D3D12GpuTarget RunDepthRim(FrameExecutionState state, D3D12GpuTarget sceneColor, D3D12GpuTarget sceneDepth1x, OriginalFrameScene activeFrame, bool reuseAcrossSamples = false)
-    {
-        var activeCamera = activeFrame.Options?.CameraOverride ?? activeFrame.Surface.Snapshot.Camera;
-        var lightDirection = activeFrame.Surface.Snapshot.LightDirection;
-        var rimResult = (depthRimPass ??= new(runtime, cache)).Record(
-            state.Context, sceneColor, sceneDepth1x, activeCamera, lightDirection, state.DepthRim!, reuseAcrossSamples ? state.DepthRimReusable : null);
-        if (reuseAcrossSamples && state.DepthRimReusable is null) state.DepthRimReusable = rimResult;
-        Recorded(state, "depth-rim:apply", rimResult, sceneDepth1x);
-        targetRecorder.Add(rimResult);
-        state.DepthRimPassDrawCalls++;
-        LastPassDrawCalls++;
-        return rimResult;
-    }
-
-    private void RecordSkyBackgroundIfNeeded(FrameExecutionState state, D3D12GpuTarget targetColor, D3D12GpuTarget targetDepth, OriginalFrameScene activeFrame)
-    {
-        if (!state.PathTracing && state.PreparedSky is { Descriptor.RenderBackground: true } && !(state.StraightAlpha && state.Background.W < 0.999f))
-        {
-            skyEnvironmentPass!.RecordBackground(state.Context, targetColor, activeFrame, state.PreparedSky);
-            state.SkyBackgroundDrawCalls++;
-            LastPassDrawCalls++;
-            Recorded(state, "sky:background", targetColor, targetDepth);
-            commands.SetDescriptorHeaps(state.SrvHeap);
-        }
-    }
 
     private D3D12GpuTarget RunPostProcessHook(FrameExecutionState state, D3D12GpuTarget currentColor, D3D12GpuTarget? hookDepth, D3D12PostProcessHookPoint hookPoint)
     {

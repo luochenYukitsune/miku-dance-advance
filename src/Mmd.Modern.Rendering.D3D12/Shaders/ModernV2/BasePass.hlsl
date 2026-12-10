@@ -3,6 +3,9 @@
 #include "MaterialCommon.hlsli"
 #include "ShadowSampling.hlsli"
 #include "LightingFeedback.hlsli"
+#ifdef MDA_V2_OIT_GATHER
+#include "TransparencyOitCommon.hlsli"
+#endif
 
 // Unified Modern V2 Geometry Base Pass (SM6.0+ Simulated Bindless):
 // Single geometry pass outputs all 4 MRTs:
@@ -13,7 +16,7 @@
 //
 // Also hosts:
 // - Stencil Eye/Eyebrow-over-Hair secondary pass (PSEyeOverHair)
-// - Translucent pass (PSTranslucent, DepthWriteMask.Zero)
+// - Translucent fragment gather (PSOitGather, DepthWriteMask.Zero)
 // - Optional V2 Style Plugin Surface hook (#ifdef MDA_V2_HAS_PLUGIN_SURFACE)
 
 cbuffer DrawCB : register(b2, space0)
@@ -36,15 +39,22 @@ struct VSIn
 
 struct VSOut
 {
-    float4 Position     : SV_POSITION;
-    float3 WorldPos     : TEXCOORD0;
-    float3 WorldNormal  : TEXCOORD1;
-    float3 SmoothNormal : TEXCOORD2;
-    float2 Uv           : TEXCOORD3;
-    float4 CurrClip     : TEXCOORD4;
-    float4 PrevClip     : TEXCOORD5;
-    float2 AdditionalUv : TEXCOORD6;
-    float4 VertexColor  : COLOR0;
+    float4 Position      : SV_POSITION;
+    float3 WorldPos      : TEXCOORD0;
+    float3 WorldNormal   : TEXCOORD1;
+    float3 SmoothNormal  : TEXCOORD2;
+    float2 Uv            : TEXCOORD3;
+    float4 CurrClip      : TEXCOORD4;
+    float4 PrevClip      : TEXCOORD5;
+    float2 AdditionalUv  : TEXCOORD6;
+    float3 ModelPos      : TEXCOORD7;
+    float3 ModelNormal   : TEXCOORD8;
+    float4 Uv1           : TEXCOORD9;
+    float4 Uv2           : TEXCOORD10;
+    float4 Uv3           : TEXCOORD11;
+    float4 Uv4           : TEXCOORD12;
+    float3 RawRadialSeed : TEXCOORD13;
+    float4 VertexColor   : COLOR0;
 };
 
 struct BasePassMRT
@@ -77,10 +87,26 @@ VSOut VSMainV2(VSIn input, uint vertexId : SV_VertexID)
     o.SmoothNormal = o.WorldNormal;
     o.VertexColor = float4(1.0, 1.0, 1.0, 1.0);
 #endif
+    o.ModelPos = input.Position;
+    o.ModelNormal = dot(input.Normal, input.Normal) > 1e-12 ? normalize(input.Normal) : float3(0.0, 1.0, 0.0);
     o.Uv = input.Uv;
     o.AdditionalUv = input.Uv;
+    o.Uv1 = float4(input.Uv, 0.0, 1.0);
+    o.Uv2 = float4(0.0, 0.0, 0.0, 1.0);
+    o.Uv3 = float4(0.0, 0.0, 0.0, 1.0);
+    o.Uv4 = float4(0.0, 0.0, 0.0, 1.0);
     if (g_Draw.LightReceiverMeta.w != MDA_INVALID_RESOURCE)
-        o.AdditionalUv = asfloat(g_RawBuf[NonUniformResourceIndex(g_Draw.LightReceiverMeta.w)].Load2(vertexId * 64u));
+    {
+        uint uvBase = vertexId * 64u;
+        o.Uv1 = asfloat(g_RawBuf[NonUniformResourceIndex(g_Draw.LightReceiverMeta.w)].Load4(uvBase + 0u));
+        o.Uv2 = asfloat(g_RawBuf[NonUniformResourceIndex(g_Draw.LightReceiverMeta.w)].Load4(uvBase + 16u));
+        o.Uv3 = asfloat(g_RawBuf[NonUniformResourceIndex(g_Draw.LightReceiverMeta.w)].Load4(uvBase + 32u));
+        o.Uv4 = asfloat(g_RawBuf[NonUniformResourceIndex(g_Draw.LightReceiverMeta.w)].Load4(uvBase + 48u));
+        o.AdditionalUv = o.Uv1.xy;
+    }
+    o.RawRadialSeed = float3(0.0, 1.0, 0.0);
+    if (g_Draw.PluginGeometryMeta.x != MDA_INVALID_RESOURCE)
+        o.RawRadialSeed = asfloat(g_RawBuf[NonUniformResourceIndex(g_Draw.PluginGeometryMeta.x)].Load3(vertexId * 12u));
     return o;
 }
 
@@ -106,9 +132,9 @@ MdaV2SurfaceOutput EvaluateBuiltInModernV2Surface(MdaV2SurfaceInput sIn)
     float3 lightDir = SafeNormalize(g_PrimaryLightDirAndStrength.xyz, float3(0.0, 1.0, 0.0));
     float animeFaceCelLit = MdaV2EvaluateAnimeFaceCel(g_Draw, sIn.WorldPosition, lightDir, 1.15);
 
-    // 1. Sample linear albedo + flip double-sided geometry normal BEFORE sphere-map projection
+    // 1. Sample linear albedo BEFORE sphere-map projection.
     float3 geoN = SafeNormalize(sIn.WorldNormal, float3(0.0, 1.0, 0.0));
-    if (!sIn.IsFrontFace && g_Draw.ReactiveAndPolicy.w > 0.5)
+    if (!sIn.IsFrontFace && g_Draw.ReactiveAndPolicy.w > 0.5 && dot(geoN, sIn.ViewDir) < 0.0)
         geoN = -geoN;
 
     float4 albedoSample = MdaV2SampleLinearAlbedo(g_Draw, sIn.Uv, sIn.VertexColor);
@@ -124,18 +150,7 @@ MdaV2SurfaceOutput EvaluateBuiltInModernV2Surface(MdaV2SurfaceInput sIn)
         if ((matFlags & MDA_MAT_SUB_TEXTURE_MULTIPLY) != 0u)
             nativeAlbedo = albedo;
     }
-    float alpha = saturate(albedoSample.a * sphereAlpha * subTexAlpha);
-
-    float cutoff = g_Draw.EmissionAndCutoff.w;
-    if ((matFlags & MDA_MAT_IS_TRANSLUCENT) == 0u)
-    {
-        float effectiveCutoff = ((matFlags & MDA_MAT_IS_ALPHA_TEST) != 0u || cutoff > 0.0) ? max(cutoff, 0.004) : 0.004;
-        clip(alpha - effectiveCutoff);
-    }
-    else if (alpha <= 0.001)
-    {
-        discard;
-    }
+    float alpha = saturate(albedoSample.a * subTexAlpha);
 
     float lightStrength = max(g_PrimaryLightDirAndStrength.w, 0.0);
     float3 lightColor = max(g_PrimaryLightColorAndFloor.rgb, 0.0) * lightStrength;
@@ -175,10 +190,12 @@ MdaV2SurfaceOutput EvaluateBuiltInModernV2Surface(MdaV2SurfaceInput sIn)
     }
     else if (receiveSelfShadow)
     {
-        if (isCharacter)
-            shadowVis = MdaV2SampleCharacterShadow(sIn.WorldPosition, geoN, lightDir, screenPixel, worldDx, worldDy);
-        else
-            shadowVis = MdaV2SampleStageShadow(sIn.WorldPosition, geoN, lightDir, screenPixel, worldDx, worldDy);
+        float rawVis = isCharacter
+            ? MdaV2SampleCharacterShadow(sIn.WorldPosition, geoN, lightDir, screenPixel, worldDx, worldDy)
+            : MdaV2SampleStageShadow(sIn.WorldPosition, geoN, lightDir, screenPixel, worldDx, worldDy);
+        shadowVis = (g_Draw.StylizedLightParams.z > 0.5)
+            ? lerp(1.0, rawVis, saturate(g_Draw.StylizedLightParams.x))
+            : rawVis;
     }
 
     // 4. Primary Cel / Stage Direct Lighting
@@ -197,11 +214,31 @@ MdaV2SurfaceOutput EvaluateBuiltInModernV2Surface(MdaV2SurfaceInput sIn)
     {
         // Analytical 2D anime FaceSDF cel lighting (evaluated in non-divergent flow above),
         // smoothly grounded by faceStageVis.
-        litFactor = animeFaceCelLit * faceStageVis;
+        float celLit = animeFaceCelLit * faceStageVis;
+        if (g_Draw.StylizedLightParams.z > 0.5 && g_Draw.StylizedFaceLightDir.w > 0.5)
+        {
+            float3 flDir = SafeNormalize(g_Draw.StylizedFaceLightDir.xyz, -g_CameraForwardAndNear.xyz);
+            float headDirLit = saturate(dot(flDir, lightDir));
+            litFactor = lerp(celLit, max(celLit, headDirLit * faceStageVis), saturate(g_Draw.StylizedLightParams.y) * 0.55);
+        }
+        else
+        {
+            litFactor = celLit;
+        }
     }
     else if (isStage)
     {
         litFactor = saturate(rawNdotL) * shadowVis;
+    }
+    else if (g_Draw.OutlineParams.w > 0.5)
+    {
+        float halfLambert = rawNdotL * 0.5 + 0.5;
+        float toonScalar = min(saturate(halfLambert), shadowVis);
+        float lower = g_Draw.OutlineParams.y - g_Draw.OutlineParams.z * 0.5;
+        float upper = g_Draw.OutlineParams.y + g_Draw.OutlineParams.z * 0.5;
+        litFactor = g_Draw.OutlineParams.z <= 1e-5
+            ? (toonScalar >= g_Draw.OutlineParams.y ? 1.0 : 0.0)
+            : smoothstep(lower, upper, toonScalar);
     }
     else
     {
@@ -210,11 +247,16 @@ MdaV2SurfaceOutput EvaluateBuiltInModernV2Surface(MdaV2SurfaceInput sIn)
         litFactor = celNdotL * shadowVis;
     }
 
+    MdaV2ClipGeometricCoverage(g_Draw, alpha, sIn.WorldNormal);
+    alpha = MdaV2ApplySubTextureToonAlpha(g_Draw, alpha, matFlags, dot(geoN, lightDir), isFace ? faceStageVis : shadowVis);
+
     // 5. Low-Frequency Chromatic Scene Ambient & Controlled PMX Material.Ambient Convergence (M4)
-    float3 lowFreqAmbient = MdaV2ComputeLowFrequencyAmbient(shadingN, sIn.ScreenUv, isCharacter);
-    float3 ambientBase = MdaV2ResolveAmbientBase(g_Draw, lowFreqAmbient, isStage);
+    MdaV2GiContext gi = MdaV2BeginRayGiAmbient(g_Draw, shadingN, sIn.ScreenUv, isCharacter, isStage, matFlags);
+    float3 lowFreqAmbient = gi.LowFreqAmbient;
+    float3 ambientBase = gi.AmbientBase;
 
     float3 directColor;
+    float3 nativePaletteBudget = float3(-1.0, -1.0, -1.0);
     if (isStage)
     {
         // Stage/Environment: bright sunlit direct light + hemisphere sky fill (~3:1 perceptual sun/shadow contrast,
@@ -228,14 +270,18 @@ MdaV2SurfaceOutput EvaluateBuiltInModernV2Surface(MdaV2SurfaceInput sIn)
         float hemi = saturate(shadingN.y * 0.5 + 0.5);
         float3 sunDirect = lightColor * 1.55 * directRamp * shadowVis;
         float3 skyAmbient = ambientBase * lerp(0.65, 1.0, hemi);
-        directColor = albedo * (sunDirect + skyAmbient);
+        float3 giDirect = MdaV2ComputeStageRayGiBounce(gi, albedo, directRamp);
+        directColor = albedo * (sunDirect + skyAmbient) + giDirect;
     }
     else
     {
         // Two-Zone Anime Cel Compositor (NO anti-shadow additive ambient fill!):
         // Lit zone keeps vivid anime palette; Shadow zone applies ToonRamp * chromatic ambient tint with
         // subtle ambient diffuse readability floor (scales down cleanly in dark rooms so DarkSceneAmbientFloor holds).
-        float3 toonFactor = MdaV2SampleToonRamp(g_Draw, litFactor);
+        bool hasPmxToon = (matFlags & MDA_MAT_USE_PMX_TOON_RAMP) != 0u;
+        float3 toonFactor = (hasPmxToon || g_Draw.OutlineParams.w <= 0.5)
+            ? MdaV2SampleToonRamp(g_Draw, litFactor)
+            : lerp(g_Draw.ToonShadowColorAndSharp.rgb, float3(1.0, 1.0, 1.0), saturate(litFactor));
         float envTintWeight = isFace ? 0.22 : 0.65;
         float3 shadowEnvTint = lerp(float3(1.0, 1.0, 1.0),
             max(lowFreqAmbient / max(LuminanceRec709(lowFreqAmbient), 0.15), 0.25),
@@ -248,7 +294,9 @@ MdaV2SurfaceOutput EvaluateBuiltInModernV2Surface(MdaV2SurfaceInput sIn)
         // Preserve authored warm-pink PMX toon ramps (e.g. toon3.png) on faces instead of graying with cool sky ambient.
         float envReadabilityFloor = (isFace ? 0.05 : 0.18) * saturate(LuminanceRec709(ambientBase));
         shadowLight = lerp(shadowLight, ambientBase, envReadabilityFloor);
-        directColor = albedo * lerp(shadowLight, litLight * toonFactor, litMask);
+        float3 baseCelLight = lerp(shadowLight, litLight * toonFactor, litMask);
+        directColor = MdaV2ApplyCharacterRayGiAndAo(
+            g_Draw, gi, albedo, albedo * baseCelLight, litLight, toonFactor);
 
         // Warm peach-skin Hair-on-Face shadow tint on ordinary PMX faces (preserves clean skin warmth under bangs).
         if (isFace && !hasFaceSdf && hairOnFaceVis < 0.999)
@@ -258,7 +306,6 @@ MdaV2SurfaceOutput EvaluateBuiltInModernV2Surface(MdaV2SurfaceInput sIn)
         }
 
         // Warm Terminator Band + Cool/Warm Shadow Hue Shift (M4; strictly 0 hue shift on Face/Eye, driven by smooth shading edge gated by shadowVis)
-        bool hasPmxToon = (matFlags & MDA_MAT_USE_PMX_TOON_RAMP) != 0u;
         float faceSunGate = smoothstep(0.22, 0.65, faceStageVis);
         float termGate = isStage ? 0.0 : (isFace ? faceSunGate : smoothstep(0.18, 0.65, shadowVis));
         float termStrength = isEye ? 0.0 : (isFace ? (g_LightingFeedback.y * 0.24 * termGate) : (g_LightingFeedback.y * 0.85 * termGate));
@@ -267,6 +314,8 @@ MdaV2SurfaceOutput EvaluateBuiltInModernV2Surface(MdaV2SurfaceInput sIn)
         directColor = MdaV2ApplyTerminatorAndShadowHue(
             directColor, albedo, litFactor,
             termStrength, hueShift, isSkinOrFace);
+        nativePaletteBudget = MdaV2ComputeNativePaletteBudget(
+            g_Draw, matFlags, albedo, litLight, directColor, toonFactor);
     }
 
     // 6. Specular Highlights (Silky Continuous Kajiya-Kay Hair / Dual-Layer Cel Specular — NEVER realistic environment IBL reflection on characters!)
@@ -286,7 +335,7 @@ MdaV2SurfaceOutput EvaluateBuiltInModernV2Surface(MdaV2SurfaceInput sIn)
         float3 H = SafeNormalize(lightDir + sIn.ViewDir, shadingN);
         float ndoth = saturate(dot(shadingN, H));
         float specRaw = ndoth > 1e-5 ? pow(ndoth, shininess) : 0.0;
-        if (isCharacter && role != MDA_ROLE_METAL)
+        if (isCharacter && role != MDA_ROLE_METAL && shininess > 1.5)
         {
             // Soft satin sheen + gentle cel core avoids jagged binary specular cutouts on curved cloth/skin.
             float satin = smoothstep(0.18, 0.62, specRaw) * 0.16;
@@ -301,7 +350,7 @@ MdaV2SurfaceOutput EvaluateBuiltInModernV2Surface(MdaV2SurfaceInput sIn)
 
     // 7. Additional Scene Native Lights with Toon Multi-Light Banding & Clamp (M4, never corrupting FaceSDF!)
     float3 multiLightContrib = MdaV2EvaluateAdditionalNativeLights(
-        g_Draw, sIn.WorldPosition, shadingN, nativeAlbedo, isFace || isEye || hasFaceSdf, isStage);
+        g_Draw, sIn.WorldPosition, shadingN, nativeAlbedo, isFace || isEye || hasFaceSdf, isStage, nativePaletteBudget);
 
     // 8. Emission (linear HDR, drives HDR Bloom naturally!)
     float3 emission = max(g_Draw.EmissionAndCutoff.rgb, 0.0);
@@ -327,7 +376,7 @@ MdaV2SurfaceOutput EvaluateBuiltInModernV2Surface(MdaV2SurfaceInput sIn)
 #include "PluginV2Surface.hlsli"
 #endif
 
-BasePassMRT PSMainV2(VSOut input, bool isFrontFace : SV_IsFrontFace)
+BasePassMRT PSMainV2(VSOut input, bool isFrontFace : SV_IsFrontFace, uint primitiveId : SV_PrimitiveID)
 {
     MdaV2SurfaceInput sIn;
     sIn.WorldPosition = input.WorldPos;
@@ -343,6 +392,20 @@ BasePassMRT PSMainV2(VSOut input, bool isFrontFace : SV_IsFrontFace)
     sIn.SemanticRole = g_Draw.MaterialMeta.x;
     sIn.SemanticFlags = g_Draw.MaterialMeta.y;
     sIn.MaterialFlags = g_Draw.MaterialMeta.z;
+    sIn.ModelPosition = input.ModelPos;
+    sIn.ModelNormal = SafeNormalize(input.ModelNormal, float3(0.0, 1.0, 0.0));
+    sIn.Uv1 = input.Uv1;
+    sIn.Uv2 = input.Uv2;
+    sIn.Uv3 = input.Uv3;
+    sIn.Uv4 = input.Uv4;
+    sIn.RawRadialSeed = input.RawRadialSeed;
+    uint resolvedPrimId = primitiveId;
+    if (g_Draw.TranslucentRemapMeta.x != MDA_INVALID_RESOURCE)
+    {
+        ByteAddressBuffer primMap = g_RawBuf[NonUniformResourceIndex(g_Draw.TranslucentRemapMeta.x)];
+        resolvedPrimId = primMap.Load((g_Draw.TranslucentRemapMeta.y + primitiveId) * 4u);
+    }
+    sIn.PrimitiveId = resolvedPrimId;
 
 #ifdef MDA_V2_HAS_PLUGIN_SURFACE
     MdaV2SurfaceOutput sOut = MdaV2EvaluateSurface(sIn, g_Draw);
@@ -358,12 +421,41 @@ BasePassMRT PSMainV2(VSOut input, bool isFrontFace : SV_IsFrontFace)
     return o;
 }
 
-// M4 Stencil Eye / Eyebrow-over-Hair secondary pass:
-// Executed with DepthFunc = Greater + StencilFunc = Equal(HairMaskBit) + AlphaBlend.
-// Only affects Eye/Eyebrow/Eyelash pixels occluded behind Hair bangs!
-BasePassMRT PSEyeOverHair(VSOut input, bool isFrontFace : SV_IsFrontFace)
+#ifdef MDA_V2_OIT_GATHER
+[earlydepthstencil]
+float4 PSOitGather(VSOut input, bool isFrontFace : SV_IsFrontFace, uint primitiveId : SV_PrimitiveID
+#ifdef MDA_V2_OIT_MSAA
+    , uint sampleIndex : SV_SampleIndex
+#endif
+) : SV_Target3
 {
-    BasePassMRT o = PSMainV2(input, isFrontFace);
+    BasePassMRT surface = PSMainV2(input, isFrontFace, primitiveId);
+    uint2 tilePixel = uint2(input.Position.xy) - g_RootU0.xy;
+
+#ifdef MDA_V2_OIT_MSAA
+    // Keep material interpolation as in the base pass, but sort at the sample's actual depth.
+    // Modern V2 uses a [0, 1] viewport depth range.
+    float2 clipZW = EvaluateAttributeAtSample(input.CurrClip.zw, sampleIndex);
+    float depth = saturate(clipZW.x / clipZW.y);
+#else
+    uint sampleIndex = 0u;
+    float depth = input.Position.z;
+#endif
+
+    // PSMainV2 owns the coverage decision. Do not cut additional fragments by blend alpha.
+    if (all(tilePixel < g_RootU0.zw) && sampleIndex < g_RootU1.x)
+        MdaV2OitAppend(tilePixel, sampleIndex, depth, g_RootU1.z + primitiveId, surface.ColorHdr);
+
+    return surface.SemanticMask;
+}
+#endif
+
+// M4 Stencil Eye / Eyebrow-over-Hair secondary pass:
+// Executed with DepthFunc = Less (Reverse-Z) + StencilFunc = Equal(HairMaskBit | charGroupId << 3) + AlphaBlend.
+// Only affects Eye/Eyebrow/Eyelash pixels occluded behind Hair bangs!
+BasePassMRT PSEyeOverHair(VSOut input, bool isFrontFace : SV_IsFrontFace, uint primitiveId : SV_PrimitiveID)
+{
+    BasePassMRT o = PSMainV2(input, isFrontFace, primitiveId);
     float opacity = saturate(g_LightingFeedback2.w);
     o.ColorHdr.a = saturate(o.ColorHdr.a * opacity);
     clip(o.ColorHdr.a - 0.01);
@@ -371,7 +463,7 @@ BasePassMRT PSEyeOverHair(VSOut input, bool isFrontFace : SV_IsFrontFace)
     {
         float2 screenUv = input.Position.xy * g_ViewportMetrics.zw;
         float hairDeviceDepth = SampleBindlessDepthLevel(g_AuxResourceIndices.x, MDA_SAMPLER_POINT_CLAMP, screenUv, 0.0);
-        if (hairDeviceDepth >= 0.99999 || input.Position.z <= hairDeviceDepth)
+        if (hairDeviceDepth <= 0.0 || input.Position.z >= hairDeviceDepth)
             clip(-1.0);
         float eyeViewZ = LinearizeDepthFromWorldPos(input.WorldPos);
         float hairViewZ = LinearizeDepthFromWorldPos(ReconstructWorldPosition(screenUv, hairDeviceDepth));

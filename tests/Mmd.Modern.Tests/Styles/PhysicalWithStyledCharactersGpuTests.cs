@@ -82,7 +82,7 @@ public sealed class PhysicalWithStyledCharactersGpuTests
     [Theory]
     [InlineData("mmd", RenderPipelineMode.PathTracing)]
     [InlineData("star-rail", RenderPipelineMode.PathTracing)]
-    [InlineData("mmd", RenderPipelineMode.ClusteredForward)]
+    [InlineData("mmd", RenderPipelineMode.ModernV2)]
     public void AutomaticStageLightFollowsOcclusionAndProtectsCharacterMaterials(string styleId, RenderPipelineMode pipeline)
     {
         using var session = new D3D12FrameSession();

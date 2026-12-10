@@ -38,7 +38,7 @@ ResolveMsaaOut PSResolveMsaa(FullscreenVSOut input)
 
     float3 sumRgb = float3(0.0, 0.0, 0.0);
     float sumAlpha = 0.0;
-    float bestDepth = 1.0;
+    float bestDepth = 0.0;
     int bestSample = 0;
 
     [loop]
@@ -49,7 +49,7 @@ ResolveMsaaOut PSResolveMsaa(FullscreenVSOut input)
         sumAlpha += (isnan(c.a) || isinf(c.a)) ? 1.0 : saturate(c.a);
 
         float d = LoadBindlessDepthMs(depthIdx, coord, s);
-        if (d < bestDepth)
+        if (d > bestDepth)
         {
             bestDepth = d;
             bestSample = s;

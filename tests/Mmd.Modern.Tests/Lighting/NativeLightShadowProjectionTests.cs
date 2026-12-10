@@ -2,6 +2,7 @@ using System.Numerics;
 using System.Runtime.InteropServices;
 using Mmd.Modern.Core;
 using Mmd.Modern.Rendering.D3D12;
+using Mmd.Modern.Rendering.D3D12.ModernV2;
 using Xunit;
 
 namespace Mmd.Modern.Tests;
@@ -71,12 +72,11 @@ public sealed class NativeLightShadowProjectionTests
     [Fact]
     public void SharedConstantLayoutFitsThirtyTwoAreaLightsWithinOneCbv()
     {
-        Assert.Equal(80, Marshal.SizeOf<D3D12OriginalStyleRenderer.NativeLightConstants>());
-        Assert.Equal(16 + 32 * 80 + 768 * 64, Marshal.SizeOf<D3D12OriginalStyleRenderer.NativeFrameConstants>());
-        Assert.Equal(16, Marshal.OffsetOf<D3D12OriginalStyleRenderer.NativeFrameConstants>("Lights").ToInt32());
-        Assert.Equal(16 + 32 * 80, Marshal.OffsetOf<D3D12OriginalStyleRenderer.NativeFrameConstants>("Matrices").ToInt32());
-        Assert.Equal(48, Marshal.SizeOf<D3D12OriginalStyleRenderer.NativeMaterialConstants>());
-        Assert.InRange(Marshal.SizeOf<D3D12OriginalStyleRenderer.NativeFrameConstants>(), 1, 65536);
+        Assert.Equal(80, Marshal.SizeOf<ModernV2NativeLightGpu>());
+        Assert.InRange(Marshal.SizeOf<ModernV2FrameConstants>(), 1, 65536);
+        Assert.Equal(0, Marshal.SizeOf<ModernV2FrameConstants>() % 16);
+        Assert.InRange(Marshal.SizeOf<ModernV2DrawConstants>(), 1, 65536);
+        Assert.Equal(0, Marshal.SizeOf<ModernV2DrawConstants>() % 16);
     }
 
     private static NativeSceneLight Light(SceneLightKind kind) => new(Guid.NewGuid(), "test", kind, Vector3.Zero, Quaternion.Identity, Vector3.One);

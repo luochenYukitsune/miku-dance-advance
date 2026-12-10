@@ -698,16 +698,16 @@ public sealed class T3_RenderingGpuPairwiseTests
     }
 
     [Fact, Trait("Category", "Gpu")]
-    public async Task T3_20_VertexDisplacementHookShiftsBeforePostProcessDepthReadback()
+    public async Task T3_20_V2SurfaceHookComposesWithBeforePostProcessDepthReadback()
     {
-        // F5 + F6: Opt-in VertexDeform hook (+X) shifts BeforePostProcess depth-reading silhouette horizontally.
+        // F5 + F6: V2 surface shader output flows cleanly into BeforePostProcess depth-reading effect.
         const int width = 128, height = 96;
         var scene = D3D12GpuHarness.CreateSphereScene();
         var depthFxCatalog = new D3D12ViewPostProcessCatalog([new DepthReadEffectDefinition()]);
         PostProcessEntrySnapshot[] depthStack = [new PostProcessEntrySnapshot("e2e.depth-read", true)];
-        var vsHookStyle = new VertexShiftStyleDefinition(shiftX: 0.8f);
+        var v2TintStyle = new VertexShiftStyleDefinition(shiftX: 0.8f);
 
-        byte[] undisplacedDepth;
+        byte[] baseDepth;
         await using (var r1 = D3D12GpuHarness.CreateHardwareRenderer(
             width,
             height,
@@ -716,23 +716,23 @@ public sealed class T3_RenderingGpuPairwiseTests
         {
             var baseFrame = D3D12GpuHarness.CreateOfflineFrame(width, height, scene);
             using var lease = await r1.CaptureAsync(baseFrame, Token);
-            undisplacedDepth = lease.Pixels.ToArray();
+            baseDepth = lease.Pixels.ToArray();
         }
 
-        byte[] displacedDepth;
+        byte[] styledDepth;
         await using (var r2 = D3D12GpuHarness.CreateHardwareRenderer(
             width,
             height,
-            styleCatalog: new D3D12ViewStyleCatalog([vsHookStyle]),
+            styleCatalog: new D3D12ViewStyleCatalog([v2TintStyle]),
             postProcessCatalog: depthFxCatalog,
             postProcessStack: depthStack))
         {
-            var shiftedFrame = D3D12GpuHarness.CreateOfflineFrame(width, height, scene, vsHookStyle.StyleId);
-            using var lease = await r2.CaptureAsync(shiftedFrame, Token);
-            displacedDepth = lease.Pixels.ToArray();
+            var styledFrame = D3D12GpuHarness.CreateOfflineFrame(width, height, scene, v2TintStyle.StyleId);
+            using var lease = await r2.CaptureAsync(styledFrame, Token);
+            styledDepth = lease.Pixels.ToArray();
         }
 
-        D3D12GpuHarness.AssertPixelsDiffer(undisplacedDepth, displacedDepth, minMeanAbsDiff: 0.5);
+        D3D12GpuHarness.AssertPixelsDiffer(baseDepth, styledDepth, minMeanAbsDiff: 0.5);
     }
 
     [Fact, Trait("Category", "Gpu")]
@@ -1088,7 +1088,7 @@ public sealed class T3_RenderingGpuPairwiseTests
         public bool NeedsSceneDepth => true;
         public IReadOnlyList<StyleParameterDescriptor> Parameters => [];
         public IReadOnlyList<PostProcessSubPassDefinition> GetSubPasses() =>
-            [new PostProcessSubPassDefinition("depth", "float4 PSMain(MdaPostProcessVSOut v) : SV_Target { float d = MdaSampleSceneDepth(v.Uv); return float4(d, d, d, 1); }")];
+            [new PostProcessSubPassDefinition("depth", "float4 PSMain(MdaPostProcessVSOut v) : SV_Target { float d = MdaSampleSceneDepth(v.Uv); float4 c = MdaSampleSceneColor(v.Uv); return float4(saturate(c.rgb * (0.2 + 0.8 * saturate(d))), 1); }")];
         public PostProcessRenderData BuildRenderData(PostProcessBuildContext context)
             => new([new PostProcessSubPassDrawData("depth")]);
     }
@@ -1109,24 +1109,64 @@ public sealed class T3_RenderingGpuPairwiseTests
             => new([new PostProcessSubPassDrawData("tint")]);
     }
 
-    private sealed class VertexShiftStyleDefinition(float shiftX) : RenderingStyleDefinitionBase
+    private sealed class VertexShiftStyleDefinition(float shiftX) : RenderingStyleDefinitionBase, IModernV2RenderingStyleDefinition
     {
         public override string StyleId => "e2e.vs-shift";
         public override LocalizedText DisplayName => LocalizedText.From("VS Shift");
+        public StyleShaderAbiVersion SupportedShaderAbi => StyleShaderAbiVersion.V2;
         public override IReadOnlyList<StyleShaderModule> GetShaderModules() =>
-            [new StyleShaderModule("vs", $"#ifdef MDA_STYLE_TARGET_VS\nvoid MdaStyleVertexDeform(inout Input v) {{ v.Position.x += {shiftX:F3}f; }}\n#endif", StyleShaderHookMask.HasStyleShaderCode | StyleShaderHookMask.VertexDeform)];
+            [new StyleShaderModule("default", null, StyleShaderHookMask.None)];
         public override StyleDrawData? BuildMaterialDrawData(StyleDrawContext context)
-            => new("vs");
+            => new("default");
+        public IReadOnlyList<StyleV2ShaderModule> GetV2ShaderModules() =>
+        [
+            new StyleV2ShaderModule(
+                "v2-tint",
+                $$"""
+                MdaV2SurfaceOutput MdaV2EvaluateSurface(MdaV2SurfaceInput input, DrawConstantsData drawData)
+                {
+                    MdaV2SurfaceOutput o = EvaluateBuiltInModernV2Surface(input);
+                    o.ColorLinear *= float3(1.0 + {{shiftX:F3}}, 0.25, 0.25);
+                    return o;
+                }
+                """,
+                StyleV2ShaderAbi.DefaultSurfaceEntryPoint,
+                StyleV2SurfaceFeatures.CustomSurfaceEval)
+        ];
+        public StyleV2DrawData? BuildV2MaterialDrawData(StyleDrawContext context, StyleV2SemanticRole semanticRole)
+            => new("v2-tint", new StyleV2MaterialSurfaceContract(semanticRole));
     }
 
-    private sealed class DiffuseEnvOptInStyleDefinition : RenderingStyleDefinitionBase
+    private sealed class DiffuseEnvOptInStyleDefinition : RenderingStyleDefinitionBase, IModernV2RenderingStyleDefinition
     {
         public override string StyleId => "e2e.char-diffuse-env";
         public override LocalizedText DisplayName => LocalizedText.From("Diffuse Env Opt-In");
+        public StyleShaderAbiVersion SupportedShaderAbi => StyleShaderAbiVersion.V2;
         public override IReadOnlyList<StyleShaderModule> GetShaderModules() =>
-            [new StyleShaderModule("char-env", "#ifdef MDA_STYLE_TARGET_PS\nfloat4 MdaStyleFinalEntryPost(SurfaceOutput v, uint primId, bool isFront, float4 color) { return float4(saturate(color.rgb + MdaSampleSkyDiffuse(normalize(v.Normal))), color.a); }\n#endif", StyleShaderHookMask.HasStyleShaderCode | StyleShaderHookMask.FinalEntryPost)];
+            [new StyleShaderModule("default", null, StyleShaderHookMask.None)];
         public override StyleDrawData? BuildMaterialDrawData(StyleDrawContext context)
-            => new("char-env");
+            => new("default");
+        public IReadOnlyList<StyleV2ShaderModule> GetV2ShaderModules() =>
+        [
+            new StyleV2ShaderModule(
+                "char-env",
+                """
+                MdaV2SurfaceOutput MdaV2EvaluateSurface(MdaV2SurfaceInput input, DrawConstantsData drawData)
+                {
+                    MdaV2SurfaceOutput o = EvaluateBuiltInModernV2Surface(input);
+                    if (g_GlobalTexIndices.z != MDA_INVALID_RESOURCE)
+                    {
+                        float3 skyIrr = max(SampleBindlessCubeLevel(g_GlobalTexIndices.z, MDA_SAMPLER_LINEAR_CLAMP, normalize(input.WorldNormal), 0.0).rgb, 0.0);
+                        o.ColorLinear += skyIrr * max(g_SkyGroundAndIntensity.w, 0.0);
+                    }
+                    return o;
+                }
+                """,
+                StyleV2ShaderAbi.DefaultSurfaceEntryPoint,
+                StyleV2SurfaceFeatures.CustomSurfaceEval)
+        ];
+        public StyleV2DrawData? BuildV2MaterialDrawData(StyleDrawContext context, StyleV2SemanticRole semanticRole)
+            => new("char-env", new StyleV2MaterialSurfaceContract(semanticRole));
     }
 
     private sealed class SolidHdrSkyDefinition(Vector3 tint, bool allowCharDiffuse) : ISkyEnvironmentDefinition

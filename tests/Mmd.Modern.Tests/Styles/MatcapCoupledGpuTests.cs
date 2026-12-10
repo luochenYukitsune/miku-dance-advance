@@ -19,15 +19,15 @@ public sealed class MatcapCoupledGpuTests
     private const int W = 97, H = 97;
     private static CancellationToken Token => TestContext.Current.CancellationToken;
     private static readonly SceneCamera Camera = new(new(0, 0, -5), Vector3.Zero, Vector3.UnitY, 2.6f, .1f, 30);
-    private static readonly Vector3 Base = new(.085f, .07f, .06f);
+    private static readonly Vector3 Base = new(.45f, .40f, .36f);
     private static readonly EndfieldMatcapSpec Matcap = new(0, 1, 2,
         T8dTestHelpers.EncodingLinearRgb, 0, Base, new(.2f, .45f, .12f),
         NormalStrength: 1.7f, HighlightCoefficient: .1f, LightControlDirection: Vector3.UnitZ,
         BaselineStrength: 1, CoupleEndfieldPalette: true);
     // Normal incidence yields Fresnel=1/9; EdgeSize=4 saturates the independent
     // smoothstep to one, so the actual rim scalar is exactly EdgeStrength.
-    private static readonly EndfieldRimSpec Rim = new(Base, new(.8f, .7f, .6f),
-        EdgeSize: 4, EdgeStrength: .18f, RangeStrength: 1);
+    private static readonly EndfieldRimSpec Rim = new(Base, new(.91f, .85f, .79f),
+        EdgeSize: 4, EdgeStrength: .35f, RangeStrength: 1);
     private static readonly EndfieldHairSpec Hair = new(3, Base, .3f);
 
     [Theory, InlineData(true, false), InlineData(false, true), InlineData(true, true)]
@@ -42,11 +42,17 @@ public sealed class MatcapCoupledGpuTests
         float r = rim ? Rim.EdgeStrength : 0;
         // Planar N=+Z, seed=+Y and orthographic incoming=-Z give B=+X,
         // hence q=1 and min(q,.75)=.75, independently of the shader helper.
-        float p = hair ? .75f * (173f / 255) * (Hair.Brightness + 1.5001001358032227f) : 0;
-        var expected = MatcapOracle.Delta(Base, changed, 1, r, p, rim ? Rim.RimColor : null);
-        var uncoupled = MatcapOracle.Delta(Base, changed, 1);
-        Assert.True(expected.Length() * 255 > 6, "The coupled fixture must exercise visible MatCap output.");
-        Assert.True(Vector3.Distance(expected, uncoupled) * 255 > 2,
+        float p = hair ? .624f * (173f / 255) * (Hair.Brightness + 1.5001001358032227f) : 0;
+        var baseLin = SrgbToLinear(Base);
+        var expected = MatcapOracle.Delta(baseLin, changed, 1, r, p, rim ? SrgbToLinear(Rim.RimColor) : null);
+        var uncoupled = MatcapOracle.Delta(baseLin, changed, 1);
+        int center = (48 * W + 48) * 4;
+        var basePix = new Vector3(baseline.Rgba[center], baseline.Rgba[center + 1], baseline.Rgba[center + 2]);
+        var baseLinPix = SrgbToLinear(basePix / 255f);
+        var expectedPix = LinearToSrgb(Vector3.Max(baseLinPix + expected, Vector3.Zero)) * 255f;
+        var uncoupledPix = LinearToSrgb(Vector3.Max(baseLinPix + uncoupled, Vector3.Zero)) * 255f;
+        Assert.True(Vector3.Distance(expectedPix, basePix) > 6, "The coupled fixture must exercise visible MatCap output.");
+        Assert.True(Vector3.Distance(expectedPix, uncoupledPix) > 2,
             "The fixture must reject a plain additive MatCap delta that omits the coupled cross terms.");
         foreach (int y in new[] { 40, 48, 56 }) foreach (int x in new[] { 40, 48, 56 })
             AssertPixel(baseline, actual, x, y, expected);
@@ -65,9 +71,9 @@ public sealed class MatcapCoupledGpuTests
         var actual = session.Capture(frame, W, H, surfaceStyles: Styles(Matcap, true, true));
         AssertAlpha(baseline, actual);
         Assert.InRange(actual.Rgba[(48 * W + 48) * 4 + 3], 108, 111);
-        float p = .75f * (173f / 255) * (Hair.Brightness + 1.5001001358032227f);
+        float p = .624f * (173f / 255) * (Hair.Brightness + 1.5001001358032227f);
         AssertPixel(baseline, actual, 48, 48,
-            MatcapOracle.Delta(Base, ChangedColor(frame.Surface.Snapshot, Matcap), 1, Rim.EdgeStrength, p, Rim.RimColor), 2.1);
+            MatcapOracle.Delta(SrgbToLinear(Base), ChangedColor(frame.Surface.Snapshot, Matcap), 1, Rim.EdgeStrength, p, SrgbToLinear(Rim.RimColor)), 2.1);
         using (var warmup = session.Render(frame, W, H, surfaceStyles: Styles(Matcap, true, true))) { }
         var warm = session.Statistics!; long reads = session.Runtime.Readbacks;
         for (int index = 0; index < 5; index++)
@@ -245,30 +251,23 @@ public sealed class MatcapCoupledGpuTests
         Vector3[] points = [new(-.8f, -.8f, 0), new(.8f, -.8f, 0), new(.8f, .8f, 0), new(-.8f, .8f, 0)];
         var scene = new SceneSnapshot(points.Select(p => new SceneVertex(p, Vector3.UnitZ,
                 new((p.X / .8f + 1) * .5f, (p.Y / .8f + 1) * .5f))).ToArray(), [0, 2, 1, 0, 3, 2],
-            [new("explicit coupled receiver", 0, 6, new(.2f, .18f, .16f, alpha), Vector3.Zero, new(.02f), 4)],
+            [new("explicit coupled receiver", 0, 6, new(.5f, .46f, .42f, alpha), Vector3.Zero, new(.02f), 4)],
             Textures(), camera: Camera, lightDirection: -Vector3.UnitZ,
             rawRadialSeeds: new(Enumerable.Repeat(Vector3.UnitY, 4).ToArray()));
         return new(new(scene, [new(new(.2f), DoubleSided: true)],
-            new(Vector3.One, Vector3.One, Matrix4x4.Identity, OriginalTextureSampling.PointClamp)),
+            new(new(.602f), Vector3.One, Matrix4x4.Identity, OriginalTextureSampling.PointClamp)),
             options: new(OriginalAlphaBlendMode.Normal, true, false, BackgroundColor: Vector4.Zero,
-                AlphaOutput: straight ? FrameAlphaOutput.Straight : FrameAlphaOutput.LegacyMax));
+                AlphaOutput: straight ? FrameAlphaOutput.Straight : FrameAlphaOutput.LegacyMax) { ModernV2 = NeutralModernV2() });
     }
 
     private static Vector3 ChangedColor(SceneSnapshot scene, EndfieldMatcapSpec binding)
     {
-        var vp = scene.World * scene.Camera.ViewProjection(W, H);
-        Vector2 Project(int index)
-        {
-            var p = Vector4.Transform(new Vector4(scene.Vertices[(int)scene.Indices[index]].Position, 1), vp);
-            return new(p.X / p.W, -p.Y / p.W);
-        }
-        var a = Project(0); var b = Project(1); var c = Project(2);
-        bool front = (b.X - a.X) * (c.Y - a.Y) - (b.Y - a.Y) * (c.X - a.X) < 0;
+        // Planar quad with geoN = +Z (IsFrontFace = true), dp1 = -X, duv1.x < 0 -> EndfieldV2PerturbNormal tangent = +X, bitangent = +Y.
         Vector3 mapped = MatcapOracle.PackedNormal(new(179f / 255, 153f / 255), Vector3.UnitZ,
-            new(Vector3.UnitX, -1), 1, front, binding.NormalStrength);
+            new(Vector3.UnitX, 1), 1, true, binding.NormalStrength);
         var gate = MatcapOracle.SourceGate(mapped, binding.LightControlDirection ?? Vector3.UnitZ,
             binding.ShadowHardness, 40f / 255, 24f / 255, binding.HighlightCoefficient).Gate;
-        return MatcapOracle.MaterialColor(binding.EffectiveBaseColor, binding.EffectiveHighlightColor,
+        return MatcapOracle.MaterialColor(SrgbToLinear(binding.EffectiveBaseColor), SrgbToLinear(binding.EffectiveHighlightColor),
             new Vector4(40, 180, 70, 180) / 255, gate);
     }
 
@@ -276,9 +275,20 @@ public sealed class MatcapCoupledGpuTests
     {
         int index = (y * W + x) * 4;
         Assert.True(before.Rgba[index + 3] > 0);
+        var baseLin = SrgbToLinear(new Vector3(before.Rgba[index] / 255f, before.Rgba[index + 1] / 255f, before.Rgba[index + 2] / 255f));
+        var expected = LinearToSrgb(Vector3.Max(baseLin + delta, Vector3.Zero));
         for (int channel = 0; channel < 3; channel++)
-            Assert.InRange(Math.Abs(after.Rgba[index + channel] - Math.Clamp(before.Rgba[index + channel] + 255 * delta[channel], 0, 255)), 0, tolerance);
+            Assert.InRange(Math.Abs(after.Rgba[index + channel] - Math.Clamp(expected[channel], 0, 1) * 255), 0, tolerance);
     }
+    private static ModernV2Options NeutralModernV2() => new(ToneMapping: ModernV2ToneMappingMode.None,
+        LightingFeedback: new(ChromaticAmbientTintStrength: 0f, AmbientFloorConvergence: 0f, DarkSceneAmbientFloor: 0f,
+            RimStrength: 0f, TerminatorWarmBandStrength: 0f, ShadowHueShift: 0f, HairAnisotropicSpecularStrength: 0f,
+            EnableToonMultiLightBanding: false),
+        Shadow: new(EnablePerCharacterShadow: false, EnableSceneCsm: false, EnableContactShadow: false));
+    private static float SrgbToLinear(float s) => s <= 0.04045f ? s / 12.92f : MathF.Pow((s + 0.055f) / 1.055f, 2.4f);
+    private static Vector3 SrgbToLinear(Vector3 v) => new(SrgbToLinear(v.X), SrgbToLinear(v.Y), SrgbToLinear(v.Z));
+    private static float LinearToSrgb(float l) => l <= 0.0031308f ? l * 12.92f : 1.055f * MathF.Pow(MathF.Max(l, 0f), 1f / 2.4f) - 0.055f;
+    private static Vector3 LinearToSrgb(Vector3 v) => new(LinearToSrgb(v.X), LinearToSrgb(v.Y), LinearToSrgb(v.Z));
     private static void AssertAlpha(RenderedFrame before, RenderedFrame after)
     { for (int index = 3; index < before.Rgba.Length; index += 4) Assert.Equal(before.Rgba[index], after.Rgba[index]); }
 

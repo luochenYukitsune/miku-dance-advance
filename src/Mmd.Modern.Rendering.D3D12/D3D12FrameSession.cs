@@ -35,11 +35,9 @@ public sealed class D3D12FrameSession:IDisposable
     public bool DebugInfoQueueAvailable=>Runtime.DebugQueue is not null;
     public D3D12FrameStatistics? Statistics=>renderer.Statistics;
     public D3D12CaptureMemoryStatistics? CaptureMemoryStatistics=>renderer.CaptureMemoryStatistics;
-    public D3D12VisibilityStatistics? VisibilityStatistics=>renderer.VisibilityStatistics;
     public D3D12RayGiStatistics? RayGiStatistics=>renderer.RayGiStatistics;
     public D3D12GpuSkinningStatistics? GpuSkinningStatistics=>renderer.GpuSkinningStatistics;
     public D3D12NativeLightStatistics? NativeLightStatistics=>renderer.NativeLightStatistics;
-    public D3D12ClusteredLightStatistics? ClusteredLightStatistics=>renderer.ClusteredLightStatistics;
     public D3D12PathTracingStatistics? PathTracingStatistics=>renderer.PathTracingStatistics;
     public ModernV2.ModernV2FrameStatistics? ModernV2Statistics=>renderer.ModernV2Statistics;
     public ModernV2.IModernV2PluginStyleProvider? ModernV2PluginStyles
@@ -48,7 +46,6 @@ public sealed class D3D12FrameSession:IDisposable
         set => renderer.ModernV2PluginStyles = value;
     }
     public ModernV2.ModernV2CapabilityReport QueryModernV2Capabilities()=>renderer.QueryModernV2Capabilities();
-    internal D3D12OriginalStyleRenderer OriginalRecorder=>renderer.OriginalRecorder;
     internal IReadOnlyList<string> LastDebugMessages=>renderer.LastDebugMessages;
     internal bool LastNativeTaaReset=>renderer.LastNativeTaaReset;
     internal int NativeTaaPhase=>renderer.NativeTaaPhase;

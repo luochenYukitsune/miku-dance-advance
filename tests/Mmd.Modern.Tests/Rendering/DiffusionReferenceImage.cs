@@ -1,72 +1,91 @@
 namespace Mmd.Modern.Tests;
 
-/// <summary>Independent double-precision test oracle, not a product CPU renderer.
-/// Opaque RGBA8; bilinear clamp occurs before squaring, X is quantized before vertical filtering.
-/// GPU UNorm ties can require a justified one-byte tolerance; never use this oracle to change product output.</summary>
+/// <summary>Independent double-precision test oracle matching Modern V2 PSDiffusionBlur (Linear FP16 HDR).</summary>
 internal static class DiffusionReferenceImage
 {
-    internal static byte[] Apply(byte[] rgba,int width,int height,double strength,double extent)
+    private static readonly double[] Weights = [0.227027, 0.1945946, 0.1216216, 0.054054, 0.016216];
+
+    internal static byte[] Apply(byte[] rgba, int width, int height, double strength, double extent)
     {
-        if(width<1||height<1||rgba.Length!=checked(width*height*4))throw new ArgumentException("Invalid fixture size.");
-        if(!double.IsFinite(strength)||strength<0||strength>1||!double.IsFinite(extent)||extent<0||extent>.01)
+        if (width < 1 || height < 1 || rgba.Length != checked(width * height * 4)) throw new ArgumentException("Invalid fixture size.");
+        if (!double.IsFinite(strength) || strength < 0 || strength > 1 || !double.IsFinite(extent) || extent < 0 || extent > .01)
             throw new ArgumentOutOfRangeException(nameof(strength));
-        for(int p=3;p<rgba.Length;p+=4)if(rgba[p]!=255)throw new ArgumentException("Opaque oracle only.");
-        if(strength==0)return (byte[])rgba.Clone();
-        var weights=Enumerable.Range(-7,15).Select(i=>Math.Exp(-.5*Math.Pow(i/3.5,2))).ToArray();
-        double denominator=weights.Sum();
-        double step=extent*height;
-        var intermediate=new byte[rgba.Length];
-        var output=new byte[rgba.Length];
-        for(int y=0;y<height;y++)for(int x=0;x<width;x++)
+        for (int p = 3; p < rgba.Length; p += 4) if (rgba[p] != 255) throw new ArgumentException("Opaque oracle only.");
+        if (strength == 0) return (byte[])rgba.Clone();
+
+        var origLin = new double[width * height * 4];
+        for (int p = 0; p < rgba.Length; p += 4)
         {
-            int p=(y*width+x)*4;
-            for(int c=0;c<3;c++)
-            {
-                double sum=0;
-                for(int i=-7;i<=7;i++)
-                {
-                    double sampled=Sample(rgba,width,height,x+i*step,y,c);
-                    sum+=weights[i+7]*sampled*sampled;
-                }
-                intermediate[p+c]=Quantize(sum/denominator);
-            }
-            intermediate[p+3]=255;
+            for (int c = 0; c < 3; c++) origLin[p + c] = SrgbToLinear(rgba[p + c] / 255d);
+            origLin[p + 3] = 1.0;
         }
-        for(int y=0;y<height;y++)for(int x=0;x<width;x++)
+
+        double stepPx = extent * 1.75 * height;
+        var intermediate = new double[origLin.Length];
+        for (int y = 0; y < height; y++)
+        for (int x = 0; x < width; x++)
         {
-            int p=(y*width+x)*4;
-            var squared=new double[3];
-            var screen=new double[3];
-            for(int c=0;c<3;c++)
+            int p = (y * width + x) * 4;
+            if (extent <= 1e-6)
             {
-                double sum=0;
-                for(int i=-7;i<=7;i++)sum+=weights[i+7]*Sample(intermediate,width,height,x,y+i*step,c);
-                double original=rgba[p+c]/255d;
-                squared[c]=original*original;
-                double blur=sum/denominator;
-                screen[c]=blur+squared[c]-blur*squared[c];
+                for (int c = 0; c < 3; c++) intermediate[p + c] = (double)(Half)origLin[p + c];
             }
-            bool replace=Luma(squared)>Luma(screen);
-            for(int c=0;c<3;c++)
+            else
             {
-                double original=rgba[p+c]/255d;
-                output[p+c]=Quantize(original+strength*((replace?squared[c]:screen[c])-original));
+                for (int c = 0; c < 3; c++)
+                {
+                    double sum = Sample(origLin, width, height, x, y, c) * Weights[0];
+                    for (int k = 1; k < 5; k++)
+                    {
+                        sum += Sample(origLin, width, height, x + k * stepPx, y, c) * Weights[k];
+                        sum += Sample(origLin, width, height, x - k * stepPx, y, c) * Weights[k];
+                    }
+                    intermediate[p + c] = (double)(Half)sum;
+                }
             }
-            output[p+3]=255;
+            intermediate[p + 3] = 1.0;
+        }
+
+        var output = new byte[rgba.Length];
+        for (int y = 0; y < height; y++)
+        for (int x = 0; x < width; x++)
+        {
+            int p = (y * width + x) * 4;
+            for (int c = 0; c < 3; c++)
+            {
+                double sum;
+                if (extent <= 1e-6)
+                {
+                    sum = intermediate[p + c];
+                }
+                else
+                {
+                    sum = Sample(intermediate, width, height, x, y, c) * Weights[0];
+                    for (int k = 1; k < 5; k++)
+                    {
+                        sum += Sample(intermediate, width, height, x, y + k * stepPx, c) * Weights[k];
+                        sum += Sample(intermediate, width, height, x, y - k * stepPx, c) * Weights[k];
+                    }
+                }
+                double o = origLin[p + c];
+                double softLift = o + Math.Max(sum - o * 0.25, 0.0) * 0.45;
+                double mixed = o + strength * (Math.Max(softLift, o) - o);
+                output[p + c] = Quantize(LinearToSrgb(mixed));
+            }
+            output[p + 3] = 255;
         }
         return output;
     }
 
-    private static double Luma(double[] rgb)=>rgb[0]*.29+rgb[1]*.59+rgb[2]*.12;
-    private static byte Quantize(double value)=>(byte)Math.Round(Math.Clamp(value,0,1)*255,MidpointRounding.ToEven);
-    // x/y use pixel-center coordinates (integer zero is the first texel center), not texel corners.
-    private static double Sample(byte[] image,int width,int height,double x,double y,int channel)
+    private static double SrgbToLinear(double c) => c <= 0.04045 ? c / 12.92 : Math.Pow((c + 0.055) / 1.055, 2.4);
+    private static double LinearToSrgb(double c) { c = Math.Clamp(c, 0, 1); return c <= 0.0031308 ? c * 12.92 : 1.055 * Math.Pow(c, 1.0 / 2.4) - 0.055; }
+    private static byte Quantize(double value) => (byte)Math.Round(Math.Clamp(value, 0, 1) * 255, MidpointRounding.ToEven);
+    private static double Sample(double[] image, int width, int height, double x, double y, int channel)
     {
-        int x0=(int)Math.Floor(x),y0=(int)Math.Floor(y);
-        double fx=x-x0,fy=y-y0;
-        double P(int xx,int yy)=>image[(Math.Clamp(yy,0,height-1)*width+Math.Clamp(xx,0,width-1))*4+channel]/255d;
-        double a=P(x0,y0)*(1-fx)+P(x0+1,y0)*fx;
-        double b=P(x0,y0+1)*(1-fx)+P(x0+1,y0+1)*fx;
-        return a*(1-fy)+b*fy;
+        int x0 = (int)Math.Floor(x), y0 = (int)Math.Floor(y);
+        double fx = x - x0, fy = y - y0;
+        double P(int xx, int yy) => image[(Math.Clamp(yy, 0, height - 1) * width + Math.Clamp(xx, 0, width - 1)) * 4 + channel];
+        return (P(x0, y0) * (1 - fx) + P(x0 + 1, y0) * fx) * (1 - fy)
+            + (P(x0, y0 + 1) * (1 - fx) + P(x0 + 1, y0 + 1) * fx) * fy;
     }
 }

@@ -29,7 +29,7 @@ public sealed class PreviewQualityPr4UiWiringTests : IAsyncDisposable
     public async Task Pr2AndPr3ControlsBindTwoWayAndSupportApplyAndCancelRollback() => await session.Dispatch(() =>
     {
         var caps = new EditorPreviewCapabilities(
-            Gi: new D3D12RayGiCapabilities(false, true, 66, 11, true, true, true, true, true, null),
+            Gi: new ViewRayGiCapabilitiesSnapshot(true, 66, true, true, true),
             SpatialUpscalingAvailable: true)
         {
             AdapterName = "Mock DXR GPU",
@@ -45,7 +45,7 @@ public sealed class PreviewQualityPr4UiWiringTests : IAsyncDisposable
         cancelDialog.Show();
         try
         {
-            cancelVm.PipelineModeIndex = 1; // ClusteredForward
+            cancelVm.PipelineModeIndex = 1; // PathTracing
             cancelVm.AntialiasingIndex = 4; // TAA
             cancelVm.StandaloneRcasEnabled = true;
             cancelVm.StandaloneRcasSharpness = 0.45m;
@@ -96,7 +96,7 @@ public sealed class PreviewQualityPr4UiWiringTests : IAsyncDisposable
                 Assert.Equal(expectedAa[i], aaDraft!.Antialiasing);
             }
 
-            dialog.FindControl<ComboBox>("PreviewPipelineModeBox")!.SelectedIndex = 1; // ClusteredForward
+            dialog.FindControl<ComboBox>("PreviewPipelineModeBox")!.SelectedIndex = 0; // ModernV2
             dialog.FindControl<ComboBox>("PreviewAntialiasingBox")!.SelectedIndex = 6; // Msaa4X
             dialog.FindControl<CheckBox>("PreviewStandaloneRcasEnabledBox")!.IsChecked = true;
             dialog.FindControl<EditorNumericUpDown>("PreviewStandaloneRcasSharpnessBox")!.Text = "0.35";
@@ -110,7 +110,7 @@ public sealed class PreviewQualityPr4UiWiringTests : IAsyncDisposable
             dialog.FindControl<ComboBox>("PreviewSsaoSampleCountBox")!.SelectedIndex = 2; // 16
             Dispatcher.UIThread.RunJobs();
 
-            Assert.Equal(1, vm.PipelineModeIndex);
+            Assert.Equal(0, vm.PipelineModeIndex);
             Assert.Equal(6, vm.AntialiasingIndex);
             Assert.True(vm.StandaloneRcasEnabled);
             Assert.Equal(0.35m, vm.StandaloneRcasSharpness);
@@ -124,7 +124,7 @@ public sealed class PreviewQualityPr4UiWiringTests : IAsyncDisposable
             Assert.Equal(2, vm.SsaoSampleCountIndex);
 
             Assert.True(vm.TryCreate(out var rasterResult), vm.ValidationMessage);
-            Assert.Equal(RenderPipelineMode.ClusteredForward, rasterResult!.PipelineMode);
+            Assert.Equal(RenderPipelineMode.ModernV2, rasterResult!.PipelineMode);
             Assert.Equal(FrameAntialiasing.Msaa4X, rasterResult.Antialiasing);
             Assert.True(rasterResult.EffectiveSharpening.Enabled);
             Assert.Equal(0.35f, rasterResult.EffectiveSharpening.Sharpness);
@@ -137,7 +137,7 @@ public sealed class PreviewQualityPr4UiWiringTests : IAsyncDisposable
             Assert.Equal(16, rasterResult.EffectiveScreenSpaceAo.SampleCount);
 
             // 3. Verify PathTracing full common + expert controls round-trip cleanly.
-            vm.PipelineModeIndex = 2; // PathTracing
+            vm.PipelineModeIndex = 1; // PathTracing
             vm.PtShadingModeIndex = 1; // Physical
             vm.PtSamplesPerFrame = 8m;
             vm.PtMaxBounces = 6m;
@@ -178,7 +178,7 @@ public sealed class PreviewQualityPr4UiWiringTests : IAsyncDisposable
     public async Task LiveCompatibilityDisablingAndReasonNoticesWorkAcrossPr2AndPr3() => await session.Dispatch(() =>
     {
         var caps = new EditorPreviewCapabilities(
-            Gi: new D3D12RayGiCapabilities(false, true, 66, 0, false, false, true, true, false, null), // Software GI only, no DXR
+            Gi: new ViewRayGiCapabilitiesSnapshot(true, 66, false, true, false), // Software GI only, no DXR
             SpatialUpscalingAvailable: true)
         {
             AdapterName = "Software-GI GPU"
@@ -258,7 +258,7 @@ public sealed class PreviewQualityPr4UiWiringTests : IAsyncDisposable
             Assert.True(dialog.FindControl<TextBlock>("GiOcclusionLockedBySsaoHintText")!.IsVisible);
 
             // 5. PathTracing disables raster AA, SSAA, FSR1, Temporal, RenderScale, Shadow, SSAO, and Ray GI + shows notices.
-            vm.PipelineModeIndex = 2; // PathTracing
+            vm.PipelineModeIndex = 1; // PathTracing
             Dispatcher.UIThread.RunJobs();
             Assert.False(aaBox.IsEnabled);
             Assert.False(ssaaBox.IsEnabled);
@@ -289,7 +289,7 @@ public sealed class PreviewQualityPr4UiWiringTests : IAsyncDisposable
     public async Task RightSidebarDynamicHelpAndLiveVramEstimatorUpdateAndRespectClassicMode() => await session.Dispatch(() =>
     {
         var caps = new EditorPreviewCapabilities(
-            Gi: new D3D12RayGiCapabilities(false, true, 66, 11, true, true, true, true, true, null),
+            Gi: new ViewRayGiCapabilitiesSnapshot(true, 66, true, true, true),
             SpatialUpscalingAvailable: true)
         {
             AdapterName = "Mock Test GPU",
@@ -332,7 +332,7 @@ public sealed class PreviewQualityPr4UiWiringTests : IAsyncDisposable
             Assert.NotEqual(fxaaTitle, msaaTitle);
 
             vm.SelectedCategoryIndex = 3; // Pipeline & GI
-            vm.PipelineModeIndex = 2; // PathTracing
+            vm.PipelineModeIndex = 1; // PathTracing
             Dispatcher.UIThread.RunJobs();
             string ptTitle = helpTitle.Text!;
             vm.PtShadingModeIndex = 1; // Physical
@@ -441,7 +441,7 @@ public sealed class PreviewQualityPr4UiWiringTests : IAsyncDisposable
                 SpatialSamples: 1,
                 Diffusion: new ViewDiffusionOptions(true, 0.35f, 0.003f),
                 SurfaceOrder: SurfaceDrawOrder.Original,
-                PipelineMode: RenderPipelineMode.ClusteredForward)
+                PipelineMode: RenderPipelineMode.ModernV2)
             {
                 Shadow = new ViewShadowOptions(4096, OriginalTextureSampling.LinearClamp),
                 ShadowFilter = ShadowFilterMode.PcfSoft,
@@ -453,11 +453,12 @@ public sealed class PreviewQualityPr4UiWiringTests : IAsyncDisposable
                 AdaptiveVramSampling = false,
                 RenderScale = 0.85f,
                 PreviewOutlineEnabled = true,
-                PreviewOutlineWidthScale = 1.75f
+                PreviewOutlineWidthScale = 1.75f,
+                ModernV2 = new ViewModernV2Options()
             };
 
             var caps = new EditorPreviewCapabilities(
-                Gi: new D3D12RayGiCapabilities(false, true, 66, 11, true, true, true, true, true, null),
+                Gi: new ViewRayGiCapabilitiesSnapshot(true, 66, true, true, true),
                 SpatialUpscalingAvailable: true);
 
             var vm = new EditorPreviewSettingsViewModel(
@@ -555,9 +556,9 @@ public sealed class PreviewQualityPr4UiWiringTests : IAsyncDisposable
     public async Task AllEightDropdownHelpSettersHiddenPathTracingInputInvalidGiPathTracingAndTaaTransparentExportWork() => await session.Dispatch(() =>
     {
         var caps = new EditorPreviewCapabilities(
-            Gi: new D3D12RayGiCapabilities(false, true, 66, 11, true, true, true, true, true, null),
+            Gi: new ViewRayGiCapabilitiesSnapshot(true, 66, true, true, true),
             SpatialUpscalingAvailable: true,
-            XeSsQueries: [new D3D12XeSsDeviceQuery("Mock", D3D12XeSsQuality.Quality) { Initialized = true }]);
+            XeSs: new ViewTemporalUpscalerProbeResult(true, [(int)ViewXeSsQuality.Quality]));
         var vm = new EditorPreviewSettingsViewModel(
             ViewQualityPresets.Create(BuiltInPreviewPresetKind.Balanced),
             caps,
@@ -594,15 +595,15 @@ public sealed class PreviewQualityPr4UiWiringTests : IAsyncDisposable
             vm.ShadowResolutionIndex = 2; AssertHelpClean("shadow.res");
             vm.SsaoSampleCountIndex = 2; AssertHelpClean("ssao.samples");
 
-            // 2. Hidden invalid PathTracing NumericUpDown does not soft-lock Apply after switching back to Forward.
-            vm.PipelineModeIndex = 2; // PathTracing
+            // 2. Hidden invalid PathTracing NumericUpDown does not soft-lock Apply after switching back to ModernV2.
+            vm.PipelineModeIndex = 1; // PathTracing
             Dispatcher.UIThread.RunJobs();
             var ptSppBox = dialog.FindControl<EditorNumericUpDown>("PreviewPtSamplesPerFrameBox")!;
             Assert.True(ptSppBox.IsEnabled);
             ptSppBox.Text = "abc";
             Dispatcher.UIThread.RunJobs();
 
-            vm.PipelineModeIndex = 0; // Forward
+            vm.PipelineModeIndex = 0; // ModernV2
             Dispatcher.UIThread.RunJobs();
             Assert.False(ptSppBox.IsEnabled);
             // Applying while hidden PreviewPtSamplesPerFrameBox has invalid text "abc" must succeed cleanly.
@@ -613,12 +614,12 @@ public sealed class PreviewQualityPr4UiWiringTests : IAsyncDisposable
             try
             {
                 Dispatcher.UIThread.RunJobs();
-                vm.PipelineModeIndex = 2; // PathTracing
+                vm.PipelineModeIndex = 1; // PathTracing
                 Dispatcher.UIThread.RunJobs();
                 var dlgPtBox = hiddenSppDialog.FindControl<EditorNumericUpDown>("PreviewPtSamplesPerFrameBox")!;
                 dlgPtBox.Text = "abc";
                 Dispatcher.UIThread.RunJobs();
-                vm.PipelineModeIndex = 0; // Forward (hides & disables dlgPtBox)
+                vm.PipelineModeIndex = 0; // ModernV2 (hides & disables dlgPtBox)
                 Dispatcher.UIThread.RunJobs();
                 Assert.False(dlgPtBox.IsEnabled);
                 hiddenSppDialog.FindControl<Button>("ApplyPreviewSettingsButton")!.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
@@ -632,7 +633,7 @@ public sealed class PreviewQualityPr4UiWiringTests : IAsyncDisposable
             vm.GiIndex = 1;
             vm.GiMaxRayDistance = 1m;
             vm.GiRayEpsilon = 2m;
-            vm.PipelineModeIndex = 2; // PathTracing
+            vm.PipelineModeIndex = 1; // PathTracing
             ptSppBox.Text = "2";
             Dispatcher.UIThread.RunJobs();
 
@@ -707,7 +708,7 @@ public sealed class PreviewQualityPr4UiWiringTests : IAsyncDisposable
         // 2. TemporalIndex updates dependent renderScale & temporalQualityIndex BEFORE firing RefreshDerived().
         var caps = new EditorPreviewCapabilities(
             SpatialUpscalingAvailable: true,
-            Fsr: new D3D12FsrRuntimeProbeResult(D3D12FsrRuntimeStatus.ContextCreated, "mock", null, null, [], null, "ok"));
+            FsrStatus: ViewFsrRuntimeStatus.ContextCreated);
         var orderVm = new EditorPreviewSettingsViewModel(
             new ViewQualityOptions(Antialiasing: FrameAntialiasing.Off) { RenderScale = 0.75f },
             caps,
@@ -775,7 +776,7 @@ public sealed class PreviewQualityPr4UiWiringTests : IAsyncDisposable
             persistCustomPresets: false);
         probingVm.UpscalingIndex = 1; // FSR1 (normally requires capabilities)
         Assert.True(probingVm.NeedsCapabilitiesForApply);
-        probingVm.PipelineModeIndex = 2; // PathTracing
+        probingVm.PipelineModeIndex = 1; // PathTracing
         Assert.False(probingVm.NeedsCapabilitiesForApply);
 
         var neverResolvesProbe = new TaskCompletionSource<EditorPreviewCapabilities>().Task;
@@ -805,7 +806,7 @@ public sealed class PreviewQualityPr4UiWiringTests : IAsyncDisposable
     public async Task ModernV2ControlsBindTwoWayRoundTripAndPreserveLocalizedLabelsAndHelp() => await session.Dispatch(() =>
     {
         var caps = new EditorPreviewCapabilities(
-            Gi: new D3D12RayGiCapabilities(false, true, 66, 11, true, true, true, true, true, null),
+            Gi: new ViewRayGiCapabilitiesSnapshot(true, 66, true, true, true),
             SpatialUpscalingAvailable: true)
         {
             AdapterName = "Mock DXR GPU",
@@ -815,7 +816,7 @@ public sealed class PreviewQualityPr4UiWiringTests : IAsyncDisposable
         Assert.Equal(RenderPipelineMode.ModernV2, initial.PipelineMode);
 
         var vm = new EditorPreviewSettingsViewModel(initial, caps, persistCustomPresets: false);
-        Assert.Equal(3, vm.PipelineModeIndex);
+        Assert.Equal(0, vm.PipelineModeIndex);
         Assert.True(vm.IsModernV2);
 
         var dialog = new EditorPreviewSettingsWindow(vm);
@@ -886,7 +887,7 @@ public sealed class PreviewQualityPr4UiWiringTests : IAsyncDisposable
                 {
                     EditorLocalization.SetLanguage(lang);
                     Dispatcher.UIThread.RunJobs();
-                    Assert.Equal(4, vm.PipelineModeChoices.Count);
+                    Assert.Equal(2, vm.PipelineModeChoices.Count);
                     Assert.Equal(4, vm.V2ToneMappingChoices.Count);
                     Assert.All(vm.V2ToneMappingChoices, item =>
                     {

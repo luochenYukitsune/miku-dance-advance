@@ -43,10 +43,28 @@ foreach ($node in $slnx.SelectNodes('//Project[@Path]')) {
     }
 }
 
+function Parse-YamlScalar([string]$Value) {
+    if ($Value -match "^'(.*)'(?:\s*#.*)?$") {
+        return $Matches[1]
+    }
+    if ($Value -match '^"(.*)"(?:\s*#.*)?$') {
+        return $Matches[1]
+    }
+    return ($Value -replace '\s+#.*$', '').Trim()
+}
+
 $workflowLines = Get-Content -LiteralPath $workflowPath -Encoding UTF8
 $inTestJob = $false
 $inMatrixInclude = $false
-$matrixProjects = [System.Collections.Generic.List[string]]::new()
+$matrixEntries = [System.Collections.Generic.List[object]]::new()
+$currentEntry = $null
+
+function Flush-MatrixEntry {
+    if ($null -ne $script:currentEntry) {
+        $matrixEntries.Add([pscustomobject]$script:currentEntry)
+        $script:currentEntry = $null
+    }
+}
 
 foreach ($rawLine in $workflowLines) {
     $line = $rawLine.TrimEnd("`r")
@@ -58,6 +76,7 @@ foreach ($rawLine in $workflowLines) {
         continue
     }
     if ($inTestJob -and $line -match '^  [A-Za-z0-9_-]+:\s*(?:#.*)?$') {
+        Flush-MatrixEntry
         break
     }
     if (-not $inTestJob) { continue }
@@ -67,40 +86,74 @@ foreach ($rawLine in $workflowLines) {
         continue
     }
     if ($inMatrixInclude -and $line -match '^    [A-Za-z0-9_-]+:\s*(?:#.*)?$') {
+        Flush-MatrixEntry
         $inMatrixInclude = $false
         continue
     }
-    if ($inMatrixInclude -and $line -match '^\s+(?:-\s*)?projects:\s*(.+?)\s*$') {
-        $value = $Matches[1]
-        if ($value -match "^'(.*)'(?:\s*#.*)?$") {
-            $value = $Matches[1]
-        } elseif ($value -match '^"(.*)"(?:\s*#.*)?$') {
-            $value = $Matches[1]
-        } else {
-            $value = ($value -replace '\s+#.*$', '').Trim()
-        }
-        foreach ($entry in $value.Split(' ', [StringSplitOptions]::RemoveEmptyEntries)) {
-            $matrixProjects.Add($entry)
+    if ($inMatrixInclude) {
+        if ($line -match '^          -\s*([A-Za-z0-9_-]+):\s*(.+?)\s*$') {
+            Flush-MatrixEntry
+            $currentEntry = @{ Name = ''; Projects = @(); Filter = '' }
+            $key = $Matches[1]; $val = Parse-YamlScalar $Matches[2]
+            if ($key -eq 'name') { $currentEntry.Name = $val }
+            elseif ($key -eq 'projects') { $currentEntry.Projects = @($val.Split(' ', [StringSplitOptions]::RemoveEmptyEntries)) }
+            elseif ($key -eq 'filter') { $currentEntry.Filter = $val }
+        } elseif ($null -ne $currentEntry -and $line -match '^            ([A-Za-z0-9_-]+):\s*(.+?)\s*$') {
+            $key = $Matches[1]; $val = Parse-YamlScalar $Matches[2]
+            if ($key -eq 'name') { $currentEntry.Name = $val }
+            elseif ($key -eq 'projects') { $currentEntry.Projects = @($val.Split(' ', [StringSplitOptions]::RemoveEmptyEntries)) }
+            elseif ($key -eq 'filter') { $currentEntry.Filter = $val }
         }
     }
 }
+Flush-MatrixEntry
 
-if ($matrixProjects.Count -eq 0) {
+if ($matrixEntries.Count -eq 0) {
     throw "No test matrix projects found in $workflowPath"
 }
 
 $errors = [System.Collections.Generic.List[string]]::new()
 $matrixSet = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+$matrixNames = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+$entriesByProject = @{}
 
-foreach ($project in $matrixProjects) {
-    if (-not $matrixSet.Add($project)) {
-        $errors.Add("Duplicate test matrix entry: $project")
+foreach ($entry in $matrixEntries) {
+    if ([string]::IsNullOrWhiteSpace($entry.Name) -or -not $matrixNames.Add($entry.Name)) {
+        $errors.Add("Duplicate or empty matrix entry name: '$($entry.Name)'")
     }
-    $expectedCsproj = Join-Path $repoRoot "tests/$project/$project.csproj"
-    if (-not (Test-Path -LiteralPath $expectedCsproj -PathType Leaf)) {
-        $errors.Add("Matrix entry '$project' does not exist at tests/$project/$project.csproj")
-    } elseif (-not $slnxTestProjects.Contains($project)) {
-        $errors.Add("Matrix entry '$project' is not declared as an <IsTestProject>true</IsTestProject> project in Mmd.Modern.slnx")
+    foreach ($project in $entry.Projects) {
+        [void]$matrixSet.Add($project)
+        if (-not $entriesByProject.ContainsKey($project)) {
+            $entriesByProject[$project] = [System.Collections.Generic.List[object]]::new()
+        }
+        $entriesByProject[$project].Add($entry)
+        $expectedCsproj = Join-Path $repoRoot "tests/$project/$project.csproj"
+        if (-not (Test-Path -LiteralPath $expectedCsproj -PathType Leaf)) {
+            $errors.Add("Matrix entry '$project' does not exist at tests/$project/$project.csproj")
+        } elseif (-not $slnxTestProjects.Contains($project)) {
+            $errors.Add("Matrix entry '$project' is not declared as an <IsTestProject>true</IsTestProject> project in Mmd.Modern.slnx")
+        }
+    }
+}
+
+foreach ($pair in $entriesByProject.GetEnumerator()) {
+    $list = $pair.Value
+    if ($list.Count -le 1) { continue }
+    if ($list.Count -ne 2 -or $list[0].Projects.Count -ne 1 -or $list[1].Projects.Count -ne 1) {
+        $errors.Add("Project '$($pair.Key)' appears $($list.Count) times without a valid 2-way single-project shard pair")
+        continue
+    }
+    $f0 = $list[0].Filter
+    $f1 = $list[1].Filter
+    if (-not (($f0 -match '^(.*)&FullyQualifiedName~([^&]+)$' -and $f1 -match '^(.*)&FullyQualifiedName!~([^&]+)$') -or
+              ($f1 -match '^(.*)&FullyQualifiedName~([^&]+)$' -and $f0 -match '^(.*)&FullyQualifiedName!~([^&]+)$'))) {
+        $errors.Add("Sharded project '$($pair.Key)' filters are not complementary FullyQualifiedName~ / !~ pairs: '$f0' vs '$f1'")
+        continue
+    }
+    if ($f0 -match '^(.*)&FullyQualifiedName~([^&]+)$') { $b0 = $Matches[1]; $t0 = $Matches[2] } else { $f0 -match '^(.*)&FullyQualifiedName!~([^&]+)$' | Out-Null; $b0 = $Matches[1]; $t0 = $Matches[2] }
+    if ($f1 -match '^(.*)&FullyQualifiedName~([^&]+)$') { $b1 = $Matches[1]; $t1 = $Matches[2] } else { $f1 -match '^(.*)&FullyQualifiedName!~([^&]+)$' | Out-Null; $b1 = $Matches[1]; $t1 = $Matches[2] }
+    if ($b0 -ne $b1 -or $t0 -ne $t1) {
+        $errors.Add("Sharded project '$($pair.Key)' base filter or token mismatch: '$f0' vs '$f1'")
     }
 }
 

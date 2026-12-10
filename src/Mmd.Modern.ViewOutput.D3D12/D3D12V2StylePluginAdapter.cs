@@ -1,6 +1,8 @@
 using System.Buffers.Binary;
 using System.Collections.Concurrent;
 using System.Collections.ObjectModel;
+using System.Numerics;
+using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
 using System.Text;
 using Mmd.Modern.Core;
@@ -50,6 +52,20 @@ internal readonly record struct D3D12V2MaterialSlotContext(
 public static class D3D12V2StylePluginAdapter
 {
     public const int MaxPluginTextureSlots = 8;
+    public const int MaxPluginBufferSlots = StyleResourceLimits.MaxStructuredBufferSlots;
+
+    private const StyleV2GeometryInputs AllSupportedGeometryInputs =
+        StyleV2GeometryInputs.Uv1
+        | StyleV2GeometryInputs.Uv2
+        | StyleV2GeometryInputs.Uv3
+        | StyleV2GeometryInputs.Uv4
+        | StyleV2GeometryInputs.VertexColor
+        | StyleV2GeometryInputs.SmoothNormal
+        | StyleV2GeometryInputs.Tangent
+        | StyleV2GeometryInputs.RawRadialSeeds
+        | StyleV2GeometryInputs.FrontFace
+        | StyleV2GeometryInputs.ModelSpacePosition
+        | StyleV2GeometryInputs.ModelSpaceNormal;
 
     public static StyleV2SemanticRole ToV2SemanticRole(MaterialSemanticRole role)
     {
@@ -118,13 +134,17 @@ public static class D3D12V2StylePluginAdapter
             extraDefines = new ReadOnlyDictionary<string, string?>(copy);
         }
 
+        if ((module.GeometryInputs & ~AllSupportedGeometryInputs) != 0)
+            throw new ArgumentOutOfRangeException(nameof(module), $"V2 shader module '{module.ModuleId}' in style '{styleId}' declares unsupported GeometryInputs flags.");
+
         string hash = ComputeV2ModuleHash(styleId, module, virtualIncludes, extraDefines);
         string uniqueModuleId = $"v2:{styleId}:{module.ModuleId}:{hash[..12]}";
         return new ModernV2PluginSurfaceShaderSpec(
             ModuleId: uniqueModuleId,
             SurfaceHlslSource: module.HlslSource.ReplaceLineEndings("\n"),
             VirtualIncludes: virtualIncludes,
-            ExtraDefines: extraDefines);
+            ExtraDefines: extraDefines,
+            GeometryInputs: (ModernV2GeometryInputs)(int)module.GeometryInputs);
     }
 
     internal static D3D12V2CompiledStyleEntry CompileStyleEntry(IModernV2RenderingStyleDefinition style)
@@ -154,7 +174,11 @@ public static class D3D12V2StylePluginAdapter
             if (IsOutlineOnlyModule(mod))
             {
                 outlineSpecs.Add(mod.ModuleId, spec);
-                if (defaultOutlineSpec is null || string.Equals(mod.ModuleId, "outline", StringComparison.Ordinal))
+                bool isModeSpecificOutline = mod.ModuleId.EndsWith("-outline", StringComparison.Ordinal)
+                    && !string.Equals(mod.ModuleId, "default-outline", StringComparison.Ordinal);
+                if (string.Equals(mod.ModuleId, "outline", StringComparison.Ordinal)
+                    || string.Equals(mod.ModuleId, "default-outline", StringComparison.Ordinal)
+                    || (defaultOutlineSpec is null && !isModeSpecificOutline))
                     defaultOutlineSpec = spec;
             }
             else
@@ -220,14 +244,39 @@ public static class D3D12V2StylePluginAdapter
                     throw new ArgumentException($"V2 style '{styleId}' bound duplicate texture slot {tb.SlotIndex}.", nameof(drawData));
                 usedSlots[tb.SlotIndex] = true;
 
-                if (tb.SceneTextureIndex < 0)
+                bool generateMipmaps = ResolveGenerateMipmaps(tb.MipRule, tb.InlineTexture?.MipRule);
+                ModernV2InlineTexture? inlineTex = tb.InlineTexture is { } srcInline
+                    ? ToModernV2InlineTexture(styleId, tb.SlotIndex, srcInline, generateMipmaps)
+                    : null;
+                if (tb.SceneTextureIndex < 0 && inlineTex is null)
                     continue;
 
                 textures.Add(new ModernV2PluginTextureSlot(
                     SlotIndex: tb.SlotIndex,
                     SceneTextureIndex: tb.SceneTextureIndex,
                     IsLinearData: tb.Encoding != StyleTextureEncoding.SrgbColor,
-                    GenerateMipmaps: tb.MipRule == StyleTextureMipRule.GenerateMips));
+                    GenerateMipmaps: generateMipmaps,
+                    InlineTexture: inlineTex));
+            }
+        }
+
+        List<ModernV2PluginBufferSlot>? buffers = null;
+        if (drawData.BufferBindings is { Count: > 0 } rawBuffers)
+        {
+            buffers = new List<ModernV2PluginBufferSlot>(rawBuffers.Count);
+            Span<bool> usedBufferSlots = stackalloc bool[MaxPluginBufferSlots];
+            for (int i = 0; i < rawBuffers.Count; i++)
+            {
+                var bb = rawBuffers[i];
+                if (bb is null)
+                    throw new ArgumentException($"V2 style '{styleId}' returned a null buffer binding.", nameof(drawData));
+                if (bb.SlotIndex < 0 || bb.SlotIndex >= MaxPluginBufferSlots)
+                    throw new ArgumentOutOfRangeException(nameof(drawData), $"V2 buffer slot {bb.SlotIndex} in style '{styleId}' must be in [0, {MaxPluginBufferSlots - 1}].");
+                if (usedBufferSlots[bb.SlotIndex])
+                    throw new ArgumentException($"V2 style '{styleId}' bound duplicate buffer slot {bb.SlotIndex}.", nameof(drawData));
+                usedBufferSlots[bb.SlotIndex] = true;
+
+                buffers.Add(ToModernV2BufferSlot(styleId, bb));
             }
         }
 
@@ -268,7 +317,8 @@ public static class D3D12V2StylePluginAdapter
             ConstantBytes: constantBytes,
             Textures: textures is { Count: > 0 } ? Array.AsReadOnly(textures.ToArray()) : null,
             Overrides: overrides,
-            FeatureFlags: (uint)effectiveFeatures);
+            FeatureFlags: (uint)effectiveFeatures,
+            Buffers: buffers is { Count: > 0 } ? Array.AsReadOnly(buffers.ToArray()) : null);
     }
 
     /// <summary>
@@ -293,6 +343,50 @@ public static class D3D12V2StylePluginAdapter
                 slots.Add(new D3D12V2MaterialSlotContext(matIndex, entry, ctx));
         }
         return CreateProvider(totalMaterials, slots);
+    }
+
+    internal static void ApplyEffectiveToonResponses(
+        List<D3D12V2MaterialSlotContext>? slots,
+        OriginalFrameScene transformedScene,
+        D3D12SurfaceStyleMap surfaceStyles)
+    {
+        if (slots is null || slots.Count == 0)
+            return;
+
+        for (int i = 0; i < slots.Count; i++)
+        {
+            var slot = slots[i];
+            int matIdx = slot.FrameMaterialIndex;
+            var rawToon = transformedScene.Materials[matIdx].CharacterToonResponse
+                ?? surfaceStyles.CharacterMaterials[matIdx].ToonResponse;
+            if (rawToon is null)
+                continue;
+
+            var effToon = surfaceStyles.EffectiveToonResponse(matIdx, rawToon);
+            if (effToon is not null)
+            {
+                slots[i] = slot with
+                {
+                    DrawContext = slot.DrawContext with
+                    {
+                        CustomToonResponse = new StyleToonResponseDefaults(effToon.Threshold, effToon.TransitionWidth),
+                    }
+                };
+            }
+        }
+    }
+
+    internal static IModernV2PluginStyleProvider WithSceneToonResponses(
+        IModernV2PluginStyleProvider provider,
+        OriginalFrameScene transformedScene,
+        D3D12SurfaceStyleMap surfaceStyles)
+    {
+        ArgumentNullException.ThrowIfNull(provider);
+        ArgumentNullException.ThrowIfNull(transformedScene);
+        ArgumentNullException.ThrowIfNull(surfaceStyles);
+        return provider is IModernV2FrameBindablePluginStyleProvider bindable
+            ? bindable.BindToFrame(transformedScene, surfaceStyles)
+            : provider;
     }
 
     internal static IModernV2PluginStyleProvider? CreateProvider(
@@ -404,6 +498,9 @@ public static class D3D12V2StylePluginAdapter
         Feed(hash, module.EntryPoint);
         Feed(hash, module.HlslSource.ReplaceLineEndings("\n"));
         Feed(hash, module.CacheKeySuffix);
+        Span<byte> geomBytes = stackalloc byte[4];
+        BinaryPrimitives.WriteInt32LittleEndian(geomBytes, (int)module.GeometryInputs);
+        hash.AppendData(geomBytes);
         if (virtualIncludes is not null && virtualIncludes.Count > 0)
         {
             foreach (var pair in virtualIncludes.OrderBy(static p => p.Key, StringComparer.OrdinalIgnoreCase))
@@ -423,11 +520,648 @@ public static class D3D12V2StylePluginAdapter
         return Convert.ToHexStringLower(hash.GetHashAndReset());
     }
 
+    private static bool ResolveGenerateMipmaps(StyleTextureMipRule bindingRule, StyleTextureMipRule? inlineRule) => bindingRule switch
+    {
+        StyleTextureMipRule.GenerateMips => true,
+        StyleTextureMipRule.PointNoMip or StyleTextureMipRule.PreserveMips => false,
+        _ => inlineRule == StyleTextureMipRule.GenerateMips,
+    };
+
+    private static bool ResolveGenerateMipmaps(D3D12PluginTextureMipRule bindingRule, D3D12PluginTextureMipRule? inlineRule) => bindingRule switch
+    {
+        D3D12PluginTextureMipRule.GenerateMips => true,
+        D3D12PluginTextureMipRule.PointNoMip or D3D12PluginTextureMipRule.PreserveMips => false,
+        _ => inlineRule == D3D12PluginTextureMipRule.GenerateMips,
+    };
+
+    private static ModernV2InlineTexture ToModernV2InlineTexture(
+        string styleId,
+        int slotIndex,
+        StyleInlineTexture inline,
+        bool generateMipmaps)
+    {
+        if (string.IsNullOrWhiteSpace(inline.AssetKey))
+            throw new ArgumentException($"V2 style '{styleId}' inline texture at slot {slotIndex} must specify a non-empty AssetKey.");
+        if (inline.Width is < 1 or > 16384 || inline.Height is < 1 or > 16384)
+            throw new ArgumentOutOfRangeException(nameof(inline), $"V2 inline texture '{inline.AssetKey}' in style '{styleId}' dimensions {inline.Width}x{inline.Height} must be in [1, 16384].");
+
+        (ModernV2InlineTextureFormat fmt, int bpp) = inline.Format switch
+        {
+            StyleTexturePixelFormat.Rgba8Unorm => (ModernV2InlineTextureFormat.Rgba8Unorm, 4),
+            StyleTexturePixelFormat.Rgba8UnormSrgb => (ModernV2InlineTextureFormat.Rgba8UnormSrgb, 4),
+            StyleTexturePixelFormat.Rgba16Float => (ModernV2InlineTextureFormat.Rgba16Float, 8),
+            StyleTexturePixelFormat.Rgba32Float => (ModernV2InlineTextureFormat.Rgba32Float, 16),
+            StyleTexturePixelFormat.R8Unorm => (ModernV2InlineTextureFormat.R8Unorm, 1),
+            _ => throw new ArgumentOutOfRangeException(nameof(inline), $"Unsupported V2 inline texture format '{inline.Format}' in style '{styleId}'."),
+        };
+
+        int expectedBytes = checked(inline.Width * inline.Height * bpp);
+        if (inline.Pixels.Length != expectedBytes)
+            throw new ArgumentException($"V2 inline texture '{inline.AssetKey}' in style '{styleId}' has {inline.Pixels.Length} bytes, expected {expectedBytes} bytes.");
+
+        byte[] pixelCopy = inline.Pixels.ToArray();
+        return new ModernV2InlineTexture(
+            inline.AssetKey,
+            inline.Width,
+            inline.Height,
+            fmt,
+            pixelCopy,
+            generateMipmaps);
+    }
+
+    private static ModernV2InlineTexture ToModernV2InlineTexture(D3D12PluginInlineTexture srcInline, bool generateMipmaps)
+        => new(
+            srcInline.AssetKey,
+            srcInline.Width,
+            srcInline.Height,
+            (ModernV2InlineTextureFormat)(int)srcInline.Format,
+            srcInline.Pixels,
+            generateMipmaps);
+
+    private static bool TryConvertPluginTextureBinding(D3D12PluginTextureBinding tb, out ModernV2PluginTextureSlot slot, int? slotIndexOverride = null)
+    {
+        bool genMips = ResolveGenerateMipmaps(tb.MipRule, tb.InlineTexture?.MipRule);
+        ModernV2InlineTexture? inlineTex = tb.InlineTexture is { } srcInline
+            ? ToModernV2InlineTexture(srcInline, genMips)
+            : null;
+        if (tb.SceneTextureIndex < 0 && inlineTex is null)
+        {
+            slot = default!;
+            return false;
+        }
+        slot = new ModernV2PluginTextureSlot(
+            slotIndexOverride ?? tb.SlotIndex,
+            tb.SceneTextureIndex,
+            tb.Encoding != D3D12PluginTextureEncoding.SrgbColor,
+            genMips,
+            inlineTex);
+        return true;
+    }
+
+    private static IReadOnlyList<ModernV2PluginTextureSlot>? ConvertPluginTextureBindings(IReadOnlyList<D3D12PluginTextureBinding>? rawTex)
+    {
+        if (rawTex is not { Count: > 0 })
+            return null;
+        var texSlots = new List<ModernV2PluginTextureSlot>(rawTex.Count);
+        for (int t = 0; t < rawTex.Count; t++)
+        {
+            if (TryConvertPluginTextureBinding(rawTex[t], out var slot))
+                texSlots.Add(slot);
+        }
+        return texSlots.Count > 0 ? Array.AsReadOnly(texSlots.ToArray()) : null;
+    }
+
+    private static ModernV2PluginBufferSlot ToModernV2BufferSlot(string styleId, StyleBufferBinding bb)
+    {
+        ModernV2PluginBufferKind kind = bb.Kind switch
+        {
+            StyleBufferKind.MikkTangentCorners => ModernV2PluginBufferKind.MikkTangentCorners,
+            StyleBufferKind.CustomStructured => ModernV2PluginBufferKind.CustomStructured,
+            _ => throw new ArgumentOutOfRangeException(nameof(bb), $"Unsupported V2 buffer kind '{bb.Kind}' in style '{styleId}'."),
+        };
+
+        ValidateMikkRecordAlignment(styleId, bb.SlotIndex, kind, bb.Data.Length);
+        if (kind == ModernV2PluginBufferKind.CustomStructured)
+        {
+            if (bb.ElementStrideBytes <= 0 || (bb.ElementStrideBytes & 3) != 0)
+                throw new ArgumentOutOfRangeException(nameof(bb), $"V2 custom structured buffer slot {bb.SlotIndex} in style '{styleId}' requires a positive 4-byte-aligned stride.");
+            if (bb.ElementCount <= 0)
+                throw new ArgumentOutOfRangeException(nameof(bb), $"V2 custom structured buffer slot {bb.SlotIndex} in style '{styleId}' requires ElementCount > 0.");
+            int expectedBytes = checked(bb.ElementStrideBytes * bb.ElementCount);
+            if (bb.Data.Length != expectedBytes)
+                throw new ArgumentException($"V2 custom structured buffer slot {bb.SlotIndex} in style '{styleId}' has {bb.Data.Length} bytes, expected {expectedBytes} bytes.");
+        }
+
+        ReadOnlyMemory<byte> dataCopy = bb.Data.IsEmpty ? ReadOnlyMemory<byte>.Empty : bb.Data.ToArray();
+        return new ModernV2PluginBufferSlot(
+            bb.SlotIndex,
+            kind,
+            bb.DataKey,
+            bb.ElementStrideBytes,
+            bb.ElementCount,
+            dataCopy);
+    }
+
+    private static void ValidateMikkRecordAlignment(string styleId, int slotIndex, ModernV2PluginBufferKind kind, int bytes)
+    {
+        int stride = Unsafe.SizeOf<D3D12TangentCorner>();
+        if (kind == ModernV2PluginBufferKind.MikkTangentCorners && bytes % stride != 0)
+            throw new ArgumentException($"V2 Mikk tangent buffer slot {slotIndex} in style '{styleId}' must contain whole {stride}-byte corner records.");
+    }
+
+    internal static IModernV2MaterialSlotBridge CreateSurfaceMapBridge(IModernV2RenderingStyleDefinition style)
+        => new SurfaceMapSlotBridge(CompileStyleEntry(style));
+
+    private sealed class SurfaceMapSlotBridge(D3D12V2CompiledStyleEntry entry) : IModernV2MaterialSlotBridge
+    {
+        public ModernV2PluginMaterialDrawData? ResolveMaterial(
+            OriginalFrameScene frame,
+            D3D12SurfaceStyleMap surfaceStyles,
+            int materialIndex,
+            MaterialSemanticRole defaultRole)
+        {
+            var charMat = surfaceStyles.CharacterMaterials[materialIndex];
+            if (charMat.PluginDraw is { } pd
+                && (!pd.ConstantBufferData.IsEmpty
+                    || pd.TextureBindings is { Count: > 0 }
+                    || pd.BufferBindings is { Count: > 0 }))
+            {
+                if (!entry.SurfaceSpecsById.TryGetValue(pd.ShaderModuleId, out var surfaceSpec))
+                    return null;
+
+                if (pd.IsShaderAbiV1)
+                    return TranslateV1PluginDrawToV2(frame, surfaceStyles, materialIndex, defaultRole, charMat, pd, surfaceSpec);
+
+                ReadOnlyMemory<byte> constBytes = pd.ConstantBufferData;
+                if (string.Equals(pd.ShaderModuleId, "face-sdf", StringComparison.Ordinal)
+                    && constBytes.Length >= 48
+                    && charMat.FaceNormalShadeStrength > 0f
+                    && BitConverter.ToSingle(constBytes.Span.Slice(44, 4)) == 0f)
+                {
+                    var patched = constBytes.ToArray();
+                    BitConverter.TryWriteBytes(patched.AsSpan(44, 4), 1f);
+                    constBytes = patched;
+                }
+
+                var texSlots = ConvertPluginTextureBindings(pd.TextureBindings);
+
+                List<ModernV2PluginBufferSlot>? bufSlots = null;
+                if (pd.BufferBindings is { Count: > 0 } rawBuf)
+                {
+                    bufSlots = new List<ModernV2PluginBufferSlot>(rawBuf.Count);
+                    for (int b = 0; b < rawBuf.Count; b++)
+                    {
+                        var bb = rawBuf[b];
+                        var kind = (ModernV2PluginBufferKind)(int)bb.Kind;
+                        ValidateMikkRecordAlignment(entry.Style.StyleId, bb.SlotIndex, kind, bb.Data.Length);
+                        bufSlots.Add(new ModernV2PluginBufferSlot(
+                            bb.SlotIndex,
+                            kind,
+                            bb.DataKey,
+                            bb.ElementStrideBytes,
+                            bb.ElementCount,
+                            bb.Data));
+                    }
+                }
+
+                ModernV2PluginSurfaceShaderSpec? outlineSpec =
+                    entry.OutlineSpecsById.TryGetValue(pd.ShaderModuleId + "-outline", out var specificOutline)
+                        ? specificOutline
+                        : entry.DefaultOutlineSpec;
+
+                bool isFaceSdf = string.Equals(pd.ShaderModuleId, "face-sdf", StringComparison.Ordinal);
+                var overrides = new ModernV2PluginMaterialOverride(
+                    SemanticRole: isFaceSdf ? MaterialSemanticRole.Face : defaultRole,
+                    HairOnFaceShadowReceiveStrength: (isFaceSdf || defaultRole == MaterialSemanticRole.Face) ? 1f : 0f,
+                    SphereNormalBlendStrength: defaultRole == MaterialSemanticRole.Face && !isFaceSdf ? 0.94f : 0f,
+                    UseSmoothNormalOutline: true);
+
+                uint featureFlags = entry.ModulesById.TryGetValue(pd.ShaderModuleId, out var mod)
+                    ? (uint)mod.Features
+                    : 0u;
+
+                return new ModernV2PluginMaterialDrawData(
+                    surfaceSpec,
+                    outlineSpec,
+                    constBytes,
+                    texSlots,
+                    overrides,
+                    featureFlags,
+                    bufSlots is { Count: > 0 } ? Array.AsReadOnly(bufSlots.ToArray()) : null);
+            }
+
+            var effShading = surfaceStyles.EffectiveStylizedShading(materialIndex);
+
+            var snapshot = frame.Surface.Snapshot;
+            var mat = snapshot.Materials[materialIndex];
+            var surfaceMat = frame.Surface.Materials[materialIndex];
+            var flags = frame.Materials[materialIndex];
+            var effTreatment = surfaceStyles.EffectivePmxMaterialTreatment(materialIndex);
+            var camera = frame.Options?.CameraOverride ?? snapshot.Camera;
+            var rawToon = flags.CharacterToonResponse ?? charMat.ToonResponse;
+            var effToon = rawToon is not null
+                ? surfaceStyles.EffectiveToonResponse(materialIndex, rawToon)
+                : null;
+
+            var ctx = new StyleDrawContext(
+                ObjectId: Guid.Empty,
+                MaterialIndex: materialIndex,
+                MaterialName: mat.Name,
+                ResolvedRole: D3D12StylePluginAdapter.ToContractRole(charMat.Role),
+                Bindings: Array.Empty<StyleMaterialBindingData>(),
+                BaseDiffuseColor: mat.Diffuse,
+                BaseSpecularColor: mat.Specular,
+                BaseSpecularPower: mat.Shininess,
+                BaseAmbientColor: mat.Ambient,
+                BaseTextureIndex: mat.DiffuseTexture,
+                SphereTextureIndex: surfaceMat.SphereTexture,
+                SphereMode: (int)surfaceMat.SphereMode,
+                ToonTextureIndex: mat.ToonTexture,
+                SubTextureIndex: surfaceMat.SphereMode == OriginalSphereMode.SubTexture ? surfaceMat.SphereTexture : -1,
+                IsTransparent: mat.Diffuse.W < 1f || flags.CullTransparentSurface,
+                PrimaryLightDirection: Vector3.Normalize(snapshot.LightDirection),
+                PrimaryLightColor: frame.Surface.Profile.LightAmbient,
+                CameraPosition: camera.Eye,
+                StylizedShading: effShading is not null ? D3D12StylePluginAdapter.ToContractStylizedShading(effShading) : null,
+                Treatment: effTreatment is not null ? D3D12StylePluginAdapter.ToContractTreatment(effTreatment) : null,
+                FaceEyeDefaults: new StyleFaceEyeDefaults(
+                    charMat.FaceNormalShadeStrength,
+                    charMat.FaceGeometricShadowStrength,
+                    charMat.EyeGeometricShadowStrength),
+                CustomToonResponse: effToon is not null
+                    ? new StyleToonResponseDefaults(effToon.Threshold, effToon.TransitionWidth)
+                    : null);
+
+            var v2Draw = entry.Style.BuildV2MaterialDrawData(ctx, ToV2SemanticRole(defaultRole));
+            if (v2Draw is null)
+                return null;
+
+            return ToMaterialDrawData(
+                entry.Style.StyleId,
+                v2Draw,
+                entry.SurfaceSpecsById,
+                entry.OutlineSpecsById,
+                entry.DefaultOutlineSpec,
+                entry.ModulesById);
+        }
+
+        private ModernV2PluginMaterialDrawData TranslateV1PluginDrawToV2(
+            OriginalFrameScene frame,
+            D3D12SurfaceStyleMap surfaceStyles,
+            int materialIndex,
+            MaterialSemanticRole defaultRole,
+            D3D12CharacterMaterialStyle charMat,
+            D3D12PluginDrawData pd,
+            ModernV2PluginSurfaceShaderSpec surfaceSpec)
+        {
+            string styleId = entry.Style.StyleId;
+            string modId = pd.ShaderModuleId;
+            ModernV2PluginSurfaceShaderSpec? outlineSpec =
+                entry.OutlineSpecsById.TryGetValue(modId + "-outline", out var specificOutline)
+                    ? specificOutline
+                    : entry.DefaultOutlineSpec;
+            uint featureFlags = entry.ModulesById.TryGetValue(modId, out var mod)
+                ? (uint)mod.Features
+                : 0u;
+
+            if (string.Equals(styleId, "endfield", StringComparison.Ordinal)
+                && !string.Equals(modId, "default", StringComparison.Ordinal)
+                && !string.Equals(modId, "face-sdf", StringComparison.Ordinal)
+                && IsEndfieldComposableModule(modId, out bool hasHair, out bool hasRim, out bool hasMatcap, out bool hasPalette, out bool hasBaseImage))
+            {
+                return TranslateEndfieldV1ComposableToV2(
+                    frame, surfaceStyles, materialIndex, defaultRole, pd, surfaceSpec, outlineSpec, featureFlags,
+                    hasHair, hasRim, hasMatcap, hasPalette, hasBaseImage);
+            }
+
+            ReadOnlyMemory<byte> constBytes = pd.ConstantBufferData;
+            float customRimStrength = 0f;
+            bool isFaceSdf = string.Equals(modId, "face-sdf", StringComparison.Ordinal);
+
+            if (isFaceSdf && constBytes.Length >= 48)
+            {
+                var buf = constBytes.ToArray();
+                if (string.Equals(styleId, "endfield", StringComparison.Ordinal))
+                {
+                    float weight = charMat.FaceNormalShadeStrength > 0f ? charMat.FaceNormalShadeStrength : 1f;
+                    BitConverter.TryWriteBytes(buf.AsSpan(40, 4), weight);
+                }
+                else
+                {
+                    BitConverter.TryWriteBytes(buf.AsSpan(44, 4), charMat.FaceNormalShadeStrength > 0f ? 1f : 0f);
+                    if (string.Equals(styleId, "wuthering-waves", StringComparison.Ordinal) && buf.Length >= 64)
+                    {
+                        var faceGrade = surfaceStyles.EffectiveStylizedShading(materialIndex) ?? pd.StylizedShadingOverride;
+                        BitConverter.TryWriteBytes(buf.AsSpan(48, 4), faceGrade?.Saturation ?? 1f);
+                        BitConverter.TryWriteBytes(buf.AsSpan(52, 4), faceGrade?.Contrast ?? 0f);
+                        BitConverter.TryWriteBytes(buf.AsSpan(56, 4), faceGrade?.Brightness ?? 1f);
+                        BitConverter.TryWriteBytes(buf.AsSpan(60, 4), faceGrade?.WarmStrength ?? 0f);
+                    }
+                }
+                constBytes = buf;
+            }
+            else if (string.Equals(modId, "body", StringComparison.Ordinal) && constBytes.Length >= 64)
+            {
+                var buf = constBytes.ToArray();
+                ConvertRgbSrgbToLinearInPlace(buf.AsSpan(32, 12));
+                ConvertRgbSrgbToLinearInPlace(buf.AsSpan(48, 12));
+                customRimStrength = BitConverter.ToSingle(buf.AsSpan(60, 4));
+                constBytes = buf;
+            }
+
+            var texSlots = ConvertPluginTextureBindings(pd.TextureBindings);
+            MaterialSemanticRole resolvedRole = isFaceSdf
+                ? MaterialSemanticRole.Face
+                : (string.Equals(modId, "hair", StringComparison.Ordinal) ? MaterialSemanticRole.Hair : defaultRole);
+            var overrides = BuildTranslatedOverride(styleId, resolvedRole, isFaceSdf, customRimStrength);
+
+            return new ModernV2PluginMaterialDrawData(
+                surfaceSpec,
+                outlineSpec,
+                constBytes,
+                texSlots,
+                overrides,
+                featureFlags,
+                Buffers: null);
+        }
+
+        private static ModernV2PluginMaterialDrawData TranslateEndfieldV1ComposableToV2(
+            OriginalFrameScene frame,
+            D3D12SurfaceStyleMap surfaceStyles,
+            int materialIndex,
+            MaterialSemanticRole defaultRole,
+            D3D12PluginDrawData pd,
+            ModernV2PluginSurfaceShaderSpec surfaceSpec,
+            ModernV2PluginSurfaceShaderSpec? outlineSpec,
+            uint featureFlags,
+            bool hasHair,
+            bool hasRim,
+            bool hasMatcap,
+            bool hasPalette,
+            bool hasBaseImage)
+        {
+            var srcSpan = pd.ConstantBufferData.Span;
+            int cursor = 0;
+            static Vector4 ReadVec4(ReadOnlySpan<byte> span, ref int offset)
+            {
+                if (offset + 16 > span.Length)
+                    return Vector4.Zero;
+                var v = new Vector4(
+                    BitConverter.ToSingle(span.Slice(offset, 4)),
+                    BitConverter.ToSingle(span.Slice(offset + 4, 4)),
+                    BitConverter.ToSingle(span.Slice(offset + 8, 4)),
+                    BitConverter.ToSingle(span.Slice(offset + 12, 4)));
+                offset += 16;
+                return v;
+            }
+
+            int baseTextureIndex = frame.Surface.Snapshot.Materials[materialIndex].DiffuseTexture;
+            var textures = new List<ModernV2PluginTextureSlot>(8);
+            var rawTexBySlot = new Dictionary<int, D3D12PluginTextureBinding>();
+            if (pd.TextureBindings is { Count: > 0 } rawBindings)
+            {
+                for (int i = 0; i < rawBindings.Count; i++)
+                    rawTexBySlot[rawBindings[i].SlotIndex] = rawBindings[i];
+            }
+
+            int AllocSlot(int v1Slot, bool allowDiffuseAlias = false)
+            {
+                if (!rawTexBySlot.TryGetValue(v1Slot, out var tb))
+                    return -1;
+
+                if (!TryConvertPluginTextureBinding(tb, out var converted, slotIndexOverride: textures.Count))
+                    return -1;
+
+                if (allowDiffuseAlias && converted.InlineTexture is null && tb.SceneTextureIndex == baseTextureIndex && !converted.IsLinearData)
+                    return 8;
+
+                if (converted.InlineTexture is null)
+                {
+                    for (int i = 0; i < textures.Count; i++)
+                    {
+                        if (textures[i].InlineTexture is null
+                            && textures[i].SceneTextureIndex == tb.SceneTextureIndex
+                            && textures[i].IsLinearData == converted.IsLinearData
+                            && textures[i].GenerateMipmaps == converted.GenerateMipmaps)
+                            return textures[i].SlotIndex;
+                    }
+                }
+
+                if (textures.Count < 8)
+                {
+                    textures.Add(converted);
+                    return converted.SlotIndex;
+                }
+
+                if (converted.InlineTexture is null && tb.SceneTextureIndex == baseTextureIndex)
+                    return 8;
+
+                return -1;
+            }
+
+            var blocks = new Vector4[25];
+            int hairGreenSlot = -1;
+            int matcapNormalSlot = -1, matcapPSlot = -1, matcapColorSlot = -1;
+            int paletteEmissionSlot = -1, paletteReceivedSlot = -1;
+            int baseImageColorSlot = -1, baseImageDetailSlot = -1, baseImageShadowSlot = -1;
+            float customRimStrength = 0f;
+
+            if (hasHair)
+            {
+                hairGreenSlot = AllocSlot(0);
+                var v = ReadVec4(srcSpan, ref cursor);
+                blocks[3] = new Vector4(SrgbToLinearV2(v.X), SrgbToLinearV2(v.Y), SrgbToLinearV2(v.Z), v.W);
+            }
+
+            if (hasRim)
+            {
+                var r0 = ReadVec4(srcSpan, ref cursor);
+                var r1 = ReadVec4(srcSpan, ref cursor);
+                var r2 = ReadVec4(srcSpan, ref cursor);
+                customRimStrength = r2.Y;
+                blocks[4] = new Vector4(SrgbToLinearV2(r0.X), SrgbToLinearV2(r0.Y), SrgbToLinearV2(r0.Z), r0.W);
+                blocks[5] = new Vector4(SrgbToLinearV2(r1.X), SrgbToLinearV2(r1.Y), SrgbToLinearV2(r1.Z), r1.W);
+                blocks[6] = r2;
+            }
+
+            if (hasMatcap)
+            {
+                matcapNormalSlot = AllocSlot(1);
+                matcapPSlot = AllocSlot(2);
+                matcapColorSlot = AllocSlot(3);
+                var m0 = ReadVec4(srcSpan, ref cursor);
+                var m1 = ReadVec4(srcSpan, ref cursor);
+                blocks[7] = new Vector4(SrgbToLinearV2(m0.X), SrgbToLinearV2(m0.Y), SrgbToLinearV2(m0.Z), m0.W);
+                blocks[8] = new Vector4(SrgbToLinearV2(m1.X), SrgbToLinearV2(m1.Y), SrgbToLinearV2(m1.Z), m1.W);
+                blocks[9] = ReadVec4(srcSpan, ref cursor);
+                blocks[10] = ReadVec4(srcSpan, ref cursor);
+                blocks[11] = ReadVec4(srcSpan, ref cursor);
+                blocks[12] = ReadVec4(srcSpan, ref cursor);
+                blocks[13] = ReadVec4(srcSpan, ref cursor);
+            }
+
+            if (hasPalette)
+            {
+                paletteEmissionSlot = AllocSlot(4);
+                paletteReceivedSlot = AllocSlot(5);
+                blocks[14] = ReadVec4(srcSpan, ref cursor);
+                blocks[15] = ReadVec4(srcSpan, ref cursor);
+                var p2 = ReadVec4(srcSpan, ref cursor);
+                blocks[16] = p2.X >= 1.5f
+                    ? new Vector4(p2.X, SrgbToLinearV2(p2.Y), SrgbToLinearV2(p2.Z), SrgbToLinearV2(p2.W))
+                    : p2;
+            }
+
+            if (hasBaseImage)
+            {
+                baseImageColorSlot = AllocSlot(6, allowDiffuseAlias: true);
+                baseImageDetailSlot = AllocSlot(7);
+                baseImageShadowSlot = AllocSlot(8);
+                blocks[17] = ReadVec4(srcSpan, ref cursor);
+                var b1 = ReadVec4(srcSpan, ref cursor);
+                var b2 = ReadVec4(srcSpan, ref cursor);
+                blocks[18] = new Vector4(SrgbToLinearV2(b1.X), SrgbToLinearV2(b1.Y), SrgbToLinearV2(b1.Z), b1.W);
+                blocks[19] = new Vector4(SrgbToLinearV2(b2.X), SrgbToLinearV2(b2.Y), SrgbToLinearV2(b2.Z), b2.W);
+                blocks[20] = ReadVec4(srcSpan, ref cursor);
+                blocks[21] = ReadVec4(srcSpan, ref cursor);
+                blocks[22] = ReadVec4(srcSpan, ref cursor);
+                blocks[23] = ReadVec4(srcSpan, ref cursor);
+                blocks[24] = ReadVec4(srcSpan, ref cursor);
+            }
+
+            var effTreatment = surfaceStyles.EffectivePmxMaterialTreatment(materialIndex);
+            var effToon = surfaceStyles.EffectiveToonResponse(materialIndex, frame.Materials[materialIndex].CharacterToonResponse);
+            float transitionWidth = effToon?.TransitionWidth ?? (0.05f * (effTreatment?.TransitionWidthScale ?? 0.6f));
+            float threshold = effToon?.Threshold ?? 0.5f;
+
+            blocks[0] = new Vector4(hairGreenSlot, matcapNormalSlot, matcapPSlot, matcapColorSlot);
+            blocks[1] = new Vector4(paletteEmissionSlot, paletteReceivedSlot, baseImageColorSlot, baseImageDetailSlot);
+            blocks[2] = new Vector4(baseImageShadowSlot, transitionWidth, threshold, 0f);
+
+            var outBytes = new byte[blocks.Length * 16];
+            for (int i = 0; i < blocks.Length; i++)
+            {
+                int off = i * 16;
+                BitConverter.TryWriteBytes(outBytes.AsSpan(off, 4), blocks[i].X);
+                BitConverter.TryWriteBytes(outBytes.AsSpan(off + 4, 4), blocks[i].Y);
+                BitConverter.TryWriteBytes(outBytes.AsSpan(off + 8, 4), blocks[i].Z);
+                BitConverter.TryWriteBytes(outBytes.AsSpan(off + 12, 4), blocks[i].W);
+            }
+
+            MaterialSemanticRole resolvedRole = (hasHair && !hasMatcap) ? MaterialSemanticRole.Hair : defaultRole;
+            var overrides = BuildTranslatedOverride("endfield", resolvedRole, isFaceSdf: false, customRimStrength);
+
+            return new ModernV2PluginMaterialDrawData(
+                surfaceSpec,
+                outlineSpec,
+                outBytes,
+                textures.Count > 0 ? Array.AsReadOnly(textures.ToArray()) : null,
+                overrides,
+                featureFlags,
+                Buffers: null);
+        }
+
+        private static bool IsEndfieldComposableModule(
+            string moduleId,
+            out bool hasHair,
+            out bool hasRim,
+            out bool hasMatcap,
+            out bool hasPalette,
+            out bool hasBaseImage)
+        {
+            hasHair = false;
+            hasRim = false;
+            hasMatcap = false;
+            hasPalette = false;
+            hasBaseImage = false;
+            foreach (var part in moduleId.Split('-'))
+            {
+                switch (part)
+                {
+                    case "hair": hasHair = true; break;
+                    case "rim": hasRim = true; break;
+                    case "matcap": hasMatcap = true; break;
+                    case "palette": hasPalette = true; break;
+                    case "base": hasBaseImage = true; break;
+                }
+            }
+            return hasHair || hasRim || hasMatcap;
+        }
+
+        private static ModernV2PluginMaterialOverride BuildTranslatedOverride(
+            string styleId,
+            MaterialSemanticRole role,
+            bool isFaceSdf,
+            float customRimStrength)
+        {
+            bool isFace = role == MaterialSemanticRole.Face;
+            bool isEye = role == MaterialSemanticRole.Eye;
+            bool isBrowOrLash = role is MaterialSemanticRole.Eyebrow or MaterialSemanticRole.Eyelash;
+            bool isEyeDetail = isEye || isBrowOrLash;
+            bool isHair = role == MaterialSemanticRole.Hair;
+            bool isStage = role == MaterialSemanticRole.Stage;
+            bool isTranslucent = role == MaterialSemanticRole.Translucent;
+
+            float hairReceive = isFace ? 1f : 0f;
+            float sphereBlend = isFace && !isFaceSdf ? 0.94f : 0f;
+            float rimBase = string.Equals(styleId, "endfield", StringComparison.Ordinal) ? 1.0f : 0.85f;
+            float faceRim = string.Equals(styleId, "endfield", StringComparison.Ordinal) ? 0.40f : 0.35f;
+            float rimWeight = (isEyeDetail || isStage || isTranslucent)
+                ? 0f
+                : (isFace ? faceRim : Math.Clamp(rimBase - Math.Clamp(customRimStrength, 0f, 0.85f), 0f, 1f));
+            float ssaoWeight = (isFace || isEyeDetail) ? 0f : (isHair || role == MaterialSemanticRole.Skin ? 0.55f : (isStage ? 1f : 0.75f));
+            float reactive = isTranslucent ? 0.80f : (isEyeDetail ? 0.65f : (isHair ? (string.Equals(styleId, "wuthering-waves", StringComparison.Ordinal) ? 0.30f : 0.35f) : 0.20f));
+
+            return new ModernV2PluginMaterialOverride(
+                SemanticRole: role,
+                AmbientFeedbackStrength: 1f,
+                HairOnFaceShadowReceiveStrength: hairReceive,
+                SphereNormalBlendStrength: sphereBlend,
+                RimMaskWeight: rimWeight,
+                SsaoMaskWeight: ssaoWeight,
+                ReactiveMaskWeight: reactive,
+                EnableEyeOverHairStencil: isBrowOrLash,
+                UseSmoothNormalOutline: true,
+                EnableCharacterMipmaps: true,
+                MipBias: -0.5f);
+        }
+
+        private static float SrgbToLinearV2(float c)
+        {
+            float v = Math.Clamp(c, 0f, 1f);
+            return v <= 0.04045f ? v / 12.92f : MathF.Pow((v + 0.055f) / 1.055f, 2.4f);
+        }
+
+        private static void ConvertRgbSrgbToLinearInPlace(Span<byte> rgbBytes)
+        {
+            for (int c = 0; c < 3; c++)
+            {
+                float srgb = BitConverter.ToSingle(rgbBytes.Slice(c * 4, 4));
+                BitConverter.TryWriteBytes(rgbBytes.Slice(c * 4, 4), SrgbToLinearV2(srgb));
+            }
+        }
+    }
+
     private sealed class ResolvedV2PluginStyleProvider(D3D12V2MaterialSlotContext?[] slots)
-        : IModernV2PluginStyleProvider, IModernV2PluginStyleEquatable
+        : IModernV2PluginStyleProvider, IModernV2PluginStyleEquatable, IModernV2FrameBindablePluginStyleProvider
     {
         private readonly D3D12V2MaterialSlotContext?[] slots = slots;
         private readonly ConcurrentDictionary<(int MaterialIndex, MaterialSemanticRole Role), ModernV2PluginMaterialDrawData?> cache = new();
+
+        public IModernV2PluginStyleProvider BindToFrame(OriginalFrameScene frame, D3D12SurfaceStyleMap surfaceStyles)
+        {
+            D3D12V2MaterialSlotContext?[]? updated = null;
+            int maxCount = Math.Min(slots.Length, Math.Min(frame.Materials.Count, surfaceStyles.Count));
+            for (int i = 0; i < maxCount; i++)
+            {
+                if (slots[i] is not { } slot)
+                    continue;
+
+                int matIdx = slot.FrameMaterialIndex;
+                if ((uint)matIdx >= (uint)frame.Materials.Count || (uint)matIdx >= (uint)surfaceStyles.Count)
+                    continue;
+
+                var rawToon = frame.Materials[matIdx].CharacterToonResponse
+                    ?? surfaceStyles.CharacterMaterials[matIdx].ToonResponse;
+                var effToon = rawToon is not null
+                    ? surfaceStyles.EffectiveToonResponse(matIdx, rawToon)
+                    : null;
+                StyleToonResponseDefaults? targetToon = effToon is not null
+                    ? new StyleToonResponseDefaults(effToon.Threshold, effToon.TransitionWidth)
+                    : null;
+
+                if (Equals(slot.DrawContext.CustomToonResponse, targetToon))
+                    continue;
+
+                updated ??= (D3D12V2MaterialSlotContext?[])slots.Clone();
+                updated[i] = slot with
+                {
+                    DrawContext = slot.DrawContext with { CustomToonResponse = targetToon }
+                };
+            }
+
+            return updated is null ? this : new ResolvedV2PluginStyleProvider(updated);
+        }
 
         public ModernV2PluginMaterialDrawData? ResolveMaterial(int materialIndex, MaterialSemanticRole defaultRole)
         {
@@ -509,11 +1243,60 @@ public static class D3D12V2StylePluginAdapter
                     return false;
                 for (int t = 0; t < aTex.Count; t++)
                 {
-                    if (!Equals(aTex[t], bTex[t]))
+                    if (!TextureSlotEquivalent(aTex[t], bTex[t]))
+                        return false;
+                }
+            }
+
+            var aBuf = a.Buffers;
+            var bBuf = b.Buffers;
+            if (aBuf is null != bBuf is null)
+                return false;
+            if (aBuf is not null)
+            {
+                if (aBuf.Count != bBuf!.Count)
+                    return false;
+                for (int i = 0; i < aBuf.Count; i++)
+                {
+                    if (!BufferSlotEquivalent(aBuf[i], bBuf[i]))
                         return false;
                 }
             }
             return true;
+        }
+
+        private static bool TextureSlotEquivalent(ModernV2PluginTextureSlot a, ModernV2PluginTextureSlot b)
+        {
+            if (ReferenceEquals(a, b)) return true;
+            if (a.SlotIndex != b.SlotIndex
+                || a.SceneTextureIndex != b.SceneTextureIndex
+                || a.IsLinearData != b.IsLinearData
+                || a.GenerateMipmaps != b.GenerateMipmaps)
+                return false;
+            return InlineTextureEquivalent(a.InlineTexture, b.InlineTexture);
+        }
+
+        private static bool InlineTextureEquivalent(ModernV2InlineTexture? a, ModernV2InlineTexture? b)
+        {
+            if (ReferenceEquals(a, b)) return true;
+            if (a is null || b is null) return false;
+            return string.Equals(a.AssetKey, b.AssetKey, StringComparison.Ordinal)
+                && a.Width == b.Width
+                && a.Height == b.Height
+                && a.Format == b.Format
+                && a.GenerateMipmaps == b.GenerateMipmaps
+                && a.Pixels.Span.SequenceEqual(b.Pixels.Span);
+        }
+
+        private static bool BufferSlotEquivalent(ModernV2PluginBufferSlot a, ModernV2PluginBufferSlot b)
+        {
+            if (ReferenceEquals(a, b)) return true;
+            return a.SlotIndex == b.SlotIndex
+                && a.Kind == b.Kind
+                && string.Equals(a.DataKey, b.DataKey, StringComparison.Ordinal)
+                && a.ElementStrideBytes == b.ElementStrideBytes
+                && a.ElementCount == b.ElementCount
+                && a.Data.Span.SequenceEqual(b.Data.Span);
         }
     }
 }

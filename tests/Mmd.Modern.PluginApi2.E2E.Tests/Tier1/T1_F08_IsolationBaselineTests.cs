@@ -161,7 +161,7 @@ public sealed class T1_F08_IsolationGpuBaselineTests
         await using (var withIdlePlugins = D3D12GpuHarness.CreateHardwareRenderer(
             width,
             height,
-            stylePresets: pluginService.CurrentPresetCatalog,
+            stylePresets: pluginService.CurrentStyleCatalog.ToD3D12PresetCatalog(),
             styleCatalog: pluginService.CurrentStyleCatalog,
             postProcessCatalog: pluginService.CurrentPostProcessCatalog,
             postProcessStack: [],

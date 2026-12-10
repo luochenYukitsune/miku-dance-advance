@@ -4,6 +4,7 @@ using System.Runtime.InteropServices;
 using Mmd.Modern.Core;
 using Mmd.Modern.Plugins.Contracts;
 using Mmd.Modern.Rendering.D3D12;
+using Mmd.Modern.Rendering.D3D12.ModernV2;
 using Mmd.Modern.ViewOutput.D3D12;
 
 namespace Mmd.Modern.Tests;
@@ -657,14 +658,8 @@ internal static class T8dTestHelpers
     internal static Vector4[] ReadCbvVectors(StyleDrawData draw)
         => MemoryMarshal.Cast<byte, Vector4>(draw.ConstantBufferData.Span).ToArray();
 
-    internal static D3D12PluginShaderModule GetEndfieldModule(string moduleId)
-    {
-        var reg = TestStylePlugins.AllViewCatalog.FindRegistration("endfield")
-            ?? throw new InvalidOperationException("Endfield plugin registration missing.");
-        if (reg.ShaderModules is null || !reg.ShaderModules.TryGetValue(moduleId, out var module))
-            throw new InvalidOperationException($"Endfield shader module '{moduleId}' missing.");
-        return module;
-    }
+    internal static ModernV2PluginSurfaceShaderSpec GetEndfieldV2Spec(string moduleId)
+        => T8cTestHelpers.GetV2ShaderSpec(T8cTestHelpers.EndfieldStyleId, moduleId);
 
     internal static string ResolveEndfieldModuleId(bool hair, bool rim, bool matcap, bool palette, bool baseImage)
     {
@@ -686,49 +681,12 @@ internal static class T8dTestHelpers
             yield return [native ? (gi ? "PSSurfaceGiNative" : "PSSurfaceNative") : (gi ? "PSSurfaceGi" : "PSSurface"), native, gi, variant.Morph, variant.Sub];
     }
 
-    internal static byte[] CompileEndfieldPixel(
-        string moduleId,
-        string entry,
-        bool native,
-        bool gi,
-        bool morph,
-        bool sub,
-        bool characterToon = false,
-        bool preserveDirectLightPalette = false)
-    {
-        var module = GetEndfieldModule(moduleId);
-        var hooks = D3D12StyleShaderAssembler.ResolveEffectiveHooks(module, null);
-        var geom = D3D12StyleShaderAssembler.ResolveEffectiveGeometry(module, sub);
-        return D3D12StyleShaderAssembler.CompilePixel("endfield", entry, module, hooks, geom, native, gi, morph, sub, characterToon, preserveDirectLightPalette);
-    }
+    internal static byte[] CompileEndfieldV2Pixel(string moduleId)
+        => T8cTestHelpers.CompilePluginV2Surface(T8cTestHelpers.EndfieldStyleId, moduleId);
 
-    internal static string AssembleEndfieldPixelSource(
-        string moduleId,
-        string entry,
-        bool native,
-        bool gi,
-        bool morph,
-        bool sub,
-        bool characterToon = false,
-        bool preserveDirectLightPalette = false)
-    {
-        var module = GetEndfieldModule(moduleId);
-        var hooks = D3D12StyleShaderAssembler.ResolveEffectiveHooks(module, null);
-        var geom = D3D12StyleShaderAssembler.ResolveEffectiveGeometry(module, sub);
-        return D3D12StyleShaderAssembler.AssemblePixelSource(entry, module, hooks, geom, native, gi, morph, sub, characterToon, preserveDirectLightPalette);
-    }
+    internal static string GetEndfieldV2Source(string moduleId)
+        => T8cTestHelpers.GetPluginV2SurfaceSource(T8cTestHelpers.EndfieldStyleId, moduleId);
 
-    internal static byte[] CompileEndfieldVertex(string moduleId, bool native, bool gi, bool sub)
-    {
-        var module = GetEndfieldModule(moduleId);
-        var geom = D3D12StyleShaderAssembler.ResolveEffectiveGeometry(module, sub);
-        return D3D12StyleShaderAssembler.CompileVertex(module, geom, native, gi, sub);
-    }
-
-    internal static string AssembleEndfieldVertexSource(string moduleId, bool native, bool gi, bool sub)
-    {
-        var module = GetEndfieldModule(moduleId);
-        var geom = D3D12StyleShaderAssembler.ResolveEffectiveGeometry(module, sub);
-        return D3D12StyleShaderAssembler.AssembleVertexSource(geom, native, gi, sub);
-    }
+    internal static byte[] CompileEndfieldV2Vertex(bool withExtras = true)
+        => T8cTestHelpers.CompileCoreV2Vertex(withExtras);
 }

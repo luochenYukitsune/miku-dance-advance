@@ -372,9 +372,10 @@ public sealed class EditorMaterialReloadTests : IAsyncDisposable
 
             var afterReloadState = Assert.IsType<EditorClassicDocumentState>(workspace.ProjectMetadata);
             Assert.Same(beforeReloadState.Effects, afterReloadState.Effects);
-            Assert.Same(beforeReloadState.FrozenEffects, afterReloadState.FrozenEffects);
-            Assert.Same(beforeReloadState.Tree, afterReloadState.Tree);
-            Assert.Same(beforeReloadState.Emm, afterReloadState.Emm);
+            Assert.Equal(beforeReloadState.HasFrozenEffects, afterReloadState.HasFrozenEffects);
+            Assert.Equal(beforeReloadState.HasTree, afterReloadState.HasTree);
+            Assert.Same(beforeReloadState.EmmDocument, afterReloadState.EmmDocument);
+            Assert.Same(beforeReloadState.EmmImportPlan, afterReloadState.EmmImportPlan);
             afterReloadState.ValidateSession(openedSession);
             afterReloadState.Toons!.Validate(openedSession);
 
@@ -520,7 +521,11 @@ public sealed class EditorMaterialReloadTests : IAsyncDisposable
                     new EmmObjectBinding(acc2.ObjectId, false, acc2Path, 2)
                 ], directory);
             var effects = D3D9ClassicEffectsPreparation.Capture(plan, _ => null, new FixtureInspector(), cancellationToken: Token).Preparation!;
-            var metadata = engine.CaptureDocument(sessionObj, effects, accState, Token).WithToons(sessionObj, seed);
+            var metadata = engine.CaptureDocument(
+                sessionObj,
+                D3D9ClassicCompatRuntimeFactory.WrapEffects(effects),
+                D3D9ClassicCompatRuntimeFactory.WrapAccessoryAssets(accState),
+                Token).WithToons(sessionObj, seed);
 
             using var workspace = new EditorProjectWorkspace(engine);
             typeof(EditorProjectWorkspace).GetProperty("Session")!.SetValue(workspace, sessionObj);
@@ -748,7 +753,10 @@ public sealed class EditorMaterialReloadTests : IAsyncDisposable
                     var classicPlan = EmmImportPlan.Create(classicEmm, Path.Combine(directory, "classic.emm"),
                         [new EmmObjectBinding(classicId, true, classicPmxPath, 0)], directory);
                     var classicEffects = D3D9ClassicEffectsPreparation.Capture(classicPlan, _ => null, new FixtureInspector(), cancellationToken: Token).Preparation!;
-                    var classicMeta = classicEngine.CaptureDocument(classicSession, classicEffects, token: Token).WithToons(classicSession, seed);
+                    var classicMeta = classicEngine.CaptureDocument(
+                        classicSession,
+                        D3D9ClassicCompatRuntimeFactory.WrapEffects(classicEffects),
+                        token: Token).WithToons(classicSession, seed);
                     typeof(EditorProjectWorkspace).GetProperty("Session")!.SetValue(classicShell.Workspace, classicSession);
                     typeof(EditorProjectWorkspace).GetProperty("ProjectMetadata", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
                         .SetValue(classicShell.Workspace, classicMeta);
@@ -848,7 +856,7 @@ public sealed class EditorMaterialReloadTests : IAsyncDisposable
             var engine = new EditorClassicRenderEngine(
                 new(Path.Combine(directory, runtimePaths[0]), Path.Combine(directory, runtimePaths[1]), Path.Combine(directory, runtimePaths[2])),
                 directory,
-                null);
+                (EditorClassicToonResources?)null);
 
             using var workspace = new EditorProjectWorkspace(engine) { PackageCacheDirectory = Path.Combine(directory, "cache") };
             string initialPmc = Path.Combine(directory, "initial.pmc");

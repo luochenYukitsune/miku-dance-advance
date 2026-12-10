@@ -88,8 +88,12 @@ public sealed class D3D12EndfieldHairMixedSurfaceTests
             if(previous is not null)Assert.NotEqual(previous,a);previous=a;
             for(int c=0;c<3;c++)
             {
-                double expected=Math.Clamp(a[c]+palette[c]*(.75*1.5001001358032227)*255,0,255);
-                Assert.InRange(Math.Abs(b[c]-expected),0,1.6);
+                static float SrgbToLinear(float s)=>s<=0.04045f?s/12.92f:MathF.Pow((s+0.055f)/1.055f,2.4f);
+                static float LinearToSrgb(float l)=>l<=0.0031308f?l*12.92f:1.055f*MathF.Pow(MathF.Max(l,0f),1f/2.4f)-0.055f;
+                double aLin=SrgbToLinear(a[c]/255f);
+                double pLin=SrgbToLinear(palette[c]);
+                double expected=LinearToSrgb((float)Math.Clamp(aLin+pLin*1.5001001358032227,0,1))*255;
+                Assert.True(Math.Abs(b[c]-expected)<=1.6, $"uv1={uv1} c={c} a={string.Join(",",a)} b={string.Join(",",b)} exp={expected}");
             }
             for(int i=3;i<zero.Rgba.Length;i+=4)Assert.Equal(zero.Rgba[i],actual.Rgba[i]);
             var noMorph=Create(scene,[material with {TextureFactors=OriginalMaterialTextureFactors.Identity}]);
@@ -99,6 +103,13 @@ public sealed class D3D12EndfieldHairMixedSurfaceTests
     }
     private static byte[] Pixel(RenderedFrame frame,int x,int y)=>frame.Rgba.AsSpan((y*W+x)*4,4).ToArray();
     private static OriginalFrameScene Create(SceneSnapshot scene,OriginalStyleMaterialBinding[] materials)
-        =>new(new(scene,materials,new(Vector3.One,Vector3.One,Matrix4x4.Identity,OriginalTextureSampling.PointClamp)),
-            options:new(OriginalAlphaBlendMode.Normal,true,false,BackgroundColor:Vector4.Zero));
+        =>new(new(scene,materials,new(new(.602f),new(.602f),Matrix4x4.Identity,OriginalTextureSampling.PointClamp)),
+            options:new(OriginalAlphaBlendMode.Normal,true,false,BackgroundColor:Vector4.Zero)
+            {
+                ModernV2=new(ToneMapping:ModernV2ToneMappingMode.None,
+                    LightingFeedback:new(ChromaticAmbientTintStrength:0f,AmbientFloorConvergence:0f,DarkSceneAmbientFloor:0f,
+                        RimStrength:0f,TerminatorWarmBandStrength:0f,ShadowHueShift:0f,HairAnisotropicSpecularStrength:0f,
+                        EnableToonMultiLightBanding:false),
+                    Shadow:new(EnablePerCharacterShadow:false,EnableSceneCsm:false,EnableContactShadow:false))
+            });
 }

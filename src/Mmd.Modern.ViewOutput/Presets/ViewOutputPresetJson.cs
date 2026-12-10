@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Numerics;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -41,7 +42,7 @@ public static class ViewOutputPresetJson
                 throw new InvalidDataException("A view/output preset requires an integer schemaVersion.");
             if (version != ViewOutputPresetDefinition.CurrentSchemaVersion)
                 throw new NotSupportedException($"View/output preset schema {version} is not supported.");
-            var dto = root.Deserialize<PresetDto>(Options) ?? throw new InvalidDataException("A view/output preset must be an object.");
+            var dto = DeserializePresetDto(root) ?? throw new InvalidDataException("A view/output preset must be an object.");
             if (dto.Format != Format) throw new InvalidDataException("Unknown view/output preset format.");
             try
             {
@@ -53,6 +54,118 @@ public static class ViewOutputPresetJson
         }
         catch (Exception error) when (error is JsonException or ArgumentException or InvalidOperationException)
         { throw new InvalidDataException("Invalid view/output preset data.", error); }
+    }
+
+    private static PresetDto? DeserializePresetDto(JsonElement root)
+    {
+        if (!NeedsLegacyMigration(root))
+            return root.Deserialize<PresetDto>(Options);
+
+        var buffer = new ArrayBufferWriter<byte>();
+        using (var writer = new Utf8JsonWriter(buffer, new JsonWriterOptions { SkipValidation = false }))
+        {
+            WriteMigratedRoot(writer, root);
+        }
+        return JsonSerializer.Deserialize<PresetDto>(buffer.WrittenSpan, Options);
+    }
+
+    private static bool NeedsLegacyMigration(JsonElement root)
+    {
+        foreach (string sectionName in new[] { "preview", "export" })
+        {
+            if (root.TryGetProperty(sectionName, out var section) && section.ValueKind == JsonValueKind.Object
+                && section.TryGetProperty("quality", out var quality) && quality.ValueKind == JsonValueKind.Object)
+            {
+                if (quality.TryGetProperty("pipelineMode", out var mode) && IsLegacyPipelineMode(mode))
+                    return true;
+                if (quality.TryGetProperty("modernV2", out var v2) && v2.ValueKind == JsonValueKind.Object
+                    && v2.TryGetProperty("allowV1FallbackOnUnsupportedHardware", out _))
+                    return true;
+            }
+        }
+        return false;
+    }
+
+    private static bool IsLegacyPipelineMode(JsonElement value) =>
+        (value.ValueKind == JsonValueKind.String && value.GetString() is ("Forward" or "ClusteredForward"))
+        || (value.ValueKind == JsonValueKind.Number && value.TryGetInt32(out int raw) && raw is 0 or 1);
+
+    private static void WriteMigratedRoot(Utf8JsonWriter writer, JsonElement root)
+    {
+        writer.WriteStartObject();
+        foreach (var prop in root.EnumerateObject())
+        {
+            if (prop.Name is ("preview" or "export") && prop.Value.ValueKind == JsonValueKind.Object)
+            {
+                writer.WritePropertyName(prop.Name);
+                WriteMigratedViewSection(writer, prop.Value);
+            }
+            else
+            {
+                writer.WritePropertyName(prop.Name);
+                writer.WriteRawValue(prop.Value.GetRawText(), skipInputValidation: true);
+            }
+        }
+        writer.WriteEndObject();
+    }
+
+    private static void WriteMigratedViewSection(Utf8JsonWriter writer, JsonElement section)
+    {
+        writer.WriteStartObject();
+        foreach (var prop in section.EnumerateObject())
+        {
+            if (prop.Name == "quality" && prop.Value.ValueKind == JsonValueKind.Object)
+            {
+                writer.WritePropertyName("quality");
+                WriteMigratedQuality(writer, prop.Value);
+            }
+            else
+            {
+                writer.WritePropertyName(prop.Name);
+                writer.WriteRawValue(prop.Value.GetRawText(), skipInputValidation: true);
+            }
+        }
+        writer.WriteEndObject();
+    }
+
+    private static void WriteMigratedQuality(Utf8JsonWriter writer, JsonElement quality)
+    {
+        writer.WriteStartObject();
+        foreach (var prop in quality.EnumerateObject())
+        {
+            if (prop.Name == "pipelineMode" && IsLegacyPipelineMode(prop.Value))
+            {
+                writer.WriteString("pipelineMode", nameof(RenderPipelineMode.ModernV2));
+            }
+            else if (prop.Name == "modernV2" && prop.Value.ValueKind == JsonValueKind.Object)
+            {
+                writer.WritePropertyName("modernV2");
+                WriteMigratedModernV2(writer, prop.Value);
+            }
+            else
+            {
+                writer.WritePropertyName(prop.Name);
+                writer.WriteRawValue(prop.Value.GetRawText(), skipInputValidation: true);
+            }
+        }
+        writer.WriteEndObject();
+    }
+
+    private static void WriteMigratedModernV2(Utf8JsonWriter writer, JsonElement modernV2)
+    {
+        writer.WriteStartObject();
+        foreach (var prop in modernV2.EnumerateObject())
+        {
+            if (prop.Name == "allowV1FallbackOnUnsupportedHardware")
+            {
+                if (prop.Value.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
+                    throw new JsonException("Legacy allowV1FallbackOnUnsupportedHardware must be a boolean.");
+                continue;
+            }
+            writer.WritePropertyName(prop.Name);
+            writer.WriteRawValue(prop.Value.GetRawText(), skipInputValidation: true);
+        }
+        writer.WriteEndObject();
     }
 
     private static JsonSerializerOptions CreateOptions()
@@ -155,7 +268,7 @@ public static class ViewOutputPresetJson
         int? SpatialSamples, UpscalingDto? Upscaling, TemporalDto? TemporalUpscaling,
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] DiffusionDto? Diffusion = null,
         SurfaceDrawOrder SurfaceOrder = SurfaceDrawOrder.OpaqueFirst,
-        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] RenderPipelineMode PipelineMode = RenderPipelineMode.Forward,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] RenderPipelineMode PipelineMode = RenderPipelineMode.ModernV2,
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] PathTracingDto? PathTracing = null,
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ShadowDto? Shadow = null,
         bool UseEnvironmentMipmaps = false,
@@ -168,7 +281,9 @@ public static class ViewOutputPresetJson
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ShadowFilterMode? ShadowFilter = null,
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] float? ShadowSoftness = null,
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ScreenSpaceAoDto? ScreenSpaceAo = null,
-        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ModernV2Dto? ModernV2 = null)
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ModernV2Dto? ModernV2 = null,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] BloomDto? Bloom = null,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] AutoEmissiveDto? AutoEmissive = null)
     {
         internal static QualityDto? From(ViewQualityOptions? value) => value is null ? null : new(GiDto.From(value.Gi),
             value.Antialiasing, value.SmaaQuality, value.SpatialSamples, UpscalingDto.From(value.Upscaling),
@@ -177,7 +292,8 @@ public static class ViewOutputPresetJson
             ShadowDto.From(value.Shadow), value.UseEnvironmentMipmaps, value.AdaptiveVramSampling,
             value.RenderScale, value.PreviewOutlineEnabled, value.PreviewOutlineWidthScale,
             SharpeningDto.From(value.Sharpening), value.AnisotropicFiltering, value.ShadowFilter,
-            value.ShadowSoftness, ScreenSpaceAoDto.From(value.ScreenSpaceAo), ModernV2Dto.From(value.ModernV2));
+            value.ShadowSoftness, ScreenSpaceAoDto.From(value.ScreenSpaceAo), ModernV2Dto.From(value.ModernV2),
+            BloomDto.From(value.Bloom), AutoEmissiveDto.From(value.AutoEmissive));
         internal ViewQualityOptions ToOptions() => new(Gi?.ToOptions(), Antialiasing, SmaaQuality, SpatialSamples,
             Upscaling?.ToOptions(), TemporalUpscaling?.ToOptions(), Diffusion?.ToOptions(), SurfaceOrder,
             PipelineMode, PathTracing?.ToOptions())
@@ -194,6 +310,8 @@ public static class ViewOutputPresetJson
             ShadowSoftness = ShadowSoftness,
             ScreenSpaceAo = ScreenSpaceAo?.ToOptions(),
             ModernV2 = ModernV2?.ToOptions(),
+            Bloom = Bloom?.ToOptions(),
+            AutoEmissive = AutoEmissive?.ToOptions(),
         };
     }
 
@@ -212,7 +330,15 @@ public static class ViewOutputPresetJson
         bool SphereNormalFace = true,
         bool SmoothNormalOutline = true,
         bool CharacterMipmaps = true,
-        bool AllowV1FallbackOnUnsupportedHardware = true)
+        float ChromaticAmbientTintStrength = 0.45f,
+        float AmbientFloorConvergence = 0.65f,
+        float DarkSceneAmbientFloor = 0.06f,
+        float RimStrength = 0.35f,
+        float TerminatorWarmBandStrength = 0.18f,
+        float ShadowHueShift = 0.08f,
+        float HairAnisotropicSpecularStrength = 0.35f,
+        bool EnableToonMultiLightBanding = true,
+        float MultiLightMaxContribution = 0.85f)
     {
         internal static ModernV2Dto? From(ViewModernV2Options? value) => value is null ? null : new(
             value.ToneMapping, value.ExposureEv, value.LightingFeedbackStrength,
@@ -220,14 +346,36 @@ public static class ViewOutputPresetJson
             value.EyeOverHairStencil, value.EyeOverHairOpacity,
             value.ContactShadow, value.ContactShadowStrength,
             value.PerCharacterShadow, value.SceneCsm, value.SphereNormalFace,
-            value.SmoothNormalOutline, value.CharacterMipmaps, value.AllowV1FallbackOnUnsupportedHardware);
+            value.SmoothNormalOutline, value.CharacterMipmaps,
+            value.ChromaticAmbientTintStrength, value.AmbientFloorConvergence,
+            value.DarkSceneAmbientFloor, value.RimStrength,
+            value.TerminatorWarmBandStrength, value.ShadowHueShift,
+            value.HairAnisotropicSpecularStrength, value.EnableToonMultiLightBanding,
+            value.MultiLightMaxContribution);
         internal ViewModernV2Options ToOptions() => new(
             ToneMapping, ExposureEv, LightingFeedbackStrength,
             HairOnFaceShadow, HairOnFaceShadowStrength,
             EyeOverHairStencil, EyeOverHairOpacity,
             ContactShadow, ContactShadowStrength,
             PerCharacterShadow, SceneCsm, SphereNormalFace,
-            SmoothNormalOutline, CharacterMipmaps, AllowV1FallbackOnUnsupportedHardware);
+            SmoothNormalOutline, CharacterMipmaps,
+            ChromaticAmbientTintStrength, AmbientFloorConvergence,
+            DarkSceneAmbientFloor, RimStrength,
+            TerminatorWarmBandStrength, ShadowHueShift,
+            HairAnisotropicSpecularStrength, EnableToonMultiLightBanding,
+            MultiLightMaxContribution);
+    }
+
+    private sealed record BloomDto(bool Enabled = false, float Threshold = 1.05f, float Intensity = 0.25f, float Scatter = 0.65f)
+    {
+        internal static BloomDto? From(BloomOptions? value) => value is null ? null : new(value.Enabled, value.Threshold, value.Intensity, value.Scatter);
+        internal BloomOptions ToOptions() => new(Enabled, Threshold, Intensity, Scatter);
+    }
+
+    private sealed record AutoEmissiveDto(bool Enabled = false, float Intensity = 1.5f, float Threshold = 0.65f)
+    {
+        internal static AutoEmissiveDto? From(AutoEmissiveOptions? value) => value is null ? null : new(value.Enabled, value.Intensity, value.Threshold);
+        internal AutoEmissiveOptions ToOptions() => new(Enabled, Intensity, Threshold);
     }
 
     private sealed record PathTracingDto(PathTracingShadingMode ShadingMode, int SamplesPerFrame, int MaxBounces,

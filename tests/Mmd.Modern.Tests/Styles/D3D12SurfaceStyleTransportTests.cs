@@ -95,7 +95,7 @@ public sealed class D3D12SurfaceStyleTransportTests
         Assert.Equal(readbacks, session.Runtime.Readbacks);
         Assert.Equal(1, rendered.Statistics.SubmissionCount);
         Assert.Equal(samples, rendered.Statistics.SpatialSamples);
-        var recordings = session.LastRecordings.Where(record => record.Channel == "original-frame").ToArray();
+        var recordings = session.LastRecordings.Where(record => record.Channel == (samples > 1 ? "modern-v2:ssaa-accumulate" : "modern-v2:tonemap-srgb")).ToArray();
         Assert.Equal(samples, recordings.Length);
         Assert.Single(recordings.Select(record => record.DeviceIdentity).Distinct());
         Assert.Single(recordings.Select(record => record.CommandListIdentity).Distinct());

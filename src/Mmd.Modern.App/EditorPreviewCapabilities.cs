@@ -1,8 +1,7 @@
 using System.Collections.Concurrent;
 using Mmd.Modern.Core;
-using Mmd.Modern.Rendering.D3D12;
 using Mmd.Modern.ViewOutput;
-using Vortice.DXGI;
+using Mmd.Modern.ViewOutput.D3D12;
 using static Mmd.Modern.App.EditorLocalization;
 
 namespace Mmd.Modern.App;
@@ -35,17 +34,23 @@ public sealed record EditorPreviewRuntimeInfo(string? AdapterName, bool IsWarp, 
         ? EditorPreviewFeedback.SamplingSummary(statistics) : "";
 }
 
+public enum EditorCapabilityAvailability { Unknown, Available, Unavailable }
+
 /// <summary>Observed SDK/device results supplied by the renderer owner, never inferred from an adapter name.</summary>
 public sealed record EditorPreviewCapabilities(
-    D3D12RayGiCapabilities? Gi = null,
+    ViewRayGiCapabilitiesSnapshot? Gi = null,
     bool SpatialUpscalingAvailable = false,
-    D3D12FsrRuntimeProbeResult? Fsr = null,
-    IReadOnlyList<D3D12XeSsDeviceQuery>? XeSsQueries = null,
-    IReadOnlyList<D3D12DlssDeviceQuery>? DlssQueries = null)
+    ViewFsrRuntimeStatus? FsrStatus = null,
+    ViewTemporalUpscalerProbeResult? XeSs = null,
+    ViewTemporalUpscalerProbeResult? Dlss = null)
 {
-    public bool FsrAvailable => Fsr?.Status is D3D12FsrRuntimeStatus.ContextCreated or D3D12FsrRuntimeStatus.Executed;
-    public bool XeSsAvailable => XeSsQueries?.Any(query => query.Initialized && query.Failure is null) == true;
-    public bool DlssAvailable => DlssQueries?.Any(query => query.Available && query.Initialized && query.Failure is null) == true;
+    public bool FsrAvailable => FsrStatus is ViewFsrRuntimeStatus.ContextCreated or ViewFsrRuntimeStatus.Executed;
+    public bool XeSsAvailable => XeSs is { Available: true };
+    public bool DlssAvailable => Dlss is { Available: true };
+    public EditorCapabilityAvailability PathTracingSoftwareAvailability
+        => DeviceUnavailableReason is not null ? EditorCapabilityAvailability.Unavailable
+            : Gi is { } gi ? (gi.SoftwareAvailable ? EditorCapabilityAvailability.Available : EditorCapabilityAvailability.Unavailable)
+            : GiUnavailableReason is not null ? EditorCapabilityAvailability.Unavailable : EditorCapabilityAvailability.Unknown;
     public string? AdapterName { get; init; }
     internal long? AdapterLuid { get; init; }
     internal bool IsWarp { get; init; }
@@ -90,6 +95,17 @@ public sealed record EditorPreviewCapabilities(
 
     internal static void ClearCapabilityCache() => CapabilityCache.Clear();
 
+    internal static void CacheObserved(EditorOptionalRuntimePaths paths, string? adapterName, EditorPreviewCapabilities result)
+    {
+        if (result.PathTracingSoftwareAvailability == EditorCapabilityAvailability.Unknown &&
+            !result.SpatialUpscalingAvailable && result.FsrStatus is null && result.XeSs is null && result.Dlss is null)
+            return;
+
+        CapabilityCache[MakeCacheKey(paths, adapterName)] = result;
+        if (!string.IsNullOrWhiteSpace(result.AdapterName))
+            CapabilityCache[MakeCacheKey(paths, result.AdapterName)] = result;
+    }
+
     /// <summary>Reuses session-cached capabilities unless <paramref name="forceRefresh"/> is requested.</summary>
     public static EditorPreviewCapabilities QueryInstalledCached(int displayWidth, int displayHeight, string? adapterName,
         bool forceRefresh = false, CancellationToken cancellationToken = default)
@@ -103,16 +119,8 @@ public sealed record EditorPreviewCapabilities(
         }
 
         var result = QueryInstalled(displayWidth, displayHeight, paths, cancellationToken);
-        if (result.DeviceUnavailableReason is null)
-        {
-            if (!string.IsNullOrWhiteSpace(adapterName) || string.IsNullOrWhiteSpace(result.AdapterName))
-                CapabilityCache[MakeCacheKey(paths, adapterName)] = result;
-            else
-                CapabilityCache[MakeCacheKey(paths, "")] = result;
-
-            if (!string.IsNullOrWhiteSpace(result.AdapterName))
-                CapabilityCache[MakeCacheKey(paths, result.AdapterName)] = result;
-        }
+        cancellationToken.ThrowIfCancellationRequested();
+        CacheObserved(paths, adapterName, result);
         return result;
     }
 
@@ -132,137 +140,38 @@ public sealed record EditorPreviewCapabilities(
         if (displayWidth is < 1 or > 4096) throw new ArgumentOutOfRangeException(nameof(displayWidth));
         if (displayHeight is < 1 or > 4096) throw new ArgumentOutOfRangeException(nameof(displayHeight));
         cancellationToken.ThrowIfCancellationRequested();
-        var result = new EditorPreviewCapabilities() { QueryWidth = displayWidth, QueryHeight = displayHeight };
-        if (!OperatingSystem.IsWindows() || !Environment.Is64BitProcess)
-            return result with { DeviceUnavailableReason = "设备检查需要 Windows 64 位 D3D12 运行环境。" };
-
-        string? fsrPath = paths.FsrLoaderPath;
-        string? xessPath = paths.XessLibraryPath;
-        string? dlssBridge = paths.DlssBridgePath;
-        string? dlssDirectory = paths.DlssSdkDirectory;
-        bool dlssComponentsPresent = dlssBridge is not null && dlssDirectory is not null;
-        result = result with
+        var snapshot = D3D12ViewDeviceCapabilitiesService.Instance
+            .ProbePreviewCapabilitiesAsync(
+                displayWidth,
+                displayHeight,
+                paths.FsrLoaderPath,
+                paths.XessLibraryPath,
+                paths.DlssBridgePath,
+                paths.DlssSdkDirectory,
+                cancellationToken)
+            .GetAwaiter()
+            .GetResult();
+        return new EditorPreviewCapabilities(
+            Gi: snapshot.Gi,
+            SpatialUpscalingAvailable: snapshot.DeviceUnavailableReason is null,
+            FsrStatus: snapshot.FsrStatus,
+            XeSs: snapshot.XeSs,
+            Dlss: snapshot.Dlss)
         {
-            FsrUnavailableReason = fsrPath is null ? "FSR：未配置完整的可选运行时组件。" : null,
-            XeSsUnavailableReason = xessPath is null ? "XeSS：未配置可选运行时组件。" : null,
-            DlssUnavailableReason = dlssComponentsPresent ? null : "DLSS：未配置完整的可选桥接与运行时组件。"
+            QueryWidth = displayWidth,
+            QueryHeight = displayHeight,
+            AdapterName = string.IsNullOrWhiteSpace(snapshot.AdapterName) ? null : snapshot.AdapterName,
+            AdapterLuid = snapshot.AdapterLuid,
+            IsWarp = snapshot.IsWarp,
+            LocalVideoMemoryBudgetBytes = snapshot.LocalVideoMemoryBudgetBytes,
+            DeviceUnavailableReason = snapshot.DeviceUnavailableReason,
+            GiUnavailableReason = snapshot.GiUnavailableReason,
+            FsrUnavailableReason = snapshot.FsrUnavailableReason,
+            XeSsUnavailableReason = snapshot.XeSsUnavailableReason,
+            DlssUnavailableReason = snapshot.DlssUnavailableReason
         };
-
-        try
-        {
-            using var renderer = new D3D12FrameRenderer();
-            result = result with
-            {
-                AdapterName = renderer.AdapterName,
-                AdapterLuid = renderer.AdapterLuid,
-                IsWarp = renderer.IsWarp,
-                SpatialUpscalingAvailable = true,
-                LocalVideoMemoryBudgetBytes = QueryLocalVideoMemoryBudget(renderer.AdapterLuid, renderer.IsWarp)
-            };
-            cancellationToken.ThrowIfCancellationRequested();
-            try
-            {
-                var gi = renderer.QueryRayGiCapabilities();
-                result = result with { Gi = gi, GiUnavailableReason = !gi.CompilerAvailable
-                    ? "GI：未找到所需的 DXC 着色器组件。"
-                    : !gi.SoftwareAvailable ? "GI：当前设备未通过软件光照检查。"
-                    : !gi.HardwareAvailable ? "硬件 GI：当前设备未通过 DXR 检查，可使用软件 GI。" : null };
-            }
-            catch (Exception error) when (RecoverableProbeError(error))
-            { result = result with { GiUnavailableReason = "GI：设备查询未完成，当前未开放。" }; }
-            cancellationToken.ThrowIfCancellationRequested();
-
-            if (xessPath is not null)
-            {
-                var queries = new List<D3D12XeSsDeviceQuery>();
-                foreach (var quality in Enum.GetValues<D3D12XeSsQuality>())
-                {
-                    cancellationToken.ThrowIfCancellationRequested();
-                    try
-                    {
-                        var query = renderer.QueryXeSsCapabilities(displayWidth, displayHeight, new()
-                        {
-                            Mode = D3D12TemporalUpscalingMode.XeSs, LoaderPath = xessPath, XeSsQuality = quality
-                        });
-                        queries.Add(query);
-                        if (query.CreateCode is { } createCode && createCode != 0)
-                            break;
-                    }
-                    catch (Exception error) when (RecoverableProbeError(error))
-                    { queries.Add(new(renderer.AdapterName, quality) { Failure = error.Message }); }
-                }
-                result = result with { XeSsQueries = queries.AsReadOnly(), XeSsUnavailableReason =
-                    queries.Any(query => query.Initialized && query.Failure is null) ? null
-                    : "XeSS：安装的组件未通过当前设备与画质检查。" };
-            }
-            cancellationToken.ThrowIfCancellationRequested();
-
-            if (dlssComponentsPresent)
-            {
-                var queries = new List<D3D12DlssDeviceQuery>();
-                foreach (var quality in Enum.GetValues<D3D12DlssQuality>())
-                {
-                    cancellationToken.ThrowIfCancellationRequested();
-                    try
-                    {
-                        var query = renderer.QueryDlssCapabilities(displayWidth, displayHeight, new()
-                        {
-                            Mode = D3D12TemporalUpscalingMode.Dlss, LoaderPath = dlssBridge,
-                            DlssSdkDirectory = dlssDirectory, DlssQuality = quality
-                        });
-                        queries.Add(query);
-                        if (!query.Available || query.NeedsUpdatedDriver)
-                            break;
-                    }
-                    catch (Exception error) when (RecoverableProbeError(error))
-                    { queries.Add(new(renderer.AdapterName, quality) { Failure = error.Message }); }
-                }
-                result = result with { DlssQueries = queries.AsReadOnly(), DlssUnavailableReason =
-                    queries.Any(query => query.Available && query.Initialized && query.Failure is null) ? null
-                    : queries.Any(query => query.NeedsUpdatedDriver) ? "DLSS：当前驱动需要更新。"
-                    : "DLSS：安装的组件未通过当前设备与画质检查。" };
-            }
-        }
-        catch (Exception error) when (RecoverableProbeError(error))
-        { result = result with { DeviceUnavailableReason = "D3D12 设备检查未完成，可重试或检查显卡驱动。" }; }
-        cancellationToken.ThrowIfCancellationRequested();
-
-        if (fsrPath is not null)
-        {
-            try
-            {
-                var fsr = D3D12FsrRuntimeProbe.ProbeCurrentDevice(fsrPath, createContexts: true);
-                result = result with { Fsr = fsr, FsrUnavailableReason = fsr.Status switch
-                {
-                    D3D12FsrRuntimeStatus.ContextCreated or D3D12FsrRuntimeStatus.Executed => null,
-                    D3D12FsrRuntimeStatus.NotInstalled => "FSR：可选运行时组件不完整。",
-                    D3D12FsrRuntimeStatus.NotSupported => "FSR：安装的组件未通过当前设备检查。",
-                    D3D12FsrRuntimeStatus.LoadFailed => "FSR：可选运行时组件加载失败。",
-                    _ => "FSR：运行时查询或上下文初始化未通过。"
-                } };
-            }
-            catch (Exception error) when (RecoverableProbeError(error))
-            { result = result with { FsrUnavailableReason = "FSR：设备查询未完成，当前未开放。" }; }
-        }
-        cancellationToken.ThrowIfCancellationRequested();
-        return result;
     }
 
     internal static ulong? QueryLocalVideoMemoryBudget(long adapterLuid, bool isWarp)
-    {
-        if (!OperatingSystem.IsWindows() || isWarp) return null;
-        try
-        {
-            using var factory = DXGI.CreateDXGIFactory1<IDXGIFactory4>();
-            using var adapter = factory.EnumAdapterByLuid<IDXGIAdapter3>(Vortice.Luid.FromInt64(adapterLuid));
-            var memory = adapter.QueryVideoMemoryInfo(0, MemorySegmentGroup.Local);
-            return memory.Budget > 0 ? memory.Budget : null;
-        }
-        catch (Exception error) when (RecoverableProbeError(error))
-        {
-            return null;
-        }
-    }
-
-    private static bool RecoverableProbeError(Exception error) => error is not (OperationCanceledException or OutOfMemoryException);
+        => D3D12ViewDeviceCapabilitiesService.Instance.QueryLocalVideoMemoryBudget(adapterLuid, isWarp);
 }

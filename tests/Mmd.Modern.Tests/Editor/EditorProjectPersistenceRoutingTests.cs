@@ -221,8 +221,10 @@ public sealed class EditorProjectPersistenceRoutingTests : IAsyncDisposable
             Assert.Empty(classic.MaterialBindings);
             Assert.Same(classic.RenderEngine, classic.CaptureRenderBinding().Engine);
             var state = Assert.IsType<EditorClassicDocumentState>(classic.ProjectMetadata);
-            Assert.NotNull(state.FrozenEffects);
-            Assert.Null(Assert.Single(state.FrozenEffects.RootSeeds).OriginAbsoluteFxPath);
+            Assert.True(state.HasFrozenEffects);
+            var nativeEffects = D3D9ClassicCompatRuntimeFactory.UnwrapEffectsPreparation(state.Effects!);
+            Assert.NotNull(nativeEffects.FrozenEffects);
+            Assert.Null(Assert.Single(nativeEffects.FrozenEffects.RootSeeds).OriginAbsoluteFxPath);
             var surface = classic.Session.Objects.Single().Source.Surface.Snapshot;
             Assert.Equal(new byte[] { 10, 15, 51 }, surface.Materials
                 .Select(material => surface.Textures[material.ToonTexture].Rgba[2]).ToArray());
@@ -1214,7 +1216,7 @@ public sealed class EditorProjectPersistenceRoutingTests : IAsyncDisposable
         {
             string native = Path("Mmd.Modern.D3D9.Compatibility.dll"), d3dx = Path("d3dx9_43.dll"), compiler = Path("d3dcompiler_43.dll");
             File.WriteAllText(native, "fixture"); File.WriteAllText(d3dx, "fixture"); File.WriteAllText(compiler, "fixture");
-            var engine = new EditorCompatibilityRenderEngine(new(native, d3dx, compiler), D3D9SurfaceIsolation.NoConfiguredMmeOrEmm);
+            var engine = new EditorCompatibilityRenderEngine(new(native, d3dx, compiler), Mmd.Modern.ViewOutput.ClassicCompatSurfaceIsolation.NoConfiguredMmeOrEmm);
             return new(engine) { PackageCacheDirectory = Path("classic-cache") };
         }
         public void Dispose() => Directory.Delete(directory, recursive: true);

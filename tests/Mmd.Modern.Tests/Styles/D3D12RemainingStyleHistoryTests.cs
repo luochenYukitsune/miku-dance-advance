@@ -93,7 +93,7 @@ public sealed class D3D12RemainingStyleHistoryTests
             Assert.Equal(aaReason != "None", aa.ResetHistory);
             Assert.Equal(Width, aa.RenderWidth);
             Assert.Equal(Height, aa.RenderHeight);
-            Assert.Contains(session.LastRecordings, record => record.Channel == "fsr:temporal");
+            Assert.Contains(session.LastRecordings, record => record.Channel == "modern-v2:fsr-hdr");
         }
     }
 

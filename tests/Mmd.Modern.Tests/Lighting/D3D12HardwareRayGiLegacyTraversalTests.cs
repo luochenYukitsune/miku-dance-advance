@@ -50,8 +50,8 @@ public sealed class D3D12HardwareRayGiLegacyTraversalTests
     [Fact]
     public void RawIndirectOracleSeesEmissionDifferencesHiddenBySaturatedFinalPixels()
     {
-        var red=Capture(Fixture(1,false,false),LegacyTrace,"sensitivity-red");
-        var green=Capture(Fixture(1,false,false,swapEmission:true),LegacyTrace,"sensitivity-green");
+        var red=Capture(Fixture(1,false,false,saturated:true),LegacyTrace,"sensitivity-red");
+        var green=Capture(Fixture(1,false,false,swapEmission:true,saturated:true),LegacyTrace,"sensitivity-green");
         Assert.Equal(red.Pixels,green.Pixels);
         Assert.False(red.Indirect.AsSpan().SequenceEqual(green.Indirect));
     }
@@ -99,7 +99,7 @@ public sealed class D3D12HardwareRayGiLegacyTraversalTests
         }
     }
 
-    private static OriginalFrameScene Fixture(int layers,bool coincident,bool cutout,bool variedBounds=false,bool swapEmission=false)
+    private static OriginalFrameScene Fixture(int layers,bool coincident,bool cutout,bool variedBounds=false,bool swapEmission=false,bool saturated=false)
     {
         var vertices=new List<SceneVertex>();var indices=new List<uint>();var materials=new List<SceneMaterial>();
         var bindings=new List<OriginalStyleMaterialBinding>();
@@ -118,7 +118,8 @@ public sealed class D3D12HardwareRayGiLegacyTraversalTests
         SceneTexture[] textures=cutout?[new("fully-cutout",1,1,[255,255,255,0])]:[];
         var snapshot=new SceneSnapshot(vertices.ToArray(),indices.ToArray(),materials,textures,
             camera:new(new(0,0,-6),Vector3.Zero,Vector3.UnitY,4.5f,.1f,100),lightDirection:Vector3.Normalize(new(.5f,1,.5f)));
-        return new(new OriginalStyleScene(snapshot,bindings,OriginalStyleProfile.SelectedReference with {TextureSampling=OriginalTextureSampling.PointClamp}));
+        return new(new OriginalStyleScene(snapshot,bindings,(saturated?new OriginalStyleProfile(new(2f),new(2f),Matrix4x4.Identity):OriginalStyleProfile.SelectedReference) with {TextureSampling=OriginalTextureSampling.PointClamp}),
+            options: new(OriginalAlphaBlendMode.Normal, true, false) { ModernV2 = new(ToneMapping: ModernV2ToneMappingMode.None) });
     }
 
     // Accepted uncommitted traversal from d784808, independent of the product candidate.

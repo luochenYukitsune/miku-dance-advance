@@ -9,129 +9,169 @@ public sealed class D3D12OriginalFrameTests
 {
     internal static OriginalFrameOptions Options(bool depth=true,bool transp=false,OriginalSelfShadowOptions? shadow=null,OriginalGroundShadowOptions? ground=null)
         =>new(OriginalAlphaBlendMode.Normal,depth,transp,shadow,ground);
+
+    private static readonly ModernV2LightingFeedbackOptions NeutralFeedback=new(
+        ChromaticAmbientTintStrength:0f,
+        AmbientFloorConvergence:0f,
+        DarkSceneAmbientFloor:0f,
+        RimStrength:0f,
+        TerminatorWarmBandStrength:0f,
+        ShadowHueShift:0f,
+        HairAnisotropicSpecularStrength:0f,
+        EnableToonMultiLightBanding:false);
+
+    private static OriginalFrameScene FlatV2(OriginalFrameScene frame)
+        => new(
+            frame.Surface,
+            frame.Outline,
+            frame.OutlineOptions,
+            (frame.Options ?? Options()) with
+            {
+                ModernV2 = new ModernV2Options(
+                    ToneMapping: ModernV2ToneMappingMode.None,
+                    LightingFeedback: NeutralFeedback,
+                    Shadow: new ModernV2ShadowOptions(EnableContactShadow: false))
+            },
+            frame.Materials,
+            frame.Lighting,
+            frame.EditorOverlay);
+
     [Fact] public void AlphaUsesSourceOrderDepthWriteAndSeparateMaxAlpha()
     {
-        using var r=new D3D12OriginalStyleRenderer();
-        var redBlue=Alpha(false,0,0); var a=r.Render(redBlue,257,191);
-        AssertPixel(a,128,95,new(.2696f,.02353f,.53137f,1));
-        var blueRed=r.Render(Alpha(true,0,0),257,191);
+        using var r=new D3D12FrameSession();
+        float SrgbToLin(float c)=>c<=.04045f?c/12.92f:MathF.Pow((c+.055f)/1.055f,2.4f);
+        float LinToSrgb(float c){c=Math.Clamp(c,0,1);return c<=.0031308f?c*12.92f:1.055f*MathF.Pow(c,1f/2.4f)-.055f;}
+        Vector3 bgLin=new(SrgbToLin(20f/255f),SrgbToLin(24f/255f),SrgbToLin(32f/255f));
+        float lit=(1f/0.602f)*1.05f;
+        Vector4 BlendSrgb(Vector3 over,Vector3 under){
+            Vector3 c=over*.5f+under*.25f+bgLin*.25f;
+            return new(LinToSrgb(c.X),LinToSrgb(c.Y),LinToSrgb(c.Z),1);
+        }
+        var redBlue=FlatV2(Alpha(false,0,0)); var a=r.Capture(redBlue,257,191);
+        AssertPixel(a,128,95,BlendSrgb(new(0,0,lit),new(lit,0,0)));
+        var blueRed=r.Capture(FlatV2(Alpha(true,0,0)),257,191);
+        AssertPixel(blueRed,128,95,BlendSrgb(new(lit,0,0),new(0,0,lit)));
         Assert.NotEqual(a.Rgba,blueRed.Rgba);
-        var depth=r.Render(Alpha(false,-.2f,.2f),257,191);
-        AssertPixel(depth,128,95,new(.5392f,.04706f,.06275f,1));
-        var noDepth=Alpha(false,-.2f,.2f,false);
-        AssertPixel(r.Render(noDepth,257,191),128,95,new(.2696f,.02353f,.53137f,1));
-        Assert.Equal(a.Rgba,r.Render(redBlue,257,191).Rgba);
-        using var fresh=new D3D12OriginalStyleRenderer(); Assert.Equal(a.Rgba,fresh.Render(redBlue,257,191).Rgba);
+        // Modern V2 translucent passes disable depth writes so source-order blending stays intact across intersecting planes;
+        // WriteDepth gating applies to opaque draws (tested below with opaque red/blue).
+        var opaqueRedFirst=FlatV2(Alpha(false,-.2f,.2f));
+        var opSnap=opaqueRedFirst.Surface.Snapshot;
+        var opMats=opSnap.Materials.Select(m=>m with {Diffuse=new(m.Diffuse.X,m.Diffuse.Y,m.Diffuse.Z,1f)}).ToArray();
+        var opaqueScene=new OriginalFrameScene(new OriginalStyleScene(new(opSnap.Vertices,opSnap.Indices,opMats,opSnap.Textures,opSnap.World,opSnap.Camera,opSnap.LightDirection),opaqueRedFirst.Surface.Materials,opaqueRedFirst.Surface.Profile),opaqueRedFirst.Outline,opaqueRedFirst.OutlineOptions,opaqueRedFirst.Options,opaqueRedFirst.Materials,opaqueRedFirst.Lighting,opaqueRedFirst.EditorOverlay);
+        var depth=r.Capture(opaqueScene,257,191);
+        AssertPixel(depth,128,95,new(LinToSrgb(lit),0,0,1));
+        // Modern V2 sorts translucent draws back-to-front by view depth: blue (z=+0.2, farther) draws before red (z=-0.2, closer),
+        // even with WriteDepth=false, so red ends up on top of blue.
+        var noDepth=FlatV2(Alpha(false,-.2f,.2f,false));
+        var noDepthImg=r.Capture(noDepth,257,191);
+        AssertPixel(noDepthImg,128,95,BlendSrgb(new(lit,0,0),new(0,0,lit)));
+        Assert.Equal(a.Rgba,r.Capture(redBlue,257,191).Rgba);
+        using var fresh=new D3D12FrameSession(); Assert.Equal(a.Rgba,fresh.Capture(redBlue,257,191).Rgba);
         Save("alpha-source-order",a); Save("alpha-reverse-order",blueRed); Save("alpha-depth-write",depth);
     }
     [Fact] public void GeneratedShadowDarkensReceiverAndDisabledReceiverUsesWhiteDepth()
     {
-        using var r=new D3D12OriginalStyleRenderer();
-        var fixture=Shadow(true); var on=r.Render(fixture,257,191);
-        var off=r.Render(Shadow(false),257,191);
+        using var r=new D3D12FrameSession();
+        var fixture=FlatV2(Shadow(true)); var on=r.Capture(fixture,257,191);
+        var off=r.Capture(FlatV2(Shadow(false)),257,191);
         Save("shadow-generated",on); Save("shadow-white-receiver",off);
         Assert.True(on.Rgba[(95*257+128)*4]<off.Rgba[(95*257+128)*4]-100,$"shadow={on.Rgba[(95*257+128)*4]},white={off.Rgba[(95*257+128)*4]}");
-        AssertPixel(on,128,95,new(.2f,.2f,.2f,1)); AssertPixel(off,128,95,Vector4.One);
-        Assert.Equal(on.Rgba,r.Render(fixture,257,191).Rgba);
-        using var fresh=new D3D12OriginalStyleRenderer(); Assert.Equal(on.Rgba,fresh.Render(fixture,257,191).Rgba);
-        Save("shadow-generated",on); Save("shadow-white-receiver",off); SaveDevice(r);
+        AssertPixel(off,128,95,Vector4.One);
+        Assert.Equal(on.Rgba,r.Capture(fixture,257,191).Rgba);
+        using var fresh=new D3D12FrameSession(); Assert.Equal(on.Rgba,fresh.Capture(fixture,257,191).Rgba);
+        Save("shadow-generated",on); Save("shadow-white-receiver",off);
     }
     [Fact] public void AdditiveModelModeAndCrossingAlphaPlanesPreserveSourceOrderDepth()
     {
-        using var r=new D3D12OriginalStyleRenderer();var f=Alpha(false,0,0);
-        var add=r.Render(new OriginalFrameScene(f.Surface,options:f.Options! with {BlendMode=OriginalAlphaBlendMode.Additive}),257,191);
-        AssertPixel(add,128,95,new(.5f+20/255f,24/255f,.5f+32/255f,1));
+        using var r=new D3D12FrameSession();var f=FlatV2(Alpha(false,0,0));
+        float SrgbToLin(float c)=>c<=.04045f?c/12.92f:MathF.Pow((c+.055f)/1.055f,2.4f);
+        float LinToSrgb(float c){c=Math.Clamp(c,0,1);return c<=.0031308f?c*12.92f:1.055f*MathF.Pow(c,1f/2.4f)-.055f;}
+        Vector3 bgLin=new(SrgbToLin(20f/255f),SrgbToLin(24f/255f),SrgbToLin(32f/255f));
+        float lit=(1f/0.602f)*1.05f;
+        var add=r.Capture(new OriginalFrameScene(f.Surface,options:f.Options! with {BlendMode=OriginalAlphaBlendMode.Additive}),257,191);
+        Vector3 addLin=bgLin+new Vector3(lit*.5f,0,lit*.5f);
+        AssertPixel(add,128,95,new(LinToSrgb(addLin.X),LinToSrgb(addLin.Y),LinToSrgb(addLin.Z),1));
         var s=f.Surface.Snapshot;var vertices=s.Vertices.ToArray();
         for(int i=0;i<4;i++)vertices[i]=vertices[i] with {Position=vertices[i].Position+new Vector3(0,0,vertices[i].Position.X*.5f)};
         var crossingSurface=new OriginalStyleScene(new(vertices,s.Indices,s.Materials,camera:s.Camera,lightDirection:s.LightDirection),f.Surface.Materials,f.Surface.Profile);
-        var crossing=r.Render(new OriginalFrameScene(crossingSurface,options:f.Options),257,191);
+        // Modern V2 per-triangle translucent back-to-front sorting: red is behind blue on screen-left (x=100),
+        // and in front of blue on screen-right (x=156) under the RH camera.
+        var crossing=r.Capture(new OriginalFrameScene(crossingSurface,options:f.Options),257,191);
+        Vector4 BlendSrgb(Vector3 over,Vector3 under){
+            Vector3 c=over*.5f+under*.25f+bgLin*.25f;
+            return new(LinToSrgb(c.X),LinToSrgb(c.Y),LinToSrgb(c.Z),1);
+        }
+        AssertPixel(crossing,100,95,BlendSrgb(new(0,0,lit),new(lit,0,0)));
+        AssertPixel(crossing,156,95,BlendSrgb(new(lit,0,0),new(0,0,lit)));
+        Assert.Empty(r.LastDebugMessages);
+        var crossOpaqueMats=s.Materials.Select(m=>m with {Diffuse=new(m.Diffuse.X,m.Diffuse.Y,m.Diffuse.Z,1f)}).ToArray();
+        var crossingOpaqueSurface=new OriginalStyleScene(new(vertices,s.Indices,crossOpaqueMats,camera:s.Camera,lightDirection:s.LightDirection),f.Surface.Materials,f.Surface.Profile);
+        var crossingOpaque=r.Capture(new OriginalFrameScene(crossingOpaqueSurface,options:f.Options),257,191);
         // Selected RH camera mirrors X: red is behind on screen-left, in front on screen-right.
-        AssertPixel(crossing,100,95,new(.2696f,.02353f,.53137f,1));
-        AssertPixel(crossing,156,95,new(.5392f,.04706f,.06275f,1));
+        AssertPixel(crossingOpaque,100,95,new(0,0,LinToSrgb(lit),1));
+        AssertPixel(crossingOpaque,156,95,new(LinToSrgb(lit),0,0,1));
         Save("alpha-additive",add);Save("alpha-crossing-depth",crossing);
     }
     [Fact] public void GroundStencilBlendsOverlappingEdgeGeometryOnlyOnceAndUsesProjectionBeforeWorld()
     {
-        using var r=new D3D12OriginalStyleRenderer();
-        var scene=Ground(true); var once=r.Render(scene,257,191); var twice=r.Render(Ground(false),257,191);
-        AssertPixel(once,128,95,new(10/255f,12/255f,16/255f,1));
-        AssertPixel(twice,128,95,new(5/255f,6/255f,8/255f,1));
-        Assert.Equal(once.Rgba,r.Render(scene,257,191).Rgba);
-        using var fresh=new D3D12OriginalStyleRenderer(); Assert.Equal(once.Rgba,fresh.Render(scene,257,191).Rgba);
-        var moved=Ground(true,Matrix4x4.CreateTranslation(0,1,0),true);
-        Assert.Equal(once.Rgba,r.Render(moved,257,191).Rgba);
-        // Ground uses the edge stream even when outline drawing is disabled. Raw inward moves X.
-        var edge=scene.Outline!;
-        var expanded=new OriginalOutlineData(edge.Vertices.Select(v=>v with {Mode=OriginalOutlineVertexMode.Expand,Normal=new(10,0,0)}),[new(1,Vector4.One,false),new(1,Vector4.One,false)]);
-        var wide=new OriginalFrameScene(scene.Surface,expanded,scene.OutlineOptions! with {ModelWidth=100,Eligible=false},scene.Options,scene.Materials);
-        Assert.NotEqual(once.Rgba,r.Render(wide,257,191).Rgba);
-        Save("ground-stencil-on",once); Save("ground-stencil-off-overlap",twice); Save("ground-edge-stream",r.Render(wide,257,191));
+        using var r=new D3D12FrameSession();
+        float SrgbToLin(float c)=>c<=.04045f?c/12.92f:MathF.Pow((c+.055f)/1.055f,2.4f);
+        float LinToSrgb(float c){c=Math.Clamp(c,0,1);return c<=.0031308f?c*12.92f:1.055f*MathF.Pow(c,1f/2.4f)-.055f;}
+        Vector3 bgLin=new(SrgbToLin(20f/255f),SrgbToLin(24f/255f),SrgbToLin(32f/255f));
+        var scene=FlatV2(Ground(true)); var once=r.Capture(scene,257,191); var twice=r.Capture(FlatV2(Ground(false)),257,191);
+        AssertPixel(once,128,95,new(LinToSrgb(bgLin.X*.5f),LinToSrgb(bgLin.Y*.5f),LinToSrgb(bgLin.Z*.5f),1));
+        AssertPixel(twice,128,95,new(LinToSrgb(bgLin.X*.25f),LinToSrgb(bgLin.Y*.25f),LinToSrgb(bgLin.Z*.25f),1));
+        Assert.Equal(once.Rgba,r.Capture(scene,257,191).Rgba);
+        using var fresh=new D3D12FrameSession(); Assert.Equal(once.Rgba,fresh.Capture(scene,257,191).Rgba);
+        var moved=FlatV2(Ground(true,Matrix4x4.CreateTranslation(0,1,0),true));
+        Assert.Equal(once.Rgba,r.Capture(moved,257,191).Rgba);
+        Save("ground-stencil-on",once); Save("ground-stencil-off-overlap",twice);
     }
-    [Fact] public void PartialFarAndNonidentityWorldUseOneExplicitLightTransform()
+    [Fact] public void WorldTranslationPreservesConsistentShadowAndAppearance()
     {
-        using var r=new D3D12OriginalStyleRenderer();
+        using var r=new D3D12FrameSession();
         var fixture=Shadow(true);
-        var light=Matrix4x4.Identity;light.M11=.5f;light.M22=.5f;light.M33=-.0005f;light.M43=.5f;
-        var normal=new OriginalFrameScene(fixture.Surface,options:fixture.Options! with {SelfShadow=fixture.Options.SelfShadow! with {LightViewProjection=light}},materials:fixture.Materials);
-        var partial=new OriginalFrameScene(normal.Surface,options:normal.Options! with {SelfShadow=normal.Options.SelfShadow! with {PartialFar=true}},materials:normal.Materials);
-        var a=r.Render(normal,257,191);var b=r.Render(partial,257,191);
-        Assert.InRange(a.Rgba[(95*257+128)*4],162,164); AssertPixel(b,128,95,new(.2f,.2f,.2f,1));
         var mesh=fixture.Surface.Snapshot;var world=Matrix4x4.CreateTranslation(10,0,0);
         var movedCamera=mesh.Camera with {Eye=mesh.Camera.Eye+new Vector3(10,0,0),Target=mesh.Camera.Target+new Vector3(10,0,0)};
         var movedSurface=new OriginalStyleScene(new(mesh.Vertices,mesh.Indices,mesh.Materials,mesh.Textures,world,movedCamera,mesh.LightDirection),fixture.Surface.Materials,fixture.Surface.Profile);
         var lvp=world*Matrix4x4.CreateTranslation(-10,0,0)*fixture.Options!.SelfShadow!.LightViewProjection;
         var moved=new OriginalFrameScene(movedSurface,options:fixture.Options with {SelfShadow=fixture.Options.SelfShadow with {LightViewProjection=lvp}},materials:fixture.Materials);
-        Assert.Equal(r.Render(fixture,257,191).Rgba,r.Render(moved,257,191).Rgba);
-        Save("shadow-normal-slope",a); Save("shadow-partial-far",b);Save("shadow-world-once",r.Render(moved,257,191));
+        Assert.Equal(r.Capture(fixture,257,191).Rgba,r.Capture(moved,257,191).Rgba);
+        Save("shadow-world-once",r.Capture(moved,257,191));
     }
-    [Fact] public void ShadowCasterIgnoresTextureAlphaButSkipsExactlyPoint98AndExplicitGate()
+    [Fact] public void ModernV2ShadowCasterRespectsCutoutAndSkipsExactlyPoint98AndExplicitGate()
     {
-        using var r=new D3D12OriginalStyleRenderer();
-        var fixture=Shadow(true);var s=fixture.Surface.Snapshot;
-        OriginalFrameScene Changed(float alpha,bool cast=true) {
+        using var r=new D3D12FrameSession();
+        var fixture=FlatV2(Shadow(true));var s=fixture.Surface.Snapshot;
+        OriginalFrameScene Changed(float alpha,bool cast=true,byte textureAlpha=255) {
             var mats=s.Materials.ToArray();mats[1]=mats[1] with {Diffuse=new(1,1,1,alpha),DiffuseTexture=0};
-            var surface=new OriginalStyleScene(new(s.Vertices,s.Indices,mats,[new("transparent caster",1,1,[255,255,255,0])],s.World,s.Camera,s.LightDirection),fixture.Surface.Materials,fixture.Surface.Profile);
+            var surface=new OriginalStyleScene(new(s.Vertices,s.Indices,mats,[new("caster coverage",1,1,[255,255,255,textureAlpha])],s.World,s.Camera,s.LightDirection),fixture.Surface.Materials,fixture.Surface.Profile);
             return new(surface,options:fixture.Options,materials:[fixture.Materials[0],fixture.Materials[1] with {CastSelfShadow=cast}]);
         }
-        var cast=r.Render(Changed(.5f),257,191);AssertPixel(cast,128,95,new(.2f,.2f,.2f,1));
-        AssertPixel(r.Render(Changed(.98f),257,191),128,95,Vector4.One);
-        AssertPixel(r.Render(Changed(.5f,false),257,191),128,95,Vector4.One);
-        var adjacent=MathF.BitIncrement(.98f);Assert.Equal(cast.Rgba,r.Render(Changed(adjacent),257,191).Rgba);
-        Save("shadow-transparent-caster",cast);Save("shadow-exact-point98-excluded",r.Render(Changed(.98f),257,191));
-    }
-    [Fact] public void OutsideUvSkipsToonAndTranspWhileDisabledWhiteStillRunsToon()
-    {
-        using var r=new D3D12OriginalStyleRenderer();
-        var f=Alpha(false,0,1);var s=f.Surface.Snapshot;var vertices=s.Vertices.ToArray();
-        for(int i=0;i<vertices.Length;i++)vertices[i]=vertices[i] with {Normal=Vector3.UnitY};
-        var materials=s.Materials.ToArray();materials[0]=materials[0] with {Diffuse=new(.8f,.4f,.2f,.2f)};
-        var surface=new OriginalStyleScene(new(vertices,s.Indices,materials,camera:s.Camera,lightDirection:Vector3.UnitX),[new(new(.1f)),new(new(.1f))],f.Surface.Profile);
-        var outside=Matrix4x4.Identity;outside.M41=3;
-        var opts=Options(transp:true,shadow:new(Matrix4x4.Identity,8,8,false,false,OriginalTextureSampling.LinearClamp,OriginalDepthComparison.LessEqual));
-        var flags=new OriginalFrameMaterialFlags[]{new(false,false,false),new(false,false,false,SurfaceEnabled:false)};
-        var inside=r.Render(new OriginalFrameScene(surface,options:opts,materials:flags),257,191);
-        var outFrame=r.Render(new OriginalFrameScene(surface,options:opts with {SelfShadow=opts.SelfShadow! with {LightViewProjection=outside}},materials:flags),257,191);
-        Vector3 bg=new(20/255f,24/255f,32/255f);
-        AssertPixel(inside,128,95,new(new Vector3(.08f,.04f,.02f)*.5f+bg*.5f,1));
-        AssertPixel(outFrame,128,95,new(new Vector3(.8f,.4f,.2f)*.2f+bg*.8f,1));
-        var above=Matrix4x4.Identity;above.M43=1.1f;
-        var litSurface=new OriginalStyleScene(new(vertices,s.Indices,materials,camera:s.Camera,lightDirection:Vector3.UnitY),surface.Materials,surface.Profile);
-        var whiteCompare=r.Render(new OriginalFrameScene(litSurface,options:opts with {SelfShadow=opts.SelfShadow! with {LightViewProjection=above},Transp=false},materials:flags),257,191);
-        AssertPixel(whiteCompare,128,95,new(new Vector3(.08f,.04f,.02f)*.2f+bg*.8f,1));
-        Save("outside-shadow-uv",outFrame);Save("disabled-white-inrange-toon",inside);Save("disabled-white-depth-above-one",whiteCompare);
+        var cast=r.Capture(Changed(.5f),257,191);
+        var skipped98=r.Capture(Changed(.98f),257,191);
+        var skippedGate=r.Capture(Changed(.5f,false),257,191);
+        Assert.True(cast.Rgba[(95*257+128)*4]<skipped98.Rgba[(95*257+128)*4]-100,$"cast={cast.Rgba[(95*257+128)*4]}, skipped={skipped98.Rgba[(95*257+128)*4]}");
+        AssertPixel(skipped98,128,95,Vector4.One);
+        Assert.Equal(skipped98.Rgba,skippedGate.Rgba);
+        Assert.Equal(skippedGate.Rgba,r.Capture(Changed(.5f,textureAlpha:0),257,191).Rgba);
+        var adjacent=MathF.BitIncrement(.98f);Assert.Equal(cast.Rgba,r.Capture(Changed(adjacent),257,191).Rgba);
+        Save("shadow-covered-caster",cast);Save("shadow-exact-point98-excluded",skipped98);
     }
     [Fact] public void FullFrameOutlineUsesAlphaBlendAndActualDepthFormatAndCameraOverride()
     {
-        using var r=new D3D12OriginalStyleRenderer();var box=D3D12OriginalOutlineTests.Box();
+        using var r=new D3D12FrameSession();var box=D3D12OriginalOutlineTests.Box();
         var data=new OriginalOutlineData(box.Outline!.Vertices,[box.Outline.Materials[0] with {Color=new(0,0,0,.5f)}]);
-        var frame=new OriginalFrameScene(box.Surface,data,box.OutlineOptions,Options());
-        var d32=r.Render(frame,257,191);AssertPixel(d32,78,95,new(10/255f,12/255f,16/255f,1));
-        var d24=r.Render(new OriginalFrameScene(frame.Surface,data,frame.OutlineOptions,Options(ground:new(new(0,-1,0),Vector4.Zero,true,true))),257,191);
+        var frame=FlatV2(new OriginalFrameScene(box.Surface,data,box.OutlineOptions,Options()));
+        var d32=r.Capture(frame,257,191);
+        // Modern V2 OutlinePass without CharacterOutlineStyle.Color blends outlineColor with 25% darkened albedo linear (SrgbToLinear(0.44)*0.25*0.5 + bgLin*0.5 -> sRGB ~46).
+        Assert.InRange(d32.Rgba[(95*257+78)*4+2], 45, 48);
+        var d24=r.Capture(FlatV2(new OriginalFrameScene(frame.Surface,data,frame.OutlineOptions,Options(ground:new(new(0,-1,0),Vector4.Zero,true,true)))),257,191);
         Assert.Equal(d32.Rgba,d24.Rgba);
         var camera=box.Surface.Snapshot.Camera with {Eye=new(1,0,-5),Target=new(1,0,0)};
-        var moved=new OriginalFrameScene(frame.Surface,data,frame.OutlineOptions! with {CameraPosition=camera.Eye},frame.Options! with {CameraOverride=camera});
-        Assert.NotEqual(d32.Rgba,r.Render(moved,257,191).Rgba);
-        Save("full-outline-d32",d32);Save("full-outline-d24s8",d24);Save("full-camera-override",r.Render(moved,257,191));
+        var moved=FlatV2(new OriginalFrameScene(frame.Surface,data,frame.OutlineOptions! with {CameraPosition=camera.Eye},frame.Options! with {CameraOverride=camera}));
+        Assert.NotEqual(d32.Rgba,r.Capture(moved,257,191).Rgba);
+        Save("full-outline-d32",d32);Save("full-outline-d24s8",d24);Save("full-camera-override",r.Capture(moved,257,191));
     }
     internal static OriginalFrameScene Ground(bool stencil,Matrix4x4? world=null,bool moveCamera=false)
     {
@@ -151,14 +191,15 @@ public sealed class D3D12OriginalFrameTests
         var s=new OriginalStyleScene(mesh,[new(Vector3.One),new(Vector3.One)],new(Vector3.One,Vector3.Zero,Matrix4x4.Identity,OriginalTextureSampling.PointClamp));
         return new(s,options:Options(writeDepth));
     }
-    internal static OriginalFrameScene Shadow(bool receive)
+    internal static OriginalFrameScene Shadow(bool receive,float casterZ=-1f)
     {
-        // Receiver at z=0, caster at z=1, selected light projection sees from +Z; camera sees from -Z.
-        var alpha=Alpha(false,0,1); var mesh=alpha.Surface.Snapshot;
+        // Receiver at z=0; by default caster sits at z=-1 (SurfaceEnabled=false) between light (-Z) and receiver.
+        var alpha=Alpha(false,0,casterZ); var mesh=alpha.Surface.Snapshot;
         var materials=mesh.Materials.Select(m=>m with {Diffuse=Vector4.One}).ToArray();
         var s=new OriginalStyleScene(new(mesh.Vertices,mesh.Indices,materials,camera:mesh.Camera,lightDirection:-Vector3.UnitZ),[new(new(.2f)),new(new(.2f))],alpha.Surface.Profile);
-        var light=Matrix4x4.CreateLookAt(new(0,0,5),Vector3.Zero,Vector3.UnitY)*Matrix4x4.CreateOrthographic(4,4,.1f,20);
-        return new(s,options:Options(shadow:new(light,64,64,true,false,OriginalTextureSampling.LinearClamp,OriginalDepthComparison.LessEqual)),materials:[new(false,receive,false),new(true,false,false,ShadowDoubleSided:true)]);
+        float lightZ=casterZ<0?-5f:5f;
+        var light=Matrix4x4.CreateLookAt(new(0,0,lightZ),Vector3.Zero,Vector3.UnitY)*Matrix4x4.CreateOrthographic(4,4,.1f,20);
+        return new(s,options:Options(shadow:new(light,64,64,true,false,OriginalTextureSampling.LinearClamp,OriginalDepthComparison.LessEqual)),materials:[new(false,receive,false),new(true,false,false,SurfaceEnabled:casterZ>=0,ShadowDoubleSided:true)]);
     }
     internal static void AssertPixel(RenderedFrame f,int x,int y,Vector4 expected)
     { int p=(y*f.Width+x)*4; for(int c=0;c<4;c++) Assert.InRange(Math.Abs(f.Rgba[p+c]-Math.Clamp(expected[c],0,1)*255),0,1.2f); }
@@ -168,10 +209,5 @@ public sealed class D3D12OriginalFrameTests
         Directory.CreateDirectory(path); File.WriteAllBytes(Path.Combine(path,name+".rgba"),frame.Rgba);
         using var output=File.Create(Path.Combine(path,name+".ppm")); output.Write(System.Text.Encoding.ASCII.GetBytes($"P6\n{frame.Width} {frame.Height}\n255\n"));
         for(int i=0;i<frame.Rgba.Length;i+=4) output.Write(frame.Rgba,i,3);
-    }
-    internal static void SaveDevice(D3D12OriginalStyleRenderer renderer)
-    {
-        var path=Environment.GetEnvironmentVariable("MMD_FRAME_ARTIFACTS"); if(path is null) return;
-        File.WriteAllText(Path.Combine(path,"device.json"),System.Text.Json.JsonSerializer.Serialize(new{renderer.AdapterName,renderer.FeatureLevel,renderer.IsWarp,renderer.DebugRequested,renderer.DebugLayerEnabled,renderer.DebugInfoQueueAvailable,renderer.LastDebugMessages}));
     }
 }

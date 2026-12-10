@@ -52,19 +52,6 @@ internal sealed class D3D12VertexBufferPool(D3D12GpuRuntime runtime,D3D12BufferU
         if(scene.IsEmpty)throw new ArgumentException("A vertex buffer requires nonempty geometry.",nameof(scene));
         return GetPayload(stream,default,scene.VertexCount,vertexStride,scene.VertexRevision,scene);
     }
-    internal ID3D12Resource GetExpanded(string stream,Vector4[] positions)
-    {
-        ArgumentNullException.ThrowIfNull(positions);
-        if(positions.Length==0||!D3D12ExpandedPositionRevision.TryGet(positions,out var revision))
-            throw new ArgumentException("An expanded buffer requires a nonempty producer-owned position stream.",nameof(positions));
-        return GetPayload(stream,MemoryMarshal.AsBytes(positions.AsSpan()),positions.Length,16,revision!);
-    }
-    internal ID3D12Resource GetExpanded(string stream,D3D12ExpandedPositions positions)
-    {
-        ArgumentNullException.ThrowIfNull(positions);
-        if(positions.Length==0)throw new ArgumentException("An expanded buffer requires nonempty geometry.",nameof(positions));
-        return GetPayload(stream,default,positions.Length,16,positions.Revision,expanded:positions);
-    }
     internal ID3D12Resource GetOutlineStatic(string stream,OriginalOutlineData staticOutline)
     {
         ArgumentNullException.ThrowIfNull(staticOutline);
@@ -106,7 +93,7 @@ internal sealed class D3D12VertexBufferPool(D3D12GpuRuntime runtime,D3D12BufferU
         if(slots[runtime.SlotIndex] is {} entry)entry.State=state;
     }
     private ID3D12Resource GetPayload(string stream,ReadOnlySpan<byte> payload,int count,int stride,object revision,
-        SceneSnapshot? scene=null,D3D12ExpandedPositions? expanded=null,OriginalOutlineData? outlineStatic=null)
+        SceneSnapshot? scene=null,OriginalOutlineData? outlineStatic=null)
     {
         ObjectDisposedException.ThrowIf(disposed,this);
         ArgumentException.ThrowIfNullOrWhiteSpace(stream);
@@ -141,7 +128,7 @@ internal sealed class D3D12VertexBufferPool(D3D12GpuRuntime runtime,D3D12BufferU
         if(!replacement)runtime.Commands.ResourceBarrierTransition(gpu,ResourceStates.VertexAndConstantBuffer,ResourceStates.CopyDest);
         foreach(var range in ranges)
         {
-            if(scene is null&&expanded is null&&outlineStatic is null)
+            if(scene is null&&outlineStatic is null)
             {
                 CopyRange(gpu,checked(range.Start*stride),payload.Slice(checked(range.Start*stride),checked(range.Count*stride)));
                 continue;
@@ -153,12 +140,7 @@ internal sealed class D3D12VertexBufferPool(D3D12GpuRuntime runtime,D3D12BufferU
             {
                 int chunkIndex=source/vertexChunkSize,chunkOffset=source%vertexChunkSize;
                 int length;
-                if(expanded is not null)
-                {
-                    var chunk=expanded.GetChunk(chunkIndex);length=Math.Min(remaining,chunk.Length-chunkOffset);
-                    CopyRange(gpu,checked(source*stride),MemoryMarshal.AsBytes(chunk.Slice(chunkOffset,length)));
-                }
-                else if(outlineStatic is not null)
+                if(outlineStatic is not null)
                 {
                     var chunk=outlineStatic.GetVertexChunk(chunkIndex);length=Math.Min(remaining,chunk.Length-chunkOffset);
                     CopyRange(gpu,checked(source*stride),MemoryMarshal.AsBytes(chunk.Slice(chunkOffset,length)));
@@ -186,7 +168,6 @@ internal sealed class D3D12VertexBufferPool(D3D12GpuRuntime runtime,D3D12BufferU
         =>(current,previous) switch
         {
             (SceneVertexRevision next,SceneVertexRevision prior)=>next.GetChangedRanges(prior),
-            (D3D12ExpandedPositionRevision next,D3D12ExpandedPositionRevision prior)=>next.GetChangedRanges(prior),
             _=>new[]{new SceneVertexRange(0,count)}
         };
     private ID3D12Resource Hit(Entry entry)

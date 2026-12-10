@@ -81,9 +81,18 @@ internal static class D3D12ViewScene
             if (resolvedCamera is null && cameraPose is { ParentModelIndex: >= 0 })
                 throw new NotSupportedException("A parented camera requires a resolved parent transform before rendering.");
             var camera = resolvedCamera ?? cameraPose!.Value.CreateCamera(cameraParentTransform);
-            var rotation = camera.LeftHanded ? Matrix4x4.CreateLookAtLeftHanded(camera.Eye, camera.Target, camera.Up) : Matrix4x4.CreateLookAt(camera.Eye, camera.Target, camera.Up);
-            rotation.M41 = rotation.M42 = rotation.M43 = 0;
-            options = options with { CameraOverride = camera, SphereRotationOverride = rotation };
+            bool anchorWorldSpaceSphereMap = options.PipelineMode == RenderPipelineMode.ModernV2
+                && (options.ModernV2?.EffectiveFeatures.UseWorldSpaceSphereMap ?? true);
+            if (anchorWorldSpaceSphereMap)
+            {
+                options = options with { CameraOverride = camera };
+            }
+            else
+            {
+                var rotation = camera.LeftHanded ? Matrix4x4.CreateLookAtLeftHanded(camera.Eye, camera.Target, camera.Up) : Matrix4x4.CreateLookAt(camera.Eye, camera.Target, camera.Up);
+                rotation.M41 = rotation.M42 = rotation.M43 = 0;
+                options = options with { CameraOverride = camera, SphereRotationOverride = rotation };
+            }
             if (outline is not null) outline = outline with { CameraPosition = camera.Eye, FovDegrees = camera.VerticalFovDegrees ?? cameraPose?.Fov ?? outline.FovDegrees };
         }
         if (lightPose is { } light)
@@ -126,7 +135,7 @@ internal static class D3D12ViewScene
                     LightViewProjection = ModernDirectionalShadowProjection.Fit(surface.Snapshot), Generate = true, PartialFar = false } };
             }
         }
-        else if (shadowPose is { } shadow)
+        else if (shadowPose is { } shadow && options.PipelineMode != RenderPipelineMode.ModernV2)
         {
             if (cameraPose is not { } shadowCamera || lightPose is not { } shadowLight)
                 throw new NotSupportedException("Animated original self-shadow requires sampled original camera and raw light fields; a resolved world-space eye alone is insufficient.");

@@ -80,10 +80,16 @@ public sealed class D3D12ToonPaletteBandResponseTests
         var continuous=session.Capture(frame,Size,Size,rayGiOptions:options with {ToonResponse=RayGiToonResponse.Continuous});
         byte[] a=Center(off),b=Center(bands),c=Center(continuous);
         Assert.True(b[0]>a[0]+3,"The band response must retain actual traced indirect light.");
+        static float SrgbToLinear(byte b)
+        {
+            float s = b / 255f;
+            return s <= 0.04045f ? s / 12.92f : MathF.Pow((s + 0.055f) / 1.055f, 2.4f);
+        }
         for(int channel=0;channel<3;channel++)
         {
             Assert.True(c[channel]>b[channel]);
-            Assert.InRange(b[channel]-a[channel],0,(c[channel]-a[channel])*.25+2);
+            float aLin=SrgbToLinear(a[channel]),bLin=SrgbToLinear(b[channel]),cLin=SrgbToLinear(c[channel]);
+            Assert.InRange(bLin-aLin,0,(cLin-aLin)*.25f+.01f);
         }
         AssertCoverage(off,bands);
         Assert.Equal(continuous.Rgba,session.Capture(frame,Size,Size,rayGiOptions:options with {ToonResponse=RayGiToonResponse.Continuous}).Rgba);

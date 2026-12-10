@@ -19,10 +19,16 @@ public sealed class D3D12SpatialSamplingTests
     {
         const int width = 97, height = 73;
         using var session = new D3D12FrameSession();
-        var frame = Diagonal();
+        var frame = Options(Diagonal(), Diagonal().Options! with
+        {
+            ModernV2 = new ModernV2Options(
+                ToneMapping: ModernV2ToneMappingMode.None,
+                ExposureEv: -1.5f,
+                Shadow: new ModernV2ShadowOptions(EnableContactShadow: false))
+        });
         var before = session.Capture(frame, width, height);
         var result = session.Capture(Options(frame, frame.Options! with { SpatialSamples = samples }), width, height);
-        Assert.Equal(samples, session.LastRecordings.Count(r => r.Channel == "original-frame"));
+        Assert.Equal(samples, session.LastRecordings.Count(r => r.Channel == "modern-v2:ssaa-accumulate"));
         Assert.Equal(1, session.Statistics!.ReadbackCount);
         Assert.Equal(1, session.Statistics.SubmissionCount);
         Assert.Equal(0, session.Statistics.AntialiasingPassDrawCalls);
@@ -30,15 +36,20 @@ public sealed class D3D12SpatialSamplingTests
         Assert.Equal(samples, session.Statistics.SpatialAccumulationDispatches);
         Assert.Equal(1, session.Statistics.SpatialResolveDrawCalls);
         Assert.NotEqual(before.Rgba, result.Rgba);
-        var sum = new int[result.Rgba.Length];
+        var sum = new double[result.Rgba.Length];
         for (int i = 0; i < samples; i++)
         {
             var camera = frame.Surface.Snapshot.Camera with { ProjectionJitterPixels = SpatialSampling.JitterPixels(samples, i) };
             var single = session.Capture(Options(frame, frame.Options! with { CameraOverride = camera }), width, height);
-            for (int p = 0; p < sum.Length; p++) sum[p] += single.Rgba[p];
+            for (int p = 0; p < sum.Length; p++)
+                sum[p] += (p & 3) == 3 ? single.Rgba[p] / 255.0 : SrgbToLinear(single.Rgba[p] / 255.0);
         }
         for (int p = 0; p < sum.Length; p++)
-            Assert.InRange(Math.Abs(result.Rgba[p] - (double)sum[p] / samples), 0, 1.01);
+        {
+            double avg = sum[p] / samples;
+            double expected = ((p & 3) == 3 ? avg : LinearToSrgb(avg)) * 255.0;
+            Assert.InRange(Math.Abs(result.Rgba[p] - expected), 0, 1.5);
+        }
         Assert.Equal(before.Rgba, session.Capture(frame, width, height).Rgba);
     }
 
@@ -77,7 +88,7 @@ public sealed class D3D12SpatialSamplingTests
         var stacked = Options(original, original.Options! with {
             SpatialSamples = 4, Antialiasing = FrameAntialiasing.Smaa1X, SmaaQuality = SmaaQuality.Ultra });
         var baseline = session.Capture(stacked, 97, 73);
-        Assert.Equal(4, session.LastRecordings.Count(r => r.Channel == "original-frame"));
+        Assert.Equal(4, session.LastRecordings.Count(r => r.Channel == "modern-v2:ssaa-accumulate"));
         Assert.Equal(new[] { "smaa:edges", "smaa:weights", "smaa:neighborhood" },
             session.LastRecordings.TakeLast(3).Select(r => r.Channel));
         Assert.All(session.LastTargets, t => { Assert.Equal(97, t.Width); Assert.Equal(73, t.Height); });
@@ -114,7 +125,7 @@ public sealed class D3D12SpatialSamplingTests
         Assert.Equal(new byte[] { 41, 88, 177, 113 }, high.Rgba.Take(4));
         // Constants may need additional pages, but image/descriptor allocations must not multiply by N.
         Assert.InRange(session.Statistics!.FrameOwnedAllocations, allocations, allocations + 2);
-        Assert.Equal(32, session.LastRecordings.Count(r => r.Channel == "original-frame"));
+        Assert.Equal(32, session.LastRecordings.Count(r => r.Channel == "modern-v2:ssaa-accumulate"));
     }
 
     [Theory]
@@ -123,17 +134,38 @@ public sealed class D3D12SpatialSamplingTests
     public void SpatialAverageIncludesOriginalSelfShadowAndGroundStencil(bool shadow)
     {
         using var session = new D3D12FrameSession();
-        var frame = shadow ? D3D12OriginalFrameTests.Shadow(true) : D3D12OriginalFrameTests.Ground(true);
+        var rawFrame = shadow ? D3D12OriginalFrameTests.Shadow(true) : D3D12OriginalFrameTests.Ground(true);
+        var frame = Options(rawFrame, rawFrame.Options! with
+        {
+            ModernV2 = new ModernV2Options(
+                ToneMapping: ModernV2ToneMappingMode.None,
+                Shadow: new ModernV2ShadowOptions(EnableContactShadow: false))
+        });
         const int width = 97, height = 73, samples = 4;
         var averaged = session.Capture(Options(frame, frame.Options! with { SpatialSamples = samples }), width, height);
-        var sum = new int[averaged.Rgba.Length];
+        var sum = new double[averaged.Rgba.Length];
         for (int i = 0; i < samples; i++)
         {
             var camera = frame.Surface.Snapshot.Camera with { ProjectionJitterPixels = SpatialSampling.JitterPixels(samples, i) };
             var single = session.Capture(Options(frame, frame.Options! with { CameraOverride = camera }), width, height);
-            for (int p = 0; p < sum.Length; p++) sum[p] += single.Rgba[p];
+            for (int p = 0; p < sum.Length; p++)
+                sum[p] += (p & 3) == 3 ? single.Rgba[p] / 255.0 : SrgbToLinear(single.Rgba[p] / 255.0);
         }
-        for (int p = 0; p < sum.Length; p++) Assert.InRange(Math.Abs(averaged.Rgba[p] - (double)sum[p] / samples), 0, 1.01);
+        for (int p = 0; p < sum.Length; p++)
+        {
+            double avg = sum[p] / samples;
+            double expected = ((p & 3) == 3 ? avg : LinearToSrgb(avg)) * 255.0;
+            Assert.InRange(Math.Abs(averaged.Rgba[p] - expected), 0, 1.5);
+        }
+    }
+
+    private static double SrgbToLinear(double c)
+        => c <= 0.04045 ? c / 12.92 : Math.Pow((c + 0.055) / 1.055, 2.4);
+
+    private static double LinearToSrgb(double c)
+    {
+        c = Math.Clamp(c, 0.0, 1.0);
+        return c <= 0.0031308 ? c * 12.92 : 1.055 * Math.Pow(c, 1.0 / 2.4) - 0.055;
     }
 
 

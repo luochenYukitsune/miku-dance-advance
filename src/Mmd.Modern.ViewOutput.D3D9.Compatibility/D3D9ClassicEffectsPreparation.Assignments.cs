@@ -1,3 +1,4 @@
+using Mmd.Modern.Formats;
 using Mmd.Modern.Rendering.D3D9.Compatibility;
 
 namespace Mmd.Modern.ViewOutput.D3D9.Compatibility;

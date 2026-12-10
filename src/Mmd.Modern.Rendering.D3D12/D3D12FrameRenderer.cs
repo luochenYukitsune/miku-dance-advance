@@ -28,7 +28,6 @@ public sealed partial class D3D12FrameRenderer : IDisposable
     private readonly bool ownsRuntime;
     private readonly D3D12GpuCache cache;
     private readonly D3D12FrameDescriptorHeaps frameDescriptors;
-    private readonly D3D12OriginalStyleRenderer originalRecorder;
     private D3D12RayGiRenderer? rayGiRenderer;
     private D3D12PathTracingRenderer? pathTracingRenderer;
     private D3D12SmaaPass? smaaPass;
@@ -36,13 +35,7 @@ public sealed partial class D3D12FrameRenderer : IDisposable
     private D3D12NativeTaaPass? nativeTaaPass;
     private D3D12Fsr1Pass? fsr1Pass;
     private D3D12RcasPass? rcasPass;
-    private D3D12ScreenSpaceAoPass? ssaoPass;
-    private D3D12DepthRimPass? depthRimPass;
     private D3D12RenderScalePass? renderScalePass;
-    private D3D12DiffusionPass? diffusionPass;
-    private D3D12BloomPass? bloomPass;
-    private D3D12ToneCurvePass? toneCurvePass;
-    private D3D12ExposurePass? exposurePass;
     private D3D12PostProcessPass? postProcessPass;
     private D3D12SkyEnvironmentPass? skyEnvironmentPass;
     private D3D12SpatialAccumulationPass? spatialPass;
@@ -51,8 +44,6 @@ public sealed partial class D3D12FrameRenderer : IDisposable
     private D3D12FsrTemporalPass? temporalPass;
     private D3D12XeSsTemporalPass? xeSsTemporalPass;
     private D3D12DlssTemporalPass? dlssTemporalPass;
-    private D3D12TemporalInputPass? temporalInputs;
-    private D3D12TemporalColorTransfer? temporalColor;
     private readonly D3D12TemporalHistory temporalHistory = new();
     private readonly D3D12TemporalHistory nativeTaaHistory = new();
     private readonly MipmapTextureCache mipmapCache = new();
@@ -65,8 +56,6 @@ public sealed partial class D3D12FrameRenderer : IDisposable
         D3D12XeSsQuality XeSsQuality, D3D12DlssQuality DlssQuality, string? DlssSdkDirectory, bool HdrInput)? temporalConfiguration;
     public D3D12TemporalUpscalingStatistics? TemporalUpscalingStatistics { get; private set; }
     public D3D12CaptureMemoryStatistics? CaptureMemoryStatistics { get; private set; }
-    internal D3D12VisibilityStatistics? VisibilityStatistics=>originalRecorder.LastVisibilityStatistics;
-    private readonly bool ownsOriginalRecorder;
     private ID3D12Device device=>runtime.Device;
     private ID3D12GraphicsCommandList commands=>runtime.Commands;
     private ID3D12InfoQueue? debugQueue=>runtime.DebugQueue;
@@ -88,10 +77,8 @@ public sealed partial class D3D12FrameRenderer : IDisposable
     public IReadOnlyList<string> LastDebugMessages { get; private set; } = [];
     public IReadOnlyList<D3D12RecordingRecord> LastRecordings {get;private set;}=[];
     public D3D12RayGiStatistics? RayGiStatistics => rayGiRenderer?.LastStatistics;
-    public D3D12NativeLightStatistics? NativeLightStatistics => originalRecorder.LastNativeLightStatistics;
-    public D3D12ClusteredLightStatistics? ClusteredLightStatistics => originalRecorder.LastClusteredLightStatistics;
+    public D3D12NativeLightStatistics? NativeLightStatistics { get; private set; }
     public D3D12PathTracingStatistics? PathTracingStatistics => pathTracingRenderer?.LastStatistics;
-    internal D3D12OriginalStyleRenderer OriginalRecorder => originalRecorder;
     internal bool LastNativeTaaReset => nativeTaaPass?.LastReset ?? false;
     internal string LastNativeTaaResetReason { get; private set; } = "None";
     internal int NativeTaaPhase => nativeTaaHistory.Phase;
@@ -127,10 +114,9 @@ public sealed partial class D3D12FrameRenderer : IDisposable
     }
 
     public D3D12FrameRenderer():this(new D3D12GpuRuntime(),true) {}
-    internal D3D12FrameRenderer(D3D12GpuRuntime runtime,bool ownsRuntime=false,D3D12OriginalStyleRenderer? originalRecorder=null)
+    internal D3D12FrameRenderer(D3D12GpuRuntime runtime,bool ownsRuntime=false)
     {
         this.runtime=runtime;this.ownsRuntime=ownsRuntime;cache=new(runtime);frameDescriptors=new(runtime);
-        this.originalRecorder=originalRecorder??new D3D12OriginalStyleRenderer(runtime);ownsOriginalRecorder=originalRecorder is null;
         AdapterName=runtime.AdapterName;IsWarp=runtime.IsWarp;FeatureLevel=runtime.FeatureLevel;
     }
 
@@ -222,6 +208,7 @@ public sealed partial class D3D12FrameRenderer : IDisposable
     {
         var antialiasing = frame.Options?.Antialiasing ?? FrameAntialiasing.Off;
         bool pathTracing = frame.Options?.PipelineMode == RenderPipelineMode.PathTracing;
+        bool modernV2 = frame.Options?.PipelineMode == RenderPipelineMode.ModernV2;
         if (pathTracing)
         {
             if (spatialMode != D3D12SpatialUpscalingMode.Off || temporalMode != D3D12TemporalUpscalingMode.Off
@@ -243,7 +230,8 @@ public sealed partial class D3D12FrameRenderer : IDisposable
         if (frame.Options?.AlphaOutput == FrameAlphaOutput.Straight)
         {
             D3D12AlphaResolvePass.ValidateCoverage(frame);
-            if (temporalMode != D3D12TemporalUpscalingMode.Off || spatialMode != D3D12SpatialUpscalingMode.Off)
+            bool allowV2Fsr1 = modernV2 && temporalMode == D3D12TemporalUpscalingMode.Off && spatialMode == D3D12SpatialUpscalingMode.Fsr1;
+            if (temporalMode != D3D12TemporalUpscalingMode.Off || (spatialMode != D3D12SpatialUpscalingMode.Off && !allowV2Fsr1))
                 throw new NotSupportedException("Straight-alpha output with spatial/temporal upscaling requires an explicit coverage contract and is not supported.");
             if (antialiasing == FrameAntialiasing.Taa)
                 throw new NotSupportedException("Native TAA currently requires an opaque composited background; straight-alpha output is unsupported.");
@@ -278,7 +266,8 @@ public sealed partial class D3D12FrameRenderer : IDisposable
         }
         if (OriginalFrameMath.IsMsaa(antialiasing) && (spatialMode != D3D12SpatialUpscalingMode.Off || (frame.Options?.SpatialSamples ?? 1) != 1))
             throw new NotSupportedException("MSAA cannot be combined with spatial supersampling, FSR1, or temporal upscaling.");
-        if (spatialMode == D3D12SpatialUpscalingMode.Fsr1 && frame.Options?.BackgroundColor is { W: not 1f })
+        if (spatialMode == D3D12SpatialUpscalingMode.Fsr1 && frame.Options?.BackgroundColor is { W: not 1f }
+            && !(modernV2 && frame.Options?.AlphaOutput == FrameAlphaOutput.Straight))
             throw new NotSupportedException("FSR1 currently requires an opaque background; transparent coverage reconstruction is not implemented.");
         if (spatialMode == D3D12SpatialUpscalingMode.Fsr1 && spatialEnableRcas && sharpening is { IsActive: true })
             throw new NotSupportedException("FSR1 RCAS (EnableRcas = true) cannot be combined with standalone RCAS sharpening (Sharpening.Enabled = true); disable one to avoid double RCAS sharpening.");
@@ -457,14 +446,10 @@ public sealed partial class D3D12FrameRenderer : IDisposable
         disposed = true;
         mipmapCache.Clear();
         targetRecorder.Clear();
-        depthRimPass = null;
-        bloomPass = null;
-        toneCurvePass = null;
         // Native upscalers may report a teardown error after device loss. Release
         // independent pools and the owning device before reporting those failures.
-        IDisposable?[] resources = [temporalPass, xeSsTemporalPass, dlssTemporalPass, nativeTaaPass, temporalInputs,
-            rayGiRenderer, pathTracingRenderer, frameDescriptors, cache, ownsOriginalRecorder ? originalRecorder : null,
-            ownsRuntime ? runtime : null];
+        IDisposable?[] resources = [temporalPass, xeSsTemporalPass, dlssTemporalPass, nativeTaaPass,
+            rayGiRenderer, pathTracingRenderer, frameDescriptors, cache, ownsRuntime ? runtime : null];
         List<Exception>? failures = null;
         foreach (var resource in resources)
         {

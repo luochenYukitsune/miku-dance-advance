@@ -29,7 +29,10 @@ public static class XAccessoryAdapter
                 }
             }
             return new SceneMaterial(material.Name, range.StartIndex, range.IndexCount, material.Diffuse, material.Specular,
-                material.Emissive, material.SpecularPower, texture);
+                Vector3.Zero, material.SpecularPower, texture)
+            {
+                Emission = ClampFiniteNonNegative(material.Emissive),
+            };
         }).ToArray();
         var vertices = document.Vertices.Select(v => v with { Position = v.Position * unitScale }).ToArray();
         var snapshot = new SceneSnapshot(vertices, document.Indices.ToArray(), materials, textures);
@@ -45,4 +48,9 @@ public static class XAccessoryAdapter
         diagnostics.Add("Accessory surface uses neutral material/texture inputs. Original MMD accessory shader and unit parity require their separate renderer validation.");
         return new(frame, diagnostics.AsReadOnly());
     }
+
+    private static Vector3 ClampFiniteNonNegative(Vector3 value) => new(
+        float.IsFinite(value.X) && value.X > 0f ? value.X : 0f,
+        float.IsFinite(value.Y) && value.Y > 0f ? value.Y : 0f,
+        float.IsFinite(value.Z) && value.Z > 0f ? value.Z : 0f);
 }

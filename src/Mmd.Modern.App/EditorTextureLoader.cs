@@ -82,7 +82,7 @@ public static class EditorTextureLoader
     private static SceneTexture LoadPfim(Stream input, string name, bool dds, CancellationToken token)
     {
         var config = new PfimConfig(decompress: true, applyColorMap: true);
-        bool flipX = false, flipY = false, opaque = false;
+        bool flipX = false, flipY = false, opaque = false, checkZeroAlphaTga = false;
         if (dds) opaque = ValidateDds(input);
         else
         {
@@ -108,7 +108,7 @@ public static class EditorTextureLoader
             ValidateTargaPayload(input, header.Width, header.Height, header.PixelDepthBytes, compressed, token);
             flipX = header.Orientation is TargaHeader.TargaOrientation.BottomRight or TargaHeader.TargaOrientation.TopRight;
             flipY = header.Orientation is TargaHeader.TargaOrientation.TopLeft or TargaHeader.TargaOrientation.TopRight;
-            opaque = !indexed && header.PixelDepthBits == 32 && (descriptor & 15) == 0;
+            checkZeroAlphaTga = !indexed && header.PixelDepthBits == 32 && (descriptor & 15) == 0;
         }
         input.Position = 0;
         token.ThrowIfCancellationRequested();
@@ -126,6 +126,7 @@ public static class EditorTextureLoader
         if (image.Compressed || image.Stride < image.Width * bytes || image.DataLen < required || image.Data.LongLength < required)
             throw new InvalidDataException(EditorLocalization.Text("解码后的贴图行跨度或像素长度无效。"));
         byte[] rgba = new byte[checked(image.Width * image.Height * 4)];
+        bool hasNonZeroAlpha = false, hasNonZeroRgb = false;
         for (int y = 0; y < image.Height; y++)
         {
             token.ThrowIfCancellationRequested();
@@ -135,11 +136,25 @@ public static class EditorTextureLoader
                 int source = sourceRow + (flipX ? image.Width - 1 - x : x) * bytes;
                 int target = (y * image.Width + x) * 4;
                 // Pfim's Rgb24/Rgba32 data are BGR/BGRA, as its official Skia sample documents.
-                rgba[target] = image.Data[source + (bytes == 1 ? 0 : 2)];
-                rgba[target + 1] = image.Data[source + (bytes == 1 ? 0 : 1)];
-                rgba[target + 2] = image.Data[source];
-                rgba[target + 3] = bytes == 4 && !opaque ? image.Data[source + 3] : (byte)255;
+                byte r = image.Data[source + (bytes == 1 ? 0 : 2)];
+                byte g = image.Data[source + (bytes == 1 ? 0 : 1)];
+                byte b = image.Data[source];
+                byte a = bytes == 4 && !opaque ? image.Data[source + 3] : (byte)255;
+                rgba[target] = r;
+                rgba[target + 1] = g;
+                rgba[target + 2] = b;
+                rgba[target + 3] = a;
+                if (checkZeroAlphaTga)
+                {
+                    hasNonZeroAlpha |= a != 0;
+                    hasNonZeroRgb |= (r | g | b) != 0;
+                }
             }
+        }
+        if (checkZeroAlphaTga && bytes == 4 && !hasNonZeroAlpha && hasNonZeroRgb)
+        {
+            for (int i = 3; i < rgba.Length; i += 4)
+                rgba[i] = 255;
         }
         return new(name, image.Width, image.Height, rgba);
     }

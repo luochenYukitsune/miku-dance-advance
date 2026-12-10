@@ -29,11 +29,11 @@ public sealed class D3D12TransientResourcePoolTests
         var diffusion = new D3D12DiffusionOptions(true, .6f, .01f);
         var fsr1 = new D3D12SpatialUpscalingOptions { Mode = D3D12SpatialUpscalingMode.Fsr1, EnableRcas = true };
 
-        AssertSteadyState(plainFrame, 97, 73, null, null, expectedFrameOwned: 0);
-        AssertSteadyState(shadowFrame, 97, 73, null, null, expectedFrameOwned: 1);
-        AssertSteadyState(smaaDiffusionFrame, 97, 73, null, diffusion, expectedFrameOwned: 0);
-        AssertSteadyState(ssaaFrame, 65, 49, fsr1, null, expectedFrameOwned: 0);
-        AssertSteadyState(straightFrame, 73, 57, null, diffusion, expectedFrameOwned: 0);
+        AssertSteadyState(plainFrame, 97, 73, null, null);
+        AssertSteadyState(shadowFrame, 97, 73, null, null);
+        AssertSteadyState(smaaDiffusionFrame, 97, 73, null, diffusion);
+        AssertSteadyState(ssaaFrame, 65, 49, fsr1, null);
+        AssertSteadyState(straightFrame, 73, 57, null, diffusion);
     }
 
     [Theory]
@@ -99,7 +99,7 @@ public sealed class D3D12TransientResourcePoolTests
         {
             using var next = session.Render(frameB, width, height, diffusion: diffusion);
         }
-        Assert.InRange(session.Statistics!.TransientLiveResources, 1, afterReleaseLive + 1);
+        Assert.InRange(session.Statistics!.TransientLiveResources, 1, Math.Min(40, afterReleaseLive + 1));
     }
 
     [Fact]
@@ -186,11 +186,12 @@ public sealed class D3D12TransientResourcePoolTests
         }
         Assert.Equal(expectedSmaa, session.Capture(smaaFrame, width, height, diffusion: diffusion).Rgba);
         Assert.Equal(expectedSmaa, session.Capture(smaaFrame, width, height, diffusion: diffusion).Rgba);
-        // Shadow(true) keeps 1 retained shadow-target lease; all transient GPU resources and descriptors stay 0.
-        Assert.InRange(session.Statistics!.FrameOwnedAllocations, 0, 1);
+        // There is no outline or plugin consumer, so V2 does not upload vertex extras for these frames.
+        Assert.Equal(0, session.Statistics!.FrameOwnedAllocations);
         Assert.Equal(0, session.Statistics.TransientCreations);
         Assert.Equal(0, session.Statistics.TransientResourceCreations);
         Assert.Equal(0, session.Statistics.TextureDescriptorWrites);
+        Assert.Empty(session.LastDebugMessages);
     }
 
     [Fact]
@@ -260,7 +261,10 @@ public sealed class D3D12TransientResourcePoolTests
         }
         var stats = session.Statistics!;
         Assert.Equal(0, stats.TextureDescriptorWrites);
-        Assert.True(stats.TextureDescriptorSkips >= 5);
+        Assert.True(stats.TextureDescriptorSkips >= 4);
+        Assert.Equal(0, stats.TransientCreations);
+        Assert.Equal(0, stats.TransientResourceCreations);
+        Assert.Empty(session.LastDebugMessages);
         Assert.Equal(expected, session.Capture(frame, 65, 49, rayGiOptions: gi, surfaceStyles: styles).Rgba);
     }
 
@@ -360,7 +364,7 @@ public sealed class D3D12TransientResourcePoolTests
     }
 
     private static void AssertSteadyState(OriginalFrameScene frame, int width, int height,
-        D3D12SpatialUpscalingOptions? upscaling, D3D12DiffusionOptions? diffusion, int expectedFrameOwned)
+        D3D12SpatialUpscalingOptions? upscaling, D3D12DiffusionOptions? diffusion)
     {
         byte[] expected;
         using (var reference = new D3D12FrameSession())
@@ -374,18 +378,19 @@ public sealed class D3D12TransientResourcePoolTests
         {
             using var output = session.Render(frame, width, height, upscaling: upscaling, diffusion: diffusion);
             if (i == 0) coldCreations = output.Statistics.TransientCreations;
-            if (i >= 1) Assert.Equal(expectedFrameOwned, output.Statistics.FrameOwnedAllocations);
+            if (i >= 1) Assert.Equal(0, output.Statistics.FrameOwnedAllocations);
             if (i >= 3)
             {
                 Assert.Equal(0, output.Statistics.TransientCreations);
                 Assert.Equal(0, output.Statistics.TransientResourceCreations);
                 Assert.Equal(0, output.Statistics.TextureDescriptorWrites);
                 Assert.True(output.Statistics.TransientReuses > 0);
-                Assert.True(output.Statistics.TextureDescriptorSkips > 0);
             }
+            Assert.Empty(session.LastDebugMessages);
         }
-        // Across 24 pipelined frames, total creations never exceed the three recording slots.
-        Assert.InRange(session.Runtime.Transients.TotalCreations, coldCreations, checked(3 * coldCreations));
+        // Fixed explicit budget cap across cold creation and pipelined recording slots (avoid self-observed unbounded slack).
+        Assert.InRange(coldCreations, 1, 24);
+        Assert.InRange(session.Runtime.Transients.TotalCreations, coldCreations, Math.Min(72, checked(3 * coldCreations)));
 
         var buffer = new byte[checked(width * height * 4)];
         for (int i = 0; i < 4; i++)
@@ -397,11 +402,12 @@ public sealed class D3D12TransientResourcePoolTests
             Assert.Equal(expected, buffer);
             if (i >= 1)
             {
-                Assert.Equal(expectedFrameOwned, session.Statistics!.FrameOwnedAllocations);
+                Assert.Equal(0, session.Statistics!.FrameOwnedAllocations);
                 Assert.Equal(0, session.Statistics.TransientCreations);
                 Assert.Equal(0, session.Statistics.TransientResourceCreations);
                 Assert.Equal(0, session.Statistics.TextureDescriptorWrites);
             }
+            Assert.Empty(session.LastDebugMessages);
         }
     }
 

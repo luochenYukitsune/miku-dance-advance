@@ -1,6 +1,7 @@
 using System.Runtime.InteropServices;
 using System.Numerics;
 using Mmd.Modern.Application;
+using Mmd.Modern.Core;
 using Mmd.Modern.ViewOutput;
 using Mmd.Modern.ViewOutput.D3D12;
 using System.Text.Json;
@@ -39,7 +40,7 @@ public sealed class D3D12CharacterXeSsSessionTests(ITestOutputHelper output)
     {
         var frame = D3D12CharacterFsrSessionTests.Character();
         using var session = new D3D12FrameSession();
-        using var original = new D3D12OriginalStyleRenderer();
+        using var original = new D3D12FrameRenderer();
         var baseline = original.Render(frame, 96, 72);
         Assert.Equal(baseline.Rgba, session.Capture(frame, 96, 72).Rgba);
         var options = Options(quality);
@@ -63,8 +64,8 @@ public sealed class D3D12CharacterXeSsSessionTests(ITestOutputHelper output)
         if (quality == D3D12XeSsQuality.AntiAliasing)
         { Assert.Equal(96, stats.RenderWidth); Assert.Equal(72, stats.RenderHeight); }
         else Assert.InRange(stats.RenderWidth, 1, 95);
-        Assert.Contains(session.LastRecordings, item => item.Channel == "xess:temporal");
-        Assert.DoesNotContain(session.LastRecordings, item => item.Channel == "fsr:temporal");
+        Assert.Contains(session.LastRecordings, item => item.Channel == "modern-v2:xess-hdr");
+        Assert.DoesNotContain(session.LastRecordings, item => item.Channel == "modern-v2:fsr-hdr");
         Assert.Equal(96 * 72 * 4, captured.Rgba.Length);
         int inside = (40 * 96 + 36) * 4;
         for (int channel = 0; channel < 3; channel++)
@@ -120,7 +121,12 @@ public sealed class D3D12CharacterXeSsSessionTests(ITestOutputHelper output)
         var quality = new ViewQualityOptions(TemporalUpscaling: new() { Mode = ViewTemporalUpscalingMode.Fsr, QualityPreset = ViewTemporalQualityPreset.Quality });
         var request = new ExportRequest(new(96, 72, new(30), 0, 2), quality).Render;
         await using var renderer = new D3D12ViewRenderer(request, loader);
-        var scene = D3D12CharacterFsrSessionTests.Character();
+        var source = D3D12CharacterFsrSessionTests.Character();
+        // World-space sphere maps are now the default. Exercise the supported
+        // camera-space path so this still tests a changing sphere rotation.
+        var options = source.Options! with { ModernV2 = new(Features: new(UseWorldSpaceSphereMap: false)) };
+        var scene = new OriginalFrameScene(source.Surface, source.Outline, source.OutlineOptions, options,
+            source.Materials, source.Lighting, source.EditorOverlay);
         var plan = new OfflineFramePlan(96, 72, new(30), 0, 2);
         PmmCameraPose Pose(int index) => new(Vector3.Zero, new(0, index * .08f, 0), -5, 45, true);
         OfflineFrame Frame(int index) => new(plan.GetSample(index), 96, 72, scene, Pose(index), null, null);

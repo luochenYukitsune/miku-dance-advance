@@ -75,7 +75,7 @@ public sealed class D3D12OrthographicXeSsTests(ITestOutputHelper output)
     {
         var frame = OrthographicXeSsFixture.Create(); var options = Options(quality);
         using var session = new D3D12FrameSession();
-        using var native = new D3D12OriginalStyleRenderer();
+        using var native = new D3D12FrameRenderer();
         var baseline = native.Render(frame, Width, Height);
         Assert.Equal(baseline.Rgba, session.Capture(frame, Width, Height).Rgba);
         for (int i = 0; i < 8; i++)
@@ -90,8 +90,8 @@ public sealed class D3D12OrthographicXeSsTests(ITestOutputHelper output)
         Assert.True(stats.XeSsDeviceQuery!.Initialized);
         Assert.Equal(stats.XeSsDeviceQuery.InputWidth, stats.RenderWidth);
         Assert.Equal(stats.XeSsDeviceQuery.InputHeight, stats.RenderHeight);
-        Assert.Contains(session.LastRecordings, p => p.Channel == "xess:temporal");
-        Assert.DoesNotContain(session.LastRecordings, p => p.Channel == "fsr:temporal");
+        Assert.Contains(session.LastRecordings, p => p.Channel == "modern-v2:xess-hdr");
+        Assert.DoesNotContain(session.LastRecordings, p => p.Channel == "modern-v2:fsr-hdr");
         // Analytical fixture locations: red left half, transparent right half reveals blue.
         AssertNearNative(baseline, stable, -.63f, 0);
         AssertNearNative(baseline, stable, -.26f, 0);

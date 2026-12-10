@@ -4,13 +4,13 @@ title: D3D12 渲染扩展
 
 # Direct3D 12 渲染管线扩展
 
-Domain 3 通过三项能力向现代 Direct3D 12 管线开放扩展：`rendering.styles`（支持 V1 与 Modern V2 表面/描边画风）、`rendering.postprocess`（屏幕空间后处理效果栈）以及 `rendering.environment`（可选天空与环境光 IBL）。
+Domain 3 通过三项能力向现代 Direct3D 12 管线开放扩展：`rendering.styles`（Modern V2 表面/描边画风）、`rendering.postprocess`（屏幕空间后处理效果栈）以及 `rendering.environment`（可选天空与环境光 IBL）。
 
-传统渲染引擎（Direct3D 9 / MME）不加载也不执行这些现代渲染插件，依然保持原版 MMD/MME 着色行为。
+可选装的传统渲染引擎（Classic，Direct3D 9 / MME）是独立后端，不是现代引擎的自动回退路径；它不加载也不执行这些现代渲染插件，依然保持原版 MMD/MME 着色行为。
 
-> **画风插件着色器双代并存说明**：`rendering.styles` 同时支持两代着色器 ABI——面向 V1 前向管线的 **V1 ABI（FXC SM 5.1 / `space2` 钩子）**，以及面向默认 **现代卡通 V2（`ModernV2`）** 管线的 **V2 ABI（`IModernV2RenderingStyleDefinition`，DXC SM 6.0+ 模块化 `.hlsli`）**。
-> - 仅实现 `IRenderingStyleDefinition` 的旧 V1 插件在 `Forward` / `ClusteredForward`（以及旧硬件从 V2 回退到 V1 时）保持 **100% 二进制与运行兼容**；在 `ModernV2` 下则会沿用其解析出的调色板与描边数值交由内置 V2 表面着色，**自定义 V1 `space2` HLSL 钩子不会在 `ModernV2` 中执行**。
-> - 随附的三套官方画风（`星穹铁道`、`鸣潮`、`终末地`）均在同一个画风类上同时实现了 V1 与 `IModernV2RenderingStyleDefinition`，推荐新插件直接补齐 V2 模块以获得完整现代卡通 V2 体验。
+> **Modern V2 是现代引擎唯一的画风管线**（DXC SM 6.0+ 模块化 `.hlsli`）；V1 前向 / 分簇前向管线及自动硬件回退已退役。
+> - 插件程序集能加载，不代表其画风能渲染。选中的已注册画风若只实现 `IRenderingStyleDefinition` 而未声明 V2 ABI，预览和导出的画风预检会抛出 `NotSupportedException`，不会改用其调色板和描边数值继续渲染。
+> - 随附的三套官方画风（`星穹铁道`、`鸣潮`、`终末地`）均基于 `IModernV2RenderingStyleDefinition` 实现模块化着色器，新插件请直接实现 V2 接口。
 
 ---
 
@@ -18,11 +18,11 @@ Domain 3 通过三项能力向现代 Direct3D 12 管线开放扩展：`rendering
 
 过去在 V1 里，插件把片段源码用字符串拼接进宿主大着色器（FXC SM 5.1），一旦同时开表面钩子和描边钩子就容易遇到寄存器或常量宏冲突。**Modern V2 改用 DXC SM 6.0+ 原生 `#include` 模块化编译与模拟无绑定资源（Simulated Bindless）**——也就是把所有材质参数和贴图编号放到统一的全局根签名表里按索引直接读取，配合 `ID3D12PipelineLibrary` 管线缓存，彻底省去字符串拼接与反复切换签名的开销，并让插件直接接入线性 HDR、刘海投脸、眉眼透发与 TAA 反应遮罩。
 
-### 1.1 接口接入与 V1 向后兼容
+### 1.1 接入 V2 画风接口
 
 在继承 `RenderingStyleDefinitionBase`（仍属于 `IRenderingStyleDefinition`）的同时实现 `IModernV2RenderingStyleDefinition`：
 
-- `SupportedShaderAbi`：返回 `StyleShaderAbiVersion.V2`（如果只支持 V1 则无需实现该接口，保持 V1 运行兼容）。
+- `SupportedShaderAbi`：返回 `StyleShaderAbiVersion.V2`。插件 API 2 与画风着色器 ABI V2 是不同的契约；更新插件清单的 `apiVersion` 不会迁移画风着色器。
 - `GetV2ShaderModules()`：返回一组 `StyleV2ShaderModule`，每个模块声明自己的 `ModuleId`、HLSL 源码、入口函数名（默认表面求值 `StyleV2ShaderAbi.DefaultSurfaceEntryPoint`，即 `"MdaV2EvaluateSurface"`；描边染色为 `StyleV2ShaderAbi.DefaultOutlineColorEntryPoint`，即 `"MdaV2EvaluateOutlineColor"`）、`Features`（`StyleV2SurfaceFeatures`）、`GeometryInputs`（`StyleV2GeometryInputs`）以及随模块打包的虚拟头文件 `IncludeFiles`（`StyleV2ShaderIncludeFile`）。
 - `BuildV2MaterialDrawData(StyleDrawContext context, StyleV2SemanticRole semanticRole)`：按材质与细分部位角色（`Body`、`Face`、`Eye`、`Eyebrow`、`Eyelash`、`Hair`、`Skin`、`Cloth`、`Metal`、`Stage`、`Translucent` 共 11 类）返回 `StyleV2DrawData`。
 
@@ -94,11 +94,11 @@ float3 MdaV2EvaluateOutlineColor(MdaV2OutlineInput oIn, DrawConstantsData drawDa
 
 ---
 
-## 二、V1 表面画风与着色器钩子（`rendering.styles`）
+## 二、画风基础契约与 V1 迁移对照
 
 ### 2.1 画风定义与 `RenderingStyleDefinitionBase`
 
-自定义画风需要实现 `IRenderingStyleProvider`，返回一个或多个 `IRenderingStyleDefinition`。建议直接继承 `RenderingStyleDefinitionBase`——它已经内置了日/中/英材质部位自动猜测（`Body` / `Face` / `Eye` / `Hair`）和安全的参数基线（例如 `DefaultStylizedShading.Contrast` 默认为 `0f`）。
+自定义画风需要实现 `IRenderingStyleProvider`，返回一个或多个 `IRenderingStyleDefinition`，供 Modern V2 渲染的画风还须实现 §1.1 的 V2 接口。建议继承 `RenderingStyleDefinitionBase`——它已经内置了日/中/英材质部位自动猜测（`Body` / `Face` / `Eye` / `Hair`）和安全的参数基线（例如 `DefaultStylizedShading.Contrast` 默认为 `0f`）。
 
 几个常用的核心接口：
 
@@ -107,9 +107,9 @@ float3 MdaV2EvaluateOutlineColor(MdaV2OutlineInput oIn, DrawConstantsData drawDa
 - **`ValidateMaterial`**：校验必填贴图、参数区间或源纹理尺寸，失败时返回 `StyleValidationResult.Error(...)`，界面会即时标红提示本地化诊断信息。
 - **`GetSceneTextureRequests` / `RequiresSourceGeometry` / `GetBoneTransformRequest`**：声明需要解析的场内贴图、是否提取源几何/MikkTSpace 切线，以及需按帧求值的骨骼世界朝向。
 
-### 2.2 统一 `space2` 资源绑定 ABI
+### 2.2 旧 V1 `space2` 资源绑定（仅供迁移对照）
 
-单次绘制的资源上限由 `StyleResourceLimits` 规定：
+下表用于识别旧画风源码中的绑定；迁移表面或描边时请按 §1.2 使用 V2 逐材质资源，不要直接照搬旧画风的 `space2` 寄存器布局。后处理和程序化天空仍使用各自的 `space2` 契约（见 §3、§4）。
 
 | 寄存器 / 空间 | 类型与上限 | C# 端绑定方式 |
 |---|---|---|
@@ -118,9 +118,9 @@ float3 MdaV2EvaluateOutlineColor(MdaV2OutlineInput oIn, DrawConstantsData drawDa
 | `t12..t15, space2` | 最多 `4` 个 `StructuredBuffer<T>` | `StyleBufferBinding`（支持宿主计算的 `MikkTangentCorners` 或自定义 `CustomStructured`） |
 | `s0..s3, space2` | `4` 个内置静态采样器 | HLSL 直接可用：`MdaLinearWrapSampler`、`MdaLinearClampSampler`、`MdaPointWrapSampler`、`MdaPointClampSampler` |
 
-### 2.3 几何输入与表面/顶点/描边钩子
+### 2.3 旧 V1 几何输入与钩子（仅供迁移对照）
 
-在 `StyleShaderModule.GeometryRequirements`（`StyleGeometryRequirements` 枚举）中按位声明额外几何输入，汇编器会自动注入顶点成员与对应宏：
+旧源码通过 `StyleShaderModule.GeometryRequirements`（`StyleGeometryRequirements` 枚举）声明额外几何输入。以下是旧版顶点成员与宏，不是 V2 接口；迁移时按需声明 `StyleV2ShaderModule.GeometryInputs`：
 
 - `SubTextureUv` → `MDA_STYLE_GEOM_SUB_TEXTURE_UV`（`SurfaceOutput.AdditionalUv : TEXCOORD4`）
 - `FrontFace` → `MDA_STYLE_GEOM_FRONT_FACE`（像素入口 `bool mdaFront : SV_IsFrontFace`）
@@ -130,7 +130,7 @@ float3 MdaV2EvaluateOutlineColor(MdaV2OutlineInput oIn, DrawConstantsData drawDa
 - `ModelSpacePosition` → `MDA_STYLE_GEOM_MODEL_POSITION`（`SurfaceOutput.ModelPosition : TEXCOORD6`）
 - `ModelSpaceNormal` → `MDA_STYLE_GEOM_MODEL_NORMAL`（`SurfaceOutput.ModelNormal : TEXCOORD7`）
 
-`StyleShaderHookMask` 共开放 **7 个表面像素钩子** 与 **4 个新增 opt-in 顶点/描边钩子**（未启用时零额外编译与运行开销，启用后纳入 FXC SM 5.1 缓存）：
+下表列出旧 `StyleShaderHookMask` 的 7 个表面像素钩子与 4 个顶点/描边钩子，便于定位待迁移代码。Modern V2 不会编译或调用这些 V1 钩子，Classic 也不执行它们。
 
 | 钩子标志 (`StyleShaderHookMask`) | 编译宏 | 需实现的 HLSL 函数签名 | 作用位置 |
 |---|---|---|---|
@@ -146,32 +146,11 @@ float3 MdaV2EvaluateOutlineColor(MdaV2OutlineInput oIn, DrawConstantsData drawDa
 | `OutlineVertex` | `MDA_STYLE_HOOK_OUTLINE_VERTEX` | `void MdaStyleOutlineVertex(MdaOutlineVertexInput ov, inout float3 expanded)` | 描边顶点外扩位置微调（`MDA_STYLE_TARGET_OUTLINE_VS`） |
 | `OutlineColor` | `MDA_STYLE_HOOK_OUTLINE_COLOR` | `float4 MdaStyleOutlineColor(SurfaceOutput v, float4 outlineColor)` | 描边像素输出染色或透明度调节（`MDA_STYLE_TARGET_OUTLINE_PS`） |
 
-### 多目标共用 HLSL 的避坑要点（必读）
+### 将旧表面和描边拆成 V2 模块
 
-同一个 `StyleShaderModule` 的源码会被汇编器分别编译到不同阶段（表面 VS、表面 PS、角色描边 VS/PS 以及原版描边 `CompileOriginalOutline`）。其中：
-- 目标区分宏有 `MDA_STYLE_TARGET_VS`、`MDA_STYLE_TARGET_PS`、`MDA_STYLE_TARGET_OUTLINE`、`MDA_STYLE_TARGET_OUTLINE_VS`、`MDA_STYLE_TARGET_OUTLINE_PS`、`MDA_STYLE_TARGET_ORIGINAL_OUTLINE`。
-- 表面像素着色器才会注入 `FrameConstants`（如 `IncomingLight`、`ShadowOptions`、`EyePosition`、`GroundDirection`）。而 `CompileOriginalOutline` 在编译时虽然会保留 `MDA_STYLE_HOOK_*` 宏，但**不会注入 `FrameConstants`，也不会定义 `MDA_STYLE_TARGET_PS`**。
-
-因此，只要同一个 `StyleShaderModule` 同时包含访问 `FrameConstants` 的表面像素钩子，以及 `OutlineVertex` / `OutlineColor` / `VertexDeform` 等多阶段钩子，就必须用 `#ifdef MDA_STYLE_TARGET_PS` 包住仅属于表面像素阶段的钩子，否则在编译原版描边时会触发 FXC `error X3004: undeclared identifier`：
-
-```hlsl
-cbuffer MyStyleConstants : register(b0, space2) {
-    float4 InkParams;
-};
-
-#ifdef MDA_STYLE_TARGET_PS
-float MdaStyleLightResponse(SurfaceOutput v, float3 n, float3 l, float visibility) {
-    // 可以安全读取 FrameConstants 或采样空间贴图
-    return saturate(dot(n, l)) * visibility;
-}
-#endif
-
-#if defined(MDA_STYLE_HOOK_OUTLINE_COLOR) && defined(MDA_STYLE_TARGET_OUTLINE_PS)
-float4 MdaStyleOutlineColor(SurfaceOutput v, float4 outlineColor) {
-    return float4(outlineColor.rgb * InkParams.rgb, outlineColor.a);
-}
-#endif
-```
+- **表面**：将旧光照、色带和高光等像素钩子的逻辑迁到 `MdaV2EvaluateSurface`，以 `StyleV2ShaderModule` 注册，并在 `BuildV2MaterialDrawData` 中返回对应 `ShaderModuleId`。宿主将模块包含进 `BasePass.hlsl`，用 DXC 编译。
+- **描边颜色**：按 §1.4 单独实现 `MdaV2EvaluateOutlineColor`，例如注册 `<ShaderModuleId>-outline` 或 `outline`。若设置了 `FeatureOverride`，须保留 `CustomOutlineColor` 才会选用该描边模块。宿主将模块包含进 `OutlinePass.hlsl` 的像素阶段，同样用 DXC 编译；旧 `OutlineVertex`、`VertexDeform` 和自定义顶点插值没有对应的 V2 插件钩子。
+- **共享 HLSL**：可以通过 `IncludeFiles` 提供两边共用的 `.hlsli`，但共享代码应只依赖两个模块都能访问的类型和资源。表面专用代码留在表面模块，按 V2 头文件和逐材质资源契约重写旧 `FrameConstants` 和画风 `space2` 访问。
 
 ---
 

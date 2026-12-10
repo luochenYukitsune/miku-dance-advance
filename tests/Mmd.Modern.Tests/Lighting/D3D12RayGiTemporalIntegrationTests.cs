@@ -15,7 +15,7 @@ public sealed class D3D12RayGiTemporalIntegrationTests(ITestOutputHelper output)
     public void ActualDxrTemporalGiAccumulatesAndDisablingItRestoresOriginalBytes()
     {
         using var session = new D3D12FrameSession();
-        using var original = new D3D12OriginalStyleRenderer();
+        using var original = new D3D12FrameRenderer();
         var frame = Frame(); var gi = Gi(LightingMode.HardwareRayTracing);
         Require(session, gi.Mode);
         var baseline = original.Render(frame, Width, Height);
@@ -49,7 +49,7 @@ public sealed class D3D12RayGiTemporalIntegrationTests(ITestOutputHelper output)
         D3D12TemporalUpscalingMode vendor, LightingMode mode)
     {
         using var session = new D3D12FrameSession();
-        using var original = new D3D12OriginalStyleRenderer();
+        using var original = new D3D12FrameRenderer();
         Require(session, mode);
         var frame = Frame(); var temporal = Temporal(vendor); var gi = Gi(mode);
         var baseline = original.Render(frame, Width, Height);
@@ -69,7 +69,7 @@ public sealed class D3D12RayGiTemporalIntegrationTests(ITestOutputHelper output)
             Assert.Equal(Width, aa.DisplayWidth); Assert.Equal(Height, aa.DisplayHeight);
             Assert.Equal(vendor, aa.Mode);
             Assert.Contains(session.LastRecordings, p => p.Channel == (vendor switch
-                { D3D12TemporalUpscalingMode.Fsr => "fsr:temporal", D3D12TemporalUpscalingMode.XeSs => "xess:temporal", _ => "dlss:temporal" }));
+                { D3D12TemporalUpscalingMode.Fsr => "modern-v2:fsr-hdr", D3D12TemporalUpscalingMode.XeSs => "modern-v2:xess-hdr", _ => "modern-v2:dlss-hdr" }));
         }
         Write(session, "native-aa-accumulated");
         var reconstructed = session.Capture(frame, Width, Height, gi, temporalUpscaling: temporal);

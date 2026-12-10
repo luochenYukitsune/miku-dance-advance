@@ -4,7 +4,7 @@ using System.Numerics;
 using System.Runtime.CompilerServices;
 using Mmd.Modern.Application;
 using Mmd.Modern.Core;
-using Mmd.Modern.Rendering.D3D12;
+using Mmd.Modern.ViewOutput;
 using Mmd.Modern.ViewOutput.D3D12;
 using static Mmd.Modern.App.EditorLocalization;
 
@@ -14,7 +14,7 @@ namespace Mmd.Modern.App;
 public sealed record EditorModelPropertiesDraft(Guid ObjectId, string Name, ModelRole Role,
     Vector3 Position, Quaternion Rotation, float Scale, bool IkEnabled, bool MorphsEnabled,
     bool PhysicsEnabled, RenderingPresetReference? StyleOverride, D3D12MaterialBindingProfile? MaterialProfile,
-    bool? EnvironmentIndoor = null);
+    bool? EnvironmentIndoor = null, bool? PhysicalStage = null);
 
 public sealed class EditorModelStyleChoice : INotifyPropertyChanged
 {
@@ -69,6 +69,7 @@ public sealed partial class EditorModelPropertiesViewModel : INotifyPropertyChan
     private decimal? positionX, positionY, positionZ, rotationX, rotationY, rotationZ, scale;
     private bool ikEnabled, morphsEnabled, physicsEnabled;
     private bool? environmentIndoor;
+    private bool physicalStage;
     private EditorMaterialPropertiesItem? selectedMaterial;
     private readonly ObservableCollection<EditorMaterialPropertiesItem> filteredMaterials = [];
     private string materialSearchText = "";
@@ -90,7 +91,9 @@ public sealed partial class EditorModelPropertiesViewModel : INotifyPropertyChan
         layout = D3D12MaterialBindingLayout.Capture(source.Source);
         textureDimensions = source.Source.Surface.Snapshot.Textures.Select(static t => (t.Width, t.Height)).ToArray();
         name = source.Name; roleIndex = source.Role switch { ModelRole.Character => 0, ModelRole.Environment => 1, ModelRole.Prop => 2, _ => 3 };
-        environmentIndoor = session.GetModelPurpose(objectId).EnvironmentIndoor;
+        var purpose = session.GetModelPurpose(objectId);
+        environmentIndoor = purpose.EnvironmentIndoor;
+        physicalStage = purpose.PhysicalStage;
         positionX = Decimal(source.Position.X); positionY = Decimal(source.Position.Y); positionZ = Decimal(source.Position.Z);
         initialDegrees = ToDegrees(source.Rotation);
         rotationX = Decimal(initialDegrees.X); rotationY = Decimal(initialDegrees.Y); rotationZ = Decimal(initialDegrees.Z);
@@ -160,8 +163,9 @@ public sealed partial class EditorModelPropertiesViewModel : INotifyPropertyChan
         : Format("Mda.Text.OutlineScale.ProfileSummary", profile.Name, profile.Materials.Count, profile.OutlineWidths.Count);
     public string Fingerprint => layout.Fingerprint;
     public string Name { get => name; set => Set(ref name, value ?? ""); }
-    public int RoleIndex { get => roleIndex; set { if (Set(ref roleIndex, value)) Changed(nameof(IsEnvironment)); } }
+    public int RoleIndex { get => roleIndex; set { if (Set(ref roleIndex, value)) { Changed(nameof(IsEnvironment)); Changed(nameof(SupportsPhysicalStage)); } } }
     public bool IsEnvironment => RoleIndex == 1;
+    public bool SupportsPhysicalStage => IsEnvironment && SupportsModernStyles;
     public bool IsIndoorEnvironment
     {
         get => environmentIndoor == true;
@@ -169,7 +173,28 @@ public sealed partial class EditorModelPropertiesViewModel : INotifyPropertyChan
         {
             // Reading an old project's unchecked control must retain its nullable compatibility choice.
             if (IsIndoorEnvironment == value || refreshingLocalization) return;
-            environmentIndoor = value; Changed();
+            environmentIndoor = value;
+            if (value && physicalStage)
+            {
+                physicalStage = false;
+                Changed(nameof(IsPhysicalStage));
+            }
+            Changed();
+        }
+    }
+    public bool IsPhysicalStage
+    {
+        get => physicalStage;
+        set
+        {
+            if (refreshingLocalization || physicalStage == value) return;
+            physicalStage = value;
+            if (value && environmentIndoor == true)
+            {
+                environmentIndoor = null;
+                Changed(nameof(IsIndoorEnvironment));
+            }
+            Changed();
         }
     }
     public int StyleIndex
@@ -226,7 +251,8 @@ public sealed partial class EditorModelPropertiesViewModel : INotifyPropertyChan
             var mapping = BuildProfile();
             draft = new(source.Id, validatedName, RoleIndex switch { 0 => ModelRole.Character, 1 => ModelRole.Environment, 2 => ModelRole.Prop, _ => ModelRole.Unspecified },
                 position, rotation, chosenScale, IkEnabled, MorphsEnabled, PhysicsEnabled, StyleChoices[StyleIndex].Reference, mapping,
-                IsEnvironment ? environmentIndoor : null);
+                IsEnvironment ? (physicalStage ? null : environmentIndoor) : null,
+                IsEnvironment ? (SupportsModernStyles ? physicalStage : (bool?)null) : false);
             ValidationMessage = ""; return true;
         }
         catch (Exception error) when (error is ArgumentException or InvalidDataException or InvalidOperationException or NotSupportedException or OverflowException)
@@ -302,10 +328,10 @@ public sealed partial class EditorModelPropertiesViewModel : INotifyPropertyChan
     private string EffectiveValidationPipelineId()
     {
         string styleId = SelectedEffectiveStyleId();
-        var resolved = workspace.PresetCatalog.Find(styleId);
+        var resolved = workspace.StyleCatalog.FindPreset(styleId);
         return resolved.IsAvailable && resolved.Definition is not null
             ? resolved.Definition.PipelineId
-            : D3D12SurfaceStyleMap.DefaultStyleId;
+            : ViewStyleConstants.DefaultStyleId;
     }
 
     private string SelectedEffectiveStyleId()
@@ -315,7 +341,7 @@ public sealed partial class EditorModelPropertiesViewModel : INotifyPropertyChan
 
     private static string ResolveStyleDisplayName(string styleId, D3D12ViewStyleCatalog catalog)
     {
-        if (string.Equals(styleId, D3D12SurfaceStyleMap.DefaultStyleId, StringComparison.Ordinal))
+        if (string.Equals(styleId, ViewStyleConstants.DefaultStyleId, StringComparison.Ordinal))
             return Text("Mda.Text.Context.Inspector.Style.Option.Mmd");
         if (catalog.FindStyle(styleId) is { } def)
         {

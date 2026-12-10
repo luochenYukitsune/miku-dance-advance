@@ -27,13 +27,19 @@ public sealed class D3D12CameraHandednessTests
         bool front = ProjectedFront(right.Surface.Snapshot, right.Surface.Snapshot.Camera);
         Assert.Equal(mirrorWorld == reverseTriangles, front);
         Assert.Equal(front, ProjectedFront(left.Surface.Snapshot, left.Surface.Snapshot.Camera));
-        using var renderer = new D3D12OriginalStyleRenderer();
-        // Exercise both the surface-only recorder and the complete-frame recorder.
-        var rightSurface = renderer.Render(right.Surface, Width, Height);
-        var leftSurface = renderer.Render(left.Surface, Width, Height);
+        using var renderer = new D3D12FrameRenderer();
+        // Exercise both a plain surface scene and a full frame scene.
+        var noToneMap = new OriginalFrameOptions(OriginalAlphaBlendMode.Normal, true, false)
+        {
+            ModernV2 = new ModernV2Options(ToneMapping: ModernV2ToneMappingMode.None)
+        };
+        var rightSurfaceFrame = new OriginalFrameScene(right.Surface, options: noToneMap);
+        var leftSurfaceFrame = new OriginalFrameScene(left.Surface, options: noToneMap);
+        var rightSurface = renderer.Render(rightSurfaceFrame, Width, Height);
+        var leftSurface = renderer.Render(leftSurfaceFrame, Width, Height);
         AssertLayerCoverage(leftSurface, front);
         AssertHorizontalMirror(rightSurface, leftSurface);
-        Assert.Equal(rightSurface.Rgba, renderer.Render(right.Surface, Width, Height).Rgba);
+        Assert.Equal(rightSurface.Rgba, renderer.Render(rightSurfaceFrame, Width, Height).Rgba);
 
         // Keep the snapshot RH, then override it with the actual authored LH camera.
         var overridden = new OriginalFrameScene(right.Surface,
@@ -55,12 +61,12 @@ public sealed class D3D12CameraHandednessTests
     {
         var right = OutlinedBox(false, modern, simple);
         var left = OutlinedBox(true, modern, simple);
-        using var renderer = new D3D12OriginalStyleRenderer();
+        using var renderer = new D3D12FrameRenderer();
         var rightFrame = renderer.Render(right, Width, Height);
         var leftFrame = renderer.Render(left, Width, Height);
         AssertPixel(rightFrame, Width / 2, Height / 2, 255, 255, 255);
         AssertPixel(leftFrame, Width / 2, Height / 2, 255, 255, 255);
-        Assert.True(CountRed(leftFrame) > 20, "The test must draw a visible expanded outer contour.");
+        Assert.True(CountOutlineRed(leftFrame, modern) > 20, "The test must draw a visible expanded outer contour.");
         AssertHorizontalMirror(rightFrame, leftFrame);
         Assert.Equal(rightFrame.Rgba, renderer.Render(right, Width, Height).Rgba);
         Assert.Equal(leftFrame.Rgba, renderer.Render(left, Width, Height).Rgba);
@@ -77,7 +83,7 @@ public sealed class D3D12CameraHandednessTests
         using var pass = new D3D12TemporalInputPass(runtime);
         var rightDepth = CaptureDepth(runtime, pass, right);
         var leftDepth = CaptureDepth(runtime, pass, left);
-        using var renderer = new D3D12OriginalStyleRenderer();
+        using var renderer = new D3D12FrameRenderer();
         var leftColor = renderer.Render(left, Width, Height);
         int visible = 0;
         for (int y = 0; y < Height; y++)
@@ -86,10 +92,10 @@ public sealed class D3D12CameraHandednessTests
             int i = y * Width + x, reflected = y * Width + Width - 1 - x;
             Assert.Equal(rightDepth[reflected] < 1, leftDepth[i] < 1);
             Assert.InRange(MathF.Abs(rightDepth[reflected] - leftDepth[i]), 0, 2e-6f);
-            if (leftColor.Rgba[4 * i] == 255)
+            if (leftColor.Rgba[4 * i] == 255 && leftColor.Rgba[4 * i + 1] == 255)
             {
                 visible++;
-                Assert.True(leftDepth[i] < 1, "Visible surface and outline fragments must supply temporal depth.");
+                Assert.True(leftDepth[i] < 1, "Visible surface fragments must supply temporal depth.");
             }
         }
         Assert.True(visible > 500);
@@ -127,7 +133,11 @@ public sealed class D3D12CameraHandednessTests
             lightDirection: -Vector3.UnitZ);
         var surface = new OriginalStyleScene(snapshot, materials.Select(_ => new OriginalStyleMaterialBinding(Vector3.One)),
             new(Vector3.One, Vector3.Zero, Matrix4x4.Identity, OriginalTextureSampling.PointClamp));
-        return new(surface, options: D3D12OriginalFrameTests.Options());
+        var options = D3D12OriginalFrameTests.Options() with
+        {
+            ModernV2 = new ModernV2Options(ToneMapping: ModernV2ToneMappingMode.None)
+        };
+        return new(surface, options: options);
     }
 
     private static OriginalFrameScene OutlinedBox(bool leftHanded, bool modern, bool simple)
@@ -141,7 +151,11 @@ public sealed class D3D12CameraHandednessTests
         {
             CharacterOutlineStyle = modern ? new CharacterOutlineStyle(1, Red) : null
         });
-        return new(surface, outline, template.OutlineOptions, simple ? null : D3D12OriginalFrameTests.Options(), flags);
+        var baseOptions = simple
+            ? new OriginalFrameOptions(OriginalAlphaBlendMode.Normal, true, false)
+            : D3D12OriginalFrameTests.Options();
+        var options = baseOptions with { ModernV2 = new ModernV2Options(ToneMapping: ModernV2ToneMappingMode.None) };
+        return new(surface, outline, template.OutlineOptions, options, flags);
     }
 
     private static void AssertHorizontalMirror(RenderedFrame right, RenderedFrame left)
@@ -186,6 +200,23 @@ public sealed class D3D12CameraHandednessTests
         }
     }
 
+    private static int CountOutlineRed(RenderedFrame frame, bool explicitColor)
+    {
+        int count = 0;
+        for (int i = 0; i < frame.Rgba.Length; i += 4)
+        {
+            if (explicitColor)
+            {
+                if (frame.Rgba[i] == 255 && frame.Rgba[i + 1] == 0 && frame.Rgba[i + 2] == 0) count++;
+            }
+            else if (frame.Rgba[i] > 210 && frame.Rgba[i + 1] < 70 && frame.Rgba[i + 2] < 70)
+            {
+                count++;
+            }
+        }
+        return count;
+    }
+
     private static int CountRed(RenderedFrame frame)
     {
         int count = 0;
@@ -202,7 +233,7 @@ public sealed class D3D12CameraHandednessTests
         var context = runtime.Begin();
         try
         {
-            var inputs = pass.Record(context, frame, frame, Width, Height);
+            var inputs = pass.Record(context, frame.Surface.Snapshot, frame.Surface.Snapshot, Width, Height);
             var layout = new PlacedSubresourceFootPrint[1];
             runtime.Device.GetCopyableFootprints(inputs.Depth.Description, 0, 1, 0, layout, new int[1], new ulong[1], out ulong size);
             var buffer = context.Own(runtime.Device.CreateCommittedResource(HeapType.Readback, ResourceDescription.Buffer(size), ResourceStates.CopyDest));

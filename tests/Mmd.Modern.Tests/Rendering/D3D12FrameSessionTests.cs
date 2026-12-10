@@ -27,7 +27,7 @@ public sealed class D3D12FrameSessionTests
     public void CompleteFrameCaptureMatchesSurfaceEntryAndOnlyFinalReadback(int width,int height)
     {
         var scene=D3D12OriginalFrameTests.Shadow(true);
-        using var expected=new D3D12OriginalStyleRenderer();
+        using var expected=new D3D12FrameRenderer();
         var baseline=expected.Render(scene,width,height);
         using var session=new D3D12FrameSession();
         var actual=session.Capture(scene,width,height);

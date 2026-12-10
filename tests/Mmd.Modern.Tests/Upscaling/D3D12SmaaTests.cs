@@ -21,10 +21,10 @@ public sealed class D3D12SmaaTests
         Assert.NotEqual(original.Rgba, filtered.Rgba);
         Assert.Equal(FrameAntialiasing.Smaa1X, session.Statistics!.Antialiasing);
         Assert.Equal(3, session.Statistics.AntialiasingPassDrawCalls);
-        Assert.Equal(0, session.Statistics.EffectPassDrawCalls);
+        Assert.Equal(0, session.Statistics.UpscalingPassDrawCalls);
         Assert.Equal(1, session.Statistics.SubmissionCount);
         Assert.Equal(1, session.Statistics.ReadbackCount);
-        Assert.Equal(new[] { "original-frame", "smaa:edges", "smaa:weights", "smaa:neighborhood" }, session.LastRecordings.Select(r => r.Channel));
+        Assert.Equal(new[] { "modern-v2:tonemap-srgb", "smaa:edges", "smaa:weights", "smaa:neighborhood" }, session.LastRecordings.Select(r => r.Channel));
         Assert.Equal(original.Rgba, session.Capture(frame, 97, 73).Rgba);
         Assert.Equal(FrameAntialiasing.Off, session.Statistics.Antialiasing);
         Assert.Equal(0, session.Statistics.AntialiasingPassDrawCalls);
@@ -134,7 +134,7 @@ public sealed class D3D12SmaaTests
             Assert.Equal(original.TextureUploads + 2, output.Statistics.TextureUploads);
             Assert.Equal(original.ShaderCompilations + 6, output.Statistics.ShaderCompilations);
             Assert.Equal(original.PipelineCreations + 3, output.Statistics.PipelineCreations);
-            Assert.Equal(0, output.Statistics.EffectPassDrawCalls);
+            Assert.Equal(0, output.Statistics.UpscalingPassDrawCalls);
         }
         var warmSmaa = session.Statistics!;
         foreach (var size in new[] { (1, 1), (39, 31), (161, 103), (97, 73), (39, 31), (97, 73) })

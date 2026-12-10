@@ -156,14 +156,19 @@ public sealed class StarRailStyleDefinition : RenderingStyleDefinitionBase, IMod
         return BuildV2DefaultDrawData(context, effectiveRole);
     }
 
+    private static readonly StyleStylizedShadingParameters InertV2StylizedShading = new(
+        0f, 1f, 0f, Vector3.One, 0f, Vector3.One, 0f, 0f, 0f, 1f, 0f, 1f, 1f, 1f);
+
     private StyleV2DrawData BuildV2DefaultDrawData(StyleDrawContext context, StyleV2SemanticRole role)
     {
-        var shading = ResolveGlobalStylizedOverride(context)
-            ?? context.StylizedShading
-            ?? ResolveDefaultShadingForRole(context.ResolvedRole);
-        var treatment = context.Treatment
-            ?? (DefaultRoleTreatmentsValue.TryGetValue(context.ResolvedRole, out var defaultTreatment) ? defaultTreatment : null);
-        float transitionWidth = DefaultToonValue.TransitionWidth * (treatment?.TransitionWidthScale ?? 1f);
+        var activeShading = ResolveGlobalStylizedOverride(context) ?? context.StylizedShading;
+        bool hasActiveStylized = activeShading is not null;
+        var shading = activeShading ?? InertV2StylizedShading;
+        var defaultRoleTreatment = DefaultRoleTreatmentsValue.TryGetValue(context.ResolvedRole, out var defaultTreatment) ? defaultTreatment : null;
+        var treatment = context.Treatment ?? (hasActiveStylized ? defaultRoleTreatment : null);
+        float transitionWidth = context.CustomToonResponse?.TransitionWidth
+            ?? (DefaultToonValue.TransitionWidth * ((context.Treatment ?? defaultRoleTreatment)?.TransitionWidthScale ?? 1f));
+        float threshold = context.CustomToonResponse?.Threshold ?? DefaultToonValue.Threshold;
         float faceNormalStrength = context.FaceEyeDefaults?.FaceNormalShadeStrength ?? DefaultFaceEyeValue.FaceNormalShadeStrength;
         float shadowValueLinear = SrgbToLinearScalarV2(shading.ShadowValue);
         float effectiveSaturation = MathF.Min(shading.Saturation * (treatment?.Saturation ?? 1f), 1.18f);
@@ -173,7 +178,7 @@ public sealed class StarRailStyleDefinition : RenderingStyleDefinitionBase, IMod
         var cb = new StyleConstantBufferBuilder();
         cb.Write(new Vector4(shading.ShadowStrength, shadowValueLinear, shading.ShadowHue, shading.WarmStrength));
         cb.Write(new Vector4(effectiveSaturation, v2Contrast, shading.Brightness, transitionWidth));
-        cb.Write(new Vector4(SrgbToLinearV2(shading.ShadowTint), DefaultToonValue.Threshold));
+        cb.Write(new Vector4(SrgbToLinearV2(shading.ShadowTint), threshold));
         cb.Write(new Vector4(SrgbToLinearV2(shading.WarmColor), faceNormalStrength));
         cb.Write(new Vector4(
             v2ValueContrast,

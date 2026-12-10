@@ -14,10 +14,33 @@
 #if !FileExists(StageDir + "\package-manifest.json") || !FileExists(StageDir + "\release-acceptance.json")
   #error Staging manifest and completed release evidence are required.
 #endif
-#if FileExists(StageDir + "\tools\classic\classic-runtime.json")
+#define ComponentManifest SourcePath + "\components.ini"
+#define ClassicRuntimeDir StringChange(ReadIni(ComponentManifest, "Classic", "RuntimeDirectory", ""), "/", "\")
+#define ClassicHostDir ReadIni(ComponentManifest, "Classic", "HostDirectory", "")
+#define ClassicMarker ReadIni(ComponentManifest, "Classic", "RuntimeMarker", "")
+#define ClassicNativeFiles ReadIni(ComponentManifest, "Classic", "NativeFiles", "")
+#define ClassicRuntimeFiles ClassicMarker + "|" + ClassicNativeFiles + "|" + StringChange(ReadIni(ComponentManifest, "Classic", "RuntimeFiles", ""), "/", "\")
+#define ClassicHostAssembly ReadIni(ComponentManifest, "Classic", "HostAssembly", "")
+#define ClassicHostDependencies ReadIni(ComponentManifest, "Classic", "HostDependencies", "")
+#define ClassicRenderingAssembly ReadIni(ComponentManifest, "Classic", "RenderingAssembly", "")
+#define ClassicHostFiles ClassicHostAssembly + "|" + ClassicHostDependencies + "|" + ClassicRenderingAssembly
+#define MikuDanceStudioNotice StringChange(ReadIni(ComponentManifest, "Shared", "MikuDanceStudioNotice", ""), "/", "\")
+#if ClassicHostDir == "" || ClassicRuntimeDir == "" || MikuDanceStudioNotice == ""
+  #error Invalid installer component manifest.
+#endif
+#if !FileExists(StageDir + "\licenses\source\" + MikuDanceStudioNotice)
+  #error Staging lacks the MikuDanceStudio license notice.
+#endif
+#if FileExists(StageDir + "\" + ClassicRuntimeDir + "\" + ClassicMarker)
+  #if !FileExists(StageDir + "\" + ClassicHostDir + "\" + ClassicHostAssembly) || !FileExists(StageDir + "\" + ClassicHostDir + "\" + ClassicHostDependencies) || !FileExists(StageDir + "\" + ClassicHostDir + "\" + ClassicRenderingAssembly)
+    #error Full staging lacks one or more Classic managed host files.
+  #endif
   #define HasClassic
   #define EditorTypes "full custom"
 #else
+  #if DirExists(StageDir + "\" + ClassicRuntimeDir) || DirExists(StageDir + "\" + ClassicHostDir)
+    #error Modern-only staging must not contain partial Classic components.
+  #endif
   #define EditorTypes "full"
 #endif
 
@@ -85,7 +108,7 @@ Name: "associatemotions"; Description: "{cm:associatemotions}"; GroupDescription
 Name: "associateposes"; Description: "{cm:associateposes}"; GroupDescription: "{cm:FileAssociations}"; Flags: unchecked
 
 [Files]
-Source: "{#StageDir}\*"; DestDir: "{app}"; Excludes: "Mmd.Modern.Rendering.D3D12.dll,Mmd.Modern.ViewOutput.D3D12.dll,mmd_mikktspace.dll,tools\dxc,tools\dxc\*,tools\upscaling,tools\upscaling\*,tools\classic,tools\classic\*"; Components: editor; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "{#StageDir}\*"; DestDir: "{app}"; Excludes: "Mmd.Modern.Rendering.D3D12.dll,Mmd.Modern.ViewOutput.D3D12.dll,mmd_mikktspace.dll,tools\dxc,tools\dxc\*,tools\upscaling,tools\upscaling\*,{#ClassicRuntimeDir},{#ClassicRuntimeDir}\*,{#ClassicHostDir},{#ClassicHostDir}\*"; Components: editor; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "{#StageDir}\Mmd.Modern.Rendering.D3D12.dll"; DestDir: "{app}"; Components: d3d12; Flags: ignoreversion
 Source: "{#StageDir}\Mmd.Modern.ViewOutput.D3D12.dll"; DestDir: "{app}"; Components: d3d12; Flags: ignoreversion
 Source: "{#StageDir}\mmd_mikktspace.dll"; DestDir: "{app}"; Components: d3d12; Flags: ignoreversion
@@ -94,8 +117,9 @@ Source: "{#StageDir}\tools\dxc\*"; DestDir: "{app}\tools\dxc"; Components: d3d12
 Source: "{#StageDir}\tools\upscaling\*"; DestDir: "{app}\tools\upscaling"; Components: d3d12; Flags: ignoreversion recursesubdirs createallsubdirs
 #endif
 #ifdef HasClassic
-Source: "{#StageDir}\tools\classic\*"; DestDir: "{app}\tools\classic"; Components: classic; Flags: ignoreversion recursesubdirs createallsubdirs
-Source: "{#StageDir}\tools\classic\licenses\Microsoft.DXSDK.D3DX\LICENSE.txt"; DestName: "mda-classic-microsoft-license.txt"; Flags: dontcopy
+Source: "{#StageDir}\{#ClassicRuntimeDir}\*"; DestDir: "{app}\{#ClassicRuntimeDir}"; Components: classic; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "{#StageDir}\{#ClassicHostDir}\*"; DestDir: "{app}\{#ClassicHostDir}"; Components: classic; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "{#StageDir}\{#ClassicRuntimeDir}\licenses\Microsoft.DXSDK.D3DX\LICENSE.txt"; DestName: "mda-classic-microsoft-license.txt"; Flags: dontcopy
 #endif
 
 [Registry]
@@ -293,6 +317,7 @@ var
   UserDataPage: TInputDirWizardPage;
   OriginalUserDataRoot, OriginalPreviousUserDataRoot: String;
   DeletePersonalFiles: Boolean;
+  InPlaceUpgrade: Boolean;
   UninstallUserDataRoot: String;
 #ifdef HasClassic
   ClassicLicensePage: TOutputMsgMemoWizardPage;
@@ -621,10 +646,67 @@ begin
     RaiseException(CustomMessage('UserDataWriteFailed'));
 end;
 
+procedure RemoveManagedClassicFiles(AppRoot, Component, Files: String);
+var
+  ComponentRoot, Name, Target, Parent: String;
+  Separator: Integer;
+begin
+  ComponentRoot := AppRoot;
+  if Component <> '' then
+    ComponentRoot := ExpandFileName(AddBackslash(AppRoot) + Component);
+  while Files <> '' do
+  begin
+    Separator := Pos('|', Files);
+    if Separator = 0 then
+    begin
+      Name := Files;
+      Files := '';
+    end
+    else
+    begin
+      Name := Copy(Files, 1, Separator - 1);
+      Delete(Files, 1, Separator);
+    end;
+    Target := AddBackslash(ComponentRoot) + Name;
+    if not HasNoUserDataReparsePoints(Target) then
+      RaiseException('Cannot safely remove the previous Classic file: ' + Target);
+    if FileExists(Target) and not DeleteFile(Target) then
+      RaiseException('Cannot remove the previous Classic file: ' + Target);
+    if Component <> '' then
+    begin
+      { RemoveDir never removes files; leave any unrecognized content untouched. }
+      Parent := ExtractFileDir(Target);
+      while CompareText(Parent, AppRoot) <> 0 do
+      begin
+        RemoveDir(Parent);
+        if CompareText(Parent, ComponentRoot) = 0 then
+          Break;
+        Parent := ExtractFileDir(Parent);
+      end;
+    end;
+  end;
+end;
+
 procedure CurStepChanged(CurStep: TSetupStep);
+var
+  AppRoot: String;
 begin
   if CurStep = ssPostInstall then
+  begin
+    if InPlaceUpgrade then
+    begin
+      AppRoot := ExpandFileName(WizardDirValue);
+      RemoveManagedClassicFiles(AppRoot, '', '{#ClassicHostFiles}');
+#ifdef HasClassic
+      if not WizardIsComponentSelected('classic') then
+#endif
+      begin
+        RemoveManagedClassicFiles(AppRoot, '{#ClassicHostDir}', '{#ClassicHostFiles}');
+        RemoveManagedClassicFiles(AppRoot, '{#ClassicRuntimeDir}', '{#ClassicRuntimeFiles}');
+      end;
+    end;
     SaveUserDataLocation;
+  end;
 end;
 
 function RemoveRelocatedInstallation: String;
@@ -633,6 +715,7 @@ var
   QuoteEnd, ResultCode: Integer;
 begin
   UninstallKey := 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{#SetupSetting("AppId")}_is1';
+  InPlaceUpgrade := False;
   Result := '';
   if not RegKeyExists(HKCU, UninstallKey) then
     Exit;
@@ -643,6 +726,7 @@ begin
   if CompareText(PreviousDir, AddBackslash(ExpandFileName(WizardDirValue))) = 0 then
   begin
     { Same-directory upgrades keep Inno's existing uninstall-log append flow. }
+    InPlaceUpgrade := FileExists(PreviousDir + 'Mmd.Modern.App.exe');
     Result := '';
     Exit;
   end;

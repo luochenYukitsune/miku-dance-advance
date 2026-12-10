@@ -4,14 +4,10 @@ using System.Runtime.InteropServices;
 namespace Mmd.Modern.Core;
 
 /// <summary>Top-level rendering pipeline architecture for modern views.
-/// Forward is the unchanged default; ClusteredForward accelerates multi-light forward shading while
-/// preserving MSAA, TAA, FXAA, SMAA 1x, spatial supersampling, transparency and style plugins;
-/// PathTracing replaces raster shading/shadows/GI with progressive multi-bounce Monte Carlo path tracing;
-/// ModernV2 runs the DXC SM6.0+ linear HDR anime rendering pipeline with PCSM, CSM, semantic masks, and V2 plugins.</summary>
+/// ModernV2 is the default DXC SM6.0+ linear HDR anime rendering pipeline with PCSM, CSM, semantic masks, and V2 plugins;
+/// PathTracing replaces raster shading/shadows/GI with progressive multi-bounce Monte Carlo path tracing.</summary>
 public enum RenderPipelineMode
 {
-    Forward = 0,
-    ClusteredForward = 1,
     PathTracing = 2,
     ModernV2 = 3,
 }

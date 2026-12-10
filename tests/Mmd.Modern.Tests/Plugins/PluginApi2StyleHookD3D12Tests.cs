@@ -4,6 +4,7 @@ using Mmd.Modern.Application;
 using Mmd.Modern.Core;
 using Mmd.Modern.Plugins.Contracts;
 using Mmd.Modern.Rendering.D3D12;
+using Mmd.Modern.Rendering.D3D12.ModernV2;
 using Mmd.Modern.ViewOutput;
 using Mmd.Modern.ViewOutput.D3D12;
 using Xunit;
@@ -95,162 +96,141 @@ public sealed class PluginApi2StyleHookD3D12Tests
         }
     }
 
+    private sealed class InlineV2Provider(Func<int, MaterialSemanticRole, ModernV2PluginMaterialDrawData?> resolver)
+        : IModernV2PluginStyleProvider
+    {
+        public ModernV2PluginMaterialDrawData? ResolveMaterial(int materialIndex, MaterialSemanticRole defaultRole)
+            => resolver(materialIndex, defaultRole);
+    }
+
     [Fact, Trait("Category", "Gpu")]
-    public void VertexDeformAndCustomData_Space2InVsShiftsGeometryAndPassesInterpolantsToPs()
+    public void ModernV2SurfacePluginConstantsAndGeometryInputsShiftColorAcrossMaterials()
     {
         const string hlsl = """
-            cbuffer VsTestParams : register(b0, space2) {
-                float4 OffsetAndColor; // xyz=offset, w=unused
-            };
-            #ifdef MDA_STYLE_TARGET_VS
-            void MdaStyleVertexDeform(inout Input v) {
-                v.Position += OffsetAndColor.xyz;
+            MdaV2SurfaceOutput MdaV2EvaluateSurface(MdaV2SurfaceInput input, DrawConstantsData drawData) {
+                MdaV2SurfaceOutput o = MdaV2CreateDefaultSurfaceOutput(input);
+                float4 p = MdaV2LoadPluginFloat4(drawData, 0u);
+                o.ColorLinear = saturate(float3(p.x + abs(input.ModelPosition.x) * 0.1, 1.0, 0.25));
+                o.Alpha = 1.0;
+                return o;
             }
-            void MdaStyleVertexCustomData(Input v, inout SurfaceOutput o) {
-                o.MdaCustom0 = float4(0.0, 1.0, 0.25, 1.0);
-                o.MdaCustom1 = float4(1.0, 0.0, 0.0, 1.0);
-            }
-            #endif
-            #ifdef MDA_STYLE_TARGET_PS
-            float4 MdaStyleFinalEntryPost(SurfaceOutput v, uint primId, bool isFront, float4 color) {
-                return float4(v.MdaCustom0.rgb, 1.0);
-            }
-            #endif
             """;
 
-        var module = new D3D12PluginShaderModule(
-            "vs-deform-custom",
+        var spec = new ModernV2PluginSurfaceShaderSpec(
+            "v2-geom-custom",
             hlsl,
-            D3D12StyleShaderHookMask.VertexDeform
-            | D3D12StyleShaderHookMask.VertexCustomData
-            | D3D12StyleShaderHookMask.FinalEntryPost);
-        var reg = new D3D12PluginStyleRegistration("vs-test-style", "VS Test Style",
-            ShaderModules: new Dictionary<string, D3D12PluginShaderModule> { [module.ModuleId] = module });
+            GeometryInputs: ModernV2GeometryInputs.ModelSpacePosition);
 
-        var cbBytes = new byte[16];
-        BitConverter.TryWriteBytes(cbBytes.AsSpan(0, 4), 2.5f); // shift quad right by +2.5 in world X (out of original [-0.5, 0.5] view or visibly shifted)
-        var drawData = new D3D12PluginDrawData("vs-deform-custom", ConstantBufferData: cbBytes);
-
-        var styleMap = new D3D12SurfaceStyleMap(
-            ["vs-test-style"],
-            characterMaterials: [new D3D12CharacterMaterialStyle(PluginDraw: drawData)],
-            registeredStyles: [reg]);
+        var zeroCb = new byte[16];
+        var shiftedCb = new byte[16];
+        BitConverter.TryWriteBytes(shiftedCb.AsSpan(0, 4), 0.75f);
 
         using var session = new D3D12FrameSession();
         var frame = SmallQuadFrame(halfExtent: 0.6f);
+        frame = new OriginalFrameScene(frame.Surface, frame.Outline, frame.OutlineOptions,
+            frame.Options! with
+            {
+                ModernV2 = new ModernV2Options(ToneMapping: ModernV2ToneMappingMode.None)
+            },
+            frame.Materials);
         var baseline = session.Capture(frame, 64, 64);
 
-        // Shift by +1.2 in X: at center (32, 32) baseline has quad, shifted has moved off center.
-        var shiftedCb = new byte[16];
-        BitConverter.TryWriteBytes(shiftedCb.AsSpan(0, 4), 1.2f);
-        var shiftedMap = new D3D12SurfaceStyleMap(
-            ["vs-test-style"],
-            characterMaterials: [new D3D12CharacterMaterialStyle(PluginDraw: new D3D12PluginDrawData("vs-deform-custom", ConstantBufferData: shiftedCb))],
-            registeredStyles: [reg]);
-        var shifted = session.Capture(frame, 64, 64, surfaceStyles: shiftedMap);
+        session.ModernV2PluginStyles = new InlineV2Provider((_, _) =>
+            new ModernV2PluginMaterialDrawData(SurfaceShader: spec, ConstantBytes: zeroCb));
+        var unshifted = session.Capture(frame, 64, 64);
 
-        // Unshifted custom data check (0 shift): center pixel should be custom green (0, 255, ~64, 255).
-        var zeroCb = new byte[16];
-        var unshiftedMap = new D3D12SurfaceStyleMap(
-            ["vs-test-style"],
-            characterMaterials: [new D3D12CharacterMaterialStyle(PluginDraw: new D3D12PluginDrawData("vs-deform-custom", ConstantBufferData: zeroCb))],
-            registeredStyles: [reg]);
-        var customColor = session.Capture(frame, 64, 64, surfaceStyles: unshiftedMap);
+        session.ModernV2PluginStyles = new InlineV2Provider((_, _) =>
+            new ModernV2PluginMaterialDrawData(SurfaceShader: spec, ConstantBytes: shiftedCb));
+        var shifted = session.Capture(frame, 64, 64);
 
         int centerIdx = (32 * 64 + 32) * 4;
-        Assert.InRange(customColor.Rgba[centerIdx + 0], 0, 2);
-        Assert.InRange(customColor.Rgba[centerIdx + 1], 253, 255);
-        Assert.InRange(customColor.Rgba[centerIdx + 2], 60, 68);
-        Assert.NotEqual(customColor.Rgba, shifted.Rgba);
-        Assert.NotEqual(baseline.Rgba, customColor.Rgba);
+        // o.ColorLinear = (0 + |ModelPos.x|*0.1, 1, 0.25) near center (32,32) on 64x64 (ModelPos.x ~= 0.01 -> sRGB <= 12)
+        Assert.InRange(unshifted.Rgba[centerIdx + 0], 0, 12);
+        Assert.InRange(unshifted.Rgba[centerIdx + 1], 254, 255);
+        Assert.InRange(unshifted.Rgba[centerIdx + 2], 135, 139);
+        // ModelSpacePosition shifts R along X (|x| ~ 0.45 at left quad pixel -> R_lin ~ 0.045 -> sRGB >= 50)
+        int offCenterIdx = (32 * 64 + 20) * 4;
+        Assert.True(unshifted.Rgba[offCenterIdx + 0] > unshifted.Rgba[centerIdx + 0] + 40,
+            $"Expected ModelPosition.x to modulate red toward quad edge: centerR={unshifted.Rgba[centerIdx]}, offCenterR={unshifted.Rgba[offCenterIdx]}");
+        // shiftedCb sets p.x = 0.75 -> LinearToSrgbExact(0.75) ~= 225
+        Assert.InRange(shifted.Rgba[centerIdx + 0], 222, 227);
+        Assert.NotEqual(baseline.Rgba, unshifted.Rgba);
+        Assert.Empty(session.LastDebugMessages);
     }
 
     [Fact, Trait("Category", "Gpu")]
     public void PsOnlyStyleAndMmdBaseline_TriggerZeroExtraVertexShaderCompilation()
     {
-        var psOnlyMod = new D3D12PluginShaderModule(
-            "ps-only-mod",
-            "float4 MdaStyleFinalEntryPost(SurfaceOutput v, uint primId, bool isFront, float4 color) { return float4(1, 0, 0, color.a); }",
-            D3D12StyleShaderHookMask.FinalEntryPost);
-        var reg = new D3D12PluginStyleRegistration("ps-only-style", "PS Only Style",
-            ShaderModules: new Dictionary<string, D3D12PluginShaderModule> { [psOnlyMod.ModuleId] = psOnlyMod });
-
-        byte[] defaultVs = D3D12StyleShaderAssembler.CompileVertex(
-            D3D12StyleShaderAssembler.DefaultStylizedHostModule,
-            D3D12StyleGeometryRequirements.None, nativeLights: false, gi: false, subTexture: false);
-        byte[] psOnlyVs = D3D12StyleShaderAssembler.CompileVertex(
-            "ps-only-style", psOnlyMod, psOnlyMod.EffectiveHooks, D3D12StyleGeometryRequirements.None,
-            nativeLights: false, gi: false, subTexture: false);
-
-        // PS-only style shares exact cached vertex bytecode with default.
-        Assert.Equal(defaultVs, psOnlyVs);
+        const string psOnlyHlsl = """
+            MdaV2SurfaceOutput MdaV2EvaluateSurface(MdaV2SurfaceInput input, DrawConstantsData drawData) {
+                MdaV2SurfaceOutput o = MdaV2CreateDefaultSurfaceOutput(input);
+                o.ColorLinear = float3(1.0, 0.0, 0.0);
+                o.Alpha = 1.0;
+                return o;
+            }
+            """;
+        var spec = new ModernV2PluginSurfaceShaderSpec("ps-only-v2-mod", psOnlyHlsl);
+        var dxc = DxcShaderCompiler.GetOrCreateShared();
+        var compiled = ModernV2ShaderAbi.CompilePluginPixel(dxc, spec);
+        Assert.NotEmpty(compiled.Dxil);
 
         using var session = new D3D12FrameSession();
         var frame = SmallQuadFrame(halfExtent: 0.6f);
+        frame = new OriginalFrameScene(frame.Surface, frame.Outline, frame.OutlineOptions,
+            frame.Options! with { ModernV2 = new ModernV2Options(ToneMapping: ModernV2ToneMappingMode.None) },
+            frame.Materials);
         var mmdBase = session.Capture(frame, 48, 48);
         var mmdWarm = session.Capture(frame, 48, 48);
         Assert.Equal(mmdBase.Rgba, mmdWarm.Rgba);
 
-        var psMap = new D3D12SurfaceStyleMap(["ps-only-style"],
-            characterMaterials: [new D3D12CharacterMaterialStyle(PluginDraw: new D3D12PluginDrawData("ps-only-mod"))],
-            registeredStyles: [reg]);
-        var styled = session.Capture(frame, 48, 48, surfaceStyles: psMap);
+        session.ModernV2PluginStyles = new InlineV2Provider((_, _) =>
+            new ModernV2PluginMaterialDrawData(SurfaceShader: spec));
+        var styled = session.Capture(frame, 48, 48);
         int c = (24 * 48 + 24) * 4;
         Assert.Equal(255, styled.Rgba[c + 0]);
         Assert.Equal(0, styled.Rgba[c + 1]);
+        Assert.Equal(0, styled.Rgba[c + 2]);
+        Assert.Empty(session.LastDebugMessages);
     }
 
     [Fact, Trait("Category", "Gpu")]
     public void OutlineHooks_CharacterAndOriginalOutlines_ModifyOutlinePixelsAndPreserveFastPathWhenOff()
     {
         const string outlineHlsl = """
-            cbuffer OutlineParams : register(b0, space2) {
-                float4 TintColor;
-            };
-            #ifdef MDA_STYLE_TARGET_OUTLINE_VS
-            void MdaStyleOutlineVertex(MdaOutlineVertexInput ov, inout float3 position) {
-                position += ov.Normal * 0.15;
+            float3 MdaV2EvaluateOutlineColor(MdaV2OutlineInput input, DrawConstantsData drawData) {
+                float4 p = MdaV2LoadPluginFloat4(drawData, 0u);
+                return max(p.rgb, 0.0);
             }
-            #endif
-            #ifdef MDA_STYLE_TARGET_OUTLINE_PS
-            float4 MdaStyleOutlineColor(SurfaceOutput v, float4 outlineColor) {
-                return float4(TintColor.rgb, 1.0);
-            }
-            #endif
             """;
 
-        var module = new D3D12PluginShaderModule(
-            "outline-hook-mod",
-            outlineHlsl,
-            D3D12StyleShaderHookMask.OutlineVertex | D3D12StyleShaderHookMask.OutlineColor);
-        var reg = new D3D12PluginStyleRegistration("outline-hook-style", "Outline Hook Style",
-            ShaderModules: new Dictionary<string, D3D12PluginShaderModule> { [module.ModuleId] = module });
-
+        var outlineSpec = new ModernV2PluginSurfaceShaderSpec("outline-hook-v2-mod", outlineHlsl);
         var cb = new byte[16];
         BitConverter.TryWriteBytes(cb.AsSpan(0, 4), 0f);
         BitConverter.TryWriteBytes(cb.AsSpan(4, 4), 1f);
         BitConverter.TryWriteBytes(cb.AsSpan(8, 4), 0f);
         BitConverter.TryWriteBytes(cb.AsSpan(12, 4), 1f);
-        var draw = new D3D12PluginDrawData("outline-hook-mod", ConstantBufferData: cb);
 
         using var session = new D3D12FrameSession();
 
         // 1. Original outline hook path
         var origFrame = QuadWithOutlineFrame(characterOutline: false);
         var origBase = session.Capture(origFrame, 64, 64);
-        var origStyledMap = new D3D12SurfaceStyleMap(["outline-hook-style"],
-            characterMaterials: [new D3D12CharacterMaterialStyle(PluginDraw: draw)],
-            registeredStyles: [reg]);
-        var origHooked = session.Capture(origFrame, 64, 64, surfaceStyles: origStyledMap);
+        session.ModernV2PluginStyles = new InlineV2Provider((_, _) =>
+            new ModernV2PluginMaterialDrawData(OutlineShader: outlineSpec, ConstantBytes: cb));
+        var origHooked = session.Capture(origFrame, 64, 64);
         Assert.NotEqual(origBase.Rgba, origHooked.Rgba);
 
         // 2. Character outline hook path
+        session.ModernV2PluginStyles = null;
         var charFrame = QuadWithOutlineFrame(characterOutline: true);
         var charBase = session.Capture(charFrame, 64, 64);
-        var charHooked = session.Capture(charFrame, 64, 64, surfaceStyles: origStyledMap);
+        session.ModernV2PluginStyles = new InlineV2Provider((_, _) =>
+            new ModernV2PluginMaterialDrawData(OutlineShader: outlineSpec, ConstantBytes: cb));
+        var charHooked = session.Capture(charFrame, 64, 64);
         Assert.NotEqual(charBase.Rgba, charHooked.Rgba);
 
-        // 3. PathTracing ToonHybrid RecordOutlineOnly with OutlineColor + space2
+        // 3. PathTracing ToonHybrid RecordOutlineOverlayOnPathTracing with OutlineColor
+        session.ModernV2PluginStyles = null;
         var ptOptions = PathTracingOptions.Default with { ShadingMode = PathTracingShadingMode.ToonHybrid, SamplesPerFrame = 2, MaxAccumulatedFrames = 2 };
         var ptFrame = new OriginalFrameScene(
             origFrame.Surface,
@@ -259,81 +239,42 @@ public sealed class PluginApi2StyleHookD3D12Tests
             origFrame.Options! with { PipelineMode = RenderPipelineMode.PathTracing, PathTracing = ptOptions },
             origFrame.Materials);
         var ptBase = session.Capture(ptFrame, 64, 64);
-        var ptHooked = session.Capture(ptFrame, 64, 64, surfaceStyles: origStyledMap);
+        session.ModernV2PluginStyles = new InlineV2Provider((_, _) =>
+            new ModernV2PluginMaterialDrawData(OutlineShader: outlineSpec, ConstantBytes: cb));
+        var ptHooked = session.Capture(ptFrame, 64, 64);
         Assert.NotEqual(ptBase.Rgba, ptHooked.Rgba);
+        Assert.Empty(session.LastDebugMessages);
     }
 
     [Fact, Trait("Category", "Gpu")]
     public void CombinedSurfaceAndOutlineModule_CompilesOriginalAndCharacterOutlinesAndRendersBothOnGpu()
     {
-        const string combinedHlsl = """
-            cbuffer CombinedStyleParams : register(b0, space2) {
-                float4 SurfaceAndOutlineParams; // x=surface X deform, y=outline expand, z=unused, w=outline green
-            };
-            #ifdef MDA_STYLE_TARGET_VS
-            void MdaStyleVertexDeform(inout Input v) {
-                v.Position.x += SurfaceAndOutlineParams.x;
+        const string combinedSurfaceHlsl = """
+            MdaV2SurfaceOutput MdaV2EvaluateSurface(MdaV2SurfaceInput input, DrawConstantsData drawData) {
+                MdaV2SurfaceOutput o = MdaV2CreateDefaultSurfaceOutput(input);
+                float3 sky = float3(0.0, 0.0, 0.0);
+                if (g_GlobalTexIndices.z != MDA_INVALID_RESOURCE)
+                    sky = SampleBindlessCubeLevel(g_GlobalTexIndices.z, MDA_SAMPLER_LINEAR_CLAMP, normalize(input.WorldNormal), 0.0).rgb;
+                o.ColorLinear = saturate(float3(0.02, 0.55, 0.06) + sky * 0.5);
+                o.Alpha = 1.0;
+                return o;
             }
-            void MdaStyleVertexCustomData(Input v, inout SurfaceOutput o) {
-                o.MdaCustom0 = float4(0.15, 0.75, 0.25, 1.0);
-                o.MdaCustom1 = float4(0.0, 0.0, 0.0, 1.0);
+            """;
+        const string combinedOutlineHlsl = """
+            float3 MdaV2EvaluateOutlineColor(MdaV2OutlineInput input, DrawConstantsData drawData) {
+                float4 p = MdaV2LoadPluginFloat4(drawData, 0u);
+                return float3(0.0, p.w, 1.0);
             }
-            #endif
-            #ifdef MDA_STYLE_TARGET_PS
-            float4 MdaStyleFinalEntryPost(SurfaceOutput v, uint primId, bool isFront, float4 color) {
-                float3 tex = DiffuseMap.Sample(SelectedSampler, v.Uv).rgb;
-                float3 sky = MdaSampleSkyDiffuse(normalize(v.Normal));
-                return float4(saturate(v.MdaCustom0.rgb * tex + sky), color.a);
-            }
-            #endif
-            #ifdef MDA_STYLE_TARGET_OUTLINE_VS
-            void MdaStyleOutlineVertex(MdaOutlineVertexInput ov, inout float3 position) {
-                position += ov.Normal * SurfaceAndOutlineParams.y;
-            }
-            #endif
-            #ifdef MDA_STYLE_TARGET_OUTLINE_PS
-            float4 MdaStyleOutlineColor(SurfaceOutput v, float4 outlineColor) {
-                return float4(0.0, SurfaceAndOutlineParams.w, 1.0, 1.0);
-            }
-            #endif
             """;
 
-        var combinedHooks = D3D12StyleShaderHookMask.VertexDeform
-            | D3D12StyleShaderHookMask.VertexCustomData
-            | D3D12StyleShaderHookMask.FinalEntryPost
-            | D3D12StyleShaderHookMask.OutlineVertex
-            | D3D12StyleShaderHookMask.OutlineColor;
-        var module = new D3D12PluginShaderModule("combined-surface-outline", combinedHlsl, combinedHooks);
-        var reg = new D3D12PluginStyleRegistration("combined-style", "Combined Surface & Outline Style",
-            ShaderModules: new Dictionary<string, D3D12PluginShaderModule> { [module.ModuleId] = module });
-
-        // Both OriginalOutline and CharacterOutline must compile cleanly on the single combined module.
-        var (origVs, origPs) = D3D12StyleShaderAssembler.CompileOriginalOutline(
-            "combined-style", module, module.EffectiveHooks, D3D12StyleGeometryRequirements.None);
-        Assert.NotEmpty(origVs);
-        Assert.NotEmpty(origPs);
-
-        var (charVs, charPs) = D3D12StyleShaderAssembler.CompileCharacterOutline(
-            "combined-style", module, module.EffectiveHooks, D3D12StyleGeometryRequirements.None,
-            subTexture: false, skyEnvironment: true);
-        Assert.NotEmpty(charVs);
-        Assert.NotEmpty(charPs);
+        var surfaceSpec = new ModernV2PluginSurfaceShaderSpec("combined-v2-surface", combinedSurfaceHlsl);
+        var outlineSpec = new ModernV2PluginSurfaceShaderSpec("combined-v2-outline", combinedOutlineHlsl);
+        var dxc = DxcShaderCompiler.GetOrCreateShared();
+        Assert.NotEmpty(ModernV2ShaderAbi.CompilePluginPixel(dxc, surfaceSpec).Dxil);
+        Assert.NotEmpty(ModernV2ShaderAbi.CompilePluginOutlinePixel(dxc, outlineSpec).Dxil);
 
         var cb = new byte[16];
-        BitConverter.TryWriteBytes(cb.AsSpan(0, 4), 0f);
-        BitConverter.TryWriteBytes(cb.AsSpan(4, 4), 0.15f);
         BitConverter.TryWriteBytes(cb.AsSpan(12, 4), 1f);
-        var styleMap = new D3D12SurfaceStyleMap(["combined-style"],
-            characterMaterials: [new D3D12CharacterMaterialStyle(PluginDraw: new D3D12PluginDrawData(module.ModuleId, ConstantBufferData: cb))],
-            registeredStyles: [reg]);
-
-        var shiftedCb = new byte[16];
-        BitConverter.TryWriteBytes(shiftedCb.AsSpan(0, 4), 2.5f);
-        BitConverter.TryWriteBytes(shiftedCb.AsSpan(4, 4), 0.15f);
-        BitConverter.TryWriteBytes(shiftedCb.AsSpan(12, 4), 1f);
-        var shiftedMap = new D3D12SurfaceStyleMap(["combined-style"],
-            characterMaterials: [new D3D12CharacterMaterialStyle(PluginDraw: new D3D12PluginDrawData(module.ModuleId, ConstantBufferData: shiftedCb))],
-            registeredStyles: [reg]);
 
         byte[] redEq = [255, 0, 0, 255, 255, 0, 0, 255, 255, 0, 0, 255, 255, 0, 0, 255];
         var sky = new D3D12SkyEnvironmentDescriptor(
@@ -349,30 +290,41 @@ public sealed class PluginApi2StyleHookD3D12Tests
         using var session = new D3D12FrameSession();
         int centerIdx = (32 * 64 + 32) * 4;
 
-        // 1. OriginalOutline path (front surface at z=0, back outline at z=0.25 so surface occludes center and outline borders edge)
-        var origFrame = FrontSurfaceAndBackOutlineFrame(characterOutline: false);
+        // 1. OriginalOutline path
+        var origRaw = FrontSurfaceAndBackOutlineFrame(characterOutline: false);
+        var origFrame = new OriginalFrameScene(origRaw.Surface, origRaw.Outline, origRaw.OutlineOptions,
+            origRaw.Options! with { ModernV2 = new ModernV2Options(ToneMapping: ModernV2ToneMappingMode.None) },
+            origRaw.Materials);
         var origBase = session.Capture(origFrame, 64, 64);
-        var origCombined = session.Capture(origFrame, 64, 64, surfaceStyles: styleMap);
-        var origWithSky = session.Capture(origFrame, 64, 64, surfaceStyles: styleMap, skyEnvironment: sky);
-        var origShifted = session.Capture(origFrame, 64, 64, surfaceStyles: shiftedMap);
+        session.ModernV2PluginStyles = new InlineV2Provider((_, _) =>
+            new ModernV2PluginMaterialDrawData(SurfaceShader: surfaceSpec, OutlineShader: outlineSpec, ConstantBytes: cb));
+        var origCombined = session.Capture(origFrame, 64, 64);
+        var origWithSky = session.Capture(origFrame, 64, 64, skyEnvironment: sky);
 
-        Assert.InRange(origCombined.Rgba[centerIdx + 0], 32, 44);
-        Assert.InRange(origCombined.Rgba[centerIdx + 1], 186, 198);
-        Assert.InRange(origCombined.Rgba[centerIdx + 2], 58, 70);
+        // o.ColorLinear = (0.02, 0.55, 0.06) -> LinearToSrgbExact -> (39, 196, 70)
+        Assert.InRange(origCombined.Rgba[centerIdx + 0], 37, 42);
+        Assert.InRange(origCombined.Rgba[centerIdx + 1], 193, 199);
+        Assert.InRange(origCombined.Rgba[centerIdx + 2], 67, 73);
         Assert.True(origWithSky.Rgba[centerIdx + 0] > origCombined.Rgba[centerIdx + 0] + 80,
             $"Sky diffuse should boost red channel on combined surface: noSkyR={origCombined.Rgba[centerIdx + 0]}, skyR={origWithSky.Rgba[centerIdx + 0]}");
-        Assert.NotEqual(origCombined.Rgba, origShifted.Rgba);
         Assert.NotEqual(origBase.Rgba, origCombined.Rgba);
         Assert.True(CountCyanOutlinePixels(origCombined.Rgba) > 0, "OriginalOutline combined module produced no cyan outline pixels.");
         Assert.Equal(0, CountCyanOutlinePixels(origBase.Rgba));
 
         // 2. CharacterOutline path
-        var charFrame = FrontSurfaceAndBackOutlineFrame(characterOutline: true);
+        session.ModernV2PluginStyles = null;
+        var charRaw = FrontSurfaceAndBackOutlineFrame(characterOutline: true);
+        var charFrame = new OriginalFrameScene(charRaw.Surface, charRaw.Outline, charRaw.OutlineOptions,
+            charRaw.Options! with { ModernV2 = new ModernV2Options(ToneMapping: ModernV2ToneMappingMode.None) },
+            charRaw.Materials);
         var charBase = session.Capture(charFrame, 64, 64);
-        var charCombined = session.Capture(charFrame, 64, 64, surfaceStyles: styleMap, skyEnvironment: sky);
+        session.ModernV2PluginStyles = new InlineV2Provider((_, _) =>
+            new ModernV2PluginMaterialDrawData(SurfaceShader: surfaceSpec, OutlineShader: outlineSpec, ConstantBytes: cb));
+        var charCombined = session.Capture(charFrame, 64, 64, skyEnvironment: sky);
         Assert.NotEqual(charBase.Rgba, charCombined.Rgba);
         Assert.True(charCombined.Rgba[centerIdx + 0] > 120);
         Assert.True(CountCyanOutlinePixels(charCombined.Rgba) > 0, "CharacterOutline combined module produced no cyan outline pixels.");
+        Assert.Empty(session.LastDebugMessages);
 
         static int CountCyanOutlinePixels(byte[] rgba)
         {
@@ -421,8 +373,12 @@ public sealed class PluginApi2StyleHookD3D12Tests
         float cb2 = BitConverter.ToSingle(resolved2.SurfaceStyles.GetPluginDraw(0)!.ConstantBufferData.Span[..4]);
         Assert.Equal(0.85f, cb2, 3);
 
+        var quality = new ViewQualityOptions
+        {
+            ModernV2 = new ViewModernV2Options(ToneMapping: ModernV2ToneMappingMode.None)
+        };
         await using var renderer = new D3D12ViewRenderer(
-            new ViewRenderRequest(64, 64),
+            new ViewRenderRequest(64, 64, quality),
             styleCatalog: viewCatalog,
             styleGlobalParameters: global1);
 
@@ -442,11 +398,12 @@ public sealed class PluginApi2StyleHookD3D12Tests
         Assert.NotEqual(img1.Pixels.ToArray(), img2.Pixels.ToArray());
     }
 
-    private sealed class GlobalParamTestStyle : RenderingStyleDefinitionBase
+    private sealed class GlobalParamTestStyle : RenderingStyleDefinitionBase, IModernV2RenderingStyleDefinition
     {
         public override string StyleId => "global-param-test";
         public override LocalizedText DisplayName => new("Global Param Test");
         public override StyleStylizedShadingParameters DefaultStylizedShading => base.DefaultStylizedShading with { Contrast = 0f };
+        public StyleShaderAbiVersion SupportedShaderAbi => StyleShaderAbiVersion.V2;
 
         public override IReadOnlyList<StyleShaderModule> GetShaderModules() =>
         [
@@ -463,6 +420,23 @@ public sealed class PluginApi2StyleHookD3D12Tests
                 StyleShaderHookMask.FinalEntryPost),
         ];
 
+        public IReadOnlyList<StyleV2ShaderModule> GetV2ShaderModules() =>
+        [
+            new(
+                "main",
+                """
+                MdaV2SurfaceOutput MdaV2EvaluateSurface(MdaV2SurfaceInput input, DrawConstantsData drawData) {
+                    MdaV2SurfaceOutput o = MdaV2CreateDefaultSurfaceOutput(input);
+                    float4 c = MdaV2LoadPluginFloat4(drawData, 0u);
+                    o.ColorLinear = SrgbToLinearExact(saturate(c.rgb));
+                    o.Alpha = 1.0;
+                    return o;
+                }
+                """,
+                StyleV2ShaderAbi.DefaultSurfaceEntryPoint,
+                StyleV2SurfaceFeatures.CustomSurfaceEval),
+        ];
+
         public override StyleDrawData? BuildMaterialDrawData(StyleDrawContext context)
         {
             float k = 0f;
@@ -472,6 +446,17 @@ public sealed class PluginApi2StyleHookD3D12Tests
             BitConverter.TryWriteBytes(cb.AsSpan(0, 4), k);
             BitConverter.TryWriteBytes(cb.AsSpan(12, 4), 1f);
             return new StyleDrawData("main", ConstantBufferData: cb);
+        }
+
+        public StyleV2DrawData? BuildV2MaterialDrawData(StyleDrawContext context, StyleV2SemanticRole semanticRole)
+        {
+            float k = 0f;
+            if (context.StyleGlobalParameters?.NumberValues is { } nums && nums.TryGetValue("k", out double v))
+                k = (float)v;
+            var cb = new byte[16];
+            BitConverter.TryWriteBytes(cb.AsSpan(0, 4), k);
+            BitConverter.TryWriteBytes(cb.AsSpan(12, 4), 1f);
+            return new StyleV2DrawData("main", new StyleV2MaterialSurfaceContract(), ConstantBufferData: cb);
         }
     }
 

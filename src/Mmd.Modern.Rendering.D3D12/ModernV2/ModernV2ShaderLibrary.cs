@@ -18,6 +18,80 @@ internal sealed class ModernV2ShaderLibrary : IDxcIncludeSource, IDisposable
 
     private static readonly ConcurrentDictionary<string, string> EmbeddedCache = new(StringComparer.OrdinalIgnoreCase);
 
+    internal static IDxcIncludeSource SharedIncludeSource { get; } = new EmbeddedV2IncludeSource();
+
+    private sealed class EmbeddedV2IncludeSource : IDxcIncludeSource
+    {
+        public bool TryResolveInclude(string normalizedPath, out string content)
+            => TryReadEmbedded(normalizedPath, out content);
+    }
+
+    internal static IReadOnlyList<DxcShaderWarmupRequest> GetCorePrewarmRequests()
+    {
+        var extDefines = new Dictionary<string, string?>(StringComparer.Ordinal)
+        {
+            ["MDA_V2_HAS_VERTEX_EXTRAS"] = "1",
+        };
+        var stdZDefines = new Dictionary<string, string?>(StringComparer.Ordinal)
+        {
+            ["MDA_STANDARD_Z"] = "1",
+        };
+        var stdZExtDefines = new Dictionary<string, string?>(StringComparer.Ordinal)
+        {
+            ["MDA_STANDARD_Z"] = "1",
+            ["MDA_V2_HAS_VERTEX_EXTRAS"] = "1",
+        };
+
+        var requests = new List<DxcShaderWarmupRequest>(34);
+        void Add(string fileName, string entryPoint, string profile, IReadOnlyDictionary<string, string?>? defines = null)
+            => requests.Add(new DxcShaderWarmupRequest(
+                ReadEmbedded(fileName),
+                entryPoint,
+                profile,
+                defines,
+                SharedIncludeSource,
+                $"ModernV2/{fileName}"));
+
+        Add("ShadowDepth.hlsl", "VSDepth", "vs_6_0");
+        Add("ShadowDepth.hlsl", "VSDepth", "vs_6_0", extDefines);
+        Add("ShadowDepth.hlsl", "PSDepthCutout", "ps_6_0");
+        Add("ShadowDepth.hlsl", "PSDepthCutout", "ps_6_0", extDefines);
+        Add("GroundShadow.hlsl", "VSGroundShadow", "vs_6_0");
+        Add("GroundShadow.hlsl", "PSGroundShadow", "ps_6_0");
+
+        Add("BasePass.hlsl", "VSMainV2", "vs_6_0");
+        Add("BasePass.hlsl", "VSMainV2", "vs_6_0", extDefines);
+        Add("BasePass.hlsl", "PSMainV2", "ps_6_0");
+        Add("BasePass.hlsl", "PSMainV2", "ps_6_0", extDefines);
+        Add("BasePass.hlsl", "PSEyeOverHair", "ps_6_0");
+        Add("BasePass.hlsl", "PSEyeOverHair", "ps_6_0", extDefines);
+
+        Add("OutlinePass.hlsl", "VSOutline", "vs_6_0");
+        Add("OutlinePass.hlsl", "VSOutline", "vs_6_0", extDefines);
+        Add("OutlinePass.hlsl", "VSOutline", "vs_6_0", stdZDefines);
+        Add("OutlinePass.hlsl", "VSOutline", "vs_6_0", stdZExtDefines);
+        Add("OutlinePass.hlsl", "PSOutline", "ps_6_0");
+        Add("OutlinePass.hlsl", "PSOutlineDepth", "ps_6_0");
+
+        Add("SkyBackground.hlsl", "FullscreenVSMain", "vs_6_0");
+        Add("SkyBackground.hlsl", "PSSkyBackground", "ps_6_0");
+
+        Add("PostSsaoGtao.hlsl", "PSSsaoRaw", "ps_6_0");
+        Add("PostSsaoGtao.hlsl", "PSSsaoBilateralComposite", "ps_6_0");
+        Add("PostContactShadow.hlsl", "PSContactShadow", "ps_6_0");
+        Add("PostDepthRim.hlsl", "PSDepthRim", "ps_6_0");
+        Add("PostBloom.hlsl", "PSBloomPrefilter", "ps_6_0");
+        Add("PostBloom.hlsl", "PSBloomDownsample", "ps_6_0");
+        Add("PostBloom.hlsl", "PSBloomUpsample", "ps_6_0");
+        Add("PostBloom.hlsl", "PSBloomComposite", "ps_6_0");
+        Add("PostBloom.hlsl", "PSDiffusionBlur", "ps_6_0");
+        Add("PostToneMap.hlsl", "PSToneMap", "ps_6_0");
+        Add("PostExtractReactive.hlsl", "PSExtractReactive", "ps_6_0");
+        Add("PostResolveMsaa.hlsl", "PSResolveMsaa", "ps_6_0");
+
+        return requests;
+    }
+
     private readonly D3D12GpuRuntime runtime;
     private readonly ModernV2Bindless bindless;
     private readonly DxcShaderCompiler compiler;
@@ -165,6 +239,14 @@ internal sealed class ModernV2ShaderLibrary : IDxcIncludeSource, IDisposable
         new InputElementDescription("POSITION", 0, Format.R32G32B32_Float, 0, 0, InputClassification.PerVertexData, 0),
         new InputElementDescription("NORMAL", 0, Format.R32G32B32_Float, 12, 0, InputClassification.PerVertexData, 0),
         new InputElementDescription("TEXCOORD", 0, Format.R32G32_Float, 24, 0, InputClassification.PerVertexData, 0));
+
+    internal static InputLayoutDescription ShadowExtendedVertexInputLayout { get; } = new(
+        new InputElementDescription("POSITION", 0, Format.R32G32B32_Float, 0, 0, InputClassification.PerVertexData, 0),
+        new InputElementDescription("NORMAL", 0, Format.R32G32B32_Float, 12, 0, InputClassification.PerVertexData, 0),
+        new InputElementDescription("TEXCOORD", 0, Format.R32G32_Float, 24, 0, InputClassification.PerVertexData, 0),
+        new InputElementDescription("NORMAL", 1, Format.R32G32B32_Float, 0, 1, InputClassification.PerVertexData, 0),
+        new InputElementDescription("TEXCOORD", 1, Format.R32_Float, 12, 1, InputClassification.PerVertexData, 0),
+        new InputElementDescription("COLOR", 0, Format.R32G32B32A32_Float, 16, 1, InputClassification.PerVertexData, 0));
 
     internal static InputLayoutDescription StandardVertexInputLayout { get; } = new(
         new InputElementDescription("POSITION", 0, Format.R32G32B32_Float, 0, 0, InputClassification.PerVertexData, 0),

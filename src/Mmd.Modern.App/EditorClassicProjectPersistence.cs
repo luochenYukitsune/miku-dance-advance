@@ -1,31 +1,34 @@
 using Mmd.Modern.Application;
-using Mmd.Modern.ViewOutput.D3D9.Compatibility;
+using Mmd.Modern.ViewOutput;
 
 namespace Mmd.Modern.App;
 
-internal sealed class EditorClassicProjectPersistence(IEditorRenderEngine engine) : IEditorProjectPersistence
+internal sealed class EditorClassicProjectPersistence(
+    IEditorRenderEngine engine,
+    IClassicCompatRuntimeFactory? compatFactory = null) : IEditorProjectPersistence
 {
+    private IClassicCompatRuntimeFactory Factory => compatFactory ?? EditorClassicCompatHost.LoadFactory();
     public IEditorRenderEngine Engine => engine;
     public EditorProjectFormat Format => EditorProjectFormat.Classic;
 
     public void Save(string path, EditorProjectWorkspace workspace, PmaSaveOptions options, CancellationToken token)
-        => D3D9ClassicProjectStore.Save(Format.RequirePath(path), EditorProjectPersistence.RequireSession(this, workspace), options, token);
+        => Factory.SaveProject(Format.RequirePath(path), EditorProjectPersistence.RequireSession(this, workspace), options, token);
 
     public PmaSaveSnapshot CaptureSnapshot(EditorProjectWorkspace workspace, PmaSaveOptions options, CancellationToken token)
-        => D3D9ClassicProjectStore.CaptureSnapshot(EditorProjectPersistence.RequireSession(this, workspace), options, token);
+        => Factory.CaptureProjectSnapshot(EditorProjectPersistence.RequireSession(this, workspace), options, token);
 
     public EditorProjectLoadedCandidate Load(string path, string cacheDirectory,
         Func<string, CancellationToken, SceneAnimationModelAsset> loadModel, IProjectPhysicsBackendProvider physics,
         PmaLoadOptions options, CancellationToken token)
     {
-        var prepared = D3D9ClassicProjectStore.LoadPrepared(Format.RequirePath(path), cacheDirectory, loadModel, physics, options, token);
+        var prepared = Factory.LoadPreparedProject(Format.RequirePath(path), cacheDirectory, loadModel, physics, null, options, token);
         var package = prepared.Package;
         try
         {
             // Adopt the exact detached metadata frozen before any host loading. Retained package ownership
             // preserves the resources on subsequent saves; this ordinary-surface experiment cannot execute them.
             token.ThrowIfCancellationRequested();
-            return new(package, [], new ClassicMetadata(prepared.Emm, prepared.Tree));
+            return new(package, [], new ClassicMetadata(prepared));
         }
         catch (Exception error) { EditorProjectPersistence.DisposeFailedCandidate(package, error); throw; }
     }
@@ -40,8 +43,8 @@ internal sealed class EditorClassicProjectPersistence(IEditorRenderEngine engine
             throw new NotSupportedException("Configured MME/EMM effects cannot enter the isolated ordinary-surface engine.");
     }
 
-    private sealed record ClassicMetadata(D3D9EmmPmaState? Emm, D3D9EffectResourceTree? Tree) : IEditorProjectMetadata
+    private sealed record ClassicMetadata(IClassicCompatPreparedProject Prepared) : IEditorProjectMetadata
     {
-        internal bool HasConfiguredEffects => Emm is not null || Tree is not null;
+        internal bool HasConfiguredEffects => Prepared.HasEmm || Prepared.HasTree;
     }
 }

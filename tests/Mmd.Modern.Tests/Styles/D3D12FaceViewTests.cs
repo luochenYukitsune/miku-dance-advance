@@ -186,7 +186,8 @@ public sealed class D3D12FaceViewTests
         await Assert.ThrowsAsync<ArgumentException>(() => renderer.CaptureAsync(FrameAt(1, invalid), token).AsTask());
         Assert.Same(before, renderer.Statistics);
         using var mmd = await renderer.CaptureAsync(FrameAt(1, binding with { Preset = new("mmd") }), token);
-        var mmdScene = D3D12ViewRenderingStyles.Resolve(viewScene, Catalog, [binding with { Preset = new("mmd") }], styleCatalog: ViewCatalog);
+        var mmdScene = D3D12ViewRenderingStyles.Resolve(viewScene, Catalog, [binding with { Preset = new("mmd") }],
+            [new(binding.ObjectId, 0, D3D12CharacterMaterialRole.Face, FaceNormalShadeStrength: .35f)], styleCatalog: ViewCatalog);
         Assert.Equal(direct.Capture(mmdScene.Scene, width, height, surfaceStyles: mmdScene.SurfaceStyles).Rgba, mmd.Pixels.ToArray());
         Assert.Equal(before.FrameId + 1, renderer.Statistics!.FrameId);
         Assert.Equal(before.TotalSubmissions + 1, renderer.Statistics.TotalSubmissions);

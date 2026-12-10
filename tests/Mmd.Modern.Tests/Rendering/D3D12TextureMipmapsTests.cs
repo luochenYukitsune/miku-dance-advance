@@ -171,7 +171,7 @@ public sealed class D3D12TextureMipmapsGpuTests
         using (var baselineSession = new D3D12FrameSession())
         {
             baselineRgba = baselineSession.Capture(charPlane, 256, 192).Rgba;
-            Assert.Empty(baselineSession.OriginalRecorder.LastDebugMessages);
+            Assert.Empty(baselineSession.LastDebugMessages);
         }
 
         // Render Character & Unspecified policies inside a session that also uploads a mipmapped texture
@@ -183,7 +183,7 @@ public sealed class D3D12TextureMipmapsGpuTests
 
         Assert.Equal(baselineRgba, charResult.Rgba);
         Assert.Equal(baselineRgba, unspecResult.Rgba);
-        Assert.Empty(mixedSession.OriginalRecorder.LastDebugMessages);
+        Assert.Empty(mixedSession.LastDebugMessages);
     }
 
     [Fact]
@@ -241,7 +241,7 @@ public sealed class D3D12TextureMipmapsGpuTests
         var noMipB = session.Capture(baseJittered, 256, 192);
         var mipA = session.Capture(mipScene, 256, 192);
         var mipB = session.Capture(mipJittered, 256, 192);
-        Assert.Empty(session.OriginalRecorder.LastDebugMessages);
+        Assert.Empty(session.LastDebugMessages);
 
         // Sample the distant oblique region (top third of the plane inside the viewport).
         static (double Mean, double StdDev, double TemporalDiff) FarBandMetrics(byte[] a, byte[] b, int width)
@@ -267,7 +267,10 @@ public sealed class D3D12TextureMipmapsGpuTests
         var noMipStats = FarBandMetrics(noMipA.Rgba, noMipB.Rgba, 256);
         var mipStats = FarBandMetrics(mipA.Rgba, mipB.Rgba, 256);
 
-        Assert.InRange(mipStats.Mean, 118, 138);
+        if (role == ModelRole.Environment)
+            Assert.InRange(mipStats.Mean, 224, 244);
+        else
+            Assert.InRange(mipStats.Mean, 167, 187);
         Assert.True(mipStats.StdDev < noMipStats.StdDev * 0.25,
             $"Expected mipmaps to sharply reduce spatial moire stddev (noMip={noMipStats.StdDev:F2}, mip={mipStats.StdDev:F2}).");
         Assert.True(mipStats.TemporalDiff < noMipStats.TemporalDiff * 0.25,
@@ -278,7 +281,7 @@ public sealed class D3D12TextureMipmapsGpuTests
         var cutout = CutoutFringeScene();
         var cutoutMip = SceneModelShadingPolicy.Apply(cutout, role);
         var cutoutFrame = session.Capture(cutoutMip, 256, 192);
-        Assert.Empty(session.OriginalRecorder.LastDebugMessages);
+        Assert.Empty(session.LastDebugMessages);
 
         // Background is (240,240,240,255); 50% alpha-weighted average over it yields ~(240,220,200).
         // Unweighted downsampling would drop RGB to (120,100,80) -> blended ~(180,170,160).
@@ -361,7 +364,7 @@ public sealed class D3D12TextureMipmapsGpuTests
         Assert.Equal(new[] { false, true }, D3D12FrameRenderer.ComputeMipmapTextures(splitScene));
 
         var split = session.Capture(splitScene, 256, 192);
-        Assert.Empty(session.OriginalRecorder.LastDebugMessages);
+        Assert.Empty(session.LastDebugMessages);
 
         // RH camera looking toward +Z maps -X (Character) to screen-right (x >= 136) and +X (Environment) to screen-left (x < 120).
         // Character side stays byte-identical to the 1-mip baseline; Environment side differs due to mipfiltering.
@@ -414,9 +417,23 @@ public sealed class D3D12TextureMipmapsGpuTests
         var material = new SceneMaterial("plane", 0, 6, Vector4.One, Vector3.Zero, Vector3.Zero, 1, DiffuseTexture: 0);
         var snapshot = new SceneSnapshot(vertices, indices, [material], [tex], camera: camera, lightDirection: Vector3.UnitY);
         var surface = new OriginalStyleScene(snapshot, [new(Vector3.One, DoubleSided: true)],
-            new(Vector3.One, Vector3.Zero, Matrix4x4.Identity, sampling));
+            new(new(0.602f), Vector3.Zero, Matrix4x4.Identity, sampling));
         return new OriginalFrameScene(surface,
-            options: new(OriginalAlphaBlendMode.Normal, true, false, BackgroundColor: new(0.1f, 0.12f, 0.16f, 1f)),
+            options: new(OriginalAlphaBlendMode.Normal, true, false, BackgroundColor: new(0.1f, 0.12f, 0.16f, 1f))
+            {
+                ModernV2 = new(
+                    ToneMapping: ModernV2ToneMappingMode.None,
+                    LightingFeedback: new ModernV2LightingFeedbackOptions(
+                        ChromaticAmbientTintStrength: 0f,
+                        AmbientFloorConvergence: 0f,
+                        DarkSceneAmbientFloor: 0f,
+                        RimStrength: 0f,
+                        TerminatorWarmBandStrength: 0f,
+                        ShadowHueShift: 0f,
+                        HairAnisotropicSpecularStrength: 0f,
+                        EnableToonMultiLightBanding: false),
+                    Shadow: new ModernV2ShadowOptions(EnableContactShadow: false))
+            },
             materials: [new OriginalFrameMaterialFlags(false, false, false) { UseMipmaps = useMipmaps }]);
     }
 

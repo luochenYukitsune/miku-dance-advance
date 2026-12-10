@@ -8,18 +8,69 @@ namespace Mmd.Modern.Rendering.D3D12.ModernV2;
 /// directly against <c>BasePass.hlsl</c> and <c>OutlinePass.hlsl</c> via DXC SM6.0+ and virtual
 /// <see cref="IDxcIncludeSource"/> with ZERO string patching or Regex surgery.
 /// </summary>
+public enum ModernV2InlineTextureFormat
+{
+    Rgba8Unorm = 0,
+    Rgba8UnormSrgb = 1,
+    Rgba16Float = 2,
+    Rgba32Float = 3,
+    R8Unorm = 4,
+}
+
+public sealed record ModernV2InlineTexture(
+    string AssetKey,
+    int Width,
+    int Height,
+    ModernV2InlineTextureFormat Format,
+    ReadOnlyMemory<byte> Pixels,
+    bool GenerateMipmaps = false);
+
+public enum ModernV2PluginBufferKind
+{
+    MikkTangentCorners = 0,
+    CustomStructured = 1,
+    RawRadialSeeds = 2,
+}
+
+public sealed record ModernV2PluginBufferSlot(
+    int SlotIndex,
+    ModernV2PluginBufferKind Kind,
+    string? DataKey = null,
+    int ElementStrideBytes = 0,
+    int ElementCount = 0,
+    ReadOnlyMemory<byte> Data = default);
+
+[Flags]
+public enum ModernV2GeometryInputs
+{
+    None = 0,
+    Uv1 = 1 << 0,
+    Uv2 = 1 << 1,
+    Uv3 = 1 << 2,
+    Uv4 = 1 << 3,
+    VertexColor = 1 << 4,
+    SmoothNormal = 1 << 5,
+    Tangent = 1 << 6,
+    RawRadialSeeds = 1 << 7,
+    FrontFace = 1 << 8,
+    ModelSpacePosition = 1 << 9,
+    ModelSpaceNormal = 1 << 10,
+}
+
 public sealed record ModernV2PluginSurfaceShaderSpec(
     string ModuleId,
     string SurfaceHlslSource,
     IReadOnlyDictionary<string, string>? VirtualIncludes = null,
-    IReadOnlyDictionary<string, string?>? ExtraDefines = null);
+    IReadOnlyDictionary<string, string?>? ExtraDefines = null,
+    ModernV2GeometryInputs GeometryInputs = ModernV2GeometryInputs.None);
 
 /// <summary>Bindless Texture2D slot [0..7] bound by a V2 Style Plugin for a material.</summary>
 public sealed record ModernV2PluginTextureSlot(
     int SlotIndex,
     int SceneTextureIndex,
     bool IsLinearData = true,
-    bool GenerateMipmaps = false);
+    bool GenerateMipmaps = false,
+    ModernV2InlineTexture? InlineTexture = null);
 
 /// <summary>Per-material Modern V2 semantic/mask/shadow overrides provided by a V2 Style Plugin.</summary>
 public sealed record ModernV2PluginMaterialOverride(
@@ -42,7 +93,8 @@ public sealed record ModernV2PluginMaterialDrawData(
     ReadOnlyMemory<byte> ConstantBytes = default,
     IReadOnlyList<ModernV2PluginTextureSlot>? Textures = null,
     ModernV2PluginMaterialOverride? Overrides = null,
-    uint FeatureFlags = 0u);
+    uint FeatureFlags = 0u,
+    IReadOnlyList<ModernV2PluginBufferSlot>? Buffers = null);
 
 /// <summary>
 /// Frozen runtime plugin provider interface consumed by <see cref="D3D12FrameRenderer.ModernV2PluginStyles"/>.
@@ -57,6 +109,11 @@ public interface IModernV2PluginStyleProvider
 public interface IModernV2PluginStyleEquatable
 {
     bool Matches(IModernV2PluginStyleProvider other);
+}
+
+internal interface IModernV2FrameBindablePluginStyleProvider : IModernV2PluginStyleProvider
+{
+    IModernV2PluginStyleProvider BindToFrame(OriginalFrameScene frame, D3D12SurfaceStyleMap surfaceStyles);
 }
 
 public static class ModernV2PluginStyleEquivalence
@@ -112,18 +169,7 @@ public static class ModernV2ShaderAbi
         ArgumentNullException.ThrowIfNull(compiler);
         ArgumentNullException.ThrowIfNull(spec);
 
-        var defines = new Dictionary<string, string?>(StringComparer.Ordinal)
-        {
-            [PluginSurfaceMacro] = "1",
-        };
-        if (hasVertexExtras)
-            defines["MDA_V2_HAS_VERTEX_EXTRAS"] = "1";
-        if (spec.ExtraDefines is not null)
-        {
-            foreach (var pair in spec.ExtraDefines)
-                defines[pair.Key] = pair.Value;
-        }
-
+        var defines = BuildPluginPixelDefines(spec, hasVertexExtras);
         string basePassSource = ModernV2ShaderLibrary.ReadEmbedded("BasePass.hlsl");
         var includeSource = CreatePluginIncludeSource(spec);
         return compiler.CompilePixel(
@@ -141,16 +187,7 @@ public static class ModernV2ShaderAbi
         ArgumentNullException.ThrowIfNull(compiler);
         ArgumentNullException.ThrowIfNull(spec);
 
-        var defines = new Dictionary<string, string?>(StringComparer.Ordinal)
-        {
-            [PluginOutlineMacro] = "1",
-        };
-        if (spec.ExtraDefines is not null)
-        {
-            foreach (var pair in spec.ExtraDefines)
-                defines[pair.Key] = pair.Value;
-        }
-
+        var defines = BuildPluginOutlineDefines(spec);
         string outlineSource = ModernV2ShaderLibrary.ReadEmbedded("OutlinePass.hlsl");
         var includeSource = CreatePluginIncludeSource(spec, PluginOutlineVirtualPath);
         return compiler.CompilePixel(
@@ -158,7 +195,56 @@ public static class ModernV2ShaderAbi
             sourceName: $"ModernV2/OutlinePass.hlsl");
     }
 
-    private static IDxcIncludeSource CreatePluginIncludeSource(ModernV2PluginSurfaceShaderSpec spec, string rootVirtualPath)
+    internal static Dictionary<string, string?> BuildPluginPixelDefines(ModernV2PluginSurfaceShaderSpec spec, bool hasVertexExtras)
+    {
+        var defines = new Dictionary<string, string?>(StringComparer.Ordinal)
+        {
+            [PluginSurfaceMacro] = "1",
+        };
+        if (hasVertexExtras)
+            defines["MDA_V2_HAS_VERTEX_EXTRAS"] = "1";
+        AppendGeometryInputDefines(defines, spec.GeometryInputs);
+        if (spec.ExtraDefines is not null)
+        {
+            foreach (var pair in spec.ExtraDefines)
+                defines[pair.Key] = pair.Value;
+        }
+        return defines;
+    }
+
+    internal static Dictionary<string, string?> BuildPluginOutlineDefines(ModernV2PluginSurfaceShaderSpec spec)
+    {
+        var defines = new Dictionary<string, string?>(StringComparer.Ordinal)
+        {
+            [PluginOutlineMacro] = "1",
+        };
+        AppendGeometryInputDefines(defines, spec.GeometryInputs);
+        if (spec.ExtraDefines is not null)
+        {
+            foreach (var pair in spec.ExtraDefines)
+                defines[pair.Key] = pair.Value;
+        }
+        return defines;
+    }
+
+    private static void AppendGeometryInputDefines(Dictionary<string, string?> defines, ModernV2GeometryInputs inputs)
+    {
+        if (inputs == ModernV2GeometryInputs.None)
+            return;
+        if ((inputs & ModernV2GeometryInputs.Uv1) != 0) defines["MDA_V2_GEOM_UV1"] = "1";
+        if ((inputs & ModernV2GeometryInputs.Uv2) != 0) defines["MDA_V2_GEOM_UV2"] = "1";
+        if ((inputs & ModernV2GeometryInputs.Uv3) != 0) defines["MDA_V2_GEOM_UV3"] = "1";
+        if ((inputs & ModernV2GeometryInputs.Uv4) != 0) defines["MDA_V2_GEOM_UV4"] = "1";
+        if ((inputs & ModernV2GeometryInputs.VertexColor) != 0) defines["MDA_V2_GEOM_VERTEX_COLOR"] = "1";
+        if ((inputs & ModernV2GeometryInputs.SmoothNormal) != 0) defines["MDA_V2_GEOM_SMOOTH_NORMAL"] = "1";
+        if ((inputs & ModernV2GeometryInputs.Tangent) != 0) defines["MDA_V2_GEOM_TANGENT"] = "1";
+        if ((inputs & ModernV2GeometryInputs.RawRadialSeeds) != 0) defines["MDA_V2_GEOM_RAW_RADIAL_SEEDS"] = "1";
+        if ((inputs & ModernV2GeometryInputs.FrontFace) != 0) defines["MDA_V2_GEOM_FRONT_FACE"] = "1";
+        if ((inputs & ModernV2GeometryInputs.ModelSpacePosition) != 0) defines["MDA_V2_GEOM_MODEL_POSITION"] = "1";
+        if ((inputs & ModernV2GeometryInputs.ModelSpaceNormal) != 0) defines["MDA_V2_GEOM_MODEL_NORMAL"] = "1";
+    }
+
+    internal static IDxcIncludeSource CreatePluginIncludeSource(ModernV2PluginSurfaceShaderSpec spec, string rootVirtualPath)
     {
         ArgumentNullException.ThrowIfNull(spec);
         ArgumentException.ThrowIfNullOrWhiteSpace(spec.ModuleId);

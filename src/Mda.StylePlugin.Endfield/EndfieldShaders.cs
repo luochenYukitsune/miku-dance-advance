@@ -185,12 +185,16 @@ internal static class EndfieldShaders
             if (hair) features |= StyleV2SurfaceFeatures.CustomHairSpecular;
             if (rim) features |= StyleV2SurfaceFeatures.CustomRimLight;
 
+            var geom = StyleV2GeometryInputs.FrontFace | StyleV2GeometryInputs.VertexColor;
+            if (matcap)
+                geom |= StyleV2GeometryInputs.Uv1 | StyleV2GeometryInputs.Uv2 | StyleV2GeometryInputs.Uv3 | StyleV2GeometryInputs.Uv4;
+
             modules.Add(new StyleV2ShaderModule(
                 ModuleId: moduleId,
                 HlslSource: composableV2Source,
                 EntryPoint: StyleV2ShaderAbi.DefaultSurfaceEntryPoint,
                 Features: features,
-                GeometryInputs: StyleV2GeometryInputs.FrontFace | StyleV2GeometryInputs.VertexColor,
+                GeometryInputs: geom,
                 IncludeFiles: commonIncludes,
                 Defines: new ReadOnlyDictionary<string, string>(defines)));
         }
