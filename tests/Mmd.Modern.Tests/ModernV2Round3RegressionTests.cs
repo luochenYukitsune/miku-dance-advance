@@ -222,6 +222,34 @@ public sealed class ModernV2Round3GpuRegressionTests
         Assert.Equal(red, Capture(Vector4.UnitX));
     }
 
+    [Fact]
+    public void EmptySceneStraightAlphaWithoutDeferredUnpremultiplyPreservesStraightBackgroundRgb()
+    {
+        using var session = new D3D12FrameSession();
+        var camera = new SceneCamera(new(0, 0, -5), Vector3.Zero, Vector3.UnitY, 4f, 0.1f, 50f, LeftHanded: true);
+        var emptySnapshot = SceneSnapshot.CreateEmpty(camera);
+
+        var partialBg = new OriginalFrameScene(
+            new(emptySnapshot, [], new(Vector3.One, Vector3.Zero, Matrix4x4.Identity, OriginalTextureSampling.PointClamp)),
+            options: new OriginalFrameOptions(OriginalAlphaBlendMode.Normal, true, false,
+                BackgroundColor: new Vector4(1f, 0f, 0f, 0.5f),
+                AlphaOutput: FrameAlphaOutput.Straight,
+                PipelineMode: RenderPipelineMode.ModernV2,
+                Antialiasing: FrameAntialiasing.Off));
+        var partialImage = session.Capture(partialBg, 32, 24);
+        int center = (24 / 2 * 32 + 32 / 2) * 4;
+        Assert.InRange(partialImage.Rgba[center], (byte)254, (byte)255);
+        Assert.InRange(partialImage.Rgba[center + 1], (byte)0, (byte)1);
+        Assert.InRange(partialImage.Rgba[center + 2], (byte)0, (byte)1);
+        Assert.InRange(partialImage.Rgba[center + 3], (byte)127, (byte)129);
+
+        var zeroAlphaBg = new OriginalFrameScene(
+            partialBg.Surface,
+            options: partialBg.Options! with { BackgroundColor = new Vector4(1f, 0f, 0f, 0f) });
+        var zeroImage = session.Capture(zeroAlphaBg, 32, 24);
+        Assert.Equal(new byte[] { 0, 0, 0, 0 }, zeroImage.Rgba.AsSpan(center, 4).ToArray());
+    }
+
     private static OriginalFrameScene Quad(float alpha, float? vertexAlpha = null)
     {
         var vertices = new SceneVertex[]

@@ -142,6 +142,7 @@ public sealed class InstallerComponentTests
             UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true,
             CreateNoWindow = true, WorkingDirectory = root,
         };
+        start.Environment.Remove("PSModulePath");
         start.Environment["MDA_TEST_REPO"] = root;
         foreach (var (name, value) in variables) start.Environment[name] = value;
         foreach (string arg in new[] { "-NoProfile", "-ExecutionPolicy", "Bypass", "-EncodedCommand",

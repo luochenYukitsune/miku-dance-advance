@@ -1,6 +1,6 @@
 ﻿{
     "schemaVersion":  1,
-    "generatedAtUtc":  "2026-12-10T19:29:46.5835283Z",
+    "generatedAtUtc":  "2026-12-10T20:07:31.4872510Z",
     "repositoryRoot":  ".",
     "productModules":  [
                            "MMD核心",
@@ -9473,8 +9473,8 @@
                                                     "现代渲染引擎"
                                                 ],
                       "kind":  "csharp",
-                      "bytes":  144260,
-                      "sha256":  "74bea1694050c5b2f3b03316f150055c3253b8d4c388ad5a6ae428fbfdfb5caf",
+                      "bytes":  144437,
+                      "sha256":  "62673328e931ec4b8425dfc8a35bf80abfe761bdaaef73d0f697a5fe12ea8b20",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
@@ -18003,8 +18003,8 @@
                                                     "GUI"
                                                 ],
                       "kind":  "csharp",
-                      "bytes":  9017,
-                      "sha256":  "bb8a4f7bd9dc515f4a1de9750d446d6d871a377150666a7f82865cc857779102",
+                      "bytes":  9067,
+                      "sha256":  "d63d11954a62102daa26bf31c9f7870007bea4f4dc544c27dd19ccb04c122904",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
@@ -19315,8 +19315,8 @@
                                                     "GUI"
                                                 ],
                       "kind":  "csharp",
-                      "bytes":  14123,
-                      "sha256":  "a3c787a268e3efe1f5278612d4a054fbac569a7915a3100235d3225cdc16a3ec",
+                      "bytes":  15717,
+                      "sha256":  "0d18e50816de5481ed7f5526d41205c189e73091e09bfff1e00e6459cc3cb074",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
@@ -25531,8 +25531,8 @@
                                 "project":  "Mmd.Modern.App",
                                 "role":  "product-support",
                                 "productModule":  "GUI",
-                                "bytes":  15750,
-                                "sha256":  "6491a33c380eedbf01f6a3a7be475a179c184e72cfc51640a61f4869e8aa00cc"
+                                "bytes":  15754,
+                                "sha256":  "3ae69f3245ae2507d506b25634e1a4077ed56830c95a1f0b30c66abd551fcffb"
                             },
                             {
                                 "path":  "scripts/update-source-index.ps1",

@@ -411,9 +411,12 @@ internal sealed class ModernV2Renderer : IDisposable
 
         if (emptyScene && !skyBgActive && !splitForExternal)
         {
-            var clearSrgb = straightAlpha
-                ? new Color4(bgSrgb.X * bgSrgb.W, bgSrgb.Y * bgSrgb.W, bgSrgb.Z * bgSrgb.W, bgSrgb.W)
-                : new Color4(bgSrgb.X, bgSrgb.Y, bgSrgb.Z, bgSrgb.W);
+            var clearSrgb = straightAlphaMode switch
+            {
+                2 => new Color4(bgSrgb.X * bgSrgb.W, bgSrgb.Y * bgSrgb.W, bgSrgb.Z * bgSrgb.W, bgSrgb.W),
+                1 when bgSrgb.W <= 1e-4f || MathF.Round(Math.Clamp(bgSrgb.W, 0f, 1f) * 255f) <= 0f => new Color4(0f, 0f, 0f, 0f),
+                _ => new Color4(bgSrgb.X, bgSrgb.Y, bgSrgb.Z, bgSrgb.W),
+            };
             if (displayOutput.State != ResourceStates.RenderTarget)
             {
                 context.Commands.ResourceBarrierTransition(displayOutput.Resource, displayOutput.State, ResourceStates.RenderTarget);
