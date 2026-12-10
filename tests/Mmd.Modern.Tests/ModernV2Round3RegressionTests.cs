@@ -250,6 +250,43 @@ public sealed class ModernV2Round3GpuRegressionTests
         Assert.Equal(new byte[] { 0, 0, 0, 0 }, zeroImage.Rgba.AsSpan(center, 4).ToArray());
     }
 
+    [Fact]
+    public void PathTracingWithRenderScaleResamplesToDisplayResolution()
+    {
+        using var session = new D3D12FrameSession();
+        var baseFrame = Quad(1f);
+        var baseSnap = baseFrame.Surface.Snapshot;
+        var emissiveSnap = baseSnap.WithMaterials(
+            [baseSnap.Materials[0] with { Diffuse = new(1f, 0f, 0f, 1f), Emission = new(2f, 0f, 0f) }]);
+
+        byte[] Pixel(RenderedFrame img, int x, int y)
+            => img.Rgba.AsSpan((y * img.Width + x) * 4, 4).ToArray();
+
+        OriginalFrameScene MakeScene(float renderScale) => new(
+            new(emissiveSnap, baseFrame.Surface.Materials, baseFrame.Surface.Profile),
+            options: baseFrame.Options! with
+            {
+                PipelineMode = RenderPipelineMode.PathTracing,
+                Antialiasing = FrameAntialiasing.Off,
+                BackgroundColor = new Vector4(0f, 0f, 1f, 1f),
+                RenderScale = renderScale,
+            });
+
+        var downscaled = session.Capture(MakeScene(0.5f), 64, 48);
+        var halfCenter = Pixel(downscaled, 32, 24);
+        var halfCorner = Pixel(downscaled, 60, 44);
+        Assert.True(halfCenter[0] > 180 && halfCenter[2] < 50, $"Expected red quad at 0.5x center, got [{string.Join(",", halfCenter)}]");
+        Assert.True(halfCorner[2] >= 200 && halfCorner[0] < 30, $"Expected blue background at 0.5x bottom-right, got [{string.Join(",", halfCorner)}]");
+
+        var supersampled = session.Capture(MakeScene(1.5f), 64, 48);
+        var superCenter = Pixel(supersampled, 32, 24);
+        var superTopLeft = Pixel(supersampled, 2, 2);
+        var superBottomRight = Pixel(supersampled, 61, 45);
+        Assert.True(superCenter[0] > 180 && superCenter[2] < 50, $"Expected red quad at 1.5x center, got [{string.Join(",", superCenter)}]");
+        Assert.True(superTopLeft[2] >= 200 && superTopLeft[0] < 30, $"Expected blue background at 1.5x top-left, got [{string.Join(",", superTopLeft)}]");
+        Assert.True(superBottomRight[2] >= 200 && superBottomRight[0] < 30, $"Expected blue background at 1.5x bottom-right, got [{string.Join(",", superBottomRight)}]");
+    }
+
     private static OriginalFrameScene Quad(float alpha, float? vertexAlpha = null)
     {
         var vertices = new SceneVertex[]

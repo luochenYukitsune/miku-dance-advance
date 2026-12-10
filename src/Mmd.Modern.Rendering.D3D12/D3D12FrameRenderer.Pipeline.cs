@@ -631,6 +631,13 @@ public sealed partial class D3D12FrameRenderer
                 }
                 currentHdr = RunPostProcessHook(state, currentHdr, hookDepth, D3D12PostProcessHookPoint.BeforePostProcess);
             }
+            if (currentHdr.Width != state.Output.Width || currentHdr.Height != state.Output.Height)
+            {
+                currentHdr = (renderScalePass ??= new(runtime, cache)).Record(state.Context, currentHdr, state.Output.Width, state.Output.Height);
+                Recorded(state, "path-tracing:render-scale-hdr", currentHdr, state.DefaultDepth);
+                targetRecorder.Add(currentHdr);
+                state.UpscalingDrawCalls = 1;
+            }
             currentHdr = RunPostProcessHook(state, currentHdr, null, D3D12PostProcessHookPoint.BeforeBloom);
 
             bool deferStraightAlpha = state.StraightAlpha && (state.Upscale || state.Antialiasing is FrameAntialiasing.Smaa1X or FrameAntialiasing.Fxaa);

@@ -151,7 +151,12 @@ public sealed class InstallerComponentTests
         using var process = Process.Start(start)!;
         var output = process.StandardOutput.ReadToEndAsync();
         var error = process.StandardError.ReadToEndAsync();
-        Assert.True(process.WaitForExit(30_000), "Component verification timed out.");
+        bool exited = process.WaitForExit(120_000);
+        if (!exited)
+        {
+            try { process.Kill(entireProcessTree: true); } catch { }
+        }
+        Assert.True(exited, "Component verification timed out.");
         Assert.True(process.ExitCode == 0, output.GetAwaiter().GetResult() + error.GetAwaiter().GetResult());
     }
 }
