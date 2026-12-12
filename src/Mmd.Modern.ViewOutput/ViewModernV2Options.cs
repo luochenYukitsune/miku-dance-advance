@@ -101,7 +101,11 @@ public sealed record ViewModernV2Options(
             MultiLightMaxContribution: MultiLightMaxContribution,
             TerminatorWarmBandStrength: Math.Clamp(TerminatorWarmBandStrength * LightingFeedbackStrength, 0f, 1f),
             ShadowHueShift: ShadowHueShift,
-            HairAnisotropicSpecularStrength: Math.Clamp(HairAnisotropicSpecularStrength * LightingFeedbackStrength, 0f, 2f));
+            HairAnisotropicSpecularStrength: Math.Clamp(HairAnisotropicSpecularStrength * LightingFeedbackStrength, 0f, 2f),
+            CharacterSpecularIblStrength: Math.Clamp(fbDefaults.CharacterSpecularIblStrength * LightingFeedbackStrength, 0f, 2f))
+        {
+            SurfaceResponse = Math.Min(LightingFeedbackStrength, 1f),
+        };
 
         var features = new ModernV2FeatureOptions(
             EnableEyeOverHairStencil: EyeOverHairStencil,

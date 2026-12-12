@@ -367,6 +367,12 @@ public sealed class RenderPipelineAndPathTracingTests
         Assert.True(applied.ModernV2.EffectiveFeatures.EnableEyeOverHairStencil);
         Assert.Equal(0.6f, applied.ModernV2.EffectiveFeatures.EyeOverHairOpacity);
         Assert.False(applied.ModernV2.EffectiveFeatures.EnableCharacterMipmaps);
+        Assert.Equal(1.4f, applied.ModernV2.EffectiveLightingFeedback.CharacterSpecularIblStrength);
+        Assert.Equal(1f, applied.ModernV2.EffectiveLightingFeedback.SurfaceResponse);
+        var half = new ViewModernV2Options(LightingFeedbackStrength: 0.5f, ChromaticAmbientTintStrength: 0f);
+        Assert.Equal(0.5f, half.ToCoreOptions().EffectiveLightingFeedback.SurfaceResponse);
+        Assert.Equal(0f, (half with { LightingFeedbackStrength = 0f }).ToCoreOptions().EffectiveLightingFeedback.SurfaceResponse);
+        Assert.Equal(0f, new ViewModernV2Options(LightingFeedbackStrength: 0f).ToCoreOptions().EffectiveLightingFeedback.CharacterSpecularIblStrength);
         OriginalFrameMath.Validate(applied);
 
         var def = new ViewOutputPresetDefinition(

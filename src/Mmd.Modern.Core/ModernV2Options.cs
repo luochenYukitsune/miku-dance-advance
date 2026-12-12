@@ -70,9 +70,9 @@ public sealed record ModernV2ShadowOptions(
     public static bool IsValidShadowResolution(int resolution) => resolution is 256 or 512 or 1024 or 2048 or 4096;
 }
 
-/// <summary>Modern V2 scene lighting feedback controls for anime characters: low-frequency chromatic ambient tint
-/// (never realistic IBL specular reflections), semantic-masked scene-aware rim light, controllable PMX ambient
-/// floor convergence, and toon-banded multi-light response.</summary>
+/// <summary>Modern V2 scene lighting feedback controls for anime characters: low-frequency chromatic ambient tint,
+/// semantic-partitioned specular IBL reflections (suppressed on Face/Eye and restrained on Skin),
+/// semantic-masked scene-aware rim light, controllable PMX ambient floor convergence, and toon-banded multi-light response.</summary>
 public sealed record ModernV2LightingFeedbackOptions(
     float ChromaticAmbientTintStrength = 0.45f,
     float AmbientClampMaxBrightness = 1.25f,
@@ -86,12 +86,19 @@ public sealed record ModernV2LightingFeedbackOptions(
     float MultiLightMaxContribution = 0.85f,
     float TerminatorWarmBandStrength = 0.18f,
     float ShadowHueShift = 0.08f,
-    float HairAnisotropicSpecularStrength = 0.35f)
+    float HairAnisotropicSpecularStrength = 0.35f,
+    float CharacterSpecularIblStrength = 1.0f)
 {
+    /// <summary>Blend from the authored palette to Direction C surface and room lighting.
+    /// Independent of the diffuse sky tint and the character reflection gain.</summary>
+    public float SurfaceResponse { get; init; } = 1f;
+
     public static ModernV2LightingFeedbackOptions Default { get; } = new();
 
     public void Validate()
     {
+        if (!float.IsFinite(SurfaceResponse) || SurfaceResponse is < 0f or > 1f)
+            throw new ArgumentOutOfRangeException(nameof(SurfaceResponse), "SurfaceResponse must be finite and between 0 and 1.");
         if (!float.IsFinite(ChromaticAmbientTintStrength) || ChromaticAmbientTintStrength is < 0f or > 1f)
             throw new ArgumentOutOfRangeException(nameof(ChromaticAmbientTintStrength), "ChromaticAmbientTintStrength must be finite and between 0 and 1.");
         if (!float.IsFinite(AmbientClampMaxBrightness) || AmbientClampMaxBrightness is < 0.1f or > 4f)
@@ -116,6 +123,8 @@ public sealed record ModernV2LightingFeedbackOptions(
             throw new ArgumentOutOfRangeException(nameof(ShadowHueShift), "ShadowHueShift must be finite and between -0.5 and 0.5.");
         if (!float.IsFinite(HairAnisotropicSpecularStrength) || HairAnisotropicSpecularStrength is < 0f or > 2f)
             throw new ArgumentOutOfRangeException(nameof(HairAnisotropicSpecularStrength), "HairAnisotropicSpecularStrength must be finite and between 0 and 2.");
+        if (!float.IsFinite(CharacterSpecularIblStrength) || CharacterSpecularIblStrength is < 0f or > 2f)
+            throw new ArgumentOutOfRangeException(nameof(CharacterSpecularIblStrength), "CharacterSpecularIblStrength must be finite and between 0 and 2.");
     }
 }
 
