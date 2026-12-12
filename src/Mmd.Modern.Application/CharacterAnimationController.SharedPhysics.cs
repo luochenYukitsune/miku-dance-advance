@@ -13,6 +13,8 @@ public sealed partial class CharacterAnimationController
     // replaces its stale skin before SceneAnimationSession publishes; failures retire that owner.
     private double? sharedRigidBoneFrame;
     internal bool HasUnpublishedRigidBonePose => sharedRigidBoneFrame.HasValue;
+    internal bool HasFinalBonePose => (sampledFrame == DurationFrames || sharedRigidBoneFrame == DurationFrames)
+        && BoneWorldMatrices.Count == model.Bones.Count;
     private sealed record DeferredRigidPose(double Frame, bool Ik, bool Morphs, PreparedMorphs Prepared,
         Matrix4x4[] Worlds, IReadOnlyList<Matrix4x4> PublishedWorldView);
     private DeferredRigidPose? deferredRigidPose;
@@ -83,8 +85,7 @@ public sealed partial class CharacterAnimationController
         var previous = outsideParents;
         if (deferSkinning)
         {
-            if (SoftBodiesEnabled || (sampledFrame != DurationFrames && sharedRigidBoneFrame != DurationFrames)
-                || BoneWorldMatrices.Count != model.Bones.Count)
+            if (SoftBodiesEnabled || !HasFinalBonePose)
                 throw new InvalidOperationException("Deferred frozen attachment refresh requires a completed rigid final pose.");
             if (OutsideParentsEqual(previous, next)) return false;
             var anchorWorlds = frozenBoneWorlds ?? BoneWorldMatrices.ToArray();

@@ -178,6 +178,68 @@ public sealed class RealtimeSceneClockTests
         Assert.Equal(9, targets.Count);
     }
 
+    [Theory]
+    [InlineData(300, 1, true)]
+    [InlineData(300, 4, false)]
+    [InlineData(100, 1, false)]
+    [InlineData(100, 4, true)]
+    public void ReboundAttachmentFinishesItsLocalMotionBeforeFollowingTheMovingParent(int rate, int steps, bool cancellable)
+    {
+        var token = cancellable ? Token : CancellationToken.None;
+        // The attachment consumes the parent's solved bone. Use array-backed rig data so the
+        // non-cancellable cases also qualify for parallel evaluation when supported.
+        var source = SharedPhysicsFixture.Model();
+        var model = new PmxModel
+        {
+            Header = source.Header, Name = source.Name, EnglishName = "", Comment = "", EnglishComment = "",
+            Materials = source.Materials.ToArray(), Faces = source.Faces, Vertices = source.Vertices,
+            RigidBodies = source.RigidBodies, Morphs = [], Textures = [], Joints = [], DisplayFrames = [], SoftBodies = [],
+            Bones = new[] { new PmxBone { Name = "root", EnglishName = "", Position = Vector3.Zero,
+                ParentIndex = -1, DeformDepth = 0, Flags = PmxBoneFlags.DeformAfterPhysics } }
+        };
+        var (layout, parent, child) = SharedPhysicsFixture.Layout(model, spacing: 0);
+        var motion = SharedPhysicsFixture.Motion(10);
+        using var scene = new SceneAnimationSession(layout.Objects,
+            [new(parent.Id, model, motion), new(child.Id, model, motion, PhysicsEnabled: false)],
+            _ => throw new InvalidOperationException(),
+            outsideParents: [new(child.Id, 0, parent.Id, 0, Matrix4x4.Identity)],
+            sharedPhysicsFactory: () => new TrackingSharedBackend { Gravity = new(0, -120, 0) },
+            cancellationToken: token) { ContinueAfterMotionEnd = true };
+
+        for (int i = 0; i < 10; i++) scene.Advance(1d / rate, token);
+        double start = scene.CurrentFrame;
+        uint end = (uint)(300 / rate);
+        Assert.Equal(Math.BitDecrement((double)end), start);
+        // Visibility distinguishes the last representable time before the end from the end itself.
+        var rebound = new VmdMotion
+        {
+            BoneKeyframes = SharedPhysicsFixture.Motion(end, new(.25f, 0, 0)).BoneKeyframes,
+            IkKeyframes = [new() { Visible = false }, new() { Frame = end, Visible = true }]
+        };
+        scene.BindMotion(new(child.Id, model, rebound, PhysicsEnabled: false), token);
+        Assert.False(scene.Actors[1].Visible);
+        Assert.Equal(start, scene.Actors[1].LocalFrame);
+        var original = scene.Frame;
+
+        scene.Advance(steps / 120d, token);
+        CheckPose(steps);
+        scene.Advance(1d / 30, token);
+        CheckPose(steps + 4);
+        AssertFallingPose(original, 0, 0);
+
+        void CheckPose(int ticks)
+        {
+            Assert.False(scene.IsFaulted);
+            Assert.True(scene.Actors[1].Visible);
+            Assert.Equal(start + ticks / 4d, scene.CurrentFrame);
+            Assert.Equal((double)end, scene.Actors[1].LocalFrame);
+            Assert.Equal(.25f, scene.GetBoneWorldMatrices(child.Id)[0].M41);
+            Assert.Equal(.25f, scene.Frame.Surface.Snapshot.GetVertex(3).Position.X);
+            AssertFallingPose(scene.Frame, 0, ticks);
+            AssertFallingPose(scene.Frame, 3, ticks);
+        }
+    }
+
     [Fact]
     public void RealtimeCatchUpKeepsTheDisplaySeparateAndRebindingResetsOnlyOneClock()
     {

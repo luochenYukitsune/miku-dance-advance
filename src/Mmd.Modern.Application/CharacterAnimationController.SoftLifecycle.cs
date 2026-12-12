@@ -151,9 +151,7 @@ public sealed partial class CharacterAnimationController
         IReadOnlyList<ScenePmmGroundOutsideParent> groundParents,
         bool trackWindowChanged)
     {
-        if (trackWindowChanged || SoftBodiesEnabled || model.SoftBodies.Count != 0
-            || (sampledFrame != DurationFrames && sharedRigidBoneFrame != DurationFrames)
-            || BoneWorldMatrices.Count != model.Bones.Count)
+        if (trackWindowChanged || SoftBodiesEnabled || model.SoftBodies.Count != 0 || !HasFinalBonePose)
             return false;
         var current = outsideParents;
         int nonRootCount = 0;

@@ -280,8 +280,11 @@ public sealed partial class SceneAnimationSession : IDisposable
         => ContinueAfterMotionEnd ? elapsed : Math.Min(elapsed, (Math.Min(target, controller.DurationFrames)
             - Math.Min(CurrentFrame, controller.DurationFrames)) / FramesPerSecond);
 
+    // A rebuilt clock can reach the end just before the pose sampled at the displayed time.
+    // Complete that local pose once before rebasing it on a moving outside parent.
     private bool IsActorFrozen(CharacterAnimationController controller, double prior)
-        => prior >= controller.DurationFrames && (!ContinueAfterMotionEnd || !controller.PhysicsEnabled);
+        => prior >= controller.DurationFrames
+            && (!ContinueAfterMotionEnd || !controller.PhysicsEnabled && controller.HasFinalBonePose);
 
     // Include a tick exactly on the last key with the same time tolerance used to count steps.
     // Subsequent ticks hold the end pose without replaying its impulses.
