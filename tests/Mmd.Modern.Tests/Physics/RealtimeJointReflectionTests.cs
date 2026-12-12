@@ -87,6 +87,56 @@ public sealed class RealtimeJointReflectionTests
         Assert.Equal(0, world.StepCount);
     }
 
+    [Theory]
+    [InlineData(ProjectPhysicsBackend.BepuMmd, true)]
+    [InlineData(ProjectPhysicsBackend.BepuMmd, false)]
+    [InlineData(ProjectPhysicsBackend.Bullet, true)]
+    [InlineData(ProjectPhysicsBackend.Bullet, false)]
+    public void EditorReflectsOnlyTheActiveChainWhenTheDisplayTrailsTheLastTick(ProjectPhysicsBackend backend, bool freeX)
+    {
+        var token = TestContext.Current.CancellationToken;
+        var model = Chain(freeX);
+        var layout = new SceneCompositionEditor();
+        var stopped = layout.Add("short", "short.pmx", ModelRole.Character, Rest(model));
+        var active = layout.Add("long", "long.pmx", ModelRole.Character, Rest(model));
+        static VmdMotion Clip(uint end) => new()
+        {
+            BoneKeyframes = [new() { BoneName = "A", Translation = new(10, 0, 0) },
+                new() { BoneName = "A", Frame = end, Translation = new(10, 0, 0) }],
+            IkKeyframes = [new() { Visible = false }, new() { Frame = end, Visible = true }]
+        };
+
+        using var reference = new SharedCharacterPhysicsSession(ProjectPhysicsRuntime.CreateRigid(backend, Vector3.Zero, null));
+        var sample = AddChain(reference, stopped.Id, model);
+        float held = reference.Step([sample])[stopped.Id][2].M41;
+        float reflected = reference.Reflect([sample])[stopped.Id][2].M41;
+        if (freeX)
+        {
+            Assert.Equal(0f, held);
+            Assert.Equal(9.9f - .1f, reflected);
+        }
+
+        var world = ProjectPhysicsRuntime.CreateRigid(backend, Vector3.Zero, null);
+        using var scene = new SceneAnimationSession(layout.Objects,
+            [new(stopped.Id, model, Clip(3)), new(active.Id, model, Clip(65))],
+            _ => throw new InvalidOperationException(), sharedPhysicsFactory: () => world,
+            initialFrame: 2.75, cancellationToken: token);
+        double early = Math.BitDecrement(3d);
+        scene.Advance((early - 2.75) / 30, token);
+        Assert.Equal(early, scene.CurrentFrame);
+        Assert.Equal(1, scene.SharedPhysicsStepCount);
+        Assert.False(scene.Actors[0].Visible);
+        Assert.Equal(reflected, world.GetBodyWorldTransform(5).M41);
+        Assert.Equal(held, world.GetBodyWorldTransform(2).M41);
+        scene.Advance((3.25 - early) / 30, token);
+        Assert.Equal(3.25, scene.CurrentFrame);
+        Assert.Equal(2, scene.SharedPhysicsStepCount);
+        Assert.True(scene.Actors[0].Visible);
+        Assert.Equal(held, world.GetBodyWorldTransform(2).M41);
+        Assert.Equal(held, scene.GetBoneWorldMatrices(stopped.Id)[2].M41);
+        Assert.Equal(held, scene.Frame.Surface.Snapshot.GetVertex(0).Position.X);
+    }
+
     private static SharedPhysicsActorSample AddChain(SharedCharacterPhysicsSession world, Guid id, PmxModel model)
     {
         Matrix4x4[] bones = [Matrix4x4.CreateTranslation(10, 0, 0), Matrix4x4.Identity, Matrix4x4.Identity];

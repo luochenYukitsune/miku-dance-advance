@@ -250,24 +250,17 @@ public sealed partial class SceneAnimationSession
                     sharedSampleFrame += skippedFrames;
                     sharedStatus!.DiscardedSeconds += skipped * CharacterPhysicsSession.FixedStepSeconds;
                 }
-                // The timeline can end between physical ticks. Update animation at that exact time,
-                // while holding the last completed physical state; never invent an extra solver step.
-                // A capped catch-up may jump over an actor's last authored frame. Complete that
-                // end pose with the held solver state before a later tick treats it as frozen;
-                // no discarded physical step is reintroduced and no failed owner is recovered.
-                bool crossedEnd = CrossesUncompletedActorEnd(next, solvedSampleFrame, sharedSampleFrame);
-                // Capped catch-up advances the shared timeline past discarded physical ticks.
-                // Reflect authored animation at the displayed clock with the held solved state,
-                // even when that clock equals the adjusted sharedSampleFrame. Deferred visual
-                // leaves otherwise retain the final physical tick's earlier animation frame.
-                if (frame != sharedSampleFrame || requested == 0 || skipped > 0 || crossedEnd)
+                // A skipped tick advances the physics clock but cannot complete a pose. With
+                // no solver step, completion can only come from the previous display.
+                if (frame != sharedSampleFrame || requested == 0 || skipped > 0)
                 {
-                    // With no new tick only the previous display could have completed the tail.
-                    // A tick rounded ahead of this display cannot supply its final key either.
-                    double prior = Math.Min(crossedEnd ? solvedSampleFrame : sharedSampleFrame,
-                        steps == 0 ? CurrentFrame : frame);
-                    var action = ContinueAfterMotionEnd ? BoundaryAction.Display : BoundaryAction.Reflect;
-                    EvaluateSharedBoundary(next, world, new(frame, prior, action), token);
+                    double prior = Math.Min(solvedSampleFrame, steps == 0 ? CurrentFrame : frame);
+                    if (!ContinueAfterMotionEnd && prior < sharedSampleFrame && prior < frame)
+                        prior = CompleteSkippedAttachments(next, world, prior, frame, deferPlaybackSkins, token);
+                    var display = ContinueAfterMotionEnd
+                        ? new BoundaryClock(frame, prior, BoundaryAction.Display)
+                        : new BoundaryClock(frame, prior, BoundaryAction.Reflect) { StoppedThrough = sharedSampleFrame };
+                    EvaluateSharedBoundary(next, world, display, token);
                 }
             }
             // A partially sampled preview is not a publishable frame. Retain the last complete
@@ -285,6 +278,33 @@ public sealed partial class SceneAnimationSession
             return published;
         }
         catch (Exception error) { MarkFault(error); sharedStatus!.IsFaulted = true; foreach (var status in controlledStatuses) status.IsFaulted = true; throw; }
+    }
+
+    // A clamped local sample suffices for unattached actors. A moving outside parent needs
+    // its exact transform at the child's end, even when no tick ran there. Process distinct
+    // ends in time order so an already stopped parent can in turn supply an attached child.
+    private double CompleteSkippedAttachments(Entry[] source, SharedCharacterPhysicsSession world, double prior,
+        double display, bool deferRigidSkinning, CancellationToken token)
+    {
+        if (outsideBindings.Length == 0 && pmmControls is null) return prior;
+        SortedSet<uint>? ends = null;
+        foreach (var entry in source)
+        {
+            if (entry.Controller is not { } controller) continue;
+            uint end = controller.DurationFrames;
+            if (end <= prior || end > sharedSampleFrame || end >= display) continue;
+            if (ControlParents(end).Any(binding => binding.ObjectId == entry.Object.Id)
+                || ControlGroundParents(entry.Object.Id, end).Length != 0)
+                (ends ??= []).Add(end);
+        }
+        if (ends is null) return prior;
+        foreach (uint end in ends)
+        {
+            EvaluateSharedBoundary(source, world, new(end, prior, BoundaryAction.Display), token,
+                deferRigidSkinning: deferRigidSkinning);
+            prior = end;
+        }
+        return prior;
     }
 
     private static bool CrossesUncompletedActorEnd(Entry[] source, double from, double to)
@@ -639,7 +659,7 @@ public sealed partial class SceneAnimationSession
             throw new InvalidOperationException("Deferred rigid skinning requires a rigid-only non-reset boundary.");
         var activeParents = boundaryGraph?.Parents ?? ControlParents(frame);
         var topology = boundaryGraph?.Topology ?? GetSharedBoundaryTopology(source, activeParents);
-        using var poses = new BoundaryPoses(source.Length, reset, activeParents.Length > 0);
+        using var poses = new BoundaryPoses(source.Length, clock, activeParents.Length > 0);
         // A pure visual leaf supplies no input to this unpublished physical boundary.
         // Recompute this set at every clock: PMM can attach/detach actors mid-advance.
         var requiredParents = (deferRigidSkinning || previewWorking is not null) && !initializing && !interactiveObjectId.HasValue
@@ -763,10 +783,18 @@ public sealed partial class SceneAnimationSession
 
     private void CommitPendingSampleCompletion(Entry[] source,
         PendingPhysicsPose item,
-        OriginalFrameScene? completedFrame, double frame, bool deferRigidSkinning)
+        OriginalFrameScene? completedFrame, BoundaryClock clock, bool deferRigidSkinning)
     {
-        if (deferRigidSkinning) return;
         var entry = source[item.Index];
+        var controller = entry.Controller!;
+        double frame = clock.Frame;
+        // Establish the root once the actual last pose is complete. A skipped end may have
+        // no solver step, and later displays must leave this reference at the last tick.
+        if (!ContinueAfterMotionEnd && (clock.Step || item.Physics.DisplayOnly)
+            && clock.Prior < controller.DurationFrames && frame >= controller.DurationFrames
+            && controller.BoneWorldMatrices.Count != 0)
+            ActorWorld(entry, sharedWorld)!.SetFrozenRoot(entry.Object.Id, controller.BoneWorldMatrices[0]);
+        if (deferRigidSkinning) return;
         if (item.DeferPreview)
         {
             previewWorking![entry.Object.Id] = Math.Min(frame, entry.Controller!.DurationFrames);
@@ -979,7 +1007,7 @@ public sealed partial class SceneAnimationSession
                         bool deferPreview = physicalPreviewSwitchEnabled && !item.Frozen
                             && item.Bindings.Length == 0 && item.GroundParents.Length == 0
                             && item.LocalFrame < controller.DurationFrames;
-                        poses.AddPhysical(index, entry.Object.Id, preparation, item.Disabled!, item.Frozen,
+                        poses.AddPhysical(index, entry, preparation, item.Disabled!, item.Frozen,
                             !initializing && ShouldApplyMotionImpulses(controller, frame), deferPreview);
                         preparations[w] = null; // The boundary now owns this worker's preparation.
                     }
@@ -1050,7 +1078,7 @@ public sealed partial class SceneAnimationSession
                 int index = item.EntryIndex;
                 if (item.PendingSlot >= 0)
                 {
-                    CommitPendingSampleCompletion(source, poses.Physical[item.PendingSlot], completeFrames[w], clock.Frame, deferRigidSkinning);
+                    CommitPendingSampleCompletion(source, poses.Physical[item.PendingSlot], completeFrames[w], clock, deferRigidSkinning);
                 }
                 else if (updatedOut[w])
                 {

@@ -385,7 +385,7 @@ public sealed class RealtimeMotionBoundaryTests
         });
     }
 
-    private static VmdMotion SwitchOffAt(uint key, uint tail = 0) => new()
+    internal static VmdMotion SwitchOffAt(uint key, uint tail = 0) => new()
     {
         BoneKeyframes = new Travel(0, key + tail, 0).Motion(false).BoneKeyframes,
         IkKeyframes = [new() { Switches = [new("goal", true)] },
@@ -478,7 +478,7 @@ public sealed class RealtimeMotionBoundaryTests
         Assert.Equal(110d / 120, actor.PhysicsDiscardedSeconds);
     }
 
-    private readonly record struct Travel(uint Start, uint End, double Distance, bool Ramp = false)
+    internal readonly record struct Travel(uint Start, uint End, double Distance, bool Ramp = false)
     {
         internal double At(double frame) => Distance * Math.Clamp((frame - Start) / (End - Start), 0, 1);
         internal VmdMotion Motion(bool push) => new()
@@ -542,7 +542,7 @@ public sealed class RealtimeMotionBoundaryTests
         return new OriginalFrameScene(surface, outline, new(Vector4.Zero, Matrix4x4.Identity, new(0, 0, 10), 30, 1));
     }
 
-    internal static PmxModel FreeBall()
+    internal static PmxModel FreeBall(int boneIndex = 0)
     {
         var source = BepuWorkflowFixture.Model();
         return new PmxModel
@@ -552,7 +552,7 @@ public sealed class RealtimeMotionBoundaryTests
             Bones = [source.Bones[0]], Vertices = source.Vertices,
             Morphs = [new() { Name = "push", EnglishName = "", ControlPanel = 0, Type = PmxMorphType.Impulse,
                 ImpulseOffsets = [new(0, false, Vector3.UnitX, Vector3.Zero)] }],
-            RigidBodies = [Ball(0, new(0, 2, 0), PmxRigidBodyOperation.Dynamic)]
+            RigidBodies = [Ball(boneIndex, new(0, 2, 0), PmxRigidBodyOperation.Dynamic)]
         };
     }
 
@@ -575,6 +575,14 @@ public sealed class RealtimeMotionBoundaryTests
 
     private static PmxModel IkContactPair(bool afterPhysicsParent = false)
     {
+        var center = new Vector3(1.15f, 0, 0);
+        return IkRig(afterPhysicsParent ? [Ball(3, center, PmxRigidBodyOperation.Dynamic, collisionGroup: 0)]
+            : [Ball(1, Vector3.UnitX, PmxRigidBodyOperation.Static), Ball(3, center, PmxRigidBodyOperation.Dynamic)],
+            afterPhysicsParent);
+    }
+
+    internal static PmxModel IkRig(PmxRigidBody[] bodies, bool afterPhysicsParent = false)
+    {
         var source = BepuWorkflowFixture.Model();
         var center = new Vector3(1.15f, 0, 0);
         return new()
@@ -591,8 +599,7 @@ public sealed class RealtimeMotionBoundaryTests
                 new() { Name = "free", EnglishName = "", Position = center, ParentIndex = -1,
                     DeformDepth = 0, Flags = PmxBoneFlags.None }],
             Vertices = BallVertices(center, 3), Morphs = [],
-            RigidBodies = afterPhysicsParent ? [Ball(3, center, PmxRigidBodyOperation.Dynamic, collisionGroup: 0)]
-                : [Ball(1, Vector3.UnitX, PmxRigidBodyOperation.Static), Ball(3, center, PmxRigidBodyOperation.Dynamic)]
+            RigidBodies = bodies
         };
     }
 

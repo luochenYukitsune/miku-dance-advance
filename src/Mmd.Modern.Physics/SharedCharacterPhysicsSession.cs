@@ -8,6 +8,8 @@ namespace Mmd.Modern.Physics;
 public sealed record SharedPhysicsActorSample(Guid ActorId, Matrix4x4[] BeforePhysicsBoneWorlds)
 {
     internal Matrix4x4[]? ReflectionDestination { get; init; }
+    // A stopped actor can still need live bone reflection for a display just before its last key.
+    internal bool DisplayOnly { get; init; }
     public bool Frozen { get; init; }
     public IReadOnlySet<int> DisabledBoneIndices { get; init; } = new HashSet<int>();
     public CharacterBodyImpulse[] Impulses { get; init; } = [];
@@ -143,18 +145,20 @@ public sealed class SharedCharacterPhysicsSession : IDisposable
     public Matrix4x4 GetBodyWorldTransform(Guid actorId, int localBodyIndex)
     { RequireHealthy(); var actor = Find(actorId); return backend.GetBodyWorldTransform(actor.Backend.Slot(localBodyIndex)); }
 
-    public IReadOnlyDictionary<Guid, Matrix4x4[]> Reflect(IReadOnlyList<SharedPhysicsActorSample> samples)
-        => Reflect(samples, updatePhysics: true);
-
-    // A display between ticks reads the current bodies without pulling joints again or
-    // replacing the root used to move unbound colliders on the next frozen step.
-    internal IReadOnlyDictionary<Guid, Matrix4x4[]> Reflect(IReadOnlyList<SharedPhysicsActorSample> samples, bool updatePhysics)
+    // Unbound colliders follow only motion relative to the completed root, including after-physics IK.
+    internal void SetFrozenRoot(Guid actorId, Matrix4x4 rootWorld)
     {
-        RequireHealthy(); ValidateSamples(samples);
-        return ReflectValidated(samples, updatePhysics);
+        RequireHealthy();
+        Find(actorId).PreviousRootWorld = rootWorld;
     }
 
-    private IReadOnlyDictionary<Guid, Matrix4x4[]> ReflectValidated(IReadOnlyList<SharedPhysicsActorSample> samples, bool updatePhysics)
+    public IReadOnlyDictionary<Guid, Matrix4x4[]> Reflect(IReadOnlyList<SharedPhysicsActorSample> samples)
+    {
+        RequireHealthy(); ValidateSamples(samples);
+        return ReflectValidated(samples);
+    }
+
+    private IReadOnlyDictionary<Guid, Matrix4x4[]> ReflectValidated(IReadOnlyList<SharedPhysicsActorSample> samples)
     {
         try
         {
@@ -176,7 +180,7 @@ public sealed class SharedCharacterPhysicsSession : IDisposable
                         var actor = actors[sample.ActorId];
                         if (!sample.Frozen)
                         {
-                            if (updatePhysics) joints.AddRange(actor.Backend.JointPulls);
+                            if (!sample.DisplayOnly) joints.AddRange(actor.Backend.JointPulls);
                             actor.Session.CollectReflectedBodyIndices(sample.DisabledBoneIndices, actor.Backend.BodySlots, bodySlots, out int readCount);
                             actorReadCounts.Add(readCount);
                         }
@@ -219,7 +223,7 @@ public sealed class SharedCharacterPhysicsSession : IDisposable
                         var reflected = actor.Session.ReflectValidatedSharedPose(sample.BeforePhysicsBoneWorlds,
                             sample.DisabledBoneIndices, sample.Frozen, slice, sample.ReflectionDestination);
                         result.Add(sample.ActorId, reflected);
-                        if (updatePhysics) actor.PreviousRootWorld = reflected.Length == 0 ? null : reflected[0];
+                        if (!sample.DisplayOnly) actor.PreviousRootWorld = reflected.Length == 0 ? null : reflected[0];
                     }
                     return result;
                 }
@@ -248,7 +252,7 @@ public sealed class SharedCharacterPhysicsSession : IDisposable
             {
                 var sample = samples[i];
                 var actor = actors[sample.ActorId];
-                if (updatePhysics && !sample.Frozen && backend is ICharacterPhysicsJointPullBackend pull)
+                if (!sample.DisplayOnly && !sample.Frozen && backend is ICharacterPhysicsJointPullBackend pull)
                 {
                     // A scalar callback can reset this actor and replace its mapped owner slots.
                     for (int j = 0; j < actor.Backend.JointPulls.Length; j++)
@@ -260,7 +264,7 @@ public sealed class SharedCharacterPhysicsSession : IDisposable
                 var reflected = actor.Session.ReflectValidatedSharedPose(sample.BeforePhysicsBoneWorlds,
                     sample.DisabledBoneIndices, sample.Frozen, sample.ReflectionDestination);
                 result.Add(sample.ActorId, reflected);
-                if (updatePhysics) actor.PreviousRootWorld = reflected.Length == 0 ? null : reflected[0];
+                if (!sample.DisplayOnly) actor.PreviousRootWorld = reflected.Length == 0 ? null : reflected[0];
             }
             return result;
         }
@@ -356,7 +360,7 @@ public sealed class SharedCharacterPhysicsSession : IDisposable
                 backend.ApplyImpulse(command.Slot, command.Linear, command.Angular);
             }
             backend.Step((float)CharacterPhysicsSession.FixedStepSeconds); StepCount++;
-            return ReflectValidated(samples, updatePhysics: true);
+            return ReflectValidated(samples);
         }
         catch { IsFaulted = true; throw; }
     }

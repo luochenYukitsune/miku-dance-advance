@@ -17,12 +17,14 @@ public sealed partial class SceneAnimationSession
         public bool Reset => Action == BoundaryAction.Reset;
         public bool Step => Action == BoundaryAction.Step;
         public bool DisplayOnly => Action == BoundaryAction.Display;
+        // During editor playback only actors still running on the physics clock may pull joints.
+        public double? StoppedThrough { get; init; }
 
         public IReadOnlyDictionary<Guid, Matrix4x4[]> Resolve(SharedCharacterPhysicsSession world,
             SharedPhysicsActorSample[] samples, Vector3? gravity)
         {
             if (!DisplayOnly && gravity is { } value) world.SetGravity(value);
-            return Step ? world.Step(samples) : world.Reflect(samples, updatePhysics: !DisplayOnly);
+            return Step ? world.Step(samples) : world.Reflect(samples);
         }
 
         public double? SoftElapsed(bool frozen) => Reset ? null : Step && !frozen ? CharacterPhysicsSession.FixedStepSeconds : 0;
@@ -44,12 +46,15 @@ public sealed partial class SceneAnimationSession
         public readonly bool[] HasBeforeParents;
         public readonly NonPhysicalAttachedState?[]? NonPhysicalAttachments;
 
-        public BoundaryPoses(int count, bool reset, bool hasParents)
+        private readonly BoundaryClock clock;
+
+        public BoundaryPoses(int count, BoundaryClock clock, bool hasParents)
         {
+            this.clock = clock;
             PhysicalSlots = EmptySlots(count);
             PreparedWorlds = new IReadOnlyList<Matrix4x4>?[count];
             DisabledBones = new IReadOnlySet<int>?[count];
-            ResetParentWorlds = reset ? new Matrix4x4[]?[count] : null;
+            ResetParentWorlds = clock.Reset ? new Matrix4x4[]?[count] : null;
             BeforeParents = new Dictionary<int, Matrix4x4>?[count];
             HasBeforeParents = new bool[count];
             NonPhysicalAttachments = hasParents ? new NonPhysicalAttachedState?[count] : null;
@@ -62,12 +67,13 @@ public sealed partial class SceneAnimationSession
             return slots;
         }
 
-        public void AddPhysical(int index, Guid objectId, CharacterAnimationController.SharedPreparedPhysicsSample pose,
+        public void AddPhysical(int index, Entry entry, CharacterAnimationController.SharedPreparedPhysicsSample pose,
             IReadOnlySet<int> disabled, bool frozen, bool applyImpulses, bool deferPreview)
         {
-            var sample = new SharedPhysicsActorSample(objectId, pose.BeforePhysicsBoneWorlds)
+            var sample = new SharedPhysicsActorSample(entry.Object.Id, pose.BeforePhysicsBoneWorlds)
             {
                 ReflectionDestination = pose.ReflectionDestination,
+                DisplayOnly = clock.DisplayOnly || clock.StoppedThrough >= entry.Controller!.DurationFrames,
                 Frozen = frozen, Impulses = applyImpulses ? pose.Impulses : [], DisabledBoneIndices = disabled,
             };
             PhysicalSlots[index] = Physical.Count;
@@ -254,7 +260,7 @@ public sealed partial class SceneAnimationSession
                     && !interactiveObjectId.HasValue && !frozen && !attached && local < controller.DurationFrames
                     && requiredParents is not null
                     && AppContext.TryGetSwitch(PhysicalPreviewSwitch, out bool enabled) && enabled;
-                poses.AddPhysical(index, entry.Object.Id, preparation, disabled, frozen,
+                poses.AddPhysical(index, entry, preparation, disabled, frozen,
                     !initializing && !interactiveObjectId.HasValue && ShouldApplyMotionImpulses(controller, frame), deferPreview);
             }
             catch { preparation.Dispose(); throw; }
@@ -411,12 +417,12 @@ public sealed partial class SceneAnimationSession
         {
             var frames = new OriginalFrameScene?[pending.Count];
             RunBoundaryWorkers(pending.Count, maxDegree, p => frames[p] = Complete(p),
-                p => CommitPendingSampleCompletion(source, pending[p], frames[p], clock.Frame, deferRigidSkinning));
+                p => CommitPendingSampleCompletion(source, pending[p], frames[p], clock, deferRigidSkinning));
         }
         else
         {
             for (int p = 0; p < pending.Count; p++)
-                CommitPendingSampleCompletion(source, pending[p], Complete(p), clock.Frame, deferRigidSkinning);
+                CommitPendingSampleCompletion(source, pending[p], Complete(p), clock, deferRigidSkinning);
         }
     }
 
@@ -467,7 +473,7 @@ public sealed partial class SceneAnimationSession
                 var item = poses.Physical[p];
                 var boneWorlds = resultsByEntryIndex[index]!;
                 var completedFrame = CompletePendingSample(entry, world, item, boneWorlds, clock, deferRigidSkinning, afterParents);
-                CommitPendingSampleCompletion(source, item, completedFrame, clock.Frame, deferRigidSkinning);
+                CommitPendingSampleCompletion(source, item, completedFrame, clock, deferRigidSkinning);
             }
             else if (s >= 0)
             {
