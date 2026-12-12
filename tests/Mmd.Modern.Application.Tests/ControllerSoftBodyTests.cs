@@ -153,6 +153,35 @@ public sealed class ControllerSoftBodyTests
         Assert.Same(after.Surface, controller.CurrentSample.Surface);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void CurrentSampleRetainsTheSolvedDisplayAfterDisablingRigidOrSoftPhysics(bool soft)
+    {
+        using var controller = Controller(RigidCloth());
+        if (soft) controller.EnableSoftBodies(new RecordingSoftBackend(), 0);
+        else controller.EnablePhysics(new SceneAnimationSessionTests.FallingBackend(), 0);
+
+        // Both fixtures lower vertex 4 by one unit per second, via the cloth or the root.
+        var moved = controller.Advance(.25, 1d / 120);
+        var expected = new Vector3(0, 3 - 1f / 120, 0);
+        Assert.Equal(expected, moved.Surface.Snapshot.GetVertex(4).Position);
+        if (soft) controller.DisableSoftBodies();
+        else controller.DisablePhysics();
+
+        Assert.False(controller.PhysicsEnabled);
+        Assert.Same(moved.Surface, controller.CurrentSample.Surface);
+        Assert.Same(moved.Outline, controller.CurrentSample.Outline);
+        var reset = controller.SampleAt(.25);
+        Assert.Equal(new Vector3(0, 3, 0), reset.Surface.Snapshot.GetVertex(4).Position);
+        Assert.Equal(new Vector3(0, 3, 0), reset.Outline.Vertices[4].Position);
+        Assert.Same(reset.Surface, controller.CurrentSample.Surface);
+        Assert.Same(reset.Outline, controller.CurrentSample.Outline);
+        Assert.Same(reset.Surface, controller.SampleAt(.25).Surface);
+        Assert.Equal(expected, moved.Surface.Snapshot.GetVertex(4).Position);
+        Assert.Equal(expected, moved.Outline.Vertices[4].Position);
+    }
+
     [Fact]
     public void AbsoluteSamplingRestartsStandaloneClothAtTheSameFractionalFrame()
     {

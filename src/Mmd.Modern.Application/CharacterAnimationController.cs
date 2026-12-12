@@ -220,14 +220,18 @@ public sealed partial class CharacterAnimationController : IDisposable
             defaultDrivenBoneIndices=drivenList.Count==0?[]:drivenList.ToArray();
         }
     }
-    /// <summary>Reads the last complete pose without evaluating or resetting physics. A failed advance
-    /// leaves the published pose readable. Sample an absolute frame to recover before advancing.</summary>
+    /// <summary>Reads the last complete pose without evaluating or resetting physics. Changing outside
+    /// parents or disabling rigid or soft physics invalidates the next sample's cache, but leaves this
+    /// display intact until a new pose is published. A failed advance also preserves the display.
+    /// Sample an absolute frame to recover before advancing again.</summary>
+    /// <exception cref="InvalidOperationException">No complete pose has been published.</exception>
+    /// <exception cref="ObjectDisposedException">The controller has been disposed.</exception>
     public (OriginalStyleScene Surface, OriginalOutlineData Outline) CurrentSample
     {
         get
         {
             ObjectDisposedException.ThrowIf(disposed, this);
-            if (sampledFrame is null)
+            if (sampledPose is null)
                 throw new InvalidOperationException("A complete character sample is required.");
             return sampled;
         }

@@ -42,6 +42,64 @@ public sealed class HeadlessCharacterSamplingTests
         AssertPose(4, latestBones, latest);
     }
 
+    [Fact]
+    public void CurrentSampleKeepsTheDisplayUntilSameFrameSamplingAppliesNewOutsideParents()
+    {
+        using var actor = CreateSphereController();
+        var prior = actor.SampleAt(1);
+        var bones = actor.BoneWorldMatrices;
+        actor.SetOutsideParents(new Dictionary<int, Matrix4x4> { [-1] = Matrix4x4.CreateTranslation(Vector3.UnitX) });
+
+        Assert.Same(prior.Surface, actor.CurrentSample.Surface);
+        Assert.Same(prior.Outline, actor.CurrentSample.Outline);
+        Assert.Same(bones, actor.BoneWorldMatrices);
+        var attached = actor.SampleAt(1);
+        Assert.Equal(Vector3.UnitX, attached.Surface.Snapshot.GetVertex(0).Position);
+        Assert.Equal(Vector3.UnitX, attached.Outline.Vertices[0].Position);
+        Assert.Same(attached.Surface, actor.CurrentSample.Surface);
+        Assert.Same(attached.Surface, actor.SampleAt(1).Surface);
+        Assert.Equal(Matrix4x4.Identity, Assert.Single(bones));
+        Assert.Equal(Vector3.Zero, prior.Surface.Snapshot.GetVertex(0).Position);
+        Assert.Equal(Vector3.Zero, prior.Outline.Vertices[0].Position);
+    }
+
+    [Fact]
+    public void CurrentSampleSurvivesAFailedAdvanceWithChangedOutsideParents()
+    {
+        using var actor = CreateSphereController();
+        var world = new SceneAnimationSessionTests.FallingBackend();
+        actor.EnablePhysics(world, 0);
+        var prior = actor.Advance(1, 1d / 30);
+        var bones = actor.BoneWorldMatrices;
+        var position = prior.Surface.Snapshot.GetVertex(0).Position;
+        Assert.InRange(Math.Abs(position.Y + 1d / 30), 0, 1e-6);
+
+        actor.SetOutsideParents(new Dictionary<int, Matrix4x4> { [-1] = Matrix4x4.CreateTranslation(Vector3.UnitX) });
+        world.FailStep = true;
+        var error = Assert.Throws<InvalidOperationException>(() => actor.Advance(2, 1d / 30));
+        Assert.Equal("fixture step failed", error.Message);
+        Assert.Same(prior.Surface, actor.CurrentSample.Surface);
+        Assert.Same(prior.Outline, actor.CurrentSample.Outline);
+        Assert.Same(bones, actor.BoneWorldMatrices);
+        Assert.True(actor.PhysicsFaulted);
+        Assert.Equal(4, world.Steps);
+
+        world.FailStep = false;
+        var reset = actor.SampleAt(1);
+        Assert.False(actor.PhysicsFaulted);
+        Assert.Equal(0, world.Steps);
+        Assert.Equal(Vector3.UnitX, reset.Surface.Snapshot.GetVertex(0).Position);
+        Assert.Equal(Vector3.UnitX, Assert.Single(actor.BoneWorldMatrices).Translation);
+        Assert.Same(reset.Surface, actor.CurrentSample.Surface);
+        Assert.Same(reset.Outline, actor.CurrentSample.Outline);
+        var replay = actor.Advance(2, 1d / 30);
+        Assert.Equal(position + Vector3.UnitX, replay.Surface.Snapshot.GetVertex(0).Position);
+        actor.Dispose();
+        Assert.Equal(position, Assert.Single(bones).Translation);
+        Assert.Equal(position, prior.Surface.Snapshot.GetVertex(0).Position);
+        Assert.Equal(position, prior.Outline.Vertices[0].Position);
+    }
+
     [Theory]
     [InlineData(1)]
     [InlineData(1.5)]
