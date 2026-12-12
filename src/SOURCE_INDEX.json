@@ -1,6 +1,6 @@
 ﻿{
     "schemaVersion":  1,
-    "generatedAtUtc":  "2026-12-12T06:31:28.9070273Z",
+    "generatedAtUtc":  "2026-12-12T06:32:06.4060439Z",
     "repositoryRoot":  ".",
     "productModules":  [
                            "MMD核心",
@@ -58,8 +58,8 @@
                      "cache":  "../.dev-cache"
                  },
     "coverage":  {
-                     "expectedCsharpAndProjectFiles":  1716,
-                     "indexedCsharpAndProjectFiles":  1716,
+                     "expectedCsharpAndProjectFiles":  1718,
+                     "indexedCsharpAndProjectFiles":  1718,
                      "missing":  [
 
                                  ],
@@ -67,7 +67,7 @@
 
                                ],
                      "srcCsharpAndProjectFiles":  818,
-                     "testCsharpAndProjectFiles":  880,
+                     "testCsharpAndProjectFiles":  882,
                      "sourceProjectCount":  20,
                      "testProjectCount":  11,
                      "toolProjectCount":  2,
@@ -301,7 +301,7 @@
                                                    ],
                          "purpose":  "PMM导入/资源/轨道、材质表情和当前光源编辑测试",
                          "status":  "partial-implementation; evidence-is-scoped",
-                         "sourceAndProjectFileCount":  163,
+                         "sourceAndProjectFileCount":  165,
                          "projectReferences":  [
                                                    "src/Mmd.Modern.Application/Mmd.Modern.Application.csproj",
                                                    "src/Mmd.Modern.Physics.Bullet/Mmd.Modern.Physics.Bullet.csproj"
@@ -11941,6 +11941,19 @@
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
+                      "path":  "tests/Mmd.Modern.Application.Tests/HeadlessCharacterSamplingTests.cs",
+                      "project":  "Mmd.Modern.Application.Tests",
+                      "role":  "test",
+                      "productModule":  null,
+                      "relatedProductModules":  [
+                                                    "MMD核心"
+                                                ],
+                      "kind":  "csharp",
+                      "bytes":  3373,
+                      "sha256":  "583fd73ed6c0f18b05a3bed68817fcebf525873dc11fcbe6ebfde131aa8a4d50",
+                      "verificationStatus":  "evidence-is-scoped-see-current-stage"
+                  },
+                  {
                       "path":  "tests/Mmd.Modern.Application.Tests/InteractionDiagnosticsTests.cs",
                       "project":  "Mmd.Modern.Application.Tests",
                       "role":  "test",
@@ -12900,6 +12913,19 @@
                       "kind":  "csharp",
                       "bytes":  5504,
                       "sha256":  "8771058243776f74265a5ee72379f6c3e7c692cc88b15adee93f4470104000aa",
+                      "verificationStatus":  "evidence-is-scoped-see-current-stage"
+                  },
+                  {
+                      "path":  "tests/Mmd.Modern.Application.Tests/SceneCharacterParityTests.cs",
+                      "project":  "Mmd.Modern.Application.Tests",
+                      "role":  "test",
+                      "productModule":  null,
+                      "relatedProductModules":  [
+                                                    "MMD核心"
+                                                ],
+                      "kind":  "csharp",
+                      "bytes":  7513,
+                      "sha256":  "56c74888e0b5d099560ca65cd533fceee7e3c53f0321cef832b618d3e4ef2b3c",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
