@@ -168,7 +168,7 @@ public sealed partial class SceneAnimationSession : IDisposable
                 sharedWorld = CreateSessionWorlds(entries, initialFrame);
             if (pmmControls is not null)
                 using (PoseEvaluationMetrics.Measure("session.constructor.pmm-reset"))
-                    EvaluateSharedBoundary(entries, sharedWorld!, initialFrame, initialFrame, reset: true, step: false, cancellationToken);
+                    EvaluateSharedBoundary(entries, sharedWorld!, new(initialFrame, initialFrame, BoundaryAction.Reset), cancellationToken);
             // Only the internal project Prepare path may defer this unpublished frame; it immediately
             // runs a positive stabilization budget before returning the candidate. Controller samples
             // and world resets above are still complete. Static/disabled graphs return early from

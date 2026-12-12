@@ -10,8 +10,21 @@ namespace Mmd.Modern.Application;
 
 public sealed partial class SceneAnimationSession
 {
-    private readonly record struct BoundaryClock(double Frame, double Prior, bool Reset, bool Step)
+    private enum BoundaryAction { Reset, Step, Reflect, Display }
+
+    private readonly record struct BoundaryClock(double Frame, double Prior, BoundaryAction Action)
     {
+        public bool Reset => Action == BoundaryAction.Reset;
+        public bool Step => Action == BoundaryAction.Step;
+        public bool DisplayOnly => Action == BoundaryAction.Display;
+
+        public IReadOnlyDictionary<Guid, Matrix4x4[]> Resolve(SharedCharacterPhysicsSession world,
+            SharedPhysicsActorSample[] samples, Vector3? gravity)
+        {
+            if (!DisplayOnly && gravity is { } value) world.SetGravity(value);
+            return Step ? world.Step(samples) : world.Reflect(samples, updatePhysics: !DisplayOnly);
+        }
+
         public double? SoftElapsed(bool frozen) => Reset ? null : Step && !frozen ? CharacterPhysicsSession.FixedStepSeconds : 0;
     }
 
@@ -86,7 +99,8 @@ public sealed partial class SceneAnimationSession
         bool deferRigidSkinning, BoundaryPoses poses, CancellationToken token, Guid? interactiveObjectId,
         IReadOnlyDictionary<int, BoneLocalTransform>? localBoneOverrides, IReadOnlySet<Guid>? activeActors)
     {
-        var (frame, prior, reset, _) = clock;
+        var (frame, prior, _) = clock;
+        bool reset = clock.Reset;
         foreach (int index in topology.TopologicalOrder)
         {
             token.ThrowIfCancellationRequested(); var entry = source[index]; var controller = entry.Controller;
@@ -280,14 +294,16 @@ public sealed partial class SceneAnimationSession
     private Matrix4x4[]?[] SolveBoundaryWorlds(Entry[] source, SharedCharacterPhysicsSession? world,
         List<PendingPhysicsPose> pending, BoundaryClock clock, bool canParallelBoundary, int maxDegree)
     {
-        var (frame, prior, reset, step) = clock;
+        var (frame, prior, _) = clock;
+        bool reset = clock.Reset, step = clock.Step;
         var resultsByEntryIndex = new Matrix4x4[]?[source.Length];
         if (pending.Count == 0) return resultsByEntryIndex;
+        bool publishTargets = coupledSoftBodies && !clock.DisplayOnly;
         if (controlledWorlds.Count == 0)
         {
             var batchWorld = ActorWorld(source[pending[0].Index], world)!;
             var samples = new SharedPhysicsActorSample[pending.Count];
-            Vector3[]?[]? targets = coupledSoftBodies ? new Vector3[]?[pending.Count] : null;
+            Vector3[]?[]? targets = publishTargets ? new Vector3[]?[pending.Count] : null;
             for (int p = 0; p < pending.Count; p++)
             {
                 samples[p] = pending[p].Physics;
@@ -307,12 +323,11 @@ public sealed partial class SceneAnimationSession
                     entry.Controller.PublishCoupledTargets(pins, item.Physics.Frozen, step || reset);
                 }
             }
-            if (currentControlGravity is { } gravity) batchWorld.SetGravity(gravity);
             try
             {
                 using (PoseEvaluationMetrics.Measure(step ? "boundary.world.step" : "boundary.world.reflect"))
                 {
-                    var stepped = step ? batchWorld.Step(samples) : batchWorld.Reflect(samples);
+                    var stepped = clock.Resolve(batchWorld, samples, currentControlGravity);
                     for (int p = 0; p < pending.Count; p++)
                     {
                         int entryIndex = pending[p].Index;
@@ -337,8 +352,7 @@ public sealed partial class SceneAnimationSession
                 try
                 {
                     if (reset) actorWorld.ResetAll(samples);
-                    if (currentControlGravity is { } gravity) actorWorld.SetGravity(gravity);
-                    var stepped = step ? actorWorld.Step(samples) : actorWorld.Reflect(samples);
+                    var stepped = clock.Resolve(actorWorld, samples, currentControlGravity);
                     resultsByEntryIndex[item.Index] = stepped[entry.Object.Id];
                 }
                 catch (Exception error)
@@ -356,21 +370,20 @@ public sealed partial class SceneAnimationSession
                 var entry = source[item.Index];
                 var actorWorld = ActorWorld(entry, world)!;
                 var samples = new[] { item.Physics };
-                var targets = coupledSoftBodies ? entry.Controller!.PrepareCoupledTargets(item.Pose) : null;
+                var targets = publishTargets ? entry.Controller!.PrepareCoupledTargets(item.Pose) : null;
                 if (reset) actorWorld.ResetAll(samples);
-                if (coupledSoftBodies && entry.Controller!.SupportsSoftBodies)
+                if (publishTargets && entry.Controller!.SupportsSoftBodies)
                 {
                     if (reset)
                         entry.Controller.ResetSharedCoupledSoftBodies(actorWorld, entry.Object.Id, entry.Object.World, item.Pose);
                     var pins = reset ? entry.Controller.PrepareCoupledTargets(item.Pose) : targets;
                     entry.Controller.PublishCoupledTargets(pins, item.Physics.Frozen, step || reset);
                 }
-                if (currentControlGravity is { } gravity) actorWorld.SetGravity(gravity);
                 try
                 {
                     using (PoseEvaluationMetrics.Measure(step ? "boundary.world.step" : "boundary.world.reflect"))
                     {
-                        var stepped = step ? actorWorld.Step(samples) : actorWorld.Reflect(samples);
+                        var stepped = clock.Resolve(actorWorld, samples, currentControlGravity);
                         resultsByEntryIndex[item.Index] = stepped[entry.Object.Id];
                     }
                 }

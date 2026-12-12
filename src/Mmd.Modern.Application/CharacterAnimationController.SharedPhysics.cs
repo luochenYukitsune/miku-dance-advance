@@ -55,7 +55,18 @@ public sealed partial class CharacterAnimationController
         if (physics is not null) throw new InvalidOperationException("Disable independent physics before joining a shared world.");
         sharedPhysicsStatus = status;
     }
-    internal void DetachSharedPhysics() => sharedPhysicsStatus = null;
+    internal void DetachSharedPhysics()
+    {
+        sharedPhysicsStatus = null;
+        solvedBeforeDisplay = null;
+    }
+
+    // Phase one reads the last solved post-physics parent. Completions replace the
+    // immutable bone palette, so multiple display samples can retain it without a copy.
+    private IReadOnlyList<Matrix4x4>? solvedBeforeDisplay;
+    internal IReadOnlyList<Matrix4x4> SharedSolvedBoneWorlds => solvedBeforeDisplay ?? BoneWorldMatrices;
+    internal void BeginSharedPoseCompletion(bool displayOnly)
+        => solvedBeforeDisplay = displayOnly ? SharedSolvedBoneWorlds : null;
 
     // A stopped, unattached, nonphysical actor cannot change during another actor's gesture.
     // Keep only a fully completed pose: partial bone work and old attachment anchors must still

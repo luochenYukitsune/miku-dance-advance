@@ -212,7 +212,7 @@ public sealed partial class SceneAnimationSession
         {
             if (reset)
             {
-                EvaluateSharedBoundary(next, world, frame, sharedSampleFrame, reset: true, step: false, token);
+                EvaluateSharedBoundary(next, world, new(frame, sharedSampleFrame, BoundaryAction.Reset), token);
                 sharedAccumulator = 0; sharedSampleFrame = frame; sharedStatus!.DiscardedSeconds = 0;
             }
             else
@@ -234,7 +234,7 @@ public sealed partial class SceneAnimationSession
                     // follow the last physical step. Predict with the same discard arithmetic.
                     double finalSample = target + skippedFrames;
                     bool finalReflection = i + 1 == steps && (frame != finalSample || CrossesUncompletedActorEnd(next, target, finalSample));
-                    EvaluateSharedBoundary(next, world, target, sharedSampleFrame, reset: false, step: true, token,
+                    EvaluateSharedBoundary(next, world, new(target, sharedSampleFrame, BoundaryAction.Step), token,
                         deferRigidSkinning: deferPlaybackSkins && (i + 1 < steps || finalReflection));
                     sharedSampleFrame = target; stepCount++;
                 }
@@ -261,7 +261,8 @@ public sealed partial class SceneAnimationSession
                     // Do not freeze a final pose onto a display that still precedes its last key.
                     double prior = crossedEnd ? solvedSampleFrame : sharedSampleFrame;
                     if (ContinueAfterMotionEnd) prior = Math.Min(prior, frame);
-                    EvaluateSharedBoundary(next, world, frame, prior, reset: false, step: false, token);
+                    var action = ContinueAfterMotionEnd ? BoundaryAction.Display : BoundaryAction.Reflect;
+                    EvaluateSharedBoundary(next, world, new(frame, prior, action), token);
                 }
             }
             // A partially sampled preview is not a publishable frame. Retain the last complete
@@ -507,8 +508,8 @@ public sealed partial class SceneAnimationSession
         if (parentDisabled is not null && parentController.IsBoneAffectedByAfterPhysics(parentBoneIndex))
         {
             if (resetAfterPhysicsWorlds is not null) return resetAfterPhysicsWorlds;
-            if (parentController.BoneWorldMatrices.Count == parentEntry.Motion!.Model.Bones.Count)
-                return parentController.BoneWorldMatrices;
+            var solved = parentController.SharedSolvedBoneWorlds;
+            if (solved.Count == parentEntry.Motion!.Model.Bones.Count) return solved;
         }
         return prepared ?? parentController.BoneWorldMatrices;
     }
@@ -616,15 +617,16 @@ public sealed partial class SceneAnimationSession
         catch { }
     }
 
-    private void EvaluateSharedBoundary(Entry[] source, SharedCharacterPhysicsSession world, double frame, double prior,
-        bool reset, bool step, CancellationToken token, bool initializing = false,
+    private void EvaluateSharedBoundary(Entry[] source, SharedCharacterPhysicsSession world, BoundaryClock clock,
+        CancellationToken token, bool initializing = false,
         Guid? interactiveObjectId = null, IReadOnlyDictionary<int, BoneLocalTransform>? localBoneOverrides = null,
         IReadOnlySet<Guid>? activeActors = null, bool deferRigidSkinning = false, SharedBoundaryGraph? boundaryGraph = null)
     {
+        var (frame, prior, _) = clock;
+        bool reset = clock.Reset;
         if (deferRigidSkinning && (reset || coupledSoftBodies
             || source.Any(entry => entry.Controller?.SoftBodiesEnabled == true)))
             throw new InvalidOperationException("Deferred rigid skinning requires a rigid-only non-reset boundary.");
-        var clock = new BoundaryClock(frame, prior, reset, step);
         var activeParents = boundaryGraph?.Parents ?? ControlParents(frame);
         var topology = boundaryGraph?.Topology ?? GetSharedBoundaryTopology(source, activeParents);
         using var poses = new BoundaryPoses(source.Length, reset, activeParents.Length > 0);
@@ -647,7 +649,7 @@ public sealed partial class SceneAnimationSession
                     !initializing && !reset && IsActorFrozen(controller, prior), ControlTrackWindows(entry.Object.Id, frame)));
             }
         }
-        if (!initializing) ApplyControlGravity(source, frame, reset, step);
+        if (!initializing && !clock.DisplayOnly) ApplyControlGravity(source, frame, reset, clock.Step);
         // Preserve membership at the start of an uncontrolled boundary, including when a
         // later actor invokes user code. PMM-controlled actors consult their live world.
         bool[]? physicalAtBoundary = null;
@@ -730,6 +732,8 @@ public sealed partial class SceneAnimationSession
         PendingPhysicsPose item,
         Matrix4x4[] boneWorlds, BoundaryClock clock, bool deferRigidSkinning, Dictionary<int, Matrix4x4>? afterParents = null)
     {
+        if (outsideBindings.Length != 0 || pmmControls is not null)
+            entry.Controller!.BeginSharedPoseCompletion(clock.DisplayOnly);
         if (deferRigidSkinning)
         {
             using var completionMeasure = PoseEvaluationMetrics.Measure("boundary.physical.complete-bones", entry.Object.Id);

@@ -103,8 +103,8 @@ public sealed partial class SceneAnimationSession
                 if (shared)
                 {
                     using var boundaryMeasure = PoseEvaluationMetrics.Measure("initialization.boundary");
-                    EvaluateSharedBoundary(next, sharedWorld!, CurrentFrame, CurrentFrame,
-                        reset: false, step: true, cancellationToken, initializing: true,
+                    EvaluateSharedBoundary(next, sharedWorld!, new(CurrentFrame, CurrentFrame, BoundaryAction.Step),
+                        cancellationToken, initializing: true,
                         deferRigidSkinning: deferSharedRigidSkinning && step + 1 < substeps, boundaryGraph: graph);
                     continue;
                 }

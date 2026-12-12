@@ -1,0 +1,122 @@
+using System.Numerics;
+using Mmd.Modern.Application;
+using Mmd.Modern.Core;
+using Mmd.Modern.Formats;
+using Mmd.Modern.Physics;
+using Mmd.Modern.Physics.Runtime;
+using Xunit;
+using static Mmd.Modern.Tests.RealtimeMotionBoundaryTests;
+
+namespace Mmd.Modern.Tests;
+
+public sealed class RealtimeJointReflectionTests
+{
+    [Theory]
+    [InlineData(ProjectPhysicsBackend.BepuMmd, false, false)]
+    [InlineData(ProjectPhysicsBackend.BepuMmd, false, true)]
+    [InlineData(ProjectPhysicsBackend.BepuMmd, true, false)]
+    [InlineData(ProjectPhysicsBackend.BepuMmd, true, true)]
+    [InlineData(ProjectPhysicsBackend.Bullet, false, false)]
+    [InlineData(ProjectPhysicsBackend.Bullet, false, true)]
+    [InlineData(ProjectPhysicsBackend.Bullet, true, false)]
+    [InlineData(ProjectPhysicsBackend.Bullet, true, true)]
+    public void DisplayBetweenTicksPreservesTheSingleOrderedJointPull(ProjectPhysicsBackend backend, bool freeX, bool carry)
+    {
+        var model = Chain(freeX);
+        var rest = Rest(model);
+        var layout = new SceneCompositionEditor();
+        var actor = layout.Add(model.Name, "chain.pmx", ModelRole.Character, rest);
+        var motion = new VmdMotion
+        {
+            BoneKeyframes = [new() { BoneName = "A", Translation = new(10, 0, 0) },
+                new() { BoneName = "A", Frame = 60, Translation = new(10, 0, 0) }]
+        };
+
+        // Solve the same constant input without a scene clock or any display samples.
+        using var reference = new SharedCharacterPhysicsSession(ProjectPhysicsRuntime.CreateRigid(backend, Vector3.Zero, null));
+        var sample = AddChain(reference, actor.Id, model);
+        var first = reference.Step([sample])[actor.Id];
+        var second = reference.Step([sample])[actor.Id];
+        if (freeX)
+        {
+            // With X free, B→C runs while both are at zero, then A→B pulls B to 10 - .1.
+            // C can only move to 10 - .1 - .1 on the next physical tick.
+            Assert.Equal(9.9f, first[1].M41);
+            Assert.Equal(0f, first[2].M41);
+            Assert.Equal(9.9f - .1f, second[2].M41);
+        }
+
+        var token = TestContext.Current.CancellationToken;
+        double start = carry ? 3.75 : Math.BitDecrement(3.75);
+        var world = ProjectPhysicsRuntime.CreateRigid(backend, Vector3.Zero, null);
+        using var scene = new SceneAnimationSession(layout.Objects, [new(actor.Id, model, motion)],
+            _ => throw new InvalidOperationException(), cancellationToken: token, initialFrame: start,
+            sharedPhysicsFactory: () => world) { ContinueAfterMotionEnd = true };
+        Assert.Equal(backend == ProjectPhysicsBackend.Bullet, world is ICharacterPhysicsBatchedBackend { SupportsBatchedExecution: true });
+        scene.Advance((carry ? 1.5 : 1) / 120, token);
+        Assert.Equal(carry ? 4.125 : Math.BitDecrement(4d), scene.CurrentFrame);
+        Check(1, first);
+        scene.Advance(.25 / 120, token);
+        Check(1, first);
+        scene.Advance((carry ? .25 : .75) / 120, token);
+        Assert.Equal(4.25, scene.CurrentFrame);
+        Check(2, second);
+
+        void Check(long steps, Matrix4x4[] expected)
+        {
+            Assert.Equal(steps, scene.SharedPhysicsStepCount);
+            var shown = scene.GetBoneWorldMatrices(actor.Id);
+            for (int i = 0; i < expected.Length; i++)
+            {
+                Assert.Equal(expected[i].Translation, world.GetBodyWorldTransform(i).Translation);
+                Assert.Equal(expected[i].Translation, shown[i].Translation);
+            }
+            Assert.Equal(expected[2].Translation, scene.Frame.Surface.Snapshot.GetVertex(0).Position);
+        }
+    }
+
+    [Theory]
+    [InlineData(ProjectPhysicsBackend.BepuMmd)]
+    [InlineData(ProjectPhysicsBackend.Bullet)]
+    public void ExplicitSharedReflectionStillAppliesTheOrderedPull(ProjectPhysicsBackend backend)
+    {
+        using var world = new SharedCharacterPhysicsSession(ProjectPhysicsRuntime.CreateRigid(backend, Vector3.Zero, null));
+        var sample = AddChain(world, Guid.NewGuid(), Chain(freeX: true));
+        Assert.Equal(0f, world.Reflect([sample])[sample.ActorId][2].M41);
+        Assert.Equal(9.9f - .1f, world.Reflect([sample])[sample.ActorId][2].M41);
+        Assert.Equal(0, world.StepCount);
+    }
+
+    private static SharedPhysicsActorSample AddChain(SharedCharacterPhysicsSession world, Guid id, PmxModel model)
+    {
+        Matrix4x4[] bones = [Matrix4x4.CreateTranslation(10, 0, 0), Matrix4x4.Identity, Matrix4x4.Identity];
+        world.AddActor(id, PmxCharacterPhysicsAdapter.Convert(model).Definition, Matrix4x4.Identity, bones);
+        return new(id, bones);
+    }
+
+    private static PmxModel Chain(bool freeX)
+    {
+        var source = BepuWorkflowFixture.Model();
+        var limit = new Vector3(freeX ? -.1f : .1f, 0, 0);
+        PmxJoint Link(int a, int b) => new()
+        {
+            Name = $"link{a}", EnglishName = "", Type = PmxJointType.SpringDof6, RigidBodyAIndex = a, RigidBodyBIndex = b,
+            Translation = Vector3.Zero, Rotation = Vector3.Zero, TranslationLowerLimit = -limit, TranslationUpperLimit = limit,
+            RotationLowerLimit = Vector3.Zero, RotationUpperLimit = Vector3.Zero,
+            SpringTranslationFactor = Vector3.Zero, SpringRotationFactor = Vector3.Zero
+        };
+        return new()
+        {
+            Header = source.Header, Name = "chain", EnglishName = "", Comment = "", EnglishComment = "",
+            Faces = source.Faces, Materials = source.Materials, Textures = [], DisplayFrames = [], SoftBodies = [], Morphs = [],
+            Bones = new[] { "A", "B", "C" }.Select(name => new PmxBone
+            {
+                Name = name, EnglishName = "", Position = Vector3.Zero, ParentIndex = -1, DeformDepth = 0, Flags = PmxBoneFlags.None
+            }).ToArray(),
+            RigidBodies = Enumerable.Range(0, 3).Select(i => Ball(i, Vector3.Zero,
+                i == 0 ? PmxRigidBodyOperation.Static : PmxRigidBodyOperation.Dynamic, collisionGroup: 0)).ToArray(),
+            Joints = [Link(1, 2), Link(0, 1)],
+            Vertices = BallVertices(Vector3.Zero, 2)
+        };
+    }
+}
