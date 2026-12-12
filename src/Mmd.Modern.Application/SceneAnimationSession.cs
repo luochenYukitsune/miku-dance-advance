@@ -262,13 +262,12 @@ public sealed partial class SceneAnimationSession : IDisposable
         return (target, (target - CurrentFrame) / FramesPerSecond);
     }
 
-    private (double ElapsedSeconds, double? ImpulseSeconds) ActorTime(CharacterAnimationController controller,
+    private (double ElapsedSeconds, double MotionSeconds) ActorTime(CharacterAnimationController controller,
         double target, double elapsed)
     {
         double motionSeconds = Math.Min(elapsed, (Math.Min(target, controller.DurationFrames)
             - Math.Min(CurrentFrame, controller.DurationFrames)) / FramesPerSecond);
-        if (!ContinueAfterMotionEnd) return (motionSeconds, motionSeconds);
-        return (elapsed, motionSeconds > 0 ? motionSeconds : null);
+        return (ContinueAfterMotionEnd ? elapsed : motionSeconds, motionSeconds);
     }
 
     private bool IsActorFrozen(CharacterAnimationController controller, double prior)
@@ -506,7 +505,8 @@ public sealed partial class SceneAnimationSession : IDisposable
         else
         {
             var time = ActorTime(controller, frame, elapsed);
-            pose = controller.Advance(local, time.ElapsedSeconds, motion.IkEnabled, motion.MorphsEnabled, time.ImpulseSeconds);
+            pose = controller.Advance(local, time.ElapsedSeconds, motion.IkEnabled, motion.MorphsEnabled,
+                time.MotionSeconds, applyImpulses: time.MotionSeconds > 0);
         }
         if (!ReferenceEquals(pose.Surface, entry.LocalFrame.Surface) || !ReferenceEquals(pose.Outline, entry.LocalFrame.Outline))
         {

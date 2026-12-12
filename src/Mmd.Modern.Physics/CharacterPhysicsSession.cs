@@ -133,7 +133,7 @@ public sealed class CharacterPhysicsSession : IDisposable
     // A single advance can include time after the motion stops. Use the same fractional
     // remainder and substep budget for the driven interval and subsequent free motion.
     internal Matrix4x4[] Advance(double elapsedSeconds, ReadOnlySpan<Matrix4x4> animatedBoneWorlds,
-        ReadOnlySpan<CharacterBodyImpulse> impulses, Action? beforeStep, double impulseSeconds)
+        ReadOnlySpan<CharacterBodyImpulse> impulses, Action? beforeStep, double motionSeconds)
     {
         ObjectDisposedException.ThrowIf(disposed, this);
         if (!double.IsFinite(elapsedSeconds) || elapsedSeconds < 0 || elapsedSeconds > 86400) throw new ArgumentOutOfRangeException(nameof(elapsedSeconds));
@@ -141,11 +141,14 @@ public sealed class CharacterPhysicsSession : IDisposable
         ValidateImpulses(impulses);
         static int Steps(double seconds) => (int)Math.Floor((seconds + 1e-12) / FixedStepSeconds);
         int requested = Steps(accumulator + elapsedSeconds);
-        int impulseSteps = impulses.IsEmpty ? 0
-            : impulseSeconds >= elapsedSeconds ? requested : Steps(accumulator + impulseSeconds);
+        // Count the motion boundaries with the same incoming remainder as the whole update.
+        // The independent solver interpolates to the sampled pose over the executed motion ticks.
+        LastStepCount = Math.Min(MaximumSubsteps, requested);
+        int motionSteps = motionSeconds >= elapsedSeconds
+            ? LastStepCount : Math.Min(LastStepCount, Steps(accumulator + motionSeconds));
+        int impulseSteps = impulses.IsEmpty ? 0 : motionSteps;
         accumulator += elapsedSeconds;
         accumulator = Math.Max(0, accumulator - requested * FixedStepSeconds);
-        LastStepCount = Math.Min(MaximumSubsteps, requested);
         DiscardedSeconds += (requested - LastStepCount) * FixedStepSeconds;
 
         bool reuse = LastStepCount > 0 && kinematicBodyIndices.Length > 0
@@ -196,10 +199,11 @@ public sealed class CharacterPhysicsSession : IDisposable
                         worldImpulses[j] = impulse;
                     }
                 }
-                float fraction = (step + 1f) / LastStepCount;
                 beforeStep?.Invoke();
                 if (kinematicBodyIndices.Length > 0)
                 {
+                    // With no complete motion tick the first step already sees the held end pose.
+                    float fraction = step + 1 >= motionSteps ? 1f : (step + 1f) / motionSteps;
                     if (backend is ICharacterPhysicsBatchedBackend { SupportsBatchedExecution: true } batchedTargets)
                     {
                         for (int k = 0; k < kinematicBodyIndices.Length; k++)

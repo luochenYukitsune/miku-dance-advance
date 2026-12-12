@@ -111,7 +111,7 @@ public sealed class CharacterPhysicsPlayback : IDisposable
         => Advance(frame, elapsedSeconds, options, impulses, elapsedSeconds);
 
     internal CharacterSample Advance(double frame, double elapsedSeconds, CharacterEvaluationOptions? options,
-        ReadOnlySpan<CharacterBodyImpulse> impulses, double impulseSeconds)
+        ReadOnlySpan<CharacterBodyImpulse> impulses, double motionSeconds)
     {
         ObjectDisposedException.ThrowIf(disposed, this);
         ValidateFrame(frame);
@@ -132,7 +132,7 @@ public sealed class CharacterPhysicsPlayback : IDisposable
                 var targets = soft.PrepareTargets(before.Vertices);
                 publishSoftTargets = () => soft.PublishTargets(targets, frozen: false);
             }
-            var worlds = session.Advance(elapsedSeconds, evaluation.BeforePhysicsBoneWorldMatrices, impulses, publishSoftTargets, impulseSeconds);
+            var worlds = session.Advance(elapsedSeconds, evaluation.BeforePhysicsBoneWorldMatrices, impulses, publishSoftTargets, motionSeconds);
             ValidatePose(worlds);
             var sample = evaluation.Complete(worlds, reflectedBoneIndices);
             CurrentFrame = frame;
