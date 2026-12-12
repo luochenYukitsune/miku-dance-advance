@@ -41,7 +41,8 @@ internal delegate D3D12GpuTarget ModernV2HdrUpscaleCallback(
 /// - M2: R16G16B16A16_Float Linear HDR main RT, hardware _SRgb sampling + linear-space sRGB mipmaps, character mipmaps
 ///   with -0.5 MipBias, exact linear HDR pass order, Exposure -> Color-Preserving ToneMapping -> sRGB.
 /// - M3: Four-layer anime shadows (PCSM + 2-3 cascade Scene CSM + Screen-Space Hair Depth Pre-Pass + Contact Shadow + Sphere-Normal Face).
-/// - M4: Controlled PMX ambient convergence + floor, low-frequency chromatic Sky/RayGI ambient tint (NO realistic IBL specular on characters),
+/// - M4: Controlled PMX ambient convergence + floor, low-frequency chromatic Sky/RayGI ambient tint,
+///   Direction C stylized pseudo-PBR surface shading & prefiltered specular IBL (Face/Eye strictly excluded),
 ///   Warm Terminator + Shadow Hue Shift, Soft Anisotropic Hair Specular, Semantic-Masked GTAO/DepthRim, Stencil Eye-over-Hair,
 ///   Smooth-Normal clip.w-clamped lightweight Pre-Outline.
 /// </summary>
@@ -2659,12 +2660,14 @@ internal sealed class ModernV2Renderer : IDisposable
             ShadowTexIndices = new UInt4(uint.MaxValue, uint.MaxValue, uint.MaxValue, uint.MaxValue),
             AuxResourceIndices = new UInt4(uint.MaxValue, rayGiSrv, prepared.NativeLightsBufferSrv, prepared.NativeLightGpuCount),
             FrameFeatureFlags = new UInt4(
-                (prepared.SkyIrradianceCubeSrv != uint.MaxValue ? 1u : 0u)
-                | (prepared.AllowCharacterSkyDiffuseAmbient ? 2u : 0u)
-                | (prepared.HasExplicitSkyOrEnvFill ? 4u : 0u),
-                (rayGiSrv != uint.MaxValue ? 1u : 0u)
-                | (rayGiComposition == RayGiComposition.Additive ? 2u : 0u)
-                | (rayGiComposition == RayGiComposition.ToonPalette && rayGiToonResponse == RayGiToonResponse.PreservePaletteBands ? 4u : 0u),
+                (prepared.SkyIrradianceCubeSrv != uint.MaxValue ? ModernV2FrameFeatureFlags.HasSkyEnv : 0u)
+                | (prepared.AllowCharacterSkyDiffuseAmbient ? ModernV2FrameFeatureFlags.AllowCharacterSky : 0u)
+                | (prepared.HasExplicitSkyOrEnvFill ? ModernV2FrameFeatureFlags.HasEnvFill : 0u)
+                | (prepared.HasPhysicalStage ? ModernV2FrameFeatureFlags.HasPhysicalStage : 0u),
+                (rayGiSrv != uint.MaxValue ? ModernV2FrameFeatureFlags.GiEnabled : 0u)
+                | (rayGiComposition == RayGiComposition.Additive ? ModernV2FrameFeatureFlags.GiAdditive : 0u)
+                | (rayGiComposition == RayGiComposition.ToonPalette && rayGiToonResponse == RayGiToonResponse.PreservePaletteBands
+                    ? ModernV2FrameFeatureFlags.GiPreserveBands : 0u),
                 hairDepthActive ? 1u : 0u,
                 (prepared.VertexExtrasBuffer is not null ? 1u : 0u) | (featureOpts.UseWorldSpaceSphereMap ? 2u : 0u)),
             NativeShadowMeta = new UInt4(
@@ -2672,6 +2675,14 @@ internal sealed class ModernV2Renderer : IDisposable
                 prepared.NativeShadowMatricesBufferSrv,
                 (uint)prepared.NativeShadowAtlasLayout.Columns,
                 (uint)prepared.NativeShadowAtlasLayout.Rows),
+            PbrIblParams = new Vector4(
+                prepared.SkyPrefilterMaxMip,
+                lightOpts.CharacterSpecularIblStrength,
+                prepared.SkyPrefilterCubeSrv != uint.MaxValue ? 1f : 0f,
+                lightOpts.SurfaceResponse),
+            PbrResourceIndices = new UInt4(prepared.SkyPrefilterCubeSrv, 0u, 0u, 0u),
+            CharacterAmbient = prepared.CharacterAmbient,
+            SkyTintAndRotation = new Vector4(prepared.SkyTint, prepared.SkyRotationRadians),
         };
     }
 

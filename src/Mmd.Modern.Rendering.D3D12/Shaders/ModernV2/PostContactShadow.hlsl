@@ -132,7 +132,7 @@ float4 PSContactShadow(FullscreenVSOut input
     float shadowAmount = saturate(hitFactor * lightFacingFade * g_Post.Params0.x);
     bool isHairOrSkin = (role == MDA_ROLE_HAIR) || (role == MDA_ROLE_SKIN) || ((semFlags & MDA_SEM_IS_HAIR) != 0u);
     float3 baseFloor = isHairOrSkin ? float3(0.32, 0.30, 0.32) : float3(0.24, 0.23, 0.27);
-    float3 shadowFloor = min(max(g_AmbientTintAndStrength.rgb * 0.48 + 0.22, baseFloor), float3(0.85, 0.85, 0.85));
+    float3 shadowFloor = min(max(MdaV2AmbientTint(MdaV2PixelSkyCharacter(semRaw, semFlags)) * 0.48 + 0.22, baseFloor), float3(0.85, 0.85, 0.85));
     float effStrength = (role == MDA_ROLE_HAIR || ((semFlags & MDA_SEM_IS_HAIR) != 0u)) ? (shadowAmount * 0.85) : shadowAmount;
     float3 shadowTint = min(lerp(float3(1.0, 1.0, 1.0), shadowFloor, effStrength), float3(1.0, 1.0, 1.0));
     return float4(shadowTint, 1.0);

@@ -181,7 +181,7 @@ float4 PSSsaoBilateralComposite(FullscreenVSOut input) : SV_Target0
 
     float ao = saturate(aoSum / max(weightSum, 1e-5));
     // Subtle ambient-tinted Linear HDR occlusion (clamped <= 1.0 so HDR skies never invert AO into brightening)
-    float3 aoFloorTint = min(max(g_AmbientTintAndStrength.rgb * 0.32, float3(0.06, 0.05, 0.08)), float3(0.85, 0.85, 0.85));
+    float3 aoFloorTint = min(max(MdaV2AmbientTint(MdaV2PixelSkyCharacter(semRaw, semFlags)) * 0.32, float3(0.06, 0.05, 0.08)), float3(0.85, 0.85, 0.85));
     float3 aoTint = min(lerp(aoFloorTint, float3(1.0, 1.0, 1.0), ao), float3(1.0, 1.0, 1.0));
     return float4(SanitizeHdr(sceneColor.rgb * aoTint), saturate(sceneColor.a));
 }

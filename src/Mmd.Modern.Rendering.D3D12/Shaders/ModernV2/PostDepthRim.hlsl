@@ -163,7 +163,7 @@ float4 PSDepthRim(FullscreenVSOut input) : SV_Target0
     // Scene-aware luminous rim tint (capped at 1.04 linear, strictly below default Bloom 1.05 soft-knee so
     // non-emissive silhouettes pop cleanly without false Bloom halo bleed or dark-room self-glow).
     float3 rawSceneRim = g_PrimaryLightColorAndFloor.rgb * max(g_PrimaryLightDirAndStrength.w, 0.0) * 0.78
-        + g_AmbientTintAndStrength.rgb * 0.55;
+        + MdaV2AmbientTint(MdaV2PixelSkyCharacter(semRaw, semFlags)) * 0.55;
     float3 sceneRimColor = max(rawSceneRim, float3(g_PrimaryLightColorAndFloor.w, g_PrimaryLightColorAndFloor.w, g_PrimaryLightColorAndFloor.w));
     sceneRimColor = ClampSaturationAndBrightness(sceneRimColor, 1.04, 0.68);
     float3 rimColor = lerp(sceneRimColor, g_Post.Color0.rgb, saturate(g_Post.Color0.a));

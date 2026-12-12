@@ -280,32 +280,8 @@ float3 MdaV2ComputeHairStrandTangent(
     float2 duvdy,
     float3 headCenterWorld = float3(0.0, 0.0, 0.0))
 {
-    float3 uvTangent = float3(0.0, 1.0, 0.0);
-    bool hasUvTangent = false;
-    float uvScale = max(max(abs(duvdx.x), abs(duvdx.y)), max(abs(duvdy.x), abs(duvdy.y)));
-    if (uvScale > 1e-6)
-    {
-        float2 ux = duvdx / uvScale;
-        float2 uy = duvdy / uvScale;
-        float det = ux.x * uy.y - ux.y * uy.x;
-        if (abs(det) > 1e-7)
-        {
-            float3 tangent = dpdy * ux.x - dpdx * uy.x;
-            float tScale = max(abs(tangent.x), max(abs(tangent.y), abs(tangent.z)));
-            if (tScale > 1e-8)
-            {
-                tangent /= tScale;
-                tangent -= n * dot(n, tangent);
-                float len2 = dot(tangent, tangent);
-                if (len2 > 1e-10)
-                {
-                    uvTangent = tangent * rsqrt(len2);
-                    hasUvTangent = true;
-                }
-            }
-        }
-    }
-
+    float3 uvTangent;
+    bool hasUvTangent = MdaV2UvAxis(n, dpdx, dpdy, duvdx, duvdy, uvTangent) > 0.0;
     float3 upProj = float3(0.0, 1.0, 0.0) - n * n.y;
     float3 upTangent = (dot(upProj, upProj) > 1e-6)
         ? SafeNormalize(upProj, float3(0.0, 0.0, 1.0))

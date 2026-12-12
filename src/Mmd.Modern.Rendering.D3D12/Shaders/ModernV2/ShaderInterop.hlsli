@@ -50,6 +50,21 @@ static const uint MDA_MAT_FORCE_CONTINUOUS_GI  = 1u << 19;
 static const uint MDA_MAT_PRESERVE_DIRECT_LIGHT_PALETTE = 1u << 20;
 static const uint MDA_MAT_OUT_OF_DOMAIN_PALETTE = 1u << 21;
 static const uint MDA_MAT_USE_SMOOTH_NORMAL_OUTLINE = 1u << 22;
+static const uint MDA_MAT_SKY_CHARACTER         = 1u << 23;
+
+bool MdaV2SkyCharacter(uint materialFlags)
+{
+    return (materialFlags & MDA_MAT_SKY_CHARACTER) != 0u;
+}
+
+static const uint MDA_FRAME_FLAG_HAS_SKY_ENV        = 1u << 0;
+static const uint MDA_FRAME_FLAG_ALLOW_CHAR_SKY     = 1u << 1;
+static const uint MDA_FRAME_FLAG_HAS_ENV_FILL       = 1u << 2;
+static const uint MDA_FRAME_FLAG_HAS_PHYSICAL_STAGE = 1u << 3;
+
+static const uint MDA_GI_FLAG_ENABLED        = 1u << 0;
+static const uint MDA_GI_FLAG_ADDITIVE       = 1u << 1;
+static const uint MDA_GI_FLAG_PRESERVE_BANDS = 1u << 2;
 
 static const uint MDA_SAMPLER_POINT_CLAMP         = 0u;
 static const uint MDA_SAMPLER_POINT_WRAP          = 1u;
@@ -123,8 +138,12 @@ cbuffer FrameConstantsCB : register(b1, space0)
     uint4  g_GlobalTexIndices;           // x=whiteTex, y=flatNormalTex, z=skyIrradianceCube, w=skyRadianceCube
     uint4  g_ShadowTexIndices;           // x=pcsmTex, y=csmTex0, z=csmTex1, w=csmTex2
     uint4  g_AuxResourceIndices;         // x=hairDepthTex, y=rayGiTex, z=nativeLightsBuf, w=nativeLightCount
-    uint4  g_FrameFeatureFlags;          // x=hasSkyEnv, y=hasRayGi, z=hasHairDepth, w=bit0:hasVertexExtras | bit1:useWorldSpaceSphereMap
+    uint4  g_FrameFeatureFlags;          // x=sky:1, character sky:2, env fill:4, physical stage:8, y=GI flags, z=hasHairDepth, w=bit0:hasVertexExtras | bit1:useWorldSpaceSphereMap
     uint4  g_NativeShadowMeta;           // x=nativeShadowAtlasSrv, y=nativeShadowMatricesBufSrv, z=atlasColumns, w=atlasRows
+    float4 g_PbrIblParams;               // x=prefilterMaxMip, y=charSpecularIblStrength, z=hasPrefilterCube (0/1), w=surface response
+    uint4  g_PbrResourceIndices;         // x=skyPrefilterCubeSrv, y=0, z=0, w=0
+    float4 g_CharacterAmbient;           // rgb = permitted upper hemisphere, w = permitted environment intensity
+    float4 g_SkyTintAndRotation;         // rgb = linear sky tint, w = sky rotation radians
 };
 
 struct DrawConstantsData
@@ -167,6 +186,9 @@ struct DrawConstantsData
     float4 StylizedLightParams; // x=castShadowStrength [0..1], y=faceLightStrength [0..1], z=hasStylizedLightControl (0/1), w=0
     float4 StylizedFaceLightDir;// xyz=normalized face light direction, w=hasDir (0/1)
     uint4  TranslucentRemapMeta;// x=primIdMapBufSrv (MDA_INVALID_RESOURCE if none), y=runTriangleBase, z=0, w=0
+    float4 SurfacePbrParams0;   // x=metallic, y=roughness, z=specularIblWeight, w=anisotropy
+    float4 SurfacePbrParams1;   // x=sheen, y=clearCoat, z=translucency, w=sphereAddToIblBlend
+    uint4  SurfacePbrMeta;      // x=surfaceClassId (0..11 matching MaterialSurfaceClass), y=0, z=0, w=0
 };
 
 struct PostConstantsData
@@ -277,14 +299,32 @@ float4x4 LoadBindlessMatrix4x4(uint bufIdx, uint matrixIndex)
     return float4x4(r0, r1, r2, r3);
 }
 
+// Preserve the semantic role and its eight flags. Reserve the high role bit only
+// for pixels whose host sky assignment differs from the semantic character bit.
+static const uint MDA_ROLE_SKY_OVERRIDE = 1u << 7;
+
 float4 EncodeSemanticMask(uint role, uint flags, float reactive, float aoWeight)
 {
     return float4(role / 255.0, flags / 255.0, saturate(reactive), saturate(aoWeight));
 }
 
+float4 EncodeSemanticMask(uint role, uint flags, float reactive, float aoWeight, uint materialFlags)
+{
+    if ((g_FrameFeatureFlags.x & MDA_FRAME_FLAG_HAS_SKY_ENV) != 0u &&
+        MdaV2SkyCharacter(materialFlags) != ((flags & MDA_SEM_IS_CHARACTER) != 0u))
+        role |= MDA_ROLE_SKY_OVERRIDE;
+    return EncodeSemanticMask(role, flags, reactive, aoWeight);
+}
+
+bool MdaV2PixelSkyCharacter(float4 encoded, uint flags)
+{
+    bool overrideRole = ((uint)round(encoded.r * 255.0) & MDA_ROLE_SKY_OVERRIDE) != 0u;
+    return ((flags & MDA_SEM_IS_CHARACTER) != 0u) != overrideRole;
+}
+
 void DecodeSemanticMask(float4 encoded, out uint role, out uint flags, out float reactive, out float aoWeight)
 {
-    role = (uint)round(encoded.r * 255.0);
+    role = (uint)round(encoded.r * 255.0) & ~MDA_ROLE_SKY_OVERRIDE;
     flags = (uint)round(encoded.g * 255.0);
     reactive = encoded.b;
     aoWeight = encoded.a;

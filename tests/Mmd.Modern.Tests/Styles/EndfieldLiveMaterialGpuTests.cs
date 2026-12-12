@@ -88,6 +88,44 @@ public sealed class EndfieldLiveMaterialGpuTests
     }
 
     [Fact,Trait("Category","Gpu")]
+    public void LivePaletteZeroAutomaticBudgetExcludesStageLampsButKeepsExplicitLinks()
+    {
+        using var session=new D3D12FrameSession();
+        var input=Frame(-Vector3.UnitZ);
+        var actor=Guid.NewGuid();
+        var stage=Guid.NewGuid();
+        var receiver=input.Materials[0] with {LightReceiverObjectId=actor};
+        // Grazing light reaches the packed normal while the unperturbed surface receives no diffuse light.
+        var automatic=new NativeSceneLight(Guid.NewGuid(),"stage lamp",SceneLightKind.Directional,Vector3.Zero,
+            Quaternion.CreateFromAxisAngle(Vector3.UnitY,MathF.PI/2),Vector3.One,.2f,CastShadows:false,
+            Receivers:new(SceneLightReceiverMode.StageAndCharacters,[stage]));
+        var linked=automatic with {Id=Guid.NewGuid(),Receivers=new(SceneLightReceiverMode.StageAndCharacters,[stage,actor])};
+        var binding=Matcap with {BaseColor=new Vector3(.65f)};
+        var baseOptions=input.Options!;
+        var modern=baseOptions.ModernV2!;
+        RenderedFrame Capture(float budget,params NativeSceneLight[] lights)
+        {
+            var feedback=modern.EffectiveLightingFeedback with {MultiLightMaxContribution=budget};
+            var options=baseOptions with {ModernV2=modern with {LightingFeedback=feedback}};
+            var frame=new OriginalFrameScene(input.Surface,options:options,materials:[receiver],lighting:new(lights));
+            return session.Capture(frame,W,H,surfaceStyles:Map(Live,binding,frame:frame));
+        }
+
+        var excluded=Capture(0f,automatic with {Receivers=new(SceneLightReceiverMode.Include,[stage])});
+        var zero=Capture(0f,automatic);
+        var lit=Capture(.85f,automatic);
+        var explicitOnly=Capture(.85f,linked);
+        var mixed=Capture(0f,linked,automatic);
+        TestContext.Current.TestOutputHelper?.WriteLine(
+            $"Endfield R excluded={excluded.Rgba[At]} zero={zero.Rgba[At]} auto={lit.Rgba[At]} explicit={explicitOnly.Rgba[At]} mixed={mixed.Rgba[At]}");
+        Assert.Equal(excluded.Rgba,zero.Rgba);
+        Assert.True(lit.Rgba[At]>zero.Rgba[At]+3);
+        Assert.True(explicitOnly.Rgba[At]>zero.Rgba[At]+3);
+        Assert.Equal(explicitOnly.Rgba,mixed.Rgba);
+        Assert.Empty(session.LastDebugMessages);
+    }
+
+    [Fact,Trait("Category","Gpu")]
     public void NativeShadowAtlasOccludesLiveDiffuseWithoutChangingCoverage()
     {
         using var session=new D3D12FrameSession();
@@ -218,9 +256,7 @@ public sealed class EndfieldLiveMaterialGpuTests
             materials:materials.Select((_,i)=>new OriginalFrameMaterialFlags(i>0,i==0,false,SurfaceEnabled:i==0,ShadowDoubleSided:true)));
     }
     private static ModernV2Options NeutralModernV2(bool enableSceneCsm=false)=>new(ToneMapping:ModernV2ToneMappingMode.None,
-        LightingFeedback:new(ChromaticAmbientTintStrength:0f,AmbientFloorConvergence:0f,DarkSceneAmbientFloor:0f,
-            RimStrength:0f,TerminatorWarmBandStrength:0f,ShadowHueShift:0f,HairAnisotropicSpecularStrength:0f,
-            EnableToonMultiLightBanding:false),
+        LightingFeedback:ModernV2TestOptions.NeutralFeedback,
         Shadow:new(EnablePerCharacterShadow:false,EnableSceneCsm:enableSceneCsm,EnableContactShadow:false));
     private static void AssertDelta(RenderedFrame old,RenderedFrame actual,Vector3 deltaLin)
     {

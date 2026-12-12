@@ -409,10 +409,11 @@ MdaV2SurfaceOutput MdaV2EvaluateSurface(MdaV2SurfaceInput sIn, DrawConstantsData
             float3 directBudgetUsed = float3(0.0, 0.0, 0.0);
             uint nativeCount = g_AuxResourceIndices.w;
             uint nativeBuf = g_AuxResourceIndices.z;
-            float stageResponse = max(drawData.ReactiveAndPolicy.z, 0.0);
             if (nativeCount > 0u && nativeBuf != MDA_INVALID_RESOURCE
-                && (drawData.LightReceiverMeta.x != 0u || (!isStage && drawData.LightReceiverMeta.y != 0u && stageResponse > 1e-4)))
+                && (drawData.LightReceiverMeta.x | drawData.LightReceiverMeta.y) != 0u)
             {
+                float3 autoIncident = 0.0;
+                float3 autoBudgetUsed = 0.0;
                 uint clampedLights = min(nativeCount, 128u);
                 for (uint li = 0u; li < clampedLights; li++)
                 {
@@ -423,55 +424,42 @@ MdaV2SurfaceOutput MdaV2EvaluateSurface(MdaV2SurfaceInput sIn, DrawConstantsData
                         continue;
 
                     uint nlBit = 1u << min((uint)round(max(nl.ConeAndFlags.z, 0.0)), 31u);
-                    bool explicitMatch = (drawData.LightReceiverMeta.x & nlBit) != 0u;
-                    bool autoCharMatch = !isStage && ((drawData.LightReceiverMeta.y & nlBit) != 0u);
-                    if (!explicitMatch && !autoCharMatch)
+                    bool explicitMatch;
+                    float nlWeight = MdaV2ResolveNativeLightMatchWeight(drawData, nlBit, isStage, explicitMatch);
+                    if (nlWeight <= 0.0)
                         continue;
 
-                    float3 nlDir = EndfieldV2SafeNormalize(nl.DirectionAndRange.xyz, float3(0.0, -1.0, 0.0));
                     float3 nlVec;
-                    float nlAtten = 1.0;
-                    if (nlKind == 0u)
-                    {
-                        nlVec = -nlDir;
-                    }
-                    else
-                    {
-                        float3 toLight = nl.PositionAndKind.xyz - sIn.WorldPosition;
-                        float distSq = dot(toLight, toLight);
-                        nlVec = distSq > 1e-8 ? (toLight * rsqrt(distSq)) : -nlDir;
-                        float nlRange = max(nl.DirectionAndRange.w, 0.01);
-                        float t = saturate(1.0 - distSq / max(nlRange * nlRange, 1e-6));
-                        nlAtten = t * t;
-                        if (nlKind == 2u)
-                        {
-                            float outerCos = nl.ConeAndFlags.y;
-                            float angular = saturate((dot(-nlVec, nlDir) - outerCos) / max(nl.ConeAndFlags.x - outerCos, 1e-5));
-                            nlAtten *= angular * angular;
-                        }
-                        else if (nlKind == 3u)
-                        {
-                            nlAtten *= saturate(dot(-nlVec, nlDir));
-                        }
-                    }
-
+                    float nlAtten = MdaV2NativeLightAttenuation(nl, nlKind, sIn.WorldPosition, nlVec);
                     if (nlAtten <= 1e-5)
                         continue;
 
                     float nlVis = MdaV2EvaluateNativeLightShadow(nl, nlKind, sIn.WorldPosition, rawGeoN, true);
                     float3 nlColor = max(nl.ColorAndIntensity.rgb, 0.0);
-                    float nlWeight = explicitMatch ? 1.0 : stageResponse;
                     float3 nlContrib = nlColor * (nlIntensity * nlAtten * saturate(dot(fullPerturbed, nlVec)) * nlWeight * nlVis);
-                    if (all(isfinite(nlContrib)))
-                        liveIncident += nlContrib;
+                    float3 nlUsed = 0.0;
                     if (!isStage)
                     {
                         float nlResp = EndfieldV2LightResponse(dot(shadingN, nlVec), 1.0, threshold, transitionWidth, 1.0, 1.0);
-                        float3 nlUsed = albedo * nlColor * (nlIntensity * nlAtten * nlResp * nlWeight * nlVis);
-                        if (all(isfinite(nlUsed)))
-                            directBudgetUsed += nlUsed;
+                        nlUsed = albedo * nlColor * (nlIntensity * nlAtten * nlResp * nlWeight * nlVis);
+                    }
+                    if (!all(isfinite(nlContrib))) nlContrib = 0.0;
+                    if (!all(isfinite(nlUsed))) nlUsed = 0.0;
+                    if (explicitMatch)
+                    {
+                        liveIncident += nlContrib;
+                        directBudgetUsed += nlUsed;
+                    }
+                    else
+                    {
+                        autoIncident += nlContrib;
+                        autoBudgetUsed += nlUsed;
                     }
                 }
+                // Both normal responses draw from the same incoming automatic light.
+                float autoScale = MdaV2AutoLightBudgetScale(autoIncident, autoBudgetUsed, isFace || isEye);
+                liveIncident += autoIncident * autoScale;
+                directBudgetUsed += autoBudgetUsed * autoScale;
             }
 
             float3 livePartial = partial + influence * max(partial, 0.0) * liveIncident;

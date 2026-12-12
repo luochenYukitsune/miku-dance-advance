@@ -211,7 +211,7 @@ float4 PSMain(MdaPostProcessVSOut input) : SV_Target {
 为了不破坏原版 MMD 配色与三渲二观感，新工程默认处于关闭态（`SkyEnvironmentConfig(Enabled: false)`）。只有用户或工程显式启用了某个 `EnvironmentId` 后，天空环境才会介入：
 
 - **背景与场景材质**：背景渲染、Path Tracing / RayGI 间接漫反射，以及标为场景用途（`UseSceneLighting` / `WorkspaceModelRole.Environment`）的材质会采样天空漫反射与辐射度。
-- **角色材质默认隔离**：宿主通过 `MdaSkyFlags.y` 与 `MdaSkyFlags.z` 守卫，**角色材质默认不接任何写实环境镜面反射**。只有当插件在返回的 `SkyEnvironmentBuildResult` 中显式设置 `AllowCharacterDiffuseAmbient = true` 时，支持环境光的着色器才能调用 `MdaSampleSkyDiffuse(float3 worldNormal)` 获取温和的漫反射环境球光。
+- **角色材质默认隔离**。宿主按逐材质天空角色分配环境光，显式分配优先于材质名称推断。插件通过 `SkyEnvironmentBuildResult.AllowCharacterDiffuseAmbient` 允许角色接收天空光后，支持环境光的着色器可调用 `MdaSampleSkyDiffuse(float3 worldNormal)` 获取温和的漫反射环境球光。Modern V2 内置表面还会按材质使用受控的预滤波镜面反射，脸部和眼睛始终排除在此反射之外。
 
 ### 4.2 三种天空来源（`SkyEnvironmentSourceKind`）
 

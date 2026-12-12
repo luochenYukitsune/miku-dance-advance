@@ -30,7 +30,7 @@ public sealed class EmbeddedHlslDiagnosticsTests
         }
 
         var v2Names = ModernV2ShaderLibrary.ListEmbeddedV2ShaderNames();
-        Assert.Equal(22, v2Names.Count);
+        Assert.Equal(23, v2Names.Count);
         Assert.Contains("TransparencyOit.hlsl", v2Names);
         Assert.Contains("TransparencyOitCommon.hlsli", v2Names);
         foreach (string name in v2Names)

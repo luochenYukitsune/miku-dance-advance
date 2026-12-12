@@ -10,14 +10,18 @@ namespace Mmd.Modern.Tests;
 public sealed class ModernPhase0FixesTests
 {
     [Fact]
-    public void OriginalSkyEnvironment_ChecksMdaSkyFlagsZ_SoCharacterDiffuseAmbientWorks()
+    public void ModernV2SkyDiffuse_RequiresSkyAndCharacterPermissionBeforeSamplingIrradiance()
     {
         string hlsl = ModernV2ShaderLibrary.ReadEmbedded("LightingFeedback.hlsli");
         int fnIndex = hlsl.IndexOf("MdaV2ComputeLowFrequencyAmbient", StringComparison.Ordinal);
         Assert.True(fnIndex >= 0, "Expected MdaV2ComputeLowFrequencyAmbient in LightingFeedback.hlsli");
-        string fnBody = hlsl[fnIndex..];
-        Assert.Contains("g_FrameFeatureFlags.x != 0u", fnBody, StringComparison.Ordinal);
-        Assert.Contains("g_GlobalTexIndices.z != MDA_INVALID_RESOURCE", fnBody, StringComparison.Ordinal);
+        int end = hlsl.IndexOf('}', fnIndex);
+        Assert.True(end > fnIndex);
+        string fnBody = hlsl[fnIndex..end];
+        Assert.Contains("MdaV2ReceivesSky(isCharacter) && g_GlobalTexIndices.z != MDA_INVALID_RESOURCE", fnBody, StringComparison.Ordinal);
+        string common = ModernV2ShaderLibrary.ReadEmbedded("Common.hlsli");
+        Assert.Contains("MDA_FRAME_FLAG_HAS_SKY_ENV | (isCharacter ? MDA_FRAME_FLAG_ALLOW_CHAR_SKY : 0u)", common, StringComparison.Ordinal);
+        Assert.Contains("(g_FrameFeatureFlags.x & required) == required", common, StringComparison.Ordinal);
 
         var dxc = DxcShaderCompiler.GetOrCreateShared();
         var compiled = dxc.CompilePixel(
@@ -113,15 +117,7 @@ public sealed class ModernPhase0FixesTests
                 BackgroundColor = Vector4.Zero,
                 ModernV2 = new ModernV2Options(
                     ToneMapping: ModernV2ToneMappingMode.None,
-                    LightingFeedback: new ModernV2LightingFeedbackOptions(
-                        ChromaticAmbientTintStrength: 0f,
-                        AmbientFloorConvergence: 0f,
-                        DarkSceneAmbientFloor: 0f,
-                        RimStrength: 0f,
-                        TerminatorWarmBandStrength: 0f,
-                        ShadowHueShift: 0f,
-                        HairAnisotropicSpecularStrength: 0f,
-                        EnableToonMultiLightBanding: false),
+                    LightingFeedback: ModernV2TestOptions.NeutralFeedback,
                     Shadow: new ModernV2ShadowOptions(EnableContactShadow: false))
             },
             materials: mixed.Materials);
@@ -265,9 +261,7 @@ public sealed class ModernPhase0FixesTests
         var allowed = session.Capture(frame, 48, 48, skyEnvironment: skyAllowed);
 
         int center = (24 * 48 + 24) * 4;
-        Assert.Equal(baseline.Rgba[center + 0], blocked.Rgba[center + 0]);
-        Assert.Equal(baseline.Rgba[center + 1], blocked.Rgba[center + 1]);
-        Assert.Equal(baseline.Rgba[center + 2], blocked.Rgba[center + 2]);
+        Assert.Equal(baseline.Rgba, blocked.Rgba);
         // Modern V2 uses linear-space sky irradiance + Two-Zone Anime Cel + GT Uchimura tonemap -> ~82 green on gray albedo.
         Assert.True(allowed.Rgba[center + 1] > blocked.Rgba[center + 1] + 30,
             $"Expected AllowCharacterDiffuseAmbient=true to apply sky diffuse via MdaApplySceneSkyDiffuse: blockedG={blocked.Rgba[center + 1]}, allowedG={allowed.Rgba[center + 1]}");

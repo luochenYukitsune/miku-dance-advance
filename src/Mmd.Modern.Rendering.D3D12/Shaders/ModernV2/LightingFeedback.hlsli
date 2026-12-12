@@ -2,11 +2,14 @@
 #define MDA_MODERN_V2_LIGHTING_FEEDBACK_HLSLI
 
 #include "Common.hlsli"
+#include "ShadowSampling.hlsli"
+#include "SurfacePbr.hlsli"
 
 // M4 Scene Lighting Feedback for Anime Characters:
 // 1. Controllable PMX Material.Ambient convergence + dark-scene floor (prevents dead-white characters in dark rooms).
 // 2. OpenLit / UTS3-style low-frequency chromatic ambient tint from Sky & RayGI with brightness/saturation Clamp.
-//    NEVER introduces realistic mirror/glossy IBL specular reflections on characters!
+//    Diffuse ambient stays strictly low-frequency; controlled prefiltered specular IBL is evaluated per-surface-class in SurfacePbr.hlsli
+//    (with Face/Eye strictly excluded and character sky opt-in guardrails enforced).
 // 3. Toon Multi-Light Banding + Clamp for extra Native Scene Lights (never corrupting FaceSDF).
 
 // Gently converges character primary light chrominance toward its luminance axis so mild studio cool/warm bias
@@ -21,38 +24,41 @@ float3 MdaV2ResolveCharacterPrimaryLight(float3 rawLightColor, bool isFaceOrEye)
     return max(lerp(float3(luma, luma, luma), c, chromaKeep), 0.0);
 }
 
-float3 MdaV2ComputeLowFrequencyAmbient(float3 worldNormal, float2 screenUv, bool isCharacter)
+float3 MdaV2ComputeLowFrequencyAmbient(float3 worldNormal, bool protectPalette, bool isCharacter)
 {
-    bool allowSkyAmbient = !isCharacter || ((g_FrameFeatureFlags.x & 2u) != 0u);
     // Base chromatic ambient tint precomputed on CPU from Sky/Environment/Scene Lighting.
-    float3 skyUpper = allowSkyAmbient ? g_AmbientTintAndStrength.rgb : float3(0.24, 0.27, 0.34);
-    float3 skyLower = allowSkyAmbient ? g_SkyGroundAndIntensity.rgb : float3(0.14, 0.13, 0.16);
-    float tintStrength = allowSkyAmbient ? g_AmbientTintAndStrength.w : 0.0;
+    float3 skyUpper = MdaV2AmbientTint(isCharacter);
+    float3 skyLower = MdaV2GroundTint(isCharacter);
 
     float hemi = saturate(worldNormal.y * 0.5 + 0.5);
     float3 envAmbient = lerp(skyLower, skyUpper, hemi);
 
     // Sample low-frequency irradiance cubemap when sky environment is active (diffuse irradiance ONLY — zero specular IBL!).
-    if (allowSkyAmbient && g_FrameFeatureFlags.x != 0u && (g_FrameFeatureFlags.x & 1u) != 0u && g_GlobalTexIndices.z != MDA_INVALID_RESOURCE)
+    if (MdaV2ReceivesSky(isCharacter) && g_GlobalTexIndices.z != MDA_INVALID_RESOURCE)
     {
         // OpenLit-style averaged low-frequency irradiance blend (worldNormal + gentle zenith bias avoids harsh shadow dips).
         float3 nAvg = SafeNormalize(lerp(worldNormal, float3(0.0, 1.0, 0.0), 0.35), float3(0.0, 1.0, 0.0));
-        float3 irr = max(SampleBindlessCubeLevel(g_GlobalTexIndices.z, MDA_SAMPLER_LINEAR_CLAMP, nAvg, 0.0).rgb, 0.0);
-        irr *= max(g_SkyGroundAndIntensity.w, 0.0);
+        float3 irr = MdaV2SampleSkyRadiance(g_GlobalTexIndices.z, nAvg, 0.0);
         // Preserve outdoor/semi-outdoor readable sky fill floor while inheriting directional cubemap chrominance.
         float3 readableIrr = max(irr, envAmbient * 0.72);
-        float irrBlend = saturate(tintStrength) * (isCharacter ? 0.35 : 1.0);
+        float irrBlend = saturate(g_AmbientTintAndStrength.w) * (protectPalette ? 0.35 : 1.0);
         envAmbient = lerp(envAmbient, readableIrr, irrBlend);
     }
 
     // Clamp brightness and saturation on characters so neon/HDR scenes tint atmosphere harmoniously without ruining cel palette.
-    if (isCharacter)
+    if (protectPalette)
     {
         float maxBright = max(g_AmbientClampParams.x, 0.1);
         float maxSat = saturate(g_AmbientClampParams.y);
         envAmbient = ClampSaturationAndBrightness(envAmbient, maxBright, maxSat);
     }
     return max(envAmbient, 0.0);
+}
+
+// Public plugin helper without material flags retains the semantic-role default.
+float3 MdaV2ComputeLowFrequencyAmbient(float3 worldNormal, float2 screenUv, bool isCharacter)
+{
+    return MdaV2ComputeLowFrequencyAmbient(worldNormal, isCharacter, isCharacter);
 }
 
 float MdaV2ComputeRayGiOcclusionFactor(float2 screenUv)
@@ -158,19 +164,22 @@ MdaV2GiContext MdaV2BeginRayGiAmbient(
     MdaV2GiContext ctx;
     bool isTranslucent = (matFlags & MDA_MAT_IS_TRANSLUCENT) != 0u;
     ctx.AoFactor = isTranslucent ? 1.0 : MdaV2ComputeRayGiOcclusionFactor(screenUv);
-    float3 lowFreqAmbient = MdaV2ComputeLowFrequencyAmbient(shadingN, screenUv, isCharacter);
-    if ((matFlags & MDA_MAT_USE_SCENE_LIGHTING) != 0u && (g_FrameFeatureFlags.x & 1u) == 0u)
+    bool skyCharacter = MdaV2SkyCharacter(matFlags);
+    float3 lowFreqAmbient = MdaV2ComputeLowFrequencyAmbient(shadingN, isCharacter, skyCharacter);
+    if ((matFlags & MDA_MAT_USE_SCENE_LIGHTING) != 0u && !MdaV2ReceivesSky(skyCharacter))
     {
-        float explicitEnv = (g_FrameFeatureFlags.x & 4u) != 0u ? max(g_SkyGroundAndIntensity.w, 0.0) : 0.0;
+        float explicitEnv = skyCharacter
+            ? max(g_CharacterAmbient.w, 0.0)
+            : ((g_FrameFeatureFlags.x & MDA_FRAME_FLAG_HAS_ENV_FILL) != 0u ? max(g_SkyGroundAndIntensity.w, 0.0) : 0.0);
         lowFreqAmbient = float3(explicitEnv, explicitEnv, explicitEnv);
     }
     ctx.RayGiBounce = isTranslucent ? float3(0.0, 0.0, 0.0) : MdaV2ComputeRayGiBounce(screenUv, isCharacter);
     ctx.RayGiRawIncident = isTranslucent ? float3(0.0, 0.0, 0.0) : MdaV2ComputeRayGiRawIncident(screenUv);
     ctx.AmbientBase = MdaV2ResolveAmbientBase(mat, lowFreqAmbient, isStage) * ctx.AoFactor;
     ctx.LowFreqAmbient = lowFreqAmbient * ctx.AoFactor;
-    ctx.AdditiveGi = (g_FrameFeatureFlags.y & 2u) != 0u;
+    ctx.AdditiveGi = (g_FrameFeatureFlags.y & MDA_GI_FLAG_ADDITIVE) != 0u;
     ctx.PreserveGiBands = ((matFlags & MDA_MAT_PRESERVE_GI_BANDS) != 0u)
-        || (((g_FrameFeatureFlags.y & 4u) != 0u) && (matFlags & MDA_MAT_FORCE_CONTINUOUS_GI) == 0u);
+        || (((g_FrameFeatureFlags.y & MDA_GI_FLAG_PRESERVE_BANDS) != 0u) && (matFlags & MDA_MAT_FORCE_CONTINUOUS_GI) == 0u);
     return ctx;
 }
 
@@ -265,11 +274,26 @@ uint MdaV2NativePointFace(float3 fromLight)
     return fromLight.z >= 0.0 ? 4u : 5u;
 }
 
-float MdaV2EvaluateNativeLightShadow(NativeLightGpu light, uint kind, float3 worldPos, float3 worldNormal, bool receiveShadows)
+struct MdaV2NativeReceiver
+{
+    float3 Position;
+    float3 Dx;
+    float3 Dy;
+};
+
+MdaV2NativeReceiver MdaV2NativeReceiverAt(float3 worldPos)
+{
+    MdaV2NativeReceiver receiver = (MdaV2NativeReceiver)0;
+    receiver.Position = worldPos;
+    return receiver;
+}
+
+float MdaV2EvaluateNativeLightShadow(NativeLightGpu light, uint kind, MdaV2NativeReceiver receiver, float3 worldNormal, bool receiveShadows)
 {
     if (!receiveShadows || light.ShadowMeta.x < -0.5 || g_NativeShadowMeta.x == MDA_INVALID_RESOURCE || g_NativeShadowMeta.y == MDA_INVALID_RESOURCE || g_NativeShadowMeta.z == 0u)
         return 1.0;
 
+    float3 worldPos = receiver.Position;
     uint face = (kind == 1u || kind == 3u) ? MdaV2NativePointFace(worldPos - light.PositionAndKind.xyz) : 0u;
     uint matrixIdx = (uint)round(light.ShadowMeta.x) + face;
     float4x4 lightVp = LoadBindlessMatrix4x4(g_NativeShadowMeta.y, matrixIdx);
@@ -294,39 +318,181 @@ float MdaV2EvaluateNativeLightShadow(NativeLightGpu light, uint kind, float3 wor
         origin += int2((int)(sampleIdx & 1u), (int)(sampleIdx >> 1u)) * tileSize;
     }
 
-    int2 pixel = (int2)(uv * (float)tileSize);
+    // Bilinearly interpolate the 3x3 comparison footprint. A single integer
+    // origin caused visible stair steps as the receiver moved across atlas texels.
+    float2 texel = uv * (float)tileSize - 0.5;
+    // Reproject each tap onto the receiving triangle. Using center depth
+    // across a sloped surface makes a stationary lamp draw moving stripes.
+    float2 slope = MdaV2ComputeReceiverPlaneDepthGradient(q, receiver.Dx, receiver.Dy, lightVp) / (float)tileSize;
+    float maxBias = max(8.0 * (1.0 - q.z) / (float)tileSize, 2e-5);
+    int2 pixel = (int2)floor(texel);
+    float2 f = frac(texel);
     float vis = 0.0;
     [unroll]
-    for (int oy = -1; oy <= 1; oy++)
+    for (int oy = -1; oy <= 2; oy++)
     {
+        float wy = oy == -1 ? 1.0 - f.y : (oy == 2 ? f.y : 1.0);
         [unroll]
-        for (int ox = -1; ox <= 1; ox++)
+        for (int ox = -1; ox <= 2; ox++)
         {
+            float wx = ox == -1 ? 1.0 - f.x : (ox == 2 ? f.x : 1.0);
             int2 local = clamp(pixel + int2(ox, oy), int2(0, 0), int2(tileSize - 1, tileSize - 1));
             float storedDepth = LoadBindlessDepth(g_NativeShadowMeta.x, origin + local);
-            vis += (q.z - 0.00002 <= storedDepth) ? 1.0 : 0.0;
+            float offset = clamp(dot(slope, float2(local) - texel), -maxBias, maxBias);
+            vis += (q.z + offset - 0.00002 <= storedDepth) ? wx * wy : 0.0;
         }
     }
     return vis / 9.0;
 }
 
+// Plugin entry points without precomputed derivatives retain their original depth bias.
+float MdaV2EvaluateNativeLightShadow(NativeLightGpu light, uint kind, float3 worldPos, float3 worldNormal, bool receiveShadows)
+{
+    return MdaV2EvaluateNativeLightShadow(light, kind, MdaV2NativeReceiverAt(worldPos), worldNormal, receiveShadows);
+}
+
+// Use identical light geometry, range and cone falloff for the cel and glossy lobes.
+float MdaV2NativeLightAttenuation(NativeLightGpu light, uint kind, float3 worldPos, out float3 L)
+{
+    float3 lightDir = SafeNormalize(light.DirectionAndRange.xyz, float3(0.0, -1.0, 0.0));
+    float atten = 1.0;
+    if (kind == 0u) // Directional
+    {
+        L = -lightDir;
+    }
+    else // Point (1), Spot (2), Area sample (3)
+    {
+        float3 toLight = light.PositionAndKind.xyz - worldPos;
+        float distSq = dot(toLight, toLight);
+        L = distSq > 1e-8 ? (toLight * rsqrt(distSq)) : -lightDir;
+        float range = max(light.DirectionAndRange.w, 0.01);
+        float t = saturate(1.0 - distSq / max(range * range, 1e-6));
+        atten = t * t;
+
+        if (kind == 2u) // Spot
+        {
+            float outerCos = light.ConeAndFlags.y;
+            float angular = saturate((dot(-L, lightDir) - outerCos) / max(light.ConeAndFlags.x - outerCos, 1e-5));
+            atten *= angular * angular;
+        }
+        else if (kind == 3u) // One-sided Area emitter sample
+        {
+            atten *= saturate(dot(-L, lightDir));
+        }
+    }
+
+    return atten;
+}
+
+// Keep the chromaticity of a light when a single diffuse channel runs out
+// of room. Clamping RGB independently turns pastel key lights white.
+float3 MdaV2FitLightToBudget(float3 light, float3 budget)
+{
+    float scale = 1.0;
+    if (light.r > 1e-6) scale = min(scale, budget.r / light.r);
+    if (light.g > 1e-6) scale = min(scale, budget.g / light.g);
+    if (light.b > 1e-6) scale = min(scale, budget.b / light.b);
+    return light * saturate(scale);
+}
+
+// Match the default ModernV2LightingFeedbackOptions.MultiLightMaxContribution.
+static const float MDA_DEFAULT_AUTO_LIGHT_BUDGET = 0.85;
+
+// Single-owner match weight for Additional Native Lights. Explicit receiver links get 1.0;
+// auto-character links are scaled by StageLightResponse and gated by MultiLightMaxContribution.
+float MdaV2ResolveNativeLightMatchWeight(DrawConstantsData mat, uint lightBit, bool isStage, out bool explicitMatch)
+{
+    explicitMatch = (mat.LightReceiverMeta.x & lightBit) != 0u;
+    if (explicitMatch)
+        return 1.0;
+    float stageResponse = max(mat.ReactiveAndPolicy.z, 0.0);
+    float maxAuto = max(g_LightingFeedback2.z, 0.0);
+    if (isStage || (mat.LightReceiverMeta.y & lightBit) == 0u || stageResponse <= 0.0 || maxAuto <= 0.0)
+        return 0.0;
+    return stageResponse * saturate(maxAuto / MDA_DEFAULT_AUTO_LIGHT_BUDGET);
+}
+
+// Keep automatic lights separate until a single scale can be applied to all their
+// lobes and directional moments. Explicit links never consume this budget.
+struct MdaV2NativeLightSum
+{
+    float3 Diffuse;
+    float3 Specular;
+    float3 Incident;
+    float3 Direction;
+    float3 Indirect;
+    float3 Nearby;
+    float3 RoomIncident;
+    float3 RoomDirection;
+};
+
+struct MdaV2NativeFeedback
+{
+    float3 Specular;
+    float3 Incident;
+    float3 Direction;
+    float3 RoomIncident;
+    float3 RoomDirection;
+    float3 Bounce;
+};
+
+void MdaV2AccumulateLight(inout MdaV2NativeLightSum sum, float3 diffuse, float3 specular,
+    float3 incident, float3 L, bool roomLamp)
+{
+    float3 direction = L * LuminanceRec709(incident);
+    sum.Diffuse += diffuse;
+    sum.Specular += specular;
+    sum.Incident += incident;
+    sum.Direction += direction;
+    if (roomLamp)
+    {
+        sum.RoomIncident += incident;
+        sum.RoomDirection += direction;
+    }
+}
+
+// The response and the incident estimate describe the same light. Bound both
+// without charging that light twice or changing its dominant direction.
+float MdaV2AutoLightBudgetScale(float3 response, float3 incident, bool facial)
+{
+    float limit = g_LightingFeedback2.z * (facial ? 0.35 : 1.0);
+    float energy = max(LuminanceRec709(response), LuminanceRec709(incident));
+    return energy > limit ? limit / energy : 1.0;
+}
+
+float3 MdaV2RoomBounce(float3 indirect, float3 nearby)
+{
+    float indirectLuma = LuminanceRec709(indirect);
+    float nearbyLuma = LuminanceRec709(nearby);
+    float3 cleanIndirect = lerp(indirect, nearby * (indirectLuma / max(nearbyLuma, 1e-5)),
+        0.94 * smoothstep(1e-5, 1e-4, nearbyLuma));
+    return cleanIndirect / (3.0 + indirectLuma);
+}
+
 // M4 Toon Multi-Light Banding + Clamp for extra Native Scene Lights (never corrupting FaceSDF!).
 float3 MdaV2EvaluateAdditionalNativeLights(
     DrawConstantsData mat,
-    float3 worldPos,
+    MdaV2NativeReceiver receiver,
     float3 worldNormal,
     float3 baseAlbedo,
     bool   isFaceOrSdf,
     bool   isStage,
-    float3 paletteHeadroomBudget = float3(-1.0, -1.0, -1.0))
+    float3 paletteHeadroomBudget,
+    MdaV2PbrSurface surface,
+    float feedbackWeight,
+    out MdaV2NativeFeedback feedback)
 {
+    bool collectFeedback = feedbackWeight > 0.0;
+    float3 worldPos = receiver.Position;
+    feedback = (MdaV2NativeFeedback)0;
     uint lightCount = g_AuxResourceIndices.w;
     uint bufIdx = g_AuxResourceIndices.z;
     if (lightCount == 0u || bufIdx == MDA_INVALID_RESOURCE)
         return float3(0.0, 0.0, 0.0);
 
     float stageResponse = max(mat.ReactiveAndPolicy.z, 0.0);
-    if (mat.LightReceiverMeta.x == 0u && (isStage || mat.LightReceiverMeta.y == 0u || stageResponse <= 1e-4))
+    float maxContrib = max(g_LightingFeedback2.z, 0.0);
+    if (mat.LightReceiverMeta.x == 0u && (isStage || mat.LightReceiverMeta.y == 0u || stageResponse <= 0.0 || maxContrib <= 0.0))
         return float3(0.0, 0.0, 0.0);
 
     uint mflags = mat.MaterialMeta.z;
@@ -335,12 +501,15 @@ float3 MdaV2EvaluateAdditionalNativeLights(
     bool hasPmxToon = (mflags & MDA_MAT_USE_PMX_TOON_RAMP) != 0u;
 
     float bands = max(g_LightingFeedback2.y, 1.0);
-    float maxContrib = max(g_LightingFeedback2.z, 0.0);
     bool useBanding = bands >= 1.5 && !isStage && !isFaceOrSdf && !useSceneLighting;
-    bool receiveShadows = true;
 
-    float3 explicitAccum = float3(0.0, 0.0, 0.0);
-    float3 autoAccum = float3(0.0, 0.0, 0.0);
+    // In raster-only physical rooms estimate subtle low-frequency indirect light from local lamps.
+    // Keep falloff localized so distant lights never flood dark tunnels with uniform gray fog.
+    float roomResponse = (g_FrameFeatureFlags.x & MDA_FRAME_FLAG_HAS_PHYSICAL_STAGE) != 0u && (!isStage || isPhysicalStage)
+        && !MdaV2ReceivesSky(MdaV2SkyCharacter(mflags)) && (g_FrameFeatureFlags.y & MDA_GI_FLAG_ENABLED) == 0u ? g_PbrIblParams.w : 0.0;
+    bool roomBounce = roomResponse > 0.0;
+    MdaV2NativeLightSum linked = (MdaV2NativeLightSum)0;
+    MdaV2NativeLightSum automatic = (MdaV2NativeLightSum)0;
     uint clampedCount = min(lightCount, 128u);
 
     for (uint i = 0u; i < clampedCount; i++)
@@ -352,55 +521,50 @@ float3 MdaV2EvaluateAdditionalNativeLights(
             continue;
 
         uint lightBit = 1u << min((uint)round(max(light.ConeAndFlags.z, 0.0)), 31u);
-        bool explicitMatch = (mat.LightReceiverMeta.x & lightBit) != 0u;
-        bool autoCharMatch = !isStage && ((mat.LightReceiverMeta.y & lightBit) != 0u);
-        if (!explicitMatch && !autoCharMatch)
+        bool explicitMatch;
+        float matchWeight = MdaV2ResolveNativeLightMatchWeight(mat, lightBit, isStage, explicitMatch);
+        if (matchWeight <= 0.0)
             continue;
 
-        float3 lightDir = SafeNormalize(light.DirectionAndRange.xyz, float3(0.0, -1.0, 0.0));
-        float3 L;
-        float atten = 1.0;
-        if (kind == 0u) // Directional
+        float keyWeight = 1.0;
+        bool roomLamp = roomBounce && kind != 0u;
+        if (roomLamp && (collectFeedback || isStage))
         {
-            L = -lightDir;
-        }
-        else // Point (1), Spot (2), Area sample (3)
-        {
-            float3 toLight = light.PositionAndKind.xyz - worldPos;
-            float distSq = dot(toLight, toLight);
-            L = distSq > 1e-8 ? (toLight * rsqrt(distSq)) : -lightDir;
+            float3 offset = worldPos - light.PositionAndKind.xyz;
             float range = max(light.DirectionAndRange.w, 0.01);
-            float t = saturate(1.0 - distSq / max(range * range, 1e-6));
-            atten = t * t;
-
-            if (kind == 2u) // Spot
+            float distanceRatio = dot(offset, offset) / (range * range);
+            float falloff = (1.0 - smoothstep(1.5, 5.0, distanceRatio)) / (1.0 + 1.2 * distanceRatio);
+            float proximity = rcp(1.0 + 18.0 * distanceRatio);
+            keyWeight = 10.0 * proximity * proximity * proximity;
+            float flux = kind == 2u ? saturate(1.0 - light.ConeAndFlags.y) : 1.0;
+            float3 reflected = max(light.ColorAndIntensity.rgb, 0.0) * (intensity * flux * falloff * matchWeight);
+            if (explicitMatch)
             {
-                float outerCos = light.ConeAndFlags.y;
-                float angular = saturate((dot(-L, lightDir) - outerCos) / max(light.ConeAndFlags.x - outerCos, 1e-5));
-                atten *= angular * angular;
+                linked.Indirect += reflected;
+                linked.Nearby += reflected * keyWeight;
             }
-            else if (kind == 3u) // One-sided Area emitter sample
+            else
             {
-                atten *= saturate(dot(-L, lightDir));
+                automatic.Indirect += reflected;
+                automatic.Nearby += reflected * keyWeight;
             }
         }
 
+        float3 L;
+        float atten = MdaV2NativeLightAttenuation(light, kind, worldPos, L);
         if (atten <= 1e-5)
             continue;
 
         float ndotl;
         if (isFaceOrSdf)
         {
-            // Soft wrap-Lambert on faces ensures additional scene lights gently tint the face
-            // WITHOUT corrupting the hero primary-light FaceSDF shadow shape!
             ndotl = saturate(dot(worldNormal, L) * 0.5 + 0.5);
             atten *= 0.45;
         }
         else if (!isPhysicalStage && (useSceneLighting || !hasPmxToon))
         {
-            // Match V1 NATIVE_LIGHT_RESPONSE (saturate(dot(n, l) * 3)) on non-physical-stage receivers
-            // so aim-normalized spot/point lights keep even target brightness across distance.
-            ndotl = saturate(dot(worldNormal, L) * 3.0);
+            float cosine = saturate(dot(worldNormal, L));
+            ndotl = lerp(saturate(cosine * 3.0), cosine, roomLamp ? roomResponse : 0.0);
         }
         else
         {
@@ -409,40 +573,75 @@ float3 MdaV2EvaluateAdditionalNativeLights(
 
         if (useBanding)
         {
-            // Quantize into soft anime cel bands with wide anti-aliased transitions to avoid concentric stair-steps.
             float scaled = ndotl * bands;
             float bandIdx = floor(scaled);
             float fracPart = smoothstep(0.32, 0.68, frac(scaled));
             ndotl = saturate((bandIdx + fracPart) / bands);
         }
 
-        float shadowVis = MdaV2EvaluateNativeLightShadow(light, kind, worldPos, worldNormal, receiveShadows);
+        float shadowVis = MdaV2EvaluateNativeLightShadow(light, kind, receiver, worldNormal, true);
         float3 lightColor = max(light.ColorAndIntensity.rgb, 0.0);
-        float3 contrib = lightColor * (intensity * atten * ndotl * shadowVis);
-        if (all(isfinite(contrib)))
-        {
-            if (explicitMatch)
-                explicitAccum += contrib;
-            else
-                autoAccum += contrib * stageResponse;
-        }
+        float power = intensity * atten * shadowVis * matchWeight;
+        float3 diffuse = lightColor * (power * ndotl);
+        if (!all(isfinite(diffuse)))
+            continue;
+
+        float3 incident = collectFeedback
+            ? lightColor * (power * (roomLamp ? keyWeight : saturate(dot(worldNormal, L)))) : 0.0;
+        float3 spec = MdaV2EvaluateNativeLightPbrSpecular(surface, worldNormal, L, lightColor,
+            power * (explicitMatch ? 1.0 : 0.65));
+        if (explicitMatch)
+            MdaV2AccumulateLight(linked, diffuse, spec, incident, L, roomLamp);
+        else
+            MdaV2AccumulateLight(automatic, diffuse, spec, incident, L, roomLamp);
     }
 
+    // Direction and nearby are moments of incident and indirect respectively. Apply
+    // the same scale, without charging those moments a second time.
+    float scale = MdaV2AutoLightBudgetScale(automatic.Diffuse + automatic.Specular * feedbackWeight,
+        (automatic.Incident + automatic.Indirect) * feedbackWeight, isFaceOrSdf);
+    feedback.Incident = linked.Incident + automatic.Incident * scale;
+    feedback.Direction = linked.Direction + automatic.Direction * scale;
+    feedback.RoomIncident = linked.RoomIncident + automatic.RoomIncident * scale;
+    feedback.RoomDirection = linked.RoomDirection + automatic.RoomDirection * scale;
+    feedback.Specular = SanitizeHdr(linked.Specular + ClampSaturationAndBrightness(automatic.Specular * scale, maxContrib, 1.0));
     bool preservePalette = ((mflags & MDA_MAT_PRESERVE_DIRECT_LIGHT_PALETTE) != 0u)
         && !isStage && !useSceneLighting
         && paletteHeadroomBudget.x >= 0.0;
     float3 result = float3(0.0, 0.0, 0.0);
-    if (any(autoAccum > 0.0))
+    if (roomBounce)
+    {
+        feedback.Bounce = MdaV2RoomBounce(linked.Indirect + automatic.Indirect * scale,
+            linked.Nearby + automatic.Nearby * scale);
+        if (isStage)
+        {
+            // Keep floor contrast clean without blowing out while letting opposite walls receive subtle local lamp bounce.
+            float hemi = lerp(0.55, 0.12, saturate(worldNormal.y * 0.5 + 0.5));
+            result += baseAlbedo * feedback.Bounce * (hemi * roomResponse);
+        }
+    }
+    if (any(automatic.Diffuse > 0.0))
     {
         float maxLightSat = min(saturate(g_AmbientClampParams.y), isFaceOrSdf ? 0.30 : 0.50);
-        float effectiveMaxContrib = isFaceOrSdf ? maxContrib * 0.35 : maxContrib;
-        float3 clampedAuto = ClampSaturationAndBrightness(autoAccum, effectiveMaxContrib, maxLightSat);
+        float3 clampedAuto = ClampSaturationAndBrightness(automatic.Diffuse * scale, maxContrib, maxLightSat);
         result += baseAlbedo * clampedAuto;
     }
-    if (any(explicitAccum > 0.0))
+    if (any(linked.Diffuse > 0.0))
     {
-        float3 explicitContrib = baseAlbedo * explicitAccum;
-        if (!isStage && !useSceneLighting && !preservePalette)
+        float3 explicitContrib = baseAlbedo * linked.Diffuse;
+        if (isStage && isPhysicalStage)
+        {
+            explicitContrib *= 0.42;
+            float stagePeak = max(explicitContrib.r, max(explicitContrib.g, explicitContrib.b));
+            if (stagePeak > 0.95)
+            {
+                float excess = stagePeak - 0.95;
+                float compressed = 0.95 + (excess * 0.50) / (excess + 0.50);
+                explicitContrib *= compressed / stagePeak;
+            }
+            explicitContrib = lerp(baseAlbedo * linked.Diffuse, explicitContrib, g_PbrIblParams.w);
+        }
+        else if (!isStage && !useSceneLighting && !preservePalette)
         {
             float peak = max(explicitContrib.r, max(explicitContrib.g, explicitContrib.b));
             if (peak > 0.60)
@@ -455,15 +654,18 @@ float3 MdaV2EvaluateAdditionalNativeLights(
         result += explicitContrib;
     }
     if (preservePalette && all(isfinite(result)))
-    {
-        float3 budget = max(paletteHeadroomBudget, 0.0);
-        float scale = 1.0;
-        if (result.r > 1e-6) scale = min(scale, budget.r / result.r);
-        if (result.g > 1e-6) scale = min(scale, budget.g / result.g);
-        if (result.b > 1e-6) scale = min(scale, budget.b / result.b);
-        result *= saturate(scale);
-    }
+        result = MdaV2FitLightToBudget(result, paletteHeadroomBudget);
     return result;
+}
+
+// Preserve the plugin surface API; unused moments fold away at compile time.
+float3 MdaV2EvaluateAdditionalNativeLights(
+    DrawConstantsData mat, float3 worldPos, float3 worldNormal, float3 baseAlbedo,
+    bool isFaceOrSdf, bool isStage, float3 paletteHeadroomBudget = float3(-1.0, -1.0, -1.0))
+{
+    MdaV2NativeFeedback feedback;
+    return MdaV2EvaluateAdditionalNativeLights(mat, MdaV2NativeReceiverAt(worldPos), worldNormal, baseAlbedo,
+        isFaceOrSdf, isStage, paletteHeadroomBudget, (MdaV2PbrSurface)0, 0.0, feedback);
 }
 
 #endif

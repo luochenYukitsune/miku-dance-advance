@@ -114,8 +114,25 @@ internal struct ModernV2FrameConstants
     public UInt4 GlobalTexIndices;            // x=whiteTex, y=flatNormalTex, z=skyIrradianceCube, w=skyRadianceCube
     public UInt4 ShadowTexIndices;            // x=pcsmTex, y=csmTex0, z=csmTex1, w=csmTex2
     public UInt4 AuxResourceIndices;          // x=hairDepthTex, y=rayGiTex, z=nativeLightsBuf, w=nativeLightCount
-    public UInt4 FrameFeatureFlags;           // x=hasSkyEnv, y=hasRayGi, z=hasHairDepth, w=bit0:hasVertexExtras | bit1:useWorldSpaceSphereMap
+    public UInt4 FrameFeatureFlags;           // x=sky:1, character sky:2, env fill:4, physical stage:8, y=GI flags, z=hasHairDepth, w=bit0:hasVertexExtras | bit1:useWorldSpaceSphereMap
     public UInt4 NativeShadowMeta;            // x=nativeShadowAtlasSrv, y=nativeShadowMatricesBufSrv, z=atlasColumns, w=atlasRows
+    public Vector4 PbrIblParams;              // x=prefilterMaxMip, y=charSpecularIblStrength, z=hasPrefilterCube (0/1), w=surface response
+    public UInt4 PbrResourceIndices;          // x=skyPrefilterCubeSrv, y=0, z=0, w=0
+    public Vector4 CharacterAmbient;          // rgb = permitted upper hemisphere, w = permitted environment intensity
+    public Vector4 SkyTintAndRotation;        // rgb = linear sky tint, w = sky rotation radians
+}
+
+internal static class ModernV2FrameFeatureFlags
+{
+    public const uint HasSkyEnv        = 1u << 0;
+    public const uint AllowCharacterSky = 1u << 1;
+    public const uint HasEnvFill       = 1u << 2;
+    public const uint HasPhysicalStage = 1u << 3;
+
+    // FrameFeatureFlags.Y
+    public const uint GiEnabled       = 1u << 0;
+    public const uint GiAdditive      = 1u << 1;
+    public const uint GiPreserveBands = 1u << 2;
 }
 
 [StructLayout(LayoutKind.Sequential)]
@@ -169,6 +186,9 @@ internal struct ModernV2DrawConstants
     public Vector4 StylizedLightParams;       // x=castShadowStrength [0..1], y=faceLightStrength [0..1], z=hasStylizedLightControl (0/1), w=0
     public Vector4 StylizedFaceLightDir;      // xyz=normalized face light direction, w=hasDir (0/1)
     public UInt4 TranslucentRemapMeta;        // x=primIdMapBufSrv (MDA_INVALID_RESOURCE if none), y=runTriangleBase, z=0, w=0
+    public Vector4 SurfacePbrParams0;         // x=metallic, y=roughness, z=specularIblWeight, w=anisotropy
+    public Vector4 SurfacePbrParams1;         // x=sheen, y=clearCoat, z=translucency, w=sphereAddToIblBlend
+    public UInt4 SurfacePbrMeta;              // x=surfaceClassId (0..11 matching MaterialSurfaceClass), y=0, z=0, w=0
 }
 
 /// <summary>Bit flags stored in DrawConstants.MaterialMeta.z.</summary>
@@ -199,6 +219,7 @@ internal enum ModernV2MaterialFlags : uint
     PreserveDirectLightPalette = 1 << 20,
     OutOfDomainPalette = 1 << 21,
     UseSmoothNormalOutline = 1 << 22,
+    SkyCharacter = 1 << 23,
 }
 
 /// <summary>Native additional scene light packed in ByteAddressBuffer (80 bytes per light).</summary>

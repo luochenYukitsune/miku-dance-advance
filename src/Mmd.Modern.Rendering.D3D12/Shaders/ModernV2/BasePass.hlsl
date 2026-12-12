@@ -110,6 +110,43 @@ VSOut VSMainV2(VSIn input, uint vertexId : SV_VertexID)
     return o;
 }
 
+// Directional lamps still light hair and rim. Only local lamps determine
+// indoor fill and the transfer from the primary light to a room reflection.
+float3 MdaV2IndoorFill(MdaV2NativeFeedback lights, float3 N, float3 albedo,
+    uint role, bool facial, float hairOnFaceVis, inout MdaV2ReflectionLight reflection)
+{
+    float energy = LuminanceRec709(lights.RoomIncident);
+    float3 key = lights.RoomIncident / (1.0 + energy);
+    float3 L = SafeNormalize(lights.RoomDirection, reflection.Direction);
+    float coherence = length(lights.RoomDirection) / max(energy, 1e-4);
+    float weight = smoothstep(0.05, 0.35, coherence) * saturate(LuminanceRec709(key) * 1.4);
+
+    if (facial)
+    {
+        float3 faceKey = MdaV2ResolveCharacterPrimaryLight(key, true);
+        float3 bounce = lerp(LuminanceRec709(lights.Bounce), lights.Bounce, 0.25);
+        float bangVis = role == MDA_ROLE_FACE ? lerp(0.86, 1.0, hairOnFaceVis) : 1.0;
+        return albedo * (faceKey * (0.58 * weight) + bounce * 0.42) * bangVis;
+    }
+
+    float primary = LuminanceRec709(reflection.Color);
+    float takeover = weight * smoothstep(primary, 1.0 + primary, LuminanceRec709(key));
+    reflection.RoomWeight = takeover;
+    reflection.Direction = SafeNormalize(lerp(reflection.Direction, L, takeover), L);
+    reflection.Color = lerp(reflection.Color, key, takeover);
+
+    bool hair = role == MDA_ROLE_HAIR;
+    bool skin = role == MDA_ROLE_SKIN;
+    float nl = dot(N, L);
+    float plane = lerp(smoothstep(0.10, 0.28, nl), smoothstep(-0.08, 0.65, nl), hair ? 0.22 : 0.18);
+    float3 keyFill = MdaV2ResolveCharacterPrimaryLight(key, false) * (weight * plane * (hair ? 0.96 : skin ? 0.92 : 1.05));
+    float3 bounceTint = lerp(LuminanceRec709(lights.Bounce), lights.Bounce, 0.35);
+    float3 shadowTint = skin ? float3(0.94, 0.82, 0.80) : float3(0.82, 0.83, 0.92);
+    float3 ambFill = bounceTint * (skin ? 0.28 : hair ? 0.24 : 0.16) * lerp(shadowTint, 1.0, plane);
+    return MdaV2ApplyTerminatorAndShadowHue(albedo * (keyFill + ambFill), albedo, plane,
+        g_LightingFeedback.y * 0.55 * weight, g_LightingFeedback.z * 0.35, skin);
+}
+
 MdaV2SurfaceOutput EvaluateBuiltInModernV2Surface(MdaV2SurfaceInput sIn)
 {
     MdaV2SurfaceOutput sOut = MdaV2CreateDefaultSurfaceOutput(sIn);
@@ -257,6 +294,17 @@ MdaV2SurfaceOutput EvaluateBuiltInModernV2Surface(MdaV2SurfaceInput sIn)
 
     float3 directColor;
     float3 nativePaletteBudget = float3(-1.0, -1.0, -1.0);
+    uint surfaceClass = g_Draw.SurfacePbrMeta.x;
+    bool facial = isFace || isEye || surfaceClass == MDA_SURFACE_CLASS_FACE || surfaceClass == MDA_SURFACE_CLASS_EYE;
+    bool skyCharacter = MdaV2SkyCharacter(matFlags);
+    float response = MdaV2SurfaceResponse(isCharacter, skyCharacter);
+    bool neutral = response <= 0.0;
+    bool directionC = isCharacter && !facial && !neutral;
+    float nv = dot(shadingN, sIn.ViewDir);
+    float rimWeight = directionC && (semFlags & MDA_SEM_ALLOW_RIM_LIGHT) != 0u
+        ? saturate(g_Draw.RimColorAndWeight.w) * response : 0.0;
+    float pigment = surfaceClass == MDA_SURFACE_CLASS_METAL ? MdaV2PigmentMask(albedo) : 0.0;
+    float diffuseMetalScale = directionC ? MdaV2ComputeDiffuseMetalScale(surfaceClass, g_Draw.SurfacePbrParams0.x * response, pigment) : 1.0;
     if (isStage)
     {
         // Stage/Environment: bright sunlit direct light + hemisphere sky fill (~3:1 perceptual sun/shadow contrast,
@@ -288,6 +336,12 @@ MdaV2SurfaceOutput EvaluateBuiltInModernV2Surface(MdaV2SurfaceInput sIn)
             g_AmbientTintAndStrength.w * envTintWeight);
 
         float litMask = saturate(litFactor);
+        // A sampled or explicitly authored response already defines the cel curve.
+        // Only shape the generated ramp. Keep its original endpoint for GI eligibility.
+        float3 paletteToon = toonFactor;
+        if (directionC && !hasPmxToon && g_Draw.OutlineParams.w <= 0.5)
+            MdaV2ShapeCharacterToon(surfaceClass, rawNdotL, shadowVis, response, toonFactor, litMask);
+
         float3 litLight = max(charLightColor * 1.05, ambientBase);
         float3 shadowBase = max(charLightColor * 0.92, ambientBase);
         float3 shadowLight = toonFactor * shadowEnvTint * shadowBase;
@@ -296,7 +350,7 @@ MdaV2SurfaceOutput EvaluateBuiltInModernV2Surface(MdaV2SurfaceInput sIn)
         shadowLight = lerp(shadowLight, ambientBase, envReadabilityFloor);
         float3 baseCelLight = lerp(shadowLight, litLight * toonFactor, litMask);
         directColor = MdaV2ApplyCharacterRayGiAndAo(
-            g_Draw, gi, albedo, albedo * baseCelLight, litLight, toonFactor);
+            g_Draw, gi, albedo, albedo * baseCelLight, litLight, paletteToon);
 
         // Warm peach-skin Hair-on-Face shadow tint on ordinary PMX faces (preserves clean skin warmth under bangs).
         if (isFace && !hasFaceSdf && hairOnFaceVis < 0.999)
@@ -305,52 +359,106 @@ MdaV2SurfaceOutput EvaluateBuiltInModernV2Surface(MdaV2SurfaceInput sIn)
             directColor = MdaV2ApplyWarmHairShadowTint(directColor, albedo, max(charLightColor * 0.95, ambientBase), effectiveHairVis);
         }
 
-        // Warm Terminator Band + Cool/Warm Shadow Hue Shift (M4; strictly 0 hue shift on Face/Eye, driven by smooth shading edge gated by shadowVis)
+        // Warm Terminator Band + Cool/Warm Shadow Hue Shift (M4; strictly 0 hue shift on Face/Eye/Metal)
         float faceSunGate = smoothstep(0.22, 0.65, faceStageVis);
         float termGate = isStage ? 0.0 : (isFace ? faceSunGate : smoothstep(0.18, 0.65, shadowVis));
-        float termStrength = isEye ? 0.0 : (isFace ? (g_LightingFeedback.y * 0.24 * termGate) : (g_LightingFeedback.y * 0.85 * termGate));
+        float termStrength = (isEye || (directionC && surfaceClass == MDA_SURFACE_CLASS_METAL)) ? 0.0 : (isFace ? (g_LightingFeedback.y * 0.24 * termGate) : (g_LightingFeedback.y * 0.85 * termGate));
         float hueShiftScale = (isFace || isEye) ? 0.0 : (hasPmxToon ? 0.25 : 1.0);
         float hueShift = g_LightingFeedback.z * hueShiftScale;
         directColor = MdaV2ApplyTerminatorAndShadowHue(
             directColor, albedo, litFactor,
             termStrength, hueShift, isSkinOrFace);
+        directColor *= diffuseMetalScale;
         nativePaletteBudget = MdaV2ComputeNativePaletteBudget(
-            g_Draw, matFlags, albedo, litLight, directColor, toonFactor);
+            g_Draw, matFlags, albedo * diffuseMetalScale, litLight, directColor, paletteToon);
+
+        if (rimWeight > 0.0)
+            directColor += MdaV2DirectionalRim(surfaceClass, albedo, charLightColor, lowFreqAmbient,
+                rawNdotL, nv, shadowVis) * (rimWeight * (1.0 - pigment * 0.90));
     }
 
-    // 6. Specular Highlights (Silky Continuous Kajiya-Kay Hair / Dual-Layer Cel Specular — NEVER realistic environment IBL reflection on characters!)
-    float3 specContrib = float3(0.0, 0.0, 0.0);
-    if (isHair)
+    // 6. Keep the direction and color of visible lamps independently of the diffuse palette budget.
+    MdaV2PbrSurface surface = (MdaV2PbrSurface)0;
+    if (!facial && !isHair)
     {
-        float3 rawHairSpec = MdaV2EvaluateHairAnisotropicSpecular(
-            sIn.WorldPosition, shadingN, lightDir, sIn.ViewDir,
-            albedo, g_Draw.SpecularAndPower.rgb, g_LightingFeedback.w, litFactor, 0.24, g_Draw.FaceCenterWorld.xyz,
-            worldDx, worldDy, uvDx, uvDy);
-        rawHairSpec *= charLightColor;
-        specContrib = MdaV2ApplyBoundedHairSpecular(directColor, rawHairSpec, shadowVis);
-    }
-    else if (!isFace && !isEye)
-    {
-        float shininess = max(g_Draw.SpecularAndPower.w, 1.0);
-        float3 H = SafeNormalize(lightDir + sIn.ViewDir, shadingN);
-        float ndoth = saturate(dot(shadingN, H));
-        float specRaw = ndoth > 1e-5 ? pow(ndoth, shininess) : 0.0;
-        if (isCharacter && role != MDA_ROLE_METAL && shininess > 1.5)
+        surface = MdaV2PreparePbrSurface(g_Draw, albedo, shadingN, sIn.ViewDir, pigment);
+        if (surfaceClass == MDA_SURFACE_CLASS_SILK_SATIN)
         {
-            // Soft satin sheen + gentle cel core avoids jagged binary specular cutouts on curved cloth/skin.
-            float satin = smoothstep(0.18, 0.62, specRaw) * 0.16;
-            float core = smoothstep(0.42, 0.78, specRaw) * 0.38;
-            specRaw = (satin + core) * ((role == MDA_ROLE_SKIN) ? 0.25 : 1.0);
+            surface.Anisotropy *= MdaV2UvAxis(shadingN, worldDx, worldDy, uvDx.yx, uvDy.yx, surface.T);
+            surface.B = cross(shadingN, surface.T);
         }
-        float directPeak = max(directColor.r, max(directColor.g, directColor.b));
-        float3 activeSpecLight = isStage ? lightColor : charLightColor;
-        specContrib = g_Draw.SpecularAndPower.rgb * activeSpecLight * (specRaw * litFactor);
-        specContrib += MdaV2EvaluateStylizedSphereAddSpecular(g_Draw, shadingN, sIn.ViewDir, H, activeSpecLight, litFactor, directPeak);
     }
+    if (neutral)
+        surface.NativeScale = 0.0;
+    MdaV2NativeFeedback lights;
+    MdaV2NativeReceiver receiver = MdaV2NativeReceiverAt(sIn.WorldPosition);
+    if (!facial && !neutral && (g_FrameFeatureFlags.x & MDA_FRAME_FLAG_HAS_PHYSICAL_STAGE) != 0u)
+    {
+        receiver.Dx = worldDx;
+        receiver.Dy = worldDy;
+    }
+    float3 multiLightContrib = MdaV2EvaluateAdditionalNativeLights(g_Draw, receiver, shadingN,
+        nativeAlbedo, facial, isStage, nativePaletteBudget, surface, isCharacter ? response : 0.0,
+        lights);
+    float3 localKey = lights.Incident / (1.0 + LuminanceRec709(lights.Incident));
+    float3 localL = SafeNormalize(lights.Direction, lightDir);
+    MdaV2ReflectionLight reflection;
+    reflection.Direction = lightDir;
+    reflection.Color = isStage ? lightColor : charLightColor;
+    reflection.RoomWeight = 0.0;
+    reflection.SkyCharacter = skyCharacter;
+    if (isCharacter && any(lights.Bounce > 0.0))
+    {
+        float3 diffuse = albedo * diffuseMetalScale;
+        float3 fill = MdaV2IndoorFill(lights, shadingN, diffuse, role, facial, hairOnFaceVis, reflection);
+        // The direct lobe has already spent part (possibly all) of the palette.
+        float3 headroom = nativePaletteBudget.x >= 0.0
+            ? nativePaletteBudget : diffuse * (facial ? 0.90 : 1.30) - directColor;
+        multiLightContrib += MdaV2FitLightToBudget(fill * response, max(headroom - multiLightContrib, 0.0));
+    }
+    if (rimWeight > 0.0 && dot(lights.Direction, lights.Direction) > 1e-6)
+        directColor += MdaV2DirectionalRim(surfaceClass, albedo, localKey, localKey,
+            dot(shadingN, localL), nv, 1.0) * (rimWeight * 0.25 * (1.0 - pigment * 0.90));
 
-    // 7. Additional Scene Native Lights with Toon Multi-Light Banding & Clamp (M4, never corrupting FaceSDF!)
-    float3 multiLightContrib = MdaV2EvaluateAdditionalNativeLights(
-        g_Draw, sIn.WorldPosition, shadingN, nativeAlbedo, isFace || isEye || hasFaceSdf, isStage, nativePaletteBudget);
+    // 7. Face, eyes and brows retain their cel-only lighting.
+    float3 specContrib = 0.0;
+    if (!facial && (isHair || surfaceClass == MDA_SURFACE_CLASS_HAIR))
+    {
+        float3 strand = MdaV2ComputeHairStrandTangent(sIn.WorldPosition, shadingN,
+            worldDx, worldDy, uvDx, uvDy, g_Draw.FaceCenterWorld.xyz);
+        float3 hairSpec = MdaV2EvaluateHairKajiyaKayCore(strand, shadingN, lightDir, sIn.ViewDir,
+            albedo, g_Draw.SpecularAndPower.rgb, g_LightingFeedback.w, litFactor, 0.24,
+            g_Draw.FaceCenterWorld.xyz, sIn.WorldPosition) * charLightColor;
+        if (response < 1.0)
+            specContrib = MdaV2ApplyBoundedHairSpecular(directColor, hairSpec, shadowVis);
+        if (!neutral)
+        {
+            // A single crown lobe follows the dominant incident direction. Only the
+            // direct sun is occluded by the sun map; lamps have their own shadow atlas.
+            float sunVis = smoothstep(0.16, 0.62, shadowVis);
+            float3 sun = charLightColor * sunVis;
+            float3 sky = MdaV2HasSpecularSky(skyCharacter) ? lowFreqAmbient * (0.65 * MdaV2CharacterIblGain()) : 0.0;
+            float3 keyDir = SafeNormalize(lightDir * LuminanceRec709(sun) + localL * LuminanceRec709(localKey)
+                + float3(0.0, LuminanceRec709(sky), 0.0), lightDir);
+            float hairShade;
+            float3 ring = MdaV2EvaluateDirectionCHairAngelRing(g_Draw, sIn.WorldPosition, strand,
+                shadingN, keyDir, sIn.ViewDir, albedo, sun + localKey + sky, hairShade);
+            directColor *= lerp(1.0, hairShade, response);
+            float3 strandIbl = MdaV2EvaluateHairStrandIbl(g_Draw, strand, shadingN, sIn.ViewDir,
+                reflection, litFactor);
+            float3 crownSpec = MdaV2CompressStylizedSpecular(directColor, ring + hairSpec * (0.35 * sunVis) + strandIbl, 1.65);
+            specContrib = lerp(specContrib, crownSpec, response);
+        }
+    }
+    else if (!facial)
+    {
+        specContrib = MdaV2EvaluateSurfacePbr(
+            g_Draw, surface, lights.Specular, shadingN, lightDir, directColor,
+            isStage ? lightColor : charLightColor, reflection, litFactor,
+            shadowVis, isCharacter, response, pigment);
+    }
+    if (isCharacter)
+        specContrib *= smoothstep(0.0, 0.12, nv);
 
     // 8. Emission (linear HDR, drives HDR Bloom naturally!)
     float3 emission = max(g_Draw.EmissionAndCutoff.rgb, 0.0);
@@ -366,7 +474,7 @@ MdaV2SurfaceOutput EvaluateBuiltInModernV2Surface(MdaV2SurfaceInput sIn)
     sOut.ColorLinear = finalHdr;
     sOut.Alpha = alpha;
     sOut.ShadingNormal = shadingN;
-    sOut.Roughness = (role == MDA_ROLE_METAL) ? 0.25 : 0.75;
+    sOut.Roughness = g_Draw.SurfacePbrParams0.y;
     sOut.ReactiveMask = reactive;
     sOut.AoWeight = g_Draw.ReactiveAndPolicy.y;
     return sOut;
@@ -417,7 +525,7 @@ BasePassMRT PSMainV2(VSOut input, bool isFrontFace : SV_IsFrontFace, uint primit
     o.ColorHdr = float4(SanitizeHdr(sOut.ColorLinear), saturate(sOut.Alpha));
     o.WorldNormal = float4(SafeNormalize(sOut.ShadingNormal, sIn.WorldNormal), saturate(sOut.Roughness));
     o.Velocity = ComputeVelocityPixels(input.CurrClip, input.PrevClip);
-    o.SemanticMask = EncodeSemanticMask(sOut.SemanticRole, sOut.SemanticFlags, sOut.ReactiveMask, sOut.AoWeight);
+    o.SemanticMask = EncodeSemanticMask(sOut.SemanticRole, sOut.SemanticFlags, sOut.ReactiveMask, sOut.AoWeight, g_Draw.MaterialMeta.z);
     return o;
 }
 
@@ -470,11 +578,11 @@ BasePassMRT PSEyeOverHair(VSOut input, bool isFrontFace : SV_IsFrontFace, uint p
         if (abs(eyeViewZ - hairViewZ) > 2.5)
             clip(-1.0);
     }
-    // Shield Eye/Eyebrow from SSAO and ContactShadow, and flag high reactivity over hair.
+    // Eye overlays follow opaque contact shadows. Shield them from SSAO and flag high reactivity over hair.
     o.SemanticMask = EncodeSemanticMask(
         g_Draw.MaterialMeta.x,
         (g_Draw.MaterialMeta.y & ~MDA_SEM_ALLOW_CONTACT_SHAD) | MDA_SEM_SHIELD_SSAO | MDA_SEM_IS_FACE_OR_EYE,
         max(o.SemanticMask.b, 0.75),
-        0.0);
+        0.0, g_Draw.MaterialMeta.z);
     return o;
 }
