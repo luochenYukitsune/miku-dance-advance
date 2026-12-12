@@ -120,6 +120,41 @@ public sealed class RealtimeMotionBoundaryTests
             12, true, new(0, 3, .4), null);
     }
 
+    [Theory]
+    [InlineData(ProjectPhysicsBackend.BepuMmd)]
+    [InlineData(ProjectPhysicsBackend.Bullet)]
+    public void AttachedActorReachesTheLastSourceFrameWithoutAdvancingBeyondIt(ProjectPhysicsBackend backend)
+    {
+        var model = FreeBall();
+        var rest = Rest(model);
+        var layout = new SceneCompositionEditor();
+        var parent = layout.Add("parent", "parent.pmx", ModelRole.Character, rest);
+        var child = layout.Add("child", "child.pmx", ModelRole.Character, rest);
+        var world = new ObservedWorld(ProjectPhysicsRuntime.CreateRigid(backend, Vector3.Zero, null));
+        using var scene = new SceneAnimationSession(layout.Objects,
+            [new(parent.Id, model, new Travel(0, 65, .25).Motion(false), PhysicsEnabled: false),
+             new(child.Id, model, UnitPush(60))], _ => world,
+            initialFrame: Math.BitIncrement(uint.MaxValue - .5),
+            outsideParents: [new(child.Id, 0, parent.Id, 0, Matrix4x4.Identity)], cancellationToken: Token)
+            { ContinueAfterMotionEnd = true };
+
+        // Three 180 Hz updates give two fixed steps. Only the public clock reaches the
+        // exact limit; adding two quarter-frames to the solver origin is one ULP higher.
+        for (int i = 0; i < 3; i++) scene.Advance(1d / 180, Token);
+        Assert.Equal(uint.MaxValue, scene.CurrentFrame);
+        Assert.Equal(65, scene.Actors[0].LocalFrame);
+        Assert.Equal(60, scene.Actors[1].LocalFrame);
+        Assert.Equal(.25f, scene.GetBoneWorldMatrices(parent.Id)[0].M41);
+        Assert.Equal(2, world.Steps.Count);
+        Assert.Equal(0, world.ImpulseCount);
+        var published = scene.Frame;
+        Assert.Throws<ArgumentOutOfRangeException>(() => scene.Advance(1d / 30, Token));
+        Assert.False(scene.IsFaulted);
+        Assert.Same(published, scene.Frame);
+        Assert.Equal(uint.MaxValue, scene.CurrentFrame);
+        Assert.Equal(2, world.Steps.Count);
+    }
+
     public static TheoryData<ProjectPhysicsBackend, bool, bool> RebindingWorlds => new()
     {
         { ProjectPhysicsBackend.BepuMmd, false, false },

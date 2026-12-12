@@ -79,10 +79,15 @@ public sealed partial class SceneAnimationSession
                     if (parents is not null) controller.SetOutsideParents(parents);
                     if (entry.Backend is not null)
                         EvaluateRealtimeBoundary(entry, tick, suppliesParent);
-                    else if (!tick.Display && !controller.SoftBodiesEnabled)
-                        controller.SampleRigidInitializationBoneWorlds(tick.Frame, motion.IkEnabled, motion.MorphsEnabled);
                     else
-                        controller.Advance(tick.Frame, tick.SoftElapsed, motion.IkEnabled, motion.MorphsEnabled);
+                    {
+                        // The solver origin can round past the source limit even for a valid display time.
+                        double localFrame = Math.Min(tick.Frame, controller.DurationFrames);
+                        if (!tick.Display && !controller.SoftBodiesEnabled)
+                            controller.SampleRigidInitializationBoneWorlds(localFrame, motion.IkEnabled, motion.MorphsEnabled);
+                        else
+                            controller.Advance(localFrame, tick.SoftElapsed, motion.IkEnabled, motion.MorphsEnabled);
+                    }
                     if (tick.Display && LocalFrameIfPoseChanged(entry, controller.CurrentSample) is { } local)
                         source[index] = entry with { LocalFrame = local };
                 }
