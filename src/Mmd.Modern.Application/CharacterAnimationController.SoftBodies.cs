@@ -37,15 +37,16 @@ public sealed partial class CharacterAnimationController
             if (sharedPhysicsStatus is not null) throw new NotSupportedException("Soft bodies must be explicitly synchronized after shared rigid steps.");
             frame = Math.Min(frame, DurationFrames);
             var prepared = PrepareMorphs(frame, enableMorphs);
-            if (physics is not null && (physics.CurrentFrame != frame || sampledFrame != frame
+            if (physics is not null && (physics.IsFaulted || frozenBoneWorlds is not null
+                || physics.CurrentFrame != frame || sampledFrame != frame
                 || sampledIk != enableIk || sampledMorphs != enableMorphs || sampledPose is null))
                 throw new InvalidOperationException("Sample or reset rigid physics at the requested frame and options before enabling soft bodies.");
             var pose = physics is not null ? sampledPose! : animator.Sample(frame, Evaluation(frame, enableIk, enableMorphs));
             transferred = true; candidate = new(model, backend);
             candidate.Reset(pose.Vertices, SoftRigidWorlds(pose.BoneWorldMatrices));
+            var scene = CreateScene(pose, prepared, candidate.Apply(pose.Vertices));
             var previous = softBodies; softBodies = candidate; candidate = null;
-            try { Store(pose, frame, enableIk, enableMorphs, prepared); }
-            catch { softBodies.Dispose(); softBodies = previous; throw; }
+            StorePreparedScene(pose, frame, enableIk, enableMorphs, prepared, scene, atReset: physics is null || sampledAtReset);
             softBackend = backend;
             softBackendName = backend.GetType().Name;
             previous?.Dispose();

@@ -31,6 +31,30 @@ public sealed class CoupledSoftBodyTests
     }
 
     [Fact]
+    public void AbsoluteSamplingRebindsCoupledClothOnceAndRetainsTheOwner()
+    {
+        var (_, motion) = Fixture();
+        var (surface, outline) = PmxCharacterLoader.PrepareRestPose(motion.Model);
+        using var controller = new CharacterAnimationController(motion.Model, motion.Motion, surface, outline);
+        var world = new Owner();
+        controller.EnableCoupledPhysicsAt(world, 0);
+        var original = Assert.Single(world.Bindings);
+        controller.Advance(.25, 1d / 120);
+        var reset = controller.SampleAt(.25);
+        Assert.True(original.Disposed);
+        Assert.False(world.Disposed);
+        Assert.Equal(0, controller.PhysicsLastStepCount);
+        Assert.Same(reset.Surface, controller.SampleAt(.25).Surface);
+        Assert.Equal(2, world.Bindings.Count);
+        Assert.False(world.Bindings[1].Disposed);
+        controller.Advance(.5, 1d / 120);
+        Assert.Equal(1, controller.PhysicsLastStepCount);
+        controller.Dispose();
+        Assert.True(world.Bindings[1].Disposed);
+        Assert.True(world.Disposed);
+    }
+
+    [Fact]
     public void CoupledScenePublishesPrePhysicsPinsThenOneOwnerStepAndOverlaysAfterReflection()
     {
         var (layout, motion) = Fixture(); var backend = new Owner();

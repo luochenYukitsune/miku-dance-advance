@@ -50,6 +50,8 @@ public sealed partial class CharacterAnimationController : IDisposable
     private CharacterSample? sampledPose;
     private bool disposed;
     private double? sampledFrame;
+    // A completed display pose can include solver history, even when no full step ran.
+    private bool sampledAtReset;
     private bool sampledIk=true;
     private bool sampledMorphs=true;
     private PreparedMorphs? preparedMorphsCache;
@@ -218,6 +220,20 @@ public sealed partial class CharacterAnimationController : IDisposable
             defaultDrivenBoneIndices=drivenList.Count==0?[]:drivenList.ToArray();
         }
     }
+    /// <summary>Reads the last complete pose without evaluating or resetting physics. A failed advance
+    /// leaves the published pose readable. Sample an absolute frame to recover before advancing.</summary>
+    public (OriginalStyleScene Surface, OriginalOutlineData Outline) CurrentSample
+    {
+        get
+        {
+            ObjectDisposedException.ThrowIf(disposed, this);
+            if (sampledFrame is null)
+                throw new InvalidOperationException("A complete character sample is required.");
+            return sampled;
+        }
+    }
+
+    /// <summary>Samples an absolute integer frame. Use CurrentSample to read a paused pose.</summary>
     public (OriginalStyleScene Surface,OriginalOutlineData Outline) Sample(uint frame,bool enableIk=true,bool enableMorphs=true)
         =>SampleAt(frame,enableIk,enableMorphs);
     /// <summary>Absolute sampling preserves fractional morph time; physics restarts at the exact requested pose.</summary>
@@ -225,11 +241,18 @@ public sealed partial class CharacterAnimationController : IDisposable
     {
         ObjectDisposedException.ThrowIf(disposed,this);
         ValidateFrame(frame);
-        frame=Math.Min(frame,DurationFrames);if(sampledFrame==frame&&sampledIk==enableIk&&sampledMorphs==enableMorphs)return sampled;
+        frame=Math.Min(frame,DurationFrames);
+        if(sampledFrame==frame&&sampledIk==enableIk&&sampledMorphs==enableMorphs
+            && (!PhysicsEnabled || sampledAtReset && !PhysicsFaulted)) return sampled;
+        return ResetAt(frame,enableIk,enableMorphs);
+    }
+
+    private (OriginalStyleScene Surface,OriginalOutlineData Outline) ResetAt(double frame,bool enableIk,bool enableMorphs)
+    {
         var prepared=PrepareMorphs(frame,enableMorphs);
         var evaluation=Evaluation(frame,enableIk,enableMorphs);
         var pose=physics is null?animator.Sample(frame,evaluation):physics.ResetAt(frame,evaluation);
-        return Store(pose,frame,enableIk,enableMorphs,prepared);
+        return Store(pose,frame,enableIk,enableMorphs,prepared,atReset:true);
     }
 
     // A rigid-only scene's nonphysical actors may still supply moving outside-parent bones.
@@ -366,13 +389,7 @@ public sealed partial class CharacterAnimationController : IDisposable
             var scene=CreateScene(pose,prepared,vertices);
             softBodies?.UpdateRigidProxies(candidate.GetBodyWorldTransforms());
             var previous=physics;physics=candidate;physicsBackend=backend;candidate=null;physicsDiagnostics=adapted.Diagnostics;
-            sampled=scene;sampledFrame=frame;sampledIk=enableIk;sampledMorphs=enableMorphs;
-            IsVisible=visibility.Evaluate(frame);
-            frozenBoneWorlds=null;frozenOutsideParents=null;frozenSoftVertices=null;
-            BoneWorldMatrices=Array.AsReadOnly(pose.BoneWorldMatrices);
-            sampledPose=pose;
-            MorphChannels=prepared.Channels;
-            sampledMorphsPreparation=prepared;
+            StorePreparedScene(pose,frame,enableIk,enableMorphs,prepared,scene,atReset:softBodies is null || sampledAtReset);
             try { previous?.Dispose(); }
             catch(Exception error) { physicsCleanupDiagnostics.Add("Previous rigid backend cleanup failed after replacement: "+error.Message); }
         }
@@ -394,11 +411,8 @@ public sealed partial class CharacterAnimationController : IDisposable
     }
     public (OriginalStyleScene Surface,OriginalOutlineData Outline) ResetPhysics(uint frame,bool enableIk=true,bool enableMorphs=true)
     {
-        ObjectDisposedException.ThrowIf(disposed,this);frame=Math.Min(frame,DurationFrames);
-        var prepared=PrepareMorphs(frame,enableMorphs);
-        var evaluation=Evaluation(frame,enableIk,enableMorphs);
-        var pose=physics is null?animator.Sample(frame,evaluation):physics.ResetAt(frame,evaluation);
-        return Store(pose,frame,enableIk,enableMorphs,prepared);
+        ObjectDisposedException.ThrowIf(disposed,this);
+        return ResetAt(Math.Min(frame,DurationFrames),enableIk,enableMorphs);
     }
     /// <summary>Continuous playback only. Explicit seeks use ResetPhysics/Sample to clear physical history.</summary>
     public (OriginalStyleScene Surface,OriginalOutlineData Outline) Advance(double frame,double elapsedSeconds,bool enableIk=true,bool enableMorphs=true,bool applyImpulses=true)
@@ -444,18 +458,23 @@ public sealed partial class CharacterAnimationController : IDisposable
         PrepareMorphs(frame,enableMorphs).Pose,outsideParents,OutsideParentTrackWindows:outsideParentTrackWindows);
     private static void ValidateFrame(double frame)
     {if(!double.IsFinite(frame)||frame<0||frame>uint.MaxValue)throw new ArgumentOutOfRangeException(nameof(frame));}
-    private (OriginalStyleScene Surface,OriginalOutlineData Outline) Store(CharacterSample pose,double frame,bool enableIk,bool enableMorphs,PreparedMorphs prepared,double? softElapsed=null)
+    private (OriginalStyleScene Surface,OriginalOutlineData Outline) Store(CharacterSample pose,double frame,bool enableIk,bool enableMorphs,PreparedMorphs prepared,
+        double? softElapsed=null,bool atReset=false)
     {
-        // Deferred samples exist only for models without soft bodies; nothing reads their vertices here.
-        if(pose.Deformation is not null&&softBodies is null&&CoupledSoftBodies is null)
-            return StoreVertices(pose,frame,enableIk,enableMorphs,prepared,null);
-        var vertices=ApplySoftBodies(pose.Vertices,pose.BoneWorldMatrices,softElapsed);
-        return StoreVertices(pose,frame,enableIk,enableMorphs,prepared,vertices);
+        // A solver may already have changed. Keep the last display if soft evaluation or skinning fails,
+        // but never reuse it as a reset of the current world.
+        sampledAtReset=false;
+        var vertices=pose.Deformation is not null&&softBodies is null&&CoupledSoftBodies is null
+            ? null : ApplySoftBodies(pose.Vertices,pose.BoneWorldMatrices,softElapsed);
+        return StoreVertices(pose,frame,enableIk,enableMorphs,prepared,vertices,atReset);
     }
-    private (OriginalStyleScene Surface,OriginalOutlineData Outline) StoreVertices(CharacterSample pose,double frame,bool enableIk,bool enableMorphs,PreparedMorphs prepared,SceneVertex[]? vertices)
-        =>StorePreparedScene(pose,frame,enableIk,enableMorphs,prepared,CreateScene(pose,prepared,vertices));
-    private (OriginalStyleScene Surface,OriginalOutlineData Outline) StorePreparedScene(CharacterSample pose,double frame,bool enableIk,bool enableMorphs,PreparedMorphs prepared,(OriginalStyleScene Surface,OriginalOutlineData Outline) scene)
+    private (OriginalStyleScene Surface,OriginalOutlineData Outline) StoreVertices(CharacterSample pose,double frame,bool enableIk,bool enableMorphs,PreparedMorphs prepared,
+        SceneVertex[]? vertices,bool atReset=false)
+        =>StorePreparedScene(pose,frame,enableIk,enableMorphs,prepared,CreateScene(pose,prepared,vertices),atReset);
+    private (OriginalStyleScene Surface,OriginalOutlineData Outline) StorePreparedScene(CharacterSample pose,double frame,bool enableIk,bool enableMorphs,PreparedMorphs prepared,
+        (OriginalStyleScene Surface,OriginalOutlineData Outline) scene,bool atReset=false)
     {
+        sampledAtReset=atReset;
         sampled=scene;MorphChannels=prepared.Channels;sampledFrame=frame;sampledIk=enableIk;sampledMorphs=enableMorphs;
         sampledMorphsPreparation=prepared;
         sharedRigidBoneFrame=null;

@@ -542,7 +542,7 @@ public sealed partial class SceneAnimationSession
             if (pmmControls is not null)
             {
                 if (controller.RefreshSharedFrozenOutsideParents(afterParents, deferSkinning: false))
-                    return SharedLocalFrame(entry, controller.SampleAt(info.Local, motion.IkEnabled, motion.MorphsEnabled));
+                    return SharedLocalFrame(entry, controller.CurrentSample);
                 return null;
             }
             return SharedLocalFrame(entry, controller.RefreshFrozenOutsideParents(afterParents));
@@ -674,12 +674,11 @@ public sealed partial class SceneAnimationSession
             CompleteAttachedPosesSerial(source, world, topology, boundaryGraph, clock, deferRigidSkinning, poses, results, interactiveObjectId);
     }
 
-    private OriginalFrameScene? ApplyPhase1OutsideParents(Entry entry, double local, bool frozen, bool attached,
+    private OriginalFrameScene? ApplyPhase1OutsideParents(Entry entry, bool frozen, bool attached,
         bool physical, bool deferFrozenSkin, bool trackWindowChanged, Dictionary<int, Matrix4x4>? parents,
         out bool fullEvalFrozen, out bool sampleFrozen, out bool publishedFrozenDisplay)
     {
         var controller = entry.Controller!;
-        var motion = entry.Motion!;
         fullEvalFrozen = frozen && (attached || pmmControls is not null)
             && controller.RequiresFullEvaluationForFrozenOutsideParents(parents, trackWindowChanged);
         sampleFrozen = frozen && !fullEvalFrozen;
@@ -695,7 +694,7 @@ public sealed partial class SceneAnimationSession
             if (updated && !physical)
             {
                 publishedFrozenDisplay = true;
-                return LocalFrameIfPoseChanged(entry, controller.SampleAt(local, motion.IkEnabled, motion.MorphsEnabled));
+                return LocalFrameIfPoseChanged(entry, controller.CurrentSample);
             }
             return null;
         }
@@ -905,7 +904,7 @@ public sealed partial class SceneAnimationSession
                         hasPhase1ParentsOut[w] = true;
                     }
                     bool deferFrozenSkin = deferRigidSkinning || controller.HasUnpublishedRigidBonePose;
-                    if (ApplyPhase1OutsideParents(entry, item.LocalFrame, item.Frozen, attached, item.Physical, deferFrozenSkin,
+                    if (ApplyPhase1OutsideParents(entry, item.Frozen, attached, item.Physical, deferFrozenSkin,
                         item.TrackWindowChanged, parents, out bool fullEvalFrozen, out bool sampleFrozen, out bool publishedFrozenDisplay) is { } frozenFrame)
                     {
                         localFrames[w] = frozenFrame;

@@ -142,7 +142,7 @@ public sealed partial class SceneAnimationSession
             // A frozen attachment can move during a fixed-clock gesture. Its immutable anchor
             // must rebase on every boundary, but the matching skin belongs to completion below.
             bool deferFrozenSkin = interactiveObjectId.HasValue || deferRigidSkinning || controller.HasUnpublishedRigidBonePose;
-            var frozenFrame = ApplyPhase1OutsideParents(entry, local, frozen, attached, physical, deferFrozenSkin,
+            var frozenFrame = ApplyPhase1OutsideParents(entry, frozen, attached, physical, deferFrozenSkin,
                 trackWindowChanged, parents, out bool fullEvalFrozen, out bool sampleFrozen, out bool publishedFrozenDisplay);
             if (frozenFrame is not null)
                 source[index] = entry = entry with { LocalFrame = frozenFrame };

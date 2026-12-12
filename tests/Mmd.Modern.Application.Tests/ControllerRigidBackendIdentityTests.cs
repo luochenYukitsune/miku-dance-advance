@@ -21,7 +21,7 @@ public sealed class ControllerRigidBackendIdentityTests
         Assert.Throws<InvalidOperationException>(() => controller.EnablePhysicsAt(active, invalidFrame ? double.NaN : 3));
         Assert.Equal(initializations, active.Initializations); Assert.Equal(0, active.Disposals);
         Assert.Equal(softResets, soft.Resets); Assert.Equal(0, soft.Batches);
-        Assert.Same(before.Surface, controller.SampleAt(3).Surface);
+        Assert.Same(before.Surface, controller.CurrentSample.Surface);
         int steps = active.Steps; controller.Advance(4, 1d / 30); Assert.True(active.Steps > steps);
         controller.Dispose(); Assert.Equal(1, active.Disposals);
     }

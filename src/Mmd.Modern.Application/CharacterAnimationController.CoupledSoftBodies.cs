@@ -32,10 +32,7 @@ public sealed partial class CharacterAnimationController
             var previous = physics; var previousSoft = softBodies;
             physics = candidate; candidate = null; physicsBackend = backend; physicsDiagnostics = adapted.Diagnostics;
             softBodies = null; softBackend = null; softBackendName = null;
-            sampled = scene; sampledFrame = frame; sampledIk = enableIk; sampledMorphs = enableMorphs;
-            sampledPose = pose; BoneWorldMatrices = Array.AsReadOnly(pose.BoneWorldMatrices); MorphChannels = prepared.Channels;
-            sampledMorphsPreparation = prepared;
-            IsVisible = visibility.Evaluate(frame); frozenBoneWorlds = null; frozenOutsideParents = null; frozenSoftVertices = null;
+            StorePreparedScene(pose, frame, enableIk, enableMorphs, prepared, scene, atReset: true);
             try { previous?.Dispose(); } catch (Exception error) { physicsCleanupDiagnostics.Add("Retired coupled world cleanup failed: " + error.Message); }
             try { previousSoft?.Dispose(); } catch (Exception error) { physicsCleanupDiagnostics.Add("Retired standalone soft cleanup failed: " + error.Message); }
         }

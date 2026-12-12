@@ -559,7 +559,7 @@ public sealed partial class SceneAnimationSession : IDisposable
             }
             (OriginalStyleScene Surface, OriginalOutlineData Outline) pose;
             using (PoseEvaluationMetrics.Measure("entry.initial-sample", binding.ObjectId))
-                pose = controller.SampleAt(local, binding.IkEnabled, binding.MorphsEnabled);
+                pose = backend is null ? controller.SampleAt(local, binding.IkEnabled, binding.MorphsEnabled) : controller.CurrentSample;
             if(binding.PhysicsEnabled&&controller.SupportsSoftBodies&&!coupledSoftBodies)
             {
                 var softBackend=softPhysicsFactory?.Invoke(item)??throw new NotSupportedException("PMX soft bodies require an explicit soft-physics backend factory.");
@@ -568,7 +568,7 @@ public sealed partial class SceneAnimationSession : IDisposable
                     throw new InvalidOperationException("Each actor requires a newly owned soft backend; sharing an active soft world is invalid.");
                 controller.EnableSoftBodies(softBackend,local,binding.IkEnabled,binding.MorphsEnabled);
                 if (modelSoftGravity is { } gravity) controller.SetSoftBodyGravity(gravity);
-                pose=controller.SampleAt(local,binding.IkEnabled,binding.MorphsEnabled);
+                pose=controller.CurrentSample;
             }
             var candidate = new Entry(item, binding, controller, backend,
                 new(pose.Surface, pose.Outline, item.Source.OutlineOptions,

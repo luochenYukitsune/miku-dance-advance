@@ -69,7 +69,7 @@ public sealed class CoupledFrozenSkinTests
         var worlds = controller.BoneWorldMatrices.ToArray();
         Assert.Throws<NotSupportedException>(() => controller.RefreshFrozenOutsideParents(
             Parents(Matrix4x4.Identity, Matrix4x4.CreateScale(-1, -1, 1))));
-        Assert.Same(before.Surface, controller.SampleAt(60).Surface);
+        Assert.Same(before.Surface, controller.CurrentSample.Surface);
         Assert.Equal(worlds, controller.BoneWorldMatrices);
         Assert.Equal(nodes, binding.Sample().Single().Positions);
         var moved = controller.RefreshFrozenOutsideParents(Parents(Matrix4x4.CreateTranslation(2, 0, 0), Matrix4x4.Identity));

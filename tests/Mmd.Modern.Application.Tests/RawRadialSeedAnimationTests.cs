@@ -67,7 +67,7 @@ public sealed class RawRadialSeedAnimationTests
         Assert.NotEqual(rest.Surface.Snapshot.Vertices[4].Normal, moved.Surface.Snapshot.Vertices[4].Normal);
         Assert.Same(seeds, moved.Surface.Snapshot.RawRadialSeeds);
         int steps = soft.StepCount, resets = soft.ResetCount, samples = soft.SampleCount;
-        Assert.Same(moved.Surface, controller.SampleAt(60).Surface);
+        Assert.Same(moved.Surface, controller.CurrentSample.Surface);
         Assert.Equal(samples, soft.SampleCount); Assert.Equal(steps, soft.StepCount);
         var frozen = controller.RefreshFrozenOutsideParents(new Dictionary<int, Matrix4x4>
             { [-1] = Matrix4x4.CreateTranslation(1, 0, 0) });
@@ -76,7 +76,7 @@ public sealed class RawRadialSeedAnimationTests
         Assert.Same(seeds, frozen.Surface.Snapshot.RawRadialSeeds);
         Assert.Equal(steps, soft.StepCount); Assert.Equal(resets, soft.ResetCount);
         samples = soft.SampleCount;
-        Assert.Same(frozen.Surface, controller.SampleAt(60).Surface);
+        Assert.Same(frozen.Surface, controller.CurrentSample.Surface);
         Assert.Equal(samples, soft.SampleCount); Assert.Equal(steps, soft.StepCount);
         Assert.Equal(saved, seeds.Vertices.ToArray());
         Assert.Equal(saved, moved.Surface.Snapshot.RawRadialSeeds!.Vertices.ToArray());
