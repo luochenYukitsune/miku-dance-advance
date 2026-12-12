@@ -168,35 +168,76 @@ public sealed class RealtimeMotionBoundaryTests
             if (offset > 0) scene.Advance(offset / 30, Token);
             double start = scene.CurrentFrame;
             Assert.InRange(Math.Abs(start - (bindFrame + offset)), 0, 1e-9);
-            uint end = bindFrame + 1;
-            scene.BindMotion(new(actor.Id, model, new()
-            {
-                BoneKeyframes = [new() { BoneName = "root" }, new() { BoneName = "root", Frame = end }],
-                MorphKeyframes = [new() { MorphName = "push", Weight = 1 }, new() { MorphName = "push", Frame = end, Weight = 1 }]
-            }), Token);
+            scene.BindMotion(new(actor.Id, model, UnitPush(bindFrame + 1)), Token);
             Assert.Equal(start, scene.CurrentFrame);
-            current.Steps.Clear();
 
             // Only an unattached shared world retains the old tick grid across a rebind.
-            bool hitsEnd = offset == 0 || (shared && !attached);
-            int pushes = hitsEnd ? 4 : 3;
-            scene.Advance(1d / 30, Token);
-            Assert.Equal(4, current.Steps.Count);
-            Assert.Equal(pushes, current.ImpulseCount);
-            // Unit mass at rest. The four velocities are 1, 2, 3, then either 4 or 3.
-            AssertPosition(hitsEnd ? 10 : 9);
-            scene.Advance(1d / 30, Token);
-            Assert.Equal(8, current.Steps.Count);
-            Assert.Equal(pushes, current.ImpulseCount);
-            Assert.All(current.Steps, (step, i) => Assert.Equal(i < pushes ? 1f : 0f, step.Impulse));
-            AssertPosition(hitsEnd ? 26 : 21);
+            AssertReboundTravel(scene, current, hitsEnd: offset == 0 || (shared && !attached));
+        }
+    }
 
-            void AssertPosition(int distanceInTicks)
-            {
-                double expected = distanceInTicks / 120d;
-                Assert.InRange(Math.Abs(current.GetBodyWorldTransform(current.ImpulseBody).M41 - expected), 0, 1e-6);
-                Assert.InRange(Math.Abs(scene.Frame.Surface.Snapshot.GetVertex(0).Position.X - expected), 0, 1e-6);
-            }
+    [Theory]
+    [InlineData(ProjectPhysicsBackend.BepuMmd, 16385)]
+    [InlineData(ProjectPhysicsBackend.Bullet, 16385)]
+    [InlineData(ProjectPhysicsBackend.BepuMmd, 32769)]
+    [InlineData(ProjectPhysicsBackend.Bullet, 32769)]
+    [InlineData(ProjectPhysicsBackend.BepuMmd, 65537)]
+    [InlineData(ProjectPhysicsBackend.Bullet, 65537)]
+    public void SharedRebindPreservesTheTickGridAcrossDiscardedTime(ProjectPhysicsBackend backend, int seconds)
+    {
+        var model = FreeBall();
+        var layout = new SceneCompositionEditor();
+        var actor = layout.Add(model.Name, "free.pmx", ModelRole.Character, Rest(model));
+        uint frame = (uint)seconds * 30;
+        foreach (int segments in new[] { 1, 2 })
+        foreach (var (origin, carry) in new[] { (.00001, false), (.125, false), (0d, false), (0d, true) })
+        {
+            var world = new ObservedWorld(ProjectPhysicsRuntime.CreateRigid(backend, Vector3.Zero, null));
+            using var scene = new SceneAnimationSession(layout.Objects,
+                [new(actor.Id, model, new Travel(0, frame + 2, 0).Motion(false))],
+                _ => throw new InvalidOperationException(), sharedPhysicsFactory: () => world,
+                initialFrame: origin, cancellationToken: Token) { ContinueAfterMotionEnd = true };
+            for (int i = 0; i < segments; i++) scene.Advance((double)seconds / segments, Token);
+            Assert.Equal(10 * segments, world.Steps.Count);
+            Assert.InRange(Math.Abs(scene.CurrentFrame - (frame + origin)), 0, 1e-9);
+
+            // A carried half-step changes the displayed clock, not the grid. A shifted origin changes both.
+            if (carry) scene.Advance(1d / 240, Token);
+            scene.BindMotion(new(actor.Id, model, UnitPush(frame + 1)), Token);
+            Assert.Equal(10 * segments, world.Steps.Count);
+            AssertReboundTravel(scene, world, hitsEnd: origin == 0);
+            scene.Advance(1d / 240, Token);
+            Assert.Equal(carry ? 9 : 8, world.Steps.Count);
+            Assert.Equal(0, world.Steps[^1].Impulse);
+        }
+    }
+
+    private static VmdMotion UnitPush(uint end) => new()
+    {
+        BoneKeyframes = [new() { BoneName = "root" }, new() { BoneName = "root", Frame = end }],
+        MorphKeyframes = [new() { MorphName = "push", Weight = 1 }, new() { MorphName = "push", Frame = end, Weight = 1 }]
+    };
+
+    private static void AssertReboundTravel(SceneAnimationSession scene, ObservedWorld current, bool hitsEnd)
+    {
+        current.Steps.Clear();
+        int pushes = hitsEnd ? 4 : 3;
+        scene.Advance(1d / 30, Token);
+        Assert.Equal(4, current.Steps.Count);
+        Assert.Equal(pushes, current.ImpulseCount);
+        // Unit mass at rest. The four velocities are 1, 2, 3, then either 4 or 3.
+        AssertPosition(hitsEnd ? 10 : 9);
+        scene.Advance(1d / 30, Token);
+        Assert.Equal(8, current.Steps.Count);
+        Assert.Equal(pushes, current.ImpulseCount);
+        Assert.All(current.Steps, (step, i) => Assert.Equal(i < pushes ? 1f : 0f, step.Impulse));
+        AssertPosition(hitsEnd ? 26 : 21);
+
+        void AssertPosition(int distanceInTicks)
+        {
+            double expected = distanceInTicks / 120d;
+            Assert.InRange(Math.Abs(current.GetBodyWorldTransform(current.ImpulseBody).M41 - expected), 0, 1e-6);
+            Assert.InRange(Math.Abs(scene.Frame.Surface.Snapshot.GetVertex(0).Position.X - expected), 0, 1e-6);
         }
     }
 

@@ -6,7 +6,7 @@ internal readonly record struct RealtimeBoundary(double Frame, bool Step, bool D
 
 internal readonly record struct RealtimeAdvance(double Start, int Steps, double PendingSeconds)
 {
-    private const double FramesPerTick = CharacterPhysicsSession.FixedStepSeconds * SceneAnimationSession.FramesPerSecond;
+    internal const double FramesPerTick = CharacterPhysicsSession.FixedStepSeconds * SceneAnimationSession.FramesPerSecond;
     internal double FrameAt(int tick) => Start + tick * FramesPerTick;
 
     // Sample every executed tick. A fractional remainder or discarded interval only needs a

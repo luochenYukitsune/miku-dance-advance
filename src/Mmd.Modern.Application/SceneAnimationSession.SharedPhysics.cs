@@ -220,15 +220,18 @@ public sealed partial class SceneAnimationSession
                 double available = sharedAccumulator + elapsed;
                 int requested = CharacterPhysicsSession.CountFixedSteps(available);
                 int steps = Math.Min(CharacterPhysicsSession.MaximumSubsteps, requested);
+                // Keep discarded ticks on the same grid without a round trip through seconds.
+                int skipped = requested - steps;
+                double skippedFrames = skipped * RealtimeAdvance.FramesPerTick;
                 bool deferPlaybackSkins = !coupledSoftBodies
                     && next.All(entry => entry.Controller?.SoftBodiesEnabled != true && entry.Motion?.Model.SoftBodies.Count is not > 0);
                 for (int i = 0; i < steps; i++)
                 {
-                    double target = sharedSampleFrame + CharacterPhysicsSession.FixedStepSeconds * FramesPerSecond;
+                    double target = sharedSampleFrame + RealtimeAdvance.FramesPerTick;
                     // Keep every 120Hz bone/control/physics boundary. Only the final displayed
                     // boundary needs vertices and outlines; exact remainder sampling below may
                     // follow the last physical step. Predict with the same discard arithmetic.
-                    double finalSample = target + (requested - steps) * CharacterPhysicsSession.FixedStepSeconds * FramesPerSecond;
+                    double finalSample = target + skippedFrames;
                     bool finalReflection = i + 1 == steps && (frame != finalSample || CrossesUncompletedActorEnd(next, target, finalSample));
                     EvaluateSharedBoundary(next, world, target, sharedSampleFrame, reset: false, step: true, token,
                         deferRigidSkinning: deferPlaybackSkins && (i + 1 < steps || finalReflection));
@@ -236,10 +239,10 @@ public sealed partial class SceneAnimationSession
                 }
                 double solvedSampleFrame = sharedSampleFrame;
                 sharedAccumulator = Math.Max(0, available - requested * CharacterPhysicsSession.FixedStepSeconds);
-                if (requested > steps)
+                if (skipped > 0)
                 {
-                    double discarded = (requested - steps) * CharacterPhysicsSession.FixedStepSeconds;
-                    sharedSampleFrame += discarded * FramesPerSecond; sharedStatus!.DiscardedSeconds += discarded;
+                    sharedSampleFrame += skippedFrames;
+                    sharedStatus!.DiscardedSeconds += skipped * CharacterPhysicsSession.FixedStepSeconds;
                 }
                 // The timeline can end between physical ticks. Update animation at that exact time,
                 // while holding the last completed physical state; never invent an extra solver step.
@@ -251,7 +254,7 @@ public sealed partial class SceneAnimationSession
                 // Reflect authored animation at the displayed clock with the held solved state,
                 // even when that clock equals the adjusted sharedSampleFrame. Deferred visual
                 // leaves otherwise retain the final physical tick's earlier animation frame.
-                if (frame != sharedSampleFrame || requested == 0 || requested > steps || crossedEnd)
+                if (frame != sharedSampleFrame || requested == 0 || skipped > 0 || crossedEnd)
                     EvaluateSharedBoundary(next, world, frame, crossedEnd ? solvedSampleFrame : sharedSampleFrame,
                         reset: false, step: false, token);
             }
