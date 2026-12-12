@@ -578,7 +578,8 @@ float3 MdaV2EvaluateSurfacePbr(
     float shadowVis,
     bool isCharacter,
     float response,
-    float pigment)
+    float pigment,
+    float3 sphereMask)
 {
     uint surfaceClass = mat.SurfacePbrMeta.x;
     // HARD LINE: Face and Eye never enter PBR specular/IBL.
@@ -676,9 +677,9 @@ float3 MdaV2EvaluateSurfacePbr(
             float3 hue = saturate(baseAlbedo / max(pigmentPeak, 0.015));
             spec *= lerp(1.0, 0.10 + 0.65 * hue, pigment);
         }
-        return lerp(neutralSpec, spec, response);
+        return lerp(neutralSpec, spec * sphereMask, response);
     }
-    return lerp(neutralSpec, max(totalRawSpec + sphereSpec, 0.0), response);
+    return lerp(neutralSpec, max(totalRawSpec + sphereSpec, 0.0) * sphereMask, response);
 }
 
 #endif

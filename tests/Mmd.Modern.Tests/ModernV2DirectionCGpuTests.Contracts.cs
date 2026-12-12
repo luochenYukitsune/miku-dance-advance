@@ -200,6 +200,29 @@ public sealed partial class ModernV2DirectionCGpuTests
         Assert.Equal(lit.Rgba, CaptureChecked(session, scene, environment with { AllowCharacterDiffuseAmbient = true }).Rgba);
     }
 
+    [Theory]
+    [InlineData("Gem", Role.Body)]
+    [InlineData("Cloth", Role.Cloth)]
+    public void MultiplySphere_MasksGeneratedHighlightsPerChannelWithoutChangingCoverage(string name, Role role)
+    {
+        using var session = new D3D12FrameSession();
+        // A black dielectric still has a reflection. Only the authored sphere mask removes it.
+        var source = CreateQuadScene([new(name, role, new(0f, 0f, 0f, 1f), Vector3.Zero, 16f)],
+            -Vector3.UnitZ, new(0.35f));
+        var mesh = source.Surface.Snapshot;
+        var snapshot = new SceneSnapshot(mesh.Vertices.ToArray(), mesh.Indices.ToArray(), mesh.Materials,
+            textures: [new("red-mask", 1, 1, [255, 0, 0, 0])], camera: mesh.Camera, lightDirection: mesh.LightDirection);
+        var binding = source.Surface.Materials[0] with { SphereTexture = 0, SphereMode = OriginalSphereMode.Multiply };
+        var masked = new OriginalFrameScene(new(snapshot, [binding], source.Surface.Profile),
+            options: source.Options, materials: source.Materials);
+
+        var original = SampleQuadCenter(CaptureChecked(session, source), 0, 1);
+        var filtered = SampleQuadCenter(CaptureChecked(session, masked), 0, 1);
+        TestContext.Current.TestOutputHelper?.WriteLine($"Reflection {string.Join(",", original)} masked {string.Join(",", filtered)}");
+        Assert.True(original[0] > 0 && original[1] > 0 && original[2] > 0);
+        Assert.Equal(new byte[] { original[0], 0, 0, 255 }, filtered);
+    }
+
     [Fact]
     public void MetalSkyGain_RemainsAdjustableAtPartialSurfaceResponse()
     {

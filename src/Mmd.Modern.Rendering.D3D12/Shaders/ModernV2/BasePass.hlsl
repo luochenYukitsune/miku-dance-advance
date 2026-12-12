@@ -176,10 +176,16 @@ MdaV2SurfaceOutput EvaluateBuiltInModernV2Surface(MdaV2SurfaceInput sIn)
         geoN = -geoN;
 
     float4 albedoSample = MdaV2SampleLinearAlbedo(g_Draw, sIn.Uv, sIn.VertexColor);
-    float sphereAlpha = 1.0;
-    float3 albedo = albedoSample.rgb;
+    // Sample once. A PMX multiply map masks the generated highlights as well as
+    // the base color, even on black surfaces where the mask cannot be recovered from albedo.
+    float3 sphereMul = 1.0;
     if ((matFlags & MDA_MAT_SPHERE_MULTIPLY) != 0u)
-        albedo = MdaV2ApplySphereMap(g_Draw, albedo, geoN, sphereAlpha);
+    {
+        float sphereAlpha;
+        sphereMul = MdaV2ApplySphereMap(g_Draw, sphereMul, geoN, sphereAlpha);
+    }
+    float3 albedo = albedoSample.rgb * sphereMul;
+    float3 sphereMask = saturate(sphereMul);
     float3 nativeAlbedo = albedo;
     float subTexAlpha = 1.0;
     if ((matFlags & (MDA_MAT_SUB_TEXTURE_MULTIPLY | MDA_MAT_SUB_TEXTURE_ADD)) != 0u)
@@ -447,7 +453,7 @@ MdaV2SurfaceOutput EvaluateBuiltInModernV2Surface(MdaV2SurfaceInput sIn)
             float3 strandIbl = MdaV2EvaluateHairStrandIbl(g_Draw, strand, shadingN, sIn.ViewDir,
                 reflection, litFactor);
             float3 crownSpec = MdaV2CompressStylizedSpecular(directColor, ring + hairSpec * (0.35 * sunVis) + strandIbl, 1.65);
-            specContrib = lerp(specContrib, crownSpec, response);
+            specContrib = lerp(specContrib, crownSpec * sphereMask, response);
         }
     }
     else if (!facial)
@@ -455,7 +461,7 @@ MdaV2SurfaceOutput EvaluateBuiltInModernV2Surface(MdaV2SurfaceInput sIn)
         specContrib = MdaV2EvaluateSurfacePbr(
             g_Draw, surface, lights.Specular, shadingN, lightDir, directColor,
             isStage ? lightColor : charLightColor, reflection, litFactor,
-            shadowVis, isCharacter, response, pigment);
+            shadowVis, isCharacter, response, pigment, sphereMask);
     }
     if (isCharacter)
         specContrib *= smoothstep(0.0, 0.12, nv);
