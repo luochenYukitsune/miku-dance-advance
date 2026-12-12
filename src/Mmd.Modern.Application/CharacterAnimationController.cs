@@ -65,6 +65,9 @@ public sealed partial class CharacterAnimationController : IDisposable
     private (OriginalStyleScene Surface,OriginalOutlineData Outline) sampled;
     private IReadOnlyDictionary<int,Matrix4x4>? outsideParents;
     private IReadOnlyDictionary<int,OutsideParentTrackWindow>? outsideParentTrackWindows;
+    // A PMM slot can first become active after the last local key.
+    internal bool HasOutsideParentTrack { get; set; }
+    private bool NeedsAttachmentPose => HasOutsideParentTrack || outsideParents is not null;
     private FrozenAttachmentPose? attachmentPose;
     private Matrix4x4[]? frozenBoneWorlds;
     private IReadOnlyDictionary<int,Matrix4x4>? frozenOutsideParents;
@@ -272,8 +275,13 @@ public sealed partial class CharacterAnimationController : IDisposable
         if(sampledFrame==frame&&sampledIk==enableIk&&sampledMorphs==enableMorphs)return;
         if(TryRetainCompleteRigidPlaybackPose(frame,enableIk,enableMorphs))return;
         var palette=animator.SampleWorldPalette(frame,Evaluation(frame,enableIk,enableMorphs));
-        attachmentPose=palette.Attachments;
-        BoneWorldMatrices=Array.AsReadOnly(palette.World);
+        StoreBonePalette(frame,palette.World,palette.Attachments);
+    }
+
+    private void StoreBonePalette(double frame,Matrix4x4[] worlds,FrozenAttachmentPose? attachments)
+    {
+        attachmentPose=attachments;
+        BoneWorldMatrices=Array.AsReadOnly(worlds);
         sampledFrame=null;sampledPose=null;sampledMorphsPreparation=null;
         sharedRigidBoneFrame=frame;
         frozenBoneWorlds=null;frozenOutsideParents=null;frozenSoftVertices=null;
@@ -292,7 +300,7 @@ public sealed partial class CharacterAnimationController : IDisposable
         ValidateFrame(frame);frame=Math.Min(frame,DurationFrames);
         var prepared=PrepareMorphs(frame,enableMorphs);
         if(!ReferenceEquals(sampledMorphsPreparation,prepared))return false;
-        if(frame==DurationFrames && sampledFrame!=frame && outsideParents is not null)return false;
+        if(frame==DurationFrames && sampledFrame!=frame && NeedsAttachmentPose)return false;
         sampledFrame=frame;IsVisible=visibility.Evaluate(frame);
         return true;
     }
@@ -480,7 +488,7 @@ public sealed partial class CharacterAnimationController : IDisposable
     private CharacterEvaluationOptions Evaluation(double frame,bool enableIk,bool enableMorphs)=>new(enableIk,
         ikSwitches.HasMatchedSwitches?ikSwitches.Evaluate((uint)Math.Floor(frame)):null,
         PrepareMorphs(frame,enableMorphs).Pose,outsideParents,OutsideParentTrackWindows:outsideParentTrackWindows)
-        { CaptureFrozenAttachments = frame==DurationFrames };
+        { CaptureFrozenAttachments = frame==DurationFrames && NeedsAttachmentPose };
     private static void ValidateFrame(double frame)
     {if(!double.IsFinite(frame)||frame<0||frame>uint.MaxValue)throw new ArgumentOutOfRangeException(nameof(frame));}
     private (OriginalStyleScene Surface,OriginalOutlineData Outline) Store(CharacterSample pose,double frame,bool enableIk,bool enableMorphs,PreparedMorphs prepared,

@@ -236,17 +236,16 @@ public sealed partial class PmmProjectPlayback
                     return preparedWorlds.TryGetValue(parentId, out var prepared) ? prepared : parentController.BoneWorldMatrices;
                 });
                 phase1Outside[id] = outside;
+                controller.HasOutsideParentTrack = entry.Source.Source.OutsideParentSubjectBoneIndices.Count != 0;
                 bool trackWindowChanged = controller.SetOutsideParentTrackWindows(TrackWindowsAt(id, entry.Source, saved ? 0 : frame, saved));
                 bool frozen = !reset && !saved && priorFrame >= controller.DurationFrames;
-                bool fullEvalFrozen = frozen && controller.RequiresFullEvaluationForFrozenOutsideParents(outside, trackWindowChanged);
-                bool sampleFrozen = frozen && !fullEvalFrozen;
-                if (fullEvalFrozen) controller.SetOutsideParents(outside);
-                else if (frozen) controller.RefreshSharedFrozenOutsideParents(outside);
-                else controller.SetOutsideParents(outside);
                 double local = saved ? 0 : Math.Min(frame, controller.DurationFrames);
                 bool hasBindings = bindings[id].Values.Any(p => p.ModelIndex >= 0);
                 if (!(controller.SupportsPhysics || coupledSoftBodies && controller.SupportsSoftBodies))
                 {
+                    bool sampleFrozen = frozen && !controller.RequiresFullEvaluationForFrozenOutsideParents(outside, trackWindowChanged);
+                    if (sampleFrozen) controller.RefreshSharedFrozenOutsideParents(outside);
+                    else controller.SetOutsideParents(outside);
                     if (controller.SoftBodiesEnabled)
                     {
                         controller.AttachSharedPhysics(pmmSharedStatus!);
@@ -265,10 +264,10 @@ public sealed partial class PmmProjectPlayback
                 }
                 var disabled = physicsControls!.DisabledBonesAt(id, frame, saved).Select(bone => sharedBoneMapping[(id, bone)]).ToHashSet();
                 physicalDisabled[id] = disabled;
-                var preparation = controller.BeginSharedPhysicsSample(local, ik, morphs, disabled, sampleFrozen);
+                var preparation = controller.BeginWorldSample(local, ik, morphs, disabled, frozen, outside, trackWindowChanged);
                 preparedWorlds[id] = preparation.BeforePhysicsBoneWorlds;
-                var input = preparation.CreateActorSample(SharedActorId(id), disabled, frozen,
-                    applyImpulses: true, displayOnly: frozen && !step);
+                var input = preparation.CreateActorSample(SharedActorId(id), disabled,
+                    applyImpulses: true, displayOnly: preparation.IsFrozen && !step);
                 pending.Add((id, preparation, input));
                 pendingById[id] = (preparation, input);
                 var world = PmmWorld(id);

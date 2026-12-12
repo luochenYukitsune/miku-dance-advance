@@ -298,7 +298,7 @@ public sealed class CharacterAnimator
         var world = new Matrix4x4[rig.Bones.Count]; var skin = new Matrix4x4[rig.Bones.Count];
         var trackWindows = options?.OutsideParentTrackWindows;
         FrozenAttachmentPose? attachments = null;
-        if (rig.HasConstraints || options?.OutsideParents?.Count > 0 || options?.PhysicsDrivenBoneIndices?.Count > 0
+        if (rig.HasConstraints || frozen is not null || options?.OutsideParents?.Count > 0 || options?.PhysicsDrivenBoneIndices?.Count > 0
             || options?.IkEnabledOverrides?.Count > 0 || trackWindows?.Count > 0)
         {
             var evaluator = RentEvaluator();

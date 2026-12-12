@@ -85,6 +85,10 @@ public sealed partial class ScenePmmControlState
     public IReadOnlyList<int> BoundaryFrames { get; }
     public IReadOnlyDictionary<Guid, byte> ModelIndices { get; }
 
+    internal bool HasOutsideParentTrack(Guid id)
+        => ModelIndices.TryGetValue(id, out byte model) && modelKeys[model][0].OutsideParents.Count != 0
+            || restoredBindings.Any(binding => binding.TargetObjectId == id);
+
     private ScenePmmControlState(PmmDocument source, IEnumerable<ScenePmmActorSource> sources, string? origin)
         : this(source, CaptureSkeletons(sources), origin) { }
 

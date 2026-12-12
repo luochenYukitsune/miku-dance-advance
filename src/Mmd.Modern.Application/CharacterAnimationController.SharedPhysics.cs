@@ -194,6 +194,44 @@ public sealed partial class CharacterAnimationController
 
     private static readonly IReadOnlySet<int> EmptyIntSet = new HashSet<int>();
 
+    private (Matrix4x4[] World, FrozenAttachmentPose? Attachments, MorphPose? Morphs) RebuildFrozenPalette(
+        bool ik, bool morphs, IReadOnlySet<int> disabled, IReadOnlyDictionary<int, Matrix4x4>? parents,
+        IReadOnlyDictionary<int, OutsideParentTrackWindow>? windows, bool capture)
+    {
+        var options = Evaluation(DurationFrames, ik, morphs) with
+        {
+            OutsideParents = parents, OutsideParentTrackWindows = windows,
+            PhysicsDrivenBoneIndices = FilterDrivenBones(disabled), CaptureFrozenAttachments = capture
+        };
+        var palette = animator.SampleWorldPalette(DurationFrames, options, attachmentPose);
+        return (palette.World, palette.Attachments, options.Morphs);
+    }
+
+    // Active bodies need animation before physics. Stopped bodies are kinematic targets
+    // and must start the tick with the completed pose, including any changed PMM window.
+    internal SharedPreparedPhysicsSample BeginWorldSample(double frame, bool ik, bool morphs,
+        IReadOnlySet<int> disabled, bool frozen, Dictionary<int, Matrix4x4>? parents, bool trackWindowChanged,
+        IReadOnlyDictionary<int, BoneLocalTransform>? overrides = null)
+    {
+        if (!frozen) SetOutsideParents(parents);
+        else if (RequiresFullEvaluationForFrozenOutsideParents(parents, trackWindowChanged))
+        {
+            var next = CopyOutsideParents(parents);
+            var palette = RebuildFrozenPalette(ik, morphs, disabled, next, outsideParentTrackWindows, capture: true);
+            if (SoftBodiesEnabled)
+            {
+                var sample = animator.SkinWorldPose(palette.World, palette.Morphs);
+                sample.Attachments = palette.Attachments;
+                RefreshFrozenPose(next, sample);
+            }
+            else StoreBonePalette(DurationFrames, palette.World, palette.Attachments);
+            outsideParents = next;
+        }
+        else if (parents is not null || outsideParents is not null)
+            RefreshSharedFrozenOutsideParents(parents ?? [], deferSkinning: !SoftBodiesEnabled);
+        return BeginSharedPhysicsSample(frame, ik, morphs, disabled, frozen, overrides);
+    }
+
     /// <summary>Prepares all morph channels and animation-before-physics before the world can mutate.</summary>
     internal SharedPreparedPhysicsSample BeginSharedPhysicsSample(double frame, bool enableIk, bool enableMorphs,
         IReadOnlySet<int>? disabledBoneIndices = null, bool frozen = false,
@@ -254,12 +292,16 @@ public sealed partial class CharacterAnimationController
         internal Matrix4x4[]? ReflectionDestination => evaluation is null ? null : reflectionBuffer ??=
             Interlocked.Exchange(ref owner.sharedReflectionBuffer, null) ?? new Matrix4x4[BeforePhysicsBoneWorlds.Length];
         public Matrix4x4[] BeforePhysicsBoneWorlds { get; } = before;
+        // A completed target has no pending post-physics evaluation. The world must
+        // never freeze a still-pending palette, even on a slot transition.
+        internal bool IsFrozen => evaluation is null;
+
         internal SharedPhysicsActorSample CreateActorSample(Guid id, IReadOnlySet<int> disabled,
-            bool frozen, bool applyImpulses, bool displayOnly) => new(id, BeforePhysicsBoneWorlds)
+            bool applyImpulses, bool displayOnly) => new(id, BeforePhysicsBoneWorlds)
         {
             ReflectionDestination = ReflectionDestination,
-            RootAttachment = frozen ? owner.RootAttachment : null,
-            DisplayOnly = displayOnly, Frozen = frozen, DisabledBoneIndices = disabled,
+            RootAttachment = IsFrozen ? owner.RootAttachment : null,
+            DisplayOnly = displayOnly, Frozen = IsFrozen, DisabledBoneIndices = disabled,
             Impulses = applyImpulses ? Impulses : []
         };
 

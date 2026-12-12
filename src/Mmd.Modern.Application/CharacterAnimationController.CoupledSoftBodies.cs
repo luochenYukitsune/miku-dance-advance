@@ -82,9 +82,11 @@ public sealed partial class CharacterAnimationController
     {
         var next = CopyOutsideParents(parents);
         bool fullEvalFrozen = frozen && RequiresFullEvaluationForFrozenOutsideParents(next, !TrackWindowsEqual(outsideParentTrackWindows, trackWindows));
-        if (frozen && !fullEvalFrozen)
+        if (frozen && (!fullEvalFrozen || SupportsPhysics || UsesCoupledSoftBodies))
         {
-            var worlds = FrozenWorlds(next);
+            var worlds = fullEvalFrozen
+                ? RebuildFrozenPalette(ik, morphs, disabled, next, trackWindows, capture: false).World
+                : FrozenWorlds(next);
             if (CoupledSoftBodies is { SupportsFrozenCollisionSurface: true } frozenSoft)
             {
                 var prepared = PrepareMorphs(DurationFrames, sampledMorphs);

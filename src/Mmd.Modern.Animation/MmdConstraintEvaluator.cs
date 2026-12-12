@@ -63,7 +63,11 @@ internal sealed class MmdConstraintEvaluator
         {
             // Replay the imported local matrices at the same phase. The completed
             // world may already contain later grants, IK or a different parent.
-            foreach (var (index, local) in frozen.PhysicsLocals) locals[index] = local;
+            // Slot switches can happen repeatedly. Keep the original imports immutable
+            // across switches, even when a control temporarily disables a driven bone.
+            if (Attachments is { } pose) pose.PhysicsLocals = frozen.PhysicsLocals;
+            foreach (var (index, local) in frozen.PhysicsLocals)
+                if (physicsDrivenBones.Contains(index)) locals[index] = local;
             if (rig.MmdSchedule is { AfterPhysics.Layers.Length: > 0 })
                 foreach (var (index, _) in frozen.PhysicsLocals) ExtractPhysicsLocalPose(index);
         }
@@ -231,7 +235,7 @@ internal sealed class MmdConstraintEvaluator
             }
         }
         outsideParents = options?.OutsideParents;
-        Attachments = options is { CaptureFrozenAttachments: true, OutsideParents.Count: > 0 } && rig.HasConstraints
+        Attachments = options is { CaptureFrozenAttachments: true } && (rig.HasConstraints || options.PhysicsDrivenBoneIndices is not null)
             ? new(rig.Bones.Count, options) : null;
         if (outsideParents is not null)
         {

@@ -74,10 +74,10 @@ public sealed partial class SceneAnimationSession
         }
 
         public void AddPhysical(int index, Entry entry, CharacterAnimationController.SharedPreparedPhysicsSample pose,
-            IReadOnlySet<int> disabled, bool frozen, bool applyImpulses, bool deferPreview)
+            IReadOnlySet<int> disabled, bool applyImpulses, bool deferPreview)
         {
-            var sample = pose.CreateActorSample(entry.Object.Id, disabled, frozen, applyImpulses,
-                clock.IsDisplayOnly(frozen, entry.Controller!.DurationFrames));
+            var sample = pose.CreateActorSample(entry.Object.Id, disabled, applyImpulses,
+                clock.IsDisplayOnly(pose.IsFrozen, entry.Controller!.DurationFrames));
             PhysicalSlots[index] = Physical.Count;
             DisabledBones[index] = disabled;
             PreparedWorlds[index] = pose.BeforePhysicsBoneWorlds;
@@ -161,25 +161,25 @@ public sealed partial class SceneAnimationSession
                 poses.BeforeParents[index] = parents;
                 poses.HasBeforeParents[index] = true;
             }
-            // A frozen attachment can move during a fixed-clock gesture. Its immutable anchor
-            // must rebase on every boundary, but the matching skin belongs to completion below.
-            bool deferFrozenSkin = interactiveObjectId.HasValue || deferRigidSkinning || controller.HasUnpublishedRigidBonePose;
-            var frozenFrame = ApplyPhase1OutsideParents(entry, frozen, attached, physical, deferFrozenSkin,
-                trackWindowChanged, parents, out bool fullEvalFrozen, out bool sampleFrozen, out bool publishedFrozenDisplay);
-            if (frozenFrame is not null)
-                source[index] = entry = entry with { LocalFrame = frozenFrame };
-            if (interactiveObjectId.HasValue && sampleFrozen && attached && !physical && !edited && !trackWindowChanged
-                && controller.HasCompleteRigidFrozenAttachmentPose(local, motion.IkEnabled, motion.MorphsEnabled, parents!))
-            {
-                // Refresh above proved that the current parent matrices still match a
-                // complete rigid display. Retain its scene, but keep supplying its solved
-                // bones to descendants in the same dependency order and step every world.
-                if (hasBindings) poses.NonPhysicalAttachments![index] = new(local, sampleFrozen, deferFrozenSkin, overrides);
-                poses.PreparedWorlds[index] = controller.BoneWorldMatrices;
-                continue;
-            }
             if (!physical)
             {
+                // A frozen attachment can move during a fixed-clock gesture. Its immutable anchor
+                // must rebase on every boundary, but the matching skin belongs to completion below.
+                bool deferFrozenSkin = interactiveObjectId.HasValue || deferRigidSkinning || controller.HasUnpublishedRigidBonePose;
+                var frozenFrame = ApplyNonPhysicalParents(entry, frozen, attached, deferFrozenSkin,
+                    trackWindowChanged, parents, out bool fullEvalFrozen, out bool sampleFrozen, out bool publishedFrozenDisplay);
+                if (frozenFrame is not null)
+                    source[index] = entry = entry with { LocalFrame = frozenFrame };
+                if (interactiveObjectId.HasValue && sampleFrozen && attached && !edited && !trackWindowChanged
+                    && controller.HasCompleteRigidFrozenAttachmentPose(local, motion.IkEnabled, motion.MorphsEnabled, parents!))
+                {
+                    // Refresh above proved that the current parent matrices still match a
+                    // complete rigid display. Retain its scene, but keep supplying its solved
+                    // bones to descendants in the same dependency order and step every world.
+                    if (hasBindings) poses.NonPhysicalAttachments![index] = new(local, sampleFrozen, deferFrozenSkin, overrides);
+                    poses.PreparedWorlds[index] = controller.BoneWorldMatrices;
+                    continue;
+                }
                 if (CanDeferVisualLeaf(entry, requiredParents, frame, frozen, attached, reset))
                 {
                     // No solver, soft state, attachment or consumer can observe these
@@ -252,7 +252,8 @@ public sealed partial class SceneAnimationSession
             var disabled = boundaryGraph?.DisabledByIndex[index] ?? (pmmControls is null ? EmptyDisabledBones : ControlDisabled(entry.Object.Id, frame));
             CharacterAnimationController.SharedPreparedPhysicsSample preparation;
             using (PoseEvaluationMetrics.Measure("boundary.physical.prepare", entry.Object.Id))
-                preparation = controller.BeginSharedPhysicsSample(local, motion.IkEnabled, motion.MorphsEnabled, disabled, sampleFrozen, overrides);
+                preparation = controller.BeginWorldSample(local, motion.IkEnabled, motion.MorphsEnabled, disabled,
+                    frozen, parents, trackWindowChanged, overrides);
             try
             {
                 // Only this actor's terminal skin is delayed. The existing middle-boundary
@@ -262,7 +263,7 @@ public sealed partial class SceneAnimationSession
                     && !interactiveObjectId.HasValue && !frozen && !attached && local < controller.DurationFrames
                     && requiredParents is not null
                     && AppContext.TryGetSwitch(PhysicalPreviewSwitch, out bool enabled) && enabled;
-                poses.AddPhysical(index, entry, preparation, disabled, frozen,
+                poses.AddPhysical(index, entry, preparation, disabled,
                     !initializing && !interactiveObjectId.HasValue && ShouldApplyMotionImpulses(controller, frame), deferPreview);
             }
             catch { preparation.Dispose(); throw; }

@@ -566,6 +566,7 @@ public sealed partial class SceneAnimationSession : IDisposable
                 ControllerPreparedObserverForTesting?.Invoke(item.Id, controller);
             }
             else controller = prepared.TakeController();
+            controller.HasOutsideParentTrack = pmmControls?.HasOutsideParentTrack(item.Id) == true;
             controller.SetOutsideParentTrackWindows(ControlTrackWindows(item.Id, frame));
             controller.SetOutsideParents(parents);
             controller.DeferVertexSkinning = deferVertexSkinning;

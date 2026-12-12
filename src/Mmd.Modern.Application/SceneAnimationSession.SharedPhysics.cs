@@ -716,8 +716,8 @@ public sealed partial class SceneAnimationSession
             CompleteAttachedPosesSerial(source, world, topology, boundaryGraph, clock, deferRigidSkinning, poses, results, interactiveObjectId);
     }
 
-    private OriginalFrameScene? ApplyPhase1OutsideParents(Entry entry, bool frozen, bool attached,
-        bool physical, bool deferFrozenSkin, bool trackWindowChanged, Dictionary<int, Matrix4x4>? parents,
+    private OriginalFrameScene? ApplyNonPhysicalParents(Entry entry, bool frozen, bool attached,
+        bool deferFrozenSkin, bool trackWindowChanged, Dictionary<int, Matrix4x4>? parents,
         out bool fullEvalFrozen, out bool sampleFrozen, out bool publishedFrozenDisplay)
     {
         var controller = entry.Controller!;
@@ -733,7 +733,7 @@ public sealed partial class SceneAnimationSession
         if (pmmControls is not null && frozen)
         {
             bool updated = controller.RefreshSharedFrozenOutsideParents(parents ?? [], deferFrozenSkin);
-            if (updated && !physical)
+            if (updated)
             {
                 publishedFrozenDisplay = true;
                 return LocalFrameIfPoseChanged(entry, controller.CurrentSample);
@@ -746,11 +746,8 @@ public sealed partial class SceneAnimationSession
             else
             {
                 var refreshed = controller.RefreshFrozenOutsideParents(parents!);
-                if (!physical)
-                {
-                    publishedFrozenDisplay = true;
-                    return LocalFrameIfPoseChanged(entry, refreshed);
-                }
+                publishedFrozenDisplay = true;
+                return LocalFrameIfPoseChanged(entry, refreshed);
             }
             return null;
         }
@@ -958,15 +955,14 @@ public sealed partial class SceneAnimationSession
                         phase1ParentsOut[w] = parents;
                         hasPhase1ParentsOut[w] = true;
                     }
-                    bool deferFrozenSkin = deferRigidSkinning || controller.HasUnpublishedRigidBonePose;
-                    if (ApplyPhase1OutsideParents(entry, item.Frozen, attached, item.Physical, deferFrozenSkin,
-                        item.TrackWindowChanged, parents, out bool fullEvalFrozen, out bool sampleFrozen, out bool publishedFrozenDisplay) is { } frozenFrame)
-                    {
-                        localFrames[w] = frozenFrame;
-                    }
-
                     if (!item.Physical)
                     {
+                        bool deferFrozenSkin = deferRigidSkinning || controller.HasUnpublishedRigidBonePose;
+                        if (ApplyNonPhysicalParents(entry, item.Frozen, attached, deferFrozenSkin,
+                            item.TrackWindowChanged, parents, out bool fullEvalFrozen, out bool sampleFrozen, out bool publishedFrozenDisplay) is { } frozenFrame)
+                        {
+                            localFrames[w] = frozenFrame;
+                        }
                         if (!initializing && !reset && !item.TrackWindowChanged && !fullEvalFrozen
                             && controller.TryRetainCompleteRigidPlaybackPose(item.LocalFrame, motion.IkEnabled, motion.MorphsEnabled))
                         {
@@ -980,8 +976,8 @@ public sealed partial class SceneAnimationSession
                     }
                     else
                     {
-                        preparations[w] = controller.BeginSharedPhysicsSample(item.LocalFrame, motion.IkEnabled, motion.MorphsEnabled,
-                            item.Disabled, sampleFrozen, null);
+                        preparations[w] = controller.BeginWorldSample(item.LocalFrame, motion.IkEnabled, motion.MorphsEnabled,
+                            item.Disabled!, item.Frozen, parents, item.TrackWindowChanged);
                     }
                 }
 
@@ -1011,7 +1007,7 @@ public sealed partial class SceneAnimationSession
                         bool deferPreview = physicalPreviewSwitchEnabled && !item.Frozen
                             && item.Bindings.Length == 0 && item.GroundParents.Length == 0
                             && item.LocalFrame < controller.DurationFrames;
-                        poses.AddPhysical(index, entry, preparation, item.Disabled!, item.Frozen,
+                        poses.AddPhysical(index, entry, preparation, item.Disabled!,
                             !initializing && ShouldApplyMotionImpulses(controller, frame), deferPreview);
                         preparations[w] = null; // The boundary now owns this worker's preparation.
                     }

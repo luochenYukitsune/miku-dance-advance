@@ -15,15 +15,15 @@ public sealed partial class CharacterAnimationController
     private int[] SoftVertexIndices => softVertexIndices ??= PmxSoftBodyAdapter.Convert(model).Definitions
         .SelectMany(definition => definition.VertexIndices).Distinct().ToArray();
 
-    private (OriginalStyleScene Surface, OriginalOutlineData Outline) RefreshFrozenPose(Dictionary<int, Matrix4x4>? next)
+    private (OriginalStyleScene Surface, OriginalOutlineData Outline) RefreshFrozenPose(Dictionary<int, Matrix4x4>? next, CharacterSample? replacement = null)
     {
         var anchorWorlds = frozenBoneWorlds ?? BoneWorldMatrices.ToArray();
         // Null is a meaningful baseline: PMM may attach a previously unattached stopped actor.
         var anchorParents = frozenBoneWorlds is not null ? frozenOutsideParents : outsideParents;
-        var worlds = FrozenWorlds(next);
+        var worlds = replacement?.BoneWorldMatrices ?? FrozenWorlds(next);
         var coupledDelta = CoupledFrozenDelta(worlds);
         var prepared = PrepareMorphs(DurationFrames, sampledMorphs);
-        var pose = SkinFrozenWorlds(worlds, prepared.Pose);
+        var pose = replacement ?? SkinFrozenWorlds(worlds, prepared.Pose);
         var baseline = SoftBodiesEnabled ? frozenSoftVertices ?? sampled.Surface.Snapshot.Vertices.ToArray() : null;
         var vertices = baseline is not null
             ? ReprojectFrozenSoftVertices(anchorWorlds, pose, baseline)
@@ -37,7 +37,10 @@ public sealed partial class CharacterAnimationController
         if (collisionSurface is { } surface) CoupledSoftBodies!.PublishFrozenSurface(surface);
         else if (coupledDelta is { } delta && delta != Matrix4x4.Identity) CoupledSoftBodies!.Rebase(delta);
         var result = StorePreparedScene(pose, DurationFrames, sampledIk, sampledMorphs, prepared, scene);
-        outsideParents = next; frozenBoneWorlds = anchorWorlds; frozenOutsideParents = anchorParents; frozenSoftVertices = baseline;
+        outsideParents = next;
+        // A new slot layout establishes a fresh palette and vertex baseline.
+        if (replacement is null)
+        { frozenBoneWorlds = anchorWorlds; frozenOutsideParents = anchorParents; frozenSoftVertices = baseline; }
         return result;
     }
 
