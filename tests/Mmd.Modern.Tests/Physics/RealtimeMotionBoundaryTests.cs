@@ -120,15 +120,20 @@ public sealed class RealtimeMotionBoundaryTests
             12, true, new(0, 3, .4), null);
     }
 
+    public static TheoryData<ProjectPhysicsBackend, bool, bool> RebindingWorlds => new()
+    {
+        { ProjectPhysicsBackend.BepuMmd, false, false },
+        { ProjectPhysicsBackend.BepuMmd, false, true },
+        { ProjectPhysicsBackend.BepuMmd, true, false },
+        { ProjectPhysicsBackend.BepuMmd, true, true },
+        { ProjectPhysicsBackend.Bullet, false, false },
+        { ProjectPhysicsBackend.Bullet, false, true },
+        { ProjectPhysicsBackend.Bullet, true, false },
+        { ProjectPhysicsBackend.Bullet, true, true }
+    };
+
     [Theory]
-    [InlineData(ProjectPhysicsBackend.BepuMmd, false, false)]
-    [InlineData(ProjectPhysicsBackend.BepuMmd, false, true)]
-    [InlineData(ProjectPhysicsBackend.BepuMmd, true, false)]
-    [InlineData(ProjectPhysicsBackend.BepuMmd, true, true)]
-    [InlineData(ProjectPhysicsBackend.Bullet, false, false)]
-    [InlineData(ProjectPhysicsBackend.Bullet, false, true)]
-    [InlineData(ProjectPhysicsBackend.Bullet, true, false)]
-    [InlineData(ProjectPhysicsBackend.Bullet, true, true)]
+    [MemberData(nameof(RebindingWorlds))]
     public void RebindingKeepsTheLastImpulseAtEquivalentHostTimes(ProjectPhysicsBackend backend, bool shared, bool attached)
     {
         var model = FreeBall();
@@ -175,6 +180,101 @@ public sealed class RealtimeMotionBoundaryTests
             AssertReboundTravel(scene, current, hitsEnd: offset == 0 || (shared && !attached));
         }
     }
+
+    [Theory]
+    [MemberData(nameof(RebindingWorlds))]
+    public void ReboundIkSwitchChangesTheContactOnTheAuthoredTick(ProjectPhysicsBackend backend, bool shared, bool attached)
+    {
+        var model = IkContactPair();
+        var rest = Rest(model);
+        var layout = new SceneCompositionEditor();
+        var actor = layout.Add(model.Name, "tip.pmx", ModelRole.Character, rest);
+        var idle = new Travel(0, 60, 0).Motion(false);
+        List<SceneActorMotion> motions = [new(actor.Id, model, idle)];
+        List<SceneOutsideParentBinding> bindings = [];
+        if (attached)
+        {
+            var parent = layout.Add("parent", "parent.pmx", ModelRole.Character, rest);
+            motions.Add(new(parent.Id, model, idle, IkEnabled: false, PhysicsEnabled: false));
+            bindings.Add(new(actor.Id, 0, parent.Id, 0, Matrix4x4.Identity));
+        }
+
+        // The first three ticks still aim at Y. At the authored switch the tip returns to X,
+        // only .15 from the free ball (combined radius .2). Compare solvers only to themselves.
+        float reference = Check([1d / 30, 1d / 30, 1d / 30], 4);
+        foreach (double offset in new[] { .00001, .125 })
+        {
+            Check([(3 - offset) / 30], 4, contact: false);
+            Assert.Equal(reference, Check([(3 + offset) / 30], 4));
+        }
+        Assert.Equal(reference, Check([.009, .001, .. Enumerable.Repeat(.009, 10)], 4));
+        Assert.Equal(reference, Check(Enumerable.Repeat(.009, 200), 55));
+
+        // A restored fractional origin can be one ULP early. Keep the exact display sample
+        // while the physical tick lands on the key, including an existing shared world.
+        Assert.Equal(reference, Check([], 4, initial: Math.BitDecrement(3.75), steps: 1));
+
+        float Check(IEnumerable<double> updates, uint key, bool contact = true, double initial = 0, int steps = 4)
+        {
+            ObservedWorld current = null!;
+            ObservedWorld Create() => current = new(ProjectPhysicsRuntime.CreateRigid(backend, Vector3.Zero, null));
+            using var scene = new SceneAnimationSession(layout.Objects, motions, _ => Create(), outsideParents: bindings,
+                sharedPhysicsFactory: shared ? Create : null, initialFrame: initial, cancellationToken: Token)
+                { ContinueAfterMotionEnd = true };
+            foreach (double seconds in updates) scene.Advance(seconds, Token);
+            double start = scene.CurrentFrame;
+            scene.BindMotion(new(actor.Id, model, SwitchOffAt(key, tail: 2)), Token);
+            current.ContactSteps.Clear();
+            scene.Advance(steps / 120d, Token);
+            Assert.Equal(start + steps / 4d, scene.CurrentFrame);
+            Assert.Equal(steps, current.ContactSteps.Count);
+            Assert.All(current.ContactSteps, (sample, i) =>
+            {
+                bool touching = contact && i + 1 == steps;
+                Assert.InRange(Vector3.Distance(touching ? Vector3.UnitX : Vector3.UnitY, sample.Tip), 0, 1e-5f);
+                if (touching) Assert.True(sample.FreeX > 1.15001f);
+                else Assert.Equal(1.15f, sample.FreeX);
+            });
+            var shown = scene.GetBoneWorldMatrices(actor.Id)[1].Translation;
+            Assert.InRange(Vector3.Distance(start + steps / 4d < key ? Vector3.UnitY : Vector3.UnitX, shown), 0, 1e-5f);
+            float free = current.ContactSteps[^1].FreeX;
+            Assert.InRange(Math.Abs(scene.Frame.Surface.Snapshot.GetVertex(0).Position.X - free), 0, 1e-6f);
+            return free;
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ReboundDisplayJustBeforeTheFinalIkKeyKeepsTheEarlierPose(bool attached)
+    {
+        var model = IkContactPair();
+        var rest = Rest(model);
+        var layout = new SceneCompositionEditor();
+        var actor = layout.Add("child", "child.pmx", ModelRole.Character, rest);
+        var parent = layout.Add("parent", "parent.pmx", ModelRole.Character, rest);
+        var idle = new Travel(0, 10, 0).Motion(false);
+        using var scene = new SceneAnimationSession(layout.Objects,
+            [new(actor.Id, model, idle, PhysicsEnabled: false), new(parent.Id, model, idle, IkEnabled: false)],
+            _ => throw new InvalidOperationException(),
+            outsideParents: attached ? [new(actor.Id, 0, parent.Id, 0, Matrix4x4.Identity)] : [],
+            sharedPhysicsFactory: () => ProjectPhysicsRuntime.CreateRigid(ProjectPhysicsBackend.BepuMmd, Vector3.Zero, null),
+            cancellationToken: Token) { ContinueAfterMotionEnd = true };
+        for (int i = 0; i < 10; i++) scene.Advance(.01, Token);
+        scene.BindMotion(new(actor.Id, model, SwitchOffAt(4), PhysicsEnabled: false), Token);
+        scene.Advance(1d / 30, Token);
+        Assert.Equal(Math.BitDecrement(4d), scene.CurrentFrame);
+        Assert.InRange(Vector3.Distance(Vector3.UnitY, scene.GetBoneWorldMatrices(actor.Id)[1].Translation), 0, 1e-5f);
+        scene.Advance(1d / 120, Token);
+        Assert.InRange(Vector3.Distance(Vector3.UnitX, scene.GetBoneWorldMatrices(actor.Id)[1].Translation), 0, 1e-5f);
+    }
+
+    private static VmdMotion SwitchOffAt(uint key, uint tail = 0) => new()
+    {
+        BoneKeyframes = new Travel(0, key + tail, 0).Motion(false).BoneKeyframes,
+        IkKeyframes = [new() { Switches = [new("goal", true)] },
+            new() { Frame = key, Switches = [new("goal", false)] }]
+    };
 
     [Theory]
     [InlineData(ProjectPhysicsBackend.BepuMmd, 16385)]
@@ -350,16 +450,40 @@ public sealed class RealtimeMotionBoundaryTests
             Faces = source.Faces, Materials = source.Materials, Textures = [], DisplayFrames = [], SoftBodies = [], Joints = [],
             Bones = [source.Bones[0], new() { Name = "free", EnglishName = "", Position = center, ParentIndex = -1,
                 DeformDepth = 0, Flags = PmxBoneFlags.None }],
-            Vertices = new[] { center, center + Vector3.UnitX, center + Vector3.UnitZ }.Select(p => new PmxVertex
-            {
-                Position = p, Normal = Vector3.UnitY, Uv = Vector2.Zero, AdditionalUvs = [], WeightType = PmxVertexWeightType.Bdef1,
-                BoneIndices = [1, -1, -1, -1], BoneWeights = [1, 0, 0, 0], EdgeScale = 1
-            }).ToArray(),
+            Vertices = BallVertices(center, 1),
             Morphs = [new() { Name = "push", EnglishName = "", ControlPanel = 0, Type = PmxMorphType.Impulse,
                 ImpulseOffsets = [new(1, false, new(.01f, 0, 0), Vector3.Zero)] }],
             RigidBodies = [Ball(0, new(0, 2, 0), PmxRigidBodyOperation.Static), Ball(1, center, PmxRigidBodyOperation.Dynamic)]
         };
     }
+
+    private static PmxModel IkContactPair()
+    {
+        var source = BepuWorkflowFixture.Model();
+        var center = new Vector3(1.15f, 0, 0);
+        return new()
+        {
+            Header = source.Header, Name = "ik", EnglishName = "", Comment = "", EnglishComment = "",
+            Faces = source.Faces, Materials = source.Materials, Textures = [], DisplayFrames = [], SoftBodies = [], Joints = [],
+            Bones = [source.Bones[0],
+                new() { Name = "tip", EnglishName = "", Position = Vector3.UnitX, ParentIndex = 0,
+                    DeformDepth = 0, Flags = PmxBoneFlags.None },
+                new() { Name = "goal", EnglishName = "", Position = Vector3.UnitY, ParentIndex = -1,
+                    DeformDepth = 1, Flags = PmxBoneFlags.Ik, IkTargetBoneIndex = 1, IkIterationCount = 8,
+                    IkLimit = MathF.PI, IkLinks = [new(0, false, Vector3.Zero, Vector3.Zero)] },
+                new() { Name = "free", EnglishName = "", Position = center, ParentIndex = -1,
+                    DeformDepth = 0, Flags = PmxBoneFlags.None }],
+            Vertices = BallVertices(center, 3), Morphs = [],
+            RigidBodies = [Ball(1, Vector3.UnitX, PmxRigidBodyOperation.Static), Ball(3, center, PmxRigidBodyOperation.Dynamic)]
+        };
+    }
+
+    private static PmxVertex[] BallVertices(Vector3 center, int bone)
+        => new[] { center, center + Vector3.UnitX, center + Vector3.UnitZ }.Select(p => new PmxVertex
+        {
+            Position = p, Normal = Vector3.UnitY, Uv = Vector2.Zero, AdditionalUvs = [], WeightType = PmxVertexWeightType.Bdef1,
+            BoneIndices = [bone, -1, -1, -1], BoneWeights = [1, 0, 0, 0], EdgeScale = 1
+        }).ToArray();
 
     private static PmxRigidBody Ball(int bone, Vector3 position, PmxRigidBodyOperation operation) => new()
     {
@@ -371,6 +495,8 @@ public sealed class RealtimeMotionBoundaryTests
     private sealed class ObservedWorld(ICharacterPhysicsMutableBackend world) : ICharacterPhysicsBatchedBackend
     {
         private float target, impulse;
+        private int? tip, free;
+        internal List<(Vector3 Tip, float FreeX)> ContactSteps { get; } = [];
         internal List<(float Target, float Impulse)> Steps { get; } = [];
         internal int ImpulseCount { get; private set; }
         internal int ImpulseBody { get; private set; }
@@ -378,8 +504,23 @@ public sealed class RealtimeMotionBoundaryTests
         public bool SupportsBatchedExecution => world is ICharacterPhysicsBatchedBackend { SupportsBatchedExecution: true };
         public string Name => world.Name;
         public IReadOnlyList<string> Diagnostics => world.Diagnostics;
-        public void Initialize(CharacterPhysicsDefinition definition, ReadOnlySpan<Matrix4x4> poses) => world.Initialize(definition, poses);
-        public int AddBody(PhysicsBodyDefinition body, Matrix4x4 pose) => world.AddBody(body, pose);
+        public void Initialize(CharacterPhysicsDefinition definition, ReadOnlySpan<Matrix4x4> poses)
+        {
+            world.Initialize(definition, poses);
+            for (int i = 0; i < definition.Bodies.Count; i++) TrackBody(definition.Bodies[i], i);
+        }
+        public int AddBody(PhysicsBodyDefinition body, Matrix4x4 pose)
+        {
+            int index = world.AddBody(body, pose);
+            TrackBody(body, index);
+            return index;
+        }
+        private void TrackBody(PhysicsBodyDefinition body, int index)
+        {
+            // Replacing a shared actor can allocate different slots for the new pair.
+            if (body.Mode == PhysicsBodyMode.Kinematic) tip = index;
+            else free = index;
+        }
         public int AddJoint(PhysicsJointDefinition joint, Matrix4x4 a, Matrix4x4 b) => world.AddJoint(joint, a, b);
         public void RemoveJoint(int index) => world.RemoveJoint(index);
         public void RemoveBody(int index) => world.RemoveBody(index);
@@ -414,6 +555,8 @@ public sealed class RealtimeMotionBoundaryTests
             target = float.NaN;
             impulse = 0;
             world.Step(seconds);
+            if (tip is int a && free is int b)
+                ContactSteps.Add((world.GetBodyWorldTransform(a).Translation, world.GetBodyWorldTransform(b).M41));
         }
         public void Dispose() => world.Dispose();
     }

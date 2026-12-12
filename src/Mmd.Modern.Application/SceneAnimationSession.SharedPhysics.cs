@@ -228,6 +228,7 @@ public sealed partial class SceneAnimationSession
                 for (int i = 0; i < steps; i++)
                 {
                     double target = sharedSampleFrame + RealtimeAdvance.FramesPerTick;
+                    if (ContinueAfterMotionEnd) target = RealtimeAdvance.NormalizeTick(target);
                     // Keep every 120Hz bone/control/physics boundary. Only the final displayed
                     // boundary needs vertices and outlines; exact remainder sampling below may
                     // follow the last physical step. Predict with the same discard arithmetic.
@@ -255,8 +256,13 @@ public sealed partial class SceneAnimationSession
                 // even when that clock equals the adjusted sharedSampleFrame. Deferred visual
                 // leaves otherwise retain the final physical tick's earlier animation frame.
                 if (frame != sharedSampleFrame || requested == 0 || skipped > 0 || crossedEnd)
-                    EvaluateSharedBoundary(next, world, frame, crossedEnd ? solvedSampleFrame : sharedSampleFrame,
-                        reset: false, step: false, token);
+                {
+                    // A normalized tick can be just ahead of the requested display time.
+                    // Do not freeze a final pose onto a display that still precedes its last key.
+                    double prior = crossedEnd ? solvedSampleFrame : sharedSampleFrame;
+                    if (ContinueAfterMotionEnd) prior = Math.Min(prior, frame);
+                    EvaluateSharedBoundary(next, world, frame, prior, reset: false, step: false, token);
+                }
             }
             // A partially sampled preview is not a publishable frame. Retain the last complete
             // frame for fault diagnostics; the first actual reader completes and composes it.

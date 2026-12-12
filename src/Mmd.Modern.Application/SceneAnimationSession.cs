@@ -286,11 +286,9 @@ public sealed partial class SceneAnimationSession : IDisposable
         => prior >= controller.DurationFrames
             && (!ContinueAfterMotionEnd || !controller.PhysicsEnabled && controller.HasFinalBonePose);
 
-    // Include a tick exactly on the last key with the same time tolerance used to count steps.
-    // Subsequent ticks hold the end pose without replaying its impulses.
+    // Ticks after the last key hold its pose without replaying its impulses.
     private bool ShouldApplyMotionImpulses(CharacterAnimationController controller, double frame)
-        => !ContinueAfterMotionEnd
-            || frame - controller.DurationFrames <= CharacterPhysicsSession.StepToleranceSeconds * FramesPerSecond;
+        => !ContinueAfterMotionEnd || frame <= controller.DurationFrames;
 
     // Several clock advances may precede a render capture. Keep the solver clock, but defer
     // only independent visual leaves until an actual consumer reads them.

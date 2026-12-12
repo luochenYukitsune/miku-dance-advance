@@ -7,7 +7,16 @@ internal readonly record struct RealtimeBoundary(double Frame, bool Step, bool D
 internal readonly record struct RealtimeAdvance(double Start, int Steps, double PendingSeconds)
 {
     internal const double FramesPerTick = CharacterPhysicsSession.FixedStepSeconds * SceneAnimationSession.FramesPerSecond;
-    internal double FrameAt(int tick) => Start + tick * FramesPerTick;
+    internal double FrameAt(int tick) => NormalizeTick(Start + tick * FramesPerTick);
+
+    // All discrete keys on a physical tick must agree with the precision used to count it.
+    // Display samples keep their requested time, even one representable value before a key.
+    internal static double NormalizeTick(double frame)
+    {
+        double whole = Math.Round(frame);
+        return Math.Abs(frame - whole) <= CharacterPhysicsSession.StepToleranceSeconds * SceneAnimationSession.FramesPerSecond
+            ? whole : frame;
+    }
 
     // Sample every executed tick. A fractional remainder or discarded interval only needs a
     // display reflection. Standalone cloth still receives the complete elapsed interval once.
