@@ -23,7 +23,7 @@ public sealed partial class CharacterAnimationController
         var worlds = FrozenWorlds(next);
         var coupledDelta = CoupledFrozenDelta(worlds);
         var prepared = PrepareMorphs(DurationFrames, sampledMorphs);
-        var pose = animator.SkinWorldPose(worlds, Evaluation(DurationFrames, sampledIk, sampledMorphs).Morphs);
+        var pose = SkinFrozenWorlds(worlds, prepared.Pose);
         var baseline = SoftBodiesEnabled ? frozenSoftVertices ?? sampled.Surface.Snapshot.Vertices.ToArray() : null;
         var vertices = baseline is not null
             ? ReprojectFrozenSoftVertices(anchorWorlds, pose, baseline)
@@ -41,17 +41,30 @@ public sealed partial class CharacterAnimationController
         return result;
     }
 
+    private CharacterSample SkinFrozenWorlds(Matrix4x4[] worlds, MorphPose? morphs)
+    {
+        var sample = animator.SkinWorldPose(worlds, morphs);
+        sample.Attachments = attachmentPose;
+        return sample;
+    }
+
     private Matrix4x4[] FrozenWorlds(Dictionary<int, Matrix4x4>? next)
     {
         var anchorWorlds = frozenBoneWorlds ?? BoneWorldMatrices.ToArray();
         var anchorParents = frozenBoneWorlds is not null ? frozenOutsideParents : outsideParents;
+        if (attachmentPose is { } pose && pose.NeedsIk(anchorParents, next))
+        {
+            // Replay only the pose. Do not reset, advance or pull the frozen solver.
+            var options = pose.Options with { OutsideParents = next, CaptureFrozenAttachments = false };
+            return animator.SampleWorldPalette(DurationFrames, options, pose).World;
+        }
         var worlds = new Matrix4x4[anchorWorlds.Length];
         for (int bone = 0; bone < worlds.Length; bone++)
         {
             // Single-bone slot changes require full evaluation. For an unchanged slot
             // its rest offset cancels, so retain the original matrices for exact rebasing.
-            var oldParent = animator.FrozenAttachment(bone, anchorParents).Frame;
-            var newParent = animator.FrozenAttachment(bone, next).Frame;
+            var oldParent = animator.FrozenAttachment(bone, anchorParents, attachmentPose).Frame;
+            var newParent = animator.FrozenAttachment(bone, next, attachmentPose).Frame;
             if (oldParent == newParent) { worlds[bone] = anchorWorlds[bone]; continue; }
             // Preserve exact cancellation where the completed local bone frame is identity.
             if (anchorWorlds[bone] == oldParent) { worlds[bone] = newParent; continue; }
@@ -101,44 +114,6 @@ public sealed partial class CharacterAnimationController
         return vertices;
     }
 
-    private HashSet<int>? constraintSensitiveOutsideParentSubjects;
-    private HashSet<int> ConstraintSensitiveOutsideParentSubjects
-        => constraintSensitiveOutsideParentSubjects ??= BuildConstraintSensitiveOutsideParentSubjects();
-
-    private HashSet<int> BuildConstraintSensitiveOutsideParentSubjects()
-    {
-        var sensitive = new HashSet<int>();
-        void MarkSplitters(IEnumerable<int> nodes)
-        {
-            HashSet<int>? intersection = null;
-            var union = new HashSet<int>();
-            foreach (int node in nodes)
-            {
-                if ((uint)node >= (uint)model.Bones.Count) continue;
-                var ancestors = new HashSet<int>();
-                for (int cur = node; (uint)cur < (uint)model.Bones.Count && ancestors.Add(cur); cur = model.Bones[cur].ParentIndex) { }
-                union.UnionWith(ancestors);
-                if (intersection is null) intersection = new HashSet<int>(ancestors);
-                else intersection.IntersectWith(ancestors);
-            }
-            if (intersection is not null) union.ExceptWith(intersection);
-            sensitive.UnionWith(union);
-        }
-        for (int i = 0; i < model.Bones.Count; i++)
-        {
-            var bone = model.Bones[i];
-            if (bone.Flags.HasFlag(PmxBoneFlags.Ik))
-            {
-                var group = new List<int>(bone.IkLinks.Count + 2) { i, bone.IkTargetBoneIndex };
-                foreach (var link in bone.IkLinks) group.Add(link.BoneIndex);
-                MarkSplitters(group);
-            }
-            if ((bone.Flags & (PmxBoneFlags.AppendRotate | PmxBoneFlags.AppendTranslate)) != 0)
-                MarkSplitters([i, bone.AppendBoneIndex]);
-        }
-        return sensitive;
-    }
-
     internal bool HasAnyOutsideParents => outsideParents is { Count: > 0 };
 
     internal bool CanDeferFrozenAttachmentBoundary(
@@ -146,7 +121,7 @@ public sealed partial class CharacterAnimationController
         IReadOnlyList<ScenePmmGroundOutsideParent> groundParents,
         bool trackWindowChanged)
     {
-        if (trackWindowChanged || SoftBodiesEnabled || model.SoftBodies.Count != 0 || !HasFinalBonePose)
+        if (trackWindowChanged || attachmentPose is { HasSplitIk: true } || SoftBodiesEnabled || model.SoftBodies.Count != 0 || !HasFinalBonePose)
             return false;
         var current = outsideParents;
         int nonRootCount = 0;
@@ -154,7 +129,7 @@ public sealed partial class CharacterAnimationController
         {
             int bone = bindings[i].BoneIndex;
             if (bone < 0) continue;
-            if (current is null || !current.ContainsKey(bone) || ConstraintSensitiveOutsideParentSubjects.Contains(bone))
+            if (current is null || !current.ContainsKey(bone))
                 return false;
             nonRootCount++;
         }
@@ -162,7 +137,7 @@ public sealed partial class CharacterAnimationController
         {
             int bone = groundParents[i].BoneIndex;
             if (bone < 0) continue;
-            if (current is null || !current.ContainsKey(bone) || ConstraintSensitiveOutsideParentSubjects.Contains(bone))
+            if (current is null || !current.ContainsKey(bone))
                 return false;
             for (int b = 0; b < bindings.Count; b++)
                 if (bindings[b].BoneIndex == bone) return false;
@@ -180,12 +155,10 @@ public sealed partial class CharacterAnimationController
         if (trackWindowChanged) return true;
         if (outsideParents is not null)
         {
-            foreach (var (key, previous) in outsideParents)
-            {
-                if (key < 0) continue;
-                if (next is null || !next.TryGetValue(key, out var value)) return true;
-                if (value != previous && ConstraintSensitiveOutsideParentSubjects.Contains(key)) return true;
-            }
+            // With unchanged slots the completed pose owns both the effective
+            // parent spaces and the inputs needed to recompute split IK.
+            foreach (int key in outsideParents.Keys)
+                if (key >= 0 && (next is null || !next.ContainsKey(key))) return true;
         }
         if (next is not null)
         {

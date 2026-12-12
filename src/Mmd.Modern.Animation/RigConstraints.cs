@@ -50,4 +50,7 @@ public sealed record CharacterEvaluationOptions(bool EnableIk = true, IReadOnlyD
     MorphPose? Morphs = null, IReadOnlyDictionary<int, Matrix4x4>? OutsideParents = null,
     IReadOnlyCollection<int>? PhysicsDrivenBoneIndices = null,
     IReadOnlyDictionary<int, BoneLocalTransform>? LocalBoneOverrides = null,
-    IReadOnlyDictionary<int, OutsideParentTrackWindow>? OutsideParentTrackWindows = null);
+    IReadOnlyDictionary<int, OutsideParentTrackWindow>? OutsideParentTrackWindows = null)
+{
+    internal bool CaptureFrozenAttachments { get; init; }
+}

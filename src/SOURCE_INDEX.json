@@ -1,6 +1,6 @@
 ﻿{
     "schemaVersion":  1,
-    "generatedAtUtc":  "2026-12-12T22:55:00.0655217Z",
+    "generatedAtUtc":  "2026-12-12T23:26:18.1592669Z",
     "repositoryRoot":  ".",
     "productModules":  [
                            "MMD核心",
@@ -58,16 +58,16 @@
                      "cache":  "../.dev-cache"
                  },
     "coverage":  {
-                     "expectedCsharpAndProjectFiles":  1730,
-                     "indexedCsharpAndProjectFiles":  1730,
+                     "expectedCsharpAndProjectFiles":  1732,
+                     "indexedCsharpAndProjectFiles":  1732,
                      "missing":  [
 
                                  ],
                      "extra":  [
 
                                ],
-                     "srcCsharpAndProjectFiles":  821,
-                     "testCsharpAndProjectFiles":  891,
+                     "srcCsharpAndProjectFiles":  822,
+                     "testCsharpAndProjectFiles":  892,
                      "sourceProjectCount":  20,
                      "testProjectCount":  11,
                      "toolProjectCount":  2,
@@ -123,7 +123,7 @@
                                                    ],
                          "purpose":  "曲线、骨骼、IK/append、morph、蒙皮和播放时钟",
                          "status":  "partial-implementation; evidence-is-scoped",
-                         "sourceAndProjectFileCount":  13,
+                         "sourceAndProjectFileCount":  14,
                          "projectReferences":  [
                                                    "src/Mmd.Modern.Core/Mmd.Modern.Core.csproj"
                                                ],
@@ -252,7 +252,7 @@
                                                    ],
                          "purpose":  "跨模块核心、物理、效果、D3D12 GPU、App和集成测试",
                          "status":  "partial-implementation; evidence-is-scoped",
-                         "sourceAndProjectFileCount":  546,
+                         "sourceAndProjectFileCount":  547,
                          "projectReferences":  [
                                                    "src/Mmd.Modern.Core/Mmd.Modern.Core.csproj",
                                                    "src/Mmd.Modern.Animation/Mmd.Modern.Animation.csproj",
@@ -1231,8 +1231,8 @@
                                                     "MMD核心"
                                                 ],
                       "kind":  "csharp",
-                      "bytes":  40030,
-                      "sha256":  "76857fb8950388b8370b39c3bc9b660e01760abcb69b316dd9cbda11b650030b",
+                      "bytes":  40618,
+                      "sha256":  "25a6846dfc4df18bd0a3fd5251550f34a369a3a412ffe3abfe94df5674fa6e3d",
                       "verificationStatus":  "source-hash-recorded; see-current-stage-for-tested-scope"
                   },
                   {
@@ -1244,8 +1244,8 @@
                                                     "MMD核心"
                                                 ],
                       "kind":  "csharp",
-                      "bytes":  7566,
-                      "sha256":  "39da73c6761f9b26455a70214fa8bea73a7fcca0b39fd1e89227ef5c58701a30",
+                      "bytes":  7667,
+                      "sha256":  "b714db35a29ebf78109f165b98d307b975105fa07f71b01bdd3f03ea4fb66745",
                       "verificationStatus":  "source-hash-recorded; see-current-stage-for-tested-scope"
                   },
                   {
@@ -1273,6 +1273,19 @@
                       "bytes":  1077,
                       "sha256":  "e692efa92ccc644db325c9ebbb77b7b7f98c4f81534a04d94be8f1e6f744d4b6",
                       "verificationStatus":  "source-hash-recorded; see-current-stage-for-tested-scope"
+                  },
+                  {
+                      "path":  "src/Mmd.Modern.Animation/FrozenAttachmentPose.cs",
+                      "project":  "Mmd.Modern.Animation",
+                      "role":  "product",
+                      "productModule":  "MMD核心",
+                      "relatedProductModules":  [
+                                                    "MMD核心"
+                                                ],
+                      "kind":  "csharp",
+                      "bytes":  2034,
+                      "sha256":  "c685d0da7377d7cace61f51e3b4af4923f64f993cb288c051db4e50547c87318",
+                      "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
                       "path":  "src/Mmd.Modern.Animation/Mmd.Modern.Animation.csproj",
@@ -1309,8 +1322,8 @@
                                                     "MMD核心"
                                                 ],
                       "kind":  "csharp",
-                      "bytes":  36029,
-                      "sha256":  "da2e6c8063b4093d0fe8a56887de65b2410c8337f6247901dbed83295d522442",
+                      "bytes":  37468,
+                      "sha256":  "dc284080258599bf49a396e92ce408b580aa44a83f8c0194c41c01322ffd13a7",
                       "verificationStatus":  "source-hash-recorded; see-current-stage-for-tested-scope"
                   },
                   {
@@ -1374,8 +1387,8 @@
                                                     "MMD核心"
                                                 ],
                       "kind":  "csharp",
-                      "bytes":  3194,
-                      "sha256":  "4231d9cf59786589be01e9c46e875524df79292577ce7a5a2a463a304df6566e",
+                      "bytes":  3255,
+                      "sha256":  "e403065502995f41b5d44e64a1061b61999a8976dade3c235b9347867b49da7f",
                       "verificationStatus":  "source-hash-recorded; see-current-stage-for-tested-scope"
                   },
                   {
@@ -4598,8 +4611,8 @@
                                                     "MMD核心"
                                                 ],
                       "kind":  "csharp",
-                      "bytes":  44900,
-                      "sha256":  "41e0b78e55bd93142f3d41b9a9f9414253c9a8643c56386a25e7fbc0a391c0ea",
+                      "bytes":  45219,
+                      "sha256":  "f1432adaf1a476845836aa8634763fa59ff84c63e8e6da8a3df842d2d61cf89e",
                       "verificationStatus":  "source-hash-recorded; see-current-stage-for-tested-scope"
                   },
                   {
@@ -4637,8 +4650,8 @@
                                                     "MMD核心"
                                                 ],
                       "kind":  "csharp",
-                      "bytes":  23513,
-                      "sha256":  "9df09bd10cc4392660bc9789800e4de1395d6e46c8d58bbb5f5c540ec6310e81",
+                      "bytes":  23598,
+                      "sha256":  "431b77428c4144af4734600a5c4665ef35eb3835b31bb4f59a1f39819c9d41ad",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
@@ -4663,8 +4676,8 @@
                                                     "MMD核心"
                                                 ],
                       "kind":  "csharp",
-                      "bytes":  10893,
-                      "sha256":  "30c253b0496122fe4a792548a4d5d15039a577db2106cf64dbc04cbb0e379631",
+                      "bytes":  9618,
+                      "sha256":  "5b96713f875b38bcf188555d19b5891e9830231fc06904aef4ac670936c5f331",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
@@ -19997,6 +20010,22 @@
                       "kind":  "csharp",
                       "bytes":  10875,
                       "sha256":  "37971f23eb5efc0fa9ace228acbb4aa59499365e8ea3dc0dc583bb4a927ffedc",
+                      "verificationStatus":  "evidence-is-scoped-see-current-stage"
+                  },
+                  {
+                      "path":  "tests/Mmd.Modern.Tests/Physics/FrozenConstraintTests.cs",
+                      "project":  "Mmd.Modern.Tests",
+                      "role":  "test",
+                      "productModule":  null,
+                      "relatedProductModules":  [
+                                                    "MMD核心",
+                                                    "现代渲染引擎",
+                                                    "传统渲染引擎",
+                                                    "GUI"
+                                                ],
+                      "kind":  "csharp",
+                      "bytes":  15329,
+                      "sha256":  "3e42ca3b6ec9056b84722642d53410ceb86292d63b83556ff2434f8a7d7faf91",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {

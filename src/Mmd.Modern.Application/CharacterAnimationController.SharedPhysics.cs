@@ -18,7 +18,7 @@ public sealed partial class CharacterAnimationController
 
     // A frozen IK chain can reuse completed bones or reevaluate them against a moving
     // parent. Only the attachment has the same meaning on both sides of the IK solve.
-    internal Matrix4x4? RootAttachment => animator.FrozenRootAttachment(outsideParents);
+    internal Matrix4x4? RootAttachment => animator.FrozenRootAttachment(outsideParents, attachmentPose);
 
     private sealed record DeferredRigidPose(double Frame, bool Ik, bool Morphs, PreparedMorphs Prepared,
         Matrix4x4[] Worlds, IReadOnlyList<Matrix4x4> PublishedWorldView);
@@ -294,6 +294,7 @@ public sealed partial class CharacterAnimationController
             // Re-running animation/IK would replace the immutable physical anchor with authored data.
             var finalWorlds = evaluation is null ? worlds.ToArray()
                 : evaluation.CompleteBoneWorldMatrices(worlds, driven, updatedParents ? nextParents : null);
+            if (evaluation is not null) owner.attachmentPose = evaluation.Attachments;
             owner.BoneWorldMatrices = Array.AsReadOnly(finalWorlds);
             if (updatedParents) owner.outsideParents = nextParents;
             // A partial completion has no matching skin cache. No caller may reuse the previous
@@ -329,7 +330,7 @@ public sealed partial class CharacterAnimationController
                         var softResult = owner.RefreshSharedFrozenOutsideParents(nextParents, deferSkinning: false)
                             ? owner.sampled
                             : owner.StoreVertices(
-                                owner.animator.SkinWorldPose(owner.BoneWorldMatrices.ToArray(), morphPose),
+                                owner.SkinFrozenWorlds(owner.BoneWorldMatrices.ToArray(), morphPose),
                                 frame, ik, morphs, prepared,
                                 owner.RetainFrozenSoftVertices(owner.animator.SkinWorldPose(owner.BoneWorldMatrices.ToArray(), morphPose)));
                         owner.sharedRigidBoneFrame = null; owner.deferredRigidPose = null;
@@ -341,14 +342,14 @@ public sealed partial class CharacterAnimationController
                 {
                     var anchorWorlds = owner.frozenBoneWorlds ?? owner.BoneWorldMatrices.ToArray();
                     var anchorParents = owner.frozenBoneWorlds is not null ? owner.frozenOutsideParents : owner.outsideParents;
-                    var frozenSample = owner.animator.SkinWorldPose(owner.FrozenWorlds(nextParents), morphPose);
+                    var frozenSample = owner.SkinFrozenWorlds(owner.FrozenWorlds(nextParents), morphPose);
                     var frozenResult = owner.Store(frozenSample, frame, ik, morphs, prepared, softElapsed);
                     owner.outsideParents = nextParents; owner.frozenBoneWorlds = anchorWorlds; owner.frozenOutsideParents = anchorParents;
                     owner.sharedRigidBoneFrame = null; owner.deferredRigidPose = null;
                     return frozenResult;
                 }
             }
-            var sample = evaluation is null ? owner.animator.SkinWorldPose(worlds, morphPose)
+            var sample = evaluation is null ? owner.SkinFrozenWorlds(worlds, morphPose)
                 : evaluation.Complete(worlds, driven, updatedParents ? nextParents : null);
             var savedAnchorWorlds = owner.frozenBoneWorlds; var savedAnchorParents = owner.frozenOutsideParents;
             var savedAnchorVertices = owner.frozenSoftVertices;

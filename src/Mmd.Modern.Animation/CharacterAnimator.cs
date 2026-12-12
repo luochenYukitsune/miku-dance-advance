@@ -15,6 +15,7 @@ namespace Mmd.Modern.Animation;
 /// <summary>Caller-owned sample arrays; no array is reused by subsequent samples.</summary>
 public sealed record CharacterSample
 {
+    internal FrozenAttachmentPose? Attachments { get; set; }
     private readonly SceneVertex[]? vertices;
     private readonly Lazy<SceneVertex[]>? deferredVertices;
     public SceneVertex[] Vertices => vertices ?? deferredVertices!.Value;
@@ -53,10 +54,15 @@ public sealed class CharacterAnimator
     /// skinned vertices; bones, IK, physics and morph weights are still evaluated here.</summary>
     internal bool DeferVertexSkinning { get => deferVertexSkinning; set => deferVertexSkinning = value; }
 
-    // Follow the same parent chain as the final MmdConstraintEvaluator.UpdateWorld.
-    // A late rebuild ignores the subject's own slot, including a whole-model slot at a root.
-    internal (int Subject, Matrix4x4 Frame) FrozenAttachment(int bone, IReadOnlyDictionary<int, Matrix4x4>? parents)
+    // Before a newly bound slot has a completed sample, follow its scheduled parent chain.
+    internal (int Subject, Matrix4x4 Frame) FrozenAttachment(int bone, IReadOnlyDictionary<int, Matrix4x4>? parents,
+        FrozenAttachmentPose? pose)
     {
+        if (pose is not null)
+        {
+            int subject = pose.Subjects[bone];
+            return (subject, FrozenAttachmentPose.Frame(subject, parents));
+        }
         if (parents is not null)
         {
             for (int index = bone; index >= 0; index = rig.Bones[index].ParentIndex)
@@ -69,10 +75,10 @@ public sealed class CharacterAnimator
         return (-1, Matrix4x4.Identity);
     }
 
-    internal Matrix4x4? FrozenRootAttachment(IReadOnlyDictionary<int, Matrix4x4>? parents)
+    internal Matrix4x4? FrozenRootAttachment(IReadOnlyDictionary<int, Matrix4x4>? parents, FrozenAttachmentPose? pose)
     {
         if (rig.Bones.Count == 0) return null;
-        var (subject, frame) = FrozenAttachment(0, parents);
+        var (subject, frame) = FrozenAttachment(0, parents, pose);
         // A collider can survive a slot change. Express each individual binding in
         // model rest space so attaching at the subject's rest position gives identity.
         return subject < 0 ? frame : rig.InverseBindMatrices[subject] * frame;
@@ -276,11 +282,14 @@ public sealed class CharacterAnimator
 
     private CharacterSample SampleCore(double frame, CharacterEvaluationOptions? options)
     {
-        var (world, skin) = SampleWorldPalette(frame, options);
-        return Skin(world, skin, options?.Morphs);
+        var (world, skin, attachments) = SampleWorldPalette(frame, options);
+        var sample = Skin(world, skin, options?.Morphs);
+        sample.Attachments = attachments;
+        return sample;
     }
 
-    private (Matrix4x4[] World, Matrix4x4[] Skin) SampleWorldPalette(double frame, CharacterEvaluationOptions? options)
+    internal (Matrix4x4[] World, Matrix4x4[] Skin, FrozenAttachmentPose? Attachments) SampleWorldPalette(
+        double frame, CharacterEvaluationOptions? options, FrozenAttachmentPose? frozen = null)
     {
         if (!double.IsFinite(frame)) throw new ArgumentOutOfRangeException(nameof(frame));
         var morphs = options?.Morphs;
@@ -288,6 +297,7 @@ public sealed class CharacterAnimator
         var localBoneOverrides = CopyNormalizedLocalBoneOverrides(options?.LocalBoneOverrides);
         var world = new Matrix4x4[rig.Bones.Count]; var skin = new Matrix4x4[rig.Bones.Count];
         var trackWindows = options?.OutsideParentTrackWindows;
+        FrozenAttachmentPose? attachments = null;
         if (rig.HasConstraints || options?.OutsideParents?.Count > 0 || options?.PhysicsDrivenBoneIndices?.Count > 0
             || options?.IkEnabledOverrides?.Count > 0 || trackWindows?.Count > 0)
         {
@@ -301,7 +311,8 @@ public sealed class CharacterAnimator
                     (translations[i], rotations[i]) = EvaluateTrack(tracksByBone[i], frame, window);
                 }
                 ApplyLocalBoneOverrides(localBoneOverrides, translations, rotations);
-                evaluator.Evaluate(world, morphs, options);
+                evaluator.Evaluate(world, morphs, options, frozen);
+                attachments = evaluator.Attachments;
                 for (int i = 0; i < skin.Length; i++) skin[i] = rig.InverseBindMatrices[i] * world[i];
             }
             finally
@@ -325,7 +336,7 @@ public sealed class CharacterAnimator
             world[index] = parent < 0 ? local : local * world[parent];
             skin[index] = rig.InverseBindMatrices[index] * world[index];
         }
-        return (world, skin);
+        return (world, skin, attachments);
     }
 
     private Dictionary<int, BoneLocalTransform>? CopyNormalizedLocalBoneOverrides(IReadOnlyDictionary<int, BoneLocalTransform>? overrides)
@@ -365,7 +376,9 @@ public sealed class CharacterAnimator
         IReadOnlyDictionary<int, Matrix4x4>? afterPhysicsOutsideParents = null)
     {
         CompletePhysicsBoneWorlds(evaluator, world, physicsWorlds, reflectedBoneIndices, options, afterPhysicsOutsideParents);
-        return SkinCompletedPhysicsWorlds(world, options?.Morphs);
+        var sample = SkinCompletedPhysicsWorlds(world, options?.Morphs);
+        sample.Attachments = evaluator.Attachments;
+        return sample;
     }
 
     // The palette is the caller-owned result of CompletePhysicsBoneWorlds, whose options
