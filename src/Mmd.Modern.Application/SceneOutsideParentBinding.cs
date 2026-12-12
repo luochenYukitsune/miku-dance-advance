@@ -53,8 +53,7 @@ public sealed partial class SceneAnimationSession
             {
                 source = GetBoneWorldMatrices(objectId)[boneIndex];
                 var motion = entry.Motion!;
-                using var probe = new CharacterAnimationController(motion.Model, motion.Motion, entry.Object.Source.Surface,
-                    entry.Object.Source.Outline!, allowEmptyMotion: true);
+                using var probe = ConstructController(entry.Object, motion);
                 var parents = EffectiveOutsideParents(objectId, entries, outsideBindings);
                 parents[boneIndex] = Matrix4x4.Identity;
                 probe.SetOutsideParents(parents);
