@@ -1,0 +1,102 @@
+using System.Numerics;
+using Mmd.Modern.Application;
+using Mmd.Modern.Core;
+using Mmd.Modern.Formats;
+using Mmd.Modern.Physics;
+using Mmd.Modern.Physics.Runtime;
+using Xunit;
+using static Mmd.Modern.Tests.RealtimeMotionBoundaryTests;
+
+namespace Mmd.Modern.Tests;
+
+public sealed partial class FrozenConstraintTests
+{
+    [Theory]
+    [InlineData(ProjectPhysicsBackend.BepuMmd, true, true)]
+    [InlineData(ProjectPhysicsBackend.BepuMmd, false, true)]
+    [InlineData(ProjectPhysicsBackend.BepuMmd, true, false)]
+    [InlineData(ProjectPhysicsBackend.BepuMmd, false, false)]
+    [InlineData(ProjectPhysicsBackend.Bullet, true, true)]
+    [InlineData(ProjectPhysicsBackend.Bullet, false, true)]
+    [InlineData(ProjectPhysicsBackend.Bullet, true, false)]
+    [InlineData(ProjectPhysicsBackend.Bullet, false, false)]
+    public void PmmUnboundBallFollowsOnlyTheAttachment(ProjectPhysicsBackend backend, bool shared, bool splitRoots)
+    {
+        var child = Model([Bone("pivot", 1), splitRoots ? Append(3) : Bone("root"), Bone("tip", 0, 1),
+            Bone("aux"), Bone("end", 3, 1), Goal("auxGoal", 4, 1, [3]), Goal("goal", 2, 1, [0], 1, 8)], -1, 2);
+        var parent = Model([Bone("root")], null, 0);
+        var delta = new Vector3(-1, 1, 0);
+        var plan = Import(ParentTrack(child, delta), child, parent);
+        ICharacterPhysicsMutableBackend world = null!;
+        using var playback = new PmmProjectPlayback(plan, new Dictionary<int, OriginalFrameScene>
+            { [0] = Rest(child), [1] = Rest(parent) }, (_, _) => world = ProjectPhysicsRuntime.CreateRigid(backend, Vector3.Zero, null), shared);
+        foreach (bool ik in new[] { false, true })
+        foreach (int parts in new[] { 1, 4, 8 })
+        {
+            playback.Seek(0, ik);
+            var start = new Vector3(0, 2, 0);
+            Near(start, world.GetBodyWorldTransform(0).Translation);
+            for (int i = 1; i <= parts; i++)
+            {
+                playback.Advance((double)i / parts, 1d / (30 * parts), ik);
+                // Half steps may refresh the skin, but cannot consume a collider displacement.
+                float progress = (4 * i / parts) / 4f;
+                Near(splitRoots ? start : start + progress * delta, world.GetBodyWorldTransform(0).Translation);
+            }
+            Near(splitRoots ? Vector3.Zero : delta, playback.GetBoneWorldTransform(0, 0).Translation);
+            Near(Vector3.UnitY, playback.GetBoneWorldTransform(0, 6).Translation);
+            Near(splitRoots && !ik ? Vector3.UnitX : Vector3.UnitY, playback.GetBoneWorldTransform(0, 2).Translation);
+        }
+    }
+
+    private static PmmProjectImportPlan Import(PmmDocument document, PmxModel child, PmxModel parent)
+    {
+        var dir = Directory.CreateTempSubdirectory();
+        try
+        {
+            File.WriteAllBytes(Path.Combine(dir.FullName, "child.pmx"), PmxWriter.ToBytes(child));
+            File.WriteAllBytes(Path.Combine(dir.FullName, "parent.pmx"), PmxWriter.ToBytes(parent));
+            var plan = PmmProjectImport.Prepare(document, Path.Combine(dir.FullName, "scene.pmm"), cancellationToken: Token);
+            Assert.Equal(2, plan.Models.Count);
+            return plan;
+        }
+        finally { dir.Delete(recursive: true); }
+    }
+
+    private static PmmDocument ParentTrack(PmxModel child, Vector3 delta)
+    {
+        var slot = new PmmOutsideParent(0, 1, 0);
+        byte[] linear = Enumerable.Repeat(new byte[] { 20, 20, 107, 107 }, 4).SelectMany(curve => curve).ToArray();
+        var document = new PmmDocument
+        {
+            AnsiCodePage = 932, PanelStates = new byte[7], OutputWidth = 640, OutputHeight = 480, CameraFov = 30,
+            Camera = new() { Position = new(0, 0, -10), Perspective = true, InitialKeyframe = new()
+                { Distance = -10, Perspective = true, Interpolation = new byte[24], Fov = 30, ParentModelIndex = -1, ParentBoneIndex = -1 } },
+            Settings = new() { PhysicsSimulationMode = 1, EdgeColorRgb = [0, 0, 0], UnknownMatrix = new byte[64],
+                SelectionTrailerFlag = 0, CameraLookAtModelIndex = -1, CameraLookAtBoneIndex = -1 },
+            Models = [new()
+            {
+                Name = new(0, "child", []), Path = new(0, "child.pmx", []), Visible = true,
+                SelectedMorphIndices = [-1, -1, -1, -1], OutsideParentSubjectBoneIndices = [-1],
+                BoneNames = child.Bones.Select(b => new PmmString(0, b.Name, [])).ToArray(),
+                InitialBoneKeyframes = child.Bones.Select((_, i) => new PmmBoneKeyframe
+                    { ObjectIndex = i, Rotation = Quaternion.Identity, Interpolation = linear }).ToArray(),
+                BoneStates = child.Bones.Select((_, i) => new PmmBoneState(i, Vector3.Zero, Quaternion.Identity, false, false, 0)).ToArray(),
+                InitialModelKeyframe = new() { Visible = true, OutsideParents = [slot] },
+                OutsideParentStates = [new(0, 0, int.MaxValue, slot)]
+            }, new()
+            {
+                Index = 1, TransformOrderIndex = 1, DrawOrderIndex = 1, LastFrame = 1, Visible = true,
+                Name = new(0, "parent", []), Path = new(0, "parent.pmx", []), SelectedMorphIndices = [-1, -1, -1, -1],
+                BoneNames = [new(0, "root", [])], BoneStates = [new(0, Vector3.Zero, Quaternion.Identity, false, false, 0)],
+                InitialBoneKeyframes = [new() { NextIndex = 1, Rotation = Quaternion.Identity, Interpolation = linear }],
+                BoneKeyframes = [new() { RecordIndex = 1, ObjectIndex = 1, Frame = 1, Translation = delta,
+                    Rotation = Quaternion.Identity, Interpolation = linear }], InitialModelKeyframe = new() { Visible = true }
+            }],
+            Light = new() { Color = Vector3.One, Direction = -Vector3.UnitY, InitialKeyframe = new() { Color = Vector3.One, Direction = -Vector3.UnitY } },
+            Gravity = new() { InitialKeyframe = new() { NextIndex = 1, Direction = -Vector3.UnitY, Acceleration = 0 },
+                Keyframes = [new() { ObjectIndex = 1, Frame = 3, Direction = -Vector3.UnitY, Acceleration = 0 }] }
+        };
+        return PmmReader.Read(new MemoryStream(PmmWriter.ToBytes(document)), new() { AnsiCodePage = 932 });
+    }
+}

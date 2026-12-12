@@ -9,7 +9,7 @@ using static Mmd.Modern.Tests.RealtimeMotionBoundaryTests;
 
 namespace Mmd.Modern.Tests;
 
-public sealed class FrozenConstraintTests
+public sealed partial class FrozenConstraintTests
 {
     private static CancellationToken Token => TestContext.Current.CancellationToken;
 
@@ -278,7 +278,7 @@ public sealed class FrozenConstraintTests
         IkLinks = links.Select(i => new PmxIkLink(i, false, Vector3.Zero, Vector3.Zero)).ToArray()
     };
 
-    private static PmxModel Model(PmxBone[] bones, int body, int vertex, bool impulse = false)
+    private static PmxModel Model(PmxBone[] bones, int? body, int vertex, bool impulse = false)
     {
         var source = BepuWorkflowFixture.Model();
         var model = new PmxModel
@@ -286,7 +286,7 @@ public sealed class FrozenConstraintTests
             Header = source.Header, Name = "child", EnglishName = "", Comment = "", EnglishComment = "",
             Faces = source.Faces, Materials = source.Materials, Textures = [], DisplayFrames = [], SoftBodies = [], Joints = [],
             Bones = bones, Vertices = BallVertices(Vector3.Zero, vertex), Morphs = impulse ? FreeBall().Morphs : [],
-            RigidBodies = [Ball(body, new(0, 2, 0), PmxRigidBodyOperation.Dynamic)]
+            RigidBodies = body is int bone ? [Ball(bone, new(0, 2, 0), PmxRigidBodyOperation.Dynamic)] : []
         };
         return PmxReader.Read(new MemoryStream(PmxWriter.ToBytes(model)));
     }

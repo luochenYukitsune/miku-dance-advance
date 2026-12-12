@@ -76,13 +76,8 @@ public sealed partial class SceneAnimationSession
         public void AddPhysical(int index, Entry entry, CharacterAnimationController.SharedPreparedPhysicsSample pose,
             IReadOnlySet<int> disabled, bool frozen, bool applyImpulses, bool deferPreview)
         {
-            var sample = new SharedPhysicsActorSample(entry.Object.Id, pose.BeforePhysicsBoneWorlds)
-            {
-                ReflectionDestination = pose.ReflectionDestination,
-                RootAttachment = frozen ? entry.Controller!.RootAttachment : null,
-                DisplayOnly = clock.IsDisplayOnly(frozen, entry.Controller!.DurationFrames),
-                Frozen = frozen, Impulses = applyImpulses ? pose.Impulses : [], DisabledBoneIndices = disabled,
-            };
+            var sample = pose.CreateActorSample(entry.Object.Id, disabled, frozen, applyImpulses,
+                clock.IsDisplayOnly(frozen, entry.Controller!.DurationFrames));
             PhysicalSlots[index] = Physical.Count;
             DisabledBones[index] = disabled;
             PreparedWorlds[index] = pose.BeforePhysicsBoneWorlds;

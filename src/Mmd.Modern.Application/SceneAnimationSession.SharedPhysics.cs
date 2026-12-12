@@ -784,8 +784,8 @@ public sealed partial class SceneAnimationSession
 
     private void AnchorStoppedActor(Entry entry, SharedCharacterPhysicsSession? candidate = null)
     {
-        if (!ContinueAfterMotionEnd && entry.Controller is { HasFinalBonePose: true, RootAttachment: { } attachment })
-            (candidate ?? ActorWorld(entry, sharedWorld)!).SetFrozenRoot(entry.Object.Id, attachment);
+        if (!ContinueAfterMotionEnd)
+            entry.Controller!.AnchorStoppedActor(candidate ?? ActorWorld(entry, sharedWorld)!, entry.Object.Id);
     }
 
     private void CommitPendingSampleCompletion(Entry[] source,

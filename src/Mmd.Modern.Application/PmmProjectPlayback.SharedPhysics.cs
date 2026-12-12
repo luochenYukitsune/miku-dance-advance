@@ -267,8 +267,8 @@ public sealed partial class PmmProjectPlayback
                 physicalDisabled[id] = disabled;
                 var preparation = controller.BeginSharedPhysicsSample(local, ik, morphs, disabled, sampleFrozen);
                 preparedWorlds[id] = preparation.BeforePhysicsBoneWorlds;
-                var input = new SharedPhysicsActorSample(SharedActorId(id), preparation.BeforePhysicsBoneWorlds)
-                    { ReflectionDestination = preparation.ReflectionDestination, DisabledBoneIndices = disabled, Frozen = frozen, Impulses = preparation.Impulses };
+                var input = preparation.CreateActorSample(SharedActorId(id), disabled, frozen,
+                    applyImpulses: true, displayOnly: frozen && !step);
                 pending.Add((id, preparation, input));
                 pendingById[id] = (preparation, input);
                 var world = PmmWorld(id);
@@ -324,6 +324,8 @@ public sealed partial class PmmProjectPlayback
                 {
                     entry.Frame = PmmSharedLocalFrame(entry, item.Pose.Complete(results[item.Input.ActorId],
                         PmmSoftRigidWorlds(id), reset ? null : step && !item.Input.Frozen ? CharacterPhysicsSession.FixedStepSeconds : 0, afterOutside));
+                    if (!saved && !item.Input.Frozen)
+                        controller.AnchorStoppedActor(PmmWorld(id), item.Input.ActorId);
                     if (afterOutside is not null) updatedInPhase3.Add(id);
                 }
                 else if (softOnlyById.TryGetValue(id, out var softItem))

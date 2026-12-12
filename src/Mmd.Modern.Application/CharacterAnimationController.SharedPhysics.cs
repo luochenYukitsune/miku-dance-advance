@@ -18,7 +18,13 @@ public sealed partial class CharacterAnimationController
 
     // A frozen IK chain can reuse completed bones or reevaluate them against a moving
     // parent. Only the attachment has the same meaning on both sides of the IK solve.
-    internal Matrix4x4? RootAttachment => animator.FrozenRootAttachment(outsideParents, attachmentPose);
+    private Matrix4x4? RootAttachment => animator.FrozenRootAttachment(outsideParents, attachmentPose);
+
+    internal void AnchorStoppedActor(SharedCharacterPhysicsSession world, Guid id)
+    {
+        if (HasFinalBonePose && RootAttachment is { } attachment)
+            world.SetFrozenRoot(id, attachment);
+    }
 
     private sealed record DeferredRigidPose(double Frame, bool Ik, bool Morphs, PreparedMorphs Prepared,
         Matrix4x4[] Worlds, IReadOnlyList<Matrix4x4> PublishedWorldView);
@@ -248,6 +254,15 @@ public sealed partial class CharacterAnimationController
         internal Matrix4x4[]? ReflectionDestination => evaluation is null ? null : reflectionBuffer ??=
             Interlocked.Exchange(ref owner.sharedReflectionBuffer, null) ?? new Matrix4x4[BeforePhysicsBoneWorlds.Length];
         public Matrix4x4[] BeforePhysicsBoneWorlds { get; } = before;
+        internal SharedPhysicsActorSample CreateActorSample(Guid id, IReadOnlySet<int> disabled,
+            bool frozen, bool applyImpulses, bool displayOnly) => new(id, BeforePhysicsBoneWorlds)
+        {
+            ReflectionDestination = ReflectionDestination,
+            RootAttachment = frozen ? owner.RootAttachment : null,
+            DisplayOnly = displayOnly, Frozen = frozen, DisabledBoneIndices = disabled,
+            Impulses = applyImpulses ? Impulses : []
+        };
+
         public SceneVertex[] BeforePhysicsVertices() => owner.animator.SkinWorldPose(BeforePhysicsBoneWorlds, morphPose).Vertices;
         public CharacterBodyImpulse[] Impulses => CreateBodyImpulses(prepared.Channels.Impulses);
         /// <summary>Unpublished rigid intermediate boundary. Retain the completed bone snapshot for
