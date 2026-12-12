@@ -128,13 +128,22 @@ public sealed class CharacterPhysicsSession : IDisposable
     /// <summary>Input is immutable. Returns a fresh array after physics and hierarchy propagation.</summary>
     public Matrix4x4[] Advance(double elapsedSeconds, ReadOnlySpan<Matrix4x4> animatedBoneWorlds,
         ReadOnlySpan<CharacterBodyImpulse> impulses = default, Action? beforeStep = null)
+        => Advance(elapsedSeconds, animatedBoneWorlds, impulses, beforeStep, elapsedSeconds);
+
+    // A single advance can include time after the motion stops. Use the same fractional
+    // remainder and substep budget for the driven interval and subsequent free motion.
+    internal Matrix4x4[] Advance(double elapsedSeconds, ReadOnlySpan<Matrix4x4> animatedBoneWorlds,
+        ReadOnlySpan<CharacterBodyImpulse> impulses, Action? beforeStep, double impulseSeconds)
     {
         ObjectDisposedException.ThrowIf(disposed, this);
         if (!double.IsFinite(elapsedSeconds) || elapsedSeconds < 0 || elapsedSeconds > 86400) throw new ArgumentOutOfRangeException(nameof(elapsedSeconds));
         ValidatePose(animatedBoneWorlds);
         ValidateImpulses(impulses);
+        static int Steps(double seconds) => (int)Math.Floor((seconds + 1e-12) / FixedStepSeconds);
+        int requested = Steps(accumulator + elapsedSeconds);
+        int impulseSteps = impulses.IsEmpty ? 0
+            : impulseSeconds >= elapsedSeconds ? requested : Steps(accumulator + impulseSeconds);
         accumulator += elapsedSeconds;
-        int requested = (int)Math.Floor((accumulator + 1e-12) / FixedStepSeconds);
         accumulator = Math.Max(0, accumulator - requested * FixedStepSeconds);
         LastStepCount = Math.Min(MaximumSubsteps, requested);
         DiscardedSeconds += (requested - LastStepCount) * FixedStepSeconds;
@@ -147,7 +156,7 @@ public sealed class CharacterPhysicsSession : IDisposable
             : reuse ? kinematicTargets : new Matrix4x4[kinematicBodyIndices.Length];
         var batchBuffer = LastStepCount == 0 || kinematicBodyIndices.Length == 0 ? []
             : reuse ? kinematicBatchBuffer : new PhysicsKinematicTargetBatchItem[kinematicBodyIndices.Length];
-        CharacterBodyImpulse[]? rentedImpulses = LastStepCount > 0 && impulses.Length > 0
+        CharacterBodyImpulse[]? rentedImpulses = impulseSteps > 0
             ? ArrayPool<CharacterBodyImpulse>.Shared.Rent(impulses.Length)
             : null;
         try
@@ -168,7 +177,7 @@ public sealed class CharacterPhysicsSession : IDisposable
             {
                 // Resolve the complete sample before mutating this step. A local impulse follows the
                 // body's simulated orientation at this boundary, not the animated bone's rotation.
-                if (impulses.Length > 0)
+                if (step < impulseSteps)
                 {
                     worldImpulses.Clear();
                     for (int j = 0; j < impulses.Length; j++)
@@ -203,7 +212,7 @@ public sealed class CharacterPhysicsSession : IDisposable
                             backend.SetKinematicTarget(kinematicBodyIndices[k], Interpolate(starts[k], targets[k], fraction), (float)FixedStepSeconds);
                     }
                 }
-                if (impulses.Length > 0)
+                if (step < impulseSteps)
                 {
                     for (int j = 0; j < worldImpulses.Length; j++)
                     {

@@ -194,7 +194,15 @@ public sealed partial class SceneAnimationSession : IDisposable
     public IReadOnlyList<SceneActorPlaybackState> Actors { get { RequireAlive(); if (!IsFaulted) CompletePreviewLeaves(); return states; } }
     /// <summary>Maximum imported motion length. Seek may inspect a later integer frame; actor poses still clamp.</summary>
     public uint DurationFrames { get; private set; }
+    /// <summary>Absolute source frame, including fractional playback and any nonzero start.
+    /// Divide by FramesPerSecond for source-relative environment time. Fixed solver steps and
+    /// output presentation timestamps have separate origins and do not drive this clock.</summary>
     public double CurrentFrame { get; private set; }
+    /// <summary>Opt in at construction for a realtime host. Advance keeps the scene clock and
+    /// physics running past each clip and the scene duration, holding authored inputs at their
+    /// last local frame. The default freezes finished actors and stops at the scene end.
+    /// This policy belongs to this session only and is never saved in a project.</summary>
+    public bool ContinueAfterMotionEnd { get; init; }
     public bool IsFaulted { get; private set; }
     /// <summary>The first failed evaluation that may have changed the owned solver state.
     /// Retained until an explicit recovery succeeds, so later guards cannot hide the original cause.</summary>
@@ -224,32 +232,57 @@ public sealed partial class SceneAnimationSession : IDisposable
         return Evaluate(frame, 0, true, cancellationToken);
     }
 
-    /// <summary>One shared 30fps clock. Finished actors, including their physical pose, remain frozen.</summary>
+    /// <summary>Advances all actors by elapsed seconds on the shared 30 fps source clock.
+    /// Pause by retaining the last sample or passing zero. Use Seek to restart solver history.
+    /// With ContinueAfterMotionEnd the clock can advance up to the maximum VMD frame.</summary>
     public OriginalFrameScene Advance(double elapsedSeconds, CancellationToken cancellationToken = default)
     {
-        RequireHealthyWithoutPreviewCompletion(); cancellationToken.ThrowIfCancellationRequested();
-        if (!double.IsFinite(elapsedSeconds) || elapsedSeconds < 0 || elapsedSeconds > 86400)
-            throw new ArgumentOutOfRangeException(nameof(elapsedSeconds));
+        var (target, elapsed) = ResolveAdvance(elapsedSeconds, cancellationToken);
         CompletePreviewLeaves(cancellationToken);
-        double target = Math.Max(CurrentFrame, Math.Min(DurationFrames, CurrentFrame + elapsedSeconds * FramesPerSecond));
         if (target == CurrentFrame) return published;
         // Reject unsupported soft catch-up before any actor can mutate its existing solver.
         if (entries.Any(entry => entry.Controller is { SoftBodiesEnabled: true } controller
-            && (Math.Min(target, controller.DurationFrames) - Math.Min(CurrentFrame, controller.DurationFrames)) / FramesPerSecond > 10))
+            && ActorTime(controller, target, elapsed).ElapsedSeconds > 10))
             throw new ArgumentOutOfRangeException(nameof(elapsedSeconds), "Soft-body playback supports at most ten seconds per advance; split larger clock advances.");
-        return Evaluate(target, (target - CurrentFrame) / FramesPerSecond, false, cancellationToken);
+        return Evaluate(target, elapsed, false, cancellationToken);
     }
+
+    private (double Target, double ElapsedSeconds) ResolveAdvance(double elapsedSeconds, CancellationToken token)
+    {
+        RequireHealthyWithoutPreviewCompletion(); token.ThrowIfCancellationRequested();
+        if (!double.IsFinite(elapsedSeconds) || elapsedSeconds < 0 || elapsedSeconds > 86400)
+            throw new ArgumentOutOfRangeException(nameof(elapsedSeconds));
+        double target = CurrentFrame + elapsedSeconds * FramesPerSecond;
+        if (ContinueAfterMotionEnd)
+        {
+            if (target > uint.MaxValue) throw new ArgumentOutOfRangeException(nameof(elapsedSeconds));
+            return (target, elapsedSeconds);
+        }
+        target = Math.Max(CurrentFrame, Math.Min(DurationFrames, target));
+        return (target, (target - CurrentFrame) / FramesPerSecond);
+    }
+
+    private (double ElapsedSeconds, double? ImpulseSeconds) ActorTime(CharacterAnimationController controller,
+        double target, double elapsed)
+    {
+        double motionSeconds = Math.Min(elapsed, (Math.Min(target, controller.DurationFrames)
+            - Math.Min(CurrentFrame, controller.DurationFrames)) / FramesPerSecond);
+        if (!ContinueAfterMotionEnd) return (motionSeconds, motionSeconds);
+        return (elapsed, motionSeconds > 0 ? motionSeconds : null);
+    }
+
+    private bool IsActorFrozen(CharacterAnimationController controller, double prior)
+        => prior >= controller.DurationFrames && (!ContinueAfterMotionEnd || !controller.PhysicsEnabled);
+
+    // Holding an authored end pose must not keep firing its impulse morphs into a live world.
+    private bool ShouldApplyMotionImpulses(CharacterAnimationController controller, double frame)
+        => !ContinueAfterMotionEnd || frame <= controller.DurationFrames;
 
     // Several clock advances may precede a render capture. Keep the solver clock, but defer
     // only independent visual leaves until an actual consumer reads them.
     internal void AdvancePreview(double elapsedSeconds, CancellationToken cancellationToken = default)
     {
-        RequireAlive();
-        if (IsFaulted) throw new InvalidOperationException("The session failed during evaluation; perform a successful Seek before continuing.", FaultCause);
-        cancellationToken.ThrowIfCancellationRequested();
-        if (!double.IsFinite(elapsedSeconds) || elapsedSeconds < 0 || elapsedSeconds > 86400)
-            throw new ArgumentOutOfRangeException(nameof(elapsedSeconds));
-        double target = Math.Max(CurrentFrame, Math.Min(DurationFrames, CurrentFrame + elapsedSeconds * FramesPerSecond));
+        var (target, elapsed) = ResolveAdvance(elapsedSeconds, cancellationToken);
         if (target == CurrentFrame) return;
         // Only the existing rigid shared/PMM orchestration has the boundary guarantees needed
         // for this optimization. All other paths retain their established full evaluation.
@@ -261,7 +294,7 @@ public sealed partial class SceneAnimationSession : IDisposable
             return;
         }
         previewWorking = new(previewLeaves);
-        try { _ = EvaluateShared(target, (target - CurrentFrame) / FramesPerSecond, false, cancellationToken); }
+        try { _ = EvaluateShared(target, elapsed, false, cancellationToken); }
         finally { previewWorking = null; }
     }
 
@@ -340,7 +373,7 @@ public sealed partial class SceneAnimationSession : IDisposable
         var next = (Entry[])entries.Clone(); bool changed = false;
         try
         {
-            if (CanEvaluateInParallel(next, frame, reset, token, out var workIndices))
+            if (CanEvaluateInParallel(next, reset, token, out var workIndices))
             {
                 int degree = Math.Min(workIndices.Count, Math.Clamp(Environment.ProcessorCount, 1, 16));
                 var localFrames = new OriginalFrameScene?[workIndices.Count];
@@ -386,9 +419,7 @@ public sealed partial class SceneAnimationSession : IDisposable
                     token.ThrowIfCancellationRequested();
                     var entry = next[i]; var controller = entry.Controller;
                     if (controller is null) continue;
-                    double local = Math.Min(frame, controller.DurationFrames);
-                    double prior = Math.Min(CurrentFrame, controller.DurationFrames);
-                    if (!reset && local <= prior) continue;
+                    if (!reset && IsActorFrozen(controller, CurrentFrame)) continue;
                     try
                     {
                         if (TryEvaluateEntry(entry, frame, elapsed, reset, parents: null, frozenAttachment: false, out var localFrame))
@@ -406,14 +437,13 @@ public sealed partial class SceneAnimationSession : IDisposable
                 {
                     token.ThrowIfCancellationRequested(); var entry = next[i]; var controller = entry.Controller;
                     if (controller is null) continue;
-                    double local = Math.Min(frame, controller.DurationFrames);
-                    double prior = Math.Min(CurrentFrame, controller.DurationFrames);
+                    bool frozen = !reset && IsActorFrozen(controller, CurrentFrame);
                     bool attached = HasOutsideBinding(outsideBindings, entry.Object.Id);
-                    if (!reset && local <= prior && !attached) continue;
+                    if (frozen && !attached) continue;
                     try
                     {
                         var parents = attached ? EffectiveOutsideParents(entry.Object.Id, next, outsideBindings) : null;
-                        bool frozenAttachment = !reset && attached && local <= prior
+                        bool frozenAttachment = frozen && attached
                             && !controller.RequiresFullEvaluationForFrozenOutsideParents(parents, trackWindowChanged: false);
                         if (TryEvaluateEntry(entry, frame, elapsed, reset, parents, frozenAttachment, out var localFrame))
                         {
@@ -433,7 +463,7 @@ public sealed partial class SceneAnimationSession : IDisposable
         catch (Exception error) { MarkFault(error); throw; } // Controllers may already have advanced. Only a successful Seek can recover.
     }
 
-    private bool CanEvaluateInParallel(Entry[] next, double frame, bool reset, CancellationToken token, out List<int> workIndices)
+    private bool CanEvaluateInParallel(Entry[] next, bool reset, CancellationToken token, out List<int> workIndices)
     {
         workIndices = [];
         if (token.CanBeCanceled || outsideBindings.Length != 0 || PoseEvaluationEventSource.Log.IsEnabled()) return false;
@@ -446,9 +476,7 @@ public sealed partial class SceneAnimationSession : IDisposable
             var entry = next[i];
             if (entry.Controller is not { } controller) continue;
             if (controller.SoftBodiesEnabled) return false;
-            double local = Math.Min(frame, controller.DurationFrames);
-            double prior = Math.Min(CurrentFrame, controller.DurationFrames);
-            if (!reset && local <= prior) continue;
+            if (!reset && IsActorFrozen(controller, CurrentFrame)) continue;
             if (!controller.SupportsConcurrentIndependentPhysics || !controllers.Add(controller)
                 || entry.Motion is not { } motion
                 || (models.Add(motion.Model) && !StandardPreviewModel(motion.Model)))
@@ -470,12 +498,16 @@ public sealed partial class SceneAnimationSession : IDisposable
     {
         var controller = entry.Controller!;
         double local = Math.Min(frame, controller.DurationFrames);
-        double prior = Math.Min(CurrentFrame, controller.DurationFrames);
         if (parents is not null && !frozenAttachment) controller.SetOutsideParents(parents);
         var motion = entry.Motion!;
-        var pose = reset ? controller.ResetPhysics((uint)local, motion.IkEnabled, motion.MorphsEnabled)
-            : frozenAttachment ? controller.RefreshFrozenOutsideParents(parents!)
-            : controller.Advance(local, Math.Min(elapsed, (local - prior) / FramesPerSecond), motion.IkEnabled, motion.MorphsEnabled);
+        (OriginalStyleScene Surface, OriginalOutlineData Outline) pose;
+        if (reset) pose = controller.ResetPhysics((uint)local, motion.IkEnabled, motion.MorphsEnabled);
+        else if (frozenAttachment) pose = controller.RefreshFrozenOutsideParents(parents!);
+        else
+        {
+            var time = ActorTime(controller, frame, elapsed);
+            pose = controller.Advance(local, time.ElapsedSeconds, motion.IkEnabled, motion.MorphsEnabled, time.ImpulseSeconds);
+        }
         if (!ReferenceEquals(pose.Surface, entry.LocalFrame.Surface) || !ReferenceEquals(pose.Outline, entry.LocalFrame.Outline))
         {
             localFrame = new OriginalFrameScene(pose.Surface, pose.Outline, entry.Object.Source.OutlineOptions,

@@ -635,7 +635,7 @@ public sealed partial class SceneAnimationSession
                     ControlGroundParents(entry.Object.Id, frame), (parentIdx, _) => preview[source[parentIdx].Object.Id]);
                 preview.Add(entry.Object.Id, controller.PreviewCoupledBoundary(Math.Min(frame, controller.DurationFrames),
                     entry.Motion!.IkEnabled, entry.Motion.MorphsEnabled, parents, ControlDisabled(entry.Object.Id, frame),
-                    !initializing && !reset && prior >= controller.DurationFrames, ControlTrackWindows(entry.Object.Id, frame)));
+                    !initializing && !reset && IsActorFrozen(controller, prior), ControlTrackWindows(entry.Object.Id, frame)));
             }
         }
         if (!initializing) ApplyControlGravity(source, frame, reset, step);
@@ -816,7 +816,7 @@ public sealed partial class SceneAnimationSession
                 var controller = entry.Controller;
                 if (controller is null) continue;
                 double local = Math.Min(frame, controller.DurationFrames);
-                bool frozen = !initializing && !reset && prior >= controller.DurationFrames;
+                bool frozen = !initializing && !reset && IsActorFrozen(controller, prior);
                 var bindings = topology.BindingsByIndex[index];
                 var parentIndices = topology.ParentActorIndicesByBinding[index];
                 var groundParents = boundaryGraph is not null ? boundaryGraph.GroundByIndex[index] : ControlGroundParents(entry.Object.Id, frame);
@@ -957,7 +957,8 @@ public sealed partial class SceneAnimationSession
                         bool deferPreview = physicalPreviewSwitchEnabled && !item.Frozen
                             && item.Bindings.Length == 0 && item.GroundParents.Length == 0
                             && item.LocalFrame < controller.DurationFrames;
-                        poses.AddPhysical(index, entry.Object.Id, preparation, item.Disabled!, item.Frozen, !initializing, deferPreview);
+                        poses.AddPhysical(index, entry.Object.Id, preparation, item.Disabled!, item.Frozen,
+                            !initializing && ShouldApplyMotionImpulses(controller, frame), deferPreview);
                         preparations[w] = null; // The boundary now owns this worker's preparation.
                     }
                 }

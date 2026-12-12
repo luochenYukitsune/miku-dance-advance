@@ -94,7 +94,7 @@ public sealed partial class SceneAnimationSession
             if (activeActors is not null && !activeActors.Contains(entry.Object.Id)) continue;
             var motion = entry.Motion!; double local = Math.Min(frame, controller.DurationFrames);
             bool edited = interactiveObjectId == entry.Object.Id;
-            bool frozen = !initializing && !reset && !edited && prior >= controller.DurationFrames;
+            bool frozen = !initializing && !reset && !edited && IsActorFrozen(controller, prior);
             var overrides = edited ? localBoneOverrides : null;
             var bindings = topology.BindingsByIndex[index];
             var parentIndices = topology.ParentActorIndicesByBinding[index];
@@ -240,7 +240,8 @@ public sealed partial class SceneAnimationSession
                     && !interactiveObjectId.HasValue && !frozen && !attached && local < controller.DurationFrames
                     && requiredParents is not null
                     && AppContext.TryGetSwitch(PhysicalPreviewSwitch, out bool enabled) && enabled;
-                poses.AddPhysical(index, entry.Object.Id, preparation, disabled, frozen, !initializing && !interactiveObjectId.HasValue, deferPreview);
+                poses.AddPhysical(index, entry.Object.Id, preparation, disabled, frozen,
+                    !initializing && !interactiveObjectId.HasValue && ShouldApplyMotionImpulses(controller, frame), deferPreview);
             }
             catch { preparation.Dispose(); throw; }
         }

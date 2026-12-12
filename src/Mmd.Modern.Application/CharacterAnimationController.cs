@@ -402,6 +402,10 @@ public sealed partial class CharacterAnimationController : IDisposable
     }
     /// <summary>Continuous playback only. Explicit seeks use ResetPhysics/Sample to clear physical history.</summary>
     public (OriginalStyleScene Surface,OriginalOutlineData Outline) Advance(double frame,double elapsedSeconds,bool enableIk=true,bool enableMorphs=true,bool applyImpulses=true)
+        =>Advance(frame,elapsedSeconds,enableIk,enableMorphs,impulseSeconds:applyImpulses?elapsedSeconds:null);
+
+    internal (OriginalStyleScene Surface,OriginalOutlineData Outline) Advance(double frame,double elapsedSeconds,
+        bool enableIk,bool enableMorphs,double? impulseSeconds)
     {
         ObjectDisposedException.ThrowIf(disposed,this);
         if(!double.IsFinite(frame)||frame<0)throw new ArgumentOutOfRangeException(nameof(frame));
@@ -418,10 +422,12 @@ public sealed partial class CharacterAnimationController : IDisposable
             return SampleAt(frame,enableIk,enableMorphs);
         }
         var physicalMorphs=PrepareMorphs(frame,enableMorphs);
-        CharacterBodyImpulse[] impulses=applyImpulses && physicalMorphs.Channels.Impulses.Count>0
+        CharacterBodyImpulse[] impulses=impulseSeconds.HasValue && physicalMorphs.Channels.Impulses.Count>0
             ? CreateBodyImpulses(physicalMorphs.Channels.Impulses)
             : Array.Empty<CharacterBodyImpulse>();
-        return Store(physics.Advance(frame,elapsedSeconds,Evaluation(frame,enableIk,enableMorphs),impulses),frame,enableIk,enableMorphs,physicalMorphs,elapsedSeconds);
+        var pose=physics.Advance(frame,elapsedSeconds,Evaluation(frame,enableIk,enableMorphs),impulses,
+            impulseSeconds.GetValueOrDefault());
+        return Store(pose,frame,enableIk,enableMorphs,physicalMorphs,elapsedSeconds);
     }
     private static CharacterBodyImpulse[] CreateBodyImpulses(IReadOnlyList<PmxRigidBodyImpulse> impulses)
     {
