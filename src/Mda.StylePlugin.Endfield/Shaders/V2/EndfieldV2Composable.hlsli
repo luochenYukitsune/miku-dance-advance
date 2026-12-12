@@ -414,7 +414,7 @@ MdaV2SurfaceOutput MdaV2EvaluateSurface(MdaV2SurfaceInput sIn, DrawConstantsData
             {
                 float3 autoIncident = 0.0;
                 float3 autoBudgetUsed = 0.0;
-                uint clampedLights = min(nativeCount, 128u);
+                uint clampedLights = min(nativeCount, MDA_MAX_LIGHT_SAMPLES);
                 for (uint li = 0u; li < clampedLights; li++)
                 {
                     NativeLightGpu nl = LoadNativeLight(nativeBuf, li);
@@ -423,9 +423,8 @@ MdaV2SurfaceOutput MdaV2EvaluateSurface(MdaV2SurfaceInput sIn, DrawConstantsData
                     if (isnan(nlIntensity) || isinf(nlIntensity) || nlIntensity <= 1e-5)
                         continue;
 
-                    uint nlBit = 1u << min((uint)round(max(nl.ConeAndFlags.z, 0.0)), 31u);
                     bool explicitMatch;
-                    float nlWeight = MdaV2ResolveNativeLightMatchWeight(drawData, nlBit, isStage, explicitMatch);
+                    float nlWeight = MdaV2ResolveNativeLightMatchWeight(drawData, nl, isStage, explicitMatch);
                     if (nlWeight <= 0.0)
                         continue;
 

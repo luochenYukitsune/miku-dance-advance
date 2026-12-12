@@ -102,7 +102,10 @@ public sealed record ViewModernV2Options(
             TerminatorWarmBandStrength: Math.Clamp(TerminatorWarmBandStrength * LightingFeedbackStrength, 0f, 1f),
             ShadowHueShift: ShadowHueShift,
             HairAnisotropicSpecularStrength: Math.Clamp(HairAnisotropicSpecularStrength * LightingFeedbackStrength, 0f, 2f),
-            CharacterSpecularIblStrength: Math.Clamp(fbDefaults.CharacterSpecularIblStrength * LightingFeedbackStrength, 0f, 2f))
+            // SurfaceResponse already fades the whole surface below 1. Only boost the
+            // reflection gain above 1 so that the view slider never attenuates it twice.
+            CharacterSpecularIblStrength: LightingFeedbackStrength == 0f
+                ? 0f : Math.Max(fbDefaults.CharacterSpecularIblStrength, LightingFeedbackStrength))
         {
             SurfaceResponse = Math.Min(LightingFeedbackStrength, 1f),
         };

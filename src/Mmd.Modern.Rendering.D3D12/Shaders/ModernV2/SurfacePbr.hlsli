@@ -38,15 +38,6 @@ float MdaV2SurfaceResponse(bool isCharacter, bool skyCharacter)
     return !isCharacter && MdaV2HasSpecularSky(skyCharacter) ? 1.0 : g_PbrIblParams.w;
 }
 
-// The final palette blend already applies the feedback response. Apply only the
-// remaining IBL gain here, retaining independent core overrides and strengths above one.
-float MdaV2CharacterIblGain()
-{
-    float strength = g_PbrIblParams.y;
-    float blend = max(saturate(strength), g_PbrIblParams.w);
-    return blend > 0.0 ? strength / blend : 0.0;
-}
-
 // A metal draw can share one atlas with enamel and gemstones. Preserve their
 // local hue in the diffuse lobe and filter broad reflections by pigment.
 float MdaV2PigmentMask(float3 albedo)
@@ -109,7 +100,7 @@ float MdaV2ComputeSphereAddResidualScale(DrawConstantsData mat, uint surfaceClas
         return 1.0;
     if (mat.SurfacePbrParams0.z <= 1e-4)
         return 1.0;
-    float iblStrength = isCharacter ? saturate(MdaV2CharacterIblGain()) : 1.0;
+    float iblStrength = isCharacter ? saturate(g_PbrIblParams.y) : 1.0;
     return saturate(1.0 - saturate(mat.SurfacePbrParams1.w) * iblStrength);
 }
 
@@ -468,7 +459,7 @@ float3 MdaV2EvaluateHairStrandIbl(
     DrawConstantsData mat, float3 strandT, float3 shadingN, float3 viewDir, MdaV2ReflectionLight source,
     float litFactor)
 {
-    float gain = MdaV2CharacterIblGain();
+    float gain = g_PbrIblParams.y;
     if (mat.SurfacePbrParams0.z <= 1e-4 || gain <= 0.0)
         return 0.0;
 
@@ -505,7 +496,7 @@ float3 MdaV2EvaluateClassSpecularIbl(
     MdaV2ReflectionLight source)
 {
     float rawNdotv = dot(shadingN, viewDir);
-    float charIblScale = isCharacter ? MdaV2CharacterIblGain() : 1.0;
+    float charIblScale = isCharacter ? g_PbrIblParams.y : 1.0;
     if (charIblScale <= 0.0 || specularIblWeight <= 1e-4 || rawNdotv <= 0.0)
         return float3(0.0, 0.0, 0.0);
 
@@ -616,7 +607,7 @@ float3 MdaV2EvaluateSurfacePbr(
     if (response < 1.0)
     {
         float specRaw = MdaV2PmxHighlight(ndoth, shininess, isCharacter && mat.MaterialMeta.x != MDA_ROLE_METAL);
-        if (isCharacter && mat.MaterialMeta.x == MDA_ROLE_SKIN && shininess > 1.5)
+        if (isCharacter && surfaceClass == MDA_SURFACE_CLASS_SKIN && shininess > 1.5)
             specRaw *= 0.25;
         neutralSpec = mat.SpecularAndPower.rgb * activeSpecLight * (specRaw * litFactor) + sphere;
         if (response <= 0.0)

@@ -303,6 +303,29 @@ public sealed class ModernV2EngineTests
     }
 
     [Fact]
+    public void FaceBasisKeepsTheHeadUpAxisDuringPitch()
+    {
+        SceneVertex[] vertices =
+        [
+            new(new(-1, -1, 0), -Vector3.UnitZ, new(0, 1)),
+            new(new(1, -1, 0), -Vector3.UnitZ, new(1, 1)),
+            new(new(0, 1, 0), -Vector3.UnitZ, new(0, 0)),
+        ];
+        var face = new SceneMaterial("Face", 0, 3, Vector4.One, Vector3.Zero, Vector3.Zero, 1f);
+        foreach (float y in new[] { -0.97999f, -0.98001f, -1f, 1f })
+        {
+            var rotation = Matrix4x4.CreateRotationX(MathF.Asin(y));
+            var mesh = new SceneSnapshot(vertices, [0, 2, 1], [face], world: rotation);
+            foreach (int[] faceIndices in new[] { new[] { 0 }, Array.Empty<int>() })
+            {
+                var basis = ModernV2SceneAnalyzer.ComputeFaceBasisWorld(mesh, faceIndices);
+                Vector3 up = Vector3.Cross(basis.Forward, basis.Right);
+                Assert.True(Vector3.Dot(up, Vector3.TransformNormal(Vector3.UnitY, rotation)) > 0.999f);
+            }
+        }
+    }
+
+    [Fact]
     public void FaceBasisFollowsRotatedFaceMeshNormalsAndPlacesSphereCenterBehindFace()
     {
         var cam = new SceneCamera(new(0, 14f, -8f), new(0, 14f, 0), Vector3.UnitY, 6f, 0.1f, 50f, VerticalFovDegrees: 35f, LeftHanded: true);

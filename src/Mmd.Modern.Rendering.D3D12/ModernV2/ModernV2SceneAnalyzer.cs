@@ -351,7 +351,6 @@ internal sealed class ModernV2SceneAnalyzer(D3D12GpuCache cache, ModernV2Texture
         var outlineDraws = new List<int>(matCount);
         var translucentDraws = new List<int>(16);
         var groundShadowDraws = new List<int>(16);
-        var faceMatIndices = new List<int>(4);
         var faceMatsByGroup = new Dictionary<(int RangeIdx, Guid ObjectId), List<int>>();
         var groupKeyByMaterial = new (int RangeIdx, Guid ObjectId)[matCount];
 
@@ -391,7 +390,6 @@ internal sealed class ModernV2SceneAnalyzer(D3D12GpuCache cache, ModernV2Texture
             groupKeyByMaterial[i] = groupKey;
             if (coreRoles[i] == MaterialSemanticRole.Face && !(excludePhysicalStage && flags.PhysicalStage))
             {
-                faceMatIndices.Add(i);
                 if (!faceMatsByGroup.TryGetValue(groupKey, out var list))
                 {
                     list = new List<int>(2);
@@ -484,29 +482,16 @@ internal sealed class ModernV2SceneAnalyzer(D3D12GpuCache cache, ModernV2Texture
             }
         }
 
-        // Compute true per-character posed area-weighted head/face basis (center, forward, right) for Sphere-Normal Blend & FaceSDF.
-        Dictionary<(int RangeIdx, Guid ObjectId), (Vector3 Center, Vector3 Forward, Vector3 Right)>? faceBasisByGroup = null;
-        (Vector3 Center, Vector3 Forward, Vector3 Right) defaultFaceBasis;
-        if (faceMatsByGroup.Count <= 1)
+        // A group without a face must not borrow another character's head for its hair or SDF.
+        var faceBasisByGroup = new Dictionary<(int RangeIdx, Guid ObjectId),
+            (Vector3 Center, Vector3 Forward, Vector3 Right)>(faceMatsByGroup.Count);
+        foreach (var (groupKey, groupMats) in faceMatsByGroup)
         {
-            defaultFaceBasis = GetCachedFaceBasisWorld(scene, faceMatIndices);
+            faceBasisByGroup[groupKey] = faceMatsByGroup.Count == 1
+                ? GetCachedFaceBasisWorld(scene, groupMats)
+                : ComputeFaceBasisWorld(scene, groupMats);
         }
-        else
-        {
-            faceBasisByGroup = new Dictionary<(int RangeIdx, Guid ObjectId), (Vector3, Vector3, Vector3)>(faceMatsByGroup.Count);
-            defaultFaceBasis = default;
-            bool hasDefault = false;
-            foreach (var (groupKey, groupMats) in faceMatsByGroup)
-            {
-                var groupBasis = ComputeFaceBasisWorld(scene, groupMats);
-                faceBasisByGroup[groupKey] = groupBasis;
-                if (!hasDefault)
-                {
-                    defaultFaceBasis = groupBasis;
-                    hasDefault = true;
-                }
-            }
-        }
+        var fallbackFaceBasis = ComputeFallbackFaceBasis(scene.World);
 
         // Upload optional PMX additional UV1..UV4 stream (4x float4 per vertex = 64B stride).
         uint additionalUvBufSrv = uint.MaxValue;
@@ -836,10 +821,8 @@ internal sealed class ModernV2SceneAnalyzer(D3D12GpuCache cache, ModernV2Texture
                 ? automaticCharacterLights
                 : 0u;
 
-            var (matFaceCenter, matFaceForward, matFaceRight) = faceBasisByGroup is not null
-                && faceBasisByGroup.TryGetValue(groupKeyByMaterial[i], out var grpBasis)
-                ? grpBasis
-                : defaultFaceBasis;
+            var (matFaceCenter, matFaceForward, matFaceRight) =
+                faceBasisByGroup.GetValueOrDefault(groupKeyByMaterial[i], fallbackFaceBasis);
 
             byte charStencilId = charStencilIdByGroup.TryGetValue(groupKeyByMaterial[i], out var cid) ? cid : (byte)0;
             CharacterToonResponse? resolvedToonResponse = surfaceStyles?.EffectiveToonResponse(i, flags.CharacterToonResponse)
@@ -2170,10 +2153,7 @@ internal sealed class ModernV2SceneAnalyzer(D3D12GpuCache cache, ModernV2Texture
         if (headForward.LengthSquared() < 1e-6f)
             headForward = -Vector3.UnitZ;
 
-        Vector3 upRef = MathF.Abs(headForward.Y) < 0.98f ? Vector3.UnitY : Vector3.UnitZ;
-        Vector3 headRight = SafeNormalizeOrZero(Vector3.Cross(upRef, headForward));
-        if (headRight.LengthSquared() < 1e-6f)
-            headRight = Vector3.UnitX;
+        Vector3 headRight = ComputeHeadRight(headForward, scene.World);
 
         Vector3 faceCenter;
         if (hasDirectBounds && PerCharacterShadowProjection.Finite(faceMin) && PerCharacterShadowProjection.Finite(faceMax))
@@ -2198,11 +2178,24 @@ internal sealed class ModernV2SceneAnalyzer(D3D12GpuCache cache, ModernV2Texture
         Vector3 forward = SafeNormalizeOrZero(Vector3.TransformNormal(-Vector3.UnitZ, normalWorld));
         if (forward.LengthSquared() < 1e-6f)
             forward = -Vector3.UnitZ;
-        Vector3 upRef = MathF.Abs(forward.Y) < 0.98f ? Vector3.UnitY : Vector3.UnitZ;
-        Vector3 right = SafeNormalizeOrZero(Vector3.Cross(upRef, forward));
-        if (right.LengthSquared() < 1e-6f)
-            right = Vector3.UnitX;
-        return (Vector3.Transform(new Vector3(0f, 15f, 0f), world), forward, right);
+        return (Vector3.Transform(new Vector3(0f, 15f, 0f), world), forward, ComputeHeadRight(forward, world));
+    }
+
+    private static Vector3 ComputeHeadRight(Vector3 forward, Matrix4x4 world)
+    {
+        // Keep the head frame attached to the model through pitch and roll. A fixed
+        // world-space reference axis would flip the crown when the model looks down.
+        Vector3 up = Vector3.TransformNormal(Vector3.UnitY, world);
+        Vector3 right = SafeNormalizeOrZero(Vector3.Cross(up, forward));
+        if (right != Vector3.Zero)
+            return right;
+
+        // A deformed face can point along model up. Project the model's right axis instead.
+        Vector3 modelRight = Vector3.TransformNormal(-Vector3.UnitX, world);
+        right = SafeNormalizeOrZero(modelRight - forward * Vector3.Dot(modelRight, forward));
+        if (right != Vector3.Zero)
+            return right;
+        return Vector3.Normalize(Vector3.Cross(MathF.Abs(forward.Y) < MathF.Abs(forward.Z) ? Vector3.UnitY : Vector3.UnitZ, forward));
     }
 
     private static Vector3 SafeNormalizeOrZero(Vector3 v)

@@ -371,6 +371,7 @@ public sealed class RenderPipelineAndPathTracingTests
         Assert.Equal(1f, applied.ModernV2.EffectiveLightingFeedback.SurfaceResponse);
         var half = new ViewModernV2Options(LightingFeedbackStrength: 0.5f, ChromaticAmbientTintStrength: 0f);
         Assert.Equal(0.5f, half.ToCoreOptions().EffectiveLightingFeedback.SurfaceResponse);
+        Assert.Equal(1f, half.ToCoreOptions().EffectiveLightingFeedback.CharacterSpecularIblStrength);
         Assert.Equal(0f, (half with { LightingFeedbackStrength = 0f }).ToCoreOptions().EffectiveLightingFeedback.SurfaceResponse);
         Assert.Equal(0f, new ViewModernV2Options(LightingFeedbackStrength: 0f).ToCoreOptions().EffectiveLightingFeedback.CharacterSpecularIblStrength);
         OriginalFrameMath.Validate(applied);

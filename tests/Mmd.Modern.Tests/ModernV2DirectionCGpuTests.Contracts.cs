@@ -201,6 +201,57 @@ public sealed partial class ModernV2DirectionCGpuTests
     }
 
     [Fact]
+    public void MetalSkyGain_RemainsAdjustableAtPartialSurfaceResponse()
+    {
+        using var session = new D3D12FrameSession();
+        var frame = CreateQuadScene([GrayQuad("Metal", Role.Metal)], Vector3.UnitZ, new(0.02f));
+        var sky = CreateRedBlueSky(0f);
+        byte Red(float gain)
+        {
+            var feedback = new ModernV2LightingFeedbackOptions(CharacterSpecularIblStrength: gain) { SurfaceResponse = 0.5f };
+            return SampleQuadCenter(CaptureChecked(session, LightingScene(frame, frame.Materials, feedback: feedback), sky), 0, 1)[0];
+        }
+
+        var samples = new[] { Red(0f), Red(0.5f), Red(0.75f), Red(1f) };
+        TestContext.Current.TestOutputHelper?.WriteLine($"Metal red by gain {string.Join(",", samples)}");
+        for (int i = 1; i < samples.Length; ++i)
+            Assert.True(samples[i] > samples[i - 1], $"Metal red by gain {string.Join(",", samples)}");
+    }
+
+    [Fact]
+    public void HairCrown_OnlyFollowsItsOwnHead()
+    {
+        using var session = new D3D12FrameSession();
+        var frame = CreateQuadScene([GrayQuad("Hair", Role.Hair), GrayQuad("Face", Role.Face)],
+            -Vector3.UnitZ, new(0.3f), charSpecularIblStrength: 0f);
+        var hairId = Guid.NewGuid();
+        var otherId = Guid.NewGuid();
+        RenderedFrame Capture(float faceY, Guid faceId)
+        {
+            var mesh = frame.Surface.Snapshot;
+            var vertices = mesh.Vertices.ToArray();
+            for (int i = 4; i < vertices.Length; i++)
+                vertices[i] = vertices[i] with { Position = vertices[i].Position + new Vector3(-2.4f, faceY, 100f) };
+            var posed = new SceneSnapshot(vertices, mesh.Indices.ToArray(), mesh.Materials,
+                camera: mesh.Camera, lightDirection: mesh.LightDirection);
+            var flags = new[]
+            {
+                frame.Materials[0] with { LightReceiverObjectId = hairId },
+                frame.Materials[1] with { LightReceiverObjectId = faceId },
+            };
+            var scene = new OriginalFrameScene(new(posed, frame.Surface.Materials, frame.Surface.Profile),
+                options: frame.Options, materials: flags);
+            return CaptureChecked(session, scene);
+        }
+
+        // The face is outside the frustum. Its position can only affect the crown of its own character.
+        var upper = Capture(-40f, hairId);
+        var lower = Capture(40f, hairId);
+        Assert.True(LumaDelta(SampleQuadCenter(lower, 0, 2), SampleQuadCenter(upper, 0, 2)) > 10);
+        Assert.Equal(Capture(-40f, otherId).Rgba, Capture(40f, otherId).Rgba);
+    }
+
+    [Fact]
     public void NativeLeatherHighlight_RespondsToAuthoredRoughnessOffPeak()
     {
         using var session = new D3D12FrameSession();

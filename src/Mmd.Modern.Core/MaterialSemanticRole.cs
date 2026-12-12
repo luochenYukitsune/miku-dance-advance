@@ -159,15 +159,14 @@ public static class MaterialSemanticClassifier
         "ヘアピン", "ヘアクリップ", "发夹", "发卡", "发簪", "髮夾", "髮簪"
     ];
 
-    private static readonly string[] SkinTokens =
+    private static readonly string[] SkinTokens = ["skin", "flesh", "hada"];
+    private static readonly string[] SkinCjk = ["肌", "皮膚", "皮肤", "肉体"];
+    private static readonly string[] BodyPartTokens =
     [
-        "skin", "flesh", "neck", "arm", "arms", "hand", "hands", "finger", "fingers",
-        "leg", "legs", "thigh", "thighs", "foot", "feet", "shoulder", "chest", "torso", "belly", "waist", "hada"
+        "neck", "arm", "arms", "hand", "hands", "finger", "fingers",
+        "leg", "legs", "thigh", "thighs", "foot", "feet", "shoulder", "chest", "torso", "belly", "waist"
     ];
-    private static readonly string[] SkinCjk =
-    [
-        "素肌", "肌", "皮膚", "皮肤", "肌肤", "肌膚", "肉体", "首", "腕", "太もも", "躯干"
-    ];
+    private static readonly string[] BodyPartCjk = ["首", "腕", "太もも", "躯干"];
 
     private static readonly string[] ClothTokens =
     [
@@ -365,7 +364,7 @@ public static class MaterialSemanticClassifier
             return MaterialSemanticRole.Metal;
 
         // 11. Skin (use scrubbed text so wristguards/wristbands like "護腕"/"腕带" do not false-positive on "腕").
-        if (HasAnyToken(tokens, SkinTokens) || ContainsAnyCjk(scrubbed, SkinCjk))
+        if (HasSkinCue(scrubbed, tokens) || HasAnyToken(tokens, BodyPartTokens) || ContainsAnyCjk(scrubbed, BodyPartCjk))
             return MaterialSemanticRole.Skin;
 
         // 12. Cloth (including "網目" / "縫い目" / "袖口").
@@ -428,6 +427,10 @@ public static class MaterialSemanticClassifier
 
         string name = material.Name ?? string.Empty;
         var tokens = string.IsNullOrWhiteSpace(name) ? [] : TokenizeAsciiWords(name);
+
+        // Alpha can select the transparent pass without turning skin into leather or glass.
+        if (role == MaterialSemanticRole.Translucent && !hasExplicitRole && HasSkinCue(name, tokens))
+            return MaterialSurfaceClass.Skin;
 
         // Eyewear takes precedence over the generic sheer cue 透 in 透明眼鏡.
         if (role == MaterialSemanticRole.Translucent && IsEyewear(name, tokens))
@@ -573,6 +576,9 @@ public static class MaterialSemanticClassifier
         _ =>
             new(0f, 0.78f, 0.58f, 0.88f, 0.10f, 0.25f, 0f, 0.18f, 0f, 0f, 0.35f, true),
     };
+
+    private static bool HasSkinCue(string name, List<string> tokens) =>
+        HasAnyToken(tokens, SkinTokens) || ContainsAnyCjk(name, SkinCjk);
 
     private static bool HasMetalCue(string raw, List<string> tokens) =>
         HasAnyToken(tokens, MetalTokens) || ContainsAnyCjk(raw, MetalCjk);

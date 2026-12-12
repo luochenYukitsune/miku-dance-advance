@@ -63,7 +63,7 @@ float3 MdaV2ComputeLowFrequencyAmbient(float3 worldNormal, float2 screenUv, bool
 
 float MdaV2ComputeRayGiOcclusionFactor(float2 screenUv)
 {
-    if (g_FrameFeatureFlags.y == 0u || g_AuxResourceIndices.y == MDA_INVALID_RESOURCE || g_ToneMapTints.w <= 1e-4)
+    if ((g_FrameFeatureFlags.y & MDA_GI_FLAG_ENABLED) == 0u || g_AuxResourceIndices.y == MDA_INVALID_RESOURCE || g_ToneMapTints.w <= 1e-4)
         return 1.0;
 
     uint gw = max((uint)round(g_ViewportMetrics.x), 1u);
@@ -77,7 +77,7 @@ float MdaV2ComputeRayGiOcclusionFactor(float2 screenUv)
 
 float3 MdaV2ComputeRayGiRawIncident(float2 screenUv)
 {
-    if (g_FrameFeatureFlags.y == 0u || g_AuxResourceIndices.y == MDA_INVALID_RESOURCE || g_AmbientClampParams.w <= 1e-4)
+    if ((g_FrameFeatureFlags.y & MDA_GI_FLAG_ENABLED) == 0u || g_AuxResourceIndices.y == MDA_INVALID_RESOURCE || g_AmbientClampParams.w <= 1e-4)
         return float3(0.0, 0.0, 0.0);
 
     uint gw = max((uint)round(g_ViewportMetrics.x), 1u);
@@ -90,7 +90,7 @@ float3 MdaV2ComputeRayGiRawIncident(float2 screenUv)
 
 float3 MdaV2ComputeRayGiBounce(float2 screenUv, bool isCharacter)
 {
-    if (g_FrameFeatureFlags.y == 0u || g_AuxResourceIndices.y == MDA_INVALID_RESOURCE || g_AmbientClampParams.w <= 1e-4)
+    if ((g_FrameFeatureFlags.y & MDA_GI_FLAG_ENABLED) == 0u || g_AuxResourceIndices.y == MDA_INVALID_RESOURCE || g_AmbientClampParams.w <= 1e-4)
         return float3(0.0, 0.0, 0.0);
 
     uint gw = max((uint)round(g_ViewportMetrics.x), 1u);
@@ -398,10 +398,15 @@ float3 MdaV2FitLightToBudget(float3 light, float3 budget)
 // Match the default ModernV2LightingFeedbackOptions.MultiLightMaxContribution.
 static const float MDA_DEFAULT_AUTO_LIGHT_BUDGET = 0.85;
 
+// SceneLightingSnapshot.MaxActiveLights and NativeAreaLight.Samples.
+static const uint MDA_MAX_LOGICAL_LIGHTS = 32u;
+static const uint MDA_MAX_LIGHT_SAMPLES = MDA_MAX_LOGICAL_LIGHTS * 4u;
+
 // Single-owner match weight for Additional Native Lights. Explicit receiver links get 1.0;
 // auto-character links are scaled by StageLightResponse and gated by MultiLightMaxContribution.
-float MdaV2ResolveNativeLightMatchWeight(DrawConstantsData mat, uint lightBit, bool isStage, out bool explicitMatch)
+float MdaV2ResolveNativeLightMatchWeight(DrawConstantsData mat, NativeLightGpu light, bool isStage, out bool explicitMatch)
 {
+    uint lightBit = 1u << min((uint)round(max(light.ConeAndFlags.z, 0.0)), MDA_MAX_LOGICAL_LIGHTS - 1u);
     explicitMatch = (mat.LightReceiverMeta.x & lightBit) != 0u;
     if (explicitMatch)
         return 1.0;
@@ -510,7 +515,7 @@ float3 MdaV2EvaluateAdditionalNativeLights(
     bool roomBounce = roomResponse > 0.0;
     MdaV2NativeLightSum linked = (MdaV2NativeLightSum)0;
     MdaV2NativeLightSum automatic = (MdaV2NativeLightSum)0;
-    uint clampedCount = min(lightCount, 128u);
+    uint clampedCount = min(lightCount, MDA_MAX_LIGHT_SAMPLES);
 
     for (uint i = 0u; i < clampedCount; i++)
     {
@@ -520,9 +525,8 @@ float3 MdaV2EvaluateAdditionalNativeLights(
         if (isnan(intensity) || isinf(intensity) || intensity <= 1e-5)
             continue;
 
-        uint lightBit = 1u << min((uint)round(max(light.ConeAndFlags.z, 0.0)), 31u);
         bool explicitMatch;
-        float matchWeight = MdaV2ResolveNativeLightMatchWeight(mat, lightBit, isStage, explicitMatch);
+        float matchWeight = MdaV2ResolveNativeLightMatchWeight(mat, light, isStage, explicitMatch);
         if (matchWeight <= 0.0)
             continue;
 

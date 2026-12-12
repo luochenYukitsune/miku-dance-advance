@@ -161,6 +161,22 @@ public sealed class ModernV2DirectionCSurfaceTests
         Assert.Equal(expected, MaterialSemanticClassifier.ClassifySurfaceClass(mat, role));
     }
 
+    [Theory]
+    [InlineData("皮肤_alpha")]
+    [InlineData("皮膚_alpha")]
+    [InlineData("skin_alpha")]
+    [InlineData("肌_半透明")]
+    public void CoverageOnSkinRetainsTheSkinProfile(string name)
+    {
+        var material = MakeMat(name, alpha: 0.5f, specular: Vector3.One, shininess: 64f);
+        var role = MaterialSemanticClassifier.Resolve(material);
+        Assert.Equal(MaterialSemanticRole.Translucent, role);
+        var surface = MaterialSemanticClassifier.InferSurfaceProperties(material, role);
+        Assert.Equal(MaterialSurfaceClass.Skin, surface.SurfaceClass);
+        Assert.Equal(0f, surface.ClearCoat);
+        Assert.Equal(MaterialSemanticClassifier.InferSurfaceProperties(material, MaterialSemanticRole.Skin), surface);
+    }
+
     [Fact]
     public void ClassifySurfaceClassRefinesTranslucentByEyewearVsFabric()
     {

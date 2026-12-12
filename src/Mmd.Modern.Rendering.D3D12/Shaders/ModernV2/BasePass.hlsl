@@ -113,7 +113,7 @@ VSOut VSMainV2(VSIn input, uint vertexId : SV_VertexID)
 // Directional lamps still light hair and rim. Only local lamps determine
 // indoor fill and the transfer from the primary light to a room reflection.
 float3 MdaV2IndoorFill(MdaV2NativeFeedback lights, float3 N, float3 albedo,
-    uint role, bool facial, float hairOnFaceVis, inout MdaV2ReflectionLight reflection)
+    uint surfaceClass, bool facial, float hairOnFaceVis, inout MdaV2ReflectionLight reflection)
 {
     float energy = LuminanceRec709(lights.RoomIncident);
     float3 key = lights.RoomIncident / (1.0 + energy);
@@ -125,7 +125,7 @@ float3 MdaV2IndoorFill(MdaV2NativeFeedback lights, float3 N, float3 albedo,
     {
         float3 faceKey = MdaV2ResolveCharacterPrimaryLight(key, true);
         float3 bounce = lerp(LuminanceRec709(lights.Bounce), lights.Bounce, 0.25);
-        float bangVis = role == MDA_ROLE_FACE ? lerp(0.86, 1.0, hairOnFaceVis) : 1.0;
+        float bangVis = surfaceClass == MDA_SURFACE_CLASS_FACE ? lerp(0.86, 1.0, hairOnFaceVis) : 1.0;
         return albedo * (faceKey * (0.58 * weight) + bounce * 0.42) * bangVis;
     }
 
@@ -135,8 +135,8 @@ float3 MdaV2IndoorFill(MdaV2NativeFeedback lights, float3 N, float3 albedo,
     reflection.Direction = SafeNormalize(lerp(reflection.Direction, L, takeover), L);
     reflection.Color = lerp(reflection.Color, key, takeover);
 
-    bool hair = role == MDA_ROLE_HAIR;
-    bool skin = role == MDA_ROLE_SKIN;
+    bool hair = surfaceClass == MDA_SURFACE_CLASS_HAIR;
+    bool skin = surfaceClass == MDA_SURFACE_CLASS_SKIN;
     float nl = dot(N, L);
     float plane = lerp(smoothstep(0.10, 0.28, nl), smoothstep(-0.08, 0.65, nl), hair ? 0.22 : 0.18);
     float3 keyFill = MdaV2ResolveCharacterPrimaryLight(key, false) * (weight * plane * (hair ? 0.96 : skin ? 0.92 : 1.05));
@@ -159,7 +159,8 @@ MdaV2SurfaceOutput EvaluateBuiltInModernV2Surface(MdaV2SurfaceInput sIn)
     bool isFace = (role == MDA_ROLE_FACE);
     bool isEye = (role == MDA_ROLE_EYE) || (role == MDA_ROLE_EYEBROW) || (role == MDA_ROLE_EYELASH);
     bool isHair = (role == MDA_ROLE_HAIR);
-    bool isSkinOrFace = isFace || (role == MDA_ROLE_SKIN);
+    uint surfaceClass = g_Draw.SurfacePbrMeta.x;
+    bool isSkinOrFace = isFace || surfaceClass == MDA_SURFACE_CLASS_SKIN;
 
     // Evaluate screen-space derivatives and analytical 2D anime FaceSDF cel lighting in non-divergent flow BEFORE clip/discard and material branches.
     float3 worldDx = ddx(sIn.WorldPosition);
@@ -294,7 +295,6 @@ MdaV2SurfaceOutput EvaluateBuiltInModernV2Surface(MdaV2SurfaceInput sIn)
 
     float3 directColor;
     float3 nativePaletteBudget = float3(-1.0, -1.0, -1.0);
-    uint surfaceClass = g_Draw.SurfacePbrMeta.x;
     bool facial = isFace || isEye || surfaceClass == MDA_SURFACE_CLASS_FACE || surfaceClass == MDA_SURFACE_CLASS_EYE;
     bool skyCharacter = MdaV2SkyCharacter(matFlags);
     float response = MdaV2SurfaceResponse(isCharacter, skyCharacter);
@@ -410,7 +410,7 @@ MdaV2SurfaceOutput EvaluateBuiltInModernV2Surface(MdaV2SurfaceInput sIn)
     if (isCharacter && any(lights.Bounce > 0.0))
     {
         float3 diffuse = albedo * diffuseMetalScale;
-        float3 fill = MdaV2IndoorFill(lights, shadingN, diffuse, role, facial, hairOnFaceVis, reflection);
+        float3 fill = MdaV2IndoorFill(lights, shadingN, diffuse, surfaceClass, facial, hairOnFaceVis, reflection);
         // The direct lobe has already spent part (possibly all) of the palette.
         float3 headroom = nativePaletteBudget.x >= 0.0
             ? nativePaletteBudget : diffuse * (facial ? 0.90 : 1.30) - directColor;
@@ -437,7 +437,7 @@ MdaV2SurfaceOutput EvaluateBuiltInModernV2Surface(MdaV2SurfaceInput sIn)
             // direct sun is occluded by the sun map; lamps have their own shadow atlas.
             float sunVis = smoothstep(0.16, 0.62, shadowVis);
             float3 sun = charLightColor * sunVis;
-            float3 sky = MdaV2HasSpecularSky(skyCharacter) ? lowFreqAmbient * (0.65 * MdaV2CharacterIblGain()) : 0.0;
+            float3 sky = MdaV2HasSpecularSky(skyCharacter) ? lowFreqAmbient * (0.65 * g_PbrIblParams.y) : 0.0;
             float3 keyDir = SafeNormalize(lightDir * LuminanceRec709(sun) + localL * LuminanceRec709(localKey)
                 + float3(0.0, LuminanceRec709(sky), 0.0), lightDir);
             float hairShade;
