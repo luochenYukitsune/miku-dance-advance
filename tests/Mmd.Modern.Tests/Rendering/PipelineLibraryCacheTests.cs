@@ -241,15 +241,7 @@ public sealed class PipelineLibraryCacheTests : IDisposable
         var v2DiffusionOptions = new ModernV2Options(
             ExposureEv: -1.5f,
             ToneMapping: ModernV2ToneMappingMode.None,
-            LightingFeedback: new ModernV2LightingFeedbackOptions(
-                ChromaticAmbientTintStrength: 0f,
-                AmbientFloorConvergence: 0f,
-                DarkSceneAmbientFloor: 0f,
-                RimStrength: 0f,
-                TerminatorWarmBandStrength: 0f,
-                ShadowHueShift: 0f,
-                HairAnisotropicSpecularStrength: 0f,
-                EnableToonMultiLightBanding: false),
+            LightingFeedback: ModernV2TestOptions.NeutralFeedback,
             Shadow: new ModernV2ShadowOptions(EnableContactShadow: false));
         var diffusionPointScene = new OriginalFrameScene(
             new(snapshot, [new(Vector3.One)], new(Vector3.One, Vector3.Zero, Matrix4x4.Identity, OriginalTextureSampling.PointClamp)),

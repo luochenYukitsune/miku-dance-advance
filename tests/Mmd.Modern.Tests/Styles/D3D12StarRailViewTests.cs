@@ -157,19 +157,7 @@ public sealed class D3D12StarRailViewTests : IDisposable
         var objects = new[] { Binding(0, 1, "mmd"), Binding(1, 1, "wuthering-waves"), Binding(2, 1, "star-rail") };
         var request = new ViewRenderRequest(width, height, new(PipelineMode: RenderPipelineMode.ModernV2)
         {
-            ModernV2 = new(
-                ToneMapping: ModernV2ToneMappingMode.None,
-                PerCharacterShadow: false,
-                SceneCsm: false,
-                ContactShadow: false,
-                ChromaticAmbientTintStrength: 0f,
-                AmbientFloorConvergence: 0f,
-                DarkSceneAmbientFloor: 0f,
-                RimStrength: 0f,
-                TerminatorWarmBandStrength: 0f,
-                ShadowHueShift: 0f,
-                HairAnisotropicSpecularStrength: 0f,
-                EnableToonMultiLightBanding: false)
+            ModernV2 = ModernV2TestOptions.NeutralView
         });
         var plan = new OfflineFramePlan(width, height, new(30), 0, 3);
         OfflineFrame At(int index, IReadOnlyList<SceneRenderingStyleBinding> bindings) => new(plan.GetSample(index), width, height, source, null, null, null)
@@ -224,19 +212,7 @@ public sealed class D3D12StarRailViewTests : IDisposable
         var presets = store.Load(ViewCatalog.Registrations);
         var request = new ViewRenderRequest(width, height, new(PipelineMode: RenderPipelineMode.ModernV2)
         {
-            ModernV2 = new(
-                ToneMapping: ModernV2ToneMappingMode.None,
-                PerCharacterShadow: false,
-                SceneCsm: false,
-                ContactShadow: false,
-                ChromaticAmbientTintStrength: 0f,
-                AmbientFloorConvergence: 0f,
-                DarkSceneAmbientFloor: 0f,
-                RimStrength: 0f,
-                TerminatorWarmBandStrength: 0f,
-                ShadowHueShift: 0f,
-                HairAnisotropicSpecularStrength: 0f,
-                EnableToonMultiLightBanding: false)
+            ModernV2 = ModernV2TestOptions.NeutralView
         });
         var plan = new OfflineFramePlan(width, height, new(30), 0, 3);
         OfflineFrame At(int index, string id) => new(plan.GetSample(index), width, height, source, null, null, null)
@@ -317,9 +293,7 @@ public sealed class D3D12StarRailViewTests : IDisposable
                 false, false, OriginalTextureSampling.PointClamp, OriginalDepthComparison.LessEqual)) with
             {
                 ModernV2 = new(ToneMapping: ModernV2ToneMappingMode.None,
-                    LightingFeedback: new(ChromaticAmbientTintStrength: 0f, AmbientFloorConvergence: 0f, DarkSceneAmbientFloor: 0f,
-                        RimStrength: 0f, TerminatorWarmBandStrength: 0f, ShadowHueShift: 0f, HairAnisotropicSpecularStrength: 0f,
-                        EnableToonMultiLightBanding: false),
+                    LightingFeedback: ModernV2TestOptions.NeutralFeedback,
                     Shadow: new(EnablePerCharacterShadow: false, EnableSceneCsm: false, EnableContactShadow: false))
             });
     }

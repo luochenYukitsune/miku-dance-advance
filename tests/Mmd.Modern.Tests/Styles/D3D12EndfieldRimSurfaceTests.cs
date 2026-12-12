@@ -246,9 +246,7 @@ public sealed class D3D12EndfieldRimSurfaceTests
         for(int c=0;c<3;c++)Assert.InRange(Math.Abs(actual.Rgba[offset+c]-Math.Clamp(expected[c],0,1)*255),0,tolerance);
     }
     private static ModernV2Options NeutralModernV2()=>new(ToneMapping:ModernV2ToneMappingMode.None,
-        LightingFeedback:new(ChromaticAmbientTintStrength:0f,AmbientFloorConvergence:0f,DarkSceneAmbientFloor:0f,
-            RimStrength:0f,TerminatorWarmBandStrength:0f,ShadowHueShift:0f,HairAnisotropicSpecularStrength:0f,
-            EnableToonMultiLightBanding:false),
+        LightingFeedback:ModernV2TestOptions.NeutralFeedback,
         Shadow:new(EnablePerCharacterShadow:false,EnableSceneCsm:false,EnableContactShadow:false));
     private static float SrgbToLinear(float s)=>s<=0.04045f?s/12.92f:MathF.Pow((s+0.055f)/1.055f,2.4f);
     private static Vector3 SrgbToLinear(Vector3 v)=>new(SrgbToLinear(v.X),SrgbToLinear(v.Y),SrgbToLinear(v.Z));

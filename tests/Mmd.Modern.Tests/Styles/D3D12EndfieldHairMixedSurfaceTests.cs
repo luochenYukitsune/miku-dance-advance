@@ -107,9 +107,7 @@ public sealed class D3D12EndfieldHairMixedSurfaceTests
             options:new(OriginalAlphaBlendMode.Normal,true,false,BackgroundColor:Vector4.Zero)
             {
                 ModernV2=new(ToneMapping:ModernV2ToneMappingMode.None,
-                    LightingFeedback:new(ChromaticAmbientTintStrength:0f,AmbientFloorConvergence:0f,DarkSceneAmbientFloor:0f,
-                        RimStrength:0f,TerminatorWarmBandStrength:0f,ShadowHueShift:0f,HairAnisotropicSpecularStrength:0f,
-                        EnableToonMultiLightBanding:false),
+                    LightingFeedback:ModernV2TestOptions.NeutralFeedback,
                     Shadow:new(EnablePerCharacterShadow:false,EnableSceneCsm:false,EnableContactShadow:false))
             });
 }

@@ -275,19 +275,7 @@ public sealed class D3D12ViewRenderingStylesTests : IDisposable
         var catalog = store.Load();
         var request = new ViewRenderRequest(width, height, new(PipelineMode: RenderPipelineMode.ModernV2)
         {
-            ModernV2 = new(
-                ToneMapping: ModernV2ToneMappingMode.None,
-                PerCharacterShadow: false,
-                SceneCsm: false,
-                ContactShadow: false,
-                ChromaticAmbientTintStrength: 0f,
-                AmbientFloorConvergence: 0f,
-                DarkSceneAmbientFloor: 0f,
-                RimStrength: 0f,
-                TerminatorWarmBandStrength: 0f,
-                ShadowHueShift: 0f,
-                HairAnisotropicSpecularStrength: 0f,
-                EnableToonMultiLightBanding: false)
+            ModernV2 = ModernV2TestOptions.NeutralView
         });
         var plan = new OfflineFramePlan(width, height, new(30), 0, 10);
         var instance = Guid.NewGuid();
@@ -429,9 +417,7 @@ public sealed class D3D12ViewRenderingStylesTests : IDisposable
             32, 32, false, false, OriginalTextureSampling.PointClamp, OriginalDepthComparison.LessEqual)) with
         {
             ModernV2 = new(ToneMapping: ModernV2ToneMappingMode.None,
-                LightingFeedback: new(ChromaticAmbientTintStrength: 0f, AmbientFloorConvergence: 0f, DarkSceneAmbientFloor: 0f,
-                    RimStrength: 0f, TerminatorWarmBandStrength: 0f, ShadowHueShift: 0f, HairAnisotropicSpecularStrength: 0f,
-                    EnableToonMultiLightBanding: false),
+                LightingFeedback: ModernV2TestOptions.NeutralFeedback,
                 Shadow: new(EnablePerCharacterShadow: false, EnableSceneCsm: false, EnableContactShadow: false))
         };
         return new(surface, box.Outline, box.OutlineOptions, options);

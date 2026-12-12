@@ -71,7 +71,7 @@ public sealed class D3D12MaterialTextureFactorTests
                 Antialiasing = FrameAntialiasing.Taa,
                 ModernV2 = new ModernV2Options(
                     ToneMapping: ModernV2ToneMappingMode.None,
-                    LightingFeedback: NeutralFeedback,
+                    LightingFeedback: ModernV2TestOptions.NeutralFeedback,
                     Shadow: new ModernV2ShadowOptions(EnableContactShadow: false))
             };
             var taaBefore=session.Capture(new(baseline,options:taaOpts),Width,Height);
@@ -197,7 +197,7 @@ public sealed class D3D12MaterialTextureFactorTests
         {
             ModernV2=new ModernV2Options(
                 ToneMapping:ModernV2ToneMappingMode.None,
-                LightingFeedback:NeutralFeedback,
+                LightingFeedback:ModernV2TestOptions.NeutralFeedback,
                 Shadow:new ModernV2ShadowOptions(EnableContactShadow:false))
         },lighting:new([light]));
         var unlit=new OriginalFrameScene(scene,options:frame.Options);
@@ -219,16 +219,6 @@ public sealed class D3D12MaterialTextureFactorTests
             new(new(1.2f,.9f,1.3f,.75f),new(-.05f,.1f,-.1f,.5f)),OriginalTextureFactor.Identity),
         _=>throw new ArgumentOutOfRangeException(nameof(index))};
 
-    private static readonly ModernV2LightingFeedbackOptions NeutralFeedback=new(
-        ChromaticAmbientTintStrength:0f,
-        AmbientFloorConvergence:0f,
-        DarkSceneAmbientFloor:0f,
-        RimStrength:0f,
-        TerminatorWarmBandStrength:0f,
-        ShadowHueShift:0f,
-        HairAnisotropicSpecularStrength:0f,
-        EnableToonMultiLightBanding:false);
-
     private static RenderedFrame Capture(D3D12FrameSession session,OriginalStyleScene scene,bool full,ModernV2ToneMappingMode? toneMapping=null,OriginalFrameMaterialFlags[]? materials=null)
         =>session.Capture(new OriginalFrameScene(scene,options:new(OriginalAlphaBlendMode.Normal,true,false)
         {
@@ -236,7 +226,7 @@ public sealed class D3D12MaterialTextureFactorTests
             BackgroundColor=full?null:Vector4.Zero,
             ModernV2=new ModernV2Options(
                 ToneMapping:toneMapping ?? ModernV2ToneMappingMode.None,
-                LightingFeedback:NeutralFeedback,
+                LightingFeedback:ModernV2TestOptions.NeutralFeedback,
                 Shadow:new ModernV2ShadowOptions(EnableContactShadow:false))
         },materials:materials),Width,Height);
 

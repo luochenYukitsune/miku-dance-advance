@@ -193,9 +193,7 @@ public sealed class CharacterMainToonGpuTests
                 SelfShadow:new(Matrix4x4.CreateScale(.1f,.5f,.1f),32,32,false,false,
                     OriginalTextureSampling.PointClamp,OriginalDepthComparison.LessEqual)) {
                 ModernV2=new(ToneMapping:ModernV2ToneMappingMode.None,
-                    LightingFeedback:new(ChromaticAmbientTintStrength:0f,AmbientFloorConvergence:0f,DarkSceneAmbientFloor:0f,
-                        RimStrength:0f,TerminatorWarmBandStrength:0f,ShadowHueShift:0f,HairAnisotropicSpecularStrength:0f,
-                        EnableToonMultiLightBanding:false),
+                    LightingFeedback:ModernV2TestOptions.NeutralFeedback,
                     Shadow:new(EnablePerCharacterShadow:false,EnableSceneCsm:false,EnableContactShadow:false)) },materials:flags);
     }
 

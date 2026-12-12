@@ -9,11 +9,6 @@ public sealed class D3D12SubTextureTests
 {
     private const int Width=97,Height=73;
 
-    private static readonly ModernV2LightingFeedbackOptions NeutralFeedback=new(
-        ChromaticAmbientTintStrength:0f,AmbientFloorConvergence:0f,DarkSceneAmbientFloor:0f,
-        RimStrength:0f,TerminatorWarmBandStrength:0f,ShadowHueShift:0f,
-        HairAnisotropicSpecularStrength:0f,EnableToonMultiLightBanding:false);
-
     private static float SrgbToLin(float c)=>c<=.04045f?c/12.92f:MathF.Pow((c+.055f)/1.055f,2.4f);
     private static Vector3 SrgbToLin(Vector3 v)=>new(SrgbToLin(v.X),SrgbToLin(v.Y),SrgbToLin(v.Z));
     private static float LinToSrgb(float c){c=Math.Clamp(c,0f,1f);return c<=.0031308f?c*12.92f:1.055f*MathF.Pow(c,1f/2.4f)-.055f;}
@@ -146,7 +141,7 @@ public sealed class D3D12SubTextureTests
         {
             ModernV2=new ModernV2Options(
                 ToneMapping:ModernV2ToneMappingMode.None,
-                LightingFeedback:NeutralFeedback,
+                LightingFeedback:ModernV2TestOptions.NeutralFeedback,
                 Shadow:new ModernV2ShadowOptions(EnableContactShadow:false))
         });
     }

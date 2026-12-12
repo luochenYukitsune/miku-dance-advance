@@ -1072,15 +1072,7 @@ file static class D3D12StylizedPolishTestScenes
         {
             ModernV2 = new ModernV2Options(
                 ToneMapping: ModernV2ToneMappingMode.None,
-                LightingFeedback: new ModernV2LightingFeedbackOptions(
-                    ChromaticAmbientTintStrength: 0f,
-                    AmbientFloorConvergence: 0f,
-                    DarkSceneAmbientFloor: 0f,
-                    RimStrength: 0f,
-                    TerminatorWarmBandStrength: 0f,
-                    ShadowHueShift: 0f,
-                    HairAnisotropicSpecularStrength: 0f,
-                    EnableToonMultiLightBanding: false),
+                LightingFeedback: ModernV2TestOptions.NeutralFeedback,
                 Shadow: new ModernV2ShadowOptions(EnableContactShadow: false))
         };
         return new OriginalFrameScene(surface, options: options, materials: [new(true, receiveSelfShadow, false)]);

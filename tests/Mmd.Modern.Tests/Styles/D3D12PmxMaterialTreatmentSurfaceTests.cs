@@ -418,9 +418,7 @@ public sealed class D3D12PmxMaterialTreatmentSurfaceTests
     private static OriginalFrameOptions Options() => new(OriginalAlphaBlendMode.Normal, true, false, BackgroundColor: Vector4.Zero)
     {
         ModernV2 = new(ToneMapping: ModernV2ToneMappingMode.None,
-            LightingFeedback: new(ChromaticAmbientTintStrength: 0f, AmbientFloorConvergence: 0f, DarkSceneAmbientFloor: 0f,
-                RimStrength: 0f, TerminatorWarmBandStrength: 0f, ShadowHueShift: 0f, HairAnisotropicSpecularStrength: 0f,
-                EnableToonMultiLightBanding: false),
+            LightingFeedback: ModernV2TestOptions.NeutralFeedback,
             Shadow: new(EnablePerCharacterShadow: false, EnableSceneCsm: false, EnableContactShadow: false)),
     };
     private static SceneVertex[] Quad(Vector3 normal) => [new(new(-.8f, -.6f, 0), normal, new(.25f)), new(new(.8f, -.6f, 0), normal, new(.25f)),
