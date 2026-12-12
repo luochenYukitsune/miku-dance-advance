@@ -186,7 +186,7 @@ public sealed partial class SceneAnimationSession
                 int index = Array.IndexOf(source, entry);
                 source[index] = entry with { LocalFrame = SharedLocalFrame(entry, pose) };
             }
-            sharedStatus = status; sharedAccumulator = 0; sharedSampleFrame = frame;
+            sharedStatus = status; sharedAccumulator = 0; sharedSampleFrame = PhysicsOrigin(frame);
             return candidate;
         }
         catch { foreach (var entry in source) entry.Controller?.DetachSharedPhysics(); candidate.Dispose(); throw; }
@@ -218,7 +218,7 @@ public sealed partial class SceneAnimationSession
             else
             {
                 double available = sharedAccumulator + elapsed;
-                int requested = (int)Math.Floor((available + 1e-12) / CharacterPhysicsSession.FixedStepSeconds);
+                int requested = CharacterPhysicsSession.CountFixedSteps(available);
                 int steps = Math.Min(CharacterPhysicsSession.MaximumSubsteps, requested);
                 bool deferPlaybackSkins = !coupledSoftBodies
                     && next.All(entry => entry.Controller?.SoftBodiesEnabled != true && entry.Motion?.Model.SoftBodies.Count is not > 0);
@@ -263,7 +263,7 @@ public sealed partial class SceneAnimationSession
             token.ThrowIfCancellationRequested();
             sharedStatus!.LastStepCount = stepCount; sharedStatus.IsFaulted = false;
             foreach (var status in controlledStatuses) { status.LastStepCount = stepCount; status.IsFaulted = false; status.DiscardedSeconds = sharedStatus.DiscardedSeconds; }
-            entries = next; published = composed; states = nextStates; CurrentFrame = frame;
+            entries = next; published = composed; states = nextStates; PublishClock(frame, elapsed, reset);
             if (reset) previewLeaves.Clear();
             else if (previewWorking is not null) previewLeaves = previewWorking;
             ClearFault();

@@ -262,6 +262,20 @@ public sealed partial class SceneAnimationSession : IDisposable
         return (target, (target - CurrentFrame) / FramesPerSecond);
     }
 
+    // Preserve the displayed source clock. A restarted solver also needs the low bits lost when
+    // host deltas were added to it, especially after playback from a large nonzero frame.
+    private double sourceFrameCorrection;
+    private double PhysicsOrigin(double frame) => frame + sourceFrameCorrection;
+
+    private void PublishClock(double frame, double elapsedSeconds, bool reset)
+    {
+        // Accumulate the difference between the requested and published deltas only on success.
+        sourceFrameCorrection = ContinueAfterMotionEnd && !reset
+            ? sourceFrameCorrection + Math.FusedMultiplyAdd(elapsedSeconds, FramesPerSecond, CurrentFrame - frame)
+            : 0;
+        CurrentFrame = frame;
+    }
+
     private double ActorElapsed(CharacterAnimationController controller, double target, double elapsed)
         => ContinueAfterMotionEnd ? elapsed : Math.Min(elapsed, (Math.Min(target, controller.DurationFrames)
             - Math.Min(CurrentFrame, controller.DurationFrames)) / FramesPerSecond);
@@ -269,9 +283,11 @@ public sealed partial class SceneAnimationSession : IDisposable
     private bool IsActorFrozen(CharacterAnimationController controller, double prior)
         => prior >= controller.DurationFrames && (!ContinueAfterMotionEnd || !controller.PhysicsEnabled);
 
-    // Holding an authored end pose must not keep firing its impulse morphs into a live world.
+    // Include a tick exactly on the last key with the same time tolerance used to count steps.
+    // Subsequent ticks hold the end pose without replaying its impulses.
     private bool ShouldApplyMotionImpulses(CharacterAnimationController controller, double frame)
-        => !ContinueAfterMotionEnd || frame <= controller.DurationFrames;
+        => !ContinueAfterMotionEnd
+            || frame - controller.DurationFrames <= CharacterPhysicsSession.StepToleranceSeconds * FramesPerSecond;
 
     // Several clock advances may precede a render capture. Keep the solver clock, but defer
     // only independent visual leaves until an actual consumer reads them.
@@ -457,7 +473,7 @@ public sealed partial class SceneAnimationSession : IDisposable
             var composed = changed ? Compose(next, published) : published;
             var nextStates = CaptureStates(next, frame);
             token.ThrowIfCancellationRequested();
-            entries = next; published = composed; states = nextStates; CurrentFrame = frame; ClearFault();
+            entries = next; published = composed; states = nextStates; PublishClock(frame, elapsed, reset); ClearFault();
             return published;
         }
         catch (Exception error) { MarkFault(error); throw; } // Controllers may already have advanced. Only a successful Seek can recover.
@@ -505,7 +521,7 @@ public sealed partial class SceneAnimationSession : IDisposable
         else if (frozenAttachment) pose = controller.RefreshFrozenOutsideParents(parents!);
         else if (ContinueAfterMotionEnd && entry.Backend is not null)
         {
-            var clock = controller.BeginRealtimeAdvance(CurrentFrame, elapsed);
+            var clock = controller.BeginRealtimeAdvance(PhysicsOrigin(CurrentFrame), elapsed);
             var ticks = clock.Boundaries(frame, elapsed, stackalloc RealtimeBoundary[clock.Steps + 1]);
             foreach (var tick in ticks)
             {

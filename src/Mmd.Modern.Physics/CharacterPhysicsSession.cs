@@ -10,6 +10,10 @@ public sealed class CharacterPhysicsSession : IDisposable
 {
     public const double FixedStepSeconds = 1.0 / 120;
     public const int MaximumSubsteps = 10;
+    internal const double StepToleranceSeconds = 1e-12;
+    internal static int CountFixedSteps(double availableSeconds)
+        => (int)Math.Floor((availableSeconds + StepToleranceSeconds) / FixedStepSeconds);
+
     private readonly CharacterPhysicsDefinition definition;
     private readonly ICharacterPhysicsBackend backend;
     private readonly int[] drivenBodies;
@@ -144,7 +148,7 @@ public sealed class CharacterPhysicsSession : IDisposable
     {
         double pending = accumulator;
         double available = pending + elapsedSeconds;
-        int requested = (int)Math.Floor((available + 1e-12) / FixedStepSeconds);
+        int requested = CountFixedSteps(available);
         LastStepCount = Math.Min(MaximumSubsteps, requested);
         accumulator = Math.Max(0, available - requested * FixedStepSeconds);
         DiscardedSeconds += (requested - LastStepCount) * FixedStepSeconds;

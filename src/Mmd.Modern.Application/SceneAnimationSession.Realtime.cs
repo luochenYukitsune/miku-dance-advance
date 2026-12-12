@@ -47,7 +47,7 @@ public sealed partial class SceneAnimationSession
         foreach (var entry in source)
         {
             if (entry.Backend is null) continue;
-            var timing = entry.Controller!.BeginRealtimeAdvance(CurrentFrame, elapsed);
+            var timing = entry.Controller!.BeginRealtimeAdvance(PhysicsOrigin(CurrentFrame), elapsed);
             clock ??= timing;
             if (clock != timing) throw new InvalidOperationException("Attached physics clocks must start at the same boundary.");
         }

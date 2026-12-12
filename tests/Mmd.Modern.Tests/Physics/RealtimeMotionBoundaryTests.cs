@@ -120,6 +120,86 @@ public sealed class RealtimeMotionBoundaryTests
             12, true, new(0, 3, .4), null);
     }
 
+    [Theory]
+    [InlineData(ProjectPhysicsBackend.BepuMmd, false, false)]
+    [InlineData(ProjectPhysicsBackend.BepuMmd, false, true)]
+    [InlineData(ProjectPhysicsBackend.BepuMmd, true, false)]
+    [InlineData(ProjectPhysicsBackend.BepuMmd, true, true)]
+    [InlineData(ProjectPhysicsBackend.Bullet, false, false)]
+    [InlineData(ProjectPhysicsBackend.Bullet, false, true)]
+    [InlineData(ProjectPhysicsBackend.Bullet, true, false)]
+    [InlineData(ProjectPhysicsBackend.Bullet, true, true)]
+    public void RebindingKeepsTheLastImpulseAtEquivalentHostTimes(ProjectPhysicsBackend backend, bool shared, bool attached)
+    {
+        var model = FreeBall();
+        var rest = Rest(model);
+        var layout = new SceneCompositionEditor();
+        var actor = layout.Add(model.Name, "free.pmx", ModelRole.Character, rest);
+        List<SceneActorMotion> motions = [new(actor.Id, model, new())];
+        List<SceneOutsideParentBinding> bindings = [];
+        if (attached)
+        {
+            var parent = layout.Add("parent", "parent.pmx", ModelRole.Character, rest);
+            motions.Add(new(parent.Id, model, new(), PhysicsEnabled: false));
+            bindings.Add(new(actor.Id, 0, parent.Id, 0, Matrix4x4.Identity));
+        }
+
+        foreach (double offset in new[] { .125, .00001, 0 })
+        {
+            Check(30, 2, 2, offset);
+            Check(90, 6, 2, offset);
+            Check(144, 48, 10, offset);
+            Check(300, 30, 3, offset);
+            Check(144, 48, 32778, offset, initial: 32768);
+        }
+        // A restored clock may already be one ULP late. Seeking must clear any earlier roundoff.
+        Check(30, 0, 2, 0, initial: Math.BitIncrement(2d));
+        Check(144, 48, 2, 0, initial: 16384, seek: true);
+
+        void Check(int rate, int updates, uint bindFrame, double offset, double initial = 0, bool seek = false)
+        {
+            ObservedWorld current = null!;
+            ObservedWorld Create() => current = new(ProjectPhysicsRuntime.CreateRigid(backend, Vector3.Zero, null));
+            using var scene = new SceneAnimationSession(layout.Objects, motions, _ => Create(), outsideParents: bindings,
+                sharedPhysicsFactory: shared ? Create : null, initialFrame: initial, cancellationToken: Token)
+                { ContinueAfterMotionEnd = true };
+            for (int i = 0; i < updates; i++) scene.Advance(1d / rate, Token);
+            if (seek) scene.Seek(bindFrame, Token);
+            if (offset > 0) scene.Advance(offset / 30, Token);
+            double start = scene.CurrentFrame;
+            Assert.InRange(Math.Abs(start - (bindFrame + offset)), 0, 1e-9);
+            uint end = bindFrame + 1;
+            scene.BindMotion(new(actor.Id, model, new()
+            {
+                BoneKeyframes = [new() { BoneName = "root" }, new() { BoneName = "root", Frame = end }],
+                MorphKeyframes = [new() { MorphName = "push", Weight = 1 }, new() { MorphName = "push", Frame = end, Weight = 1 }]
+            }), Token);
+            Assert.Equal(start, scene.CurrentFrame);
+            current.Steps.Clear();
+
+            // Only an unattached shared world retains the old tick grid across a rebind.
+            bool hitsEnd = offset == 0 || (shared && !attached);
+            int pushes = hitsEnd ? 4 : 3;
+            scene.Advance(1d / 30, Token);
+            Assert.Equal(4, current.Steps.Count);
+            Assert.Equal(pushes, current.ImpulseCount);
+            // Unit mass at rest. The four velocities are 1, 2, 3, then either 4 or 3.
+            AssertPosition(hitsEnd ? 10 : 9);
+            scene.Advance(1d / 30, Token);
+            Assert.Equal(8, current.Steps.Count);
+            Assert.Equal(pushes, current.ImpulseCount);
+            Assert.All(current.Steps, (step, i) => Assert.Equal(i < pushes ? 1f : 0f, step.Impulse));
+            AssertPosition(hitsEnd ? 26 : 21);
+
+            void AssertPosition(int distanceInTicks)
+            {
+                double expected = distanceInTicks / 120d;
+                Assert.InRange(Math.Abs(current.GetBodyWorldTransform(current.ImpulseBody).M41 - expected), 0, 1e-6);
+                Assert.InRange(Math.Abs(scene.Frame.Surface.Snapshot.GetVertex(0).Position.X - expected), 0, 1e-6);
+            }
+        }
+    }
+
     [Fact]
     public void SuppressingImpulsesDoesNotShortenTheMotionOrChangeDiscardedTime()
     {
@@ -163,8 +243,7 @@ public sealed class RealtimeMotionBoundaryTests
     {
         var model = ContactPair();
         var layout = new SceneCompositionEditor();
-        var (surface, outline) = PmxCharacterLoader.PrepareRestPose(model);
-        var rest = new OriginalFrameScene(surface, outline, new(Vector4.Zero, Matrix4x4.Identity, new(0, 0, 10), 30, 1));
+        var rest = Rest(model);
         var actor = layout.Add(model.Name, "pair.pmx", ModelRole.Character, rest);
         List<SceneActorMotion> motions = [new(actor.Id, model, local.Motion(push))];
         List<SceneOutsideParentBinding> bindings = [];
@@ -200,6 +279,26 @@ public sealed class RealtimeMotionBoundaryTests
         return (body, vertex);
     }
 
+    private static OriginalFrameScene Rest(PmxModel model)
+    {
+        var (surface, outline) = PmxCharacterLoader.PrepareRestPose(model);
+        return new OriginalFrameScene(surface, outline, new(Vector4.Zero, Matrix4x4.Identity, new(0, 0, 10), 30, 1));
+    }
+
+    private static PmxModel FreeBall()
+    {
+        var source = BepuWorkflowFixture.Model();
+        return new PmxModel
+        {
+            Header = source.Header, Name = "free", EnglishName = "", Comment = "", EnglishComment = "",
+            Faces = source.Faces, Materials = source.Materials, Textures = [], DisplayFrames = [], SoftBodies = [], Joints = [],
+            Bones = [source.Bones[0]], Vertices = source.Vertices,
+            Morphs = [new() { Name = "push", EnglishName = "", ControlPanel = 0, Type = PmxMorphType.Impulse,
+                ImpulseOffsets = [new(0, false, Vector3.UnitX, Vector3.Zero)] }],
+            RigidBodies = [Ball(0, new(0, 2, 0), PmxRigidBodyOperation.Dynamic)]
+        };
+    }
+
     private static PmxModel ContactPair()
     {
         var source = BepuWorkflowFixture.Model();
@@ -219,19 +318,21 @@ public sealed class RealtimeMotionBoundaryTests
                 ImpulseOffsets = [new(1, false, new(.01f, 0, 0), Vector3.Zero)] }],
             RigidBodies = [Ball(0, new(0, 2, 0), PmxRigidBodyOperation.Static), Ball(1, center, PmxRigidBodyOperation.Dynamic)]
         };
-
-        static PmxRigidBody Ball(int bone, Vector3 position, PmxRigidBodyOperation operation) => new()
-        {
-            Name = "ball", EnglishName = "", BoneIndex = bone, Group = 0, CollisionGroup = ushort.MaxValue,
-            Shape = PmxRigidBodyShape.Sphere, ShapeSize = new(.1f), Translation = position, Rotation = Vector3.Zero,
-            Mass = 1, TranslationDamping = 0, RotationDamping = 0, Repulsion = 0, Friction = 0, Operation = operation
-        };
     }
+
+    private static PmxRigidBody Ball(int bone, Vector3 position, PmxRigidBodyOperation operation) => new()
+    {
+        Name = "ball", EnglishName = "", BoneIndex = bone, Group = 0, CollisionGroup = ushort.MaxValue,
+        Shape = PmxRigidBodyShape.Sphere, ShapeSize = new(.1f), Translation = position, Rotation = Vector3.Zero,
+        Mass = 1, TranslationDamping = 0, RotationDamping = 0, Repulsion = 0, Friction = 0, Operation = operation
+    };
 
     private sealed class ObservedWorld(ICharacterPhysicsMutableBackend world) : ICharacterPhysicsBatchedBackend
     {
         private float target, impulse;
         internal List<(float Target, float Impulse)> Steps { get; } = [];
+        internal int ImpulseCount { get; private set; }
+        internal int ImpulseBody { get; private set; }
         internal bool UsedBatch { get; private set; }
         public bool SupportsBatchedExecution => world is ICharacterPhysicsBatchedBackend { SupportsBatchedExecution: true };
         public string Name => world.Name;
@@ -261,6 +362,8 @@ public sealed class RealtimeMotionBoundaryTests
             => ((ICharacterPhysicsBatchedBackend)world).CorrectJointsAndGetBodyTransforms(joints, ids, poses);
         public void ApplyImpulse(int index, Vector3 linear, Vector3 angular)
         {
+            ImpulseBody = index;
+            ImpulseCount++;
             impulse += linear.X;
             world.ApplyImpulse(index, linear, angular);
         }
