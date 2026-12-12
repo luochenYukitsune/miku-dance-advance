@@ -43,6 +43,111 @@ public sealed class RealtimeSceneClockTests
         Assert.Equal(30, project.CurrentFrame);
     }
 
+    [Theory]
+    [InlineData(true, true, .004)]
+    [InlineData(true, true, .009)]
+    [InlineData(true, false, .004)]
+    [InlineData(true, false, .009)]
+    [InlineData(false, false, .004)]
+    [InlineData(false, false, .009)]
+    public void ProjectPreviewShowsTheLastKeyAfterSkippingSharedTicks(bool attached, bool childPhysics, double seconds)
+    {
+        var parentModel = SharedPhysicsFixture.Model();
+        var childModel = SharedPhysicsFixture.Model(PmxRigidBodyOperation.Static);
+        var (layout, parent, child) = SharedPhysicsFixture.Layout(parentModel, spacing: 0);
+        var world = new TrackingSharedBackend();
+        var provider = new ProjectSettingsBackendProvider((_, _) => throw new InvalidOperationException(), _ => world);
+        using var project = new SceneProjectSession(layout, new(),
+            [new(parent.Id, parentModel, SharedPhysicsFixture.Motion(65)),
+             new(child.Id, childModel, VisibleAtEnd(60), PhysicsEnabled: childPhysics)],
+            provider, new() { Physics = new() { SharedWorld = true, GravityY = 0 } },
+            outsideParents: attached ? [new(child.Id, 0, parent.Id, 0, Matrix4x4.Identity)] : [], cancellationToken: Token);
+
+        // 8 ticks, then 10 solved and 222 skipped. Only the solver clock has reached frame 60.
+        project.AdvancePreview(.072, Token);
+        project.AdvancePreview(1.928, Token);
+        Assert.Equal(18, world.Steps);
+        Assert.Equal(Math.BitDecrement(60d), project.CurrentFrame);
+        var hidden = project.Actors[1];
+        Assert.False(hidden.Visible);
+        Assert.Equal(project.CurrentFrame, hidden.LocalFrame);
+
+        int stepsAtCrossing = seconds < 1d / 120 ? 18 : 19;
+        project.AdvancePreview(seconds, Token);
+        CheckTail(stepsAtCrossing);
+        project.AdvancePreview(.01, Token);
+        CheckTail(stepsAtCrossing + 1);
+        Assert.False(hidden.Visible);
+
+        void CheckTail(int steps)
+        {
+            Assert.False(project.IsFaulted);
+            Assert.Equal(steps, world.Steps);
+            Assert.True(project.CurrentFrame > 60);
+            Assert.Equal(project.CurrentFrame, project.Actors[0].LocalFrame);
+            Assert.Equal(60, project.Actors[1].LocalFrame);
+            Assert.True(project.Actors[1].Visible);
+            Assert.Equal(.25f, project.Frame.Surface.Snapshot.GetVertex(3).Position.X);
+        }
+    }
+
+    [Theory]
+    [InlineData(3u, .004)]
+    [InlineData(3u, .009)]
+    [InlineData(60u, .004)]
+    [InlineData(60u, .009)]
+    public void SharedEditorCompletesTheLastPoseWithoutSteppingTheStoppedBody(uint end, double seconds)
+    {
+        var parentModel = SharedPhysicsFixture.Model(PmxRigidBodyOperation.Static);
+        var childModel = SharedPhysicsFixture.Model();
+        var (layout, parent, child) = SharedPhysicsFixture.Layout(parentModel, spacing: 0);
+        var world = new TrackingSharedBackend { Gravity = new(0, -120, 0) };
+        using var scene = new SceneAnimationSession(layout.Objects,
+            [new(parent.Id, parentModel, SharedPhysicsFixture.Motion(65)), new(child.Id, childModel, VisibleAtEnd(end))],
+            _ => throw new InvalidOperationException(), sharedPhysicsFactory: () => world,
+            outsideParents: [new(child.Id, 0, parent.Id, 0, Matrix4x4.Identity)], cancellationToken: Token);
+
+        int solved;
+        if (end == 3)
+        {
+            for (int i = 0; i < 10; i++) scene.Advance(.01, Token);
+            solved = 12;
+        }
+        else
+        {
+            scene.Advance(.072, Token);
+            scene.Advance(1.928, Token);
+            solved = 18;
+        }
+        Assert.Equal(solved, world.Steps);
+        Assert.Equal(Math.BitDecrement((double)end), scene.CurrentFrame);
+        Assert.False(scene.Actors[1].Visible);
+        float stoppedHeight = world.GetBodyWorldTransform(1).M42;
+
+        int stepsAtCrossing = seconds < 1d / 120 ? solved : solved + 1;
+        scene.Advance(seconds, Token);
+        CheckTail(stepsAtCrossing);
+        scene.Advance(.01, Token);
+        CheckTail(stepsAtCrossing + 1);
+        Assert.True(world.Bodies[1].Kinematic);
+
+        void CheckTail(int steps)
+        {
+            Assert.False(scene.IsFaulted);
+            Assert.Equal(steps, world.Steps);
+            Assert.Equal((double)end, scene.Actors[1].LocalFrame);
+            Assert.True(scene.Actors[1].Visible);
+            Assert.Equal(stoppedHeight, world.GetBodyWorldTransform(1).M42);
+            AssertFallingPose(scene.Frame, 3, solved);
+        }
+    }
+
+    private static VmdMotion VisibleAtEnd(uint end) => new()
+    {
+        BoneKeyframes = SharedPhysicsFixture.Motion(end, new(.25f, 0, 0)).BoneKeyframes,
+        IkKeyframes = [new() { Visible = false }, new() { Frame = end, Visible = true }]
+    };
+
     [Fact]
     public async Task OfflinePlaybackResetsAtNonzeroSourceTimeAndPresentsFromZero()
     {
@@ -211,12 +316,7 @@ public sealed class RealtimeSceneClockTests
         uint end = (uint)(300 / rate);
         Assert.Equal(Math.BitDecrement((double)end), start);
         // Visibility distinguishes the last representable time before the end from the end itself.
-        var rebound = new VmdMotion
-        {
-            BoneKeyframes = SharedPhysicsFixture.Motion(end, new(.25f, 0, 0)).BoneKeyframes,
-            IkKeyframes = [new() { Visible = false }, new() { Frame = end, Visible = true }]
-        };
-        scene.BindMotion(new(child.Id, model, rebound, PhysicsEnabled: false), token);
+        scene.BindMotion(new(child.Id, model, VisibleAtEnd(end), PhysicsEnabled: false), token);
         Assert.False(scene.Actors[1].Visible);
         Assert.Equal(start, scene.Actors[1].LocalFrame);
         var original = scene.Frame;

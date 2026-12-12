@@ -225,6 +225,11 @@ public sealed partial class SceneAnimationSession
                 double skippedFrames = skipped * RealtimeAdvance.FramesPerTick;
                 bool deferPlaybackSkins = !coupledSoftBodies
                     && next.All(entry => entry.Controller?.SoftBodiesEnabled != true && entry.Motion?.Model.SoftBodies.Count is not > 0);
+                // A tick or a capped catch-up can reach an editor tail just before the display.
+                // Finish that pose against the held bodies before the next step freezes them.
+                if (!ContinueAfterMotionEnd && steps > 0 && CrossesUncompletedActorEnd(next, CurrentFrame, sharedSampleFrame))
+                    EvaluateSharedBoundary(next, world, new(sharedSampleFrame, CurrentFrame, BoundaryAction.Display), token,
+                        deferRigidSkinning: deferPlaybackSkins);
                 for (int i = 0; i < steps; i++)
                 {
                     double target = sharedSampleFrame + RealtimeAdvance.FramesPerTick;
@@ -257,10 +262,10 @@ public sealed partial class SceneAnimationSession
                 // leaves otherwise retain the final physical tick's earlier animation frame.
                 if (frame != sharedSampleFrame || requested == 0 || skipped > 0 || crossedEnd)
                 {
-                    // A normalized tick can be just ahead of the requested display time.
-                    // Do not freeze a final pose onto a display that still precedes its last key.
-                    double prior = crossedEnd ? solvedSampleFrame : sharedSampleFrame;
-                    if (ContinueAfterMotionEnd) prior = Math.Min(prior, frame);
+                    // With no new tick only the previous display could have completed the tail.
+                    // A tick rounded ahead of this display cannot supply its final key either.
+                    double prior = Math.Min(crossedEnd ? solvedSampleFrame : sharedSampleFrame,
+                        steps == 0 ? CurrentFrame : frame);
                     var action = ContinueAfterMotionEnd ? BoundaryAction.Display : BoundaryAction.Reflect;
                     EvaluateSharedBoundary(next, world, new(frame, prior, action), token);
                 }
@@ -282,9 +287,14 @@ public sealed partial class SceneAnimationSession
         catch (Exception error) { MarkFault(error); sharedStatus!.IsFaulted = true; foreach (var status in controlledStatuses) status.IsFaulted = true; throw; }
     }
 
-    private static bool CrossesUncompletedActorEnd(Entry[] source, double solvedFrame, double skippedFrame)
-        => skippedFrame > solvedFrame && source.Any(entry => entry.Controller is { } controller
-            && controller.DurationFrames > solvedFrame && controller.DurationFrames <= skippedFrame);
+    private static bool CrossesUncompletedActorEnd(Entry[] source, double from, double to)
+    {
+        if (to <= from) return false;
+        foreach (var entry in source)
+            if (entry.Controller is { } controller && controller.DurationFrames > from && controller.DurationFrames <= to)
+                return true;
+        return false;
+    }
 
     // A fixed-clock gesture changes only each entry's completed pose. Its validated attachment
     // topology and actor indices therefore belong to the request, while effective parent matrices
@@ -732,7 +742,7 @@ public sealed partial class SceneAnimationSession
         PendingPhysicsPose item,
         Matrix4x4[] boneWorlds, BoundaryClock clock, bool deferRigidSkinning, Dictionary<int, Matrix4x4>? afterParents = null)
     {
-        if (outsideBindings.Length != 0 || pmmControls is not null)
+        if (ContinueAfterMotionEnd && (outsideBindings.Length != 0 || pmmControls is not null))
             entry.Controller!.BeginSharedPoseCompletion(clock.DisplayOnly);
         if (deferRigidSkinning)
         {
