@@ -1,6 +1,6 @@
+using System.Runtime.InteropServices;
 using Vortice.Direct3D12;
 using Vortice.DXGI;
-using Vortice.Mathematics;
 
 namespace Mmd.Modern.Rendering.D3D12.ModernV2;
 
@@ -195,21 +195,39 @@ internal sealed class ModernV2Bindless : IDisposable
         return rootSignature;
     }
 
+    // D3D12_SAMPLER_DESC has four scalar border values. Vortice 2.3.0 uses Color4,
+    // whose SIMD alignment can insert padding before the border and shift both LOD limits.
+    [StructLayout(LayoutKind.Sequential, Pack = 4)]
+    private struct NativeSamplerDescription
+    {
+        public Filter Filter;
+        public TextureAddressMode AddressU, AddressV, AddressW;
+        public float MipLODBias;
+        public uint MaxAnisotropy;
+        public ComparisonFunction ComparisonFunction;
+        public float BorderRed, BorderGreen, BorderBlue, BorderAlpha;
+        public float MinLOD, MaxLOD;
+    }
+
     private static ID3D12DescriptorHeap CreateAndPopulateSamplerHeap(ID3D12Device device, int stride)
     {
         var heap = device.CreateDescriptorHeap(new DescriptorHeapDescription(
             DescriptorHeapType.Sampler, TotalSamplerDescriptors, DescriptorHeapFlags.ShaderVisible));
         var start = heap.GetCPUDescriptorHandleForHeapStart();
 
-        void Write(int index, SamplerDescription desc)
+        void Write(int index, NativeSamplerDescription desc)
         {
             var handle = start;
             handle.Offset(index, stride);
-            device.CreateSampler(ref desc, handle);
+            // CreateSampler forwards this reference directly. Use the wrapper as checked
+            // storage for the native bytes on runtimes both with and without SIMD padding.
+            SamplerDescription storage = default;
+            MemoryMarshal.Write(MemoryMarshal.AsBytes(new Span<SamplerDescription>(ref storage)), in desc);
+            device.CreateSampler(ref storage, handle);
         }
 
-        SamplerDescription Make(Filter filter, TextureAddressMode addr, int aniso = 1, float mipBias = 0f,
-            ComparisonFunction cmp = ComparisonFunction.Never, Color4? border = null) => new()
+        static NativeSamplerDescription Make(Filter filter, TextureAddressMode addr, uint aniso = 1, float mipBias = 0f,
+            ComparisonFunction cmp = ComparisonFunction.Never, float border = 1f) => new()
             {
                 Filter = filter,
                 AddressU = addr,
@@ -218,7 +236,10 @@ internal sealed class ModernV2Bindless : IDisposable
                 MipLODBias = mipBias,
                 MaxAnisotropy = aniso,
                 ComparisonFunction = cmp,
-                BorderColor = border ?? new Color4(1f, 1f, 1f, 1f),
+                BorderRed = border,
+                BorderGreen = border,
+                BorderBlue = border,
+                BorderAlpha = border,
                 MinLOD = 0f,
                 MaxLOD = float.MaxValue,
             };
@@ -239,10 +260,10 @@ internal sealed class ModernV2Bindless : IDisposable
         Write((int)ModernV2SamplerSlot.Aniso8ClampNegBias, Make(Filter.Anisotropic, TextureAddressMode.Clamp, 8, -0.5f));
         Write((int)ModernV2SamplerSlot.Aniso4WrapNegBias, Make(Filter.Anisotropic, TextureAddressMode.Wrap, 4, -0.5f));
         Write((int)ModernV2SamplerSlot.Aniso4ClampNegBias, Make(Filter.Anisotropic, TextureAddressMode.Clamp, 4, -0.5f));
-        Write((int)ModernV2SamplerSlot.LinearBorderWhite, Make(Filter.MinMagMipLinear, TextureAddressMode.Border, border: new Color4(1f, 1f, 1f, 1f)));
-        Write((int)ModernV2SamplerSlot.LinearBorderBlack, Make(Filter.MinMagMipLinear, TextureAddressMode.Border, border: new Color4(0f, 0f, 0f, 0f)));
-        Write((int)ModernV2SamplerSlot.PointBorderWhite, Make(Filter.MinMagMipPoint, TextureAddressMode.Border, border: new Color4(1f, 1f, 1f, 1f)));
-        Write((int)ModernV2SamplerSlot.PointBorderBlack, Make(Filter.MinMagMipPoint, TextureAddressMode.Border, border: new Color4(0f, 0f, 0f, 0f)));
+        Write((int)ModernV2SamplerSlot.LinearBorderWhite, Make(Filter.MinMagMipLinear, TextureAddressMode.Border, border: 1f));
+        Write((int)ModernV2SamplerSlot.LinearBorderBlack, Make(Filter.MinMagMipLinear, TextureAddressMode.Border, border: 0f));
+        Write((int)ModernV2SamplerSlot.PointBorderWhite, Make(Filter.MinMagMipPoint, TextureAddressMode.Border, border: 1f));
+        Write((int)ModernV2SamplerSlot.PointBorderBlack, Make(Filter.MinMagMipPoint, TextureAddressMode.Border, border: 0f));
         Write((int)ModernV2SamplerSlot.Aniso8WrapBias0, Make(Filter.Anisotropic, TextureAddressMode.Wrap, 8, 0f));
         Write((int)ModernV2SamplerSlot.Aniso4WrapBias0, Make(Filter.Anisotropic, TextureAddressMode.Wrap, 4, 0f));
         Write((int)ModernV2SamplerSlot.Aniso8ClampBias0, Make(Filter.Anisotropic, TextureAddressMode.Clamp, 8, 0f));
@@ -254,9 +275,9 @@ internal sealed class ModernV2Bindless : IDisposable
 
         // Comparison samplers (s0..s3, space1)
         var shadowLessEqual = Make(Filter.ComparisonMinMagLinearMipPoint, TextureAddressMode.Border,
-            cmp: ComparisonFunction.LessEqual, border: new Color4(1f, 1f, 1f, 1f));
+            cmp: ComparisonFunction.LessEqual, border: 1f);
         var shadowGreaterEqual = Make(Filter.ComparisonMinMagLinearMipPoint, TextureAddressMode.Border,
-            cmp: ComparisonFunction.GreaterEqual, border: new Color4(0f, 0f, 0f, 0f));
+            cmp: ComparisonFunction.GreaterEqual, border: 0f);
         for (int i = 0; i < ComparisonSamplerCount; i++)
             Write(RegularSamplerCount + i, shadowLessEqual);
         Write(RegularSamplerCount + (int)ModernV2ComparisonSamplerSlot.ShadowLessEqual, shadowLessEqual);

@@ -17,7 +17,7 @@ public sealed class EmbeddedHlslDiagnosticsTests
     public void AllEmbeddedHlslResourcesLoadNonEmptyAndRawHostSourcesLackLinePrefix()
     {
         var names = D3D12EmbeddedShaders.ListEmbeddedShaderNames();
-        Assert.Equal(51, names.Count);
+        Assert.Equal(52, names.Count);
 
         foreach (string name in names)
         {

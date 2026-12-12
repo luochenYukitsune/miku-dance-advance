@@ -25,7 +25,7 @@ public sealed class ModernV2EngineTests
     public void V2EmbeddedShadersAreIsolatedFromV1EmbeddedShaderCount()
     {
         var v1Names = D3D12EmbeddedShaders.ListEmbeddedShaderNames();
-        Assert.Equal(51, v1Names.Count);
+        Assert.Equal(52, v1Names.Count);
 
         var v2Names = ModernV2ShaderLibrary.ListEmbeddedV2ShaderNames();
         Assert.Contains("ShaderInterop.hlsli", v2Names);
