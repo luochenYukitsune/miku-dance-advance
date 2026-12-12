@@ -86,9 +86,12 @@ public sealed record ModernV2LightingFeedbackOptions(
     float MultiLightMaxContribution = 0.85f,
     float TerminatorWarmBandStrength = 0.18f,
     float ShadowHueShift = 0.08f,
-    float HairAnisotropicSpecularStrength = 0.35f,
-    float CharacterSpecularIblStrength = 1.0f)
+    float HairAnisotropicSpecularStrength = 0.35f)
 {
+    // Keep additions outside the positional record to preserve its constructor and Deconstruct ABI.
+    /// <summary>Gain for character specular environment lighting, from 0 to 2.</summary>
+    public float CharacterSpecularIblStrength { get; init; } = 1f;
+
     /// <summary>Blend from the authored palette to Direction C surface and room lighting.
     /// Independent of the diffuse sky tint and the character reflection gain.</summary>
     public float SurfaceResponse { get; init; } = 1f;

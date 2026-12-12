@@ -593,7 +593,7 @@ public sealed partial class ModernV2DirectionCGpuTests
         {
             ModernV2 = baseFrame.Options.ModernV2! with
             {
-                LightingFeedback = new(ChromaticAmbientTintStrength: 0f, CharacterSpecularIblStrength: 1.0f),
+                LightingFeedback = new(ChromaticAmbientTintStrength: 0f) { CharacterSpecularIblStrength = 1f },
             },
         };
         var optsFeedbackOff = baseFrame.Options! with
@@ -607,7 +607,7 @@ public sealed partial class ModernV2DirectionCGpuTests
         {
             ModernV2 = baseFrame.Options.ModernV2! with
             {
-                LightingFeedback = new(ChromaticAmbientTintStrength: 0f, CharacterSpecularIblStrength: 0f) { SurfaceResponse = 0f },
+                LightingFeedback = new(ChromaticAmbientTintStrength: 0f) { CharacterSpecularIblStrength = 0f, SurfaceResponse = 0f },
             },
         };
 
@@ -939,8 +939,7 @@ public sealed partial class ModernV2DirectionCGpuTests
                 EnableHairOnFaceShadow: false,
                 EnableSphereNormalFace: false,
                 EnableContactShadow: false),
-            LightingFeedback: new ModernV2LightingFeedbackOptions(
-                CharacterSpecularIblStrength: charSpecularIblStrength),
+            LightingFeedback: new() { CharacterSpecularIblStrength = charSpecularIblStrength },
             Features: new ModernV2FeatureOptions(EnableSemanticMaskedDepthRim: false));
         var options = new OriginalFrameOptions(
             OriginalAlphaBlendMode.Normal,

@@ -107,7 +107,7 @@ public sealed partial class ModernV2DirectionCGpuTests
     {
         using var session = new D3D12FrameSession();
         var options = LightingOptions(new(ModernV2ToneMappingMode.GtUchimura,
-            LightingFeedback: new(CharacterSpecularIblStrength: 0f)));
+            LightingFeedback: new() { CharacterSpecularIblStrength = 0f }));
         // N, V and L coincide at the center. No sky or native lamp contributes to this peak.
         float[] powers = [20f, 40f, 60f, 80f, 100f, 120f];
         var peaks = powers.Select(power =>

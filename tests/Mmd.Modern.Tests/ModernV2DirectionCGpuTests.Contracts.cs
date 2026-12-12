@@ -145,7 +145,7 @@ public sealed partial class ModernV2DirectionCGpuTests
         };
         RenderedFrame Capture(float gain, float blend)
         {
-            var feedback = new ModernV2LightingFeedbackOptions(CharacterSpecularIblStrength: gain) { SurfaceResponse = blend };
+            var feedback = new ModernV2LightingFeedbackOptions { CharacterSpecularIblStrength = gain, SurfaceResponse = blend };
             return CaptureChecked(session, LightingScene(frame, frame.Materials, feedback: feedback), sky);
         }
 
@@ -208,7 +208,7 @@ public sealed partial class ModernV2DirectionCGpuTests
         var sky = CreateRedBlueSky(0f);
         byte Red(float gain)
         {
-            var feedback = new ModernV2LightingFeedbackOptions(CharacterSpecularIblStrength: gain) { SurfaceResponse = 0.5f };
+            var feedback = new ModernV2LightingFeedbackOptions { CharacterSpecularIblStrength = gain, SurfaceResponse = 0.5f };
             return SampleQuadCenter(CaptureChecked(session, LightingScene(frame, frame.Materials, feedback: feedback), sky), 0, 1)[0];
         }
 

@@ -14,9 +14,9 @@ internal static class ModernV2TestOptions
         TerminatorWarmBandStrength: 0f,
         ShadowHueShift: 0f,
         HairAnisotropicSpecularStrength: 0f,
-        EnableToonMultiLightBanding: false,
-        CharacterSpecularIblStrength: 0f)
+        EnableToonMultiLightBanding: false)
     {
+        CharacterSpecularIblStrength = 0f,
         SurfaceResponse = 0f,
     };
 

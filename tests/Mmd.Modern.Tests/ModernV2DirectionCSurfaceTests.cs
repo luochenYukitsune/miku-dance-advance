@@ -424,6 +424,21 @@ public sealed class ModernV2DirectionCSurfaceTests
     }
 
     [Fact]
+    public void LightingFeedbackKeepsPositionalConstructorAndDeconstruction()
+    {
+        // Existing compiled callers bind to these exact 13 parameters.
+        Type f = typeof(float);
+        Assert.NotNull(typeof(ModernV2LightingFeedbackOptions).GetConstructor(
+            [f, f, f, f, f, f, f, typeof(bool), typeof(int), f, f, f, f]));
+        var options = new ModernV2LightingFeedbackOptions(HairAnisotropicSpecularStrength: 0.67f)
+        {
+            CharacterSpecularIblStrength = 1.3f,
+        };
+        var (_, _, _, _, _, _, _, _, _, _, _, _, hair) = options;
+        Assert.Equal(0.67f, hair);
+    }
+
+    [Fact]
     public void SurfaceResponseRejectsInvalidBlendFactors()
     {
         foreach (float invalid in new[] { -0.01f, 1.01f, float.NaN, float.PositiveInfinity })
