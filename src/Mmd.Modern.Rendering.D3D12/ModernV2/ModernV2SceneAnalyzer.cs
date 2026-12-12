@@ -240,9 +240,12 @@ internal sealed class ModernV2SceneAnalyzer(D3D12GpuCache cache, ModernV2Texture
         {
             skyIrrSrv = bindless.AllocateTexCubeSrv(preparedSky.IrradianceCube, Format.R16G16B16A16_Float);
             skyRadSrv = bindless.AllocateTexCubeSrv(preparedSky.RadianceCube, preparedSky.RadianceFormat);
-            skyPrefilterSrv = bindless.AllocateTexCubeSrv(
-                preparedSky.PrefilteredSpecularCube, Format.R16G16B16A16_Float, preparedSky.PrefilteredMipLevels);
-            skyPrefilterMaxMip = MathF.Max(preparedSky.PrefilteredMipLevels - 1, 0);
+            if (preparedSky.PrefilteredSpecularCube is { } specular)
+            {
+                skyPrefilterSrv = bindless.AllocateTexCubeSrv(
+                    specular, Format.R16G16B16A16_Float, preparedSky.PrefilteredMipLevels);
+                skyPrefilterMaxMip = preparedSky.PrefilteredMipLevels - 1;
+            }
         }
 
         // Pre-allocate bindless SRVs for referenced scene textures (sRGB with linear-space mipmaps for color textures).
@@ -1060,7 +1063,7 @@ internal sealed class ModernV2SceneAnalyzer(D3D12GpuCache cache, ModernV2Texture
         // any character pass, including silhouette and screen-space shading.
         Vector3 outdoorFloor = new Vector3(0.24f, 0.27f, 0.34f) * MathF.Min(dayScale, 1.25f);
         float sceneFill = frame.Lighting is { Settings: { } } ? envStrength : 0f;
-        var baselineTint = Vector3.Max(Vector3.Max(SrgbToLinear(profileLight), outdoorFloor), new Vector3(darkFloor))
+        var baselineTint = Vector3.Max(Vector3.Max(D3D12ColorSpace.SrgbToLinear(profileLight), outdoorFloor), new Vector3(darkFloor))
             + new Vector3(sceneFill);
         Vector3 skyTint = baselineTint;
         Vector3 groundTint = skyTint * 0.65f;
@@ -1075,14 +1078,8 @@ internal sealed class ModernV2SceneAnalyzer(D3D12GpuCache cache, ModernV2Texture
             float targetMinLuma = 0.26f * MathF.Max(dayScale, skyActivity * 0.75f) * MathF.Min(skyActivity, 1.25f) * envStrength;
             targetMinLuma = Math.Clamp(targetMinLuma, darkFloor, MathF.Max(0.34f, darkFloor));
 
-            var effTint = preparedSky.Descriptor.EffectiveAmbientTint;
-            linearSkyTint = SrgbToLinear(effTint);
-            bool isDefaultNeutralTint = preparedSky.Descriptor.AmbientTint is null
-                && MathF.Abs(effTint.X - 1f) < 1e-3f
-                && MathF.Abs(effTint.Y - 1f) < 1e-3f
-                && MathF.Abs(effTint.Z - 1f) < 1e-3f;
-
-            if (isDefaultNeutralTint)
+            linearSkyTint = preparedSky.Descriptor.LinearAmbientTint;
+            if (preparedSky.Descriptor.AmbientTint is null)
             {
                 // Keep default neutral sky fill at the readable ambient floor (~0.26..0.34 linear) while respecting envStrength == 0.
                 skyTint = new Vector3(targetMinLuma);
@@ -2317,21 +2314,10 @@ internal sealed class ModernV2SceneAnalyzer(D3D12GpuCache cache, ModernV2Texture
         return new Vector4(0f, -1f, 0.5f, 1f);
     }
 
-    internal static Vector3 SrgbToLinear(Vector3 srgb) => new(
-        SrgbChannelToLinear(srgb.X),
-        SrgbChannelToLinear(srgb.Y),
-        SrgbChannelToLinear(srgb.Z));
-
     internal static Vector3 SanitizeFiniteNonNegative(Vector3 v) => new(
         float.IsFinite(v.X) && v.X > 0f ? v.X : 0f,
         float.IsFinite(v.Y) && v.Y > 0f ? v.Y : 0f,
         float.IsFinite(v.Z) && v.Z > 0f ? v.Z : 0f);
-
-    internal static Vector4 SrgbToLinear(Vector4 srgba) => new(
-        SrgbChannelToLinear(srgba.X),
-        SrgbChannelToLinear(srgba.Y),
-        SrgbChannelToLinear(srgba.Z),
-        float.IsFinite(srgba.W) ? Math.Clamp(srgba.W, 0f, 1f) : 0f);
 
     private static bool HasOutOfDomainRgb(Vector4 v) =>
         IsOutOfDomainChannel(v.X) || IsOutOfDomainChannel(v.Y) || IsOutOfDomainChannel(v.Z);
@@ -2341,11 +2327,4 @@ internal sealed class ModernV2SceneAnalyzer(D3D12GpuCache cache, ModernV2Texture
 
     private static bool IsOutOfDomainChannel(float c) =>
         !float.IsFinite(c) || c < -1e-4f || c > 1.0001f;
-
-    private static float SrgbChannelToLinear(float s)
-    {
-        if (!float.IsFinite(s) || s <= 0f) return 0f;
-        float c = MathF.Min(s, 1f);
-        return c <= 0.04045f ? c / 12.92f : MathF.Pow((c + 0.055f) / 1.055f, 2.4f);
-    }
 }

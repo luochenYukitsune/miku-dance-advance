@@ -29,8 +29,10 @@ internal sealed class D3D12SkyEnvironmentPass(D3D12GpuRuntime runtime, D3D12GpuC
         ID3D12Resource RadianceCube,
         ID3D12Resource IrradianceCube,
         Format RadianceFormat,
-        ID3D12Resource PrefilteredSpecularCube,
-        int PrefilteredMipLevels);
+        ID3D12Resource? PrefilteredSpecularCube)
+    {
+        internal int PrefilteredMipLevels => PrefilteredSpecularCube is null ? 0 : PrefilterMipLevels;
+    }
 
     [StructLayout(LayoutKind.Sequential)]
     private readonly record struct SkyBackgroundConstants(
@@ -51,7 +53,11 @@ internal sealed class D3D12SkyEnvironmentPass(D3D12GpuRuntime runtime, D3D12GpuC
     private byte[]? backgroundPs;
     private readonly Dictionary<string, byte[]> proceduralShaders = new(StringComparer.Ordinal);
 
-    internal static ulong Measure(D3D12GpuRuntime runtime, D3D12SkyEnvironmentDescriptor? sky)
+    private static ResourceDescription PrefilterDescription() =>
+        ResourceDescription.Texture2D(Format.R16G16B16A16_Float, PrefilterSize, PrefilterSize,
+            arraySize: 6, mipLevels: PrefilterMipLevels, flags: ResourceFlags.AllowRenderTarget);
+
+    internal static ulong Measure(D3D12GpuRuntime runtime, D3D12SkyEnvironmentDescriptor? sky, bool needsSpecular)
     {
         if (sky is null || !sky.IsActive)
             return 0;
@@ -68,8 +74,7 @@ internal sealed class D3D12SkyEnvironmentPass(D3D12GpuRuntime runtime, D3D12GpuC
         };
         ulong irrDesc = Allocation(runtime,
             ResourceDescription.Texture2D(Format.R16G16B16A16_Float, IrradianceSize, IrradianceSize, arraySize: 6, mipLevels: 1, flags: ResourceFlags.AllowRenderTarget));
-        ulong prefilterDesc = Allocation(runtime,
-            ResourceDescription.Texture2D(Format.R16G16B16A16_Float, PrefilterSize, PrefilterSize, arraySize: 6, mipLevels: PrefilterMipLevels, flags: ResourceFlags.AllowRenderTarget));
+        ulong prefilterDesc = needsSpecular ? Allocation(runtime, PrefilterDescription()) : 0;
         return checked(radDesc + irrDesc + prefilterDesc);
 
         static ulong Allocation(D3D12GpuRuntime r, ResourceDescription desc)
@@ -79,7 +84,8 @@ internal sealed class D3D12SkyEnvironmentPass(D3D12GpuRuntime runtime, D3D12GpuC
         }
     }
 
-    internal PreparedSky? Prepare(D3D12RecordingContext context, OriginalFrameScene frame, D3D12SkyEnvironmentDescriptor? sky)
+    internal PreparedSky? Prepare(D3D12RecordingContext context, OriginalFrameScene frame,
+        D3D12SkyEnvironmentDescriptor? sky, bool needsSpecular)
     {
         if (sky is null || !sky.IsActive)
             return null;
@@ -106,10 +112,13 @@ internal sealed class D3D12SkyEnvironmentPass(D3D12GpuRuntime runtime, D3D12GpuC
 
         var irradianceCube = cache.GetReplaceable<ID3D12Resource>("sky:irradiance", sourceHash, _ =>
             BakeIrradiance(context, radianceCube!, radianceFormat));
-        var prefilteredSpecularCube = cache.GetReplaceable<ID3D12Resource>("sky:prefilter", sourceHash, _ =>
-            BakePrefilteredSpecular(context, radianceCube!, radianceFormat));
+        // Physical PT samples the radiance cube directly. Only V2 surfaces need the GGX convolution.
+        var specular = needsSpecular
+            ? cache.GetReplaceable<ID3D12Resource>("sky:prefilter", sourceHash, _ =>
+                BakePrefilteredSpecular(context, radianceCube!, radianceFormat))
+            : null;
 
-        return new PreparedSky(sky, radianceCube!, irradianceCube!, radianceFormat, prefilteredSpecularCube!, PrefilterMipLevels);
+        return new PreparedSky(sky, radianceCube!, irradianceCube!, radianceFormat, specular);
     }
 
     internal void RecordBackground(
@@ -175,7 +184,7 @@ internal sealed class D3D12SkyEnvironmentPass(D3D12GpuRuntime runtime, D3D12GpuC
 
         var cb = new SkyBackgroundConstants(
             invViewProj,
-            new(sky.Descriptor.EffectiveAmbientTint, sky.Descriptor.Intensity),
+            new(sky.Descriptor.LinearAmbientTint, sky.Descriptor.Intensity),
             new(sky.Descriptor.RotationRadians, camera.VerticalFovDegrees is null ? 1f : 0f, 0f, 0f));
 
         context.Transition(target, ResourceStates.RenderTarget);
@@ -491,9 +500,8 @@ internal sealed class D3D12SkyEnvironmentPass(D3D12GpuRuntime runtime, D3D12GpuC
 
     private ID3D12Resource BakePrefilteredSpecular(D3D12RecordingContext context, ID3D12Resource radianceCube, Format radianceFormat)
     {
-        var prefilterCube = runtime.Device.CreateCommittedResource(HeapType.Default,
-            ResourceDescription.Texture2D(Format.R16G16B16A16_Float, PrefilterSize, PrefilterSize, arraySize: 6, mipLevels: PrefilterMipLevels, flags: ResourceFlags.AllowRenderTarget),
-            ResourceStates.RenderTarget);
+        var prefilterCube = runtime.Device.CreateCommittedResource(
+            HeapType.Default, PrefilterDescription(), ResourceStates.RenderTarget);
 
         try
         {

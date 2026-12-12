@@ -74,7 +74,11 @@ public sealed partial class ModernV2DirectionCGpuTests
                 var ctx = runtime.Begin();
                 try
                 {
-                    var prepared = skyPass.Prepare(ctx, frame, sky);
+                    var diffuseOnly = skyPass.Prepare(ctx, frame, sky, needsSpecular: false);
+                    Assert.NotNull(diffuseOnly);
+                    Assert.Null(diffuseOnly.PrefilteredSpecularCube);
+                    Assert.Equal(0, diffuseOnly.PrefilteredMipLevels);
+                    var prepared = skyPass.Prepare(ctx, frame, sky, needsSpecular: true);
                     Assert.NotNull(prepared);
                     Assert.Equal(6, prepared!.PrefilteredMipLevels);
                     Assert.NotNull(prepared.PrefilteredSpecularCube);
@@ -83,6 +87,12 @@ public sealed partial class ModernV2DirectionCGpuTests
                     Assert.Equal(128UL, desc.Width);
                     Assert.Equal(128, desc.Height);
                     Assert.Equal((ushort)6, desc.DepthOrArraySize);
+                    Assert.Same(diffuseOnly.RadianceCube, prepared.RadianceCube);
+                    Assert.Same(diffuseOnly.IrradianceCube, prepared.IrradianceCube);
+                    ulong extraBytes = D3D12SkyEnvironmentPass.Measure(runtime, sky, needsSpecular: true)
+                        - D3D12SkyEnvironmentPass.Measure(runtime, sky, needsSpecular: false);
+                    Assert.Equal(runtime.Device.GetResourceAllocationInfo(0, [desc]).SizeInBytes, extraBytes);
+                    TestContext.Current.TestOutputHelper?.WriteLine($"Specular sky reservation {extraBytes} bytes");
                     runtime.Wait(runtime.Submit());
                     if (runtime.DebugQueue is { } debugQueue)
                         Assert.Equal(0UL, debugQueue.NumStoredMessages);

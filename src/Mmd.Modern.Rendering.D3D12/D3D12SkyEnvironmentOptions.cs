@@ -1,6 +1,7 @@
 using System.Buffers.Binary;
 using System.Collections.ObjectModel;
 using System.Numerics;
+using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
 using System.Text;
 using Mmd.Modern.Core;
@@ -42,14 +43,26 @@ public sealed record D3D12SkyEnvironmentDescriptor(
     Vector3 PrimaryLightDirection = default,
     Vector3 PrimaryLightColor = default)
 {
-    private string? sourceHash;
-    private string? fullHash;
+    // Derived hashes must neither participate in record equality nor survive a "with" edit.
+    private static readonly ConditionalWeakTable<D3D12SkyEnvironmentDescriptor, string> SourceHashes = new();
+    private static readonly ConditionalWeakTable<D3D12SkyEnvironmentDescriptor, string> FullHashes = new();
 
     public static D3D12SkyEnvironmentDescriptor Off { get; } = new();
 
     public bool IsActive => Enabled;
 
     public Vector3 EffectiveAmbientTint => AmbientTint ?? Vector3.One;
+
+    internal Vector3 LinearAmbientTint
+    {
+        get
+        {
+            // An above-white channel is already a linear gain in the GI and PT contracts.
+            static float Decode(float c) => c > 1f ? c : D3D12ColorSpace.DecodeSrgb(c);
+            var tint = EffectiveAmbientTint;
+            return new(Decode(tint.X), Decode(tint.Y), Decode(tint.Z));
+        }
+    }
 
     public void Validate(int materialCount = -1)
     {
@@ -136,9 +149,10 @@ public sealed record D3D12SkyEnvironmentDescriptor(
         return !flags.UseSceneLighting;
     }
 
-    internal string ComputeSourceHash()
+    internal string ComputeSourceHash() => SourceHashes.GetValue(this, static sky => sky.HashSource());
+
+    private string HashSource()
     {
-        if (sourceHash is not null) return sourceHash;
         using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         FeedInt(hash, (int)SourceKind);
         if (SourceKind == D3D12SkyEnvironmentSourceKind.Equirectangular && EquirectangularTexture is { } eq)
@@ -155,13 +169,14 @@ public sealed record D3D12SkyEnvironmentDescriptor(
             FeedVec3(hash, PrimaryLightDirection);
             FeedVec3(hash, PrimaryLightColor);
         }
-        return sourceHash = Convert.ToHexStringLower(hash.GetHashAndReset());
+        return Convert.ToHexStringLower(hash.GetHashAndReset());
     }
 
-    internal string ComputeFullIdentityHash()
+    internal string ComputeFullIdentityHash() =>
+        Enabled ? FullHashes.GetValue(this, static sky => sky.HashIdentity()) : "off";
+
+    private string HashIdentity()
     {
-        if (!Enabled) return "off";
-        if (fullHash is not null) return fullHash;
         using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         FeedString(hash, EnvironmentId);
         FeedString(hash, ComputeSourceHash());
@@ -180,7 +195,7 @@ public sealed record D3D12SkyEnvironmentDescriptor(
         {
             FeedInt(hash, -1);
         }
-        return fullHash = Convert.ToHexStringLower(hash.GetHashAndReset());
+        return Convert.ToHexStringLower(hash.GetHashAndReset());
     }
 
     private static void FeedInt(IncrementalHash h, int value)

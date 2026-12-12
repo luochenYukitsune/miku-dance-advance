@@ -292,7 +292,7 @@ internal sealed partial class ModernV2GeometryPasses(ModernV2ShaderLibrary shade
 
         commands.SetPipelineState(GetGroundShadowPso(ground.AlphaBlend, ground.UseStencil, sampleCount));
 
-        Vector3 linearGroundRgb = ModernV2SceneAnalyzer.SrgbToLinear(new Vector3(ground.Color.X, ground.Color.Y, ground.Color.Z));
+        Vector3 linearGroundRgb = D3D12ColorSpace.SrgbToLinear(new Vector3(ground.Color.X, ground.Color.Y, ground.Color.Z));
         float groundAlpha = float.IsFinite(ground.Color.W) ? Math.Clamp(ground.Color.W, 0f, 1f) : 1f;
         var drawCb = new ModernV2DrawConstants
         {
@@ -711,9 +711,9 @@ internal sealed partial class ModernV2GeometryPasses(ModernV2ShaderLibrary shade
         var shadowOpts = options.EffectiveShadow;
         var lightOpts = options.EffectiveLightingFeedback;
 
-        Vector4 baseColorLinear = ModernV2SceneAnalyzer.SrgbToLinear(mat.Diffuse);
-        Vector3 ambientLinear = ModernV2SceneAnalyzer.SrgbToLinear(mat.Ambient);
-        Vector3 specLinear = ModernV2SceneAnalyzer.SrgbToLinear(mat.Specular);
+        Vector4 baseColorLinear = D3D12ColorSpace.SrgbToLinear(mat.Diffuse);
+        Vector3 ambientLinear = D3D12ColorSpace.SrgbToLinear(mat.Ambient);
+        Vector3 specLinear = D3D12ColorSpace.SrgbToLinear(mat.Specular);
         var toonFactor = rm.Binding.TextureFactors.Toon;
         Vector3 toonShadowBase = mat.ToonRamp?.ShadowColorOverride is { } shadowOverride
             ? (toonFactor.IsIdentity
@@ -723,7 +723,7 @@ internal sealed partial class ModernV2GeometryPasses(ModernV2ShaderLibrary shade
                     shadowOverride.Y * toonFactor.Multiply.Y + toonFactor.Add.Y,
                     shadowOverride.Z * toonFactor.Multiply.Z + toonFactor.Add.Z))
             : OriginalStyleHelpers.ResolveTextureMorphToon(rm.Binding);
-        Vector3 toonShadowLinear = ModernV2SceneAnalyzer.SrgbToLinear(toonShadowBase);
+        Vector3 toonShadowLinear = D3D12ColorSpace.SrgbToLinear(toonShadowBase);
 
         Vector3 outlineColorLinear = new(0.04f, 0.03f, 0.035f);
         float outlineAlpha = 1.0f;
@@ -731,7 +731,7 @@ internal sealed partial class ModernV2GeometryPasses(ModernV2ShaderLibrary shade
         if (frame.Outline is { Materials: { } outlineMats } && rm.Index < outlineMats.Count)
         {
             var om = outlineMats[rm.Index];
-            outlineColorLinear = ModernV2SceneAnalyzer.SrgbToLinear(new Vector3(om.Color.X, om.Color.Y, om.Color.Z));
+            outlineColorLinear = D3D12ColorSpace.SrgbToLinear(new Vector3(om.Color.X, om.Color.Y, om.Color.Z));
             outlineAlpha = float.IsFinite(om.Color.W) ? Math.Clamp(om.Color.W, 0f, 1f) : 1f;
             rawWidth = float.IsFinite(om.Width) && om.Width > 0f ? om.Width * 1.45f : 0f;
         }
@@ -739,7 +739,7 @@ internal sealed partial class ModernV2GeometryPasses(ModernV2ShaderLibrary shade
         {
             if (style.Color is { } styleCol)
             {
-                outlineColorLinear = ModernV2SceneAnalyzer.SrgbToLinear(new Vector3(styleCol.X, styleCol.Y, styleCol.Z));
+                outlineColorLinear = D3D12ColorSpace.SrgbToLinear(new Vector3(styleCol.X, styleCol.Y, styleCol.Z));
                 outlineAlpha = float.IsFinite(styleCol.W) ? Math.Clamp(styleCol.W, 0f, 1f) : 1f;
             }
             rawWidth = float.IsFinite(style.Width) && style.Width > 0f ? (style.Width / 0.18f) * 1.35f : 0f;

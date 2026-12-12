@@ -353,7 +353,7 @@ internal sealed class ModernV2Renderer : IDisposable
         runtime.OnAbort(AbortFrame);
 
         var bgSrgb = frame.Options?.BackgroundColor ?? new Vector4(20f / 255f, 24f / 255f, 32f / 255f, 1f);
-        var bgLinearVec = ModernV2SceneAnalyzer.SrgbToLinear(bgSrgb);
+        var bgLinearVec = D3D12ColorSpace.SrgbToLinear(bgSrgb);
         if (straightAlpha)
             bgLinearVec = new Vector4(bgLinearVec.X * bgLinearVec.W, bgLinearVec.Y * bgLinearVec.W, bgLinearVec.Z * bgLinearVec.W, bgLinearVec.W);
         var bgClearColor = new Color4(bgLinearVec.X, bgLinearVec.Y, bgLinearVec.Z, bgLinearVec.W);
@@ -595,7 +595,7 @@ internal sealed class ModernV2Renderer : IDisposable
         }
 
         var bgSrgb = frame.Options?.BackgroundColor ?? new Vector4(20f / 255f, 24f / 255f, 32f / 255f, 1f);
-        var bgLinearVec = ModernV2SceneAnalyzer.SrgbToLinear(bgSrgb);
+        var bgLinearVec = D3D12ColorSpace.SrgbToLinear(bgSrgb);
         if (straightAlpha)
             bgLinearVec = new Vector4(bgLinearVec.X * bgLinearVec.W, bgLinearVec.Y * bgLinearVec.W, bgLinearVec.Z * bgLinearVec.W, bgLinearVec.W);
         var bgClearColor = new Color4(bgLinearVec.X, bgLinearVec.Y, bgLinearVec.Z, bgLinearVec.W);

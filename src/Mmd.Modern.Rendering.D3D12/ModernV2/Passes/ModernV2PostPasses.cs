@@ -66,7 +66,7 @@ internal sealed class ModernV2PostPasses(ModernV2ShaderLibrary shaders, ModernV2
         {
             Metrics = new Vector4(width, height, 1f / width, 1f / height),
             Params0 = new Vector4(skyDesc.RotationRadians, skyDesc.Intensity, isOrtho ? 1f : 0f, 0f),
-            Color0 = new Vector4(ModernV2SceneAnalyzer.SrgbToLinear(skyDesc.EffectiveAmbientTint), bgAlpha),
+            Color0 = new Vector4(skyDesc.LinearAmbientTint, bgAlpha),
             TexIndices0 = new UInt4(skyRadianceCubeSrv, uint.MaxValue, uint.MaxValue, uint.MaxValue),
         };
         string key = sampleCount > 1 ? $"v2:sky-bg:hdr16f:ms={sampleCount}" : "v2:sky-bg:hdr16f";
@@ -193,7 +193,7 @@ internal sealed class ModernV2PostPasses(ModernV2ShaderLibrary shaders, ModernV2
         float widthPx = depthRimOptions is { IsActive: true } d2 ? d2.WidthPixels : 2.2f;
         float depthThresh = depthRimOptions is { IsActive: true } d3 ? d3.DepthThreshold : 0.28f;
         float lightBias = depthRimOptions is { IsActive: true } d4 ? d4.LightBias : 0.65f;
-        Vector3 customTint = depthRimOptions?.Color is { } rc ? ModernV2SceneAnalyzer.SrgbToLinear(rc) : Vector3.One;
+        Vector3 customTint = depthRimOptions?.Color is { } rc ? D3D12ColorSpace.SrgbToLinear(rc) : Vector3.One;
         float tintMix = depthRimOptions?.Color is not null ? 0.45f : 0f;
 
         var cb = new ModernV2PostConstants

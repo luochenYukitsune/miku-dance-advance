@@ -6,6 +6,26 @@ namespace Mmd.Modern.Tests;
 public sealed partial class ModernV2DirectionCGpuTests
 {
     [Fact]
+    public void SkyPrefilterCubemap_ReplacingFacesOnUsedDescriptorUpdatesEveryMip()
+    {
+        using var session = new D3D12FrameSession();
+        static D3D12SkyEnvironmentDescriptor Sky(byte red) => new(
+            Enabled: true, SourceKind: D3D12SkyEnvironmentSourceKind.Cubemap,
+            CubemapFaces: Enumerable.Range(0, 6).Select(face => new D3D12PluginInlineTexture(
+                $"face-{face}", 1, 1, D3D12PluginTexturePixelFormat.R8Unorm, new byte[] { red })).ToArray(),
+            RenderBackground: false);
+
+        var dark = Sky(0);
+        Assert.All(CaptureSkyMipProbes(session, dark), pixel => Assert.Equal(0, pixel[0]));
+        var white = Sky(255);
+        var changed = dark with { CubemapFaces = white.CubemapFaces };
+        var samples = CaptureSkyMipProbes(session, changed);
+        Assert.All(samples, pixel => Assert.Equal(255, pixel[0]));
+        Assert.Equal(CaptureSkyMipProbes(session, white), samples);
+        Assert.All(CaptureSkyMipProbes(session, dark), pixel => Assert.Equal(0, pixel[0]));
+    }
+
+    [Fact]
     public void SkyPrefilterCubemap_PreservesTileEnergyAcrossPhasesAndFractionalFootprints()
     {
         using var session = new D3D12FrameSession();

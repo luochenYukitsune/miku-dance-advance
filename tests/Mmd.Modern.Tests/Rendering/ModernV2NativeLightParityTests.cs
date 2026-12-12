@@ -216,7 +216,7 @@ public sealed class ModernV2NativeLightParityTests
         Assert.True(gpuLights[0].ConeAndFlags.Y > 0f);
 
         // Verify SrgbToLinear and SanitizeFiniteNonNegative never leak NaN/Inf/negative values.
-        var sanitizedVec4 = ModernV2SceneAnalyzer.SrgbToLinear(new Vector4(float.NaN, float.PositiveInfinity, -0.5f, float.NaN));
+        var sanitizedVec4 = D3D12ColorSpace.SrgbToLinear(new Vector4(float.NaN, float.PositiveInfinity, -0.5f, float.NaN));
         Assert.Equal(0f, sanitizedVec4.X);
         Assert.Equal(0f, sanitizedVec4.Y);
         Assert.Equal(0f, sanitizedVec4.Z);
