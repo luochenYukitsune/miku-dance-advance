@@ -1,6 +1,6 @@
 ﻿{
     "schemaVersion":  1,
-    "generatedAtUtc":  "2026-12-12T01:35:25.6721695Z",
+    "generatedAtUtc":  "2026-12-12T06:31:28.9070273Z",
     "repositoryRoot":  ".",
     "productModules":  [
                            "MMD核心",
@@ -58,8 +58,8 @@
                      "cache":  "../.dev-cache"
                  },
     "coverage":  {
-                     "expectedCsharpAndProjectFiles":  1715,
-                     "indexedCsharpAndProjectFiles":  1715,
+                     "expectedCsharpAndProjectFiles":  1716,
+                     "indexedCsharpAndProjectFiles":  1716,
                      "missing":  [
 
                                  ],
@@ -67,7 +67,7 @@
 
                                ],
                      "srcCsharpAndProjectFiles":  818,
-                     "testCsharpAndProjectFiles":  879,
+                     "testCsharpAndProjectFiles":  880,
                      "sourceProjectCount":  20,
                      "testProjectCount":  11,
                      "toolProjectCount":  2,
@@ -252,7 +252,7 @@
                                                    ],
                          "purpose":  "跨模块核心、物理、效果、D3D12 GPU、App和集成测试",
                          "status":  "partial-implementation; evidence-is-scoped",
-                         "sourceAndProjectFileCount":  538,
+                         "sourceAndProjectFileCount":  539,
                          "projectReferences":  [
                                                    "src/Mmd.Modern.Core/Mmd.Modern.Core.csproj",
                                                    "src/Mmd.Modern.Animation/Mmd.Modern.Animation.csproj",
@@ -24034,6 +24034,22 @@
                       "kind":  "csharp",
                       "bytes":  3209,
                       "sha256":  "32ee8c6e4014f8a3c6ee6002ede26e87c30788955cc264ba291f1dbccbcc27d6",
+                      "verificationStatus":  "evidence-is-scoped-see-current-stage"
+                  },
+                  {
+                      "path":  "tests/Mmd.Modern.Tests/YukioriRuntimeBoundaryTests.cs",
+                      "project":  "Mmd.Modern.Tests",
+                      "role":  "test",
+                      "productModule":  null,
+                      "relatedProductModules":  [
+                                                    "MMD核心",
+                                                    "现代渲染引擎",
+                                                    "传统渲染引擎",
+                                                    "GUI"
+                                                ],
+                      "kind":  "csharp",
+                      "bytes":  3834,
+                      "sha256":  "345a867682624a150d1e31a2a17ac27d6198f863551cabe568ebbb26d1b2e9d3",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
