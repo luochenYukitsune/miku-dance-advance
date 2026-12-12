@@ -20,6 +20,7 @@ internal sealed class ModernV2PostPasses(ModernV2ShaderLibrary shaders, ModernV2
     private byte[]? ssaoRawPs;
     private byte[]? ssaoCompositePs;
     private byte[]? contactShadowPs;
+    private byte[]? contactShadowMsaaPs;
     private byte[]? depthRimPs;
     private byte[]? bloomPrefilterPs;
     private byte[]? bloomDownPs;
@@ -136,21 +137,42 @@ internal sealed class ModernV2PostPasses(ModernV2ShaderLibrary shaders, ModernV2
         int width,
         int height,
         ulong frameCbvAddress,
-        uint colorHdrSrv,
         uint depthSrv,
         uint normalSrv,
         uint semanticMaskSrv,
-        ModernV2ShadowOptions shadowOptions)
+        ModernV2ShadowOptions shadowOptions,
+        int sampleCount)
     {
         var cb = new ModernV2PostConstants
         {
             Metrics = new Vector4(width, height, 1f / width, 1f / height),
             Params0 = new Vector4(shadowOptions.ContactShadowStrength, shadowOptions.ContactShadowLength, 0.24f, 12f),
-            TexIndices0 = new UInt4(colorHdrSrv, depthSrv, normalSrv, semanticMaskSrv),
+            TexIndices0 = new UInt4(depthSrv, normalSrv, semanticMaskSrv, uint.MaxValue),
         };
         RecordFullscreen(context, dstRtv, width, height, frameCbvAddress, cb,
-            GetFullscreenPso("v2:contact-shadow:hdr16f", Format.R16G16B16A16_Float,
-                () => contactShadowPs ??= shaders.CompilePixel("PostContactShadow.hlsl", "PSContactShadow")));
+            GetFullscreenPso($"v2:contact-shadow:rgb:ms={sampleCount}", Format.R16G16B16A16_Float,
+                () => sampleCount > 1
+                    ? (contactShadowMsaaPs ??= shaders.CompilePixel("PostContactShadow.hlsl", "PSContactShadow",
+                        new Dictionary<string, string?> { ["MDA_V2_CONTACT_MSAA"] = "1" }))
+                    : (contactShadowPs ??= shaders.CompilePixel("PostContactShadow.hlsl", "PSContactShadow")),
+                sampleCount, CreateContactShadowBlend));
+    }
+
+    private static BlendDescription CreateContactShadowBlend()
+    {
+        var blend = new BlendDescription();
+        blend.RenderTarget[0] = new RenderTargetBlendDescription
+        {
+            BlendEnable = true,
+            SrcBlend = Blend.Zero,
+            DestBlend = Blend.SourceColor,
+            BlendOp = BlendOperation.Add,
+            SrcBlendAlpha = Blend.Zero,
+            DestBlendAlpha = Blend.One,
+            BlendOpAlpha = BlendOperation.Add,
+            RenderTargetWriteMask = ColorWriteEnable.Red | ColorWriteEnable.Green | ColorWriteEnable.Blue,
+        };
+        return blend;
     }
 
     internal void RecordDepthRim(
@@ -420,13 +442,7 @@ internal sealed class ModernV2PostPasses(ModernV2ShaderLibrary shaders, ModernV2
                 RasterizerState = RasterizerDescription.CullNone,
                 DepthStencilState = ds,
                 PrimitiveTopologyType = PrimitiveTopologyType.Triangle,
-                RenderTargetFormats =
-                [
-                    Format.R16G16B16A16_Float,
-                    Format.R16G16B16A16_Float,
-                    Format.R32G32_Float,
-                    Format.R8G8B8A8_UNorm,
-                ],
+                RenderTargetFormats = ModernV2GeometryPasses.BaseMrtFormats,
                 DepthStencilFormat = Format.D32_Float_S8X24_UInt,
                 SampleDescription = new(1, 0),
             };
@@ -465,7 +481,9 @@ internal sealed class ModernV2PostPasses(ModernV2ShaderLibrary shaders, ModernV2
         commands.UnsetRenderTargets();
     }
 
-    private ID3D12PipelineState GetFullscreenPso(string key, Format rtFormat, Func<byte[]> getPixelShader, int sampleCount = 1)
+    private ID3D12PipelineState GetFullscreenPso(
+        string key, Format rtFormat, Func<byte[]> getPixelShader, int sampleCount = 1,
+        Func<BlendDescription>? getBlendState = null)
     {
         return shaders.GetOrCreateGraphicsPso(key, () =>
         {
@@ -474,7 +492,7 @@ internal sealed class ModernV2PostPasses(ModernV2ShaderLibrary shaders, ModernV2
             {
                 VertexShader = fullscreenVs,
                 PixelShader = getPixelShader(),
-                BlendState = BlendDescription.Opaque,
+                BlendState = getBlendState?.Invoke() ?? BlendDescription.Opaque,
                 SampleMask = uint.MaxValue,
                 RasterizerState = RasterizerDescription.CullNone,
                 DepthStencilState = DepthStencilDescription.None,

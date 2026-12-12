@@ -74,6 +74,7 @@ public sealed class ModernV2EngineTests
                 ("PostSsaoGtao.hlsl", "PSSsaoRaw", "ps_6_0", null),
                 ("PostSsaoGtao.hlsl", "PSSsaoBilateralComposite", "ps_6_0", null),
                 ("PostContactShadow.hlsl", "PSContactShadow", "ps_6_0", null),
+                ("PostContactShadow.hlsl", "PSContactShadow", "ps_6_0", new() { ["MDA_V2_CONTACT_MSAA"] = "1" }),
                 ("PostDepthRim.hlsl", "PSDepthRim", "ps_6_0", null),
                 ("PostBloom.hlsl", "PSBloomPrefilter", "ps_6_0", null),
                 ("PostBloom.hlsl", "PSBloomDownsample", "ps_6_0", null),

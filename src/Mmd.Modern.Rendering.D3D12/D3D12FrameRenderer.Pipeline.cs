@@ -1005,7 +1005,7 @@ public sealed partial class D3D12FrameRenderer
 
     private void RecordModernV2PostTonemapLdrPasses(FrameExecutionState state)
     {
-        // Modern V2 already ran Linear HDR Sky -> Geometry -> Shadows -> Semantic SSAO/ContactShadow/DepthRim ->
+        // Modern V2 already ran Linear HDR Sky -> Opaque -> ContactShadow -> Translucent -> Semantic SSAO/DepthRim ->
         // Linear HDR TAA/FSR2/XeSS/DLSS/RenderScale -> Linear HDR Diffusion/Bloom -> Exposure -> Color-Preserving ToneMapping -> sRGB.
         // Remaining LDR post-tonemap order: optional FSR1 -> optional LDR SMAA/FXAA -> AfterToneCurve hook -> RCAS -> FinalOutput -> Editor Overlay.
         // When FSR1 or LDR SMAA/FXAA run after ToneMap under StraightAlpha, PostToneMap keeps premultiplied sRGB

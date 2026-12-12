@@ -11,19 +11,47 @@ cbuffer PostCB : register(b2, space0)
 
 // g_Post.Metrics:     width, height, 1/width, 1/height
 // g_Post.Params0:     x=strength, y=rayLengthWorld, z=thicknessWorld, w=stepCount (default 12)
-// g_Post.TexIndices0: x=sceneColorHdrIdx, y=depthTexIdx, z=worldNormalTexIdx, w=semanticMaskTexIdx
+// g_Post.TexIndices0: x=depthTexIdx, y=worldNormalTexIdx, z=semanticMaskTexIdx
 
-float4 PSContactShadow(FullscreenVSOut input) : SV_Target0
+float LoadContactDepth(int2 coord, uint sampleIndex)
 {
+#ifdef MDA_V2_CONTACT_MSAA
+    return LoadBindlessDepthMs(g_Post.TexIndices0.x, coord, sampleIndex);
+#else
+    return LoadBindlessDepth(g_Post.TexIndices0.x, coord);
+#endif
+}
+
+float4 LoadContactAttribute(uint index, int2 coord, uint sampleIndex)
+{
+#ifdef MDA_V2_CONTACT_MSAA
+    return LoadBindless2DMs(index, coord, sampleIndex);
+#else
+    return LoadBindless2D(index, coord);
+#endif
+}
+
+// The blend unit multiplies the existing HDR RGB by this tint and preserves alpha.
+float4 PSContactShadow(FullscreenVSOut input
+#ifdef MDA_V2_CONTACT_MSAA
+    , uint sampleIndex : SV_SampleIndex
+#endif
+) : SV_Target0
+{
+#ifdef MDA_V2_CONTACT_MSAA
+    float2 centerUv = EvaluateAttributeAtSample(input.Uv, sampleIndex);
+#else
+    uint sampleIndex = 0u;
+    float2 centerUv = input.Uv;
+#endif
     int2 maxCoord = max(int2(g_Post.Metrics.xy) - 1, int2(0, 0));
     int2 coord = clamp(int2(input.Position.xy), int2(0, 0), maxCoord);
 
-    float4 sceneColor = LoadBindless2D(g_Post.TexIndices0.x, coord);
-    float centerDepth = LoadBindlessDepth(g_Post.TexIndices0.y, coord);
+    float centerDepth = LoadContactDepth(coord, sampleIndex);
     if (centerDepth <= 0.0 || g_Post.Params0.x <= 1e-4 || g_PrimaryLightDirAndStrength.w <= 1e-4)
-        return sceneColor;
+        return 1.0;
 
-    float4 semRaw = LoadBindless2D(g_Post.TexIndices0.w, coord);
+    float4 semRaw = LoadContactAttribute(g_Post.TexIndices0.z, coord, sampleIndex);
     uint role, semFlags;
     float reactive, aoWeight;
     DecodeSemanticMask(semRaw, role, semFlags, reactive, aoWeight);
@@ -34,16 +62,16 @@ float4 PSContactShadow(FullscreenVSOut input) : SV_Target0
         || (semFlags & MDA_SEM_ALLOW_CONTACT_SHAD) == 0u
         || (semFlags & MDA_SEM_IS_FACE_OR_EYE) != 0u
         || (semFlags & MDA_SEM_IS_TRANSLUCENT) != 0u)
-        return sceneColor;
+        return 1.0;
 
-    float3 worldPos = ReconstructWorldPosition(input.Uv, centerDepth);
-    float3 worldN = SafeNormalize(LoadBindless2D(g_Post.TexIndices0.z, coord).xyz, float3(0.0, 1.0, 0.0));
+    float3 worldPos = ReconstructWorldPosition(centerUv, centerDepth);
+    float3 worldN = SafeNormalize(LoadContactAttribute(g_Post.TexIndices0.y, coord, sampleIndex).xyz, float3(0.0, 1.0, 0.0));
     float3 lightDir = SafeNormalize(g_PrimaryLightDirAndStrength.xyz, float3(0.0, 1.0, 0.0));
 
     // Back-facing pixels are already in terminator/shadow; fade smoothly near the terminator.
     float ndotl = dot(worldN, lightDir);
     if (ndotl < -0.04)
-        return sceneColor;
+        return 1.0;
     float lightFacingFade = smoothstep(-0.04, 0.16, ndotl);
 
     float linearDepth = max(LinearizeDepthFromWorldPos(worldPos), 0.1);
@@ -80,7 +108,7 @@ float4 PSContactShadow(FullscreenVSOut input) : SV_Target0
         if (rayLinZ <= 0.05)
             break;
 
-        float sampleDevDepth = SampleBindlessDepthLevel(g_Post.TexIndices0.y, MDA_SAMPLER_POINT_CLAMP, sampleUv, 0.0);
+        float sampleDevDepth = LoadContactDepth(int2(sampleUv * g_Post.Metrics.xy), sampleIndex);
         if (sampleDevDepth <= 0.0)
             continue;
 
@@ -107,5 +135,5 @@ float4 PSContactShadow(FullscreenVSOut input) : SV_Target0
     float3 shadowFloor = min(max(g_AmbientTintAndStrength.rgb * 0.48 + 0.22, baseFloor), float3(0.85, 0.85, 0.85));
     float effStrength = (role == MDA_ROLE_HAIR || ((semFlags & MDA_SEM_IS_HAIR) != 0u)) ? (shadowAmount * 0.85) : shadowAmount;
     float3 shadowTint = min(lerp(float3(1.0, 1.0, 1.0), shadowFloor, effStrength), float3(1.0, 1.0, 1.0));
-    return float4(SanitizeHdr(sceneColor.rgb * shadowTint), saturate(sceneColor.a));
+    return float4(shadowTint, 1.0);
 }

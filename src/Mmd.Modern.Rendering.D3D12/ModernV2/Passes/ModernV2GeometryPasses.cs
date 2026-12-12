@@ -15,7 +15,7 @@ namespace Mmd.Modern.Rendering.D3D12.ModernV2.Passes;
 /// </summary>
 internal sealed partial class ModernV2GeometryPasses(ModernV2ShaderLibrary shaders, ModernV2Bindless bindless) : IDisposable
 {
-    private static readonly Format[] BaseMrtFormats =
+    internal static readonly Format[] BaseMrtFormats =
     [
         Format.R16G16B16A16_Float, // ColorHdr
         Format.R16G16B16A16_Float, // WorldNormal
