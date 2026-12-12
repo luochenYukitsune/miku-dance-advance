@@ -162,6 +162,11 @@ public sealed partial class SceneAnimationSession
         var pose = pmmControls.GravityAt(frame);
         if (reset) controlNoise.Reset(pose);
         Vector3 gravity = reset ? controlNoise.Current : controlNoise.Advance(pose, step ? CharacterPhysicsSession.FixedStepSeconds : 0);
+        SetControlGravity(source, gravity);
+    }
+
+    private void SetControlGravity(Entry[] source, Vector3 gravity)
+    {
         currentControlGravity = gravity;
         for (int i = 0; i < source.Length; i++)
         {

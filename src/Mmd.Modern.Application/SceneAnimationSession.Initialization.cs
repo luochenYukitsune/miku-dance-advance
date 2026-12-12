@@ -29,6 +29,13 @@ public sealed partial class SceneAnimationSession
             && entries.All(entry => entry.Controller?.SoftBodiesEnabled != true);
         try
         {
+            // Hold the displayed acceleration for the entire warmup. A zero-delta noise update
+            // on a linear key would also overwrite the value held by the next noisy playback tick.
+            if (pmmControls is not null)
+            {
+                var gravity = pmmControls.GravityAt(CurrentFrame);
+                SetControlGravity(next, gravity.NoiseEnabled ? controlNoise.Current : gravity.WorldGravity);
+            }
             SharedBoundaryGraph? graph = null;
             if (deferSharedRigidSkinning)
             {
