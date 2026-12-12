@@ -73,6 +73,7 @@ public sealed partial class SceneAnimationSession
             var sample = new SharedPhysicsActorSample(entry.Object.Id, pose.BeforePhysicsBoneWorlds)
             {
                 ReflectionDestination = pose.ReflectionDestination,
+                RootAttachment = frozen ? entry.Controller!.RootAttachment : null,
                 DisplayOnly = clock.DisplayOnly || clock.StoppedThrough >= entry.Controller!.DurationFrames,
                 Frozen = frozen, Impulses = applyImpulses ? pose.Impulses : [], DisabledBoneIndices = disabled,
             };

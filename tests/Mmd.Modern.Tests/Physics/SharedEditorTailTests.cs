@@ -167,6 +167,194 @@ public sealed class SharedEditorTailTests
         Assert.Equal(1.25f, world.GetBodyWorldTransform(1).M41);
     }
 
+    [Theory]
+    [InlineData(ProjectPhysicsBackend.BepuMmd, false)]
+    [InlineData(ProjectPhysicsBackend.BepuMmd, true)]
+    [InlineData(ProjectPhysicsBackend.Bullet, false)]
+    [InlineData(ProjectPhysicsBackend.Bullet, true)]
+    public void EmptyClipCannotPushItsNeighborWhenTheRootTurnsAfterPhysics(ProjectPhysicsBackend backend, bool split)
+    {
+        // The two radius-.1 balls are far apart. Rotating the unbound ball with the IK
+        // root would put it at (-2,0,0), only .15 from the second actor's dynamic body.
+        var model = UnboundIk();
+        var center = new Vector3(-2.15f, 0, 0);
+        var neighbor = FreeBall(center: center);
+        var layout = new SceneCompositionEditor();
+        var actor = layout.Add("stopped", "stopped.pmx", ModelRole.Character, Rest(model));
+        var other = layout.Add("active", "active.pmx", ModelRole.Character, Rest(neighbor));
+        var world = ProjectPhysicsRuntime.CreateRigid(backend, Vector3.Zero, null);
+        using var scene = new SceneAnimationSession(layout.Objects,
+            [new(actor.Id, model, new VmdMotion()), new(other.Id, neighbor, new Travel(0, 65, 0).Motion(false))],
+            _ => throw new InvalidOperationException(), sharedPhysicsFactory: () => world, cancellationToken: Token);
+
+        Check(0);
+        if (split) scene.Advance(1d / 240, Token);
+        scene.Advance(split ? 1d / 240 : 1d / 120, Token);
+        Check(1);
+        scene.Advance(3d / 120, Token);
+        Check(4);
+
+        void Check(int ticks)
+        {
+            Assert.Equal(ticks, scene.SharedPhysicsStepCount);
+            Assert.Equal(ticks * .25, scene.CurrentFrame);
+            var vertices = scene.Frame.Surface.Snapshot;
+            Near(Vector3.UnitY, vertices.GetVertex(1).Position);
+            Near(new(0, 4, 0), vertices.GetVertex(3).Position);
+            Near(center, world.GetBodyWorldTransform(1).Translation);
+            Near(new(0, 2, 0), world.GetBodyWorldTransform(0).Translation);
+        }
+    }
+
+    [Theory]
+    [InlineData(ProjectPhysicsBackend.BepuMmd, 3, 0)]
+    [InlineData(ProjectPhysicsBackend.BepuMmd, 4, 0)]
+    [InlineData(ProjectPhysicsBackend.BepuMmd, 3, 1)]
+    [InlineData(ProjectPhysicsBackend.BepuMmd, 3, 4)]
+    [InlineData(ProjectPhysicsBackend.Bullet, 3, 0)]
+    [InlineData(ProjectPhysicsBackend.Bullet, 4, 0)]
+    [InlineData(ProjectPhysicsBackend.Bullet, 3, 1)]
+    [InlineData(ProjectPhysicsBackend.Bullet, 3, 4)]
+    public void SeekAndStabilizationPreserveTheStoppedCollider(ProjectPhysicsBackend backend, int frame, int warm)
+    {
+        var (layout, actor, other) = StoppedPair();
+        var world = ProjectPhysicsRuntime.CreateRigid(backend, Vector3.Zero, null);
+        using var scene = new SceneAnimationSession(layout.Objects, [actor, other],
+            _ => throw new InvalidOperationException(), sharedPhysicsFactory: () => world, cancellationToken: Token);
+        if (warm == 0)
+            scene.Seek(frame, Token);
+        else
+        {
+            scene.Advance(.05, Token);
+            scene.Advance(.05, Token);
+            scene.StabilizePhysicsAtCurrentFrame(warm, Token);
+        }
+        long ticks = scene.SharedPhysicsStepCount;
+        Near(new(0, 2, 0), world.GetBodyWorldTransform(0).Translation);
+        scene.Advance(1d / 120, Token);
+        Assert.Equal(ticks + 1, scene.SharedPhysicsStepCount);
+        Assert.Equal(frame + .25, scene.CurrentFrame);
+        Near(Vector3.UnitY, scene.GetBoneWorldMatrices(actor.ObjectId)[1].Translation);
+        Near(new(0, 2, 0), world.GetBodyWorldTransform(0).Translation);
+    }
+
+    [Theory]
+    [InlineData(ProjectPhysicsBackend.BepuMmd, false)]
+    [InlineData(ProjectPhysicsBackend.BepuMmd, true)]
+    [InlineData(ProjectPhysicsBackend.Bullet, false)]
+    [InlineData(ProjectPhysicsBackend.Bullet, true)]
+    public void BindingAStoppedActorPreservesItsUnboundCollider(ProjectPhysicsBackend backend, bool replace)
+    {
+        var (layout, actor, other) = StoppedPair();
+        var world = new ObservedWorld(ProjectPhysicsRuntime.CreateRigid(backend, Vector3.Zero, null));
+        using var scene = new SceneAnimationSession(layout.Objects,
+            [actor with { Motion = other.Motion, PhysicsEnabled = replace }, other],
+            _ => throw new InvalidOperationException(), sharedPhysicsFactory: () => world, initialFrame: 3, cancellationToken: Token);
+        scene.BindMotion(actor, Token);
+        Near(new(0, 2, 0), world.DynamicBodyPosition);
+        scene.Advance(1d / 240, Token);
+        scene.Advance(1d / 240, Token);
+        Assert.Equal(1, scene.SharedPhysicsStepCount);
+        Near(Vector3.UnitY, scene.GetBoneWorldMatrices(actor.ObjectId)[1].Translation);
+        Near(new(0, 2, 0), world.DynamicBodyPosition);
+    }
+
+    [Theory]
+    [InlineData(ProjectPhysicsBackend.BepuMmd, true, 0)]
+    [InlineData(ProjectPhysicsBackend.BepuMmd, true, 4)]
+    [InlineData(ProjectPhysicsBackend.BepuMmd, false, 0)]
+    [InlineData(ProjectPhysicsBackend.Bullet, true, 0)]
+    [InlineData(ProjectPhysicsBackend.Bullet, true, 4)]
+    [InlineData(ProjectPhysicsBackend.Bullet, false, 0)]
+    public void PreviewKeepsTheInitialColliderWithOrWithoutReadingTheHalfTick(
+        ProjectPhysicsBackend backend, bool afterPhysics, int warm)
+    {
+        var (layout, actor, other) = StoppedPair(afterPhysics);
+        ObservedWorld world = null!;
+        var provider = new ProjectSettingsBackendProvider((_, _) => throw new InvalidOperationException(),
+            settings => world = new(ProjectPhysicsRuntime.CreateRigid(settings)), poseInitializationSubsteps: warm);
+        using var project = new SceneProjectSession(layout, new(), [actor, other],
+            provider, new() { Physics = new() { Backend = backend, SharedWorld = true, GravityY = 0, GroundEnabled = false } },
+            initialFrame: 3, cancellationToken: Token);
+        // Only pre-physics IK has rotated the root when the solver creates the body.
+        Vector3 center = afterPhysics ? new(0, 2, 0) : new(-2, 0, 0);
+        foreach (bool read in new[] { false, true })
+        {
+            if (read) project.Seek(3, Token);
+            Near(center, world.DynamicBodyPosition);
+            project.AdvancePreview(1d / 240, Token);
+            if (read) Near(Vector3.UnitY, project.Frame.Surface.Snapshot.GetVertex(1).Position);
+            project.AdvancePreview(1d / 240, Token);
+            Assert.Equal(3.25, project.CurrentFrame);
+            Assert.Equal(3, project.Actors[0].LocalFrame);
+            Near(Vector3.UnitY, project.Frame.Surface.Snapshot.GetVertex(1).Position);
+            Near(center, world.DynamicBodyPosition);
+        }
+    }
+
+    [Theory]
+    [InlineData(ProjectPhysicsBackend.BepuMmd, -1)]
+    [InlineData(ProjectPhysicsBackend.BepuMmd, 0)]
+    [InlineData(ProjectPhysicsBackend.Bullet, -1)]
+    [InlineData(ProjectPhysicsBackend.Bullet, 0)]
+    public void FrozenIkColliderFollowsOnlyTheMovingAttachment(ProjectPhysicsBackend backend, int subject)
+    {
+        var model = UnboundIk();
+        var parentModel = FreeBall();
+        var layout = new SceneCompositionEditor();
+        var parent = layout.Add("parent", "parent.pmx", ModelRole.Character, Rest(parentModel));
+        var child = layout.Add("child", "child.pmx", ModelRole.Character, Rest(model));
+        ObservedWorld world = null!;
+        using var scene = new SceneAnimationSession(layout.Objects,
+            [new(parent.Id, parentModel, new Travel(0, 65, 65).Motion(false), PhysicsEnabled: false),
+             new(child.Id, model, new VmdMotion())],
+            _ => throw new InvalidOperationException(),
+            sharedPhysicsFactory: () => world = new(ProjectPhysicsRuntime.CreateRigid(backend, Vector3.Zero, null)),
+            outsideParents: [new(child.Id, subject, parent.Id, 0, Matrix4x4.Identity)], cancellationToken: Token);
+
+        // Moving just bone 0 changes the IK chain relative to its goal. Moving the whole
+        // model does not. Neither should change the free ball's height or rotate its offset.
+        scene.Advance(1d / 120, CancellationToken.None);
+        Check(.25f, .25f);
+        scene.Advance(1d / 240, Token);
+        Check(.25f, .375f);
+        scene.Advance(1d / 240, Token);
+        Check(.5f, .5f);
+
+        // Rebinding an attached actor replaces the graph at a nonzero parent position.
+        scene.BindMotion(new(child.Id, model, new VmdMotion()), Token);
+        Check(.5f, .5f);
+        scene.Advance(1d / 120, Token);
+        Check(.75f, .75f);
+
+        void Check(float solved, float display)
+        {
+            Near(new(solved, 2, 0), world.DynamicBodyPosition);
+            Near(new(display, 0, 0), scene.GetBoneWorldMatrices(child.Id)[0].Translation);
+        }
+    }
+
+    private static PmxModel UnboundIk(bool afterPhysics = true)
+        => IkRig([Ball(-1, new(0, 2, 0), PmxRigidBodyOperation.Dynamic)], afterPhysics, BallVertices(Vector3.Zero, 0));
+
+    private static (SceneCompositionEditor Layout, SceneActorMotion Actor, SceneActorMotion Other) StoppedPair(bool afterPhysics = true)
+    {
+        var model = UnboundIk(afterPhysics);
+        var layout = new SceneCompositionEditor();
+        var actor = layout.Add("actor", "actor.pmx", ModelRole.Character, Rest(model));
+        var other = layout.Add("other", "other.pmx", ModelRole.Character, Rest(model));
+        var turn = new VmdMotion
+        {
+            BoneKeyframes = new Travel(0, 3, 0).Motion(false).BoneKeyframes,
+            IkKeyframes = [new() { Visible = true, Switches = [new("goal", false)] },
+                new() { Frame = 3, Visible = true, Switches = [new("goal", true)] }]
+        };
+        return (layout, new(actor.Id, model, turn), new(other.Id, model, new Travel(0, 65, 0).Motion(false), PhysicsEnabled: false));
+    }
+
+    private static void Near(Vector3 expected, Vector3 actual)
+        => Assert.InRange(Vector3.Distance(expected, actual), 0, 1e-5f);
+
     private static IEnumerable<double> BeforeEnd(uint end)
         => end == 3 ? Enumerable.Repeat(.01, 10) : [.072, 1.928];
 }

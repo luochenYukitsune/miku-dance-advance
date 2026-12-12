@@ -15,6 +15,11 @@ public sealed partial class CharacterAnimationController
     internal bool HasUnpublishedRigidBonePose => sharedRigidBoneFrame.HasValue;
     internal bool HasFinalBonePose => (sampledFrame == DurationFrames || sharedRigidBoneFrame == DurationFrames)
         && BoneWorldMatrices.Count == model.Bones.Count;
+
+    // A frozen IK chain can reuse completed bones or reevaluate them against a moving
+    // parent. Only the attachment has the same meaning on both sides of the IK solve.
+    internal Matrix4x4? RootAttachment => model.Bones.Count == 0 ? null : AttachmentFrame(0, outsideParents);
+
     private sealed record DeferredRigidPose(double Frame, bool Ik, bool Morphs, PreparedMorphs Prepared,
         Matrix4x4[] Worlds, IReadOnlyList<Matrix4x4> PublishedWorldView);
     private DeferredRigidPose? deferredRigidPose;

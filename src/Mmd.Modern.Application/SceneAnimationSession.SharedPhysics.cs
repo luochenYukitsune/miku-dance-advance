@@ -182,6 +182,7 @@ public sealed partial class SceneAnimationSession
                     controller.ResetSharedCoupledSoftBodies(candidate, entry.Object.Id, entry.Object.World, pending);
                 if (sharedWorldGravity is { } gravity) candidate.SetGravity(gravity);
                 var pose = pending.Complete(pending.BeforePhysicsBoneWorlds, SharedSoftRigidWorlds(entry, candidate));
+                AnchorStoppedActor(entry, candidate);
                 controller.AttachSharedPhysics(status);
                 int index = Array.IndexOf(source, entry);
                 source[index] = entry with { LocalFrame = SharedLocalFrame(entry, pose) };
@@ -781,19 +782,22 @@ public sealed partial class SceneAnimationSession
         return SharedLocalFrame(entry, item.Pose.Complete(boneWorlds, softRigidWorlds, clock.SoftElapsed(item.Physics.Frozen), afterParents));
     }
 
+    private void AnchorStoppedActor(Entry entry, SharedCharacterPhysicsSession? candidate = null)
+    {
+        if (!ContinueAfterMotionEnd && entry.Controller is { HasFinalBonePose: true, RootAttachment: { } attachment })
+            (candidate ?? ActorWorld(entry, sharedWorld)!).SetFrozenRoot(entry.Object.Id, attachment);
+    }
+
     private void CommitPendingSampleCompletion(Entry[] source,
         PendingPhysicsPose item,
         OriginalFrameScene? completedFrame, BoundaryClock clock, bool deferRigidSkinning)
     {
         var entry = source[item.Index];
-        var controller = entry.Controller!;
         double frame = clock.Frame;
-        // Establish the root once the actual last pose is complete. A skipped end may have
-        // no solver step, and later displays must leave this reference at the last tick.
-        if (!ContinueAfterMotionEnd && (clock.Step || item.Physics.DisplayOnly)
-            && clock.Prior < controller.DurationFrames && frame >= controller.DurationFrames
-            && controller.BoneWorldMatrices.Count != 0)
-            ActorWorld(entry, sharedWorld)!.SetFrozenRoot(entry.Object.Id, controller.BoneWorldMatrices[0]);
+        // Reset and stabilization can complete the last pose without crossing the end.
+        // Once frozen, only the solver tick can advance the collider's reference.
+        if (!item.Physics.Frozen)
+            AnchorStoppedActor(entry);
         if (deferRigidSkinning) return;
         if (item.DeferPreview)
         {
@@ -1112,6 +1116,7 @@ public sealed partial class SceneAnimationSession
                 var definition = PmxCharacterPhysicsAdapter.Convert(motion.Model).Definition;
                 if (has) sharedWorld.ReplaceActor(motion.ObjectId, definition, candidate.Object.World, initial.BeforePhysicsBoneWorlds);
                 else sharedWorld.AddActor(motion.ObjectId, definition, candidate.Object.World, initial.BeforePhysicsBoneWorlds);
+                AnchorStoppedActor(candidate, sharedWorld);
                 candidate.Controller!.AttachSharedPhysics(sharedStatus!);
             }
             else if (has) sharedWorld.RemoveActor(motion.ObjectId);

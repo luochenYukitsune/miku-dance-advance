@@ -542,7 +542,7 @@ public sealed class RealtimeMotionBoundaryTests
         return new OriginalFrameScene(surface, outline, new(Vector4.Zero, Matrix4x4.Identity, new(0, 0, 10), 30, 1));
     }
 
-    internal static PmxModel FreeBall(int boneIndex = 0)
+    internal static PmxModel FreeBall(int boneIndex = 0, Vector3? center = null)
     {
         var source = BepuWorkflowFixture.Model();
         return new PmxModel
@@ -552,7 +552,7 @@ public sealed class RealtimeMotionBoundaryTests
             Bones = [source.Bones[0]], Vertices = source.Vertices,
             Morphs = [new() { Name = "push", EnglishName = "", ControlPanel = 0, Type = PmxMorphType.Impulse,
                 ImpulseOffsets = [new(0, false, Vector3.UnitX, Vector3.Zero)] }],
-            RigidBodies = [Ball(boneIndex, new(0, 2, 0), PmxRigidBodyOperation.Dynamic)]
+            RigidBodies = [Ball(boneIndex, center ?? new(0, 2, 0), PmxRigidBodyOperation.Dynamic)]
         };
     }
 
@@ -581,7 +581,7 @@ public sealed class RealtimeMotionBoundaryTests
             afterPhysicsParent);
     }
 
-    internal static PmxModel IkRig(PmxRigidBody[] bodies, bool afterPhysicsParent = false)
+    internal static PmxModel IkRig(PmxRigidBody[] bodies, bool afterPhysicsParent = false, PmxVertex[]? vertices = null)
     {
         var source = BepuWorkflowFixture.Model();
         var center = new Vector3(1.15f, 0, 0);
@@ -598,7 +598,7 @@ public sealed class RealtimeMotionBoundaryTests
                     IkLimit = MathF.PI, IkLinks = [new(0, false, Vector3.Zero, Vector3.Zero)] },
                 new() { Name = "free", EnglishName = "", Position = center, ParentIndex = -1,
                     DeformDepth = 0, Flags = PmxBoneFlags.None }],
-            Vertices = BallVertices(center, 3), Morphs = [],
+            Vertices = vertices ?? BallVertices(center, 3), Morphs = [],
             RigidBodies = bodies
         };
     }
@@ -624,6 +624,7 @@ public sealed class RealtimeMotionBoundaryTests
         private Vector3 gravity;
         internal List<Vector3> GravitySteps { get; } = [];
         private int? tip, free;
+        internal Vector3 DynamicBodyPosition => world.GetBodyWorldTransform(free ?? throw new InvalidOperationException()).Translation;
         internal List<(Vector3 Tip, float FreeX)> ContactSteps { get; } = [];
         internal List<(float Target, float Impulse)> Steps { get; } = [];
         internal int ImpulseCount { get; private set; }
