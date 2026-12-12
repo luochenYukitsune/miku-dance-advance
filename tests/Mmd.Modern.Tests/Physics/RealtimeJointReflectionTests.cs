@@ -1,4 +1,5 @@
 using System.Numerics;
+using Mmd.Modern.Animation;
 using Mmd.Modern.Application;
 using Mmd.Modern.Core;
 using Mmd.Modern.Formats;
@@ -135,6 +136,48 @@ public sealed class RealtimeJointReflectionTests
         Assert.Equal(held, world.GetBodyWorldTransform(2).M41);
         Assert.Equal(held, scene.GetBoneWorldMatrices(stopped.Id)[2].M41);
         Assert.Equal(held, scene.Frame.Surface.Snapshot.GetVertex(0).Position.X);
+    }
+
+    [Theory]
+    [InlineData(ProjectPhysicsBackend.BepuMmd)]
+    [InlineData(ProjectPhysicsBackend.Bullet)]
+    public void ZeroTimeGestureStillReflectsTheEditedAndActiveChains(ProjectPhysicsBackend backend)
+    {
+        var token = TestContext.Current.CancellationToken;
+        var model = Chain(freeX: true);
+        var layout = new SceneCompositionEditor();
+        var edited = layout.Add("edited", "edited.pmx", ModelRole.Character, Rest(model));
+        var active = layout.Add("active", "active.pmx", ModelRole.Character, Rest(model));
+        var pose = new Vector3(10, 0, 0);
+        var stopped = new VmdMotion { BoneKeyframes = [new() { BoneName = "A", Translation = pose }] };
+        var running = new VmdMotion
+        {
+            BoneKeyframes = [new() { BoneName = "A", Translation = pose },
+                new() { BoneName = "A", Frame = 60, Translation = pose }]
+        };
+        using var project = new SceneProjectSession(layout, new(),
+            [new(edited.Id, model, stopped), new(active.Id, model, running)], ProjectPhysicsRuntime.CreateProjectProvider(0),
+            new() { Physics = new() { Backend = backend, SharedWorld = true, GravityY = 0, GroundEnabled = false } },
+            cancellationToken: token);
+        var request = project.CapturePosePreviewRequest(new Dictionary<Guid, VmdMotion>());
+        ICharacterPhysicsMutableBackend world = null!;
+        using var scene = request.CreateSession(new ProjectSettingsBackendProvider((_, _) => throw new InvalidOperationException(),
+            settings => world = ProjectPhysicsRuntime.CreateRigid(settings)), token);
+
+        // The first B→C pull sees B at zero, then A→B sets B to 9.9. The next
+        // reflection can move C to 9.8 even though no solver tick has elapsed.
+        var draft = new Dictionary<int, BoneLocalTransform> { [0] = new(pose, Quaternion.Identity) };
+        foreach (float expected in new[] { 0f, 9.9f - .1f })
+        {
+            scene.PreviewInteractiveBones(edited.Id, draft, 0, token);
+            Assert.Equal(0, scene.CurrentFrame);
+            Assert.Equal(9.9f, world.GetBodyWorldTransform(1).M41);
+            Assert.Equal(9.9f, world.GetBodyWorldTransform(4).M41);
+            Assert.Equal(expected, world.GetBodyWorldTransform(2).M41);
+            Assert.Equal(expected, world.GetBodyWorldTransform(5).M41);
+            Assert.Equal(expected, scene.Frame.Surface.Snapshot.GetVertex(0).Position.X);
+            Assert.Equal(expected, scene.Frame.Surface.Snapshot.GetVertex(3).Position.X);
+        }
     }
 
     private static SharedPhysicsActorSample AddChain(SharedCharacterPhysicsSession world, Guid id, PmxModel model)

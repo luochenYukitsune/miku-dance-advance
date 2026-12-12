@@ -20,6 +20,12 @@ public sealed partial class SceneAnimationSession
         // During editor playback only actors still running on the physics clock may pull joints.
         public double? StoppedThrough { get; init; }
 
+        // A gesture has no playback clock. Its zero-step draft may move a frozen
+        // attachment on screen, but only a step can consume that displacement.
+        public bool IsDisplayOnly(bool frozen, uint durationFrames)
+            => DisplayOnly || Action == BoundaryAction.Reflect
+                && (StoppedThrough is double frame ? frame >= durationFrames : frozen);
+
         public IReadOnlyDictionary<Guid, Matrix4x4[]> Resolve(SharedCharacterPhysicsSession world,
             SharedPhysicsActorSample[] samples, Vector3? gravity)
         {
@@ -74,7 +80,7 @@ public sealed partial class SceneAnimationSession
             {
                 ReflectionDestination = pose.ReflectionDestination,
                 RootAttachment = frozen ? entry.Controller!.RootAttachment : null,
-                DisplayOnly = clock.DisplayOnly || clock.StoppedThrough >= entry.Controller!.DurationFrames,
+                DisplayOnly = clock.IsDisplayOnly(frozen, entry.Controller!.DurationFrames),
                 Frozen = frozen, Impulses = applyImpulses ? pose.Impulses : [], DisabledBoneIndices = disabled,
             };
             PhysicalSlots[index] = Physical.Count;

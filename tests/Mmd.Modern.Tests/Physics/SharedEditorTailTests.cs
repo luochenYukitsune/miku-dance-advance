@@ -1,4 +1,5 @@
 using System.Numerics;
+using Mmd.Modern.Animation;
 using Mmd.Modern.Application;
 using Mmd.Modern.Formats;
 using Mmd.Modern.Physics.Runtime;
@@ -331,6 +332,55 @@ public sealed class SharedEditorTailTests
         {
             Near(new(solved, 2, 0), world.DynamicBodyPosition);
             Near(new(display, 0, 0), scene.GetBoneWorldMatrices(child.Id)[0].Translation);
+        }
+    }
+
+    [Theory]
+    [InlineData(ProjectPhysicsBackend.BepuMmd, -1, false)]
+    [InlineData(ProjectPhysicsBackend.BepuMmd, -1, true)]
+    [InlineData(ProjectPhysicsBackend.BepuMmd, 0, false)]
+    [InlineData(ProjectPhysicsBackend.BepuMmd, 0, true)]
+    [InlineData(ProjectPhysicsBackend.Bullet, -1, false)]
+    [InlineData(ProjectPhysicsBackend.Bullet, -1, true)]
+    [InlineData(ProjectPhysicsBackend.Bullet, 0, false)]
+    [InlineData(ProjectPhysicsBackend.Bullet, 0, true)]
+    public void GesturePreviewDoesNotConsumeTheFrozenChildsDisplacement(ProjectPhysicsBackend backend, int subject, bool ik)
+    {
+        var model = UnboundIk();
+        var support = FreeBall();
+        var layout = new SceneCompositionEditor();
+        var parent = layout.Add("parent", "parent.pmx", ModelRole.Character, Rest(support));
+        var child = layout.Add("child", "child.pmx", ModelRole.Character, Rest(model));
+        using var project = new SceneProjectSession(layout, new(),
+            [new(parent.Id, support, new Travel(0, 65, 0).Motion(false), PhysicsEnabled: false),
+             new(child.Id, model, new VmdMotion(), IkEnabled: ik)],
+            ProjectPhysicsRuntime.CreateProjectProvider(0),
+            new() { Physics = new() { Backend = backend, SharedWorld = true, GravityY = 0, GroundEnabled = false } },
+            outsideParents: [new(child.Id, subject, parent.Id, 0, Matrix4x4.Identity)], cancellationToken: Token);
+        var request = project.CapturePosePreviewRequest(new Dictionary<Guid, VmdMotion>());
+        ObservedWorld world = null!;
+        var provider = new ProjectSettingsBackendProvider((_, _) => throw new InvalidOperationException(),
+            settings => world = new(ProjectPhysicsRuntime.CreateRigid(settings)));
+
+        // Release publishes the final draft with zero elapsed time before settling.
+        // A drag can also split one fixed step between identical or changing drafts.
+        foreach (var (first, draft, last, steps) in new[] { (0d, 1f, 2d / 120, 2),
+                     (1d / 240, 1f, 1d / 240, 1), (1d / 240, .5f, 1d / 240, 1) })
+        {
+            using var preview = request.CreateSession(provider, Token);
+            void Move(double seconds, float x) => preview.PreviewInteractiveBones(parent.Id,
+                new Dictionary<int, BoneLocalTransform> { [0] = new(new(x, 0, 0), Quaternion.Identity) }, seconds, Token);
+            Move(first, draft);
+            Assert.Empty(world.Steps);
+            Near(new(draft, 0, 0), preview.Frame.Surface.Snapshot.GetVertex(3).Position);
+            Near(new(0, 2, 0), world.DynamicBodyPosition);
+            Move(last, 1);
+            Assert.Equal(steps, world.Steps.Count);
+            Near(Vector3.UnitX, preview.Frame.Surface.Snapshot.GetVertex(3).Position);
+            Near(new(1, 2, 0), world.DynamicBodyPosition);
+            Assert.Equal(0, preview.CurrentFrame);
+            Assert.True(request.IsCurrent(project));
+            Near(Vector3.Zero, project.Frame.Surface.Snapshot.GetVertex(3).Position);
         }
     }
 
