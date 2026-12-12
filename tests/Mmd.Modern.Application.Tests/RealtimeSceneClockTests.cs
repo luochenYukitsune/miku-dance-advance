@@ -141,6 +141,75 @@ public sealed class RealtimeSceneClockTests
     }
 
     [Fact]
+    public void RealtimeAttachmentObservesTheSolvedParentThroughAnIntermediateActorOnEveryTick()
+    {
+        var dynamicModel = SharedPhysicsFixture.Model();
+        var childModel = SharedPhysicsFixture.Model(PmxRigidBodyOperation.Static);
+        var (layout, child, parent) = SharedPhysicsFixture.Layout(childModel, spacing: 0);
+        var middle = layout.Add("middle", "middle.pmx", ModelRole.Character, SharedPhysicsFixture.Rest(childModel));
+        var falling = new TrackingSharedBackend { Gravity = new(0, -120, 0) };
+        var targets = new List<Vector3>();
+        var follower = new TrackingSharedBackend { OnTarget = transform => targets.Add(transform.Translation) };
+        using var scene = new SceneAnimationSession(layout.Objects,
+            [new(child.Id, childModel, SharedPhysicsFixture.Motion(1, Vector3.UnitX)),
+             new(middle.Id, childModel, new(), PhysicsEnabled: false), new(parent.Id, dynamicModel, new())],
+            item => item.Id == parent.Id ? falling : follower,
+            outsideParents: [new(child.Id, 0, middle.Id, 0, Matrix4x4.Identity),
+                new(middle.Id, 0, parent.Id, 0, Matrix4x4.Identity)],
+            initialFrame: .125, cancellationToken: Token) { ContinueAfterMotionEnd = true };
+
+        var original = scene.Frame;
+        scene.Advance(.5 / 120, Token);
+        Assert.Empty(targets);
+        scene.Advance(8d / 120, Token);
+        Assert.Equal(8, falling.Steps);
+        Assert.Equal(8, targets.Count);
+        Assert.All(targets, (target, index) =>
+        {
+            int step = index + 1;
+            // Both bodies start at Y=2. The parent gains -1 velocity per tick, even past its own end.
+            Assert.InRange(Math.Abs(target.Y - (2 - step * (step + 1) / 240d)), 0, 1e-6);
+            Assert.InRange(Math.Abs(target.X - Math.Min(1, .125 + step / 4d)), 0, 1e-6);
+        });
+        AssertFallingPose(scene.Frame, 0, 8);
+        AssertFallingPose(original, 0, 0);
+        scene.Advance(.5 / 120, Token);
+        AssertFallingPose(scene.Frame, 0, 9);
+        Assert.Equal(9, targets.Count);
+    }
+
+    [Fact]
+    public void RealtimeCatchUpKeepsTheDisplaySeparateAndRebindingResetsOnlyOneClock()
+    {
+        var model = SharedPhysicsFixture.Model(PmxRigidBodyOperation.Static);
+        var (layout, first, second) = SharedPhysicsFixture.Layout(model);
+        var motion = SharedPhysicsFixture.Motion(32, new(32, 0, 0));
+        var a = new TrackingSharedBackend();
+        var b = new TrackingSharedBackend();
+        using var scene = new SceneAnimationSession(layout.Objects,
+            [new(first.Id, model, motion), new(second.Id, model, motion)],
+            item => item.Id == first.Id ? a : b, cancellationToken: Token) { ContinueAfterMotionEnd = true };
+
+        scene.Advance(120.5 / 120, Token);
+        Assert.Equal(10, a.Steps);
+        Assert.InRange(Math.Abs(a.GetBodyWorldTransform(0).M41 - 2.5), 0, 1e-6);
+        Assert.Equal(30.125, scene.CurrentFrame);
+        Assert.InRange(Math.Abs(scene.GetBoneWorldMatrices(first.Id)[0].M41 - 30.125), 0, 1e-6);
+        var original = b;
+        b = new TrackingSharedBackend();
+        scene.BindMotion(new(second.Id, model, motion), Token);
+        Assert.Equal(1, original.Disposals);
+        scene.Advance(.5 / 120, Token);
+        Assert.Equal(11, a.Steps);
+        Assert.Equal(0, b.Steps);
+        Assert.InRange(Math.Abs(a.GetBodyWorldTransform(0).M41 - 30.25), 0, 1e-6);
+        scene.Advance(.5 / 120, Token);
+        Assert.Equal(11, a.Steps);
+        Assert.Equal(1, b.Steps);
+        Assert.InRange(Math.Abs(b.GetBodyWorldTransform(0).M41 - 30.375), 0, 1e-6);
+    }
+
+    [Fact]
     public void EmptyClipsKeepIndependentPhysicsAndRequireSeekAfterPartialFailure()
     {
         var model = SharedPhysicsFixture.Model();

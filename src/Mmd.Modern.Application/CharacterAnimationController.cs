@@ -420,10 +420,6 @@ public sealed partial class CharacterAnimationController : IDisposable
     }
     /// <summary>Continuous playback only. Explicit seeks use ResetPhysics/Sample to clear physical history.</summary>
     public (OriginalStyleScene Surface,OriginalOutlineData Outline) Advance(double frame,double elapsedSeconds,bool enableIk=true,bool enableMorphs=true,bool applyImpulses=true)
-        =>Advance(frame,elapsedSeconds,enableIk,enableMorphs,elapsedSeconds,applyImpulses);
-
-    internal (OriginalStyleScene Surface,OriginalOutlineData Outline) Advance(double frame,double elapsedSeconds,
-        bool enableIk,bool enableMorphs,double motionSeconds,bool applyImpulses)
     {
         ObjectDisposedException.ThrowIf(disposed,this);
         if(!double.IsFinite(frame)||frame<0)throw new ArgumentOutOfRangeException(nameof(frame));
@@ -443,9 +439,30 @@ public sealed partial class CharacterAnimationController : IDisposable
         CharacterBodyImpulse[] impulses=applyImpulses && physicalMorphs.Channels.Impulses.Count>0
             ? CreateBodyImpulses(physicalMorphs.Channels.Impulses)
             : Array.Empty<CharacterBodyImpulse>();
-        var pose=physics.Advance(frame,elapsedSeconds,Evaluation(frame,enableIk,enableMorphs),impulses,motionSeconds);
+        var pose=physics.Advance(frame,elapsedSeconds,Evaluation(frame,enableIk,enableMorphs),impulses);
         return Store(pose,frame,enableIk,enableMorphs,physicalMorphs,elapsedSeconds);
     }
+
+    internal RealtimeAdvance BeginRealtimeAdvance(double sourceFrame, double elapsedSeconds)
+        => physics!.BeginRealtimeAdvance(sourceFrame, elapsedSeconds);
+
+    internal void EvaluateRealtimeBoundary(RealtimeBoundary tick, bool enableIk, bool enableMorphs,
+        bool suppliesParent, bool applyImpulses)
+    {
+        double local = Math.Min(tick.Frame, DurationFrames);
+        using var prepared = PreparePhysicsSample(local, enableIk, enableMorphs);
+        Action? publishTargets = null;
+        if (tick.Step && CoupledSoftBodies is { } soft)
+        {
+            var targets = soft.PrepareTargets(prepared.BeforePhysicsVertices());
+            publishTargets = () => soft.PublishTargets(targets, frozen: false);
+        }
+        var worlds = physics!.EvaluateBoundary(local, tick.Step, prepared.BeforePhysicsBoneWorlds,
+            applyImpulses ? prepared.Impulses : [], publishTargets, prepared.ReflectionDestination);
+        if (tick.Display || SoftBodiesEnabled) prepared.Complete(worlds, softElapsed: tick.SoftElapsed);
+        else if (suppliesParent) prepared.CompleteRigidBoneWorlds(worlds);
+    }
+
     private static CharacterBodyImpulse[] CreateBodyImpulses(IReadOnlyList<PmxRigidBodyImpulse> impulses)
     {
         if (impulses.Count == 0) return Array.Empty<CharacterBodyImpulse>();

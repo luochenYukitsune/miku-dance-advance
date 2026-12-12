@@ -47,12 +47,85 @@ public sealed class RealtimeMotionBoundaryTests
         Play(backend, shared, false, 0, [8, 4], 4, realtime: false);
     }
 
+    [Theory]
+    [InlineData(ProjectPhysicsBackend.BepuMmd, false)]
+    [InlineData(ProjectPhysicsBackend.BepuMmd, true)]
+    [InlineData(ProjectPhysicsBackend.Bullet, false)]
+    [InlineData(ProjectPhysicsBackend.Bullet, true)]
+    public void FractionalEndsKeepTheLastPartialMotionTick(ProjectPhysicsBackend backend, bool push)
+    {
+        foreach (bool shared in new[] { false, true })
+        {
+            // Starting at .125 leaves 3.5 ticks of motion. Only three can fire impulses.
+            var single = Play(backend, shared, push, .125, [1, 1, 1, 1, 1, 1, 1, 1], 8);
+            Assert.Equal(single, Play(backend, shared, push, .125, [8], 8));
+            Assert.Equal(single, Play(backend, shared, push, .125, [.5, 7.5], 8));
+            Assert.Equal(single, Play(backend, shared, push, .125, [1.5, 6.5], 8));
+            Assert.Equal(single, Play(backend, shared, push, .125, [3, .5, 4.5], 8));
+            var late = Play(backend, shared, push, .625, [1, .5, 2.5], 4);
+            Assert.Equal(late, Play(backend, shared, push, .625, [4], 4));
+        }
+    }
+
+    [Theory]
+    [InlineData(ProjectPhysicsBackend.BepuMmd, false)]
+    [InlineData(ProjectPhysicsBackend.BepuMmd, true)]
+    [InlineData(ProjectPhysicsBackend.Bullet, false)]
+    [InlineData(ProjectPhysicsBackend.Bullet, true)]
+    public void AttachedContactUsesBothMotionClocks(ProjectPhysicsBackend backend, bool push)
+    {
+        Check(1, new(0, 1, 0), new(1, 2, .4), 4);
+        Check(0, new(0, 1, 0), new(0, 2, .4), 8);
+        Check(.125, new(0, 1, .2), new(0, 2, .2), 8);
+        Check(.125, new(0, 2, .2), new(0, 1, .2), 8);
+
+        void Check(double start, Travel local, Travel parent, int count)
+        {
+            foreach (bool shared in new[] { false, true })
+            {
+                (float Body, float Vertex) Run(params double[] durations)
+                    => PlayPair(backend, shared, push, start, durations, count, true, local, parent);
+                var single = Run(Enumerable.Repeat(1d, count).ToArray());
+                Assert.True(single.Body > .45f);
+                Assert.Equal(single, Run(count));
+                Assert.Equal(single, Run(.5, count - .5));
+                Assert.Equal(single, Run(count / 2, count / 2));
+            }
+        }
+    }
+
+    [Theory]
+    [InlineData(ProjectPhysicsBackend.BepuMmd)]
+    [InlineData(ProjectPhysicsBackend.Bullet)]
+    public void ChangingImpulseWeightsFollowTheSameBoundaryAsTheTarget(ProjectPhysicsBackend backend)
+    {
+        // The first four ticks see 1/4, 1/2, 3/4, 1. The remaining ticks must coast.
+        foreach (bool shared in new[] { false, true })
+        {
+            (float Body, float Vertex) Run(params double[] durations)
+                => PlayPair(backend, shared, true, 0, durations, 8, true, new(0, 1, .4, Ramp: true), null);
+            var single = Run(1, 1, 1, 1, 1, 1, 1, 1);
+            Assert.Equal(single, Run(8));
+            Assert.Equal(single, Run(.5, 7.5));
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void FractionalHostUpdatesDoNotDropTheLastImpulse(bool shared)
+    {
+        // Fifteen 144 Hz updates cover 12.5 ticks. The twelfth tick is exactly source frame 3.
+        PlayPair(ProjectPhysicsBackend.BepuMmd, shared, true, 0, Enumerable.Repeat(120d / 144, 15).ToArray(),
+            12, true, new(0, 3, .4), null);
+    }
+
     [Fact]
     public void SuppressingImpulsesDoesNotShortenTheMotionOrChangeDiscardedTime()
     {
         var model = ContactPair();
         var (surface, outline) = PmxCharacterLoader.PrepareRestPose(model);
-        using var actor = new CharacterAnimationController(model, Motion(true), surface, outline);
+        using var actor = new CharacterAnimationController(model, new Travel(0, 1, .4).Motion(true), surface, outline);
         var world = new ObservedWorld(ProjectPhysicsRuntime.CreateRigid(ProjectPhysicsBackend.BepuMmd, Vector3.Zero, null));
         actor.EnablePhysics(world, 0);
         actor.Advance(1, 120.5 / 120, applyImpulses: false);
@@ -68,23 +141,41 @@ public sealed class RealtimeMotionBoundaryTests
         Assert.Equal(110d / 120, actor.PhysicsDiscardedSeconds);
     }
 
-    private static VmdMotion Motion(bool push) => new()
+    private readonly record struct Travel(uint Start, uint End, double Distance, bool Ramp = false)
     {
-        BoneKeyframes = [new() { BoneName = "root" }, new() { BoneName = "root", Frame = 1, Translation = new(.4f, 0, 0) }],
-        MorphKeyframes = push ? [new() { MorphName = "push", Weight = 1 }] : []
-    };
+        internal double At(double frame) => Distance * Math.Clamp((frame - Start) / (End - Start), 0, 1);
+        internal VmdMotion Motion(bool push) => new()
+        {
+            BoneKeyframes = [new() { BoneName = "root", Frame = Start },
+                new() { BoneName = "root", Frame = End, Translation = new((float)Distance, 0, 0) }],
+            MorphKeyframes = !push ? [] : Ramp
+                ? [new() { MorphName = "push", Frame = Start, Weight = 0 }, new() { MorphName = "push", Frame = End, Weight = 1 }]
+                : [new() { MorphName = "push", Weight = 1 }]
+        };
+    }
 
     private static (float BodyX, float VertexX) Play(ProjectPhysicsBackend backend, bool shared, bool push,
         double start, double[] ticks, int expectedSteps, bool realtime = true)
+        => PlayPair(backend, shared, push, start, ticks, expectedSteps, realtime, new(0, 1, .4), null);
+
+    private static (float BodyX, float VertexX) PlayPair(ProjectPhysicsBackend backend, bool shared, bool push,
+        double start, double[] ticks, int expectedSteps, bool realtime, Travel local, Travel? parent)
     {
         var model = ContactPair();
-        var motion = Motion(push);
         var layout = new SceneCompositionEditor();
         var (surface, outline) = PmxCharacterLoader.PrepareRestPose(model);
         var rest = new OriginalFrameScene(surface, outline, new(Vector4.Zero, Matrix4x4.Identity, new(0, 0, 10), 30, 1));
         var actor = layout.Add(model.Name, "pair.pmx", ModelRole.Character, rest);
+        List<SceneActorMotion> motions = [new(actor.Id, model, local.Motion(push))];
+        List<SceneOutsideParentBinding> bindings = [];
+        if (parent is { } travel)
+        {
+            var target = layout.Add("parent", "parent.pmx", ModelRole.Character, rest);
+            motions.Add(new(target.Id, model, travel.Motion(false), PhysicsEnabled: false));
+            bindings.Add(new(actor.Id, 0, target.Id, 0, Matrix4x4.Identity));
+        }
         var world = new ObservedWorld(ProjectPhysicsRuntime.CreateRigid(backend, Vector3.Zero, null));
-        using var scene = new SceneAnimationSession(layout.Objects, [new(actor.Id, model, motion)], _ => world,
+        using var scene = new SceneAnimationSession(layout.Objects, motions, _ => world, outsideParents: bindings,
             sharedPhysicsFactory: shared ? () => world : null, initialFrame: start, cancellationToken: Token)
             { ContinueAfterMotionEnd = realtime };
         foreach (double duration in ticks) scene.Advance(duration / 120, Token);
@@ -93,10 +184,13 @@ public sealed class RealtimeMotionBoundaryTests
         for (int i = 0; i < expectedSteps; i++)
         {
             double boundary = start + (i + 1) / 4d;
-            Assert.InRange(Math.Abs(.4 * Math.Min(boundary, 1) - world.Steps[i].Target), 0, 1e-6);
-            Assert.Equal(push && boundary <= 1 ? .01f : 0, world.Steps[i].Impulse);
+            double expected = local.At(boundary) + (parent?.At(boundary) ?? 0);
+            Assert.InRange(Math.Abs(expected - world.Steps[i].Target), 0, 1e-6);
+            float weight = local.Ramp ? (float)((boundary - local.Start) / (local.End - local.Start)) : 1;
+            Assert.Equal(push && boundary <= local.End ? .01f * weight : 0, world.Steps[i].Impulse);
         }
-        Assert.Equal(1, Assert.Single(scene.Actors).LocalFrame);
+        Assert.Equal(motions.Count, scene.Actors.Count);
+        Assert.Equal(local.End, scene.Actors.Single(item => item.ObjectId == actor.Id).LocalFrame);
         Assert.Equal(realtime ? start + ticks.Sum() / 4 : 1, scene.CurrentFrame);
         Assert.Equal(.4f, scene.GetBoneWorldMatrices(actor.Id)[0].M41);
         Assert.Equal(backend == ProjectPhysicsBackend.Bullet, world.UsedBatch);

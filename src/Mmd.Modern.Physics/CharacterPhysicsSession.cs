@@ -128,59 +128,77 @@ public sealed class CharacterPhysicsSession : IDisposable
     /// <summary>Input is immutable. Returns a fresh array after physics and hierarchy propagation.</summary>
     public Matrix4x4[] Advance(double elapsedSeconds, ReadOnlySpan<Matrix4x4> animatedBoneWorlds,
         ReadOnlySpan<CharacterBodyImpulse> impulses = default, Action? beforeStep = null)
-        => Advance(elapsedSeconds, animatedBoneWorlds, impulses, beforeStep, elapsedSeconds);
-
-    // A single advance can include time after the motion stops. Use the same fractional
-    // remainder and substep budget for the driven interval and subsequent free motion.
-    internal Matrix4x4[] Advance(double elapsedSeconds, ReadOnlySpan<Matrix4x4> animatedBoneWorlds,
-        ReadOnlySpan<CharacterBodyImpulse> impulses, Action? beforeStep, double motionSeconds)
     {
         ObjectDisposedException.ThrowIf(disposed, this);
         if (!double.IsFinite(elapsedSeconds) || elapsedSeconds < 0 || elapsedSeconds > 86400) throw new ArgumentOutOfRangeException(nameof(elapsedSeconds));
         ValidatePose(animatedBoneWorlds);
         ValidateImpulses(impulses);
-        static int Steps(double seconds) => (int)Math.Floor((seconds + 1e-12) / FixedStepSeconds);
-        int requested = Steps(accumulator + elapsedSeconds);
-        // Count the motion boundaries with the same incoming remainder as the whole update.
-        // The independent solver interpolates to the sampled pose over the executed motion ticks.
-        LastStepCount = Math.Min(MaximumSubsteps, requested);
-        int motionSteps = motionSeconds >= elapsedSeconds
-            ? LastStepCount : Math.Min(LastStepCount, Steps(accumulator + motionSeconds));
-        int impulseSteps = impulses.IsEmpty ? 0 : motionSteps;
-        accumulator += elapsedSeconds;
-        accumulator = Math.Max(0, accumulator - requested * FixedStepSeconds);
-        DiscardedSeconds += (requested - LastStepCount) * FixedStepSeconds;
+        BeginAdvance(elapsedSeconds);
+        Simulate(LastStepCount, animatedBoneWorlds, impulses, beforeStep, interpolate: true);
+        return Reflect(animatedBoneWorlds);
+    }
 
-        bool reuse = LastStepCount > 0 && kinematicBodyIndices.Length > 0
+    // Charge the whole interval once, whether the caller supplies one end pose or a pose per tick.
+    // The source clock includes discarded ticks, the solver only executes LastStepCount.
+    internal (int Requested, double Pending) BeginAdvance(double elapsedSeconds)
+    {
+        double pending = accumulator;
+        double available = pending + elapsedSeconds;
+        int requested = (int)Math.Floor((available + 1e-12) / FixedStepSeconds);
+        LastStepCount = Math.Min(MaximumSubsteps, requested);
+        accumulator = Math.Max(0, available - requested * FixedStepSeconds);
+        DiscardedSeconds += (requested - LastStepCount) * FixedStepSeconds;
+        return (requested, pending);
+    }
+
+    internal Matrix4x4[] EvaluateBoundary(bool step, ReadOnlySpan<Matrix4x4> bones,
+        ReadOnlySpan<CharacterBodyImpulse> impulses, Action? beforeStep, Matrix4x4[]? destination)
+    {
+        ObjectDisposedException.ThrowIf(disposed, this);
+        ValidatePose(bones);
+        if (step)
+        {
+            ValidateImpulses(impulses);
+            Simulate(1, bones, impulses, beforeStep, interpolate: false);
+        }
+        // Displaying the fractional remainder must not perform another joint correction.
+        return Reflect(bones, destination: destination, correctJoints: step);
+    }
+
+    private void Simulate(int stepCount, ReadOnlySpan<Matrix4x4> animatedBoneWorlds,
+        ReadOnlySpan<CharacterBodyImpulse> impulses, Action? beforeStep, bool interpolate)
+    {
+        if (stepCount == 0) return;
+        bool reuse = kinematicBodyIndices.Length > 0
             && Interlocked.CompareExchange(ref advanceBuffersInUse, 1, 0) == 0;
-        var starts = LastStepCount == 0 || kinematicBodyIndices.Length == 0 ? []
+        var starts = !interpolate || kinematicBodyIndices.Length == 0 ? []
             : reuse ? kinematicStarts : new Matrix4x4[kinematicBodyIndices.Length];
-        var targets = LastStepCount == 0 || kinematicBodyIndices.Length == 0 ? []
+        var targets = kinematicBodyIndices.Length == 0 ? []
             : reuse ? kinematicTargets : new Matrix4x4[kinematicBodyIndices.Length];
-        var batchBuffer = LastStepCount == 0 || kinematicBodyIndices.Length == 0 ? []
+        var batchBuffer = kinematicBodyIndices.Length == 0 ? []
             : reuse ? kinematicBatchBuffer : new PhysicsKinematicTargetBatchItem[kinematicBodyIndices.Length];
-        CharacterBodyImpulse[]? rentedImpulses = impulseSteps > 0
+        CharacterBodyImpulse[]? rentedImpulses = !impulses.IsEmpty
             ? ArrayPool<CharacterBodyImpulse>.Shared.Rent(impulses.Length)
             : null;
         try
         {
-            if (LastStepCount > 0 && kinematicBodyIndices.Length > 0)
+            if (starts.Length > 0)
             {
                 if (backend is ICharacterPhysicsBatchedBackend { SupportsBatchedExecution: true } batchedReads)
                     batchedReads.CorrectJointsAndGetBodyTransforms([], kinematicBodyIndices, starts);
                 else
                     for (int k = 0; k < kinematicBodyIndices.Length; k++)
                         starts[k] = backend.GetBodyWorldTransform(kinematicBodyIndices[k]);
-                for (int k = 0; k < kinematicBodyIndices.Length; k++)
-                    targets[k] = BodyTarget(kinematicBodyIndices[k], animatedBoneWorlds);
             }
+            for (int k = 0; k < kinematicBodyIndices.Length; k++)
+                targets[k] = BodyTarget(kinematicBodyIndices[k], animatedBoneWorlds);
 
             var worldImpulses = rentedImpulses is null ? Span<CharacterBodyImpulse>.Empty : rentedImpulses.AsSpan(0, impulses.Length);
-            for (int step = 0; step < LastStepCount; step++)
+            for (int step = 0; step < stepCount; step++)
             {
                 // Resolve the complete sample before mutating this step. A local impulse follows the
                 // body's simulated orientation at this boundary, not the animated bone's rotation.
-                if (step < impulseSteps)
+                if (!impulses.IsEmpty)
                 {
                     worldImpulses.Clear();
                     for (int j = 0; j < impulses.Length; j++)
@@ -200,23 +218,9 @@ public sealed class CharacterPhysicsSession : IDisposable
                     }
                 }
                 beforeStep?.Invoke();
-                if (kinematicBodyIndices.Length > 0)
-                {
-                    // With no complete motion tick the first step already sees the held end pose.
-                    float fraction = step + 1 >= motionSteps ? 1f : (step + 1f) / motionSteps;
-                    if (backend is ICharacterPhysicsBatchedBackend { SupportsBatchedExecution: true } batchedTargets)
-                    {
-                        for (int k = 0; k < kinematicBodyIndices.Length; k++)
-                            batchBuffer[k] = new PhysicsKinematicTargetBatchItem(kinematicBodyIndices[k], true, Interpolate(starts[k], targets[k], fraction));
-                        batchedTargets.ApplyKinematicTargetsBatch(batchBuffer.AsSpan(0, kinematicBodyIndices.Length), (float)FixedStepSeconds);
-                    }
-                    else
-                    {
-                        for (int k = 0; k < kinematicBodyIndices.Length; k++)
-                            backend.SetKinematicTarget(kinematicBodyIndices[k], Interpolate(starts[k], targets[k], fraction), (float)FixedStepSeconds);
-                    }
-                }
-                if (step < impulseSteps)
+                if (targets.Length > 0)
+                    ApplyKinematicTargets(starts, targets, batchBuffer, (step + 1f) / stepCount);
+                if (!impulses.IsEmpty)
                 {
                     for (int j = 0; j < worldImpulses.Length; j++)
                     {
@@ -240,7 +244,22 @@ public sealed class CharacterPhysicsSession : IDisposable
                 Volatile.Write(ref advanceBuffersInUse, 0);
             }
         }
-        return Reflect(animatedBoneWorlds);
+    }
+
+    private void ApplyKinematicTargets(Matrix4x4[] starts, Matrix4x4[] targets,
+        PhysicsKinematicTargetBatchItem[] batch, float fraction)
+    {
+        var batched = backend as ICharacterPhysicsBatchedBackend;
+        bool useBatch = batched?.SupportsBatchedExecution == true;
+        for (int k = 0; k < targets.Length; k++)
+        {
+            // A sampled boundary is already exact. Only a caller supplying a single end pose
+            // needs a starting transform and interpolation across its catch-up steps.
+            var target = starts.Length == 0 ? targets[k] : Interpolate(starts[k], targets[k], fraction);
+            if (useBatch) batch[k] = new(kinematicBodyIndices[k], true, target);
+            else backend.SetKinematicTarget(kinematicBodyIndices[k], target, (float)FixedStepSeconds);
+        }
+        if (useBatch) batched!.ApplyKinematicTargetsBatch(batch, (float)FixedStepSeconds);
     }
 
     /// <summary>Validates the entire sampled command list without changing clock or solver state.</summary>
@@ -338,7 +357,8 @@ public sealed class CharacterPhysicsSession : IDisposable
         return result;
     }
 
-    private Matrix4x4[] Reflect(ReadOnlySpan<Matrix4x4> input, IReadOnlySet<int>? disabledBoneIndices = null, Matrix4x4[]? destination = null)
+    private Matrix4x4[] Reflect(ReadOnlySpan<Matrix4x4> input, IReadOnlySet<int>? disabledBoneIndices = null,
+        Matrix4x4[]? destination = null, bool correctJoints = true)
     {
         if (backend is ICharacterPhysicsBatchedBackend { SupportsBatchedExecution: true } batched)
         {
@@ -363,7 +383,7 @@ public sealed class CharacterPhysicsSession : IDisposable
                     if (bodyIndex < 0 || (hasDisabled && disabledBoneIndices!.Contains(bone))) continue;
                     bodyIndices[readCount++] = bodyIndex;
                 }
-                ReadOnlySpan<PhysicsJointPullBatchItem> pulls = backend is ICharacterPhysicsJointPullBackend
+                ReadOnlySpan<PhysicsJointPullBatchItem> pulls = correctJoints && backend is ICharacterPhysicsJointPullBackend
                     ? jointPullItems
                     : ReadOnlySpan<PhysicsJointPullBatchItem>.Empty;
                 batched.CorrectJointsAndGetBodyTransforms(pulls, bodyIndices.Slice(0, readCount), bodyPoses.Slice(0, readCount));
@@ -375,7 +395,7 @@ public sealed class CharacterPhysicsSession : IDisposable
                 if (rentedPoses is not null) ArrayPool<Matrix4x4>.Shared.Return(rentedPoses);
             }
         }
-        if (backend is ICharacterPhysicsJointPullBackend pull)
+        if (correctJoints && backend is ICharacterPhysicsJointPullBackend pull)
             for (int i = 0; i < definition.Joints.Count; i++)
             {
                 var joint = definition.Joints[i];

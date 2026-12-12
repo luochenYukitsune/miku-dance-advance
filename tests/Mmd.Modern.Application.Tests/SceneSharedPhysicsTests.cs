@@ -169,6 +169,7 @@ internal sealed class TrackingSharedBackend : ICharacterPhysicsMutableBackend
     internal readonly List<Body> Bodies = [];
     internal int Initializations, Steps, Disposals;
     internal Action<string>? OnAccess { get; init; }
+    internal Action<Matrix4x4>? OnTarget { get; init; }
     internal int ActiveCount => Bodies.Count(body => !body.Removed);
     internal Vector3 Gravity = new(0, -10, 0);
     public string Name { get { OnAccess?.Invoke(nameof(Name)); return "tracking shared backend"; } }
@@ -191,7 +192,11 @@ internal sealed class TrackingSharedBackend : ICharacterPhysicsMutableBackend
         if (body.Kinematic != kinematic) body.Velocity = default;
         body.Kinematic = kinematic;
     }
-    public void SetKinematicTarget(int index, Matrix4x4 transform, float seconds) => Bodies[index].Transform = transform;
+    public void SetKinematicTarget(int index, Matrix4x4 transform, float seconds)
+    {
+        Bodies[index].Transform = transform;
+        OnTarget?.Invoke(transform);
+    }
     public Matrix4x4 GetBodyWorldTransform(int index) => Bodies[index].Removed ? throw new ArgumentOutOfRangeException(nameof(index)) : Bodies[index].Transform;
     public void SetGravity(Vector3 gravity) => Gravity = gravity;
     public void ApplyImpulse(int index, Vector3 linear, Vector3 angular) { if (!Bodies[index].Kinematic) Bodies[index].Velocity += linear / Bodies[index].Definition.Mass; }

@@ -178,6 +178,14 @@ public sealed partial class CharacterAnimationController
     {
         ObjectDisposedException.ThrowIf(disposed, this); ValidateFrame(frame); frame = Math.Min(frame, DurationFrames);
         if (physics is not null) throw new InvalidOperationException("An independent solver is already attached.");
+        return PreparePhysicsSample(frame, enableIk, enableMorphs, disabledBoneIndices, frozen, localBoneOverrides);
+    }
+
+    // Independent realtime ticks and shared worlds use the same animation phases and scratch buffers.
+    private SharedPreparedPhysicsSample PreparePhysicsSample(double frame, bool enableIk, bool enableMorphs,
+        IReadOnlySet<int>? disabledBoneIndices = null, bool frozen = false,
+        IReadOnlyDictionary<int, BoneLocalTransform>? localBoneOverrides = null)
+    {
         disabledBoneIndices ??= EmptyIntSet;
         int[] driven = FilterDrivenBones(disabledBoneIndices);
         PreparedMorphs prepared;
@@ -224,7 +232,7 @@ public sealed partial class CharacterAnimationController
             Interlocked.Exchange(ref owner.sharedReflectionBuffer, null) ?? new Matrix4x4[BeforePhysicsBoneWorlds.Length];
         public Matrix4x4[] BeforePhysicsBoneWorlds { get; } = before;
         public SceneVertex[] BeforePhysicsVertices() => owner.animator.SkinWorldPose(BeforePhysicsBoneWorlds, morphPose).Vertices;
-        public CharacterBodyImpulse[] Impulses { get; } = CreateBodyImpulses(prepared.Channels.Impulses);
+        public CharacterBodyImpulse[] Impulses => CreateBodyImpulses(prepared.Channels.Impulses);
         /// <summary>Unpublished rigid intermediate boundary. Retain the completed bone snapshot for
         /// outside parents while deferring the rigid skin, scene and outline until the final boundary.</summary>
         public void CompleteRigidBoneWorlds(Matrix4x4[] worlds, IReadOnlyDictionary<int, Matrix4x4>? afterPhysicsOutsideParents = null)
