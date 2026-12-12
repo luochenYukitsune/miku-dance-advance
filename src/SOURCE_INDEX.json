@@ -1,6 +1,6 @@
 ﻿{
     "schemaVersion":  1,
-    "generatedAtUtc":  "2026-12-12T06:36:52.7737909Z",
+    "generatedAtUtc":  "2026-12-12T06:37:18.8860958Z",
     "repositoryRoot":  ".",
     "productModules":  [
                            "MMD核心",
@@ -58,8 +58,8 @@
                      "cache":  "../.dev-cache"
                  },
     "coverage":  {
-                     "expectedCsharpAndProjectFiles":  1723,
-                     "indexedCsharpAndProjectFiles":  1723,
+                     "expectedCsharpAndProjectFiles":  1724,
+                     "indexedCsharpAndProjectFiles":  1724,
                      "missing":  [
 
                                  ],
@@ -67,7 +67,7 @@
 
                                ],
                      "srcCsharpAndProjectFiles":  820,
-                     "testCsharpAndProjectFiles":  885,
+                     "testCsharpAndProjectFiles":  886,
                      "sourceProjectCount":  20,
                      "testProjectCount":  11,
                      "toolProjectCount":  2,
@@ -252,7 +252,7 @@
                                                    ],
                          "purpose":  "跨模块核心、物理、效果、D3D12 GPU、App和集成测试",
                          "status":  "partial-implementation; evidence-is-scoped",
-                         "sourceAndProjectFileCount":  540,
+                         "sourceAndProjectFileCount":  541,
                          "projectReferences":  [
                                                    "src/Mmd.Modern.Core/Mmd.Modern.Core.csproj",
                                                    "src/Mmd.Modern.Animation/Mmd.Modern.Animation.csproj",
@@ -20000,6 +20000,22 @@
                       "kind":  "csharp",
                       "bytes":  10131,
                       "sha256":  "c6d6f7ad8212d5ee58b8e1dc06485800925d60e52f558c3e8ce22e5100488fcd",
+                      "verificationStatus":  "evidence-is-scoped-see-current-stage"
+                  },
+                  {
+                      "path":  "tests/Mmd.Modern.Tests/Physics/HeadlessSceneIntegrationTests.cs",
+                      "project":  "Mmd.Modern.Tests",
+                      "role":  "test",
+                      "productModule":  null,
+                      "relatedProductModules":  [
+                                                    "MMD核心",
+                                                    "现代渲染引擎",
+                                                    "传统渲染引擎",
+                                                    "GUI"
+                                                ],
+                      "kind":  "csharp",
+                      "bytes":  5091,
+                      "sha256":  "f7d9eba735779f7d494f5578b9fdb39a95d38d1b5a392328c633d8b880e592c3",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
