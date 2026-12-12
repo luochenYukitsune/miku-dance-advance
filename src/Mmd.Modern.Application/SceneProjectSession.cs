@@ -1,6 +1,7 @@
 using Mmd.Modern.Core;
 using Mmd.Modern.Physics;
 using System.Numerics;
+using System.Runtime.CompilerServices;
 
 namespace Mmd.Modern.Application;
 
@@ -54,7 +55,36 @@ public sealed partial class SceneProjectSession : IDisposable
         // Style-only and additional-light-only copies keep this marker. Prepared candidates receive a fresh marker.
         public object AnimationIdentity { get; init; } = new();
     }
-    private readonly IProjectPhysicsBackendProvider physics;
+    // A late request can reach the factory after another candidate has been published. Claim each
+    // backend at the factory boundary, before any candidate can initialize or dispose it. The table
+    // compares references atomically and does not keep retired worlds alive or read a live session.
+    private sealed class ProjectPhysicsProvider(IProjectPhysicsBackendProvider provider,
+        ConditionalWeakTable<IDisposable, string> issued) : IProjectPhysicsBackendProvider
+    {
+        internal ProjectPhysicsProvider(IProjectPhysicsBackendProvider provider) : this(provider, new()) { }
+
+        internal ProjectPhysicsProvider ForPreview(IProjectPhysicsBackendProvider other) => new(other, issued);
+
+        public int PoseInitializationSubsteps => provider.PoseInitializationSubsteps;
+
+        public ICharacterPhysicsBackend CreateIndependent(ProjectPhysicsSettings settings, EditableSceneObject item)
+            => Claim(provider.CreateIndependent(settings, item), "physics");
+
+        public ICharacterPhysicsMutableBackend CreateShared(ProjectPhysicsSettings settings)
+            => Claim(provider.CreateShared(settings), "shared");
+
+        public ISoftBodyBackend CreateSoftBody(ProjectPhysicsSettings settings, EditableSceneObject item)
+            => Claim(provider.CreateSoftBody(settings, item), "soft");
+
+        private T Claim<T>(T backend, string kind) where T : class, IDisposable
+        {
+            if (backend is not null && !issued.TryAdd(backend, kind))
+                throw new InvalidOperationException($"A project candidate requires a fresh {kind} backend. The factory already returned this solver.");
+            return backend!; // Preserve the consuming factory's validation of null results.
+        }
+    }
+
+    private readonly ProjectPhysicsProvider physics;
     private readonly Stack<Content> undo = new(), redo = new();
     private readonly List<string> cleanupDiagnostics = [];
     private Content content;
@@ -68,11 +98,12 @@ public sealed partial class SceneProjectSession : IDisposable
         double initialFrame = 0, CancellationToken cancellationToken = default, ScenePmmControlState? pmmControls = null,
         IEnumerable<SceneProjectAccessory>? accessories = null)
     {
-        this.physics = physics ?? throw new ArgumentNullException(nameof(physics));
+        ArgumentNullException.ThrowIfNull(physics);
+        this.physics = new ProjectPhysicsProvider(physics);
         content = Freeze(new(composition, lighting, motions, outsideParents ?? [], sceneMotion, settings ?? new(), media ?? [], pmmControls, accessories));
         animation = Prepare(content, initialFrame, cancellationToken);
     }
-    private SceneProjectSession(PreparedSceneAnimationProject prepared, IProjectPhysicsBackendProvider physics,
+    private SceneProjectSession(PreparedSceneAnimationProject prepared, ProjectPhysicsProvider physics,
         CancellationToken cancellationToken)
     {
         this.physics = physics;
@@ -265,46 +296,38 @@ public sealed partial class SceneProjectSession : IDisposable
         IProjectPhysicsBackendProvider physics, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(physics);
-        var prepared = SceneAnimationProjectStore.Load(path, loadModel, physics, cancellationToken);
-        try { return new(prepared, physics, cancellationToken); }
+        var provider = new ProjectPhysicsProvider(physics);
+        var prepared = SceneAnimationProjectStore.Load(path, loadModel, provider, cancellationToken);
+        try { return new(prepared, provider, cancellationToken); }
         catch { prepared.Dispose(); throw; }
     }
     private SceneAnimationSession Prepare(Content next, double frame, CancellationToken token, SceneSnapshot? initialTextureSource = null)
     {
         token.ThrowIfCancellationRequested();
-        ICharacterPhysicsBackend Independent(EditableSceneObject item)
-        {
-            var backend = physics.CreateIndependent(next.Settings.Physics, item);
-            if (animation?.UsesPhysicsBackend(backend) == true)
-                throw new InvalidOperationException("A project candidate requires a fresh physics backend; its factory returned an active solver.");
-            return backend;
-        }
-        ICharacterPhysicsMutableBackend Shared()
-        {
-            var backend = physics.CreateShared(next.Settings.Physics);
-            if (animation?.UsesPhysicsBackend(backend) == true)
-                throw new InvalidOperationException("A project candidate requires a fresh shared backend; its factory returned an active solver.");
-            return backend;
-        }
-        ISoftBodyBackend Soft(EditableSceneObject item)
-        {
-            var backend = physics.CreateSoftBody(next.Settings.Physics, item);
-            if (animation?.UsesSoftPhysicsBackend(backend) == true)
-                throw new InvalidOperationException("A project candidate requires a fresh soft backend; its factory returned an active solver.");
-            return backend;
-        }
-        // Capture one host policy for both deferred construction and immediate initialization.
-        // A custom provider's property need not return the same value on a second read.
-        int initializationSubsteps = physics.PoseInitializationSubsteps;
+        // A custom provider's policy may change. Capture it once for construction and stabilization.
+        return PrepareCandidate(next, physics, frame, physics.PoseInitializationSubsteps,
+            initialTextureSource, deferVertexSkinning, token, cleanupDiagnostics);
+    }
+
+    // Workers receive only the captured inputs. Cleanup diagnostics belong to the owner thread.
+    private static SceneAnimationSession PrepareCandidate(Content next, ProjectPhysicsProvider provider,
+        double frame, int initializationSubsteps, SceneSnapshot? initialTextureSource, bool deferVertexSkinning,
+        CancellationToken token, List<string>? cleanupDiagnostics = null)
+    {
+        var settings = next.Settings.Physics;
+        ICharacterPhysicsBackend Independent(EditableSceneObject item) => provider.CreateIndependent(settings, item);
+        ICharacterPhysicsMutableBackend Shared() => provider.CreateShared(settings);
+        ISoftBodyBackend Soft(EditableSceneObject item) => provider.CreateSoftBody(settings, item);
+
         SceneAnimationSession candidate;
         using (PoseEvaluationMetrics.Measure("project.prepare.constructor"))
-        candidate = new SceneAnimationSession(next.Layout, next.Motions, Independent,
-            next.Lighting.Snapshot, token, frame, next.Parents, next.SceneMotion,
-            next.Settings.Physics.SharedWorld ? Shared : null, next.Settings.Physics.CoupledSoftBodies ? null : Soft,
-            sharedWorldGravity: next.Settings.Physics.SharedWorld ? next.Settings.Physics.Gravity : null, pmmControls: next.PmmControls,
-            coupledSoftBodies: next.Settings.Physics.CoupledSoftBodies, modelRoles: next.Lighting.ModelRoles,
-            deferInitialComposition: initializationSubsteps > 0, initialTextureSource: initialTextureSource,
-            deferVertexSkinning: deferVertexSkinning);
+            candidate = new SceneAnimationSession(next.Layout, next.Motions, Independent,
+                next.Lighting.Snapshot, token, frame, next.Parents, next.SceneMotion,
+                settings.SharedWorld ? Shared : null, settings.CoupledSoftBodies ? null : Soft,
+                sharedWorldGravity: settings.SharedWorld ? settings.Gravity : null, pmmControls: next.PmmControls,
+                coupledSoftBodies: settings.CoupledSoftBodies, modelRoles: next.Lighting.ModelRoles,
+                deferInitialComposition: initializationSubsteps > 0, initialTextureSource: initialTextureSource,
+                deferVertexSkinning: deferVertexSkinning);
         try
         {
             using var measure = PoseEvaluationMetrics.Measure("project.prepare.stabilize");
@@ -314,8 +337,8 @@ public sealed partial class SceneProjectSession : IDisposable
         catch
         {
             try { candidate.Dispose(); }
-            catch (Exception error) { cleanupDiagnostics.Add("Project initialization cleanup failed: " + error.Message); }
-            cleanupDiagnostics.AddRange(candidate.CleanupDiagnostics);
+            catch (Exception error) { cleanupDiagnostics?.Add("Project initialization cleanup failed: " + error.Message); }
+            cleanupDiagnostics?.AddRange(candidate.CleanupDiagnostics);
             throw;
         }
     }

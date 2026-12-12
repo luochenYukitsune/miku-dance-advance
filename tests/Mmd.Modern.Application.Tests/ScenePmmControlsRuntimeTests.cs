@@ -241,6 +241,50 @@ public sealed class ScenePmmControlsRuntimeTests : IDisposable
         Assert.False(project.CanUndo); int steps = reused.History.Count; project.Advance(1d / 120, Token); Assert.True(reused.History.Count > steps);
     }
 
+    [Fact]
+    public async Task LoadedProjectRejectsSecondControlledWorldAliasAndReleasesOnlyThePartialCandidate()
+    {
+        var f = Fixture();
+        var path = Path.Combine(directory, "seek.mmdscene");
+        var writer = new ProjectSettingsBackendProvider((_, _) => new Probe(), _ => new Probe());
+        using (var source = new SceneProjectSession(f.Layout, new(), f.Motions, writer, pmmControls: f.Controls))
+            source.Save(path, cancellationToken: Token);
+
+        var live = new[] { new Probe(), new Probe() };
+        var candidate = new Probe();
+        var worlds = new Queue<Probe>([live[0], live[1], candidate, live[1]]);
+        var provider = new ProjectSettingsBackendProvider((_, _) => worlds.Dequeue(),
+            _ => throw new NotSupportedException(), poseInitializationSubsteps: 3);
+        using var project = SceneProjectSession.Load(path, (file, _) =>
+        {
+            var model = PmxReader.Read(file);
+            return new(model, Rest(model));
+        }, provider, Token);
+        // Each controlled world is initialized on construction and reset at the initial PMM boundary.
+        Assert.All(live, world => Assert.Equal(2, world.Initializations));
+        var before = project.Frame;
+        var request = project.TryCaptureSeekRequest(2)!;
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => Task.Run(() =>
+        {
+            using var unexpected = request.Prepare(Token);
+        }, Token));
+        Assert.Empty(worlds);
+        Assert.Same(before, project.Frame);
+        Assert.Equal(1, candidate.Disposals);
+        Assert.All(live, world =>
+        {
+            Assert.Equal(2, world.Initializations);
+            Assert.Equal(3, world.History.Count);
+            Assert.Equal(0, world.Disposals);
+        });
+        project.Advance(1d / 30, Token);
+        Assert.All(live, world => Assert.Equal(7, world.History.Count));
+        project.Dispose();
+        Assert.All(live, world => Assert.Equal(1, world.Disposals));
+        Assert.Equal(1, candidate.Disposals);
+    }
+
     [Theory]
     [InlineData("cycle")]
     [InlineData("subject")]

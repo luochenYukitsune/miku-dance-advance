@@ -99,6 +99,54 @@ public sealed class SharedSoftBodyTests
         Assert.Equal(1, soft.Disposals);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task BackgroundSeekRejectsLiveSoftSolverAndReleasesOnlyFreshRigidBodies(bool shared)
+    {
+        var token = TestContext.Current.CancellationToken;
+        var (layout, motion) = Fixture(Model(true), 60);
+        var soft = new RecordingSoft();
+        var rigid = new List<TrackingSharedBackend>();
+        TrackingSharedBackend Create()
+        {
+            var backend = new TrackingSharedBackend();
+            rigid.Add(backend);
+            return backend;
+        }
+        var provider = new ProjectSettingsBackendProvider((_, _) => Create(), _ => Create(), (_, _) => soft,
+            poseInitializationSubsteps: 3);
+        using var project = new SceneProjectSession(layout, new(), [motion], provider,
+            new() { Physics = new() { SharedWorld = shared, GroundEnabled = false } }, cancellationToken: token);
+        var live = Assert.Single(rigid);
+        var before = project.Frame;
+        int resets = soft.Resets, steps = soft.Steps;
+        var request = project.TryCaptureSeekRequest(2)!;
+
+        var error = await Assert.ThrowsAsync<SceneActorAnimationException>(() => Task.Run(() =>
+        {
+            using var unexpected = request.Prepare(token);
+        }, token));
+        Assert.Equal(motion.ObjectId, error.ObjectId);
+        Assert.Equal("bind", error.Operation);
+        Assert.IsType<InvalidOperationException>(error.InnerException);
+        Assert.Same(before, project.Frame);
+        Assert.Equal(1, soft.Initializations);
+        Assert.Equal(resets, soft.Resets);
+        Assert.Equal(steps, soft.Steps);
+        Assert.Equal(0, soft.Disposals);
+        Assert.Equal(0, live.Disposals);
+        // Independent rigid worlds are created before their soft solver. Shared worlds are created later.
+        Assert.Equal(shared ? 1 : 2, rigid.Count);
+        if (!shared) Assert.Equal(1, rigid[1].Disposals);
+        project.Advance(1d / 30, token);
+        Assert.Equal(steps + 4, soft.Steps);
+        Assert.Equal(7, live.Steps);
+        project.Dispose();
+        Assert.Equal(1, soft.Disposals);
+        Assert.All(rigid, backend => Assert.Equal(1, backend.Disposals));
+    }
+
     [Fact]
     public void FailedSoftReplacementDisposesCandidateAndPreservesPublishedRunningScene()
     {
@@ -269,10 +317,11 @@ public sealed class SharedSoftBodyTests
     private sealed class RecordingSoft : ISoftBodyBackend
     {
         private SoftBodyDefinition[] definitions=[]; private Vector3[] targets=[];
-        public Matrix4x4[] Rigids=[]; public int Steps, Resets, Disposals; public bool FailReset, FailStep;
+        public Matrix4x4[] Rigids=[]; public int Initializations, Steps, Resets, Disposals; public bool FailReset, FailStep;
         public Vector3? LastGravity;
         public IReadOnlyList<string> Diagnostics => [];
-        public void Initialize(IReadOnlyList<SoftBodyDefinition> definitions, IReadOnlyList<PhysicsBodyDefinition> colliders) => this.definitions=definitions.ToArray();
+        public void Initialize(IReadOnlyList<SoftBodyDefinition> definitions, IReadOnlyList<PhysicsBodyDefinition> colliders)
+        { Initializations++; this.definitions = definitions.ToArray(); }
         public void Reset(ReadOnlySpan<Vector3> positions, ReadOnlySpan<Matrix4x4> rigids)
         { if(FailReset)throw new InvalidOperationException("injected reset"); Resets++; targets=positions.ToArray();Rigids=rigids.ToArray(); }
         public void Step(float seconds, ReadOnlySpan<Vector3> positions, ReadOnlySpan<Matrix4x4> rigids)

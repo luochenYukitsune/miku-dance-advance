@@ -1,6 +1,5 @@
 using Mmd.Modern.Application.MotionEditing;
 using Mmd.Modern.Formats;
-using Mmd.Modern.Physics;
 
 namespace Mmd.Modern.Application;
 
@@ -34,7 +33,7 @@ public sealed partial class SceneProjectSession
         var next = PosePreviewContent(content, overrides);
         var sourceFrame = animation.GetFrame(cancellationToken);
         double sourceClock = animation.CurrentFrame;
-        var preview = new SceneProjectSession(next, new PosePreviewPhysicsProvider(this, physics),
+        var preview = new SceneProjectSession(next, physics,
             sourceClock, cancellationToken, deferVertexSkinning)
         {
             posePreviewSource = this,
@@ -48,7 +47,7 @@ public sealed partial class SceneProjectSession
         return preview;
     }
 
-    private SceneProjectSession(Content initial, IProjectPhysicsBackendProvider physics, double frame, CancellationToken token, bool deferVertexSkinning = false)
+    private SceneProjectSession(Content initial, ProjectPhysicsProvider physics, double frame, CancellationToken token, bool deferVertexSkinning = false)
     {
         this.physics = physics;
         this.deferVertexSkinning = deferVertexSkinning;
@@ -145,37 +144,5 @@ public sealed partial class SceneProjectSession
             bindings[index] = bindings[index] with { Motion = motion, Asset = null };
         }
         return baseline with { Motions = bindings, AnimationIdentity = new() };
-    }
-
-    // A defective custom provider must not hand a preview one of the live owner's solvers. Reject aliases
-    // before a candidate initializes or disposes them; Prepare also checks against the previous preview.
-    private sealed class PosePreviewPhysicsProvider(SceneProjectSession source, IProjectPhysicsBackendProvider provider)
-        : IProjectPhysicsBackendProvider
-    {
-        public int PoseInitializationSubsteps => provider.PoseInitializationSubsteps;
-
-        public ICharacterPhysicsBackend CreateIndependent(ProjectPhysicsSettings settings, EditableSceneObject item)
-        {
-            var backend = provider.CreateIndependent(settings, item);
-            if (source.animation.UsesPhysicsBackend(backend))
-                throw new InvalidOperationException("An editing preview requires a fresh independent physics backend.");
-            return backend;
-        }
-
-        public ICharacterPhysicsMutableBackend CreateShared(ProjectPhysicsSettings settings)
-        {
-            var backend = provider.CreateShared(settings);
-            if (source.animation.UsesPhysicsBackend(backend))
-                throw new InvalidOperationException("An editing preview requires a fresh shared physics backend.");
-            return backend;
-        }
-
-        public ISoftBodyBackend CreateSoftBody(ProjectPhysicsSettings settings, EditableSceneObject item)
-        {
-            var backend = provider.CreateSoftBody(settings, item);
-            if (source.animation.UsesSoftPhysicsBackend(backend))
-                throw new InvalidOperationException("An editing preview requires a fresh soft-body backend.");
-            return backend;
-        }
     }
 }
