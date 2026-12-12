@@ -451,7 +451,7 @@ internal sealed class D3D12PathTracingRenderer(D3D12GpuRuntime runtime, D3D12Gpu
             float maxRayDistance = MathF.Max(1000f, camera.Far);
             var ptBackground = options.ShadingMode == PathTracingShadingMode.ToonHybrid
                 ? background
-                : new Vector4(SrgbToLinear(background.X), SrgbToLinear(background.Y), SrgbToLinear(background.Z), background.W);
+                : new Vector4(D3D12ColorSpace.DecodeSrgb(background.X), D3D12ColorSpace.DecodeSrgb(background.Y), D3D12ColorSpace.DecodeSrgb(background.Z), background.W);
             var constants = new PtConstantsGpu(
                 Dispatch: new((uint)width, (uint)height, (uint)effectiveSpp, frameSeed),
                 Counts: new((uint)ptScene.TriangleCount, (uint)ptScene.Materials.Length, (uint)nodes.Length, (uint)nativeLights.Values.Length),
@@ -514,9 +514,8 @@ internal sealed class D3D12PathTracingRenderer(D3D12GpuRuntime runtime, D3D12Gpu
             if (hasSky)
             {
                 var d = sky!.Descriptor;
-                var tint = d.EffectiveAmbientTint;
                 var skyConst = new PtSkyConstantsGpu(
-                    new(tint.X, tint.Y, tint.Z, d.Intensity),
+                    new(d.LinearAmbientTint, d.Intensity),
                     new(d.RotationRadians, d.RenderBackground ? 1f : 0f, d.AllowCharacterDiffuseAmbient ? 1f : 0f, 0f));
                 commands.SetComputeRootConstantBufferView(tracePipe.SkyCbvRoot, context.UploadConstants(skyConst));
                 commands.SetComputeRootDescriptorTable(tracePipe.SkySrvTableRoot, skySrvHeap!.GetGPUDescriptorHandleForHeapStart());
@@ -623,18 +622,11 @@ internal sealed class D3D12PathTracingRenderer(D3D12GpuRuntime runtime, D3D12Gpu
         if (!float.IsFinite(background.X) || !float.IsFinite(background.Y) || !float.IsFinite(background.Z) || !float.IsFinite(background.W))
             background = new Vector4(0f, 0f, 0f, 1f);
         float a = Math.Clamp(background.W, 0f, 1f);
-        float r = SrgbToLinear(Math.Clamp(background.X, 0f, 1f));
-        float g = SrgbToLinear(Math.Clamp(background.Y, 0f, 1f));
-        float b = SrgbToLinear(Math.Clamp(background.Z, 0f, 1f));
+        var rgb = D3D12ColorSpace.SrgbToLinear(new Vector3(background.X, background.Y, background.Z));
         if (straightAlpha && a <= 1e-4f)
             return new Color4(0f, 0f, 0f, a);
-        return straightAlpha ? new Color4(r * a, g * a, b * a, a) : new Color4(r, g, b, a);
-    }
-
-    private static float SrgbToLinear(float c)
-    {
-        if (!float.IsFinite(c) || c <= 0f) return 0f;
-        return c <= 0.04045f ? c / 12.92f : MathF.Pow((c + 0.055f) / 1.055f, 2.4f);
+        if (straightAlpha) rgb *= a;
+        return new Color4(rgb.X, rgb.Y, rgb.Z, a);
     }
 
     private PersistentHistoryBuffers AcquireHistoryBuffers(D3D12RecordingContext context, int width, int height)

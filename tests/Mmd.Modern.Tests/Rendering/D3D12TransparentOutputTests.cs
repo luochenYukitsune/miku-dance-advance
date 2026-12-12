@@ -120,7 +120,7 @@ public sealed class D3D12TransparentOutputTests
         var box=D3D12OriginalOutlineTests.Box();
         var outline=Options(box,new(OriginalAlphaBlendMode.Normal,true,false,BackgroundColor:Vector4.Zero,AlphaOutput:FrameAlphaOutput.Straight)
         {
-            ModernV2=new ModernV2Options(ToneMapping:ModernV2ToneMappingMode.None,LightingFeedback:NeutralFeedback,Shadow:new(EnableContactShadow:false))
+            ModernV2=new ModernV2Options(ToneMapping:ModernV2ToneMappingMode.None,LightingFeedback:ModernV2TestOptions.NeutralFeedback,Shadow:new(EnableContactShadow:false))
         });
         var edges=session.Capture(outline,257,191);
         float expectedOutline=LinearToSrgbChannel(SrgbToLinear(0.44f)*0.25f);
@@ -172,10 +172,6 @@ public sealed class D3D12TransparentOutputTests
         Assert.Equal(1,renderer.Statistics!.ReadbackCount);
     }
 
-    private static readonly ModernV2LightingFeedbackOptions NeutralFeedback=new(
-        ChromaticAmbientTintStrength:0f,AmbientFloorConvergence:0f,DarkSceneAmbientFloor:0f,
-        RimStrength:0f,TerminatorWarmBandStrength:0f,ShadowHueShift:0f,HairAnisotropicSpecularStrength:0f,EnableToonMultiLightBanding:false);
-
     private static OriginalFrameScene Fixture(Vector4[] colors,Vector4 background,bool diagonal=false)
     {
         var quad=D3D12MeshTests.Quad();var vertices=quad.Vertices.ToArray();
@@ -187,7 +183,7 @@ public sealed class D3D12TransparentOutputTests
             new(Vector3.One,Vector3.Zero,Matrix4x4.Identity,OriginalTextureSampling.PointClamp));
         return new(surface,options:new(OriginalAlphaBlendMode.Normal,false,false,BackgroundColor:background,AlphaOutput:FrameAlphaOutput.Straight)
         {
-            ModernV2=new ModernV2Options(ToneMapping:ModernV2ToneMappingMode.None,LightingFeedback:NeutralFeedback,Shadow:new(EnableContactShadow:false))
+            ModernV2=new ModernV2Options(ToneMapping:ModernV2ToneMappingMode.None,LightingFeedback:ModernV2TestOptions.NeutralFeedback,Shadow:new(EnableContactShadow:false))
         });
     }
     private static OriginalFrameScene Options(OriginalFrameScene frame,OriginalFrameOptions options)

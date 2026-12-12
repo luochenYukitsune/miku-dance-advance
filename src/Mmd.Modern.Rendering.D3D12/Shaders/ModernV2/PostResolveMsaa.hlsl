@@ -2,7 +2,7 @@
 
 // Real MSAA (2x/4x/8x) linear HDR + closest-depth G-Buffer & Depth resolve pass (SM6.0+ Global Root Signature 1.1).
 // - ColorHdr: exact linear-space box average over all N samples (preserves premultiplied StraightAlpha edges accurately!).
-// - WorldNormal / Velocity / SemanticMask / Depth: selects the closest-depth sample so SSAO, ContactShadow, DepthRim,
+// - WorldNormal / Velocity / SemanticMask / Depth: selects the closest-depth sample so SSAO, DepthRim,
 //   TAA/upscalers, and BeforePostProcess depth hooks receive crisp, uncorrupted 1x geometry buffers.
 
 cbuffer PostCB : register(b2, space0)

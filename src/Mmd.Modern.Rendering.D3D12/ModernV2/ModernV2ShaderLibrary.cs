@@ -79,6 +79,7 @@ internal sealed class ModernV2ShaderLibrary : IDxcIncludeSource, IDisposable
         Add("PostSsaoGtao.hlsl", "PSSsaoRaw", "ps_6_0");
         Add("PostSsaoGtao.hlsl", "PSSsaoBilateralComposite", "ps_6_0");
         Add("PostContactShadow.hlsl", "PSContactShadow", "ps_6_0");
+        Add("PostContactShadow.hlsl", "PSContactShadow", "ps_6_0", new Dictionary<string, string?> { ["MDA_V2_CONTACT_MSAA"] = "1" });
         Add("PostDepthRim.hlsl", "PSDepthRim", "ps_6_0");
         Add("PostBloom.hlsl", "PSBloomPrefilter", "ps_6_0");
         Add("PostBloom.hlsl", "PSBloomDownsample", "ps_6_0");

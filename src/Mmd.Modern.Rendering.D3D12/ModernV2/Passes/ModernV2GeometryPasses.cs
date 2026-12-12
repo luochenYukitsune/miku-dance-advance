@@ -15,7 +15,7 @@ namespace Mmd.Modern.Rendering.D3D12.ModernV2.Passes;
 /// </summary>
 internal sealed partial class ModernV2GeometryPasses(ModernV2ShaderLibrary shaders, ModernV2Bindless bindless) : IDisposable
 {
-    private static readonly Format[] BaseMrtFormats =
+    internal static readonly Format[] BaseMrtFormats =
     [
         Format.R16G16B16A16_Float, // ColorHdr
         Format.R16G16B16A16_Float, // WorldNormal
@@ -292,7 +292,7 @@ internal sealed partial class ModernV2GeometryPasses(ModernV2ShaderLibrary shade
 
         commands.SetPipelineState(GetGroundShadowPso(ground.AlphaBlend, ground.UseStencil, sampleCount));
 
-        Vector3 linearGroundRgb = ModernV2SceneAnalyzer.SrgbToLinear(new Vector3(ground.Color.X, ground.Color.Y, ground.Color.Z));
+        Vector3 linearGroundRgb = D3D12ColorSpace.SrgbToLinear(new Vector3(ground.Color.X, ground.Color.Y, ground.Color.Z));
         float groundAlpha = float.IsFinite(ground.Color.W) ? Math.Clamp(ground.Color.W, 0f, 1f) : 1f;
         var drawCb = new ModernV2DrawConstants
         {
@@ -711,9 +711,9 @@ internal sealed partial class ModernV2GeometryPasses(ModernV2ShaderLibrary shade
         var shadowOpts = options.EffectiveShadow;
         var lightOpts = options.EffectiveLightingFeedback;
 
-        Vector4 baseColorLinear = ModernV2SceneAnalyzer.SrgbToLinear(mat.Diffuse);
-        Vector3 ambientLinear = ModernV2SceneAnalyzer.SrgbToLinear(mat.Ambient);
-        Vector3 specLinear = ModernV2SceneAnalyzer.SrgbToLinear(mat.Specular);
+        Vector4 baseColorLinear = D3D12ColorSpace.SrgbToLinear(mat.Diffuse);
+        Vector3 ambientLinear = D3D12ColorSpace.SrgbToLinear(mat.Ambient);
+        Vector3 specLinear = D3D12ColorSpace.SrgbToLinear(mat.Specular);
         var toonFactor = rm.Binding.TextureFactors.Toon;
         Vector3 toonShadowBase = mat.ToonRamp?.ShadowColorOverride is { } shadowOverride
             ? (toonFactor.IsIdentity
@@ -723,40 +723,46 @@ internal sealed partial class ModernV2GeometryPasses(ModernV2ShaderLibrary shade
                     shadowOverride.Y * toonFactor.Multiply.Y + toonFactor.Add.Y,
                     shadowOverride.Z * toonFactor.Multiply.Z + toonFactor.Add.Z))
             : OriginalStyleHelpers.ResolveTextureMorphToon(rm.Binding);
-        Vector3 toonShadowLinear = ModernV2SceneAnalyzer.SrgbToLinear(toonShadowBase);
+        Vector3 toonShadowLinear = D3D12ColorSpace.SrgbToLinear(toonShadowBase);
 
         Vector3 outlineColorLinear = new(0.04f, 0.03f, 0.035f);
         float outlineAlpha = 1.0f;
         float rawWidth = 1.0f;
-        bool hasOutlineWidth = false;
         if (frame.Outline is { Materials: { } outlineMats } && rm.Index < outlineMats.Count)
         {
             var om = outlineMats[rm.Index];
-            outlineColorLinear = ModernV2SceneAnalyzer.SrgbToLinear(new Vector3(om.Color.X, om.Color.Y, om.Color.Z));
+            outlineColorLinear = D3D12ColorSpace.SrgbToLinear(new Vector3(om.Color.X, om.Color.Y, om.Color.Z));
             outlineAlpha = float.IsFinite(om.Color.W) ? Math.Clamp(om.Color.W, 0f, 1f) : 1f;
             rawWidth = float.IsFinite(om.Width) && om.Width > 0f ? om.Width * 1.45f : 0f;
-            hasOutlineWidth = true;
         }
         if (rm.Flags.CharacterOutlineStyle is { } style)
         {
             if (style.Color is { } styleCol)
             {
-                outlineColorLinear = ModernV2SceneAnalyzer.SrgbToLinear(new Vector3(styleCol.X, styleCol.Y, styleCol.Z));
+                outlineColorLinear = D3D12ColorSpace.SrgbToLinear(new Vector3(styleCol.X, styleCol.Y, styleCol.Z));
                 outlineAlpha = float.IsFinite(styleCol.W) ? Math.Clamp(styleCol.W, 0f, 1f) : 1f;
             }
             rawWidth = float.IsFinite(style.Width) && style.Width > 0f ? (style.Width / 0.18f) * 1.35f : 0f;
-            hasOutlineWidth = true;
         }
-        float roleWidthScale = rm.CoreRole switch
-        {
-            MaterialSemanticRole.Face => 0.55f,
-            MaterialSemanticRole.Hair => 0.80f,
-            _ => 1.00f,
-        };
+        float roleWidthScale = rm.Flags.CharacterOutlineStyle is null
+            ? rm.SurfacePbr.SurfaceClass switch
+            {
+                MaterialSurfaceClass.Face => 0.40f,
+                MaterialSurfaceClass.Skin => 0.55f,
+                MaterialSurfaceClass.Hair => 0.62f,
+                MaterialSurfaceClass.Cloth or MaterialSurfaceClass.Default or MaterialSurfaceClass.Leather or MaterialSurfaceClass.SilkSatin => 0.68f,
+                MaterialSurfaceClass.Metal or MaterialSurfaceClass.GemGlass => 0.30f,
+                MaterialSurfaceClass.LaceSheer => 0.25f,
+                _ => 1.00f,
+            }
+            : rm.CoreRole switch
+            {
+                MaterialSemanticRole.Face => 0.55f,
+                MaterialSemanticRole.Hair => 0.80f,
+                _ => 1.00f,
+            };
         float widthScale = float.IsFinite(rm.Flags.OutlineWidthScale) ? MathF.Max(rm.Flags.OutlineWidthScale, 0f) : 0f;
-        float outlineWidth = hasOutlineWidth
-            ? Math.Clamp(rawWidth * widthScale * roleWidthScale, 0f, 16.0f)
-            : Math.Clamp(rawWidth * widthScale * roleWidthScale, 0f, 16.0f);
+        float outlineWidth = Math.Clamp(rawWidth * widthScale * roleWidthScale, 0f, 16.0f);
 
         float sphereNormalBlend = rm.SphereNormalOverride
             ?? (rm.CoreRole == MaterialSemanticRole.Face && shadowOpts.EnableSphereNormalFace
@@ -831,6 +837,17 @@ internal sealed partial class ModernV2GeometryPasses(ModernV2ShaderLibrary shade
                 ? new Vector4(flDir, 1f)
                 : default,
             TranslucentRemapMeta = new UInt4(uint.MaxValue, 0u, 0u, 0u),
+            SurfacePbrParams0 = new Vector4(
+                rm.SurfacePbr.Metallic,
+                rm.SurfacePbr.Roughness,
+                rm.SurfacePbr.SpecularIblWeight,
+                rm.SurfacePbr.Anisotropy),
+            SurfacePbrParams1 = new Vector4(
+                rm.SurfacePbr.Sheen,
+                rm.SurfacePbr.ClearCoat,
+                rm.SurfacePbr.Translucency,
+                rm.SurfacePbr.SphereAddToIblBlend),
+            SurfacePbrMeta = new UInt4((uint)rm.SurfacePbr.SurfaceClass, 0u, 0u, 0u),
         };
     }
 
@@ -1244,7 +1261,7 @@ internal sealed partial class ModernV2GeometryPasses(ModernV2ShaderLibrary shade
             };
             blend.RenderTarget[1] = new RenderTargetBlendDescription { RenderTargetWriteMask = ColorWriteEnable.None };
             blend.RenderTarget[2] = new RenderTargetBlendDescription { RenderTargetWriteMask = ColorWriteEnable.None };
-            // Raise ReactiveMask (Blue channel of SemanticMask) via Max blend without clobbering opaque Role/Flags underneath!
+            // Raise ReactiveMask (Blue channel of SemanticMask) via Max blend without mutating opaque Role/Flags/AoWeight!
             blend.RenderTarget[3] = new RenderTargetBlendDescription
             {
                 BlendEnable = passMode != TranslucentPassMode.StencilOnly,

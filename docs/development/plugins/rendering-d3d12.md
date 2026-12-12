@@ -72,8 +72,10 @@ MdaV2SurfaceOutput MdaV2EvaluateSurface(MdaV2SurfaceInput sIn, DrawConstantsData
         : 1.0;
 
     float lit = min(saturate(dot(sIn.WorldNormal, lightDir) * 1.35 + 0.15), min(vis, hairVis));
-    float3 lowAmbient = MdaV2ComputeLowFrequencyAmbient(sIn.WorldNormal, sIn.ScreenUv, (sIn.SemanticFlags & MDA_SEM_IS_CHARACTER) != 0u);
-    float3 ambientBase = MdaV2ResolveAmbientBase(drawData, lowAmbient, sIn.SemanticRole == MDA_ROLE_STAGE);
+    bool isCharacter = (sIn.SemanticFlags & MDA_SEM_IS_CHARACTER) != 0u;
+    MdaV2GiContext gi = MdaV2BeginRayGiAmbient(drawData, sIn.WorldNormal, sIn.ScreenUv,
+        isCharacter, !isCharacter, sIn.MaterialFlags);
+    float3 ambientBase = gi.AmbientBase;
 
     sOut.ColorLinear = albedo.rgb * (g_PrimaryLightColorAndFloor.rgb * g_PrimaryLightDirAndStrength.w * MdaV2SampleToonRamp(drawData, lit) + ambientBase);
     sOut.Alpha = albedo.a;
@@ -211,7 +213,9 @@ float4 PSMain(MdaPostProcessVSOut input) : SV_Target {
 为了不破坏原版 MMD 配色与三渲二观感，新工程默认处于关闭态（`SkyEnvironmentConfig(Enabled: false)`）。只有用户或工程显式启用了某个 `EnvironmentId` 后，天空环境才会介入：
 
 - **背景与场景材质**：背景渲染、Path Tracing / RayGI 间接漫反射，以及标为场景用途（`UseSceneLighting` / `WorkspaceModelRole.Environment`）的材质会采样天空漫反射与辐射度。
-- **角色材质默认隔离**：宿主通过 `MdaSkyFlags.y` 与 `MdaSkyFlags.z` 守卫，**角色材质默认不接任何写实环境镜面反射**。只有当插件在返回的 `SkyEnvironmentBuildResult` 中显式设置 `AllowCharacterDiffuseAmbient = true` 时，支持环境光的着色器才能调用 `MdaSampleSkyDiffuse(float3 worldNormal)` 获取温和的漫反射环境球光。
+- **角色材质默认隔离**。宿主按逐材质天空角色分配环境光，显式分配优先于材质名称推断。插件通过 `SkyEnvironmentBuildResult.AllowCharacterDiffuseAmbient` 允许角色接收天空光后，插件可像上例一样调用 `MdaV2BeginRayGiAmbient`，由宿主读取 `sIn.MaterialFlags` 中的天空角色。只需低频环境光时，可调用 `MdaV2ComputeLowFrequencyAmbient(sIn.WorldNormal, isCharacter, MdaV2SkyCharacter(sIn.MaterialFlags))`。旧版带 `screenUv` 的重载只使用材质语义，无法识别独立的天空角色。Modern V2 内置表面还会按材质使用受控的预滤波镜面反射，脸部和眼睛始终排除在此反射之外。
+
+- **天空颜色**。`AmbientTint` 的 0～1 分量按 sRGB 解码。高于 1 的分量保留为线性增益。背景、RayGI、路径追踪和预滤波反射都以线性值乘以 `Intensity`。
 
 ### 4.2 三种天空来源（`SkyEnvironmentSourceKind`）
 

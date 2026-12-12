@@ -153,6 +153,96 @@ public sealed class PluginApi2SkyEnvironmentD3D12Tests
             $"Expected blue channel dominance after blue sky opt-in: R={allowedRes.Rgba[charIdx]}, B={allowedRes.Rgba[charIdx + 2]}");
     }
 
+    [Fact]
+    public void SkyIdentity_SeparatesSourceChangesFromPresentationAndPreservesRecordEquality()
+    {
+        var sky = new D3D12SkyEnvironmentDescriptor(true, "mutable", D3D12SkyEnvironmentSourceKind.Procedural,
+            ProceduralHlslSource: "float3 MdaSampleProceduralSky(float3 d) { return 1.0; }");
+        Assert.Equal(new Vector3(2f, 1f, 0f), (sky with { AmbientTint = new(2f, 1f, 0f) }).LinearAmbientTint);
+        var copy = sky with { };
+        var source = sky.ComputeSourceHash();
+        var full = sky.ComputeFullIdentityHash();
+        Assert.Equal(copy, sky);
+        Assert.Equal(copy.GetHashCode(), sky.GetHashCode());
+        var rotated = sky with { RotationRadians = 1f };
+        Assert.Equal(source, rotated.ComputeSourceHash());
+        Assert.NotEqual(full, rotated.ComputeFullIdentityHash());
+        var changed = sky with { ProceduralHlslSource = "float3 MdaSampleProceduralSky(float3 d) { return 0.0; }" };
+        Assert.NotEqual(source, changed.ComputeSourceHash());
+        Assert.NotEqual(full, changed.ComputeFullIdentityHash());
+    }
+
+    [Fact, Trait("Category", "Gpu")]
+    public void PathTracingSkyCopy_ResetsProgressiveHistoryOnlyWhenLightingChanges()
+    {
+        using var session = new D3D12FrameSession();
+        var source = TwoMaterialFrame();
+        var frame = new OriginalFrameScene(source.Surface, options: source.Options! with
+        {
+            PipelineMode = RenderPipelineMode.PathTracing,
+            PathTracing = PathTracingOptions.Default with
+            {
+                ShadingMode = PathTracingShadingMode.Physical, SamplesPerFrame = 1, MaxAccumulatedFrames = 4,
+                ProgressiveAccumulation = true, UseHardwareRayTracing = false, Denoiser = RayGiDenoiser.Off,
+            }
+        }, materials: source.Materials);
+        var sky = new D3D12SkyEnvironmentDescriptor(true, "progressive", D3D12SkyEnvironmentSourceKind.Procedural,
+            ProceduralHlslSource: "float3 MdaSampleProceduralSky(float3 d) { return 1.0; }");
+        var bright = session.Capture(frame, 64, 64, skyEnvironment: sky);
+        session.Capture(frame, 64, 64, skyEnvironment: sky with { });
+        Assert.Equal(2, session.PathTracingStatistics!.AccumulatedFrames);
+        var dark = session.Capture(frame, 64, 64, skyEnvironment: sky with { Intensity = 0f });
+        Assert.Equal("LightingChanged", session.PathTracingStatistics!.HistoryResetReason);
+        Assert.Equal(1, session.PathTracingStatistics.AccumulatedFrames);
+        Assert.True(bright.Rgba[0] > dark.Rgba[0] + 100);
+    }
+
+    [Theory, Trait("Category", "Gpu")]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void SkyTint_UsesTheSameLinearRadianceInRayGiAndPathTracing(bool pathTracing)
+    {
+        var frame = TwoMaterialFrame();
+        var sky = new D3D12SkyEnvironmentDescriptor(true, "white", D3D12SkyEnvironmentSourceKind.Procedural,
+            ProceduralHlslSource: "float3 MdaSampleProceduralSky(float3 d) { return 1.0; }",
+            MaterialRoles: [D3D12SkyMaterialRole.Character, D3D12SkyMaterialRole.Environment]);
+        var gi = pathTracing ? null : new RayGiOptions(Mode: LightingMode.SoftwareRayTracing,
+            SamplesPerPixel: 8, Denoiser: RayGiDenoiser.Off, Strength: 1f);
+        if (pathTracing)
+        {
+            frame = new OriginalFrameScene(frame.Surface, options: frame.Options! with
+            {
+                PipelineMode = RenderPipelineMode.PathTracing,
+                PathTracing = PathTracingOptions.Default with
+                {
+                    ShadingMode = PathTracingShadingMode.Physical, SamplesPerFrame = 4, MaxBounces = 2,
+                    ProgressiveAccumulation = false, UseHardwareRayTracing = false, Denoiser = RayGiDenoiser.Off,
+                }
+            }, materials: frame.Materials);
+        }
+        else
+        {
+            // The stylized fill floor depends on intensity independently of radiance.
+            // Isolate the ray contribution while keeping the raster sky and receiver active.
+            frame = new OriginalFrameScene(frame.Surface, options: frame.Options, materials: frame.Materials,
+                lighting: new SceneLightingSnapshot([], settings: new(EnvironmentStrength: 0f)));
+        }
+
+        using var session = new D3D12FrameSession();
+        var gray = sky with { AmbientTint = new Vector3(0.5f) };
+        var tinted = session.Capture(frame, 64, 64, rayGiOptions: gi, skyEnvironment: gray);
+        // IEC 61966-2-1 midpoint, same reference as the raster background and metal reflection.
+        var reference = session.Capture(frame, 64, 64, rayGiOptions: gi,
+            skyEnvironment: sky with { AmbientTint = Vector3.One, Intensity = 0.21404114f });
+        Assert.Equal(reference.Rgba, tinted.Rgba);
+        if (!pathTracing)
+        {
+            var raster = session.Capture(frame, 64, 64, skyEnvironment: gray);
+            const int receiver = (32 * 64 + 16) * 4;
+            Assert.True(tinted.Rgba[receiver] > raster.Rgba[receiver]);
+        }
+    }
+
     [Fact, Trait("Category", "Gpu")]
     public void PathTracingAndRayGi_ApplySkyToEnvironmentMaterialsAndIsolateCharacter()
     {

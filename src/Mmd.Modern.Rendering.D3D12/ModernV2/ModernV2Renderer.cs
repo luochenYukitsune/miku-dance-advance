@@ -41,7 +41,8 @@ internal delegate D3D12GpuTarget ModernV2HdrUpscaleCallback(
 /// - M2: R16G16B16A16_Float Linear HDR main RT, hardware _SRgb sampling + linear-space sRGB mipmaps, character mipmaps
 ///   with -0.5 MipBias, exact linear HDR pass order, Exposure -> Color-Preserving ToneMapping -> sRGB.
 /// - M3: Four-layer anime shadows (PCSM + 2-3 cascade Scene CSM + Screen-Space Hair Depth Pre-Pass + Contact Shadow + Sphere-Normal Face).
-/// - M4: Controlled PMX ambient convergence + floor, low-frequency chromatic Sky/RayGI ambient tint (NO realistic IBL specular on characters),
+/// - M4: Controlled PMX ambient convergence + floor, low-frequency chromatic Sky/RayGI ambient tint,
+///   Direction C stylized pseudo-PBR surface shading & prefiltered specular IBL (Face/Eye strictly excluded),
 ///   Warm Terminator + Shadow Hue Shift, Soft Anisotropic Hair Specular, Semantic-Masked GTAO/DepthRim, Stencil Eye-over-Hair,
 ///   Smooth-Normal clip.w-clamped lightweight Pre-Outline.
 /// </summary>
@@ -352,7 +353,7 @@ internal sealed class ModernV2Renderer : IDisposable
         runtime.OnAbort(AbortFrame);
 
         var bgSrgb = frame.Options?.BackgroundColor ?? new Vector4(20f / 255f, 24f / 255f, 32f / 255f, 1f);
-        var bgLinearVec = ModernV2SceneAnalyzer.SrgbToLinear(bgSrgb);
+        var bgLinearVec = D3D12ColorSpace.SrgbToLinear(bgSrgb);
         if (straightAlpha)
             bgLinearVec = new Vector4(bgLinearVec.X * bgLinearVec.W, bgLinearVec.Y * bgLinearVec.W, bgLinearVec.Z * bgLinearVec.W, bgLinearVec.W);
         var bgClearColor = new Color4(bgLinearVec.X, bgLinearVec.Y, bgLinearVec.Z, bgLinearVec.W);
@@ -372,7 +373,7 @@ internal sealed class ModernV2Renderer : IDisposable
         bool translucentActive = !emptyScene && prepared.TranslucentDraws.Count > 0;
         bool groundShadowActive = !emptyScene && frame.Options?.GroundShadow is { } gs && gs.ProjectionDirection.Y < 0f && prepared.GroundShadowDraws.Count > 0;
         bool ssaoActive = !emptyScene && frame.Options?.ScreenSpaceAo is { IsActive: true };
-        bool contactShadowActive = !emptyScene && shadowOpts.EnableContactShadow && shadowOpts.ContactShadowStrength > 0f;
+        bool contactShadowActive = !emptyScene && IsContactShadowEnabled(shadowOpts);
         bool depthRimActive = !emptyScene && ((depthRimOptions is { IsActive: true })
             || (featureOpts.EnableSemanticMaskedDepthRim && lightOpts.RimStrength > 0f && depthRimOptions is null));
         bool bloomActive = bloomOptions is { IsActive: true };
@@ -479,7 +480,7 @@ internal sealed class ModernV2Renderer : IDisposable
                 preparedSky, depthRimOptions, bloomOptions, toneCurveOptions, diffusionOptions,
                 emptyScene, straightAlphaMode, skyBgActive, pcsmActive, csmCascadeCount,
                 hairDepthActive, nativeShadowActive, eyeOverHairActive, outlineActive, translucentActive, groundShadowActive,
-                ssaoActive, contactShadowActive, depthRimActive, bloomActive, diffusionActive, totalExposureEv,
+                ssaoActive, depthRimActive, bloomActive, diffusionActive, totalExposureEv,
                 ref sceneDraws, ref postDraws, d => nativeShadowDraws += d);
             displayOutput.Initialized = true;
             onChannelRecorded?.Invoke("modern-v2:tonemap-srgb", displayOutput);
@@ -493,7 +494,7 @@ internal sealed class ModernV2Renderer : IDisposable
                 hdrUpscaleOrTaa, beforePostProcessHook, beforeBloomHook,
                 emptyScene, straightAlphaMode, skyBgActive, pcsmActive, csmCascadeCount,
                 hairDepthActive, nativeShadowActive, eyeOverHairActive, outlineActive, translucentActive, groundShadowActive,
-                ssaoActive, contactShadowActive, depthRimActive, bloomActive, diffusionActive, totalExposureEv,
+                ssaoActive, depthRimActive, bloomActive, diffusionActive, totalExposureEv,
                 ref sceneDraws, ref postDraws, onChannelRecorded, d => nativeShadowDraws += d);
             displayOutput.Initialized = true;
             onChannelRecorded?.Invoke("modern-v2:tonemap-srgb", displayOutput);
@@ -594,7 +595,7 @@ internal sealed class ModernV2Renderer : IDisposable
         }
 
         var bgSrgb = frame.Options?.BackgroundColor ?? new Vector4(20f / 255f, 24f / 255f, 32f / 255f, 1f);
-        var bgLinearVec = ModernV2SceneAnalyzer.SrgbToLinear(bgSrgb);
+        var bgLinearVec = D3D12ColorSpace.SrgbToLinear(bgSrgb);
         if (straightAlpha)
             bgLinearVec = new Vector4(bgLinearVec.X * bgLinearVec.W, bgLinearVec.Y * bgLinearVec.W, bgLinearVec.Z * bgLinearVec.W, bgLinearVec.W);
         var bgClearColor = new Color4(bgLinearVec.X, bgLinearVec.Y, bgLinearVec.Z, bgLinearVec.W);
@@ -610,7 +611,7 @@ internal sealed class ModernV2Renderer : IDisposable
         bool translucentActive = !emptyScene && prepared.TranslucentDraws.Count > 0;
         bool groundShadowActive = !emptyScene && frame.Options?.GroundShadow is { } gs && gs.ProjectionDirection.Y < 0f && prepared.GroundShadowDraws.Count > 0;
         bool ssaoActive = !emptyScene && frame.Options?.ScreenSpaceAo is { IsActive: true };
-        bool contactShadowActive = !emptyScene && shadowOpts.EnableContactShadow && shadowOpts.ContactShadowStrength > 0f;
+        bool contactShadowActive = !emptyScene && IsContactShadowEnabled(shadowOpts);
         bool depthRimActive = !emptyScene && ((depthRimOptions is { IsActive: true })
             || (featureOpts.EnableSemanticMaskedDepthRim && lightOpts.RimStrength > 0f && depthRimOptions is null));
         bool skyBgActive = preparedSky is { Descriptor.RenderBackground: true } && !(straightAlpha && bgSrgb.W < 0.999f);
@@ -648,8 +649,8 @@ internal sealed class ModernV2Renderer : IDisposable
                 renderWidth, renderHeight, exportSemanticOut.Format, rtv: exportSemanticOut.Handle)
             : rgSemanticTransient;
 
-        bool anyScreenSpace = ssaoActive || contactShadowActive || depthRimActive;
-        var baseHdrTarget = anyScreenSpace ? rgHdrA : rgExportHdr;
+        bool needsPostTarget = ssaoActive || depthRimActive;
+        var baseHdrTarget = needsPostTarget ? rgHdrA : rgExportHdr;
 
         uint pcsmSrv = uint.MaxValue;
         uint[] csmSrvs = [uint.MaxValue, uint.MaxValue, uint.MaxValue];
@@ -687,11 +688,11 @@ internal sealed class ModernV2Renderer : IDisposable
             },
             () => activeFrameCbv, d => localSceneDraws += d, d => localPostDraws += d);
 
-        if (anyScreenSpace)
+        if (needsPostTarget)
         {
             _ = AddLinearScreenSpacePasses(
                 frame, options, renderWidth, renderHeight, depthRimOptions,
-                ssaoActive, contactShadowActive, depthRimActive,
+                ssaoActive, depthRimActive,
                 baseHdrTarget, rgSceneDepth, rgNormal, rgSemantic,
                 () => activeFrameCbv, d => localPostDraws += d, finalOutputOverride: rgExportHdr);
         }
@@ -1021,6 +1022,9 @@ internal sealed class ModernV2Renderer : IDisposable
                 });
         }
 
+        AddOpaqueContactShadowPass(width, height, sampleCount: 1, shadowOpts,
+            rgHdr, rgSceneDepth, rgNormal, rgSemantic, () => activeFrameCbv, _ => { });
+
         if (translucentActive)
         {
             renderGraph.AddPass("V2.PtStyled.Translucent",
@@ -1066,13 +1070,12 @@ internal sealed class ModernV2Renderer : IDisposable
         }
 
         bool ssaoActive = frame.Options?.ScreenSpaceAo is { IsActive: true };
-        bool contactShadowActive = shadowOpts.EnableContactShadow && shadowOpts.ContactShadowStrength > 0f;
         bool depthRimActive = featureOpts.EnableSemanticMaskedDepthRim && options.EffectiveLightingFeedback.RimStrength > 0f;
-        if (ssaoActive || contactShadowActive || depthRimActive)
+        if (ssaoActive || depthRimActive)
         {
             var postHdr = AddLinearScreenSpacePasses(
                 frame, options, width, height, depthRimOptions: null,
-                ssaoActive, contactShadowActive, depthRimActive,
+                ssaoActive, depthRimActive,
                 rgHdr, rgSceneDepth, rgNormal, rgSemantic,
                 () => activeFrameCbv, _ => { });
             if (postHdr != rgHdr)
@@ -1375,7 +1378,6 @@ internal sealed class ModernV2Renderer : IDisposable
         bool translucentActive,
         bool groundShadowActive,
         bool ssaoActive,
-        bool contactShadowActive,
         bool depthRimActive,
         bool bloomActive,
         bool diffusionActive,
@@ -1429,7 +1431,7 @@ internal sealed class ModernV2Renderer : IDisposable
             d => localSceneDraws += d,
             onNativeShadowDraws);
 
-        // 3. M2 Clear + Sky Background + Unified Opaque Base + Eye-over-Hair + Pre-Outline + Translucent (+ optional MSAA Resolve)
+        // 3. Clear + Sky + Opaque Base + Ground Shadow + Pre-Outline + Contact Shadow + Translucent + Eye-over-Hair (+ optional MSAA Resolve)
         AddGeometryAndSkyWithOptionalMsaa(
             frame, options, prepared, vertexBuffer, prevVertexBuffer, indexBuffer, prevWorld, bgClearColor,
             preparedSky, width, height, msaaSamples, emptyScene, skyBgActive,
@@ -1444,10 +1446,10 @@ internal sealed class ModernV2Renderer : IDisposable
             d => localSceneDraws += d,
             d => localPostDraws += d);
 
-        // 4. M3+M4 Screen-Space Linear HDR Passes (Semantic-Masked SSAO -> Contact Shadow -> Semantic-Masked DepthRim)
+        // 4. Screen-Space Linear HDR Passes (Semantic-Masked SSAO -> Semantic-Masked DepthRim)
         var currentHdr = AddLinearScreenSpacePasses(
             frame, options, width, height, depthRimOptions,
-            ssaoActive, contactShadowActive, depthRimActive,
+            ssaoActive, depthRimActive,
             rgHdrA, rgSceneDepth, rgNormal, rgSemantic,
             () => activeFrameCbv,
             d => localPostDraws += d);
@@ -1514,7 +1516,6 @@ internal sealed class ModernV2Renderer : IDisposable
         bool translucentActive,
         bool groundShadowActive,
         bool ssaoActive,
-        bool contactShadowActive,
         bool depthRimActive,
         bool bloomActive,
         bool diffusionActive,
@@ -1566,8 +1567,8 @@ internal sealed class ModernV2Renderer : IDisposable
                 renderWidth, renderHeight, exportSemantic.Format, rtv: exportSemantic.Handle)
             : rgSemanticTransient;
 
-        bool anyScreenSpace = ssaoActive || contactShadowActive || depthRimActive;
-        var baseHdrTarget = anyScreenSpace ? rgHdrA : rgExportHdr;
+        bool needsPostTarget = ssaoActive || depthRimActive;
+        var baseHdrTarget = needsPostTarget ? rgHdrA : rgExportHdr;
 
         uint pcsmSrv = uint.MaxValue;
         uint[] csmSrvs = [uint.MaxValue, uint.MaxValue, uint.MaxValue];
@@ -1607,11 +1608,11 @@ internal sealed class ModernV2Renderer : IDisposable
             () => activeFrameCbv,
             d => localSceneDraws += d, d => localPostDraws += d);
 
-        if (anyScreenSpace)
+        if (needsPostTarget)
         {
             _ = AddLinearScreenSpacePasses(
                 frame, options, renderWidth, renderHeight, depthRimOptions,
-                ssaoActive, contactShadowActive, depthRimActive,
+                ssaoActive, depthRimActive,
                 baseHdrTarget, rgSceneDepth, rgNormal, rgSemantic,
                 () => activeFrameCbv, d => localPostDraws += d, finalOutputOverride: rgExportHdr);
         }
@@ -2138,6 +2139,9 @@ internal sealed class ModernV2Renderer : IDisposable
                 });
         }
 
+        AddOpaqueContactShadowPass(width, height, sampleCount, options.EffectiveShadow,
+            rgHdrColor, rgSceneDepth, rgNormal, rgSemantic, getFrameCbv, addPostDraws);
+
         // Pass: M2 Translucent Pass (DepthWriteMask.Zero; translucent Hair writes HairMaskBit stencil for Eye-over-Hair!)
         if (translucentActive)
         {
@@ -2193,6 +2197,41 @@ internal sealed class ModernV2Renderer : IDisposable
         }
     }
 
+    private static bool IsContactShadowEnabled(ModernV2ShadowOptions shadows) =>
+        shadows.EnableContactShadow && shadows.ContactShadowStrength > 0f;
+
+    // Modulate the opaque HDR samples before any transparent color is blended into them.
+    private void AddOpaqueContactShadowPass(
+        int width, int height, int sampleCount, ModernV2ShadowOptions shadows,
+        RgTextureHandle rgHdr, RgTextureHandle rgSceneDepth, RgTextureHandle rgNormal, RgTextureHandle rgSemantic,
+        Func<ulong> getFrameCbv, Action<int> addPostDraws)
+    {
+        if (!IsContactShadowEnabled(shadows))
+            return;
+
+        renderGraph.AddPass("V2.ContactShadow",
+            b =>
+            {
+                b.Read(rgSceneDepth, RgResourceUsage.PixelShaderRead);
+                b.Read(rgNormal, RgResourceUsage.PixelShaderRead);
+                b.Read(rgSemantic, RgResourceUsage.PixelShaderRead);
+                b.Write(rgHdr, RgResourceUsage.RenderTarget);
+            },
+            ctx =>
+            {
+                uint AllocateSrv(RgTextureHandle texture, Format format) => sampleCount > 1
+                    ? bindless.AllocateTex2DMsSrv(ctx.GetResource(texture), format)
+                    : bindless.AllocateTex2DSrv(ctx.GetResource(texture), format);
+
+                postPasses.RecordContactShadow(
+                    ctx.RecordingContext, ctx.GetRtv(rgHdr), width, height, getFrameCbv(),
+                    AllocateSrv(rgSceneDepth, Format.R32_Float_X8X24_Typeless),
+                    AllocateSrv(rgNormal, Format.R16G16B16A16_Float),
+                    AllocateSrv(rgSemantic, Format.R8G8B8A8_UNorm), shadows, sampleCount);
+                addPostDraws(1);
+            });
+    }
+
     private RgTextureHandle AddLinearScreenSpacePasses(
         OriginalFrameScene frame,
         ModernV2Options options,
@@ -2200,7 +2239,6 @@ internal sealed class ModernV2Renderer : IDisposable
         int height,
         D3D12DepthRimOptions? depthRimOptions,
         bool ssaoActive,
-        bool contactShadowActive,
         bool depthRimActive,
         RgTextureHandle currentHdr,
         RgTextureHandle rgSceneDepth,
@@ -2210,11 +2248,10 @@ internal sealed class ModernV2Renderer : IDisposable
         Action<int> addPostDraws,
         RgTextureHandle? finalOutputOverride = null)
     {
-        var shadowOpts = options.EffectiveShadow;
         var lightOpts = options.EffectiveLightingFeedback;
         var featureOpts = options.EffectiveFeatures;
 
-        int activeCount = (ssaoActive ? 1 : 0) + (contactShadowActive ? 1 : 0) + (depthRimActive ? 1 : 0);
+        int activeCount = (ssaoActive ? 1 : 0) + (depthRimActive ? 1 : 0);
         if (activeCount == 0)
             return currentHdr;
 
@@ -2277,34 +2314,6 @@ internal sealed class ModernV2Renderer : IDisposable
                         ctx.RecordingContext, ctx.GetRtv(dst), width, height, getFrameCbv(),
                         colorSrv, rawAoSrv, depthSrv, normSrv, semSrv,
                         featureOpts.EnableSemanticMaskedSsao);
-                    addPostDraws(1);
-                });
-            currentHdr = dst;
-        }
-
-        // M3 Screen-Space Contact Shadow
-        if (contactShadowActive)
-        {
-            var src = currentHdr;
-            var dst = NextOut("V2.HdrAfterContactShadow");
-            renderGraph.AddPass("V2.ContactShadow",
-                b =>
-                {
-                    b.Read(src, RgResourceUsage.PixelShaderRead);
-                    b.Read(rgSceneDepth, RgResourceUsage.PixelShaderRead);
-                    b.Read(rgNormal, RgResourceUsage.PixelShaderRead);
-                    b.Read(rgSemantic, RgResourceUsage.PixelShaderRead);
-                    b.Write(dst, RgResourceUsage.RenderTarget);
-                },
-                ctx =>
-                {
-                    uint colorSrv = bindless.AllocateTex2DSrv(ctx.GetResource(src), Format.R16G16B16A16_Float);
-                    uint depthSrv = bindless.AllocateTex2DSrv(ctx.GetResource(rgSceneDepth), Format.R32_Float_X8X24_Typeless);
-                    uint normSrv = bindless.AllocateTex2DSrv(ctx.GetResource(rgNormal), Format.R16G16B16A16_Float);
-                    uint semSrv = bindless.AllocateTex2DSrv(ctx.GetResource(rgSemantic), Format.R8G8B8A8_UNorm);
-                    postPasses.RecordContactShadow(
-                        ctx.RecordingContext, ctx.GetRtv(dst), width, height, getFrameCbv(),
-                        colorSrv, depthSrv, normSrv, semSrv, shadowOpts);
                     addPostDraws(1);
                 });
             currentHdr = dst;
@@ -2651,12 +2660,14 @@ internal sealed class ModernV2Renderer : IDisposable
             ShadowTexIndices = new UInt4(uint.MaxValue, uint.MaxValue, uint.MaxValue, uint.MaxValue),
             AuxResourceIndices = new UInt4(uint.MaxValue, rayGiSrv, prepared.NativeLightsBufferSrv, prepared.NativeLightGpuCount),
             FrameFeatureFlags = new UInt4(
-                (prepared.SkyIrradianceCubeSrv != uint.MaxValue ? 1u : 0u)
-                | (prepared.AllowCharacterSkyDiffuseAmbient ? 2u : 0u)
-                | (prepared.HasExplicitSkyOrEnvFill ? 4u : 0u),
-                (rayGiSrv != uint.MaxValue ? 1u : 0u)
-                | (rayGiComposition == RayGiComposition.Additive ? 2u : 0u)
-                | (rayGiComposition == RayGiComposition.ToonPalette && rayGiToonResponse == RayGiToonResponse.PreservePaletteBands ? 4u : 0u),
+                (prepared.SkyIrradianceCubeSrv != uint.MaxValue ? ModernV2FrameFeatureFlags.HasSkyEnv : 0u)
+                | (prepared.AllowCharacterSkyDiffuseAmbient ? ModernV2FrameFeatureFlags.AllowCharacterSky : 0u)
+                | (prepared.HasExplicitSkyOrEnvFill ? ModernV2FrameFeatureFlags.HasEnvFill : 0u)
+                | (prepared.HasPhysicalStage ? ModernV2FrameFeatureFlags.HasPhysicalStage : 0u),
+                (rayGiSrv != uint.MaxValue ? ModernV2FrameFeatureFlags.GiEnabled : 0u)
+                | (rayGiComposition == RayGiComposition.Additive ? ModernV2FrameFeatureFlags.GiAdditive : 0u)
+                | (rayGiComposition == RayGiComposition.ToonPalette && rayGiToonResponse == RayGiToonResponse.PreservePaletteBands
+                    ? ModernV2FrameFeatureFlags.GiPreserveBands : 0u),
                 hairDepthActive ? 1u : 0u,
                 (prepared.VertexExtrasBuffer is not null ? 1u : 0u) | (featureOpts.UseWorldSpaceSphereMap ? 2u : 0u)),
             NativeShadowMeta = new UInt4(
@@ -2664,6 +2675,14 @@ internal sealed class ModernV2Renderer : IDisposable
                 prepared.NativeShadowMatricesBufferSrv,
                 (uint)prepared.NativeShadowAtlasLayout.Columns,
                 (uint)prepared.NativeShadowAtlasLayout.Rows),
+            PbrIblParams = new Vector4(
+                prepared.SkyPrefilterMaxMip,
+                lightOpts.CharacterSpecularIblStrength,
+                prepared.SkyPrefilterCubeSrv != uint.MaxValue ? 1f : 0f,
+                lightOpts.SurfaceResponse),
+            PbrResourceIndices = new UInt4(prepared.SkyPrefilterCubeSrv, 0u, 0u, 0u),
+            CharacterAmbient = prepared.CharacterAmbient,
+            SkyTintAndRotation = new Vector4(prepared.SkyTint, prepared.SkyRotationRadians),
         };
     }
 

@@ -59,7 +59,8 @@ internal sealed record ModernV2ResolvedMaterial(
     float CastShadowStrength = 1f,
     float FaceLightStrength = 0f,
     Vector3? StylizedFaceLightDirection = null,
-    bool HasStylizedLightControl = false)
+    bool HasStylizedLightControl = false,
+    ResolvedMaterialSurfaceProperties SurfacePbr = default)
 {
     public ModernV2MaterialFlags MaterialFlags { get; internal set; } = MaterialFlags;
 }
@@ -108,13 +109,19 @@ internal sealed class ModernV2PreparedScene
     internal IReadOnlyList<ModernV2NativeShadowFace> NativeShadowFaces { get; init; } = [];
     internal IReadOnlyList<int> NativeShadowCasters { get; init; } = [];
     internal uint NativeShadowMatricesBufferSrv { get; init; } = uint.MaxValue;
+    internal bool HasPhysicalStage { get; init; }
+    internal Vector4 CharacterAmbient { get; init; }
     internal Vector3 AmbientSkyTintLinear { get; init; }
     internal Vector3 AmbientGroundTintLinear { get; init; }
     internal float SkyIntensity { get; init; }
+    internal Vector3 SkyTint { get; init; } = Vector3.One;
+    internal float SkyRotationRadians { get; init; }
     internal uint WhiteTexSrv { get; init; }
     internal uint FlatNormalTexSrv { get; init; }
     internal uint SkyIrradianceCubeSrv { get; init; } = uint.MaxValue;
     internal uint SkyRadianceCubeSrv { get; init; } = uint.MaxValue;
+    internal uint SkyPrefilterCubeSrv { get; init; } = uint.MaxValue;
+    internal float SkyPrefilterMaxMip { get; init; }
     internal bool AllowCharacterSkyDiffuseAmbient { get; init; } = true;
     internal bool HasExplicitSkyOrEnvFill { get; init; }
 }
@@ -227,10 +234,18 @@ internal sealed class ModernV2SceneAnalyzer(D3D12GpuCache cache, ModernV2Texture
         uint flatNormalSrv = bindless.AllocateTex2DSrv(textures.GetFlatNormal(), Format.R8G8B8A8_UNorm);
         uint skyIrrSrv = uint.MaxValue;
         uint skyRadSrv = uint.MaxValue;
+        uint skyPrefilterSrv = uint.MaxValue;
+        float skyPrefilterMaxMip = 0f;
         if (preparedSky is not null)
         {
             skyIrrSrv = bindless.AllocateTexCubeSrv(preparedSky.IrradianceCube, Format.R16G16B16A16_Float);
             skyRadSrv = bindless.AllocateTexCubeSrv(preparedSky.RadianceCube, preparedSky.RadianceFormat);
+            if (preparedSky.PrefilteredSpecularCube is { } specular)
+            {
+                skyPrefilterSrv = bindless.AllocateTexCubeSrv(
+                    specular, Format.R16G16B16A16_Float, preparedSky.PrefilteredMipLevels);
+                skyPrefilterMaxMip = preparedSky.PrefilteredMipLevels - 1;
+            }
         }
 
         // Pre-allocate bindless SRVs for referenced scene textures (sRGB with linear-space mipmaps for color textures).
@@ -339,10 +354,10 @@ internal sealed class ModernV2SceneAnalyzer(D3D12GpuCache cache, ModernV2Texture
         var outlineDraws = new List<int>(matCount);
         var translucentDraws = new List<int>(16);
         var groundShadowDraws = new List<int>(16);
-        var faceMatIndices = new List<int>(4);
         var faceMatsByGroup = new Dictionary<(int RangeIdx, Guid ObjectId), List<int>>();
         var groupKeyByMaterial = new (int RangeIdx, Guid ObjectId)[matCount];
 
+        bool hasPhysicalStage = false;
         var coreRoles = new MaterialSemanticRole[matCount];
         var pluginDraws = pluginStyles is not null ? new ModernV2PluginMaterialDrawData?[matCount] : null;
         bool pluginNeedsExtras = false;
@@ -370,13 +385,14 @@ internal sealed class ModernV2SceneAnalyzer(D3D12GpuCache cache, ModernV2Texture
                 }
             }
             coreRoles[i] = baseRole;
+            // PtStyled excludes stage draws, but its characters still share the room's lighting.
+            hasPhysicalStage |= flags.PhysicalStage && flags.SurfaceEnabled && mat.IndexCount > 0;
             var groupKey = flags.LightReceiverObjectId is { } receiverId && receiverId != Guid.Empty
                 ? (-1, receiverId)
                 : (FindMaterialDeformationRange(scene, mat), Guid.Empty);
             groupKeyByMaterial[i] = groupKey;
             if (coreRoles[i] == MaterialSemanticRole.Face && !(excludePhysicalStage && flags.PhysicalStage))
             {
-                faceMatIndices.Add(i);
                 if (!faceMatsByGroup.TryGetValue(groupKey, out var list))
                 {
                     list = new List<int>(2);
@@ -469,29 +485,16 @@ internal sealed class ModernV2SceneAnalyzer(D3D12GpuCache cache, ModernV2Texture
             }
         }
 
-        // Compute true per-character posed area-weighted head/face basis (center, forward, right) for Sphere-Normal Blend & FaceSDF.
-        Dictionary<(int RangeIdx, Guid ObjectId), (Vector3 Center, Vector3 Forward, Vector3 Right)>? faceBasisByGroup = null;
-        (Vector3 Center, Vector3 Forward, Vector3 Right) defaultFaceBasis;
-        if (faceMatsByGroup.Count <= 1)
+        // A group without a face must not borrow another character's head for its hair or SDF.
+        var faceBasisByGroup = new Dictionary<(int RangeIdx, Guid ObjectId),
+            (Vector3 Center, Vector3 Forward, Vector3 Right)>(faceMatsByGroup.Count);
+        foreach (var (groupKey, groupMats) in faceMatsByGroup)
         {
-            defaultFaceBasis = GetCachedFaceBasisWorld(scene, faceMatIndices);
+            faceBasisByGroup[groupKey] = faceMatsByGroup.Count == 1
+                ? GetCachedFaceBasisWorld(scene, groupMats)
+                : ComputeFaceBasisWorld(scene, groupMats);
         }
-        else
-        {
-            faceBasisByGroup = new Dictionary<(int RangeIdx, Guid ObjectId), (Vector3, Vector3, Vector3)>(faceMatsByGroup.Count);
-            defaultFaceBasis = default;
-            bool hasDefault = false;
-            foreach (var (groupKey, groupMats) in faceMatsByGroup)
-            {
-                var groupBasis = ComputeFaceBasisWorld(scene, groupMats);
-                faceBasisByGroup[groupKey] = groupBasis;
-                if (!hasDefault)
-                {
-                    defaultFaceBasis = groupBasis;
-                    hasDefault = true;
-                }
-            }
-        }
+        var fallbackFaceBasis = ComputeFallbackFaceBasis(scene.World);
 
         // Upload optional PMX additional UV1..UV4 stream (4x float4 per vertex = 64B stride).
         uint additionalUvBufSrv = uint.MaxValue;
@@ -565,6 +568,9 @@ internal sealed class ModernV2SceneAnalyzer(D3D12GpuCache cache, ModernV2Texture
 
             bool hasSphereTex = binding.SphereTexture >= 0 && binding.SphereTexture < texCount;
             var matFlags = ModernV2MaterialFlags.None;
+            // Sky reception follows the host's material assignment, independently of shading style.
+            if (preparedSky?.Descriptor.IsCharacterMaterial(i, flags) ?? isCharacter)
+                matFlags |= ModernV2MaterialFlags.SkyCharacter;
             if (hasDiffuseTex) matFlags |= ModernV2MaterialFlags.HasDiffuseTex;
             if (binding.SphereMode == OriginalSphereMode.Multiply && hasSphereTex) matFlags |= ModernV2MaterialFlags.SphereMultiply;
             if (binding.SphereMode == OriginalSphereMode.Add && hasSphereTex) matFlags |= ModernV2MaterialFlags.SphereAdd;
@@ -818,10 +824,8 @@ internal sealed class ModernV2SceneAnalyzer(D3D12GpuCache cache, ModernV2Texture
                 ? automaticCharacterLights
                 : 0u;
 
-            var (matFaceCenter, matFaceForward, matFaceRight) = faceBasisByGroup is not null
-                && faceBasisByGroup.TryGetValue(groupKeyByMaterial[i], out var grpBasis)
-                ? grpBasis
-                : defaultFaceBasis;
+            var (matFaceCenter, matFaceForward, matFaceRight) =
+                faceBasisByGroup.GetValueOrDefault(groupKeyByMaterial[i], fallbackFaceBasis);
 
             byte charStencilId = charStencilIdByGroup.TryGetValue(groupKeyByMaterial[i], out var cid) ? cid : (byte)0;
             CharacterToonResponse? resolvedToonResponse = surfaceStyles?.EffectiveToonResponse(i, flags.CharacterToonResponse)
@@ -895,7 +899,13 @@ internal sealed class ModernV2SceneAnalyzer(D3D12GpuCache cache, ModernV2Texture
                 CastShadowStrength: castShadowStrength,
                 FaceLightStrength: faceLightStrength,
                 StylizedFaceLightDirection: stylizedFaceLightDir,
-                HasStylizedLightControl: hasStylizedLightControl));
+                HasStylizedLightControl: hasStylizedLightControl,
+                SurfacePbr: MaterialSemanticClassifier.InferSurfaceProperties(
+                    mat,
+                    coreRole,
+                    hasAddSphereMap: (matFlags & ModernV2MaterialFlags.SphereAdd) != 0,
+                    hasMultiplySphereMap: (matFlags & ModernV2MaterialFlags.SphereMultiply) != 0,
+                    hasExplicitRole: flags.SemanticRole.HasValue || pdOverride?.SemanticRole is not null)));
 
             if (flags.CastGroundShadow && mat.IndexCount > 0 && !(excludePhysicalStage && flags.PhysicalStage))
                 groundShadowDraws.Add(i);
@@ -1049,9 +1059,16 @@ internal sealed class ModernV2SceneAnalyzer(D3D12GpuCache cache, ModernV2Texture
         float envStrength = Math.Clamp(rawEnvStrength, 0f, SceneLightingSettings.MaxEnvironmentStrength);
         float darkFloor = Math.Clamp(lightOpts.DarkSceneAmbientFloor, 0f, 0.5f);
 
-        Vector3 skyTint = new(0.24f, 0.27f, 0.34f);
-        Vector3 groundTint = new(0.14f, 0.13f, 0.16f);
-        float skyIntensity = 1.0f;
+        // Resolve the no-sky palette once. A stage-only sky must not change
+        // any character pass, including silhouette and screen-space shading.
+        Vector3 outdoorFloor = new Vector3(0.24f, 0.27f, 0.34f) * MathF.Min(dayScale, 1.25f);
+        float sceneFill = frame.Lighting is { Settings: { } } ? envStrength : 0f;
+        var baselineTint = Vector3.Max(Vector3.Max(D3D12ColorSpace.SrgbToLinear(profileLight), outdoorFloor), new Vector3(darkFloor))
+            + new Vector3(sceneFill);
+        Vector3 skyTint = baselineTint;
+        Vector3 groundTint = skyTint * 0.65f;
+        float skyIntensity = sceneFill;
+        Vector3 linearSkyTint = Vector3.One;
         if (preparedSky is not null)
         {
             float rawSkyIntensity = float.IsFinite(preparedSky.Descriptor.Intensity)
@@ -1061,20 +1078,15 @@ internal sealed class ModernV2SceneAnalyzer(D3D12GpuCache cache, ModernV2Texture
             float targetMinLuma = 0.26f * MathF.Max(dayScale, skyActivity * 0.75f) * MathF.Min(skyActivity, 1.25f) * envStrength;
             targetMinLuma = Math.Clamp(targetMinLuma, darkFloor, MathF.Max(0.34f, darkFloor));
 
-            var effTint = preparedSky.Descriptor.EffectiveAmbientTint;
-            bool isDefaultNeutralTint = preparedSky.Descriptor.AmbientTint is null
-                && MathF.Abs(effTint.X - 1f) < 1e-3f
-                && MathF.Abs(effTint.Y - 1f) < 1e-3f
-                && MathF.Abs(effTint.Z - 1f) < 1e-3f;
-
-            if (isDefaultNeutralTint)
+            linearSkyTint = preparedSky.Descriptor.LinearAmbientTint;
+            if (preparedSky.Descriptor.AmbientTint is null)
             {
                 // Keep default neutral sky fill at the readable ambient floor (~0.26..0.34 linear) while respecting envStrength == 0.
                 skyTint = new Vector3(targetMinLuma);
             }
             else
             {
-                Vector3 rawSky = SrgbToLinear(effTint) * rawSkyIntensity * envStrength;
+                Vector3 rawSky = linearSkyTint * rawSkyIntensity * envStrength;
                 float rawLuma = Vector3.Dot(rawSky, new Vector3(0.2126f, 0.7152f, 0.0722f));
                 if (rawLuma < targetMinLuma && rawLuma > 1e-4f)
                 {
@@ -1090,26 +1102,8 @@ internal sealed class ModernV2SceneAnalyzer(D3D12GpuCache cache, ModernV2Texture
             groundTint = skyTint * 0.58f;
             skyIntensity = rawSkyIntensity;
         }
-        else
-        {
-            var profileAmb = SrgbToLinear(profileLight);
-            Vector3 outdoorFloor = new Vector3(0.24f, 0.27f, 0.34f) * MathF.Min(dayScale, 1.25f);
-            var baseEnv = Vector3.Max(Vector3.Max(profileAmb, outdoorFloor), new Vector3(darkFloor));
-            if (frame.Lighting is { Settings: { } })
-            {
-                // EnvironmentStrength adds uniform diffuse fill on top of baseline ambient (0 = neutral baseline).
-                skyTint = baseEnv + new Vector3(envStrength);
-                groundTint = skyTint * 0.65f;
-                skyIntensity = envStrength;
-            }
-            else
-            {
-                skyTint = baseEnv;
-                groundTint = skyTint * 0.65f;
-                skyIntensity = 0f;
-            }
-        }
 
+        bool allowCharacterSky = preparedSky?.Descriptor.AllowCharacterDiffuseAmbient ?? true;
         bool hasExplicitSkyOrEnvFill = preparedSky is not null || (frame.Lighting is { Settings.EnvironmentStrength: > 1e-6f });
 
         return new ModernV2PreparedScene
@@ -1141,14 +1135,20 @@ internal sealed class ModernV2SceneAnalyzer(D3D12GpuCache cache, ModernV2Texture
             NativeShadowFaces = nativeShadowFacesScratch.Count > 0 ? nativeShadowFacesScratch.ToArray() : [],
             NativeShadowCasters = nativeShadowCasters,
             NativeShadowMatricesBufferSrv = nativeShadowMatricesSrv,
+            HasPhysicalStage = hasPhysicalStage,
+            CharacterAmbient = allowCharacterSky ? new(skyTint, skyIntensity) : new(baselineTint, sceneFill),
             AmbientSkyTintLinear = skyTint,
             AmbientGroundTintLinear = groundTint,
             SkyIntensity = skyIntensity,
+            SkyTint = linearSkyTint,
+            SkyRotationRadians = preparedSky?.Descriptor.RotationRadians ?? 0f,
             WhiteTexSrv = whiteSrv,
             FlatNormalTexSrv = flatNormalSrv,
             SkyIrradianceCubeSrv = skyIrrSrv,
             SkyRadianceCubeSrv = skyRadSrv,
-            AllowCharacterSkyDiffuseAmbient = preparedSky?.Descriptor.AllowCharacterDiffuseAmbient ?? true,
+            SkyPrefilterCubeSrv = skyPrefilterSrv,
+            SkyPrefilterMaxMip = skyPrefilterMaxMip,
+            AllowCharacterSkyDiffuseAmbient = allowCharacterSky,
             HasExplicitSkyOrEnvFill = hasExplicitSkyOrEnvFill,
         };
     }
@@ -2150,10 +2150,7 @@ internal sealed class ModernV2SceneAnalyzer(D3D12GpuCache cache, ModernV2Texture
         if (headForward.LengthSquared() < 1e-6f)
             headForward = -Vector3.UnitZ;
 
-        Vector3 upRef = MathF.Abs(headForward.Y) < 0.98f ? Vector3.UnitY : Vector3.UnitZ;
-        Vector3 headRight = SafeNormalizeOrZero(Vector3.Cross(upRef, headForward));
-        if (headRight.LengthSquared() < 1e-6f)
-            headRight = Vector3.UnitX;
+        Vector3 headRight = ComputeHeadRight(headForward, scene.World);
 
         Vector3 faceCenter;
         if (hasDirectBounds && PerCharacterShadowProjection.Finite(faceMin) && PerCharacterShadowProjection.Finite(faceMax))
@@ -2178,11 +2175,24 @@ internal sealed class ModernV2SceneAnalyzer(D3D12GpuCache cache, ModernV2Texture
         Vector3 forward = SafeNormalizeOrZero(Vector3.TransformNormal(-Vector3.UnitZ, normalWorld));
         if (forward.LengthSquared() < 1e-6f)
             forward = -Vector3.UnitZ;
-        Vector3 upRef = MathF.Abs(forward.Y) < 0.98f ? Vector3.UnitY : Vector3.UnitZ;
-        Vector3 right = SafeNormalizeOrZero(Vector3.Cross(upRef, forward));
-        if (right.LengthSquared() < 1e-6f)
-            right = Vector3.UnitX;
-        return (Vector3.Transform(new Vector3(0f, 15f, 0f), world), forward, right);
+        return (Vector3.Transform(new Vector3(0f, 15f, 0f), world), forward, ComputeHeadRight(forward, world));
+    }
+
+    private static Vector3 ComputeHeadRight(Vector3 forward, Matrix4x4 world)
+    {
+        // Keep the head frame attached to the model through pitch and roll. A fixed
+        // world-space reference axis would flip the crown when the model looks down.
+        Vector3 up = Vector3.TransformNormal(Vector3.UnitY, world);
+        Vector3 right = SafeNormalizeOrZero(Vector3.Cross(up, forward));
+        if (right != Vector3.Zero)
+            return right;
+
+        // A deformed face can point along model up. Project the model's right axis instead.
+        Vector3 modelRight = Vector3.TransformNormal(-Vector3.UnitX, world);
+        right = SafeNormalizeOrZero(modelRight - forward * Vector3.Dot(modelRight, forward));
+        if (right != Vector3.Zero)
+            return right;
+        return Vector3.Normalize(Vector3.Cross(MathF.Abs(forward.Y) < MathF.Abs(forward.Z) ? Vector3.UnitY : Vector3.UnitZ, forward));
     }
 
     private static Vector3 SafeNormalizeOrZero(Vector3 v)
@@ -2304,21 +2314,10 @@ internal sealed class ModernV2SceneAnalyzer(D3D12GpuCache cache, ModernV2Texture
         return new Vector4(0f, -1f, 0.5f, 1f);
     }
 
-    internal static Vector3 SrgbToLinear(Vector3 srgb) => new(
-        SrgbChannelToLinear(srgb.X),
-        SrgbChannelToLinear(srgb.Y),
-        SrgbChannelToLinear(srgb.Z));
-
     internal static Vector3 SanitizeFiniteNonNegative(Vector3 v) => new(
         float.IsFinite(v.X) && v.X > 0f ? v.X : 0f,
         float.IsFinite(v.Y) && v.Y > 0f ? v.Y : 0f,
         float.IsFinite(v.Z) && v.Z > 0f ? v.Z : 0f);
-
-    internal static Vector4 SrgbToLinear(Vector4 srgba) => new(
-        SrgbChannelToLinear(srgba.X),
-        SrgbChannelToLinear(srgba.Y),
-        SrgbChannelToLinear(srgba.Z),
-        float.IsFinite(srgba.W) ? Math.Clamp(srgba.W, 0f, 1f) : 0f);
 
     private static bool HasOutOfDomainRgb(Vector4 v) =>
         IsOutOfDomainChannel(v.X) || IsOutOfDomainChannel(v.Y) || IsOutOfDomainChannel(v.Z);
@@ -2328,11 +2327,4 @@ internal sealed class ModernV2SceneAnalyzer(D3D12GpuCache cache, ModernV2Texture
 
     private static bool IsOutOfDomainChannel(float c) =>
         !float.IsFinite(c) || c < -1e-4f || c > 1.0001f;
-
-    private static float SrgbChannelToLinear(float s)
-    {
-        if (!float.IsFinite(s) || s <= 0f) return 0f;
-        float c = MathF.Min(s, 1f);
-        return c <= 0.04045f ? c / 12.92f : MathF.Pow((c + 0.055f) / 1.055f, 2.4f);
-    }
 }

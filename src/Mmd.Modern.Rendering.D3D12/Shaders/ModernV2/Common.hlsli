@@ -5,6 +5,67 @@
 
 static const float MDA_PI = 3.14159265359;
 
+// Project the UV v-axis onto the shading plane. Swapping UV components
+// selects u instead. Return a confidence for fading directional lobes to
+// isotropic shading as the parameterization or projection collapses.
+float MdaV2UvAxis(float3 n, float3 dpdx, float3 dpdy, float2 duvdx, float2 duvdy, out float3 axis)
+{
+    axis = 0.0;
+    float uvScale = max(max(abs(duvdx.x), abs(duvdx.y)), max(abs(duvdy.x), abs(duvdy.y)));
+    if (uvScale <= 1e-6)
+        return 0.0;
+    float2 ux = duvdx / uvScale;
+    float2 uy = duvdy / uvScale;
+    float det = abs(ux.x * uy.y - ux.y * uy.x);
+    float3 tangent = dpdy * ux.x - dpdx * uy.x;
+    float tScale = max(abs(tangent.x), max(abs(tangent.y), abs(tangent.z)));
+    if (det <= 1e-7 || tScale <= 1e-8)
+        return 0.0;
+    tangent /= tScale;
+    tangent -= n * dot(n, tangent);
+    float len2 = dot(tangent, tangent);
+    if (len2 <= 1e-10)
+        return 0.0;
+    axis = tangent * rsqrt(len2);
+    return smoothstep(1e-7, 1e-4, det) * smoothstep(1e-10, 1e-4, len2);
+}
+
+float3 MdaV2AmbientTint(bool isCharacter)
+{
+    return isCharacter ? g_CharacterAmbient.rgb : g_AmbientTintAndStrength.rgb;
+}
+
+bool MdaV2ReceivesSky(bool isCharacter)
+{
+    uint required = MDA_FRAME_FLAG_HAS_SKY_ENV | (isCharacter ? MDA_FRAME_FLAG_ALLOW_CHAR_SKY : 0u);
+    return (g_FrameFeatureFlags.x & required) == required;
+}
+
+float3 MdaV2GroundTint(bool isCharacter)
+{
+    if (isCharacter && (g_FrameFeatureFlags.x & MDA_FRAME_FLAG_ALLOW_CHAR_SKY) == 0u)
+        return g_CharacterAmbient.rgb * 0.65;
+    return g_SkyGroundAndIntensity.rgb;
+}
+
+float3 MdaV2RotateSkyDirection(float3 dir)
+{
+    float angle = g_SkyTintAndRotation.w;
+    if (abs(angle) <= 1e-6)
+        return dir;
+    float s, c;
+    sincos(angle, s, c);
+    return float3(dir.x * c - dir.z * s, dir.y, dir.x * s + dir.z * c);
+}
+
+// Irradiance and prefiltered specular cubes both store unrotated, untinted radiance.
+float3 MdaV2SampleSkyRadiance(uint cube, float3 direction, float mip)
+{
+    float3 rotated = MdaV2RotateSkyDirection(direction);
+    float3 radiance = SampleBindlessCubeLevel(cube, MDA_SAMPLER_LINEAR_CLAMP, rotated, mip).rgb;
+    return max(radiance, 0.0) * (max(g_SkyTintAndRotation.rgb, 0.0) * max(g_SkyGroundAndIntensity.w, 0.0));
+}
+
 struct FullscreenVSOut
 {
     float4 Position : SV_POSITION;
@@ -142,7 +203,7 @@ float3 MdaV2EvaluateStylizedOutlineColor(
     }
 
     float3 envScale = saturate(g_PrimaryLightColorAndFloor.rgb * g_PrimaryLightDirAndStrength.w * 0.5
-        + g_AmbientTintAndStrength.rgb * 0.5 + g_PrimaryLightColorAndFloor.w);
+        + MdaV2AmbientTint(MdaV2SkyCharacter(drawData.MaterialMeta.z)) * 0.5 + g_PrimaryLightColorAndFloor.w);
     return SanitizeHdr(outlineLinear * max(envScale, float3(envMinFloor, envMinFloor, envMinFloor)));
 }
 

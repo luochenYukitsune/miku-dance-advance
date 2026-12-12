@@ -420,8 +420,7 @@ internal sealed class D3D12RayGiRenderer : IDisposable
         if(hasSky)
         {
             var d=sky!.Descriptor;
-            var tint=d.EffectiveAmbientTint;
-            var skyConst=new GiSkyConstantsGpu(new(tint.X,tint.Y,tint.Z,d.Intensity),new(d.RotationRadians,d.AllowCharacterDiffuseAmbient?1f:0f,0f,0f));
+            var skyConst=new GiSkyConstantsGpu(new(d.LinearAmbientTint,d.Intensity),new(d.RotationRadians,d.AllowCharacterDiffuseAmbient?1f:0f,0f,0f));
             commands.SetComputeRootConstantBufferView(pipeline.SkyCbvRoot,context.UploadConstants(skyConst));
             commands.SetComputeRootDescriptorTable(pipeline.SkySrvTableRoot,skyCubeHandle);
             commands.SetComputeRootShaderResourceView(pipeline.SkyMatFlagsRoot,skyMatFlagsBuffer!.GPUVirtualAddress);

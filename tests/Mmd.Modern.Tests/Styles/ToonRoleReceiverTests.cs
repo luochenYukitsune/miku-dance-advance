@@ -143,9 +143,7 @@ public sealed class ToonRoleReceiverTests(ITestOutputHelper output)
             new(new(.8f), Vector3.One, Matrix4x4.Identity, OriginalTextureSampling.PointClamp));
         return new(surface, options: new(OriginalAlphaBlendMode.Normal, true, false) {
             ModernV2 = new(ToneMapping: ModernV2ToneMappingMode.None,
-                LightingFeedback: new(ChromaticAmbientTintStrength: 0f, AmbientFloorConvergence: 0f, DarkSceneAmbientFloor: 0f,
-                    RimStrength: 0f, TerminatorWarmBandStrength: 0f, ShadowHueShift: 0f, HairAnisotropicSpecularStrength: 0f,
-                    EnableToonMultiLightBanding: false),
+                LightingFeedback: ModernV2TestOptions.NeutralFeedback,
                 Shadow: new(EnableContactShadow: false)) }, materials:
             [new(false,false,false) { GiToonResponseOverride = RayGiToonResponse.PreservePaletteBands },
              new(false,false,false) { GiToonResponseOverride = RayGiToonResponse.Continuous }, new(false,false,false)]);

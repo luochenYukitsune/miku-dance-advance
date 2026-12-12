@@ -306,9 +306,7 @@ public sealed class D3D12StylePresetApplicatorTests : IDisposable
             32, 32, false, false, OriginalTextureSampling.PointClamp, OriginalDepthComparison.LessEqual)) with
         {
             ModernV2 = new(ToneMapping: ModernV2ToneMappingMode.None,
-                LightingFeedback: new(ChromaticAmbientTintStrength: 0f, AmbientFloorConvergence: 0f, DarkSceneAmbientFloor: 0f,
-                    RimStrength: 0f, TerminatorWarmBandStrength: 0f, ShadowHueShift: 0f, HairAnisotropicSpecularStrength: 0f,
-                    EnableToonMultiLightBanding: false),
+                LightingFeedback: ModernV2TestOptions.NeutralFeedback,
                 Shadow: new(EnablePerCharacterShadow: false, EnableSceneCsm: false, EnableContactShadow: false))
         };
         return new(surface, box.Outline, box.OutlineOptions, options);

@@ -106,9 +106,7 @@ public sealed class NativeLightGiContractTests
         var bindings=original.Surface.Materials.ToArray();bindings[0]=bindings[0] with {ToonShadowColor=new(.2f)};
         var options=(original.Options ?? new(OriginalAlphaBlendMode.Normal,true,false)) with {
             ModernV2=new(ToneMapping:ModernV2ToneMappingMode.None,
-                LightingFeedback:new(ChromaticAmbientTintStrength:0f,AmbientFloorConvergence:0f,DarkSceneAmbientFloor:0f,
-                    RimStrength:0f,TerminatorWarmBandStrength:0f,ShadowHueShift:0f,HairAnisotropicSpecularStrength:0f,
-                    EnableToonMultiLightBanding:false),
+                LightingFeedback:ModernV2TestOptions.NeutralFeedback,
                 Shadow:new(EnableContactShadow:false))};
         return new(new(mesh,bindings,original.Surface.Profile),options:options,materials:original.Materials,lighting:new(lights));
     }

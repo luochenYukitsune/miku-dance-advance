@@ -61,6 +61,7 @@ public sealed partial class D3D12FrameRenderer
         public float ExposureEv;
         public RenderPipelineMode PipelineMode;
         public bool PathTracing;
+        public bool UsesModernV2Surfaces;
         public bool DepthRimActive;
         public SceneSnapshot Scene = null!;
         public RayGiOptions? HistoryRayGiOptions;
@@ -216,6 +217,9 @@ public sealed partial class D3D12FrameRenderer
         if ((state.RayGiOptions?.Enabled == true || OriginalStyleHelpers.HasNativeLights(state.Frame) || state.Frame.UsesSceneLighting || state.SkyEnvironment is { IsActive: true }) && state.Frame.Options is null)
             state.Frame = new OriginalFrameScene(state.Frame.Surface, state.Frame.Outline, state.Frame.OutlineOptions, new(OriginalAlphaBlendMode.Normal, true, false), state.Frame.Materials, state.Frame.Lighting, state.Frame.EditorOverlay);
         state.EmptyScene = state.Scene.Indices.Length == 0;
+        state.UsesModernV2Surfaces = !state.EmptyScene && (!state.PathTracing ||
+            ((state.Frame.Options?.PathTracing ?? PathTracingOptions.Default).ShadingMode == PathTracingShadingMode.PhysicalWithStyledCharacters
+                && state.Frame.Materials.Any(flags => !flags.PhysicalStage)));
         state.RetainTriangleScratch = !state.EmptyScene && D3D12RayGiRenderer.UsesTriangleScratch(state.Scene, state.RayGiOptions, state.Capture);
         rayGiRenderer?.BeginFrame(state.RetainTriangleScratch);
         pathTracingRenderer?.BeginFrame();
@@ -362,7 +366,7 @@ public sealed partial class D3D12FrameRenderer
         state.DepthRimReservation = EstimateV2DepthRimMemory(runtime, state.Width, state.Height, state.DepthRimActive, state.MsaaSamples > 1 && !state.SsaoActive);
         ulong postProcessReservation = D3D12PostProcessPass.Measure(runtime, state.Width, state.Height, state.DisplayWidth, state.DisplayHeight,
             Format.R16G16B16A16_Float, state.ColorFormat, state.PostProcess, state.Scene);
-        ulong skyReservation = D3D12SkyEnvironmentPass.Measure(runtime, state.SkyEnvironment);
+        ulong skyReservation = D3D12SkyEnvironmentPass.Measure(runtime, state.SkyEnvironment, state.UsesModernV2Surfaces);
         state.AdditionalReservation = checked(state.DisplayReservation + state.DepthRimReservation + postProcessReservation + skyReservation);
         state.EffectiveShadowFilter = state.Frame.Options?.SelfShadow is { } shadowSpec
             ? state.Frame.Options.ResolveShadowFilter(shadowSpec)
@@ -541,7 +545,7 @@ public sealed partial class D3D12FrameRenderer
         state.GeometryMilliseconds = stageTimer.Elapsed.TotalMilliseconds;
         stageTimer.Restart();
         state.PreparedSky = state.SkyEnvironment is { IsActive: true } skyEnv
-            ? (skyEnvironmentPass ??= new(runtime, cache)).Prepare(context, frame, skyEnv)
+            ? (skyEnvironmentPass ??= new(runtime, cache)).Prepare(context, frame, skyEnv, state.UsesModernV2Surfaces)
             : null;
         if (!state.PathTracing && !state.EmptyScene && state.RayGiOptions?.Enabled == true)
         {
@@ -595,8 +599,7 @@ public sealed partial class D3D12FrameRenderer
 
             var ptOptions = state.Frame.Options?.PathTracing ?? PathTracingOptions.Default;
             var effectiveV2Plugins = ResolveEffectiveV2Plugins(state);
-            if (!state.EmptyScene && ptOptions.ShadingMode == PathTracingShadingMode.PhysicalWithStyledCharacters
-                && state.Frame.Materials.Any(flags => !flags.PhysicalStage))
+            if (state.UsesModernV2Surfaces)
             {
                 var (styledDraws, _) = v2.RecordStyledOverlayOnPathTracing(
                     state.Context, state.Frame, ptHdr, state.DefaultDepth, state.Vb, state.Ib,
@@ -1005,7 +1008,7 @@ public sealed partial class D3D12FrameRenderer
 
     private void RecordModernV2PostTonemapLdrPasses(FrameExecutionState state)
     {
-        // Modern V2 already ran Linear HDR Sky -> Geometry -> Shadows -> Semantic SSAO/ContactShadow/DepthRim ->
+        // Modern V2 already ran Linear HDR Sky -> Opaque -> ContactShadow -> Translucent -> Semantic SSAO/DepthRim ->
         // Linear HDR TAA/FSR2/XeSS/DLSS/RenderScale -> Linear HDR Diffusion/Bloom -> Exposure -> Color-Preserving ToneMapping -> sRGB.
         // Remaining LDR post-tonemap order: optional FSR1 -> optional LDR SMAA/FXAA -> AfterToneCurve hook -> RCAS -> FinalOutput -> Editor Overlay.
         // When FSR1 or LDR SMAA/FXAA run after ToneMap under StraightAlpha, PostToneMap keeps premultiplied sRGB

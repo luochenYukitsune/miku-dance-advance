@@ -34,19 +34,7 @@ public sealed class D3D12FaceSdfViewTests
         var quality = new ViewQualityOptions(Antialiasing: FrameAntialiasing.Smaa1X,
             SmaaQuality: SmaaQuality.High, SpatialSamples: 2, PipelineMode: RenderPipelineMode.ModernV2)
         {
-            ModernV2 = new(
-                ToneMapping: ModernV2ToneMappingMode.None,
-                PerCharacterShadow: false,
-                SceneCsm: false,
-                ContactShadow: false,
-                ChromaticAmbientTintStrength: 0f,
-                AmbientFloorConvergence: 0f,
-                DarkSceneAmbientFloor: 0f,
-                RimStrength: 0f,
-                TerminatorWarmBandStrength: 0f,
-                ShadowHueShift: 0f,
-                HairAnisotropicSpecularStrength: 0f,
-                EnableToonMultiLightBanding: false),
+            ModernV2 = ModernV2TestOptions.NeutralView,
         };
         var request = new ViewRenderRequest(Width, Height, quality);
         var plan = new OfflineFramePlan(Width, Height, new(30), 0, 2);

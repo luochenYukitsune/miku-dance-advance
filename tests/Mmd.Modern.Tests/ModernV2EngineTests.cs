@@ -25,7 +25,7 @@ public sealed class ModernV2EngineTests
     public void V2EmbeddedShadersAreIsolatedFromV1EmbeddedShaderCount()
     {
         var v1Names = D3D12EmbeddedShaders.ListEmbeddedShaderNames();
-        Assert.Equal(51, v1Names.Count);
+        Assert.Equal(52, v1Names.Count);
 
         var v2Names = ModernV2ShaderLibrary.ListEmbeddedV2ShaderNames();
         Assert.Contains("ShaderInterop.hlsli", v2Names);
@@ -74,6 +74,7 @@ public sealed class ModernV2EngineTests
                 ("PostSsaoGtao.hlsl", "PSSsaoRaw", "ps_6_0", null),
                 ("PostSsaoGtao.hlsl", "PSSsaoBilateralComposite", "ps_6_0", null),
                 ("PostContactShadow.hlsl", "PSContactShadow", "ps_6_0", null),
+                ("PostContactShadow.hlsl", "PSContactShadow", "ps_6_0", new() { ["MDA_V2_CONTACT_MSAA"] = "1" }),
                 ("PostDepthRim.hlsl", "PSDepthRim", "ps_6_0", null),
                 ("PostBloom.hlsl", "PSBloomPrefilter", "ps_6_0", null),
                 ("PostBloom.hlsl", "PSBloomDownsample", "ps_6_0", null),
@@ -299,6 +300,29 @@ public sealed class ModernV2EngineTests
         var matVertExplicit = new SceneMaterial("Hair", 0, 6, Vector4.One, Vector3.Zero, Vector3.Zero, 8f,
             ToonUvTransform: explicitUv);
         Assert.Equal(explicitUv, ModernV2SceneAnalyzer.ResolveToonUvTransform(matVertExplicit, vertTex));
+    }
+
+    [Fact]
+    public void FaceBasisKeepsTheHeadUpAxisDuringPitch()
+    {
+        SceneVertex[] vertices =
+        [
+            new(new(-1, -1, 0), -Vector3.UnitZ, new(0, 1)),
+            new(new(1, -1, 0), -Vector3.UnitZ, new(1, 1)),
+            new(new(0, 1, 0), -Vector3.UnitZ, new(0, 0)),
+        ];
+        var face = new SceneMaterial("Face", 0, 3, Vector4.One, Vector3.Zero, Vector3.Zero, 1f);
+        foreach (float y in new[] { -0.97999f, -0.98001f, -1f, 1f })
+        {
+            var rotation = Matrix4x4.CreateRotationX(MathF.Asin(y));
+            var mesh = new SceneSnapshot(vertices, [0, 2, 1], [face], world: rotation);
+            foreach (int[] faceIndices in new[] { new[] { 0 }, Array.Empty<int>() })
+            {
+                var basis = ModernV2SceneAnalyzer.ComputeFaceBasisWorld(mesh, faceIndices);
+                Vector3 up = Vector3.Cross(basis.Forward, basis.Right);
+                Assert.True(Vector3.Dot(up, Vector3.TransformNormal(Vector3.UnitY, rotation)) > 0.999f);
+            }
+        }
     }
 
     [Fact]

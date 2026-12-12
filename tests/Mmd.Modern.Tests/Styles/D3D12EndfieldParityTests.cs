@@ -289,9 +289,7 @@ public sealed class D3D12EndfieldParityTests
                 new(scene, [new(Vector3.One, DoubleSided: true)], new(new(0.602f), Vector3.Zero, Matrix4x4.Identity, OriginalTextureSampling.PointClamp)),
                 options: new(OriginalAlphaBlendMode.Normal, true, false, BackgroundColor: Vector4.Zero) {
                     ModernV2 = new(ToneMapping: ModernV2ToneMappingMode.None,
-                        LightingFeedback: new(ChromaticAmbientTintStrength: 0f, AmbientFloorConvergence: 0f, DarkSceneAmbientFloor: 0f,
-                            RimStrength: 0f, TerminatorWarmBandStrength: 0f, ShadowHueShift: 0f, HairAnisotropicSpecularStrength: 0f,
-                            EnableToonMultiLightBanding: false),
+                        LightingFeedback: ModernV2TestOptions.NeutralFeedback,
                         Shadow: new(EnableContactShadow: false)) });
         }
 
@@ -401,9 +399,7 @@ public sealed class D3D12EndfieldParityTests
             new(scene, [new(new(0.2f), DoubleSided: true)], new(new(0.602f), Vector3.Zero, Matrix4x4.Identity, OriginalTextureSampling.PointClamp)),
             options: new(OriginalAlphaBlendMode.Normal, true, false, BackgroundColor: Vector4.Zero) {
                 ModernV2 = new(ToneMapping: ModernV2ToneMappingMode.None,
-                    LightingFeedback: new(ChromaticAmbientTintStrength: 0f, AmbientFloorConvergence: 0f, DarkSceneAmbientFloor: 0f,
-                        RimStrength: 0f, TerminatorWarmBandStrength: 0f, ShadowHueShift: 0f, HairAnisotropicSpecularStrength: 0f,
-                        EnableToonMultiLightBanding: false),
+                    LightingFeedback: ModernV2TestOptions.NeutralFeedback,
                     Shadow: new(EnableContactShadow: false)) });
 
         var objId = Guid.NewGuid();
@@ -546,9 +542,7 @@ public sealed class D3D12EndfieldParityTests
                 new(scene, [new(Vector3.One, DoubleSided: true)], new(new(0.602f), Vector3.Zero, Matrix4x4.Identity, OriginalTextureSampling.PointClamp)),
                 options: new(OriginalAlphaBlendMode.Normal, true, false, BackgroundColor: Vector4.Zero) {
                     ModernV2 = new(ToneMapping: ModernV2ToneMappingMode.None,
-                        LightingFeedback: new(ChromaticAmbientTintStrength: 0f, AmbientFloorConvergence: 0f, DarkSceneAmbientFloor: 0f,
-                            RimStrength: 0f, TerminatorWarmBandStrength: 0f, ShadowHueShift: 0f, HairAnisotropicSpecularStrength: 0f,
-                            EnableToonMultiLightBanding: false),
+                        LightingFeedback: ModernV2TestOptions.NeutralFeedback,
                         Shadow: new(EnableContactShadow: false)) });
         }
 
@@ -610,9 +604,7 @@ public sealed class D3D12EndfieldParityTests
                 new(scene, [new(Vector3.One, DoubleSided: true)], new(new(0.602f), Vector3.Zero, Matrix4x4.Identity, OriginalTextureSampling.PointClamp)),
                 options: new(OriginalAlphaBlendMode.Normal, true, false, BackgroundColor: Vector4.Zero) {
                     ModernV2 = new(ToneMapping: ModernV2ToneMappingMode.None,
-                        LightingFeedback: new(ChromaticAmbientTintStrength: 0f, AmbientFloorConvergence: 0f, DarkSceneAmbientFloor: 0f,
-                            RimStrength: 0f, TerminatorWarmBandStrength: 0f, ShadowHueShift: 0f, HairAnisotropicSpecularStrength: 0f,
-                            EnableToonMultiLightBanding: false),
+                        LightingFeedback: ModernV2TestOptions.NeutralFeedback,
                         Shadow: new(EnableContactShadow: false)) });
         }
 
@@ -645,9 +637,7 @@ public sealed class D3D12EndfieldParityTests
                 new(scene, [new(Vector3.One, DoubleSided: true)], new(new(0.602f), Vector3.Zero, Matrix4x4.Identity, OriginalTextureSampling.PointClamp)),
                 options: new(OriginalAlphaBlendMode.Normal, true, false, BackgroundColor: Vector4.Zero) {
                     ModernV2 = new(ToneMapping: ModernV2ToneMappingMode.None,
-                        LightingFeedback: new(ChromaticAmbientTintStrength: 0f, AmbientFloorConvergence: 0f, DarkSceneAmbientFloor: 0f,
-                            RimStrength: 0f, TerminatorWarmBandStrength: 0f, ShadowHueShift: 0f, HairAnisotropicSpecularStrength: 0f,
-                            EnableToonMultiLightBanding: false),
+                        LightingFeedback: ModernV2TestOptions.NeutralFeedback,
                         Shadow: new(EnableContactShadow: false)) });
         }
 
@@ -690,9 +680,7 @@ public sealed class D3D12EndfieldParityTests
                 new(new(0.602f), Vector3.Zero, Matrix4x4.Identity, OriginalTextureSampling.PointClamp)),
             options: new(OriginalAlphaBlendMode.Normal, true, false, BackgroundColor: Vector4.Zero) {
                 ModernV2 = new(ToneMapping: ModernV2ToneMappingMode.None,
-                    LightingFeedback: new(ChromaticAmbientTintStrength: 0f, AmbientFloorConvergence: 0f, DarkSceneAmbientFloor: 0f,
-                        RimStrength: 0f, TerminatorWarmBandStrength: 0f, ShadowHueShift: 0f, HairAnisotropicSpecularStrength: 0f,
-                        EnableToonMultiLightBanding: false),
+                    LightingFeedback: ModernV2TestOptions.NeutralFeedback,
                     Shadow: new(EnableContactShadow: false)) });
         var fbRendered = session.Capture(fbFrame, Width, Height,
             surfaceStyles: T8cTestHelpers.CreateDirectMap([T8cTestHelpers.EndfieldStyleId, T8cTestHelpers.EndfieldStyleId], [hairStyle, hairStyle]));

@@ -435,7 +435,7 @@ public sealed class CharacterDirectLightPaletteGpuTests
 
     private static readonly ModernV2Options NeutralPaletteOptions = new(ModernV2ToneMappingMode.None, LightingFeedback: new(
         ChromaticAmbientTintStrength: 0f, AmbientFloorConvergence: 0f, DarkSceneAmbientFloor: 0f,
-        TerminatorWarmBandStrength: 0f, ShadowHueShift: 0f));
+        TerminatorWarmBandStrength: 0f, ShadowHueShift: 0f) { SurfaceResponse = 0f });
 
     private static NativeSceneLight Directional(float intensity, Vector3? color = null) => new(Guid.NewGuid(), "native fill",
         SceneLightKind.Directional, Vector3.Zero, Quaternion.CreateFromAxisAngle(Vector3.UnitY, MathF.PI),

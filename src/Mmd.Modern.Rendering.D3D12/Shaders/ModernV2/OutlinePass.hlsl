@@ -162,7 +162,7 @@ OutlineMRT PSOutline(VSOut input)
 
     // Subtle colored anime outline modulated by scene ambient floor so outlines never glow in dark rooms.
     float3 outlineColor = max(g_Draw.OutlineColorAndWidth.rgb, 0.0);
-    float3 envScale = saturate(g_PrimaryLightColorAndFloor.rgb * g_PrimaryLightDirAndStrength.w * 0.5 + g_AmbientTintAndStrength.rgb * 0.5 + g_PrimaryLightColorAndFloor.w);
+    float3 envScale = saturate(g_PrimaryLightColorAndFloor.rgb * g_PrimaryLightDirAndStrength.w * 0.5 + MdaV2AmbientTint(MdaV2SkyCharacter(g_Draw.MaterialMeta.z)) * 0.5 + g_PrimaryLightColorAndFloor.w);
     float minFloorScalar = min(0.16, max(g_PrimaryLightColorAndFloor.w, 0.0) * 3.0);
     float3 minFloor = float3(minFloorScalar, minFloorScalar, minFloorScalar);
     float3 tinted;
@@ -200,7 +200,7 @@ OutlineMRT PSOutline(VSOut input)
         MDA_ROLE_OUTLINE,
         MDA_SEM_SHIELD_SSAO | MDA_SEM_IS_OUTLINE,
         0.90,
-        0.0);
+        0.0, g_Draw.MaterialMeta.z);
     return o;
 }
 

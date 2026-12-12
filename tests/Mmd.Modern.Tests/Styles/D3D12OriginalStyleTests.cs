@@ -8,22 +8,12 @@ namespace Mmd.Modern.Tests;
 [Trait("Category", "Gpu")]
 public sealed class D3D12OriginalStyleTests
 {
-    private static readonly ModernV2LightingFeedbackOptions NeutralFeedback = new(
-        ChromaticAmbientTintStrength: 0f,
-        AmbientFloorConvergence: 0f,
-        DarkSceneAmbientFloor: 0f,
-        RimStrength: 0f,
-        TerminatorWarmBandStrength: 0f,
-        ShadowHueShift: 0f,
-        HairAnisotropicSpecularStrength: 0f,
-        EnableToonMultiLightBanding: false);
-
     private static OriginalFrameScene Wrap(OriginalStyleScene scene, bool worldSpaceSphere = true)
         => new(scene, options: new(OriginalAlphaBlendMode.Normal, true, false)
         {
             ModernV2 = new ModernV2Options(
                 ToneMapping: ModernV2ToneMappingMode.None,
-                LightingFeedback: NeutralFeedback,
+                LightingFeedback: ModernV2TestOptions.NeutralFeedback,
                 Shadow: new ModernV2ShadowOptions(EnableContactShadow: false),
                 Features: new ModernV2FeatureOptions(UseWorldSpaceSphereMap: worldSpaceSphere))
         });

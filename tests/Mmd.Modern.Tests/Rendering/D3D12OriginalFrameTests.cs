@@ -10,16 +10,6 @@ public sealed class D3D12OriginalFrameTests
     internal static OriginalFrameOptions Options(bool depth=true,bool transp=false,OriginalSelfShadowOptions? shadow=null,OriginalGroundShadowOptions? ground=null)
         =>new(OriginalAlphaBlendMode.Normal,depth,transp,shadow,ground);
 
-    private static readonly ModernV2LightingFeedbackOptions NeutralFeedback=new(
-        ChromaticAmbientTintStrength:0f,
-        AmbientFloorConvergence:0f,
-        DarkSceneAmbientFloor:0f,
-        RimStrength:0f,
-        TerminatorWarmBandStrength:0f,
-        ShadowHueShift:0f,
-        HairAnisotropicSpecularStrength:0f,
-        EnableToonMultiLightBanding:false);
-
     private static OriginalFrameScene FlatV2(OriginalFrameScene frame)
         => new(
             frame.Surface,
@@ -29,7 +19,7 @@ public sealed class D3D12OriginalFrameTests
             {
                 ModernV2 = new ModernV2Options(
                     ToneMapping: ModernV2ToneMappingMode.None,
-                    LightingFeedback: NeutralFeedback,
+                    LightingFeedback: ModernV2TestOptions.NeutralFeedback,
                     Shadow: new ModernV2ShadowOptions(EnableContactShadow: false))
             },
             frame.Materials,

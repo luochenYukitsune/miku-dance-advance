@@ -366,9 +366,7 @@ public sealed class D3D12StarMcHairSurfaceTests
                 AlphaOutput: straight ? FrameAlphaOutput.Straight : FrameAlphaOutput.LegacyMax)
             {
                 ModernV2 = new(ToneMapping: ModernV2ToneMappingMode.None,
-                    LightingFeedback: new(ChromaticAmbientTintStrength: 0f, AmbientFloorConvergence: 0f, DarkSceneAmbientFloor: 0f,
-                        RimStrength: 0f, TerminatorWarmBandStrength: 0f, ShadowHueShift: 0f, HairAnisotropicSpecularStrength: 0f,
-                        EnableToonMultiLightBanding: false),
+                    LightingFeedback: ModernV2TestOptions.NeutralFeedback,
                     Shadow: new(EnablePerCharacterShadow: caster == "pcsm", EnableSceneCsm: caster == "csm", EnableContactShadow: false)),
             },
             materials: caster is not null

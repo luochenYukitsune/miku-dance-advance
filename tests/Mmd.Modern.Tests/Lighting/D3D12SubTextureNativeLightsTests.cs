@@ -200,9 +200,7 @@ public sealed class D3D12SubTextureNativeLightsTests
         return new(new(scene,[binding],new(new(.5f*.602f),Vector3.Zero,Matrix4x4.Identity,OriginalTextureSampling.PointClamp)),
             options:new(OriginalAlphaBlendMode.Normal,true,transp,BackgroundColor:Vector4.Zero) {
                 ModernV2=new(ToneMapping:ModernV2ToneMappingMode.None,
-                    LightingFeedback:new(ChromaticAmbientTintStrength:0f,AmbientFloorConvergence:0f,DarkSceneAmbientFloor:0f,
-                        RimStrength:0f,TerminatorWarmBandStrength:0f,ShadowHueShift:0f,HairAnisotropicSpecularStrength:0f,
-                        EnableToonMultiLightBanding:false),
+                    LightingFeedback:ModernV2TestOptions.NeutralFeedback,
                     Shadow:new(EnableContactShadow:false))});
     }
 
@@ -221,9 +219,7 @@ public sealed class D3D12SubTextureNativeLightsTests
         return new(new(scene,[new(new(.2f)),binding],new(new(.1f*.602f),Vector3.Zero,Matrix4x4.Identity,OriginalTextureSampling.PointClamp)),
             options:new(OriginalAlphaBlendMode.Normal,true,true) {
                 ModernV2=new(ToneMapping:ModernV2ToneMappingMode.None,
-                    LightingFeedback:new(ChromaticAmbientTintStrength:0f,AmbientFloorConvergence:0f,DarkSceneAmbientFloor:0f,
-                        RimStrength:0f,TerminatorWarmBandStrength:0f,ShadowHueShift:0f,HairAnisotropicSpecularStrength:0f,
-                        EnableToonMultiLightBanding:false),
+                    LightingFeedback:ModernV2TestOptions.NeutralFeedback,
                     Shadow:new(EnableContactShadow:false))},
             materials:[new(false,false,false),new(true,false,false,SurfaceEnabled:false,ShadowDoubleSided:true)]);
     }

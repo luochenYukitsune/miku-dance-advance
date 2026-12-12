@@ -207,9 +207,7 @@ public sealed class D3D12PmxGenericHairTests
     }
 
     private static ModernV2Options NeutralModernV2(bool enablePerCharacterShadow = false, bool enableSceneCsm = false) => new(ToneMapping: ModernV2ToneMappingMode.None,
-        LightingFeedback: new(ChromaticAmbientTintStrength: 0f, AmbientFloorConvergence: 0f, DarkSceneAmbientFloor: 0f,
-            RimStrength: 0f, TerminatorWarmBandStrength: 0f, ShadowHueShift: 0f, HairAnisotropicSpecularStrength: 0f,
-            EnableToonMultiLightBanding: false),
+        LightingFeedback: ModernV2TestOptions.NeutralFeedback,
         Shadow: new(EnablePerCharacterShadow: enablePerCharacterShadow, EnableSceneCsm: enableSceneCsm, EnableContactShadow: false));
     private static Vector3 ExpectedHairLit(string family, float strength, float hairHlWidth, Vector3 lightDir)
     {

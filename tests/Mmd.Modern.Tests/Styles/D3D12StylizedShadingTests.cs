@@ -150,9 +150,7 @@ public sealed class D3D12StylizedShadingTests
             options: D3D12OriginalFrameTests.Options() with {
                 BackgroundColor = Vector4.Zero,
                 ModernV2 = new(ToneMapping: ModernV2ToneMappingMode.None,
-                    LightingFeedback: new(ChromaticAmbientTintStrength: 0f, AmbientFloorConvergence: 0f, DarkSceneAmbientFloor: 0f,
-                        RimStrength: 0f, TerminatorWarmBandStrength: 0f, ShadowHueShift: 0f, HairAnisotropicSpecularStrength: 0f,
-                        EnableToonMultiLightBanding: false),
+                    LightingFeedback: ModernV2TestOptions.NeutralFeedback,
                     Shadow: new(EnableContactShadow: false)) });
         var styled = D3D12ViewRenderingStyles.Resolve(frame, TestStylePlugins.AllPresetCatalog,
             [new SceneRenderingStyleBinding(ObjectId, new(family), ModelRole.Character, 0, 2, true)],
