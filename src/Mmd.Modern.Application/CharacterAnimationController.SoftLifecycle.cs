@@ -15,14 +15,6 @@ public sealed partial class CharacterAnimationController
     private int[] SoftVertexIndices => softVertexIndices ??= PmxSoftBodyAdapter.Convert(model).Definitions
         .SelectMany(definition => definition.VertexIndices).Distinct().ToArray();
 
-    private Matrix4x4 AttachmentFrame(int bone, IReadOnlyDictionary<int, Matrix4x4>? bindings)
-    {
-        if (bindings is null) return Matrix4x4.Identity;
-        for (int subject = bone; subject >= 0; subject = model.Bones[subject].ParentIndex)
-            if (bindings.TryGetValue(subject, out var frame)) return frame;
-        return bindings.TryGetValue(-1, out var whole) ? whole : Matrix4x4.Identity;
-    }
-
     private (OriginalStyleScene Surface, OriginalOutlineData Outline) RefreshFrozenPose(Dictionary<int, Matrix4x4>? next)
     {
         var anchorWorlds = frozenBoneWorlds ?? BoneWorldMatrices.ToArray();
@@ -56,7 +48,10 @@ public sealed partial class CharacterAnimationController
         var worlds = new Matrix4x4[anchorWorlds.Length];
         for (int bone = 0; bone < worlds.Length; bone++)
         {
-            var oldParent = AttachmentFrame(bone, anchorParents); var newParent = AttachmentFrame(bone, next);
+            // Single-bone slot changes require full evaluation. For an unchanged slot
+            // its rest offset cancels, so retain the original matrices for exact rebasing.
+            var oldParent = animator.FrozenAttachment(bone, anchorParents).Frame;
+            var newParent = animator.FrozenAttachment(bone, next).Frame;
             if (oldParent == newParent) { worlds[bone] = anchorWorlds[bone]; continue; }
             // Preserve exact cancellation where the completed local bone frame is identity.
             if (anchorWorlds[bone] == oldParent) { worlds[bone] = newParent; continue; }

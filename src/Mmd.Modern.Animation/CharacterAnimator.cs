@@ -53,6 +53,31 @@ public sealed class CharacterAnimator
     /// skinned vertices; bones, IK, physics and morph weights are still evaluated here.</summary>
     internal bool DeferVertexSkinning { get => deferVertexSkinning; set => deferVertexSkinning = value; }
 
+    // Follow the same parent chain as the final MmdConstraintEvaluator.UpdateWorld.
+    // A late rebuild ignores the subject's own slot, including a whole-model slot at a root.
+    internal (int Subject, Matrix4x4 Frame) FrozenAttachment(int bone, IReadOnlyDictionary<int, Matrix4x4>? parents)
+    {
+        if (parents is not null)
+        {
+            for (int index = bone; index >= 0; index = rig.Bones[index].ParentIndex)
+            {
+                if (rig.MmdSchedule?.UsesOrdinaryParent(index) == true) continue;
+                if (parents.TryGetValue(index, out var frame)) return (index, frame);
+                if (rig.Bones[index].ParentIndex < 0 && parents.TryGetValue(-1, out var whole)) return (-1, whole);
+            }
+        }
+        return (-1, Matrix4x4.Identity);
+    }
+
+    internal Matrix4x4? FrozenRootAttachment(IReadOnlyDictionary<int, Matrix4x4>? parents)
+    {
+        if (rig.Bones.Count == 0) return null;
+        var (subject, frame) = FrozenAttachment(0, parents);
+        // A collider can survive a slot change. Express each individual binding in
+        // model rest space so attaching at the subject's rest position gives identity.
+        return subject < 0 ? frame : rig.InverseBindMatrices[subject] * frame;
+    }
+
     internal CharacterAnimator(CharacterRig rig, MotionClip clip, int skinningDegree,
         Action<int, int, int>? skinningRangeObserverForTesting = null) : this(rig, clip)
     {
