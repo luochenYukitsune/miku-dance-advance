@@ -170,6 +170,6 @@ public sealed partial class SceneAnimationSession
     private static CharacterAnimationController ConstructController(EditableSceneObject item, SceneActorMotion binding)
     {
         using var measure = PoseEvaluationMetrics.Measure("entry.controller.construct", binding.ObjectId);
-        return new(binding.Model, binding.RuntimeMotion, item.Source.Surface, item.Source.Outline!, allowEmptyMotion: true);
+        return PmxCharacterLoader.Bind(binding.Model, binding.Motion, item.Source.Surface, item.Source.Outline!, binding.Detachment);
     }
 }

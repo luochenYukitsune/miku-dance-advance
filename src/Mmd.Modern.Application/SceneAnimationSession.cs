@@ -18,7 +18,6 @@ public sealed record SceneActorMotion(Guid ObjectId, PmxModel Model, VmdMotion M
 {
     public SceneMotionDetachment? Detachment { get; init; }
     public SceneMotionBindingMetadata? BindingMetadata { get; init; }
-    internal VmdMotion RuntimeMotion => Detachment?.Filter(Motion) ?? Motion;
 }
 public sealed record SceneActorPlaybackState(Guid ObjectId, bool HasMotion, uint DurationFrames, double LocalFrame,
     bool IkEnabled, bool MorphsEnabled, bool SupportsPhysics, bool PhysicsEnabled, string? PhysicsBackend, IReadOnlyList<string> Diagnostics)

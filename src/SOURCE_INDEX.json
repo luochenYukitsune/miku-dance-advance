@@ -1,6 +1,6 @@
 ﻿{
     "schemaVersion":  1,
-    "generatedAtUtc":  "2026-12-12T06:32:06.4060439Z",
+    "generatedAtUtc":  "2026-12-12T06:32:31.4795157Z",
     "repositoryRoot":  ".",
     "productModules":  [
                            "MMD核心",
@@ -58,16 +58,16 @@
                      "cache":  "../.dev-cache"
                  },
     "coverage":  {
-                     "expectedCsharpAndProjectFiles":  1718,
-                     "indexedCsharpAndProjectFiles":  1718,
+                     "expectedCsharpAndProjectFiles":  1720,
+                     "indexedCsharpAndProjectFiles":  1720,
                      "missing":  [
 
                                  ],
                      "extra":  [
 
                                ],
-                     "srcCsharpAndProjectFiles":  818,
-                     "testCsharpAndProjectFiles":  882,
+                     "srcCsharpAndProjectFiles":  819,
+                     "testCsharpAndProjectFiles":  883,
                      "sourceProjectCount":  20,
                      "testProjectCount":  11,
                      "toolProjectCount":  2,
@@ -181,7 +181,7 @@
                                                    ],
                          "purpose":  "角色/工程会话、格式到动画/物理适配、外亲与光源编辑事务",
                          "status":  "partial-implementation; evidence-is-scoped",
-                         "sourceAndProjectFileCount":  130,
+                         "sourceAndProjectFileCount":  131,
                          "projectReferences":  [
                                                    "src/Mmd.Modern.Core/Mmd.Modern.Core.csproj",
                                                    "src/Mmd.Modern.Formats/Mmd.Modern.Formats.csproj",
@@ -301,7 +301,7 @@
                                                    ],
                          "purpose":  "PMM导入/资源/轨道、材质表情和当前光源编辑测试",
                          "status":  "partial-implementation; evidence-is-scoped",
-                         "sourceAndProjectFileCount":  165,
+                         "sourceAndProjectFileCount":  166,
                          "projectReferences":  [
                                                    "src/Mmd.Modern.Application/Mmd.Modern.Application.csproj",
                                                    "src/Mmd.Modern.Physics.Bullet/Mmd.Modern.Physics.Bullet.csproj"
@@ -3077,8 +3077,8 @@
                                                     "GUI"
                                                 ],
                       "kind":  "csharp",
-                      "bytes":  36329,
-                      "sha256":  "f869a334a0cd7b90d11c4cd9175f68a5b24e1cc81c1a57c3bb1afecd30de8335",
+                      "bytes":  36072,
+                      "sha256":  "3df5bf9e17aebd4120c4a640f8146b3387d5322f7363b00d46dd1679cb4ecbdb",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
@@ -3142,8 +3142,8 @@
                                                     "GUI"
                                                 ],
                       "kind":  "csharp",
-                      "bytes":  64234,
-                      "sha256":  "3022478f0ce35a035f6df4ba210f2085b49060f21c51ac9c85088d22043d41ea",
+                      "bytes":  64131,
+                      "sha256":  "102f9af7e7938a55cf0a7896891610108dbbd3dce006293a7880542c7e5be15d",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
@@ -5409,6 +5409,19 @@
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
+                      "path":  "src/Mmd.Modern.Application/PmxCharacterLoader.cs",
+                      "project":  "Mmd.Modern.Application",
+                      "role":  "product",
+                      "productModule":  "MMD核心",
+                      "relatedProductModules":  [
+                                                    "MMD核心"
+                                                ],
+                      "kind":  "csharp",
+                      "bytes":  3485,
+                      "sha256":  "26709a9a61a633220c6d64fb32d1c4127fe115998a900a9e3326faa48f342ec5",
+                      "verificationStatus":  "evidence-is-scoped-see-current-stage"
+                  },
+                  {
                       "path":  "src/Mmd.Modern.Application/PmxCharacterPhysicsAdapter.cs",
                       "project":  "Mmd.Modern.Application",
                       "role":  "product",
@@ -5625,8 +5638,8 @@
                                                     "MMD核心"
                                                 ],
                       "kind":  "csharp",
-                      "bytes":  9319,
-                      "sha256":  "d33a02fd9973f517185785eb6792703b19ee58f897628690106815c192d04f66",
+                      "bytes":  9328,
+                      "sha256":  "b28b0fbb32e444a8bb08e6cc049c18b453d0f394b4841076454020f45a54cf78",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
@@ -5651,8 +5664,8 @@
                                                     "MMD核心"
                                                 ],
                       "kind":  "csharp",
-                      "bytes":  47684,
-                      "sha256":  "21a2cc6755df0049b21d9e3741ad1e28af6b984826dc26d679762a011b1728d8",
+                      "bytes":  47606,
+                      "sha256":  "4e2ef1a148478a7cd0e9c4e66c83eeedd7e51168bc56378f8e6910ca81f51cc5",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
@@ -11938,6 +11951,19 @@
                       "kind":  "csharp",
                       "bytes":  11865,
                       "sha256":  "5b483b6387e173dbfc80eabf513fa65dc6bdd3d952a105d775b5958167dabbe6",
+                      "verificationStatus":  "evidence-is-scoped-see-current-stage"
+                  },
+                  {
+                      "path":  "tests/Mmd.Modern.Application.Tests/HeadlessCharacterLoadingTests.cs",
+                      "project":  "Mmd.Modern.Application.Tests",
+                      "role":  "test",
+                      "productModule":  null,
+                      "relatedProductModules":  [
+                                                    "MMD核心"
+                                                ],
+                      "kind":  "csharp",
+                      "bytes":  11335,
+                      "sha256":  "02f71974fb2b7216f4c4737ebe5623d66aa8923f71dcf0d828f064d7228913de",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
