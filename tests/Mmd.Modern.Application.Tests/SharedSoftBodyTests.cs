@@ -54,6 +54,51 @@ public sealed class SharedSoftBodyTests
         Assert.Equal(3, session.CurrentFrame);
     }
 
+    [Theory]
+    [InlineData(nameof(TrackingSharedBackend.Initialize))]
+    [InlineData(nameof(TrackingSharedBackend.Name))]
+    [InlineData(nameof(TrackingSharedBackend.Diagnostics))]
+    public void FailedSharedWorldConstructionReleasesBothBackendsOnce(string operation)
+    {
+        var (layout, motion) = Fixture(Model(true), 60);
+        var failure = new InvalidOperationException(operation);
+        var rigid = new TrackingSharedBackend
+        {
+            OnAccess = member => { if (member == operation) throw failure; }
+        };
+        var soft = new RecordingSoft();
+
+        var error = Assert.Throws<InvalidOperationException>(() => Create(layout, [motion], () => rigid, _ => soft));
+
+        Assert.Same(failure, error);
+        Assert.Equal(1, rigid.Initializations);
+        Assert.Equal(1, soft.Disposals);
+        Assert.Equal(1, rigid.Disposals);
+    }
+
+    [Fact]
+    public void SharedWorldKeepsBothBackendsAliveUntilSceneDisposal()
+    {
+        var (layout, motion) = Fixture(Model(true), 60);
+        var rigid = new TrackingSharedBackend();
+        var soft = new RecordingSoft();
+        var session = Create(layout, [motion], () => rigid, _ => soft);
+        using (session)
+        {
+            session.Advance(1d / 120, TestContext.Current.CancellationToken);
+            Assert.Equal(1, rigid.Initializations);
+            Assert.Equal(1, rigid.ActiveCount);
+            Assert.Equal(1, rigid.Steps);
+            Assert.Equal(1, soft.Steps);
+            Assert.Equal(0, rigid.Disposals);
+            Assert.Equal(0, soft.Disposals);
+        }
+        session.Dispose();
+        Assert.Equal(0, rigid.ActiveCount);
+        Assert.Equal(1, rigid.Disposals);
+        Assert.Equal(1, soft.Disposals);
+    }
+
     [Fact]
     public void FailedSoftReplacementDisposesCandidateAndPreservesPublishedRunningScene()
     {

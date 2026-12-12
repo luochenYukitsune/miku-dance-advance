@@ -167,13 +167,19 @@ internal sealed class TrackingSharedBackend : ICharacterPhysicsMutableBackend
     { internal readonly PhysicsBodyDefinition Definition = definition; internal Matrix4x4 Transform = transform;
       internal Vector3 Velocity; internal bool Kinematic = definition.Mode == PhysicsBodyMode.Kinematic; internal bool Removed; }
     internal readonly List<Body> Bodies = [];
-    internal int Initializations, Steps;
+    internal int Initializations, Steps, Disposals;
+    internal Action<string>? OnAccess { get; init; }
     internal int ActiveCount => Bodies.Count(body => !body.Removed);
     internal Vector3 Gravity = new(0, -10, 0);
-    public string Name => "tracking shared backend";
-    public IReadOnlyList<string> Diagnostics => [];
+    public string Name { get { OnAccess?.Invoke(nameof(Name)); return "tracking shared backend"; } }
+    public IReadOnlyList<string> Diagnostics { get { OnAccess?.Invoke(nameof(Diagnostics)); return []; } }
     public void Initialize(CharacterPhysicsDefinition definition, ReadOnlySpan<Matrix4x4> transforms)
-    { Initializations++; Bodies.Clear(); for (int i = 0; i < definition.Bodies.Count; i++) AddBody(definition.Bodies[i], transforms[i]); }
+    {
+        Initializations++;
+        OnAccess?.Invoke(nameof(Initialize));
+        Bodies.Clear();
+        for (int i = 0; i < definition.Bodies.Count; i++) AddBody(definition.Bodies[i], transforms[i]);
+    }
     public int AddBody(PhysicsBodyDefinition body, Matrix4x4 transform) { Bodies.Add(new(body, transform)); return Bodies.Count - 1; }
     public int AddJoint(PhysicsJointDefinition joint, Matrix4x4 a, Matrix4x4 b) => throw new NotSupportedException();
     public void RemoveJoint(int index) => throw new NotSupportedException();
@@ -195,5 +201,5 @@ internal sealed class TrackingSharedBackend : ICharacterPhysicsMutableBackend
         foreach (var body in Bodies.Where(body => !body.Removed && !body.Kinematic))
         { body.Velocity += Gravity * seconds; var pose = body.Transform; pose.Translation += body.Velocity * seconds; body.Transform = pose; }
     }
-    public void Dispose() { }
+    public void Dispose() => Disposals++;
 }

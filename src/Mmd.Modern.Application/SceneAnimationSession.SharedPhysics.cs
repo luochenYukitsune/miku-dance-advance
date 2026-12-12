@@ -167,9 +167,9 @@ public sealed partial class SceneAnimationSession
         if (UsesPhysicsBackend(backend))
             throw new InvalidOperationException("A candidate shared world requires a newly owned backend; the active world cannot be reused.");
         var candidate = new SharedCharacterPhysicsSession(backend);
-        var status = new CharacterAnimationController.SharedPhysicsStatus(candidate.BackendName, candidate.Diagnostics);
         try
         {
+            var status = new CharacterAnimationController.SharedPhysicsStatus(candidate.BackendName, candidate.Diagnostics);
             foreach (var entry in source)
             {
                 if (entry.Controller is not { } controller || entry.Motion is not { PhysicsEnabled: true } motion
