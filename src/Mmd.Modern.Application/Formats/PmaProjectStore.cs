@@ -175,7 +175,7 @@ public static partial class PmaProjectStore
             }
             if (project.Retained is { } retained)
             {
-                foreach (var alias in RetainedAliases(retained, captured.Extensions, files, cancellationToken))
+                foreach (var alias in RetainedAliases(retained, models, captured.Extensions, files, cancellationToken))
                 {
                     CheckBudget(alias.Length);
                     files.Add(alias);
@@ -339,7 +339,7 @@ public static partial class PmaProjectStore
             }
             if (options.ModelPrefetch is { } prefetch) NotifyModelPrefetch(prefetch, Path.Combine(stage, manifest.ProjectPath), stage, cancellationToken);
             session = SceneProjectSession.LoadPma(Path.Combine(stage, manifest.ProjectPath), effectiveLoader, physics,
-                PortableModelAssets.Limits.FromPma(options), cancellationToken, accessoryPersistence);
+                new(PortableModelAssets.Limits.FromPma(options), inventory.ModelByFile), cancellationToken, accessoryPersistence);
             if (options.ModelAssetTransform is not null && transformed != expectedModels.Length)
                 throw new InvalidDataException("PMA model loader did not visit every validated instance.");
             session.PmaRetention = retained;
@@ -490,10 +490,13 @@ public static partial class PmaProjectStore
             string path = item.GetProperty("sourcePath").GetString()!; ValidatePath(path);
             if (!files.ContainsKey(path) || !models.TryGetValue(item.GetProperty("id").GetGuid(), out var model) || model.EditedModelPath != path)
                 throw new InvalidDataException("PMA actor must reference its packaged edited model version.");
-            inventory?.ModelFiles.Add(model.OriginalSourcePath);
-            inventory?.ModelFiles.Add(model.OriginalModelPath);
-            inventory?.ModelFiles.Add(path);
-            requiresOriginalToons |= ValidateModelDependencies(stage, path, files, limits, inventory);
+            if (inventory is not null)
+            {
+                inventory.ModelByFile[model.OriginalSourcePath] = model.OriginalSourcePath;
+                inventory.ModelByFile[model.OriginalModelPath] = model.OriginalModelPath;
+                inventory.ModelByFile[path] = path;
+            }
+            requiresOriginalToons |= ValidateModelDependencies(stage, path, files, limits);
         }
         void RequireResource(JsonElement resource)
         {
@@ -533,22 +536,14 @@ public static partial class PmaProjectStore
     }
 
     private static bool ValidateModelDependencies(string stage, string path, Dictionary<string, FileData> files,
-        PmaLoadOptions limits, LoadedFiles? inventory)
+        PmaLoadOptions limits)
     {
-        string parent = Parent(path);
-        bool bundled = parent.StartsWith("assets/models/", StringComparison.Ordinal);
-        if (bundled) inventory?.ModelFiles.Add(parent + "manifest.json");
+        string parent = path[..(path.LastIndexOf('/') + 1)];
         bool RequireTexture(string reference, bool sharedToon = false)
         {
             if (reference.Length == 0) return false;
             ValidatePath(reference);
-            if (files.ContainsKey(parent + reference))
-            {
-                // Only content-addressed bundles own their texture names. A loose texture
-                // may also serve other data at the original path after repackaging.
-                if (bundled) inventory?.ModelFiles.Add(parent + reference);
-                return true;
-            }
+            if (files.ContainsKey(parent + reference)) return true;
             // Canonical PMD slots use a model-local override if the loader can open that
             // basename in the extracted model directory, including its actual casing rules.
             if (sharedToon && IsSharedPmdToon(reference)) return File.Exists(Path.Combine(stage, parent + reference));
@@ -587,14 +582,6 @@ public static partial class PmaProjectStore
 
     private static bool IsSharedPmdToon(string value) =>
         Enumerable.Range(1, 10).Any(i => value.Equals($"toon{i:00}.bmp", StringComparison.OrdinalIgnoreCase));
-
-    internal static void CopyRetainedModel(string source, string destination, PmaModelVersion model, CancellationToken token, long maximum = long.MaxValue)
-    {
-        CopyFile(Path.Combine(source, model.OriginalSourcePath), Path.Combine(destination, model.OriginalSourcePath), token, maximum);
-        string directory = Path.GetDirectoryName(model.OriginalModelPath)!;
-        foreach (string file in Directory.EnumerateFiles(Path.Combine(source, directory)))
-            CopyFile(file, Path.Combine(destination, directory, Path.GetFileName(file)), token, maximum);
-    }
 
     internal static void CopyFile(string source, string destination, CancellationToken token, long maximum = long.MaxValue)
     {

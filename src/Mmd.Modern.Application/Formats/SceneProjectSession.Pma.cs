@@ -63,10 +63,7 @@ public sealed partial class SceneProjectSession
         {
             token.ThrowIfCancellationRequested();
             if (retained.TryGetValue(item.Id, out var previous))
-            {
-                PmaProjectStore.CopyRetainedModel(input.Retained!.Directory, stage, previous, token, limits.FileBytes);
                 models.Add(previous with { EditedModelPath = portable.Paths[item.Id] });
-            }
             else
             {
                 string original = "sources/" + item.Id.ToString("N") + Path.GetExtension(item.SourcePath).ToLowerInvariant();
@@ -78,12 +75,12 @@ public sealed partial class SceneProjectSession
     }
 
     internal static SceneProjectSession LoadPma(string path, Func<string, CancellationToken, SceneAnimationModelAsset> loadModel,
-        IProjectPhysicsBackendProvider physics, PortableModelAssets.Limits limits, CancellationToken token,
+        IProjectPhysicsBackendProvider physics, PortableModelAssets.Verification verification, CancellationToken token,
         PmaAccessoryPersistenceCapture? accessoryPersistence = null)
     {
         ArgumentNullException.ThrowIfNull(physics);
         var provider = new ProjectPhysicsProvider(physics);
-        var prepared = SceneAnimationProjectStore.LoadPma(path, loadModel, provider, limits, token, accessoryPersistence);
+        var prepared = SceneAnimationProjectStore.LoadPma(path, loadModel, provider, verification, token, accessoryPersistence);
         try { return new(prepared, provider, token); }
         catch { prepared.Dispose(); throw; }
     }

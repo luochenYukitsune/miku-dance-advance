@@ -164,14 +164,15 @@ public static class SceneProjectStore
         => Prepare(json, path, load, cancellationToken, null);
 
     internal static PreparedSceneProject Prepare(string json, string path, Func<string, CancellationToken, OriginalFrameScene> load,
-        CancellationToken cancellationToken, PortableModelAssets.Limits? portableLimits)
+        CancellationToken cancellationToken, PortableModelAssets.Verification? verification)
     {
         string parent = Path.GetDirectoryName(ValidateProjectPath(path))!;
         ArgumentNullException.ThrowIfNull(load);
         cancellationToken.ThrowIfCancellationRequested();
         var document = ReadDocument(json);
         var lights = Validate(document);
-        PortableModelAssets.Verify(parent, document.PortableModels, document.Objects.Select(item => item.SourcePath), cancellationToken, portableLimits);
+        PortableModelAssets.Verify(parent, document.PortableModels, document.Objects.Select(item => item.SourcePath), cancellationToken,
+            verification?.Limits, verification?.ModelByFile);
         // Resolve every path before invoking resource loaders. Source references are relative to this document, not cwd.
         var paths = document.Objects.Select(item => Path.GetFullPath(item.SourcePath, parent)).ToArray();
         var objects = new List<EditableSceneObject>();

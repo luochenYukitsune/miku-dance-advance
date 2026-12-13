@@ -8,18 +8,23 @@ public static partial class PmaProjectStore
     {
         public FileData[] All { get; } = files;
         public HashSet<string> TrackPaths { get; } = new(StringComparer.Ordinal);
-        public HashSet<string> ModelFiles { get; } = new(StringComparer.Ordinal);
+        public Dictionary<string, string> ModelByFile { get; } = new(StringComparer.Ordinal);
     }
-
-    private static string Parent(string path) => path[..(path.LastIndexOf('/') + 1)];
 
     // Paths are identities even when multiple files share one blob. Only the validated input
     // inventory supplies names and bytes. Never open a path supplied by an extension.
-    private static IEnumerable<FileData> RetainedAliases(PmaRetainedState retained,
+    private static IEnumerable<FileData> RetainedAliases(PmaRetainedState retained, PmaModelVersion[] models,
         IReadOnlyDictionary<string, JsonElement> extensions, List<FileData> staged, CancellationToken token)
     {
         var output = staged.ToDictionary(file => file.Path, StringComparer.OrdinalIgnoreCase);
         var referenced = new HashSet<string>(StringComparer.Ordinal);
+        // Route originals through the same collision check. Copying their entire directory
+        // into the stage could replace a newly generated manifest before comparison.
+        foreach (var model in models)
+        {
+            referenced.Add(model.OriginalSourcePath);
+            referenced.Add(model.OriginalModelPath);
+        }
         // An extension may be rewritten, renamed or added while retaining a package path.
         // Only the final selection determines which input names must still resolve.
         foreach (var value in extensions.Values)
@@ -28,18 +33,16 @@ public static partial class PmaProjectStore
             CollectNames(value, referenced);
         }
 
-        // Retain a referenced model with its local dependencies. Do not classify every
-        // sibling as live model data: a portable bundle can contain unbound sidecars.
-        var pinnedBundles = retained.Models.SelectMany(m => new[] { m.OriginalModelPath, m.EditedModelPath })
-            .Where(referenced.Contains).Select(Parent).Where(parent => parent.Length != 0).ToHashSet(StringComparer.Ordinal);
         foreach (var file in retained.Files.All)
         {
             token.ThrowIfCancellationRequested();
             string path = file.Path;
             if (path == "project.mmdscene") continue;
             bool managed = retained.Files.TrackPaths.Contains(path) || path.StartsWith(PmaAdditionalResources.Prefix, StringComparison.Ordinal);
-            bool pinned = referenced.Contains(path) || pinnedBundles.Contains(Parent(path));
-            if (!pinned && (managed || retained.Files.ModelFiles.Contains(path))) continue;
+            // A referenced model pins its verified bundle. Other siblings have independent identities.
+            retained.Files.ModelByFile.TryGetValue(path, out var model);
+            bool pinned = referenced.Contains(path) || (model is not null && referenced.Contains(model));
+            if (!pinned && (managed || model is not null)) continue;
 
             if (output.TryGetValue(path, out var existing))
             {
@@ -49,7 +52,7 @@ public static partial class PmaProjectStore
             }
             // Never resurrect media, motion or renderer resources that an edit or format filter removed.
             if (managed)
-                throw new InvalidDataException($"A retained extension still references a removed resource: {path}");
+                throw new InvalidDataException($"A retained package entry still references a removed resource: {path}");
             yield return file;
         }
     }

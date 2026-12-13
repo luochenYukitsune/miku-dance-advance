@@ -39,6 +39,9 @@ internal static class PortableModelAssets
         internal static Limits FromPma(PmaLoadOptions options) => new(options.MaxEntryBytes, options.MaxExpandedBytes);
     }
 
+    // Package loads also need the exact owner of each verified file when repacking.
+    internal sealed record Verification(Limits Limits, Dictionary<string, string> ModelByFile);
+
     internal sealed class Capture(string temporaryParent) : IDisposable
     {
         private string? temporary;
@@ -217,7 +220,8 @@ internal static class PortableModelAssets
         if (used.Count != hashes.Length) throw new JsonException("Portable model metadata contains an unused bundle.");
     }
 
-    internal static void Verify(string parent, string[]? hashes, IEnumerable<string> sources, CancellationToken token, Limits? limits = null)
+    internal static void Verify(string parent, string[]? hashes, IEnumerable<string> sources, CancellationToken token,
+        Limits? limits = null, Dictionary<string, string>? modelByFile = null)
     {
         limits ??= Limits.Default;
         if (hashes is null) return;
@@ -247,6 +251,12 @@ internal static class PortableModelAssets
                     throw new InvalidDataException($"Portable resource '{file.Name}' does not match its saved length/SHA256.");
             }
             if (!names.Contains(manifest.Model)) throw new JsonException("Portable manifest does not contain its model.");
+            if (modelByFile is not null)
+            {
+                string model = Relative(hash, manifest.Model);
+                modelByFile[Relative(hash, "manifest.json")] = model;
+                foreach (var file in manifest.Files) modelByFile[Relative(hash, file.Name)] = model;
+            }
         }
     }
 

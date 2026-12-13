@@ -22,10 +22,11 @@ public sealed partial class EditorProjectPersistenceRoutingTests
 
     // Author the legacy wire contract independently of the current scene and package writers.
     private static string Legacy(Fixture files, bool classic, int version = 9, int backend = 0, bool required = false,
-        bool mixed = false, bool collision = false)
+        bool mixed = false, bool collision = false, LegacyLayout? layout = null)
     {
         string path = files.Path(classic ? "source.pmc" : "source.pma");
         var actor = Guid.NewGuid();
+        string editedPath = layout is null ? EditedPath : layout.Directory + "model.pmx";
         byte[] model = PmxWriter.ToBytes(EditorRecoveryPmaIntegrationTests.Model());
         byte[] motion = VmdWriter.ToBytes(new VmdMotion { ModelName = "recovery", BoneKeyframes = [new() { BoneName = "root" }] });
         string sha256 = Digest(motion), assetPath = $"assets/motions/{sha256}.vmd";
@@ -35,7 +36,7 @@ public sealed partial class EditorProjectPersistenceRoutingTests
             layout = new
             {
                 format = "mmd-modern-static-scene", version = 1, selectedObjectId = actor,
-                objects = new[] { new { id = actor, name = "actor", sourcePath = "edited/model.pmx",
+                objects = new[] { new { id = actor, name = "actor", sourcePath = editedPath,
                     purpose = new { role = "Unspecified", environmentIndoor = (bool?)null },
                     position = new[] { 1, 2, 3 }, rotation = new[] { 0, 0, 0, 1 }, scale = 1 } },
                 lights = Array.Empty<object>(), selectedLightId = (Guid?)null
@@ -51,15 +52,22 @@ public sealed partial class EditorProjectPersistenceRoutingTests
             scene["media"] = JsonSerializer.SerializeToNode(new[] { new { id = Guid.NewGuid(), kind = 0,
                 assetPath = audio, sha256 = Digest(SampleAudio), name = "clip.wav", offsetTicks = -170, enabled = false } });
         }
+        if (layout?.BundleHash is { } hash)
+        {
+            scene["layout"]!["version"] = 2;
+            scene["layout"]!["portableModels"] = new JsonArray(hash);
+        }
         var data = new Dictionary<string, byte[]>
         {
             ["project.mmdscene"] = JsonSerializer.SerializeToUtf8Bytes(scene),
-            ["original/base.pmx"] = model, ["sources/original.pmx"] = model, ["edited/model.pmx"] = model,
+            ["original/base.pmx"] = model, ["sources/original.pmx"] = model, [editedPath] = model,
             [assetPath] = motion, [Standard] = Payload, [Alias] = Payload
         };
         if (version >= 7) data.Add(audio, SampleAudio);
+        if (layout is not null)
+            foreach (var pair in layout.Sidecars) data.Add(pair.Key, pair.Value);
         if (collision) data.Add("assets/models", Payload);
-        var note = new JsonObject { ["i"] = 9007199254740993L, ["paths"] = new JsonArray(Standard, Alias),
+        var note = layout?.Note ?? new JsonObject { ["i"] = 9007199254740993L, ["paths"] = new JsonArray(Standard, Alias),
             ["lookup"] = new JsonObject { ["edited/model.pmx"] = true } };
         var extensions = new JsonObject { [Note] = note };
         if (mixed) extensions[PmaProjectStore.ModernPluginExtensionsName] = JsonSerializer.SerializeToNode(
@@ -70,7 +78,8 @@ public sealed partial class EditorProjectPersistenceRoutingTests
             producer = "test", projectId = Guid.NewGuid(), projectPath = "project.mmdscene", projectSchema = version,
             files = data.Select(p => new { path = p.Key, length = p.Value.Length, sha256 = Digest(p.Value) }),
             models = new[] { new { objectId = actor, originalSourcePath = "sources/original.pmx",
-                originalModelPath = "original/base.pmx", editedModelPath = "edited/model.pmx" } },
+                originalModelPath = layout?.SharedOriginal == true ? editedPath : "original/base.pmx",
+                editedModelPath = editedPath } },
             requiredExtensions = required ? new[] { Note } : Array.Empty<string>(),
             optionalExtensions = extensions
         };
