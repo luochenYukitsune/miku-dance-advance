@@ -453,12 +453,25 @@ public static partial class PmaProjectStore
                     throw new InvalidDataException($"PMA file conflicts with a package directory: {path[..slash]}");
         if (!paths.Contains(manifest.ProjectPath) || zip.Entries.Count != blobs.Count + 1)
             throw new InvalidDataException("PMA contains missing project data or unreferenced blobs.");
-        var ids = new HashSet<Guid>();
-        foreach (var model in manifest.Models)
+        string ResolveModelFile(string path)
         {
+            ValidatePath(path);
+            return paths.TryGetValue(path, out var stored) ? stored
+                : throw new InvalidDataException("PMA model version refers to a missing file.");
+        }
+
+        var ids = new HashSet<Guid>();
+        for (int i = 0; i < manifest.Models.Length; i++)
+        {
+            var model = manifest.Models[i];
             if (model is null || model.ObjectId == Guid.Empty || !ids.Add(model.ObjectId)) throw new InvalidDataException("Invalid PMA model identity.");
-            foreach (string path in new[] { model.OriginalSourcePath, model.OriginalModelPath, model.EditedModelPath })
-            { ValidatePath(path); if (!paths.Contains(path)) throw new InvalidDataException("PMA model version refers to a missing file."); }
+            // Legacy originals may differ in case. Resolve them once, before ownership
+            // and reload checks. The edited path must still match the layout exactly.
+            string source = ResolveModelFile(model.OriginalSourcePath);
+            string original = ResolveModelFile(model.OriginalModelPath);
+            ResolveModelFile(model.EditedModelPath);
+            if (source != model.OriginalSourcePath || original != model.OriginalModelPath)
+                manifest.Models[i] = model with { OriginalSourcePath = source, OriginalModelPath = original };
         }
         if (manifest.OptionalExtensions.TryGetValue(SceneRenderingStyles.ExtensionName, out var styles))
             _ = PmaRenderingStyleState.Parse(styles, ids);

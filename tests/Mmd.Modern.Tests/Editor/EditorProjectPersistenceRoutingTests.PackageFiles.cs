@@ -12,11 +12,16 @@ public sealed partial class EditorProjectPersistenceRoutingTests
 {
     private const string EditedPath = "edited/model.pmx";
 
+    private static JsonNode ReadPackageManifest(ZipArchive zip)
+    {
+        using var input = zip.GetEntry("manifest.json")!.Open();
+        return JsonNode.Parse(input)!;
+    }
+
     private static JsonNode CheckPackageFiles(string path, Dictionary<string, byte[]> expected, params string[] absent)
     {
         using var zip = ZipFile.OpenRead(path);
-        using var input = zip.GetEntry("manifest.json")!.Open();
-        var manifest = JsonNode.Parse(input)!;
+        var manifest = ReadPackageManifest(zip);
         var files = manifest["files"]!.AsArray().ToDictionary(row => (string)row!["path"]!);
         foreach (var (name, bytes) in expected)
         {
@@ -230,13 +235,144 @@ public sealed partial class EditorProjectPersistenceRoutingTests
             Assert.Equal(replacement, File.ReadAllBytes(Path.Combine(Path.GetDirectoryName(reopened.SourcePath)!, toon)));
         }
         using var zip = ZipFile.OpenRead(copy);
-        using var input = zip.GetEntry("manifest.json")!.Open();
-        var manifest = JsonNode.Parse(input)!;
+        var manifest = ReadPackageManifest(zip);
         var version = Assert.Single(manifest["models"]!.AsArray())!;
         var hashes = manifest["files"]!.AsArray().ToDictionary(f => (string)f!["path"]!, f => (string)f!["sha256"]!);
         Assert.Equal(Digest(raw), hashes[(string)version["originalSourcePath"]!]);
         if (local) Assert.NotEqual("actor/model.pmd", (string)version["originalModelPath"]!);
         else Assert.Equal(Digest(initial), hashes["actor/" + name]);
+    }
+
+    private static void EditModelVersion(string path, Action<JsonNode> edit)
+    {
+        using var zip = ZipFile.Open(path, ZipArchiveMode.Update);
+        using var stream = zip.GetEntry("manifest.json")!.Open();
+        var manifest = JsonNode.Parse(stream)!;
+        edit(Assert.Single(manifest["models"]!.AsArray())!);
+        stream.SetLength(0);
+        stream.Position = 0;
+        JsonSerializer.Serialize(stream, manifest);
+    }
+
+    [Theory]
+    [InlineData(false, "sources/original.pmx", "original/base.pmx", false)]
+    [InlineData(true, "sources/original.pmx", "original/base.pmx", false)]
+    [InlineData(false, "sources/ORIGINAL.pmx", "original/base.pmx", false)]
+    [InlineData(true, "sources/ORIGINAL.pmx", "original/base.pmx", false)]
+    [InlineData(false, "sources/original.pmx", "Original/BASE.pmx", false)]
+    [InlineData(true, "sources/original.pmx", "Original/BASE.pmx", false)]
+    [InlineData(false, "INITIAL/raw.pmx", "initial/RAW.PMX", true)]
+    [InlineData(true, "INITIAL/raw.pmx", "initial/RAW.PMX", true)]
+    public void UpgradeResolvesModelVersionToStoredSpelling(bool classic, string raw, string original, bool sameFile)
+    {
+        using var files = new Fixture();
+        using var workspace = classic ? files.Workspace() : new EditorProjectWorkspace { PackageCacheDirectory = files.Path("cache") };
+        const string shared = "Initial/Raw.pmx";
+        byte[] model = PmxWriter.ToBytes(EditorRecoveryPmaIntegrationTests.Model());
+        byte[] backup = PmxWriter.ToBytes(EditorMaterialReloadTests.ModelWithDiffuseAndToon(System.Numerics.Vector4.One, 2));
+        var note = new JsonObject { ["unrelated"] = "EDITED/model.pmx" };
+        var sidecars = new Dictionary<string, byte[]>
+        {
+            [shared] = backup, ["Initial/diffuse.bmp"] = EditorMaterialReloadTests.Bmp24(1, 2, 51)
+        };
+        string source = Legacy(files, classic, layout: new("edited/", sidecars, note));
+        EditModelVersion(source, version =>
+        {
+            version["originalSourcePath"] = raw;
+            version["originalModelPath"] = original;
+        });
+        byte[] before = File.ReadAllBytes(source);
+        string copy = files.Path("copy" + Path.GetExtension(source));
+        void CheckCopy()
+        {
+            var expected = new Dictionary<string, byte[]>(sidecars);
+            if (!sameFile)
+            {
+                expected.Add("sources/original.pmx", model);
+                expected.Add("original/base.pmx", model);
+            }
+            Assert.True(JsonNode.DeepEquals(note, CheckPackageFiles(copy, expected, EditedPath)));
+            using var zip = ZipFile.OpenRead(copy);
+            var version = Assert.Single(ReadPackageManifest(zip)["models"]!.AsArray())!;
+            Assert.Equal(sameFile ? shared : "sources/original.pmx", (string)version["originalSourcePath"]!);
+            Assert.Equal(sameFile ? shared : "original/base.pmx", (string)version["originalModelPath"]!);
+        }
+        workspace.Open(source, Token);
+        workspace.Save(copy, Token);
+        CheckCopy();
+        workspace.New();
+        workspace.Open(copy, Token);
+        workspace.Edit(edit => edit.Settings = edit.Settings with { Height = 785 });
+        workspace.Save(copy, Token);
+        CheckCopy();
+        workspace.New();
+        workspace.Open(copy, Token);
+        Assert.Equal(785, workspace.Session!.Settings.Height);
+        Assert.Equal(before, File.ReadAllBytes(source));
+    }
+
+    [Theory]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    public async Task UpgradeResolvesModelVersionBeforeReloadingSharedTexture(bool classic, bool sharedSource)
+    {
+        using var files = new Fixture();
+        using var workspace = classic ? files.Workspace() : new EditorProjectWorkspace { PackageCacheDirectory = files.Path("cache") };
+        const string texture = "edited/diffuse.bmp";
+        byte[] edited = PmxWriter.ToBytes(EditorMaterialReloadTests.ModelWithDiffuseAndToon(System.Numerics.Vector4.One, 1));
+        var note = new JsonObject { ["unrelated"] = "edited/DIFFUSE.bmp" };
+        string source = Legacy(files, classic, layout: new("edited/", new() { [texture] = EditorMaterialReloadTests.Bmp24(1, 2, 31) }, note),
+            editedModels: new Dictionary<string, byte[]> { [EditedPath] = edited });
+        EditModelVersion(source, version =>
+        {
+            version["originalSourcePath"] = sharedSource ? "edited/MODEL.pmx" : "sources/original.pmx";
+            version["originalModelPath"] = "EDITED/model.pmx";
+        });
+        workspace.Open(source, Token);
+        var actor = Assert.Single(workspace.Session!.Objects);
+        Assert.Equal((byte)31, EditorMaterialReloadTests.DiffuseRed(actor.Source, 0));
+        byte[] replacement = EditorMaterialReloadTests.Bmp24(1, 2, 211);
+        File.WriteAllBytes(Path.Combine(Path.GetDirectoryName(actor.SourcePath)!, "diffuse.bmp"), replacement);
+        Assert.Equal(1, (await workspace.ReloadAllMaterialsAsync(Token)).ReloadedModelCount);
+        string copy = files.Path("copy" + Path.GetExtension(source));
+        workspace.Save(copy, Token);
+        workspace.New();
+        workspace.Open(copy, Token);
+        Assert.Equal((byte)211, EditorMaterialReloadTests.DiffuseRed(Assert.Single(workspace.Session.Objects).Source, 0));
+
+        // Reopening displays the edited model. Check the usable original independently.
+        using var zip = ZipFile.OpenRead(copy);
+        var manifest = ReadPackageManifest(zip);
+        var version = Assert.Single(manifest["models"]!.AsArray())!;
+        string original = (string)version["originalModelPath"]!;
+        string raw = sharedSource ? EditedPath : "sources/original.pmx";
+        Assert.Equal(raw, (string)version["originalSourcePath"]!);
+        var file = Assert.Single(manifest["files"]!.AsArray(), row => (string)row!["path"]! == original)!;
+        using var blob = zip.GetEntry("blobs/" + (string)file["sha256"]!)!.Open();
+        var model = PmxReader.Read(blob);
+        string diffuse = original[..(original.LastIndexOf('/') + 1)] + model.Textures[model.Materials[0].TextureIndex];
+        var expected = new Dictionary<string, byte[]>
+        {
+            [raw] = sharedSource ? edited : PmxWriter.ToBytes(EditorRecoveryPmaIntegrationTests.Model()),
+            [diffuse] = replacement
+        };
+        Assert.True(JsonNode.DeepEquals(note, CheckPackageFiles(copy, expected, texture)));
+    }
+
+    [Theory]
+    [InlineData(false, "editedModelPath", "edited/MODEL.pmx")]
+    [InlineData(true, "editedModelPath", "edited/MODEL.pmx")]
+    [InlineData(false, "originalSourcePath", "sources/absent.pmx")]
+    [InlineData(true, "originalModelPath", "../edited/model.pmx")]
+    public void UpgradeResolvesModelVersionWithoutAcceptingInvalidPaths(bool classic, string field, string value)
+    {
+        using var files = new Fixture();
+        using var workspace = classic ? files.Workspace() : new EditorProjectWorkspace { PackageCacheDirectory = files.Path("cache") };
+        string source = Legacy(files, classic);
+        EditModelVersion(source, version => version[field] = value);
+        Assert.Throws<InvalidDataException>(() => workspace.Open(source, Token));
     }
 
     private sealed record LegacyLayout(string Directory, Dictionary<string, byte[]> Sidecars, JsonObject Note,
