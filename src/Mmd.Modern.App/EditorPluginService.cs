@@ -302,8 +302,10 @@ internal sealed class EditorPluginService : IAsyncDisposable
         return false;
     }
 
+    private bool IsBundled(PluginInfo plugin) => isDefaultPlugin?.Invoke(plugin) == true;
+
     public bool IsBundledDefaultPlugin(string pluginId)
-        => isDefaultPlugin is not null && Manager.Plugins.Any(p => p.Id == pluginId && isDefaultPlugin(p));
+        => Manager.Plugins.Any(p => p.Id == pluginId && IsBundled(p));
 
     public D3D12ViewStyleCatalog BuildActiveStyleCatalog(string? language = null)
     {
@@ -538,10 +540,14 @@ internal sealed class EditorPluginService : IAsyncDisposable
     private async Task RestoreAsync(Grant[] grants, CancellationToken token)
     {
         var approved = grants.ToDictionary(grant => grant.Id, StringComparer.Ordinal);
-        bool MayStart(PluginInfo plugin) =>
-            plugin.Package is not null && !disabledDefaults.Contains(plugin.Id) &&
-            (isDefaultPlugin?.Invoke(plugin) == true ||
-             approved.TryGetValue(plugin.Id, out var grant) && grant.Identity == EditorPluginAuthorization.Grant(plugin));
+        bool MayStart(PluginInfo plugin)
+        {
+            if (plugin.Package is null) return false;
+            // A default opt-out and a grant for another package with the same ID can coexist.
+            if (IsBundled(plugin)) return !disabledDefaults.Contains(plugin.Id);
+            return approved.TryGetValue(plugin.Id, out var grant) && !grant.FromBundle &&
+                grant.Identity == EditorPluginAuthorization.Grant(plugin);
+        }
 
         foreach (var plugin in Manager.Plugins)
         {
@@ -619,7 +625,7 @@ internal sealed class EditorPluginService : IAsyncDisposable
             if (enabled && result.Succeeded && disabledDefaults.Count != 0)
             {
                 foreach (var plugin in Manager.Plugins)
-                    if (plugin.State == PluginState.Active && isDefaultPlugin?.Invoke(plugin) == true)
+                    if (plugin.State == PluginState.Active && IsBundled(plugin))
                         disabledDefaults.Remove(plugin.Id);
             }
             else if (!enabled && IsBundledDefaultPlugin(id) &&
@@ -770,7 +776,9 @@ internal sealed class EditorPluginService : IAsyncDisposable
 
     private const int PreferenceSchema = 2;
     private const int MaximumPreferenceBytes = 512 * 1024;
-    private sealed record Grant(string Id, string Identity);
+    // Keep the full active list without turning a build's defaults into portable user consent.
+    private sealed record Grant(string Id, string Identity,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool FromBundle = false);
 
     private Enablement ReadPreferences()
     {
@@ -798,7 +806,7 @@ internal sealed class EditorPluginService : IAsyncDisposable
         byte[] bytes = JsonSerializer.SerializeToUtf8Bytes(new Enablement(PreferenceSchema,
             Manager.Plugins.Where(plugin => plugin.State == PluginState.Active)
                 .OrderBy(plugin => plugin.Id, StringComparer.Ordinal)
-                .Select(plugin => new Grant(plugin.Id, EditorPluginAuthorization.Grant(plugin))).ToArray(),
+                .Select(plugin => new Grant(plugin.Id, EditorPluginAuthorization.Grant(plugin), IsBundled(plugin))).ToArray(),
             disabled), JsonOptions);
         string directory = Path.GetDirectoryName(preferencesPath)!;
         Directory.CreateDirectory(directory);

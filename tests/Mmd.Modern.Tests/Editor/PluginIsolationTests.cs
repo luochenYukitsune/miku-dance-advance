@@ -82,16 +82,175 @@ public sealed class PluginIsolationTests
         Assert.Null(next.Diagnostic);
     }
 
-    private static string StageOfficial(string bundle)
+    private static string StageOfficial(string bundle, string id = Official)
     {
-        string style = Directory.CreateDirectory(Path.Combine(bundle, Official)).FullName;
-        foreach (string file in Directory.EnumerateFiles(Path.Combine(AppContext.BaseDirectory, "plugins", Official)))
+        string style = Directory.CreateDirectory(Path.Combine(bundle, id)).FullName;
+        foreach (string file in Directory.EnumerateFiles(Path.Combine(AppContext.BaseDirectory, "plugins", id)))
             File.Copy(file, Path.Combine(style, Path.GetFileName(file)));
         return style;
     }
 
     private EditorPluginService WithBundle(string bundle) => new(Packages, Preferences,
         new(new(0, 2, 0), 3, "en"), [bundle], PluginPackage.CreateBundlePolicy(typeof(EditorPluginService).Assembly, bundle));
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task ReplacementNeedsItsOwnGrantAndLeavesTheOriginalDefaultDisabled(bool userRoot, bool viaDependency)
+    {
+        const string unrelated = "mda.style.endfield";
+        string bundle = Path.Combine(root, "plugins");
+        string original = StageOfficial(bundle);
+        StageOfficial(bundle, unrelated);
+        await using (var first = WithBundle(bundle))
+        {
+            await first.InitializeAsync(Token);
+            Assert.True((await first.DisablePluginAsync(Official, Token)).Succeeded);
+            Assert.True((await first.DisablePluginAsync(unrelated, Token)).Succeeded);
+        }
+
+        string parked = Path.Combine(root, "parked");
+        if (userRoot) Directory.Move(original, parked);
+        string replacement = userRoot ? Stage(Packages, Official) : original;
+        string resource = Path.Combine(replacement, "extra.txt");
+        File.WriteAllText(resource, "replacement");
+        if (viaDependency) Stage(Packages, dependency: Official);
+
+        void Check(EditorPluginService service, bool active, bool bundled = false)
+        {
+            Assert.Equal(bundled, service.IsBundledDefaultPlugin(Official));
+            PluginState State(string id) => Assert.Single(service.Manager.Plugins, p => p.Id == id).State;
+            Assert.Equal(PluginState.Disabled, State(unrelated));
+            var expected = active ? PluginState.Active : PluginState.Disabled;
+            Assert.Equal(expected, State(Official));
+            if (viaDependency) Assert.Equal(expected, State(Id));
+        }
+
+        async Task Restart(bool active, bool bundled = false)
+        {
+            await using var service = WithBundle(bundle);
+            await service.InitializeAsync(Token);
+            Check(service, active, bundled);
+            Assert.True((await service.RefreshAsync(Token)).Succeeded);
+            Check(service, active, bundled);
+        }
+
+        await using (var approve = WithBundle(bundle))
+        {
+            await approve.InitializeAsync(Token);
+            Check(approve, false);
+            var result = await approve.EnablePluginAsync(viaDependency ? Id : Official, Token);
+            Assert.True(result.Succeeded, result.Diagnostic);
+            Check(approve, true);
+        }
+        await Restart(true);
+        Directory.Move(replacement, replacement + "-moved");
+        await Restart(false);
+        Directory.Move(replacement + "-moved", replacement);
+        File.WriteAllText(resource, "different bytes");
+        await Restart(false);
+
+        if (userRoot)
+        {
+            Directory.Move(replacement, Path.Combine(root, "removed"));
+            Directory.Move(parked, original);
+        }
+        else File.Delete(resource);
+        await Restart(false, bundled: true);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ReplacementGrantDoesNotSurviveRevocationOrRollback(bool failStart)
+    {
+        string bundle = Path.Combine(root, "plugins");
+        StageOfficial(bundle);
+        await using (var first = WithBundle(bundle))
+        {
+            await first.InitializeAsync(Token);
+            Assert.True((await first.DisablePluginAsync(Official, Token)).Succeeded);
+        }
+
+        string replacement = Stage(Packages, Official);
+        Stage(Packages, dependency: Official, entryType: failStart
+            ? "Mmd.Modern.PluginFixture.FailingStartPlugin" : "Mmd.Modern.PluginFixture.CommandPlugin");
+        await using (var alternate = Service())
+        {
+            await alternate.InitializeAsync(Token);
+            var result = await alternate.EnablePluginAsync(Id, Token);
+            Assert.True(File.Exists(replacement + ".constructed.txt"));
+            if (failStart)
+            {
+                Assert.False(result.Succeeded);
+                Assert.Contains("intentional-start-failure", result.Diagnostic);
+            }
+            else
+            {
+                Assert.True(result.Succeeded, result.Diagnostic);
+                Assert.True((await alternate.DisablePluginAsync(Id, Token)).Succeeded);
+                Assert.True((await alternate.DisablePluginAsync(Official, Token)).Succeeded);
+            }
+        }
+        File.Delete(replacement + ".constructed.txt");
+        await using (var restart = Service())
+        {
+            await restart.InitializeAsync(Token);
+            Assert.Equal(2, restart.Manager.Plugins.Count);
+            Assert.All(restart.Manager.Plugins, p => Assert.Equal(PluginState.Disabled, p.State));
+            Assert.False(File.Exists(replacement + ".constructed.txt"));
+        }
+        Directory.Move(replacement, Path.Combine(root, "removed"));
+        await using var restored = WithBundle(bundle);
+        await restored.InitializeAsync(Token);
+        Assert.True(restored.IsBundledDefaultPlugin(Official));
+        Assert.Equal(PluginState.Disabled, Assert.Single(restored.Manager.Plugins, p => p.Id == Official).State);
+    }
+
+    [Fact]
+    public async Task DefaultStartupDoesNotGrantExplicitTrustWhenBundleRecognitionChanges()
+    {
+        string bundle = Path.Combine(root, "plugins");
+        StageOfficial(bundle);
+        Stage(Packages);
+        await using (var first = WithBundle(bundle))
+        {
+            await first.InitializeAsync(Token);
+            Assert.True(first.IsBundledDefaultPlugin(Official));
+            Assert.True((await first.EnablePluginAsync(Id, Token)).Succeeded);
+        }
+
+        // Same bytes and directory, but this host does not recognize that directory as its bundle.
+        await using var next = Service(bundle);
+        await next.InitializeAsync(Token);
+        Assert.False(next.IsBundledDefaultPlugin(Official));
+        Assert.Equal(PluginState.Disabled, Assert.Single(next.Manager.Plugins, p => p.Id == Official).State);
+        Assert.Equal(PluginState.Active, Assert.Single(next.Manager.Plugins, p => p.Id == Id).State);
+    }
+
+    [Fact]
+    public async Task ExplicitGrantCannotOverrideAnOptOutWhenTheSameFilesBecomeBundledAgain()
+    {
+        string bundle = Path.Combine(root, "plugins");
+        StageOfficial(bundle);
+        await using (var first = WithBundle(bundle))
+        {
+            await first.InitializeAsync(Token);
+            Assert.True((await first.DisablePluginAsync(Official, Token)).Succeeded);
+        }
+        await using (var alternate = Service(bundle))
+        {
+            await alternate.InitializeAsync(Token);
+            Assert.False(alternate.IsBundledDefaultPlugin(Official));
+            Assert.True((await alternate.EnablePluginAsync(Official, Token)).Succeeded);
+        }
+        await using var next = WithBundle(bundle);
+        await next.InitializeAsync(Token);
+        Assert.True(next.IsBundledDefaultPlugin(Official));
+        Assert.Equal(PluginState.Disabled, Assert.Single(next.Manager.Plugins).State);
+    }
 
     [Fact]
     public async Task FailedDirectReapprovalDoesNotEraseAnOptOut()
