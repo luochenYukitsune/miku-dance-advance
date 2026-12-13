@@ -1339,7 +1339,7 @@
   "Mda.Text.FileDrop.InvalidSelection": "Drop up to 32 MDA/MMD project, model, motion or pose files at a time.",
   "Mda.Text.FileDrop.ProjectAlone": "Drop a project file on its own. You can add models or motions after opening it.",
   "Mda.Text.Plugins.Title": "Plugins",
-  "Mda.Text.Plugins.Intro": "Install and manage extensions. Only use plugins you trust.",
+  "Mda.Text.Plugins.Intro": "Only API 3 is supported. Adapt and recompile older plugins. Enabling a plugin runs it and its dependencies in the editor process. Only enable trusted packages.",
   "Mda.Text.Plugins.Installed": "Installed plugins",
   "Mda.Text.Plugins.Folder": "Plugin folder",
   "Mda.Text.Plugins.NoCommands": "This plugin has no commands to run here.",

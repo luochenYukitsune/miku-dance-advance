@@ -7,7 +7,7 @@ CI 用：编译测试和发布都需要的原生依赖（Bullet 刚体、Bullet 
   <Output>/rigid/mmd_bullet.dll
   <Output>/soft/mmd_bullet_soft.dll
   <Output>/mikk/mmd_mikktspace.dll
-  <Output>/dxc/dxc.exe、dxcompiler.dll、dxil.dll（逐个核对 tools/dxc/manifest.json 里的 SHA-256）
+  <Output>/dxc/dxc.exe、dxcompiler.dll、dxil.dll 和三份许可文本（逐个核对 tools/dxc/manifest.json 里的 SHA-256）
 在 GitHub Actions 中运行时，会把 MSBuild 参数和 MMD_DXC_PATH 写入 GITHUB_ENV，供后续步骤使用。
 #>
 [CmdletBinding()]
@@ -29,12 +29,8 @@ $zip = Join-Path $root 'dxc.zip'
 Invoke-WebRequest -Uri $pin.assetUrl -OutFile $zip -UseBasicParsing
 if ((Get-FileHash -LiteralPath $zip).Hash -ine $pin.assetSha256) { throw 'DXC 压缩包哈希不符。' }
 Expand-Archive -LiteralPath $zip -DestinationPath "$root/dxc-archive"
-New-Item -ItemType Directory -Force -Path "$root/dxc" | Out-Null
-foreach ($file in $pin.files) {
-    $path = Join-Path "$root/dxc-archive" $file.path
-    if ((Get-FileHash -LiteralPath $path).Hash -ine $file.sha256) { throw "DXC 文件哈希不符：$($file.path)" }
-    if ($file.path -like 'bin/x64/*') { Copy-Item -LiteralPath $path -Destination "$root/dxc" }
-}
+. (Join-Path $PSScriptRoot 'distribution-notices.ps1')
+Copy-DxcDistribution "$root/dxc-archive" "$root/dxc"
 
 $properties = "-p:BulletNativeLibrary=$root\rigid\mmd_bullet.dll -p:SoftBodyNativeLibrary=$root\soft\mmd_bullet_soft.dll -p:MikktspaceNativeLibrary=$($mikk.FullName)"
 if ($env:GITHUB_ENV) {

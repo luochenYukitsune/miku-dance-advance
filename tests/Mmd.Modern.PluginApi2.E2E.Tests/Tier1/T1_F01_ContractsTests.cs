@@ -45,7 +45,7 @@ public sealed partial class T1_F01_ContractsTests
     {
         var contractsAssembly = typeof(IMdaPlugin).Assembly;
         var asmName = contractsAssembly.GetName();
-        Assert.Equal(new Version(2, 0, 0, 0), asmName.Version);
+        Assert.Equal(new Version(3, 0, 0, 0), asmName.Version);
 
         foreach (var reference in contractsAssembly.GetReferencedAssemblies())
         {
@@ -74,7 +74,7 @@ public sealed partial class T1_F01_ContractsTests
     }
 
     [Fact]
-    public async Task T1_F01_02_MinimalApi2PluginDiscoversAndActivatesWithApiVersion2()
+    public async Task T1_F01_02_MinimalApi3PluginDiscoversAndActivatesWithApiVersion3()
     {
         using var scope = new E2ETempScope();
         string root = scope.Subdir("plugins");
@@ -91,8 +91,8 @@ public sealed partial class T1_F01_ContractsTests
             {
                 public ValueTask StartAsync(IPluginContext context, CancellationToken cancellationToken)
                 {
-                    if (context.Host.ApiVersion != 2)
-                        throw new System.InvalidOperationException($"Expected ApiVersion 2, got {context.Host.ApiVersion}.");
+                    if (context.Host.ApiVersion != 3)
+                        throw new System.InvalidOperationException($"Expected ApiVersion 3, got {context.Host.ApiVersion}.");
                     return ValueTask.CompletedTask;
                 }
 
@@ -109,12 +109,12 @@ public sealed partial class T1_F01_ContractsTests
                 Name = "E2E Minimal",
                 EntryAssembly = "E2E.MinimalPlugin.dll",
                 EntryType = "E2E.MinimalPlugin.MinimalPlugin",
-                ApiVersion = 2
+                ApiVersion = 3
             },
             source,
             cancellationToken: Token);
 
-        await using var manager = new PluginManager(new PluginHostInfo(new Version(0, 2, 0), 2, "en"), CreateStandardCapabilities());
+        await using var manager = new PluginManager(new PluginHostInfo(new Version(0, 2, 0), 3, "en"), CreateStandardCapabilities());
         var refresh = await manager.RefreshAsync([root], Token);
         Assert.True(refresh.Succeeded, refresh.Diagnostic);
 
@@ -216,7 +216,7 @@ public sealed partial class T1_F01_ContractsTests
         };
 
         await using var manager = new PluginManager(
-            new PluginHostInfo(new Version(0, 2, 0), 2, "en"),
+            new PluginHostInfo(new Version(0, 2, 0), 3, "en"),
             CreateStandardCapabilities(),
             registrations);
         Assert.True((await manager.RefreshAsync([root], Token)).Succeeded);
@@ -273,7 +273,7 @@ public sealed partial class T1_F01_ContractsTests
             source,
             cancellationToken: Token);
 
-        await using var manager = new PluginManager(new PluginHostInfo(new Version(0, 2, 0), 2, "en"), CreateStandardCapabilities());
+        await using var manager = new PluginManager(new PluginHostInfo(new Version(0, 2, 0), 3, "en"), CreateStandardCapabilities());
         Assert.True((await manager.RefreshAsync([root], Token)).Succeeded);
         Assert.True((await manager.EnableAsync("e2e.ext-snap", Token)).Succeeded);
 

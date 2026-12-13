@@ -16,7 +16,7 @@ public sealed class ExamplePluginTests
         foreach (string file in Directory.EnumerateFiles(Path.Combine(AppContext.BaseDirectory, "ExamplePlugin")))
             File.Copy(file, Path.Combine(plugin, Path.GetFileName(file)));
         Assert.False(File.Exists(Path.Combine(plugin, "Mmd.Modern.Plugins.Contracts.dll")));
-        await using var manager = new PluginManager(new(new(0, 1, 21), 2, "zh-CN"),
+        await using var manager = new PluginManager(new(new(0, 1, 21), 3, "zh-CN"),
             [new(PluginCapabilities.EditorCommands, typeof(IPluginCommand))]);
         Assert.True((await manager.RefreshAsync([directory], TestContext.Current.CancellationToken)).Succeeded);
         var enabled = await manager.EnableAsync("mda.hello", TestContext.Current.CancellationToken);
@@ -26,7 +26,7 @@ public sealed class ExamplePluginTests
         Assert.Equal("插件信息", command.Value.Title.Resolve("zh-CN"));
         Assert.Equal("Plugin Info", command.Value.Title.Resolve("en"));
         var ctx = new PluginCommandContext("zh-CN", WorkspaceSelectionSummary.Empty, null);
-        Assert.Equal("MDA 宿主版本：0.1.21\n插件接口版本：2",
+        Assert.Equal("MDA 宿主版本：0.1.21\n插件接口版本：3",
             (await command.Value.ExecuteAsync(ctx, TestContext.Current.CancellationToken)).Message);
         Assert.True((await manager.DisableAsync("mda.hello", TestContext.Current.CancellationToken)).Succeeded);
         Assert.Empty(manager.Extensions.GetExtensions<IPluginCommand>(PluginCapabilities.EditorCommands));
@@ -54,7 +54,7 @@ public sealed class ExamplePluginTests
             await using var eventBus = new PluginEventBus();
 
             await using var manager = new PluginManager(
-                new(new(0, 2, 0), 2, "zh-CN"),
+                new(new(0, 2, 0), 3, "zh-CN"),
                 [
                     new(PluginCapabilities.WorkspaceRead),
                     new(PluginCapabilities.WorkspaceScene),
@@ -89,7 +89,7 @@ public sealed class ExamplePluginTests
 
             var info = Assert.Single(manager.Plugins);
             Assert.Equal("mda.examples.api2-showcase", info.Id);
-            Assert.Equal("API 2 Full-Domain Showcase (Example)", info.GetDisplayName("en"));
+            Assert.Equal("API 3 Full-Domain Showcase (Example)", info.GetDisplayName("en"));
             Assert.NotNull(info.Capabilities);
             Assert.True(info.Capabilities!.Count >= 18);
 

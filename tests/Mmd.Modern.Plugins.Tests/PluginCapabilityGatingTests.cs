@@ -19,7 +19,7 @@ public sealed class PluginCapabilityGatingTests
         await using var eventBus = new PluginEventBus();
 
         await using var manager = new PluginManager(
-            new PluginHostInfo(new Version(0, 1, 22), 2, "zh-CN"),
+            new PluginHostInfo(new Version(0, 1, 22), 3, "zh-CN"),
             [
                 new PluginCapability(PluginCapabilities.EditorCommands, typeof(IPluginCommand)),
                 new PluginCapability(PluginCapabilities.StorageSettings),
@@ -79,7 +79,7 @@ public sealed class PluginCapabilityGatingTests
             [PluginCapabilities.EditorCommands, PluginCapabilities.StorageSettings]);
 
         await using var manager = new PluginManager(
-            new PluginHostInfo(new Version(0, 1, 22), 2, "zh-CN"),
+            new PluginHostInfo(new Version(0, 1, 22), 3, "zh-CN"),
             [
                 new PluginCapability(PluginCapabilities.EditorCommands, typeof(IPluginCommand)),
                 new PluginCapability(PluginCapabilities.StorageSettings)
@@ -101,7 +101,7 @@ public sealed class PluginCapabilityGatingTests
 
         // Manager constructed with 2-arg ctor (no service factories registered).
         await using var manager = new PluginManager(
-            new PluginHostInfo(new Version(0, 1, 22), 2, "zh-CN"),
+            new PluginHostInfo(new Version(0, 1, 22), 3, "zh-CN"),
             [new PluginCapability(PluginCapabilities.EditorCommands, typeof(IPluginCommand))]);
 
         Assert.True((await manager.RefreshAsync([workspace.Root], TestContext.Current.CancellationToken)).Succeeded);
@@ -123,7 +123,7 @@ public sealed class PluginCapabilityGatingTests
 
         // Deliberately misconfigured host registration: requires only editor.commands for IPluginSettingsStorage.
         await using var manager = new PluginManager(
-            new PluginHostInfo(new Version(0, 1, 22), 2, "zh-CN"),
+            new PluginHostInfo(new Version(0, 1, 22), 3, "zh-CN"),
             [
                 new PluginCapability(PluginCapabilities.EditorCommands, typeof(IPluginCommand)),
                 new PluginCapability(PluginCapabilities.StorageSettings)
@@ -176,7 +176,7 @@ public sealed class PluginCapabilityGatingTests
                 version = "1.0.0",
                 entryAssembly = "Mmd.Modern.PluginFixture.dll",
                 entryType,
-                apiVersion = 2,
+                apiVersion = 3,
                 minimumHostVersion = "0.1.0",
                 dependencies = Array.Empty<object>(),
                 capabilities

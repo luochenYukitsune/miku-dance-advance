@@ -29,6 +29,8 @@ public sealed record PluginInfo(
     IReadOnlyDictionary<string, string>? LocalizedNames = null,
     IReadOnlyDictionary<string, string>? LocalizedDescriptions = null)
 {
+    public PluginPackage? Package { get; init; }
+
     public string GetDisplayName(string? language) =>
         new LocalizedText(Name, LocalizedNames).Resolve(language);
 

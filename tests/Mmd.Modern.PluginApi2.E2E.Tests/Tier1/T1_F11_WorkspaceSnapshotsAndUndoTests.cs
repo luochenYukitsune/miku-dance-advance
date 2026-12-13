@@ -156,7 +156,7 @@ public sealed class T1_F11_WorkspaceSnapshotsAndUndoTests
         await using var pluginSvc = new EditorPluginService(
             pluginRoot,
             scope.FilePath("plugins/enabled.json"),
-            new PluginHostInfo(new Version(0, 2, 0), 2, "en"));
+            new PluginHostInfo(new Version(0, 2, 0), 3, "en"));
         await pluginSvc.InitializeAsync(Token);
         Assert.True((await pluginSvc.EnablePluginAsync("e2e.mat-styles", Token)).Succeeded);
 

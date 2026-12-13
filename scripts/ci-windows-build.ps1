@@ -53,12 +53,9 @@ for ($attempt = 1; ; $attempt++) {
 }
 if ((Get-FileHash $dxcZip).Hash -ine $pin.assetSha256) { throw 'DXC archive hash mismatch' }
 Expand-Archive $dxcZip "$work/dxc"
-New-Item -ItemType Directory "$output/tools/dxc" -Force | Out-Null
-foreach ($file in $pin.files) {
-    $path = Join-Path "$work/dxc" $file.path
-    if ((Get-FileHash $path).Hash -ine $file.sha256) { throw "DXC file hash mismatch: $($file.path)" }
-    Copy-Item $path "$output/tools/dxc"
-}
+. (Join-Path $PSScriptRoot 'distribution-notices.ps1')
+Copy-DxcDistribution "$work/dxc" "$output/tools/dxc"
+Assert-BulletNotices $output
 # The SDK copies a synthetic fixture by default; development packages don't need it.
 $fixturePath = Join-Path $output 'fixtures'
 if (Test-Path -LiteralPath $fixturePath) { Remove-Item -LiteralPath $fixturePath -Recurse -Force }

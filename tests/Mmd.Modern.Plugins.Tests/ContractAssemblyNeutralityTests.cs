@@ -24,10 +24,10 @@ public sealed class ContractAssemblyNeutralityTests
     ];
 
     [Fact]
-    public void Contracts_assembly_is_v2_and_references_only_bcl_and_system_numerics()
+    public void Contracts_assembly_is_v3_and_references_only_bcl_and_system_numerics()
     {
         var assembly = typeof(IMdaPlugin).Assembly;
-        Assert.Equal(new Version(2, 0, 0, 0), assembly.GetName().Version);
+        Assert.Equal(new Version(3, 0, 0, 0), assembly.GetName().Version);
 
         var references = assembly.GetReferencedAssemblies();
         Assert.NotEmpty(references);

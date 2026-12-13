@@ -157,10 +157,10 @@ public sealed class CustomInkCelStyleDefinition : RenderingStyleDefinitionBase, 
             Parameters: Array.Empty<StyleParameterDescriptor>(),
             TextureInputs: Array.Empty<StyleTextureSlotDescriptor>(),
             Description: LocalizedText.From(
-                "Opt-in API 2 outline color hook that tints material outlines toward sumi ink.",
-                zhCn: "可选 API 2 描边颜色钩子：将材质描边向暖墨色调染色。",
-                en: "Opt-in API 2 outline color hook that tints material outlines toward sumi ink.",
-                ja: "選択式 API 2 輪郭カラーフック：マテリアル輪郭を墨色へティントします。"))
+                "Opt-in API 3 outline color hook that tints material outlines toward sumi ink.",
+                zhCn: "可选 API 3 描边颜色钩子：将材质描边向暖墨色调染色。",
+                en: "Opt-in API 3 outline color hook that tints material outlines toward sumi ink.",
+                ja: "選択式 API 3 輪郭カラーフック：マテリアル輪郭を墨色へティントします。"))
     ];
 
     // Custom HLSL implementing MDA's documented style hooks:

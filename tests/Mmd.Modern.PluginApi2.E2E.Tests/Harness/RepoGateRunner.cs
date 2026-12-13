@@ -461,7 +461,7 @@ public static class RepoGateRunner
             {
                 var root = doc.RootElement;
                 Assert.Equal(1, root.GetProperty("schemaVersion").GetInt32());
-                Assert.Equal(2, root.GetProperty("apiVersion").GetInt32());
+                Assert.Equal(3, root.GetProperty("apiVersion").GetInt32());
                 Assert.Equal(pluginId, root.GetProperty("id").GetString());
                 Assert.Equal(entryAssembly, root.GetProperty("entryAssembly").GetString());
                 Assert.True(
@@ -507,7 +507,7 @@ public static class RepoGateRunner
                 var asm = alc.LoadFromAssemblyPath(Path.GetFullPath(dllPath));
                 var refs = asm.GetReferencedAssemblies();
                 var contractsRef = Assert.Single(refs, static r => string.Equals(r.Name, "Mmd.Modern.Plugins.Contracts", StringComparison.Ordinal));
-                Assert.Equal(new Version(2, 0, 0, 0), contractsRef.Version);
+                Assert.Equal(new Version(3, 0, 0, 0), contractsRef.Version);
 
                 string runtimeDir = Path.GetDirectoryName(typeof(object).Assembly.Location)!;
                 var bclAllowlist = new HashSet<string>(

@@ -417,7 +417,7 @@ public sealed class T1_F13_MenusAndCommandsTests
         var service = new EditorPluginService(
             pluginsRoot,
             scope.FilePath("plugins/enabled.json"),
-            new PluginHostInfo(new Version(0, 2, 0), 2, EditorLocalization.CurrentLanguage),
+            new PluginHostInfo(new Version(0, 2, 0), 3, EditorLocalization.CurrentLanguage),
             tracksAppLanguage: true);
         await service.InitializeAsync(Token);
         var enable = await service.EnablePluginAsync("e2e.ui-menus", Token);

@@ -26,7 +26,7 @@ public sealed class PluginManagerTests
         Assert.Equal("probe", plugin.Id);
         Assert.Equal(PluginState.Disabled, plugin.State);
         Assert.Equal(Path.GetFullPath(directory), Path.GetFullPath(plugin.Directory));
-        Assert.False(File.Exists(Path.Combine(directory, "constructed.txt")));
+        Assert.False(File.Exists(directory + ".constructed.txt"));
         Assert.Empty(manager.Extensions.GetExtensions<IPluginCommand>(Commands));
     }
 
@@ -38,17 +38,18 @@ public sealed class PluginManagerTests
         await using var manager = CreateManager();
         Assert.True((await manager.RefreshAsync([workspace.Root], TestContext.Current.CancellationToken)).Succeeded);
 
-        Assert.True((await manager.EnableAsync("probe", TestContext.Current.CancellationToken)).Succeeded);
+        var activation = await manager.EnableAsync("probe", TestContext.Current.CancellationToken);
+        Assert.True(activation.Succeeded, activation.Diagnostic);
         Assert.Equal(PluginState.Active, Find(manager, "probe").State);
         Assert.Equal("private-dependency:probe|collectible=True|privateSameContext=True", await ExecuteOnlyCommand(manager));
-        Assert.Equal("CommandPlugin", File.ReadAllText(Path.Combine(directory, "constructed.txt")));
+        Assert.Equal("CommandPlugin", File.ReadAllText(directory + ".constructed.txt"));
 
         Assert.True((await manager.DisableAsync("probe", TestContext.Current.CancellationToken)).Succeeded);
 
         Assert.Equal(PluginState.Disabled, Find(manager, "probe").State);
         Assert.Empty(manager.Extensions.GetExtensions<IPluginCommand>(Commands));
-        Assert.True(File.Exists(Path.Combine(directory, "stopped.txt")));
-        Assert.True(File.Exists(Path.Combine(directory, "disposed.txt")));
+        Assert.True(File.Exists(directory + ".stopped.txt"));
+        Assert.True(File.Exists(directory + ".disposed.txt"));
     }
 
     [Fact(Timeout = 15_000)]
@@ -57,18 +58,18 @@ public sealed class PluginManagerTests
         var workspace = new FixtureWorkspace();
         var dependency = workspace.AddPlugin("base", version: "1.5.0");
         var consumer = workspace.AddPlugin("consumer", dependencies: [new Dependency("base", "1.0.0", "1.5.0")]);
-        File.WriteAllText(Path.Combine(consumer, "require-start-marker.txt"), Path.Combine(dependency, "started.txt"));
+        File.WriteAllText(Path.Combine(consumer, "require-start-marker.txt"), dependency + ".started.txt");
         await using var manager = CreateManager();
         Assert.True((await manager.RefreshAsync([workspace.Root], TestContext.Current.CancellationToken)).Succeeded);
 
         Assert.True((await manager.EnableAsync("consumer", TestContext.Current.CancellationToken)).Succeeded);
 
         Assert.Equal(PluginState.Active, Find(manager, "base").State);
-        Assert.Equal("private-dependency:base", File.ReadAllText(Path.Combine(consumer, "dependency-observed.txt")));
+        Assert.Equal("private-dependency:base", File.ReadAllText(consumer + ".dependency-observed.txt"));
         Assert.Equal(2, manager.Extensions.GetExtensions<IPluginCommand>(Commands).Count);
         Assert.False((await manager.DisableAsync("base", TestContext.Current.CancellationToken)).Succeeded);
         Assert.Equal(PluginState.Active, Find(manager, "base").State);
-        Assert.False(File.Exists(Path.Combine(dependency, "stopped.txt")));
+        Assert.False(File.Exists(dependency + ".stopped.txt"));
 
         Assert.True((await manager.DisableAsync("consumer", TestContext.Current.CancellationToken)).Succeeded);
         Assert.True((await manager.DisableAsync("base", TestContext.Current.CancellationToken)).Succeeded);
@@ -95,18 +96,18 @@ public sealed class PluginManagerTests
         Assert.Equal(PluginState.Disabled, Find(manager, "fresh").State);
         Assert.Equal(PluginState.Failed, Find(manager, "failing").State);
         Assert.Equal("existing", Assert.Single(manager.Extensions.GetExtensions<IPluginCommand>(Commands)).PluginId);
-        Assert.False(File.Exists(Path.Combine(existing, "stopped.txt")));
-        Assert.False(File.Exists(Path.Combine(existing, "disposed.txt")));
-        Assert.True(File.Exists(Path.Combine(fresh, "stopped.txt")));
-        Assert.True(File.Exists(Path.Combine(fresh, "disposed.txt")));
-        Assert.True(File.Exists(Path.Combine(failing, "started.txt")));
-        Assert.True(File.Exists(Path.Combine(failing, "stopped.txt")));
-        Assert.True(File.Exists(Path.Combine(failing, "disposed.txt")));
+        Assert.False(File.Exists(existing + ".stopped.txt"));
+        Assert.False(File.Exists(existing + ".disposed.txt"));
+        Assert.True(File.Exists(fresh + ".stopped.txt"));
+        Assert.True(File.Exists(fresh + ".disposed.txt"));
+        Assert.True(File.Exists(failing + ".started.txt"));
+        Assert.True(File.Exists(failing + ".stopped.txt"));
+        Assert.True(File.Exists(failing + ".disposed.txt"));
     }
 
     [Theory(Timeout = 15_000)]
     [InlineData("api")]
-    [InlineData("api-3")]
+    [InlineData("api-4")]
     [InlineData("host-version")]
     [InlineData("dependency-version")]
     [InlineData("cycle")]
@@ -120,8 +121,8 @@ public sealed class PluginManagerTests
             case "api":
                 directory = workspace.AddPlugin("invalid", apiVersion: 1);
                 break;
-            case "api-3":
-                directory = workspace.AddPlugin("invalid", apiVersion: 3);
+            case "api-4":
+                directory = workspace.AddPlugin("invalid", apiVersion: 4);
                 break;
             case "host-version":
                 directory = workspace.AddPlugin("invalid", minimumHostVersion: "99.0.0");
@@ -146,9 +147,9 @@ public sealed class PluginManagerTests
         var rejected = Assert.Single(manager.Plugins, p => Path.GetFullPath(p.Directory) == Path.GetFullPath(directory));
         Assert.Equal(PluginState.Incompatible, rejected.State);
         Assert.False((await manager.EnableAsync("invalid", TestContext.Current.CancellationToken)).Succeeded);
-        Assert.False(File.Exists(Path.Combine(directory, "constructed.txt")));
+        Assert.False(File.Exists(directory + ".constructed.txt"));
         Assert.All(Directory.EnumerateDirectories(workspace.Root), pluginDirectory =>
-            Assert.False(File.Exists(Path.Combine(pluginDirectory, "constructed.txt"))));
+            Assert.False(File.Exists(pluginDirectory + ".constructed.txt")));
         Assert.Empty(manager.Extensions.GetExtensions<IPluginCommand>(Commands));
     }
 
@@ -165,8 +166,8 @@ public sealed class PluginManagerTests
         Assert.Equal(2, manager.Plugins.Count);
         Assert.All(manager.Plugins, plugin => Assert.Equal(PluginState.Incompatible, plugin.State));
         Assert.False((await manager.EnableAsync("duplicate", TestContext.Current.CancellationToken)).Succeeded);
-        Assert.False(File.Exists(Path.Combine(first, "constructed.txt")));
-        Assert.False(File.Exists(Path.Combine(second, "constructed.txt")));
+        Assert.False(File.Exists(first + ".constructed.txt"));
+        Assert.False(File.Exists(second + ".constructed.txt"));
         Assert.Empty(manager.Extensions.GetExtensions<IPluginCommand>(Commands));
     }
 
@@ -185,14 +186,14 @@ public sealed class PluginManagerTests
         Assert.Contains("intentional-stop-failure", result.Diagnostic, StringComparison.Ordinal);
         Assert.NotEqual(PluginState.Active, Find(manager, "failing").State);
         Assert.Empty(manager.Extensions.GetExtensions<IPluginCommand>(Commands));
-        Assert.True(File.Exists(Path.Combine(directory, "stopped.txt")));
-        Assert.True(File.Exists(Path.Combine(directory, "disposed.txt")));
+        Assert.True(File.Exists(directory + ".stopped.txt"));
+        Assert.True(File.Exists(directory + ".disposed.txt"));
         // Cleanup is observable; immediate AssemblyLoadContext collection is not a
         // lifecycle promise, so this test deliberately does not force GC or assert it.
     }
 
     private static PluginManager CreateManager() => new(
-        new PluginHostInfo(new Version(0, 1, 22), 2, "zh-CN"),
+        new PluginHostInfo(new Version(0, 1, 22), 3, "zh-CN"),
         [new PluginCapability(Commands, typeof(IPluginCommand))]);
 
     private static PluginInfo Find(PluginManager manager, string id) => Assert.Single(manager.Plugins, plugin => plugin.Id == id);
@@ -223,7 +224,7 @@ public sealed class PluginManagerTests
 
         public string Root { get; }
 
-        public string AddPlugin(string id, string entryType = CommandEntry, string version = "1.0.0", int apiVersion = 2,
+        public string AddPlugin(string id, string entryType = CommandEntry, string version = "1.0.0", int apiVersion = 3,
             string minimumHostVersion = "0.1.0", Dependency[]? dependencies = null, string[]? capabilities = null,
             string? directoryName = null)
         {

@@ -129,7 +129,7 @@ public sealed class T1_F12_Api2RoundTripTests
 
         // Stage 1: Create project with active style, post-process stack, and sky environment, save .pma.
         await using (var pluginService = new EditorPluginService(
-            pluginRoot, prefsPath, new PluginHostInfo(new Version(0, 2, 0), 2, "en")))
+            pluginRoot, prefsPath, new PluginHostInfo(new Version(0, 2, 0), 3, "en")))
         {
             await pluginService.InitializeAsync(Token);
             Assert.True((await pluginService.EnablePluginAsync("e2e.rt-lookdev", Token)).Succeeded);
@@ -148,7 +148,7 @@ public sealed class T1_F12_Api2RoundTripTests
 
         // Stage 2: Open with zero plugins installed, rename model, save .pma2.
         await using (var emptyService = new EditorPluginService(
-            emptyPluginRoot, emptyPrefsPath, new PluginHostInfo(new Version(0, 2, 0), 2, "en")))
+            emptyPluginRoot, emptyPrefsPath, new PluginHostInfo(new Version(0, 2, 0), 3, "en")))
         {
             await emptyService.InitializeAsync(Token);
             using var cleanWs = new EditorProjectWorkspace
@@ -175,7 +175,7 @@ public sealed class T1_F12_Api2RoundTripTests
 
         // Stage 3: Re-enable matching plugins and reopen .pma2 -> bindings re-bind immediately.
         await using (var restoredService = new EditorPluginService(
-            pluginRoot, prefsPath, new PluginHostInfo(new Version(0, 2, 0), 2, "en")))
+            pluginRoot, prefsPath, new PluginHostInfo(new Version(0, 2, 0), 3, "en")))
         {
             await restoredService.InitializeAsync(Token);
             Assert.True((await restoredService.EnablePluginAsync("e2e.rt-lookdev", Token)).Succeeded);

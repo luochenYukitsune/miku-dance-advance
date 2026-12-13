@@ -45,9 +45,9 @@ internal static class EditorBundledPluginsProbe
 
         Version contractVersion = typeof(IMdaPlugin).Assembly.GetName().Version
             ?? throw new InvalidOperationException("Plugin contract assembly has no version.");
-        if (contractVersion != new Version(2, 0, 0, 0))
+        if (contractVersion != new Version(3, 0, 0, 0))
         {
-            Console.Error.WriteLine($"FAIL: Mmd.Modern.Plugins.Contracts version mutated to {contractVersion} (expected 2.0.0.0).");
+            Console.Error.WriteLine($"FAIL: Mmd.Modern.Plugins.Contracts version mutated to {contractVersion} (expected 3.0.0.0).");
             return 1;
         }
 
@@ -67,7 +67,7 @@ internal static class EditorBundledPluginsProbe
         }
 
         await using var manager = new PluginManager(
-            new PluginHostInfo(hostVersion, 2, "zh-CN"),
+            new PluginHostInfo(hostVersion, 3, "zh-CN"),
             [new PluginCapability(PluginCapabilities.RenderingStyles, typeof(IRenderingStyleProvider))]);
 
         var discovery = await manager.RefreshAsync([pluginsRoot]);
@@ -93,6 +93,7 @@ internal static class EditorBundledPluginsProbe
             }
         }
 
+        var approved = PluginPackage.CreateBundlePolicy(Assembly.LoadFrom(appDll), pluginsRoot);
         var verifiedSummary = new List<string>(expected.Length);
         var discoveredStyles = new List<IRenderingStyleDefinition>();
         foreach (var (pluginId, expectedStyleId) in expected)
@@ -109,7 +110,7 @@ internal static class EditorBundledPluginsProbe
                 return 1;
             }
 
-            var enabled = await manager.EnableAsync(pluginId);
+            var enabled = await manager.EnableApprovedAsync(pluginId, approved);
             if (!enabled.Succeeded)
             {
                 Console.Error.WriteLine($"FAIL: Enabling bundled plugin '{pluginId}' failed: {enabled.Diagnostic}");

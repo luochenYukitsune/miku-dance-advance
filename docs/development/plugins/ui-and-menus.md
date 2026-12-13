@@ -23,7 +23,7 @@ public interface IPluginCommand
 }
 ```
 
-相比早期版本，API 2 的 `Title` 和 `Description` 改成了 `LocalizedText`，执行时也会传入 `PluginCommandContext`：
+相比早期版本，API 3 的 `Title` 和 `Description` 改成了 `LocalizedText`，执行时也会传入 `PluginCommandContext`：
 - `context.Language`：当前界面语言（如 `"zh-CN"`、`"en"`、`"ja"`）。
 - `context.Selection`：`WorkspaceSelectionSummary`，不用额外申请 `workspace.read` 权限就能直接拿到当前选中模型 ID 与名称、选中的骨骼列表、选中表情/材质/灯光以及当前帧号。
 - `context.Ui`：如果插件在清单里声明了 `"editor.ui"`，这里会直接附上可用的 `IEditorUiService`；没声明则为 `null`。

@@ -57,12 +57,13 @@ public sealed class T2_F01_ContractsNegativeTests
             source,
             cancellationToken: Token);
 
-        await using var manager = new PluginManager(new PluginHostInfo(new Version(0, 2, 0), 2, "en"), StandardCaps());
+        await using var manager = new PluginManager(new PluginHostInfo(new Version(0, 2, 0), 3, "en"), StandardCaps());
         await manager.RefreshAsync([root], Token);
 
         var info = Assert.Single(manager.Plugins);
         Assert.Equal(PluginState.Incompatible, info.State);
-        Assert.Contains("2", info.Diagnostic ?? string.Empty);
+        Assert.Contains("API 3", info.Diagnostic);
+        Assert.Contains("recompile", info.Diagnostic);
 
         var enable = await manager.EnableAsync("e2e.legacy-v1", Token);
         Assert.False(enable.Succeeded);
@@ -72,7 +73,8 @@ public sealed class T2_F01_ContractsNegativeTests
     [Theory]
     [InlineData("0")]
     [InlineData("-1")]
-    [InlineData("3")]
+    [InlineData("2")]
+    [InlineData("4")]
     [InlineData("\"2\"")]
     public async Task T2_F01_02_UnsupportedOrNonNumericApiVersionsFailDiscoveryGracefully(string apiVersionLiteral)
     {
@@ -103,7 +105,7 @@ public sealed class T2_F01_ContractsNegativeTests
             """;
         File.WriteAllText(Path.Combine(pluginDir, "mda-plugin.json"), json);
 
-        await using var manager = new PluginManager(new PluginHostInfo(new Version(0, 2, 0), 2, "en"), StandardCaps());
+        await using var manager = new PluginManager(new PluginHostInfo(new Version(0, 2, 0), 3, "en"), StandardCaps());
         var refresh = await manager.RefreshAsync([root], Token);
         Assert.True(refresh.Succeeded);
 
@@ -112,8 +114,11 @@ public sealed class T2_F01_ContractsNegativeTests
         Assert.False(string.IsNullOrWhiteSpace(info.Diagnostic));
     }
 
-    [Fact]
-    public async Task T2_F01_03_PluginCompiledAgainstContractsV1FailsActivationInApi2Host()
+    [Theory]
+    [InlineData(1, false)]
+    [InlineData(2, false)]
+    [InlineData(2, true)]
+    public async Task T2_F01_03_RetiredContractIsRejectedBeforeAssemblyLoad(int major, bool privateDependency)
     {
         using var scope = new E2ETempScope();
         string fakeContractsDir = scope.Subdir("fake-contracts");
@@ -139,10 +144,10 @@ public sealed class T2_F01_ContractsNegativeTests
             }
             """;
 
-        // Compile standalone v1.0.0.0 fake Contracts assembly without referencing v2 Contracts.
+        // Only the synthetic assembly reference varies. The manifest claims the current API.
         string fakeDll = Path.Combine(fakeContractsDir, "Mmd.Modern.Plugins.Contracts.dll");
         string fakeCs = Path.Combine(fakeContractsDir, "ContractsV1.cs");
-        File.WriteAllText(fakeCs, v1ContractsSource);
+        File.WriteAllText(fakeCs, v1ContractsSource.Replace("1.0.0.0", $"{major}.0.0.0", StringComparison.Ordinal));
 
         string? dotnetRoot = Environment.GetEnvironmentVariable("DOTNET_ROOT");
         if (string.IsNullOrWhiteSpace(dotnetRoot))
@@ -189,20 +194,35 @@ public sealed class T2_F01_ContractsNegativeTests
             Assert.Equal(0, p2.ExitCode);
         }
 
+        string entry = "Relabelled.dll";
+        File.Move(pluginDll, Path.Combine(pluginDir, privateDependency ? "private.dll" : entry));
+        if (privateDependency)
+            File.Copy(Path.Combine(AppContext.BaseDirectory, "plugins", "mda.style.star-rail", "Mda.StylePlugin.StarRail.dll"),
+                Path.Combine(pluginDir, entry));
         PluginPackageBuilder.WriteManifest(pluginDir, new PluginManifestSpec
         {
             Id = "e2e.v1-contracts",
             Name = "V1 Compiled",
-            EntryAssembly = "E2E.V1Compiled.dll",
+            EntryAssembly = entry,
             EntryType = "E2E.V1Compiled.V1Plugin",
-            ApiVersion = 2
+            ApiVersion = 3
         });
 
-        await using var manager = new PluginManager(new PluginHostInfo(new Version(0, 2, 0), 2, "en"), StandardCaps());
+        await using var manager = new PluginManager(new PluginHostInfo(new Version(0, 2, 0), 3, "en"), StandardCaps());
         Assert.True((await manager.RefreshAsync([root], Token)).Succeeded);
-        var enable = await manager.EnableAsync("e2e.v1-contracts", Token);
-        Assert.False(enable.Succeeded);
-        Assert.Equal(PluginState.Failed, Assert.Single(manager.Plugins).State);
+        var plugin = Assert.Single(manager.Plugins);
+        Assert.Equal(PluginState.Incompatible, plugin.State);
+        Assert.Contains("recompile", plugin.Diagnostic);
+        Assert.False((await manager.EnableAsync("e2e.v1-contracts", Token)).Succeeded);
+        var zip = scope.FilePath("retired.zip");
+        System.IO.Compression.ZipFile.CreateFromDirectory(pluginDir, zip);
+        string install = scope.FilePath("installed");
+        var result = await PluginPackageInstaller.InstallAsync(zip, install, Token);
+        Assert.False(result.Succeeded);
+        Assert.Contains("recompile", result.Diagnostic);
+        Assert.False(Directory.Exists(install));
+        Assert.DoesNotContain(AppDomain.CurrentDomain.GetAssemblies(),
+            a => !a.IsDynamic && a.Location.StartsWith(pluginDir + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase));
     }
 
     [Fact]
@@ -267,7 +287,7 @@ public sealed class T2_F01_ContractsNegativeTests
             source,
             cancellationToken: Token);
 
-        await using var manager = new PluginManager(new PluginHostInfo(new Version(0, 2, 0), 2, "en"), StandardCaps());
+        await using var manager = new PluginManager(new PluginHostInfo(new Version(0, 2, 0), 3, "en"), StandardCaps());
         Assert.True((await manager.RefreshAsync([root], Token)).Succeeded);
         var enable = await manager.EnableAsync("e2e.bad-reg", Token);
         Assert.False(enable.Succeeded);

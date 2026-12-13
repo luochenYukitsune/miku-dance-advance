@@ -4,13 +4,13 @@ title: 快速上手与打包
 
 # 快速上手、调试与 ZIP 打包
 
-这篇教程带你从零建立一个可编译、可打包并能直接拖进 MDA 运行的 API 2 插件。
+这篇教程带你从零建立一个可编译、可打包并能直接拖进 MDA 运行的 API 3 插件。
 
 ---
 
 ## 1. 创建项目并配置共享契约
 
-新建你的插件项目目录（可参考仓库内已有示例 `examples/Mda.HelloPlugin/` 与 `examples/Mda.Api2ShowcasePlugin/`），并在目录中建立插件 `.csproj`（下文以演示项目 `Example.HelloApi2.csproj` 为例，目标框架与宿主一致，当前为 `net10.0`；项目文件名保持与 `mda-plugin.json` 中 `entryAssembly` 同名，或显式设置 `<AssemblyName>Example.HelloApi2</AssemblyName>`），并引用仓库里的 `Mmd.Modern.Plugins.Contracts`。如果你在仓库外部建立独立解决方案开发插件，请把下方 `<ProjectReference>` 的相对路径改为指向本机检出的 `Mmd.Modern.Plugins.Contracts.csproj` 实际路径。
+新建你的插件项目目录（可参考仓库内已有示例 `examples/Mda.HelloPlugin/` 与 `examples/Mda.Api2ShowcasePlugin/`），并在目录中建立插件 `.csproj`（下文以演示项目 `Example.HelloApi3.csproj` 为例，目标框架与宿主一致，当前为 `net10.0`；项目文件名保持与 `mda-plugin.json` 中 `entryAssembly` 同名，或显式设置 `<AssemblyName>Example.HelloApi3</AssemblyName>`），并引用仓库里的 `Mmd.Modern.Plugins.Contracts`。如果你在仓库外部建立独立解决方案开发插件，请把下方 `<ProjectReference>` 的相对路径改为指向本机检出的 `Mmd.Modern.Plugins.Contracts.csproj` 实际路径。
 
 **最重要的一条 `.csproj` 规则**：引用 `Mmd.Modern.Plugins.Contracts` 时必须加上 `Private="false"`（或 `<ExcludeAssets>runtime</ExcludeAssets>`），并且开启 `<GenerateDependencyFile>true</GenerateDependencyFile>`。原因在于宿主和插件必须共享默认加载上下文里的同一份契约类型身份——确保输出目录与宿主共享契约版本。
 
@@ -20,7 +20,7 @@ title: 快速上手与打包
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <TargetFramework>net10.0</TargetFramework>
-    <AssemblyName>Example.HelloApi2</AssemblyName>
+    <AssemblyName>Example.HelloApi3</AssemblyName>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <Version>1.0.0</Version>
@@ -42,27 +42,27 @@ title: 快速上手与打包
 
 ## 2. 编写清单文件 `mda-plugin.json`
 
-在项目根目录新建 `mda-plugin.json`（务必保存为 **UTF-8 无 BOM**）。下面是最小可用命令插件的清单，注意 `apiVersion` 必须是 `2`，且必须提供 `capabilities`：
+在项目根目录新建 `mda-plugin.json`（务必保存为 **UTF-8 无 BOM**）。下面是最小可用命令插件的清单，注意 `apiVersion` 必须是 `3`，且必须提供 `capabilities`：
 
 ```json
 {
   "schemaVersion": 1,
-  "id": "example.hello-api2",
+  "id": "example.hello-api3",
   "name": "示例工具",
   "version": "1.0.0",
-  "entryAssembly": "Example.HelloApi2.dll",
-  "entryType": "Example.HelloApi2.HelloApi2Plugin",
-  "apiVersion": 2,
+  "entryAssembly": "Example.HelloApi3.dll",
+  "entryType": "Example.HelloApi3.HelloApi3Plugin",
+  "apiVersion": 3,
   "minimumHostVersion": "0.1.0",
   "dependencies": [],
   "capabilities": [
     "editor.commands"
   ],
   "author": "YourName",
-  "description": "Demonstrates a minimal MDA API 2 command plugin.",
+  "description": "Demonstrates a minimal MDA API 3 command plugin.",
   "localizedNames": {
     "zh-CN": "示例工具",
-    "en": "Hello API 2",
+    "en": "Hello API 3",
     "ja": "サンプルツール"
   }
 }
@@ -88,9 +88,9 @@ title: 快速上手与打包
 ```csharp
 using Mmd.Modern.Plugins.Contracts;
 
-namespace Example.HelloApi2;
+namespace Example.HelloApi3;
 
-public sealed class HelloApi2Plugin : IMdaPlugin
+public sealed class HelloApi3Plugin : IMdaPlugin
 {
     private InspectCommand? _command;
 
@@ -166,7 +166,7 @@ dotnet publish -c Release -o ./publish-out
 ```
 
 先检查 `./publish-out` 目录内容：
-1. 必须包含 `mda-plugin.json`、入口 `.dll`（例如 `Example.HelloApi2.dll`）、`.deps.json` 以及你自己的第三方依赖。
+1. 必须包含 `mda-plugin.json`、入口 `.dll`（例如 `Example.HelloApi3.dll`）、`.deps.json` 以及你自己的第三方依赖。
 2. **绝对不能**包含 `Mmd.Modern.Plugins.Contracts.dll`。如果目录里出现了它，回头检查 `.csproj` 是否漏掉了 `Private="false"`。
 
 确认干净后打包成 `.zip`：
@@ -188,10 +188,10 @@ dotnet publish examples/Mda.Api2ShowcasePlugin/Mda.Api2ShowcasePlugin.csproj -c 
 
 ## 5. 导入、启用与调试循环
 
-1. 打开 MDA 后进入 **帮助 → 插件**，把打好的 `.zip` 拖进窗口（或点“导入插件…”选择）。导入过程只校验清单并解包到个人目录 `Plugins/<plugin-id>/`，此时不会运行任何插件代码。
-2. 如果本地已经安装过相同 `id` 的插件，导入会被拒绝，避免误覆盖正在使用的版本。调试迭代时，在插件管理窗口先停用旧插件，删除 `Plugins/<plugin-id>/` 目录再点“重新扫描”或重新导入新包。
+1. 打开 MDA 后进入 **帮助 → 插件**，把打好的 `.zip` 拖进窗口（或点“导入插件…”选择）。导入过程校验清单及程序集元数据并解包到个人目录 `Plugins-v3/packages/<plugin-id>/`，此时不会运行任何插件代码。
+2. 如果本地已经安装过相同 `id` 的插件，导入会被拒绝，避免误覆盖正在使用的版本。调试迭代时，在插件管理窗口先停用旧插件，删除 `Plugins-v3/packages/<plugin-id>/` 目录再点“重新扫描”或重新导入新包。
 3. 勾选或点击“启用”后，`StartAsync` 立即执行；右侧检查面板会显示该插件的说明、能力徽章和命令列表。如果启用失败，下方详情框会显示完整异常摘要，也能到个人目录 `Logs/` 查看详细日志。
 
 ### 调试画风或后处理插件的小技巧
 
-如果你写的是渲染插件，不用每次改几行 HLSL 就手工压缩打包。开发期可以先在测试或个人 `Plugins/<plugin-id>/` 目录放置编译输出（需先在编辑器里停用插件再覆盖 DLL，然后点“重新扫描”并启用），或者直接参考 `tests/Mmd.Modern.PluginApi2.E2E.Tests` 里的无头加载与 D3D12 离屏渲染测试写法，把核心验证自动化。
+如果你写的是渲染插件，不用每次改几行 HLSL 就手工压缩打包。开发期可以先在测试或个人 `Plugins-v3/packages/<plugin-id>/` 目录放置编译输出（需先在编辑器里停用插件再覆盖 DLL，然后点“重新扫描”并启用），或者直接参考 `tests/Mmd.Modern.PluginApi2.E2E.Tests` 里的无头加载与 D3D12 离屏渲染测试写法，把核心验证自动化。
