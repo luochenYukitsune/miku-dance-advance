@@ -108,7 +108,6 @@ public static partial class PmaProjectStore
                 RemovedOptionalExtensions = removedExtensions,
                 AdditionalResources = new Dictionary<string, ReadOnlyMemory<byte>>(),
                 RemovedAdditionalResources = removedResources,
-                AccessoryPersistence = null,
             };
             var additionalResources = PmaAdditionalResources.Snapshot(
                 options with { ContentSelection = selection, RemovedAdditionalResources = removedResources },
@@ -175,7 +174,7 @@ public static partial class PmaProjectStore
             }
             if (project.Retained is { } retained)
             {
-                foreach (var alias in RetainedAliases(retained, models, captured.Extensions, files, cancellationToken))
+                foreach (var alias in RetainedAliases(retained, models, captured, files, cancellationToken))
                 {
                     CheckBudget(alias.Length);
                     files.Add(alias);

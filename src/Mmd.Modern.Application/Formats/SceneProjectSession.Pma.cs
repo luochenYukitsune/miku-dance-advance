@@ -58,12 +58,17 @@ public sealed partial class SceneProjectSession
         foreach (var item in layout["objects"]!.AsArray()) item!["sourcePath"] = portable.Paths[item["id"]!.GetValue<Guid>()];
         File.WriteAllText(path, node.ToJsonString());
         var retained = input.Retained?.Models.ToDictionary(m => m.ObjectId) ?? [];
+        var reloaded = PmaProjectStore.ReloadedOriginals(input.Retained, originals, token);
         var models = new List<PmaModelVersion>();
         foreach (var item in input.Composition.Objects)
         {
             token.ThrowIfCancellationRequested();
             if (retained.TryGetValue(item.Id, out var previous))
-                models.Add(previous with { EditedModelPath = portable.Paths[item.Id] });
+                models.Add(previous with
+                {
+                    OriginalModelPath = reloaded.GetValueOrDefault(previous.OriginalModelPath, previous.OriginalModelPath),
+                    EditedModelPath = portable.Paths[item.Id]
+                });
             else
             {
                 string original = "sources/" + item.Id.ToString("N") + Path.GetExtension(item.SourcePath).ToLowerInvariant();

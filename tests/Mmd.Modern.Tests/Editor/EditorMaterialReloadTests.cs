@@ -1,3 +1,4 @@
+using System.IO.Compression;
 using System.Numerics;
 using System.Security.Cryptography;
 using System.Text;
@@ -450,6 +451,23 @@ public sealed class EditorMaterialReloadTests : IAsyncDisposable
             Assert.Equal((byte)52, ToonRed(reopened.Session.Objects[0].Source, 0));
             Assert.Equal((byte)230, ToonRed(reopened.Session.Objects[0].Source, 1));
             Assert.Equal((byte)188, ToonRed(reopened.Session.Objects[0].Source, 2));
+
+            // The raw source stays immutable. The refreshed portable model must describe
+            // the same file digests as the outer package, including both edited textures.
+            using var zip = ZipFile.OpenRead(savedPmc);
+            using var headerStream = zip.GetEntry("manifest.json")!.Open();
+            using var header = JsonDocument.Parse(headerStream);
+            var version = header.RootElement.GetProperty("models")[0];
+            var rows = header.RootElement.GetProperty("files").EnumerateArray()
+                .ToDictionary(r => r.GetProperty("path").GetString()!, r => r.GetProperty("sha256").GetString()!);
+            Assert.Equal(Convert.ToHexStringLower(SHA256.HashData(PmxWriter.ToBytes(baseModel))),
+                rows[version.GetProperty("originalSourcePath").GetString()!]);
+            string original = version.GetProperty("originalModelPath").GetString()!;
+            string folder = original[..(original.LastIndexOf('/') + 1)];
+            using var manifestStream = zip.GetEntry("blobs/" + rows[folder + "manifest.json"])!.Open();
+            using var manifest = JsonDocument.Parse(manifestStream);
+            foreach (var file in manifest.RootElement.GetProperty("files").EnumerateArray())
+                Assert.Equal(file.GetProperty("sha256").GetString(), rows[folder + file.GetProperty("name").GetString()]);
         }
         finally
         {
@@ -1084,6 +1102,15 @@ public sealed class EditorMaterialReloadTests : IAsyncDisposable
             var reopenedState = Assert.IsType<EditorClassicDocumentState>(reopened.ProjectMetadata);
             Assert.Equal((byte)211, reopenedState.AccessoryAssets!.AccessoryTextures[acc1.ObjectId]["tex1.bmp"].Rgba[0]);
             Assert.Equal((byte)82, reopenedState.AccessoryAssets.AccessoryTextures[acc2.ObjectId]["tex2.bmp"].Rgba[0]);
+
+            // A second, opaque consumer of the same input still requires the old bytes.
+            string shared = Assert.Single(accState.ResourcePaths,
+                path => accState.CopyResourceBytes(path).SequenceEqual(Bmp24(1, 2, 41)));
+            using var storage = new Mmd.Modern.Plugins.ScopedPluginProjectStorage(workspace.PluginStorageBackend, "example.neutral");
+            await storage.WriteExtensionJsonAsync("note", JsonSerializer.Serialize(new { path = shared }), false, Token);
+            string conflict = Path.Combine(directory, "conflict.pmc");
+            Assert.Contains(shared, Assert.Throws<InvalidDataException>(() => workspace.Save(conflict, Token)).Message);
+            Assert.False(File.Exists(conflict));
         }
         finally
         {
