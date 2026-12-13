@@ -1,6 +1,6 @@
 ﻿{
     "schemaVersion":  1,
-    "generatedAtUtc":  "2026-12-12T23:54:49.7715830Z",
+    "generatedAtUtc":  "2026-12-13T01:26:10.2395908Z",
     "repositoryRoot":  ".",
     "productModules":  [
                            "MMD核心",
@@ -58,15 +58,15 @@
                      "cache":  "../.dev-cache"
                  },
     "coverage":  {
-                     "expectedCsharpAndProjectFiles":  1733,
-                     "indexedCsharpAndProjectFiles":  1733,
+                     "expectedCsharpAndProjectFiles":  1734,
+                     "indexedCsharpAndProjectFiles":  1734,
                      "missing":  [
 
                                  ],
                      "extra":  [
 
                                ],
-                     "srcCsharpAndProjectFiles":  822,
+                     "srcCsharpAndProjectFiles":  823,
                      "testCsharpAndProjectFiles":  893,
                      "sourceProjectCount":  20,
                      "testProjectCount":  11,
@@ -181,7 +181,7 @@
                                                    ],
                          "purpose":  "角色/工程会话、格式到动画/物理适配、外亲与光源编辑事务",
                          "status":  "partial-implementation; evidence-is-scoped",
-                         "sourceAndProjectFileCount":  132,
+                         "sourceAndProjectFileCount":  133,
                          "projectReferences":  [
                                                    "src/Mmd.Modern.Core/Mmd.Modern.Core.csproj",
                                                    "src/Mmd.Modern.Formats/Mmd.Modern.Formats.csproj",
@@ -5084,6 +5084,19 @@
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
+                      "path":  "src/Mmd.Modern.Application/PlaybackStepPlan.cs",
+                      "project":  "Mmd.Modern.Application",
+                      "role":  "product",
+                      "productModule":  "MMD核心",
+                      "relatedProductModules":  [
+                                                    "MMD核心"
+                                                ],
+                      "kind":  "csharp",
+                      "bytes":  1203,
+                      "sha256":  "7cdafe0505ddecc6c1b29fe6d4ff45324bb3e1f100ed25db6629c56574e0231f",
+                      "verificationStatus":  "evidence-is-scoped-see-current-stage"
+                  },
+                  {
                       "path":  "src/Mmd.Modern.Application/PluginAssetInterchangeConverters.cs",
                       "project":  "Mmd.Modern.Application",
                       "role":  "product",
@@ -5352,8 +5365,8 @@
                                                     "MMD核心"
                                                 ],
                       "kind":  "csharp",
-                      "bytes":  24369,
-                      "sha256":  "df6672948b23fd8a385a1b08ae8ced9ed9173e92d42523c0e40091a2a1a8c61f",
+                      "bytes":  23879,
+                      "sha256":  "ba6121e7f2867e2e6116715be116872beb1c4255a684958c0af491254993579a",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
@@ -5794,8 +5807,8 @@
                                                     "MMD核心"
                                                 ],
                       "kind":  "csharp",
-                      "bytes":  61430,
-                      "sha256":  "4e1c01a58fd9779010c06792b9245ccedcb9585dfdcff2f6b7e04ca1d068268b",
+                      "bytes":  60715,
+                      "sha256":  "9b2022ec34142c6ee10f443aee5e5df7faba613802106bfe1d9303c2a48fd618",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
@@ -12729,8 +12742,8 @@
                                                     "MMD核心"
                                                 ],
                       "kind":  "csharp",
-                      "bytes":  13965,
-                      "sha256":  "63e08707bcdc496b34a23b0e6c8635119d5b811175f01cc4263f7a1226480897",
+                      "bytes":  15349,
+                      "sha256":  "ca40eef81e2e4a349e356e2de5e5c60c8d3de437243f593a782535153838d227",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {

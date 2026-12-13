@@ -208,59 +208,46 @@ public sealed partial class SceneAnimationSession
     private OriginalFrameScene EvaluateShared(double frame, double elapsed, bool reset, CancellationToken token)
     {
         token.ThrowIfCancellationRequested(); var world = sharedWorld!;
-        var next = (Entry[])entries.Clone(); int stepCount = 0;
+        var next = (Entry[])entries.Clone();
+        var plan = reset ? default : PlaybackStepPlan.Create(sharedAccumulator, elapsed);
+        double grid = reset ? frame : sharedSampleFrame;
         try
         {
             if (reset)
-            {
                 EvaluateSharedBoundary(next, world, new(frame, sharedSampleFrame, BoundaryAction.Reset), token);
-                sharedAccumulator = 0; sharedSampleFrame = frame; sharedStatus!.DiscardedSeconds = 0;
-            }
             else
             {
-                double available = sharedAccumulator + elapsed;
-                int requested = CharacterPhysicsSession.CountFixedSteps(available);
-                int steps = Math.Min(CharacterPhysicsSession.MaximumSubsteps, requested);
-                // Keep discarded ticks on the same grid without a round trip through seconds.
-                int skipped = requested - steps;
-                double skippedFrames = skipped * RealtimeAdvance.FramesPerTick;
                 bool deferPlaybackSkins = !coupledSoftBodies
                     && next.All(entry => entry.Controller?.SoftBodiesEnabled != true && entry.Motion?.Model.SoftBodies.Count is not > 0);
                 // A tick or a capped catch-up can reach an editor tail just before the display.
                 // Finish that pose against the held bodies before the next step freezes them.
-                if (!ContinueAfterMotionEnd && steps > 0 && CrossesUncompletedActorEnd(next, CurrentFrame, sharedSampleFrame))
+                if (!ContinueAfterMotionEnd && plan.Steps > 0 && CrossesUncompletedActorEnd(next, CurrentFrame, sharedSampleFrame))
                     EvaluateSharedBoundary(next, world, new(sharedSampleFrame, CurrentFrame, BoundaryAction.Display), token,
                         deferRigidSkinning: deferPlaybackSkins);
-                for (int i = 0; i < steps; i++)
+                double solved = grid;
+                for (int i = 0; i < plan.Steps; i++)
                 {
-                    double target = sharedSampleFrame + RealtimeAdvance.FramesPerTick;
-                    if (ContinueAfterMotionEnd) target = RealtimeAdvance.NormalizeTick(target);
+                    double target = PlaybackStepPlan.NextTick(solved, ContinueAfterMotionEnd);
                     // Keep every 120Hz bone/control/physics boundary. Only the final displayed
                     // boundary needs vertices and outlines; exact remainder sampling below may
                     // follow the last physical step. Predict with the same discard arithmetic.
-                    double finalSample = target + skippedFrames;
-                    bool finalReflection = i + 1 == steps && (frame != finalSample || CrossesUncompletedActorEnd(next, target, finalSample));
-                    EvaluateSharedBoundary(next, world, new(target, sharedSampleFrame, BoundaryAction.Step), token,
-                        deferRigidSkinning: deferPlaybackSkins && (i + 1 < steps || finalReflection));
-                    sharedSampleFrame = target; stepCount++;
+                    double finalSample = plan.GridAfter(target);
+                    bool finalReflection = i + 1 == plan.Steps && (frame != finalSample || CrossesUncompletedActorEnd(next, target, finalSample));
+                    EvaluateSharedBoundary(next, world, new(target, solved, BoundaryAction.Step), token,
+                        deferRigidSkinning: deferPlaybackSkins && (i + 1 < plan.Steps || finalReflection));
+                    solved = target;
                 }
-                double solvedSampleFrame = sharedSampleFrame;
-                sharedAccumulator = Math.Max(0, available - requested * CharacterPhysicsSession.FixedStepSeconds);
-                if (skipped > 0)
-                {
-                    sharedSampleFrame += skippedFrames;
-                    sharedStatus!.DiscardedSeconds += skipped * CharacterPhysicsSession.FixedStepSeconds;
-                }
+                grid = plan.GridAfter(solved);
                 // A skipped tick advances the physics clock but cannot complete a pose. With
                 // no solver step, completion can only come from the previous display.
-                if (frame != sharedSampleFrame || requested == 0 || skipped > 0)
+                if (frame != grid || plan.Steps == 0 || plan.Discarded > 0)
                 {
-                    double prior = Math.Min(solvedSampleFrame, steps == 0 ? CurrentFrame : frame);
-                    if (!ContinueAfterMotionEnd && prior < sharedSampleFrame && prior < frame)
-                        prior = CompleteSkippedAttachments(next, world, prior, frame, deferPlaybackSkins, token);
+                    double prior = Math.Min(solved, plan.Steps == 0 ? CurrentFrame : frame);
+                    if (!ContinueAfterMotionEnd && prior < grid && prior < frame)
+                        prior = CompleteSkippedAttachments(next, world, prior, grid, frame, deferPlaybackSkins, token);
                     var display = ContinueAfterMotionEnd
                         ? new BoundaryClock(frame, prior, BoundaryAction.Display)
-                        : new BoundaryClock(frame, prior, BoundaryAction.Reflect) { StoppedThrough = sharedSampleFrame };
+                        : new BoundaryClock(frame, prior, BoundaryAction.Reflect) { StoppedThrough = grid };
                     EvaluateSharedBoundary(next, world, display, token);
                 }
             }
@@ -270,8 +257,11 @@ public sealed partial class SceneAnimationSession
             var composed = incomplete ? published : Compose(next, published);
             var nextStates = incomplete ? states : CaptureStates(next, frame);
             token.ThrowIfCancellationRequested();
-            sharedStatus!.LastStepCount = stepCount; sharedStatus.IsFaulted = false;
-            foreach (var status in controlledStatuses) { status.LastStepCount = stepCount; status.IsFaulted = false; status.DiscardedSeconds = sharedStatus.DiscardedSeconds; }
+            sharedSampleFrame = grid;
+            sharedAccumulator = plan.RemainderSeconds;
+            sharedStatus!.DiscardedSeconds = reset ? 0 : sharedStatus.DiscardedSeconds + plan.DiscardedSeconds;
+            sharedStatus.LastStepCount = plan.Steps; sharedStatus.IsFaulted = false;
+            foreach (var status in controlledStatuses) { status.LastStepCount = plan.Steps; status.IsFaulted = false; status.DiscardedSeconds = sharedStatus.DiscardedSeconds; }
             entries = next; published = composed; states = nextStates; PublishClock(frame, elapsed, reset);
             if (reset) previewLeaves.Clear();
             else if (previewWorking is not null) previewLeaves = previewWorking;
@@ -285,7 +275,7 @@ public sealed partial class SceneAnimationSession
     // its exact transform at the child's end, even when no tick ran there. Process distinct
     // ends in time order so an already stopped parent can in turn supply an attached child.
     private double CompleteSkippedAttachments(Entry[] source, SharedCharacterPhysicsSession world, double prior,
-        double display, bool deferRigidSkinning, CancellationToken token)
+        double grid, double display, bool deferRigidSkinning, CancellationToken token)
     {
         if (outsideBindings.Length == 0 && pmmControls is null) return prior;
         SortedSet<uint>? ends = null;
@@ -293,7 +283,7 @@ public sealed partial class SceneAnimationSession
         {
             if (entry.Controller is not { } controller) continue;
             uint end = controller.DurationFrames;
-            if (end <= prior || end > sharedSampleFrame || end >= display) continue;
+            if (end <= prior || end > grid || end >= display) continue;
             if (ControlParents(end).Any(binding => binding.ObjectId == entry.Object.Id)
                 || ControlGroundParents(entry.Object.Id, end).Length != 0)
                 (ends ??= []).Add(end);

@@ -115,40 +115,39 @@ public sealed partial class PmmProjectPlayback
         if (!saved) elapsed = Math.Min(elapsed, Math.Max(0, (frame - CurrentFrame) / SceneAnimationSession.FramesPerSecond));
         bool created = EnsurePmmPhysicsWorlds(frame, saved);
         PreparePmmControllers(frame, saved, ik, morphs);
-        int executed = 0;
+        bool restart = reset || created;
+        var plan = restart ? default : PlaybackStepPlan.Create(pmmSharedAccumulator, elapsed);
+        double grid = restart ? frame : pmmSharedSampleFrame;
         try
         {
-            if (reset || created)
-            {
+            if (restart)
                 EvaluatePmmSharedBoundary(frame, frame, true, false, ik, morphs, saved);
-                pmmSharedAccumulator = 0; pmmSharedSampleFrame = frame;
-                pmmSharedStatus!.DiscardedSeconds = 0;
-                foreach (var status in PmmStatuses()) status.DiscardedSeconds = 0;
-            }
             else
             {
-                double available = pmmSharedAccumulator + elapsed;
-                int requested = (int)Math.Floor((available + 1e-12) / CharacterPhysicsSession.FixedStepSeconds);
-                int steps = Math.Min(CharacterPhysicsSession.MaximumSubsteps, requested);
-                for (int i = 0; i < steps; i++)
+                double solved = grid;
+                for (int i = 0; i < plan.Steps; i++)
                 {
-                    double target = Math.Min(frame, pmmSharedSampleFrame + .25);
-                    EvaluatePmmSharedBoundary(target, pmmSharedSampleFrame, false, true, ik, morphs, saved);
-                    pmmSharedSampleFrame = target; executed++;
+                    double target = Math.Min(frame, PlaybackStepPlan.NextTick(solved));
+                    EvaluatePmmSharedBoundary(target, solved, false, true, ik, morphs, saved);
+                    solved = target;
                 }
-                pmmSharedAccumulator = Math.Max(0, available - requested * CharacterPhysicsSession.FixedStepSeconds);
-                if (requested > steps)
-                {
-                    double discarded = (requested - steps) * CharacterPhysicsSession.FixedStepSeconds;
-                    pmmSharedSampleFrame = Math.Min(frame, pmmSharedSampleFrame + discarded * SceneAnimationSession.FramesPerSecond);
-                    if (!useSharedPhysics) pmmSharedStatus!.DiscardedSeconds += discarded;
-                    foreach (var status in PmmStatuses()) status.DiscardedSeconds += discarded;
-                }
-                if (frame != pmmSharedSampleFrame || requested == 0) EvaluatePmmSharedBoundary(frame, pmmSharedSampleFrame, false, false, ik, morphs, saved);
+                grid = Math.Min(frame, plan.GridAfter(solved));
+                if (frame != grid || plan.Steps == 0)
+                    EvaluatePmmSharedBoundary(frame, grid, false, false, ik, morphs, saved);
             }
             PublishPmmShared(frame, saved);
-            pmmSharedStatus!.IsFaulted = false; pmmSharedStatus.LastStepCount = executed;
-            foreach (var status in PmmStatuses()) { status.LastStepCount = executed; status.IsFaulted = false; }
+            pmmSharedAccumulator = plan.RemainderSeconds;
+            pmmSharedSampleFrame = grid;
+            var status = pmmSharedStatus!;
+            status.IsFaulted = false;
+            status.LastStepCount = plan.Steps;
+            status.DiscardedSeconds = restart ? 0 : status.DiscardedSeconds + plan.DiscardedSeconds;
+            foreach (var independent in pmmIndependentStatuses.Values)
+            {
+                independent.LastStepCount = status.LastStepCount;
+                independent.DiscardedSeconds = status.DiscardedSeconds;
+                independent.IsFaulted = false;
+            }
         }
         catch { pmmSharedStatus!.IsFaulted = true; foreach (var status in PmmStatuses()) status.IsFaulted = true; throw; }
     }
