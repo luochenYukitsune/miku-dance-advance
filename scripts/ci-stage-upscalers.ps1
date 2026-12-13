@@ -90,10 +90,6 @@ if ($Providers.Count -eq 3) {
     Write-Warning 'stage-editor-crt.ps1 要求三种超分齐全；只装了部分，已跳过。'
 }
 
-$installed = @(Get-ChildItem -LiteralPath $root -Recurse -File | Sort-Object FullName | ForEach-Object {
-    [ordered]@{ path = $_.FullName.Substring($published.Length + 1).Replace('\', '/'); bytes = $_.Length
-        sha256 = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant() }
-})
-[IO.File]::WriteAllText((Join-Path $root 'installed.json'),
-    ([ordered]@{ schemaVersion = 1; providers = $Providers; files = $installed } | ConvertTo-Json -Depth 5), [Text.UTF8Encoding]::new($false))
-Write-Output ("已放入 {0} 个超分文件：{1}" -f $installed.Count, ($Providers -join '、'))
+. (Join-Path $PSScriptRoot 'upscaling-manifest.ps1')
+$count = Write-UpscalingManifest $published $Providers
+Write-Output ("已放入 {0} 个超分文件：{1}" -f $count, ($Providers -join '、'))

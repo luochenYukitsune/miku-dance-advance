@@ -106,15 +106,8 @@ foreach ($file in $publishedFiles) {
 }
 
 Copy-CleanFile (Join-Path $repo 'tools/dxc/manifest.json') (Join-Path $payload 'tools/dxc/upstream-manifest.json')
-$dxcManifest = Get-Content -LiteralPath (Join-Path $repo 'tools/dxc/manifest.json') -Raw -Encoding UTF8 | ConvertFrom-Json
-foreach ($entry in $dxcManifest.files) {
-    if (-not $entry.path.StartsWith('bin/')) {
-        $licSrc = Join-Path $repo ('tools/dxc/licenses/' + $entry.path)
-        if (Test-Path -LiteralPath $licSrc -PathType Leaf) {
-            Copy-CleanFile $licSrc (Join-Path $payload ('tools/dxc/' + [IO.Path]::GetFileName($entry.path)))
-        }
-    }
-}
+. (Join-Path $PSScriptRoot 'distribution-notices.ps1')
+Assert-DistributionNotices $payload
 
 foreach ($doc in @('LICENSE', 'LICENSING.md', 'THIRD_PARTY_NOTICES.md', 'CHANGELOG.md')) {
     $src = Join-Path $repo $doc

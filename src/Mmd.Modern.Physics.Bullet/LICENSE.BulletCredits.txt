@@ -1,0 +1,30 @@
+Bullet 2.75 additional notices for mmd_bullet.dll and mmd_bullet_soft.dll
+See also LICENSE.Bullet.txt and LICENSE.Nanoem.txt.
+
+Source archive: https://storage.googleapis.com/google-code-archive-downloads/v2/code.google.com/bullet/bullet-2.75.zip
+SHA-256: fe2e369593b034c00a1245676edd8417a58c8030a94e061220f0c228ca61fe8f
+
+src/BulletCollision/NarrowPhaseCollision/btVoronoiSimplexSolver.cpp
+
+Parts of the source are "from the book Real-Time Collision Detection by
+Christer Ericson, published by Morgan Kaufmann Publishers,
+(c) 2005 Elsevier Inc."
+
+src/BulletDynamics/Vehicle/{btRaycastVehicle.cpp,btRaycastVehicle.h,
+btVehicleRaycaster.h,btWheelInfo.cpp,btWheelInfo.h}
+
+Copyright (c) 2005 Erwin Coumans http://continuousphysics.com/Bullet/
+
+Permission to use, copy, modify, distribute and sell this software
+and its documentation for any purpose is hereby granted without fee,
+provided that the above copyright notice appear in all copies.
+Erwin Coumans makes no representations about the suitability
+of this software for any purpose.
+It is provided "as is" without express or implied warranty.
+
+GIMPACT, src/BulletCollision/Gimpact/
+
+Copyright (c) 2006 Francisco Leon Najera.
+See AUTHORS and the individual source headers in the above archive.
+gim_array.h lists LGPL-2.1-or-later, BSD-style and zlib/libpng alternatives.
+Keep the original per-file terms and attributions with source copies.
