@@ -35,7 +35,7 @@
 | `ViewOutput.D3D9.Compatibility` | `Rendering.D3D9.Compatibility`、`ViewOutput` | `Animation`、`Application`、`Core`、`Formats`、`Physics` | `ViewOutput.D3D9.Compatibility.Tests` |
 | `ViewOutput.FFmpeg` | `ViewOutput` | `Animation`、`Application`、`Core`、`Formats`、`Physics` | `ViewOutput.FFmpeg.Tests` |
 
-内部可见性会影响后续拆分。`Application/CharacterAnimationController.cs` 使用 `Core` 的 `SceneSnapshot.WithOwnedDeformedVertices` 和 `Animation` 的 `CharacterAnimator.DeferVertexSkinning`。`SceneAnimationSession.SharedBoundary.cs` 与 `PmmProjectPlayback.SharedPhysics.cs` 都会设置 `Physics` 的内部属性 `SharedPhysicsActorSample.ReflectionDestination`。拆分前先把顶点所有权、延迟蒙皮和物理回写的约定落实到调用者测试，再逐一替代内部访问。若回退，先恢复授权，再恢复原调用。
+内部可见性会影响后续拆分。`Application/CharacterAnimationController.cs` 使用 `Core` 的 `SceneSnapshot.WithOwnedDeformedVertices` 和 `Animation` 的 `CharacterAnimator.DeferVertexSkinning`。`CharacterAnimationController.SharedPhysics.cs` 的 `CreateActorSample` 统一设置 `Physics` 的内部属性 `SharedPhysicsActorSample.ReflectionDestination`。拆分前先把顶点所有权、延迟蒙皮和物理回写的约定落实到调用者测试，再逐一替代内部访问。若回退，先恢复授权，再恢复原调用。
 
 ### 示例、工具与验证
 
@@ -96,6 +96,15 @@
 | 4. 文件与持久化 | `Application/PortableModelAssets.cs` 调用 `Core/PmdWriter.cs`。先让写出调用方转到 Formats，再处理 `Core/Model.cs` 的 `PmdReader` 与 `PmdTail.cs`，避免 Core 反向引用 Formats。`PmmProjectReader`、`Formats/PmaProjectStore.cs` 均在 Application，PMC 筛选在 `ViewOutput.D3D9.Compatibility/D3D9ClassicProjectStore.cs` | 以 `PmdWriterTests`、`PortableSceneProjectTests` 核对 CP932、尾部和工程往返。保留旧工程读路，先恢复原写入调用 |
 | 5. 演示 | `Application/EngineShowcaseController.cs` 使用 `Core/EngineShowcaseScene.cs`，`Core/RayGiDemoScene.cs` 供光照及快照测试建场。先迁移测试建场，再处理演示控制器与场景 | 对照 `EngineShowcaseTests`、`RayGiDemoSceneTests`，需要回退时让调用者恢复原构造入口 |
 | 6. 光追与阴影 | `Core/RayGiScene.cs` 惰性构建 `RayGiBvh`，`SceneSurfacePicker` 复用相交算法。先保留 CPU 拾取与几何计算，逐个迁移 `D3D12RayGiRenderer` 和 `D3D12PathTracingRenderer` 的 GPU 布局。再从 `D3D12ViewQuality`、`ModernV2SceneAnalyzer` 追踪 `ModernDirectionalShadowProjection`、`PerCharacterShadowProjection`、`SceneCsmProjection`，先解开演示调用 | 分别验证拾取、BVH、投影与离屏图像。`PmmOriginalSelfShadowAdapter` 和 `D3D9ClassicPassInputs` 共用 `OriginalShadowTransform`，保留原版语义。回退时先恢复投影调用，再恢复 GPU 数据适配与资源绑定 |
+
+## 受控播放的时间与物理交接
+
+受控 PMM 和场景共用 Application 的 `PlaybackStepPlan`。宿主给出展示帧和经过秒数，计划按 120 Hz 最多求解十步。剩下的完整步只计入丢时并移动采样网格，小数秒留到下次。显式 PMM 目标帧不能补足缺少的经过时间。会话成功发布后才提交网格和余量。
+
+- 编辑器按时间升序补齐跨过的角色末帧，同帧共用一次边界。角色控制器在骨骼完成后记录有效姿态，未挂接也有效。展示可以延迟蒙皮。真实步从末帧或更晚开始且已有完成记录时，才能冻结该角色。实时宿主可让物理角色继续运动，末帧冲量只按动作时钟消费。
+- 中间末帧按当时的控制轨和父子顺序求值。Animation 完成约束、IK 和蒙皮。Physics 持有世界和后端，接收整批角色目标并回写刚体。只读反射保留已解父骨和位移基准，不积分、不发冲量、不推进噪声、不发布软体碰撞面。正式冻结展示保留软体投影，编辑器活动关节仍按原规则修正。
+- 子角色按依赖顺序读取父骨。重置或刚接入且没有实解时，用本次动画输入求出初始物理后骨。活动父角色的物理前骨取当前准备值，尚未完成的物理后骨取上次实解。冻结父角色已经完成两阶段求值，直接提供本边界的投影。展示和临时投影不改写实解历史。
+- 求解中途失败后，已发布的画面与骨矩阵保持同一次采样，继续推进前须成功定位或重置。旧无控制独立播放、交互草稿和稳定化保留各自的时间入口。后端继承规则仍由工程设置决定，与渲染器无关。
 
 ## 自动回归
 

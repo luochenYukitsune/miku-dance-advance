@@ -316,8 +316,8 @@ public sealed partial class SharedRigidPlaybackTests
         var entries=(Array)((Array)type.GetField("entries",flags)!.GetValue(session)!).Clone();
         var world=type.GetField("sharedWorld",flags)!.GetValue(session);
         var boundary=type.GetMethod("EvaluateSharedBoundary",flags)!;
-        var clock=type.GetNestedType("BoundaryClock",BindingFlags.NonPublic)!;
-        var action=type.GetNestedType("BoundaryAction",BindingFlags.NonPublic)!;
+        var clock=boundary.GetParameters()[2].ParameterType;
+        var action=clock.GetProperty("Action")!.PropertyType;
         void Evaluate(double target,double prior,string kind)
         {
             var input=Activator.CreateInstance(clock,target,prior,Enum.Parse(action,kind));

@@ -82,7 +82,7 @@ public sealed partial class CharacterAnimationController
         Matrix4x4[] Project(IReadOnlyDictionary<int, Matrix4x4>? outside)
             => PreviewCoupledBoundary(DurationFrames, ik, morphs, outside, disabled, frozen: true, windows);
         var prepared = PrepareMorphs(DurationFrames, morphs);
-        return new(this, DurationFrames, ik, morphs, prepared, null, Project(parents), [], prepared.Pose, false)
+        return new(this, DurationFrames, ik, morphs, prepared, null, Project(parents), [], null, false)
             { ProjectFrozen = Project };
     }
 

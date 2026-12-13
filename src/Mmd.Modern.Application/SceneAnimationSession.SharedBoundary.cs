@@ -10,31 +10,6 @@ namespace Mmd.Modern.Application;
 
 public sealed partial class SceneAnimationSession
 {
-    private enum BoundaryAction { Reset, Step, Reflect, Display, CompleteEnd }
-
-    private readonly record struct BoundaryClock(double Frame, double Prior, BoundaryAction Action)
-    {
-        public bool Reset => Action == BoundaryAction.Reset;
-        public bool Step => Action == BoundaryAction.Step;
-        public bool DisplayOnly => Action is BoundaryAction.Display or BoundaryAction.CompleteEnd;
-        // During editor playback only actors still running on the physics clock may pull joints.
-        public double? StoppedThrough { get; init; }
-
-        // A gesture has no playback clock. Its zero-step draft may move a frozen
-        // attachment on screen, but only a step can consume that displacement.
-        public bool IsDisplayOnly(bool frozen, uint durationFrames)
-            => DisplayOnly || Action == BoundaryAction.Reflect && (frozen || StoppedThrough >= durationFrames);
-
-        public IReadOnlyDictionary<Guid, Matrix4x4[]> Resolve(SharedCharacterPhysicsSession world,
-            SharedPhysicsActorSample[] samples, Vector3? gravity)
-        {
-            if (!DisplayOnly && gravity is { } value) world.SetGravity(value);
-            return Step ? world.Step(samples) : world.Reflect(samples);
-        }
-
-        public double? SoftElapsed(bool frozen) => Reset ? null : Step && !frozen ? CharacterPhysicsSession.FixedStepSeconds : 0;
-    }
-
     private readonly record struct PendingPhysicsPose(int Index, CharacterAnimationController.SharedPreparedPhysicsSample Pose,
         SharedPhysicsActorSample Physics, bool DeferPreview);
 
@@ -44,9 +19,6 @@ public sealed partial class SceneAnimationSession
         public readonly int[] PhysicalSlots;
         public List<(CharacterAnimationController.SharedPreparedPhysicsSample Pose, bool Frozen)>? SoftOnly { get; private set; }
         public int[]? SoftSlots { get; private set; }
-        public readonly IReadOnlyList<Matrix4x4>?[] PreparedWorlds;
-        public readonly IReadOnlySet<int>?[] DisabledBones;
-        public readonly Matrix4x4[]?[]? ResetParentWorlds;
         public readonly Dictionary<int, Matrix4x4>?[] BeforeParents;
         public readonly bool[] HasBeforeParents;
         public readonly NonPhysicalAttachedState?[]? NonPhysicalAttachments;
@@ -57,9 +29,6 @@ public sealed partial class SceneAnimationSession
         {
             this.clock = clock;
             PhysicalSlots = EmptySlots(count);
-            PreparedWorlds = new IReadOnlyList<Matrix4x4>?[count];
-            DisabledBones = new IReadOnlySet<int>?[count];
-            ResetParentWorlds = clock.Reset ? new Matrix4x4[]?[count] : null;
             BeforeParents = new Dictionary<int, Matrix4x4>?[count];
             HasBeforeParents = new bool[count];
             NonPhysicalAttachments = hasParents ? new NonPhysicalAttachedState?[count] : null;
@@ -78,8 +47,6 @@ public sealed partial class SceneAnimationSession
             var sample = pose.CreateActorSample(entry.Object.Id, disabled, applyImpulses,
                 clock.IsDisplayOnly(pose.IsFrozen, entry.Controller!.DurationFrames));
             PhysicalSlots[index] = Physical.Count;
-            DisabledBones[index] = disabled;
-            PreparedWorlds[index] = pose.BeforePhysicsBoneWorlds;
             Physical.Add(new(index, pose, sample, deferPreview));
         }
 
@@ -88,8 +55,18 @@ public sealed partial class SceneAnimationSession
             SoftOnly ??= [];
             SoftSlots ??= EmptySlots(PhysicalSlots.Length);
             SoftSlots[index] = SoftOnly.Count;
-            PreparedWorlds[index] = pose.BeforePhysicsBoneWorlds;
             SoftOnly.Add((pose, frozen));
+        }
+
+        public IReadOnlyList<Matrix4x4> WorldsForChild(Entry[] source, int parent, int bone)
+        {
+            int slot = PhysicalSlots[parent];
+            if (slot >= 0) return Physical[slot].Pose.WorldsForChild(bone, clock.Reset);
+            if (SoftSlots is not null && SoftSlots[parent] >= 0)
+                return SoftOnly![SoftSlots[parent]].Pose.BeforePhysicsBoneWorlds;
+            // Nonphysical actors finish during preparation. Outside an interactive
+            // subset an unchanged parent keeps its last complete palette.
+            return source[parent].Controller!.BoneWorldMatrices;
         }
 
         public void Dispose()
@@ -106,7 +83,7 @@ public sealed partial class SceneAnimationSession
         bool deferRigidSkinning, BoundaryPoses poses, CancellationToken token, Guid? interactiveObjectId,
         IReadOnlyDictionary<int, BoneLocalTransform>? localBoneOverrides, IReadOnlySet<Guid>? activeActors)
     {
-        var (frame, prior, _) = clock;
+        double frame = clock.Frame;
         bool reset = clock.Reset;
         foreach (int index in topology.TopologicalOrder)
         {
@@ -115,7 +92,7 @@ public sealed partial class SceneAnimationSession
             if (activeActors is not null && !activeActors.Contains(entry.Object.Id)) continue;
             var motion = entry.Motion!; double local = Math.Min(frame, controller.DurationFrames);
             bool edited = interactiveObjectId == entry.Object.Id;
-            bool frozen = !initializing && !reset && !edited && IsActorFrozen(controller, prior);
+            bool frozen = !initializing && !edited && clock.CanFreeze(controller, ContinueAfterMotionEnd);
             var overrides = edited ? localBoneOverrides : null;
             var bindings = topology.BindingsByIndex[index];
             var parentIndices = topology.ParentActorIndicesByBinding[index];
@@ -138,23 +115,11 @@ public sealed partial class SceneAnimationSession
                 // Retain the immutable local scene of stopped rooms/props. Descendants still
                 // receive its completed bones in dependency order, and every physical world
                 // keeps its normal step. Editing this actor or attaching it takes the full path.
-                poses.PreparedWorlds[index] = controller.BoneWorldMatrices;
                 continue;
             }
             Dictionary<int, Matrix4x4>? parents = attached
                 ? BuildBoundaryOutsideParents(source, entry, bindings, parentIndices, groundParents,
-                    (parentIdx, parentBone) =>
-                    {
-                        var parentDisabled = poses.DisabledBones[parentIdx];
-                        Matrix4x4[]? resetWorlds = null;
-                        if (reset && parentDisabled is not null
-                            && source[parentIdx].Controller!.IsBoneAffectedByAfterPhysics(parentBone))
-                            resetWorlds = EnsureResetAfterPhysicsParentWorlds(source, parentIdx,
-                                poses.DisabledBones, poses.ResetParentWorlds!, frame,
-                                interactiveObjectId, localBoneOverrides);
-                        return ResolvePhase1ParentBoneWorlds(source[parentIdx], parentBone,
-                            poses.PreparedWorlds[parentIdx], parentDisabled, resetWorlds);
-                    })
+                    (parentIdx, parentBone) => poses.WorldsForChild(source, parentIdx, parentBone))
                 : null;
             if (attached || pmmControls is not null)
             {
@@ -177,7 +142,6 @@ public sealed partial class SceneAnimationSession
                     // complete rigid display. Retain its scene, but keep supplying its solved
                     // bones to descendants in the same dependency order and step every world.
                     if (hasBindings) poses.NonPhysicalAttachments![index] = new(local, sampleFrozen, deferFrozenSkin, overrides);
-                    poses.PreparedWorlds[index] = controller.BoneWorldMatrices;
                     continue;
                 }
                 if (CanDeferVisualLeaf(entry, requiredParents, frame, frozen, attached, reset))
@@ -199,7 +163,6 @@ public sealed partial class SceneAnimationSession
                     // retain both products while advancing the controller's cache clock.
                     if (hasBindings) poses.NonPhysicalAttachments![index] = new(local, sampleFrozen, deferFrozenSkin, overrides);
                     if (!deferRigidSkinning) previewWorking?.Remove(entry.Object.Id);
-                    poses.PreparedWorlds[index] = controller.BoneWorldMatrices;
                     continue;
                 }
                 if (controller.SoftBodiesEnabled && hasBindings && !interactiveObjectId.HasValue)
@@ -242,11 +205,8 @@ public sealed partial class SceneAnimationSession
                 }
                 else if (SampleNonPhysicalRigidBoundary(entry, local, sampleFrozen, reset, attached, publishedFrozenDisplay, deferRigidSkinning) is { } rigidFrame)
                     source[index] = entry with { LocalFrame = rigidFrame };
-                // Controllers replace their read-only palette on completion; they never mutate
-                // an earlier palette. Keep that stable snapshot without copying every parent.
                 if (hasBindings) poses.NonPhysicalAttachments![index] = new(local, sampleFrozen, deferFrozenSkin, overrides);
                 if (!deferRigidSkinning) previewWorking?.Remove(entry.Object.Id);
-                poses.PreparedWorlds[index] = controller.BoneWorldMatrices;
                 continue;
             }
             var disabled = boundaryGraph?.DisabledByIndex[index] ?? (pmmControls is null ? EmptyDisabledBones : ControlDisabled(entry.Object.Id, frame));
@@ -505,7 +465,7 @@ public sealed partial class SceneAnimationSession
         for (int b = 0; b < bindings.Length; b++)
         {
             int parent = parentIndices[b];
-            if (updatedInPhase3[parent] || poses.DisabledBones[parent] is not null
+            if (updatedInPhase3[parent] || poses.PhysicalSlots[parent] >= 0
                 && source[parent].Controller!.IsBoneAffectedByAfterPhysics(bindings[b].ParentBoneIndex))
                 return true;
         }
@@ -518,8 +478,11 @@ public sealed partial class SceneAnimationSession
         var entry = source[index];
         var ground = boundaryGraph is not null ? boundaryGraph.GroundByIndex[index] : ControlGroundParents(entry.Object.Id, frame);
         var parents = BuildBoundaryOutsideParents(source, entry, topology.BindingsByIndex[index], topology.ParentActorIndicesByBinding[index],
-            ground, (parent, _) => poses.PhysicalSlots[parent] is int slot && slot >= 0
-                ? poses.Physical[slot].Pose.CompletedWorlds : source[parent].Controller!.BoneWorldMatrices);
+            ground, (parent, _) =>
+            {
+                int slot = poses.PhysicalSlots[parent];
+                return slot >= 0 ? poses.Physical[slot].Pose.CompletedWorlds : source[parent].Controller!.BoneWorldMatrices;
+            });
         return poses.HasBeforeParents[index] && CharacterAnimationController.OutsideParentsEqual(poses.BeforeParents[index], parents)
             ? null : parents;
     }

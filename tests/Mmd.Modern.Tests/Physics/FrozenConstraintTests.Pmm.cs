@@ -193,15 +193,16 @@ public sealed partial class FrozenConstraintTests
             pmmControls: controls, cancellationToken: Token);
     }
 
-    private static PmmProjectImportPlan Import(PmmDocument document, PmxModel child, PmxModel? parent = null)
+    private static PmmProjectImportPlan Import(PmmDocument document, PmxModel child, PmxModel? parent = null, PmxModel? root = null)
     {
         var dir = Directory.CreateTempSubdirectory();
         try
         {
             File.WriteAllBytes(Path.Combine(dir.FullName, "child.pmx"), PmxWriter.ToBytes(child));
             if (parent is not null) File.WriteAllBytes(Path.Combine(dir.FullName, "parent.pmx"), PmxWriter.ToBytes(parent));
+            if (root is not null) File.WriteAllBytes(Path.Combine(dir.FullName, "root.pmx"), PmxWriter.ToBytes(root));
             var plan = PmmProjectImport.Prepare(document, Path.Combine(dir.FullName, "scene.pmm"), cancellationToken: Token);
-            Assert.Equal(parent is null ? 1 : 2, plan.Models.Count);
+            Assert.Equal(root is not null ? 3 : parent is null ? 1 : 2, plan.Models.Count);
             return plan;
         }
         finally { dir.Delete(recursive: true); }

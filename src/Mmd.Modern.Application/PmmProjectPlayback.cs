@@ -249,18 +249,21 @@ public sealed partial class PmmProjectPlayback : IDisposable
                 .Select(f=>f with{CastSelfShadow=f.CastSelfShadow&&(Plan.Document.Version==1||entry.Source.Source.SelfShadowEnabled),ReceiveSelfShadow=f.ReceiveSelfShadow&&(Plan.Document.Version==1||entry.Source.Source.SelfShadowEnabled)});
             entry.Frame=new(pose.Surface,pose.Outline,entry.Rest.OutlineOptions,materials:frameFlags);
         }
-        int[] shown=entries.Where(p=>saved?p.Value.Source.Source.Visible:p.Value.Source.VisibleAt(integer)).OrderBy(p=>p.Value.Source.Source.DrawOrderIndex).Select(p=>p.Key).ToArray();
-        var light=saved?Tracks.SavedLight:Tracks.LightAt(frame);
-        var camera=ResolveCamera(saved?Tracks.SavedCamera:Tracks.CameraAt(frame));
-        _=camera.ViewProjection(Plan.OutputWidth,Plan.OutputHeight);
-        var frames=shown.Select(id=>entries[id].Frame).ToArray();
-        combined=frames.Length==0?EmptyFrame():combined is not null&&shown.SequenceEqual(visible)?ProjectSceneAssembler.WithVertices(combined,frames):ProjectSceneAssembler.Combine(frames,light.Color,-light.Direction);
-        combined=new(new(combined.Surface.Snapshot.WithLighting(-light.Direction),combined.Surface.Materials,combined.Surface.Profile with{LightAmbient=light.Color,LightSpecular=light.Color}),combined.Outline,combined.OutlineOptions,materials:combined.Materials);
-        PublishPlayback(frame,saved,shown,camera);
+        PublishPlayback(frame, saved);
     }
 
-    private void PublishPlayback(double frame,bool saved,int[] shown,SceneCamera camera)
+    private void PublishPlayback(double frame, bool saved)
     {
+        uint integer = (uint)Math.Floor(frame);
+        int[] shown = entries.Where(pair => saved ? pair.Value.Source.Source.Visible : pair.Value.Source.VisibleAt(integer))
+            .OrderBy(pair => pair.Value.Source.Source.DrawOrderIndex).Select(pair => pair.Key).ToArray();
+        var light = saved ? Tracks.SavedLight : Tracks.LightAt(frame); var camera = ResolveCamera(saved ? Tracks.SavedCamera : Tracks.CameraAt(frame));
+        _ = camera.ViewProjection(Plan.OutputWidth, Plan.OutputHeight);
+        var frames = shown.Select(id => entries[id].Frame).ToArray();
+        var candidate = frames.Length == 0 ? EmptyFrame() : combined is not null && shown.SequenceEqual(visible)
+            ? ProjectSceneAssembler.WithVertices(combined, frames) : ProjectSceneAssembler.Combine(frames, light.Color, -light.Direction);
+        combined = new(new(candidate.Surface.Snapshot.WithLighting(-light.Direction), candidate.Surface.Materials, candidate.Surface.Profile with { LightAmbient = light.Color, LightSpecular = light.Color }),
+            candidate.Outline, candidate.OutlineOptions, materials: candidate.Materials);
         // Intermediate boundaries can change controllers before a later world fails.
         // Retain immutable palettes from the same publication as the camera and skin.
         foreach(var entry in entries.Values)entry.PublishedBones=entry.Controller!.BoneWorldMatrices;
