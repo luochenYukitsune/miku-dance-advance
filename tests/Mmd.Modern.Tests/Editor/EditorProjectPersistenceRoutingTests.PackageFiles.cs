@@ -2,6 +2,7 @@ using System.IO.Compression;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Mmd.Modern.App;
+using Mmd.Modern.Core;
 using Mmd.Modern.Formats;
 using Mmd.Modern.Plugins;
 using Xunit;
@@ -243,12 +244,182 @@ public sealed partial class EditorProjectPersistenceRoutingTests
         else Assert.Equal(Digest(initial), hashes["actor/" + name]);
     }
 
-    private static void EditModelVersion(string path, Action<JsonNode> edit)
+    private static byte[] PortableManifest(Dictionary<string, byte[]> members) =>
+        JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            version = 1, model = "model.pmx",
+            files = members.Select(p => new { name = p.Key, length = p.Value.Length, sha256 = Digest(p.Value) })
+        });
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void UpgradeRetainsOriginalTextureFromAnOtherwiseReleasedPortableBundle(bool classic)
+    {
+        using var files = new Fixture();
+        using var workspace = classic ? files.Workspace() : new EditorProjectWorkspace { PackageCacheDirectory = files.Path("cache") };
+        const string original = "assets/models/base.pmx";
+        byte[] edited = PmxWriter.ToBytes(EditorMaterialReloadTests.ModelWithDiffuseAndToon(System.Numerics.Vector4.One, 1));
+        byte[] pixels = EditorMaterialReloadTests.Bmp24(1, 2, 79);
+        byte[] manifest = PortableManifest(new() { ["model.pmx"] = edited, ["diffuse.bmp"] = pixels, ["extra.bin"] = Payload });
+        string hash = Digest(manifest), directory = $"assets/models/{hash}/";
+        byte[] backup = PmxWriter.ToBytes(EditorMaterialReloadTests.ModelWithDiffuseAndToon(
+            System.Numerics.Vector4.One, 2, hash + "/diffuse.bmp"));
+        var sidecars = new Dictionary<string, byte[]>
+        {
+            [original] = backup, [directory + "diffuse.bmp"] = pixels,
+            [directory + "manifest.json"] = manifest, [directory + "extra.bin"] = Payload
+        };
+        string source = Legacy(files, classic, layout: new(directory, sidecars, new(), hash),
+            editedModels: new Dictionary<string, byte[]> { [directory + "model.pmx"] = edited });
+        EditModelVersion(source, version => version["originalModelPath"] = original);
+        string copy = files.Path("copy" + Path.GetExtension(source));
+        workspace.Open(source, Token);
+        workspace.Save(copy, Token);
+        workspace.New();
+        workspace.Open(copy, Token);
+        Assert.Equal((byte)79, EditorMaterialReloadTests.DiffuseRed(Assert.Single(workspace.Session!.Objects).Source, 0));
+        using var zip = ZipFile.OpenRead(copy);
+        Assert.Equal(directory + "diffuse.bmp", OriginalTexture(zip, ReadPackageManifest(zip), original));
+        CheckPackageFiles(copy, new() { [original] = backup, [directory + "diffuse.bmp"] = pixels },
+            directory + "model.pmx", directory + "manifest.json", directory + "extra.bin");
+    }
+
+    private static string OriginalTexture(ZipArchive zip, JsonNode manifest, string original)
+    {
+        var file = Assert.Single(manifest["files"]!.AsArray(), row => (string)row!["path"]! == original)!;
+        using var blob = zip.GetEntry("blobs/" + (string)file["sha256"]!)!.Open();
+        string parent = original[..(original.LastIndexOf('/') + 1)];
+        if (original.EndsWith(".pmd", StringComparison.Ordinal))
+        {
+            using var bytes = new MemoryStream();
+            blob.CopyTo(bytes);
+            bytes.Position = 0;
+            var pmd = PmdReader.Read(bytes);
+            return parent + pmd.ToonTextures[Assert.Single(pmd.Materials).ToonIndex];
+        }
+        var model = PmxReader.Read(blob);
+        return parent + model.Textures[model.Materials[0].TextureIndex];
+    }
+
+    [Theory]
+    [InlineData(false, false, false)]
+    [InlineData(true, false, false)]
+    [InlineData(false, true, false)]
+    [InlineData(true, true, false)]
+    [InlineData(false, false, true)]
+    [InlineData(true, true, true)]
+    public void UpgradeRetainsOriginalTextureAcrossReopens(bool classic, bool sharedRaw, bool pmd)
+    {
+        using var files = new Fixture();
+        using var workspace = classic ? files.Workspace() : new EditorProjectWorkspace { PackageCacheDirectory = files.Path("cache") };
+        string name = pmd ? "toon01.bmp" : "maps/color.bmp";
+        string original = pmd ? "edited/base.pmd" : "edited/base.pmx";
+        byte[] backup = pmd ? CanonicalPmd() : PmxWriter.ToBytes(
+            EditorMaterialReloadTests.ModelWithDiffuseAndToon(System.Numerics.Vector4.One, 2, name));
+        byte[] edited = PmxWriter.ToBytes(EditorMaterialReloadTests.ModelWithDiffuseAndToon(System.Numerics.Vector4.One, 1, name));
+        byte[] pixels = EditorMaterialReloadTests.Bmp24(1, 2, 57);
+        var expected = new Dictionary<string, byte[]> { [original] = backup, ["edited/" + name] = pixels };
+        string source = Legacy(files, classic, layout: new("edited/", expected, new()),
+            editedModels: new Dictionary<string, byte[]> { [EditedPath] = edited });
+        EditModelVersion(source, version =>
+        {
+            version["originalModelPath"] = sharedRaw ? original.ToUpperInvariant() : original;
+            if (sharedRaw) version["originalSourcePath"] = original;
+        });
+        if (!sharedRaw) expected.Add("sources/original.pmx", PmxWriter.ToBytes(EditorRecoveryPmaIntegrationTests.Model()));
+        byte[] before = File.ReadAllBytes(source);
+        string copy = files.Path("copy" + Path.GetExtension(source));
+        void SaveAndReopen()
+        {
+            workspace.Save(copy, Token);
+            workspace.New();
+            workspace.Open(copy, Token);
+            Assert.Equal((byte)57, EditorMaterialReloadTests.DiffuseRed(Assert.Single(workspace.Session!.Objects).Source, 0));
+            using var zip = ZipFile.OpenRead(copy);
+            var manifest = ReadPackageManifest(zip);
+            var version = Assert.Single(manifest["models"]!.AsArray())!;
+            Assert.Equal(sharedRaw ? original : "sources/original.pmx", (string)version["originalSourcePath"]!);
+            Assert.Equal(original, (string)version["originalModelPath"]!);
+            Assert.Equal("edited/" + name, OriginalTexture(zip, manifest, original));
+            CheckPackageFiles(copy, expected, EditedPath);
+        }
+        workspace.Open(source, Token);
+        SaveAndReopen();
+        workspace.Edit(edit => edit.Settings = edit.Settings with { Height = 786 });
+        SaveAndReopen();
+        Assert.Equal(786, workspace.Session!.Settings.Height);
+        Assert.Equal(before, File.ReadAllBytes(source));
+    }
+
+    [Theory]
+    [InlineData(false, "diffuse.bmp")]
+    [InlineData(true, "diffuse.bmp")]
+    [InlineData(false, "DIFFUSE.BMP")]
+    [InlineData(true, "DIFFUSE.BMP")]
+    [InlineData(false, "other.bmp")]
+    [InlineData(true, "other.bmp")]
+    [InlineData(false, "../diffuse.bmp")]
+    [InlineData(true, null)]
+    public async Task UpgradeRetainsOriginalOnlyForItsOwnTexturesOnReload(bool classic, string? reference)
+    {
+        using var files = new Fixture();
+        using var workspace = classic ? files.Workspace() : new EditorProjectWorkspace { PackageCacheDirectory = files.Path("cache") };
+        const string original = "edited/base.pmx", texture = "edited/diffuse.bmp";
+        byte[] backup = reference is null ? Payload : PmxWriter.ToBytes(
+            EditorMaterialReloadTests.ModelWithDiffuseAndToon(System.Numerics.Vector4.One, 2, reference));
+        byte[] edited = PmxWriter.ToBytes(EditorMaterialReloadTests.ModelWithDiffuseAndToon(System.Numerics.Vector4.One, 1));
+        byte[] initial = EditorMaterialReloadTests.Bmp24(1, 2, 41);
+        var expected = new Dictionary<string, byte[]> { [original] = backup, ["edited/other.bmp"] = EditorMaterialReloadTests.Bmp24(1, 2, 91) };
+        var actors = new Dictionary<string, byte[]> { [EditedPath] = edited, ["edited/peer.pmx"] = edited };
+        string source = Legacy(files, classic, layout: new("edited/", new(expected) { [texture] = initial }, new()),
+            editedModels: actors);
+        EditModelVersion(source, version =>
+        {
+            version["originalModelPath"] = original;
+            if (reference is null) version["originalSourcePath"] = original;
+        }, actors.Count);
+        byte[] before = File.ReadAllBytes(source);
+        string copy = files.Path("copy" + Path.GetExtension(source));
+        workspace.Open(source, Token);
+        string directory = Path.GetDirectoryName(workspace.Session!.Objects[0].SourcePath)!;
+        async Task Reload(byte[] bytes)
+        {
+            File.WriteAllBytes(Path.Combine(directory, "diffuse.bmp"), bytes);
+            Assert.Equal(actors.Count, (await workspace.ReloadAllMaterialsAsync(Token)).ReloadedModelCount);
+        }
+        await Reload(EditorMaterialReloadTests.Bmp24(1, 2, 177));
+        void CheckActors(byte red)
+        {
+            Assert.Equal(actors.Count, workspace.Session.Objects.Count);
+            Assert.All(workspace.Session.Objects, actor => Assert.Equal(red, EditorMaterialReloadTests.DiffuseRed(actor.Source, 0)));
+        }
+        CheckActors(177);
+        bool shared = reference is "diffuse.bmp" or "DIFFUSE.BMP";
+        if (shared)
+        {
+            Assert.Contains("SHA256", Assert.Throws<InvalidDataException>(() => workspace.Save(copy, Token)).Message);
+            Assert.False(File.Exists(copy));
+            Assert.True(workspace.NeedsUpgradeCopy);
+            await Reload(initial);
+            expected.Add(texture, initial);
+        }
+        workspace.Save(copy, Token);
+        workspace.New();
+        workspace.Open(copy, Token);
+        CheckActors(shared ? (byte)41 : (byte)177);
+        CheckPackageFiles(copy, expected, shared ? [.. actors.Keys] : [.. actors.Keys, texture]);
+        Assert.Equal(before, File.ReadAllBytes(source));
+    }
+
+    private static void EditModelVersion(string path, Action<JsonNode> edit, int count = 1)
     {
         using var zip = ZipFile.Open(path, ZipArchiveMode.Update);
         using var stream = zip.GetEntry("manifest.json")!.Open();
         var manifest = JsonNode.Parse(stream)!;
-        edit(Assert.Single(manifest["models"]!.AsArray())!);
+        var models = manifest["models"]!.AsArray();
+        Assert.Equal(count, models.Count);
+        foreach (var version in models) edit(version!);
         stream.SetLength(0);
         stream.Position = 0;
         JsonSerializer.Serialize(stream, manifest);
@@ -349,10 +520,7 @@ public sealed partial class EditorProjectPersistenceRoutingTests
         string original = (string)version["originalModelPath"]!;
         string raw = sharedSource ? EditedPath : "sources/original.pmx";
         Assert.Equal(raw, (string)version["originalSourcePath"]!);
-        var file = Assert.Single(manifest["files"]!.AsArray(), row => (string)row!["path"]! == original)!;
-        using var blob = zip.GetEntry("blobs/" + (string)file["sha256"]!)!.Open();
-        var model = PmxReader.Read(blob);
-        string diffuse = original[..(original.LastIndexOf('/') + 1)] + model.Textures[model.Materials[0].TextureIndex];
+        string diffuse = OriginalTexture(zip, manifest, original);
         var expected = new Dictionary<string, byte[]>
         {
             [raw] = sharedSource ? edited : PmxWriter.ToBytes(EditorRecoveryPmaIntegrationTests.Model()),
@@ -423,11 +591,7 @@ public sealed partial class EditorProjectPersistenceRoutingTests
         using var workspace = classic ? files.Workspace() : new EditorProjectWorkspace { PackageCacheDirectory = files.Path("cache") };
         byte[] model = PmxWriter.ToBytes(EditorRecoveryPmaIntegrationTests.Model());
         var members = new Dictionary<string, byte[]> { ["model.pmx"] = model, ["packed.bin"] = Payload };
-        byte[] manifest = JsonSerializer.SerializeToUtf8Bytes(new
-        {
-            version = 1, model = "model.pmx",
-            files = members.Select(p => new { name = p.Key, length = p.Value.Length, sha256 = Digest(p.Value) })
-        });
+        byte[] manifest = PortableManifest(members);
         string hash = Digest(manifest), directory = $"assets/models/{hash}/";
         var sidecars = new Dictionary<string, byte[]>
         {

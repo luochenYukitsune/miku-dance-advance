@@ -279,6 +279,15 @@ public sealed partial class EditorProjectPersistenceRoutingTests : IAsyncDisposa
             return true;
         }, Token);
 
+    private static byte[] CanonicalPmd()
+    {
+        var pmd = new PmdModel("model", [new(Vector3.Zero, Vector3.UnitZ, Vector2.Zero, 0, 0, 1),
+            new(Vector3.UnitX, Vector3.UnitZ, Vector2.Zero, 0, 0, 1), new(Vector3.UnitY, Vector3.UnitZ, Vector2.Zero, 0, 0, 1)],
+            [0, 1, 2], [new ModelMaterial(Vector4.One, Vector3.Zero, new(.3f), 4, "", 0, 3) { ToonIndex = 0 }],
+            [new("root", -1, Vector3.Zero)], 0);
+        return PmdWriter.ToBytes(pmd);
+    }
+
     // Author a valid package with the original PMD basename. A regular PMA save rewrites
     // portable texture names and stores the animated actor as PMX, so it cannot exercise this case.
     private static bool WriteCanonicalPmdPackage(Fixture files, string destination, string? packagedName, byte[] toon)
@@ -287,11 +296,7 @@ public sealed partial class EditorProjectPersistenceRoutingTests : IAsyncDisposa
         Directory.CreateDirectory(actor);
         const string modelPath = "actor/model.pmd", projectPath = "project.mmdscene";
         string modelFile = Path.Combine(directory, modelPath);
-        var pmd = new PmdModel("model", [new(Vector3.Zero, Vector3.UnitZ, Vector2.Zero, 0, 0, 1),
-            new(Vector3.UnitX, Vector3.UnitZ, Vector2.Zero, 0, 0, 1), new(Vector3.UnitY, Vector3.UnitZ, Vector2.Zero, 0, 0, 1)],
-            [0, 1, 2], [new ModelMaterial(Vector4.One, Vector3.Zero, new(.3f), 4, "", 0, 3) { ToonIndex = 0 }],
-            [new("root", -1, Vector3.Zero)], 0);
-        File.WriteAllBytes(modelFile, PmdWriter.ToBytes(pmd));
+        File.WriteAllBytes(modelFile, CanonicalPmd());
         if (packagedName is not null) File.WriteAllBytes(Path.Combine(actor, packagedName), toon);
         // The conversion stage is on this same volume. Probe its actual behavior, including
         // case-sensitive directories on Windows or case-insensitive volumes on other platforms.

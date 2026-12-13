@@ -284,7 +284,7 @@ public static partial class PmaProjectStore
         {
             ExtractFiles(zip, manifest, stage, cancellationToken);
             var inventory = new LoadedFiles(manifest.Files);
-            ValidateProjectReferences(stage, manifest, options, inventory);
+            ValidateProjectReferences(stage, manifest, options, inventory, cancellationToken);
             resourceReader = new(stage, manifest.Files.Where(f => f.Path.StartsWith(PmaAdditionalResources.Prefix, StringComparison.Ordinal))
                 .Select(f => new PmaAdditionalResource(f.Path, f.Length, f.Sha256)).ToArray());
             // The v1 envelope is common to old and current scenes. Validation requires an
@@ -484,7 +484,7 @@ public static partial class PmaProjectStore
     }
 
     private static bool ValidateProjectReferences(string stage, Manifest manifest, PmaLoadOptions limits,
-        LoadedFiles? inventory = null)
+        LoadedFiles? inventory = null, CancellationToken token = default)
     {
         using var document = JsonDocument.Parse(File.ReadAllText(Path.Combine(stage, manifest.ProjectPath)), new() { MaxDepth = 64 });
         var root = document.RootElement;
@@ -500,17 +500,22 @@ public static partial class PmaProjectStore
         var loose = layout.TryGetProperty("portableModels", out var bundles) && bundles.ValueKind != JsonValueKind.Null
             ? null : inventory;
         if (objects.GetArrayLength() != models.Count) throw new InvalidDataException("PMA model versions must cover every project actor.");
+        var inspected = new HashSet<string>(StringComparer.Ordinal);
         bool requiresOriginalToons = false;
         foreach (var item in objects.EnumerateArray())
         {
+            token.ThrowIfCancellationRequested();
             string path = item.GetProperty("sourcePath").GetString()!; ValidatePath(path);
             if (!files.ContainsKey(path) || !models.TryGetValue(item.GetProperty("id").GetGuid(), out var model) || model.EditedModelPath != path)
                 throw new InvalidDataException("PMA actor must reference its packaged edited model version.");
             inventory?.RegisterModelFile(model.OriginalSourcePath, model.OriginalSourcePath);
             inventory?.RegisterModelFile(model.OriginalModelPath, model.OriginalModelPath);
             inventory?.RegisterModelFile(path, path);
-            requiresOriginalToons |= ValidateModelDependencies(stage, path, files, limits, loose);
+            if (inspected.Add(path))
+                requiresOriginalToons |= ValidateModelDependencies(stage, path, files, limits, loose);
         }
+        if (inventory is not null)
+            RegisterOriginalTextures(stage, manifest, limits, inventory, inspected, token);
         void RequireResource(JsonElement resource)
         {
             string path = resource.GetProperty("assetPath").GetString()!; ValidatePath(path);
@@ -552,7 +557,7 @@ public static partial class PmaProjectStore
         PmaLoadOptions limits, LoadedFiles? loose)
     {
         string parent = path[..(path.LastIndexOf('/') + 1)];
-        bool RequireTexture(string reference, bool sharedToon = false)
+        bool RequireTexture(string reference, bool sharedToon)
         {
             if (reference.Length == 0) return false;
             ValidatePath(reference);
@@ -567,27 +572,75 @@ public static partial class PmaProjectStore
             loose?.RegisterModelFile(path, logical);
             return true;
         }
+        return ReadModelDependencies(stage, path, limits, RequireTexture);
+    }
+
+    private static void RegisterOriginalTextures(string stage, Manifest manifest, PmaLoadOptions limits,
+        LoadedFiles inventory, HashSet<string> inspected, CancellationToken token)
+    {
+        // Live models already went through strict validation. A raw source only
+        // preserves its own bytes. Inspect each remaining usable original once.
+        HashSet<string>? names = null;
+        foreach (var version in manifest.Models)
+        {
+            token.ThrowIfCancellationRequested();
+            string path = version.OriginalModelPath;
+            if (!inspected.Add(path)) continue;
+            string parent = path[..(path.LastIndexOf('/') + 1)];
+            bool Register(string reference, bool _)
+            {
+                // Match against the validated, case-unique inventory. Never open
+                // a backup's texture path or resolve traversal against the host.
+                if (reference.Length == 0) return false;
+                names ??= manifest.Files.Select(file => file.Path).ToHashSet(StringComparer.OrdinalIgnoreCase);
+                if (!names.TryGetValue(parent + reference.Replace('\\', '/'), out string? stored)) return false;
+                inventory.RegisterModelFile(path, stored);
+                return true;
+            }
+            try
+            {
+                ReadModelDependencies(stage, path, limits, Register, originalOnly: true);
+            }
+            catch (Exception error) when (error is PmxFormatException or InvalidDataException)
+            {
+                // Legacy original versions can be opaque even at a PMX/PMD path.
+                // The file itself remains pinned independently of texture discovery.
+            }
+        }
+    }
+
+    private static bool ReadModelDependencies(string stage, string path, PmaLoadOptions limits,
+        Func<string, bool, bool> visitTexture, bool originalOnly = false)
+    {
+        string extension = Path.GetExtension(path);
+        if (originalOnly) extension = extension.ToLowerInvariant();
+        if (extension is not (".pmx" or ".pmd"))
+        {
+            if (originalOnly) return false;
+            throw new NotSupportedException("PMA models must be packaged PMX or PMD assets.");
+        }
         using var input = File.OpenRead(Path.Combine(stage, path));
-        if (Path.GetExtension(path) == ".pmx")
+        if (extension == ".pmx")
         {
             var model = PmxReader.Read(input, new() { MaxInputBytes = limits.MaxEntryBytes });
-            foreach (string reference in model.Textures) RequireTexture(reference);
+            foreach (string reference in model.Textures) visitTexture(reference, false);
             return model.Materials.Any(material => material.FaceVertexCount > 0 &&
                 (material.ToonMode == PmxToonMode.Common || material.ToonTextureIndex == -1));
         }
-        else if (Path.GetExtension(path) == ".pmd")
+        else
         {
             var model = PmdReader.Read(input);
-            if (model.UnknownTailData.Length != 0 || model.UnparsedTailBytes != 0) throw new NotSupportedException("Unknown PMD trailer dependencies cannot be validated.");
+            if (!originalOnly && (model.UnknownTailData.Length != 0 || model.UnparsedTailBytes != 0))
+                throw new NotSupportedException("Unknown PMD trailer dependencies cannot be validated.");
             bool requiresOriginalToons = false;
             var packagedToons = new Dictionary<byte, bool>();
             foreach (var material in model.Materials)
             {
-                foreach (string reference in material.Texture.Split('*')) RequireTexture(reference);
+                foreach (string reference in material.Texture.Split('*')) visitTexture(reference, false);
                 if (!packagedToons.TryGetValue(material.ToonIndex, out bool hasPackagedToon))
                 {
                     hasPackagedToon = material.ToonIndex < model.ToonTextures.Length
-                        && RequireTexture(model.ToonTextures[material.ToonIndex], sharedToon: true);
+                        && visitTexture(model.ToonTextures[material.ToonIndex], true);
                     packagedToons.Add(material.ToonIndex, hasPackagedToon);
                 }
                 if (material.IndexCount > 0 && !hasPackagedToon)
@@ -595,7 +648,6 @@ public static partial class PmaProjectStore
             }
             return requiresOriginalToons;
         }
-        else throw new NotSupportedException("PMA models must be packaged PMX or PMD assets.");
     }
 
     private static bool IsSharedPmdToon(string value) =>
