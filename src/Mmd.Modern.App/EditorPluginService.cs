@@ -614,12 +614,18 @@ internal sealed class EditorPluginService : IAsyncDisposable
             else
                 CancelPluginUnloadToken(id);
             var result = await Task.Run(() => enabled ? Manager.EnableAsync(id, token) : Manager.DisableAsync(id, token), token);
-            if (IsBundledDefaultPlugin(id))
+            // Explicit enablement includes dependencies. Only reconcile defaults after the
+            // entire activation succeeds, so rollback cannot erase a user's opt-out.
+            if (enabled && result.Succeeded && disabledDefaults.Count != 0)
             {
-                if (enabled)
-                    disabledDefaults.Remove(id);
-                else if (!Manager.Plugins.Any(plugin => plugin.Id == id && plugin.State == PluginState.Active))
-                    disabledDefaults.Add(id);
+                foreach (var plugin in Manager.Plugins)
+                    if (plugin.State == PluginState.Active && isDefaultPlugin?.Invoke(plugin) == true)
+                        disabledDefaults.Remove(plugin.Id);
+            }
+            else if (!enabled && IsBundledDefaultPlugin(id) &&
+                !Manager.Plugins.Any(plugin => plugin.Id == id && plugin.State == PluginState.Active))
+            {
+                disabledDefaults.Add(id);
             }
             SyncPluginUnloadTokensAfterChange();
             BuildAllActiveCatalogs();

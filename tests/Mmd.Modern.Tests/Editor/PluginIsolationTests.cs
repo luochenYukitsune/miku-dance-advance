@@ -22,7 +22,8 @@ public sealed class PluginIsolationTests
         bundled is null ? [] : [bundled], EditorPluginAuthorization.IsBundled,
         settingsDirectory: Path.Combine(root, "settings"));
 
-    private static string Stage(string parent, string id = Id, int api = 3, string? dependency = null)
+    private static string Stage(string parent, string id = Id, int api = 3, string? dependency = null,
+        string entryType = "Mmd.Modern.PluginFixture.CommandPlugin")
     {
         var directory = Directory.CreateDirectory(Path.Combine(parent, id)).FullName;
         foreach (var file in Directory.EnumerateFiles(Path.Combine(AppContext.BaseDirectory, "PluginFixtures")))
@@ -30,11 +31,113 @@ public sealed class PluginIsolationTests
         File.WriteAllBytes(Path.Combine(directory, "mda-plugin.json"), JsonSerializer.SerializeToUtf8Bytes(new
         {
             schemaVersion = 1, id, name = "Fixture", version = "1.0.0", apiVersion = api,
-            minimumHostVersion = "0.1.0", entryAssembly = Entry, entryType = "Mmd.Modern.PluginFixture.CommandPlugin",
+            minimumHostVersion = "0.1.0", entryAssembly = Entry, entryType,
             dependencies = dependency == null ? [] : new[] { new { id = dependency, minimumVersion = "1.0.0" } },
             capabilities = new[] { "editor.commands" }
         }));
         return directory;
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task EnablingConsumerOnlyReauthorizesBundledDependenciesOnSuccess(bool failStart)
+    {
+        const string unrelated = "mda.style.endfield";
+        string package = Stage(Packages, dependency: Official, entryType: failStart
+            ? "Mmd.Modern.PluginFixture.FailingStartPlugin" : "Mmd.Modern.PluginFixture.CommandPlugin");
+        EditorPluginService Open() => EditorPluginService.CreateForDataDirectory(root, new(0, 2, 0), "en");
+        void CheckStates(EditorPluginService service, PluginState consumer)
+        {
+            PluginState State(string id) => Assert.Single(service.Manager.Plugins, p => p.Id == id).State;
+            Assert.Equal(consumer, State(Id));
+            Assert.Equal(failStart ? PluginState.Disabled : PluginState.Active, State(Official));
+            Assert.Equal(PluginState.Disabled, State(unrelated));
+        }
+
+        await using (var first = Open())
+        {
+            await first.InitializeAsync(Token);
+            Assert.True((await first.DisablePluginAsync(Official, Token)).Succeeded);
+            Assert.True((await first.DisablePluginAsync(unrelated, Token)).Succeeded);
+            var result = await first.EnablePluginAsync(Id, Token);
+            Assert.Equal(!failStart, result.Succeeded);
+            if (failStart) Assert.Contains("intentional-start-failure", result.Diagnostic);
+            Assert.True(File.Exists(package + ".constructed.txt"));
+            CheckStates(first, failStart ? PluginState.Failed : PluginState.Active);
+        }
+
+        using var json = JsonDocument.Parse(File.ReadAllBytes(Preferences));
+        var disabled = json.RootElement.GetProperty("disabledDefaults").EnumerateArray().Select(x => x.GetString()).ToArray();
+        var enabled = json.RootElement.GetProperty("enabled").EnumerateArray().Select(x => x.GetProperty("id").GetString()).ToArray();
+        Assert.Equal(failStart ? [unrelated, Official] : new[] { unrelated }, disabled);
+        Assert.Equal(!failStart, enabled.Contains(Id));
+        Assert.Equal(!failStart, enabled.Contains(Official));
+        Assert.Empty(enabled.Intersect(disabled));
+        File.Delete(package + ".constructed.txt");
+        await using var next = Open();
+        await next.InitializeAsync(Token);
+        CheckStates(next, failStart ? PluginState.Disabled : PluginState.Active);
+        Assert.Equal(!failStart, File.Exists(package + ".constructed.txt"));
+        Assert.Null(next.Diagnostic);
+    }
+
+    private static string StageOfficial(string bundle)
+    {
+        string style = Directory.CreateDirectory(Path.Combine(bundle, Official)).FullName;
+        foreach (string file in Directory.EnumerateFiles(Path.Combine(AppContext.BaseDirectory, "plugins", Official)))
+            File.Copy(file, Path.Combine(style, Path.GetFileName(file)));
+        return style;
+    }
+
+    private EditorPluginService WithBundle(string bundle) => new(Packages, Preferences,
+        new(new(0, 2, 0), 3, "en"), [bundle], PluginPackage.CreateBundlePolicy(typeof(EditorPluginService).Assembly, bundle));
+
+    [Fact]
+    public async Task FailedDirectReapprovalDoesNotEraseAnOptOut()
+    {
+        string bundle = Path.Combine(root, "plugins");
+        string manifest = Path.Combine(StageOfficial(bundle), "mda-plugin.json");
+        byte[] original = File.ReadAllBytes(manifest);
+        await using (var first = WithBundle(bundle))
+        {
+            await first.InitializeAsync(Token);
+            Assert.True((await first.DisablePluginAsync(Official, Token)).Succeeded);
+            File.AppendAllText(manifest, " ");
+            var result = await first.EnablePluginAsync(Official, Token);
+            Assert.False(result.Succeeded);
+            Assert.Contains("changed after discovery", result.Diagnostic);
+        }
+        File.WriteAllBytes(manifest, original);
+        await using var next = WithBundle(bundle);
+        await next.InitializeAsync(Token);
+        Assert.True(next.IsBundledDefaultPlugin(Official));
+        Assert.Equal(PluginState.Disabled, Assert.Single(next.Manager.Plugins).State);
+    }
+
+    [Fact]
+    public async Task ReplacingAnExplicitlyReenabledDependencyInvalidatesTheConsumersAutomaticStart()
+    {
+        string bundle = Path.Combine(root, "plugins");
+        string style = StageOfficial(bundle);
+        string consumer = Stage(Packages, dependency: Official);
+        await using (var first = WithBundle(bundle))
+        {
+            await first.InitializeAsync(Token);
+            Assert.True(first.IsBundledDefaultPlugin(Official));
+            Assert.True((await first.DisablePluginAsync(Official, Token)).Succeeded);
+            Assert.True((await first.EnablePluginAsync(Id, Token)).Succeeded);
+            Assert.All(first.Manager.Plugins, p => Assert.Equal(PluginState.Active, p.State));
+        }
+        File.Delete(consumer + ".constructed.txt");
+        File.AppendAllText(Path.Combine(style, "mda-plugin.json"), " ");
+        await using var next = WithBundle(bundle);
+        await next.InitializeAsync(Token);
+        Assert.False(next.IsBundledDefaultPlugin(Official));
+        Assert.Equal(2, next.Manager.Plugins.Count);
+        Assert.All(next.Manager.Plugins, p => Assert.Equal(PluginState.Disabled, p.State));
+        Assert.Contains("needs explicit approval", next.Diagnostic);
+        Assert.False(File.Exists(consumer + ".constructed.txt"));
     }
 
     [Fact]
@@ -156,10 +259,7 @@ public sealed class PluginIsolationTests
     [Fact]
     public async Task NeitherIdentityNorAnExactCopyInTheUserRootConfersBundledTrust()
     {
-        string original = Path.Combine(AppContext.BaseDirectory, "plugins", Official);
-        string copy = Directory.CreateDirectory(Path.Combine(Packages, Official)).FullName;
-        foreach (string file in Directory.EnumerateFiles(original))
-            File.Copy(file, Path.Combine(copy, Path.GetFileName(file)));
+        string copy = StageOfficial(Packages);
         await using var service = Service();
         await service.InitializeAsync(Token);
         Assert.False(service.IsBundledDefaultPlugin(Official));
