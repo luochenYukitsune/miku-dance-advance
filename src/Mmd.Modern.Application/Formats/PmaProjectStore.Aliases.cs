@@ -48,7 +48,7 @@ public static partial class PmaProjectStore
         PmaSaveData captured, List<FileData> staged, CancellationToken token)
     {
         var output = staged.ToDictionary(file => file.Path, StringComparer.OrdinalIgnoreCase);
-        var referenced = ReferencedPaths(models, captured, token);
+        var referenced = ReferencedPaths(models, captured, output, token);
         foreach (var file in retained.Files.All)
         {
             token.ThrowIfCancellationRequested();
@@ -73,7 +73,8 @@ public static partial class PmaProjectStore
         }
     }
 
-    private static HashSet<string> ReferencedPaths(PmaModelVersion[] models, PmaSaveData captured, CancellationToken token)
+    private static HashSet<string> ReferencedPaths(PmaModelVersion[] models, PmaSaveData captured,
+        Dictionary<string, FileData> staged, CancellationToken token)
     {
         var referenced = new HashSet<string>(StringComparer.Ordinal);
         // Route originals through the same collision check. Copying their entire directory
@@ -88,18 +89,40 @@ public static partial class PmaProjectStore
         foreach (var (key, value) in captured.Extensions)
         {
             token.ThrowIfCancellationRequested();
-            if (captured.Options.AccessoryPersistence is { } owner && key == owner.ExtensionName)
+            var replacements = VerifiedReplacements(key, value, captured, staged, token);
+            if (replacements is null)
             {
-                // ValidateSelected proved the adapter's replacement bytes. Only its own
-                // payload can follow them. Independent references still pin the input.
-                var names = new HashSet<string>(StringComparer.Ordinal);
-                CollectNames(value, names);
-                names.ExceptWith(owner.RequiredResourcePaths.Where(captured.AdditionalResources.ContainsKey));
-                referenced.UnionWith(names);
+                CollectNames(value, referenced);
+                continue;
             }
-            else CollectNames(value, referenced);
+            // Subtract locally. Another extension may still need the original at the same name.
+            var names = new HashSet<string>(StringComparer.Ordinal);
+            CollectNames(value, names);
+            names.ExceptWith(replacements);
+            referenced.UnionWith(names);
         }
         return referenced;
+    }
+
+    private static IEnumerable<string>? VerifiedReplacements(string key, JsonElement payload, PmaSaveData captured,
+        Dictionary<string, FileData> staged, CancellationToken token)
+    {
+        // Accessory persistence already checked the selected payload and bytes in ValidateSelected.
+        if (captured.Options.AccessoryPersistence is { } accessory && key == accessory.ExtensionName)
+            return accessory.RequiredResourcePaths.Where(captured.AdditionalResources.ContainsKey);
+
+        // An overridden payload is opaque again. For a selected codec payload, check the
+        // outgoing manifest even for omitted overrides: the retained bytes may now be stale.
+        if (!captured.Options.ResourceExtensions.TryGetValue(key, out var owner)
+            || !JsonElement.DeepEquals(owner.Payload, payload)) return null;
+        foreach (var file in owner.Files)
+        {
+            token.ThrowIfCancellationRequested();
+            if (!staged.TryGetValue(file.Path, out var actual) || actual.Path != file.Path
+                || actual.Length != file.Length || actual.Sha256 != file.Sha256)
+                throw new InvalidDataException($"Selected resource disagrees with extension {key}: {file.Path}");
+        }
+        return owner.Files.Select(file => file.Path).Where(captured.AdditionalResources.ContainsKey);
     }
 
     private static void CollectNames(JsonElement value, HashSet<string> names)

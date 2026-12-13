@@ -126,15 +126,10 @@ public static class D3D9EmmPma
         frozen.Add(SourcePath, state.SourceBytes.ToArray());
         for (int ordinal = 0; ordinal < state.Assets.Count; ordinal++)
             frozen.Add(AssetPath(ordinal), state.Assets[ordinal].CopySourceBytes());
-        var extensions = options.OptionalExtensions.Where(pair => options.ContentSelection?.ExcludesExtension(pair.Key) != true)
-            .ToDictionary(pair => pair.Key, pair => pair.Value.Clone(), StringComparer.Ordinal);
         using var document = JsonDocument.Parse(encoded);
-        extensions.Add(ExtensionName, document.RootElement.Clone());
-        return options with
-        {
-            AdditionalResources = new ReadOnlyDictionary<string, ReadOnlyMemory<byte>>(frozen),
-            OptionalExtensions = new ReadOnlyDictionary<string, JsonElement>(extensions)
-        };
+        var prepared = options with { AdditionalResources = new ReadOnlyDictionary<string, ReadOnlyMemory<byte>>(frozen) };
+        return prepared.WithResourceExtension(ExtensionName, document.RootElement,
+            assets.Select(asset => asset.Resource).Prepend(source).Select(file => (file.Path, file.ByteLength, file.Sha256)));
 
         void Claim(ResourceData resource)
         {

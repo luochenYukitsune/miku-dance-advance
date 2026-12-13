@@ -1,3 +1,4 @@
+using System.Collections.ObjectModel;
 using System.Text.Json;
 using Mmd.Modern.Formats;
 
@@ -33,6 +34,33 @@ public sealed record PmaSaveOptions
     /// <summary>Limits for validating this save. Use matching load options for packages above the default budgets.
     /// ZIP64 has no 4 GiB format limit; the defaults deliberately bound input and expanded resource costs.</summary>
     public PmaLoadOptions ValidationOptions { get; init; } = new();
+
+    internal sealed record ResourceExtension(JsonElement Payload, PmaAdditionalResource[] Files);
+    internal IReadOnlyDictionary<string, ResourceExtension> ResourceExtensions { get; private init; }
+        = ReadOnlyDictionary<string, ResourceExtension>.Empty;
+
+    /// <summary>For trusted codecs that rebuild an extension together with its own resources.
+    /// Supply only the identities emitted by that codec, not other files in AdditionalResources.
+    /// The extension can follow replacements only while the final payload and staged identities
+    /// agree with this capture. References from any other extension remain independent.</summary>
+    public PmaSaveOptions WithResourceExtension(string name, JsonElement payload,
+        IEnumerable<(string Path, long Length, string Sha256)> ownedResources)
+    {
+        ArgumentNullException.ThrowIfNull(ownedResources);
+        var extensions = OptionalExtensions.Where(pair => ContentSelection?.ExcludesExtension(pair.Key) != true)
+            .ToDictionary(pair => pair.Key, pair => pair.Value.Clone(), StringComparer.Ordinal);
+        extensions.Add(name, payload.Clone());
+        var files = ownedResources.Select(file =>
+        {
+            PmaAdditionalResources.ValidatePath(file.Path);
+            return new PmaAdditionalResource(file.Path, file.Length, file.Sha256);
+        }).ToArray();
+        var owners = new Dictionary<string, ResourceExtension>(ResourceExtensions, StringComparer.Ordinal)
+        {
+            [name] = new(extensions[name], files)
+        };
+        return this with { OptionalExtensions = extensions.AsReadOnly(), ResourceExtensions = owners.AsReadOnly() };
+    }
 }
 
 public sealed record PmaLoadOptions

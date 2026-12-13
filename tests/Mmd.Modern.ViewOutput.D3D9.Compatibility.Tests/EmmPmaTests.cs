@@ -103,6 +103,24 @@ public sealed class EmmPmaTests : IDisposable
     }
 
     [Fact]
+    public void RebuiltEmmReplacesOnlyItsDeclaredAssetOnResave()
+    {
+        using var project = Project();
+        var plan = Plan(project);
+        string asset = Path.Combine(directory, "shared.fx");
+        var first = SaveOptions(project, Capture(plan, (asset, new byte[] { 1, 2 })));
+        PmaProjectStore.Save(Package("initial"), project, first, Token);
+        using var loaded = Load(Package("initial"));
+        byte[] replacement = [7, 9];
+        var rebuilt = SaveOptions(loaded.Session, Capture(plan, (asset, replacement)));
+        PmaProjectStore.Save(Package("edited"), loaded.Session, rebuilt, Token);
+        using var reopened = Load(Package("edited"));
+        var state = Assert.IsType<D3D9EmmPmaState>(Read(reopened));
+        Assert.Equal(plan.Document.CopySourceBytes(), state.Document.CopySourceBytes());
+        Assert.Equal(replacement, Assert.Single(state.Assets).CopySourceBytes());
+    }
+
+    [Fact]
     public void ClassicArchiveRetainsOpaqueEmmPayloadAndCallerDependenciesAcrossDefaultResave()
     {
         using var project = Project(); var plan = Plan(project); byte[] bytes = [3, 1, 4, 1, 5];
