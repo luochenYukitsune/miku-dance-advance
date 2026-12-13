@@ -20,11 +20,12 @@ public static partial class PmaProjectStore
     {
         var output = staged.ToDictionary(file => file.Path, StringComparer.OrdinalIgnoreCase);
         var referenced = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var (name, value) in retained.Extensions)
+        // An extension may be rewritten, renamed or added while retaining a package path.
+        // Only the final selection determines which input names must still resolve.
+        foreach (var value in extensions.Values)
         {
             token.ThrowIfCancellationRequested();
-            if (extensions.TryGetValue(name, out var current) && value.GetRawText() == current.GetRawText())
-                CollectNames(value, referenced);
+            CollectNames(value, referenced);
         }
 
         // Retain a referenced model with its local dependencies. Do not classify every
