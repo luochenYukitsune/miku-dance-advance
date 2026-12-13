@@ -169,13 +169,13 @@ public sealed partial class FrozenConstraintTests
     }
 
     private static SceneAnimationSession Switching(PmxModel child, Vector3 delta, int subject, bool ik,
-        bool shared, ICharacterPhysicsMutableBackend? world, float? other = null, VmdMotion? childMotion = null)
+        bool shared, ICharacterPhysicsMutableBackend? world, float? other = null, VmdMotion? childMotion = null, int? firstSlot = null)
     {
         var parent = FreeBall();
         var layout = new SceneCompositionEditor();
         var a = layout.Add("parent", "parent.pmx", ModelRole.Character, Rest(parent));
         var b = layout.Add("child", "child.pmx", ModelRole.Character, Rest(child));
-        var controls = ScenePmmControlState.Create(ParentTrack(child, delta, subject, childMotion is null ? 1 : 2), [new(b.Id, 0, child), new(a.Id, 1, parent)]);
+        var controls = ScenePmmControlState.Create(ParentTrack(child, delta, subject, firstSlot ?? (childMotion is null ? 1 : 2)), [new(b.Id, 0, child), new(a.Id, 1, parent)]);
         var motion = new VmdMotion { BoneKeyframes = [new() { BoneName = "root", Translation = delta },
             new() { BoneName = "root", Translation = delta, Frame = 65 }] };
         var actors = new List<SceneActorMotion>
@@ -193,15 +193,15 @@ public sealed partial class FrozenConstraintTests
             pmmControls: controls, cancellationToken: Token);
     }
 
-    private static PmmProjectImportPlan Import(PmmDocument document, PmxModel child, PmxModel parent)
+    private static PmmProjectImportPlan Import(PmmDocument document, PmxModel child, PmxModel? parent = null)
     {
         var dir = Directory.CreateTempSubdirectory();
         try
         {
             File.WriteAllBytes(Path.Combine(dir.FullName, "child.pmx"), PmxWriter.ToBytes(child));
-            File.WriteAllBytes(Path.Combine(dir.FullName, "parent.pmx"), PmxWriter.ToBytes(parent));
+            if (parent is not null) File.WriteAllBytes(Path.Combine(dir.FullName, "parent.pmx"), PmxWriter.ToBytes(parent));
             var plan = PmmProjectImport.Prepare(document, Path.Combine(dir.FullName, "scene.pmm"), cancellationToken: Token);
-            Assert.Equal(2, plan.Models.Count);
+            Assert.Equal(parent is null ? 1 : 2, plan.Models.Count);
             return plan;
         }
         finally { dir.Delete(recursive: true); }
@@ -218,14 +218,7 @@ public sealed partial class FrozenConstraintTests
             _ => [slot, new(0, -2, -1), detached]
         };
         byte[] linear = Enumerable.Repeat(new byte[] { 20, 20, 107, 107 }, 4).SelectMany(curve => curve).ToArray();
-        var document = new PmmDocument
-        {
-            AnsiCodePage = 932, PanelStates = new byte[7], OutputWidth = 640, OutputHeight = 480, CameraFov = 30,
-            Camera = new() { Position = new(0, 0, -10), Perspective = true, InitialKeyframe = new()
-                { Distance = -10, Perspective = true, Interpolation = new byte[24], Fov = 30, ParentModelIndex = -1, ParentBoneIndex = -1 } },
-            Settings = new() { PhysicsSimulationMode = 1, EdgeColorRgb = [0, 0, 0], UnknownMatrix = new byte[64],
-                SelectionTrailerFlag = 0, CameraLookAtModelIndex = -1, CameraLookAtBoneIndex = -1 },
-            Models = [new()
+        return ControlledProject(3, [new()
             {
                 Name = new(0, "child", []), Path = new(0, "child.pmx", []), Visible = true,
                 SelectedMorphIndices = [-1, -1, -1, -1], OutsideParentSubjectBoneIndices = [switchedSubject ?? -1],
@@ -250,10 +243,22 @@ public sealed partial class FrozenConstraintTests
                 InitialBoneKeyframes = [new() { NextIndex = 1, Rotation = Quaternion.Identity, Interpolation = linear }],
                 BoneKeyframes = [new() { RecordIndex = 1, ObjectIndex = 1, Frame = 1, Translation = delta,
                     Rotation = Quaternion.Identity, Interpolation = linear }], InitialModelKeyframe = new() { Visible = true }
-            }],
+            }]);
+    }
+
+    private static PmmDocument ControlledProject(int gravityEnd, PmmModel[] models)
+    {
+        var document = new PmmDocument
+        {
+            AnsiCodePage = 932, PanelStates = new byte[7], OutputWidth = 640, OutputHeight = 480, CameraFov = 30,
+            Camera = new() { Position = new(0, 0, -10), Perspective = true, InitialKeyframe = new()
+                { Distance = -10, Perspective = true, Interpolation = new byte[24], Fov = 30, ParentModelIndex = -1, ParentBoneIndex = -1 } },
+            Settings = new() { PhysicsSimulationMode = 1, EdgeColorRgb = [0, 0, 0], UnknownMatrix = new byte[64],
+                SelectionTrailerFlag = 0, CameraLookAtModelIndex = -1, CameraLookAtBoneIndex = -1 },
+            Models = models,
             Light = new() { Color = Vector3.One, Direction = -Vector3.UnitY, InitialKeyframe = new() { Color = Vector3.One, Direction = -Vector3.UnitY } },
             Gravity = new() { InitialKeyframe = new() { NextIndex = 1, Direction = -Vector3.UnitY, Acceleration = 0 },
-                Keyframes = [new() { ObjectIndex = 1, Frame = 3, Direction = -Vector3.UnitY, Acceleration = 0 }] }
+                Keyframes = [new() { ObjectIndex = 1, Frame = gravityEnd, Direction = -Vector3.UnitY, Acceleration = 0 }] }
         };
         return PmmReader.Read(new MemoryStream(PmmWriter.ToBytes(document)), new() { AnsiCodePage = 932 });
     }

@@ -56,7 +56,7 @@ public sealed partial class CharacterAnimationController
     {
         ObjectDisposedException.ThrowIf(disposed, this);
         sharedCoupledSoftBodies?.Dispose(); sharedCoupledSoftBodies = null; physics?.DisableCoupledSoftBodies();
-        var old = softBodies; softBodies = null; softBackend = null; softBackendName = null; sampledFrame = null; old?.Dispose();
+        var old = softBodies; softBodies = null; softBackend = null; softBackendName = null; sampledFrame = null; completedEnd = null; old?.Dispose();
     }
     private Matrix4x4[] SoftRigidWorlds(IReadOnlyList<Matrix4x4> boneWorlds)
     {

@@ -15,6 +15,7 @@ public sealed partial class PmmProjectPlayback : IDisposable
         public OriginalFrameScene Rest {get;}=SceneModelShadingPolicy.Apply(rest, source.Purpose.Role);
         public CharacterAnimationController? Controller;
         public bool Saved=true;
+        public IReadOnlyList<Matrix4x4>? PublishedBones;
         private OriginalFrameScene frame=SceneModelShadingPolicy.Apply(rest, source.Purpose.Role);
         // Every publication route (saved, timeline, shared and coupled physics) passes through here.
         public OriginalFrameScene Frame
@@ -137,7 +138,7 @@ public sealed partial class PmmProjectPlayback : IDisposable
         ObjectDisposedException.ThrowIf(disposed,this);
         if(!entries.TryGetValue(modelIndex,out var entry))throw new KeyNotFoundException($"PMM model #{modelIndex} does not exist.");
         int resolved=MapBone(entry.Source,boneIndex);
-        var worlds=entry.Controller?.BoneWorldMatrices??throw new InvalidOperationException("Model pose is not available.");
+        var worlds=entry.PublishedBones??throw new InvalidOperationException("Model pose is not available.");
         if((uint)resolved>=(uint)worlds.Count)throw new ArgumentOutOfRangeException(nameof(boneIndex));
         return worlds[resolved];
     }
@@ -146,17 +147,17 @@ public sealed partial class PmmProjectPlayback : IDisposable
     public PmmSelfShadowSavedState SavedSelfShadow=>Tracks.SavedSelfShadow;
     public PmmSelfShadowPose? SelfShadowPose=>IsSavedPose?null:Tracks.SelfShadowAt(CurrentFrame);
     public SceneCamera Camera=>currentCamera??throw new InvalidOperationException("Project camera has not been evaluated.");
-    public Matrix4x4? CameraParentTransform => ResolveCameraParent(CameraPose);
+    public Matrix4x4? CameraParentTransform => ResolveCameraParent(CameraPose, published:true);
     private SceneCamera ResolveCamera(PmmCameraPose pose)
         => pose.CreateCamera(ResolveCameraParent(pose));
-    private Matrix4x4? ResolveCameraParent(PmmCameraPose pose)
+    private Matrix4x4? ResolveCameraParent(PmmCameraPose pose,bool published=false)
     {
             Matrix4x4? parent=null;
             if(pose.ParentModelIndex>=0)
             {
                 if(!entries.TryGetValue(pose.ParentModelIndex,out var target))throw new InvalidDataException("PMM camera parent model is missing.");
                 int bone=MapBone(target.Source,pose.ParentBoneIndex);
-                if(bone>=0&&target.Controller?.BoneWorldMatrices is {} worlds&&bone<worlds.Count)parent=worlds[bone];
+                if(bone>=0&&(published?target.PublishedBones:target.Controller?.BoneWorldMatrices) is {} worlds&&bone<worlds.Count)parent=worlds[bone];
             }
             return parent;
     }
@@ -255,6 +256,14 @@ public sealed partial class PmmProjectPlayback : IDisposable
         var frames=shown.Select(id=>entries[id].Frame).ToArray();
         combined=frames.Length==0?EmptyFrame():combined is not null&&shown.SequenceEqual(visible)?ProjectSceneAssembler.WithVertices(combined,frames):ProjectSceneAssembler.Combine(frames,light.Color,-light.Direction);
         combined=new(new(combined.Surface.Snapshot.WithLighting(-light.Direction),combined.Surface.Materials,combined.Surface.Profile with{LightAmbient=light.Color,LightSpecular=light.Color}),combined.Outline,combined.OutlineOptions,materials:combined.Materials);
+        PublishPlayback(frame,saved,shown,camera);
+    }
+
+    private void PublishPlayback(double frame,bool saved,int[] shown,SceneCamera camera)
+    {
+        // Intermediate boundaries can change controllers before a later world fails.
+        // Retain immutable palettes from the same publication as the camera and skin.
+        foreach(var entry in entries.Values)entry.PublishedBones=entry.Controller!.BoneWorldMatrices;
         visible=shown;currentCamera=camera;CurrentFrame=frame;IsSavedPose=saved;
     }
     private static Dictionary<int,PmmOutsideParent> ParentsAt(PmmModel model,uint frame,bool saved)

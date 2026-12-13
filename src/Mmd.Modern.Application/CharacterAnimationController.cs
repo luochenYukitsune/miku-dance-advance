@@ -281,7 +281,7 @@ public sealed partial class CharacterAnimationController : IDisposable
     private void StoreBonePalette(double frame,Matrix4x4[] worlds,FrozenAttachmentPose? attachments)
     {
         attachmentPose=attachments;
-        BoneWorldMatrices=Array.AsReadOnly(worlds);
+        StoreCompletedBones(frame,worlds);
         sampledFrame=null;sampledPose=null;sampledMorphsPreparation=null;
         sharedRigidBoneFrame=frame;
         frozenBoneWorlds=null;frozenOutsideParents=null;frozenSoftVertices=null;
@@ -301,7 +301,7 @@ public sealed partial class CharacterAnimationController : IDisposable
         var prepared=PrepareMorphs(frame,enableMorphs);
         if(!ReferenceEquals(sampledMorphsPreparation,prepared))return false;
         if(frame==DurationFrames && sampledFrame!=frame && NeedsAttachmentPose)return false;
-        sampledFrame=frame;IsVisible=visibility.Evaluate(frame);
+        sampledFrame=frame;IsVisible=visibility.Evaluate(frame);RecordCompletion(frame);
         return true;
     }
     internal static bool OutsideParentsEqual(IReadOnlyDictionary<int,Matrix4x4>? left,IReadOnlyDictionary<int,Matrix4x4>? right)
@@ -326,7 +326,7 @@ public sealed partial class CharacterAnimationController : IDisposable
         ObjectDisposedException.ThrowIf(disposed,this);
         var copy=CopyOutsideParents(parents);
         if(OutsideParentsEqual(outsideParents,copy))return;
-        outsideParents=copy;attachmentPose=null;sampledFrame=null;frozenBoneWorlds=null;frozenOutsideParents=null;frozenSoftVertices=null;
+        outsideParents=copy;attachmentPose=null;completedEnd=null;sampledFrame=null;frozenBoneWorlds=null;frozenOutsideParents=null;frozenSoftVertices=null;
     }
     internal bool SetOutsideParentTrackWindows(IReadOnlyDictionary<int,OutsideParentTrackWindow>? windows)
     {
@@ -413,7 +413,7 @@ public sealed partial class CharacterAnimationController : IDisposable
     public void DisablePhysics()
     {
         ObjectDisposedException.ThrowIf(disposed,this);
-        physics?.Dispose();physics=null;physicsBackend=null;physicsDiagnostics=Array.Empty<string>();sampledFrame=null;
+        physics?.Dispose();physics=null;physicsBackend=null;physicsDiagnostics=Array.Empty<string>();sampledFrame=null;completedEnd=null;
         frozenBoneWorlds=null;frozenOutsideParents=null;frozenSoftVertices=null;
     }
     /// <summary>Changes live acceleration without resetting the physical pose or solver timeline.</summary>
@@ -514,7 +514,7 @@ public sealed partial class CharacterAnimationController : IDisposable
         IsVisible=visibility.Evaluate(frame);
         frozenBoneWorlds=null;frozenOutsideParents=null;frozenSoftVertices=null;
         attachmentPose=pose.Attachments;
-        BoneWorldMatrices=Array.AsReadOnly(pose.BoneWorldMatrices);sampledPose=pose;return sampled;
+        StoreCompletedBones(frame,pose.BoneWorldMatrices);sampledPose=pose;return sampled;
     }
     internal sealed record PreparedMorphs(OriginalStyleScene Surface,OriginalOutlineData Outline,CharacterMorphChannels Channels,MorphPose? Pose);
     // Only SceneAnimationSession may supply the already accepted local boundary and prove that

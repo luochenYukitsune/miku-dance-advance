@@ -10,21 +10,20 @@ namespace Mmd.Modern.Application;
 
 public sealed partial class SceneAnimationSession
 {
-    private enum BoundaryAction { Reset, Step, Reflect, Display }
+    private enum BoundaryAction { Reset, Step, Reflect, Display, CompleteEnd }
 
     private readonly record struct BoundaryClock(double Frame, double Prior, BoundaryAction Action)
     {
         public bool Reset => Action == BoundaryAction.Reset;
         public bool Step => Action == BoundaryAction.Step;
-        public bool DisplayOnly => Action == BoundaryAction.Display;
+        public bool DisplayOnly => Action is BoundaryAction.Display or BoundaryAction.CompleteEnd;
         // During editor playback only actors still running on the physics clock may pull joints.
         public double? StoppedThrough { get; init; }
 
         // A gesture has no playback clock. Its zero-step draft may move a frozen
         // attachment on screen, but only a step can consume that displacement.
         public bool IsDisplayOnly(bool frozen, uint durationFrames)
-            => DisplayOnly || Action == BoundaryAction.Reflect
-                && (StoppedThrough is double frame ? frame >= durationFrames : frozen);
+            => DisplayOnly || Action == BoundaryAction.Reflect && (frozen || StoppedThrough >= durationFrames);
 
         public IReadOnlyDictionary<Guid, Matrix4x4[]> Resolve(SharedCharacterPhysicsSession world,
             SharedPhysicsActorSample[] samples, Vector3? gravity)
@@ -124,7 +123,8 @@ public sealed partial class SceneAnimationSession
             var trackWindows = boundaryGraph is not null ? boundaryGraph.TrackWindowsByIndex[index] : ControlTrackWindows(entry.Object.Id, frame);
             bool hasBindings = bindings.Length != 0;
             bool attached = hasBindings || groundParents.Length != 0;
-            bool trackWindowChanged = pmmControls is not null && controller.SetOutsideParentTrackWindows(trackWindows);
+            bool projectCoupled = clock.Action == BoundaryAction.CompleteEnd && frozen && controller.UsesCoupledSoftBodies;
+            bool trackWindowChanged = !projectCoupled && pmmControls is not null && controller.SetOutsideParentTrackWindows(trackWindows);
             bool physical = physicalAtBoundary?[index] ?? (ActorWorld(entry, world)?.ContainsActor(entry.Object.Id) == true);
             if (!physical && deferRigidSkinning && requiredParents is not null && frozen && !initializing && !reset
                 && !interactiveObjectId.HasValue && !requiredParents.Contains(entry.Object.Id)
@@ -252,8 +252,10 @@ public sealed partial class SceneAnimationSession
             var disabled = boundaryGraph?.DisabledByIndex[index] ?? (pmmControls is null ? EmptyDisabledBones : ControlDisabled(entry.Object.Id, frame));
             CharacterAnimationController.SharedPreparedPhysicsSample preparation;
             using (PoseEvaluationMetrics.Measure("boundary.physical.prepare", entry.Object.Id))
-                preparation = controller.BeginWorldSample(local, motion.IkEnabled, motion.MorphsEnabled, disabled,
-                    frozen, parents, trackWindowChanged, overrides);
+                preparation = projectCoupled
+                    ? controller.ProjectCoupledParent(motion.IkEnabled, motion.MorphsEnabled, disabled, parents, trackWindows)
+                    : controller.BeginWorldSample(local, motion.IkEnabled, motion.MorphsEnabled, disabled,
+                        frozen, parents, trackWindowChanged, overrides);
             try
             {
                 // Only this actor's terminal skin is delayed. The existing middle-boundary
@@ -516,7 +518,8 @@ public sealed partial class SceneAnimationSession
         var entry = source[index];
         var ground = boundaryGraph is not null ? boundaryGraph.GroundByIndex[index] : ControlGroundParents(entry.Object.Id, frame);
         var parents = BuildBoundaryOutsideParents(source, entry, topology.BindingsByIndex[index], topology.ParentActorIndicesByBinding[index],
-            ground, (parent, _) => source[parent].Controller!.BoneWorldMatrices);
+            ground, (parent, _) => poses.PhysicalSlots[parent] is int slot && slot >= 0
+                ? poses.Physical[slot].Pose.CompletedWorlds : source[parent].Controller!.BoneWorldMatrices);
         return poses.HasBeforeParents[index] && CharacterAnimationController.OutsideParentsEqual(poses.BeforeParents[index], parents)
             ? null : parents;
     }

@@ -283,8 +283,7 @@ public sealed partial class SceneAnimationSession : IDisposable
     // A rebuilt clock can reach the end just before the pose sampled at the displayed time.
     // Complete that local pose once before rebasing it on a moving outside parent.
     private bool IsActorFrozen(CharacterAnimationController controller, double prior)
-        => prior >= controller.DurationFrames
-            && (!ContinueAfterMotionEnd || !controller.PhysicsEnabled && controller.HasFinalBonePose);
+        => controller.CanFreezeAt(prior, ContinueAfterMotionEnd);
 
     // Ticks after the last key hold its pose without replaying its impulses.
     private bool ShouldApplyMotionImpulses(CharacterAnimationController controller, double frame)

@@ -13,8 +13,23 @@ public sealed partial class CharacterAnimationController
     // replaces its stale skin before SceneAnimationSession publishes; failures retire that owner.
     private double? sharedRigidBoneFrame;
     internal bool HasUnpublishedRigidBonePose => sharedRigidBoneFrame.HasValue;
-    internal bool HasFinalBonePose => (sampledFrame == DurationFrames || sharedRigidBoneFrame == DurationFrames)
-        && BoneWorldMatrices.Count == model.Bones.Count;
+
+    // Completion belongs to this controller and its immutable palette. A skin cache miss
+    // or a new track window does not erase the solved locals needed for reprojection.
+    private IReadOnlyList<Matrix4x4>? completedEnd;
+    internal bool HasFinalBonePose => ReferenceEquals(completedEnd, BoneWorldMatrices);
+
+    private void StoreCompletedBones(double frame, Matrix4x4[] worlds)
+    {
+        BoneWorldMatrices = Array.AsReadOnly(worlds);
+        RecordCompletion(frame);
+    }
+
+    private void RecordCompletion(double frame)
+        => completedEnd = frame == DurationFrames ? BoneWorldMatrices : null;
+
+    internal bool CanFreezeAt(double through, bool realtime = false)
+        => through >= DurationFrames && HasFinalBonePose && !(realtime && PhysicsEnabled);
 
     // A frozen IK chain can reuse completed bones or reevaluate them against a moving
     // parent. Only the attachment has the same meaning on both sides of the IK solve.
@@ -76,8 +91,10 @@ public sealed partial class CharacterAnimationController
     // immutable bone palette, so multiple display samples can retain it without a copy.
     private IReadOnlyList<Matrix4x4>? solvedBeforeDisplay;
     internal IReadOnlyList<Matrix4x4> SharedSolvedBoneWorlds => solvedBeforeDisplay ?? BoneWorldMatrices;
-    internal void BeginSharedPoseCompletion(bool displayOnly)
-        => solvedBeforeDisplay = displayOnly ? SharedSolvedBoneWorlds : null;
+    internal void CommitSharedPose(bool displayOnly)
+    {
+        if (!displayOnly) solvedBeforeDisplay = BoneWorldMatrices;
+    }
 
     // A stopped, unattached, nonphysical actor cannot change during another actor's gesture.
     // Keep only a fully completed pose: partial bone work and old attachment anchors must still
@@ -112,7 +129,7 @@ public sealed partial class CharacterAnimationController
             if (OutsideParentsEqual(previous, next)) return false;
             var anchorWorlds = frozenBoneWorlds ?? BoneWorldMatrices.ToArray();
             var anchorParents = frozenBoneWorlds is not null ? frozenOutsideParents : outsideParents;
-            BoneWorldMatrices = Array.AsReadOnly(FrozenWorlds(next));
+            StoreCompletedBones(DurationFrames, FrozenWorlds(next));
             outsideParents = next; frozenBoneWorlds = anchorWorlds; frozenOutsideParents = anchorParents;
             sharedRigidBoneFrame = DurationFrames; sampledFrame = null; sampledPose = null;
             return false;
@@ -124,7 +141,7 @@ public sealed partial class CharacterAnimationController
             if (next is not null) RefreshFrozenOutsideParents(next);
             return !ReferenceEquals(before,sampled.Surface);
         }
-        if (sampledFrame != DurationFrames || BoneWorldMatrices.Count != model.Bones.Count)
+        if (!HasFinalBonePose || sampledFrame != DurationFrames || BoneWorldMatrices.Count != model.Bones.Count)
             throw new InvalidOperationException("Changing frozen attachment slots needs a completed final pose.");
         RefreshFrozenPose(next);
         return true;
@@ -258,7 +275,7 @@ public sealed partial class CharacterAnimationController
             && frame < DurationFrames && model.RigidBodies.Count != 0 && model.SoftBodies.Count == 0 && !SoftBodiesEnabled;
         if (frozen)
         {
-            if (BoneWorldMatrices.Count != model.Bones.Count) throw new InvalidOperationException("A frozen actor needs a previously completed pose.");
+            if (!HasFinalBonePose || frame != DurationFrames || BoneWorldMatrices.Count != model.Bones.Count) throw new InvalidOperationException("A frozen actor needs a previously completed pose.");
             return new(this, frame, enableIk, enableMorphs, prepared, null, BoneWorldMatrices.ToArray(), driven, options.Morphs, false);
         }
         // Phase-one parents and soft targets can still read this snapshot while other
@@ -283,6 +300,11 @@ public sealed partial class CharacterAnimationController
         PreparedMorphs prepared, CharacterPhysicsSample? evaluation, Matrix4x4[] before, int[] driven, MorphPose? morphPose,
         bool canDeferPreview) : IDisposable
     {
+        // A frozen coupled actor can supply a parent on another actor's intermediate
+        // end. Keep its projection on this boundary, away from the live collision skin.
+        internal Func<IReadOnlyDictionary<int, Matrix4x4>, Matrix4x4[]>? ProjectFrozen { get; init; }
+        private Matrix4x4[]? projectedWorlds;
+        internal IReadOnlyList<Matrix4x4> CompletedWorlds => projectedWorlds ?? owner.BoneWorldMatrices;
         private bool completed;
         private Matrix4x4[]? reflectionBuffer;
         private Matrix4x4[]? borrowedBefore = evaluation is null ? null : before;
@@ -302,7 +324,7 @@ public sealed partial class CharacterAnimationController
             ReflectionDestination = ReflectionDestination,
             RootAttachment = IsFrozen ? owner.RootAttachment : null,
             DisplayOnly = displayOnly, Frozen = IsFrozen, DisabledBoneIndices = disabled,
-            Impulses = applyImpulses ? Impulses : []
+            Impulses = applyImpulses && !IsFrozen && !displayOnly ? Impulses : []
         };
 
         public SceneVertex[] BeforePhysicsVertices() => owner.animator.SkinWorldPose(BeforePhysicsBoneWorlds, morphPose).Vertices;
@@ -339,7 +361,7 @@ public sealed partial class CharacterAnimationController
             {
                 var anchorWorlds = owner.frozenBoneWorlds ?? owner.BoneWorldMatrices.ToArray();
                 var anchorParents = owner.frozenBoneWorlds is not null ? owner.frozenOutsideParents : owner.outsideParents;
-                owner.BoneWorldMatrices = Array.AsReadOnly(owner.FrozenWorlds(nextParents));
+                owner.StoreCompletedBones(frame, owner.FrozenWorlds(nextParents));
                 owner.outsideParents = nextParents; owner.frozenBoneWorlds = anchorWorlds; owner.frozenOutsideParents = anchorParents;
                 owner.sampledFrame = null; owner.sampledPose = null; owner.sampledMorphsPreparation = null;
                 owner.sharedRigidBoneFrame = frame;
@@ -352,7 +374,7 @@ public sealed partial class CharacterAnimationController
             var finalWorlds = evaluation is null ? worlds.ToArray()
                 : evaluation.CompleteBoneWorldMatrices(worlds, driven, updatedParents ? nextParents : null);
             if (evaluation is not null) owner.attachmentPose = evaluation.Attachments;
-            owner.BoneWorldMatrices = Array.AsReadOnly(finalWorlds);
+            owner.StoreCompletedBones(frame, finalWorlds);
             if (updatedParents) owner.outsideParents = nextParents;
             // A partial completion has no matching skin cache. No caller may reuse the previous
             // sampled scene at this clock if the surrounding initialization fails or is interrupted.
@@ -369,6 +391,11 @@ public sealed partial class CharacterAnimationController
         {
             if (completed) throw new InvalidOperationException("A shared animation sample can only be completed once.");
             completed = true;
+            if (ProjectFrozen is not null)
+            {
+                projectedWorlds = afterPhysicsOutsideParents is null ? BeforePhysicsBoneWorlds : ProjectFrozen(afterPhysicsOutsideParents);
+                return owner.sampled;
+            }
             Dictionary<int, Matrix4x4>? nextParents = null;
             bool updatedParents = false;
             if (afterPhysicsOutsideParents is not null)

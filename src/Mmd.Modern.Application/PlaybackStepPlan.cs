@@ -23,5 +23,24 @@ internal readonly record struct PlaybackStepPlan(int Steps, int Discarded, doubl
         return realtime ? RealtimeAdvance.NormalizeTick(next) : next;
     }
 
+    internal bool NeedsDisplay(double solved, double display)
+        => Steps == 0 || Discarded != 0 || solved != display;
+
+    // Visit distinct local ends in source order. A final display can itself finish
+    // an equal end. Before stepping, include an end reached by the previous grid
+    // but not by its display (for example the representable value just before a key).
+    internal static IEnumerable<uint> PendingEnds<T>(IEnumerable<T> actors,
+        Func<T, CharacterAnimationController?> controllerOf, double through, bool beforeStep = false)
+    {
+        SortedSet<uint>? ends = null;
+        foreach (var actor in actors)
+        {
+            if (controllerOf(actor) is not { HasFinalBonePose: false } controller) continue;
+            uint end = controller.DurationFrames;
+            if (end < through || beforeStep && end == through) (ends ??= []).Add(end);
+        }
+        return ends ?? Enumerable.Empty<uint>();
+    }
+
     internal double GridAfter(double solved) => solved + Discarded * RealtimeAdvance.FramesPerTick;
 }

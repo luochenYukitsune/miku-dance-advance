@@ -278,7 +278,8 @@ public sealed partial class FrozenConstraintTests
         IkLinks = links.Select(i => new PmxIkLink(i, false, Vector3.Zero, Vector3.Zero)).ToArray()
     };
 
-    private static PmxModel Model(PmxBone[] bones, int? body, int vertex, bool impulse = false)
+    private static PmxModel Model(PmxBone[] bones, int? body, int vertex, bool impulse = false,
+        PmxRigidBodyOperation operation = PmxRigidBodyOperation.Dynamic)
     {
         var source = BepuWorkflowFixture.Model();
         var model = new PmxModel
@@ -286,7 +287,7 @@ public sealed partial class FrozenConstraintTests
             Header = source.Header, Name = "child", EnglishName = "", Comment = "", EnglishComment = "",
             Faces = source.Faces, Materials = source.Materials, Textures = [], DisplayFrames = [], SoftBodies = [], Joints = [],
             Bones = bones, Vertices = BallVertices(Vector3.Zero, vertex), Morphs = impulse ? FreeBall().Morphs : [],
-            RigidBodies = body is int bone ? [Ball(bone, new(0, 2, 0), PmxRigidBodyOperation.Dynamic)] : []
+            RigidBodies = body is int bone ? [Ball(bone, new(0, 2, 0), operation)] : []
         };
         return PmxReader.Read(new MemoryStream(PmxWriter.ToBytes(model)));
     }

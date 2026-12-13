@@ -121,19 +121,30 @@ public sealed partial class PmmProjectPlayback
         try
         {
             if (restart)
-                EvaluatePmmSharedBoundary(frame, frame, true, false, ik, morphs, saved);
+                EvaluatePmmSharedBoundary(frame, frame, PmmBoundary.Reset, ik, morphs, saved);
             else
             {
+                void CompleteEnds(double through, bool beforeStep)
+                {
+                    if (saved) return;
+                    foreach (uint end in PlaybackStepPlan.PendingEnds(entries.Values, static entry => entry.Controller, through, beforeStep))
+                        EvaluatePmmSharedBoundary(end, end, PmmBoundary.CompleteEnd, ik, morphs, saved);
+                }
+
+                if (plan.Steps > 0) CompleteEnds(grid, beforeStep: true);
                 double solved = grid;
                 for (int i = 0; i < plan.Steps; i++)
                 {
                     double target = Math.Min(frame, PlaybackStepPlan.NextTick(solved));
-                    EvaluatePmmSharedBoundary(target, solved, false, true, ik, morphs, saved);
+                    EvaluatePmmSharedBoundary(target, solved, PmmBoundary.Step, ik, morphs, saved);
                     solved = target;
                 }
                 grid = Math.Min(frame, plan.GridAfter(solved));
-                if (frame != grid || plan.Steps == 0)
-                    EvaluatePmmSharedBoundary(frame, grid, false, false, ik, morphs, saved);
+                if (plan.NeedsDisplay(solved, frame))
+                {
+                    CompleteEnds(frame, beforeStep: false);
+                    EvaluatePmmSharedBoundary(frame, grid, PmmBoundary.Reflect, ik, morphs, saved);
+                }
             }
             PublishPmmShared(frame, saved);
             pmmSharedAccumulator = plan.RemainderSeconds;
@@ -172,8 +183,13 @@ public sealed partial class PmmProjectPlayback
         return outside;
     }
 
-    private void EvaluatePmmSharedBoundary(double frame, double priorFrame, bool reset, bool step, bool ik, bool morphs, bool saved)
+    private enum PmmBoundary { Reset, Step, Reflect, CompleteEnd }
+
+    private void EvaluatePmmSharedBoundary(double frame, double grid, PmmBoundary action, bool ik, bool morphs, bool saved)
     {
+        bool reset = action == PmmBoundary.Reset, step = action == PmmBoundary.Step;
+        bool intermediate = action == PmmBoundary.CompleteEnd;
+        bool Frozen(CharacterAnimationController actor) => !reset && !saved && actor.CanFreezeAt(step ? grid : frame);
         uint integer = (uint)Math.Floor(frame);
         var bindings = entries.ToDictionary(pair => pair.Key, pair => ParentsAt(pair.Value.Source.Source, integer, saved));
         var order = new List<int>(); var visiting = new HashSet<int>(); var done = new HashSet<int>();
@@ -194,7 +210,7 @@ public sealed partial class PmmProjectPlayback
                 var outside = BuildPmmBoundaryOutsideParents(entry, bindings[id], (parent, _) => preview[parent.Source.Source.Index]);
                 var disabled = physicsControls.DisabledBonesAt(id, frame, saved).Select(bone => sharedBoneMapping[(id, bone)]).ToHashSet();
                 preview.Add(id, controller.PreviewCoupledBoundary(saved ? 0 : Math.Min(frame, controller.DurationFrames), ik, morphs,
-                    outside, disabled, !reset && !saved && priorFrame >= controller.DurationFrames,
+                    outside, disabled, Frozen(controller),
                     TrackWindowsAt(id, entry.Source, saved ? 0 : frame, saved)));
             }
         }
@@ -229,15 +245,17 @@ public sealed partial class PmmProjectPlayback
                             }
                             return sampled;
                         }
-                        if (parentController.BoneWorldMatrices.Count == parent.Source.Model.Bones.Count)
-                            return parentController.BoneWorldMatrices;
+                        if (parentController.SharedSolvedBoneWorlds.Count == parent.Source.Model.Bones.Count)
+                            return parentController.SharedSolvedBoneWorlds;
                     }
                     return preparedWorlds.TryGetValue(parentId, out var prepared) ? prepared : parentController.BoneWorldMatrices;
                 });
                 phase1Outside[id] = outside;
                 controller.HasOutsideParentTrack = entry.Source.Source.OutsideParentSubjectBoneIndices.Count != 0;
-                bool trackWindowChanged = controller.SetOutsideParentTrackWindows(TrackWindowsAt(id, entry.Source, saved ? 0 : frame, saved));
-                bool frozen = !reset && !saved && priorFrame >= controller.DurationFrames;
+                bool frozen = Frozen(controller);
+                bool projectCoupled = intermediate && frozen && controller.UsesCoupledSoftBodies;
+                var windows = TrackWindowsAt(id, entry.Source, saved ? 0 : frame, saved);
+                bool trackWindowChanged = !projectCoupled && controller.SetOutsideParentTrackWindows(windows);
                 double local = saved ? 0 : Math.Min(frame, controller.DurationFrames);
                 bool hasBindings = bindings[id].Values.Any(p => p.ModelIndex >= 0);
                 if (!(controller.SupportsPhysics || coupledSoftBodies && controller.SupportsSoftBodies))
@@ -263,10 +281,12 @@ public sealed partial class PmmProjectPlayback
                 }
                 var disabled = physicsControls!.DisabledBonesAt(id, frame, saved).Select(bone => sharedBoneMapping[(id, bone)]).ToHashSet();
                 physicalDisabled[id] = disabled;
-                var preparation = controller.BeginWorldSample(local, ik, morphs, disabled, frozen, outside, trackWindowChanged);
+                var preparation = projectCoupled
+                    ? controller.ProjectCoupledParent(ik, morphs, disabled, outside, windows)
+                    : controller.BeginWorldSample(local, ik, morphs, disabled, frozen, outside, trackWindowChanged);
                 preparedWorlds[id] = preparation.BeforePhysicsBoneWorlds;
                 var input = preparation.CreateActorSample(SharedActorId(id), disabled,
-                    applyImpulses: true, displayOnly: preparation.IsFrozen && !step);
+                    applyImpulses: step, displayOnly: intermediate || !step && !reset && (frozen || grid >= controller.DurationFrames));
                 pending.Add((id, preparation, input));
                 pendingById[id] = (preparation, input);
                 var world = PmmWorld(id);
@@ -274,11 +294,15 @@ public sealed partial class PmmProjectPlayback
                     world.AddActor(input.ActorId, PmxCharacterPhysicsAdapter.Convert(entry.Source.Model).Definition, Matrix4x4.Identity, input.BeforePhysicsBoneWorlds);
                 controller.AttachSharedPhysics(PmmStatus(id));
             }
-            var gravityPose=SharedGravityPose(frame,saved);
-            if (reset) pmmGravityNoise.Reset(gravityPose);
-            var gravity = reset ? pmmGravityNoise.Current : pmmGravityNoise.Advance(gravityPose, step ? CharacterPhysicsSession.FixedStepSeconds : 0);
-            foreach (var entry in entries.Values)
-                if (entry.Controller!.SoftBodiesEnabled) entry.Controller.SetSoftBodyGravity(gravity);
+            Vector3? gravity = null;
+            if (!intermediate)
+            {
+                var gravityPose = SharedGravityPose(frame, saved);
+                if (reset) pmmGravityNoise.Reset(gravityPose);
+                gravity = reset ? pmmGravityNoise.Current : pmmGravityNoise.Advance(gravityPose, step ? CharacterPhysicsSession.FixedStepSeconds : 0);
+                foreach (var entry in entries.Values)
+                    if (entry.Controller!.SoftBodiesEnabled) entry.Controller.SetSoftBodyGravity(gravity.Value);
+            }
             var results = new Dictionary<Guid, Matrix4x4[]>();
             // A group's samples can only reach its own world. Noise is sampled once for the scene,
             // not once per actor; separate worlds therefore receive the identical acceleration.
@@ -289,18 +313,21 @@ public sealed partial class PmmProjectPlayback
             foreach (var batch in batches)
             {
                 var world = batch.World; var samples = batch.Samples;
-                var actors = pending.Where(item => ReferenceEquals(PmmWorld(item.Id), world)).ToArray();
-                var targets = actors.ToDictionary(item => item.Id, item => entries[item.Id].Controller!.PrepareCoupledTargets(item.Pose));
-                if (reset) world.ResetAll(samples);
-                foreach (var item in actors)
+                if (gravity is { } acceleration)
                 {
-                    var entry = entries[item.Id];
-                    if (coupledSoftBodies && entry.Controller!.SupportsSoftBodies && reset)
-                        entry.Controller.ResetSharedCoupledSoftBodies(world, item.Input.ActorId, Matrix4x4.Identity, item.Pose);
-                    var pins = reset ? entry.Controller!.PrepareCoupledTargets(item.Pose) : targets[item.Id];
-                    entry.Controller!.PublishCoupledTargets(pins, item.Input.Frozen, step || reset);
+                    var actors = pending.Where(item => ReferenceEquals(PmmWorld(item.Id), world)).ToArray();
+                    var targets = actors.ToDictionary(item => item.Id, item => entries[item.Id].Controller!.PrepareCoupledTargets(item.Pose));
+                    if (reset) world.ResetAll(samples);
+                    foreach (var item in actors)
+                    {
+                        var entry = entries[item.Id];
+                        if (coupledSoftBodies && entry.Controller!.SupportsSoftBodies && reset)
+                            entry.Controller.ResetSharedCoupledSoftBodies(world, item.Input.ActorId, Matrix4x4.Identity, item.Pose);
+                        var pins = reset ? entry.Controller!.PrepareCoupledTargets(item.Pose) : targets[item.Id];
+                        entry.Controller!.PublishCoupledTargets(pins, item.Input.Frozen, step || reset);
+                    }
+                    world.SetGravity(acceleration);
                 }
-                world.SetGravity(gravity);
                 foreach (var result in step ? world.Step(samples) : world.Reflect(samples)) results.Add(result.Key, result.Value);
             }
             var updatedInPhase3 = new HashSet<int>();
@@ -314,7 +341,9 @@ public sealed partial class PmmProjectPlayback
                 Dictionary<int, Matrix4x4>? afterOutside = null;
                 if (hasPhase3Parent)
                 {
-                    var postOutside = BuildPmmBoundaryOutsideParents(entry, bindings[id], (parent, _) => parent.Controller!.BoneWorldMatrices);
+                    var postOutside = BuildPmmBoundaryOutsideParents(entry, bindings[id], (parent, _) =>
+                        pendingById.TryGetValue(parent.Source.Source.Index, out var physical)
+                            ? physical.Pose.CompletedWorlds : parent.Controller!.BoneWorldMatrices);
                     if (!CharacterAnimationController.OutsideParentsEqual(phase1Outside[id], postOutside))
                         afterOutside = postOutside;
                 }
@@ -322,6 +351,7 @@ public sealed partial class PmmProjectPlayback
                 {
                     entry.Frame = PmmSharedLocalFrame(entry, item.Pose.Complete(results[item.Input.ActorId],
                         PmmSoftRigidWorlds(id), reset ? null : step && !item.Input.Frozen ? CharacterPhysicsSession.FixedStepSeconds : 0, afterOutside));
+                    controller.CommitSharedPose(item.Input.DisplayOnly);
                     if (!saved && !item.Input.Frozen)
                         controller.AnchorStoppedActor(PmmWorld(id), item.Input.ActorId);
                     if (afterOutside is not null) updatedInPhase3.Add(id);
@@ -362,6 +392,6 @@ public sealed partial class PmmProjectPlayback
             ? ProjectSceneAssembler.WithVertices(combined, frames) : ProjectSceneAssembler.Combine(frames, light.Color, -light.Direction);
         combined = new(new(candidate.Surface.Snapshot.WithLighting(-light.Direction), candidate.Surface.Materials, candidate.Surface.Profile with { LightAmbient = light.Color, LightSpecular = light.Color }),
             candidate.Outline, candidate.OutlineOptions, materials: candidate.Materials);
-        visible = shown; currentCamera = camera; CurrentFrame = frame; IsSavedPose = saved;
+        PublishPlayback(frame, saved, shown, camera);
     }
 }
