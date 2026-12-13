@@ -124,6 +124,7 @@ public static partial class PmaProjectStore
                 ValidateExtensionName(pair.Key);
                 if (selection?.ExcludesExtension(pair.Key) != true) extensions[pair.Key] = pair.Value.Clone();
             }
+            frozenOptions = frozenOptions.BindResourceExtensions(extensions);
             if (extensions.TryGetValue(SceneRenderingStyles.ExtensionName, out var selectedStyles))
                 _ = PmaRenderingStyleState.Parse(selectedStyles, objectIds);
             options.AccessoryPersistence?.ValidateSelected(extensions, additionalResources, captured.Retained, selection, cancellationToken);

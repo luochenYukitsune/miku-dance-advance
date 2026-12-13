@@ -3,6 +3,7 @@ using System.Numerics;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using Avalonia.Controls;
 using Avalonia.Headless;
 using Avalonia.Interactivity;
@@ -1020,7 +1021,14 @@ public sealed class EditorMaterialReloadTests : IAsyncDisposable
     }
 
     [Fact]
-    public async Task ClassicMixedLocalAndSkippedPortableAccessoryPreservesFrozenPortableTexturesAndReSaves()
+    public Task ClassicMixedLocalAndSkippedPortableAccessoryPreservesFrozenPortableTexturesAndReSaves()
+        => VerifyMixedAccessoryResaveAsync(rewriteVersion: false);
+
+    [Fact]
+    public Task ClassicAccessoryPublishesReadableMetadataAfterNumericRewrite()
+        => VerifyMixedAccessoryResaveAsync(rewriteVersion: true);
+
+    private async Task VerifyMixedAccessoryResaveAsync(bool rewriteVersion)
     {
         string directory = CreateTempDirectory("classic-pmc-mixed-acc");
         try
@@ -1080,6 +1088,16 @@ public sealed class EditorMaterialReloadTests : IAsyncDisposable
             var options = effects.CreateSaveOptions(sessionObj, cancellationToken: Token);
             options = D3D9ClassicAccessoryAssets.CreateSaveOptions(sessionObj, accState, options);
             options = seed.CreateSaveOptions(sessionObj, options with { CacheDirectory = Path.Combine(directory, "save-cache") }, Token);
+            if (rewriteVersion)
+            {
+                var extensions = new Dictionary<string, JsonElement>(options.OptionalExtensions);
+                const string key = D3D9ClassicAccessoryAssets.ExtensionName;
+                var metadata = JsonNode.Parse(extensions[key].GetRawText())!.AsObject();
+                metadata["schemaVersion"] = JsonNode.Parse("1.0");
+                extensions[key] = JsonSerializer.SerializeToElement(metadata);
+                Assert.Equal("1.0", extensions[key].GetProperty("schemaVersion").GetRawText());
+                options = options with { OptionalExtensions = extensions };
+            }
             D3D9ClassicProjectStore.Save(pmcPath, sessionObj, options, Token);
 
             // Remove acc2's entire original directory BEFORE opening .pmc (portable missing acc2, local acc1)

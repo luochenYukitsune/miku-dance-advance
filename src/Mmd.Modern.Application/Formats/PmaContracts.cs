@@ -41,8 +41,8 @@ public sealed record PmaSaveOptions
 
     /// <summary>For trusted codecs that rebuild an extension together with its own resources.
     /// Supply only the identities emitted by that codec, not other files in AdditionalResources.
-    /// The extension can follow replacements only while the final payload and staged identities
-    /// agree with this capture. References from any other extension remain independent.</summary>
+    /// Equivalent JSON overrides use the captured payload on disk. Changed payloads are opaque
+    /// and lose replacement rights. References from other extensions remain independent.</summary>
     public PmaSaveOptions WithResourceExtension(string name, JsonElement payload,
         IEnumerable<(string Path, long Length, string Sha256)> ownedResources)
     {
@@ -60,6 +60,22 @@ public sealed record PmaSaveOptions
             [name] = new(extensions[name], files)
         };
         return this with { OptionalExtensions = extensions.AsReadOnly(), ResourceExtensions = owners.AsReadOnly() };
+    }
+
+    // DeepEquals accepts equivalent JSON numbers (e.g. 2 and 2.0), but a codec's
+    // integer reader may only accept its original spelling. Bind replacement rights
+    // to the actual payload we will publish, once, when freezing the save snapshot.
+    internal PmaSaveOptions BindResourceExtensions(Dictionary<string, JsonElement> selected)
+    {
+        if (ResourceExtensions.Count == 0) return this;
+        var bound = new Dictionary<string, ResourceExtension>(StringComparer.Ordinal);
+        foreach (var (name, owner) in ResourceExtensions)
+        {
+            if (!selected.TryGetValue(name, out var value) || !JsonElement.DeepEquals(owner.Payload, value)) continue;
+            selected[name] = owner.Payload;
+            bound.Add(name, owner);
+        }
+        return this with { ResourceExtensions = bound.AsReadOnly() };
     }
 }
 

@@ -87,6 +87,8 @@ public sealed class PmaAccessoryPersistenceCapture
         PmaRetainedState? retained, PmaContentSelection? selection, CancellationToken token)
     {
         ValidatePayload(extensions);
+        // Publish the adapter's readable representation even after an equivalent JSON override.
+        extensions[ExtensionName] = Payload;
         foreach (var pair in resources)
         {
             token.ThrowIfCancellationRequested();

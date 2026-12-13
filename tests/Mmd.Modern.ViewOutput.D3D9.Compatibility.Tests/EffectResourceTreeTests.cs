@@ -467,6 +467,61 @@ public sealed class EffectResourceTreeTests : IDisposable
         }
     }
 
+    [Theory]
+    [InlineData("version")]
+    [InlineData("length")]
+    [InlineData("indent")]
+    [InlineData("conflict")]
+    public void ClassicOverwritePublishesReadableTreeOrPreservesOriginal(string edit)
+    {
+        using var project = Project();
+        string root = Directory.CreateDirectory(Path.Combine(directory, "effects")).FullName;
+        string path = Path.Combine(directory, "scene.pmc");
+        PmaSaveOptions Build(SceneProjectSession session, string contents)
+        {
+            File.WriteAllBytes(Path.Combine(root, "one.fx"), Encoding.ASCII.GetBytes(contents));
+            var tree = D3D9EffectResourceTree.Capture(root, ["one.fx"], cancellationToken: Token);
+            return D3D9EffectResourceTree.CreateSaveOptions(session, tree);
+        }
+        PmaLoadedProject Open() => D3D9ClassicProjectStore.Load(path, Path.Combine(directory, "cache"),
+            (source, token) => { token.ThrowIfCancellationRequested(); var model = PmxReader.Read(source); return new(model, Rest(model)); },
+            new NoPhysics(), cancellationToken: Token);
+
+        D3D9ClassicProjectStore.Save(path, project, Build(project, "ABC"), Token);
+        byte[] original = File.ReadAllBytes(path);
+        using var loaded = Open();
+        var rebuilt = Build(loaded.Session, "DEF");
+        var tree = rebuilt.OptionalExtensions[Extension];
+        string raw = tree.GetRawText();
+        string changed = edit switch
+        {
+            "version" => raw.Replace("\"schemaVersion\":2,", "\"schemaVersion\":2.0,", StringComparison.Ordinal),
+            "length" => raw.Replace("\"byteLength\":3,", "\"byteLength\":3.0,", StringComparison.Ordinal),
+            "conflict" => raw.Replace("\"schemaVersion\":2,", "\"schemaVersion\":99,", StringComparison.Ordinal),
+            _ => JsonSerializer.Serialize(tree, new JsonSerializerOptions { WriteIndented = true })
+        };
+        Assert.NotEqual(raw, changed);
+        using var rewritten = JsonDocument.Parse(changed);
+        using var unrelated = JsonDocument.Parse("""{"value":3.0}""");
+        var options = rebuilt with { OptionalExtensions = new Dictionary<string, JsonElement>
+        {
+            [Extension] = rewritten.RootElement,
+            ["plugin.example.classic.state"] = unrelated.RootElement
+        } };
+        if (edit == "conflict")
+        {
+            Assert.Throws<InvalidDataException>(() => D3D9ClassicProjectStore.Save(path, loaded.Session, options, Token));
+            Assert.Equal(original, File.ReadAllBytes(path));
+        }
+        else D3D9ClassicProjectStore.Save(path, loaded.Session, options, Token);
+
+        using var reopened = Open();
+        var restored = Assert.IsType<D3D9EffectResourceTree>(D3D9EffectResourceTree.Read(reopened, cancellationToken: Token));
+        Assert.Equal(Encoding.ASCII.GetBytes(edit == "conflict" ? "ABC" : "DEF"), restored.CopyFileBytes("one.fx"));
+        if (edit != "conflict")
+            Assert.Equal("3.0", reopened.OptionalExtensions["plugin.example.classic.state"].GetProperty("value").GetRawText());
+    }
+
     [Fact]
     public void RebuiltTreeCanReplaceItsOwnFileOnlyAfterIndependentReferencesAreReleased()
     {

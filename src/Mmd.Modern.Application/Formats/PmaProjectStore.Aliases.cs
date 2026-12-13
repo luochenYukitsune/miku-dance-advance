@@ -89,7 +89,7 @@ public static partial class PmaProjectStore
         foreach (var (key, value) in captured.Extensions)
         {
             token.ThrowIfCancellationRequested();
-            var replacements = VerifiedReplacements(key, value, captured, staged, token);
+            var replacements = VerifiedReplacements(key, captured, staged, token);
             if (replacements is null)
             {
                 CollectNames(value, referenced);
@@ -104,17 +104,16 @@ public static partial class PmaProjectStore
         return referenced;
     }
 
-    private static IEnumerable<string>? VerifiedReplacements(string key, JsonElement payload, PmaSaveData captured,
+    private static IEnumerable<string>? VerifiedReplacements(string key, PmaSaveData captured,
         Dictionary<string, FileData> staged, CancellationToken token)
     {
         // Accessory persistence already checked the selected payload and bytes in ValidateSelected.
         if (captured.Options.AccessoryPersistence is { } accessory && key == accessory.ExtensionName)
             return accessory.RequiredResourcePaths.Where(captured.AdditionalResources.ContainsKey);
 
-        // An overridden payload is opaque again. For a selected codec payload, check the
-        // outgoing manifest even for omitted overrides: the retained bytes may now be stale.
-        if (!captured.Options.ResourceExtensions.TryGetValue(key, out var owner)
-            || !JsonElement.DeepEquals(owner.Payload, payload)) return null;
+        // Only owners bound to the published payload remain. Check the outgoing manifest
+        // even for omitted overrides: the retained bytes may now be stale.
+        if (!captured.Options.ResourceExtensions.TryGetValue(key, out var owner)) return null;
         foreach (var file in owner.Files)
         {
             token.ThrowIfCancellationRequested();
