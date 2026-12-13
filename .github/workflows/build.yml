@@ -280,9 +280,7 @@ jobs:
         shell: pwsh
         run: |
           $out = "${{ runner.temp }}/optional-runtimes"
-          ./scripts/verify-editor-optional-runtimes.ps1 -PublishedDirectory "${{ runner.temp }}/mda-windows" -OutputDirectory $out
-          if ($LASTEXITCODE) { Write-Output '::warning::云端机器没有 D3D12 显卡，这里只检查安装是否正确。' }
-        continue-on-error: true
+          ./scripts/verify-editor-optional-runtimes.ps1 -PublishedDirectory "${{ runner.temp }}/mda-windows" -OutputDirectory $out -PathsOnly
       - name: 编译 Inno Setup 安装包
         id: installer
         shell: pwsh

@@ -1,6 +1,6 @@
 ﻿{
     "schemaVersion":  1,
-    "generatedAtUtc":  "2026-12-13T14:28:02.4205537Z",
+    "generatedAtUtc":  "2026-12-13T20:51:09.8081294Z",
     "repositoryRoot":  ".",
     "productModules":  [
                            "MMD核心",
@@ -58,8 +58,8 @@
                      "cache":  "../.dev-cache"
                  },
     "coverage":  {
-                     "expectedCsharpAndProjectFiles":  1736,
-                     "indexedCsharpAndProjectFiles":  1736,
+                     "expectedCsharpAndProjectFiles":  1737,
+                     "indexedCsharpAndProjectFiles":  1737,
                      "missing":  [
 
                                  ],
@@ -67,11 +67,11 @@
 
                                ],
                      "srcCsharpAndProjectFiles":  823,
-                     "testCsharpAndProjectFiles":  895,
+                     "testCsharpAndProjectFiles":  896,
                      "sourceProjectCount":  20,
                      "testProjectCount":  11,
                      "toolProjectCount":  2,
-                     "supportingFileCount":  205
+                     "supportingFileCount":  206
                  },
     "projects":  [
                      {
@@ -252,7 +252,7 @@
                                                    ],
                          "purpose":  "跨模块核心、物理、效果、D3D12 GPU、App和集成测试",
                          "status":  "partial-implementation; evidence-is-scoped",
-                         "sourceAndProjectFileCount":  550,
+                         "sourceAndProjectFileCount":  551,
                          "projectReferences":  [
                                                    "src/Mmd.Modern.Core/Mmd.Modern.Core.csproj",
                                                    "src/Mmd.Modern.Animation/Mmd.Modern.Animation.csproj",
@@ -269,7 +269,10 @@
                                                ],
                          "evidence":  [
 
-                                      ]
+                                      ],
+                         "linkedSources":  [
+                                               "scripts/probes/EditorRuntimeProbePlan.cs"
+                                           ]
                      },
                      {
                          "name":  "Mmd.Modern.Formats.Tests",
@@ -17434,6 +17437,22 @@
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
+                      "path":  "tests/Mmd.Modern.Tests/Editor/EditorRuntimeProbeContractTests.cs",
+                      "project":  "Mmd.Modern.Tests",
+                      "role":  "test",
+                      "productModule":  null,
+                      "relatedProductModules":  [
+                                                    "MMD核心",
+                                                    "现代渲染引擎",
+                                                    "传统渲染引擎",
+                                                    "GUI"
+                                                ],
+                      "kind":  "csharp",
+                      "bytes":  3552,
+                      "sha256":  "5cd568414a5a7d62e339dc68eb7eec3062f400e1f9196417bb0fe825f5993bd7",
+                      "verificationStatus":  "evidence-is-scoped-see-current-stage"
+                  },
+                  {
                       "path":  "tests/Mmd.Modern.Tests/Editor/EditorSceneTimelineTests.cs",
                       "project":  "Mmd.Modern.Tests",
                       "role":  "test",
@@ -19365,8 +19384,8 @@
                                                     "GUI"
                                                 ],
                       "kind":  "project",
-                      "bytes":  9923,
-                      "sha256":  "2b74ec49a865a357eba07653045c3abea9cd4e3c0bfddede4bc862f0858e1064",
+                      "bytes":  10036,
+                      "sha256":  "40ec4aecc3a3ca5f15cfde11470bed6c6fb10a2e1ac6c5de12ae8b2cf0364e54",
                       "verificationStatus":  "source-hash-recorded; see-current-stage-for-tested-scope"
                   },
                   {
@@ -25829,8 +25848,8 @@
                                 "project":  "Mmd.Modern.App",
                                 "role":  "verification-only",
                                 "productModule":  "GUI",
-                                "bytes":  6935,
-                                "sha256":  "def006e4cef3ea7160881ed4a33a6568e1e9c744efe9a830d47094870f8c5ae9"
+                                "bytes":  7070,
+                                "sha256":  "9ff8e3a3eda63b5bf18efe8be6bf2db2ea76acb22f35a359035841f3910a2ac4"
                             },
                             {
                                 "path":  "scripts/probes/EditorPreviewPerformanceProbe.cs",
@@ -25845,8 +25864,16 @@
                                 "project":  "Mmd.Modern.App",
                                 "role":  "verification-only",
                                 "productModule":  "GUI",
-                                "bytes":  14457,
-                                "sha256":  "47c5bb065c89a1159008dbf744139395332e80a09e62b888c05df0223e2bac16"
+                                "bytes":  14785,
+                                "sha256":  "e6e175272af24ec116be5a99adc9a06bb62f5f4498c91ac539ab265e38d1412e"
+                            },
+                            {
+                                "path":  "scripts/probes/EditorRuntimeProbePlan.cs",
+                                "project":  "Mmd.Modern.App",
+                                "role":  "verification-only",
+                                "productModule":  "GUI",
+                                "bytes":  2382,
+                                "sha256":  "7398c81a91d8943c574fc380e099f323be7a9307b160590d0b19c3a5f9371229"
                             },
                             {
                                 "path":  "scripts/probes/EditorShellProbe.cs",
@@ -25893,8 +25920,8 @@
                                 "project":  "Mmd.Modern.App",
                                 "role":  "verification-only",
                                 "productModule":  "GUI",
-                                "bytes":  184460,
-                                "sha256":  "440bb92fbd0668a42fa6e417c56b78ab49dd6da35a70bfa66b7b370cd72a4fca"
+                                "bytes":  184431,
+                                "sha256":  "3905d2de56451046083b7605fa03414dec38b681b7f249e3683cb44177f61fcb"
                             },
                             {
                                 "path":  "scripts/run-app.ps1",
@@ -26029,8 +26056,8 @@
                                 "project":  "Mmd.Modern.App",
                                 "role":  "verification-only",
                                 "productModule":  "GUI",
-                                "bytes":  10217,
-                                "sha256":  "45f972c07ceb9434b305df52cc496a7439f166700910fbc0dd2a74a1e0fc39d2"
+                                "bytes":  11121,
+                                "sha256":  "fa89b41065ed6f2b70ca4b036db9af788a3989a8a0ab79b212ab3f1a6a881400"
                             },
                             {
                                 "path":  "scripts/verify-editor-shell.ps1",
@@ -26053,8 +26080,8 @@
                                 "project":  "Mmd.Modern.App",
                                 "role":  "verification-only",
                                 "productModule":  "GUI",
-                                "bytes":  12060,
-                                "sha256":  "b622d4c4aa48bed27c28f04f831c969c451d183b33a67f81733096cb0768258a"
+                                "bytes":  12172,
+                                "sha256":  "f3a2c52a92367c32be43749e86e09c1860ab06dbd481dc14d7e68db628cf0543"
                             },
                             {
                                 "path":  "src/Mmd.Modern.Animation/LICENSE.BabylonMmd.txt",
