@@ -57,20 +57,34 @@ function Assert-DlssBuildRecord([string]$Root) {
     }
 }
 
-# The inventory may already describe a damaged directory. Anchor selected vendor
-# files to the repository pins, using the measured path and digest, never the row.
-function Assert-UpscalingProviderFiles([string[]]$Providers, [hashtable]$Actual) {
+function Assert-UpscalingProviderFiles([string]$Root, $Providers, [hashtable]$Actual) {
     $pins = Get-UpscalingProviders
     foreach ($provider in $Providers) {
-        $pin = $pins.PSObject.Properties[$provider]
-        if (-not $pin) { throw "Unknown upscaling provider: $provider" }
+        if ($provider -isnot [string] -or -not $pins.PSObject.Properties[$provider]) {
+            throw "Unknown upscaling provider: $provider"
+        }
+    }
+
+    # The editor discovers providers by directory. A correctly hashed inventory
+    # can still include a previous selection, even just its notices.
+    foreach ($pin in $pins.PSObject.Properties) {
+        $provider = $pin.Name
+        if ($Providers -notcontains $provider) {
+            if ((Test-Path -LiteralPath (Join-Path $Root $provider)) -or
+                (Test-Path -LiteralPath (Join-Path $Root "licenses/$provider"))) {
+                throw "Unlisted upscaling provider: $provider"
+            }
+            continue
+        }
+
+        # Anchor selected files to the repository pins, never the inventory row.
         $files = $pin.Value.files
         foreach ($role in 'runtime', 'license') {
             $entries = @($files | Where-Object { $_.role -eq $role })
             if (-not $entries.Count) { throw "Missing $provider $role pin." }
             $folder = if ($role -eq 'license') { 'licenses/' } else { '' }
             foreach ($entry in $entries) {
-                $path = "tools/upscaling/$folder$($pin.Name)/$($entry.path)"
+                $path = "tools/upscaling/$folder$provider/$($entry.path)"
                 $file = $Actual[$path]
                 if (-not $file -or $file.path -cne $path) { throw "Missing upscaling file: $path" }
                 if ($file.sha256 -ine $entry.sha256) { throw "Upscaling SHA256 mismatch: $path" }
@@ -85,15 +99,10 @@ function Assert-UpscalingManifest([string]$Directory, $Index) {
         $Index = Get-Content -LiteralPath (Join-Path $root 'installed.json') -Raw -Encoding UTF8 | ConvertFrom-Json
     }
     if ($Index.schemaVersion -ne 1) { throw 'Unknown upscaling inventory schema.' }
-    if ($Index.providers -notcontains 'dlss' -and
-        ((Test-Path -LiteralPath (Join-Path $root 'dlss')) -or
-         (Test-Path -LiteralPath (Join-Path $root 'licenses/dlss/mmd_dlss-build-manifest.json')))) {
-        throw 'Unlisted DLSS provider.'
-    }
     $actual = @(Get-UpscalingFiles $Directory)
     $expected = @{}
     foreach ($file in $actual) { $expected.Add($file.path, $file) }
-    Assert-UpscalingProviderFiles $Index.providers $expected
+    Assert-UpscalingProviderFiles $root $Index.providers $expected
     foreach ($row in $Index.files) {
         $file = $expected[$row.path]
         if (-not $file -or $row.path -cne $file.path -or $row.bytes -ne $file.bytes -or $row.sha256 -ine $file.sha256) {

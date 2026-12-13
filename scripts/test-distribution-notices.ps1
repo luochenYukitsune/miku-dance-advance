@@ -3,7 +3,8 @@
 param(
     [Parameter(Mandatory)][string]$DxcDirectory,
     [Parameter(Mandatory)][string]$AppDirectory,
-    [string]$UpscalingDirectory
+    [string]$UpscalingDirectory,
+    [switch]$CheckProviderSubsets
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -82,25 +83,34 @@ Assert-Rejected { Assert-DlssBuildRecord $root } 'DLSS build record'
 [IO.File]::AppendAllText($bridge, 'changed')
 Assert-Rejected { Assert-DlssBuildRecord $root } 'DLSS build record'
 Write-Output 'Relay and bridge checks passed.'
-if (-not $UpscalingDirectory) { return }
+if (-not $UpscalingDirectory) {
+    if ($CheckProviderSubsets) { throw 'Provider subset checks need a staged upscaling directory.' }
+    return
+}
 
 # The Windows publish job supplies four real files. Do not stage SDK inputs.
 $runtime = 'dlss/nvngx_dlss.dll'
 $license = 'licenses/dlss/LICENSE.txt'
-foreach ($name in $runtime, $license, 'dlss/mmd_dlss.dll', 'licenses/dlss/mmd_dlss-build-manifest.json') {
+$dlssFiles = @($runtime, $license, 'dlss/mmd_dlss.dll', 'licenses/dlss/mmd_dlss-build-manifest.json')
+foreach ($name in $dlssFiles) {
     Copy-Item -LiteralPath (Join-Path $UpscalingDirectory $name) -Destination (Join-Path $root $name) -Force
 }
 if ((Write-UpscalingManifest $payload @('dlss')) -ne 4) { throw 'Expected four DLSS files.' }
 Assert-DistributionNotices $payload
-$original = [IO.File]::ReadAllBytes($inventory)
-$originalHash = (Get-FileHash -LiteralPath $inventory).Hash
-function Assert-InvalidPayload([string]$Diagnostic) {
-    Assert-Rejected { Write-UpscalingManifest $payload @('dlss') } $Diagnostic
+function Assert-InvalidPayload([string]$Diagnostic, [string[]]$Providers = @('dlss')) {
+    $original = [IO.File]::ReadAllBytes($inventory)
+    $originalHash = (Get-FileHash -LiteralPath $inventory).Hash
+    $before = @(Get-UpscalingFiles $payload)
+    Assert-Rejected { Write-UpscalingManifest $payload $Providers } $Diagnostic
     if ((Get-FileHash -LiteralPath $inventory).Hash -ne $originalHash) { throw 'Invalid input replaced the inventory.' }
     # Simulate an independent producer indexing the already damaged directory.
-    $bad = @{ schemaVersion = 1; providers = @('dlss'); files = @(Get-UpscalingFiles $payload) }
-    [IO.File]::WriteAllText($inventory, ($bad | ConvertTo-Json -Depth 5))
+    $forged = @{ schemaVersion = 1; providers = $Providers; files = $before } | ConvertTo-Json -Depth 5
+    [IO.File]::WriteAllText($inventory, $forged)
     Assert-Rejected { Assert-DistributionNotices $payload } $Diagnostic
+    if ([IO.File]::ReadAllText($inventory) -cne $forged) { throw 'Readback changed the inventory.' }
+    if ((ConvertTo-Json -InputObject @(Get-UpscalingFiles $payload)) -cne (ConvertTo-Json -InputObject $before)) {
+        throw 'Validation changed staged files.'
+    }
     [IO.File]::WriteAllBytes($inventory, $original)
 }
 foreach ($name in $runtime, $license) {
@@ -133,3 +143,47 @@ Copy-Item -LiteralPath (Join-Path $UpscalingDirectory 'licenses/dlss/mmd_dlss-bu
 [IO.File]::AppendAllText($bridge, 'changed')
 Assert-InvalidPayload 'DLSS build record'
 Write-Output 'DLSS payload, independent readback and inventory preservation checks passed.'
+if (-not $CheckProviderSubsets) { return }
+
+# Use explicit fixtures so a missing pin cannot remove its own test case.
+$fixtures = @{
+    fsr = @('fsr/amd_fidelityfx_loader_dx12.dll', 'fsr/amd_fidelityfx_upscaler_dx12.dll', 'licenses/fsr/LICENSE.md')
+    xess = @('xess/libxess.dll', 'licenses/xess/LICENSE.txt')
+    dlss = $dlssFiles
+}
+# DLSS alone was checked above. Each pair drops its first member in turn.
+foreach ($selection in @('fsr'), @('xess'), @('fsr', 'xess'), @('xess', 'dlss'), @('dlss', 'fsr'), @('fsr', 'xess', 'dlss')) {
+    # Keep the same verified DXC and Bullet files. Park only our previous fixture.
+    [IO.Directory]::Move($root, (Join-Path $work ('before-' + ($selection -join '-'))))
+    $names = @(foreach ($provider in $selection) { $fixtures[$provider] })
+    foreach ($name in $names) {
+        $target = Join-Path $root $name
+        New-Item -ItemType Directory -Path (Split-Path $target) -Force | Out-Null
+        Copy-Item -LiteralPath (Join-Path $UpscalingDirectory $name) -Destination $target
+    }
+    if ((Write-UpscalingManifest $payload $selection) -ne $names.Count) { throw "Wrong file count for $selection." }
+    Assert-DistributionNotices $payload
+    if ($selection.Count -ne 2) { continue }
+
+    $stale, $keep = $selection
+    $diagnostic = "Unlisted upscaling provider: $stale"
+    Assert-InvalidPayload $diagnostic @($keep)
+    $dll = Join-Path $root $fixtures[$stale][0]
+    [IO.File]::WriteAllText($dll, 'wrong runtime')
+    Assert-InvalidPayload $diagnostic @($keep)
+    Copy-Item -LiteralPath (Join-Path $UpscalingDirectory $fixtures[$stale][0]) -Destination $dll -Force
+
+    $notices = Join-Path $root "licenses/$stale"
+    $binaries = Join-Path $root $stale
+    $savedNotices = Join-Path $work "$stale-notices"
+    [IO.Directory]::Move($notices, $savedNotices)
+    Assert-InvalidPayload $diagnostic @($keep)
+    [IO.Directory]::Move($savedNotices, $notices)
+    [IO.Directory]::Move($binaries, (Join-Path $work "$stale-runtime"))
+    Assert-InvalidPayload $diagnostic @($keep)
+    [IO.Directory]::Move($notices, $savedNotices)
+    New-Item -ItemType Directory -Path $notices | Out-Null
+    Assert-InvalidPayload $diagnostic @($keep)
+    if (-not (Test-Path -LiteralPath $notices -PathType Container)) { throw 'Empty directory was removed.' }
+}
+Write-Output 'Seven provider subsets and 15 stale directory cases passed on write and readback.'

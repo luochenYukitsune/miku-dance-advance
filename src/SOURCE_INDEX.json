@@ -1,6 +1,6 @@
 ﻿{
     "schemaVersion":  1,
-    "generatedAtUtc":  "2026-12-13T13:53:44.6351150Z",
+    "generatedAtUtc":  "2026-12-13T14:28:02.4205537Z",
     "repositoryRoot":  ".",
     "productModules":  [
                            "MMD核心",
@@ -25981,8 +25981,8 @@
                                 "project":  "Mmd.Modern.App",
                                 "role":  "verification-only",
                                 "productModule":  "GUI",
-                                "bytes":  7354,
-                                "sha256":  "2f23fbe92ca5bcde9e8399ff0bba4b740feaf475fa986c158d9b29df807ccdd1"
+                                "bytes":  10255,
+                                "sha256":  "ce8478064ebc0e619b6418a0213f97048315a90f3b938bc4ac2fafe832ab31bb"
                             },
                             {
                                 "path":  "scripts/update-source-index.ps1",
@@ -25997,8 +25997,8 @@
                                 "project":  "Mmd.Modern.App",
                                 "role":  "product-support",
                                 "productModule":  "GUI",
-                                "bytes":  5980,
-                                "sha256":  "c5d984ed9190e539e710b7cafee61d54bc429df5d170d033479625f6bc30f805"
+                                "bytes":  6225,
+                                "sha256":  "a1036ea9e00c1a0de5571292fb9f9800659f759984d9c79daf135d96c9be172f"
                             },
                             {
                                 "path":  "scripts/verify.ps1",
