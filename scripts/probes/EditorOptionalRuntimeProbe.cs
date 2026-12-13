@@ -12,7 +12,8 @@ internal static class EditorOptionalRuntimeProbe
         Directory.CreateDirectory(output);
         try
         {
-            Run(Path.Combine(output, "runtime-fixtures"));
+            // The first assertion needs an empty app even when a diagnostic output directory is reused.
+            Run(Path.Combine(output, "runtime-fixtures", Guid.NewGuid().ToString("N")));
             File.WriteAllText(Path.Combine(output, "optional-runtime-report.json"), JsonSerializer.Serialize(
                 new { passed = true, checks = Checks }, new JsonSerializerOptions { WriteIndented = true }));
             Console.WriteLine($"PASS {Checks.Count} editor optional runtime path checks: {output}");

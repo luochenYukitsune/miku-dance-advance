@@ -2,13 +2,18 @@
 param(
     [Parameter(Mandatory=$true)][string]$PublishedDirectory,
     [string]$OutputDirectory,
-    [ValidateSet('Fsr','XeSs','Dlss')][string[]]$RequiredProviders = @()
+    [ValidateSet('Fsr','XeSs','Dlss')][string[]]$RequiredProviders = @(),
+    [switch]$PathsOnly
 )
 $ErrorActionPreference = 'Stop'
+if ($PathsOnly -and $RequiredProviders.Count) { throw 'RequiredProviders requires device verification and cannot be combined with PathsOnly.' }
 $taskProjectRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 $taskWorkspaceRoot = [IO.Path]::GetFullPath((Join-Path $taskProjectRoot '..'))
 $taskRunId = (Get-Date -Format 'yyyyMMdd-HHmmss') + '-' + [Guid]::NewGuid().ToString('N').Substring(0, 8)
-$taskProbeRoot = Join-Path $taskWorkspaceRoot ('.dev-cache/editor-optional-runtime-verification/' + $taskRunId)
+$taskCache = if ($env:ModernCacheRoot) {
+    $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($env:ModernCacheRoot)
+} else { Join-Path $taskWorkspaceRoot '.dev-cache' }
+$taskProbeRoot = Join-Path $taskCache ('editor-optional-runtime-verification/' + $taskRunId)
 $taskOutput = if ($OutputDirectory) { [IO.Path]::GetFullPath($OutputDirectory) } else {
     Join-Path $taskWorkspaceRoot ('deliverables/GUI/' + (Get-Date -Format 'yyyyMMdd') + '/OptionalRuntimes-' + $taskRunId)
 }
@@ -20,9 +25,11 @@ foreach ($taskName in @('Mmd.Modern.App.dll','Mmd.Modern.App.deps.json','Mmd.Mod
 foreach ($taskItem in @(Get-Item -LiteralPath $taskPublished -Force) + @(Get-ChildItem -LiteralPath $taskPublished -Recurse -Force)) {
     if (($taskItem.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) { throw "Published reparse point is not accepted: $($taskItem.FullName)" }
 }
-if ($taskOutput.Equals($taskPublished, [StringComparison]::OrdinalIgnoreCase) -or
-    $taskOutput.StartsWith($taskPublished + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase)) {
-    throw 'OutputDirectory must be outside PublishedDirectory.'
+foreach ($taskTarget in $taskOutput,$taskProbeRoot) {
+    if ($taskTarget.Equals($taskPublished, [StringComparison]::OrdinalIgnoreCase) -or
+        $taskTarget.StartsWith($taskPublished + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase)) {
+        throw 'OutputDirectory and probe cache must be outside PublishedDirectory.'
+    }
 }
 function Write-RuntimeJson($Value, [string]$Path) {
     [IO.File]::WriteAllText($Path, ($Value | ConvertTo-Json -Depth 20), [Text.UTF8Encoding]::new($false))
@@ -53,7 +60,7 @@ Write-RuntimeJson @($taskManifest) (Join-Path $taskOutput 'published-payload-bef
 $taskPayload = Join-Path $taskProbeRoot 'published-copy'
 $taskBuildOutput = Join-Path $taskProbeRoot 'harness-bin'
 $taskProject = Join-Path $taskProbeRoot 'Probe.csproj'
-foreach ($taskSource in 'EditorOptionalRuntimeProbe.cs','EditorPublishedRuntimeProbe.cs') {
+foreach ($taskSource in 'EditorOptionalRuntimeProbe.cs','EditorPublishedRuntimeProbe.cs','EditorRuntimeProbePlan.cs') {
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot ('probes/' + $taskSource)) -Destination (Join-Path $taskProbeRoot $taskSource)
 }
 # Every managed reference comes from the exact publish. No product ProjectReference and no implicit SDK reference pack.
@@ -84,11 +91,15 @@ $taskReportPath = Join-Path $taskOutput 'published-runtime-harness-report.json'
 $taskReport = [ordered]@{ schemaVersion = 1; publishedDirectory = $taskPublished; isolatedPayloadDirectory = $taskPayload;
     mode = 'exact published DLL references'; harnessProject = $taskProject; productProjectsEvaluated = $false; productAssembliesRebuilt = $false;
     managedReferenceCount = $taskReferences.Count; requiredProviders = $RequiredProviders; sdkEnvironmentOverrides = 'four overrides removed from child process only';
+    pathsOnly = $PathsOnly.IsPresent; harnessCompiled = $false;
     sourcePayloadUnchanged = $false; copiedPayloadMatches = $false; copiedPayloadUnchangedAfterRun = $false;
     scope = 'app-local QueryInstalled plus actual capture frames and NativeAA when supported; normal EXE and HWND presentation remain separate';
     dotnetHost = $null; provesSdkIndependentExeStartup = $false; exitCode = $null; success = $false; failure = $null }
+if ($PathsOnly) { $taskReport.scope = 'Full staged provider paths only; no device query or capture' }
 try {
-    & (Join-Path $PSScriptRoot 'dotnet.ps1') -DotNetArguments @('build',$taskProject,'-c','Release','--nologo')
+    # CI places ModernCacheRoot inside the checkout. Keep this isolated project independent of product build/lock settings.
+    & (Join-Path $PSScriptRoot 'dotnet.ps1') -DotNetArguments @('build',$taskProject,'-c','Release','--nologo','-p:ImportDirectoryBuildProps=false')
+    $taskReport.harnessCompiled = $true
     Assert-RuntimeManifest $taskManifest $taskPublished
     New-Item -ItemType Directory -Path $taskPayload | Out-Null
     foreach ($taskFile in $taskManifest) {
@@ -114,6 +125,7 @@ try {
     # ProcessStartInfo.ArgumentList is unavailable in Windows PowerShell's .NET Framework.
     $taskArguments = @('exec','--runtimeconfig',(Join-Path $taskPayload 'Mmd.Modern.App.runtimeconfig.json'),'--depsfile',
         (Join-Path $taskPayload 'Mmd.Modern.App.deps.json'),$taskHarness,$taskOutput,$taskPayload) + $RequiredProviders
+    if ($PathsOnly) { $taskArguments += '--paths-only' }
     foreach ($taskArgument in $taskArguments) { if ($taskArgument.Contains('"')) { throw 'Double quotes are not accepted in diagnostic paths.' } }
     $taskStart.Arguments = ($taskArguments | ForEach-Object { '"' + $_.TrimEnd('\') + '"' }) -join ' '
     $taskProcess = [Diagnostics.Process]::Start($taskStart)
@@ -140,4 +152,4 @@ try {
     }
     Write-RuntimeJson $taskReport $taskReportPath
 }
-Write-Host "PASS published optional runtimes: $taskOutput"
+Write-Host "PASS published optional runtimes ($($taskReport.scope)): $taskOutput"
