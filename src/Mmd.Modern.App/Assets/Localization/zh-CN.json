@@ -1334,7 +1334,7 @@
   "Mda.Text.FileDrop.InvalidSelection": "请拖入 MDA／MMD 工程、模型、动作或姿势文件，每次最多 32 个。",
   "Mda.Text.FileDrop.ProjectAlone": "工程文件请单独拖入。打开工程后，再添加模型或动作。",
   "Mda.Text.Plugins.Title": "插件",
-  "Mda.Text.Plugins.Intro": "安装和管理扩展功能。请只使用你信任的插件。",
+  "Mda.Text.Plugins.Intro": "仅支持 API 3。旧插件须适配并重新编译。启用会在编辑器进程中运行插件及其依赖，请只启用可信包。",
   "Mda.Text.Plugins.Installed": "已安装插件",
   "Mda.Text.Plugins.Folder": "插件文件夹",
   "Mda.Text.Plugins.NoCommands": "这个插件没有提供可直接运行的命令。",

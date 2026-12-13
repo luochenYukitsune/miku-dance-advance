@@ -82,7 +82,7 @@ public sealed class T1_F03_SettingsAndStorageTests
             new(typeof(IPluginSettingsStorage), [PluginCapabilities.StorageSettings], s => store.CreateScopedStorage(s.PluginId))
         ];
 
-        await using (var manager1 = new PluginManager(new PluginHostInfo(new Version(0, 2, 0), 2, "en"), caps, regs))
+        await using (var manager1 = new PluginManager(new PluginHostInfo(new Version(0, 2, 0), 3, "en"), caps, regs))
         {
             Assert.True((await manager1.RefreshAsync([pluginRoot], Token)).Succeeded);
             Assert.True((await manager1.EnableAsync("e2e.settings-rt", Token)).Succeeded);
@@ -104,7 +104,7 @@ public sealed class T1_F03_SettingsAndStorageTests
         [
             new(typeof(IPluginSettingsStorage), [PluginCapabilities.StorageSettings], s => store2.CreateScopedStorage(s.PluginId))
         ];
-        await using (var manager2 = new PluginManager(new PluginHostInfo(new Version(0, 2, 0), 2, "en"), caps, regs2))
+        await using (var manager2 = new PluginManager(new PluginHostInfo(new Version(0, 2, 0), 3, "en"), caps, regs2))
         {
             Assert.True((await manager2.RefreshAsync([pluginRoot], Token)).Succeeded);
             Assert.True((await manager2.EnableAsync("e2e.settings-rt", Token)).Succeeded);

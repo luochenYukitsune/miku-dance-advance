@@ -473,8 +473,8 @@ public sealed class T5_AdversarialHeadlessHardeningTests
         await using var ps = new EditorPluginService(
             pluginsRoot,
             scope.FilePath("settings/plugins.json"),
-            new PluginHostInfo(new Version(1, 0, 0), 2, "en"),
-            defaultEnabledPluginIds: ["com.e2e.t506.p1", "com.e2e.t506.p2", "com.e2e.t506.p3"],
+            new PluginHostInfo(new Version(1, 0, 0), 3, "en"),
+            isDefaultPlugin: plugin => plugin.Id is "com.e2e.t506.p1" or "com.e2e.t506.p2" or "com.e2e.t506.p3",
             workspace: workspace,
             settingsDirectory: scope.Subdir("PluginSettings"));
         await ps.InitializeAsync(Token);
@@ -750,8 +750,8 @@ public sealed class T5_AdversarialHeadlessHardeningTests
             await using var ps = new EditorPluginService(
                 pluginsRoot,
                 scope.FilePath("settings/s1.json"),
-                new PluginHostInfo(new Version(1, 0, 0), 2, "en"),
-                defaultEnabledPluginIds: ["com.e2e.t508.imp", "com.e2e.t508.exp"],
+                new PluginHostInfo(new Version(1, 0, 0), 3, "en"),
+                isDefaultPlugin: plugin => plugin.Id is "com.e2e.t508.imp" or "com.e2e.t508.exp",
                 workspace: ws,
                 settingsDirectory: scope.Subdir("PluginSettings"));
             await ps.InitializeAsync(Token);
@@ -1034,8 +1034,8 @@ public sealed class T5_AdversarialUiHardeningTests
                 await using var ps = new EditorPluginService(
                     pluginsRoot,
                     scope.FilePath("settings/plugins.json"),
-                    new PluginHostInfo(new Version(1, 0, 0), 2, "en"),
-                    defaultEnabledPluginIds: ["com.e2e.t503"],
+                    new PluginHostInfo(new Version(1, 0, 0), 3, "en"),
+                    isDefaultPlugin: plugin => plugin.Id is "com.e2e.t503",
                     workspace: shell.Workspace,
                     settingsDirectory: scope.Subdir("PluginSettings"));
                 window.AttachPlugins(ps);
@@ -1193,8 +1193,8 @@ public sealed class T5_AdversarialUiHardeningTests
                 await using var ps1 = new EditorPluginService(
                     pluginsRoot,
                     scope.FilePath("settings/s1.json"),
-                    new PluginHostInfo(new Version(1, 0, 0), 2, "en"),
-                    defaultEnabledPluginIds: ["com.e2e.t504"],
+                    new PluginHostInfo(new Version(1, 0, 0), 3, "en"),
+                    isDefaultPlugin: plugin => plugin.Id is "com.e2e.t504",
                     workspace: shell1.Workspace,
                     settingsDirectory: scope.Subdir("PS1"));
                 window1.AttachPlugins(ps1);
@@ -1230,8 +1230,8 @@ public sealed class T5_AdversarialUiHardeningTests
                 await using var ps2 = new EditorPluginService(
                     pluginsRoot,
                     scope.FilePath("settings/s2.json"),
-                    new PluginHostInfo(new Version(1, 0, 0), 2, "en"),
-                    defaultEnabledPluginIds: [],
+                    new PluginHostInfo(new Version(1, 0, 0), 3, "en"),
+                    isDefaultPlugin: null,
                     workspace: shell2.Workspace,
                     settingsDirectory: scope.Subdir("PS2"));
                 window2.AttachPlugins(ps2);
@@ -1378,8 +1378,8 @@ public sealed class T5_AdversarialUiHardeningTests
                 await using var ps = new EditorPluginService(
                     pluginsRoot,
                     scope.FilePath("settings/plugins.json"),
-                    new PluginHostInfo(new Version(1, 0, 0), 2, "en"),
-                    defaultEnabledPluginIds: ["com.e2e.t507"],
+                    new PluginHostInfo(new Version(1, 0, 0), 3, "en"),
+                    isDefaultPlugin: plugin => plugin.Id is "com.e2e.t507",
                     tracksAppLanguage: true,
                     workspace: shell.Workspace,
                     settingsDirectory: scope.Subdir("PluginSettings"));
@@ -1529,7 +1529,7 @@ public sealed class T5_AdversarialUiHardeningTests
                 await using var ps = new EditorPluginService(
                     pluginsRoot,
                     scope.FilePath("settings/plugins.json"),
-                    new PluginHostInfo(new Version(1, 0, 0), 2, "zh-CN"),
+                    new PluginHostInfo(new Version(1, 0, 0), 3, "zh-CN"),
                     tracksAppLanguage: true,
                     workspace: shell.Workspace,
                     settingsDirectory: scope.Subdir("PluginSettings"));

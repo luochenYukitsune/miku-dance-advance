@@ -211,7 +211,7 @@ public sealed class T1_F15_StyleInspectorAndBadgesTests
 
                     await using var service = new EditorPluginService(
                         root, scope.FilePath("plugins/enabled.json"),
-                        new PluginHostInfo(new Version(0, 2, 0), 2, "en"),
+                        new PluginHostInfo(new Version(0, 2, 0), 3, "en"),
                         tracksAppLanguage: true);
                     await service.InitializeAsync(Token);
                     Assert.True((await service.EnablePluginAsync("e2e.all-caps", Token)).Succeeded);
@@ -415,7 +415,7 @@ public sealed class T1_F15_StyleInspectorAndBadgesTests
         var svc = new EditorPluginService(
             pluginsRoot,
             scope.FilePath("plugins/enabled.json"),
-            new PluginHostInfo(new Version(0, 2, 0), 2, EditorLocalization.CurrentLanguage),
+            new PluginHostInfo(new Version(0, 2, 0), 3, EditorLocalization.CurrentLanguage),
             tracksAppLanguage: true);
         await svc.InitializeAsync(Token);
         return svc;

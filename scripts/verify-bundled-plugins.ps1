@@ -25,8 +25,8 @@ foreach ($hostFile in @('Mmd.Modern.App.dll', 'Mmd.Modern.App.deps.json', 'Mmd.M
 }
 
 $contractsVersion = [Reflection.AssemblyName]::GetAssemblyName((Join-Path $appDir 'Mmd.Modern.Plugins.Contracts.dll')).Version
-if ($contractsVersion -ne [version]'2.0.0.0') {
-    throw "Mmd.Modern.Plugins.Contracts.dll 版本被意外修改为 $contractsVersion（必须保持 2.0.0.0，否则外部插件将不兼容）。"
+if ($contractsVersion -ne [version]'3.0.0.0') {
+    throw "Mmd.Modern.Plugins.Contracts.dll 版本被意外修改为 $contractsVersion（应为 3.0.0.0，请重新构建 API 3 插件）。"
 }
 
 if ($ExpectedVersion) {
@@ -106,6 +106,13 @@ foreach ($item in $bundled) {
             throw "随附画风插件缺失文件：$req"
         }
     }
+    $expectedFiles = @("$($item.Project).dll", "$($item.Project).deps.json", 'mda-plugin.json')
+    foreach ($file in Get-ChildItem -LiteralPath $dir -Force) {
+        if ($file.PSIsContainer -or $expectedFiles -cnotcontains $file.Name -or
+            ($file.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            throw "随附插件含未授权文件或链接：plugins/$($item.Id)/$($file.Name)"
+        }
+    }
     $manifest = Get-Content -LiteralPath $manifestPath -Raw -Encoding UTF8 | ConvertFrom-Json
     $hasEntryType = ($manifest.PSObject.Properties.Name -ccontains 'entryType') -and
         ($manifest.entryType -is [string]) -and
@@ -115,7 +122,7 @@ foreach ($item in $bundled) {
         $manifest.id -cne $item.Id -or
         $manifest.entryAssembly -cne "$($item.Project).dll" -or
         -not $hasEntryType -or
-        $manifest.apiVersion -ne 2 -or
+        $manifest.apiVersion -ne 3 -or
         @($manifest.capabilities) -cnotcontains 'rendering.styles' -or
         $providesStyles.Count -ne 1 -or
         $providesStyles[0] -cne $item.Style) {

@@ -141,7 +141,7 @@ public sealed class ModernStylePluginArchitectureTests
             new(PluginCapabilities.EditorCommands, typeof(IPluginCommand)),
             new(PluginCapabilities.RenderingStyles, typeof(IRenderingStyleProvider))
         };
-        await using var manager = new PluginManager(new PluginHostInfo(new Version(0, 1, 22), 2, "en"), capabilities);
+        await using var manager = new PluginManager(new PluginHostInfo(new Version(0, 1, 22), 3, "en"), capabilities);
 
         var refresh = await manager.RefreshAsync([TestStylePlugins.BundledPluginsRoot, TestStylePlugins.ExamplePluginsRoot], Token);
         Assert.True(refresh.Succeeded, refresh.Diagnostic);
@@ -561,8 +561,8 @@ public sealed class ModernStylePluginArchitectureTests
         var service = new EditorPluginService(
             showcaseRoot,
             Path.Combine(tempDir, "enabled.json"),
-            new PluginHostInfo(new Version(0, 1, 22), 2, "en"),
-            defaultEnabledPluginIds: ["mda.examples.api2-showcase"],
+            new PluginHostInfo(new Version(0, 1, 22), 3, "en"),
+            isDefaultPlugin: plugin => plugin.Id is "mda.examples.api2-showcase",
             settingsDirectory: Path.Combine(tempDir, "settings"));
         await service.InitializeAsync(Token);
         var info = Assert.Single(service.Manager.Plugins, p => p.Id == "mda.examples.api2-showcase");

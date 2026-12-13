@@ -136,8 +136,8 @@ public sealed class T1_F08_IsolationGpuBaselineTests
         await using var pluginService = new EditorPluginService(
             pluginsRoot,
             scope.FilePath("settings/plugins.json"),
-            new PluginHostInfo(new Version(1, 0, 0), 2, "en"),
-            defaultEnabledPluginIds: pluginIds,
+            new PluginHostInfo(new Version(1, 0, 0), 3, "en"),
+            isDefaultPlugin: plugin => pluginIds.Contains(plugin.Id),
             settingsDirectory: scope.Subdir("PluginSettings"));
         await pluginService.InitializeAsync(Token);
         Assert.Equal(4, pluginService.Manager.Plugins.Count);

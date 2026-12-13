@@ -1,10 +1,10 @@
 ---
-title: 插件开发总览（API 2）
+title: 插件开发总览（API 3）
 ---
 
-# MDA 插件 API 2 开发手册
+# MDA 插件 API 3 开发手册
 
-这套手册面向希望为 MikuDance Advance 编写扩展功能的开发者。当前契约版本为 **API 2**（`apiVersion: 2`，不保留 API 1 兼容），通过中立契约程序集 `Mmd.Modern.Plugins.Contracts`（`2.0.0.0`）向插件开放五大能力域。
+这套手册面向希望为 MikuDance Advance 编写扩展功能的开发者。当前契约版本为 **API 3**（`apiVersion: 3`，不保留 API 1、2 兼容），通过中立契约程序集 `Mmd.Modern.Plugins.Contracts`（`3.0.0.0`）向插件开放五大能力域。
 
 ---
 
@@ -34,8 +34,8 @@ title: 插件开发总览（API 2）
     <span>自定义格式读写、离线逐帧像素缓冲与骨骼元数据钩子、自定义输出封装器。</span>
   </a>
   <a class="doc-card" href="plugins/migration-and-troubleshooting.html">
-    <strong>6. 从 API 1 迁移与排错</strong>
-    <span>API 1 到 API 2 逐项变更对照，以及加载失败、权限异常与着色器报错排查。</span>
+    <strong>6. 从 API 1、2 迁移与排错</strong>
+    <span>API 1、2 升级到 API 3 的步骤，以及加载失败、权限异常与着色器报错排查。</span>
   </a>
 </div>
 
@@ -67,7 +67,7 @@ title: 插件开发总览（API 2）
 | `version` | 字符串 | 是 | `2` 至 `4` 段纯数字版本号（如 `1.0.0`） |
 | `entryAssembly` | 字符串 | 是 | 入口 `.dll` 相对插件根目录路径（不能带盘符或绝对路径） |
 | `entryType` | 字符串 | 是 | 实现 `IMdaPlugin` 的完整类型名（须为 `public` 非抽象类，含无参构造） |
-| `apiVersion` | 整数 | 是 | 固定为 `2`（`1` 会直接被拒绝） |
+| `apiVersion` | 整数 | 是 | 固定为 `3`（拒绝旧版及未知版本） |
 | `minimumHostVersion` | 字符串 | 是 | 最低兼容 MDA 版本号（`2` 至 `4` 段数字，如 `0.1.0`） |
 | `capabilities` | 字符串数组 | **是** | 最多 `64` 项，必须全部取自 `PluginCapabilities.All` |
 | `dependencies` | 对象数组 | 否 | 最多 `64` 项；每项含必填 `id`、`minimumVersion` 和选填 `maximumVersion` |
@@ -103,7 +103,7 @@ title: 插件开发总览（API 2）
 | | `export.frame_processors` | 注册 `IPluginExportFrameProcessor`（离线逐帧像素缓冲与场景元数据） |
 | | `export.sinks` | 注册 `IPluginExportSinkProvider`（自定义离线输出格式封装器） |
 | **Domain 5：事件与持久化** | `editor.events` | 获取 `IPluginEventBus`（订阅 11 类编辑器事件） |
-| | `storage.settings` | 获取 `IPluginSettingsStorage`（`Plugins/settings/<id>.json` 全局设置） |
+| | `storage.settings` | 获取 `IPluginSettingsStorage`（`Plugins-v3/settings/<id>.json` 全局设置） |
 | | `storage.project` | 获取 `IPluginProjectStorage`（锁死命名空间的工程可选扩展与二进制资源） |
 
 ---
@@ -117,4 +117,4 @@ title: 插件开发总览（API 2）
 - `examples/Mda.Api2ShowcasePlugin`：覆盖五大能力域的综合示例，包含菜单、双形态面板、工作区灯光/后处理/天空事务、自定义导入导出、离线帧处理器与输出封装器、事件总线及配置存储。
 - `src/Mda.StylePlugin.StarRail` / `WutheringWaves` / `Endfield`：随程序发布的三套官方画风插件（实现 Modern V2 `IModernV2RenderingStyleDefinition` 模块化着色器）。
 
-随附插件存放在安装目录 `plugins/<plugin-id>/` 并默认启用；用户通过“帮助 → 插件”导入的第三方 `.zip` 插件包解压在个人目录 `Plugins/` 下，默认处于停用状态，需要手动点击启用后才会运行。启用记录保存在 `Plugins/enabled.json`。
+随附插件存放在安装目录 `plugins/<plugin-id>/` 并默认启用；用户通过“帮助 → 插件”导入的第三方 `.zip` 插件包解压在个人目录 `Plugins-v3/packages/` 下，默认处于停用状态，需要手动点击启用后才会运行。启用记录保存在 `Plugins-v3/grants.json`。

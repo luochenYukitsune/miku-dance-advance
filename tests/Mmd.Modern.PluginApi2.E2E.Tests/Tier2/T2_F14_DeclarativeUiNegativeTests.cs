@@ -291,7 +291,7 @@ public sealed class T2_F14_DeclarativeUiNegativeTests
         var svc = new EditorPluginService(
             pluginsRoot,
             scope.FilePath("plugins/enabled.json"),
-            new PluginHostInfo(new Version(0, 2, 0), 2, "en"));
+            new PluginHostInfo(new Version(0, 2, 0), 3, "en"));
         await svc.InitializeAsync(Token);
         return svc;
     }

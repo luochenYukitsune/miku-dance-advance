@@ -37,7 +37,7 @@ public sealed class EditorPluginTests : IAsyncDisposable
             {
                 Dispatcher.UIThread.RunJobs();
                 Assert.Equal(PluginState.Disabled, Assert.Single(service.Manager.Plugins).State);
-                Assert.False(File.Exists(Path.Combine(directory, "plugins", "probe", "constructed.txt")));
+                Assert.False(File.Exists(Path.Combine(directory, "plugins", "probe") + ".constructed.txt"));
                 Click(Find<Button>(window, "EnablePluginButton"));
                 await UntilAsync(() => service.Manager.Plugins.Single().State == PluginState.Active
                     && File.Exists(Path.Combine(directory, "enabled.json"))
@@ -85,8 +85,8 @@ public sealed class EditorPluginTests : IAsyncDisposable
             await closed.Task.WaitAsync(TimeSpan.FromSeconds(5), Token);
             Assert.Null(editor.Plugins);
             Assert.Empty(restored.Commands);
-            Assert.True(File.Exists(Path.Combine(directory, "plugins", "probe", "stopped.txt")));
-            Assert.True(File.Exists(Path.Combine(directory, "plugins", "probe", "disposed.txt")));
+            Assert.True(File.Exists(Path.Combine(directory, "plugins", "probe") + ".stopped.txt"));
+            Assert.True(File.Exists(Path.Combine(directory, "plugins", "probe") + ".disposed.txt"));
             Assert.Null(viewport.AdapterName);
             return true;
         }, Token).WaitAsync(TimeSpan.FromSeconds(20), Token);
@@ -99,7 +99,7 @@ public sealed class EditorPluginTests : IAsyncDisposable
             File.WriteAllText(Path.Combine(directory, "enabled.json"), "{ invalid json");
             await service.InitializeAsync(Token);
             Assert.NotNull(service.Diagnostic);
-            Assert.False(File.Exists(Path.Combine(directory, "plugins", "probe", "constructed.txt")));
+            Assert.False(File.Exists(Path.Combine(directory, "plugins", "probe") + ".constructed.txt"));
             var owner = new Window();
             var window = new EditorPluginsWindow(owner, service);
             owner.Show(); window.Show(owner);
@@ -118,12 +118,12 @@ public sealed class EditorPluginTests : IAsyncDisposable
                 File.Copy(path, Path.Combine(plugin, Path.GetFileName(path)), true);
             File.WriteAllBytes(Path.Combine(plugin, "mda-plugin.json"), JsonSerializer.SerializeToUtf8Bytes(new
             {
-                schemaVersion = 1, id = "probe", name = "插件加载测试", version = "1.0.0", apiVersion = 2,
+                schemaVersion = 1, id = "probe", name = "插件加载测试", version = "1.0.0", apiVersion = 3,
                 minimumHostVersion = "0.1.0", entryAssembly = "Mmd.Modern.PluginFixture.dll",
                 entryType = "Mmd.Modern.PluginFixture.CommandPlugin", capabilities = new[] { "editor.commands" }
             }));
         }
-        return new(root, Path.Combine(directory, "enabled.json"), new(new(0, 1, 21), 2, "zh-CN"));
+        return new(root, Path.Combine(directory, "enabled.json"), new(new(0, 1, 21), 3, "zh-CN"));
     }
 
     private static T Find<T>(Window window, string name) where T : Control

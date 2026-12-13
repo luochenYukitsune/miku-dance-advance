@@ -329,8 +329,8 @@ public sealed class T4_StylePluginWorkflowScenarios
         await using var host = new EditorPluginService(
             pluginsRoot,
             scope.FilePath("settings/plugins.json"),
-            new PluginHostInfo(new Version(0, 2, 0), 2, "en"),
-            defaultEnabledPluginIds: allIds,
+            new PluginHostInfo(new Version(0, 2, 0), 3, "en"),
+            isDefaultPlugin: plugin => allIds.Contains(plugin.Id),
             workspace: workspace,
             settingsDirectory: scope.Subdir("PluginSettings"));
         await host.InitializeAsync(Token);

@@ -135,7 +135,7 @@ if (!result.Succeeded)
 
 ### 4.1 全局配置存储（`storage.settings`）
 
-通过 `IPluginSettingsStorage` 读写当前插件的独立配置文件。宿主将其保存在用户个人目录 `Plugins/settings/<plugin-id>.json`，采用写入临时文件再原子替换的方式，防止写一半断电损坏配置。
+通过 `IPluginSettingsStorage` 读写当前插件的独立配置文件。宿主将其保存在用户个人目录 `Plugins-v3/settings/<plugin-id>.json`，采用写入临时文件再原子替换的方式，防止写一半断电损坏配置。
 
 ```csharp
 var settings = context.Services.GetService<IPluginSettingsStorage>();

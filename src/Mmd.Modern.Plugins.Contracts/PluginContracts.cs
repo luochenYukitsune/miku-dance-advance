@@ -2,7 +2,7 @@ using System.Diagnostics.CodeAnalysis;
 
 namespace Mmd.Modern.Plugins.Contracts;
 
-/// <summary>Standard capability identifiers defined by the API 2 host contracts.</summary>
+/// <summary>Standard capability identifiers defined by the API 3 host contracts.</summary>
 public static class PluginCapabilities
 {
     // Domain 1: Workspace & Project (6)
@@ -35,7 +35,7 @@ public static class PluginCapabilities
     public const string StorageSettings = "storage.settings";
     public const string StorageProject = "storage.project";
 
-    /// <summary>All 20 standard API 2 capabilities across Domains 1–5.</summary>
+    /// <summary>All 20 standard API 3 capabilities across Domains 1–5.</summary>
     public static IReadOnlyList<string> All { get; } = Array.AsReadOnly([
         WorkspaceRead,
         WorkspaceScene,
@@ -64,7 +64,10 @@ public static class PluginCapabilities
 /// <param name="ApplicationVersion">The running application's version.</param>
 /// <param name="ApiVersion">The plugin contract API version supported by the host.</param>
 /// <param name="Language">The host language at startup.</param>
-public sealed record PluginHostInfo(Version ApplicationVersion, int ApiVersion, string Language);
+public sealed record PluginHostInfo(Version ApplicationVersion, int ApiVersion, string Language)
+{
+    public const int CurrentApiVersion = 3;
+}
 
 /// <summary>Severity levels for host-managed plugin diagnostics.</summary>
 public enum PluginLogLevel

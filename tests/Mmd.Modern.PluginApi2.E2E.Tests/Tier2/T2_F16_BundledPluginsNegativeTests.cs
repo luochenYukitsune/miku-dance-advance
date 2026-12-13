@@ -86,16 +86,16 @@ public sealed class T2_F16_BundledPluginsNegativeTests
         string bundledRoot = Path.Combine(AppContext.BaseDirectory, "plugins");
 
         await using (var svc1 = new EditorPluginService(
-            userPlugins, prefsPath, new PluginHostInfo(new Version(0, 2, 0), 2, "en"),
-            [bundledRoot], EditorPluginService.BundledDefaultPluginIds))
+            userPlugins, prefsPath, new PluginHostInfo(new Version(0, 2, 0), 3, "en"),
+            [bundledRoot], EditorPluginAuthorization.IsBundled))
         {
             await svc1.InitializeAsync(Token);
             Assert.True((await svc1.DisablePluginAsync("mda.style.endfield", Token)).Succeeded);
         }
 
         await using (var svc2 = new EditorPluginService(
-            userPlugins, prefsPath, new PluginHostInfo(new Version(0, 2, 0), 2, "en"),
-            [bundledRoot], EditorPluginService.BundledDefaultPluginIds))
+            userPlugins, prefsPath, new PluginHostInfo(new Version(0, 2, 0), 3, "en"),
+            [bundledRoot], EditorPluginAuthorization.IsBundled))
         {
             await svc2.InitializeAsync(Token);
             Assert.Equal(PluginState.Disabled, svc2.Manager.Plugins.Single(p => p.Id == "mda.style.endfield").State);
@@ -171,7 +171,7 @@ public sealed class T2_F16_BundledPluginsNegativeTests
         await using var svc = new EditorPluginService(
             pluginsRoot,
             scope.FilePath("plugins/enabled.json"),
-            new PluginHostInfo(new Version(0, 2, 0), 2, "en"),
+            new PluginHostInfo(new Version(0, 2, 0), 3, "en"),
             workspace: ws,
             settingsDirectory: scope.Subdir("settings"));
         await svc.InitializeAsync(Token);
@@ -212,9 +212,9 @@ public sealed class T2_F16_BundledPluginsNegativeTests
         await using var svc = new EditorPluginService(
             scope.Subdir("user-plugins"),
             scope.FilePath("settings/enabled.json"),
-            new PluginHostInfo(new Version(0, 2, 0), 2, "en"),
+            new PluginHostInfo(new Version(0, 2, 0), 3, "en"),
             [bundledRoot],
-            EditorPluginService.BundledDefaultPluginIds,
+            EditorPluginAuthorization.IsBundled,
             settingsDirectory: scope.Subdir("settings"));
         await svc.InitializeAsync(Token);
 
@@ -262,8 +262,8 @@ public sealed class T2_F16_BundledPluginsNegativeTests
         string bundledRoot = Path.Combine(AppContext.BaseDirectory, "plugins");
 
         await using (var svc1 = new EditorPluginService(
-            userPlugins, prefsPath, new PluginHostInfo(new Version(0, 2, 0), 2, "en"),
-            [bundledRoot], EditorPluginService.BundledDefaultPluginIds))
+            userPlugins, prefsPath, new PluginHostInfo(new Version(0, 2, 0), 3, "en"),
+            [bundledRoot], EditorPluginAuthorization.IsBundled))
         {
             await svc1.InitializeAsync(Token);
             Assert.Equal(3, svc1.Manager.Plugins.Count);
@@ -271,8 +271,8 @@ public sealed class T2_F16_BundledPluginsNegativeTests
         }
 
         await using (var svc2 = new EditorPluginService(
-            userPlugins, prefsPath, new PluginHostInfo(new Version(0, 2, 0), 2, "en"),
-            [bundledRoot], EditorPluginService.BundledDefaultPluginIds))
+            userPlugins, prefsPath, new PluginHostInfo(new Version(0, 2, 0), 3, "en"),
+            [bundledRoot], EditorPluginAuthorization.IsBundled))
         {
             await svc2.InitializeAsync(Token);
             Assert.Equal(3, svc2.Manager.Plugins.Count);

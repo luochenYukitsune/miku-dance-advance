@@ -248,7 +248,7 @@ internal static class TestStylePlugins
         }
 
         var manager = new PluginManager(
-            new PluginHostInfo(new Version(0, 1, 22), 2, language),
+            new PluginHostInfo(new Version(0, 1, 22), 3, language),
             [
                 new PluginCapability(PluginCapabilities.EditorCommands, typeof(IPluginCommand)),
                 new PluginCapability(PluginCapabilities.RenderingStyles, typeof(IRenderingStyleProvider)),

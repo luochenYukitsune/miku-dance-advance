@@ -82,7 +82,7 @@ public sealed class PluginApi2M4UiTests : IAsyncDisposable
         var manifest = new
         {
             schemaVersion = 1,
-            apiVersion = 2,
+            apiVersion = 3,
             id = pluginId,
             name = "M4 Comprehensive Test Plugin",
             version = "1.2.3",
@@ -128,9 +128,9 @@ public sealed class PluginApi2M4UiTests : IAsyncDisposable
         return new EditorPluginService(
             installDir,
             prefsPath,
-            new PluginHostInfo(new Version(0, 2, 0), 2, EditorLocalization.CurrentLanguage),
+            new PluginHostInfo(new Version(0, 2, 0), 3, EditorLocalization.CurrentLanguage),
             additionalRoots: null,
-            defaultEnabledPluginIds: null,
+            isDefaultPlugin: null,
             tracksAppLanguage: tracksLanguage,
             workspace: workspace,
             settingsDirectory: settingsDir);
@@ -309,7 +309,7 @@ public sealed class PluginApi2M4UiTests : IAsyncDisposable
 
                 var wsApi = shell.Workspace.CreateScopedWorkspaceService(new PluginServiceScope(
                     "test.sel",
-                    new PluginHostInfo(new Version(0, 2, 0), 2, "en"),
+                    new PluginHostInfo(new Version(0, 2, 0), 3, "en"),
                     new HashSet<string>(PluginCapabilities.All, StringComparer.Ordinal)));
                 await wsApi.EditAsync("Select model", tx =>
                 {
@@ -564,7 +564,7 @@ public sealed class PluginApi2M4UiTests : IAsyncDisposable
                 Guid modelId = AddTestModel(shell.Workspace, "menu_model.pmx");
                 var wsApi = shell.Workspace.CreateScopedWorkspaceService(new PluginServiceScope(
                     "test.menus",
-                    new PluginHostInfo(new Version(0, 2, 0), 2, "en"),
+                    new PluginHostInfo(new Version(0, 2, 0), 3, "en"),
                     new HashSet<string>(PluginCapabilities.All, StringComparer.Ordinal)));
                 await wsApi.EditAsync("Add light and select", tx =>
                 {
@@ -1118,7 +1118,7 @@ public sealed class PluginApi2M4UiTests : IAsyncDisposable
                     // Also verify EditAsync + Undo synchronize the inline editor controls.
                     var wsApi = shell.Workspace.CreateScopedWorkspaceService(new PluginServiceScope(
                         "test.sync",
-                        new PluginHostInfo(new Version(0, 2, 0), 2, "zh-CN"),
+                        new PluginHostInfo(new Version(0, 2, 0), 3, "zh-CN"),
                         new HashSet<string>(PluginCapabilities.All, StringComparer.Ordinal)));
                     await wsApi.EditAsync("Edit global params", tx =>
                     {

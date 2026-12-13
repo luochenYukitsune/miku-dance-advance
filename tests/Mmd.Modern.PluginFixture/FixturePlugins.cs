@@ -49,7 +49,7 @@ public class CommandPlugin : IMdaPlugin
         return ValueTask.CompletedTask;
     }
 
-    protected void Mark(string fileName, string contents) => File.WriteAllText(Path.Combine(_directory, fileName), contents);
+    protected void Mark(string fileName, string contents) => File.WriteAllText(_directory + "." + fileName, contents);
 
     private sealed class FixtureCommand(string pluginId) : IPluginCommand
     {

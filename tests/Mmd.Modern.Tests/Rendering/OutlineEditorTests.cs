@@ -239,8 +239,8 @@ public sealed class OutlineEditorTests : IAsyncDisposable
     {
         string installDir = Path.Combine(directory, name);
         var service = new EditorPluginService(installDir, Path.Combine(installDir, "enabled.json"),
-            new(new(0, 1, 0), 2, EditorLocalization.CurrentLanguage),
-            [TestStylePlugins.BundledPluginsRoot], EditorPluginService.BundledDefaultPluginIds);
+            new(new(0, 1, 0), 3, EditorLocalization.CurrentLanguage),
+            [TestStylePlugins.BundledPluginsRoot], EditorPluginAuthorization.IsBundled);
         await service.InitializeAsync(Token);
         return service;
     }

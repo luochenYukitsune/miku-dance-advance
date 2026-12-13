@@ -20,7 +20,7 @@ internal sealed class EditorUserDataPaths
     internal string RootDirectory { get; }
     internal bool IsConfigured { get; }
     internal string ConfigDirectory => IsConfigured ? Path.Combine(RootDirectory, "Config") : RootDirectory;
-    internal string PluginDirectory => Path.Combine(RootDirectory, "Plugins");
+    internal string PluginDirectory => Path.Combine(RootDirectory, "Plugins-v3");
     internal string RecoveryDirectory => Path.Combine(RootDirectory, "Recovery");
     internal string ProjectCacheDirectory => IsConfigured ? Path.Combine(RootDirectory, "Cache", "Projects")
         : Path.Combine(RootDirectory, "ProjectCache");
@@ -121,14 +121,7 @@ internal sealed class EditorUserDataPaths
             }
             string sourceUpdateSkip = Path.Combine(sourceConfig, "Updates", "skipped-version.txt");
             if (SourceFileExists(sourceUpdateSkip)) copies.Add(new(sourceUpdateSkip, Path.Combine(UpdateDirectory, "skipped-version.txt")));
-            string sourcePlugins = Path.Combine(sourceRoot, "Plugins");
-            EnsureNoReparse(sourcePlugins);
-            if (!SamePath(sourcePlugins, PluginDirectory) && (IsWithin(sourcePlugins, PluginDirectory) || IsWithin(PluginDirectory, sourcePlugins)))
-                throw new IOException(EditorLocalization.Text("Mda.Text.UserData.InvalidConfiguration"));
-            if (!SamePath(sourcePlugins, PluginDirectory) && Directory.Exists(sourcePlugins))
-                CollectPluginFiles(sourcePlugins, PluginDirectory, copies);
-            // Validate the whole source tree before publishing any plugin bytes; importing never
-            // loads assemblies or follows junctions/symbolic links outside the old plugin root.
+            // Never enumerate or import code, settings or grants from a previous plugin root.
             foreach (var copy in copies) ValidateCopy(copy);
             foreach (var copy in copies) PublishCopy(copy);
             WriteMarkerInitialized();
@@ -137,18 +130,6 @@ internal sealed class EditorUserDataPaths
             or NotSupportedException or System.Text.Json.JsonException or System.Security.SecurityException)
         {
             throw new IOException(EditorLocalization.Format("Mda.Text.UserData.InitializationFailed", RootDirectory), error);
-        }
-    }
-
-    private static void CollectPluginFiles(string source, string target, List<MigrationFile> copies)
-    {
-        EnsureNoReparse(source);
-        foreach (string entry in Directory.EnumerateFileSystemEntries(source))
-        {
-            EnsureNoReparse(entry);
-            string destination = Path.Combine(target, Path.GetFileName(entry));
-            if (Directory.Exists(entry)) CollectPluginFiles(entry, destination, copies);
-            else copies.Add(new(entry, destination));
         }
     }
 
@@ -278,8 +259,6 @@ internal sealed class EditorUserDataPaths
 
     private static bool SamePath(string left, string right) => StringComparer.OrdinalIgnoreCase.Equals(
         Path.TrimEndingDirectorySeparator(Path.GetFullPath(left)), Path.TrimEndingDirectorySeparator(Path.GetFullPath(right)));
-    private static bool IsWithin(string parent, string path) => Path.GetFullPath(path).StartsWith(
-        Path.TrimEndingDirectorySeparator(Path.GetFullPath(parent)) + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase);
     private static IOException InvalidMarker(string root) => new(EditorLocalization.Format("Mda.Text.UserData.InvalidMarker", root));
     private sealed record MigrationFile(string? Source, string Target, byte[]? Bytes = null);
 }
