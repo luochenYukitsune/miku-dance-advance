@@ -279,11 +279,11 @@ public sealed partial class EditorProjectPersistenceRoutingTests : IAsyncDisposa
             return true;
         }, Token);
 
-    private static byte[] CanonicalPmd()
+    private static byte[] CanonicalPmd(string texture = "")
     {
         var pmd = new PmdModel("model", [new(Vector3.Zero, Vector3.UnitZ, Vector2.Zero, 0, 0, 1),
             new(Vector3.UnitX, Vector3.UnitZ, Vector2.Zero, 0, 0, 1), new(Vector3.UnitY, Vector3.UnitZ, Vector2.Zero, 0, 0, 1)],
-            [0, 1, 2], [new ModelMaterial(Vector4.One, Vector3.Zero, new(.3f), 4, "", 0, 3) { ToonIndex = 0 }],
+            [0, 1, 2], [new ModelMaterial(Vector4.One, Vector3.Zero, new(.3f), 4, texture, 0, 3) { ToonIndex = 0 }],
             [new("root", -1, Vector3.Zero)], 0);
         return PmdWriter.ToBytes(pmd);
     }

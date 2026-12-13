@@ -255,6 +255,15 @@ public sealed partial class EditorProjectPersistenceRoutingTests
     [InlineData(false)]
     [InlineData(true)]
     public void UpgradeRetainsOriginalTextureFromAnOtherwiseReleasedPortableBundle(bool classic)
+        => CheckPortableOriginal(classic, hash => hash + "/diffuse.bmp");
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void UpgradeResolvesOriginalTextureInsidePortableBundle(bool classic)
+        => CheckPortableOriginal(classic, hash => "./" + hash + "//./diffuse.bmp");
+
+    private static void CheckPortableOriginal(bool classic, Func<string, string> reference)
     {
         using var files = new Fixture();
         using var workspace = classic ? files.Workspace() : new EditorProjectWorkspace { PackageCacheDirectory = files.Path("cache") };
@@ -264,7 +273,7 @@ public sealed partial class EditorProjectPersistenceRoutingTests
         byte[] manifest = PortableManifest(new() { ["model.pmx"] = edited, ["diffuse.bmp"] = pixels, ["extra.bin"] = Payload });
         string hash = Digest(manifest), directory = $"assets/models/{hash}/";
         byte[] backup = PmxWriter.ToBytes(EditorMaterialReloadTests.ModelWithDiffuseAndToon(
-            System.Numerics.Vector4.One, 2, hash + "/diffuse.bmp"));
+            System.Numerics.Vector4.One, 2, reference(hash)));
         var sidecars = new Dictionary<string, byte[]>
         {
             [original] = backup, [directory + "diffuse.bmp"] = pixels,
@@ -280,7 +289,7 @@ public sealed partial class EditorProjectPersistenceRoutingTests
         workspace.Open(copy, Token);
         Assert.Equal((byte)79, EditorMaterialReloadTests.DiffuseRed(Assert.Single(workspace.Session!.Objects).Source, 0));
         using var zip = ZipFile.OpenRead(copy);
-        Assert.Equal(directory + "diffuse.bmp", OriginalTexture(zip, ReadPackageManifest(zip), original));
+        Assert.Equal("assets/models/" + reference(hash), OriginalTexture(zip, ReadPackageManifest(zip), original));
         CheckPackageFiles(copy, new() { [original] = backup, [directory + "diffuse.bmp"] = pixels },
             directory + "model.pmx", directory + "manifest.json", directory + "extra.bin");
     }
@@ -410,6 +419,129 @@ public sealed partial class EditorProjectPersistenceRoutingTests
         CheckActors(shared ? (byte)41 : (byte)177);
         CheckPackageFiles(copy, expected, shared ? [.. actors.Keys] : [.. actors.Keys, texture]);
         Assert.Equal(before, File.ReadAllBytes(source));
+    }
+
+    [Theory]
+    [InlineData(false, false, "./img/C.bmp", false)]
+    [InlineData(true, false, "./img/C.bmp", true)]
+    [InlineData(false, true, "./img/C.bmp", true)]
+    [InlineData(true, true, "./img/C.bmp", false)]
+    [InlineData(false, true, @".\img\\.\C.bmp", false)]
+    [InlineData(true, false, @"img//.\C.bmp", true)]
+    [InlineData(false, false, "sub/../img/./C.bmp", false)]
+    [InlineData(true, true, "../edited/img/C.bmp", false)]
+    [InlineData(false, false, @"..\edited\img\C.bmp", true)]
+    [InlineData(true, true, "img/a/../C.bmp", true)]
+    public async Task UpgradeResolvesOriginalTextureAsLoaded(bool classic, bool pmd, string reference, bool reload)
+    {
+        using var files = new Fixture();
+        using var workspace = classic ? files.Workspace() : new EditorProjectWorkspace { PackageCacheDirectory = files.Path("cache") };
+        const string texture = "edited/img/C.bmp";
+        string original = pmd ? "edited/base.pmd" : "edited/base.pmx";
+        byte[] backup = pmd ? CanonicalPmd(reference) : PmxWriter.ToBytes(
+            EditorMaterialReloadTests.ModelWithDiffuseAndToon(System.Numerics.Vector4.One, 2, reference));
+        byte[] edited = PmxWriter.ToBytes(EditorMaterialReloadTests.ModelWithDiffuseAndToon(System.Numerics.Vector4.One, 1, "img/C.bmp"));
+        byte[] initial = EditorMaterialReloadTests.Bmp24(1, 2, 41);
+        var expected = new Dictionary<string, byte[]> { [original] = backup, [texture] = initial };
+        string source = Legacy(files, classic, layout: new("edited/", expected, new()),
+            editedModels: new Dictionary<string, byte[]> { [EditedPath] = edited });
+        EditModelVersion(source, version => version["originalModelPath"] = original);
+        byte[] before = File.ReadAllBytes(source);
+        string copy = files.Path("copy" + Path.GetExtension(source));
+
+        // Use the actual reader for both versions, including after the active model moves to a bundle.
+        void CheckModels(string path)
+        {
+            var actor = Assert.Single(workspace.Session!.Objects);
+            Assert.Equal((byte)41, EditorMaterialReloadTests.DiffuseRed(actor.Source, 0));
+            using var zip = ZipFile.OpenRead(path);
+            var version = Assert.Single(ReadPackageManifest(zip)["models"]!.AsArray())!;
+            Assert.Equal(original, (string)version["originalModelPath"]!);
+            string root = actor.SourcePath;
+            foreach (var segment in ((string)version["editedModelPath"]!).Split('/'))
+                root = Path.GetDirectoryName(root)!;
+            var asset = EditorProjectWorkspace.LoadModelAsset(Path.Combine(root, original), Token);
+            var snapshot = asset.Source.Surface.Snapshot;
+            Assert.InRange(snapshot.Materials[0].DiffuseTexture, 0, snapshot.Textures.Count - 1);
+            Assert.Equal((byte)41, EditorMaterialReloadTests.DiffuseRed(asset.Source, 0));
+        }
+
+        workspace.Open(source, Token);
+        CheckModels(source);
+        if (reload)
+        {
+            var actor = Assert.Single(workspace.Session!.Objects);
+            string file = Path.Combine(Path.GetDirectoryName(actor.SourcePath)!, "img", "C.bmp");
+            File.WriteAllBytes(file, EditorMaterialReloadTests.Bmp24(1, 2, 177));
+            Assert.Equal(1, (await workspace.ReloadAllMaterialsAsync(Token)).ReloadedModelCount);
+            Assert.Equal((byte)177, EditorMaterialReloadTests.DiffuseRed(Assert.Single(workspace.Session.Objects).Source, 0));
+            Assert.Contains("SHA256", Assert.Throws<InvalidDataException>(() => workspace.Save(copy, Token)).Message);
+            Assert.False(File.Exists(copy));
+            Assert.True(workspace.NeedsUpgradeCopy);
+            Assert.Equal(before, File.ReadAllBytes(source));
+            File.WriteAllBytes(file, initial);
+            Assert.Equal(1, (await workspace.ReloadAllMaterialsAsync(Token)).ReloadedModelCount);
+        }
+        void SaveAndReopen()
+        {
+            workspace.Save(copy, Token);
+            workspace.New();
+            workspace.Open(copy, Token);
+            CheckModels(copy);
+            CheckPackageFiles(copy, expected, EditedPath);
+            Assert.Equal(before, File.ReadAllBytes(source));
+        }
+        SaveAndReopen();
+        workspace.Edit(edit => edit.Settings = edit.Settings with { Height = 791 });
+        SaveAndReopen();
+        Assert.Equal(791, workspace.Session!.Settings.Height);
+    }
+
+    [Theory]
+    [InlineData(false, "/img/C.bmp")]
+    [InlineData(true, @"\\img\C.bmp")]
+    [InlineData(false, "Z:img/C.bmp")]
+    [InlineData(true, "a/../../img/C.bmp")]
+    [InlineData(false, "../../edited/img/C.bmp")]
+    [InlineData(true, "../edited2/img/C.bmp", "edited2/")]
+    [InlineData(false, "img/C.bmp/")]
+    [InlineData(true, "img/C.bmp/.")]
+    public void UpgradeResolvesOriginalTextureWithoutGuessingUnsafeAliases(
+        bool classic, string reference, string liveDirectory = "edited/")
+    {
+        using var files = new Fixture();
+        using var workspace = classic ? files.Workspace() : new EditorProjectWorkspace { PackageCacheDirectory = files.Path("cache") };
+        const string original = "edited/base.pmx";
+        string texture = liveDirectory + "img/C.bmp", live = liveDirectory + "model.pmx";
+        byte[] backup = PmxWriter.ToBytes(EditorMaterialReloadTests.ModelWithDiffuseAndToon(System.Numerics.Vector4.One, 2, reference));
+        byte[] edited = PmxWriter.ToBytes(EditorMaterialReloadTests.ModelWithDiffuseAndToon(System.Numerics.Vector4.One, 1, "img/C.bmp"));
+        var sidecars = new Dictionary<string, byte[]> { [original] = backup, [texture] = EditorMaterialReloadTests.Bmp24(1, 2, 41) };
+        string source = Legacy(files, classic, layout: new(liveDirectory, sidecars, new()),
+            editedModels: new Dictionary<string, byte[]> { [live] = edited });
+        EditModelVersion(source, version => version["originalModelPath"] = original);
+        string copy = files.Path("copy" + Path.GetExtension(source));
+        workspace.Open(source, Token);
+        workspace.Save(copy, Token);
+        workspace.New();
+        workspace.Open(copy, Token);
+        CheckPackageFiles(copy, new() { [original] = backup }, live, texture);
+        Assert.Equal((byte)41, EditorMaterialReloadTests.DiffuseRed(Assert.Single(workspace.Session!.Objects).Source, 0));
+    }
+
+    [Theory]
+    [InlineData(false, "./img/C.bmp")]
+    [InlineData(true, "img//C.bmp")]
+    [InlineData(false, @"img\C.bmp")]
+    [InlineData(true, "img/c.bmp")]
+    public void UpgradeResolvesOriginalTextureWithoutRelaxingActivePaths(bool classic, string reference)
+    {
+        using var files = new Fixture();
+        using var workspace = classic ? files.Workspace() : new EditorProjectWorkspace { PackageCacheDirectory = files.Path("cache") };
+        byte[] edited = PmxWriter.ToBytes(EditorMaterialReloadTests.ModelWithDiffuseAndToon(System.Numerics.Vector4.One, 1, reference));
+        var sidecars = new Dictionary<string, byte[]> { ["edited/img/C.bmp"] = EditorMaterialReloadTests.Bmp24(1, 2, 41) };
+        string source = Legacy(files, classic, layout: new("edited/", sidecars, new()),
+            editedModels: new Dictionary<string, byte[]> { [EditedPath] = edited });
+        Assert.Throws<InvalidDataException>(() => workspace.Open(source, Token));
     }
 
     private static void EditModelVersion(string path, Action<JsonNode> edit, int count = 1)

@@ -24,6 +24,7 @@ public static partial class PmaProjectStore
 
     public const string Format = "mmd-modern-pma";
     public const int Version = 1;
+    private const int MaxLogicalPathLength = 512;
     private static readonly JsonSerializerOptions Json = new()
     {
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
@@ -589,11 +590,10 @@ public static partial class PmaProjectStore
             string parent = path[..(path.LastIndexOf('/') + 1)];
             bool Register(string reference, bool _)
             {
-                // Match against the validated, case-unique inventory. Never open
-                // a backup's texture path or resolve traversal against the host.
                 if (reference.Length == 0) return false;
-                names ??= manifest.Files.Select(file => file.Path).ToHashSet(StringComparer.OrdinalIgnoreCase);
-                if (!names.TryGetValue(parent + reference.Replace('\\', '/'), out string? stored)) return false;
+                names ??= inventory.All.Select(file => file.Path).ToHashSet(StringComparer.OrdinalIgnoreCase);
+                string? stored = ResolveOriginalTexture(parent, reference, names);
+                if (stored is null) return false;
                 inventory.RegisterModelFile(path, stored);
                 return true;
             }
@@ -607,6 +607,58 @@ public static partial class PmaProjectStore
                 // The file itself remains pinned independently of texture discovery.
             }
         }
+    }
+
+    // Authored texture references can contain relative segments. Only the resolved
+    // member of the case-unique archive is an identity. Manifest and live model
+    // paths still require canonical spelling, and no host path is consulted here.
+    private static string? ResolveOriginalTexture(ReadOnlySpan<char> parent, ReadOnlySpan<char> reference,
+        HashSet<string> names)
+    {
+        if (reference.IsEmpty || reference[0] is '/' or '\\' || reference.ContainsAny(':', '\0')) return null;
+
+        // Walk backwards so cancelled directories never count against the logical
+        // name limit or require a stack proportional to an untrusted PMX string.
+        Span<char> path = stackalloc char[MaxLogicalPathLength];
+        int start = path.Length, parents = 0;
+        while (!reference.IsEmpty)
+        {
+            int slash = reference.LastIndexOfAny('/', '\\');
+            var part = reference[(slash + 1)..];
+            reference = slash < 0 ? default : reference[..slash];
+            if (part.IsEmpty || part is "." or "..")
+            {
+                if (start == path.Length) return null; // A directory cannot supply a texture.
+                if (part is "..") parents++;
+                continue;
+            }
+            if (parents > 0)
+            {
+                parents--;
+                continue;
+            }
+            int length = part.Length + (start == path.Length ? 0 : 1);
+            if (length > start) return null;
+            if (start < path.Length) path[--start] = '/';
+            start -= part.Length;
+            part.CopyTo(path[start..]);
+        }
+
+        // Resolve against the package root, then apply the editor's containment
+        // rule to the final file. The trailing slash excludes sibling prefixes.
+        var directory = parent;
+        for (int i = 0; i < parents; i++)
+        {
+            if (directory.IsEmpty) return null;
+            directory = directory[..(directory[..^1].LastIndexOf('/') + 1)];
+        }
+        if (directory.Length > start) return null;
+        start -= directory.Length;
+        directory.CopyTo(path[start..]);
+        ReadOnlySpan<char> logical = path[start..];
+        if (!logical.StartsWith(parent, StringComparison.OrdinalIgnoreCase)) return null;
+        return names.GetAlternateLookup<ReadOnlySpan<char>>().TryGetValue(logical, out string? stored)
+            ? stored : null;
     }
 
     private static bool ReadModelDependencies(string stage, string path, PmaLoadOptions limits,
@@ -687,9 +739,10 @@ public static partial class PmaProjectStore
         if (!Path.GetExtension(path).Equals(extension, StringComparison.OrdinalIgnoreCase)) throw new ArgumentException($"Use a {extension} project path.", nameof(path));
         return Path.GetFullPath(path);
     }
+
     private static void ValidatePath(string path)
     {
-        if (string.IsNullOrEmpty(path) || path.Length > 512 || path.Contains('\\') || path.Split('/').Any(p => p.Length == 0 || p is "." or ".."
+        if (string.IsNullOrEmpty(path) || path.Length > MaxLogicalPathLength || path.Contains('\\') || path.Split('/').Any(p => p.Length == 0 || p is "." or ".."
             || p.EndsWith('.') || p.Any(c => !char.IsAsciiLetterOrDigit(c) && c is not ('.' or '_' or '-')) || PmaAdditionalResources.IsDeviceName(p)))
             throw new InvalidDataException("PMA logical paths must be canonical relative ASCII paths.");
     }
