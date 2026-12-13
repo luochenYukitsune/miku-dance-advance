@@ -112,6 +112,133 @@ public sealed partial class EditorProjectPersistenceRoutingTests
         Assert.Equal(original, File.ReadAllBytes(source));
     }
 
+    [Theory]
+    [InlineData(false, false, false, null)]
+    [InlineData(true, false, false, null)]
+    [InlineData(false, true, true, null)]
+    [InlineData(true, true, true, null)]
+    [InlineData(false, true, false, "edited/maps/color.bmp")]
+    [InlineData(true, true, false, "edited/maps/color.bmp")]
+    [InlineData(false, true, false, EditedPath)]
+    [InlineData(true, true, false, "edited/other.pmx")]
+    public async Task UpgradeReloadsLooseTextureWithoutLosingIndependentFiles(
+        bool classic, bool shared, bool sharedOriginal, string? pinned)
+    {
+        using var files = new Fixture();
+        using var workspace = classic ? files.Workspace() : new EditorProjectWorkspace { PackageCacheDirectory = files.Path("cache") };
+        const string texture = "edited/maps/color.bmp";
+        byte[] initial = EditorMaterialReloadTests.Bmp24(1, 2, 30);
+        byte[] replacement = EditorMaterialReloadTests.Bmp24(1, 2, 210);
+        var siblings = new Dictionary<string, byte[]>
+        {
+            ["edited/maps/other.bmp"] = EditorMaterialReloadTests.Bmp24(1, 2, 77),
+            ["edited/manifest.json"] = """{"independent":true}"""u8.ToArray()
+        };
+        var sidecars = new Dictionary<string, byte[]>(siblings) { [texture] = initial };
+        var models = new Dictionary<string, byte[]>();
+        foreach (string path in shared ? new[] { EditedPath, "edited/other.pmx" } : new[] { EditedPath })
+            models.Add(path, PmxWriter.ToBytes(EditorMaterialReloadTests.ModelWithDiffuseAndToon(
+                System.Numerics.Vector4.One, models.Count + 1, "maps/color.bmp")));
+        var note = new JsonObject { ["keep"] = pinned };
+        string source = Legacy(files, classic, backend: 3, layout: new("edited/", sidecars, note, SharedOriginal: sharedOriginal),
+            editedModels: models);
+        byte[] original = File.ReadAllBytes(source);
+        string copy = files.Path("copy" + Path.GetExtension(source));
+        workspace.Open(source, Token);
+        if (pinned is not null)
+        {
+            string untouched = files.Path("pinned" + Path.GetExtension(source));
+            workspace.Save(untouched, Token);
+            var retained = new Dictionary<string, byte[]>(sidecars);
+            if (pinned != texture) retained.Add(pinned, models[pinned]);
+            Assert.True(JsonNode.DeepEquals(note, CheckPackageFiles(untouched, retained)));
+            workspace.New();
+            workspace.Open(source, Token);
+        }
+
+        void CheckPixels(byte red)
+        {
+            Assert.Equal(models.Count, workspace.Session!.Objects.Count);
+            Assert.All(workspace.Session.Objects, item => Assert.Equal(red, EditorMaterialReloadTests.DiffuseRed(item.Source, 0)));
+        }
+        CheckPixels(30);
+        string directory = Path.GetDirectoryName(workspace.Session!.Objects[0].SourcePath)!;
+        File.WriteAllBytes(Path.Combine(directory, "maps", "color.bmp"), replacement);
+        Assert.Equal(models.Count, (await workspace.ReloadAllMaterialsAsync(Token)).ReloadedModelCount);
+        CheckPixels(210);
+        if (pinned is not null)
+        {
+            Assert.Contains("SHA256", Assert.Throws<InvalidDataException>(() => workspace.Save(copy, Token)).Message);
+            Assert.False(File.Exists(copy));
+            Assert.True(workspace.NeedsUpgradeCopy);
+            using var storage = new ScopedPluginProjectStorage(workspace.PluginStorageBackend, "example.neutral");
+            await storage.WriteExtensionJsonAsync("note", "{}", false, Token);
+        }
+        string[] released = [texture, .. models.Keys];
+        workspace.Save(copy, Token);
+        CheckPackageFiles(copy, siblings, released);
+        workspace.Edit(edit => edit.Settings = edit.Settings with { Height = 780 });
+        workspace.Save(copy, Token);
+        CheckPackageFiles(copy, siblings, released);
+        workspace.New();
+        workspace.Open(copy, Token);
+        Assert.Equal(780, workspace.Session!.Settings.Height);
+        CheckPixels(210);
+        foreach (var item in workspace.Session.Objects)
+        {
+            using var stream = File.OpenRead(item.SourcePath);
+            var model = PmxReader.Read(stream);
+            string diffuse = model.Textures[model.Materials[0].TextureIndex];
+            Assert.Equal(replacement, File.ReadAllBytes(Path.Combine(Path.GetDirectoryName(item.SourcePath)!, diffuse)));
+        }
+        Assert.Equal(original, File.ReadAllBytes(source));
+    }
+
+    [Theory]
+    [InlineData("toon01.bmp")]
+    [InlineData("TOON01.BMP")]
+    public async Task UpgradeReloadsLooseTextureWhenRawSourceSharesThePmdPath(string name)
+    {
+        using var files = new Fixture();
+        using var workspace = new EditorProjectWorkspace { PackageCacheDirectory = files.Path("cache") };
+        string source = files.Path("source.pma"), copy = files.Path("copy.pma");
+        byte[] initial = EditorMaterialReloadTests.Bmp24(1, 2, 30);
+        byte[] replacement = EditorMaterialReloadTests.Bmp24(1, 2, 210);
+        bool local = WriteCanonicalPmdPackage(files, source, name, initial);
+        workspace.Open(source, Token);
+        var actor = Assert.Single(workspace.Session!.Objects);
+        byte[] raw = File.ReadAllBytes(actor.SourcePath);
+        if (local)
+        {
+            var initialToon = Assert.Single(actor.Source.Surface.Snapshot.Materials).ToonRamp?.Texture;
+            Assert.NotNull(initialToon);
+            Assert.Equal((byte)30, initialToon.Rgba[0]);
+            File.WriteAllBytes(Path.Combine(Path.GetDirectoryName(actor.SourcePath)!, name), replacement);
+            Assert.Equal(1, (await workspace.ReloadAllMaterialsAsync(Token)).ReloadedModelCount);
+        }
+        workspace.Save(copy, Token);
+        workspace.New();
+        workspace.Open(copy, Token);
+        var reopened = Assert.Single(workspace.Session.Objects);
+        if (local)
+        {
+            var updatedToon = Assert.Single(reopened.Source.Surface.Snapshot.Materials).ToonRamp?.Texture;
+            Assert.NotNull(updatedToon);
+            Assert.Equal((byte)210, updatedToon.Rgba[0]);
+            var model = Assert.Single(workspace.Motions).Model;
+            string toon = model.Textures[Assert.Single(model.Materials).ToonTextureIndex];
+            Assert.Equal(replacement, File.ReadAllBytes(Path.Combine(Path.GetDirectoryName(reopened.SourcePath)!, toon)));
+        }
+        using var zip = ZipFile.OpenRead(copy);
+        using var input = zip.GetEntry("manifest.json")!.Open();
+        var manifest = JsonNode.Parse(input)!;
+        var version = Assert.Single(manifest["models"]!.AsArray())!;
+        var hashes = manifest["files"]!.AsArray().ToDictionary(f => (string)f!["path"]!, f => (string)f!["sha256"]!);
+        Assert.Equal(Digest(raw), hashes[(string)version["originalSourcePath"]!]);
+        if (local) Assert.NotEqual("actor/model.pmd", (string)version["originalModelPath"]!);
+        else Assert.Equal(Digest(initial), hashes["actor/" + name]);
+    }
+
     private sealed record LegacyLayout(string Directory, Dictionary<string, byte[]> Sidecars, JsonObject Note,
         string? BundleHash = null, bool SharedOriginal = false);
 

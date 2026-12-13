@@ -40,7 +40,7 @@ internal static class PortableModelAssets
     }
 
     // Package loads also need the exact owner of each verified file when repacking.
-    internal sealed record Verification(Limits Limits, Dictionary<string, string> ModelByFile);
+    internal sealed record Verification(Limits Limits, Action<string, string> RegisterModelFile);
 
     internal sealed class Capture(string temporaryParent) : IDisposable
     {
@@ -221,7 +221,7 @@ internal static class PortableModelAssets
     }
 
     internal static void Verify(string parent, string[]? hashes, IEnumerable<string> sources, CancellationToken token,
-        Limits? limits = null, Dictionary<string, string>? modelByFile = null)
+        Limits? limits = null, Action<string, string>? registerModelFile = null)
     {
         limits ??= Limits.Default;
         if (hashes is null) return;
@@ -251,11 +251,11 @@ internal static class PortableModelAssets
                     throw new InvalidDataException($"Portable resource '{file.Name}' does not match its saved length/SHA256.");
             }
             if (!names.Contains(manifest.Model)) throw new JsonException("Portable manifest does not contain its model.");
-            if (modelByFile is not null)
+            if (registerModelFile is not null)
             {
                 string model = Relative(hash, manifest.Model);
-                modelByFile[Relative(hash, "manifest.json")] = model;
-                foreach (var file in manifest.Files) modelByFile[Relative(hash, file.Name)] = model;
+                registerModelFile(model, Relative(hash, "manifest.json"));
+                foreach (var file in manifest.Files) registerModelFile(model, Relative(hash, file.Name));
             }
         }
     }

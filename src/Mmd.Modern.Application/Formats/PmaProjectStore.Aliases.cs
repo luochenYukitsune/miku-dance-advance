@@ -8,7 +8,19 @@ public static partial class PmaProjectStore
     {
         public FileData[] All { get; } = files;
         public HashSet<string> TrackPaths { get; } = new(StringComparer.Ordinal);
-        public Dictionary<string, string> ModelByFile { get; } = new(StringComparer.Ordinal);
+
+        // Archive paths are unique ignoring case. A PMD toon can resolve with different
+        // casing on disk. Owner and extension identities remain exact logical paths.
+        public Dictionary<string, HashSet<string>> ModelsByFile { get; } = new(StringComparer.OrdinalIgnoreCase);
+
+        // Loose models may share a texture. Record only dependencies proven by the
+        // model reader or the verified portable manifest, never directory siblings.
+        public void RegisterModelFile(string model, string path)
+        {
+            if (!ModelsByFile.TryGetValue(path, out var owners))
+                ModelsByFile.Add(path, owners = new(StringComparer.Ordinal));
+            owners.Add(model);
+        }
     }
 
     // An original and the live model can share one extracted file. Material reload can
@@ -21,23 +33,22 @@ public static partial class PmaProjectStore
         if (retained is null) return changed;
         // Different actors can share an original while using distinct edited models.
         var candidates = new Dictionary<string, string>(StringComparer.Ordinal);
+        var originalPaths = retained.Models.Select(item => item.OriginalModelPath).ToHashSet(StringComparer.Ordinal);
         foreach (var item in retained.Models)
-            if (originals.TryGetValue(item.ObjectId, out var current) && current != item.EditedModelPath)
+            if (originalPaths.Contains(item.EditedModelPath) && originals.TryGetValue(item.ObjectId, out var current)
+                && current != item.EditedModelPath)
                 candidates.TryAdd(item.EditedModelPath, current);
         if (candidates.Count == 0) return changed;
-        var originalPaths = retained.Models.Select(item => item.OriginalModelPath).ToHashSet(StringComparer.Ordinal);
+        Func<string, bool> isCandidate = candidates.ContainsKey;
         foreach (var file in retained.Files.All)
         {
             token.ThrowIfCancellationRequested();
-            if (!retained.Files.ModelByFile.TryGetValue(file.Path, out var model) || !originalPaths.Contains(model)
-                || !candidates.TryGetValue(model, out var replacement)) continue;
+            if (!retained.Files.ModelsByFile.TryGetValue(file.Path, out var owners) || !owners.Any(isCandidate)) continue;
             using var input = File.OpenRead(Path.Combine(retained.Directory, file.Path));
-            if (input.Length != file.Length || Hash(input, token, file.Length) != file.Sha256)
-            {
-                changed.Add(model, replacement);
-                candidates.Remove(model);
-                if (candidates.Count == 0) break;
-            }
+            if (input.Length == file.Length && Hash(input, token, file.Length) == file.Sha256) continue;
+            foreach (string model in owners)
+                if (candidates.Remove(model, out var replacement)) changed.Add(model, replacement);
+            if (candidates.Count == 0) break;
         }
         return changed;
     }
@@ -48,17 +59,20 @@ public static partial class PmaProjectStore
         PmaSaveData captured, List<FileData> staged, CancellationToken token)
     {
         var output = staged.ToDictionary(file => file.Path, StringComparer.OrdinalIgnoreCase);
+        // The raw source is a byte-for-byte backup. Even when it shares the old model
+        // path, only a retained model or extension pins that model's dependencies.
+        var rawSources = models.Select(model => model.OriginalSourcePath).ToHashSet(StringComparer.Ordinal);
         var referenced = ReferencedPaths(models, captured, output, token);
+        Func<string, bool> isReferenced = referenced.Contains;
         foreach (var file in retained.Files.All)
         {
             token.ThrowIfCancellationRequested();
             string path = file.Path;
             if (path == "project.mmdscene") continue;
             bool managed = retained.Files.TrackPaths.Contains(path) || path.StartsWith(PmaAdditionalResources.Prefix, StringComparison.Ordinal);
-            // A referenced model pins its verified bundle. Other siblings have independent identities.
-            retained.Files.ModelByFile.TryGetValue(path, out var model);
-            bool pinned = referenced.Contains(path) || (model is not null && referenced.Contains(model));
-            if (!pinned && (managed || model is not null)) continue;
+            retained.Files.ModelsByFile.TryGetValue(path, out var owners);
+            bool pinned = rawSources.Contains(path) || referenced.Contains(path) || owners?.Any(isReferenced) == true;
+            if (!pinned && (managed || owners is not null)) continue;
 
             if (output.TryGetValue(path, out var existing))
             {
@@ -76,14 +90,7 @@ public static partial class PmaProjectStore
     private static HashSet<string> ReferencedPaths(PmaModelVersion[] models, PmaSaveData captured,
         Dictionary<string, FileData> staged, CancellationToken token)
     {
-        var referenced = new HashSet<string>(StringComparer.Ordinal);
-        // Route originals through the same collision check. Copying their entire directory
-        // into the stage could replace a newly generated manifest before comparison.
-        foreach (var model in models)
-        {
-            referenced.Add(model.OriginalSourcePath);
-            referenced.Add(model.OriginalModelPath);
-        }
+        var referenced = models.Select(model => model.OriginalModelPath).ToHashSet(StringComparer.Ordinal);
         // An extension may be rewritten, renamed or added while retaining a package path.
         // Only the final selection determines which input names must still resolve.
         foreach (var (key, value) in captured.Extensions)

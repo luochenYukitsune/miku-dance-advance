@@ -339,7 +339,7 @@ public static partial class PmaProjectStore
             }
             if (options.ModelPrefetch is { } prefetch) NotifyModelPrefetch(prefetch, Path.Combine(stage, manifest.ProjectPath), stage, cancellationToken);
             session = SceneProjectSession.LoadPma(Path.Combine(stage, manifest.ProjectPath), effectiveLoader, physics,
-                new(PortableModelAssets.Limits.FromPma(options), inventory.ModelByFile), cancellationToken, accessoryPersistence);
+                new(PortableModelAssets.Limits.FromPma(options), inventory.RegisterModelFile), cancellationToken, accessoryPersistence);
             if (options.ModelAssetTransform is not null && transformed != expectedModels.Length)
                 throw new InvalidDataException("PMA model loader did not visit every validated instance.");
             session.PmaRetention = retained;
@@ -482,7 +482,10 @@ public static partial class PmaProjectStore
         SceneAnimationProjectStore.ValidatePackageDocument(root, Path.Combine(stage, manifest.ProjectPath));
         var files = manifest.Files.ToDictionary(f => f.Path, StringComparer.Ordinal);
         var models = manifest.Models.ToDictionary(m => m.ObjectId);
-        var objects = root.GetProperty("layout").GetProperty("objects");
+        var layout = root.GetProperty("layout");
+        var objects = layout.GetProperty("objects");
+        var loose = layout.TryGetProperty("portableModels", out var bundles) && bundles.ValueKind != JsonValueKind.Null
+            ? null : inventory;
         if (objects.GetArrayLength() != models.Count) throw new InvalidDataException("PMA model versions must cover every project actor.");
         bool requiresOriginalToons = false;
         foreach (var item in objects.EnumerateArray())
@@ -490,13 +493,10 @@ public static partial class PmaProjectStore
             string path = item.GetProperty("sourcePath").GetString()!; ValidatePath(path);
             if (!files.ContainsKey(path) || !models.TryGetValue(item.GetProperty("id").GetGuid(), out var model) || model.EditedModelPath != path)
                 throw new InvalidDataException("PMA actor must reference its packaged edited model version.");
-            if (inventory is not null)
-            {
-                inventory.ModelByFile[model.OriginalSourcePath] = model.OriginalSourcePath;
-                inventory.ModelByFile[model.OriginalModelPath] = model.OriginalModelPath;
-                inventory.ModelByFile[path] = path;
-            }
-            requiresOriginalToons |= ValidateModelDependencies(stage, path, files, limits);
+            inventory?.RegisterModelFile(model.OriginalSourcePath, model.OriginalSourcePath);
+            inventory?.RegisterModelFile(model.OriginalModelPath, model.OriginalModelPath);
+            inventory?.RegisterModelFile(path, path);
+            requiresOriginalToons |= ValidateModelDependencies(stage, path, files, limits, loose);
         }
         void RequireResource(JsonElement resource)
         {
@@ -536,18 +536,23 @@ public static partial class PmaProjectStore
     }
 
     private static bool ValidateModelDependencies(string stage, string path, Dictionary<string, FileData> files,
-        PmaLoadOptions limits)
+        PmaLoadOptions limits, LoadedFiles? loose)
     {
         string parent = path[..(path.LastIndexOf('/') + 1)];
         bool RequireTexture(string reference, bool sharedToon = false)
         {
             if (reference.Length == 0) return false;
             ValidatePath(reference);
-            if (files.ContainsKey(parent + reference)) return true;
-            // Canonical PMD slots use a model-local override if the loader can open that
-            // basename in the extracted model directory, including its actual casing rules.
-            if (sharedToon && IsSharedPmdToon(reference)) return File.Exists(Path.Combine(stage, parent + reference));
-            throw new InvalidDataException("PMA model texture refers outside its packaged resources.");
+            string logical = parent + reference;
+            if (!files.ContainsKey(logical))
+            {
+                if (!sharedToon || !IsSharedPmdToon(reference))
+                    throw new InvalidDataException("PMA model texture refers outside its packaged resources.");
+                // A canonical PMD slot may resolve to a local override with different casing.
+                if (!File.Exists(Path.Combine(stage, logical))) return false;
+            }
+            loose?.RegisterModelFile(path, logical);
+            return true;
         }
         using var input = File.OpenRead(Path.Combine(stage, path));
         if (Path.GetExtension(path) == ".pmx")

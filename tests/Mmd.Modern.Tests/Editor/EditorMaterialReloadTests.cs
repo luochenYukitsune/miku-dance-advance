@@ -1298,13 +1298,13 @@ public sealed class EditorMaterialReloadTests : IAsyncDisposable
         return path;
     }
 
-    private static byte DiffuseRed(OriginalFrameScene source, int materialIndex)
+    internal static byte DiffuseRed(OriginalFrameScene source, int materialIndex)
         => source.Surface.Snapshot.Textures[source.Surface.Snapshot.Materials[materialIndex].DiffuseTexture].Rgba[0];
 
     private static byte ToonRed(OriginalFrameScene source, int materialIndex)
         => source.Surface.Snapshot.Textures[source.Surface.Snapshot.Materials[materialIndex].ToonTexture].Rgba[0];
 
-    private static byte[] Bmp24(byte b, byte g, byte r)
+    internal static byte[] Bmp24(byte b, byte g, byte r)
     {
         byte[] bytes = new byte[58];
         using var stream = new MemoryStream(bytes, writable: true);
@@ -1322,7 +1322,7 @@ public sealed class EditorMaterialReloadTests : IAsyncDisposable
         return EditorProjectWorkspace.CreateModelAsset(PmxReader.Read(stream), path, token);
     }
 
-    private static PmxModel ModelWithDiffuseAndToon(Vector4 diffuseColor, float edgeSize, string textureName = "diffuse.bmp")
+    internal static PmxModel ModelWithDiffuseAndToon(Vector4 diffuseColor, float edgeSize, string textureName = "diffuse.bmp")
     {
         var template = EditorRecoveryPmaIntegrationTests.Model();
         return new()

@@ -22,12 +22,14 @@ public sealed partial class EditorProjectPersistenceRoutingTests
 
     // Author the legacy wire contract independently of the current scene and package writers.
     private static string Legacy(Fixture files, bool classic, int version = 9, int backend = 0, bool required = false,
-        bool mixed = false, bool collision = false, LegacyLayout? layout = null)
+        bool mixed = false, bool collision = false, LegacyLayout? layout = null,
+        IReadOnlyDictionary<string, byte[]>? editedModels = null)
     {
         string path = files.Path(classic ? "source.pmc" : "source.pma");
-        var actor = Guid.NewGuid();
-        string editedPath = layout is null ? EditedPath : layout.Directory + "model.pmx";
         byte[] model = PmxWriter.ToBytes(EditorRecoveryPmaIntegrationTests.Model());
+        editedModels ??= new Dictionary<string, byte[]> { [layout is null ? EditedPath : layout.Directory + "model.pmx"] = model };
+        var actors = editedModels.Keys.Select(path => new { Id = Guid.NewGuid(), Path = path }).ToArray();
+        var actor = actors[0].Id;
         byte[] motion = VmdWriter.ToBytes(new VmdMotion { ModelName = "recovery", BoneKeyframes = [new() { BoneName = "root" }] });
         string sha256 = Digest(motion), assetPath = $"assets/motions/{sha256}.vmd";
         var scene = JsonSerializer.SerializeToNode(new
@@ -36,13 +38,13 @@ public sealed partial class EditorProjectPersistenceRoutingTests
             layout = new
             {
                 format = "mmd-modern-static-scene", version = 1, selectedObjectId = actor,
-                objects = new[] { new { id = actor, name = "actor", sourcePath = editedPath,
+                objects = actors.Select(item => new { id = item.Id, name = "actor", sourcePath = item.Path,
                     purpose = new { role = "Unspecified", environmentIndoor = (bool?)null },
-                    position = new[] { 1, 2, 3 }, rotation = new[] { 0, 0, 0, 1 }, scale = 1 } },
+                    position = new[] { 1, 2, 3 }, rotation = new[] { 0, 0, 0, 1 }, scale = 1 }),
                 lights = Array.Empty<object>(), selectedLightId = (Guid?)null
             },
-            motions = new[] { new { objectId = actor, assetPath, sha256, name = "clip.vmd",
-                ikEnabled = true, morphsEnabled = false, physicsEnabled = true } }
+            motions = actors.Select(item => new { objectId = item.Id, assetPath, sha256, name = "clip.vmd",
+                ikEnabled = true, morphsEnabled = false, physicsEnabled = true })
         })!;
         string audio = $"assets/media/{Digest(SampleAudio)}.media";
         if (version >= 7)
@@ -60,9 +62,10 @@ public sealed partial class EditorProjectPersistenceRoutingTests
         var data = new Dictionary<string, byte[]>
         {
             ["project.mmdscene"] = JsonSerializer.SerializeToUtf8Bytes(scene),
-            ["original/base.pmx"] = model, ["sources/original.pmx"] = model, [editedPath] = model,
+            ["original/base.pmx"] = model, ["sources/original.pmx"] = model,
             [assetPath] = motion, [Standard] = Payload, [Alias] = Payload
         };
+        foreach (var pair in editedModels) data.Add(pair.Key, pair.Value);
         if (version >= 7) data.Add(audio, SampleAudio);
         if (layout is not null)
             foreach (var pair in layout.Sidecars) data.Add(pair.Key, pair.Value);
@@ -77,9 +80,9 @@ public sealed partial class EditorProjectPersistenceRoutingTests
             format = classic ? "mmd-classic-pmc" : "mmd-modern-pma", version = 1, minimumReaderVersion = 1,
             producer = "test", projectId = Guid.NewGuid(), projectPath = "project.mmdscene", projectSchema = version,
             files = data.Select(p => new { path = p.Key, length = p.Value.Length, sha256 = Digest(p.Value) }),
-            models = new[] { new { objectId = actor, originalSourcePath = "sources/original.pmx",
-                originalModelPath = layout?.SharedOriginal == true ? editedPath : "original/base.pmx",
-                editedModelPath = editedPath } },
+            models = actors.Select(item => new { objectId = item.Id, originalSourcePath = "sources/original.pmx",
+                originalModelPath = layout?.SharedOriginal == true ? item.Path : "original/base.pmx",
+                editedModelPath = item.Path }),
             requiredExtensions = required ? new[] { Note } : Array.Empty<string>(),
             optionalExtensions = extensions
         };

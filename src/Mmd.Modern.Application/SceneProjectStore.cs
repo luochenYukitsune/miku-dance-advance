@@ -172,7 +172,7 @@ public static class SceneProjectStore
         var document = ReadDocument(json);
         var lights = Validate(document);
         PortableModelAssets.Verify(parent, document.PortableModels, document.Objects.Select(item => item.SourcePath), cancellationToken,
-            verification?.Limits, verification?.ModelByFile);
+            verification?.Limits, verification?.RegisterModelFile);
         // Resolve every path before invoking resource loaders. Source references are relative to this document, not cwd.
         var paths = document.Objects.Select(item => Path.GetFullPath(item.SourcePath, parent)).ToArray();
         var objects = new List<EditableSceneObject>();
