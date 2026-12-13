@@ -7,9 +7,13 @@ function Get-DlssArguments([string]$Sdk, [string]$Source, [string]$OutputDirecto
     'advapi32.lib', 'user32.lib', 'shell32.lib', 'ole32.lib', 'version.lib', 'wintrust.lib', 'crypt32.lib'
 }
 
-function New-DlssBuildRecord([string]$Dll, [string]$Compiler) {
+function Get-UpscalingProviders {
     $pin = Get-Content -LiteralPath (Join-Path $PSScriptRoot '../tools/upscaling/manifest.json') -Raw -Encoding UTF8 | ConvertFrom-Json
-    $sdk = $pin.providers.dlss
+    return $pin.providers
+}
+
+function New-DlssBuildRecord([string]$Dll, [string]$Compiler) {
+    $sdk = (Get-UpscalingProviders).dlss
     $library = @($sdk.files | Where-Object { $_.role -eq 'sdk' -and $_.path -eq 'nvsdk_ngx_d.lib' })
     if ($library.Count -ne 1) { throw 'Missing or ambiguous DLSS library pin.' }
     $source = 'native/Mmd.Modern.Dlss/mmd_dlss.cpp'
@@ -42,15 +46,54 @@ function Get-UpscalingFiles([string]$Directory) {
     }
 }
 
+function Assert-DlssBuildRecord([string]$Root) {
+    $receipt = Join-Path $Root 'licenses/dlss/mmd_dlss-build-manifest.json'
+    if (-not (Test-Path -LiteralPath $receipt -PathType Leaf)) { throw 'Missing DLSS build record.' }
+    $record = Get-Content -LiteralPath $receipt -Raw -Encoding UTF8 | ConvertFrom-Json
+    $canonical = New-DlssBuildRecord (Join-Path $Root 'dlss/mmd_dlss.dll') $record.compiler
+    # Match the whole portable recipe, including paths embedded in argument switches.
+    if (($record | ConvertTo-Json -Depth 5 -Compress) -cne ($canonical | ConvertTo-Json -Depth 5 -Compress)) {
+        throw 'DLSS build record differs from the portable recipe or pinned hashes.'
+    }
+}
+
+# The inventory may already describe a damaged directory. Anchor selected vendor
+# files to the repository pins, using the measured path and digest, never the row.
+function Assert-UpscalingProviderFiles([string[]]$Providers, [hashtable]$Actual) {
+    $pins = Get-UpscalingProviders
+    foreach ($provider in $Providers) {
+        $pin = $pins.PSObject.Properties[$provider]
+        if (-not $pin) { throw "Unknown upscaling provider: $provider" }
+        $files = $pin.Value.files
+        foreach ($role in 'runtime', 'license') {
+            $entries = @($files | Where-Object { $_.role -eq $role })
+            if (-not $entries.Count) { throw "Missing $provider $role pin." }
+            $folder = if ($role -eq 'license') { 'licenses/' } else { '' }
+            foreach ($entry in $entries) {
+                $path = "tools/upscaling/$folder$($pin.Name)/$($entry.path)"
+                $file = $Actual[$path]
+                if (-not $file -or $file.path -cne $path) { throw "Missing upscaling file: $path" }
+                if ($file.sha256 -ine $entry.sha256) { throw "Upscaling SHA256 mismatch: $path" }
+            }
+        }
+    }
+}
+
 function Assert-UpscalingManifest([string]$Directory, $Index) {
     $root = Join-Path $Directory 'tools/upscaling'
     if ($null -eq $Index) {
         $Index = Get-Content -LiteralPath (Join-Path $root 'installed.json') -Raw -Encoding UTF8 | ConvertFrom-Json
     }
     if ($Index.schemaVersion -ne 1) { throw 'Unknown upscaling inventory schema.' }
+    if ($Index.providers -notcontains 'dlss' -and
+        ((Test-Path -LiteralPath (Join-Path $root 'dlss')) -or
+         (Test-Path -LiteralPath (Join-Path $root 'licenses/dlss/mmd_dlss-build-manifest.json')))) {
+        throw 'Unlisted DLSS provider.'
+    }
     $actual = @(Get-UpscalingFiles $Directory)
     $expected = @{}
     foreach ($file in $actual) { $expected.Add($file.path, $file) }
+    Assert-UpscalingProviderFiles $Index.providers $expected
     foreach ($row in $Index.files) {
         $file = $expected[$row.path]
         if (-not $file -or $row.path -cne $file.path -or $row.bytes -ne $file.bytes -or $row.sha256 -ine $file.sha256) {
@@ -60,17 +103,7 @@ function Assert-UpscalingManifest([string]$Directory, $Index) {
     }
     if ($expected.Count) { throw 'Unlisted upscaling files.' }
 
-    $receipt = Join-Path $root 'licenses/dlss/mmd_dlss-build-manifest.json'
-    if ($Index.providers -contains 'dlss' -or (Test-Path (Join-Path $root 'dlss')) -or (Test-Path $receipt)) {
-        if ($Index.providers -notcontains 'dlss') { throw 'Unlisted DLSS provider.' }
-        if (-not (Test-Path -LiteralPath $receipt -PathType Leaf)) { throw 'Missing DLSS build record.' }
-        $record = Get-Content -LiteralPath $receipt -Raw -Encoding UTF8 | ConvertFrom-Json
-        $canonical = New-DlssBuildRecord (Join-Path $root 'dlss/mmd_dlss.dll') $record.compiler
-        # Match the whole portable recipe, including paths embedded in argument switches.
-        if (($record | ConvertTo-Json -Depth 5 -Compress) -cne ($canonical | ConvertTo-Json -Depth 5 -Compress)) {
-            throw 'DLSS build record differs from the portable recipe or pinned hashes.'
-        }
-    }
+    if ($Index.providers -contains 'dlss') { Assert-DlssBuildRecord $root }
 }
 
 function Write-UpscalingManifest([string]$Directory, [string[]]$Providers) {

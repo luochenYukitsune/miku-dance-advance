@@ -268,6 +268,11 @@ jobs:
       - name: 加入 FSR / XeSS / DLSS 超分
         shell: pwsh
         run: ./scripts/ci-stage-upscalers.ps1 -PublishedDirectory "${{ runner.temp }}/mda-windows" -WorkDirectory "${{ runner.temp }}/mda-upscalers"
+      - name: 核对暂存的 DLSS 运行库、许可和编译记录
+        shell: pwsh
+        run: |
+          $app = "${{ runner.temp }}/mda-windows"
+          ./scripts/test-distribution-notices.ps1 -DxcDirectory "$app/tools/dxc" -AppDirectory $app -UpscalingDirectory "$app/tools/upscaling"
       - name: 加入传统（Classic）渲染引擎
         shell: pwsh
         run: ./scripts/ci-stage-classic.ps1 -PublishedDirectory "${{ runner.temp }}/mda-windows" -WorkDirectory "${{ runner.temp }}/mda-classic"
