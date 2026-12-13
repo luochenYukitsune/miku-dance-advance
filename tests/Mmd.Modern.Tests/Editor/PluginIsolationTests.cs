@@ -191,6 +191,75 @@ public sealed class PluginIsolationTests
         Assert.Equal(original, File.ReadAllBytes(Path.Combine(directory, Entry)));
     }
 
+    [Theory]
+    [InlineData("AB-2026: legend")]
+    [InlineData("MZ-2026: legend")]
+    [InlineData("MZ 图例\r\n凡例\t文字と記号の一覧。This is a resource, even when longer than a DOS header.")]
+    public async Task ImportAndScanTreatTextAsPartOfTheApprovedPackage(string text)
+    {
+        string source = Stage(Path.Combine(root, "source"));
+        File.WriteAllText(Path.Combine(source, "notes.txt"), text);
+        string zip = Path.Combine(root, "sample.zip");
+        ZipFile.CreateFromDirectory(source, zip);
+        string directory = Path.Combine(Packages, Id);
+        string notes = Path.Combine(directory, "notes.txt");
+        await using (var first = Service())
+        {
+            await first.InitializeAsync(Token);
+            var result = await first.ImportAsync(zip, Token);
+            Assert.True(result.Succeeded, result.Diagnostic);
+            Assert.Equal(text, File.ReadAllText(notes));
+            Assert.True((await first.RefreshAsync(Token)).Succeeded);
+            Assert.Equal(PluginState.Disabled, Assert.Single(first.Manager.Plugins).State);
+            Assert.False(File.Exists(directory + ".constructed.txt"));
+            Assert.True((await first.EnablePluginAsync(Id, Token)).Succeeded);
+        }
+        await using (var next = Service())
+        {
+            await next.InitializeAsync(Token);
+            Assert.Equal(PluginState.Active, Assert.Single(next.Manager.Plugins).State);
+        }
+        File.Delete(directory + ".constructed.txt");
+        File.AppendAllText(notes, "!");
+        await using var changed = Service();
+        await changed.InitializeAsync(Token);
+        Assert.Equal(PluginState.Disabled, Assert.Single(changed.Manager.Plugins).State);
+        Assert.False(File.Exists(directory + ".constructed.txt"));
+    }
+
+    [Theory]
+    [InlineData(Entry, "text")]
+    [InlineData("broken.DLL", "text")]
+    [InlineData("notes.txt", "contract")]
+    [InlineData("notes.txt", "truncated")]
+    [InlineData("notes.txt", "invalid-utf8")]
+    public async Task TextDetectionDoesNotExemptCodeOrDamagedImages(string file, string content)
+    {
+        string source = Stage(Path.Combine(root, "source"));
+        string contract = typeof(IMdaPlugin).Assembly.Location;
+        byte[] bytes = content switch
+        {
+            "contract" => File.ReadAllBytes(contract),
+            "truncated" => File.ReadAllBytes(contract)[..128],
+            "invalid-utf8" => [.. "MZ"u8, 0xff],
+            _ => "MZ-2026: legend"u8.ToArray()
+        };
+        File.WriteAllBytes(Path.Combine(source, file), bytes);
+        string zip = Path.Combine(root, "sample.zip");
+        ZipFile.CreateFromDirectory(source, zip);
+        await using var service = Service(Path.GetDirectoryName(source));
+        await service.InitializeAsync(Token);
+        var scanned = Assert.Single(service.Manager.Plugins);
+        Assert.Equal(PluginState.Incompatible, scanned.State);
+        Assert.Contains("recompile", scanned.Diagnostic);
+        Assert.False((await service.EnablePluginAsync(Id, Token)).Succeeded);
+        var install = await service.ImportAsync(zip, Token);
+        Assert.False(install.Succeeded);
+        Assert.Contains("recompile", install.Diagnostic);
+        Assert.False(Directory.Exists(Path.Combine(Packages, Id)));
+        Assert.False(File.Exists(source + ".constructed.txt"));
+    }
+
     [Fact]
     public async Task ImportAndRestartDoNotUseRetiredPreferencesEvenForTheSameId()
     {

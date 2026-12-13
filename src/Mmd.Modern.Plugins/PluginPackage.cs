@@ -121,7 +121,32 @@ public sealed class PluginPackage
         }
         catch (BadImageFormatException)
         {
-            throw new InvalidDataException(Rebuild);
+            if (entry || !IsTextResource(file)) throw new InvalidDataException(Rebuild);
+        }
+    }
+
+    // An MZ prefix alone can be ordinary text. Keep code paths and malformed binary
+    // images fail-closed. A real PE signature contains NULs, even in a renamed file.
+    private static bool IsTextResource(FileStream file)
+    {
+        if (Path.GetExtension(file.Name).ToUpperInvariant() is ".DLL" or ".EXE" or ".NETMODULE" or ".WINMD")
+            return false;
+
+        file.Position = 0;
+        using var reader = new StreamReader(file, new UTF8Encoding(false, true),
+            detectEncodingFromByteOrderMarks: false, leaveOpen: true);
+        Span<char> buffer = stackalloc char[1024];
+        try
+        {
+            int count;
+            while ((count = reader.Read(buffer)) > 0)
+                foreach (char c in buffer[..count])
+                    if (char.IsControl(c) && c is not ('\r' or '\n' or '\t')) return false;
+            return true;
+        }
+        catch (DecoderFallbackException)
+        {
+            return false;
         }
     }
 
