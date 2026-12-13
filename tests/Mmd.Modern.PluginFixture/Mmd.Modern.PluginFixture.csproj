@@ -3,7 +3,7 @@
     <GenerateDependencyFile>true</GenerateDependencyFile>
   </PropertyGroup>
   <ItemGroup>
-    <ProjectReference Include="../../src/Mmd.Modern.Plugins.Contracts/Mmd.Modern.Plugins.Contracts.csproj" />
+    <ProjectReference Include="../../src/Mmd.Modern.Plugins.Contracts/Mmd.Modern.Plugins.Contracts.csproj" Private="false" />
     <ProjectReference Include="../Mmd.Modern.PluginFixture.PrivateDependency/Mmd.Modern.PluginFixture.PrivateDependency.csproj" />
   </ItemGroup>
 </Project>

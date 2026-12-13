@@ -193,7 +193,7 @@
     var q = (query || '').trim().toLowerCase();
     activeResultIdx = -1;
     if (!q) {
-      searchResults.innerHTML = '<p class="search-empty">输入关键词搜索用户指南、构建说明或 API 2 接口名称。</p>';
+      searchResults.innerHTML = '<p class="search-empty">输入关键词搜索用户指南、构建说明或 API 3 接口名称。</p>';
       return;
     }
 

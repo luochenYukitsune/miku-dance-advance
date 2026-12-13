@@ -14,7 +14,7 @@ MDA 面向 Windows x64 平台开发，托管部分使用 C# / .NET 10 与 Avalon
 
 公开源码仓库包含：
 
-- 全部 C# 托管模块、官方随附画风插件（`src/Mda.StylePlugin.*`）、API 2 示例插件（`examples/Mda.HelloPlugin`、`examples/Mda.CustomStylePlugin`、`examples/Mda.Api2ShowcasePlugin`）以及单元测试和端到端测试（`src/`、`tests/`、`examples/`、`tools/`）；
+- 全部 C# 托管模块、官方随附画风插件（`src/Mda.StylePlugin.*`）、API 3 示例插件（`examples/Mda.HelloPlugin`、`examples/Mda.CustomStylePlugin`、`examples/Mda.Api2ShowcasePlugin`）以及单元测试和端到端测试（`src/`、`tests/`、`examples/`、`tools/`）；
 - 原生模块源码：供兼容工程使用的 Bullet 2.75 刚体与软体桥接（`native/Mmd.Modern.Bullet*`）、MikkTSpace 切线计算（`native/Mmd.Modern.Mikktspace`）以及传统引擎 D3D9／MME 兼容层（`native/Mmd.Modern.D3D9.Compatibility`、`compatibility/d3d9-mme-host`）；
 - 构建、校验与打包脚本（`scripts/`）、Inno Setup 安装器脚本（`installer/MDA.iss`）及开源许可声明。
 
@@ -38,7 +38,7 @@ MDA 面向 Windows x64 平台开发，托管部分使用 C# / .NET 10 与 Avalon
 
 首次 `restore` 需要联网访问 NuGet。`scripts/dotnet.ps1` 会把包缓存、临时目录和编译输出统一放在仓库上一级的 `../.dev-cache/modern-dotnet/` 下，主程序输出路径为 `../.dev-cache/modern-dotnet/bin/Mmd.Modern.App/Release/net10.0/`。构建或自包含发布 `Mmd.Modern.App` 时，会自动编译三套官方随附画风插件并暂存到输出目录的 `plugins/<plugin-id>/`（仅含 `mda-plugin.json`、插件 `.dll` 与 `.deps.json`，不附带重复的 `Mmd.Modern.Plugins.Contracts.dll`）。
 
-三个官方 API 2 示例插件可单独发布打包：
+三个官方 API 3 示例插件可单独发布打包：
 
 ```powershell
 dotnet publish examples/Mda.HelloPlugin/Mda.HelloPlugin.csproj -c Release -o ./pub-hello
@@ -67,7 +67,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/update-source-index.
 # 校验 CI 测试矩阵是否覆盖解决方案内全部 <IsTestProject>true</IsTestProject> 项目
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/check-ci-test-matrix.ps1
 
-# 验证随附 3 套 API 2 官方画风插件在自包含发布目录中的装载情况
+# 验证随附 3 套 API 3 官方画风插件在自包含发布目录中的装载情况
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/verify-bundled-plugins.ps1
 ```
 
@@ -116,7 +116,7 @@ python scripts/build-bullet-soft.py --compiler <path-to-zig>/zig.exe --output ..
 
 1. **文案与清单检查**（Linux）：运行 `scripts/check-localization.py` 检查三语文案键、占位符与界面引用一致，验证 `tools/*/manifest.json` 格式并扫描潜在凭据文本。
 2. **编译与一致性校验**（Windows）：运行 `scripts/check-ci-test-matrix.ps1` 校验 CI 测试矩阵覆盖所有测试项目，执行只读的 `scripts/update-source-index.ps1 -Check` 验证 `src/SOURCE_INDEX.json` 无漂移，编译 Bullet 刚体／软体与 MikkTSpace，拉取 DXC，并按 `--locked-mode` 还原与编译整个 `Mmd.Modern.slnx`。
-3. **非 GPU 测试门禁**（Windows）：分组并行运行测试（含格式·插件、应用与物理、输出与编码、传统引擎兼容、编辑器与渲染，以及 `Mmd.Modern.PluginApi2.E2E.Tests` API 2 端到端等非 GPU 用例），作为必过门禁。由于托管运行器没有硬件显卡，`Category=Gpu` 用例不在此阶段运行；`Mmd.Modern.Tests` 同时通过 `Category!=Gpu&Category!=SlowShaderCompile` 跳过耗时的多宏组合着色器编译测试。
+3. **非 GPU 测试门禁**（Windows）：分组并行运行测试（含格式·插件、应用与物理、输出与编码、传统引擎兼容、编辑器与渲染，以及 `Mmd.Modern.PluginApi2.E2E.Tests` API 3 端到端等非 GPU 用例），作为必过门禁。由于托管运行器没有硬件显卡，`Category=Gpu` 用例不在此阶段运行；`Mmd.Modern.Tests` 同时通过 `Category!=Gpu&Category!=SlowShaderCompile` 跳过耗时的多宏组合着色器编译测试。
 4. **Windows 构建包与安装验证**：完整打包双引擎、FFmpeg、DXC 和三种超分，校验原生库可移植性并编译 Inno Setup 安装包，随后通过 `scripts/ci-check-installer-associations.ps1` 实装验证安装向导与文件关联逻辑。
 5. **手动发版与真机 GPU 验收**（可选）：手动触发时勾选 `publish_release` 可发布双引擎安装包；勾选 `run_gpu` 则在带 `gpu` 标签的自托管机器上执行真机渲染验收。
 

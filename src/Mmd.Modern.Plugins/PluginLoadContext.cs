@@ -13,14 +13,16 @@ namespace Mmd.Modern.Plugins;
 internal sealed class PluginLoadContext : AssemblyLoadContext
 {
     private readonly string _directory;
+    private readonly PluginPackage _package;
     private readonly AssemblyDependencyResolver _resolver;
     private readonly IReadOnlyDictionary<string, Assembly> _sharedAssemblies;
 
     internal PluginLoadContext(string id, string directory, string entryAssembly,
-        IReadOnlyDictionary<string, Assembly> sharedAssemblies)
+        IReadOnlyDictionary<string, Assembly> sharedAssemblies, PluginPackage package)
         : base($"MDA plugin: {id}", isCollectible: true)
     {
         _directory = directory;
+        _package = package;
         _sharedAssemblies = sharedAssemblies;
         _resolver = new AssemblyDependencyResolver(PluginPaths.RequireContainedFile(directory, entryAssembly));
     }
@@ -52,7 +54,13 @@ internal sealed class PluginLoadContext : AssemblyLoadContext
         }
         if (path is null)
             throw new FileNotFoundException($"Private plugin dependency '{simpleName}' was not found inside its plugin directory.");
-        return LoadFromAssemblyPath(PluginPaths.RequireContainedFile(_directory, path));
+        return LoadVerified(path);
+    }
+
+    internal Assembly LoadVerified(string path)
+    {
+        using var file = _package.OpenVerified(_directory, path);
+        return LoadFromAssemblyPath(file.Name);
     }
 
     protected override nint LoadUnmanagedDll(string unmanagedDllName)
@@ -60,7 +68,8 @@ internal sealed class PluginLoadContext : AssemblyLoadContext
         var path = _resolver.ResolveUnmanagedDllToPath(unmanagedDllName);
         if (path is null)
             throw new DllNotFoundException($"Native plugin dependency '{unmanagedDllName}' was not resolved inside its plugin directory.");
-        return LoadUnmanagedDllFromPath(PluginPaths.RequireContainedFile(_directory, path));
+        using var file = _package.OpenVerified(_directory, path);
+        return LoadUnmanagedDllFromPath(file.Name);
     }
 }
 

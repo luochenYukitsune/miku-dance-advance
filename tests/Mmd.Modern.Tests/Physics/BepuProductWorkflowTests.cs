@@ -271,7 +271,7 @@ public sealed class BepuProductWorkflowTests
 
     private static IWorkspaceService Api(EditorProjectWorkspace workspace) =>
         workspace.CreateScopedWorkspaceService(new PluginServiceScope("org.example.bepu-workflow",
-            new PluginHostInfo(new Version(0, 2), 2, "en"),
+            new PluginHostInfo(new Version(0, 2), 3, "en"),
             new HashSet<string>([PluginCapabilities.WorkspaceRead, PluginCapabilities.WorkspaceSettings], StringComparer.Ordinal)));
 
     private static async Task Switch(IWorkspaceService api, WorkspacePhysicsBackend selection)

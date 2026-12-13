@@ -33,7 +33,7 @@ public sealed class PluginApi2HeadlessUiTests : IAsyncDisposable
             await using var pluginSvc = new EditorPluginService(
                 installDir,
                 Path.Combine(installDir, "enabled.json"),
-                new PluginHostInfo(new Version(0, 2, 0), 2, "zh-CN"),
+                new PluginHostInfo(new Version(0, 2, 0), 3, "zh-CN"),
                 workspace: shell.Workspace);
             shell.AttachPluginService(pluginSvc);
 
@@ -55,7 +55,7 @@ public sealed class PluginApi2HeadlessUiTests : IAsyncDisposable
             string pmxPath = WriteTestPmx("headless.pmx");
             var api = shell.Workspace.CreateScopedWorkspaceService(new PluginServiceScope(
                 "com.example.ui",
-                new PluginHostInfo(new Version(0, 2, 0), 2, "zh-CN"),
+                new PluginHostInfo(new Version(0, 2, 0), 3, "zh-CN"),
                 new HashSet<string>(PluginCapabilities.All, StringComparer.Ordinal)));
 
             var camPose = new CameraSnapshot(
@@ -173,7 +173,7 @@ public sealed class PluginApi2HeadlessUiTests : IAsyncDisposable
             string pmxPath = WriteTestPmx("reg_scene.pmx");
             var api = shell.Workspace.CreateScopedWorkspaceService(new PluginServiceScope(
                 "com.example.ui.reg",
-                new PluginHostInfo(new Version(0, 2, 0), 2, "zh-CN"),
+                new PluginHostInfo(new Version(0, 2, 0), 3, "zh-CN"),
                 new HashSet<string>(PluginCapabilities.All, StringComparer.Ordinal)));
 
             var addRes = await api.EditAsync("Add model", async tx =>

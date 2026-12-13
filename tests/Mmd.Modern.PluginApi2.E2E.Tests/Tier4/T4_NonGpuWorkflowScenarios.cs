@@ -90,8 +90,8 @@ public sealed class T4_NonGpuUiWorkflowScenarios
                 await using var pluginService = new EditorPluginService(
                     pluginsRoot,
                     prefsPath,
-                    new PluginHostInfo(new Version(1, 0, 0), 2, "en"),
-                    defaultEnabledPluginIds: [],
+                    new PluginHostInfo(new Version(1, 0, 0), 3, "en"),
+                    isDefaultPlugin: null,
                     tracksAppLanguage: true,
                     workspace: shell.Workspace,
                     settingsDirectory: settingsRoot);
@@ -231,8 +231,8 @@ public sealed class T4_NonGpuUiWorkflowScenarios
             await using var restartedHost = new EditorPluginService(
                 pluginsRoot,
                 prefsPath,
-                new PluginHostInfo(new Version(1, 0, 0), 2, "en"),
-                defaultEnabledPluginIds: [],
+                new PluginHostInfo(new Version(1, 0, 0), 3, "en"),
+                isDefaultPlugin: null,
                 workspace: restartWs,
                 settingsDirectory: settingsRoot);
             await restartedHost.InitializeAsync(Token);
@@ -391,8 +391,8 @@ public sealed class T4_NonGpuUiWorkflowScenarios
                 await using var pluginService = new EditorPluginService(
                     pluginsRoot,
                     scope.FilePath("settings/plugins.json"),
-                    new PluginHostInfo(new Version(1, 0, 0), 2, "en"),
-                    defaultEnabledPluginIds: ["com.e2e.t402"],
+                    new PluginHostInfo(new Version(1, 0, 0), 3, "en"),
+                    isDefaultPlugin: plugin => plugin.Id is "com.e2e.t402",
                     workspace: shell.Workspace,
                     settingsDirectory: scope.Subdir("PluginSettings"));
                 window.AttachPlugins(pluginService);
@@ -607,8 +607,8 @@ public sealed class T4_NonGpuUiWorkflowScenarios
             await using var psAuthor = new EditorPluginService(
                 pluginsRoot,
                 scope.FilePath("settings/author.json"),
-                new PluginHostInfo(new Version(1, 0, 0), 2, "en"),
-                defaultEnabledPluginIds: ["com.e2e.lookdev"],
+                new PluginHostInfo(new Version(1, 0, 0), 3, "en"),
+                isDefaultPlugin: plugin => plugin.Id is "com.e2e.lookdev",
                 workspace: wsAuthor,
                 settingsDirectory: scope.Subdir("SettingsAuthor"));
             await psAuthor.InitializeAsync(Token);
@@ -661,7 +661,7 @@ public sealed class T4_NonGpuUiWorkflowScenarios
                 await using var psClean = new EditorPluginService(
                     scope.Subdir("EmptyPlugins"),
                     scope.FilePath("settings/clean.json"),
-                    new PluginHostInfo(new Version(1, 0, 0), 2, "en"),
+                    new PluginHostInfo(new Version(1, 0, 0), 3, "en"),
                     workspace: shellClean.Workspace,
                     settingsDirectory: scope.Subdir("SettingsClean"));
                 windowClean.AttachPlugins(psClean);
@@ -741,8 +741,8 @@ public sealed class T4_NonGpuUiWorkflowScenarios
                 await using var psRestored = new EditorPluginService(
                     pluginsRoot,
                     scope.FilePath("settings/restored.json"),
-                    new PluginHostInfo(new Version(1, 0, 0), 2, "en"),
-                    defaultEnabledPluginIds: ["com.e2e.lookdev"],
+                    new PluginHostInfo(new Version(1, 0, 0), 3, "en"),
+                    isDefaultPlugin: plugin => plugin.Id is "com.e2e.lookdev",
                     workspace: shellRestored.Workspace,
                     settingsDirectory: scope.Subdir("SettingsRestored"));
                 windowRestored.AttachPlugins(psRestored);
@@ -816,8 +816,8 @@ public sealed class T4_NonGpuUiWorkflowScenarios
                 await using var pluginService = new EditorPluginService(
                     pluginsRoot,
                     scope.FilePath("settings/plugins.json"),
-                    new PluginHostInfo(new Version(1, 0, 0), 2, "en"),
-                    defaultEnabledPluginIds: ["mda.examples.api2-showcase"],
+                    new PluginHostInfo(new Version(1, 0, 0), 3, "en"),
+                    isDefaultPlugin: plugin => plugin.Id is "mda.examples.api2-showcase",
                     tracksAppLanguage: true,
                     workspace: shell.Workspace,
                     settingsDirectory: scope.Subdir("PluginSettings"));
@@ -944,8 +944,8 @@ public sealed class T4_NonGpuHeadlessWorkflowScenarios
             await using var psClassic = new EditorPluginService(
                 classicPluginsRoot,
                 scope.FilePath("settings/classic-plugins.json"),
-                new PluginHostInfo(new Version(1, 0, 0), 2, "en"),
-                defaultEnabledPluginIds: ["mda.style.star-rail"],
+                new PluginHostInfo(new Version(1, 0, 0), 3, "en"),
+                isDefaultPlugin: plugin => plugin.Id is "mda.style.star-rail",
                 workspace: wsClassic,
                 settingsDirectory: scope.Subdir("ClassicPluginSettings"));
             await psClassic.InitializeAsync(Token);
@@ -969,7 +969,7 @@ public sealed class T4_NonGpuHeadlessWorkflowScenarios
             await using var ps = new EditorPluginService(
                 scope.Subdir("Plugins"),
                 scope.FilePath("settings/plugins.json"),
-                new PluginHostInfo(new Version(1, 0, 0), 2, "en"),
+                new PluginHostInfo(new Version(1, 0, 0), 3, "en"),
                 workspace: ws,
                 settingsDirectory: scope.Subdir("PluginSettings"));
             await ps.InitializeAsync(Token);
@@ -1131,8 +1131,8 @@ public sealed class T4_NonGpuHeadlessWorkflowScenarios
             await using var ps = new EditorPluginService(
                 pluginsRoot,
                 scope.FilePath("settings/s1.json"),
-                new PluginHostInfo(new Version(1, 0, 0), 2, "en"),
-                defaultEnabledPluginIds: ["com.e2e.t407.imp", "com.e2e.t407.exp"],
+                new PluginHostInfo(new Version(1, 0, 0), 3, "en"),
+                isDefaultPlugin: plugin => plugin.Id is "com.e2e.t407.imp" or "com.e2e.t407.exp",
                 workspace: ws,
                 settingsDirectory: scope.Subdir("PluginSettings1"));
             await ps.InitializeAsync(Token);
@@ -1339,8 +1339,8 @@ public sealed class T4_NonGpuHeadlessWorkflowScenarios
         await using var host = new EditorPluginService(
             pluginsRoot,
             scope.FilePath("settings/plugins.json"),
-            new PluginHostInfo(new Version(1, 0, 0), 2, "en"),
-            defaultEnabledPluginIds: ["com.e2e.t409.ok", "com.e2e.t409.evterr", "com.e2e.t409.badcap", "com.e2e.t409.txerr"],
+            new PluginHostInfo(new Version(1, 0, 0), 3, "en"),
+            isDefaultPlugin: plugin => plugin.Id is "com.e2e.t409.ok" or "com.e2e.t409.evterr" or "com.e2e.t409.badcap" or "com.e2e.t409.txerr",
             workspace: workspace,
             settingsDirectory: settingsDir);
         await host.InitializeAsync(Token);

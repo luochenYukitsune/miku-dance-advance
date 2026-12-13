@@ -45,9 +45,9 @@ public sealed class T1_F16_StylePluginContractsAndCompatTests
         await using var svc = new EditorPluginService(
             scope.Subdir("user-plugins"),
             scope.FilePath("settings/enabled.json"),
-            new PluginHostInfo(new Version(0, 2, 0), 2, "en"),
+            new PluginHostInfo(new Version(0, 2, 0), 3, "en"),
             [pluginsRoot],
-            EditorPluginService.BundledDefaultPluginIds,
+            EditorPluginAuthorization.IsBundled,
             settingsDirectory: scope.Subdir("settings"));
         await svc.InitializeAsync(Token);
 
@@ -96,7 +96,7 @@ public sealed class T1_F16_StylePluginContractsAndCompatTests
     {
         string pluginsRoot = Path.Combine(AppContext.BaseDirectory, "plugins");
         await using var manager = new PluginManager(
-            new PluginHostInfo(new Version(0, 2, 0), 2, "en"),
+            new PluginHostInfo(new Version(0, 2, 0), 3, "en"),
             [new(PluginCapabilities.RenderingStyles, typeof(IRenderingStyleProvider))]);
         Assert.True((await manager.RefreshAsync([pluginsRoot], Token)).Succeeded);
         Assert.True((await manager.EnableAsync("mda.style.star-rail", Token)).Succeeded);
@@ -519,7 +519,7 @@ public sealed class T1_F16_StylePluginContractsAndCompatTests
     {
         string pluginsRoot = Path.Combine(AppContext.BaseDirectory, "plugins");
         await using var manager = new PluginManager(
-            new PluginHostInfo(new Version(0, 2, 0), 2, "en"),
+            new PluginHostInfo(new Version(0, 2, 0), 3, "en"),
             [new(PluginCapabilities.RenderingStyles, typeof(IRenderingStyleProvider))]);
         var refresh = await manager.RefreshAsync([pluginsRoot], Token);
         Assert.True(refresh.Succeeded, refresh.Diagnostic);
@@ -831,8 +831,8 @@ public sealed class T1_F16_StylePluginUiAndPmaCompatTests
         => new(
             pluginsRoot,
             scope.FilePath($"settings/enabled-{Guid.NewGuid():N}.json"),
-            new PluginHostInfo(new Version(0, 2, 0), 2, "en"),
-            defaultEnabledPluginIds: EditorPluginService.BundledDefaultPluginIds,
+            new PluginHostInfo(new Version(0, 2, 0), 3, "en"),
+            isDefaultPlugin: plugin => EditorPluginService.BundledDefaultPluginIds.Contains(plugin.Id),
             workspace: workspace,
             settingsDirectory: scope.Subdir($"PluginSettings-{Guid.NewGuid():N}"));
 

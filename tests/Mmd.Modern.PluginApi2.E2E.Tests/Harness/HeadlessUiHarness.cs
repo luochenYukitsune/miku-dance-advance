@@ -123,7 +123,7 @@ public static class HeadlessUiHarness
         ArgumentException.ThrowIfNullOrWhiteSpace(pluginId);
         ArgumentNullException.ThrowIfNull(capabilities);
         var capSet = new HashSet<string>(capabilities, StringComparer.Ordinal);
-        var scope = new PluginServiceScope(pluginId, new PluginHostInfo(new Version(0, 2, 0), 2, "en"), capSet);
+        var scope = new PluginServiceScope(pluginId, new PluginHostInfo(new Version(0, 2, 0), 3, "en"), capSet);
         return workspace.CreateScopedWorkspaceService(scope);
     }
 

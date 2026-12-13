@@ -148,7 +148,7 @@ public sealed class PluginEventBusTests
 
         await using var bus = new PluginEventBus();
         await using var manager = new PluginManager(
-            new PluginHostInfo(new Version(0, 1, 22), 2, "zh-CN"),
+            new PluginHostInfo(new Version(0, 1, 22), 3, "zh-CN"),
             [
                 new PluginCapability(PluginCapabilities.EditorCommands, typeof(IPluginCommand)),
                 new PluginCapability(PluginCapabilities.EditorEvents)
@@ -204,7 +204,7 @@ public sealed class PluginEventBusTests
                 version = "1.0.0",
                 entryAssembly = "Mmd.Modern.PluginFixture.dll",
                 entryType,
-                apiVersion = 2,
+                apiVersion = 3,
                 minimumHostVersion = "0.1.0",
                 dependencies = Array.Empty<object>(),
                 capabilities

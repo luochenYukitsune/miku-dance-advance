@@ -75,6 +75,22 @@
              Properties="Configuration=$(Configuration);Platform=$(Platform);ModernCacheRoot=$(_PluginCacheRoot)"
              RemoveProperties="RuntimeIdentifier;SelfContained;PublishSingleFile;PublishReadyToRun;PublishDir;OutDir;OutputPath;TargetDir;MdaAppVersion;MdaAppInformationalVersion;Version;AssemblyVersion;FileVersion;InformationalVersion;VersionPrefix;VersionSuffix;SourceRevisionId"
              BuildInParallel="false" />
+    <ItemGroup>
+      <_BundleInput Include="@(_BundledStylePlugin->'$(_PluginCacheRoot)/bin/%(ProjectName)/$(_PluginPlatformSegment)$(Configuration)/$(TargetFramework)/%(ProjectName).dll')" />
+      <_BundleInput Include="@(_BundledStylePlugin->'$(_PluginCacheRoot)/bin/%(ProjectName)/$(_PluginPlatformSegment)$(Configuration)/$(TargetFramework)/%(ProjectName).deps.json')" />
+      <_BundleInput Include="@(_BundledStylePlugin->'$(_PluginCacheRoot)/bin/%(ProjectName)/$(_PluginPlatformSegment)$(Configuration)/$(TargetFramework)/mda-plugin.json')" />
+    </ItemGroup>
+  </Target>
+  <!-- Bind automatic startup to the exact three staged files, independently of writable install directories. -->
+  <Target Name="BindBundledStylePlugins" BeforeTargets="GetAssemblyAttributes"
+          DependsOnTargets="_BuildBundledStylePlugins"
+          Condition="'$(DesignTimeBuild)' != 'true' and '$(MdaStageBundledStylePlugins)' == 'true'">
+    <GetFileHash Files="@(_BundleInput)" Algorithm="SHA256">
+      <Output TaskParameter="Items" ItemName="_BundleHash" />
+    </GetFileHash>
+    <ItemGroup>
+      <AssemblyMetadata Include="MDA.Bundle/%(_BundleHash.PluginId)/%(_BundleHash.Filename)%(_BundleHash.Extension)" Value="%(_BundleHash.FileHash)" />
+    </ItemGroup>
   </Target>
   <Target Name="StageBundledStylePlugins"
           AfterTargets="Build"
@@ -83,8 +99,8 @@
     <PropertyGroup>
       <_StageTargetDir>$([MSBuild]::EnsureTrailingSlash('$(TargetDir)'))</_StageTargetDir>
     </PropertyGroup>
-    <Copy SourceFiles="$(_PluginCacheRoot)/bin/%(_BundledStylePlugin.ProjectName)/$(_PluginPlatformSegment)$(Configuration)/$(TargetFramework)/%(_BundledStylePlugin.ProjectName).dll;$(_PluginCacheRoot)/bin/%(_BundledStylePlugin.ProjectName)/$(_PluginPlatformSegment)$(Configuration)/$(TargetFramework)/%(_BundledStylePlugin.ProjectName).deps.json;$(_PluginCacheRoot)/bin/%(_BundledStylePlugin.ProjectName)/$(_PluginPlatformSegment)$(Configuration)/$(TargetFramework)/mda-plugin.json"
-          DestinationFolder="$(_StageTargetDir)plugins/%(_BundledStylePlugin.PluginId)"
+    <Copy SourceFiles="@(_BundleInput)"
+          DestinationFiles="@(_BundleInput->'$(_StageTargetDir)plugins/%(PluginId)/%(Filename)%(Extension)')"
           SkipUnchangedFiles="true" />
     <ItemGroup>
       <_StrayBuiltPluginFiles Include="$(_StageTargetDir)plugins/*/*.pdb;$(_StageTargetDir)plugins/*/Mmd.Modern.Plugins.Contracts.dll" />
@@ -98,8 +114,8 @@
     <PropertyGroup>
       <_StagePublishDir>$([MSBuild]::EnsureTrailingSlash('$(PublishDir)'))</_StagePublishDir>
     </PropertyGroup>
-    <Copy SourceFiles="$(_PluginCacheRoot)/bin/%(_BundledStylePlugin.ProjectName)/$(_PluginPlatformSegment)$(Configuration)/$(TargetFramework)/%(_BundledStylePlugin.ProjectName).dll;$(_PluginCacheRoot)/bin/%(_BundledStylePlugin.ProjectName)/$(_PluginPlatformSegment)$(Configuration)/$(TargetFramework)/%(_BundledStylePlugin.ProjectName).deps.json;$(_PluginCacheRoot)/bin/%(_BundledStylePlugin.ProjectName)/$(_PluginPlatformSegment)$(Configuration)/$(TargetFramework)/mda-plugin.json"
-          DestinationFolder="$(_StagePublishDir)plugins/%(_BundledStylePlugin.PluginId)"
+    <Copy SourceFiles="@(_BundleInput)"
+          DestinationFiles="@(_BundleInput->'$(_StagePublishDir)plugins/%(PluginId)/%(Filename)%(Extension)')"
           SkipUnchangedFiles="true" />
     <ItemGroup>
       <_StrayPublishedPluginFiles Include="$(_StagePublishDir)plugins/*/*.pdb;$(_StagePublishDir)plugins/*/Mmd.Modern.Plugins.Contracts.dll" />

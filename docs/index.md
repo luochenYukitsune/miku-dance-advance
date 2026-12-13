@@ -32,7 +32,7 @@ title: MDA 使用文档
   </a>
   <a class="gh-featured-item" href="development/plugins.html">
     <span class="gh-featured-tag">给开发者</span>
-    <span class="gh-featured-title">Plugin API 2 插件手册</span>
+    <span class="gh-featured-title">Plugin API 3 插件手册</span>
     <span class="gh-featured-desc">怎么给现代引擎（D3D12）写画风插件、后处理效果、天空环境、自定义导入导出或编辑器面板。</span>
   </a>
 </div>
@@ -73,8 +73,8 @@ title: MDA 使用文档
     <span class="gh-article-desc">给软件增加新格式的导入导出入口，或在视频/序列导出时挂接逐帧滤镜与封装器。</span>
   </a>
   <a class="gh-article-card" href="development/plugins/migration-and-troubleshooting.html">
-    <span class="gh-article-title">从 API 1 迁移与排错</span>
-    <span class="gh-article-desc">旧版 API 1 升级到 API 2 的对照清单、常见签名与加载报错排查。</span>
+    <span class="gh-article-title">从 API 1、2 迁移与排错</span>
+    <span class="gh-article-desc">旧版 API 1、2 升级到 API 3 的对照清单、常见签名与加载报错排查。</span>
   </a>
   <a class="gh-article-card" href="development/build.html">
     <span class="gh-article-title">从源码构建</span>

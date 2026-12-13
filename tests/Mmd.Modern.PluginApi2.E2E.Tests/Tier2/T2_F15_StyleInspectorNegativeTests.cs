@@ -223,7 +223,7 @@ public sealed class T2_F15_StyleInspectorNegativeTests
 
                     await using var service = new EditorPluginService(
                         root, scope.FilePath("plugins/enabled.json"),
-                        new PluginHostInfo(new Version(0, 2, 0), 2, "en"));
+                        new PluginHostInfo(new Version(0, 2, 0), 3, "en"));
                     await service.InitializeAsync(Token);
 
                     var pluginsWin = new EditorPluginsWindow(window, service);
@@ -313,7 +313,7 @@ public sealed class T2_F15_StyleInspectorNegativeTests
 
                     await using var svc = new EditorPluginService(
                         root, scope.FilePath("plugins/enabled.json"),
-                        new PluginHostInfo(new Version(0, 2, 0), 2, "en"));
+                        new PluginHostInfo(new Version(0, 2, 0), 3, "en"));
                     await svc.InitializeAsync(Token);
 
                     shell.Workspace.PackageCacheDirectory = scope.Subdir("ws-cache");

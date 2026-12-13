@@ -16,7 +16,7 @@ public sealed class PluginManifestSpec
     public string Version { get; init; } = "1.0.0";
     public required string EntryAssembly { get; init; }
     public required string EntryType { get; init; }
-    public int ApiVersion { get; init; } = 2;
+    public int ApiVersion { get; init; } = 3;
     public string MinimumHostVersion { get; init; } = "0.1.0";
     public IReadOnlyList<PluginManifestDependencySpec> Dependencies { get; init; } = [];
     public IReadOnlyList<string> Capabilities { get; init; } = [];

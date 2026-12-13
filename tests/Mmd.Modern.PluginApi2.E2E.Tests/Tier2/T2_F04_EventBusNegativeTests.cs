@@ -140,7 +140,7 @@ public sealed class T2_F04_EventBusNegativeTests
 
         var bus = new PluginEventBus();
         await using var manager = new PluginManager(
-            new PluginHostInfo(new Version(0, 2, 0), 2, "en"),
+            new PluginHostInfo(new Version(0, 2, 0), 3, "en"),
             [new(PluginCapabilities.EditorCommands, typeof(IPluginCommand)), new(PluginCapabilities.EditorEvents)],
             [new PluginServiceRegistration(typeof(IPluginEventBus), [PluginCapabilities.EditorEvents], s => bus.CreateScope(s.PluginId))]);
 

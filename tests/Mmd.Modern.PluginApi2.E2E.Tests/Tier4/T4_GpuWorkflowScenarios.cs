@@ -54,8 +54,8 @@ public sealed class T4_GpuWorkflowScenarios
                 await using var pluginService = new EditorPluginService(
                     pluginsRoot,
                     scope.FilePath("settings/plugins.json"),
-                    new PluginHostInfo(new Version(1, 0, 0), 2, "en"),
-                    defaultEnabledPluginIds: ["mda.style.star-rail", "com.e2e.t403.lookdev"],
+                    new PluginHostInfo(new Version(1, 0, 0), 3, "en"),
+                    isDefaultPlugin: plugin => plugin.Id is "mda.style.star-rail" or "com.e2e.t403.lookdev",
                     workspace: workspace,
                     settingsDirectory: scope.Subdir("PluginSettings"));
                 window.AttachPlugins(pluginService);
@@ -214,8 +214,8 @@ public sealed class T4_GpuWorkflowScenarios
             await using var psReopen = new EditorPluginService(
                 pluginsRoot,
                 scope.FilePath("settings/reopen.json"),
-                new PluginHostInfo(new Version(1, 0, 0), 2, "en"),
-                defaultEnabledPluginIds: ["mda.style.star-rail", "com.e2e.t403.lookdev"],
+                new PluginHostInfo(new Version(1, 0, 0), 3, "en"),
+                isDefaultPlugin: plugin => plugin.Id is "mda.style.star-rail" or "com.e2e.t403.lookdev",
                 workspace: wsReopen,
                 settingsDirectory: scope.Subdir("PluginSettingsReopen"));
             await psReopen.InitializeAsync(Token);
@@ -261,8 +261,8 @@ public sealed class T4_GpuWorkflowScenarios
         await using var host = new EditorPluginService(
             pluginsRoot,
             scope.FilePath("settings/plugins.json"),
-            new PluginHostInfo(new Version(1, 0, 0), 2, "en"),
-            defaultEnabledPluginIds: ["com.e2e.t406.pipeline"],
+            new PluginHostInfo(new Version(1, 0, 0), 3, "en"),
+            isDefaultPlugin: plugin => plugin.Id is "com.e2e.t406.pipeline",
             workspace: workspace,
             settingsDirectory: scope.Subdir("PluginSettings"));
         await host.InitializeAsync(Token);
@@ -463,8 +463,8 @@ public sealed class T4_GpuWorkflowScenarios
         await using var host = new EditorPluginService(
             pluginsRoot,
             scope.FilePath("settings/plugins.json"),
-            new PluginHostInfo(new Version(1, 0, 0), 2, "en"),
-            defaultEnabledPluginIds: allPluginIds,
+            new PluginHostInfo(new Version(1, 0, 0), 3, "en"),
+            isDefaultPlugin: plugin => allPluginIds.Contains(plugin.Id),
             workspace: workspace,
             settingsDirectory: scope.Subdir("PluginSettings"));
         await host.InitializeAsync(Token);

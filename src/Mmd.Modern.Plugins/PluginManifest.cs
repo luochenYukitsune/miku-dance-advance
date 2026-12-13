@@ -1,5 +1,4 @@
 using System.Collections.ObjectModel;
-using System.Security.Cryptography;
 using System.Text.Json;
 using Mmd.Modern.Plugins.Contracts;
 
@@ -17,7 +16,7 @@ internal sealed record PluginManifest(
     Version MinimumHostVersion,
     IReadOnlyList<PluginDependency> Dependencies,
     IReadOnlySet<string> Capabilities,
-    byte[] Digest,
+    PluginPackage Package,
     string? Description = null,
     string? Author = null,
     IReadOnlyList<string>? ProvidedStyles = null,
@@ -39,6 +38,9 @@ internal sealed record PluginManifest(
             "description", "author", "localizedNames", "localizedDescriptions", "providesStyles"]);
         if (RequireInt(root, "schemaVersion") != 1)
             throw new InvalidDataException("Unsupported plugin manifest schemaVersion; expected 1.");
+        var apiVersion = RequireInt(root, "apiVersion");
+        if (apiVersion != PluginHostInfo.CurrentApiVersion)
+            throw new InvalidDataException($"Unsupported plugin apiVersion {apiVersion}. {PluginPackage.Rebuild}");
         var id = RequireIdentifier(RequireString(root, "id"), "plugin id");
         var name = RequireString(root, "name", 200);
         var version = RequireVersion(root, "version");
@@ -52,9 +54,6 @@ internal sealed record PluginManifest(
         var entryType = RequireString(root, "entryType", 512);
         if (entryType.Any(char.IsWhiteSpace))
             throw new InvalidDataException("Manifest property 'entryType' must not contain whitespace.");
-        var apiVersion = RequireInt(root, "apiVersion");
-        if (apiVersion != 2)
-            throw new InvalidDataException("Unsupported plugin apiVersion; expected 2 (API 1 is not supported).");
         var minimumHostVersion = RequireVersion(root, "minimumHostVersion");
         var dependencies = new List<PluginDependency>();
         var dependencyIds = new HashSet<string>(StringComparer.Ordinal);
@@ -99,17 +98,8 @@ internal sealed record PluginManifest(
         if (providedStyles is { Count: > 0 } && !capabilities.Contains(PluginCapabilities.RenderingStyles))
             throw new InvalidDataException("Manifest property 'providesStyles' requires the 'rendering.styles' capability.");
         return new PluginManifest(id, name, version, entryPath, entryType, apiVersion,
-            minimumHostVersion, dependencies.AsReadOnly(), capabilities, SHA256.HashData(bytes),
+            minimumHostVersion, dependencies.AsReadOnly(), capabilities, PluginPackage.Inspect(directory, entryPath, bytes, cancellationToken),
             description, author, providedStyles, localizedNames, localizedDescriptions);
-    }
-
-    internal async Task VerifyUnchangedAsync(string directory, CancellationToken cancellationToken)
-    {
-        var path = PluginPaths.RequireContainedFile(directory, Path.Combine(directory, FileName));
-        var bytes = await ReadBoundedAsync(path, cancellationToken).ConfigureAwait(false);
-        if (!CryptographicOperations.FixedTimeEquals(Digest, SHA256.HashData(bytes)))
-            throw new InvalidDataException("The plugin manifest changed after discovery. Refresh the plugin list before enabling it.");
-        PluginPaths.RequireContainedFile(directory, EntryAssembly);
     }
 
     internal static string RequireIdentifier(string value, string description)

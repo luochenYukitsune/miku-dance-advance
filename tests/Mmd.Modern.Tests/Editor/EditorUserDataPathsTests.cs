@@ -46,7 +46,7 @@ public sealed class EditorUserDataPathsTests : IAsyncDisposable
     }
 
     [Fact]
-    public void MigrationCopiesOnlyKnownSettingsAndPluginsAndKeepsRecoveryDiscoverable()
+    public void MigrationCopiesOnlyKnownSettingsWithoutPluginsAndKeepsRecoveryDiscoverable()
     {
         string legacy = Path.Combine(directory, "legacy"), root = NewRoot("personal");
         var before = new EditorPreferences { Language = "ja", ThemeIndex = 1, RecoveryDirectory = Path.Combine(legacy, "Recovery") };
@@ -71,8 +71,9 @@ public sealed class EditorUserDataPathsTests : IAsyncDisposable
         Assert.Equal("preview bytes", File.ReadAllText(Path.Combine(paths.ConfigDirectory, "editor-preview.json")));
         Assert.Equal("output bytes", File.ReadAllText(Path.Combine(paths.ConfigDirectory, "editor-output.json")));
         Assert.Equal("1.2.3", File.ReadAllText(Path.Combine(paths.UpdateDirectory, "skipped-version.txt")));
-        Assert.Equal("plugin bytes", File.ReadAllText(Path.Combine(paths.PluginDirectory, "hello", "plugin.dll")));
-        Assert.Equal("[\"hello\"]", File.ReadAllText(Path.Combine(paths.PluginDirectory, "enabled.json")));
+        Assert.Empty(Directory.EnumerateFileSystemEntries(paths.PluginDirectory));
+        Assert.Equal("plugin bytes", File.ReadAllText(Path.Combine(legacy, "Plugins", "hello", "plugin.dll")));
+        Assert.Equal("[\"hello\"]", File.ReadAllText(Path.Combine(legacy, "Plugins", "enabled.json")));
         Assert.False(File.Exists(Path.Combine(root, "unrelated.pma")));
         Assert.False(File.Exists(Path.Combine(paths.RecoveryDirectory, "large.pma")));
         Assert.True(File.Exists(Path.Combine(before.RecoveryDirectory, "large.pma")));
@@ -167,8 +168,9 @@ public sealed class EditorUserDataPathsTests : IAsyncDisposable
         Assert.Equal("current preview", File.ReadAllText(Path.Combine(paths.ConfigDirectory, "editor-preview.json")));
         Assert.Equal("current output", File.ReadAllText(Path.Combine(paths.ConfigDirectory, "editor-output.json")));
         Assert.Equal("1.2.3", File.ReadAllText(Path.Combine(paths.UpdateDirectory, "skipped-version.txt")));
-        Assert.Equal("plugin bytes", File.ReadAllText(Path.Combine(paths.PluginDirectory, "hello", "plugin.dll")));
-        Assert.Equal("[\"hello\"]", File.ReadAllText(Path.Combine(paths.PluginDirectory, "enabled.json")));
+        Assert.Empty(Directory.EnumerateFileSystemEntries(paths.PluginDirectory));
+        Assert.Equal("plugin bytes", File.ReadAllText(Path.Combine(legacy, "Plugins", "hello", "plugin.dll")));
+        Assert.Equal("[\"hello\"]", File.ReadAllText(Path.Combine(legacy, "Plugins", "enabled.json")));
         Assert.False(File.Exists(Path.Combine(paths.RecoveryDirectory, "large.pma")));
         Assert.Equal(sourceFiles.Count, Directory.EnumerateFiles(legacy, "*", SearchOption.AllDirectories).Count());
         foreach (var source in sourceFiles) Assert.Equal(source.Value, File.ReadAllBytes(source.Key));
@@ -235,7 +237,7 @@ public sealed class EditorUserDataPathsTests : IAsyncDisposable
     }
 
     [Fact]
-    public void PluginDirectoryLinkIsRejectedWithoutCopyingOutsideFiles()
+    public void RetiredPluginTreeIsNotTraversedEvenWhenItContainsLinks()
     {
         string legacy = Path.Combine(directory, "legacy"), root = NewRoot("personal"), outside = Path.Combine(directory, "outside");
         Directory.CreateDirectory(Path.Combine(legacy, "Plugins"));
@@ -256,9 +258,11 @@ public sealed class EditorUserDataPathsTests : IAsyncDisposable
         try
         {
             var paths = new EditorUserDataPaths(legacy, root);
-            Assert.ThrowsAny<IOException>(paths.Initialize);
+            paths.Initialize();
             Assert.False(File.Exists(Path.Combine(root, "Plugins", "linked", "private.txt")));
-            Assert.DoesNotContain("Initialized=1", File.ReadAllText(paths.MarkerPath));
+            Assert.Empty(Directory.EnumerateFileSystemEntries(paths.PluginDirectory));
+            Assert.Equal("must stay", File.ReadAllText(Path.Combine(outside, "private.txt")));
+            Assert.Contains("Initialized=1", File.ReadAllText(paths.MarkerPath));
         }
         finally { Directory.Delete(link); }
     }

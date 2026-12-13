@@ -42,8 +42,8 @@ public sealed class PluginManager : IAsyncDisposable
         ArgumentNullException.ThrowIfNull(host);
         ArgumentNullException.ThrowIfNull(host.ApplicationVersion);
         ArgumentNullException.ThrowIfNull(capabilities);
-        if (host.ApiVersion != 2)
-            throw new ArgumentOutOfRangeException(nameof(host), "The host API version must be 2.");
+        if (host.ApiVersion != PluginHostInfo.CurrentApiVersion)
+            throw new ArgumentOutOfRangeException(nameof(host), $"The host API version must be {PluginHostInfo.CurrentApiVersion}.");
         _host = host;
         _logSink = logSink;
 
@@ -114,7 +114,12 @@ public sealed class PluginManager : IAsyncDisposable
             "Plugin refresh was canceled.", cancellationToken);
 
     public Task<PluginOperationResult> EnableAsync(string id, CancellationToken cancellationToken = default) =>
-        RunOperationAsync(() => EnableCoreAsync(id, cancellationToken),
+        EnableApprovedAsync(id, static _ => true, cancellationToken);
+
+    /// <summary>Apply an automatic activation policy to every member of the dependency plan before loading code.</summary>
+    public Task<PluginOperationResult> EnableApprovedAsync(string id, Func<PluginInfo, bool> approved,
+        CancellationToken cancellationToken = default) =>
+        RunOperationAsync(() => EnableCoreAsync(id, approved, cancellationToken),
             "Plugin activation was canceled.", cancellationToken);
 
     public Task<PluginOperationResult> DisableAsync(string id, CancellationToken cancellationToken = default) =>
@@ -227,7 +232,7 @@ public sealed class PluginManager : IAsyncDisposable
                 foreach (var active in _activationOrder)
                 {
                     if (!byDirectory.TryGetValue(active.Directory, out var candidate) || candidate.Manifest is null ||
-                        !active.Manifest!.Digest.AsSpan().SequenceEqual(candidate.Manifest.Digest))
+                        active.Manifest!.Package.Digest != candidate.Manifest.Package.Digest)
                         return (Failure($"Active plugin '{active.Id}' is missing or its manifest changed. Disable it before refreshing."), false);
                 }
                 // Reuse the actual entries: their runtime, collectible context and registrations
@@ -286,7 +291,7 @@ public sealed class PluginManager : IAsyncDisposable
     }
 
     private async Task<(PluginOperationResult Result, bool Changed)> EnableCoreAsync(
-        string id, CancellationToken cancellationToken)
+        string id, Func<PluginInfo, bool> approved, CancellationToken cancellationToken)
     {
         var newlyStarted = new List<Entry>();
         Entry? target = null;
@@ -298,7 +303,14 @@ public sealed class PluginManager : IAsyncDisposable
             var diagnostic = ValidateGraph(target, _byId, new HashSet<string>(StringComparer.Ordinal), plan);
             if (diagnostic is not null)
                 return (Failure(diagnostic), false);
-            // All graph, version and capability checks complete before any instance is created.
+            // Validate the entire plan before starting even its first dependency.
+            foreach (var entry in plan)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                if (!approved(DescribePlugin(entry)))
+                    return (Failure($"Plugin '{entry.Id}' needs explicit approval for this package."), false);
+                entry.Manifest!.Package.Verify(entry.Directory, cancellationToken);
+            }
             foreach (var entry in plan)
             {
                 cancellationToken.ThrowIfCancellationRequested();
@@ -425,10 +437,9 @@ public sealed class PluginManager : IAsyncDisposable
         try
         {
             var manifest = entry.Manifest!;
-            await manifest.VerifyUnchangedAsync(entry.Directory, cancellationToken).ConfigureAwait(false);
             cancellationToken.ThrowIfCancellationRequested();
-            loadContext = new PluginLoadContext(manifest.Id, entry.Directory, manifest.EntryAssembly, _sharedAssemblies);
-            var assembly = loadContext.LoadFromAssemblyPath(manifest.EntryAssembly);
+            loadContext = new PluginLoadContext(manifest.Id, entry.Directory, manifest.EntryAssembly, _sharedAssemblies, manifest.Package);
+            var assembly = loadContext.LoadVerified(manifest.EntryAssembly);
             var type = assembly.GetType(manifest.EntryType, throwOnError: true, ignoreCase: false)!;
             if (!type.IsVisible || type.IsAbstract || !typeof(IMdaPlugin).IsAssignableFrom(type))
                 throw new InvalidDataException("entryType must be a public, concrete IMdaPlugin implementation.");
@@ -507,7 +518,9 @@ public sealed class PluginManager : IAsyncDisposable
     }
 
     private void Publish() => Volatile.Write(ref _snapshot,
-        Array.AsReadOnly(_entries.Select(e => new PluginInfo(
+        Array.AsReadOnly(_entries.Select(DescribePlugin).ToArray()));
+
+    private static PluginInfo DescribePlugin(Entry e) => new(
             e.Id,
             e.Name,
             e.Version,
@@ -519,7 +532,7 @@ public sealed class PluginManager : IAsyncDisposable
             e.Manifest?.Author,
             e.Manifest?.ProvidedStyles,
             e.Manifest?.LocalizedNames,
-            e.Manifest?.LocalizedDescriptions)).ToArray()));
+            e.Manifest?.LocalizedDescriptions) { Package = e.Manifest?.Package };
 
     private static Entry InvalidEntry(string directory, string diagnostic) => new(directory, null)
     {

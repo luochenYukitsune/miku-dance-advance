@@ -17,7 +17,8 @@ public sealed class PluginActiveDiscoveryTests
         var activeDirectory = workspace.AddPlugin("active");
         await using var manager = CreateManager();
         Assert.True((await manager.RefreshAsync([workspace.Root], TestContext.Current.CancellationToken)).Succeeded);
-        Assert.True((await manager.EnableAsync("active", TestContext.Current.CancellationToken)).Succeeded);
+        var activation = await manager.EnableAsync("active", TestContext.Current.CancellationToken);
+        Assert.True(activation.Succeeded, activation.Diagnostic);
         var command = Assert.Single(manager.Extensions.GetExtensions<IPluginCommand>(Commands)).Value;
         var loadContext = AssemblyLoadContext.GetLoadContext(command.GetType().Assembly);
         Assert.NotNull(loadContext);
@@ -37,9 +38,9 @@ public sealed class PluginActiveDiscoveryTests
         Assert.Same(loadContext, AssemblyLoadContext.GetLoadContext(retained.Value.GetType().Assembly));
         Assert.Equal("private-dependency:active|collectible=True|privateSameContext=True",
             (await retained.Value.ExecuteAsync(CommandContext(), TestContext.Current.CancellationToken)).Message);
-        Assert.False(File.Exists(Path.Combine(activeDirectory, "stopped.txt")));
-        Assert.False(File.Exists(Path.Combine(activeDirectory, "disposed.txt")));
-        Assert.False(File.Exists(Path.Combine(freshDirectory, "constructed.txt")));
+        Assert.False(File.Exists(activeDirectory + ".stopped.txt"));
+        Assert.False(File.Exists(activeDirectory + ".disposed.txt"));
+        Assert.False(File.Exists(freshDirectory + ".constructed.txt"));
     }
 
     [Theory(Timeout = 15_000)]
@@ -52,7 +53,8 @@ public sealed class PluginActiveDiscoveryTests
         var directory = workspace.AddPlugin("active");
         await using var manager = CreateManager();
         Assert.True((await manager.RefreshAsync([workspace.Root], TestContext.Current.CancellationToken)).Succeeded);
-        Assert.True((await manager.EnableAsync("active", TestContext.Current.CancellationToken)).Succeeded);
+        var activation = await manager.EnableAsync("active", TestContext.Current.CancellationToken);
+        Assert.True(activation.Succeeded, activation.Diagnostic);
         var snapshot = manager.Plugins;
         var command = Assert.Single(manager.Extensions.GetExtensions<IPluginCommand>(Commands)).Value;
         var freshDirectory = workspace.AddPlugin("fresh");
@@ -86,9 +88,9 @@ public sealed class PluginActiveDiscoveryTests
         Assert.Same(command, Assert.Single(manager.Extensions.GetExtensions<IPluginCommand>(Commands)).Value);
         Assert.Equal("private-dependency:active|collectible=True|privateSameContext=True",
             (await command.ExecuteAsync(CommandContext(), TestContext.Current.CancellationToken)).Message);
-        Assert.False(File.Exists(Path.Combine(directory, "stopped.txt")));
-        Assert.False(File.Exists(Path.Combine(directory, "disposed.txt")));
-        Assert.False(File.Exists(Path.Combine(freshDirectory, "constructed.txt")));
+        Assert.False(File.Exists(directory + ".stopped.txt"));
+        Assert.False(File.Exists(directory + ".disposed.txt"));
+        Assert.False(File.Exists(freshDirectory + ".constructed.txt"));
     }
 
     [Fact(Timeout = 15_000)]
@@ -98,7 +100,8 @@ public sealed class PluginActiveDiscoveryTests
         var directory = workspace.AddPlugin("active");
         await using var manager = CreateManager();
         Assert.True((await manager.RefreshAsync([workspace.Root], TestContext.Current.CancellationToken)).Succeeded);
-        Assert.True((await manager.EnableAsync("active", TestContext.Current.CancellationToken)).Succeeded);
+        var activation = await manager.EnableAsync("active", TestContext.Current.CancellationToken);
+        Assert.True(activation.Succeeded, activation.Diagnostic);
         var snapshot = manager.Plugins;
         var command = Assert.Single(manager.Extensions.GetExtensions<IPluginCommand>(Commands)).Value;
         var duplicate = workspace.AddPlugin("active", "duplicate");
@@ -111,18 +114,18 @@ public sealed class PluginActiveDiscoveryTests
         Assert.Same(snapshot, manager.Plugins);
         Assert.Equal(PluginState.Active, Assert.Single(manager.Plugins).State);
         Assert.Same(command, Assert.Single(manager.Extensions.GetExtensions<IPluginCommand>(Commands)).Value);
-        Assert.False(File.Exists(Path.Combine(directory, "stopped.txt")));
-        Assert.False(File.Exists(Path.Combine(duplicate, "constructed.txt")));
+        Assert.False(File.Exists(directory + ".stopped.txt"));
+        Assert.False(File.Exists(duplicate + ".constructed.txt"));
         // The original entry must also remain addressable by the lifecycle graph.
         Assert.True((await manager.DisableAsync("active", TestContext.Current.CancellationToken)).Succeeded);
         Assert.Empty(manager.Extensions.GetExtensions<IPluginCommand>(Commands));
-        Assert.True(File.Exists(Path.Combine(directory, "stopped.txt")));
+        Assert.True(File.Exists(directory + ".stopped.txt"));
     }
 
     private static PluginCommandContext CommandContext() => new("zh-CN", WorkspaceSelectionSummary.Empty, null);
 
     private static PluginManager CreateManager() => new(
-        new PluginHostInfo(new Version(0, 1, 22), 2, "zh-CN"),
+        new PluginHostInfo(new Version(0, 1, 22), 3, "zh-CN"),
         [new PluginCapability(Commands, typeof(IPluginCommand))]);
 
     private sealed class FixtureWorkspace
@@ -157,7 +160,7 @@ public sealed class PluginActiveDiscoveryTests
                 version = "1.0.0",
                 entryAssembly = "Mmd.Modern.PluginFixture.dll",
                 entryType = "Mmd.Modern.PluginFixture.CommandPlugin",
-                apiVersion = 2,
+                apiVersion = 3,
                 minimumHostVersion = "0.1.0",
                 dependencies = Array.Empty<object>(),
                 capabilities = new[] { Commands },

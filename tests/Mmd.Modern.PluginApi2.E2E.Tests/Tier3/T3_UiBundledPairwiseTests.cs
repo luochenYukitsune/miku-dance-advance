@@ -69,8 +69,8 @@ public sealed class T3_UiBundledPairwiseTests
                 await using (var ps2 = new EditorPluginService(
                     pluginsRoot,
                     scope.FilePath("settings/s2.json"),
-                    new PluginHostInfo(new Version(1, 0, 0), 2, "en"),
-                    defaultEnabledPluginIds: ["com.e2e.t306.fx2"],
+                    new PluginHostInfo(new Version(1, 0, 0), 3, "en"),
+                    isDefaultPlugin: plugin => plugin.Id is "com.e2e.t306.fx2",
                     workspace: shell2.Workspace,
                     settingsDirectory: scope.Subdir("PluginSettings2")))
                 {
@@ -117,8 +117,8 @@ public sealed class T3_UiBundledPairwiseTests
                     await using var ps3 = new EditorPluginService(
                         pluginsRoot,
                         scope.FilePath("settings/s3.json"),
-                        new PluginHostInfo(new Version(1, 0, 0), 2, "en"),
-                        defaultEnabledPluginIds: ["com.e2e.t306.fx1", "com.e2e.t306.fx2"],
+                        new PluginHostInfo(new Version(1, 0, 0), 3, "en"),
+                        isDefaultPlugin: plugin => plugin.Id is "com.e2e.t306.fx1" or "com.e2e.t306.fx2",
                         workspace: ws3,
                         settingsDirectory: scope.Subdir("PluginSettings3"));
                     await ps3.InitializeAsync(Token);
@@ -157,8 +157,8 @@ public sealed class T3_UiBundledPairwiseTests
         await using var ps1 = new EditorPluginService(
             pluginsRoot,
             scope.FilePath("settings/s1.json"),
-            new PluginHostInfo(new Version(1, 0, 0), 2, "en"),
-            defaultEnabledPluginIds: ["com.e2e.t306.fx1", "com.e2e.t306.fx2"],
+            new PluginHostInfo(new Version(1, 0, 0), 3, "en"),
+            isDefaultPlugin: plugin => plugin.Id is "com.e2e.t306.fx1" or "com.e2e.t306.fx2",
             workspace: ws1,
             settingsDirectory: scope.Subdir("PluginSettings1"));
         await ps1.InitializeAsync(cancellationToken);
@@ -273,8 +273,8 @@ public sealed class T3_UiBundledPairwiseTests
                 await using var pluginService = new EditorPluginService(
                     pluginsRoot,
                     scope.FilePath("settings/plugins.json"),
-                    new PluginHostInfo(new Version(1, 0, 0), 2, "en"),
-                    defaultEnabledPluginIds: ["com.e2e.t313"],
+                    new PluginHostInfo(new Version(1, 0, 0), 3, "en"),
+                    isDefaultPlugin: plugin => plugin.Id is "com.e2e.t313",
                     workspace: shell.Workspace,
                     settingsDirectory: scope.Subdir("PluginSettings"));
                 window.AttachPlugins(pluginService);
@@ -360,8 +360,8 @@ public sealed class T3_UiBundledPairwiseTests
                 await using var pluginService = new EditorPluginService(
                     pluginsRoot,
                     scope.FilePath("settings/plugins.json"),
-                    new PluginHostInfo(new Version(1, 0, 0), 2, "en"),
-                    defaultEnabledPluginIds: ["mda.examples.api2-showcase"],
+                    new PluginHostInfo(new Version(1, 0, 0), 3, "en"),
+                    isDefaultPlugin: plugin => plugin.Id is "mda.examples.api2-showcase",
                     tracksAppLanguage: true,
                     workspace: shell.Workspace,
                     settingsDirectory: scope.Subdir("PluginSettings"));
@@ -523,8 +523,8 @@ public sealed class T3_UiBundledPairwiseTests
                 await using var pluginService = new EditorPluginService(
                     pluginsRoot,
                     scope.FilePath("settings/plugins.json"),
-                    new PluginHostInfo(new Version(1, 0, 0), 2, "en"),
-                    defaultEnabledPluginIds: ["com.e2e.t323"],
+                    new PluginHostInfo(new Version(1, 0, 0), 3, "en"),
+                    isDefaultPlugin: plugin => plugin.Id is "com.e2e.t323",
                     workspace: shell.Workspace,
                     settingsDirectory: scope.Subdir("PluginSettings"));
                 window.AttachPlugins(pluginService);
@@ -596,7 +596,7 @@ public sealed class T3_UiBundledPairwiseTests
                     await using var ps1 = new EditorPluginService(
                         scope.Subdir("Plugins1"),
                         scope.FilePath("settings/s1.json"),
-                        new PluginHostInfo(new Version(1, 0, 0), 2, "en"),
+                        new PluginHostInfo(new Version(1, 0, 0), 3, "en"),
                         workspace: ws1,
                         settingsDirectory: scope.Subdir("PluginSettings1"));
                     await ps1.InitializeAsync(Token);
@@ -614,7 +614,7 @@ public sealed class T3_UiBundledPairwiseTests
                 await using (var ps2 = new EditorPluginService(
                     scope.Subdir("Plugins2"),
                     scope.FilePath("settings/s2.json"),
-                    new PluginHostInfo(new Version(1, 0, 0), 2, "en"),
+                    new PluginHostInfo(new Version(1, 0, 0), 3, "en"),
                     workspace: shell2.Workspace,
                     settingsDirectory: scope.Subdir("PluginSettings2")))
                 {
@@ -697,8 +697,8 @@ public sealed class T3_UiBundledPairwiseTests
                 await using var pluginService = new EditorPluginService(
                     pluginsRoot,
                     scope.FilePath("settings/plugins.json"),
-                    new PluginHostInfo(new Version(1, 0, 0), 2, "en"),
-                    defaultEnabledPluginIds: ["mda.hello", "mda.examples.api2-showcase"],
+                    new PluginHostInfo(new Version(1, 0, 0), 3, "en"),
+                    isDefaultPlugin: plugin => plugin.Id is "mda.hello" or "mda.examples.api2-showcase",
                     workspace: shell.Workspace,
                     settingsDirectory: scope.Subdir("PluginSettings"));
                 window.AttachPlugins(pluginService);
@@ -777,8 +777,8 @@ public sealed class T3_UiBundledPairwiseTests
                 await using var pluginService = new EditorPluginService(
                     pluginsRoot,
                     scope.FilePath("settings/plugins.json"),
-                    new PluginHostInfo(new Version(1, 0, 0), 2, "en"),
-                    defaultEnabledPluginIds: ["mda.examples.api2-showcase"],
+                    new PluginHostInfo(new Version(1, 0, 0), 3, "en"),
+                    isDefaultPlugin: plugin => plugin.Id is "mda.examples.api2-showcase",
                     workspace: shell.Workspace,
                     settingsDirectory: scope.Subdir("PluginSettings"));
                 window.AttachPlugins(pluginService);
