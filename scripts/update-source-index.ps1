@@ -67,9 +67,10 @@ try {
         @(Get-RepoFiles -Roots @('src/Mmd.Modern.App/Assets/Localization') -Patterns @('*.json', 'README.md')) + @(
         'src/Mmd.Modern.App/LICENSE.Pfim.txt',
         'scripts/localize-editor-static.py', 'scripts/update-source-index.ps1',
+        'scripts/distribution-notices.ps1', 'scripts/upscaling-manifest.ps1',
         'scripts/package-editor.ps1', 'scripts/package-source.ps1', 'scripts/stage-editor-crt.ps1', 'installer/MDA.iss'
     )
-    $guiVerification = @(Get-RepoFiles -Roots @('scripts/probes')) +
+    $guiVerification = @('scripts/test-distribution-notices.ps1') + @(Get-RepoFiles -Roots @('scripts/probes')) +
         @(Get-RepoFiles -Roots @('scripts') -Patterns @('verify*.ps1'))
 
     $expectedSupporting = [Collections.Generic.List[object]]::new()
@@ -95,6 +96,11 @@ try {
             path = $relative; project = 'Mmd.Modern.Formats'; role = 'product-support'; productModule = $formatsModule
         })
     }
+    $bulletProject = $index.projects | Where-Object name -eq 'Mmd.Modern.Physics.Bullet'
+    $expectedSupporting.Add([pscustomobject]@{
+        path = 'src/Mmd.Modern.Physics.Bullet/LICENSE.BulletCredits.txt'
+        project = $bulletProject.name; role = 'product-support'; productModule = $bulletProject.productModule
+    })
     $traditionalLicense = 'src/Mmd.Modern.Rendering.D3D9.Compatibility/LICENSE.MikuDanceStudio.txt'
     $traditionalProject = $index.projects | Where-Object name -eq 'Mmd.Modern.Rendering.D3D9.Compatibility'
     $expectedSupporting.Add([pscustomobject]@{

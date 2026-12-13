@@ -23,6 +23,11 @@ GitHub Pages renders the documentation using the [Minimal theme](https://github.
 - Original toon images are read from a local MMD directory explicitly selected by the user, and the images actually used are retained in the user's PMC project. They are not covered by the host's MIT license and are not bundled with MDA or the optional component. Their original terms remain applicable.
 - `src/Mmd.Modern.Formats/EmmReader.cs` adapts MikuDanceStudio's MIT `EmmFile` metadata parser (`third_party/mmeffect/src/mmeffect/emm_manager.{cpp,h}` at the same pinned commit above) into CPU-only managed C#. Its full MIT license notice is retained at `src/Mmd.Modern.Formats/LICENSE.MikuDanceStudio.txt` and copied alongside `Mmd.Modern.Formats` build and publish outputs (including Modern-only installations).
 
+## DirectX Shader Compiler (DXC)
+
+- [Microsoft DXC v1.8.2505.1](https://github.com/microsoft/DirectXShaderCompiler/releases/tag/v1.8.2505.1), archive and member hashes in `tools/dxc/manifest.json`. Both the executable and in-process compiler are used.
+- Keep `LICENSE-LLVM.txt`, `LICENSE-MIT.txt` and `LICENSE-MS.txt` beside `dxc.exe`, `dxcompiler.dll` and `dxil.dll`. The upstream ReleaseNotes maps `d3d12shader.h` to MIT and other files to LICENSE-LLVM. Review the separately included Microsoft terms for the actual distribution. Source copies are in `tools/dxc/licenses/`.
+
 ## FFmpeg (separate executable bundled with the installer)
 
 - Official source/documentation: https://ffmpeg.org/ ; license guidance: https://ffmpeg.org/legal.html .
@@ -90,6 +95,7 @@ Local adaptations: bounded CP932 reader with raw records; format-neutral immutab
 - `scripts/build-bullet.py` builds the vendored float32 core plus our C ABI wrapper. It excludes the upstream obsolete C API, enables the supported Windows aligned allocator, and never executes upstream build scripts.
 - `native/Mmd.Modern.Bullet/mmd_bullet.cpp` adapts PMX joint field mapping from nanoem's MIT component `nanoem/ext/physics_bullet.cc`, commit `30acffaa29f5d2eb9e997d69418f2e4b97b5894f`. No MPL emapp code is used.
 - Full Bullet and nanoem licenses in `src/Mmd.Modern.Physics.Bullet/LICENSE.Bullet.txt` and `LICENSE.Nanoem.txt` are copied alongside managed/native build and publish outputs. The C# backend uses our own ABI; Unity scaling and UMT runtime code are not included.
+- Both native builds select BulletCollision and BulletDynamics sources. Keep [the additional credits](src/Mmd.Modern.Physics.Bullet/LICENSE.BulletCredits.txt) beside both libraries, including the Real-Time Collision Detection credit from `btVoronoiSimplexSolver.cpp`, the Vehicle copyright and the GIMPACT attribution. The source headers retain component-specific terms. The alternative license files named in `Gimpact/gim_array.h` were not found in the pinned ZIP. Check those terms before redistribution.
 - Scope: native rigid-body/contact/joint solver, not a claim that all original MMD world settings, soft bodies, bone schedules, or cross-model physics are reproduced.
 
 ## Independent Bullet 2.75 soft-body solver and tinyxfileloader (2026-10-21)
