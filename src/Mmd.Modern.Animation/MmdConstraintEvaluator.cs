@@ -30,6 +30,7 @@ internal sealed class MmdConstraintEvaluator
     private Matrix4x4[] world = [];
     private IReadOnlyDictionary<int, Matrix4x4>? outsideParents;
 
+    internal FrozenAttachmentPose? Attachments { get; private set; }
     internal Vector3[] Translations => translations;
     internal Quaternion[] AnimationRotations => animationRotations;
 
@@ -52,11 +53,25 @@ internal sealed class MmdConstraintEvaluator
         }
     }
 
-    internal void Evaluate(Matrix4x4[] world, MorphPose? morphs, CharacterEvaluationOptions? options)
+    internal void Evaluate(Matrix4x4[] world, MorphPose? morphs, CharacterEvaluationOptions? options,
+        FrozenAttachmentPose? frozen = null)
     {
         Prepare(world, morphs);
         ValidateOptions(options);
-        EvaluatePhase(false, options); EvaluatePhase(true, options);
+        EvaluatePhase(false, options);
+        if (frozen is { PhysicsLocals.Length: > 0 })
+        {
+            // Replay the imported local matrices at the same phase. The completed
+            // world may already contain later grants, IK or a different parent.
+            // Slot switches can happen repeatedly. Keep the original imports immutable
+            // across switches, even when a control temporarily disables a driven bone.
+            if (Attachments is { } pose) pose.PhysicsLocals = frozen.PhysicsLocals;
+            foreach (var (index, local) in frozen.PhysicsLocals)
+                if (physicsDrivenBones.Contains(index)) locals[index] = local;
+            if (rig.MmdSchedule is { AfterPhysics.Layers.Length: > 0 })
+                foreach (var (index, _) in frozen.PhysicsLocals) ExtractPhysicsLocalPose(index);
+        }
+        EvaluatePhase(true, options);
     }
 
     internal void EvaluateBeforePhysics(Matrix4x4[] world, MorphPose? morphs, CharacterEvaluationOptions? options)
@@ -78,6 +93,7 @@ internal sealed class MmdConstraintEvaluator
     internal void Release()
     {
         world = [];
+        Attachments = null;
         morphs = null;
         outsideParents = null;
         physicsLocalPoses.Clear();
@@ -128,6 +144,13 @@ internal sealed class MmdConstraintEvaluator
             foreach (int index in reflectedBoneIndices) ImportReflectedLocal(physicsWorlds, index);
             if (needsPhysicsLocalPoses)
                 foreach (int index in reflectedBoneIndices) ExtractPhysicsLocalPose(index);
+        }
+        if (Attachments is { } pose && reflectedBoneIndices.Count > 0)
+        {
+            var imported = new (int, Matrix4x4)[reflectedBoneIndices.Count];
+            int slot = 0;
+            foreach (int index in reflectedBoneIndices) imported[slot++] = (index, locals[index]);
+            pose.PhysicsLocals = imported;
         }
         // Both evaluation schedules refresh worlds after applying any updated outside
         // parents and before their first IK or world-space consumer.
@@ -212,6 +235,8 @@ internal sealed class MmdConstraintEvaluator
             }
         }
         outsideParents = options?.OutsideParents;
+        Attachments = options is { CaptureFrozenAttachments: true } && (rig.HasConstraints || options.PhysicsDrivenBoneIndices is not null)
+            ? new(rig.Bones.Count, options) : null;
         if (outsideParents is not null)
         {
             if (outsideParents is Dictionary<int, Matrix4x4> parentDict)
@@ -395,10 +420,13 @@ internal sealed class MmdConstraintEvaluator
             // replaces its ordinary parent; our locals encode R*T(restOffset+delta).
             var relative = locals[index]; relative.Translation -= rig.LocalRestPositions[index];
             world[index] = relative * external;
+            if (Attachments is { } pose) pose.Subjects[index] = index;
         }
         else
         {
             world[index] = parent < 0 ? locals[index] : locals[index] * world[parent];
+            if (Attachments is { } pose)
+                pose.Subjects[index] = parent >= 0 ? pose.Subjects[parent] : ordinaryParent ? FrozenAttachmentPose.NoParent : -1;
             if (!ordinaryParent && parent < 0 && outsideParents?.TryGetValue(-1, out var modelParent) == true) world[index] *= modelParent;
         }
     }
@@ -443,6 +471,7 @@ internal sealed class MmdConstraintEvaluator
     {
         int count = ik.Links.Count;
         if (count == 0 || ik.Iterations == 0) return;
+        Attachments?.ObserveIk(controller, ik);
         Vector3 mmdGoal = world[controller].Translation;
         if (ikPreviousAngles.Length < count)
         {

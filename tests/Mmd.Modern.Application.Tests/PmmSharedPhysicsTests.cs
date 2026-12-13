@@ -9,6 +9,42 @@ namespace Mmd.Modern.Application.Tests;
 
 public sealed class PmmSharedPhysicsTests
 {
+    [Theory]
+    [InlineData(0, 0, 0)]
+    [InlineData(9, 9, 0)]
+    [InlineData(10, 10, 0)]
+    [InlineData(11, 10, 1)]
+    [InlineData(12, 10, 2)]
+    public void FixedBudgetKeepsOnlyTheFractionalRemainder(int requested, int solved, int discarded)
+    {
+        var backend = new TrackingSharedBackend();
+        using var playback = Playback(backend);
+        playback.Seek(0);
+        double frame = requested * .25 + .125;
+        playback.Advance(frame, frame / 30);
+        Assert.Equal(solved, backend.Steps);
+        Assert.Equal(solved, playback.PhysicsLastStepCount);
+        Assert.Equal(discarded / 120d, playback.PhysicsDiscardedSeconds, 12);
+        playback.Advance(frame, 0);
+        Assert.Equal(0, playback.PhysicsLastStepCount);
+        playback.Advance(frame + .125, 1d / 240);
+        Assert.Equal(1, playback.PhysicsLastStepCount);
+        Assert.Equal(solved + 1, backend.Steps);
+        Assert.Equal(discarded / 120d, playback.PhysicsDiscardedSeconds, 12);
+    }
+
+    [Fact]
+    public void ExplicitElapsedTimeLimitsThePhysicsBudget()
+    {
+        var backend = new TrackingSharedBackend();
+        using var playback = Playback(backend);
+        playback.Seek(0);
+        playback.Advance(4, 1d / 120);
+        Assert.Equal(4, playback.CurrentFrame);
+        Assert.Equal(1, backend.Steps);
+        Assert.Equal(0, playback.PhysicsDiscardedSeconds);
+    }
+
     [Fact]
     public void TwoPmmActorsAdvanceOneWorldAt120HzAndReportWorldStepsOnce()
     {

@@ -79,7 +79,8 @@ public sealed partial class SceneProjectSession
         double sourceClock = animation.CurrentFrame;
         long sourceEpoch = stateEpoch;
         bool defer = deferVertexSkinning;
-        return new((provider, token) => new SceneProjectSession(next, provider, sourceClock, token, defer)
+        var sourcePhysics = physics;
+        return new((provider, token) => new SceneProjectSession(next, sourcePhysics.ForPreview(provider), sourceClock, token, defer)
             { isDetachedInteractivePoseOwner = true },
             source => ReferenceEquals(source, this) && !disposed && !editing
                 && ReferenceEquals(content, sourceContent) && ReferenceEquals(animation, sourceAnimation)

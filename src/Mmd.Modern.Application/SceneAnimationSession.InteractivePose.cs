@@ -103,11 +103,11 @@ public sealed partial class SceneAnimationSession
             // Every sample uses the captured timeline clock. Shared worlds include every actor so
             // collision contacts, frozen colliders and kinematic targets remain a coherent batch.
             for (int step = 0; step < steps; step++)
-                EvaluateSharedBoundary(next, sharedWorld!, CurrentFrame, CurrentFrame, reset: false, step: true, token,
+                EvaluateSharedBoundary(next, sharedWorld!, new(CurrentFrame, CurrentFrame, BoundaryAction.Step), token,
                     interactiveObjectId: objectId, localBoneOverrides: overrides, activeActors: active,
                     deferRigidSkinning: step + 1 < steps, boundaryGraph: graph);
             if (steps == 0)
-                EvaluateSharedBoundary(next, sharedWorld!, CurrentFrame, CurrentFrame, reset: false, step: false, token,
+                EvaluateSharedBoundary(next, sharedWorld!, new(CurrentFrame, CurrentFrame, BoundaryAction.Reflect), token,
                     interactiveObjectId: objectId, localBoneOverrides: overrides, activeActors: active, boundaryGraph: graph);
             OriginalFrameScene composed;
             using (PoseEvaluationMetrics.Measure("interactive.compose")) composed = Compose(next, published);

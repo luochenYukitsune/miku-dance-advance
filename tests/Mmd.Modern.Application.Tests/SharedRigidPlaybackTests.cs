@@ -316,6 +316,13 @@ public sealed partial class SharedRigidPlaybackTests
         var entries=(Array)((Array)type.GetField("entries",flags)!.GetValue(session)!).Clone();
         var world=type.GetField("sharedWorld",flags)!.GetValue(session);
         var boundary=type.GetMethod("EvaluateSharedBoundary",flags)!;
+        var clock=boundary.GetParameters()[2].ParameterType;
+        var action=clock.GetProperty("Action")!.PropertyType;
+        void Evaluate(double target,double prior,string kind)
+        {
+            var input=Activator.CreateInstance(clock,target,prior,Enum.Parse(action,kind));
+            boundary.Invoke(session,[entries,world,input,Token,false,null,null,null,false,null]);
+        }
         double frame=Math.Max(session.CurrentFrame,Math.Min(session.DurationFrames,session.CurrentFrame+elapsed*30));
         double effectiveElapsed=(frame-session.CurrentFrame)/30;
         double available=(double)type.GetField("sharedAccumulator",flags)!.GetValue(session)!+effectiveElapsed;
@@ -325,7 +332,7 @@ public sealed partial class SharedRigidPlaybackTests
         for(int i=0;i<steps;i++)
         {
             double next=sample+CharacterPhysicsSession.FixedStepSeconds*30;
-            boundary.Invoke(session,[entries,world,next,sample,false,true,Token,false,null,null,null,false,null]); sample=next;
+            Evaluate(next,sample,"Step"); sample=next;
         }
         // Preserve the established bounded catch-up contract: skipped substeps advance the
         // sample clock without solving. Reflect final animation against that held physical
@@ -336,7 +343,7 @@ public sealed partial class SharedRigidPlaybackTests
             entry.GetType().GetProperty("Controller")!.GetValue(entry) is CharacterAnimationController controller
             &&controller.DurationFrames>solved&&controller.DurationFrames<=sample);
         if(frame!=sample || steps==0 || requested>steps || crossedEnd)
-            boundary.Invoke(session,[entries,world,frame,crossedEnd?solved:sample,false,false,Token,false,null,null,null,false,null]);
+            Evaluate(frame,crossedEnd?solved:sample,"Reflect");
         var composed=(OriginalFrameScene)type.GetMethod("Compose",flags)!.Invoke(session,[entries,session.Frame])!;
         type.GetField("entries",flags)!.SetValue(session,entries);
         type.GetField("published",flags)!.SetValue(session,composed);

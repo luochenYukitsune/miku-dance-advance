@@ -83,7 +83,7 @@ public sealed class SoftLifecycleTests
         // Each bone world remains invertible, while the equal-weight vertex map collapses X/Y.
         Assert.Throws<NotSupportedException>(() => controller.RefreshFrozenOutsideParents(
             Parents(Matrix4x4.Identity, Matrix4x4.CreateScale(-1, -1, 1))));
-        Assert.Same(before.Surface, controller.SampleAt(60).Surface);
+        Assert.Same(before.Surface, controller.CurrentSample.Surface);
         Assert.Equal(worlds, controller.BoneWorldMatrices); Assert.Equal(resets, soft.Resets); Assert.Equal(steps, soft.Steps);
         var valid = controller.RefreshFrozenOutsideParents(Parents(Matrix4x4.CreateTranslation(1, 0, 0), Matrix4x4.Identity));
         Assert.NotSame(before.Surface, valid.Surface);
@@ -122,7 +122,7 @@ public sealed class SoftLifecycleTests
         Assert.Equal(1, old.DisposeCount); Assert.Equal(0, candidate.DisposeCount);
         Assert.Equal(1, soft.BatchCalls); Assert.Equal(candidate.GetBodyWorldTransform(0), Assert.Single(soft.Rigids));
         foreach (int id in new[] { 4, 5, 6 })
-            Assert.Equal(before.Surface.Snapshot.Vertices[id], controller.SampleAt(3).Surface.Snapshot.Vertices[id]);
+            Assert.Equal(before.Surface.Snapshot.Vertices[id], controller.CurrentSample.Surface.Snapshot.Vertices[id]);
         Assert.Equal(resets, soft.Resets); Assert.Equal(steps, soft.Steps);
         controller.Advance(3.125, 1d / 240);
         Assert.Equal(steps + 1, soft.Steps); Assert.Equal(resets, soft.Resets);
@@ -143,7 +143,7 @@ public sealed class SoftLifecycleTests
         soft.FailSample = failure == "sample"; soft.FailBatch = failure == "proxy";
         Assert.Throws<InvalidOperationException>(() => controller.EnablePhysicsAt(candidate, 3));
         Assert.Equal(1, candidate.DisposeCount); Assert.Equal(0, old.DisposeCount);
-        Assert.Same(before.Surface, controller.SampleAt(3).Surface);
+        Assert.Same(before.Surface, controller.CurrentSample.Surface);
         Assert.Equal(proxies, soft.Rigids); Assert.Equal(resets, soft.Resets); Assert.Equal(steps, soft.Steps);
         soft.FailSample = soft.FailBatch = false;
         controller.Advance(4, 1d / 30); Assert.True(soft.Steps > steps); Assert.True(old.Steps > 0);
@@ -157,7 +157,7 @@ public sealed class SoftLifecycleTests
         var before = controller.Advance(3, .1); int resets = soft.Resets, steps = soft.Steps;
         var candidate = new SceneAnimationSessionTests.FallingBackend();
         Assert.Throws<InvalidOperationException>(() => controller.EnablePhysicsAt(candidate, 0));
-        Assert.Equal(1, candidate.DisposeCount); Assert.Same(before.Surface, controller.SampleAt(3).Surface);
+        Assert.Equal(1, candidate.DisposeCount); Assert.Same(before.Surface, controller.CurrentSample.Surface);
         Assert.Equal(resets, soft.Resets); Assert.Equal(steps, soft.Steps); Assert.Equal(0, soft.BatchCalls);
     }
 

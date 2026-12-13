@@ -167,9 +167,9 @@ public sealed partial class SceneAnimationSession
         if (UsesPhysicsBackend(backend))
             throw new InvalidOperationException("A candidate shared world requires a newly owned backend; the active world cannot be reused.");
         var candidate = new SharedCharacterPhysicsSession(backend);
-        var status = new CharacterAnimationController.SharedPhysicsStatus(candidate.BackendName, candidate.Diagnostics);
         try
         {
+            var status = new CharacterAnimationController.SharedPhysicsStatus(candidate.BackendName, candidate.Diagnostics);
             foreach (var entry in source)
             {
                 if (entry.Controller is not { } controller || entry.Motion is not { PhysicsEnabled: true } motion
@@ -182,11 +182,13 @@ public sealed partial class SceneAnimationSession
                     controller.ResetSharedCoupledSoftBodies(candidate, entry.Object.Id, entry.Object.World, pending);
                 if (sharedWorldGravity is { } gravity) candidate.SetGravity(gravity);
                 var pose = pending.Complete(pending.BeforePhysicsBoneWorlds, SharedSoftRigidWorlds(entry, candidate));
+                controller.CommitSharedSolve();
+                AnchorStoppedActor(entry, candidate);
                 controller.AttachSharedPhysics(status);
                 int index = Array.IndexOf(source, entry);
                 source[index] = entry with { LocalFrame = SharedLocalFrame(entry, pose) };
             }
-            sharedStatus = status; sharedAccumulator = 0; sharedSampleFrame = frame;
+            sharedStatus = status; sharedAccumulator = 0; sharedSampleFrame = PhysicsOrigin(frame);
             return candidate;
         }
         catch { foreach (var entry in source) entry.Controller?.DetachSharedPhysics(); candidate.Dispose(); throw; }
@@ -207,53 +209,21 @@ public sealed partial class SceneAnimationSession
     private OriginalFrameScene EvaluateShared(double frame, double elapsed, bool reset, CancellationToken token)
     {
         token.ThrowIfCancellationRequested(); var world = sharedWorld!;
-        var next = (Entry[])entries.Clone(); int stepCount = 0;
+        var next = (Entry[])entries.Clone();
+        var plan = reset ? default : PlaybackStepPlan.Create(sharedAccumulator, elapsed);
+        double grid = reset ? frame : sharedSampleFrame;
         try
         {
             if (reset)
-            {
-                EvaluateSharedBoundary(next, world, frame, sharedSampleFrame, reset: true, step: false, token);
-                sharedAccumulator = 0; sharedSampleFrame = frame; sharedStatus!.DiscardedSeconds = 0;
-            }
+                EvaluateSharedBoundary(next, world, new(frame, sharedSampleFrame, BoundaryAction.Reset), token);
             else
             {
-                double available = sharedAccumulator + elapsed;
-                int requested = (int)Math.Floor((available + 1e-12) / CharacterPhysicsSession.FixedStepSeconds);
-                int steps = Math.Min(CharacterPhysicsSession.MaximumSubsteps, requested);
                 bool deferPlaybackSkins = !coupledSoftBodies
                     && next.All(entry => entry.Controller?.SoftBodiesEnabled != true && entry.Motion?.Model.SoftBodies.Count is not > 0);
-                for (int i = 0; i < steps; i++)
-                {
-                    double target = sharedSampleFrame + CharacterPhysicsSession.FixedStepSeconds * FramesPerSecond;
-                    // Keep every 120Hz bone/control/physics boundary. Only the final displayed
-                    // boundary needs vertices and outlines; exact remainder sampling below may
-                    // follow the last physical step. Predict with the same discard arithmetic.
-                    double finalSample = target + (requested - steps) * CharacterPhysicsSession.FixedStepSeconds * FramesPerSecond;
-                    bool finalReflection = i + 1 == steps && (frame != finalSample || CrossesUncompletedActorEnd(next, target, finalSample));
-                    EvaluateSharedBoundary(next, world, target, sharedSampleFrame, reset: false, step: true, token,
-                        deferRigidSkinning: deferPlaybackSkins && (i + 1 < steps || finalReflection));
-                    sharedSampleFrame = target; stepCount++;
-                }
-                double solvedSampleFrame = sharedSampleFrame;
-                sharedAccumulator = Math.Max(0, available - requested * CharacterPhysicsSession.FixedStepSeconds);
-                if (requested > steps)
-                {
-                    double discarded = (requested - steps) * CharacterPhysicsSession.FixedStepSeconds;
-                    sharedSampleFrame += discarded * FramesPerSecond; sharedStatus!.DiscardedSeconds += discarded;
-                }
-                // The timeline can end between physical ticks. Update animation at that exact time,
-                // while holding the last completed physical state; never invent an extra solver step.
-                // A capped catch-up may jump over an actor's last authored frame. Complete that
-                // end pose with the held solver state before a later tick treats it as frozen;
-                // no discarded physical step is reintroduced and no failed owner is recovered.
-                bool crossedEnd = CrossesUncompletedActorEnd(next, solvedSampleFrame, sharedSampleFrame);
-                // Capped catch-up advances the shared timeline past discarded physical ticks.
-                // Reflect authored animation at the displayed clock with the held solved state,
-                // even when that clock equals the adjusted sharedSampleFrame. Deferred visual
-                // leaves otherwise retain the final physical tick's earlier animation frame.
-                if (frame != sharedSampleFrame || requested == 0 || requested > steps || crossedEnd)
-                    EvaluateSharedBoundary(next, world, frame, crossedEnd ? solvedSampleFrame : sharedSampleFrame,
-                        reset: false, step: false, token);
+                var timing = ContinueAfterMotionEnd ? PlaybackTiming.Realtime : PlaybackTiming.Editor;
+                grid = plan.Execute(grid, frame, timing, next, static entry => entry.Controller,
+                    clock => EvaluateSharedBoundary(next, world, clock, token,
+                        deferRigidSkinning: deferPlaybackSkins && clock.Intermediate));
             }
             // A partially sampled preview is not a publishable frame. Retain the last complete
             // frame for fault diagnostics; the first actual reader completes and composes it.
@@ -261,9 +231,12 @@ public sealed partial class SceneAnimationSession
             var composed = incomplete ? published : Compose(next, published);
             var nextStates = incomplete ? states : CaptureStates(next, frame);
             token.ThrowIfCancellationRequested();
-            sharedStatus!.LastStepCount = stepCount; sharedStatus.IsFaulted = false;
-            foreach (var status in controlledStatuses) { status.LastStepCount = stepCount; status.IsFaulted = false; status.DiscardedSeconds = sharedStatus.DiscardedSeconds; }
-            entries = next; published = composed; states = nextStates; CurrentFrame = frame;
+            sharedSampleFrame = grid;
+            sharedAccumulator = plan.RemainderSeconds;
+            sharedStatus!.DiscardedSeconds = reset ? 0 : sharedStatus.DiscardedSeconds + plan.DiscardedSeconds;
+            sharedStatus.LastStepCount = plan.Steps; sharedStatus.IsFaulted = false;
+            foreach (var status in controlledStatuses) { status.LastStepCount = plan.Steps; status.IsFaulted = false; status.DiscardedSeconds = sharedStatus.DiscardedSeconds; }
+            entries = next; published = composed; states = nextStates; PublishClock(frame, elapsed, reset);
             if (reset) previewLeaves.Clear();
             else if (previewWorking is not null) previewLeaves = previewWorking;
             ClearFault();
@@ -271,10 +244,6 @@ public sealed partial class SceneAnimationSession
         }
         catch (Exception error) { MarkFault(error); sharedStatus!.IsFaulted = true; foreach (var status in controlledStatuses) status.IsFaulted = true; throw; }
     }
-
-    private static bool CrossesUncompletedActorEnd(Entry[] source, double solvedFrame, double skippedFrame)
-        => skippedFrame > solvedFrame && source.Any(entry => entry.Controller is { } controller
-            && controller.DurationFrames > solvedFrame && controller.DurationFrames <= skippedFrame);
 
     // A fixed-clock gesture changes only each entry's completed pose. Its validated attachment
     // topology and actor indices therefore belong to the request, while effective parent matrices
@@ -491,35 +460,6 @@ public sealed partial class SceneAnimationSession
         return parents;
     }
 
-    private static IReadOnlyList<Matrix4x4> ResolvePhase1ParentBoneWorlds(Entry parentEntry, int parentBoneIndex,
-        IReadOnlyList<Matrix4x4>? prepared, IReadOnlySet<int>? parentDisabled, Matrix4x4[]? resetAfterPhysicsWorlds)
-    {
-        var parentController = parentEntry.Controller!;
-        if (parentDisabled is not null && parentController.IsBoneAffectedByAfterPhysics(parentBoneIndex))
-        {
-            if (resetAfterPhysicsWorlds is not null) return resetAfterPhysicsWorlds;
-            if (parentController.BoneWorldMatrices.Count == parentEntry.Motion!.Model.Bones.Count)
-                return parentController.BoneWorldMatrices;
-        }
-        return prepared ?? parentController.BoneWorldMatrices;
-    }
-
-    private static Matrix4x4[]? EnsureResetAfterPhysicsParentWorlds(Entry[] source, int parentIndex,
-        IReadOnlySet<int>?[] physicalDisabledByIndex, Matrix4x4[]?[] resetAfterPhysicsWorldsByIndex,
-        double frame, Guid? interactiveObjectId, IReadOnlyDictionary<int, BoneLocalTransform>? localBoneOverrides)
-    {
-        if (resetAfterPhysicsWorldsByIndex[parentIndex] is { } existing) return existing;
-        var parentEntry = source[parentIndex];
-        var parentController = parentEntry.Controller!;
-        var parentMotion = parentEntry.Motion!;
-        var parentOverrides = interactiveObjectId == parentEntry.Object.Id ? localBoneOverrides : null;
-        var sampled = parentController.SampleResetPostAfterPhysicsBoneWorlds(
-            Math.Min(frame, parentController.DurationFrames),
-            parentMotion.IkEnabled, parentMotion.MorphsEnabled, physicalDisabledByIndex[parentIndex]!, parentOverrides);
-        resetAfterPhysicsWorldsByIndex[parentIndex] = sampled;
-        return sampled;
-    }
-
     private OriginalFrameScene? EvaluateNonPhysicalAfterPhysics(Entry entry, NonPhysicalAttachedState info,
         Dictionary<int, Matrix4x4> afterParents, Guid? interactiveObjectId, bool deferRigidSkinning)
     {
@@ -542,7 +482,7 @@ public sealed partial class SceneAnimationSession
             if (pmmControls is not null)
             {
                 if (controller.RefreshSharedFrozenOutsideParents(afterParents, deferSkinning: false))
-                    return SharedLocalFrame(entry, controller.SampleAt(info.Local, motion.IkEnabled, motion.MorphsEnabled));
+                    return SharedLocalFrame(entry, controller.CurrentSample);
                 return null;
             }
             return SharedLocalFrame(entry, controller.RefreshFrozenOutsideParents(afterParents));
@@ -607,18 +547,19 @@ public sealed partial class SceneAnimationSession
         catch { }
     }
 
-    private void EvaluateSharedBoundary(Entry[] source, SharedCharacterPhysicsSession world, double frame, double prior,
-        bool reset, bool step, CancellationToken token, bool initializing = false,
+    private void EvaluateSharedBoundary(Entry[] source, SharedCharacterPhysicsSession world, BoundaryClock clock,
+        CancellationToken token, bool initializing = false,
         Guid? interactiveObjectId = null, IReadOnlyDictionary<int, BoneLocalTransform>? localBoneOverrides = null,
         IReadOnlySet<Guid>? activeActors = null, bool deferRigidSkinning = false, SharedBoundaryGraph? boundaryGraph = null)
     {
+        double frame = clock.Frame;
+        bool reset = clock.Reset;
         if (deferRigidSkinning && (reset || coupledSoftBodies
             || source.Any(entry => entry.Controller?.SoftBodiesEnabled == true)))
             throw new InvalidOperationException("Deferred rigid skinning requires a rigid-only non-reset boundary.");
-        var clock = new BoundaryClock(frame, prior, reset, step);
         var activeParents = boundaryGraph?.Parents ?? ControlParents(frame);
         var topology = boundaryGraph?.Topology ?? GetSharedBoundaryTopology(source, activeParents);
-        using var poses = new BoundaryPoses(source.Length, reset, activeParents.Length > 0);
+        using var poses = new BoundaryPoses(source.Length, clock, activeParents.Length > 0);
         // A pure visual leaf supplies no input to this unpublished physical boundary.
         // Recompute this set at every clock: PMM can attach/detach actors mid-advance.
         var requiredParents = (deferRigidSkinning || previewWorking is not null) && !initializing && !interactiveObjectId.HasValue
@@ -635,10 +576,10 @@ public sealed partial class SceneAnimationSession
                     ControlGroundParents(entry.Object.Id, frame), (parentIdx, _) => preview[source[parentIdx].Object.Id]);
                 preview.Add(entry.Object.Id, controller.PreviewCoupledBoundary(Math.Min(frame, controller.DurationFrames),
                     entry.Motion!.IkEnabled, entry.Motion.MorphsEnabled, parents, ControlDisabled(entry.Object.Id, frame),
-                    !initializing && !reset && prior >= controller.DurationFrames, ControlTrackWindows(entry.Object.Id, frame)));
+                    !initializing && clock.CanFreeze(controller, ContinueAfterMotionEnd), ControlTrackWindows(entry.Object.Id, frame)));
             }
         }
-        if (!initializing) ApplyControlGravity(source, frame, reset, step);
+        if (!initializing && !clock.DisplayOnly) ApplyControlGravity(source, frame, reset, clock.Step);
         // Preserve membership at the start of an uncontrolled boundary, including when a
         // later actor invokes user code. PMM-controlled actors consult their live world.
         bool[]? physicalAtBoundary = null;
@@ -659,7 +600,7 @@ public sealed partial class SceneAnimationSession
             && AreControllersParallelSafe(source);
         if (canParallelBoundary)
             PrepareSharedBoundaryLevelsParallel(source, world, topology, boundaryGraph, physicalAtBoundary, requiredParents,
-                frame, prior, reset, initializing, deferRigidSkinning, maxDegree, poses);
+                clock, initializing, deferRigidSkinning, maxDegree, poses);
         else
             PrepareSharedBoundarySerial(source, world, topology, boundaryGraph, physicalAtBoundary, requiredParents,
                 clock, initializing, deferRigidSkinning, poses,
@@ -674,12 +615,11 @@ public sealed partial class SceneAnimationSession
             CompleteAttachedPosesSerial(source, world, topology, boundaryGraph, clock, deferRigidSkinning, poses, results, interactiveObjectId);
     }
 
-    private OriginalFrameScene? ApplyPhase1OutsideParents(Entry entry, double local, bool frozen, bool attached,
-        bool physical, bool deferFrozenSkin, bool trackWindowChanged, Dictionary<int, Matrix4x4>? parents,
+    private OriginalFrameScene? ApplyNonPhysicalParents(Entry entry, bool frozen, bool attached,
+        bool deferFrozenSkin, bool trackWindowChanged, Dictionary<int, Matrix4x4>? parents,
         out bool fullEvalFrozen, out bool sampleFrozen, out bool publishedFrozenDisplay)
     {
         var controller = entry.Controller!;
-        var motion = entry.Motion!;
         fullEvalFrozen = frozen && (attached || pmmControls is not null)
             && controller.RequiresFullEvaluationForFrozenOutsideParents(parents, trackWindowChanged);
         sampleFrozen = frozen && !fullEvalFrozen;
@@ -692,10 +632,10 @@ public sealed partial class SceneAnimationSession
         if (pmmControls is not null && frozen)
         {
             bool updated = controller.RefreshSharedFrozenOutsideParents(parents ?? [], deferFrozenSkin);
-            if (updated && !physical)
+            if (updated)
             {
                 publishedFrozenDisplay = true;
-                return LocalFrameIfPoseChanged(entry, controller.SampleAt(local, motion.IkEnabled, motion.MorphsEnabled));
+                return LocalFrameIfPoseChanged(entry, controller.CurrentSample);
             }
             return null;
         }
@@ -705,11 +645,8 @@ public sealed partial class SceneAnimationSession
             else
             {
                 var refreshed = controller.RefreshFrozenOutsideParents(parents!);
-                if (!physical)
-                {
-                    publishedFrozenDisplay = true;
-                    return LocalFrameIfPoseChanged(entry, refreshed);
-                }
+                publishedFrozenDisplay = true;
+                return LocalFrameIfPoseChanged(entry, refreshed);
             }
             return null;
         }
@@ -739,12 +676,24 @@ public sealed partial class SceneAnimationSession
         return SharedLocalFrame(entry, item.Pose.Complete(boneWorlds, softRigidWorlds, clock.SoftElapsed(item.Physics.Frozen), afterParents));
     }
 
+    private void AnchorStoppedActor(Entry entry, SharedCharacterPhysicsSession? candidate = null)
+    {
+        if (!ContinueAfterMotionEnd)
+            entry.Controller!.AnchorStoppedActor(candidate ?? ActorWorld(entry, sharedWorld)!, entry.Object.Id);
+    }
+
     private void CommitPendingSampleCompletion(Entry[] source,
         PendingPhysicsPose item,
-        OriginalFrameScene? completedFrame, double frame, bool deferRigidSkinning)
+        OriginalFrameScene? completedFrame, BoundaryClock clock, bool deferRigidSkinning)
     {
-        if (deferRigidSkinning) return;
         var entry = source[item.Index];
+        double frame = clock.Frame;
+        if (clock.Reset || clock.Step) entry.Controller!.CommitSharedSolve();
+        // Reset and stabilization can complete the last pose without crossing the end.
+        // Once frozen, only the solver tick can advance the collider's reference.
+        if (!item.Physics.Frozen)
+            AnchorStoppedActor(entry);
+        if (deferRigidSkinning) return;
         if (item.DeferPreview)
         {
             previewWorking![entry.Object.Id] = Math.Min(frame, entry.Controller!.DurationFrames);
@@ -798,10 +747,12 @@ public sealed partial class SceneAnimationSession
 
     private void PrepareSharedBoundaryLevelsParallel(Entry[] source, SharedCharacterPhysicsSession? world,
         SharedBoundaryTopology topology, SharedBoundaryGraph? boundaryGraph, bool[]? physicalAtBoundary,
-        HashSet<Guid>? requiredParents, double frame, double prior, bool reset, bool initializing,
+        HashSet<Guid>? requiredParents, BoundaryClock clock, bool initializing,
         bool deferRigidSkinning, int maxDegree,
         BoundaryPoses poses)
     {
+        double frame = clock.Frame;
+        bool reset = clock.Reset;
         bool physicalPreviewSwitchEnabled = previewWorking is not null && !deferRigidSkinning && !initializing && !reset
             && requiredParents is not null && AppContext.TryGetSwitch(PhysicalPreviewSwitch, out bool enabled) && enabled;
         var levelWork = new List<Phase1LevelWorkItem>();
@@ -816,7 +767,7 @@ public sealed partial class SceneAnimationSession
                 var controller = entry.Controller;
                 if (controller is null) continue;
                 double local = Math.Min(frame, controller.DurationFrames);
-                bool frozen = !initializing && !reset && prior >= controller.DurationFrames;
+                bool frozen = !initializing && clock.CanFreeze(controller, ContinueAfterMotionEnd);
                 var bindings = topology.BindingsByIndex[index];
                 var parentIndices = topology.ParentActorIndicesByBinding[index];
                 var groundParents = boundaryGraph is not null ? boundaryGraph.GroundByIndex[index] : ControlGroundParents(entry.Object.Id, frame);
@@ -851,24 +802,14 @@ public sealed partial class SceneAnimationSession
                             poses.HasBeforeParents[index] = true;
                         }
                         if (!deferRigidSkinning) previewWorking?.Remove(entry.Object.Id);
-                        poses.PreparedWorlds[index] = controller.BoneWorldMatrices;
                         continue;
                     }
                 }
 
-                // Warm lazy after-physics bone maps and reset post-physics parent palettes on the
-                // calling thread before launching level workers that may share the same parent actor.
+                // Initialize lazy maps and any reset palette on the caller thread.
+                // Workers in this level only read samples from completed parent levels.
                 for (int b = 0; b < bindings.Length; b++)
-                {
-                    int parentIdx = parentIndices[b];
-                    if (poses.DisabledBones[parentIdx] is not null
-                        && source[parentIdx].Controller!.IsBoneAffectedByAfterPhysics(bindings[b].ParentBoneIndex)
-                        && reset)
-                    {
-                        _ = EnsureResetAfterPhysicsParentWorlds(source, parentIdx,
-                            poses.DisabledBones, poses.ResetParentWorlds!, frame, null, null);
-                    }
-                }
+                    _ = poses.WorldsForChild(source, parentIndices[b], bindings[b].ParentBoneIndex);
 
                 var disabled = physical
                     ? (boundaryGraph?.DisabledByIndex[index] ?? (pmmControls is null ? EmptyDisabledBones : ControlDisabled(entry.Object.Id, frame)))
@@ -895,24 +836,21 @@ public sealed partial class SceneAnimationSession
                     bool attached = hasBindings || item.GroundParents.Length != 0;
                     Dictionary<int, Matrix4x4>? parents = attached
                         ? BuildBoundaryOutsideParents(source, entry, item.Bindings, item.ParentIndices, item.GroundParents,
-                            (parentIdx, parentBone) => ResolvePhase1ParentBoneWorlds(source[parentIdx], parentBone,
-                                poses.PreparedWorlds[parentIdx], poses.DisabledBones[parentIdx],
-                                poses.ResetParentWorlds?[parentIdx]))
+                            (parentIdx, parentBone) => poses.WorldsForChild(source, parentIdx, parentBone))
                         : null;
                     if (attached || pmmControls is not null)
                     {
                         phase1ParentsOut[w] = parents;
                         hasPhase1ParentsOut[w] = true;
                     }
-                    bool deferFrozenSkin = deferRigidSkinning || controller.HasUnpublishedRigidBonePose;
-                    if (ApplyPhase1OutsideParents(entry, item.LocalFrame, item.Frozen, attached, item.Physical, deferFrozenSkin,
-                        item.TrackWindowChanged, parents, out bool fullEvalFrozen, out bool sampleFrozen, out bool publishedFrozenDisplay) is { } frozenFrame)
-                    {
-                        localFrames[w] = frozenFrame;
-                    }
-
                     if (!item.Physical)
                     {
+                        bool deferFrozenSkin = deferRigidSkinning || controller.HasUnpublishedRigidBonePose;
+                        if (ApplyNonPhysicalParents(entry, item.Frozen, attached, deferFrozenSkin,
+                            item.TrackWindowChanged, parents, out bool fullEvalFrozen, out bool sampleFrozen, out bool publishedFrozenDisplay) is { } frozenFrame)
+                        {
+                            localFrames[w] = frozenFrame;
+                        }
                         if (!initializing && !reset && !item.TrackWindowChanged && !fullEvalFrozen
                             && controller.TryRetainCompleteRigidPlaybackPose(item.LocalFrame, motion.IkEnabled, motion.MorphsEnabled))
                         {
@@ -926,8 +864,8 @@ public sealed partial class SceneAnimationSession
                     }
                     else
                     {
-                        preparations[w] = controller.BeginSharedPhysicsSample(item.LocalFrame, motion.IkEnabled, motion.MorphsEnabled,
-                            item.Disabled, sampleFrozen, null);
+                        preparations[w] = controller.BeginWorldSample(item.LocalFrame, motion.IkEnabled, motion.MorphsEnabled,
+                            item.Disabled!, item.Frozen, parents, item.TrackWindowChanged);
                     }
                 }
 
@@ -949,7 +887,6 @@ public sealed partial class SceneAnimationSession
                         if (nonPhysicalAttachedOut[w] is { } attachedState)
                             poses.NonPhysicalAttachments![index] = attachedState;
                         if (!deferRigidSkinning) previewWorking?.Remove(entry.Object.Id);
-                        poses.PreparedWorlds[index] = controller.BoneWorldMatrices;
                     }
                     else
                     {
@@ -957,7 +894,8 @@ public sealed partial class SceneAnimationSession
                         bool deferPreview = physicalPreviewSwitchEnabled && !item.Frozen
                             && item.Bindings.Length == 0 && item.GroundParents.Length == 0
                             && item.LocalFrame < controller.DurationFrames;
-                        poses.AddPhysical(index, entry.Object.Id, preparation, item.Disabled!, item.Frozen, !initializing, deferPreview);
+                        poses.AddPhysical(index, entry, preparation, item.Disabled!,
+                            !initializing && ShouldApplyMotionImpulses(controller, frame), deferPreview);
                         preparations[w] = null; // The boundary now owns this worker's preparation.
                     }
                 }
@@ -1027,7 +965,7 @@ public sealed partial class SceneAnimationSession
                 int index = item.EntryIndex;
                 if (item.PendingSlot >= 0)
                 {
-                    CommitPendingSampleCompletion(source, poses.Physical[item.PendingSlot], completeFrames[w], clock.Frame, deferRigidSkinning);
+                    CommitPendingSampleCompletion(source, poses.Physical[item.PendingSlot], completeFrames[w], clock, deferRigidSkinning);
                 }
                 else if (updatedOut[w])
                 {
@@ -1061,6 +999,8 @@ public sealed partial class SceneAnimationSession
                 var definition = PmxCharacterPhysicsAdapter.Convert(motion.Model).Definition;
                 if (has) sharedWorld.ReplaceActor(motion.ObjectId, definition, candidate.Object.World, initial.BeforePhysicsBoneWorlds);
                 else sharedWorld.AddActor(motion.ObjectId, definition, candidate.Object.World, initial.BeforePhysicsBoneWorlds);
+                candidate.Controller!.CommitSharedSolve();
+                AnchorStoppedActor(candidate, sharedWorld);
                 candidate.Controller!.AttachSharedPhysics(sharedStatus!);
             }
             else if (has) sharedWorld.RemoveActor(motion.ObjectId);

@@ -57,12 +57,16 @@ public sealed class ControllerSoftBodyTests
         var worlds = controller.BoneWorldMatrices.ToArray();
         var soft = new RecordingSoftBackend();
         controller.EnableSoftBodies(soft, 7.5);
-        var after = controller.SampleAt(7.5);
+        var after = controller.CurrentSample;
         Assert.Equal(before.Surface.Snapshot.Vertices, after.Surface.Snapshot.Vertices);
         Assert.Equal(worlds, controller.BoneWorldMatrices);
         Assert.Equal(before.Surface.Snapshot.Vertices.ToArray().Select(v => v.Position), soft.Targets);
         Assert.Equal(rigid.GetBodyWorldTransform(0), Assert.Single(soft.Rigids));
         Assert.Contains("recording soft diagnostic", controller.Diagnostics);
+        Assert.Equal(1, soft.ResetCount);
+        controller.SampleAt(7.5);
+        Assert.Equal(0, rigid.Steps);
+        Assert.Equal(2, soft.ResetCount);
     }
 
     [Fact]
@@ -75,7 +79,7 @@ public sealed class ControllerSoftBodyTests
         var soft = new RecordingSoftBackend();
         Assert.Throws<InvalidOperationException>(() => controller.EnableSoftBodies(soft, 0));
         Assert.True(soft.Disposed); Assert.Equal(steps, rigid.Steps);
-        Assert.Same(before.Surface, controller.SampleAt(3).Surface);
+        Assert.Same(before.Surface, controller.CurrentSample.Surface);
         Assert.False(controller.SoftBodiesEnabled);
     }
 
@@ -88,7 +92,7 @@ public sealed class ControllerSoftBodyTests
         var rigid = new SceneAnimationSessionTests.FallingBackend();
         Assert.Throws<NotSupportedException>(() => controller.EnablePhysicsAt(rigid, 3));
         Assert.Equal(1, rigid.DisposeCount); Assert.Equal(resets, soft.ResetCount);
-        Assert.Same(before.Surface, controller.SampleAt(3).Surface);
+        Assert.Same(before.Surface, controller.CurrentSample.Surface);
         Assert.True(controller.SoftBodiesEnabled); Assert.True(controller.PhysicsEnabled);
     }
 
@@ -146,7 +150,91 @@ public sealed class ControllerSoftBodyTests
             new Dictionary<int, Matrix4x4> { [-1] = Matrix4x4.CreateTranslation(1, 0, 0) });
         Assert.Equal(resets, soft.ResetCount);
         Assert.Equal(before.Surface.Snapshot.Vertices[4].Position + Vector3.UnitX, after.Surface.Snapshot.Vertices[4].Position);
-        Assert.Same(after.Surface, controller.SampleAt(60).Surface);
+        Assert.Same(after.Surface, controller.CurrentSample.Surface);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void CurrentSampleRetainsTheSolvedDisplayAfterDisablingRigidOrSoftPhysics(bool soft)
+    {
+        using var controller = Controller(RigidCloth());
+        if (soft) controller.EnableSoftBodies(new RecordingSoftBackend(), 0);
+        else controller.EnablePhysics(new SceneAnimationSessionTests.FallingBackend(), 0);
+
+        // Both fixtures lower vertex 4 by one unit per second, via the cloth or the root.
+        var moved = controller.Advance(.25, 1d / 120);
+        var expected = new Vector3(0, 3 - 1f / 120, 0);
+        Assert.Equal(expected, moved.Surface.Snapshot.GetVertex(4).Position);
+        if (soft) controller.DisableSoftBodies();
+        else controller.DisablePhysics();
+
+        Assert.False(controller.PhysicsEnabled);
+        Assert.Same(moved.Surface, controller.CurrentSample.Surface);
+        Assert.Same(moved.Outline, controller.CurrentSample.Outline);
+        var reset = controller.SampleAt(.25);
+        Assert.Equal(new Vector3(0, 3, 0), reset.Surface.Snapshot.GetVertex(4).Position);
+        Assert.Equal(new Vector3(0, 3, 0), reset.Outline.Vertices[4].Position);
+        Assert.Same(reset.Surface, controller.CurrentSample.Surface);
+        Assert.Same(reset.Outline, controller.CurrentSample.Outline);
+        Assert.Same(reset.Surface, controller.SampleAt(.25).Surface);
+        Assert.Equal(expected, moved.Surface.Snapshot.GetVertex(4).Position);
+        Assert.Equal(expected, moved.Outline.Vertices[4].Position);
+    }
+
+    [Fact]
+    public void AbsoluteSamplingRestartsStandaloneClothAtTheSameFractionalFrame()
+    {
+        using var controller = Controller(PmxSoftBodyTests.MaterialFixture());
+        var soft = new RecordingSoftBackend();
+        controller.EnableSoftBodies(soft, 0);
+        int resets = soft.ResetCount;
+        var moved = controller.Advance(.5, 1d / 60);
+        Assert.True(moved.Surface.Snapshot.GetVertex(4).Position.Y < 3);
+        var reset = controller.SampleAt(.5);
+        Assert.Equal(3, reset.Surface.Snapshot.GetVertex(4).Position.Y);
+        Assert.Same(reset.Surface, controller.SampleAt(.5).Surface);
+        Assert.Equal(resets + 1, soft.ResetCount);
+        Assert.False(soft.Disposed);
+    }
+
+    [Fact]
+    public void AbsoluteSamplingRecoversTheLastResetAfterAPartialClothFailure()
+    {
+        using var controller = Controller(PmxSoftBodyTests.MaterialFixture());
+        var soft = new RecordingSoftBackend { FailStep = true };
+        controller.EnableSoftBodies(soft, 0);
+        var original = controller.CurrentSample;
+        Assert.Throws<InvalidOperationException>(() => controller.Advance(.25, 1d / 120));
+        Assert.Same(original.Surface, controller.CurrentSample.Surface);
+        Assert.True(soft.Targets[4].Y < 3);
+        soft.FailStep = false;
+        controller.SampleAt(0);
+        Assert.Equal(3, soft.Targets[4].Y);
+        Assert.Equal(2, soft.ResetCount);
+        Assert.True(controller.Advance(.25, 1d / 120).Surface.Snapshot.GetVertex(4).Position.Y < 3);
+    }
+
+    [Fact]
+    public void FaultedRigidPoseCannotSeedSoftBodiesUntilAbsoluteSamplingRecovers()
+    {
+        using var controller = Controller(RigidCloth());
+        var rigid = new SceneAnimationSessionTests.FallingBackend();
+        controller.EnablePhysics(rigid, 0);
+        rigid.FailStep = true;
+        Assert.Throws<InvalidOperationException>(() => controller.Advance(.25, 1d / 120));
+        var rejected = new RecordingSoftBackend();
+        Assert.Throws<InvalidOperationException>(() => controller.EnableSoftBodies(rejected, 0));
+        Assert.True(rejected.Disposed);
+        Assert.False(controller.SoftBodiesEnabled);
+        rigid.FailStep = false;
+        controller.SampleAt(0);
+        var soft = new RecordingSoftBackend();
+        controller.EnableSoftBodies(soft, 0);
+        controller.Advance(.25, 1d / 120);
+        Assert.Equal(1, soft.StepCount);
+        Assert.Equal(1, rigid.Steps);
+        Assert.Equal(0, rigid.DisposeCount);
     }
 
     private static CharacterAnimationController Controller(PmxModel model, uint duration = 60) => new(model,
@@ -167,14 +255,18 @@ public sealed class ControllerSoftBodyTests
     private sealed class RecordingSoftBackend : ISoftBodyBackend
     {
         private int[] ids = [];
-        public Vector3[] Targets = []; public Matrix4x4[] Rigids = []; public int ResetCount, StepCount; public bool Disposed;
+        public Vector3[] Targets = []; public Matrix4x4[] Rigids = []; public int ResetCount, StepCount; public bool Disposed, FailStep;
         public IReadOnlyList<string> Diagnostics => ["recording soft diagnostic"];
         public void Initialize(IReadOnlyList<SoftBodyDefinition> definitions, IReadOnlyList<PhysicsBodyDefinition> colliders)
             => ids = definitions.SelectMany(d => d.VertexIndices).ToArray();
         public void Reset(ReadOnlySpan<Vector3> targets, ReadOnlySpan<Matrix4x4> rigids)
         { Targets = targets.ToArray(); Rigids = rigids.ToArray(); ResetCount++; }
         public void Step(float seconds, ReadOnlySpan<Vector3> targets, ReadOnlySpan<Matrix4x4> rigids)
-        { StepCount++; foreach (int id in ids) Targets[id] -= new Vector3(0, seconds, 0); }
+        {
+            StepCount++;
+            foreach (int id in ids) Targets[id] -= new Vector3(0, seconds, 0);
+            if (FailStep) throw new InvalidOperationException("cloth step failed");
+        }
         public IReadOnlyList<SoftBodySample> Sample() => [new(ids, ids.Select(id => Targets[id]).ToArray(), ids.Select(_ => Vector3.UnitZ).ToArray())];
         public void SetGravity(Vector3 gravity) { }
         public void Dispose() => Disposed = true;

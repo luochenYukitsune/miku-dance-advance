@@ -55,6 +55,23 @@ public sealed class SceneOutsideParentSessionTests
     }
 
     [Fact]
+    public void KeepWorldAfterDetachingTheOnlyBoneTrackPreservesRestAndFollowsParent()
+    {
+        var (_, session, child, parent) = Make(); using var owned = session;
+        var motion = new VmdMotion { BoneKeyframes = [new() { BoneName = "root", Translation = Vector3.UnitX }] };
+        session.BindMotion(new(child, EditedMotionProjectTests.Model(), motion, PhysicsEnabled: false)
+            { Detachment = new(["root"], [], [], []) }, Token);
+        Assert.Equal(Matrix4x4.Identity, session.GetBoneWorldMatrices(child)[0]);
+
+        session.SetOutsideParent(child, 0, parent, 0, token: Token);
+
+        Assert.Equal(Matrix4x4.Identity, Assert.Single(session.OutsideParents).Offset);
+        Assert.Equal(Matrix4x4.Identity, session.GetBoneWorldMatrices(child)[0]);
+        session.Seek(30, Token);
+        Assert.Equal(Matrix4x4.CreateTranslation(0, 6, 0), session.GetBoneWorldMatrices(child)[0]);
+    }
+
+    [Fact]
     public void ExplicitOffsetUsesParentSceneWorldAndShortFinishedChildStillFollows()
     {
         var (layout, session, child, parent) = Make(true); using var owned = session;

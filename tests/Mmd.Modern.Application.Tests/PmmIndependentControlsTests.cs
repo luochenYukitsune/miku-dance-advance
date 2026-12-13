@@ -158,6 +158,29 @@ public sealed class PmmIndependentControlsTests
     }
 
     [Fact]
+    public void FailureAfterCompletedTicksKeepsPublishedBonesAndSkinTogether()
+    {
+        var first = new FaultBackend();
+        var second = new FaultBackend();
+        int next = 0;
+        using var playback = PmmSharedPhysicsTests.Playback(new(), sharedPhysicsWorld: false,
+            factory: () => next++ == 0 ? first : second);
+        playback.Seek(0);
+        var published = playback.Frame;
+        var bone = playback.GetBoneWorldTransform(0, 0);
+        second.FailAfterSteps = 2;
+        Assert.Throws<InvalidOperationException>(() => playback.Advance(1, 1d / 30));
+        Assert.Equal(3, first.Inner.Steps);
+        Assert.Equal(2, second.Inner.Steps);
+        Assert.Equal(0, playback.CurrentFrame);
+        Assert.Same(published, playback.Frame);
+        Assert.Equal(bone, playback.GetBoneWorldTransform(0, 0));
+        playback.Seek(0);
+        playback.Advance(.25, 1d / 120);
+        Assert.NotEqual(bone, playback.GetBoneWorldTransform(0, 0));
+    }
+
+    [Fact]
     public void MissingCapabilityOnReenablePreservesDisabledPlayback()
     {
         int next = 0;
@@ -265,6 +288,7 @@ public sealed class PmmIndependentControlsTests
     {
         internal TrackingSharedBackend Inner { get; } = new();
         internal bool FailNextStep;
+        internal int? FailAfterSteps;
         internal int DisposeCount;
         public string Name => Inner.Name;
         public IReadOnlyList<string> Diagnostics => Inner.Diagnostics;
@@ -281,7 +305,7 @@ public sealed class PmmIndependentControlsTests
         public void ApplyImpulse(int index, Vector3 linear, Vector3 angular) => Inner.ApplyImpulse(index, linear, angular);
         public void Step(float seconds)
         {
-            if (FailNextStep) { FailNextStep = false; throw new InvalidOperationException("Injected second-world failure."); }
+            if (FailNextStep || Inner.Steps == FailAfterSteps) { FailNextStep = false; FailAfterSteps = null; throw new InvalidOperationException("Injected second-world failure."); }
             Inner.Step(seconds);
         }
         public void Dispose() { DisposeCount++; Inner.Dispose(); }

@@ -62,6 +62,11 @@ public sealed class SceneProjectScrubSeekTests : IDisposable
 
         syncProject.Seek(15, Token);
         AssertProjectEquivalent(syncProject, asyncProject, texture);
+        asyncProject.Advance(1d / 30, Token);
+        Assert.Equal(substeps + 4, candidateWorld.StepSeconds.Count);
+        asyncProject.Dispose();
+        Assert.Equal(1, initialWorld.Disposals);
+        Assert.Equal(1, candidateWorld.Disposals);
     }
 
     [Theory]
@@ -133,6 +138,8 @@ public sealed class SceneProjectScrubSeekTests : IDisposable
         }
 
         Assert.True(candidateWorld.Disposed);
+        prepared.Dispose();
+        Assert.Equal(1, candidateWorld.Disposals);
     }
 
     public static IEnumerable<object[]> InvalidationCases() =>
@@ -147,13 +154,17 @@ public sealed class SceneProjectScrubSeekTests : IDisposable
         ["dispose"]
     ];
 
-    [Fact]
-    public async Task CancelledPrepareDisposesPartialCandidateAndAliasedBackendThrows()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task CancelledPrepareDisposesPartialCandidateOnceAndKeepsLiveSolver(bool shared)
     {
         var f = Fixture();
         var factory = new BackendFactory();
         using var project = new SceneProjectSession(
-            f.Layout, new(), f.Motions, factory.Provider(20), Settings(shared: false), cancellationToken: Token);
+            f.Layout, new(), f.Motions, factory.Provider(20), Settings(shared), cancellationToken: Token);
+        var live = Assert.Single(factory.Worlds);
+        var before = project.Frame;
 
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(Token);
         factory.ConfigureNext = world => world.OnStep = count =>
@@ -165,13 +176,65 @@ public sealed class SceneProjectScrubSeekTests : IDisposable
         Assert.Equal(2, factory.Worlds.Count);
         Assert.True(factory.Worlds.Last().Disposed);
 
-        // Guard against any provider bug returning the active solver instance.
-        var sharedAlias = new ProbeBackend();
-        var aliasProvider = new ProjectSettingsBackendProvider((_, _) => sharedAlias, _ => sharedAlias, poseInitializationSubsteps: 3);
-        using var aliasProject = new SceneProjectSession(f.Layout, new(), f.Motions, aliasProvider, Settings(shared: false), cancellationToken: Token);
-        var badRequest = aliasProject.TryCaptureSeekRequest(10)!;
-        using var badPrepared = await Task.Run(() => badRequest.Prepare(Token), Token);
-        Assert.Throws<InvalidOperationException>(() => aliasProject.TryPublishSeek(badPrepared));
+        Assert.Equal(1, factory.Worlds.Last().Disposals);
+        Assert.Same(before, project.Frame);
+        Assert.False(live.Disposed);
+        project.Advance(1d / 30, Token);
+        Assert.Equal(24, live.StepSeconds.Count);
+        project.Dispose();
+        Assert.All(factory.Worlds, world => Assert.Equal(1, world.Disposals));
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public async Task PrepareRejectsLiveSolverBeforeInitializationEvenIfPublishedAfterCapture(bool shared, bool publishFirst)
+    {
+        var f = Fixture();
+        var live = new TrackingSharedBackend();
+        var provider = new ProjectSettingsBackendProvider((_, _) => live, _ => live, poseInitializationSubsteps: 3);
+        using var project = new SceneProjectSession(f.Layout, new(), f.Motions, provider, Settings(shared), cancellationToken: Token);
+        var request = project.TryCaptureSeekRequest(2)!;
+        if (publishFirst)
+        {
+            // An older request may only reach the factory after a different candidate has gone live.
+            var original = live;
+            live = new TrackingSharedBackend();
+            var newer = project.TryCaptureSeekRequest(5)!;
+            using var prepared = await Task.Run(() => newer.Prepare(Token), Token);
+            Assert.True(project.TryPublishSeek(prepared));
+            Assert.Equal(1, original.Disposals);
+        }
+
+        var before = project.Frame;
+        int initializations = live.Initializations;
+        Assert.Equal(3, live.Steps);
+        async Task Prepare()
+        {
+            using var unexpected = await Task.Run(() => request.Prepare(Token), Token);
+        }
+        // No prepared owner may ever receive the live instance, even when publication would reject it.
+        if (shared)
+            await Assert.ThrowsAsync<InvalidOperationException>(Prepare);
+        else
+        {
+            var error = await Assert.ThrowsAsync<SceneActorAnimationException>(Prepare);
+            Assert.Equal(f.Motions[0].ObjectId, error.ObjectId);
+            Assert.Equal("bind", error.Operation);
+            Assert.IsType<InvalidOperationException>(error.InnerException);
+        }
+        Assert.Equal(initializations, live.Initializations);
+        Assert.Equal(3, live.Steps);
+        Assert.Equal(0, live.Disposals);
+        Assert.Same(before, project.Frame);
+        Assert.Equal(publishFirst ? 5 : 0, project.CurrentFrame);
+        project.Advance(1d / 30, Token);
+        Assert.Equal(publishFirst ? 6 : 1, project.CurrentFrame);
+        Assert.Equal(7, live.Steps);
+        project.Dispose();
+        Assert.Equal(1, live.Disposals);
     }
 
     [Fact]
@@ -367,6 +430,7 @@ public sealed class SceneProjectScrubSeekTests : IDisposable
         private readonly TrackingSharedBackend inner = new();
         internal readonly List<float> StepSeconds = [];
         internal volatile bool Disposed;
+        internal int Disposals => inner.Disposals;
         internal Action<int>? OnStep;
         public string Name => "scrub probe";
         public IReadOnlyList<string> Diagnostics => [];

@@ -82,8 +82,9 @@ public sealed partial class SceneProjectSession
         PmaAccessoryPersistenceCapture? accessoryPersistence = null)
     {
         ArgumentNullException.ThrowIfNull(physics);
-        var prepared = SceneAnimationProjectStore.LoadPma(path, loadModel, physics, limits, token, accessoryPersistence);
-        try { return new(prepared, physics, token); }
+        var provider = new ProjectPhysicsProvider(physics);
+        var prepared = SceneAnimationProjectStore.LoadPma(path, loadModel, provider, limits, token, accessoryPersistence);
+        try { return new(prepared, provider, token); }
         catch { prepared.Dispose(); throw; }
     }
 }

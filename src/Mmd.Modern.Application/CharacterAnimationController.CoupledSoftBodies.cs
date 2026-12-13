@@ -32,10 +32,7 @@ public sealed partial class CharacterAnimationController
             var previous = physics; var previousSoft = softBodies;
             physics = candidate; candidate = null; physicsBackend = backend; physicsDiagnostics = adapted.Diagnostics;
             softBodies = null; softBackend = null; softBackendName = null;
-            sampled = scene; sampledFrame = frame; sampledIk = enableIk; sampledMorphs = enableMorphs;
-            sampledPose = pose; BoneWorldMatrices = Array.AsReadOnly(pose.BoneWorldMatrices); MorphChannels = prepared.Channels;
-            sampledMorphsPreparation = prepared;
-            IsVisible = visibility.Evaluate(frame); frozenBoneWorlds = null; frozenOutsideParents = null; frozenSoftVertices = null;
+            StorePreparedScene(pose, frame, enableIk, enableMorphs, prepared, scene, atReset: true);
             try { previous?.Dispose(); } catch (Exception error) { physicsCleanupDiagnostics.Add("Retired coupled world cleanup failed: " + error.Message); }
             try { previousSoft?.Dispose(); } catch (Exception error) { physicsCleanupDiagnostics.Add("Retired standalone soft cleanup failed: " + error.Message); }
         }
@@ -79,15 +76,27 @@ public sealed partial class CharacterAnimationController
             && Vector3.Distance(Vector3.TransformNormal(Vector3.UnitY, first), Vector3.TransformNormal(Vector3.UnitY, second)) < 1e-4f
             && Vector3.Distance(Vector3.TransformNormal(Vector3.UnitZ, first), Vector3.TransformNormal(Vector3.UnitZ, second)) < 1e-4f;
 
+    internal SharedPreparedPhysicsSample ProjectCoupledParent(bool ik, bool morphs, IReadOnlySet<int> disabled,
+        IReadOnlyDictionary<int, Matrix4x4>? parents, IReadOnlyDictionary<int, OutsideParentTrackWindow>? windows)
+    {
+        Matrix4x4[] Project(IReadOnlyDictionary<int, Matrix4x4>? outside)
+            => PreviewCoupledBoundary(DurationFrames, ik, morphs, outside, disabled, frozen: true, windows);
+        var prepared = PrepareMorphs(DurationFrames, morphs);
+        return new(this, DurationFrames, ik, morphs, prepared, null, Project(parents), [], null, false)
+            { ProjectFrozen = Project };
+    }
+
     // Preflight the complete dependency graph before any outside-parent setter, gravity, node, body-mode or clock mutation.
     internal Matrix4x4[] PreviewCoupledBoundary(double frame, bool ik, bool morphs, IReadOnlyDictionary<int, Matrix4x4>? parents,
         IReadOnlySet<int> disabled, bool frozen, IReadOnlyDictionary<int, OutsideParentTrackWindow>? trackWindows = null)
     {
         var next = CopyOutsideParents(parents);
         bool fullEvalFrozen = frozen && RequiresFullEvaluationForFrozenOutsideParents(next, !TrackWindowsEqual(outsideParentTrackWindows, trackWindows));
-        if (frozen && !fullEvalFrozen)
+        if (frozen && (!fullEvalFrozen || SupportsPhysics || UsesCoupledSoftBodies))
         {
-            var worlds = FrozenWorlds(next);
+            var worlds = fullEvalFrozen
+                ? RebuildFrozenPalette(ik, morphs, disabled, next, trackWindows, capture: false).World
+                : FrozenWorlds(next);
             if (CoupledSoftBodies is { SupportsFrozenCollisionSurface: true } frozenSoft)
             {
                 var prepared = PrepareMorphs(DurationFrames, sampledMorphs);

@@ -29,6 +29,13 @@ public sealed partial class SceneAnimationSession
             && entries.All(entry => entry.Controller?.SoftBodiesEnabled != true);
         try
         {
+            // Hold the displayed acceleration for the entire warmup. A zero-delta noise update
+            // on a linear key would also overwrite the value held by the next noisy playback tick.
+            if (pmmControls is not null)
+            {
+                var gravity = pmmControls.GravityAt(CurrentFrame);
+                SetControlGravity(next, gravity.NoiseEnabled ? controlNoise.Current : gravity.WorldGravity);
+            }
             SharedBoundaryGraph? graph = null;
             if (deferSharedRigidSkinning)
             {
@@ -103,8 +110,8 @@ public sealed partial class SceneAnimationSession
                 if (shared)
                 {
                     using var boundaryMeasure = PoseEvaluationMetrics.Measure("initialization.boundary");
-                    EvaluateSharedBoundary(next, sharedWorld!, CurrentFrame, CurrentFrame,
-                        reset: false, step: true, cancellationToken, initializing: true,
+                    EvaluateSharedBoundary(next, sharedWorld!, new(CurrentFrame, CurrentFrame, BoundaryAction.Step),
+                        cancellationToken, initializing: true,
                         deferRigidSkinning: deferSharedRigidSkinning && step + 1 < substeps, boundaryGraph: graph);
                     continue;
                 }

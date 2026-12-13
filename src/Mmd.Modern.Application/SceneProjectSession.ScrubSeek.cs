@@ -1,5 +1,4 @@
 using Mmd.Modern.Core;
-using Mmd.Modern.Physics;
 
 namespace Mmd.Modern.Application;
 
@@ -33,7 +32,9 @@ public sealed class SceneSeekRequest
     public bool IsCurrent(SceneProjectSession session)
         => owner.IsSeekRequestCurrent(session, capturedContent, capturedStateEpoch);
 
-    /// <summary>Builds and stabilizes an independent candidate session with full physics warmup on a worker.</summary>
+    /// <summary>Builds and stabilizes an independent candidate session with full physics warmup on a worker.
+    /// A factory that reuses a project solver is rejected here, before the candidate takes ownership.
+    /// Actor binding failures carry the actor identity in a SceneActorAnimationException.</summary>
     public ScenePreparedSeek Prepare(CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
@@ -122,7 +123,7 @@ public sealed partial class SceneProjectSession
             capturedContent,
             capturedEpoch,
             frame,
-            token => PrepareDetachedCandidate(capturedContent, physicsProvider, frame, initializationSubsteps, initialTextureSource, capturedDeferSkinning, token));
+            token => PrepareCandidate(capturedContent, physicsProvider, frame, initializationSubsteps, initialTextureSource, capturedDeferSkinning, token));
     }
 
     /// <summary>Publishes a worker-prepared candidate on the owner thread when the request is still current.
@@ -143,64 +144,7 @@ public sealed partial class SceneProjectSession
         }
         var candidate = prepared.TakeCandidate();
         if (candidate is null) return false;
-        try
-        {
-            if (candidate.SharesPhysicsBackendWith(animation))
-            {
-                candidate.Dispose();
-                throw new InvalidOperationException("A project candidate requires a fresh physics backend; its factory returned an active solver.");
-            }
-            Publish(content, candidate);
-            return true;
-        }
-        catch
-        {
-            candidate.Dispose();
-            throw;
-        }
-    }
-
-    private static SceneAnimationSession PrepareDetachedCandidate(
-        Content snapshot,
-        IProjectPhysicsBackendProvider physicsProvider,
-        double frame,
-        int initializationSubsteps,
-        SceneSnapshot? initialTextureSource,
-        bool deferVertexSkinning,
-        CancellationToken token)
-    {
-        token.ThrowIfCancellationRequested();
-        ICharacterPhysicsBackend Independent(EditableSceneObject item)
-            => physicsProvider.CreateIndependent(snapshot.Settings.Physics, item);
-        ICharacterPhysicsMutableBackend Shared()
-            => physicsProvider.CreateShared(snapshot.Settings.Physics);
-        ISoftBodyBackend Soft(EditableSceneObject item)
-            => physicsProvider.CreateSoftBody(snapshot.Settings.Physics, item);
-
-        SceneAnimationSession candidate;
-        using (PoseEvaluationMetrics.Measure("project.prepare.constructor"))
-            candidate = new SceneAnimationSession(snapshot.Layout, snapshot.Motions, Independent,
-                snapshot.Lighting.Snapshot, token, frame, snapshot.Parents, snapshot.SceneMotion,
-                snapshot.Settings.Physics.SharedWorld ? Shared : null,
-                snapshot.Settings.Physics.CoupledSoftBodies ? null : Soft,
-                sharedWorldGravity: snapshot.Settings.Physics.SharedWorld ? snapshot.Settings.Physics.Gravity : null,
-                pmmControls: snapshot.PmmControls,
-                coupledSoftBodies: snapshot.Settings.Physics.CoupledSoftBodies,
-                modelRoles: snapshot.Lighting.ModelRoles,
-                deferInitialComposition: initializationSubsteps > 0,
-                initialTextureSource: initialTextureSource,
-                deferVertexSkinning: deferVertexSkinning);
-        try
-        {
-            using var measure = PoseEvaluationMetrics.Measure("project.prepare.stabilize");
-            candidate.StabilizePhysicsAtCurrentFrame(initializationSubsteps, token);
-            return candidate;
-        }
-        catch
-        {
-            try { candidate.Dispose(); }
-            catch { /* Worker never touches owner cleanupDiagnostics; disposal stays isolated. */ }
-            throw;
-        }
+        Publish(content, candidate);
+        return true;
     }
 }

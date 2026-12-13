@@ -153,6 +153,43 @@ public sealed class EditorRigSettingsGroundOutsideParentTests : IAsyncDisposable
         return true;
     }, Token);
 
+    [Fact]
+    public async Task ApplyingRigSettingsKeepsWorldAfterDetachingTheLastTrack() => await session.Dispatch(async () =>
+    {
+        using var workspace = new EditorProjectWorkspace { PhysicsProviderFactory = () => new NoPhysics() };
+        var parent = EditorProjectWorkspace.CreateModelAsset(BuildPmx("parent", ["root"]), "parent.pmx", Token);
+        var child = EditorProjectWorkspace.CreateModelAsset(BuildPmx("child", ["hip"]), "child.pmx", Token);
+        Guid parentId = workspace.AddModel("parent.pmx", parent, ModelRole.Character);
+        Guid childId = workspace.AddModel("child.pmx", child, ModelRole.Character);
+        workspace.CommitMotion(childId, new() { BoneKeyframes = [new() { BoneName = "hip", Translation = Vector3.UnitX }] });
+        workspace.Edit(edit =>
+        {
+            int index = edit.Motions.FindIndex(actor => actor.ObjectId == childId);
+            edit.Motions[index] = edit.Motions[index] with { Detachment = new(["hip"], [], [], []) };
+            edit.Composition.SetTransform(parentId, Vector3.UnitY, Quaternion.Identity, 1);
+        });
+        var project = workspace.Session!;
+        Matrix4x4 ChildWorld() => project.CaptureRenderSnapshot([new(childId, [0])]).SceneInputs[childId].BoneWorldMatrices[0];
+        Assert.Equal(Matrix4x4.Identity, ChildWorld());
+
+        var vm = new EditorRigSettingsViewModel(workspace, childId, selectedBoneIndex: 0);
+        vm.SelectedTargetModel = vm.TargetModels.Single(item => item.ObjectId == parentId);
+        vm.SelectedTargetBone = Assert.Single(vm.TargetBones);
+        var draft = Assert.IsType<EditorRigSettingsDraft>(await vm.CreateDraftAsync());
+        Assert.True(Assert.Single(draft.OutsideParents).KeepWorld);
+        workspace.ApplyRigSettings(draft);
+
+        Assert.Equal(Matrix4x4.CreateTranslation(-Vector3.UnitY), Assert.Single(project.OutsideParents).Offset);
+        Assert.Equal(Matrix4x4.Identity, ChildWorld());
+        var authored = workspace.Motions.Single(actor => actor.ObjectId == childId);
+        Assert.Equal(Vector3.UnitX, Assert.Single(authored.Motion.BoneKeyframes).Translation);
+        Assert.Equal("hip", Assert.Single(authored.Detachment!.BoneNames));
+        Assert.True(workspace.Undo());
+        Assert.Empty(project.OutsideParents);
+        Assert.Equal(Matrix4x4.Identity, ChildWorld());
+        return true;
+    }, Token);
+
     public async ValueTask DisposeAsync() => await Task.Run(session.Dispose).ConfigureAwait(false);
 
     private static PmxModel BuildPmx(string name, string[] boneNames) => new()

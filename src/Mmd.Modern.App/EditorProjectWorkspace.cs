@@ -335,11 +335,10 @@ public sealed partial class EditorProjectWorkspace : IDisposable
         ArgumentNullException.ThrowIfNull(model);
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
         token.ThrowIfCancellationRequested();
-        var adapted = PmxOriginalStyleAdapter.FromRestPose(model, loadTexture, loadCommonToon,
-            retainToonTextures: retainToonTextures, loadDefaultToon: loadDefaultToon);
-        var outline = PmxOriginalOutlineAdapter.FromRestPose(model);
+        var (surface, outline) = PmxCharacterLoader.PrepareRestPose(model, loadTexture, loadCommonToon,
+            retainToonTextures, loadDefaultToon);
         var camera = new PmmCameraPose(new(0, 10, 0), Vector3.Zero, -45, 30, true).CreateCamera();
-        var frame = new OriginalFrameScene(adapted.Scene, outline,
+        var frame = new OriginalFrameScene(surface, outline,
             new(Vector4.One, Matrix4x4.Identity, camera.Eye, 30, 1),
             materials: PmxOriginalFrameAdapter.FromMaterials(model));
         token.ThrowIfCancellationRequested();

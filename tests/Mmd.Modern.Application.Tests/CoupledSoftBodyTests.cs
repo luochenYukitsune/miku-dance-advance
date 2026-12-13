@@ -31,6 +31,30 @@ public sealed class CoupledSoftBodyTests
     }
 
     [Fact]
+    public void AbsoluteSamplingRebindsCoupledClothOnceAndRetainsTheOwner()
+    {
+        var (_, motion) = Fixture();
+        var (surface, outline) = PmxCharacterLoader.PrepareRestPose(motion.Model);
+        using var controller = new CharacterAnimationController(motion.Model, motion.Motion, surface, outline);
+        var world = new Owner();
+        controller.EnableCoupledPhysicsAt(world, 0);
+        var original = Assert.Single(world.Bindings);
+        controller.Advance(.25, 1d / 120);
+        var reset = controller.SampleAt(.25);
+        Assert.True(original.Disposed);
+        Assert.False(world.Disposed);
+        Assert.Equal(0, controller.PhysicsLastStepCount);
+        Assert.Same(reset.Surface, controller.SampleAt(.25).Surface);
+        Assert.Equal(2, world.Bindings.Count);
+        Assert.False(world.Bindings[1].Disposed);
+        controller.Advance(.5, 1d / 120);
+        Assert.Equal(1, controller.PhysicsLastStepCount);
+        controller.Dispose();
+        Assert.True(world.Bindings[1].Disposed);
+        Assert.True(world.Disposed);
+    }
+
+    [Fact]
     public void CoupledScenePublishesPrePhysicsPinsThenOneOwnerStepAndOverlaysAfterReflection()
     {
         var (layout, motion) = Fixture(); var backend = new Owner();
@@ -59,6 +83,31 @@ public sealed class CoupledSoftBodyTests
         var bindings = owner.Bindings.Where(b => !b.Disposed).ToArray();
         Assert.Equal(2, bindings.Length); Assert.True(bindings[0].Frozen); Assert.False(bindings[1].Frozen);
         Assert.All(bindings, b => Assert.Empty(b.Slots));
+    }
+
+    [Fact]
+    public void IntermediateEndsDoNotPublishClothOrConsumeAttachmentMotion()
+    {
+        var (layout, cloth) = Fixture(false, 1);
+        var model = cloth.Model;
+        var other = layout.Add("other", "other.pmx", ModelRole.Character, Rest(model));
+        var parent = layout.Add("parent", "parent.pmx", ModelRole.Character, Rest(model));
+        var travel = new VmdMotion { BoneKeyframes = [
+            new() { BoneName = "root" }, new() { BoneName = "root", Frame = 5, Translation = new(5, 0, 0) }] };
+        var owner = new Owner();
+        using var scene = new SceneAnimationSession(layout.Objects,
+            [cloth, new(other.Id, model, Motion(3)), new(parent.Id, model, travel, PhysicsEnabled: false)],
+            _ => throw new InvalidOperationException(), outsideParents: [new(cloth.ObjectId, -1, parent.Id, 0, Matrix4x4.Identity)],
+            sharedPhysicsFactory: () => owner, coupledSoftBodies: true);
+        var binding = owner.Bindings.First(b => !b.Disposed);
+        int writes = binding.FreezeWrites;
+        scene.Advance(4d / 30, TestContext.Current.CancellationToken);
+        // Six frozen ticks (1.25 through 2.5) plus the final display. The other
+        // actor needs its end at 3, which must never reach the coupled provider.
+        Assert.Equal(10, owner.Inner.Steps);
+        Assert.Equal(11, binding.FreezeWrites - writes);
+        Assert.Equal(7, binding.Rebases);
+        Assert.Equal(4, scene.GetBoneWorldMatrices(cloth.ObjectId)[0].M41, 5);
     }
 
     [Fact]
@@ -204,13 +253,14 @@ public sealed class CoupledSoftBodyTests
     internal sealed class Binding(Owner owner,int[] slots) : ICharacterSoftBodyBinding
     {
         internal int[] Slots=slots; internal Vector3[] Targets=[]; internal bool Frozen,Disposed;
+        internal int FreezeWrites, Rebases;
         private IReadOnlyList<SoftBodyDefinition> definitions=[];
         public IReadOnlyList<string> Diagnostics=>[];
         public void Initialize(IReadOnlyList<SoftBodyDefinition> d,ReadOnlySpan<Vector3> p) { if(owner.FailBinding)throw new InvalidOperationException("injected binding failure"); definitions=d;Targets=p.ToArray(); }
         public void SetTargets(ReadOnlySpan<Vector3> p) { ObjectDisposedException.ThrowIf(Disposed,this);owner.Events.Add("targets");Targets=p.ToArray(); }
         public IReadOnlyList<SoftBodySample> Sample() { ObjectDisposedException.ThrowIf(Disposed,this);owner.Events.Add("sample");return definitions.Select(d=>new SoftBodySample(d.VertexIndices.ToArray(),d.VertexIndices.Select(i=>Targets[i]+new Vector3(0,0,2)).ToArray(),new Vector3[d.VertexIndices.Count])).ToArray(); }
-        public void SetFrozen(bool frozen)=>Frozen=frozen;
-        public void Rebase(Matrix4x4 delta) { for(int i=0;i<Targets.Length;i++)Targets[i]=Vector3.Transform(Targets[i],delta); }
+        public void SetFrozen(bool frozen) { FreezeWrites++; Frozen=frozen; }
+        public void Rebase(Matrix4x4 delta) { Rebases++; for(int i=0;i<Targets.Length;i++)Targets[i]=Vector3.Transform(Targets[i],delta); }
         public void Dispose()=>Disposed=true;
     }
 }

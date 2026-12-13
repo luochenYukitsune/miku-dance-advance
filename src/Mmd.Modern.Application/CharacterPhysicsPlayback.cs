@@ -92,6 +92,7 @@ public sealed class CharacterPhysicsPlayback : IDisposable
             var sample = evaluation.Complete(worlds, reflectedBoneIndices);
             CurrentFrame = frame;
             IsFaulted = false;
+            realtimeSampleFrame = null;
             return sample;
         }
         catch
@@ -133,6 +134,37 @@ public sealed class CharacterPhysicsPlayback : IDisposable
             var sample = evaluation.Complete(worlds, reflectedBoneIndices);
             CurrentFrame = frame;
             return sample;
+        }
+        catch
+        {
+            IsFaulted = true;
+            throw;
+        }
+    }
+
+    // An actor can be rebound at a fractional scene clock. Its tick origin follows that reset, not
+    // the clamped local frame, and never has to be reconstructed by subtracting a floating remainder.
+    private double? realtimeSampleFrame;
+    internal RealtimeAdvance BeginRealtimeAdvance(double sourceFrame, double elapsedSeconds)
+    {
+        ObjectDisposedException.ThrowIf(disposed, this);
+        if (IsFaulted || CurrentFrame is null) throw new InvalidOperationException("Reset physics before advancing.");
+        double start = realtimeSampleFrame ?? sourceFrame;
+        var (requested, pending) = session.BeginAdvance(elapsedSeconds);
+        var advance = new RealtimeAdvance(start, session.LastStepCount, pending);
+        realtimeSampleFrame = advance.FrameAt(requested);
+        return advance;
+    }
+
+    internal Matrix4x4[] EvaluateBoundary(double frame, bool step, ReadOnlySpan<Matrix4x4> bones,
+        ReadOnlySpan<CharacterBodyImpulse> impulses, Action? beforeStep, Matrix4x4[]? destination)
+    {
+        try
+        {
+            var worlds = session.EvaluateBoundary(step, bones, impulses, beforeStep, destination);
+            ValidatePose(worlds);
+            CurrentFrame = frame;
+            return worlds;
         }
         catch
         {

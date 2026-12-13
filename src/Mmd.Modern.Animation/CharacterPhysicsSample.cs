@@ -17,6 +17,7 @@ public sealed class CharacterPhysicsSample : IDisposable
     internal CharacterPhysicsSample(CharacterAnimator animator, MmdConstraintEvaluator evaluator, Matrix4x4[] world,
         CharacterEvaluationOptions? options, Matrix4x4[]? beforeDestination)
     {
+        Attachments = evaluator.Attachments;
         this.animator = animator; this.evaluator = evaluator; this.world = world; this.options = options;
         if (beforeDestination is null)
             beforePhysicsWorlds = (Matrix4x4[])world.Clone();
@@ -31,6 +32,7 @@ public sealed class CharacterPhysicsSample : IDisposable
 
     // Shared scene preparation reads this owned snapshot until the boundary completes.
     internal Matrix4x4[] BeforePhysicsSnapshot => beforePhysicsWorlds;
+    internal FrozenAttachmentPose? Attachments { get; }
 
     /// <summary>A stable, read-only snapshot independent from the state completed by physics.</summary>
     public ReadOnlySpan<Matrix4x4> BeforePhysicsBoneWorldMatrices => beforePhysicsWorlds;

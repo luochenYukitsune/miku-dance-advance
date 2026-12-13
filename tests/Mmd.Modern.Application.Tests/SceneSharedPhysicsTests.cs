@@ -167,13 +167,20 @@ internal sealed class TrackingSharedBackend : ICharacterPhysicsMutableBackend
     { internal readonly PhysicsBodyDefinition Definition = definition; internal Matrix4x4 Transform = transform;
       internal Vector3 Velocity; internal bool Kinematic = definition.Mode == PhysicsBodyMode.Kinematic; internal bool Removed; }
     internal readonly List<Body> Bodies = [];
-    internal int Initializations, Steps;
+    internal int Initializations, Steps, Disposals;
+    internal Action<string>? OnAccess { get; init; }
+    internal Action<Matrix4x4>? OnTarget { get; init; }
     internal int ActiveCount => Bodies.Count(body => !body.Removed);
     internal Vector3 Gravity = new(0, -10, 0);
-    public string Name => "tracking shared backend";
-    public IReadOnlyList<string> Diagnostics => [];
+    public string Name { get { OnAccess?.Invoke(nameof(Name)); return "tracking shared backend"; } }
+    public IReadOnlyList<string> Diagnostics { get { OnAccess?.Invoke(nameof(Diagnostics)); return []; } }
     public void Initialize(CharacterPhysicsDefinition definition, ReadOnlySpan<Matrix4x4> transforms)
-    { Initializations++; Bodies.Clear(); for (int i = 0; i < definition.Bodies.Count; i++) AddBody(definition.Bodies[i], transforms[i]); }
+    {
+        Initializations++;
+        OnAccess?.Invoke(nameof(Initialize));
+        Bodies.Clear();
+        for (int i = 0; i < definition.Bodies.Count; i++) AddBody(definition.Bodies[i], transforms[i]);
+    }
     public int AddBody(PhysicsBodyDefinition body, Matrix4x4 transform) { Bodies.Add(new(body, transform)); return Bodies.Count - 1; }
     public int AddJoint(PhysicsJointDefinition joint, Matrix4x4 a, Matrix4x4 b) => throw new NotSupportedException();
     public void RemoveJoint(int index) => throw new NotSupportedException();
@@ -185,7 +192,11 @@ internal sealed class TrackingSharedBackend : ICharacterPhysicsMutableBackend
         if (body.Kinematic != kinematic) body.Velocity = default;
         body.Kinematic = kinematic;
     }
-    public void SetKinematicTarget(int index, Matrix4x4 transform, float seconds) => Bodies[index].Transform = transform;
+    public void SetKinematicTarget(int index, Matrix4x4 transform, float seconds)
+    {
+        Bodies[index].Transform = transform;
+        OnTarget?.Invoke(transform);
+    }
     public Matrix4x4 GetBodyWorldTransform(int index) => Bodies[index].Removed ? throw new ArgumentOutOfRangeException(nameof(index)) : Bodies[index].Transform;
     public void SetGravity(Vector3 gravity) => Gravity = gravity;
     public void ApplyImpulse(int index, Vector3 linear, Vector3 angular) { if (!Bodies[index].Kinematic) Bodies[index].Velocity += linear / Bodies[index].Definition.Mass; }
@@ -195,5 +206,5 @@ internal sealed class TrackingSharedBackend : ICharacterPhysicsMutableBackend
         foreach (var body in Bodies.Where(body => !body.Removed && !body.Kinematic))
         { body.Velocity += Gravity * seconds; var pose = body.Transform; pose.Translation += body.Velocity * seconds; body.Transform = pose; }
     }
-    public void Dispose() { }
+    public void Dispose() => Disposals++;
 }

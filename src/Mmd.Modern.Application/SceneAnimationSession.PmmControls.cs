@@ -21,15 +21,10 @@ public sealed partial class SceneAnimationSession
     private Vector3? currentControlGravity;
     public ScenePmmControlState? PmmControls => pmmControls;
     // Candidates must reject a factory alias before initializing or disposing any live solver.
-    internal bool UsesPhysicsBackend(ICharacterPhysicsBackend backend)
+    private bool UsesPhysicsBackend(ICharacterPhysicsBackend backend)
         => entries.Any(e => ReferenceEquals(e.Backend, backend)) || sharedWorld?.UsesBackend(backend) == true
             || controlledWorlds.Values.Any(world => world.UsesBackend(backend));
-    internal bool UsesSoftPhysicsBackend(ISoftBodyBackend backend)
-        => entries.Any(e => e.Controller?.UsesSoftBodyBackend(backend) == true);
-    internal bool SharesPhysicsBackendWith(SceneAnimationSession other)
-        => ReferenceEquals(this, other)
-            || entries.Any(e => (e.Backend is { } backend && other.UsesPhysicsBackend(backend))
-                || (e.Controller is { } controller && controller.SharesSoftBodyBackendWith(other)));
+
     private ScenePmmControlSample ControlSample(double frame)
     {
         var cached = Volatile.Read(ref controlSampleCache);
@@ -167,6 +162,11 @@ public sealed partial class SceneAnimationSession
         var pose = pmmControls.GravityAt(frame);
         if (reset) controlNoise.Reset(pose);
         Vector3 gravity = reset ? controlNoise.Current : controlNoise.Advance(pose, step ? CharacterPhysicsSession.FixedStepSeconds : 0);
+        SetControlGravity(source, gravity);
+    }
+
+    private void SetControlGravity(Entry[] source, Vector3 gravity)
+    {
         currentControlGravity = gravity;
         for (int i = 0; i < source.Length; i++)
         {

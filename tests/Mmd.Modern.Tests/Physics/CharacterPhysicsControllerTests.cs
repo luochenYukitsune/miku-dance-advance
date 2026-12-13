@@ -33,7 +33,10 @@ public sealed class CharacterPhysicsControllerTests
         Assert.NotEqual(off.Surface.Snapshot.Vertices.ToArray(),moved.Surface.Snapshot.Vertices.ToArray());
         for(int i=0;i<moved.Outline.Vertices.Count;i++)
         {Assert.Equal(moved.Surface.Snapshot.Vertices[i].Position,moved.Outline.Vertices[i].Position);Assert.Equal(moved.Surface.Snapshot.Vertices[i].Normal,moved.Outline.Vertices[i].Normal);}
-        Assert.Same(moved.Surface,controller.Sample(1).Surface);Assert.Equal(4,backend.Steps);
+        Assert.Same(moved.Surface,controller.CurrentSample.Surface);Assert.Equal(4,backend.Steps);
+        Assert.Same(moved.Outline,controller.CurrentSample.Outline);
+        Assert.Equal(off.Surface.Snapshot.Vertices.ToArray(),controller.Sample(1).Surface.Snapshot.Vertices.ToArray());
+        Assert.Equal(0,backend.Steps);
         controller.DisablePhysics();Assert.True(backend.Disposed);Assert.False(controller.PhysicsEnabled);
         Assert.Equal(off.Surface.Snapshot.Vertices.ToArray(),controller.Sample(0).Surface.Snapshot.Vertices.ToArray());
     }

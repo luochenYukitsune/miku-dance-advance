@@ -460,12 +460,8 @@ public static class EditorProjectInterchange
 
     public static SceneMotionAsset PrepareVmd(string path, PmxModel? targetModel = null, int ansiCodePage = 932,
         IReadOnlyList<VmdNameOverride>? nameOverrides = null, CancellationToken token = default)
-        => SceneMotionAsset.Load(Path.GetFullPath(path), token, new()
-        {
-            AnsiCodePage = ansiCodePage, NameOverrides = nameOverrides ?? [],
-            BoneNameCandidates = targetModel?.Bones.Select(bone => bone.Name).Distinct(StringComparer.Ordinal).ToArray(),
-            MorphNameCandidates = targetModel?.Morphs.Select(morph => morph.Name).Distinct(StringComparer.Ordinal).ToArray()
-        });
+        => SceneMotionAsset.Load(Path.GetFullPath(path), token,
+            PmxCharacterLoader.CreateVmdReadOptions(targetModel, ansiCodePage, nameOverrides));
 
     internal static bool HasSceneKeys(VmdMotion motion) =>
         motion.CameraKeyframes.Count != 0 || motion.LightKeyframes.Count != 0 || motion.SelfShadowKeyframes.Count != 0;

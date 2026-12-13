@@ -14,7 +14,6 @@ public sealed partial class CharacterAnimationController
     public bool SupportsSoftBodies => model.SoftBodies.Count != 0;
     public bool SoftBodiesEnabled => softBodies is not null || UsesCoupledSoftBodies;
     internal bool UsesSoftBodyBackend(ISoftBodyBackend backend) => ReferenceEquals(softBackend, backend);
-    internal bool SharesSoftBodyBackendWith(SceneAnimationSession other) => softBackend is not null && other.UsesSoftPhysicsBackend(softBackend);
     internal void SetSoftBodyGravity(Vector3 gravity)
     {
         ObjectDisposedException.ThrowIf(disposed, this);
@@ -37,15 +36,16 @@ public sealed partial class CharacterAnimationController
             if (sharedPhysicsStatus is not null) throw new NotSupportedException("Soft bodies must be explicitly synchronized after shared rigid steps.");
             frame = Math.Min(frame, DurationFrames);
             var prepared = PrepareMorphs(frame, enableMorphs);
-            if (physics is not null && (physics.CurrentFrame != frame || sampledFrame != frame
+            if (physics is not null && (physics.IsFaulted || frozenBoneWorlds is not null
+                || physics.CurrentFrame != frame || sampledFrame != frame
                 || sampledIk != enableIk || sampledMorphs != enableMorphs || sampledPose is null))
                 throw new InvalidOperationException("Sample or reset rigid physics at the requested frame and options before enabling soft bodies.");
             var pose = physics is not null ? sampledPose! : animator.Sample(frame, Evaluation(frame, enableIk, enableMorphs));
             transferred = true; candidate = new(model, backend);
             candidate.Reset(pose.Vertices, SoftRigidWorlds(pose.BoneWorldMatrices));
+            var scene = CreateScene(pose, prepared, candidate.Apply(pose.Vertices));
             var previous = softBodies; softBodies = candidate; candidate = null;
-            try { Store(pose, frame, enableIk, enableMorphs, prepared); }
-            catch { softBodies.Dispose(); softBodies = previous; throw; }
+            StorePreparedScene(pose, frame, enableIk, enableMorphs, prepared, scene, atReset: physics is null || sampledAtReset);
             softBackend = backend;
             softBackendName = backend.GetType().Name;
             previous?.Dispose();
@@ -56,7 +56,7 @@ public sealed partial class CharacterAnimationController
     {
         ObjectDisposedException.ThrowIf(disposed, this);
         sharedCoupledSoftBodies?.Dispose(); sharedCoupledSoftBodies = null; physics?.DisableCoupledSoftBodies();
-        var old = softBodies; softBodies = null; softBackend = null; softBackendName = null; sampledFrame = null; old?.Dispose();
+        var old = softBodies; softBodies = null; softBackend = null; softBackendName = null; sampledFrame = null; completedEnd = null; old?.Dispose();
     }
     private Matrix4x4[] SoftRigidWorlds(IReadOnlyList<Matrix4x4> boneWorlds)
     {

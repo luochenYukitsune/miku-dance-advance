@@ -8,6 +8,12 @@ namespace Mmd.Modern.Physics;
 public sealed record SharedPhysicsActorSample(Guid ActorId, Matrix4x4[] BeforePhysicsBoneWorlds)
 {
     internal Matrix4x4[]? ReflectionDestination { get; init; }
+    // The scene can isolate the attachment transform from IK. Direct callers supply
+    // the root delta through their bone palette as before.
+    internal Matrix4x4? RootAttachment { get; init; }
+    internal Matrix4x4? RootFrame(Matrix4x4[] bones) => bones.Length == 0 ? null : RootAttachment ?? bones[0];
+    // A stopped actor can still need live bone reflection for a display just before its last key.
+    internal bool DisplayOnly { get; init; }
     public bool Frozen { get; init; }
     public IReadOnlySet<int> DisabledBoneIndices { get; init; } = new HashSet<int>();
     public CharacterBodyImpulse[] Impulses { get; init; } = [];
@@ -122,7 +128,7 @@ public sealed class SharedCharacterPhysicsSession : IDisposable
                 var previous = actors[sample.ActorId]; var mapped = new ActorBackend(backend, previous.Backend.Placement);
                 var session = new CharacterPhysicsSession(previous.Definition, mapped, sample.BeforePhysicsBoneWorlds);
                 rebuilt.Add(sample.ActorId, new(previous.Definition, mapped, session)
-                    { PreviousRootWorld = sample.BeforePhysicsBoneWorlds.Length == 0 ? null : sample.BeforePhysicsBoneWorlds[0] });
+                    { PreviousRootWorld = sample.RootFrame(sample.BeforePhysicsBoneWorlds) });
                 for (int body = 0; body < previous.Definition.Bodies.Count; body++)
                 {
                     var config = previous.Definition.Bodies[body];
@@ -142,6 +148,13 @@ public sealed class SharedCharacterPhysicsSession : IDisposable
     /// <summary>Returns scene-world body transform; actor bone output remains in model space.</summary>
     public Matrix4x4 GetBodyWorldTransform(Guid actorId, int localBodyIndex)
     { RequireHealthy(); var actor = Find(actorId); return backend.GetBodyWorldTransform(actor.Backend.Slot(localBodyIndex)); }
+
+    // Establish the attachment baseline once the scene has completed the last pose.
+    internal void SetFrozenRoot(Guid actorId, Matrix4x4 rootWorld)
+    {
+        RequireHealthy();
+        Find(actorId).PreviousRootWorld = rootWorld;
+    }
 
     public IReadOnlyDictionary<Guid, Matrix4x4[]> Reflect(IReadOnlyList<SharedPhysicsActorSample> samples)
     {
@@ -171,7 +184,7 @@ public sealed class SharedCharacterPhysicsSession : IDisposable
                         var actor = actors[sample.ActorId];
                         if (!sample.Frozen)
                         {
-                            joints.AddRange(actor.Backend.JointPulls);
+                            if (!sample.DisplayOnly) joints.AddRange(actor.Backend.JointPulls);
                             actor.Session.CollectReflectedBodyIndices(sample.DisabledBoneIndices, actor.Backend.BodySlots, bodySlots, out int readCount);
                             actorReadCounts.Add(readCount);
                         }
@@ -214,7 +227,7 @@ public sealed class SharedCharacterPhysicsSession : IDisposable
                         var reflected = actor.Session.ReflectValidatedSharedPose(sample.BeforePhysicsBoneWorlds,
                             sample.DisabledBoneIndices, sample.Frozen, slice, sample.ReflectionDestination);
                         result.Add(sample.ActorId, reflected);
-                        actor.PreviousRootWorld = reflected.Length == 0 ? null : reflected[0];
+                        if (!sample.DisplayOnly) actor.PreviousRootWorld = sample.RootFrame(reflected);
                     }
                     return result;
                 }
@@ -243,7 +256,7 @@ public sealed class SharedCharacterPhysicsSession : IDisposable
             {
                 var sample = samples[i];
                 var actor = actors[sample.ActorId];
-                if (!sample.Frozen && backend is ICharacterPhysicsJointPullBackend pull)
+                if (!sample.DisplayOnly && !sample.Frozen && backend is ICharacterPhysicsJointPullBackend pull)
                 {
                     // A scalar callback can reset this actor and replace its mapped owner slots.
                     for (int j = 0; j < actor.Backend.JointPulls.Length; j++)
@@ -255,7 +268,7 @@ public sealed class SharedCharacterPhysicsSession : IDisposable
                 var reflected = actor.Session.ReflectValidatedSharedPose(sample.BeforePhysicsBoneWorlds,
                     sample.DisabledBoneIndices, sample.Frozen, sample.ReflectionDestination);
                 result.Add(sample.ActorId, reflected);
-                actor.PreviousRootWorld = reflected.Length == 0 ? null : reflected[0];
+                if (!sample.DisplayOnly) actor.PreviousRootWorld = sample.RootFrame(reflected);
             }
             return result;
         }
@@ -307,12 +320,12 @@ public sealed class SharedCharacterPhysicsSession : IDisposable
                     // can be reconstructed. Freeze the simulated pose, applying only a moving root
                     // attachment's delta; returning to its authored rest transform would teleport it.
                     target = backend.GetBodyWorldTransform(actor.Backend.Slot(i));
-                    if (sample.BeforePhysicsBoneWorlds.Length != 0 && actor.PreviousRootWorld is { } previousRoot
-                        && Affine(previousRoot) != Affine(sample.BeforePhysicsBoneWorlds[0]))
+                    if (sample.RootFrame(sample.BeforePhysicsBoneWorlds) is { } root && actor.PreviousRootWorld is { } previousRoot
+                        && Affine(previousRoot) != Affine(root))
                     {
                         Matrix4x4.Invert(actor.Backend.Placement, out var inversePlacement);
                         Matrix4x4.Invert(previousRoot, out var inverseRoot);
-                        target = Affine(target * inversePlacement * inverseRoot * sample.BeforePhysicsBoneWorlds[0] * actor.Backend.Placement);
+                        target = Affine(target * inversePlacement * inverseRoot * root * actor.Backend.Placement);
                     }
                 }
                 PhysicsMath.ValidateRigid(target, nameof(samples));

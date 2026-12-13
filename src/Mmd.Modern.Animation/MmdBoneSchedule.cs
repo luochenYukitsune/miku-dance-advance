@@ -6,6 +6,11 @@ internal sealed class MmdBoneSchedule
     internal sealed record Layer(int[] Prepare, int[] Ordinary, int[] Ik, int[] Rebuild);
     internal sealed record Phase(Layer[] Layers, int[] TranslationSources, bool[] ReadsTranslation);
 
+    // A completed pose keeps ordinary parents only for bones that actually ran a
+    // rebuild pass. The loader's provisional flags also include links and skipped layers.
+    private readonly bool[] rebuilt;
+    internal bool UsesOrdinaryParent(int index) => rebuilt[index];
+
     internal Phase BeforePhysics { get; }
     internal Phase AfterPhysics { get; }
 
@@ -46,6 +51,7 @@ internal sealed class MmdBoneSchedule
             }
         }
         // Empty numeric layers do no work. Avoid looping to hostile sparse int.MaxValue depths.
+        rebuilt = new bool[bones.Count];
         Phase BuildPhase(bool after)
         {
             var groups = Enumerable.Range(0, bones.Count)
@@ -73,7 +79,11 @@ internal sealed class MmdBoneSchedule
                         else ordinary.Add(index);
                     }
                     if (bones[index].Ik is not null) ik.Add(index);
-                    if (rebuildAfterIk[index] && !isIkLink[index]) rebuild.Add(index);
+                    if (rebuildAfterIk[index] && !isIkLink[index])
+                    {
+                        rebuild.Add(index);
+                        rebuilt[index] = true;
+                    }
                 }
                 stages.Add(new(prepare.ToArray(), ordinary.ToArray(), ik.ToArray(), rebuild.ToArray()));
             }
