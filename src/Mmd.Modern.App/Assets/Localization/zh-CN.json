@@ -1250,6 +1250,7 @@
   "Mda.Text.Project.InactiveArchive": "源引擎专属的数据已随副本封存，转回原格式时可尝试还原。",
   "Mda.Text.Project.UpgradeOpened": "已打开旧版工程。保存时请选择新文件，原件将保留。",
   "Mda.Text.Project.UpgradeNewFile": "请用新文件名保存升级后的工程。",
+  "Mda.Text.Project.TextureShortName": "无法保存。原模型“{0}”的贴图“{1}”依赖本机短文件名。请在源工程中改用完整相对路径“{2}”，再重新打开工程。",
   "Mda.Text.Project.UpgradeSourceChanged": "原工程已在外部更改。请重新打开或检查原件。",
   "Mda.Text.Project.UpgradeStageFailed": "准备升级副本时清理失败。未保存到所选位置。",
   "Mda.Text.Project.StaleUpgrade": "工程或保存目标已切换，本次保存已停止。",

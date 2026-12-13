@@ -1250,6 +1250,7 @@
   "Mda.Text.Project.InactiveArchive": "元のエンジン固有のデータは、再変換時に復元できるようコピー内に保持しました。",
   "Mda.Text.Project.UpgradeOpened": "旧形式のプロジェクトを開きました。元のファイルを残すため、新しいファイルに保存してください。",
   "Mda.Text.Project.UpgradeNewFile": "更新したプロジェクトを新しいファイル名で保存してください。",
+  "Mda.Text.Project.TextureShortName": "保存できません。元のモデル「{0}」のテクスチャ「{1}」はこの環境の短いファイル名を使用しています。元のプロジェクトで省略しない相対パス「{2}」に変更し、プロジェクトを開き直してください。",
   "Mda.Text.Project.UpgradeSourceChanged": "元のプロジェクトが外部で変更されました。確認するか、開き直してください。",
   "Mda.Text.Project.UpgradeStageFailed": "更新用コピーの準備中に一時ファイルの解放に失敗しました。選択した場所には保存されていません。",
   "Mda.Text.Project.StaleUpgrade": "プロジェクトまたは保存先が変わったため、保存を中止しました。",

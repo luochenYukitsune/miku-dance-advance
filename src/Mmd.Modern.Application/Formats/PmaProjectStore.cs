@@ -582,7 +582,7 @@ public static partial class PmaProjectStore
         // Live models already went through strict validation. A raw source only
         // preserves its own bytes. Inspect each remaining usable original once.
         string root = Path.TrimEndingDirectorySeparator(stage) + Path.DirectorySeparatorChar;
-        HashSet<string>? names = null;
+        OriginalTextureFiles? textures = null;
         foreach (var version in manifest.Models)
         {
             token.ThrowIfCancellationRequested();
@@ -593,10 +593,8 @@ public static partial class PmaProjectStore
             {
                 string? logical = ModelTexturePath.ResolvePackageMember(root, directory, reference);
                 if (logical is null) return false;
-                names ??= inventory.All.Select(file => file.Path).ToHashSet(StringComparer.OrdinalIgnoreCase);
-                if (!names.TryGetValue(logical, out string? stored)) return false;
-                inventory.RegisterModelFile(path, stored);
-                return true;
+                textures ??= new OriginalTextureFiles(root, inventory, token);
+                return textures.Register(path, reference, logical);
             }
             try
             {

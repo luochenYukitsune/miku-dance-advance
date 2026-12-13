@@ -11,13 +11,20 @@ public static class ModelTexturePath
     public static string? Resolve(string modelDirectory, string reference)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(modelDirectory);
+        string folder = Path.TrimEndingDirectorySeparator(Path.GetFullPath(modelDirectory)) + Path.DirectorySeparatorChar;
+        return ResolveInside(folder, reference, folder);
+    }
+
+    private static string? ResolveInside(string directory, string reference, string root)
+    {
         if (!IsRelative(reference)) return null;
         string normalized = reference.Replace('\\', Path.DirectorySeparatorChar).Replace('/', Path.DirectorySeparatorChar);
-        string folder = Path.TrimEndingDirectorySeparator(Path.GetFullPath(modelDirectory)) + Path.DirectorySeparatorChar;
-        string path = Path.GetFullPath(Path.Combine(folder, normalized));
-        var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
-        return path.StartsWith(folder, comparison) ? path : null;
+        string path = Path.GetFullPath(Path.Combine(directory, normalized));
+        return path.StartsWith(root, PathComparison) ? path : null;
     }
+
+    internal static StringComparison PathComparison =>
+        OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
 
     // The caller supplies a validated package root (with trailing separator) and model directory.
     // Resolve only the name. Byte access must use the matching entry in the verified inventory.
@@ -25,19 +32,23 @@ public static class ModelTexturePath
     {
         if (OperatingSystem.IsWindows())
         {
-            // GetFullPath may query the host to expand DOS short names. Neither '~' nor '+'
-            // is a package name character. Masking keeps cancellable segments intact.
+            // Prevent GetFullPath from expanding short names before containment is known.
+            // Reserve '+' only during normalization. Neither '+' nor '=' is a package character.
+            root = root.Replace('~', '+');
             directory = directory.Replace('~', '+');
-            reference = reference.Replace('~', '+');
+            reference = reference.Replace('+', '=').Replace('~', '+');
         }
         string? path;
-        try { path = Resolve(directory, reference); }
+        // A reference may leave and re-enter the model directory via its alternate name.
+        // Check the package boundary now and the model boundary on the final manifest identity.
+        try { path = ResolveInside(directory, reference, root); }
         catch (Exception error) when (error is ArgumentException or PathTooLongException or NotSupportedException)
         {
             // A malformed reference in a legacy backup does not invalidate other slots.
             return null;
         }
         if (path is null || Path.EndsInDirectorySeparator(path)) return null;
-        return path[root.Length..].Replace(Path.DirectorySeparatorChar, '/');
+        string logical = path[root.Length..].Replace(Path.DirectorySeparatorChar, '/');
+        return OperatingSystem.IsWindows() ? logical.Replace('+', '~') : logical;
     }
 }

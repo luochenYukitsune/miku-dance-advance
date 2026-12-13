@@ -1046,6 +1046,7 @@
     "Mda.Text.Recovery.SavedCleanupFailed": "A recovery checkpoint was committed; {0} explains a subsequent resource cleanup failure.",
     "Mda.Text.Project.UpgradeOpened": "Status after opening a legacy project that needs a new file.",
     "Mda.Text.Project.UpgradeNewFile": "Save picker title and rejection of occupied upgrade destinations.",
+    "Mda.Text.Project.TextureShortName": "Unstable texture name in original model {0}. {1} is the authored reference and {2} the verified model-relative path.",
     "Mda.Text.Project.UpgradeSourceChanged": "Original package changed after import.",
     "Mda.Text.Project.UpgradeStageFailed": "Private package cleanup failed before publication.",
     "Mda.Text.Project.StaleUpgrade": "An earlier save request is no longer current.",

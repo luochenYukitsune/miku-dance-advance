@@ -13,6 +13,9 @@ public static partial class PmaProjectStore
         // casing on disk. Owner and extension identities remain exact logical paths.
         public Dictionary<string, HashSet<string>> ModelsByFile { get; } = new(StringComparer.OrdinalIgnoreCase);
 
+        // Only an original that survives the final model and extension selection can prevent publication.
+        public Dictionary<string, (string Reference, string Texture)> LocalTextureNames { get; } = new(StringComparer.Ordinal);
+
         // Loose models may share a texture. Record only dependencies proven by the
         // model reader or the verified portable manifest, never directory siblings.
         public void RegisterModelFile(string model, string path)
@@ -63,6 +66,9 @@ public static partial class PmaProjectStore
         // path, only a retained model or extension pins that model's dependencies.
         var rawSources = models.Select(model => model.OriginalSourcePath).ToHashSet(StringComparer.Ordinal);
         var referenced = ReferencedPaths(models, captured, output, token);
+        foreach (var (model, local) in retained.Files.LocalTextureNames)
+            if (referenced.Contains(model))
+                throw new PmaTextureAliasException(model, local.Reference, local.Texture);
         Func<string, bool> isReferenced = referenced.Contains;
         foreach (var file in retained.Files.All)
         {

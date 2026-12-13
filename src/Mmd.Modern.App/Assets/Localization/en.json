@@ -1250,6 +1250,7 @@
   "Mda.Text.Project.InactiveArchive": "Source-engine data is archived in the copy for restoration when converting back.",
   "Mda.Text.Project.UpgradeOpened": "Legacy project opened. Save to a new file to keep the original.",
   "Mda.Text.Project.UpgradeNewFile": "Choose a new file for the upgraded project.",
+  "Mda.Text.Project.TextureShortName": "Cannot save. Original model “{0}” uses the local short name “{1}”. In the source project, use the full relative path “{2}”, then reopen the project.",
   "Mda.Text.Project.UpgradeSourceChanged": "The original project changed externally. Check it or reopen it.",
   "Mda.Text.Project.UpgradeStageFailed": "Cleanup failed while preparing the upgraded copy. The selected file was not saved.",
   "Mda.Text.Project.StaleUpgrade": "The project or save destination changed. Saving stopped.",
