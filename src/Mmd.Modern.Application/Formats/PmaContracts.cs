@@ -121,13 +121,16 @@ public sealed class PmaLoadedProject : IDisposable, IPmaPackageResources
 }
 
 internal sealed class PmaRetainedState(Guid projectId, string directory, PmaModelVersion[] models,
-    Dictionary<string, JsonElement> extensions, PmaResourceReader resourceReader)
+    Dictionary<string, JsonElement> extensions, PmaResourceReader resourceReader,
+    PmaProjectStore.FileData[] files, HashSet<string> trackPaths)
 {
     public Guid ProjectId { get; } = projectId;
     public string Directory { get; } = directory;
     public PmaModelVersion[] Models { get; } = models;
     public Dictionary<string, JsonElement> Extensions { get; } = extensions;
     public PmaResourceReader ResourceReader { get; } = resourceReader;
+    public PmaProjectStore.FileData[] Files { get; } = files;
+    public HashSet<string> TrackPaths { get; } = trackPaths;
     private readonly object gate = new();
     private int references = 1;
     private bool ownerReleased;

@@ -24,7 +24,7 @@ using Xunit;
 namespace Mmd.Modern.Tests;
 
 [Collection(QualityLoadingCollection.Name)]
-public sealed class EditorProjectPersistenceRoutingTests : IAsyncDisposable
+public sealed partial class EditorProjectPersistenceRoutingTests : IAsyncDisposable
 {
     private readonly HeadlessUnitTestSession dispatcher = HeadlessTestHost.Start(QualityLoadingAppBuilder.BuildAvaloniaApp);
     private static CancellationToken Token => TestContext.Current.CancellationToken;

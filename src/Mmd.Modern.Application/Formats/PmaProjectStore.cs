@@ -163,13 +163,26 @@ public static partial class PmaProjectStore
                 cancellationToken.ThrowIfCancellationRequested();
                 string logical = Path.GetRelativePath(stage, file).Replace('\\', '/'); ValidatePath(logical);
                 using var input = File.OpenRead(file);
-                long length = input.Length;
+                CheckBudget(input.Length);
+                string hash = Hash(input, cancellationToken, input.Length);
+                files.Add(new() { Path = logical, Length = input.Length, Sha256 = hash }); sources.TryAdd(hash, file);
+            }
+            if (project.Retained is { } retained)
+            {
+                foreach (var alias in RetainedAliases(retained, captured.Extensions, files, cancellationToken))
+                {
+                    CheckBudget(alias.Length);
+                    files.Add(alias);
+                    sources.TryAdd(alias.Sha256, Path.Combine(retained.Directory, alias.Path));
+                }
+            }
+
+            void CheckBudget(long length)
+            {
                 if (length > options.ValidationOptions.MaxEntryBytes || files.Count >= options.ValidationOptions.MaxFiles
                     || length > options.ValidationOptions.MaxExpandedBytes - logicalBytes)
                     throw new InvalidDataException("PMA staged resources exceed the configured file or expanded-byte budget.");
                 logicalBytes += length;
-                string hash = Hash(input, cancellationToken, length);
-                files.Add(new() { Path = logical, Length = input.Length, Sha256 = hash }); sources.TryAdd(hash, file);
             }
             var manifest = new Manifest
             {
@@ -264,12 +277,13 @@ public static partial class PmaProjectStore
         try
         {
             ExtractFiles(zip, manifest, stage, cancellationToken);
-            ValidateProjectReferences(stage, manifest, options);
+            var trackPaths = new HashSet<string>(StringComparer.Ordinal);
+            ValidateProjectReferences(stage, manifest, options, trackPaths);
             resourceReader = new(stage, manifest.Files.Where(f => f.Path.StartsWith(PmaAdditionalResources.Prefix, StringComparison.Ordinal))
                 .Select(f => new PmaAdditionalResource(f.Path, f.Length, f.Sha256)).ToArray());
             var retained = new PmaRetainedState(manifest.ProjectId, stage, manifest.Models,
                 manifest.OptionalExtensions.ToDictionary(p => p.Key, p => p.Value.Clone(), StringComparer.Ordinal),
-                resourceReader);
+                resourceReader, manifest.Files, trackPaths);
             PmaAccessoryPersistenceCapture? accessoryPersistence = null;
             if (options.PackagePreflight is not null || options.AccessoryPreparation is not null)
             {
@@ -435,7 +449,8 @@ public static partial class PmaProjectStore
         return manifest;
     }
 
-    private static bool ValidateProjectReferences(string stage, Manifest manifest, PmaLoadOptions limits)
+    private static bool ValidateProjectReferences(string stage, Manifest manifest, PmaLoadOptions limits,
+        HashSet<string>? trackPaths = null)
     {
         using var document = JsonDocument.Parse(File.ReadAllText(Path.Combine(stage, manifest.ProjectPath)), new() { MaxDepth = 64 });
         var root = document.RootElement;
@@ -461,6 +476,7 @@ public static partial class PmaProjectStore
             string path = resource.GetProperty("assetPath").GetString()!; ValidatePath(path);
             if (!files.TryGetValue(path, out var file) || file.Sha256 != resource.GetProperty("sha256").GetString())
                 throw new InvalidDataException("PMA motion or media is missing or disagrees with its declared digest.");
+            trackPaths?.Add(path);
         }
         foreach (var item in root.GetProperty("motions").EnumerateArray()) RequireResource(item);
         if (root.TryGetProperty("sceneMotion", out var motion) && motion.ValueKind != JsonValueKind.Null) RequireResource(motion);
@@ -633,7 +649,7 @@ public static partial class PmaProjectStore
         public required string[] RequiredExtensions { get; init; }
         public required Dictionary<string, JsonElement> OptionalExtensions { get; init; }
     }
-    private sealed record FileData
+    internal sealed record FileData
     {
         public required string Path { get; init; }
         public required long Length { get; init; }
