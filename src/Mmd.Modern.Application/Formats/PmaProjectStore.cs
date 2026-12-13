@@ -59,6 +59,9 @@ public static partial class PmaProjectStore
             var selection = options.ContentSelection?.Copy();
             if (kind == PmaPackageKind.Classic && captured.Retained?.Extensions.ContainsKey(ModernPluginExtensionsName) == true)
             {
+                if (captured.Retained.UpgradeSource is { } legacy &&
+                    Path.GetExtension(legacy.Path).Equals(".pmc", StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidDataException($"A legacy PMC cannot preserve the Modern extension index: {ModernPluginExtensionsName}");
                 var (extraKeys, extraPrefixes) = ParseModernPluginExtensions(captured.Retained.Extensions);
                 string[] excludedKeys = extraKeys.Length == 0
                     ? [ModernPluginExtensionsName]
@@ -145,6 +148,9 @@ public static partial class PmaProjectStore
         var project = captured.Project;
         var options = captured.Options;
         string destination = PackagePath(path, captured.Kind), parent = Path.GetDirectoryName(destination)!;
+        if (project.Retained?.UpgradeSource is { } source &&
+            StringComparer.OrdinalIgnoreCase.Equals(destination, source.Path))
+            throw new IOException("Choose a new file to preserve the original legacy project.");
         if (!Directory.Exists(parent)) throw new DirectoryNotFoundException(parent);
         cancellationToken.ThrowIfCancellationRequested();
         string stage = FreshDirectory(options.CacheDirectory);
@@ -194,7 +200,7 @@ public static partial class PmaProjectStore
             ValidateProjectReferences(stage, manifest, options.ValidationOptions);
             WriteArchive(temporary, manifest, sources, options.ValidationOptions, captured.Kind, cancellationToken);
             cancellationToken.ThrowIfCancellationRequested();
-            File.Move(temporary, destination, overwrite: true);
+            File.Move(temporary, destination, overwrite: project.Retained?.UpgradeSource is null || options.AllowReplacingUpgradeCopy);
             committed = true;
         }
         catch (Exception exception) { failure = exception; throw; }
@@ -277,13 +283,21 @@ public static partial class PmaProjectStore
         try
         {
             ExtractFiles(zip, manifest, stage, cancellationToken);
-            var trackPaths = new HashSet<string>(StringComparer.Ordinal);
-            ValidateProjectReferences(stage, manifest, options, trackPaths);
+            var inventory = new LoadedFiles(manifest.Files);
+            ValidateProjectReferences(stage, manifest, options, inventory);
             resourceReader = new(stage, manifest.Files.Where(f => f.Path.StartsWith(PmaAdditionalResources.Prefix, StringComparison.Ordinal))
                 .Select(f => new PmaAdditionalResource(f.Path, f.Length, f.Sha256)).ToArray());
+            // The v1 envelope is common to old and current scenes. Validation requires an
+            // exact schema match from v10 onward. Earlier declarations may be upper bounds.
+            PmaUpgradeSource? upgrade = null;
+            if (manifest.ProjectSchema < SceneAnimationProjectStore.DefaultRigidBackendVersion)
+            {
+                input.Position = 0;
+                upgrade = new(input.Name, Hash(input, cancellationToken, input.Length));
+            }
             var retained = new PmaRetainedState(manifest.ProjectId, stage, manifest.Models,
                 manifest.OptionalExtensions.ToDictionary(p => p.Key, p => p.Value.Clone(), StringComparer.Ordinal),
-                resourceReader, manifest.Files, trackPaths);
+                resourceReader, inventory, upgrade);
             PmaAccessoryPersistenceCapture? accessoryPersistence = null;
             if (options.PackagePreflight is not null || options.AccessoryPreparation is not null)
             {
@@ -430,6 +444,13 @@ public static partial class PmaProjectStore
             if (blobs.TryGetValue(file.Sha256, out long previous) && previous != file.Length) throw new InvalidDataException("Conflicting PMA blob lengths.");
             blobs[file.Sha256] = file.Length;
         }
+        // A retained alias and a newly generated bundle can be valid in isolation yet
+        // impossible to extract together when one file is the other's parent directory.
+        var lookup = paths.GetAlternateLookup<ReadOnlySpan<char>>();
+        foreach (string path in paths)
+            for (int slash = path.IndexOf('/'); slash >= 0; slash = path.IndexOf('/', slash + 1))
+                if (lookup.Contains(path.AsSpan(0, slash)))
+                    throw new InvalidDataException($"PMA file conflicts with a package directory: {path[..slash]}");
         if (!paths.Contains(manifest.ProjectPath) || zip.Entries.Count != blobs.Count + 1)
             throw new InvalidDataException("PMA contains missing project data or unreferenced blobs.");
         var ids = new HashSet<Guid>();
@@ -450,7 +471,7 @@ public static partial class PmaProjectStore
     }
 
     private static bool ValidateProjectReferences(string stage, Manifest manifest, PmaLoadOptions limits,
-        HashSet<string>? trackPaths = null)
+        LoadedFiles? inventory = null)
     {
         using var document = JsonDocument.Parse(File.ReadAllText(Path.Combine(stage, manifest.ProjectPath)), new() { MaxDepth = 64 });
         var root = document.RootElement;
@@ -469,14 +490,17 @@ public static partial class PmaProjectStore
             string path = item.GetProperty("sourcePath").GetString()!; ValidatePath(path);
             if (!files.ContainsKey(path) || !models.TryGetValue(item.GetProperty("id").GetGuid(), out var model) || model.EditedModelPath != path)
                 throw new InvalidDataException("PMA actor must reference its packaged edited model version.");
-            requiresOriginalToons |= ValidateModelDependencies(stage, path, files, limits);
+            inventory?.ModelFiles.Add(model.OriginalSourcePath);
+            inventory?.ModelFiles.Add(model.OriginalModelPath);
+            inventory?.ModelFiles.Add(path);
+            requiresOriginalToons |= ValidateModelDependencies(stage, path, files, limits, inventory);
         }
         void RequireResource(JsonElement resource)
         {
             string path = resource.GetProperty("assetPath").GetString()!; ValidatePath(path);
             if (!files.TryGetValue(path, out var file) || file.Sha256 != resource.GetProperty("sha256").GetString())
                 throw new InvalidDataException("PMA motion or media is missing or disagrees with its declared digest.");
-            trackPaths?.Add(path);
+            inventory?.TrackPaths.Add(path);
         }
         foreach (var item in root.GetProperty("motions").EnumerateArray()) RequireResource(item);
         if (root.TryGetProperty("sceneMotion", out var motion) && motion.ValueKind != JsonValueKind.Null) RequireResource(motion);
@@ -508,14 +532,23 @@ public static partial class PmaProjectStore
             }
     }
 
-    private static bool ValidateModelDependencies(string stage, string path, Dictionary<string, FileData> files, PmaLoadOptions limits)
+    private static bool ValidateModelDependencies(string stage, string path, Dictionary<string, FileData> files,
+        PmaLoadOptions limits, LoadedFiles? inventory)
     {
-        string parent = path[..(path.LastIndexOf('/') + 1)];
+        string parent = Parent(path);
+        bool bundled = parent.StartsWith("assets/models/", StringComparison.Ordinal);
+        if (bundled) inventory?.ModelFiles.Add(parent + "manifest.json");
         bool RequireTexture(string reference, bool sharedToon = false)
         {
             if (reference.Length == 0) return false;
             ValidatePath(reference);
-            if (files.ContainsKey(parent + reference)) return true;
+            if (files.ContainsKey(parent + reference))
+            {
+                // Only content-addressed bundles own their texture names. A loose texture
+                // may also serve other data at the original path after repackaging.
+                if (bundled) inventory?.ModelFiles.Add(parent + reference);
+                return true;
+            }
             // Canonical PMD slots use a model-local override if the loader can open that
             // basename in the extracted model directory, including its actual casing rules.
             if (sharedToon && IsSharedPmdToon(reference)) return File.Exists(Path.Combine(stage, parent + reference));

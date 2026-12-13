@@ -29,7 +29,8 @@ public sealed class PmaSaveSnapshot : IDisposable
     public void Save(string path, CancellationToken cancellationToken = default)
         => SaveCore(path, cancellationToken);
 
-    internal void SaveAndDispose(string path, CancellationToken cancellationToken)
+    /// <summary>Saves once and releases the lease without masking a save failure or a committed result.</summary>
+    public void SaveAndDispose(string path, CancellationToken cancellationToken = default)
     {
         Exception? failure = null;
         string? committedDestination = null;

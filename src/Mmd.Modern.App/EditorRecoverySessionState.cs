@@ -35,6 +35,9 @@ public sealed record EditorRecoverySessionState
     [JsonRequired] public double FirstVisibleFrame { get; init; }
     /// <summary>Playback can pause between source frames while the timeline displays its integer floor.</summary>
     public double? ProjectFrame { get; init; }
+    /// <summary>A current-format checkpoint may still represent an unsaved legacy import.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool PendingUpgrade { get; init; }
     public ImmutableSortedDictionary<string, string> NumericInputText { get; init; } = ImmutableSortedDictionary<string, string>.Empty;
     public EditorRecoveryNativeLightingState? NativeLighting { get; init; }
 

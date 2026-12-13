@@ -63,7 +63,10 @@ public sealed partial class EditorProjectWorkspace : IDisposable
     private readonly HashSet<Guid> portableUnbackedAccessories = [];
     private readonly object dirtySync = new();
     private long editVersion;
-    private sealed record SnapshotOrigin(Guid DocumentId, long EditVersion);
+    private sealed record SnapshotOrigin(Guid DocumentId, long EditVersion, bool Upgrade);
+    private bool pendingUpgrade;
+    internal string? UpgradeSourcePath { get; private set; }
+    internal bool NeedsUpgradeCopy { get { lock (dirtySync) return pendingUpgrade; } }
     private readonly ConditionalWeakTable<PmaSaveSnapshot, SnapshotOrigin> snapshotOrigins = new();
     internal EditorPoseDraftPackage OpenedPoseDrafts { get; private set; } = EditorPoseDraftPackage.Empty;
     internal Func<IReadOnlyList<SceneActorMotion>, EditorPoseDraftPackage>? CapturePoseDrafts { get; set; }
@@ -781,13 +784,22 @@ public sealed partial class EditorProjectWorkspace : IDisposable
         RequireNoActivePluginTransaction();
         string destination = ProjectFormat.RequirePath(path);
         using var snapshot = CaptureRecoverySnapshot(token);
-        SaveCaptured(destination, snapshot, token);
+        SaveCaptured(destination, snapshot, token, release: true);
     }
 
-    internal void SaveCaptured(string path, PmaSaveSnapshot snapshot, CancellationToken token)
+    internal void SaveCaptured(string path, PmaSaveSnapshot snapshot, CancellationToken token, bool release = false)
     {
         string destination = ProjectFormat.RequirePath(path);
-        try { snapshot.Save(destination, token); }
+        snapshotOrigins.TryGetValue(snapshot, out var origin);
+        RequireCopyDestination(destination);
+        if (origin is { Upgrade: true })
+        {
+            SaveUpgradeCopy(destination, snapshot, origin, token, release, adopt: true);
+            return;
+        }
+        if (NeedsUpgradeCopy && origin is null)
+            throw new InvalidOperationException(EditorLocalization.Text("Mda.Text.Project.StaleUpgrade"));
+        try { WriteSnapshot(destination, snapshot, token, release); }
         catch (PmaSaveCommittedException error)
         {
             // The neutral writer proves this operation committed; existence alone is not proof.
@@ -806,9 +818,20 @@ public sealed partial class EditorProjectWorkspace : IDisposable
             // A detached writer may finish after New/Open replaced the active document.
             if (!snapshotOrigins.TryGetValue(snapshot, out var origin) || documentId != origin.DocumentId) return;
             savedDocId = documentId;
-            ProjectPath = destination;
-            IsDirty = editVersion != origin.EditVersion;
+            AdoptDestination(destination, origin);
         }
+        NotifySaved(savedDocId, destination);
+    }
+
+    private void AdoptDestination(string destination, SnapshotOrigin origin)
+    {
+        ProjectPath = destination;
+        IsDirty = editVersion != origin.EditVersion;
+        pendingUpgrade = false;
+    }
+
+    private void NotifySaved(Guid savedDocId, string destination)
+    {
         InvalidateWorkspaceSnapshot();
         Changed?.Invoke(this, EventArgs.Empty);
         PluginService?.EventBus.Publish(new ProjectSavedEvent(
@@ -841,7 +864,17 @@ public sealed partial class EditorProjectWorkspace : IDisposable
     {
         ObjectDisposedException.ThrowIf(disposed, this);
         RequireNoActivePluginTransaction();
-        persistence.Save(ProjectFormat.RequirePath(path), this, CreateSaveOptions(token), token);
+        string destination = ProjectFormat.RequirePath(path);
+        RequireCopyDestination(destination);
+        if (NeedsUpgradeCopy)
+        {
+            using var snapshot = CaptureRecoverySnapshot(token);
+            if (!snapshotOrigins.TryGetValue(snapshot, out var origin) || !origin.Upgrade)
+                throw new InvalidOperationException(EditorLocalization.Text("Mda.Text.Project.StaleUpgrade"));
+            SaveUpgradeCopy(destination, snapshot, origin, token, release: true, adopt: false);
+            return;
+        }
+        persistence.Save(destination, this, CreateSaveOptions(token), token);
     }
 
     /// <summary>Capture on the document owner thread; only the detached package is written in the background.</summary>
@@ -850,7 +883,7 @@ public sealed partial class EditorProjectWorkspace : IDisposable
         ObjectDisposedException.ThrowIf(disposed, this);
         RequireNoActivePluginTransaction();
         SnapshotOrigin origin;
-        lock (dirtySync) origin = new(documentId, editVersion);
+        lock (dirtySync) origin = new(documentId, editVersion, pendingUpgrade);
         var snapshot = persistence.CaptureSnapshot(this, CreateSaveOptions(token), token);
         snapshotOrigins.AddOrUpdate(snapshot, origin);
         return snapshot;
@@ -859,7 +892,7 @@ public sealed partial class EditorProjectWorkspace : IDisposable
     internal EditorRecoverySessionState ProjectRecoveryState(EditorRecoverySessionState state)
     {
         ArgumentNullException.ThrowIfNull(state);
-        return persistence.ProjectRecoveryState(state);
+        return persistence.ProjectRecoveryState(state) with { PendingUpgrade = NeedsUpgradeCopy };
     }
 
     private PmaSaveOptions CreateSaveOptions(CancellationToken token)
@@ -872,7 +905,11 @@ public sealed partial class EditorProjectWorkspace : IDisposable
         if (missingHeaders.Count != 0)
             throw new InvalidOperationException(EditorLocalization.Text("以下模型的动作需要明确填写可编码且不超过 20 字节的 VMD 模型头，才可保存或导出：")
                 + string.Join("、", missingHeaders.Select(actor => session.Objects.Single(item => item.Id == actor.ObjectId).Name)));
-        var options = new PmaSaveOptions { ValidationOptions = PackageLimits, CacheDirectory = PackageCacheDirectory };
+        var options = new PmaSaveOptions
+        {
+            ValidationOptions = PackageLimits, CacheDirectory = PackageCacheDirectory,
+            AllowReplacingUpgradeCopy = ProjectPath is not null && package?.UpgradeSource is not null
+        };
         var extensions = new Dictionary<string, System.Text.Json.JsonElement>(StringComparer.Ordinal);
         var removedExtensions = new HashSet<string>(StringComparer.Ordinal);
         var resources = new Dictionary<string, ReadOnlyMemory<byte>>(StringComparer.OrdinalIgnoreCase);
@@ -906,6 +943,8 @@ public sealed partial class EditorProjectWorkspace : IDisposable
         if (checkpoint.ProjectFormat != ProjectFormat)
             throw new InvalidDataException("The recovery checkpoint belongs to another rendering engine.");
         var state = EditorRecoverySessionState.FromJsonBytes(System.Text.Encoding.UTF8.GetBytes(checkpoint.EditorState.GetRawText()));
+        if (state.PendingUpgrade && string.IsNullOrWhiteSpace(checkpoint.OriginalProjectPath))
+            throw new InvalidDataException("An upgrade checkpoint requires its original source name.");
         void ValidateCandidate(SceneProjectSession candidate)
         {
             using var file = File.OpenRead(checkpoint.PackagePath);
@@ -921,11 +960,13 @@ public sealed partial class EditorProjectWorkspace : IDisposable
             if (Math.Abs(candidate.CurrentFrame - (state.ProjectFrame ?? state.Animation.CurrentFrame)) > 0.000001)
                 throw new InvalidDataException("Recovery project and editor frames do not match.");
         }
-        OpenCore(checkpoint.PackagePath, ValidateCandidate, true, token, notifyChanged);
+        OpenCore(checkpoint.PackagePath, ValidateCandidate, true, token, notifyChanged,
+            state.PendingUpgrade ? checkpoint.OriginalProjectPath : null);
         return state;
     }
 
-    private void OpenCore(string path, Action<SceneProjectSession>? validateCandidate, bool recovered, CancellationToken token, bool notifyChanged = true)
+    private void OpenCore(string path, Action<SceneProjectSession>? validateCandidate, bool recovered, CancellationToken token,
+        bool notifyChanged = true, string? recoveredUpgradePath = null)
     {
         ObjectDisposedException.ThrowIf(disposed, this);
         RequireNoActivePluginTransaction();
@@ -966,13 +1007,19 @@ public sealed partial class EditorProjectWorkspace : IDisposable
         }
         if (ReferenceEquals(RenderEngine, EditorModernRenderEngine.Instance))
             Session.DeferVertexSkinningToRenderer = true;
-        ProjectPath = recovered ? null : fullPath;
         MaterialBindings = loaded.MaterialBindings; ProjectMetadata = loaded.Metadata;
         GuessMaterialRoles = loaded.MaterialBindings.Count == 0 || loaded.MaterialBindings.Values.All(static p => p.GuessMaterialRoles);
         PluginStorageBackend.LoadFromPackage(loaded.Package);
         if (loaded.Metadata is EditorModernProjectMetadata modernMetadata)
             SetPluginRenderingState(modernMetadata.StyleGlobalParameters, modernMetadata.PostProcessStack, modernMetadata.SkyEnvironment);
-        lock (dirtySync) { editVersion++; IsDirty = recovered; }
+        lock (dirtySync)
+        {
+            UpgradeSourcePath = recoveredUpgradePath ?? package.UpgradeSource?.Path;
+            pendingUpgrade = UpgradeSourcePath is not null;
+            IsDirty = recovered || pendingUpgrade;
+            ProjectPath = IsDirty ? null : fullPath;
+            editVersion++;
+        }
         InvalidateWorkspaceSnapshot();
         StartShaderPrewarm();
         if (notifyChanged) Changed?.Invoke(this, EventArgs.Empty);
@@ -1000,7 +1047,13 @@ public sealed partial class EditorProjectWorkspace : IDisposable
         standaloneSessions.Add(Session);
         foreach (var id in candidate.ModelObjects.Values)
             importedMotionCodePages.Add(id, candidate.Plan.Document.AnsiCodePage);
-        ProjectPath = null; lock (dirtySync) { editVersion++; IsDirty = true; }
+        lock (dirtySync)
+        {
+            ProjectPath = null;
+            UpgradeSourcePath = candidate.Plan.ProjectPath;
+            pendingUpgrade = IsDirty = true;
+            editVersion++;
+        }
         InvalidateWorkspaceSnapshot();
         StartShaderPrewarm();
         Changed?.Invoke(this, EventArgs.Empty);
@@ -1133,6 +1186,8 @@ public sealed partial class EditorProjectWorkspace : IDisposable
         lock (dirtySync)
         {
             closingDocId = documentId;
+            pendingUpgrade = false;
+            UpgradeSourcePath = null;
             hadOpenDocument = Session is not null || package is not null;
         }
         CancelShaderPrewarm(wait: false);

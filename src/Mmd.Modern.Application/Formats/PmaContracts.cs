@@ -7,6 +7,9 @@ namespace Mmd.Modern.Application;
 /// Texture paths in an override are resolved relative to that actor's source model.</summary>
 public sealed record PmaSaveOptions
 {
+    /// <summary>For a pre-v10 import, allow replacing a copy after the host has adopted its
+    /// new destination. The original legacy package remains protected. Ignored for current projects.</summary>
+    public bool AllowReplacingUpgradeCopy { get; init; }
     /// <summary>Optional package content constraints, applied only to this detached save capture.</summary>
     public PmaContentSelection? ContentSelection { get; init; }
     /// <summary>Snapshots used only by this Save call. Does not edit the live session or affect a subsequent default Save.
@@ -70,12 +73,17 @@ public sealed record PmaLoadOptions
 
 public sealed record PmaModelVersion(Guid ObjectId, string OriginalSourcePath, string OriginalModelPath, string EditedModelPath);
 
+/// <summary>A validated pre-v10 source. Its original path is never a save destination.</summary>
+public sealed record PmaUpgradeSource(string Path, string Sha256);
+
 /// <summary>Owns the fresh session and its extracted immutable resources. Keep alive while the project is open.</summary>
 public sealed class PmaLoadedProject : IDisposable, IPmaPackageResources
 {
     /// <summary>Validated native package format identifier. This describes storage identity only;
     /// optional extension contents remain opaque to this reader.</summary>
     public string Format { get; }
+    /// <summary>Present only for packages requiring a new destination on first manual save.</summary>
+    public PmaUpgradeSource? UpgradeSource => retained.UpgradeSource;
     public SceneProjectSession Session { get; }
     public Guid ProjectId { get; }
     public string CacheDirectory { get; }
@@ -122,15 +130,15 @@ public sealed class PmaLoadedProject : IDisposable, IPmaPackageResources
 
 internal sealed class PmaRetainedState(Guid projectId, string directory, PmaModelVersion[] models,
     Dictionary<string, JsonElement> extensions, PmaResourceReader resourceReader,
-    PmaProjectStore.FileData[] files, HashSet<string> trackPaths)
+    PmaProjectStore.LoadedFiles files, PmaUpgradeSource? upgradeSource)
 {
     public Guid ProjectId { get; } = projectId;
     public string Directory { get; } = directory;
     public PmaModelVersion[] Models { get; } = models;
     public Dictionary<string, JsonElement> Extensions { get; } = extensions;
     public PmaResourceReader ResourceReader { get; } = resourceReader;
-    public PmaProjectStore.FileData[] Files { get; } = files;
-    public HashSet<string> TrackPaths { get; } = trackPaths;
+    public PmaProjectStore.LoadedFiles Files { get; } = files;
+    public PmaUpgradeSource? UpgradeSource { get; } = upgradeSource;
     private readonly object gate = new();
     private int references = 1;
     private bool ownerReleased;
