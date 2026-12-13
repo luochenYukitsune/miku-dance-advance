@@ -99,7 +99,7 @@ public sealed class T2_F03_SettingsAndStorageNegativeTests
         var projectBackend = new InMemoryPluginProjectStorageBackend();
 
         await using var manager = new PluginManager(
-            new PluginHostInfo(new Version(0, 2, 0), 2, "en"),
+            new PluginHostInfo(new Version(0, 2, 0), 3, "en"),
             [new(PluginCapabilities.StorageSettings), new(PluginCapabilities.StorageProject)],
             [
                 new(typeof(IPluginSettingsStorage), [PluginCapabilities.StorageSettings], s => settingsStore.CreateScopedStorage(s.PluginId)),

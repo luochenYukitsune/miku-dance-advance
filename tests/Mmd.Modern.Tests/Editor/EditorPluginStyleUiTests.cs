@@ -58,7 +58,7 @@ public sealed class EditorPluginStyleUiTests : IAsyncDisposable
                     .EnumerateArray().Select(static x => x.GetString()).ToArray();
                 Assert.Contains("mda.style.endfield", disabledDefaults);
                 var enabled = doc.RootElement.GetProperty("enabled")
-                    .EnumerateArray().Select(static x => x.GetString()).ToArray();
+                    .EnumerateArray().Select(static x => x.GetProperty("id").GetString()).ToArray();
                 Assert.DoesNotContain("mda.style.endfield", enabled);
                 Assert.Contains("mda.style.star-rail", enabled);
             }
@@ -1179,9 +1179,9 @@ public sealed class EditorPluginStyleUiTests : IAsyncDisposable
         => new(
             installDir,
             prefsPath,
-            new PluginHostInfo(new Version(0, 1, 22), 2, "en"),
+            new PluginHostInfo(new Version(0, 1, 22), 3, "en"),
             [TestStylePlugins.BundledPluginsRoot],
-            useBundledDefaults ? EditorPluginService.BundledDefaultPluginIds : null,
+            useBundledDefaults ? EditorPluginAuthorization.IsBundled : null,
             tracksAppLanguage: tracksAppLanguage);
 
     private EditorProjectWorkspace CreateModernWorkspace(string cacheName, EditorPluginService plugins)

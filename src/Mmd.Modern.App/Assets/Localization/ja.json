@@ -1334,7 +1334,7 @@
   "Mda.Text.FileDrop.InvalidSelection": "MDA／MMD のプロジェクト、モデル、モーション、ポーズをドロップしてください。一度に 32 個まで読み込めます。",
   "Mda.Text.FileDrop.ProjectAlone": "プロジェクトファイルは単独でドロップしてください。開いた後にモデルやモーションを追加できます。",
   "Mda.Text.Plugins.Title": "プラグイン",
-  "Mda.Text.Plugins.Intro": "拡張機能を追加・管理します。信頼できるプラグインのみ使用してください。",
+  "Mda.Text.Plugins.Intro": "API 3 のみ対応しています。旧プラグインは対応と再コンパイルが必要です。有効にすると依存先もエディター内で実行されます。信頼できるものだけを有効にしてください。",
   "Mda.Text.Plugins.Installed": "インストール済み",
   "Mda.Text.Plugins.Folder": "プラグインフォルダー",
   "Mda.Text.Plugins.NoCommands": "このプラグインには、ここで実行できるコマンドがありません。",

@@ -7,10 +7,10 @@ internal sealed record ShowcaseSettingsData(
     double TintStrength = 0.22,
     double VignetteStrength = 0.25,
     bool EnableSkyEnvironment = false,
-    string ProjectNote = "API 2 Showcase");
+    string ProjectNote = "API 3 Showcase");
 
 /// <summary>
-/// Multi-domain API 2 showcase plugin built exclusively against <c>Mmd.Modern.Plugins.Contracts</c>.
+/// Multi-domain API 3 showcase plugin built exclusively against <c>Mmd.Modern.Plugins.Contracts</c>.
 /// Demonstrates Domains 1–5: workspace undo transactions, menus/commands/panels/UI services,
 /// D3D12 post-process and procedural sky, IO/export frame processor &amp; sink, and event bus + storage.
 /// </summary>
@@ -29,7 +29,7 @@ public sealed class Api2ShowcasePlugin : IMdaPlugin
         ArgumentNullException.ThrowIfNull(context);
         cancellationToken.ThrowIfCancellationRequested();
         if (_context is not null)
-            throw new InvalidOperationException("The API 2 showcase plugin is already running.");
+            throw new InvalidOperationException("The API 3 showcase plugin is already running.");
 
         _context = context;
 
@@ -105,7 +105,7 @@ public sealed class Api2ShowcasePlugin : IMdaPlugin
             "showcase.frame-archive-sink",
             new ShowcaseRawSequenceSinkProvider());
 
-        context.Log.Write(PluginLogLevel.Info, "API 2 showcase plugin started across Domains 1–5.");
+        context.Log.Write(PluginLogLevel.Info, "API 3 showcase plugin started across Domains 1–5.");
     }
 
     public ValueTask StopAsync(CancellationToken cancellationToken)

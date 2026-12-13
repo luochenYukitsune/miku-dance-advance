@@ -9,19 +9,22 @@ namespace Mmd.Modern.Plugins.Tests;
 public sealed class PluginManifestApi2Tests
 {
     [Fact]
-    public void PluginManager_rejects_api_version_other_than_2()
+    public void PluginManager_rejects_api_version_other_than_3()
     {
         Assert.Throws<ArgumentOutOfRangeException>(() =>
             new PluginManager(new PluginHostInfo(new Version(0, 1, 22), 1, "zh-CN"), []));
         Assert.Throws<ArgumentOutOfRangeException>(() =>
-            new PluginManager(new PluginHostInfo(new Version(0, 1, 22), 3, "zh-CN"), []));
+            new PluginManager(new PluginHostInfo(new Version(0, 1, 22), 2, "zh-CN"), []));
+        Assert.Throws<ArgumentOutOfRangeException>(() =>
+            new PluginManager(new PluginHostInfo(new Version(0, 1, 22), 4, "zh-CN"), []));
     }
 
     [Theory(Timeout = 15_000)]
     [InlineData(1)]
     [InlineData(0)]
-    [InlineData(3)]
-    public async Task Manifest_rejects_non_v2_apiVersion_in_discovery_and_installer(int apiVersion)
+    [InlineData(2)]
+    [InlineData(4)]
+    public async Task Manifest_rejects_non_v3_apiVersion_in_discovery_and_installer(int apiVersion)
     {
         var workspace = new ManifestWorkspace();
         var dir = workspace.WriteRawPlugin("bad-api", new
@@ -44,9 +47,9 @@ public sealed class PluginManifestApi2Tests
         var plugin = Assert.Single(manager.Plugins);
         Assert.Equal(PluginState.Incompatible, plugin.State);
         Assert.Contains("apiVersion", plugin.Diagnostic, StringComparison.OrdinalIgnoreCase);
-        Assert.False(File.Exists(Path.Combine(dir, "constructed.txt")));
+        Assert.False(File.Exists(dir + ".constructed.txt"));
 
-        // Installer must also reject API 1 / 0 / 3 packages before installing.
+        // Installer must also reject API 1 / 0 / 2 / 4 packages before installing.
         var zipPath = workspace.CreateZipFromDirectory(dir);
         var installRoot = Path.Combine(workspace.Root, "installed");
         var installResult = await PluginPackageInstaller.InstallAsync(zipPath, installRoot, TestContext.Current.CancellationToken);
@@ -60,7 +63,7 @@ public sealed class PluginManifestApi2Tests
     [InlineData("missing-capabilities")]
     [InlineData("provides-styles-without-cap")]
     [InlineData("entry-type-whitespace")]
-    public async Task Strict_v2_manifest_validation_rejects_invalid_declarations(string reason)
+    public async Task Strict_v3_manifest_validation_rejects_invalid_declarations(string reason)
     {
         var workspace = new ManifestWorkspace();
         object payload = reason switch
@@ -73,7 +76,7 @@ public sealed class PluginManifestApi2Tests
                 version = "1.0.0",
                 entryAssembly = "Mmd.Modern.PluginFixture.dll",
                 entryType = "Mmd.Modern.PluginFixture.CommandPlugin",
-                apiVersion = 2,
+                apiVersion = 3,
                 minimumHostVersion = "0.1.0",
                 dependencies = Array.Empty<object>(),
                 capabilities = new[] { "not.a.real.capability" }
@@ -86,7 +89,7 @@ public sealed class PluginManifestApi2Tests
                 version = "1.0.0",
                 entryAssembly = "Mmd.Modern.PluginFixture.dll",
                 entryType = "Mmd.Modern.PluginFixture.CommandPlugin",
-                apiVersion = 2,
+                apiVersion = 3,
                 minimumHostVersion = "0.1.0",
                 dependencies = Array.Empty<object>()
             },
@@ -98,7 +101,7 @@ public sealed class PluginManifestApi2Tests
                 version = "1.0.0",
                 entryAssembly = "Mmd.Modern.PluginFixture.dll",
                 entryType = "Mmd.Modern.PluginFixture.CommandPlugin",
-                apiVersion = 2,
+                apiVersion = 3,
                 minimumHostVersion = "0.1.0",
                 dependencies = Array.Empty<object>(),
                 capabilities = new[] { PluginCapabilities.EditorCommands },
@@ -112,7 +115,7 @@ public sealed class PluginManifestApi2Tests
                 version = "1.0.0",
                 entryAssembly = "Mmd.Modern.PluginFixture.dll",
                 entryType = "Mmd.Modern.PluginFixture.CommandPlugin ",
-                apiVersion = 2,
+                apiVersion = 3,
                 minimumHostVersion = "0.1.0",
                 dependencies = Array.Empty<object>(),
                 capabilities = new[] { PluginCapabilities.EditorCommands }
@@ -140,7 +143,7 @@ public sealed class PluginManifestApi2Tests
             version = "1.0.0",
             entryAssembly = "Mmd.Modern.PluginFixture.dll",
             entryType = "Mmd.Modern.PluginFixture.CommandPlugin",
-            apiVersion = 2,
+            apiVersion = 3,
             minimumHostVersion = "0.1.0",
             dependencies = Array.Empty<object>(),
             capabilities = PluginCapabilities.All.ToArray(),
@@ -156,7 +159,7 @@ public sealed class PluginManifestApi2Tests
     }
 
     private static PluginManager CreateAllCapabilitiesManager() => new(
-        new PluginHostInfo(new Version(0, 1, 22), 2, "zh-CN"),
+        new PluginHostInfo(new Version(0, 1, 22), 3, "zh-CN"),
         PluginCapabilities.All.Select(id => id == PluginCapabilities.EditorCommands
             ? new PluginCapability(id, typeof(IPluginCommand))
             : new PluginCapability(id)));

@@ -232,7 +232,7 @@ public sealed class T2_F13_MenusNegativeTests
             cancellationToken: Token);
 
         await using var manager = new PluginManager(
-            new PluginHostInfo(new Version(0, 2, 0), 2, "en"),
+            new PluginHostInfo(new Version(0, 2, 0), 3, "en"),
             [new(PluginCapabilities.EditorCommands, typeof(IPluginCommand)), new(PluginCapabilities.EditorMenus, typeof(IPluginMenuContributor))]);
         Assert.True((await manager.RefreshAsync([root], Token)).Succeeded);
         var enable = await manager.EnableAsync("e2e.cmd-no-menu", Token);
@@ -358,7 +358,7 @@ public sealed class T2_F13_MenusNegativeTests
         var service = new EditorPluginService(
             pluginsRoot,
             scope.FilePath("plugins/enabled.json"),
-            new PluginHostInfo(new Version(0, 2, 0), 2, "en"));
+            new PluginHostInfo(new Version(0, 2, 0), 3, "en"));
         await service.InitializeAsync(Token);
         var res = await service.EnablePluginAsync("e2e.menu-neg", Token);
         Assert.True(res.Succeeded, res.Diagnostic);

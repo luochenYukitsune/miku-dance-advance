@@ -24,7 +24,7 @@ public sealed class PluginApi2WorkspaceAndPersistenceTests : IDisposable
     private static PluginServiceScope MakeScope(string pluginId, IEnumerable<string> capabilities)
         => new(
             pluginId,
-            new PluginHostInfo(new Version(0, 2, 0), 2, "zh-CN"),
+            new PluginHostInfo(new Version(0, 2, 0), 3, "zh-CN"),
             new HashSet<string>(capabilities, StringComparer.Ordinal));
 
     [Fact]
@@ -36,13 +36,13 @@ public sealed class PluginApi2WorkspaceAndPersistenceTests : IDisposable
         await using var service = new EditorPluginService(
             installDir,
             Path.Combine(installDir, "enabled.json"),
-            new PluginHostInfo(new Version(0, 2, 0), 2, "zh-CN"),
+            new PluginHostInfo(new Version(0, 2, 0), 3, "zh-CN"),
             workspace: workspace);
 
         Assert.Equal(Path.GetFullPath(settingsDir), service.SettingsDirectory);
         Assert.NotNull(service.Manager);
 
-        // Stage real compiled PluginFixture assemblies with apiVersion: 2 manifests
+        // Stage real compiled PluginFixture assemblies with apiVersion: 3 manifests
         string fixtureDir = Path.Combine(AppContext.BaseDirectory, "PluginFixtures");
         Assert.True(File.Exists(Path.Combine(fixtureDir, "Mmd.Modern.PluginFixture.dll")), "Compiled PluginFixture is missing.");
 
@@ -58,7 +58,7 @@ public sealed class PluginApi2WorkspaceAndPersistenceTests : IDisposable
             version = "1.0.0",
             entryAssembly = "Mmd.Modern.PluginFixture.dll",
             entryType = "Mmd.Modern.PluginFixture.FullServicesProbePlugin",
-            apiVersion = 2,
+            apiVersion = 3,
             minimumHostVersion = "0.1.0",
             dependencies = Array.Empty<object>(),
             capabilities = PluginCapabilities.All.ToArray()
@@ -76,7 +76,7 @@ public sealed class PluginApi2WorkspaceAndPersistenceTests : IDisposable
             version = "1.0.0",
             entryAssembly = "Mmd.Modern.PluginFixture.dll",
             entryType = "Mmd.Modern.PluginFixture.FullServicesProbePlugin",
-            apiVersion = 2,
+            apiVersion = 3,
             minimumHostVersion = "0.1.0",
             dependencies = Array.Empty<object>(),
             capabilities = new[] { PluginCapabilities.EditorCommands }
@@ -342,7 +342,7 @@ public sealed class PluginApi2WorkspaceAndPersistenceTests : IDisposable
         await using var emptyPluginSvc = new EditorPluginService(
             emptyPluginsDir,
             Path.Combine(emptyPluginsDir, "enabled.json"),
-            new PluginHostInfo(new Version(0, 2, 0), 2, "en"));
+            new PluginHostInfo(new Version(0, 2, 0), 3, "en"));
         await emptyPluginSvc.InitializeAsync(Token);
 
         using (var ws2 = CreateHeadlessWorkspace())
@@ -383,7 +383,7 @@ public sealed class PluginApi2WorkspaceAndPersistenceTests : IDisposable
         await using var pluginSvc = new EditorPluginService(
             installDir,
             Path.Combine(installDir, "enabled.json"),
-            new PluginHostInfo(new Version(0, 2, 0), 2, "zh-CN"),
+            new PluginHostInfo(new Version(0, 2, 0), 3, "zh-CN"),
             workspace: workspace);
         workspace.AttachPluginService(pluginSvc);
 
@@ -656,7 +656,7 @@ public sealed class PluginApi2WorkspaceAndPersistenceTests : IDisposable
         await using var pluginSvc = new EditorPluginService(
             installDir,
             Path.Combine(installDir, "enabled.json"),
-            new PluginHostInfo(new Version(0, 2, 0), 2, "en"),
+            new PluginHostInfo(new Version(0, 2, 0), 3, "en"),
             workspace: ws);
         ws.AttachPluginService(pluginSvc);
 
@@ -824,7 +824,7 @@ public sealed class PluginApi2WorkspaceAndPersistenceTests : IDisposable
 
         string dir = Path.Combine(_directory, "plugins");
         await using var plugins = new EditorPluginService(dir, Path.Combine(dir, "enabled.json"),
-            new PluginHostInfo(new Version(0, 2, 0), 2, "en"), workspace: ws);
+            new PluginHostInfo(new Version(0, 2, 0), 3, "en"), workspace: ws);
         ws.AttachPluginService(plugins);
         var notifications = new List<LightingChangedEvent>();
         var delivered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -869,7 +869,7 @@ public sealed class PluginApi2WorkspaceAndPersistenceTests : IDisposable
         await using var pluginSvc = new EditorPluginService(
             installDir,
             Path.Combine(installDir, "enabled.json"),
-            new PluginHostInfo(new Version(0, 2, 0), 2, "en"),
+            new PluginHostInfo(new Version(0, 2, 0), 3, "en"),
             workspace: ws);
         ws.AttachPluginService(pluginSvc);
 
@@ -1667,7 +1667,7 @@ public sealed class PluginApi2WorkspaceAndPersistenceTests : IDisposable
         await using var pluginSvc = new EditorPluginService(
             installDir,
             Path.Combine(installDir, "enabled.json"),
-            new PluginHostInfo(new Version(0, 2, 0), 2, "en"),
+            new PluginHostInfo(new Version(0, 2, 0), 3, "en"),
             workspace: ws);
         ws.AttachPluginService(pluginSvc);
 
@@ -2130,7 +2130,7 @@ public sealed class PluginApi2WorkspaceAndPersistenceTests : IDisposable
         await using var pluginSvc = new EditorPluginService(
             installDir,
             Path.Combine(installDir, "enabled.json"),
-            new PluginHostInfo(new Version(0, 2, 0), 2, "en"),
+            new PluginHostInfo(new Version(0, 2, 0), 3, "en"),
             workspace: ws);
         ws.AttachPluginService(pluginSvc);
 

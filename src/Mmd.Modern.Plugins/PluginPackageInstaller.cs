@@ -12,9 +12,9 @@ public sealed record PluginInstallResult(
 /// <summary>Installs one ZIP package without loading or enabling its plugin assembly.</summary>
 public static class PluginPackageInstaller
 {
-    private const int MaximumEntries = 2048;
-    private const long MaximumEntryBytes = 64L * 1024 * 1024;
-    private const long MaximumExpandedBytes = 512L * 1024 * 1024;
+    internal const int MaximumEntries = 2048;
+    internal const long MaximumEntryBytes = 64L * 1024 * 1024;
+    internal const long MaximumExpandedBytes = 512L * 1024 * 1024;
     private const string StagingPrefix = ".mda-plugin-install-";
 
     public static Task<PluginInstallResult> InstallAsync(
@@ -62,7 +62,7 @@ public static class PluginPackageInstaller
             staging = CreateStagingDirectory(stagingParent);
             await ExtractAsync(entries, staging, cancellationToken).ConfigureAwait(false);
 
-            // This validates schema, identifiers and the entry DLL's existence only.
+            // Validate the same package bytes and contract metadata as discovery before publishing.
             // Compatibility and enablement remain the plugin manager's responsibility.
             var manifest = await PluginManifest.ReadAsync(staging, cancellationToken).ConfigureAwait(false);
             RequirePortableComponent(manifest.Id);

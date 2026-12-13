@@ -129,7 +129,7 @@ public sealed class CharacterImportFillTests : IAsyncDisposable
                 .Select(index => EditorRecoveryNativeLightingTests.Light($"existing {index}")).ToArray();
             workspace.EditLighting(new(new SceneLightingSnapshot(existing.Append(oldFill))));
 
-            var scope = new PluginServiceScope("com.example.character-light", new PluginHostInfo(new Version(0, 2), 2, "en"),
+            var scope = new PluginServiceScope("com.example.character-light", new PluginHostInfo(new Version(0, 2), 3, "en"),
                 new HashSet<string>(PluginCapabilities.All, StringComparer.Ordinal));
             var api = workspace.CreateScopedWorkspaceService(scope);
             string path = Path.Combine(directory.FullName, "model.pmx");
@@ -164,7 +164,7 @@ public sealed class CharacterImportFillTests : IAsyncDisposable
             var manual = EditorRecoveryNativeLightingTests.Light("user light");
             workspace.EditLighting(new(new SceneLightingSnapshot([fill, manual])));
 
-            var scope = new PluginServiceScope("com.example.scene-only", new PluginHostInfo(new Version(0, 2), 2, "en"),
+            var scope = new PluginServiceScope("com.example.scene-only", new PluginHostInfo(new Version(0, 2), 3, "en"),
                 new HashSet<string> { PluginCapabilities.WorkspaceScene });
             var api = workspace.CreateScopedWorkspaceService(scope);
             var result = await api.EditAsync("Replace character", async tx =>

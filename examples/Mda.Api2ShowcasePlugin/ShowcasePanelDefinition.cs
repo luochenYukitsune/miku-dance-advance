@@ -41,10 +41,10 @@ internal sealed class ShowcasePanelDefinition : IPluginPanelDefinition
 
     public string PanelId => "api2-showcase-panel";
     public LocalizedText Title { get; } = LocalizedText.From(
-        "API 2 Showcase",
-        zhCn: "API 2 全域展示",
-        en: "API 2 Showcase",
-        ja: "API 2 ショーケース");
+        "API 3 Showcase",
+        zhCn: "API 3 全域展示",
+        en: "API 3 Showcase",
+        ja: "API 3 ショーケース");
     public LocalizedText Description { get; } = LocalizedText.From(
         "Dual-mode declarative panel controlling workspace lighting, post-process parameters, sky opt-in, and storage.",
         zhCn: "双形态声明式面板：支持调控工程灯光、后处理参数、程序化天空开关与持久化存储。",
@@ -318,7 +318,7 @@ internal sealed class ShowcasePanelDefinition : IPluginPanelDefinition
         }
 
         return await _workspace.EditAsync(
-            "API 2 Showcase Mood Rig",
+            "API 3 Showcase Mood Rig",
             tx =>
             {
                 var snap = tx.Snapshot;

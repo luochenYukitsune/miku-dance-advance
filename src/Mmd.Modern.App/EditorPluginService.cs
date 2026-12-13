@@ -22,7 +22,7 @@ internal sealed class EditorPluginService : IAsyncDisposable
         "mda.style.endfield"
     ];
 
-    private static readonly PluginCapability[] AllApi2Capabilities =
+    private static readonly PluginCapability[] HostCapabilities =
     [
         new(PluginCapabilities.WorkspaceRead),
         new(PluginCapabilities.WorkspaceScene),
@@ -53,7 +53,7 @@ internal sealed class EditorPluginService : IAsyncDisposable
     private readonly object workspaceSync = new();
     private readonly string preferencesPath;
     private readonly string[] roots;
-    private readonly HashSet<string> defaultEnabledIds;
+    private readonly Func<PluginInfo, bool>? isDefaultPlugin;
     private readonly HashSet<string> disabledDefaults = new(StringComparer.Ordinal);
     private readonly PluginHostInfo hostInfo;
     private readonly string hostLanguage;
@@ -139,7 +139,7 @@ internal sealed class EditorPluginService : IAsyncDisposable
         string preferencesPath,
         PluginHostInfo host,
         IEnumerable<string>? additionalRoots = null,
-        IEnumerable<string>? defaultEnabledPluginIds = null,
+        Func<PluginInfo, bool>? isDefaultPlugin = null,
         bool tracksAppLanguage = false,
         EditorProjectWorkspace? workspace = null,
         string? settingsDirectory = null,
@@ -154,7 +154,7 @@ internal sealed class EditorPluginService : IAsyncDisposable
             : Path.GetFullPath(settingsDirectory);
         roots = new[] { InstallationDirectory }.Concat(additionalRoots ?? []).Select(Path.GetFullPath)
             .Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
-        this.defaultEnabledIds = new(defaultEnabledPluginIds ?? [], StringComparer.Ordinal);
+        this.isDefaultPlugin = isDefaultPlugin;
         hostLanguage = string.IsNullOrWhiteSpace(host.Language) ? "zh-CN" : host.Language;
         this.tracksAppLanguage = tracksAppLanguage;
         this.uiServiceFactory = uiServiceFactory;
@@ -201,7 +201,7 @@ internal sealed class EditorPluginService : IAsyncDisposable
 
         Manager = new PluginManager(
             host,
-            AllApi2Capabilities,
+            HostCapabilities,
             serviceRegistrations,
             logSink: entry =>
             {
@@ -213,16 +213,20 @@ internal sealed class EditorPluginService : IAsyncDisposable
 
     internal static EditorPluginService CreateDefault()
     {
-        string directory = EditorUserDataPaths.Current.PluginDirectory;
         Version version = Version.TryParse(EditorAboutInfo.Current.Version.Split('-', 2)[0], out var parsed) ? parsed : new(0, 1, 0);
-        return new(
-            directory,
-            Path.Combine(directory, "enabled.json"),
-            new(version, 2, EditorLocalization.CurrentLanguage),
-            [Path.Combine(AppContext.BaseDirectory, "plugins")],
-            BundledDefaultPluginIds,
+        return CreateForDataDirectory(EditorUserDataPaths.Current.PluginDirectory, version, EditorLocalization.CurrentLanguage,
             tracksAppLanguage: true);
     }
+
+    internal static EditorPluginService CreateForDataDirectory(string directory, Version version, string language,
+        bool tracksAppLanguage = false) => new(
+            Path.Combine(directory, "packages"),
+            Path.Combine(directory, "grants.json"),
+            new(version, PluginHostInfo.CurrentApiVersion, language),
+            [Path.Combine(AppContext.BaseDirectory, "plugins")],
+            EditorPluginAuthorization.IsBundled,
+            tracksAppLanguage: tracksAppLanguage,
+            settingsDirectory: Path.Combine(directory, "settings"));
 
     internal void AttachWorkspace(EditorProjectWorkspace? workspace)
     {
@@ -298,8 +302,10 @@ internal sealed class EditorPluginService : IAsyncDisposable
         return false;
     }
 
+    private bool IsBundled(PluginInfo plugin) => isDefaultPlugin?.Invoke(plugin) == true;
+
     public bool IsBundledDefaultPlugin(string pluginId)
-        => !string.IsNullOrWhiteSpace(pluginId) && defaultEnabledIds.Contains(pluginId);
+        => Manager.Plugins.Any(p => p.Id == pluginId && IsBundled(p));
 
     public D3D12ViewStyleCatalog BuildActiveStyleCatalog(string? language = null)
     {
@@ -518,39 +524,8 @@ internal sealed class EditorPluginService : IAsyncDisposable
                 return;
             }
 
-            disabledDefaults.Clear();
-            if (preferences.DisabledDefaults is not null)
-            {
-                foreach (string id in preferences.DisabledDefaults)
-                    disabledDefaults.Add(id);
-            }
-
-            var enabledSet = new HashSet<string>(preferences.Enabled, StringComparer.Ordinal);
-            foreach (string id in preferences.Enabled)
-            {
-                token.ThrowIfCancellationRequested();
-                ResetPluginUnloadToken(id);
-                var result = await Task.Run(() => Manager.EnableAsync(id, token), token);
-                if (!result.Succeeded) Diagnostic = result.Diagnostic;
-            }
-
-            if (defaultEnabledIds.Count > 0)
-            {
-                foreach (var plugin in Manager.Plugins)
-                {
-                    if (plugin.State != PluginState.Disabled
-                        || enabledSet.Contains(plugin.Id)
-                        || !defaultEnabledIds.Contains(plugin.Id)
-                        || disabledDefaults.Contains(plugin.Id))
-                        continue;
-
-                    token.ThrowIfCancellationRequested();
-                    ResetPluginUnloadToken(plugin.Id);
-                    var result = await Task.Run(() => Manager.EnableAsync(plugin.Id, token), token);
-                    if (!result.Succeeded) Diagnostic = result.Diagnostic;
-                }
-            }
-
+            disabledDefaults.UnionWith(preferences.DisabledDefaults ?? []);
+            await RestoreAsync(preferences.Enabled, token);
             SyncPluginUnloadTokensAfterChange();
             BuildAllActiveCatalogs();
             initialized = true;
@@ -562,6 +537,28 @@ internal sealed class EditorPluginService : IAsyncDisposable
         }
     }
 
+    private async Task RestoreAsync(Grant[] grants, CancellationToken token)
+    {
+        var approved = grants.ToDictionary(grant => grant.Id, StringComparer.Ordinal);
+        bool MayStart(PluginInfo plugin)
+        {
+            if (plugin.Package is null) return false;
+            // A default opt-out and a grant for another package with the same ID can coexist.
+            if (IsBundled(plugin)) return !disabledDefaults.Contains(plugin.Id);
+            return approved.TryGetValue(plugin.Id, out var grant) && !grant.FromBundle &&
+                grant.Identity == EditorPluginAuthorization.Grant(plugin);
+        }
+
+        foreach (var plugin in Manager.Plugins)
+        {
+            if (plugin.State != PluginState.Disabled || !MayStart(plugin)) continue;
+            token.ThrowIfCancellationRequested();
+            ResetPluginUnloadToken(plugin.Id);
+            var result = await Task.Run(() => Manager.EnableApprovedAsync(plugin.Id, MayStart, token), token);
+            if (!result.Succeeded) Diagnostic = result.Diagnostic;
+        }
+    }
+
     internal async Task<PluginOperationResult> RefreshAsync(CancellationToken token = default)
     {
         await gate.WaitAsync(token);
@@ -570,21 +567,8 @@ internal sealed class EditorPluginService : IAsyncDisposable
         {
             ObjectDisposedException.ThrowIf(disposed, this);
             var discovery = await Task.Run(() => Manager.RefreshAsync(roots, preserveActive: true, token), token);
-            if (!preferencesBlocked && defaultEnabledIds.Count > 0)
-            {
-                foreach (var plugin in Manager.Plugins)
-                {
-                    if (plugin.State != PluginState.Disabled
-                        || !defaultEnabledIds.Contains(plugin.Id)
-                        || disabledDefaults.Contains(plugin.Id))
-                        continue;
-
-                    token.ThrowIfCancellationRequested();
-                    ResetPluginUnloadToken(plugin.Id);
-                    var enabled = await Task.Run(() => Manager.EnableAsync(plugin.Id, token), token);
-                    if (!enabled.Succeeded) Diagnostic = enabled.Diagnostic;
-                }
-            }
+            if (discovery.Succeeded && !preferencesBlocked)
+                await RestoreAsync([], token);
             SyncPluginUnloadTokensAfterChange();
             BuildAllActiveCatalogs();
             return discovery;
@@ -636,12 +620,18 @@ internal sealed class EditorPluginService : IAsyncDisposable
             else
                 CancelPluginUnloadToken(id);
             var result = await Task.Run(() => enabled ? Manager.EnableAsync(id, token) : Manager.DisableAsync(id, token), token);
-            if (IsBundledDefaultPlugin(id))
+            // Explicit enablement includes dependencies. Only reconcile defaults after the
+            // entire activation succeeds, so rollback cannot erase a user's opt-out.
+            if (enabled && result.Succeeded && disabledDefaults.Count != 0)
             {
-                if (enabled)
-                    disabledDefaults.Remove(id);
-                else if (!Manager.Plugins.Any(plugin => plugin.Id == id && plugin.State == PluginState.Active))
-                    disabledDefaults.Add(id);
+                foreach (var plugin in Manager.Plugins)
+                    if (plugin.State == PluginState.Active && IsBundled(plugin))
+                        disabledDefaults.Remove(plugin.Id);
+            }
+            else if (!enabled && IsBundledDefaultPlugin(id) &&
+                !Manager.Plugins.Any(plugin => plugin.Id == id && plugin.State == PluginState.Active))
+            {
+                disabledDefaults.Add(id);
             }
             SyncPluginUnloadTokensAfterChange();
             BuildAllActiveCatalogs();
@@ -784,15 +774,22 @@ internal sealed class EditorPluginService : IAsyncDisposable
         if (raise) PluginsChanged?.Invoke(this, EventArgs.Empty);
     }
 
+    private const int PreferenceSchema = 2;
+    private const int MaximumPreferenceBytes = 512 * 1024;
+    // Keep the full active list without turning a build's defaults into portable user consent.
+    private sealed record Grant(string Id, string Identity,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool FromBundle = false);
+
     private Enablement ReadPreferences()
     {
-        if (!File.Exists(preferencesPath)) return new(1, [], null);
+        if (!File.Exists(preferencesPath)) return new(PreferenceSchema, [], null);
         using var input = File.OpenRead(preferencesPath);
-        if (input.Length > 64 * 1024) throw new InvalidDataException("Plugin preferences exceed the supported size.");
+        if (input.Length > MaximumPreferenceBytes) throw new InvalidDataException("Plugin preferences exceed the supported size.");
         var data = JsonSerializer.Deserialize<Enablement>(input, JsonOptions) ?? throw new InvalidDataException("Plugin preferences are empty.");
-        if (data.SchemaVersion != 1 || data.Enabled is null || data.Enabled.Length > 1024
-            || data.Enabled.Any(id => string.IsNullOrWhiteSpace(id) || id.Length > 128)
-            || data.Enabled.Distinct(StringComparer.Ordinal).Count() != data.Enabled.Length)
+        if (data.SchemaVersion != PreferenceSchema || data.Enabled is null || data.Enabled.Length > 1024
+            || data.Enabled.Any(grant => grant is null || string.IsNullOrWhiteSpace(grant.Id) || grant.Id.Length > 128
+                || grant.Identity is not { Length: 64 } || !grant.Identity.All(char.IsAsciiHexDigit))
+            || data.Enabled.DistinctBy(grant => grant.Id, StringComparer.Ordinal).Count() != data.Enabled.Length)
             throw new InvalidDataException("Plugin enablement preferences are invalid.");
         if (data.DisabledDefaults is not null && (data.DisabledDefaults.Length > 1024
             || data.DisabledDefaults.Any(id => string.IsNullOrWhiteSpace(id) || id.Length > 128)
@@ -806,8 +803,10 @@ internal sealed class EditorPluginService : IAsyncDisposable
         string[]? disabled = disabledDefaults.Count == 0
             ? null
             : disabledDefaults.Order(StringComparer.Ordinal).ToArray();
-        byte[] bytes = JsonSerializer.SerializeToUtf8Bytes(new Enablement(1,
-            Manager.Plugins.Where(plugin => plugin.State == PluginState.Active).Select(plugin => plugin.Id).Order(StringComparer.Ordinal).ToArray(),
+        byte[] bytes = JsonSerializer.SerializeToUtf8Bytes(new Enablement(PreferenceSchema,
+            Manager.Plugins.Where(plugin => plugin.State == PluginState.Active)
+                .OrderBy(plugin => plugin.Id, StringComparer.Ordinal)
+                .Select(plugin => new Grant(plugin.Id, EditorPluginAuthorization.Grant(plugin), IsBundled(plugin))).ToArray(),
             disabled), JsonOptions);
         string directory = Path.GetDirectoryName(preferencesPath)!;
         Directory.CreateDirectory(directory);
@@ -823,7 +822,7 @@ internal sealed class EditorPluginService : IAsyncDisposable
 
     private sealed record Enablement(
         int SchemaVersion,
-        string[] Enabled,
+        Grant[] Enabled,
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string[]? DisabledDefaults = null);
 
     private static readonly JsonSerializerOptions JsonOptions = new()

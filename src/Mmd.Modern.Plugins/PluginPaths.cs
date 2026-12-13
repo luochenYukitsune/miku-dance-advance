@@ -10,6 +10,11 @@ internal static class PluginPaths
     internal static string RequireContainedFile(string directory, string file)
     {
         var root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(directory));
+        // AssemblyDependencyResolver can return the extended spelling for long local paths.
+        // Normalize it before canonicalization, containment and per-component reparse checks.
+        if (OperatingSystem.IsWindows() && file.StartsWith(@"\\?\", StringComparison.Ordinal) &&
+            file.Length >= 7 && char.IsAsciiLetter(file[4]) && file[5..7] == @":\")
+            file = file[4..];
         var path = Path.GetFullPath(file);
         if (!path.StartsWith(root + Path.DirectorySeparatorChar, Comparison))
             throw new InvalidDataException("A plugin file path escapes its plugin directory.");

@@ -29,7 +29,7 @@ public sealed class T3_RenderingExportPairwiseTests
         await using var host = new EditorPluginService(
             scope.Subdir("Plugins"),
             scope.FilePath("settings/plugins.json"),
-            new PluginHostInfo(new Version(1, 0, 0), 2, "en"),
+            new PluginHostInfo(new Version(1, 0, 0), 3, "en"),
             workspace: workspace,
             settingsDirectory: scope.Subdir("PluginSettings"));
         await host.InitializeAsync(Token);
@@ -154,7 +154,7 @@ public sealed class T3_RenderingGpuPairwiseTests
         await using var host = new EditorPluginService(
             scope.Subdir("Plugins"),
             scope.FilePath("settings/plugins.json"),
-            new PluginHostInfo(new Version(1, 0, 0), 2, "en"),
+            new PluginHostInfo(new Version(1, 0, 0), 3, "en"),
             workspace: workspace,
             settingsDirectory: scope.Subdir("PluginSettings"));
         await host.InitializeAsync(Token);
@@ -235,8 +235,8 @@ public sealed class T3_RenderingGpuPairwiseTests
                 await using var pluginService = new EditorPluginService(
                     pluginsRoot,
                     scope.FilePath("settings/plugins.json"),
-                    new PluginHostInfo(new Version(1, 0, 0), 2, "en"),
-                    defaultEnabledPluginIds: ["mda.style.custom-ink-cel"],
+                    new PluginHostInfo(new Version(1, 0, 0), 3, "en"),
+                    isDefaultPlugin: plugin => plugin.Id is "mda.style.custom-ink-cel",
                     workspace: workspace,
                     settingsDirectory: scope.Subdir("PluginSettings"));
                 window.AttachPlugins(pluginService);
@@ -348,8 +348,8 @@ public sealed class T3_RenderingGpuPairwiseTests
                 await using var pluginService = new EditorPluginService(
                     pluginsRoot,
                     scope.FilePath("settings/plugins.json"),
-                    new PluginHostInfo(new Version(1, 0, 0), 2, "en"),
-                    defaultEnabledPluginIds: ["com.e2e.t307.fx1", "com.e2e.t307.fx2"],
+                    new PluginHostInfo(new Version(1, 0, 0), 3, "en"),
+                    isDefaultPlugin: plugin => plugin.Id is "com.e2e.t307.fx1" or "com.e2e.t307.fx2",
                     workspace: workspace,
                     settingsDirectory: scope.Subdir("PluginSettings"));
                 window.AttachPlugins(pluginService);
@@ -471,8 +471,8 @@ public sealed class T3_RenderingGpuPairwiseTests
                 await using var pluginService = new EditorPluginService(
                     pluginsRoot,
                     scope.FilePath("settings/plugins.json"),
-                    new PluginHostInfo(new Version(1, 0, 0), 2, "en"),
-                    defaultEnabledPluginIds: ["com.e2e.t309.equirect", "com.e2e.t309.cubemap", "com.e2e.t309.procedural"],
+                    new PluginHostInfo(new Version(1, 0, 0), 3, "en"),
+                    isDefaultPlugin: plugin => plugin.Id is "com.e2e.t309.equirect" or "com.e2e.t309.cubemap" or "com.e2e.t309.procedural",
                     workspace: workspace,
                     settingsDirectory: scope.Subdir("PluginSettings"));
                 window.AttachPlugins(pluginService);
@@ -547,8 +547,8 @@ public sealed class T3_RenderingGpuPairwiseTests
         await using var host = new EditorPluginService(
             pluginsRoot,
             scope.FilePath("settings/plugins.json"),
-            new PluginHostInfo(new Version(1, 0, 0), 2, "en"),
-            defaultEnabledPluginIds: allPluginIds,
+            new PluginHostInfo(new Version(1, 0, 0), 3, "en"),
+            isDefaultPlugin: plugin => allPluginIds.Contains(plugin.Id),
             workspace: workspace,
             settingsDirectory: scope.Subdir("PluginSettings"));
         await host.InitializeAsync(Token);
@@ -656,8 +656,8 @@ public sealed class T3_RenderingGpuPairwiseTests
                 await using var pluginService = new EditorPluginService(
                     pluginsRoot,
                     scope.FilePath("settings/plugins.json"),
-                    new PluginHostInfo(new Version(1, 0, 0), 2, "en"),
-                    defaultEnabledPluginIds: ["mda.examples.api2-showcase"],
+                    new PluginHostInfo(new Version(1, 0, 0), 3, "en"),
+                    isDefaultPlugin: plugin => plugin.Id is "mda.examples.api2-showcase",
                     workspace: workspace,
                     settingsDirectory: scope.Subdir("PluginSettings"));
                 window.AttachPlugins(pluginService);

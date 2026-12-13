@@ -22,7 +22,7 @@ Domain 3 通过三项能力向现代 Direct3D 12 管线开放扩展：`rendering
 
 在继承 `RenderingStyleDefinitionBase`（仍属于 `IRenderingStyleDefinition`）的同时实现 `IModernV2RenderingStyleDefinition`：
 
-- `SupportedShaderAbi`：返回 `StyleShaderAbiVersion.V2`。插件 API 2 与画风着色器 ABI V2 是不同的契约；更新插件清单的 `apiVersion` 不会迁移画风着色器。
+- `SupportedShaderAbi`：返回 `StyleShaderAbiVersion.V2`。插件 API 3 与画风着色器 ABI V2 是不同的契约；更新插件清单的 `apiVersion` 不会迁移画风着色器。
 - `GetV2ShaderModules()`：返回一组 `StyleV2ShaderModule`，每个模块声明自己的 `ModuleId`、HLSL 源码、入口函数名（默认表面求值 `StyleV2ShaderAbi.DefaultSurfaceEntryPoint`，即 `"MdaV2EvaluateSurface"`；描边染色为 `StyleV2ShaderAbi.DefaultOutlineColorEntryPoint`，即 `"MdaV2EvaluateOutlineColor"`）、`Features`（`StyleV2SurfaceFeatures`）、`GeometryInputs`（`StyleV2GeometryInputs`）以及随模块打包的虚拟头文件 `IncludeFiles`（`StyleV2ShaderIncludeFile`）。
 - `BuildV2MaterialDrawData(StyleDrawContext context, StyleV2SemanticRole semanticRole)`：按材质与细分部位角色（`Body`、`Face`、`Eye`、`Eyebrow`、`Eyelash`、`Hair`、`Skin`、`Cloth`、`Metal`、`Stage`、`Translucent` 共 11 类）返回 `StyleV2DrawData`。
 

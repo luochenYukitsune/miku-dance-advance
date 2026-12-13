@@ -37,7 +37,7 @@ public sealed class T1_F16_BundledPluginsExamplesDocsTests
         else
         {
             await using var manager = new PluginManager(
-                new PluginHostInfo(new Version(0, 2, 0), 2, "en"),
+                new PluginHostInfo(new Version(0, 2, 0), 3, "en"),
                 [new(PluginCapabilities.RenderingStyles, typeof(IRenderingStyleProvider))]);
             Assert.True((await manager.RefreshAsync([Path.Combine(appDir, "plugins")], Token)).Succeeded);
             foreach (string id in expectedIds)
@@ -59,10 +59,10 @@ public sealed class T1_F16_BundledPluginsExamplesDocsTests
         Assert.False(File.Exists(Path.Combine(publishDir, "Mmd.Modern.Plugins.Contracts.dll")));
 
         using var manifestDoc = JsonDocument.Parse(File.ReadAllText(Path.Combine(publishDir, "mda-plugin.json")));
-        Assert.Equal(2, manifestDoc.RootElement.GetProperty("apiVersion").GetInt32());
+        Assert.Equal(3, manifestDoc.RootElement.GetProperty("apiVersion").GetInt32());
 
         await using var manager = new PluginManager(
-            new PluginHostInfo(new Version(0, 2, 0), 2, "en"),
+            new PluginHostInfo(new Version(0, 2, 0), 3, "en"),
             [new(PluginCapabilities.EditorCommands, typeof(IPluginCommand))]);
         Assert.True((await manager.RefreshAsync([pluginsRoot], Token)).Succeeded);
         var plugin = Assert.Single(manager.Plugins);
@@ -85,7 +85,7 @@ public sealed class T1_F16_BundledPluginsExamplesDocsTests
         Assert.False(File.Exists(Path.Combine(publishDir, "Mmd.Modern.Plugins.Contracts.dll")));
 
         await using var manager = new PluginManager(
-            new PluginHostInfo(new Version(0, 2, 0), 2, "en"),
+            new PluginHostInfo(new Version(0, 2, 0), 3, "en"),
             [new(PluginCapabilities.RenderingStyles, typeof(IRenderingStyleProvider))]);
         Assert.True((await manager.RefreshAsync([pluginsRoot], Token)).Succeeded);
         var plugin = Assert.Single(manager.Plugins);
@@ -110,7 +110,7 @@ public sealed class T1_F16_BundledPluginsExamplesDocsTests
         Assert.True(File.Exists(Path.Combine(publishDir, "mda-plugin.json")));
         Assert.False(File.Exists(Path.Combine(publishDir, "Mmd.Modern.Plugins.Contracts.dll")));
         using var doc = JsonDocument.Parse(File.ReadAllText(Path.Combine(publishDir, "mda-plugin.json")));
-        Assert.Equal(2, doc.RootElement.GetProperty("apiVersion").GetInt32());
+        Assert.Equal(3, doc.RootElement.GetProperty("apiVersion").GetInt32());
         Assert.True(doc.RootElement.GetProperty("capabilities").GetArrayLength() >= 4);
 
         using var ws = new EditorProjectWorkspace();
@@ -120,7 +120,7 @@ public sealed class T1_F16_BundledPluginsExamplesDocsTests
         await using var svc = new EditorPluginService(
             pluginsRoot,
             scope.FilePath("plugins-root/enabled.json"),
-            new PluginHostInfo(new Version(0, 2, 0), 2, "en"),
+            new PluginHostInfo(new Version(0, 2, 0), 3, "en"),
             workspace: ws,
             settingsDirectory: scope.Subdir("settings"));
         await svc.InitializeAsync(Token);

@@ -72,7 +72,7 @@ public sealed class T2_F02_LoaderCapabilityNegativeTests
             source,
             cancellationToken: Token);
 
-        await using var manager = new PluginManager(new PluginHostInfo(new Version(0, 2, 0), 2, "en"), StandardCaps());
+        await using var manager = new PluginManager(new PluginHostInfo(new Version(0, 2, 0), 3, "en"), StandardCaps());
         Assert.True((await manager.RefreshAsync([root], Token)).Succeeded);
         var enable = await manager.EnableAsync("e2e.cap-denied", Token);
         Assert.True(enable.Succeeded, enable.Diagnostic);
@@ -123,7 +123,7 @@ public sealed class T2_F02_LoaderCapabilityNegativeTests
             source,
             cancellationToken: Token);
 
-        await using var manager = new PluginManager(new PluginHostInfo(new Version(0, 2, 0), 2, "en"), StandardCaps());
+        await using var manager = new PluginManager(new PluginHostInfo(new Version(0, 2, 0), 3, "en"), StandardCaps());
         Assert.True((await manager.RefreshAsync([root], Token)).Succeeded);
         var enable = await manager.EnableAsync("e2e.rogue-ext", Token);
         Assert.False(enable.Succeeded);
@@ -171,36 +171,36 @@ public sealed class T2_F02_LoaderCapabilityNegativeTests
 
         // 1. >64 KiB
         await WriteBadDirAsync("bad-oversize", $$"""
-            {"schemaVersion":1,"id":"e2e.bad1","name":"Bad","version":"1.0.0","entryAssembly":"Dummy.dll","entryType":"Dummy.D","apiVersion":2,"minimumHostVersion":"0.1.0","dependencies":[],"capabilities":[],"description":"{{new string('x', 66000)}}"}
+            {"schemaVersion":1,"id":"e2e.bad1","name":"Bad","version":"1.0.0","entryAssembly":"Dummy.dll","entryType":"Dummy.D","apiVersion":3,"minimumHostVersion":"0.1.0","dependencies":[],"capabilities":[],"description":"{{new string('x', 66000)}}"}
             """);
 
         // 2. Depth 13 (>12)
         await WriteBadDirAsync("bad-depth", """
-            {"schemaVersion":1,"id":"e2e.bad2","name":"Bad","version":"1.0.0","entryAssembly":"Dummy.dll","entryType":"Dummy.D","apiVersion":2,"minimumHostVersion":"0.1.0","dependencies":[],"capabilities":[],"localizedNames":{"en":"ok"},"description":[[[[[[[[[[[[]]]]]]]]]]]]}
+            {"schemaVersion":1,"id":"e2e.bad2","name":"Bad","version":"1.0.0","entryAssembly":"Dummy.dll","entryType":"Dummy.D","apiVersion":3,"minimumHostVersion":"0.1.0","dependencies":[],"capabilities":[],"localizedNames":{"en":"ok"},"description":[[[[[[[[[[[[]]]]]]]]]]]]}
             """);
 
         // 3. Unknown property
         await WriteBadDirAsync("bad-unknown-prop", """
-            {"schemaVersion":1,"id":"e2e.bad3","name":"Bad","version":"1.0.0","entryAssembly":"Dummy.dll","entryType":"Dummy.D","apiVersion":2,"minimumHostVersion":"0.1.0","dependencies":[],"capabilities":[],"unexpectedField":123}
+            {"schemaVersion":1,"id":"e2e.bad3","name":"Bad","version":"1.0.0","entryAssembly":"Dummy.dll","entryType":"Dummy.D","apiVersion":3,"minimumHostVersion":"0.1.0","dependencies":[],"capabilities":[],"unexpectedField":123}
             """);
 
         // 4. Duplicate key
         await WriteBadDirAsync("bad-dup-key", """
-            {"schemaVersion":1,"schemaVersion":1,"id":"e2e.bad4","name":"Bad","version":"1.0.0","entryAssembly":"Dummy.dll","entryType":"Dummy.D","apiVersion":2,"minimumHostVersion":"0.1.0","dependencies":[],"capabilities":[]}
+            {"schemaVersion":1,"schemaVersion":1,"id":"e2e.bad4","name":"Bad","version":"1.0.0","entryAssembly":"Dummy.dll","entryType":"Dummy.D","apiVersion":3,"minimumHostVersion":"0.1.0","dependencies":[],"capabilities":[]}
             """);
 
         // 5. 65 capabilities (>64)
         string caps65 = string.Join(",", Enumerable.Range(0, 65).Select(i => $"\"editor.cap{i}\""));
         await WriteBadDirAsync("bad-65-caps", $$"""
-            {"schemaVersion":1,"id":"e2e.bad5","name":"Bad","version":"1.0.0","entryAssembly":"Dummy.dll","entryType":"Dummy.D","apiVersion":2,"minimumHostVersion":"0.1.0","dependencies":[],"capabilities":[{{caps65}}]}
+            {"schemaVersion":1,"id":"e2e.bad5","name":"Bad","version":"1.0.0","entryAssembly":"Dummy.dll","entryType":"Dummy.D","apiVersion":3,"minimumHostVersion":"0.1.0","dependencies":[],"capabilities":[{{caps65}}]}
             """);
 
         // 6. Uppercase id
         await WriteBadDirAsync("bad-uppercase", """
-            {"schemaVersion":1,"id":"BadId","name":"Bad","version":"1.0.0","entryAssembly":"Dummy.dll","entryType":"Dummy.D","apiVersion":2,"minimumHostVersion":"0.1.0","dependencies":[],"capabilities":[]}
+            {"schemaVersion":1,"id":"BadId","name":"Bad","version":"1.0.0","entryAssembly":"Dummy.dll","entryType":"Dummy.D","apiVersion":3,"minimumHostVersion":"0.1.0","dependencies":[],"capabilities":[]}
             """);
 
-        await using var manager = new PluginManager(new PluginHostInfo(new Version(0, 2, 0), 2, "en"), StandardCaps());
+        await using var manager = new PluginManager(new PluginHostInfo(new Version(0, 2, 0), 3, "en"), StandardCaps());
         var refresh = await manager.RefreshAsync([root], Token);
         Assert.True(refresh.Succeeded);
 
@@ -265,7 +265,7 @@ public sealed class T2_F02_LoaderCapabilityNegativeTests
 
         try
         {
-            await using var manager = new PluginManager(new PluginHostInfo(new Version(0, 2, 0), 2, "en"), StandardCaps());
+            await using var manager = new PluginManager(new PluginHostInfo(new Version(0, 2, 0), 3, "en"), StandardCaps());
             await manager.RefreshAsync([root], Token);
             Assert.All(manager.Plugins, p => Assert.Equal(PluginState.Incompatible, p.State));
         }
@@ -395,7 +395,7 @@ public sealed class T2_F02_LoaderCapabilityNegativeTests
             },
             failPluginSrc, cancellationToken: Token);
 
-        await using var manager = new PluginManager(new PluginHostInfo(new Version(0, 2, 0), 2, "en"), StandardCaps());
+        await using var manager = new PluginManager(new PluginHostInfo(new Version(0, 2, 0), 3, "en"), StandardCaps());
         Assert.True((await manager.RefreshAsync([root], Token)).Succeeded);
         Assert.True((await manager.EnableAsync("e2e.dep.a", Token)).Succeeded);
 

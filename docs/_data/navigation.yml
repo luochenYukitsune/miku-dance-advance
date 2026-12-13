@@ -6,7 +6,7 @@
       url: /guide/first-animation.html
     - title: 用户指南
       url: /guide/
-- title: 插件开发（API 2）
+- title: 插件开发（API 3）
   items:
     - title: 插件开发总览
       url: /development/plugins.html
@@ -20,7 +20,7 @@
       url: /development/plugins/rendering-d3d12.html
     - title: 导入导出与离线渲染
       url: /development/plugins/io-and-export.html
-    - title: 从 API 1 迁移与排错
+    - title: 从 API 1、2 迁移与排错
       url: /development/plugins/migration-and-troubleshooting.html
 - title: 开发与构建
   items:

@@ -224,7 +224,7 @@ english.associateposes=MMD poses (.vpd)
 english.RelocationUninstallFailed=The previous MDA installation could not be removed. Close MDA and retry, or uninstall it before choosing a different folder.
 english.UserDataTitle=Settings, plugins, and autosave
 english.UserDataDescription=Choose a folder for MDA personal files, or keep the default.
-english.UserDataPrompt=Settings, plugins, recovery copies, temporary files, and logs are kept here in separate folders. Existing settings and plugins are kept. Projects, source models, and exported videos stay where they are. You can keep the default location, or choose an MDA-only folder on another drive. Uninstall keeps these files by default.
+english.UserDataPrompt=Settings, plugins, recovery copies, temporary files, and logs are kept here in separate folders. Settings are retained. Old plugins stay at their original location and must be adapted and rebuilt for API 3. Projects, source models, and exported videos stay where they are. You can keep the default location, or choose an MDA-only folder on another drive. Uninstall keeps these files by default.
 english.UserDataLabel=Personal files folder:
 english.UserDataInvalid=Choose a local folder outside the installation folder. Drive roots, network paths, redirected folders, and folders containing other files cannot be used. An existing MDA personal folder can be reused.
 english.UserDataWriteFailed=MDA could not save the personal files location. Check the folder permissions and retry installation.
@@ -236,7 +236,7 @@ english.UserDataCancel=Cancel uninstall
 english.UserDataDeleteFailed=Some personal files could not be safely removed. Their location has been kept so that MDA can find them after reinstalling.
 chinesesimplified.UserDataTitle=设置、插件与自动保存
 chinesesimplified.UserDataDescription=选择 MDA 个人文件夹，也可以保留默认位置。
-chinesesimplified.UserDataPrompt=设置、插件、自动保存副本、临时文件和日志会分类保存在这里。已有设置和插件会保留；工程、原始模型和导出视频留在原位置。通常直接使用默认位置即可；要放到其他磁盘，请选择一个 MDA 专用文件夹。卸载时默认保留这些文件。
+chinesesimplified.UserDataPrompt=设置、插件、自动保存副本、临时文件和日志会分类保存在这里。保留已有设置。旧插件留在原处，须适配 API 3 并重新编译。工程、原始模型和导出视频留在原位置。通常直接使用默认位置即可；要放到其他磁盘，请选择一个 MDA 专用文件夹。卸载时默认保留这些文件。
 chinesesimplified.UserDataLabel=个人文件保存位置：
 chinesesimplified.UserDataInvalid=请选择安装目录以外的本地文件夹。不能使用磁盘根目录、网络路径、重定向文件夹或存有其他文件的目录。可以继续使用已有的 MDA 个人文件夹。
 chinesesimplified.UserDataWriteFailed=无法保存 MDA 个人文件位置。请检查文件夹权限后重新安装。
@@ -274,7 +274,7 @@ japanese.associateposes=MMD ポーズ（.vpd）
 japanese.RelocationUninstallFailed=以前の MDA を削除できませんでした。MDA を終了して再試行するか、以前のインストールをアンインストールしてから別のフォルダーを選択してください。
 japanese.UserDataTitle=設定・プラグイン・自動保存
 japanese.UserDataDescription=MDA 個人ファイルの保存先です。既定の場所も使えます。
-japanese.UserDataPrompt=設定、プラグイン、復元用コピー、一時ファイル、ログをここでフォルダー別に保存します。既存の設定とプラグインは保持し、プロジェクト、元のモデル、書き出した動画は移動しません。通常は既定の場所で構いません。別のドライブを使う場合は MDA 専用フォルダーを選んでください。アンインストール時は既定で保持します。
+japanese.UserDataPrompt=設定、プラグイン、復元用コピー、一時ファイル、ログをここでフォルダー別に保存します。設定を保持します。旧プラグインは元の場所に残ります。API 3 への対応と再コンパイルが必要です。プロジェクト、元のモデル、書き出した動画は移動しません。通常は既定の場所で構いません。別のドライブを使う場合は MDA 専用フォルダーを選んでください。アンインストール時は既定で保持します。
 japanese.UserDataLabel=個人ファイルのフォルダー：
 japanese.UserDataInvalid=インストール先の外にあるローカルフォルダーを選択してください。ドライブのルート、ネットワークパス、リダイレクトされたフォルダー、他のファイルが入ったフォルダーは使用できません。既存の MDA 個人フォルダーは使用できます。
 japanese.UserDataWriteFailed=MDA の個人ファイルの保存先を記録できませんでした。フォルダーのアクセス許可を確認して再インストールしてください。
@@ -535,6 +535,7 @@ begin
     either first-launch migration or a later explicit uninstall cleanup. }
   if not IsSafeUserDataCategory(Root, 'Config') or
     not IsSafeUserDataCategory(Root, 'Plugins') or
+    not IsSafeUserDataCategory(Root, 'Plugins-v3') or
     not IsSafeUserDataCategory(Root, 'Recovery') or
     not IsSafeUserDataCategory(Root, 'Cache') or
     not IsSafeUserDataCategory(Root, 'Logs') then
@@ -872,9 +873,11 @@ begin
       not PathsOverlap(Root, ExpandConstant('{app}')) then
     begin
       Root := NormalizeUserDataPath(Root);
-      { Only this layout's five owned categories and the exact legacy settings
+      { Only this layout's owned categories and the exact legacy settings
         files are removed. Never traverse PreviousUserDataRoot or JSON history. }
       Success := RemoveOwnedUserDataPath(Root, AddBackslash(Root) + 'Config', 0);
+      if not RemoveOwnedUserDataPath(Root, AddBackslash(Root) + 'Plugins-v3', 0) then
+        Success := False;
       if not RemoveOwnedUserDataPath(Root, AddBackslash(Root) + 'Plugins', 0) then
         Success := False;
       if not RemoveOwnedUserDataPath(Root, AddBackslash(Root) + 'Recovery', 0) then

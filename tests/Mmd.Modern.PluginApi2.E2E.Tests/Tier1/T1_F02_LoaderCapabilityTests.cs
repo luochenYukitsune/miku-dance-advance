@@ -63,7 +63,7 @@ public sealed class T1_F02_LoaderCapabilityTests
             source,
             cancellationToken: Token);
 
-        await using var manager = new PluginManager(new PluginHostInfo(new Version(0, 2, 0), 2, "en"), CreateStandardCapabilities());
+        await using var manager = new PluginManager(new PluginHostInfo(new Version(0, 2, 0), 3, "en"), CreateStandardCapabilities());
         var refresh = await manager.RefreshAsync([root], Token);
         Assert.True(refresh.Succeeded, refresh.Diagnostic);
 
@@ -128,7 +128,7 @@ public sealed class T1_F02_LoaderCapabilityTests
 
         await using var bus = new PluginEventBus();
         await using var manager = new PluginManager(
-            new PluginHostInfo(new Version(0, 2, 0), 2, "en"),
+            new PluginHostInfo(new Version(0, 2, 0), 3, "en"),
             CreateStandardCapabilities(),
             [new PluginServiceRegistration(typeof(IPluginEventBus), [PluginCapabilities.EditorEvents], s => bus.CreateScope(s.PluginId))]);
         Assert.True((await manager.RefreshAsync([root], Token)).Succeeded);
@@ -222,7 +222,7 @@ public sealed class T1_F02_LoaderCapabilityTests
             extraReferencePaths: [depDll],
             cancellationToken: Token);
 
-        await using var manager = new PluginManager(new PluginHostInfo(new Version(0, 2, 0), 2, "en"), CreateStandardCapabilities());
+        await using var manager = new PluginManager(new PluginHostInfo(new Version(0, 2, 0), 3, "en"), CreateStandardCapabilities());
         Assert.True((await manager.RefreshAsync([root], Token)).Succeeded);
         Assert.True((await manager.EnableAsync("e2e.isolated-dep", Token)).Succeeded);
 
@@ -315,7 +315,7 @@ public sealed class T1_F02_LoaderCapabilityTests
             consumerSource,
             cancellationToken: Token);
 
-        await using var manager = new PluginManager(new PluginHostInfo(new Version(0, 2, 0), 2, "en"), CreateStandardCapabilities());
+        await using var manager = new PluginManager(new PluginHostInfo(new Version(0, 2, 0), 3, "en"), CreateStandardCapabilities());
         Assert.True((await manager.RefreshAsync([root], Token)).Succeeded);
 
         var enableB = await manager.EnableAsync("e2e.dep.b", Token);
@@ -393,7 +393,7 @@ public sealed class T1_F02_LoaderCapabilityTests
         string parentDir = Path.GetDirectoryName(installRoot)!;
         Assert.Empty(Directory.GetDirectories(parentDir, ".mda-plugin-install-*"));
 
-        await using var manager = new PluginManager(new PluginHostInfo(new Version(0, 2, 0), 2, "en"), CreateStandardCapabilities());
+        await using var manager = new PluginManager(new PluginHostInfo(new Version(0, 2, 0), 3, "en"), CreateStandardCapabilities());
         Assert.True((await manager.RefreshAsync([installRoot], Token)).Succeeded);
         Assert.Equal(2, manager.Plugins.Count);
         Assert.All(manager.Plugins, p => Assert.Equal(PluginState.Disabled, p.State));
@@ -429,7 +429,7 @@ public sealed class T1_F02_LoaderCapabilityTests
                 Version = "1.4.2",
                 EntryAssembly = "E2E.MetaV2.dll",
                 EntryType = "E2E.MetaV2.MetaV2Plugin",
-                ApiVersion = 2,
+                ApiVersion = 3,
                 MinimumHostVersion = "0.1.0",
                 Capabilities = [PluginCapabilities.RenderingStyles],
                 Author = "MDA E2E Suite",
@@ -451,7 +451,7 @@ public sealed class T1_F02_LoaderCapabilityTests
             source,
             cancellationToken: Token);
 
-        await using var manager = new PluginManager(new PluginHostInfo(new Version(0, 2, 0), 2, "en"), CreateStandardCapabilities());
+        await using var manager = new PluginManager(new PluginHostInfo(new Version(0, 2, 0), 3, "en"), CreateStandardCapabilities());
         Assert.True((await manager.RefreshAsync([root], Token)).Succeeded);
         Assert.True((await manager.EnableAsync("e2e.meta-v2", Token)).Succeeded);
 

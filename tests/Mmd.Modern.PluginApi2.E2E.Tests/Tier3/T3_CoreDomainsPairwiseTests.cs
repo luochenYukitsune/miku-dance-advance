@@ -20,7 +20,7 @@ public sealed class T3_CoreDomainsPairwiseTests
     [Fact]
     public void T3_28_FullSolutionArchitectureAndContractsBoundaryAudit()
     {
-        // F1 + F8: Verify Contracts v2.0.0.0 neutrality and all Core/D3D12/Classic/App layering invariants.
+        // F1 + F8: Verify Contracts v3.0.0.0 neutrality and all Core/D3D12/Classic/App layering invariants.
         RepoGateRunner.VerifyCoreNeutrality();
         RepoGateRunner.VerifyD3D12RenderingDecoupling();
         RepoGateRunner.VerifyD3D12ViewOutputBoundary();
@@ -28,7 +28,7 @@ public sealed class T3_CoreDomainsPairwiseTests
         RepoGateRunner.VerifyAppDepsJsonZeroPluginCoupling();
 
         Assembly contractsAsm = typeof(IMdaPlugin).Assembly;
-        Assert.Equal(new Version(2, 0, 0, 0), contractsAsm.GetName().Version);
+        Assert.Equal(new Version(3, 0, 0, 0), contractsAsm.GetName().Version);
 
         foreach (AssemblyName reference in contractsAsm.GetReferencedAssemblies())
         {
@@ -102,8 +102,8 @@ public sealed class T3_CoreDomainsPairwiseTests
             {
                 public ValueTask StartAsync(IPluginContext context, CancellationToken cancellationToken)
                 {
-                    if (context.Host.ApiVersion != 2)
-                        throw new InvalidOperationException("Expected ApiVersion 2.");
+                    if (context.Host.ApiVersion != 3)
+                        throw new InvalidOperationException("Expected ApiVersion 3.");
                     if (!context.Services.IsCapabilityGranted(PluginCapabilities.WorkspaceRead)
                         || !context.Services.IsCapabilityGranted(PluginCapabilities.EditorCommands))
                         throw new InvalidOperationException("Declared capabilities were not granted.");
@@ -186,7 +186,7 @@ public sealed class T3_CoreDomainsPairwiseTests
         await using var host = new EditorPluginService(
             pluginsRoot,
             scope.FilePath("Plugins/enabled.json"),
-            new PluginHostInfo(new Version(0, 2, 0), 2, "en"),
+            new PluginHostInfo(new Version(0, 2, 0), 3, "en"),
             workspace: workspace,
             settingsDirectory: scope.Subdir("Settings"));
         await host.InitializeAsync(Token);
@@ -281,7 +281,7 @@ public sealed class T3_CoreDomainsPairwiseTests
                 s => settingsStore.CreateScopedStorage(s.PluginId))
         };
 
-        await using var manager = new PluginManager(new PluginHostInfo(new Version(0, 2, 0), 2, "en"), capabilities, serviceRegs);
+        await using var manager = new PluginManager(new PluginHostInfo(new Version(0, 2, 0), 3, "en"), capabilities, serviceRegs);
         Assert.True((await manager.RefreshAsync([pluginsRoot], Token)).Succeeded);
         Assert.True((await manager.EnableAsync("com.e2e.t302", Token)).Succeeded);
 
@@ -402,7 +402,7 @@ public sealed class T3_CoreDomainsPairwiseTests
         await using var host = new EditorPluginService(
             scope.Subdir("Plugins"),
             scope.FilePath("Plugins/enabled.json"),
-            new PluginHostInfo(new Version(0, 2, 0), 2, "en"),
+            new PluginHostInfo(new Version(0, 2, 0), 3, "en"),
             workspace: workspace,
             settingsDirectory: scope.Subdir("Settings"));
         await host.InitializeAsync(Token);
@@ -590,7 +590,7 @@ public sealed class T3_CoreDomainsPairwiseTests
         await using var cleanHost = new EditorPluginService(
             pluginsRoot,
             scope.FilePath("Plugins/enabled2.json"),
-            new PluginHostInfo(new Version(0, 2, 0), 2, "en"),
+            new PluginHostInfo(new Version(0, 2, 0), 3, "en"),
             workspace: cleanWorkspace,
             settingsDirectory: scope.Subdir("Settings2"));
         await cleanHost.InitializeAsync(Token);
@@ -625,7 +625,7 @@ public sealed class T3_CoreDomainsPairwiseTests
         await using var host = new EditorPluginService(
             pluginsRoot,
             enabledJsonPath,
-            new PluginHostInfo(new Version(0, 2, 0), 2, "en"),
+            new PluginHostInfo(new Version(0, 2, 0), 3, "en"),
             workspace: workspace,
             settingsDirectory: settingsDirectory);
         await host.InitializeAsync(cancellationToken);
@@ -762,7 +762,7 @@ public sealed class T3_CoreDomainsPairwiseTests
         await using var host = new EditorPluginService(
             pluginsRoot,
             scope.FilePath("Plugins/enabled.json"),
-            new PluginHostInfo(new Version(0, 2, 0), 2, "en"),
+            new PluginHostInfo(new Version(0, 2, 0), 3, "en"),
             workspace: workspace,
             settingsDirectory: scope.Subdir("Settings"));
         await host.InitializeAsync(cancellationToken);
@@ -915,7 +915,7 @@ public sealed class T3_CoreDomainsPairwiseTests
             new PluginServiceRegistration(typeof(IPluginEventBus), [PluginCapabilities.EditorEvents], s => eventBus.CreateScope(s.PluginId))
         };
 
-        await using var manager = new PluginManager(new PluginHostInfo(new Version(0, 2, 0), 2, "en"), capabilities, serviceRegs);
+        await using var manager = new PluginManager(new PluginHostInfo(new Version(0, 2, 0), 3, "en"), capabilities, serviceRegs);
         int lifecycleChanges = 0;
         manager.PluginsChanged += (_, _) => Interlocked.Increment(ref lifecycleChanges);
 
@@ -997,7 +997,7 @@ public sealed class T3_CoreDomainsPairwiseTests
         await using var host = new EditorPluginService(
             scope.Subdir("Plugins"),
             scope.FilePath("Plugins/enabled.json"),
-            new PluginHostInfo(new Version(0, 2, 0), 2, "en"),
+            new PluginHostInfo(new Version(0, 2, 0), 3, "en"),
             workspace: workspace,
             settingsDirectory: scope.Subdir("Settings"));
         await host.InitializeAsync(Token);

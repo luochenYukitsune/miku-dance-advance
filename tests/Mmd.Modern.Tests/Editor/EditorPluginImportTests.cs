@@ -35,7 +35,7 @@ public sealed class EditorPluginImportTests : IAsyncDisposable
             CreatePlugin(source, "imported", "新导入的插件");
             string archive = Path.Combine(directory, "插件包.zip");
             ZipFile.CreateFromDirectory(source, archive);
-            await using var service = new EditorPluginService(plugins, Path.Combine(directory, "enabled.json"), new(new(0, 1, 21), 2, "zh-CN"));
+            await using var service = new EditorPluginService(plugins, Path.Combine(directory, "enabled.json"), new(new(0, 1, 21), 3, "zh-CN"));
             await service.InitializeAsync(Token);
             Assert.True((await service.SetEnabledAsync("existing", true, Token)).Succeeded);
             var existingCommand = Assert.Single(service.Commands).Value;
@@ -60,9 +60,9 @@ public sealed class EditorPluginImportTests : IAsyncDisposable
                 window.DragDrop(new Point(100, 230), RawDragEventType.Drop, data, DragDropEffects.Copy);
                 await UntilAsync(() => service.Manager.Plugins.Count == 2 && button.IsEffectivelyEnabled);
                 Assert.Same(existingCommand, service.Commands.Single().Value);
-                Assert.False(File.Exists(Path.Combine(plugins, "existing", "stopped.txt")));
+                Assert.False(File.Exists(Path.Combine(plugins, "existing") + ".stopped.txt"));
                 Assert.Equal(PluginState.Disabled, service.Manager.Plugins.Single(plugin => plugin.Id == "imported").State);
-                Assert.False(File.Exists(Path.Combine(plugins, "imported", "constructed.txt")));
+                Assert.False(File.Exists(Path.Combine(plugins, "imported") + ".constructed.txt"));
                 Assert.Equal("imported", ((PluginInfo)Find<ListBox>(window, "InstalledPlugins").SelectedItem!).Id);
                 Assert.Contains("已导入", Find<TextBlock>(window, "PluginOperationResult").Text);
                 SaveScreenshot(window, MdaWorkRoot.Path("plugins/20261113/hierarchy685/zh-normal-initial02.png"));
@@ -104,13 +104,13 @@ public sealed class EditorPluginImportTests : IAsyncDisposable
         CreatePlugin(Path.Combine(bundled, "arbitrary-folder"), "existing", "现有插件");
         string source = Path.Combine(directory, "package"); CreatePlugin(source, "existing", "同名插件");
         string archive = Path.Combine(directory, "duplicate.zip"); ZipFile.CreateFromDirectory(source, archive);
-        await using var service = new EditorPluginService(plugins, Path.Combine(directory, "enabled.json"), new(new(0, 1, 21), 2, "zh-CN"), [bundled]);
+        await using var service = new EditorPluginService(plugins, Path.Combine(directory, "enabled.json"), new(new(0, 1, 21), 3, "zh-CN"), [bundled]);
         await service.InitializeAsync(Token);
         var result = await service.ImportAsync(archive, Token);
         Assert.False(result.Succeeded); Assert.Contains("already exists", result.Diagnostic);
         Assert.Equal(PluginState.Disabled, Assert.Single(service.Manager.Plugins).State);
         Assert.False(Directory.Exists(Path.Combine(plugins, "existing")));
-        Assert.False(File.Exists(Path.Combine(bundled, "arbitrary-folder", "constructed.txt")));
+        Assert.False(File.Exists(Path.Combine(bundled, "arbitrary-folder") + ".constructed.txt"));
     }
 
     private static void CreatePlugin(string target, string id, string name)
@@ -120,7 +120,7 @@ public sealed class EditorPluginImportTests : IAsyncDisposable
             File.Copy(path, Path.Combine(target, Path.GetFileName(path)));
         File.WriteAllBytes(Path.Combine(target, "mda-plugin.json"), JsonSerializer.SerializeToUtf8Bytes(new
         {
-            schemaVersion = 1, id, name, version = "1.0.0", apiVersion = 2, minimumHostVersion = "0.1.0",
+            schemaVersion = 1, id, name, version = "1.0.0", apiVersion = 3, minimumHostVersion = "0.1.0",
             entryAssembly = "Mmd.Modern.PluginFixture.dll", entryType = "Mmd.Modern.PluginFixture.CommandPlugin",
             capabilities = new[] { "editor.commands" }
         }));

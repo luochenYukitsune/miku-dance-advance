@@ -5,7 +5,7 @@ using Mmd.Modern.Plugins.Contracts;
 
 namespace Mmd.Modern.Plugins;
 
-/// <summary>Host-managed atomic JSON settings store under <c>Plugins/settings/&lt;plugin-id&gt;.json</c>.</summary>
+/// <summary>Atomic JSON settings store for <c>&lt;plugin-id&gt;.json</c> in the host-provided settings directory.</summary>
 public sealed class PluginSettingsStore
 {
     public const int DefaultMaxSettingsBytes = IPluginSettingsStorage.DefaultMaxBytes;

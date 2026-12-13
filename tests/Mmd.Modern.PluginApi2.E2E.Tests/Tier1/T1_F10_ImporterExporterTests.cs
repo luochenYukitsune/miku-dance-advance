@@ -246,7 +246,7 @@ public sealed class T1_F10_ImporterExporterTests
         var service = new EditorPluginService(
             pluginRoot,
             scope.FilePath("plugins/enabled.json"),
-            new PluginHostInfo(new Version(0, 2, 0), 2, "en"),
+            new PluginHostInfo(new Version(0, 2, 0), 3, "en"),
             workspace: workspace);
         workspace.AttachPluginService(service);
         await service.InitializeAsync(Token);
