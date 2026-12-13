@@ -322,15 +322,8 @@ if (-not $DxcDirectory) {
         Where-Object { $_ -and (Test-Path -LiteralPath (Join-Path $_ 'dxc.exe') -PathType Leaf) } | Select-Object -First 1
 }
 if (-not $DxcDirectory) { throw 'Pinned DXC missing. Prepare it separately with scripts/setup-dxc.ps1.' }
-$dxcFiles = foreach ($entry in $dxcManifest.files) {
-    $source = if ($entry.path.StartsWith('bin/')) { Join-Path $DxcDirectory ([IO.Path]::GetFileName($entry.path)) }
-        else { Join-Path $projectRoot ('tools/dxc/licenses/' + $entry.path) }
-    if (-not (Test-Path -LiteralPath $source -PathType Leaf) -or
-        (Get-FileHash -LiteralPath $source -Algorithm SHA256).Hash.ToLowerInvariant() -ne $entry.sha256) {
-        throw "Pinned DXC hash mismatch or missing file: $($entry.path)"
-    }
-    [pscustomobject]@{ Source = $source; Name = [IO.Path]::GetFileName($entry.path) }
-}
+. (Join-Path $PSScriptRoot 'distribution-notices.ps1')
+$dxcFiles = @(Get-DxcDistributionFiles $DxcDirectory (Join-Path $projectRoot 'tools/dxc/licenses'))
 
 $ffmpegEvidence = if ($FfmpegEvidenceDirectory) { (Resolve-Path -LiteralPath $FfmpegEvidenceDirectory).Path } else { $null }
 $ffmpegManifestPath = Join-Path $projectRoot 'tools/ffmpeg/manifest.json'
@@ -517,6 +510,7 @@ if (-not (Test-Path -LiteralPath $releaseNotesSource -PathType Leaf)) { $release
 Copy-One $releaseNotesSource (Join-Path $payload 'RELEASE_NOTES.md')
 if ($CompileInstaller) { Copy-One (Resolve-Path -LiteralPath $ReleaseEvidence).Path (Join-Path $payload 'release-acceptance.json') }
 Assert-ClassicPayload $payload $includeClassic
+Assert-DistributionNotices $payload
 $files = @(Get-ChildItem -LiteralPath $payload -Recurse -File | Sort-Object FullName | ForEach-Object {
     [pscustomobject]@{ path = $_.FullName.Substring($payload.Length + 1).Replace('\', '/'); bytes = $_.Length; sha256 = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant() }
 })

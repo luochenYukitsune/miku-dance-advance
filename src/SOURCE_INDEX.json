@@ -1,6 +1,6 @@
 ﻿{
     "schemaVersion":  1,
-    "generatedAtUtc":  "2026-12-13T01:48:23.0173181Z",
+    "generatedAtUtc":  "2026-12-13T03:41:49.5058846Z",
     "repositoryRoot":  ".",
     "productModules":  [
                            "MMD核心",
@@ -71,7 +71,7 @@
                      "sourceProjectCount":  20,
                      "testProjectCount":  11,
                      "toolProjectCount":  2,
-                     "supportingFileCount":  201
+                     "supportingFileCount":  205
                  },
     "projects":  [
                      {
@@ -25726,8 +25726,8 @@
                                 "project":  "Mmd.Modern.Rendering.D3D12",
                                 "role":  "product",
                                 "productModule":  "现代渲染引擎",
-                                "bytes":  1904,
-                                "sha256":  "e7610df03f8d15cd1646c5426689067a9c52a7b98b14206502e583196f88649b"
+                                "bytes":  1483,
+                                "sha256":  "4cadcdd3fd63c6c9e22c9ccfb26329879f65bbc6ead370a2fb3fb3df9efb9f01"
                             },
                             {
                                 "path":  "scripts/bullet_soft_sources.py",
@@ -25736,6 +25736,14 @@
                                 "productModule":  "MMD核心",
                                 "bytes":  28231,
                                 "sha256":  "b3bf97461ffec6fc10d04749f104cb190678c3184eb2bdb3a6faf37c1e66dade"
+                            },
+                            {
+                                "path":  "scripts/distribution-notices.ps1",
+                                "project":  "Mmd.Modern.App",
+                                "role":  "product-support",
+                                "productModule":  "GUI",
+                                "bytes":  2519,
+                                "sha256":  "ba670390470948262c9baba19be26284c6e9085e205433d2a4d01b4f4a1439e6"
                             },
                             {
                                 "path":  "scripts/dotnet.ps1",
@@ -25773,8 +25781,8 @@
                                 "project":  "Mmd.Modern.App",
                                 "role":  "product-support",
                                 "productModule":  "GUI",
-                                "bytes":  39664,
-                                "sha256":  "8a9fe13d2a37f3f7644b48520b0ed39d3f2fb3d156d5b5f467566a7ff34e17fe"
+                                "bytes":  39269,
+                                "sha256":  "0467ecb3b91a62b90008529c62116c1e69be0bc2135085ad2c4eb28539b4364a"
                             },
                             {
                                 "path":  "scripts/package-source.ps1",
@@ -25969,12 +25977,28 @@
                                 "sha256":  "3ae69f3245ae2507d506b25634e1a4077ed56830c95a1f0b30c66abd551fcffb"
                             },
                             {
+                                "path":  "scripts/test-distribution-notices.ps1",
+                                "project":  "Mmd.Modern.App",
+                                "role":  "verification-only",
+                                "productModule":  "GUI",
+                                "bytes":  4677,
+                                "sha256":  "75bbb3c791b2be5c154445592e55feb2cb9ff4dc53475f77af9c4e13d166f7ad"
+                            },
+                            {
                                 "path":  "scripts/update-source-index.ps1",
                                 "project":  "Mmd.Modern.App",
                                 "role":  "product-support",
                                 "productModule":  "GUI",
-                                "bytes":  20959,
-                                "sha256":  "f11551b85efcf991ec2ba82867c9df2236268c36482d36d2371d259398ba782a"
+                                "bytes":  21414,
+                                "sha256":  "d6fc2bb6191017c1a6cb091ff0ea3a6c8264ca6806bb4620ce0f0114ed6ce6b3"
+                            },
+                            {
+                                "path":  "scripts/upscaling-manifest.ps1",
+                                "project":  "Mmd.Modern.App",
+                                "role":  "product-support",
+                                "productModule":  "GUI",
+                                "bytes":  4545,
+                                "sha256":  "584af034d12ce3e6c2d1295c6d0a73154409760c1318944453cfd50454eb400d"
                             },
                             {
                                 "path":  "scripts/verify.ps1",
@@ -26463,6 +26487,14 @@
                                 "productModule":  "MMD核心",
                                 "bytes":  1056,
                                 "sha256":  "48d12c82a2ff6a7a892664097c54fb99df50b7357a9a30af7da03db6054d8380"
+                            },
+                            {
+                                "path":  "src/Mmd.Modern.Physics.Bullet/LICENSE.BulletCredits.txt",
+                                "project":  "Mmd.Modern.Physics.Bullet",
+                                "role":  "product-support",
+                                "productModule":  "MMD核心",
+                                "bytes":  1390,
+                                "sha256":  "28264f17608e2bc80848100ea9c210d70c9b75d35828e38394d59316a3f68a82"
                             },
                             {
                                 "path":  "src/Mmd.Modern.Physics.Bullet/LICENSE.Nanoem.txt",

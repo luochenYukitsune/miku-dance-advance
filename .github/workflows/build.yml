@@ -132,6 +132,9 @@ jobs:
         run: |
           dotnet restore Mmd.Modern.slnx --locked-mode
           dotnet build Mmd.Modern.slnx -c Release --no-restore $env:MDA_NATIVE_PROPERTIES.Split(' ')
+      - name: 校验中转包、Bullet 署名与超分清单
+        shell: pwsh
+        run: ./scripts/test-distribution-notices.ps1 -DxcDirectory "$env:ModernCacheRoot/native/dxc" -AppDirectory "$env:ModernCacheRoot/bin/Mmd.Modern.App/Release/net10.0"
       - name: 打包编译结果给测试任务
         shell: pwsh
         run: tar -czf build-output.tgz -C "$env:ModernCacheRoot" bin obj native/dxc
