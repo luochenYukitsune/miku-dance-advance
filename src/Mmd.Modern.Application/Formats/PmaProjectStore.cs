@@ -581,19 +581,20 @@ public static partial class PmaProjectStore
     {
         // Live models already went through strict validation. A raw source only
         // preserves its own bytes. Inspect each remaining usable original once.
+        string root = Path.TrimEndingDirectorySeparator(stage) + Path.DirectorySeparatorChar;
         HashSet<string>? names = null;
         foreach (var version in manifest.Models)
         {
             token.ThrowIfCancellationRequested();
             string path = version.OriginalModelPath;
             if (!inspected.Add(path)) continue;
-            string parent = path[..(path.LastIndexOf('/') + 1)];
+            string directory = Path.GetDirectoryName(Path.Combine(root, path))!;
             bool Register(string reference, bool _)
             {
-                if (reference.Length == 0) return false;
+                string? logical = ModelTexturePath.ResolvePackageMember(root, directory, reference);
+                if (logical is null) return false;
                 names ??= inventory.All.Select(file => file.Path).ToHashSet(StringComparer.OrdinalIgnoreCase);
-                string? stored = ResolveOriginalTexture(parent, reference, names);
-                if (stored is null) return false;
+                if (!names.TryGetValue(logical, out string? stored)) return false;
                 inventory.RegisterModelFile(path, stored);
                 return true;
             }
@@ -607,58 +608,6 @@ public static partial class PmaProjectStore
                 // The file itself remains pinned independently of texture discovery.
             }
         }
-    }
-
-    // Authored texture references can contain relative segments. Only the resolved
-    // member of the case-unique archive is an identity. Manifest and live model
-    // paths still require canonical spelling, and no host path is consulted here.
-    private static string? ResolveOriginalTexture(ReadOnlySpan<char> parent, ReadOnlySpan<char> reference,
-        HashSet<string> names)
-    {
-        if (reference.IsEmpty || reference[0] is '/' or '\\' || reference.ContainsAny(':', '\0')) return null;
-
-        // Walk backwards so cancelled directories never count against the logical
-        // name limit or require a stack proportional to an untrusted PMX string.
-        Span<char> path = stackalloc char[MaxLogicalPathLength];
-        int start = path.Length, parents = 0;
-        while (!reference.IsEmpty)
-        {
-            int slash = reference.LastIndexOfAny('/', '\\');
-            var part = reference[(slash + 1)..];
-            reference = slash < 0 ? default : reference[..slash];
-            if (part.IsEmpty || part is "." or "..")
-            {
-                if (start == path.Length) return null; // A directory cannot supply a texture.
-                if (part is "..") parents++;
-                continue;
-            }
-            if (parents > 0)
-            {
-                parents--;
-                continue;
-            }
-            int length = part.Length + (start == path.Length ? 0 : 1);
-            if (length > start) return null;
-            if (start < path.Length) path[--start] = '/';
-            start -= part.Length;
-            part.CopyTo(path[start..]);
-        }
-
-        // Resolve against the package root, then apply the editor's containment
-        // rule to the final file. The trailing slash excludes sibling prefixes.
-        var directory = parent;
-        for (int i = 0; i < parents; i++)
-        {
-            if (directory.IsEmpty) return null;
-            directory = directory[..(directory[..^1].LastIndexOf('/') + 1)];
-        }
-        if (directory.Length > start) return null;
-        start -= directory.Length;
-        directory.CopyTo(path[start..]);
-        ReadOnlySpan<char> logical = path[start..];
-        if (!logical.StartsWith(parent, StringComparison.OrdinalIgnoreCase)) return null;
-        return names.GetAlternateLookup<ReadOnlySpan<char>>().TryGetValue(logical, out string? stored)
-            ? stored : null;
     }
 
     private static bool ReadModelDependencies(string stage, string path, PmaLoadOptions limits,

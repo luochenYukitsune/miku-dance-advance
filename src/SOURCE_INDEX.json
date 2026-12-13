@@ -1,6 +1,6 @@
 ﻿{
     "schemaVersion":  1,
-    "generatedAtUtc":  "2026-12-13T22:47:23.4462161Z",
+    "generatedAtUtc":  "2026-12-13T23:15:53.4762759Z",
     "repositoryRoot":  ".",
     "productModules":  [
                            "MMD核心",
@@ -58,15 +58,15 @@
                      "cache":  "../.dev-cache"
                  },
     "coverage":  {
-                     "expectedCsharpAndProjectFiles":  1744,
-                     "indexedCsharpAndProjectFiles":  1744,
+                     "expectedCsharpAndProjectFiles":  1745,
+                     "indexedCsharpAndProjectFiles":  1745,
                      "missing":  [
 
                                  ],
                      "extra":  [
 
                                ],
-                     "srcCsharpAndProjectFiles":  827,
+                     "srcCsharpAndProjectFiles":  828,
                      "testCsharpAndProjectFiles":  899,
                      "sourceProjectCount":  20,
                      "testProjectCount":  11,
@@ -181,7 +181,7 @@
                                                    ],
                          "purpose":  "角色/工程会话、格式到动画/物理适配、外亲与光源编辑事务",
                          "status":  "partial-implementation; evidence-is-scoped",
-                         "sourceAndProjectFileCount":  134,
+                         "sourceAndProjectFileCount":  135,
                          "projectReferences":  [
                                                    "src/Mmd.Modern.Core/Mmd.Modern.Core.csproj",
                                                    "src/Mmd.Modern.Formats/Mmd.Modern.Formats.csproj",
@@ -3769,8 +3769,8 @@
                                                     "GUI"
                                                 ],
                       "kind":  "csharp",
-                      "bytes":  16701,
-                      "sha256":  "d61dd8464a0c5f9f683c8da4d0aee6be86c05ad500666f66155e39023375a883",
+                      "bytes":  16286,
+                      "sha256":  "f701ebeec1202909a48f34dcd5642e8105fb1a9e6dce21f73e0172d312d158be",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
@@ -4874,8 +4874,8 @@
                                                     "MMD核心"
                                                 ],
                       "kind":  "csharp",
-                      "bytes":  49654,
-                      "sha256":  "ca643a0e9f767996553fbbec0359a58c0f048ea0a359f81130652aabfe66537a",
+                      "bytes":  47403,
+                      "sha256":  "6e9cd5386c9329f7d96a1a5d465bb24dd7098bc8fbeb4002abbb08f58eca348d",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
@@ -5020,6 +5020,19 @@
                       "bytes":  3652,
                       "sha256":  "83004d613df9c96a537dc7a684eaa3866192e7f80eb513b86275e57c72d13f48",
                       "verificationStatus":  "source-hash-recorded; see-current-stage-for-tested-scope"
+                  },
+                  {
+                      "path":  "src/Mmd.Modern.Application/ModelTexturePath.cs",
+                      "project":  "Mmd.Modern.Application",
+                      "role":  "product",
+                      "productModule":  "MMD核心",
+                      "relatedProductModules":  [
+                                                    "MMD核心"
+                                                ],
+                      "kind":  "csharp",
+                      "bytes":  2367,
+                      "sha256":  "248f8861a766cd51a857e885324f7a4af1ee2e1b19ecb0153e03b105108b6f70",
+                      "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
                       "path":  "src/Mmd.Modern.Application/MotionEditing/MotionEditor.cs",
@@ -17276,8 +17289,8 @@
                                                     "GUI"
                                                 ],
                       "kind":  "csharp",
-                      "bytes":  41652,
-                      "sha256":  "885b0f62c6489a2f6cb5ee8e5b0d5f8ceef45b25a01dfa58810d6fde9a96fc2d",
+                      "bytes":  43762,
+                      "sha256":  "ffd04887beaab4a5761613e6bf1496ab119b9347026268e968319130901f6f0b",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {

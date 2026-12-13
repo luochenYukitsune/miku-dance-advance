@@ -431,8 +431,32 @@ public sealed partial class EditorProjectPersistenceRoutingTests
     [InlineData(false, false, "sub/../img/./C.bmp", false)]
     [InlineData(true, true, "../edited/img/C.bmp", false)]
     [InlineData(false, false, @"..\edited\img\C.bmp", true)]
+    [InlineData(false, false, "img/a~1/../C.bmp", false)]
     [InlineData(true, true, "img/a/../C.bmp", true)]
-    public async Task UpgradeResolvesOriginalTextureAsLoaded(bool classic, bool pmd, string reference, bool reload)
+    public Task UpgradeResolvesOriginalTextureAsLoaded(bool classic, bool pmd, string reference, bool reload)
+        => CheckOriginalTextureLifecycle(classic, pmd, reference, reload);
+
+    [Theory]
+    [InlineData(true, false, "img/C.bmp/.", true, false)]
+    [InlineData(false, true, "img/C.bmp.", true, false)]
+    [InlineData(false, false, "img/C.bmp/.", true)]
+    [InlineData(true, false, "img/C.bmp/.", true)]
+    [InlineData(false, true, "img/C.bmp/.", true)]
+    [InlineData(true, true, "img/C.bmp/.", true)]
+    [InlineData(false, false, "img/C.bmp.", true)]
+    [InlineData(true, true, "img/C.bmp.", true)]
+    [InlineData(true, false, "img/C.bmp ", true)]
+    [InlineData(false, true, "img./C.bmp", true)]
+    [InlineData(true, false, @"img\C.bmp\x\..", true)]
+    [InlineData(false, false, "img/C.bmp... ", true)]
+    [InlineData(true, false, "img /C.bmp", false)]
+    [InlineData(false, true, "img/C.bmp/", false)]
+    public Task UpgradeResolvesOriginalTextureByFileIdentity(
+        bool classic, bool pmd, string reference, bool readableOnWindows, bool reload = true)
+        => CheckOriginalTextureLifecycle(classic, pmd, reference, reload, readableOnWindows);
+
+    private static async Task CheckOriginalTextureLifecycle(
+        bool classic, bool pmd, string reference, bool reload, bool? readableOnWindows = null)
     {
         using var files = new Fixture();
         using var workspace = classic ? files.Workspace() : new EditorProjectWorkspace { PackageCacheDirectory = files.Path("cache") };
@@ -449,6 +473,14 @@ public sealed partial class EditorProjectPersistenceRoutingTests
         byte[] before = File.ReadAllBytes(source);
         string copy = files.Path("copy" + Path.GetExtension(source));
 
+        workspace.Open(source, Token);
+        string directory = Path.GetDirectoryName(Assert.Single(workspace.Session!.Objects).SourcePath)!;
+        // Only these self-authored local aliases use platform-dependent path syntax.
+        bool readable = readableOnWindows is null || (OperatingSystem.IsWindows()
+            ? readableOnWindows.Value
+            : File.Exists(Path.GetFullPath(reference.Replace('\\', '/'), directory)));
+        if (!readable) expected.Remove(texture);
+
         // Use the actual reader for both versions, including after the active model moves to a bundle.
         void CheckModels(string path)
         {
@@ -462,38 +494,48 @@ public sealed partial class EditorProjectPersistenceRoutingTests
                 root = Path.GetDirectoryName(root)!;
             var asset = EditorProjectWorkspace.LoadModelAsset(Path.Combine(root, original), Token);
             var snapshot = asset.Source.Surface.Snapshot;
-            Assert.InRange(snapshot.Materials[0].DiffuseTexture, 0, snapshot.Textures.Count - 1);
-            Assert.Equal((byte)41, EditorMaterialReloadTests.DiffuseRed(asset.Source, 0));
+            if (readable)
+            {
+                Assert.InRange(snapshot.Materials[0].DiffuseTexture, 0, snapshot.Textures.Count - 1);
+                Assert.Equal((byte)41, EditorMaterialReloadTests.DiffuseRed(asset.Source, 0));
+            }
+            else Assert.Equal(-1, snapshot.Materials[0].DiffuseTexture);
         }
 
-        workspace.Open(source, Token);
-        CheckModels(source);
-        if (reload)
+        async Task CheckConflict(byte[]? saved)
         {
-            var actor = Assert.Single(workspace.Session!.Objects);
-            string file = Path.Combine(Path.GetDirectoryName(actor.SourcePath)!, "img", "C.bmp");
+            string file = Path.Combine(directory, "img", "C.bmp");
             File.WriteAllBytes(file, EditorMaterialReloadTests.Bmp24(1, 2, 177));
             Assert.Equal(1, (await workspace.ReloadAllMaterialsAsync(Token)).ReloadedModelCount);
             Assert.Equal((byte)177, EditorMaterialReloadTests.DiffuseRed(Assert.Single(workspace.Session.Objects).Source, 0));
             Assert.Contains("SHA256", Assert.Throws<InvalidDataException>(() => workspace.Save(copy, Token)).Message);
-            Assert.False(File.Exists(copy));
-            Assert.True(workspace.NeedsUpgradeCopy);
+            if (saved is null) Assert.False(File.Exists(copy));
+            else Assert.Equal(saved, File.ReadAllBytes(copy));
+            Assert.Equal(saved is null, workspace.NeedsUpgradeCopy);
             Assert.Equal(before, File.ReadAllBytes(source));
             File.WriteAllBytes(file, initial);
             Assert.Equal(1, (await workspace.ReloadAllMaterialsAsync(Token)).ReloadedModelCount);
         }
-        void SaveAndReopen()
+        void Reopen()
         {
-            workspace.Save(copy, Token);
             workspace.New();
             workspace.Open(copy, Token);
             CheckModels(copy);
-            CheckPackageFiles(copy, expected, EditedPath);
+            CheckPackageFiles(copy, expected, readable ? [EditedPath] : [EditedPath, texture]);
             Assert.Equal(before, File.ReadAllBytes(source));
         }
-        SaveAndReopen();
+        CheckModels(source);
+        if (reload && readable) await CheckConflict(null);
+        workspace.Save(copy, Token);
+        if (reload && readable)
+        {
+            await CheckConflict(File.ReadAllBytes(copy));
+            workspace.Save(copy, Token);
+        }
+        Reopen();
         workspace.Edit(edit => edit.Settings = edit.Settings with { Height = 791 });
-        SaveAndReopen();
+        workspace.Save(copy, Token);
+        Reopen();
         Assert.Equal(791, workspace.Session!.Settings.Height);
     }
 
@@ -505,7 +547,6 @@ public sealed partial class EditorProjectPersistenceRoutingTests
     [InlineData(false, "../../edited/img/C.bmp")]
     [InlineData(true, "../edited2/img/C.bmp", "edited2/")]
     [InlineData(false, "img/C.bmp/")]
-    [InlineData(true, "img/C.bmp/.")]
     public void UpgradeResolvesOriginalTextureWithoutGuessingUnsafeAliases(
         bool classic, string reference, string liveDirectory = "edited/")
     {
