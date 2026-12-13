@@ -28,7 +28,8 @@ internal static class EditorPublishedRuntimeProbe
     public static async Task<int> Main(string[] args)
     {
         output = Path.GetFullPath(args[0]); payload = Path.GetFullPath(args[1]);
-        var required = args.Skip(2).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        bool pathsOnly = args.Length == 3 && args[2] == "--paths-only";
+        var required = args.Skip(pathsOnly ? 3 : 2).ToHashSet(StringComparer.OrdinalIgnoreCase);
         Directory.CreateDirectory(output);
         EditorOptionalRuntimePaths? paths = null;
         EditorPreviewCapabilities? capabilities = null;
@@ -42,41 +43,18 @@ internal static class EditorPublishedRuntimeProbe
             Require(Path.GetFullPath(typeof(EditorPreviewCapabilities).Assembly.Location)
                 .Equals(Path.Combine(payload, "Mmd.Modern.App.dll"), StringComparison.OrdinalIgnoreCase), "Editor capabilities execute the published App assembly");
             Require(EditorOptionalRuntimeProbe.Main([Path.Combine(output, "path-contracts")]) == 0, "Optional runtime installation path contracts pass");
-            paths = EditorOptionalRuntimePaths.Resolve(payload, _ => null);
+            paths = EditorOptionalRuntimePaths.Resolve();
             Require(paths.Failures.Count == 0, "App-local resolution has no invalid overrides");
-            capabilities = EditorPreviewCapabilities.QueryInstalled(Width, Height, paths);
-            Write("published-runtime-capabilities.json", new { paths, capabilities });
-            Require(capabilities.DeviceUnavailableReason is null && capabilities.AdapterName is not null, "Published runtime creates a D3D12 device");
-            foreach (string provider in required)
-                Require(provider.ToLowerInvariant() switch { "fsr" => capabilities.FsrAvailable, "xess" => capabilities.XeSsAvailable,
-                    "dlss" => capabilities.DlssAvailable, _ => throw new ArgumentException($"Unknown required provider {provider}") }, $"Required {provider} passes actual device initialization");
-
-            var scene = Fixture();
-            await Capture("Off", ViewTemporalUpscalingOptions.Off, paths, scene);
-            if (capabilities.FsrAvailable)
+            if (pathsOnly)
             {
-                await Capture("Fsr-Quality", new() { Mode = ViewTemporalUpscalingMode.Fsr, QualityPreset = ViewTemporalQualityPreset.Quality }, paths, scene);
-                await Capture("Fsr-NativeAa", new() { Mode = ViewTemporalUpscalingMode.Fsr, QualityPreset = ViewTemporalQualityPreset.NativeAa }, paths, scene);
+                VerifyStagedPaths(paths);
             }
-            else Cases.Add(new { name = "Fsr", skipped = true, reason = capabilities.FsrUnavailableReason });
-            var xess = capabilities.XeSsQueries?.Where(q => q.Initialized && q.Failure is null).ToArray() ?? [];
-            if (xess.Length > 0)
+            else
             {
-                var quality = xess.FirstOrDefault(q => q.Quality == D3D12XeSsQuality.Quality) ?? xess[0];
-                await Capture("XeSs-" + quality.Quality, new() { Mode = ViewTemporalUpscalingMode.XeSs, XeSsQuality = XeSsQuality(quality.Quality) }, paths, scene);
-                if (quality.Quality != D3D12XeSsQuality.AntiAliasing && xess.Any(q => q.Quality == D3D12XeSsQuality.AntiAliasing))
-                    await Capture("XeSs-NativeAa", new() { Mode = ViewTemporalUpscalingMode.XeSs, XeSsQuality = ViewXeSsQuality.NativeAa }, paths, scene);
+                capabilities = EditorPreviewCapabilities.QueryInstalled(Width, Height, paths);
+                Write("published-runtime-capabilities.json", new { paths, capabilities });
+                await VerifyDevice(paths, capabilities, required);
             }
-            else Cases.Add(new { name = "XeSs", skipped = true, reason = capabilities.XeSsUnavailableReason });
-            var dlss = capabilities.DlssQueries?.Where(q => q.Available && q.Initialized && q.Failure is null).ToArray() ?? [];
-            if (dlss.Length > 0)
-            {
-                var quality = dlss.FirstOrDefault(q => q.Quality == D3D12DlssQuality.Quality) ?? dlss[0];
-                await Capture("Dlss-" + quality.Quality, new() { Mode = ViewTemporalUpscalingMode.Dlss, DlssQuality = Enum.Parse<ViewDlssQuality>(quality.Quality.ToString()) }, paths, scene);
-                if (quality.Quality != D3D12DlssQuality.NativeAa && dlss.Any(q => q.Quality == D3D12DlssQuality.NativeAa))
-                    await Capture("Dlss-NativeAa", new() { Mode = ViewTemporalUpscalingMode.Dlss, DlssQuality = ViewDlssQuality.NativeAa }, paths, scene);
-            }
-            else Cases.Add(new { name = "Dlss", skipped = true, reason = capabilities.DlssUnavailableReason });
         }
         catch (Exception error) { failure = error.ToString(); Console.Error.WriteLine(error); }
         finally
@@ -85,13 +63,58 @@ internal static class EditorPublishedRuntimeProbe
                 .Select(a => new { name = a.GetName().Name, identity = a.FullName, file = Identity(a.Location), published = UnderPayload(a.Location) }).ToArray();
             if (assemblies.Any(a => !a.published)) failure ??= "A product assembly loaded outside the isolated published payload.";
             Write("published-runtime-report.json", new { schemaVersion = 1, passed = failure is null, failure, checks = Checks,
-                scope = "Published app-local capability queries and capture frames; normal EXE, HWND presentation and install lifecycle require separate acceptance.",
+                pathsOnly, scope = pathsOnly ? "Staged app-local paths only; no device or native runtime execution."
+                    : "Published app-local capability queries and capture frames; normal EXE, HWND presentation and install lifecycle require separate acceptance.",
                 requiredProviders = required, appBaseDirectory = AppContext.BaseDirectory, workingDirectory = Environment.CurrentDirectory,
                 runtime = Environment.Version.ToString(), processArchitecture = System.Runtime.InteropServices.RuntimeInformation.ProcessArchitecture.ToString(),
                 paths, capabilities, assemblies, runtimeFiles = RuntimeFiles(), cases = Cases });
         }
         Console.WriteLine($"{(failure is null ? "PASS" : "FAIL")} published optional runtime verification: {output}");
         return failure is null ? 0 : 1;
+    }
+
+    private static void VerifyStagedPaths(EditorOptionalRuntimePaths paths)
+    {
+        string root = Path.Combine(payload, "tools", "upscaling");
+        void Check(string? actual, string provider, string name, bool directory = false)
+        {
+            string folder = Path.Combine(root, provider);
+            string file = Path.Combine(folder, name);
+            Require(string.Equals(actual, directory ? folder : file, StringComparison.OrdinalIgnoreCase) && File.Exists(file),
+                $"Published {provider} resolves app-local {name}");
+        }
+
+        Check(paths.FsrLoaderPath, "fsr", "amd_fidelityfx_loader_dx12.dll");
+        Check(paths.XessLibraryPath, "xess", "libxess.dll");
+        Check(paths.DlssBridgePath, "dlss", "mmd_dlss.dll");
+        Check(paths.DlssSdkDirectory, "dlss", "nvngx_dlss.dll", directory: true);
+        Require(File.Exists(Path.Combine(root, "fsr", "amd_fidelityfx_upscaler_dx12.dll")), "FSR upscaler is beside its loader");
+        foreach (string provider in new[] { "fsr", "xess", "dlss" })
+            foreach (string crt in CrtNames)
+                Require(File.Exists(Path.Combine(root, provider, crt)), $"Published {provider} includes app-local {crt}");
+    }
+
+    private static async Task VerifyDevice(EditorOptionalRuntimePaths paths, EditorPreviewCapabilities capabilities, IEnumerable<string> required)
+    {
+        var plan = EditorRuntimeProbePlan.Create(capabilities, Width, Height, required);
+        Checks.Add("Published runtime creates a D3D12 device and reports initialized qualities at the requested dimensions");
+        foreach (string provider in required)
+            Checks.Add($"Required {provider} passes actual device initialization");
+
+        var scene = Fixture();
+        await Capture("Off", ViewTemporalUpscalingOptions.Off, paths, scene);
+        if (capabilities.FsrAvailable)
+        {
+            await Capture("Fsr-Quality", new() { Mode = ViewTemporalUpscalingMode.Fsr, QualityPreset = ViewTemporalQualityPreset.Quality }, paths, scene);
+            await Capture("Fsr-NativeAa", new() { Mode = ViewTemporalUpscalingMode.Fsr, QualityPreset = ViewTemporalQualityPreset.NativeAa }, paths, scene);
+        }
+        else Cases.Add(new { name = "Fsr", skipped = true, reason = capabilities.FsrUnavailableReason });
+        foreach (var quality in plan.XeSs)
+            await Capture("XeSs-" + quality, new() { Mode = ViewTemporalUpscalingMode.XeSs, XeSsQuality = quality }, paths, scene);
+        if (!capabilities.XeSsAvailable) Cases.Add(new { name = "XeSs", skipped = true, reason = capabilities.XeSsUnavailableReason });
+        foreach (var quality in plan.Dlss)
+            await Capture("Dlss-" + quality, new() { Mode = ViewTemporalUpscalingMode.Dlss, DlssQuality = quality }, paths, scene);
+        if (!capabilities.DlssAvailable) Cases.Add(new { name = "Dlss", skipped = true, reason = capabilities.DlssUnavailableReason });
     }
 
     private static async Task Capture(string name, ViewTemporalUpscalingOptions temporal, EditorOptionalRuntimePaths paths, OriginalFrameScene scene)
@@ -132,11 +155,13 @@ internal static class EditorPublishedRuntimeProbe
             var modules = Modules();
             string? entry = temporal.Mode switch { ViewTemporalUpscalingMode.Fsr => paths.FsrLoaderPath,
                 ViewTemporalUpscalingMode.XeSs => paths.XessLibraryPath, ViewTemporalUpscalingMode.Dlss => paths.DlssBridgePath, _ => null };
-            if (entry is not null) Require(modules.Any(m => m.path.Equals(entry, StringComparison.OrdinalIgnoreCase)), $"{name} loads the selected app-local entry DLL");
-            if (entry is not null)
+            if (temporal.Mode != ViewTemporalUpscalingMode.Off)
+            {
+                Require(entry is not null && modules.Any(m => m.path.Equals(entry, StringComparison.OrdinalIgnoreCase)), $"{name} loads the selected app-local entry DLL");
                 foreach (string crt in CrtNames)
                     Require(modules.Any(m => Path.GetFileName(m.path).Equals(crt, StringComparison.OrdinalIgnoreCase) && UnderPayload(m.path)),
                         $"{name} resolves {crt} from the published payload");
+            }
             Cases.Add(new { name, passed = true, renderer.AdapterName, renderer.IsWarp, temporal, frames, loadedNativeModules = modules, milliseconds = clock.ElapsedMilliseconds });
         }
         catch (Exception error)
@@ -157,8 +182,6 @@ internal static class EditorPublishedRuntimeProbe
         var surface = new OriginalStyleScene(mesh, [new(new(.25f,.4f,.65f), DoubleSided: true)], new(Vector3.One,Vector3.Zero,Matrix4x4.Identity));
         return new(surface, options: new(OriginalAlphaBlendMode.Normal,true,false,EnableFrustumCulling:false));
     }
-    private static ViewXeSsQuality XeSsQuality(D3D12XeSsQuality value) => value == D3D12XeSsQuality.AntiAliasing
-        ? ViewXeSsQuality.NativeAa : Enum.Parse<ViewXeSsQuality>(value.ToString());
     private static bool UnderPayload(string path) => Path.GetFullPath(path).StartsWith(payload.TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase);
     private static object Identity(string path) => new { path = Path.GetFullPath(path), bytes = new FileInfo(path).Length, sha256 = Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(path))) };
     private static object[] RuntimeFiles()

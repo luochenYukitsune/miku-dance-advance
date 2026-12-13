@@ -85,6 +85,7 @@ if ($AllowWarp) { $taskProbeArguments += '--allow-warp' }
 New-Item -ItemType Directory -Force -Path $taskProbeRoot,$taskOutput | Out-Null
 $taskProgram = Join-Path $taskProbeRoot 'Program.cs'
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'probes/EditorWorkflowProbe.cs') -Destination $taskProgram
+Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'probes/EditorRuntimeProbePlan.cs') -Destination $taskProbeRoot
 $taskProject = Join-Path $taskProbeRoot 'Probe.csproj'
 if (-not $taskPublished) {
     $taskAppProject = [Security.SecurityElement]::Escape((Join-Path $taskProjectRoot 'src/Mmd.Modern.App/Mmd.Modern.App.csproj'))

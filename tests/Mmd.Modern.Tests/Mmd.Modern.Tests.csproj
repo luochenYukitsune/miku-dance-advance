@@ -1,6 +1,7 @@
 ﻿<Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup><IsTestProject>true</IsTestProject><OutputType>Exe</OutputType><MdaStageBundledStylePlugins Condition="'$(MdaStageBundledStylePlugins)' == ''">true</MdaStageBundledStylePlugins><MdaStageClassicHost Condition="'$(MdaStageClassicHost)' == ''">true</MdaStageClassicHost></PropertyGroup>
   <ItemGroup>
+    <Compile Include="../../scripts/probes/EditorRuntimeProbePlan.cs" Link="Editor/EditorRuntimeProbePlan.cs" />
     <ProjectReference Include="../../src/Mmd.Modern.Core/Mmd.Modern.Core.csproj" />
     <ProjectReference Include="../../src/Mmd.Modern.Animation/Mmd.Modern.Animation.csproj" />
     <ProjectReference Include="../../src/Mmd.Modern.Physics/Mmd.Modern.Physics.csproj" />
