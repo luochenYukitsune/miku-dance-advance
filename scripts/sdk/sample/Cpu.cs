@@ -292,6 +292,17 @@ internal static class Example
         }
         Throws<ArgumentOutOfRangeException>(() => actor.Advance(1, -.1));
         Unchanged(held, Published(actor, .5));
+
+        const double maxSeconds = 86400;
+        Equal(actor.Advance(4, maxSeconds), actor.CurrentSample, "elapsed limit return");
+        var end = Published(actor, 4);
+        CheckA(end, 4);
+        var error = Throws<ArgumentOutOfRangeException>(() => actor.Advance(1, double.BitIncrement(maxSeconds)));
+        Equal("elapsedSeconds", error.ParamName, "elapsed limit parameter");
+        Unchanged(end, Published(actor, 4));
+        actor.Advance(1, 1d / 30);
+        CheckA(Published(actor, 1), 1);
+
         actor.Advance(tooLarge, 0);
         CheckA(Published(actor, tooLarge), tooLarge);
         actor.SampleAt(.5);
