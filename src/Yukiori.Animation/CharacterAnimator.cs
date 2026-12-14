@@ -681,6 +681,20 @@ public sealed class CharacterAnimator
         ApplyLocalBoneOverrides(localBoneOverrides, translations, rotations);
     }
 
+    // Sample only local base tracks. Overrides, morphs, constraints and physics belong to each new evaluation.
+    internal BoneLocalTransform[] CaptureBasePose(double frame, BaseMotionBlend? transition,
+        IReadOnlyDictionary<int, OutsideParentTrackWindow>? windows)
+    {
+        var pose = new BoneLocalTransform[rig.Bones.Count];
+        var options = new CharacterEvaluationOptions(OutsideParentTrackWindows: windows) { BaseTransition = transition };
+        for (int i = 0; i < pose.Length; i++)
+        {
+            var (translation, rotation) = EvaluateLocalBone(i, frame, options);
+            pose[i] = new(translation, rotation);
+        }
+        return pose;
+    }
+
     private (Vector3 Translation, Quaternion Rotation) EvaluateLocalBone(int index, double frame, CharacterEvaluationOptions? options)
     {
         var windows = options?.OutsideParentTrackWindows;
@@ -692,20 +706,26 @@ public sealed class CharacterAnimator
         var overlay = EvaluateTrack(track, frame, layer.CurveOwnership, window);
         if (weight == 1) return overlay;
         var source = EvaluateBaseBone(index, frame, transition, window);
-        return BlendLocal(source, overlay, weight, transitioning: transition is { Weight: < 1 });
+        return BlendLocal(source, overlay, weight, transitioning: transition is { IsBlending: true });
     }
 
     private (Vector3 Translation, Quaternion Rotation) EvaluateBaseBone(int index, double frame,
-        (BoneMotionLayer Target, double Frame, float Weight)? transition, OutsideParentTrackWindow? window)
+        BaseMotionBlend? transition, OutsideParentTrackWindow? window)
     {
-        if (transition is not (var target, var targetFrame, var amount))
+        if (transition is not { } blend)
             return EvaluateTrack(tracksByBone[index], frame, ownership, window);
 
+        // At a splice, use the exact local value without another quaternion normalization.
+        if (blend.Weight == 0 && blend.Source is { } held)
+            return (held[index].Translation, held[index].Rotation);
+
         // A missing base track fades to the neutral local transform. A missing override passes through.
-        var next = EvaluateTrack(target.Track(rig.Bones[index].Name), targetFrame, target.CurveOwnership, window);
-        if (amount == 1) return next;
-        var source = EvaluateTrack(tracksByBone[index], frame, ownership, window);
-        return BlendLocal(source, next, amount, transitioning: true);
+        var next = EvaluateTrack(blend.Target.Track(rig.Bones[index].Name), blend.Frame, blend.Target.CurveOwnership, window);
+        if (blend.Weight == 1) return next;
+        var source = blend.Source is { } pose
+            ? (pose[index].Translation, pose[index].Rotation)
+            : EvaluateTrack(tracksByBone[index], frame, ownership, window);
+        return BlendLocal(source, next, blend.Weight, transitioning: true);
     }
 
     private static (Vector3, Quaternion) BlendLocal((Vector3 Translation, Quaternion Rotation) source,

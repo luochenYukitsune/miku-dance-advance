@@ -5,7 +5,7 @@ using static Yukiori.Application.Tests.WalkAndWaveFixture;
 
 namespace Yukiori.Application.Tests;
 
-public sealed class MotionTransitionTests
+public sealed partial class MotionTransitionTests
 {
     // A walks and keeps a quarter smile. B starts with IK and visibility off, then enables both.
     private static VmdMotion A() => new()

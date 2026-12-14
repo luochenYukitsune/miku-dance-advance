@@ -34,28 +34,46 @@ public sealed partial class CharacterAnimationController
         return (new(ik, visibility, weights, duration, invariant), clip);
     }
 
-    private sealed record Transition(BoundMotion Target, BoneMotionLayer Bones, uint Start, uint Duration, uint Phase, uint EndFrame)
-    {
+    private sealed record FrozenBase(BoneLocalTransform[] Bones, bool WasBlending,
+        IReadOnlyDictionary<int, float> Weights, IReadOnlyDictionary<int, bool>? Ik, bool Visible);
 
+    private sealed record Transition(BoundMotion Target, BoneMotionLayer Bones, double Start, uint Duration, uint Phase,
+        uint EndFrame, FrozenBase? Source = null)
+    {
         // Select by time: the float weight may round to 0.5 just before the midpoint.
         internal bool UsesTarget(double frame) => frame >= Start + Duration * 0.5;
 
         // Compare on the original timeline. Adding Phase to a fractional sample can round
         // the first instant past the end back onto the last key.
         internal bool CanApplyImpulse(double frame, BoundMotion source)
-            => frame <= (UsesTarget(frame) ? (double)Start + (Target.Duration - Phase) : source.Duration);
+            => UsesTarget(frame) ? frame <= Start + (Target.Duration - Phase)
+                : (Source is null || frame < Start) && frame <= source.Duration;
 
-        internal double TargetFrame(double frame) => Math.Min(Phase + (frame - Start), Target.Duration);
+        internal FrozenBase? HeldAt(double frame) => frame >= Start && !UsesTarget(frame) ? Source : null;
 
-        internal (BoneMotionLayer, double, float)? BonesAt(double frame)
+        private double TargetFrame(double frame) => Math.Min(Phase + (frame - Start), Target.Duration);
+
+        internal uint TargetKey(double frame)
         {
+            // Count whole frames from the splice. Compare the absolute key boundary before
+            // adding Phase so rounding cannot promote the instant just before a switch.
+            double whole = Math.Floor(frame) - Math.Floor(Start);
+            if (frame < Start + whole) whole--;
+            return (uint)Math.Min(Phase + whole, Target.Duration);
+        }
+
+        internal BaseMotionBlend? BonesAt(double frame)
+        {
+            if (frame < Start) return null;
             var (local, weight) = Sample(frame);
-            return weight == 0 ? null : (Bones, local, weight);
+            // Preserve the old layer interpolation path at the exact splice.
+            if (weight == 0)
+                return Source is null ? null : new(Bones, local, weight, Source.Bones, Source.WasBlending);
+            return new(Bones, local, weight, Source?.Bones, weight < 1);
         }
 
         internal (double Frame, float Weight) Sample(double frame)
         {
-            if (frame < Start) return default;
             double u = Duration == 0 ? 1 : Math.Min((frame - Start) / Duration, 1);
             return (TargetFrame(frame), (float)(u * u * (3 - 2 * u)));
         }
@@ -82,20 +100,54 @@ public sealed partial class CharacterAnimationController
     public void SetMotionTransition(VmdMotion? target, uint startFrame = 0, uint durationFrames = 0, uint targetStartFrame = 0)
     {
         ObjectDisposedException.ThrowIf(disposed, this);
-        Transition? next = null;
-        if (target is not null)
-        {
-            var (motion, clip) = BindMotion(target, allowEmptyMotion: true);
-            if (targetStartFrame > motion.Duration)
-                throw new ArgumentOutOfRangeException(nameof(targetStartFrame));
-            uint remaining = motion.Duration - targetStartFrame;
-            uint length = Math.Max(durationFrames, remaining);
-            if (length > uint.MaxValue - startFrame)
-                throw new ArgumentOutOfRangeException(nameof(startFrame), "The transition timeline exceeds the source frame range.");
-            next = new(motion, new(clip), startFrame, durationFrames, targetStartFrame, startFrame + length);
-        }
-        else if (transition is null) return;
+        if (target is null && transition is null) return;
+        ReplaceTransition(target is null ? null : BindTransition(target, startFrame, durationFrames, targetStartFrame));
+    }
 
+    /// <summary>Experimental. Fade from the current schedule's raw base at startFrame into a new motion.</summary>
+    /// <remarks>
+    /// The splice must lie within the current schedule, from its start through DurationFrames.
+    /// Pass the original motion with targetStartFrame zero to restart it. A zero duration cuts immediately.
+    /// Fractional splice times are allowed. DurationFrames rounds the new end up to a whole frame.
+    /// Only one splice is retained. Seeking earlier evaluates the original motion, not the retired schedule.
+    /// The held source preserves IK, visibility and displayed morphs but never replays impulses.
+    /// Layers and constraints still run at evaluation time. Configuration does not seek or step physics.
+    /// Use Advance to continue forward, or SampleAt to seek and reset physical history.
+    /// </remarks>
+    public void InterruptMotionTransition(VmdMotion target, double startFrame, uint durationFrames, uint targetStartFrame = 0)
+    {
+        ObjectDisposedException.ThrowIf(disposed, this);
+        ArgumentNullException.ThrowIfNull(target);
+        if (transition is not { } current)
+            throw new InvalidOperationException("Schedule a motion transition before interrupting it.");
+        if (!double.IsFinite(startFrame) || startFrame < current.Start || startFrame > current.EndFrame)
+            throw new ArgumentOutOfRangeException(nameof(startFrame));
+
+        var next = BindTransition(target, startFrame, durationFrames, targetStartFrame);
+        if (durationFrames != 0)
+        {
+            var blend = current.BonesAt(startFrame);
+            var bones = animator.CaptureBasePose(startFrame, blend, outsideParentTrackWindows);
+            var source = new FrozenBase(bones, blend is { IsBlending: true }, MorphWeightsAt(startFrame),
+                IkAt(startFrame), VisibleAt(startFrame));
+            next = next with { Source = source };
+        }
+        ReplaceTransition(next);
+    }
+
+    private Transition BindTransition(VmdMotion target, double startFrame, uint durationFrames, uint targetStartFrame)
+    {
+        var (motion, clip) = BindMotion(target, allowEmptyMotion: true);
+        if (targetStartFrame > motion.Duration)
+            throw new ArgumentOutOfRangeException(nameof(targetStartFrame));
+        uint length = Math.Max(durationFrames, motion.Duration - targetStartFrame);
+        if (startFrame > uint.MaxValue - length)
+            throw new ArgumentOutOfRangeException(nameof(startFrame), "The transition timeline exceeds the source frame range.");
+        return new(motion, new(clip), startFrame, durationFrames, targetStartFrame, (uint)Math.Ceiling(startFrame + length));
+    }
+
+    private void ReplaceTransition(Transition? next)
+    {
         transition = next;
         sampledFrame = null;
         completedEnd = null;
@@ -105,21 +157,21 @@ public sealed partial class CharacterAnimationController
 
     private (BoundMotion Motion, uint Frame) DiscreteAt(double frame)
     {
-        // The phase offset is integral. Floor first so adding it cannot round a time just below a key up to that key.
-        double whole = Math.Floor(frame);
         return transition is { } change && change.UsesTarget(frame)
-            ? (change.Target, (uint)change.TargetFrame(whole))
-            : (baseMotion, (uint)Math.Min(whole, baseMotion.Duration));
+            ? (change.Target, change.TargetKey(frame))
+            : (baseMotion, (uint)Math.Min(frame, baseMotion.Duration));
     }
 
     private bool VisibleAt(double frame)
     {
+        if (transition?.HeldAt(frame) is { } held) return held.Visible;
         var (motion, local) = DiscreteAt(frame);
         return motion.Visibility.Evaluate(local);
     }
 
     private IReadOnlyDictionary<int, bool>? IkAt(double frame)
     {
+        if (transition?.HeldAt(frame) is { } held) return held.Ik;
         var (motion, local) = DiscreteAt(frame);
         return motion.Ik.HasMatchedSwitches ? motion.Ik.Evaluate(local) : null;
     }
@@ -130,7 +182,7 @@ public sealed partial class CharacterAnimationController
             return baseMotion.Morphs.Evaluate(frame);
         var (targetFrame, weight) = change.Sample(frame);
         if (weight == 1) return change.Target.Morphs.Evaluate(targetFrame);
-        var a = baseMotion.Morphs.Evaluate(Math.Min(frame, baseMotion.Duration));
+        var a = change.Source?.Weights ?? baseMotion.Morphs.Evaluate(Math.Min(frame, baseMotion.Duration));
         if (weight == 0) return a;
         var b = change.Target.Morphs.Evaluate(targetFrame);
         if (a.Count == 0 && b.Count == 0) return EmptyMorphWeights;
