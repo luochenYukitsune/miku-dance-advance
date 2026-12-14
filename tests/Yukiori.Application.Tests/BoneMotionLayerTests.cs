@@ -8,6 +8,45 @@ namespace Yukiori.Application.Tests;
 
 public sealed class BoneMotionLayerTests
 {
+    [Theory]
+    [InlineData(49)]
+    [InlineData(463)]
+    public void StandaloneHalfLayerPreservesWristAfterInverseBind(int tick)
+    {
+        using var actor = Load(Walk());
+        // Encode the 120-degree VMD key with cos(60°) exactly 0.5, not a rounded float angle.
+        var wave = new VmdMotion
+        {
+            BoneKeyframes = [
+                Key("root", 0, new(20, 0, 0)), Key("arm", 0, new(0, 2, 0), 40),
+                new() { BoneName = "arm", Frame = 4, Translation = new(0, 6, 0),
+                    Rotation = new(0, 0, MathF.Sqrt(3) / 2, .5f) },
+                Key("arm", 8, new(0, 2, 0), 40)
+            ]
+        };
+        actor.SetBoneLayer(new(MmdBoneMotionAdapter.Convert(wave), ["root", "arm"]), .5f);
+        float frame = tick / 64f;
+        float rise = Math.Min(frame, 8 - frame);
+        actor.SampleAt(frame);
+        AssertArm(actor, (20 + frame) / 2, 2.5f + rise / 2, 30 + 10 * rise);
+        var wrist = actor.CurrentSample.Surface.Snapshot.GetVertex(2).Position;
+        actor.SetMotionTransition(Walk());
+        actor.SampleAt(frame);
+        Assert.Equal(wrist, actor.CurrentSample.Surface.Snapshot.GetVertex(2).Position);
+    }
+
+    [Fact]
+    public void MissingMotionIsRejectedBeforeReadingTheMask()
+    {
+        static IEnumerable<string> InvalidMask()
+        {
+            yield return "arm";
+            throw new InvalidOperationException();
+        }
+
+        Assert.Throws<ArgumentNullException>("motion", () => new BoneMotionLayer(null!, InvalidMask()));
+    }
+
     [Fact]
     public void WalkAndWavePreserveFeetAndBaseChannelsAtQuarterFrames()
     {

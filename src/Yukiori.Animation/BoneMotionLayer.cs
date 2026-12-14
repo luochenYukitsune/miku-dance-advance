@@ -9,14 +9,14 @@ public sealed class BoneMotionLayer
     internal SegmentCurveOwnership CurveOwnership { get; }
 
     public BoneMotionLayer(MotionClip motion, IEnumerable<string> boneMask)
-        : this(motion, new HashSet<string>(boneMask ?? throw new ArgumentNullException(nameof(boneMask)), StringComparer.Ordinal)) { }
+        : this(motion ?? throw new ArgumentNullException(nameof(motion)),
+            new HashSet<string>(boneMask ?? throw new ArgumentNullException(nameof(boneMask)), StringComparer.Ordinal)) { }
 
     // A full-body transition selects the entire clip, including its absence of tracks.
     internal BoneMotionLayer(MotionClip motion) : this(motion, null) { }
 
     private BoneMotionLayer(MotionClip motion, HashSet<string>? selected)
     {
-        ArgumentNullException.ThrowIfNull(motion);
         CurveOwnership = motion.CurveOwnership;
         tracks = motion.Tracks.Where(t => t.Keys.Count != 0 && (selected is null || selected.Contains(t.BoneName)))
             .ToDictionary(t => t.BoneName, StringComparer.Ordinal);

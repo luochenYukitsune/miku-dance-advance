@@ -685,25 +685,35 @@ public sealed class CharacterAnimator
     {
         var windows = options?.OutsideParentTrackWindows;
         OutsideParentTrackWindow? window = windows is not null && windows.TryGetValue(index, out var found) ? found : null;
-        var source = EvaluateTrack(tracksByBone[index], frame, ownership, window);
-        if (options?.BaseTransition is (var target, var targetFrame, var amount))
-        {
-            // A missing base track fades to the neutral local transform. A missing override passes through.
-            var next = EvaluateTrack(target.Track(rig.Bones[index].Name), targetFrame, target.CurveOwnership, window);
-            source = BlendLocal(source, next, amount);
-        }
+        var transition = options?.BaseTransition;
         if (options?.BoneLayer is not (var layer, var weight) || layer.Track(rig.Bones[index].Name) is not { } track)
-            return source;
-        return BlendLocal(source, EvaluateTrack(track, frame, layer.CurveOwnership, window), weight);
+            return EvaluateBaseBone(index, frame, transition, window);
+
+        var overlay = EvaluateTrack(track, frame, layer.CurveOwnership, window);
+        if (weight == 1) return overlay;
+        var source = EvaluateBaseBone(index, frame, transition, window);
+        return BlendLocal(source, overlay, weight, transitioning: transition is { Weight: < 1 });
+    }
+
+    private (Vector3 Translation, Quaternion Rotation) EvaluateBaseBone(int index, double frame,
+        (BoneMotionLayer Target, double Frame, float Weight)? transition, OutsideParentTrackWindow? window)
+    {
+        if (transition is not (var target, var targetFrame, var amount))
+            return EvaluateTrack(tracksByBone[index], frame, ownership, window);
+
+        // A missing base track fades to the neutral local transform. A missing override passes through.
+        var next = EvaluateTrack(target.Track(rig.Bones[index].Name), targetFrame, target.CurveOwnership, window);
+        if (amount == 1) return next;
+        var source = EvaluateTrack(tracksByBone[index], frame, ownership, window);
+        return BlendLocal(source, next, amount, transitioning: true);
     }
 
     private static (Vector3, Quaternion) BlendLocal((Vector3 Translation, Quaternion Rotation) source,
-        (Vector3 Translation, Quaternion Rotation) target, float weight)
+        (Vector3 Translation, Quaternion Rotation) target, float weight, bool transitioning)
     {
-        if (weight == 1) return target;
-        // At the midpoint both spherical coefficients are equal. The normalized shortest-arc
-        // sum avoids rounding two trigonometric coefficients before composing another layer.
-        var rotation = weight == 0.5f
+        // Preserve standalone layer rounding, including after a cut. During a transition
+        // the normalized shortest-arc midpoint avoids compounding coefficient rounding.
+        var rotation = transitioning && weight == 0.5f
             ? Quaternion.Lerp(source.Rotation, target.Rotation, weight)
             : Quaternion.Normalize(Quaternion.Slerp(source.Rotation, target.Rotation, weight));
         return (Vector3.Lerp(source.Translation, target.Translation, weight), rotation);
