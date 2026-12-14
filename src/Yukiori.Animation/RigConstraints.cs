@@ -44,6 +44,9 @@ public sealed class IkDefinition
 /// <summary>Frame bounds [BeginFrame, EndFrame) of an active outside-parent slot segment. Zero means open/unbounded.</summary>
 public readonly record struct OutsideParentTrackWindow(uint BeginFrame, uint EndFrame);
 
+internal readonly record struct BaseMotionBlend(BoneMotionLayer Target, double Frame, float Weight,
+    BoneLocalTransform[]? Source, bool IsBlending);
+
 /// <summary>IK overrides use controller indices. Outside parents are target bone-world transforms;
 /// keys >= 0 replace that bone's ordinary parent and rest offset, while -1 attaches the whole model's roots.</summary>
 public sealed record CharacterEvaluationOptions(bool EnableIk = true, IReadOnlyDictionary<int, bool>? IkEnabledOverrides = null,
@@ -52,7 +55,7 @@ public sealed record CharacterEvaluationOptions(bool EnableIk = true, IReadOnlyD
     IReadOnlyDictionary<int, BoneLocalTransform>? LocalBoneOverrides = null,
     IReadOnlyDictionary<int, OutsideParentTrackWindow>? OutsideParentTrackWindows = null)
 {
-    internal (BoneMotionLayer Target, double Frame, float Weight)? BaseTransition { get; init; }
+    internal BaseMotionBlend? BaseTransition { get; init; }
     internal (BoneMotionLayer Layer, float Weight)? BoneLayer { get; init; }
     internal bool CaptureFrozenAttachments { get; init; }
 }
