@@ -30,6 +30,7 @@ public sealed class UiGalleryCaptureTests : IAsyncDisposable
     public async Task CaptureStartup() => await session.Dispatch(() =>
     {
         if (Environment.GetEnvironmentVariable("MDA_UI_GALLERY_DIRECTORY") is not { Length: > 0 } output) return true;
+        output = Path.Combine(output, "startup");
         string previous = EditorLocalization.CurrentLanguage;
         string language = Environment.GetEnvironmentVariable("MDA_UI_GALLERY_LANGUAGE") ?? "zh-CN";
         Directory.CreateDirectory(output);

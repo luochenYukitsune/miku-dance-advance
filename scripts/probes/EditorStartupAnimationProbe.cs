@@ -289,8 +289,7 @@ internal static class EditorStartupAnimationProbe
         Assert(OnAnyScreen(editor), "prepared editor is moved from its offscreen construction position onto a real screen");
         Assert(startupClosed && !startup!.IsVisible && !dots!.IsActive && ClockStopped(dots),
             "Ready closes the startup window and releases its loading animation clock");
-        Assert(startup!.FindControl<Border>("BrandLogo") is { Child: null, Background: Avalonia.Media.ImageBrush { Source: not null } }
-            && startup.FindControl<StackPanel>("BrandSignature")?.Opacity == 1,
+        Assert(BrandSettled(),
             "Ready restores the complete static startup brand");
         var lifetime = desktop ?? throw new InvalidOperationException("The real desktop lifetime was lost during handoff.");
         Assert(lifetime.Windows.Count(value => value is EditorWindow or EditorStartupWindow) == 1
@@ -316,8 +315,7 @@ internal static class EditorStartupAnimationProbe
             "cancel closes the actual editor prepared before CreatingWorkspace");
         Assert(startupClosed && startup is { IsVisible: false } && dots is { IsActive: false } && ClockStopped(dots),
             "cancel closes startup and releases the real loading clock");
-        Assert(startup!.FindControl<Border>("BrandLogo") is { Child: null, Background: Avalonia.Media.ImageBrush { Source: not null } }
-            && startup.FindControl<StackPanel>("BrandSignature")?.Opacity == 1,
+        Assert(BrandSettled(),
             "cancel restores the complete static startup brand");
         Assert(presented == 0 && (viewport is null || !viewport.HasChildWindow),
             "cancel before workspace creation does not initialize or strand a native viewport child");
@@ -533,6 +531,10 @@ internal static class EditorStartupAnimationProbe
 
     private sealed record FileState(bool Exists, long? Bytes, string? Sha256);
     private sealed record PhaseSample(double ElapsedMilliseconds, string Phase);
+    private static bool BrandSettled() =>
+        startup!.FindControl<Border>("BrandLogo") is { Child: null, Background: Avalonia.Media.ImageBrush { Source: not null } }
+        && startup.FindControl<StackPanel>("BrandSignature")?.Opacity == 1;
+
     private static bool ClockStopped(LoadingDots value) => !value.IsAnimating(progressProperty!) && !value.Classes.Contains(":animating");
     private sealed record AnimationSample(double ElapsedMilliseconds, double RenderMilliseconds, string Phase, double Progress,
         bool IsActive, bool AnimationsEnabled, bool Visible, bool IsAnimating, bool AnimationSelected);

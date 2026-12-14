@@ -1,3 +1,5 @@
+using System.Runtime.InteropServices;
+using Avalonia;
 using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Headless;
@@ -43,6 +45,9 @@ public sealed class EditorStartupBrandTests : IAsyncDisposable
             Assert.Equal("Powered by", Assert.IsType<TextBlock>(signature.Children[0]).Text);
             Assert.Equal("Yukiori", AutomationProperties.GetName(Assert.IsType<YukioriHorizontal>(signature.Children[1])));
             Assert.Equal(2, signature.Children.Count);
+            clock.Milliseconds = 850;
+            window.ResetUpdateSurface(); // A check with no update must not interrupt the entrance.
+            AssertTimeline(window, logo);
             clock.Milliseconds = 1380;
             using var formed = HeadlessTestHost.CaptureLayoutFrame(window);
             Assert.Equal(0, signature.Opacity);
@@ -171,6 +176,28 @@ public sealed class EditorStartupBrandTests : IAsyncDisposable
         }
         finally { window.Close(); }
     }, Token);
+
+    // Probe the displayed pixels in the original 300 x 138 area, independent of the drawing code.
+    private static void AssertTimeline(EditorStartupWindow window, Border logo)
+    {
+        using var frame = HeadlessTestHost.CaptureLayoutFrame(window);
+        using var pixels = frame.Lock();
+        Assert.Equal(32, pixels.Format.BitsPerPixel);
+        var origin = logo.TranslatePoint(default, window)!.Value;
+        int Pixel(int x, int y) => Marshal.ReadInt32(pixels.Address,
+            ((int)origin.Y + y) * pixels.RowBytes + ((int)origin.X + x) * sizeof(int));
+        int background = Pixel(40, 0);
+        bool Ink(int x, int y) => Pixel(x, y) != background;
+
+        // Count strip starts away from keys, then check the diamonds above and below their tracks.
+        Assert.Equal(11, Enumerable.Range(1, 137).Count(y => Ink(40, y) && !Ink(40, y - 1)));
+        foreach (var (x, y) in new[] { (72, 25), (150, 67), (228, 42) })
+        {
+            Assert.True(Ink(x, y - 3) && Ink(x, y + 3));
+            Assert.False(Ink(40, y - 3) || Ink(40, y + 3));
+        }
+        Assert.True(Enumerable.Range(5, 90).All(y => Ink(268, y)));
+    }
 
     private static void AssertStatic(EditorStartupWindow window)
     {

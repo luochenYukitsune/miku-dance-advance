@@ -138,13 +138,13 @@ internal static class EditorStartupPresentationProbe
         window = NewWindow(language, theme); window.Show(); PumpLayout();
         var dots = Find<LoadingDots>("StartupDots");
         bool actualAnimationPreference = dots.AnimationsEnabled;
-        WaitUntil(() => BrandSettled(), "the brief logo entrance completes");
+        WaitUntil(BrandSettled, "the logo entrance completes");
         Assert(window.Width == 440 && window.Height == 284 && Math.Abs(window.Bounds.Width - 440) <= .5 && Math.Abs(window.Bounds.Height - 284) <= .5,
             label + ": real undecorated startup client remains 440 by 284 DIPs");
         Assert(window.RequestedThemeVariant == (theme == 0 ? ThemeVariant.Dark : ThemeVariant.Light)
             && EditorLocalization.CurrentLanguage == language, label + ": ApplyPreferences applies the requested theme and language without saving");
-        Assert(window.Background is ISolidColorBrush background && background.Color == (theme == 0 ? Colors.Black : Colors.White),
-            label + ": the large surface uses the selected pure black or pure white");
+        Assert(window.Background is ISolidColorBrush background && background.Color == Color.Parse(theme == 0 ? "#0F1216" : "#F6F7F9"),
+            label + ": the startup surface matches the selected dark or light palette");
         var close = Find<Button>("CloseStartup");
         var title = window.GetVisualDescendants().OfType<TextBlock>().Single(value => value.Text == "MDA · MikuDance Advance");
         var logo = Find<Border>("BrandLogo"); var brand = Find<StackPanel>("BrandContent");
@@ -432,7 +432,7 @@ internal static class EditorStartupPresentationProbe
         catalogs = CatalogEvidence, expectedApp, expectedAppSha256 = expectedAppSha, loadedProductAssemblies = LoadedAssemblies,
         publishedPayloadFilesChecked = ProductHashes.Count, preferenceFilesBefore = PreferencesBefore, preferenceFilesAfter = PreferencesAfter,
         scope = "Real published EditorStartupWindow controls instantiated after SetupWithoutStarting; reflection calls only ApplyPreferences and ShowFailure plus private clock/timer observation. No preferences Save and no machine-local file restoration.",
-        screenshotScope = "RenderTargetBitmap of actual 440x284 startup controls in zh-CN/en/ja and black/white, including original branded ImageBrush, collapsed failure and expanded original technical text. These are control captures, not OS composited full-window captures or human visual approval.",
+        screenshotScope = "RenderTargetBitmap of actual 440x284 startup controls in zh-CN/en/ja and dark/light themes, including original branded ImageBrush, collapsed failure and expanded original technical text. These are control captures, not OS composited full-window captures or human visual approval.",
         animationScope = "Native RequestAnimationFrame sampling. Only owned LoadingDots.AnimationsEnabled is temporarily changed and restored; the Windows reduced-motion setting is never changed. The owned copy-feedback timer is started only for close cleanup, without invoking clipboard code.",
         untested = new[] { "Ordinary App startup state machine, GPU first frame and cancellation: use EditorStartupAnimationProbe.",
             "OS clipboard success/failure and CopyFailureDetails async feedback path were not invoked.",

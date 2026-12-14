@@ -1,6 +1,6 @@
 ﻿{
     "schemaVersion":  1,
-    "generatedAtUtc":  "2026-12-14T03:41:59.5892951Z",
+    "generatedAtUtc":  "2026-12-14T03:45:35.4781160Z",
     "repositoryRoot":  ".",
     "productModules":  [
                            "MMD核心",
@@ -13858,8 +13858,8 @@
                                                     "GUI"
                                                 ],
                       "kind":  "csharp",
-                      "bytes":  8351,
-                      "sha256":  "62936744a38bf53420436ed215c36d0515b273c01f8c32b49253ff6559b1a20f",
+                      "bytes":  9739,
+                      "sha256":  "65994aa254dc53fedeebe6b28cc92b3829120fb182401e12e13219ed9307ed7c",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
@@ -14418,8 +14418,8 @@
                                                     "GUI"
                                                 ],
                       "kind":  "csharp",
-                      "bytes":  19020,
-                      "sha256":  "e20212eef0c3ec0e335905e3dd3de9089e10d902fd2a6b658fbb944fe026b79d",
+                      "bytes":  19070,
+                      "sha256":  "2d830ab45aab19e7d20a888f9d18b6b3423788a9b70da9ade1e17547461dc583",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
@@ -26108,16 +26108,16 @@
                                 "project":  "Mda.App",
                                 "role":  "verification-only",
                                 "productModule":  "GUI",
-                                "bytes":  36711,
-                                "sha256":  "ee0b39e3c16232e06da27364204fa06b02e594a62b63d95921627131445a6a1e"
+                                "bytes":  36589,
+                                "sha256":  "788d0ed14b412a72a7846c687cc2e8f493104b0f645c73f1a355c673b80a9c69"
                             },
                             {
                                 "path":  "scripts/probes/EditorStartupPresentationProbe.cs",
                                 "project":  "Mda.App",
                                 "role":  "verification-only",
                                 "productModule":  "GUI",
-                                "bytes":  34721,
-                                "sha256":  "bc9ea6001d983a1234703b16096893d21aecfa876fcfd3895533145fdf798478"
+                                "bytes":  34720,
+                                "sha256":  "52faec262036cb35ddafbd6e3ab276ea7913f64e5b6e248af7e2d078c1dc74c9"
                             },
                             {
                                 "path":  "scripts/probes/EditorTextureProbe.cs",
