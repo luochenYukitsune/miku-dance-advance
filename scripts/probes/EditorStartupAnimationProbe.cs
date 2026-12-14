@@ -532,8 +532,8 @@ internal static class EditorStartupAnimationProbe
     private sealed record FileState(bool Exists, long? Bytes, string? Sha256);
     private sealed record PhaseSample(double ElapsedMilliseconds, string Phase);
     private static bool BrandSettled() =>
-        startup!.FindControl<Border>("BrandLogo") is { Child: null, Background: Avalonia.Media.ImageBrush { Source: not null } }
-        && startup.FindControl<StackPanel>("BrandSignature")?.Opacity == 1;
+        startup is { } window && window.FindControl<Border>("BrandLogo") is { Child: null, Background: Avalonia.Media.ImageBrush { Source: not null } }
+        && window.FindControl<StackPanel>("BrandSignature")?.Opacity == 1;
 
     private static bool ClockStopped(LoadingDots value) => !value.IsAnimating(progressProperty!) && !value.Classes.Contains(":animating");
     private sealed record AnimationSample(double ElapsedMilliseconds, double RenderMilliseconds, string Phase, double Progress,
