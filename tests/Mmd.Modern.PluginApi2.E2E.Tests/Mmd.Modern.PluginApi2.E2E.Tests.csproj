@@ -18,6 +18,8 @@
     <ProjectReference Include="../../src/Mmd.Modern.Rendering.D3D9.Compatibility/Mmd.Modern.Rendering.D3D9.Compatibility.csproj" />
     <ProjectReference Include="../../src/Mmd.Modern.ViewOutput.D3D9.Compatibility/Mmd.Modern.ViewOutput.D3D9.Compatibility.csproj" />
     <ProjectReference Include="../../src/Mmd.Modern.App/Mmd.Modern.App.csproj" />
+    <Compile Include="../Mmd.Modern.Tests/Support/EditorTestHost.cs" Link="Shared/EditorTestHost.cs" />
+    <Compile Include="../Mmd.Modern.Tests/Support/EditorTestHostTests.cs" Link="Shared/EditorTestHostTests.cs" />
     <PackageReference Include="Avalonia.Headless" Version="$(AvaloniaVersion)" />
     <PackageReference Include="xunit.v3" Version="3.2.2" />
     <PackageReference Include="xunit.runner.visualstudio" Version="3.1.5" PrivateAssets="all" />

@@ -73,6 +73,10 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/verify-bundled-plugi
 
 ### 3.2 测试并行与串行约定
 
+`Mmd.Modern.Tests` 和 `Mmd.Modern.PluginApi2.E2E.Tests` 在加载测试程序集时就隔离编辑器数据。请通过 `scripts/dotnet.ps1` 运行，或在还原、编译和测试进程中设置相同的绝对路径 `ModernCacheRoot`。程序集须位于该目录的 `bin/<项目名>/` 下。若设置了 `MDA_WORKSPACE`，缓存还须位于其 `.dev-cache/` 内。缺值、路径不匹配或经过重解析点都会中止初始化。
+
+每个工作进程将编辑器默认数据、默认输出、着色器缓存和 DLSS 日志放在 `<ModernCacheRoot>/editor-tests/<进程号>-<随机值>/`。此约定仅适用于上述测试宿主。显式指定的测试输出、临时目录和其他工具仍需由调用方隔离。正常编辑器启动继续使用原有的个人目录与迁移规则。
+
 - **非 GPU 单元测试（可多项目并行）**：不带 `Category=Gpu` 的测试（如 `Mmd.Modern.Plugins.Tests`、`Mmd.Modern.Application.Tests`、`Mmd.Modern.ViewOutput.Tests` 以及 `Mmd.Modern.PluginApi2.E2E.Tests` 的 `--filter "Category!=Gpu"`）支持多项目并行跑，能大幅缩短回归时间；PR CI 对 `Mmd.Modern.Tests` 会额外跳过 `[Trait("Category", "SlowShaderCompile")]` 慢速着色器变体编译测试（`Category!=Gpu&Category!=SlowShaderCompile`）。
 - **GPU 测试（必须静默串行）**：新增或修改任何涉及 D3D12 设备的测试都须标注 `[Trait("Category", "Gpu")]`（避免无显卡 CI 运行器报错）。注意 `Mmd.Modern.Tests` 中部分 GPU 测试类未加入串行集合，本地直接跑 `Mmd.Modern.Tests` 的 GPU 套件时须显式传 `-parallel none`（如 `Mmd.Modern.Tests.exe -parallel none -trait "Category=Gpu"`），同时不要多个进程同时抢同一张显卡。若本机未配置可选厂商超分运行库（FSR／XeSS／DLSS）或无 Windows 符号链接权限，对应已知基线项会在结果中单独报错，可与基线对比确认。
 
