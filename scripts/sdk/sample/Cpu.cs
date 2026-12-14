@@ -8,6 +8,7 @@ using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using Yukiori.Application;
 using Yukiori.Formats;
+using static CpuSample.Host;
 
 namespace CpuSample;
 
@@ -41,12 +42,23 @@ internal static class Example
             ("H04 failed-clock-update-and-retry", ClockErrors),
             ("H05 interleaved-versus-alone", Isolation),
             ("H06 dispose-and-surviving-snapshots", DisposeHost),
+            ("C01 public-contract-v1", ContractV1.Check),
+            ("C02 quickstart", ReadExample),
         ];
         foreach (var (id, check) in cases)
         {
             check();
             Console.WriteLine("PASS " + id);
         }
+    }
+
+    private static void ReadExample()
+    {
+        using var pmx = Read(Model);
+        using var vmd = Read(ClipA);
+        // A at frame 1.5: X = 2t, hidden on [1, 3), additive tint = 1 - t/4.
+        Equal((new Vector3(3, 0, 0), false, .625f), Quickstart.ReadPose(pmx, vmd), "quickstart");
+        Equal(true, pmx.CanRead && vmd.CanRead, "quickstart borrows both streams");
     }
 
     private static void CheckFixture(string name, byte[] bytes, string expectedHash)
@@ -60,13 +72,6 @@ internal static class Example
     {
         if (!EqualityComparer<T>.Default.Equals(expected, actual))
             throw new InvalidOperationException($"{field} expected={expected} actual={actual}");
-    }
-
-    private static T Throws<T>(Action operation) where T : Exception
-    {
-        try { operation(); }
-        catch (T exception) when (exception.GetType() == typeof(T)) { return exception; }
-        throw new InvalidOperationException($"Expected {typeof(T).Name}.");
     }
 
     private static MemoryStream Read(byte[] bytes) => new(bytes, writable: false);
@@ -93,9 +98,9 @@ internal static class Example
 
     private static Pose Published(CharacterAnimationController actor, double requested)
     {
-        var (surface, outline) = actor.CurrentSample;
+        var sample = actor.CurrentSample;
         return new(requested, actor.DurationFrames, actor.IsVisible, actor.BoneWorldMatrices,
-            actor.MorphChannels, surface, outline);
+            actor.MorphChannels, sample.Surface, sample.Outline);
     }
 
     // 对二进制可精确表示的数值作相等断言。预期只由几何与关键帧手算。
@@ -237,7 +242,7 @@ internal static class Example
         foreach (double frame in new[] { 0, 1.5, 1.5, 4, .5, 0, 1, 3 })
         {
             var sample = actor.SampleAt(frame);
-            Equal(sample, actor.CurrentSample, "absolute return");
+            Equal((sample.Surface, sample.Outline), actor.CurrentSample, "absolute return");
             var held = Published(actor, frame);
             CheckA(held, frame);
             Unchanged(held, Published(actor, frame));
@@ -246,11 +251,13 @@ internal static class Example
         CheckA(Published(actor, 1.5), 1.5, morphs: false);
         actor.SampleAt(1.5);
         CheckA(Published(actor, 1.5), 1.5);
-        Equal(actor.Advance(2.5, 1d / 30), actor.CurrentSample, "advance return");
+        var advanced = actor.Advance(2.5, 1d / 30);
+        Equal((advanced.Surface, advanced.Outline), actor.CurrentSample, "advance return");
         CheckA(Published(actor, 2.5), 2.5);
         actor.Advance(5.5, .1);
         CheckA(Published(actor, 5.5), 5.5);
-        Equal(actor.ResetPhysics(0), actor.CurrentSample, "reset return");
+        var reset = actor.ResetPhysics(0);
+        Equal((reset.Surface, reset.Outline), actor.CurrentSample, "reset return");
         CheckA(Published(actor, 0), 0);
         Equal(false, actor.PhysicsEnabled, "reset leaves physics off");
     }
@@ -285,6 +292,17 @@ internal static class Example
         }
         Throws<ArgumentOutOfRangeException>(() => actor.Advance(1, -.1));
         Unchanged(held, Published(actor, .5));
+
+        const double maxSeconds = 86400;
+        Equal(actor.Advance(4, maxSeconds), actor.CurrentSample, "elapsed limit return");
+        var end = Published(actor, 4);
+        CheckA(end, 4);
+        var error = Throws<ArgumentOutOfRangeException>(() => actor.Advance(1, double.BitIncrement(maxSeconds)));
+        Equal("elapsedSeconds", error.ParamName, "elapsed limit parameter");
+        Unchanged(end, Published(actor, 4));
+        actor.Advance(1, 1d / 30);
+        CheckA(Published(actor, 1), 1);
+
         actor.Advance(tooLarge, 0);
         CheckA(Published(actor, tooLarge), tooLarge);
         actor.SampleAt(.5);

@@ -49,7 +49,26 @@ internal static class Example
         for (int k = 0; k <= 8; k++) Step(right, up, k, 0);
         right.Dispose();
         Released(up);
+        CheckRejectedReplacement();
         Console.WriteLine("PASS rigid-isolation-reset-release");
+    }
+
+    private static void CheckRejectedReplacement()
+    {
+        using var actor = Ball.Create();
+        var active = Open(-225);
+        actor.EnablePhysicsAt(active, 0);
+        Step(actor, active, 1, -1);
+        var before = actor.CurrentSample;
+        Host.Throws<InvalidOperationException>(() => actor.EnablePhysicsAt(active, 0));
+
+        // Even a frame validation failure consumes a fresh backend. Only the active owner survives.
+        var fresh = Open(225);
+        Host.Throws<ArgumentOutOfRangeException>(() => actor.EnablePhysicsAt(fresh, double.NaN));
+        Released(fresh);
+        if (!ReferenceEquals(before.Surface, actor.CurrentSample.Surface) || actor.CleanupDiagnostics.Count != 0)
+            throw new InvalidOperationException("Rejected replacement changed the display or failed to clean up.");
+        Step(actor, active, 2, -1);
     }
 
     private static float Height(CharacterAnimationController actor) =>

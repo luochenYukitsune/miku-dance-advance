@@ -14,7 +14,13 @@ def require(condition, message):
 
 
 def read(path):
-    return json.loads(path.read_bytes())
+    # Do not let a repeated JSON key hide another restore source or cache.
+    def unique(pairs):
+        data = dict(pairs)
+        require(len(data) == len(pairs), "duplicate JSON key in SDK manifest")
+        return data
+
+    return json.loads(path.read_bytes(), object_pairs_hook=unique)
 
 
 def save(path, data):
@@ -72,7 +78,7 @@ class Dotnet:
                         "--configfile", self.config, "--source", self.feed, "--packages", self.packages,
                         "--no-http-cache", "--disable-build-servers", "-p:NuGetAudit=false",
                         "-p:RestoreFallbackFolders=", "-p:DisableImplicitNuGetFallbackFolder=true",
-                        expected=expected)
+                        "-p:DisableImplicitLibraryPacksFolder=true", expected=expected)
 
     def build(self, cwd, project, *args, pack=False):
         self.run(cwd, "pack" if pack else "build", project, "-c", "Release", "--no-restore",

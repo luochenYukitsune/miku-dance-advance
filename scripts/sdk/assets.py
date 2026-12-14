@@ -70,11 +70,27 @@ def check_package(tool, key, metadata, selected, deps, output):
     return files
 
 
+def check_location(field, entries, expected, *, config=False):
+    # Count before comparing paths. Never log source URLs or runner-specific paths.
+    require(isinstance(entries, list if config else dict), f"{field}: missing or invalid collection")
+    require(len(entries) == 1, f"{field}: expected 1 entry, found {len(entries)}")
+    value, = entries
+    require(isinstance(value, str) and Path(value) == expected and
+            not (config and value.endswith(("/", "\\"))), f"{field}: unexpected path")
+    # Path equality folds case on Windows, even for case-sensitive directories.
+    try:
+        matches = expected.samefile(value)
+    except OSError:
+        matches = False
+    require(matches, f"{field}: inaccessible or different filesystem entry")
+
+
 def audit(tool, project, name, direct, output):
     assets = read(project / "obj/project.assets.json")
     restore = assets["project"]["restore"]
-    require(list(restore["sources"]) == [str(tool.feed)] and restore["configFilePaths"] == [str(tool.config)]
-            and list(map(Path, assets["packageFolders"])) == [tool.packages], "unexpected restore source/cache")
+    check_location("restore.sources", restore.get("sources"), tool.feed)
+    check_location("restore.configFilePaths", restore.get("configFilePaths"), tool.config, config=True)
+    check_location("packageFolders", assets.get("packageFolders"), tool.packages)
     require(set(assets["targets"]) == {"net10.0", "net10.0/win-x64"}, "expected win-x64")
     selected = assets["targets"]["net10.0/win-x64"]
     require(set(selected) == set(assets["libraries"]) and
