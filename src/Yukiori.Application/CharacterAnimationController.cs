@@ -257,6 +257,8 @@ public sealed partial class CharacterAnimationController : IDisposable
             next = (layer, weight);
         if (next == boneLayer) return;
 
+        if (next?.Layer != boneLayer?.Layer)
+            motionMarkers?.RemoveAll(m => m.Source == MotionMarkerSource.BoneLayer);
         boneLayer = next;
         InvalidateBoneInputs();
     }
@@ -277,7 +279,11 @@ public sealed partial class CharacterAnimationController : IDisposable
         ValidateFrame(frame);
         frame=Math.Min(frame,DurationFrames);
         if(sampledFrame==frame&&sampledIk==enableIk&&sampledMorphs==enableMorphs
-            && (!PhysicsEnabled || sampledAtReset && !PhysicsFaulted)) return sampled;
+            && (!PhysicsEnabled || sampledAtReset && !PhysicsFaulted))
+        {
+            markerFrame = frame;
+            return sampled;
+        }
         return ResetAt(frame,enableIk,enableMorphs);
     }
 
@@ -482,6 +488,15 @@ public sealed partial class CharacterAnimationController : IDisposable
     public (OriginalStyleScene Surface,OriginalOutlineData Outline) Advance(double frame,double elapsedSeconds,bool enableIk=true,bool enableMorphs=true,bool applyImpulses=true)
     {
         ObjectDisposedException.ThrowIf(disposed,this);
+        var scene = AdvanceCore(frame, elapsedSeconds, enableIk, enableMorphs, applyImpulses);
+        // Preserve the requested time even past the end, in case a later plan extends it.
+        markerFrame = frame;
+        return scene;
+    }
+
+    private (OriginalStyleScene Surface, OriginalOutlineData Outline) AdvanceCore(double frame, double elapsedSeconds,
+        bool enableIk, bool enableMorphs, bool applyImpulses)
+    {
         if(!double.IsFinite(frame)||frame<0)throw new ArgumentOutOfRangeException(nameof(frame));
         if(!double.IsFinite(elapsedSeconds)||elapsedSeconds<0||elapsedSeconds>(softBodies is null?86400:10))throw new ArgumentOutOfRangeException(nameof(elapsedSeconds));
         RequireHealthyPhysics();
@@ -582,7 +597,10 @@ public sealed partial class CharacterAnimationController : IDisposable
         IsVisible=VisibleAt(frame);
         frozenBoneWorlds=null;frozenOutsideParents=null;frozenSoftVertices=null;
         attachmentPose=pose.Attachments;
-        StoreCompletedBones(frame,pose.BoneWorldMatrices);sampledPose=pose;return sampled;
+        StoreCompletedBones(frame,pose.BoneWorldMatrices);
+        sampledPose=pose;
+        markerFrame = frame;
+        return sampled;
     }
     internal sealed record PreparedMorphs(OriginalStyleScene Surface,OriginalOutlineData Outline,CharacterMorphChannels Channels,MorphPose? Pose);
     // Only SceneAnimationSession may supply the already accepted local boundary and prove that
@@ -752,6 +770,7 @@ public sealed partial class CharacterAnimationController : IDisposable
     {
         if (disposed) return;
         disposed = true;
+        motionMarkers = null;
         boneLayer = null;
         gazeLayer = null;
         expressionLayer = null;
