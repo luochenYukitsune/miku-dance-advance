@@ -55,6 +55,7 @@ public sealed partial class CharacterAnimationController : IDisposable
     private CharacterSample? sampledPose;
     private bool disposed;
     private double? sampledFrame;
+    private (BoneMotionLayer Layer, float Weight)? boneLayer;
     // A completed display pose can include solver history, even when no full step ran.
     private bool sampledAtReset;
     private bool sampledIk=true;
@@ -247,6 +248,35 @@ public sealed partial class CharacterAnimationController : IDisposable
         }
     }
 
+    /// <summary>Experimental. Sets one local bone override for subsequent samples, resets and advances.</summary>
+    /// <remarks>Use a finite weight in [0, 1]. Both motions use the base motion's clamped frame.
+    /// Weight 1 takes matching tracks directly. Translation offsets and shortest-arc
+    /// rotations blend before bone morphs, IK and physics. Visibility, IK switches, morphs and duration
+    /// stay with the base motion. Pass null or weight zero to clear. The last display stays readable
+    /// until the next evaluation. Changing the layer alone neither resets nor advances physics.</remarks>
+    /// <example>
+    /// <code>
+    /// var wave = new BoneMotionLayer(MmdBoneMotionAdapter.Convert(motion), ["arm"]);
+    /// actor.SetBoneLayer(wave, 0.5f);
+    /// actor.SampleAt(2.25);
+    /// </code>
+    /// </example>
+    public void SetBoneLayer(BoneMotionLayer? layer, float weight = 1)
+    {
+        ObjectDisposedException.ThrowIf(disposed, this);
+        if (!float.IsFinite(weight) || weight < 0 || weight > 1)
+            throw new ArgumentOutOfRangeException(nameof(weight));
+
+        (BoneMotionLayer Layer, float Weight)? next = null;
+        if (layer is not null && weight > 0 && (layer == boneLayer?.Layer || animator.HasMatchingTrack(layer)))
+            next = (layer, weight);
+        if (next == boneLayer) return;
+
+        boneLayer = next;
+        sampledFrame = null;
+        completedEnd = null;
+    }
+
     /// <summary>Samples an absolute integer frame. Use CurrentSample to read a paused pose.</summary>
     public (OriginalStyleScene Surface,OriginalOutlineData Outline) Sample(uint frame,bool enableIk=true,bool enableMorphs=true)
         =>SampleAt(frame,enableIk,enableMorphs);
@@ -299,7 +329,7 @@ public sealed partial class CharacterAnimationController : IDisposable
     // ordinary evaluator, even if its latest values happen to compare equal.
     internal bool TryRetainCompleteRigidPlaybackPose(double frame,bool enableIk,bool enableMorphs)
     {
-        if(disposed||PhysicsEnabled||model.SoftBodies.Count!=0||!timeInvariantBoneTracks||ikSwitches.HasMatchedSwitches
+        if(disposed||PhysicsEnabled||model.SoftBodies.Count!=0||boneLayer is not null||!timeInvariantBoneTracks||ikSwitches.HasMatchedSwitches
             ||outsideParentTrackWindows is {Count:>0}||sampledFrame is null||sampledPose is null||sharedRigidBoneFrame is not null
             ||sampledIk!=enableIk||sampledMorphs!=enableMorphs||BoneWorldMatrices.Count!=model.Bones.Count
             ||frozenBoneWorlds is not null||frozenOutsideParents is not null||frozenSoftVertices is not null)return false;
@@ -518,7 +548,7 @@ public sealed partial class CharacterAnimationController : IDisposable
     private CharacterEvaluationOptions Evaluation(double frame,bool enableIk,bool enableMorphs)=>new(enableIk,
         ikSwitches.HasMatchedSwitches?ikSwitches.Evaluate((uint)Math.Floor(frame)):null,
         PrepareMorphs(frame,enableMorphs).Pose,outsideParents,OutsideParentTrackWindows:outsideParentTrackWindows)
-        { CaptureFrozenAttachments = frame==DurationFrames && NeedsAttachmentPose };
+        { BoneLayer = boneLayer, CaptureFrozenAttachments = frame==DurationFrames && NeedsAttachmentPose };
     private static void ValidateFrame(double frame)
     {if(!double.IsFinite(frame)||frame<0||frame>uint.MaxValue)throw new ArgumentOutOfRangeException(nameof(frame));}
     private (OriginalStyleScene Surface,OriginalOutlineData Outline) Store(CharacterSample pose,double frame,bool enableIk,bool enableMorphs,PreparedMorphs prepared,
@@ -724,6 +754,7 @@ public sealed partial class CharacterAnimationController : IDisposable
     {
         if (disposed) return;
         disposed = true;
+        boneLayer = null;
         var shared = sharedCoupledSoftBodies;
         var rigid = physics;
         var soft = softBodies;
