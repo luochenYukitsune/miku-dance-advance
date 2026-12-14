@@ -1,4 +1,5 @@
 using System.Numerics;
+using System.Runtime.CompilerServices;
 using BepuPhysics;
 
 namespace Yukiori.Physics.Bepu;
@@ -7,7 +8,8 @@ namespace Yukiori.Physics.Bepu;
 /// and bone reflection, including position alignment for PMX mode 2.</summary>
 public sealed partial class MmdBepuPhysicsBackend : ICharacterPhysicsMutableBackend, ICharacterPhysicsJointPullBackend, ICharacterSoftBodyProvider
 {
-    private World? world;
+    // Closing an uninitialized backend must not resolve optional solver types, even at JIT time.
+    private IDisposable? world;
     private Vector3 gravity;
     private readonly float? groundY;
     private bool disposed, coupledStepFailed;
@@ -16,7 +18,7 @@ public sealed partial class MmdBepuPhysicsBackend : ICharacterPhysicsMutableBack
     public string Name => "MMD BEPU 2.4.0";
     public bool SupportsConcurrentIndependentWorlds => true;
     public bool SupportsCoupledSoftBodies { get; }
-    public IReadOnlyList<string> Diagnostics => world?.Diagnostics ?? Array.Empty<string>();
+    public IReadOnlyList<string> Diagnostics => (world as World)?.Diagnostics ?? Array.Empty<string>();
 
     public MmdBepuPhysicsBackend(Vector3? gravity, float? groundY) : this(gravity, groundY, false) { }
 
@@ -44,9 +46,9 @@ public sealed partial class MmdBepuPhysicsBackend : ICharacterPhysicsMutableBack
             for (int i = 0; i < definition.Joints.Count; ++i)
                 candidate.AddJoint(definition.Joints[i], definition.JointLocalFramesA[i], definition.JointLocalFramesB[i]);
         }
-        catch
+        catch (Exception error)
         {
-            candidate.Dispose();
+            PhysicsCleanup.DisposeAfterFailure(candidate, error);
             throw;
         }
         var previous = world;
@@ -161,7 +163,7 @@ public sealed partial class MmdBepuPhysicsBackend : ICharacterPhysicsMutableBack
     {
         ObjectDisposedException.ThrowIf(disposed, this);
         if (coupledStepFailed) throw new InvalidOperationException("Reinitialize the coupled world after a failed numerical step.");
-        return world ?? throw new InvalidOperationException("Physics is not initialized.");
+        return world as World ?? throw new InvalidOperationException("Physics is not initialized.");
     }
 
     private static bool Finite(Vector3 v) => float.IsFinite(v.X) && float.IsFinite(v.Y) && float.IsFinite(v.Z);
@@ -175,9 +177,22 @@ public sealed partial class MmdBepuPhysicsBackend : ICharacterPhysicsMutableBack
     public void Dispose()
     {
         if (disposed) return;
-        InvalidateBindings();
         disposed = true;
-        world?.Dispose();
+        var previous = world;
         world = null;
+        if (previous is null) return;
+        ReleaseWorld(previous);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void ReleaseWorld(IDisposable previous)
+    {
+        try { InvalidateBindings(); }
+        catch (Exception error)
+        {
+            PhysicsCleanup.DisposeAfterFailure(previous, error);
+            throw;
+        }
+        previous.Dispose();
     }
 }

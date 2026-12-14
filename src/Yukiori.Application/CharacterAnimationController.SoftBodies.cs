@@ -13,7 +13,7 @@ public sealed partial class CharacterAnimationController
     private Matrix4x4[]? sharedSoftRigidWorlds;
     public bool SupportsSoftBodies => model.SoftBodies.Count != 0;
     public bool SoftBodiesEnabled => softBodies is not null || UsesCoupledSoftBodies;
-    internal bool UsesSoftBodyBackend(ISoftBodyBackend backend) => ReferenceEquals(softBackend, backend);
+    internal bool UsesSoftBodyBackend(ISoftBodyBackend backend) => OwnsBackend(backend);
     internal void SetSoftBodyGravity(Vector3 gravity)
     {
         ObjectDisposedException.ThrowIf(disposed, this);
@@ -48,15 +48,26 @@ public sealed partial class CharacterAnimationController
             StorePreparedScene(pose, frame, enableIk, enableMorphs, prepared, scene, atReset: physics is null || sampledAtReset);
             softBackend = backend;
             softBackendName = backend.GetType().Name;
-            previous?.Dispose();
+            Retire(previous, "Retired standalone soft cleanup failed");
         }
-        catch { candidate?.Dispose(); if (!transferred) backend.Dispose(); throw; }
+        catch (Exception error)
+        {
+            PhysicsCleanup.DisposeAfterFailure(transferred ? candidate : backend, error);
+            throw;
+        }
     }
     public void DisableSoftBodies()
     {
         ObjectDisposedException.ThrowIf(disposed, this);
-        sharedCoupledSoftBodies?.Dispose(); sharedCoupledSoftBodies = null; physics?.DisableCoupledSoftBodies();
-        var old = softBodies; softBodies = null; softBackend = null; softBackendName = null; sampledFrame = null; completedEnd = null; old?.Dispose();
+        var shared = sharedCoupledSoftBodies;
+        sharedCoupledSoftBodies = null;
+        var coupled = physics?.DetachCoupledSoftBodies();
+        var old = softBodies;
+        softBodies = null; softBackend = null; softBackendName = null;
+        sampledFrame = null; completedEnd = null;
+        Retire(shared, "Shared soft binding cleanup failed");
+        Retire(coupled, "Coupled soft binding cleanup failed");
+        Retire(old, "Retired standalone soft cleanup failed");
     }
     private Matrix4x4[] SoftRigidWorlds(IReadOnlyList<Matrix4x4> boneWorlds)
     {

@@ -23,12 +23,19 @@ public sealed class CharacterPhysicsPlayback : IDisposable
     private PmxModel? coupledModel;
     internal PmxCoupledSoftBodyPlayback? CoupledSoftBodies { get; private set; }
     internal void EnableCoupledSoftBodies(PmxModel model) => coupledModel = model;
-    internal void DisableCoupledSoftBodies() { CoupledSoftBodies?.Dispose(); CoupledSoftBodies = null; coupledModel = null; }
+    internal PmxCoupledSoftBodyPlayback? DetachCoupledSoftBodies()
+    {
+        var old = CoupledSoftBodies;
+        CoupledSoftBodies = null;
+        coupledModel = null;
+        return old;
+    }
 
     /// <summary>Last successfully completed frame; null until the first ResetAt.</summary>
     public double? CurrentFrame { get; private set; }
     /// <summary>A solver/completion failure requires a successful ResetAt before advancing again.</summary>
     public bool IsFaulted { get; private set; }
+    internal void MarkFaulted() => IsFaulted = true;
     public int LastStepCount => session.LastStepCount;
     public double DiscardedSeconds => session.DiscardedSeconds;
     public string BackendName => session.BackendName;
@@ -61,9 +68,9 @@ public sealed class CharacterPhysicsPlayback : IDisposable
                 && body.Mode is PhysicsBodyMode.Dynamic or PhysicsBodyMode.DynamicAligned)
                 .Select(body => body.BoneIndex).Distinct().ToArray();
         }
-        catch
+        catch (Exception error)
         {
-            backend.Dispose();
+            PhysicsCleanup.DisposeAfterFailure(backend, error);
             throw;
         }
         // CharacterPhysicsSession disposes the backend itself if its initial Reset fails.
@@ -80,12 +87,15 @@ public sealed class CharacterPhysicsPlayback : IDisposable
         // Evaluation/argument validation above cannot destroy an existing valid solver state.
         try
         {
+            // The numerical owner invalidates old bindings when it reinitializes.
+            var old = CoupledSoftBodies;
+            CoupledSoftBodies = null;
+            old?.Dispose();
             session.Reset(evaluation.BeforePhysicsBoneWorldMatrices);
             if (coupledModel is not null)
             {
                 var before = animator.SkinWorldPose(evaluation.BeforePhysicsBoneWorldMatrices, WithPhysicsState(options).Morphs);
-                var candidate = new PmxCoupledSoftBodyPlayback(coupledModel, session.CreateSoftBodyBinding(), before.Vertices, Matrix4x4.Identity);
-                CoupledSoftBodies?.Dispose(); CoupledSoftBodies = candidate;
+                CoupledSoftBodies = new(coupledModel, session.CreatePlaybackBinding(), before.Vertices, Matrix4x4.Identity);
             }
             var worlds = session.Advance(0, evaluation.BeforePhysicsBoneWorldMatrices);
             ValidatePose(worlds);
@@ -227,6 +237,6 @@ public sealed class CharacterPhysicsPlayback : IDisposable
     {
         if (disposed) return;
         disposed = true;
-        try { DisableCoupledSoftBodies(); } finally { session.Dispose(); }
+        PhysicsCleanup.DisposeAll(DetachCoupledSoftBodies(), session);
     }
 }
