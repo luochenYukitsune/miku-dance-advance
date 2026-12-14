@@ -2,6 +2,7 @@ using System.Numerics;
 using Avalonia.Headless;
 using Mmd.Modern.App;
 using Mmd.Modern.Core;
+using Mmd.Modern.ViewOutput;
 using Xunit;
 
 namespace Mmd.Modern.Tests;
@@ -13,6 +14,49 @@ public sealed class EditorUserDataPathsTests : IAsyncDisposable
     private readonly string directory = Path.Combine(Path.GetTempPath(), "mda-user-data-" + Guid.NewGuid().ToString("N"));
     public EditorUserDataPathsTests() => session.Dispatch(() => EditorLocalization.Text("Mda.Text.UserData.Unavailable"),
         TestContext.Current.CancellationToken).GetAwaiter().GetResult();
+
+    [Fact]
+    public async Task DefaultEditorServicesStayInTheWorkerDataDirectory()
+    {
+        string root = EditorUserDataPaths.Current.RootDirectory;
+        Assert.Equal(Path.Combine(Path.GetFullPath(Environment.GetEnvironmentVariable("ModernCacheRoot")!), "editor-tests"),
+            Path.GetDirectoryName(root));
+        Assert.Equal(root, await session.Dispatch(() => Path.GetDirectoryName(new OutputSettingsViewModel().Destination),
+            TestContext.Current.CancellationToken));
+
+        await using var plugins = EditorPluginService.CreateDefault();
+        Assert.Equal(Path.Combine(root, "Plugins-v3", "packages"), plugins.InstallationDirectory);
+        Assert.Equal(Path.Combine(root, "Plugins-v3", "settings"), plugins.SettingsDirectory);
+
+        var store = new EditorRecoveryStore(new EditorPreferences().RecoveryDirectory);
+        Assert.Equal(Path.Combine(root, "Recovery"), store.RootDirectory);
+        using var recovery = await store.CreateSessionAsync(null, "worker", TestContext.Current.CancellationToken);
+        Assert.True(Directory.Exists(store.RootDirectory));
+        await store.MarkCleanAsync(recovery, TestContext.Current.CancellationToken);
+
+        EditorFailureLog.Write("isolation", new IOException("test failure"));
+        Assert.NotEmpty(Directory.GetFiles(Path.Combine(root, "Logs", "Editor"), "*-isolation-*.log"));
+    }
+
+    [Theory]
+    [InlineData(ExportTaskState.Completed)]
+    [InlineData(ExportTaskState.Cancelled)]
+    [InlineData(ExportTaskState.Failed)]
+    public void ExportDiagnosticsUseTheWorkerDirectoryOnEveryExit(ExportTaskState state)
+    {
+        string root = EditorUserDataPaths.Current.RootDirectory;
+        Assert.Equal(Path.Combine(Path.GetFullPath(Environment.GetEnvironmentVariable("ModernCacheRoot")!), "editor-tests"),
+            Path.GetDirectoryName(root));
+        using var log = new ExportDiagnosticSession(null, new Dictionary<string, object?>());
+        log.Finish(state, state == ExportTaskState.Failed ? new IOException("fixture") : null);
+        Assert.Null(log.PersistenceError);
+        foreach (string? path in new[] { log.JsonLinesPath, log.SummaryPath, log.FinalJsonPath })
+        {
+            Assert.NotNull(path);
+            Assert.Equal(Path.Combine(root, "Logs", "Export"), Path.GetDirectoryName(Path.GetDirectoryName(path)));
+            Assert.True(File.Exists(path));
+        }
+    }
 
     [Fact]
     public void ViewportAndCrashLogsPreserveBothFailuresAndEffectiveLightCounts()

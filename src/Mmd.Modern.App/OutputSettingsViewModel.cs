@@ -157,7 +157,7 @@ public sealed class OutputSettingsViewModel : INotifyPropertyChanged
     private decimal? _autoEmissiveIntensity = 1.5m, _autoEmissiveThreshold = 0.65m;
     private bool _transparentBackground, _limitBitrate, _customKeyframeInterval, _diffusionEnabled;
     private bool _bloomEnabled, _autoEmissiveEnabled, _hasExplicitBloom, _hasExplicitAutoEmissive;
-    private string _destination = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), "MDA-output.mp4");
+    private string _destination = Path.Combine(EditorUserDataPaths.DefaultOutputDirectory, "MDA-output.mp4");
     private string _validationMessage = string.Empty;
     private Exception? _validationError;
 

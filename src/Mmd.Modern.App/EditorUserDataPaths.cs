@@ -11,12 +11,16 @@ internal sealed class EditorUserDataPaths
     internal const string RegistryPath = @"Software\MDA\MikuDanceAdvance";
     internal const string MarkerFileName = ".mda-user-data.ini";
     internal const string InitialMarker = "[MDA]\r\nAppId=MDA.MikuDanceAdvance\r\nLayoutVersion=1\r\n";
-    private static readonly string LegacyDirectory = Path.Combine(
+    private static string LegacyDirectory => Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "MDA");
-    private static EditorUserDataPaths current = new(LegacyDirectory);
+    private static EditorUserDataPaths? current;
+    private bool IsTestHost { get; init; }
     private readonly string legacyDirectory;
     private readonly string? previousRoot;
-    internal static EditorUserDataPaths Current => Volatile.Read(ref current);
+    internal static EditorUserDataPaths Current =>
+        LazyInitializer.EnsureInitialized(ref current, static () => new EditorUserDataPaths(LegacyDirectory));
+    internal static string DefaultOutputDirectory => Volatile.Read(ref current) is { IsTestHost: true } host
+        ? host.RootDirectory : Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
     internal string RootDirectory { get; }
     internal bool IsConfigured { get; }
     internal string ConfigDirectory => IsConfigured ? Path.Combine(RootDirectory, "Config") : RootDirectory;
@@ -36,8 +40,22 @@ internal sealed class EditorUserDataPaths
         this.previousRoot = previousRoot is null ? null : NormalizeDirectory(previousRoot);
     }
 
+    // Explicit test hosts must bind once, before the first read. Never import installed user data.
+    internal static void InitializeTestHost(string directory)
+    {
+        const string alreadySelected = "Editor user data has already been selected.";
+        if (Volatile.Read(ref current) is not null) throw new InvalidOperationException(alreadySelected);
+        var paths = new EditorUserDataPaths(directory) { IsTestHost = true };
+        EnsureWritableDirectory(paths.RootDirectory);
+        EnsureNoReparse(paths.RootDirectory);
+        if (Interlocked.CompareExchange(ref current, paths, null) is not null)
+            throw new InvalidOperationException(alreadySelected);
+    }
+
     internal static void InitializeProduction()
     {
+        if (Volatile.Read(ref current)?.IsTestHost == true)
+            throw new InvalidOperationException("A test host cannot initialize production user data.");
         try
         {
             string? root = null, previous = null;
