@@ -13,6 +13,13 @@ internal static class Host
 
     private static string Hash(string file) => Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(file)));
 
+    internal static T Throws<T>(Action operation) where T : Exception
+    {
+        try { operation(); }
+        catch (T exception) when (exception.GetType() == typeof(T)) { return exception; }
+        throw new InvalidOperationException($"Expected {typeof(T).Name}.");
+    }
+
     private static void CheckIsolation(string cache)
     {
         if (!OperatingSystem.IsWindows() || RuntimeInformation.ProcessArchitecture != Architecture.X64 ||

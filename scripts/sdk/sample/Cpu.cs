@@ -8,6 +8,7 @@ using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using Yukiori.Application;
 using Yukiori.Formats;
+using static CpuSample.Host;
 
 namespace CpuSample;
 
@@ -41,12 +42,23 @@ internal static class Example
             ("H04 failed-clock-update-and-retry", ClockErrors),
             ("H05 interleaved-versus-alone", Isolation),
             ("H06 dispose-and-surviving-snapshots", DisposeHost),
+            ("C01 public-contract-v1", ContractV1.Check),
+            ("C02 quickstart", ReadExample),
         ];
         foreach (var (id, check) in cases)
         {
             check();
             Console.WriteLine("PASS " + id);
         }
+    }
+
+    private static void ReadExample()
+    {
+        using var pmx = Read(Model);
+        using var vmd = Read(ClipA);
+        // A at frame 1.5: X = 2t, hidden on [1, 3), additive tint = 1 - t/4.
+        Equal((new Vector3(3, 0, 0), false, .625f), Quickstart.ReadPose(pmx, vmd), "quickstart");
+        Equal(true, pmx.CanRead && vmd.CanRead, "quickstart borrows both streams");
     }
 
     private static void CheckFixture(string name, byte[] bytes, string expectedHash)
@@ -60,13 +72,6 @@ internal static class Example
     {
         if (!EqualityComparer<T>.Default.Equals(expected, actual))
             throw new InvalidOperationException($"{field} expected={expected} actual={actual}");
-    }
-
-    private static T Throws<T>(Action operation) where T : Exception
-    {
-        try { operation(); }
-        catch (T exception) when (exception.GetType() == typeof(T)) { return exception; }
-        throw new InvalidOperationException($"Expected {typeof(T).Name}.");
     }
 
     private static MemoryStream Read(byte[] bytes) => new(bytes, writable: false);

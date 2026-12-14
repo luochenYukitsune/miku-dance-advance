@@ -101,7 +101,7 @@ def copy_sample(kit, plugin):
     for script in ("verify.py", "offline.py", "assets.py", "Host.cs"):
         shutil.copyfile(HERE / script, kit / script)
     (kit / "sample").mkdir()
-    for file in ("Cpu", "CharacterHost", "Fixtures", "Ball", "Physics", "Modern", "Plugin"):
+    for file in ("Cpu", "ContractV1", "Quickstart", "CharacterHost", "Fixtures", "Ball", "Physics", "Modern", "Plugin"):
         source = HERE / "sample" / (file + ".cs")
         shutil.copyfile(source, kit / "sample" / source.name)
     if plugin:

@@ -16,7 +16,7 @@ ENTRIES = {
     "Modern": [APP, RENDER], "Plugin": [PLUGINS], HELLO: [CONTRACT],
 }
 SOURCE = {
-    "Cpu": ["CharacterHost", "Fixtures", "Cpu"],
+    "Cpu": ["CharacterHost", "Fixtures", "Cpu", "ContractV1", "Quickstart"],
     "Bepu": ["Ball", "Physics"], "Bullet": ["Ball", "Physics"],
     "Modern": ["CharacterHost", "Fixtures", "Modern"],
     "Plugin": ["Plugin"], HELLO: ["HelloPlugin"],
@@ -114,7 +114,7 @@ def check_run(tool, target, name, checked):
     require(lines[0].startswith("ISOLATED pid=") and lines[1] == "START", output)
     passed = [s[5:] for s in lines if s.startswith("PASS ")]
     if name == "Cpu":
-        require([s[:3] for s in passed] == [f"{c}{n:02}" for c, end in (("P", 9), ("H", 6))
+        require([s[:3] for s in passed] == [f"{c}{n:02}" for c, end in (("P", 9), ("H", 6), ("C", 2))
                                           for n in range(1, end + 1)], output)
     else:
         require(len(passed) == 1, output)
@@ -175,6 +175,11 @@ def main():
     work = args.output.resolve()
     cache = Path(os.environ["ModernCacheRoot"]).resolve() / "consumer"
     require(not cache.exists() and not work.exists(), "use fresh output and consumer cache directories")
+    # Fail before restore if dotnet could discover a developer's checkout settings above the sample.
+    for parent in work.parents:
+        for file in ("Directory.Build.props", "Directory.Build.targets", "Directory.Build.rsp",
+                     "Directory.Packages.props", "global.json"):
+            require(not (parent / file).exists(), f"use a clean work directory outside {parent / file}")
     require(not cache.is_relative_to(KIT) and not work.is_relative_to(KIT), "keep the kit read-only")
     require(len(set(args.also)) == len(args.also), "duplicate profile")
     work.mkdir(parents=True)
