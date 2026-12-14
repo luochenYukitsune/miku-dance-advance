@@ -227,6 +227,12 @@ public sealed partial class CharacterAnimationController : IDisposable
         }
     }
 
+    private static void ValidateLayerWeight(float weight)
+    {
+        if (!float.IsFinite(weight) || weight < 0 || weight > 1)
+            throw new ArgumentOutOfRangeException(nameof(weight));
+    }
+
     /// <summary>Experimental. Sets one local bone layer for subsequent samples, resets and advances.</summary>
     /// <remarks>Use a finite weight in [0, 1]. Both motions use the base motion's clamped frame.
     /// Weight 1 takes matching override tracks directly. BoneMotionLayer.CreateAdditive instead
@@ -244,8 +250,7 @@ public sealed partial class CharacterAnimationController : IDisposable
     public void SetBoneLayer(BoneMotionLayer? layer, float weight = 1)
     {
         ObjectDisposedException.ThrowIf(disposed, this);
-        if (!float.IsFinite(weight) || weight < 0 || weight > 1)
-            throw new ArgumentOutOfRangeException(nameof(weight));
+        ValidateLayerWeight(weight);
 
         (BoneMotionLayer Layer, float Weight)? next = null;
         if (layer is not null && weight > 0 && (layer == boneLayer?.Layer || animator.HasMatchingTrack(layer)))
@@ -742,6 +747,7 @@ public sealed partial class CharacterAnimationController : IDisposable
         if (disposed) return;
         disposed = true;
         boneLayer = null;
+        expressionLayer = null;
         transition = null;
         var shared = sharedCoupledSoftBodies;
         var rigid = physics;

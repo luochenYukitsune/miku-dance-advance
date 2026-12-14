@@ -20,6 +20,7 @@ public sealed class PmxMorphAdapter
     private const int MaxCachedContributions = 65_536;
     private readonly Definition?[] definitions;
     private readonly PmxMorphWeights groupWeights;
+    private readonly Dictionary<string, int> firstIndices;
     private readonly bool[] supported;
     private readonly int vertexCount, boneCount;
     private readonly Lazy<MorphPose.ImmutableZeroUvChannel> zeroUvChannel;
@@ -27,6 +28,8 @@ public sealed class PmxMorphAdapter
     public IReadOnlyDictionary<string, int> SupportedMorphIndices { get; }
     public IReadOnlyList<string> Diagnostics { get; }
     internal bool[] DiscreteRoots() => groupWeights.DiscreteRoots();
+    internal string? DiscretePath(string name, bool[] discrete)
+        => firstIndices.TryGetValue(name, out int root) && discrete[root] ? groupWeights.DiscretePath(root, discrete) : null;
     internal IReadOnlyList<int> SupportedIndices { get; }
     public int SupportedMorphCount => SupportedIndices.Count;
 
@@ -78,6 +81,8 @@ public sealed class PmxMorphAdapter
             diagnostics.Add($"PMX morph type '{unsupported.Key}' ({unsupported.Count()} morphs) is not evaluated by the vertex/bone morph adapter; it supports Group expansion into Position, Bone and base Uv morphs. AdditionalUv1..4 require additional shader UV channels.");
         if (model.Morphs.Any(m => m.Type == PmxMorphType.Bone))
             diagnostics.Add("Bone morph rotations use original MMD's weighted quaternion accumulation; an original-runtime morph pose comparison remains unverified.");
+        // Even a Flip without supported leaves must be rejected by an explicit expression mask.
+        firstIndices = seen;
         SupportedMorphIndices = new ReadOnlyDictionary<string, int>(names);
         Diagnostics = diagnostics.Distinct(StringComparer.Ordinal).ToArray();
     }

@@ -1,6 +1,6 @@
 ﻿{
     "schemaVersion":  1,
-    "generatedAtUtc":  "2026-12-14T19:20:39.6366233Z",
+    "generatedAtUtc":  "2026-12-14T20:44:14.0424062Z",
     "repositoryRoot":  ".",
     "productModules":  [
                            "MMD核心",
@@ -58,16 +58,16 @@
                      "cache":  "../.dev-cache"
                  },
     "coverage":  {
-                     "expectedCsharpAndProjectFiles":  1760,
-                     "indexedCsharpAndProjectFiles":  1760,
+                     "expectedCsharpAndProjectFiles":  1762,
+                     "indexedCsharpAndProjectFiles":  1762,
                      "missing":  [
 
                                  ],
                      "extra":  [
 
                                ],
-                     "srcCsharpAndProjectFiles":  834,
-                     "testCsharpAndProjectFiles":  908,
+                     "srcCsharpAndProjectFiles":  835,
+                     "testCsharpAndProjectFiles":  909,
                      "sourceProjectCount":  20,
                      "testProjectCount":  11,
                      "toolProjectCount":  2,
@@ -181,7 +181,7 @@
                                                    ],
                          "purpose":  "角色/工程会话、格式到动画/物理适配、外亲与光源编辑事务",
                          "status":  "partial-implementation; evidence-is-scoped",
-                         "sourceAndProjectFileCount":  137,
+                         "sourceAndProjectFileCount":  138,
                          "projectReferences":  [
                                                    "src/Yukiori.Core/Yukiori.Core.csproj",
                                                    "src/Yukiori.Formats/Yukiori.Formats.csproj",
@@ -304,7 +304,7 @@
                                                    ],
                          "purpose":  "PMM导入/资源/轨道、材质表情和当前光源编辑测试",
                          "status":  "partial-implementation; evidence-is-scoped",
-                         "sourceAndProjectFileCount":  171,
+                         "sourceAndProjectFileCount":  172,
                          "projectReferences":  [
                                                    "src/Yukiori.Application/Yukiori.Application.csproj",
                                                    "src/Yukiori.Physics.Bullet/Yukiori.Physics.Bullet.csproj"
@@ -5196,8 +5196,8 @@
                                                     "MMD核心"
                                                 ],
                       "kind":  "csharp",
-                      "bytes":  46915,
-                      "sha256":  "fc5ae121958837667eb7ff3edaede0e94557ccc106a3ab47556457fb2dadc1ac",
+                      "bytes":  47005,
+                      "sha256":  "75bb1934d0b4ba8e2b59c9949eca73f49cc5cdf3f699b35c4dcf64bd05a22d51",
                       "verificationStatus":  "source-hash-recorded; see-current-stage-for-tested-scope"
                   },
                   {
@@ -5391,9 +5391,22 @@
                                                     "MMD核心"
                                                 ],
                       "kind":  "csharp",
-                      "bytes":  47300,
-                      "sha256":  "2310c37f4a1c9c998b2c6635e9fa912cecd9922a378862b66c6206bb1b73bffc",
+                      "bytes":  47440,
+                      "sha256":  "cc2658c86259d492beb99863772a3f4d6b3dc98c3af1d21669df335cd4ee2738",
                       "verificationStatus":  "source-hash-recorded; see-current-stage-for-tested-scope"
+                  },
+                  {
+                      "path":  "src/Yukiori.Application/CharacterAnimationController.Expression.cs",
+                      "project":  "Yukiori.Application",
+                      "role":  "product",
+                      "productModule":  "MMD核心",
+                      "relatedProductModules":  [
+                                                    "MMD核心"
+                                                ],
+                      "kind":  "csharp",
+                      "bytes":  4341,
+                      "sha256":  "f75f02663957114ae168d7859be4610172322960b9415279e7bdd5c5fa40d840",
+                      "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
                       "path":  "src/Yukiori.Application/CharacterAnimationController.Initialization.cs",
@@ -5469,8 +5482,8 @@
                                                     "MMD核心"
                                                 ],
                       "kind":  "csharp",
-                      "bytes":  12101,
-                      "sha256":  "671665893fdfa34071d0da0f7e1ee9b87311e466930843bb5feba7fbe1f80f46",
+                      "bytes":  12329,
+                      "sha256":  "0575c5b7e9f043f41c17da04ceae53a177fa7faf8779fb8e0043b9f98018051a",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
@@ -6353,8 +6366,8 @@
                                                     "MMD核心"
                                                 ],
                       "kind":  "csharp",
-                      "bytes":  11436,
-                      "sha256":  "6e894e04c77f851fa778f3a09cd7d0ac45c4b5d6e7c33d0c67ac88e775e91d04",
+                      "bytes":  11811,
+                      "sha256":  "76d331f3af8a9d39bbe25bb6c88c0a8b10924dd81c0a2b692ca8071425b68b38",
                       "verificationStatus":  "source-hash-recorded; see-current-stage-for-tested-scope"
                   },
                   {
@@ -6366,8 +6379,8 @@
                                                     "MMD核心"
                                                 ],
                       "kind":  "csharp",
-                      "bytes":  6949,
-                      "sha256":  "1ccf41ee888660c9c4300849fb8c405ac57ad76e80b0b93cb180b09db0a452b8",
+                      "bytes":  7451,
+                      "sha256":  "564952ebc5622e342e02c305f8fb111a5cb71b555307b874f0cd0fad0083cc04",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
@@ -22809,6 +22822,19 @@
                       "kind":  "csharp",
                       "bytes":  16080,
                       "sha256":  "eab5e829be2df2a26c5aa84ba09b16f1fc517fa7676d4247594828a24a6a49c8",
+                      "verificationStatus":  "evidence-is-scoped-see-current-stage"
+                  },
+                  {
+                      "path":  "tests/Yukiori.Application.Tests/MotionTransitionTests.Expressions.cs",
+                      "project":  "Yukiori.Application.Tests",
+                      "role":  "test",
+                      "productModule":  null,
+                      "relatedProductModules":  [
+                                                    "MMD核心"
+                                                ],
+                      "kind":  "csharp",
+                      "bytes":  11113,
+                      "sha256":  "a966c2885a1bc6c923f5a4c14ad4ba725089c66ae594fe332f64321e4f623d86",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {

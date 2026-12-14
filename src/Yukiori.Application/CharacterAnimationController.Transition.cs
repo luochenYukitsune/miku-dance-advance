@@ -15,10 +15,7 @@ public sealed partial class CharacterAnimationController
             .ToDictionary(p => p.bone.Name, p => p.index, StringComparer.Ordinal);
         var ik = new MmdIkMotionAdapter(controllers, motion);
         var visibility = new MmdModelVisibilityTrack(motion);
-        var morphNames = morphs.SupportedMorphIndices.Concat(materialMorphs.SupportedMorphIndices)
-            .Concat(extendedMorphs.SupportedMorphIndices).Concat(impulseMorphs.SupportedMorphIndices)
-            .DistinctBy(p => p.Key, StringComparer.Ordinal).ToDictionary(p => p.Key, p => p.Value, StringComparer.Ordinal);
-        var weights = new MmdMorphMotionAdapter(morphNames, motion);
+        var weights = BindMorphs(motion);
         var boneNames = model.Bones.Select(b => b.Name).ToHashSet(StringComparer.Ordinal);
         bool isEmpty = motion.BoneKeyframes.Count == 0 && motion.MorphKeyframes.Count == 0 && motion.IkKeyframes.Count == 0
             && motion.CameraKeyframes.Count == 0 && motion.LightKeyframes.Count == 0 && motion.SelfShadowKeyframes.Count == 0;
@@ -32,6 +29,14 @@ public sealed partial class CharacterAnimationController
             .All(track => track.Keys.Count == 1 && track.Keys[0].Frame == 0);
         uint duration = Math.Max(clip.DurationFrames, Math.Max(ik.DurationFrames, weights.DurationFrames));
         return (new(ik, visibility, weights, duration, invariant), clip);
+    }
+
+    private MmdMorphMotionAdapter BindMorphs(VmdMotion motion)
+    {
+        var morphNames = morphs.SupportedMorphIndices.Concat(materialMorphs.SupportedMorphIndices)
+            .Concat(extendedMorphs.SupportedMorphIndices).Concat(impulseMorphs.SupportedMorphIndices)
+            .DistinctBy(p => p.Key, StringComparer.Ordinal).ToDictionary(p => p.Key, p => p.Value, StringComparer.Ordinal);
+        return new(morphNames, motion);
     }
 
     private sealed record FrozenBase(BoneLocalTransform[] Bones, bool WasBlending,
@@ -93,6 +98,7 @@ public sealed partial class CharacterAnimationController
 
     private Transition? transition;
     private bool[]? discreteMorphRoots;
+    private bool[] DiscreteMorphRoots => discreteMorphRoots ??= morphs.DiscreteRoots();
 
     /// <summary>Experimental. Schedules one full-body transition from the originally loaded motion.
     /// All times are source frames. Pass null to return to the original motion.</summary>
@@ -122,7 +128,7 @@ public sealed partial class CharacterAnimationController
     /// Pass the original motion with targetStartFrame zero to restart it. A zero duration cuts immediately.
     /// Fractional splice times are allowed. DurationFrames rounds the new end up to a whole frame.
     /// Only one splice is retained. Seeking earlier evaluates the original motion, not the retired schedule.
-    /// The held source preserves IK, visibility and displayed morphs but never replays impulses.
+    /// The held source preserves IK, visibility and base morphs but never replays impulses.
     /// Layers and constraints still run at evaluation time. Configuration does not seek or step physics.
     /// Use Advance to continue forward, or SampleAt to seek and reset physical history.
     /// </remarks>
@@ -140,7 +146,7 @@ public sealed partial class CharacterAnimationController
         {
             var blend = current.BonesAt(startFrame);
             var bones = animator.CaptureBasePose(startFrame, blend, outsideParentTrackWindows);
-            var source = new FrozenBase(bones, blend is { IsBlending: true }, MorphWeightsAt(startFrame),
+            var source = new FrozenBase(bones, blend is { IsBlending: true }, BaseMorphWeightsAt(startFrame),
                 IkAt(startFrame), VisibleAt(startFrame));
             next = next with { Source = source };
         }
@@ -163,6 +169,11 @@ public sealed partial class CharacterAnimationController
     private void ReplaceTransition(Transition? next)
     {
         transition = next;
+        InvalidateMorphInputs();
+    }
+
+    private void InvalidateMorphInputs()
+    {
         sampledFrame = null;
         completedEnd = null;
         preparedMorphsCache = null;
@@ -190,7 +201,7 @@ public sealed partial class CharacterAnimationController
         return motion.Ik.HasMatchedSwitches ? motion.Ik.Evaluate(local) : null;
     }
 
-    private IReadOnlyDictionary<int, float> MorphWeightsAt(double frame)
+    private IReadOnlyDictionary<int, float> BaseMorphWeightsAt(double frame)
     {
         if (transition is not { } change || frame < change.Start)
             return baseMotion.Morphs.Evaluate(frame);
@@ -201,15 +212,15 @@ public sealed partial class CharacterAnimationController
         var b = change.Target.Morphs.Evaluate(targetFrame);
         if (a.Count == 0 && b.Count == 0) return EmptyMorphWeights;
 
-        discreteMorphRoots ??= morphs.DiscreteRoots();
+        var discrete = DiscreteMorphRoots;
         bool incoming = change.UsesTarget(frame);
         var result = new Dictionary<int, float>();
         foreach (int root in a.Keys.Union(b.Keys))
         {
             float source = a.GetValueOrDefault(root), target = b.GetValueOrDefault(root);
-            result[root] = discreteMorphRoots[root]
+            result[root] = discrete[root]
                 ? (incoming ? target : source)
-                : (float)((1d - weight) * source + (double)weight * target);
+                : BlendMorphWeight(source, target, weight);
         }
         return result;
     }
