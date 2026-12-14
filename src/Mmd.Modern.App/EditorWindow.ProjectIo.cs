@@ -190,7 +190,9 @@ public partial class EditorWindow
         {
             await Task.Run(() => shell.Workspace.Open(path, token), token);
             shell.CurrentFrame = (int)shell.Workspace.Session!.CurrentFrame;
-            shell.OperationStatus = EditorLocalization.Text("工程已打开。");
+            shell.OperationStatus = shell.Workspace.NeedsUpgradeCopy
+                ? EditorLocalization.Text("Mda.Text.Project.UpgradeOpened")
+                : EditorLocalization.Text("工程已打开。");
             committed = true;
         });
         return committed;
@@ -200,24 +202,30 @@ public partial class EditorWindow
     {
         if (_shell is not { HasProject: true } shell || !CommitPendingInlineLighting()) return;
         shell.SynchronizePendingScrub();
+        var document = shell.Workspace.DocumentId;
+        bool upgrade = shell.Workspace.NeedsUpgradeCopy;
         string? path = saveAs ? null : shell.Workspace.ProjectPath;
         if (path is null)
         {
             string extension = shell.Workspace.ProjectFormat.Extension;
-            var file = await StorageProvider.SaveFilePickerAsync(new() { Title = EditorLocalization.Text("保存工程"), DefaultExtension = extension[1..],
-                SuggestedFileName = Path.ChangeExtension(EditorLocalization.Text("未命名工程.pma"), extension), ShowOverwritePrompt = true,
+            var file = await StorageProvider.SaveFilePickerAsync(new() {
+                Title = upgrade ? EditorLocalization.Text("Mda.Text.Project.UpgradeNewFile") : EditorLocalization.Text("保存工程"),
+                DefaultExtension = extension[1..],
+                SuggestedFileName = Path.ChangeExtension(EditorLocalization.Text("未命名工程.pma"), extension), ShowOverwritePrompt = !upgrade,
                 FileTypeChoices = [new(EditorLocalization.Text("MDA 便携工程")) { Patterns = ["*" + extension] }] });
             path = file?.TryGetLocalPath();
         }
-        if (path is null) return;
+        if (path is null || shell.Workspace.DocumentId != document || shell.Workspace.NeedsUpgradeCopy != upgrade) return;
         if (!await CheckPoseDraftsAsync(preserveModelDrafts: true, preserveLoneLightDraft: true) || !await EnsureMotionHeadersAsync()) return;
         if (shell.SceneInspector.HasLightDraft && !await shell.SceneInspector.TryRegisterLightKeyframeAsync()) return;
         await ExecuteAsync(EditorLocalization.Text("正在保存工程…"), async token =>
         {
             try
             {
+                if (shell.Workspace.DocumentId != document || shell.Workspace.NeedsUpgradeCopy != upgrade)
+                    throw new InvalidOperationException(EditorLocalization.Text("Mda.Text.Project.StaleUpgrade"));
                 using var snapshot = shell.Workspace.CaptureRecoverySnapshot(token);
-                await Task.Run(() => shell.Workspace.SaveCaptured(path, snapshot, token), token);
+                await Task.Run(() => shell.Workspace.SaveCaptured(path, snapshot, token, release: true), token);
                 shell.OperationStatus = EditorLocalization.Text("工程已保存。");
             }
             catch (PmaSaveCommittedException error)
@@ -239,11 +247,12 @@ public partial class EditorWindow
         if (_shell is not { } shell || !CommitPendingInlineLighting()
             || !await CheckPoseDraftsAsync(preserveModelDrafts: true, preserveLoneLightDraft: shell.HasProject)) return false;
         if (!shell.Workspace.IsDirty && !shell.SceneInspector.HasLightDraft) return true;
+        var document = shell.Workspace.DocumentId;
         int answer = await EditorDialogs.ChooseAsync(this, EditorLocalization.Text("保存更改"), EditorLocalization.Text("当前工程有尚未保存的更改。"), [EditorLocalization.Text("取消"), EditorLocalization.Text("不保存"), EditorLocalization.Text("保存")], primary: 2);
-        if (answer == 0) return false;
+        if (answer == 0 || shell.Workspace.DocumentId != document) return false;
         if (answer == 1) return true;
         await SaveProjectAsync(false);
-        return !shell.Workspace.IsDirty && !shell.SceneInspector.HasLightDraft;
+        return shell.Workspace.DocumentId == document && !shell.Workspace.IsDirty && !shell.SceneInspector.HasLightDraft;
     }
 
     private async void CheckClosing(object? sender, WindowClosingEventArgs args)

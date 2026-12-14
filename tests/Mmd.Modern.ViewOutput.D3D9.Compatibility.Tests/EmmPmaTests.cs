@@ -102,6 +102,55 @@ public sealed class EmmPmaTests : IDisposable
         Assert.Contains("render-resources/unrelated.bin", reopened.ResourcePaths);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void EmmOverwritePublishesReadableMetadataAfterNumericRewrite(bool classic)
+    {
+        using var project = Project();
+        var plan = Plan(project);
+        string asset = Path.Combine(directory, "asset.fx"), path = Path.Combine(directory, classic ? "scene.pmc" : "scene.pma");
+        void Save(SceneProjectSession session, PmaSaveOptions options)
+        {
+            if (classic) PmcProjectStore.Save(path, session, options, Token);
+            else PmaProjectStore.Save(path, session, options, Token);
+        }
+        PmaLoadedProject Open() => classic ? PmcProjectStore.Load(path, Path.Combine(directory, "cache"),
+            (source, token) => { token.ThrowIfCancellationRequested(); var model = PmxReader.Read(source); return new(model, Rest(model)); },
+            new NoPhysics(), cancellationToken: Token) : Load(path);
+
+        Save(project, SaveOptions(project, Capture(plan, (asset, new byte[] { 1, 2 }))));
+        using var loaded = Open();
+        byte[] replacement = [3, 4];
+        var rebuilt = SaveOptions(loaded.Session, Capture(plan, (asset, replacement)));
+        var metadata = JsonNode.Parse(rebuilt.OptionalExtensions[Extension].GetRawText())!.AsObject();
+        metadata["schemaVersion"] = JsonNode.Parse("1.0");
+        var payload = JsonSerializer.SerializeToElement(metadata);
+        Assert.Equal("1.0", payload.GetProperty("schemaVersion").GetRawText());
+        Save(loaded.Session, rebuilt with { OptionalExtensions = new Dictionary<string, JsonElement> { [Extension] = payload } });
+        using var reopened = Open();
+        var state = Assert.IsType<D3D9EmmPmaState>(D3D9EmmPma.Read(reopened));
+        Assert.Equal(replacement, Assert.Single(state.Assets).CopySourceBytes());
+    }
+
+    [Fact]
+    public void RebuiltEmmReplacesOnlyItsDeclaredAssetOnResave()
+    {
+        using var project = Project();
+        var plan = Plan(project);
+        string asset = Path.Combine(directory, "shared.fx");
+        var first = SaveOptions(project, Capture(plan, (asset, new byte[] { 1, 2 })));
+        PmaProjectStore.Save(Package("initial"), project, first, Token);
+        using var loaded = Load(Package("initial"));
+        byte[] replacement = [7, 9];
+        var rebuilt = SaveOptions(loaded.Session, Capture(plan, (asset, replacement)));
+        PmaProjectStore.Save(Package("edited"), loaded.Session, rebuilt, Token);
+        using var reopened = Load(Package("edited"));
+        var state = Assert.IsType<D3D9EmmPmaState>(Read(reopened));
+        Assert.Equal(plan.Document.CopySourceBytes(), state.Document.CopySourceBytes());
+        Assert.Equal(replacement, Assert.Single(state.Assets).CopySourceBytes());
+    }
+
     [Fact]
     public void ClassicArchiveRetainsOpaqueEmmPayloadAndCallerDependenciesAcrossDefaultResave()
     {

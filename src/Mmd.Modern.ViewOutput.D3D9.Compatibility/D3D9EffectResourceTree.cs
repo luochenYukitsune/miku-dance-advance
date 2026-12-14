@@ -224,14 +224,10 @@ public sealed partial class D3D9EffectResourceTree
         // Only one defensive copy per owned file, after all metadata and neutral budgets pass.
         for (int index = 0; index < tree.contents.Length; index++)
             resources.Add(ResourcePath(index), (byte[])tree.contents[index].Bytes.Clone());
-        var extensions = options.OptionalExtensions.Where(pair => options.ContentSelection?.ExcludesExtension(pair.Key) != true)
-            .ToDictionary(pair => pair.Key, pair => pair.Value.Clone(), StringComparer.Ordinal);
-        using var parsed = JsonDocument.Parse(json); extensions.Add(ExtensionName, parsed.RootElement.Clone());
-        return options with
-        {
-            AdditionalResources = new ReadOnlyDictionary<string, ReadOnlyMemory<byte>>(resources),
-            OptionalExtensions = new ReadOnlyDictionary<string, JsonElement>(extensions)
-        };
+        using var document = JsonDocument.Parse(json);
+        var prepared = options with { AdditionalResources = new ReadOnlyDictionary<string, ReadOnlyMemory<byte>>(resources) };
+        return prepared.WithResourceExtension(ExtensionName, document.RootElement,
+            metadata.Files.Select(file => (file.ResourcePath, file.ByteLength, file.Sha256)));
     }
 
     /// <summary>Validates this schema and SHA256 after neutral archive validation, without accessing originals.</summary>

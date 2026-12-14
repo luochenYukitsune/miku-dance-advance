@@ -58,15 +58,17 @@ public sealed partial class SceneProjectSession
         foreach (var item in layout["objects"]!.AsArray()) item!["sourcePath"] = portable.Paths[item["id"]!.GetValue<Guid>()];
         File.WriteAllText(path, node.ToJsonString());
         var retained = input.Retained?.Models.ToDictionary(m => m.ObjectId) ?? [];
+        var reloaded = PmaProjectStore.ReloadedOriginals(input.Retained, originals, token);
         var models = new List<PmaModelVersion>();
         foreach (var item in input.Composition.Objects)
         {
             token.ThrowIfCancellationRequested();
             if (retained.TryGetValue(item.Id, out var previous))
-            {
-                PmaProjectStore.CopyRetainedModel(input.Retained!.Directory, stage, previous, token, limits.FileBytes);
-                models.Add(previous with { EditedModelPath = portable.Paths[item.Id] });
-            }
+                models.Add(previous with
+                {
+                    OriginalModelPath = reloaded.GetValueOrDefault(previous.OriginalModelPath, previous.OriginalModelPath),
+                    EditedModelPath = portable.Paths[item.Id]
+                });
             else
             {
                 string original = "sources/" + item.Id.ToString("N") + Path.GetExtension(item.SourcePath).ToLowerInvariant();
@@ -78,12 +80,12 @@ public sealed partial class SceneProjectSession
     }
 
     internal static SceneProjectSession LoadPma(string path, Func<string, CancellationToken, SceneAnimationModelAsset> loadModel,
-        IProjectPhysicsBackendProvider physics, PortableModelAssets.Limits limits, CancellationToken token,
+        IProjectPhysicsBackendProvider physics, PortableModelAssets.Verification verification, CancellationToken token,
         PmaAccessoryPersistenceCapture? accessoryPersistence = null)
     {
         ArgumentNullException.ThrowIfNull(physics);
         var provider = new ProjectPhysicsProvider(physics);
-        var prepared = SceneAnimationProjectStore.LoadPma(path, loadModel, provider, limits, token, accessoryPersistence);
+        var prepared = SceneAnimationProjectStore.LoadPma(path, loadModel, provider, verification, token, accessoryPersistence);
         try { return new(prepared, provider, token); }
         catch { prepared.Dispose(); throw; }
     }

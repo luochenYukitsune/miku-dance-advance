@@ -30,6 +30,8 @@ public sealed partial class EditorShellViewModel
             ? EditorPreviewFeedback.BudgetSummary(budgetFailure)
             : EditorLocalization.Format("Mda.Text.Preview.ShadowAtlasBudgetExceeded",
                 budgetFailure.RequiredBytes / (1024d * 1024), budgetFailure.AvailableBytes / (1024d * 1024))
+        : activityError is Mmd.Modern.Application.PmaTextureAliasException alias
+            ? EditorLocalization.Format("Mda.Text.Project.TextureShortName", alias.ModelPath, alias.Reference, alias.TexturePath)
         : activityError is EditorLocalizedArgumentException localized ? localized.Message
         : activityError?.GetBaseException() is Mmd.Modern.Physics.Runtime.ProjectPhysicsCapabilityException
             { Capability: "coupledSoftBodies" }

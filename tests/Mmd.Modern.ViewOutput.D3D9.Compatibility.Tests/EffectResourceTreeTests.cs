@@ -467,6 +467,150 @@ public sealed class EffectResourceTreeTests : IDisposable
         }
     }
 
+    [Theory]
+    [InlineData("version")]
+    [InlineData("length")]
+    [InlineData("indent")]
+    [InlineData("conflict")]
+    public void ClassicOverwritePublishesReadableTreeOrPreservesOriginal(string edit)
+    {
+        using var project = Project();
+        string root = Directory.CreateDirectory(Path.Combine(directory, "effects")).FullName;
+        string path = Path.Combine(directory, "scene.pmc");
+        PmaSaveOptions Build(SceneProjectSession session, string contents)
+        {
+            File.WriteAllBytes(Path.Combine(root, "one.fx"), Encoding.ASCII.GetBytes(contents));
+            var tree = D3D9EffectResourceTree.Capture(root, ["one.fx"], cancellationToken: Token);
+            return D3D9EffectResourceTree.CreateSaveOptions(session, tree);
+        }
+        PmaLoadedProject Open() => D3D9ClassicProjectStore.Load(path, Path.Combine(directory, "cache"),
+            (source, token) => { token.ThrowIfCancellationRequested(); var model = PmxReader.Read(source); return new(model, Rest(model)); },
+            new NoPhysics(), cancellationToken: Token);
+
+        D3D9ClassicProjectStore.Save(path, project, Build(project, "ABC"), Token);
+        byte[] original = File.ReadAllBytes(path);
+        using var loaded = Open();
+        var rebuilt = Build(loaded.Session, "DEF");
+        var tree = rebuilt.OptionalExtensions[Extension];
+        string raw = tree.GetRawText();
+        string changed = edit switch
+        {
+            "version" => raw.Replace("\"schemaVersion\":2,", "\"schemaVersion\":2.0,", StringComparison.Ordinal),
+            "length" => raw.Replace("\"byteLength\":3,", "\"byteLength\":3.0,", StringComparison.Ordinal),
+            "conflict" => raw.Replace("\"schemaVersion\":2,", "\"schemaVersion\":99,", StringComparison.Ordinal),
+            _ => JsonSerializer.Serialize(tree, new JsonSerializerOptions { WriteIndented = true })
+        };
+        Assert.NotEqual(raw, changed);
+        using var rewritten = JsonDocument.Parse(changed);
+        using var unrelated = JsonDocument.Parse("""{"value":3.0}""");
+        var options = rebuilt with { OptionalExtensions = new Dictionary<string, JsonElement>
+        {
+            [Extension] = rewritten.RootElement,
+            ["plugin.example.classic.state"] = unrelated.RootElement
+        } };
+        if (edit == "conflict")
+        {
+            Assert.Throws<InvalidDataException>(() => D3D9ClassicProjectStore.Save(path, loaded.Session, options, Token));
+            Assert.Equal(original, File.ReadAllBytes(path));
+        }
+        else D3D9ClassicProjectStore.Save(path, loaded.Session, options, Token);
+
+        using var reopened = Open();
+        var restored = Assert.IsType<D3D9EffectResourceTree>(D3D9EffectResourceTree.Read(reopened, cancellationToken: Token));
+        Assert.Equal(Encoding.ASCII.GetBytes(edit == "conflict" ? "ABC" : "DEF"), restored.CopyFileBytes("one.fx"));
+        if (edit != "conflict")
+            Assert.Equal("3.0", reopened.OptionalExtensions["plugin.example.classic.state"].GetProperty("value").GetRawText());
+    }
+
+    [Fact]
+    public void RebuiltTreeCanReplaceItsOwnFileOnlyAfterIndependentReferencesAreReleased()
+    {
+        using var project = Project();
+        string source = Fixture(), archive = Path.Combine(directory, "first.pmc");
+        const string reader = "org.example.consumer";
+        var initial = SaveOptions(project, Capture(source));
+        string path = ExtraResource(initial);
+        var extensions = new Dictionary<string, JsonElement>
+        {
+            [reader] = JsonSerializer.SerializeToElement(new { dependency = path }),
+            [Extension] = initial.OptionalExtensions[Extension]
+        };
+        PmcProjectStore.Save(archive, project, initial with { OptionalExtensions = extensions }, Token);
+        using var loaded = Load(archive);
+        byte[] replacement = [4, 5, 6];
+        File.WriteAllBytes(Path.Combine(source, "extra.bin"), replacement);
+        var rebuilt = SaveOptions(loaded.Session, Capture(source));
+        Assert.Equal(path, ExtraResource(rebuilt));
+        string edited = Path.Combine(directory, "edited.pmc");
+        void Reject(PmaSaveOptions options)
+        {
+            var error = Assert.Throws<InvalidDataException>(() => PmcProjectStore.Save(edited, loaded.Session, options, Token));
+            Assert.Contains(path, error.Message);
+            Assert.False(File.Exists(edited));
+        }
+        Reject(rebuilt);
+        Reject(rebuilt with
+        {
+            OptionalExtensions = new Dictionary<string, JsonElement>(rebuilt.OptionalExtensions)
+            {
+                [reader] = JsonSerializer.SerializeToElement(new Dictionary<string, int> { [path] = 2 })
+            }
+        });
+        PmcProjectStore.Save(edited, loaded.Session, rebuilt with { RemovedOptionalExtensions = new HashSet<string> { reader } }, Token);
+        Assert.Equal(new byte[] { 1, 2, 3 }, loaded.ReadResource(path));
+        Directory.Move(source, source + "-moved");
+        using var reopened = Load(edited);
+        Assert.False(reopened.OptionalExtensions.ContainsKey(reader));
+        Assert.Equal(replacement, reopened.ReadResource(path));
+        Assert.Equal(replacement, Copy(Read(reopened)!, "extra.bin"));
+        PmcProjectStore.Save(edited, reopened.Session, cancellationToken: Token);
+        using var again = Load(edited);
+        Assert.Equal(replacement, Copy(Read(again)!, "extra.bin"));
+    }
+
+    [Theory]
+    [InlineData("opaque")]
+    [InlineData("payload")]
+    [InlineData("bytes")]
+    [InlineData("removed")]
+    [InlineData("retained")]
+    public void RebuiltTreeCannotAuthorizeUnverifiedOverrides(string change)
+    {
+        using var project = Project();
+        string source = Fixture(), archive = Path.Combine(directory, "first.pmc");
+        PmcProjectStore.Save(archive, project, SaveOptions(project, Capture(source)), Token);
+        using var loaded = Load(archive);
+        File.WriteAllBytes(Path.Combine(source, "extra.bin"), [4, 5, 6]);
+        var rebuilt = SaveOptions(loaded.Session, Capture(source));
+        string path = ExtraResource(rebuilt);
+        var resources = new Dictionary<string, ReadOnlyMemory<byte>>(rebuilt.AdditionalResources);
+        var extensions = new Dictionary<string, JsonElement>(rebuilt.OptionalExtensions);
+        switch (change)
+        {
+            case "opaque": rebuilt = new(); break;
+            case "payload":
+                var metadata = JsonNode.Parse(extensions[Extension].GetRawText())!.AsObject();
+                metadata["unknown"] = true;
+                extensions[Extension] = JsonSerializer.SerializeToElement(metadata);
+                break;
+            case "bytes": resources[path] = new byte[] { 7, 8, 9 }; break;
+            case "retained": resources.Remove(path); break;
+            case "removed":
+                resources.Remove(path);
+                rebuilt = rebuilt with { RemovedAdditionalResources = new HashSet<string> { path } };
+                break;
+        }
+        string edited = Path.Combine(directory, "edited.pmc");
+        var options = rebuilt with { OptionalExtensions = extensions, AdditionalResources = resources };
+        var error = Assert.Throws<InvalidDataException>(() => PmcProjectStore.Save(edited, loaded.Session, options, Token));
+        Assert.Contains(path, error.Message);
+        Assert.False(File.Exists(edited));
+    }
+
+    private static string ExtraResource(PmaSaveOptions options)
+        => options.OptionalExtensions[Extension].GetProperty("files").EnumerateArray()
+            .Single(file => file.GetProperty("relativePath").GetString() == "extra.bin").GetProperty("resourcePath").GetString()!;
+
     private string Fixture()
     {
         string root = Path.Combine(directory, "source-" + Guid.NewGuid().ToString("N"));

@@ -119,8 +119,9 @@ public partial class EditorWindow
             };
             state = shell.Workspace.ProjectRecoveryState(state);
             using var json = JsonDocument.Parse(state.ToJsonBytes());
-            var metadata = new EditorRecoveryCheckpointMetadata(shell.Workspace.ProjectPath,
-                shell.Workspace.ProjectPath is { } path ? Path.GetFileName(path) : EditorLocalization.Text("Mda.Text.Recovery.Unnamed"),
+            var source = shell.Workspace.ProjectPath ?? shell.Workspace.UpgradeSourcePath;
+            var metadata = new EditorRecoveryCheckpointMetadata(source,
+                source is not null ? Path.GetFileName(source) : EditorLocalization.Text("Mda.Text.Recovery.Unnamed"),
                 shell.ContentRevision, json.RootElement, projectFormat: shell.Workspace.ProjectFormat);
             var result = await recoveryOwner.CheckpointAsync(document, EditorAutoSaveSnapshot.GetFingerprint(metadata),
                 () => new EditorAutoSaveSnapshot(metadata, shell.Workspace.CaptureRecoverySnapshot()));

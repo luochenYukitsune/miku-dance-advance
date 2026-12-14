@@ -229,19 +229,19 @@ public static class SceneAnimationProjectStore
 
     internal static PreparedSceneAnimationProject LoadPma(string path,
         Func<string, CancellationToken, SceneAnimationModelAsset> loadModel,
-        IProjectPhysicsBackendProvider provider, PortableModelAssets.Limits portableLimits, CancellationToken token,
+        IProjectPhysicsBackendProvider provider, PortableModelAssets.Verification verification, CancellationToken token,
         PmaAccessoryPersistenceCapture? accessoryPersistence = null)
     {
         string fullPath = ProjectPath(path); ArgumentNullException.ThrowIfNull(provider);
         token.ThrowIfCancellationRequested();
         return PrepareCore(Utf8.GetString(ReadBounded(fullPath, MaxDocumentBytes, token)).TrimStart('\uFEFF'),
-            fullPath, loadModel, null, provider, token, portableLimits, accessoryPersistence);
+            fullPath, loadModel, null, provider, token, verification, accessoryPersistence);
     }
 
     private static PreparedSceneAnimationProject PrepareCore(string json, string path,
         Func<string, CancellationToken, SceneAnimationModelAsset> loadModel,
         Func<EditableSceneObject, ICharacterPhysicsBackend>? physicsFactory, IProjectPhysicsBackendProvider? provider,
-        CancellationToken cancellationToken, PortableModelAssets.Limits? portableLimits = null,
+        CancellationToken cancellationToken, PortableModelAssets.Verification? verification = null,
         PmaAccessoryPersistenceCapture? accessoryPersistence = null)
     {
         string fullPath = ProjectPath(path), parent = Path.GetDirectoryName(fullPath)!;
@@ -337,7 +337,7 @@ public static class SceneAnimationProjectStore
             var model = loadModel(sourcePath, token);
             if (model?.Model is null || model.Source is null) throw new InvalidDataException("A model loader must supply PMX data and its static frame.");
             models.Add(model); return model.Source;
-        }, cancellationToken, portableLimits);
+        }, cancellationToken, verification);
         var modelsById = prepared.Composition.Objects.Select((item, index) => (item.Id, models[index].Model))
             .ToDictionary(item => item.Id, item => item.Model);
         var pmmControls = pmmPayload is null ? null : ScenePmmControlState.Restore(pmmPayload, modelsById);

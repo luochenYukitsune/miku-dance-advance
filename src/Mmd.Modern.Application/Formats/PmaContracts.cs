@@ -1,3 +1,4 @@
+using System.Collections.ObjectModel;
 using System.Text.Json;
 using Mmd.Modern.Formats;
 
@@ -7,6 +8,9 @@ namespace Mmd.Modern.Application;
 /// Texture paths in an override are resolved relative to that actor's source model.</summary>
 public sealed record PmaSaveOptions
 {
+    /// <summary>For a pre-v10 import, allow replacing a copy after the host has adopted its
+    /// new destination. The original legacy package remains protected. Ignored for current projects.</summary>
+    public bool AllowReplacingUpgradeCopy { get; init; }
     /// <summary>Optional package content constraints, applied only to this detached save capture.</summary>
     public PmaContentSelection? ContentSelection { get; init; }
     /// <summary>Snapshots used only by this Save call. Does not edit the live session or affect a subsequent default Save.
@@ -30,6 +34,49 @@ public sealed record PmaSaveOptions
     /// <summary>Limits for validating this save. Use matching load options for packages above the default budgets.
     /// ZIP64 has no 4 GiB format limit; the defaults deliberately bound input and expanded resource costs.</summary>
     public PmaLoadOptions ValidationOptions { get; init; } = new();
+
+    internal sealed record ResourceExtension(JsonElement Payload, PmaAdditionalResource[] Files);
+    internal IReadOnlyDictionary<string, ResourceExtension> ResourceExtensions { get; private init; }
+        = ReadOnlyDictionary<string, ResourceExtension>.Empty;
+
+    /// <summary>For trusted codecs that rebuild an extension together with its own resources.
+    /// Supply only the identities emitted by that codec, not other files in AdditionalResources.
+    /// Equivalent JSON overrides use the captured payload on disk. Changed payloads are opaque
+    /// and lose replacement rights. References from other extensions remain independent.</summary>
+    public PmaSaveOptions WithResourceExtension(string name, JsonElement payload,
+        IEnumerable<(string Path, long Length, string Sha256)> ownedResources)
+    {
+        ArgumentNullException.ThrowIfNull(ownedResources);
+        var extensions = OptionalExtensions.Where(pair => ContentSelection?.ExcludesExtension(pair.Key) != true)
+            .ToDictionary(pair => pair.Key, pair => pair.Value.Clone(), StringComparer.Ordinal);
+        extensions.Add(name, payload.Clone());
+        var files = ownedResources.Select(file =>
+        {
+            PmaAdditionalResources.ValidatePath(file.Path);
+            return new PmaAdditionalResource(file.Path, file.Length, file.Sha256);
+        }).ToArray();
+        var owners = new Dictionary<string, ResourceExtension>(ResourceExtensions, StringComparer.Ordinal)
+        {
+            [name] = new(extensions[name], files)
+        };
+        return this with { OptionalExtensions = extensions.AsReadOnly(), ResourceExtensions = owners.AsReadOnly() };
+    }
+
+    // DeepEquals accepts equivalent JSON numbers (e.g. 2 and 2.0), but a codec's
+    // integer reader may only accept its original spelling. Bind replacement rights
+    // to the actual payload we will publish, once, when freezing the save snapshot.
+    internal PmaSaveOptions BindResourceExtensions(Dictionary<string, JsonElement> selected)
+    {
+        if (ResourceExtensions.Count == 0) return this;
+        var bound = new Dictionary<string, ResourceExtension>(StringComparer.Ordinal);
+        foreach (var (name, owner) in ResourceExtensions)
+        {
+            if (!selected.TryGetValue(name, out var value) || !JsonElement.DeepEquals(owner.Payload, value)) continue;
+            selected[name] = owner.Payload;
+            bound.Add(name, owner);
+        }
+        return this with { ResourceExtensions = bound.AsReadOnly() };
+    }
 }
 
 public sealed record PmaLoadOptions
@@ -70,12 +117,17 @@ public sealed record PmaLoadOptions
 
 public sealed record PmaModelVersion(Guid ObjectId, string OriginalSourcePath, string OriginalModelPath, string EditedModelPath);
 
+/// <summary>A validated pre-v10 source. Its original path is never a save destination.</summary>
+public sealed record PmaUpgradeSource(string Path, string Sha256);
+
 /// <summary>Owns the fresh session and its extracted immutable resources. Keep alive while the project is open.</summary>
 public sealed class PmaLoadedProject : IDisposable, IPmaPackageResources
 {
     /// <summary>Validated native package format identifier. This describes storage identity only;
     /// optional extension contents remain opaque to this reader.</summary>
     public string Format { get; }
+    /// <summary>Present only for packages requiring a new destination on first manual save.</summary>
+    public PmaUpgradeSource? UpgradeSource => retained.UpgradeSource;
     public SceneProjectSession Session { get; }
     public Guid ProjectId { get; }
     public string CacheDirectory { get; }
@@ -121,13 +173,16 @@ public sealed class PmaLoadedProject : IDisposable, IPmaPackageResources
 }
 
 internal sealed class PmaRetainedState(Guid projectId, string directory, PmaModelVersion[] models,
-    Dictionary<string, JsonElement> extensions, PmaResourceReader resourceReader)
+    Dictionary<string, JsonElement> extensions, PmaResourceReader resourceReader,
+    PmaProjectStore.LoadedFiles files, PmaUpgradeSource? upgradeSource)
 {
     public Guid ProjectId { get; } = projectId;
     public string Directory { get; } = directory;
     public PmaModelVersion[] Models { get; } = models;
     public Dictionary<string, JsonElement> Extensions { get; } = extensions;
     public PmaResourceReader ResourceReader { get; } = resourceReader;
+    public PmaProjectStore.LoadedFiles Files { get; } = files;
+    public PmaUpgradeSource? UpgradeSource { get; } = upgradeSource;
     private readonly object gate = new();
     private int references = 1;
     private bool ownerReleased;

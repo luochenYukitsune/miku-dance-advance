@@ -90,6 +90,8 @@ public sealed class ClassicObjectEditPreparationTests : IDisposable
                 Assert.Equal(0, final.Emm.Document.EffectSections.Single(value => !value.IsDefault).Owner!.Subset);
                 var oldNode = final.Tree!.DependencyGraph!.Nodes.Single(value => value.OriginAbsolutePath == Path.GetFullPath(oldFx));
                 Assert.Equal(Encoding.UTF8.GetBytes("retained fx bytes"), final.Tree.CopyFileBytes(oldNode.RelativePath));
+                var addedNode = final.Tree.DependencyGraph.Nodes.Single(value => value.OriginAbsolutePath == Path.GetFullPath(addedFx));
+                Assert.Equal(Encoding.UTF8.GetBytes("new fx bytes"), final.Tree.CopyFileBytes(addedNode.RelativePath));
                 Assert.Null(final.FrozenEffects.RootSeeds.Single(value => value.ObjectId == noEffect.Id).OriginAbsoluteFxPath);
                 Assert.Equal(2, final.FrozenEffects.Roots.Count);
                 Assert.DoesNotContain(final.FrozenEffects.RootSeeds, value => value.ObjectId == deleted.Id);

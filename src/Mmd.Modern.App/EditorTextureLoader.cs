@@ -1,4 +1,5 @@
 using System.Runtime.InteropServices;
+using Mmd.Modern.Application;
 using Mmd.Modern.Core;
 using Pfim;
 using SkiaSharp;
@@ -33,15 +34,11 @@ public static class EditorTextureLoader
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(modelDirectory);
         ArgumentException.ThrowIfNullOrWhiteSpace(relative);
-        string normalized = relative.Replace('\\', Path.DirectorySeparatorChar).Replace('/', Path.DirectorySeparatorChar);
-        if (Path.IsPathRooted(normalized) || normalized.Contains(':'))
-            throw new InvalidDataException(EditorLocalization.Format("贴图路径必须是模型目录内的相对路径：{0}", relative));
-        string folder = Path.TrimEndingDirectorySeparator(Path.GetFullPath(modelDirectory)) + Path.DirectorySeparatorChar;
-        string path = Path.GetFullPath(Path.Combine(folder, normalized));
-        var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
-        if (!path.StartsWith(folder, comparison))
-            throw new InvalidDataException(EditorLocalization.Format("贴图路径超出模型目录：{0}", relative));
-        return path;
+        string? path = ModelTexturePath.Resolve(modelDirectory, relative);
+        if (path is not null) return path;
+        throw new InvalidDataException(ModelTexturePath.IsRelative(relative)
+            ? EditorLocalization.Format("贴图路径超出模型目录：{0}", relative)
+            : EditorLocalization.Format("贴图路径必须是模型目录内的相对路径：{0}", relative));
     }
 
     private static SceneTexture Decode(Stream input, string relative, CancellationToken token)

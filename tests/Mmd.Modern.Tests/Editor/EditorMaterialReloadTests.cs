@@ -1,7 +1,9 @@
+using System.IO.Compression;
 using System.Numerics;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using Avalonia.Controls;
 using Avalonia.Headless;
 using Avalonia.Interactivity;
@@ -450,6 +452,23 @@ public sealed class EditorMaterialReloadTests : IAsyncDisposable
             Assert.Equal((byte)52, ToonRed(reopened.Session.Objects[0].Source, 0));
             Assert.Equal((byte)230, ToonRed(reopened.Session.Objects[0].Source, 1));
             Assert.Equal((byte)188, ToonRed(reopened.Session.Objects[0].Source, 2));
+
+            // The raw source stays immutable. The refreshed portable model must describe
+            // the same file digests as the outer package, including both edited textures.
+            using var zip = ZipFile.OpenRead(savedPmc);
+            using var headerStream = zip.GetEntry("manifest.json")!.Open();
+            using var header = JsonDocument.Parse(headerStream);
+            var version = header.RootElement.GetProperty("models")[0];
+            var rows = header.RootElement.GetProperty("files").EnumerateArray()
+                .ToDictionary(r => r.GetProperty("path").GetString()!, r => r.GetProperty("sha256").GetString()!);
+            Assert.Equal(Convert.ToHexStringLower(SHA256.HashData(PmxWriter.ToBytes(baseModel))),
+                rows[version.GetProperty("originalSourcePath").GetString()!]);
+            string original = version.GetProperty("originalModelPath").GetString()!;
+            string folder = original[..(original.LastIndexOf('/') + 1)];
+            using var manifestStream = zip.GetEntry("blobs/" + rows[folder + "manifest.json"])!.Open();
+            using var manifest = JsonDocument.Parse(manifestStream);
+            foreach (var file in manifest.RootElement.GetProperty("files").EnumerateArray())
+                Assert.Equal(file.GetProperty("sha256").GetString(), rows[folder + file.GetProperty("name").GetString()]);
         }
         finally
         {
@@ -1002,7 +1021,14 @@ public sealed class EditorMaterialReloadTests : IAsyncDisposable
     }
 
     [Fact]
-    public async Task ClassicMixedLocalAndSkippedPortableAccessoryPreservesFrozenPortableTexturesAndReSaves()
+    public Task ClassicMixedLocalAndSkippedPortableAccessoryPreservesFrozenPortableTexturesAndReSaves()
+        => VerifyMixedAccessoryResaveAsync(rewriteVersion: false);
+
+    [Fact]
+    public Task ClassicAccessoryPublishesReadableMetadataAfterNumericRewrite()
+        => VerifyMixedAccessoryResaveAsync(rewriteVersion: true);
+
+    private async Task VerifyMixedAccessoryResaveAsync(bool rewriteVersion)
     {
         string directory = CreateTempDirectory("classic-pmc-mixed-acc");
         try
@@ -1062,6 +1088,16 @@ public sealed class EditorMaterialReloadTests : IAsyncDisposable
             var options = effects.CreateSaveOptions(sessionObj, cancellationToken: Token);
             options = D3D9ClassicAccessoryAssets.CreateSaveOptions(sessionObj, accState, options);
             options = seed.CreateSaveOptions(sessionObj, options with { CacheDirectory = Path.Combine(directory, "save-cache") }, Token);
+            if (rewriteVersion)
+            {
+                var extensions = new Dictionary<string, JsonElement>(options.OptionalExtensions);
+                const string key = D3D9ClassicAccessoryAssets.ExtensionName;
+                var metadata = JsonNode.Parse(extensions[key].GetRawText())!.AsObject();
+                metadata["schemaVersion"] = JsonNode.Parse("1.0");
+                extensions[key] = JsonSerializer.SerializeToElement(metadata);
+                Assert.Equal("1.0", extensions[key].GetProperty("schemaVersion").GetRawText());
+                options = options with { OptionalExtensions = extensions };
+            }
             D3D9ClassicProjectStore.Save(pmcPath, sessionObj, options, Token);
 
             // Remove acc2's entire original directory BEFORE opening .pmc (portable missing acc2, local acc1)
@@ -1084,6 +1120,15 @@ public sealed class EditorMaterialReloadTests : IAsyncDisposable
             var reopenedState = Assert.IsType<EditorClassicDocumentState>(reopened.ProjectMetadata);
             Assert.Equal((byte)211, reopenedState.AccessoryAssets!.AccessoryTextures[acc1.ObjectId]["tex1.bmp"].Rgba[0]);
             Assert.Equal((byte)82, reopenedState.AccessoryAssets.AccessoryTextures[acc2.ObjectId]["tex2.bmp"].Rgba[0]);
+
+            // A second, opaque consumer of the same input still requires the old bytes.
+            string shared = Assert.Single(accState.ResourcePaths,
+                path => accState.CopyResourceBytes(path).SequenceEqual(Bmp24(1, 2, 41)));
+            using var storage = new Mmd.Modern.Plugins.ScopedPluginProjectStorage(workspace.PluginStorageBackend, "example.neutral");
+            await storage.WriteExtensionJsonAsync("note", JsonSerializer.Serialize(new { path = shared }), false, Token);
+            string conflict = Path.Combine(directory, "conflict.pmc");
+            Assert.Contains(shared, Assert.Throws<InvalidDataException>(() => workspace.Save(conflict, Token)).Message);
+            Assert.False(File.Exists(conflict));
         }
         finally
         {
@@ -1253,13 +1298,13 @@ public sealed class EditorMaterialReloadTests : IAsyncDisposable
         return path;
     }
 
-    private static byte DiffuseRed(OriginalFrameScene source, int materialIndex)
+    internal static byte DiffuseRed(OriginalFrameScene source, int materialIndex)
         => source.Surface.Snapshot.Textures[source.Surface.Snapshot.Materials[materialIndex].DiffuseTexture].Rgba[0];
 
     private static byte ToonRed(OriginalFrameScene source, int materialIndex)
         => source.Surface.Snapshot.Textures[source.Surface.Snapshot.Materials[materialIndex].ToonTexture].Rgba[0];
 
-    private static byte[] Bmp24(byte b, byte g, byte r)
+    internal static byte[] Bmp24(byte b, byte g, byte r)
     {
         byte[] bytes = new byte[58];
         using var stream = new MemoryStream(bytes, writable: true);
@@ -1277,7 +1322,7 @@ public sealed class EditorMaterialReloadTests : IAsyncDisposable
         return EditorProjectWorkspace.CreateModelAsset(PmxReader.Read(stream), path, token);
     }
 
-    private static PmxModel ModelWithDiffuseAndToon(Vector4 diffuseColor, float edgeSize, string textureName = "diffuse.bmp")
+    internal static PmxModel ModelWithDiffuseAndToon(Vector4 diffuseColor, float edgeSize, string textureName = "diffuse.bmp")
     {
         var template = EditorRecoveryPmaIntegrationTests.Model();
         return new()
