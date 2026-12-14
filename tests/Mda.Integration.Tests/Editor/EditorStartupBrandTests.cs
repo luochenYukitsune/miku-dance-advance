@@ -147,7 +147,21 @@ public sealed class EditorStartupBrandTests : IAsyncDisposable
                 {
                     case "update": review = window.ReviewUpdateAsync(new("0.1.9", "Release"), false, Token); break;
                     case "failure": window.ShowFailure(new InvalidOperationException("startup")); break;
-                    case "escape": window.KeyPress(Key.Escape, RawInputModifiers.None, PhysicalKey.None, null); break;
+                    case "escape":
+                        // Headless input pumps frames before delivery. Measure from the routed key
+                        // reaching the window, before the startup handler receives it.
+                        bool delivered = false;
+                        window.AddHandler(InputElement.KeyDownEvent, (_, e) =>
+                        {
+                            Assert.Equal(Key.Escape, e.Key);
+                            Assert.False(delivered);
+                            delivered = true;
+                            reads = clock.Reads;
+                            start = Stopwatch.GetTimestamp();
+                        }, RoutingStrategies.Tunnel);
+                        window.KeyPress(Key.Escape, RawInputModifiers.None, PhysicalKey.None, null);
+                        Assert.True(delivered);
+                        break;
                     case "reduced": dots.AnimationsEnabled = false; break;
                     case "disabled": window.IsEnabled = false; break;
                     case "hidden": window.Hide(); break;
