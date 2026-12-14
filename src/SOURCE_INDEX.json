@@ -1,6 +1,6 @@
 ﻿{
     "schemaVersion":  1,
-    "generatedAtUtc":  "2026-12-14T03:45:35.4781160Z",
+    "generatedAtUtc":  "2026-12-14T03:51:34.7057430Z",
     "repositoryRoot":  ".",
     "productModules":  [
                            "MMD核心",
@@ -26108,8 +26108,8 @@
                                 "project":  "Mda.App",
                                 "role":  "verification-only",
                                 "productModule":  "GUI",
-                                "bytes":  36589,
-                                "sha256":  "788d0ed14b412a72a7846c687cc2e8f493104b0f645c73f1a355c673b80a9c69"
+                                "bytes":  36611,
+                                "sha256":  "431cb19c2d025ad3b063735436d80de87a4599b52d4431b3166f3e621cc5e09d"
                             },
                             {
                                 "path":  "scripts/probes/EditorStartupPresentationProbe.cs",
