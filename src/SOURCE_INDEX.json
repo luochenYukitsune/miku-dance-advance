@@ -1,6 +1,6 @@
 ﻿{
     "schemaVersion":  1,
-    "generatedAtUtc":  "2026-12-14T20:44:14.0424062Z",
+    "generatedAtUtc":  "2026-12-14T21:48:18.6407974Z",
     "repositoryRoot":  ".",
     "productModules":  [
                            "MMD核心",
@@ -58,16 +58,16 @@
                      "cache":  "../.dev-cache"
                  },
     "coverage":  {
-                     "expectedCsharpAndProjectFiles":  1762,
-                     "indexedCsharpAndProjectFiles":  1762,
+                     "expectedCsharpAndProjectFiles":  1764,
+                     "indexedCsharpAndProjectFiles":  1764,
                      "missing":  [
 
                                  ],
                      "extra":  [
 
                                ],
-                     "srcCsharpAndProjectFiles":  835,
-                     "testCsharpAndProjectFiles":  909,
+                     "srcCsharpAndProjectFiles":  836,
+                     "testCsharpAndProjectFiles":  910,
                      "sourceProjectCount":  20,
                      "testProjectCount":  11,
                      "toolProjectCount":  2,
@@ -181,7 +181,7 @@
                                                    ],
                          "purpose":  "角色/工程会话、格式到动画/物理适配、外亲与光源编辑事务",
                          "status":  "partial-implementation; evidence-is-scoped",
-                         "sourceAndProjectFileCount":  138,
+                         "sourceAndProjectFileCount":  139,
                          "projectReferences":  [
                                                    "src/Yukiori.Core/Yukiori.Core.csproj",
                                                    "src/Yukiori.Formats/Yukiori.Formats.csproj",
@@ -304,7 +304,7 @@
                                                    ],
                          "purpose":  "PMM导入/资源/轨道、材质表情和当前光源编辑测试",
                          "status":  "partial-implementation; evidence-is-scoped",
-                         "sourceAndProjectFileCount":  172,
+                         "sourceAndProjectFileCount":  173,
                          "projectReferences":  [
                                                    "src/Yukiori.Application/Yukiori.Application.csproj",
                                                    "src/Yukiori.Physics.Bullet/Yukiori.Physics.Bullet.csproj"
@@ -5196,8 +5196,8 @@
                                                     "MMD核心"
                                                 ],
                       "kind":  "csharp",
-                      "bytes":  47005,
-                      "sha256":  "75bb1934d0b4ba8e2b59c9949eca73f49cc5cdf3f699b35c4dcf64bd05a22d51",
+                      "bytes":  48354,
+                      "sha256":  "4607910217b7b989c7d9130b7de25b9b2406377d10654a8f22d198e1c2af80bb",
                       "verificationStatus":  "source-hash-recorded; see-current-stage-for-tested-scope"
                   },
                   {
@@ -5339,8 +5339,8 @@
                                                     "MMD核心"
                                                 ],
                       "kind":  "csharp",
-                      "bytes":  3542,
-                      "sha256":  "2764f7b06ecf68c1ecf9860e29ff5922df9f650967a490dda1b1f08546b93bd4",
+                      "bytes":  3706,
+                      "sha256":  "c2bab78c9275aae5dceb877f2822ed43d75b83e0a909e92a0323c1a24a421e92",
                       "verificationStatus":  "source-hash-recorded; see-current-stage-for-tested-scope"
                   },
                   {
@@ -5391,8 +5391,8 @@
                                                     "MMD核心"
                                                 ],
                       "kind":  "csharp",
-                      "bytes":  47440,
-                      "sha256":  "cc2658c86259d492beb99863772a3f4d6b3dc98c3af1d21669df335cd4ee2738",
+                      "bytes":  47609,
+                      "sha256":  "b075c8c5cf25d6519a5e38bda92cea52ca80024963a6864c96e3d52ae9211944",
                       "verificationStatus":  "source-hash-recorded; see-current-stage-for-tested-scope"
                   },
                   {
@@ -5406,6 +5406,19 @@
                       "kind":  "csharp",
                       "bytes":  4341,
                       "sha256":  "f75f02663957114ae168d7859be4610172322960b9415279e7bdd5c5fa40d840",
+                      "verificationStatus":  "evidence-is-scoped-see-current-stage"
+                  },
+                  {
+                      "path":  "src/Yukiori.Application/CharacterAnimationController.Gaze.cs",
+                      "project":  "Yukiori.Application",
+                      "role":  "product",
+                      "productModule":  "MMD核心",
+                      "relatedProductModules":  [
+                                                    "MMD核心"
+                                                ],
+                      "kind":  "csharp",
+                      "bytes":  2785,
+                      "sha256":  "9e5fcf1cd6276073c682da8def7f3560ea936f9f8a78bf09071d7cec5d988910",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
@@ -22614,6 +22627,19 @@
                       "kind":  "csharp",
                       "bytes":  3477,
                       "sha256":  "3a2f5a5319aaf1cbb4a4cf9efe3df2eb6f8b26a9ab5ff67c4b825f17d38e1dee",
+                      "verificationStatus":  "evidence-is-scoped-see-current-stage"
+                  },
+                  {
+                      "path":  "tests/Yukiori.Application.Tests/GazeTests.cs",
+                      "project":  "Yukiori.Application.Tests",
+                      "role":  "test",
+                      "productModule":  null,
+                      "relatedProductModules":  [
+                                                    "MMD核心"
+                                                ],
+                      "kind":  "csharp",
+                      "bytes":  9866,
+                      "sha256":  "02007da974af0886d458ec8585f00de6dd4b7beb16879c15c13a963c31fbcb63",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {

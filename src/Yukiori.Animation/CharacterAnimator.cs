@@ -39,6 +39,7 @@ public sealed class CharacterAnimator
     private const long MaximumParallelQdefWorkspaceBytes = 4L * 1024 * 1024;
     private const string ParallelSkinningDegree = "Yukiori.Animation.ParallelSkinning.Degree";
     private readonly CharacterRig rig;
+    private readonly Dictionary<string, int> boneIndices = new(StringComparer.Ordinal);
     private readonly BoneTrack?[] tracksByBone;
     private readonly SegmentCurveOwnership ownership;
     private readonly int? skinningDegreeOverride;
@@ -95,12 +96,11 @@ public sealed class CharacterAnimator
     {
         ArgumentNullException.ThrowIfNull(rig); ArgumentNullException.ThrowIfNull(clip);
         this.rig = rig; ownership = clip.CurveOwnership; tracksByBone = new BoneTrack?[rig.Bones.Count];
-        var bones = new Dictionary<string, int>(StringComparer.Ordinal);
-        for (int i = 0; i < rig.Bones.Count; i++) bones.Add(rig.Bones[i].Name, i);
+        for (int i = 0; i < rig.Bones.Count; i++) boneIndices.Add(rig.Bones[i].Name, i);
         var diagnostics = new List<string>();
         foreach (var track in clip.Tracks)
         {
-            if (bones.TryGetValue(track.BoneName, out int index)) tracksByBone[index] = track;
+            if (boneIndices.TryGetValue(track.BoneName, out int index)) tracksByBone[index] = track;
             else diagnostics.Add($"Motion track '{track.BoneName}' has no matching rig bone.");
         }
         foreach (var feature in Enum.GetValues<UnsupportedRigFeatures>())
@@ -326,6 +326,18 @@ public sealed class CharacterAnimator
         return (world, skin, attachments);
     }
 
+    internal static Quaternion NormalizeLocalRotation(Quaternion rotation, string parameter)
+    {
+        // Match BoneKeyframe even for finite large and subnormal quaternions.
+        double lengthSquared = (double)rotation.X * rotation.X + (double)rotation.Y * rotation.Y
+            + (double)rotation.Z * rotation.Z + (double)rotation.W * rotation.W;
+        if (!double.IsFinite(lengthSquared) || lengthSquared == 0)
+            throw new ArgumentException("Local bone override rotations must be finite and nonzero.", parameter);
+        double length = Math.Sqrt(lengthSquared);
+        return new((float)(rotation.X / length), (float)(rotation.Y / length),
+            (float)(rotation.Z / length), (float)(rotation.W / length));
+    }
+
     private Dictionary<int, BoneLocalTransform>? CopyNormalizedLocalBoneOverrides(IReadOnlyDictionary<int, BoneLocalTransform>? overrides)
     {
         if (overrides is null or { Count: 0 }) return null;
@@ -336,16 +348,7 @@ public sealed class CharacterAnimator
                 throw new ArgumentException("Local bone overrides must reference rig bones.", "options");
             if (!AnimationValidation.Finite(value.Translation))
                 throw new ArgumentException("Local bone override translations must be finite.", "options");
-            var rotation = value.Rotation;
-            // Match BoneKeyframe's double-precision normalization, including finite
-            // very large and subnormal quaternions whose float LengthSquared is unsafe.
-            double lengthSquared = (double)rotation.X * rotation.X + (double)rotation.Y * rotation.Y
-                + (double)rotation.Z * rotation.Z + (double)rotation.W * rotation.W;
-            if (!double.IsFinite(lengthSquared) || lengthSquared == 0)
-                throw new ArgumentException("Local bone override rotations must be finite and nonzero.", "options");
-            double length = Math.Sqrt(lengthSquared);
-            copy.Add(index, new(value.Translation, new((float)(rotation.X / length), (float)(rotation.Y / length),
-                (float)(rotation.Z / length), (float)(rotation.W / length))));
+            copy.Add(index, new(value.Translation, NormalizeLocalRotation(value.Rotation, "options")));
         }
         return copy;
     }
@@ -668,6 +671,26 @@ public sealed class CharacterAnimator
         return (rotation, offset);
     }
 
+    internal bool TryGetBoneIndex(string name, out int index) => boneIndices.TryGetValue(name, out index);
+
+    // Each parent contributes its world orientation. An MMD rotation grant, in contrast,
+    // reads the source's local orientation (including its own grants), not its parent.
+    internal bool InheritsRotation(int bone, int source)
+    {
+        var visited = new HashSet<int>();
+        for (int ancestor = bone; ancestor >= 0; ancestor = rig.Bones[ancestor].ParentIndex)
+        {
+            int current = ancestor;
+            while (visited.Add(current))
+            {
+                if (current == source) return true;
+                if (rig.Bones[current].Append is not { Rotate: true, Weight: not 0 } grant) break;
+                current = grant.SourceBoneIndex;
+            }
+        }
+        return false;
+    }
+
     internal bool HasMatchingTrack(BoneMotionLayer layer)
         => rig.Bones.Any(bone => layer.Track(bone.Name) is not null);
 
@@ -696,6 +719,15 @@ public sealed class CharacterAnimator
     }
 
     private (Vector3 Translation, Quaternion Rotation) EvaluateLocalBone(int index, double frame, CharacterEvaluationOptions? options)
+    {
+        var local = EvaluateLayeredBone(index, frame, options);
+        if (options?.GazeLayer is { } gaze && gaze.Rotations.TryGetValue(index, out var target))
+            local.Rotation = gaze.Weight == 1 ? target
+                : ApplyLocalRotationDelta(local.Rotation, local.Rotation, target, gaze.Weight);
+        return local;
+    }
+
+    private (Vector3 Translation, Quaternion Rotation) EvaluateLayeredBone(int index, double frame, CharacterEvaluationOptions? options)
     {
         var windows = options?.OutsideParentTrackWindows;
         OutsideParentTrackWindow? window = windows is not null && windows.TryGetValue(index, out var found) ? found : null;
@@ -756,12 +788,12 @@ public sealed class CharacterAnimator
         if (!AnimationValidation.Finite(translation))
             throw new InvalidOperationException("The additive layer produced a non-finite translation.");
 
-        return (translation, ApplyAdditiveRotation(source.Rotation, reference.Rotation, layer.Rotation, weight));
+        return (translation, ApplyLocalRotationDelta(source.Rotation, reference.Rotation, layer.Rotation, weight));
     }
 
-    // Both key interpolation and layer weighting use the same local arc. Select it once
+    // Additive sampling and gaze use the same local arc. Select it once
     // on conjugate(start) * end, before rounding the relative rotation back to floats.
-    private static Quaternion ApplyAdditiveRotation(Quaternion basis, Quaternion start, Quaternion end, float weight)
+    private static Quaternion ApplyLocalRotationDelta(Quaternion basis, Quaternion start, Quaternion end, float weight)
     {
         if (weight == 0 || start == end || start == -end) return basis;
 
@@ -827,7 +859,7 @@ public sealed class CharacterAnimator
         float t = (float)curves.Rotation.Evaluate(progress);
         // A rounded endpoint must agree with the stored key, including for the next arc decision.
         var rotation = additive
-            ? t == 1 ? b.Rotation : ApplyAdditiveRotation(a.Rotation, a.Rotation, b.Rotation, t)
+            ? t == 1 ? b.Rotation : ApplyLocalRotationDelta(a.Rotation, a.Rotation, b.Rotation, t)
             : Quaternion.Normalize(Quaternion.Slerp(a.Rotation, b.Rotation, t));
         return (translation, rotation);
     }

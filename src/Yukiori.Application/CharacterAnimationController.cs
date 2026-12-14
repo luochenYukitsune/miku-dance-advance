@@ -258,6 +258,11 @@ public sealed partial class CharacterAnimationController : IDisposable
         if (next == boneLayer) return;
 
         boneLayer = next;
+        InvalidateBoneInputs();
+    }
+
+    private void InvalidateBoneInputs()
+    {
         sampledFrame = null;
         completedEnd = null;
     }
@@ -314,7 +319,7 @@ public sealed partial class CharacterAnimationController : IDisposable
     // ordinary evaluator, even if its latest values happen to compare equal.
     internal bool TryRetainCompleteRigidPlaybackPose(double frame,bool enableIk,bool enableMorphs)
     {
-        if(disposed||PhysicsEnabled||model.SoftBodies.Count!=0||boneLayer is not null||transition is not null||!baseMotion.InvariantBones||baseMotion.Ik.HasMatchedSwitches
+        if(disposed||PhysicsEnabled||model.SoftBodies.Count!=0||boneLayer is not null||gazeLayer is not null||transition is not null||!baseMotion.InvariantBones||baseMotion.Ik.HasMatchedSwitches
             ||outsideParentTrackWindows is {Count:>0}||sampledFrame is null||sampledPose is null||sharedRigidBoneFrame is not null
             ||sampledIk!=enableIk||sampledMorphs!=enableMorphs||BoneWorldMatrices.Count!=model.Bones.Count
             ||frozenBoneWorlds is not null||frozenOutsideParents is not null||frozenSoftVertices is not null)return false;
@@ -538,6 +543,7 @@ public sealed partial class CharacterAnimationController : IDisposable
         {
             BaseTransition = transition?.BonesAt(frame),
             BoneLayer = boneLayer,
+            GazeLayer = gazeLayer,
             CaptureFrozenAttachments = frame == DurationFrames && NeedsAttachmentPose
         };
     }
@@ -747,6 +753,7 @@ public sealed partial class CharacterAnimationController : IDisposable
         if (disposed) return;
         disposed = true;
         boneLayer = null;
+        gazeLayer = null;
         expressionLayer = null;
         transition = null;
         var shared = sharedCoupledSoftBodies;

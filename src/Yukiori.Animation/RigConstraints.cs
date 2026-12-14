@@ -44,6 +44,8 @@ public sealed class IkDefinition
 /// <summary>Frame bounds [BeginFrame, EndFrame) of an active outside-parent slot segment. Zero means open/unbounded.</summary>
 public readonly record struct OutsideParentTrackWindow(uint BeginFrame, uint EndFrame);
 
+internal sealed record LocalRotationLayer(IReadOnlyDictionary<int, Quaternion> Rotations, float Weight);
+
 internal readonly record struct BaseMotionBlend(BoneMotionLayer Target, double Frame, float Weight,
     BoneLocalTransform[]? Source, bool IsBlending);
 
@@ -57,5 +59,6 @@ public sealed record CharacterEvaluationOptions(bool EnableIk = true, IReadOnlyD
 {
     internal BaseMotionBlend? BaseTransition { get; init; }
     internal (BoneMotionLayer Layer, float Weight)? BoneLayer { get; init; }
+    internal LocalRotationLayer? GazeLayer { get; init; }
     internal bool CaptureFrozenAttachments { get; init; }
 }
