@@ -27,7 +27,7 @@ $script:mikuDanceStudioNotice = $installerComponentSections.Shared.MikuDanceStud
 
 # Never ship a second editor entry from a reused publish directory.
 function Test-ExcludedEditorBinary([string]$FileName) {
-    return $FileName -match '^Mmd\.Modern\.App\.(exe|dll|deps\.json|runtimeconfig\.json)$' -or
+    return $FileName -match '^Mmd\.Modern\..+\.(exe|dll|deps\.json|runtimeconfig\.json)$' -or
         $FileName -match '^(Mmd\.Modern|Yukiori|Mda)\.(Demo|Smoke)\.'
 }
 

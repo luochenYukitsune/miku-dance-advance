@@ -68,9 +68,10 @@ try {
         'src/Mda.App/LICENSE.Pfim.txt',
         'scripts/localize-editor-static.py', 'scripts/update-source-index.ps1',
         'scripts/distribution-notices.ps1', 'scripts/upscaling-manifest.ps1',
-        'scripts/package-editor.ps1', 'scripts/package-source.ps1', 'scripts/stage-editor-crt.ps1', 'installer/MDA.iss'
+        'scripts/package-editor.ps1', 'scripts/package-source.ps1', 'scripts/stage-editor-crt.ps1',
+        'scripts/installer-components.ps1', 'installer/components.ini', 'installer/transfer.ps1', 'installer/MDA.iss'
     )
-    $guiVerification = @('scripts/test-distribution-notices.ps1') + @(Get-RepoFiles -Roots @('scripts/probes')) +
+    $guiVerification = @('scripts/test-distribution-notices.ps1', 'scripts/test-installer-transfer.ps1') + @(Get-RepoFiles -Roots @('scripts/probes')) +
         @(Get-RepoFiles -Roots @('scripts') -Patterns @('verify*.ps1'))
 
     $expectedSupporting = [Collections.Generic.List[object]]::new()

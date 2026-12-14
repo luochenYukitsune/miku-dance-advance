@@ -60,9 +60,16 @@ if ($install.ExitCode -ne 0) {
 if (-not (Select-String -LiteralPath $inf -Pattern '^Lang=chinesesimplified$' -Quiet)) { throw '安装包未选中简体中文' }
 
 $editor = Join-Path $app 'Mda.App.exe'
+foreach ($suffix in 'exe','dll','deps.json','runtimeconfig.json') {
+    if (Test-Path -LiteralPath (Join-Path $app "Mmd.Modern.App.$suffix")) { throw "安装目录存在旧入口文件：$suffix" }
+}
 if (-not (Test-Path -LiteralPath $editor -PathType Leaf)) { throw "缺少已安装的编辑器：$editor" }
 & (Join-Path $PSScriptRoot 'verify-bundled-plugins.ps1') -AppDirectory $app -WorkDirectory (Join-Path $work 'plugin-probe') -ExpectedVersion $ExpectedVersion
 foreach ($ext in '.pma', '.pmc') {
+    $id = if ($ext -eq '.pma') { 'MDA.AdvanceProject' } else { 'MDA.ClassicProject' }
+    $icon = [Microsoft.Win32.Registry]::GetValue("$classes\$id\DefaultIcon", '', '')
+    $supported = [Microsoft.Win32.Registry]::GetValue("$classes\Applications\Mda.App.exe\SupportedTypes", $ext, $null)
+    if ($icon -ne ('"{0}",0' -f $editor) -or $null -eq $supported) { throw "$ext 的文件图标或支持类型未注册" }
     # ASSOCSTR_COMMAND (1) and ASSOCSTR_EXECUTABLE (2) for the effective Shell open verb.
     $command = Get-ShellOpenValue $ext 1
     $exe = Get-ShellOpenValue $ext 2

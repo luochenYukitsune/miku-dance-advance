@@ -336,6 +336,9 @@ function Assert-InstalledPayload([string]$ExpectedVersion, [bool]$ClassicSelecte
         if (-not (Test-ChildPath $taskPath $taskInstall) -or $taskSeen.ContainsKey($taskPath)) { throw "Invalid/duplicate manifest path: $($taskFile.path)" }
         $taskSeen[$taskPath] = $true
         $relative = $taskPath.Substring($taskInstall.TrimEnd('\', '/').Length + 1)
+        if (Test-ExcludedEditorBinary ([IO.Path]::GetFileName($relative))) {
+            throw "Retired or development binary in the installed manifest: $relative"
+        }
         $component = Get-InstallerFileComponent $relative
         if ($component -eq 'LooseClassicNative') { throw "Classic native file is outside its component: $relative" }
         if ($component -in @('ClassicHost', 'ClassicRuntime')) {

@@ -173,6 +173,13 @@ Write-JsonUtf8 ([ordered]@{
     commit = if ($env:GITHUB_SHA) { $env:GITHUB_SHA } else { '' }
     payload = [ordered]@{ fileCount = $stagedFiles.Count }
 }) (Join-Path $payload 'release-acceptance.json')
+# Include the receipt itself in the installed payload identity, as in package-editor.
+$acceptance = Get-Item -LiteralPath (Join-Path $payload 'release-acceptance.json')
+$stagedFiles += [ordered]@{
+    path = $acceptance.Name
+    bytes = $acceptance.Length
+    sha256 = (Get-FileHash -LiteralPath $acceptance.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+}
 
 Write-JsonUtf8 ([ordered]@{
     schemaVersion = 1

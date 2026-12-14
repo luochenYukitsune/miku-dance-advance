@@ -18,12 +18,9 @@
 #define ClassicRuntimeDir StringChange(ReadIni(ComponentManifest, "Classic", "RuntimeDirectory", ""), "/", "\")
 #define ClassicHostDir ReadIni(ComponentManifest, "Classic", "HostDirectory", "")
 #define ClassicMarker ReadIni(ComponentManifest, "Classic", "RuntimeMarker", "")
-#define ClassicNativeFiles ReadIni(ComponentManifest, "Classic", "NativeFiles", "")
-#define ClassicRuntimeFiles ClassicMarker + "|" + ClassicNativeFiles + "|" + StringChange(ReadIni(ComponentManifest, "Classic", "RuntimeFiles", ""), "/", "\")
 #define ClassicHostAssembly ReadIni(ComponentManifest, "Classic", "HostAssembly", "")
 #define ClassicHostDependencies ReadIni(ComponentManifest, "Classic", "HostDependencies", "")
 #define ClassicRenderingAssembly ReadIni(ComponentManifest, "Classic", "RenderingAssembly", "")
-#define ClassicHostFiles ClassicHostAssembly + "|" + ClassicHostDependencies + "|" + ClassicRenderingAssembly
 #define MikuDanceStudioNotice StringChange(ReadIni(ComponentManifest, "Shared", "MikuDanceStudioNotice", ""), "/", "\")
 #if ClassicHostDir == "" || ClassicRuntimeDir == "" || MikuDanceStudioNotice == ""
   #error Invalid installer component manifest.
@@ -69,6 +66,9 @@ WizardStyle=modern
 CloseApplications=yes
 RestartApplications=no
 UsePreviousAppDir=yes
+SetupMutex=MDA.MikuDanceAdvance.Setup
+; Prior uninstall logs could unconditionally delete reclaimed registry keys and links.
+UninstallLogMode=overwrite
 UsePreviousTasks=yes
 UsePreviousLanguage=yes
 UsePreviousSetupType=yes
@@ -108,6 +108,8 @@ Name: "associatemotions"; Description: "{cm:associatemotions}"; GroupDescription
 Name: "associateposes"; Description: "{cm:associateposes}"; GroupDescription: "{cm:FileAssociations}"; Flags: unchecked
 
 [Files]
+Source: "transfer.ps1"; Flags: dontcopy
+Source: "{#StageDir}\package-manifest.json"; DestName: "mda-incoming.json"; Flags: dontcopy
 Source: "{#StageDir}\*"; DestDir: "{app}"; Excludes: "Yukiori.Rendering.D3D12.dll,Yukiori.ViewOutput.D3D12.dll,mmd_mikktspace.dll,tools\dxc,tools\dxc\*,tools\upscaling,tools\upscaling\*,{#ClassicRuntimeDir},{#ClassicRuntimeDir}\*,{#ClassicHostDir},{#ClassicHostDir}\*"; Components: editor; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "{#StageDir}\Yukiori.Rendering.D3D12.dll"; DestDir: "{app}"; Components: d3d12; Flags: ignoreversion
 Source: "{#StageDir}\Yukiori.ViewOutput.D3D12.dll"; DestDir: "{app}"; Components: d3d12; Flags: ignoreversion
@@ -122,73 +124,12 @@ Source: "{#StageDir}\{#ClassicHostDir}\*"; DestDir: "{app}\{#ClassicHostDir}"; C
 Source: "{#StageDir}\{#ClassicRuntimeDir}\licenses\Microsoft.DXSDK.D3DX\LICENSE.txt"; DestName: "mda-classic-microsoft-license.txt"; Flags: dontcopy
 #endif
 
-[Registry]
-; Inno official FAQ: https://jrsoftware.org/isfaq.php#creatingfileassociations
-; Only app-owned ProgIDs/OpenWith values are removed. Existing Windows UserChoice is untouched.
-; Register capabilities so Windows Default Apps can offer the selected file types.
-; https://learn.microsoft.com/windows/apps/develop/launch/launch-default-apps-settings
-Root: HKCU; Subkey: "Software\RegisteredApplications"; ValueType: string; ValueName: "MDA.MikuDanceAdvance"; ValueData: "Software\MDA\MikuDanceAdvance\Capabilities"; Flags: uninsdeletevalue; Check: HasFileAssociationTasks
-Root: HKCU; Subkey: "Software\MDA\MikuDanceAdvance\Capabilities"; ValueType: string; ValueName: "ApplicationName"; ValueData: "MDA.MikuDanceAdvance"; Flags: uninsdeletekey; Check: HasFileAssociationTasks
-Root: HKCU; Subkey: "Software\MDA\MikuDanceAdvance\Capabilities"; ValueType: string; ValueName: "ApplicationDescription"; ValueData: "{cm:AssociationDescription}"; Check: HasFileAssociationTasks
-Root: HKCU; Subkey: "Software\MDA\MikuDanceAdvance\Capabilities"; ValueType: string; ValueName: "ApplicationIcon"; ValueData: """{app}\Mda.App.exe"",0"; Check: HasFileAssociationTasks
-Root: HKCU; Subkey: "Software\MDA\MikuDanceAdvance\Capabilities\FileAssociations"; ValueType: string; ValueName: ".pma"; ValueData: "MDA.AdvanceProject"; Flags: uninsdeletevalue; Tasks: associatepma
-Root: HKCU; Subkey: "Software\MDA\MikuDanceAdvance\Capabilities\FileAssociations"; ValueType: string; ValueName: ".pmc"; ValueData: "MDA.ClassicProject"; Flags: uninsdeletevalue; Tasks: associatepmc
-Root: HKCU; Subkey: "Software\MDA\MikuDanceAdvance\Capabilities\FileAssociations"; ValueType: string; ValueName: ".pmm"; ValueData: "MDA.MmdProject"; Flags: uninsdeletevalue; Tasks: associatepmm
-Root: HKCU; Subkey: "Software\MDA\MikuDanceAdvance\Capabilities\FileAssociations"; ValueType: string; ValueName: ".pmx"; ValueData: "MDA.PmxModel"; Flags: uninsdeletevalue; Tasks: associatemodels
-Root: HKCU; Subkey: "Software\MDA\MikuDanceAdvance\Capabilities\FileAssociations"; ValueType: string; ValueName: ".pmd"; ValueData: "MDA.PmdModel"; Flags: uninsdeletevalue; Tasks: associatemodels
-Root: HKCU; Subkey: "Software\MDA\MikuDanceAdvance\Capabilities\FileAssociations"; ValueType: string; ValueName: ".vmd"; ValueData: "MDA.VmdMotion"; Flags: uninsdeletevalue; Tasks: associatemotions
-Root: HKCU; Subkey: "Software\MDA\MikuDanceAdvance\Capabilities\FileAssociations"; ValueType: string; ValueName: ".vpd"; ValueData: "MDA.VpdPose"; Flags: uninsdeletevalue; Tasks: associateposes
-Root: HKCU; Subkey: "Software\Classes\Applications\Mda.App.exe"; ValueType: string; ValueName: "FriendlyAppName"; ValueData: "MDA (MikuDance Advance)"; Flags: uninsdeletevalue; Check: HasFileAssociationTasks
-Root: HKCU; Subkey: "Software\Classes\Applications\Mda.App.exe\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\Mda.App.exe"" --open ""%1"""; Flags: uninsdeletevalue uninsdeletekeyifempty; Check: HasFileAssociationTasks
-Root: HKCU; Subkey: "Software\Classes\.pma\OpenWithProgids"; ValueType: string; ValueName: "MDA.AdvanceProject"; ValueData: ""; Flags: uninsdeletevalue; Tasks: associatepma
-Root: HKCU; Subkey: "Software\Classes\.pma"; ValueType: string; ValueName: ""; ValueData: "MDA.AdvanceProject"; Tasks: associatepma; Check: CanClaimUnassignedExtension('.pma')
-Root: HKCU; Subkey: "Software\Classes\MDA.AdvanceProject"; ValueType: string; ValueName: ""; ValueData: "MDA Advance project"; Flags: uninsdeletekey; Tasks: associatepma
-Root: HKCU; Subkey: "Software\Classes\MDA.AdvanceProject\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: """{app}\Mda.App.exe"",0"; Tasks: associatepma
-Root: HKCU; Subkey: "Software\Classes\MDA.AdvanceProject\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\Mda.App.exe"" --open ""%1"""; Tasks: associatepma
-Root: HKCU; Subkey: "Software\Classes\Applications\Mda.App.exe\SupportedTypes"; ValueType: string; ValueName: ".pma"; ValueData: ""; Flags: uninsdeletevalue; Tasks: associatepma
-Root: HKCU; Subkey: "Software\Classes\.pmc\OpenWithProgids"; ValueType: string; ValueName: "MDA.ClassicProject"; ValueData: ""; Flags: uninsdeletevalue; Tasks: associatepmc
-Root: HKCU; Subkey: "Software\Classes\.pmc"; ValueType: string; ValueName: ""; ValueData: "MDA.ClassicProject"; Tasks: associatepmc; Check: CanClaimUnassignedExtension('.pmc')
-Root: HKCU; Subkey: "Software\Classes\MDA.ClassicProject"; ValueType: string; ValueName: ""; ValueData: "MDA Classic project"; Flags: uninsdeletekey; Tasks: associatepmc
-Root: HKCU; Subkey: "Software\Classes\MDA.ClassicProject\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: """{app}\Mda.App.exe"",0"; Tasks: associatepmc
-Root: HKCU; Subkey: "Software\Classes\MDA.ClassicProject\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\Mda.App.exe"" --open ""%1"""; Tasks: associatepmc
-Root: HKCU; Subkey: "Software\Classes\Applications\Mda.App.exe\SupportedTypes"; ValueType: string; ValueName: ".pmc"; ValueData: ""; Flags: uninsdeletevalue; Tasks: associatepmc
-Root: HKCU; Subkey: "Software\Classes\.pmm\OpenWithProgids"; ValueType: string; ValueName: "MDA.MmdProject"; ValueData: ""; Flags: uninsdeletevalue; Tasks: associatepmm
-Root: HKCU; Subkey: "Software\Classes\.pmm"; ValueType: string; ValueName: ""; ValueData: "MDA.MmdProject"; Tasks: associatepmm; Check: CanClaimUnassignedExtension('.pmm')
-Root: HKCU; Subkey: "Software\Classes\MDA.MmdProject"; ValueType: string; ValueName: ""; ValueData: "MMD project"; Flags: uninsdeletekey; Tasks: associatepmm
-Root: HKCU; Subkey: "Software\Classes\MDA.MmdProject\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: """{app}\Mda.App.exe"",0"; Tasks: associatepmm
-Root: HKCU; Subkey: "Software\Classes\MDA.MmdProject\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\Mda.App.exe"" --open ""%1"""; Tasks: associatepmm
-Root: HKCU; Subkey: "Software\Classes\Applications\Mda.App.exe\SupportedTypes"; ValueType: string; ValueName: ".pmm"; ValueData: ""; Flags: uninsdeletevalue; Tasks: associatepmm
-Root: HKCU; Subkey: "Software\Classes\.pmx\OpenWithProgids"; ValueType: string; ValueName: "MDA.PmxModel"; ValueData: ""; Flags: uninsdeletevalue; Tasks: associatemodels
-Root: HKCU; Subkey: "Software\Classes\.pmx"; ValueType: string; ValueName: ""; ValueData: "MDA.PmxModel"; Tasks: associatemodels; Check: CanClaimUnassignedExtension('.pmx')
-Root: HKCU; Subkey: "Software\Classes\MDA.PmxModel"; ValueType: string; ValueName: ""; ValueData: "MMD PMX model"; Flags: uninsdeletekey; Tasks: associatemodels
-Root: HKCU; Subkey: "Software\Classes\MDA.PmxModel\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: """{app}\Mda.App.exe"",0"; Tasks: associatemodels
-Root: HKCU; Subkey: "Software\Classes\MDA.PmxModel\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\Mda.App.exe"" --open ""%1"""; Tasks: associatemodels
-Root: HKCU; Subkey: "Software\Classes\Applications\Mda.App.exe\SupportedTypes"; ValueType: string; ValueName: ".pmx"; ValueData: ""; Flags: uninsdeletevalue; Tasks: associatemodels
-Root: HKCU; Subkey: "Software\Classes\.pmd\OpenWithProgids"; ValueType: string; ValueName: "MDA.PmdModel"; ValueData: ""; Flags: uninsdeletevalue; Tasks: associatemodels
-Root: HKCU; Subkey: "Software\Classes\.pmd"; ValueType: string; ValueName: ""; ValueData: "MDA.PmdModel"; Tasks: associatemodels; Check: CanClaimUnassignedExtension('.pmd')
-Root: HKCU; Subkey: "Software\Classes\MDA.PmdModel"; ValueType: string; ValueName: ""; ValueData: "MMD PMD model"; Flags: uninsdeletekey; Tasks: associatemodels
-Root: HKCU; Subkey: "Software\Classes\MDA.PmdModel\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: """{app}\Mda.App.exe"",0"; Tasks: associatemodels
-Root: HKCU; Subkey: "Software\Classes\MDA.PmdModel\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\Mda.App.exe"" --open ""%1"""; Tasks: associatemodels
-Root: HKCU; Subkey: "Software\Classes\Applications\Mda.App.exe\SupportedTypes"; ValueType: string; ValueName: ".pmd"; ValueData: ""; Flags: uninsdeletevalue; Tasks: associatemodels
-Root: HKCU; Subkey: "Software\Classes\.vmd\OpenWithProgids"; ValueType: string; ValueName: "MDA.VmdMotion"; ValueData: ""; Flags: uninsdeletevalue; Tasks: associatemotions
-Root: HKCU; Subkey: "Software\Classes\.vmd"; ValueType: string; ValueName: ""; ValueData: "MDA.VmdMotion"; Tasks: associatemotions; Check: CanClaimUnassignedExtension('.vmd')
-Root: HKCU; Subkey: "Software\Classes\MDA.VmdMotion"; ValueType: string; ValueName: ""; ValueData: "MMD motion"; Flags: uninsdeletekey; Tasks: associatemotions
-Root: HKCU; Subkey: "Software\Classes\MDA.VmdMotion\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: """{app}\Mda.App.exe"",0"; Tasks: associatemotions
-Root: HKCU; Subkey: "Software\Classes\MDA.VmdMotion\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\Mda.App.exe"" --open ""%1"""; Tasks: associatemotions
-Root: HKCU; Subkey: "Software\Classes\Applications\Mda.App.exe\SupportedTypes"; ValueType: string; ValueName: ".vmd"; ValueData: ""; Flags: uninsdeletevalue; Tasks: associatemotions
-Root: HKCU; Subkey: "Software\Classes\.vpd\OpenWithProgids"; ValueType: string; ValueName: "MDA.VpdPose"; ValueData: ""; Flags: uninsdeletevalue; Tasks: associateposes
-Root: HKCU; Subkey: "Software\Classes\.vpd"; ValueType: string; ValueName: ""; ValueData: "MDA.VpdPose"; Tasks: associateposes; Check: CanClaimUnassignedExtension('.vpd')
-Root: HKCU; Subkey: "Software\Classes\MDA.VpdPose"; ValueType: string; ValueName: ""; ValueData: "MMD pose"; Flags: uninsdeletekey; Tasks: associateposes
-Root: HKCU; Subkey: "Software\Classes\MDA.VpdPose\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: """{app}\Mda.App.exe"",0"; Tasks: associateposes
-Root: HKCU; Subkey: "Software\Classes\MDA.VpdPose\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\Mda.App.exe"" --open ""%1"""; Tasks: associateposes
-Root: HKCU; Subkey: "Software\Classes\Applications\Mda.App.exe\SupportedTypes"; ValueType: string; ValueName: ".vpd"; ValueData: ""; Flags: uninsdeletevalue; Tasks: associateposes
-
 [Icons]
-Name: "{group}\MDA"; Filename: "{app}\Mda.App.exe"; WorkingDir: "{app}"; AppUserModelID: "MDA.MikuDanceAdvance"
-Name: "{autodesktop}\MDA"; Filename: "{app}\Mda.App.exe"; WorkingDir: "{app}"; AppUserModelID: "MDA.MikuDanceAdvance"; Tasks: desktopicon
+Name: "{group}\MDA"; Filename: "{app}\Mda.App.exe"; WorkingDir: "{app}"; AppUserModelID: "MDA.MikuDanceAdvance"; Flags: uninsneveruninstall; Check: CanWriteLink('{group}\MDA.lnk')
+Name: "{autodesktop}\MDA"; Filename: "{app}\Mda.App.exe"; WorkingDir: "{app}"; AppUserModelID: "MDA.MikuDanceAdvance"; Tasks: desktopicon; Flags: uninsneveruninstall; Check: CanWriteLink('{autodesktop}\MDA.lnk')
 
 [Run]
-Filename: "{app}\Mda.App.exe"; Description: "{cm:LaunchProgram,MDA}"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\Mda.App.exe"; Description: "{cm:LaunchProgram,MDA}"; Flags: nowait postinstall skipifsilent; Check: MayLaunch
 Filename: "{code:DefaultAppsSettingsUri}"; Description: "{cm:OpenDefaultApps}"; Flags: shellexec nowait postinstall skipifsilent; Check: NeedsDefaultAppsSettings
 
 ; Personal files are managed below with an ownership marker and explicit uninstall
@@ -221,7 +162,7 @@ english.associatepmm=MMD projects (.pmm)
 english.associatemodels=MMD models (.pmx / .pmd)
 english.associatemotions=MMD motions (.vmd)
 english.associateposes=MMD poses (.vpd)
-english.RelocationUninstallFailed=The previous MDA installation could not be removed. Close MDA and retry, or uninstall it before choosing a different folder.
+english.TransferFailed=Close MDA and retry with the same package, folder and components. Check the setup log for conflicting files, shortcuts or associations. Keep the backup folder intact.
 english.UserDataTitle=Settings, plugins, and autosave
 english.UserDataDescription=Choose a folder for MDA personal files, or keep the default.
 english.UserDataPrompt=Settings, plugins, recovery copies, temporary files, and logs are kept here in separate folders. Settings are retained. Old plugins stay at their original location and must be adapted and rebuilt for API 3. Projects, source models, and exported videos stay where they are. You can keep the default location, or choose an MDA-only folder on another drive. Uninstall keeps these files by default.
@@ -258,7 +199,7 @@ chinesesimplified.associatepmm=MMD 工程（.pmm）
 chinesesimplified.associatemodels=MMD 模型（.pmx / .pmd）
 chinesesimplified.associatemotions=MMD 动作（.vmd）
 chinesesimplified.associateposes=MMD 姿势（.vpd）
-chinesesimplified.RelocationUninstallFailed=无法移除原来的 MDA 安装。请关闭 MDA 后重试，或先卸载原安装，再选择其他文件夹。
+chinesesimplified.TransferFailed=请关闭 MDA，使用同一安装包、目录和组件重试。请在安装日志中查看文件、快捷方式或关联冲突，保留备份目录。
 japanese.SharedComponent=エディターと共通ファイル（FFmpeg を含む）
 japanese.ModernComponent=モダンエンジン（Direct3D 12 とアップスケーリング）
 japanese.FileAssociations=MDA で開くファイル形式
@@ -271,7 +212,7 @@ japanese.associatepmm=MMD プロジェクト（.pmm）
 japanese.associatemodels=MMD モデル（.pmx / .pmd）
 japanese.associatemotions=MMD モーション（.vmd）
 japanese.associateposes=MMD ポーズ（.vpd）
-japanese.RelocationUninstallFailed=以前の MDA を削除できませんでした。MDA を終了して再試行するか、以前のインストールをアンインストールしてから別のフォルダーを選択してください。
+japanese.TransferFailed=MDA を終了し、同じパッケージ、フォルダー、コンポーネントで再試行してください。ファイル、ショートカット、関連付けの競合はログで確認し、バックアップは残してください。
 japanese.UserDataTitle=設定・プラグイン・自動保存
 japanese.UserDataDescription=MDA 個人ファイルの保存先です。既定の場所も使えます。
 japanese.UserDataPrompt=設定、プラグイン、復元用コピー、一時ファイル、ログをここでフォルダー別に保存します。設定を保持します。旧プラグインは元の場所に残ります。API 3 への対応と再コンパイルが必要です。プロジェクト、元のモデル、書き出した動画は移動しません。通常は既定の場所で構いません。別のドライブを使う場合は MDA 専用フォルダーを選んでください。アンインストール時は既定で保持します。
@@ -312,12 +253,23 @@ const
   UserDataRegistryKey = 'Software\MDA\MikuDanceAdvance';
   UserDataMarkerName = '.mda-user-data.ini';
   UserDataAppId = 'MDA.MikuDanceAdvance';
+  LegacyEditor = 'Mmd.Modern.App.exe';
+  UninstallKey = 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{#SetupSetting("AppId")}_is1';
+  Classes = 'Software\Classes\';
+  OpenVerb = '\shell\open\command';
+  RegisteredApps = 'Software\RegisteredApplications';
+  Capabilities = 'Software\MDA\MikuDanceAdvance\Capabilities';
+  FriendlyName = 'MDA (MikuDance Advance)';
+  CheckShell = 0;
+  ApplyShell = 1;
+  RemoveShell = 2;
 
 var
   UserDataPage: TInputDirWizardPage;
   OriginalUserDataRoot, OriginalPreviousUserDataRoot: String;
   DeletePersonalFiles: Boolean;
-  InPlaceUpgrade: Boolean;
+  PreviousEntry: String;
+  Prepared, TransferComplete, AllowCurrent: Boolean;
   UninstallUserDataRoot: String;
 #ifdef HasClassic
   ClassicLicensePage: TOutputMsgMemoWizardPage;
@@ -367,6 +319,11 @@ end;
 
 function NeedsDefaultAppsSettings: Boolean;
 begin
+  if not TransferComplete then
+  begin
+    Result := False;
+    Exit;
+  end;
   Result := NeedsDefaultConfirmation('associatepma', '.pma') or
     NeedsDefaultConfirmation('associatepmc', '.pmc') or
     NeedsDefaultConfirmation('associatepmm', '.pmm') or
@@ -517,9 +474,7 @@ begin
   if FileExists(Root) or not HasNoUserDataReparsePoints(Root) or
     PathsOverlap(Root, InstallDir) then
     Exit;
-  if RegQueryStringValue(HKCU,
-    'Software\Microsoft\Windows\CurrentVersion\Uninstall\{#SetupSetting("AppId")}_is1',
-    'InstallLocation', PreviousInstallDir) and (PreviousInstallDir <> '') then
+  if RegQueryStringValue(HKCU, UninstallKey, 'InstallLocation', PreviousInstallDir) and (PreviousInstallDir <> '') then
     if PathsOverlap(Root, PreviousInstallDir) then
       Exit;
   Marker := AddBackslash(Root) + UserDataMarkerName;
@@ -647,120 +602,336 @@ begin
     RaiseException(CustomMessage('UserDataWriteFailed'));
 end;
 
-procedure RemoveManagedClassicFiles(AppRoot, Component, Files: String);
-var
-  ComponentRoot, Name, Target, Parent: String;
-  Separator: Integer;
+{ Reconcile only MDA's own values. Do not carry the old uninsdeletekey
+  instructions forward: a different handler can take over after setup. }
+function OpenCommand(Exe: String): String;
 begin
-  ComponentRoot := AppRoot;
-  if Component <> '' then
-    ComponentRoot := ExpandFileName(AddBackslash(AppRoot) + Component);
-  while Files <> '' do
+  Result := '"' + Exe + '" --open "%1"';
+end;
+
+function IconValue(Exe: String): String;
+begin
+  Result := '"' + Exe + '",0';
+end;
+
+function EditorPathMatches(Exe: String): Boolean;
+begin
+  Result := (AllowCurrent and (CompareText(Exe, ExpandConstant('{app}\Mda.App.exe')) = 0)) or
+    ((PreviousEntry <> '') and (CompareText(Exe, PreviousEntry) = 0));
+end;
+
+function ManagedCommand(Key: String; var Exe: String): Boolean;
+var
+  Command: String;
+begin
+  Result := False;
+  if not RegQueryStringValue(HKCU, Key + OpenVerb, '', Command) then Exit;
+  if Length(Command) <= Length(OpenCommand('')) then Exit;
+  Exe := Copy(Command, 2, Length(Command) - Length(OpenCommand('')));
+  Result := EditorPathMatches(Exe) and (CompareText(Command, OpenCommand(Exe)) = 0);
+end;
+
+procedure RemoveMatching(Key, Name, Expected: String);
+var
+  Value: String;
+begin
+  if RegQueryStringValue(HKCU, Key, Name, Value) and (CompareText(Value, Expected) = 0) then
   begin
-    Separator := Pos('|', Files);
-    if Separator = 0 then
+    if not RegDeleteValue(HKCU, Key, Name) then
+      RaiseException(CustomMessage('TransferFailed'));
+    if Key <> RegisteredApps then RegDeleteKeyIfEmpty(HKCU, Key);
+  end;
+end;
+
+procedure WriteSetupValue(Key, Name, Value: String);
+begin
+  if not RegWriteStringValue(HKCU, Key, Name, Value) then
+    RaiseException(CustomMessage('TransferFailed'));
+end;
+
+function ManagedIcon(Value: String): Boolean;
+var
+  Exe: String;
+begin
+  Result := False;
+  if Length(Value) <= Length(IconValue('')) then Exit;
+  Exe := Copy(Value, 2, Length(Value) - Length(IconValue('')));
+  Result := EditorPathMatches(Exe) and (CompareText(Value, IconValue(Exe)) = 0);
+end;
+
+function MatchesOrAbsent(Key, Name, Expected: String): Boolean;
+var
+  Value: String;
+begin
+  Result := not RegValueExists(HKCU, Key, Name) or
+    (RegQueryStringValue(HKCU, Key, Name, Value) and (CompareText(Value, Expected) = 0));
+end;
+
+procedure RemoveOpenCommand(Key, Exe: String);
+begin
+  RemoveMatching(Key + OpenVerb, '', OpenCommand(Exe));
+  RegDeleteKeyIfEmpty(HKCU, Key + '\shell\open');
+  RegDeleteKeyIfEmpty(HKCU, Key + '\shell');
+  RegDeleteKeyIfEmpty(HKCU, Key);
+end;
+
+procedure ReconcileType(Extension, ProgId, Description, Task: String; Mode: Integer);
+var
+  Key, Exe, AppKey, LegacyKey, DefaultKey, Candidates, Icon, Current: String;
+  Owned, Selected: Boolean;
+begin
+  Key := Classes + ProgId;
+  DefaultKey := Classes + Extension;
+  Candidates := DefaultKey + '\OpenWithProgids';
+  AppKey := Classes + 'Applications\Mda.App.exe';
+  LegacyKey := Classes + 'Applications\' + LegacyEditor;
+  Current := ExpandConstant('{app}\Mda.App.exe');
+  Selected := False;
+  if Mode <> RemoveShell then Selected := WizardIsTaskSelected(Task);
+  Owned := ManagedCommand(Key, Exe);
+  if Selected then
+  begin
+    if (RegKeyExists(HKCU, Key) and not Owned) or
+      (RegValueExists(HKCU, Key + '\DefaultIcon', '') and
+       (not RegQueryStringValue(HKCU, Key + '\DefaultIcon', '', Icon) or not ManagedIcon(Icon))) or
+      not MatchesOrAbsent(Key, '', Description) or
+      not MatchesOrAbsent(Candidates, ProgId, '') or
+      not MatchesOrAbsent(Capabilities + '\FileAssociations', Extension, ProgId) or
+      not MatchesOrAbsent(AppKey + '\SupportedTypes', Extension, '') then
+      RaiseException(CustomMessage('TransferFailed'));
+    if Mode = ApplyShell then
     begin
-      Name := Files;
-      Files := '';
-    end
-    else
-    begin
-      Name := Copy(Files, 1, Separator - 1);
-      Delete(Files, 1, Separator);
+      WriteSetupValue(Key + OpenVerb, '', OpenCommand(Current));
+      WriteSetupValue(Key, '', Description);
+      WriteSetupValue(Key + '\DefaultIcon', '', IconValue(Current));
+      WriteSetupValue(Candidates, ProgId, '');
+      WriteSetupValue(Capabilities + '\FileAssociations', Extension, ProgId);
+      WriteSetupValue(AppKey + '\SupportedTypes', Extension, '');
+      if CanClaimUnassignedExtension(Extension) then WriteSetupValue(DefaultKey, '', ProgId);
     end;
-    Target := AddBackslash(ComponentRoot) + Name;
-    if not HasNoUserDataReparsePoints(Target) then
-      RaiseException('Cannot safely remove the previous Classic file: ' + Target);
-    if FileExists(Target) and not DeleteFile(Target) then
-      RaiseException('Cannot remove the previous Classic file: ' + Target);
-    if Component <> '' then
+  end
+  else if Owned and (Mode <> CheckShell) then
+  begin
+    RemoveMatching(DefaultKey, '', ProgId);
+    RemoveMatching(Candidates, ProgId, '');
+    RemoveMatching(Capabilities + '\FileAssociations', Extension, ProgId);
+    RemoveMatching(Key + '\DefaultIcon', '', IconValue(Exe));
+    RemoveMatching(Key, '', Description);
+    RemoveOpenCommand(Key, Exe);
+  end;
+  if Mode <> CheckShell then
+  begin
+    if not Selected and ManagedCommand(AppKey, Exe) then
+      RemoveMatching(AppKey + '\SupportedTypes', Extension, '');
+    if ManagedCommand(LegacyKey, Exe) then
+      RemoveMatching(LegacyKey + '\SupportedTypes', Extension, '');
+  end;
+end;
+
+procedure ReconcileShell(Mode: Integer);
+var
+  AppKey, LegacyKey, Exe, Current, Value: String;
+  Selected, Owned, OwnsCapabilities: Boolean;
+begin
+  AppKey := Classes + 'Applications\Mda.App.exe';
+  LegacyKey := Classes + 'Applications\' + LegacyEditor;
+  Current := ExpandConstant('{app}\Mda.App.exe');
+  Selected := False;
+  if Mode <> RemoveShell then Selected := HasFileAssociationTasks;
+  Owned := ManagedCommand(AppKey, Exe);
+  OwnsCapabilities := RegQueryStringValue(HKCU, Capabilities, 'ApplicationIcon', Value) and
+    ManagedIcon(Value) and (Owned or ManagedCommand(LegacyKey, Exe));
+  if Selected and ((RegKeyExists(HKCU, AppKey) and not Owned) or
+    (RegValueExists(HKCU, Capabilities, 'ApplicationIcon') and not OwnsCapabilities) or
+    not MatchesOrAbsent(AppKey, 'FriendlyAppName', FriendlyName) or
+    not MatchesOrAbsent(Capabilities, 'ApplicationName', UserDataAppId) or
+    not MatchesOrAbsent(RegisteredApps, UserDataAppId, Capabilities)) then
+    RaiseException(CustomMessage('TransferFailed'));
+
+  if Selected and (Mode = ApplyShell) then
+  begin
+    WriteSetupValue(AppKey + OpenVerb, '', OpenCommand(Current));
+    WriteSetupValue(Capabilities, 'ApplicationIcon', IconValue(Current));
+  end;
+
+  ReconcileType('.pma', 'MDA.AdvanceProject', 'MDA Advance project', 'associatepma', Mode);
+  ReconcileType('.pmc', 'MDA.ClassicProject', 'MDA Classic project', 'associatepmc', Mode);
+  ReconcileType('.pmm', 'MDA.MmdProject', 'MMD project', 'associatepmm', Mode);
+  ReconcileType('.pmx', 'MDA.PmxModel', 'MMD PMX model', 'associatemodels', Mode);
+  ReconcileType('.pmd', 'MDA.PmdModel', 'MMD PMD model', 'associatemodels', Mode);
+  ReconcileType('.vmd', 'MDA.VmdMotion', 'MMD motion', 'associatemotions', Mode);
+  ReconcileType('.vpd', 'MDA.VpdPose', 'MMD pose', 'associateposes', Mode);
+  if Mode = CheckShell then Exit;
+  if Selected then
+  begin
+    WriteSetupValue(AppKey, 'FriendlyAppName', FriendlyName);
+    WriteSetupValue(RegisteredApps, UserDataAppId, Capabilities);
+    WriteSetupValue(Capabilities, 'ApplicationName', UserDataAppId);
+    if not RegValueExists(HKCU, Capabilities, 'ApplicationDescription') then
+      WriteSetupValue(Capabilities, 'ApplicationDescription', CustomMessage('AssociationDescription'));
+  end
+  else
+  begin
+    if OwnsCapabilities then
     begin
-      { RemoveDir never removes files; leave any unrecognized content untouched. }
-      Parent := ExtractFileDir(Target);
-      while CompareText(Parent, AppRoot) <> 0 do
-      begin
-        RemoveDir(Parent);
-        if CompareText(Parent, ComponentRoot) = 0 then
-          Break;
-        Parent := ExtractFileDir(Parent);
-      end;
+      RemoveMatching(RegisteredApps, UserDataAppId, Capabilities);
+      RemoveMatching(Capabilities, 'ApplicationName', UserDataAppId);
+      RemoveMatching(Capabilities, 'ApplicationIcon', Value);
+      RemoveMatching(Capabilities, 'ApplicationDescription', CustomMessage('AssociationDescription'));
     end;
+    if ManagedCommand(AppKey, Exe) then
+    begin
+      RemoveMatching(AppKey, 'FriendlyAppName', FriendlyName);
+      RemoveOpenCommand(AppKey, Exe);
+    end;
+  end;
+  if ManagedCommand(LegacyKey, Exe) then
+  begin
+    RemoveMatching(LegacyKey, 'FriendlyAppName', FriendlyName);
+    RemoveOpenCommand(LegacyKey, Exe);
+  end;
+end;
+
+function OwnedLink(Path: String; RequireCurrent: Boolean): Boolean;
+var
+  Shell, Link: Variant;
+  Target, WorkingDir, Arguments: String;
+begin
+  Result := False;
+  if not HasNoUserDataReparsePoints(Path) or not FileExists(Path) then Exit;
+  try
+    Shell := CreateOleObject('WScript.Shell');
+    Link := Shell.CreateShortcut(Path);
+    Target := Link.TargetPath;
+    WorkingDir := Link.WorkingDirectory;
+    Arguments := Link.Arguments;
+    Result := EditorPathMatches(Target) and (Arguments = '') and
+      (not RequireCurrent or (CompareText(Target, ExpandConstant('{app}\Mda.App.exe')) = 0)) and
+      (CompareText(WorkingDir, ExtractFileDir(Target)) = 0);
+  except
+    Log('Unrecognized shortcut: ' + Path);
+  end;
+end;
+
+function CanWriteLink(Path: String): Boolean;
+begin
+  Path := ExpandConstant(Path);
+  Result := HasNoUserDataReparsePoints(Path) and not DirExists(Path) and
+    (not FileExists(Path) or OwnedLink(Path, False));
+end;
+
+procedure RemoveLink(Path: String);
+begin
+  if OwnedLink(Path, False) and not DeleteFile(Path) then
+    RaiseException(CustomMessage('TransferFailed'));
+end;
+
+function Transfer(Phase: String): Boolean;
+var
+  Params, Classic: String;
+  Code: Integer;
+  Lines: TArrayOfString;
+begin
+  Classic := 'no';
+#ifdef HasClassic
+  if WizardIsComponentSelected('classic') then Classic := 'yes';
+#endif
+  Params := '-NoLogo -NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File "' +
+    ExpandConstant('{tmp}\transfer.ps1') + '" -Phase ' + Phase +
+    ' -Destination "' + NormalizeUserDataPath(WizardDirValue) + '" -ClassicSelection ' + Classic +
+    ' -PackageVersion "{#MdaVersion}"';
+  Result := Exec(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'), Params,
+    ExpandConstant('{tmp}'), SW_HIDE, ewWaitUntilTerminated, Code) and (Code = 0);
+  if not Result then
+  begin
+    Log('MDA transfer failed: ' + Phase + ' (' + IntToStr(Code) + ')');
+    if LoadStringsFromFile(ExpandConstant('{tmp}\transfer-error.txt'), Lines) then
+      if GetArrayLength(Lines) > 0 then Log(Lines[0]);
+  end;
+end;
+
+procedure RestorePrevious;
+begin
+  if Prepared then
+  begin
+    if not Transfer('Rollback') then Log('Retained MDA transfer for retry');
+    Prepared := False;
+  end;
+end;
+
+procedure DeinitializeSetup;
+begin
+  RestorePrevious;
+end;
+
+function PrepareTransfer: String;
+var
+  Lines: TArrayOfString;
+begin
+  Result := CustomMessage('TransferFailed');
+  if not IsPlainLocalUserDataPath(WizardDirValue) or
+    not HasNoUserDataReparsePoints(WizardDirValue) or
+    PathsOverlap(WizardDirValue, OriginalUserDataRoot) then Exit;
+  if (OriginalPreviousUserDataRoot <> '') and
+    PathsOverlap(WizardDirValue, OriginalPreviousUserDataRoot) then Exit;
+  if not FileExists(ExpandConstant('{tmp}\transfer.ps1')) then
+  begin
+    ExtractTemporaryFile('transfer.ps1');
+    ExtractTemporaryFile('mda-incoming.json');
+  end;
+  Prepared := True;
+  try
+    if not Transfer('Prepare') then Exit;
+    if not LoadStringsFromFile(ExpandConstant('{tmp}\previous.txt'), Lines) then Exit;
+    if GetArrayLength(Lines) <> 2 then Exit;
+    if Copy(Lines[0], 1, 6) <> 'entry=' then Exit;
+    PreviousEntry := Copy(Lines[0], 7, Length(Lines[0]));
+    AllowCurrent := Lines[1] = 'resume=True';
+    if (PreviousEntry <> '') and PathsOverlap(ExtractFileDir(PreviousEntry), UserDataPage.Values[0]) then Exit;
+    if not CanWriteLink('{group}\MDA.lnk') or
+      (WizardIsTaskSelected('desktopicon') and not CanWriteLink('{autodesktop}\MDA.lnk')) then Exit;
+    ReconcileShell(CheckShell);
+    Result := '';
+  finally
+    if Result <> '' then RestorePrevious;
   end;
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
-var
-  AppRoot: String;
 begin
   if CurStep = ssPostInstall then
   begin
-    if InPlaceUpgrade then
+    { Inno has published its new uninstall record. A partial installation now
+      needs a same-package retry, never an old/new mixture from rollback. }
+    Prepared := False;
+    AllowCurrent := True;
+    if not Transfer('Verify') or not OwnedLink(ExpandConstant('{group}\MDA.lnk'), True) or
+      (WizardIsTaskSelected('desktopicon') and not OwnedLink(ExpandConstant('{autodesktop}\MDA.lnk'), True)) then
+      RaiseException(CustomMessage('TransferFailed'));
+    ReconcileShell(ApplyShell);
+    if WizardIsTaskSelected('desktopicon') then
+      WriteSetupValue(UninstallKey, 'MdaDesktopTarget', ExpandConstant('{app}\Mda.App.exe'))
+    else
     begin
-      AppRoot := ExpandFileName(WizardDirValue);
-      RemoveManagedClassicFiles(AppRoot, '', '{#ClassicHostFiles}');
-#ifdef HasClassic
-      if not WizardIsComponentSelected('classic') then
-#endif
-      begin
-        RemoveManagedClassicFiles(AppRoot, '{#ClassicHostDir}', '{#ClassicHostFiles}');
-        RemoveManagedClassicFiles(AppRoot, '{#ClassicRuntimeDir}', '{#ClassicRuntimeFiles}');
-      end;
+      if PreviousEntry <> '' then RemoveLink(ExpandConstant('{autodesktop}\MDA.lnk'));
+      if RegValueExists(HKCU, UninstallKey, 'MdaDesktopTarget') then
+        RegDeleteValue(HKCU, UninstallKey, 'MdaDesktopTarget');
     end;
     SaveUserDataLocation;
+    if not Transfer('Commit') then RaiseException(CustomMessage('TransferFailed'));
+    TransferComplete := True;
   end;
 end;
 
-function RemoveRelocatedInstallation: String;
-var
-  UninstallKey, PreviousDir, PreviousCommand, PreviousUninstaller: String;
-  QuoteEnd, ResultCode: Integer;
+function MayLaunch: Boolean;
 begin
-  UninstallKey := 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{#SetupSetting("AppId")}_is1';
-  InPlaceUpgrade := False;
-  Result := '';
-  if not RegKeyExists(HKCU, UninstallKey) then
-    Exit;
-  Result := CustomMessage('RelocationUninstallFailed');
-  if not RegQueryStringValue(HKCU, UninstallKey, 'InstallLocation', PreviousDir) or (PreviousDir = '') then
-    Exit;
-  PreviousDir := AddBackslash(ExpandFileName(PreviousDir));
-  if CompareText(PreviousDir, AddBackslash(ExpandFileName(WizardDirValue))) = 0 then
-  begin
-    { Same-directory upgrades keep Inno's existing uninstall-log append flow. }
-    InPlaceUpgrade := FileExists(PreviousDir + 'Mda.App.exe');
-    Result := '';
-    Exit;
-  end;
-  if not RegQueryStringValue(HKCU, UninstallKey, 'UninstallString', PreviousCommand) then
-    Exit;
-  PreviousUninstaller := '';
-  if Copy(PreviousCommand, 1, 1) = '"' then
-  begin
-    QuoteEnd := Pos('"', Copy(PreviousCommand, 2, Length(PreviousCommand)));
-    if QuoteEnd > 0 then
-      PreviousUninstaller := Copy(PreviousCommand, 2, QuoteEnd - 1);
-  end;
-  if not FileExists(PreviousUninstaller) or
-    (CompareText(AddBackslash(ExtractFileDir(ExpandFileName(PreviousUninstaller))), PreviousDir) <> 0) or
-    (CompareText(Copy(ExtractFileName(PreviousUninstaller), 1, 5), 'unins') <> 0) or
-    (CompareText(ExtractFileExt(PreviousUninstaller), '.exe') <> 0) then
-    Exit;
-  { Official Exec supports a registered command line via '>':
-    https://jrsoftware.org/ishelp/topic_isxfunc_exec.htm
-    Let the original uninstall log remove only its tracked payload; never delete
-    the old directory recursively or touch user projects/preferences. }
-  Log('Removing previous MDA installation before relocation: ' + PreviousDir);
-  if not Exec('>', PreviousCommand + ' /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /KEEPUSERDATA=yes /LOG',
-    ExpandConstant('{tmp}'), SW_HIDE, ewWaitUntilTerminated, ResultCode) then
-  begin
-    Log('Previous MDA uninstaller could not start: ' + SysErrorMessage(ResultCode));
-    Exit;
-  end;
-  Log('Previous MDA uninstaller exit code: ' + IntToStr(ResultCode));
-  if (ResultCode <> 0) or RegKeyExists(HKCU, UninstallKey) or
-    FileExists(PreviousDir + 'Mda.App.exe') then
-    Exit;
-  Result := '';
+  Result := TransferComplete;
+end;
+
+function GetCustomSetupExitCode: Integer;
+begin
+  Result := 0;
+  if not TransferComplete then Result := 1;
 end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;
@@ -783,7 +954,14 @@ begin
     Result := CustomMessage('UserDataInvalid');
   { Refusing a Classic license must leave the previous installation intact. }
   if Result = '' then
-    Result := RemoveRelocatedInstallation;
+  begin
+    try
+      Result := PrepareTransfer;
+    except
+      Log(GetExceptionMessage);
+      Result := CustomMessage('TransferFailed');
+    end;
+  end;
 end;
 
 function InitializeUninstall: Boolean;
@@ -922,29 +1100,17 @@ begin
   end;
 end;
 
-procedure RemoveOwnedAssociationDefault(Extension, ProgId: String);
-var
-  CurrentDefault, CurrentCommand: String;
-begin
-  { Never erase another application's extension default, even if changed after install. }
-  if RegQueryStringValue(HKCU, 'Software\Classes\' + Extension, '', CurrentDefault) and
-    (CompareText(CurrentDefault, ProgId) = 0) and
-    RegQueryStringValue(HKCU, 'Software\Classes\' + ProgId + '\shell\open\command', '', CurrentCommand) and
-    (CompareText(CurrentCommand, ExpandConstant('"{app}\Mda.App.exe" --open "%1"')) = 0) then
-    RegDeleteValue(HKCU, 'Software\Classes\' + Extension, '');
-end;
-
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+var
+  DesktopTarget: String;
 begin
   if CurUninstallStep = usUninstall then
   begin
-    RemoveOwnedAssociationDefault('.pma', 'MDA.AdvanceProject');
-    RemoveOwnedAssociationDefault('.pmc', 'MDA.ClassicProject');
-    RemoveOwnedAssociationDefault('.pmm', 'MDA.MmdProject');
-    RemoveOwnedAssociationDefault('.pmx', 'MDA.PmxModel');
-    RemoveOwnedAssociationDefault('.pmd', 'MDA.PmdModel');
-    RemoveOwnedAssociationDefault('.vmd', 'MDA.VmdMotion');
-    RemoveOwnedAssociationDefault('.vpd', 'MDA.VpdPose');
+    AllowCurrent := True;
+    ReconcileShell(RemoveShell);
+    RemoveLink(ExpandConstant('{group}\MDA.lnk'));
+    if RegQueryStringValue(HKCU, UninstallKey, 'MdaDesktopTarget', DesktopTarget) and
+      EditorPathMatches(DesktopTarget) then RemoveLink(ExpandConstant('{autodesktop}\MDA.lnk'));
   end;
   if (CurUninstallStep = usPostUninstall) and DeletePersonalFiles then
     RemovePersonalFiles;
