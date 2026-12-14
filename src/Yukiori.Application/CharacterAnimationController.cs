@@ -475,6 +475,7 @@ public sealed partial class CharacterAnimationController : IDisposable
         if(!double.IsFinite(elapsedSeconds)||elapsedSeconds<0||elapsedSeconds>(softBodies is null?86400:10))throw new ArgumentOutOfRangeException(nameof(elapsedSeconds));
         RequireHealthyPhysics();
         if(frozenBoneWorlds is not null)throw new InvalidOperationException("Seek or reset the actor before resuming physics after a frozen attachment refresh.");
+        applyImpulses &= transition?.CanApplyImpulse(frame, baseMotion) ?? true;
         frame=Math.Min(frame,DurationFrames);
         if(physics is null)
         {

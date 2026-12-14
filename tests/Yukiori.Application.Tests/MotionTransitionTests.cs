@@ -184,6 +184,8 @@ public sealed class MotionTransitionTests
         AssertArm(actor, 0, 1, 0);
         Assert.Equal(0, actor.CurrentSample.Surface.Snapshot.GetVertex(3).Position.Z);
         Assert.Throws<ArgumentOutOfRangeException>(() => actor.SetMotionTransition(B(), uint.MaxValue, 1));
+        Assert.Throws<ArgumentOutOfRangeException>("targetStartFrame", () => actor.SetMotionTransition(B(), targetStartFrame: 9));
+        Assert.Throws<ArgumentOutOfRangeException>("targetStartFrame", () => actor.SetMotionTransition(empty, targetStartFrame: 1));
         Assert.Throws<NotSupportedException>(() => actor.SetMotionTransition(new() { BoneKeyframes = [Key("unknown", 0, default)] }));
         Assert.Equal(4u, actor.DurationFrames);
         actor.SampleAt(2);
@@ -197,11 +199,71 @@ public sealed class MotionTransitionTests
         Assert.Throws<ObjectDisposedException>(() => actor.SetMotionTransition(null));
     }
 
+    private static VmdMotion Kick(uint end, float weight) => new()
+    {
+        MorphKeyframes = [new() { MorphName = "kick", Weight = weight },
+            new() { MorphName = "kick", Frame = end, Weight = weight }]
+    };
+
     [Fact]
-    public void GroupsReachingFlipsOrImpulsesChangeSidesWithoutPartialCommands()
+    public void HoldingTheIncomingPoseDoesNotRepeatTheLastImpulse()
+    {
+        using var actor = Load(Kick(8, 0), ImpulseModel());
+        var backend = new TrackingSharedBackend();
+        actor.EnablePhysicsAt(backend, 0);
+        actor.SetMotionTransition(Kick(2, 1), 0, 4);
+        actor.SampleAt(1.75);
+        actor.Advance(2, 0);
+        Assert.Equal(0, backend.Steps);
+        Assert.Equal(0, backend.Bodies[0].Velocity.X);
+        for (int step = 1; step <= 3; step++)
+        {
+            actor.Advance(1.75 + step / 4d, 1d / 120);
+            Assert.Equal(step, backend.Steps);
+            Assert.Equal(Vector3.UnitX, Assert.Single(actor.MorphChannels.Impulses).TranslationVelocity);
+            Assert.Equal(1, backend.Bodies[0].Velocity.X);
+            Assert.Equal(step * (1f / 120), backend.GetBodyWorldTransform(0).Translation.X);
+        }
+        actor.ResetPhysics(1);
+        Assert.Equal(0, backend.Bodies[0].Velocity.X);
+        actor.Advance(2, 1d / 120, applyImpulses: false);
+        Assert.Equal(0, backend.Bodies[0].Velocity.X);
+        Assert.Single(actor.MorphChannels.Impulses);
+    }
+
+    [Fact]
+    public void OnlyTheSelectedSourceCanApplyAnImpulseThroughItsLastFrame()
+    {
+        using var actor = Load(Kick(1, .25f), ImpulseModel());
+        var backend = new TrackingSharedBackend();
+        actor.EnablePhysicsAt(backend, 0);
+        void Check(double frame, float display, float impulse)
+        {
+            actor.SampleAt(0);
+            actor.Advance(frame, 1d / 120);
+            Assert.Equal(display, Assert.Single(actor.MorphChannels.Impulses).TranslationVelocity.X);
+            Assert.Equal(impulse, backend.Bodies[0].Velocity.X);
+        }
+
+        Check(2, .25f, .25f); // No schedule: preserve the existing clamped Advance.
+        actor.SetMotionTransition(Kick(5, 1), 1, 4, 3);
+        Check(1, .25f, .25f);
+        Check(Math.BitIncrement(1), .25f, 0);
+        Check(Math.BitDecrement(3), .25f, 0);
+        Check(3, 1, 1);
+        Check(Math.BitIncrement(3), 1, 0); // Adding the phase first would round back to 5.
+        actor.SetMotionTransition(Kick(1, 1), 0, 4);
+        Check(2, 1, 0);
+        actor.SetMotionTransition(Kick(5, 1), 4, 0, 5);
+        Check(Math.BitDecrement(4), .25f, 0);
+        Check(4, 1, 1);
+        Check(Math.BitIncrement(4), 1, 0); // Even past the entire schedule.
+    }
+
+    private static PmxModel ImpulseModel()
     {
         var triangle = SharedPhysicsFixture.Model();
-        var model = new PmxModel
+        return new PmxModel
         {
             Header = new() { Version = 2.1f, HeaderDataSize = 8, TextEncoding = PmxTextEncoding.Utf8, AdditionalUvCount = 0,
                 VertexIndexSize = 1, TextureIndexSize = 1, MaterialIndexSize = 1, BoneIndexSize = 1, MorphIndexSize = 1, RigidBodyIndexSize = 1 },
@@ -221,7 +283,12 @@ public sealed class MotionTransitionTests
                     GroupOffsets = [new(3, 1)] }
             ]
         };
-        using var actor = Load(new(), model);
+    }
+
+    [Fact]
+    public void GroupsReachingFlipsOrImpulsesChangeSidesWithoutPartialCommands()
+    {
+        using var actor = Load(new(), ImpulseModel());
         actor.SetMotionTransition(new() { MorphKeyframes = [
             new() { MorphName = "face", Weight = 1 }, new() { MorphName = "kick", Weight = 1 }
         ] }, durationFrames: 4);

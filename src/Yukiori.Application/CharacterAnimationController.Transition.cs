@@ -40,6 +40,11 @@ public sealed partial class CharacterAnimationController
         // Select by time: the float weight may round to 0.5 just before the midpoint.
         internal bool UsesTarget(double frame) => frame >= Start + Duration * 0.5;
 
+        // Compare on the original timeline. Adding Phase to a fractional sample can round
+        // the first instant past the end back onto the last key.
+        internal bool CanApplyImpulse(double frame, BoundMotion source)
+            => frame <= (UsesTarget(frame) ? (double)Start + (Target.Duration - Phase) : source.Duration);
+
         internal double TargetFrame(double frame) => Math.Min(Phase + (frame - Start), Target.Duration);
 
         internal (BoneMotionLayer, double, float)? BonesAt(double frame)
@@ -63,10 +68,13 @@ public sealed partial class CharacterAnimationController
     /// All times are source frames. Pass null to return to the original motion.</summary>
     /// <remarks>
     /// At startFrame the incoming motion starts at targetStartFrame. The original keeps its own clock.
+    /// A targetStartFrame beyond the target's final frame is rejected without replacing the schedule.
     /// Both hold their endpoints. The blend uses smoothstep over durationFrames, or cuts immediately for zero.
     /// DurationFrames ends when both the blend and the remaining target motion have finished.
     /// Missing base tracks fade to rest. The optional bone layer runs once on the resulting pose.
     /// IK switches, visibility and morph roots reaching a Flip or impulse change sides at the midpoint.
+    /// Advance applies impulses only through the selected motion's last frame, even if its
+    /// final pose and displayed impulse commands are held longer.
     /// Other morph roots blend before expansion. Diagnostics and MatchedMorphTrackCount describe the original binding.
     /// Replacing the schedule does not freeze an interrupted blend or change the current display.
     /// SampleAt seeks and resets physics. Advance keeps history and requires forward playback with rigid physics.
@@ -78,7 +86,9 @@ public sealed partial class CharacterAnimationController
         if (target is not null)
         {
             var (motion, clip) = BindMotion(target, allowEmptyMotion: true);
-            uint remaining = motion.Duration - Math.Min(targetStartFrame, motion.Duration);
+            if (targetStartFrame > motion.Duration)
+                throw new ArgumentOutOfRangeException(nameof(targetStartFrame));
+            uint remaining = motion.Duration - targetStartFrame;
             uint length = Math.Max(durationFrames, remaining);
             if (length > uint.MaxValue - startFrame)
                 throw new ArgumentOutOfRangeException(nameof(startFrame), "The transition timeline exceeds the source frame range.");
