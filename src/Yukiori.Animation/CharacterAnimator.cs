@@ -703,10 +703,13 @@ public sealed class CharacterAnimator
         if (options?.BoneLayer is not (var layer, var weight) || layer.Track(rig.Bones[index].Name) is not { } track)
             return EvaluateBaseBone(index, frame, transition, window);
 
-        var overlay = EvaluateTrack(track, frame, layer.CurveOwnership, window);
-        if (weight == 1) return overlay;
+        var reference = layer.Reference(track);
+        var overlay = EvaluateTrack(track, frame, layer.CurveOwnership, window, additive: reference.HasValue);
+        if (reference is null && weight == 1) return overlay;
         var source = EvaluateBaseBone(index, frame, transition, window);
-        return BlendLocal(source, overlay, weight, transitioning: transition is { IsBlending: true });
+        return reference is { } origin
+            ? AddLocal(source, overlay, origin, weight)
+            : BlendLocal(source, overlay, weight, transitioning: transition is { IsBlending: true });
     }
 
     private (Vector3 Translation, Quaternion Rotation) EvaluateBaseBone(int index, double frame,
@@ -739,8 +742,40 @@ public sealed class CharacterAnimator
         return (Vector3.Lerp(source.Translation, target.Translation, weight), rotation);
     }
 
-    private static (Vector3 Translation, Quaternion Rotation) EvaluateTrack(BoneTrack? track, double frame,
-        SegmentCurveOwnership ownership, OutsideParentTrackWindow? window)
+    private static (Vector3, Quaternion) AddLocal((Vector3 Translation, Quaternion Rotation) source,
+        (Vector3 Translation, Quaternion Rotation) layer, BoneLocalTransform reference, float weight)
+    {
+        // A finite pair of offsets can have a difference outside the float range.
+        static float Add(float value, float current, float origin, float weight)
+            => current == origin ? value : (float)(value + ((double)current - origin) * weight);
+
+        var translation = new Vector3(
+            Add(source.Translation.X, layer.Translation.X, reference.Translation.X, weight),
+            Add(source.Translation.Y, layer.Translation.Y, reference.Translation.Y, weight),
+            Add(source.Translation.Z, layer.Translation.Z, reference.Translation.Z, weight));
+        if (!AnimationValidation.Finite(translation))
+            throw new InvalidOperationException("The additive layer produced a non-finite translation.");
+
+        var rotation = AdditiveArcEnd(reference.Rotation, layer.Rotation);
+        if (rotation == reference.Rotation) return (translation, source.Rotation);
+        var delta = Quaternion.Normalize(Quaternion.Conjugate(reference.Rotation) * rotation);
+        if (weight < 1) delta = Quaternion.Slerp(Quaternion.Identity, delta, weight);
+        return (translation, Quaternion.Normalize(source.Rotation * delta));
+    }
+
+    // Use the same arc for sampling additive keys and weighting their local difference.
+    // At exactly 180 degrees choose the relative axis with a positive first nonzero component.
+    private static Quaternion AdditiveArcEnd(Quaternion start, Quaternion end)
+    {
+        float dot = Quaternion.Dot(start, end);
+        if (dot != 0) return dot < 0 ? -end : end;
+        var axis = Quaternion.Conjugate(start) * end;
+        float first = axis.X != 0 ? axis.X : axis.Y != 0 ? axis.Y : axis.Z;
+        return first < 0 ? -end : end;
+    }
+
+    internal static (Vector3 Translation, Quaternion Rotation) EvaluateTrack(BoneTrack? track, double frame,
+        SegmentCurveOwnership ownership, OutsideParentTrackWindow? window, bool additive = false)
     {
         if (track is null || track.KeyArray.Length == 0) return (Vector3.Zero, Quaternion.Identity);
         var keys = track.KeyArray;
@@ -773,7 +808,9 @@ public sealed class CharacterAnimator
             Blend(a.Translation.X, b.Translation.X, curves.X.Evaluate(progress)),
             Blend(a.Translation.Y, b.Translation.Y, curves.Y.Evaluate(progress)),
             Blend(a.Translation.Z, b.Translation.Z, curves.Z.Evaluate(progress)));
-        var rotation = Quaternion.Normalize(Quaternion.Slerp(a.Rotation, b.Rotation, (float)curves.Rotation.Evaluate(progress)));
+        var end = additive ? AdditiveArcEnd(a.Rotation, b.Rotation) : b.Rotation;
+        var rotation = additive && end == a.Rotation ? a.Rotation
+            : Quaternion.Normalize(Quaternion.Slerp(a.Rotation, end, (float)curves.Rotation.Evaluate(progress)));
         return (translation, rotation);
     }
 
