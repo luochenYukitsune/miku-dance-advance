@@ -1,3 +1,4 @@
+using System.Runtime.Loader;
 using Mda.App;
 using Yukiori.ViewOutput;
 using Xunit;
@@ -7,17 +8,35 @@ namespace Mda.Integration.Tests;
 public sealed class EditorRuntimeProbeContractTests
 {
     [Fact]
-    public void ProductEvidenceRequiresBothRootsAndTheOriginalPublishedBytes()
+    public void ProductEvidenceRequiresBothRootsAndTheOriginalPublishedBytes() => VerifyPublishedBytes();
+
+    [Fact]
+    public void UnloadingAnotherFixtureDoesNotChangeTheProbeSample()
+    {
+        // Unload requests collection. A different test can still observe the assembly afterwards.
+        var context = new AssemblyLoadContext(null, isCollectible: true);
+        var copy = context.LoadFromAssemblyPath(Path.Combine(AppContext.BaseDirectory, "Yukiori.ViewOutput.dll"));
+        context.Unload();
+
+        Assert.Contains(copy, AppDomain.CurrentDomain.GetAssemblies());
+        VerifyPublishedBytes();
+        GC.KeepAlive(copy);
+    }
+
+    private static void VerifyPublishedBytes()
     {
         string root = AppContext.BaseDirectory;
         string[] names = ["Mda.App", "Yukiori.ViewOutput", "Yukiori.Rendering.D3D12"];
         var expected = names.Select(name => Path.Combine(root, name + ".dll"))
             .ToDictionary(path => path, path => Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(path))));
-        EditorProductAssembly.ResolveRequired();
-        var loaded = EditorProductAssembly.Capture();
-        var targets = loaded.Where(a => names.Contains(a.Name)).ToArray();
+        // The shared test worker also hosts plugins whose directories can move after Unload().
+        var required = EditorProductAssembly.ResolveRequired();
+        var targets = EditorProductAssembly.Capture(required);
         Assert.Equal(names.Order(), targets.Select(a => a.Name).Order());
         EditorProductAssembly.Verify(targets, root, expected);
+        var withDependency = EditorProductAssembly.Capture([.. required, System.Reflection.Assembly.Load("Yukiori.Core")]);
+        Assert.Contains(withDependency, item => item.Name == "Yukiori.Core");
+        Assert.Throws<InvalidOperationException>(() => EditorProductAssembly.Verify(withDependency, root, expected));
         Assert.False(EditorProductAssembly.IsProduct("MdaX.App"));
         Assert.False(EditorProductAssembly.IsProduct("YukioriX.Core"));
 

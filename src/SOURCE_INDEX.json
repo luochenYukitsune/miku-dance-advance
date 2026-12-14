@@ -1,6 +1,6 @@
 ﻿{
     "schemaVersion":  1,
-    "generatedAtUtc":  "2026-12-14T06:02:45.5834994Z",
+    "generatedAtUtc":  "2026-12-14T07:01:22.8886005Z",
     "repositoryRoot":  ".",
     "productModules":  [
                            "MMD核心",
@@ -13778,8 +13778,8 @@
                                                     "GUI"
                                                 ],
                       "kind":  "csharp",
-                      "bytes":  5134,
-                      "sha256":  "135db34cff21702eea56819fe6f514e8119157da1fb351bce030311b075077f5",
+                      "bytes":  6143,
+                      "sha256":  "ead921891f7f26bd3bd4c0462f4e7046a2a42f0159901dc7874a44b23ee97fa8",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
@@ -26116,8 +26116,8 @@
                                 "project":  "Mda.App",
                                 "role":  "verification-only",
                                 "productModule":  "GUI",
-                                "bytes":  5955,
-                                "sha256":  "56ae53843ad26b46cf472074fe7c0ba726522962a54339663354a6c181ee99d2"
+                                "bytes":  6145,
+                                "sha256":  "ed1090de5860bc7c028c0c17b1032794e5cff3896717b41cab2579cc8587ef66"
                             },
                             {
                                 "path":  "scripts/probes/EditorShellProbe.cs",
