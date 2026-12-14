@@ -138,7 +138,9 @@ internal static class EditorStartupPresentationProbe
         window = NewWindow(language, theme); window.Show(); PumpLayout();
         var dots = Find<LoadingDots>("StartupDots");
         bool actualAnimationPreference = dots.AnimationsEnabled;
-        WaitUntil(BrandSettled, "the logo entrance completes");
+        // Waiting for a real operation can keep the masked sweep attached after the entrance.
+        var signature = Find<StackPanel>("BrandSignature");
+        WaitUntil(() => signature.Opacity == 1, "the signature entrance completes");
         Assert(window.Width == 440 && window.Height == 284 && Math.Abs(window.Bounds.Width - 440) <= .5 && Math.Abs(window.Bounds.Height - 284) <= .5,
             label + ": real undecorated startup client remains 440 by 284 DIPs");
         Assert(window.RequestedThemeVariant == (theme == 0 ? ThemeVariant.Dark : ThemeVariant.Light)
@@ -151,9 +153,9 @@ internal static class EditorStartupPresentationProbe
         var status = Find<TextBlock>("StartupStatus"); var hint = Find<TextBlock>("EscapeHint");
         Assert(WithinWindow(title) && RootBounds(title).Bottom <= 32.5 && WithinWindow(close) && RootBounds(close).Bottom <= 32.5
             && !RootBounds(title).Intersects(RootBounds(close)), label + ": title and close button fit the 32-DIP top rail without overlap");
-        Assert(WithinWindow(brand) && WithinWindow(logo) && logo.Background is ImageBrush { Source: not null }
+        Assert(WithinWindow(brand) && WithinWindow(logo) && WithinWindow(signature)
             && logo.Bounds.Width == 300 && logo.Bounds.Height == 138 && logo.Opacity == 1,
-            label + ": the actual branded image is visible at its intended size after its brief entrance");
+            label + ": the logo and signature fit after the entrance");
         Assert(window.GetVisualDescendants().OfType<LoadingDots>().SequenceEqual([dots]) && dots.IsActive && WithinWindow(dots),
             label + ": StartupDots is the single truthful active five-dot control");
         Assert(Text(status) == Catalog(language, "Mda.Text.380bd4398b9e") && Text(hint) == Catalog(language, "Mda.Text.412bd6bd4b88")
@@ -163,17 +165,19 @@ internal static class EditorStartupPresentationProbe
             label + ": dot, localized status and Escape hint fit the bottom rail without collision");
         CheckTextFits(title, label); CheckTextFits(status, label); CheckTextFits(hint, label); CheckButtonFits(close, label);
         var animationSamples = SampleDots(dots, 5);
-        Assert(logo.Opacity == 1 && BrandSettled() && LocalAnimatedControls().All(value => ReferenceEquals(value, dots)),
-            label + ": logo stays still and only StartupDots retains a continuous local animation after entrance");
+        Assert(logo.Opacity == 1 && signature.Opacity == 1 && LocalAnimatedControls().All(value => ReferenceEquals(value, dots)),
+            label + ": signature stays visible and only StartupDots has a continuous property animation");
         if (actualAnimationPreference)
             Assert(ClockRunning(dots) && animationSamples.Distinct().Count() >= 2, label + ": enabled native dot progress changes across real render frames");
         else Assert(ClockStopped(dots) && animationSamples.All(value => value == 0), label + ": actual reduced-motion preference starts with steady active dots");
         Capture(label + "-startup-controls.png");
-        dots.AnimationsEnabled = false; PumpFrames(3);
+        dots.AnimationsEnabled = false;
+        Assert(BrandSettled(), label + ": disabling motion immediately restores the original image brush");
+        PumpFrames(3);
         var steady = SampleDots(dots, 3);
         Assert(dots.IsActive && ClockStopped(dots) && steady.All(value => value == 0), label + ": disabling animations keeps an active static indicator with no clock");
         dots.AnimationsEnabled = actualAnimationPreference; PumpFrames(3);
-        Assert(dots.AnimationsEnabled == actualAnimationPreference && dots.IsActive
+        Assert(BrandSettled() && dots.AnimationsEnabled == actualAnimationPreference && dots.IsActive
             && (actualAnimationPreference ? ClockRunning(dots) : ClockStopped(dots)), label + ": the control restores the actual animation preference");
 
         const string marker = "owned-startup-presentation-error-marker";
