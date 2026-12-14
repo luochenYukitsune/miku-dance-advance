@@ -10,6 +10,8 @@ title: 从源码构建
 
 ## 1. 开发环境与仓库组成
 
+验证无界面的单角色本地 NuGet 包及可选物理、Modern 离屏与插件，请参阅[仓外消费示例](../../scripts/sdk/README.md)。
+
 MDA 面向 Windows x64 平台开发，托管部分使用 C# / .NET 10 与 Avalonia 11，解决方案入口为仓库根目录的 `Yukiori.slnx`，SDK 版本由 [global.json](https://github.com/luochenYukitsune/miku-dance-advance/blob/main/global.json) 固定为 `.NET SDK 10.0.102`。
 
 公开源码仓库包含：

@@ -1,0 +1,14 @@
+<Project>
+  <!-- Applies only to this local pack invocation. Stage one architecture explicitly. -->
+  <PropertyGroup>
+    <LocalAssets>$(ModernCacheRoot)/$(MSBuildProjectName)</LocalAssets>
+    <PackageLicenseFile>LICENSE</PackageLicenseFile>
+  </PropertyGroup>
+  <ItemGroup>
+    <Content Include="$(MSBuildProjectDirectory)/../../LICENSE;$(MSBuildProjectDirectory)/../../THIRD_PARTY_NOTICES.md"
+             Pack="true" PackagePath="/" />
+    <Content Include="$(MSBuildProjectDirectory)/LICENSE.*.txt" Pack="true" PackagePath="notices/" />
+    <Content Include="$(LocalAssets)/*.dll;$(LocalAssets)/*.exe;$(LocalAssets)/LICENSE-*.txt"
+             Pack="true" PackagePath="runtimes/win-x64/native/" />
+  </ItemGroup>
+</Project>
