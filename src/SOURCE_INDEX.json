@@ -1,6 +1,6 @@
 ﻿{
     "schemaVersion":  1,
-    "generatedAtUtc":  "2026-12-14T03:17:22.8546564Z",
+    "generatedAtUtc":  "2026-12-14T03:22:54.2813262Z",
     "repositoryRoot":  ".",
     "productModules":  [
                            "MMD核心",
@@ -13752,8 +13752,8 @@
                                                     "GUI"
                                                 ],
                       "kind":  "csharp",
-                      "bytes":  5112,
-                      "sha256":  "cc09c30c34a82d97e30630f9d5e315c82102a44f84b56d32cc5494a5be844912",
+                      "bytes":  5134,
+                      "sha256":  "135db34cff21702eea56819fe6f514e8119157da1fb351bce030311b075077f5",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
@@ -14472,8 +14472,8 @@
                                                     "GUI"
                                                 ],
                       "kind":  "csharp",
-                      "bytes":  9141,
-                      "sha256":  "3f7cddadf0b7cafc16a7f187f2d3a56b303d766dae5643d8d4e9e92fdf9fdbcc",
+                      "bytes":  9413,
+                      "sha256":  "e6c7c655745d4a82604cbf62cc828ff49f4606a524252506e8d2da5bf4427d1c",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
@@ -25978,8 +25978,8 @@
                                 "project":  "Mda.App",
                                 "role":  "product-support",
                                 "productModule":  "GUI",
-                                "bytes":  39173,
-                                "sha256":  "af5950ec5c3b114801c3402210f0951dba6a075df750b18450377a4a2bb9abc3"
+                                "bytes":  39149,
+                                "sha256":  "4e3ff15bdcfe624fd7d965691264509d5b48f2e6b6935868b0e9815ce3a144f9"
                             },
                             {
                                 "path":  "scripts/package-source.ps1",

@@ -95,7 +95,7 @@ foreach ($file in $publishedFiles) {
         $file.Extension -ieq '.pdb' -or
         $component -eq 'LooseClassicNative' -or
         (-not $includeClassic -and $component -in @('ClassicRuntime', 'ClassicHost')) -or
-        $file.Name -match '^(Mmd\.Modern|Yukiori|Mda)\.(Demo|Smoke)\.') {
+        (Test-ExcludedEditorBinary $file.Name)) {
         $excluded.Add($rel)
         continue
     }

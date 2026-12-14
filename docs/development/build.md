@@ -27,6 +27,12 @@ MDA 面向 Windows x64 平台开发，托管部分使用 C# / .NET 10 与 Avalon
 
 ---
 
+### 迁移自定义启动与构建脚本
+
+- 将自行维护的快捷方式、批处理和自动化任务里的 `Mmd.Modern.App.exe` 改为安装目录下的 `Mda.App.exe`。不提供旧名转发器。打开指定工程时仍使用 `& (Join-Path $installDir 'Mda.App.exe') --open $projectPath`，两个变量分别传入安装目录和工程路径。
+- 构建脚本改用 `Yukiori.slnx` 和 `src/Mda.App/Mda.App.csproj`，从新输出目录取文件。共享库使用 `Yukiori.*`，编辑器、Classic 兼容层和内置插件使用 `Mda.*`。按解决方案中的项目名调整筛选与引用。自定义运行配置中的并行蒙皮键改为 `Yukiori.Animation.ParallelSkinning.Degree`，并行预览等应用层键改用 `Yukiori.Application.` 前缀。
+- 工程格式、扩展键和用户数据目录保持原值。用编辑器导入支持的旧工程并另存为新文件，保留原件。旧插件须按[迁移说明](plugins/migration-and-troubleshooting.md)重新编译。
+
 ## 2. 编译托管代码与示例插件
 
 先安装 `.NET SDK 10.0.102`，在仓库根目录打开 PowerShell 执行：

@@ -11,8 +11,8 @@ public sealed class EditorRuntimeProbeContractTests
     {
         string root = AppContext.BaseDirectory;
         string[] names = ["Mda.App", "Yukiori.ViewOutput", "Yukiori.Rendering.D3D12"];
-        var expected = names.ToDictionary(name => Path.Combine(root, name + ".dll"),
-            path => Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(path))));
+        var expected = names.Select(name => Path.Combine(root, name + ".dll"))
+            .ToDictionary(path => path, path => Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(path))));
         EditorProductAssembly.ResolveRequired();
         var loaded = EditorProductAssembly.Capture();
         var targets = loaded.Where(a => names.Contains(a.Name)).ToArray();

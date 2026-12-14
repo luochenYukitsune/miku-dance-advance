@@ -61,7 +61,7 @@ function Test-ExcludedPublishFile([string]$RelativePath) {
         $component -in @('ClassicRuntime', 'LooseClassicNative') -or
         ($component -eq 'ClassicHost' -and -not $includeClassic) -or
         [IO.Path]::GetExtension($RelativePath) -eq '.pdb' -or
-        $fileName -match '^(Mmd\.Modern|Yukiori|Mda)\.(Demo|Smoke)\.'
+        (Test-ExcludedEditorBinary $fileName)
 }
 function Assert-ReleasePayloadBinding([object[]]$BoundFiles) {
     $publishFiles = @{}

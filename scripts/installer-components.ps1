@@ -25,6 +25,12 @@ $script:classicComponentRequiredFiles = @(
 )
 $script:mikuDanceStudioNotice = $installerComponentSections.Shared.MikuDanceStudioNotice
 
+# Never ship a second editor entry from a reused publish directory.
+function Test-ExcludedEditorBinary([string]$FileName) {
+    return $FileName -match '^Mmd\.Modern\.App\.(exe|dll|deps\.json|runtimeconfig\.json)$' -or
+        $FileName -match '^(Mmd\.Modern|Yukiori|Mda)\.(Demo|Smoke)\.'
+}
+
 function Get-InstallerFileComponent([string]$RelativePath) {
     $relative = $RelativePath.Replace('\', '/')
     $name = [IO.Path]::GetFileName($relative)

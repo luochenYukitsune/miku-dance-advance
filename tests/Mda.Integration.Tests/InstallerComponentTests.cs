@@ -15,6 +15,11 @@ public sealed class InstallerComponentTests
     [InlineData(false, HostDll, true)]
     [InlineData(false, "tools/classic/classic-runtime.json", true)]
     [InlineData(false, "Mda.App.dll", false)]
+    [InlineData(true, "Mda.App.exe", false)]
+    [InlineData(true, "Mmd.Modern.App.exe", true)]
+    [InlineData(false, "Mmd.Modern.App.dll", true)]
+    [InlineData(false, "Mmd.Modern.App.runtimeconfig.json", true)]
+    [InlineData(true, "Mmd.Modern.App.deps.json", true)]
     public void PackageEditorSelectsPublishFilesByComponent(bool full, string relative, bool excluded)
     {
         RunPowerShell("""
