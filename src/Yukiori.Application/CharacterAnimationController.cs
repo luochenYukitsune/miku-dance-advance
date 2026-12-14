@@ -408,7 +408,11 @@ public sealed partial class CharacterAnimationController : IDisposable
             try { previous?.Dispose(); }
             catch(Exception error) { physicsCleanupDiagnostics.Add("Previous rigid backend cleanup failed after replacement: "+error.Message); }
         }
-        catch{candidate?.Dispose();if(!transferred)backend.Dispose();throw;}
+        catch (Exception error)
+        {
+            PhysicsCleanup.DisposeAfterFailure(transferred ? candidate : backend, error);
+            throw;
+        }
     }
     public void DisablePhysics()
     {

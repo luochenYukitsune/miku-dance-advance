@@ -102,7 +102,7 @@ public sealed class CharacterPhysicsSession : IDisposable
                 Reset(initial);
             }
         }
-        catch { backend.Dispose(); throw; }
+        catch (Exception error) { PhysicsCleanup.DisposeAfterFailure(backend, error); throw; }
     }
 
     public void Reset(ReadOnlySpan<Matrix4x4> animatedBoneWorlds)

@@ -61,9 +61,9 @@ public sealed class CharacterPhysicsPlayback : IDisposable
                 && body.Mode is PhysicsBodyMode.Dynamic or PhysicsBodyMode.DynamicAligned)
                 .Select(body => body.BoneIndex).Distinct().ToArray();
         }
-        catch
+        catch (Exception error)
         {
-            backend.Dispose();
+            PhysicsCleanup.DisposeAfterFailure(backend, error);
             throw;
         }
         // CharacterPhysicsSession disposes the backend itself if its initial Reset fails.

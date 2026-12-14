@@ -1,6 +1,6 @@
 ﻿{
     "schemaVersion":  1,
-    "generatedAtUtc":  "2026-12-14T07:01:22.8886005Z",
+    "generatedAtUtc":  "2026-12-14T10:10:02.9561896Z",
     "repositoryRoot":  ".",
     "productModules":  [
                            "MMD核心",
@@ -58,16 +58,16 @@
                      "cache":  "../.dev-cache"
                  },
     "coverage":  {
-                     "expectedCsharpAndProjectFiles":  1752,
-                     "indexedCsharpAndProjectFiles":  1752,
+                     "expectedCsharpAndProjectFiles":  1754,
+                     "indexedCsharpAndProjectFiles":  1754,
                      "missing":  [
 
                                  ],
                      "extra":  [
 
                                ],
-                     "srcCsharpAndProjectFiles":  831,
-                     "testCsharpAndProjectFiles":  903,
+                     "srcCsharpAndProjectFiles":  832,
+                     "testCsharpAndProjectFiles":  904,
                      "sourceProjectCount":  20,
                      "testProjectCount":  11,
                      "toolProjectCount":  2,
@@ -142,7 +142,7 @@
                                                    ],
                          "purpose":  "刚体/关节定义、后端接口、固定步与骨骼同步",
                          "status":  "partial-implementation; evidence-is-scoped",
-                         "sourceAndProjectFileCount":  9,
+                         "sourceAndProjectFileCount":  10,
                          "projectReferences":  [
 
                                                ],
@@ -252,7 +252,7 @@
                                                    ],
                          "purpose":  "跨模块核心、物理、效果、D3D12 GPU、App和集成测试",
                          "status":  "partial-implementation; evidence-is-scoped",
-                         "sourceAndProjectFileCount":  558,
+                         "sourceAndProjectFileCount":  559,
                          "projectReferences":  [
                                                    "src/Yukiori.Core/Yukiori.Core.csproj",
                                                    "src/Yukiori.Animation/Yukiori.Animation.csproj",
@@ -5378,8 +5378,8 @@
                                                     "MMD核心"
                                                 ],
                       "kind":  "csharp",
-                      "bytes":  45643,
-                      "sha256":  "f4cb567cba2d536b5df44951358148fd5383184666b37c6f2cac3916a10075a6",
+                      "bytes":  45727,
+                      "sha256":  "8527974f341ed4b20f81306234de76ec1adf1862e454b846caa6285283ffab2a",
                       "verificationStatus":  "source-hash-recorded; see-current-stage-for-tested-scope"
                   },
                   {
@@ -5469,8 +5469,8 @@
                                                     "MMD核心"
                                                 ],
                       "kind":  "csharp",
-                      "bytes":  11296,
-                      "sha256":  "06ea9d89d8143c0bcffa80e50fc7c9cd0700ec8136a8fb419cf7b2afb62f7e37",
+                      "bytes":  11347,
+                      "sha256":  "fe392ba958263a731d6daa55d1d3935d5aac20a4ebf85e3701b2e8700e4c961d",
                       "verificationStatus":  "source-hash-recorded; see-current-stage-for-tested-scope"
                   },
                   {
@@ -8433,8 +8433,8 @@
                                                     "MMD核心"
                                                 ],
                       "kind":  "csharp",
-                      "bytes":  8417,
-                      "sha256":  "7270ee9cc0ff54940c573dfa1bb608dc386cdf1511e55d329b83fe71b7f74c18",
+                      "bytes":  8989,
+                      "sha256":  "aa9d669ab37107be566b9000c7b5814800b56ec397f170452f9c1b19765217bd",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
@@ -8836,8 +8836,8 @@
                                                     "MMD核心"
                                                 ],
                       "kind":  "csharp",
-                      "bytes":  24959,
-                      "sha256":  "3ab48c1625f9e3b9bcae0366e9b634b3e970ef1641651f994d65c03fbf3bf2fa",
+                      "bytes":  25010,
+                      "sha256":  "8316af89b14e921774ff5038335c429d7ec129ebe04a127a7f62219b59acdf90",
                       "verificationStatus":  "source-hash-recorded; see-current-stage-for-tested-scope"
                   },
                   {
@@ -8877,6 +8877,19 @@
                       "kind":  "csharp",
                       "bytes":  2364,
                       "sha256":  "e4fcd28495bcd6bc5fbeb50e0582c75f6ccdae7b1707271d3353cad3e67c19a0",
+                      "verificationStatus":  "evidence-is-scoped-see-current-stage"
+                  },
+                  {
+                      "path":  "src/Yukiori.Physics/PhysicsCleanup.cs",
+                      "project":  "Yukiori.Physics",
+                      "role":  "product",
+                      "productModule":  "MMD核心",
+                      "relatedProductModules":  [
+                                                    "MMD核心"
+                                                ],
+                      "kind":  "csharp",
+                      "bytes":  594,
+                      "sha256":  "de9c2b85fb49329cace35c88e7685cebe2ff5a52eafe7dd30d30efa834b2f340",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
@@ -16039,6 +16052,22 @@
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
+                      "path":  "tests/Mda.Integration.Tests/Physics/BepuDependencyTests.cs",
+                      "project":  "Mda.Integration.Tests",
+                      "role":  "test",
+                      "productModule":  null,
+                      "relatedProductModules":  [
+                                                    "MMD核心",
+                                                    "现代渲染引擎",
+                                                    "传统渲染引擎",
+                                                    "GUI"
+                                                ],
+                      "kind":  "csharp",
+                      "bytes":  1926,
+                      "sha256":  "ef2249ecb8d8c8dce81bc6ca953de311d005a144199c6712d9f94dc9a2d99b00",
+                      "verificationStatus":  "evidence-is-scoped-see-current-stage"
+                  },
+                  {
                       "path":  "tests/Mda.Integration.Tests/Physics/BepuExtendedJointTests.cs",
                       "project":  "Mda.Integration.Tests",
                       "role":  "test",
@@ -22427,8 +22456,8 @@
                                                     "MMD核心"
                                                 ],
                       "kind":  "csharp",
-                      "bytes":  5729,
-                      "sha256":  "2b0d90269e36a1882b193c922767f144c6f44bdaba080089c139c6a4e6cc1665",
+                      "bytes":  7009,
+                      "sha256":  "a99b0660ff1e1293a9e79f6826c48155229ff4e18936b17ac85a454b9be4537e",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {

@@ -42,6 +42,29 @@ public sealed class ControllerRigidBackendIdentityTests
         controller.Dispose(); Assert.Equal(1, replacement.Disposals); Assert.Equal(1, active.Disposals);
     }
 
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    public void FailedCandidateKeepsOriginalExceptionAndUncommittedTime(int failureCall)
+    {
+        using var controller = Controller();
+        var active = new ProbeRigid();
+        controller.EnablePhysicsAt(active, 0);
+        var before = controller.Advance(0, 1d / 240);
+        var failure = new InvalidOperationException("initialize");
+        var cleanup = new IOException("cleanup");
+        var candidate = new ProbeRigid { FailureCall = failureCall, Failure = failure, CleanupError = cleanup };
+
+        var error = Assert.Throws<InvalidOperationException>(() => controller.EnablePhysicsAt(candidate, 0));
+        Assert.Same(failure, error);
+        Assert.Same(cleanup, error.Data["Physics.CleanupException"]);
+        Assert.Equal(1, candidate.Disposals);
+        Assert.Equal(0, active.Disposals);
+        Assert.Same(before.Surface, controller.CurrentSample.Surface);
+        controller.Advance(0, 1d / 240);
+        Assert.Equal(1, active.Steps);
+    }
+
     private static CharacterAnimationController Controller()
     {
         var source = PmxSoftBodyTests.MaterialFixture();
@@ -63,15 +86,23 @@ public sealed class ControllerRigidBackendIdentityTests
         private Matrix4x4[] worlds = [];
         public int Initializations, Disposals, Steps;
         public bool FailInitialize;
+        public int FailureCall;
+        public Exception? Failure, CleanupError;
         public string Name => "identity probe";
         public IReadOnlyList<string> Diagnostics => [];
         public void Initialize(CharacterPhysicsDefinition definition, ReadOnlySpan<Matrix4x4> transforms)
-        { ObjectDisposedException.ThrowIf(Disposals != 0, this); Initializations++; if (FailInitialize) throw new InvalidOperationException("injected initialize"); worlds = transforms.ToArray(); }
+        {
+            ObjectDisposedException.ThrowIf(Disposals != 0, this);
+            Initializations++;
+            if (Initializations == FailureCall) throw Failure!;
+            if (FailInitialize) throw new InvalidOperationException("injected initialize");
+            worlds = transforms.ToArray();
+        }
         public void SetKinematicTarget(int index, Matrix4x4 world, float seconds) => worlds[index] = world;
         public Matrix4x4 GetBodyWorldTransform(int index) { ObjectDisposedException.ThrowIf(Disposals != 0, this); return worlds[index]; }
         public void Step(float seconds)
         { ObjectDisposedException.ThrowIf(Disposals != 0, this); Steps++; for (int i = 0; i < worlds.Length; i++) worlds[i].Translation += new Vector3(0, -seconds, 0); }
-        public void Dispose() => Disposals++;
+        public void Dispose() { Disposals++; if (CleanupError is not null) throw CleanupError; }
     }
 
     private sealed class ProbeSoft : ISoftBodyBackend, ISoftBodyRigidProxyUpdater
