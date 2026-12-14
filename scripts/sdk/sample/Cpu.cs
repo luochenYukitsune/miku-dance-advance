@@ -98,9 +98,9 @@ internal static class Example
 
     private static Pose Published(CharacterAnimationController actor, double requested)
     {
-        var (surface, outline) = actor.CurrentSample;
+        var sample = actor.CurrentSample;
         return new(requested, actor.DurationFrames, actor.IsVisible, actor.BoneWorldMatrices,
-            actor.MorphChannels, surface, outline);
+            actor.MorphChannels, sample.Surface, sample.Outline);
     }
 
     // 对二进制可精确表示的数值作相等断言。预期只由几何与关键帧手算。
@@ -242,7 +242,7 @@ internal static class Example
         foreach (double frame in new[] { 0, 1.5, 1.5, 4, .5, 0, 1, 3 })
         {
             var sample = actor.SampleAt(frame);
-            Equal(sample, actor.CurrentSample, "absolute return");
+            Equal((sample.Surface, sample.Outline), actor.CurrentSample, "absolute return");
             var held = Published(actor, frame);
             CheckA(held, frame);
             Unchanged(held, Published(actor, frame));
@@ -251,11 +251,13 @@ internal static class Example
         CheckA(Published(actor, 1.5), 1.5, morphs: false);
         actor.SampleAt(1.5);
         CheckA(Published(actor, 1.5), 1.5);
-        Equal(actor.Advance(2.5, 1d / 30), actor.CurrentSample, "advance return");
+        var advanced = actor.Advance(2.5, 1d / 30);
+        Equal((advanced.Surface, advanced.Outline), actor.CurrentSample, "advance return");
         CheckA(Published(actor, 2.5), 2.5);
         actor.Advance(5.5, .1);
         CheckA(Published(actor, 5.5), 5.5);
-        Equal(actor.ResetPhysics(0), actor.CurrentSample, "reset return");
+        var reset = actor.ResetPhysics(0);
+        Equal((reset.Surface, reset.Outline), actor.CurrentSample, "reset return");
         CheckA(Published(actor, 0), 0);
         Equal(false, actor.PhysicsEnabled, "reset leaves physics off");
     }

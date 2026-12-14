@@ -16,6 +16,7 @@ internal static class ContractV1
 
     public static void Check()
     {
+        // Tuple types omit element names. Cpu.cs reads Surface and Outline on each inferred result.
         var pose = typeof((OriginalStyleScene, OriginalOutlineData));
         Method(typeof(PmxCharacterLoader), "Load", Actor,
             ("pmx", typeof(Stream), Required), ("vmd", typeof(Stream), null),
