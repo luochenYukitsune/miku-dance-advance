@@ -685,14 +685,28 @@ public sealed class CharacterAnimator
     {
         var windows = options?.OutsideParentTrackWindows;
         OutsideParentTrackWindow? window = windows is not null && windows.TryGetValue(index, out var found) ? found : null;
-        if (options?.BoneLayer is not (var layer, var weight) || layer.Track(rig.Bones[index].Name) is not { } track)
-            return EvaluateTrack(tracksByBone[index], frame, ownership, window);
-
-        var target = EvaluateTrack(track, frame, layer.CurveOwnership, window);
-        if (weight == 1) return target;
         var source = EvaluateTrack(tracksByBone[index], frame, ownership, window);
-        return (Vector3.Lerp(source.Translation, target.Translation, weight),
-            Quaternion.Normalize(Quaternion.Slerp(source.Rotation, target.Rotation, weight)));
+        if (options?.BaseTransition is (var target, var targetFrame, var amount))
+        {
+            // A missing base track fades to the neutral local transform. A missing override passes through.
+            var next = EvaluateTrack(target.Track(rig.Bones[index].Name), targetFrame, target.CurveOwnership, window);
+            source = BlendLocal(source, next, amount);
+        }
+        if (options?.BoneLayer is not (var layer, var weight) || layer.Track(rig.Bones[index].Name) is not { } track)
+            return source;
+        return BlendLocal(source, EvaluateTrack(track, frame, layer.CurveOwnership, window), weight);
+    }
+
+    private static (Vector3, Quaternion) BlendLocal((Vector3 Translation, Quaternion Rotation) source,
+        (Vector3 Translation, Quaternion Rotation) target, float weight)
+    {
+        if (weight == 1) return target;
+        // At the midpoint both spherical coefficients are equal. The normalized shortest-arc
+        // sum avoids rounding two trigonometric coefficients before composing another layer.
+        var rotation = weight == 0.5f
+            ? Quaternion.Lerp(source.Rotation, target.Rotation, weight)
+            : Quaternion.Normalize(Quaternion.Slerp(source.Rotation, target.Rotation, weight));
+        return (Vector3.Lerp(source.Translation, target.Translation, weight), rotation);
     }
 
     private static (Vector3 Translation, Quaternion Rotation) EvaluateTrack(BoneTrack? track, double frame,

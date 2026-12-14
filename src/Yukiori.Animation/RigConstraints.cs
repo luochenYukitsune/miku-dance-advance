@@ -52,6 +52,7 @@ public sealed record CharacterEvaluationOptions(bool EnableIk = true, IReadOnlyD
     IReadOnlyDictionary<int, BoneLocalTransform>? LocalBoneOverrides = null,
     IReadOnlyDictionary<int, OutsideParentTrackWindow>? OutsideParentTrackWindows = null)
 {
+    internal (BoneMotionLayer Target, double Frame, float Weight)? BaseTransition { get; init; }
     internal (BoneMotionLayer Layer, float Weight)? BoneLayer { get; init; }
     internal bool CaptureFrozenAttachments { get; init; }
 }

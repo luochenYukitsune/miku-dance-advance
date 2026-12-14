@@ -61,12 +61,17 @@ internal sealed class PmxMorphWeights
 
     /// <summary>Empty groups and groups with no supported descendants do not bind VMD tracks.</summary>
     internal bool[] Supported(Func<PmxMorphType, bool> supportsLeaf)
+        => IncludeAncestors(types.Select(type => !Branch(type) && supportsLeaf(type)).ToArray());
+
+    internal bool[] DiscreteRoots()
+        => IncludeAncestors(types.Select(type => type is PmxMorphType.Flip or PmxMorphType.Impulse).ToArray());
+
+    private bool[] IncludeAncestors(bool[] supported)
     {
-        var supported = types.Select(type => !Branch(type) && supportsLeaf(type)).ToArray();
         for (int i = groupOrder.Length - 1; i >= 0; i--)
         {
             int index = groupOrder[i];
-            supported[index] = groups[index].Any(offset => supported[offset.MorphIndex]);
+            supported[index] |= groups[index].Any(offset => supported[offset.MorphIndex]);
         }
         return supported;
     }
