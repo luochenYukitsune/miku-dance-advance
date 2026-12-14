@@ -66,6 +66,19 @@ internal sealed class PmxMorphWeights
     internal bool[] DiscreteRoots()
         => IncludeAncestors(types.Select(type => type is PmxMorphType.Flip or PmxMorphType.Impulse).ToArray());
 
+    // Trace one rejected branch through the already validated DAG, including zero-ratio edges.
+    internal string DiscretePath(int root, bool[] discrete)
+    {
+        var path = new List<string>();
+        int index = root;
+        while (true)
+        {
+            path.Add($"{types[index]}[{index}]");
+            if (types[index] != PmxMorphType.Group) return string.Join(" -> ", path);
+            index = groups[index].First(offset => discrete[offset.MorphIndex]).MorphIndex;
+        }
+    }
+
     private bool[] IncludeAncestors(bool[] supported)
     {
         for (int i = groupOrder.Length - 1; i >= 0; i--)

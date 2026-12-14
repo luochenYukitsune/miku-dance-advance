@@ -742,17 +742,17 @@ public sealed class CharacterAnimator
         return (Vector3.Lerp(source.Translation, target.Translation, weight), rotation);
     }
 
+    // Bone offsets and morph roots can have finite endpoints whose difference exceeds float range.
+    internal static float AddWeightedDifference(float value, float current, float origin, float weight)
+        => current == origin ? value : (float)(value + ((double)current - origin) * weight);
+
     private static (Vector3, Quaternion) AddLocal((Vector3 Translation, Quaternion Rotation) source,
         (Vector3 Translation, Quaternion Rotation) layer, BoneLocalTransform reference, float weight)
     {
-        // A finite pair of offsets can have a difference outside the float range.
-        static float Add(float value, float current, float origin, float weight)
-            => current == origin ? value : (float)(value + ((double)current - origin) * weight);
-
         var translation = new Vector3(
-            Add(source.Translation.X, layer.Translation.X, reference.Translation.X, weight),
-            Add(source.Translation.Y, layer.Translation.Y, reference.Translation.Y, weight),
-            Add(source.Translation.Z, layer.Translation.Z, reference.Translation.Z, weight));
+            AddWeightedDifference(source.Translation.X, layer.Translation.X, reference.Translation.X, weight),
+            AddWeightedDifference(source.Translation.Y, layer.Translation.Y, reference.Translation.Y, weight),
+            AddWeightedDifference(source.Translation.Z, layer.Translation.Z, reference.Translation.Z, weight));
         if (!AnimationValidation.Finite(translation))
             throw new InvalidOperationException("The additive layer produced a non-finite translation.");
 
