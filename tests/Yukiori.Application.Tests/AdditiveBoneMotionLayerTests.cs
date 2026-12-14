@@ -132,6 +132,60 @@ public sealed class AdditiveBoneMotionLayerTests
         AssertArm(actor, 2, 2, 65);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void HalfTurnsFromRotatedKeysKeepTheirLocalAxisThroughTheLastKey(bool aroundY)
+    {
+        // Right multiplication by +Y180 or +Z180 permutes the components with signs.
+        var start = new Quaternion(1, 2, 3, aroundY ? 19 : 1);
+        var end = aroundY ? new Quaternion(-3, 19, 1, -2) : new Quaternion(2, -1, 1, -3);
+        using var actor = Load(Walk());
+        foreach (float a in new[] { 1f, -1f })
+        foreach (float b in new[] { 1f, -1f })
+        {
+            var layer = RootDelta(start * a, end * b);
+            foreach (float weight in new[] { 1f, .5f })
+            {
+                actor.SetBoneLayer(layer, weight);
+                foreach (double frame in new[] { 2, 3.9999, Math.BitDecrement(4d), 4, 4.5, 2 })
+                {
+                    actor.SampleAt(frame);
+                    var input = aroundY ? Vector3.UnitZ : Vector3.UnitX;
+                    var v = Vector3.TransformNormal(input, actor.BoneWorldMatrices[0]);
+                    double angle = Math.PI * Math.Min(4, frame) / 4 * weight;
+                    Near(Math.Cos(angle), Math.Sin(angle), aroundY ? new(v.Z, v.X, v.Y) : v);
+                }
+            }
+        }
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(-1)]
+    public void NonzeroDotOnEitherSideOfAHalfTurnStillSelectsTheShortArc(int sign)
+    {
+        // The +/-1 terms cancel. The remaining dot has the sign of the tiny Y component.
+        // Both endpoints approach the same half-turn about Y, but their midpoints are opposite.
+        using var actor = Load(Walk());
+        var layer = RootDelta(new(1, MathF.ScaleB(sign, -60), 1, 1), new(-1, 1, 1, 0));
+        foreach (int frame in new[] { 2, 4 })
+        {
+            actor.SetBoneLayer(layer, frame == 2 ? 1 : .5f);
+            actor.SampleAt(frame);
+            Near(sign, 0, Vector3.TransformNormal(Vector3.UnitZ, actor.BoneWorldMatrices[0]));
+        }
+    }
+
+    private static BoneMotionLayer RootDelta(Quaternion start, Quaternion end)
+    {
+        var clip = new MotionClip([new("root", [
+            new(0, default, start, BoneCurves.Linear),
+            new(4, default, end, BoneCurves.Linear)
+        ])]);
+        return BoneMotionLayer.CreateAdditive(clip, ["root"], 0);
+    }
+
     [Fact]
     public void ReferenceUsesClipCurvesAndTheRelativeRotationTakesTheShortArc()
     {

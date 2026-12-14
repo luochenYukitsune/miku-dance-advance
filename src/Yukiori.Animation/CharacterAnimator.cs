@@ -756,22 +756,38 @@ public sealed class CharacterAnimator
         if (!AnimationValidation.Finite(translation))
             throw new InvalidOperationException("The additive layer produced a non-finite translation.");
 
-        var rotation = AdditiveArcEnd(reference.Rotation, layer.Rotation);
-        if (rotation == reference.Rotation) return (translation, source.Rotation);
-        var delta = Quaternion.Normalize(Quaternion.Conjugate(reference.Rotation) * rotation);
-        if (weight < 1) delta = Quaternion.Slerp(Quaternion.Identity, delta, weight);
-        return (translation, Quaternion.Normalize(source.Rotation * delta));
+        return (translation, ApplyAdditiveRotation(source.Rotation, reference.Rotation, layer.Rotation, weight));
     }
 
-    // Use the same arc for sampling additive keys and weighting their local difference.
-    // At exactly 180 degrees choose the relative axis with a positive first nonzero component.
-    private static Quaternion AdditiveArcEnd(Quaternion start, Quaternion end)
+    // Both key interpolation and layer weighting use the same local arc. Select it once
+    // on conjugate(start) * end, before rounding the relative rotation back to floats.
+    private static Quaternion ApplyAdditiveRotation(Quaternion basis, Quaternion start, Quaternion end, float weight)
     {
-        float dot = Quaternion.Dot(start, end);
-        if (dot != 0) return dot < 0 ? -end : end;
-        var axis = Quaternion.Conjugate(start) * end;
-        float first = axis.X != 0 ? axis.X : axis.Y != 0 ? axis.Y : axis.Z;
-        return first < 0 ? -end : end;
+        if (weight == 0 || start == end || start == -end) return basis;
+
+        double sx = start.X, sy = start.Y, sz = start.Z, sw = start.W;
+        double x = Sum(sw * end.X, -sx * end.W, sz * end.Y, -sy * end.Z);
+        double y = Sum(sw * end.Y, -sy * end.W, sx * end.Z, -sz * end.X);
+        double z = Sum(sw * end.Z, -sz * end.W, sy * end.X, -sx * end.Y);
+        double w = Sum(sw * end.W, sx * end.X, sy * end.Y, sz * end.Z);
+
+        // At exactly 180 degrees choose the axis with a positive first nonzero component.
+        double first = w != 0 ? w : x != 0 ? x : y != 0 ? y : z;
+        var delta = new Quaternion((float)x, (float)y, (float)z, (float)w);
+        delta = Quaternion.Normalize(first < 0 ? -delta : delta);
+        if (weight < 1) delta = Quaternion.Slerp(Quaternion.Identity, delta, weight);
+        return Quaternion.Normalize(basis * delta);
+
+        // Each float product is exact in double. Keep the low parts of the pair sums
+        // so cancellation cannot turn a small nonzero dot into a half-turn tie.
+        static double Sum(double a, double b, double c, double d)
+        {
+            static double Error(double a, double b, double sum)
+                => Math.Abs(a) >= Math.Abs(b) ? b - (sum - a) : a - (sum - b);
+
+            double ab = a + b, cd = c + d;
+            return (ab + cd) + (Error(a, b, ab) + Error(c, d, cd));
+        }
     }
 
     internal static (Vector3 Translation, Quaternion Rotation) EvaluateTrack(BoneTrack? track, double frame,
@@ -808,9 +824,11 @@ public sealed class CharacterAnimator
             Blend(a.Translation.X, b.Translation.X, curves.X.Evaluate(progress)),
             Blend(a.Translation.Y, b.Translation.Y, curves.Y.Evaluate(progress)),
             Blend(a.Translation.Z, b.Translation.Z, curves.Z.Evaluate(progress)));
-        var end = additive ? AdditiveArcEnd(a.Rotation, b.Rotation) : b.Rotation;
-        var rotation = additive && end == a.Rotation ? a.Rotation
-            : Quaternion.Normalize(Quaternion.Slerp(a.Rotation, end, (float)curves.Rotation.Evaluate(progress)));
+        float t = (float)curves.Rotation.Evaluate(progress);
+        // A rounded endpoint must agree with the stored key, including for the next arc decision.
+        var rotation = additive
+            ? t == 1 ? b.Rotation : ApplyAdditiveRotation(a.Rotation, a.Rotation, b.Rotation, t)
+            : Quaternion.Normalize(Quaternion.Slerp(a.Rotation, b.Rotation, t));
         return (translation, rotation);
     }
 
