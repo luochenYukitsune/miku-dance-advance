@@ -143,6 +143,6 @@ python -B (Join-Path $r 'final-perf-stats.py') verify
 & ../.tools/pyimg/Scripts/python.exe -B (Join-Path $r 'reporting/public_tables.py') --perf-tag verify --quality-tag verify --strict
 ```
 
-相对起点 a46d160 的完整差异已核查依赖锁、私有路径、用户名、秘密扫描规则、二进制和第三方模型素材、已有文件编码及换行、源码索引哈希与空白。各类发现数均为零。三语校验覆盖 2,169 个键和 880 处界面引用。默认选择仍由 ProjectPhysicsRuntime 解析为 Bullet。[默认后端](../../src/Mmd.Modern.Physics.Runtime/ProjectPhysicsRuntime.cs)
+相对起点 a46d160 的完整差异已核查依赖锁、私有路径、用户名、秘密扫描规则、二进制和第三方模型素材、已有文件编码及换行、源码索引哈希与空白。各类发现数均为零。三语校验覆盖 2,169 个键和 880 处界面引用。默认选择仍由 ProjectPhysicsRuntime 解析为 Bullet。[默认后端](../../src/Yukiori.Physics.Runtime/ProjectPhysicsRuntime.cs)
 
 本地专项提交依次为 `4bd4abf`（四档性能与同步）、`22bca8f`（骨链与穿透对照）和 `e5f4f33`（带符号弹簧）。终验数据及本报告另记在当前分支的末次文档提交。

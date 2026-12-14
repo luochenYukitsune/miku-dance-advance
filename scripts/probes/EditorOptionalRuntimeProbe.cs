@@ -1,5 +1,5 @@
 using System.Text.Json;
-using Mmd.Modern.App;
+using Mda.App;
 
 /// <summary>Installation-path contracts only: fixture DLLs are never loaded and no environment is changed.</summary>
 internal static class EditorOptionalRuntimeProbe

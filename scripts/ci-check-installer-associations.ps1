@@ -59,7 +59,7 @@ if ($install.ExitCode -ne 0) {
 }
 if (-not (Select-String -LiteralPath $inf -Pattern '^Lang=chinesesimplified$' -Quiet)) { throw '安装包未选中简体中文' }
 
-$editor = Join-Path $app 'Mmd.Modern.App.exe'
+$editor = Join-Path $app 'Mda.App.exe'
 if (-not (Test-Path -LiteralPath $editor -PathType Leaf)) { throw "缺少已安装的编辑器：$editor" }
 & (Join-Path $PSScriptRoot 'verify-bundled-plugins.ps1') -AppDirectory $app -WorkDirectory (Join-Path $work 'plugin-probe') -ExpectedVersion $ExpectedVersion
 foreach ($ext in '.pma', '.pmc') {

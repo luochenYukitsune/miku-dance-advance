@@ -1,0 +1,9 @@
+﻿<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <ProjectReference Include="../Yukiori.Core/Yukiori.Core.csproj" />
+    <ProjectReference Include="../Yukiori.Physics/Yukiori.Physics.csproj" />
+    <None Update="LICENSE.Bepu.txt" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <InternalsVisibleTo Include="Mda.Integration.Tests" />
+    <PackageReference Include="BepuPhysics" Version="2.4.0" />
+  </ItemGroup>
+</Project>

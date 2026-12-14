@@ -13,7 +13,7 @@ import re
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-CATALOG_ROOT = ROOT / "src/Mmd.Modern.App/Assets/Localization"
+CATALOG_ROOT = ROOT / "src/Mda.App/Assets/Localization"
 MANIFEST = CATALOG_ROOT / "manifest.json"
 ATTRIBUTES = {"Text", "Header", "Content", "Watermark", "ToolTip.Tip", "Title",
               "AutomationProperties.Name", "AutomationProperties.HelpText", "PlaceholderText"}

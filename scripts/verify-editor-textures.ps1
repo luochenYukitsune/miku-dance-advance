@@ -7,7 +7,7 @@ $taskRunId = (Get-Date -Format 'yyyyMMdd-HHmmss') + '-' + [Guid]::NewGuid().ToSt
 $taskProbeRoot = Join-Path $taskWorkspaceRoot ('.dev-cache/gui-texture-verification/' + $taskRunId)
 $taskOutput = if ($OutputDirectory) { [IO.Path]::GetFullPath($OutputDirectory) } else { Join-Path $taskProbeRoot 'evidence' }
 New-Item -ItemType Directory -Force -Path $taskProbeRoot,$taskOutput | Out-Null
-$taskAppProject = [Security.SecurityElement]::Escape((Join-Path $taskProjectRoot 'src/Mmd.Modern.App/Mmd.Modern.App.csproj'))
+$taskAppProject = [Security.SecurityElement]::Escape((Join-Path $taskProjectRoot 'src/Mda.App/Mda.App.csproj'))
 $taskBinaryDirectory = Join-Path $taskProbeRoot 'bin'
 $taskBinaryXml = [Security.SecurityElement]::Escape($taskBinaryDirectory + [IO.Path]::DirectorySeparatorChar)
 $taskProject = Join-Path $taskProbeRoot 'TextureProbe.csproj'

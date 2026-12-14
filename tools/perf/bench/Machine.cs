@@ -4,7 +4,7 @@ using System.Runtime;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using System.Text;
-using Mmd.Modern.Rendering.D3D12;
+using Yukiori.Rendering.D3D12;
 
 namespace PerfBench;
 

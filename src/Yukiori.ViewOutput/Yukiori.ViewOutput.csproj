@@ -1,0 +1,8 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <ProjectReference Include="../Yukiori.Application/Yukiori.Application.csproj" />
+    <InternalsVisibleTo Include="Yukiori.ViewOutput.Tests" />
+    <InternalsVisibleTo Include="Yukiori.ViewOutput.FFmpeg.Tests" />
+    <InternalsVisibleTo Include="Mda.ViewOutput.D3D9.Compatibility.Tests" />
+  </ItemGroup>
+</Project>

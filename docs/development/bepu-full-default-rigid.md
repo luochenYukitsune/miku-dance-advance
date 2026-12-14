@@ -65,9 +65,9 @@ CPU 筛选只用于定位和取舍。它省略渲染，不计入整帧准入。�
 
 |测试程序集|过滤器|通过|失败|跳过|
 |---|---|---:|---:|---:|
-|Mmd.Modern.Tests|Category!=Gpu&(FullyQualifiedName~Physics&#124;FullyQualifiedName~Bepu&#124;FullyQualifiedName~Bullet&#124;FullyQualifiedName~SoftBody&#124;FullyQualifiedName~Coupled&#124;FullyQualifiedName~BoneEvaluationScheduleTests)|560|0|0|
-|Mmd.Modern.Application.Tests|Category!=Gpu&(FullyQualifiedName~Physics&#124;FullyQualifiedName~Bepu&#124;FullyQualifiedName~Bullet&#124;FullyQualifiedName~SoftBody&#124;FullyQualifiedName~Coupled&#124;FullyQualifiedName~SharedRigid)|353|0|0|
-|Mmd.Modern.Tests|FullyQualifiedName~BoundaryTests&#124;FullyQualifiedName~BoneEvaluationScheduleTests&#124;FullyQualifiedName~BallSocketGeometryMatchesStockAcrossChangingBatches&#124;FullyQualifiedName~BepuCachedContactTests|51|0|0|
+|Mda.Integration.Tests|Category!=Gpu&(FullyQualifiedName~Physics&#124;FullyQualifiedName~Bepu&#124;FullyQualifiedName~Bullet&#124;FullyQualifiedName~SoftBody&#124;FullyQualifiedName~Coupled&#124;FullyQualifiedName~BoneEvaluationScheduleTests)|560|0|0|
+|Yukiori.Application.Tests|Category!=Gpu&(FullyQualifiedName~Physics&#124;FullyQualifiedName~Bepu&#124;FullyQualifiedName~Bullet&#124;FullyQualifiedName~SoftBody&#124;FullyQualifiedName~Coupled&#124;FullyQualifiedName~SharedRigid)|353|0|0|
+|Mda.Integration.Tests|FullyQualifiedName~BoundaryTests&#124;FullyQualifiedName~BoneEvaluationScheduleTests&#124;FullyQualifiedName~BallSocketGeometryMatchesStockAcrossChangingBatches&#124;FullyQualifiedName~BepuCachedContactTests|51|0|0|
 
 第三行与第一行部分重合。各行独立使用 Release 配置，先按锁定依赖还原、构建，再使用相应项目和过滤器运行以下命令。
 

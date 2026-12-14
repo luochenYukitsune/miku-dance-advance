@@ -8,7 +8,7 @@
 
 ## Why this copy exists
 
-Saba is used as a **read-only reference and differential oracle** for MMD file formats, model runtime semantics, IK/morph ordering, Bullet wiring and multi-backend organisation. It is **not** compiled into `Mmd.Modern.*` and is **not** shipped as part of the product.
+Saba is used as a **read-only reference and differential oracle** for MMD file formats, model runtime semantics, IK/morph ordering, Bullet wiring and multi-backend organisation. It is **not** compiled into `Yukiori.*` or `Mda.*` and is **not** shipped as part of the product.
 
 Deliberately excluded: `viewer/.../resource/mmd/toon01..10.bmp` (MMD data assets), fonts, submodules (glfw/glslang), build trees and binaries. Toon textures are read from the user's own MMD installation instead.
 
@@ -24,8 +24,8 @@ Deliberately excluded: `viewer/.../resource/mmd/toon01..10.bmp` (MMD data assets
 
 | Upstream area | Files | Local use |
 |---|---|---|
-| PMX parse/model | `PMXFile.*`, `PMXModel.*` | Port + cross-check C# `Mmd.Modern.Formats.Pmx` |
-| PMD parse/model | `PMDFile.*`, `PMDModel.*` | Port + cross-check C# `Mmd.Modern.Formats.Pmd` |
+| PMX parse/model | `PMXFile.*`, `PMXModel.*` | Port + cross-check C# `Yukiori.Formats.Pmx` |
+| PMD parse/model | `PMDFile.*`, `PMDModel.*` | Port + cross-check C# `Yukiori.Formats.Pmd` |
 | VMD/VPD | `VMDFile.*`, `VMDAnimation.*`, `VPDFile.*` | Port + cross-check animation/pose import |
 | IK | `MMDIkSolver.*` | Cross-check CCD ordering/limits |
 | Physics | `MMDPhysics.*` | Cross-check rigid/joint setup; BulletCompat path |

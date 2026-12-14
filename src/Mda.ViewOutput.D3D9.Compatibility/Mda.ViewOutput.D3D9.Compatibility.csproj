@@ -1,0 +1,7 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <ProjectReference Include="../Yukiori.ViewOutput/Yukiori.ViewOutput.csproj" />
+    <ProjectReference Include="../Mda.Rendering.D3D9.Compatibility/Mda.Rendering.D3D9.Compatibility.csproj" />
+    <InternalsVisibleTo Include="Mda.ViewOutput.D3D9.Compatibility.Tests" />
+  </ItemGroup>
+</Project>

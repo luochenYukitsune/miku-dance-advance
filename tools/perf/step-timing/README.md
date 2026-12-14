@@ -1,6 +1,6 @@
 # 物理步进计时
 
-用与 PerfBench 程序相同版本的源码运行。准备步骤在新缓存里编译一份带计时记录的 `Mmd.Modern.Physics.dll`，并将其装入 PerfBench 的私有副本。所需工具为可构建本仓库的 .NET SDK 和 Python 3.9+。已有的 Release PerfBench 程序及其运行时依赖应在同一目录。
+用与 PerfBench 程序相同版本的源码运行。准备步骤在新缓存里编译一份带计时记录的 `Yukiori.Physics.dll`，并将其装入 PerfBench 的私有副本。所需工具为可构建本仓库的 .NET SDK 和 Python 3.9+。已有的 Release PerfBench 程序及其运行时依赖应在同一目录。
 
 ```powershell
 $tool = 'tools/perf/step-timing/measure.py'

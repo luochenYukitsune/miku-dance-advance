@@ -14,16 +14,16 @@ using Avalonia.Interactivity;
 using Avalonia.Media.Imaging;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
-using Mmd.Modern.App;
-using Mmd.Modern.App.Controls;
-using Mmd.Modern.Application;
-using Mmd.Modern.Application.MotionEditing;
-using Mmd.Modern.Core;
-using Mmd.Modern.Formats;
-using Mmd.Modern.ViewOutput;
-using Mmd.Modern.ViewOutput.D3D12;
-using Mmd.Modern.ViewOutput.FFmpeg;
-using Mmd.Modern.ViewOutput.Images;
+using Mda.App;
+using Mda.App.Controls;
+using Yukiori.Application;
+using Yukiori.Application.MotionEditing;
+using Yukiori.Core;
+using Yukiori.Formats;
+using Yukiori.ViewOutput;
+using Yukiori.ViewOutput.D3D12;
+using Yukiori.ViewOutput.FFmpeg;
+using Yukiori.ViewOutput.Images;
 using SkiaSharp;
 using Matrix4x4 = System.Numerics.Matrix4x4;
 using Quaternion = System.Numerics.Quaternion;
@@ -56,7 +56,7 @@ internal static class EditorWorkflowProbe
     private static string? expectedAssemblyPath;
     private static string? expectedAssemblySha256;
     private static string? expectedProductDirectory;
-    private static readonly Dictionary<string, string> ExpectedProductHashes = new(StringComparer.OrdinalIgnoreCase);
+    private static Dictionary<string, string>? expectedProductHashes;
     private static readonly List<object> LoadedProductAssemblies = [];
 
     [STAThread]
@@ -77,9 +77,10 @@ internal static class EditorWorkflowProbe
                 if (options.TryGetValue(key, out var path)) options[key] = RequireInput(path);
             suppliedPmd = options.GetValueOrDefault("pmd");
             ConfigureProductExpectations(options);
+            EditorProductAssembly.ResolveRequired();
             VerifyLoadedProducts();
             if (args.Contains("--visible-editor"))
-                typeof(App).Assembly.GetType("Mmd.Modern.App.WindowsAppIdentity")?.GetMethod("Initialize")?.Invoke(null, null);
+                typeof(App).Assembly.GetType("Mda.App.WindowsAppIdentity")?.GetMethod("Initialize")?.Invoke(null, null);
             AppBuilder.Configure<App>().UsePlatformDetect().UseSkia().SetupWithoutStarting();
             if (args.Contains("--dialogs-only"))
             {
@@ -2207,7 +2208,7 @@ internal static class EditorWorkflowProbe
         };
         string result = Path.Combine(directory, "generated-workflow-fixture.pmx");
         using (var stream = File.Create(result)) PmxWriter.Write(stream, model);
-        File.WriteAllText(Path.Combine(output, "fixture-provenance.txt"), "No PMX was supplied. This run uses a generated valid PMX serialized by PmxWriter, based on tests/Mmd.Modern.Application.Tests/EditedMotionProjectTests.cs. It verifies native integration mechanics; it is not user-model visual acceptance.");
+        File.WriteAllText(Path.Combine(output, "fixture-provenance.txt"), "No PMX was supplied. This run uses a generated valid PMX serialized by PmxWriter, based on tests/Yukiori.Application.Tests/EditedMotionProjectTests.cs. It verifies native integration mechanics; it is not user-model visual acceptance.");
         return result;
     }
     private static void CaptureControls(string name)
@@ -2251,32 +2252,23 @@ internal static class EditorWorkflowProbe
         expectedProductDirectory = Path.GetDirectoryName(expectedAssemblyPath)!;
         if (expectedAssemblySha256!.Length != 64 || !expectedAssemblySha256.All(Uri.IsHexDigit))
             throw new ArgumentException("Expected app SHA256 must contain exactly 64 hexadecimal digits.");
-        using var manifest = JsonDocument.Parse(File.ReadAllText(RequireInput(manifestPath!)));
-        foreach (var file in manifest.RootElement.EnumerateArray())
-        {
-            string relative = file.GetProperty("path").GetString()!;
-            string expected = Path.GetFullPath(Path.Combine(expectedProductDirectory, relative));
-            if (!expected.StartsWith(expectedProductDirectory + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
-                throw new ArgumentException("Product manifest contains a path outside the published copy.");
-            ExpectedProductHashes.Add(expected, file.GetProperty("sha256").GetString()!);
-        }
+        expectedProductHashes = EditorProductAssembly.ReadManifest(expectedProductDirectory, RequireInput(manifestPath!));
     }
     private static void VerifyLoadedProducts()
     {
         LoadedProductAssemblies.Clear();
-        foreach (var assembly in AppDomain.CurrentDomain.GetAssemblies().Where(assembly => assembly.GetName().Name?.StartsWith("Mmd.Modern.", StringComparison.Ordinal) == true).OrderBy(assembly => assembly.FullName))
+        var loaded = EditorProductAssembly.Capture();
+        string root = expectedProductDirectory ?? Path.GetDirectoryName(loadedAssemblyPath)!;
+        foreach (var item in loaded)
         {
-            string path = Path.GetFullPath(assembly.Location);
-            string sha256 = Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(path))).ToLowerInvariant();
-            string? expectedPath = expectedProductDirectory is null ? null : Path.Combine(expectedProductDirectory, Path.GetFileName(path));
-            string? expectedHash = null;
-            if (expectedPath is not null) ExpectedProductHashes.TryGetValue(expectedPath, out expectedHash);
-            LoadedProductAssemblies.Add(new { name = assembly.GetName().Name, loadedAssemblyPath = path, loadedAssemblySha256 = sha256,
+            string? expectedPath = expectedProductDirectory is null ? null : item.ExpectedPath(root);
+            string? expectedHash = expectedPath is null ? null : expectedProductHashes!.GetValueOrDefault(expectedPath);
+            LoadedProductAssemblies.Add(new { name = item.Name, loadedAssemblyPath = item.Location, loadedAssemblySha256 = item.Sha256,
                 expectedAssemblyPath = expectedPath, expectedAssemblySha256 = expectedHash });
-            if (expectedPath is not null)
-                Assert(path.Equals(expectedPath, StringComparison.OrdinalIgnoreCase) && expectedHash is not null
-                    && sha256.Equals(expectedHash, StringComparison.OrdinalIgnoreCase), "published product assembly loads from the isolated payload with the original SHA256: " + assembly.GetName().Name);
         }
+        EditorProductAssembly.Verify(loaded, root, expectedProductHashes);
+        Checks.Add("Required product assemblies present and loaded from the expected directory" +
+            (expectedProductDirectory is null ? "" : " with the original published SHA256"));
         if (expectedAssemblyPath is not null)
             Assert(loadedAssemblyPath.Equals(expectedAssemblyPath, StringComparison.OrdinalIgnoreCase)
                 && loadedAssemblySha256.Equals(expectedAssemblySha256, StringComparison.OrdinalIgnoreCase),

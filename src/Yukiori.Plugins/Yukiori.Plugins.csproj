@@ -1,0 +1,6 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <ProjectReference Include="../Yukiori.Plugins.Contracts/Yukiori.Plugins.Contracts.csproj" />
+    <InternalsVisibleTo Include="Yukiori.Plugins.Tests" />
+  </ItemGroup>
+</Project>

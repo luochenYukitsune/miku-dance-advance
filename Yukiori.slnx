@@ -1,0 +1,54 @@
+<Solution>
+  <Folder Name="/MmdCore/">
+    <Project Path="src/Yukiori.Animation/Yukiori.Animation.csproj" />
+    <Project Path="src/Yukiori.Application/Yukiori.Application.csproj" />
+    <Project Path="src/Yukiori.Core/Yukiori.Core.csproj" />
+    <Project Path="src/Yukiori.Formats/Yukiori.Formats.csproj" />
+    <Project Path="src/Yukiori.Physics.Bepu/Yukiori.Physics.Bepu.csproj" />
+    <Project Path="src/Yukiori.Physics.Bullet/Yukiori.Physics.Bullet.csproj" />
+    <Project Path="src/Yukiori.Physics/Yukiori.Physics.csproj" />
+    <Project Path="src/Yukiori.Physics.Runtime/Yukiori.Physics.Runtime.csproj" />
+  </Folder>
+  <Folder Name="/ModernRendering/">
+    <Project Path="src/Yukiori.Rendering.D3D12/Yukiori.Rendering.D3D12.csproj" />
+  </Folder>
+  <Folder Name="/Compatibility/">
+    <Project Path="src/Mda.Rendering.D3D9.Compatibility/Mda.Rendering.D3D9.Compatibility.csproj" />
+  </Folder>
+  <Folder Name="/Gui/">
+    <Project Path="src/Mda.App/Mda.App.csproj" />
+  </Folder>
+  <Folder Name="/Plugins/">
+    <Project Path="src/Yukiori.Plugins.Contracts/Yukiori.Plugins.Contracts.csproj" />
+    <Project Path="src/Yukiori.Plugins/Yukiori.Plugins.csproj" />
+    <Project Path="src/Mda.StylePlugin.StarRail/Mda.StylePlugin.StarRail.csproj" />
+    <Project Path="src/Mda.StylePlugin.WutheringWaves/Mda.StylePlugin.WutheringWaves.csproj" />
+    <Project Path="src/Mda.StylePlugin.Endfield/Mda.StylePlugin.Endfield.csproj" />
+    <Project Path="examples/Mda.CustomStylePlugin/Mda.CustomStylePlugin.csproj" />
+    <Project Path="examples/Mda.HelloPlugin/Mda.HelloPlugin.csproj" />
+    <Project Path="examples/Mda.ShowcasePlugin/Mda.ShowcasePlugin.csproj" />
+  </Folder>
+  <Folder Name="/ViewOutput/">
+    <Project Path="src/Yukiori.ViewOutput/Yukiori.ViewOutput.csproj" />
+    <Project Path="src/Mda.ViewOutput.D3D9.Compatibility/Mda.ViewOutput.D3D9.Compatibility.csproj" />
+    <Project Path="src/Yukiori.ViewOutput.FFmpeg/Yukiori.ViewOutput.FFmpeg.csproj" />
+    <Project Path="src/Yukiori.ViewOutput.D3D12/Yukiori.ViewOutput.D3D12.csproj" />
+  </Folder>
+  <Folder Name="/tools/">
+    <Project Path="tools/Yukiori.ViewOutput.Stage/Yukiori.ViewOutput.Stage.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/Yukiori.PluginFixture/Yukiori.PluginFixture.csproj" />
+    <Project Path="tests/Yukiori.PluginFixture.PrivateDependency/Yukiori.PluginFixture.PrivateDependency.csproj" />
+    <Project Path="tests/Yukiori.Plugins.Tests/Yukiori.Plugins.Tests.csproj" />
+    <Project Path="tests/Mda.ViewOutput.D3D9.Compatibility.Tests/Mda.ViewOutput.D3D9.Compatibility.Tests.csproj" />
+    <Project Path="tests/Mda.Rendering.D3D9.Compatibility.Tests/Mda.Rendering.D3D9.Compatibility.Tests.csproj" />
+    <Project Path="tests/Yukiori.ViewOutput.Tests/Yukiori.ViewOutput.Tests.csproj" />
+    <Project Path="tests/Yukiori.ViewOutput.FFmpeg.Tests/Yukiori.ViewOutput.FFmpeg.Tests.csproj" />
+
+    <Project Path="tests/Yukiori.Application.Tests/Yukiori.Application.Tests.csproj" />
+    <Project Path="tests/Yukiori.Formats.Tests/Yukiori.Formats.Tests.csproj" />
+    <Project Path="tests/Mda.Integration.Tests/Mda.Integration.Tests.csproj" />
+    <Project Path="tests/Mda.Plugins.E2E.Tests/Mda.Plugins.E2E.Tests.csproj" />
+  </Folder>
+</Solution>

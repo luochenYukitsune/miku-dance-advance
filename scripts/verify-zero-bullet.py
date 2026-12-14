@@ -1,7 +1,7 @@
 """Verify the built Modern test suite in a fresh process with Bullet physically absent.
 
-Run after a Release build of Mmd.Modern.Tests with both native Bullet bridges present.
-Pass the directory containing Mmd.Modern.Tests.dll and a new evidence directory:
+Run after a Release build of Mda.Integration.Tests with both native Bullet bridges present.
+Pass the directory containing Mda.Integration.Tests.dll and a new evidence directory:
 
   python scripts/verify-zero-bullet.py --test-output <test-build> --out <new-directory>
 """
@@ -16,8 +16,8 @@ import subprocess
 import xml.etree.ElementTree as ET
 
 
-ENTRY = "Mmd.Modern.Tests"
-BULLET = "Mmd.Modern.Physics.Bullet"
+ENTRY = "Mda.Integration.Tests"
+BULLET = "Yukiori.Physics.Bullet"
 
 
 def is_native(name):
@@ -79,7 +79,7 @@ def verify(args):
         raise ValueError("The complete control requires both native Bullet bridges in the input build.")
     shutil.copyfile(source / deps_name, app / deps_name)
     shutil.copyfile(source / config_name, app / config_name)
-    identities = sorted([*app.glob("Mmd.Modern.*.dll"), *app.glob("Bepu*.dll"),
+    identities = sorted([*app.glob("Mda.*.dll"), *app.glob("Yukiori.*.dll"), *app.glob("Bepu*.dll"),
                          *native, app / deps_name, app / config_name])
     inputs = {p.relative_to(app).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest() for p in identities}
 

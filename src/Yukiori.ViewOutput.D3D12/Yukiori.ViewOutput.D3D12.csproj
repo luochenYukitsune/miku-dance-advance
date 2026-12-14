@@ -1,0 +1,7 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <ProjectReference Include="../Yukiori.ViewOutput/Yukiori.ViewOutput.csproj" />
+    <ProjectReference Include="../Yukiori.Rendering.D3D12/Yukiori.Rendering.D3D12.csproj" />
+    <ProjectReference Include="../Yukiori.Plugins.Contracts/Yukiori.Plugins.Contracts.csproj" />
+  </ItemGroup>
+</Project>

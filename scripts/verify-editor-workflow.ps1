@@ -53,7 +53,7 @@ $taskReport = $null
 if ($PublishedDirectory) {
     $taskPublished = (Resolve-Path -LiteralPath $PublishedDirectory).Path.TrimEnd('\', '/')
     if (-not (Test-Path -LiteralPath $taskPublished -PathType Container)) { throw 'PublishedDirectory must be a directory.' }
-    foreach ($taskName in @('Mmd.Modern.App.dll', 'Mmd.Modern.App.deps.json', 'Mmd.Modern.App.runtimeconfig.json', 'System.Private.CoreLib.dll')) {
+    foreach ($taskName in @('Mda.App.dll', 'Mda.App.deps.json', 'Mda.App.runtimeconfig.json', 'System.Private.CoreLib.dll')) {
         if (-not (Test-Path -LiteralPath (Join-Path $taskPublished $taskName) -PathType Leaf)) { throw "Published payload is missing: $taskName" }
     }
     foreach ($taskItem in @(Get-Item -LiteralPath $taskPublished -Force) + @(Get-ChildItem -LiteralPath $taskPublished -Recurse -Force)) {
@@ -88,7 +88,7 @@ Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'probes/EditorWorkflowProbe.cs')
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'probes/EditorRuntimeProbePlan.cs') -Destination $taskProbeRoot
 $taskProject = Join-Path $taskProbeRoot 'Probe.csproj'
 if (-not $taskPublished) {
-    $taskAppProject = [Security.SecurityElement]::Escape((Join-Path $taskProjectRoot 'src/Mmd.Modern.App/Mmd.Modern.App.csproj'))
+    $taskAppProject = [Security.SecurityElement]::Escape((Join-Path $taskProjectRoot 'src/Mda.App/Mda.App.csproj'))
     $taskXml = @"
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net10.0</TargetFramework><ImplicitUsings>enable</ImplicitUsings><Nullable>enable</Nullable></PropertyGroup>
@@ -151,8 +151,8 @@ try {
     $taskHarness = Join-Path $taskPayload 'EditorWorkflowPublishedProbe.dll'
     if (Test-Path -LiteralPath $taskHarness) { throw 'Published directory already contains the diagnostic harness.' }
     Copy-Item -LiteralPath (Join-Path $taskBuildOutput 'EditorWorkflowPublishedProbe.dll') -Destination $taskHarness
-    $taskExpectedApp = Join-Path $taskPayload 'Mmd.Modern.App.dll'
-    $taskExpectedHash = ($taskManifest | Where-Object { $_.path -eq 'Mmd.Modern.App.dll' }).sha256
+    $taskExpectedApp = Join-Path $taskPayload 'Mda.App.dll'
+    $taskExpectedHash = ($taskManifest | Where-Object { $_.path -eq 'Mda.App.dll' }).sha256
     $taskProbeArguments += @(('--expected-app=' + $taskExpectedApp), ('--expected-app-sha256=' + $taskExpectedHash), ('--expected-product-manifest=' + $taskManifestPath))
     if (-not $FfmpegPath -and (Test-Path -LiteralPath (Join-Path $taskPayload 'tools/ffmpeg/ffmpeg.exe')) -and
         (Test-Path -LiteralPath (Join-Path $taskPayload 'tools/ffmpeg/ffprobe.exe'))) {
@@ -164,7 +164,7 @@ try {
     # native tools, relative probes and AppContext.BaseDirectory all observe the isolated payload.
     Push-Location $taskPayload
     try {
-        & $taskDotnet exec --runtimeconfig (Join-Path $taskPayload 'Mmd.Modern.App.runtimeconfig.json') --depsfile (Join-Path $taskPayload 'Mmd.Modern.App.deps.json') $taskHarness @taskProbeArguments
+        & $taskDotnet exec --runtimeconfig (Join-Path $taskPayload 'Mda.App.runtimeconfig.json') --depsfile (Join-Path $taskPayload 'Mda.App.deps.json') $taskHarness @taskProbeArguments
         if ($LASTEXITCODE -ne 0) { throw "Published editor harness failed with exit code $LASTEXITCODE" }
     } finally { Pop-Location }
     $taskReport.success = $true

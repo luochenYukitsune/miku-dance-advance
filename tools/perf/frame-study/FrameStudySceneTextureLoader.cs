@@ -1,8 +1,8 @@
 using System.Runtime.InteropServices;
-using Mmd.Modern.Core;
+using Yukiori.Core;
 using SkiaSharp;
 
-namespace Mmd.Modern.Perf;
+namespace FrameStudy.Perf;
 
 internal static class FrameStudySceneTextureLoader
 {

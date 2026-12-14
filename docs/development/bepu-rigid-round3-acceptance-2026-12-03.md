@@ -178,7 +178,7 @@ A 为优化后的单线程，B 为实验自适应分派器。项目保持单线�
 
 ### 动作回放
 
-公开用例将带转身、预蹲、跳跃、落地屈膝和起身的关键帧写成 VMD 字节，再从该动作构建运行时会话。独立和共享世界各重放两遍 0–60 帧，比较根骨与动态子骨的完整矩阵。中间插入 64 次乱序 Seek，其中 31 个不同目标各有重复访问，逐次核对跳转姿态。转身旋转值、跳跃与蹲起的高度均有独立断言。[集成用例](../../tests/Mmd.Modern.Tests/Physics/BepuProductWorkflowTests.cs) · [公开 PMX/VMD 夹具](../../tests/Mmd.Modern.Tests/Physics/BepuWorkflowFixture.cs)
+公开用例将带转身、预蹲、跳跃、落地屈膝和起身的关键帧写成 VMD 字节，再从该动作构建运行时会话。独立和共享世界各重放两遍 0–60 帧，比较根骨与动态子骨的完整矩阵。中间插入 64 次乱序 Seek，其中 31 个不同目标各有重复访问，逐次核对跳转姿态。转身旋转值、跳跃与蹲起的高度均有独立断言。[集成用例](../../tests/Mda.Integration.Tests/Physics/BepuProductWorkflowTests.cs) · [公开 PMX/VMD 夹具](../../tests/Mda.Integration.Tests/Physics/BepuWorkflowFixture.cs)
 
 本地验证模型所附真实 VMD 共 63 个表情关键帧，匹配 61 条表情轨，第 7000 帧结束，骨关键帧为 0。与同包的 409 刚体角色组合后，每次执行 13 次固定顺序的前后跳帧，在每次跳帧后连续播放 3 帧，共 39 帧。检查全部骨矩阵和渲染顶点的有限性，并按帧散列。下表为两个后端各自两次回放的 SHA-256。转身、跳跃、蹲起由公开骨动作检验。
 
@@ -194,7 +194,7 @@ A 为优化后的单线程，B 为实验自适应分派器。项目保持单线�
 ```powershell
 . ../tools/env.ps1
 $env:ModernCacheRoot = Join-Path $env:MDA_WORKSPACE '.dev-cache/<task-cache>'
-& $env:MDA_DOTNET_EXE test tests/Mmd.Modern.Tests/Mmd.Modern.Tests.csproj -c Release --no-restore --filter 'FullyQualifiedName~BepuProductWorkflowTests|FullyQualifiedName~ProjectPhysicsRuntimeTests'
+& $env:MDA_DOTNET_EXE test tests/Mda.Integration.Tests/Mda.Integration.Tests.csproj -c Release --no-restore --filter 'FullyQualifiedName~BepuProductWorkflowTests|FullyQualifiedName~ProjectPhysicsRuntimeTests'
 python scripts/check-localization.py
 ```
 
@@ -235,17 +235,17 @@ python scripts/check-localization.py
 
 失败用例
 
-- `Mmd.Modern.Tests.EditorRecoveryStoreTests.ReparseRootAndReparseCheckpointAreRejectedWithoutFollowingTheirTargets`
-- `Mmd.Modern.Tests.EditorRecoveryCleanRetentionTests.ReparseEntryMakesTheWholeClosedSessionIneligibleWithoutFollowingItsTarget`
+- `Mda.Integration.Tests.EditorRecoveryStoreTests.ReparseRootAndReparseCheckpointAreRejectedWithoutFollowingTheirTargets`
+- `Mda.Integration.Tests.EditorRecoveryCleanRetentionTests.ReparseEntryMakesTheWholeClosedSessionIneligibleWithoutFollowingItsTarget`
 
 上游可选素材条件触发的跳过项
 
-- `Mmd.Modern.Tests.MmeEffectsTests.Every_corpus_pass_exposes_its_shader_entry_points`
-- `Mmd.Modern.Tests.NeoEffectRuntimeTests.Corpus_plans_with_declared_defaults_without_errors`
-- `Mmd.Modern.Tests.MmeEffectsTests.Contract_covers_the_semantics_the_corpus_actually_uses`
-- `Mmd.Modern.Tests.MmeEffectsTests.Corpus_scan_reproduces_the_reference_histogram`
-- `Mmd.Modern.Tests.NeoEffectImportTests.Corpus_imports_completely_and_preserves_every_graph_command`
-- `Mmd.Modern.Tests.MmeSemanticRegressionTests.Corpus_expression_initializers_are_preserved_without_invented_values`
+- `Mda.Integration.Tests.MmeEffectsTests.Every_corpus_pass_exposes_its_shader_entry_points`
+- `Mda.Integration.Tests.NeoEffectRuntimeTests.Corpus_plans_with_declared_defaults_without_errors`
+- `Mda.Integration.Tests.MmeEffectsTests.Contract_covers_the_semantics_the_corpus_actually_uses`
+- `Mda.Integration.Tests.MmeEffectsTests.Corpus_scan_reproduces_the_reference_histogram`
+- `Mda.Integration.Tests.NeoEffectImportTests.Corpus_imports_completely_and_preserves_every_graph_command`
+- `Mda.Integration.Tests.MmeSemanticRegressionTests.Corpus_expression_initializers_are_preserved_without_invented_values`
 
 ### 构建与执行命令
 
@@ -266,13 +266,13 @@ python -B scripts/check-localization.py
 
 ```powershell
 $t = Join-Path $r 'test-suite.ps1'
-& $t Mmd.Modern.Tests 'Category!=Gpu&FullyQualifiedName~BepuProductWorkflowTests' final-workflow-verified
-& $t Mmd.Modern.Tests 'Category!=Gpu' final-main
-& $t Mmd.Modern.Application.Tests 'Category!=Gpu' final-application
-& $t Mmd.Modern.PluginApi2.E2E.Tests 'Category!=Gpu&(FullyQualifiedName~Workspace|FullyQualifiedName~Physics|FullyQualifiedName~Persist|FullyQualifiedName~RoundTrip|FullyQualifiedName~Export|FullyQualifiedName~Undo|FullyQualifiedName~Project|FullyQualifiedName~Settings|FullyQualifiedName~Pma|FullyQualifiedName~Pmm|FullyQualifiedName~T4_NonGpuWorkflowScenarios)' final-plugin
-& $t Mmd.Modern.Tests 'Category!=Gpu&(FullyQualifiedName~Physics|FullyQualifiedName~Bepu|FullyQualifiedName~Bullet|FullyQualifiedName~SoftBody|FullyQualifiedName~Coupled)' final-physics
+& $t Mda.Integration.Tests 'Category!=Gpu&FullyQualifiedName~BepuProductWorkflowTests' final-workflow-verified
+& $t Mda.Integration.Tests 'Category!=Gpu' final-main
+& $t Yukiori.Application.Tests 'Category!=Gpu' final-application
+& $t Mda.Plugins.E2E.Tests 'Category!=Gpu&(FullyQualifiedName~Workspace|FullyQualifiedName~Physics|FullyQualifiedName~Persist|FullyQualifiedName~RoundTrip|FullyQualifiedName~Export|FullyQualifiedName~Undo|FullyQualifiedName~Project|FullyQualifiedName~Settings|FullyQualifiedName~Pma|FullyQualifiedName~Pmm|FullyQualifiedName~T4_NonGpuWorkflowScenarios)' final-plugin
+& $t Mda.Integration.Tests 'Category!=Gpu&(FullyQualifiedName~Physics|FullyQualifiedName~Bepu|FullyQualifiedName~Bullet|FullyQualifiedName~SoftBody|FullyQualifiedName~Coupled)' final-physics
 foreach ($c in 'D3D12GpuSkinningAcceptanceTests','EditorExportPaletteGpuIntegrationTests') {
-    & $t Mmd.Modern.Tests "Category=Gpu&FullyQualifiedName~$c" "final-$c"
+    & $t Mda.Integration.Tests "Category=Gpu&FullyQualifiedName~$c" "final-$c"
 }
 & (Join-Path $r 'visual/postgate-replay.ps1') -IncludeBullet
 & (Join-Path $r 'accuracy/run.ps1')

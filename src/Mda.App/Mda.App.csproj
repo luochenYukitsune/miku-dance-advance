@@ -1,0 +1,186 @@
+﻿<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Compile simulation and rendering loops with optimizations from their first invocation.
+       Other methods retain the runtime's tiered compilation and dynamic PGO defaults. -->
+  <PropertyGroup>
+    <TieredCompilationQuickJitForLoops>false</TieredCompilationQuickJitForLoops>
+  </PropertyGroup>
+  <PropertyGroup><OutputType>WinExe</OutputType><AvaloniaUseCompiledBindingsByDefault>true</AvaloniaUseCompiledBindingsByDefault><ApplicationManifest>app.manifest</ApplicationManifest><ApplicationIcon>Assets/Branding/mda.ico</ApplicationIcon><MdaStageBundledStylePlugins Condition="'$(MdaStageBundledStylePlugins)' == ''">true</MdaStageBundledStylePlugins><MdaStageClassicHost Condition="'$(MdaStageClassicHost)' == ''">true</MdaStageClassicHost></PropertyGroup>
+  <PropertyGroup Condition="'$(MdaAppVersion)' != ''">
+    <MdaAppNumericVersion Condition="'$(MdaAppNumericVersion)' == ''">$(MdaAppVersion.Split('-')[0])</MdaAppNumericVersion>
+    <Version>$(MdaAppVersion)</Version>
+    <AssemblyVersion>$(MdaAppNumericVersion)</AssemblyVersion>
+    <FileVersion>$(MdaAppNumericVersion)</FileVersion>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(MdaAppInformationalVersion)' != ''">
+    <InformationalVersion>$(MdaAppInformationalVersion)</InformationalVersion>
+    <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
+  </PropertyGroup>
+  <ItemGroup>
+    <RuntimeHostConfigurationOption Include="Yukiori.Application.ExperimentalPhysicalPreviewLeaves" Value="false" />
+    <ProjectReference Include="../Yukiori.Core/Yukiori.Core.csproj" />
+    <ProjectReference Include="../Yukiori.Animation/Yukiori.Animation.csproj" />
+    <ProjectReference Include="../Yukiori.Application/Yukiori.Application.csproj" />
+    <ProjectReference Include="../Yukiori.Plugins/Yukiori.Plugins.csproj" />
+    <ProjectReference Include="../Yukiori.ViewOutput/Yukiori.ViewOutput.csproj" />
+    <ProjectReference Include="../Yukiori.ViewOutput.FFmpeg/Yukiori.ViewOutput.FFmpeg.csproj" />
+    <ProjectReference Include="../Yukiori.ViewOutput.D3D12/Yukiori.ViewOutput.D3D12.csproj" />
+    <ProjectReference Include="../Yukiori.Physics.Runtime/Yukiori.Physics.Runtime.csproj" />
+    <ProjectReference Include="../Yukiori.Formats/Yukiori.Formats.csproj" />
+    <PackageReference Include="Avalonia.Desktop" Version="$(AvaloniaVersion)" />
+    <PackageReference Include="Avalonia.Themes.Fluent" Version="$(AvaloniaVersion)" />
+    <PackageReference Include="SukiUI" Version="5.3.0" />
+    <PackageReference Include="Pfim" Version="0.11.4" />
+    <AvaloniaResource Include="Assets/**" />
+    <None Update="LICENSE.Pfim.txt" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <None Include="../../LICENSE" Link="licenses/MDA/LICENSE" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <None Include="../../LICENSING.md" Link="licenses/MDA/LICENSING.md" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <None Include="../../THIRD_PARTY_NOTICES.md" Link="licenses/MDA/THIRD_PARTY_NOTICES.md" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <None Update="Assets/Fonts/LICENSE_Fonts" TargetPath="licenses/HarmonyOS-Sans/LICENSE_Fonts" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <None Update="Assets/Fonts/provenance.json" TargetPath="licenses/HarmonyOS-Sans/provenance.json" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+  <ItemGroup>
+    <_ClassicHostProject Include="../Mda.ViewOutput.D3D9.Compatibility/Mda.ViewOutput.D3D9.Compatibility.csproj"
+                         ProjectName="Mda.ViewOutput.D3D9.Compatibility" />
+    <_BundledStylePlugin Include="../Mda.StylePlugin.StarRail/Mda.StylePlugin.StarRail.csproj"
+                         PluginId="mda.style.star-rail"
+                         ProjectName="Mda.StylePlugin.StarRail" />
+    <_BundledStylePlugin Include="../Mda.StylePlugin.WutheringWaves/Mda.StylePlugin.WutheringWaves.csproj"
+                         PluginId="mda.style.wuthering-waves"
+                         ProjectName="Mda.StylePlugin.WutheringWaves" />
+    <_BundledStylePlugin Include="../Mda.StylePlugin.Endfield/Mda.StylePlugin.Endfield.csproj"
+                         PluginId="mda.style.endfield"
+                         ProjectName="Mda.StylePlugin.Endfield" />
+  </ItemGroup>
+  <Target Name="_BuildBundledStylePlugins"
+          Condition="'$(DesignTimeBuild)' != 'true' and '$(MdaStageBundledStylePlugins)' == 'true'">
+    <PropertyGroup>
+      <_PluginPlatformSegment Condition="'$(Platform)' != '' and '$(Platform)' != 'AnyCPU' and '$(Platform)' != 'Any CPU'">$(Platform)/</_PluginPlatformSegment>
+      <_PluginCacheRoot Condition="'$(RuntimeIdentifier)' == ''">$(ModernCacheRoot)</_PluginCacheRoot>
+      <_PluginCacheRoot Condition="'$(RuntimeIdentifier)' != ''">$(ModernCacheRoot)/style-plugins</_PluginCacheRoot>
+      <_PluginRestoreLockedMode Condition="'$(RuntimeIdentifier)' == ''">true</_PluginRestoreLockedMode>
+      <_PluginRestoreLockedMode Condition="'$(RuntimeIdentifier)' != ''">false</_PluginRestoreLockedMode>
+    </PropertyGroup>
+    <ItemGroup>
+      <_BundledStylePluginToRestore Include="@(_BundledStylePlugin)"
+                                    Condition="!Exists('$(_PluginCacheRoot)/obj/%(ProjectName)/project.assets.json')" />
+    </ItemGroup>
+    <MSBuild Condition="'@(_BundledStylePluginToRestore)' != ''"
+             Projects="@(_BundledStylePluginToRestore)"
+             Targets="Restore"
+             Properties="Configuration=$(Configuration);Platform=$(Platform);ModernCacheRoot=$(_PluginCacheRoot);RestoreLockedMode=$(_PluginRestoreLockedMode)"
+             RemoveProperties="RuntimeIdentifier;SelfContained;PublishSingleFile;PublishReadyToRun;PublishDir;OutDir;OutputPath;TargetDir;MdaAppVersion;MdaAppInformationalVersion;Version;AssemblyVersion;FileVersion;InformationalVersion;VersionPrefix;VersionSuffix;SourceRevisionId"
+             BuildInParallel="false" />
+    <MSBuild Projects="@(_BundledStylePlugin)"
+             Targets="Build"
+             Properties="Configuration=$(Configuration);Platform=$(Platform);ModernCacheRoot=$(_PluginCacheRoot)"
+             RemoveProperties="RuntimeIdentifier;SelfContained;PublishSingleFile;PublishReadyToRun;PublishDir;OutDir;OutputPath;TargetDir;MdaAppVersion;MdaAppInformationalVersion;Version;AssemblyVersion;FileVersion;InformationalVersion;VersionPrefix;VersionSuffix;SourceRevisionId"
+             BuildInParallel="false" />
+    <ItemGroup>
+      <_BundleInput Include="@(_BundledStylePlugin->'$(_PluginCacheRoot)/bin/%(ProjectName)/$(_PluginPlatformSegment)$(Configuration)/$(TargetFramework)/%(ProjectName).dll')" />
+      <_BundleInput Include="@(_BundledStylePlugin->'$(_PluginCacheRoot)/bin/%(ProjectName)/$(_PluginPlatformSegment)$(Configuration)/$(TargetFramework)/%(ProjectName).deps.json')" />
+      <_BundleInput Include="@(_BundledStylePlugin->'$(_PluginCacheRoot)/bin/%(ProjectName)/$(_PluginPlatformSegment)$(Configuration)/$(TargetFramework)/mda-plugin.json')" />
+    </ItemGroup>
+  </Target>
+  <!-- Bind automatic startup to the exact three staged files, independently of writable install directories. -->
+  <Target Name="BindBundledStylePlugins" BeforeTargets="GetAssemblyAttributes"
+          DependsOnTargets="_BuildBundledStylePlugins"
+          Condition="'$(DesignTimeBuild)' != 'true' and '$(MdaStageBundledStylePlugins)' == 'true'">
+    <GetFileHash Files="@(_BundleInput)" Algorithm="SHA256">
+      <Output TaskParameter="Items" ItemName="_BundleHash" />
+    </GetFileHash>
+    <ItemGroup>
+      <AssemblyMetadata Include="MDA.Bundle/%(_BundleHash.PluginId)/%(_BundleHash.Filename)%(_BundleHash.Extension)" Value="%(_BundleHash.FileHash)" />
+    </ItemGroup>
+  </Target>
+  <Target Name="StageBundledStylePlugins"
+          AfterTargets="Build"
+          DependsOnTargets="_BuildBundledStylePlugins"
+          Condition="'$(DesignTimeBuild)' != 'true' and '$(MdaStageBundledStylePlugins)' == 'true'">
+    <PropertyGroup>
+      <_StageTargetDir>$([MSBuild]::EnsureTrailingSlash('$(TargetDir)'))</_StageTargetDir>
+    </PropertyGroup>
+    <Copy SourceFiles="@(_BundleInput)"
+          DestinationFiles="@(_BundleInput->'$(_StageTargetDir)plugins/%(PluginId)/%(Filename)%(Extension)')"
+          SkipUnchangedFiles="true" />
+    <ItemGroup>
+      <_StrayBuiltPluginFiles Include="$(_StageTargetDir)plugins/*/*.pdb;$(_StageTargetDir)plugins/*/Yukiori.Plugins.Contracts.dll" />
+    </ItemGroup>
+    <Delete Files="@(_StrayBuiltPluginFiles)" />
+  </Target>
+  <Target Name="StageBundledStylePluginsForPublish"
+          AfterTargets="Publish"
+          DependsOnTargets="_BuildBundledStylePlugins"
+          Condition="'$(DesignTimeBuild)' != 'true' and '$(PublishDir)' != '' and '$(MdaStageBundledStylePlugins)' == 'true'">
+    <PropertyGroup>
+      <_StagePublishDir>$([MSBuild]::EnsureTrailingSlash('$(PublishDir)'))</_StagePublishDir>
+    </PropertyGroup>
+    <Copy SourceFiles="@(_BundleInput)"
+          DestinationFiles="@(_BundleInput->'$(_StagePublishDir)plugins/%(PluginId)/%(Filename)%(Extension)')"
+          SkipUnchangedFiles="true" />
+    <ItemGroup>
+      <_StrayPublishedPluginFiles Include="$(_StagePublishDir)plugins/*/*.pdb;$(_StagePublishDir)plugins/*/Yukiori.Plugins.Contracts.dll" />
+    </ItemGroup>
+    <Delete Files="@(_StrayPublishedPluginFiles)" />
+    <Error Condition="!Exists('$(_StagePublishDir)plugins/%(_BundledStylePlugin.PluginId)/%(_BundledStylePlugin.ProjectName).dll')"
+           Text="Bundled style plugin assembly missing after publish staging: %(_BundledStylePlugin.PluginId)/%(_BundledStylePlugin.ProjectName).dll" />
+    <Error Condition="!Exists('$(_StagePublishDir)plugins/%(_BundledStylePlugin.PluginId)/%(_BundledStylePlugin.ProjectName).deps.json')"
+           Text="Bundled style plugin deps.json missing after publish staging: %(_BundledStylePlugin.PluginId)/%(_BundledStylePlugin.ProjectName).deps.json" />
+    <Error Condition="!Exists('$(_StagePublishDir)plugins/%(_BundledStylePlugin.PluginId)/mda-plugin.json')"
+           Text="Bundled style plugin manifest missing after publish staging: %(_BundledStylePlugin.PluginId)/mda-plugin.json" />
+    <Error Condition="Exists('$(_StagePublishDir)plugins/%(_BundledStylePlugin.PluginId)/Yukiori.Plugins.Contracts.dll')"
+           Text="Private copy of Yukiori.Plugins.Contracts.dll must not be staged inside plugin %(_BundledStylePlugin.PluginId)." />
+  </Target>
+  <Target Name="_BuildClassicHost"
+          Condition="'$(DesignTimeBuild)' != 'true' and '$(MdaStageClassicHost)' == 'true'">
+    <PropertyGroup>
+      <_ClassicHostPlatformSegment Condition="'$(Platform)' != '' and '$(Platform)' != 'AnyCPU' and '$(Platform)' != 'Any CPU'">$(Platform)/</_ClassicHostPlatformSegment>
+      <_ClassicHostCacheRoot Condition="'$(ModernCacheRoot)' != ''">$([System.IO.Path]::Combine('$(ModernCacheRoot)', 'classic-host'))</_ClassicHostCacheRoot>
+      <_ClassicHostCacheRoot Condition="'$(ModernCacheRoot)' == ''">$([System.IO.Path]::Combine('$(MSBuildProjectDirectory)', '../../.dev-cache/modern-dotnet/classic-host'))</_ClassicHostCacheRoot>
+      <_ClassicHostRestoreLockedMode Condition="'$(RuntimeIdentifier)' == '' and '$(RestorePackagesWithLockFile)' != 'false'">true</_ClassicHostRestoreLockedMode>
+      <_ClassicHostRestoreLockedMode Condition="'$(RuntimeIdentifier)' != '' or '$(RestorePackagesWithLockFile)' == 'false'">false</_ClassicHostRestoreLockedMode>
+    </PropertyGroup>
+    <ItemGroup>
+      <_ClassicHostToRestore Include="@(_ClassicHostProject)"
+                             Condition="!Exists('$(_ClassicHostCacheRoot)/obj/%(ProjectName)/project.assets.json')" />
+    </ItemGroup>
+    <MSBuild Condition="'@(_ClassicHostToRestore)' != ''"
+             Projects="@(_ClassicHostToRestore)"
+             Targets="Restore"
+             Properties="Configuration=$(Configuration);Platform=$(Platform);ModernCacheRoot=$(_ClassicHostCacheRoot);RestorePackagesWithLockFile=$(RestorePackagesWithLockFile);RestoreLockedMode=$(_ClassicHostRestoreLockedMode)"
+             RemoveProperties="RuntimeIdentifier;SelfContained;PublishSingleFile;PublishReadyToRun;PublishDir;OutDir;OutputPath;TargetDir;MdaAppVersion;MdaAppInformationalVersion;Version;AssemblyVersion;FileVersion;InformationalVersion;VersionPrefix;VersionSuffix;SourceRevisionId"
+             BuildInParallel="false" />
+    <MSBuild Projects="@(_ClassicHostProject)"
+             Targets="Build"
+             Properties="Configuration=$(Configuration);Platform=$(Platform);ModernCacheRoot=$(_ClassicHostCacheRoot)"
+             RemoveProperties="RuntimeIdentifier;SelfContained;PublishSingleFile;PublishReadyToRun;PublishDir;OutDir;OutputPath;TargetDir;MdaAppVersion;MdaAppInformationalVersion;Version;AssemblyVersion;FileVersion;InformationalVersion;VersionPrefix;VersionSuffix;SourceRevisionId"
+             BuildInParallel="false" />
+  </Target>
+  <Target Name="StageClassicHost"
+          AfterTargets="Build"
+          DependsOnTargets="_BuildClassicHost"
+          Condition="'$(DesignTimeBuild)' != 'true' and '$(MdaStageClassicHost)' == 'true'">
+    <PropertyGroup>
+      <_StageClassicTargetDir>$([MSBuild]::EnsureTrailingSlash('$(TargetDir)'))</_StageClassicTargetDir>
+      <_ClassicHostOutDir>$(_ClassicHostCacheRoot)/bin/Mda.ViewOutput.D3D9.Compatibility/$(_ClassicHostPlatformSegment)$(Configuration)/$(TargetFramework)/</_ClassicHostOutDir>
+    </PropertyGroup>
+    <Copy SourceFiles="$(_ClassicHostOutDir)Mda.ViewOutput.D3D9.Compatibility.dll;$(_ClassicHostOutDir)Mda.ViewOutput.D3D9.Compatibility.deps.json;$(_ClassicHostOutDir)Mda.Rendering.D3D9.Compatibility.dll"
+          DestinationFolder="$(_StageClassicTargetDir)classic-host"
+          SkipUnchangedFiles="true" />
+  </Target>
+  <Target Name="StageClassicHostForPublish"
+          AfterTargets="Publish"
+          DependsOnTargets="_BuildClassicHost"
+          Condition="'$(DesignTimeBuild)' != 'true' and '$(PublishDir)' != '' and '$(MdaStageClassicHost)' == 'true'">
+    <PropertyGroup>
+      <_StageClassicPublishDir>$([MSBuild]::EnsureTrailingSlash('$(PublishDir)'))</_StageClassicPublishDir>
+      <_ClassicHostOutDir>$(_ClassicHostCacheRoot)/bin/Mda.ViewOutput.D3D9.Compatibility/$(_ClassicHostPlatformSegment)$(Configuration)/$(TargetFramework)/</_ClassicHostOutDir>
+    </PropertyGroup>
+    <Copy SourceFiles="$(_ClassicHostOutDir)Mda.ViewOutput.D3D9.Compatibility.dll;$(_ClassicHostOutDir)Mda.ViewOutput.D3D9.Compatibility.deps.json;$(_ClassicHostOutDir)Mda.Rendering.D3D9.Compatibility.dll"
+          DestinationFolder="$(_StageClassicPublishDir)classic-host"
+          SkipUnchangedFiles="true" />
+    <Error Condition="!Exists('$(_StageClassicPublishDir)classic-host/Mda.ViewOutput.D3D9.Compatibility.dll')"
+           Text="Classic compatibility host assembly missing after publish staging: classic-host/Mda.ViewOutput.D3D9.Compatibility.dll" />
+    <Error Condition="!Exists('$(_StageClassicPublishDir)classic-host/Mda.Rendering.D3D9.Compatibility.dll')"
+           Text="Classic compatibility rendering assembly missing after publish staging: classic-host/Mda.Rendering.D3D9.Compatibility.dll" />
+  </Target>
+</Project>

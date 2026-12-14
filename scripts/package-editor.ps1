@@ -61,7 +61,7 @@ function Test-ExcludedPublishFile([string]$RelativePath) {
         $component -in @('ClassicRuntime', 'LooseClassicNative') -or
         ($component -eq 'ClassicHost' -and -not $includeClassic) -or
         [IO.Path]::GetExtension($RelativePath) -eq '.pdb' -or
-        $fileName -match '^Mmd\.Modern\.(Demo|Smoke)\.'
+        $fileName -match '^(Mmd\.Modern|Yukiori|Mda)\.(Demo|Smoke)\.'
 }
 function Assert-ReleasePayloadBinding([object[]]$BoundFiles) {
     $publishFiles = @{}
@@ -103,9 +103,9 @@ function Assert-ReleasePayloadBinding([object[]]$BoundFiles) {
 
 # A normal framework-dependent bin folder is intentionally rejected. RID-specific publishing is
 # necessary for Avalonia/Skia native assets; a runtimeconfig alone does not establish portability.
-$required = @('Mmd.Modern.App.exe', 'Mmd.Modern.App.dll', 'Mmd.Modern.App.deps.json',
-    'Mmd.Modern.App.runtimeconfig.json', 'coreclr.dll', 'hostfxr.dll', 'hostpolicy.dll',
-    'System.Private.CoreLib.dll', 'Mmd.Modern.Rendering.D3D12.dll', 'Mmd.Modern.ViewOutput.D3D12.dll',
+$required = @('Mda.App.exe', 'Mda.App.dll', 'Mda.App.deps.json',
+    'Mda.App.runtimeconfig.json', 'coreclr.dll', 'hostfxr.dll', 'hostpolicy.dll',
+    'System.Private.CoreLib.dll', 'Yukiori.Rendering.D3D12.dll', 'Yukiori.ViewOutput.D3D12.dll',
     'mmd_bullet.dll', 'mmd_bullet_soft.dll', 'mmd_mikktspace.dll',
     'libSkiaSharp.dll', 'libHarfBuzzSharp.dll', 'av_libglesv2.dll')
 foreach ($name in $required) {
@@ -180,12 +180,12 @@ foreach ($name in $nativeCandidates.Keys) {
         throw "Native publish does not match the current verified runtime: $name ($verified). Do not package a mismatched native DLL."
     }
 }
-$runtime = Get-Content -LiteralPath (Join-Path $published 'Mmd.Modern.App.runtimeconfig.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+$runtime = Get-Content -LiteralPath (Join-Path $published 'Mda.App.runtimeconfig.json') -Raw -Encoding UTF8 | ConvertFrom-Json
 if ($runtime.runtimeOptions.PSObject.Properties.Name -contains 'framework' -or
     $runtime.runtimeOptions.PSObject.Properties.Name -contains 'frameworks') {
     throw 'Framework-dependent runtimeconfig is not accepted. Publish with --self-contained true.'
 }
-$deps = Get-Content -LiteralPath (Join-Path $published 'Mmd.Modern.App.deps.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+$deps = Get-Content -LiteralPath (Join-Path $published 'Mda.App.deps.json') -Raw -Encoding UTF8 | ConvertFrom-Json
 if ($deps.runtimeTarget.name -notmatch '/win-x64$') { throw 'The publish runtime target must be win-x64.' }
 
 # Optional Classic inputs are assembled independently of the common managed adapters. Only
@@ -209,7 +209,7 @@ if ($includeClassic) {
     $classicBuild = (Resolve-Path -LiteralPath $ClassicNativeBuildDirectory).Path
     $classicPackage = (Resolve-Path -LiteralPath $ClassicDirectXPackageDirectory).Path
     $classicSummary = Get-Content -LiteralPath (Join-Path $classicBuild 'summary.json') -Raw -Encoding UTF8 | ConvertFrom-Json
-    $classicNative = Join-Path $classicBuild 'Mmd.Modern.D3D9.Compatibility.dll'
+    $classicNative = Join-Path $classicBuild 'Mda.D3D9.Compatibility.dll'
     $classicNativeIdentity = (Get-FileHash -LiteralPath $classicNative -Algorithm SHA256).Hash.ToLowerInvariant()
     $hostManifestHash = (Get-FileHash -LiteralPath (Join-Path $projectRoot 'compatibility/d3d9-mme-host/manifest.json') -Algorithm SHA256).Hash.ToLowerInvariant()
     if ($classicSummary.schemaVersion -ne 1 -or $classicSummary.status -ne 'dll_linked_not_executed' -or
@@ -230,7 +230,7 @@ if ($includeClassic) {
     foreach ($name in @('mda_d3d9_session.h', 'session.cpp', 'frame_packet.hpp', 'visual_packet.hpp', 'surface.fx', 'build.py')) {
         if (-not $seenNativeSources.ContainsKey($name)) { throw "Classic build summary lacks current source identity: $name" }
     }
-    $classicFiles.Add([pscustomobject]@{ source = $classicNative; path = 'Mmd.Modern.D3D9.Compatibility.dll'; sha256 = $classicNativeIdentity })
+    $classicFiles.Add([pscustomobject]@{ source = $classicNative; path = 'Mda.D3D9.Compatibility.dll'; sha256 = $classicNativeIdentity })
     $directXInputs = @(
         @{ source = 'build/native/release/bin/x64/D3DX9_43.dll'; path = 'd3dx9_43.dll'; sha256 = '36b84dfa0ef9d3ff3549a7ad54d2a8032bd22c879219ee1a959137c4ef8786c4' },
         @{ source = 'build/native/release/bin/x64/D3DCompiler_43.dll'; path = 'd3dcompiler_43.dll'; sha256 = 'ffedb064adc25328b24dcf145b04045a867a5574c931516d7845babf2a08937f' },
@@ -253,7 +253,7 @@ if ($includeClassic) {
     if ($ClassicReleaseEvidence) {
         $classicAcceptance = Get-Content -LiteralPath $ClassicReleaseEvidence -Raw -Encoding UTF8 | ConvertFrom-Json
         if ($classicAcceptance.schemaVersion -ne 1 -or $classicAcceptance.status -ne 'passed' -or
-            $classicAcceptance.payload.appSha256 -ne (Get-FileHash -LiteralPath (Join-Path $published 'Mmd.Modern.App.dll') -Algorithm SHA256).Hash -or
+            $classicAcceptance.payload.appSha256 -ne (Get-FileHash -LiteralPath (Join-Path $published 'Mda.App.dll') -Algorithm SHA256).Hash -or
             $classicAcceptance.payload.nativeSha256 -ne $classicNativeIdentity) { throw 'Classic acceptance is missing or bound to a different App/native payload.' }
         # portableProject covers the new App import/binding/save/open composition; existing
         # schema3 FX and X persistence evidence is referenced, not rerun by this packaging step.
@@ -406,7 +406,7 @@ if ($classicFiles.Count -ne 0) {
     })
     Write-JsonFile ([ordered]@{ schemaVersion = 1; component = 'MDA.Classic'; architecture = 'win-x64'; abiVersion = 1;
         hostRevision = 'bfb6297aa63a37770efcd3f7a599de5dd39be12b'; productionReady = $classicReady;
-        appSha256 = (Get-FileHash -LiteralPath (Join-Path $published 'Mmd.Modern.App.dll') -Algorithm SHA256).Hash.ToLowerInvariant();
+        appSha256 = (Get-FileHash -LiteralPath (Join-Path $published 'Mda.App.dll') -Algorithm SHA256).Hash.ToLowerInvariant();
         files = $classicIdentities }) (Join-Path $classicDestination $classicRuntimeMarker)
 }
 Copy-One $dxcManifestPath (Join-Path $payload 'tools/dxc/upstream-manifest.json')
@@ -434,8 +434,8 @@ Copy-One (Join-Path $projectRoot 'THIRD_PARTY_NOTICES.md') (Join-Path $payload '
 $notices = @('third_party/smaa/LICENSE.txt', 'third_party/fsr1/LICENSE.txt', 'third_party/fsr-api/LICENSE.md',
     'third_party/xess-api/LICENSE.txt', 'third_party/dlss-api/LICENSE.txt', 'third_party/saba/LICENCE.txt',
     'third_party/nanoem-pmm/LICENSE.MIT', 'third_party/bullet-2.75/BulletLicense.txt',
-    'src/Mmd.Modern.Formats/LICENSE.unicode.txt', $mikuDanceStudioNotice, 'src/Mmd.Modern.Formats/Resources/README.md',
-    'src/Mmd.Modern.App/Assets/Icons/LICENSE-Phosphor.txt', 'src/Mmd.Modern.App/Assets/Icons/LICENSE-SukiUI.txt')
+    'src/Yukiori.Formats/LICENSE.unicode.txt', $mikuDanceStudioNotice, 'src/Yukiori.Formats/Resources/README.md',
+    'src/Mda.App/Assets/Icons/LICENSE-Phosphor.txt', 'src/Mda.App/Assets/Icons/LICENSE-SukiUI.txt')
 foreach ($relative in $notices) { Copy-One (Join-Path $projectRoot $relative) (Join-Path $payload ('licenses/source/' + $relative)) }
 
 # Keep actual license/notice texts separate from package metadata. A nuspec with an SPDX
@@ -486,7 +486,7 @@ $packageNotices = foreach ($entry in $deps.libraries.PSObject.Properties | Sort-
     }
     $contentHash = if ($entry.Value.PSObject.Properties.Name -contains 'sha512') { $entry.Value.sha512 } else { $null }
     [pscustomobject]@{ id = $packageId; version = $packageVersion; publishedLibraryType = $entry.Value.type;
-        inventorySource = 'Mmd.Modern.App.deps.json'; runtimeTarget = $deps.runtimeTarget.name; contentHash = $contentHash;
+        inventorySource = 'Mda.App.deps.json'; runtimeTarget = $deps.runtimeTarget.name; contentHash = $contentHash;
         collectedLicenseFiles = $licenses.Count; collectedNoticeFiles = $notices.Count; collectedMetadataFiles = $metadata.Count;
         missingLicenseText = ($licenses.Count -eq 0); packageCacheMissing = -not (Test-Path -LiteralPath $directory -PathType Container);
         declaredLicenseType = $declaredLicenseType; declaredLicenseValue = $declaredLicenseValue;
@@ -496,7 +496,7 @@ $packageNotices = foreach ($entry in $deps.libraries.PSObject.Properties | Sort-
 }
 New-Item -ItemType Directory -Force -Path (Join-Path $payload 'licenses/NuGet') | Out-Null
 Write-JsonFile @($packageNotices) (Join-Path $payload 'licenses/NuGet/package-notices.json')
-Copy-One (Join-Path $projectRoot 'src/Mmd.Modern.App/packages.lock.json') (Join-Path $payload 'licenses/NuGet/packages.lock.json')
+Copy-One (Join-Path $projectRoot 'src/Mda.App/packages.lock.json') (Join-Path $payload 'licenses/NuGet/packages.lock.json')
 # Self-contained runtime publications may carry these independently of NuGet's package texts.
 $runtimeNotices = @(Get-ChildItem -LiteralPath $published -File | Where-Object { $_.Name -match '^(LICENSE|THIRD-PARTY-NOTICES)(\.txt|\.md)?$' })
 New-Item -ItemType Directory -Force -Path (Join-Path $payload 'licenses/dotnet-runtime') | Out-Null

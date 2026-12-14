@@ -9,7 +9,7 @@
 项目之间的依赖方向基本守住了：核心不依赖界面、GPU 或引擎，两个引擎互不引用，业务模块不依赖插件加载器，视图模块不自己推进动画或物理时钟。
 
 问题集中在三处：
-1. **GUI（`Mmd.Modern.App`）承担了太多。** 它直接引用两个引擎的具体类型，里面还有大量兼容模式的业务逻辑。
+1. **GUI（`Mda.App`）承担了太多。** 它直接引用两个引擎的具体类型，里面还有大量兼容模式的业务逻辑。
 2. **“中立”的地方混进了引擎专属内容。** 核心里有 D3D12 的 GPU 结构体和功能检测；视图的中立接口里有 FSR、XeSS、DLSS 这类厂商选项。
 3. **遗留项目还在。** Veldrid 旧渲染器跟着安装包一起发布，Effects 和 Scheduling 两个项目没有被产品使用。
 
@@ -100,7 +100,7 @@
 
 ## D. 小问题
 
-- `Physics.Runtime` 依赖 `Application`，只是因为物理后端设置类型定义在 `Application/ProjectSettings.cs` 里。这两个都属于核心，不算违规；但可以把设置类型挪到 `Mmd.Modern.Physics`，让统一入口只依赖物理本身。
+- `Physics.Runtime` 依赖 `Application`，只是因为物理后端设置类型定义在 `Application/ProjectSettings.cs` 里。这两个都属于核心，不算违规；但可以把设置类型挪到 `Yukiori.Physics`，让统一入口只依赖物理本身。
 - 30fps 常量定义了三处，还有一个字面量：`OfflineFramePlan.cs:66`、`SceneAnimationSession.cs:30`、`FramePlaybackClock.cs:6`，以及 `SemanticTime.cs:24` 里的 `30f`。应该统一成一个。
 - 独立软体在 Bepu 刚体世界里也固定用 Bullet（`ProjectPhysicsRuntime.cs:44-51`）。文档里说明过这一点，但它属于混用求解器，需要用户确认是否接受。
 
@@ -117,7 +117,7 @@
 ## 整改进度
 
 - **第 1 步（2026-11-17 完成）：开发工具迁出编辑器**
-  - 帧查看器、引擎演示和旧版 Veldrid 预览（共 24 个文件）从 `Mmd.Modern.App` 移到 `Mmd.Modern.Demo`，自带 `DemoApp` 启动。
+  - 帧查看器、引擎演示和旧版 Veldrid 预览（共 24 个文件）从 `Mda.App` 移到 `Mmd.Modern.Demo`，自带 `DemoApp` 启动。
   - App 去掉了 `--frame-viewer`、`--legacy-preview` 分支和对 Veldrid 的引用；编辑器的依赖清单里已经没有 Veldrid，也不再携带演示用的 `humanoid.pmd`。
   - Demo 和 Veldrid 在解决方案中归到 `/tools/`；`run-app.ps1`、`run-frame-viewer.ps1` 改为运行 Demo。
   - 没有删除任何功能。`Effects`、`Scheduling`、`Core/Backends.cs` 等还没处理，留到后面按“该去的地方”逐个确认。

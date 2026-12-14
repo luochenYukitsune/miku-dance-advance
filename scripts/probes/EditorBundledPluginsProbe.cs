@@ -1,7 +1,7 @@
 using System.Reflection;
 using System.Runtime.Versioning;
-using Mmd.Modern.Plugins;
-using Mmd.Modern.Plugins.Contracts;
+using Yukiori.Plugins;
+using Yukiori.Plugins.Contracts;
 
 [assembly: SupportedOSPlatform("windows")]
 
@@ -47,11 +47,11 @@ internal static class EditorBundledPluginsProbe
             ?? throw new InvalidOperationException("Plugin contract assembly has no version.");
         if (contractVersion != new Version(3, 0, 0, 0))
         {
-            Console.Error.WriteLine($"FAIL: Mmd.Modern.Plugins.Contracts version mutated to {contractVersion} (expected 3.0.0.0).");
+            Console.Error.WriteLine($"FAIL: Yukiori.Plugins.Contracts version mutated to {contractVersion} (expected 3.0.0.0).");
             return 1;
         }
 
-        string appDll = Path.Combine(appDirectory, "Mmd.Modern.App.dll");
+        string appDll = Path.Combine(appDirectory, "Mda.App.dll");
         Version rawAppVersion = AssemblyName.GetAssemblyName(appDll).Version ?? new Version(0, 1, 0, 0);
         Version hostVersion = new(rawAppVersion.Major, rawAppVersion.Minor, Math.Max(0, rawAppVersion.Build));
 

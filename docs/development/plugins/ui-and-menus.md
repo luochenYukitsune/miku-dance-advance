@@ -124,7 +124,7 @@ private sealed class MyMenuContributor : IPluginMenuContributor
 - 对于按钮，`action.ActionId` 就是你在 `PluginUiButton` 上填的动作标识。
 - 当你在插件内部更新了状态（例如收到事件总线推送的帧号或后台任务完成），触发 `StateChanged?.Invoke(this, EventArgs.Empty)`，宿主就会调度回 UI 线程重新调用 `BuildContent` 刷新界面。注意从事件总线或后台线程触发 `StateChanged` 时不用自己切线程，但读写面板内部状态字段记得加锁。
 
-完整面板代码可以参考 `examples/Mda.Api2ShowcasePlugin/ShowcasePanelDefinition.cs`。
+完整面板代码可以参考 `examples/Mda.ShowcasePlugin/ShowcasePanelDefinition.cs`。
 
 ---
 

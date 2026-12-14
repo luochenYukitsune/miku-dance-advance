@@ -1,0 +1,1233 @@
+using System.Numerics;
+using System.Runtime.CompilerServices;
+using Yukiori.Application;
+using Yukiori.Core;
+using Yukiori.Formats;
+using Yukiori.Physics;
+using Yukiori.Physics.Runtime;
+using Yukiori.Plugins.Contracts;
+using Yukiori.ViewOutput;
+using Yukiori.ViewOutput.D3D12;
+
+namespace Mda.App;
+
+/// <summary>A native-light transaction changes no authored pose source, so its refresh and Undo/Redo
+/// retain unregistered animation input. All ordinary project changes keep their invalidation policy.</summary>
+internal sealed class EditorWorkspaceChangedEventArgs(bool preservePoseDrafts, bool preserveRenderBinding = false, bool suppressSelectionEvent = false) : EventArgs
+{
+    public bool PreservePoseDrafts { get; } = preservePoseDrafts;
+    public bool PreserveRenderBinding { get; } = preserveRenderBinding;
+    public bool SuppressSelectionEvent { get; } = suppressSelectionEvent;
+}
+
+/// <summary>Single UI-thread owner of the editable project. Preview borrows snapshots; export opens
+/// a separately owned solver snapshot. Original models and motions are never written.</summary>
+public sealed partial class EditorProjectWorkspace : IDisposable
+{
+    public EditorProjectWorkspace() : this(EditorModernRenderEngine.Instance) { }
+
+    internal EditorProjectWorkspace(IEditorRenderEngine renderEngine)
+    {
+        ArgumentNullException.ThrowIfNull(renderEngine);
+        if (string.IsNullOrWhiteSpace(renderEngine.Id)) throw new ArgumentException("A render engine requires a stable identity.", nameof(renderEngine));
+        RenderEngine = renderEngine;
+        persistence = EditorProjectPersistence.Require(renderEngine, renderEngine.Persistence);
+        PluginStorageBackend.OnMutated = () => { lock (dirtySync) { editVersion++; IsDirty = true; } };
+    }
+
+    internal IEditorRenderEngine RenderEngine { get; }
+    private readonly IEditorProjectPersistence persistence;
+    public EditorProjectFormat ProjectFormat => persistence.Format;
+    internal IEditorProjectMetadata? ProjectMetadata { get; private set; }
+    internal EditorRenderCleanupLedger RenderCleanup { get; } = new();
+    private string packageCacheDirectory = CacheDirectory;
+    /// <summary>The package extraction owner can be isolated before a document is opened.
+    /// Changing it while content is owned would split resource ownership across caches.</summary>
+    internal string PackageCacheDirectory
+    {
+        get => packageCacheDirectory;
+        set
+        {
+            ObjectDisposedException.ThrowIf(disposed, this);
+            ArgumentException.ThrowIfNullOrWhiteSpace(value);
+            if (!Path.IsPathFullyQualified(value)) throw new ArgumentException("A package cache requires an absolute path.", nameof(value));
+            RequireNoActivePluginTransaction();
+            if (Session is not null || package is not null) throw new InvalidOperationException("The package cache cannot change while a document is open.");
+            packageCacheDirectory = Path.GetFullPath(value);
+        }
+    }
+    internal IEditorRenderBinding CaptureRenderBinding()
+        => EditorRenderEngineBinding.Require(RenderEngine, RenderEngine.Bind(this));
+
+    private PmaLoadedProject? package;
+    private readonly HashSet<Guid> portableUnbackedAccessories = [];
+    private readonly object dirtySync = new();
+    private long editVersion;
+    private sealed record SnapshotOrigin(Guid DocumentId, long EditVersion, bool Upgrade);
+    private bool pendingUpgrade;
+    internal string? UpgradeSourcePath { get; private set; }
+    internal bool NeedsUpgradeCopy { get { lock (dirtySync) return pendingUpgrade; } }
+    private readonly ConditionalWeakTable<PmaSaveSnapshot, SnapshotOrigin> snapshotOrigins = new();
+    internal EditorPoseDraftPackage OpenedPoseDrafts { get; private set; } = EditorPoseDraftPackage.Empty;
+    internal Func<IReadOnlyList<SceneActorMotion>, EditorPoseDraftPackage>? CapturePoseDrafts { get; set; }
+    internal void MarkPoseDraftEdited() { lock (dirtySync) { editVersion++; IsDirty = true; } }
+    private CancellationTokenSource? shaderPrewarmCts;
+    private Task shaderPrewarmTask = Task.CompletedTask;
+    private bool disposed;
+    private int activePluginTransactions;
+    private readonly AsyncLocal<bool> inPluginCommitOrRollback = new();
+
+    internal bool HasActivePluginTransaction => Volatile.Read(ref activePluginTransactions) > 0 && !inPluginCommitOrRollback.Value;
+
+    private void RequireNoActivePluginTransaction()
+    {
+        if (HasActivePluginTransaction)
+            throw new InvalidOperationException("Cannot mutate the workspace synchronously while an asynchronous plugin EditAsync transaction is in progress.");
+    }
+    private sealed record HistoryStep(SceneProjectSession? Before, SceneProjectSession? After, bool SessionEdit,
+        Dictionary<Guid, D3D12MaterialBindingProfile> BeforeMappings, Dictionary<Guid, D3D12MaterialBindingProfile> AfterMappings,
+        IEditorProjectMetadata? BeforeMetadata, IEditorProjectMetadata? AfterMetadata,
+        bool PreservePoseDrafts = false, bool PreserveRenderBinding = false,
+        (bool Before, bool After)? GuessMaterialRolesChange = null, Action<bool>? PoseDraftHistory = null,
+        EditorNumberHistory? NumberEdit = null,
+        Dictionary<string, StyleMaterialBindingData>? BeforeStyleGlobals = null,
+        Dictionary<string, StyleMaterialBindingData>? AfterStyleGlobals = null,
+        IReadOnlyList<PostProcessEntryConfig>? BeforePostProcessStack = null,
+        IReadOnlyList<PostProcessEntryConfig>? AfterPostProcessStack = null,
+        SkyEnvironmentConfig? BeforeSkyEnvironment = null,
+        SkyEnvironmentConfig? AfterSkyEnvironment = null,
+        string? UndoDescription = null,
+        Action? ExtraUndo = null,
+        Action? ExtraRedo = null,
+        Action<bool>? PostRefreshDraftHistory = null);
+    private readonly Stack<HistoryStep> undo = [], redo = [];
+    private readonly HashSet<SceneProjectSession> standaloneSessions = [];
+    private readonly Dictionary<Guid, int> importedMotionCodePages = [];
+    public SceneProjectSession? Session { get; private set; }
+    private Guid documentId = Guid.NewGuid();
+    internal Guid DocumentId { get { lock (dirtySync) return documentId; } }
+    public string? ProjectPath { get; private set; }
+    public bool IsDirty { get; private set; }
+    public bool CanUndo => undo.Any(step => step.NumberEdit?.CanReplay(true) != false);
+    public bool CanRedo => redo.Any(step => step.NumberEdit?.CanReplay(false) != false);
+    internal event Action? NumberHistoryChanged;
+    internal bool HasNumberHistory => undo.TryPeek(out var previous) && previous.NumberEdit is not null
+        || redo.TryPeek(out var next) && next.NumberEdit is not null;
+    public bool GuessMaterialRoles { get; private set; } = true;
+    public Dictionary<Guid, D3D12MaterialBindingProfile> MaterialBindings { get; private set; } = [];
+    public EditorPreferences Preferences { get; set; } = new();
+    public PmaLoadOptions PackageLimits => new()
+    {
+        MaxPackageBytes = Preferences.PmaPackageMaxBytes,
+        MaxExpandedBytes = Preferences.PmaExpandedMaxBytes,
+        MaxEntryBytes = Preferences.PmaEntryMaxBytes
+    };
+    public IReadOnlyList<SceneActorMotion> Motions => Session?.CaptureAuthoredContent().Motions ?? [];
+    internal EditorPluginService? PluginService { get; private set; }
+    internal D3D12ViewStyleCatalog StyleCatalog => PluginService?.CurrentStyleCatalog ?? D3D12ViewStyleCatalog.Empty;
+    internal D3D12ViewPostProcessCatalog PostProcessCatalog => PluginService?.CurrentPostProcessCatalog ?? D3D12ViewPostProcessCatalog.Empty;
+    internal D3D12ViewSkyCatalog SkyCatalog => PluginService?.CurrentSkyCatalog ?? D3D12ViewSkyCatalog.Empty;
+    private long pluginRenderRevision;
+    internal long PluginRenderRevision => pluginRenderRevision;
+    public Dictionary<string, StyleMaterialBindingData> StyleGlobalParameters { get; } = new(StringComparer.Ordinal);
+
+    internal PostProcessEntrySnapshot[] CapturePostProcessEntrySnapshots()
+    {
+        var pluginSvc = PluginService;
+        if (postProcessStack.Count == 0)
+            return [];
+        var result = new PostProcessEntrySnapshot[postProcessStack.Count];
+        for (int i = 0; i < postProcessStack.Count; i++)
+        {
+            var entry = postProcessStack[i];
+            bool missing = !string.IsNullOrWhiteSpace(entry.EffectId)
+                && (pluginSvc is null || !pluginSvc.HasPostProcessEffect(entry.EffectId));
+            result[i] = new PostProcessEntrySnapshot(
+                entry.EffectId,
+                entry.Enabled,
+                entry.Parameters is null ? null : D3D12ViewRendererHost.DetachBindingData(entry.Parameters),
+                missing);
+        }
+        return result;
+    }
+
+    internal SkyEnvironmentStateSnapshot CaptureSkyEnvironmentSnapshot()
+    {
+        var pluginSvc = PluginService;
+        var sky = skyEnvironment;
+        bool missing = sky.Enabled && !string.IsNullOrWhiteSpace(sky.EnvironmentId)
+            && (pluginSvc is null || !pluginSvc.HasSkyEnvironment(sky.EnvironmentId));
+        return new SkyEnvironmentStateSnapshot(
+            sky.Enabled,
+            sky.EnvironmentId,
+            sky.Parameters is null ? null : D3D12ViewRendererHost.DetachBindingData(sky.Parameters),
+            missing);
+    }
+
+    internal EditorModernPluginRenderState CapturePluginRenderState()
+        => new(
+            pluginRenderRevision,
+            SnapshotStyleGlobals(),
+            PostProcessCatalog,
+            CapturePostProcessEntrySnapshots(),
+            SkyCatalog,
+            CaptureSkyEnvironmentSnapshot());
+
+    public void SetStyleGlobalParameters(string styleId, StyleMaterialBindingData? parameters, string? undoDescription = null)
+    {
+        ObjectDisposedException.ThrowIf(disposed, this);
+        RequireNoActivePluginTransaction();
+        if (ProjectFormat != EditorProjectFormat.Modern)
+            throw new NotSupportedException("Style global parameters are only supported in Modern engine projects.");
+        ArgumentException.ThrowIfNullOrWhiteSpace(styleId);
+        var before = SnapshotStyleGlobals();
+        if (parameters is null)
+            StyleGlobalParameters.Remove(styleId);
+        else
+            StyleGlobalParameters[styleId] = D3D12ViewRendererHost.DetachBindingData(parameters);
+        var after = SnapshotStyleGlobals();
+        pluginRenderRevision++;
+        RecordHistory(new HistoryStep(
+            Session,
+            Session,
+            false,
+            SnapshotMappings(),
+            SnapshotMappings(),
+            ProjectMetadata,
+            ProjectMetadata,
+            PreservePoseDrafts: true,
+            PreserveRenderBinding: true,
+            BeforeStyleGlobals: before,
+            AfterStyleGlobals: after,
+            UndoDescription: undoDescription));
+        MarkChanged(preservePoseDrafts: true, preserveRenderBinding: true);
+        PluginService?.EventBus.Publish(new MaterialChangedEvent(
+            DateTimeOffset.UtcNow,
+            DocumentId,
+            Guid.Empty,
+            null,
+            styleId));
+    }
+
+    public void SetPostProcessStack(IReadOnlyList<PostProcessEntryConfig> entries, string? undoDescription = null)
+    {
+        ObjectDisposedException.ThrowIf(disposed, this);
+        RequireNoActivePluginTransaction();
+        if (ProjectFormat != EditorProjectFormat.Modern)
+            throw new NotSupportedException("Post-process stack is only supported in Modern engine projects.");
+        ArgumentNullException.ThrowIfNull(entries);
+        var before = postProcessStack.Select(DetachPostProcessEntry).ToArray();
+        RestorePostProcessStack(entries);
+        var after = postProcessStack.Select(DetachPostProcessEntry).ToArray();
+        pluginRenderRevision++;
+        RecordHistory(new HistoryStep(
+            Session,
+            Session,
+            false,
+            SnapshotMappings(),
+            SnapshotMappings(),
+            ProjectMetadata,
+            ProjectMetadata,
+            PreservePoseDrafts: true,
+            PreserveRenderBinding: true,
+            BeforePostProcessStack: before,
+            AfterPostProcessStack: after,
+            UndoDescription: undoDescription));
+        MarkChanged(preservePoseDrafts: true, preserveRenderBinding: true);
+        PluginService?.EventBus.Publish(new MaterialChangedEvent(
+            DateTimeOffset.UtcNow,
+            DocumentId,
+            Guid.Empty,
+            null,
+            null));
+    }
+
+    public void SetSkyEnvironment(SkyEnvironmentConfig config, string? undoDescription = null)
+    {
+        ObjectDisposedException.ThrowIf(disposed, this);
+        RequireNoActivePluginTransaction();
+        ArgumentNullException.ThrowIfNull(config);
+        if (ProjectFormat != EditorProjectFormat.Modern
+            && (config.Enabled || !string.IsNullOrWhiteSpace(config.EnvironmentId) || config.Parameters is not null))
+            throw new NotSupportedException("Sky environment is only supported in Modern engine projects.");
+        var before = DetachSkyEnvironment(skyEnvironment);
+        skyEnvironment = DetachSkyEnvironment(config);
+        var after = DetachSkyEnvironment(skyEnvironment);
+        pluginRenderRevision++;
+        RecordHistory(new HistoryStep(
+            Session,
+            Session,
+            false,
+            SnapshotMappings(),
+            SnapshotMappings(),
+            ProjectMetadata,
+            ProjectMetadata,
+            PreservePoseDrafts: true,
+            PreserveRenderBinding: true,
+            BeforeSkyEnvironment: before,
+            AfterSkyEnvironment: after,
+            UndoDescription: undoDescription));
+        MarkChanged(preservePoseDrafts: true, preserveRenderBinding: true);
+        PluginService?.EventBus.Publish(new LightingChangedEvent(
+            DateTimeOffset.UtcNow,
+            DocumentId,
+            null,
+            null));
+    }
+    internal void AttachPluginService(EditorPluginService? service)
+    {
+        if (ReferenceEquals(PluginService, service)) return;
+        PluginService?.DetachWorkspace(this);
+        PluginService = service;
+        service?.AttachWorkspace(this);
+        InvalidateWorkspaceSnapshot();
+    }
+    public event EventHandler? Changed;
+    public static IProjectPhysicsBackendProvider CreatePhysicsProvider() => ProjectPhysicsRuntime.CreateProjectProvider();
+    internal Func<IProjectPhysicsBackendProvider> PhysicsProviderFactory { get; set; } = CreatePhysicsProvider;
+
+    public static SceneAnimationModelAsset LoadModelAsset(string path, CancellationToken token = default)
+        => LoadModelAssetWithLimits(path, 10 * EditorPreferences.Gibibyte, token);
+
+    public static SceneAnimationModelAsset LoadModelAssetWithLimits(string path, long maxBytes, CancellationToken token = default)
+        => CreateModelAsset(ReadModel(path, maxBytes, token), path, token);
+
+    internal static PmxModel ReadModel(string path, long maxBytes, CancellationToken token)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(path);
+        if (maxBytes < 1) throw new ArgumentOutOfRangeException(nameof(maxBytes), EditorLocalization.Text("模型输入容量上限必须大于 0。"));
+        token.ThrowIfCancellationRequested();
+        using var input = File.OpenRead(path);
+        if (input.Length > maxBytes) throw new InvalidDataException(EditorLocalization.Text("模型文件超过配置的输入容量上限。"));
+        var model = Path.GetExtension(path).ToLowerInvariant() switch
+        {
+            ".pmx" => PmxReader.Read(input, new PmxReadOptions { MaxInputBytes = maxBytes }),
+            // The existing bridge retains PMD display groups, animation and physics semantics.
+            // Its reader still enforces the separate 512 MiB PMD parsing limit.
+            ".pmd" => PmdPmxAdapter.Convert(PmdReader.Read(input), Path.GetDirectoryName(Path.GetFullPath(path))),
+            _ => throw new NotSupportedException(EditorLocalization.Text("模型载入支持 PMX 或 PMD 文件。"))
+        };
+        return model;
+    }
+
+    /// <summary>Builds a render source for the exact model already prepared by the PMM/core reader.
+    /// The source path is used only to resolve read-only model-local textures.</summary>
+    /// <remarks>Referenced images decode in parallel, then the adapter consumes them in its own order, so
+    /// diagnostics, failures and pixels match sequential loading. An open operation's scope shares decodes.</remarks>
+    public static SceneAnimationModelAsset CreateModelAsset(PmxModel model, string path, CancellationToken token = default)
+    {
+        ArgumentNullException.ThrowIfNull(model);
+        ArgumentException.ThrowIfNullOrWhiteSpace(path);
+        token.ThrowIfCancellationRequested();
+        string root = Path.GetDirectoryName(Path.GetFullPath(path))!;
+        var scope = EditorAssetPrefetch.Current?.Textures;
+        var textures = scope ?? new SceneTextureCache();
+        try
+        {
+            EditorAssetPrefetch.PrefetchTextures(textures, model, root, token);
+            return CreateModelAsset(model, path, relative => EditorAssetPrefetch.LoadTexture(textures, root, relative, token), token);
+        }
+        finally { if (scope is null) textures.Dispose(); }
+    }
+
+    internal static SceneAnimationModelAsset CreateModelAsset(PmxModel model, string path,
+        Func<string, SceneTexture?> loadTexture, CancellationToken token = default,
+        bool retainToonTextures = false, Func<int, SceneTexture?>? loadCommonToon = null,
+        Func<SceneTexture?>? loadDefaultToon = null)
+    {
+        ArgumentNullException.ThrowIfNull(model);
+        ArgumentException.ThrowIfNullOrWhiteSpace(path);
+        token.ThrowIfCancellationRequested();
+        var (surface, outline) = PmxCharacterLoader.PrepareRestPose(model, loadTexture, loadCommonToon,
+            retainToonTextures, loadDefaultToon);
+        var camera = new PmmCameraPose(new(0, 10, 0), Vector3.Zero, -45, 30, true).CreateCamera();
+        var frame = new OriginalFrameScene(surface, outline,
+            new(Vector4.One, Matrix4x4.Identity, camera.Eye, 30, 1),
+            materials: PmxOriginalFrameAdapter.FromMaterials(model));
+        token.ThrowIfCancellationRequested();
+        return new(model, frame);
+    }
+
+    /// <summary>Adds bare model geometry with a purpose, without applying an import lighting preset.</summary>
+    public Guid AddModel(string path, SceneAnimationModelAsset asset, ModelRole role)
+        => AddModel(path, asset, new EditorModelImportOptions(new ModelPurpose(role), AddCharacterFillLight: false));
+
+    /// <summary>Commits one new model, its purpose and optional local starter light as one Undo step.</summary>
+    public Guid AddModel(string path, SceneAnimationModelAsset asset, EditorModelImportOptions options, Vector3? workingFocus = null)
+    {
+        ObjectDisposedException.ThrowIf(disposed, this);
+        RequireNoActivePluginTransaction();
+        ArgumentNullException.ThrowIfNull(asset);
+        ArgumentNullException.ThrowIfNull(options);
+        ArgumentNullException.ThrowIfNull(options.Purpose);
+        var role = options.Purpose.Role;
+        if (role is not (ModelRole.Character or ModelRole.Environment or ModelRole.Prop))
+            throw new ArgumentException(EditorLocalization.Text("请明确选择角色、场景或道具。"), nameof(role));
+        if ((role != ModelRole.Environment && options.Purpose.EnvironmentIndoor.HasValue)
+            || (options.AddIndoorBasicLight && options.Purpose is not { Role: ModelRole.Environment, EnvironmentIndoor: true }))
+            throw new ArgumentException(EditorLocalization.Text("Mda.Text.Context.Room.InvalidImportOptions"), nameof(options));
+        if (options.AddIndoorBasicLight && (Session?.Lighting.Lights.Count ?? 0) >= SceneLightingSnapshot.MaxLights)
+            throw new InvalidOperationException(EditorLocalization.Text("Mda.Text.Context.Room.LightsChanged"));
+        string full = Path.GetFullPath(path);
+        if (RenderEngine is EditorClassicRenderEngine classic)
+            asset = classic.PrepareModelAsset(asset, full, CancellationToken.None);
+        Guid id = Guid.Empty;
+        Guid? characterFillId = null;
+        void Add(SceneCompositionEditor composition, SceneLightingEditor lighting, IList<SceneActorMotion> motions)
+        {
+            var item = composition.Add(string.IsNullOrWhiteSpace(asset.Model.Name) ? Path.GetFileNameWithoutExtension(full) : asset.Model.Name,
+                full, role, asset.Source, nameFollowsSource: true);
+            id = item.Id;
+            lighting.SetModelRole(item.Key, role, options.Purpose.EnvironmentIndoor, options.Purpose.PhysicalStage);
+            if (role == ModelRole.Character && options.AddCharacterFillLight && RenderEngine is EditorModernRenderEngine)
+                characterFillId = EditorLightPlacement.AddImportedCharacterFill(lighting, item);
+            else if (options.AddIndoorBasicLight)
+                lighting.Add(EditorIndoorImportLighting.Create(asset, workingFocus, lighting.Lights));
+            else if (options.Purpose.PhysicalStage && RenderEngine is EditorModernRenderEngine)
+            {
+                var lights = EditorIndoorImportLighting.CreatePhysicalStageLights(asset.Source, id, workingFocus,
+                    lighting.Snapshot, options.PhysicalStageLightCount, options.PhysicalStageLightIntensity);
+                Guid? groupId = null;
+                if (lights.Count > 1)
+                {
+                    groupId = Guid.NewGuid();
+                    string label = EditorLocalization.Text("Mda.Text.Context.Room.PhysicalStageLightName");
+                    lighting.AddGroup(new SceneLightGroup(groupId.Value, $"{item.Name} · {label}"));
+                }
+                foreach (var light in lights) lighting.Add(light with { GroupId = groupId });
+            }
+            var motion = new VmdMotion { ModelName = asset.Model.Name };
+            var captured = CaptureMotion(motion, "motion.vmd", new());
+            motions.Add(new(id, asset.Model, captured?.Motion ?? motion, Asset: captured));
+        }
+        if (Session is null)
+        {
+            var composition = new SceneCompositionEditor();
+            var lighting = new SceneLightingEditor();
+            var motions = new List<SceneActorMotion>();
+            Add(composition, lighting, motions);
+            var sceneMotion = SceneMotionAsset.FromMotion(new VmdMotion
+            {
+                CameraKeyframes = [new() { Frame = 0, Interest = new(0, 10, 0), Distance = -45, ViewAngle = 30 }]
+            }, "scene.vmd");
+            var candidate = new SceneProjectSession(composition, lighting, motions, PhysicsProviderFactory(),
+                new ProjectSettings { BackgroundRed = 1, BackgroundGreen = 1, BackgroundBlue = 1 }, sceneMotion: sceneMotion);
+            if (ReferenceEquals(RenderEngine, EditorModernRenderEngine.Instance))
+                candidate.DeferVertexSkinningToRenderer = true;
+            IEditorProjectMetadata? metadata;
+            try { metadata = PrepareInitialModelMetadata(candidate); }
+            catch { candidate.Dispose(); throw; }
+            var beforeMetadata = ProjectMetadata;
+            Session = candidate; ProjectMetadata = metadata;
+            standaloneSessions.Add(Session);
+            RecordHistory(new(null, Session, false, [], SnapshotMappings(), beforeMetadata, metadata));
+            MarkChanged();
+        }
+        else { Edit(edit => Add(edit.Composition, edit.Lighting, edit.Motions)); }
+        PluginService?.EventBus.Publish(new SceneChangedEvent(DateTimeOffset.UtcNow, DocumentId, "add-model", id));
+        if (characterFillId is Guid lightId)
+            PluginService?.EventBus.Publish(new LightingChangedEvent(DateTimeOffset.UtcNow, DocumentId, lightId));
+        return id;
+    }
+
+    public void Edit(Action<SceneProjectEdit> edit) => Edit(edit, null);
+
+    public void SetPhysicsBackend(ProjectPhysicsBackend backend)
+    {
+        RequireNoActivePluginTransaction();
+        if (Session?.Settings.Physics.Backend == backend) return;
+        Edit(edit => edit.Settings = edit.Settings with { Physics = edit.Settings.Physics with { Backend = backend } },
+            null, preservePoseDrafts: true);
+    }
+
+    /// <summary>Edits only additional lights. Pending bone, morph, camera and main-light poses are
+    /// independent of these properties and remain unregistered through this transaction and its history.</summary>
+    public void EditLighting(EditorLightingDraft draft)
+    {
+        RequireNoActivePluginTransaction();
+        ArgumentNullException.ThrowIfNull(draft);
+        var session = Session ?? throw new InvalidOperationException(EditorLocalization.Text("请先载入模型。"));
+        if (session.Lighting.Lights.SequenceEqual(draft.Snapshot.Lights)
+            && session.Lighting.Groups.SequenceEqual(draft.Snapshot.Groups)
+            && session.Lighting.Settings == draft.Snapshot.Settings) return;
+        // Modern bindings contain materials/styles/roles, never the per-frame additional lights.
+        // Other engines retain their existing binding invalidation contract.
+        Edit(edit => draft.ApplyTo(edit.Lighting), null, preservePoseDrafts: true,
+            preserveRenderBinding: ReferenceEquals(RenderEngine, EditorModernRenderEngine.Instance));
+        PluginService?.EventBus.Publish(new LightingChangedEvent(DateTimeOffset.UtcNow, DocumentId, draft.SelectedLightId));
+    }
+
+    public int RegeneratePhysicalStageLights(Vector3? workingFocus = null)
+    {
+        RequireNoActivePluginTransaction();
+        var session = Session ?? throw new InvalidOperationException(EditorLocalization.Text("请先载入模型。"));
+        var stageObjects = session.Objects.Where(obj => session.GetModelPurpose(obj.Id).PhysicalStage).ToArray();
+        if (stageObjects.Length == 0) return 0;
+
+        int createdCount = 0;
+        bool changed = false;
+        Edit(edit =>
+        {
+            foreach (var obj in stageObjects)
+            {
+                var cleaned = EditorIndoorImportLighting.RemoveAutoPhysicalStageLights(edit.Lighting.Snapshot, obj.Id);
+                if (!ReferenceEquals(cleaned, edit.Lighting.Snapshot))
+                {
+                    edit.Lighting.ReplaceSnapshot(cleaned);
+                    changed = true;
+                }
+            }
+            foreach (var obj in stageObjects)
+            {
+                var lights = EditorIndoorImportLighting.CreatePhysicalStageLights(
+                    obj.Source, obj.Id, workingFocus, edit.Lighting.Snapshot,
+                    requestedCount: null, EditorIndoorImportLighting.DefaultPhysicalStageIntensity, forceRegenerate: true);
+                if (lights.Count == 0) continue;
+                Guid? groupId = null;
+                if (lights.Count > 1)
+                {
+                    groupId = Guid.NewGuid();
+                    string label = EditorLocalization.Text("Mda.Text.Context.Room.PhysicalStageLightName");
+                    edit.Lighting.AddGroup(new SceneLightGroup(groupId.Value, $"{obj.Name} · {label}"));
+                }
+                foreach (var light in lights)
+                    edit.Lighting.Add(light with { GroupId = groupId });
+                createdCount += lights.Count;
+                changed = true;
+            }
+        }, null, preservePoseDrafts: true, preserveRenderBinding: ReferenceEquals(RenderEngine, EditorModernRenderEngine.Instance));
+        if (changed)
+            PluginService?.EventBus.Publish(new LightingChangedEvent(DateTimeOffset.UtcNow, DocumentId, null));
+        return createdCount;
+    }
+
+    private void Edit(Action<SceneProjectEdit> edit, Action? commitMappings, IReadOnlyList<(Guid ObjectId, int BoneIndex)>? preserveWorld = null,
+        bool preservePoseDrafts = false, bool preserveRenderBinding = false, Action<bool>? poseDraftHistory = null, Action<bool>? postRefreshDraftHistory = null)
+    {
+        RequireNoActivePluginTransaction();
+        var session = Session ?? throw new InvalidOperationException(EditorLocalization.Text("请先载入模型。"));
+        var before = SnapshotMappings();
+        var beforeMetadata = ProjectMetadata;
+        var preparedMetadata = beforeMetadata;
+        void Prepare(SceneProjectEdit candidate)
+        {
+            edit(candidate);
+            preparedMetadata = PrepareObjectEditMetadata(candidate);
+        }
+        if (preserveWorld is { Count: > 0 }) session.EditWithWorldPreservation(Prepare, preserveWorld);
+        else session.Edit(Prepare);
+        commitMappings?.Invoke();
+        ProjectMetadata = preparedMetadata;
+        RecordHistory(new(session, session, true, before, SnapshotMappings(), beforeMetadata, preparedMetadata,
+            preservePoseDrafts, preserveRenderBinding, PoseDraftHistory: poseDraftHistory, PostRefreshDraftHistory: postRefreshDraftHistory));
+        MarkChanged(preservePoseDrafts, preserveRenderBinding);
+    }
+
+    public void ApplyRigSettings(EditorRigSettingsDraft draft)
+    {
+        RequireNoActivePluginTransaction();
+        if (draft.OutsideParents.Count == 0 && draft.Motion is null) return;
+        var actor = Motions.Single(item => item.ObjectId == draft.ObjectId);
+        var captured = draft.Motion is null ? null : CaptureActorMotion(actor, draft.Motion);
+        Edit(edit =>
+        {
+            foreach (var change in draft.OutsideParents)
+            {
+                edit.OutsideParents.RemoveAll(binding => binding.ObjectId == draft.ObjectId && binding.BoneIndex == change.BoneIndex);
+                if (change.Binding is { } binding) edit.OutsideParents.Add(binding);
+            }
+            if (captured is not null)
+            {
+                int index = edit.Motions.FindIndex(item => item.ObjectId == draft.ObjectId);
+                edit.Motions[index] = edit.Motions[index] with
+                {
+                    Motion = captured.Motion,
+                    Asset = captured.Asset,
+                    BindingMetadata = captured.BindingMetadata
+                };
+            }
+        }, null, draft.OutsideParents.Where(change => change.Binding is not null && change.KeepWorld)
+            .Select(change => (draft.ObjectId, change.BoneIndex)).ToArray());
+    }
+
+    public void ApplyModelProperties(EditorModelPropertiesDraft draft)
+    {
+        RequireNoActivePluginTransaction();
+        var session = Session ?? throw new InvalidOperationException(EditorLocalization.Text("请先载入模型。"));
+        var item = session.Objects.Single(obj => obj.Id == draft.ObjectId);
+        var actor = Motions.Single(value => value.ObjectId == draft.ObjectId);
+        var previousPurpose = session.GetModelPurpose(item.Id);
+        bool physicalStage;
+        bool? environmentIndoor;
+        if (draft.Role != ModelRole.Environment)
+        {
+            physicalStage = false;
+            environmentIndoor = null;
+        }
+        else if (draft.PhysicalStage is { } explicitPhysicalStage)
+        {
+            physicalStage = explicitPhysicalStage;
+            environmentIndoor = physicalStage
+                ? null
+                : draft.EnvironmentIndoor ?? (previousPurpose.PhysicalStage ? null : previousPurpose.EnvironmentIndoor);
+        }
+        else
+        {
+            // Ordinary property edits preserve the imported stage. An explicit legacy lighting choice replaces it.
+            physicalStage = previousPurpose.PhysicalStage && draft.EnvironmentIndoor is null;
+            environmentIndoor = !physicalStage ? draft.EnvironmentIndoor ?? previousPurpose.EnvironmentIndoor : null;
+        }
+        var oldStyle = session.RenderingStyles.ModelOverrides.TryGetValue(item.Id, out var style) ? style : (RenderingPresetReference?)null;
+        MaterialBindings.TryGetValue(item.Id, out var oldProfile);
+        if (item.Name == draft.Name && item.Role == draft.Role && item.Position == draft.Position && item.Rotation == draft.Rotation && item.Scale == draft.Scale
+            && actor.IkEnabled == draft.IkEnabled && actor.MorphsEnabled == draft.MorphsEnabled && actor.PhysicsEnabled == draft.PhysicsEnabled
+            && oldStyle == draft.StyleOverride && Equals(oldProfile, draft.MaterialProfile)
+            && previousPurpose.EnvironmentIndoor == environmentIndoor && previousPurpose.PhysicalStage == physicalStage) return;
+        if (draft.MaterialProfile is { } profile)
+        {
+            if (profile.OutlineWidths.Count != 0 && !EditorRenderEngineOptions.UsesModernQualityPreferences(RenderEngine))
+                throw new NotSupportedException(EditorLocalization.Text("Mda.Text.OutlineScale.ModernOnly"));
+            var selected = StyleCatalog.FindPreset((draft.StyleOverride ?? session.RenderingStyles.DefaultStyle).StableId);
+            if (!selected.IsAvailable || selected.Definition is null) throw new NotSupportedException(selected.Diagnostic);
+            _ = D3D12MaterialBindingProfileResolver.Resolve(profile, item.Source, item.Id, selected.Definition.PipelineId, StyleCatalog);
+        }
+        Edit(edit =>
+        {
+            edit.Composition.SetObjectMetadata(item.Id, draft.Name, draft.Role);
+            edit.Composition.SetTransform(item.Id, draft.Position, draft.Rotation, draft.Scale);
+            edit.Lighting.SetModelRole(item.Key, draft.Role, environmentIndoor, physicalStage);
+            edit.SetModelRenderingStyle(item.Id, draft.StyleOverride);
+            int index = edit.Motions.FindIndex(value => value.ObjectId == item.Id);
+            edit.Motions[index] = edit.Motions[index] with { IkEnabled = draft.IkEnabled, MorphsEnabled = draft.MorphsEnabled, PhysicsEnabled = draft.PhysicsEnabled };
+        }, () => { if (draft.MaterialProfile is { } mapping) MaterialBindings[item.Id] = mapping; else MaterialBindings.Remove(item.Id); });
+        if (oldStyle != draft.StyleOverride)
+            StartShaderPrewarm();
+    }
+
+    /// <summary>Global default style is reference-only project metadata. The candidate is validated against
+    /// every inheriting model's explicit material mapping before one workspace Undo step; a failed candidate
+    /// leaves the selection, mappings, dirty flag and redo history untouched.</summary>
+    public bool SetDefaultRenderingStyle(RenderingPresetReference style)
+    {
+        RequireNoActivePluginTransaction();
+        var session = Session ?? throw new InvalidOperationException(EditorLocalization.Text("请先载入模型。"));
+        if (!session.HasSupportedRenderingStyles)
+            throw new NotSupportedException(string.Join(" ", session.RenderingStyleDiagnostics));
+        var previous = session.RenderingStyles.DefaultStyle;
+        if (previous == style) return false;
+        ValidateStyleForModels(style, session.Objects.Where(item => !session.RenderingStyles.ModelOverrides.ContainsKey(item.Id)));
+        CommitStyleChange(session, () => session.SetDefaultRenderingStyle(style));
+        PluginService?.EventBus.Publish(new MaterialChangedEvent(DateTimeOffset.UtcNow, DocumentId, Guid.Empty, StyleId: style.StableId));
+        return true;
+    }
+
+    internal bool InheritModelStyle(Guid objectId) => SetModelStyle(objectId, null);
+
+    internal bool SetModelStyle(Guid objectId, RenderingPresetReference? style)
+    {
+        RequireNoActivePluginTransaction();
+        var session = Session ?? throw new InvalidOperationException(EditorLocalization.Text("请先载入模型。"));
+        if (!session.HasSupportedRenderingStyles)
+            throw new NotSupportedException(string.Join(" ", session.RenderingStyleDiagnostics));
+        var model = session.Objects.Single(item => item.Id == objectId);
+        RenderingPresetReference? previous = session.RenderingStyles.ModelOverrides.TryGetValue(objectId, out var existing) ? existing : null;
+        if (previous == style) return false;
+        ValidateStyleForModels(style ?? session.RenderingStyles.DefaultStyle, [model]);
+        CommitStyleChange(session, () => session.SetModelRenderingStyle(objectId, style));
+        PluginService?.EventBus.Publish(new MaterialChangedEvent(DateTimeOffset.UtcNow, DocumentId, objectId, StyleId: style?.StableId));
+        return true;
+    }
+
+    private void ValidateStyleForModels(RenderingPresetReference style, IEnumerable<EditableSceneObject> models)
+    {
+        var selected = StyleCatalog.FindPreset(style.StableId);
+        if (!selected.IsAvailable || selected.Definition is null)
+            throw new NotSupportedException(EditorLocalization.Format("画风预设“{0}”不可用。{1}", style.StableId, selected.Diagnostic));
+        var styleCatalog = StyleCatalog;
+        foreach (var item in models)
+        {
+            if (!MaterialBindings.TryGetValue(item.Id, out var profile)) continue;
+            try { _ = D3D12MaterialBindingProfileResolver.Resolve(profile, item.Source, item.Id, selected.Definition.PipelineId, styleCatalog); }
+            catch (Exception error) when (error is ArgumentException or InvalidOperationException or NotSupportedException or InvalidDataException)
+            { throw new InvalidOperationException(EditorLocalization.Format("Mda.Text.Context.Inspector.Style.MappingConflict", item.Name, error.Message), error); }
+        }
+    }
+
+    private void CommitStyleChange(SceneProjectSession session, Action apply)
+    {
+        var mappings = SnapshotMappings();
+        apply();
+        RecordHistory(new(session, session, true, mappings, mappings, ProjectMetadata, ProjectMetadata,
+            PreservePoseDrafts: true));
+        StartShaderPrewarm();
+        MarkChanged(preservePoseDrafts: true);
+    }
+
+    /// <summary>Updates automatic name-based material role guessing for character models as one undoable workspace edit.</summary>
+    public bool SetGuessMaterialRoles(bool enabled)
+    {
+        RequireNoActivePluginTransaction();
+        var session = Session ?? throw new InvalidOperationException(EditorLocalization.Text("请先载入模型。"));
+        if (GuessMaterialRoles == enabled) return false;
+        var before = SnapshotMappings();
+        bool beforeGuess = GuessMaterialRoles;
+
+        foreach (var item in session.Objects)
+        {
+            if (MaterialBindings.TryGetValue(item.Id, out var existing))
+            {
+                if (enabled && existing.Materials.Count == 0 && existing.OutlineWidths.Count == 0 && existing.PipelineId is null)
+                    MaterialBindings.Remove(item.Id);
+                else
+                    MaterialBindings[item.Id] = new D3D12MaterialBindingProfile(
+                        existing.StableId, existing.Name, existing.LayoutFingerprint,
+                        existing.Materials, existing.LayoutVersion, existing.OutlineWidths,
+                        existing.PipelineId, guessMaterialRoles: enabled);
+            }
+            else if (!enabled && item.Role == ModelRole.Character)
+            {
+                var layout = D3D12MaterialBindingLayout.Capture(item.Source);
+                string profileName = string.IsNullOrWhiteSpace(item.Name) ? "character" : item.Name.Trim();
+                if (profileName.Length > 128) profileName = profileName[..128];
+                MaterialBindings[item.Id] = new D3D12MaterialBindingProfile(
+                    $"guess-roles-{item.Id:N}",
+                    profileName,
+                    layout.Fingerprint,
+                    [],
+                    layout.Version,
+                    outlineWidths: [],
+                    pipelineId: null,
+                    guessMaterialRoles: false);
+            }
+        }
+
+        GuessMaterialRoles = enabled;
+        RecordHistory(new(session, session, false, before, SnapshotMappings(), ProjectMetadata, ProjectMetadata,
+            PreservePoseDrafts: true, GuessMaterialRolesChange: (beforeGuess, enabled)));
+        MarkChanged(preservePoseDrafts: true, preserveRenderBinding: false);
+        return true;
+    }
+
+    /// <summary>Applies a validated style-replacement plan to the active session as one undoable edit.</summary>
+    public void ApplyRenderingStyleReplacements(ViewRenderingStyleReplacementPlan plan, CancellationToken cancellationToken = default)
+    {
+        RequireNoActivePluginTransaction();
+        ArgumentNullException.ThrowIfNull(plan);
+        var session = Session ?? throw new InvalidOperationException(EditorLocalization.Text("请先载入模型。"));
+        if (!session.HasSupportedRenderingStyles)
+            throw new NotSupportedException(string.Join(" ", session.RenderingStyleDiagnostics));
+        cancellationToken.ThrowIfCancellationRequested();
+        if (plan.Replacements.Count == 0)
+        {
+            plan.Confirm(session, cancellationToken);
+            return;
+        }
+        var styles = session.RenderingStyles;
+        var affected = session.Objects.ToLookup(item => styles.ModelOverrides.GetValueOrDefault(item.Id, styles.DefaultStyle).StableId,
+            StringComparer.Ordinal);
+        foreach (var (source, target) in plan.Replacements)
+            ValidateStyleForModels(new(target), affected[source]);
+        CommitStyleChange(session, () => plan.Confirm(session, cancellationToken));
+    }
+
+    public void RemoveModel(Guid id)
+    {
+        RequireNoActivePluginTransaction();
+        var session = Session ?? throw new InvalidOperationException(EditorLocalization.Text("请先载入模型。"));
+        if (!session.Objects.Any(item => item.Id == id)) throw new ArgumentException(EditorLocalization.Text("选中的模型已不存在。"));
+        var removedFillId = SceneLightingEditor.FindImportedCharacterFill(session.Lighting, id);
+        void PublishRemoval()
+        {
+            var now = DateTimeOffset.UtcNow;
+            PluginService?.EventBus.Publish(new SceneChangedEvent(now, DocumentId, "remove-model", id));
+            if (removedFillId.HasValue)
+                PluginService?.EventBus.Publish(new LightingChangedEvent(now, DocumentId, removedFillId));
+        }
+
+        if (session.Objects.Count > 1)
+        {
+            Edit(edit => edit.RemoveObject(id), () => MaterialBindings.Remove(id));
+            PublishRemoval();
+            return;
+        }
+        var before = SnapshotMappings();
+        var beforeMetadata = ProjectMetadata;
+        bool beforeGuess = GuessMaterialRoles;
+        var beforeCamDraft = headlessCameraDraft;
+        var beforeLightDraft = headlessMainLightDraft;
+        var beforeShadowDraft = headlessSelfShadowDraft;
+        // Project-level StyleGlobalParameters, postProcessStack, and skyEnvironment intentionally persist across
+        // empty-scene transitions (matching EditAsync RemoveAllModels); only CloseContent() resets them.
+        Session = null; MaterialBindings.Clear(); ProjectMetadata = null; GuessMaterialRoles = true;
+        ClearHeadlessSceneDrafts();
+        RecordHistory(new(session, null, false, before, [], beforeMetadata, null,
+            GuessMaterialRolesChange: (beforeGuess, true),
+            PostRefreshDraftHistory: undoing =>
+            {
+                if (undoing)
+                {
+                    headlessCameraDraft = beforeCamDraft;
+                    headlessMainLightDraft = beforeLightDraft;
+                    headlessSelfShadowDraft = beforeShadowDraft;
+                }
+                else
+                {
+                    ClearHeadlessSceneDrafts();
+                }
+            }));
+        MarkChanged();
+        PublishRemoval();
+    }
+
+    public void Save(string path, CancellationToken token = default)
+    {
+        RequireNoActivePluginTransaction();
+        string destination = ProjectFormat.RequirePath(path);
+        using var snapshot = CaptureRecoverySnapshot(token);
+        SaveCaptured(destination, snapshot, token, release: true);
+    }
+
+    internal void SaveCaptured(string path, PmaSaveSnapshot snapshot, CancellationToken token, bool release = false)
+    {
+        string destination = ProjectFormat.RequirePath(path);
+        snapshotOrigins.TryGetValue(snapshot, out var origin);
+        RequireCopyDestination(destination);
+        if (origin is { Upgrade: true })
+        {
+            SaveUpgradeCopy(destination, snapshot, origin, token, release, adopt: true);
+            return;
+        }
+        if (NeedsUpgradeCopy && origin is null)
+            throw new InvalidOperationException(EditorLocalization.Text("Mda.Text.Project.StaleUpgrade"));
+        try { WriteSnapshot(destination, snapshot, token, release); }
+        catch (PmaSaveCommittedException error)
+        {
+            // The neutral writer proves this operation committed; existence alone is not proof.
+            try { PublishCommittedSave(error.DestinationPath, snapshot); }
+            catch (Exception notificationError) { error.Data["EditorSaveNotificationError"] = notificationError; }
+            throw;
+        }
+        PublishCommittedSave(destination, snapshot);
+    }
+
+    private void PublishCommittedSave(string destination, PmaSaveSnapshot snapshot)
+    {
+        Guid savedDocId;
+        lock (dirtySync)
+        {
+            // A detached writer may finish after New/Open replaced the active document.
+            if (!snapshotOrigins.TryGetValue(snapshot, out var origin) || documentId != origin.DocumentId) return;
+            savedDocId = documentId;
+            AdoptDestination(destination, origin);
+        }
+        NotifySaved(savedDocId, destination);
+    }
+
+    private void AdoptDestination(string destination, SnapshotOrigin origin)
+    {
+        ProjectPath = destination;
+        IsDirty = editVersion != origin.EditVersion;
+        pendingUpgrade = false;
+    }
+
+    private void NotifySaved(Guid savedDocId, string destination)
+    {
+        InvalidateWorkspaceSnapshot();
+        Changed?.Invoke(this, EventArgs.Empty);
+        PluginService?.EventBus.Publish(new ProjectSavedEvent(
+            DateTimeOffset.UtcNow,
+            savedDocId,
+            destination,
+            ProjectFormat == EditorProjectFormat.Modern ? "Modern" : "Classic"));
+    }
+
+    internal EditorProjectFormat ConversionFormat =>
+        ProjectFormat == EditorProjectFormat.Modern ? EditorProjectFormat.Classic : EditorProjectFormat.Modern;
+
+    /// <summary>Export the active document, including unsaved edits and the engine's portable resources,
+    /// while the editor continues to own its original document and save destination.</summary>
+    internal async Task<PmaConversionReport> ExportConvertedCopyAsync(string path, CancellationToken token,
+        Func<CancellationToken, IReadOnlyList<EditorClassicToonResources.Resource>>? chooseClassicToons = null)
+    {
+        string destination = ConversionFormat.RequirePath(path);
+        token.ThrowIfCancellationRequested();
+        if (File.Exists(destination)) throw new IOException(EditorLocalization.Text("Mda.Text.Project.ConversionNewFile"));
+        var limits = PackageLimits;
+        string cache = PackageCacheDirectory;
+        using var snapshot = CaptureRecoverySnapshot(token);
+        var actors = ConversionFormat == EditorProjectFormat.Classic ? Motions : [];
+        return await Task.Run(() => PmaProjectStore.ConvertSnapshot(snapshot, destination, cache, token, limits,
+            cancellation => EditorClassicToonPackage.PrepareConversion(actors, chooseClassicToons, cancellation)), token);
+    }
+
+    public void SaveSnapshot(string path, CancellationToken token = default)
+    {
+        ObjectDisposedException.ThrowIf(disposed, this);
+        RequireNoActivePluginTransaction();
+        string destination = ProjectFormat.RequirePath(path);
+        RequireCopyDestination(destination);
+        if (NeedsUpgradeCopy)
+        {
+            using var snapshot = CaptureRecoverySnapshot(token);
+            if (!snapshotOrigins.TryGetValue(snapshot, out var origin) || !origin.Upgrade)
+                throw new InvalidOperationException(EditorLocalization.Text("Mda.Text.Project.StaleUpgrade"));
+            SaveUpgradeCopy(destination, snapshot, origin, token, release: true, adopt: false);
+            return;
+        }
+        persistence.Save(destination, this, CreateSaveOptions(token), token);
+    }
+
+    /// <summary>Capture on the document owner thread; only the detached package is written in the background.</summary>
+    internal PmaSaveSnapshot CaptureRecoverySnapshot(CancellationToken token = default)
+    {
+        ObjectDisposedException.ThrowIf(disposed, this);
+        RequireNoActivePluginTransaction();
+        SnapshotOrigin origin;
+        lock (dirtySync) origin = new(documentId, editVersion, pendingUpgrade);
+        var snapshot = persistence.CaptureSnapshot(this, CreateSaveOptions(token), token);
+        snapshotOrigins.AddOrUpdate(snapshot, origin);
+        return snapshot;
+    }
+
+    internal EditorRecoverySessionState ProjectRecoveryState(EditorRecoverySessionState state)
+    {
+        ArgumentNullException.ThrowIfNull(state);
+        return persistence.ProjectRecoveryState(state) with { PendingUpgrade = NeedsUpgradeCopy };
+    }
+
+    private PmaSaveOptions CreateSaveOptions(CancellationToken token)
+    {
+        var session = Session ?? throw new InvalidOperationException(EditorLocalization.Text("请先载入模型。"));
+        token.ThrowIfCancellationRequested();
+        var actors = Motions;
+        var (missingHeaders, unsupportedNames) = InspectUncapturedMotions(actors, token);
+        if (unsupportedNames.Count != 0) throw new NotSupportedException(EditorLocalization.Text("当前 PMA 动作存储遵守 VMD 的名称字段限制。请保留 PMM 原工程；以下名称不能无损写入，未改名或截断：\n") + string.Join("\n", unsupportedNames));
+        if (missingHeaders.Count != 0)
+            throw new InvalidOperationException(EditorLocalization.Text("以下模型的动作需要明确填写可编码且不超过 20 字节的 VMD 模型头，才可保存或导出：")
+                + string.Join("、", missingHeaders.Select(actor => session.Objects.Single(item => item.Id == actor.ObjectId).Name)));
+        var options = new PmaSaveOptions
+        {
+            ValidationOptions = PackageLimits, CacheDirectory = PackageCacheDirectory,
+            AllowReplacingUpgradeCopy = ProjectPath is not null && package?.UpgradeSource is not null
+        };
+        var extensions = new Dictionary<string, System.Text.Json.JsonElement>(StringComparer.Ordinal);
+        var removedExtensions = new HashSet<string>(StringComparer.Ordinal);
+        var resources = new Dictionary<string, ReadOnlyMemory<byte>>(StringComparer.OrdinalIgnoreCase);
+        var removedResources = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        var drafts = CapturePoseDrafts?.Invoke(actors) ?? OpenedPoseDrafts.ForModels(actors);
+        if (drafts.Actors.Length > 0 || package?.OptionalExtensions.ContainsKey(EditorPoseDraftPackage.Extension) == true)
+            extensions[EditorPoseDraftPackage.Extension] = drafts.Encode();
+
+        PluginStorageBackend.ApplyToSaveOptions(extensions, removedExtensions, resources, removedResources);
+
+        if (extensions.Count == 0 && removedExtensions.Count == 0 && resources.Count == 0 && removedResources.Count == 0)
+            return options;
+
+        return options with
+        {
+            OptionalExtensions = extensions,
+            RemovedOptionalExtensions = removedExtensions.Count == 0 ? null : removedExtensions,
+            AdditionalResources = resources,
+            RemovedAdditionalResources = removedResources.Count == 0 ? null : removedResources
+        };
+    }
+
+    public void Open(string path, CancellationToken token = default) => OpenCore(path, null, false, token);
+
+    /// <summary>Recovery is a new, dirty document. Its first manual save must choose a destination.</summary>
+    internal EditorRecoverySessionState OpenRecovery(EditorRecoveryCheckpoint checkpoint, CancellationToken token = default, bool notifyChanged = true)
+    {
+        RequireNoActivePluginTransaction();
+        ArgumentNullException.ThrowIfNull(checkpoint);
+        if (checkpoint.ProjectFormat != ProjectFormat)
+            throw new InvalidDataException("The recovery checkpoint belongs to another rendering engine.");
+        var state = EditorRecoverySessionState.FromJsonBytes(System.Text.Encoding.UTF8.GetBytes(checkpoint.EditorState.GetRawText()));
+        if (state.PendingUpgrade && string.IsNullOrWhiteSpace(checkpoint.OriginalProjectPath))
+            throw new InvalidDataException("An upgrade checkpoint requires its original source name.");
+        void ValidateCandidate(SceneProjectSession candidate)
+        {
+            using var file = File.OpenRead(checkpoint.PackagePath);
+            if (file.Length != checkpoint.PackageSizeBytes
+                || !StringComparer.OrdinalIgnoreCase.Equals(Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(file)), checkpoint.Sha256))
+                throw new InvalidDataException("Recovery package no longer matches its checkpoint.");
+            var actors = candidate.CaptureAuthoredContent().Motions;
+            state.ValidateForActors(actors);
+            state.ValidateNativeLighting(candidate.Lighting);
+            var inspector = new EditorSceneInspectorViewModel();
+            inspector.SetPmmCameraContext(candidate);
+            inspector.ValidateRecoveryContext(state.Scene, actors);
+            if (Math.Abs(candidate.CurrentFrame - (state.ProjectFrame ?? state.Animation.CurrentFrame)) > 0.000001)
+                throw new InvalidDataException("Recovery project and editor frames do not match.");
+        }
+        OpenCore(checkpoint.PackagePath, ValidateCandidate, true, token, notifyChanged,
+            state.PendingUpgrade ? checkpoint.OriginalProjectPath : null);
+        return state;
+    }
+
+    private void OpenCore(string path, Action<SceneProjectSession>? validateCandidate, bool recovered, CancellationToken token,
+        bool notifyChanged = true, string? recoveredUpgradePath = null)
+    {
+        ObjectDisposedException.ThrowIf(disposed, this);
+        RequireNoActivePluginTransaction();
+        string fullPath = ProjectFormat.RequirePath(path);
+        long modelMaxBytes = Preferences.PmxMaxBytes;
+        var limits = PackageLimits;
+        EditorProjectLoadedCandidate loaded;
+        EditorPoseDraftPackage drafts;
+        // Models and images are prepared in the background for this open only; the ordered loader consumes them.
+        using (var prefetch = EditorAssetPrefetch.Begin(modelMaxBytes))
+            loaded = persistence.Load(fullPath, PackageCacheDirectory, prefetch.LoadModel,
+                PhysicsProviderFactory(), limits with { ModelPrefetch = prefetch.PrefetchModels }, token);
+        try
+        {
+            token.ThrowIfCancellationRequested();
+            ValidateProjectMetadata(loaded.Metadata, loaded.Package.Session);
+            drafts = EditorPoseDraftPackage.Read(loaded.Package);
+            validateCandidate?.Invoke(loaded.Package.Session);
+            token.ThrowIfCancellationRequested(); CloseContent();
+        }
+        catch (Exception error)
+        {
+            EditorProjectPersistence.DisposeFailedCandidate(loaded.Package, error);
+            throw;
+        }
+        // All schemas, renderer metadata and mapping dictionaries were prepared before old owners
+        // were released. Publication only transfers complete references and does no renderer binding.
+        package = loaded.Package; Session = loaded.Package.Session; OpenedPoseDrafts = drafts;
+        portableUnbackedAccessories.Clear();
+        foreach (var acc in Session.Accessories)
+        {
+            if (acc.Asset.SourceSnapshot?.OriginalPath is { } origPath
+                && Path.IsPathFullyQualified(origPath)
+                && !File.Exists(origPath))
+            {
+                portableUnbackedAccessories.Add(acc.ObjectId);
+            }
+        }
+        if (ReferenceEquals(RenderEngine, EditorModernRenderEngine.Instance))
+            Session.DeferVertexSkinningToRenderer = true;
+        MaterialBindings = loaded.MaterialBindings; ProjectMetadata = loaded.Metadata;
+        GuessMaterialRoles = loaded.MaterialBindings.Count == 0 || loaded.MaterialBindings.Values.All(static p => p.GuessMaterialRoles);
+        PluginStorageBackend.LoadFromPackage(loaded.Package);
+        if (loaded.Metadata is EditorModernProjectMetadata modernMetadata)
+            SetPluginRenderingState(modernMetadata.StyleGlobalParameters, modernMetadata.PostProcessStack, modernMetadata.SkyEnvironment);
+        lock (dirtySync)
+        {
+            UpgradeSourcePath = recoveredUpgradePath ?? package.UpgradeSource?.Path;
+            pendingUpgrade = UpgradeSourcePath is not null;
+            IsDirty = recovered || pendingUpgrade;
+            ProjectPath = IsDirty ? null : fullPath;
+            editVersion++;
+        }
+        InvalidateWorkspaceSnapshot();
+        StartShaderPrewarm();
+        if (notifyChanged) Changed?.Invoke(this, EventArgs.Empty);
+        PluginService?.EventBus.Publish(new ProjectOpenedEvent(
+            DateTimeOffset.UtcNow,
+            DocumentId,
+            ProjectPath,
+            ProjectFormat == EditorProjectFormat.Modern ? "Modern" : "Classic"));
+    }
+
+    /// <summary>Publishes a completely prepared PMM candidate and transfers its session ownership.
+    /// A PMM import is an unsaved native project; its first save uses the selected engine's format.</summary>
+    public void Adopt(EditorPmmCandidate candidate)
+    {
+        ObjectDisposedException.ThrowIf(disposed, this);
+        RequireNoActivePluginTransaction();
+        ArgumentNullException.ThrowIfNull(candidate);
+        _ = candidate.Session.CaptureAuthoredContent(); // Validate the candidate before releasing active content.
+        ValidateProjectMetadata(candidate.Metadata, candidate.Session);
+        CloseContent();
+        Session = candidate.TakeSession();
+        if (ReferenceEquals(RenderEngine, EditorModernRenderEngine.Instance))
+            Session.DeferVertexSkinningToRenderer = true;
+        ProjectMetadata = candidate.Metadata;
+        standaloneSessions.Add(Session);
+        foreach (var id in candidate.ModelObjects.Values)
+            importedMotionCodePages.Add(id, candidate.Plan.Document.AnsiCodePage);
+        lock (dirtySync)
+        {
+            ProjectPath = null;
+            UpgradeSourcePath = candidate.Plan.ProjectPath;
+            pendingUpgrade = IsDirty = true;
+            editVersion++;
+        }
+        InvalidateWorkspaceSnapshot();
+        StartShaderPrewarm();
+        Changed?.Invoke(this, EventArgs.Empty);
+        PluginService?.EventBus.Publish(new ProjectOpenedEvent(
+            DateTimeOffset.UtcNow,
+            DocumentId,
+            null,
+            ProjectFormat == EditorProjectFormat.Modern ? "Modern" : "Classic"));
+    }
+
+    private void RecordHistory(HistoryStep step)
+    {
+        undo.Push(step);
+        redo.Clear();
+    }
+
+    internal void RecordNumberEdit(EditorNumberHistory edit)
+    {
+        RequireNoActivePluginTransaction();
+        RecordHistory(new(null, null, false, [], [], null, null, NumberEdit: edit));
+        NumberHistoryChanged?.Invoke();
+    }
+
+    public bool Undo() => ReplayHistory(undo, redo, undoing: true);
+    public bool Redo() => ReplayHistory(redo, undo, undoing: false);
+
+    private bool ReplayHistory(Stack<HistoryStep> from, Stack<HistoryStep> to, bool undoing)
+    {
+        RequireNoActivePluginTransaction();
+        // A scene seek can discard its transient draft. Never replay that old field into the new frame.
+        while (from.TryPeek(out var obsolete) && obsolete.NumberEdit?.CanReplay(undoing) == false) from.Pop();
+        if (!from.TryPeek(out var step)) return false;
+        if (step.SessionEdit && (undoing ? step.After?.Undo() : step.After?.Redo()) != true) return false;
+        from.Pop(); to.Push(step);
+        if (step.NumberEdit is { } edit)
+        {
+            edit.Replay(undoing);
+            NumberHistoryChanged?.Invoke();
+            return true;
+        }
+        Session = undoing ? step.Before : step.After;
+        ProjectMetadata = undoing ? step.BeforeMetadata : step.AfterMetadata;
+        if (step.GuessMaterialRolesChange is { } change) GuessMaterialRoles = undoing ? change.Before : change.After;
+        RestoreMappings(undoing ? step.BeforeMappings : step.AfterMappings);
+        if ((undoing ? step.BeforeStyleGlobals : step.AfterStyleGlobals) is { } styleGlobals)
+        { RestoreStyleGlobals(styleGlobals); pluginRenderRevision++; }
+        if ((undoing ? step.BeforePostProcessStack : step.AfterPostProcessStack) is { } postStack)
+        { RestorePostProcessStack(postStack); pluginRenderRevision++; }
+        if ((undoing ? step.BeforeSkyEnvironment : step.AfterSkyEnvironment) is { } skyEnv)
+        { skyEnvironment = DetachSkyEnvironment(skyEnv); pluginRenderRevision++; }
+        step.PoseDraftHistory?.Invoke(undoing);
+        MarkChanged(step.PreservePoseDrafts, step.PreserveRenderBinding, suppressSelectionEvent: step.ExtraUndo is not null);
+        step.PostRefreshDraftHistory?.Invoke(undoing);
+        if (undoing) step.ExtraUndo?.Invoke();
+        else step.ExtraRedo?.Invoke();
+        if (step.Before is not null || step.After is not null)
+        {
+            PluginService?.EventBus.Publish(new SceneChangedEvent(
+                DateTimeOffset.UtcNow,
+                DocumentId,
+                undoing ? "undo" : "redo"));
+        }
+        return true;
+    }
+    private void ValidateProjectMetadata(IEditorProjectMetadata? metadata, SceneProjectSession session)
+    {
+        if (metadata is not IEditorPreparedProjectMetadata prepared) return;
+        if (!ReferenceEquals(prepared.Format, ProjectFormat))
+            throw new InvalidDataException("Prepared project metadata belongs to another engine's native format.");
+        prepared.ValidateSession(session);
+    }
+    private Dictionary<Guid, D3D12MaterialBindingProfile> SnapshotMappings() => new(MaterialBindings);
+    private void RestoreMappings(Dictionary<Guid, D3D12MaterialBindingProfile> values)
+    { MaterialBindings.Clear(); foreach (var value in values) MaterialBindings.Add(value.Key, value.Value); }
+    public void MarkChanged() => MarkChanged(false);
+    private void MarkChanged(bool preservePoseDrafts, bool preserveRenderBinding = false, bool suppressSelectionEvent = false)
+    {
+        RequireNoActivePluginTransaction();
+        lock (dirtySync) { editVersion++; IsDirty = true; }
+        InvalidateWorkspaceSnapshot();
+        bool wasInPluginCommit = inPluginCommitOrRollback.Value;
+        if (wasInPluginCommit) inPluginCommitOrRollback.Value = false;
+        try
+        {
+            Changed?.Invoke(this, new EditorWorkspaceChangedEventArgs(preservePoseDrafts, preserveRenderBinding, suppressSelectionEvent));
+        }
+        finally
+        {
+            if (wasInPluginCommit) inPluginCommitOrRollback.Value = true;
+        }
+    }
+    public void New()
+    {
+        ObjectDisposedException.ThrowIf(disposed, this);
+        RequireNoActivePluginTransaction();
+        CloseContent(); ProjectPath = null; lock (dirtySync) { editVersion++; IsDirty = false; } Changed?.Invoke(this, EventArgs.Empty);
+    }
+    private void StartShaderPrewarm()
+    {
+        if (RenderEngine is not EditorModernRenderEngine || Session is not { } current || current.Objects.Count == 0)
+            return;
+        CancelShaderPrewarm(wait: false);
+        var cts = new CancellationTokenSource();
+        shaderPrewarmCts = cts;
+        var snapshot = EditorModernRenderEngine.CapturePrewarmSnapshot(current, MaterialBindings, StyleCatalog);
+        shaderPrewarmTask = EditorModernRenderEngine.PrewarmProjectAsync(snapshot, cts.Token);
+    }
+
+    private void CancelShaderPrewarm(bool wait)
+    {
+        var cts = shaderPrewarmCts;
+        var task = shaderPrewarmTask;
+        shaderPrewarmCts = null;
+        if (cts is not null)
+        {
+            try { cts.Cancel(); } catch { }
+        }
+        if (wait)
+        {
+            try { task.GetAwaiter().GetResult(); } catch { }
+            shaderPrewarmTask = Task.CompletedTask;
+        }
+        cts?.Dispose();
+    }
+
+    private void CloseContent()
+    {
+        Guid closingDocId;
+        bool hadOpenDocument;
+        lock (dirtySync)
+        {
+            closingDocId = documentId;
+            pendingUpgrade = false;
+            UpgradeSourcePath = null;
+            hadOpenDocument = Session is not null || package is not null;
+        }
+        CancelShaderPrewarm(wait: false);
+        foreach (var retained in standaloneSessions)
+            if (!ReferenceEquals(retained, package?.Session)) retained.Dispose();
+        if (package is not null) package.Dispose();
+        else if (Session is { } current && !standaloneSessions.Contains(current)) current.Dispose();
+        // Keep the ownership set until the current-session check, so the active standalone owner
+        // (also retained by workspace Undo) is disposed exactly once.
+        standaloneSessions.Clear();
+        undo.Clear(); redo.Clear();
+        OpenedPoseDrafts = EditorPoseDraftPackage.Empty;
+        portableUnbackedAccessories.Clear();
+        package = null; Session = null; MaterialBindings.Clear(); StyleGlobalParameters.Clear();
+        postProcessStack.Clear();
+        skyEnvironment = new SkyEnvironmentConfig(Enabled: false);
+        pluginRenderRevision++;
+        PluginStorageBackend.Reset();
+        headlessCurrentFrame = 0;
+        headlessIsPlaying = false;
+        ClearHeadlessSceneDrafts();
+        headlessSelection = new(null, Array.Empty<int>(), null, null, Array.Empty<Guid>(), Array.Empty<Guid>(), "Style");
+        ProjectMetadata = null; importedMotionCodePages.Clear();
+        GuessMaterialRoles = true;
+        lock (dirtySync) documentId = Guid.NewGuid();
+        InvalidateWorkspaceSnapshot();
+        if (hadOpenDocument)
+            PluginService?.EventBus.Publish(new ProjectClosedEvent(DateTimeOffset.UtcNow, closingDocId));
+    }
+    public static string CacheDirectory => EditorUserDataPaths.Current.ProjectCacheDirectory;
+    public void Dispose()
+    {
+        if (disposed) return;
+        // A failed native cleanup remains owned here. Keep the workspace retryable and its
+        // content alive until no detached renderer still depends on the export lifetime.
+        RenderCleanup.DrainAsync().AsTask().ConfigureAwait(false).GetAwaiter().GetResult();
+        CancelShaderPrewarm(wait: true);
+        CloseContent(); CancelShaderPrewarm(wait: true);
+        PluginService?.DetachWorkspace(this);
+        editGate.Dispose();
+        disposed = true;
+    }
+}

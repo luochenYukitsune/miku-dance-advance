@@ -137,9 +137,9 @@ v10 要求继承设置带有已知的具体后端；显式选项必须省略该�
 . ../tools/env.ps1
 $env:ModernCacheRoot = Join-Path $env:MDA_WORKSPACE '.dev-cache/<task-cache>'
 $env:MMD_DXC_TEST_CACHE = Join-Path $env:ModernCacheRoot 'dxc-test-cache'
-$main = 'tests/Mmd.Modern.Tests/Mmd.Modern.Tests.csproj'
-$app = 'tests/Mmd.Modern.Application.Tests/Mmd.Modern.Application.Tests.csproj'
-$plugin = 'tests/Mmd.Modern.PluginApi2.E2E.Tests/Mmd.Modern.PluginApi2.E2E.Tests.csproj'
+$main = 'tests/Mda.Integration.Tests/Mda.Integration.Tests.csproj'
+$app = 'tests/Yukiori.Application.Tests/Yukiori.Application.Tests.csproj'
+$plugin = 'tests/Mda.Plugins.E2E.Tests/Mda.Plugins.E2E.Tests.csproj'
 foreach ($project in $main,$app,$plugin) {
     dotnet restore $project --locked-mode --configfile NuGet.Config -p:NuGetAudit=false
     dotnet build $project -c Release --no-restore -p:RestoreLockedMode=true -p:NuGetAudit=false
@@ -153,7 +153,7 @@ dotnet test $main -c Release --no-build --no-restore --filter 'Category!=Gpu&(Fu
 dotnet test $app -c Release --no-build --no-restore --filter 'FullyQualifiedName~ProjectSettingsTests|FullyQualifiedName~SceneAnimationProjectStoreTests|FullyQualifiedName~SceneModelReplacementTests|FullyQualifiedName~ScenePmmControlsRuntimeTests|FullyQualifiedName~ScenePmmReplacementTests|FullyQualifiedName~PmcProjectStoreTests|FullyQualifiedName~PmaPackagePreflightTests|FullyQualifiedName~PmaProjectStoreTests|FullyQualifiedName~PmmBackgroundRoundtripTests|FullyQualifiedName~ScenePmmCameraParentTests|FullyQualifiedName~SceneProjectAccessoryTests|FullyQualifiedName~SceneRenderingStylesTests'
 dotnet test $main -c Release --no-build --no-restore --filter 'FullyQualifiedName~EditorPhysicsBackendMenuTests'
 dotnet test $plugin -c Release --no-build --no-restore --filter 'FullyQualifiedName~T1_F11_WorkspaceSnapshotsAndUndoTests'
-$testOutput = Join-Path $env:ModernCacheRoot 'bin/Mmd.Modern.Tests/Release/net10.0'
+$testOutput = Join-Path $env:ModernCacheRoot 'bin/Mda.Integration.Tests/Release/net10.0'
 $evidence = Join-Path $env:ModernCacheRoot 'zero-bullet-repeat'
 python -B scripts/verify-zero-bullet.py --test-output $testOutput --out $evidence
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/update-source-index.ps1
@@ -178,8 +178,8 @@ $contact = Join-Path $env:ModernCacheRoot 'final-contacts'
 & $py -B (Join-Path $contact 'summarize.py')
 $zero = Join-Path $env:ModernCacheRoot 'zero-bullet-proof'
 $tag = 'stage4-repeat'
-$product = Join-Path $env:ModernCacheRoot 'bin/Mmd.Modern.App/Release/net10.0'
-& $py -B (Join-Path $zero 'proof.py') prepare $tag --product $product --entry Mmd.Modern.App
+$product = Join-Path $env:ModernCacheRoot 'bin/Mda.App/Release/net10.0'
+& $py -B (Join-Path $zero 'proof.py') prepare $tag --product $product --entry Mda.App
 & $py -B (Join-Path $zero 'proof.py') cpu $tag
 & $py -B (Join-Path $zero 'proof.py') export $tag
 & $py -B (Join-Path $zero 'real-mesh.py') $tag

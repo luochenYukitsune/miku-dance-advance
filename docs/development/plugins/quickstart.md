@@ -10,9 +10,9 @@ title: 快速上手与打包
 
 ## 1. 创建项目并配置共享契约
 
-新建你的插件项目目录（可参考仓库内已有示例 `examples/Mda.HelloPlugin/` 与 `examples/Mda.Api2ShowcasePlugin/`），并在目录中建立插件 `.csproj`（下文以演示项目 `Example.HelloApi3.csproj` 为例，目标框架与宿主一致，当前为 `net10.0`；项目文件名保持与 `mda-plugin.json` 中 `entryAssembly` 同名，或显式设置 `<AssemblyName>Example.HelloApi3</AssemblyName>`），并引用仓库里的 `Mmd.Modern.Plugins.Contracts`。如果你在仓库外部建立独立解决方案开发插件，请把下方 `<ProjectReference>` 的相对路径改为指向本机检出的 `Mmd.Modern.Plugins.Contracts.csproj` 实际路径。
+新建你的插件项目目录（可参考仓库内已有示例 `examples/Mda.HelloPlugin/` 与 `examples/Mda.ShowcasePlugin/`），并在目录中建立插件 `.csproj`（下文以演示项目 `Example.HelloApi3.csproj` 为例，目标框架与宿主一致，当前为 `net10.0`；项目文件名保持与 `mda-plugin.json` 中 `entryAssembly` 同名，或显式设置 `<AssemblyName>Example.HelloApi3</AssemblyName>`），并引用仓库里的 `Yukiori.Plugins.Contracts`。如果你在仓库外部建立独立解决方案开发插件，请把下方 `<ProjectReference>` 的相对路径改为指向本机检出的 `Yukiori.Plugins.Contracts.csproj` 实际路径。
 
-**最重要的一条 `.csproj` 规则**：引用 `Mmd.Modern.Plugins.Contracts` 时必须加上 `Private="false"`（或 `<ExcludeAssets>runtime</ExcludeAssets>`），并且开启 `<GenerateDependencyFile>true</GenerateDependencyFile>`。原因在于宿主和插件必须共享默认加载上下文里的同一份契约类型身份——确保输出目录与宿主共享契约版本。
+**最重要的一条 `.csproj` 规则**：引用 `Yukiori.Plugins.Contracts` 时必须加上 `Private="false"`（或 `<ExcludeAssets>runtime</ExcludeAssets>`），并且开启 `<GenerateDependencyFile>true</GenerateDependencyFile>`。原因在于宿主和插件必须共享默认加载上下文里的同一份契约类型身份——确保输出目录与宿主共享契约版本。
 
 如果独立项目不想受仓库根目录 NuGet 锁文件检查约束，可以把 `<RestorePackagesWithLockFile>false</RestorePackagesWithLockFile>` 一并加上：
 
@@ -29,7 +29,7 @@ title: 快速上手与打包
   </PropertyGroup>
 
   <ItemGroup>
-    <ProjectReference Include="../../src/Mmd.Modern.Plugins.Contracts/Mmd.Modern.Plugins.Contracts.csproj"
+    <ProjectReference Include="../../src/Yukiori.Plugins.Contracts/Yukiori.Plugins.Contracts.csproj"
                       Private="false" />
     <None Update="mda-plugin.json"
           CopyToOutputDirectory="PreserveNewest"
@@ -86,7 +86,7 @@ title: 快速上手与打包
 下面是可以直接编译运行的完整示例（对照 `examples/Mda.HelloPlugin`）：
 
 ```csharp
-using Mmd.Modern.Plugins.Contracts;
+using Yukiori.Plugins.Contracts;
 
 namespace Example.HelloApi3;
 
@@ -167,7 +167,7 @@ dotnet publish -c Release -o ./publish-out
 
 先检查 `./publish-out` 目录内容：
 1. 必须包含 `mda-plugin.json`、入口 `.dll`（例如 `Example.HelloApi3.dll`）、`.deps.json` 以及你自己的第三方依赖。
-2. **绝对不能**包含 `Mmd.Modern.Plugins.Contracts.dll`。如果目录里出现了它，回头检查 `.csproj` 是否漏掉了 `Private="false"`。
+2. **绝对不能**包含 `Yukiori.Plugins.Contracts.dll`。如果目录里出现了它，回头检查 `.csproj` 是否漏掉了 `Private="false"`。
 
 确认干净后打包成 `.zip`：
 
@@ -181,7 +181,7 @@ dotnet publish -c Release -o ./publish-out
 ```powershell
 dotnet publish examples/Mda.HelloPlugin/Mda.HelloPlugin.csproj -c Release -o ./pub-hello
 dotnet publish examples/Mda.CustomStylePlugin/Mda.CustomStylePlugin.csproj -c Release -o ./pub-style
-dotnet publish examples/Mda.Api2ShowcasePlugin/Mda.Api2ShowcasePlugin.csproj -c Release -o ./pub-showcase
+dotnet publish examples/Mda.ShowcasePlugin/Mda.ShowcasePlugin.csproj -c Release -o ./pub-showcase
 ```
 
 ---
@@ -194,4 +194,4 @@ dotnet publish examples/Mda.Api2ShowcasePlugin/Mda.Api2ShowcasePlugin.csproj -c 
 
 ### 调试画风或后处理插件的小技巧
 
-如果你写的是渲染插件，不用每次改几行 HLSL 就手工压缩打包。开发期可以先在测试或个人 `Plugins-v3/packages/<plugin-id>/` 目录放置编译输出（需先在编辑器里停用插件再覆盖 DLL，然后点“重新扫描”并启用），或者直接参考 `tests/Mmd.Modern.PluginApi2.E2E.Tests` 里的无头加载与 D3D12 离屏渲染测试写法，把核心验证自动化。
+如果你写的是渲染插件，不用每次改几行 HLSL 就手工压缩打包。开发期可以先在测试或个人 `Plugins-v3/packages/<plugin-id>/` 目录放置编译输出（需先在编辑器里停用插件再覆盖 DLL，然后点“重新扫描”并启用），或者直接参考 `tests/Mda.Plugins.E2E.Tests` 里的无头加载与 D3D12 离屏渲染测试写法，把核心验证自动化。

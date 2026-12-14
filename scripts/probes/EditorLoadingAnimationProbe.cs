@@ -9,10 +9,10 @@ using Avalonia.Media;
 using Avalonia.Media.Imaging;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
-using Mmd.Modern.App;
-using Mmd.Modern.App.Controls;
-using Mmd.Modern.Application;
-using Mmd.Modern.Formats;
+using Mda.App;
+using Mda.App.Controls;
+using Yukiori.Application;
+using Yukiori.Formats;
 
 [assembly: System.Runtime.Versioning.SupportedOSPlatform("windows")]
 
@@ -430,7 +430,8 @@ internal static class EditorLoadingAnimationProbe
         Assert(actualApp.Equals(expectedApp, StringComparison.OrdinalIgnoreCase) && Hash(actualApp).Equals(expectedAppSha, StringComparison.OrdinalIgnoreCase),
             phase + ": formal editor directly loads the supplied published app assembly");
         LoadedAssemblies.Clear();
-        foreach (var assembly in AppDomain.CurrentDomain.GetAssemblies().Where(value => value.GetName().Name?.StartsWith("Mmd.Modern.", StringComparison.Ordinal) == true))
+        foreach (var assembly in AppDomain.CurrentDomain.GetAssemblies().Where(value => value.GetName().Name is string name &&
+                (name.StartsWith("Mda.", StringComparison.Ordinal) || name.StartsWith("Yukiori.", StringComparison.Ordinal))))
         {
             string path = Path.GetFullPath(assembly.Location), hash = Hash(path);
             Assert(Path.GetDirectoryName(path)!.Equals(productRoot, StringComparison.OrdinalIgnoreCase), phase + ": product assembly comes from the supplied payload: " + assembly.GetName().Name);

@@ -59,8 +59,8 @@ PrivilegesRequired=lowest
 ArchitecturesAllowed=x64os
 ArchitecturesInstallIn64BitMode=x64os
 MinVersion=10.0
-UninstallDisplayIcon={app}\Mmd.Modern.App.exe
-SetupIconFile=..\src\Mmd.Modern.App\Assets\Branding\mda.ico
+UninstallDisplayIcon={app}\Mda.App.exe
+SetupIconFile=..\src\Mda.App\Assets\Branding\mda.ico
 OutputDir={#InstallerOutput}
 OutputBaseFilename=MDA-{#MdaVersion}-win-x64-setup
 Compression=lzma2
@@ -108,9 +108,9 @@ Name: "associatemotions"; Description: "{cm:associatemotions}"; GroupDescription
 Name: "associateposes"; Description: "{cm:associateposes}"; GroupDescription: "{cm:FileAssociations}"; Flags: unchecked
 
 [Files]
-Source: "{#StageDir}\*"; DestDir: "{app}"; Excludes: "Mmd.Modern.Rendering.D3D12.dll,Mmd.Modern.ViewOutput.D3D12.dll,mmd_mikktspace.dll,tools\dxc,tools\dxc\*,tools\upscaling,tools\upscaling\*,{#ClassicRuntimeDir},{#ClassicRuntimeDir}\*,{#ClassicHostDir},{#ClassicHostDir}\*"; Components: editor; Flags: ignoreversion recursesubdirs createallsubdirs
-Source: "{#StageDir}\Mmd.Modern.Rendering.D3D12.dll"; DestDir: "{app}"; Components: d3d12; Flags: ignoreversion
-Source: "{#StageDir}\Mmd.Modern.ViewOutput.D3D12.dll"; DestDir: "{app}"; Components: d3d12; Flags: ignoreversion
+Source: "{#StageDir}\*"; DestDir: "{app}"; Excludes: "Yukiori.Rendering.D3D12.dll,Yukiori.ViewOutput.D3D12.dll,mmd_mikktspace.dll,tools\dxc,tools\dxc\*,tools\upscaling,tools\upscaling\*,{#ClassicRuntimeDir},{#ClassicRuntimeDir}\*,{#ClassicHostDir},{#ClassicHostDir}\*"; Components: editor; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "{#StageDir}\Yukiori.Rendering.D3D12.dll"; DestDir: "{app}"; Components: d3d12; Flags: ignoreversion
+Source: "{#StageDir}\Yukiori.ViewOutput.D3D12.dll"; DestDir: "{app}"; Components: d3d12; Flags: ignoreversion
 Source: "{#StageDir}\mmd_mikktspace.dll"; DestDir: "{app}"; Components: d3d12; Flags: ignoreversion
 Source: "{#StageDir}\tools\dxc\*"; DestDir: "{app}\tools\dxc"; Components: d3d12; Flags: ignoreversion recursesubdirs createallsubdirs
 #if DirExists(StageDir + "\tools\upscaling")
@@ -130,7 +130,7 @@ Source: "{#StageDir}\{#ClassicRuntimeDir}\licenses\Microsoft.DXSDK.D3DX\LICENSE.
 Root: HKCU; Subkey: "Software\RegisteredApplications"; ValueType: string; ValueName: "MDA.MikuDanceAdvance"; ValueData: "Software\MDA\MikuDanceAdvance\Capabilities"; Flags: uninsdeletevalue; Check: HasFileAssociationTasks
 Root: HKCU; Subkey: "Software\MDA\MikuDanceAdvance\Capabilities"; ValueType: string; ValueName: "ApplicationName"; ValueData: "MDA.MikuDanceAdvance"; Flags: uninsdeletekey; Check: HasFileAssociationTasks
 Root: HKCU; Subkey: "Software\MDA\MikuDanceAdvance\Capabilities"; ValueType: string; ValueName: "ApplicationDescription"; ValueData: "{cm:AssociationDescription}"; Check: HasFileAssociationTasks
-Root: HKCU; Subkey: "Software\MDA\MikuDanceAdvance\Capabilities"; ValueType: string; ValueName: "ApplicationIcon"; ValueData: """{app}\Mmd.Modern.App.exe"",0"; Check: HasFileAssociationTasks
+Root: HKCU; Subkey: "Software\MDA\MikuDanceAdvance\Capabilities"; ValueType: string; ValueName: "ApplicationIcon"; ValueData: """{app}\Mda.App.exe"",0"; Check: HasFileAssociationTasks
 Root: HKCU; Subkey: "Software\MDA\MikuDanceAdvance\Capabilities\FileAssociations"; ValueType: string; ValueName: ".pma"; ValueData: "MDA.AdvanceProject"; Flags: uninsdeletevalue; Tasks: associatepma
 Root: HKCU; Subkey: "Software\MDA\MikuDanceAdvance\Capabilities\FileAssociations"; ValueType: string; ValueName: ".pmc"; ValueData: "MDA.ClassicProject"; Flags: uninsdeletevalue; Tasks: associatepmc
 Root: HKCU; Subkey: "Software\MDA\MikuDanceAdvance\Capabilities\FileAssociations"; ValueType: string; ValueName: ".pmm"; ValueData: "MDA.MmdProject"; Flags: uninsdeletevalue; Tasks: associatepmm
@@ -138,57 +138,57 @@ Root: HKCU; Subkey: "Software\MDA\MikuDanceAdvance\Capabilities\FileAssociations
 Root: HKCU; Subkey: "Software\MDA\MikuDanceAdvance\Capabilities\FileAssociations"; ValueType: string; ValueName: ".pmd"; ValueData: "MDA.PmdModel"; Flags: uninsdeletevalue; Tasks: associatemodels
 Root: HKCU; Subkey: "Software\MDA\MikuDanceAdvance\Capabilities\FileAssociations"; ValueType: string; ValueName: ".vmd"; ValueData: "MDA.VmdMotion"; Flags: uninsdeletevalue; Tasks: associatemotions
 Root: HKCU; Subkey: "Software\MDA\MikuDanceAdvance\Capabilities\FileAssociations"; ValueType: string; ValueName: ".vpd"; ValueData: "MDA.VpdPose"; Flags: uninsdeletevalue; Tasks: associateposes
-Root: HKCU; Subkey: "Software\Classes\Applications\Mmd.Modern.App.exe"; ValueType: string; ValueName: "FriendlyAppName"; ValueData: "MDA (MikuDance Advance)"; Flags: uninsdeletevalue; Check: HasFileAssociationTasks
-Root: HKCU; Subkey: "Software\Classes\Applications\Mmd.Modern.App.exe\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\Mmd.Modern.App.exe"" --open ""%1"""; Flags: uninsdeletevalue uninsdeletekeyifempty; Check: HasFileAssociationTasks
+Root: HKCU; Subkey: "Software\Classes\Applications\Mda.App.exe"; ValueType: string; ValueName: "FriendlyAppName"; ValueData: "MDA (MikuDance Advance)"; Flags: uninsdeletevalue; Check: HasFileAssociationTasks
+Root: HKCU; Subkey: "Software\Classes\Applications\Mda.App.exe\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\Mda.App.exe"" --open ""%1"""; Flags: uninsdeletevalue uninsdeletekeyifempty; Check: HasFileAssociationTasks
 Root: HKCU; Subkey: "Software\Classes\.pma\OpenWithProgids"; ValueType: string; ValueName: "MDA.AdvanceProject"; ValueData: ""; Flags: uninsdeletevalue; Tasks: associatepma
 Root: HKCU; Subkey: "Software\Classes\.pma"; ValueType: string; ValueName: ""; ValueData: "MDA.AdvanceProject"; Tasks: associatepma; Check: CanClaimUnassignedExtension('.pma')
 Root: HKCU; Subkey: "Software\Classes\MDA.AdvanceProject"; ValueType: string; ValueName: ""; ValueData: "MDA Advance project"; Flags: uninsdeletekey; Tasks: associatepma
-Root: HKCU; Subkey: "Software\Classes\MDA.AdvanceProject\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: """{app}\Mmd.Modern.App.exe"",0"; Tasks: associatepma
-Root: HKCU; Subkey: "Software\Classes\MDA.AdvanceProject\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\Mmd.Modern.App.exe"" --open ""%1"""; Tasks: associatepma
-Root: HKCU; Subkey: "Software\Classes\Applications\Mmd.Modern.App.exe\SupportedTypes"; ValueType: string; ValueName: ".pma"; ValueData: ""; Flags: uninsdeletevalue; Tasks: associatepma
+Root: HKCU; Subkey: "Software\Classes\MDA.AdvanceProject\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: """{app}\Mda.App.exe"",0"; Tasks: associatepma
+Root: HKCU; Subkey: "Software\Classes\MDA.AdvanceProject\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\Mda.App.exe"" --open ""%1"""; Tasks: associatepma
+Root: HKCU; Subkey: "Software\Classes\Applications\Mda.App.exe\SupportedTypes"; ValueType: string; ValueName: ".pma"; ValueData: ""; Flags: uninsdeletevalue; Tasks: associatepma
 Root: HKCU; Subkey: "Software\Classes\.pmc\OpenWithProgids"; ValueType: string; ValueName: "MDA.ClassicProject"; ValueData: ""; Flags: uninsdeletevalue; Tasks: associatepmc
 Root: HKCU; Subkey: "Software\Classes\.pmc"; ValueType: string; ValueName: ""; ValueData: "MDA.ClassicProject"; Tasks: associatepmc; Check: CanClaimUnassignedExtension('.pmc')
 Root: HKCU; Subkey: "Software\Classes\MDA.ClassicProject"; ValueType: string; ValueName: ""; ValueData: "MDA Classic project"; Flags: uninsdeletekey; Tasks: associatepmc
-Root: HKCU; Subkey: "Software\Classes\MDA.ClassicProject\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: """{app}\Mmd.Modern.App.exe"",0"; Tasks: associatepmc
-Root: HKCU; Subkey: "Software\Classes\MDA.ClassicProject\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\Mmd.Modern.App.exe"" --open ""%1"""; Tasks: associatepmc
-Root: HKCU; Subkey: "Software\Classes\Applications\Mmd.Modern.App.exe\SupportedTypes"; ValueType: string; ValueName: ".pmc"; ValueData: ""; Flags: uninsdeletevalue; Tasks: associatepmc
+Root: HKCU; Subkey: "Software\Classes\MDA.ClassicProject\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: """{app}\Mda.App.exe"",0"; Tasks: associatepmc
+Root: HKCU; Subkey: "Software\Classes\MDA.ClassicProject\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\Mda.App.exe"" --open ""%1"""; Tasks: associatepmc
+Root: HKCU; Subkey: "Software\Classes\Applications\Mda.App.exe\SupportedTypes"; ValueType: string; ValueName: ".pmc"; ValueData: ""; Flags: uninsdeletevalue; Tasks: associatepmc
 Root: HKCU; Subkey: "Software\Classes\.pmm\OpenWithProgids"; ValueType: string; ValueName: "MDA.MmdProject"; ValueData: ""; Flags: uninsdeletevalue; Tasks: associatepmm
 Root: HKCU; Subkey: "Software\Classes\.pmm"; ValueType: string; ValueName: ""; ValueData: "MDA.MmdProject"; Tasks: associatepmm; Check: CanClaimUnassignedExtension('.pmm')
 Root: HKCU; Subkey: "Software\Classes\MDA.MmdProject"; ValueType: string; ValueName: ""; ValueData: "MMD project"; Flags: uninsdeletekey; Tasks: associatepmm
-Root: HKCU; Subkey: "Software\Classes\MDA.MmdProject\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: """{app}\Mmd.Modern.App.exe"",0"; Tasks: associatepmm
-Root: HKCU; Subkey: "Software\Classes\MDA.MmdProject\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\Mmd.Modern.App.exe"" --open ""%1"""; Tasks: associatepmm
-Root: HKCU; Subkey: "Software\Classes\Applications\Mmd.Modern.App.exe\SupportedTypes"; ValueType: string; ValueName: ".pmm"; ValueData: ""; Flags: uninsdeletevalue; Tasks: associatepmm
+Root: HKCU; Subkey: "Software\Classes\MDA.MmdProject\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: """{app}\Mda.App.exe"",0"; Tasks: associatepmm
+Root: HKCU; Subkey: "Software\Classes\MDA.MmdProject\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\Mda.App.exe"" --open ""%1"""; Tasks: associatepmm
+Root: HKCU; Subkey: "Software\Classes\Applications\Mda.App.exe\SupportedTypes"; ValueType: string; ValueName: ".pmm"; ValueData: ""; Flags: uninsdeletevalue; Tasks: associatepmm
 Root: HKCU; Subkey: "Software\Classes\.pmx\OpenWithProgids"; ValueType: string; ValueName: "MDA.PmxModel"; ValueData: ""; Flags: uninsdeletevalue; Tasks: associatemodels
 Root: HKCU; Subkey: "Software\Classes\.pmx"; ValueType: string; ValueName: ""; ValueData: "MDA.PmxModel"; Tasks: associatemodels; Check: CanClaimUnassignedExtension('.pmx')
 Root: HKCU; Subkey: "Software\Classes\MDA.PmxModel"; ValueType: string; ValueName: ""; ValueData: "MMD PMX model"; Flags: uninsdeletekey; Tasks: associatemodels
-Root: HKCU; Subkey: "Software\Classes\MDA.PmxModel\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: """{app}\Mmd.Modern.App.exe"",0"; Tasks: associatemodels
-Root: HKCU; Subkey: "Software\Classes\MDA.PmxModel\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\Mmd.Modern.App.exe"" --open ""%1"""; Tasks: associatemodels
-Root: HKCU; Subkey: "Software\Classes\Applications\Mmd.Modern.App.exe\SupportedTypes"; ValueType: string; ValueName: ".pmx"; ValueData: ""; Flags: uninsdeletevalue; Tasks: associatemodels
+Root: HKCU; Subkey: "Software\Classes\MDA.PmxModel\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: """{app}\Mda.App.exe"",0"; Tasks: associatemodels
+Root: HKCU; Subkey: "Software\Classes\MDA.PmxModel\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\Mda.App.exe"" --open ""%1"""; Tasks: associatemodels
+Root: HKCU; Subkey: "Software\Classes\Applications\Mda.App.exe\SupportedTypes"; ValueType: string; ValueName: ".pmx"; ValueData: ""; Flags: uninsdeletevalue; Tasks: associatemodels
 Root: HKCU; Subkey: "Software\Classes\.pmd\OpenWithProgids"; ValueType: string; ValueName: "MDA.PmdModel"; ValueData: ""; Flags: uninsdeletevalue; Tasks: associatemodels
 Root: HKCU; Subkey: "Software\Classes\.pmd"; ValueType: string; ValueName: ""; ValueData: "MDA.PmdModel"; Tasks: associatemodels; Check: CanClaimUnassignedExtension('.pmd')
 Root: HKCU; Subkey: "Software\Classes\MDA.PmdModel"; ValueType: string; ValueName: ""; ValueData: "MMD PMD model"; Flags: uninsdeletekey; Tasks: associatemodels
-Root: HKCU; Subkey: "Software\Classes\MDA.PmdModel\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: """{app}\Mmd.Modern.App.exe"",0"; Tasks: associatemodels
-Root: HKCU; Subkey: "Software\Classes\MDA.PmdModel\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\Mmd.Modern.App.exe"" --open ""%1"""; Tasks: associatemodels
-Root: HKCU; Subkey: "Software\Classes\Applications\Mmd.Modern.App.exe\SupportedTypes"; ValueType: string; ValueName: ".pmd"; ValueData: ""; Flags: uninsdeletevalue; Tasks: associatemodels
+Root: HKCU; Subkey: "Software\Classes\MDA.PmdModel\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: """{app}\Mda.App.exe"",0"; Tasks: associatemodels
+Root: HKCU; Subkey: "Software\Classes\MDA.PmdModel\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\Mda.App.exe"" --open ""%1"""; Tasks: associatemodels
+Root: HKCU; Subkey: "Software\Classes\Applications\Mda.App.exe\SupportedTypes"; ValueType: string; ValueName: ".pmd"; ValueData: ""; Flags: uninsdeletevalue; Tasks: associatemodels
 Root: HKCU; Subkey: "Software\Classes\.vmd\OpenWithProgids"; ValueType: string; ValueName: "MDA.VmdMotion"; ValueData: ""; Flags: uninsdeletevalue; Tasks: associatemotions
 Root: HKCU; Subkey: "Software\Classes\.vmd"; ValueType: string; ValueName: ""; ValueData: "MDA.VmdMotion"; Tasks: associatemotions; Check: CanClaimUnassignedExtension('.vmd')
 Root: HKCU; Subkey: "Software\Classes\MDA.VmdMotion"; ValueType: string; ValueName: ""; ValueData: "MMD motion"; Flags: uninsdeletekey; Tasks: associatemotions
-Root: HKCU; Subkey: "Software\Classes\MDA.VmdMotion\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: """{app}\Mmd.Modern.App.exe"",0"; Tasks: associatemotions
-Root: HKCU; Subkey: "Software\Classes\MDA.VmdMotion\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\Mmd.Modern.App.exe"" --open ""%1"""; Tasks: associatemotions
-Root: HKCU; Subkey: "Software\Classes\Applications\Mmd.Modern.App.exe\SupportedTypes"; ValueType: string; ValueName: ".vmd"; ValueData: ""; Flags: uninsdeletevalue; Tasks: associatemotions
+Root: HKCU; Subkey: "Software\Classes\MDA.VmdMotion\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: """{app}\Mda.App.exe"",0"; Tasks: associatemotions
+Root: HKCU; Subkey: "Software\Classes\MDA.VmdMotion\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\Mda.App.exe"" --open ""%1"""; Tasks: associatemotions
+Root: HKCU; Subkey: "Software\Classes\Applications\Mda.App.exe\SupportedTypes"; ValueType: string; ValueName: ".vmd"; ValueData: ""; Flags: uninsdeletevalue; Tasks: associatemotions
 Root: HKCU; Subkey: "Software\Classes\.vpd\OpenWithProgids"; ValueType: string; ValueName: "MDA.VpdPose"; ValueData: ""; Flags: uninsdeletevalue; Tasks: associateposes
 Root: HKCU; Subkey: "Software\Classes\.vpd"; ValueType: string; ValueName: ""; ValueData: "MDA.VpdPose"; Tasks: associateposes; Check: CanClaimUnassignedExtension('.vpd')
 Root: HKCU; Subkey: "Software\Classes\MDA.VpdPose"; ValueType: string; ValueName: ""; ValueData: "MMD pose"; Flags: uninsdeletekey; Tasks: associateposes
-Root: HKCU; Subkey: "Software\Classes\MDA.VpdPose\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: """{app}\Mmd.Modern.App.exe"",0"; Tasks: associateposes
-Root: HKCU; Subkey: "Software\Classes\MDA.VpdPose\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\Mmd.Modern.App.exe"" --open ""%1"""; Tasks: associateposes
-Root: HKCU; Subkey: "Software\Classes\Applications\Mmd.Modern.App.exe\SupportedTypes"; ValueType: string; ValueName: ".vpd"; ValueData: ""; Flags: uninsdeletevalue; Tasks: associateposes
+Root: HKCU; Subkey: "Software\Classes\MDA.VpdPose\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: """{app}\Mda.App.exe"",0"; Tasks: associateposes
+Root: HKCU; Subkey: "Software\Classes\MDA.VpdPose\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\Mda.App.exe"" --open ""%1"""; Tasks: associateposes
+Root: HKCU; Subkey: "Software\Classes\Applications\Mda.App.exe\SupportedTypes"; ValueType: string; ValueName: ".vpd"; ValueData: ""; Flags: uninsdeletevalue; Tasks: associateposes
 
 [Icons]
-Name: "{group}\MDA"; Filename: "{app}\Mmd.Modern.App.exe"; WorkingDir: "{app}"; AppUserModelID: "MDA.MikuDanceAdvance"
-Name: "{autodesktop}\MDA"; Filename: "{app}\Mmd.Modern.App.exe"; WorkingDir: "{app}"; AppUserModelID: "MDA.MikuDanceAdvance"; Tasks: desktopicon
+Name: "{group}\MDA"; Filename: "{app}\Mda.App.exe"; WorkingDir: "{app}"; AppUserModelID: "MDA.MikuDanceAdvance"
+Name: "{autodesktop}\MDA"; Filename: "{app}\Mda.App.exe"; WorkingDir: "{app}"; AppUserModelID: "MDA.MikuDanceAdvance"; Tasks: desktopicon
 
 [Run]
-Filename: "{app}\Mmd.Modern.App.exe"; Description: "{cm:LaunchProgram,MDA}"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\Mda.App.exe"; Description: "{cm:LaunchProgram,MDA}"; Flags: nowait postinstall skipifsilent
 Filename: "{code:DefaultAppsSettingsUri}"; Description: "{cm:OpenDefaultApps}"; Flags: shellexec nowait postinstall skipifsilent; Check: NeedsDefaultAppsSettings
 
 ; Personal files are managed below with an ownership marker and explicit uninstall
@@ -362,7 +362,7 @@ begin
   Result := AssocQueryString(0, 2, Extension, 'open', Buffer, Characters) <> 0;
   if not Result then
     Result := CompareText(Copy(Buffer, 1, Characters - 1),
-      ExpandConstant('{app}\Mmd.Modern.App.exe')) <> 0;
+      ExpandConstant('{app}\Mda.App.exe')) <> 0;
 end;
 
 function NeedsDefaultAppsSettings: Boolean;
@@ -727,7 +727,7 @@ begin
   if CompareText(PreviousDir, AddBackslash(ExpandFileName(WizardDirValue))) = 0 then
   begin
     { Same-directory upgrades keep Inno's existing uninstall-log append flow. }
-    InPlaceUpgrade := FileExists(PreviousDir + 'Mmd.Modern.App.exe');
+    InPlaceUpgrade := FileExists(PreviousDir + 'Mda.App.exe');
     Result := '';
     Exit;
   end;
@@ -758,7 +758,7 @@ begin
   end;
   Log('Previous MDA uninstaller exit code: ' + IntToStr(ResultCode));
   if (ResultCode <> 0) or RegKeyExists(HKCU, UninstallKey) or
-    FileExists(PreviousDir + 'Mmd.Modern.App.exe') then
+    FileExists(PreviousDir + 'Mda.App.exe') then
     Exit;
   Result := '';
 end;
@@ -930,7 +930,7 @@ begin
   if RegQueryStringValue(HKCU, 'Software\Classes\' + Extension, '', CurrentDefault) and
     (CompareText(CurrentDefault, ProgId) = 0) and
     RegQueryStringValue(HKCU, 'Software\Classes\' + ProgId + '\shell\open\command', '', CurrentCommand) and
-    (CompareText(CurrentCommand, ExpandConstant('"{app}\Mmd.Modern.App.exe" --open "%1"')) = 0) then
+    (CompareText(CurrentCommand, ExpandConstant('"{app}\Mda.App.exe" --open "%1"')) = 0) then
     RegDeleteValue(HKCU, 'Software\Classes\' + Extension, '');
 end;
 

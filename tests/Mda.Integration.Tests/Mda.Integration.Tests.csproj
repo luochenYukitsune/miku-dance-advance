@@ -1,0 +1,119 @@
+﻿<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup><IsTestProject>true</IsTestProject><OutputType>Exe</OutputType><MdaStageBundledStylePlugins Condition="'$(MdaStageBundledStylePlugins)' == ''">true</MdaStageBundledStylePlugins><MdaStageClassicHost Condition="'$(MdaStageClassicHost)' == ''">true</MdaStageClassicHost></PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../scripts/probes/EditorRuntimeProbePlan.cs" Link="Editor/EditorRuntimeProbePlan.cs" />
+    <ProjectReference Include="../../src/Yukiori.Core/Yukiori.Core.csproj" />
+    <ProjectReference Include="../../src/Yukiori.Animation/Yukiori.Animation.csproj" />
+    <ProjectReference Include="../../src/Yukiori.Physics/Yukiori.Physics.csproj" />
+    <ProjectReference Include="../../src/Yukiori.Physics.Bepu/Yukiori.Physics.Bepu.csproj" />
+    <ProjectReference Include="../../src/Yukiori.Physics.Bullet/Yukiori.Physics.Bullet.csproj" />
+    <ProjectReference Include="../../src/Yukiori.Physics.Runtime/Yukiori.Physics.Runtime.csproj" />
+    <ProjectReference Include="../../src/Yukiori.Rendering.D3D12/Yukiori.Rendering.D3D12.csproj" />
+    <ProjectReference Include="../../src/Mda.Rendering.D3D9.Compatibility/Mda.Rendering.D3D9.Compatibility.csproj" />
+    <ProjectReference Include="../../src/Yukiori.ViewOutput.D3D12/Yukiori.ViewOutput.D3D12.csproj" />
+    <ProjectReference Include="../../src/Mda.ViewOutput.D3D9.Compatibility/Mda.ViewOutput.D3D9.Compatibility.csproj" />
+    <ProjectReference Include="../../src/Mda.App/Mda.App.csproj" />
+    <ProjectReference Include="../Yukiori.PluginFixture/Yukiori.PluginFixture.csproj" ReferenceOutputAssembly="false" />
+    <PackageReference Include="Avalonia.Headless" Version="$(AvaloniaVersion)" />
+    <PackageReference Include="xunit.v3" Version="3.2.2" />
+    <PackageReference Include="xunit.runner.visualstudio" Version="3.1.5" PrivateAssets="all" />
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="18.0.1" />
+    <None Include="../../fixtures/humanoid.pmd" Link="fixtures/humanoid.pmd" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="../Yukiori.Formats.Tests/Fixtures/rich-w1-uv4.pmx" Link="fixtures/rich-w1-uv4.pmx" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="../Yukiori.Application.Tests/Fixtures/pmm-v1-one-model.pmm" Link="fixtures/pmm-v1-one-model.pmm" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+  <ItemGroup>
+    <_TestStylePlugin Include="../../src/Mda.StylePlugin.StarRail/Mda.StylePlugin.StarRail.csproj"
+                      PluginId="mda.style.star-rail"
+                      ProjectName="Mda.StylePlugin.StarRail"
+                      StageDir="plugins" />
+    <_TestStylePlugin Include="../../src/Mda.StylePlugin.WutheringWaves/Mda.StylePlugin.WutheringWaves.csproj"
+                      PluginId="mda.style.wuthering-waves"
+                      ProjectName="Mda.StylePlugin.WutheringWaves"
+                      StageDir="plugins" />
+    <_TestStylePlugin Include="../../src/Mda.StylePlugin.Endfield/Mda.StylePlugin.Endfield.csproj"
+                      PluginId="mda.style.endfield"
+                      ProjectName="Mda.StylePlugin.Endfield"
+                      StageDir="plugins" />
+    <_TestStylePlugin Include="../../examples/Mda.CustomStylePlugin/Mda.CustomStylePlugin.csproj"
+                      PluginId="mda.style.custom-ink-cel"
+                      ProjectName="Mda.CustomStylePlugin"
+                      StageDir="ExampleStylePlugins" />
+    <_TestStylePlugin Include="../../examples/Mda.ShowcasePlugin/Mda.ShowcasePlugin.csproj"
+                      PluginId="mda.examples.api2-showcase"
+                      ProjectName="Mda.ShowcasePlugin"
+                      StageDir="ExampleShowcasePlugins" />
+  </ItemGroup>
+  <Target Name="_BuildStylePluginsForTests"
+          Condition="'$(DesignTimeBuild)' != 'true' and '$(MdaStageBundledStylePlugins)' == 'true'">
+    <PropertyGroup>
+      <_PluginPlatformSegment Condition="'$(Platform)' != '' and '$(Platform)' != 'AnyCPU' and '$(Platform)' != 'Any CPU'">$(Platform)/</_PluginPlatformSegment>
+    </PropertyGroup>
+    <ItemGroup>
+      <_TestStylePluginToRestore Include="@(_TestStylePlugin)"
+                                 Condition="!Exists('$(ModernCacheRoot)/obj/%(ProjectName)/project.assets.json')" />
+    </ItemGroup>
+    <MSBuild Condition="'@(_TestStylePluginToRestore)' != ''"
+             Projects="@(_TestStylePluginToRestore)"
+             Targets="Restore"
+             Properties="Configuration=$(Configuration);Platform=$(Platform);ModernCacheRoot=$(ModernCacheRoot);RestoreLockedMode=true"
+             RemoveProperties="RuntimeIdentifier;SelfContained;PublishSingleFile;PublishReadyToRun;PublishDir;OutDir;OutputPath;TargetDir"
+             BuildInParallel="false" />
+    <MSBuild Projects="@(_TestStylePlugin)"
+             Targets="Build"
+             Properties="Configuration=$(Configuration);Platform=$(Platform);ModernCacheRoot=$(ModernCacheRoot)"
+             RemoveProperties="RuntimeIdentifier;SelfContained;PublishSingleFile;PublishReadyToRun;PublishDir;OutDir;OutputPath;TargetDir"
+             BuildInParallel="false" />
+  </Target>
+  <Target Name="CopyEditorPluginFixture" AfterTargets="Build">
+    <ItemGroup><EditorPluginFixtureFiles Include="$(ModernCacheRoot)/bin/Yukiori.PluginFixture/$(Configuration)/$(TargetFramework)/*.dll;$(ModernCacheRoot)/bin/Yukiori.PluginFixture/$(Configuration)/$(TargetFramework)/*.deps.json" /></ItemGroup>
+    <Copy SourceFiles="@(EditorPluginFixtureFiles)" DestinationFolder="$(TargetDir)PluginFixtures" SkipUnchangedFiles="true" />
+  </Target>
+  <Target Name="_StageStylePluginsForTests"
+          AfterTargets="Build"
+          DependsOnTargets="_BuildStylePluginsForTests"
+          Condition="'$(DesignTimeBuild)' != 'true' and '$(MdaStageBundledStylePlugins)' == 'true'">
+    <PropertyGroup>
+      <_PluginPlatformSegment Condition="'$(Platform)' != '' and '$(Platform)' != 'AnyCPU' and '$(Platform)' != 'Any CPU'">$(Platform)/</_PluginPlatformSegment>
+    </PropertyGroup>
+    <Copy SourceFiles="$(ModernCacheRoot)/bin/%(_TestStylePlugin.ProjectName)/$(_PluginPlatformSegment)$(Configuration)/$(TargetFramework)/%(_TestStylePlugin.ProjectName).dll;$(ModernCacheRoot)/bin/%(_TestStylePlugin.ProjectName)/$(_PluginPlatformSegment)$(Configuration)/$(TargetFramework)/%(_TestStylePlugin.ProjectName).deps.json;$(ModernCacheRoot)/bin/%(_TestStylePlugin.ProjectName)/$(_PluginPlatformSegment)$(Configuration)/$(TargetFramework)/mda-plugin.json"
+          DestinationFolder="$(TargetDir)%(_TestStylePlugin.StageDir)/%(_TestStylePlugin.PluginId)"
+          SkipUnchangedFiles="true" />
+    <ItemGroup>
+      <_StrayTestPluginFiles Include="$(TargetDir)plugins/*/*.pdb;$(TargetDir)plugins/*/Yukiori.Plugins.Contracts.dll;$(TargetDir)ExampleStylePlugins/*/*.pdb;$(TargetDir)ExampleStylePlugins/*/Yukiori.Plugins.Contracts.dll;$(TargetDir)ExampleShowcasePlugins/*/*.pdb;$(TargetDir)ExampleShowcasePlugins/*/Yukiori.Plugins.Contracts.dll" />
+    </ItemGroup>
+    <Delete Files="@(_StrayTestPluginFiles)" />
+  </Target>
+  <Target Name="_BuildClassicHostForTests"
+          Condition="'$(DesignTimeBuild)' != 'true' and '$(MdaStageClassicHost)' == 'true'">
+    <PropertyGroup>
+      <_ClassicHostPlatformSegment Condition="'$(Platform)' != '' and '$(Platform)' != 'AnyCPU' and '$(Platform)' != 'Any CPU'">$(Platform)/</_ClassicHostPlatformSegment>
+      <_ClassicHostCacheRoot>$([System.IO.Path]::Combine('$(ModernCacheRoot)', 'classic-host-tests'))</_ClassicHostCacheRoot>
+      <_ClassicHostRestoreLockedMode Condition="'$(RestorePackagesWithLockFile)' != 'false'">true</_ClassicHostRestoreLockedMode>
+      <_ClassicHostRestoreLockedMode Condition="'$(RestorePackagesWithLockFile)' == 'false'">false</_ClassicHostRestoreLockedMode>
+    </PropertyGroup>
+    <MSBuild Condition="!Exists('$(_ClassicHostCacheRoot)/obj/Mda.ViewOutput.D3D9.Compatibility/project.assets.json')"
+             Projects="../../src/Mda.ViewOutput.D3D9.Compatibility/Mda.ViewOutput.D3D9.Compatibility.csproj"
+             Targets="Restore"
+             Properties="Configuration=$(Configuration);Platform=$(Platform);ModernCacheRoot=$(_ClassicHostCacheRoot);RestorePackagesWithLockFile=$(RestorePackagesWithLockFile);RestoreLockedMode=$(_ClassicHostRestoreLockedMode)"
+             RemoveProperties="RuntimeIdentifier;SelfContained;PublishSingleFile;PublishReadyToRun;PublishDir;OutDir;OutputPath;TargetDir"
+             BuildInParallel="false" />
+    <MSBuild Projects="../../src/Mda.ViewOutput.D3D9.Compatibility/Mda.ViewOutput.D3D9.Compatibility.csproj"
+             Targets="Build"
+             Properties="Configuration=$(Configuration);Platform=$(Platform);ModernCacheRoot=$(_ClassicHostCacheRoot)"
+             RemoveProperties="RuntimeIdentifier;SelfContained;PublishSingleFile;PublishReadyToRun;PublishDir;OutDir;OutputPath;TargetDir"
+             BuildInParallel="false" />
+  </Target>
+  <Target Name="_StageClassicHostForTests"
+          AfterTargets="Build"
+          DependsOnTargets="_BuildClassicHostForTests"
+          Condition="'$(DesignTimeBuild)' != 'true' and '$(MdaStageClassicHost)' == 'true'">
+    <PropertyGroup>
+      <_ClassicHostPlatformSegment Condition="'$(Platform)' != '' and '$(Platform)' != 'AnyCPU' and '$(Platform)' != 'Any CPU'">$(Platform)/</_ClassicHostPlatformSegment>
+      <_ClassicHostOutDir>$(_ClassicHostCacheRoot)/bin/Mda.ViewOutput.D3D9.Compatibility/$(_ClassicHostPlatformSegment)$(Configuration)/$(TargetFramework)/</_ClassicHostOutDir>
+    </PropertyGroup>
+    <Copy SourceFiles="$(_ClassicHostOutDir)Mda.ViewOutput.D3D9.Compatibility.dll;$(_ClassicHostOutDir)Mda.ViewOutput.D3D9.Compatibility.deps.json;$(_ClassicHostOutDir)Mda.Rendering.D3D9.Compatibility.dll"
+          DestinationFolder="$(TargetDir)classic-host"
+          SkipUnchangedFiles="true" />
+  </Target>
+</Project>

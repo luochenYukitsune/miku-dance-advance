@@ -5,7 +5,7 @@
   </PropertyGroup>
   <ItemGroup>
     <!-- Use the host's shared contract identity; do not ship a private copy. -->
-    <ProjectReference Include="../../src/Mmd.Modern.Plugins.Contracts/Mmd.Modern.Plugins.Contracts.csproj" Private="false" />
+    <ProjectReference Include="../../src/Yukiori.Plugins.Contracts/Yukiori.Plugins.Contracts.csproj" Private="false" />
     <None Update="mda-plugin.json" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <EmbeddedResource Include="Shaders/*.hlsl" LogicalName="%(Filename)%(Extension)" />
     <EmbeddedResource Include="Shaders/V2/*.hlsli" LogicalName="V2.%(Filename)%(Extension)" />

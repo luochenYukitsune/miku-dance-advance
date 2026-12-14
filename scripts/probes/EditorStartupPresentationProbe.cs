@@ -12,8 +12,8 @@ using Avalonia.Platform;
 using Avalonia.Styling;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
-using Mmd.Modern.App;
-using Mmd.Modern.App.Controls;
+using Mda.App;
+using Mda.App.Controls;
 
 [assembly: System.Runtime.Versioning.SupportedOSPlatform("windows")]
 
@@ -25,7 +25,7 @@ using Mmd.Modern.App.Controls;
 internal static class EditorStartupPresentationProbe
 {
     private const BindingFlags InstanceMembers = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
-    private const string AssetRoot = "avares://Mmd.Modern.App/Assets/Localization/";
+    private const string AssetRoot = "avares://Mda.App/Assets/Localization/";
     private static readonly JsonSerializerOptions Json = new() { WriteIndented = true };
     private static readonly List<string> Checks = [];
     private static readonly List<string> Captures = [];
@@ -389,7 +389,8 @@ internal static class EditorStartupPresentationProbe
         expectedApp = Input(Required(options, "expected-app")); expectedAppSha = Required(options, "expected-app-sha256");
         productRoot = Path.GetDirectoryName(expectedApp)!;
         if (expectedAppSha.Length != 64 || !expectedAppSha.All(Uri.IsHexDigit)) throw new ArgumentException("Invalid expected App SHA256.");
-        foreach (string path in Directory.EnumerateFiles(productRoot, "Mmd.Modern.*.dll", SearchOption.TopDirectoryOnly)) ProductHashes.Add(path, Hash(path));
+        foreach (string path in Directory.EnumerateFiles(productRoot, "Mda.*.dll")
+                .Concat(Directory.EnumerateFiles(productRoot, "Yukiori.*.dll"))) ProductHashes.Add(path, Hash(path));
         if (options.TryGetValue("expected-product-manifest", out var manifestPath))
         {
             using var manifest = JsonDocument.Parse(File.ReadAllText(Input(manifestPath)));
@@ -410,7 +411,8 @@ internal static class EditorStartupPresentationProbe
         Assert(actualApp.Equals(expectedApp, StringComparison.OrdinalIgnoreCase) && Hash(actualApp).Equals(expectedAppSha, StringComparison.OrdinalIgnoreCase),
             phase + ": probe directly loads the supplied published App DLL at its expected SHA256");
         LoadedAssemblies.Clear();
-        foreach (var assembly in AppDomain.CurrentDomain.GetAssemblies().Where(value => value.GetName().Name?.StartsWith("Mmd.Modern.", StringComparison.Ordinal) == true))
+        foreach (var assembly in AppDomain.CurrentDomain.GetAssemblies().Where(value => value.GetName().Name is string name &&
+                (name.StartsWith("Mda.", StringComparison.Ordinal) || name.StartsWith("Yukiori.", StringComparison.Ordinal))))
         {
             string path = Path.GetFullPath(assembly.Location), hash = Hash(path);
             Assert(Path.GetDirectoryName(path)!.Equals(productRoot, StringComparison.OrdinalIgnoreCase), phase + ": loaded product assembly comes from supplied payload: " + assembly.GetName().Name);

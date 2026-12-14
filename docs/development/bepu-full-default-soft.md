@@ -39,10 +39,10 @@
 下列命令在锁定还原、Release 构建后分别运行。各过滤器之间有重叠。
 
 ```powershell
-dotnet test tests/Mmd.Modern.Tests/Mmd.Modern.Tests.csproj -c Release --no-build --no-restore --filter 'Category!=Gpu&(FullyQualifiedName~SoftBody|FullyQualifiedName~SoftBodies|FullyQualifiedName~SoftWorld|FullyQualifiedName~ManagedSoft)'
-dotnet test tests/Mmd.Modern.Application.Tests/Mmd.Modern.Application.Tests.csproj -c Release --no-build --no-restore --filter 'Category!=Gpu&FullyQualifiedName~Soft'
-dotnet test tests/Mmd.Modern.Tests/Mmd.Modern.Tests.csproj -c Release --no-build --no-restore --filter 'Category!=Gpu&FullyQualifiedName~Coupled'
-dotnet test tests/Mmd.Modern.Application.Tests/Mmd.Modern.Application.Tests.csproj -c Release --no-build --no-restore --filter 'Category!=Gpu&(FullyQualifiedName~Coupled|FullyQualifiedName~SharedSoftBody)'
+dotnet test tests/Mda.Integration.Tests/Mda.Integration.Tests.csproj -c Release --no-build --no-restore --filter 'Category!=Gpu&(FullyQualifiedName~SoftBody|FullyQualifiedName~SoftBodies|FullyQualifiedName~SoftWorld|FullyQualifiedName~ManagedSoft)'
+dotnet test tests/Yukiori.Application.Tests/Yukiori.Application.Tests.csproj -c Release --no-build --no-restore --filter 'Category!=Gpu&FullyQualifiedName~Soft'
+dotnet test tests/Mda.Integration.Tests/Mda.Integration.Tests.csproj -c Release --no-build --no-restore --filter 'Category!=Gpu&FullyQualifiedName~Coupled'
+dotnet test tests/Yukiori.Application.Tests/Yukiori.Application.Tests.csproj -c Release --no-build --no-restore --filter 'Category!=Gpu&(FullyQualifiedName~Coupled|FullyQualifiedName~SharedSoftBody)'
 ```
 
 |顺序|通过|失败|跳过|

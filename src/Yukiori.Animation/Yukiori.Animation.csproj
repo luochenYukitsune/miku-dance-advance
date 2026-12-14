@@ -1,0 +1,8 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <ProjectReference Include="../Yukiori.Core/Yukiori.Core.csproj" />
+    <InternalsVisibleTo Include="Mda.Integration.Tests" />
+    <InternalsVisibleTo Include="Yukiori.Application" />
+    <None Update="LICENSE.BabylonMmd.txt" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>

@@ -18,15 +18,15 @@ if (-not (Test-Path -LiteralPath $appDir -PathType Container)) {
     throw "AppDirectory 不是有效目录：$AppDirectory"
 }
 
-foreach ($hostFile in @('Mmd.Modern.App.dll', 'Mmd.Modern.App.deps.json', 'Mmd.Modern.App.runtimeconfig.json', 'Mmd.Modern.Plugins.Contracts.dll', 'Mmd.Modern.Plugins.dll')) {
+foreach ($hostFile in @('Mda.App.dll', 'Mda.App.deps.json', 'Mda.App.runtimeconfig.json', 'Yukiori.Plugins.Contracts.dll', 'Yukiori.Plugins.dll')) {
     if (-not (Test-Path -LiteralPath (Join-Path $appDir $hostFile) -PathType Leaf)) {
         throw "应用目录缺少核心宿主程序集/配置：$hostFile"
     }
 }
 
-$contractsVersion = [Reflection.AssemblyName]::GetAssemblyName((Join-Path $appDir 'Mmd.Modern.Plugins.Contracts.dll')).Version
+$contractsVersion = [Reflection.AssemblyName]::GetAssemblyName((Join-Path $appDir 'Yukiori.Plugins.Contracts.dll')).Version
 if ($contractsVersion -ne [version]'3.0.0.0') {
-    throw "Mmd.Modern.Plugins.Contracts.dll 版本被意外修改为 $contractsVersion（应为 3.0.0.0，请重新构建 API 3 插件）。"
+    throw "Yukiori.Plugins.Contracts.dll 版本被意外修改为 $contractsVersion（应为 3.0.0.0，请重新构建 API 3 插件）。"
 }
 
 if ($ExpectedVersion) {
@@ -39,14 +39,14 @@ if ($ExpectedVersion) {
         [int]$verMatch.Groups[2].Value,
         [int]$verMatch.Groups[3].Value,
         $(if ($verMatch.Groups[4].Success) { [int]$verMatch.Groups[4].Value } else { 0 }))
-    $appDll = Join-Path $appDir 'Mmd.Modern.App.dll'
+    $appDll = Join-Path $appDir 'Mda.App.dll'
     $actualAsmVer = [Reflection.AssemblyName]::GetAssemblyName($appDll).Version
     $actualInfoVer = ([Diagnostics.FileVersionInfo]::GetVersionInfo($appDll).ProductVersion).Trim()
     if ($actualAsmVer -ne $expectedNorm) {
-        throw "Mmd.Modern.App.dll 程序集版本不匹配：实际 $actualAsmVer，期望 $expectedNorm"
+        throw "Mda.App.dll 程序集版本不匹配：实际 $actualAsmVer，期望 $expectedNorm"
     }
     if (-not ($actualInfoVer -eq $ExpectedVersion -or $actualInfoVer.StartsWith($ExpectedVersion + '+'))) {
-        throw "Mmd.Modern.App.dll ProductVersion 未正确注入发布版本号：实际 '$actualInfoVer'，期望以 '$ExpectedVersion' 开头"
+        throw "Mda.App.dll ProductVersion 未正确注入发布版本号：实际 '$actualInfoVer'，期望以 '$ExpectedVersion' 开头"
     }
 }
 
@@ -56,7 +56,7 @@ if (-not (Test-Path -LiteralPath $pluginsRoot -PathType Container)) {
 }
 
 $strayFiles = @(Get-ChildItem -LiteralPath $pluginsRoot -Recurse -File -Force | Where-Object {
-    $_.Extension -ieq '.pdb' -or $_.Name -ieq 'Mmd.Modern.Plugins.Contracts.dll'
+    $_.Extension -ieq '.pdb' -or $_.Name -ieq 'Yukiori.Plugins.Contracts.dll'
 })
 if ($strayFiles.Count -gt 0) {
     $names = ($strayFiles | ForEach-Object { $_.FullName.Substring($appDir.Length + 1).Replace('\', '/') }) -join ', '
@@ -224,8 +224,8 @@ $($refs -join [Environment]::NewLine)
 
     $expectedArgs = @($bundled | ForEach-Object { "$($_.Id)=$($_.Style)" })
     & $dotnetExe exec `
-        --runtimeconfig (Join-Path $appDir 'Mmd.Modern.App.runtimeconfig.json') `
-        --depsfile (Join-Path $appDir 'Mmd.Modern.App.deps.json') `
+        --runtimeconfig (Join-Path $appDir 'Mda.App.runtimeconfig.json') `
+        --depsfile (Join-Path $appDir 'Mda.App.deps.json') `
         --additionalprobingpath $appDir `
         $probeDll `
         $appDir `

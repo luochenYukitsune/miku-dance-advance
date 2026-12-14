@@ -56,10 +56,10 @@
 先按锁定依赖构建，再执行以下 Release 命令。物理组与耦合组重叠，计数逐行报告。
 
 ```powershell
-dotnet test tests/Mmd.Modern.Tests/Mmd.Modern.Tests.csproj -c Release --no-build --no-restore --filter 'Category!=Gpu&FullyQualifiedName~Coupled'
-dotnet test tests/Mmd.Modern.Application.Tests/Mmd.Modern.Application.Tests.csproj -c Release --no-build --no-restore --filter 'Category!=Gpu&(FullyQualifiedName~Coupled|FullyQualifiedName~SharedSoftBody)'
-dotnet test tests/Mmd.Modern.Tests/Mmd.Modern.Tests.csproj -c Release --no-build --no-restore --filter 'Category!=Gpu&(FullyQualifiedName~Physics|FullyQualifiedName~Bepu|FullyQualifiedName~Bullet|FullyQualifiedName~SoftBody|FullyQualifiedName~Coupled|FullyQualifiedName~ManagedSoftMechanicsTests|FullyQualifiedName~ManagedSoftBoundaryTests|FullyQualifiedName~BoneEvaluationScheduleTests)'
-dotnet test tests/Mmd.Modern.Application.Tests/Mmd.Modern.Application.Tests.csproj -c Release --no-build --no-restore --filter 'Category!=Gpu&(FullyQualifiedName~Physics|FullyQualifiedName~Bepu|FullyQualifiedName~Bullet|FullyQualifiedName~SoftBody|FullyQualifiedName~Coupled|FullyQualifiedName~SharedRigid)'
+dotnet test tests/Mda.Integration.Tests/Mda.Integration.Tests.csproj -c Release --no-build --no-restore --filter 'Category!=Gpu&FullyQualifiedName~Coupled'
+dotnet test tests/Yukiori.Application.Tests/Yukiori.Application.Tests.csproj -c Release --no-build --no-restore --filter 'Category!=Gpu&(FullyQualifiedName~Coupled|FullyQualifiedName~SharedSoftBody)'
+dotnet test tests/Mda.Integration.Tests/Mda.Integration.Tests.csproj -c Release --no-build --no-restore --filter 'Category!=Gpu&(FullyQualifiedName~Physics|FullyQualifiedName~Bepu|FullyQualifiedName~Bullet|FullyQualifiedName~SoftBody|FullyQualifiedName~Coupled|FullyQualifiedName~ManagedSoftMechanicsTests|FullyQualifiedName~ManagedSoftBoundaryTests|FullyQualifiedName~BoneEvaluationScheduleTests)'
+dotnet test tests/Yukiori.Application.Tests/Yukiori.Application.Tests.csproj -c Release --no-build --no-restore --filter 'Category!=Gpu&(FullyQualifiedName~Physics|FullyQualifiedName~Bepu|FullyQualifiedName~Bullet|FullyQualifiedName~SoftBody|FullyQualifiedName~Coupled|FullyQualifiedName~SharedRigid)'
 ```
 
 |顺序|通过|失败|跳过|

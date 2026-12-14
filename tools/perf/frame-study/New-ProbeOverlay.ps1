@@ -16,7 +16,7 @@ function Replace-Once([string]$Text, [string]$Old, [string]$New) {
 function Read-Source([string]$Name) {
     [IO.File]::ReadAllText((Join-Path $repo $Name)).Replace("`r`n", "`n")
 }
-$runtime = Read-Source 'src/Mmd.Modern.Rendering.D3D12/D3D12GpuRuntime.cs'
+$runtime = Read-Source 'src/Yukiori.Rendering.D3D12/D3D12GpuRuntime.cs'
 $poll = '        while(fence.CompletedValue<value)'
 $wait = @'
         if (!cancellationToken.CanBeCanceled && fence.CompletedValue < value)
@@ -24,13 +24,13 @@ $wait = @'
 '@
 [IO.File]::WriteAllText((Join-Path $out 'D3D12GpuRuntime.cs'), (Replace-Once $runtime $poll ($wait + "`n" + $poll)))
 $overrides = @'
-  <ItemGroup Condition="'$(MSBuildProjectName)' == 'Mmd.Modern.Rendering.D3D12'">
+  <ItemGroup Condition="'$(MSBuildProjectName)' == 'Yukiori.Rendering.D3D12'">
     <Compile Remove="D3D12GpuRuntime.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)D3D12GpuRuntime.cs" />
   </ItemGroup>
 '@
 if ($BatchPipe) {
-    $sink = Read-Source 'src/Mmd.Modern.ViewOutput.FFmpeg/FfmpegFrameSink.cs'
+    $sink = Read-Source 'src/Yukiori.ViewOutput.FFmpeg/FfmpegFrameSink.cs'
     $sink = Replace-Once $sink 'byte[] row = ArrayPool<byte>.Shared.Rent(checked(frame.Width * 4));' @'
 const int rowsPerWrite = 32;
         int rowBytes = checked(frame.Width * 4);
@@ -51,14 +51,14 @@ const int rowsPerWrite = 32;
     [IO.File]::WriteAllText((Join-Path $out 'FfmpegFrameSink.cs'), (Replace-Once $sink $oldLoop $newLoop))
     $overrides += @'
 
-  <ItemGroup Condition="'$(MSBuildProjectName)' == 'Mmd.Modern.ViewOutput.FFmpeg'">
+  <ItemGroup Condition="'$(MSBuildProjectName)' == 'Yukiori.ViewOutput.FFmpeg'">
     <Compile Remove="FfmpegFrameSink.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)FfmpegFrameSink.cs" />
   </ItemGroup>
 '@
 }
 if ($TraceBullet) {
-    $bullet = Read-Source 'src/Mmd.Modern.Physics.Bullet/BulletCharacterPhysicsBackend.cs'
+    $bullet = Read-Source 'src/Yukiori.Physics.Bullet/BulletCharacterPhysicsBackend.cs'
     $call = '        Check(Native.Step(current, stepSeconds), "step world");'
     $timed = @'
         long start = System.Diagnostics.Stopwatch.GetTimestamp();
@@ -81,7 +81,7 @@ internal sealed class NativeStepEvents : System.Diagnostics.Tracing.EventSource
     [IO.File]::WriteAllText((Join-Path $out 'BulletCharacterPhysicsBackend.cs'), $bullet)
     $overrides += @'
 
-  <ItemGroup Condition="'$(MSBuildProjectName)' == 'Mmd.Modern.Physics.Bullet'">
+  <ItemGroup Condition="'$(MSBuildProjectName)' == 'Yukiori.Physics.Bullet'">
     <Compile Remove="BulletCharacterPhysicsBackend.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)BulletCharacterPhysicsBackend.cs" />
   </ItemGroup>

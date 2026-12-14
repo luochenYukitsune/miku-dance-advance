@@ -33,9 +33,9 @@ function Copy-CleanFile([string]$Source, [string]$Destination) {
 }
 
 $requiredExactFiles = @(
-    'Mmd.Modern.App.exe', 'Mmd.Modern.App.dll', 'Mmd.Modern.App.deps.json',
-    'Mmd.Modern.App.runtimeconfig.json', 'coreclr.dll', 'hostfxr.dll', 'hostpolicy.dll',
-    'System.Private.CoreLib.dll', 'Mmd.Modern.Rendering.D3D12.dll', 'Mmd.Modern.ViewOutput.D3D12.dll',
+    'Mda.App.exe', 'Mda.App.dll', 'Mda.App.deps.json',
+    'Mda.App.runtimeconfig.json', 'coreclr.dll', 'hostfxr.dll', 'hostpolicy.dll',
+    'System.Private.CoreLib.dll', 'Yukiori.Rendering.D3D12.dll', 'Yukiori.ViewOutput.D3D12.dll',
     'tools/dxc/dxc.exe', 'tools/dxc/dxcompiler.dll', 'tools/dxc/dxil.dll',
     'tools/ffmpeg/ffmpeg.exe', 'tools/ffmpeg/ffprobe.exe',
     'tools/upscaling/installed.json'
@@ -95,7 +95,7 @@ foreach ($file in $publishedFiles) {
         $file.Extension -ieq '.pdb' -or
         $component -eq 'LooseClassicNative' -or
         (-not $includeClassic -and $component -in @('ClassicRuntime', 'ClassicHost')) -or
-        $file.Name -match '^Mmd\.Modern\.(Demo|Smoke)\.') {
+        $file.Name -match '^(Mmd\.Modern|Yukiori|Mda)\.(Demo|Smoke)\.') {
         $excluded.Add($rel)
         continue
     }
@@ -120,14 +120,14 @@ $sourceNotices = @(
     'third_party/smaa/LICENSE.txt', 'third_party/fsr1/LICENSE.txt', 'third_party/fsr-api/LICENSE.md',
     'third_party/xess-api/LICENSE.txt', 'third_party/dlss-api/LICENSE.txt', 'third_party/saba/LICENCE.txt',
     'third_party/nanoem-pmm/LICENSE.MIT', 'third_party/bullet-2.75/BulletLicense.txt',
-    'src/Mmd.Modern.Formats/LICENSE.unicode.txt', $mikuDanceStudioNotice, 'src/Mmd.Modern.Formats/Resources/README.md',
-    'src/Mmd.Modern.App/Assets/Icons/LICENSE-Phosphor.txt', 'src/Mmd.Modern.App/Assets/Icons/LICENSE-SukiUI.txt'
+    'src/Yukiori.Formats/LICENSE.unicode.txt', $mikuDanceStudioNotice, 'src/Yukiori.Formats/Resources/README.md',
+    'src/Mda.App/Assets/Icons/LICENSE-Phosphor.txt', 'src/Mda.App/Assets/Icons/LICENSE-SukiUI.txt'
 )
 foreach ($rel in $sourceNotices) {
     Copy-CleanFile (Join-Path $repo $rel) (Join-Path $payload ('licenses/source/' + $rel))
 }
 
-$deps = Get-Content -LiteralPath (Join-Path $published 'Mmd.Modern.App.deps.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+$deps = Get-Content -LiteralPath (Join-Path $published 'Mda.App.deps.json') -Raw -Encoding UTF8 | ConvertFrom-Json
 if (-not $NugetPackages) { $NugetPackages = $env:NUGET_PACKAGES }
 if ($NugetPackages -and (Test-Path -LiteralPath $NugetPackages -PathType Container)) {
     $pkgRoot = (Resolve-Path -LiteralPath $NugetPackages).Path
@@ -149,7 +149,7 @@ if ($NugetPackages -and (Test-Path -LiteralPath $NugetPackages -PathType Contain
         }
     }
 }
-Copy-CleanFile (Join-Path $repo 'src/Mmd.Modern.App/packages.lock.json') (Join-Path $payload 'licenses/NuGet/packages.lock.json')
+Copy-CleanFile (Join-Path $repo 'src/Mda.App/packages.lock.json') (Join-Path $payload 'licenses/NuGet/packages.lock.json')
 
 $runtimeNotices = @(Get-ChildItem -LiteralPath $published -File | Where-Object { $_.Name -match '^(LICENSE|THIRD-PARTY-NOTICES)(\.txt|\.md)?$' })
 foreach ($f in $runtimeNotices) {

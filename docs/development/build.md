@@ -10,11 +10,11 @@ title: 从源码构建
 
 ## 1. 开发环境与仓库组成
 
-MDA 面向 Windows x64 平台开发，托管部分使用 C# / .NET 10 与 Avalonia 11，解决方案入口为仓库根目录的 `Mmd.Modern.slnx`，SDK 版本由 [global.json](https://github.com/luochenYukitsune/miku-dance-advance/blob/main/global.json) 固定为 `.NET SDK 10.0.102`。
+MDA 面向 Windows x64 平台开发，托管部分使用 C# / .NET 10 与 Avalonia 11，解决方案入口为仓库根目录的 `Yukiori.slnx`，SDK 版本由 [global.json](https://github.com/luochenYukitsune/miku-dance-advance/blob/main/global.json) 固定为 `.NET SDK 10.0.102`。
 
 公开源码仓库包含：
 
-- 全部 C# 托管模块、官方随附画风插件（`src/Mda.StylePlugin.*`）、API 3 示例插件（`examples/Mda.HelloPlugin`、`examples/Mda.CustomStylePlugin`、`examples/Mda.Api2ShowcasePlugin`）以及单元测试和端到端测试（`src/`、`tests/`、`examples/`、`tools/`）；
+- 全部 C# 托管模块、官方随附画风插件（`src/Mda.StylePlugin.*`）、API 3 示例插件（`examples/Mda.HelloPlugin`、`examples/Mda.CustomStylePlugin`、`examples/Mda.ShowcasePlugin`）以及单元测试和端到端测试（`src/`、`tests/`、`examples/`、`tools/`）；
 - 原生模块源码：供兼容工程使用的 Bullet 2.75 刚体与软体桥接（`native/Mmd.Modern.Bullet*`）、MikkTSpace 切线计算（`native/Mmd.Modern.Mikktspace`）以及传统引擎 D3D9／MME 兼容层（`native/Mmd.Modern.D3D9.Compatibility`、`compatibility/d3d9-mme-host`）；
 - 构建、校验与打包脚本（`scripts/`）、Inno Setup 安装器脚本（`installer/MDA.iss`）及开源许可声明。
 
@@ -32,21 +32,21 @@ MDA 面向 Windows x64 平台开发，托管部分使用 C# / .NET 10 与 Avalon
 先安装 `.NET SDK 10.0.102`，在仓库根目录打开 PowerShell 执行：
 
 ```powershell
-./scripts/dotnet.ps1 -DotNetArguments @('restore','Mmd.Modern.slnx','--locked-mode')
-./scripts/dotnet.ps1 -DotNetArguments @('build','Mmd.Modern.slnx','-c','Release','--no-restore')
+./scripts/dotnet.ps1 -DotNetArguments @('restore','Yukiori.slnx','--locked-mode')
+./scripts/dotnet.ps1 -DotNetArguments @('build','Yukiori.slnx','-c','Release','--no-restore')
 ```
 
-首次 `restore` 需要联网访问 NuGet。`scripts/dotnet.ps1` 会把包缓存、临时目录和编译输出统一放在仓库上一级的 `../.dev-cache/modern-dotnet/` 下，主程序输出路径为 `../.dev-cache/modern-dotnet/bin/Mmd.Modern.App/Release/net10.0/`。构建或自包含发布 `Mmd.Modern.App` 时，会自动编译三套官方随附画风插件并暂存到输出目录的 `plugins/<plugin-id>/`（仅含 `mda-plugin.json`、插件 `.dll` 与 `.deps.json`，不附带重复的 `Mmd.Modern.Plugins.Contracts.dll`）。
+首次 `restore` 需要联网访问 NuGet。`scripts/dotnet.ps1` 会把包缓存、临时目录和编译输出统一放在仓库上一级的 `../.dev-cache/modern-dotnet/` 下，主程序输出路径为 `../.dev-cache/modern-dotnet/bin/Mda.App/Release/net10.0/`。构建或自包含发布 `Mda.App` 时，会自动编译三套官方随附画风插件并暂存到输出目录的 `plugins/<plugin-id>/`（仅含 `mda-plugin.json`、插件 `.dll` 与 `.deps.json`，不附带重复的 `Yukiori.Plugins.Contracts.dll`）。
 
 三个官方 API 3 示例插件可单独发布打包：
 
 ```powershell
 dotnet publish examples/Mda.HelloPlugin/Mda.HelloPlugin.csproj -c Release -o ./pub-hello
 dotnet publish examples/Mda.CustomStylePlugin/Mda.CustomStylePlugin.csproj -c Release -o ./pub-style
-dotnet publish examples/Mda.Api2ShowcasePlugin/Mda.Api2ShowcasePlugin.csproj -c Release -o ./pub-showcase
+dotnet publish examples/Mda.ShowcasePlugin/Mda.ShowcasePlugin.csproj -c Release -o ./pub-showcase
 ```
 
-只跑上面这些托管构建，就能编译全部 C# 项目并运行不依赖原生库与显卡的测试套件（例如 `Mmd.Modern.Plugins.Tests`、`Mmd.Modern.Formats.Tests`、`Mmd.Modern.Application.Tests`）。如果要启动完整编辑器、跑刚柔体物理或测试 D3D12 渲染，请按下一节把原生组件准备好。
+只跑上面这些托管构建，就能编译全部 C# 项目并运行不依赖原生库与显卡的测试套件（例如 `Yukiori.Plugins.Tests`、`Yukiori.Formats.Tests`、`Yukiori.Application.Tests`）。如果要启动完整编辑器、跑刚柔体物理或测试 D3D12 渲染，请按下一节把原生组件准备好。
 
 ---
 
@@ -73,12 +73,12 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/verify-bundled-plugi
 
 ### 3.2 测试并行与串行约定
 
-`Mmd.Modern.Tests` 和 `Mmd.Modern.PluginApi2.E2E.Tests` 在加载测试程序集时就隔离编辑器数据。请通过 `scripts/dotnet.ps1` 运行，或在还原、编译和测试进程中设置相同的绝对路径 `ModernCacheRoot`。程序集须位于该目录的 `bin/<项目名>/` 下。若设置了 `MDA_WORKSPACE`，缓存还须位于其 `.dev-cache/` 内。缺值、路径不匹配或经过重解析点都会中止初始化。
+`Mda.Integration.Tests` 和 `Mda.Plugins.E2E.Tests` 在加载测试程序集时就隔离编辑器数据。请通过 `scripts/dotnet.ps1` 运行，或在还原、编译和测试进程中设置相同的绝对路径 `ModernCacheRoot`。程序集须位于该目录的 `bin/<项目名>/` 下。若设置了 `MDA_WORKSPACE`，缓存还须位于其 `.dev-cache/` 内。缺值、路径不匹配或经过重解析点都会中止初始化。
 
 每个工作进程将编辑器默认数据、默认输出、着色器缓存和 DLSS 日志放在 `<ModernCacheRoot>/editor-tests/<进程号>-<随机值>/`。此约定仅适用于上述测试宿主。显式指定的测试输出、临时目录和其他工具仍需由调用方隔离。正常编辑器启动继续使用原有的个人目录与迁移规则。
 
-- **非 GPU 单元测试（可多项目并行）**：不带 `Category=Gpu` 的测试（如 `Mmd.Modern.Plugins.Tests`、`Mmd.Modern.Application.Tests`、`Mmd.Modern.ViewOutput.Tests` 以及 `Mmd.Modern.PluginApi2.E2E.Tests` 的 `--filter "Category!=Gpu"`）支持多项目并行跑，能大幅缩短回归时间；PR CI 对 `Mmd.Modern.Tests` 会额外跳过 `[Trait("Category", "SlowShaderCompile")]` 慢速着色器变体编译测试（`Category!=Gpu&Category!=SlowShaderCompile`）。
-- **GPU 测试（必须静默串行）**：新增或修改任何涉及 D3D12 设备的测试都须标注 `[Trait("Category", "Gpu")]`（避免无显卡 CI 运行器报错）。注意 `Mmd.Modern.Tests` 中部分 GPU 测试类未加入串行集合，本地直接跑 `Mmd.Modern.Tests` 的 GPU 套件时须显式传 `-parallel none`（如 `Mmd.Modern.Tests.exe -parallel none -trait "Category=Gpu"`），同时不要多个进程同时抢同一张显卡。若本机未配置可选厂商超分运行库（FSR／XeSS／DLSS）或无 Windows 符号链接权限，对应已知基线项会在结果中单独报错，可与基线对比确认。
+- **非 GPU 单元测试（可多项目并行）**：不带 `Category=Gpu` 的测试（如 `Yukiori.Plugins.Tests`、`Yukiori.Application.Tests`、`Yukiori.ViewOutput.Tests` 以及 `Mda.Plugins.E2E.Tests` 的 `--filter "Category!=Gpu"`）支持多项目并行跑，能大幅缩短回归时间；PR CI 对 `Mda.Integration.Tests` 会额外跳过 `[Trait("Category", "SlowShaderCompile")]` 慢速着色器变体编译测试（`Category!=Gpu&Category!=SlowShaderCompile`）。
+- **GPU 测试（必须静默串行）**：新增或修改任何涉及 D3D12 设备的测试都须标注 `[Trait("Category", "Gpu")]`（避免无显卡 CI 运行器报错）。注意 `Mda.Integration.Tests` 中部分 GPU 测试类未加入串行集合，本地直接跑 `Mda.Integration.Tests` 的 GPU 套件时须显式传 `-parallel none`（如 `Mda.Integration.Tests.exe -parallel none -trait "Category=Gpu"`），同时不要多个进程同时抢同一张显卡。若本机未配置可选厂商超分运行库（FSR／XeSS／DLSS）或无 Windows 符号链接权限，对应已知基线项会在结果中单独报错，可与基线对比确认。
 
 ---
 
@@ -86,11 +86,11 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/verify-bundled-plugi
 
 ### 4.1 编译 Bullet 兼容物理库
 
-新工程的 MMD BEPU 2.4.0 使用托管代码求解刚体、独立软体与双向耦合。只运行该物理路径时，可省略 `Mmd.Modern.Physics.Bullet.dll`、`mmd_bullet.dll` 和 `mmd_bullet_soft.dll`。渲染与导出的原生依赖按下一节准备。
+新工程的 MMD BEPU 2.4.0 使用托管代码求解刚体、独立软体与双向耦合。只运行该物理路径时，可省略 `Yukiori.Physics.Bullet.dll`、`mmd_bullet.dll` 和 `mmd_bullet_soft.dll`。渲染与导出的原生依赖按下一节准备。
 
 完整发行包和兼容回归测试仍装配 Bullet 兼容库。显式 Bullet、继承旧默认值的工程以及导入的原版 PMM 使用 Bullet；选择旧版 `Bepu` 时，独立软体也需要 Bullet 软体库。
 
-两个 Bullet 原生库使用 [Zig](https://ziglang.org/download/) `0.16.0` 通过仓库内的 Python 脚本编译。调用时请显式传入 `--compiler` 指向本机 `zig.exe`（`--compiler` 专门接收 `zig.exe`，不要传成 `cl.exe` 或 `clang++.exe`）；输出路径与 `src/Mmd.Modern.Physics.Bullet/Mmd.Modern.Physics.Bullet.csproj` 默认查找路径一致，也可用 `-p:BulletNativeLibrary=...` 和 `-p:SoftBodyNativeLibrary=...` 在构建时覆盖：
+两个 Bullet 原生库使用 [Zig](https://ziglang.org/download/) `0.16.0` 通过仓库内的 Python 脚本编译。调用时请显式传入 `--compiler` 指向本机 `zig.exe`（`--compiler` 专门接收 `zig.exe`，不要传成 `cl.exe` 或 `clang++.exe`）；输出路径与 `src/Yukiori.Physics.Bullet/Yukiori.Physics.Bullet.csproj` 默认查找路径一致，也可用 `-p:BulletNativeLibrary=...` 和 `-p:SoftBodyNativeLibrary=...` 在构建时覆盖：
 
 ```powershell
 python scripts/build-bullet.py --compiler <path-to-zig>/zig.exe --output ../.dev-cache/bullet/rigid/mmd_bullet.dll
@@ -119,8 +119,8 @@ python scripts/build-bullet-soft.py --compiler <path-to-zig>/zig.exe --output ..
 在推送 `main`、提交 PR（纯 `docs/**` 和 `*.md` 改动除外）或手动触发时运行：
 
 1. **文案与清单检查**（Linux）：运行 `scripts/check-localization.py` 检查三语文案键、占位符与界面引用一致，验证 `tools/*/manifest.json` 格式并扫描潜在凭据文本。
-2. **编译与一致性校验**（Windows）：运行 `scripts/check-ci-test-matrix.ps1` 校验 CI 测试矩阵覆盖所有测试项目，执行只读的 `scripts/update-source-index.ps1 -Check` 验证 `src/SOURCE_INDEX.json` 无漂移，编译 Bullet 刚体／软体与 MikkTSpace，拉取 DXC，并按 `--locked-mode` 还原与编译整个 `Mmd.Modern.slnx`。
-3. **非 GPU 测试门禁**（Windows）：分组并行运行测试（含格式·插件、应用与物理、输出与编码、传统引擎兼容、编辑器与渲染，以及 `Mmd.Modern.PluginApi2.E2E.Tests` API 3 端到端等非 GPU 用例），作为必过门禁。由于托管运行器没有硬件显卡，`Category=Gpu` 用例不在此阶段运行；`Mmd.Modern.Tests` 同时通过 `Category!=Gpu&Category!=SlowShaderCompile` 跳过耗时的多宏组合着色器编译测试。
+2. **编译与一致性校验**（Windows）：运行 `scripts/check-ci-test-matrix.ps1` 校验 CI 测试矩阵覆盖所有测试项目，执行只读的 `scripts/update-source-index.ps1 -Check` 验证 `src/SOURCE_INDEX.json` 无漂移，编译 Bullet 刚体／软体与 MikkTSpace，拉取 DXC，并按 `--locked-mode` 还原与编译整个 `Yukiori.slnx`。
+3. **非 GPU 测试门禁**（Windows）：分组并行运行测试（含格式·插件、应用与物理、输出与编码、传统引擎兼容、编辑器与渲染，以及 `Mda.Plugins.E2E.Tests` API 3 端到端等非 GPU 用例），作为必过门禁。由于托管运行器没有硬件显卡，`Category=Gpu` 用例不在此阶段运行；`Mda.Integration.Tests` 同时通过 `Category!=Gpu&Category!=SlowShaderCompile` 跳过耗时的多宏组合着色器编译测试。
 4. **Windows 构建包与安装验证**：完整打包双引擎、FFmpeg、DXC 和三种超分，校验原生库可移植性并编译 Inno Setup 安装包，随后通过 `scripts/ci-check-installer-associations.ps1` 实装验证安装向导与文件关联逻辑。
 5. **手动发版与真机 GPU 验收**（可选）：手动触发时勾选 `publish_release` 可发布双引擎安装包；勾选 `run_gpu` 则在带 `gpu` 标签的自托管机器上执行真机渲染验收。
 

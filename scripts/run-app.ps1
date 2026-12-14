@@ -4,7 +4,7 @@ param(
     [string[]]$AppArguments = @()
 )
 $ErrorActionPreference = 'Stop'
-$arguments = @('run', '--project', 'src/Mmd.Modern.App', '-c', 'Release')
+$arguments = @('run', '--project', 'src/Mda.App', '-c', 'Release')
 if ($CacheRoot) { $arguments += "-p:ModernCacheRoot=$([IO.Path]::GetFullPath($CacheRoot))/" }
 if ($AppArguments.Count -gt 0) {
     $arguments += '--'

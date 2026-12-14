@@ -9,8 +9,8 @@ using Avalonia.Controls;
 using Avalonia.Controls.ApplicationLifetimes;
 using Avalonia.Media.Imaging;
 using Avalonia.Threading;
-using Mmd.Modern.App;
-using Mmd.Modern.App.Controls;
+using Mda.App;
+using Mda.App.Controls;
 
 [assembly: System.Runtime.Versioning.SupportedOSPlatform("windows")]
 
@@ -78,12 +78,13 @@ internal static class EditorStartupAnimationProbe
             Assert(Hash(expectedApp) == expectedAppSha, "supplied published App has the required SHA256 before startup");
             Assert(Path.GetFullPath(typeof(App).Assembly.Location).Equals(expectedApp, StringComparison.OrdinalIgnoreCase),
                 "harness references the supplied published App DLL directly");
-            foreach (string path in Directory.EnumerateFiles(productRoot, "Mmd.Modern.*.dll", SearchOption.TopDirectoryOnly))
+            foreach (string path in Directory.EnumerateFiles(productRoot, "Mda.*.dll")
+                .Concat(Directory.EnumerateFiles(productRoot, "Yukiori.*.dll")))
                 ProductBefore.Add(Path.GetFullPath(path), Hash(path));
             foreach (string path in new[] { EditorPreferences.DefaultPath, EditorPreferences.DefaultOutputPath,
                 Path.Combine(EditorPreferences.DirectoryPath, "editor-preview.json") })
                 PreferencesBefore.Add(path, ReadState(path));
-            startupType = typeof(App).Assembly.GetType("Mmd.Modern.App.EditorStartupApplication", throwOnError: true)!;
+            startupType = typeof(App).Assembly.GetType("Mda.App.EditorStartupApplication", throwOnError: true)!;
             Assert(ReadCurrent() is null, "ordinary App startup has not been replaced or pre-created by the probe");
             Clock.Start();
             lifetimeExitCode = AppBuilder.Configure<App>().UsePlatformDetect().UseSkia()
@@ -378,7 +379,8 @@ internal static class EditorStartupAnimationProbe
         Assert(Path.GetFullPath(typeof(App).Assembly.Location).Equals(expectedApp, StringComparison.OrdinalIgnoreCase)
             && Hash(expectedApp) == expectedAppSha, "formal App assembly path and required SHA256 remain exact after startup");
         foreach (var assembly in AppDomain.CurrentDomain.GetAssemblies().Where(value =>
-            value.GetName().Name?.StartsWith("Mmd.Modern.", StringComparison.Ordinal) == true))
+            value.GetName().Name is string name &&
+                (name.StartsWith("Mda.", StringComparison.Ordinal) || name.StartsWith("Yukiori.", StringComparison.Ordinal))))
         {
             string path = Path.GetFullPath(assembly.Location), hash = Hash(path);
             LoadedAssemblies.Add(new { name = assembly.GetName().Name, path, sha256 = hash });

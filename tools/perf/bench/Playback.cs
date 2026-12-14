@@ -2,8 +2,8 @@ using System.Diagnostics;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
-using Mmd.Modern.Core;
-using Mmd.Modern.Rendering.D3D12;
+using Yukiori.Core;
+using Yukiori.Rendering.D3D12;
 
 namespace PerfBench;
 

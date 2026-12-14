@@ -3,10 +3,10 @@ using System.Numerics;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
-using Mmd.Modern.Application;
-using Mmd.Modern.Formats;
-using Mmd.Modern.Physics;
-using Mmd.Modern.Physics.Runtime;
+using Yukiori.Application;
+using Yukiori.Formats;
+using Yukiori.Physics;
+using Yukiori.Physics.Runtime;
 
 namespace PerfBench;
 

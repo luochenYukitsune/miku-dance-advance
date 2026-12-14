@@ -11,7 +11,7 @@ import re
 import sys
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-CATALOGS = ROOT / 'src/Mmd.Modern.App/Assets/Localization'
+CATALOGS = ROOT / 'src/Mda.App/Assets/Localization'
 LANGUAGES = ('zh-CN', 'en', 'ja')
 PLACEHOLDER = re.compile(r'\{\d+(?::[^}]*)?\}')
 REFERENCE = re.compile(r'\{DynamicResource (Mda\.Text\.[A-Za-z0-9_.]+)\}')
