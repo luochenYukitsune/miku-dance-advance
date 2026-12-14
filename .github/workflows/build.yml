@@ -132,6 +132,18 @@ jobs:
         run: |
           dotnet restore Yukiori.slnx --locked-mode
           dotnet build Yukiori.slnx -c Release --no-restore $env:MDA_NATIVE_PROPERTIES.Split(' ')
+      - name: 仓外验证单角色 SDK 契约、刚体后端与插件示例
+        shell: pwsh
+        run: |
+          $run = Join-Path $env:RUNNER_TEMP ([guid]::NewGuid().ToString("N"))
+          $kit = Join-Path $run "kit"
+          $bullet = Join-Path $env:ModernCacheRoot "native/rigid/mmd_bullet.dll"
+          $env:ModernCacheRoot = Join-Path $run "cache"
+          python -B -X utf8 -S scripts/sdk/pack.py $kit --packages $env:NUGET_PACKAGES --bepu --bullet $bullet --plugin
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Set-Location $kit
+          python -B -X utf8 -S ./verify.py (Join-Path $run "check") --also Bepu Bullet Plugin
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: 校验中转包、Bullet 署名与超分清单
         shell: pwsh
         run: ./scripts/test-distribution-notices.ps1 -DxcDirectory "$env:ModernCacheRoot/native/dxc" -AppDirectory "$env:ModernCacheRoot/bin/Mda.App/Release/net10.0"
