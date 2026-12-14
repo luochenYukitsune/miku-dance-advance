@@ -51,14 +51,14 @@ internal sealed record EditorProductAssembly(string Name, string Identity, strin
         (name.StartsWith("Mda.", StringComparison.Ordinal) || name.StartsWith("Yukiori.", StringComparison.Ordinal));
 
     // Resolve the managed references even for paths-only runs. This does not initialize a device.
-    internal static void ResolveRequired()
-    {
-        foreach (string name in Required) Assembly.Load(name);
-    }
+    internal static Assembly[] ResolveRequired() => Required.Select(Assembly.Load).ToArray();
 
-    internal static EditorProductAssembly[] Capture()
+    // Published probes own their process. Capture every product assembly, including private contexts.
+    internal static EditorProductAssembly[] Capture() => Capture(AppDomain.CurrentDomain.GetAssemblies());
+
+    internal static EditorProductAssembly[] Capture(IEnumerable<Assembly> assemblies)
     {
-        return AppDomain.CurrentDomain.GetAssemblies()
+        return assemblies
             .Where(a => IsProduct(a.GetName().Name))
             .OrderBy(a => a.FullName, StringComparer.Ordinal)
             .Select(a =>
