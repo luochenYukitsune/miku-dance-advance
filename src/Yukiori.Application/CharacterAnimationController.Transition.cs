@@ -48,7 +48,7 @@ public sealed partial class CharacterAnimationController
         // Compare frame with the exact sum Start + offset. Only a tie with the rounded
         // sum is ambiguous. Subtracting the larger nonnegative addend from that sum is
         // exact (Sterbenz's lemma), so the smaller addend decides which side we are on.
-        private int CompareBoundary(double frame, double offset)
+        internal int CompareBoundary(double frame, double offset)
         {
             double boundary = Start + offset;
             if (frame != boundary) return frame.CompareTo(boundary);
@@ -168,6 +168,7 @@ public sealed partial class CharacterAnimationController
 
     private void ReplaceTransition(Transition? next)
     {
+        motionMarkers?.RemoveAll(m => m.Source == MotionMarkerSource.Target);
         transition = next;
         InvalidateMorphInputs();
     }

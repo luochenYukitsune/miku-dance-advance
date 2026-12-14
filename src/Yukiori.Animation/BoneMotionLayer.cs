@@ -10,6 +10,7 @@ public sealed class BoneMotionLayer
     private readonly Dictionary<string, BoneTrack> tracks;
     private readonly Dictionary<BoneTrack, BoneLocalTransform>? references;
     internal SegmentCurveOwnership CurveOwnership { get; }
+    internal uint DurationFrames { get; }
 
     /// <summary>Creates an override layer. At full weight each selected track replaces the base value.</summary>
     public BoneMotionLayer(MotionClip motion, IEnumerable<string> boneMask)
@@ -50,6 +51,7 @@ public sealed class BoneMotionLayer
     private BoneMotionLayer(MotionClip motion, HashSet<string>? selected)
     {
         CurveOwnership = motion.CurveOwnership;
+        DurationFrames = motion.DurationFrames;
         tracks = motion.Tracks.Where(t => t.Keys.Count != 0 && (selected is null || selected.Contains(t.BoneName)))
             .ToDictionary(t => t.BoneName, StringComparer.Ordinal);
     }

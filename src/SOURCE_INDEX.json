@@ -1,6 +1,6 @@
 ﻿{
     "schemaVersion":  1,
-    "generatedAtUtc":  "2026-12-14T21:48:18.6407974Z",
+    "generatedAtUtc":  "2026-12-14T22:50:59.1908346Z",
     "repositoryRoot":  ".",
     "productModules":  [
                            "MMD核心",
@@ -58,16 +58,16 @@
                      "cache":  "../.dev-cache"
                  },
     "coverage":  {
-                     "expectedCsharpAndProjectFiles":  1764,
-                     "indexedCsharpAndProjectFiles":  1764,
+                     "expectedCsharpAndProjectFiles":  1766,
+                     "indexedCsharpAndProjectFiles":  1766,
                      "missing":  [
 
                                  ],
                      "extra":  [
 
                                ],
-                     "srcCsharpAndProjectFiles":  836,
-                     "testCsharpAndProjectFiles":  910,
+                     "srcCsharpAndProjectFiles":  837,
+                     "testCsharpAndProjectFiles":  911,
                      "sourceProjectCount":  20,
                      "testProjectCount":  11,
                      "toolProjectCount":  2,
@@ -181,7 +181,7 @@
                                                    ],
                          "purpose":  "角色/工程会话、格式到动画/物理适配、外亲与光源编辑事务",
                          "status":  "partial-implementation; evidence-is-scoped",
-                         "sourceAndProjectFileCount":  139,
+                         "sourceAndProjectFileCount":  140,
                          "projectReferences":  [
                                                    "src/Yukiori.Core/Yukiori.Core.csproj",
                                                    "src/Yukiori.Formats/Yukiori.Formats.csproj",
@@ -304,7 +304,7 @@
                                                    ],
                          "purpose":  "PMM导入/资源/轨道、材质表情和当前光源编辑测试",
                          "status":  "partial-implementation; evidence-is-scoped",
-                         "sourceAndProjectFileCount":  173,
+                         "sourceAndProjectFileCount":  174,
                          "projectReferences":  [
                                                    "src/Yukiori.Application/Yukiori.Application.csproj",
                                                    "src/Yukiori.Physics.Bullet/Yukiori.Physics.Bullet.csproj"
@@ -5183,8 +5183,8 @@
                                                     "MMD核心"
                                                 ],
                       "kind":  "csharp",
-                      "bytes":  3151,
-                      "sha256":  "29b5b9f15e2afec91b5a323be0f2645e4feb56c5904eeab28d3dfbb183e56788",
+                      "bytes":  3241,
+                      "sha256":  "fcf93ed3546a65b255ea135a0f502c513229bc63cb3bbb4fd48439b4eb1dee32",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
@@ -5391,8 +5391,8 @@
                                                     "MMD核心"
                                                 ],
                       "kind":  "csharp",
-                      "bytes":  47609,
-                      "sha256":  "b075c8c5cf25d6519a5e38bda92cea52ca80024963a6864c96e3d52ae9211944",
+                      "bytes":  48312,
+                      "sha256":  "9ceb09f844a4bc2d8d876a5f0c4098489579aa2e63fe45c34b6835791794f7d3",
                       "verificationStatus":  "source-hash-recorded; see-current-stage-for-tested-scope"
                   },
                   {
@@ -5448,6 +5448,19 @@
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
+                      "path":  "src/Yukiori.Application/CharacterAnimationController.Markers.cs",
+                      "project":  "Yukiori.Application",
+                      "role":  "product",
+                      "productModule":  "MMD核心",
+                      "relatedProductModules":  [
+                                                    "MMD核心"
+                                                ],
+                      "kind":  "csharp",
+                      "bytes":  5854,
+                      "sha256":  "f67ede05f756327f7a015100e1a86012bc65cac46d7515ac5eedfb855188489d",
+                      "verificationStatus":  "evidence-is-scoped-see-current-stage"
+                  },
+                  {
                       "path":  "src/Yukiori.Application/CharacterAnimationController.SharedPhysics.cs",
                       "project":  "Yukiori.Application",
                       "role":  "product",
@@ -5495,8 +5508,8 @@
                                                     "MMD核心"
                                                 ],
                       "kind":  "csharp",
-                      "bytes":  12329,
-                      "sha256":  "0575c5b7e9f043f41c17da04ceae53a177fa7faf8779fb8e0043b9f98018051a",
+                      "bytes":  12408,
+                      "sha256":  "1031afaf3568f389b20ebf146f2e91694cb63e7349ada4a828261c6470cf68cf",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
@@ -22874,6 +22887,19 @@
                       "kind":  "csharp",
                       "bytes":  13128,
                       "sha256":  "f7b19d67f422f9137ea4a5b557ab7c82727a4082116ce2a146c99d3948253552",
+                      "verificationStatus":  "evidence-is-scoped-see-current-stage"
+                  },
+                  {
+                      "path":  "tests/Yukiori.Application.Tests/MotionTransitionTests.Markers.cs",
+                      "project":  "Yukiori.Application.Tests",
+                      "role":  "test",
+                      "productModule":  null,
+                      "relatedProductModules":  [
+                                                    "MMD核心"
+                                                ],
+                      "kind":  "csharp",
+                      "bytes":  10229,
+                      "sha256":  "815aa00505cbba3eb6f299dfbdef78ec6180bf7ec77f21f2399ee697eab58698",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
