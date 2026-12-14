@@ -65,6 +65,204 @@ public sealed class ControllerRigidBackendIdentityTests
         Assert.Equal(1, active.Steps);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void SoftWriteFailureBlocksEvenZeroTimeUntilACompleteReset(bool withRigid)
+    {
+        using var controller = Controller();
+        using var other = Controller();
+        var rigid = new ProbeRigid();
+        if (withRigid) controller.EnablePhysicsAt(rigid, 0);
+        var soft = new ProbeSoft { Offset = 7 };
+        controller.EnableSoftBodies(soft, 0);
+        other.EnableSoftBodies(new ProbeSoft { Offset = 20 }, 0);
+        var saved = controller.CurrentSample;
+        var point = saved.Surface.Snapshot.GetVertex(4).Position;
+        var bones = controller.BoneWorldMatrices;
+        foreach (uint frame in new uint[] { 6, 12 })
+        {
+            soft.FailWrite = true;
+            Assert.Throws<IOException>(() => controller.ResetPhysics(frame));
+            Assert.True(controller.PhysicsFaulted);
+            int samples = soft.Samples, steps = rigid.Steps;
+            Assert.Throws<InvalidOperationException>(() => controller.Advance(0, 0));
+            Assert.Throws<InvalidOperationException>(() => controller.Advance(12, 1d / 120));
+            Assert.Equal(samples, soft.Samples);
+            Assert.Equal(steps, rigid.Steps);
+            Assert.Same(saved.Surface, controller.CurrentSample.Surface);
+            Assert.Same(bones, controller.BoneWorldMatrices);
+            Assert.Equal(point, controller.CurrentSample.Surface.Snapshot.GetVertex(4).Position);
+            Assert.False(other.PhysicsFaulted);
+            Assert.Equal(point.Z + 13, other.Advance(frame, 0).Surface.Snapshot.GetVertex(4).Position.Z);
+        }
+
+        soft.FailWrite = false;
+        var reset = controller.SampleAt(0);
+        Assert.False(controller.PhysicsFaulted);
+        Assert.Equal(point, reset.Surface.Snapshot.GetVertex(4).Position);
+        soft.FailWrite = true;
+        Assert.Throws<IOException>(() => controller.Advance(1, 1d / 120));
+        Assert.Throws<InvalidOperationException>(() => controller.Advance(1, 0));
+        Assert.Same(reset.Surface, controller.CurrentSample.Surface);
+        soft.FailWrite = false;
+        controller.ResetPhysics(0);
+        Assert.Equal(point.Z + 1, controller.Advance(1, 1d / 120).Surface.Snapshot.GetVertex(4).Position.Z);
+        Assert.Equal(point, saved.Surface.Snapshot.GetVertex(4).Position);
+    }
+
+    [Fact]
+    public void ReplacementAndDisableReportRetirementOnlyAfterDetachingTheOldOwner()
+    {
+        using var controller = Controller();
+        var rigid = new ProbeRigid { CleanupError = new IOException("old rigid") };
+        var old = new ProbeSoft { CleanupError = new IOException("old cloth") };
+        var next = new ProbeSoft { Offset = 5, CleanupError = new IOException("new cloth") };
+        controller.EnablePhysicsAt(rigid, 0);
+        controller.EnableSoftBodies(old, 0);
+        controller.EnableSoftBodies(next, 0);
+        Assert.Contains("old cloth", Assert.Single(controller.CleanupDiagnostics));
+        var position = controller.CurrentSample.Surface.Snapshot.GetVertex(4).Position;
+        controller.DisablePhysics();
+        Assert.Equal(position.Z + 1, controller.Advance(1, 1d / 120).Surface.Snapshot.GetVertex(4).Position.Z);
+        Assert.DoesNotContain(controller.Diagnostics, s => s.Contains("bone-only motion preview", StringComparison.Ordinal));
+        controller.DisableSoftBodies();
+        Assert.False(controller.PhysicsEnabled);
+        controller.Advance(1, 0);
+        controller.Advance(2, 1d / 120);
+        Assert.Equal(3, controller.CleanupDiagnostics.Count);
+        Assert.All(controller.CleanupDiagnostics, note => Assert.Contains(note, controller.Diagnostics));
+        controller.Dispose();
+        Assert.Equal((1, 1, 1), (rigid.Disposals, old.Disposals, next.Disposals));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void FailedSoftCandidateCannotReplaceTheCurrentOwnerOrMaskItsFailure(bool initialize)
+    {
+        using var controller = Controller();
+        var old = new ProbeSoft();
+        controller.EnableSoftBodies(old, 0);
+        var saved = controller.CurrentSample;
+        var failure = new IOException("candidate");
+        var cleanup = new IOException("cleanup");
+        var candidate = new ProbeSoft { InitializationError = initialize ? failure : null,
+            SampleError = initialize ? null : failure, CleanupError = cleanup };
+        var error = Assert.Throws<IOException>(() => controller.EnableSoftBodies(candidate, 0));
+        Assert.Same(failure, error);
+        Assert.Same(cleanup, error.Data["Physics.CleanupException"]);
+        Assert.Same(saved.Surface, controller.CurrentSample.Surface);
+        Assert.Equal((1, 0), (candidate.Disposals, old.Disposals));
+        controller.Advance(1, 1d / 120);
+        Assert.Equal(1, old.Steps);
+    }
+
+    [Fact]
+    public void CloseAttemptsBothOwnersOnceAndKeepsTheFirstFailure()
+    {
+        var controller = Controller();
+        var rigid = new ProbeRigid { CleanupError = new IOException("rigid") };
+        var soft = new ProbeSoft { CleanupError = new IOException("cloth") };
+        controller.EnablePhysicsAt(rigid, 0);
+        controller.EnableSoftBodies(soft, 0);
+        var error = Assert.Throws<IOException>(controller.Dispose);
+        Assert.Same(rigid.CleanupError, error);
+        Assert.Same(soft.CleanupError, error.Data["Physics.CleanupException"]);
+        controller.Dispose();
+        Assert.False(controller.PhysicsEnabled);
+        Assert.Equal((1, 1), (rigid.Disposals, soft.Disposals));
+        Assert.Throws<ObjectDisposedException>(() => controller.Advance(0, 0));
+    }
+
+    [Fact]
+    public void CoupledBindingHasOneOwnerAcrossFailureResetDisableAndClose()
+    {
+        using var controller = Controller();
+        var bad = new CoupledProbe { FailBinding = true };
+        Assert.Throws<IOException>(() => controller.EnableCoupledPhysicsAt(bad, 0));
+        Assert.Equal(1, bad.Disposals);
+        Assert.Equal(1, Assert.Single(bad.Bindings).Disposals);
+        var owner = new CoupledProbe();
+        controller.EnableCoupledPhysicsAt(owner, 0);
+        controller.ResetPhysics(1);
+        controller.DisableSoftBodies();
+        controller.Advance(2, 1d / 120);
+        controller.Dispose();
+        Assert.Equal(2, owner.Bindings.Count);
+        Assert.All(owner.Bindings, binding => Assert.Equal(1, binding.Disposals));
+        Assert.Equal(1, owner.Disposals);
+    }
+
+    [Fact]
+    public void StandalonePlaybackRequiresResetBeforeReadingNodesAfterAWriteFailure()
+    {
+        var model = PmxSoftBodyTests.MaterialFixture();
+        var vertices = PmxOriginalStyleAdapter.FromRestPose(model).Scene.Snapshot.Vertices.ToArray();
+        var backend = new ProbeSoft();
+        using var playback = new PmxSoftBodyPlayback(model, backend);
+        playback.Reset(vertices);
+        backend.FailWrite = true;
+        Assert.Throws<IOException>(() => playback.Reset(vertices));
+        Assert.Throws<InvalidOperationException>(() => playback.Apply(vertices));
+        Assert.Throws<InvalidOperationException>(() => playback.Advance(0, vertices));
+        Assert.Equal(0, backend.Samples);
+        backend.FailWrite = false;
+        playback.Reset(vertices);
+        Assert.Equal(vertices[4].Position, playback.Apply(vertices)[4].Position);
+        Assert.Equal(vertices[4].Position.Z + 1, playback.Advance(1d / 120, vertices)[4].Position.Z);
+    }
+
+    [Fact]
+    public void OneObjectCannotBeOwnedByTwoSolvers()
+    {
+        using var controller = Controller();
+        var backend = new DualBackend();
+        controller.EnablePhysicsAt(backend, 0);
+        Assert.Throws<InvalidOperationException>(() => controller.EnableSoftBodies(backend, 0));
+        controller.Advance(0, 1d / 120);
+        Assert.Equal(1, backend.Steps);
+        Assert.Equal(0, backend.Disposals);
+        controller.Dispose();
+        Assert.Equal(1, backend.Disposals);
+    }
+
+    private sealed class DualBackend : ProbeRigid, ISoftBodyBackend
+    {
+        public void Initialize(IReadOnlyList<SoftBodyDefinition> definitions, IReadOnlyList<PhysicsBodyDefinition> colliders) { }
+        public void Reset(ReadOnlySpan<Vector3> targets, ReadOnlySpan<Matrix4x4> rigids) { }
+        public void Step(float seconds, ReadOnlySpan<Vector3> targets, ReadOnlySpan<Matrix4x4> rigids) { }
+        public IReadOnlyList<SoftBodySample> Sample() => [];
+        public void SetGravity(Vector3 gravity) { }
+    }
+
+    private sealed class CoupledProbe : ProbeRigid, ICharacterSoftBodyProvider
+    {
+        public bool FailBinding;
+        public readonly List<Binding> Bindings = [];
+        public ICharacterSoftBodyBinding CreateSoftBodyBinding(IReadOnlyList<int> slots)
+        {
+            var binding = new Binding(FailBinding);
+            Bindings.Add(binding);
+            return binding;
+        }
+    }
+
+    private sealed class Binding(bool fail) : ICharacterSoftBodyBinding
+    {
+        public int Disposals;
+        public IReadOnlyList<string> Diagnostics => [];
+        public void Initialize(IReadOnlyList<SoftBodyDefinition> definitions, ReadOnlySpan<Vector3> positions)
+        {
+            if (fail) throw new IOException("binding");
+        }
+        public void SetTargets(ReadOnlySpan<Vector3> positions) { }
+        public IReadOnlyList<SoftBodySample> Sample() => [];
+        public void SetFrozen(bool frozen) { }
+        public void Rebase(Matrix4x4 delta) { }
+        public void Dispose() => Disposals++;
+    }
+
     private static CharacterAnimationController Controller()
     {
         var source = PmxSoftBodyTests.MaterialFixture();
@@ -81,7 +279,7 @@ public sealed class ControllerRigidBackendIdentityTests
             PmxOriginalStyleAdapter.FromRestPose(model).Scene, PmxOriginalOutlineAdapter.FromRestPose(model));
     }
 
-    private sealed class ProbeRigid : ICharacterPhysicsBackend
+    private class ProbeRigid : ICharacterPhysicsBackend
     {
         private Matrix4x4[] worlds = [];
         public int Initializations, Disposals, Steps;
@@ -108,15 +306,41 @@ public sealed class ControllerRigidBackendIdentityTests
     private sealed class ProbeSoft : ISoftBodyBackend, ISoftBodyRigidProxyUpdater
     {
         private int[] ids = []; private Vector3[] positions = [];
-        public int Resets, Batches;
+        public int Resets, Batches, Steps, Samples, Disposals;
+        public float Offset;
+        public bool FailWrite;
+        public Exception? InitializationError, SampleError, CleanupError;
         public IReadOnlyList<string> Diagnostics => [];
         public void Initialize(IReadOnlyList<SoftBodyDefinition> definitions, IReadOnlyList<PhysicsBodyDefinition> colliders)
-            => ids = definitions.SelectMany(definition => definition.VertexIndices).Distinct().ToArray();
-        public void Reset(ReadOnlySpan<Vector3> targets, ReadOnlySpan<Matrix4x4> rigids) { Resets++; positions = targets.ToArray(); }
-        public void Step(float seconds, ReadOnlySpan<Vector3> targets, ReadOnlySpan<Matrix4x4> rigids) { }
-        public IReadOnlyList<SoftBodySample> Sample() => [new(ids, ids.Select(id => positions[id]).ToArray(), new Vector3[ids.Length])];
+        {
+            if (InitializationError is not null) throw InitializationError;
+            ids = definitions.SelectMany(definition => definition.VertexIndices).Distinct().ToArray();
+        }
+        public void Reset(ReadOnlySpan<Vector3> targets, ReadOnlySpan<Matrix4x4> rigids)
+        {
+            Resets++;
+            Steps = 0;
+            positions = targets.ToArray();
+            Write(Offset);
+        }
+        public void Step(float seconds, ReadOnlySpan<Vector3> targets, ReadOnlySpan<Matrix4x4> rigids)
+        {
+            Steps++;
+            Write(1);
+        }
+        private void Write(float amount)
+        {
+            foreach (int id in ids) positions[id].Z += FailWrite ? 100 : amount;
+            if (FailWrite) throw new IOException("after writing nodes");
+        }
+        public IReadOnlyList<SoftBodySample> Sample()
+        {
+            Samples++;
+            if (SampleError is not null) throw SampleError;
+            return [new(ids, ids.Select(id => positions[id]).ToArray(), new Vector3[ids.Length])];
+        }
         public void UpdateRigidProxies(ReadOnlySpan<Matrix4x4> rigids) => Batches++;
         public void SetGravity(Vector3 gravity) { }
-        public void Dispose() { }
+        public void Dispose() { Disposals++; if (CleanupError is not null) throw CleanupError; }
     }
 }

@@ -7,6 +7,11 @@ using Yukiori.Physics;
 namespace Yukiori.Application;
 
 /// <summary>MMD format-to-domain boundary. Owns no clock, controls, or GPU handles.</summary>
+/// <remarks>Fresh backend inputs transfer ownership to the controller. A failed replacement leaves
+/// the current solver in place. If cleanup also fails, the original exception carries the cleanup
+/// exception in Data["Physics.CleanupException"] (with numeric suffixes for additional failures).
+/// After a replacement or disable commits, see CleanupDiagnostics for retirement errors.
+/// Dispose attempts every owner and rethrows the first close error.</remarks>
 public sealed partial class CharacterAnimationController : IDisposable
 {
     private static readonly IReadOnlyDictionary<int, float> EmptyMorphWeights = new Dictionary<int, float>();
@@ -42,7 +47,7 @@ public sealed partial class CharacterAnimationController : IDisposable
         string[] CoupledDiags,
         IReadOnlyList<string> Result);
     private DiagnosticsCache? diagnosticsCache;
-    /// <summary>Cleanup failures after a committed replacement never invalidate the new solver.</summary>
+    /// <summary>Cleanup failures after replacement or disable never invalidate the new solver.</summary>
     public IReadOnlyList<string> CleanupDiagnostics=>Array.AsReadOnly(physicsCleanupDiagnostics.ToArray());
     private CharacterPhysicsPlayback? physics;
     private ICharacterPhysicsBackend? physicsBackend;
@@ -126,9 +131,9 @@ public sealed partial class CharacterAnimationController : IDisposable
 
             var rigid = currentShared is not null
                 ? animationDiagnostics.Where(d => !d.StartsWith("Physics is not evaluated;", StringComparison.Ordinal)).Concat(currentSharedDiags!).ToArray()
-                : currentPhysics is null ? animationDiagnostics
+                : currentPhysics is null && currentSoft is null ? animationDiagnostics
                 : animationDiagnostics.Where(d => !d.StartsWith("Physics is not evaluated;", StringComparison.Ordinal))
-                    .Concat(currentPhysicsDiags).Concat(currentBackendDiags!).Distinct(StringComparer.Ordinal).ToArray();
+                    .Concat(currentPhysicsDiags).Concat(currentBackendDiags ?? []).Distinct(StringComparer.Ordinal).ToArray();
             var combined = (currentSoft is null ? rigid : rigid.Concat(currentSoftDiags!))
                 .Concat(currentCoupledDiags ?? [])
                 .Concat(currentDeferSoft ? new[] { SoftBodyCpuSkinningDiagnostic } : Array.Empty<string>())
@@ -170,7 +175,8 @@ public sealed partial class CharacterAnimationController : IDisposable
     }
     public bool UsesDeferredVertexSkinning=>animator.DeferVertexSkinning;
     public bool PhysicsEnabled=>physics is not null||sharedPhysicsStatus is not null||SoftBodiesEnabled;
-    public bool PhysicsFaulted=>sharedPhysicsStatus?.IsFaulted??physics?.IsFaulted??false;
+    /// <summary>The last complete display is still readable. Use an absolute sample or reset before advancing.</summary>
+    public bool PhysicsFaulted => sharedPhysicsStatus?.IsFaulted == true || physics?.IsFaulted == true || softBodies?.IsFaulted == true;
     public int PhysicsLastStepCount=>sharedPhysicsStatus?.LastStepCount??physics?.LastStepCount??0;
     public double PhysicsDiscardedSeconds=>sharedPhysicsStatus?.DiscardedSeconds??physics?.DiscardedSeconds??0;
     public string? PhysicsBackendName=>sharedPhysicsStatus?.BackendName??physics?.BackendName??softBackendName;
@@ -363,6 +369,7 @@ public sealed partial class CharacterAnimationController : IDisposable
     public (OriginalStyleScene Surface,OriginalOutlineData Outline) RefreshFrozenOutsideParents(IReadOnlyDictionary<int,Matrix4x4> parents)
     {
         ObjectDisposedException.ThrowIf(disposed,this);ArgumentNullException.ThrowIfNull(parents);
+        RequireHealthyPhysics();
         if(sampledFrame!=DurationFrames || outsideParents is null || BoneWorldMatrices.Count!=model.Bones.Count)
             throw new InvalidOperationException("Frozen attachment refresh requires a successfully sampled final pose and existing outside parents.");
         var next=CopyOutsideParents(parents);
@@ -379,7 +386,7 @@ public sealed partial class CharacterAnimationController : IDisposable
         ObjectDisposedException.ThrowIf(disposed,this);ArgumentNullException.ThrowIfNull(backend);
         // An active backend is still owned by the published solver. Reject aliases before
         // entering the candidate path, whose error cleanup takes ownership of fresh inputs.
-        if(ReferenceEquals(physicsBackend,backend))throw new InvalidOperationException("A replacement rigid solver requires a newly owned backend.");
+        if(OwnsBackend(backend))throw new InvalidOperationException("A replacement rigid solver requires a newly owned backend.");
         CharacterPhysicsPlayback? candidate=null;bool transferred=false;
         try
         {
@@ -405,8 +412,7 @@ public sealed partial class CharacterAnimationController : IDisposable
             softBodies?.UpdateRigidProxies(candidate.GetBodyWorldTransforms());
             var previous=physics;physics=candidate;physicsBackend=backend;candidate=null;physicsDiagnostics=adapted.Diagnostics;
             StorePreparedScene(pose,frame,enableIk,enableMorphs,prepared,scene,atReset:softBodies is null || sampledAtReset);
-            try { previous?.Dispose(); }
-            catch(Exception error) { physicsCleanupDiagnostics.Add("Previous rigid backend cleanup failed after replacement: "+error.Message); }
+            Retire(previous, "Previous rigid backend cleanup failed after replacement");
         }
         catch (Exception error)
         {
@@ -414,11 +420,22 @@ public sealed partial class CharacterAnimationController : IDisposable
             throw;
         }
     }
+    private bool OwnsBackend(object backend)
+        => ReferenceEquals(physicsBackend, backend) || ReferenceEquals(softBackend, backend);
+
+    private void Retire(IDisposable? owner, string context)
+    {
+        try { owner?.Dispose(); }
+        catch (Exception error) { physicsCleanupDiagnostics.Add(context + ": " + error.Message); }
+    }
+
     public void DisablePhysics()
     {
         ObjectDisposedException.ThrowIf(disposed,this);
-        physics?.Dispose();physics=null;physicsBackend=null;physicsDiagnostics=Array.Empty<string>();sampledFrame=null;completedEnd=null;
+        var old = physics;
+        physics=null;physicsBackend=null;physicsDiagnostics=Array.Empty<string>();sampledFrame=null;completedEnd=null;
         frozenBoneWorlds=null;frozenOutsideParents=null;frozenSoftVertices=null;
+        Retire(old, "Disabled rigid backend cleanup failed");
     }
     /// <summary>Changes live acceleration without resetting the physical pose or solver timeline.</summary>
     public void SetGravity(Vector3 acceleration)
@@ -427,6 +444,10 @@ public sealed partial class CharacterAnimationController : IDisposable
         if(physics is null&&softBodies is null)throw new InvalidOperationException("Enable physics before changing its gravity.");
         if(!float.IsFinite(acceleration.X)||!float.IsFinite(acceleration.Y)||!float.IsFinite(acceleration.Z))throw new ArgumentOutOfRangeException(nameof(acceleration));
         physics?.SetGravity(acceleration);softBodies?.SetGravity(acceleration);
+    }
+    private void RequireHealthyPhysics()
+    {
+        if (PhysicsFaulted) throw new InvalidOperationException("Reset the faulted character before continuing physics.");
     }
     public (OriginalStyleScene Surface,OriginalOutlineData Outline) ResetPhysics(uint frame,bool enableIk=true,bool enableMorphs=true)
     {
@@ -439,6 +460,7 @@ public sealed partial class CharacterAnimationController : IDisposable
         ObjectDisposedException.ThrowIf(disposed,this);
         if(!double.IsFinite(frame)||frame<0)throw new ArgumentOutOfRangeException(nameof(frame));
         if(!double.IsFinite(elapsedSeconds)||elapsedSeconds<0||elapsedSeconds>(softBodies is null?86400:10))throw new ArgumentOutOfRangeException(nameof(elapsedSeconds));
+        RequireHealthyPhysics();
         if(frozenBoneWorlds is not null)throw new InvalidOperationException("Seek or reset the actor before resuming physics after a frozen attachment refresh.");
         frame=Math.Min(frame,DurationFrames);
         if(physics is null)
@@ -501,9 +523,19 @@ public sealed partial class CharacterAnimationController : IDisposable
         // A solver may already have changed. Keep the last display if soft evaluation or skinning fails,
         // but never reuse it as a reset of the current world.
         sampledAtReset=false;
-        var vertices=pose.Deformation is not null&&softBodies is null&&CoupledSoftBodies is null
-            ? null : ApplySoftBodies(pose.Vertices,pose.BoneWorldMatrices,softElapsed);
-        return StoreVertices(pose,frame,enableIk,enableMorphs,prepared,vertices,atReset);
+        try
+        {
+            var vertices=pose.Deformation is not null&&softBodies is null&&CoupledSoftBodies is null
+                ? null : ApplySoftBodies(pose.Vertices,pose.BoneWorldMatrices,softElapsed);
+            return StoreVertices(pose,frame,enableIk,enableMorphs,prepared,vertices,atReset);
+        }
+        catch
+        {
+            // A later failure can leave both solvers ahead of the last complete display.
+            physics?.MarkFaulted();
+            softBodies?.MarkFaulted();
+            throw;
+        }
     }
     private (OriginalStyleScene Surface,OriginalOutlineData Outline) StoreVertices(CharacterSample pose,double frame,bool enableIk,bool enableMorphs,PreparedMorphs prepared,
         SceneVertex[]? vertices,bool atReset=false)
@@ -684,5 +716,16 @@ public sealed partial class CharacterAnimationController : IDisposable
             }
         return true;
     }
-    public void Dispose(){if(disposed)return;disposed=true;try{sharedCoupledSoftBodies?.Dispose();sharedCoupledSoftBodies=null;physics?.Dispose();}finally{physics=null;physicsBackend=null;softBodies?.Dispose();softBodies=null;}}
+    public void Dispose()
+    {
+        if (disposed) return;
+        disposed = true;
+        var shared = sharedCoupledSoftBodies;
+        var rigid = physics;
+        var soft = softBodies;
+        sharedCoupledSoftBodies = null;
+        physics = null; physicsBackend = null;
+        softBodies = null; softBackend = null; softBackendName = null;
+        PhysicsCleanup.DisposeAll(shared, rigid, soft);
+    }
 }

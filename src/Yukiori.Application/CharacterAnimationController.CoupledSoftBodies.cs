@@ -16,7 +16,7 @@ public sealed partial class CharacterAnimationController
     public void EnableCoupledPhysicsAt(ICharacterPhysicsBackend backend, double frame, bool enableIk = true, bool enableMorphs = true)
     {
         ObjectDisposedException.ThrowIf(disposed, this); ArgumentNullException.ThrowIfNull(backend);
-        if (ReferenceEquals(physicsBackend, backend)) throw new InvalidOperationException("A replacement coupled world requires a newly owned backend.");
+        if (OwnsBackend(backend)) throw new InvalidOperationException("A replacement coupled world requires a newly owned backend.");
         CharacterPhysicsPlayback? candidate = null; bool transferred = false;
         try
         {
@@ -33,10 +33,14 @@ public sealed partial class CharacterAnimationController
             physics = candidate; candidate = null; physicsBackend = backend; physicsDiagnostics = adapted.Diagnostics;
             softBodies = null; softBackend = null; softBackendName = null;
             StorePreparedScene(pose, frame, enableIk, enableMorphs, prepared, scene, atReset: true);
-            try { previous?.Dispose(); } catch (Exception error) { physicsCleanupDiagnostics.Add("Retired coupled world cleanup failed: " + error.Message); }
-            try { previousSoft?.Dispose(); } catch (Exception error) { physicsCleanupDiagnostics.Add("Retired standalone soft cleanup failed: " + error.Message); }
+            Retire(previous, "Retired coupled world cleanup failed");
+            Retire(previousSoft, "Retired standalone soft cleanup failed");
         }
-        catch { candidate?.Dispose(); if (!transferred) backend.Dispose(); throw; }
+        catch (Exception error)
+        {
+            PhysicsCleanup.DisposeAfterFailure(transferred ? candidate : backend, error);
+            throw;
+        }
     }
 
     internal void ResetSharedCoupledSoftBodies(SharedCharacterPhysicsSession world, Guid actorId, Matrix4x4 placement,

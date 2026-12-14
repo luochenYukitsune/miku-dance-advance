@@ -7,6 +7,7 @@ namespace Yukiori.Application;
 
 /// <summary>Owns the soft solver; callers feed post-skinning model-space targets and actual rigid worlds.
 /// Fixed 120Hz advancement holds input targets within this call. Seek resets to the supplied pose.
+/// If reset or advancement fails in the solver, reset successfully before reading or advancing nodes.
 /// No rigid reverse impulse feedback or original MMD soft-body equivalence is claimed.</summary>
 public sealed class PmxSoftBodyPlayback : IDisposable
 {
@@ -16,6 +17,8 @@ public sealed class PmxSoftBodyPlayback : IDisposable
     private readonly Matrix4x4[] restRigids;
     private double remainder;
     private bool disposed, initialized;
+    internal bool IsFaulted { get; private set; }
+    internal void MarkFaulted() => IsFaulted = true;
     public IReadOnlyList<string> Diagnostics => backend.Diagnostics;
     public bool SupportsRigidProxyUpdates => backend is ISoftBodyRigidProxyUpdater;
     public PmxSoftBodyPlayback(PmxModel model, ISoftBodyBackend backend)
@@ -28,31 +31,58 @@ public sealed class PmxSoftBodyPlayback : IDisposable
             restRigids = adaptation.RigidRestWorlds.ToArray();
             backend.Initialize(adaptation.Definitions, adaptation.Colliders);
         }
-        catch { backend.Dispose(); throw; }
+        catch (Exception error) { PhysicsCleanup.DisposeAfterFailure(backend, error); throw; }
     }
     public void Reset(ReadOnlySpan<SceneVertex> skinned, ReadOnlySpan<Matrix4x4> rigidWorlds)
     {
-        RequireAlive(); var positions = Targets(skinned);
-        backend.Reset(positions, rigidWorlds); remainder = 0; initialized = true;
+        RequireAlive();
+        ResetTargets(Targets(skinned), rigidWorlds);
+    }
+
+    private void ResetTargets(ReadOnlySpan<Vector3> positions, ReadOnlySpan<Matrix4x4> rigidWorlds)
+    {
+        // A backend may throw after storing some or all nodes. Only a complete reset is a recovery.
+        IsFaulted = true;
+        backend.Reset(positions, rigidWorlds);
+        remainder = 0;
+        initialized = true;
+        IsFaulted = false;
     }
     public void Reset(ReadOnlySpan<SceneVertex> skinned) => Reset(skinned, restRigids);
     public SceneVertex[] Advance(double seconds, ReadOnlySpan<SceneVertex> skinned, ReadOnlySpan<Matrix4x4> rigidWorlds)
     {
         RequireAlive();
         if (!double.IsFinite(seconds) || seconds < 0 || seconds > 10) throw new ArgumentOutOfRangeException(nameof(seconds));
+        RequireHealthy();
         var positions = Targets(skinned);
-        if (!initialized) { backend.Reset(positions, rigidWorlds); initialized = true; }
-        double remaining = remainder + seconds;
-        int steps = (int)Math.Floor(remaining / FixedStepSeconds + 1e-9);
-        for (int i = 0; i < steps; i++) backend.Step((float)FixedStepSeconds, positions, rigidWorlds);
-        remainder = Math.Max(0, remaining - steps * FixedStepSeconds);
-        return Apply(skinned);
+        if (!initialized) ResetTargets(positions, rigidWorlds);
+        try
+        {
+            double remaining = remainder + seconds;
+            int steps = (int)Math.Floor(remaining / FixedStepSeconds + 1e-9);
+            for (int i = 0; i < steps; i++) backend.Step((float)FixedStepSeconds, positions, rigidWorlds);
+            remainder = Math.Max(0, remaining - steps * FixedStepSeconds);
+            return SampleNodes(skinned);
+        }
+        catch
+        {
+            MarkFaulted();
+            throw;
+        }
     }
     public SceneVertex[] Advance(double seconds, ReadOnlySpan<SceneVertex> skinned) => Advance(seconds, skinned, restRigids);
     public SceneVertex[] Apply(ReadOnlySpan<SceneVertex> skinned)
     {
-        RequireAlive(); if (!initialized) throw new InvalidOperationException("Reset the soft solver before sampling.");
-        _ = Targets(skinned); var output = skinned.ToArray(); var claimed = new HashSet<int>();
+        RequireAlive();
+        RequireHealthy();
+        if (!initialized) throw new InvalidOperationException("Reset the soft solver before sampling.");
+        _ = Targets(skinned);
+        return SampleNodes(skinned);
+    }
+
+    private SceneVertex[] SampleNodes(ReadOnlySpan<SceneVertex> skinned)
+    {
+        var output = skinned.ToArray(); var claimed = new HashSet<int>();
         foreach (var sample in backend.Sample())
         {
             if (sample.Positions.Length != sample.VertexIndices.Length || sample.Normals.Length != sample.VertexIndices.Length)
@@ -70,11 +100,13 @@ public sealed class PmxSoftBodyPlayback : IDisposable
         }
         return output;
     }
+    // Seek configures gravity before resetting nodes. This does not validate or publish them.
     public void SetGravity(Vector3 gravity) { RequireAlive(); backend.SetGravity(gravity); }
     /// <summary>Atomically refreshes the existing collider poses, preserving nodes, velocities and remainder.</summary>
     public void UpdateRigidProxies(ReadOnlySpan<Matrix4x4> rigidWorlds)
     {
         RequireAlive();
+        RequireHealthy();
         if (!initialized) throw new InvalidOperationException("Reset the soft solver before updating rigid proxies.");
         if (rigidWorlds.Length != restRigids.Length) throw new ArgumentException("Rigid proxy pose count mismatch.", nameof(rigidWorlds));
         foreach (var world in rigidWorlds) PhysicsMath.ValidateRigid(world, nameof(rigidWorlds));
@@ -91,6 +123,10 @@ public sealed class PmxSoftBodyPlayback : IDisposable
         return result;
     }
     private static bool Finite(Vector3 v) => float.IsFinite(v.X) && float.IsFinite(v.Y) && float.IsFinite(v.Z);
+    private void RequireHealthy()
+    {
+        if (IsFaulted) throw new InvalidOperationException("Reset the soft solver after a failed update.");
+    }
     private void RequireAlive() => ObjectDisposedException.ThrowIf(disposed, this);
     public void Dispose() { if (disposed) return; disposed = true; backend.Dispose(); }
 }

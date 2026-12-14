@@ -35,11 +35,19 @@ public sealed class CharacterPhysicsSession : IDisposable
     /// <summary>Attaches actor-local soft content to this session's numerical owner. No extra clock is created.</summary>
     public ICharacterSoftBodyBinding CreateSoftBodyBinding()
     {
+        var binding = CreatePlaybackBinding();
+        softBindings.Add(binding);
+        return binding;
+    }
+
+    // The independent character playback owns its binding across reset, disable and disposal.
+    // Do not also register it in the session's list of publicly borrowed bindings.
+    internal ICharacterSoftBodyBinding CreatePlaybackBinding()
+    {
         ObjectDisposedException.ThrowIf(disposed, this);
         if (backend is not ICharacterSoftBodyProvider provider)
             throw new NotSupportedException($"Physics backend '{backend.Name}' does not provide a coupled rigid-soft world.");
-        var binding = provider.CreateSoftBodyBinding(Enumerable.Range(0, definition.Bodies.Count).ToArray());
-        softBindings.Add(binding); return binding;
+        return provider.CreateSoftBodyBinding(Enumerable.Range(0, definition.Bodies.Count).ToArray());
     }
 
     private void ReleaseSoftBindings()

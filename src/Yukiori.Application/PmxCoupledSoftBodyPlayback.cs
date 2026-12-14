@@ -28,7 +28,7 @@ internal sealed class PmxCoupledSoftBodyPlayback : IDisposable
             // Keep authored soft-record/anchor order unchanged; grouping is the numerical provider's concern.
             binding.Initialize(PmxSoftBodyAdapter.Convert(model).Definitions, PrepareTargets(beforePhysicsVertices));
         }
-        catch { binding.Dispose(); throw; }
+        catch (Exception error) { PhysicsCleanup.DisposeAfterFailure(binding, error); throw; }
     }
 
     public Vector3[] PrepareTargets(ReadOnlySpan<SceneVertex> vertices)
