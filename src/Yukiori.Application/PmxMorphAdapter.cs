@@ -26,6 +26,7 @@ public sealed class PmxMorphAdapter
     private EvaluationCacheEntry? lastEvaluation;
     public IReadOnlyDictionary<string, int> SupportedMorphIndices { get; }
     public IReadOnlyList<string> Diagnostics { get; }
+    internal bool[] DiscreteRoots() => groupWeights.DiscreteRoots();
     internal IReadOnlyList<int> SupportedIndices { get; }
     public int SupportedMorphCount => SupportedIndices.Count;
 

@@ -21,15 +21,12 @@ public sealed partial class CharacterAnimationController : IDisposable
     private readonly CharacterAnimator animator;
     private readonly OriginalStyleScene restSurface;
     private readonly OriginalOutlineData restOutline;
-    private readonly MmdIkMotionAdapter ikSwitches;
-    private readonly MmdModelVisibilityTrack visibility;
+    private readonly BoundMotion baseMotion;
     private readonly PmxMorphAdapter morphs;
     private readonly PmxMaterialMorphAdapter materialMorphs;
     private readonly PmxExtendedMorphAdapter extendedMorphs;
     private readonly PmxImpulseMorphAdapter impulseMorphs;
-    private readonly MmdMorphMotionAdapter morphMotion;
     private readonly int[] defaultDrivenBoneIndices;
-    private readonly bool timeInvariantBoneTracks;
     private readonly IReadOnlyList<string> animationDiagnostics;
     private IReadOnlyList<string> physicsDiagnostics=Array.Empty<string>();
     private readonly List<string> physicsCleanupDiagnostics=[];
@@ -85,18 +82,16 @@ public sealed partial class CharacterAnimationController : IDisposable
         ObjectDisposedException.ThrowIf(disposed, this);
         ValidateFrame(frame);
         frame = Math.Min(frame, DurationFrames);
-        return ikSwitches.HasMatchedSwitches
-            ? ikSwitches.Evaluate((uint)Math.Floor(frame))
-            : EmptyIkOverrides;
+        return IkAt(frame) ?? EmptyIkOverrides;
     }
     internal IReadOnlyDictionary<int, float> EvaluatedMorphWeights => preparedMorphsEnabled ? (preparedMorphsWeights ?? EmptyMorphWeights) : EmptyMorphWeights;
     public CharacterMorphChannels MorphChannels {get;private set;} = new(Array.Empty<PmxAdditionalUvVertex>(), Array.Empty<PmxMaterialTextureFactors>());
-    public uint DurationFrames {get;}
+    public uint DurationFrames => transition?.EndFrame ?? baseMotion.Duration;
     /// <summary>Latest successfully sampled model visibility. Hidden models continue animation and physics.</summary>
     public bool IsVisible {get;private set;}=true;
     public bool SupportsMorphs=>SupportedMorphCount>0;
     public int SupportedMorphCount {get;}
-    public int MatchedMorphTrackCount=>morphMotion.MatchedTrackCount;
+    public int MatchedMorphTrackCount=>baseMotion.Morphs.MatchedTrackCount;
     public IReadOnlyList<string> Diagnostics
     {
         get
@@ -189,33 +184,17 @@ public sealed partial class CharacterAnimationController : IDisposable
         this.model=model;
         restSurface=surface;restOutline=outline;
         var rig=PmxCharacterRigAdapter.Convert(model,surface.Snapshot);
-        ikSwitches=new(model.Bones.Select((b,i)=>(b,i)).Where(p=>p.b.Flags.HasFlag(PmxBoneFlags.Ik))
-            .ToDictionary(p=>p.b.Name,p=>p.i,StringComparer.Ordinal),motion);
-        visibility=new(motion);IsVisible=visibility.Evaluate(0);
         morphs=new(model);materialMorphs=new(model);extendedMorphs=new(model);impulseMorphs=new(model);
         SupportedMorphCount=morphs.SupportedIndices.Concat(materialMorphs.SupportedIndices).Concat(extendedMorphs.SupportedMorphIndices.Values)
             .Concat(impulseMorphs.SupportedMorphIndices.Values).Distinct().Count();
-        var morphNames=morphs.SupportedMorphIndices.Concat(materialMorphs.SupportedMorphIndices).Concat(extendedMorphs.SupportedMorphIndices)
-            .Concat(impulseMorphs.SupportedMorphIndices)
-            .DistinctBy(p=>p.Key,StringComparer.Ordinal).ToDictionary(p=>p.Key,p=>p.Value,StringComparer.Ordinal);
-        morphMotion=new(morphNames,motion);
-        var boneNames=model.Bones.Select(b=>b.Name).ToHashSet(StringComparer.Ordinal);
-        bool isEmpty = motion.BoneKeyframes.Count == 0 && motion.MorphKeyframes.Count == 0 && motion.IkKeyframes.Count == 0
-            && motion.CameraKeyframes.Count == 0 && motion.LightKeyframes.Count == 0 && motion.SelfShadowKeyframes.Count == 0;
-        if(!(allowEmptyMotion && isEmpty)&&!motion.BoneKeyframes.Any(k=>boneNames.Contains(k.BoneName))&&!ikSwitches.HasMatchedSwitches&&!morphMotion.HasMatchedTracks&&!visibility.HasTrack)
-            throw new NotSupportedException("VMD没有与模型匹配的骨骼轨道、IK开关或支持的顶点／骨／UV／材质／冲量表情轨道；仅镜头或未支持的表情动作不能播放。");
-        var clip=MmdBoneMotionAdapter.Convert(motion);
-        // A single frame-zero key uses the endpoint path at every nonnegative clock.
-        // Equal endpoints on a longer track are deliberately not treated as constant:
-        // interpolation and quaternion normalization can produce different float bits.
-        timeInvariantBoneTracks=clip.Tracks.Where(track=>boneNames.Contains(track.BoneName))
-            .All(track=>track.Keys.Count==1&&track.Keys[0].Frame==0);
-        animator=new(rig,clip);DurationFrames=Math.Max(Math.Max(clip.DurationFrames,ikSwitches.DurationFrames),morphMotion.DurationFrames);
+        (baseMotion, var clip) = BindMotion(motion, allowEmptyMotion);
+        IsVisible = baseMotion.Visibility.Evaluate(0);
+        animator = new(rig, clip);
         var diagnostics=new List<string>(motion.Diagnostics);diagnostics.AddRange(animator.Diagnostics);
-        diagnostics.AddRange(ikSwitches.Diagnostics.Where(d=>!d.StartsWith("VMD model visibility is retained",StringComparison.Ordinal)));
+        diagnostics.AddRange(baseMotion.Ik.Diagnostics.Where(d=>!d.StartsWith("VMD model visibility is retained",StringComparison.Ordinal)));
         diagnostics.AddRange(morphs.Diagnostics.Where(d=>!d.StartsWith("PMX morph type 'Material'",StringComparison.Ordinal)
             &&!d.StartsWith("PMX morph type 'Impulse'",StringComparison.Ordinal)));
-        diagnostics.AddRange(materialMorphs.Diagnostics);diagnostics.AddRange(impulseMorphs.Diagnostics);diagnostics.AddRange(morphMotion.Diagnostics);
+        diagnostics.AddRange(materialMorphs.Diagnostics);diagnostics.AddRange(impulseMorphs.Diagnostics);diagnostics.AddRange(baseMotion.Morphs.Diagnostics);
         if(model.Bones.Any(b=>(b.Flags&(PmxBoneFlags.FixedAxis|PmxBoneFlags.LocalAxis))!=0))diagnostics.Add("固定轴IK约束与局部轴编辑已实现；原函数单骨VMD／骨表情采样已验证这些标志不附加旋转约束或基底变换，IK／追加／物理等组合的完整原版一致性仍未全验。");
         animationDiagnostics=diagnostics.AsReadOnly();
         if(model.RigidBodies.Count==0) defaultDrivenBoneIndices=[];
@@ -329,7 +308,7 @@ public sealed partial class CharacterAnimationController : IDisposable
     // ordinary evaluator, even if its latest values happen to compare equal.
     internal bool TryRetainCompleteRigidPlaybackPose(double frame,bool enableIk,bool enableMorphs)
     {
-        if(disposed||PhysicsEnabled||model.SoftBodies.Count!=0||boneLayer is not null||!timeInvariantBoneTracks||ikSwitches.HasMatchedSwitches
+        if(disposed||PhysicsEnabled||model.SoftBodies.Count!=0||boneLayer is not null||transition is not null||!baseMotion.InvariantBones||baseMotion.Ik.HasMatchedSwitches
             ||outsideParentTrackWindows is {Count:>0}||sampledFrame is null||sampledPose is null||sharedRigidBoneFrame is not null
             ||sampledIk!=enableIk||sampledMorphs!=enableMorphs||BoneWorldMatrices.Count!=model.Bones.Count
             ||frozenBoneWorlds is not null||frozenOutsideParents is not null||frozenSoftVertices is not null)return false;
@@ -337,7 +316,7 @@ public sealed partial class CharacterAnimationController : IDisposable
         var prepared=PrepareMorphs(frame,enableMorphs);
         if(!ReferenceEquals(sampledMorphsPreparation,prepared))return false;
         if(frame==DurationFrames && sampledFrame!=frame && NeedsAttachmentPose)return false;
-        sampledFrame=frame;IsVisible=visibility.Evaluate(frame);RecordCompletion(frame);
+        sampledFrame=frame;IsVisible=VisibleAt(frame);RecordCompletion(frame);
         return true;
     }
     internal static bool OutsideParentsEqual(IReadOnlyDictionary<int,Matrix4x4>? left,IReadOnlyDictionary<int,Matrix4x4>? right)
@@ -496,6 +475,7 @@ public sealed partial class CharacterAnimationController : IDisposable
         if(!double.IsFinite(elapsedSeconds)||elapsedSeconds<0||elapsedSeconds>(softBodies is null?86400:10))throw new ArgumentOutOfRangeException(nameof(elapsedSeconds));
         RequireHealthyPhysics();
         if(frozenBoneWorlds is not null)throw new InvalidOperationException("Seek or reset the actor before resuming physics after a frozen attachment refresh.");
+        applyImpulses &= transition?.CanApplyImpulse(frame, baseMotion) ?? true;
         frame=Math.Min(frame,DurationFrames);
         if(physics is null)
         {
@@ -545,10 +525,16 @@ public sealed partial class CharacterAnimationController : IDisposable
         }
         return result;
     }
-    private CharacterEvaluationOptions Evaluation(double frame,bool enableIk,bool enableMorphs)=>new(enableIk,
-        ikSwitches.HasMatchedSwitches?ikSwitches.Evaluate((uint)Math.Floor(frame)):null,
-        PrepareMorphs(frame,enableMorphs).Pose,outsideParents,OutsideParentTrackWindows:outsideParentTrackWindows)
-        { BoneLayer = boneLayer, CaptureFrozenAttachments = frame==DurationFrames && NeedsAttachmentPose };
+    private CharacterEvaluationOptions Evaluation(double frame,bool enableIk,bool enableMorphs)
+    {
+        return new(enableIk, IkAt(frame), PrepareMorphs(frame, enableMorphs).Pose,
+            outsideParents, OutsideParentTrackWindows: outsideParentTrackWindows)
+        {
+            BaseTransition = transition?.BonesAt(frame),
+            BoneLayer = boneLayer,
+            CaptureFrozenAttachments = frame == DurationFrames && NeedsAttachmentPose
+        };
+    }
     private static void ValidateFrame(double frame)
     {if(!double.IsFinite(frame)||frame<0||frame>uint.MaxValue)throw new ArgumentOutOfRangeException(nameof(frame));}
     private (OriginalStyleScene Surface,OriginalOutlineData Outline) Store(CharacterSample pose,double frame,bool enableIk,bool enableMorphs,PreparedMorphs prepared,
@@ -581,7 +567,7 @@ public sealed partial class CharacterAnimationController : IDisposable
         sampled=scene;MorphChannels=prepared.Channels;sampledFrame=frame;sampledIk=enableIk;sampledMorphs=enableMorphs;
         sampledMorphsPreparation=prepared;
         sharedRigidBoneFrame=null;
-        IsVisible=visibility.Evaluate(frame);
+        IsVisible=VisibleAt(frame);
         frozenBoneWorlds=null;frozenOutsideParents=null;frozenSoftVertices=null;
         attachmentPose=pose.Attachments;
         StoreCompletedBones(frame,pose.BoneWorldMatrices);sampledPose=pose;return sampled;
@@ -613,7 +599,7 @@ public sealed partial class CharacterAnimationController : IDisposable
                 throw new InvalidOperationException("Material inputs require a completed sample or the current deferred visual leaf.");
             prepared = PrepareMorphs(frame, enableMorphs);
         }
-        return (prepared, visibility.Evaluate(frame));
+        return (prepared, VisibleAt(frame));
     }
     // Numeric morph failures are input failures, not simulation failures. Evaluate every channel and
     // material against the immutable baseline before allowing an existing solver to advance/reset.
@@ -624,7 +610,7 @@ public sealed partial class CharacterAnimationController : IDisposable
         // cannot change its morph inputs. Keep only the most recent successful result.
         if(preparedMorphsCache is {} cached&&preparedMorphsFrame==frame&&preparedMorphsEnabled==enabled)
             return cached;
-        IReadOnlyDictionary<int,float> weights=enabled?morphMotion.Evaluate(frame):EmptyMorphWeights;
+        IReadOnlyDictionary<int,float> weights=enabled?MorphWeightsAt(frame):EmptyMorphWeights;
         // Motion sampling owns this dictionary. Equal effective inputs can safely share one
         // immutable preparation across clocks; bone/IK/physics/parents still sample every time.
         // Compare float bits so negative zero and distinct numeric payloads are not conflated.
@@ -634,7 +620,7 @@ public sealed partial class CharacterAnimationController : IDisposable
         // Base vertex/UV and bone morphs are immutable inputs at this motion clock, just like
         // material and extended channels. Physics, IK and outside parents still evaluate afresh.
         // Do not publish the cache until every channel has passed its existing validation.
-        var pose=enabled&&morphMotion.HasMatchedTracks?morphs.Evaluate(weights):null;
+        var pose=enabled&&weights.Count>0?morphs.Evaluate(weights):null;
         var channels=new CharacterMorphChannels(extendedMorphs.EvaluateReusable(weights),materialMorphs.EvaluateTextureFactors(weights))
             { Impulses=impulseMorphs.Evaluate(weights) };
         var scene=enabled&&materialMorphs.SupportedMorphCount>0?materialMorphs.Apply(restSurface,restOutline,weights):(restSurface,restOutline);
@@ -755,6 +741,7 @@ public sealed partial class CharacterAnimationController : IDisposable
         if (disposed) return;
         disposed = true;
         boneLayer = null;
+        transition = null;
         var shared = sharedCoupledSoftBodies;
         var rigid = physics;
         var soft = softBodies;

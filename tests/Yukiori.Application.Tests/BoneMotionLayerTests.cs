@@ -2,12 +2,50 @@ using System.Numerics;
 using Yukiori.Animation;
 using Yukiori.Formats;
 using Xunit;
+using static Yukiori.Application.Tests.WalkAndWaveFixture;
 
 namespace Yukiori.Application.Tests;
 
 public sealed class BoneMotionLayerTests
 {
-    private const int Arm = 5, Tip = 6, Effector = 9;
+    [Theory]
+    [InlineData(49)]
+    [InlineData(463)]
+    public void StandaloneHalfLayerPreservesWristAfterInverseBind(int tick)
+    {
+        using var actor = Load(Walk());
+        // Encode the 120-degree VMD key with cos(60°) exactly 0.5, not a rounded float angle.
+        var wave = new VmdMotion
+        {
+            BoneKeyframes = [
+                Key("root", 0, new(20, 0, 0)), Key("arm", 0, new(0, 2, 0), 40),
+                new() { BoneName = "arm", Frame = 4, Translation = new(0, 6, 0),
+                    Rotation = new(0, 0, MathF.Sqrt(3) / 2, .5f) },
+                Key("arm", 8, new(0, 2, 0), 40)
+            ]
+        };
+        actor.SetBoneLayer(new(MmdBoneMotionAdapter.Convert(wave), ["root", "arm"]), .5f);
+        float frame = tick / 64f;
+        float rise = Math.Min(frame, 8 - frame);
+        actor.SampleAt(frame);
+        AssertArm(actor, (20 + frame) / 2, 2.5f + rise / 2, 30 + 10 * rise);
+        var wrist = actor.CurrentSample.Surface.Snapshot.GetVertex(2).Position;
+        actor.SetMotionTransition(Walk());
+        actor.SampleAt(frame);
+        Assert.Equal(wrist, actor.CurrentSample.Surface.Snapshot.GetVertex(2).Position);
+    }
+
+    [Fact]
+    public void MissingMotionIsRejectedBeforeReadingTheMask()
+    {
+        static IEnumerable<string> InvalidMask()
+        {
+            yield return "arm";
+            throw new InvalidOperationException();
+        }
+
+        Assert.Throws<ArgumentNullException>("motion", () => new BoneMotionLayer(null!, InvalidMask()));
+    }
 
     [Fact]
     public void WalkAndWavePreserveFeetAndBaseChannelsAtQuarterFrames()
@@ -190,8 +228,13 @@ public sealed class BoneMotionLayerTests
         Assert.Equal(1, Assert.Single(backend.Bodies).Transform.Translation.X);
         Assert.Equal(steps, backend.Steps);
     }
+}
 
-    private static void AssertArm(CharacterAnimationController actor, float x, float y, double degrees)
+internal static class WalkAndWaveFixture
+{
+    internal const int Arm = 5, Tip = 6, Effector = 9;
+
+    internal static void AssertArm(CharacterAnimationController actor, float x, float y, double degrees)
     {
         var arm = actor.BoneWorldMatrices[Arm];
         Assert.Equal(new Vector3(x, y, 0), arm.Translation);
@@ -202,11 +245,11 @@ public sealed class BoneMotionLayerTests
         Near(x + dx, y + dy, actor.CurrentSample.Surface.Snapshot.GetVertex(2).Position);
     }
 
-    private static void Near(double x, double y, Vector3 actual)
+    internal static void Near(double x, double y, Vector3 actual)
         => Assert.True(Math.Abs(x - actual.X) <= 1e-6 && Math.Abs(y - actual.Y) <= 1e-6 && Math.Abs(actual.Z) <= 1e-6,
             $"Expected ({x}, {y}, 0), got {actual}");
 
-    private static CharacterAnimationController Load(VmdMotion motion, PmxModel? model = null)
+    internal static CharacterAnimationController Load(VmdMotion motion, PmxModel? model = null)
     {
         using var pmx = new MemoryStream(PmxWriter.ToBytes(model ?? Rig()));
         using var vmd = new MemoryStream(VmdWriter.ToBytes(motion));
@@ -247,11 +290,11 @@ public sealed class BoneMotionLayerTests
         };
     }
 
-    private static Quaternion Turn(float degrees) => Quaternion.CreateFromAxisAngle(Vector3.UnitZ, degrees * MathF.PI / 180);
-    private static VmdBoneKeyframe Key(string name, uint frame, Vector3 offset, float degrees = 0)
+    internal static Quaternion Turn(float degrees) => Quaternion.CreateFromAxisAngle(Vector3.UnitZ, degrees * MathF.PI / 180);
+    internal static VmdBoneKeyframe Key(string name, uint frame, Vector3 offset, float degrees = 0)
         => new() { BoneName = name, Frame = frame, Translation = offset, Rotation = Turn(degrees) };
 
-    private static VmdMotion Walk() => new()
+    internal static VmdMotion Walk() => new()
     {
         BoneKeyframes = [
             Key("root", 8, new(8, 0, 0)), Key("arm", 0, Vector3.UnitY, 20),
@@ -266,7 +309,7 @@ public sealed class BoneMotionLayerTests
             new() { Frame = 5, Switches = [new("goal", true)] }]
     };
 
-    private static VmdMotion Wave() => new()
+    internal static VmdMotion Wave() => new()
     {
         BoneKeyframes = [
             Key("root", 0, new(20, 0, 0)), Key("legL", 0, new(10, 0, 0)), Key("legR", 0, new(-10, 0, 0)),
