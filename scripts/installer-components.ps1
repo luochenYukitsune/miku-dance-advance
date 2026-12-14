@@ -1,8 +1,8 @@
 # The same component manifest is read by Inno Setup at compile time.
-$installerComponentManifest = Join-Path $PSScriptRoot '../installer/components.ini'
+param([string]$InstallerComponentManifest = (Join-Path $PSScriptRoot '../installer/components.ini'))
 $installerComponentSections = @{}
 $installerSection = $null
-foreach ($line in Get-Content -LiteralPath $installerComponentManifest -Encoding UTF8) {
+foreach ($line in Get-Content -LiteralPath $InstallerComponentManifest -Encoding UTF8) {
     if ($line -match '^\[([A-Za-z]+)\]$') {
         $installerSection = @{}
         $installerComponentSections[$Matches[1]] = $installerSection

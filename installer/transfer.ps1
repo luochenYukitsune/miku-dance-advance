@@ -9,6 +9,10 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
+# Setup extracts the same component reader and table used for staging.
+$componentReader = if ($Phase) { 'installer-components.ps1' } else { '../scripts/installer-components.ps1' }
+. (Join-Path $PSScriptRoot $componentReader) -InstallerComponentManifest (Join-Path $PSScriptRoot 'components.ini')
+
 function Assert-LocalPath([string]$Path) {
     if ($Path -notmatch '^[a-z]:\\[^\\]' -or $Path.Substring(3) -match '[:*?"<>|/\x00-\x1f]|[. ](\\|$)|\\\\' -or
         [IO.Path]::GetFullPath($Path) -ne $Path) { throw "Invalid setup path: $Path" }
@@ -135,6 +139,18 @@ function Assert-Destination($State, $Incoming, [bool]$Resume, [bool]$Installed) 
     if (!$Installed) {
         foreach ($move in Get-Moves $State) {
             if (![IO.File]::Exists($move.backup)) { $owned.Add($move.path, $move.hash) }
+        }
+    }
+    # ResolveManagedHostDirectory rejects even byte-identical copies outside
+    # classic-host in these two locations. Only pending, verified moves may remain.
+    foreach ($file in $classicHostFiles) {
+        foreach ($relative in $file, "runtimes/win-x64/native/$file") {
+            $path = Get-PayloadPath $State.target $relative
+            if ($Incoming.ContainsKey($relative) -or
+                ([IO.File]::Exists($path) -and
+                 (!$owned.ContainsKey($path) -or (Get-Digest $path) -ne $owned[$path]))) {
+                throw "Misplaced Classic managed file: $path"
+            }
         }
     }
     $expected = @{}

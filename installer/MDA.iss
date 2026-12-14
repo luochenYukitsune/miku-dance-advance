@@ -109,6 +109,8 @@ Name: "associateposes"; Description: "{cm:associateposes}"; GroupDescription: "{
 
 [Files]
 Source: "transfer.ps1"; Flags: dontcopy
+Source: "components.ini"; Flags: dontcopy
+Source: "..\scripts\installer-components.ps1"; Flags: dontcopy
 Source: "{#StageDir}\package-manifest.json"; DestName: "mda-incoming.json"; Flags: dontcopy
 Source: "{#StageDir}\*"; DestDir: "{app}"; Excludes: "Yukiori.Rendering.D3D12.dll,Yukiori.ViewOutput.D3D12.dll,mmd_mikktspace.dll,tools\dxc,tools\dxc\*,tools\upscaling,tools\upscaling\*,{#ClassicRuntimeDir},{#ClassicRuntimeDir}\*,{#ClassicHostDir},{#ClassicHostDir}\*"; Components: editor; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "{#StageDir}\Yukiori.Rendering.D3D12.dll"; DestDir: "{app}"; Components: d3d12; Flags: ignoreversion
@@ -876,6 +878,8 @@ begin
     PathsOverlap(WizardDirValue, OriginalPreviousUserDataRoot) then Exit;
   if not FileExists(ExpandConstant('{tmp}\transfer.ps1')) then
   begin
+    ExtractTemporaryFile('components.ini');
+    ExtractTemporaryFile('installer-components.ps1');
     ExtractTemporaryFile('transfer.ps1');
     ExtractTemporaryFile('mda-incoming.json');
   end;

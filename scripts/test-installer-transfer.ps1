@@ -3,7 +3,6 @@
 param([Parameter(Mandatory)][string]$WorkDirectory)
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot '../installer/transfer.ps1')
-. (Join-Path $PSScriptRoot 'installer-components.ps1')
 $workspace = [IO.Path]::GetFullPath($WorkDirectory)
 Assert-LocalPath $workspace
 if ([IO.Directory]::Exists($workspace)) { throw 'Supply a new, private work directory' }
@@ -85,13 +84,14 @@ function Check-Private {
     Assert-That ([IO.File]::ReadAllText("$data\Config\editor-preferences.json") -ceq 'old preferences') 'preferences'
 }
 
-function Finish-Install {
+function Finish-Install([switch]$StageOnly) {
     $newFiles = (Get-ChildItem -LiteralPath $package -Recurse -File)
     foreach ($item in $newFiles) {
         $name = $item.FullName.Substring($package.Length + 1)
         if ($selection -eq 'no' -and $name -match '^(tools\\classic|classic-host)\\') { continue }
         Write-Text "$to\$name" ([IO.File]::ReadAllText($item.FullName))
     }
+    if ($StageOnly) { return }
     Run-Step Verify
     Run-Step Commit
     Assert-That ($null -eq $memory.value) 'pending state'
@@ -276,6 +276,102 @@ Test-Case entryProof {
     Assert-That ($retry.Entry -ceq $first.Entry -and $retry.Resume) 'lost recovery identity'
     Finish-Install
 }
+function Check-ClassicConflict([string]$Step, [string]$Path) {
+    $receipt = $memory.value
+    $backups = if ($receipt) { Get-Moves ($receipt | ConvertFrom-Json) }
+    $bytes = [IO.File]::ReadAllText($Path)
+    Expect-Error { Run-Step $Step } ('^Misplaced Classic managed file: ' + [regex]::Escape($Path) + '$')
+    Assert-That ($memory.value -ceq $receipt) "receipt changed during $Step"
+    Assert-That ([IO.File]::ReadAllText($Path) -ceq $bytes) "conflict changed during $Step"
+    if ($receipt) {
+        foreach ($item in $backups) {
+            Assert-That ((Get-FileHash -LiteralPath $item.backup).Hash -eq $item.hash) "missing backup during $Step"
+        }
+    } else {
+        Assert-That ([IO.File]::ReadAllText("$old\Mmd.Modern.App.exe") -ceq 'Mmd.Modern.App.exe-1.0.0') 'lost old entry'
+    }
+    Check-Private
+}
+
+$caseId = 0
+foreach ($move in $false,$true) {
+    foreach ($managedName in $classicHostFiles) {
+        foreach ($dir in '', 'runtimes/win-x64/native/') {
+            $case = "classic-$move-" + $dir.Replace('/','-') + $managedName
+            $caseId++
+            Test-Case $case {
+                New-Fixture "c$caseId" -Move:$move
+                $path = [IO.Path]::GetFullPath("$to\$dir$managedName")
+                $identical = [IO.File]::ReadAllText("$package\classic-host\$managedName")
+                Write-Text "$path.notes" 'keep'
+                Write-Text $path $identical
+                Check-ClassicConflict Prepare $path
+                # Only the fixture owner clears the conflict, never the transfer.
+                [IO.File]::Move($path, "$path.before")
+                Run-Step Prepare
+                Finish-Install -StageOnly
+                Write-Text $path 'after prepare'
+                Check-ClassicConflict Verify $path
+                [IO.File]::Move($path, "$path.verify")
+                Run-Step Verify
+                Write-Text $path 'after verify'
+                Check-ClassicConflict Commit $path
+                Check-ClassicConflict Prepare $path
+                [IO.File]::Move($path, "$path.commit")
+                Run-Step Prepare
+                Finish-Install
+                Assert-That ([IO.File]::ReadAllText("$path.notes") -ceq 'keep') 'changed neighbor'
+            }
+        }
+    }
+}
+
+Test-Case trackedClassic {
+    New-Fixture trackedClassic
+    $source = "$old\package-manifest.json"
+    $manifest = [IO.File]::ReadAllText($source) | ConvertFrom-Json
+    foreach ($name in $classicHostFiles) {
+        foreach ($relative in $name, "runtimes/win-x64/native/$name") {
+            Write-Text "$old\$relative" 'old managed'
+            $manifest.files += @{ path = $relative; sha256 = (Get-FileHash -LiteralPath "$old\$relative").Hash }
+        }
+    }
+    Write-Text $source ($manifest | ConvertTo-Json -Depth 4)
+    Write-Text "$old\release-acceptance.json" ('{"mode":"ci-prerelease","status":"passed","payload":{"fileCount":' + $manifest.files.Count + '}}')
+    # Interrupt before the first move. A journal alone cannot establish
+    # ownership if one of the pending files has since been replaced.
+    $state = New-Transfer $registration $to (Get-FileHash $manifestPath).Hash $selection
+    $memory.value = $state | ConvertTo-Json -Depth 5 -Compress
+    $changed = "$old\runtimes\win-x64\native\$($classicHostFiles[0])"
+    Write-Text $changed 'replacement'
+    Expect-Error { Run-Step Prepare } ([regex]::Escape($changed))
+    Assert-That ([IO.File]::ReadAllText($changed) -ceq 'replacement') 'changed pending file'
+    Assert-That (![IO.Directory]::Exists("$old\$($state.folder)")) 'moved before validating pending files'
+    Write-Text $changed 'old managed'
+    Run-Step Prepare
+    foreach ($name in $classicHostFiles) {
+        foreach ($relative in $name, "runtimes/win-x64/native/$name") {
+            Assert-That (![IO.File]::Exists("$old\$relative")) "tracked file not moved: $relative"
+        }
+    }
+    $again = "$old\$($classicHostFiles[0])"
+    Write-Text $again 'old managed'
+    Check-ClassicConflict Prepare $again
+    [IO.File]::Move($again, "$again.notes")
+    Run-Step Prepare
+    Finish-Install
+}
+
+Test-Case misplacedInPackage {
+    New-Fixture misplacedInPackage
+    $manifest = [IO.File]::ReadAllText($manifestPath) | ConvertFrom-Json
+    $relative = $classicHostFiles[0]
+    $manifest.files += @{ path = $relative; sha256 = (Get-FileHash "$package\classic-host\$relative").Hash }
+    Write-Text $manifestPath ($manifest | ConvertTo-Json -Depth 4)
+    Expect-Error { Run-Step Prepare } ([regex]::Escape("$to\$relative"))
+    Assert-That (!$memory.value -and [IO.File]::Exists("$old\Mmd.Modern.App.exe")) 'prepared a malformed package'
+}
+
 Test-Case packaging {
     foreach ($name in 'Mmd.Modern.App.exe','Mmd.Modern.Style.dll','Mmd.Modern.D3D9.Compatibility.dll',
         'Mmd.Modern.ViewOutput.D3D9.Compatibility.deps.json','Mmd.Modern.Plugins.Contracts.dll') {

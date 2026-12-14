@@ -1,6 +1,6 @@
 ﻿{
     "schemaVersion":  1,
-    "generatedAtUtc":  "2026-12-14T04:16:44.9100143Z",
+    "generatedAtUtc":  "2026-12-14T05:12:00.8449725Z",
     "repositoryRoot":  ".",
     "productModules":  [
                            "MMD核心",
@@ -25509,16 +25509,16 @@
                                 "project":  "Mda.App",
                                 "role":  "product-support",
                                 "productModule":  "GUI",
-                                "bytes":  52215,
-                                "sha256":  "11c747cd82b1dbda68a679f01e726173dde9ce579f78b65f2c7a48f90afa2e08"
+                                "bytes":  52418,
+                                "sha256":  "f256be4d69a8100f7e9ec67b9bba023b562a0fab3da7aab3a6f0d4d4ba179863"
                             },
                             {
                                 "path":  "installer/transfer.ps1",
                                 "project":  "Mda.App",
                                 "role":  "product-support",
                                 "productModule":  "GUI",
-                                "bytes":  15240,
-                                "sha256":  "a363e0ef1c8364045e3c9cf51d6a64d86752792b940375cf65278e82bb5e0bb3"
+                                "bytes":  16156,
+                                "sha256":  "4a0ae2e0c9b8db1c348638c81095733186ca78bec4ad9fd3f62d041476acddab"
                             },
                             {
                                 "path":  "native/Mmd.Modern.Bullet.SoftBody/LICENSE.Bullet.txt",
@@ -26028,8 +26028,8 @@
                                 "project":  "Mda.App",
                                 "role":  "product-support",
                                 "productModule":  "GUI",
-                                "bytes":  3042,
-                                "sha256":  "5d682d0897e4be81ac96e551507b22b5e4b65035b7d0415fef74ff4d644f666c"
+                                "bytes":  3059,
+                                "sha256":  "6dc56f311c7c9ad8629ab8b2afd6836bf2f45336ec97b1ff86ac642681d4deff"
                             },
                             {
                                 "path":  "scripts/localize-editor-static.py",
@@ -26260,8 +26260,8 @@
                                 "project":  "Mda.App",
                                 "role":  "verification-only",
                                 "productModule":  "GUI",
-                                "bytes":  12961,
-                                "sha256":  "c422cbe1a1376f8e8f97b37aa179b2fb1e006ee216eb61c9ef071d2c77e03322"
+                                "bytes":  17605,
+                                "sha256":  "d1d14198f822470d418424b178c9a0539d06586af5272eb4e50df44e2e95c70f"
                             },
                             {
                                 "path":  "scripts/update-source-index.ps1",
