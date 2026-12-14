@@ -13,8 +13,8 @@ namespace Mda.App;
 internal sealed class YukioriHorizontal : Control
 {
     // The symbol occupies 56 of the 66 source pixels. The transparent padding extends
-    // above and below the 16-DIP text line, keeping the visible symbol at 18 2/3 DIP.
-    private const double MarkHeight = 22;
+    // above and below the 16-DIP text line, scaling the entire 229 × 66 lockup together.
+    private const double MarkHeight = 19;
     private static readonly Bitmap OnDark = Load("Dark");
     private static readonly Bitmap OnLight = Load("Light");
 
@@ -27,7 +27,7 @@ internal sealed class YukioriHorizontal : Control
 
     public YukioriHorizontal()
     {
-        Width = 76;
+        Width = Math.Round(MarkHeight * OnLight.PixelSize.Width / OnLight.PixelSize.Height);
         Height = 16;
         VerticalAlignment = VerticalAlignment.Center;
         AutomationProperties.SetName(this, "Yukiori");

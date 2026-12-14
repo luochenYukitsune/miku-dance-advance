@@ -10,7 +10,25 @@ namespace Mda.App;
 /// <summary>Plays once in the existing 300 by 138 brand area. No startup operation waits on it.</summary>
 internal sealed class StartupBrandMotion : Control
 {
-    private const double SettleSeconds = 1.80;
+    private const double TracksEnd = .70;
+    private const double ScanEnd = 1.60;
+    private const double KeyRise = .12;
+    private const double FormEnd = 2.60;
+    private const double Signed = 3.20;
+    private const double SweepPeriod = 3.20;
+    private const double SweepStart = .40;
+    private const double SweepEnd = 2.00;
+    private static readonly LinearGradientBrush LightBand = new()
+    {
+        StartPoint = new RelativePoint(0, .40, RelativeUnit.Relative),
+        EndPoint = new RelativePoint(1, .60, RelativeUnit.Relative),
+        GradientStops =
+        [
+            new GradientStop(Color.FromArgb(0, 255, 255, 255), 0),
+            new GradientStop(Color.FromArgb(54, 255, 255, 255), .5),
+            new GradientStop(Color.FromArgb(0, 255, 255, 255), 1)
+        ]
+    };
     // Centers in the original 1024px mark. BrandLogo crops the middle 46% starting at 25%.
     private static readonly double[] Centers = [286, 314, 342, 370, 398, 427, 456, 485, 514, 543, 573];
     private static readonly (int Row, double Stop)[] Keys = [(2, .24), (7, .50), (4, .76)];
@@ -26,6 +44,7 @@ internal sealed class StartupBrandMotion : Control
     private long started;
     private bool played;
     private double seconds;
+    private double sweep;
 
     internal StartupBrandMotion(EditorStartupWindow owner, TimeProvider clock)
     {
@@ -37,11 +56,13 @@ internal sealed class StartupBrandMotion : Control
         dots = owner.FindControl<LoadingDots>("StartupDots")!;
         IsHitTestVisible = false;
         RenderOptions.SetBitmapInterpolationMode(this, Avalonia.Media.Imaging.BitmapInterpolationMode.HighQuality);
-        dots.PropertyChanged += (_, change) =>
-        {
-            if (change.Property == LoadingDots.AnimationsEnabledProperty && !dots.AnimationsEnabled)
-                Finish();
-        };
+    }
+
+    private void ActivityChanged(object? sender, AvaloniaPropertyChangedEventArgs change)
+    {
+        if ((change.Property == LoadingDots.IsActiveProperty || change.Property == LoadingDots.AnimationsEnabledProperty)
+            && (!dots.IsActive || !dots.AnimationsEnabled))
+            Finish();
     }
 
     internal void Play()
@@ -50,6 +71,7 @@ internal sealed class StartupBrandMotion : Control
         if (played) return;
         played = true;
         if (!dots.IsActive || !dots.AnimationsEnabled) return;
+        dots.PropertyChanged += ActivityChanged;
         started = clock.GetTimestamp();
         logo.Background = null;
         logo.Child = this;
@@ -60,14 +82,22 @@ internal sealed class StartupBrandMotion : Control
     {
         if (!ReferenceEquals(logo.Child, this)) return;
         seconds = clock.GetElapsedTime(started).TotalSeconds;
-        if (seconds >= SettleSeconds || !logo.IsEffectivelyVisible || !window.IsEffectivelyEnabled ||
+        if (!window.IsVisible || !logo.IsEffectivelyVisible || !window.IsEffectivelyEnabled ||
             window.WindowState == WindowState.Minimized)
         {
             Finish();
             return;
         }
-        signature.Opacity = Ease(1.38, 1.75, seconds);
-        InvalidateVisual();
+        bool entering = signature.Opacity < 1;
+        signature.Opacity = Ease(FormEnd, Signed, seconds);
+        double phase = (seconds - Signed) % SweepPeriod;
+        double next = Ease(SweepStart, SweepEnd, phase);
+        // No redraw in the quiet interval. A late frame goes directly to the current phase.
+        if (entering || sweep != next)
+        {
+            sweep = next;
+            InvalidateVisual();
+        }
         window.RequestAnimationFrame(Tick);
     }
 
@@ -76,6 +106,7 @@ internal sealed class StartupBrandMotion : Control
     {
         played = true;
         if (!ReferenceEquals(logo.Child, this)) return;
+        dots.PropertyChanged -= ActivityChanged;
         logo.Child = null;
         logo.Background = artwork;
         signature.Opacity = 1;
@@ -92,20 +123,32 @@ internal sealed class StartupBrandMotion : Control
     public override void Render(DrawingContext dc)
     {
         if (Bounds.Width <= 0 || Bounds.Height <= 0) return;
-        double form = Ease(.90, 1.38, seconds);
+        double form = Ease(ScanEnd, FormEnd, seconds);
         if (form < 1) DrawTimeline(dc, form);
         if (form > 0) DrawLogo(dc, form);
+        if (sweep > 0 && sweep < 1) DrawSweep(dc);
+    }
+
+    private void DrawSweep(DrawingContext dc)
+    {
+        // Keep the mask in the full logo coordinate system, above the English subtitle.
+        double w = Bounds.Width, h = Bounds.Height;
+        double x = w * (-.32 + 1.38 * sweep);
+        using (dc.PushClip(new Rect(0, 0, w, h * .72)))
+        using (dc.PushOpacityMask(artwork, new Rect(Bounds.Size)))
+        using (dc.PushOpacity(Ease(0, .18, sweep) * (1 - Ease(.82, 1, sweep))))
+            dc.DrawRectangle(LightBand, null, new Rect(x, 0, w * .26, h * .72));
     }
 
     private void DrawTimeline(DrawingContext dc, double form)
     {
-        double w = Bounds.Width, scan = (seconds - .42) / .48;
+        double w = Bounds.Width, scan = (seconds - TracksEnd) / (ScanEnd - TracksEnd);
         var ink = ActualThemeVariant == ThemeVariant.Dark ? Ice : Blue;
         using (dc.PushOpacity(1 - form))
         {
             for (int j = 0; j < Centers.Length; j++)
             {
-                double progress = Ease(.025 * (j % 4), .42, seconds);
+                double progress = Ease(.04 * (j % 4), TracksEnd, seconds);
                 double width = w * (.09 + .91 * progress);
                 double x = j % 2 == 0 ? 0 : w - width;
                 dc.DrawRectangle(ink, null, new Rect(x, TrackY(j) - .7, width, 1.4));
@@ -113,7 +156,8 @@ internal sealed class StartupBrandMotion : Control
         }
         foreach (var (row, stop) in Keys)
         {
-            double radius = 3.25 * Ease(stop - .025, stop + .05, scan) * (1 - Ease(.90, 1.07, seconds));
+            double onset = TracksEnd + (ScanEnd - TracksEnd) * stop - KeyRise / 2;
+            double radius = 3.25 * Ease(onset, onset + KeyRise, seconds) * (1 - Ease(ScanEnd, ScanEnd + .35, seconds));
             if (radius <= 0) continue;
             using (dc.PushTransform(Matrix.CreateRotation(Math.PI / 4) * Matrix.CreateTranslation(w * stop, TrackY(row))))
                 dc.DrawRectangle(ink, null, new Rect(-radius, -radius, radius * 2, radius * 2));
@@ -142,7 +186,7 @@ internal sealed class StartupBrandMotion : Control
                 using (dc.PushClip(new Rect(0, TrackY(j) - half, bounds.Width, 2 * half)))
                     dc.DrawRectangle(artwork, null, bounds);
             }
-            using (dc.PushOpacity(Ease(1.06, 1.38, seconds)))
+            using (dc.PushOpacity(Ease(ScanEnd + .32, FormEnd, seconds)))
             using (dc.PushClip(new Rect(0, bounds.Height * .75, bounds.Width, bounds.Height * .25)))
                 dc.DrawRectangle(artwork, null, bounds);
         }

@@ -46,7 +46,12 @@ public sealed class UiGalleryCaptureTests : IAsyncDisposable
                 window.Show();
                 try
                 {
-                    foreach (int ms in new[] { 0, 420, 850, 1140, 1380, 1565, 1750, 1800, 5900 })
+                    int[] samples =
+                    [
+                        0, 350, 700, 856, 916, 976, 1090, 1150, 1210, 1324, 1384, 1444, 1506, 1600,
+                        1920, 2100, 2600, 2900, 3200, 3600, 4200, 4400, 4600, 5200, 5900, 6800, 7600, 8400
+                    ];
+                    foreach (int ms in samples)
                     {
                         clock.Milliseconds = ms;
                         using var frame = HeadlessTestHost.CaptureLayoutFrame(window);

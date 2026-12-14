@@ -1,6 +1,6 @@
 ﻿{
     "schemaVersion":  1,
-    "generatedAtUtc":  "2026-12-14T07:01:22.8886005Z",
+    "generatedAtUtc":  "2026-12-14T09:56:02.6020912Z",
     "repositoryRoot":  ".",
     "productModules":  [
                            "MMD核心",
@@ -4081,8 +4081,8 @@
                                                     "GUI"
                                                 ],
                       "kind":  "csharp",
-                      "bytes":  5696,
-                      "sha256":  "dec684b69882782283e7a6d62eaa1c43eedb25cff632453ee6f7d157b64b7c07",
+                      "bytes":  7752,
+                      "sha256":  "f97c5693f6e007f612fb4ee7f7c319ddf25c4e2c7da777c0b5c6a352d10c1c0d",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
@@ -4211,8 +4211,8 @@
                                                     "GUI"
                                                 ],
                       "kind":  "csharp",
-                      "bytes":  1824,
-                      "sha256":  "6b6f948d9639f924321e6b27465b229cc7bbf8ee1c60d23297df8eab0e36af0b",
+                      "bytes":  1901,
+                      "sha256":  "153ba2c3c2a5e27aaac4fdf531bc35d84f5ef03a1d87776bc229e50f1368b45d",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
@@ -13858,8 +13858,8 @@
                                                     "GUI"
                                                 ],
                       "kind":  "csharp",
-                      "bytes":  9739,
-                      "sha256":  "65994aa254dc53fedeebe6b28cc92b3829120fb182401e12e13219ed9307ed7c",
+                      "bytes":  16289,
+                      "sha256":  "c2ba1b89bd44092fd08b084b9f31c5b0ed78dfa2df8a427e10caba0b1cdd79ba",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
@@ -14418,8 +14418,8 @@
                                                     "GUI"
                                                 ],
                       "kind":  "csharp",
-                      "bytes":  19070,
-                      "sha256":  "2d830ab45aab19e7d20a888f9d18b6b3423788a9b70da9ade1e17547461dc583",
+                      "bytes":  19308,
+                      "sha256":  "a3e4ae4a58cb3ff1959fe03bd923a2279ce9688644cd180b3dcc89893eeb5ffe",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
@@ -26140,8 +26140,8 @@
                                 "project":  "Mda.App",
                                 "role":  "verification-only",
                                 "productModule":  "GUI",
-                                "bytes":  34720,
-                                "sha256":  "52faec262036cb35ddafbd6e3ab276ea7913f64e5b6e248af7e2d078c1dc74c9"
+                                "bytes":  34966,
+                                "sha256":  "3f416b1dc985492071ced3f6924bf3ddecb2b2d8e4ffae64c45d4aff4cf0bd84"
                             },
                             {
                                 "path":  "scripts/probes/EditorTextureProbe.cs",
