@@ -138,7 +138,7 @@ internal static class EditorStartupPresentationProbe
         window = NewWindow(language, theme); window.Show(); PumpLayout();
         var dots = Find<LoadingDots>("StartupDots");
         bool actualAnimationPreference = dots.AnimationsEnabled;
-        WaitUntil(() => Field("logoEntrance") is null, "the brief logo entrance completes");
+        WaitUntil(() => BrandSettled(), "the brief logo entrance completes");
         Assert(window.Width == 440 && window.Height == 284 && Math.Abs(window.Bounds.Width - 440) <= .5 && Math.Abs(window.Bounds.Height - 284) <= .5,
             label + ": real undecorated startup client remains 440 by 284 DIPs");
         Assert(window.RequestedThemeVariant == (theme == 0 ? ThemeVariant.Dark : ThemeVariant.Light)
@@ -163,7 +163,7 @@ internal static class EditorStartupPresentationProbe
             label + ": dot, localized status and Escape hint fit the bottom rail without collision");
         CheckTextFits(title, label); CheckTextFits(status, label); CheckTextFits(hint, label); CheckButtonFits(close, label);
         var animationSamples = SampleDots(dots, 5);
-        Assert(logo.Opacity == 1 && Field("logoEntrance") is null && LocalAnimatedControls().All(value => ReferenceEquals(value, dots)),
+        Assert(logo.Opacity == 1 && BrandSettled() && LocalAnimatedControls().All(value => ReferenceEquals(value, dots)),
             label + ": logo stays still and only StartupDots retains a continuous local animation after entrance");
         if (actualAnimationPreference)
             Assert(ClockRunning(dots) && animationSamples.Distinct().Count() >= 2, label + ": enabled native dot progress changes across real render frames");
@@ -185,7 +185,7 @@ internal static class EditorStartupPresentationProbe
         var copy = Find<Button>("CopyFailureDetails"); var failureContent = Find<StackPanel>("FailureContent");
         Assert(!Visible(brand) && !Visible(Find<Grid>("NormalRail")) && Visible(failureContent) && Visible(Find<Grid>("FailureActions")),
             label + ": ShowFailure replaces the brand and busy rail with actual failure content and actions");
-        Assert(!dots.IsActive && ClockStopped(dots) && Field("logoEntrance") is null, label + ": failure releases native dot and logo animation clocks");
+        Assert(!dots.IsActive && ClockStopped(dots) && BrandSettled(), label + ": failure releases native dot and logo animation clocks");
         Assert(Text(message) == Catalog(language, "Mda.Text.91cb43b44b53") && !Text(message).Contains(marker, StringComparison.Ordinal)
             && Equals(ToolTip.GetTip(message), Text(message)), label + ": localized failure summary is separate from technical exception text");
         Assert(details.Text == error.ToString() && details.Text?.Contains(marker, StringComparison.Ordinal) == true && !expander.IsExpanded && !Visible(details),
@@ -222,7 +222,7 @@ internal static class EditorStartupPresentationProbe
             Activate(failureClose);
             Assert(!window.IsVisible, label + ": keyboard activation of the real Close action closes the owned failure window");
         }
-        Assert(!feedbackTimer.IsEnabled && !dots.IsActive && ClockStopped(dots) && Field("logoEntrance") is null,
+        Assert(!feedbackTimer.IsEnabled && !dots.IsActive && ClockStopped(dots) && BrandSettled(),
             label + ": Closed releases owned timer and all startup animation resources");
         Scenarios.Add(new { language, theme = theme == 0 ? "black" : "white", width = window.Bounds.Width, height = window.Bounds.Height,
             actualAnimationPreference, animationSamples, staticSamples = steady, localizedSummary = message.Text,
@@ -261,7 +261,7 @@ internal static class EditorStartupPresentationProbe
         dots.AnimationsEnabled = true; PumpFrames(3);
         Assert(dots.IsActive && ClockRunning(dots), "separate active-close contract starts with the owned startup dot clock running");
         window.Close(); PumpLayout();
-        Assert(!window.IsVisible && !dots.IsActive && ClockStopped(dots) && Field("logoEntrance") is null
+        Assert(!window.IsVisible && !dots.IsActive && ClockStopped(dots) && BrandSettled()
             && Field("copyFeedbackTimer") is DispatcherTimer { IsEnabled: false },
             "closing the owned normal startup clears active state, logo entrance and feedback timer");
         dots.AnimationsEnabled = actualPreference;
@@ -281,6 +281,10 @@ internal static class EditorStartupPresentationProbe
     }
     private static void Invoke(string name, Exception error) => (typeof(EditorStartupWindow).GetMethod(name, InstanceMembers, null, [typeof(Exception)], null)
         ?? throw new MissingMethodException(name + "(Exception)" )).Invoke(window, [error]);
+    private static bool BrandSettled() =>
+        Find<Border>("BrandLogo") is { Child: null, Background: ImageBrush { Source: not null } }
+        && Find<StackPanel>("BrandSignature").Opacity == 1;
+
     private static object? Field(string name) => (typeof(EditorStartupWindow).GetField(name, InstanceMembers)
         ?? throw new MissingFieldException(typeof(EditorStartupWindow).FullName, name)).GetValue(window);
     private static T Find<T>(string name) where T : Control => window!.FindControl<T>(name) ?? throw new InvalidOperationException("Missing product control: " + name);

@@ -1,29 +1,29 @@
 using Avalonia;
-using Avalonia.Animation;
-using Avalonia.Animation.Easings;
 using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.Styling;
 using Avalonia.Threading;
 using Mda.App.Controls;
-using NativeAnimation = Avalonia.Animation.Animation;
 
 namespace Mda.App;
 
 /// <summary>A branded busy surface for the real editor initialization, never a timed preview.</summary>
 public sealed partial class EditorStartupWindow : Window
 {
-    private CancellationTokenSource? logoEntrance;
+    private readonly StartupBrandMotion brandMotion;
     private IDisposable? motionPreferenceObserver;
     private readonly DispatcherTimer copyFeedbackTimer;
     private string technicalDetails = string.Empty;
     private bool windowClosed;
     private string copyFeedback = "复制详情";
 
-    public EditorStartupWindow()
+    public EditorStartupWindow() : this(TimeProvider.System) { }
+
+    internal EditorStartupWindow(TimeProvider clock)
     {
         InitializeComponent();
+        brandMotion = new StartupBrandMotion(this, clock);
         copyFeedbackTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(2) };
         copyFeedbackTimer.Tick += (_, _) =>
         {
@@ -37,13 +37,13 @@ public sealed partial class EditorStartupWindow : Window
         {
             motionPreferenceObserver ??= EditorMotionPreferences.Observe(this, allowed =>
             {
-                if (!allowed) StopLogoEntrance();
+                if (!allowed) brandMotion.Finish();
             });
-            StartLogoEntrance();
+            brandMotion.Play();
         };
         DetachedFromVisualTree += (_, _) =>
         {
-            StopLogoEntrance();
+            brandMotion.Finish();
             motionPreferenceObserver?.Dispose();
             motionPreferenceObserver = null;
         };
@@ -136,52 +136,7 @@ public sealed partial class EditorStartupWindow : Window
     internal void StopAnimation()
     {
         this.FindControl<LoadingDots>("StartupDots")!.IsActive = false;
-        StopLogoEntrance();
-    }
-
-    private void StopLogoEntrance()
-    {
-        var entrance = logoEntrance;
-        logoEntrance = null;
-        entrance?.Cancel();
-    }
-
-    private void StartLogoEntrance()
-    {
-        StopLogoEntrance();
-        var dots = this.FindControl<LoadingDots>("StartupDots")!;
-        if (windowClosed || !IsVisible || !IsEffectivelyEnabled || WindowState == WindowState.Minimized ||
-            !dots.IsActive || !dots.AnimationsEnabled || !EditorMotionPreferences.ClientAnimationsEnabled(this)) return;
-        logoEntrance = new CancellationTokenSource();
-        var animation = new NativeAnimation
-        {
-            Duration = TimeSpan.FromMilliseconds(180),
-            Easing = new CubicEaseOut(),
-            Children =
-            {
-                new KeyFrame { Cue = new Cue(0), Setters = { new Setter(OpacityProperty, .78d) } },
-                new KeyFrame { Cue = new Cue(1), Setters = { new Setter(OpacityProperty, 1d) } }
-            }
-        };
-        // Opacity is one by default and remains visible throughout. Startup never awaits
-        // this decorative entrance, so an already-ready editor can interrupt it immediately.
-        _ = RunLogoEntranceAsync(animation, logoEntrance);
-    }
-
-    private async Task RunLogoEntranceAsync(NativeAnimation animation, CancellationTokenSource entrance)
-    {
-        try { await animation.RunAsync(this.FindControl<Border>("BrandLogo")!, entrance.Token); }
-        catch (OperationCanceledException) when (entrance.IsCancellationRequested) { }
-        catch (Exception error)
-        {
-            // The logo's default visible state is the recovery for an unavailable animation.
-            System.Diagnostics.Trace.TraceWarning("MDA startup logo animation: {0}", error.GetType().Name);
-        }
-        finally
-        {
-            if (ReferenceEquals(logoEntrance, entrance)) logoEntrance = null;
-            entrance.Dispose();
-        }
+        brandMotion.Finish();
     }
 
     private void CloseClicked(object? sender, RoutedEventArgs args) => Close();

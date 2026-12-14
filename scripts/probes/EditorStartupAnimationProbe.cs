@@ -289,8 +289,9 @@ internal static class EditorStartupAnimationProbe
         Assert(OnAnyScreen(editor), "prepared editor is moved from its offscreen construction position onto a real screen");
         Assert(startupClosed && !startup!.IsVisible && !dots!.IsActive && ClockStopped(dots),
             "Ready closes the startup window and releases its loading animation clock");
-        Assert(typeof(EditorStartupWindow).GetField("logoEntrance", InstanceMembers)?.GetValue(startup) is null,
-            "Ready releases the startup logo entrance cancellation owner");
+        Assert(startup!.FindControl<Border>("BrandLogo") is { Child: null, Background: Avalonia.Media.ImageBrush { Source: not null } }
+            && startup.FindControl<StackPanel>("BrandSignature")?.Opacity == 1,
+            "Ready restores the complete static startup brand");
         var lifetime = desktop ?? throw new InvalidOperationException("The real desktop lifetime was lost during handoff.");
         Assert(lifetime.Windows.Count(value => value is EditorWindow or EditorStartupWindow) == 1
             && lifetime.Windows.Contains(editor), "no second product startup/editor window remains after handoff");
@@ -315,8 +316,9 @@ internal static class EditorStartupAnimationProbe
             "cancel closes the actual editor prepared before CreatingWorkspace");
         Assert(startupClosed && startup is { IsVisible: false } && dots is { IsActive: false } && ClockStopped(dots),
             "cancel closes startup and releases the real loading clock");
-        Assert(typeof(EditorStartupWindow).GetField("logoEntrance", InstanceMembers)?.GetValue(startup) is null,
-            "cancel releases the startup logo entrance cancellation owner");
+        Assert(startup!.FindControl<Border>("BrandLogo") is { Child: null, Background: Avalonia.Media.ImageBrush { Source: not null } }
+            && startup.FindControl<StackPanel>("BrandSignature")?.Opacity == 1,
+            "cancel restores the complete static startup brand");
         Assert(presented == 0 && (viewport is null || !viewport.HasChildWindow),
             "cancel before workspace creation does not initialize or strand a native viewport child");
         Assert(!Phases.Any(value => value.Phase is "Ready" or "Failed"), "cancel neither exposes Ready nor reports failure");

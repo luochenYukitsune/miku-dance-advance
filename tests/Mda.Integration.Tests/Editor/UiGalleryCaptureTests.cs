@@ -27,6 +27,51 @@ public sealed class UiGalleryCaptureTests : IAsyncDisposable
     private static CancellationToken Token => TestContext.Current.CancellationToken;
 
     [Fact]
+    public async Task CaptureStartup() => await session.Dispatch(() =>
+    {
+        if (Environment.GetEnvironmentVariable("MDA_UI_GALLERY_DIRECTORY") is not { Length: > 0 } output) return true;
+        string previous = EditorLocalization.CurrentLanguage;
+        string language = Environment.GetEnvironmentVariable("MDA_UI_GALLERY_LANGUAGE") ?? "zh-CN";
+        Directory.CreateDirectory(output);
+        var failures = new List<string>();
+        try
+        {
+            EditorLocalization.SetLanguage(language);
+            foreach (bool light in new[] { false, true })
+            {
+                string theme = light ? "light" : "dark";
+                var clock = new StartupFrameClock();
+                var window = new EditorStartupWindow(clock) { RequestedThemeVariant = light ? ThemeVariant.Light : ThemeVariant.Dark };
+                window.Show();
+                try
+                {
+                    foreach (int ms in new[] { 0, 420, 850, 1140, 1380, 1565, 1750, 1800, 5900 })
+                    {
+                        clock.Milliseconds = ms;
+                        using var frame = HeadlessTestHost.CaptureLayoutFrame(window);
+                        frame.Save(Path.Combine(output, $"startup-{theme}-{ms}-100.png"));
+                        // Sample the same visual tree at higher pixel densities without changing the desktop.
+                        foreach (int percent in new[] { 125, 150, 175, 200 })
+                        {
+                            double scale = percent / 100d;
+                            using var scaled = new Avalonia.Media.Imaging.RenderTargetBitmap(
+                                Avalonia.PixelSize.FromSize(window.ClientSize, scale), new Avalonia.Vector(96 * scale, 96 * scale));
+                            scaled.Render(window);
+                            scaled.Save(Path.Combine(output, $"startup-{theme}-{ms}-{percent}.png"));
+                        }
+                    }
+                }
+                catch (Exception error) { failures.Add($"{theme}-{clock.Milliseconds}: {error}"); }
+                finally { window.Close(); Dispatcher.UIThread.RunJobs(); }
+            }
+        }
+        finally { EditorLocalization.SetLanguage(previous); }
+        File.WriteAllLines(Path.Combine(output, "failures.txt"), failures);
+        Assert.Empty(failures);
+        return true;
+    }, Token);
+
+    [Fact]
     public async Task CaptureEveryWindow() => await session.Dispatch(async () =>
     {
         if (Environment.GetEnvironmentVariable("MDA_UI_GALLERY_DIRECTORY") is not { Length: > 0 } output) return true;

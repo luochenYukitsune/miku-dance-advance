@@ -1,5 +1,6 @@
 <Window xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:local="using:Mda.App"
         xmlns:controls="using:Mda.App.Controls"
         x:Class="Mda.App.EditorStartupWindow"
         Title="MDA · MikuDance Advance" Width="440" Height="284"
@@ -166,6 +167,11 @@
                             SourceRect="0%,25%,100%,46%" Stretch="Uniform" />
               </Border.Background>
             </Border>
+            <StackPanel Name="BrandSignature" Orientation="Horizontal" Spacing="6" Height="16"
+                        Margin="0,6,0,0" HorizontalAlignment="Center" IsHitTestVisible="False">
+              <TextBlock Text="Powered by" FontSize="12" LineHeight="16" Opacity="0.83" VerticalAlignment="Center" />
+              <local:YukioriHorizontal />
+            </StackPanel>
           </StackPanel>
           <Grid Name="StartupUpdateContent" IsVisible="False" Margin="20,16" RowDefinitions="Auto,Auto,*,Auto">
             <TextBlock Name="StartupUpdateTitle" Text="{DynamicResource Mda.Text.Update.Title}"
