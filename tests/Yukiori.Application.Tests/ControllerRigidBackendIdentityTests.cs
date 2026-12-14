@@ -175,6 +175,55 @@ public sealed class ControllerRigidBackendIdentityTests
         Assert.Throws<ObjectDisposedException>(() => controller.Advance(0, 0));
     }
 
+    [Theory]
+    [InlineData(false, "Disabled rigid backend cleanup failed: ")]
+    [InlineData(true, "Retired coupled world cleanup failed: ")]
+    public void CoupledRetirementReportsBothFailuresAfterCommit(bool replace, string prefix)
+    {
+        using var controller = Controller();
+        var old = new CoupledProbe { CleanupError = new IOException("world") };
+        controller.EnableCoupledPhysicsAt(old, 0);
+        var binding = Assert.Single(old.Bindings);
+        binding.CleanupError = new IOException("binding");
+        var before = controller.CleanupDiagnostics;
+        var next = replace ? new CoupledProbe() : null;
+
+        if (next is null) controller.DisablePhysics();
+        else controller.EnableCoupledPhysicsAt(next, 0);
+
+        Assert.Equal(replace, controller.PhysicsEnabled);
+        Assert.Equal(replace, controller.UsesCoupledSoftBodies);
+        Assert.False(controller.PhysicsFaulted);
+        controller.Advance(1, 1d / 120);
+        if (next is not null) Assert.Equal(1, next.Steps);
+        Assert.Empty(before);
+        string[] expected = [prefix + "binding", prefix + "world"];
+        Assert.Equal(expected, controller.CleanupDiagnostics);
+        Assert.Equal(expected, controller.Diagnostics.Where(note => note.StartsWith(prefix, StringComparison.Ordinal)));
+        controller.Dispose();
+        Assert.Equal((1, 1), (binding.Disposals, old.Disposals));
+        if (next is not null) Assert.Equal((1, 1), (Assert.Single(next.Bindings).Disposals, next.Disposals));
+    }
+
+    [Fact]
+    public void RetirementReadsOnlyCleanupRecordsOnceInDisposalOrder()
+    {
+        using var controller = Controller();
+        var first = new IOException("first");
+        var nested = new IOException("nested");
+        first.Data["vendor"] = new IOException("unrelated");
+        first.Data["Physics.CleanupException"] = nested;
+        nested.Data["Physics.CleanupException"] = first;
+        var old = new CoupledProbe { CleanupError = new IOException("last") };
+        controller.EnableCoupledPhysicsAt(old, 0);
+        Assert.Single(old.Bindings).CleanupError = first;
+
+        controller.DisablePhysics();
+
+        const string prefix = "Disabled rigid backend cleanup failed: ";
+        Assert.Equal(new[] { prefix + "first", prefix + "nested", prefix + "last" }, controller.CleanupDiagnostics);
+    }
+
     [Fact]
     public void CoupledBindingHasOneOwnerAcrossFailureResetDisableAndClose()
     {
@@ -251,6 +300,7 @@ public sealed class ControllerRigidBackendIdentityTests
     private sealed class Binding(bool fail) : ICharacterSoftBodyBinding
     {
         public int Disposals;
+        public Exception? CleanupError;
         public IReadOnlyList<string> Diagnostics => [];
         public void Initialize(IReadOnlyList<SoftBodyDefinition> definitions, ReadOnlySpan<Vector3> positions)
         {
@@ -260,7 +310,7 @@ public sealed class ControllerRigidBackendIdentityTests
         public IReadOnlyList<SoftBodySample> Sample() => [];
         public void SetFrozen(bool frozen) { }
         public void Rebase(Matrix4x4 delta) { }
-        public void Dispose() => Disposals++;
+        public void Dispose() { Disposals++; if (CleanupError is not null) throw CleanupError; }
     }
 
     private static CharacterAnimationController Controller()

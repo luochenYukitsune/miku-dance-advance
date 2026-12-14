@@ -426,7 +426,11 @@ public sealed partial class CharacterAnimationController : IDisposable
     private void Retire(IDisposable? owner, string context)
     {
         try { owner?.Dispose(); }
-        catch (Exception error) { physicsCleanupDiagnostics.Add(context + ": " + error.Message); }
+        catch (Exception error)
+        {
+            foreach (var failure in PhysicsCleanup.InDisposalOrder(error))
+                physicsCleanupDiagnostics.Add(context + ": " + failure.Message);
+        }
     }
 
     public void DisablePhysics()
