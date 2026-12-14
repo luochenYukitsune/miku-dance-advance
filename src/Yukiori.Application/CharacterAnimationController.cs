@@ -227,10 +227,11 @@ public sealed partial class CharacterAnimationController : IDisposable
         }
     }
 
-    /// <summary>Experimental. Sets one local bone override for subsequent samples, resets and advances.</summary>
+    /// <summary>Experimental. Sets one local bone layer for subsequent samples, resets and advances.</summary>
     /// <remarks>Use a finite weight in [0, 1]. Both motions use the base motion's clamped frame.
-    /// Weight 1 takes matching tracks directly. Translation offsets and shortest-arc
-    /// rotations blend before bone morphs, IK and physics. Visibility, IK switches, morphs and duration
+    /// Weight 1 takes matching override tracks directly. BoneMotionLayer.CreateAdditive instead
+    /// applies a weighted local difference to the current base, including during transitions.
+    /// Both modes run before bone morphs, IK and physics. Visibility, IK switches, morphs and duration
     /// stay with the base motion. Pass null or weight zero to clear. The last display stays readable
     /// until the next evaluation. Changing the layer alone neither resets nor advances physics.</remarks>
     /// <example>

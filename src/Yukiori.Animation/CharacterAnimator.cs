@@ -703,10 +703,13 @@ public sealed class CharacterAnimator
         if (options?.BoneLayer is not (var layer, var weight) || layer.Track(rig.Bones[index].Name) is not { } track)
             return EvaluateBaseBone(index, frame, transition, window);
 
-        var overlay = EvaluateTrack(track, frame, layer.CurveOwnership, window);
-        if (weight == 1) return overlay;
+        var reference = layer.Reference(track);
+        var overlay = EvaluateTrack(track, frame, layer.CurveOwnership, window, additive: reference.HasValue);
+        if (reference is null && weight == 1) return overlay;
         var source = EvaluateBaseBone(index, frame, transition, window);
-        return BlendLocal(source, overlay, weight, transitioning: transition is { IsBlending: true });
+        return reference is { } origin
+            ? AddLocal(source, overlay, origin, weight)
+            : BlendLocal(source, overlay, weight, transitioning: transition is { IsBlending: true });
     }
 
     private (Vector3 Translation, Quaternion Rotation) EvaluateBaseBone(int index, double frame,
@@ -739,8 +742,56 @@ public sealed class CharacterAnimator
         return (Vector3.Lerp(source.Translation, target.Translation, weight), rotation);
     }
 
-    private static (Vector3 Translation, Quaternion Rotation) EvaluateTrack(BoneTrack? track, double frame,
-        SegmentCurveOwnership ownership, OutsideParentTrackWindow? window)
+    private static (Vector3, Quaternion) AddLocal((Vector3 Translation, Quaternion Rotation) source,
+        (Vector3 Translation, Quaternion Rotation) layer, BoneLocalTransform reference, float weight)
+    {
+        // A finite pair of offsets can have a difference outside the float range.
+        static float Add(float value, float current, float origin, float weight)
+            => current == origin ? value : (float)(value + ((double)current - origin) * weight);
+
+        var translation = new Vector3(
+            Add(source.Translation.X, layer.Translation.X, reference.Translation.X, weight),
+            Add(source.Translation.Y, layer.Translation.Y, reference.Translation.Y, weight),
+            Add(source.Translation.Z, layer.Translation.Z, reference.Translation.Z, weight));
+        if (!AnimationValidation.Finite(translation))
+            throw new InvalidOperationException("The additive layer produced a non-finite translation.");
+
+        return (translation, ApplyAdditiveRotation(source.Rotation, reference.Rotation, layer.Rotation, weight));
+    }
+
+    // Both key interpolation and layer weighting use the same local arc. Select it once
+    // on conjugate(start) * end, before rounding the relative rotation back to floats.
+    private static Quaternion ApplyAdditiveRotation(Quaternion basis, Quaternion start, Quaternion end, float weight)
+    {
+        if (weight == 0 || start == end || start == -end) return basis;
+
+        double sx = start.X, sy = start.Y, sz = start.Z, sw = start.W;
+        double x = Sum(sw * end.X, -sx * end.W, sz * end.Y, -sy * end.Z);
+        double y = Sum(sw * end.Y, -sy * end.W, sx * end.Z, -sz * end.X);
+        double z = Sum(sw * end.Z, -sz * end.W, sy * end.X, -sx * end.Y);
+        double w = Sum(sw * end.W, sx * end.X, sy * end.Y, sz * end.Z);
+
+        // At exactly 180 degrees choose the axis with a positive first nonzero component.
+        double first = w != 0 ? w : x != 0 ? x : y != 0 ? y : z;
+        var delta = new Quaternion((float)x, (float)y, (float)z, (float)w);
+        delta = Quaternion.Normalize(first < 0 ? -delta : delta);
+        if (weight < 1) delta = Quaternion.Slerp(Quaternion.Identity, delta, weight);
+        return Quaternion.Normalize(basis * delta);
+
+        // Each float product is exact in double. Keep the low parts of the pair sums
+        // so cancellation cannot turn a small nonzero dot into a half-turn tie.
+        static double Sum(double a, double b, double c, double d)
+        {
+            static double Error(double a, double b, double sum)
+                => Math.Abs(a) >= Math.Abs(b) ? b - (sum - a) : a - (sum - b);
+
+            double ab = a + b, cd = c + d;
+            return (ab + cd) + (Error(a, b, ab) + Error(c, d, cd));
+        }
+    }
+
+    internal static (Vector3 Translation, Quaternion Rotation) EvaluateTrack(BoneTrack? track, double frame,
+        SegmentCurveOwnership ownership, OutsideParentTrackWindow? window, bool additive = false)
     {
         if (track is null || track.KeyArray.Length == 0) return (Vector3.Zero, Quaternion.Identity);
         var keys = track.KeyArray;
@@ -773,7 +824,11 @@ public sealed class CharacterAnimator
             Blend(a.Translation.X, b.Translation.X, curves.X.Evaluate(progress)),
             Blend(a.Translation.Y, b.Translation.Y, curves.Y.Evaluate(progress)),
             Blend(a.Translation.Z, b.Translation.Z, curves.Z.Evaluate(progress)));
-        var rotation = Quaternion.Normalize(Quaternion.Slerp(a.Rotation, b.Rotation, (float)curves.Rotation.Evaluate(progress)));
+        float t = (float)curves.Rotation.Evaluate(progress);
+        // A rounded endpoint must agree with the stored key, including for the next arc decision.
+        var rotation = additive
+            ? t == 1 ? b.Rotation : ApplyAdditiveRotation(a.Rotation, a.Rotation, b.Rotation, t)
+            : Quaternion.Normalize(Quaternion.Slerp(a.Rotation, b.Rotation, t));
         return (translation, rotation);
     }
 
