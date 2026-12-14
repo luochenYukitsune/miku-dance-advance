@@ -157,6 +157,104 @@ public sealed partial class MotionTransitionTests
         Assert.Throws<ObjectDisposedException>(() => actor.InterruptMotionTransition(A(), 3, 2));
     }
 
+    [Theory]
+    [InlineData(4, 4)]
+    [InlineData(5, 4.5)]
+    public void FractionalSpliceKeepsTheOldSideUntilTheExactMidpoint(int duration, double boundary)
+    {
+        using var actor = Load(A());
+        actor.SetMotionTransition(B(), durationFrames: 4);
+        // One ULP at 2 is half an ULP at either query. The exact midpoint lies between them.
+        actor.InterruptMotionTransition(A(), Math.BitIncrement(2d), (uint)duration);
+        actor.SampleAt(boundary);
+        Assert.False(actor.IsVisible);
+        Assert.Equal(3, actor.BoneWorldMatrices[Effector].Translation.Y, 6);
+        actor.SampleAt(Math.BitIncrement(boundary));
+        Assert.True(actor.IsVisible);
+        Assert.Equal(4, actor.BoneWorldMatrices[Effector].Translation.Y, 6);
+    }
+
+    [Fact]
+    public void AShiftedHardCutDoesNotPromoteTheNextIkKey()
+    {
+        using var actor = Load(A());
+        actor.SetMotionTransition(B(), durationFrames: 4);
+        actor.InterruptMotionTransition(A(), Math.BitIncrement(2d), 0, targetStartFrame: 1);
+        actor.SampleAt(4);
+        Assert.Equal(4, actor.BoneWorldMatrices[Effector].Translation.Y, 6);
+        actor.SampleAt(Math.BitIncrement(4d));
+        Assert.Equal(3, actor.BoneWorldMatrices[Effector].Translation.Y, 6);
+    }
+
+    [Fact]
+    public void DurationRoundsUpTheSpliceBeforeAddingWholeFrames()
+    {
+        using var actor = Load(A());
+        actor.SetMotionTransition(B(), durationFrames: 4);
+        actor.InterruptMotionTransition(A(), Math.BitIncrement(2d), 4);
+        Assert.Equal(11u, actor.DurationFrames);
+        actor.InterruptMotionTransition(A(), 3, uint.MaxValue - 3);
+        Assert.Equal(uint.MaxValue, actor.DurationFrames);
+        Assert.Throws<ArgumentOutOfRangeException>(() =>
+            actor.InterruptMotionTransition(A(), Math.BitIncrement(3d), uint.MaxValue - 3));
+        Assert.Equal(uint.MaxValue, actor.DurationFrames);
+    }
+
+    [Fact]
+    public void AShortSpliceOffsetSurvivesRoundingOfBothSumAndDifference()
+    {
+        using var actor = Load(Kick(8, 0), ImpulseModel());
+        var backend = new TrackingSharedBackend();
+        actor.EnablePhysicsAt(backend, 0);
+        actor.SetMotionTransition(Kick(8, 1));
+        // Start + 2 and 2 - Start both round to 2. The frozen source still owns frame 2.
+        actor.InterruptMotionTransition(Kick(8, .25f), Math.ScaleB(1d, -54), 4);
+        actor.Advance(2, 1d / 120);
+        Assert.Equal(Vector3.UnitX, Assert.Single(actor.MorphChannels.Impulses).TranslationVelocity);
+        Assert.Equal(0, backend.Bodies[0].Velocity.X);
+        actor.Advance(Math.BitIncrement(2d), 1d / 120);
+        Assert.Equal(.25f, backend.Bodies[0].Velocity.X);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(2)]
+    [InlineData(3)]
+    [InlineData(4)]
+    public void ImpulseTailIncludesOnlySamplesAtOrBeforeTheExactEnd(int k)
+    {
+        using var actor = Load(Kick(8, 0), ImpulseModel());
+        var backend = new TrackingSharedBackend();
+        actor.EnablePhysicsAt(backend, 0);
+        actor.SetMotionTransition(Kick(8, 1), durationFrames: 4);
+        actor.InterruptMotionTransition(Kick(3, .25f), 2 + Math.ScaleB(k, -51), 2, targetStartFrame: 1);
+        for (int j = 0; j <= 3; j++)
+        {
+            double frame = 4 + Math.ScaleB(j, -50);
+            actor.SampleAt(frame - .25);
+            actor.Advance(frame, 1d / 120);
+            // The request advances twice as many 2^-51 units per tick as the splice.
+            Assert.Equal(2 * j <= k ? .25f : 0, backend.Bodies[0].Velocity.X);
+            Assert.Equal(.25f, Assert.Single(actor.MorphChannels.Impulses).TranslationVelocity.X);
+        }
+    }
+
+    [Fact]
+    public void AnElapsedTimeRoundedDownToTheTailCannotKickAgain()
+    {
+        using var actor = Load(Kick(8, 0), ImpulseModel());
+        var backend = new TrackingSharedBackend();
+        actor.EnablePhysicsAt(backend, 0);
+        actor.SetMotionTransition(Kick(8, 1));
+        actor.InterruptMotionTransition(Kick(3, .25f), Math.BitDecrement(1d), 2, targetStartFrame: 1);
+        actor.SampleAt(2.75);
+        // The exact tail is below 3, even though 3 - Start rounds to 2.
+        actor.Advance(3, 1d / 120);
+        Assert.Equal(.25f, Assert.Single(actor.MorphChannels.Impulses).TranslationVelocity.X);
+        Assert.Equal(0, backend.Bodies[0].Velocity.X);
+    }
+
     [Fact]
     public void HeldImpulseRemainsVisibleWithoutKickingAgainOrResettingPhysics()
     {

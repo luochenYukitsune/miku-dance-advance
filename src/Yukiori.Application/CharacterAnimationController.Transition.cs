@@ -40,13 +40,25 @@ public sealed partial class CharacterAnimationController
     private sealed record Transition(BoundMotion Target, BoneMotionLayer Bones, double Start, uint Duration, uint Phase,
         uint EndFrame, FrozenBase? Source = null)
     {
+        // Compare frame with the exact sum Start + offset. Only a tie with the rounded
+        // sum is ambiguous. Subtracting the larger nonnegative addend from that sum is
+        // exact (Sterbenz's lemma), so the smaller addend decides which side we are on.
+        private int CompareBoundary(double frame, double offset)
+        {
+            double boundary = Start + offset;
+            if (frame != boundary) return frame.CompareTo(boundary);
+            return Start >= offset
+                ? (frame - Start).CompareTo(offset)
+                : (frame - offset).CompareTo(Start);
+        }
+
         // Select by time: the float weight may round to 0.5 just before the midpoint.
-        internal bool UsesTarget(double frame) => frame >= Start + Duration * 0.5;
+        internal bool UsesTarget(double frame) => CompareBoundary(frame, Duration * 0.5) >= 0;
 
         // Compare on the original timeline. Adding Phase to a fractional sample can round
         // the first instant past the end back onto the last key.
         internal bool CanApplyImpulse(double frame, BoundMotion source)
-            => UsesTarget(frame) ? frame <= Start + (Target.Duration - Phase)
+            => UsesTarget(frame) ? CompareBoundary(frame, Target.Duration - Phase) <= 0
                 : (Source is null || frame < Start) && frame <= source.Duration;
 
         internal FrozenBase? HeldAt(double frame) => frame >= Start && !UsesTarget(frame) ? Source : null;
@@ -58,7 +70,7 @@ public sealed partial class CharacterAnimationController
             // Count whole frames from the splice. Compare the absolute key boundary before
             // adding Phase so rounding cannot promote the instant just before a switch.
             double whole = Math.Floor(frame) - Math.Floor(Start);
-            if (frame < Start + whole) whole--;
+            if (CompareBoundary(frame, whole) < 0) whole--;
             return (uint)Math.Min(Phase + whole, Target.Duration);
         }
 
@@ -143,7 +155,9 @@ public sealed partial class CharacterAnimationController
         uint length = Math.Max(durationFrames, motion.Duration - targetStartFrame);
         if (startFrame > uint.MaxValue - length)
             throw new ArgumentOutOfRangeException(nameof(startFrame), "The transition timeline exceeds the source frame range.");
-        return new(motion, new(clip), startFrame, durationFrames, targetStartFrame, (uint)Math.Ceiling(startFrame + length));
+        // The length is integral. Round up before adding it so a fractional start cannot disappear.
+        uint endFrame = (uint)Math.Ceiling(startFrame) + length;
+        return new(motion, new(clip), startFrame, durationFrames, targetStartFrame, endFrame);
     }
 
     private void ReplaceTransition(Transition? next)
