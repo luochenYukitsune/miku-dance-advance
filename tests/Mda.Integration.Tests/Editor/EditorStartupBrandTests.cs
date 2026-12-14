@@ -7,6 +7,8 @@ using Avalonia.Headless;
 using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.Media;
+using Avalonia.Media.Imaging;
+using Avalonia.Platform;
 using Avalonia.Styling;
 using Mda.App;
 using Mda.App.Controls;
@@ -74,25 +76,38 @@ public sealed class EditorStartupBrandTests : IAsyncDisposable
                 using var frame = HeadlessTestHost.CaptureLayoutFrame(window);
                 Assert.Equal(1, signature.Opacity);
                 using var pixels = frame.Lock();
-                Assert.Equal(32, pixels.Format.BitsPerPixel);
                 Assert.Equal(440, pixels.Size.Width);
                 Assert.Equal(284, pixels.Size.Height);
                 // Sample the whole central surface, excluding title and independently moving busy dots.
-                int[] result = new int[440 * 222];
-                for (int y = 0; y < 222; y++)
-                    Marshal.Copy(pixels.Address + (32 + y) * pixels.RowBytes, result, y * 440, 440);
-                return result;
+                return ReadRows(pixels, 32, 222);
             }
 
             var settled = BrandAt(3200);
+            // The crop starts at (0, 32) on the window border. Check an interior blank
+            // against a known gap between the stripes before inspecting the sweep.
+            static int Index(int x, int y) => (y - 32) * 440 + x;
+            int background = settled[Index(30, 50)];
+            int gap = Index(228, 92);
+            Assert.NotEqual(settled[0], background);
+            Assert.Equal(background, settled[gap]);
+
+            IEnumerable<int> LitGaps(int[] frame)
+            {
+                for (int i = 0; i < settled.Length; i++)
+                {
+                    if (settled[i] == frame[i]) continue;
+                    Assert.InRange(i / 440 + 32, 63, 162);
+                    Assert.InRange(i % 440, 70, 369);
+                    if (settled[i] == background) yield return i;
+                }
+            }
+
             var sweep = BrandAt(4400);
             Assert.NotEqual(settled, sweep);
-            for (int i = 0; i < settled.Length; i++)
-            {
-                if (settled[i] == sweep[i]) continue;
-                Assert.InRange(i / 440 + 32, 63, 162);
-                Assert.NotEqual(settled[0], settled[i]); // No light in the transparent gaps.
-            }
+            Assert.Empty(LitGaps(sweep));
+            var leak = (int[])sweep.Clone();
+            leak[gap] = -1; // One opaque white pixel must be detected in either theme.
+            Assert.Equal(gap, Assert.Single(LitGaps(leak)));
             Assert.Equal(settled, BrandAt(5900));
             Assert.Equal(sweep, BrandAt(7600));
             Assert.True(window.FindControl<LoadingDots>("StartupDots")!.IsActive);
@@ -103,6 +118,64 @@ public sealed class EditorStartupBrandTests : IAsyncDisposable
         }
         finally { window.Close(); }
     }, Token);
+
+    [Theory]
+    [InlineData(1.0)]
+    [InlineData(1.25)]
+    [InlineData(1.5)]
+    [InlineData(1.75)]
+    [InlineData(2.0)]
+    public async Task SweepPreservesTransparentLogoPixels(double scale) => await session.Dispatch(() =>
+    {
+        var clock = new StartupFrameClock();
+        var window = new EditorStartupWindow(clock);
+        var logo = window.FindControl<Border>("BrandLogo")!;
+        window.Show();
+        try
+        {
+            // Render the logo alone at a device-pixel origin, without window background
+            // blending or the fractional offset introduced by scaling a 1x window.
+            int[] LogoPixels()
+            {
+                using var frame = HeadlessTestHost.CaptureLayoutFrame(window);
+                var size = PixelSize.FromSize(logo.Bounds.Size, scale);
+                using var target = new RenderTargetBitmap(size, new Vector(96 * scale, 96 * scale));
+                target.Render(logo);
+                using var stream = new MemoryStream();
+                target.Save(stream);
+                stream.Position = 0;
+                using var bitmap = WriteableBitmap.Decode(stream);
+                using var pixels = bitmap.Lock();
+                Assert.Equal(size, pixels.Size);
+                return ReadRows(pixels, 0, size.Height);
+            }
+
+            clock.Milliseconds = 3200;
+            var still = LogoPixels();
+            Assert.Contains(0, still);
+            foreach (int ms in new[] { 4200, 4400, 4600 })
+            {
+                clock.Milliseconds = ms;
+                var lit = LogoPixels();
+                Assert.NotEqual(still, lit);
+                for (int i = 0; i < still.Length; i++)
+                    if (still[i] != lit[i]) Assert.NotEqual(0, still[i]);
+            }
+            window.StopAnimation();
+            Assert.Equal(still, LogoPixels());
+        }
+        finally { window.Close(); }
+    }, Token);
+
+    private static int[] ReadRows(ILockedFramebuffer pixels, int top, int height)
+    {
+        Assert.Equal(32, pixels.Format.BitsPerPixel);
+        int width = pixels.Size.Width;
+        var result = new int[width * height];
+        for (int y = 0; y < height; y++)
+            Marshal.Copy(pixels.Address + (top + y) * pixels.RowBytes, result, y * width, width);
+        return result;
+    }
 
     public static TheoryData<string, int> HandOffs
     {
