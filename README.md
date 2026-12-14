@@ -97,6 +97,10 @@ MikuDance Advance（简称 MDA）是一款运行在 **Windows 10/11 64 位（x64
 
 ---
 
+## 开发者入口
+
+从 [Yukiori 单角色 SDK](scripts/sdk/README.md) 生成本地 NuGet 包，或用[快速入门与公共契约](scripts/sdk/CONTRACT.md)在独立的 .NET 10 宿主中加载角色并读取姿态。插件作者请参阅 [API 3 迁移说明](docs/development/plugins/migration-and-troubleshooting.md)。
+
 ## 插件与安全提醒
 
 - 软件使用 **Plugin API 3**（不加载旧版 API 1、2 插件），三套官方画风以插件形式默认开启；第三方 `.zip` 插件可在 **“帮助 → 插件”** 导入并手动启用。

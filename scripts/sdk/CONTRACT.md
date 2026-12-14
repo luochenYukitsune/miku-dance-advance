@@ -1,0 +1,53 @@
+# Yukiori 单角色 SDK · 本地 1.0.0 契约
+
+适用 Windows x64、.NET 10 托管进程。一个控制器持有一个角色。多个实例可交错使用，宿主为每个实例分别保存源帧，隔离模型和后端，串行访问同一实例。MDA 继续在场景层管理多人、工程、时间轴、撤销和导出。实时宿主自己处理主循环、输入、事件、时间和对象寿命，无需启动 MDA 或创建工程。
+
+## 第一次运行
+
+在可信的本地 kit 目录打开 PowerShell。准备 x64 .NET SDK 10 和 Python 3.10+。选择检出之外的可写父目录，避免上级目录的 `Directory.Build.*`、`Directory.Packages.props` 和 `global.json` 干预。
+
+```powershell
+$run = Join-Path (Resolve-Path ..) ([guid]::NewGuid().ToString("N"))
+$env:ModernCacheRoot = Join-Path $run "cache"
+python -B -X utf8 -S ./verify.py (Join-Path $run "check")
+```
+
+默认输出 `Cpu 17 behavior, 9 expected rejections`。看 `check/results.json` 和 `check/build/Cpu/Cpu.csproj`。后者展示如何在 `net10.0`、`win-x64` 项目中只直接引用 `Yukiori.Application` 精确版本 `[1.0.0]`。还原源只有 kit 的 `feed`，保留全部传递依赖，包括关闭求解时仍需的 `Yukiori.Physics`。不需要编辑器、GPU 或外部素材。
+
+从 [Quickstart.cs](sample/Quickstart.cs) 的 `ReadPose` 开始。将 [Fixtures.cs](sample/Fixtures.cs) 生成的 PMX 和动作 A 作为两个流传入。外部时钟以 60 Hz 走一步，VMD 从第 1 帧到第 1.5 帧。根骨 X = 3，模型隐藏，材质漫反射纹理加数 X = 0.625。自有模型先检查骨骼和材质数量，按自己的索引映射读取。此例为了展示释放，读一次即关闭。持续播放请把控制器保留到角色退出。
+
+## 哪些入口可以依赖
+
+| 范围 | 本版边界 |
+|---|---|
+| 支持 · 单角色直调 | `Yukiori.Application.PmxCharacterLoader.Load` 的流入口，以及返回的 `CharacterAnimationController` 下表所列成员。入口的精确参数、默认值和类型见 [ContractV1.cs](sample/ContractV1.cs)。 |
+| 支持 · 可选独立刚体 | 控制器的刚体接管、禁用、失败恢复与释放。按 [Physics.cs](sample/Physics.cs) 分别用 Bepu 或 Bullet 创建新后端。每个实例独占一个，禁止跨实例借用或共享。 |
+| 宿主示例 | [CharacterHost.cs](sample/CharacterHost.cs) 的 `Pose`、`Switch`、源帧、拷贝及暂停策略只存在于样例。生成夹具、部署检查、插件宿主也由样例提供。 |
+| 实验 | [Modern.cs](sample/Modern.cs) 的 D3D12 硬件离屏采集、程序化构造模型、软体与耦合、共享世界、特殊绑定和其余未列明的公开成员均不在单角色兼容范围。 |
+| 内部实现 | 编辑器服务、场景调度、求解器绑定和缓存、渲染管线内部对象、打包与验证脚本不作为角色 API。插件另循 API 3。 |
+
+| 操作 | 调用与结果 |
+|---|---|
+| 读入 | `Load(pmx, vmd)` 返回未采样、未开物理的控制器。省略 VMD 或使用合法无键 VMD 得零时长。默认 ANSI 代码页 932。此入口不打开外部纹理。 |
+| 定位和复位 | `SampleAt(frame)` 支持小数绝对帧，范围 0 到 `uint.MaxValue`，重建该位置的物理起点。相同的复位姿态可复用。`ResetPhysics(0)` 强制从零复位，参数为整数帧。两者默认启用 IK 和表情。 |
+| 播放 | `Advance(frame, elapsedSeconds)` 传目标源帧和本次秒数。VMD 每秒 30 帧。帧须有限且非负，秒数在 0 到 86400 之间且有限（无物理或独立刚体）。刚体不能倒播，回跳用绝对定位。默认施加冲量，示例显式关闭。 |
+| 暂停和片尾 | 暂停读 `CurrentSample`，避免重复推进。动画局部帧钳在 `DurationFrames`，源帧继续由宿主保存。即使动画到尾，继续传正秒数仍可推进刚体。隐藏时 `IsVisible` 为假，求值仍可继续。 |
+| 读姿态 | `BoneWorldMatrices` 按 PMX 骨序给出角色空间内的骨世界矩阵，含求解结果。沿用模型单位和轴，Y 向上。`System.Numerics` 行向量，平移读 `Translation`。宿主另加场景变换。 |
+| 读表情与几何 | `MorphChannels.TextureFactors` 按材质读纹理因子。顶点变形看 `CurrentSample.Surface.Snapshot`，轮廓看 `CurrentSample.Outline`。这些是求值结果，不能当成按名称查询的原始表情权重。 |
+| 管理刚体 | 先看 `SupportsPhysics`，再 `EnablePhysicsAt(backend, frame)`。用 `PhysicsEnabled`、`PhysicsFaulted` 观察状态，`DisablePhysics()` 脱离刚体。读 `CleanupDiagnostics` 与 `Diagnostics` 区分清理和汇总信息，最终 `Dispose()`。 |
+
+## 所有权与失败恢复
+
+1. **输入和取消。** 从当前流位置读，先 PMX 后 VMD。成功和失败都由调用方关流，返回即可关。失败不保证回卷，重试前重新打开或定位。不可定位 PMX 需要可写临时目录。按信任范围设置 `pmxOptions.MaxInputBytes` 正字节预算，默认 10 GiB。同步入口没有取消令牌，宿主在调用之间检查取消，等在途调用返回再释放。
+2. **先准备后切换。** 保留自己的 PMX 副本与未钳位源帧。示例先加载候选并在同一源帧采样，失败释放候选并保留原片，成功才换引用并释放旧实例。A 在第 4 帧结束，源帧 5.5 切到 B 应得根骨 Y = 5.5。示例将源帧限制到可绝对定位的范围，换片不迁移物理历史。
+3. **读取和提交。** 只在成功后提交宿主时钟。首次完成前读 `CurrentSample` 抛 `InvalidOperationException`。保存已发布的骨、通道、表面和轮廓只读快照，后续采样、换片或释放不会使其失效。顶点可在首次读取时求值。不要修改底层数据，也不要假设延迟读取可并发。释放快照引用即可让托管内存回收。
+4. **区分输入与求解错误。** `PmxFormatException`、`VmdFormatException` 可看 `Field`、`Offset`。零字节 VMD 属于损坏输入。非空动作没有可用角色轨道会抛 `NotSupportedException`。非法时间抛 `ArgumentOutOfRangeException`。推进失败保留上次完整显示。若 `PhysicsFaulted`，连零秒推进也要等绝对采样或复位成功后再试。
+5. **移交与退役。** 已释放控制器、空后端、当前后端别名在接管前拒绝。别名仍归原控制器。向有效控制器传入全新后端后，即使帧校验或初始化失败也由控制器清理候选。保留旧后端和已提交状态，改用另一全新对象重试。提交前以原异常和栈为准，附加清理异常见 `Exception.Data["Physics.CleanupException"]` 及连续的 `.1`、`.2` 等键，可能嵌套。
+6. **关闭。** 成功换绑或禁用后旧对象的退役错误进入 `CleanupDiagnostics`，按清理顺序记录，同一次退役中相同异常对象只记一次，汇总 `Diagnostics` 会按文本去重。不要据此回滚或重交。先停推进和读回，释放宿主渲染会话，再关闭控制器。控制器尝试释放全部持有者并抛第一个关闭错误，重复关闭无操作。不要另行释放已移交的后端。关闭后采样抛 `ObjectDisposedException`。
+
+## 选件、版本与迁移
+
+- 只有 kit 含相应包时才追加 `--also Bepu Bullet Plugin`，可按需选其中一项。Bepu 使用托管依赖，Bullet 需要匹配的 x64 `mmd_bullet.dll`。另选 `Modern` 需要 DXC 与 D3D12 硬件，串行运行，示例以自制材质采集 65×65 RGBA8。缺包先检查还原源和 NU1101。示例宿主发现部署缺件或摘要不符会在调用前报 `REJECT` 并退出 20，重新部署整组匹配文件。不要从编辑器目录补 DLL。
+- 本地 1.0.0 以列出的 C# 源码调用、签名及可观察行为作为升级基线。升级时替换整套包，在干净目录重新编译并重放旧场景。兼容更新须保留旧调用与默认值。破坏变更需显式区分契约版本、记录迁移步骤并保留旧预期作对照。未承诺任意程序集免重编替换、全部公开类型的二进制兼容或跨后端逐位一致。
+- MDA 插件版本与角色包独立。API 1、2 和引用旧 `Mmd.Modern.Plugins.Contracts` 的二进制不能直接加载。入口与用到契约的私有依赖改引 `Yukiori.Plugins.Contracts` 3.0.0 后重编。清单写 `apiVersion: 3`，核对入口类型、最低宿主版本和能力，保留 ID 与工程扩展键，不附带契约 DLL。保留缺插件时可安全往返的工程数据，重新确认启用授权。[Plugin.cs](sample/Plugin.cs) 展示可信插件执行、停用和卸载请求。
+- 本地验证沿用现行许可和第三方声明，不公开发包。Native AOT、裁剪、原生常驻宿主的跨线程回调与动态加载均未验证。可收集加载上下文收到卸载请求不保证立即回收，也不隔离崩溃。需要硬隔离时另行验证独立进程和通信边界。

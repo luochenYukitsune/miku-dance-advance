@@ -2,6 +2,8 @@
 
 适用于 Windows x64、.NET SDK 10 与 Python 3.10+ 标准库。示例用内存生成的 PMX、VMD。默认只引用 `Yukiori.Application`，不启动编辑器、图形设备或物理求解器。所有包仅供本地验证，保留现行许可。不要上传到包源或用作发行附件。
 
+已有 kit 时，直接阅读随附的[单角色契约与快速入门](CONTRACT.md)。[最小 C# 示例](sample/Quickstart.cs)使用外部时钟读取根骨、显隐和材质表情。插件作者另见 [API 3 迁移与排错](../../docs/development/plugins/migration-and-troubleshooting.md)。
+
 ## 生成本地源
 
 在源码根运行。预先按[构建说明](../../docs/development/build.md)准备便携 SDK，并让 `NUGET_PACKAGES` 指向含锁定版本原始 nupkg 的生产缓存，`ModernCacheRoot` 指向检出之外的工作目录。脚本只从这些原包建立离线源，使用现有项目和锁定还原，打包时核对 Release DLL。每轮使用新目录。
@@ -23,9 +25,17 @@ $env:ModernCacheRoot = Join-Path $run "cache"
 python -B -X utf8 -S ./verify.py (Join-Path $run "check")
 ```
 
-在 `check/build` 生成外部项目，每个项目从空缓存只向 `kit/feed` 还原。核对 `project.assets.json`、`.deps.json`、包及 DLL 摘要，再用独立空缓存运行 `check/run` 中的部署副本。查看 `check/results.json` 的包、资产、加载版本、轨迹及预期拒绝，命令和进程输出见 `cache/consumer/*/commands.log`。任何意外结果都会非零退出。默认应得到 15 项行为和 9 项预期拒绝。
+在 `check/build` 生成外部项目，每个项目从空缓存只向 `kit/feed` 还原。核对 `project.assets.json`、`.deps.json`、包及 DLL 摘要，再用独立空缓存运行 `check/run` 中的部署副本。查看 `check/results.json` 的包、资产、加载版本、轨迹及预期拒绝，命令和进程输出见 `cache/consumer/*/commands.log`。任何意外结果都会非零退出。默认应得到 17 项行为和 9 项预期拒绝。
 
 [CharacterHost.cs](sample/CharacterHost.cs) 示范每个实例保留自己的模型副本和源帧，借用输入流。先用 `PmxCharacterLoader.Load` 读入，再按源帧采样新控制器。两步都成功后才替换并释放原控制器。旧片在 4 帧结束时，源帧 5.5 切到新片应得到根骨 Y = 5.5。失败不改旧姿态。已发布快照在控制器释放后仍能首次读取顶点。示例按实例串行调用，不管理多人场景，也不在换片时迁移物理状态。
+
+## 兼容检查
+
+[构建工作流](../../.github/workflows/build.yml)在 Windows 编译任务中选跑 CPU、Bepu、Bullet 和 Plugin。生产者从锁定还原取得原始依赖，另外打包。消费项目在运行器临时目录创建，只读本地源。每个部署副本在独立进程启动，核对实际加载的映像。工作流不上传 kit，也不运行 Modern 硬件示例。
+
+- P01–P09 检查流、时间、变形、失败与快照，H01–H06 检查宿主换片、重试和实例隔离。固定夹具摘要和手算预期保存在 [Cpu.cs](sample/Cpu.cs)。
+- C01 用[手写的 1.0.0 基线](sample/ContractV1.cs)检查公共方法、属性读取、参数名和默认值。比如把 `Advance` 的 `applyImpulses` 默认值改为 `false`，旧调用仍可能编译，但 C01 必须失败。禁止从待验 DLL 自动刷新预期。C02 实际运行入门示例。
+- 两种刚体后端均验证活动对象别名拒绝、候选失败释放与继续推进。提交前首因和提交后退役多错另由 [Application 测试](../../tests/Yukiori.Application.Tests/ControllerRigidBackendIdentityTests.cs)做故障注入。
 
 ## 选跑
 
