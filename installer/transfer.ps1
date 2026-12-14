@@ -36,7 +36,14 @@ function Get-PayloadPath([string]$Root, [string]$Name) {
 }
 
 function Get-Digest([string]$Path) {
-    return (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash
+    # Setup can inherit a module path where Windows PowerShell cannot find Get-FileHash.
+    $stream = [IO.File]::OpenRead($Path)
+    try {
+        $sha256 = [Security.Cryptography.SHA256]::Create()
+        try {
+            return [BitConverter]::ToString($sha256.ComputeHash($stream)).Replace('-', '')
+        } finally { $sha256.Dispose() }
+    } finally { $stream.Dispose() }
 }
 
 function Read-Payload([string]$Manifest, [string]$Version, [bool]$Incoming, [bool]$WithClassic) {

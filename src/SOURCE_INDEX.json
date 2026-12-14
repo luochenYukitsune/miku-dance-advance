@@ -1,6 +1,6 @@
 ﻿{
     "schemaVersion":  1,
-    "generatedAtUtc":  "2026-12-14T05:12:00.8449725Z",
+    "generatedAtUtc":  "2026-12-14T06:02:45.5834994Z",
     "repositoryRoot":  ".",
     "productModules":  [
                            "MMD核心",
@@ -25517,8 +25517,8 @@
                                 "project":  "Mda.App",
                                 "role":  "product-support",
                                 "productModule":  "GUI",
-                                "bytes":  16156,
-                                "sha256":  "4a0ae2e0c9b8db1c348638c81095733186ca78bec4ad9fd3f62d041476acddab"
+                                "bytes":  16468,
+                                "sha256":  "58a81e8341d9092e285694328ed7d28df6b4f03307149210c7ae11b49e7e34c6"
                             },
                             {
                                 "path":  "native/Mmd.Modern.Bullet.SoftBody/LICENSE.Bullet.txt",
@@ -26260,8 +26260,8 @@
                                 "project":  "Mda.App",
                                 "role":  "verification-only",
                                 "productModule":  "GUI",
-                                "bytes":  17605,
-                                "sha256":  "d1d14198f822470d418424b178c9a0539d06586af5272eb4e50df44e2e95c70f"
+                                "bytes":  19161,
+                                "sha256":  "b8270ee572e8ce470f98427c08fae2fdfc124f7f8b1401fb764708fc15c4abb8"
                             },
                             {
                                 "path":  "scripts/update-source-index.ps1",

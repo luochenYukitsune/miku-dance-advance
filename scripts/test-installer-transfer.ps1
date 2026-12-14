@@ -119,6 +119,39 @@ function Test-Case([string]$Name, [scriptblock]$Body) {
     Write-Output "PASS $Name"
 }
 
+Test-Case digest {
+    $path = "$workspace\hash [sample].bin"
+    Write-Text $path ''
+    Assert-That ((Get-Digest $path) -ceq 'E3B0C44298FC1C149AFBF4C8996FB92427AE41E4649B934CA495991B7852B855') 'empty SHA256'
+    Write-Text $path 'abc'
+    Assert-That ((Get-Digest $path) -ceq 'BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD') 'abc SHA256'
+    $locked = [IO.File]::Open($path, 'Open', 'Read', 'None')
+    try {
+        try { Get-Digest $path; throw 'Accepted an unreadable file' }
+        catch [IO.IOException] {}
+    } finally { $locked.Dispose() }
+    [IO.File]::Delete($path)
+    try { Get-Digest $path; throw 'Accepted a missing file' }
+    catch [IO.FileNotFoundException] {}
+}
+Test-Case withoutFileHash {
+    New-Fixture withoutFileHash -Modern
+    # Setup may inherit a module path without the Windows PowerShell hash function.
+    # Only shadow it after building the independent manifest.
+    function Get-FileHash { throw 'Unexpected dependency on Get-FileHash' }
+    Run-Step Prepare
+    Run-Step Rollback
+    Assert-That ([IO.File]::ReadAllText("$old\Mmd.Modern.App.exe") -ceq 'Mmd.Modern.App.exe-1.0.0') 'rollback entry'
+    Run-Step Prepare
+    Finish-Install -StageOnly
+    Write-Text "$to\Mda.App.exe" 'changed'
+    Expect-Error { Run-Step Verify } 'Incomplete install: Mda\.App\.exe'
+    Expect-Error { Run-Step Commit } 'Incomplete install: Mda\.App\.exe'
+    Assert-That ($null -ne $memory.value) 'discarded pending state'
+    Write-Text "$to\Mda.App.exe" 'Mda.App.exe-2.0.0'
+    Run-Step Prepare
+    Finish-Install
+}
 Test-Case fresh { New-Fixture fresh ''; Run-Step Prepare; Finish-Install }
 Test-Case legacy { New-Fixture legacy; Run-Step Prepare; Finish-Install }
 Test-Case addClassic {
