@@ -1,8 +1,8 @@
 # The same component manifest is read by Inno Setup at compile time.
-$installerComponentManifest = Join-Path $PSScriptRoot '../installer/components.ini'
+param([string]$InstallerComponentManifest = (Join-Path $PSScriptRoot '../installer/components.ini'))
 $installerComponentSections = @{}
 $installerSection = $null
-foreach ($line in Get-Content -LiteralPath $installerComponentManifest -Encoding UTF8) {
+foreach ($line in Get-Content -LiteralPath $InstallerComponentManifest -Encoding UTF8) {
     if ($line -match '^\[([A-Za-z]+)\]$') {
         $installerSection = @{}
         $installerComponentSections[$Matches[1]] = $installerSection
@@ -24,6 +24,12 @@ $script:classicComponentRequiredFiles = @(
     foreach ($name in $classicHostFiles) { "$classicHostDirectory/$name" }
 )
 $script:mikuDanceStudioNotice = $installerComponentSections.Shared.MikuDanceStudioNotice
+
+# Never ship a second editor entry from a reused publish directory.
+function Test-ExcludedEditorBinary([string]$FileName) {
+    return $FileName -match '^Mmd\.Modern\..+\.(exe|dll|deps\.json|runtimeconfig\.json)$' -or
+        $FileName -match '^(Mmd\.Modern|Yukiori|Mda)\.(Demo|Smoke)\.'
+}
 
 function Get-InstallerFileComponent([string]$RelativePath) {
     $relative = $RelativePath.Replace('\', '/')

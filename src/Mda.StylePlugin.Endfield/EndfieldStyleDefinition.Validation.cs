@@ -1,5 +1,5 @@
 using System.Numerics;
-using Mmd.Modern.Plugins.Contracts;
+using Yukiori.Plugins.Contracts;
 
 namespace Mda.StylePlugin.Endfield;
 

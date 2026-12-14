@@ -4,12 +4,12 @@ using System.Runtime.Versioning;
 using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Serialization;
-using Mmd.Modern.App;
-using Mmd.Modern.Application;
-using Mmd.Modern.Core;
-using Mmd.Modern.Rendering.D3D12;
-using Mmd.Modern.ViewOutput;
-using Mmd.Modern.ViewOutput.D3D12;
+using Mda.App;
+using Yukiori.Application;
+using Yukiori.Core;
+using Yukiori.Rendering.D3D12;
+using Yukiori.ViewOutput;
+using Yukiori.ViewOutput.D3D12;
 
 [assembly: SupportedOSPlatform("windows")]
 
@@ -41,7 +41,8 @@ internal static class EditorPublishedRuntimeProbe
             foreach (string variable in Variables)
                 Require(Environment.GetEnvironmentVariable(variable) is null, $"Child process has no {variable} override");
             Require(Path.GetFullPath(typeof(EditorPreviewCapabilities).Assembly.Location)
-                .Equals(Path.Combine(payload, "Mmd.Modern.App.dll"), StringComparison.OrdinalIgnoreCase), "Editor capabilities execute the published App assembly");
+                .Equals(Path.Combine(payload, "Mda.App.dll"), StringComparison.OrdinalIgnoreCase), "Editor capabilities execute the published App assembly");
+            EditorProductAssembly.ResolveRequired();
             Require(EditorOptionalRuntimeProbe.Main([Path.Combine(output, "path-contracts")]) == 0, "Optional runtime installation path contracts pass");
             paths = EditorOptionalRuntimePaths.Resolve();
             Require(paths.Failures.Count == 0, "App-local resolution has no invalid overrides");
@@ -59,9 +60,18 @@ internal static class EditorPublishedRuntimeProbe
         catch (Exception error) { failure = error.ToString(); Console.Error.WriteLine(error); }
         finally
         {
-            var assemblies = AppDomain.CurrentDomain.GetAssemblies().Where(a => !a.IsDynamic && a.GetName().Name?.StartsWith("Mmd.Modern.", StringComparison.Ordinal) == true)
-                .Select(a => new { name = a.GetName().Name, identity = a.FullName, file = Identity(a.Location), published = UnderPayload(a.Location) }).ToArray();
-            if (assemblies.Any(a => !a.published)) failure ??= "A product assembly loaded outside the isolated published payload.";
+            EditorProductAssembly[] loaded = [];
+            try
+            {
+                loaded = EditorProductAssembly.Capture();
+                var hashes = EditorProductAssembly.ReadManifest(payload, Path.Combine(output, "published-payload-before.json"));
+                EditorProductAssembly.Verify(loaded, payload, hashes);
+                Checks.Add("Required product assemblies present and all paths and SHA256 match the isolated published payload");
+            }
+            catch (Exception error) { failure ??= error.ToString(); Console.Error.WriteLine(error); }
+            var assemblies = loaded.Select(a => new { name = a.Name, identity = a.Identity,
+                file = new { path = a.Location, bytes = new FileInfo(a.Location).Length, sha256 = a.Sha256 },
+                published = UnderPayload(a.Location) }).ToArray();
             Write("published-runtime-report.json", new { schemaVersion = 1, passed = failure is null, failure, checks = Checks,
                 pathsOnly, scope = pathsOnly ? "Staged app-local paths only; no device or native runtime execution."
                     : "Published app-local capability queries and capture frames; normal EXE, HWND presentation and install lifecycle require separate acceptance.",

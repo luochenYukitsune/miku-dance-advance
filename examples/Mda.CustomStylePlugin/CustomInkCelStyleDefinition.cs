@@ -1,12 +1,12 @@
 using System.Collections.ObjectModel;
 using System.Numerics;
 using System.Text;
-using Mmd.Modern.Plugins.Contracts;
+using Yukiori.Plugins.Contracts;
 
 namespace Mda.CustomStylePlugin;
 
 /// <summary>
-/// Reference third-party Modern V2 rendering style ("custom-ink-cel") built exclusively on <c>Mmd.Modern.Plugins.Contracts</c>.
+/// Reference third-party Modern V2 rendering style ("custom-ink-cel") built exclusively on <c>Yukiori.Plugins.Contracts</c>.
 /// Demonstrates procedural inline LUT textures, tunable style-wide parameters, per-material custom modes,
 /// constant buffer packing with <see cref="StyleConstantBufferBuilder"/>, and modular DXC SM 6.0+ <c>.hlsli</c> shaders.
 /// </summary>

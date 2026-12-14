@@ -1,6 +1,6 @@
 using System.Diagnostics;
 
-namespace Mmd.Modern.Physics;
+namespace Yukiori.Physics;
 
 // Compiled only into the benchmark's isolated copy of the physics assembly.
 internal static class StepTimingProbe

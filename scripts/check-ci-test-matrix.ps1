@@ -5,7 +5,7 @@ $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 
 $repoRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
-$slnxPath = Join-Path $repoRoot 'Mmd.Modern.slnx'
+$slnxPath = Join-Path $repoRoot 'Yukiori.slnx'
 $workflowPath = Join-Path $repoRoot '.github/workflows/build.yml'
 
 if (-not (Test-Path -LiteralPath $slnxPath -PathType Leaf)) {
@@ -131,7 +131,7 @@ foreach ($entry in $matrixEntries) {
         if (-not (Test-Path -LiteralPath $expectedCsproj -PathType Leaf)) {
             $errors.Add("Matrix entry '$project' does not exist at tests/$project/$project.csproj")
         } elseif (-not $slnxTestProjects.Contains($project)) {
-            $errors.Add("Matrix entry '$project' is not declared as an <IsTestProject>true</IsTestProject> project in Mmd.Modern.slnx")
+            $errors.Add("Matrix entry '$project' is not declared as an <IsTestProject>true</IsTestProject> project in Yukiori.slnx")
         }
     }
 }

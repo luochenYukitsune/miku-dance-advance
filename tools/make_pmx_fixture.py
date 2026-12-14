@@ -27,7 +27,7 @@ import struct
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-FIXTURE_REL = Path("tests/Mmd.Modern.Formats.Tests/Fixtures/rich-w1-uv4.pmx")
+FIXTURE_REL = Path("tests/Yukiori.Formats.Tests/Fixtures/rich-w1-uv4.pmx")
 JSON_REL = Path("artifacts/formats/pmx-fixture.json")
 
 # PMX index widths used by this fixture. Real corpus files cover 1-byte widths.

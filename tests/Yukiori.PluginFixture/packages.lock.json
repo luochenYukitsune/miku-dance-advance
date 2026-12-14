@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "dependencies": {
+    "net10.0": {
+      "yukiori.pluginfixture.privatedependency": {
+        "type": "Project"
+      },
+      "yukiori.plugins.contracts": {
+        "type": "Project"
+      }
+    }
+  }
+}

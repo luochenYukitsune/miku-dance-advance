@@ -27,23 +27,23 @@
 
 | 问题 | 位置 | 说明 |
 |---|---|---|
-| UI 线程推进播放 | `src/Mmd.Modern.App/EditorShellWorkspace.cs:11`、`:243-267` | 16ms `DispatcherTimer`，`PlaybackTick` 里调用 `session.AdvancePreview` |
-| UI 线程取快照 | `src/Mmd.Modern.App/EditorViewportHost.cs:322-347`、`:521-528` | 等到交换链许可后，以 Background 优先级投递到 UI 线程执行 `CaptureRenderSnapshot` |
-| 只有 GI 能提前录制 | `src/Mmd.Modern.App/EditorViewportHost.cs:297-299` | `CanRecordAheadLocked` 要求硬件光追 GI，并且关闭时序超分 |
-| CPU 蒙皮、每帧新数组 | `src/Mmd.Modern.Animation/CharacterAnimator.cs:19-20`、`:288-306` | 每个顶点 32 字节；3.2 万顶点以上才并行，默认 4 路 |
-| CPU 描边位置 | `src/Mmd.Modern.Rendering.D3D12/D3D12OutlinePositionCache.cs:30`、`:80` | 同引用可直接返回；宽度与模型基值一致时按变更范围检查，并可复用输出块 |
-| CPU 包围盒归约 | `src/Mmd.Modern.Rendering.D3D12/D3D12VisibilityBoundsCache.cs:306`、`:453` | 已有增量失效、稀疏扫描和按材质并行归约；用 `LastScannedIndices`、`LastRebuiltLeaves` 区分局部与整材质重算 |
-| GI 几何准备 | `src/Mmd.Modern.Rendering.D3D12/D3D12HardwareRayGi.cs:339`、`:373`、`:432` | 已支持从三角形缓冲在 GPU 上提取位置、CPU 备选路径及 BLAS refit。分别计量三角形属性上传、位置提取与加速结构构建 |
-| 每帧新建渲染目标 | `src/Mmd.Modern.Rendering.D3D12/D3D12FrameRenderer.cs:372-381` | 输出和深度每帧 `CreateCommittedResource`；Exposure、AlphaResolve、Diffusion、Fsr1、CharacterTemporalInputs 等 pass 也每帧新建资源和描述符堆 |
-| 每帧重建 SRV | `src/Mmd.Modern.Rendering.D3D12/D3D12FrameRenderer.cs:390-406` | 所有贴图的 SRV 每帧重新创建 |
-| 围栏轮询 | `src/Mmd.Modern.Rendering.D3D12/D3D12GpuRuntime.cs:248-256` | `Thread.Sleep(1)` 循环。实测围栏完成至 CPU 恢复的延迟分布，平台计时精度和系统负载都会影响结果 |
-| 单队列、单命令列表 | `src/Mmd.Modern.Rendering.D3D12/D3D12GpuRuntime.cs:204-207` | 一个 Direct 队列，3 个录制槽，每帧一条命令列表 |
-| 贴图无 mip | `src/Mmd.Modern.Rendering.D3D12/D3D12GpuCache.cs:222`、`:251` | `mipLevels:1` |
-| 导出串行 | `src/Mmd.Modern.ViewOutput/ExportCoordinator.cs:7`、`:93-102`；`src/Mmd.Modern.Application/OfflineFrameRunner.cs:132` | 一次只持有一帧 |
-| 同步读回、每帧分配 | `src/Mmd.Modern.Rendering.D3D12/D3D12FrameRenderer.cs:593`、`:622` | 每帧新建读回缓冲，提交后马上等待，再新分配 `byte[]` |
-| 编码管道逐行写 | `src/Mmd.Modern.ViewOutput.FFmpeg/FfmpegFrameSink.cs:45-60` | RGBA 原始数据，颜色空间转换交给 ffmpeg 在 CPU 上做 |
-| 着色器编译走进程 | `src/Mmd.Modern.Rendering.D3D12/DxcShaderCompiler.cs:207-224` | 有内存和磁盘缓存，但缓存未命中时每次编译都要启动一个进程 |
-| 贴图串行解码 | `src/Mmd.Modern.Formats/PmxSceneAdapter.cs:28` | 每个模型按顺序逐张加载贴图 |
+| UI 线程推进播放 | `src/Mda.App/EditorShellWorkspace.cs:11`、`:243-267` | 16ms `DispatcherTimer`，`PlaybackTick` 里调用 `session.AdvancePreview` |
+| UI 线程取快照 | `src/Mda.App/EditorViewportHost.cs:322-347`、`:521-528` | 等到交换链许可后，以 Background 优先级投递到 UI 线程执行 `CaptureRenderSnapshot` |
+| 只有 GI 能提前录制 | `src/Mda.App/EditorViewportHost.cs:297-299` | `CanRecordAheadLocked` 要求硬件光追 GI，并且关闭时序超分 |
+| CPU 蒙皮、每帧新数组 | `src/Yukiori.Animation/CharacterAnimator.cs:19-20`、`:288-306` | 每个顶点 32 字节；3.2 万顶点以上才并行，默认 4 路 |
+| CPU 描边位置 | `src/Yukiori.Rendering.D3D12/D3D12OutlinePositionCache.cs:30`、`:80` | 同引用可直接返回；宽度与模型基值一致时按变更范围检查，并可复用输出块 |
+| CPU 包围盒归约 | `src/Yukiori.Rendering.D3D12/D3D12VisibilityBoundsCache.cs:306`、`:453` | 已有增量失效、稀疏扫描和按材质并行归约；用 `LastScannedIndices`、`LastRebuiltLeaves` 区分局部与整材质重算 |
+| GI 几何准备 | `src/Yukiori.Rendering.D3D12/D3D12HardwareRayGi.cs:339`、`:373`、`:432` | 已支持从三角形缓冲在 GPU 上提取位置、CPU 备选路径及 BLAS refit。分别计量三角形属性上传、位置提取与加速结构构建 |
+| 每帧新建渲染目标 | `src/Yukiori.Rendering.D3D12/D3D12FrameRenderer.cs:372-381` | 输出和深度每帧 `CreateCommittedResource`；Exposure、AlphaResolve、Diffusion、Fsr1、CharacterTemporalInputs 等 pass 也每帧新建资源和描述符堆 |
+| 每帧重建 SRV | `src/Yukiori.Rendering.D3D12/D3D12FrameRenderer.cs:390-406` | 所有贴图的 SRV 每帧重新创建 |
+| 围栏轮询 | `src/Yukiori.Rendering.D3D12/D3D12GpuRuntime.cs:248-256` | `Thread.Sleep(1)` 循环。实测围栏完成至 CPU 恢复的延迟分布，平台计时精度和系统负载都会影响结果 |
+| 单队列、单命令列表 | `src/Yukiori.Rendering.D3D12/D3D12GpuRuntime.cs:204-207` | 一个 Direct 队列，3 个录制槽，每帧一条命令列表 |
+| 贴图无 mip | `src/Yukiori.Rendering.D3D12/D3D12GpuCache.cs:222`、`:251` | `mipLevels:1` |
+| 导出串行 | `src/Yukiori.ViewOutput/ExportCoordinator.cs:7`、`:93-102`；`src/Yukiori.Application/OfflineFrameRunner.cs:132` | 一次只持有一帧 |
+| 同步读回、每帧分配 | `src/Yukiori.Rendering.D3D12/D3D12FrameRenderer.cs:593`、`:622` | 每帧新建读回缓冲，提交后马上等待，再新分配 `byte[]` |
+| 编码管道逐行写 | `src/Yukiori.ViewOutput.FFmpeg/FfmpegFrameSink.cs:45-60` | RGBA 原始数据，颜色空间转换交给 ffmpeg 在 CPU 上做 |
+| 着色器编译走进程 | `src/Yukiori.Rendering.D3D12/DxcShaderCompiler.cs:207-224` | 有内存和磁盘缓存，但缓存未命中时每次编译都要启动一个进程 |
+| 贴图串行解码 | `src/Yukiori.Formats/PmxSceneAdapter.cs:28` | 每个模型按顺序逐张加载贴图 |
 | 物理单线程 | `native/Mmd.Modern.Bullet/mmd_bullet.cpp:211` | `stepSimulation(seconds, 0)`，由托管侧按 120Hz 驱动 |
 | 运行时没有调优 | 全部 `*.csproj`、`Directory.Build.props` | 没有 GC 模式、线程优先级、计时器精度、ReadyToRun 等设置 |
 
@@ -176,7 +176,7 @@
 
 ### 5.8 ECS 试点与多核依赖
 
-**建议先试共享物理的运行时数据布局。** 场景已经使用 `Entry[]`。在 `SceneAnimationSession.Index(Guid)` 仍可见线性查找；`PrepareSharedBoundaryGraph` 已为一次固定时钟操作预建索引、父子顺序和绑定分组，`EvaluateSharedBoundary` 的耦合软体预览还会按角色筛选父绑定、查找父对象。先量这些操作在 120 Hz 边界出现的次数、分配和耗时。只有几个角色时，一次字典查找也可能比顺序扫描贵。[共享物理实现](../../src/Mmd.Modern.Application/SceneAnimationSession.SharedPhysics.cs)
+**建议先试共享物理的运行时数据布局。** 场景已经使用 `Entry[]`。在 `SceneAnimationSession.Index(Guid)` 仍可见线性查找；`PrepareSharedBoundaryGraph` 已为一次固定时钟操作预建索引、父子顺序和绑定分组，`EvaluateSharedBoundary` 的耦合软体预览还会按角色筛选父绑定、查找父对象。先量这些操作在 120 Hz 边界出现的次数、分配和耗时。只有几个角色时，一次字典查找也可能比顺序扫描贵。[共享物理实现](../../src/Yukiori.Application/SceneAnimationSession.SharedPhysics.cs)
 
 | 试验 | 实现范围 | 如何决定去留 |
 |---|---|---|
@@ -186,11 +186,11 @@
 
 已有 `PrepareInitialControllers` 和实验性的 `CompletePreviewLeavesParallel` 可提供并行与串行对照。自定义集合读取可能有副作用，初始化工厂也可修改后续角色；沿用现有资格检查、错误报告顺序和取消语义。预览可丢弃过时的显示快照，每一个物理步及离线输出帧仍须按序完成。Unity 的 archetype chunk 解释了连续存放相同组件的访问优势，Job 依赖解释了何时需要同步。这里分别用 B 和 C 验证这两种收益。[Unity Entities 数据布局](https://docs.unity3d.com/Packages/com.unity.entities@1.0/manual/concepts-archetypes.html) · [Unity Job 依赖](https://docs.unity3d.com/Manual/job-system-job-dependencies.html)
 
-**图形侧也可独立试一次小改动。** 从 `ModernV2Renderer.Record` 分开测量场景准备与各几何 pass 的 CPU 录制耗时。`RecordOpaqueBasePass` 已在 pass 入口绑定全局描述符表与帧常量缓冲区，并跳过相邻绘制间未变化的 PSO 和模板参考值；循环内仍调用 `BuildDrawConstants` 构造并上传每次绘制的常量。若常量构造是热点，先试在该 pass 内复用只依赖场景 `World` 的法线逆转置矩阵，保留矩阵不可逆时的单位矩阵回退及逐材质常量。预热 PSO 后，用含多材质、透明及描边的同一场景比较该 pass 的 CPU 录制耗时（含 P95）、常量上传字节数、绑定次数、draw 数及逐像素结果；保留材质提交、透明混合和描边顺序。GPU 时间主导时则先量各 pass 与依赖间隙，只有出现可重叠工作才试第 5.6 节的队列拆分。资源池按最后一次 GPU 使用退休的设计参考 D3D12 围栏，后续跨 pass 生命周期可参考 UE RDG。[V2 帧录制入口](../../src/Mmd.Modern.Rendering.D3D12/ModernV2/ModernV2Renderer.cs) · [V2 几何录制](../../src/Mmd.Modern.Rendering.D3D12/ModernV2/Passes/ModernV2GeometryPasses.cs) · [D3D12 资源与围栏](https://learn.microsoft.com/en-us/windows/win32/direct3d12/fence-based-resource-management) · [Unreal Render Dependency Graph](https://dev.epicgames.com/documentation/en-us/unreal-engine/render-dependency-graph-in-unreal-engine)
+**图形侧也可独立试一次小改动。** 从 `ModernV2Renderer.Record` 分开测量场景准备与各几何 pass 的 CPU 录制耗时。`RecordOpaqueBasePass` 已在 pass 入口绑定全局描述符表与帧常量缓冲区，并跳过相邻绘制间未变化的 PSO 和模板参考值；循环内仍调用 `BuildDrawConstants` 构造并上传每次绘制的常量。若常量构造是热点，先试在该 pass 内复用只依赖场景 `World` 的法线逆转置矩阵，保留矩阵不可逆时的单位矩阵回退及逐材质常量。预热 PSO 后，用含多材质、透明及描边的同一场景比较该 pass 的 CPU 录制耗时（含 P95）、常量上传字节数、绑定次数、draw 数及逐像素结果；保留材质提交、透明混合和描边顺序。GPU 时间主导时则先量各 pass 与依赖间隙，只有出现可重叠工作才试第 5.6 节的队列拆分。资源池按最后一次 GPU 使用退休的设计参考 D3D12 围栏，后续跨 pass 生命周期可参考 UE RDG。[V2 帧录制入口](../../src/Yukiori.Rendering.D3D12/ModernV2/ModernV2Renderer.cs) · [V2 几何录制](../../src/Yukiori.Rendering.D3D12/ModernV2/Passes/ModernV2GeometryPasses.cs) · [D3D12 资源与围栏](https://learn.microsoft.com/en-us/windows/win32/direct3d12/fence-based-resource-management) · [Unreal Render Dependency Graph](https://dev.epicgames.com/documentation/en-us/unreal-engine/render-dependency-graph-in-unreal-engine)
 
 ### 5.9 Rust 实测：耦合软体的目标点打包
 
-`BulletCharacterPhysicsBackend.SoftBodies.Points` 按组件索引读取蒙皮顶点，检查 XYZ 有限，再把坐标交给原生 Bullet。带软体的模型在第 5.2 节之后仍需要这段 CPU 工作。取单个组件，以三种实现处理相同数据：照现有循环分别写三个 float 的 C#，一次写入 Vector3 的 C#，以及每组件一次 P/Invoke 的 Rust。三者都复用输出区，借此单独测打包；实际产品的数组分配、组件遍历和 Bullet 步进需在集成时另计。[实际入口](../../src/Mmd.Modern.Physics.Bullet/BulletCharacterPhysicsBackend.SoftBodies.cs) · [C# 对照](../../tools/perf/soft-targets/compare.cs) · [Rust 内核](../../tools/perf/soft-targets/pack.rs)
+`BulletCharacterPhysicsBackend.SoftBodies.Points` 按组件索引读取蒙皮顶点，检查 XYZ 有限，再把坐标交给原生 Bullet。带软体的模型在第 5.2 节之后仍需要这段 CPU 工作。取单个组件，以三种实现处理相同数据：照现有循环分别写三个 float 的 C#，一次写入 Vector3 的 C#，以及每组件一次 P/Invoke 的 Rust。三者都复用输出区，借此单独测打包；实际产品的数组分配、组件遍历和 Bullet 步进需在集成时另计。[实际入口](../../src/Yukiori.Physics.Bullet/BulletCharacterPhysicsBackend.SoftBodies.cs) · [C# 对照](../../tools/perf/soft-targets/compare.cs) · [Rust 内核](../../tools/perf/soft-targets/pack.rs)
 
 本机 Core Ultra 7 251HX，Windows x64，.NET SDK 10.0.102 / Runtime 10.0.2，Release，分层编译开启，rustc 1.90.0，通用 x64 优化。每次批调用处理表中的全部点，索引固定种子乱序，预热后轮换三种实现的六种先后顺序。每组 24 个批次样本，独立启动三次。表中是三次 P50 的中位数，单位为微秒/组件；Rust 含固定数组和 P/Invoke。有效数据按字节核对，另查越界索引和 NaN。
 
@@ -232,7 +232,7 @@ dotnet run -c Release --file tools/perf/soft-targets/compare.cs -- $probeDll
 - 再做缓存：灯参数、阴影投影和静态投射物都不变时，复用上一帧的图块，只重画会动的投射物。图集要分成静态深度和动态叠加两层。参考 UE 可移动灯的阴影缓存，以及 Unity HDRP 的缓存阴影和按需更新。
 - 验收：阴影图块和最终画面逐字节一致；记录每帧阴影 draw 数和 GPU 时间。
 
-**2. GI 时序历史（`Rendering.D3D12`，光追）。** 现在视角、近远平面、材质、UV 或灯光任一项变化，就清空整帧历史（`D3D12RayGiTemporalPass.cs:75-125`）。MMD 镜头动作常带视角变化，表情也常用材质变形，所以播放时时序累积基本不起作用。默认每像素 16 个采样（`Mmd.Modern.Core/RayGiOptions.cs:20`）。
+**2. GI 时序历史（`Rendering.D3D12`，光追）。** 现在视角、近远平面、材质、UV 或灯光任一项变化，就清空整帧历史（`D3D12RayGiTemporalPass.cs:75-125`）。MMD 镜头动作常带视角变化，表情也常用材质变形，所以播放时时序累积基本不起作用。默认每像素 16 个采样（`Yukiori.Core/RayGiOptions.cs:20`）。
 - 改为逐像素判定：用上一帧投影重投影，按深度和法线判断失效；视角、材质、灯光变化时缩短历史长度或做邻域钳制，不整帧清空。UE（TSR、Lumen）和 Unity HDRP 的时序降噪都是这样处理的。
 - 历史能稳定保留以后，预览才能降低每帧采样数。另一个可选项是预览半分辨率追踪，再按深度和法线上采样（Unity HDRP 的 RTGI 有半分辨率选项）。
 - 这两步都会改变预览画面，需要用户决定（第 7 节）。导出暂时保持现有的全分辨率和重置规则。

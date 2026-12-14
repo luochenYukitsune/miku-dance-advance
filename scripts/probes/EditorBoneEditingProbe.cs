@@ -12,14 +12,14 @@ using Avalonia.Interactivity;
 using Avalonia.Media.Imaging;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
-using Mmd.Modern.App;
-using Mmd.Modern.Application;
-using Mmd.Modern.Core;
-using Mmd.Modern.Formats;
-using Mmd.Modern.Rendering.D3D12;
-using Mmd.Modern.ViewOutput;
-using Mmd.Modern.ViewOutput.D3D12;
-using Mmd.Modern.ViewOutput.Images;
+using Mda.App;
+using Yukiori.Application;
+using Yukiori.Core;
+using Yukiori.Formats;
+using Yukiori.Rendering.D3D12;
+using Yukiori.ViewOutput;
+using Yukiori.ViewOutput.D3D12;
+using Yukiori.ViewOutput.Images;
 using Vortice.Direct3D12;
 using Vortice.DXGI;
 using Vector2 = System.Numerics.Vector2;
@@ -339,7 +339,7 @@ internal static class EditorBoneEditingProbe
                 "independent noncapture frame decorates the real Browser-selected rotation-only bone with its effective rotation guides");
             // Resolve the same sampled camera/light and explicit style metadata as the realtime
             // view adapter. Export Capture intentionally omits editor overlays and cannot prove them.
-            var resolve = typeof(D3D12ViewRenderer).Assembly.GetType("Mmd.Modern.ViewOutput.D3D12.D3D12ViewScene", throwOnError: true)!
+            var resolve = typeof(D3D12ViewRenderer).Assembly.GetType("Yukiori.ViewOutput.D3D12.D3D12ViewScene", throwOnError: true)!
                 .GetMethod("Resolve", BindingFlags.Public | BindingFlags.Static)
                 ?? throw new MissingMethodException("D3D12ViewScene.Resolve");
             var resolved = (OriginalFrameScene)resolve.Invoke(null, [decorated.Scene, decorated.Camera, decorated.Light,

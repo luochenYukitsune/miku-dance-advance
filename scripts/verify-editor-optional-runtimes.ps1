@@ -19,7 +19,7 @@ $taskOutput = if ($OutputDirectory) { [IO.Path]::GetFullPath($OutputDirectory) }
 }
 $taskPublished = (Resolve-Path -LiteralPath $PublishedDirectory).Path.TrimEnd('\','/')
 if (-not (Test-Path -LiteralPath $taskPublished -PathType Container)) { throw 'PublishedDirectory must be a directory.' }
-foreach ($taskName in @('Mmd.Modern.App.dll','Mmd.Modern.App.deps.json','Mmd.Modern.App.runtimeconfig.json','System.Private.CoreLib.dll')) {
+foreach ($taskName in @('Mda.App.dll','Mda.App.deps.json','Mda.App.runtimeconfig.json','System.Private.CoreLib.dll')) {
     if (-not (Test-Path -LiteralPath (Join-Path $taskPublished $taskName) -PathType Leaf)) { throw "Self-contained published payload is missing $taskName" }
 }
 foreach ($taskItem in @(Get-Item -LiteralPath $taskPublished -Force) + @(Get-ChildItem -LiteralPath $taskPublished -Recurse -Force)) {
@@ -123,8 +123,8 @@ try {
     $taskStart.RedirectStandardError = $true
     foreach ($taskVariable in 'MMD_FSR_LOADER_PATH','MMD_XESS_RUNTIME_PATH','MMD_DLSS_BRIDGE_PATH','MMD_DLSS_SDK_DIRECTORY') { $taskStart.EnvironmentVariables.Remove($taskVariable) }
     # ProcessStartInfo.ArgumentList is unavailable in Windows PowerShell's .NET Framework.
-    $taskArguments = @('exec','--runtimeconfig',(Join-Path $taskPayload 'Mmd.Modern.App.runtimeconfig.json'),'--depsfile',
-        (Join-Path $taskPayload 'Mmd.Modern.App.deps.json'),$taskHarness,$taskOutput,$taskPayload) + $RequiredProviders
+    $taskArguments = @('exec','--runtimeconfig',(Join-Path $taskPayload 'Mda.App.runtimeconfig.json'),'--depsfile',
+        (Join-Path $taskPayload 'Mda.App.deps.json'),$taskHarness,$taskOutput,$taskPayload) + $RequiredProviders
     if ($PathsOnly) { $taskArguments += '--paths-only' }
     foreach ($taskArgument in $taskArguments) { if ($taskArgument.Contains('"')) { throw 'Double quotes are not accepted in diagnostic paths.' } }
     $taskStart.Arguments = ($taskArguments | ForEach-Object { '"' + $_.TrimEnd('\') + '"' }) -join ' '

@@ -262,8 +262,8 @@ DXC 显式配置测试缓存后的第三轮结果为 10 / 0 / 0。第四轮主�
 
 **同名同因的 Windows 符号链接权限失败**
 
-- `Mmd.Modern.Tests.EditorRecoveryCleanRetentionTests.ReparseEntryMakesTheWholeClosedSessionIneligibleWithoutFollowingItsTarget`
-- `Mmd.Modern.Tests.EditorRecoveryStoreTests.ReparseRootAndReparseCheckpointAreRejectedWithoutFollowingTheirTargets`
+- `Mda.Integration.Tests.EditorRecoveryCleanRetentionTests.ReparseEntryMakesTheWholeClosedSessionIneligibleWithoutFollowingItsTarget`
+- `Mda.Integration.Tests.EditorRecoveryStoreTests.ReparseRootAndReparseCheckpointAreRejectedWithoutFollowingTheirTargets`
 
 ### HEVC
 

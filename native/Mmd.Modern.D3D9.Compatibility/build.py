@@ -144,7 +144,7 @@ def main():
         obj = output / 'session.o'
         dependency_obj = output / 'dependency.o'
         dependency_roots_obj = output / 'dependency_roots.o'
-        dll = output / 'Mmd.Modern.D3D9.Compatibility.dll'
+        dll = output / 'Mda.D3D9.Compatibility.dll'
 
         def run(argv, name):
             log = output / (name + '.log')

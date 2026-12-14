@@ -1,0 +1,9 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <GenerateDependencyFile>true</GenerateDependencyFile>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../src/Yukiori.Plugins.Contracts/Yukiori.Plugins.Contracts.csproj" Private="false" />
+    <ProjectReference Include="../Yukiori.PluginFixture.PrivateDependency/Yukiori.PluginFixture.PrivateDependency.csproj" />
+  </ItemGroup>
+</Project>

@@ -1,6 +1,6 @@
 # 三语文案润色须知（给负责翻译的 AI）
 
-目录：`src/Mmd.Modern.App/Assets/Localization/`。技术细节以同目录的 `README.md` 为准，本页只列润色时容易出错的地方。
+目录：`src/Mda.App/Assets/Localization/`。技术细节以同目录的 `README.md` 为准，本页只列润色时容易出错的地方。
 
 ## 现状（2026-11-17 检查）
 

@@ -2,8 +2,8 @@ using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
-using Mmd.Modern.App;
-using Mmd.Modern.Core;
+using Mda.App;
+using Yukiori.Core;
 using SkiaSharp;
 
 internal static class EditorTextureProbe

@@ -221,7 +221,7 @@ function Get-ProjectAssociations {
                 @{ field = 'command'; key = ('Software\Classes\' + $taskProject.progId + '\shell\open\command'); name = '' },
                 @{ field = 'defaultIcon'; key = ('Software\Classes\' + $taskProject.progId + '\DefaultIcon'); name = '' },
                 @{ field = 'openWith'; key = ('Software\Classes\' + $taskProject.extension + '\OpenWithProgids'); name = $taskProject.progId },
-                @{ field = 'supportedType'; key = 'Software\Classes\Applications\Mmd.Modern.App.exe\SupportedTypes'; name = $taskProject.extension })) {
+                @{ field = 'supportedType'; key = 'Software\Classes\Applications\Mda.App.exe\SupportedTypes'; name = $taskProject.extension })) {
                 $taskKey = $taskClasses.OpenSubKey($taskValue.key, $false)
                 try {
                     $taskValueExists = $null -ne $taskKey -and $taskKey.GetValueNames() -contains $taskValue.name
@@ -250,8 +250,8 @@ function Assert-ProjectAssociations([bool]$Installed) {
         if ($Installed) {
             $taskExpectedValues = @{
                 progIdDefault = $taskAssociation.description
-                command = ('"' + (Join-Path $taskInstall 'Mmd.Modern.App.exe') + '" --open "%1"')
-                defaultIcon = ('"' + (Join-Path $taskInstall 'Mmd.Modern.App.exe') + '",0')
+                command = ('"' + (Join-Path $taskInstall 'Mda.App.exe') + '" --open "%1"')
+                defaultIcon = ('"' + (Join-Path $taskInstall 'Mda.App.exe') + '",0')
                 openWith = ''; supportedType = ''
             }
             foreach ($taskField in $taskExpectedValues.Keys) {
@@ -307,7 +307,7 @@ function Assert-Shortcuts([bool]$DesktopExpected) {
     elseif (Test-Path -LiteralPath $taskDesktopShortcut) { throw "Unselected desktop shortcut exists: $taskDesktopShortcut" }
     foreach ($taskPath in $taskPaths) {
         $taskLink = Get-ShortcutIdentity $taskPath
-        if (-not (Test-SamePath $taskLink.target (Join-Path $taskInstall 'Mmd.Modern.App.exe')) -or
+        if (-not (Test-SamePath $taskLink.target (Join-Path $taskInstall 'Mda.App.exe')) -or
             -not (Test-SamePath $taskLink.workingDirectory $taskInstall)) { throw "Shortcut target/working directory mismatch: $taskPath" }
         $taskLink
     }
@@ -336,6 +336,9 @@ function Assert-InstalledPayload([string]$ExpectedVersion, [bool]$ClassicSelecte
         if (-not (Test-ChildPath $taskPath $taskInstall) -or $taskSeen.ContainsKey($taskPath)) { throw "Invalid/duplicate manifest path: $($taskFile.path)" }
         $taskSeen[$taskPath] = $true
         $relative = $taskPath.Substring($taskInstall.TrimEnd('\', '/').Length + 1)
+        if (Test-ExcludedEditorBinary ([IO.Path]::GetFileName($relative))) {
+            throw "Retired or development binary in the installed manifest: $relative"
+        }
         $component = Get-InstallerFileComponent $relative
         if ($component -eq 'LooseClassicNative') { throw "Classic native file is outside its component: $relative" }
         if ($component -in @('ClassicHost', 'ClassicRuntime')) {
@@ -356,9 +359,9 @@ function Assert-InstalledPayload([string]$ExpectedVersion, [bool]$ClassicSelecte
             }
         }
     }
-    foreach ($taskRequired in 'Mmd.Modern.App.exe', 'Mmd.Modern.App.dll', 'Mmd.Modern.App.runtimeconfig.json',
-        'Mmd.Modern.App.deps.json', 'coreclr.dll', 'hostfxr.dll', 'hostpolicy.dll', 'System.Private.CoreLib.dll',
-        'Mmd.Modern.Rendering.D3D12.dll', 'Mmd.Modern.ViewOutput.D3D12.dll', 'mmd_bullet.dll', 'mmd_bullet_soft.dll',
+    foreach ($taskRequired in 'Mda.App.exe', 'Mda.App.dll', 'Mda.App.runtimeconfig.json',
+        'Mda.App.deps.json', 'coreclr.dll', 'hostfxr.dll', 'hostpolicy.dll', 'System.Private.CoreLib.dll',
+        'Yukiori.Rendering.D3D12.dll', 'Yukiori.ViewOutput.D3D12.dll', 'mmd_bullet.dll', 'mmd_bullet_soft.dll',
         'mmd_mikktspace.dll', 'libSkiaSharp.dll', 'libHarfBuzzSharp.dll', 'av_libglesv2.dll',
         'tools/dxc/dxc.exe', 'tools/dxc/dxcompiler.dll', 'tools/ffmpeg/ffmpeg.exe', 'tools/ffmpeg/ffprobe.exe',
         'plugins/mda.style.star-rail/Mda.StylePlugin.StarRail.dll',
@@ -398,7 +401,7 @@ function Stop-VerifiedTaskProcess([Diagnostics.Process]$Process, [string]$Expect
     } finally { $taskLive.Dispose() }
 }
 function Test-InstalledExeStartup {
-    $taskExe = Join-Path $taskInstall 'Mmd.Modern.App.exe'
+    $taskExe = Join-Path $taskInstall 'Mda.App.exe'
     $taskProcess = Start-Process -FilePath $taskExe -WorkingDirectory $taskInstall -WindowStyle Hidden -PassThru
     $taskStartTicks = $null
     $taskEvidence = [ordered]@{ status = 'running'; failure = $null; pid = $taskProcess.Id; expectedImage = $taskExe; image = $null; startedUtc = $null
@@ -534,7 +537,7 @@ function Invoke-Uninstall([string]$ExpectedVersion) {
     $taskActiveStep.installationTrees = @(Get-InstallationTrees)
     $taskRemaining = @(Get-MdaRegistrations)
     if ($taskRemaining.Count -ne 0) { throw 'MDA uninstall registration remains after uninstall.' }
-    foreach ($taskPath in $taskStartShortcut, $taskDesktopShortcut, (Join-Path $taskInstall 'Mmd.Modern.App.exe')) {
+    foreach ($taskPath in $taskStartShortcut, $taskDesktopShortcut, (Join-Path $taskInstall 'Mda.App.exe')) {
         if (Test-Path -LiteralPath $taskPath) { throw "Tracked application/shortcut remains after uninstall: $taskPath" }
     }
     if (Test-InstalledFilesRemain) {

@@ -7,15 +7,15 @@ using Avalonia.Interactivity;
 using Avalonia.VisualTree;
 using Avalonia.Media.Imaging;
 using Avalonia.Threading;
-using Mmd.Modern.App;
-using Mmd.Modern.App.Controls;
-using Mmd.Modern.Application;
-using Mmd.Modern.Application.MotionEditing;
-using Mmd.Modern.Core;
-using Mmd.Modern.Formats;
-using Mmd.Modern.Physics;
-using Mmd.Modern.ViewOutput;
-using Mmd.Modern.ViewOutput.FFmpeg;
+using Mda.App;
+using Mda.App.Controls;
+using Yukiori.Application;
+using Yukiori.Application.MotionEditing;
+using Yukiori.Core;
+using Yukiori.Formats;
+using Yukiori.Physics;
+using Yukiori.ViewOutput;
+using Yukiori.ViewOutput.FFmpeg;
 using Matrix4x4 = System.Numerics.Matrix4x4;
 using Vector2 = System.Numerics.Vector2;
 using Vector3 = System.Numerics.Vector3;
@@ -87,7 +87,7 @@ if (preferences.Content is Control popupContent && popupContent.GetVisualRoot() 
     }, new System.Text.Json.JsonSerializerOptions { WriteIndented = true }));
 }
 preferences.Hide(); Dispatcher.UIThread.RunJobs();
-var camera = Mmd.Modern.Core.SceneCamera.Default;
+var camera = Yukiori.Core.SceneCamera.Default;
 var normal = WorldGuides.BuildOverlay(camera, 900, 600);
 Assert(normal.Lines.Count > 0 && normal.Lines.Count <= 45, "bounded world overlay");
 Assert(WorldGuides.BuildOverlay(null, 900, 600).Lines.Count == 0, "missing camera has no guides");
@@ -267,10 +267,11 @@ private static void VerifyOutputContracts()
     RejectOutput(vm => vm.TransparentBackground = true, "video cannot request a transparent background");
     var image = new OutputSettingsViewModel { MediaKindIndex = 0, StartFrame = 7, EndFrame = 80, TransparentBackground = true,
         AntialiasingIndex = 2 };
-    image.SmaaIndex = image.SmaaQualities.ToList().IndexOf("高");
-    image.SpatialIndex = image.SpatialSamples.ToList().IndexOf("4×");
+    image.SmaaIndex = image.SmaaQualities.ToList().FindIndex(option => option.Label == "高");
+    image.SpatialIndex = image.SpatialSamples.ToList().FindIndex(option => option.Label == "4×");
     Assert(image.TryCreate(out var alpha) && alpha is not null && alpha.VideoOptions is null && alpha.Request.Plan.FrameCount == 1 &&
-        alpha.Request.Plan.StartFrame == 7 && alpha.BackgroundColor.W == 0 && alpha.Request.Quality?.SpatialSamples == 4,
+        alpha.Request.Plan.StartFrame == 7 && alpha.BackgroundColor.W == 0 &&
+        alpha.Request.Quality is { SmaaQuality: SmaaQuality.High, SpatialSamples: 4 },
         "transparent PNG keeps one chosen frame with SMAA and SSAA and no video options");
 
     var decimalRate = new OutputSettingsViewModel { FramesPerSecond = 29.97m };

@@ -61,16 +61,17 @@ try {
         Where-Object { -not $_.StartsWith('tools/perf/') } |
         Sort-Object -Unique)
 
-    $guiSupport = @(Get-RepoFiles -Roots @('src/Mmd.Modern.App') -Patterns @('*.axaml')) +
-        @(Get-RepoFiles -Roots @('src/Mmd.Modern.App/Assets/Branding') -Patterns @('*.png', '*.ico')) +
-        @(Get-RepoFiles -Roots @('src/Mmd.Modern.App/Assets/Fonts')) +
-        @(Get-RepoFiles -Roots @('src/Mmd.Modern.App/Assets/Localization') -Patterns @('*.json', 'README.md')) + @(
-        'src/Mmd.Modern.App/LICENSE.Pfim.txt',
+    $guiSupport = @(Get-RepoFiles -Roots @('src/Mda.App') -Patterns @('*.axaml')) +
+        @(Get-RepoFiles -Roots @('src/Mda.App/Assets/Branding') -Patterns @('*.png', '*.ico')) +
+        @(Get-RepoFiles -Roots @('src/Mda.App/Assets/Fonts')) +
+        @(Get-RepoFiles -Roots @('src/Mda.App/Assets/Localization') -Patterns @('*.json', 'README.md')) + @(
+        'src/Mda.App/LICENSE.Pfim.txt',
         'scripts/localize-editor-static.py', 'scripts/update-source-index.ps1',
         'scripts/distribution-notices.ps1', 'scripts/upscaling-manifest.ps1',
-        'scripts/package-editor.ps1', 'scripts/package-source.ps1', 'scripts/stage-editor-crt.ps1', 'installer/MDA.iss'
+        'scripts/package-editor.ps1', 'scripts/package-source.ps1', 'scripts/stage-editor-crt.ps1',
+        'scripts/installer-components.ps1', 'installer/components.ini', 'installer/transfer.ps1', 'installer/MDA.iss'
     )
-    $guiVerification = @('scripts/test-distribution-notices.ps1') + @(Get-RepoFiles -Roots @('scripts/probes')) +
+    $guiVerification = @('scripts/test-distribution-notices.ps1', 'scripts/test-installer-transfer.ps1') + @(Get-RepoFiles -Roots @('scripts/probes')) +
         @(Get-RepoFiles -Roots @('scripts') -Patterns @('verify*.ps1'))
 
     $expectedSupporting = [Collections.Generic.List[object]]::new()
@@ -81,34 +82,34 @@ try {
         foreach ($relative in $roleAndPaths.paths) {
             $norm = $relative.Replace('\', '/')
             $expectedSupporting.Add([pscustomobject]@{
-                path = $norm; project = 'Mmd.Modern.App'; role = $roleAndPaths.role; productModule = 'GUI'
+                path = $norm; project = 'Mda.App'; role = $roleAndPaths.role; productModule = 'GUI'
             })
         }
     }
-    $formatsModule = ($index.projects | Where-Object name -eq 'Mmd.Modern.Formats').productModule
+    $formatsModule = ($index.projects | Where-Object name -eq 'Yukiori.Formats').productModule
     foreach ($relative in @(
-        'src/Mmd.Modern.Formats/Resources/cp932-duplicates.bin',
-        'src/Mmd.Modern.Formats/Resources/README.md',
-        'src/Mmd.Modern.Formats/LICENSE.unicode.txt',
-        'src/Mmd.Modern.Formats/LICENSE.MikuDanceStudio.txt'
+        'src/Yukiori.Formats/Resources/cp932-duplicates.bin',
+        'src/Yukiori.Formats/Resources/README.md',
+        'src/Yukiori.Formats/LICENSE.unicode.txt',
+        'src/Yukiori.Formats/LICENSE.MikuDanceStudio.txt'
     )) {
         $expectedSupporting.Add([pscustomobject]@{
-            path = $relative; project = 'Mmd.Modern.Formats'; role = 'product-support'; productModule = $formatsModule
+            path = $relative; project = 'Yukiori.Formats'; role = 'product-support'; productModule = $formatsModule
         })
     }
-    $bulletProject = $index.projects | Where-Object name -eq 'Mmd.Modern.Physics.Bullet'
+    $bulletProject = $index.projects | Where-Object name -eq 'Yukiori.Physics.Bullet'
     $expectedSupporting.Add([pscustomobject]@{
-        path = 'src/Mmd.Modern.Physics.Bullet/LICENSE.BulletCredits.txt'
+        path = 'src/Yukiori.Physics.Bullet/LICENSE.BulletCredits.txt'
         project = $bulletProject.name; role = 'product-support'; productModule = $bulletProject.productModule
     })
-    $traditionalLicense = 'src/Mmd.Modern.Rendering.D3D9.Compatibility/LICENSE.MikuDanceStudio.txt'
-    $traditionalProject = $index.projects | Where-Object name -eq 'Mmd.Modern.Rendering.D3D9.Compatibility'
+    $traditionalLicense = 'src/Mda.Rendering.D3D9.Compatibility/LICENSE.MikuDanceStudio.txt'
+    $traditionalProject = $index.projects | Where-Object name -eq 'Mda.Rendering.D3D9.Compatibility'
     $expectedSupporting.Add([pscustomobject]@{
         path = $traditionalLicense; project = $traditionalProject.name; role = 'product-support'; productModule = $traditionalProject.productModule
     })
-    $cameraFixture = 'tests/Mmd.Modern.Application.Tests/Fixtures/original-camera-main.json'
+    $cameraFixture = 'tests/Yukiori.Application.Tests/Fixtures/original-camera-main.json'
     $expectedSupporting.Add([pscustomobject]@{
-        path = $cameraFixture; project = 'Mmd.Modern.Application.Tests'; role = 'verification-only'; productModule = $formatsModule
+        path = $cameraFixture; project = 'Yukiori.Application.Tests'; role = 'verification-only'; productModule = $formatsModule
     })
 
     if ($Check) {

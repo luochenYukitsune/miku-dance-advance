@@ -12,8 +12,8 @@ using Avalonia.Platform;
 using Avalonia.Styling;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
-using Mmd.Modern.App;
-using Mmd.Modern.App.Controls;
+using Mda.App;
+using Mda.App.Controls;
 
 [assembly: System.Runtime.Versioning.SupportedOSPlatform("windows")]
 
@@ -25,7 +25,7 @@ using Mmd.Modern.App.Controls;
 internal static class EditorStartupPresentationProbe
 {
     private const BindingFlags InstanceMembers = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
-    private const string AssetRoot = "avares://Mmd.Modern.App/Assets/Localization/";
+    private const string AssetRoot = "avares://Mda.App/Assets/Localization/";
     private static readonly JsonSerializerOptions Json = new() { WriteIndented = true };
     private static readonly List<string> Checks = [];
     private static readonly List<string> Captures = [];
@@ -138,13 +138,13 @@ internal static class EditorStartupPresentationProbe
         window = NewWindow(language, theme); window.Show(); PumpLayout();
         var dots = Find<LoadingDots>("StartupDots");
         bool actualAnimationPreference = dots.AnimationsEnabled;
-        WaitUntil(() => Field("logoEntrance") is null, "the brief logo entrance completes");
+        WaitUntil(BrandSettled, "the logo entrance completes");
         Assert(window.Width == 440 && window.Height == 284 && Math.Abs(window.Bounds.Width - 440) <= .5 && Math.Abs(window.Bounds.Height - 284) <= .5,
             label + ": real undecorated startup client remains 440 by 284 DIPs");
         Assert(window.RequestedThemeVariant == (theme == 0 ? ThemeVariant.Dark : ThemeVariant.Light)
             && EditorLocalization.CurrentLanguage == language, label + ": ApplyPreferences applies the requested theme and language without saving");
-        Assert(window.Background is ISolidColorBrush background && background.Color == (theme == 0 ? Colors.Black : Colors.White),
-            label + ": the large surface uses the selected pure black or pure white");
+        Assert(window.Background is ISolidColorBrush background && background.Color == Color.Parse(theme == 0 ? "#0F1216" : "#F6F7F9"),
+            label + ": the startup surface matches the selected dark or light palette");
         var close = Find<Button>("CloseStartup");
         var title = window.GetVisualDescendants().OfType<TextBlock>().Single(value => value.Text == "MDA · MikuDance Advance");
         var logo = Find<Border>("BrandLogo"); var brand = Find<StackPanel>("BrandContent");
@@ -163,7 +163,7 @@ internal static class EditorStartupPresentationProbe
             label + ": dot, localized status and Escape hint fit the bottom rail without collision");
         CheckTextFits(title, label); CheckTextFits(status, label); CheckTextFits(hint, label); CheckButtonFits(close, label);
         var animationSamples = SampleDots(dots, 5);
-        Assert(logo.Opacity == 1 && Field("logoEntrance") is null && LocalAnimatedControls().All(value => ReferenceEquals(value, dots)),
+        Assert(logo.Opacity == 1 && BrandSettled() && LocalAnimatedControls().All(value => ReferenceEquals(value, dots)),
             label + ": logo stays still and only StartupDots retains a continuous local animation after entrance");
         if (actualAnimationPreference)
             Assert(ClockRunning(dots) && animationSamples.Distinct().Count() >= 2, label + ": enabled native dot progress changes across real render frames");
@@ -185,7 +185,7 @@ internal static class EditorStartupPresentationProbe
         var copy = Find<Button>("CopyFailureDetails"); var failureContent = Find<StackPanel>("FailureContent");
         Assert(!Visible(brand) && !Visible(Find<Grid>("NormalRail")) && Visible(failureContent) && Visible(Find<Grid>("FailureActions")),
             label + ": ShowFailure replaces the brand and busy rail with actual failure content and actions");
-        Assert(!dots.IsActive && ClockStopped(dots) && Field("logoEntrance") is null, label + ": failure releases native dot and logo animation clocks");
+        Assert(!dots.IsActive && ClockStopped(dots) && BrandSettled(), label + ": failure releases native dot and logo animation clocks");
         Assert(Text(message) == Catalog(language, "Mda.Text.91cb43b44b53") && !Text(message).Contains(marker, StringComparison.Ordinal)
             && Equals(ToolTip.GetTip(message), Text(message)), label + ": localized failure summary is separate from technical exception text");
         Assert(details.Text == error.ToString() && details.Text?.Contains(marker, StringComparison.Ordinal) == true && !expander.IsExpanded && !Visible(details),
@@ -222,7 +222,7 @@ internal static class EditorStartupPresentationProbe
             Activate(failureClose);
             Assert(!window.IsVisible, label + ": keyboard activation of the real Close action closes the owned failure window");
         }
-        Assert(!feedbackTimer.IsEnabled && !dots.IsActive && ClockStopped(dots) && Field("logoEntrance") is null,
+        Assert(!feedbackTimer.IsEnabled && !dots.IsActive && ClockStopped(dots) && BrandSettled(),
             label + ": Closed releases owned timer and all startup animation resources");
         Scenarios.Add(new { language, theme = theme == 0 ? "black" : "white", width = window.Bounds.Width, height = window.Bounds.Height,
             actualAnimationPreference, animationSamples, staticSamples = steady, localizedSummary = message.Text,
@@ -261,7 +261,7 @@ internal static class EditorStartupPresentationProbe
         dots.AnimationsEnabled = true; PumpFrames(3);
         Assert(dots.IsActive && ClockRunning(dots), "separate active-close contract starts with the owned startup dot clock running");
         window.Close(); PumpLayout();
-        Assert(!window.IsVisible && !dots.IsActive && ClockStopped(dots) && Field("logoEntrance") is null
+        Assert(!window.IsVisible && !dots.IsActive && ClockStopped(dots) && BrandSettled()
             && Field("copyFeedbackTimer") is DispatcherTimer { IsEnabled: false },
             "closing the owned normal startup clears active state, logo entrance and feedback timer");
         dots.AnimationsEnabled = actualPreference;
@@ -281,6 +281,10 @@ internal static class EditorStartupPresentationProbe
     }
     private static void Invoke(string name, Exception error) => (typeof(EditorStartupWindow).GetMethod(name, InstanceMembers, null, [typeof(Exception)], null)
         ?? throw new MissingMethodException(name + "(Exception)" )).Invoke(window, [error]);
+    private static bool BrandSettled() =>
+        Find<Border>("BrandLogo") is { Child: null, Background: ImageBrush { Source: not null } }
+        && Find<StackPanel>("BrandSignature").Opacity == 1;
+
     private static object? Field(string name) => (typeof(EditorStartupWindow).GetField(name, InstanceMembers)
         ?? throw new MissingFieldException(typeof(EditorStartupWindow).FullName, name)).GetValue(window);
     private static T Find<T>(string name) where T : Control => window!.FindControl<T>(name) ?? throw new InvalidOperationException("Missing product control: " + name);
@@ -389,7 +393,8 @@ internal static class EditorStartupPresentationProbe
         expectedApp = Input(Required(options, "expected-app")); expectedAppSha = Required(options, "expected-app-sha256");
         productRoot = Path.GetDirectoryName(expectedApp)!;
         if (expectedAppSha.Length != 64 || !expectedAppSha.All(Uri.IsHexDigit)) throw new ArgumentException("Invalid expected App SHA256.");
-        foreach (string path in Directory.EnumerateFiles(productRoot, "Mmd.Modern.*.dll", SearchOption.TopDirectoryOnly)) ProductHashes.Add(path, Hash(path));
+        foreach (string path in Directory.EnumerateFiles(productRoot, "Mda.*.dll")
+                .Concat(Directory.EnumerateFiles(productRoot, "Yukiori.*.dll"))) ProductHashes.Add(path, Hash(path));
         if (options.TryGetValue("expected-product-manifest", out var manifestPath))
         {
             using var manifest = JsonDocument.Parse(File.ReadAllText(Input(manifestPath)));
@@ -410,7 +415,8 @@ internal static class EditorStartupPresentationProbe
         Assert(actualApp.Equals(expectedApp, StringComparison.OrdinalIgnoreCase) && Hash(actualApp).Equals(expectedAppSha, StringComparison.OrdinalIgnoreCase),
             phase + ": probe directly loads the supplied published App DLL at its expected SHA256");
         LoadedAssemblies.Clear();
-        foreach (var assembly in AppDomain.CurrentDomain.GetAssemblies().Where(value => value.GetName().Name?.StartsWith("Mmd.Modern.", StringComparison.Ordinal) == true))
+        foreach (var assembly in AppDomain.CurrentDomain.GetAssemblies().Where(value => value.GetName().Name is string name &&
+                (name.StartsWith("Mda.", StringComparison.Ordinal) || name.StartsWith("Yukiori.", StringComparison.Ordinal))))
         {
             string path = Path.GetFullPath(assembly.Location), hash = Hash(path);
             Assert(Path.GetDirectoryName(path)!.Equals(productRoot, StringComparison.OrdinalIgnoreCase), phase + ": loaded product assembly comes from supplied payload: " + assembly.GetName().Name);
@@ -426,7 +432,7 @@ internal static class EditorStartupPresentationProbe
         catalogs = CatalogEvidence, expectedApp, expectedAppSha256 = expectedAppSha, loadedProductAssemblies = LoadedAssemblies,
         publishedPayloadFilesChecked = ProductHashes.Count, preferenceFilesBefore = PreferencesBefore, preferenceFilesAfter = PreferencesAfter,
         scope = "Real published EditorStartupWindow controls instantiated after SetupWithoutStarting; reflection calls only ApplyPreferences and ShowFailure plus private clock/timer observation. No preferences Save and no machine-local file restoration.",
-        screenshotScope = "RenderTargetBitmap of actual 440x284 startup controls in zh-CN/en/ja and black/white, including original branded ImageBrush, collapsed failure and expanded original technical text. These are control captures, not OS composited full-window captures or human visual approval.",
+        screenshotScope = "RenderTargetBitmap of actual 440x284 startup controls in zh-CN/en/ja and dark/light themes, including original branded ImageBrush, collapsed failure and expanded original technical text. These are control captures, not OS composited full-window captures or human visual approval.",
         animationScope = "Native RequestAnimationFrame sampling. Only owned LoadingDots.AnimationsEnabled is temporarily changed and restored; the Windows reduced-motion setting is never changed. The owned copy-feedback timer is started only for close cleanup, without invoking clipboard code.",
         untested = new[] { "Ordinary App startup state machine, GPU first frame and cancellation: use EditorStartupAnimationProbe.",
             "OS clipboard success/failure and CopyFailureDetails async feedback path were not invoked.",

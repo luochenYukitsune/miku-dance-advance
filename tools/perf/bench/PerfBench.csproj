@@ -11,10 +11,10 @@
   </PropertyGroup>
   <ItemGroup>
     <!-- App supplies the product model loader (PMX/PMD, Skia/Pfim textures); nothing else from the GUI is used. -->
-    <ProjectReference Include="$(MdaSrcRoot)/Mmd.Modern.App/Mmd.Modern.App.csproj" />
-    <ProjectReference Include="$(MdaSrcRoot)/Mmd.Modern.ViewOutput.D3D12/Mmd.Modern.ViewOutput.D3D12.csproj" />
-    <ProjectReference Include="$(MdaSrcRoot)/Mmd.Modern.ViewOutput.FFmpeg/Mmd.Modern.ViewOutput.FFmpeg.csproj" />
-    <ProjectReference Include="$(MdaSrcRoot)/Mmd.Modern.Physics.Runtime/Mmd.Modern.Physics.Runtime.csproj" />
+    <ProjectReference Include="$(MdaSrcRoot)/Mda.App/Mda.App.csproj" />
+    <ProjectReference Include="$(MdaSrcRoot)/Yukiori.ViewOutput.D3D12/Yukiori.ViewOutput.D3D12.csproj" />
+    <ProjectReference Include="$(MdaSrcRoot)/Yukiori.ViewOutput.FFmpeg/Yukiori.ViewOutput.FFmpeg.csproj" />
+    <ProjectReference Include="$(MdaSrcRoot)/Yukiori.Physics.Runtime/Yukiori.Physics.Runtime.csproj" />
   </ItemGroup>
   <!-- Records the source commit so results identify the build they came from. -->
   <Target Name="PerfBenchSourceRevision" BeforeTargets="GetAssemblyAttributes">

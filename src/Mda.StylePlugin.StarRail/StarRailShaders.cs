@@ -1,5 +1,5 @@
 using System.Text;
-using Mmd.Modern.Plugins.Contracts;
+using Yukiori.Plugins.Contracts;
 
 namespace Mda.StylePlugin.StarRail;
 

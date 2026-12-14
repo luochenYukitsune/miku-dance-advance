@@ -7,12 +7,12 @@ using System.Text.Json;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Threading;
-using Mmd.Modern.App;
-using Mmd.Modern.Application;
-using Mmd.Modern.Core;
-using Mmd.Modern.Formats;
-using Mmd.Modern.Rendering.D3D12;
-using Mmd.Modern.ViewOutput;
+using Mda.App;
+using Yukiori.Application;
+using Yukiori.Core;
+using Yukiori.Formats;
+using Yukiori.Rendering.D3D12;
+using Yukiori.ViewOutput;
 
 [assembly: System.Runtime.Versioning.SupportedOSPlatform("windows")]
 

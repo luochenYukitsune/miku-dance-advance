@@ -8,7 +8,7 @@
 import argparse, os, re, struct, sys
 from pathlib import Path
 
-ZIG_BUILT = ('mmd_bullet.dll', 'mmd_bullet_soft.dll', 'tools/classic/Mmd.Modern.D3D9.Compatibility.dll')
+ZIG_BUILT = ('mmd_bullet.dll', 'mmd_bullet_soft.dll', 'tools/classic/Mda.D3D9.Compatibility.dll')
 REDISTRIBUTABLE = re.compile(r'^(vcruntime\d+(_\d+)?d?|msvcp\d+(_\w+)?d?|vcomp\d+d?|concrt\d+d?|vccorlib\d+d?|mfc\d+\w*|msvcr\d+d?|ucrtbased'
                              r'|d3dx9_\d+|d3dx10(_\d+)?|d3dx11_\d+|d3dcompiler_(3\d|4[0-6])|xinput1_[123]|xaudio2_[0-7]|x3daudio1_\d+|xactengine\d_\d+'
                              r'|libgcc\w*|libstdc\+\+\w*|libwinpthread\w*|libc\+\+\w*|libunwind\w*|libomp\w*)\.dll$', re.I)

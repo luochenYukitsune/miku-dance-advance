@@ -1,0 +1,7 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <ProjectReference Include="../Yukiori.Application/Yukiori.Application.csproj" />
+    <ProjectReference Include="../Yukiori.Physics.Bullet/Yukiori.Physics.Bullet.csproj" />
+    <ProjectReference Include="../Yukiori.Physics.Bepu/Yukiori.Physics.Bepu.csproj" />
+  </ItemGroup>
+</Project>

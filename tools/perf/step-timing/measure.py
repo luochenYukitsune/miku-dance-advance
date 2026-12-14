@@ -14,7 +14,7 @@ from datetime import datetime, timedelta, timezone
 
 
 HERE = Path(__file__).resolve().parent
-PROJECT = "Mmd.Modern.Physics"
+PROJECT = "Yukiori.Physics"
 ENTRY = "public IReadOnlyDictionary<Guid, Matrix4x4[]> Step(IReadOnlyList<SharedPhysicsActorSample> samples)\n    {"
 STEP = "backend.Step((float)CharacterPhysicsSession.FixedStepSeconds);"
 

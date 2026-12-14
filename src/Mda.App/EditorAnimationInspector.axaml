@@ -1,0 +1,79 @@
+<UserControl xmlns:validated="using:Mda.App.Controls" xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:local="using:Mda.App"
+             x:Class="Mda.App.EditorAnimationInspector"
+             x:DataType="local:EditorAnimationViewModel">
+  <Grid RowDefinitions="Auto,Auto" RowSpacing="2" Margin="2,2">
+    <Grid ColumnDefinitions="*,Auto,Auto,Auto" ColumnSpacing="3">
+      <Grid ColumnDefinitions="Auto,*" ColumnSpacing="5" VerticalAlignment="Center">
+        <PathIcon Data="{StaticResource Phosphor.bone}" Width="14" Height="14" IsVisible="{Binding IsBoneSelected}" />
+        <TextBlock Grid.Column="1" Text="{Binding SelectionName}" Classes="group" TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding SelectionLabel}" />
+      </Grid>
+      <Button Grid.Column="1" Name="ResetAnimationPoseButton" Classes="action icon" Command="{Binding ResetPoseCommand}"
+              ToolTip.Tip="{DynamicResource Mda.Text.cb5d682bac3d}" AutomationProperties.Name="{DynamicResource Mda.Text.cb5d682bac3d}">
+        <PathIcon Data="{StaticResource Phosphor.arrows-clockwise}" Width="14" Height="14" />
+      </Button>
+      <Button Grid.Column="2" Name="RegisterKeyframeButton" Classes="action accentAction" IsVisible="{Binding !IsMorphSelected}" Command="{Binding RegisterPoseCommand}"
+              Content="{DynamicResource Mda.Text.Layout.Register}" ToolTip.Tip="{DynamicResource Mda.Text.3cf1e4dc9adc}" />
+      <Button Grid.Column="2" Name="RegisterAnimationKeyframeButton" Classes="action accentAction" IsVisible="{Binding IsMorphSelected}" Command="{Binding RegisterKeyframeCommand}"
+              Content="{DynamicResource Mda.Text.Layout.Register}" ToolTip.Tip="{DynamicResource Mda.Text.3cf1e4dc9adc}" />
+      <ToggleButton Grid.Column="3" Name="SelectedKeyToolsToggle" Classes="guide" Content="…" IsVisible="{Binding HasActor}"
+                    ToolTip.Tip="{DynamicResource Mda.Text.618770d3d2c8}" AutomationProperties.Name="{DynamicResource Mda.Text.618770d3d2c8}" />
+    </Grid>
+    <StackPanel Grid.Row="1" Spacing="4" IsVisible="{Binding !#SelectedKeyToolsPanel.IsVisible}">
+      <TextBlock Text="{DynamicResource Mda.Text.93278e57bd0f}" Classes="caption"
+                 TextWrapping="Wrap" IsVisible="{Binding IsEmptySelection}" />
+      <Grid IsVisible="{Binding IsBoneSelected}" ColumnDefinitions="Auto,*,*,*" RowDefinitions="16,28,28" ColumnSpacing="4" RowSpacing="3">
+        <TextBlock Grid.Column="1" Text="X" Classes="axis" HorizontalAlignment="Center" FontWeight="SemiBold" Foreground="{DynamicResource EditorAxisX}" /><TextBlock Grid.Column="2" Text="Y" Classes="axis" HorizontalAlignment="Center" FontWeight="SemiBold" Foreground="{DynamicResource EditorAxisY}" /><TextBlock Grid.Column="3" Text="Z" Classes="axis" HorizontalAlignment="Center" FontWeight="SemiBold" Foreground="{DynamicResource EditorAxisZ}" />
+        <TextBlock Grid.Row="1" Text="{DynamicResource Mda.Text.1fb4d574da92}" Classes="caption" VerticalAlignment="Center" />
+        <TextBlock Grid.Row="2" Text="{DynamicResource Mda.Text.68eb90fa809e}" Classes="caption" VerticalAlignment="Center" />
+        <validated:EditorNumericUpDown Name="BonePositionX" Grid.Row="1" Grid.Column="1" Classes="editorNumber" Watermark="—" FormatString="0.000" Increment="0.1"
+                           Value="{Binding PositionX, Mode=TwoWay}" IsEnabled="{Binding CanTranslate}" ToolTip.Tip="{DynamicResource Mda.Text.2d1b586abd51}" />
+        <validated:EditorNumericUpDown Name="BonePositionY" Grid.Row="1" Grid.Column="2" Classes="editorNumber" Watermark="—" FormatString="0.000" Increment="0.1"
+                           Value="{Binding PositionY, Mode=TwoWay}" IsEnabled="{Binding CanTranslate}" ToolTip.Tip="{DynamicResource Mda.Text.ea51018cc086}" />
+        <validated:EditorNumericUpDown Name="BonePositionZ" Grid.Row="1" Grid.Column="3" Classes="editorNumber" Watermark="—" FormatString="0.000" Increment="0.1"
+                           Value="{Binding PositionZ, Mode=TwoWay}" IsEnabled="{Binding CanTranslate}" ToolTip.Tip="{DynamicResource Mda.Text.7bda901994ce}" />
+        <validated:EditorNumericUpDown Name="BoneRotationX" Grid.Row="2" Grid.Column="1" Classes="editorNumber" Watermark="—" FormatString="0.0" Increment="1"
+                           Value="{Binding RotationX, Mode=TwoWay}" IsEnabled="{Binding CanRotate}" ToolTip.Tip="{DynamicResource Mda.Text.4ab340b9674d}" />
+        <validated:EditorNumericUpDown Name="BoneRotationY" Grid.Row="2" Grid.Column="2" Classes="editorNumber" Watermark="—" FormatString="0.0" Increment="1"
+                           Value="{Binding RotationY, Mode=TwoWay}" IsEnabled="{Binding CanRotate}" ToolTip.Tip="{DynamicResource Mda.Text.93903b4856f9}" />
+        <validated:EditorNumericUpDown Name="BoneRotationZ" Grid.Row="2" Grid.Column="3" Classes="editorNumber" Watermark="—" FormatString="0.0" Increment="1"
+                           Value="{Binding RotationZ, Mode=TwoWay}" IsEnabled="{Binding CanRotate}" ToolTip.Tip="{DynamicResource Mda.Text.13f19fc7a051}" />
+      </Grid>
+      <StackPanel Spacing="6" IsVisible="{Binding IsMorphSelected}">
+        <Border Classes="parameterHeader"><TextBlock Text="{DynamicResource Mda.Text.0621524b3718}" Classes="group" /></Border>
+        <Grid ColumnDefinitions="*,10,72">
+          <validated:EditorValueSlider Name="MorphWeightSlider" validated:EditorNumberMenu.Draft="MorphWeight" Minimum="0" Maximum="1" SmallChange="0.01" LargeChange="0.1" Step="0.01" DefaultValue="0"
+                       Number="{Binding MorphWeight, Mode=TwoWay}" IsEnabled="{Binding CanEditMorph}" ToolTip.Tip="{DynamicResource Mda.Text.Slider.Hint}"
+                       AutomationProperties.Name="{DynamicResource Mda.Text.0621524b3718}" />
+          <validated:EditorNumericUpDown Name="MorphWeight" validated:EditorNumberMenu.Draft="MorphWeight" Grid.Column="2" Classes="editorNumber" Watermark="—" Increment="0.01" FormatString="0.00"
+                       MenuDefaultValue="0" Value="{Binding MorphWeight, Mode=TwoWay}" IsEnabled="{Binding CanEditMorph}" ToolTip.Tip="{DynamicResource Mda.Text.e085c868f733}" />
+        </Grid>
+      </StackPanel>
+      <StackPanel Orientation="Horizontal" Spacing="6" Margin="0,2,0,0" IsVisible="{Binding IsBoneSelected}">
+        <Button Name="CopyPoseButton" Classes="action" Height="25" MinHeight="24" Content="{DynamicResource Mda.Text.Layout.CopyPose}" Command="{Binding CopyPoseCommand}" />
+        <Button Name="MirrorPoseButton" Classes="action" Height="25" MinHeight="24" Content="{DynamicResource Mda.Text.Layout.MirrorPose}" Command="{Binding PasteMirroredPoseCommand}" />
+      </StackPanel>
+    </StackPanel>
+    <StackPanel Grid.Row="1" Name="SelectedKeyToolsPanel" Spacing="4">
+      <StackPanel.IsVisible>
+        <MultiBinding Converter="{x:Static BoolConverters.And}">
+          <Binding Path="HasActor" /><Binding ElementName="SelectedKeyToolsToggle" Path="IsChecked" />
+        </MultiBinding>
+      </StackPanel.IsVisible>
+      <Border Classes="parameterHeader"><TextBlock Text="{DynamicResource Mda.Text.618770d3d2c8}" Classes="group" /></Border>
+      <Grid ColumnDefinitions="*,6,*,6,*">
+        <Button Name="CopyAnimationKeysButton" Content="{DynamicResource Mda.Text.63d90d977348}" Command="{Binding CopyKeyframesCommand}" HorizontalAlignment="Stretch" />
+        <Button Name="PasteAnimationKeysButton" Grid.Column="2" Content="{DynamicResource Mda.Text.335179267471}" Command="{Binding PasteKeyframesCommand}" HorizontalAlignment="Stretch" />
+        <Button Name="DeleteAnimationKeysButton" Grid.Column="4" Content="{DynamicResource Mda.Text.2f9daa828907}" Command="{Binding DeleteKeyframesCommand}" HorizontalAlignment="Stretch" />
+      </Grid>
+      <Grid ColumnDefinitions="Auto,8,*,8,Auto">
+        <TextBlock Text="{DynamicResource Mda.Text.0f40ab419b9d}" Classes="caption" VerticalAlignment="Center" />
+        <validated:EditorNumericUpDown Name="MoveAnimationKeysFrame" Grid.Column="2" Classes="editorNumber" Minimum="0" Maximum="2147483647"
+                       Increment="1" FormatString="0" ParsingNumberStyle="Integer" Value="{Binding MoveTargetFrame, Mode=TwoWay}" />
+        <Button Name="MoveAnimationKeysButton" Grid.Column="4" Content="{DynamicResource Mda.Text.fc6bb436b8ca}" Command="{Binding MoveKeyframesCommand}" />
+      </Grid>
+      <TextBlock Text="{Binding TimelineSelectionSummary}" Classes="caption" TextTrimming="CharacterEllipsis" />
+    </StackPanel>
+  </Grid>
+</UserControl>

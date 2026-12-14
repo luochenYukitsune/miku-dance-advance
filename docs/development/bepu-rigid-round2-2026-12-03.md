@@ -70,7 +70,7 @@
 
 13 项恢复系数用例覆盖多入射速度、两种材质、不等质量、两组反弹高度、偏心和纯转动撞击、四点面接触、掩码、地面、静置与重置。初始球心高度 0.5，首次碰撞后施加重力 10，速度 4 和材质 0.5 × 0.75 时两个后端的最高点均在 0.61875 的 0.001 单位内。速度 12 和材质 1 × 0.8 时，最高点均在 5.14806 的相同容差内。若初始表面间隙为 0.025，速度为 12、系数乘积为 0.5，BEPU 预测减速后于下一步以 6 分离。Bullet 在离散检测中先穿入 0.075，再将穿透修正叠入分离速度，测得 7.8。较高速度和较大步长会放大这一离散差异。
 
-公开测试位于仓库的 `tests/Mmd.Modern.Tests/`，其中 `BepuHairChainTests.cs` 与 `BepuCrossChainTests.cs` 生成链端统计，`BepuExtendedJointTests.cs` 和 `BepuRestitutionTests.cs` 逐项断言新增语义。两张匿名汇总图保存于本地工作区归档目录（`<local-evidence-dir>/figures/`），文件名为 `real-chain-factors.png` 和 `real-character-accuracy.png`。
+公开测试位于仓库的 `tests/Mda.Integration.Tests/`，其中 `BepuHairChainTests.cs` 与 `BepuCrossChainTests.cs` 生成链端统计，`BepuExtendedJointTests.cs` 和 `BepuRestitutionTests.cs` 逐项断言新增语义。两张匿名汇总图保存于本地工作区归档目录（`<local-evidence-dir>/figures/`），文件名为 `real-chain-factors.png` 和 `real-character-accuracy.png`。
 
 类型 0 的负弹簧刚度被忽略，并留下可查询的诊断。双向耦合软体仍须使用 Bullet，独立软体保留原有工厂。对类型 3，精确反向并且单步需要大幅角修正时，独立探针测得两引擎单步角差约 0.02474 rad。类型 4 的轴向和角向电机采用相反的相对速度方向，两类冲量上限都乘以步频。类型 5 的电机上限直接按每步冲量使用。[产品原生映射](../../native/Mmd.Modern.Bullet/mmd_bullet.cpp) · [Bullet 2.75 限位行](../../third_party/bullet-2.75/src/BulletDynamics/ConstraintSolver/btGeneric6DofConstraint.cpp)
 
@@ -177,16 +177,16 @@ $t = Join-Path $o 'tests'
 $env:MMD_HAIR_CHAIN_RESULTS = Join-Path $o 'hair/final'
 $env:MMD_CROSS_CHAIN_RESULTS = Join-Path $o 'cross/final'
 $filter = 'Category!=Gpu&(FullyQualifiedName~Physic|FullyQualifiedName~Bepu|FullyQualifiedName~Bullet|FullyQualifiedName~SoftBody|FullyQualifiedName~Coupled|FullyQualifiedName~OriginalPhysicsBoneBoundaryTests)'
-dotnet build src/Mmd.Modern.Physics.Bepu/Mmd.Modern.Physics.Bepu.csproj -c Release --no-restore --no-dependencies -t:Rebuild
-dotnet test tests/Mmd.Modern.Tests/Mmd.Modern.Tests.csproj -c Release --no-restore --filter $filter --results-directory $t --logger 'trx;LogFileName=physics-final.trx'
-dotnet test tests/Mmd.Modern.Application.Tests/Mmd.Modern.Application.Tests.csproj -c Release --no-restore --filter 'Category!=Gpu' --results-directory $t --logger 'trx;LogFileName=application-final.trx'
+dotnet build src/Yukiori.Physics.Bepu/Yukiori.Physics.Bepu.csproj -c Release --no-restore --no-dependencies -t:Rebuild
+dotnet test tests/Mda.Integration.Tests/Mda.Integration.Tests.csproj -c Release --no-restore --filter $filter --results-directory $t --logger 'trx;LogFileName=physics-final.trx'
+dotnet test tests/Yukiori.Application.Tests/Yukiori.Application.Tests.csproj -c Release --no-restore --filter 'Category!=Gpu' --results-directory $t --logger 'trx;LogFileName=application-final.trx'
 $targets = Join-Path $env:ModernCacheRoot 'perfbench-compiler/BenchmarkRestore.targets'
 dotnet build tools/perf/bench/PerfBench.csproj -c Release --no-restore "-p:CustomAfterMicrosoftCommonTargets=$targets"
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/update-source-index.ps1
 python -B scripts/check-localization.py
 ```
 
-公开夹具可以单独运行 `dotnet test tests/Mmd.Modern.Tests/Mmd.Modern.Tests.csproj -c Release --no-build --filter 'FullyQualifiedName~BepuCrossChain|FullyQualifiedName~BepuHairChain|FullyQualifiedName~BepuRestitution|FullyQualifiedName~BepuExtendedJoint'`。两个结果环境变量控制合成轨迹 CSV 的输出目录。这个独立筛选的 55 项分别为发链 1、横向盒链及单轴标尺 6、恢复系数 13、扩展关节 35。它们也包含在 456 项物理相关回归内。三语校验覆盖 2,168 个键和 879 处界面引用，缺失 0，错误 0。
+公开夹具可以单独运行 `dotnet test tests/Mda.Integration.Tests/Mda.Integration.Tests.csproj -c Release --no-build --filter 'FullyQualifiedName~BepuCrossChain|FullyQualifiedName~BepuHairChain|FullyQualifiedName~BepuRestitution|FullyQualifiedName~BepuExtendedJoint'`。两个结果环境变量控制合成轨迹 CSV 的输出目录。这个独立筛选的 55 项分别为发链 1、横向盒链及单轴标尺 6、恢复系数 13、扩展关节 35。它们也包含在 456 项物理相关回归内。三语校验覆盖 2,168 个键和 879 处界面引用，缺失 0，错误 0。
 
 ```powershell
 $app = Join-Path $env:ModernCacheRoot 'bin/PerfBench/Release/net10.0'

@@ -12,7 +12,7 @@ using Avalonia.Media;
 using Avalonia.Media.Imaging;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
-using Mmd.Modern.App;
+using Mda.App;
 
 [assembly: System.Runtime.Versioning.SupportedOSPlatform("windows")]
 
@@ -294,7 +294,8 @@ internal static class EditorWorkbenchPolishProbe
         Assert(presented > before && viewport.Statistics is not null, operation + ": actual FramePresented");
     }
     private static IEnumerable<string> ProductAssemblies() => AppDomain.CurrentDomain.GetAssemblies()
-        .Where(assembly => !assembly.IsDynamic && assembly.GetName().Name?.StartsWith("Mmd.Modern", StringComparison.Ordinal) == true)
+        .Where(assembly => !assembly.IsDynamic && assembly.GetName().Name is string name &&
+                (name.StartsWith("Mda.", StringComparison.Ordinal) || name.StartsWith("Yukiori.", StringComparison.Ordinal)))
         .Select(assembly => assembly.Location).Where(File.Exists).Distinct(StringComparer.OrdinalIgnoreCase).Order();
     private static string Hash(string path) { using var stream = File.OpenRead(path); return Convert.ToHexStringLower(SHA256.HashData(stream)); }
     private static void Assert(bool condition, string check) { if (!condition) throw new InvalidOperationException("FAIL: " + check); Checks.Add(check); }

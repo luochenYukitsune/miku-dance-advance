@@ -16,4 +16,4 @@
 native/Mmd.Modern.Mikktspace/upstream/* -whitespace
 compatibility/d3d9-mme-host/upstream/** -whitespace
 compatibility/d3d9-mme-host/patches/*.patch -whitespace
-src/Mmd.Modern.App/Assets/Fonts/LICENSE_Fonts -whitespace
+src/Mda.App/Assets/Fonts/LICENSE_Fonts -whitespace

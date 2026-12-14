@@ -1,9 +1,9 @@
 using System.Diagnostics;
-using Mmd.Modern.Application;
-using Mmd.Modern.Rendering.D3D12;
-using Mmd.Modern.ViewOutput;
-using Mmd.Modern.ViewOutput.D3D12;
-using Mmd.Modern.ViewOutput.FFmpeg;
+using Yukiori.Application;
+using Yukiori.Rendering.D3D12;
+using Yukiori.ViewOutput;
+using Yukiori.ViewOutput.D3D12;
+using Yukiori.ViewOutput.FFmpeg;
 
 namespace PerfBench;
 

@@ -9,8 +9,8 @@ using Avalonia.Controls;
 using Avalonia.Controls.ApplicationLifetimes;
 using Avalonia.Media.Imaging;
 using Avalonia.Threading;
-using Mmd.Modern.App;
-using Mmd.Modern.App.Controls;
+using Mda.App;
+using Mda.App.Controls;
 
 [assembly: System.Runtime.Versioning.SupportedOSPlatform("windows")]
 
@@ -78,12 +78,13 @@ internal static class EditorStartupAnimationProbe
             Assert(Hash(expectedApp) == expectedAppSha, "supplied published App has the required SHA256 before startup");
             Assert(Path.GetFullPath(typeof(App).Assembly.Location).Equals(expectedApp, StringComparison.OrdinalIgnoreCase),
                 "harness references the supplied published App DLL directly");
-            foreach (string path in Directory.EnumerateFiles(productRoot, "Mmd.Modern.*.dll", SearchOption.TopDirectoryOnly))
+            foreach (string path in Directory.EnumerateFiles(productRoot, "Mda.*.dll")
+                .Concat(Directory.EnumerateFiles(productRoot, "Yukiori.*.dll")))
                 ProductBefore.Add(Path.GetFullPath(path), Hash(path));
             foreach (string path in new[] { EditorPreferences.DefaultPath, EditorPreferences.DefaultOutputPath,
                 Path.Combine(EditorPreferences.DirectoryPath, "editor-preview.json") })
                 PreferencesBefore.Add(path, ReadState(path));
-            startupType = typeof(App).Assembly.GetType("Mmd.Modern.App.EditorStartupApplication", throwOnError: true)!;
+            startupType = typeof(App).Assembly.GetType("Mda.App.EditorStartupApplication", throwOnError: true)!;
             Assert(ReadCurrent() is null, "ordinary App startup has not been replaced or pre-created by the probe");
             Clock.Start();
             lifetimeExitCode = AppBuilder.Configure<App>().UsePlatformDetect().UseSkia()
@@ -288,8 +289,8 @@ internal static class EditorStartupAnimationProbe
         Assert(OnAnyScreen(editor), "prepared editor is moved from its offscreen construction position onto a real screen");
         Assert(startupClosed && !startup!.IsVisible && !dots!.IsActive && ClockStopped(dots),
             "Ready closes the startup window and releases its loading animation clock");
-        Assert(typeof(EditorStartupWindow).GetField("logoEntrance", InstanceMembers)?.GetValue(startup) is null,
-            "Ready releases the startup logo entrance cancellation owner");
+        Assert(BrandSettled(),
+            "Ready restores the complete static startup brand");
         var lifetime = desktop ?? throw new InvalidOperationException("The real desktop lifetime was lost during handoff.");
         Assert(lifetime.Windows.Count(value => value is EditorWindow or EditorStartupWindow) == 1
             && lifetime.Windows.Contains(editor), "no second product startup/editor window remains after handoff");
@@ -314,8 +315,8 @@ internal static class EditorStartupAnimationProbe
             "cancel closes the actual editor prepared before CreatingWorkspace");
         Assert(startupClosed && startup is { IsVisible: false } && dots is { IsActive: false } && ClockStopped(dots),
             "cancel closes startup and releases the real loading clock");
-        Assert(typeof(EditorStartupWindow).GetField("logoEntrance", InstanceMembers)?.GetValue(startup) is null,
-            "cancel releases the startup logo entrance cancellation owner");
+        Assert(BrandSettled(),
+            "cancel restores the complete static startup brand");
         Assert(presented == 0 && (viewport is null || !viewport.HasChildWindow),
             "cancel before workspace creation does not initialize or strand a native viewport child");
         Assert(!Phases.Any(value => value.Phase is "Ready" or "Failed"), "cancel neither exposes Ready nor reports failure");
@@ -378,7 +379,8 @@ internal static class EditorStartupAnimationProbe
         Assert(Path.GetFullPath(typeof(App).Assembly.Location).Equals(expectedApp, StringComparison.OrdinalIgnoreCase)
             && Hash(expectedApp) == expectedAppSha, "formal App assembly path and required SHA256 remain exact after startup");
         foreach (var assembly in AppDomain.CurrentDomain.GetAssemblies().Where(value =>
-            value.GetName().Name?.StartsWith("Mmd.Modern.", StringComparison.Ordinal) == true))
+            value.GetName().Name is string name &&
+                (name.StartsWith("Mda.", StringComparison.Ordinal) || name.StartsWith("Yukiori.", StringComparison.Ordinal))))
         {
             string path = Path.GetFullPath(assembly.Location), hash = Hash(path);
             LoadedAssemblies.Add(new { name = assembly.GetName().Name, path, sha256 = hash });
@@ -529,6 +531,10 @@ internal static class EditorStartupAnimationProbe
 
     private sealed record FileState(bool Exists, long? Bytes, string? Sha256);
     private sealed record PhaseSample(double ElapsedMilliseconds, string Phase);
+    private static bool BrandSettled() =>
+        startup is { } window && window.FindControl<Border>("BrandLogo") is { Child: null, Background: Avalonia.Media.ImageBrush { Source: not null } }
+        && window.FindControl<StackPanel>("BrandSignature")?.Opacity == 1;
+
     private static bool ClockStopped(LoadingDots value) => !value.IsAnimating(progressProperty!) && !value.Classes.Contains(":animating");
     private sealed record AnimationSample(double ElapsedMilliseconds, double RenderMilliseconds, string Phase, double Progress,
         bool IsActive, bool AnimationsEnabled, bool Visible, bool IsAnimating, bool AnimationSelected);

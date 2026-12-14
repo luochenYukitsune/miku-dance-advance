@@ -5,17 +5,17 @@
 $ErrorActionPreference = 'Stop'
 $invoke = Join-Path $PSScriptRoot 'dotnet.ps1'
 $projectRoot = Split-Path $PSScriptRoot -Parent
-$solutionPath = Join-Path $projectRoot 'Mmd.Modern.slnx'
+$solutionPath = Join-Path $projectRoot 'Yukiori.slnx'
 & $invoke -DotNetArguments @('restore', $solutionPath, '--locked-mode')
 & $invoke -DotNetArguments @('build', $solutionPath, '-c', 'Release', '--no-restore')
 
 # Preserve report names consumed by existing tooling. New test projects use their project name.
 $reportNames = @{
-    'Mmd.Modern.Tests' = 'full'
-    'Mmd.Modern.Formats.Tests' = 'formats'
-    'Mmd.Modern.Application.Tests' = 'application'
-    'Mmd.Modern.ViewOutput.Tests' = 'view-output'
-    'Mmd.Modern.ViewOutput.FFmpeg.Tests' = 'view-ffmpeg'
+    'Mda.Integration.Tests' = 'full'
+    'Yukiori.Formats.Tests' = 'formats'
+    'Yukiori.Application.Tests' = 'application'
+    'Yukiori.ViewOutput.Tests' = 'view-output'
+    'Yukiori.ViewOutput.FFmpeg.Tests' = 'view-ffmpeg'
 }
 $ArtifactsDirectory = [IO.Path]::GetFullPath([IO.Path]::Combine($projectRoot, $ArtifactsDirectory))
 $resultsDirectory = Join-Path $ArtifactsDirectory 'green'

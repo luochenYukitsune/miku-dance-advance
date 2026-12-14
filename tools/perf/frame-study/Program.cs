@@ -4,15 +4,15 @@ using System.Numerics;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text.Json;
-using Mmd.Modern.Application;
-using Mmd.Modern.Core;
-using Mmd.Modern.Formats;
-using Mmd.Modern.Physics.Bullet;
-using Mmd.Modern.Rendering.D3D12;
-using Mmd.Modern.Perf;
-using Mmd.Modern.ViewOutput;
-using Mmd.Modern.ViewOutput.D3D12;
-using Mmd.Modern.ViewOutput.FFmpeg;
+using Yukiori.Application;
+using Yukiori.Core;
+using Yukiori.Formats;
+using Yukiori.Physics.Bullet;
+using Yukiori.Rendering.D3D12;
+using FrameStudy.Perf;
+using Yukiori.ViewOutput;
+using Yukiori.ViewOutput.D3D12;
+using Yukiori.ViewOutput.FFmpeg;
 
 if (args.Length < 3 || args[0] is not ("cpu" or "phases" or "gpu" or "export") ||
     args.Length != (args[0] == "export" ? 5 : 3))
@@ -77,7 +77,7 @@ if (mode == "cpu")
     for (int run = 0; run < 2; run++)
     foreach (var (actors, physics, degree) in run == 0 ? cases : cases.Reverse())
     {
-        AppContext.SetData("Mmd.Modern.Animation.ParallelSkinning.Degree", degree);
+        AppContext.SetData("Yukiori.Animation.ParallelSkinning.Degree", degree);
         using var session = Create(actors, physics);
         if (session.UsesSharedPhysicsWorld != physics) throw new InvalidOperationException("Unexpected physics route.");
         string initial = PoseHash(session.Frame);

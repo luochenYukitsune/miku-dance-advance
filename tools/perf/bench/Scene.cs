@@ -5,13 +5,13 @@ using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
-using Mmd.Modern.App;
-using Mmd.Modern.Application;
-using Mmd.Modern.Core;
-using Mmd.Modern.Formats;
-using Mmd.Modern.Physics;
-using Mmd.Modern.Physics.Runtime;
-using Mmd.Modern.ViewOutput;
+using Mda.App;
+using Yukiori.Application;
+using Yukiori.Core;
+using Yukiori.Formats;
+using Yukiori.Physics;
+using Yukiori.Physics.Runtime;
+using Yukiori.ViewOutput;
 
 namespace PerfBench;
 

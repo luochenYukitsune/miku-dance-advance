@@ -4,13 +4,15 @@ title: 从 API 1、2 迁移与排错
 
 # 从 API 1、2 迁移与常见排错
 
-MDA 当前仅支持 **API 3**（`apiVersion: 3`），不会加载旧版 API 1、2 插件。这一篇列出旧插件升级改造的对照表，以及开发和打包时最常遇到的问题排查方法。
+MDA 当前仅支持 **API 3**（`apiVersion: 3`），不会加载旧版 API 1、2 插件。即使清单已经声明 API 3，引用旧程序集 `Mmd.Modern.Plugins.Contracts` 的插件和私有依赖也必须重新编译。
+
+将项目引用和命名空间改用 `Yukiori.Plugins.Contracts`，重新生成入口与所有私有依赖，按实际类型更新清单的 `entryType`。包内不要附带新旧契约 DLL。保留插件 ID 和工程扩展键，方便重建后的插件读取原有数据。仅改清单版本或 DLL 文件名无法升级二进制引用。
 
 ---
 
 ## 1. 从旧版迁移到 API 3
 
-API 2 的作者请将清单版本改为 `"apiVersion": 3`，重新引用 `Mmd.Modern.Plugins.Contracts 3.0.0.0`，重编入口和依赖。不要随包复制契约 DLL。只改清单、改文件名或沿用原 ID 都不够。入口程序集须直接引用当前契约。
+API 2 的作者请将清单版本改为 `"apiVersion": 3`，重新引用 `Yukiori.Plugins.Contracts 3.0.0.0`，重编入口和依赖。不要随包复制契约 DLL。只改清单、改文件名或沿用原 ID 都不够。入口程序集须直接引用当前契约。
 
 旧用户目录内的插件、设置及启用记录保留在原处，跨目录迁移不会复制。新版插件通过“帮助 → 插件”重新导入、核查后启用。启用同时允许运行声明的依赖。宿主以存放位置、ID、API 和整个包的文件内容核对授权，内容或位置变化后须重新确认。请用设置服务保存可变数据，不要写入插件包。随包默认值仅适用于与当前编辑器构建匹配的安装文件。工程扩展不能授予执行权限。
 
@@ -20,7 +22,7 @@ API 2 的作者请将清单版本改为 `"apiVersion": 3`，重新引用 `Mmd.Mo
 
 | 变更点 | API 1 旧写法 | API 3 新写法 |
 |---|---|---|
-| `Mmd.Modern.Plugins.Contracts` 版本 | `1.0.0.0` | `3.0.0.0`（重新编译并保留 `Private="false"`） |
+| `Yukiori.Plugins.Contracts` 版本 | `1.0.0.0` | `3.0.0.0`（重新编译并保留 `Private="false"`） |
 | `mda-plugin.json` `apiVersion` | `1` | `3` |
 | `mda-plugin.json` `capabilities` | 选填 | **必填**，写明用到的全部能力 ID（含 `providesStyles` 时须带 `"rendering.styles"`） |
 | `IPluginCommand.Title` / `Description` | `string` / `string?` | `LocalizedText` / `LocalizedText?` |
@@ -60,8 +62,8 @@ public sealed class NewCommand : IPluginCommand
 
 - **“Unsupported plugin apiVersion” 或 “Adapt and recompile”**
   核对清单、入口与所有私有依赖的契约引用。移除包内的契约副本，面向 API 3 重新编译。
-- **插件启用报错 `FileLoadException: Plugin contract assembly 'Mmd.Modern.Plugins.Contracts' has an incompatible identity.` 或 `InvalidDataException: entryType ...`**
-  宿主加载器 `PluginLoadContext` 会优先返回默认上下文里共享的 `Mmd.Modern.Plugins.Contracts` 并核对版本与公钥标记；如果插件是用旧版 `1.0.0.0` 契约编出来的，或入口类型不是 `public`、非抽象、带无参构造函数的 `IMdaPlugin`，启用就会直接失败。检查插件项目引用是否指向 `3.0.0.0` 契约并保持 `Private="false"`，再核对插件管理窗口详情框里的实际异常与 `entryType` 拼写。
+- **插件启用报错 `FileLoadException: Plugin contract assembly 'Yukiori.Plugins.Contracts' has an incompatible identity.` 或 `InvalidDataException: entryType ...`**
+  宿主加载器 `PluginLoadContext` 会优先返回默认上下文里共享的 `Yukiori.Plugins.Contracts` 并核对版本与公钥标记；如果插件是用旧版 `1.0.0.0` 契约编出来的，或入口类型不是 `public`、非抽象、带无参构造函数的 `IMdaPlugin`，启用就会直接失败。检查插件项目引用是否指向 `3.0.0.0` 契约并保持 `Private="false"`，再核对插件管理窗口详情框里的实际异常与 `entryType` 拼写。
 - **ZIP 导入直接提示格式或结构无效**
   检查三件事：`mda-plugin.json` 是否为 UTF-8 无 BOM；ZIP 里是否只有一个顶层文件夹（或者直接放根目录），不要在顶层文件夹外面再放 `README.txt`；ZIP 内不能包含 `..` 路径穿越或超过 2048 个条目。
 - **声明了 `providesStyles` 却校验失败**

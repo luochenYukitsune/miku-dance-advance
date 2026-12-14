@@ -10,7 +10,7 @@ GitHub Pages renders the documentation using the [Minimal theme](https://github.
 
 - Copyright 2021 Huawei Device Co., Ltd. The MDA interface uses HarmonyOS Sans.
 - Source: official OpenHarmony `resources` repository at `0d79cad76b37ba0f3ccb1323c83833c78e0860de`, https://github.com/openharmony/resources/tree/0d79cad76b37ba0f3ccb1323c83833c78e0860de .
-- Complete, unmodified Regular, Medium and Bold TTF files are embedded under `src/Mmd.Modern.App/Assets/Fonts`; exact source URLs and SHA256 identities are in `provenance.json` there. No subsetting, conversion or internal renaming is performed.
+- Complete, unmodified Regular, Medium and Bold TTF files are embedded under `src/Mda.App/Assets/Fonts`; exact source URLs and SHA256 identities are in `provenance.json` there. No subsetting, conversion or internal renaming is performed.
 - The font uses the dedicated HarmonyOS Sans Fonts License Agreement, not MIT or OFL. Complete copyright and terms are retained in `Assets/Fonts/LICENSE_Fonts`, also copied to `licenses/HarmonyOS-Sans/LICENSE_Fonts` in application output and publish.
 - The About dialog identifies the font. These fonts are bundled with MDA software and must not be redistributed as a standalone font product.
 
@@ -21,7 +21,7 @@ GitHub Pages renders the documentation using the [Minimal theme](https://github.
 - Extracted original shaders, textures, icons and other `res` payloads are excluded. No original MMD/MMEffect binary or D3DX runtime binary is redistributed by this source foundation.
 - The native Classic bridge links this fixed host and supplies its MMD query adapters. Editor preview and export use that bridge only for the selected Classic engine. The optional Classic component has been delivered in the local installer; this public source snapshot contains its source and build support, not the installer or runtime binaries. This does not claim compatibility with every effect or pixel-identical rendering for every original project.
 - Original toon images are read from a local MMD directory explicitly selected by the user, and the images actually used are retained in the user's PMC project. They are not covered by the host's MIT license and are not bundled with MDA or the optional component. Their original terms remain applicable.
-- `src/Mmd.Modern.Formats/EmmReader.cs` adapts MikuDanceStudio's MIT `EmmFile` metadata parser (`third_party/mmeffect/src/mmeffect/emm_manager.{cpp,h}` at the same pinned commit above) into CPU-only managed C#. Its full MIT license notice is retained at `src/Mmd.Modern.Formats/LICENSE.MikuDanceStudio.txt` and copied alongside `Mmd.Modern.Formats` build and publish outputs (including Modern-only installations).
+- `src/Yukiori.Formats/EmmReader.cs` adapts MikuDanceStudio's MIT `EmmFile` metadata parser (`third_party/mmeffect/src/mmeffect/emm_manager.{cpp,h}` at the same pinned commit above) into CPU-only managed C#. Its full MIT license notice is retained at `src/Yukiori.Formats/LICENSE.MikuDanceStudio.txt` and copied alongside `Yukiori.Formats` build and publish outputs (including Modern-only installations).
 
 ## DirectX Shader Compiler (DXC)
 
@@ -64,8 +64,8 @@ Any C# file derived from saba must carry:
 The following PMX reader files are ported from saba's `src/Saba/Model/MMD/PMXFile.h`
 and `PMXFile.cpp` at the commit above:
 
-- `src/Mmd.Modern.Formats/PmxModel.cs` (PMX 2.0/2.1 data model)
-- `src/Mmd.Modern.Formats/PmxReader.cs` (PMX 2.0/2.1 parser)
+- `src/Yukiori.Formats/PmxModel.cs` (PMX 2.0/2.1 data model)
+- `src/Yukiori.Formats/PmxReader.cs` (PMX 2.0/2.1 parser)
 
 Local adaptations: System.Numerics types, strict bounds/encoding validation with
 field+offset diagnostics, normalized BDEF1/BDEF2/SDEF weights, and a corrected
@@ -73,7 +73,7 @@ QDEF weight read (saba reads `m_boneWeights[4]`, outside the declared array).
 
 ### VMD reader and bone animation ports
 
-`src/Mmd.Modern.Formats/VmdMotion.cs`, `VmdReader.cs`, and `src/Mmd.Modern.Animation/CharacterAnimator.cs`, `CharacterRig.cs`, `BezierCurve.cs` adapt VMDFile.h/.cpp, VMDAnimation.cpp and PMXModel.cpp at the same pinned MIT commit. A full license copy is also in `src/Mmd.Modern.Animation/LICENSE.Saba.txt`.
+`src/Yukiori.Formats/VmdMotion.cs`, `VmdReader.cs`, and `src/Yukiori.Animation/CharacterAnimator.cs`, `CharacterRig.cs`, `BezierCurve.cs` adapt VMDFile.h/.cpp, VMDAnimation.cpp and PMXModel.cpp at the same pinned MIT commit. A full license copy is also in `src/Yukiori.Animation/LICENSE.Saba.txt`.
 
 Local adaptations: bounded CP932 reader with raw records; format-neutral immutable rigs/curves; System.Numerics row-vector matrices without OpenGL Z conversion; validated BDEF/SDEF and normals. MMD file-import policy (next-endpoint curves, redundant-block decoding, duplicate overwrite and frame-zero seed) is implemented separately from Saba's preceding-key curve policy, based on the recorded original-artifact analysis.
 
@@ -81,11 +81,11 @@ Local adaptations: bounded CP932 reader with raw records; format-neutral immutab
 
 `PmxMorphAdapter.cs`, `PmxMaterialMorphAdapter.cs`, the morph weight importer and `MorphPose`/skinning UV path also adapt pinned Saba `PMXModel.cpp`: base UV XY accumulation and separate material multiply/add factors. Local adaptation preserves immutable baselines, project edge scaling and dynamic resource identities. Texture/sphere/toon material factors and additional UV1..4 are diagnosed rather than claimed supported.
 
-`src/Mmd.Modern.Animation/MmdConstraintEvaluator.cs` and the rig metadata adapt Saba's `MMDIkSolver.cpp`, `MMDNode.cpp` and `PMXModel.cpp`: CCD, single-axis/continuous Euler limits, best-pose rollback and before/after-physics deformation stages. C# PMX policy uses the original-artifact angular-step cap and cumulative animated append translation where the pinned Saba behavior differs. The Saba angle policy is retained for native differential tests; arbitrary original-MMD limit/scheduling equivalence is not claimed.
+`src/Yukiori.Animation/MmdConstraintEvaluator.cs` and the rig metadata adapt Saba's `MMDIkSolver.cpp`, `MMDNode.cpp` and `PMXModel.cpp`: CCD, single-axis/continuous Euler limits, best-pose rollback and before/after-physics deformation stages. C# PMX policy uses the original-artifact angular-step cap and cumulative animated append translation where the pinned Saba behavior differs. The Saba angle policy is retained for native differential tests; arbitrary original-MMD limit/scheduling equivalence is not claimed.
 
-`src/Mmd.Modern.Physics/CharacterPhysicsDefinition.cs` and `CharacterPhysicsSession.cs` adapt the PMX body/joint frames and bone synchronization from Saba's `MMDPhysics.cpp` / `PMXModel.cpp`. Full MIT notice: `src/Mmd.Modern.Physics/LICENSE.Saba.txt`. BepuPhysics 2.4.0 powers the managed rigid-body solver used by new MDA projects. The separate Bullet 2.75 backend uses the original Bullet numerical implementation through the native bridge described below.
+`src/Yukiori.Physics/CharacterPhysicsDefinition.cs` and `CharacterPhysicsSession.cs` adapt the PMX body/joint frames and bone synchronization from Saba's `MMDPhysics.cpp` / `PMXModel.cpp`. Full MIT notice: `src/Yukiori.Physics/LICENSE.Saba.txt`. BepuPhysics 2.4.0 powers the managed rigid-body solver used by new MDA projects. The separate Bullet 2.75 backend uses the original Bullet numerical implementation through the native bridge described below.
 
-`src/Mmd.Modern.Formats/VpdPose.cs`, `VpdReader.cs`, and `VpdWriter.cs` adapt the pinned Saba VPDFile.h/.cpp text layout, with bounded strict CP932/UTF8 handling and validate-before-write semantics. `src/Mmd.Modern.Application/PmxMorphWeights.cs` adapts PMXModel.cpp group traversal: each path is applied in source order, including repeated leaves, without merging material multipliers or bone rotations. These additions do not implement Flip or Impulse morphs.
+`src/Yukiori.Formats/VpdPose.cs`, `VpdReader.cs`, and `VpdWriter.cs` adapt the pinned Saba VPDFile.h/.cpp text layout, with bounded strict CP932/UTF8 handling and validate-before-write semantics. `src/Yukiori.Application/PmxMorphWeights.cs` adapts PMXModel.cpp group traversal: each path is applied in source order, including repeated leaves, without merging material multipliers or bone rotations. These additions do not implement Flip or Impulse morphs.
 
 ## Bullet 2.75 compatibility backend (zlib) and nanoem joint mapping (MIT)
 
@@ -94,8 +94,8 @@ Local adaptations: bounded CP932 reader with raw records; format-neutral immutab
 - Unmodified core sources and per-file provenance: `third_party/bullet-2.75/UPSTREAM.json`; license: `third_party/bullet-2.75/BulletLicense.txt` (zlib, Copyright (c) 2003-2006 Erwin Coumans).
 - `scripts/build-bullet.py` builds the vendored float32 core plus our C ABI wrapper. It excludes the upstream obsolete C API, enables the supported Windows aligned allocator, and never executes upstream build scripts.
 - `native/Mmd.Modern.Bullet/mmd_bullet.cpp` adapts PMX joint field mapping from nanoem's MIT component `nanoem/ext/physics_bullet.cc`, commit `30acffaa29f5d2eb9e997d69418f2e4b97b5894f`. No MPL emapp code is used.
-- Full Bullet and nanoem licenses in `src/Mmd.Modern.Physics.Bullet/LICENSE.Bullet.txt` and `LICENSE.Nanoem.txt` are copied alongside managed/native build and publish outputs. The C# backend uses our own ABI; Unity scaling and UMT runtime code are not included.
-- Both native builds select BulletCollision and BulletDynamics sources. Keep [the additional credits](src/Mmd.Modern.Physics.Bullet/LICENSE.BulletCredits.txt) beside both libraries, including the Real-Time Collision Detection credit from `btVoronoiSimplexSolver.cpp`, the Vehicle copyright and the GIMPACT attribution. The source headers retain component-specific terms. The alternative license files named in `Gimpact/gim_array.h` were not found in the pinned ZIP. Check those terms before redistribution.
+- Full Bullet and nanoem licenses in `src/Yukiori.Physics.Bullet/LICENSE.Bullet.txt` and `LICENSE.Nanoem.txt` are copied alongside managed/native build and publish outputs. The C# backend uses our own ABI; Unity scaling and UMT runtime code are not included.
+- Both native builds select BulletCollision and BulletDynamics sources. Keep [the additional credits](src/Yukiori.Physics.Bullet/LICENSE.BulletCredits.txt) beside both libraries, including the Real-Time Collision Detection credit from `btVoronoiSimplexSolver.cpp`, the Vehicle copyright and the GIMPACT attribution. The source headers retain component-specific terms. The alternative license files named in `Gimpact/gim_array.h` were not found in the pinned ZIP. Check those terms before redistribution.
 - Scope: native rigid-body/contact/joint solver, not a claim that all original MMD world settings, soft bodies, bone schedules, or cross-model physics are reproduced.
 
 ## Independent Bullet 2.75 soft-body solver and tinyxfileloader (2026-10-21)
@@ -103,11 +103,11 @@ Local adaptations: bounded CP932 reader with raw records; format-neutral immutab
 - `native/Mmd.Modern.Bullet.SoftBody/upstream/BulletSoftBody/` retains 18 unmodified files from the same pinned Bullet 2.75 archive above; exact provenance/hashes and zlib notice are in that directory's `UPSTREAM.json` and `LICENSE.Bullet.txt`.
 - `scripts/build-bullet-soft.py` builds a separate ABI/library, preserving the verified rigid library. A documented cache-only value-initialization compatibility patch and legacy narrowing flag permit compilation of the old templates with modern Clang. The vendored solver bytes remain unchanged.
 - The new PMX material/node mapping references nanoem's MIT `nanoem/ext/physics_bullet.cc` at the pinned commit above. Full MIT notice is retained in the native soft-body directory and Bullet managed project's `LICENSE.Nanoem.txt`. The independent solver does not provide reverse rigid impulse coupling or near-anchor equivalence.
-- `src/Mmd.Modern.Formats/XTextReader.cs` adapts text .x mesh/frame/material parsing from Saba's actual `external/tinyxfileloader/include/tinyxfileloader.h` at the pinned Saba commit. MIT License, Copyright (c) 2016-2017 benikabocha. Full notice: `src/Mmd.Modern.Formats/LICENSE.TinyXFileLoader.txt`, retained in build/publish output. Local coordinates remain left-handed; Saba's OpenGL conversion is not copied. Later binary/MSZIP and triangulation additions are described below.
+- `src/Yukiori.Formats/XTextReader.cs` adapts text .x mesh/frame/material parsing from Saba's actual `external/tinyxfileloader/include/tinyxfileloader.h` at the pinned Saba commit. MIT License, Copyright (c) 2016-2017 benikabocha. Full notice: `src/Yukiori.Formats/LICENSE.TinyXFileLoader.txt`, retained in build/publish output. Local coordinates remain left-handed; Saba's OpenGL conversion is not copied. Later binary/MSZIP and triangulation additions are described below.
 
 ## Bounded X binary/MSZIP and topology (2026-10-21)
 
-- SharpZipLib 1.4.2 is directly reused for raw DEFLATE completion and input-boundary validation; MIT License, Copyright (c) 2000-2018 SharpZipLib Contributors. Full upstream bytes: `src/Mmd.Modern.Formats/LICENSE.SharpZipLib.txt`, SHA256 `d7fbbc16f871bf24fa5624c7eaf945054b778985f32676dcacba41fddca61133`, retained alongside build/publish outputs. NuGet identity/content hashes are locked in the affected `packages.lock.json` files.
+- SharpZipLib 1.4.2 is directly reused for raw DEFLATE completion and input-boundary validation; MIT License, Copyright (c) 2000-2018 SharpZipLib Contributors. Full upstream bytes: `src/Yukiori.Formats/LICENSE.SharpZipLib.txt`, SHA256 `d7fbbc16f871bf24fa5624c7eaf945054b778985f32676dcacba41fddca61133`, retained alongside build/publish outputs. NuGet identity/content hashes are locked in the affected `packages.lock.json` files.
 - Source: https://github.com/icsharpcode/SharpZipLib/tree/v1.4.2 . `XMszipReader` adds bounded X framing/history management and uses .NET DeflateStream to verify short-history distances. It does not contain a newly written DEFLATE implementation.
 - Assimp v5.4.3 `XFileParser.cpp` and `TriangulateProcess.cpp` (BSD-3-Clause) and Microsoft X/MS-MCI documentation were inspected as format/algorithm references; the C# token reader and planar triangulator are independently written. No Assimp or Wine implementation is included in the product. Actual Assimp test cubes remain stage-only verification inputs with their upstream license; complete cubes contain skinning and remain explicitly outside the static-accessory reader scope.
 
@@ -115,8 +115,8 @@ Local adaptations: bounded CP932 reader with raw records; format-neutral immutab
 
 - Project: https://github.com/noname0310/babylon-mmd
 - Commit: `ccb750db2998ed1067017eaf67f3fc987cfba6f8`
-- MIT License, Copyright (c) 2024 noname. Full notice: [`src/Mmd.Modern.Animation/LICENSE.BabylonMmd.txt`](src/Mmd.Modern.Animation/LICENSE.BabylonMmd.txt), retained in build/publish output.
-- `src/Mmd.Modern.Animation/MmdIkRotationLimits.cs` adapts the Euler-order, singularity and early-iteration reflection structure from `src/Runtime/ikSolver.ts`, which itself credits Saba. Original-build constants and row-matrix composition are calibrated separately against retained artifact evidence. No TypeScript, WebAssembly or Babylon runtime dependency is introduced; this is a scoped PMX multi-axis limit helper, not complete original-MMD IK or scheduling equivalence.
+- MIT License, Copyright (c) 2024 noname. Full notice: [`src/Yukiori.Animation/LICENSE.BabylonMmd.txt`](src/Yukiori.Animation/LICENSE.BabylonMmd.txt), retained in build/publish output.
+- `src/Yukiori.Animation/MmdIkRotationLimits.cs` adapts the Euler-order, singularity and early-iteration reflection structure from `src/Runtime/ikSolver.ts`, which itself credits Saba. Original-build constants and row-matrix composition are calibrated separately against retained artifact evidence. No TypeScript, WebAssembly or Babylon runtime dependency is introduced; this is a scoped PMX multi-axis limit helper, not complete original-MMD IK or scheduling equivalence.
 
 ## nanoem PMM document component (MIT)
 
@@ -124,7 +124,7 @@ Local adaptations: bounded CP932 reader with raw records; format-neutral immutab
 - Commit: `30acffaa29f5d2eb9e997d69418f2e4b97b5894f`
 - The **nanoem component** is MIT/X11; the separate emapp and platform applications use MPL. This project ports the MIT document component only.
 - Full notices: [`third_party/nanoem-pmm/LICENSE.MIT`](third_party/nanoem-pmm/LICENSE.MIT), component boundaries: [`LICENSE.md`](third_party/nanoem-pmm/LICENSE.md).
-- `src/Mmd.Modern.Formats/PmmDocument.cs`, `PmmReader.cs` and the PMM link/interpolation adapter adapt `nanoem/ext/document.c`, `document.h`, `document_p.h` into managed C#. No native nanoem library is required by the application.
+- `src/Yukiori.Formats/PmmDocument.cs`, `PmmReader.cs` and the PMM link/interpolation adapter adapt `nanoem/ext/document.c`, `document.h`, `document_p.h` into managed C#. No native nanoem library is required by the application.
 - Local adaptations: bounded reads with field/offset errors, preserved ANSI raw bytes, per-reference CP936/CP932 resolution, sparse object-ID link validation, atomic project preparation and existing C# animation/renderer integration. Native nanoem's dense-index name getter is not used to resolve track ownership.
 - Unmodified pinned C source is compiled only for the independent test oracle under `artifacts/stage-20261019-pmm/oracle/`; provenance and verification hashes are recorded there. Its results validate file parsing, not all original MMD runtime behavior.
 - `PmmSceneTracks.cs` also adapts Saba's pinned `MMDCamera.cpp` / `VMDCameraAnimation.cpp` camera convention; Saba's MIT notice above applies.
@@ -132,9 +132,9 @@ Local adaptations: bounded CP932 reader with raw records; format-neutral immutab
 ## .NET / Avalonia / BepuPhysics / Vortice
 
 The one- through four-point convex contact kernels in
-`src/Mmd.Modern.Physics.Bepu/PmxContactProcessor.cs` adapt BEPUphysics 2.4.0
+`src/Yukiori.Physics.Bepu/PmxContactProcessor.cs` adapt BEPUphysics 2.4.0
 contact equations by caching substep geometry. The ball socket processor in
-`src/Mmd.Modern.Physics.Bepu/CachedBallSocket.cs` adapts the same release's
+`src/Yukiori.Physics.Bepu/CachedBallSocket.cs` adapts the same release's
 `BallSocketFunctions.Solve` to reuse its constraint projection. The upstream code is copyright
 Bepu Entertainment LLC and licensed under the Apache License, Version 2.0.
 Full license text is distributed in `LICENSE.Bepu.txt`.
@@ -215,14 +215,14 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-- SukiUI 5.3.0, MIT, Copyright (c) 2022 kikipoulet. The existing Avalonia 11.3.22 / Skia 2.88 dependency line is retained. Full notice is embedded at `src/Mmd.Modern.App/Assets/Icons/LICENSE-SukiUI.txt`; package identity and transitive dependencies are in the App lock file. Upstream: https://github.com/kikipoulet/SukiUI . Local dense toolbar templates are authored for this editor.
+- SukiUI 5.3.0, MIT, Copyright (c) 2022 kikipoulet. The existing Avalonia 11.3.22 / Skia 2.88 dependency line is retained. Full notice is embedded at `src/Mda.App/Assets/Icons/LICENSE-SukiUI.txt`; package identity and transitive dependencies are in the App lock file. Upstream: https://github.com/kikipoulet/SukiUI . Local dense toolbar templates are authored for this editor.
 - Phosphor Regular icon paths, MIT, Copyright (c) 2023 Phosphor Icons, from https://github.com/phosphor-icons/core at `2b75f3ad12b420c9504ef05df8d2564a28f8500e`. Twelve unmodified path geometries are embedded in `Assets/Icons/PhosphorRegular.axaml`, with full notice in `LICENSE-Phosphor.txt` beside it.
 - `scripts/extract-brand-alpha.py` is an asset preparation tool using Pillow, NumPy and SciPy, without adding a product runtime dependency. It implements a scoped white-matte recovery equation and SciPy nearest-feature transform. GIMP Color to Alpha documentation informed the approach; no GEGL implementation is copied. The user-supplied brand reference remains unchanged, and the generated transparent image is separate.
 - The frontend-design and Impeccable skills are installed in the user's tool environment, with their own license and provenance records. They and the Impeccable engine are not bundled with MDA.
 
 ## Editor TGA and DDS texture decoding (2026-10-25)
 
-- Pfim 0.11.4, MIT, Copyright (c) 2016 Nick Babcock. Pinned package and upstream source: https://github.com/nickbabcock/Pfim/tree/v0.11.4 . The complete upstream notice is retained at `src/Mmd.Modern.App/LICENSE.Pfim.txt` and copied to build/publish output. No upstream decoder source is copied or modified.
+- Pfim 0.11.4, MIT, Copyright (c) 2016 Nick Babcock. Pinned package and upstream source: https://github.com/nickbabcock/Pfim/tree/v0.11.4 . The complete upstream notice is retained at `src/Mda.App/LICENSE.Pfim.txt` and copied to build/publish output. No upstream decoder source is copied or modified.
 - The editor's adapter validates two-dimensional LDR inputs, normalizes TGA orientation and converts Pfim BGR/BGRA rows to the existing RGBA8 scene contract. PNG/JPEG/BMP continue through the existing Skia codec. Original textures remain read-only.
 
 ## Microsoft Visual C++ Runtime for optional upscalers (2026-10-25)
@@ -232,7 +232,7 @@ SOFTWARE.
 - Identical copies are placed beside the optional vendor DLLs in `tools/upscaling/fsr/`, `tools/upscaling/xess/` and `tools/upscaling/dlss/`, matching the native loader's DLL-directory dependency search. The original license document and per-file source/signature/SHA256 provenance accompany them in `tools/upscaling/licenses/vc-runtime/`. The script downloads nothing and refuses to replace existing destination files.
 
 ## Unicode CP932 mapping
-Microsoft CP932 duplicate byte mappings from the Unicode mapping archive are embedded in Mmd.Modern.Formats under Unicode License V3. See src/Mmd.Modern.Formats/Resources/README.md and LICENSE.unicode.txt.
+Microsoft CP932 duplicate byte mappings from the Unicode mapping archive are embedded in Yukiori.Formats under Unicode License V3. See src/Yukiori.Formats/Resources/README.md and LICENSE.unicode.txt.
 ## Experimental D3D9 session bridge
 
 `native/Mmd.Modern.D3D9.Compatibility` contains the project-authored C ABI, frozen-packet parsers, embedded ordinary-surface shader and session lifecycle. It links the fixed host in `compatibility/d3d9-mme-host`; that component's upstream MIT notice and ALTERED provenance remain applicable to its source. The bridge does not contain extracted original MMD/MMEffect resources. Component origins, source hashes and finite capabilities are recorded in its `UPSTREAM.json` and `manifest.json`.
@@ -241,4 +241,4 @@ The native DLL imports D3DX9_43. Optional Classic staging accepts only the uncha
 
 ## Khronos PBR Neutral tone mapping specification (Apache-2.0)
 
-- Modern V2's `PbrNeutral` tone-mapping mode in `src/Mmd.Modern.Rendering.D3D12/Shaders/ModernV2/PostToneMap.hlsl` independently implements the published Khronos PBR Neutral mathematical curve specification (https://github.com/KhronosGroup/ToneMapping, Apache-2.0) in clean-room HLSL without copying upstream shader files.
+- Modern V2's `PbrNeutral` tone-mapping mode in `src/Yukiori.Rendering.D3D12/Shaders/ModernV2/PostToneMap.hlsl` independently implements the published Khronos PBR Neutral mathematical curve specification (https://github.com/KhronosGroup/ToneMapping, Apache-2.0) in clean-room HLSL without copying upstream shader files.

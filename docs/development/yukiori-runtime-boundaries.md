@@ -1,38 +1,38 @@
 # Yukiori 第一阶段的运行时依赖边界
 
-[#65 · 1A](https://github.com/luochenYukitsune/miku-dance-advance/issues/65) 以 `0014c5ea110381a3f5ac180a957b4826b876ef58` 为基线，范围为 Windows x64、.NET 10。下表记录该版本的引用和部署方式。项目名沿用 MDA 现状，不承诺独立 SDK 或发布包。
+[#65 · 1A](https://github.com/luochenYukitsune/miku-dance-advance/issues/65) 以 `0014c5ea110381a3f5ac180a957b4826b876ef58` 为基线，范围为 Windows x64、.NET 10。下表保留第一阶段的引用和部署说明，项目与程序集名按第二阶段 2A 对照更新。独立 SDK 与发布包另行验收。
 
-**无窗口求值从 `Application` 进入。** 它能到达 `Formats`、`Animation`、`Core`、`Physics`，唯一的传递 NuGet 包是 `SharpZipLib`。需要现成的物理后端时再接入 `Physics.Runtime`。两条路径均无需 `App`、`ViewOutput`、渲染器或插件宿主。`Application` 仍含编辑和工程代码，`Physics.Runtime` 仍引用 `Application`。
+**无窗口求值从 `Application` 进入。** 它能到达 `Formats`、`Animation`、`Core`、`Physics`，唯一的传递 NuGet 包是 `SharpZipLib`。需要现成的物理后端时再接入 `Physics.Runtime`。两条路径均无需 `Mda.App`、`ViewOutput`、渲染器或插件宿主。`Application` 仍含编辑和工程代码，`Physics.Runtime` 仍引用 `Application`。
 
-**引擎在输出层分流。** `ViewOutput.D3D12` 与 `ViewOutput.D3D9.Compatibility` 各自引用同名后端的渲染项目，共用 `ViewOutput → Application`。两侧均无法沿项目引用到达对方。`App` 编译时通过 Modern 输出间接引用 D3D12，运行时按需加载 Classic。两者可在同一进程中使用。
+**引擎在输出层分流。** `ViewOutput.D3D12` 与 `Mda.ViewOutput.D3D9.Compatibility` 各自引用同名后端的渲染项目，共用 `ViewOutput → Application`。两侧均无法沿项目引用到达对方。`Mda.App` 编译时通过 Modern 输出间接引用 D3D12，运行时按需加载 Classic。两者可在同一进程中使用。
 
 ## 项目图
 
-从 [Mmd.Modern.slnx](../../Mmd.Modern.slnx) 的 `Project/@Path` 逐项打开项目，按声明文件所在目录解析 `ProjectReference/@Include`。只在构建时使用的 `ReferenceOutputAssembly="false"` 单列。对每个项目递归去重，去掉直接引用后得到“仅间接可达”。将两列并集与各项目 `packages.lock.json` 的 `dependencies.net10.0` 中 `type=Project` 的名称按大小写不敏感比较，可复核全部 35 个项目。基线共 73 条直接引用、73 对仅间接可达的项目、4 条仅构建引用。
+从 [Yukiori.slnx](../../Yukiori.slnx) 的 `Project/@Path` 逐项打开项目，按声明文件所在目录解析 `ProjectReference/@Include`。只在构建时使用的 `ReferenceOutputAssembly="false"` 单列。对每个项目递归去重，去掉直接引用后得到“仅间接可达”。将两列并集与各项目 `packages.lock.json` 的 `dependencies.net10.0` 中 `type=Project` 的名称按大小写不敏感比较，可复核全部 35 个项目。基线共 73 条直接引用、73 对仅间接可达的项目、4 条仅构建引用。
 
-下表省略 `Mmd.Modern.` 前缀，`Mda.*` 保留全名。每个产品项目位于 `src/<项目全名>/<项目全名>.csproj`。最后一列是本行程序集通过 `InternalsVisibleTo` 授权的访问者，授权本身不会引入引用。共 22 处，其中 `Rendering.D3D12`、`ViewOutput.D3D12`、`App` 在 `AssemblyInfo.cs` 声明，其余在项目文件声明。
+下表省略 `Yukiori.` 前缀，`Mda.*` 保留全名。每个产品项目位于 `src/<项目全名>/<项目全名>.csproj`。最后一列是本行程序集通过 `InternalsVisibleTo` 授权的访问者，授权本身不会引入引用。共 22 处，其中 `Rendering.D3D12`、`ViewOutput.D3D12`、`Mda.App` 在 `AssemblyInfo.cs` 声明，其余在项目文件声明。
 
 | 产品项目 | 直接引用 | 仅间接可达 | 可访问本行内部成员的程序集 |
 | --- | --- | --- | --- |
-| `Animation` | `Core` | — | `Application`、`Tests` |
-| `App` | `Animation`、`Application`、`Core`、`Formats`、`Physics.Runtime`、`Plugins`、`ViewOutput`、`ViewOutput.D3D12`、`ViewOutput.FFmpeg` | `Physics`、`Physics.Bepu`、`Physics.Bullet`、`Plugins.Contracts`、`Rendering.D3D12` | `PluginApi2.E2E.Tests`、`Tests` |
+| `Animation` | `Core` | — | `Application`、`Mda.Integration.Tests` |
+| `Mda.App` | `Animation`、`Application`、`Core`、`Formats`、`Physics.Runtime`、`Plugins`、`ViewOutput`、`ViewOutput.D3D12`、`ViewOutput.FFmpeg` | `Physics`、`Physics.Bepu`、`Physics.Bullet`、`Plugins.Contracts`、`Rendering.D3D12` | `Mda.Plugins.E2E.Tests`、`Mda.Integration.Tests` |
 | `Application` | `Animation`、`Core`、`Formats`、`Physics` | — | — |
 | `Core` | — | — | `Application` |
-| `Formats` | `Core` | — | `Rendering.D3D9.Compatibility.Tests` |
+| `Formats` | `Core` | — | `Mda.Rendering.D3D9.Compatibility.Tests` |
 | `Mda.StylePlugin.Endfield` | `Plugins.Contracts` | — | — |
 | `Mda.StylePlugin.StarRail` | `Plugins.Contracts` | — | — |
 | `Mda.StylePlugin.WutheringWaves` | `Plugins.Contracts` | — | — |
-| `Physics` | — | — | `Application`、`Physics.Bepu`、`Physics.Bullet`、`Tests` |
-| `Physics.Bepu` | `Core`、`Physics` | — | `Tests` |
+| `Physics` | — | — | `Application`、`Physics.Bepu`、`Physics.Bullet`、`Mda.Integration.Tests` |
+| `Physics.Bepu` | `Core`、`Physics` | — | `Mda.Integration.Tests` |
 | `Physics.Bullet` | `Physics` | — | — |
 | `Physics.Runtime` | `Application`、`Physics.Bepu`、`Physics.Bullet` | `Animation`、`Core`、`Formats`、`Physics` | — |
 | `Plugins` | `Plugins.Contracts` | — | `Plugins.Tests` |
 | `Plugins.Contracts` | — | — | — |
-| `Rendering.D3D12` | `Core` | — | `Tests`、`ViewOutput.D3D12` |
-| `Rendering.D3D9.Compatibility` | `Formats` | `Core` | `Rendering.D3D9.Compatibility.Tests` |
-| `ViewOutput` | `Application` | `Animation`、`Core`、`Formats`、`Physics` | `ViewOutput.D3D9.Compatibility.Tests`、`ViewOutput.FFmpeg.Tests`、`ViewOutput.Tests` |
-| `ViewOutput.D3D12` | `Plugins.Contracts`、`Rendering.D3D12`、`ViewOutput` | `Animation`、`Application`、`Core`、`Formats`、`Physics` | `App`、`Tests` |
-| `ViewOutput.D3D9.Compatibility` | `Rendering.D3D9.Compatibility`、`ViewOutput` | `Animation`、`Application`、`Core`、`Formats`、`Physics` | `ViewOutput.D3D9.Compatibility.Tests` |
+| `Rendering.D3D12` | `Core` | — | `Mda.Integration.Tests`、`ViewOutput.D3D12` |
+| `Mda.Rendering.D3D9.Compatibility` | `Formats` | `Core` | `Mda.Rendering.D3D9.Compatibility.Tests` |
+| `ViewOutput` | `Application` | `Animation`、`Core`、`Formats`、`Physics` | `Mda.ViewOutput.D3D9.Compatibility.Tests`、`ViewOutput.FFmpeg.Tests`、`ViewOutput.Tests` |
+| `ViewOutput.D3D12` | `Plugins.Contracts`、`Rendering.D3D12`、`ViewOutput` | `Animation`、`Application`、`Core`、`Formats`、`Physics` | `Mda.App`、`Mda.Integration.Tests` |
+| `Mda.ViewOutput.D3D9.Compatibility` | `Mda.Rendering.D3D9.Compatibility`、`ViewOutput` | `Animation`、`Application`、`Core`、`Formats`、`Physics` | `Mda.ViewOutput.D3D9.Compatibility.Tests` |
 | `ViewOutput.FFmpeg` | `ViewOutput` | `Animation`、`Application`、`Core`、`Formats`、`Physics` | `ViewOutput.FFmpeg.Tests` |
 
 内部可见性会影响后续拆分。`Application/CharacterAnimationController.cs` 使用 `Core` 的 `SceneSnapshot.WithOwnedDeformedVertices` 和 `Animation` 的 `CharacterAnimator.DeferVertexSkinning`。`CharacterAnimationController.SharedPhysics.cs` 的 `CreateActorSample` 统一设置 `Physics` 的内部属性 `SharedPhysicsActorSample.ReflectionDestination`。拆分前先把顶点所有权、延迟蒙皮和物理回写的约定落实到调用者测试，再逐一替代内部访问。若回退，先恢复授权，再恢复原调用。
@@ -41,27 +41,27 @@
 
 `Mda.*` 三个示例在 `examples/`，`ViewOutput.Stage` 在 `tools/`，其余在 `tests/`。插件引用中的 `Private="false"` 保留编译引用并关闭契约程序集的自动复制。综合测试可同时引用两套引擎。
 
-表中仅统计项目引用。`Tests` 和 `PluginApi2.E2E.Tests` 还会通过 MSBuild 目标暂存画风插件，`Tests` 另行暂存 Classic 托管宿主。三个测试项目通过 `Compile` 链接 `Tests/Support/MdaWorkRoot.cs`，无需引用 `Tests` 程序集。
+表中仅统计项目引用。`Mda.Integration.Tests` 和 `Mda.Plugins.E2E.Tests` 还会通过 MSBuild 目标暂存画风插件，`Mda.Integration.Tests` 另行暂存 Classic 托管宿主。三个测试项目通过 `Compile` 链接 `Mda.Integration.Tests/Support/MdaWorkRoot.cs`，无需引用 `Mda.Integration.Tests` 程序集。集成测试还链接 `scripts/probes/EditorRuntimeProbePlan.cs`，E2E 项目链接集成测试的 `Support/EditorTestHost.cs` 和 `Support/EditorTestHostTests.cs`。
 
 | 消费项目 | 直接引用 | 仅间接可达 | 仅构建引用 |
 | --- | --- | --- | --- |
 | `Mda.CustomStylePlugin` | `Plugins.Contracts` | — | — |
 | `Mda.HelloPlugin` | `Plugins.Contracts` | — | — |
-| `Mda.Api2ShowcasePlugin` | `Plugins.Contracts` | — | — |
+| `Mda.ShowcasePlugin` | `Plugins.Contracts` | — | — |
 | `ViewOutput.Stage` | `ViewOutput.D3D12`、`ViewOutput.FFmpeg` | `Animation`、`Application`、`Core`、`Formats`、`Physics`、`Plugins.Contracts`、`Rendering.D3D12`、`ViewOutput` | — |
 | `PluginFixture` | `PluginFixture.PrivateDependency`、`Plugins.Contracts` | — | — |
 | `PluginFixture.PrivateDependency` | — | — | — |
-| `Plugins.Tests` | `Plugins` | `Plugins.Contracts` | `Mda.Api2ShowcasePlugin`、`Mda.HelloPlugin`、`PluginFixture` |
-| `ViewOutput.D3D9.Compatibility.Tests` | `ViewOutput.D3D9.Compatibility` | `Animation`、`Application`、`Core`、`Formats`、`Physics`、`Rendering.D3D9.Compatibility`、`ViewOutput` | — |
-| `Rendering.D3D9.Compatibility.Tests` | `Rendering.D3D9.Compatibility` | `Core`、`Formats` | — |
+| `Plugins.Tests` | `Plugins` | `Plugins.Contracts` | `Mda.ShowcasePlugin`、`Mda.HelloPlugin`、`PluginFixture` |
+| `Mda.ViewOutput.D3D9.Compatibility.Tests` | `Mda.ViewOutput.D3D9.Compatibility` | `Animation`、`Application`、`Core`、`Formats`、`Physics`、`Mda.Rendering.D3D9.Compatibility`、`ViewOutput` | — |
+| `Mda.Rendering.D3D9.Compatibility.Tests` | `Mda.Rendering.D3D9.Compatibility` | `Core`、`Formats` | — |
 | `ViewOutput.Tests` | `ViewOutput` | `Animation`、`Application`、`Core`、`Formats`、`Physics` | — |
 | `ViewOutput.FFmpeg.Tests` | `ViewOutput.FFmpeg` | `Animation`、`Application`、`Core`、`Formats`、`Physics`、`ViewOutput` | — |
 | `Application.Tests` | `Application`、`Physics.Bullet` | `Animation`、`Core`、`Formats`、`Physics` | — |
 | `Formats.Tests` | `Formats` | `Core` | — |
-| `Tests` | `Animation`、`App`、`Core`、`Physics`、`Physics.Bepu`、`Physics.Bullet`、`Physics.Runtime`、`Rendering.D3D12`、`Rendering.D3D9.Compatibility`、`ViewOutput.D3D12`、`ViewOutput.D3D9.Compatibility` | `Application`、`Formats`、`Plugins`、`Plugins.Contracts`、`ViewOutput`、`ViewOutput.FFmpeg` | `PluginFixture` |
-| `PluginApi2.E2E.Tests` | `Animation`、`App`、`Application`、`Core`、`Formats`、`Physics`、`Plugins`、`Plugins.Contracts`、`Rendering.D3D12`、`Rendering.D3D9.Compatibility`、`ViewOutput`、`ViewOutput.D3D12`、`ViewOutput.D3D9.Compatibility` | `Physics.Bepu`、`Physics.Bullet`、`Physics.Runtime`、`ViewOutput.FFmpeg` | — |
+| `Mda.Integration.Tests` | `Animation`、`Mda.App`、`Core`、`Physics`、`Physics.Bepu`、`Physics.Bullet`、`Physics.Runtime`、`Rendering.D3D12`、`Mda.Rendering.D3D9.Compatibility`、`ViewOutput.D3D12`、`Mda.ViewOutput.D3D9.Compatibility` | `Application`、`Formats`、`Plugins`、`Plugins.Contracts`、`ViewOutput`、`ViewOutput.FFmpeg` | `PluginFixture` |
+| `Mda.Plugins.E2E.Tests` | `Animation`、`Mda.App`、`Application`、`Core`、`Formats`、`Physics`、`Plugins`、`Plugins.Contracts`、`Rendering.D3D12`、`Mda.Rendering.D3D9.Compatibility`、`ViewOutput`、`ViewOutput.D3D12`、`Mda.ViewOutput.D3D9.Compatibility` | `Physics.Bepu`、`Physics.Bullet`、`Physics.Runtime`、`ViewOutput.FFmpeg` | — |
 
-另有四个工具项目未列入解决方案。`tools/Mmd.Modern.PmxScan` 引用 `Formats`。`tools/perf/bench` 引用 `App`、`ViewOutput.D3D12`、`ViewOutput.FFmpeg` 和 `Physics.Runtime`。`tools/perf/frame-study` 引用两项输出和 `Physics.Bullet`。`tools/perf/platform-probe` 直接依赖 Avalonia 和 Vortice.DXGI，无项目引用。
+另有四个工具项目未列入解决方案。`tools/Yukiori.PmxScan` 引用 `Formats`。`tools/perf/bench` 引用 `Mda.App`、`ViewOutput.D3D12`、`ViewOutput.FFmpeg` 和 `Physics.Runtime`。`tools/perf/frame-study` 引用两项输出和 `Physics.Bullet`。`tools/perf/platform-probe` 直接依赖 Avalonia 和 Vortice.DXGI，无项目引用。
 
 ## NuGet 包、原生库与运行条件
 
@@ -70,19 +70,19 @@
 | 角色与格式 | `Core` 无项目或包引用。`Formats` 直接引用 SharpZipLib 1.4.2，嵌入 `Resources/cp932-duplicates.bin` | `Application` 及其消费者传递引入压缩库。`InteractionDiagnostics` 有 Windows 线程诊断调用，CPU 路径依然以 Windows 为目标 |
 | 物理 | `Physics.Bepu` 引用 BepuPhysics 2.4.0，传递引入 BepuUtilities 2.4.0。`Physics.Bullet` 按 `BulletNativeLibrary`、`SoftBodyNativeLibrary` 条件复制 `mmd_bullet.dll` 和 `mmd_bullet_soft.dll` | `Physics.Runtime` 引用两个托管实现。BepuMmd 可独立运行，Bullet 刚体、软体和旧 Bepu 的独立软体路径按需调用相应原生桥接 |
 | Modern | `Rendering.D3D12` 引用 Vortice.Direct3D12 和 Vortice.D3DCompiler 2.3.0，传递到 Vortice.DXGI、DirectX、Mathematics、SharpGen 等 | 反射使用 `d3dcompiler_47.dll`，DXC 由 `tools/dxc` 提供。`MikktspaceNativeLibrary` 指定 `mmd_mikktspace.dll`，供求值后 UV 的切线生成使用。可选 FSR、XeSS、DLSS 从 `tools/upscaling` 加载，DLSS 另需 `mmd_dlss.dll` |
-| Classic | [EditorClassicCompatHost](../../src/Mmd.Modern.App/EditorClassicCompatHost.cs) 检查 `classic-host/` 中的两项 D3D9 托管 DLL 和输出项目的 `.deps.json`，[ClassicCompatRuntimeLoader](../../src/Mmd.Modern.ViewOutput/ClassicCompatRuntimeLoader.cs) 经默认加载上下文取得工厂 | `tools/classic/` 放置 `Mmd.Modern.D3D9.Compatibility.dll` 原生桥、`d3dx9_43.dll` 和 `d3dcompiler_43.dll`。兼容层独立处理 MME/FX，不读取 Modern 着色器 |
-| 宿主与输出 | `App` 引用 Avalonia.Desktop、Avalonia.Themes.Fluent、SukiUI、Pfim，传递引入 SkiaSharp 等。`ViewOutput.Stage` 直接引用 SkiaSharp | `ViewOutput` 的 Windows 音频经 `winmm.dll`。`ViewOutput.FFmpeg` 通过子进程调用外部工具。插件由 `Plugins/PluginLoadContext.cs` 解析共享契约、私有程序集和原生依赖 |
+| Classic | [EditorClassicCompatHost](../../src/Mda.App/EditorClassicCompatHost.cs) 检查 `classic-host/` 中的两项 D3D9 托管 DLL 和输出项目的 `.deps.json`，[ClassicCompatRuntimeLoader](../../src/Yukiori.ViewOutput/ClassicCompatRuntimeLoader.cs) 经默认加载上下文取得工厂 | `tools/classic/` 放置 `Mda.D3D9.Compatibility.dll` 原生桥、`d3dx9_43.dll` 和 `d3dcompiler_43.dll`。兼容层独立处理 MME/FX，不读取 Modern 着色器 |
+| 宿主与输出 | `Mda.App` 引用 Avalonia.Desktop、Avalonia.Themes.Fluent、SukiUI、Pfim，传递引入 SkiaSharp 等。`ViewOutput.Stage` 直接引用 SkiaSharp | `ViewOutput` 的 Windows 音频经 `winmm.dll`。`ViewOutput.FFmpeg` 通过子进程调用外部工具。插件由 `Plugins/PluginLoadContext.cs` 解析共享契约、私有程序集和原生依赖 |
 
 ### 嵌入着色器
 
-- [Rendering.D3D12.csproj](../../src/Mmd.Modern.Rendering.D3D12/Mmd.Modern.Rendering.D3D12.csproj) 把 `Shaders/*.hlsl` 映射到 `D3D12.Shaders.` 前缀，把 `Shaders/ModernV2/*.hlsl` 和 `*.hlsli` 映射到 `D3D12.ModernV2.Shaders.` 前缀。基线分别是 52、15、8 个文件，读取者为 `D3D12EmbeddedShaders` 与 `ModernV2ShaderLibrary`。另嵌入 `Fsr1.*` 头文件、`Smaa.*` 着色器与查找表及两者许可。
+- [Rendering.D3D12.csproj](../../src/Yukiori.Rendering.D3D12/Yukiori.Rendering.D3D12.csproj) 把 `Shaders/*.hlsl` 映射到 `D3D12.Shaders.` 前缀，把 `Shaders/ModernV2/*.hlsl` 和 `*.hlsli` 映射到 `D3D12.ModernV2.Shaders.` 前缀。基线分别是 52、15、8 个文件，读取者为 `D3D12EmbeddedShaders` 与 `ModernV2ShaderLibrary`。另嵌入 `Fsr1.*` 头文件、`Smaa.*` 着色器与查找表及两者许可。
 - 三个 `Mda.StylePlugin.*` 各自在程序集内以文件名和 `V2.<文件名>` 嵌入 `Shaders/*.hlsl`、`Shaders/V2/*.hlsli`，经 `Plugins.Contracts` 提供源码。示例 `Mda.CustomStylePlugin` 使用 `Shaders.V2.` 前缀。资源逻辑名和读取端要一起核对。
 
 ## 构建与发布入口
 
-1. [global.json](../../global.json) 指定 SDK 10.0.102，允许同系列补丁。[Directory.Build.props](../../Directory.Build.props) 统一 `net10.0`、锁文件与 `ModernCacheRoot`。在 [.github/workflows/build.yml](../../.github/workflows/build.yml) 中，`scripts/ci-native-deps.ps1` 准备 Bullet、MikkTSpace 和 DXC，随后运行 `dotnet restore Mmd.Modern.slnx --locked-mode` 与 `dotnet build Mmd.Modern.slnx -c Release --no-restore`，构建同时传入原生库路径属性。
-2. [App 项目](../../src/Mmd.Modern.App/Mmd.Modern.App.csproj) 的 `StageBundledStylePlugins`、`StageClassicHost` 及对应的 `ForPublish` 目标默认分别生成 `plugins/<id>/`、`classic-host/`。插件目录只含清单、DLL、`.deps.json`。这两组 MSBuild 目标独立于上表的项目引用。
-3. `scripts/ci-windows-build.ps1` 自包含发布 `src/Mmd.Modern.App`，目标 `win-x64`，带入 FFmpeg 和 DXC。`ci-stage-upscalers.ps1` 装配可选超分，`ci-stage-classic.ps1` 构建 `compatibility/d3d9-mme-host` 与 `native/Mmd.Modern.D3D9.Compatibility` 并装配 Classic 原生运行库。`ci-package-installer.ps1` 检查原生可移植性，再调用 `installer/MDA.iss`。另见 [发布工作流](../../.github/workflows/release.yml) 和 [构建文档](build.md)。仅运行托管构建无法证明这些文件可用。
+1. [global.json](../../global.json) 指定 SDK 10.0.102，允许同系列补丁。[Directory.Build.props](../../Directory.Build.props) 统一 `net10.0`、锁文件与 `ModernCacheRoot`。在 [.github/workflows/build.yml](../../.github/workflows/build.yml) 中，`scripts/ci-native-deps.ps1` 准备 Bullet、MikkTSpace 和 DXC，随后运行 `dotnet restore Yukiori.slnx --locked-mode` 与 `dotnet build Yukiori.slnx -c Release --no-restore`，构建同时传入原生库路径属性。
+2. [App 项目](../../src/Mda.App/Mda.App.csproj) 的 `StageBundledStylePlugins`、`StageClassicHost` 及对应的 `ForPublish` 目标默认分别生成 `plugins/<id>/`、`classic-host/`。插件目录只含清单、DLL、`.deps.json`。这两组 MSBuild 目标独立于上表的项目引用。
+3. `scripts/ci-windows-build.ps1` 自包含发布 `src/Mda.App`，目标 `win-x64`，带入 FFmpeg 和 DXC。`ci-stage-upscalers.ps1` 装配可选超分，`ci-stage-classic.ps1` 构建 `compatibility/d3d9-mme-host` 与 `native/Yukiori.D3D9.Compatibility` 并装配 Classic 原生运行库。`ci-package-installer.ps1` 检查原生可移植性，再调用 `installer/MDA.iss`。另见 [发布工作流](../../.github/workflows/release.yml) 和 [构建文档](build.md)。仅运行托管构建无法证明这些文件可用。
 
 ## 按调用者迁移与回退
 
@@ -108,13 +108,13 @@
 
 ## 自动回归
 
-[新增检查](../../tests/Mmd.Modern.Tests/YukioriRuntimeBoundaryTests.cs) 从解决方案定位入口，递归检查显式项目引用、包引用、程序集和框架引用，再核对入口锁文件的传递依赖。CPU 检查以 Core、Animation、Application、Physics.Runtime 为根，覆盖当前格式与两种物理实现，排除 App、渲染与输出项目及本仓库的 GUI/GPU 包族。两套引擎分别从渲染与输出入口检查相反方向。引入新的中立依赖无需修改检查规则。
+[新增检查](../../tests/Mda.Integration.Tests/YukioriRuntimeBoundaryTests.cs) 从解决方案定位入口，递归检查显式项目引用、包引用、程序集和框架引用，再核对入口锁文件的传递依赖。CPU 检查以 Core、Animation、Application、Physics.Runtime 为根，覆盖当前格式与两种物理实现，排除 App、渲染与输出项目及本仓库的 GUI/GPU 包族。两套引擎分别从渲染与输出入口检查相反方向。引入新的中立依赖无需修改检查规则。
 
 此检查按当前项目的字面路径读取 XML，保守计入条件引用，不执行 MSBuild、不加载原生库。锁文件覆盖已还原的包图。动态加载、嵌入资源、设备可用性和外部宿主行为另行验收。原有 `StageCAcceptanceAndDecouplingTests` 保留 Core 零项目与包引用、内部可见性和 App 直接引用约束。`ModernV2CoreTests`、`ModernRenderingBoundaryTests` 与插件 F08 用例检查编译后的程序集。
 
-在仓库根完成 Release 构建后运行下列无设备检查。新增测试由 CI 的 `Mmd.Modern.Tests` 非 Editor 分组执行。
+在仓库根完成 Release 构建后运行下列无设备检查。新增测试由 CI 的 `Mda.Integration.Tests` 非 Editor 分组执行。
 
 ```powershell
-dotnet test tests/Mmd.Modern.Tests -c Release --no-build --no-restore --filter "FullyQualifiedName~YukioriRuntimeBoundaryTests|FullyQualifiedName~StageCAcceptanceAndDecouplingTests.ModuleBoundaries_|FullyQualifiedName~ModernV2CoreTests.CoreAndContractsMaintainZeroGpuGuiOrExternalDependencies|FullyQualifiedName~ModernRenderingBoundaryTests.ModernRenderAndOutputDependencyGraphsContainNoMmeAssembly"
-dotnet test tests/Mmd.Modern.PluginApi2.E2E.Tests -c Release --no-build --no-restore --filter "FullyQualifiedName~T1_F08_01_|FullyQualifiedName~T1_F08_02_|FullyQualifiedName~T1_F08_03_|FullyQualifiedName~T2_F08_02_"
+dotnet test tests/Mda.Integration.Tests -c Release --no-build --no-restore --filter "FullyQualifiedName~YukioriRuntimeBoundaryTests|FullyQualifiedName~StageCAcceptanceAndDecouplingTests.ModuleBoundaries_|FullyQualifiedName~ModernV2CoreTests.CoreAndContractsMaintainZeroGpuGuiOrExternalDependencies|FullyQualifiedName~ModernRenderingBoundaryTests.ModernRenderAndOutputDependencyGraphsContainNoMmeAssembly"
+dotnet test tests/Mda.Plugins.E2E.Tests -c Release --no-build --no-restore --filter "FullyQualifiedName~T1_F08_01_|FullyQualifiedName~T1_F08_02_|FullyQualifiedName~T1_F08_03_|FullyQualifiedName~T2_F08_02_"
 ```

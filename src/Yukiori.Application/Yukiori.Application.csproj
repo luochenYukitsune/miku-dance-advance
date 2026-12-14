@@ -1,0 +1,8 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <ProjectReference Include="../Yukiori.Core/Yukiori.Core.csproj" />
+    <ProjectReference Include="../Yukiori.Formats/Yukiori.Formats.csproj" />
+    <ProjectReference Include="../Yukiori.Animation/Yukiori.Animation.csproj" />
+    <ProjectReference Include="../Yukiori.Physics/Yukiori.Physics.csproj" />
+  </ItemGroup>
+</Project>

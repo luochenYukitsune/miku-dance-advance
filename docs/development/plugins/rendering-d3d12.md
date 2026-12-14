@@ -183,7 +183,7 @@ float3 MdaV2EvaluateOutlineColor(MdaV2OutlineInput oIn, DrawConstantsData drawDa
   - `MdaLoadSceneDepth(int2 pixel)` / `MdaSampleSceneDepth(float2 uv)`：读取场景深度（`MdaSceneDepth`, `t2, space0`）
 - **预定义宏**：`MDA_PP_HOOK_POINT`、`MDA_PP_HAS_SCENE_DEPTH`、`MDA_PP_STRAIGHT_ALPHA`
 
-### 3.2 最小双 Pass 后处理片段（对照 `Mda.Api2ShowcasePlugin`）
+### 3.2 最小双 Pass 后处理片段（对照 `Mda.ShowcasePlugin`）
 
 ```hlsl
 // 子 Pass 1：基于 MdaSceneColor 做暖色染色

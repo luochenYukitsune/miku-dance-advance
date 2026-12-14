@@ -1,7 +1,7 @@
 #include "mmd_bullet.h"
 // PMX joint-field mapping adapted from nanoem/ext/physics_bullet.cc @
 // 30acffaa29f5d2eb9e997d69418f2e4b97b5894f (MIT/X11).
-// Copyright and full permission notice: ../../src/Mmd.Modern.Physics.Bullet/LICENSE.Nanoem.txt.
+// Copyright and full permission notice: ../../src/Yukiori.Physics.Bullet/LICENSE.Nanoem.txt.
 #include <BulletCollision/BroadphaseCollision/btAxisSweep3.h>
 #include <btBulletDynamicsCommon.h>
 #include "mmd_bullet_parallel.h"

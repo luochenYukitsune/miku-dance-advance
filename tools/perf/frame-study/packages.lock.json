@@ -97,69 +97,69 @@
         "resolved": "1.4.25",
         "contentHash": "V2yJMl/QKceXEjYEnf2EWcNkUJI5/zE04cNUnawHbdR0wjMHv1dVTLf0IUJk0D0w29FrCWdQQK/n4L4vx0HeQA=="
       },
-      "mmd.modern.animation": {
+      "yukiori.animation": {
         "type": "Project",
         "dependencies": {
-          "Mmd.Modern.Core": "[1.0.0, )"
+          "Yukiori.Core": "[1.0.0, )"
         }
       },
-      "mmd.modern.application": {
+      "yukiori.application": {
         "type": "Project",
         "dependencies": {
-          "Mmd.Modern.Animation": "[1.0.0, )",
-          "Mmd.Modern.Core": "[1.0.0, )",
-          "Mmd.Modern.Formats": "[1.0.0, )",
-          "Mmd.Modern.Physics": "[1.0.0, )"
+          "Yukiori.Animation": "[1.0.0, )",
+          "Yukiori.Core": "[1.0.0, )",
+          "Yukiori.Formats": "[1.0.0, )",
+          "Yukiori.Physics": "[1.0.0, )"
         }
       },
-      "mmd.modern.core": {
+      "yukiori.core": {
         "type": "Project"
       },
-      "mmd.modern.formats": {
+      "yukiori.formats": {
         "type": "Project",
         "dependencies": {
-          "Mmd.Modern.Core": "[1.0.0, )",
+          "Yukiori.Core": "[1.0.0, )",
           "SharpZipLib": "[1.4.2, )"
         }
       },
-      "mmd.modern.physics": {
+      "yukiori.physics": {
         "type": "Project"
       },
-      "mmd.modern.physics.bullet": {
+      "yukiori.physics.bullet": {
         "type": "Project",
         "dependencies": {
-          "Mmd.Modern.Physics": "[1.0.0, )"
+          "Yukiori.Physics": "[1.0.0, )"
         }
       },
-      "mmd.modern.plugins.contracts": {
+      "yukiori.plugins.contracts": {
         "type": "Project"
       },
-      "mmd.modern.rendering.d3d12": {
+      "yukiori.rendering.d3d12": {
         "type": "Project",
         "dependencies": {
-          "Mmd.Modern.Core": "[1.0.0, )",
+          "Yukiori.Core": "[1.0.0, )",
           "Vortice.D3DCompiler": "[2.3.0, )",
           "Vortice.Direct3D12": "[2.3.0, )"
         }
       },
-      "mmd.modern.viewoutput": {
+      "yukiori.viewoutput": {
         "type": "Project",
         "dependencies": {
-          "Mmd.Modern.Application": "[1.0.0, )"
+          "Yukiori.Application": "[1.0.0, )"
         }
       },
-      "mmd.modern.viewoutput.d3d12": {
+      "yukiori.viewoutput.d3d12": {
         "type": "Project",
         "dependencies": {
-          "Mmd.Modern.Plugins.Contracts": "[2.0.0, )",
-          "Mmd.Modern.Rendering.D3D12": "[1.0.0, )",
-          "Mmd.Modern.ViewOutput": "[1.0.0, )"
+          "Yukiori.Plugins.Contracts": "[2.0.0, )",
+          "Yukiori.Rendering.D3D12": "[1.0.0, )",
+          "Yukiori.ViewOutput": "[1.0.0, )"
         }
       },
-      "mmd.modern.viewoutput.ffmpeg": {
+      "yukiori.viewoutput.ffmpeg": {
         "type": "Project",
         "dependencies": {
-          "Mmd.Modern.ViewOutput": "[1.0.0, )"
+          "Yukiori.ViewOutput": "[1.0.0, )"
         }
       }
     }

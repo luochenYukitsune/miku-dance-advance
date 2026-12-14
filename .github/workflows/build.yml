@@ -130,11 +130,11 @@ jobs:
       - name: 按锁定版本还原依赖并编译全部项目
         shell: pwsh
         run: |
-          dotnet restore Mmd.Modern.slnx --locked-mode
-          dotnet build Mmd.Modern.slnx -c Release --no-restore $env:MDA_NATIVE_PROPERTIES.Split(' ')
+          dotnet restore Yukiori.slnx --locked-mode
+          dotnet build Yukiori.slnx -c Release --no-restore $env:MDA_NATIVE_PROPERTIES.Split(' ')
       - name: 校验中转包、Bullet 署名与超分清单
         shell: pwsh
-        run: ./scripts/test-distribution-notices.ps1 -DxcDirectory "$env:ModernCacheRoot/native/dxc" -AppDirectory "$env:ModernCacheRoot/bin/Mmd.Modern.App/Release/net10.0"
+        run: ./scripts/test-distribution-notices.ps1 -DxcDirectory "$env:ModernCacheRoot/native/dxc" -AppDirectory "$env:ModernCacheRoot/bin/Mda.App/Release/net10.0"
       - name: 打包编译结果给测试任务
         shell: pwsh
         run: tar -czf build-output.tgz -C "$env:ModernCacheRoot" bin obj native/dxc
@@ -156,36 +156,36 @@ jobs:
       matrix:
         include:
           - name: 格式·插件
-            projects: Mmd.Modern.Formats.Tests Mmd.Modern.Plugins.Tests
+            projects: Yukiori.Formats.Tests Yukiori.Plugins.Tests
             filter: Category!=Gpu
             required: true
           - name: 应用与物理
-            projects: Mmd.Modern.Application.Tests
+            projects: Yukiori.Application.Tests
             filter: Category!=Gpu
             required: true
           - name: 输出与编码
-            projects: Mmd.Modern.ViewOutput.Tests Mmd.Modern.ViewOutput.FFmpeg.Tests
+            projects: Yukiori.ViewOutput.Tests Yukiori.ViewOutput.FFmpeg.Tests
             filter: Category!=Gpu
             required: true
           - name: 传统引擎兼容
-            projects: Mmd.Modern.Rendering.D3D9.Compatibility.Tests Mmd.Modern.ViewOutput.D3D9.Compatibility.Tests
+            projects: Mda.Rendering.D3D9.Compatibility.Tests Mda.ViewOutput.D3D9.Compatibility.Tests
             filter: Category!=Gpu
             required: true
           - name: 编辑器与渲染（编辑器）
-            projects: Mmd.Modern.Tests
+            projects: Mda.Integration.Tests
             filter: Category!=Gpu&Category!=SlowShaderCompile&FullyQualifiedName~Editor
             required: true
           - name: 编辑器与渲染（核心与渲染）
-            projects: Mmd.Modern.Tests
+            projects: Mda.Integration.Tests
             filter: Category!=Gpu&Category!=SlowShaderCompile&FullyQualifiedName!~Editor
             required: true
           - name: 插件 API3 端到端（Tier1）
-            projects: Mmd.Modern.PluginApi2.E2E.Tests
-            filter: Category!=Gpu&FullyQualifiedName~Mmd.Modern.PluginApi2.E2E.Tests.Tier1.
+            projects: Mda.Plugins.E2E.Tests
+            filter: Category!=Gpu&FullyQualifiedName~Mda.Plugins.E2E.Tests.Tier1.
             required: true
           - name: 插件 API3 端到端（Tier2-5）
-            projects: Mmd.Modern.PluginApi2.E2E.Tests
-            filter: Category!=Gpu&FullyQualifiedName!~Mmd.Modern.PluginApi2.E2E.Tests.Tier1.
+            projects: Mda.Plugins.E2E.Tests
+            filter: Category!=Gpu&FullyQualifiedName!~Mda.Plugins.E2E.Tests.Tier1.
             required: true
     name: 测试（${{ matrix.name }}）
     steps:
@@ -211,7 +211,7 @@ jobs:
           "MDA_WORK_ROOT=$workRoot" >> $env:GITHUB_ENV
           "MMD_DXC_PATH=$env:ModernCacheRoot\native\dxc\dxc.exe" >> $env:GITHUB_ENV
           "MMD_DXC_TEST_CACHE=$dxcTestCache" >> $env:GITHUB_ENV
-          dotnet restore Mmd.Modern.slnx --locked-mode
+          dotnet restore Yukiori.slnx --locked-mode
       - name: 取得固定版本 FFmpeg（真实编码测试用）
         if: contains(matrix.projects, 'FFmpeg')
         shell: pwsh
@@ -281,6 +281,9 @@ jobs:
         run: |
           $out = "${{ runner.temp }}/optional-runtimes"
           ./scripts/verify-editor-optional-runtimes.ps1 -PublishedDirectory "${{ runner.temp }}/mda-windows" -OutputDirectory $out -PathsOnly
+      - name: 离线验证安装迁移、回退和重试
+        shell: powershell
+        run: ./scripts/test-installer-transfer.ps1 -WorkDirectory "$env:RUNNER_TEMP/mda-transfer"
       - name: 编译 Inno Setup 安装包
         id: installer
         shell: pwsh

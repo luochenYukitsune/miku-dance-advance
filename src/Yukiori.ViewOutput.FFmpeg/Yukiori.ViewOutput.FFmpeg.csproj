@@ -1,0 +1,4 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup><ProjectReference Include="../Yukiori.ViewOutput/Yukiori.ViewOutput.csproj" /></ItemGroup>
+  <ItemGroup><InternalsVisibleTo Include="Yukiori.ViewOutput.FFmpeg.Tests" /></ItemGroup>
+</Project>

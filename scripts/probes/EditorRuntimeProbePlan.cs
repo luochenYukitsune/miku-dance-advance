@@ -1,5 +1,8 @@
-using Mmd.Modern.App;
-using Mmd.Modern.ViewOutput;
+using System.Reflection;
+using System.Security.Cryptography;
+using System.Text.Json;
+using Mda.App;
+using Yukiori.ViewOutput;
 
 /// <summary>Both probes consume the view host's successfully initialized quality IDs, not native SDK values.</summary>
 internal sealed record EditorRuntimeProbePlan(ViewXeSsQuality[] XeSs, ViewDlssQuality[] Dlss)
@@ -36,5 +39,72 @@ internal sealed record EditorRuntimeProbePlan(ViewXeSsQuality[] XeSs, ViewDlssQu
                 throw new InvalidOperationException($"Unknown {typeof(T).Name} ID {id}.");
         T primary = ids.Contains(Convert.ToInt32(preferred)) ? preferred : (T)Enum.ToObject(typeof(T), ids[0]);
         return !primary.Equals(nativeAa) && ids.Contains(Convert.ToInt32(nativeAa)) ? [primary, nativeAa] : [primary];
+    }
+}
+
+/// <summary>Collect by identity before checking paths, so an unexpected load cannot disappear from the report.</summary>
+internal sealed record EditorProductAssembly(string Name, string Identity, string Location, string Sha256)
+{
+    private static readonly string[] Required = ["Mda.App", "Yukiori.ViewOutput", "Yukiori.Rendering.D3D12"];
+
+    internal static bool IsProduct(string? name) => name is not null &&
+        (name.StartsWith("Mda.", StringComparison.Ordinal) || name.StartsWith("Yukiori.", StringComparison.Ordinal));
+
+    // Resolve the managed references even for paths-only runs. This does not initialize a device.
+    internal static void ResolveRequired()
+    {
+        foreach (string name in Required) Assembly.Load(name);
+    }
+
+    internal static EditorProductAssembly[] Capture()
+    {
+        return AppDomain.CurrentDomain.GetAssemblies()
+            .Where(a => IsProduct(a.GetName().Name))
+            .OrderBy(a => a.FullName, StringComparer.Ordinal)
+            .Select(a =>
+            {
+                string path = Path.GetFullPath(a.Location);
+                using var stream = File.OpenRead(path);
+                return new EditorProductAssembly(a.GetName().Name!, a.FullName!, path, Convert.ToHexStringLower(SHA256.HashData(stream)));
+            }).ToArray();
+    }
+
+    internal static Dictionary<string, string> ReadManifest(string root, string manifestPath)
+    {
+        using var manifest = JsonDocument.Parse(File.ReadAllText(manifestPath));
+        var hashes = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var file in manifest.RootElement.EnumerateArray())
+        {
+            string relative = file.GetProperty("path").GetString()!;
+            string path = Path.GetFullPath(relative, root);
+            if (Path.IsPathRooted(relative) || !path.StartsWith(Path.TrimEndingDirectorySeparator(root) + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
+                throw new ArgumentException("Product manifest contains a path outside the published copy.");
+            hashes.Add(path, file.GetProperty("sha256").GetString()!);
+        }
+        return hashes;
+    }
+
+    internal string ExpectedPath(string root)
+    {
+        string file = Name + ".dll";
+        if (Name.StartsWith("Mda.StylePlugin.", StringComparison.Ordinal)
+            && Location.StartsWith(Path.Combine(root, "plugins") + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
+            return Path.Combine(Path.GetDirectoryName(Location)!, file);
+        return Path.Combine(root, file);
+    }
+
+    internal static void Verify(EditorProductAssembly[] loaded, string root, IReadOnlyDictionary<string, string>? hashes)
+    {
+        foreach (string name in Required)
+            if (!loaded.Any(a => a.Name == name))
+                throw new InvalidOperationException("Missing product assembly: " + name);
+        foreach (var item in loaded)
+        {
+            string expected = item.ExpectedPath(root);
+            if (!item.Location.Equals(expected, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException($"Unexpected path for {item.Name}: {item.Location}, expected {expected}");
+            if (hashes is not null && (!hashes.TryGetValue(expected, out string? hash) || !item.Sha256.Equals(hash, StringComparison.OrdinalIgnoreCase)))
+                throw new InvalidOperationException("Missing or mismatched published SHA256: " + item.Name);
+        }
     }
 }

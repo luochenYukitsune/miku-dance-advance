@@ -4,7 +4,7 @@ title: 插件开发总览（API 3）
 
 # MDA 插件 API 3 开发手册
 
-这套手册面向希望为 MikuDance Advance 编写扩展功能的开发者。当前契约版本为 **API 3**（`apiVersion: 3`，不保留 API 1、2 兼容），通过中立契约程序集 `Mmd.Modern.Plugins.Contracts`（`3.0.0.0`）向插件开放五大能力域。
+这套手册面向希望为 MikuDance Advance 编写扩展功能的开发者。当前契约版本为 **API 3**（`apiVersion: 3`，不保留 API 1、2 兼容），通过中立契约程序集 `Yukiori.Plugins.Contracts`（`3.0.0.0`）向插件开放五大能力域。
 
 ---
 
@@ -45,8 +45,8 @@ title: 插件开发总览（API 3）
 
 写代码前先记住四条约束，可以避开后面绝大多数坑：
 
-1. **契约完全中立**：`Mmd.Modern.Plugins.Contracts` 只依赖 .NET BCL 和 `System.Numerics`，不引用也不暴露任何 Avalonia、Vortice 或 Direct3D 12 具体类型。UI 用声明式节点描述，渲染用 HLSL 源码和字节缓冲区描述，升级宿主或换皮肤主题不会轻易破坏你的插件。
-2. **传统引擎不受侵入**：现代 Direct3D 12 管线才会加载画风、后处理和天空插件；传统 Direct3D 9 / MME 引擎继续保持原版 MMD/MME 行为，不执行现代渲染插件。`Mmd.Modern.Core` 保持中立。
+1. **契约完全中立**：`Yukiori.Plugins.Contracts` 只依赖 .NET BCL 和 `System.Numerics`，不引用也不暴露任何 Avalonia、Vortice 或 Direct3D 12 具体类型。UI 用声明式节点描述，渲染用 HLSL 源码和字节缓冲区描述，升级宿主或换皮肤主题不会轻易破坏你的插件。
+2. **传统引擎不受侵入**：现代 Direct3D 12 管线才会加载画风、后处理和天空插件；传统 Direct3D 9 / MME 引擎继续保持原版 MMD/MME 行为，不执行现代渲染插件。`Yukiori.Core` 保持中立。
 3. **同进程可收集生命周期**：启用插件时，宿主在独立的 `PluginLoadContext` 中加载你的程序集（与主程序同进程、同权限，没有安全沙箱）。停用插件或 `StartAsync` 抛异常时，宿主会自动撤回全部已注册扩展，并调用 `StopAsync` 和 `DisposeAsync`。
 4. **绝不绑架工程文件（无强依赖红线）**：
    - 插件在工程里留下的扩展数据、全局画风参数、后处理配置和天空配置，一律写入 `.pma`/`.pmc` 原生的 `OptionalExtensions` 和内容寻址 `AdditionalResources`，**绝对不使用 `RequiredExtensions`**。
@@ -114,7 +114,7 @@ title: 插件开发总览（API 3）
 
 - `examples/Mda.HelloPlugin`：最简命令插件，演示 `IMdaPlugin` 生命周期与 `IPluginCommand`。
 - `examples/Mda.CustomStylePlugin`：纯契约自定义画风（“水墨赛璐璐”），演示内联 LUT、全局画风参数、材质模式和可选描边着色器钩子。
-- `examples/Mda.Api2ShowcasePlugin`：覆盖五大能力域的综合示例，包含菜单、双形态面板、工作区灯光/后处理/天空事务、自定义导入导出、离线帧处理器与输出封装器、事件总线及配置存储。
+- `examples/Mda.ShowcasePlugin`：覆盖五大能力域的综合示例，包含菜单、双形态面板、工作区灯光/后处理/天空事务、自定义导入导出、离线帧处理器与输出封装器、事件总线及配置存储。
 - `src/Mda.StylePlugin.StarRail` / `WutheringWaves` / `Endfield`：随程序发布的三套官方画风插件（实现 Modern V2 `IModernV2RenderingStyleDefinition` 模块化着色器）。
 
 随附插件存放在安装目录 `plugins/<plugin-id>/` 并默认启用；用户通过“帮助 → 插件”导入的第三方 `.zip` 插件包解压在个人目录 `Plugins-v3/packages/` 下，默认处于停用状态，需要手动点击启用后才会运行。启用记录保存在 `Plugins-v3/grants.json`。

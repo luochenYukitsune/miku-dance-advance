@@ -9,7 +9,7 @@ if(Test-Path -LiteralPath $staging){throw 'Source staging directory already exis
 New-Item -ItemType Directory -Force -Path $staging,$sourceOutput|Out-Null
 Push-Location $projectRoot
 try{
- $files=@(& rg --files src tests fixtures scripts docs third_party tools native installer .github compatibility/d3d9-mme-host)+@('AGENTS.md','README.md','PRODUCT.md','DESIGN.md','Directory.Build.props','global.json','Mmd.Modern.slnx','NuGet.Config','THIRD_PARTY_NOTICES.md','.gitignore','.gitattributes')
+ $files=@(& rg --files src tests fixtures scripts docs third_party tools native installer .github compatibility/d3d9-mme-host)+@('AGENTS.md','README.md','PRODUCT.md','DESIGN.md','Directory.Build.props','global.json','Yukiori.slnx','NuGet.Config','THIRD_PARTY_NOTICES.md','.gitignore','.gitattributes')
  $manifest=@()
  foreach($relative in $files|Sort-Object -Unique){
   $source=[IO.Path]::GetFullPath((Join-Path $projectRoot $relative))

@@ -1,0 +1,47 @@
+using System;
+using Avalonia;
+using Avalonia.Automation;
+using Avalonia.Controls;
+using Avalonia.Layout;
+using Avalonia.Media;
+using Avalonia.Media.Imaging;
+using Avalonia.Styling;
+
+namespace Mda.App;
+
+/// <summary>Theme-specific 03B artwork. The logotype and symbol are inseparable.</summary>
+internal sealed class YukioriHorizontal : Control
+{
+    // The symbol occupies 56 of the 66 source pixels. The transparent padding extends
+    // above and below the 16-DIP text line, keeping the visible symbol at 18 2/3 DIP.
+    private const double MarkHeight = 22;
+    private static readonly Bitmap OnDark = Load("Dark");
+    private static readonly Bitmap OnLight = Load("Light");
+
+    private static Bitmap Load(string variant)
+    {
+        using var png = typeof(YukioriHorizontal).Assembly.GetManifestResourceStream(
+            $"Horizontal03B.{variant}.png") ?? throw new InvalidOperationException("03B artwork missing");
+        return new Bitmap(png);
+    }
+
+    public YukioriHorizontal()
+    {
+        Width = 76;
+        Height = 16;
+        VerticalAlignment = VerticalAlignment.Center;
+        AutomationProperties.SetName(this, "Yukiori");
+        RenderOptions.SetBitmapInterpolationMode(this, BitmapInterpolationMode.HighQuality);
+        ActualThemeVariantChanged += (_, _) => InvalidateVisual();
+    }
+
+    public override void Render(DrawingContext context)
+    {
+        var isDark = ActualThemeVariant == ThemeVariant.Dark;
+        var image = isDark ? OnDark : OnLight;
+        // Keep the exact aspect of each supplied master and the existing entrance layout.
+        double width = MarkHeight * image.PixelSize.Width / image.PixelSize.Height;
+        var rect = new Rect((Bounds.Width - width) / 2, (Bounds.Height - MarkHeight) / 2, width, MarkHeight);
+        context.DrawImage(image, rect);
+    }
+}

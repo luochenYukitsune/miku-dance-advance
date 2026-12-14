@@ -5,7 +5,7 @@ CI 用：编译传统（Classic）D3D9/MME 兼容层并放入已发布的 Window
 .DESCRIPTION
 1. 校验并使用固定版本 Zig 0.16.0（SHA-256 与 compatibility/d3d9-mme-host/UPSTREAM.json 一致）。
 2. 调用 compatibility/d3d9-mme-host/build.py 校验 62 个输入源码并编译 MMEffectResearch.a。
-3. 编译 native/Mmd.Modern.D3D9.Compatibility 生成 Mmd.Modern.D3D9.Compatibility.dll。
+3. 编译 native/Mmd.Modern.D3D9.Compatibility 生成 Mda.D3D9.Compatibility.dll。
 4. 下载并按固定 SHA-256 校验官方 Microsoft.DXSDK.D3DX 9.29.952.8 运行库与许可文件。
 5. 写入 tools/classic/provenance.json 与 classic-runtime.json，并核对全部 9 项文件哈希与主程序绑定。
 #>
@@ -21,9 +21,9 @@ $ProgressPreference = 'SilentlyContinue'
 
 $repo = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 $published = (Resolve-Path -LiteralPath $PublishedDirectory).Path.TrimEnd('\', '/')
-$appDll = Join-Path $published 'Mmd.Modern.App.dll'
+$appDll = Join-Path $published 'Mda.App.dll'
 if (-not (Test-Path -LiteralPath $appDll -PathType Leaf)) {
-    throw "未找到已发布的 Mmd.Modern.App.dll：$appDll"
+    throw "未找到已发布的 Mda.App.dll：$appDll"
 }
 
 New-Item -ItemType Directory -Force -Path $WorkDirectory | Out-Null
@@ -153,7 +153,7 @@ for src_name in ('session.cpp', 'dependency.cpp', 'dependency_roots.cpp'):
     run_zig([str(zig), 'c++', *flags, *inc_flags, '-c', str(native_dir / src_name), '-o', str(obj)], src_name[:-4])
     objs.append(str(obj))
 
-dll = out_dir / 'Mmd.Modern.D3D9.Compatibility.dll'
+dll = out_dir / 'Mda.D3D9.Compatibility.dll'
 run_zig([
     str(zig), 'c++', *flags, '-shared', *objs,
     '-Wl,--whole-archive', str(archive), '-Wl,--no-whole-archive',
@@ -167,7 +167,7 @@ $compileScriptPath = Join-Path $work 'build_classic_dll.py'
 [IO.File]::WriteAllText($compileScriptPath, $compileScript, [Text.UTF8Encoding]::new($false))
 $nativeHash = (python -X utf8 $compileScriptPath $repo $zig $hostOut $dllOut).Trim()
 if ($LASTEXITCODE -ne 0 -or $nativeHash -notmatch '^[0-9a-f]{64}$') {
-    throw 'Mmd.Modern.D3D9.Compatibility.dll 编译失败。'
+    throw 'Mda.D3D9.Compatibility.dll 编译失败。'
 }
 
 $dxZip = Join-Path $work 'dxsdk-d3dx.zip'
@@ -197,7 +197,7 @@ if (Test-Path -LiteralPath $classicDest) {
 New-Item -ItemType Directory -Force -Path $classicDest | Out-Null
 
 $copyEntries = @(
-    @{ Source = (Join-Path $dllOut 'Mmd.Modern.D3D9.Compatibility.dll'); Target = 'Mmd.Modern.D3D9.Compatibility.dll'; Sha256 = $nativeHash },
+    @{ Source = (Join-Path $dllOut 'Mda.D3D9.Compatibility.dll'); Target = 'Mda.D3D9.Compatibility.dll'; Sha256 = $nativeHash },
     @{ Source = (Join-Path $dxDir 'build/native/release/bin/x64/D3DX9_43.dll'); Target = 'd3dx9_43.dll'; Sha256 = '36b84dfa0ef9d3ff3549a7ad54d2a8032bd22c879219ee1a959137c4ef8786c4' },
     @{ Source = (Join-Path $dxDir 'build/native/release/bin/x64/D3DCompiler_43.dll'); Target = 'd3dcompiler_43.dll'; Sha256 = 'ffedb064adc25328b24dcf145b04045a867a5574c931516d7845babf2a08937f' },
     @{ Source = (Join-Path $dxDir 'LICENSE.txt'); Target = 'licenses/Microsoft.DXSDK.D3DX/LICENSE.txt'; Sha256 = 'd287af0e16fbcee5c96fba66a3030e2cb09e3a782b80553a27fc0e19c76f02fb' },
