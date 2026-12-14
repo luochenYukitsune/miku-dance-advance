@@ -1,6 +1,6 @@
 ﻿{
     "schemaVersion":  1,
-    "generatedAtUtc":  "2026-12-14T10:47:49.3680063Z",
+    "generatedAtUtc":  "2026-12-14T14:35:53.0108508Z",
     "repositoryRoot":  ".",
     "productModules":  [
                            "MMD核心",
@@ -58,16 +58,16 @@
                      "cache":  "../.dev-cache"
                  },
     "coverage":  {
-                     "expectedCsharpAndProjectFiles":  1754,
-                     "indexedCsharpAndProjectFiles":  1754,
+                     "expectedCsharpAndProjectFiles":  1756,
+                     "indexedCsharpAndProjectFiles":  1756,
                      "missing":  [
 
                                  ],
                      "extra":  [
 
                                ],
-                     "srcCsharpAndProjectFiles":  832,
-                     "testCsharpAndProjectFiles":  904,
+                     "srcCsharpAndProjectFiles":  833,
+                     "testCsharpAndProjectFiles":  905,
                      "sourceProjectCount":  20,
                      "testProjectCount":  11,
                      "toolProjectCount":  2,
@@ -123,7 +123,7 @@
                                                    ],
                          "purpose":  "曲线、骨骼、IK/append、morph、蒙皮和播放时钟",
                          "status":  "partial-implementation; evidence-is-scoped",
-                         "sourceAndProjectFileCount":  14,
+                         "sourceAndProjectFileCount":  15,
                          "projectReferences":  [
                                                    "src/Yukiori.Core/Yukiori.Core.csproj"
                                                ],
@@ -304,7 +304,7 @@
                                                    ],
                          "purpose":  "PMM导入/资源/轨道、材质表情和当前光源编辑测试",
                          "status":  "partial-implementation; evidence-is-scoped",
-                         "sourceAndProjectFileCount":  167,
+                         "sourceAndProjectFileCount":  168,
                          "projectReferences":  [
                                                    "src/Yukiori.Application/Yukiori.Application.csproj",
                                                    "src/Yukiori.Physics.Bullet/Yukiori.Physics.Bullet.csproj"
@@ -5175,6 +5175,19 @@
                       "verificationStatus":  "source-hash-recorded; see-current-stage-for-tested-scope"
                   },
                   {
+                      "path":  "src/Yukiori.Animation/BoneMotionLayer.cs",
+                      "project":  "Yukiori.Animation",
+                      "role":  "product",
+                      "productModule":  "MMD核心",
+                      "relatedProductModules":  [
+                                                    "MMD核心"
+                                                ],
+                      "kind":  "csharp",
+                      "bytes":  1069,
+                      "sha256":  "15bfa23c1f552fc2e9b6b43ccd13374a919132d4dadc455d0bbf505a3288f11f",
+                      "verificationStatus":  "evidence-is-scoped-see-current-stage"
+                  },
+                  {
                       "path":  "src/Yukiori.Animation/CharacterAnimator.cs",
                       "project":  "Yukiori.Animation",
                       "role":  "product",
@@ -5183,8 +5196,8 @@
                                                     "MMD核心"
                                                 ],
                       "kind":  "csharp",
-                      "bytes":  40631,
-                      "sha256":  "397e24f368f8c6c4aa121a12534893c610c70475fdaf52d94babea289761ab7a",
+                      "bytes":  41286,
+                      "sha256":  "f50fafe5e00ac64d74582c90d58c12984f87a637463de4e62f6977edf859b4ef",
                       "verificationStatus":  "source-hash-recorded; see-current-stage-for-tested-scope"
                   },
                   {
@@ -5326,8 +5339,8 @@
                                                     "MMD核心"
                                                 ],
                       "kind":  "csharp",
-                      "bytes":  3252,
-                      "sha256":  "f6279b3240dd3df4b79218f45eab9f958435948d9d3c4a82db7817359fb92879",
+                      "bytes":  3329,
+                      "sha256":  "ee60dd390d18df239253b8bf9996351767324fd56baf27e36d8358cbb458e9d4",
                       "verificationStatus":  "source-hash-recorded; see-current-stage-for-tested-scope"
                   },
                   {
@@ -5378,8 +5391,8 @@
                                                     "MMD核心"
                                                 ],
                       "kind":  "csharp",
-                      "bytes":  47486,
-                      "sha256":  "acb00fcd87869386ab8806b6a8783f1e0bf6ec5782003fcb3274069dcb07c496",
+                      "bytes":  49064,
+                      "sha256":  "707e0753ba2b900cd32a183ec0a12d1998df09441a178e5879c922545ae9ad45",
                       "verificationStatus":  "source-hash-recorded; see-current-stage-for-tested-scope"
                   },
                   {
@@ -22328,6 +22341,19 @@
                       "kind":  "csharp",
                       "bytes":  11604,
                       "sha256":  "8a01c965d4530524274a9add62bcecc8f18663443f68e8e0d55757e0ddffb9b1",
+                      "verificationStatus":  "evidence-is-scoped-see-current-stage"
+                  },
+                  {
+                      "path":  "tests/Yukiori.Application.Tests/BoneMotionLayerTests.cs",
+                      "project":  "Yukiori.Application.Tests",
+                      "role":  "test",
+                      "productModule":  null,
+                      "relatedProductModules":  [
+                                                    "MMD核心"
+                                                ],
+                      "kind":  "csharp",
+                      "bytes":  13893,
+                      "sha256":  "6bc87bc5c110b921497cd045156f2c3c3f277112586ac81e4bdc77000c89d6a3",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {

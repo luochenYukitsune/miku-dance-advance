@@ -262,14 +262,7 @@ public sealed class CharacterAnimator
         var evaluator = RentEvaluator();
         try
         {
-            var translations = evaluator.Translations; var rotations = evaluator.AnimationRotations;
-            var trackWindows = options?.OutsideParentTrackWindows;
-            for (int i = 0; i < rotations.Length; i++)
-            {
-                OutsideParentTrackWindow? window = trackWindows is not null && trackWindows.TryGetValue(i, out var found) ? found : null;
-                (translations[i], rotations[i]) = EvaluateTrack(tracksByBone[i], frame, window);
-            }
-            ApplyLocalBoneOverrides(localBoneOverrides, translations, rotations);
+            EvaluateLocalPose(evaluator, frame, options, localBoneOverrides);
             evaluator.EvaluateBeforePhysics(world, options?.Morphs, options);
             return new(this, evaluator, world, options, beforeDestination);
         }
@@ -304,13 +297,7 @@ public sealed class CharacterAnimator
             var evaluator = RentEvaluator();
             try
             {
-                var translations = evaluator.Translations; var rotations = evaluator.AnimationRotations;
-                for (int i = 0; i < rotations.Length; i++)
-                {
-                    OutsideParentTrackWindow? window = trackWindows is not null && trackWindows.TryGetValue(i, out var found) ? found : null;
-                    (translations[i], rotations[i]) = EvaluateTrack(tracksByBone[i], frame, window);
-                }
-                ApplyLocalBoneOverrides(localBoneOverrides, translations, rotations);
+                EvaluateLocalPose(evaluator, frame, options, localBoneOverrides);
                 evaluator.Evaluate(world, morphs, options, frozen);
                 attachments = evaluator.Attachments;
                 for (int i = 0; i < skin.Length; i++) skin[i] = rig.InverseBindMatrices[i] * world[i];
@@ -322,7 +309,7 @@ public sealed class CharacterAnimator
         }
         else foreach (int index in rig.EvaluationOrder)
         {
-            var (translation, rotation) = EvaluateTrack(tracksByBone[index], frame);
+            var (translation, rotation) = EvaluateLocalBone(index, frame, options);
             if (localBoneOverrides is not null && localBoneOverrides.TryGetValue(index, out var localOverride))
                 (translation, rotation) = (localOverride.Translation, localOverride.Rotation);
             if (morphs?.HasBoneEffects == true)
@@ -681,8 +668,35 @@ public sealed class CharacterAnimator
         return (rotation, offset);
     }
 
-    private (Vector3 Translation, Quaternion Rotation) EvaluateTrack(BoneTrack? track, double frame,
-        OutsideParentTrackWindow? window = null)
+    internal bool HasMatchingTrack(BoneMotionLayer layer)
+        => rig.Bones.Any(bone => layer.Track(bone.Name) is not null);
+
+    private void EvaluateLocalPose(MmdConstraintEvaluator evaluator, double frame, CharacterEvaluationOptions? options,
+        IReadOnlyDictionary<int, BoneLocalTransform>? localBoneOverrides)
+    {
+        var translations = evaluator.Translations;
+        var rotations = evaluator.AnimationRotations;
+        for (int i = 0; i < rotations.Length; i++)
+            (translations[i], rotations[i]) = EvaluateLocalBone(i, frame, options);
+        ApplyLocalBoneOverrides(localBoneOverrides, translations, rotations);
+    }
+
+    private (Vector3 Translation, Quaternion Rotation) EvaluateLocalBone(int index, double frame, CharacterEvaluationOptions? options)
+    {
+        var windows = options?.OutsideParentTrackWindows;
+        OutsideParentTrackWindow? window = windows is not null && windows.TryGetValue(index, out var found) ? found : null;
+        if (options?.BoneLayer is not (var layer, var weight) || layer.Track(rig.Bones[index].Name) is not { } track)
+            return EvaluateTrack(tracksByBone[index], frame, ownership, window);
+
+        var target = EvaluateTrack(track, frame, layer.CurveOwnership, window);
+        if (weight == 1) return target;
+        var source = EvaluateTrack(tracksByBone[index], frame, ownership, window);
+        return (Vector3.Lerp(source.Translation, target.Translation, weight),
+            Quaternion.Normalize(Quaternion.Slerp(source.Rotation, target.Rotation, weight)));
+    }
+
+    private static (Vector3 Translation, Quaternion Rotation) EvaluateTrack(BoneTrack? track, double frame,
+        SegmentCurveOwnership ownership, OutsideParentTrackWindow? window)
     {
         if (track is null || track.KeyArray.Length == 0) return (Vector3.Zero, Quaternion.Identity);
         var keys = track.KeyArray;
