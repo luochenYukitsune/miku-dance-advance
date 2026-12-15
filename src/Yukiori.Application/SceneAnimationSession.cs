@@ -342,24 +342,25 @@ public sealed partial class SceneAnimationSession : IDisposable
             return (sum, (a - (sum - part)) + (b - part));
         }
 
-        private const int UnitExponent = -1074, Precision = 53;
+        internal const int UnitExponent = -1074, Precision = 53;
 
-        private static BigInteger Units(double value)
+        internal static BigInteger Units(double value)
         {
             if (value == 0) return BigInteger.Zero;
             int exponent = Math.Max(UnitExponent, Math.ILogB(value) - (Precision - 1));
             return new BigInteger(Math.ScaleB(value, -exponent)) << (exponent - UnitExponent);
         }
 
-        private static double Round(BigInteger units)
+        internal static double Round(BigInteger units, int extraBits = 0)
         {
             BigInteger magnitude = BigInteger.Abs(units);
-            int shift = Math.Max(0, (int)magnitude.GetBitLength() - Precision);
+            // Products may carry bits below the smallest subnormal. Round them only once.
+            int shift = Math.Max(extraBits, (int)magnitude.GetBitLength() - Precision);
             BigInteger significand = magnitude >> shift;
             BigInteger twiceLost = (magnitude - (significand << shift)) << 1;
             BigInteger spacing = BigInteger.One << shift;
             if (twiceLost > spacing || (twiceLost == spacing && !significand.IsEven)) significand++;
-            return Math.ScaleB(units.Sign * (double)significand, shift + UnitExponent);
+            return Math.ScaleB(units.Sign * (double)significand, shift + UnitExponent - extraBits);
         }
     }
 
