@@ -489,6 +489,105 @@ public sealed class SceneActorClockTests
         Assert.Equal(0, scene.Frame.Surface.Snapshot.GetVertex(0).Position.X);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void SharedClockEditsPreserveThePendingTickAndBothDynamicBodies(bool cancellable)
+    {
+        var token = cancellable ? Token : CancellationToken.None;
+        var model = SharedPhysicsFixture.Model();
+        var (layout, a, b) = SharedPhysicsFixture.Layout(model);
+        var backend = new TrackingSharedBackend();
+        var motion = SharedPhysicsFixture.Motion(4);
+        using var scene = new SceneAnimationSession(layout.Objects,
+            [new(a.Id, model, motion), new(b.Id, model, motion)], _ => throw new InvalidOperationException(),
+            sharedPhysicsFactory: () => backend, cancellationToken: token)
+            { ContinueAfterMotionEnd = true, EnableSharedActorClocks = true };
+
+        scene.Advance(1d / 240, token);
+        scene.SetActorClock(b.Id, 0, 1.5, token);
+        Assert.Equal(0, backend.Steps);
+        var material = SharedRigidPlaybackTests.CaptureCurrentMaterialInputs(scene, b.Id);
+        Assert.Equal(.125, material.SourceFrame);
+        Assert.Equal(1.5, material.LocalFrame);
+        var held = scene.Frame;
+        var actors = scene.Actors;
+        Assert.Throws<ArgumentOutOfRangeException>(() => scene.SetActorClock(b.Id, double.NaN, cancellationToken: token));
+        Assert.Throws<ArgumentOutOfRangeException>(() => scene.SetActorClock(b.Id, 1, 5, token));
+        Assert.Throws<InvalidOperationException>(() => scene.SetActorClock(a.Id, 2, cancellationToken: token));
+        Assert.Throws<InvalidOperationException>(() => scene.ClearMotion(a.Id));
+        Assert.Throws<OperationCanceledException>(() => scene.ClearActorClock(b.Id, new CancellationToken(true)));
+        Assert.Throws<OperationCanceledException>(() => scene.Advance(1d / 240, new CancellationToken(true)));
+        Assert.Same(held, scene.Advance(0, token));
+        Assert.Same(actors, scene.Actors);
+        Assert.False(scene.IsFaulted);
+        scene.Advance(1d / 240, token);
+        Assert.Equal(1, scene.SharedPhysicsStepCount);
+        Assert.Equal(.25, scene.Actors[0].LocalFrame);
+        Assert.Equal(1.5, scene.Actors[1].LocalFrame);
+        Assert.All(backend.Bodies, body => Assert.True(!body.Kinematic && body.Velocity.Y < 0));
+        var velocity = backend.Bodies[1].Velocity;
+        scene.SetActorClock(b.Id, .5, cancellationToken: token);
+        Assert.Equal(velocity, backend.Bodies[1].Velocity);
+        scene.Advance(1d / 60, token);
+        Assert.Equal(1.75, scene.Actors[1].LocalFrame);
+        Assert.True(backend.Bodies[1].Velocity.Y < velocity.Y);
+        scene.ClearActorClock(b.Id, token);
+        Assert.All(scene.Actors, actor => Assert.Equal(.75, actor.LocalFrame));
+        Assert.Equal(3, backend.Steps);
+        Assert.Equal(1, backend.Initializations);
+    }
+
+    [Theory]
+    [InlineData(false, false, false, false)]
+    [InlineData(true, false, false, false)]
+    [InlineData(true, true, true, false)]
+    [InlineData(true, true, false, true)]
+    public void SharedClockOptInRequiresTwoRigidMembersWithoutAttachmentsOrSoftPhysics(
+        bool first, bool second, bool attached, bool soft)
+    {
+        var model = SharedPhysicsFixture.Model();
+        var (layout, a, b) = SharedPhysicsFixture.Layout(model);
+        var backend = new TrackingSharedBackend();
+        var motion = SharedPhysicsFixture.Motion(4);
+        using var scene = new SceneAnimationSession(layout.Objects,
+            [new(a.Id, model, motion, PhysicsEnabled: first), new(b.Id, model, motion, PhysicsEnabled: second)],
+            _ => throw new InvalidOperationException(), sharedPhysicsFactory: () => backend,
+            outsideParents: attached ? [new(b.Id, -1, a.Id, 0, Matrix4x4.Identity)] : [],
+            softPhysicsFactory: soft ? _ => throw new InvalidOperationException() : null, cancellationToken: Token)
+            { ContinueAfterMotionEnd = true, EnableSharedActorClocks = true };
+        var frame = scene.Frame;
+        Assert.Throws<InvalidOperationException>(() => scene.SetActorClock(a.Id, 0, cancellationToken: Token));
+        Assert.Same(frame, scene.Frame);
+        Assert.Equal(0, backend.Steps);
+        Assert.False(scene.IsFaulted);
+    }
+
+    [Fact]
+    public void FailedSharedClockReflectionKeepsThePublishedMappingUntilSeek()
+    {
+        var backend = new TrackingSharedBackend();
+        var model = SharedPhysicsFixture.Model();
+        var (layout, a, b) = SharedPhysicsFixture.Layout(model);
+        var motion = SharedPhysicsFixture.Motion(4);
+        using var scene = new SceneAnimationSession(layout.Objects,
+            [new(a.Id, model, motion), new(b.Id, model, motion)], _ => throw new InvalidOperationException(),
+            sharedPhysicsFactory: () => backend, cancellationToken: Token)
+            { ContinueAfterMotionEnd = true, EnableSharedActorClocks = true };
+        scene.SetActorClock(a.Id, 0, 1, Token);
+        var frame = scene.Frame;
+        var actors = scene.Actors;
+        backend.Bodies[0].Removed = true; // Force the backend read during display reflection to fail.
+        Assert.Throws<ArgumentOutOfRangeException>(() => scene.SetActorClock(a.Id, 2, 3, Token));
+        Assert.True(scene.IsFaulted);
+        Assert.Same(frame, scene.Frame);
+        Assert.Same(actors, scene.Actors);
+        Assert.Equal(0, backend.Steps);
+        scene.Seek(2, Token);
+        Assert.Equal(1, scene.Actors[0].LocalFrame);
+        Assert.Equal(2, scene.Actors[1].LocalFrame);
+    }
+
     [Fact]
     public void SharedWorldRejectsClocksWithoutConsumingAPhysicsStep()
     {
