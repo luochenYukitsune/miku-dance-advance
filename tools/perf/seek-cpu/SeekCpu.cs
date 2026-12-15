@@ -206,8 +206,23 @@ internal sealed class SeekCpu
         }
     }
 
+    internal const float Ideal = 8 - Warm * (Warm + 1) / 128f;
+
+    internal static List<object> Checks()
+    {
+        Require(Height(Warm) != Ideal, "Lost the rounding counterexample");
+        var checks = new List<object>();
+        foreach (string route in new[] { "project", "single" })
+        {
+            checks.Add(new SeekCpu(false, false).Run(route));
+            checks.Add(new SeekCpu(true, false).Run(route));
+        }
+        return checks;
+    }
+
     private static int Execute(string[] args)
     {
+        if (args is ["report", ..]) return Report.Run(args);
         bool check = args is ["check"];
         int count = 0;
         if (!check && !(args is ["sample", "project" or "single", var n] && int.TryParse(n, out count) && count > 0))
@@ -215,19 +230,11 @@ internal sealed class SeekCpu
             Console.Error.WriteLine("SeekCpu check | sample project|single <positive-count>");
             return 2;
         }
-        float ideal = 8 - Warm * (Warm + 1) / 128f;
-        Require(Height(Warm) != ideal, "Lost the rounding counterexample");
-        var checks = new List<object>();
-        foreach (string route in new[] { "project", "single" })
-        {
-            checks.Add(new SeekCpu(false, false).Run(route));
-            checks.Add(new SeekCpu(true, false).Run(route));
-        }
         Console.WriteLine(JsonSerializer.Serialize(new
         {
             mode = args[0], samples = count, runtime = Environment.Version.ToString(), os = RuntimeInformation.OSDescription,
             arch = RuntimeInformation.ProcessArchitecture.ToString(), processors = Environment.ProcessorCount,
-            ideal, checks
+            ideal = Ideal, checks = Checks()
         }));
         if (check) return 0;
 
