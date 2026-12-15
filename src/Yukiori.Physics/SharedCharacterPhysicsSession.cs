@@ -149,6 +149,18 @@ public sealed class SharedCharacterPhysicsSession : IDisposable
     public Matrix4x4 GetBodyWorldTransform(Guid actorId, int localBodyIndex)
     { RequireHealthy(); var actor = Find(actorId); return backend.GetBodyWorldTransform(actor.Backend.Slot(localBodyIndex)); }
 
+    // A host kick is already world-space. Resolve the actor's current mapping on
+    // each replay instead of persisting a backend slot or rotating momentum twice.
+    internal void ApplyWorldImpulse(Guid actorId, int localBodyIndex, Vector3 linear, Vector3 angular)
+    {
+        RequireHealthy();
+        int slot = Find(actorId).Backend.Slot(localBodyIndex);
+        if (!PhysicsMath.Finite(linear) || !PhysicsMath.Finite(angular))
+            throw new ArgumentException("Impulse momentum must be finite.");
+        try { backend.ApplyImpulse(slot, linear, angular); }
+        catch { IsFaulted = true; throw; }
+    }
+
     // Establish the attachment baseline once the scene has completed the last pose.
     internal void SetFrozenRoot(Guid actorId, Matrix4x4 rootWorld)
     {

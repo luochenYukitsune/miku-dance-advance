@@ -1,3 +1,5 @@
+using System.Numerics;
+
 namespace Yukiori.Application;
 
 public sealed partial class SceneAnimationSession
@@ -48,6 +50,21 @@ public sealed partial class SceneAnimationSession
         cancellationToken.ThrowIfCancellationRequested();
         int index = Index(objectId);
         if (entries[index].Clock is not null) ChangeActorClock(index, null, cancellationToken);
+    }
+
+    internal void RequireReplayPair() => RequireActorClockSupport(0);
+
+    internal void ApplyReplayImpulse(Guid actorId, int localBodyIndex, Vector3 linear, Vector3 angular)
+    {
+        RequireHealthy();
+        var world = sharedWorld ?? throw new InvalidOperationException("Replay requires a shared world.");
+        try { world.ApplyWorldImpulse(actorId, localBodyIndex, linear, angular); }
+        catch (Exception error) when (world.IsFaulted)
+        {
+            MarkFault(error);
+            sharedStatus!.IsFaulted = true;
+            throw;
+        }
     }
 
     private void RequireActorClockSupport(int index)

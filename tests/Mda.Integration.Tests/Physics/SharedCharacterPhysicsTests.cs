@@ -271,6 +271,92 @@ public sealed class SharedCharacterPhysicsTests
         }
     }
 
+    [Theory]
+    [InlineData(ProjectPhysicsBackend.BepuMmd)]
+    [InlineData(ProjectPhysicsBackend.Bullet)]
+    public void ReplayAcrossContactKeepsBothTrajectoriesAndChargesTheKickOnce(ProjectPhysicsBackend backend)
+    {
+        var token = TestContext.Current.CancellationToken;
+        var model = FreeBall();
+        var layout = new SceneCompositionEditor();
+        var a = layout.Add("a", "a.pmx", ModelRole.Character, Rest(model));
+        var b = layout.Add("b", "b.pmx", ModelRole.Character, Rest(model));
+        layout.SetTransform(b.Id, new(.225f, 0, 0), Quaternion.Identity, 1);
+        var idle = new VmdMotion { BoneKeyframes = [new() { BoneName = "root", Frame = 8 }] };
+        var worlds = new List<ObservedWorld>();
+        using var host = new SharedReplaySession(layout.Objects, [new(a.Id, model, idle), new(b.Id, model, idle)],
+            () =>
+            {
+                worlds.Add(new(ProjectPhysicsRuntime.CreateRigid(backend, Vector3.Zero, null)));
+                return worlds[^1];
+            }, Vector3.Zero, cancellationToken: token);
+
+        host.StabilizePhysicsAtCurrentFrame(3, token);
+        host.ApplyImpulse(a.Id, 0, new(3, 0, 0), default, token);
+        host.Advance(1.5 / 120, token);
+        host.SetActorClock(b.Id, 0, cancellationToken: token);
+        host.Advance(2d / 120, token);
+        Assert.Equal(6, host.SharedPhysicsStepCount);
+        Assert.Equal(.875, host.CurrentFrame);
+        Assert.Equal(.375, host.Actors[1].LocalFrame);
+        int cut = host.CommandCount;
+        var before = Sample();
+        var expected = Follow();
+        Assert.True(expected[^1].Body.X > .225f);
+        Assert.Equal(1, worlds[0].ImpulseCount);
+        using var ready = host.PrepareReplay(cut, token);
+        Assert.Equal(2, worlds.Count);
+        Assert.True(ready.TryPublish(token));
+        Assert.Equal(before, Sample());
+        Assert.Equal(expected, Follow());
+        Assert.Equal(1, worlds[1].ImpulseCount);
+        Assert.Equal(worlds[0].Steps.ToArray(), worlds[1].Steps.ToArray());
+
+        (Vector3 A, Vector3 B, Vector3 Body, Vector3 Vertex) Sample() =>
+            (host.GetBoneWorldMatrices(a.Id)[0].Translation, host.GetBoneWorldMatrices(b.Id)[0].Translation,
+                worlds[^1].DynamicBodyPosition, host.Frame.Surface.Snapshot.Vertices[model.Vertices.Count].Position);
+
+        (Vector3 A, Vector3 B, Vector3 Body, Vector3 Vertex)[] Follow()
+        {
+            host.Advance(.5 / 120, token);
+            var next = Sample();
+            Assert.Equal(7, host.SharedPhysicsStepCount);
+            Assert.Equal(.375, host.Actors[1].LocalFrame);
+            host.SetActorClock(b.Id, .5, cancellationToken: token);
+            host.Advance(4d / 120, token);
+            Assert.Equal(.875, host.Actors[1].LocalFrame);
+            var last = Sample();
+            host.ClearActorClock(b.Id, token);
+            Assert.Equal(2, host.Actors[1].LocalFrame);
+            host.Advance(1d / 120, token);
+            Assert.Equal(12, host.SharedPhysicsStepCount);
+            return [next, last, Sample()];
+        }
+    }
+
+    [Fact]
+    public void ReplayRejectsBackendSubstitutionBeforePlayingAnyInputs()
+    {
+        var token = TestContext.Current.CancellationToken;
+        var model = FreeBall();
+        var layout = new SceneCompositionEditor();
+        var a = layout.Add("a", "a.pmx", ModelRole.Character, Rest(model));
+        var b = layout.Add("b", "b.pmx", ModelRole.Character, Rest(model));
+        var motion = new VmdMotion { BoneKeyframes = [new() { BoneName = "root", Frame = 8 }] };
+        var live = new ObservedWorld(ProjectPhysicsRuntime.CreateRigid(ProjectPhysicsBackend.BepuMmd, Vector3.Zero, null));
+        var changed = new ObservedWorld(ProjectPhysicsRuntime.CreateRigid(ProjectPhysicsBackend.Bullet, Vector3.Zero, null));
+        var worlds = new Queue<ObservedWorld>([live, changed]);
+        using var host = new SharedReplaySession(layout.Objects, [new(a.Id, model, motion), new(b.Id, model, motion)],
+            worlds.Dequeue, Vector3.Zero, cancellationToken: token);
+        host.Advance(1d / 120, token);
+        var frame = host.Frame;
+        Assert.Throws<InvalidOperationException>(() => host.PrepareReplay(1, token));
+        Assert.Empty(changed.Steps);
+        Assert.Same(frame, host.Frame);
+        host.Advance(1d / 120, token);
+        Assert.Equal(2, live.Steps.Count);
+    }
+
     private static float Separation(ProjectPhysicsBackend selected, ushort mask)
     {
         using var world = new SharedCharacterPhysicsSession(ProjectPhysicsRuntime.CreateRigid(selected, Vector3.Zero, null));

@@ -205,6 +205,7 @@ internal sealed class TrackingSharedBackend : ICharacterPhysicsMutableBackend
         Steps++;
         foreach (var body in Bodies.Where(body => !body.Removed && !body.Kinematic))
         { body.Velocity += Gravity * seconds; var pose = body.Transform; pose.Translation += body.Velocity * seconds; body.Transform = pose; }
+        OnAccess?.Invoke(nameof(Step));
     }
-    public void Dispose() => Disposals++;
+    public void Dispose() { Disposals++; OnAccess?.Invoke(nameof(Dispose)); }
 }
