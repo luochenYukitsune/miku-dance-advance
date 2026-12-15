@@ -17,6 +17,113 @@ public sealed class SharedReplayTests
             factory, Vector3.Zero, start, Token);
     }
 
+    public static TheoryData<int, bool, bool> ConstructionFailures
+    {
+        get
+        {
+            var cases = new TheoryData<int, bool, bool>();
+            foreach (bool cleanup in new[] { false, true })
+            {
+                foreach (int bodies in new[] { 0, 1 })
+                {
+                    cases.Add(bodies, false, cleanup);
+                    cases.Add(bodies, true, cleanup);
+                }
+                cases.Add(2, true, cleanup); // Cancellation observed by the scene after ownership transfer.
+            }
+            return cases;
+        }
+    }
+
+    [Theory]
+    [MemberData(nameof(ConstructionFailures))]
+    public void SceneConstructionPreservesFirstFailure(int bodies, bool cancel, bool cleanup)
+    {
+        var model = Model();
+        var (layout, a, b) = Layout(model);
+        CheckConstruction(bodies, cancel, cleanup, (world, token) =>
+        {
+            using var scene = new SceneAnimationSession(layout.Objects,
+                [new(a.Id, model, Motion(8)), new(b.Id, model, Motion(8))],
+                _ => throw new InvalidOperationException(), cancellationToken: token,
+                sharedPhysicsFactory: () => world, sharedWorldGravity: Vector3.Zero);
+        });
+    }
+
+    [Theory]
+    [MemberData(nameof(ConstructionFailures))]
+    public void FailedReplayConstructionPreservesLiveWorldAndAllowsRetry(int bodies, bool cancel, bool cleanup)
+    {
+        var current = new TrackingSharedBackend();
+        var retry = new TrackingSharedBackend();
+        var worlds = new Queue<TrackingSharedBackend>([current]);
+        using var host = Create(worlds.Dequeue);
+        host.ApplyImpulse(host.Actors[0].ObjectId, 0, Vector3.UnitX, default, Token);
+        host.Advance(Tick, Token);
+        var frame = host.Frame;
+        var actors = host.Actors;
+        CheckConstruction(bodies, cancel, cleanup, (world, token) =>
+        {
+            worlds.Enqueue(world);
+            using var attempt = host.PrepareReplay(2, token);
+        });
+        if (cleanup) Assert.Contains("secondary", Assert.Single(host.CleanupDiagnostics));
+        else Assert.Empty(host.CleanupDiagnostics);
+        Assert.False(host.IsFaulted);
+        Assert.Same(frame, host.Frame);
+        Assert.Same(actors, host.Actors);
+        Assert.Equal(2, host.CommandCount);
+        Assert.Equal(1, host.SharedPhysicsStepCount);
+        Assert.Equal(0, current.Disposals);
+        host.Advance(Tick, Token);
+        Assert.Equal(2 * (float)Tick, current.Bodies[0].Transform.M41);
+        worlds.Enqueue(retry);
+        using var ready = host.PrepareReplay(3, Token);
+        Assert.True(ready.TryPublish(Token));
+        Assert.Equal(1, current.Disposals);
+        Assert.Equal(current.Bodies[0].Transform, retry.Bodies[0].Transform);
+        host.Advance(Tick, Token);
+        Assert.Equal(3 * (float)Tick, retry.Bodies[0].Transform.M41);
+        host.Dispose();
+        Assert.Equal(1, retry.Disposals);
+    }
+
+    private static void CheckConstruction(int bodies, bool cancel, bool cleanup,
+        Action<TrackingSharedBackend, CancellationToken> construct)
+    {
+        using var stop = new CancellationTokenSource();
+        Exception primary = cancel ? new OperationCanceledException(stop.Token) : new InvalidOperationException("primary");
+        var secondary = new InvalidOperationException("secondary");
+        int gravityCalls = 0;
+        var world = new TrackingSharedBackend
+        {
+            OnAccess = operation =>
+            {
+                if (operation == nameof(TrackingSharedBackend.Dispose) && cleanup) throw secondary;
+                if (operation == nameof(TrackingSharedBackend.SetGravity)) gravityCalls++;
+                else if (operation != nameof(TrackingSharedBackend.Initialize)) return;
+                if (gravityCalls != bodies) return;
+                stop.Cancel(); // Even a signalled token must not replace a backend exception.
+                if (bodies < 2) throw primary;
+            }
+        };
+        var error = Record.Exception(() => construct(world, stop.Token));
+        Assert.NotNull(error);
+        Assert.Equal(1, world.Initializations);
+        Assert.Equal(bodies, world.Bodies.Count);
+        Assert.Equal(0, world.Steps);
+        Assert.Equal(1, world.Disposals);
+        if (bodies < 2)
+        {
+            Assert.Same(primary, error);
+            Assert.Contains(nameof(CheckConstruction), error.StackTrace);
+        }
+        else Assert.Contains(nameof(SceneAnimationSession), error.StackTrace);
+        if (cancel) Assert.Equal(stop.Token, Assert.IsType<OperationCanceledException>(error).CancellationToken);
+        Assert.Same(cleanup ? secondary : null, error.Data["Physics.CleanupException"]);
+        Assert.False(error.Data.Contains("Physics.CleanupException.1"));
+    }
+
     [Fact]
     public void PrefixIncludesWarmupPartialTicksAndOrderedCommandsButNotTheAbandonedSuffix()
     {

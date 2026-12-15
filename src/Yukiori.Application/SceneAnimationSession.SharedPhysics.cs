@@ -191,7 +191,12 @@ public sealed partial class SceneAnimationSession
             sharedStatus = status; sharedAccumulator = 0; sharedSampleFrame = frame;
             return candidate;
         }
-        catch { foreach (var entry in source) entry.Controller?.DetachSharedPhysics(); candidate.Dispose(); throw; }
+        catch (Exception error)
+        {
+            foreach (var entry in source) entry.Controller?.DetachSharedPhysics();
+            PhysicsCleanup.DisposeAfterFailure(candidate, error);
+            throw;
+        }
     }
 
     private static OriginalFrameScene SharedLocalFrame(Entry entry, (OriginalStyleScene Surface, OriginalOutlineData Outline) pose)

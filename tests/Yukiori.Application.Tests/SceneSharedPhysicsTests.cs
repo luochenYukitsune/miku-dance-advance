@@ -198,7 +198,7 @@ internal sealed class TrackingSharedBackend : ICharacterPhysicsMutableBackend
         OnTarget?.Invoke(transform);
     }
     public Matrix4x4 GetBodyWorldTransform(int index) => Bodies[index].Removed ? throw new ArgumentOutOfRangeException(nameof(index)) : Bodies[index].Transform;
-    public void SetGravity(Vector3 gravity) => Gravity = gravity;
+    public void SetGravity(Vector3 gravity) { Gravity = gravity; OnAccess?.Invoke(nameof(SetGravity)); }
     public void ApplyImpulse(int index, Vector3 linear, Vector3 angular) { if (!Bodies[index].Kinematic) Bodies[index].Velocity += linear / Bodies[index].Definition.Mass; }
     public void Step(float seconds)
     {

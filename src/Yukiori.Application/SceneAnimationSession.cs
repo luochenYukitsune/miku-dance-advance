@@ -187,7 +187,7 @@ public sealed partial class SceneAnimationSession : IDisposable
             DurationFrames = Duration(entries);
             cancellationToken.ThrowIfCancellationRequested();
         }
-        catch { Dispose(); throw; }
+        catch (Exception error) { PhysicsCleanup.DisposeAfterFailure(this, error); throw; }
         finally { ReleasePreparedControllers(preparedControllers, order); }
     }
     public OriginalFrameScene Frame { get { RequireAlive(); if (!IsFaulted) CompletePreviewLeaves(); return published; } }

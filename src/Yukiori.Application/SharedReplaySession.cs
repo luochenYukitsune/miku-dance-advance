@@ -140,9 +140,15 @@ public sealed class SharedReplaySession : IDisposable
             pending = new PreparedReplay(this, candidate, commandCount, cancellationToken);
             return pending;
         }
-        catch
+        catch (Exception error)
         {
             if (candidate is not null) Retire(candidate);
+            else
+            {
+                // Construction unwound before ownership reached this host. Only report its cleanup errors.
+                foreach (var cleanup in PhysicsCleanup.InDisposalOrder(error).Skip(1))
+                    ReportCleanup(cleanup);
+            }
             throw;
         }
         finally { busy = false; }
@@ -208,10 +214,12 @@ public sealed class SharedReplaySession : IDisposable
         if (abandoned is not null) Retire(abandoned.Take());
     }
 
+    private void ReportCleanup(Exception error) => cleanupDiagnostics.Add("Replay world cleanup failed: " + error.Message);
+
     private void Retire(SceneAnimationSession scene)
     {
         try { scene.Dispose(); }
-        catch (Exception error) { cleanupDiagnostics.Add("Replay world cleanup failed: " + error.Message); }
+        catch (Exception error) { ReportCleanup(error); }
         cleanupDiagnostics.AddRange(scene.CleanupDiagnostics);
     }
 

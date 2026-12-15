@@ -50,7 +50,7 @@ public sealed class SharedCharacterPhysicsSession : IDisposable
     {
         this.backend = backend ?? throw new ArgumentNullException(nameof(backend));
         try { backend.Initialize(new([], [], []), []); }
-        catch { backend.Dispose(); throw; }
+        catch (Exception error) { PhysicsCleanup.DisposeAfterFailure(backend, error); throw; }
     }
 
     public void AddActor(Guid actorId, CharacterPhysicsDefinition definition, Matrix4x4 placement, ReadOnlySpan<Matrix4x4> animatedBoneWorlds)
