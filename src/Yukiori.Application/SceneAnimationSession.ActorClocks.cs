@@ -51,6 +51,6 @@ public sealed partial class SceneAnimationSession
         var next = (Entry[])entries.Clone();
         next[index] = next[index] with { Clock = clock };
         // Resample at the exact scene time, even when it is fractional or the old pose was held.
-        EvaluateIndependent(next, CurrentFrame, 0, reset: false, token, sourceFrameCorrection);
+        EvaluateIndependent(next, CurrentFrame, 0, reset: false, token, CurrentRemainder);
     }
 }

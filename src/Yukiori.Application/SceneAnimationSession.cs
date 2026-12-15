@@ -233,7 +233,7 @@ public sealed partial class SceneAnimationSession : IDisposable
         if (!double.IsFinite(frame) || frame < 0 || frame > uint.MaxValue || frame != Math.Floor(frame))
             throw new ArgumentOutOfRangeException(nameof(frame), "Seek requires a nonnegative integer VMD frame.");
         if (coupledSoftBodies) return SeekCoupledGraph(frame, cancellationToken);
-        return Evaluate(frame, 0, true, cancellationToken, 0);
+        return Evaluate(frame, 0, true, cancellationToken, default);
     }
 
     /// <summary>Advances all actors by elapsed seconds on the shared 30 fps source clock.
@@ -259,7 +259,7 @@ public sealed partial class SceneAnimationSession : IDisposable
         // physical tick even when the display remains on the same representable frame.
         if (target == CurrentFrame && (elapsed == 0 || !hasWorld && !entries.Any(e => e.Controller?.PhysicsEnabled == true)))
         {
-            sourceFrameCorrection = remainder;
+            PublishClock(target, remainder);
             return published;
         }
         if (preview && hasWorld && !coupledSoftBodies
@@ -277,37 +277,79 @@ public sealed partial class SceneAnimationSession : IDisposable
         return Evaluate(target, elapsed, false, cancellationToken, remainder);
     }
 
-    private (double Target, double ElapsedSeconds, double Remainder) ResolveAdvance(double elapsedSeconds)
+    private (double Target, double ElapsedSeconds, FrameRemainder Remainder) ResolveAdvance(double elapsedSeconds)
     {
         double delta = elapsedSeconds * FramesPerSecond;
         if (!ContinueAfterMotionEnd)
         {
             double clamped = Math.Max(CurrentFrame, Math.Min(DurationFrames, CurrentFrame + delta));
-            return (clamped, (clamped - CurrentFrame) / FramesPerSecond, 0);
+            return (clamped, (clamped - CurrentFrame) / FramesPerSecond, default);
         }
-        if (elapsedSeconds == 0) return (CurrentFrame, 0, sourceFrameCorrection);
+        if (elapsedSeconds == 0) return (CurrentFrame, 0, CurrentRemainder);
 
-        // Round the scene frame once with the low bits of both operations. Reconstructing
-        // the remainder from the difference of published frames can lose it at a key.
         double productError = Math.FusedMultiplyAdd(elapsedSeconds, FramesPerSecond, -delta);
-        var (frame, sumError) = TwoSum(CurrentFrame, delta);
-        var (target, remainder) = TwoSum(frame, sourceFrameCorrection + (sumError + productError));
+        var (target, remainder) = CurrentRemainder.Add(CurrentFrame, delta, productError);
         if (target > uint.MaxValue) throw new ArgumentOutOfRangeException(nameof(elapsedSeconds));
         return (target, elapsedSeconds, remainder);
+    }
 
-        static (double Sum, double Error) TwoSum(double a, double b)
+    private double sourceFrameCorrection;
+    private BigInteger sourceFrameTail;
+    private FrameRemainder CurrentRemainder => new(sourceFrameCorrection, sourceFrameTail);
+
+    private void PublishClock(double frame, FrameRemainder remainder)
+        => (CurrentFrame, sourceFrameCorrection, sourceFrameTail) = (frame, remainder.Value, remainder.Tail);
+
+    // The displayed frame is already rounded. Only the next advance consumes these low bits.
+    private readonly record struct FrameRemainder(double Value, BigInteger Tail = default)
+    {
+        public (double Frame, FrameRemainder Remainder) Add(double current, double delta, double productError)
+        {
+            var (frame, sumError) = TwoSum(current, delta);
+            var (low, productTail) = TwoSum(sumError, productError);
+            var (correction, carryTail) = TwoSum(Value, low);
+            if (Tail.IsZero && productTail == 0 && carryTail == 0)
+            {
+                var (rounded, error) = TwoSum(frame, correction);
+                return (rounded, new(error));
+            }
+
+            // Rounding the low terms first can manufacture a midpoint. Only when they
+            // spill beyond one double, sum in exact units of the smallest subnormal.
+            BigInteger exact = Units(frame) + Units(correction) + Units(productTail) + Units(carryTail) + Tail;
+            double target = Round(exact);
+            BigInteger rest = exact - Units(target);
+            double value = Round(rest);
+            return (target, new(value, rest - Units(value)));
+        }
+
+        private static (double Sum, double Error) TwoSum(double a, double b)
         {
             double sum = a + b;
             double part = sum - a;
             return (sum, (a - (sum - part)) + (b - part));
         }
+
+        private const int UnitExponent = -1074, Precision = 53;
+
+        private static BigInteger Units(double value)
+        {
+            if (value == 0) return BigInteger.Zero;
+            int exponent = Math.Max(UnitExponent, Math.ILogB(value) - (Precision - 1));
+            return new BigInteger(Math.ScaleB(value, -exponent)) << (exponent - UnitExponent);
+        }
+
+        private static double Round(BigInteger units)
+        {
+            BigInteger magnitude = BigInteger.Abs(units);
+            int shift = Math.Max(0, (int)magnitude.GetBitLength() - Precision);
+            BigInteger significand = magnitude >> shift;
+            BigInteger twiceLost = (magnitude - (significand << shift)) << 1;
+            BigInteger spacing = BigInteger.One << shift;
+            if (twiceLost > spacing || (twiceLost == spacing && !significand.IsEven)) significand++;
+            return Math.ScaleB(units.Sign * (double)significand, shift + UnitExponent);
+        }
     }
-
-    private double sourceFrameCorrection;
-    private double PhysicsOrigin(double frame) => frame + sourceFrameCorrection;
-
-    private void PublishClock(double frame, double remainder)
-        => (CurrentFrame, sourceFrameCorrection) = (frame, remainder);
 
     private double ActorElapsed(CharacterAnimationController controller, double target, double elapsed)
         => ContinueAfterMotionEnd ? elapsed : Math.Min(elapsed, (Math.Min(target, controller.DurationFrames)
@@ -390,7 +432,7 @@ public sealed partial class SceneAnimationSession : IDisposable
         BindMotion(binding with { IkEnabled = ik, MorphsEnabled = morphs, PhysicsEnabled = physics }, cancellationToken);
     }
 
-    private OriginalFrameScene Evaluate(double frame, double elapsed, bool reset, CancellationToken token, double remainder)
+    private OriginalFrameScene Evaluate(double frame, double elapsed, bool reset, CancellationToken token, FrameRemainder remainder)
     {
         if (pmmControls is not null || sharedWorld is not null) return EvaluateShared(frame, elapsed, reset, token, remainder);
         token.ThrowIfCancellationRequested();
@@ -398,7 +440,7 @@ public sealed partial class SceneAnimationSession : IDisposable
     }
 
     private OriginalFrameScene EvaluateIndependent(Entry[] next, double frame, double elapsed, bool reset,
-        CancellationToken token, double remainder)
+        CancellationToken token, FrameRemainder remainder)
     {
         bool changed = false;
         try
@@ -543,7 +585,7 @@ public sealed partial class SceneAnimationSession : IDisposable
         else if (frozenAttachment) pose = controller.RefreshFrozenOutsideParents(parents!);
         else if (ContinueAfterMotionEnd && entry.Backend is not null)
         {
-            var clock = controller.BeginRealtimeAdvance(PhysicsOrigin(CurrentFrame), elapsed);
+            var clock = controller.BeginRealtimeAdvance(CurrentFrame, elapsed);
             var ticks = clock.Boundaries(frame, elapsed, stackalloc RealtimeBoundary[clock.Steps + 1]);
             foreach (var tick in ticks)
             {

@@ -188,7 +188,7 @@ public sealed partial class SceneAnimationSession
                 int index = Array.IndexOf(source, entry);
                 source[index] = entry with { LocalFrame = SharedLocalFrame(entry, pose) };
             }
-            sharedStatus = status; sharedAccumulator = 0; sharedSampleFrame = PhysicsOrigin(frame);
+            sharedStatus = status; sharedAccumulator = 0; sharedSampleFrame = frame;
             return candidate;
         }
         catch { foreach (var entry in source) entry.Controller?.DetachSharedPhysics(); candidate.Dispose(); throw; }
@@ -206,7 +206,7 @@ public sealed partial class SceneAnimationSession
             .Select(index => AffineProduct(world.GetBodyWorldTransform(entry.Object.Id, index) * inversePlacement)).ToArray();
     }
 
-    private OriginalFrameScene EvaluateShared(double frame, double elapsed, bool reset, CancellationToken token, double remainder)
+    private OriginalFrameScene EvaluateShared(double frame, double elapsed, bool reset, CancellationToken token, FrameRemainder remainder)
     {
         token.ThrowIfCancellationRequested(); var world = sharedWorld!;
         var next = (Entry[])entries.Clone();
