@@ -104,7 +104,7 @@ public sealed partial class SharedRigidPlaybackTests
         finally { AppContext.SetSwitch(PhysicalPreviewSwitch, false); }
     }
 
-    private static SceneObjectMaterialInputs CaptureCurrentMaterialInputs(SceneAnimationSession owner, Guid id, CancellationToken? token = null)
+    internal static SceneObjectMaterialInputs CaptureCurrentMaterialInputs(SceneAnimationSession owner, Guid id, CancellationToken? token = null)
     {
         try
         {

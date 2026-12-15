@@ -25,10 +25,11 @@ public sealed class SceneObjectMaterialInputs
     public OriginalStyleProfile Profile { get; }
 
     internal SceneObjectMaterialInputs(Guid objectId, double sourceFrame, double localFrame, bool visible,
-        OriginalStyleScene surface, OriginalOutlineData? outline, IReadOnlyList<OriginalFrameMaterialFlags> flags)
+        OriginalStyleScene surface, OriginalOutlineData? outline, IReadOnlyList<OriginalFrameMaterialFlags> flags,
+        bool independentClock = false)
     {
         if (objectId == Guid.Empty || !double.IsFinite(sourceFrame) || !double.IsFinite(localFrame)
-            || localFrame < 0 || sourceFrame < localFrame)
+            || sourceFrame < 0 || localFrame < 0 || (!independentClock && sourceFrame < localFrame))
             throw new ArgumentException("Material inputs require a valid object and accepted source/local clock.");
         int count = surface.Snapshot.Materials.Count;
         if (surface.Materials.Count != count || flags.Count != count || outline is not null && outline.Materials.Count != count)
