@@ -124,15 +124,40 @@ def audit(tool, project, name, direct, output):
     return dict(packages=sorted(selected), files=files)
 
 
+# Keep the two linked originals relative to THIRD_PARTY_NOTICES.md.
+PMM_LICENSE = "third_party/nanoem-pmm/LICENSE.MIT"
+PMM_NOTICES = {
+    PMM_LICENSE: "3dc45b6240fe47a018d4969a68e1a0cd44ed958955ce9985b8ac2d4022d58d2c",
+    "third_party/nanoem-pmm/LICENSE.md": "bb379cc488b532eb9acb6706d771811718ed8967dcf6a3e5e0f9783a5b1eb2e9",
+}
+
+
+def check_pmm_notices(package):
+    names = package.namelist()
+    require(names.count("THIRD_PARTY_NOTICES.md") == 1, "missing or duplicate notice THIRD_PARTY_NOTICES.md")
+    declaration = package.read("THIRD_PARTY_NOTICES.md")
+    section = declaration.partition(b"## nanoem PMM document component (MIT)")[2].partition(b"\n## ")[0]
+    for path, expected in PMM_NOTICES.items():
+        require(names.count(path) == 1, "missing or duplicate notice " + path)
+        require(hashlib.sha256(package.read(path)).hexdigest() == expected, "wrong notice " + path)
+        require(f"]({path})".encode() in section, "missing notice link " + path)
+
+
 def copy_notices(feed, packages, target):
     for key in packages:
         if not key.startswith("Yukiori."):
             continue
         with ZipFile(feed / (key.replace("/", ".") + ".nupkg")) as package:
-            names = ["LICENSE", "THIRD_PARTY_NOTICES.md"]
+            check_pmm_notices(package)
+            names = ["LICENSE", "THIRD_PARTY_NOTICES.md", *PMM_NOTICES]
             names.extend(n for n in package.namelist() if n.startswith("notices/LICENSE.") and n.endswith(".txt"))
             for name in names:
-                file = target / Path(name).name
+                file = target / (name if name in PMM_NOTICES else Path(name).name)
                 data = package.read(name)
+                if name == "notices/LICENSE.Nanoem.txt":
+                    require(data == package.read(PMM_LICENSE),
+                            "conflicting notice " + name)
+                if name in PMM_NOTICES:
+                    file.parent.mkdir(parents=True, exist_ok=True)
                 require(not file.exists() or file.read_bytes() == data, "conflicting notice " + name)
                 file.write_bytes(data)

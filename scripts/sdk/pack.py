@@ -5,6 +5,7 @@ from pathlib import Path
 import shutil
 from zipfile import ZipFile
 
+from assets import check_pmm_notices
 from offline import Dotnet, digest, read, require, save
 
 HERE = Path(__file__).resolve().parent
@@ -51,6 +52,9 @@ def produce(tool, projects, feed):
         built = tool.root / "bin" / name / "Release/net10.0" / dll
         package, = feed.glob(name + ".[0-9]*.nupkg")
         with ZipFile(package) as archive:
+            check_pmm_notices(archive)
+            require(archive.read("THIRD_PARTY_NOTICES.md") == (REPO / "THIRD_PARTY_NOTICES.md").read_bytes(),
+                    name + " packed declaration")
             require(archive.read("lib/net10.0/" + dll) == built.read_bytes(), name + " packed DLL")
             for notice in project.parent.glob("LICENSE.*.txt"):
                 require(archive.read("notices/" + notice.name) == notice.read_bytes(), notice.name)
