@@ -6,22 +6,27 @@ namespace Mda.Integration.Tests;
 /// <summary>A failed wait does not transfer ownership of the operation to its waiter.</summary>
 internal sealed class FixtureCleanup
 {
+    // Different scopes can observe the same exception while an earlier owner is still unwinding.
+    private static readonly object DataLock = new();
     private readonly object sync = new();
-    private readonly List<Exception> secondary = [];
     private readonly List<string> trace = [];
+    private Task retirement = Task.CompletedTask;
     private ExceptionDispatchInfo? first;
 
     internal void Record(string phase, Exception error)
     {
         lock (sync)
         {
-            if (first is null)
+            first ??= ExceptionDispatchInfo.Capture(error);
+            var primary = first.SourceException;
+            lock (DataLock)
             {
-                first = ExceptionDispatchInfo.Capture(error);
-                error.Data["FixtureCleanupErrors"] = secondary;
+                const string key = "FixtureCleanupErrors";
+                // Publish snapshots so late faults never mutate a reader's list.
+                var previous = (List<Exception>)(primary.Data[key] ??= new List<Exception>());
+                if (!ReferenceEquals(error, primary) && !previous.Contains(error, ReferenceEqualityComparer.Instance))
+                    primary.Data[key] = new List<Exception>(previous) { error };
             }
-            else if (!ReferenceEquals(error, first.SourceException))
-                secondary.Add(error);
             trace.Add($"{phase}={error.GetType().Name}");
         }
     }
@@ -40,34 +45,45 @@ internal sealed class FixtureCleanup
     {
         if (operation is null) return;
         try { await operation; }
-        catch (Exception error) { Record(phase, error); }
+        catch (Exception error)
+        {
+            // Await exposes just one fault. Only unwrap the task's container, never a supplied aggregate.
+            if (operation.Exception is { } faults)
+                foreach (var item in faults.InnerExceptions) Record(phase, item);
+            else Record(phase, error);
+        }
         lock (sync) trace.Add($"{phase}={operation.Status}");
     }
 
-    internal async Task FinishAsync(Task? owner, Func<Task> release)
+    internal Task FinishAsync(Task? owner, Func<Task> release) =>
+        FinishCoreAsync(owner, release, allowGrace: true);
+
+    internal Task FinishAfterAsync(FixtureCleanup inner, Func<Task> release) =>
+        FinishCoreAsync(inner.retirement, release, allowGrace: false);
+
+    private async Task FinishCoreAsync(Task? owner, Func<Task> release, bool allowGrace)
     {
         async Task RetireAsync()
         {
             await ObserveAsync("owner", owner);
-            try
-            {
-                await release();
-                lock (sync) trace.Add("release=done");
-            }
+            try { await ObserveAsync("release", release()); }
             catch (Exception error) { Record("release", error); }
         }
 
-        Task retirement = RetireAsync();
+        retirement = RetireAsync();
         // Only a failed wait gets cleanup grace. A late success cannot change the verdict.
         ExceptionDispatchInfo? failure;
         lock (sync) failure = first;
         if (!retirement.IsCompleted && failure is not null)
         {
-            try { await retirement.WaitAsync(TimeSpan.FromSeconds(1), CancellationToken.None); }
-            catch (TimeoutException error)
+            if (allowGrace)
             {
-                Record("cleanup still pending", error);
-                failure.SourceException.Data["FixtureRetirement"] = retirement;
+                try { await retirement.WaitAsync(TimeSpan.FromSeconds(1), CancellationToken.None); }
+                catch (TimeoutException error) { Record("cleanup still pending", error); }
+            }
+            if (!retirement.IsCompleted)
+            {
+                lock (DataLock) failure.SourceException.Data["FixtureRetirement"] = retirement;
             }
         }
         else await retirement;
