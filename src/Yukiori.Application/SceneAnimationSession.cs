@@ -101,6 +101,17 @@ public sealed partial class SceneAnimationSession : IDisposable
             sharedWorldGravity, pmmControls, coupledSoftBodies, modelRoles, deferInitialComposition, initialTextureSource, deferVertexSkinning)
     { }
 
+    private readonly Action<Exception>? reportWorldCleanup;
+
+    internal SceneAnimationSession(IEnumerable<EditableSceneObject> objects, IEnumerable<SceneActorMotion> motions,
+        Func<ICharacterPhysicsMutableBackend> sharedPhysicsFactory, Vector3 gravity, double initialFrame,
+        CancellationToken token, Action<Exception> reportWorldCleanup)
+        : this(objects, null, motions, _ => throw new InvalidOperationException(), null, token, initialFrame, null,
+            sceneMotion: null, sharedPhysicsFactory, softPhysicsFactory: null, gravity, pmmControls: null,
+            coupledSoftBodies: false, modelRoles: null, deferInitialComposition: false, initialTextureSource: null,
+            deferVertexSkinning: false, reportWorldCleanup)
+    { }
+
     private SceneAnimationSession(IEnumerable<EditableSceneObject>? objects, ValidatedSceneLayout? validatedLayout,
         IEnumerable<SceneActorMotion> motions, Func<EditableSceneObject, ICharacterPhysicsBackend> physicsFactory,
         SceneLightingSnapshot? lighting, CancellationToken cancellationToken, double initialFrame,
@@ -108,8 +119,9 @@ public sealed partial class SceneAnimationSession : IDisposable
         Func<ICharacterPhysicsMutableBackend>? sharedPhysicsFactory, Func<EditableSceneObject, ISoftBodyBackend>? softPhysicsFactory,
         Vector3? sharedWorldGravity, ScenePmmControlState? pmmControls, bool coupledSoftBodies,
         IReadOnlyDictionary<string, ModelPurpose>? modelRoles, bool deferInitialComposition, SceneSnapshot? initialTextureSource,
-        bool deferVertexSkinning)
+        bool deferVertexSkinning, Action<Exception>? reportWorldCleanup = null)
     {
+        this.reportWorldCleanup = reportWorldCleanup;
         this.deferVertexSkinning = deferVertexSkinning;
         if (validatedLayout is null) ArgumentNullException.ThrowIfNull(objects);
         ArgumentNullException.ThrowIfNull(motions);
@@ -187,7 +199,7 @@ public sealed partial class SceneAnimationSession : IDisposable
             DurationFrames = Duration(entries);
             cancellationToken.ThrowIfCancellationRequested();
         }
-        catch { Dispose(); throw; }
+        catch (Exception error) { PhysicsCleanup.DisposeAfterFailure(this, error); throw; }
         finally { ReleasePreparedControllers(preparedControllers, order); }
     }
     public OriginalFrameScene Frame { get { RequireAlive(); if (!IsFaulted) CompletePreviewLeaves(); return published; } }

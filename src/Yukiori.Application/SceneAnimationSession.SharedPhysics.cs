@@ -166,7 +166,7 @@ public sealed partial class SceneAnimationSession
         var backend = supplied ?? sharedPhysicsFactory!() ?? throw new InvalidOperationException("Shared physics factory returned no backend.");
         if (UsesPhysicsBackend(backend))
             throw new InvalidOperationException("A candidate shared world requires a newly owned backend; the active world cannot be reused.");
-        var candidate = new SharedCharacterPhysicsSession(backend);
+        var candidate = new SharedCharacterPhysicsSession(backend, reportWorldCleanup);
         try
         {
             var status = new CharacterAnimationController.SharedPhysicsStatus(candidate.BackendName, candidate.Diagnostics);
@@ -191,7 +191,12 @@ public sealed partial class SceneAnimationSession
             sharedStatus = status; sharedAccumulator = 0; sharedSampleFrame = frame;
             return candidate;
         }
-        catch { foreach (var entry in source) entry.Controller?.DetachSharedPhysics(); candidate.Dispose(); throw; }
+        catch (Exception error)
+        {
+            foreach (var entry in source) entry.Controller?.DetachSharedPhysics();
+            PhysicsCleanup.DisposeAfterFailure(candidate, error);
+            throw;
+        }
     }
 
     private static OriginalFrameScene SharedLocalFrame(Entry entry, (OriginalStyleScene Surface, OriginalOutlineData Outline) pose)
