@@ -2,11 +2,15 @@
 import argparse
 import os
 from pathlib import Path
+from xml.etree import ElementTree as ET
 
 from offline import Dotnet, digest, require
 
 REPO = Path(__file__).resolve().parents[2]
 NOTICES = Path("Licenses/Yukiori")
+SABA = Path("third_party/saba/LICENCE.txt")
+BABYLON = Path("src/Yukiori.Animation/LICENSE.BabylonMmd.txt")
+CREDITS = Path("src/Yukiori.Physics.Bullet/LICENSE.BulletCredits.txt")
 PMM = Path("third_party/nanoem-pmm/LICENSE.MIT")
 APP = "Yukiori.Application"
 BULLET = "Yukiori.Physics.Bullet"
@@ -16,8 +20,17 @@ HOST = b"Host license\r\n"
 
 def expected_files(parts):
     # Independent of package metadata and the kit's deployment code.
-    files = {path: (REPO / path).read_bytes() for path in
-             (Path("LICENSE"), Path("THIRD_PARTY_NOTICES.md"), PMM, PMM.with_name("LICENSE.md"))}
+    links = [Path("LICENSE"), Path("LICENSING.md"), PMM, PMM.with_name("LICENSE.md")]
+    if set(parts) & {"Formats", "Animation", "Physics", "Application"}:
+        links.append(SABA)
+    if "Animation" in parts:
+        links.append(BABYLON)
+    if "Physics.Bullet" in parts:
+        links.append(CREDITS)
+    declaration = Path("THIRD_PARTY_NOTICES.md")
+    files = {path: (REPO / path).read_bytes() for path in [declaration, *links]}
+    for path in links:
+        require(files[declaration].count(f"]({path.as_posix()})".encode()) == 1, f"broken link {path}")
     for part in parts:
         for path in (REPO / "src" / ("Yukiori." + part)).glob("LICENSE.*.txt"):
             data = path.read_bytes()
@@ -72,41 +85,61 @@ def exercise(tool, root, refs, parts):
 
     if root.name != "Cpu":
         return
-    for action, directory in (("build", build), ("publish", build / "publish")):
-        existing = directory / NOTICES / PMM
-        original = existing.read_bytes()
-        existing.write_bytes(HOST)
-        invoke(tool, root, action, "Existing file conflicts with Yukiori notice")
-        require(existing.read_bytes() == HOST, "overwritten destination")
-        existing.write_bytes(original)
-        print("PASS", action, "existing conflict", flush=True)
+    for path in (PMM, SABA):
+        for action, directory in (("build", build), ("publish", build / "publish")):
+            existing = directory / NOTICES / path
+            original = existing.read_bytes()
+            existing.write_bytes(HOST)
+            invoke(tool, root, action, "Existing file conflicts with Yukiori notice")
+            require(existing.read_bytes() == HOST, "overwritten destination")
+            existing.write_bytes(original)
+            print("PASS", action, "existing conflict", path, flush=True)
+        package_conflict(tool, root, build, expected, path)
 
+    # A valid flat copy must not conceal loss of the link target in the package.
+    package = tool.packages / "yukiori.animation/1.0.0"
+    require((package / "notices" / BABYLON.name).read_bytes() == expected[BABYLON], "flat copy")
+    (package / BABYLON).rename(package / "absent")
+    invoke(tool, root, "publish", "Missing Yukiori notice")
+    verify_output(build / "publish", expected)
+    print("PASS missing linked copy with flat notice", flush=True)
+
+
+def package_conflict(tool, root, build, expected, path):
     # Make one copy internally consistent but different from the other selected packages.
-    source = tool.packages / "yukiori.formats/1.0.0" / PMM
-    manifest = source.parents[2] / "buildTransitive/Yukiori.Formats.targets"
+    package = tool.packages / "yukiori.formats/1.0.0"
+    source = package / path
+    manifest = package / "buildTransitive/Yukiori.Formats.targets"
     saved = source.read_bytes()
     xml = manifest.read_bytes()
-    old_hash = digest(source).encode()
-    require(xml.count(old_hash) == 1, "PMM entry in package manifest")
+    doc = ET.fromstring(xml)
+    if path == PMM:
+        require(xml.count(digest(source).encode()) == 1, "PMM entry in package manifest")
+    entry, = (item for item in doc.iter("_YukioriNotice")
+              if item.get("TargetPath") == "Licenses/Yukiori/" + path.as_posix())
+    require(entry.get("Sha256") == digest(source), "notice entry in package manifest")
     source.write_bytes(HOST)
-    manifest.write_bytes(xml.replace(old_hash, digest(source).encode()))
+    entry.set("Sha256", digest(source))
+    manifest.write_bytes(ET.tostring(doc, encoding="utf-8"))
     invoke(tool, root, "build", "Conflicting Yukiori notices for")
     verify_output(build, expected)
     manifest.write_bytes(xml)
     source.write_bytes(saved)
     print("PASS mixed package conflict", flush=True)
 
-    # Another package carries a good PMM copy. That must not mask a missing or corrupt input.
+    # Another package carries a good copy. That must not mask a missing or corrupt input.
     source.rename(source.with_suffix(".absent"))
     invoke(tool, root, "build", "Missing Yukiori notice")
     print("PASS missing transitive copy", flush=True)
     source.write_bytes(HOST)
     invoke(tool, root, "publish", "Conflicting Yukiori notice bytes")
-    print("PASS corrupt transitive copy", flush=True)
+    verify_output(build / "publish", expected)
+    source.write_bytes(saved)
+    print("PASS corrupt transitive copy", path, flush=True)
 
 
-def host_conflict(tool, root, action):
-    item = f'<None Update="other.txt" TargetPath="Licenses/Yukiori/LICENSE" CopyTo{action}Directory="Always" />'
+def host_conflict(tool, root, action, path):
+    item = f'<None Update="other.txt" TargetPath="Licenses/Yukiori/{path.as_posix()}" CopyTo{action}Directory="Always" />'
     create_project(root, [APP], item)
     (root / "other.txt").write_bytes(HOST)
     tool.restore(root, "Host.csproj")
@@ -115,8 +148,8 @@ def host_conflict(tool, root, action):
     output = root / "bin/Release/net10.0/win-x64"
     if command == "publish":
         output /= "publish"
-    require(not (output / NOTICES / "LICENSE").exists(), "published conflicting content")
-    preexisting = output / NOTICES / "LICENSE"
+    require(not (output / NOTICES / path).exists(), "published conflicting content")
+    preexisting = output / NOTICES / path
     preexisting.parent.mkdir(parents=True, exist_ok=True)
     preexisting.write_bytes(b"untouched")
     invoke(tool, root, command, "Host content conflicts with Yukiori notice")
@@ -143,7 +176,9 @@ def main():
     for name, refs, parts in cases:
         exercise(Dotnet(cache / name, args.feed), work / name, refs, parts)
     for action in ("Output", "Publish"):
-        host_conflict(Dotnet(cache / action, args.feed), work / action, action)
+        for path in (Path("LICENSE"), BABYLON):
+            name = action if path.name == "LICENSE" else action + "-nested"
+            host_conflict(Dotnet(cache / name, args.feed), work / name, action, path)
 
 
 if __name__ == "__main__":

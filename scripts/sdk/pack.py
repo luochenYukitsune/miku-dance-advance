@@ -6,7 +6,7 @@ import shutil
 from xml.etree import ElementTree as ET
 from zipfile import ZipFile
 
-from assets import PMM_NOTICES, package_notices
+from assets import linked_notices, notice_target, package_notices
 from offline import Dotnet, digest, read, require, save
 
 HERE = Path(__file__).resolve().parent
@@ -45,16 +45,21 @@ def stage_native(options, root):
 def write_notice_import(tool, project):
     # List exact files at pack time. A glob in the consumer would silently omit a missing file.
     name = project.stem
-    files = {path: REPO / path for path in ("LICENSE", "THIRD_PARTY_NOTICES.md", *PMM_NOTICES)}
+    files = {path: REPO / path for path in ("LICENSE", "THIRD_PARTY_NOTICES.md", *linked_notices(name))}
     for source in project.parent.glob("LICENSE.*.txt"):
         files["notices/" + source.name] = source
     for source in (tool.root / name).glob("LICENSE-*.txt"):
         files["runtimes/win-x64/native/" + source.name] = source
 
+    # Generate the producer inputs and transitive consumer list from one mapping.
+    pack = ET.Element("Project")
+    content = ET.SubElement(pack, "ItemGroup")
     root = ET.Element("Project")
     items = ET.SubElement(root, "ItemGroup")
     for path, source in sorted(files.items()):
-        target = path if path in PMM_NOTICES else source.name
+        if not path.startswith("runtimes/"):
+            ET.SubElement(content, "Content", Include=str(source), Pack="true", PackagePath=path.rpartition("/")[0] + "/")
+        target = notice_target(path)
         ET.SubElement(items, "_YukioriNotice", Include="$(MSBuildThisFileDirectory)../" + path,
                       TargetPath="Licenses/Yukiori/" + target, Sha256=digest(source))
     ET.SubElement(root, "Import", Project="$(MSBuildThisFileDirectory)Yukiori.Notices.xml",
@@ -62,6 +67,8 @@ def write_notice_import(tool, project):
     ET.indent(root)
     output = tool.root / "notices" / (name + ".targets")
     output.parent.mkdir(parents=True, exist_ok=True)
+    ET.indent(pack)
+    ET.ElementTree(pack).write(output.with_suffix(".props"), encoding="utf-8")
     ET.ElementTree(root).write(output, encoding="utf-8")
     return output
 
@@ -78,7 +85,9 @@ def produce(tool, projects, feed):
         built = tool.root / "bin" / name / "Release/net10.0" / dll
         package, = feed.glob(name + ".[0-9]*.nupkg")
         with ZipFile(package) as archive:
-            notices = package_notices(archive)
+            notices = package_notices(archive, name)
+            for path in linked_notices(name):
+                require(notices[path] == (REPO / path).read_bytes(), name + " packed notice " + path)
             require(notices["THIRD_PARTY_NOTICES.md"] == (REPO / "THIRD_PARTY_NOTICES.md").read_bytes(),
                     name + " packed declaration")
             require(notices["LICENSE"] == (REPO / "LICENSE").read_bytes(), name + " packed license")

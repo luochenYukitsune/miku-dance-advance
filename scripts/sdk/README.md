@@ -24,6 +24,8 @@ dotnet build -c Release
 dotnet publish -c Release
 ```
 
+在两个输出目录中分别打开 `Licenses/Yukiori/THIRD_PARTY_NOTICES.md`。默认 CPU 组合可直接打开根许可和许可说明、Saba、babylon-mmd 及两份 PMM 原文。选择 Bullet 后还应能打开附加署名。分发时请保留整个通知目录及其子目录。
+
 ## 运行 kit 自带的核验工具
 
 可将新生成的 `kit` 整个移到无源码的工作目录。在该目录打开 PowerShell，确保能找到 Python 和 x64 的 `dotnet.exe`。下列命令只需要这个目录、工具链和系统运行环境。请使用可信的本地验证包，随包摘要只用于发现错件。

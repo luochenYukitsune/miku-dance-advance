@@ -128,13 +128,38 @@ def audit(tool, project, name, direct, output):
     return dict(packages=sorted(selected), files=files)
 
 
-# Keep the two linked originals relative to THIRD_PARTY_NOTICES.md.
+# Paths are relative to THIRD_PARTY_NOTICES.md in both the package and the delivered tree.
 PMM_LICENSE = "third_party/nanoem-pmm/LICENSE.MIT"
 PMM_BOUNDARY = "third_party/nanoem-pmm/LICENSE.md"
 PMM_NOTICES = {
     PMM_LICENSE: "3dc45b6240fe47a018d4969a68e1a0cd44ed958955ce9985b8ac2d4022d58d2c",
     PMM_BOUNDARY: "bb379cc488b532eb9acb6706d771811718ed8967dcf6a3e5e0f9783a5b1eb2e9",
 }
+SABA = "third_party/saba/LICENCE.txt"
+BABYLON = "src/Yukiori.Animation/LICENSE.BabylonMmd.txt"
+BULLET_CREDITS = "src/Yukiori.Physics.Bullet/LICENSE.BulletCredits.txt"
+SMAA = "third_party/smaa/LICENSE.txt"
+LINK_DIGESTS = {
+    **PMM_NOTICES,
+    "LICENSING.md": "14b6e358c80f8e09f2f6c0660354a9695f54d87bc241d5927901d9f1ddbb23a1",
+    SABA: "940b824d6b1a4dffbcb6a4faa4d7c84a60d7695ea892ad1a343653ed84aceaea",
+    BABYLON: "a85a4046ee03cb97c4bf68e1853baad659c7980757cb7ba7aaa969a242d80e07",
+    BULLET_CREDITS: "28264f17608e2bc80848100ea9c210d70c9b75d35828e38394d59316a3f68a82",
+    SMAA: "2b848b67ba50ac40b53e11cf1ccdaee2a190ca83b4652cba695a5f1ce81f52ae",
+}
+# Formats includes Saba ports even though it has no flat LICENSE.Saba.txt.
+COMPONENT_LINKS = {
+    APP: (SABA,), "Yukiori.Formats": (SABA,), "Yukiori.Physics": (SABA,),
+    "Yukiori.Animation": (SABA, BABYLON), BULLET: (BULLET_CREDITS,), RENDER: (SMAA,),
+}
+
+
+def linked_notices(project):
+    return ("LICENSING.md", *PMM_NOTICES, *COMPONENT_LINKS.get(project, ()))
+
+
+def notice_target(path):
+    return path if path in LINK_DIGESTS else Path(path).name
 
 
 def check_pmm_links(declaration):
@@ -155,26 +180,37 @@ def check_pmm_links(declaration):
     require(section[0] == full + boundary, "missing notice link " + PMM_BOUNDARY)
 
 
-def package_notices(package):
-    # Name lookup selects the last duplicate. Read each physical entry before
-    # collapsing identical flat copies, and never merge the linked originals.
+def package_notices(package, project):
+    # Name lookup selects the last duplicate. Compare every physical entry.
+    linked = linked_notices(project)
     unique = ("THIRD_PARTY_NOTICES.md", *PMM_NOTICES)
     notices = {}
     for entry in package.infolist():
         name = entry.filename
+        if entry.is_dir():
+            continue
         if name in unique:
             require(name not in notices, "missing or duplicate notice " + name)
-        elif name != "LICENSE" and not (name.startswith("notices/LICENSE.") and name.endswith(".txt")):
+        elif name.startswith(("third_party/", "src/", "native/")):
+            require(name in linked, "unexpected notice " + name)
+        elif name not in ("LICENSE", "LICENSING.md") and not (
+                name.startswith(("notices/LICENSE.", "runtimes/win-x64/native/LICENSE-")) and name.endswith(".txt")):
             continue
         data = package.read(entry)
         require(name not in notices or notices[name] == data, "conflicting notice " + name)
         notices[name] = data
 
-    for name in ("LICENSE", *unique):
+    for name in ("LICENSE", "THIRD_PARTY_NOTICES.md", *linked):
         require(name in notices, "missing or duplicate notice " + name)
-    for path, expected in PMM_NOTICES.items():
-        require(hashlib.sha256(notices[path]).hexdigest() == expected, "wrong notice " + path)
-    check_pmm_links(notices["THIRD_PARTY_NOTICES.md"])
+    declaration = notices["THIRD_PARTY_NOTICES.md"]
+    check_pmm_links(declaration)
+    for path in ("LICENSE", *linked):
+        require(declaration.count(f"]({path})".encode()) == 1, "missing notice link " + path)
+    for path in linked:
+        require(hashlib.sha256(notices[path]).hexdigest() == LINK_DIGESTS[path], "wrong notice " + path)
+        if path.startswith("src/"):
+            flat = "notices/" + Path(path).name
+            require(notices.get(flat) == notices[path], "missing or conflicting notice " + flat)
     legacy = "notices/LICENSE.Nanoem.txt"
     if legacy in notices:
         require(notices[legacy] == notices[PMM_LICENSE], "conflicting notice " + legacy)
@@ -187,12 +223,9 @@ def collect_notices(feed, packages):
         if not key.startswith("Yukiori."):
             continue
         with ZipFile(feed / (key.replace("/", ".") + ".nupkg")) as package:
-            notices = package_notices(package)
-            for entry in package.infolist():
-                if entry.filename.startswith("runtimes/win-x64/native/LICENSE-") and entry.filename.endswith(".txt"):
-                    notices[entry.filename] = package.read(entry)
+            notices = package_notices(package, key.split("/")[0])
         for name, data in notices.items():
-            path = name if name in PMM_NOTICES else Path(name).name
+            path = notice_target(name)
             require(path not in expected or expected[path] == data, "conflicting notice " + name)
             expected[path] = data
     return expected
