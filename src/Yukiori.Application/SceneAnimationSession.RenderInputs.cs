@@ -26,7 +26,8 @@ public sealed partial class SceneAnimationSession
             var captured = controller.CaptureMaterialPreparation(local, motion.MorphsEnabled, pending);
             var prepared = captured.Prepared;
             result = new(objectId, CurrentFrame, local, captured.Visible, prepared.Surface, prepared.Outline,
-                PmxOriginalFrameAdapter.FromEvaluatedMaterials(motion.Model, prepared.Surface, prepared.Outline));
+                PmxOriginalFrameAdapter.FromEvaluatedMaterials(motion.Model, prepared.Surface, prepared.Outline),
+                independentClock: entry.Clock is not null);
         }
         cancellationToken.ThrowIfCancellationRequested();
         return result;

@@ -216,6 +216,33 @@ public sealed class SceneActorClockTests
         Pose(scene, origin, 0, 8);
     }
 
+    [Theory]
+    [InlineData(1.5)]
+    [InlineData(2.5)]
+    [InlineData(3)]
+    [InlineData(3.5)]
+    [InlineData(5.5)]
+    public void MaterialCaptureRetainsSceneTimeAndEachActorsAcceptedLocalTime(double local)
+    {
+        using var scene = Pair(3);
+        Guid a = scene.Actors[0].ObjectId, b = scene.Actors[1].ObjectId;
+        scene.SetActorClock(a, 0, local, Token);
+        var held = scene.Frame;
+        var mapped = SharedRigidPlaybackTests.CaptureCurrentMaterialInputs(scene, a);
+        var ordinary = SharedRigidPlaybackTests.CaptureCurrentMaterialInputs(scene, b);
+        Assert.Equal(3, mapped.SourceFrame);
+        Assert.Equal(local, mapped.LocalFrame);
+        Assert.Equal(local is < 2 or >= 3, mapped.Visible);
+        Assert.Equal(3, ordinary.SourceFrame);
+        Assert.Equal(3, ordinary.LocalFrame);
+        Assert.True(ordinary.Visible);
+        Assert.Same(held, scene.Frame);
+        Pose(scene, 3, local, 3);
+        scene.ClearActorClock(a, Token);
+        Assert.Equal(3, SharedRigidPlaybackTests.CaptureCurrentMaterialInputs(scene, a).LocalFrame);
+        Assert.Equal(local, mapped.LocalFrame);
+    }
+
     [Fact]
     public void BothBindingsMustBePresentAndExplicitlyNonphysical()
     {
