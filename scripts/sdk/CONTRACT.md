@@ -2,6 +2,14 @@
 
 适用 Windows x64、.NET 10 托管进程。一个控制器持有一个角色。多个实例可交错使用，宿主为每个实例分别保存源帧，隔离模型和后端，串行访问同一实例。MDA 继续在场景层管理多人、工程、时间轴、撤销和导出。实时宿主自己处理主循环、输入、事件、时间和对象寿命，无需启动 MDA 或创建工程。
 
+## 离线通知与再分发准备
+
+普通 NuGet 项目的构建目录不会自动带上包内通知。示例的 `verify.py` 在构建后调用 `assets.copy_notices`，再生成部署清单。准备下游交付时，请对照实际还原的包和最终目录逐项核对。
+
+- 将各自有包根目录的 `LICENSE`、`THIRD_PARTY_NOTICES.md` 和 `notices/LICENSE.*.txt` 中的文件按原文件名放入交付根目录。
+- 按原相对路径复制 `third_party/nanoem-pmm/LICENSE.MIT` 和 `third_party/nanoem-pmm/LICENSE.md`。从总声明打开两条 PMM 链接，分别核对项目许可全文和组件范围，保留总声明中的源文件头。
+- 无需安装 Bullet。若选用 Bullet，另保留其 `LICENSE.Nanoem.txt` 等通知。同名同文可复用，同名异文时停止并核对来源。按实际组件另核第三方通知、对应源码和适用条件。本地验证包禁止发布。
+
 ## 第一次运行
 
 在可信的本地 kit 目录打开 PowerShell。准备 x64 .NET SDK 10 和 Python 3.10+。选择检出之外的可写父目录，避免上级目录的 `Directory.Build.*`、`Directory.Packages.props` 和 `global.json` 干预。
