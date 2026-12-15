@@ -187,6 +187,7 @@ public sealed partial class SceneAnimationSession
     private void RequireProjectControlEdit()
     {
         RequireAlive();
+        if (HasActorClocks) throw new InvalidOperationException("Clear independent clocks before changing bindings or outside parents.");
         if (pmmControls is not null) throw new InvalidOperationException("Edit PMM-bound motions and parent tracks through SceneProjectSession.Edit so controls, authored motion and solver candidates commit together.");
     }
 }

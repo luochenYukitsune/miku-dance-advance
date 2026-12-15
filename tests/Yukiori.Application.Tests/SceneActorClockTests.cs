@@ -1,0 +1,269 @@
+using System.Numerics;
+using Xunit;
+using Yukiori.Formats;
+using static Yukiori.Application.Tests.WalkAndWaveFixture;
+
+namespace Yukiori.Application.Tests;
+
+public sealed class SceneActorClockTests
+{
+    private static CancellationToken Token => TestContext.Current.CancellationToken;
+
+    private static SceneAnimationSession Pair(double start = 0, bool realtime = true)
+    {
+        var model = Rig();
+        var (layout, a, b) = SharedPhysicsFixture.Layout(model, spacing: 4);
+        var motion = new VmdMotion
+        {
+            BoneKeyframes = [Key("root", 0, default), Key("root", 8, new(8, 0, 0))],
+            MorphKeyframes = [new() { MorphName = "smile" }, new() { MorphName = "smile", Frame = 8, Weight = 1 }],
+            IkKeyframes = [
+                new() { Visible = true, Switches = [new("goal", true)] },
+                new() { Frame = 2, Visible = false, Switches = [new("goal", false)] },
+                new() { Frame = 3, Visible = true, Switches = [new("goal", false)] },
+                new() { Frame = 5, Visible = true, Switches = [new("goal", true)] }
+            ]
+        };
+        return new(layout.Objects,
+            [new(a.Id, model, motion, PhysicsEnabled: false), new(b.Id, model, motion, PhysicsEnabled: false)],
+            _ => throw new InvalidOperationException("Unexpected physics."), initialFrame: start, cancellationToken: Token)
+            { ContinueAfterMotionEnd = realtime };
+    }
+
+    // The root moves one unit per local frame. Smile moves vertex 3 by four units at weight one.
+    // A single hinge turns the effector up to the goal unless its VMD switch is off.
+    private static void Pose(SceneAnimationSession scene, double frame, double a, double b)
+    {
+        Assert.Equal(frame, scene.CurrentFrame);
+        int vertex = 0;
+        for (int i = 0; i < 2; i++)
+        {
+            double t = i == 0 ? a : b;
+            var state = scene.Actors[i];
+            Assert.Equal(t, state.LocalFrame);
+            Assert.False(state.PhysicsEnabled);
+            bool visible = t is < 2 or >= 3, ik = t is < 2 or >= 5;
+            Assert.Equal(visible, state.Visible);
+            var bones = scene.GetBoneWorldMatrices(state.ObjectId);
+            double x = 4 * i + t;
+            Near(x, 0, bones[0].Translation);
+            Near(ik ? x : x + 1, ik ? 4 : 3, bones[Effector].Translation);
+            if (!visible) continue;
+            Assert.Equal(new Vector3((float)x, 2, (float)(t / 2)),
+                scene.Frame.Surface.Snapshot.GetVertex(vertex + 3).Position);
+            vertex += 4;
+        }
+        Assert.Equal(vertex, scene.Frame.Surface.Snapshot.Vertices.Length);
+    }
+
+    [Fact]
+    public void FractionalAnchorsPauseOnlyOneCharacterAndResumeWithoutCatchingUp()
+    {
+        using var scene = Pair(3.125);
+        Guid a = scene.Actors[0].ObjectId, b = scene.Actors[1].ObjectId;
+        scene.SetActorClock(a, .5, 1, Token);
+        scene.SetActorClock(b, 2, 3, Token);
+        Pose(scene, 3.125, 1, 3);
+        scene.Advance(1d / 240, Token);
+        Pose(scene, 3.25, 1.0625, 3.25);
+        scene.SetActorClock(b, 0, cancellationToken: Token);
+        var held = scene.Actors;
+        Assert.Same(scene.Frame, scene.Advance(0, Token));
+        scene.Advance(2d / 30, Token);
+        Pose(scene, 5.25, 2.0625, 3.25);
+        scene.SetActorClock(b, 2, cancellationToken: Token);
+        scene.Advance(1d / 30, Token);
+        Pose(scene, 6.25, 2.5625, 5.25);
+        Assert.Equal(1.0625, held[0].LocalFrame);
+        Assert.Equal(3.25, held[1].LocalFrame);
+        scene.Advance(2d / 30, Token);
+        Pose(scene, 8.25, 3.5625, 8);
+        scene.Advance(1d / 30, Token);
+        Pose(scene, 9.25, 4.0625, 8);
+    }
+
+    [Fact]
+    public void SameFrameRepositionAndSceneSeekUseOnlyTheLatestAnchor()
+    {
+        using var scene = Pair(4);
+        Guid b = scene.Actors[1].ObjectId;
+        scene.SetActorClock(b, 1.5, 6, Token);
+        Pose(scene, 4, 4, 6);
+        var old = scene.GetBoneWorldMatrices(b);
+        scene.SetActorClock(b, 1.5, 2.25, Token);
+        Pose(scene, 4, 4, 2.25);
+        scene.Seek(4, Token);
+        Pose(scene, 4, 4, 2.25);
+        scene.Seek(3, Token);
+        Pose(scene, 3, 3, .75);
+        scene.Seek(0, Token);
+        Pose(scene, 0, 0, 0);
+        scene.Seek(5, Token);
+        Pose(scene, 5, 5, 3.75);
+        scene.Advance(1d / 120, Token);
+        scene.ClearActorClock(b, Token);
+        Pose(scene, 5.25, 5.25, 5.25);
+        Assert.Equal(10, old[0].Translation.X);
+        scene.ClearMotion(b);
+        Assert.False(scene.Actors[1].HasMotion);
+    }
+
+    [Fact]
+    public void PartitionedTimeHitsTheSameDiscreteKeysAndSubsequentPose()
+    {
+        using var whole = Pair();
+        using var split = Pair();
+        foreach (var scene in new[] { whole, split })
+        {
+            scene.SetActorClock(scene.Actors[0].ObjectId, 2, 0, Token);
+            scene.SetActorClock(scene.Actors[1].ObjectId, .5, 4.5, Token);
+        }
+        whole.Advance(1d / 30, Token);
+        for (int i = 0; i < 10; i++) split.Advance(1d / 300, CancellationToken.None);
+        foreach (var scene in new[] { whole, split })
+        {
+            Pose(scene, 1, 2, 5);
+            scene.Advance(1d / 60, Token);
+            Pose(scene, 1.5, 3, 5.25);
+        }
+        Assert.Equal(whole.Frame.Surface.Snapshot.Vertices, split.Frame.Surface.Snapshot.Vertices);
+    }
+
+    [Fact]
+    public void TinyPartitionsAtALargeOriginCarryIntoTheNextRepresentableFrame()
+    {
+        const double origin = 2147483648;
+        const double unit = 1d / 2097152; // Distance between consecutive doubles at 2^31.
+        using var whole = Pair(origin);
+        using var split = Pair(origin);
+        foreach (var scene in new[] { whole, split })
+            scene.SetActorClock(scene.Actors[0].ObjectId, 1 / unit, 0, Token);
+        whole.Advance(unit / 30, Token);
+        for (int i = 0; i < 4; i++)
+        {
+            split.Advance(unit / 120, Token);
+            Assert.Same(split.Frame, split.Advance(0, Token));
+        }
+        Pose(whole, origin + unit, 1, 8);
+        Pose(split, origin + unit, 1, 8);
+    }
+
+    [Fact]
+    public void BothBindingsMustBePresentAndExplicitlyNonphysical()
+    {
+        using var scene = Pair();
+        Guid a = scene.Actors[0].ObjectId, b = scene.Actors[1].ObjectId;
+        scene.SetActorOptions(a, true, true, true, Token);
+        Assert.False(scene.Actors[0].PhysicsEnabled); // No bodies, but the binding requested a solver.
+        Assert.Throws<InvalidOperationException>(() => scene.SetActorClock(b, 0, cancellationToken: Token));
+        scene.SetActorOptions(a, true, true, false, Token);
+        scene.ClearMotion(a);
+        Assert.Throws<InvalidOperationException>(() => scene.SetActorClock(b, 0, cancellationToken: Token));
+        Assert.False(scene.IsFaulted);
+    }
+
+    [Fact]
+    public void RejectedEditsKeepThePublishedPoseAndTheNextSample()
+    {
+        using var scene = Pair();
+        Guid a = scene.Actors[0].ObjectId, b = scene.Actors[1].ObjectId;
+        scene.SetActorClock(a, .5, 1.25, Token);
+        var frame = scene.Frame;
+        var actors = scene.Actors;
+        foreach (var invalid in new[] { -1, double.NaN, double.PositiveInfinity, double.NegativeInfinity })
+        {
+            Assert.Throws<ArgumentOutOfRangeException>("speed", () => scene.SetActorClock(a, invalid, 3, Token));
+            Assert.Throws<ArgumentOutOfRangeException>("localFrame", () => scene.SetActorClock(a, 1, invalid, Token));
+        }
+        Assert.Throws<ArgumentOutOfRangeException>("localFrame", () => scene.SetActorClock(a, 1, 8.01, Token));
+        Assert.Throws<ArgumentException>(() => scene.SetActorClock(Guid.Empty, 0, cancellationToken: Token));
+        Assert.Throws<OperationCanceledException>(() => scene.SetActorClock(a, 0, 2, new CancellationToken(true)));
+        Assert.Throws<InvalidOperationException>(() => scene.SetActorOptions(b, true, true, true, Token));
+        Assert.Throws<InvalidOperationException>(() => scene.SetOutsideParent(a, 0, b, 0, false, token: Token));
+        Assert.Throws<InvalidOperationException>(() => scene.ClearMotion(a));
+        Assert.False(scene.IsFaulted);
+        Assert.Same(frame, scene.Frame);
+        Assert.Same(actors, scene.Actors);
+        Pose(scene, 0, 1.25, 0);
+        scene.Advance(1d / 30, Token);
+        Pose(scene, 1, 1.75, 1);
+    }
+
+    [Fact]
+    public void EditorClockAndOutsideParentsCannotEnterIndependentPlayback()
+    {
+        using var editor = Pair(realtime: false);
+        Assert.Throws<InvalidOperationException>(() => editor.SetActorClock(editor.Actors[0].ObjectId, 0, cancellationToken: Token));
+        editor.Advance(1, Token);
+        Pose(editor, 8, 8, 8);
+        using var scene = Pair();
+        Guid a = scene.Actors[0].ObjectId, b = scene.Actors[1].ObjectId;
+        scene.SetOutsideParent(a, 0, b, 0, false, token: Token);
+        Assert.Throws<InvalidOperationException>(() => scene.SetActorClock(a, .5, cancellationToken: Token));
+        Assert.Single(scene.OutsideParents);
+        scene.RemoveOutsideParent(a, 0, Token);
+        scene.SetActorClock(a, .5, cancellationToken: Token);
+        Assert.Throws<InvalidOperationException>(() => scene.UndoOutsideParent(Token));
+        Assert.Empty(scene.OutsideParents);
+        scene.ClearActorClock(a, Token);
+        Assert.True(scene.UndoOutsideParent(Token));
+    }
+
+    [Fact]
+    public void AnEmptySharedWorldIsStillIneligible()
+    {
+        var model = SharedPhysicsFixture.Model();
+        var (layout, a, b) = SharedPhysicsFixture.Layout(model);
+        var motion = SharedPhysicsFixture.Motion(30);
+        using var scene = new SceneAnimationSession(layout.Objects,
+            [new(a.Id, model, motion, PhysicsEnabled: false), new(b.Id, model, motion, PhysicsEnabled: false)],
+            _ => throw new InvalidOperationException(), sharedPhysicsFactory: () => new TrackingSharedBackend(),
+            cancellationToken: Token) { ContinueAfterMotionEnd = true };
+        Assert.True(scene.UsesSharedPhysicsWorld);
+        Assert.All(scene.Actors, state => Assert.False(state.PhysicsEnabled));
+        Assert.Throws<InvalidOperationException>(() => scene.SetActorClock(a.Id, 2, cancellationToken: Token));
+    }
+
+    [Fact]
+    public void AVisibilityOnlyChangeRecomposesTheSameSceneFrame()
+    {
+        var model = SharedPhysicsFixture.Model(physics: false);
+        var (layout, a, b) = SharedPhysicsFixture.Layout(model);
+        var motion = new VmdMotion
+        {
+            IkKeyframes = [new() { Visible = true }, new() { Frame = 2, Visible = false }]
+        };
+        using var scene = new SceneAnimationSession(layout.Objects,
+            [new(a.Id, model, motion, PhysicsEnabled: false), new(b.Id, model, motion, PhysicsEnabled: false)],
+            _ => throw new InvalidOperationException(), cancellationToken: Token) { ContinueAfterMotionEnd = true };
+        scene.SetActorClock(a.Id, 0, 2, Token);
+        Assert.Equal(3, scene.Frame.Surface.Snapshot.Vertices.Length);
+        Assert.Equal(20, scene.Frame.Surface.Snapshot.GetVertex(0).Position.X);
+        scene.SetActorClock(b.Id, 0, 2, Token);
+        Assert.Equal(0, scene.Frame.Surface.Snapshot.Vertices.Length);
+        scene.SetActorClock(a.Id, 0, 1.5, Token);
+        Assert.Equal(3, scene.Frame.Surface.Snapshot.Vertices.Length);
+        Assert.Equal(0, scene.Frame.Surface.Snapshot.GetVertex(0).Position.X);
+    }
+
+    [Fact]
+    public void SharedWorldRejectsClocksWithoutConsumingAPhysicsStep()
+    {
+        var model = SharedPhysicsFixture.Model();
+        var (layout, a, b) = SharedPhysicsFixture.Layout(model);
+        var backend = new TrackingSharedBackend();
+        var motion = SharedPhysicsFixture.Motion(30);
+        using var scene = new SceneAnimationSession(layout.Objects,
+            [new(a.Id, model, motion), new(b.Id, model, motion)], _ => throw new InvalidOperationException(),
+            sharedPhysicsFactory: () => backend, cancellationToken: Token) { ContinueAfterMotionEnd = true };
+        Assert.True(scene.UsesSharedPhysicsWorld);
+        scene.Advance(1d / 120, Token);
+        var held = scene.Frame;
+        Assert.Throws<InvalidOperationException>(() => scene.SetActorClock(b.Id, 0, cancellationToken: Token));
+        Assert.Same(held, scene.Frame);
+        Assert.Equal(1, backend.Steps);
+        scene.Advance(1d / 120, Token);
+        Assert.Equal(2, backend.Steps);
+        Assert.All(scene.Actors, state => Assert.Equal(.5, state.LocalFrame));
+    }
+}

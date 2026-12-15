@@ -37,7 +37,11 @@ public sealed partial class SceneAnimationSession : IDisposable
 {
     public const double FramesPerSecond = 30;
     private sealed record Entry(EditableSceneObject Object, SceneActorMotion? Motion, CharacterAnimationController? Controller,
-        ICharacterPhysicsBackend? Backend, OriginalFrameScene LocalFrame);
+        ICharacterPhysicsBackend? Backend, OriginalFrameScene LocalFrame, ActorClock? Clock = null)
+    {
+        public double MotionFrame(double sceneFrame) =>
+            Math.Clamp(Clock?.At(sceneFrame) ?? sceneFrame, 0, Controller!.DurationFrames);
+    }
     private Entry[] entries = [];
     private readonly Func<EditableSceneObject, ICharacterPhysicsBackend> physicsFactory;
     private readonly Func<EditableSceneObject, ISoftBodyBackend>? softPhysicsFactory;
@@ -239,7 +243,12 @@ public sealed partial class SceneAnimationSession : IDisposable
     {
         var (target, elapsed) = ResolveAdvance(elapsedSeconds, cancellationToken);
         CompletePreviewLeaves(cancellationToken);
-        if (target == CurrentFrame) return published;
+        if (target == CurrentFrame)
+        {
+            // A positive delta smaller than one scene-frame ULP still belongs to the next sample.
+            if (elapsed > 0 && HasActorClocks) PublishClock(target, elapsed, reset: false);
+            return published;
+        }
         // Reject unsupported soft catch-up before any actor can mutate its existing solver.
         if (entries.Any(entry => entry.Controller is { SoftBodiesEnabled: true } controller
             && ActorElapsed(controller, target, elapsed) > 10))
@@ -252,7 +261,10 @@ public sealed partial class SceneAnimationSession : IDisposable
         RequireHealthyWithoutPreviewCompletion(); token.ThrowIfCancellationRequested();
         if (!double.IsFinite(elapsedSeconds) || elapsedSeconds < 0 || elapsedSeconds > 86400)
             throw new ArgumentOutOfRangeException(nameof(elapsedSeconds));
-        double target = CurrentFrame + elapsedSeconds * FramesPerSecond;
+        // Preserve small deltas across partitions at a discrete visibility or IK key.
+        double target = CurrentFrame + (HasActorClocks && elapsedSeconds > 0
+            ? Math.FusedMultiplyAdd(elapsedSeconds, FramesPerSecond, sourceFrameCorrection)
+            : elapsedSeconds * FramesPerSecond);
         if (ContinueAfterMotionEnd)
         {
             if (target > uint.MaxValue) throw new ArgumentOutOfRangeException(nameof(elapsedSeconds));
@@ -294,7 +306,7 @@ public sealed partial class SceneAnimationSession : IDisposable
     internal void AdvancePreview(double elapsedSeconds, CancellationToken cancellationToken = default)
     {
         var (target, elapsed) = ResolveAdvance(elapsedSeconds, cancellationToken);
-        if (target == CurrentFrame) return;
+        if (target == CurrentFrame && !HasActorClocks) return;
         // Only the existing rigid shared/PMM orchestration has the boundary guarantees needed
         // for this optimization. All other paths retain their established full evaluation.
         if ((pmmControls is null && sharedWorld is null) || coupledSoftBodies
@@ -381,7 +393,12 @@ public sealed partial class SceneAnimationSession : IDisposable
     {
         if (pmmControls is not null || sharedWorld is not null) return EvaluateShared(frame, elapsed, reset, token);
         token.ThrowIfCancellationRequested();
-        var next = (Entry[])entries.Clone(); bool changed = false;
+        return EvaluateIndependent((Entry[])entries.Clone(), frame, elapsed, reset, token);
+    }
+
+    private OriginalFrameScene EvaluateIndependent(Entry[] next, double frame, double elapsed, bool reset, CancellationToken token)
+    {
+        bool changed = false;
         try
         {
             if (!reset && ContinueAfterMotionEnd && outsideBindings.Length != 0 && next.Any(e => e.Backend is not null))
@@ -435,7 +452,7 @@ public sealed partial class SceneAnimationSession : IDisposable
                     token.ThrowIfCancellationRequested();
                     var entry = next[i]; var controller = entry.Controller;
                     if (controller is null) continue;
-                    if (!reset && IsActorFrozen(controller, CurrentFrame)) continue;
+                    if (!reset && entry.Clock is null && IsActorFrozen(controller, CurrentFrame)) continue;
                     try
                     {
                         if (TryEvaluateEntry(entry, frame, elapsed, reset, parents: null, frozenAttachment: false, token, out var localFrame))
@@ -492,7 +509,7 @@ public sealed partial class SceneAnimationSession : IDisposable
             var entry = next[i];
             if (entry.Controller is not { } controller) continue;
             if (controller.SoftBodiesEnabled) return false;
-            if (!reset && IsActorFrozen(controller, CurrentFrame)) continue;
+            if (!reset && entry.Clock is null && IsActorFrozen(controller, CurrentFrame)) continue;
             if (!controller.SupportsConcurrentIndependentPhysics || !controllers.Add(controller)
                 || entry.Motion is not { } motion
                 || (models.Add(motion.Model) && !StandardPreviewModel(motion.Model)))
@@ -513,11 +530,12 @@ public sealed partial class SceneAnimationSession : IDisposable
         IReadOnlyDictionary<int, Matrix4x4>? parents, bool frozenAttachment, CancellationToken token, out OriginalFrameScene? localFrame)
     {
         var controller = entry.Controller!;
-        double local = Math.Min(frame, controller.DurationFrames);
+        double local = entry.MotionFrame(frame);
         if (parents is not null && !frozenAttachment) controller.SetOutsideParents(parents);
         var motion = entry.Motion!;
         (OriginalStyleScene Surface, OriginalOutlineData Outline) pose;
-        if (reset) pose = controller.ResetPhysics((uint)local, motion.IkEnabled, motion.MorphsEnabled);
+        if (entry.Clock is not null) pose = controller.SampleAt(local, motion.IkEnabled, motion.MorphsEnabled);
+        else if (reset) pose = controller.ResetPhysics((uint)local, motion.IkEnabled, motion.MorphsEnabled);
         else if (frozenAttachment) pose = controller.RefreshFrozenOutsideParents(parents!);
         else if (ContinueAfterMotionEnd && entry.Backend is not null)
         {
@@ -745,7 +763,7 @@ public sealed partial class SceneAnimationSession : IDisposable
             var objectId = entry.Object.Id;
             bool hasMotion = entry.Motion is not null;
             uint duration = controller?.DurationFrames ?? 0;
-            double localFrame = controller is null ? 0 : Math.Min(frame, controller.DurationFrames);
+            double localFrame = controller is null ? 0 : entry.MotionFrame(frame);
             bool ikEnabled = entry.Motion?.IkEnabled ?? false;
             bool morphsEnabled = entry.Motion?.MorphsEnabled ?? false;
             bool supportsPhysics = controller is not null && (controller.SupportsPhysics || controller.SupportsSoftBodies);

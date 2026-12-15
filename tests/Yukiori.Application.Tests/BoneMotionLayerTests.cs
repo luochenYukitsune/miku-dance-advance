@@ -256,7 +256,7 @@ internal static class WalkAndWaveFixture
         return PmxCharacterLoader.Load(pmx, vmd);
     }
 
-    private static PmxModel Rig()
+    internal static PmxModel Rig()
     {
         var triangle = SharedPhysicsFixture.Model(physics: false);
         PmxBone Bone(string name, Vector3 position, int parent = 0) => new()
