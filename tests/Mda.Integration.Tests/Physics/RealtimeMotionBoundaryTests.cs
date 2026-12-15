@@ -611,7 +611,7 @@ public sealed class RealtimeMotionBoundaryTests
     internal static PmxModel FreeBall(int boneIndex = 0, Vector3? center = null)
         => FreeBall(Ball(boneIndex, center ?? new(0, 2, 0), PmxRigidBodyOperation.Dynamic), 1);
 
-    internal static PmxModel FreeBall(PmxRigidBody body, float push)
+    internal static PmxModel FreeBall(PmxRigidBody body, float push, params PmxMorph[] extraMorphs)
     {
         var source = BepuWorkflowFixture.Model();
         return new PmxModel
@@ -620,7 +620,7 @@ public sealed class RealtimeMotionBoundaryTests
             Faces = source.Faces, Materials = source.Materials, Textures = [], DisplayFrames = [], SoftBodies = [], Joints = [],
             Bones = [source.Bones[0]], Vertices = source.Vertices,
             Morphs = [new() { Name = "push", EnglishName = "", ControlPanel = 0, Type = PmxMorphType.Impulse,
-                ImpulseOffsets = [new(0, false, new(push, 0, 0), Vector3.Zero)] }],
+                ImpulseOffsets = [new(0, false, new(push, 0, 0), Vector3.Zero)] }, .. extraMorphs],
             RigidBodies = [body]
         };
     }
@@ -696,6 +696,7 @@ public sealed class RealtimeMotionBoundaryTests
         internal Vector3 DynamicBodyPosition => world.GetBodyWorldTransform(free ?? throw new InvalidOperationException()).Translation;
         internal List<(Vector3 Tip, float FreeX)> ContactSteps { get; } = [];
         internal List<(float Target, float Impulse)> Steps { get; } = [];
+        internal Action? AfterStep { get; set; }
         internal int ImpulseCount { get; private set; }
         internal List<(int Slot, float X)> AddedBodies { get; } = [];
         internal List<int> RemovedBodies { get; } = [];
@@ -764,6 +765,7 @@ public sealed class RealtimeMotionBoundaryTests
             target = float.NaN;
             impulse = 0;
             world.Step(seconds);
+            AfterStep?.Invoke();
             if (tip is int a && free is int b)
                 ContactSteps.Add((world.GetBodyWorldTransform(a).Translation, world.GetBodyWorldTransform(b).M41));
         }
