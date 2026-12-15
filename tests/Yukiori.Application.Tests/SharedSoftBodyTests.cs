@@ -294,6 +294,159 @@ public sealed class SharedSoftBodyTests
         }
     }
 
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public void ClockGuardKeepsThePendingTickAndAttachedClothInputs(bool editParent, bool loop)
+    {
+        const double halfTick = 1d / 240;
+        var token = TestContext.Current.CancellationToken;
+        // Deliberately list the cloth first. The parent travels one unit per frame.
+        var (layout, cloth) = Fixture(Model(false), 2);
+        var model = SharedPhysicsFixture.Model(PmxRigidBodyOperation.Static);
+        var parent = layout.Add("parent", "parent.pmx", ModelRole.Character, Rest(model));
+        var travel = new SceneActorMotion(parent.Id, model, SharedPhysicsFixture.Motion(1, Vector3.UnitX));
+        var binding = new SceneOutsideParentBinding(cloth.ObjectId, -1, parent.Id, 0, Matrix4x4.Identity);
+        var baseline = Play(attached: true, request: false);
+        Assert.Equal(baseline, Play(attached: true, request: true));
+        Assert.All(Play(attached: false, request: true), pin => Assert.Equal(new Vector3(0, 3, 1), pin));
+
+        Vector3[] Play(bool attached, bool request)
+        {
+            var rigid = new TrackingSharedBackend { Gravity = Vector3.Zero };
+            var pins = new List<Vector3>();
+            var soft = new RecordingSoft
+            {
+                OnStep = targets =>
+                {
+                    // Attached pure cloth finishes after its parent's shared rigid solve.
+                    if (attached) Assert.Equal(pins.Count + 1, rigid.Steps);
+                    pins.Add(targets[6]);
+                }
+            };
+            using var scene = new SceneAnimationSession(layout.Objects, [cloth, travel],
+                _ => throw new InvalidOperationException(), outsideParents: attached ? [binding] : [],
+                sharedPhysicsFactory: () => rigid, softPhysicsFactory: _ => soft, cancellationToken: token)
+                { ContinueAfterMotionEnd = true, EnableSharedActorClocks = true };
+            Assert.Equal(new Vector3(0, 3, 1), scene.Frame.Surface.Snapshot.Vertices[6].Position);
+            var held = scene.Advance(halfTick, token);
+            var actors = scene.Actors;
+            var states = actors.ToArray();
+            var vertices = held.Surface.Snapshot.Vertices.ToArray();
+            var bones = scene.GetBoneWorldMatrices(cloth.ObjectId);
+            var matrices = bones.ToArray();
+            var source = scene.GetBoneWorldMatrices(parent.Id);
+            var sourceMatrices = source.ToArray();
+            int resets = soft.Resets;
+            AssertHeld();
+            if (request)
+            {
+                var target = editParent ? parent.Id : cloth.ObjectId;
+                Assert.Throws<OperationCanceledException>(() => EditClock(scene, target, loop, new(true)));
+                AssertHeld();
+                Assert.Throws<InvalidOperationException>(() => EditClock(scene, target, loop, token));
+                AssertHeld();
+            }
+
+            scene.Advance(halfTick, token);
+            CheckStep(1);
+            scene.Advance(3d / 120, token);
+            CheckStep(4);
+            Assert.All(pins, (pin, i) =>
+                Assert.InRange(Vector3.Distance(new(attached ? (i + 1) / 4f : 0, 3, 1), pin), 0, 1e-6f));
+            Assert.Equal(resets, soft.Resets);
+            scene.Dispose();
+            scene.Dispose();
+            Assert.Equal(1, rigid.Disposals);
+            Assert.Equal(1, soft.Disposals);
+            Assert.Equal(vertices, held.Surface.Snapshot.Vertices.ToArray());
+            Assert.Equal(states, actors.ToArray());
+            Assert.Equal(matrices, bones.ToArray());
+            Assert.Equal(sourceMatrices, source.ToArray());
+            return pins.ToArray();
+
+            void AssertHeld()
+            {
+                Assert.False(scene.IsFaulted);
+                Assert.Same(held, scene.Frame);
+                Assert.Same(actors, scene.Actors);
+                Assert.Equal(states, scene.Actors.ToArray());
+                Assert.Equal(vertices, scene.Frame.Surface.Snapshot.Vertices.ToArray());
+                Assert.Equal(matrices, scene.GetBoneWorldMatrices(cloth.ObjectId).ToArray());
+                Assert.Equal(sourceMatrices, scene.GetBoneWorldMatrices(parent.Id).ToArray());
+                Assert.All(scene.Actors, actor => Assert.Equal(.125, actor.LocalFrame));
+                Assert.Equal(attached ? new[] { binding } : [], scene.OutsideParents);
+                Assert.Equal(.125, scene.CurrentFrame);
+                Assert.Equal(0, scene.SharedPhysicsStepCount);
+                Assert.Equal(1, rigid.ActiveCount);
+                Assert.Equal((1, 0, 0), (rigid.Initializations, rigid.Steps, rigid.Disposals));
+                Assert.Equal((1, resets, 0, 0), (soft.Initializations, soft.Resets, soft.Steps, soft.Disposals));
+                Assert.Empty(pins);
+            }
+
+            void CheckStep(int k)
+            {
+                Assert.Equal(k, scene.SharedPhysicsStepCount);
+                Assert.Equal(k, rigid.Steps);
+                Assert.Equal(k, soft.Steps);
+                Assert.Equal(k, pins.Count);
+                Assert.Equal(k / 4d, scene.CurrentFrame);
+                Assert.All(scene.Actors, actor => Assert.Equal(k / 4d, actor.LocalFrame));
+                Assert.InRange(Math.Abs(scene.GetBoneWorldMatrices(parent.Id)[0].M41 - k / 4f), 0, 1e-6f);
+                float expected = attached ? k / 4f : 0;
+                Assert.InRange(Math.Abs(scene.GetBoneWorldMatrices(cloth.ObjectId)[0].M41 - expected), 0, 1e-6f);
+                Assert.Equal(pins[^1], scene.Frame.Surface.Snapshot.Vertices[6].Position);
+            }
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ClockGuardIsolatesAttachmentsAndUnusedSoftFactoryFromEligibleRigidPair(bool loop)
+    {
+        var token = TestContext.Current.CancellationToken;
+        var model = SharedPhysicsFixture.Model(PmxRigidBodyOperation.Static);
+        var (layout, child, parent) = SharedPhysicsFixture.Layout(model, spacing: 0);
+        Check(attached: true, factory: false);
+        Check(attached: false, factory: true);
+        Check(attached: false, factory: false);
+
+        void Check(bool attached, bool factory)
+        {
+            var rigid = new TrackingSharedBackend();
+            int allocations = 0;
+            using var scene = new SceneAnimationSession(layout.Objects, [Motion(child.Id, model, 2), Motion(parent.Id, model, 2)],
+                _ => throw new InvalidOperationException(), sharedPhysicsFactory: () => rigid, cancellationToken: token,
+                outsideParents: attached ? [new(child.Id, -1, parent.Id, 0, Matrix4x4.Identity)] : [],
+                softPhysicsFactory: factory ? _ => { allocations++; return new RecordingSoft(); } : null)
+                { ContinueAfterMotionEnd = true, EnableSharedActorClocks = true };
+            var frame = scene.Advance(1d / 240, token);
+            Assert.Equal(2, rigid.ActiveCount);
+            if (attached || factory)
+            {
+                Assert.Throws<InvalidOperationException>(() => EditClock(scene, child.Id, loop, token));
+                Assert.Same(frame, scene.Frame);
+            }
+            else EditClock(scene, child.Id, loop, token);
+            Assert.False(scene.IsFaulted);
+            Assert.Equal(0, rigid.Steps);
+            scene.Advance(1d / 240, token);
+            Assert.Equal(1, rigid.Steps);
+            Assert.Equal(attached || factory ? .25 : .5, scene.Actors[0].LocalFrame);
+            Assert.Equal(.25, scene.Actors[1].LocalFrame);
+            Assert.Equal(0, allocations);
+        }
+    }
+
+    private static void EditClock(SceneAnimationSession scene, Guid id, bool loop, CancellationToken token)
+    {
+        if (loop) scene.SetActorLoop(id, 0, 1, 0, .5, token);
+        else scene.SetActorClock(id, 0, .5, token);
+    }
+
     private static SceneAnimationSession Create(SceneCompositionEditor layout, SceneActorMotion[] motions,
         Func<ICharacterPhysicsMutableBackend> rigid, Func<EditableSceneObject, ISoftBodyBackend> soft)
         => new(layout.Objects, motions, _ => throw new InvalidOperationException("Independent rigid factory must not run."),
@@ -317,6 +470,7 @@ public sealed class SharedSoftBodyTests
     private sealed class RecordingSoft : ISoftBodyBackend
     {
         private SoftBodyDefinition[] definitions=[]; private Vector3[] targets=[];
+        public Action<Vector3[]>? OnStep { get; init; }
         public Matrix4x4[] Rigids=[]; public int Initializations, Steps, Resets, Disposals; public bool FailReset, FailStep;
         public Vector3? LastGravity;
         public IReadOnlyList<string> Diagnostics => [];
@@ -325,7 +479,13 @@ public sealed class SharedSoftBodyTests
         public void Reset(ReadOnlySpan<Vector3> positions, ReadOnlySpan<Matrix4x4> rigids)
         { if(FailReset)throw new InvalidOperationException("injected reset"); Resets++; targets=positions.ToArray();Rigids=rigids.ToArray(); }
         public void Step(float seconds, ReadOnlySpan<Vector3> positions, ReadOnlySpan<Matrix4x4> rigids)
-        { if(FailStep)throw new InvalidOperationException("injected step"); Steps++;targets=positions.ToArray();Rigids=rigids.ToArray(); }
+        {
+            if (FailStep) throw new InvalidOperationException("injected step");
+            Steps++;
+            targets = positions.ToArray();
+            Rigids = rigids.ToArray();
+            OnStep?.Invoke(targets);
+        }
         public IReadOnlyList<SoftBodySample> Sample() => definitions.Select(d=>new SoftBodySample(d.VertexIndices.ToArray(),d.VertexIndices.Select(i=>targets[i]).ToArray(),new Vector3[d.VertexIndices.Count])).ToArray();
         public void SetGravity(Vector3 gravity) => LastGravity=gravity;
         public void Dispose()=>Disposals++;
