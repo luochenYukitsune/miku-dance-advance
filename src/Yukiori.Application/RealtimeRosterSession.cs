@@ -96,6 +96,14 @@ public sealed class RealtimeRosterSession : IDisposable
         CancellationToken cancellationToken = default) =>
         Execute(source, cancellationToken, () => scene.SetActorClock(RequireMember(member), speed, localFrame, cancellationToken));
 
+    /// <summary>Loop one live member's motion over [startFrame, endFrame) while both members
+    /// keep simulating. Omit localFrame to continue the same interval or begin at startFrame.
+    /// Zero speed pauses the motion. Clear its clock before changing membership.</summary>
+    public void SetActorLoop(Revision source, Member member, double startFrame, double endFrame, double speed,
+        double? localFrame = null, CancellationToken cancellationToken = default) =>
+        Execute(source, cancellationToken, () => scene.SetActorLoop(RequireMember(member), startFrame, endFrame,
+            speed, localFrame, cancellationToken));
+
     public void ClearActorClock(Revision source, Member member, CancellationToken cancellationToken = default) =>
         Execute(source, cancellationToken, () => scene.ClearActorClock(RequireMember(member), cancellationToken));
 
