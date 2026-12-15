@@ -26,7 +26,7 @@ try {
         $references += "-r:$out/$name.dll"
     }
     Copy-Item -LiteralPath "$runtime/Yukiori.Physics.Runtime.runtimeconfig.json" -Destination "$out/SeekCpu.runtimeconfig.json"
-    & $dotnet $compiler -noconfig -nostdlib -nologo -optimize+ -nullable:enable -warnaserror -target:exe "-out:$out/SeekCpu.dll" @references Ball.cs Observed.cs SeekCpu.cs Report.cs
+    & $dotnet $compiler -noconfig -nostdlib -nologo -optimize+ -nullable:enable -warnaserror -target:exe "-out:$out/SeekCpu.dll" @references Ball.cs Observed.cs SeekCpu.cs Report.cs Pose.cs
     if ($LASTEXITCODE) { throw 'SeekCpu compilation failed.' }
 }
 finally { Pop-Location }

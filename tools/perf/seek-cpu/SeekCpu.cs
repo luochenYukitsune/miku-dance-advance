@@ -222,12 +222,17 @@ internal sealed class SeekCpu
 
     private static int Execute(string[] args)
     {
+        if (args is ["pose"])
+        {
+            Console.WriteLine(JsonSerializer.Serialize(Pose.Check()));
+            return 0;
+        }
         if (args is ["report", ..]) return Report.Run(args);
         bool check = args is ["check"];
         int count = 0;
         if (!check && !(args is ["sample", "project" or "single", var n] && int.TryParse(n, out count) && count > 0))
         {
-            Console.Error.WriteLine("SeekCpu check | sample project|single <positive-count>");
+            Console.Error.WriteLine("SeekCpu check | pose | sample project|single <positive-count>");
             return 2;
         }
         Console.WriteLine(JsonSerializer.Serialize(new
