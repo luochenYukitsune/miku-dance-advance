@@ -46,8 +46,9 @@ internal static class Host
             var files = JsonSerializer.Deserialize<Dictionary<string, string>>(
                 File.ReadAllText(Path.Combine(Root, "payload.json")))!;
             // A missing entry cannot be detected by walking the manifest alone.
-            string[] notices = ["THIRD_PARTY_NOTICES.md", "third_party/nanoem-pmm/LICENSE.MIT",
-                "third_party/nanoem-pmm/LICENSE.md"];
+            const string root = "Licenses/Yukiori/";
+            string[] notices = [root + "LICENSE", root + "THIRD_PARTY_NOTICES.md",
+                root + "third_party/nanoem-pmm/LICENSE.MIT", root + "third_party/nanoem-pmm/LICENSE.md"];
             foreach (var notice in notices)
             {
                 if (files.ContainsKey(notice)) continue;

@@ -58,9 +58,12 @@ def check_package(tool, key, metadata, selected, deps, output):
     files = {}
     with ZipFile(archive) as package:
         if name.startswith("Yukiori."):
-            assets = [p for p in package.namelist() if p.startswith(("lib/", "ref/", "runtimes/"))
+            targets = f"buildTransitive/{name}.targets"
+            require(selected.get("build") == {targets: {}}, key + " notice targets not imported")
+            assets = [p for p in package.namelist() if p.startswith(("lib/", "ref/", "runtimes/", "buildTransitive/"))
                       or p.lower().endswith((".dll", ".exe", ".targets", ".props"))]
-            require(sorted(assets) == sorted(managed | native), key + " unexpected assets")
+            expected = managed | native | {targets, "buildTransitive/Yukiori.Notices.xml"}
+            require(sorted(assets) == sorted(expected), key + " unexpected assets")
         for path in managed | native:
             file = Path(path).name
             expected = hashlib.sha256(package.read(path)).hexdigest()
@@ -117,7 +120,8 @@ def audit(tool, project, name, direct, output):
         package = check_package(tool, key, metadata, item, active[key], output)
         require(files.keys().isdisjoint(package), key + " duplicate asset")
         files.update(package)
-    expected = {name + ".dll", name + ".deps.json", *files}
+    check_notices(tool.feed, selected, output)
+    expected = {name + ".dll", name + ".deps.json", "Licenses", *files}
     if name != "Mda.HelloPlugin":
         expected.add(name + ".runtimeconfig.json")
     require({p.name for p in output.iterdir()} == expected, f"{name} unexpected output {list(output.iterdir())}")
@@ -177,15 +181,30 @@ def package_notices(package):
     return notices
 
 
-def copy_notices(feed, packages, target):
+def collect_notices(feed, packages):
+    expected = {}
     for key in packages:
         if not key.startswith("Yukiori."):
             continue
         with ZipFile(feed / (key.replace("/", ".") + ".nupkg")) as package:
             notices = package_notices(package)
+            for entry in package.infolist():
+                if entry.filename.startswith("runtimes/win-x64/native/LICENSE-") and entry.filename.endswith(".txt"):
+                    notices[entry.filename] = package.read(entry)
         for name, data in notices.items():
-            file = target / (name if name in PMM_NOTICES else Path(name).name)
-            if name in PMM_NOTICES:
-                file.parent.mkdir(parents=True, exist_ok=True)
-            require(not file.exists() or file.read_bytes() == data, "conflicting notice " + name)
-            file.write_bytes(data)
+            path = name if name in PMM_NOTICES else Path(name).name
+            require(path not in expected or expected[path] == data, "conflicting notice " + name)
+            expected[path] = data
+    return expected
+
+
+def check_notices(feed, packages, output):
+    # Read only: a missing transitive import must fail here, never be repaired by the sample.
+    expected = collect_notices(feed, packages)
+    root = output / "Licenses/Yukiori"
+    for path, data in expected.items():
+        file = root / path
+        require(file.is_file(), "missing notice " + path)
+        require(file.read_bytes() == data, "conflicting notice " + path)
+    actual = {p.relative_to(root).as_posix() for p in root.rglob("*") if p.is_file()}
+    require(actual == set(expected), "unexpected notices " + str(actual - set(expected)))

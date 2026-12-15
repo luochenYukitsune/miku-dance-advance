@@ -1,0 +1,87 @@
+<Project>
+  <!-- Each buildTransitive import contributes exact inputs. One task validates the
+       entire set before creating anything, without claiming host files for Clean. -->
+  <PropertyGroup>
+    <_YukioriNoticesImported>true</_YukioriNoticesImported>
+  </PropertyGroup>
+  <UsingTask TaskName="YukioriStageNotices" TaskFactory="RoslynCodeTaskFactory"
+             AssemblyFile="$(MSBuildToolsPath)/Microsoft.Build.Tasks.Core.dll">
+    <ParameterGroup>
+      <Notices ParameterType="Microsoft.Build.Framework.ITaskItem[]" Required="true" />
+      <DirectoryPath Required="true" />
+      <HostFiles ParameterType="Microsoft.Build.Framework.ITaskItem[]" />
+      <PathMetadata Required="true" />
+    </ParameterGroup>
+    <Task>
+      <Using Namespace="System.Collections.Generic" />
+      <Using Namespace="System.IO" />
+      <Using Namespace="System.Security.Cryptography" />
+      <Code Type="Fragment" Language="cs"><![CDATA[
+        string Hash(string file)
+        {
+            using (var sha = SHA256.Create())
+            using (var stream = File.OpenRead(file))
+                return BitConverter.ToString(sha.ComputeHash(stream)).Replace("-", "").ToLowerInvariant();
+        }
+
+        var root = Path.GetFullPath(DirectoryPath);
+        var planned = new Dictionary<string, ITaskItem>(StringComparer.OrdinalIgnoreCase);
+        foreach (var notice in Notices)
+        {
+            var source = notice.GetMetadata("FullPath");
+            var relative = notice.GetMetadata("TargetPath");
+            var destination = Path.GetFullPath(Path.Combine(root, relative));
+            if (!File.Exists(source))
+                Log.LogError("Missing Yukiori notice: {0}", source);
+            else if (Hash(source) != notice.GetMetadata("Sha256"))
+                Log.LogError("Conflicting Yukiori notice bytes: {0}", source);
+
+            ITaskItem prior;
+            if (planned.TryGetValue(destination, out prior) &&
+                prior.GetMetadata("Sha256") != notice.GetMetadata("Sha256"))
+                Log.LogError("Conflicting Yukiori notices for {0}: {1} and {2}", relative, prior.ItemSpec, source);
+            else
+                planned[destination] = notice;
+        }
+
+        // Also check content that the SDK will copy later, even on a clean build.
+        foreach (var file in HostFiles ?? Array.Empty<ITaskItem>())
+        {
+            var relative = file.GetMetadata(PathMetadata);
+            ITaskItem notice;
+            if (relative.Length == 0 ||
+                !planned.TryGetValue(Path.GetFullPath(Path.Combine(root, relative)), out notice))
+                continue;
+            var source = file.GetMetadata("FullPath");
+            if (!File.Exists(source) || Hash(source) != notice.GetMetadata("Sha256"))
+                Log.LogError("Host content conflicts with Yukiori notice {0}: {1}", relative, source);
+        }
+
+        foreach (var pair in planned)
+        {
+            if (Directory.Exists(pair.Key) || (File.Exists(pair.Key) && Hash(pair.Key) != pair.Value.GetMetadata("Sha256")))
+                Log.LogError("Existing file conflicts with Yukiori notice: {0}", pair.Key);
+        }
+        // Logging alone does not stop later SDK copy targets.
+        if (Log.HasLoggedErrors) return false;
+        foreach (var pair in planned)
+        {
+            if (File.Exists(pair.Key)) continue;
+            Directory.CreateDirectory(Path.GetDirectoryName(pair.Key));
+            File.Copy(pair.Value.GetMetadata("FullPath"), pair.Key, overwrite: false);
+        }
+      ]]></Code>
+    </Task>
+  </UsingTask>
+
+  <Target Name="_YukioriBuildNotices" AfterTargets="GetCopyToOutputDirectoryItems"
+          Condition="'$(DesignTimeBuild)' != 'true' and '$(IsCrossTargetingBuild)' != 'true'">
+    <YukioriStageNotices Notices="@(_YukioriNotice)" DirectoryPath="$(OutDir)"
+                          HostFiles="@(AllItemsFullPathWithTargetPath)" PathMetadata="TargetPath" />
+  </Target>
+  <Target Name="_YukioriPublishNotices" AfterTargets="ComputeFilesToPublish"
+          Condition="'$(DesignTimeBuild)' != 'true' and '$(IsCrossTargetingBuild)' != 'true'">
+    <YukioriStageNotices Notices="@(_YukioriNotice)" DirectoryPath="$(PublishDir)"
+                          HostFiles="@(ResolvedFileToPublish)" PathMetadata="RelativePath" />
+  </Target>
+</Project>

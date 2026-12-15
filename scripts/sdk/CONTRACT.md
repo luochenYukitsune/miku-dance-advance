@@ -4,11 +4,11 @@
 
 ## 离线通知与再分发准备
 
-普通 NuGet 项目的构建目录不会自动带上包内通知。示例的 `verify.py` 在构建后调用 `assets.copy_notices`，再生成部署清单。准备下游交付时，请对照实际还原的包和最终目录逐项核对。
+普通 .NET 10 SDK 项目使用 `PackageReference` 引用本版 Yukiori 包后，执行 `dotnet build -c Release` 或 `dotnet publish -c Release`，对应输出目录中会自动生成 `Licenses/Yukiori/`。只需常规 NuGet 还原，不需要 Python、示例程序或手工复制。保留 NuGet 的 `buildTransitive` 导入。若曾用相同版本号的旧本地包验证，请用空缓存还原新包。
 
-- 将各自有包根目录的 `LICENSE`、`THIRD_PARTY_NOTICES.md` 和 `notices/LICENSE.*.txt` 中的文件按原文件名放入交付根目录。
-- 按原相对路径复制 `third_party/nanoem-pmm/LICENSE.MIT` 和 `third_party/nanoem-pmm/LICENSE.md`。从总声明打开两条 PMM 链接，分别核对项目许可全文和组件范围，保留总声明中的源文件头。
-- 无需安装 Bullet。若选用 Bullet，另保留其 `LICENSE.Nanoem.txt` 等通知。同名同文可复用，同名异文时停止并核对来源。按实际组件另核第三方通知、对应源码和适用条件。本地验证包禁止发布。
+- 目录内的 `LICENSE` 和 `THIRD_PARTY_NOTICES.md` 沿用包内原文。项目自己的根许可保持原位。总声明中的两个 PMM 链接分别指向 `third_party/nanoem-pmm/LICENSE.MIT` 和 `third_party/nanoem-pmm/LICENSE.md`，分发时保留相对目录。
+- 直接和间接引用的组件各自贡献随包通知。默认 CPU 共 10 个文件。选择 Bullet 则另有 `LICENSE.Bullet.txt`、`LICENSE.BulletCredits.txt` 和 `LICENSE.Nanoem.txt`。同名同文只保留一份。缺件、摘要不符或同一路径内容冲突会使构建或发布失败。请先核对报错的来源和宿主文件，不要用失败目录交付。
+- 使用干净的输出目录。可向同一目录重复发布相同组合。切换组件或版本时另选空目录，任务不会清理旧通知或未知宿主文件。若禁用构建导入、另行裁剪或重组输出，请重新核对最终文件。自动携带通知不涵盖对应源码交付或发行授权。现行许可和各第三方条件不变，本地验证包禁止发布。
 
 ## 第一次运行
 

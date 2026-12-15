@@ -3,9 +3,10 @@ import argparse
 import os
 from pathlib import Path
 import shutil
+from xml.etree import ElementTree as ET
 from zipfile import ZipFile
 
-from assets import package_notices
+from assets import PMM_NOTICES, package_notices
 from offline import Dotnet, digest, read, require, save
 
 HERE = Path(__file__).resolve().parent
@@ -41,8 +42,33 @@ def stage_native(options, root):
             shutil.copyfile(src, modern / src.name)
 
 
+def write_notice_import(tool, project):
+    # List exact files at pack time. A glob in the consumer would silently omit a missing file.
+    name = project.stem
+    files = {path: REPO / path for path in ("LICENSE", "THIRD_PARTY_NOTICES.md", *PMM_NOTICES)}
+    for source in project.parent.glob("LICENSE.*.txt"):
+        files["notices/" + source.name] = source
+    for source in (tool.root / name).glob("LICENSE-*.txt"):
+        files["runtimes/win-x64/native/" + source.name] = source
+
+    root = ET.Element("Project")
+    items = ET.SubElement(root, "ItemGroup")
+    for path, source in sorted(files.items()):
+        target = path if path in PMM_NOTICES else source.name
+        ET.SubElement(items, "_YukioriNotice", Include="$(MSBuildThisFileDirectory)../" + path,
+                      TargetPath="Licenses/Yukiori/" + target, Sha256=digest(source))
+    ET.SubElement(root, "Import", Project="$(MSBuildThisFileDirectory)Yukiori.Notices.xml",
+                  Condition="'$(_YukioriNoticesImported)' != 'true'")
+    ET.indent(root)
+    output = tool.root / "notices" / (name + ".targets")
+    output.parent.mkdir(parents=True, exist_ok=True)
+    ET.ElementTree(root).write(output, encoding="utf-8")
+    return output
+
+
 def produce(tool, projects, feed):
     for project in projects:
+        notice_import = write_notice_import(tool, project)
         tool.restore(REPO, project, locked=True)
         tool.build(REPO, project, "--output", feed, "-p:Authors=Yukiori",
                    "-p:Description=Local-verification-only",
@@ -60,6 +86,8 @@ def produce(tool, projects, feed):
             expected = {"notices/" + path.name: path.read_bytes() for path in project.parent.glob("LICENSE.*.txt")}
             packed = {path: data for path, data in notices.items() if path.startswith("notices/")}
             require(packed == expected, name + " packed notices")
+            for source in (notice_import, HERE / "Yukiori.Notices.xml"):
+                require(archive.read("buildTransitive/" + source.name) == source.read_bytes(), name + " notice import")
             for asset in (tool.root / name).glob("*"):
                 require(archive.read("runtimes/win-x64/native/" + asset.name) == asset.read_bytes(),
                         name + " packed native asset " + asset.name)
