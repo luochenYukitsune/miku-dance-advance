@@ -5,30 +5,44 @@ namespace Yukiori.Physics;
 /// <summary>Keep the original exception and stack when unwinding a failed ownership transfer.</summary>
 internal static class PhysicsCleanup
 {
-    // Explicit close has no earlier failure. Try every owner, then report the first error.
-    internal static void DisposeAll(params ReadOnlySpan<IDisposable?> owners)
+    // Each scope either unwinds a primary failure or delays throwing until every owner was tried.
+    internal struct Failures(Exception? primary)
     {
-        Exception? first = null;
-        foreach (var owner in owners)
+        private Exception? first = primary;
+
+        internal void Record(Exception error, Action<Exception>? report = null)
         {
-            if (first is not null) DisposeAfterFailure(owner, first);
-            else
+            report?.Invoke(error);
+            if (first is null) first = error;
+            else if (!ReferenceEquals(first, error))
             {
-                try { owner?.Dispose(); }
-                catch (Exception error) { first = error; }
+                // A foreign exception may not allow adding diagnostic data. Never replace the cause.
+                try { first.Data[Key(NextIndex(first))] = error; }
+                catch (Exception) { /* The original exception and any live diagnostic sink take priority. */ }
             }
         }
-        if (first is not null) ExceptionDispatchInfo.Capture(first).Throw();
-    }
 
-    internal static void DisposeAfterFailure(IDisposable? owner, Exception primary)
-    {
-        try { owner?.Dispose(); }
-        catch (Exception cleanup)
+        internal void Dispose(IDisposable? owner, Action<Exception>? report = null)
         {
-            primary.Data[Key(NextIndex(primary))] = cleanup;
+            try { owner?.Dispose(); }
+            catch (Exception error) { Record(error, report); }
+        }
+
+        internal readonly void ThrowIfFailed()
+        {
+            if (first is not null) ExceptionDispatchInfo.Capture(first).Throw();
         }
     }
+
+    internal static void DisposeAll(params ReadOnlySpan<IDisposable?> owners)
+    {
+        var failures = new Failures();
+        foreach (var owner in owners) failures.Dispose(owner);
+        failures.ThrowIfFailed();
+    }
+
+    internal static void DisposeAfterFailure(IDisposable? owner, Exception primary, Action<Exception>? report = null)
+        => new Failures(primary).Dispose(owner, report);
 
     private static string Key(int index)
     {

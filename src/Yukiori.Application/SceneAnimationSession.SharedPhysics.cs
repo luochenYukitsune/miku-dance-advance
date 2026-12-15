@@ -166,7 +166,7 @@ public sealed partial class SceneAnimationSession
         var backend = supplied ?? sharedPhysicsFactory!() ?? throw new InvalidOperationException("Shared physics factory returned no backend.");
         if (UsesPhysicsBackend(backend))
             throw new InvalidOperationException("A candidate shared world requires a newly owned backend; the active world cannot be reused.");
-        var candidate = new SharedCharacterPhysicsSession(backend);
+        var candidate = new SharedCharacterPhysicsSession(backend, reportWorldCleanup);
         try
         {
             var status = new CharacterAnimationController.SharedPhysicsStatus(candidate.BackendName, candidate.Diagnostics);

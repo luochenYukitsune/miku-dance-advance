@@ -46,11 +46,16 @@ public sealed class SharedCharacterPhysicsSession : IDisposable
     /// <summary>Identity-only ownership check, before a replacement factory result can initialize a world.</summary>
     public bool UsesBackend(ICharacterPhysicsBackend candidate) => ReferenceEquals(backend, candidate);
 
-    public SharedCharacterPhysicsSession(ICharacterPhysicsMutableBackend backend)
+    private readonly Action<Exception>? reportCleanup;
+
+    public SharedCharacterPhysicsSession(ICharacterPhysicsMutableBackend backend) : this(backend, null) { }
+
+    internal SharedCharacterPhysicsSession(ICharacterPhysicsMutableBackend backend, Action<Exception>? reportCleanup)
     {
+        this.reportCleanup = reportCleanup;
         this.backend = backend ?? throw new ArgumentNullException(nameof(backend));
         try { backend.Initialize(new([], [], []), []); }
-        catch (Exception error) { PhysicsCleanup.DisposeAfterFailure(backend, error); throw; }
+        catch (Exception error) { PhysicsCleanup.DisposeAfterFailure(backend, error, reportCleanup); throw; }
     }
 
     public void AddActor(Guid actorId, CharacterPhysicsDefinition definition, Matrix4x4 placement, ReadOnlySpan<Matrix4x4> animatedBoneWorlds)
@@ -62,7 +67,7 @@ public sealed class SharedCharacterPhysicsSession : IDisposable
         foreach (var value in animatedBoneWorlds) PhysicsMath.ValidateRigid(value, nameof(animatedBoneWorlds));
         if (definition.Joints.Any(joint => joint.Type <= 5) && backend is ICharacterPhysicsJointPullBackend pull)
             pull.ValidateJointPullSupport();
-        var mapped = new ActorBackend(backend, placement);
+        var mapped = new ActorBackend(backend, placement, reportCleanup);
         CharacterPhysicsSession? session = null;
         try
         {
@@ -70,12 +75,14 @@ public sealed class SharedCharacterPhysicsSession : IDisposable
             actors.Add(actorId, new(definition, mapped, session)
                 { PreviousRootWorld = animatedBoneWorlds.Length == 0 ? null : animatedBoneWorlds[0] });
         }
-        catch
+        catch (Exception error)
         {
             // Native allocation/rollback failures can leave an unknown membership state. A whole
             // ResetAll is the documented recovery boundary; never continue an uncertain world.
             IsFaulted = true;
-            try { session?.Dispose(); if (session is null) mapped.Dispose(); } catch { }
+            // A failed session constructor already unwinds its mapping. Only an unregistered
+            // session returned to us is still ours to close.
+            PhysicsCleanup.DisposeAfterFailure(session, error);
             throw;
         }
     }
@@ -125,7 +132,7 @@ public sealed class SharedCharacterPhysicsSession : IDisposable
             foreach (var actor in actors.Values) { actor.Backend.Abandon(); actor.Session.Dispose(); }
             foreach (var sample in samples)
             {
-                var previous = actors[sample.ActorId]; var mapped = new ActorBackend(backend, previous.Backend.Placement);
+                var previous = actors[sample.ActorId]; var mapped = new ActorBackend(backend, previous.Backend.Placement, reportCleanup);
                 var session = new CharacterPhysicsSession(previous.Definition, mapped, sample.BeforePhysicsBoneWorlds);
                 rebuilt.Add(sample.ActorId, new(previous.Definition, mapped, session)
                     { PreviousRootWorld = sample.RootFrame(sample.BeforePhysicsBoneWorlds) });
@@ -472,13 +479,19 @@ public sealed class SharedCharacterPhysicsSession : IDisposable
     public void Dispose()
     {
         if (disposed) return; disposed = true;
-        try { foreach (var actor in actors.Values) actor.Session.Dispose(); actors.Clear(); }
-        finally { backend.Dispose(); }
+        var failures = new PhysicsCleanup.Failures();
+        // Each mapping reports its own failed operations. Propagate, but do not report them twice.
+        foreach (var actor in actors.Values) failures.Dispose(actor.Session);
+        actors.Clear();
+        failures.Dispose(backend, reportCleanup);
+        failures.ThrowIfFailed();
     }
 
-    private sealed class ActorBackend(ICharacterPhysicsMutableBackend owner, Matrix4x4 placement) : ICharacterPhysicsBackend, ICharacterImpulseBackend, ICharacterSoftBodyProvider, ICharacterPhysicsJointPullBackend
+    private sealed class ActorBackend(ICharacterPhysicsMutableBackend owner, Matrix4x4 placement, Action<Exception>? reportCleanup) : ICharacterPhysicsBackend, ICharacterImpulseBackend, ICharacterSoftBodyProvider, ICharacterPhysicsJointPullBackend
     {
-        private int[] bodySlots = [], jointSlots = [];
+        private readonly record struct JointSlot(int Handle, int BodyA, int BodyB);
+        private int[] bodySlots = [];
+        private JointSlot[] jointSlots = [];
         private readonly List<ICharacterSoftBodyBinding> bindings = [];
         private bool released;
         public Matrix4x4 Placement { get; } = placement;
@@ -508,25 +521,76 @@ public sealed class SharedCharacterPhysicsSession : IDisposable
         public void Initialize(CharacterPhysicsDefinition definition, ReadOnlySpan<Matrix4x4> transforms)
         {
             ObjectDisposedException.ThrowIf(released, this);
-            var candidates = new List<int>(); var joints = new List<int>();
+            var bodies = new int[definition.Bodies.Count];
+            var joints = new JointSlot[definition.Joints.Count];
+            int bodyCount = 0, jointCount = 0;
+            PhysicsJointDefinition? pending = null;
             var pulls = owner is ICharacterPhysicsJointPullBackend ? new List<PhysicsJointPullBatchItem>() : null;
             try
             {
-                for (int i = 0; i < definition.Bodies.Count; i++) candidates.Add(owner.AddBody(definition.Bodies[i], Affine(transforms[i] * Placement)));
-                for (int i = 0; i < definition.Joints.Count; i++)
+                for (; bodyCount < bodies.Length; bodyCount++)
+                    bodies[bodyCount] = owner.AddBody(definition.Bodies[bodyCount], Affine(transforms[bodyCount] * Placement));
+                for (int i = 0; i < joints.Length; i++)
                 {
                     var local = definition.Joints[i];
-                    var joint = local with { BodyA = candidates[local.BodyA], BodyB = candidates[local.BodyB] };
-                    joints.Add(owner.AddJoint(joint, definition.JointLocalFramesA[i], definition.JointLocalFramesB[i]));
+                    var joint = local with { BodyA = bodies[local.BodyA], BodyB = bodies[local.BodyB] };
+                    pending = joint;
+                    int handle = owner.AddJoint(joint, definition.JointLocalFramesA[i], definition.JointLocalFramesB[i]);
+                    joints[jointCount++] = new(handle, joint.BodyA, joint.BodyB);
+                    pending = null;
                     if (joint.Type <= 5) pulls?.Add(new(joint.BodyA, joint.BodyB, definition.JointMaximumDistances[i]));
                 }
+                var nextPulls = pulls?.ToArray() ?? [];
+                ReleaseCurrent();
+                bodySlots = bodies;
+                jointSlots = joints;
+                JointPulls = nextPulls;
             }
-            catch { foreach (int joint in joints.AsEnumerable().Reverse()) owner.RemoveJoint(joint); foreach (int body in candidates.AsEnumerable().Reverse()) owner.RemoveBody(body); throw; }
-            foreach (var binding in bindings) binding.Dispose(); bindings.Clear();
-            foreach (int joint in jointSlots) owner.RemoveJoint(joint);
-            foreach (int body in bodySlots) owner.RemoveBody(body);
-            bodySlots = candidates.ToArray(); jointSlots = joints.ToArray();
-            JointPulls = pulls?.ToArray() ?? [];
+            catch (Exception error)
+            {
+                var failures = new PhysicsCleanup.Failures(error);
+                ReleaseSlots(bodies.AsSpan(0, bodyCount), joints.AsSpan(0, jointCount), ref failures, rollback: true, pending);
+                throw;
+            }
+        }
+
+        private void ReleaseCurrent()
+        {
+            var failures = new PhysicsCleanup.Failures();
+            foreach (var binding in bindings) failures.Dispose(binding, reportCleanup);
+            bindings.Clear();
+            ReleaseSlots(bodySlots, jointSlots, ref failures, rollback: false);
+            bodySlots = [];
+            jointSlots = [];
+            JointPulls = [];
+            failures.ThrowIfFailed();
+        }
+
+        private void ReleaseSlots(ReadOnlySpan<int> bodies, ReadOnlySpan<JointSlot> joints,
+            ref PhysicsCleanup.Failures failures, bool rollback, PhysicsJointDefinition? pending = null)
+        {
+            // A throwing add/remove may already have changed the solver. Leave uncertain endpoints
+            // to whole-world disposal, never guessing a handle or retrying a removal.
+            HashSet<int>? protectedBodies = pending is null ? null : [pending.BodyA, pending.BodyB];
+            for (int i = 0; i < joints.Length; i++)
+            {
+                var joint = joints[rollback ? joints.Length - 1 - i : i];
+                try { owner.RemoveJoint(joint.Handle); }
+                catch (Exception error)
+                {
+                    failures.Record(error, reportCleanup);
+                    protectedBodies ??= [];
+                    protectedBodies.Add(joint.BodyA);
+                    protectedBodies.Add(joint.BodyB);
+                }
+            }
+            for (int i = 0; i < bodies.Length; i++)
+            {
+                int body = bodies[rollback ? bodies.Length - 1 - i : i];
+                if (protectedBodies?.Contains(body) == true) continue;
+                try { owner.RemoveBody(body); }
+                catch (Exception error) { failures.Record(error, reportCleanup); }
+            }
         }
         public void SetKinematicTarget(int index, Matrix4x4 transform, float seconds) => owner.SetKinematicTarget(Slot(index), Affine(transform * Placement), seconds);
         public Matrix4x4 GetBodyWorldTransform(int index)
@@ -551,10 +615,7 @@ public sealed class SharedCharacterPhysicsSession : IDisposable
         public void Dispose()
         {
             if (released) return; released = true;
-            foreach (var binding in bindings) binding.Dispose(); bindings.Clear();
-            foreach (int joint in jointSlots) owner.RemoveJoint(joint);
-            foreach (int body in bodySlots) owner.RemoveBody(body);
-            bodySlots = []; jointSlots = []; JointPulls = [];
+            ReleaseCurrent();
         }
         public void Abandon() { released = true; bodySlots = []; jointSlots = []; JointPulls = []; }
     }

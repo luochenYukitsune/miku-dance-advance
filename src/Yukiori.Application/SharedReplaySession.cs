@@ -99,8 +99,7 @@ public sealed class SharedReplaySession : IDisposable
 
     private SceneAnimationSession Create(CancellationToken token)
     {
-        var scene = new SceneAnimationSession(objects, motions, _ => throw new InvalidOperationException(),
-            cancellationToken: token, initialFrame: initialFrame, sharedPhysicsFactory: CreateBackend, sharedWorldGravity: gravity)
+        var scene = new SceneAnimationSession(objects, motions, CreateBackend, gravity, initialFrame, token, ReportCleanup)
             { ContinueAfterMotionEnd = true, EnableSharedActorClocks = true };
         try
         {
@@ -140,15 +139,9 @@ public sealed class SharedReplaySession : IDisposable
             pending = new PreparedReplay(this, candidate, commandCount, cancellationToken);
             return pending;
         }
-        catch (Exception error)
+        catch
         {
             if (candidate is not null) Retire(candidate);
-            else
-            {
-                // Construction unwound before ownership reached this host. Only report its cleanup errors.
-                foreach (var cleanup in PhysicsCleanup.InDisposalOrder(error).Skip(1))
-                    ReportCleanup(cleanup);
-            }
             throw;
         }
         finally { busy = false; }
@@ -214,12 +207,25 @@ public sealed class SharedReplaySession : IDisposable
         if (abandoned is not null) Retire(abandoned.Take());
     }
 
-    private void ReportCleanup(Exception error) => cleanupDiagnostics.Add("Replay world cleanup failed: " + error.Message);
+    private void ReportCleanup(Exception error)
+    {
+        // A backend exception can override Message. Formatting it must not interrupt rollback.
+        string message;
+        try { message = error.Message; }
+        catch (Exception) { message = error.GetType().Name; }
+        cleanupDiagnostics.Add("Replay world cleanup failed: " + message);
+    }
 
     private void Retire(SceneAnimationSession scene)
     {
+        // The world reports individual failures at the point of release. Its first exception
+        // also propagates through Dispose, so only report here if disposal failed outside it.
+        int before = cleanupDiagnostics.Count;
         try { scene.Dispose(); }
-        catch (Exception error) { ReportCleanup(error); }
+        catch (Exception error)
+        {
+            if (cleanupDiagnostics.Count == before) ReportCleanup(error);
+        }
         cleanupDiagnostics.AddRange(scene.CleanupDiagnostics);
     }
 
