@@ -1,5 +1,7 @@
 using System.Numerics;
 using Yukiori.Application;
+using Yukiori.Formats;
+using static Mda.Integration.Tests.RealtimeMotionBoundaryTests;
 using Yukiori.Physics.Runtime;
 using Yukiori.Physics;
 using Yukiori.Physics.Bullet;
@@ -122,6 +124,151 @@ public sealed class SharedCharacterPhysicsTests
         Assert.Equal(fallen, world.GetBodyWorldTransform(id, 0));
         world.Step([new(id, [Matrix4x4.CreateTranslation(3, 0, 0)]) { Frozen = true }]);
         Assert.InRange(Vector3.Distance(fallen.Translation + new Vector3(3, 0, 0), world.GetBodyWorldTransform(id, 0).Translation), 0, 1e-5f);
+    }
+
+    [Theory]
+    [InlineData(ProjectPhysicsBackend.BepuMmd)]
+    [InlineData(ProjectPhysicsBackend.Bullet)]
+    public void SharedClockSwitchesIkAndVisibilityAtTheLocalContactKey(ProjectPhysicsBackend backend)
+    {
+        // The tip starts at Y. Switching IK off puts it at X, overlapping the other
+        // actor's free sphere by .05. The mask control has the same authored motion.
+        foreach (bool collide in new[] { false, true })
+        {
+            var whole = Play(collide, split: false);
+            var split = Play(collide, split: true);
+            Assert.Equal(whole, split);
+        }
+
+        (Vector3 Tip, float FreeX)[] Play(bool collide, bool split)
+        {
+            var token = split ? TestContext.Current.CancellationToken : CancellationToken.None;
+            var tip = IkRig([Ball(1, Vector3.UnitX, PmxRigidBodyOperation.Static,
+                collide ? ushort.MaxValue : (ushort)0)]);
+            var ball = FreeBall(center: new(1.15f, 0, 0));
+            var layout = new SceneCompositionEditor();
+            var a = layout.Add("tip", "tip.pmx", ModelRole.Character, Rest(tip));
+            var b = layout.Add("ball", "ball.pmx", ModelRole.Character, Rest(ball));
+            var turn = new VmdMotion { IkKeyframes = [
+                new() { Visible = true, Switches = [new("goal", true)] },
+                new() { Frame = 1, Visible = false, Switches = [new("goal", false)] }] };
+            var idle = new VmdMotion { BoneKeyframes = [new() { BoneName = "root", Frame = 8 }] };
+            var world = new ObservedWorld(ProjectPhysicsRuntime.CreateRigid(backend, Vector3.Zero, null));
+            using var scene = new SceneAnimationSession(layout.Objects, [new(a.Id, tip, turn), new(b.Id, ball, idle)],
+                _ => throw new InvalidOperationException(), sharedPhysicsFactory: () => world, cancellationToken: token)
+                { ContinueAfterMotionEnd = true, EnableSharedActorClocks = true };
+
+            scene.SetActorClock(a.Id, 0, cancellationToken: token);
+            scene.StabilizePhysicsAtCurrentFrame(2, token);
+            scene.Advance(2d / 120, token);
+            Assert.Equal(0, scene.Actors[0].LocalFrame);
+            Assert.Equal(.5, scene.Actors[1].LocalFrame);
+            scene.SetActorClock(a.Id, 2, cancellationToken: token);
+            if (split)
+            {
+                scene.Advance(1.5 / 120, token);
+                Assert.Equal(.75, scene.Actors[0].LocalFrame);
+                Assert.True(scene.Actors[0].Visible);
+                Assert.InRange(Vector3.Distance(Vector3.UnitY, scene.GetBoneWorldMatrices(a.Id)[1].Translation), 0, 1e-5f);
+                scene.Advance(.5 / 120, token);
+            }
+            else scene.Advance(2d / 120, token);
+            Assert.Equal(1, scene.CurrentFrame);
+            Assert.False(scene.Actors[0].Visible);
+            Assert.InRange(Vector3.Distance(Vector3.UnitX, scene.GetBoneWorldMatrices(a.Id)[1].Translation), 0, 1e-5f);
+            scene.Advance(2d / 120, token);
+            Assert.Equal(1, scene.Actors[0].LocalFrame);
+            Assert.Equal(1.5, scene.Actors[1].LocalFrame);
+            Assert.Equal(8, scene.SharedPhysicsStepCount);
+            Assert.Equal(8, world.ContactSteps.Count);
+            Assert.All(world.ContactSteps, (step, i) =>
+            {
+                Assert.InRange(Vector3.Distance(i < 5 ? Vector3.UnitY : Vector3.UnitX, step.Tip), 0, 1e-5f);
+                if (i < 5 || !collide) Assert.Equal(1.15f, step.FreeX);
+            });
+            if (collide) Assert.True(world.ContactSteps[^1].FreeX > 1.15001f);
+            return world.ContactSteps.ToArray();
+        }
+    }
+
+    [Theory]
+    [InlineData(ProjectPhysicsBackend.BepuMmd)]
+    [InlineData(ProjectPhysicsBackend.Bullet)]
+    public void SharedClockChargesImpulsesOnlyOnActiveLocalTicksThroughTheLastKey(ProjectPhysicsBackend backend)
+    {
+        foreach (double speed in new[] { Math.BitDecrement(4d), 4d, Math.BitIncrement(4d) })
+        {
+            using var scene = Create(out var world, out var id);
+            scene.SetActorClock(id, speed, cancellationToken: TestContext.Current.CancellationToken);
+            scene.Advance(2d / 120, TestContext.Current.CancellationToken);
+            Assert.Equal(new[] { speed <= 4 ? 1f : 0f, 0f }, world.Steps.Select(s => s.Impulse));
+        }
+
+        // A half tick is already pending when the rate changes. All three
+        // displays pay the tick at .25, mapped to the last local frame 1.
+        const double half = 1d / 240;
+        foreach (double tail in new[] { Math.BitDecrement(half), half, Math.BitIncrement(Math.BitIncrement(half)) })
+        {
+            using var scene = Create(out var world, out var id);
+            scene.Advance(half, TestContext.Current.CancellationToken);
+            scene.SetActorClock(id, 4, .5, TestContext.Current.CancellationToken);
+            Assert.Empty(world.Steps);
+            scene.Advance(tail, TestContext.Current.CancellationToken);
+            double display = ExpectedFrame(0, [half, tail]);
+            Assert.Equal(display, scene.CurrentFrame);
+            Assert.Equal(Math.Min(1, display * 4), scene.Actors[0].LocalFrame);
+            Assert.Equal(1, Assert.Single(world.Steps).Impulse);
+            scene.Advance(1d / 120, TestContext.Current.CancellationToken);
+            Assert.Equal(2, world.Steps.Count);
+            Assert.Equal(0, world.Steps[1].Impulse);
+        }
+
+        // Four paused ticks, then four half-speed ticks from .5 to 1.
+        // The fractional display and two warmup ticks cannot charge the solver.
+        Assert.Equal(Play(false), Play(true));
+
+        float Play(bool split)
+        {
+            var token = split ? TestContext.Current.CancellationToken : CancellationToken.None;
+            using var scene = Create(out var world, out var id);
+            scene.SetActorClock(id, 0, .5, token);
+            scene.StabilizePhysicsAtCurrentFrame(2, token);
+            scene.Advance(4d / 120, token);
+            scene.SetActorClock(id, .5, cancellationToken: token);
+            if (split) scene.Advance(.5 / 120, token);
+            scene.Advance((split ? 4.5 : 5) / 120, token);
+            Assert.Equal(1, scene.Actors[0].LocalFrame);
+            Assert.Equal(2.25, scene.Actors[1].LocalFrame);
+            Assert.Equal(11, scene.SharedPhysicsStepCount);
+            Assert.Equal(4, world.ImpulseCount);
+            float[] impulses = world.Steps.Select(s => s.Impulse).ToArray();
+            Assert.Equal(new float[] { 0, 0, 0, 0, 0, 0, .625f, .75f, .875f, 1, 0 }, impulses);
+            float x = world.GetBodyWorldTransform(world.ImpulseBody).M41;
+            Assert.True(x > 0);
+            scene.ClearActorClock(id, token);
+            Assert.Equal(11, scene.SharedPhysicsStepCount);
+            Assert.Equal(4, world.ImpulseCount);
+            return x;
+        }
+
+        SceneAnimationSession Create(out ObservedWorld world, out Guid id)
+        {
+            var model = FreeBall();
+            var layout = new SceneCompositionEditor();
+            var a = layout.Add("a", "a.pmx", ModelRole.Character, Rest(model));
+            var b = layout.Add("b", "b.pmx", ModelRole.Character, Rest(model));
+            layout.SetTransform(b.Id, new(10, 0, 0), Quaternion.Identity, 1);
+            var push = new VmdMotion { MorphKeyframes = [
+                new() { MorphName = "push", Weight = 0 }, new() { MorphName = "push", Frame = 1, Weight = 1 }] };
+            var idle = new VmdMotion { BoneKeyframes = [new() { BoneName = "root", Frame = 8 }] };
+            var shared = new ObservedWorld(ProjectPhysicsRuntime.CreateRigid(backend, Vector3.Zero, null));
+            world = shared;
+            id = a.Id;
+            return new SceneAnimationSession(layout.Objects, [new(a.Id, model, push), new(b.Id, model, idle)],
+                _ => throw new InvalidOperationException(), sharedPhysicsFactory: () => shared,
+                cancellationToken: TestContext.Current.CancellationToken)
+                { ContinueAfterMotionEnd = true, EnableSharedActorClocks = true };
+        }
     }
 
     private static float Separation(ProjectPhysicsBackend selected, ushort mask)

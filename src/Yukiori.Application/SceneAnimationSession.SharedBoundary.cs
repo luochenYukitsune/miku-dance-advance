@@ -90,7 +90,7 @@ public sealed partial class SceneAnimationSession
             token.ThrowIfCancellationRequested(); var entry = source[index]; var controller = entry.Controller;
             if (controller is null) continue;
             if (activeActors is not null && !activeActors.Contains(entry.Object.Id)) continue;
-            var motion = entry.Motion!; double local = Math.Min(frame, controller.DurationFrames);
+            var motion = entry.Motion!; double local = entry.MotionFrame(frame);
             bool edited = interactiveObjectId == entry.Object.Id;
             bool frozen = !initializing && !edited && clock.CanFreeze(controller, ContinueAfterMotionEnd);
             var overrides = edited ? localBoneOverrides : null;
@@ -226,7 +226,7 @@ public sealed partial class SceneAnimationSession
                     && requiredParents is not null
                     && AppContext.TryGetSwitch(PhysicalPreviewSwitch, out bool enabled) && enabled;
                 poses.AddPhysical(index, entry, preparation, disabled,
-                    !initializing && !interactiveObjectId.HasValue && ShouldApplyMotionImpulses(controller, frame), deferPreview);
+                    !initializing && !interactiveObjectId.HasValue && ShouldApplySharedImpulses(entry, clock), deferPreview);
             }
             catch { preparation.Dispose(); throw; }
         }

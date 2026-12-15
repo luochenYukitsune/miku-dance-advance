@@ -206,11 +206,15 @@ public sealed partial class SceneAnimationSession
             .Select(index => AffineProduct(world.GetBodyWorldTransform(entry.Object.Id, index) * inversePlacement)).ToArray();
     }
 
-    private OriginalFrameScene EvaluateShared(double frame, double elapsed, bool reset, CancellationToken token, FrameRemainder remainder)
+    private OriginalFrameScene EvaluateShared(double frame, double elapsed, bool reset, CancellationToken token, FrameRemainder remainder,
+        Entry[]? clockEdit = null)
     {
         token.ThrowIfCancellationRequested(); var world = sharedWorld!;
-        var next = (Entry[])entries.Clone();
-        var plan = reset ? default : PlaybackStepPlan.Create(sharedAccumulator, elapsed);
+        var next = clockEdit ?? (Entry[])entries.Clone();
+        // A clock edit reflects the new pose without consuming the partial tick.
+        PlaybackStepPlan plan = reset ? default
+            : clockEdit is not null ? new(0, 0, sharedAccumulator)
+            : PlaybackStepPlan.Create(sharedAccumulator, elapsed);
         double grid = reset ? frame : sharedSampleFrame;
         try
         {
@@ -696,7 +700,7 @@ public sealed partial class SceneAnimationSession
         if (deferRigidSkinning) return;
         if (item.DeferPreview)
         {
-            previewWorking![entry.Object.Id] = Math.Min(frame, entry.Controller!.DurationFrames);
+            previewWorking![entry.Object.Id] = entry.MotionFrame(frame);
             return;
         }
         source[item.Index] = entry with { LocalFrame = completedFrame! };
@@ -766,7 +770,7 @@ public sealed partial class SceneAnimationSession
                 var entry = source[index];
                 var controller = entry.Controller;
                 if (controller is null) continue;
-                double local = Math.Min(frame, controller.DurationFrames);
+                double local = entry.MotionFrame(frame);
                 bool frozen = !initializing && clock.CanFreeze(controller, ContinueAfterMotionEnd);
                 var bindings = topology.BindingsByIndex[index];
                 var parentIndices = topology.ParentActorIndicesByBinding[index];
@@ -895,7 +899,7 @@ public sealed partial class SceneAnimationSession
                             && item.Bindings.Length == 0 && item.GroundParents.Length == 0
                             && item.LocalFrame < controller.DurationFrames;
                         poses.AddPhysical(index, entry, preparation, item.Disabled!,
-                            !initializing && ShouldApplyMotionImpulses(controller, frame), deferPreview);
+                            !initializing && ShouldApplySharedImpulses(entry, clock), deferPreview);
                         preparations[w] = null; // The boundary now owns this worker's preparation.
                     }
                 }

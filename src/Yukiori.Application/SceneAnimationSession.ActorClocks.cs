@@ -10,9 +10,16 @@ public sealed partial class SceneAnimationSession
 
     private bool HasActorClocks => entries.Length == 2 && (entries[0].Clock is not null || entries[1].Clock is not null);
 
+    /// <summary>Experimental session-only opt-in. With ContinueAfterMotionEnd, allow one
+    /// independent motion clock in a shared world of exactly two rigid characters.
+    /// The other character and the solver keep following scene time.</summary>
+    public bool EnableSharedActorClocks { get; init; }
+
     /// <summary>Experimental, session-only playback for two motion-bound characters with
-    /// ContinueAfterMotionEnd enabled and both PhysicsEnabled options off. No shared world, PMM,
-    /// soft-body factory or outside parents. Clear both clocks before changing the bindings.</summary>
+    /// ContinueAfterMotionEnd enabled. Both must have physics off, or both must belong to
+    /// the rigid world selected by EnableSharedActorClocks. No PMM controls, soft physics
+    /// or outside parents. Clear clocks before changing bindings. A paused motion contributes
+    /// no impulses, but its bodies still participate in every shared physics step.</summary>
     /// <param name="objectId">The actor to sample again at the current scene time.</param>
     /// <param name="speed">Nonnegative local frames per scene frame. Zero pauses this actor.
     /// Resume with a positive speed and omit localFrame to continue from the held pose.</param>
@@ -25,12 +32,9 @@ public sealed partial class SceneAnimationSession
         RequireHealthyWithoutPreviewCompletion();
         cancellationToken.ThrowIfCancellationRequested();
         int index = Index(objectId);
-        if (!ContinueAfterMotionEnd || pmmControls is not null || sharedPhysicsFactory is not null ||
-            coupledSoftBodies || softPhysicsFactory is not null || outsideBindings.Length != 0 ||
-            entries.Length != 2 || entries.Any(e => e.Object.Role != ModelRole.Character || e.Motion is not { PhysicsEnabled: false }))
-            throw new InvalidOperationException("Independent clocks require two realtime characters without physics, PMM controls or outside parents.");
+        RequireActorClockSupport(index);
         if (!double.IsFinite(speed) || speed < 0) throw new ArgumentOutOfRangeException(nameof(speed));
-        double start = localFrame ?? states[index].LocalFrame;
+        double start = localFrame ?? entries[index].MotionFrame(CurrentFrame);
         if (!double.IsFinite(start) || start < 0 || start > states[index].DurationFrames)
             throw new ArgumentOutOfRangeException(nameof(localFrame));
 
@@ -46,11 +50,45 @@ public sealed partial class SceneAnimationSession
         if (entries[index].Clock is not null) ChangeActorClock(index, null, cancellationToken);
     }
 
+    private void RequireActorClockSupport(int index)
+    {
+        if (!ContinueAfterMotionEnd || pmmControls is not null || coupledSoftBodies ||
+            softPhysicsFactory is not null || outsideBindings.Length != 0 || entries.Length != 2 ||
+            entries.Any(e => e.Object.Role != ModelRole.Character || e.Motion is null))
+            throw new InvalidOperationException("Independent clocks require two realtime characters without PMM controls, soft physics or outside parents.");
+
+        if (sharedPhysicsFactory is null)
+        {
+            if (entries.Any(e => e.Motion!.PhysicsEnabled))
+                throw new InvalidOperationException("Independent physics worlds do not support actor clocks.");
+            return;
+        }
+
+        if (!EnableSharedActorClocks || sharedWorld is null || entries.Any(e =>
+            !e.Motion!.PhysicsEnabled || e.Motion.Model.SoftBodies.Count != 0 || !sharedWorld.ContainsActor(e.Object.Id)))
+            throw new InvalidOperationException("Shared actor clocks require explicit opt-in and two active rigid characters.");
+        if (entries[1 - index].Clock is not null)
+            throw new InvalidOperationException("Clear the other character's clock before changing this one.");
+    }
+
+    // Pause holds authored input only. The body stays dynamic, and the shared solver
+    // still steps. Test the unclamped time so holding a last pose cannot repeat a push.
+    private bool ShouldApplySharedImpulses(Entry entry, BoundaryClock boundary)
+    {
+        if (entry.Clock is not { } clock) return ShouldApplyMotionImpulses(entry.Controller!, boundary.Frame);
+        double local = clock.At(boundary.Frame);
+        return boundary.Step && clock.Speed > 0 && local >= 0 && ShouldApplyMotionImpulses(entry.Controller!, local);
+    }
+
     private void ChangeActorClock(int index, ActorClock? clock, CancellationToken token)
     {
+        CompletePreviewLeaves(token);
         var next = (Entry[])entries.Clone();
         next[index] = next[index] with { Clock = clock };
         // Resample at the exact scene time, even when it is fractional or the old pose was held.
-        EvaluateIndependent(next, CurrentFrame, 0, reset: false, token, CurrentRemainder);
+        if (sharedWorld is not null)
+            EvaluateShared(CurrentFrame, 0, reset: false, token, CurrentRemainder, next);
+        else
+            EvaluateIndependent(next, CurrentFrame, 0, reset: false, token, CurrentRemainder);
     }
 }
