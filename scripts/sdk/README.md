@@ -15,7 +15,18 @@ $kit = Join-Path $run "kit"
 python -B -X utf8 -S scripts/sdk/pack.py $kit --packages $env:NUGET_PACKAGES
 ```
 
-## 仅消费 kit
+## 普通项目自动携带通知
+
+在仓外普通 .NET 10 项目中以本地 `kit/feed` 为源还原 `Yukiori.Application`。还原后的 `obj/*.nuget.g.targets` 会导入本包和传递依赖的 `buildTransitive` 目标。正常构建和发布都会在输出目录的 `Licenses/Yukiori/` 放置[契约所列的通知](CONTRACT.md#离线通知与再分发准备)。无需运行下面的 Python 校验工具。
+
+```powershell
+dotnet build -c Release
+dotnet publish -c Release
+```
+
+在两个输出目录中分别打开 `Licenses/Yukiori/THIRD_PARTY_NOTICES.md`。默认 CPU 组合可直接打开根许可和许可说明、Saba、babylon-mmd 及两份 PMM 原文。选择 Bullet 后还应能打开附加署名。分发时请保留整个通知目录及其子目录。
+
+## 运行 kit 自带的核验工具
 
 可将新生成的 `kit` 整个移到无源码的工作目录。在该目录打开 PowerShell，确保能找到 Python 和 x64 的 `dotnet.exe`。下列命令只需要这个目录、工具链和系统运行环境。请使用可信的本地验证包，随包摘要只用于发现错件。
 
@@ -25,9 +36,18 @@ $env:ModernCacheRoot = Join-Path $run "cache"
 python -B -X utf8 -S ./verify.py (Join-Path $run "check")
 ```
 
-在 `check/build` 生成外部项目，每个项目从空缓存只向 `kit/feed` 还原。核对 `project.assets.json`、`.deps.json`、包及 DLL 摘要，再用独立空缓存运行 `check/run` 中的部署副本。查看 `check/results.json` 的包、资产、加载版本、轨迹及预期拒绝，命令和进程输出见 `cache/consumer/*/commands.log`。任何意外结果都会非零退出。默认应得到 17 项行为和 9 项预期拒绝。
+在 `check/build` 生成外部项目，每个项目从空缓存只向 `kit/feed` 还原。核对 `project.assets.json`、`.deps.json`、包及 DLL 摘要，并只读核对实际构建、`check/publish` 发布与部署目录中的通知，再用独立空缓存运行 `check/run` 中的部署副本。查看 `check/results.json` 的包、资产、加载版本、轨迹及预期拒绝，命令和进程输出见 `cache/consumer/*/commands.log`。任何意外结果都会非零退出。默认应得到 17 项行为和 9 项预期拒绝。
 
 [CharacterHost.cs](sample/CharacterHost.cs) 示范每个实例保留自己的模型副本和源帧，借用输入流。先用 `PmxCharacterLoader.Load` 读入，再按源帧采样新控制器。两步都成功后才替换并释放原控制器。旧片在 4 帧结束时，源帧 5.5 切到新片应得到根骨 Y = 5.5。失败不改旧姿态。已发布快照在控制器释放后仍能首次读取顶点。示例按实例串行调用，不管理多人场景，也不在换片时迁移物理状态。
+
+## 通知回归
+
+开发者可从源码根针对刚生成的本地源运行下列检查。请使用新的工作和缓存目录。第二条在独立项目中验证默认、直接和多包引用、重复发布、缺件与内容冲突；若包源包含 Bullet，可在末尾追加 `--bullet`。测试仅对隔离副本注错。
+
+```powershell
+python -B -X utf8 -S scripts/sdk/test_notices.py
+python -B -X utf8 -S scripts/sdk/test_delivery.py (Join-Path $kit "feed") (Join-Path $run "delivery")
+```
 
 ## 兼容检查
 
