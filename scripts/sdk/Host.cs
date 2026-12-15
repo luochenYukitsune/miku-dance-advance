@@ -45,6 +45,15 @@ internal static class Host
             CheckIsolation(args.Single());
             var files = JsonSerializer.Deserialize<Dictionary<string, string>>(
                 File.ReadAllText(Path.Combine(Root, "payload.json")))!;
+            // A missing entry cannot be detected by walking the manifest alone.
+            string[] notices = ["THIRD_PARTY_NOTICES.md", "third_party/nanoem-pmm/LICENSE.MIT",
+                "third_party/nanoem-pmm/LICENSE.md"];
+            foreach (var notice in notices)
+            {
+                if (files.ContainsKey(notice)) continue;
+                Console.Error.WriteLine($"REJECT missing {notice}");
+                return 20;
+            }
             foreach (var (name, expected) in files)
             {
                 var path = Path.Combine(Root, name);

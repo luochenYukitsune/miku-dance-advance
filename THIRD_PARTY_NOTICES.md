@@ -124,7 +124,18 @@ Local adaptations: bounded CP932 reader with raw records; format-neutral immutab
 - Commit: `30acffaa29f5d2eb9e997d69418f2e4b97b5894f`
 - The **nanoem component** is MIT/X11; the separate emapp and platform applications use MPL. This project ports the MIT document component only.
 - Full notices: [`third_party/nanoem-pmm/LICENSE.MIT`](third_party/nanoem-pmm/LICENSE.MIT), component boundaries: [`LICENSE.md`](third_party/nanoem-pmm/LICENSE.md).
-- `src/Yukiori.Formats/PmmDocument.cs`, `PmmReader.cs` and the PMM link/interpolation adapter adapt `nanoem/ext/document.c`, `document.h`, `document_p.h` into managed C#. No native nanoem library is required by the application.
+- `src/Yukiori.Formats/PmmDocument.cs`, `PmmReader.cs`, `PmmWriter.cs` and the PMM link/interpolation adapter adapt `nanoem/ext/document.c`, `document.h`, `document_p.h` into managed C#. No native nanoem library is required by the application.
+- In `src/Yukiori.Application`, `MotionEditing/PmmTrackEditorRecords.cs`, `PmmEditedMotionExporter.cs`, `PmmSceneMotionExporter.cs` and `PmmSceneTracks.cs` reference PMM record layout, links, interpolation or scene fields.
+- The linked project MIT text carries the 2015-2021 notice. The shared header below is from `nanoem_ext_document.c`, `nanoem_ext_document.h` and `nanoem_ext_document_p.h` under `third_party/nanoem-pmm/`.
+
+```c
+/*
+   Copyright (c) 2015-2023 hkrn All rights reserved
+
+   This file is part of nanoem component and it's licensed under MIT license. see LICENSE.md for more details.
+ */
+```
+
 - Local adaptations: bounded reads with field/offset errors, preserved ANSI raw bytes, per-reference CP936/CP932 resolution, sparse object-ID link validation, atomic project preparation and existing C# animation/renderer integration. Native nanoem's dense-index name getter is not used to resolve track ownership.
 - Unmodified pinned C source is compiled only for the independent test oracle under `artifacts/stage-20261019-pmm/oracle/`; provenance and verification hashes are recorded there. Its results validate file parsing, not all original MMD runtime behavior.
 - `PmmSceneTracks.cs` also adapts Saba's pinned `MMDCamera.cpp` / `VMDCameraAnimation.cpp` camera convention; Saba's MIT notice above applies.

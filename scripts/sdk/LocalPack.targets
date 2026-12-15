@@ -7,6 +7,8 @@
   <ItemGroup>
     <Content Include="$(MSBuildProjectDirectory)/../../LICENSE;$(MSBuildProjectDirectory)/../../THIRD_PARTY_NOTICES.md"
              Pack="true" PackagePath="/" />
+    <Content Include="$(MSBuildProjectDirectory)/../../third_party/nanoem-pmm/LICENSE.MIT;$(MSBuildProjectDirectory)/../../third_party/nanoem-pmm/LICENSE.md"
+             Pack="true" PackagePath="third_party/nanoem-pmm/" />
     <Content Include="$(MSBuildProjectDirectory)/LICENSE.*.txt" Pack="true" PackagePath="notices/" />
     <Content Include="$(LocalAssets)/*.dll;$(LocalAssets)/*.exe;$(LocalAssets)/LICENSE-*.txt"
              Pack="true" PackagePath="runtimes/win-x64/native/" />
