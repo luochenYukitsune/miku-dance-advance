@@ -1,6 +1,6 @@
 ﻿{
     "schemaVersion":  1,
-    "generatedAtUtc":  "2026-12-15T15:31:44.2368026Z",
+    "generatedAtUtc":  "2026-12-15T17:12:30.0446737Z",
     "repositoryRoot":  ".",
     "productModules":  [
                            "MMD核心",
@@ -58,8 +58,8 @@
                      "cache":  "../.dev-cache"
                  },
     "coverage":  {
-                     "expectedCsharpAndProjectFiles":  1775,
-                     "indexedCsharpAndProjectFiles":  1775,
+                     "expectedCsharpAndProjectFiles":  1776,
+                     "indexedCsharpAndProjectFiles":  1776,
                      "missing":  [
 
                                  ],
@@ -67,7 +67,7 @@
 
                                ],
                      "srcCsharpAndProjectFiles":  841,
-                     "testCsharpAndProjectFiles":  916,
+                     "testCsharpAndProjectFiles":  917,
                      "sourceProjectCount":  20,
                      "testProjectCount":  11,
                      "toolProjectCount":  2,
@@ -252,7 +252,7 @@
                                                    ],
                          "purpose":  "跨模块核心、物理、效果、D3D12 GPU、App和集成测试",
                          "status":  "partial-implementation; evidence-is-scoped",
-                         "sourceAndProjectFileCount":  561,
+                         "sourceAndProjectFileCount":  562,
                          "projectReferences":  [
                                                    "src/Yukiori.Core/Yukiori.Core.csproj",
                                                    "src/Yukiori.Animation/Yukiori.Animation.csproj",
@@ -6496,8 +6496,8 @@
                                                     "MMD核心"
                                                 ],
                       "kind":  "csharp",
-                      "bytes":  7123,
-                      "sha256":  "3e5f8c39a524e13374788568b7b2294f60cd347ce5d129907048db8a8c4331a8",
+                      "bytes":  7766,
+                      "sha256":  "44a6c7e6d3b3fd145257a640afa62a617433984372edfda2c2c9361e24e72b42",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
@@ -17044,8 +17044,24 @@
                                                     "GUI"
                                                 ],
                       "kind":  "csharp",
-                      "bytes":  17570,
-                      "sha256":  "32dfb56255491dbaf3b06baf45337ed21e940a9b24acdc5e3189dd631b86c486",
+                      "bytes":  17576,
+                      "sha256":  "b9a25db85c6b81e3ff2ffc6d228abb710138fe10b3fb7e6b53a254496bde4e74",
+                      "verificationStatus":  "evidence-is-scoped-see-current-stage"
+                  },
+                  {
+                      "path":  "tests/Mda.Integration.Tests/Physics/RosterLoopReplayTests.cs",
+                      "project":  "Mda.Integration.Tests",
+                      "role":  "test",
+                      "productModule":  null,
+                      "relatedProductModules":  [
+                                                    "MMD核心",
+                                                    "现代渲染引擎",
+                                                    "传统渲染引擎",
+                                                    "GUI"
+                                                ],
+                      "kind":  "csharp",
+                      "bytes":  13874,
+                      "sha256":  "a16a361a66e9abbaaca469409d8718562faa91b5fec035d256c5f8fb8935463f",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {

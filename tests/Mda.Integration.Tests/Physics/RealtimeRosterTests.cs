@@ -137,7 +137,7 @@ public sealed class RealtimeRosterTests
         }
     }
 
-    private static Action Capture(RealtimeRosterSession host, RealtimeRosterSession.Member guest)
+    internal static Action Capture(RealtimeRosterSession host, RealtimeRosterSession.Member guest)
     {
         var frame = host.Frame;
         var vertices = frame.Surface.Snapshot.Vertices.ToArray();
@@ -277,14 +277,14 @@ public sealed class RealtimeRosterTests
         if (!joining) Assert.Same(failure, Assert.Single(host.WorldCleanupFailures));
     }
 
-    private static void Near(double expected, float actual) => Assert.InRange(Math.Abs(expected - actual), 0, 1e-6);
+    internal static void Near(double expected, float actual) => Assert.InRange(Math.Abs(expected - actual), 0, 1e-6);
 
-    private static RealtimeRosterSession Open(Ball a, TraceWorld world, double frame = 0) =>
+    internal static RealtimeRosterSession Open(Ball a, TraceWorld world, double frame = 0) =>
         new(a.Item, a.Motion, () => world, Vector3.Zero, frame, Token);
 
-    private sealed record Ball(EditableSceneObject Item, SceneActorMotion Motion);
+    internal sealed record Ball(EditableSceneObject Item, SceneActorMotion Motion);
 
-    private static (Ball, Ball) Pair(bool collide)
+    internal static (Ball, Ball) Pair(bool collide)
     {
         const byte groupA = 2, groupB = 5;
         return (Create("a", 0, groupA, collide ? (ushort)(1 << groupB) : (ushort)0, 2, 6, 7),
@@ -316,7 +316,7 @@ public sealed class RealtimeRosterTests
         }));
     }
 
-    private sealed class TraceWorld : ICharacterPhysicsMutableBackend
+    internal sealed class TraceWorld : ICharacterPhysicsMutableBackend
     {
         private readonly ICharacterPhysicsMutableBackend inner =
             ProjectPhysicsRuntime.CreateRigid(ProjectPhysicsBackend.BepuMmd, Vector3.Zero, null);
