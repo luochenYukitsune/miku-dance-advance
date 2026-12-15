@@ -12,6 +12,29 @@ public sealed class RealtimeMotionBoundaryTests
 {
     private static CancellationToken Token => TestContext.Current.CancellationToken;
 
+    // Every input used here (including the neighbours of 1/300 s) is an integer
+    // multiple of 2^-61. Round only once, after adding the exact frame increments.
+    internal static double ExpectedFrame(double start, IEnumerable<double> updates)
+    {
+        static UInt128 Units(double value)
+        {
+            double scaled = Math.ScaleB(value, 61);
+            Assert.Equal(Math.Truncate(scaled), scaled);
+            return checked((UInt128)scaled);
+        }
+
+        UInt128 frames = Units(start);
+        foreach (double seconds in updates) frames = checked(frames + Units(seconds) * 30);
+        // Compare discarded bits to the midpoint before converting a large numerator.
+        int shift = (int)UInt128.Log2(frames) - 52;
+        if (shift <= 0) return Math.ScaleB((ulong)frames, -61);
+        UInt128 leading = frames >> shift;
+        UInt128 tail = frames - (leading << shift);
+        UInt128 half = UInt128.One << (shift - 1);
+        if (tail > half || tail == half && UInt128.IsOddInteger(leading)) leading++;
+        return Math.ScaleB((ulong)leading, shift - 61);
+    }
+
     [Theory]
     [InlineData(ProjectPhysicsBackend.BepuMmd, false)]
     [InlineData(ProjectPhysicsBackend.BepuMmd, true)]
@@ -130,29 +153,59 @@ public sealed class RealtimeMotionBoundaryTests
         var layout = new SceneCompositionEditor();
         var parent = layout.Add("parent", "parent.pmx", ModelRole.Character, rest);
         var child = layout.Add("child", "child.pmx", ModelRole.Character, rest);
-        var world = new ObservedWorld(ProjectPhysicsRuntime.CreateRigid(backend, Vector3.Zero, null));
-        using var scene = new SceneAnimationSession(layout.Objects,
-            [new(parent.Id, model, new Travel(0, 65, .25).Motion(false), PhysicsEnabled: false),
-             new(child.Id, model, UnitPush(60))], _ => world,
-            initialFrame: Math.BitIncrement(uint.MaxValue - .5),
-            outsideParents: [new(child.Id, 0, parent.Id, 0, Matrix4x4.Identity)], cancellationToken: Token)
-            { ContinueAfterMotionEnd = true };
+        const double origin = uint.MaxValue - .5;
+        foreach (double start in new[] { Math.BitDecrement(origin), origin, Math.BitIncrement(origin) })
+        {
+            var world = new ObservedWorld(ProjectPhysicsRuntime.CreateRigid(backend, Vector3.Zero, null));
+            using var scene = new SceneAnimationSession(layout.Objects,
+                [new(parent.Id, model, new Travel(0, 65, .25).Motion(false), PhysicsEnabled: false),
+                 new(child.Id, model, UnitPush(60))], _ => world,
+                initialFrame: start,
+                outsideParents: [new(child.Id, 0, parent.Id, 0, Matrix4x4.Identity)], cancellationToken: Token)
+                { ContinueAfterMotionEnd = true };
 
-        // Three 180 Hz updates give two fixed steps. Only the public clock reaches the
-        // exact limit; adding two quarter-frames to the solver origin is one ULP higher.
-        for (int i = 0; i < 3; i++) scene.Advance(1d / 180, Token);
-        Assert.Equal(uint.MaxValue, scene.CurrentFrame);
-        Assert.Equal(65, scene.Actors[0].LocalFrame);
-        Assert.Equal(60, scene.Actors[1].LocalFrame);
-        Assert.Equal(.25f, scene.GetBoneWorldMatrices(parent.Id)[0].M41);
-        Assert.Equal(2, world.Steps.Count);
-        Assert.Equal(0, world.ImpulseCount);
-        var published = scene.Frame;
-        Assert.Throws<ArgumentOutOfRangeException>(() => scene.Advance(1d / 30, Token));
-        Assert.False(scene.IsFaulted);
-        Assert.Same(published, scene.Frame);
-        Assert.Equal(uint.MaxValue, scene.CurrentFrame);
-        Assert.Equal(2, world.Steps.Count);
+            // Two physical ticks fit in three updates. Starting one ULP above the
+            // nominal origin used to round down at each addition and hide the overflow.
+            const double delta = 1d / 180;
+            scene.Advance(delta, Token);
+            scene.Advance(delta, Token);
+            Assert.Equal(ExpectedFrame(start, [delta, delta]), scene.CurrentFrame);
+            Assert.Single(world.Steps);
+            var prior = scene.Frame;
+            var actors = scene.Actors;
+            double target = ExpectedFrame(start, [delta, delta, delta]);
+            if (target > uint.MaxValue)
+            {
+                Assert.Equal(Math.BitIncrement((double)uint.MaxValue), target);
+                Assert.Throws<ArgumentOutOfRangeException>("elapsedSeconds", () => scene.Advance(delta, Token));
+                Assert.Same(prior, scene.Frame);
+                Assert.Same(actors, scene.Actors);
+                Assert.Equal(ExpectedFrame(start, [delta, delta]), scene.CurrentFrame);
+                Assert.False(scene.IsFaulted);
+                Assert.Single(world.Steps);
+                Assert.Equal(0, world.ImpulseCount);
+                // Retrying with the remaining interval reaches the limit just before tick two.
+                scene.Advance(delta - (start - origin) / 30, Token);
+                Assert.Equal((double)uint.MaxValue, scene.CurrentFrame);
+                Assert.Single(world.Steps);
+                Assert.Equal(0, world.ImpulseCount);
+                continue;
+            }
+
+            scene.Advance(delta, Token);
+            Assert.Equal(target, scene.CurrentFrame);
+            Assert.Equal(65, scene.Actors[0].LocalFrame);
+            Assert.Equal(60, scene.Actors[1].LocalFrame);
+            Assert.Equal(.25f, scene.GetBoneWorldMatrices(parent.Id)[0].M41);
+            Assert.Equal(2, world.Steps.Count);
+            Assert.Equal(0, world.ImpulseCount);
+            var published = scene.Frame;
+            Assert.Throws<ArgumentOutOfRangeException>(() => scene.Advance(1d / 30, Token));
+            Assert.False(scene.IsFaulted);
+            Assert.Same(published, scene.Frame);
+            Assert.Equal(target, scene.CurrentFrame);
+            Assert.Equal(2, world.Steps.Count);
+        }
     }
 
     public static TheoryData<ProjectPhysicsBackend, bool, bool> RebindingWorlds => new()
@@ -292,12 +345,18 @@ public sealed class RealtimeMotionBoundaryTests
             Check(3.75 - .00001, contact: false);
             Check(3.625, contact: false);
         }
-        Check(rebind ? 0 : Math.BitDecrement(3.75), contact: true);
+        if (rebind)
+        {
+            Check(0, contact: true);
+            Check(0, contact: true, Math.BitDecrement(.01));
+            Check(0, contact: true, Math.BitIncrement(.01));
+        }
+        else Check(Math.BitDecrement(3.75), contact: true);
 
-        void Check(double initial, bool contact)
-            => Assert.Equal(Play(initial, contact, split: false), Play(initial, contact, split: true));
+        void Check(double initial, bool contact, double interval = .01)
+            => Assert.Equal(Play(initial, contact, interval, split: false), Play(initial, contact, interval, split: true));
 
-        float Play(double initial, bool contact, bool split)
+        float Play(double initial, bool contact, double interval, bool split)
         {
             ObservedWorld world = null!;
             ObservedWorld Create() => world = new(ProjectPhysicsRuntime.CreateRigid(backend, Vector3.Zero, null));
@@ -308,7 +367,7 @@ public sealed class RealtimeMotionBoundaryTests
                 initialFrame: initial, cancellationToken: token) { ContinueAfterMotionEnd = true };
             if (rebind)
             {
-                for (int i = 0; i < 10; i++) scene.Advance(.01, token);
+                for (int i = 0; i < 10; i++) scene.Advance(interval, token);
                 scene.BindMotion(turn, token);
             }
 
@@ -316,9 +375,10 @@ public sealed class RealtimeMotionBoundaryTests
             {
                 scene.Advance((steps - 1) / 120d, token);
                 // The display can still precede frame 4 while the physics tick has already disabled IK.
-                bool exact = initial == 3.75;
-                Assert.Equal(rebind ? Math.BitDecrement(4d) : initial + .25, scene.CurrentFrame);
-                CheckDisplay(exact ? Vector3.UnitX : Vector3.UnitY);
+                double display = ExpectedFrame(initial, [.. Enumerable.Repeat(interval, rebind ? 10 : 0), (steps - 1) / 120d]);
+                Assert.Equal(display, scene.CurrentFrame);
+                if (rebind && interval < .01) Assert.Equal(Math.BitDecrement(4d), display);
+                CheckDisplay(display >= 4 ? Vector3.UnitX : Vector3.UnitY);
                 if (initial == 3.625)
                 {
                     // Display reaches the switch midway between ticks. The next target must
@@ -358,19 +418,25 @@ public sealed class RealtimeMotionBoundaryTests
         var actor = layout.Add("child", "child.pmx", ModelRole.Character, rest);
         var parent = layout.Add("parent", "parent.pmx", ModelRole.Character, rest);
         var idle = new Travel(0, 10, 0).Motion(false);
-        using var scene = new SceneAnimationSession(layout.Objects,
-            [new(actor.Id, model, idle, PhysicsEnabled: false), new(parent.Id, model, idle, IkEnabled: false)],
-            _ => throw new InvalidOperationException(),
-            outsideParents: attached ? [new(actor.Id, 0, parent.Id, 0, Matrix4x4.Identity)] : [],
-            sharedPhysicsFactory: () => ProjectPhysicsRuntime.CreateRigid(ProjectPhysicsBackend.BepuMmd, Vector3.Zero, null),
-            cancellationToken: Token) { ContinueAfterMotionEnd = true };
-        for (int i = 0; i < 10; i++) scene.Advance(.01, Token);
-        scene.BindMotion(new(actor.Id, model, SwitchOffAt(4), PhysicsEnabled: false), Token);
-        scene.Advance(1d / 30, Token);
-        Assert.Equal(Math.BitDecrement(4d), scene.CurrentFrame);
-        Assert.InRange(Vector3.Distance(Vector3.UnitY, scene.GetBoneWorldMatrices(actor.Id)[1].Translation), 0, 1e-5f);
-        scene.Advance(1d / 120, Token);
-        Assert.InRange(Vector3.Distance(Vector3.UnitX, scene.GetBoneWorldMatrices(actor.Id)[1].Translation), 0, 1e-5f);
+        foreach (double interval in new[] { .01, Math.BitDecrement(.01), Math.BitIncrement(.01) })
+        {
+            using var scene = new SceneAnimationSession(layout.Objects,
+                [new(actor.Id, model, idle, PhysicsEnabled: false), new(parent.Id, model, idle, IkEnabled: false)],
+                _ => throw new InvalidOperationException(),
+                outsideParents: attached ? [new(actor.Id, 0, parent.Id, 0, Matrix4x4.Identity)] : [],
+                sharedPhysicsFactory: () => ProjectPhysicsRuntime.CreateRigid(ProjectPhysicsBackend.BepuMmd, Vector3.Zero, null),
+                cancellationToken: Token) { ContinueAfterMotionEnd = true };
+            for (int i = 0; i < 10; i++) scene.Advance(interval, Token);
+            scene.BindMotion(new(actor.Id, model, SwitchOffAt(4), PhysicsEnabled: false), Token);
+            scene.Advance(1d / 30, Token);
+            double display = ExpectedFrame(0, [.. Enumerable.Repeat(interval, 10), 1d / 30]);
+            Assert.Equal(display, scene.CurrentFrame);
+            if (interval < .01) Assert.Equal(Math.BitDecrement(4d), display);
+            Assert.InRange(Vector3.Distance(display < 4 ? Vector3.UnitY : Vector3.UnitX,
+                scene.GetBoneWorldMatrices(actor.Id)[1].Translation), 0, 1e-5f);
+            scene.Advance(1d / 120, Token);
+            Assert.InRange(Vector3.Distance(Vector3.UnitX, scene.GetBoneWorldMatrices(actor.Id)[1].Translation), 0, 1e-5f);
+        }
     }
 
     private static void AssertContactSteps(ObservedWorld world, int steps, bool contact)
@@ -527,7 +593,7 @@ public sealed class RealtimeMotionBoundaryTests
         }
         Assert.Equal(motions.Count, scene.Actors.Count);
         Assert.Equal(local.End, scene.Actors.Single(item => item.ObjectId == actor.Id).LocalFrame);
-        Assert.Equal(realtime ? start + ticks.Sum() / 4 : 1, scene.CurrentFrame);
+        Assert.Equal(realtime ? ExpectedFrame(start, ticks.Select(t => t / 120)) : 1, scene.CurrentFrame);
         Assert.Equal(.4f, scene.GetBoneWorldMatrices(actor.Id)[0].M41);
         Assert.Equal(backend == ProjectPhysicsBackend.Bullet, world.UsedBatch);
         float body = world.GetBodyWorldTransform(1).M41;

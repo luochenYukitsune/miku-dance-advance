@@ -233,58 +233,81 @@ public sealed partial class SceneAnimationSession : IDisposable
         if (!double.IsFinite(frame) || frame < 0 || frame > uint.MaxValue || frame != Math.Floor(frame))
             throw new ArgumentOutOfRangeException(nameof(frame), "Seek requires a nonnegative integer VMD frame.");
         if (coupledSoftBodies) return SeekCoupledGraph(frame, cancellationToken);
-        return Evaluate(frame, 0, true, cancellationToken);
+        return Evaluate(frame, 0, true, cancellationToken, 0);
     }
 
     /// <summary>Advances all actors by elapsed seconds on the shared 30 fps source clock.
     /// Pause by retaining the last sample or passing zero. Use Seek to restart solver history.
     /// With ContinueAfterMotionEnd the clock can advance up to the maximum VMD frame.</summary>
     public OriginalFrameScene Advance(double elapsedSeconds, CancellationToken cancellationToken = default)
+        => AdvanceCore(elapsedSeconds, preview: false, cancellationToken);
+
+    // Several advances may precede a render capture. Only shared rigid/PMM playback can defer visual leaves.
+    internal void AdvancePreview(double elapsedSeconds, CancellationToken cancellationToken = default)
+        => AdvanceCore(elapsedSeconds, preview: true, cancellationToken);
+
+    private OriginalFrameScene AdvanceCore(double elapsedSeconds, bool preview, CancellationToken cancellationToken)
     {
-        ValidateAdvance(elapsedSeconds, cancellationToken);
-        if (HasActorClocks) return AdvanceActorClocks(elapsedSeconds, cancellationToken);
-        var (target, elapsed) = ResolveAdvance(elapsedSeconds);
-        CompletePreviewLeaves(cancellationToken);
-        if (target == CurrentFrame) return published;
+        RequireHealthyWithoutPreviewCompletion(); cancellationToken.ThrowIfCancellationRequested();
+        if (!double.IsFinite(elapsedSeconds) || elapsedSeconds < 0 || elapsedSeconds > 86400)
+            throw new ArgumentOutOfRangeException(nameof(elapsedSeconds));
+
+        var (target, elapsed, remainder) = ResolveAdvance(elapsedSeconds);
+        bool hasWorld = pmmControls is not null || sharedWorld is not null;
+        if (!preview) CompletePreviewLeaves(cancellationToken);
+        // A positive sub-ULP advance still counts toward both clocks. A solver can owe a
+        // physical tick even when the display remains on the same representable frame.
+        if (target == CurrentFrame && (elapsed == 0 || !hasWorld && !entries.Any(e => e.Controller?.PhysicsEnabled == true)))
+        {
+            sourceFrameCorrection = remainder;
+            return published;
+        }
+        if (preview && hasWorld && !coupledSoftBodies
+            && !entries.Any(entry => entry.Controller?.SoftBodiesEnabled == true || entry.Motion?.Model.SoftBodies.Count is > 0))
+        {
+            previewWorking = new(previewLeaves);
+            try { return EvaluateShared(target, elapsed, false, cancellationToken, remainder); }
+            finally { previewWorking = null; }
+        }
+        if (preview) CompletePreviewLeaves(cancellationToken);
         // Reject unsupported soft catch-up before any actor can mutate its existing solver.
         if (entries.Any(entry => entry.Controller is { SoftBodiesEnabled: true } controller
             && ActorElapsed(controller, target, elapsed) > 10))
             throw new ArgumentOutOfRangeException(nameof(elapsedSeconds), "Soft-body playback supports at most ten seconds per advance; split larger clock advances.");
-        return Evaluate(target, elapsed, false, cancellationToken);
+        return Evaluate(target, elapsed, false, cancellationToken, remainder);
     }
 
-    private void ValidateAdvance(double elapsedSeconds, CancellationToken token)
+    private (double Target, double ElapsedSeconds, double Remainder) ResolveAdvance(double elapsedSeconds)
     {
-        RequireHealthyWithoutPreviewCompletion(); token.ThrowIfCancellationRequested();
-        if (!double.IsFinite(elapsedSeconds) || elapsedSeconds < 0 || elapsedSeconds > 86400)
-            throw new ArgumentOutOfRangeException(nameof(elapsedSeconds));
-    }
-
-    private (double Target, double ElapsedSeconds) ResolveAdvance(double elapsedSeconds)
-    {
-        double target = CurrentFrame + elapsedSeconds * FramesPerSecond;
-        if (ContinueAfterMotionEnd)
+        double delta = elapsedSeconds * FramesPerSecond;
+        if (!ContinueAfterMotionEnd)
         {
-            if (target > uint.MaxValue) throw new ArgumentOutOfRangeException(nameof(elapsedSeconds));
-            return (target, elapsedSeconds);
+            double clamped = Math.Max(CurrentFrame, Math.Min(DurationFrames, CurrentFrame + delta));
+            return (clamped, (clamped - CurrentFrame) / FramesPerSecond, 0);
         }
-        target = Math.Max(CurrentFrame, Math.Min(DurationFrames, target));
-        return (target, (target - CurrentFrame) / FramesPerSecond);
+        if (elapsedSeconds == 0) return (CurrentFrame, 0, sourceFrameCorrection);
+
+        // Round the scene frame once with the low bits of both operations. Reconstructing
+        // the remainder from the difference of published frames can lose it at a key.
+        double productError = Math.FusedMultiplyAdd(elapsedSeconds, FramesPerSecond, -delta);
+        var (frame, sumError) = TwoSum(CurrentFrame, delta);
+        var (target, remainder) = TwoSum(frame, sourceFrameCorrection + (sumError + productError));
+        if (target > uint.MaxValue) throw new ArgumentOutOfRangeException(nameof(elapsedSeconds));
+        return (target, elapsedSeconds, remainder);
+
+        static (double Sum, double Error) TwoSum(double a, double b)
+        {
+            double sum = a + b;
+            double part = sum - a;
+            return (sum, (a - (sum - part)) + (b - part));
+        }
     }
 
-    // Preserve the displayed source clock. A restarted solver also needs the low bits lost when
-    // host deltas were added to it, especially after playback from a large nonzero frame.
     private double sourceFrameCorrection;
     private double PhysicsOrigin(double frame) => frame + sourceFrameCorrection;
 
-    private void PublishClock(double frame, double elapsedSeconds, bool reset, double? actorRemainder = null)
-    {
-        // Accumulate the difference between the requested and published deltas only on success.
-        sourceFrameCorrection = actorRemainder ?? (ContinueAfterMotionEnd && !reset
-            ? sourceFrameCorrection + Math.FusedMultiplyAdd(elapsedSeconds, FramesPerSecond, CurrentFrame - frame)
-            : 0);
-        CurrentFrame = frame;
-    }
+    private void PublishClock(double frame, double remainder)
+        => (CurrentFrame, sourceFrameCorrection) = (frame, remainder);
 
     private double ActorElapsed(CharacterAnimationController controller, double target, double elapsed)
         => ContinueAfterMotionEnd ? elapsed : Math.Min(elapsed, (Math.Min(target, controller.DurationFrames)
@@ -298,32 +321,6 @@ public sealed partial class SceneAnimationSession : IDisposable
     // Ticks after the last key hold its pose without replaying its impulses.
     private bool ShouldApplyMotionImpulses(CharacterAnimationController controller, double frame)
         => !ContinueAfterMotionEnd || frame <= controller.DurationFrames;
-
-    // Several clock advances may precede a render capture. Keep the solver clock, but defer
-    // only independent visual leaves until an actual consumer reads them.
-    internal void AdvancePreview(double elapsedSeconds, CancellationToken cancellationToken = default)
-    {
-        if (HasActorClocks)
-        {
-            _ = Advance(elapsedSeconds, cancellationToken);
-            return;
-        }
-        ValidateAdvance(elapsedSeconds, cancellationToken);
-        var (target, elapsed) = ResolveAdvance(elapsedSeconds);
-        if (target == CurrentFrame) return;
-        // Only the existing rigid shared/PMM orchestration has the boundary guarantees needed
-        // for this optimization. All other paths retain their established full evaluation.
-        if ((pmmControls is null && sharedWorld is null) || coupledSoftBodies
-            || entries.Any(entry => entry.Controller?.SoftBodiesEnabled == true || entry.Motion?.Model.SoftBodies.Count is > 0))
-        {
-            CompletePreviewLeaves(cancellationToken);
-            _ = Advance(elapsedSeconds, cancellationToken);
-            return;
-        }
-        previewWorking = new(previewLeaves);
-        try { _ = EvaluateShared(target, elapsed, false, cancellationToken); }
-        finally { previewWorking = null; }
-    }
 
     /// <summary>Prepare, sample and compose a candidate before replacing the old actor. Others retain their solver state.</summary>
     public void BindMotion(SceneActorMotion motion, CancellationToken cancellationToken = default)
@@ -393,15 +390,15 @@ public sealed partial class SceneAnimationSession : IDisposable
         BindMotion(binding with { IkEnabled = ik, MorphsEnabled = morphs, PhysicsEnabled = physics }, cancellationToken);
     }
 
-    private OriginalFrameScene Evaluate(double frame, double elapsed, bool reset, CancellationToken token)
+    private OriginalFrameScene Evaluate(double frame, double elapsed, bool reset, CancellationToken token, double remainder)
     {
-        if (pmmControls is not null || sharedWorld is not null) return EvaluateShared(frame, elapsed, reset, token);
+        if (pmmControls is not null || sharedWorld is not null) return EvaluateShared(frame, elapsed, reset, token, remainder);
         token.ThrowIfCancellationRequested();
-        return EvaluateIndependent((Entry[])entries.Clone(), frame, elapsed, reset, token);
+        return EvaluateIndependent((Entry[])entries.Clone(), frame, elapsed, reset, token, remainder);
     }
 
     private OriginalFrameScene EvaluateIndependent(Entry[] next, double frame, double elapsed, bool reset,
-        CancellationToken token, double? actorRemainder = null)
+        CancellationToken token, double remainder)
     {
         bool changed = false;
         try
@@ -496,7 +493,7 @@ public sealed partial class SceneAnimationSession : IDisposable
             var nextStates = CaptureStates(next, frame);
             token.ThrowIfCancellationRequested();
             entries = next; published = composed; states = nextStates;
-            PublishClock(frame, elapsed, reset, actorRemainder);
+            PublishClock(frame, remainder);
             ClearFault();
             return published;
         }

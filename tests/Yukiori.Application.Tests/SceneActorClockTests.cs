@@ -191,7 +191,7 @@ public sealed class SceneActorClockTests
     }
 
     [Fact]
-    public void EditsAndRejectedAdvancesRetainSubframeTimeButSeekAndClearStartFresh()
+    public void ClockEditsAndRejectedAdvancesRetainSubframeTimeButSeekStartsFresh()
     {
         const double origin = 2147483648, unit = 1d / 2097152;
         const double step = unit / 120;
@@ -212,6 +212,10 @@ public sealed class SceneActorClockTests
         Pose(scene, origin, 0, 8);
         scene.ClearActorClock(a, Token);
         scene.SetActorClock(a, 1 / unit, 0, Token);
+        Pose(scene, origin, 0, 8);
+        scene.Advance(step, Token);
+        Pose(scene, origin + unit, 1, 8);
+        scene.Seek(origin, Token);
         scene.Advance(step, Token);
         Pose(scene, origin, 0, 8);
     }
@@ -241,6 +245,72 @@ public sealed class SceneActorClockTests
         scene.ClearActorClock(a, Token);
         Assert.Equal(3, SharedRigidPlaybackTests.CaptureCurrentMaterialInputs(scene, a).LocalFrame);
         Assert.Equal(local, mapped.LocalFrame);
+    }
+
+    [Theory]
+    [InlineData(.06)]
+    [InlineData(.064)]
+    [InlineData(.036)]
+    public void SceneTimeSurvivesSplitsAndClockChangesAcrossTheHiddenInterval(double tail)
+    {
+        // Each pair sums exactly to the binary64 value of 2/30. Its exact frame is
+        // 2 - 2^-55, which rounds to 2. The neighbouring seconds are distinct samples.
+        const double total = 2d / 30;
+        foreach (var (seconds, frame) in new[] {
+            (Math.BitDecrement(total), Math.BitDecrement(Math.BitDecrement(2d))),
+            (total, 2d),
+            (Math.BitIncrement(total), Math.BitIncrement(2d)) })
+        {
+            using var whole = Pair();
+            whole.Advance(seconds, Token);
+            Pose(whole, frame, frame, frame);
+            double head = seconds - tail;
+            foreach (var (first, last) in new[] { (head, tail), (tail, head) })
+            {
+                using var scene = Pair();
+                scene.Advance(first, Token);
+                scene.Advance(last, Token);
+                Pose(scene, frame, frame, frame);
+                Assert.Equal(whole.Frame.Surface.Snapshot.Vertices, scene.Frame.Surface.Snapshot.Vertices);
+            }
+        }
+
+        foreach (var (first, last) in new[] { (total - tail, tail), (tail, total - tail) })
+        foreach (var (start, keep) in new[] { (false, false), (true, false), (true, true) })
+        {
+            using var scene = Pair();
+            Guid a = scene.Actors[0].ObjectId, b = scene.Actors[1].ObjectId;
+            if (start) scene.SetActorClock(a, 1, 0, Token);
+            if (keep) scene.SetActorClock(b, 1, 0, Token);
+            scene.Advance(first, Token);
+            if (start) scene.ClearActorClock(a, Token);
+            else scene.SetActorClock(a, 1, cancellationToken: Token);
+            Assert.Same(scene.Frame, scene.Advance(0, Token));
+            scene.Advance(last, Token);
+            Pose(scene, 2, 2, 2);
+            scene.Advance(1d / 30, Token);
+            Pose(scene, 3, 3, 3);
+        }
+    }
+
+    [Fact]
+    public void PausingAnActorMidSplitPreservesTheSceneRemainderAndResumesFromTheHeldPose()
+    {
+        using var scene = Pair();
+        Guid a = scene.Actors[0].ObjectId;
+        scene.Advance(.064, Token);
+        scene.SetActorClock(a, 0, 1.5, Token);
+        var held = scene.Frame;
+        Assert.Throws<OperationCanceledException>(() => scene.ClearActorClock(a, new CancellationToken(true)));
+        Assert.Throws<ArgumentOutOfRangeException>(() => scene.Advance(double.NaN, Token));
+        Assert.Same(held, scene.Frame);
+        scene.Advance(2d / 30 - .064, Token);
+        Pose(scene, 2, 1.5, 2);
+        scene.SetActorClock(a, 2, cancellationToken: Token);
+        scene.Advance(1d / 120, Token);
+        Pose(scene, 2.25, 2, 2.25);
+        scene.ClearActorClock(a, Token);
+        Pose(scene, 2.25, 2.25, 2.25);
     }
 
     [Fact]

@@ -304,39 +304,48 @@ public sealed class RealtimeSceneClockTests
         };
         var (layout, parent, child) = SharedPhysicsFixture.Layout(model, spacing: 0);
         var motion = SharedPhysicsFixture.Motion(10);
-        using var scene = new SceneAnimationSession(layout.Objects,
-            [new(parent.Id, model, motion), new(child.Id, model, motion, PhysicsEnabled: false)],
-            _ => throw new InvalidOperationException(),
-            outsideParents: [new(child.Id, 0, parent.Id, 0, Matrix4x4.Identity)],
-            sharedPhysicsFactory: () => new TrackingSharedBackend { Gravity = new(0, -120, 0) },
-            cancellationToken: token) { ContinueAfterMotionEnd = true };
-
-        for (int i = 0; i < 10; i++) scene.Advance(1d / rate, token);
-        double start = scene.CurrentFrame;
         uint end = (uint)(300 / rate);
-        Assert.Equal(Math.BitDecrement((double)end), start);
-        // Visibility distinguishes the last representable time before the end from the end itself.
-        scene.BindMotion(new(child.Id, model, VisibleAtEnd(end), PhysicsEnabled: false), token);
-        Assert.False(scene.Actors[1].Visible);
-        Assert.Equal(start, scene.Actors[1].LocalFrame);
-        var original = scene.Frame;
-
-        scene.Advance(steps / 120d, token);
-        CheckPose(steps);
-        scene.Advance(1d / 30, token);
-        CheckPose(steps + 4);
-        AssertFallingPose(original, 0, 0);
-
-        void CheckPose(int ticks)
+        // Ten nominal intervals now reach the key. Their lower neighbours exercise
+        // the last representable frame before it, including the solver rebind.
+        static ulong Units(double seconds) => checked((ulong)Math.ScaleB(seconds, 61));
+        foreach (double interval in new[] { 1d / rate, Math.BitDecrement(1d / rate), Math.BitIncrement(1d / rate) })
         {
-            Assert.False(scene.IsFaulted);
-            Assert.True(scene.Actors[1].Visible);
-            Assert.Equal(start + ticks / 4d, scene.CurrentFrame);
-            Assert.Equal((double)end, scene.Actors[1].LocalFrame);
-            Assert.Equal(.25f, scene.GetBoneWorldMatrices(child.Id)[0].M41);
-            Assert.Equal(.25f, scene.Frame.Surface.Snapshot.GetVertex(3).Position.X);
-            AssertFallingPose(scene.Frame, 0, ticks);
-            AssertFallingPose(scene.Frame, 3, ticks);
+            using var scene = new SceneAnimationSession(layout.Objects,
+                [new(parent.Id, model, motion), new(child.Id, model, motion, PhysicsEnabled: false)],
+                _ => throw new InvalidOperationException(),
+                outsideParents: [new(child.Id, 0, parent.Id, 0, Matrix4x4.Identity)],
+                sharedPhysicsFactory: () => new TrackingSharedBackend { Gravity = new(0, -120, 0) },
+                cancellationToken: token) { ContinueAfterMotionEnd = true };
+            for (int i = 0; i < 10; i++) scene.Advance(interval, token);
+            // Every input is an integer multiple of 2^-61 seconds. Sum before rounding.
+            ulong elapsed = 10 * Units(interval);
+            double start = Math.ScaleB(checked(elapsed * 30), -61);
+            Assert.Equal(start, scene.CurrentFrame);
+            if (interval < 1d / rate) Assert.Equal(Math.BitDecrement((double)end), start);
+            scene.BindMotion(new(child.Id, model, VisibleAtEnd(end), PhysicsEnabled: false), token);
+            Assert.Equal(start >= end, scene.Actors[1].Visible);
+            Assert.Equal(Math.Min(start, end), scene.Actors[1].LocalFrame);
+            var original = scene.Frame;
+
+            elapsed += Units(steps / 120d);
+            scene.Advance(steps / 120d, token);
+            CheckPose(steps);
+            elapsed += Units(1d / 30);
+            scene.Advance(1d / 30, token);
+            CheckPose(steps + 4);
+            AssertFallingPose(original, 0, 0);
+
+            void CheckPose(int ticks)
+            {
+                Assert.False(scene.IsFaulted);
+                Assert.True(scene.Actors[1].Visible);
+                Assert.Equal(Math.ScaleB(checked(elapsed * 30), -61), scene.CurrentFrame);
+                Assert.Equal((double)end, scene.Actors[1].LocalFrame);
+                Assert.Equal(.25f, scene.GetBoneWorldMatrices(child.Id)[0].M41);
+                Assert.Equal(.25f, scene.Frame.Surface.Snapshot.GetVertex(3).Position.X);
+                AssertFallingPose(scene.Frame, 0, ticks);
+                AssertFallingPose(scene.Frame, 3, ticks);
+            }
         }
     }
 
@@ -434,6 +443,43 @@ public sealed class RealtimeSceneClockTests
         Assert.Equal(0, session.CurrentFrame);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void SubframeTimeCanCompleteAPhysicsTickWithoutChangingTheDisplayedFrame(bool shared)
+    {
+        const double origin = 2147483648, tick = 1d / 120, quarterUlp = 1d / (2097152 * 120);
+        var model = SharedPhysicsFixture.Model();
+        var (layout, actor, _) = SharedPhysicsFixture.Layout(model);
+        var world = new TrackingSharedBackend { Gravity = new(0, -120, 0) };
+        using var scene = new SceneAnimationSession(layout.Objects, [new(actor.Id, model, new())], _ => world,
+            sharedPhysicsFactory: shared ? () => world : null, initialFrame: origin, cancellationToken: Token)
+            { ContinueAfterMotionEnd = true };
+
+        scene.Advance(tick - quarterUlp, Token);
+        Assert.Equal(origin + .25, scene.CurrentFrame);
+        Assert.Equal(0, world.Steps);
+        Assert.Throws<OperationCanceledException>(() => scene.Advance(quarterUlp, new CancellationToken(true)));
+        Assert.Same(scene.Frame, scene.Advance(0, Token));
+        Assert.Equal(0, world.Steps);
+        scene.Advance(quarterUlp, Token);
+        Assert.Equal(origin + .25, scene.CurrentFrame);
+        Assert.Equal(1, world.Steps);
+        Assert.Equal(-1, Assert.Single(world.Bodies).Velocity.Y);
+
+        scene.Seek(origin, Token);
+        scene.Advance(quarterUlp, Token);
+        scene.Advance(quarterUlp, Token);
+        Assert.Equal(origin, scene.CurrentFrame);
+        scene.Advance(quarterUlp, Token);
+        scene.Advance(quarterUlp, Token);
+        Assert.Equal(Math.BitIncrement(origin), scene.CurrentFrame);
+        Assert.Equal(1, world.Steps);
+        scene.Advance(tick - 4 * quarterUlp, Token);
+        Assert.Equal(2, world.Steps);
+        Assert.Equal(-1, Assert.Single(world.Bodies).Velocity.Y);
+    }
+
     [Fact]
     public void CoupledClothChecksTheFullRealtimeDeltaBeforeTouchingTheWorld()
     {
@@ -484,6 +530,14 @@ public sealed class RealtimeSceneClockTests
         var held = session.Advance(1d / 30, Token);
         Assert.Equal(4, Assert.Single(world.Bodies).Velocity.X);
         Assert.InRange(MathF.Abs(held.Surface.Snapshot.Vertices[0].Position.X - 26f / 120), 0, 1e-6f);
+
+        session.Seek(0, Token);
+        session.StabilizePhysicsAtCurrentFrame(1, Token);
+        Assert.Equal(0, Assert.Single(world.Bodies).Velocity.X);
+        session.Advance(.064, Token);
+        session.Advance(2d / 30 - .064, Token);
+        Assert.Equal(2, session.CurrentFrame);
+        Assert.Equal(4, Assert.Single(world.Bodies).Velocity.X);
 
         // A host update can straddle the clip boundary, including an earlier fractional tick.
         session.Seek(0, Token);

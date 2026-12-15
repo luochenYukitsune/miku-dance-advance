@@ -1,5 +1,3 @@
-using Yukiori.Core;
-
 namespace Yukiori.Application;
 
 public sealed partial class SceneAnimationSession
@@ -48,38 +46,11 @@ public sealed partial class SceneAnimationSession
         if (entries[index].Clock is not null) ChangeActorClock(index, null, cancellationToken);
     }
 
-    // Keep both the product and addition errors. Reconstructing the remainder from the
-    // difference of two published frames can lose the low bits again at a discrete key.
-    private OriginalFrameScene AdvanceActorClocks(double elapsedSeconds, CancellationToken token)
-    {
-        if (elapsedSeconds == 0) return published;
-        double delta = elapsedSeconds * FramesPerSecond;
-        double productError = Math.FusedMultiplyAdd(elapsedSeconds, FramesPerSecond, -delta);
-        var (frame, sumError) = TwoSum(CurrentFrame, delta);
-        var (target, remainder) = TwoSum(frame, sourceFrameCorrection + (sumError + productError));
-        if (target > uint.MaxValue) throw new ArgumentOutOfRangeException(nameof(elapsedSeconds));
-        if (target == CurrentFrame)
-        {
-            sourceFrameCorrection = remainder;
-            return published;
-        }
-        return EvaluateIndependent((Entry[])entries.Clone(), target, elapsedSeconds, false, token, remainder);
-
-        static (double Sum, double Error) TwoSum(double a, double b)
-        {
-            double sum = a + b;
-            double part = sum - a;
-            return (sum, (a - (sum - part)) + (b - part));
-        }
-    }
-
     private void ChangeActorClock(int index, ActorClock? clock, CancellationToken token)
     {
         var next = (Entry[])entries.Clone();
         next[index] = next[index] with { Clock = clock };
         // Resample at the exact scene time, even when it is fractional or the old pose was held.
-        bool wasIndependent = HasActorClocks;
-        EvaluateIndependent(next, CurrentFrame, 0, reset: false, token);
-        if (!wasIndependent || !HasActorClocks) sourceFrameCorrection = 0;
+        EvaluateIndependent(next, CurrentFrame, 0, reset: false, token, sourceFrameCorrection);
     }
 }

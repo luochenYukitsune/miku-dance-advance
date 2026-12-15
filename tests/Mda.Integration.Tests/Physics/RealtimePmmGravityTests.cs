@@ -22,6 +22,7 @@ public sealed class RealtimePmmGravityTests
         Check(.75 - .00001, -19.9999f);
         Check(.625, -18.75f);
         Check(Math.BitDecrement(.75), -17.5f);
+        Check(Math.BitIncrement(.75), -17.5f);
 
         void Check(double start, float gravity)
             => AssertFall(backend, shared, start, [gravity, gravity], [1d / 120, 1d / 120]);
@@ -34,9 +35,11 @@ public sealed class RealtimePmmGravityTests
     [InlineData(ProjectPhysicsBackend.Bullet, true)]
     public void SubstepDisplaysDoNotAdvanceTheNoiseTrack(ProjectPhysicsBackend backend, bool shared)
     {
-        // Ten 300 Hz updates cross four physical ticks but leave the display one ULP before frame 1.
-        AssertFall(backend, shared, 0, [-12.5f, -15, -17.5f, -17.5f, -17.5f],
-            [.. Enumerable.Repeat(1d / 300, 10), 1d / 120]);
+        // Four physical ticks, with the displayed time at the key and on either side.
+        const double step = 1d / 300;
+        foreach (double interval in new[] { step, Math.BitDecrement(step), Math.BitIncrement(step) })
+            AssertFall(backend, shared, 0, [-12.5f, -15, -17.5f, -17.5f, -17.5f],
+                [.. Enumerable.Repeat(interval, 10), 1d / 120]);
     }
 
     [Theory]
@@ -129,12 +132,10 @@ public sealed class RealtimePmmGravityTests
         {
             using var scene = CreateScene(model, backend, shared, start, out var world);
             Assert.Equal(shared, scene.UsesSharedPhysicsWorld);
-            double display = start;
-            foreach (double seconds in updates)
+            for (int i = 0; i < updates.Length; i++)
             {
-                scene.Advance(seconds, token);
-                display += seconds * 30;
-                Assert.Equal(display, scene.CurrentFrame);
+                scene.Advance(updates[i], token);
+                Assert.Equal(ExpectedFrame(start, updates.Take(i + 1)), scene.CurrentFrame);
             }
             Assert.Equal(gravity.Select(g => new Vector3(0, g, 0)), world.GravitySteps);
             float body = world.GetBodyWorldTransform(0).M42;

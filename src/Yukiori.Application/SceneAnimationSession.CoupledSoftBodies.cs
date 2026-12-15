@@ -43,7 +43,7 @@ public sealed partial class SceneAnimationSession
         controlledStatuses.Clear(); controlledStatuses.AddRange(candidate.controlledStatuses);
         controlNoise = candidate.controlNoise; controlSample = candidate.controlSample;
         controlSampleFrame = candidate.controlSampleFrame; currentControlGravity = candidate.currentControlGravity;
-        PublishClock(candidate.CurrentFrame, 0, reset: true); DurationFrames = candidate.DurationFrames; ClearFault();
+        PublishClock(candidate.CurrentFrame, 0); DurationFrames = candidate.DurationFrames; ClearFault();
         // Ownership has moved to this session; the temporary wrapper must not dispose transferred content.
         candidate.disposed = true;
         foreach (var entry in oldEntries) Release(entry);
