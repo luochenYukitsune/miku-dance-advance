@@ -148,6 +148,74 @@ public sealed class SceneActorClockTests
         Pose(split, origin + unit, 1, 8);
     }
 
+    [Theory]
+    [InlineData(5, .135, false)]
+    [InlineData(5, .135, true)]
+    [InlineData(1, .032, false)]
+    [InlineData(1, .032, true)]
+    [InlineData(1, .018, false)]
+    [InlineData(1, .018, true)]
+    public void ExactSplitsReachBothActorsKeysAndPositiveTimeNeverRewinds(int frame, double tail, bool cancellable)
+    {
+        var token = cancellable ? Token : CancellationToken.None;
+        double total = frame / 30d, head = total - tail;
+        Assert.Equal(total, head + tail);
+        int speed = frame == 1 ? 2 : 1;
+        foreach (double[] steps in new[] { new[] { total }, new[] { head, tail }, new[] { tail, head } })
+        {
+            using var scene = Pair();
+            scene.SetActorClock(scene.Actors[0].ObjectId, speed, 0, token);
+            foreach (double step in steps) scene.Advance(step, token);
+            Pose(scene, frame, speed * frame, frame);
+            var held = scene.Frame;
+            Assert.Same(held, scene.Advance(0, token));
+            Assert.Same(held, scene.Advance(Math.ScaleB(1d, -65), token));
+            Pose(scene, frame, speed * frame, frame);
+        }
+    }
+
+    [Fact]
+    public void AdjacentTimesRemainOnTheirOwnSideOfTheIkKey()
+    {
+        const double key = 5d / 30;
+        foreach (var (seconds, frame) in new[] {
+            (Math.BitDecrement(key), Math.BitDecrement(5d)),
+            (key, 5d),
+            (Math.BitIncrement(key), Math.BitIncrement(5d)) })
+        {
+            using var scene = Pair();
+            scene.SetActorClock(scene.Actors[0].ObjectId, 1, 0, Token);
+            scene.Advance(seconds, Token);
+            Pose(scene, frame, frame, frame);
+        }
+    }
+
+    [Fact]
+    public void EditsAndRejectedAdvancesRetainSubframeTimeButSeekAndClearStartFresh()
+    {
+        const double origin = 2147483648, unit = 1d / 2097152;
+        const double step = unit / 120;
+        using var scene = Pair(origin);
+        Guid a = scene.Actors[0].ObjectId;
+        scene.SetActorClock(a, 0, 2, Token);
+        scene.Advance(step, Token);
+        scene.SetActorClock(a, 1 / unit, 0, Token);
+        Assert.Throws<ArgumentOutOfRangeException>(() => scene.Advance(86401, Token));
+        Assert.Throws<OperationCanceledException>(() => scene.Advance(step, new CancellationToken(true)));
+        scene.Advance(step, Token);
+        Pose(scene, origin, 0, 8);
+        scene.Advance(step, Token);
+        Pose(scene, origin + unit, 1, 8);
+        scene.Seek(origin, Token);
+        scene.Advance(step, Token);
+        scene.Advance(step, Token);
+        Pose(scene, origin, 0, 8);
+        scene.ClearActorClock(a, Token);
+        scene.SetActorClock(a, 1 / unit, 0, Token);
+        scene.Advance(step, Token);
+        Pose(scene, origin, 0, 8);
+    }
+
     [Fact]
     public void BothBindingsMustBePresentAndExplicitlyNonphysical()
     {
