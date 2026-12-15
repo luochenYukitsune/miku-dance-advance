@@ -47,7 +47,7 @@ internal sealed class SeekCpu
         track = new(item.Id, model, motion);
     }
 
-    private static void Require(bool ok, string stage)
+    internal static void Require(bool ok, string stage)
     {
         if (!ok) throw new InvalidOperationException(stage);
     }
@@ -222,9 +222,9 @@ internal sealed class SeekCpu
 
     private static int Execute(string[] args)
     {
-        if (args is ["pose"])
+        if (args is ["pose" or "pair"])
         {
-            Console.WriteLine(JsonSerializer.Serialize(Pose.Check()));
+            Console.WriteLine(JsonSerializer.Serialize(args[0] == "pose" ? Pose.Check() : Pair.Check()));
             return 0;
         }
         if (args is ["report", ..]) return Report.Run(args);
@@ -232,7 +232,7 @@ internal sealed class SeekCpu
         int count = 0;
         if (!check && !(args is ["sample", "project" or "single", var n] && int.TryParse(n, out count) && count > 0))
         {
-            Console.Error.WriteLine("SeekCpu check | pose | sample project|single <positive-count>");
+            Console.Error.WriteLine("SeekCpu check | pose | pair | sample project|single <positive-count>");
             return 2;
         }
         Console.WriteLine(JsonSerializer.Serialize(new
