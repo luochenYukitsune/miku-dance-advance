@@ -357,6 +357,164 @@ public sealed class SharedCharacterPhysicsTests
         Assert.Equal(2, live.Steps.Count);
     }
 
+    public enum Membership { Keep, Remove, Rebind }
+
+    [Theory]
+    [InlineData(Membership.Keep, true)]
+    [InlineData(Membership.Keep, false)]
+    [InlineData(Membership.Remove, true)]
+    [InlineData(Membership.Remove, false)]
+    [InlineData(Membership.Rebind, true)]
+    [InlineData(Membership.Rebind, false)]
+    public void MotionMembershipPreservesMomentumAndPendingTickAfterContact(Membership membership, bool collide)
+    {
+        var stepwise = PlayMembership(membership, collide, split: true);
+        Assert.Equal(stepwise, PlayMembership(membership, collide, split: false));
+    }
+
+    private static (float A, float B) PlayMembership(Membership membership, bool collide, bool split)
+    {
+        const double h = CharacterPhysicsSession.FixedStepSeconds;
+        const float spacing = .575f;
+        var token = TestContext.Current.CancellationToken;
+        var layout = new SceneCompositionEditor();
+        const byte groupA = 2, groupB = 5;
+        var a = AddBall(layout, "a", groupA, collide ? (ushort)(1 << groupB) : (ushort)0, mass: 2, kick: 6, key: 7);
+        var b = AddBall(layout, "b", groupB, 1 << groupA, mass: 1, kick: -3, key: 6);
+        int vertexB = a.Model.Vertices.Count;
+        layout.SetTransform(b.ObjectId, new(spacing, 0, 0), Quaternion.Identity, 1);
+        var world = new ObservedWorld(ProjectPhysicsRuntime.CreateRigid(ProjectPhysicsBackend.BepuMmd, Vector3.Zero, null));
+        using var scene = new SceneAnimationSession(layout.Objects, [a, b], _ => throw new InvalidOperationException(),
+            sharedPhysicsFactory: () => world, sharedWorldGravity: Vector3.Zero, cancellationToken: token)
+            { ContinueAfterMotionEnd = true, EnableSharedActorClocks = true };
+
+        AdvanceToHalfTickAfterContact(scene, world, a.ObjectId, b.ObjectId, token);
+
+        // Three free ticks at 6/2, then an elastic impact (1,4) or masked pass-through (3,0).
+        float speedA = collide ? 1 : 3, speedB = collide ? 4 : 0;
+        var before = scene.Frame.Surface.Snapshot;
+        var oldBones = scene.GetBoneWorldMatrices(b.ObjectId);
+        float oldB = oldBones[0].M41;
+        Near(spacing + speedB * (float)h, oldB);
+        float oldA = BoneAndVertexX(a, 0);
+        Near((9 + speedA) * (float)h, oldA);
+        int oldSlotB = Assert.Single(world.AddedBodies, item => item.X == spacing).Slot;
+        if (membership != Membership.Keep)
+        {
+            scene.ClearMotion(b.ObjectId);
+            scene.Advance(0, token);
+            Assert.Equal(2, scene.Actors.Count);
+            Assert.False(scene.Actors[1].HasMotion);
+            Assert.False(scene.Actors[1].PhysicsEnabled);
+            Assert.Equal(spacing, scene.Frame.Surface.Snapshot.GetVertex(vertexB).Position.X);
+            Assert.Throws<InvalidOperationException>(() => scene.GetBoneWorldMatrices(b.ObjectId));
+            Assert.Equal(oldSlotB, Assert.Single(world.RemovedBodies));
+            Assert.Equal(oldA, BoneAndVertexX(a, 0));
+        }
+        Assert.Equal(1.125, scene.CurrentFrame);
+        Assert.Equal(7, scene.SharedPhysicsStepCount);
+        scene.Advance(h / 2, token);
+        Assert.Equal(8, scene.SharedPhysicsStepCount);
+        float startA = BoneAndVertexX(a, 0);
+        Near(oldA + speedA * (float)h, startA);
+        if (membership == Membership.Rebind)
+        {
+            scene.BindMotion(b, token);
+            Assert.Equal(1.25, scene.Actors[1].LocalFrame);
+            Assert.True(scene.Actors[1].PhysicsEnabled);
+            Assert.Equal(spacing, BoneAndVertexX(b, vertexB));
+            Assert.Equal(startA, BoneAndVertexX(a, 0));
+            Assert.Equal(8, scene.SharedPhysicsStepCount);
+        }
+        if (membership != Membership.Keep)
+            Assert.Throws<ArgumentOutOfRangeException>(() => world.GetBodyWorldTransform(oldSlotB));
+
+        if (split)
+        {
+            for (int i = 0; i < 4; i++) scene.Advance(h, token);
+        }
+        else scene.Advance(4 * h, token);
+        Assert.Equal(2.25, scene.CurrentFrame);
+        Assert.Equal(12, scene.SharedPhysicsStepCount);
+        Assert.Equal(12, world.Steps.Count);
+        Assert.Equal(1, world.ImpulseCount);
+        float endA = BoneAndVertexX(a, 0);
+        float endB = membership == Membership.Remove
+            ? scene.Frame.Surface.Snapshot.GetVertex(vertexB).Position.X
+            : BoneAndVertexX(b, vertexB);
+        if (membership == Membership.Rebind && collide)
+        {
+            // Contact redistributes momentum. Only A brings momentum into this new pair.
+            Assert.True(endB > spacing);
+            Near(2 * speedA * 4 * (float)h, 2 * (endA - startA) + (endB - spacing));
+        }
+        else
+        {
+            Near(startA + 4 * speedA * (float)h, endA);
+            Near(membership == Membership.Keep ? oldB + 5 * speedB * (float)h : spacing, endB);
+        }
+        scene.Dispose();
+        Assert.Equal(1, world.DisposeCount);
+        Assert.Equal(1, world.Initializations);
+        Assert.Equal(membership == Membership.Rebind ? 3 : 2, world.AddedBodies.Count);
+        Assert.Empty(scene.CleanupDiagnostics);
+        Assert.Equal(world.AddedBodies.Select(item => item.Slot).Order(), world.RemovedBodies.Order());
+        Assert.Equal(oldB, oldBones[0].M41);
+        Assert.Equal(oldA, before.GetVertex(0).Position.X);
+        Assert.Equal(oldB, before.GetVertex(vertexB).Position.X);
+        return (endA, endB);
+
+        float BoneAndVertexX(SceneActorMotion actor, int vertex)
+        {
+            float x = scene.GetBoneWorldMatrices(actor.ObjectId)[0].M41;
+            Assert.Equal(x, scene.Frame.Surface.Snapshot.GetVertex(vertex).Position.X);
+            return x;
+        }
+
+        static void Near(float expected, float actual) => Assert.InRange(MathF.Abs(expected - actual), 0, 1e-6f);
+    }
+
+    private static void AdvanceToHalfTickAfterContact(SceneAnimationSession scene, ObservedWorld world,
+        Guid a, Guid b, CancellationToken token)
+    {
+        const double h = CharacterPhysicsSession.FixedStepSeconds;
+        // The first tick hits A's +6 key. Release its clock before holding B's motion at .625.
+        scene.StabilizePhysicsAtCurrentFrame(3, token);
+        scene.SetActorClock(a, 4, 6, token);
+        scene.Advance(2.5 * h, token);
+        scene.ClearActorClock(a, token);
+        scene.SetActorClock(b, 0, cancellationToken: token);
+        scene.Advance(1.5 * h, token);
+        Assert.Equal(.625, scene.Actors[1].LocalFrame);
+        var held = scene.Frame;
+        var actors = scene.Actors;
+        Assert.Throws<InvalidOperationException>(() => scene.ClearMotion(b));
+        Assert.Same(held, scene.Frame);
+        Assert.Same(actors, scene.Actors);
+        Assert.Empty(world.RemovedBodies);
+        scene.ClearActorClock(b, token);
+        scene.Advance(h / 2, token);
+    }
+
+    private static SceneActorMotion AddBall(SceneCompositionEditor layout, string name, byte group, ushort mask,
+        float mass, float kick, uint key)
+    {
+        var model = FreeBall(new PmxRigidBody
+        {
+            Name = name, EnglishName = "", BoneIndex = 0, Group = group, CollisionGroup = mask,
+            Shape = PmxRigidBodyShape.Sphere, ShapeSize = new(.25f), Translation = default, Rotation = default,
+            Mass = mass, TranslationDamping = 0, RotationDamping = 0, Repulsion = 1, Friction = 0,
+            Operation = PmxRigidBodyOperation.Dynamic
+        }, kick);
+        var actor = layout.Add(name, name + ".pmx", ModelRole.Character, Rest(model));
+        return new(actor.Id, model, new VmdMotion
+        {
+            BoneKeyframes = [new() { BoneName = "root", Frame = 30 }],
+            MorphKeyframes = [new() { MorphName = "push", Frame = key - 1 },
+                new() { MorphName = "push", Frame = key, Weight = 1 }, new() { MorphName = "push", Frame = key + 1 }]
+        });
+    }
+
     private static float Separation(ProjectPhysicsBackend selected, ushort mask)
     {
         using var world = new SharedCharacterPhysicsSession(ProjectPhysicsRuntime.CreateRigid(selected, Vector3.Zero, null));
