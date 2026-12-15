@@ -5,7 +5,7 @@ from pathlib import Path
 import shutil
 from zipfile import ZipFile
 
-from assets import check_pmm_notices
+from assets import package_notices
 from offline import Dotnet, digest, read, require, save
 
 HERE = Path(__file__).resolve().parent
@@ -52,12 +52,14 @@ def produce(tool, projects, feed):
         built = tool.root / "bin" / name / "Release/net10.0" / dll
         package, = feed.glob(name + ".[0-9]*.nupkg")
         with ZipFile(package) as archive:
-            check_pmm_notices(archive)
-            require(archive.read("THIRD_PARTY_NOTICES.md") == (REPO / "THIRD_PARTY_NOTICES.md").read_bytes(),
+            notices = package_notices(archive)
+            require(notices["THIRD_PARTY_NOTICES.md"] == (REPO / "THIRD_PARTY_NOTICES.md").read_bytes(),
                     name + " packed declaration")
+            require(notices["LICENSE"] == (REPO / "LICENSE").read_bytes(), name + " packed license")
             require(archive.read("lib/net10.0/" + dll) == built.read_bytes(), name + " packed DLL")
-            for notice in project.parent.glob("LICENSE.*.txt"):
-                require(archive.read("notices/" + notice.name) == notice.read_bytes(), notice.name)
+            expected = {"notices/" + path.name: path.read_bytes() for path in project.parent.glob("LICENSE.*.txt")}
+            packed = {path: data for path, data in notices.items() if path.startswith("notices/")}
+            require(packed == expected, name + " packed notices")
             for asset in (tool.root / name).glob("*"):
                 require(archive.read("runtimes/win-x64/native/" + asset.name) == asset.read_bytes(),
                         name + " packed native asset " + asset.name)

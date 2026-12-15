@@ -126,21 +126,55 @@ def audit(tool, project, name, direct, output):
 
 # Keep the two linked originals relative to THIRD_PARTY_NOTICES.md.
 PMM_LICENSE = "third_party/nanoem-pmm/LICENSE.MIT"
+PMM_BOUNDARY = "third_party/nanoem-pmm/LICENSE.md"
 PMM_NOTICES = {
     PMM_LICENSE: "3dc45b6240fe47a018d4969a68e1a0cd44ed958955ce9985b8ac2d4022d58d2c",
-    "third_party/nanoem-pmm/LICENSE.md": "bb379cc488b532eb9acb6706d771811718ed8967dcf6a3e5e0f9783a5b1eb2e9",
+    PMM_BOUNDARY: "bb379cc488b532eb9acb6706d771811718ed8967dcf6a3e5e0f9783a5b1eb2e9",
 }
 
 
-def check_pmm_notices(package):
-    names = package.namelist()
-    require(names.count("THIRD_PARTY_NOTICES.md") == 1, "missing or duplicate notice THIRD_PARTY_NOTICES.md")
-    declaration = package.read("THIRD_PARTY_NOTICES.md")
-    section = declaration.partition(b"## nanoem PMM document component (MIT)")[2].partition(b"\n## ")[0]
+def check_pmm_links(declaration):
+    # The SDK ships one labelled notice line in the PMM section. A link elsewhere
+    # cannot stand in for either role, even when both originals are in the package.
+    heading = b"## nanoem PMM document component (MIT)"
+    lines = declaration.splitlines()
+    require(lines.count(heading) == 1, "missing notice link section")
+    section = []
+    for line in lines[lines.index(heading) + 1:]:
+        if line.startswith(b"## "):
+            break
+        if b"Full notices:" in line or b"component boundaries:" in line:
+            section.append(line)
+    full = f"- Full notices: [`{PMM_LICENSE}`]({PMM_LICENSE}), ".encode()
+    boundary = f"component boundaries: [`LICENSE.md`]({PMM_BOUNDARY}).".encode()
+    require(len(section) == 1 and section[0].startswith(full), "missing notice link " + PMM_LICENSE)
+    require(section[0] == full + boundary, "missing notice link " + PMM_BOUNDARY)
+
+
+def package_notices(package):
+    # Name lookup selects the last duplicate. Read each physical entry before
+    # collapsing identical flat copies, and never merge the linked originals.
+    unique = ("THIRD_PARTY_NOTICES.md", *PMM_NOTICES)
+    notices = {}
+    for entry in package.infolist():
+        name = entry.filename
+        if name in unique:
+            require(name not in notices, "missing or duplicate notice " + name)
+        elif name != "LICENSE" and not (name.startswith("notices/LICENSE.") and name.endswith(".txt")):
+            continue
+        data = package.read(entry)
+        require(name not in notices or notices[name] == data, "conflicting notice " + name)
+        notices[name] = data
+
+    for name in ("LICENSE", *unique):
+        require(name in notices, "missing or duplicate notice " + name)
     for path, expected in PMM_NOTICES.items():
-        require(names.count(path) == 1, "missing or duplicate notice " + path)
-        require(hashlib.sha256(package.read(path)).hexdigest() == expected, "wrong notice " + path)
-        require(f"]({path})".encode() in section, "missing notice link " + path)
+        require(hashlib.sha256(notices[path]).hexdigest() == expected, "wrong notice " + path)
+    check_pmm_links(notices["THIRD_PARTY_NOTICES.md"])
+    legacy = "notices/LICENSE.Nanoem.txt"
+    if legacy in notices:
+        require(notices[legacy] == notices[PMM_LICENSE], "conflicting notice " + legacy)
+    return notices
 
 
 def copy_notices(feed, packages, target):
@@ -148,16 +182,10 @@ def copy_notices(feed, packages, target):
         if not key.startswith("Yukiori."):
             continue
         with ZipFile(feed / (key.replace("/", ".") + ".nupkg")) as package:
-            check_pmm_notices(package)
-            names = ["LICENSE", "THIRD_PARTY_NOTICES.md", *PMM_NOTICES]
-            names.extend(n for n in package.namelist() if n.startswith("notices/LICENSE.") and n.endswith(".txt"))
-            for name in names:
-                file = target / (name if name in PMM_NOTICES else Path(name).name)
-                data = package.read(name)
-                if name == "notices/LICENSE.Nanoem.txt":
-                    require(data == package.read(PMM_LICENSE),
-                            "conflicting notice " + name)
-                if name in PMM_NOTICES:
-                    file.parent.mkdir(parents=True, exist_ok=True)
-                require(not file.exists() or file.read_bytes() == data, "conflicting notice " + name)
-                file.write_bytes(data)
+            notices = package_notices(package)
+        for name, data in notices.items():
+            file = target / (name if name in PMM_NOTICES else Path(name).name)
+            if name in PMM_NOTICES:
+                file.parent.mkdir(parents=True, exist_ok=True)
+            require(not file.exists() or file.read_bytes() == data, "conflicting notice " + name)
+            file.write_bytes(data)
