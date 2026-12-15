@@ -52,7 +52,7 @@ public sealed partial class SceneAnimationSession
         var next = (Entry[])entries.Clone();
         try
         {
-            var pose = controller.PreviewInteractiveBones(Math.Min(CurrentFrame, controller.DurationFrames),
+            var pose = controller.PreviewInteractiveBones(entry.MotionFrame(CurrentFrame),
                 elapsedSeconds, captured, motion.IkEnabled, motion.MorphsEnabled);
             next[index] = entry with { LocalFrame = SharedLocalFrame(entry, pose) };
             OriginalFrameScene composed;

@@ -19,14 +19,15 @@ public sealed partial class SceneAnimationSession
         else
         {
             var motion = entry.Motion ?? throw new InvalidOperationException("A material controller requires its owned motion.");
-            double local = Math.Min(CurrentFrame, controller.DurationFrames);
+            double local = entry.MotionFrame(CurrentFrame);
             bool pending = previewLeaves.TryGetValue(objectId, out double pendingFrame);
             if (pending && pendingFrame != local)
                 throw new InvalidOperationException("Material inputs do not match the accepted preview leaf clock.");
             var captured = controller.CaptureMaterialPreparation(local, motion.MorphsEnabled, pending);
             var prepared = captured.Prepared;
             result = new(objectId, CurrentFrame, local, captured.Visible, prepared.Surface, prepared.Outline,
-                PmxOriginalFrameAdapter.FromEvaluatedMaterials(motion.Model, prepared.Surface, prepared.Outline));
+                PmxOriginalFrameAdapter.FromEvaluatedMaterials(motion.Model, prepared.Surface, prepared.Outline),
+                independentClock: entry.Clock is not null);
         }
         cancellationToken.ThrowIfCancellationRequested();
         return result;
@@ -138,7 +139,7 @@ public sealed partial class SceneAnimationSession
             controller.BoneWorldMatrices,
             controller.OutsideParents,
             controller.EvaluatedMorphWeights,
-            controller.EvaluateIkOverridesAt(CurrentFrame));
+            controller.EvaluateIkOverridesAt(entry.MotionFrame(CurrentFrame)));
         return true;
     }
 
