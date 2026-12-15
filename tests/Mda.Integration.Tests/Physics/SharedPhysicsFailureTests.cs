@@ -45,6 +45,13 @@ public sealed class SharedPhysicsFailureTests
 
     [Fact]
     public void FailedAddRollbackCannotLeaveUnownedBodiesInAHealthyWorld()
+        => CheckFailedJointAdd(includeUnrelatedBody: true);
+
+    [Fact]
+    public void FailedJointAddLeavesBothUncertainEndpointsForWholeReset()
+        => CheckFailedJointAdd(includeUnrelatedBody: false);
+
+    private static void CheckFailedJointAdd(bool includeUnrelatedBody)
     {
         var backend = new FaultInjectingBackend();
         using var world = new SharedCharacterPhysicsSession(backend);
@@ -53,8 +60,21 @@ public sealed class SharedPhysicsFailureTests
         backend.FailNextAddJoint = true;
         backend.FailNextRemoveBody = true;
 
-        Assert.Throws<IOException>(() => world.AddActor(Guid.NewGuid(), Definition(withJoint: true),
+        var candidate = Definition(withJoint: true);
+        if (includeUnrelatedBody)
+            candidate = new(candidate.Bones, [.. candidate.Bodies, candidate.Bodies[0]], candidate.Joints);
+
+        var error = Assert.Throws<IOException>(() => world.AddActor(Guid.NewGuid(), candidate,
             Matrix4x4.CreateTranslation(20, 0, 0), [Matrix4x4.Identity]));
+        Assert.Equal("Injected joint allocation failure.", error.Message);
+        // Neither endpoint may be removed. Only an independent third slot can consume the fault.
+        Assert.Equal(!includeUnrelatedBody, backend.FailNextRemoveBody);
+        Assert.Equal(includeUnrelatedBody ? 4 : 3, backend.LiveBodyCount);
+        if (includeUnrelatedBody)
+            Assert.Equal("Injected body removal failure.",
+                Assert.IsType<IOException>(error.Data["Physics.CleanupException"]).Message);
+        else
+            Assert.False(error.Data.Contains("Physics.CleanupException"));
 
         Assert.True(world.IsFaulted);
         Assert.Single(world.ActorIds);
@@ -69,6 +89,10 @@ public sealed class SharedPhysicsFailureTests
         Assert.Equal(0, backend.LiveJointCount);
         Assert.Single(world.Step([new(retained, [Matrix4x4.Identity])]));
         Assert.Equal(1, backend.StepCalls);
+
+        // Initialize resets the solver, but the injector remains armed until a real removal.
+        if (!includeUnrelatedBody)
+            Assert.Equal("Injected body removal failure.", Assert.Throws<IOException>(world.Dispose).Message);
     }
 
     [Theory]
