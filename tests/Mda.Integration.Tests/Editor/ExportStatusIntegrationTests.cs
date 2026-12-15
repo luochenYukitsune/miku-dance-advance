@@ -14,9 +14,8 @@ using Xunit;
 namespace Mda.Integration.Tests;
 
 [Collection(QualityLoadingCollection.Name)]
-public sealed class ExportStatusIntegrationTests : IAsyncDisposable
+public sealed class ExportStatusIntegrationTests
 {
-    private readonly HeadlessUnitTestSession session = HeadlessTestHost.Start(QualityLoadingAppBuilder.BuildAvaloniaApp);
     private static CancellationToken Token => TestContext.Current.CancellationToken;
     private const BindingFlags Instance = BindingFlags.NonPublic | BindingFlags.Instance;
 
@@ -25,41 +24,145 @@ public sealed class ExportStatusIntegrationTests : IAsyncDisposable
     [InlineData("failure")]
     [InlineData("cancel")]
     public async Task ProductionWindowRetainsEveryOutcomeAfterCleanupAndRestoresLivePreview(string outcome)
-        => await session.Dispatch(async () =>
+    {
+        var engine = new TestEngine(outcome);
+        var cleanup = new FixtureCleanup();
+        await RunHeadlessAsync(() => CheckWindowAsync(outcome, engine, cleanup),
+            engine.Renderer.Release, cleanup, Token);
+    }
+
+    [Fact]
+    public async Task CancelledDispatchWaitKeepsSessionAliveThroughRendererDisposal()
+    {
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(Token);
+        var engine = new TestEngine("cancel");
+        var renderer = engine.Renderer;
+        bool returned = false;
+        var error = await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            RunHeadlessAsync(async () =>
+            {
+                var camera = new PmmCameraPose(new(0, 10, 0), Vector3.Zero, -45, 30, true).CreateCamera();
+                using var shell = new EditorShellViewModel(camera, null, engine);
+                await using var lease = await shell.Workspace.RenderCleanup.EnterExportAsync(Token);
+                var disposal = renderer.DisposeAsync();
+                stop.Cancel();
+                await disposal;
+                Dispatcher.UIThread.VerifyAccess();
+                returned = true;
+            }, renderer.Release, new FixtureCleanup(), stop.Token));
+
+        Assert.Equal(stop.Token, error.CancellationToken);
+        Assert.True(returned);
+        Assert.True(renderer.ReleaseCapture.Task.IsCompletedSuccessfully);
+        Assert.True(renderer.ReleaseDispose.Task.IsCompletedSuccessfully);
+        Assert.Equal(1, renderer.Disposals);
+        Assert.Empty(Assert.IsType<List<Exception>>(error.Data["FixtureCleanupErrors"]));
+    }
+
+    [Fact]
+    public async Task PreCancelledDispatchNeverRunsTheBody()
+    {
+        using var stop = new CancellationTokenSource();
+        stop.Cancel();
+        bool invoked = false;
+        var error = await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            RunHeadlessAsync(() => { invoked = true; return Task.CompletedTask; },
+                () => invoked = true, new FixtureCleanup(), stop.Token));
+        Assert.Equal(stop.Token, error.CancellationToken);
+        Assert.False(invoked);
+    }
+
+    [Fact]
+    public async Task CleanupPreservesFirstThrowSiteAndOrderedSecondaryFailures()
+    {
+        var cleanup = new FixtureCleanup();
+        var original = new InvalidOperationException();
+        var late = new IOException();
+        var close = new IOException();
+        static void Fail(Exception error) => throw error;
+        try { Fail(original); }
+        catch (Exception error) { cleanup.Record("body", error); }
+        string? originalStack = original.StackTrace;
+        var thrown = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            cleanup.FinishAsync(Task.FromException(late), () => throw close));
+        Assert.Same(original, thrown);
+        Assert.Contains(originalStack!, thrown.StackTrace!);
+        Assert.Equal([late, close], Assert.IsType<List<Exception>>(thrown.Data["FixtureCleanupErrors"]));
+
+        var only = new FixtureCleanup();
+        Assert.Same(close, await Assert.ThrowsAsync<IOException>(() =>
+            only.FinishAsync(Task.CompletedTask, () => throw close)));
+    }
+
+    private static async Task RunHeadlessAsync(Func<Task> body, Action release, FixtureCleanup cleanup,
+        CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        var session = HeadlessTestHost.Start(QualityLoadingAppBuilder.BuildAvaloniaApp);
+        Task? dispatch = null;
+        Task? wait = null;
+        try
+        {
+            // Only cancel the observer. Dispatch owns the UI callback until it has actually returned.
+            dispatch = session.Dispatch(async () =>
+            {
+                token.ThrowIfCancellationRequested();
+                await body();
+                return true;
+            }, CancellationToken.None);
+            wait = dispatch.WaitAsync(TimeSpan.FromSeconds(40), token);
+            await wait;
+        }
+        catch (Exception error)
+        {
+            cleanup.Record($"dispatch wait {wait?.Status}, dispatch {dispatch?.Status}", error);
+            cleanup.Attempt("release renderer", release);
+        }
+        await cleanup.FinishAsync(dispatch, () => Task.Run(session.Dispose, CancellationToken.None));
+    }
+
+    private static async Task CheckWindowAsync(string outcome, TestEngine engine, FixtureCleanup cleanup)
     {
         string directory = Path.Combine(Path.GetTempPath(), "mda-export-status-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(directory);
-        var engine = new TestEngine(outcome);
-        var camera = new PmmCameraPose(new(0, 10, 0), Vector3.Zero, -45, 30, true).CreateCamera();
-        using var shell = new EditorShellViewModel(camera, null, engine);
-        var model = MorphApplicationTests.Model([]);
-        string modelPath = Path.Combine(directory, "fixture.pmx");
-        var id = shell.Workspace.AddModel(modelPath, EditorProjectWorkspace.CreateModelAsset(model, modelPath, Token), ModelRole.Prop);
-        shell.Workspace.CommitMotion(id, new VmdMotion
-        {
-            ModelName = model.Name,
-            BoneKeyframes = [new() { BoneName = "root" }, new() { BoneName = "root", Frame = 6, Translation = new(6, 0, 0) }]
-        });
-        shell.RefreshWorkspace();
-        shell.Workspace.Session!.Seek(2, Token);
-        var live = shell.Workspace.Session;
-        var pose = live.Frame;
-        var power = new RecordingPowerPlatform();
-        var window = new EditorWindow(false) { ExportDiagnosticLogRoot = Path.Combine(directory, "diagnostics"), ExportPowerPlatform = power };
-        var viewport = window.FindControl<EditorViewportHost>("SceneViewport")!;
-        viewport.IsVisible = false;
-        window.DataContext = shell;
-        window.Show();
-        string output = Path.Combine(directory, "result.png");
-        var quality = new ViewQualityOptions();
-        var request = new ExportRequest(new OfflineFramePlan(4, 3, new(30), 3, 3), quality);
-        var preset = new ViewOutputPresetDefinition("test.export-status", "Export status", new(4, 3), new(4, 3, new(30), quality));
-        var draft = new OutputSettingsDraft(preset, request, OutputMediaKind.PngImage, output, false, Vector4.One, null);
+        EditorShellViewModel? shell = null;
+        EditorWindow? window = null;
+        Task? export = null;
+        Task? wait = null;
+        string phase = "setup";
         try
         {
-            var export = (Task)typeof(EditorWindow).GetMethod("RunExportWithStatusAsync", Instance)!.Invoke(window, [shell, draft])!;
+            var camera = new PmmCameraPose(new(0, 10, 0), Vector3.Zero, -45, 30, true).CreateCamera();
+            shell = new EditorShellViewModel(camera, null, engine);
+            var model = MorphApplicationTests.Model([]);
+            string modelPath = Path.Combine(directory, "fixture.pmx");
+            var id = shell.Workspace.AddModel(modelPath, EditorProjectWorkspace.CreateModelAsset(model, modelPath, Token), ModelRole.Prop);
+            shell.Workspace.CommitMotion(id, new VmdMotion
+            {
+                ModelName = model.Name,
+                BoneKeyframes = [new() { BoneName = "root" }, new() { BoneName = "root", Frame = 6, Translation = new(6, 0, 0) }]
+            });
+            shell.RefreshWorkspace();
+            shell.Workspace.Session!.Seek(2, Token);
+            var live = shell.Workspace.Session;
+            var pose = live.Frame;
+            var power = new RecordingPowerPlatform();
+            window = new EditorWindow(false) { ExportDiagnosticLogRoot = Path.Combine(directory, "diagnostics"), ExportPowerPlatform = power };
+            var viewport = window.FindControl<EditorViewportHost>("SceneViewport")!;
+            viewport.IsVisible = false;
+            window.DataContext = shell;
+            window.Show();
+            string output = Path.Combine(directory, "result.png");
+            var quality = new ViewQualityOptions();
+            var request = new ExportRequest(new OfflineFramePlan(4, 3, new(30), 3, 3), quality);
+            var preset = new ViewOutputPresetDefinition("test.export-status", "Export status", new(4, 3), new(4, 3, new(30), quality));
+            var draft = new OutputSettingsDraft(preset, request, OutputMediaKind.PngImage, output, false, Vector4.One, null);
+            export = (Task)typeof(EditorWindow).GetMethod("RunExportWithStatusAsync", Instance)!.Invoke(window, [shell, draft])!;
             var statusWindow = Assert.Single(window.OwnedWindows.OfType<ExportRenderStatusWindow>());
-            await engine.Renderer.Entered.Task.WaitAsync(TimeSpan.FromSeconds(10), Token);
+            phase = "capture";
+            wait = engine.Renderer.Entered.Task.WaitAsync(TimeSpan.FromSeconds(10), Token);
+            await wait;
+            phase = "capture assertions";
             Assert.True(shell.IsBusy);
             Assert.True(viewport.IsSuspended);
             Assert.True(power.IsExportPolicyActive);
@@ -75,7 +178,10 @@ public sealed class ExportStatusIntegrationTests : IAsyncDisposable
                 Assert.True(statusWindow.ViewModel.IsCancellationRequested);
             }
             else engine.Renderer.ReleaseCapture.TrySetResult();
-            await engine.Renderer.DisposeEntered.Task.WaitAsync(TimeSpan.FromSeconds(10), Token);
+            phase = "renderer disposal";
+            wait = engine.Renderer.DisposeEntered.Task.WaitAsync(TimeSpan.FromSeconds(10), Token);
+            await wait;
+            phase = "renderer disposal assertions";
             Assert.True(statusWindow.ViewModel.IsRunning);
             Assert.False(statusWindow.ViewModel.CanClose);
             Assert.False(export.IsCompleted);
@@ -83,7 +189,10 @@ public sealed class ExportStatusIntegrationTests : IAsyncDisposable
             await Dispatcher.UIThread.InvokeAsync(() => heartbeat = true, DispatcherPriority.Background);
             Assert.True(heartbeat);
             engine.Renderer.ReleaseDispose.TrySetResult();
-            await export.WaitAsync(TimeSpan.FromSeconds(15), Token);
+            phase = "export";
+            wait = export.WaitAsync(TimeSpan.FromSeconds(15), Token);
+            await wait;
+            phase = "export assertions";
             Assert.True(statusWindow.IsVisible);
             Assert.True(statusWindow.ViewModel.CanClose);
             Assert.False(statusWindow.ViewModel.IsRunning);
@@ -127,28 +236,44 @@ public sealed class ExportStatusIntegrationTests : IAsyncDisposable
             statusWindow.Close();
             Assert.False(statusWindow.IsVisible);
         }
+        catch (Exception error)
+        {
+            cleanup.Record($"{phase}, wait {wait?.Status}, export {export?.Status}", error);
+            if (window is not null && export is { IsCompleted: false })
+                cleanup.Attempt("request cancellation", () =>
+                    window.OwnedWindows.OfType<ExportRenderStatusWindow>().SingleOrDefault()?.ViewModel.RequestCancellation());
+        }
         finally
         {
-            engine.Renderer.ReleaseCapture.TrySetResult();
-            engine.Renderer.ReleaseDispose.TrySetResult();
-            foreach (var child in window.OwnedWindows.ToArray())
+            engine.Renderer.Release();
+            // This continuation stays inside Dispatch, including when the outer wait has failed.
+            await cleanup.ObserveAsync("export", export);
+            if (window is not null)
             {
-                if (child is ExportRenderStatusWindow status && status.ViewModel.IsRunning) status.ViewModel.MarkCancelled();
-                child.Close();
+                cleanup.Attempt("children", () =>
+                {
+                    foreach (var child in window.OwnedWindows.ToArray())
+                        cleanup.Attempt("close child", child.Close);
+                });
+                cleanup.Attempt("detach", () => window.DataContext = null);
+                cleanup.Attempt("close window", window.Close);
+                cleanup.Attempt("dispatcher", () => Dispatcher.UIThread.RunJobs());
             }
-            window.DataContext = null;
-            window.Close();
-            Dispatcher.UIThread.RunJobs();
-            string target = Path.GetFullPath(directory);
-            string temporary = Path.GetFullPath(Path.GetTempPath()).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
-            if (!target.StartsWith(temporary, StringComparison.OrdinalIgnoreCase)
-                || !Path.GetFileName(target).StartsWith("mda-export-status-", StringComparison.Ordinal)
-                || (File.GetAttributes(target) & FileAttributes.ReparsePoint) != 0)
-                throw new InvalidOperationException("Unexpected export status fixture cleanup path.");
-            Directory.Delete(target, recursive: true);
+            if (shell is not null) cleanup.Attempt("shell", shell.Dispose);
+            cleanup.Attempt("directory", () => DeleteFixtureDirectory(directory));
         }
-        return true;
-    }, Token).WaitAsync(TimeSpan.FromSeconds(40), Token);
+    }
+
+    private static void DeleteFixtureDirectory(string directory)
+    {
+        string target = Path.GetFullPath(directory);
+        string temporary = Path.GetFullPath(Path.GetTempPath()).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
+        if (!target.StartsWith(temporary, StringComparison.OrdinalIgnoreCase)
+            || !Path.GetFileName(target).StartsWith("mda-export-status-", StringComparison.Ordinal)
+            || (File.GetAttributes(target) & FileAttributes.ReparsePoint) != 0)
+            throw new InvalidOperationException("Unexpected export status fixture cleanup path.");
+        Directory.Delete(target, recursive: true);
+    }
 
     private sealed class TestEngine(string outcome) : IEditorRenderEngine, IEditorRenderBinding
     {
@@ -170,6 +295,12 @@ public sealed class ExportStatusIntegrationTests : IAsyncDisposable
         internal TaskCompletionSource ReleaseCapture { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal TaskCompletionSource DisposeEntered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal TaskCompletionSource ReleaseDispose { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal void Release()
+        {
+            ReleaseCapture.TrySetResult();
+            ReleaseDispose.TrySetResult();
+        }
+
         internal int Disposals;
         public ViewRendererCapabilities Capabilities => new("test.export-status", 4096, 4096, true, false);
         public async ValueTask<FrameBufferLease> CaptureAsync(OfflineFrame frame, CancellationToken cancellationToken = default)
@@ -188,6 +319,4 @@ public sealed class ExportStatusIntegrationTests : IAsyncDisposable
             await ReleaseDispose.Task.ConfigureAwait(false);
         }
     }
-
-    public async ValueTask DisposeAsync() => await Task.Run(session.Dispose).ConfigureAwait(false);
 }
