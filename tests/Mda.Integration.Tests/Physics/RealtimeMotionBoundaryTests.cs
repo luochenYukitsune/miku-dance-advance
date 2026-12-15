@@ -609,6 +609,9 @@ public sealed class RealtimeMotionBoundaryTests
     }
 
     internal static PmxModel FreeBall(int boneIndex = 0, Vector3? center = null)
+        => FreeBall(Ball(boneIndex, center ?? new(0, 2, 0), PmxRigidBodyOperation.Dynamic), 1);
+
+    internal static PmxModel FreeBall(PmxRigidBody body, float push)
     {
         var source = BepuWorkflowFixture.Model();
         return new PmxModel
@@ -617,8 +620,8 @@ public sealed class RealtimeMotionBoundaryTests
             Faces = source.Faces, Materials = source.Materials, Textures = [], DisplayFrames = [], SoftBodies = [], Joints = [],
             Bones = [source.Bones[0]], Vertices = source.Vertices,
             Morphs = [new() { Name = "push", EnglishName = "", ControlPanel = 0, Type = PmxMorphType.Impulse,
-                ImpulseOffsets = [new(0, false, Vector3.UnitX, Vector3.Zero)] }],
-            RigidBodies = [Ball(boneIndex, center ?? new(0, 2, 0), PmxRigidBodyOperation.Dynamic)]
+                ImpulseOffsets = [new(0, false, new(push, 0, 0), Vector3.Zero)] }],
+            RigidBodies = [body]
         };
     }
 
@@ -694,6 +697,10 @@ public sealed class RealtimeMotionBoundaryTests
         internal List<(Vector3 Tip, float FreeX)> ContactSteps { get; } = [];
         internal List<(float Target, float Impulse)> Steps { get; } = [];
         internal int ImpulseCount { get; private set; }
+        internal List<(int Slot, float X)> AddedBodies { get; } = [];
+        internal List<int> RemovedBodies { get; } = [];
+        internal int Initializations { get; private set; }
+        internal int DisposeCount { get; private set; }
         internal int ImpulseBody { get; private set; }
         internal bool UsedBatch { get; private set; }
         public bool SupportsBatchedExecution => world is ICharacterPhysicsBatchedBackend { SupportsBatchedExecution: true };
@@ -701,12 +708,14 @@ public sealed class RealtimeMotionBoundaryTests
         public IReadOnlyList<string> Diagnostics => world.Diagnostics;
         public void Initialize(CharacterPhysicsDefinition definition, ReadOnlySpan<Matrix4x4> poses)
         {
+            Initializations++;
             world.Initialize(definition, poses);
             for (int i = 0; i < definition.Bodies.Count; i++) TrackBody(definition.Bodies[i], i);
         }
         public int AddBody(PhysicsBodyDefinition body, Matrix4x4 pose)
         {
             int index = world.AddBody(body, pose);
+            AddedBodies.Add((index, pose.M41));
             TrackBody(body, index);
             return index;
         }
@@ -718,7 +727,11 @@ public sealed class RealtimeMotionBoundaryTests
         }
         public int AddJoint(PhysicsJointDefinition joint, Matrix4x4 a, Matrix4x4 b) => world.AddJoint(joint, a, b);
         public void RemoveJoint(int index) => world.RemoveJoint(index);
-        public void RemoveBody(int index) => world.RemoveBody(index);
+        public void RemoveBody(int index)
+        {
+            world.RemoveBody(index);
+            RemovedBodies.Add(index);
+        }
         public void ResetBody(int index, Matrix4x4 pose) => world.ResetBody(index, pose);
         public void SetBodyKinematic(int index, bool kinematic) => world.SetBodyKinematic(index, kinematic);
         public void SetGravity(Vector3 value) => world.SetGravity(gravity = value);
@@ -754,6 +767,6 @@ public sealed class RealtimeMotionBoundaryTests
             if (tip is int a && free is int b)
                 ContactSteps.Add((world.GetBodyWorldTransform(a).Translation, world.GetBodyWorldTransform(b).M41));
         }
-        public void Dispose() => world.Dispose();
+        public void Dispose() { DisposeCount++; world.Dispose(); }
     }
 }
