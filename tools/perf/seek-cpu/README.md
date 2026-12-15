@@ -35,9 +35,37 @@ if ($LASTEXITCODE) { throw 'Check failed' }
 
 后端对象存活期间也能换世界。共享会话的 `ResetAll` 重新调用 `Initialize`，Bepu 在这里新建世界并释放旧世界。工具只计公开调用，内部世界的更替依据 [共享会话](../../../src/Yukiori.Physics/SharedCharacterPhysicsSession.cs) 和 [Bepu 实现](../../../src/Yukiori.Physics.Bepu/MmdBepuPhysicsBackend.cs) 判断。
 
+## 离线报告与功能验证
+
+构建后运行 `& ./tools/perf/seek-cpu/Test-Report.ps1`。脚本从 `check` 取得真实的检查行，用固定 ticks 合成 JSONL，逐例调用 `report`，不调用 `sample`。例如在 2000 Hz 下，定位序列 [18, 2, 6, 4, 10] 排序换算后是 [1, 2, 3, 5, 9] ms，均值 4，最大 9，p50、p95、p99 分别是 3、8.2、8.84。另验显式稳定化、单个零值、截断、错序、检查失败及异常退出等。合成值只检验算法。
+
+`report project|single <预期条数> <每秒 ticks> <采样退出码>` 从标准输入读取**一次**采样的完整 JSONL。路径、正整数条数与频率取自采样计划和采样机，退出码取自采样进程，不能从到手的行数倒推或补填成功。报告会在本机重做四条无计时检查，逐项核对首行检查结果、每行路径、连续序号 0 到 n−1、频率、姿态与计量字段。只接受原生路径、非负整数 ticks 及完整结尾。非零采样退出码即使有足量记录也整批拒绝。参数错误返回 2，数据或检查失败返回 1，均无报告输出。请用同版工具复核，保留原文件和退出记录，缺任一项就作废。
+
 ## 可选热进程采样
 
-只在安静环境中单进程串行运行。每次选一条路径。例如 `dotnet $probe sample project 30` 或 `dotnet $probe sample single 30`。末项是正整数样本数，示例不代表统计门槛。记录提交、CPU、供电、系统与运行时。首行是上述四组检查。再丢弃一次完整带计时预热，随后每轮用全新会话、无计数转发器，输出一行 JSON。检查退出码和行数后再使用数据，失败应丢弃整批。
+仅在安静环境中全局严格串行运行。每次选一条路径，例如 `dotnet $probe sample project 30` 或 `dotnet $probe sample single 30`。末项是正整数样本数，示例不代表统计门槛。记录提交、CPU、供电、系统与运行时。首行是四组检查。再丢弃一次完整带计时预热，随后每轮用全新会话、无计数转发器，输出一行 JSON。以下示例将进程结果与原始数据一起留存。
 
-- `seekTicks` 包围同步 Seek 调用。工程路径包含候选构建、稳定化、发布和旧会话回收。单会话的 `stabilizeTicks` 单独包围显式稳定化，中间做过姿态和顶点读取。构造、验证、推进、末次关闭和 JSON 输出均在计时区间外。
-- 毫秒数为 ticks × 1000 / frequency。按路径、阶段、版本分组，保留原始序列，可用排序后的第 ⌈p × n⌉ 项报告分位数。跨版本对照保持输入、硬件、构建、预热和样本数一致，按同一路径严格串行 ABBA。这里不测冷启动、内部各子阶段独立耗时、分配、GC、GPU 或长跑。
+```powershell
+$route = 'project'
+$n = 30
+$hz = [Diagnostics.Stopwatch]::Frequency
+$id = Join-Path $env:ModernCacheRoot ([guid]::NewGuid().ToString())
+dotnet $probe sample $route $n 1> "$id.jsonl" 2> "$id.stderr"
+$sampleExit = $LASTEXITCODE
+@{ route=$route; n=$n; hz=$hz; exitCode=$sampleExit } | ConvertTo-Json | Set-Content "$id.json" -Encoding utf8
+
+# 离线复核时，指定已保存的 $id 和同版 $probe
+$plan = Get-Content "$id.json" -Raw -Encoding utf8 | ConvertFrom-Json
+Get-Content "$id.jsonl" -Encoding utf8 | dotnet $probe report $plan.route $plan.n $plan.hz $plan.exitCode
+if ($LASTEXITCODE) { throw 'Invalid batch' }
+```
+
+成功返回 0，输出一行 JSON，包含原首行 `header`、路径、样本数、频率和各阶段的 `series`。每组 `ticks` 保持采样顺序，数组下标就是序号。只对副本换算毫秒（ticks × 1000 / frequency）和排序，保留零值和慢帧。各组分别给出样本数、均值、最大值和 p50/p95/p99，时间统计字段后缀为 `Ms`。沿用 [Playback.Percentile](../bench/Playback.cs) 的 Hyndman–Fan 第 7 型算法，在从零开始的 (n−1) × p 位置按相邻值线性插值，单样本取自身。旧的最近秩结果需从原序列重算才能并列。
+
+|报告阶段|原字段|同步调用范围|
+|---|---|---|
+|project.seek|seekTicks|工程 Seek，包括候选构建、稳定化、发布与旧会话回收|
+|single.seek|seekTicks|单会话 Seek，重建世界，尚未推进|
+|single.stabilize|stabilizeTicks|单会话显式稳定 120 步，与 Seek 之间有姿态和顶点读取|
+
+构造、验证、推进、末次关闭与 JSON 输出均在计时区间外。各阶段单列，不相加替代工程回跳。跨版本对照保持输入、硬件、构建、预热和样本数一致，按同一路径严格串行 ABBA。这里不测冷启动、内部各子阶段独立耗时、分配、GC、GPU 或长跑。
