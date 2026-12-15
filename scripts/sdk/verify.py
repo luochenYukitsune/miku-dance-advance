@@ -4,7 +4,7 @@ import os
 from pathlib import Path
 import shutil
 
-from assets import APP, BEPU, BULLET, CONTRACT, PLUGINS, RENDER, audit, copy_notices
+from assets import APP, BEPU, BULLET, CONTRACT, PLUGINS, RENDER, audit, check_notices
 from offline import Dotnet, digest, read, require, save
 
 KIT = Path(__file__).resolve().parent
@@ -67,7 +67,13 @@ def build(work, cache, name):
     tool.restore(root, file)
     tool.build(root, file)
     output = root / "bin/Release/net10.0/win-x64"
-    return output, audit(tool, root, name, direct, output)
+    checked = audit(tool, root, name, direct, output)
+    if name != HELLO:
+        publish = work / "publish" / name
+        tool.run(root, "publish", file, "-c", "Release", "--no-build", "--no-restore",
+                 "--disable-build-servers", "-p:DebugType=none", "-o", publish)
+        check_notices(tool.feed, checked["packages"], publish)
+    return output, checked
 
 
 def install_plugin(work, cache, target):
@@ -148,7 +154,7 @@ def verify(work, cache, name):
     output, checked = build(work, cache, name)
     target = work / "run" / name
     shutil.copytree(output, target)
-    copy_notices(FEED, checked["packages"], target)
+    check_notices(FEED, checked["packages"], target)
     if name == "Plugin":
         checked["plugin"] = install_plugin(work, cache, target)
     files = {p.relative_to(target).as_posix(): digest(p) for p in target.rglob("*") if p.is_file()}
