@@ -1,6 +1,6 @@
 ﻿{
     "schemaVersion":  1,
-    "generatedAtUtc":  "2026-12-15T23:54:37.7784798Z",
+    "generatedAtUtc":  "2026-12-16T08:17:44.3215996Z",
     "repositoryRoot":  ".",
     "productModules":  [
                            "MMD核心",
@@ -58,8 +58,8 @@
                      "cache":  "../.dev-cache"
                  },
     "coverage":  {
-                     "expectedCsharpAndProjectFiles":  1777,
-                     "indexedCsharpAndProjectFiles":  1777,
+                     "expectedCsharpAndProjectFiles":  1778,
+                     "indexedCsharpAndProjectFiles":  1778,
                      "missing":  [
 
                                  ],
@@ -67,7 +67,7 @@
 
                                ],
                      "srcCsharpAndProjectFiles":  841,
-                     "testCsharpAndProjectFiles":  918,
+                     "testCsharpAndProjectFiles":  919,
                      "sourceProjectCount":  20,
                      "testProjectCount":  11,
                      "toolProjectCount":  2,
@@ -252,7 +252,7 @@
                                                    ],
                          "purpose":  "跨模块核心、物理、效果、D3D12 GPU、App和集成测试",
                          "status":  "partial-implementation; evidence-is-scoped",
-                         "sourceAndProjectFileCount":  563,
+                         "sourceAndProjectFileCount":  564,
                          "projectReferences":  [
                                                    "src/Yukiori.Core/Yukiori.Core.csproj",
                                                    "src/Yukiori.Animation/Yukiori.Animation.csproj",
@@ -16518,6 +16518,22 @@
                       "kind":  "csharp",
                       "bytes":  14335,
                       "sha256":  "d91e914c591b830f3de862b093f0a6191d9fa88b279218c5152d16c5911e4ba5",
+                      "verificationStatus":  "evidence-is-scoped-see-current-stage"
+                  },
+                  {
+                      "path":  "tests/Mda.Integration.Tests/Physics/CoupledContactSeekTests.cs",
+                      "project":  "Mda.Integration.Tests",
+                      "role":  "test",
+                      "productModule":  null,
+                      "relatedProductModules":  [
+                                                    "MMD核心",
+                                                    "现代渲染引擎",
+                                                    "传统渲染引擎",
+                                                    "GUI"
+                                                ],
+                      "kind":  "csharp",
+                      "bytes":  11683,
+                      "sha256":  "494289e60a713f4af98d87e550111d007c937f210494d2655340c200f455fafd",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
