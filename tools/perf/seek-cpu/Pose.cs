@@ -15,9 +15,9 @@ internal static class Pose
     private const int Count = 3 * Triangles;
     private static readonly float[] Frames = [0, 1.5f, 1.5f, 4, .5f, 0];
 
-    public static object Check()
+    internal static (byte[] Pmx, byte[] Vmd) CreateInput(int triangles)
     {
-        var model = Ball.CreatePoseGrid(Triangles);
+        var model = Ball.CreatePoseGrid(triangles);
         var motion = new VmdMotion
         {
             ModelName = model.Name,
@@ -30,7 +30,12 @@ internal static class Pose
                 new() { MorphName = "lift", Frame = 4, Weight = 1 }
             ]
         };
-        byte[] pmx = PmxWriter.ToBytes(model), vmd = VmdWriter.ToBytes(motion);
+        return (PmxWriter.ToBytes(model), VmdWriter.ToBytes(motion));
+    }
+
+    public static object Check()
+    {
+        var (pmx, vmd) = CreateInput(Triangles);
         return new
         {
             mode = "pose", vertices = Count,
@@ -52,7 +57,7 @@ internal static class Pose
                      morph.Positions[0] == new Vector3(0, 0, f / 4), "Lift");
     }
 
-    private static SceneVertex Expected(int i, float f) => ExpectedVertex(i, f, i == Count - 1 ? f / 4 : 0);
+    internal static SceneVertex Expected(int i, float f, int count = Count) => ExpectedVertex(i, f, i == count - 1 ? f / 4 : 0);
 
     internal static SceneVertex ExpectedVertex(int i, float dx, float z)
     {
