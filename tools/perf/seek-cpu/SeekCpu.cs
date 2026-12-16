@@ -13,7 +13,7 @@ using Yukiori.Physics;
 using Yukiori.Physics.Bepu;
 using Yukiori.Physics.Runtime;
 
-internal sealed class SeekCpu
+internal sealed partial class SeekCpu
 {
     private const int Start = 90;
     private const int Target = 15;
@@ -187,6 +187,7 @@ internal sealed class SeekCpu
     {
         if (route == "project") Project();
         else if (route == "single") Single();
+        else if (route == "playback") Playback();
         else throw new ArgumentOutOfRangeException(nameof(route));
         if (owners != null)
         {
@@ -222,6 +223,13 @@ internal sealed class SeekCpu
 
     private static int Execute(string[] args)
     {
+        if (args is ["playback"])
+        {
+            var direct = new SeekCpu(false, false).Run("playback");
+            var tracked = new SeekCpu(true, false).Run("playback");
+            Console.WriteLine(JsonSerializer.Serialize(new { mode = "playback", direct, tracked }));
+            return 0;
+        }
         if (args is ["pose" or "pair"])
         {
             Console.WriteLine(JsonSerializer.Serialize(args[0] == "pose" ? Pose.Check() : Pair.Check()));
@@ -232,7 +240,7 @@ internal sealed class SeekCpu
         int count = 0;
         if (!check && !(args is ["sample", "project" or "single", var n] && int.TryParse(n, out count) && count > 0))
         {
-            Console.Error.WriteLine("SeekCpu check | pose | pair | sample project|single <positive-count>");
+            Console.Error.WriteLine("SeekCpu check | pose | pair | playback | sample project|single <positive-count>");
             return 2;
         }
         Console.WriteLine(JsonSerializer.Serialize(new
