@@ -4,6 +4,7 @@ using Yukiori.Formats;
 using static Mda.Integration.Tests.RealtimeMotionBoundaryTests;
 using Yukiori.Physics.Runtime;
 using Yukiori.Physics;
+using Yukiori.Physics.Bepu;
 using Yukiori.Physics.Bullet;
 using Xunit;
 
@@ -513,6 +514,151 @@ public sealed class SharedCharacterPhysicsTests
             MorphKeyframes = [new() { MorphName = "push", Frame = key - 1 },
                 new() { MorphName = "push", Frame = key, Weight = 1 }, new() { MorphName = "push", Frame = key + 1 }]
         });
+    }
+
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    public void CoupledFaceTransfersMomentumBetweenActors(bool clothAllows, bool ballAllows)
+    {
+        const byte clothGroup = 1, ballGroup = 2;
+        const float radius = .2f, margin = .01f, kick = -4;
+        const double tick = 1d / 120;
+        var token = TestContext.Current.CancellationToken;
+        Vector3[] face = [new(0, 3, -2), new(0, 0, 4), new(0, -3, -2)];
+        var cloth = FreeFace(face, clothGroup, clothAllows ? (ushort)(1 << ballGroup) : (ushort)0, margin);
+        var ball = FreeBall(new PmxRigidBody
+        {
+            Name = "ball", EnglishName = "", BoneIndex = 0, Group = ballGroup,
+            CollisionGroup = ballAllows ? (ushort)(1 << clothGroup) : (ushort)0,
+            Shape = PmxRigidBodyShape.Sphere, ShapeSize = new(radius), Translation = new(.21f, 0, 0),
+            Rotation = default, Mass = 1, TranslationDamping = 0, RotationDamping = 0,
+            Repulsion = 0, Friction = 0, Operation = PmxRigidBodyOperation.Dynamic
+        }, kick);
+        var clothActor = new EditableSceneObject(new Guid("00000000-0000-0000-0000-000000000001"), "cloth", "cloth.pmx",
+            ModelRole.Character, Rest(cloth), Vector3.Zero, Quaternion.Identity, 1);
+        var ballActor = new EditableSceneObject(new Guid("00000000-0000-0000-0000-000000000002"), "ball", "ball.pmx",
+            ModelRole.Character, Rest(ball), Vector3.Zero, Quaternion.Identity, 1);
+        var idle = new VmdMotion { BoneKeyframes = [new() { BoneName = "root", Frame = 4 }] };
+        var push = new VmdMotion { MorphKeyframes = [
+            new() { MorphName = "push" }, new() { MorphName = "push", Frame = 1, Weight = 1 }] };
+        MmdBepuPhysicsBackend? owner = null;
+        using var scene = new SceneAnimationSession([clothActor, ballActor],
+            [new(clothActor.Id, cloth, idle), new(ballActor.Id, ball, push)],
+            _ => throw new InvalidOperationException(), cancellationToken: token, initialFrame: .75,
+            sharedPhysicsFactory: () =>
+            {
+                Assert.Null(owner);
+                return owner = new MmdBepuPhysicsBackend(Vector3.Zero, groundY: null, coupledSoftBodies: true);
+            }, coupledSoftBodies: true) { ContinueAfterMotionEnd = true };
+        Assert.NotNull(owner);
+        Assert.True(owner.SupportsCoupledSoftBodies);
+        Assert.True(scene.UsesSharedPhysicsWorld);
+        bool contact = clothAllows && ballAllows;
+        ReadPose(.75, 0);
+        scene.Advance(tick / 2, token);
+        ReadPose(.875, 0);
+        var held = scene.Advance(tick / 2, token);
+        Assert.Same(held, scene.Frame);
+        var first = ReadPose(1, 1);
+        var vertices = held.Surface.Snapshot.Vertices.ToArray();
+        var bones = scene.GetBoneWorldMatrices(ballActor.Id);
+        var root = bones[0];
+        var actors = scene.Actors;
+        var states = actors.ToArray();
+
+        // Measure the tick after the last key, separately from the initial penetration correction.
+        scene.Advance(tick, token);
+        var next = ReadPose(1.25, 2);
+        double speed = (next.Ball - first.Ball) / tick;
+        double skinSpeed = (next.Skin - first.Skin) / tick;
+        if (contact)
+        {
+            // Centroid weights 1/3, three unit nodes and a unit ball: effective inverse mass 4/3.
+            // The ball gains 3 units of momentum. The face carries the opposite impulse.
+            Assert.InRange(speed, -1.005, -.995);
+            Assert.InRange(skinSpeed, -1.005, -.995);
+            double momentum = 0;
+            for (int i = 0; i < face.Length; i++)
+            {
+                Assert.True(next.Cloth[i] < first.Cloth[i]);
+                momentum += (next.Cloth[i] - first.Cloth[i]) / tick;
+            }
+            Assert.InRange(momentum, -3.01, -2.99);
+            Assert.InRange(Math.Abs(speed + momentum - kick), 0, .01);
+        }
+        else
+        {
+            Assert.InRange(Math.Abs(speed - kick), 0, 1e-5);
+            Assert.InRange(Math.Abs(skinSpeed - kick), 0, 1e-5);
+        }
+
+        scene.Dispose();
+        scene.Dispose();
+        Assert.Empty(scene.CleanupDiagnostics);
+        Assert.Throws<ObjectDisposedException>(() => scene.Frame);
+        Assert.Throws<ObjectDisposedException>(owner.ValidateJointPullSupport);
+        Assert.Equal(vertices, held.Surface.Snapshot.Vertices.ToArray());
+        Assert.Equal(root, bones[0]);
+        Assert.Equal(states, actors.ToArray());
+
+        (float Ball, float Skin, float[] Cloth) ReadPose(double frame, int step)
+        {
+            Assert.False(scene.IsFaulted);
+            Assert.Equal(frame, scene.CurrentFrame);
+            Assert.Equal(step, scene.SharedPhysicsStepCount);
+            Assert.Collection(scene.Actors,
+                actor => { Assert.Equal(clothActor.Id, actor.ObjectId); Assert.Equal(frame, actor.LocalFrame); },
+                actor => { Assert.Equal(ballActor.Id, actor.ObjectId); Assert.Equal(Math.Min(frame, 1), actor.LocalFrame); });
+            Assert.All(scene.Actors, actor => Assert.True(actor.PhysicsEnabled));
+            var points = scene.Frame.Surface.Snapshot.Vertices;
+            Assert.Equal(6, points.Length);
+            var bone = scene.GetBoneWorldMatrices(ballActor.Id)[0];
+            float x = bone.M41;
+            float skin = points[face.Length].Position.X;
+            float center = Vector3.Transform(ball.RigidBodies[0].Translation, bone).X;
+            Assert.InRange(Math.Abs(skin - x), 0, 1e-6f);
+            Assert.Equal(0f, scene.GetBoneWorldMatrices(clothActor.Id)[0].M41);
+            var nodes = new float[face.Length];
+            for (int i = 0; i < face.Length; ++i)
+            {
+                var point = points[i].Position;
+                nodes[i] = point.X;
+                if (!contact || step == 0) Assert.InRange(Vector3.Distance(point, face[i]), 0, 1e-6f);
+                else Assert.True(point.X < 0);
+            }
+            if (!contact || step == 0) Assert.InRange(Math.Abs(x - kick * step * tick), 0, 1e-6);
+            else Assert.InRange(Math.Abs(center - nodes.Average() - (radius + margin)), 0, 1e-6f);
+            TestContext.Current.TestOutputHelper?.WriteLine(FormattableString.Invariant(
+                $"frame={frame} step={step} root={x:R} skin={skin:R} center={center:R} face={nodes[0]:R},{nodes[1]:R},{nodes[2]:R}"));
+            return (x, skin, nodes);
+        }
+    }
+
+    private static PmxModel FreeFace(Vector3[] points, byte group, ushort mask, float margin)
+    {
+        var source = BepuWorkflowFixture.Model();
+        return new PmxModel
+        {
+            Header = source.Header, Name = "cloth", EnglishName = "", Comment = "", EnglishComment = "",
+            Bones = [source.Bones[0]], RigidBodies = [], Joints = [], Morphs = [], DisplayFrames = [],
+            Faces = [new(0, 1, 2)], Materials = source.Materials, Textures = [],
+            Vertices = points.Select(p => new PmxVertex
+            {
+                Position = p, Normal = Vector3.UnitX, Uv = default, AdditionalUvs = [],
+                WeightType = PmxVertexWeightType.Bdef1, BoneIndices = [0, -1, -1, -1],
+                BoneWeights = [1, 0, 0, 0], EdgeScale = 1
+            }).ToArray(),
+            SoftBodies = [new()
+            {
+                Name = "face", EnglishName = "", Type = PmxSoftBodyType.TriMesh, MaterialIndex = 0,
+                Group = group, CollisionGroup = mask, Flags = PmxSoftBodyFlags.None, BLinkLength = 2,
+                ClusterCount = 0, TotalMass = 3, CollisionMargin = margin, AeroModel = 0,
+                Config = new(1, 0, 0, 0, 0, 0, .5f, 0, 1, 1, 1, 1), ClusterConfig = new(1, .1f, .5f, .5f, .5f, .5f),
+                Iterations = new(0, 1, 0, 0), MaterialConfig = new(0, 0, 0), Anchors = [], PinVertexIndices = []
+            }]
+        };
     }
 
     private static float Separation(ProjectPhysicsBackend selected, ushort mask)

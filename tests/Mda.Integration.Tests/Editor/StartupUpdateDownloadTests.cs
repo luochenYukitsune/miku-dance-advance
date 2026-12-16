@@ -167,16 +167,224 @@ public sealed class StartupUpdateDownloadTests
     [Fact]
     public async Task DownloadTimeoutNeverOffersInstallerAndCleansPartial()
     {
-        using var fixture = new DownloadFixture();
+        var fixture = new DownloadFixture();
         fixture.Http.Content = () => new StreamContent(new BlockingStream());
-        var handler = fixture.Create(downloadTimeout: TimeSpan.FromMilliseconds(50));
+        await CheckTimeoutAsync(fixture, TestToken, TimeSpan.FromMilliseconds(50), new FixtureCleanup());
+    }
 
-        Assert.False((await handler.UpgradeAsync(Release(), cancellationToken: TestToken)
-            .WaitAsync(TimeSpan.FromSeconds(3), TestToken)).InstallerStarted);
+    [Fact]
+    public async Task LockedFileKeepsTheFileAssertionAheadOfCleanupFailures()
+    {
+        if (!OperatingSystem.IsWindows()) { Assert.Skip("Windows sharing violations are required for this check."); return; }
+        var fixture = new DownloadFixture();
+        fixture.Http.Content = () => new StreamContent(new BlockingStream());
+        await CheckHeldFileAsync(fixture, TestToken);
+        Assert.False(Directory.Exists(fixture.Directory));
+    }
 
-        fixture.AssertNoFiles();
-        Assert.Equal(0, fixture.ConsentCalls);
+    private static async Task CheckHeldFileAsync(DownloadFixture fixture, CancellationToken token)
+    {
+        Directory.CreateDirectory(fixture.Directory);
+        string path = Path.Combine(fixture.Directory, "held.partial");
+        var inner = new FixtureCleanup();
+        var cleanup = new FixtureCleanup();
+        try
+        {
+            using var reader = File.Open(path, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.Read);
+            var error = await Assert.ThrowsAsync<Xunit.Sdk.TrueException>(() =>
+                CheckTimeoutAsync(fixture, token, TimeSpan.FromMilliseconds(50), inner));
+            Assert.Contains(nameof(DownloadFixture.AssertNoFiles), error.StackTrace!);
+            var errors = Assert.IsType<List<Exception>>(error.Data["FixtureCleanupErrors"]);
+            Assert.Collection(errors, file => Assert.Equal(0x20, Assert.IsType<IOException>(file).HResult & 0xffff),
+                directory => Assert.IsType<IOException>(directory));
+            Assert.Equal(0, fixture.LaunchCalls);
+        }
+        catch (Exception error) { cleanup.Record("held file assertions", error); }
+        // xUnit can wrap the failure. Transfer ownership separately, after the reader has closed.
+        await cleanup.FinishAfterAsync(inner, () =>
+        {
+            if (!Directory.Exists(fixture.Directory)) return Task.CompletedTask;
+            cleanup.Attempt("remove held file", () => File.Delete(path));
+            cleanup.Attempt("remove fixture directory", () => Directory.Delete(fixture.Directory));
+            return Task.CompletedTask;
+        });
+    }
+
+    [Fact]
+    public async Task HeldFileReaderClosesButDirectoryWaitsForWrappedCancellation()
+    {
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(TestToken);
+        var fixture = new DownloadFixture();
+        var stream = new DeferredRead(stop);
+        fixture.Http.Content = () => new StreamContent(stream);
+        Task retirement;
+        try
+        {
+            var wrapper = await Assert.ThrowsAsync<Xunit.Sdk.ThrowsException>(() => CheckHeldFileAsync(fixture, stop.Token));
+            var cancelled = Assert.IsAssignableFrom<OperationCanceledException>(wrapper.InnerException);
+            Assert.Equal(stop.Token, cancelled.CancellationToken);
+            Assert.IsType<TimeoutException>(Assert.Single(Errors(cancelled)));
+            Assert.Empty(Errors(wrapper));
+            retirement = Assert.IsAssignableFrom<Task>(wrapper.Data["FixtureRetirement"]);
+            Assert.False(retirement.IsCompleted);
+            Assert.Equal(2, Directory.GetFiles(fixture.Directory, "*.partial").Length);
+            using var reader = File.Open(Path.Combine(fixture.Directory, "held.partial"), FileMode.Open, FileAccess.Read, FileShare.None);
+        }
+        finally { stream.Resume.TrySetResult(); }
+
+        await retirement.WaitAsync(TimeSpan.FromSeconds(3), TestToken);
+        Assert.False(Directory.Exists(fixture.Directory));
         Assert.Equal(0, fixture.LaunchCalls);
+    }
+
+    private static List<Exception> Errors(Exception error) =>
+        Assert.IsType<List<Exception>>(error.Data["FixtureCleanupErrors"]);
+
+    [Fact]
+    public async Task NestedCleanupKeepsPriorAndLateFailuresOnTheOriginalException()
+    {
+        var primary = new IOException();
+        var inner = new FixtureCleanup();
+        var outer = new FixtureCleanup();
+        var prior = new IOException();
+        var next = new IOException();
+        var late = new IOException();
+        var owner = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        inner.Record("body", primary);
+        inner.Record("previous", prior);
+        Assert.Same(primary, await Assert.ThrowsAsync<IOException>(() =>
+            inner.FinishAsync(owner.Task, () => throw late)));
+        var pending = Assert.IsAssignableFrom<Task>(primary.Data["FixtureRetirement"]);
+        try
+        {
+            outer.Record("nested", primary);
+            Assert.Same(primary, await Assert.ThrowsAsync<IOException>(() =>
+                outer.FinishAsync(Task.FromException(prior), () => throw next)));
+        }
+        finally { owner.TrySetResult(); }
+
+        await pending.WaitAsync(TimeSpan.FromSeconds(3), TestToken);
+        Assert.Collection(Errors(primary), e => Assert.Same(prior, e), e => Assert.IsType<TimeoutException>(e),
+            e => Assert.Same(next, e), e => Assert.Same(late, e));
+    }
+
+    [Fact]
+    public async Task OwnerAndReleaseKeepAllFaultsInTaskOrderWithoutFlattening()
+    {
+        var first = new IOException();
+        var second = new IOException();
+        var third = new IOException();
+        var explicitGroup = new AggregateException(first, second);
+        var cleanup = new FixtureCleanup();
+        var owner = Task.WhenAll(Task.FromException(first), Task.FromException(second));
+        var release = Task.WhenAll(Task.FromException(second), Task.FromException(third), Task.FromException(explicitGroup));
+        Assert.Same(first, await Assert.ThrowsAsync<IOException>(() => cleanup.FinishAsync(owner, () => release)));
+        Assert.Equal([second, third, explicitGroup], Errors(first));
+        Assert.Equal([first, second], explicitGroup.InnerExceptions);
+
+        var releaseOnly = new FixtureCleanup();
+        Assert.Same(second, await Assert.ThrowsAsync<IOException>(() =>
+            releaseOnly.FinishAsync(null, () => release)));
+        Assert.Equal([third, explicitGroup], Errors(second));
+    }
+
+    [Fact]
+    public async Task LateCompletionCannotReplaceWaitFailureOrReleaseFilesEarly()
+    {
+        var fixture = new DownloadFixture();
+        var cleanup = new FixtureCleanup();
+        Directory.CreateDirectory(fixture.Directory);
+        string path = Path.Combine(fixture.Directory, "pending.partial");
+        var owner = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var original = new TimeoutException();
+        cleanup.Record("wait", original);
+        int releases = 0;
+        Task finishing;
+        try
+        {
+            using var writer = File.Create(path);
+            finishing = cleanup.FinishAsync(owner.Task, () =>
+            {
+                releases++;
+                fixture.Dispose();
+                return Task.CompletedTask;
+            });
+            Assert.Equal(0, releases);
+            Assert.True(File.Exists(path));
+        }
+        finally { owner.TrySetResult(); }
+        Assert.Same(original, await Assert.ThrowsAsync<TimeoutException>(() => finishing));
+        Assert.Equal(1, releases);
+        Assert.False(Directory.Exists(fixture.Directory));
+    }
+
+    [Fact]
+    public async Task CancelledWaitLeavesThePendingHandlerInChargeOfItsPartialFile()
+    {
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(TestToken);
+        var fixture = new DownloadFixture();
+        var stream = new DeferredRead(stop);
+        fixture.Http.Content = () => new StreamContent(stream);
+        Task retirement;
+        try
+        {
+            var failure = await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+                CheckTimeoutAsync(fixture, stop.Token, TimeSpan.FromSeconds(3), new FixtureCleanup()));
+            Assert.Equal(stop.Token, failure.CancellationToken);
+            retirement = Assert.IsAssignableFrom<Task>(failure.Data["FixtureRetirement"]);
+            Assert.False(retirement.IsCompleted);
+            Assert.IsType<TimeoutException>(Assert.Single(
+                Assert.IsType<List<Exception>>(failure.Data["FixtureCleanupErrors"])));
+            Assert.Single(Directory.GetFiles(fixture.Directory, "*.partial"));
+        }
+        finally { stream.Resume.TrySetResult(); }
+
+        await retirement.WaitAsync(TimeSpan.FromSeconds(3), TestToken);
+        Assert.False(Directory.Exists(fixture.Directory));
+        Assert.Equal(0, fixture.LaunchCalls);
+    }
+
+    private sealed class DeferredRead(CancellationTokenSource stop) : UnknownLengthStream([])
+    {
+        internal TaskCompletionSource Resume { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            stop.Cancel();
+            await Resume.Task;
+            cancellationToken.ThrowIfCancellationRequested();
+            return 0;
+        }
+    }
+
+    private static async Task CheckTimeoutAsync(DownloadFixture fixture, CancellationToken token,
+        TimeSpan downloadTimeout, FixtureCleanup cleanup)
+    {
+        var stop = CancellationTokenSource.CreateLinkedTokenSource(token);
+        Task<StartupUpdateUpgradeResult>? download = null;
+        Task<StartupUpdateUpgradeResult>? wait = null;
+        try
+        {
+            var handler = fixture.Create(downloadTimeout: downloadTimeout);
+            download = handler.UpgradeAsync(Release(), cancellationToken: stop.Token);
+            wait = download.WaitAsync(TimeSpan.FromSeconds(3), token);
+            Assert.False((await wait).InstallerStarted);
+
+            fixture.AssertNoFiles();
+            Assert.Equal(0, fixture.ConsentCalls);
+            Assert.Equal(0, fixture.LaunchCalls);
+        }
+        catch (Exception error)
+        {
+            cleanup.Record($"download wait {wait?.Status}, download {download?.Status}", error);
+            if (download is { IsCompleted: false }) cleanup.Attempt("cancel download", stop.Cancel);
+        }
+        await cleanup.FinishAsync(download, () =>
+        {
+            cleanup.Attempt("token source", stop.Dispose);
+            fixture.Close(cleanup.Attempt);
+            return Task.CompletedTask;
+        });
     }
 
     [Theory]
@@ -265,12 +473,15 @@ public sealed class StartupUpdateDownloadTests
                 Directory, maximumBytes, downloadTimeout);
         internal void AssertNoFiles() => Assert.True(!System.IO.Directory.Exists(Directory) ||
             System.IO.Directory.GetFiles(Directory).Length == 0);
-        public void Dispose()
+        public void Dispose() => Close(static (_, action) => action());
+
+        internal void Close(Action<string, Action> attempt)
         {
-            Client.Dispose();
+            attempt("client", Client.Dispose);
             if (!System.IO.Directory.Exists(Directory)) return;
-            foreach (var file in System.IO.Directory.GetFiles(Directory)) File.Delete(file);
-            System.IO.Directory.Delete(Directory);
+            foreach (var file in System.IO.Directory.GetFiles(Directory))
+                attempt("file", () => File.Delete(file));
+            attempt("directory", () => System.IO.Directory.Delete(Directory));
         }
     }
 
