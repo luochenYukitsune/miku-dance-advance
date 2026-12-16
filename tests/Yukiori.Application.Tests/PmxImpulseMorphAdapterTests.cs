@@ -1,4 +1,5 @@
 using System.Numerics;
+using System.Reflection;
 using Yukiori.Animation;
 using Yukiori.Formats;
 using Xunit;
@@ -48,6 +49,8 @@ public sealed class PmxImpulseMorphAdapterTests
     [InlineData(4, 0.8f, 3)]
     [InlineData(4, 1f, 3)]
     [InlineData(4, float.MaxValue, 3)]
+    [InlineData(9, 0.7f, 6)]
+    [InlineData(9, 0.9f, 8)]
     public void FlipDiscreteSlotPartitionMatchesPmx21SpecificationAcrossSlotCounts(int slotCount, float weight, int expectedSlot)
     {
         var leaves = Enumerable.Range(0, slotCount)
@@ -62,6 +65,24 @@ public sealed class PmxImpulseMorphAdapterTests
         else
             Assert.Equal(new Vector3((expectedSlot + 1) * (10f + expectedSlot), 0, 0),
                 Assert.IsType<MorphPose>(pose).VertexDeltas[0]);
+    }
+
+    [Theory]
+    [InlineData(9, 0.7f, 6)]
+    [InlineData(9, 0.9f, 8)]
+    [InlineData(9, float.NaN, -1)]
+    [InlineData(3, float.NaN, -1)]
+    [InlineData(9, float.PositiveInfinity, 8)]
+    [InlineData(4, float.PositiveInfinity, 3)]
+    [InlineData(9, float.NegativeInfinity, -1)]
+    [InlineData(0, 0.5f, -1)]
+    public void SelectFlipSlotHandlesFloatRoundingBoundariesAndNonFiniteWeights(int optionCount, float weight, int expectedSlot)
+    {
+        var method = typeof(PmxMorphAdapter).Assembly
+            .GetType("Yukiori.Application.PmxMorphWeights", throwOnError: true)!
+            .GetMethod("SelectFlipSlot", BindingFlags.Static | BindingFlags.NonPublic)!;
+        var selectFlipSlot = method.CreateDelegate<Func<float, int, int>>();
+        Assert.Equal(expectedSlot, selectFlipSlot(weight, optionCount));
     }
 
     [Fact]

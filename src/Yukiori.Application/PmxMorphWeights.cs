@@ -145,10 +145,10 @@ internal sealed class PmxMorphWeights
     // interval k+1 maps to slot k, and weights >= N/(N+1) clamp to the final slot N-1.
     private static int SelectFlipSlot(float weight, int optionCount)
     {
-        if (optionCount <= 0 || weight <= 0f) return -1;
-        double scaled = (double)weight * (optionCount + 1);
-        if (scaled >= optionCount) return optionCount - 1;
-        int rawIndex = (int)Math.Floor(scaled) - 1;
+        if (optionCount <= 0 || !(weight > 0f)) return -1;
+        float scaled = (optionCount + 1f) * weight;
+        if (!float.IsFinite(scaled) || scaled >= optionCount) return optionCount - 1;
+        int rawIndex = (int)MathF.Floor(scaled) - 1;
         return rawIndex <= 0 ? 0 : rawIndex;
     }
 
