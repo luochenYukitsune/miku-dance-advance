@@ -112,6 +112,115 @@ public sealed partial class FrozenConstraintTests
         }
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ActiveClothPinUsesPreviousSolveWhileOutsideParentUpdatesOnThisTick(bool attached)
+    {
+        var cloth = PinnedLeaf();
+        var parent = ImpulseParent();
+        var layout = new SceneCompositionEditor();
+        var leaf = layout.Add("cloth", "cloth.pmx", ModelRole.Character, Rest(cloth));
+        var driver = layout.Add("parent", "parent.pmx", ModelRole.Character, Rest(parent));
+        var hold = new VmdMotion { BoneKeyframes = [new() { BoneName = "root", Frame = 4 }] };
+        var push = new VmdMotion { MorphKeyframes = [
+            new() { MorphName = "push" }, new() { MorphName = "push", Frame = 1, Weight = 1 }] };
+        using var scene = new SceneAnimationSession(layout.Objects,
+            [new(leaf.Id, cloth, hold), new(driver.Id, parent, push)],
+            _ => throw new InvalidOperationException(), initialFrame: .75, cancellationToken: Token,
+            outsideParents: attached ? [new(leaf.Id, 0, driver.Id, 1, Matrix4x4.Identity)] : [],
+            sharedPhysicsFactory: () => ProjectPhysicsRuntime.CreateRigid(ProjectPhysicsBackend.BepuMmd,
+                Vector3.Zero, null, coupledSoftBodies: true),
+            sharedWorldGravity: Vector3.Zero, coupledSoftBodies: true) { ContinueAfterMotionEnd = true };
+
+        // One impulse at frame 1 accelerates the free parent to 6 / 2 units per second.
+        const float travel = 3f / 120;
+        var saved = new List<(OriginalFrameScene Frame, int Steps)>();
+        for (int half = 1; half <= 6; half++)
+        {
+            scene.Advance(1d / 240, Token);
+            int steps = half / 2;
+            double frame = .75 + half / 8d;
+            Assert.Equal(frame, scene.CurrentFrame);
+            Assert.Equal(steps, scene.SharedPhysicsStepCount);
+            Assert.Equal(Math.Min(frame, 1), scene.Actors.Single(a => a.ObjectId == driver.Id).LocalFrame);
+            Assert.Equal(frame, scene.Actors.Single(a => a.ObjectId == leaf.Id).LocalFrame);
+            var bones = scene.GetBoneWorldMatrices(driver.Id);
+            var solved = steps * travel * Vector3.UnitX;
+            CheckPosition(solved, bones[0].Translation);
+            CheckPosition(solved, bones[1].Translation);
+            CheckPosition(attached ? solved : Vector3.Zero, scene.GetBoneWorldMatrices(leaf.Id)[0].Translation);
+            CheckFrame(scene.Frame, steps);
+            if (half is 2 or 4) saved.Add((scene.Frame, steps));
+        }
+
+        scene.Dispose();
+        Assert.Empty(scene.CleanupDiagnostics);
+        foreach (var old in saved) CheckFrame(old.Frame, old.Steps);
+
+        void CheckFrame(OriginalFrameScene frame, int steps)
+        {
+            // Cloth is first in the layout. Vertex 0 follows the completed bone, while
+            // the active pin at model vertex 6 still reflects the pre-solve target.
+            var snapshot = frame.Surface.Snapshot;
+            float offset = attached ? travel : 0;
+            CheckPosition(new(steps * offset, 0, 0), snapshot.GetVertex(0).Position);
+            CheckPosition(new(Math.Max(0, steps - 1) * offset, 3, 1), snapshot.GetVertex(6).Position);
+            CheckPosition(new(steps * travel, 0, 0), snapshot.GetVertex(cloth.Vertices.Count).Position);
+        }
+
+        static void CheckPosition(Vector3 expected, Vector3 actual)
+            => Assert.InRange(Vector3.Distance(expected, actual), 0, 1e-6f);
+    }
+
+    private static PmxModel ImpulseParent()
+    {
+        var ball = FreeBall(new PmxRigidBody
+        {
+            Name = "ball", EnglishName = "", BoneIndex = 0, Group = 2, CollisionGroup = 0,
+            Shape = PmxRigidBodyShape.Sphere, ShapeSize = new(.25f), Translation = Vector3.Zero,
+            Rotation = Vector3.Zero, Mass = 2, TranslationDamping = 0, RotationDamping = 0,
+            Repulsion = 1, Friction = 0, Operation = PmxRigidBodyOperation.Dynamic
+        }, 6);
+        return new PmxModel
+        {
+            Header = ball.Header, Name = ball.Name, EnglishName = "", Comment = "", EnglishComment = "",
+            Vertices = BallVertices(Vector3.Zero, 0), Faces = ball.Faces, Materials = ball.Materials,
+            Bones = [ball.Bones[0], Bone("late", 0, after: true)], RigidBodies = ball.RigidBodies,
+            Morphs = ball.Morphs, Joints = [], SoftBodies = [], Textures = [], DisplayFrames = []
+        };
+    }
+
+    private static PmxModel PinnedLeaf()
+    {
+        var source = BepuWorkflowFixture.Model(cloth: true);
+        var settings = source.SoftBodies.Single();
+        // Leave vertex 3 unused so the cloth's node numbers cannot double as model indices.
+        Vector3[] points = [Vector3.Zero, Vector3.UnitX, Vector3.UnitY, new(99), new(0, 3, 0), new(1, 3, 0), new(0, 3, 1)];
+        var patch = new PmxSoftBody
+        {
+            Name = "patch", EnglishName = "", Type = PmxSoftBodyType.TriMesh, MaterialIndex = 1,
+            Group = 0, CollisionGroup = ushort.MaxValue, Flags = PmxSoftBodyFlags.None, BLinkLength = 2,
+            ClusterCount = 0, TotalMass = 1, CollisionMargin = .02f, AeroModel = 0,
+            Config = settings.Config, ClusterConfig = settings.ClusterConfig,
+            Iterations = settings.Iterations, MaterialConfig = settings.MaterialConfig,
+            Anchors = [], PinVertexIndices = [6]
+        };
+        return new PmxModel
+        {
+            Header = source.Header, Name = "cloth", EnglishName = "", Comment = "", EnglishComment = "",
+            Vertices = points.Select(p => new PmxVertex
+            {
+                Position = p, Normal = Vector3.UnitZ, Uv = Vector2.Zero, AdditionalUvs = [],
+                WeightType = PmxVertexWeightType.Bdef1, BoneIndices = [0, -1, -1, -1],
+                BoneWeights = [1, 0, 0, 0], EdgeScale = 1
+            }).ToArray(),
+            Faces = [new(0, 1, 2), new(4, 5, 6)], Materials = [source.Materials[0], source.Materials[0]],
+            Bones = [Bone("root")], SoftBodies = [patch], Morphs = [], RigidBodies = [], Joints = [],
+            Textures = [], DisplayFrames = []
+        };
+    }
+
     private static (PmxModel Leaf, PmxModel Parent, PmxModel Root) ChainModels() =>
         (Model([Bone("root")], 0, 0, center: new(0, 6, 0)),
          Model([Bone("root"), Bone("after", 0, after: true)], 0, 0),
