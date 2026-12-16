@@ -1,4 +1,10 @@
 ﻿#Requires -Version 5.1
+# Copyright (c) 2026 luochen Yukitsune.
+# SPDX-License-Identifier: MPL-2.0
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 <#
 .SYNOPSIS
 CI 用：整理包含现代引擎、三种超分、Classic 传统引擎与完整第三方许可文本的目录，并用 Inno Setup 编译安装程序。

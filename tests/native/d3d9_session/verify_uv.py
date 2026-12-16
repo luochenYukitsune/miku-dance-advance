@@ -1,3 +1,9 @@
+# Copyright (c) 2026 luochen Yukitsune.
+# SPDX-License-Identifier: MPL-2.0
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 """Explicit serial D3D9 UV1 pixel diagnostics. Never builds or discovers Apps.
 
 All fixture assets are tiny and original. Imports perform no IO or DLL loading.

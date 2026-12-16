@@ -1,3 +1,9 @@
+// Copyright (c) 2026 luochen Yukitsune.
+// SPDX-License-Identifier: MPL-2.0
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 // PerfBench: repeatable headless benchmark for performance plan section 5.0. One configuration per process;
 // Run-Matrix.ps1 interleaves processes, summarizes rounds and compares result directories. Usage: README.md.
 using System.Diagnostics;

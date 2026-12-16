@@ -1,3 +1,9 @@
+// Copyright (c) 2026 luochen Yukitsune.
+// SPDX-License-Identifier: MPL-2.0
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 // CPU-only FRM4/VIS5 admission. Reuse independent packet-writing helpers;
 // never load a native Session, host, GPU, HWND or user asset.
 #define main existingAccessoryFixtureMain

@@ -1,3 +1,9 @@
+# Copyright (c) 2026 luochen Yukitsune.
+# SPDX-License-Identifier: MPL-2.0
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 """Check that every native PE in a published MDA directory runs on a clean Windows 10 x64 machine.
 
 1. Every import (including delay imports) resolves beside the file or to a Windows inbox DLL. Redistributable

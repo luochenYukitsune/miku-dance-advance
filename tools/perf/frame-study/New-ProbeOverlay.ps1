@@ -1,3 +1,9 @@
+# Copyright (c) 2026 luochen Yukitsune.
+# SPDX-License-Identifier: MPL-2.0
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 # Generate an MSBuild source override in the supplied experiment directory.
 # Pass the resulting path as -p:CustomAfterMicrosoftCommonTargets=<path> to an isolated build.
 param([Parameter(Mandatory)][string]$Directory, [switch]$BatchPipe, [switch]$TraceBullet)
