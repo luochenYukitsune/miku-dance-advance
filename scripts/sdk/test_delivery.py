@@ -11,9 +11,15 @@ NOTICES = Path("Licenses/Yukiori")
 SABA = Path("third_party/saba/LICENCE.txt")
 BABYLON = Path("src/Yukiori.Animation/LICENSE.BabylonMmd.txt")
 CREDITS = Path("src/Yukiori.Physics.Bullet/LICENSE.BulletCredits.txt")
+SMAA = Path("third_party/smaa/LICENSE.txt")
+FSR1 = Path("third_party/fsr1/LICENSE.txt")
+FSR_API = Path("third_party/fsr-api/LICENSE.md")
+XESS_API = Path("third_party/xess-api/LICENSE.txt")
+DLSS_API = Path("third_party/dlss-api/LICENSE.txt")
 PMM = Path("third_party/nanoem-pmm/LICENSE.MIT")
 APP = "Yukiori.Application"
 BULLET = "Yukiori.Physics.Bullet"
+RENDER = "Yukiori.Rendering.D3D12"
 COMPONENTS = ["Core", "Animation", "Formats", "Physics", "Application"]
 HOST = b"Host license\r\n"
 
@@ -27,12 +33,18 @@ def expected_files(parts):
         links.append(BABYLON)
     if "Physics.Bullet" in parts:
         links.append(CREDITS)
+    if "Rendering.D3D12" in parts:
+        links.extend([SMAA, FSR1, FSR_API, XESS_API, DLSS_API])
     declaration = Path("THIRD_PARTY_NOTICES.md")
     files = {path: (REPO / path).read_bytes() for path in [declaration, *links]}
     for path in links:
         require(files[declaration].count(f"]({path.as_posix()})".encode()) == 1, f"broken link {path}")
     for part in parts:
         for path in (REPO / "src" / ("Yukiori." + part)).glob("LICENSE.*.txt"):
+            data = path.read_bytes()
+            require(files.setdefault(Path(path.name), data) == data, "conflicting source " + path.name)
+    if "Rendering.D3D12" in parts:
+        for path in (REPO / "tools/dxc/licenses").glob("LICENSE-*.txt"):
             data = path.read_bytes()
             require(files.setdefault(Path(path.name), data) == data, "conflicting source " + path.name)
     return files
@@ -163,6 +175,7 @@ def main():
     parser.add_argument("feed", type=Path)
     parser.add_argument("work", type=Path)
     parser.add_argument("--bullet", action="store_true")
+    parser.add_argument("--modern", action="store_true")
     args = parser.parse_args()
     work = args.work.resolve()
     cache = Path(os.environ["ModernCacheRoot"]).resolve() / "delivery"
@@ -173,6 +186,8 @@ def main():
              ("Multi", [APP, "Yukiori.Physics", "Yukiori.Animation"], COMPONENTS)]
     if args.bullet:
         cases.append(("Bullet", [APP, BULLET], [*COMPONENTS, "Physics.Bullet"]))
+    if args.modern:
+        cases.append(("Modern", [APP, RENDER], [*COMPONENTS, "Rendering.D3D12"]))
     for name, refs, parts in cases:
         exercise(Dotnet(cache / name, args.feed), work / name, refs, parts)
     for action in ("Output", "Publish"):

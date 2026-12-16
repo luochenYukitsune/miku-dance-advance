@@ -57,7 +57,13 @@ internal static class Host
             if (files.ContainsKey("Yukiori.Physics.Bullet.dll"))
                 notices.Add(root + "src/Yukiori.Physics.Bullet/LICENSE.BulletCredits.txt");
             if (files.ContainsKey("Yukiori.Rendering.D3D12.dll"))
+            {
                 notices.Add(root + "third_party/smaa/LICENSE.txt");
+                notices.Add(root + "third_party/fsr1/LICENSE.txt");
+                notices.Add(root + "third_party/fsr-api/LICENSE.md");
+                notices.Add(root + "third_party/xess-api/LICENSE.txt");
+                notices.Add(root + "third_party/dlss-api/LICENSE.txt");
+            }
             foreach (var notice in notices)
             {
                 if (files.ContainsKey(notice)) continue;

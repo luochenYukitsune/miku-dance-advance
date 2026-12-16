@@ -169,8 +169,10 @@ This is an intentional semantic adjustment, not merely compiler compatibility.
 PMA directly uses the .NET MIT-licensed `System.IO.Compression.ZipArchive` runtime
 API. OpenTimelineIO OTIOZ (Apache-2.0), glTF extension documentation, and Krita
 format documentation were inspected for packaging/versioning design only; no
-OTIO, glTF, or Krita implementation is copied or added as a dependency. Exact
-reference links and supported format limits are in `docs/PMA_FORMAT_PLAN.md`.
+OTIO, glTF, or Krita implementation is copied or added as a dependency. Current
+PMA package contracts and limits are implemented in
+`src/Yukiori.Application/Formats/PmaContracts.cs` and
+`src/Yukiori.Application/Formats/PmaProjectStore.cs`.
 
 NuGet packages retain their own licenses; exact resolved versions and content
 hashes are recorded in `artifacts/dependency-audit.json` and `packages.lock.json`.
@@ -178,20 +180,20 @@ hashes are recorded in `artifacts/dependency-audit.json` and `packages.lock.json
 ## AMD FidelityFX FSR1 spatial fallback (2026-10-22)
 
 - Upstream: https://github.com/GPUOpen-Effects/FidelityFX-FSR , commit `a21ffb8f6c13233ba336352bdff293894c706575`.
-- `third_party/fsr1/ffx_a.h` and `ffx_fsr1.h` are unchanged official FP32 shader headers; MIT, Copyright (c) 2021 Advanced Micro Devices, Inc. Full notice retained in `third_party/fsr1/LICENSE.txt`, embedded and copied with the D3D12 assembly. Exact upstream SHA256 values and source URLs: `docs/UPSCALING_OPEN_SOURCE_REUSE.md` and stage manifests.
+- `third_party/fsr1/ffx_a.h` and `ffx_fsr1.h` are unchanged official FP32 shader headers; MIT, Copyright (c) 2021 Advanced Micro Devices, Inc. Full notice retained in [`third_party/fsr1/LICENSE.txt`](third_party/fsr1/LICENSE.txt), embedded and copied with the D3D12 assembly. Upstream commit and provenance notes are recorded in `third_party/fsr1/UPSTREAM.md` (and optional vendor runtime manifests in `tools/upscaling/manifest.json` and `third_party/*-api/UPSTREAM.json`).
 - The independent C#/HLSL wrapper provides EASU and optional RCAS; this is FSR1 spatial fallback, not FSR3/4 temporal reconstruction.
 - Newer SDK signed loader/upscaler DLLs are currently an explicit external cache installation for capability/dispatch verification, not vendored FSR1 headers or an unconditional application dependency. Their component-specific terms and provenance are recorded in the current runtime stage; no blanket MIT claim applies to all vendor SDK components.
 
 ## AMD FidelityFX current API layouts (2026-10-22)
 
-The optional D3D12 runtime probe/temporal pass uses the public C API field layouts from FidelityFX SDK commit `60f4ea81909200d8542eca14dccb2628b763a9a3` (`ffx_api.h`, `ffx_api_types.h`, `ffx_api_dx12.h`, `ffx_upscale.h`). These headers carry AMD's MIT notice, Copyright (C) 2026 Advanced Micro Devices, Inc. The complete upstream component license document is retained unchanged at `third_party/fsr-api/LICENSE.md` and copied alongside build/publish outputs as `LICENSE.FidelityFXApi.md`; `UPSTREAM.json` records provenance. The signed runtime remains an explicit external installation for this milestone; no FSR4 execution is claimed on RTX2080.
+The optional D3D12 runtime probe/temporal pass uses the public C API field layouts from FidelityFX SDK commit `60f4ea81909200d8542eca14dccb2628b763a9a3` (`ffx_api.h`, `ffx_api_types.h`, `ffx_api_dx12.h`, `ffx_upscale.h`). These headers carry AMD's MIT notice, Copyright (C) 2026 Advanced Micro Devices, Inc. The complete upstream component license document is retained unchanged at [`third_party/fsr-api/LICENSE.md`](third_party/fsr-api/LICENSE.md) and copied alongside build/publish outputs as `LICENSE.FidelityFXApi.md`; `UPSTREAM.json` records provenance. The signed runtime remains an explicit external installation for this milestone; no FSR4 execution is claimed on RTX2080.
 
 
 ## Optional vendor temporal reconstruction APIs (2026-10-22)
 
 - AMD FidelityFX API: SDK2.3 loader and actual FSR provider3.1.5 on the tested RTX2080. Existing complete license/provenance remains in third_party/fsr-api. Optional binary component terms must be checked separately from MIT API headers.
-- Intel XeSS: pinned Intel/xess de0fb9c1c510661c571164e1418ceca8101dab69, bundle3.0.2; actual xessGetVersion2.0.2. Independently authored C# ABI and motion-format conversion, no Intel reconstruction implementation source copied. Full Intel Simplified Software License and provenance in third_party/xess-api, license retained in build/publish. Runtime DLL explicitly installed externally.
-- NVIDIA DLSS: pinned NVIDIA/DLSS 9981c6350dc58c0ce21f024fd65e31e851c31689. Thin native NGX C ABI bridge uses the separately licensed SDK static library and official helper headers during an optional external build. Full NVIDIA RTX SDK LICENSE in third_party/dlss-api, retained alongside output. No DLSS algorithm source or runtime DLL is vendored. Managed ABI and native syntax checks do not establish native linking or actual device execution.
+- Intel XeSS: pinned Intel/xess de0fb9c1c510661c571164e1418ceca8101dab69, bundle3.0.2; actual xessGetVersion2.0.2. Independently authored C# ABI and motion-format conversion, no Intel reconstruction implementation source copied. Full Intel Simplified Software License in [`third_party/xess-api/LICENSE.txt`](third_party/xess-api/LICENSE.txt) and provenance in `third_party/xess-api/UPSTREAM.json`, license retained in build/publish. Runtime DLL explicitly installed externally.
+- NVIDIA DLSS: pinned NVIDIA/DLSS 9981c6350dc58c0ce21f024fd65e31e851c31689. Thin native NGX C ABI bridge uses the separately licensed SDK static library and official helper headers during an optional external build. Full NVIDIA RTX SDK LICENSE in [`third_party/dlss-api/LICENSE.txt`](third_party/dlss-api/LICENSE.txt) (provenance in `third_party/dlss-api/UPSTREAM.json`), retained alongside output. No DLSS algorithm source or runtime DLL is vendored. Managed ABI and native syntax checks do not establish native linking or actual device execution.
 
 ## MikkTSpace (optional native tangent generator)
 

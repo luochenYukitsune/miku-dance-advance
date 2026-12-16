@@ -123,12 +123,8 @@ internal sealed partial class EditorAboutWindow : Window
             }
         }
 
-        void AddEmbedded(string name, string asset)
-        {
-            string filename = Path.GetFileName(asset);
-            if (notices.Any(notice => StringComparer.OrdinalIgnoreCase.Equals(Path.GetFileName(notice.Name), filename))) return;
+        void AddEmbedded(string name, string asset) =>
             notices.Add(new(name, () => AssetLoader.Open(new Uri("avares://Mda.App/" + asset))));
-        }
     }
 
     private static bool IsLicenseText(string path)
