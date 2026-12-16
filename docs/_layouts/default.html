@@ -175,7 +175,7 @@
         {% endfor %}
       {% endfor %}
 
-      {% if current_url != '/' and (prev_item or next_item) %}
+      {% if current_url != '/' %}{% if prev_item or next_item %}
         <nav class="doc-pager" aria-label="上下篇导航">
           {% if prev_item %}
             <a class="pager-card pager-prev" href="{{ prev_item.url | relative_url }}">
@@ -192,7 +192,7 @@
             </a>
           {% endif %}
         </nav>
-      {% endif %}
+      {% endif %}{% endif %}
 
       <footer class="doc-footer">
         <span>MDA (MikuDanceAdvance) 使用文档 · 采用 AGPL-3.0-only 开源协议</span>

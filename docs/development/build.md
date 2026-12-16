@@ -4,15 +4,19 @@ title: 从源码构建
 
 # 从源码构建 MikuDance Advance
 
-如果只是日常使用软件，直接前往 [GitHub Releases](https://github.com/luochenYukitsune/miku-dance-advance/releases) 下载 `MDA-<版本>-win-x64-setup.exe` 安装即可，不需要自己编译。本文面向准备阅读、修改源码或在本地构建与测试 MDA 的开发者。
+本文面向准备阅读、修改源码，或在本地编译、测试与打包的开发者。同一个仓库共用根解决方案 **`Yukiori.slnx`**，包含两层内容：**Yukiori 运行时与共享库**（`Yukiori.*`）以及构建在其上的 **MDA 桌面编辑器**（`Mda.*`，入口程序 `Mda.App.exe`）。
+
+按你的目的选最快入口：
+
+- **日常做动画出片**：不需要自己编译，直接前往 [GitHub Releases](https://github.com/luochenYukitsune/miku-dance-advance/releases) 下载 `MDA-<版本>-win-x64-setup.exe` 安装，跟着[做出第一段动画](../guide/first-animation.md)上手即可。
+- **把 PMX/VMD 单角色接入你自己的 `.NET 10` 程序**：先按本文完成锁定还原，再直接跟着[用 Yukiori 接入第一个角色](first-character.md)打包本地单角色 SDK 并跑通独立消费示例（底层脚本说明见 [scripts/sdk/README.md](https://github.com/luochenYukitsune/miku-dance-advance/blob/main/scripts/sdk/README.md)）。
+- **给 MDA 编辑器写扩展插件**：参阅[插件开发总览（API 3）](plugins.md)。
 
 ---
 
 ## 1. 开发环境与仓库组成
 
-验证无界面的单角色本地 NuGet 包及可选物理、Modern 离屏与插件，请参阅[仓外消费示例](../../scripts/sdk/README.md)。
-
-MDA 面向 Windows x64 平台开发，托管部分使用 C# / .NET 10 与 Avalonia 11，解决方案入口为仓库根目录的 `Yukiori.slnx`，SDK 版本由 [global.json](https://github.com/luochenYukitsune/miku-dance-advance/blob/main/global.json) 固定为 `.NET SDK 10.0.102`。
+MDA 面向 Windows x64 平台开发，托管部分使用 C# / .NET 10 与 Avalonia 11，解决方案入口为仓库根目录的 `Yukiori.slnx`，SDK 版本由 [global.json](https://github.com/luochenYukitsune/miku-dance-advance/blob/main/global.json) 指定为 `.NET SDK 10.0.102`（`rollForward: latestPatch`，允许自动前滚至同特性带的更新补丁）。
 
 公开源码仓库包含：
 
@@ -44,7 +48,7 @@ MDA 面向 Windows x64 平台开发，托管部分使用 C# / .NET 10 与 Avalon
 ./scripts/dotnet.ps1 -DotNetArguments @('build','Yukiori.slnx','-c','Release','--no-restore')
 ```
 
-首次 `restore` 需要联网访问 NuGet。`scripts/dotnet.ps1` 会把包缓存、临时目录和编译输出统一放在仓库上一级的 `../.dev-cache/modern-dotnet/` 下，主程序输出路径为 `../.dev-cache/modern-dotnet/bin/Mda.App/Release/net10.0/`。构建或自包含发布 `Mda.App` 时，会自动编译三套官方随附画风插件并暂存到输出目录的 `plugins/<plugin-id>/`（仅含 `mda-plugin.json`、插件 `.dll` 与 `.deps.json`，不附带重复的 `Yukiori.Plugins.Contracts.dll`）。
+首次 `restore` 需要联网访问 NuGet。`scripts/dotnet.ps1` 会把包缓存、临时目录和编译输出统一放在仓库上一级的 `../.dev-cache/modern-dotnet/` 下（默认 NuGet 包缓存位于 `../.dev-cache/modern-dotnet/packages`，自定义 `ModernCacheRoot` 时位于 `<ModernCacheRoot>/packages`），主程序输出路径为 `../.dev-cache/modern-dotnet/bin/Mda.App/Release/net10.0/`。构建或自包含发布 `Mda.App` 时，会自动编译三套官方随附画风插件并暂存到输出目录的 `plugins/<plugin-id>/`（仅含 `mda-plugin.json`、插件 `.dll` 与 `.deps.json`，不附带重复的 `Yukiori.Plugins.Contracts.dll`）。
 
 三个官方 API 3 示例插件可单独发布打包：
 
@@ -142,6 +146,6 @@ python scripts/build-bullet-soft.py --compiler <path-to-zig>/zig.exe --output ..
 
 修改源码或分发构建产物前，请查阅仓库根目录下的许可与声明文件：
 
-- [LICENSE](https://github.com/luochenYukitsune/miku-dance-advance/blob/main/LICENSE)（原创代码采用 AGPL-3.0-only）
-- [LICENSING.md](https://github.com/luochenYukitsune/miku-dance-advance/blob/main/LICENSING.md)（原创代码与第三方组件的许可边界说明）
-- [THIRD_PARTY_NOTICES.md](https://github.com/luochenYukitsune/miku-dance-advance/blob/main/THIRD_PARTY_NOTICES.md)（第三方开源库声明）
+- [LICENSE](https://github.com/luochenYukitsune/miku-dance-advance/blob/main/LICENSE)（原创代码与文档采用 AGPL-3.0-only）
+- [LICENSING.md](https://github.com/luochenYukitsune/miku-dance-advance/blob/main/LICENSING.md)（原创代码、文档与第三方组件的许可边界说明）
+- [THIRD_PARTY_NOTICES.md](https://github.com/luochenYukitsune/miku-dance-advance/blob/main/THIRD_PARTY_NOTICES.md)（第三方组件许可与声明）
