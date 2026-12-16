@@ -128,6 +128,6 @@
 ## 特别鸣谢与开源许可
 
 - **特别鸣谢**：浅忆QanYi（[LyaQanYi (浅忆QanYi)](https://github.com/LyaQanYi)）为本项目提供技术支持。
-- **许可说明**：原创代码与文档采用 **AGPL-3.0-only** 许可（详见 [LICENSE](LICENSE) 与 [LICENSING.md](LICENSING.md)）；第三方组件各自保留其原有许可条款（详见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)）；你导入的模型、动作、音频和贴图权利归原作者或权利人所有。
+- **许可说明**：原创代码与文档采用标准 **MPL-2.0** 许可（不附 Exhibit B；历史已发布版本维持 AGPL-3.0-only，详见 [LICENSE](LICENSE) 与 [LICENSING.md](LICENSING.md)）；第三方组件各自保留其原有许可条款（详见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)）；你导入的模型、动作、音频和贴图权利归原作者或权利人所有。
 
 Copyright (c) 2026 luochen Yukitsune

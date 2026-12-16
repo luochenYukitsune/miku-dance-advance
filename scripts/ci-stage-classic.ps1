@@ -238,7 +238,7 @@ $provenance = [ordered]@{
         id = 'Microsoft.DXSDK.D3DX'
         version = '9.29.952.8'
         packageSha256 = $expectedDxPkgHash
-        license = 'Microsoft proprietary; excluded from project AGPL license'
+        license = 'Microsoft proprietary; excluded from project MPL-2.0 license'
         licenseAcceptanceRequired = $true
     }
 }

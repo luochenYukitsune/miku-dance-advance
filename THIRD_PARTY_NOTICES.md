@@ -1,6 +1,6 @@
 ﻿# Third-party notices
 
-MDA's original contributions use AGPL-3.0-only; this does not replace any license below. See [LICENSING.md](LICENSING.md) and [LICENSE](LICENSE). Third-party portions and their copyright notices remain under their original terms.
+MDA's original contributions use MPL-2.0; this does not replace any license below. See [LICENSING.md](LICENSING.md) and [LICENSE](LICENSE). Third-party portions and their copyright notices remain under their original terms.
 
 ## Documentation website
 
