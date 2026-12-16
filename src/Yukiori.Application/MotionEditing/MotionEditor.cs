@@ -101,20 +101,7 @@ public sealed class MotionEditor
         {
             if (!selected.Contains(KeyframeAddress.Bone(key.BoneName, key.Frame))) return key;
             byte[] bytes = key.Interpolation.ToArray();
-            byte[] values = [curve.X1, curve.Y1, curve.X2, curve.Y2];
-            // Canonical VMD repeats progressively shifted 16-byte matrices. Original MMD reads
-            // channel c from block c, not exclusively from the first matrix (see keyframe-rea).
-            for (int coordinate = 0; coordinate < 4; coordinate++)
-                for (int block = 0; block < 4; block++)
-                {
-                    int canonical = 4 * coordinate + (int)channel;
-                    if (canonical < block) continue;
-                    int offset = 16 * block + canonical - block;
-                    // Original MMD stores its per-bone physics marker here, overlapping Z/R.x1.
-                    if (offset is 2 or 3) continue;
-                    if (bytes[offset] != values[coordinate]) changes = true;
-                    bytes[offset] = values[coordinate];
-                }
+            if (WriteVmdChannelCurve(bytes, channel, curve)) changes = true;
             return new VmdBoneKeyframe { BoneName = key.BoneName, OriginalName = key.OriginalName, Frame = key.Frame,
                 Translation = key.Translation, Rotation = key.Rotation, Interpolation = bytes };
         }).ToArray();
@@ -338,6 +325,30 @@ public sealed class MotionEditor
                 throw new ArgumentException($"Keyframe does not exist: {address}.", nameof(selection));
         }
         return result;
+    }
+
+    // Public VMD 64-byte bone interpolation table stores four 16-byte slices where slice s (0..3)
+    // is the 4x4 (parameter, channel) table shifted left by s bytes. Bytes 2 and 3 of slice 0 are
+    // reserved for the per-bone physics toggle marker and must remain untouched.
+    private static bool WriteVmdChannelCurve(Span<byte> table, BoneInterpolationChannel channel, VmdBezierControl curve)
+    {
+        ReadOnlySpan<byte> controls = [curve.X1, curve.Y1, curve.X2, curve.Y2];
+        int channelIndex = (int)channel;
+        bool modified = false;
+        for (int slice = 0; slice < 4; slice++)
+        {
+            for (int param = 0; param < 4; param++)
+            {
+                int flatIndex = param * 4 + channelIndex;
+                if (flatIndex < slice) continue;
+                int byteIndex = slice * 16 + (flatIndex - slice);
+                if (byteIndex is 2 or 3) continue;
+                if (table[byteIndex] == controls[param]) continue;
+                table[byteIndex] = controls[param];
+                modified = true;
+            }
+        }
+        return modified;
     }
 
     private static uint Shift(uint frame, long delta)

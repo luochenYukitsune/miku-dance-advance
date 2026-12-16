@@ -131,13 +131,16 @@ def audit(tool, project, name, direct, output):
 # Paths are relative to THIRD_PARTY_NOTICES.md in both the package and the delivered tree.
 PMM_LICENSE = "third_party/nanoem-pmm/LICENSE.MIT"
 PMM_BOUNDARY = "third_party/nanoem-pmm/LICENSE.md"
+PMM_MPL = "third_party/nanoem-pmm/LICENSE.MPL"
 PMM_NOTICES = {
     PMM_LICENSE: "3dc45b6240fe47a018d4969a68e1a0cd44ed958955ce9985b8ac2d4022d58d2c",
     PMM_BOUNDARY: "bb379cc488b532eb9acb6706d771811718ed8967dcf6a3e5e0f9783a5b1eb2e9",
+    PMM_MPL: "c76f740d1521b9bed9ca7a04ad526c310493c62621b1341d623b431736533b30",
 }
 SABA = "third_party/saba/LICENCE.txt"
 BABYLON = "src/Yukiori.Animation/LICENSE.BabylonMmd.txt"
 BULLET_CREDITS = "src/Yukiori.Physics.Bullet/LICENSE.BulletCredits.txt"
+BULLET_GIMPACT = "src/Yukiori.Physics.Bullet/GIMPACT-LICENSE-ZLIB.TXT"
 SMAA = "third_party/smaa/LICENSE.txt"
 FSR1 = "third_party/fsr1/LICENSE.txt"
 FSR_API = "third_party/fsr-api/LICENSE.md"
@@ -148,7 +151,8 @@ LINK_DIGESTS = {
     "LICENSING.md": "14b6e358c80f8e09f2f6c0660354a9695f54d87bc241d5927901d9f1ddbb23a1",
     SABA: "940b824d6b1a4dffbcb6a4faa4d7c84a60d7695ea892ad1a343653ed84aceaea",
     BABYLON: "a85a4046ee03cb97c4bf68e1853baad659c7980757cb7ba7aaa969a242d80e07",
-    BULLET_CREDITS: "28264f17608e2bc80848100ea9c210d70c9b75d35828e38394d59316a3f68a82",
+    BULLET_CREDITS: "09e673a87af9d6eba659c0950816994edec0a073d69a166ef49f09b554bd7c83",
+    BULLET_GIMPACT: "e01817b7ba3e5d2fd4b938d6073c9d630a0f92ffce2f4ee51afcb053cb267130",
     SMAA: "2b848b67ba50ac40b53e11cf1ccdaee2a190ca83b4652cba695a5f1ce81f52ae",
     FSR1: "db089274ce766da70f5b7d791029c3486f9f9e27c8c79c652689603d3192e802",
     FSR_API: "6757f2fec461238da6f84f83536ec195e8c036b1773a06f6f34301b9ed8c0963",
@@ -158,7 +162,7 @@ LINK_DIGESTS = {
 # Formats includes Saba ports even though it has no flat LICENSE.Saba.txt.
 COMPONENT_LINKS = {
     APP: (SABA,), "Yukiori.Formats": (SABA,), "Yukiori.Physics": (SABA,),
-    "Yukiori.Animation": (SABA, BABYLON), BULLET: (BULLET_CREDITS,),
+    "Yukiori.Animation": (SABA, BABYLON), BULLET: (BULLET_CREDITS, BULLET_GIMPACT),
     RENDER: (SMAA, FSR1, FSR_API, XESS_API, DLSS_API),
 }
 
@@ -203,7 +207,8 @@ def package_notices(package, project):
         elif name.startswith(("third_party/", "src/", "native/")):
             require(name in linked, "unexpected notice " + name)
         elif name not in ("LICENSE", "LICENSING.md") and not (
-                name.startswith(("notices/LICENSE.", "runtimes/win-x64/native/LICENSE-")) and name.endswith(".txt")):
+                (name.startswith(("notices/LICENSE.", "runtimes/win-x64/native/LICENSE-")) and name.endswith(".txt"))
+                or (name.startswith("notices/GIMPACT-LICENSE-") and name.endswith(".TXT"))):
             continue
         data = package.read(entry)
         require(name not in notices or notices[name] == data, "conflicting notice " + name)

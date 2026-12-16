@@ -11,6 +11,7 @@ NOTICES = Path("Licenses/Yukiori")
 SABA = Path("third_party/saba/LICENCE.txt")
 BABYLON = Path("src/Yukiori.Animation/LICENSE.BabylonMmd.txt")
 CREDITS = Path("src/Yukiori.Physics.Bullet/LICENSE.BulletCredits.txt")
+GIMPACT = Path("src/Yukiori.Physics.Bullet/GIMPACT-LICENSE-ZLIB.TXT")
 SMAA = Path("third_party/smaa/LICENSE.txt")
 FSR1 = Path("third_party/fsr1/LICENSE.txt")
 FSR_API = Path("third_party/fsr-api/LICENSE.md")
@@ -26,13 +27,13 @@ HOST = b"Host license\r\n"
 
 def expected_files(parts):
     # Independent of package metadata and the kit's deployment code.
-    links = [Path("LICENSE"), Path("LICENSING.md"), PMM, PMM.with_name("LICENSE.md")]
+    links = [Path("LICENSE"), Path("LICENSING.md"), PMM, PMM.with_name("LICENSE.md"), PMM.with_name("LICENSE.MPL")]
     if set(parts) & {"Formats", "Animation", "Physics", "Application"}:
         links.append(SABA)
     if "Animation" in parts:
         links.append(BABYLON)
     if "Physics.Bullet" in parts:
-        links.append(CREDITS)
+        links.extend([CREDITS, GIMPACT])
     if "Rendering.D3D12" in parts:
         links.extend([SMAA, FSR1, FSR_API, XESS_API, DLSS_API])
     declaration = Path("THIRD_PARTY_NOTICES.md")
@@ -40,7 +41,8 @@ def expected_files(parts):
     for path in links:
         require(files[declaration].count(f"]({path.as_posix()})".encode()) == 1, f"broken link {path}")
     for part in parts:
-        for path in (REPO / "src" / ("Yukiori." + part)).glob("LICENSE.*.txt"):
+        project_dir = REPO / "src" / ("Yukiori." + part)
+        for path in sorted((*project_dir.glob("LICENSE.*.txt"), *project_dir.glob("GIMPACT-LICENSE-*.TXT"))):
             data = path.read_bytes()
             require(files.setdefault(Path(path.name), data) == data, "conflicting source " + path.name)
     if "Rendering.D3D12" in parts:

@@ -14,18 +14,20 @@ ROOT = Path(__file__).resolve().parents[2]
 DECLARATION = "THIRD_PARTY_NOTICES.md"
 LICENSE = "third_party/nanoem-pmm/LICENSE.MIT"
 BOUNDARY = "third_party/nanoem-pmm/LICENSE.md"
+PMM_MPL = "third_party/nanoem-pmm/LICENSE.MPL"
 SHARP_COPY = "notices/LICENSE.SharpZipLib.txt"
 BULLET_COPY = "notices/LICENSE.Nanoem.txt"
 SABA = "third_party/saba/LICENCE.txt"
 BABYLON = "src/Yukiori.Animation/LICENSE.BabylonMmd.txt"
 CREDITS = "src/Yukiori.Physics.Bullet/LICENSE.BulletCredits.txt"
+GIMPACT = "src/Yukiori.Physics.Bullet/GIMPACT-LICENSE-ZLIB.TXT"
 SMAA = "third_party/smaa/LICENSE.txt"
 FSR1 = "third_party/fsr1/LICENSE.txt"
 FSR_API = "third_party/fsr-api/LICENSE.md"
 XESS_API = "third_party/xess-api/LICENSE.txt"
 DLSS_API = "third_party/dlss-api/LICENSE.txt"
 LINKS = {"Application": [SABA], "Formats": [SABA], "Physics": [SABA], "Animation": [SABA, BABYLON],
-         "Physics.Bullet": [CREDITS], "Rendering.D3D12": [SMAA, FSR1, FSR_API, XESS_API, DLSS_API]}
+         "Physics.Bullet": [CREDITS, GIMPACT], "Rendering.D3D12": [SMAA, FSR1, FSR_API, XESS_API, DLSS_API]}
 
 
 class NoticeTests(unittest.TestCase):
@@ -37,7 +39,7 @@ class NoticeTests(unittest.TestCase):
         self.target.mkdir()
         self.versions = count()
         self.files = {name: (ROOT / name).read_bytes() for name in
-                      ("LICENSE", "LICENSING.md", DECLARATION, LICENSE, BOUNDARY)}
+                      ("LICENSE", "LICENSING.md", DECLARATION, LICENSE, BOUNDARY, PMM_MPL)}
 
     def linked(self, name):
         files = {}
@@ -84,7 +86,7 @@ class NoticeTests(unittest.TestCase):
 
     def test_nested_duplicate_entries_compare_every_copy(self):
         for part, path in (("Formats", SABA), ("Animation", BABYLON), ("Physics.Bullet", CREDITS),
-                           ("Rendering.D3D12", FSR1), ("Rendering.D3D12", FSR_API)):
+                           ("Physics.Bullet", GIMPACT), ("Rendering.D3D12", FSR1), ("Rendering.D3D12", FSR_API)):
             data = (ROOT / path).read_bytes()
             for pair in ((data, data), (data, b"wrong"), (b"wrong", data)):
                 with self.subTest(part=part, identical=pair[0] == pair[1]):
@@ -98,7 +100,7 @@ class NoticeTests(unittest.TestCase):
                             collect_notices(self.feed, [key])
 
     def test_unselected_links_do_not_ship(self):
-        for path in (SMAA, FSR1, FSR_API, XESS_API, DLSS_API, CREDITS,
+        for path in (SMAA, FSR1, FSR_API, XESS_API, DLSS_API, CREDITS, GIMPACT,
                      "native/Mmd.Modern.Mikktspace/LICENSE.MikkTSpace.txt"):
             key = self.package("Core", self.files, [(path, (ROOT / path).read_bytes())])
             with self.assertRaisesRegex(RuntimeError, "unexpected notice"):
@@ -203,7 +205,7 @@ class NoticeTests(unittest.TestCase):
                         self.assertFalse((target / Path(notice).name).exists())
 
     def test_identical_flat_entries_merge_but_originals_remain_unique(self):
-        for index, name in enumerate((DECLARATION, LICENSE, BOUNDARY)):
+        for index, name in enumerate((DECLARATION, LICENSE, BOUNDARY, PMM_MPL)):
             key = self.package(f"Original{index}", self.files, [(name, self.files[name])])
             with self.assertRaisesRegex(RuntimeError, "missing or duplicate notice"):
                 check_notices(self.feed, [key], self.target)

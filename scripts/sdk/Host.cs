@@ -48,14 +48,18 @@ internal static class Host
             // A missing entry cannot be detected by walking the manifest alone.
             const string root = "Licenses/Yukiori/";
             List<string> notices = [root + "LICENSE", root + "LICENSING.md", root + "THIRD_PARTY_NOTICES.md",
-                root + "third_party/nanoem-pmm/LICENSE.MIT", root + "third_party/nanoem-pmm/LICENSE.md"];
+                root + "third_party/nanoem-pmm/LICENSE.MIT", root + "third_party/nanoem-pmm/LICENSE.md",
+                root + "third_party/nanoem-pmm/LICENSE.MPL"];
             if (files.ContainsKey("Yukiori.Animation.dll"))
             {
                 notices.Add(root + "third_party/saba/LICENCE.txt");
                 notices.Add(root + "src/Yukiori.Animation/LICENSE.BabylonMmd.txt");
             }
             if (files.ContainsKey("Yukiori.Physics.Bullet.dll"))
+            {
                 notices.Add(root + "src/Yukiori.Physics.Bullet/LICENSE.BulletCredits.txt");
+                notices.Add(root + "src/Yukiori.Physics.Bullet/GIMPACT-LICENSE-ZLIB.TXT");
+            }
             if (files.ContainsKey("Yukiori.Rendering.D3D12.dll"))
             {
                 notices.Add(root + "third_party/smaa/LICENSE.txt");

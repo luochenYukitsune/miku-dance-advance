@@ -1,5 +1,5 @@
 // Project pair-specific adapter for Bullet 2.75. The solver remains upstream Bullet.
-// See LICENSE.Bullet.txt and artifacts/stage-20261021-core-completion/cluster-ground-design.md.
+// See LICENSE.Bullet.txt for upstream Bullet 2.75 licensing terms.
 #pragma once
 #include <BulletSoftBody/btSoftBody.h>
 #include <BulletSoftBody/btSoftRigidCollisionAlgorithm.h>

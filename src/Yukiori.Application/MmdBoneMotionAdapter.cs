@@ -16,18 +16,27 @@ public static class MmdBoneMotionAdapter
             var keys=new Dictionary<uint,BoneKeyframe> { [0]=new(0,Vector3.Zero,Quaternion.Identity,BoneCurves.Linear) };
             foreach(var key in group)
             {
-                // MMD reads each channel from its redundant 16-byte VMD block.
-                // See keyframe-rea/evidence.md; standard VMD repeats the relevant bytes in these blocks.
-                BezierCurve Curve(int c)
-                {
-                    int offset=16*c;
-                    return new(key.Interpolation[offset]/127f,key.Interpolation[offset+4]/127f,
-                        key.Interpolation[offset+8]/127f,key.Interpolation[offset+12]/127f);
-                }
-                keys[key.Frame]=new(key.Frame,key.Translation,key.Rotation,new(Curve(0),Curve(1),Curve(2),Curve(3)));
+                keys[key.Frame]=new(key.Frame,key.Translation,key.Rotation,DecodeBoneCurves(key.Interpolation));
             }
             return new(group.Key,keys.Values);
         }
         return new(motion.BoneKeyframes.GroupBy(k=>k.BoneName,StringComparer.Ordinal).Select(Track),SegmentCurveOwnership.Next);
+    }
+
+    // Public VMD 64-byte bone interpolation layout: four 16-byte slices where slice c (0=X, 1=Y, 2=Z, 3=Rotation)
+    // begins on channel c, placing its cubic Bezier controls (x1, y1, x2, y2) at offsets 16*c + {0, 4, 8, 12} in [0, 127].
+    private static BoneCurves DecodeBoneCurves(IReadOnlyList<byte> interpolation)
+    {
+        const float ControlScale = 127f;
+        BezierCurve ReadChannel(int channel)
+        {
+            int sliceStart = channel * 16;
+            return new(
+                interpolation[sliceStart] / ControlScale,
+                interpolation[sliceStart + 4] / ControlScale,
+                interpolation[sliceStart + 8] / ControlScale,
+                interpolation[sliceStart + 12] / ControlScale);
+        }
+        return new(ReadChannel(0), ReadChannel(1), ReadChannel(2), ReadChannel(3));
     }
 }

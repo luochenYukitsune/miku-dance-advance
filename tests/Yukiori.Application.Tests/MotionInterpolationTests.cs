@@ -87,6 +87,79 @@ public sealed class MotionInterpolationTests
         Assert.Equal(0ul, editor.Revision); Assert.False(editor.CanUndo);
     }
 
+    [Fact]
+    public void AdapterReadsEachChannelFromItsOwn16ByteVmdSliceIgnoringReservedPhysicsBytes()
+    {
+        byte[] raw = Enumerable.Repeat((byte)77, 64).ToArray();
+        raw[2] = 0x63; raw[3] = 0x0F;
+        byte[][] expected = [[0, 17, 64, 127], [12, 34, 89, 111], [5, 29, 93, 121], [19, 43, 83, 126]];
+        for (int channel = 0; channel < 4; channel++)
+            for (int param = 0; param < 4; param++)
+                raw[channel * 16 + param * 4] = expected[channel][param];
+
+        var motion = new VmdMotion { BoneKeyframes = [new() { BoneName = "bone", Frame = 5, Interpolation = raw }] };
+        var curves = MmdBoneMotionAdapter.Convert(motion).Tracks[0].Keys.Single(k => k.Frame == 5).Curves;
+        var decoded = new[] { curves.X, curves.Y, curves.Z, curves.Rotation };
+        for (int channel = 0; channel < 4; channel++)
+        {
+            Assert.Equal(expected[channel][0] / 127f, decoded[channel].X1);
+            Assert.Equal(expected[channel][1] / 127f, decoded[channel].Y1);
+            Assert.Equal(expected[channel][2] / 127f, decoded[channel].X2);
+            Assert.Equal(expected[channel][3] / 127f, decoded[channel].Y2);
+        }
+    }
+
+    [Theory]
+    [InlineData(BoneInterpolationChannel.X, 0, 21, 95, 127)]
+    [InlineData(BoneInterpolationChannel.Y, 11, 33, 77, 119)]
+    [InlineData(BoneInterpolationChannel.Z, 13, 41, 88, 122)]
+    [InlineData(BoneInterpolationChannel.Rotation, 7, 52, 99, 125)]
+    public void EditorWritesEveryShiftedVmdSliceSlotPreservingPhysicsFlagsAndPadding(
+        BoneInterpolationChannel channel, byte x1, byte y1, byte x2, byte y2)
+    {
+        byte[] sentinel = Enumerable.Range(0, 64).Select(i => (byte)(1 + i)).ToArray();
+        sentinel[2] = 0x63; sentinel[3] = 0x0F;
+        foreach (int padding in new[] { 31, 46, 47, 61, 62, 63 })
+            sentinel[padding] = (byte)(180 + padding);
+        var motion = new VmdMotion { BoneKeyframes = [new() { BoneName = "arm", Frame = 12, Interpolation = sentinel }] };
+        var editor = new MotionEditor(motion);
+        var curve = new VmdBezierControl(x1, y1, x2, y2);
+
+        var plan = editor.PrepareSetInterpolation([KeyframeAddress.Bone("arm", 12)], channel, curve);
+        Assert.Empty(plan.Conflicts);
+        editor.Apply(plan);
+        Assert.Equal(1ul, editor.Revision);
+
+        var actual = editor.ExportMotion().BoneKeyframes[0].Interpolation;
+        byte[] controls = [x1, y1, x2, y2];
+        var expected = sentinel.ToArray();
+        for (int slice = 0; slice < 4; slice++)
+            for (int param = 0; param < 4; param++)
+            {
+                int flatIndex = param * 4 + (int)channel;
+                if (flatIndex < slice) continue;
+                int offset = slice * 16 + (flatIndex - slice);
+                if (offset is 2 or 3) continue;
+                expected[offset] = controls[param];
+            }
+
+        Assert.Equal(expected, actual);
+        Assert.Equal(0x63, actual[2]); Assert.Equal(0x0F, actual[3]);
+        foreach (int padding in new[] { 31, 46, 47, 61, 62, 63 })
+            Assert.Equal(sentinel[padding], actual[padding]);
+
+        var curves = MmdBoneMotionAdapter.Convert(editor.ExportMotion()).Tracks[0].Keys.Single(k => k.Frame == 12).Curves;
+        var roundTripped = channel switch
+        {
+            BoneInterpolationChannel.X => curves.X,
+            BoneInterpolationChannel.Y => curves.Y,
+            BoneInterpolationChannel.Z => curves.Z,
+            _ => curves.Rotation
+        };
+        Assert.Equal(x1 / 127f, roundTripped.X1); Assert.Equal(y1 / 127f, roundTripped.Y1);
+        Assert.Equal(x2 / 127f, roundTripped.X2); Assert.Equal(y2 / 127f, roundTripped.Y2);
+    }
+
     private static VmdMotion Motion()
     {
         byte[] raw = PmmMotionAdapter.ConvertBoneInterpolation(Enumerable.Range(1, 16).Select(i => (byte)i).ToArray());

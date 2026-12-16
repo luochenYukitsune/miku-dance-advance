@@ -95,7 +95,7 @@ Local adaptations: bounded CP932 reader with raw records; format-neutral immutab
 - `scripts/build-bullet.py` builds the vendored float32 core plus our C ABI wrapper. It excludes the upstream obsolete C API, enables the supported Windows aligned allocator, and never executes upstream build scripts.
 - `native/Mmd.Modern.Bullet/mmd_bullet.cpp` adapts PMX joint field mapping from nanoem's MIT component `nanoem/ext/physics_bullet.cc`, commit `30acffaa29f5d2eb9e997d69418f2e4b97b5894f`. No MPL emapp code is used.
 - Full Bullet and nanoem licenses in `src/Yukiori.Physics.Bullet/LICENSE.Bullet.txt` and `LICENSE.Nanoem.txt` are copied alongside managed/native build and publish outputs. The C# backend uses our own ABI; Unity scaling and UMT runtime code are not included.
-- Both native builds select BulletCollision and BulletDynamics sources. Keep [the additional credits](src/Yukiori.Physics.Bullet/LICENSE.BulletCredits.txt) beside both libraries, including the Real-Time Collision Detection credit from `btVoronoiSimplexSolver.cpp`, the Vehicle copyright and the GIMPACT attribution. The source headers retain component-specific terms. The alternative license files named in `Gimpact/gim_array.h` were not found in the pinned ZIP. Check those terms before redistribution.
+- Both native builds select BulletCollision and BulletDynamics sources. Keep [the additional credits](src/Yukiori.Physics.Bullet/LICENSE.BulletCredits.txt) and [`GIMPACT-LICENSE-ZLIB.TXT`](src/Yukiori.Physics.Bullet/GIMPACT-LICENSE-ZLIB.TXT) beside both libraries, including the Real-Time Collision Detection credit from `btVoronoiSimplexSolver.cpp`, the Vehicle copyright and the GIMPACT attribution. The source headers retain component-specific terms. For GIMPACT (`src/BulletCollision/Gimpact/`), this project formally elects the **zlib/libpng** license option (secondary fallback: BSD-style; LGPL-2.1-or-later is not elected). Although `bullet-2.75.zip` omits the standalone `GIMPACT-LICENSE-*.TXT` files (its root `LICENSE` states ZLib for `Extras/GIMPACT`), the verbatim upstream `GIMPACT-LICENSE-ZLIB.TXT` (SHA-256 `e01817b7ba3e5d2fd4b938d6073c9d630a0f92ffce2f4ee51afcb053cb267130`, verified byte-identical across official SourceForge GIMPACT 0.2/0.3/0.301/0.302/0.33 archives) is archived verbatim at `src/Yukiori.Physics.Bullet/GIMPACT-LICENSE-ZLIB.TXT` and distributed with the Bullet outputs.
 - Scope: native rigid-body/contact/joint solver, not a claim that all original MMD world settings, soft bodies, bone schedules, or cross-model physics are reproduced.
 
 ## Independent Bullet 2.75 soft-body solver and tinyxfileloader (2026-10-21)
@@ -124,6 +124,7 @@ Local adaptations: bounded CP932 reader with raw records; format-neutral immutab
 - Commit: `30acffaa29f5d2eb9e997d69418f2e4b97b5894f`
 - The **nanoem component** is MIT/X11; the separate emapp and platform applications use MPL. This project ports the MIT document component only.
 - Full notices: [`third_party/nanoem-pmm/LICENSE.MIT`](third_party/nanoem-pmm/LICENSE.MIT), component boundaries: [`LICENSE.md`](third_party/nanoem-pmm/LICENSE.md).
+- Verbatim upstream `LICENSE.MPL` from the same pinned commit `30acffaa29f5d2eb9e997d69418f2e4b97b5894f` (SHA-256 `c76f740d1521b9bed9ca7a04ad526c310493c62621b1341d623b431736533b30`) is archived at [`third_party/nanoem-pmm/LICENSE.MPL`](third_party/nanoem-pmm/LICENSE.MPL) solely so the relative link on line 4 of `third_party/nanoem-pmm/LICENSE.md` resolves offline; this project ports the MIT document component only and does not incorporate or distribute `emapp` or platform application components. The upstream project-level `LICENSE.MIT` (`2015-2021`) and C/H file headers (`2015-2023`) are retained verbatim with their separate copyright years.
 - `src/Yukiori.Formats/PmmDocument.cs`, `PmmReader.cs`, `PmmWriter.cs` and the PMM link/interpolation adapter adapt `nanoem/ext/document.c`, `document.h`, `document_p.h` into managed C#. No native nanoem library is required by the application.
 - In `src/Yukiori.Application`, `MotionEditing/PmmTrackEditorRecords.cs`, `PmmEditedMotionExporter.cs`, `PmmSceneMotionExporter.cs` and `PmmSceneTracks.cs` reference PMM record layout, links, interpolation or scene fields.
 - The linked project MIT text carries the 2015-2021 notice. The shared header below is from `nanoem_ext_document.c`, `nanoem_ext_document.h` and `nanoem_ext_document_p.h` under `third_party/nanoem-pmm/`.
@@ -146,9 +147,14 @@ The one- through four-point convex contact kernels in
 `src/Yukiori.Physics.Bepu/PmxContactProcessor.cs` adapt BEPUphysics 2.4.0
 contact equations by caching substep geometry. The ball socket processor in
 `src/Yukiori.Physics.Bepu/CachedBallSocket.cs` adapts the same release's
-`BallSocketFunctions.Solve` to reuse its constraint projection. The upstream code is copyright
-Bepu Entertainment LLC and licensed under the Apache License, Version 2.0.
-Full license text is distributed in `LICENSE.Bepu.txt`.
+`BallSocketFunctions.Solve` to reuse its constraint projection. Both adapted files
+carry prominent Apache-2.0 §4(b) modification notices in their file headers. Both
+NuGet packages `BepuPhysics` 2.4.0 and `BepuUtilities` 2.4.0 originate from
+`bepu/bepuphysics2` tag `v2.4.0` (`9beac0122935a1d292dc0b5f81f58f59c4e36ffe`),
+copyright Bepu Entertainment LLC, licensed under the Apache License, Version 2.0,
+and share the single full license text distributed in `src/Yukiori.Physics.Bepu/LICENSE.Bepu.txt`
+(EOL-normalized byte-identical to upstream `LICENSE.md`, which ends after §9 without
+an appendix). Upstream `v2.4.0` (630 files) contains no `NOTICE` file (Apache-2.0 §4(d)).
 [Upstream source and license](https://github.com/bepu/bepuphysics2/tree/v2.4.0)
 
 ### Unified rigid/soft capability and native PMA projects (2026-10-21)
@@ -254,4 +260,4 @@ The native DLL imports D3DX9_43. Optional Classic staging accepts only the uncha
 
 ## Khronos PBR Neutral tone mapping specification (Apache-2.0)
 
-- Modern V2's `PbrNeutral` tone-mapping mode in `src/Yukiori.Rendering.D3D12/Shaders/ModernV2/PostToneMap.hlsl` independently implements the published Khronos PBR Neutral mathematical curve specification (https://github.com/KhronosGroup/ToneMapping, Apache-2.0) in clean-room HLSL without copying upstream shader files.
+- Modern V2's `PbrNeutral` tone-mapping mode in `src/Yukiori.Rendering.D3D12/Shaders/ModernV2/PostToneMap.hlsl` (lines 63-84) independently implements the published Khronos PBR Neutral mathematical curve specification (https://github.com/KhronosGroup/ToneMapping, Apache-2.0) in clean-room HLSL with local non-negative/division guards without copying upstream shader files; the shader comment aligns with this notice.

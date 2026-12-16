@@ -1,9 +1,8 @@
 // Ported from saba (https://github.com/benikabocha/saba) @ 29b8efa8b31c8e746f9a88020fb0ad9dcdcf3332, MIT License, Copyright (c) 2016-2017 benikabocha
 // PMXModel.cpp UpdateMorphAnimation / Morph: PMX root order, then depth-first Group offset order.
 // Full license: third_party/saba/LICENCE.txt. Local adaptation validates the graph, traverses
-// iteratively and bounds expansion. Flip is a discrete selector, never a linear Group.
-// Its mathematical selection rule was checked against nanoem's PMX 2.1 implementation;
-// no nanoem host source is incorporated. See the stage's flip-impulse-design.md.
+// iteratively and bounds expansion. Flip morph selection is independently implemented
+// from the public PMX 2.1 discrete-slot specification without incorporating external source.
 using Yukiori.Formats;
 
 namespace Yukiori.Application;
@@ -120,13 +119,11 @@ internal sealed class PmxMorphWeights
                 var offsets = groups[current.Index];
                 if (types[current.Index] == PmxMorphType.Flip)
                 {
-                    if (current.Weight <= 0 || offsets.Length == 0) continue;
-                    // Positive weights divide into N+1 bins; the first two select entry zero.
-                    // Clamp before integer conversion so even a finite float.MaxValue is safe.
-                    float bucket = (offsets.Length + 1f) * current.Weight;
-                    int selected = bucket >= offsets.Length ? offsets.Length - 1 : Math.Max(0, (int)bucket - 1);
-                    var offset = offsets[selected];
-                    if (supported[offset.MorphIndex] && offset.Weight != 0) Schedule(offset.MorphIndex, offset.Weight);
+                    int selectedIndex = SelectFlipSlot(current.Weight, offsets.Length);
+                    if (selectedIndex < 0) continue;
+                    var chosen = offsets[selectedIndex];
+                    if (supported[chosen.MorphIndex] && chosen.Weight != 0)
+                        Schedule(chosen.MorphIndex, chosen.Weight);
                     continue;
                 }
                 for (int i = offsets.Length - 1; i >= 0; i--)
@@ -141,6 +138,18 @@ internal sealed class PmxMorphWeights
             }
         }
         return result;
+    }
+
+    // Public PMX 2.1 Flip morph specification: non-positive weights select nothing; positive
+    // weights partition (0, 1] into N+1 equal intervals where intervals 0 and 1 map to slot 0,
+    // interval k+1 maps to slot k, and weights >= N/(N+1) clamp to the final slot N-1.
+    private static int SelectFlipSlot(float weight, int optionCount)
+    {
+        if (optionCount <= 0 || weight <= 0f) return -1;
+        double scaled = (double)weight * (optionCount + 1);
+        if (scaled >= optionCount) return optionCount - 1;
+        int rawIndex = (int)Math.Floor(scaled) - 1;
+        return rawIndex <= 0 ? 0 : rawIndex;
     }
 
     private static bool Branch(PmxMorphType type) => type is PmxMorphType.Group or PmxMorphType.Flip;

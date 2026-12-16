@@ -28,6 +28,53 @@ public sealed class PmxImpulseMorphAdapterTests
         Assert.Equal(3, adapter.SupportedMorphIndices["flip"]);
     }
 
+    [Theory]
+    [InlineData(1, -0.5f, -1)]
+    [InlineData(1, 0f, -1)]
+    [InlineData(1, float.Epsilon, 0)]
+    [InlineData(1, 0.5f, 0)]
+    [InlineData(1, 1f, 0)]
+    [InlineData(2, 0f, -1)]
+    [InlineData(2, 0.666f, 0)]
+    [InlineData(2, 2f / 3f, 1)]
+    [InlineData(2, 1f, 1)]
+    [InlineData(2, 5f, 1)]
+    [InlineData(4, 0.001f, 0)]
+    [InlineData(4, 0.399f, 0)]
+    [InlineData(4, 0.4f, 1)]
+    [InlineData(4, 0.599f, 1)]
+    [InlineData(4, 0.6f, 2)]
+    [InlineData(4, 0.799f, 2)]
+    [InlineData(4, 0.8f, 3)]
+    [InlineData(4, 1f, 3)]
+    [InlineData(4, float.MaxValue, 3)]
+    public void FlipDiscreteSlotPartitionMatchesPmx21SpecificationAcrossSlotCounts(int slotCount, float weight, int expectedSlot)
+    {
+        var leaves = Enumerable.Range(0, slotCount)
+            .Select(i => Position($"slot{i}", new Vector3(i + 1, 0, 0))).ToArray();
+        var offsets = Enumerable.Range(0, slotCount)
+            .Select(i => new PmxMorph.GroupOffset(i, 10f + i)).ToArray();
+        var morphs = leaves.Append(Flip("flip", offsets)).ToArray();
+        var adapter = new PmxMorphAdapter(Model(morphs));
+        var pose = adapter.Evaluate(new Dictionary<int, float> { [slotCount] = weight });
+        if (expectedSlot < 0)
+            Assert.Null(pose);
+        else
+            Assert.Equal(new Vector3((expectedSlot + 1) * (10f + expectedSlot), 0, 0),
+                Assert.IsType<MorphPose>(pose).VertexDeltas[0]);
+    }
+
+    [Fact]
+    public void FlipSelectingAnUnsupportedLeafProducesNoContribution()
+    {
+        var adapter = new PmxMorphAdapter(Model([
+            Position("pos", Vector3.UnitX),
+            Impulse("imp", new PmxMorph.ImpulseOffset(0, true, Vector3.UnitX, Vector3.Zero)),
+            Flip("mixed", new PmxMorph.GroupOffset(0, 1f), new PmxMorph.GroupOffset(1, 1f))]));
+        Assert.Equal(Vector3.UnitX, Assert.IsType<MorphPose>(adapter.Evaluate(new Dictionary<int, float> { [2] = 0.25f })).VertexDeltas[0]);
+        Assert.Null(adapter.Evaluate(new Dictionary<int, float> { [2] = 0.9f }));
+    }
+
     [Fact]
     public void FlipAndGroupComposeWithSeparatePathsAndZeroSelectedOffsetsAreInactive()
     {

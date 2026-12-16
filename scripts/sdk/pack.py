@@ -42,11 +42,15 @@ def stage_native(options, root):
             shutil.copyfile(src, modern / src.name)
 
 
+def project_notices(directory):
+    return sorted((*directory.glob("LICENSE.*.txt"), *directory.glob("GIMPACT-LICENSE-*.TXT")))
+
+
 def write_notice_import(tool, project):
     # List exact files at pack time. A glob in the consumer would silently omit a missing file.
     name = project.stem
     files = {path: REPO / path for path in ("LICENSE", "THIRD_PARTY_NOTICES.md", *linked_notices(name))}
-    for source in project.parent.glob("LICENSE.*.txt"):
+    for source in project_notices(project.parent):
         files["notices/" + source.name] = source
     for source in (tool.root / name).glob("LICENSE-*.txt"):
         files["runtimes/win-x64/native/" + source.name] = source
@@ -92,7 +96,7 @@ def produce(tool, projects, feed):
                     name + " packed declaration")
             require(notices["LICENSE"] == (REPO / "LICENSE").read_bytes(), name + " packed license")
             require(archive.read("lib/net10.0/" + dll) == built.read_bytes(), name + " packed DLL")
-            expected = {"notices/" + path.name: path.read_bytes() for path in project.parent.glob("LICENSE.*.txt")}
+            expected = {"notices/" + path.name: path.read_bytes() for path in project_notices(project.parent)}
             packed = {path: data for path, data in notices.items() if path.startswith("notices/")}
             require(packed == expected, name + " packed notices")
             for source in (notice_import, HERE / "Yukiori.Notices.xml"):

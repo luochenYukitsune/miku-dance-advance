@@ -119,7 +119,8 @@ foreach ($doc in @('LICENSE', 'LICENSING.md', 'THIRD_PARTY_NOTICES.md', 'CHANGEL
 $sourceNotices = @(
     'third_party/smaa/LICENSE.txt', 'third_party/fsr1/LICENSE.txt', 'third_party/fsr-api/LICENSE.md',
     'third_party/xess-api/LICENSE.txt', 'third_party/dlss-api/LICENSE.txt', 'third_party/saba/LICENCE.txt',
-    'third_party/nanoem-pmm/LICENSE.MIT', 'third_party/bullet-2.75/BulletLicense.txt',
+    'third_party/nanoem-pmm/LICENSE.MIT', 'third_party/nanoem-pmm/LICENSE.md', 'third_party/nanoem-pmm/LICENSE.MPL',
+    'third_party/bullet-2.75/BulletLicense.txt', 'src/Yukiori.Physics.Bullet/GIMPACT-LICENSE-ZLIB.TXT',
     'src/Yukiori.Formats/LICENSE.unicode.txt', $mikuDanceStudioNotice, 'src/Yukiori.Formats/Resources/README.md',
     'src/Mda.App/Assets/Icons/LICENSE-Phosphor.txt', 'src/Mda.App/Assets/Icons/LICENSE-SukiUI.txt'
 )

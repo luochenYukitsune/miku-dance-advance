@@ -1,3 +1,14 @@
+// Adapted from BEPUphysics 2.4.0 (https://github.com/bepu/bepuphysics2/tree/v2.4.0),
+// Copyright Bepu Entertainment LLC, licensed under the Apache License, Version 2.0.
+// Full license text: src/Yukiori.Physics.Bepu/LICENSE.Bepu.txt (upstream v2.4.0 carries no NOTICE file).
+//
+// Apache-2.0 §4(b) prominent notice of modifications:
+// Modified by luochen Yukitsune (2026) for MDA/Yukiori:
+// - Added CachedConvexContact<TPrestep, TImpulses, TFunctions> and CachedContacts substep geometry
+//   caching processors with AVX single-lane gather, fallback routing, and solve call counters.
+// - Added optional per-contact restitution rebound-speed bias injection for PMX physics contacts.
+// - Retained upstream BEPUphysics 2.4.0 contact inequalities, impulse updates, and inverse-mass order.
+
 using System.Numerics;
 using BepuPhysics;
 using BepuPhysics.Constraints;

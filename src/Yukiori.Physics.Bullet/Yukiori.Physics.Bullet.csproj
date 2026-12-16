@@ -13,6 +13,7 @@
   <ItemGroup><ProjectReference Include="../Yukiori.Physics/Yukiori.Physics.csproj" /></ItemGroup>
   <ItemGroup>
     <None Update="LICENSE.*.txt" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <None Update="GIMPACT-LICENSE-ZLIB.TXT" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
   <ItemGroup Condition="Exists('$(BulletNativeLibrary)')">
     <None Include="$(BulletNativeLibrary)" Link="mmd_bullet.dll" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />

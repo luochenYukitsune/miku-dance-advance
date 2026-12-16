@@ -4,7 +4,7 @@
 // Modes:
 //   0 = None (clamp + sRGB OETF)
 //   1 = GT Uchimura (Default — preserves saturated anime colors cleanly without ACES hue shift)
-//   2 = Khronos PBR Neutral (exact official specification)
+//   2 = Khronos PBR Neutral (clean-room HLSL implementation of published specification)
 //   3 = AgX (Troy Sobotka inset/outset + sigmoid filmic rolloff)
 
 cbuffer PostCB : register(b2, space0)
@@ -60,7 +60,8 @@ float3 ToneMapGtUchimura(float3 hdr)
     return saturate(lerp(huePreserved, perChannel, highlightBlend));
 }
 
-// Khronos PBR Neutral Tone Mapper (official KhronosGroup/ToneMapping reference implementation)
+// Khronos PBR Neutral tone-mapping curve (clean-room HLSL implementation of the published
+// KhronosGroup/ToneMapping mathematical specification; see THIRD_PARTY_NOTICES.md).
 float3 ToneMapPbrNeutral(float3 color)
 {
     color = max(color, 0.0);

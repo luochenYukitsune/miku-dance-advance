@@ -136,6 +136,7 @@ internal sealed partial class EditorAboutWindow : Window
         return extension != ".docx" && (filename.StartsWith("LICENSE", StringComparison.OrdinalIgnoreCase)
             || filename.StartsWith("LICENCE", StringComparison.OrdinalIgnoreCase)
             || filename.StartsWith("COPYING", StringComparison.OrdinalIgnoreCase)
+            || filename.StartsWith("GIMPACT-LICENSE-", StringComparison.OrdinalIgnoreCase) && extension == ".txt"
             || filename.Contains("NOTICE", StringComparison.OrdinalIgnoreCase) && extension is ".txt" or ".md" or "");
     }
 
