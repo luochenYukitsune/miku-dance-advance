@@ -98,10 +98,15 @@ try {
         })
     }
     $bulletProject = $index.projects | Where-Object name -eq 'Yukiori.Physics.Bullet'
-    $expectedSupporting.Add([pscustomobject]@{
-        path = 'src/Yukiori.Physics.Bullet/LICENSE.BulletCredits.txt'
-        project = $bulletProject.name; role = 'product-support'; productModule = $bulletProject.productModule
-    })
+    foreach ($bulletNotice in @(
+        'src/Yukiori.Physics.Bullet/LICENSE.BulletCredits.txt',
+        'src/Yukiori.Physics.Bullet/GIMPACT-LICENSE-ZLIB.TXT'
+    )) {
+        $expectedSupporting.Add([pscustomobject]@{
+            path = $bulletNotice
+            project = $bulletProject.name; role = 'product-support'; productModule = $bulletProject.productModule
+        })
+    }
     $traditionalLicense = 'src/Mda.Rendering.D3D9.Compatibility/LICENSE.MikuDanceStudio.txt'
     $traditionalProject = $index.projects | Where-Object name -eq 'Mda.Rendering.D3D9.Compatibility'
     $expectedSupporting.Add([pscustomobject]@{

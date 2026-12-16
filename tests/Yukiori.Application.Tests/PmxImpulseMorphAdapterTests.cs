@@ -1,4 +1,5 @@
 using System.Numerics;
+using System.Reflection;
 using Yukiori.Animation;
 using Yukiori.Formats;
 using Xunit;
@@ -26,6 +27,73 @@ public sealed class PmxImpulseMorphAdapterTests
         else Assert.Equal(selected switch { 0 => Vector3.UnitX * 2, 1 => Vector3.UnitY * 3, _ => Vector3.UnitZ * 4 },
             Assert.IsType<MorphPose>(pose).VertexDeltas[0]);
         Assert.Equal(3, adapter.SupportedMorphIndices["flip"]);
+    }
+
+    [Theory]
+    [InlineData(1, -0.5f, -1)]
+    [InlineData(1, 0f, -1)]
+    [InlineData(1, float.Epsilon, 0)]
+    [InlineData(1, 0.5f, 0)]
+    [InlineData(1, 1f, 0)]
+    [InlineData(2, 0f, -1)]
+    [InlineData(2, 0.666f, 0)]
+    [InlineData(2, 2f / 3f, 1)]
+    [InlineData(2, 1f, 1)]
+    [InlineData(2, 5f, 1)]
+    [InlineData(4, 0.001f, 0)]
+    [InlineData(4, 0.399f, 0)]
+    [InlineData(4, 0.4f, 1)]
+    [InlineData(4, 0.599f, 1)]
+    [InlineData(4, 0.6f, 2)]
+    [InlineData(4, 0.799f, 2)]
+    [InlineData(4, 0.8f, 3)]
+    [InlineData(4, 1f, 3)]
+    [InlineData(4, float.MaxValue, 3)]
+    [InlineData(9, 0.7f, 6)]
+    [InlineData(9, 0.9f, 8)]
+    public void FlipDiscreteSlotPartitionMatchesPmx21SpecificationAcrossSlotCounts(int slotCount, float weight, int expectedSlot)
+    {
+        var leaves = Enumerable.Range(0, slotCount)
+            .Select(i => Position($"slot{i}", new Vector3(i + 1, 0, 0))).ToArray();
+        var offsets = Enumerable.Range(0, slotCount)
+            .Select(i => new PmxMorph.GroupOffset(i, 10f + i)).ToArray();
+        var morphs = leaves.Append(Flip("flip", offsets)).ToArray();
+        var adapter = new PmxMorphAdapter(Model(morphs));
+        var pose = adapter.Evaluate(new Dictionary<int, float> { [slotCount] = weight });
+        if (expectedSlot < 0)
+            Assert.Null(pose);
+        else
+            Assert.Equal(new Vector3((expectedSlot + 1) * (10f + expectedSlot), 0, 0),
+                Assert.IsType<MorphPose>(pose).VertexDeltas[0]);
+    }
+
+    [Theory]
+    [InlineData(9, 0.7f, 6)]
+    [InlineData(9, 0.9f, 8)]
+    [InlineData(9, float.NaN, -1)]
+    [InlineData(3, float.NaN, -1)]
+    [InlineData(9, float.PositiveInfinity, 8)]
+    [InlineData(4, float.PositiveInfinity, 3)]
+    [InlineData(9, float.NegativeInfinity, -1)]
+    [InlineData(0, 0.5f, -1)]
+    public void SelectFlipSlotHandlesFloatRoundingBoundariesAndNonFiniteWeights(int optionCount, float weight, int expectedSlot)
+    {
+        var method = typeof(PmxMorphAdapter).Assembly
+            .GetType("Yukiori.Application.PmxMorphWeights", throwOnError: true)!
+            .GetMethod("SelectFlipSlot", BindingFlags.Static | BindingFlags.NonPublic)!;
+        var selectFlipSlot = method.CreateDelegate<Func<float, int, int>>();
+        Assert.Equal(expectedSlot, selectFlipSlot(weight, optionCount));
+    }
+
+    [Fact]
+    public void FlipSelectingAnUnsupportedLeafProducesNoContribution()
+    {
+        var adapter = new PmxMorphAdapter(Model([
+            Position("pos", Vector3.UnitX),
+            Impulse("imp", new PmxMorph.ImpulseOffset(0, true, Vector3.UnitX, Vector3.Zero)),
+            Flip("mixed", new PmxMorph.GroupOffset(0, 1f), new PmxMorph.GroupOffset(1, 1f))]));
+        Assert.Equal(Vector3.UnitX, Assert.IsType<MorphPose>(adapter.Evaluate(new Dictionary<int, float> { [2] = 0.25f })).VertexDeltas[0]);
+        Assert.Null(adapter.Evaluate(new Dictionary<int, float> { [2] = 0.9f }));
     }
 
     [Fact]

@@ -38,7 +38,7 @@ foreach ($file in $relay) {
     Copy-Item -LiteralPath $file.Source -Destination $target
 }
 Copy-DxcDistribution $archive $dxc
-foreach ($name in 'LICENSE.Bullet.txt', 'LICENSE.Nanoem.txt') {
+foreach ($name in 'LICENSE.Bullet.txt', 'LICENSE.Nanoem.txt', 'GIMPACT-LICENSE-ZLIB.TXT') {
     Copy-Item -LiteralPath (Join-Path $AppDirectory $name) -Destination $payload
 }
 foreach ($name in 'LICENSE-LLVM.txt', 'LICENSE-MIT.txt', 'LICENSE-MS.txt') {
@@ -54,6 +54,12 @@ Assert-Rejected { Assert-DistributionNotices $payload } 'Missing distribution fi
 Copy-Item -LiteralPath (Join-Path $payload 'LICENSE.Bullet.txt') -Destination $creditFile
 Assert-Rejected { Assert-DistributionNotices $payload } 'SHA256 mismatch: .*BulletCredits'
 Copy-Item -LiteralPath (Join-Path $AppDirectory 'LICENSE.BulletCredits.txt') -Destination $creditFile
+$gimpactFile = Join-Path $payload 'GIMPACT-LICENSE-ZLIB.TXT'
+Remove-Item -LiteralPath $gimpactFile
+Assert-Rejected { Assert-DistributionNotices $payload } 'Missing distribution file: .*GIMPACT-LICENSE-ZLIB'
+Copy-Item -LiteralPath (Join-Path $payload 'LICENSE.Bullet.txt') -Destination $gimpactFile
+Assert-Rejected { Assert-DistributionNotices $payload } 'SHA256 mismatch: .*GIMPACT-LICENSE-ZLIB'
+Copy-Item -LiteralPath (Join-Path $AppDirectory 'GIMPACT-LICENSE-ZLIB.TXT') -Destination $gimpactFile
 
 Assert-DistributionNotices $payload
 

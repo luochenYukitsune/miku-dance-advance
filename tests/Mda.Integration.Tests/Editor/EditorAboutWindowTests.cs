@@ -138,6 +138,8 @@ public sealed class EditorAboutWindowTests : IAsyncDisposable
         string license = Path.Combine(directory, "licenses", "example", "LICENSE.txt");
         string fullText = string.Join('\n', Enumerable.Range(0, 512).Select(index => "Full license line " + index)) + "\nEND OF TERMS";
         File.WriteAllText(license, fullText);
+        string gimpact = Path.Combine(directory, "GIMPACT-LICENSE-ZLIB.TXT");
+        File.WriteAllText(gimpact, "GIMPACT zlib/libpng terms");
         File.WriteAllText(Path.Combine(directory, "THIRD_PARTY_NOTICES.md"), "Installation notices");
         File.WriteAllText(Path.Combine(directory, "licenses", "package-notices.json"), "{}");
         string before = EditorLocalization.CurrentLanguage; EditorLocalization.SetLanguage("en");
@@ -149,6 +151,9 @@ public sealed class EditorAboutWindowTests : IAsyncDisposable
             window.FindControl<Button>("AboutLicensesButton")!.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             var files = window.FindControl<ComboBox>("AboutLicenseFiles")!;
             var items = files.Items.OfType<ComboBoxItem>().ToArray();
+            var gimpactItem = Assert.Single(items, item => ((TextBlock)item.Content!).Text == "GIMPACT-LICENSE-ZLIB.TXT");
+            files.SelectedItem = gimpactItem;
+            Assert.Equal("GIMPACT zlib/libpng terms", window.FindControl<SelectableTextBlock>("AboutLicenseText")!.Text);
             var target = Assert.Single(items, item => ((TextBlock)item.Content!).Text == "licenses/example/LICENSE.txt");
             Assert.DoesNotContain(items, item => ((TextBlock)item.Content!).Text!.EndsWith(".json", StringComparison.OrdinalIgnoreCase));
             files.SelectedItem = target;

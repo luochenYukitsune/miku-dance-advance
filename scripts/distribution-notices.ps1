@@ -8,7 +8,7 @@ function Assert-DistributionFile([string]$Path, [string]$Sha256) {
 }
 
 function Assert-BulletNotices([string]$Directory) {
-    foreach ($name in 'LICENSE.Bullet.txt', 'LICENSE.BulletCredits.txt', 'LICENSE.Nanoem.txt') {
+    foreach ($name in 'LICENSE.Bullet.txt', 'LICENSE.BulletCredits.txt', 'LICENSE.Nanoem.txt', 'GIMPACT-LICENSE-ZLIB.TXT') {
         $source = Join-Path $PSScriptRoot "../src/Yukiori.Physics.Bullet/$name"
         Assert-DistributionFile (Join-Path $Directory $name) (Get-FileHash -LiteralPath $source -Algorithm SHA256).Hash
     }

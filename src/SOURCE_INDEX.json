@@ -1,6 +1,6 @@
 ﻿{
     "schemaVersion":  1,
-    "generatedAtUtc":  "2026-12-16T16:39:52.1905493Z",
+    "generatedAtUtc":  "2026-12-16T19:01:20.8108540Z",
     "repositoryRoot":  ".",
     "productModules":  [
                            "MMD核心",
@@ -71,7 +71,7 @@
                      "sourceProjectCount":  20,
                      "testProjectCount":  11,
                      "toolProjectCount":  2,
-                     "supportingFileCount":  212
+                     "supportingFileCount":  213
                  },
     "projects":  [
                      {
@@ -1182,8 +1182,8 @@
                                                     "GUI"
                                                 ],
                       "kind":  "csharp",
-                      "bytes":  9380,
-                      "sha256":  "3e68944606d1231f075b3a8fdb8c53981a4a312ce06ab5d8eb21cd19e29c85ce",
+                      "bytes":  9494,
+                      "sha256":  "0d3737a44a9c9801baa02c8abcb4e405c496eea2d3e4d6262a06adec94b5899d",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
@@ -5781,8 +5781,8 @@
                                                     "MMD核心"
                                                 ],
                       "kind":  "csharp",
-                      "bytes":  1540,
-                      "sha256":  "9105c3230c4238ebd9563e83066c93348deb1656112bd86b73ab915ca2747891",
+                      "bytes":  1883,
+                      "sha256":  "c677057a64f61c61f0a1bcc3616bad25e8836144382c5ee71d529f3def80f4bd",
                       "verificationStatus":  "source-hash-recorded; see-current-stage-for-tested-scope"
                   },
                   {
@@ -5846,8 +5846,8 @@
                                                     "MMD核心"
                                                 ],
                       "kind":  "csharp",
-                      "bytes":  21735,
-                      "sha256":  "1d04b5945684c755d42dadae3c775432ade3d12a01ec961b9839cb15aedf664f",
+                      "bytes":  22038,
+                      "sha256":  "da9ac798141ce7a1d6e73d500696fffb3d53f56763417575beeeaa35b7af6c0b",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
@@ -6405,8 +6405,8 @@
                                                     "MMD核心"
                                                 ],
                       "kind":  "csharp",
-                      "bytes":  7451,
-                      "sha256":  "564952ebc5622e342e02c305f8fb111a5cb71b555307b874f0cd0fad0083cc04",
+                      "bytes":  7742,
+                      "sha256":  "3e4abffe007edf26417302f6eb7e74c146f75b734f9b247cff1e50e82314b94a",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
@@ -8485,8 +8485,8 @@
                                                     "MMD核心"
                                                 ],
                       "kind":  "csharp",
-                      "bytes":  4520,
-                      "sha256":  "9848265e37077be1eed2e00dfb288943de4da921f30f5cdba76387d37dc73863",
+                      "bytes":  5308,
+                      "sha256":  "b4c7ba6117851e5d08adc953bb9045381b768c648c767c6f330fddf130d0d0b5",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
@@ -8706,8 +8706,8 @@
                                                     "MMD核心"
                                                 ],
                       "kind":  "csharp",
-                      "bytes":  18576,
-                      "sha256":  "24b5ebc5f7ac8704e8a97c9bb4f26cca06caa0f76c82637fa9b83957a36fbb3c",
+                      "bytes":  19380,
+                      "sha256":  "cd5e9903d7a8c3da677355e6226f7b9765e8bc179a58638c0c67038ca7d89496",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
@@ -8888,8 +8888,8 @@
                                                     "MMD核心"
                                                 ],
                       "kind":  "project",
-                      "bytes":  2531,
-                      "sha256":  "ad3f5f702524bb8f01773728bc81a0a0ad3ac6ef938774f8cc898648f4d2eb4c",
+                      "bytes":  2657,
+                      "sha256":  "66f30673cf17ff44d436a561bae3b17a9bae2baaf7b0f1a2ff2da7b915220240",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
@@ -12756,8 +12756,8 @@
                                                     "GUI"
                                                 ],
                       "kind":  "csharp",
-                      "bytes":  14916,
-                      "sha256":  "92bbb7a636aaf3c5a754445b78de529cc08fd7eafd97a4c2bb993ff38fe85cf0",
+                      "bytes":  15350,
+                      "sha256":  "5ebb2ceaf942303149a1f88428aaacf1043810074246f2103a0c666ca39cb209",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
@@ -22994,8 +22994,8 @@
                                                     "MMD核心"
                                                 ],
                       "kind":  "csharp",
-                      "bytes":  6124,
-                      "sha256":  "79bfe5762a6957676787ad5a264e1a20dd919f52547d191662a8056872e54c70",
+                      "bytes":  9812,
+                      "sha256":  "01f706734deac2212f9b0d10af9b240e7790c41b90ea15fbd1468c6d72e3c66c",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
@@ -23722,8 +23722,8 @@
                                                     "MMD核心"
                                                 ],
                       "kind":  "csharp",
-                      "bytes":  6634,
-                      "sha256":  "b6e8ec75e1a16fab4b81c7cc031c5af5f3563e8c36621a8b0fe37cf993306be7",
+                      "bytes":  9653,
+                      "sha256":  "07d31e84174a6daa3f56d123362f871a70b82e7a6b1ecf1bd0c9b103f09d94af",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
@@ -25929,8 +25929,8 @@
                                 "project":  "Yukiori.Physics.Bullet",
                                 "role":  "product-support",
                                 "productModule":  "MMD核心",
-                                "bytes":  6161,
-                                "sha256":  "ff67a2c6907727d709868413f857d1fa747bbce772de4660671a69863ee9b946"
+                                "bytes":  6132,
+                                "sha256":  "670b17505259865e41ebcb7e11bef23c23949e744ec6904e23ed1d43b6c4aa19"
                             },
                             {
                                 "path":  "native/Mmd.Modern.Bullet.SoftBody/README.md",
@@ -26369,8 +26369,8 @@
                                 "project":  "Mda.App",
                                 "role":  "product-support",
                                 "productModule":  "GUI",
-                                "bytes":  2516,
-                                "sha256":  "88dbd6689bb0239aa3f0bbf2fe50c8cc44331889a3b3b9f2953f74046503473a"
+                                "bytes":  2544,
+                                "sha256":  "e4ccfd90ae41231de8e5b620bbf184bc88b87586d25da502fe03a76d64ab38c3"
                             },
                             {
                                 "path":  "scripts/dotnet.ps1",
@@ -26416,8 +26416,8 @@
                                 "project":  "Mda.App",
                                 "role":  "product-support",
                                 "productModule":  "GUI",
-                                "bytes":  39149,
-                                "sha256":  "4e3ff15bdcfe624fd7d965691264509d5b48f2e6b6935868b0e9815ce3a144f9"
+                                "bytes":  39283,
+                                "sha256":  "c6f1589574de16d33e04443a7cc8c8de84d7a408641cae1007064c234c89fb9e"
                             },
                             {
                                 "path":  "scripts/package-source.ps1",
@@ -26624,8 +26624,8 @@
                                 "project":  "Mda.App",
                                 "role":  "verification-only",
                                 "productModule":  "GUI",
-                                "bytes":  10255,
-                                "sha256":  "ce8478064ebc0e619b6418a0213f97048315a90f3b938bc4ac2fafe832ab31bb"
+                                "bytes":  10781,
+                                "sha256":  "84b596da2d67dfb14199e60fab08b522b53b756a628329cabe36a6dabba9f4fd"
                             },
                             {
                                 "path":  "scripts/test-installer-transfer.ps1",
@@ -26640,8 +26640,8 @@
                                 "project":  "Mda.App",
                                 "role":  "product-support",
                                 "productModule":  "GUI",
-                                "bytes":  21466,
-                                "sha256":  "14f855f3beb071809e277850d1bc6df71a4192d8504515c0d080da6a1727e280"
+                                "bytes":  21620,
+                                "sha256":  "56ec22fb24a071868f026089c602356c1e68077f9eb4adc59a76b99521d38cd5"
                             },
                             {
                                 "path":  "scripts/upscaling-manifest.ps1",
@@ -27172,6 +27172,14 @@
                                 "sha256":  "fda31ce6c4531d1922d202256b48fb2ba009268933c72239b51520cdde58068e"
                             },
                             {
+                                "path":  "src/Yukiori.Physics.Bullet/GIMPACT-LICENSE-ZLIB.TXT",
+                                "project":  "Yukiori.Physics.Bullet",
+                                "role":  "product-support",
+                                "productModule":  "MMD核心",
+                                "bytes":  958,
+                                "sha256":  "e01817b7ba3e5d2fd4b938d6073c9d630a0f92ffce2f4ee51afcb053cb267130"
+                            },
+                            {
                                 "path":  "src/Yukiori.Physics.Bullet/LICENSE.Bullet.txt",
                                 "project":  "Yukiori.Physics.Bullet",
                                 "role":  "product",
@@ -27184,8 +27192,8 @@
                                 "project":  "Yukiori.Physics.Bullet",
                                 "role":  "product-support",
                                 "productModule":  "MMD核心",
-                                "bytes":  1390,
-                                "sha256":  "28264f17608e2bc80848100ea9c210d70c9b75d35828e38394d59316a3f68a82"
+                                "bytes":  1956,
+                                "sha256":  "09e673a87af9d6eba659c0950816994edec0a073d69a166ef49f09b554bd7c83"
                             },
                             {
                                 "path":  "src/Yukiori.Physics.Bullet/LICENSE.Nanoem.txt",

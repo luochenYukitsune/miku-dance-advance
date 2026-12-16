@@ -1,5 +1,5 @@
 Bullet 2.75 additional notices for mmd_bullet.dll and mmd_bullet_soft.dll
-See also LICENSE.Bullet.txt and LICENSE.Nanoem.txt.
+See also LICENSE.Bullet.txt, LICENSE.Nanoem.txt and GIMPACT-LICENSE-ZLIB.TXT.
 
 Source archive: https://storage.googleapis.com/google-code-archive-downloads/v2/code.google.com/bullet/bullet-2.75.zip
 SHA-256: fe2e369593b034c00a1245676edd8417a58c8030a94e061220f0c228ca61fe8f
@@ -26,5 +26,14 @@ GIMPACT, src/BulletCollision/Gimpact/
 
 Copyright (c) 2006 Francisco Leon Najera.
 See AUTHORS and the individual source headers in the above archive.
-gim_array.h lists LGPL-2.1-or-later, BSD-style and zlib/libpng alternatives.
+The gim_* headers permit choosing among LGPL-2.1-or-later, BSD-style,
+and zlib/libpng. This project formally elects the zlib/libpng license
+(secondary fallback: BSD-style; LGPL-2.1-or-later is not elected).
+Although bullet-2.75.zip omits the standalone GIMPACT-LICENSE-*.TXT
+files (its root LICENSE states ZLib for Extras/GIMPACT), the verbatim
+upstream GIMPACT-LICENSE-ZLIB.TXT (SHA-256
+e01817b7ba3e5d2fd4b938d6073c9d630a0f92ffce2f4ee51afcb053cb267130,
+verified byte-identical across official SourceForge GIMPACT 0.2, 0.3,
+0.301, 0.302 and 0.33 archives) is archived alongside this file at
+GIMPACT-LICENSE-ZLIB.TXT.
 Keep the original per-file terms and attributions with source copies.
