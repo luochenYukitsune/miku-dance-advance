@@ -230,9 +230,16 @@ internal sealed partial class SeekCpu
             Console.WriteLine(JsonSerializer.Serialize(new { mode = "playback", direct, tracked }));
             return 0;
         }
-        if (args is ["pose" or "pair"])
+        if (args is ["pose" or "pair" or "joint" or "load"])
         {
-            Console.WriteLine(JsonSerializer.Serialize(args[0] == "pose" ? Pose.Check() : Pair.Check()));
+            object result = args[0] switch
+            {
+                "pose" => Pose.Check(),
+                "pair" => Pair.Check(),
+                "joint" => Joint.Check(),
+                _ => Load.Check()
+            };
+            Console.WriteLine(JsonSerializer.Serialize(result));
             return 0;
         }
         if (args is ["report", ..]) return Report.Run(args);
@@ -240,7 +247,7 @@ internal sealed partial class SeekCpu
         int count = 0;
         if (!check && !(args is ["sample", "project" or "single", var n] && int.TryParse(n, out count) && count > 0))
         {
-            Console.Error.WriteLine("SeekCpu check | pose | pair | playback | sample project|single <positive-count>");
+            Console.Error.WriteLine("SeekCpu check | pose | pair | playback | joint | load | sample project|single <positive-count>");
             return 2;
         }
         Console.WriteLine(JsonSerializer.Serialize(new
