@@ -272,7 +272,7 @@ if ($includeClassic) {
         microsoft = @{ id = 'Microsoft.DXSDK.D3DX'; version = '9.29.952.8';
             source = 'https://api.nuget.org/v3-flatcontainer/microsoft.dxsdk.d3dx/9.29.952.8/microsoft.dxsdk.d3dx.9.29.952.8.nupkg';
             packageSha256 = 'ead0906ae8a26c18a7525da7490127a2110f7c58f18293738283e30e97c6ea4b';
-            deployment = 'unmodified release x64, Windows application-local'; license = 'Microsoft proprietary; excluded from project AGPL license';
+            deployment = 'unmodified release x64, Windows application-local'; license = 'Microsoft proprietary; excluded from project MPL-2.0 license';
             licenseAcceptanceRequired = $true };
         acceptance = if ($classicReady) { @{ sha256 = (Get-FileHash -LiteralPath $ClassicReleaseEvidence -Algorithm SHA256).Hash.ToLowerInvariant();
             checks = @($classicAcceptance.checks | ForEach-Object { @{ id = $_.id; status = $_.status } }) } } else { $null } }

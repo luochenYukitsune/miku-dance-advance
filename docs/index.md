@@ -100,4 +100,4 @@ title: MDA 使用文档
 
 特别鸣谢浅忆QanYi（[LyaQanYi (浅忆QanYi)](https://github.com/LyaQanYi)）为本项目提供技术支持。
 
-Copyright (c) 2026 luochen Yukitsune。原创代码与文档采用 **AGPL-3.0-only** 许可（详见 [LICENSE](https://github.com/luochenYukitsune/miku-dance-advance/blob/main/LICENSE) 与 [LICENSING.md](https://github.com/luochenYukitsune/miku-dance-advance/blob/main/LICENSING.md)），第三方组件保留各自原有许可（详见 [THIRD_PARTY_NOTICES.md](https://github.com/luochenYukitsune/miku-dance-advance/blob/main/THIRD_PARTY_NOTICES.md)），用户导入的模型、动作、音频和贴图权利归原作者或权利人所有。
+Copyright (c) 2026 luochen Yukitsune。原创代码与文档采用标准 **MPL-2.0** 许可（不附 Exhibit B；历史已发布版本维持 AGPL-3.0-only，详见 [LICENSE](https://github.com/luochenYukitsune/miku-dance-advance/blob/main/LICENSE) 与 [LICENSING.md](https://github.com/luochenYukitsune/miku-dance-advance/blob/main/LICENSING.md)），第三方组件保留各自原有许可（详见 [THIRD_PARTY_NOTICES.md](https://github.com/luochenYukitsune/miku-dance-advance/blob/main/THIRD_PARTY_NOTICES.md)），用户导入的模型、动作、音频和贴图权利归原作者或权利人所有。

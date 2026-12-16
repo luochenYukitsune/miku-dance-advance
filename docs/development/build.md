@@ -146,6 +146,6 @@ python scripts/build-bullet-soft.py --compiler <path-to-zig>/zig.exe --output ..
 
 修改源码或分发构建产物前，请查阅仓库根目录下的许可与声明文件：
 
-- [LICENSE](https://github.com/luochenYukitsune/miku-dance-advance/blob/main/LICENSE)（原创代码与文档采用 AGPL-3.0-only）
+- [LICENSE](https://github.com/luochenYukitsune/miku-dance-advance/blob/main/LICENSE)（原创代码与文档采用标准 MPL-2.0，不附 Exhibit B；历史已发布版本维持 AGPL-3.0-only）
 - [LICENSING.md](https://github.com/luochenYukitsune/miku-dance-advance/blob/main/LICENSING.md)（原创代码、文档与第三方组件的许可边界说明）
 - [THIRD_PARTY_NOTICES.md](https://github.com/luochenYukitsune/miku-dance-advance/blob/main/THIRD_PARTY_NOTICES.md)（第三方组件许可与声明）
