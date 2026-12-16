@@ -1,3 +1,9 @@
+// Copyright (c) 2026 luochen Yukitsune.
+// SPDX-License-Identifier: MPL-2.0
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 // DirectX chunk framing: Microsoft MS-MCI, inspected Assimp/Wine behavior.
 // DEFLATE is delegated to SharpZipLib 1.4.2 (MIT) and System.IO.Compression.
 // No decompression algorithm or third-party parser code is copied here.

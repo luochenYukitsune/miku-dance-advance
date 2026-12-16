@@ -1,3 +1,9 @@
+// Copyright (c) 2026 luochen Yukitsune.
+// SPDX-License-Identifier: MPL-2.0
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 // DirectX binary token layout references Microsoft Token Records and Assimp v5.4.3
 // XFileParser (BSD-3-Clause). Independently written C#; no copied implementation.
 using System.Buffers.Binary;

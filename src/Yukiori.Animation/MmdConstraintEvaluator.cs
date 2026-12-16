@@ -2,6 +2,10 @@
 // CCD, planar/Euler limits, rollback and grant scheduling adapted from MMDIkSolver.cpp / PMXModel.cpp.
 // Distributed under the MIT License; full notice: LICENSE.Saba.txt.
 // System.Numerics uses row-vector matrices; quaternion Hamilton products retain Saba's order.
+// -----------------------------------------------------------------------------
+// Local MDA/Yukiori original additions and adaptations:
+// Copyright (c) 2026 luochen Yukitsune. SPDX-License-Identifier: MPL-2.0
+// (Subject to the retained upstream license and copyright terms above.)
 using System.Numerics;
 
 namespace Yukiori.Animation;

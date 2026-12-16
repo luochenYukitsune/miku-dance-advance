@@ -14,6 +14,10 @@
 //   FUN_1800143d0 [0x1800143d0]  texture creation + capability checks
 //   FUN_1800169d0 [0x1800169d0]  technique scan (MmdPass/Use*/Subset/Script)
 //   FUN_180017a80 [0x180017a80]  pass scan (shader version mix, PSIZE15)
+// -----------------------------------------------------------------------------
+// Local MDA/Yukiori original additions and adaptations:
+// Copyright (c) 2026 luochen Yukitsune. SPDX-License-Identifier: MPL-2.0
+// (Subject to the retained upstream license and copyright terms above.)
 #include "sas_exec.h"
 #include "mda_resource_paths.hpp"
 #include "mda_effect_dependency.hpp"

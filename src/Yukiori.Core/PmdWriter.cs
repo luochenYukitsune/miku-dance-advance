@@ -2,6 +2,10 @@
 // MIT, Copyright (c) 2016-2017 benikabocha. Optional block order cross-checked against
 // nanoem MIT component ext/mutable.c:8641-8737 @30acffaa29f5d2eb9e997d69418f2e4b97b5894f.
 // No nanoem editor-host code is included; full Saba license: third_party/saba/LICENCE.txt.
+// -----------------------------------------------------------------------------
+// Local MDA/Yukiori original additions and adaptations:
+// Copyright (c) 2026 luochen Yukitsune. SPDX-License-Identifier: MPL-2.0
+// (Subject to the retained upstream license and copyright terms above.)
 using System.Diagnostics.CodeAnalysis;
 using System.Numerics;
 using System.Text;

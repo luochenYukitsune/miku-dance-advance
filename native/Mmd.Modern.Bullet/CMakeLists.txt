@@ -1,3 +1,9 @@
+# Copyright (c) 2026 luochen Yukitsune.
+# SPDX-License-Identifier: MPL-2.0
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 cmake_minimum_required(VERSION 3.16)
 project(MmdModernBullet LANGUAGES CXX)
 set(BULLET_ROOT "${CMAKE_CURRENT_LIST_DIR}/../../third_party/bullet-2.75/src")

@@ -1,3 +1,9 @@
+// Copyright (c) 2026 luochen Yukitsune.
+// SPDX-License-Identifier: MPL-2.0
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 // Smooth range window (1-(d/R)^2)^2: one at the light, zero at the authored range.
 float NativeLightFalloff(float distanceSquared,float range) {
     float t=saturate(1-distanceSquared/(range*range));

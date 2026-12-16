@@ -30,6 +30,10 @@
 //   - DXEffectCache / DXTextureCache RTTI (TD 0x1800D7220 / 0x1800D7190): the
 //     engine keeps shared_ptr-style caches keyed by file. The original used
 //     boost::shared_ptr; this port uses std::shared_ptr (documented divergence).
+// -----------------------------------------------------------------------------
+// Local MDA/Yukiori original additions and adaptations:
+// Copyright (c) 2026 luochen Yukitsune. SPDX-License-Identifier: MPL-2.0
+// (Subject to the retained upstream license and copyright terms above.)
 #pragma once
 
 #include <memory>

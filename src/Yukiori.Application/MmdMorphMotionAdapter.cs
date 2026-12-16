@@ -1,6 +1,10 @@
 // Linear weights and first/last-key endpoint behavior adapted from Saba VMDAnimation.cpp
 // @ 29b8efa8b31c8e746f9a88020fb0ad9dcdcf3332, MIT, Copyright (c) 2016-2017 benikabocha.
 // Full license: third_party/saba/LICENCE.txt. Duplicate frames use an explicit file-order overwrite policy.
+// -----------------------------------------------------------------------------
+// Local MDA/Yukiori original additions and adaptations:
+// Copyright (c) 2026 luochen Yukitsune. SPDX-License-Identifier: MPL-2.0
+// (Subject to the retained upstream license and copyright terms above.)
 using Yukiori.Formats;
 
 namespace Yukiori.Application;

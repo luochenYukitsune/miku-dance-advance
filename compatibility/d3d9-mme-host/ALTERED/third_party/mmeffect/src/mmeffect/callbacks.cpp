@@ -17,6 +17,10 @@
 // (The former "GetMaterial at a +0x10 shift" special case was a misread of
 // 0x180056bd5/0x18005753c `call [vtable+0x180]`: on the standard interface
 // slot 0x180 IS GetViewport, which is what the original calls there.)
+// -----------------------------------------------------------------------------
+// Local MDA/Yukiori original additions and adaptations:
+// Copyright (c) 2026 luochen Yukitsune. SPDX-License-Identifier: MPL-2.0
+// (Subject to the retained upstream license and copyright terms above.)
 #include "mme_abi.h"     // fixed ABI (include/)
 
 #include <d3dx9.h>

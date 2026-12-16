@@ -2,6 +2,10 @@
 // PMXModel.cpp BeginMorphMaterial/MorphMaterial/EndMorphMaterial and MaterialFactor::Mul/Add.
 // Full license: third_party/saba/LICENCE.txt. Local adaptation includes edge colour/width,
 // immutable offset copies and the caller's PMM-scaled baseline materials.
+// -----------------------------------------------------------------------------
+// Local MDA/Yukiori original additions and adaptations:
+// Copyright (c) 2026 luochen Yukitsune. SPDX-License-Identifier: MPL-2.0
+// (Subject to the retained upstream license and copyright terms above.)
 using System.Collections.ObjectModel;
 using System.Numerics;
 using System.Threading;

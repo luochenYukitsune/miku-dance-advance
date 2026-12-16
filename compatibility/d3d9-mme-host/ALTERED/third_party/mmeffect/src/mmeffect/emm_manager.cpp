@@ -2,6 +2,10 @@
 // parsed-state apply and assignment-local owner resolver. Upstream MIT notices retained.
 // ALTERED kind613: validate transport kinds against the original 0/1 host kinds.
 // emm_manager.cpp - see emm_manager.h for the byte-verified format contract.
+// -----------------------------------------------------------------------------
+// Local MDA/Yukiori original additions and adaptations:
+// Copyright (c) 2026 luochen Yukitsune. SPDX-License-Identifier: MPL-2.0
+// (Subject to the retained upstream license and copyright terms above.)
 #include "emm_manager.h"
 
 #include <algorithm>

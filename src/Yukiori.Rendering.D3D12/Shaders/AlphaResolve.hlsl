@@ -1,3 +1,9 @@
+// Copyright (c) 2026 luochen Yukitsune.
+// SPDX-License-Identifier: MPL-2.0
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 Texture2D<float4> InputColor:register(t0);
 float4 VSMain(uint id:SV_VertexID):SV_Position {
     float2 uv=float2((id<<1)&2,id&2);

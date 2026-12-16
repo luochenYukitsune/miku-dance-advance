@@ -2,6 +2,10 @@
 //
 // In the original binary every getter is a tiny reader over MMHack's .data
 // state block; the per-export evidence address is cited above each function.
+// -----------------------------------------------------------------------------
+// Local MDA/Yukiori original additions and adaptations:
+// Copyright (c) 2026 luochen Yukitsune. SPDX-License-Identifier: MPL-2.0
+// (Subject to the retained upstream license and copyright terms above.)
 #include "mmhack_state.h"
 #include "mmhack_api.h"
 

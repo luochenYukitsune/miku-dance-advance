@@ -1,5 +1,9 @@
 // Project-owned admission policies for the opt-in finite-object and scene FX.
 // Inspect the actual D3DX/SAS model; never infer features from source text.
+// -----------------------------------------------------------------------------
+// Local MDA/Yukiori original additions and adaptations:
+// Copyright (c) 2026 luochen Yukitsune. SPDX-License-Identifier: MPL-2.0
+// (Subject to the retained upstream license and copyright terms above.)
 #pragma once
 #include "sas_exec.h"
 #include "mda_mme_bridge_v1.h"

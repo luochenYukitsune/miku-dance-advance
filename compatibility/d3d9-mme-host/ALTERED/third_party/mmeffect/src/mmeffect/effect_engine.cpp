@@ -1,5 +1,9 @@
 // ALTERED reset244: retain live effect source identity across device loss.
 // effect_engine.cpp - see effect_engine.h
+// -----------------------------------------------------------------------------
+// Local MDA/Yukiori original additions and adaptations:
+// Copyright (c) 2026 luochen Yukitsune. SPDX-License-Identifier: MPL-2.0
+// (Subject to the retained upstream license and copyright terms above.)
 #include "effect_engine.h"
 #include "mda_object_fx_policy.hpp"
 #include "mda_resource_paths.hpp"

@@ -2,6 +2,10 @@
 // CPU dependency discovery. This neither parses FX source nor resolves files.
 // Strings retain source bytes. Budgets, compiler profiles, origin resolution
 // and recursive graph closure belong to the caller.
+// -----------------------------------------------------------------------------
+// Local MDA/Yukiori original additions and adaptations:
+// Copyright (c) 2026 luochen Yukitsune. SPDX-License-Identifier: MPL-2.0
+// (Subject to the retained upstream license and copyright terms above.)
 #pragma once
 
 #include "mda_effect_dependency_semantics.hpp"

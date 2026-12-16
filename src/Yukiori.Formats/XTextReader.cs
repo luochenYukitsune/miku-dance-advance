@@ -1,6 +1,10 @@
 // Text mesh/frame/material layout references tinyxfileloader by benikabocha (2017), MIT.
 // C# adaptation adds bounded parsing, indexed normals, named materials and planar triangulation.
 // Full notice: LICENSE.TinyXFileLoader.txt. Coordinates and units remain exactly as stored in DirectX .x.
+// -----------------------------------------------------------------------------
+// Local MDA/Yukiori original additions and adaptations:
+// Copyright (c) 2026 luochen Yukitsune. SPDX-License-Identifier: MPL-2.0
+// (Subject to the retained upstream license and copyright terms above.)
 using System.Collections.ObjectModel;
 using System.Globalization;
 using System.Numerics;

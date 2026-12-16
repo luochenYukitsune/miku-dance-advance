@@ -2,6 +2,10 @@
 // MmeFindEffectFileForModel filename lookup. Preserve narrow CRT buffers,
 // byte bracket searches and candidate order; callers supply readability and
 // the already selected EMM default. No host/model/global state is accessed.
+// -----------------------------------------------------------------------------
+// Local MDA/Yukiori original additions and adaptations:
+// Copyright (c) 2026 luochen Yukitsune. SPDX-License-Identifier: MPL-2.0
+// (Subject to the retained upstream license and copyright terms above.)
 #pragma once
 
 #include <cstdlib>

@@ -1,3 +1,9 @@
+// Copyright (c) 2026 luochen Yukitsune.
+// SPDX-License-Identifier: MPL-2.0
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 // Fixed-pose initialization follows the bounded solver warmup pattern in saba's VMDAnimation::SyncPhysics
 // (third_party/saba/src/Saba/Model/MMD/VMDAnimation.cpp) and three.js r170 MMDPhysics.warmup/MMDAnimationHelper.
 // This host policy holds the exact target pose; it does not reproduce saba's blended transition or replay motion.

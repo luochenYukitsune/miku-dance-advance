@@ -1,6 +1,10 @@
 // PMX channel layout reference: Saba PMXFile.h @29b8efa8b31c8e746f9a88020fb0ad9dcdcf3332,
 // MIT, Copyright (c) 2016-2017 benikabocha. Full license: third_party/saba/LICENCE.txt.
 // Additional-channel accumulation is a managed extension; Saba's renderer only consumes base UV.
+// -----------------------------------------------------------------------------
+// Local MDA/Yukiori original additions and adaptations:
+// Copyright (c) 2026 luochen Yukitsune. SPDX-License-Identifier: MPL-2.0
+// (Subject to the retained upstream license and copyright terms above.)
 using System.Collections.ObjectModel;
 using System.Numerics;
 using Yukiori.Formats;

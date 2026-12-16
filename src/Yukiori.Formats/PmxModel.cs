@@ -3,6 +3,10 @@
 // Data model for PMX 2.0 / 2.1, ported from saba's PMXFile.h. The C++ structs
 // become immutable-ish C# objects using System.Numerics; raw PMX semantics are
 // preserved (index -1 means "none", PMX 2.1 extensions included).
+// -----------------------------------------------------------------------------
+// Local MDA/Yukiori original additions and adaptations:
+// Copyright (c) 2026 luochen Yukitsune. SPDX-License-Identifier: MPL-2.0
+// (Subject to the retained upstream license and copyright terms above.)
 
 using System.Numerics;
 

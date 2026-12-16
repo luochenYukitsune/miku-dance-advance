@@ -1,6 +1,10 @@
 // Project bridge; PMX field mapping references nanoem/ext/physics_bullet.cc
 // 30acffaa29f5d2eb9e997d69418f2e4b97b5894f (MIT), LICENSE.Nanoem.txt.
 // Bullet upstream files are unchanged and retain their zlib notices.
+// -----------------------------------------------------------------------------
+// Local MDA/Yukiori original additions and adaptations:
+// Copyright (c) 2026 luochen Yukitsune. SPDX-License-Identifier: MPL-2.0
+// (Subject to the retained upstream license and copyright terms above.)
 #include <btBulletDynamicsCommon.h>
 #include <BulletSoftBody/btSoftBody.h>
 #include <BulletSoftBody/btSoftBodyHelpers.h>

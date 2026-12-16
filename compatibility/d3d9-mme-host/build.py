@@ -1,4 +1,10 @@
 #!/usr/bin/env python3
+# Copyright (c) 2026 luochen Yukitsune.
+# SPDX-License-Identifier: MPL-2.0
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 """Build the research-only x64 D3D9/MME static archive from local pinned sources.
 
 Usage: python build.py --zig <absolute zig.exe> --output <new absolute directory>

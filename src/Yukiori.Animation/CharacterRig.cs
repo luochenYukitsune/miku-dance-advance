@@ -3,6 +3,10 @@
 // commit 29b8efa8b31c8e746f9a88020fb0ad9dcdcf3332.
 // Copyright(c) 2016-2017 benikabocha. Distributed under the MIT License.
 // Full license: third_party/saba/LICENCE.txt. No OpenGL handedness conversion.
+// -----------------------------------------------------------------------------
+// Local MDA/Yukiori original additions and adaptations:
+// Copyright (c) 2026 luochen Yukitsune. SPDX-License-Identifier: MPL-2.0
+// (Subject to the retained upstream license and copyright terms above.)
 using System.Collections;
 using System.Collections.ObjectModel;
 using System.Numerics;

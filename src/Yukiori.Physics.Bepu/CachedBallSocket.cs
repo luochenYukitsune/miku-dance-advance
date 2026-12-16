@@ -8,6 +8,10 @@
 //   offsets, effective mass, softness, and bias velocity across synchronized velocity iterations.
 // - Added fallback delegation to BallSocketTypeProcessor.Solve and optional solve-path observation.
 // - Retained upstream BEPUphysics 2.4.0 BallSocket description, batch ordering, and warm start.
+// -----------------------------------------------------------------------------
+// Local MDA/Yukiori original additions and adaptations:
+// Copyright (c) 2026 luochen Yukitsune. SPDX-License-Identifier: MPL-2.0
+// (Subject to the retained upstream license and copyright terms above.)
 
 using System.Numerics;
 using BepuPhysics;

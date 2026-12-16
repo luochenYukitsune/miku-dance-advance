@@ -8,6 +8,10 @@
 //   caching processors with AVX single-lane gather, fallback routing, and solve call counters.
 // - Added optional per-contact restitution rebound-speed bias injection for PMX physics contacts.
 // - Retained upstream BEPUphysics 2.4.0 contact inequalities, impulse updates, and inverse-mass order.
+// -----------------------------------------------------------------------------
+// Local MDA/Yukiori original additions and adaptations:
+// Copyright (c) 2026 luochen Yukitsune. SPDX-License-Identifier: MPL-2.0
+// (Subject to the retained upstream license and copyright terms above.)
 
 using System.Numerics;
 using BepuPhysics;
