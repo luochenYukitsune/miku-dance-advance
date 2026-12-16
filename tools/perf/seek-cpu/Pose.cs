@@ -7,6 +7,7 @@ using System.Security.Cryptography;
 using Yukiori.Application;
 using Yukiori.Core;
 using Yukiori.Formats;
+using static SeekCpu;
 
 internal static class Pose
 {
@@ -39,11 +40,6 @@ internal static class Pose
         };
     }
 
-    private static void Require(bool valid, string stage)
-    {
-        if (!valid) throw new InvalidOperationException(stage);
-    }
-
     private static void CheckPose(CharacterAnimationController actor, SceneSnapshot snapshot, float f)
     {
         Require(actor.BoneWorldMatrices.Single() == Matrix4x4.CreateTranslation(f, 8, 0), "Root");
@@ -56,11 +52,13 @@ internal static class Pose
                      morph.Positions[0] == new Vector3(0, 0, f / 4), "Lift");
     }
 
-    private static SceneVertex Expected(int i, float f)
+    private static SceneVertex Expected(int i, float f) => ExpectedVertex(i, f, i == Count - 1 ? f / 4 : 0);
+
+    internal static SceneVertex ExpectedVertex(int i, float dx, float z)
     {
         int x = 2 * (i / 3) + (i % 3 == 1 ? 1 : 0);
         int y = i % 3 == 2 ? 1 : 0;
-        return new(new(x + f, 8 + y, i == Count - 1 ? f / 4 : 0), Vector3.UnitZ, new(x / 4096f, y));
+        return new(new(x + dx, 8 + y, z), Vector3.UnitZ, new(x / 4096f, y));
     }
 
     private static void Read(SceneSnapshot snapshot, float f, SceneVertex[] buffer, long expectedTotal)
