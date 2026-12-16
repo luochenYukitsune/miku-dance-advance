@@ -194,6 +194,44 @@ public sealed partial class SharedRigidPlaybackTests
         Assert.All(factory.Worlds,world=>Assert.Equal(CharacterPhysicsSession.MaximumSubsteps+1,world.Boundaries.Count));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void CappedPlaybackResumesOnTheFixedGridBeforeTheMotionEnds(bool realtime)
+    {
+        var model = SharedPhysicsFixture.Model(PmxRigidBodyOperation.Static);
+        var layout = new SceneCompositionEditor();
+        var actor = layout.Add("actor", "tail.pmx", ModelRole.Character, SharedPhysicsFixture.Rest(model));
+        // Root X equals the local frame, both in the displayed mesh and at each kinematic target.
+        var motion = SharedPhysicsFixture.Motion(8, new(8, 0, 0));
+        var targets = new List<float>();
+        var backend = new TrackingSharedBackend { OnTarget = transform => targets.Add(transform.M41) };
+        using var session = new SceneAnimationSession(layout.Objects, [new(actor.Id, model, motion)],
+            _ => throw new InvalidOperationException(), sharedPhysicsFactory: () => backend, cancellationToken: Token)
+            { ContinueAfterMotionEnd = realtime };
+
+        Advance(1d / 240, .125);
+        // Of 30 whole ticks, solve ten and skip twenty. The grid reaches 7.5 with half a tick left.
+        Advance(.25, 7.625, .25f, .5f, .75f, 1, 1.25f, 1.5f, 1.75f, 2, 2.25f, 2.5f);
+        Advance(1d / 240, 7.75, 7.75f);
+        Advance(1d / 60, realtime ? 8.25 : 8, realtime ? [8, 8] : [8]);
+        Advance(1d / 120, realtime ? 8.5 : 8, realtime ? [8] : []);
+
+        void Advance(double seconds, double sceneFrame, params float[] expectedTargets)
+        {
+            int before = backend.Steps;
+            targets.Clear();
+            var frame = session.Advance(seconds, Token);
+            Assert.Equal(sceneFrame, session.CurrentFrame);
+            double local = Math.Min(sceneFrame, 8);
+            Assert.Equal(local, Assert.Single(session.Actors).LocalFrame);
+            Assert.Equal((float)local, frame.Surface.Snapshot.Vertices[0].Position.X);
+            Assert.Equal(expectedTargets, targets);
+            Assert.Equal(before + expectedTargets.Length, backend.Steps);
+            Assert.Equal(backend.Steps, session.SharedPhysicsStepCount);
+        }
+    }
+
     [Fact]
     public void ConstantMorphInputsShareOneImmutablePreparationAcrossMovingClocksAndOutsideParents()
     {
