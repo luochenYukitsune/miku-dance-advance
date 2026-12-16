@@ -1,3 +1,9 @@
+// Copyright (c) 2026 luochen Yukitsune.
+// SPDX-License-Identifier: MPL-2.0
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 #include "StarRailV2Common.hlsli"
 
 // Honkai: Star Rail V2 Default Cel Surface (FP16 Linear HDR, Two-Zone Cel, PCSM+CSM+8-tap Hair-on-Face, Continuous Crown Hair)

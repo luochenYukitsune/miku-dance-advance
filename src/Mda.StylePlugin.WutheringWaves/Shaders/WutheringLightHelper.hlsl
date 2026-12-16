@@ -1,3 +1,9 @@
+// Copyright (c) 2026 luochen Yukitsune.
+// SPDX-License-Identifier: MPL-2.0
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 float WutheringRawLightResponse(float nDotL, float visibility) {
     // Preserve the [0,1] threshold control while evaluating directly in raw [-1,1] NdotL.
     float threshold = ShadowOptions.w * 2 - 1;

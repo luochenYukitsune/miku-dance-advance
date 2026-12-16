@@ -1,3 +1,12 @@
+<!--
+  Upstream origin: AvaloniaUI/Avalonia 11.3.22 Simple/Fluent control template contract
+  Retained license: MIT (AvaloniaUI OÜ; THIRD_PARTY_NOTICES.md)
+  =============================================================================
+  Local MDA/Yukiori original additions and adaptations:
+  Copyright (c) 2026 luochen Yukitsune. SPDX-License-Identifier: MPL-2.0
+  (Subject to the retained upstream license and copyright terms above.)
+-->
+
 <Window xmlns:validated="using:Mda.App.Controls" xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:local="using:Mda.App"

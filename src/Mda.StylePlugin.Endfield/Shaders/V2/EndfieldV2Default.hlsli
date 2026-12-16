@@ -1,3 +1,9 @@
+// Copyright (c) 2026 luochen Yukitsune.
+// SPDX-License-Identifier: MPL-2.0
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 #include "EndfieldV2Common.hlsli"
 
 // Arknights: Endfield V2 Default Cel Surface (Three-Knot Diffuse, Clean High-Key Airy Shadow Floor, Grazing Edge Weight, Hair Micro-Striation)

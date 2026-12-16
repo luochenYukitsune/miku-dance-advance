@@ -2,6 +2,10 @@
 ; Derived structurally from Inno Setup's official Examples/Components.iss.
 ; https://github.com/jrsoftware/issrc/blob/main/Examples/Components.iss
 ; Inno Setup compiler license: https://github.com/jrsoftware/issrc/blob/main/license.txt
+; -----------------------------------------------------------------------------
+; Local MDA/Yukiori original additions and adaptations:
+; Copyright (c) 2026 luochen Yukitsune. SPDX-License-Identifier: MPL-2.0
+; (Subject to the retained upstream license and copyright terms above.)
 #ifndef StageDir
   #error Supply StageDir using scripts/package-editor.ps1 after release acceptance.
 #endif
