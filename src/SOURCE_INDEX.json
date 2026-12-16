@@ -1,6 +1,6 @@
 ﻿{
     "schemaVersion":  1,
-    "generatedAtUtc":  "2026-12-15T18:31:05.9333523Z",
+    "generatedAtUtc":  "2026-12-16T08:17:44.3215996Z",
     "repositoryRoot":  ".",
     "productModules":  [
                            "MMD核心",
@@ -58,8 +58,8 @@
                      "cache":  "../.dev-cache"
                  },
     "coverage":  {
-                     "expectedCsharpAndProjectFiles":  1776,
-                     "indexedCsharpAndProjectFiles":  1776,
+                     "expectedCsharpAndProjectFiles":  1778,
+                     "indexedCsharpAndProjectFiles":  1778,
                      "missing":  [
 
                                  ],
@@ -67,7 +67,7 @@
 
                                ],
                      "srcCsharpAndProjectFiles":  841,
-                     "testCsharpAndProjectFiles":  917,
+                     "testCsharpAndProjectFiles":  919,
                      "sourceProjectCount":  20,
                      "testProjectCount":  11,
                      "toolProjectCount":  2,
@@ -252,7 +252,7 @@
                                                    ],
                          "purpose":  "跨模块核心、物理、效果、D3D12 GPU、App和集成测试",
                          "status":  "partial-implementation; evidence-is-scoped",
-                         "sourceAndProjectFileCount":  562,
+                         "sourceAndProjectFileCount":  564,
                          "projectReferences":  [
                                                    "src/Yukiori.Core/Yukiori.Core.csproj",
                                                    "src/Yukiori.Animation/Yukiori.Animation.csproj",
@@ -14228,8 +14228,8 @@
                                                     "GUI"
                                                 ],
                       "kind":  "csharp",
-                      "bytes":  11253,
-                      "sha256":  "33464934be3a8de0714625e61354956443a1c3ea44916a0783d542570901f8a8",
+                      "bytes":  16922,
+                      "sha256":  "fb5046b01c32aeeff020d5eb9146b7af0a59247526b7c09de1c9abac0d4c66b5",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
@@ -14420,8 +14420,8 @@
                                                     "GUI"
                                                 ],
                       "kind":  "csharp",
-                      "bytes":  31788,
-                      "sha256":  "72707843b17fb336be9c64d183f0bd3f2b2b019d12f6011f25452f1d535ecb5a",
+                      "bytes":  41835,
+                      "sha256":  "3695e656d5841c551868c0d55dc3e6473a0cb3bfd3829655655cdfde62385c59",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
@@ -16521,6 +16521,22 @@
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
+                      "path":  "tests/Mda.Integration.Tests/Physics/CoupledContactSeekTests.cs",
+                      "project":  "Mda.Integration.Tests",
+                      "role":  "test",
+                      "productModule":  null,
+                      "relatedProductModules":  [
+                                                    "MMD核心",
+                                                    "现代渲染引擎",
+                                                    "传统渲染引擎",
+                                                    "GUI"
+                                                ],
+                      "kind":  "csharp",
+                      "bytes":  11683,
+                      "sha256":  "494289e60a713f4af98d87e550111d007c937f210494d2655340c200f455fafd",
+                      "verificationStatus":  "evidence-is-scoped-see-current-stage"
+                  },
+                  {
                       "path":  "tests/Mda.Integration.Tests/Physics/CoupledFrozenSurfaceTests.cs",
                       "project":  "Mda.Integration.Tests",
                       "role":  "test",
@@ -17108,8 +17124,8 @@
                                                     "GUI"
                                                 ],
                       "kind":  "csharp",
-                      "bytes":  28660,
-                      "sha256":  "635b737257efe38943e963b3fa80854687588af67c7a740861a0442ac32145ed",
+                      "bytes":  36553,
+                      "sha256":  "fc5ff41de6124f82cf4b5a91793148702a6ad214a5f078d5eb71e6cf1071342f",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
@@ -20358,6 +20374,22 @@
                       "kind":  "csharp",
                       "bytes":  3405,
                       "sha256":  "0b834e9a006bedc2e8166645589feb2811c26331d8e9225e430731509d066480",
+                      "verificationStatus":  "evidence-is-scoped-see-current-stage"
+                  },
+                  {
+                      "path":  "tests/Mda.Integration.Tests/Support/FixtureCleanup.cs",
+                      "project":  "Mda.Integration.Tests",
+                      "role":  "test",
+                      "productModule":  null,
+                      "relatedProductModules":  [
+                                                    "MMD核心",
+                                                    "现代渲染引擎",
+                                                    "传统渲染引擎",
+                                                    "GUI"
+                                                ],
+                      "kind":  "csharp",
+                      "bytes":  3744,
+                      "sha256":  "d48343f8a0eab1a35b54749cfd2dd570f7ae7f42ee9646a93f740ee7cfe941f9",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
