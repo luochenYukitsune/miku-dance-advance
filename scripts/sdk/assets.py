@@ -139,6 +139,10 @@ SABA = "third_party/saba/LICENCE.txt"
 BABYLON = "src/Yukiori.Animation/LICENSE.BabylonMmd.txt"
 BULLET_CREDITS = "src/Yukiori.Physics.Bullet/LICENSE.BulletCredits.txt"
 SMAA = "third_party/smaa/LICENSE.txt"
+FSR1 = "third_party/fsr1/LICENSE.txt"
+FSR_API = "third_party/fsr-api/LICENSE.md"
+XESS_API = "third_party/xess-api/LICENSE.txt"
+DLSS_API = "third_party/dlss-api/LICENSE.txt"
 LINK_DIGESTS = {
     **PMM_NOTICES,
     "LICENSING.md": "14b6e358c80f8e09f2f6c0660354a9695f54d87bc241d5927901d9f1ddbb23a1",
@@ -146,11 +150,16 @@ LINK_DIGESTS = {
     BABYLON: "a85a4046ee03cb97c4bf68e1853baad659c7980757cb7ba7aaa969a242d80e07",
     BULLET_CREDITS: "28264f17608e2bc80848100ea9c210d70c9b75d35828e38394d59316a3f68a82",
     SMAA: "2b848b67ba50ac40b53e11cf1ccdaee2a190ca83b4652cba695a5f1ce81f52ae",
+    FSR1: "db089274ce766da70f5b7d791029c3486f9f9e27c8c79c652689603d3192e802",
+    FSR_API: "6757f2fec461238da6f84f83536ec195e8c036b1773a06f6f34301b9ed8c0963",
+    XESS_API: "784be42c39a4a4d03cf85d88e15e59d75828fca773ce45b8dbfffbd7eaf208df",
+    DLSS_API: "d4216e39ebef5f9b50a6712ebb37beeb5379862a67733a9999c651f21592aaf0",
 }
 # Formats includes Saba ports even though it has no flat LICENSE.Saba.txt.
 COMPONENT_LINKS = {
     APP: (SABA,), "Yukiori.Formats": (SABA,), "Yukiori.Physics": (SABA,),
-    "Yukiori.Animation": (SABA, BABYLON), BULLET: (BULLET_CREDITS,), RENDER: (SMAA,),
+    "Yukiori.Animation": (SABA, BABYLON), BULLET: (BULLET_CREDITS,),
+    RENDER: (SMAA, FSR1, FSR_API, XESS_API, DLSS_API),
 }
 
 

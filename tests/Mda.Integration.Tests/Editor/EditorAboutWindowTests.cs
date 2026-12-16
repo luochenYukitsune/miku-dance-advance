@@ -2,6 +2,7 @@ using Avalonia.Controls;
 using Avalonia.Headless;
 using Avalonia.Input;
 using Avalonia.Interactivity;
+using Avalonia.Platform;
 using Avalonia.Styling;
 using Avalonia.Threading;
 using Mda.App;
@@ -159,6 +160,75 @@ public sealed class EditorAboutWindowTests : IAsyncDisposable
             window.FindControl<Button>("AboutLicensesButton")!.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Assert.True(window.FindControl<ScrollViewer>("AboutOverview")!.IsVisible);
             Assert.False(window.FindControl<Grid>("AboutLicensesPane")!.IsVisible);
+        }
+        finally { window.Close(); EditorLocalization.SetLanguage(before); Directory.Delete(directory, true); }
+        return true;
+    }, Token);
+
+    [Fact]
+    public async Task EmbeddedLicensesAreNotShadowedBySameNamedDiskFilesIgnoringCase() => await session.Dispatch(() =>
+    {
+        string directory = Path.Combine(Path.GetTempPath(), "mda-about-shadow-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(Path.Combine(directory, "licenses", "HarmonyOS-Sans"));
+        Directory.CreateDirectory(Path.Combine(directory, "licenses", "other"));
+        Directory.CreateDirectory(Path.Combine(directory, "tools", "plugin"));
+        string rootFonts = Path.Combine(directory, "license_fonts");
+        string shippedFonts = Path.Combine(directory, "licenses", "HarmonyOS-Sans", "LICENSE_Fonts");
+        string otherPhosphor = Path.Combine(directory, "licenses", "other", "LICENSE-PHOSPHOR.TXT");
+        string toolSuki = Path.Combine(directory, "tools", "plugin", "license-sukiui.txt");
+        File.WriteAllText(rootFonts, "Shadowing root font notice");
+        File.WriteAllText(shippedFonts, "Tampered shipped font notice");
+        File.WriteAllText(otherPhosphor, "Shadowing phosphor notice");
+        File.WriteAllText(toolSuki, "Shadowing sukiui notice");
+        File.WriteAllText(Path.Combine(directory, "THIRD_PARTY_NOTICES.md"), "Installation notices");
+        string before = EditorLocalization.CurrentLanguage; EditorLocalization.SetLanguage("en");
+        var window = new EditorAboutWindow(new("1.2.3", null, ".NET test runtime"), directory);
+        try
+        {
+            window.Show(); window.UpdateLayout();
+            window.FindControl<Button>("AboutLicensesButton")!.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            var files = window.FindControl<ComboBox>("AboutLicenseFiles")!;
+            var items = files.Items.OfType<ComboBoxItem>().ToArray();
+
+            var embedded = new (string Label, string Asset)[]
+            {
+                ("HarmonyOS Sans / LICENSE_Fonts", "Assets/Fonts/LICENSE_Fonts"),
+                ("Phosphor / LICENSE-Phosphor.txt", "Assets/Icons/LICENSE-Phosphor.txt"),
+                ("SukiUI / LICENSE-SukiUI.txt", "Assets/Icons/LICENSE-SukiUI.txt"),
+            };
+            var expectedTexts = new Dictionary<string, string>(StringComparer.Ordinal);
+            foreach (var (label, asset) in embedded)
+            {
+                using var stream = AssetLoader.Open(new Uri("avares://Mda.App/" + asset));
+                using var reader = new StreamReader(stream);
+                string authentic = reader.ReadToEnd();
+                expectedTexts[label] = authentic;
+                var item = Assert.Single(items, candidate => ((TextBlock)candidate.Content!).Text == label);
+                files.SelectedItem = item;
+                Assert.Equal(authentic, window.FindControl<SelectableTextBlock>("AboutLicenseText")!.Text);
+            }
+
+            var diskExpectations = new (string Label, string Content)[]
+            {
+                ("license_fonts", "Shadowing root font notice"),
+                ("licenses/HarmonyOS-Sans/LICENSE_Fonts", "Tampered shipped font notice"),
+                ("licenses/other/LICENSE-PHOSPHOR.TXT", "Shadowing phosphor notice"),
+                ("tools/plugin/license-sukiui.txt", "Shadowing sukiui notice"),
+            };
+            foreach (var (label, content) in diskExpectations)
+            {
+                var item = Assert.Single(items, candidate => ((TextBlock)candidate.Content!).Text == label);
+                files.SelectedItem = item;
+                Assert.Equal(content, window.FindControl<SelectableTextBlock>("AboutLicenseText")!.Text);
+            }
+
+            File.Delete(rootFonts); File.Delete(shippedFonts); File.Delete(otherPhosphor); File.Delete(toolSuki);
+            foreach (var (label, _) in embedded)
+            {
+                var item = Assert.Single(items, candidate => ((TextBlock)candidate.Content!).Text == label);
+                files.SelectedItem = item;
+                Assert.Equal(expectedTexts[label], window.FindControl<SelectableTextBlock>("AboutLicenseText")!.Text);
+            }
         }
         finally { window.Close(); EditorLocalization.SetLanguage(before); Directory.Delete(directory, true); }
         return true;

@@ -8,7 +8,7 @@
 
 - 目录内的 `LICENSE`、`LICENSING.md` 和 `THIRD_PARTY_NOTICES.md` 沿用包内原文。项目自己的根许可保持原位。总声明中的两个 PMM 链接分别指向 `third_party/nanoem-pmm/LICENSE.MIT` 和 `third_party/nanoem-pmm/LICENSE.md`，分发时保留相对目录。
 - 直接和间接引用的组件各自贡献随包通知。默认 CPU 共 13 个文件。直接引用 Formats 时共 10 个文件，也包含 `third_party/saba/LICENCE.txt`。使用 Animation 时还会保留 `src/Yukiori.Animation/LICENSE.BabylonMmd.txt`。选择 Bullet 的 CPU 组合共 17 个文件，新增 `LICENSE.Bullet.txt`、`LICENSE.BulletCredits.txt`、`LICENSE.Nanoem.txt` 和 `src/Yukiori.Physics.Bullet/LICENSE.BulletCredits.txt`。
-- 总声明保持原文，按实际依赖提供相应链接目标。只有 D3D12 包包含 `third_party/smaa/LICENSE.txt`，这些组合不包含可选的 MikkTSpace 原生生成器。同一路径同文只保留一份，不同路径保留链接原件和兼容用的平铺副本。缺件、摘要不符或同一路径内容冲突会使构建或发布失败。请先核对报错的来源和宿主文件，不要用失败目录交付。
+- 总声明保持原文，按实际依赖提供相应链接目标。只有 D3D12 包包含 `third_party/smaa/LICENSE.txt`、`third_party/fsr1/LICENSE.txt`、`third_party/fsr-api/LICENSE.md`、`third_party/xess-api/LICENSE.txt` 与 `third_party/dlss-api/LICENSE.txt`（不含任何未选用的厂商闭源超分运行时二进制或可选的 MikkTSpace 原生生成器）。同一路径同文只保留一份，不同路径保留链接原件和兼容用的平铺副本。缺件、摘要不符或同一路径内容冲突会使构建或发布失败。请先核对报错的来源和宿主文件，不要用失败目录交付。
 - 使用干净的输出目录。可向同一目录重复发布相同组合。切换组件或版本时另选空目录，任务不会清理旧通知或未知宿主文件。若禁用构建导入、另行裁剪或重组输出，请重新核对最终文件。自动携带通知不涵盖对应源码交付或发行授权。现行许可和各第三方条件不变，本地验证包禁止发布。
 
 ## 第一次运行
