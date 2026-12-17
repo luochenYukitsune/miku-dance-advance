@@ -1,0 +1,711 @@
+// Copyright (c) 2026 luochen Yukitsune.
+// SPDX-License-Identifier: MPL-2.0
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+using System.Diagnostics;
+using System.Security.Cryptography;
+using System.Text;
+using Yukiori.Application.History;
+using Xunit;
+
+namespace Yukiori.Application.Tests;
+
+public sealed class ProjectHistoryStoreTests : IDisposable
+{
+    private readonly string workRoot = Path.Combine(
+        Path.GetTempPath(),
+        "yukiori-history-store-tests-" + Guid.NewGuid().ToString("N"));
+
+    private readonly List<string> createdJunctions = [];
+
+    private static CancellationToken Token => TestContext.Current.CancellationToken;
+
+    public ProjectHistoryStoreTests() => Directory.CreateDirectory(workRoot);
+
+    public void Dispose()
+    {
+        for (int i = createdJunctions.Count - 1; i >= 0; i--)
+        {
+            string junction = createdJunctions[i];
+            if (Directory.Exists(junction))
+            {
+                try
+                {
+                    Directory.Delete(junction, recursive: false);
+                }
+                catch (IOException)
+                {
+                }
+            }
+        }
+
+        if (Directory.Exists(workRoot))
+        {
+            try
+            {
+                Directory.Delete(workRoot, recursive: true);
+            }
+            catch (IOException)
+            {
+            }
+        }
+    }
+
+    [Fact]
+    public void EndToEndGraphWorkflow_CheckpointsBranchesDiffMergeAndRollback_PersistsAcrossReopen()
+    {
+        string storeDir = Path.Combine(workRoot, "repo-e2e");
+        var clock = new SteppingClock(new DateTimeOffset(2026, 12, 17, 1, 0, 0, TimeSpan.Zero));
+        var options = new ProjectHistoryStoreOptions { UtcNow = clock.Next };
+
+        var store = ProjectHistoryStore.Open(storeDir, out var initialReport, options);
+        Assert.False(initialReport.RecoveredFromFallback);
+        Assert.Equal("main", store.ActiveBranchName);
+        Assert.Empty(store.ListBranches());
+
+        byte[] baseCharacter = Encoding.UTF8.GetBytes("pmx-character-v1");
+        byte[] baseMotion = Encoding.UTF8.GetBytes("vmd-motion-v1");
+        byte[] baseLighting = Encoding.UTF8.GetBytes("{\"sunIntensity\":1.0}");
+        byte[] baseMaterial = Encoding.UTF8.GetBytes("{\"rimStrength\":0.4}");
+
+        var c1 = store.CreateCheckpoint(
+            "Initial scene baseline",
+            [
+                HistoryEntryInput.FromBytes(ProjectHistoryDomain.Character, "char/hero", baseCharacter, "application/x-pmx"),
+                HistoryEntryInput.FromBytes(ProjectHistoryDomain.Motion, "motion/hero/walk", baseMotion, "application/x-vmd"),
+                HistoryEntryInput.FromBytes(ProjectHistoryDomain.Lighting, "stage/main-light", baseLighting, "application/json"),
+                HistoryEntryInput.FromBytes(ProjectHistoryDomain.Material, "char/hero/skin", baseMaterial, "application/json"),
+            ],
+            cancellationToken: Token);
+
+        Assert.Empty(c1.ParentIds);
+        Assert.Equal("main", c1.BranchName);
+        Assert.Equal(1, c1.Sequence);
+
+        // Fork a lighting exploration branch from C1.
+        var lightingBranch = store.CreateBranch("lookdev/warm-lighting", description: "Warm sunset lighting study", cancellationToken: Token);
+        Assert.Equal(c1.Id, lightingBranch.Head);
+
+        // Advance main branch with new motion while keeping base lighting.
+        byte[] mainMotionV2 = Encoding.UTF8.GetBytes("vmd-motion-v2-dance");
+        var cMain2 = store.CreateCheckpoint(
+            "Update hero dance motion on main",
+            [
+                HistoryEntryInput.FromEntry(c1.Entries.Single(e => e.Domain == ProjectHistoryDomain.Character)),
+                HistoryEntryInput.FromBytes(ProjectHistoryDomain.Motion, "motion/hero/walk", mainMotionV2, "application/x-vmd"),
+                HistoryEntryInput.FromEntry(c1.Entries.Single(e => e.Domain == ProjectHistoryDomain.Lighting)),
+                HistoryEntryInput.FromEntry(c1.Entries.Single(e => e.Domain == ProjectHistoryDomain.Material)),
+            ],
+            cancellationToken: Token);
+
+        // Switch to lookdev branch and update lighting + material.
+        store.SwitchBranch("lookdev/warm-lighting", Token);
+        Assert.Equal("lookdev/warm-lighting", store.ActiveBranchName);
+
+        byte[] warmLighting = Encoding.UTF8.GetBytes("{\"sunIntensity\":1.6,\"kelvin\":4200}");
+        byte[] warmMaterial = Encoding.UTF8.GetBytes("{\"rimStrength\":0.75}");
+        var cLookdev2 = store.CreateCheckpoint(
+            "Warm sunset pass",
+            [
+                HistoryEntryInput.FromEntry(c1.Entries.Single(e => e.Domain == ProjectHistoryDomain.Character)),
+                HistoryEntryInput.FromEntry(c1.Entries.Single(e => e.Domain == ProjectHistoryDomain.Motion)),
+                HistoryEntryInput.FromBytes(ProjectHistoryDomain.Lighting, "stage/main-light", warmLighting, "application/json"),
+                HistoryEntryInput.FromBytes(ProjectHistoryDomain.Material, "char/hero/skin", warmMaterial, "application/json"),
+            ],
+            cancellationToken: Token);
+
+        // Verify diff between branches.
+        var diff = store.Diff(cMain2.Id, cLookdev2.Id);
+        Assert.True(diff.HasChanges);
+        Assert.Equal(1, diff.ChangeCountsByDomain[ProjectHistoryDomain.Motion]);
+        Assert.Equal(1, diff.ChangeCountsByDomain[ProjectHistoryDomain.Lighting]);
+        Assert.Equal(1, diff.ChangeCountsByDomain[ProjectHistoryDomain.Material]);
+        Assert.Equal(0, diff.ChangeCountsByDomain[ProjectHistoryDomain.Character]);
+
+        // Switch back to main and selectively merge Lighting only (not Material).
+        store.SwitchBranch("main", Token);
+        var plan = store.PlanSelectiveMerge(
+            cMain2.Id,
+            cLookdev2.Id,
+            MergeSelection.ForDomains(ProjectHistoryDomain.Lighting));
+
+        Assert.Equal(c1.Id, plan.BaseCheckpointId);
+        Assert.False(plan.HasConflicts);
+        Assert.True(plan.CanCommit);
+        Assert.Single(plan.AppliedSourceChanges);
+        Assert.Equal(ProjectHistoryDomain.Lighting, plan.AppliedSourceChanges[0].Domain);
+
+        var merged = store.CommitMerge(plan, "Merge warm lighting into main", cancellationToken: Token);
+        Assert.Equal(new[] { cMain2.Id, cLookdev2.Id }, merged.ParentIds);
+        Assert.True(merged.TryGetEntry(ProjectHistoryDomain.Lighting, "stage/main-light", out var mergedLight));
+        Assert.True(merged.TryGetEntry(ProjectHistoryDomain.Material, "char/hero/skin", out var mergedMat));
+        Assert.True(merged.TryGetEntry(ProjectHistoryDomain.Motion, "motion/hero/walk", out var mergedMotion));
+        Assert.Equal(warmLighting, store.ReadBlobBytes(mergedLight!.BlobSha256, Token));
+        Assert.Equal(baseMaterial, store.ReadBlobBytes(mergedMat!.BlobSha256, Token));
+        Assert.Equal(mainMotionV2, store.ReadBlobBytes(mergedMotion!.BlobSha256, Token));
+
+        // Non-destructive rollback to C1.
+        var rolledBack = store.RollbackTo(c1.Id, "Rollback main to initial baseline", cancellationToken: Token);
+        Assert.Equal(new[] { merged.Id }, rolledBack.ParentIds);
+        Assert.Equal("rollback", rolledBack.Metadata["history.operation"]);
+        Assert.Equal(c1.Id.Value, rolledBack.Metadata["history.rollbackTarget"]);
+        Assert.Equal(c1.Entries.Count, rolledBack.Entries.Count);
+        for (int i = 0; i < c1.Entries.Count; i++)
+        {
+            Assert.True(c1.Entries[i].ContentEquals(rolledBack.Entries[i]));
+        }
+
+        // Reopen from disk and confirm everything persists cleanly with no fallback.
+        var reopened = ProjectHistoryStore.Open(storeDir, out var reopenReport, options);
+        Assert.False(reopenReport.RecoveredFromFallback);
+        Assert.Empty(reopenReport.Warnings);
+        Assert.Equal("main", reopened.ActiveBranchName);
+        Assert.Equal(rolledBack.Id, reopened.GetBranch("main").Head);
+        Assert.Equal(cLookdev2.Id, reopened.GetBranch("lookdev/warm-lighting").Head);
+        Assert.Equal(5, reopened.ListCheckpoints().Count);
+        Assert.Equal(baseLighting, reopened.ReadBlobBytes(rolledBack.Entries.Single(e => e.Domain == ProjectHistoryDomain.Lighting).BlobSha256, Token));
+    }
+
+    [Fact]
+    public void CasDeduplication_SharedLargePayloadStoredOnceAcrossCheckpointsAndDomains()
+    {
+        string storeDir = Path.Combine(workRoot, "repo-cas-dedup");
+        string largeFile = Path.Combine(workRoot, "large-character.pmx");
+        byte[] largePayload = CreateDeterministicPayload(256 * 1024, seed: 42);
+        File.WriteAllBytes(largeFile, largePayload);
+        string expectedLargeSha = Convert.ToHexStringLower(SHA256.HashData(largePayload));
+
+        var store = ProjectHistoryStore.Open(storeDir);
+
+        // Checkpoint 1 ingests large file from disk.
+        var c1 = store.CreateCheckpoint(
+            "Checkpoint 1",
+            [
+                HistoryEntryInput.FromFile(ProjectHistoryDomain.Character, "char/miku/model", largeFile, "application/x-pmx"),
+                HistoryEntryInput.FromBytes(ProjectHistoryDomain.Lighting, "stage/light", Encoding.UTF8.GetBytes("light-1")),
+            ],
+            cancellationToken: Token);
+
+        // Checkpoint 2 re-ingests identical large payload from bytes AND re-ingests under another key.
+        var c2 = store.CreateCheckpoint(
+            "Checkpoint 2",
+            [
+                HistoryEntryInput.FromBytes(ProjectHistoryDomain.Character, "char/miku/model", largePayload, "application/x-pmx"),
+                HistoryEntryInput.FromFile(ProjectHistoryDomain.Character, "char/miku/backup", largeFile, "application/x-pmx"),
+                HistoryEntryInput.FromBytes(ProjectHistoryDomain.Lighting, "stage/light", Encoding.UTF8.GetBytes("light-2")),
+            ],
+            cancellationToken: Token);
+
+        // Checkpoint 3 keeps large payload unchanged and changes only lighting.
+        var c3 = store.CreateCheckpoint(
+            "Checkpoint 3",
+            [
+                HistoryEntryInput.FromFile(ProjectHistoryDomain.Character, "char/miku/model", largeFile, "application/x-pmx"),
+                HistoryEntryInput.FromBytes(ProjectHistoryDomain.Lighting, "stage/light", Encoding.UTF8.GetBytes("light-3")),
+            ],
+            cancellationToken: Token);
+
+        string blobPath = Path.Combine(storeDir, "objects", "sha256", expectedLargeSha[..2], expectedLargeSha);
+        Assert.True(File.Exists(blobPath));
+        Assert.Equal(largePayload.LongLength, new FileInfo(blobPath).Length);
+
+        // Same key with different content ("同名不同内容") produces distinct blobs without mutating C1/C2/C3.
+        byte[] light1 = store.ReadBlobBytes(c1.Entries.Single(e => e.Domain == ProjectHistoryDomain.Lighting).BlobSha256, Token);
+        byte[] light2 = store.ReadBlobBytes(c2.Entries.Single(e => e.Domain == ProjectHistoryDomain.Lighting).BlobSha256, Token);
+        byte[] light3 = store.ReadBlobBytes(c3.Entries.Single(e => e.Domain == ProjectHistoryDomain.Lighting).BlobSha256, Token);
+        Assert.Equal("light-1", Encoding.UTF8.GetString(light1));
+        Assert.Equal("light-2", Encoding.UTF8.GetString(light2));
+        Assert.Equal("light-3", Encoding.UTF8.GetString(light3));
+
+        var stats = store.GetStorageStats();
+        Assert.Equal(3, stats.CheckpointCount);
+        Assert.Equal(1, stats.BranchCount);
+        // 1 large blob + 3 distinct tiny lighting blobs = 4 unique blobs total.
+        Assert.Equal(4, stats.UniqueBlobCount);
+        long expectedPhysical = largePayload.LongLength + 7 + 7 + 7;
+        long expectedLogical = (largePayload.LongLength * 4) + 7 + 7 + 7;
+        Assert.Equal(expectedPhysical, stats.PhysicalBlobBytes);
+        Assert.Equal(expectedLogical, stats.LogicalReferencedBytes);
+        Assert.Equal(largePayload.LongLength * 3, stats.SavedBytes);
+        Assert.True(stats.ByteReuseRate > 0.74);
+    }
+
+    [Fact]
+    public void RestoreEntryFromCheckpoint_RestoresSingleCharacterAssetWithoutRevertingLaterLighting()
+    {
+        string storeDir = Path.Combine(workRoot, "repo-single-restore");
+        var store = ProjectHistoryStore.Open(storeDir);
+
+        byte[] charV1 = Encoding.UTF8.GetBytes("character-model-v1");
+        byte[] charV2 = Encoding.UTF8.GetBytes("character-model-v2");
+        byte[] lightV1 = Encoding.UTF8.GetBytes("lighting-v1");
+        byte[] lightV2 = Encoding.UTF8.GetBytes("lighting-v2-final");
+
+        var c1 = store.CreateCheckpoint(
+            "v1",
+            [
+                HistoryEntryInput.FromBytes(ProjectHistoryDomain.Character, "char/a", charV1),
+                HistoryEntryInput.FromBytes(ProjectHistoryDomain.Lighting, "stage/light", lightV1),
+            ],
+            cancellationToken: Token);
+
+        var c2 = store.CreateCheckpoint(
+            "v2",
+            [
+                HistoryEntryInput.FromBytes(ProjectHistoryDomain.Character, "char/a", charV2),
+                HistoryEntryInput.FromBytes(ProjectHistoryDomain.Lighting, "stage/light", lightV2),
+            ],
+            cancellationToken: Token);
+
+        var c3 = store.RestoreEntryFromCheckpoint(c1.Id, ProjectHistoryDomain.Character, "char/a", cancellationToken: Token);
+        Assert.Equal(new[] { c2.Id }, c3.ParentIds);
+        Assert.Equal("restore-entry", c3.Metadata["history.operation"]);
+        Assert.True(c3.TryGetEntry(ProjectHistoryDomain.Character, "char/a", out var restoredChar));
+        Assert.True(c3.TryGetEntry(ProjectHistoryDomain.Lighting, "stage/light", out var keptLight));
+        Assert.Equal(charV1, store.ReadBlobBytes(restoredChar!.BlobSha256, Token));
+        Assert.Equal(lightV2, store.ReadBlobBytes(keptLight!.BlobSha256, Token));
+    }
+
+    [Fact]
+    public void UnicodeKeysOpaqueExtensionsAndDirectoryRelocation_PreserveExactBytesWithZeroAbsolutePaths()
+    {
+        string originalDir = Path.Combine(workRoot, "repo-unicode-orig");
+        string relocatedDir = Path.Combine(workRoot, "relocated-folder", "repo-unicode-moved");
+
+        byte[] rawOpaqueExtension = [0x00, 0x01, 0x82, 0xA0, 0xFF, 0xFE, 0x10, 0x7F, 0x80, 0x9F];
+        byte[] mikuBytes = Encoding.UTF8.GetBytes("初音ミク-pmx-data");
+        byte[] lukaBytes = Encoding.UTF8.GetBytes("巡音ルカ-pmx-data");
+
+        var store = ProjectHistoryStore.Open(originalDir);
+        var c1 = store.CreateCheckpoint(
+            "多角色与未知扩展基线",
+            [
+                HistoryEntryInput.FromBytes(
+                    ProjectHistoryDomain.Character,
+                    "角色/初音ミク/主模型",
+                    mikuBytes,
+                    "application/x-pmx",
+                    new Dictionary<string, string> { ["slot"] = "0", ["displayName"] = "初音ミク" }),
+                HistoryEntryInput.FromBytes(
+                    ProjectHistoryDomain.Character,
+                    "角色/巡音ルカ/主模型",
+                    lukaBytes,
+                    "application/x-pmx",
+                    new Dictionary<string, string> { ["slot"] = "1", ["displayName"] = "巡音ルカ" }),
+                HistoryEntryInput.FromBytes(
+                    ProjectHistoryDomain.Extension,
+                    "plugin/org.example.uninstalled/blob-v3",
+                    rawOpaqueExtension,
+                    "application/octet-stream",
+                    new Dictionary<string, string> { ["pluginId"] = "org.example.uninstalled", ["schema"] = "3" }),
+            ],
+            cancellationToken: Token);
+
+        store.CreateBranch("方案/双人灯光", cancellationToken: Token);
+
+        // Verify zero local absolute paths were persisted inside store JSON files.
+        foreach (string jsonFile in Directory.EnumerateFiles(originalDir, "*.json", SearchOption.AllDirectories))
+        {
+            string text = File.ReadAllText(jsonFile, Encoding.UTF8);
+            Assert.DoesNotContain(workRoot, text, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain(originalDir, text, StringComparison.OrdinalIgnoreCase);
+        }
+
+        // Relocate the entire store directory to a different path and delete original.
+        Directory.CreateDirectory(Path.GetDirectoryName(relocatedDir)!);
+        Directory.Move(originalDir, relocatedDir);
+        Assert.False(Directory.Exists(originalDir));
+
+        var reopened = ProjectHistoryStore.Open(relocatedDir, out var report);
+        Assert.False(report.RecoveredFromFallback);
+        Assert.True(reopened.TryGetBranch("方案/双人灯光", out var branch));
+        Assert.Equal(c1.Id, branch!.Head);
+
+        var loaded = reopened.GetCheckpoint(c1.Id);
+        Assert.True(loaded.TryGetEntry(ProjectHistoryDomain.Character, "角色/初音ミク/主模型", out var loadedMiku));
+        Assert.True(loaded.TryGetEntry(ProjectHistoryDomain.Character, "角色/巡音ルカ/主模型", out var loadedLuka));
+        Assert.True(loaded.TryGetEntry(ProjectHistoryDomain.Extension, "plugin/org.example.uninstalled/blob-v3", out var loadedExt));
+        Assert.Equal(mikuBytes, reopened.ReadBlobBytes(loadedMiku!.BlobSha256, Token));
+        Assert.Equal(lukaBytes, reopened.ReadBlobBytes(loadedLuka!.BlobSha256, Token));
+        Assert.Equal(rawOpaqueExtension, reopened.ReadBlobBytes(loadedExt!.BlobSha256, Token));
+        Assert.Equal("org.example.uninstalled", loadedExt.Attributes["pluginId"]);
+    }
+
+    [Fact]
+    public void CustomHasherDelegate_IsUsedForStreamingAndRejectsNonCanonicalDigest()
+    {
+        string storeDir = Path.Combine(workRoot, "repo-custom-hasher");
+        string inputFile = Path.Combine(workRoot, "sample.bin");
+        byte[] payload = CreateDeterministicPayload(8192, seed: 7);
+        File.WriteAllBytes(inputFile, payload);
+
+        int calls = 0;
+        var store = ProjectHistoryStore.Open(
+            storeDir,
+            new ProjectHistoryStoreOptions
+            {
+                ComputeSha256 = (stream, ct) =>
+                {
+                    Interlocked.Increment(ref calls);
+                    using var hasher = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+                    byte[] buffer = new byte[1024];
+                    int read;
+                    while ((read = stream.Read(buffer, 0, buffer.Length)) > 0)
+                    {
+                        ct.ThrowIfCancellationRequested();
+                        hasher.AppendData(buffer, 0, read);
+                    }
+
+                    return Convert.ToHexStringLower(hasher.GetHashAndReset());
+                },
+            });
+
+        var cp = store.CreateCheckpoint(
+            "Custom hasher test",
+            [HistoryEntryInput.FromFile(ProjectHistoryDomain.Motion, "motion/a", inputFile)],
+            cancellationToken: Token);
+
+        Assert.True(calls >= 1);
+        Assert.Equal(payload, store.ReadBlobBytes(cp.Entries[0].BlobSha256, Token));
+
+        string badStoreDir = Path.Combine(workRoot, "repo-bad-hasher");
+        var badStore = ProjectHistoryStore.Open(
+            badStoreDir,
+            new ProjectHistoryStoreOptions { ComputeSha256 = (_, _) => "NOT-A-VALID-SHA256" });
+
+        Assert.Throws<InvalidDataException>(() => badStore.CreateCheckpoint(
+            "Should fail",
+            [HistoryEntryInput.FromBytes(ProjectHistoryDomain.Lighting, "light/a", new byte[] { 1, 2, 3 })],
+            cancellationToken: Token));
+    }
+
+    [Fact]
+    public void PartialWriteOrphanedTempFiles_AreIgnoredWithoutCorruptingStore()
+    {
+        string storeDir = Path.Combine(workRoot, "repo-orphan-temps");
+        var store = ProjectHistoryStore.Open(storeDir);
+
+        byte[] content = Encoding.UTF8.GetBytes("stable-payload");
+        var c1 = store.CreateCheckpoint(
+            "Good checkpoint",
+            [HistoryEntryInput.FromBytes(ProjectHistoryDomain.Material, "mat/body", content)],
+            cancellationToken: Token);
+
+        // Simulate power-loss leftovers across staging, shard, checkpoints, and root.
+        string stagingDir = Path.Combine(storeDir, "objects", "sha256", ".staging");
+        Directory.CreateDirectory(stagingDir);
+        File.WriteAllBytes(Path.Combine(stagingDir, "half-blob.tmp"), [1, 2, 3]);
+        File.WriteAllText(Path.Combine(storeDir, "checkpoints", "partial.json.tmp.1234"), "{truncated");
+        File.WriteAllText(Path.Combine(storeDir, "index.json.tmp.5678"), "{\"schemaVersion\":");
+
+        var reopened = ProjectHistoryStore.Open(storeDir, out var report);
+        Assert.False(report.RecoveredFromFallback);
+        Assert.Equal(c1.Id, reopened.GetBranch("main").Head);
+        Assert.Equal(content, reopened.ReadBlobBytes(c1.Entries[0].BlobSha256, Token));
+    }
+
+    [Fact]
+    public void TruncatedPrimaryIndex_FallsBackToBackupIndexAndPreservesPriorCheckpoint()
+    {
+        string storeDir = Path.Combine(workRoot, "repo-truncated-index");
+        var store = ProjectHistoryStore.Open(storeDir);
+
+        byte[] payload1 = Encoding.UTF8.GetBytes("scene-v1");
+        byte[] payload2 = Encoding.UTF8.GetBytes("scene-v2");
+        var c1 = store.CreateCheckpoint(
+            "v1",
+            [HistoryEntryInput.FromBytes(ProjectHistoryDomain.Lighting, "light/main", payload1)],
+            cancellationToken: Token);
+        _ = store.CreateCheckpoint(
+            "v2",
+            [HistoryEntryInput.FromBytes(ProjectHistoryDomain.Lighting, "light/main", payload2)],
+            cancellationToken: Token);
+
+        // Truncate index.json mid-stream as if power failed during commit.
+        string primaryIndex = Path.Combine(storeDir, "index.json");
+        File.WriteAllText(primaryIndex, "{\"schemaVersion\":1,\"activeBran");
+
+        var reopened = ProjectHistoryStore.Open(storeDir, out var report);
+        Assert.True(report.RecoveredFromFallback);
+        Assert.NotEmpty(report.Warnings);
+        Assert.Equal("main", reopened.ActiveBranchName);
+        Assert.Equal(c1.Id, reopened.GetBranch("main").Head);
+        Assert.Equal(payload1, reopened.ReadBlobBytes(c1.Entries[0].BlobSha256, Token));
+
+        // Persisting recovery repairs index.json so subsequent opens are clean.
+        reopened.RecoverAndPersist(Token);
+        var cleanReopen = ProjectHistoryStore.Open(storeDir, out var cleanReport);
+        Assert.False(cleanReport.RecoveredFromFallback);
+        Assert.Equal(c1.Id, cleanReopen.GetBranch("main").Head);
+    }
+
+    [Fact]
+    public void MissingOrCorruptedBothIndices_ReconstructsBranchesFromVerifiedCheckpoints()
+    {
+        string storeDir = Path.Combine(workRoot, "repo-both-indices-corrupt");
+        var store = ProjectHistoryStore.Open(storeDir);
+
+        var c1 = store.CreateCheckpoint(
+            "main-v1",
+            [HistoryEntryInput.FromBytes(ProjectHistoryDomain.Character, "char/a", Encoding.UTF8.GetBytes("a-v1"))],
+            cancellationToken: Token);
+        store.CreateBranch("alt", cancellationToken: Token);
+        var cAlt = store.CreateCheckpoint(
+            "alt-v2",
+            [HistoryEntryInput.FromBytes(ProjectHistoryDomain.Character, "char/a", Encoding.UTF8.GetBytes("a-alt"))],
+            branchName: "alt",
+            cancellationToken: Token);
+
+        // Corrupt both index.json and index.prev.json.
+        File.WriteAllText(Path.Combine(storeDir, "index.json"), "CORRUPT_PRIMARY");
+        File.WriteAllText(Path.Combine(storeDir, "index.prev.json"), "CORRUPT_BACKUP");
+
+        var reopened = ProjectHistoryStore.Open(storeDir, out var report);
+        Assert.True(report.RecoveredFromFallback);
+        Assert.Equal(c1.Id, reopened.GetBranch("main").Head);
+        Assert.Equal(cAlt.Id, reopened.GetBranch("alt").Head);
+        Assert.Equal("a-v1", Encoding.UTF8.GetString(reopened.ReadBlobBytes(c1.Entries[0].BlobSha256, Token)));
+        Assert.Equal("a-alt", Encoding.UTF8.GetString(reopened.ReadBlobBytes(cAlt.Entries[0].BlobSha256, Token)));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void DamagedLatestCheckpointManifest_FallsBackToLastValidAncestorWithoutLosingGoodHistory(bool truncateManifest)
+    {
+        string storeDir = Path.Combine(workRoot, "repo-damaged-manifest-" + (truncateManifest ? "trunc" : "tamper"));
+        var store = ProjectHistoryStore.Open(storeDir);
+
+        byte[] goodPayload = Encoding.UTF8.GetBytes("good-v1-state");
+        byte[] v2Payload = Encoding.UTF8.GetBytes("v2-state");
+
+        var c1 = store.CreateCheckpoint(
+            "Good checkpoint 1",
+            [HistoryEntryInput.FromBytes(ProjectHistoryDomain.Motion, "motion/main", goodPayload)],
+            cancellationToken: Token);
+
+        var c2 = store.CreateCheckpoint(
+            "Checkpoint 2 to be damaged",
+            [HistoryEntryInput.FromBytes(ProjectHistoryDomain.Motion, "motion/main", v2Payload)],
+            cancellationToken: Token);
+
+        string c2Path = Path.Combine(storeDir, "checkpoints", c2.Id.Value + ".json");
+        if (truncateManifest)
+        {
+            File.WriteAllText(c2Path, "{\"schemaVersion\":1,\"id\":");
+        }
+        else
+        {
+            // Syntactically valid JSON, but message altered -> self-hash mismatch!
+            string original = File.ReadAllText(c2Path, Encoding.UTF8);
+            File.WriteAllText(c2Path, original.Replace("Checkpoint 2 to be damaged", "Tampered checkpoint message", StringComparison.Ordinal), Encoding.UTF8);
+        }
+
+        Assert.False(store.VerifyCheckpointIntegrity(c2.Id, Token));
+        Assert.True(store.VerifyCheckpointIntegrity(c1.Id, Token));
+
+        var reopened = ProjectHistoryStore.Open(storeDir, out var report);
+        Assert.True(report.RecoveredFromFallback);
+        Assert.Equal(c1.Id, reopened.GetBranch("main").Head);
+        Assert.Equal(goodPayload, reopened.ReadBlobBytes(c1.Entries[0].BlobSha256, Token));
+
+        // New commit after fallback succeeds cleanly using C1 as parent.
+        var c3 = reopened.CreateCheckpoint(
+            "Recovered continuation",
+            [HistoryEntryInput.FromBytes(ProjectHistoryDomain.Motion, "motion/main", Encoding.UTF8.GetBytes("v3-after-recovery"))],
+            cancellationToken: Token);
+        Assert.Equal(new[] { c1.Id }, c3.ParentIds);
+    }
+
+    [Fact]
+    public void TamperedBlobOnLatestCheckpoint_DetectedOnReadAndFallsBackToLastIntactCheckpoint()
+    {
+        string storeDir = Path.Combine(workRoot, "repo-tampered-blob");
+        var store = ProjectHistoryStore.Open(storeDir);
+
+        byte[] v1Payload = Encoding.UTF8.GetBytes("intact-v1-model-data");
+        byte[] v2Payload = Encoding.UTF8.GetBytes("v2-model-data-to-tamper");
+
+        var c1 = store.CreateCheckpoint(
+            "Intact v1",
+            [HistoryEntryInput.FromBytes(ProjectHistoryDomain.Character, "char/main", v1Payload)],
+            cancellationToken: Token);
+
+        var c2 = store.CreateCheckpoint(
+            "v2",
+            [HistoryEntryInput.FromBytes(ProjectHistoryDomain.Character, "char/main", v2Payload)],
+            cancellationToken: Token);
+
+        string v2Sha = c2.Entries[0].BlobSha256;
+        string v2BlobPath = Path.Combine(storeDir, "objects", "sha256", v2Sha[..2], v2Sha);
+
+        // Flip a single byte inside the stored CAS object without changing file length.
+        byte[] diskBytes = File.ReadAllBytes(v2BlobPath);
+        diskBytes[0] ^= 0xFF;
+        File.WriteAllBytes(v2BlobPath, diskBytes);
+
+        Assert.False(store.VerifyBlobIntegrity(v2Sha, v2Payload.LongLength, Token));
+        Assert.Throws<InvalidDataException>(() => store.ReadBlobBytes(v2Sha, Token));
+        Assert.False(store.VerifyCheckpointIntegrity(c2.Id, Token));
+        Assert.True(store.VerifyCheckpointIntegrity(c1.Id, Token));
+
+        // Reopening detects the tampered blob on C2 and falls back branch head to intact C1.
+        var reopened = ProjectHistoryStore.Open(storeDir, out var report);
+        Assert.True(report.RecoveredFromFallback);
+        Assert.Equal(c1.Id, reopened.GetBranch("main").Head);
+        Assert.Equal(v1Payload, reopened.ReadBlobBytes(c1.Entries[0].BlobSha256, Token));
+
+        // Attempting to commit the same payload whose existing CAS object is corrupted refuses silent overwrite.
+        Assert.Throws<InvalidDataException>(() => reopened.CreateCheckpoint(
+            "Should detect corrupted CAS slot",
+            [HistoryEntryInput.FromBytes(ProjectHistoryDomain.Character, "char/main", v2Payload)],
+            cancellationToken: Token));
+    }
+
+    [Fact]
+    public void ReparsePointProtection_RejectsStoreRootSubdirectoriesAndInputFiles()
+    {
+        // 1. Reparse point at store root.
+        string realTarget = Path.Combine(workRoot, "real-store-target");
+        Directory.CreateDirectory(realTarget);
+        string rootJunction = Path.Combine(workRoot, "junction-store-root");
+        CreateDirectoryReparsePoint(rootJunction, realTarget);
+        Assert.Throws<IOException>(() => ProjectHistoryStore.Open(rootJunction));
+
+        // 2. Reparse point at objects/ subdirectory.
+        string storeWithBadObjects = Path.Combine(workRoot, "store-bad-objects");
+        Directory.CreateDirectory(storeWithBadObjects);
+        string externalObjects = Path.Combine(workRoot, "external-objects");
+        Directory.CreateDirectory(externalObjects);
+        CreateDirectoryReparsePoint(Path.Combine(storeWithBadObjects, "objects"), externalObjects);
+        Assert.Throws<IOException>(() => ProjectHistoryStore.Open(storeWithBadObjects));
+
+        // 3. Reparse point at checkpoints/ subdirectory.
+        string storeWithBadCheckpoints = Path.Combine(workRoot, "store-bad-checkpoints");
+        Directory.CreateDirectory(storeWithBadCheckpoints);
+        string externalCheckpoints = Path.Combine(workRoot, "external-checkpoints");
+        Directory.CreateDirectory(externalCheckpoints);
+        CreateDirectoryReparsePoint(Path.Combine(storeWithBadCheckpoints, "checkpoints"), externalCheckpoints);
+        Assert.Throws<IOException>(() => ProjectHistoryStore.Open(storeWithBadCheckpoints));
+
+        // 4. Reparse point in source file directory passed to HistoryEntryInput.FromFile.
+        string cleanStoreDir = Path.Combine(workRoot, "store-clean-reparse-input");
+        var store = ProjectHistoryStore.Open(cleanStoreDir);
+        string realInputDir = Path.Combine(workRoot, "real-input-dir");
+        Directory.CreateDirectory(realInputDir);
+        File.WriteAllBytes(Path.Combine(realInputDir, "asset.bin"), [1, 2, 3, 4]);
+        string junctionInputDir = Path.Combine(workRoot, "junction-input-dir");
+        CreateDirectoryReparsePoint(junctionInputDir, realInputDir);
+
+        Assert.Throws<IOException>(() => store.CreateCheckpoint(
+            "Reject reparse input",
+            [HistoryEntryInput.FromFile(ProjectHistoryDomain.Character, "char/a", Path.Combine(junctionInputDir, "asset.bin"))],
+            cancellationToken: Token));
+    }
+
+    [Fact]
+    public void ValidationAndBranchGuards_RejectInvalidNamesDuplicateKeysActiveBranchDeleteAndStaleMerge()
+    {
+        string storeDir = Path.Combine(workRoot, "repo-validation");
+        var store = ProjectHistoryStore.Open(storeDir);
+
+        var c1 = store.CreateCheckpoint(
+            "c1",
+            [HistoryEntryInput.FromBytes(ProjectHistoryDomain.Lighting, "stage/light", new byte[] { 1 })],
+            cancellationToken: Token);
+
+        // Duplicate key in single checkpoint rejected.
+        Assert.Throws<ArgumentException>(() => store.CreateCheckpoint(
+            "dup",
+            [
+                HistoryEntryInput.FromBytes(ProjectHistoryDomain.Lighting, "stage/light", new byte[] { 1 }),
+                HistoryEntryInput.FromBytes(ProjectHistoryDomain.Lighting, "stage/light", new byte[] { 2 }),
+            ],
+            cancellationToken: Token));
+
+        // Invalid branch names rejected.
+        foreach (string invalid in new[] { "", " ", "../escape", "a//b", "/leading", "trailing/", "has space", "CON", "a:b" })
+        {
+            Assert.ThrowsAny<ArgumentException>(() => store.CreateBranch(invalid, cancellationToken: Token));
+        }
+
+        // Deleting active branch rejected.
+        Assert.Throws<InvalidOperationException>(() => store.DeleteBranch("main", Token));
+
+        // Stale merge plan rejected if target branch advanced before CommitMerge.
+        store.CreateBranch("feature", cancellationToken: Token);
+        var cFeature = store.CreateCheckpoint(
+            "feature-motion",
+            [
+                HistoryEntryInput.FromEntry(c1.Entries[0]),
+                HistoryEntryInput.FromBytes(ProjectHistoryDomain.Motion, "motion/a", new byte[] { 9, 9 }),
+            ],
+            branchName: "feature",
+            cancellationToken: Token);
+
+        var stalePlan = store.PlanSelectiveMerge(c1.Id, cFeature.Id);
+        Assert.True(stalePlan.CanCommit);
+
+        // Advance main so stalePlan.TargetCheckpointId is no longer main's head.
+        store.CreateCheckpoint(
+            "main-moved",
+            [HistoryEntryInput.FromBytes(ProjectHistoryDomain.Lighting, "stage/light", new byte[] { 2 })],
+            cancellationToken: Token);
+
+        Assert.Throws<InvalidOperationException>(() => store.CommitMerge(stalePlan, "stale merge", cancellationToken: Token));
+
+        // Invalid CheckpointId rejected.
+        Assert.Throws<FormatException>(() => CheckpointId.Parse("not-a-sha256"));
+        Assert.Throws<FormatException>(() => CheckpointId.Parse(new string('A', 64)));
+    }
+
+    private void CreateDirectoryReparsePoint(string linkPath, string targetPath)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            var psi = new ProcessStartInfo
+            {
+                FileName = "cmd.exe",
+                Arguments = $"/c mklink /J \"{linkPath}\" \"{targetPath}\"",
+                UseShellExecute = false,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                CreateNoWindow = true,
+            };
+            using var proc = Process.Start(psi) ?? throw new InvalidOperationException("Failed to start cmd.exe.");
+            proc.WaitForExit();
+            if (proc.ExitCode != 0)
+            {
+                throw new InvalidOperationException($"mklink /J failed: {proc.StandardError.ReadToEnd()}");
+            }
+        }
+        else
+        {
+            Directory.CreateSymbolicLink(linkPath, targetPath);
+        }
+
+        createdJunctions.Add(linkPath);
+        Assert.True((File.GetAttributes(linkPath) & FileAttributes.ReparsePoint) != 0);
+    }
+
+    private static byte[] CreateDeterministicPayload(int length, int seed)
+    {
+        var rng = new Random(seed);
+        byte[] buffer = new byte[length];
+        rng.NextBytes(buffer);
+        return buffer;
+    }
+
+    private sealed class SteppingClock(DateTimeOffset startUtc)
+    {
+        private DateTimeOffset current = startUtc;
+
+        public DateTimeOffset Next()
+        {
+            current = current.AddSeconds(1);
+            return current;
+        }
+    }
+}

@@ -1,6 +1,6 @@
 ﻿{
     "schemaVersion":  1,
-    "generatedAtUtc":  "2026-12-17T20:15:57.4422776Z",
+    "generatedAtUtc":  "2026-12-17T21:06:38.6948866Z",
     "repositoryRoot":  ".",
     "productModules":  [
                            "MMD核心",
@@ -58,16 +58,16 @@
                      "cache":  "../.dev-cache"
                  },
     "coverage":  {
-                     "expectedCsharpAndProjectFiles":  1800,
-                     "indexedCsharpAndProjectFiles":  1800,
+                     "expectedCsharpAndProjectFiles":  1805,
+                     "indexedCsharpAndProjectFiles":  1805,
                      "missing":  [
 
                                  ],
                      "extra":  [
 
                                ],
-                     "srcCsharpAndProjectFiles":  849,
-                     "testCsharpAndProjectFiles":  932,
+                     "srcCsharpAndProjectFiles":  852,
+                     "testCsharpAndProjectFiles":  934,
                      "sourceProjectCount":  20,
                      "testProjectCount":  11,
                      "toolProjectCount":  2,
@@ -181,7 +181,7 @@
                                                    ],
                          "purpose":  "角色/工程会话、格式到动画/物理适配、外亲与光源编辑事务",
                          "status":  "partial-implementation; evidence-is-scoped",
-                         "sourceAndProjectFileCount":  153,
+                         "sourceAndProjectFileCount":  156,
                          "projectReferences":  [
                                                    "src/Yukiori.Core/Yukiori.Core.csproj",
                                                    "src/Yukiori.Formats/Yukiori.Formats.csproj",
@@ -305,7 +305,7 @@
                                                    ],
                          "purpose":  "PMM导入/资源/轨道、材质表情和当前光源编辑测试",
                          "status":  "partial-implementation; evidence-is-scoped",
-                         "sourceAndProjectFileCount":  179,
+                         "sourceAndProjectFileCount":  181,
                          "projectReferences":  [
                                                    "src/Yukiori.Application/Yukiori.Application.csproj",
                                                    "src/Yukiori.Physics.Bullet/Yukiori.Physics.Bullet.csproj"
@@ -5797,6 +5797,45 @@
                       "kind":  "csharp",
                       "bytes":  6247,
                       "sha256":  "708707ac3d02648786f5cdd9a20105c9e33892e002bd286a8c75657cafffe07c",
+                      "verificationStatus":  "evidence-is-scoped-see-current-stage"
+                  },
+                  {
+                      "path":  "src/Yukiori.Application/History/ProjectHistoryContracts.cs",
+                      "project":  "Yukiori.Application",
+                      "role":  "product",
+                      "productModule":  "MMD核心",
+                      "relatedProductModules":  [
+                                                    "MMD核心"
+                                                ],
+                      "kind":  "csharp",
+                      "bytes":  29791,
+                      "sha256":  "433d142cc39ff3e07b696650781d3f321eea2c59400cd159c965abf6f2ff375c",
+                      "verificationStatus":  "evidence-is-scoped-see-current-stage"
+                  },
+                  {
+                      "path":  "src/Yukiori.Application/History/ProjectHistoryDiffAndMerge.cs",
+                      "project":  "Yukiori.Application",
+                      "role":  "product",
+                      "productModule":  "MMD核心",
+                      "relatedProductModules":  [
+                                                    "MMD核心"
+                                                ],
+                      "kind":  "csharp",
+                      "bytes":  10424,
+                      "sha256":  "b9e87cbc4d17570c26556753b1a418e3ef2d021aaf9bc8681d591369dca52bd2",
+                      "verificationStatus":  "evidence-is-scoped-see-current-stage"
+                  },
+                  {
+                      "path":  "src/Yukiori.Application/History/ProjectHistoryStore.cs",
+                      "project":  "Yukiori.Application",
+                      "role":  "product",
+                      "productModule":  "MMD核心",
+                      "relatedProductModules":  [
+                                                    "MMD核心"
+                                                ],
+                      "kind":  "csharp",
+                      "bytes":  79923,
+                      "sha256":  "03376a4bdeb20b6a91c74d1577175eca6811504a1348767ed6b5bdcb157ae80e",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
@@ -24038,6 +24077,32 @@
                       "kind":  "csharp",
                       "bytes":  16241,
                       "sha256":  "983d284ae107f1817e658b87ebeda99315da299c05f69a074a444f601991e67a",
+                      "verificationStatus":  "evidence-is-scoped-see-current-stage"
+                  },
+                  {
+                      "path":  "tests/Yukiori.Application.Tests/ProjectHistoryDiffAndMergeTests.cs",
+                      "project":  "Yukiori.Application.Tests",
+                      "role":  "test",
+                      "productModule":  null,
+                      "relatedProductModules":  [
+                                                    "MMD核心"
+                                                ],
+                      "kind":  "csharp",
+                      "bytes":  26238,
+                      "sha256":  "95f2722d882f33aea691315167c51094a7dbff71ee19957af9d1de6e5295cfab",
+                      "verificationStatus":  "evidence-is-scoped-see-current-stage"
+                  },
+                  {
+                      "path":  "tests/Yukiori.Application.Tests/ProjectHistoryStoreTests.cs",
+                      "project":  "Yukiori.Application.Tests",
+                      "role":  "test",
+                      "productModule":  null,
+                      "relatedProductModules":  [
+                                                    "MMD核心"
+                                                ],
+                      "kind":  "csharp",
+                      "bytes":  35041,
+                      "sha256":  "4c586527198fcb81f7d1f33f4fd9e2913465d48d58d064fe102400f98ebddfd4",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
