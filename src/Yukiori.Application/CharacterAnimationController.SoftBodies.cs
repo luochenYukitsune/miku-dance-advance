@@ -54,7 +54,7 @@ public sealed partial class CharacterAnimationController
             StorePreparedScene(pose, frame, enableIk, enableMorphs, prepared, scene, atReset: physics is null || sampledAtReset);
             softBackend = backend;
             softBackendName = backend.GetType().Name;
-            Retire(previous, "Retired standalone soft cleanup failed");
+            diagnostics.Retire(previous, "Retired standalone soft cleanup failed");
         }
         catch (Exception error)
         {
@@ -71,9 +71,9 @@ public sealed partial class CharacterAnimationController
         var old = softBodies;
         softBodies = null; softBackend = null; softBackendName = null;
         sampledFrame = null; completedEnd = null;
-        Retire(shared, "Shared soft binding cleanup failed");
-        Retire(coupled, "Coupled soft binding cleanup failed");
-        Retire(old, "Retired standalone soft cleanup failed");
+        diagnostics.Retire(shared, "Shared soft binding cleanup failed");
+        diagnostics.Retire(coupled, "Coupled soft binding cleanup failed");
+        diagnostics.Retire(old, "Retired standalone soft cleanup failed");
     }
     private Matrix4x4[] SoftRigidWorlds(IReadOnlyList<Matrix4x4> boneWorlds)
     {

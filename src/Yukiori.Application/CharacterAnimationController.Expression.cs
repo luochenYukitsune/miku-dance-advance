@@ -48,7 +48,7 @@ public sealed partial class CharacterAnimationController
             foreach (string name in mask)
             {
                 if (name is null) throw new ArgumentException("Morph names cannot be null.", nameof(morphMask));
-                if (morphs.DiscretePath(name, DiscreteMorphRoots) is { } path)
+                if (morphPreparation.FindDiscretePath(name, DiscreteMorphRoots) is { } path)
                     throw new ArgumentException($"Expression root '{name}' reaches a discrete channel: {path}.", nameof(morphMask));
             }
 

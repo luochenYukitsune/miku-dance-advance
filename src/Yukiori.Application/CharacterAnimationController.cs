@@ -20,38 +20,16 @@ namespace Yukiori.Application;
 /// Dispose attempts every owner and rethrows the first close error.</remarks>
 public sealed partial class CharacterAnimationController : IDisposable
 {
-    private static readonly IReadOnlyDictionary<int, float> EmptyMorphWeights = new Dictionary<int, float>();
+    private static IReadOnlyDictionary<int, float> EmptyMorphWeights => CharacterMorphPreparationCache.EmptyMorphWeights;
     private static readonly IReadOnlyDictionary<int, bool> EmptyIkOverrides = new Dictionary<int, bool>();
-    private static readonly IReadOnlyList<string> EmptyReadOnlyDiagnostics = Array.AsReadOnly(Array.Empty<string>());
     private readonly PmxModel model;
     private readonly CharacterAnimator animator;
-    private readonly OriginalStyleScene restSurface;
-    private readonly OriginalOutlineData restOutline;
     private readonly BoundMotion baseMotion;
-    private readonly PmxMorphAdapter morphs;
-    private readonly PmxMaterialMorphAdapter materialMorphs;
-    private readonly PmxExtendedMorphAdapter extendedMorphs;
-    private readonly PmxImpulseMorphAdapter impulseMorphs;
+    private readonly CharacterMorphPreparationCache morphPreparation;
+    private readonly CharacterDiagnosticsAggregator diagnostics;
     private readonly int[] defaultDrivenBoneIndices;
-    private readonly IReadOnlyList<string> animationDiagnostics;
-    private IReadOnlyList<string> physicsDiagnostics=Array.Empty<string>();
-    private readonly List<string> physicsCleanupDiagnostics=[];
-    private sealed record DiagnosticsCache(
-        CharacterPhysicsPlayback? Physics,
-        SharedPhysicsStatus? SharedStatus,
-        IReadOnlyList<string> PhysicsDiagnostics,
-        PmxSoftBodyPlayback? SoftBodies,
-        PmxCoupledSoftBodyPlayback? CoupledSoftBodies,
-        bool DeferCpuSoftDiagnostic,
-        int CleanupCount,
-        string[] SharedStatusDiags,
-        string[] PhysicsBackendDiags,
-        string[] SoftBodyDiags,
-        string[] CoupledDiags,
-        IReadOnlyList<string> Result);
-    private DiagnosticsCache? diagnosticsCache;
     /// <summary>Cleanup failures after replacement or disable never invalidate the new solver.</summary>
-    public IReadOnlyList<string> CleanupDiagnostics=>Array.AsReadOnly(physicsCleanupDiagnostics.ToArray());
+    public IReadOnlyList<string> CleanupDiagnostics => diagnostics.CleanupDiagnostics;
     private CharacterPhysicsPlayback? physics;
     private ICharacterPhysicsBackend? physicsBackend;
     internal bool SupportsConcurrentIndependentPhysics => physicsBackend is null || physicsBackend.SupportsConcurrentIndependentWorlds;
@@ -63,14 +41,7 @@ public sealed partial class CharacterAnimationController : IDisposable
     private bool sampledAtReset;
     private bool sampledIk=true;
     private bool sampledMorphs=true;
-    private PreparedMorphs? preparedMorphsCache;
-    private double preparedMorphsFrame;
-    private bool preparedMorphsEnabled;
-    private IReadOnlyDictionary<int,float>? preparedMorphsWeights;
     private PreparedMorphs? sampledMorphsPreparation;
-    private IReadOnlyList<PmxAdditionalUvVertex>? preparedAdditionalUvRows;
-    private SceneAdditionalUvs? preparedAdditionalUvStream;
-    private SceneVertexColors? preparedVertexColorStream;
     private (OriginalStyleScene Surface,OriginalOutlineData Outline) sampled;
     private IReadOnlyDictionary<int,Matrix4x4>? outsideParents;
     private IReadOnlyDictionary<int,OutsideParentTrackWindow>? outsideParentTrackWindows;
@@ -90,7 +61,8 @@ public sealed partial class CharacterAnimationController : IDisposable
         frame = Math.Min(frame, DurationFrames);
         return IkAt(frame) ?? EmptyIkOverrides;
     }
-    internal IReadOnlyDictionary<int, float> EvaluatedMorphWeights => preparedMorphsEnabled ? (preparedMorphsWeights ?? EmptyMorphWeights) : EmptyMorphWeights;
+    internal IReadOnlyDictionary<int, float> EvaluatedMorphWeights => morphPreparation.EvaluatedMorphWeights;
+    internal double PreparedMorphsFrame => morphPreparation.PreparedFrame;
     public CharacterMorphChannels MorphChannels {get;private set;} = new(Array.Empty<PmxAdditionalUvVertex>(), Array.Empty<PmxMaterialTextureFactors>());
     public uint DurationFrames => transition?.EndFrame ?? baseMotion.Duration;
     /// <summary>Latest successfully sampled model visibility. Hidden models continue animation and physics.</summary>
@@ -99,72 +71,12 @@ public sealed partial class CharacterAnimationController : IDisposable
     public int SupportedMorphCount {get;}
     public int MatchedMorphTrackCount=>baseMotion.Morphs.MatchedTrackCount;
     public IReadOnlyList<string> Diagnostics
-    {
-        get
-        {
-            var currentShared = sharedPhysicsStatus;
-            var currentPhysics = physics;
-            var currentPhysicsDiags = physicsDiagnostics;
-            var currentSoft = softBodies;
-            var currentCoupled = CoupledSoftBodies;
-            bool currentDeferSoft = deferVertexSkinningRequested && model.SoftBodies.Count != 0;
-            int currentCleanupCount = physicsCleanupDiagnostics.Count;
-            var currentSharedDiags = currentShared?.Diagnostics;
-            var currentBackendDiags = currentPhysics?.Diagnostics;
-            var currentSoftDiags = currentSoft?.Diagnostics;
-            var currentCoupledDiags = currentCoupled?.Diagnostics;
-
-            var cached = Volatile.Read(ref diagnosticsCache);
-            if (cached is not null
-                && ReferenceEquals(cached.SharedStatus, currentShared)
-                && ReferenceEquals(cached.Physics, currentPhysics)
-                && ReferenceEquals(cached.PhysicsDiagnostics, currentPhysicsDiags)
-                && ReferenceEquals(cached.SoftBodies, currentSoft)
-                && ReferenceEquals(cached.CoupledSoftBodies, currentCoupled)
-                && cached.DeferCpuSoftDiagnostic == currentDeferSoft
-                && cached.CleanupCount == currentCleanupCount
-                && SameDiagnosticStrings(cached.SharedStatusDiags, currentSharedDiags)
-                && SameDiagnosticStrings(cached.PhysicsBackendDiags, currentBackendDiags)
-                && SameDiagnosticStrings(cached.SoftBodyDiags, currentSoftDiags)
-                && SameDiagnosticStrings(cached.CoupledDiags, currentCoupledDiags))
-            {
-                return cached.Result;
-            }
-
-            var rigid = currentShared is not null
-                ? animationDiagnostics.Where(d => !d.StartsWith("Physics is not evaluated;", StringComparison.Ordinal)).Concat(currentSharedDiags!).ToArray()
-                : currentPhysics is null && currentSoft is null ? animationDiagnostics
-                : animationDiagnostics.Where(d => !d.StartsWith("Physics is not evaluated;", StringComparison.Ordinal))
-                    .Concat(currentPhysicsDiags).Concat(currentBackendDiags ?? []).Distinct(StringComparer.Ordinal).ToArray();
-            var combined = (currentSoft is null ? rigid : rigid.Concat(currentSoftDiags!))
-                .Concat(currentCoupledDiags ?? [])
-                .Concat(currentDeferSoft ? new[] { SoftBodyCpuSkinningDiagnostic } : Array.Empty<string>())
-                .Concat(physicsCleanupDiagnostics).Distinct(StringComparer.Ordinal).ToArray();
-            var result = combined.Length == 0 ? EmptyReadOnlyDiagnostics : Array.AsReadOnly(combined);
-            Volatile.Write(ref diagnosticsCache, new DiagnosticsCache(
-                currentPhysics, currentShared, currentPhysicsDiags, currentSoft, currentCoupled,
-                currentDeferSoft, currentCleanupCount,
-                SnapshotDiagnosticStrings(currentSharedDiags), SnapshotDiagnosticStrings(currentBackendDiags),
-                SnapshotDiagnosticStrings(currentSoftDiags), SnapshotDiagnosticStrings(currentCoupledDiags),
-                result));
-            return result;
-        }
-    }
-    private static bool SameDiagnosticStrings(string[] snapshot, IReadOnlyList<string>? current)
-    {
-        int count = current?.Count ?? 0;
-        if (snapshot.Length != count) return false;
-        for (int i = 0; i < count; i++)
-            if (!string.Equals(snapshot[i], current![i], StringComparison.Ordinal)) return false;
-        return true;
-    }
-    private static string[] SnapshotDiagnosticStrings(IReadOnlyList<string>? current)
-    {
-        if (current is null || current.Count == 0) return Array.Empty<string>();
-        var copy = new string[current.Count];
-        for (int i = 0; i < copy.Length; i++) copy[i] = current[i];
-        return copy;
-    }
+        => diagnostics.GetDiagnostics(
+            physics,
+            sharedPhysicsStatus,
+            softBodies,
+            CoupledSoftBodies,
+            deferVertexSkinningRequested && model.SoftBodies.Count != 0);
     public bool SupportsPhysics=>model.RigidBodies.Count>0;
     internal const string SoftBodyCpuSkinningDiagnostic="This model has soft bodies; its vertices are skinned on the CPU, not by the renderer's GPU skinning.";
     private bool deferVertexSkinningRequested;
@@ -188,21 +100,23 @@ public sealed partial class CharacterAnimationController : IDisposable
     {
         ArgumentNullException.ThrowIfNull(model);ArgumentNullException.ThrowIfNull(motion);
         this.model=model;
-        restSurface=surface;restOutline=outline;
         var rig=PmxCharacterRigAdapter.Convert(model,surface.Snapshot);
-        morphs=new(model);materialMorphs=new(model);extendedMorphs=new(model);impulseMorphs=new(model);
-        SupportedMorphCount=morphs.SupportedIndices.Concat(materialMorphs.SupportedIndices).Concat(extendedMorphs.SupportedMorphIndices.Values)
-            .Concat(impulseMorphs.SupportedMorphIndices.Values).Distinct().Count();
+        morphPreparation = new CharacterMorphPreparationCache(model, surface, outline, MorphWeightsAt);
+        SupportedMorphCount = morphPreparation.SupportedMorphCount;
         (baseMotion, var clip) = BindMotion(motion, allowEmptyMotion);
         IsVisible = baseMotion.Visibility.Evaluate(0);
         animator = new(rig, clip);
-        var diagnostics=new List<string>(motion.Diagnostics);diagnostics.AddRange(animator.Diagnostics);
-        diagnostics.AddRange(baseMotion.Ik.Diagnostics.Where(d=>!d.StartsWith("VMD model visibility is retained",StringComparison.Ordinal)));
-        diagnostics.AddRange(morphs.Diagnostics.Where(d=>!d.StartsWith("PMX morph type 'Material'",StringComparison.Ordinal)
-            &&!d.StartsWith("PMX morph type 'Impulse'",StringComparison.Ordinal)));
-        diagnostics.AddRange(materialMorphs.Diagnostics);diagnostics.AddRange(impulseMorphs.Diagnostics);diagnostics.AddRange(baseMotion.Morphs.Diagnostics);
-        if(model.Bones.Any(b=>(b.Flags&(PmxBoneFlags.FixedAxis|PmxBoneFlags.LocalAxis))!=0))diagnostics.Add("固定轴IK约束与局部轴编辑已实现；原函数单骨VMD／骨表情采样已验证这些标志不附加旋转约束或基底变换，IK／追加／物理等组合的完整原版一致性仍未全验。");
-        animationDiagnostics=diagnostics.AsReadOnly();
+        var initialDiagnostics = new List<string>(motion.Diagnostics);
+        initialDiagnostics.AddRange(animator.Diagnostics);
+        initialDiagnostics.AddRange(
+            baseMotion.Ik.Diagnostics.Where(d => !d.StartsWith("VMD model visibility is retained", StringComparison.Ordinal)));
+        morphPreparation.AppendInitialDiagnostics(initialDiagnostics);
+        initialDiagnostics.AddRange(baseMotion.Morphs.Diagnostics);
+        if (model.Bones.Any(b => (b.Flags & (PmxBoneFlags.FixedAxis | PmxBoneFlags.LocalAxis)) != 0))
+        {
+            initialDiagnostics.Add("固定轴IK约束与局部轴编辑已实现；原函数单骨VMD／骨表情采样已验证这些标志不附加旋转约束或基底变换，IK／追加／物理等组合的完整原版一致性仍未全验。");
+        }
+        diagnostics = new CharacterDiagnosticsAggregator(initialDiagnostics.AsReadOnly());
         if(model.RigidBodies.Count==0) defaultDrivenBoneIndices=[];
         else
         {
@@ -442,9 +356,9 @@ public sealed partial class CharacterAnimationController : IDisposable
             var vertices=softBodies?.Apply(pose.Vertices);
             var scene=CreateScene(pose,prepared,vertices);
             softBodies?.UpdateRigidProxies(candidate.GetBodyWorldTransforms());
-            var previous=physics;physics=candidate;physicsBackend=backend;candidate=null;physicsDiagnostics=adapted.Diagnostics;
+            var previous=physics;physics=candidate;physicsBackend=backend;candidate=null;diagnostics.SetPhysicsDiagnostics(adapted.Diagnostics);
             StorePreparedScene(pose,frame,enableIk,enableMorphs,prepared,scene,atReset:softBodies is null || sampledAtReset);
-            Retire(previous, "Previous rigid backend cleanup failed after replacement");
+            diagnostics.Retire(previous, "Previous rigid backend cleanup failed after replacement");
         }
         catch (Exception error)
         {
@@ -455,23 +369,13 @@ public sealed partial class CharacterAnimationController : IDisposable
     private bool OwnsBackend(object backend)
         => ReferenceEquals(physicsBackend, backend) || ReferenceEquals(softBackend, backend);
 
-    private void Retire(IDisposable? owner, string context)
-    {
-        try { owner?.Dispose(); }
-        catch (Exception error)
-        {
-            foreach (var failure in PhysicsCleanup.InDisposalOrder(error))
-                physicsCleanupDiagnostics.Add(context + ": " + failure.Message);
-        }
-    }
-
     public void DisablePhysics()
     {
         ObjectDisposedException.ThrowIf(disposed,this);
         var old = physics;
-        physics=null;physicsBackend=null;physicsDiagnostics=Array.Empty<string>();sampledFrame=null;completedEnd=null;
+        physics=null;physicsBackend=null;diagnostics.ClearPhysicsDiagnostics();sampledFrame=null;completedEnd=null;
         frozenBoneWorlds=null;frozenOutsideParents=null;frozenSoftVertices=null;
-        Retire(old, "Disabled rigid backend cleanup failed");
+        diagnostics.Retire(old, "Disabled rigid backend cleanup failed");
     }
     /// <summary>Changes live acceleration without resetting the physical pose or solver timeline.</summary>
     public void SetGravity(Vector3 acceleration)
@@ -637,93 +541,8 @@ public sealed partial class CharacterAnimationController : IDisposable
         }
         return (prepared, VisibleAt(frame));
     }
-    // Numeric morph failures are input failures, not simulation failures. Evaluate every channel and
-    // material against the immutable baseline before allowing an existing solver to advance/reset.
-    private PreparedMorphs PrepareMorphs(double frame,bool enabled)
-    {
-        // These adapters snapshot their PMX/VMD definitions at construction. Parent
-        // transforms and physical steps can change the solved pose at one clock, but
-        // cannot change its morph inputs. Keep only the most recent successful result.
-        if(preparedMorphsCache is {} cached&&preparedMorphsFrame==frame&&preparedMorphsEnabled==enabled)
-            return cached;
-        IReadOnlyDictionary<int,float> weights=enabled?MorphWeightsAt(frame):EmptyMorphWeights;
-        // Motion sampling owns this dictionary. Equal effective inputs can safely share one
-        // immutable preparation across clocks; bone/IK/physics/parents still sample every time.
-        // Compare float bits so negative zero and distinct numeric payloads are not conflated.
-        if(preparedMorphsCache is {} previous&&preparedMorphsEnabled==enabled
-            &&SameMorphWeightBits(preparedMorphsWeights,weights))
-        { preparedMorphsFrame=frame;return previous; }
-        // Base vertex/UV and bone morphs are immutable inputs at this motion clock, just like
-        // material and extended channels. Physics, IK and outside parents still evaluate afresh.
-        // Do not publish the cache until every channel has passed its existing validation.
-        var pose=enabled&&weights.Count>0?morphs.Evaluate(weights):null;
-        var channels=new CharacterMorphChannels(extendedMorphs.EvaluateReusable(weights),materialMorphs.EvaluateTextureFactors(weights))
-            { Impulses=impulseMorphs.Evaluate(weights) };
-        var scene=enabled&&materialMorphs.SupportedMorphCount>0?materialMorphs.Apply(restSurface,restOutline,weights):(restSurface,restOutline);
-        // The extended adapter has already evaluated groups and fractional/negative weights.
-        // Copy only that result into the renderer-neutral vertex-order stream, without re-evaluating morphs.
-        if(extendedMorphs.AdditionalUvCount>0)
-        {
-            if(!ReferenceEquals(preparedAdditionalUvRows,channels.AdditionalUvs))
-            {
-                bool hasVertexColor=restSurface.Snapshot.VertexColors is not null;
-                if(!hasVertexColor)
-                {
-                    var mats=restSurface.Snapshot.Materials;
-                    for(int i=0;i<mats.Count;i++)
-                        if(mats[i].UseVertexColor){hasVertexColor=true;break;}
-                }
-                var values=new SceneAdditionalUvVertex[channels.AdditionalUvs.Count];
-                Vector4[]? colors=hasVertexColor?new Vector4[channels.AdditionalUvs.Count]:null;
-                for(int i=0;i<values.Length;i++)
-                {
-                    var value=channels.AdditionalUvs[i];
-                    values[i]=new(value.Uv1,value.Uv2,value.Uv3,value.Uv4);
-                    if(colors is not null) colors[i]=value.Uv1;
-                }
-                var stream=new SceneAdditionalUvs(extendedMorphs.AdditionalUvCount,values);
-                preparedAdditionalUvRows=channels.AdditionalUvs;preparedAdditionalUvStream=stream;
-                preparedVertexColorStream=colors is not null?new SceneVertexColors(colors):null;
-            }
-            var updatedSnapshot=scene.Item1.Snapshot.WithAdditionalUvs(preparedAdditionalUvStream);
-            if(preparedVertexColorStream is not null)
-                updatedSnapshot=updatedSnapshot.WithVertexColors(preparedVertexColorStream);
-            scene=(new(updatedSnapshot,scene.Item1.Materials,scene.Item1.Profile),scene.Item2);
-        }
-        // Attach the already evaluated local-material accumulators before project composition.
-        // Identity retains the established binding instances and does not change core morph arithmetic.
-        bool hasTextureFactors=!ReferenceEquals(channels.TextureFactors,materialMorphs.IdentityTextureFactors);
-        if(hasTextureFactors)
-        {
-            hasTextureFactors=false;
-            var factors=channels.TextureFactors;
-            for(int i=0;i<factors.Count;i++)
-                if(factors[i]!=PmxMaterialTextureFactors.Identity){hasTextureFactors=true;break;}
-        }
-        if(hasTextureFactors)
-        {
-            var bindings=scene.Item1.Materials.ToArray();
-            for(int i=0;i<bindings.Length;i++)
-            {
-                var value=channels.TextureFactors[i];
-                bindings[i]=bindings[i] with {TextureFactors=new(
-                    new(value.Diffuse.Multiply,value.Diffuse.Add),new(value.Sphere.Multiply,value.Sphere.Add),
-                    new(value.Toon.Multiply,value.Toon.Add))};
-            }
-            scene=(new(scene.Item1.Snapshot,bindings,scene.Item1.Profile),scene.Item2);
-        }
-        var result=new PreparedMorphs(scene.Item1,scene.Item2,channels,pose);
-        preparedMorphsFrame=frame;preparedMorphsEnabled=enabled;preparedMorphsWeights=weights;preparedMorphsCache=result;
-        return result;
-    }
-    private static bool SameMorphWeightBits(IReadOnlyDictionary<int,float>? previous,IReadOnlyDictionary<int,float> current)
-    {
-        if(previous is null||previous.Count!=current.Count)return false;
-        foreach(var pair in previous)
-            if(!current.TryGetValue(pair.Key,out float value)
-                ||BitConverter.SingleToInt32Bits(pair.Value)!=BitConverter.SingleToInt32Bits(value))return false;
-        return true;
-    }
+    private PreparedMorphs PrepareMorphs(double frame, bool enabled)
+        => morphPreparation.Prepare(frame, enabled);
     private (OriginalStyleScene Surface,OriginalOutlineData Outline) CreateScene(CharacterSample pose,PreparedMorphs prepared,SceneVertex[]? vertices=null)
     {
         if(vertices is null&&pose.Deformation is {} deformation)
