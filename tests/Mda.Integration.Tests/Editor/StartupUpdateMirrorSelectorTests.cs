@@ -14,7 +14,6 @@ namespace Mda.Integration.Tests;
 
 public sealed class StartupUpdateMirrorSelectorTests
 {
-    private static readonly TimeSpan SafeWaitTimeout = TimeSpan.FromSeconds(15);
     private static CancellationToken TestToken => TestContext.Current.CancellationToken;
 
     [Fact]
@@ -55,13 +54,13 @@ public sealed class StartupUpdateMirrorSelectorTests
             timeProvider: clock);
 
         var rankTask = selector.RankCandidatesAsync([dead, medium, fast], 1024 * 1024, TestToken);
-        await mediumStarted.Task.WaitAsync(SafeWaitTimeout, TestToken);
+        await mediumStarted.Task.WaitAsync(ManualTimeProvider.SafeWaitTimeout, TestToken);
         await clock.WaitForTimerAsync(delay => delay == TimeSpan.FromSeconds(1), TestToken)
-            .WaitAsync(SafeWaitTimeout, TestToken);
+            .WaitAsync(ManualTimeProvider.SafeWaitTimeout, TestToken);
         clock.Advance(TimeSpan.FromMilliseconds(80));
         allowMedium.TrySetResult();
 
-        var result = await rankTask.WaitAsync(SafeWaitTimeout, TestToken);
+        var result = await rankTask.WaitAsync(ManualTimeProvider.SafeWaitTimeout, TestToken);
 
         Assert.Equal([fast, medium, dead], result.OrderedCandidates);
         Assert.Equal(3, result.Samples.Count);
@@ -111,14 +110,14 @@ public sealed class StartupUpdateMirrorSelectorTests
             timeProvider: clock);
 
         var rankTask = selector.RankCandidatesAsync([hung, fast], 100_000, TestToken);
-        await hungStarted.Task.WaitAsync(SafeWaitTimeout, TestToken);
+        await hungStarted.Task.WaitAsync(ManualTimeProvider.SafeWaitTimeout, TestToken);
         await clock.WaitForTimerAsync(delay => delay == TimeSpan.FromMilliseconds(40), TestToken)
-            .WaitAsync(SafeWaitTimeout, TestToken);
+            .WaitAsync(ManualTimeProvider.SafeWaitTimeout, TestToken);
         Assert.False(rankTask.IsCompleted);
 
         clock.Advance(TimeSpan.FromMilliseconds(40));
-        await hungCanceled.Task.WaitAsync(SafeWaitTimeout, TestToken);
-        var result = await rankTask.WaitAsync(SafeWaitTimeout, TestToken);
+        await hungCanceled.Task.WaitAsync(ManualTimeProvider.SafeWaitTimeout, TestToken);
+        var result = await rankTask.WaitAsync(ManualTimeProvider.SafeWaitTimeout, TestToken);
 
         Assert.True(clock.Elapsed < TimeSpan.FromSeconds(2), $"Expected early exit before full 5s timeout, took {clock.Elapsed}.");
         Assert.Equal([fast, hung], result.OrderedCandidates);
@@ -159,11 +158,11 @@ public sealed class StartupUpdateMirrorSelectorTests
             timeProvider: clock);
 
         var rankTask = selector.RankCandidatesAsync([slowerPartial, fasterPartial], null, TestToken);
-        await Task.WhenAll(fasterBlocked.Task, slowerBlocked.Task).WaitAsync(SafeWaitTimeout, TestToken);
+        await Task.WhenAll(fasterBlocked.Task, slowerBlocked.Task).WaitAsync(ManualTimeProvider.SafeWaitTimeout, TestToken);
         Assert.False(rankTask.IsCompleted);
 
         clock.Advance(TimeSpan.FromMilliseconds(180));
-        var result = await rankTask.WaitAsync(SafeWaitTimeout, TestToken);
+        var result = await rankTask.WaitAsync(ManualTimeProvider.SafeWaitTimeout, TestToken);
 
         Assert.Equal([fasterPartial, slowerPartial], result.OrderedCandidates);
         Assert.All(result.Samples, s =>
@@ -432,7 +431,7 @@ public sealed class StartupUpdateMirrorSelectorTests
 
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(TestToken);
         var task = selector.RankCandidatesAsync([m1, m2], 10000, cts.Token);
-        await started.Task.WaitAsync(SafeWaitTimeout, TestToken);
+        await started.Task.WaitAsync(ManualTimeProvider.SafeWaitTimeout, TestToken);
         cts.Cancel();
 
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => task);

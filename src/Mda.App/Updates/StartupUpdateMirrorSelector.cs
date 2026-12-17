@@ -190,6 +190,7 @@ public sealed class StartupUpdateMirrorSelector
         long bytesRead = 0;
         bool truncated = false;
         bool completedSample = false;
+        TimeSpan? completedElapsed = null;
 
         try
         {
@@ -247,6 +248,7 @@ public sealed class StartupUpdateMirrorSelector
             else if (bytesRead >= targetBytes)
             {
                 completedSample = true;
+                completedElapsed = timeProvider.GetElapsedTime(startTick);
                 onCompletedSample();
             }
         }
@@ -262,7 +264,7 @@ public sealed class StartupUpdateMirrorSelector
             return (index, FailedSample(candidateUri, startTick));
         }
 
-        var elapsed = timeProvider.GetElapsedTime(startTick);
+        var elapsed = completedElapsed ?? timeProvider.GetElapsedTime(startTick);
         bool reachable = bytesRead > 0 && !truncated;
         double bytesPerSecond = reachable
             ? bytesRead / Math.Max(elapsed.TotalSeconds, 0.0001)

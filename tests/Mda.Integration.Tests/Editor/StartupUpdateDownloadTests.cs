@@ -16,7 +16,6 @@ namespace Mda.Integration.Tests;
 public sealed class StartupUpdateDownloadTests
 {
     private static readonly byte[] Payload = Encoding.UTF8.GetBytes("test installer bytes; never executable");
-    private static readonly TimeSpan SafeWaitTimeout = TimeSpan.FromSeconds(15);
     private static CancellationToken TestToken => TestContext.Current.CancellationToken;
 
     [Fact]
@@ -180,7 +179,7 @@ public sealed class StartupUpdateDownloadTests
         fixture.Http.Content = () => new StreamContent(new BlockingStream(readStarted));
 
         var checkTask = CheckTimeoutAsync(fixture, TestToken, TimeSpan.FromMilliseconds(50), new FixtureCleanup(clock));
-        await readStarted.Task.WaitAsync(SafeWaitTimeout, TestToken);
+        await readStarted.Task.WaitAsync(ManualTimeProvider.SafeWaitTimeout, TestToken);
         clock.Advance(TimeSpan.FromMilliseconds(50));
         await checkTask;
     }
@@ -195,7 +194,7 @@ public sealed class StartupUpdateDownloadTests
         fixture.Http.Content = () => new StreamContent(new BlockingStream(readStarted));
 
         var checkTask = CheckHeldFileAsync(fixture, TestToken, clock);
-        await readStarted.Task.WaitAsync(SafeWaitTimeout, TestToken);
+        await readStarted.Task.WaitAsync(ManualTimeProvider.SafeWaitTimeout, TestToken);
         clock.Advance(TimeSpan.FromMilliseconds(50));
         await checkTask;
         Assert.False(Directory.Exists(fixture.Directory));
@@ -245,7 +244,7 @@ public sealed class StartupUpdateDownloadTests
         try
         {
             var checkTask = CheckHeldFileAsync(fixture, stop.Token, cleanupClock);
-            await cleanupClock.WaitForActiveTimerCountAsync(1, TestToken).WaitAsync(SafeWaitTimeout, TestToken);
+            await cleanupClock.WaitForActiveTimerCountAsync(1, TestToken).WaitAsync(ManualTimeProvider.SafeWaitTimeout, TestToken);
             cleanupClock.Advance(TimeSpan.FromSeconds(1));
 
             var wrapper = await Assert.ThrowsAsync<Xunit.Sdk.ThrowsException>(() => checkTask);
@@ -260,7 +259,7 @@ public sealed class StartupUpdateDownloadTests
         }
         finally { stream.Resume.TrySetResult(); }
 
-        await retirement.WaitAsync(SafeWaitTimeout, TestToken);
+        await retirement.WaitAsync(ManualTimeProvider.SafeWaitTimeout, TestToken);
         Assert.False(Directory.Exists(fixture.Directory));
         Assert.Equal(0, fixture.LaunchCalls);
     }
@@ -283,7 +282,7 @@ public sealed class StartupUpdateDownloadTests
         inner.Record("previous", prior);
 
         var innerFinish = inner.FinishAsync(owner.Task, () => throw late);
-        await clock.WaitForActiveTimerCountAsync(1, TestToken).WaitAsync(SafeWaitTimeout, TestToken);
+        await clock.WaitForActiveTimerCountAsync(1, TestToken).WaitAsync(ManualTimeProvider.SafeWaitTimeout, TestToken);
         clock.Advance(TimeSpan.FromSeconds(1));
 
         Assert.Same(primary, await Assert.ThrowsAsync<IOException>(() => innerFinish));
@@ -296,7 +295,7 @@ public sealed class StartupUpdateDownloadTests
         }
         finally { owner.TrySetResult(); }
 
-        await pending.WaitAsync(SafeWaitTimeout, TestToken);
+        await pending.WaitAsync(ManualTimeProvider.SafeWaitTimeout, TestToken);
         Assert.Collection(Errors(primary), e => Assert.Same(prior, e), e => Assert.IsType<TimeoutException>(e),
             e => Assert.Same(next, e), e => Assert.Same(late, e));
     }
@@ -343,12 +342,12 @@ public sealed class StartupUpdateDownloadTests
                 fixture.Dispose();
                 return Task.CompletedTask;
             });
-            await clock.WaitForActiveTimerCountAsync(1, TestToken).WaitAsync(SafeWaitTimeout, TestToken);
+            await clock.WaitForActiveTimerCountAsync(1, TestToken).WaitAsync(ManualTimeProvider.SafeWaitTimeout, TestToken);
             Assert.Equal(0, releases);
             Assert.True(File.Exists(path));
         }
         finally { owner.TrySetResult(); }
-        Assert.Same(original, await Assert.ThrowsAsync<TimeoutException>(() => finishing.WaitAsync(SafeWaitTimeout, TestToken)));
+        Assert.Same(original, await Assert.ThrowsAsync<TimeoutException>(() => finishing.WaitAsync(ManualTimeProvider.SafeWaitTimeout, TestToken)));
         Assert.Equal(1, releases);
         Assert.False(Directory.Exists(fixture.Directory));
     }
@@ -366,7 +365,7 @@ public sealed class StartupUpdateDownloadTests
         try
         {
             var checkTask = CheckTimeoutAsync(fixture, stop.Token, TimeSpan.FromSeconds(3), new FixtureCleanup(cleanupClock));
-            await cleanupClock.WaitForActiveTimerCountAsync(1, TestToken).WaitAsync(SafeWaitTimeout, TestToken);
+            await cleanupClock.WaitForActiveTimerCountAsync(1, TestToken).WaitAsync(ManualTimeProvider.SafeWaitTimeout, TestToken);
             cleanupClock.Advance(TimeSpan.FromSeconds(1));
 
             var failure = await Assert.ThrowsAnyAsync<OperationCanceledException>(() => checkTask);
@@ -379,7 +378,7 @@ public sealed class StartupUpdateDownloadTests
         }
         finally { stream.Resume.TrySetResult(); }
 
-        await retirement.WaitAsync(SafeWaitTimeout, TestToken);
+        await retirement.WaitAsync(ManualTimeProvider.SafeWaitTimeout, TestToken);
         Assert.False(Directory.Exists(fixture.Directory));
         Assert.Equal(0, fixture.LaunchCalls);
     }
@@ -407,7 +406,7 @@ public sealed class StartupUpdateDownloadTests
         {
             var handler = fixture.Create(downloadTimeout: downloadTimeout);
             download = handler.UpgradeAsync(Release(), cancellationToken: stop.Token);
-            wait = download.WaitAsync(SafeWaitTimeout, token);
+            wait = download.WaitAsync(ManualTimeProvider.SafeWaitTimeout, token);
             Assert.False((await wait).InstallerStarted);
 
             fixture.AssertNoFiles();
@@ -727,10 +726,10 @@ public sealed class StartupUpdateDownloadTests
                 new StartupUpdatePackage(primary, sha256, payload.Length));
 
             var upgradeTask = sut.UpgradeAsync(release, cancellationToken: TestContext.Current.CancellationToken);
-            await primaryStalled.Task.WaitAsync(SafeWaitTimeout, TestToken);
+            await primaryStalled.Task.WaitAsync(ManualTimeProvider.SafeWaitTimeout, TestToken);
             clock.Advance(TimeSpan.FromMilliseconds(50));
 
-            var result = await upgradeTask.WaitAsync(SafeWaitTimeout, TestToken);
+            var result = await upgradeTask.WaitAsync(ManualTimeProvider.SafeWaitTimeout, TestToken);
 
             Assert.True(result.InstallerStarted);
             Assert.True(launched);
@@ -874,10 +873,10 @@ public sealed class StartupUpdateDownloadTests
                 new StartupUpdatePackage(primary, sha256, payload.Length));
 
             var upgradeTask = sut.UpgradeAsync(release, cancellationToken: TestToken);
-            await resolverStarted.Task.WaitAsync(SafeWaitTimeout, TestToken);
+            await resolverStarted.Task.WaitAsync(ManualTimeProvider.SafeWaitTimeout, TestToken);
             clock.Advance(TimeSpan.FromMilliseconds(80));
 
-            var result = await upgradeTask.WaitAsync(SafeWaitTimeout, TestToken);
+            var result = await upgradeTask.WaitAsync(ManualTimeProvider.SafeWaitTimeout, TestToken);
 
             Assert.False(result.InstallerStarted);
             Assert.Contains("timed out", result.Message, StringComparison.OrdinalIgnoreCase);

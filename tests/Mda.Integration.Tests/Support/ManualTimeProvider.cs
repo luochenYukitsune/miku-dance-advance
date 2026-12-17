@@ -10,8 +10,19 @@ namespace Mda.Integration.Tests;
 /// Deterministic <see cref="TimeProvider"/> for unit and integration tests that need exact
 /// control over timer expiration and elapsed timestamps without wall-clock races.
 /// </summary>
+/// <remarks>
+/// Timer creation, modification, disposal, timestamp reads, and wait helpers are thread-safe
+/// for concurrent background tasks under test. <see cref="Advance"/> is intended to be called
+/// sequentially from a single test driver thread because due callbacks execute synchronously
+/// outside the internal lock while the clock advances.
+/// </remarks>
 internal sealed class ManualTimeProvider : TimeProvider
 {
+    /// <summary>
+    /// Shared safety timeout for async synchronization barriers in deterministic clock tests.
+    /// </summary>
+    internal static readonly TimeSpan SafeWaitTimeout = TimeSpan.FromSeconds(15);
+
     private static readonly DateTimeOffset DefaultStartUtc =
         new(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
 
@@ -54,6 +65,10 @@ internal sealed class ManualTimeProvider : TimeProvider
         return timer;
     }
 
+    /// <summary>
+    /// Advances the manual clock by <paramref name="delta"/> and invokes any due timers in
+    /// chronological order. Call sequentially from a single test driver thread.
+    /// </summary>
     internal void Advance(TimeSpan delta)
     {
         if (delta < TimeSpan.Zero)
@@ -136,6 +151,29 @@ internal sealed class ManualTimeProvider : TimeProvider
             cancellationToken);
     }
 
+    internal Task WaitForTimerCountAsync(
+        Func<TimeSpan, bool> dueDelayPredicate,
+        int expectedCount,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(dueDelayPredicate);
+        if (expectedCount < 0)
+            throw new ArgumentOutOfRangeException(nameof(expectedCount), "Expected timer count cannot be negative.");
+
+        return WaitForConditionAsync(
+            activeTimers =>
+            {
+                int matchingCount = 0;
+                foreach (var timer in activeTimers)
+                {
+                    if (dueDelayPredicate(timer.ConfiguredDueTime))
+                        matchingCount++;
+                }
+                return matchingCount == expectedCount;
+            },
+            cancellationToken);
+    }
+
     private async Task WaitForConditionAsync(
         Func<List<ManualTimer>, bool> predicate,
         CancellationToken cancellationToken)
@@ -187,6 +225,14 @@ internal sealed class ManualTimeProvider : TimeProvider
             ThreadPool.UnsafeQueueUserWorkItem(static item => item.Invoke(), timer, preferLocal: false);
 
         return true;
+    }
+
+    private bool IsTimerDisposed(ManualTimer timer)
+    {
+        lock (gate)
+        {
+            return timer.Disposed;
+        }
     }
 
     private void DisposeTimer(ManualTimer timer)
@@ -292,6 +338,12 @@ internal sealed class ManualTimeProvider : TimeProvider
             return ValueTask.CompletedTask;
         }
 
-        internal void Invoke() => callback(state);
+        internal void Invoke()
+        {
+            if (owner.IsTimerDisposed(this))
+                return;
+
+            callback(state);
+        }
     }
 }
