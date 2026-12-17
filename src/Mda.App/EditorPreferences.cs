@@ -211,14 +211,11 @@ public sealed record EditorPreferences
                 _ => ViewTemporalQualityPreset.Quality,
             };
             resolvedMode = ViewTemporalUpscalingMode.Fsr;
-            return quality with
+            return NormalizeForTemporalFallback(quality, temporal with
             {
-                TemporalUpscaling = temporal with
-                {
-                    Mode = ViewTemporalUpscalingMode.Fsr,
-                    QualityPreset = preset,
-                }
-            };
+                Mode = ViewTemporalUpscalingMode.Fsr,
+                QualityPreset = preset,
+            });
         }
 
         if (capabilities.XeSsAvailable && capabilities.XeSs is { SupportedQualities.Count: > 0 } xess)
@@ -233,25 +230,68 @@ public sealed record EditorPreferences
                 "UltraPerformance" => ViewXeSsQuality.UltraPerformance,
                 _ => ViewXeSsQuality.Quality,
             };
-            ViewXeSsQuality chosen = xess.SupportedQualities.Contains((int)desired)
-                ? desired
-                : xess.SupportedQualities.Contains((int)ViewXeSsQuality.Quality)
-                    ? ViewXeSsQuality.Quality
-                    : xess.SupportedQualities.Contains((int)ViewXeSsQuality.NativeAa)
-                        ? ViewXeSsQuality.NativeAa
-                        : (ViewXeSsQuality)xess.SupportedQualities[0];
-            resolvedMode = ViewTemporalUpscalingMode.XeSs;
-            return quality with
+            if (TrySelectSupportedXeSsQuality(xess.SupportedQualities, desired, out var chosen))
             {
-                TemporalUpscaling = temporal with
+                resolvedMode = ViewTemporalUpscalingMode.XeSs;
+                return NormalizeForTemporalFallback(quality, temporal with
                 {
                     Mode = ViewTemporalUpscalingMode.XeSs,
                     XeSsQuality = chosen,
-                }
-            };
+                });
+            }
         }
 
         return quality;
+    }
+
+    private static ViewQualityOptions NormalizeForTemporalFallback(
+        ViewQualityOptions source,
+        ViewTemporalUpscalingOptions nextTemporal)
+    {
+        var normalized = source with
+        {
+            Antialiasing = FrameAntialiasing.Off,
+            SpatialSamples = 1,
+            Upscaling = source.EffectiveUpscaling.Mode == ViewUpscalingMode.Off
+                ? source.Upscaling
+                : ViewUpscalingOptions.Off,
+            RenderScale = 1f,
+            TemporalUpscaling = nextTemporal,
+        };
+        normalized.Validate();
+        return normalized;
+    }
+
+    private static bool TrySelectSupportedXeSsQuality(
+        IReadOnlyList<int> supportedQualities,
+        ViewXeSsQuality desired,
+        out ViewXeSsQuality chosen)
+    {
+        if (Enum.IsDefined(desired) && supportedQualities.Contains((int)desired))
+        {
+            chosen = desired;
+            return true;
+        }
+        if (supportedQualities.Contains((int)ViewXeSsQuality.Quality))
+        {
+            chosen = ViewXeSsQuality.Quality;
+            return true;
+        }
+        if (supportedQualities.Contains((int)ViewXeSsQuality.NativeAa))
+        {
+            chosen = ViewXeSsQuality.NativeAa;
+            return true;
+        }
+        foreach (int candidate in supportedQualities)
+        {
+            if (Enum.IsDefined(typeof(ViewXeSsQuality), candidate))
+            {
+                chosen = (ViewXeSsQuality)candidate;
+                return true;
+            }
+        }
+        chosen = default;
+        return false;
     }
 
     public static void SavePreviewQuality(ViewQualityOptions quality, string? path = null)

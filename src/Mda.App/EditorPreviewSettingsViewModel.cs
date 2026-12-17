@@ -346,6 +346,7 @@ public sealed partial class EditorPreviewSettingsViewModel : INotifyPropertyChan
         int selectedTemporalQuality = temporalQualityIndex >= 0 && temporalQualityIndex < priorQualities.Length
             ? priorQualities[temporalQualityIndex] : BaselineTemporalQuality;
         bool selectedFsr1 = !IsTemporal && upscalingIndex == 1;
+        bool resetAa = false, resetSpatial = false, resetScale = false;
 
         if (pendingDlssMigration is { RetiredDlssInPreview: true } dlssMigration)
         {
@@ -359,8 +360,28 @@ public sealed partial class EditorPreviewSettingsViewModel : INotifyPropertyChan
                     ? (int)loadedTemporalBaseline.XeSsQuality
                     : (int)loadedTemporalBaseline.QualityPreset;
                 selectedFsr1 = false;
+                int offAaIdx = Array.IndexOf(AntialiasingValues, FrameAntialiasing.Off);
+                if (offAaIdx >= 0 && antialiasingIndex != offAaIdx)
+                {
+                    antialiasingIndex = offAaIdx;
+                    resetAa = true;
+                }
+                if (spatialIndex != 1)
+                {
+                    spatialIndex = 1;
+                    resetSpatial = true;
+                }
+                if (renderScale != 1m)
+                {
+                    renderScale = 1m;
+                    resetScale = true;
+                }
                 SetStatus("Mda.Text.Preview.Notice.DlssRetiredFallback",
                     resolvedMode == ViewTemporalUpscalingMode.Fsr ? "FSR" : "XeSS");
+            }
+            else if (CurrentPipelineMode == RenderPipelineMode.PathTracing)
+            {
+                SetStatus("Mda.Text.Preview.Notice.DlssRetiredPathTracing");
             }
             else
             {
@@ -384,6 +405,9 @@ public sealed partial class EditorPreviewSettingsViewModel : INotifyPropertyChan
             ? 1 : 0;
 
         NotifyCapabilitiesUpdated();
+        if (resetAa) Changed(nameof(AntialiasingIndex));
+        if (resetSpatial) Changed(nameof(SpatialIndex));
+        if (resetScale) Changed(nameof(RenderScale));
     }
 
     private void NotifyCapabilitiesUpdated()

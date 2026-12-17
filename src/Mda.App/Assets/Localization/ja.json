@@ -1973,6 +1973,7 @@
   "Mda.Text.Preview.Help.Temporal.XeSs.Body": "モーション情報と履歴から低解像度フレームを高精細に復元します。通常の AA とレンダースケールは無効になります。",
   "Mda.Text.Preview.Notice.DlssRetiredFallback": "NVIDIA DLSS のサポートは終了したため、従来の設定を {0} に自動切替しました。「適用」をクリックすると保存済み設定が更新されます。",
   "Mda.Text.Preview.Notice.DlssRetiredOff": "NVIDIA DLSS のサポートは終了しており、このデバイスで利用可能な時空間超解像がないためオフに切り替えました。保存済み設定ファイルは変更されていません。",
+  "Mda.Text.Preview.Notice.DlssRetiredPathTracing": "NVIDIA DLSS のサポートは終了しています。パストレーシング使用中のため時空間超解像はオフのまま維持されます。保存済み設定ファイルは変更されていません。",
   "Mda.Text.Preview.Help.temporal.quality.Title": "再構成品質",
   "Mda.Text.Preview.Help.temporal.quality.Body": "内部解像度の比率を選びます。パフォーマンス寄りほど高速になり、ネイティブ AA は 100% 解像度のまま輪郭だけを整えます。",
   "Mda.Text.Preview.Help.sharpening.enabled.Title": "独立 RCAS シャープネス",

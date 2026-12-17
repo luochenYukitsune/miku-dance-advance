@@ -871,6 +871,98 @@ public sealed class EditorPreviewSettingsUiRedesignTests : IAsyncDisposable
         Assert.Equal(ViewTemporalUpscalingMode.Off, stayedOff2.EffectiveTemporalUpscaling.Mode);
     }
 
+    [Fact]
+    public void ResolveRetiredDlssFallbackClearsMutuallyExclusiveFieldsAndValidates()
+    {
+        var fsrCaps = new EditorPreviewCapabilities(FsrStatus: ViewFsrRuntimeStatus.ContextCreated);
+        var xessCaps = new EditorPreviewCapabilities(
+            FsrStatus: ViewFsrRuntimeStatus.NotInstalled,
+            XeSs: new ViewTemporalUpscalerProbeResult(true, [(int)ViewXeSsQuality.Quality]));
+        var migration = new ViewOutputPresetMigrationInfo(
+            RetiredDlssInPreview: true,
+            LegacyPreviewDlssQuality: "Quality",
+            StrippedLegacyDlssFields: true);
+
+        ViewQualityOptions[] conflictingConfigs =
+        [
+            new(Antialiasing: FrameAntialiasing.Taa, SpatialSamples: 1, TemporalUpscaling: ViewTemporalUpscalingOptions.Off),
+            new(Antialiasing: FrameAntialiasing.Msaa4X, SpatialSamples: 1, TemporalUpscaling: ViewTemporalUpscalingOptions.Off),
+            new(Antialiasing: FrameAntialiasing.Smaa1X, SpatialSamples: 1, TemporalUpscaling: ViewTemporalUpscalingOptions.Off),
+            new(Antialiasing: FrameAntialiasing.Off, SpatialSamples: 1,
+                Upscaling: new ViewUpscalingOptions { Mode = ViewUpscalingMode.Fsr1, QualityPreset = ViewFsr1QualityPreset.Quality },
+                TemporalUpscaling: ViewTemporalUpscalingOptions.Off),
+            new(Antialiasing: FrameAntialiasing.Off, SpatialSamples: 4, TemporalUpscaling: ViewTemporalUpscalingOptions.Off),
+            new(Antialiasing: FrameAntialiasing.Off, SpatialSamples: 1, TemporalUpscaling: ViewTemporalUpscalingOptions.Off) { RenderScale = 0.75f },
+        ];
+
+        foreach (var conflicting in conflictingConfigs)
+        {
+            conflicting.Validate();
+
+            var fsrResolved = EditorPreferences.ResolveRetiredDlssFallback(conflicting, migration, fsrCaps, out var fsrMode);
+            Assert.Equal(ViewTemporalUpscalingMode.Fsr, fsrMode);
+            Assert.Equal(FrameAntialiasing.Off, fsrResolved.Antialiasing);
+            Assert.Equal(1, fsrResolved.SpatialSamples);
+            Assert.Equal(ViewUpscalingMode.Off, fsrResolved.EffectiveUpscaling.Mode);
+            Assert.Equal(1f, fsrResolved.RenderScale);
+            fsrResolved.Validate();
+
+            var xessResolved = EditorPreferences.ResolveRetiredDlssFallback(conflicting, migration, xessCaps, out var xessMode);
+            Assert.Equal(ViewTemporalUpscalingMode.XeSs, xessMode);
+            Assert.Equal(FrameAntialiasing.Off, xessResolved.Antialiasing);
+            Assert.Equal(1, xessResolved.SpatialSamples);
+            Assert.Equal(ViewUpscalingMode.Off, xessResolved.EffectiveUpscaling.Mode);
+            Assert.Equal(1f, xessResolved.RenderScale);
+            xessResolved.Validate();
+        }
+    }
+
+    [Fact]
+    public void ResolveRetiredDlssFallbackValidatesXeSsQualityEnumAndRespectsPathTracing()
+    {
+        var baseQuality = new ViewQualityOptions(
+            Antialiasing: FrameAntialiasing.Off,
+            SpatialSamples: 1,
+            TemporalUpscaling: ViewTemporalUpscalingOptions.Off);
+        var migration = new ViewOutputPresetMigrationInfo(
+            RetiredDlssInPreview: true,
+            LegacyPreviewDlssQuality: "UltraQuality",
+            StrippedLegacyDlssFields: true);
+
+        // Skips unknown integer value at index 0 and selects the first valid defined ViewXeSsQuality.
+        var mixedUnknownFirstCaps = new EditorPreviewCapabilities(
+            FsrStatus: ViewFsrRuntimeStatus.NotInstalled,
+            XeSs: new ViewTemporalUpscalerProbeResult(true, [999, (int)ViewXeSsQuality.Performance]));
+        var resolvedValid = EditorPreferences.ResolveRetiredDlssFallback(baseQuality, migration, mixedUnknownFirstCaps, out var mixedMode);
+        Assert.Equal(ViewTemporalUpscalingMode.XeSs, mixedMode);
+        Assert.Equal(ViewXeSsQuality.Performance, resolvedValid.EffectiveTemporalUpscaling.XeSsQuality);
+        resolvedValid.Validate();
+
+        // When all reported XeSS quality integers are undefined, stays Off cleanly without throwing.
+        var allUnknownCaps = new EditorPreviewCapabilities(
+            FsrStatus: ViewFsrRuntimeStatus.NotInstalled,
+            XeSs: new ViewTemporalUpscalerProbeResult(true, [999, -1]));
+        var resolvedOff = EditorPreferences.ResolveRetiredDlssFallback(baseQuality, migration, allUnknownCaps, out var unknownMode);
+        Assert.Equal(ViewTemporalUpscalingMode.Off, unknownMode);
+        Assert.Equal(ViewTemporalUpscalingMode.Off, resolvedOff.EffectiveTemporalUpscaling.Mode);
+        resolvedOff.Validate();
+
+        // PathTracing keeps temporal upscaling Off even when FSR and XeSS are available.
+        var ptQuality = new ViewQualityOptions(
+            Antialiasing: FrameAntialiasing.Off,
+            SpatialSamples: 1,
+            TemporalUpscaling: ViewTemporalUpscalingOptions.Off,
+            PipelineMode: RenderPipelineMode.PathTracing);
+        var bothCaps = new EditorPreviewCapabilities(
+            FsrStatus: ViewFsrRuntimeStatus.ContextCreated,
+            XeSs: new ViewTemporalUpscalerProbeResult(true, [(int)ViewXeSsQuality.Quality]));
+        var ptResolved = EditorPreferences.ResolveRetiredDlssFallback(ptQuality, migration, bothCaps, out var ptMode);
+        Assert.Equal(ViewTemporalUpscalingMode.Off, ptMode);
+        Assert.Equal(RenderPipelineMode.PathTracing, ptResolved.PipelineMode);
+        Assert.Equal(ViewTemporalUpscalingMode.Off, ptResolved.EffectiveTemporalUpscaling.Mode);
+        ptResolved.Validate();
+    }
+
     public async ValueTask DisposeAsync() => await Task.Run(session.Dispose).ConfigureAwait(false);
 }
 

@@ -1973,6 +1973,7 @@
   "Mda.Text.Preview.Help.Temporal.XeSs.Body": "利用运动矢量和历史帧把低分辨率画面重建清晰，边缘稳定度高；开启后会接管常规抗锯齿和渲染比例。",
   "Mda.Text.Preview.Notice.DlssRetiredFallback": "已移除 NVIDIA DLSS 支持，旧配置已自动切换为 {0}；点击「应用」后更新本机保存文件。",
   "Mda.Text.Preview.Notice.DlssRetiredOff": "已移除 NVIDIA DLSS 支持，当前设备暂无可用的时域超分，已自动关闭；原配置文件尚未修改。",
+  "Mda.Text.Preview.Notice.DlssRetiredPathTracing": "已移除 NVIDIA DLSS 支持；当前处于路径追踪管线，时域超分保持关闭，原配置文件尚未修改。",
   "Mda.Text.Preview.Help.temporal.quality.Title": "重建画质档位",
   "Mda.Text.Preview.Help.temporal.quality.Body": "控制内部渲染比例：越偏「性能」算的像素越少、帧率越高；「原生抗锯齿」保持 100% 分辨率，只做抗锯齿不缩放。",
   "Mda.Text.Preview.Help.sharpening.enabled.Title": "独立 RCAS 锐化",

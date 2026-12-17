@@ -266,7 +266,13 @@ internal sealed class EditorModernRenderEngine : IEditorRenderEngine
         {
             try
             {
-                var quality = EditorPreferences.LoadPreviewQuality();
+                var quality = EditorPreferences.LoadPreviewQuality(out var previewMigration);
+                if (previewMigration.RetiredDlssInPreview
+                    && EditorPreviewCapabilities.TryGetCached(EditorOptionalRuntimePaths.Resolve(), null, out var cachedCapabilities)
+                    && cachedCapabilities is not null)
+                {
+                    quality = EditorPreferences.ResolveRetiredDlssFallback(quality, previewMigration, cachedCapabilities, out _);
+                }
                 var gi = quality.EffectiveGi;
                 if (snapshot.HasPaletteReceiver && gi.Enabled && gi.Strength > 0 && gi.Composition == RayGiComposition.Additive)
                     quality = quality with { Gi = gi with { Composition = RayGiComposition.ToonPalette } };

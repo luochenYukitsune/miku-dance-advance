@@ -1973,6 +1973,7 @@
   "Mda.Text.Preview.Help.Temporal.XeSs.Body": "Rebuilds crisp high-res detail from lower-resolution frames using motion history. Replaces regular AA and locks render scale.",
   "Mda.Text.Preview.Notice.DlssRetiredFallback": "NVIDIA DLSS support has been removed; your previous setting was switched to {0}. Click Apply to update the saved configuration.",
   "Mda.Text.Preview.Notice.DlssRetiredOff": "NVIDIA DLSS support has been removed and no temporal upscaler is available on this device, so temporal upscaling was turned off. Your saved configuration file was not modified.",
+  "Mda.Text.Preview.Notice.DlssRetiredPathTracing": "NVIDIA DLSS support has been removed; temporal upscaling remains off while Path Tracing is active. Your saved configuration file was not modified.",
   "Mda.Text.Preview.Help.temporal.quality.Title": "Reconstruction Quality",
   "Mda.Text.Preview.Help.temporal.quality.Body": "Chooses the internal resolution ratio: Performance renders fewer pixels for higher FPS; Native AA stays at 100% resolution for pure antialiasing.",
   "Mda.Text.Preview.Help.sharpening.enabled.Title": "Standalone RCAS Sharpening",

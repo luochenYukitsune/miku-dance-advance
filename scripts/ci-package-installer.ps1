@@ -7,7 +7,7 @@
 
 <#
 .SYNOPSIS
-CI 用：整理包含现代引擎、三种超分、Classic 传统引擎与完整第三方许可文本的目录，并用 Inno Setup 编译安装程序。
+CI 用：整理包含现代引擎、FSR／XeSS 两种超分、Classic 传统引擎与完整第三方许可文本的目录，并用 Inno Setup 编译安装程序。
 #>
 [CmdletBinding()]
 param(
