@@ -1,4 +1,10 @@
-﻿"""Build independent Bullet 2.75 soft solver; preserve verified rigid ABI4."""
+﻿# Copyright (c) 2026 luochen Yukitsune.
+# SPDX-License-Identifier: MPL-2.0
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+"""Build independent Bullet 2.75 soft solver; preserve verified rigid ABI4."""
 import argparse,hashlib,json,os,shutil,subprocess,time
 from pathlib import Path
 

@@ -1,3 +1,9 @@
+// Copyright (c) 2026 luochen Yukitsune.
+// SPDX-License-Identifier: MPL-2.0
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 // Project-authored CPU-only checks for transactional general-scene opt-in.
 // Link the real bridge translation unit; no D3D device or MMD process is used.
 #ifndef __cdecl

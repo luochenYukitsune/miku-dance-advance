@@ -1,3 +1,9 @@
+# Copyright (c) 2026 luochen Yukitsune.
+# SPDX-License-Identifier: MPL-2.0
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 """编译前检查三种界面语言的文案。
 
 1. zh-CN、en、ja 都是合法 JSON，键完全一致，没有空值。

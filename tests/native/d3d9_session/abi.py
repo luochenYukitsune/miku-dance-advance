@@ -1,3 +1,9 @@
+# Copyright (c) 2026 luochen Yukitsune.
+# SPDX-License-Identifier: MPL-2.0
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 """ctypes declarations of native/Mmd.Modern.D3D9.Compatibility/mda_d3d9_session.h.
 
 This module is import-safe: it never loads a DLL or creates a graphics device.

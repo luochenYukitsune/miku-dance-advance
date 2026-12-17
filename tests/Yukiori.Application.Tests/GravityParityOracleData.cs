@@ -1,3 +1,9 @@
+// Copyright (c) 2026 luochen Yukitsune.
+// SPDX-License-Identifier: MPL-2.0
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 // Numeric observations of the read-only original function 0x14005d310; no original code is included.
 // Source SHA 882c97dc2ee706acb3501277bf5facc66b82606a006d5337ecb50e2bd4387156.
 // Probe: artifacts/stage-20261021-core-finish/gravity/original-gravity-probe.py; 180 actual native samples.

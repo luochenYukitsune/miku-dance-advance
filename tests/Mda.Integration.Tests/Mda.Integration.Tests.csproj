@@ -1,4 +1,12 @@
-﻿<Project Sdk="Microsoft.NET.Sdk">
+﻿<!--
+  Copyright (c) 2026 luochen Yukitsune.
+  SPDX-License-Identifier: MPL-2.0
+  This Source Code Form is subject to the terms of the Mozilla Public
+  License, v. 2.0. If a copy of the MPL was not distributed with this
+  file, You can obtain one at https://mozilla.org/MPL/2.0/.
+-->
+
+<Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup><IsTestProject>true</IsTestProject><OutputType>Exe</OutputType><MdaStageBundledStylePlugins Condition="'$(MdaStageBundledStylePlugins)' == ''">true</MdaStageBundledStylePlugins><MdaStageClassicHost Condition="'$(MdaStageClassicHost)' == ''">true</MdaStageClassicHost></PropertyGroup>
   <ItemGroup>
     <Compile Include="../../scripts/probes/EditorRuntimeProbePlan.cs" Link="Editor/EditorRuntimeProbePlan.cs" />

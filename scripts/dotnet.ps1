@@ -1,4 +1,10 @@
-﻿param([Parameter(ValueFromRemainingArguments=$true)][string[]]$DotNetArguments)
+﻿# Copyright (c) 2026 luochen Yukitsune.
+# SPDX-License-Identifier: MPL-2.0
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+param([Parameter(ValueFromRemainingArguments=$true)][string[]]$DotNetArguments)
 $ErrorActionPreference = 'Stop'
 $projectRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 $workspaceRoot = Split-Path $projectRoot -Parent

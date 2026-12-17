@@ -1,3 +1,9 @@
+# Copyright (c) 2026 luochen Yukitsune.
+# SPDX-License-Identifier: MPL-2.0
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 # One argument list for compilation and the portable record. In the record, paths
 # are relative to the repository, a staged SDK and a separate output directory.
 function Get-DlssArguments([string]$Sdk, [string]$Source, [string]$OutputDirectory) {

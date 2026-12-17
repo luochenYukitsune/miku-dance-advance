@@ -1,4 +1,10 @@
 ﻿#Requires -Version 5.1
+# Copyright (c) 2026 luochen Yukitsune.
+# SPDX-License-Identifier: MPL-2.0
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 <#
 .SYNOPSIS
 CI 用：编译测试和发布都需要的原生依赖（Bullet 刚体、Bullet 软体、MikkTSpace），并取得固定版本的 DXC。

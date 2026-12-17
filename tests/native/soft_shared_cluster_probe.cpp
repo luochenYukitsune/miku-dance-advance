@@ -1,3 +1,9 @@
+// Copyright (c) 2026 luochen Yukitsune.
+// SPDX-License-Identifier: MPL-2.0
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 // Inspect the real bridge-owned Bullet objects, without a production observer API.
 // Build with the bridge's Bullet inputs/cache patches, omitting mmd_bullet_soft.cpp
 // from the compiler source list because it is included here.

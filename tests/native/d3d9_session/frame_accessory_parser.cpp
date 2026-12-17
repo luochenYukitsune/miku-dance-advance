@@ -1,3 +1,9 @@
+// Copyright (c) 2026 luochen Yukitsune.
+// SPDX-License-Identifier: MPL-2.0
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 // Project-owned CPU admission tests. No GPU, host runtime or user asset reads.
 #include "../../../native/Mmd.Modern.D3D9.Compatibility/frame_packet.hpp"
 #include <iostream>
