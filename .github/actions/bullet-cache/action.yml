@@ -13,7 +13,7 @@ runs:
       id: bullet
       with:
         path: ${{ runner.temp }}/mda-bullet-bin
-        key: bullet-win-x64-zig-0.16.0-manifest-${{ hashFiles('.github/actions/bullet-cache/action.yml', 'scripts/ci-bullet.ps1', 'scripts/build-bullet*.py', 'scripts/bullet_soft_sources.py', 'native/Mmd.Modern.Bullet*/**', 'third_party/bullet-2.75/**') }}
+        key: bullet-win-x64-zig-0.16.0-manifest-${{ hashFiles('.github/actions/bullet-cache/action.yml', 'scripts/ci-bullet.ps1', 'scripts/build-bullet*.py', 'scripts/bullet_soft_sources.py', 'native/Mmd.Modern.Bullet*/**', 'third_party/bullet-2.75/**', '!native/**/README.md') }}
     - shell: pwsh
       run: |
         "MDA_BULLET_CACHE_DIR=$env:RUNNER_TEMP/mda-bullet-bin" >> $env:GITHUB_ENV
