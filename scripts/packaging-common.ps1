@@ -7,7 +7,9 @@
 
 # Shared packaging validation, legal/notice staging, Classic readiness reading,
 # native build provenance verification, and formal release acceptance checks.
-# Dot-sourced by scripts/package-editor.ps1 and scripts/ci-package-installer.ps1.
+# Dot-sourced by scripts/distribution-notices.ps1 (used by package-editor.ps1 and ci-package-installer.ps1).
+# Note: Get-ClassicRuntimeReadiness requires scripts/installer-components.ps1 to be dot-sourced first
+# (provides Assert-ClassicPayload).
 
 $script:PinnedGplv3Sha256 = '8ceb4b9ee5adedde47b31e975c1d90c73ad27b6b165a1dcd80c7c545eb65b903'
 $script:RequiredReleaseAcceptanceChecks = @(
@@ -120,14 +122,18 @@ function Assert-UpscalingCrtProvenance([string]$PublishedDir) {
         throw 'Invalid or outdated VC runtime provenance.'
     }
 
-    if ($crtProvenance.PSObject.Properties.Match('providers').Count -gt 0 -and $null -ne $crtProvenance.providers) {
-        $declaredProviders = @($crtProvenance.providers | ForEach-Object { ([string]$_).ToLowerInvariant() } | Sort-Object -Unique)
-        if ($declaredProviders -contains 'dlss') {
-            throw 'Retired upscaling provider dlss is not allowed in VC runtime provenance.'
-        }
-        if (($declaredProviders -join ',') -cne ($includedProviders -join ',')) {
-            throw "VC runtime provenance providers ($($declaredProviders -join ', ')) do not match staged upscaling providers ($($includedProviders -join ', '))."
-        }
+    if ($crtProvenance.PSObject.Properties.Match('providers').Count -eq 0 -or $null -eq $crtProvenance.providers) {
+        throw 'VC runtime provenance is missing required providers list. Re-stage with scripts/stage-editor-crt.ps1.'
+    }
+    $declaredProviders = @($crtProvenance.providers | Where-Object { -not [string]::IsNullOrWhiteSpace([string]$_) } | ForEach-Object { ([string]$_).ToLowerInvariant() } | Sort-Object -Unique)
+    if ($declaredProviders.Count -eq 0) {
+        throw 'VC runtime provenance providers list is empty. Re-stage with scripts/stage-editor-crt.ps1.'
+    }
+    if ($declaredProviders -contains 'dlss') {
+        throw 'Retired upscaling provider dlss is not allowed in VC runtime provenance.'
+    }
+    if (($declaredProviders -join ',') -cne ($includedProviders -join ',')) {
+        throw "VC runtime provenance providers ($($declaredProviders -join ', ')) do not match staged upscaling providers ($($includedProviders -join ', '))."
     }
 
     $crtLicensePath = Join-Path $crtNoticeRoot 'Visual-C-V14-Runtime-2026-License.docx'
@@ -326,6 +332,9 @@ function Copy-CoreLegalAndFfmpegNotices {
 }
 
 function Get-ClassicRuntimeReadiness([string]$RootDir, [bool]$IncludeClassic) {
+    if (-not (Get-Command -Name 'Assert-ClassicPayload' -CommandType Function -ErrorAction SilentlyContinue)) {
+        throw 'Get-ClassicRuntimeReadiness requires scripts/installer-components.ps1 to be dot-sourced first (missing Assert-ClassicPayload).'
+    }
     $root = [IO.Path]::GetFullPath($RootDir).TrimEnd('\', '/')
     Assert-ClassicPayload $root $IncludeClassic
     if (-not $IncludeClassic) { return $false }

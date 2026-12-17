@@ -92,6 +92,23 @@ function Assert-DotNetRuntimeNoticeContent {
     }
 }
 
+function Test-DotNetRuntimePinMatch {
+    param(
+        [Parameter(Mandatory = $true)][string]$RuntimePackVersion,
+        [Parameter(Mandatory = $true)][object]$VerifiedNotices,
+        [Parameter(Mandatory = $true)][object]$Manifest
+    )
+    $pinnedLicense = $Manifest.files.'LICENSE.TXT'
+    $pinnedNotice = $Manifest.files.'THIRD-PARTY-NOTICES.TXT'
+    return (
+        ($RuntimePackVersion -ceq [string]$Manifest.runtimePackVersion) -and
+        ($VerifiedNotices.LicenseBytes -eq [long]$pinnedLicense.bytes) -and
+        ($VerifiedNotices.LicenseSha256 -ieq [string]$pinnedLicense.sha256) -and
+        ($VerifiedNotices.NoticeBytes -eq [long]$pinnedNotice.bytes) -and
+        ($VerifiedNotices.NoticeSha256 -ieq [string]$pinnedNotice.sha256)
+    )
+}
+
 function Assert-NoConflictingRootRuntimeNotices {
     param(
         [Parameter(Mandatory = $true)][string]$RootDirectory,
@@ -211,15 +228,10 @@ function Export-DotNetRuntimeNotices {
         -ExpectedNoticeSha256 $verified.NoticeSha256 `
         -Manifest $manifest
 
-    $pinnedLicense = $manifest.files.'LICENSE.TXT'
-    $pinnedNotice = $manifest.files.'THIRD-PARTY-NOTICES.TXT'
-    $pinMatched = (
-        ($actualRuntimeVer -ceq [string]$manifest.runtimePackVersion) -and
-        ($verified.LicenseBytes -eq [long]$pinnedLicense.bytes) -and
-        ($verified.LicenseSha256 -ieq [string]$pinnedLicense.sha256) -and
-        ($verified.NoticeBytes -eq [long]$pinnedNotice.bytes) -and
-        ($verified.NoticeSha256 -ieq [string]$pinnedNotice.sha256)
-    )
+    $pinMatched = Test-DotNetRuntimePinMatch `
+        -RuntimePackVersion $actualRuntimeVer `
+        -VerifiedNotices $verified `
+        -Manifest $manifest
     if ($RequirePinnedPatch -and -not $pinMatched) {
         throw "Formal release requires pinned .NET runtimepack $($manifest.runtimePackVersion) with exact notice digests (actual version: $actualRuntimeVer)."
     }
@@ -344,15 +356,10 @@ function Assert-DotNetRuntimeNotices {
         throw "Staged .NET runtime THIRD-PARTY-NOTICES.TXT does not match collection.json."
     }
 
-    $pinnedLicense = $manifest.files.'LICENSE.TXT'
-    $pinnedNotice = $manifest.files.'THIRD-PARTY-NOTICES.TXT'
-    $actualPinMatched = (
-        ([string]$collection.runtimePackVersion -ceq [string]$manifest.runtimePackVersion) -and
-        ($verified.LicenseBytes -eq [long]$pinnedLicense.bytes) -and
-        ($verified.LicenseSha256 -ieq [string]$pinnedLicense.sha256) -and
-        ($verified.NoticeBytes -eq [long]$pinnedNotice.bytes) -and
-        ($verified.NoticeSha256 -ieq [string]$pinnedNotice.sha256)
-    )
+    $actualPinMatched = Test-DotNetRuntimePinMatch `
+        -RuntimePackVersion ([string]$collection.runtimePackVersion) `
+        -VerifiedNotices $verified `
+        -Manifest $manifest
     if ([bool]$collection.pinMatched -ne $actualPinMatched) {
         throw "collection.json pinMatched flag ($($collection.pinMatched)) conflicts with actual runtimepack pin state ($actualPinMatched)."
     }

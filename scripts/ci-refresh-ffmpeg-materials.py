@@ -162,6 +162,8 @@ def refresh_ffmpeg_materials(
     sealed_set = set(SEALED_ROOT_FILES)
 
     # Step 1: Validate input archive structure, sealed root files, provenance, and build.sh anchors.
+    # Preserved entries are buffered in memory (~20-30 MiB for the pinned FFmpeg-9.0.2-build-materials.zip);
+    # switch to a two-pass sorted stream copy if a future donor archive grows substantially larger.
     preserved_entries: list[tuple[zipfile.ZipInfo, bytes]] = []
     seen_names: set[str] = set()
     root_seen: set[str] = set()

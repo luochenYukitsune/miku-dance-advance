@@ -280,6 +280,33 @@ class PublishReleaseGateTests(unittest.TestCase):
                     installer_meta_path=paths['meta'],
                 )
 
+    def test_formal_release_rejects_installer_meta_commit_tampering(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            paths = _create_valid_formal_fixture(pathlib.Path(tmp), meta_override={'commit': 'c' * 40})
+            with self.assertRaisesRegex(SystemExit, 'installer-meta.json 提交不匹配'):
+                PUBLISH.validate_formal_release_gate(
+                    is_prerelease=False,
+                    tag=SAMPLE_TAG,
+                    commit=SAMPLE_COMMIT,
+                    installer_path=paths['installer'],
+                    acceptance_path=paths['acceptance'],
+                    manifest_path=paths['manifest'],
+                    installer_meta_path=paths['meta'],
+                )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            paths = _create_valid_formal_fixture(pathlib.Path(tmp), meta_override={'commit': ''})
+            with self.assertRaisesRegex(SystemExit, 'installer-meta.json 缺少合法的 40 位提交哈希'):
+                PUBLISH.validate_formal_release_gate(
+                    is_prerelease=False,
+                    tag=SAMPLE_TAG,
+                    commit=SAMPLE_COMMIT,
+                    installer_path=paths['installer'],
+                    acceptance_path=paths['acceptance'],
+                    manifest_path=paths['manifest'],
+                    installer_meta_path=paths['meta'],
+                )
+
     def test_formal_release_rejects_unverified_classic_and_runtimepack_failures(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             paths = _create_valid_formal_fixture(pathlib.Path(tmp), manifest_override={'classicProductionReady': False})

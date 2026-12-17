@@ -1,6 +1,6 @@
 ﻿{
     "schemaVersion":  1,
-    "generatedAtUtc":  "2026-12-17T14:49:36.6840925Z",
+    "generatedAtUtc":  "2026-12-17T14:49:58.1400577Z",
     "repositoryRoot":  ".",
     "productModules":  [
                            "MMD核心",
@@ -26389,8 +26389,8 @@
                                 "project":  "Mda.App",
                                 "role":  "product-support",
                                 "productModule":  "GUI",
-                                "bytes":  12539,
-                                "sha256":  "b13076b7e0ac6299b62c43c89deee824afa80e4051639c1de2c88f12c6b7ab66"
+                                "bytes":  12748,
+                                "sha256":  "196a0ce2e681073ab952b669fa6754642376f76f9bbba91deaad9e3bba937d0b"
                             },
                             {
                                 "path":  "scripts/distribution-notices.ps1",
@@ -26420,8 +26420,8 @@
                                 "project":  "Mda.App",
                                 "role":  "product-support",
                                 "productModule":  "GUI",
-                                "bytes":  17798,
-                                "sha256":  "b83baa41b148be32148ac3528f26f94980f27bf20f65ea9de2fa364f87ab94f7"
+                                "bytes":  17897,
+                                "sha256":  "60ac9512e693c6047e5ed2760f94fae4942db0c190ccc4fae6fa3b9cead7f613"
                             },
                             {
                                 "path":  "scripts/extract-brand-alpha.py",
@@ -26476,8 +26476,8 @@
                                 "project":  "Mda.App",
                                 "role":  "product-support",
                                 "productModule":  "GUI",
-                                "bytes":  24060,
-                                "sha256":  "3a904eb7c1b205c9547f986fc00dc26dd1af7ce0d1109c9c907ddb1680efce0a"
+                                "bytes":  24795,
+                                "sha256":  "d7d254d4e44c7631e9fd756d60a5d51211fe8524e74130aced17c1f82461f2dd"
                             },
                             {
                                 "path":  "scripts/probes/EditorBoneEditingProbe.cs",
@@ -26676,8 +26676,8 @@
                                 "project":  "Mda.App",
                                 "role":  "verification-only",
                                 "productModule":  "GUI",
-                                "bytes":  14100,
-                                "sha256":  "6af90a2c62d9644ce2bbce365918580b4e414dca564a8d8efbab13b5c771fd2b"
+                                "bytes":  15514,
+                                "sha256":  "26f9346af57f6f68ddfe2454ec6662a88d2f21d8e9fb7412882f97b48759166c"
                             },
                             {
                                 "path":  "scripts/test-distribution-notices.ps1",

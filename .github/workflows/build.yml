@@ -460,10 +460,6 @@ jobs:
           IS_FORMAL_RELEASE: ${{ github.event_name == 'workflow_dispatch' && inputs.publish_release && !inputs.prerelease }}
         run: |
           $ver = if ($env:RESOLVED_VERSION) { $env:RESOLVED_VERSION } else { '0.2.0' }
-          $formalArgs = @()
-          if ($env:IS_FORMAL_RELEASE -eq 'true') {
-            $formalArgs += '-RequireFormalAcceptance'
-          }
           ./scripts/ci-package-installer.ps1 `
             -PublishedDirectory "${{ runner.temp }}/mda-windows" `
             -Version $ver `
@@ -471,7 +467,7 @@ jobs:
             -InstallerOutputDirectory "${{ runner.temp }}/mda-installer-out" `
             -MetadataOutputDirectory "${{ runner.temp }}/mda-installer-out" `
             -NugetPackages "${{ github.workspace }}/.nuget/packages" `
-            @formalArgs
+            -RequireFormalAcceptance:($env:IS_FORMAL_RELEASE -eq 'true')
           Remove-Item -LiteralPath "${{ runner.temp }}/mda-stage-check" -Recurse -Force -ErrorAction SilentlyContinue
           "setup=$env:RUNNER_TEMP/mda-installer-out/MDA-$ver-win-x64-setup.exe" >> $env:GITHUB_OUTPUT
       - name: 实装验证简体中文、文件关联、画风插件与展开清单对账

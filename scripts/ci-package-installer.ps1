@@ -44,10 +44,12 @@ function Copy-CleanFile([string]$Source, [string]$Destination) {
 }
 
 function Test-CiExcludedPublishFile([string]$RelativePath) {
-    $fileName = [IO.Path]::GetFileName($RelativePath)
-    $component = Get-InstallerFileComponent $RelativePath
-    return $RelativePath -match '(^|/)(fixtures|tests|artifacts)(/|$)' -or
-        [IO.Path]::GetExtension($RelativePath) -ieq '.pdb' -or
+    $normalized = $RelativePath.Replace('\', '/')
+    $fileName = [IO.Path]::GetFileName($normalized)
+    $component = Get-InstallerFileComponent $normalized
+    return $normalized -ieq 'release-acceptance.json' -or
+        $normalized -match '(^|/)(fixtures|tests|artifacts)(/|$)' -or
+        [IO.Path]::GetExtension($normalized) -ieq '.pdb' -or
         $component -eq 'LooseClassicNative' -or
         (-not $includeClassic -and $component -in @('ClassicRuntime', 'ClassicHost')) -or
         (Test-ExcludedEditorBinary $fileName)

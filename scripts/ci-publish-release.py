@@ -196,6 +196,13 @@ def validate_formal_release_gate(
 
     if meta.get('installerFile') != expected_installer_name or meta.get('version') != version:
         raise SystemExit('正式版发布拒绝：installer-meta.json 的安装包文件名或版本不匹配。')
+    meta_commit = meta.get('commit')
+    if not isinstance(meta_commit, str) or not _COMMIT_SHA_RE.fullmatch(meta_commit):
+        raise SystemExit('正式版发布拒绝：installer-meta.json 缺少合法的 40 位提交哈希 commit。')
+    if meta_commit.lower() != commit.lower():
+        raise SystemExit(
+            f'正式版发布拒绝：installer-meta.json 提交不匹配（meta={meta_commit}，目标={commit}）。'
+        )
     if str(meta.get('installerSha256', '')).lower() != actual_installer_sha:
         raise SystemExit('正式版发布拒绝：installer-meta.json 的 installerSha256 与实际 .exe 不一致。')
     if str(meta.get('packageManifestSha256', '')).lower() != actual_manifest_sha:
