@@ -1,6 +1,6 @@
 ﻿{
     "schemaVersion":  1,
-    "generatedAtUtc":  "2026-12-17T13:11:11.3393288Z",
+    "generatedAtUtc":  "2026-12-17T14:10:24.8536737Z",
     "repositoryRoot":  ".",
     "productModules":  [
                            "MMD核心",
@@ -58,8 +58,8 @@
                      "cache":  "../.dev-cache"
                  },
     "coverage":  {
-                     "expectedCsharpAndProjectFiles":  1774,
-                     "indexedCsharpAndProjectFiles":  1774,
+                     "expectedCsharpAndProjectFiles":  1780,
+                     "indexedCsharpAndProjectFiles":  1780,
                      "missing":  [
 
                                  ],
@@ -67,7 +67,7 @@
 
                                ],
                      "srcCsharpAndProjectFiles":  840,
-                     "testCsharpAndProjectFiles":  916,
+                     "testCsharpAndProjectFiles":  921,
                      "sourceProjectCount":  20,
                      "testProjectCount":  11,
                      "toolProjectCount":  2,
@@ -252,7 +252,7 @@
                                                    ],
                          "purpose":  "跨模块核心、物理、效果、D3D12 GPU、App和集成测试",
                          "status":  "partial-implementation; evidence-is-scoped",
-                         "sourceAndProjectFileCount":  562,
+                         "sourceAndProjectFileCount":  568,
                          "projectReferences":  [
                                                    "src/Yukiori.Core/Yukiori.Core.csproj",
                                                    "src/Yukiori.Animation/Yukiori.Animation.csproj",
@@ -271,6 +271,7 @@
 
                                       ],
                          "linkedSources":  [
+                                               "examples/Yukiori.RosterRecovery/RosterLog.cs",
                                                "scripts/probes/EditorRuntimeProbePlan.cs"
                                            ]
                      },
@@ -976,6 +977,19 @@
                       "kind":  "csharp",
                       "bytes":  11469,
                       "sha256":  "44b820467309e35d09024a14695407bbb31e12ecfc195f6cb1f47ac5359213ee",
+                      "verificationStatus":  "evidence-is-scoped-see-current-stage"
+                  },
+                  {
+                      "path":  "examples/Yukiori.RosterRecovery/RosterLog.cs",
+                      "project":  "Mda.Integration.Tests",
+                      "role":  "example",
+                      "productModule":  null,
+                      "relatedProductModules":  [
+                                                    "MMD核心"
+                                                ],
+                      "kind":  "csharp",
+                      "bytes":  6834,
+                      "sha256":  "03e8397861f1f7c383292ae1e9270639295e256d02da691ac57ff075cb64a31d",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
@@ -6522,8 +6536,8 @@
                                                     "MMD核心"
                                                 ],
                       "kind":  "csharp",
-                      "bytes":  9492,
-                      "sha256":  "62b8331cebefafeb83780e70dcebfe1ca02f01c41f46f71d08f231d68daed7dc",
+                      "bytes":  10736,
+                      "sha256":  "8bfecb705c354c350820ea47140b80bd3d7c8beac8d85cd9406e4a4228c276fb",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
@@ -7146,8 +7160,8 @@
                                                     "MMD核心"
                                                 ],
                       "kind":  "csharp",
-                      "bytes":  11160,
-                      "sha256":  "25d5a5a40cbe3eb3d8e18b6b09b86e1145d2c29016e7ae1523cb04c286b6aff9",
+                      "bytes":  12137,
+                      "sha256":  "548892137c3f3e3e0a10f1a28908faf0aad3639e517a766bc7a5b94a6c5ae70b",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
@@ -15863,8 +15877,8 @@
                                                     "GUI"
                                                 ],
                       "kind":  "project",
-                      "bytes":  10129,
-                      "sha256":  "41b4736f99c30c586e1947330776a1f98d9b797c8719e953808a255f061c8092",
+                      "bytes":  10234,
+                      "sha256":  "a5e9d646114da17227a80d6ee79109ed4a54d0b9029b1b910e89b25f7021d64b",
                       "verificationStatus":  "source-hash-recorded; see-current-stage-for-tested-scope"
                   },
                   {
@@ -17031,8 +17045,8 @@
                                                     "GUI"
                                                 ],
                       "kind":  "csharp",
-                      "bytes":  41068,
-                      "sha256":  "4fb632607bbfa8cbaa0d906d2101e0e0927596d47e406b810719071c7bfee1ec",
+                      "bytes":  48411,
+                      "sha256":  "0b5a2feab7afeef4cd4687f372436b8a42d2e60773fd4fb32f1d7782b84766b6",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
@@ -17063,8 +17077,40 @@
                                                     "GUI"
                                                 ],
                       "kind":  "csharp",
-                      "bytes":  17857,
-                      "sha256":  "180a750bae8501c63f40cc816160292d9068d7d45fc88d2faba09d9958acf209",
+                      "bytes":  18114,
+                      "sha256":  "e2b9131453526339364ba3efd57eab70d937254c1355cb5fd6b3a4916084288c",
+                      "verificationStatus":  "evidence-is-scoped-see-current-stage"
+                  },
+                  {
+                      "path":  "tests/Mda.Integration.Tests/Physics/RosterActiveFaultTests.cs",
+                      "project":  "Mda.Integration.Tests",
+                      "role":  "test",
+                      "productModule":  null,
+                      "relatedProductModules":  [
+                                                    "MMD核心",
+                                                    "现代渲染引擎",
+                                                    "传统渲染引擎",
+                                                    "GUI"
+                                                ],
+                      "kind":  "csharp",
+                      "bytes":  12836,
+                      "sha256":  "0b5c286f8932748572fe62d405a1736c85996e55770bbf18de67ea77f62a3f77",
+                      "verificationStatus":  "evidence-is-scoped-see-current-stage"
+                  },
+                  {
+                      "path":  "tests/Mda.Integration.Tests/Physics/RosterLogTests.cs",
+                      "project":  "Mda.Integration.Tests",
+                      "role":  "test",
+                      "productModule":  null,
+                      "relatedProductModules":  [
+                                                    "MMD核心",
+                                                    "现代渲染引擎",
+                                                    "传统渲染引擎",
+                                                    "GUI"
+                                                ],
+                      "kind":  "csharp",
+                      "bytes":  7197,
+                      "sha256":  "b95f4799a9abc72c1560b2bb44e40e4ff72dd78ecfb0ebdc939cbbb3ff2de72f",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
@@ -17081,6 +17127,22 @@
                       "kind":  "csharp",
                       "bytes":  14155,
                       "sha256":  "d7fc229228208e1ce731f65cd00934f7026ad56081fb3ea6895266093e598ea4",
+                      "verificationStatus":  "evidence-is-scoped-see-current-stage"
+                  },
+                  {
+                      "path":  "tests/Mda.Integration.Tests/Physics/RosterRecoveryTests.cs",
+                      "project":  "Mda.Integration.Tests",
+                      "role":  "test",
+                      "productModule":  null,
+                      "relatedProductModules":  [
+                                                    "MMD核心",
+                                                    "现代渲染引擎",
+                                                    "传统渲染引擎",
+                                                    "GUI"
+                                                ],
+                      "kind":  "csharp",
+                      "bytes":  9610,
+                      "sha256":  "11a05ca92d14e1f7c6a02d5cef194f22c9f84a86ead0958e652d5083f31383f0",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
@@ -17127,8 +17189,8 @@
                                                     "GUI"
                                                 ],
                       "kind":  "csharp",
-                      "bytes":  36834,
-                      "sha256":  "0f7cb814dffd2431fddce87da2111a4c496fc361b5633b28483e93294131c55a",
+                      "bytes":  41758,
+                      "sha256":  "b3e08341fe2bfa9aae9a324cb5dfd6db89ba6031e7d20cee425dfec26d34bde0",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
@@ -17177,6 +17239,38 @@
                       "kind":  "csharp",
                       "bytes":  12302,
                       "sha256":  "73fc0a98599900872f57c50e73f5843e421286b0ab6ed746bfed58e0d109de44",
+                      "verificationStatus":  "evidence-is-scoped-see-current-stage"
+                  },
+                  {
+                      "path":  "tests/Mda.Integration.Tests/Physics/SharedReplayLoopTests.cs",
+                      "project":  "Mda.Integration.Tests",
+                      "role":  "test",
+                      "productModule":  null,
+                      "relatedProductModules":  [
+                                                    "MMD核心",
+                                                    "现代渲染引擎",
+                                                    "传统渲染引擎",
+                                                    "GUI"
+                                                ],
+                      "kind":  "csharp",
+                      "bytes":  10571,
+                      "sha256":  "1019e9abe36a8fec09d851ca408c8e8a9f745f8e7f79a0532793bd154920090e",
+                      "verificationStatus":  "evidence-is-scoped-see-current-stage"
+                  },
+                  {
+                      "path":  "tests/Mda.Integration.Tests/Physics/SharedReplayPairedClockTests.cs",
+                      "project":  "Mda.Integration.Tests",
+                      "role":  "test",
+                      "productModule":  null,
+                      "relatedProductModules":  [
+                                                    "MMD核心",
+                                                    "现代渲染引擎",
+                                                    "传统渲染引擎",
+                                                    "GUI"
+                                                ],
+                      "kind":  "csharp",
+                      "bytes":  18397,
+                      "sha256":  "0bf5ff7a60993099fc8926828fcbfb6a02c0158dd8707a21c6dcaf5f4761d1e0",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
@@ -23791,8 +23885,8 @@
                                                     "MMD核心"
                                                 ],
                       "kind":  "csharp",
-                      "bytes":  28814,
-                      "sha256":  "b563021ad8e65577ecbcc60de8362b13cb501a53ccc4237fee84085e20a856ce",
+                      "bytes":  33767,
+                      "sha256":  "23f9d46a87006fd33ffd3ac87a7eb8a06deff0a3a0341a37bdae2f124df4592d",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {

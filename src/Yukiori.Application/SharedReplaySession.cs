@@ -65,6 +65,18 @@ public sealed class SharedReplaySession : IDisposable
     public void SetActorClock(Guid objectId, double speed, double? localFrame = null, CancellationToken cancellationToken = default)
         => Execute((scene, token) => scene.SetActorClock(objectId, speed, localFrame, token), cancellationToken);
 
+    /// <summary>Add or re-anchor a second clamped clock when the other actor already has a
+    /// non-looping clock. Neither actor can loop. ClearActorClock returns only the selected actor.</summary>
+    public void SetPairedActorClock(Guid objectId, double speed, double? localFrame = null,
+        CancellationToken cancellationToken = default)
+        => Execute((scene, token) => scene.SetPairedActorClock(objectId, speed, localFrame, token), cancellationToken);
+
+    /// <summary>Loop one motion over [startFrame, endFrame). Omit localFrame to resume the
+    /// same interval or start a new interval at its beginning. Zero speed holds the motion.</summary>
+    public void SetActorLoop(Guid objectId, double startFrame, double endFrame, double speed,
+        double? localFrame = null, CancellationToken cancellationToken = default)
+        => Execute((scene, token) => scene.SetActorLoop(objectId, startFrame, endFrame, speed, localFrame, token), cancellationToken);
+
     public void ClearActorClock(Guid objectId, CancellationToken cancellationToken = default)
         => Execute((scene, token) => scene.ClearActorClock(objectId, token), cancellationToken);
 

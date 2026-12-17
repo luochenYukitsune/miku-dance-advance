@@ -19,6 +19,92 @@ namespace Mda.Integration.Tests;
 public sealed class SharedCharacterPhysicsTests
 {
     [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public void PairedClocksChargeEachMovingActorOncePerWorldTick(bool split, bool fasterB)
+    {
+        const double h = CharacterPhysicsSession.FixedStepSeconds;
+        var token = split ? TestContext.Current.CancellationToken : CancellationToken.None;
+        var layout = new SceneCompositionEditor();
+        var ball = Ball(0, Vector3.Zero, PmxRigidBodyOperation.Dynamic, collisionGroup: 0);
+        var first = FreeBall(ball, 8);
+        var second = FreeBall(ball, -8);
+        var a = layout.Add("a", "a.pmx", ModelRole.Character, Rest(first)).Id;
+        var b = layout.Add("b", "b.pmx", ModelRole.Character, Rest(second)).Id;
+        layout.SetTransform(b, Vector3.UnitX, Quaternion.Identity, 1);
+        var motion = new VmdMotion { MorphKeyframes = [
+            new() { MorphName = "push" }, new() { MorphName = "push", Frame = 1, Weight = 1 }] };
+        var world = new RealtimeRosterTests.TraceWorld();
+        using var scene = new SceneAnimationSession(layout.Objects, [new(a, first, motion), new(b, second, motion)],
+            _ => throw new InvalidOperationException(), sharedPhysicsFactory: () => world,
+            sharedWorldGravity: Vector3.Zero, cancellationToken: token)
+            { ContinueAfterMotionEnd = true, EnableSharedActorClocks = true };
+        int slotA = world.Added[0], slotB = world.Added[1];
+
+        scene.SetActorClock(a, 2, 0, token);
+        scene.Advance(h / 2, token);
+        var held = scene.Frame;
+        Assert.Throws<InvalidOperationException>(() => scene.SetActorClock(b, fasterB ? 2 : 1, fasterB ? 0 : .25, token));
+        Assert.Same(held, scene.Frame);
+        scene.SetPairedActorClock(b, fasterB ? 2 : 1, fasterB ? 0 : .25, token);
+        scene.Advance(0, token);
+        Check(1, 2, fasterB ? 0 : 2);
+        Advance(2);
+        Check(3, 6, 4);
+        CheckBall(a, slotA, 0, 4 * h);
+        CheckBall(b, slotB, first.Vertices.Count, 1 - (fasterB ? 2 : 3) * h);
+
+        scene.SetPairedActorClock(a, 0, cancellationToken: token);
+        Advance(1);
+        Check(4, 6, fasterB ? 6 : 5);
+        CheckBall(a, slotA, 0, 8 * h);
+        CheckBall(b, slotB, first.Vertices.Count, 1 - (fasterB ? 10 : 11) * h);
+        scene.SetPairedActorClock(a, 1, cancellationToken: token);
+        Advance(1);
+        Check(5, 7, fasterB ? 8 : 6);
+        scene.ClearActorClock(b, token);
+        Check(5, 7, 5);
+        Advance(5);
+        Check(10, 8, 8);
+
+        // Unit masses. Both B histories reach -8 after tick two, but travel different distances.
+        Assert.Equal([(1, slotA, 4f), (1, slotB, fasterB ? -2f : -3f), (2, slotB, fasterB ? -6f : -5f),
+            (3, slotA, 8f), (3, slotB, -6f), (4, slotB, -8f)], world.Kicks);
+        Assert.All(world.Ticks, slots => Assert.Equal([slotA, slotB], slots));
+        CheckBall(a, slotA, 0, (4 + 4 + 12 * 3) * h);
+        CheckBall(b, slotB, first.Vertices.Count, 1 - ((fasterB ? 2 : 3) + 8 + 14 + 22 * 2) * h);
+        scene.Dispose();
+        Assert.Equal(1, world.Disposals);
+
+        void Advance(int halves)
+        {
+            if (split)
+                for (int i = 0; i < halves; i++) scene.Advance(h / 2, token);
+            else scene.Advance(halves * h / 2, token);
+        }
+
+        // One half tick is one eighth of a motion frame.
+        void Check(int time, int localA, int localB)
+        {
+            Assert.Equal(time / 8d, scene.CurrentFrame);
+            Assert.Equal(localA / 8d, scene.Actors.Single(actor => actor.ObjectId == a).LocalFrame);
+            Assert.Equal(localB / 8d, scene.Actors.Single(actor => actor.ObjectId == b).LocalFrame);
+            Assert.Equal(time / 2, scene.SharedPhysicsStepCount);
+            Assert.Equal(time / 2, world.Ticks.Count);
+        }
+
+        void CheckBall(Guid id, int slot, int vertex, double expected)
+        {
+            RealtimeRosterTests.Near(expected, world.GetBodyWorldTransform(slot).M41);
+            float x = scene.GetBoneWorldMatrices(id)[0].M41;
+            RealtimeRosterTests.Near(expected, x);
+            Assert.Equal(x, scene.Frame.Surface.Snapshot.GetVertex(vertex).Position.X);
+        }
+    }
+
+    [Theory]
     [InlineData(ProjectPhysicsBackend.Bullet)]
     [InlineData(ProjectPhysicsBackend.BepuMmd)]
     public void CharactersCollideAcrossMembershipAndMasksExcludeContacts(ProjectPhysicsBackend selected)
@@ -137,6 +223,15 @@ public sealed class SharedCharacterPhysicsTests
     [InlineData(ProjectPhysicsBackend.BepuMmd)]
     [InlineData(ProjectPhysicsBackend.Bullet)]
     public void SharedClockSwitchesIkAndVisibilityAtTheLocalContactKey(ProjectPhysicsBackend backend)
+        => CheckLocalContact(backend, paired: false);
+
+    [Theory]
+    [InlineData(ProjectPhysicsBackend.BepuMmd)]
+    [InlineData(ProjectPhysicsBackend.Bullet)]
+    public void PairedClockKeepsThePausedBallInContactWithTheMovingTip(ProjectPhysicsBackend backend)
+        => CheckLocalContact(backend, paired: true);
+
+    private static void CheckLocalContact(ProjectPhysicsBackend backend, bool paired)
     {
         // The tip starts at Y. Switching IK off puts it at X, overlapping the other
         // actor's free sphere by .05. The mask control has the same authored motion.
@@ -170,7 +265,12 @@ public sealed class SharedCharacterPhysicsTests
             scene.Advance(2d / 120, token);
             Assert.Equal(0, scene.Actors[0].LocalFrame);
             Assert.Equal(.5, scene.Actors[1].LocalFrame);
-            scene.SetActorClock(a.Id, 2, cancellationToken: token);
+            if (paired)
+            {
+                scene.SetPairedActorClock(b.Id, 0, cancellationToken: token);
+                scene.SetPairedActorClock(a.Id, 2, cancellationToken: token);
+            }
+            else scene.SetActorClock(a.Id, 2, cancellationToken: token);
             if (split)
             {
                 scene.Advance(1.5 / 120, token);
@@ -185,7 +285,8 @@ public sealed class SharedCharacterPhysicsTests
             Assert.InRange(Vector3.Distance(Vector3.UnitX, scene.GetBoneWorldMatrices(a.Id)[1].Translation), 0, 1e-5f);
             scene.Advance(2d / 120, token);
             Assert.Equal(1, scene.Actors[0].LocalFrame);
-            Assert.Equal(1.5, scene.Actors[1].LocalFrame);
+            if (paired) Assert.Equal(.5, scene.Actors[1].LocalFrame);
+            else Assert.Equal(1.5, scene.Actors[1].LocalFrame);
             Assert.Equal(8, scene.SharedPhysicsStepCount);
             Assert.Equal(8, world.ContactSteps.Count);
             Assert.All(world.ContactSteps, (step, i) =>

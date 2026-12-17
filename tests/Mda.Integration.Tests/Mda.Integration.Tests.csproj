@@ -10,6 +10,7 @@
   <PropertyGroup><IsTestProject>true</IsTestProject><OutputType>Exe</OutputType><MdaStageBundledStylePlugins Condition="'$(MdaStageBundledStylePlugins)' == ''">true</MdaStageBundledStylePlugins><MdaStageClassicHost Condition="'$(MdaStageClassicHost)' == ''">true</MdaStageClassicHost></PropertyGroup>
   <ItemGroup>
     <Compile Include="../../scripts/probes/EditorRuntimeProbePlan.cs" Link="Editor/EditorRuntimeProbePlan.cs" />
+    <Compile Include="../../examples/Yukiori.RosterRecovery/RosterLog.cs" Link="Physics/RosterLog.cs" />
     <ProjectReference Include="../../src/Yukiori.Core/Yukiori.Core.csproj" />
     <ProjectReference Include="../../src/Yukiori.Animation/Yukiori.Animation.csproj" />
     <ProjectReference Include="../../src/Yukiori.Physics/Yukiori.Physics.csproj" />
