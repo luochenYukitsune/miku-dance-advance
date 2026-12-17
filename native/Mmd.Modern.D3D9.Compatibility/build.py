@@ -21,8 +21,8 @@ import sys
 
 HERE = Path(__file__).resolve().parent
 HOST = HERE.parents[1] / 'compatibility' / 'd3d9-mme-host'
-PINNED_ARCHIVE = '4bd74d68f7158bdc481fc9ebf999161ae63f9c2f486f4ec9264cbf459596bfcc'
-PINNED_MANIFEST = '5e072cb85ef0df4556209393bd60fdedf9d192ce61bfcc267cf051fb0b926865'
+PINNED_ARCHIVE = '0ef0db5c9c3c775acb601dfaa2cf5bd2a6771e4c8258e47f69ecd902229a73b8'
+PINNED_MANIFEST = '257bbd0113c7a57458881d3918d18671fa4918128d6837a7038536c933a45956'
 
 
 def digest(path):

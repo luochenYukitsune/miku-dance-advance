@@ -6,7 +6,7 @@
   "sourceOwnership": "Project-authored bridge, parsers, shader and build entry. This metadata does not relicense the project.",
   "host": {
     "directory": "../../compatibility/d3d9-mme-host",
-    "manifestSha256": "5e072cb85ef0df4556209393bd60fdedf9d192ce61bfcc267cf051fb0b926865",
+    "manifestSha256": "257bbd0113c7a57458881d3918d18671fa4918128d6837a7038536c933a45956",
     "upstreamRepository": "https://github.com/jstzwj/MikuDanceStudio",
     "upstreamRevision": "bfb6297aa63a37770efcd3f7a599de5dd39be12b",
     "upstreamLicense": "MIT; original notice preserved by the host bundle",

@@ -1,6 +1,6 @@
 ﻿{
     "schemaVersion":  1,
-    "generatedAtUtc":  "2026-12-17T00:11:35.6664759Z",
+    "generatedAtUtc":  "2026-12-17T03:19:46.7430384Z",
     "repositoryRoot":  ".",
     "productModules":  [
                            "MMD核心",
@@ -26138,7 +26138,7 @@
                                 "role":  "product-support",
                                 "productModule":  "传统渲染引擎",
                                 "bytes":  11560,
-                                "sha256":  "985898a85ffc273e493849a859e81d106dd716a14f4cd17ed8f58da070f9e011"
+                                "sha256":  "3bb43087a2599ed035ea40779679a8eddafffd5fa0858f8aef95ffd261592a9e"
                             },
                             {
                                 "path":  "native/Mmd.Modern.D3D9.Compatibility/effect_resource_map.hpp",
@@ -26170,7 +26170,7 @@
                                 "role":  "product-support",
                                 "productModule":  "传统渲染引擎",
                                 "bytes":  2716,
-                                "sha256":  "20c59ad0ba7f6537c3bc55cb8b5181de2b3d9a7f81632aa3334ebff41031069b"
+                                "sha256":  "d88b15b22a2456e8562daac615572d15575584d60c05eb6b76e5f84678eca1a0"
                             },
                             {
                                 "path":  "native/Mmd.Modern.D3D9.Compatibility/mda_d3d9_session.h",
@@ -26210,7 +26210,7 @@
                                 "role":  "product-support",
                                 "productModule":  "传统渲染引擎",
                                 "bytes":  7730,
-                                "sha256":  "3f47cb620efe88074fdafce1329a14dbe4dc95d11587e3bd33053982311c74c8"
+                                "sha256":  "d7aef1873ff6b05e8394fb7568ac20594149357a132d051001ade5b670aa2f77"
                             },
                             {
                                 "path":  "native/Mmd.Modern.D3D9.Compatibility/visual_packet.hpp",

@@ -92,7 +92,7 @@ zig = pathlib.Path(sys.argv[2]).resolve()
 host_build = pathlib.Path(sys.argv[3]).resolve()
 out_dir = pathlib.Path(sys.argv[4]).resolve()
 
-pinned_manifest = '5e072cb85ef0df4556209393bd60fdedf9d192ce61bfcc267cf051fb0b926865'
+pinned_manifest = '257bbd0113c7a57458881d3918d18671fa4918128d6837a7038536c933a45956'
 host_dir = repo / 'compatibility' / 'd3d9-mme-host'
 native_dir = repo / 'native' / 'Mmd.Modern.D3D9.Compatibility'
 
