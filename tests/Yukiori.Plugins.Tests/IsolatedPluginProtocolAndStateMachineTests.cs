@@ -244,6 +244,144 @@ public sealed class IsolatedPluginProtocolAndStateMachineTests
         Assert.Equal(IsolatedPluginWorkerHost.ExitCodeAuthenticationFailed, workerExitCode);
     }
 
+    [Theory]
+    [InlineData(0)]
+    [InlineData(-42)]
+    public async Task Worker_rejects_non_positive_host_process_id_in_handshake(int invalidHostPid)
+    {
+        string pipeName = PluginIpcChannel.CreateUniquePipeName("test-bad-pid");
+        await using var server = PluginIpcChannel.CreateServer(pipeName);
+
+        var workerTask = IsolatedPluginWorkerHost.RunNamedPipeAsync(
+            pipeName,
+            expectedAuthToken: "valid-secret-token",
+            expectedEnvDigest: null,
+            Token);
+
+        await server.WaitForConnectionAsync(TimeSpan.FromSeconds(5), Token);
+
+        await server.SendAsync(
+            PluginIpcProtocol.CreateEnvelope(
+                PluginIpcMessageKind.HelloRequest,
+                "hello-bad-pid",
+                new HelloRequestPayload("valid-secret-token", invalidHostPid)),
+            Token);
+
+        var reply = await server.ReceiveAsync(Token);
+        Assert.NotNull(reply);
+        Assert.Equal(PluginIpcMessageKind.HelloResponse, reply!.Kind);
+        var helloResp = PluginIpcProtocol.DeserializePayload<HelloResponsePayload>(reply);
+        Assert.False(helloResp.Accepted);
+        Assert.Contains("HostProcessId", helloResp.Error, StringComparison.OrdinalIgnoreCase);
+
+        int workerExitCode = await workerTask;
+        Assert.Equal(IsolatedPluginWorkerHost.ExitCodeAuthenticationFailed, workerExitCode);
+    }
+
+    [Fact(Timeout = 20_000)]
+    public async Task Worker_self_exits_when_monitored_host_pid_exits_or_is_already_gone_without_job_object()
+    {
+        // 1. Already-exited host PID triggers immediate worker self-exit even while pipe stays open.
+        int deadHostPid;
+        using (var shortLived = Process.Start(new ProcessStartInfo
+        {
+            FileName = OperatingSystem.IsWindows() ? "cmd.exe" : "/bin/sh",
+            Arguments = OperatingSystem.IsWindows() ? "/c exit 0" : "-c \"exit 0\"",
+            UseShellExecute = false,
+            CreateNoWindow = true
+        }) ?? throw new InvalidOperationException("Failed to start short-lived dummy process."))
+        {
+            deadHostPid = shortLived.Id;
+            await shortLived.WaitForExitAsync(Token);
+        }
+
+        {
+            string pipeName = PluginIpcChannel.CreateUniquePipeName("test-dead-host");
+            await using var server = PluginIpcChannel.CreateServer(pipeName);
+
+            var workerTask = IsolatedPluginWorkerHost.RunNamedPipeAsync(
+                pipeName,
+                expectedAuthToken: "host-monitor-token",
+                expectedEnvDigest: null,
+                Token);
+
+            await server.WaitForConnectionAsync(TimeSpan.FromSeconds(5), Token);
+            await server.SendAsync(
+                PluginIpcProtocol.CreateEnvelope(
+                    PluginIpcMessageKind.HelloRequest,
+                    "hello-dead-host",
+                    new HelloRequestPayload("host-monitor-token", deadHostPid)),
+                Token);
+
+            var reply = await server.ReceiveAsync(Token);
+            Assert.NotNull(reply);
+            Assert.True(PluginIpcProtocol.DeserializePayload<HelloResponsePayload>(reply!).Accepted);
+
+            // Keep server pipe open; worker must exit solely because deadHostPid is no longer running.
+            int workerExitCode = await workerTask.WaitAsync(TimeSpan.FromSeconds(5), Token);
+            Assert.Equal(IsolatedPluginWorkerHost.ExitCodeHostExited, workerExitCode);
+        }
+
+        // 2. Live host process exits while pipe stays open -> worker exits promptly with ExitCodeHostExited.
+        using var liveHost = Process.Start(new ProcessStartInfo
+        {
+            FileName = OperatingSystem.IsWindows() ? "cmd.exe" : "/bin/sh",
+            Arguments = OperatingSystem.IsWindows() ? "/c ping -n 30 127.0.0.1 >nul" : "-c \"sleep 30\"",
+            UseShellExecute = false,
+            CreateNoWindow = true
+        }) ?? throw new InvalidOperationException("Failed to start dummy live host process.");
+
+        try
+        {
+            string pipeName = PluginIpcChannel.CreateUniquePipeName("test-live-host");
+            await using var server = PluginIpcChannel.CreateServer(pipeName);
+
+            var workerTask = IsolatedPluginWorkerHost.RunNamedPipeAsync(
+                pipeName,
+                expectedAuthToken: "host-monitor-token-2",
+                expectedEnvDigest: null,
+                Token);
+
+            await server.WaitForConnectionAsync(TimeSpan.FromSeconds(5), Token);
+            await server.SendAsync(
+                PluginIpcProtocol.CreateEnvelope(
+                    PluginIpcMessageKind.HelloRequest,
+                    "hello-live-host",
+                    new HelloRequestPayload("host-monitor-token-2", liveHost.Id)),
+                Token);
+
+            var reply = await server.ReceiveAsync(Token);
+            Assert.NotNull(reply);
+            Assert.True(PluginIpcProtocol.DeserializePayload<HelloResponsePayload>(reply!).Accepted);
+
+            await Task.Delay(150, Token);
+            Assert.False(workerTask.IsCompleted);
+
+            liveHost.Kill(entireProcessTree: true);
+            await liveHost.WaitForExitAsync(Token);
+
+            int workerExitCode = await workerTask.WaitAsync(TimeSpan.FromSeconds(5), Token);
+            Assert.Equal(IsolatedPluginWorkerHost.ExitCodeHostExited, workerExitCode);
+        }
+        finally
+        {
+            if (!liveHost.HasExited)
+                liveHost.Kill(entireProcessTree: true);
+        }
+    }
+
+    [Fact(Timeout = 15_000)]
+    public async Task Supervisor_restart_fails_when_plugin_is_not_discovered()
+    {
+        await using var supervisor = new IsolatedPluginSupervisor(
+            new PluginHostInfo(new Version(1, 0, 0), PluginHostInfo.CurrentApiVersion, "en"),
+            new IsolatedPluginWorkerLaunchSpec("nonexistent-worker-host", []));
+
+        var result = await supervisor.RestartAsync("missing.plugin", Token);
+        Assert.False(result.Succeeded);
+        Assert.Contains("missing.plugin", result.Diagnostic, StringComparison.Ordinal);
+    }
+
     [Fact(Timeout = 15_000)]
     public void Windows_job_object_guard_initializes_with_kill_on_job_close_and_terminates_assigned_process()
     {

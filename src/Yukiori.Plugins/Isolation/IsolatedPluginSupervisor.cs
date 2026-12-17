@@ -469,6 +469,19 @@ public sealed class IsolatedPluginSupervisor : IAsyncDisposable
         CancellationToken cancellationToken)
     {
         var disableOutcome = await DisableCoreAsync(id, cancellationToken).ConfigureAwait(false);
+        if (!disableOutcome.Result.Succeeded)
+        {
+            if (id is null || cancellationToken.IsCancellationRequested)
+                return disableOutcome;
+
+            bool sessionClearedAndEntryExists;
+            lock (_stateSync)
+                sessionClearedAndEntryExists = _byId.TryGetValue(id, out var entry) && entry.Session is null;
+
+            if (!sessionClearedAndEntryExists)
+                return disableOutcome;
+        }
+
         var enableOutcome = await EnableCoreAsync(id, static _ => true, cancellationToken).ConfigureAwait(false);
         return (enableOutcome.Result, disableOutcome.Changed || enableOutcome.Changed);
     }
@@ -515,6 +528,7 @@ public sealed class IsolatedPluginSupervisor : IAsyncDisposable
             return result;
         }
 
+        bool faultedDuringCommit = false;
         lock (_stateSync)
         {
             if (session.State != IsolatedPluginSessionState.Running || session.ProxiesWithdrawn)
@@ -522,15 +536,23 @@ public sealed class IsolatedPluginSupervisor : IAsyncDisposable
                 entry.LastStderr = session.GetStderrText();
                 entry.State = PluginState.Failed;
                 entry.Diagnostic = "Worker faulted immediately after startup.";
-                return Failure(entry.Diagnostic);
+                faultedDuringCommit = true;
             }
+            else
+            {
+                entry.Session = session;
+                entry.State = PluginState.Active;
+                entry.Diagnostic = null;
+                entry.LastStderr = null;
+                _activationOrder.Add(entry);
+                _registry.Commit(session.CommandRegistrations);
+            }
+        }
 
-            entry.Session = session;
-            entry.State = PluginState.Active;
-            entry.Diagnostic = null;
-            entry.LastStderr = null;
-            _activationOrder.Add(entry);
-            _registry.Commit(session.CommandRegistrations);
+        if (faultedDuringCommit)
+        {
+            await session.DisposeAsync().ConfigureAwait(false);
+            return Failure("Worker faulted immediately after startup.");
         }
 
         return Success();

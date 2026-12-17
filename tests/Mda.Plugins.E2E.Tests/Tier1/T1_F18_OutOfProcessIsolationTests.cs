@@ -312,13 +312,14 @@ public sealed class T1_F18_OutOfProcessIsolationTests
         var proxy1 = Assert.Single(supervisor.Extensions.GetExtensions<IPluginCommand>(PluginCapabilities.EditorCommands)).Value;
         Assert.Equal($"alive-pid={pid1}", (await proxy1.ExecuteAsync(new PluginCommandContext("en", WorkspaceSelectionSummary.Empty, null), Token)).Message);
 
-        // Crash worker #1; host survives and proxies are immediately withdrawn.
+        // Crash worker #1; host survives and proxies are immediately withdrawn before caller resumes.
         await Assert.ThrowsAsync<IsolatedPluginFaultException>(() =>
             proxy1.ExecuteAsync(new PluginCommandContext("en", WorkspaceSelectionSummary.Empty, null, new Dictionary<string, string> { ["mode"] = "crash" }), Token).AsTask());
 
-        await AssertProcessExitedAsync(pid1, TimeSpan.FromSeconds(5));
         Assert.Empty(supervisor.Extensions.GetExtensions<IPluginCommand>(PluginCapabilities.EditorCommands));
         Assert.Equal(PluginState.Failed, Assert.Single(supervisor.Plugins).State);
+        Assert.Null(supervisor.GetWorkerProcessId("e2e.oop.recover"));
+        await AssertProcessExitedAsync(pid1, TimeSpan.FromSeconds(5));
         await Assert.ThrowsAsync<InvalidOperationException>(() =>
             proxy1.ExecuteAsync(new PluginCommandContext("en", WorkspaceSelectionSummary.Empty, null), Token).AsTask());
 
@@ -440,6 +441,297 @@ public sealed class T1_F18_OutOfProcessIsolationTests
         {
             if (!proc.HasExited)
                 proc.Kill(entireProcessTree: true);
+        }
+    }
+
+    [Fact(Timeout = 60_000)]
+    public async Task T1_F18_05_RestartFailsWhenPluginIsRequiredByActiveDependentAndSucceedsAfterDependentDisabled()
+    {
+        using var scope = new E2ETempScope();
+        string pluginsRoot = scope.Subdir("plugins");
+        string baseDir = Path.Combine(pluginsRoot, "e2e.oop.base");
+        string childDir = Path.Combine(pluginsRoot, "e2e.oop.child");
+
+        string baseSource = """
+            using System;
+            using System.Threading;
+            using System.Threading.Tasks;
+            using Yukiori.Plugins.Contracts;
+
+            namespace E2eOopBase;
+
+            public sealed class BasePlugin : IMdaPlugin
+            {
+                public ValueTask StartAsync(IPluginContext context, CancellationToken cancellationToken)
+                {
+                    context.RegisterExtension(PluginCapabilities.EditorCommands, "base-op", new BaseCommand());
+                    return ValueTask.CompletedTask;
+                }
+
+                public ValueTask StopAsync(CancellationToken cancellationToken) => ValueTask.CompletedTask;
+                public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+
+                private sealed class BaseCommand : IPluginCommand
+                {
+                    public LocalizedText Title { get; } = LocalizedText.From("Base Op");
+                    public LocalizedText? Description => null;
+                    public ValueTask<PluginCommandResult> ExecuteAsync(PluginCommandContext context, CancellationToken cancellationToken) =>
+                        ValueTask.FromResult(new PluginCommandResult($"base-pid={Environment.ProcessId}"));
+                }
+            }
+            """;
+
+        string childSource = """
+            using System;
+            using System.Threading;
+            using System.Threading.Tasks;
+            using Yukiori.Plugins.Contracts;
+
+            namespace E2eOopChild;
+
+            public sealed class ChildPlugin : IMdaPlugin
+            {
+                public ValueTask StartAsync(IPluginContext context, CancellationToken cancellationToken)
+                {
+                    context.RegisterExtension(PluginCapabilities.EditorCommands, "child-op", new ChildCommand());
+                    return ValueTask.CompletedTask;
+                }
+
+                public ValueTask StopAsync(CancellationToken cancellationToken) => ValueTask.CompletedTask;
+                public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+
+                private sealed class ChildCommand : IPluginCommand
+                {
+                    public LocalizedText Title { get; } = LocalizedText.From("Child Op");
+                    public LocalizedText? Description => null;
+                    public ValueTask<PluginCommandResult> ExecuteAsync(PluginCommandContext context, CancellationToken cancellationToken) =>
+                        ValueTask.FromResult(new PluginCommandResult($"child-pid={Environment.ProcessId}"));
+                }
+            }
+            """;
+
+        await PluginPackageBuilder.BuildCompiledPluginDirectoryAsync(
+            baseDir,
+            new PluginManifestSpec
+            {
+                Id = "e2e.oop.base",
+                Name = "OOP Base",
+                Version = "1.0.0",
+                EntryAssembly = "E2eOopBase.dll",
+                EntryType = "E2eOopBase.BasePlugin",
+                Capabilities = [PluginCapabilities.EditorCommands]
+            },
+            baseSource,
+            cancellationToken: Token);
+
+        await PluginPackageBuilder.BuildCompiledPluginDirectoryAsync(
+            childDir,
+            new PluginManifestSpec
+            {
+                Id = "e2e.oop.child",
+                Name = "OOP Child",
+                Version = "1.0.0",
+                EntryAssembly = "E2eOopChild.dll",
+                EntryType = "E2eOopChild.ChildPlugin",
+                Dependencies = [new PluginManifestDependencySpec("e2e.oop.base", "1.0.0")],
+                Capabilities = [PluginCapabilities.EditorCommands]
+            },
+            childSource,
+            cancellationToken: Token);
+
+        await using var supervisor = new IsolatedPluginSupervisor(
+            CreateHostInfo(),
+            ResolveWorkerLaunchSpec(),
+            PluginExecutionPolicy.OutOfProcessDefault);
+
+        Assert.True((await supervisor.RefreshAsync([pluginsRoot], Token)).Succeeded);
+        var enableChild = await supervisor.EnableAsync("e2e.oop.child", Token);
+        Assert.True(enableChild.Succeeded, enableChild.Diagnostic);
+
+        int basePid1 = Assert.NotNull(supervisor.GetWorkerProcessId("e2e.oop.base"));
+        int childPid = Assert.NotNull(supervisor.GetWorkerProcessId("e2e.oop.child"));
+        Assert.NotEqual(basePid1, childPid);
+
+        // Restarting base while active dependent child is running must fail rather than silently returning Success.
+        var blockedRestart = await supervisor.RestartAsync("e2e.oop.base", Token);
+        Assert.False(blockedRestart.Succeeded);
+        Assert.Contains("e2e.oop.child", blockedRestart.Diagnostic, StringComparison.Ordinal);
+        Assert.Equal(basePid1, supervisor.GetWorkerProcessId("e2e.oop.base"));
+        Assert.Equal(PluginState.Active, Assert.Single(supervisor.Plugins, p => p.Id == "e2e.oop.base").State);
+        Assert.Equal(PluginState.Active, Assert.Single(supervisor.Plugins, p => p.Id == "e2e.oop.child").State);
+
+        var baseCmd1 = Assert.Single(
+            supervisor.Extensions.GetExtensions<IPluginCommand>(PluginCapabilities.EditorCommands),
+            e => e.PluginId == "e2e.oop.base").Value;
+        Assert.Equal($"base-pid={basePid1}", (await baseCmd1.ExecuteAsync(new PluginCommandContext("en", WorkspaceSelectionSummary.Empty, null), Token)).Message);
+
+        // After disabling the dependent, restarting base succeeds with a fresh worker PID.
+        Assert.True((await supervisor.DisableAsync("e2e.oop.child", Token)).Succeeded);
+        await AssertProcessExitedAsync(childPid, TimeSpan.FromSeconds(5));
+
+        var unblockedRestart = await supervisor.RestartAsync("e2e.oop.base", Token);
+        Assert.True(unblockedRestart.Succeeded, unblockedRestart.Diagnostic);
+        int basePid2 = Assert.NotNull(supervisor.GetWorkerProcessId("e2e.oop.base"));
+        Assert.NotEqual(basePid1, basePid2);
+        await AssertProcessExitedAsync(basePid1, TimeSpan.FromSeconds(5));
+
+        var baseCmd2 = Assert.Single(
+            supervisor.Extensions.GetExtensions<IPluginCommand>(PluginCapabilities.EditorCommands),
+            e => e.PluginId == "e2e.oop.base").Value;
+        Assert.Equal($"base-pid={basePid2}", (await baseCmd2.ExecuteAsync(new PluginCommandContext("en", WorkspaceSelectionSummary.Empty, null), Token)).Message);
+
+        Assert.True((await supervisor.DisableAsync("e2e.oop.base", Token)).Succeeded);
+        await AssertProcessExitedAsync(basePid2, TimeSpan.FromSeconds(5));
+    }
+
+    [Fact(Timeout = 60_000)]
+    public async Task T1_F18_06_HostExitWithoutJobObjectTriggersWorkerSelfExitIncludingHungPlugin()
+    {
+        using var scope = new E2ETempScope();
+        string pluginsRoot = scope.Subdir("plugins");
+        string pluginDir = Path.Combine(pluginsRoot, "e2e.oop.hostexit");
+        string source = """
+            using System;
+            using System.Threading;
+            using System.Threading.Tasks;
+            using Yukiori.Plugins.Contracts;
+
+            namespace E2eOopHostExit;
+
+            public sealed class HungStopPlugin : IMdaPlugin
+            {
+                public ValueTask StartAsync(IPluginContext context, CancellationToken cancellationToken)
+                {
+                    context.RegisterExtension(PluginCapabilities.EditorCommands, "envcheck", new EnvCheckCommand());
+                    return ValueTask.CompletedTask;
+                }
+
+                public ValueTask StopAsync(CancellationToken cancellationToken)
+                {
+                    // Simulate a hung plugin blocking graceful teardown when the host disappears.
+                    Thread.Sleep(Timeout.Infinite);
+                    return ValueTask.CompletedTask;
+                }
+
+                public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+
+                private sealed class EnvCheckCommand : IPluginCommand
+                {
+                    public LocalizedText Title { get; } = LocalizedText.From("EnvCheck");
+                    public LocalizedText? Description => null;
+
+                    public ValueTask<PluginCommandResult> ExecuteAsync(PluginCommandContext context, CancellationToken cancellationToken)
+                    {
+                        string? token = Environment.GetEnvironmentVariable("YUKIORI_PLUGIN_WORKER_TOKEN");
+                        string? digest = Environment.GetEnvironmentVariable("YUKIORI_PLUGIN_EXPECTED_DIGEST");
+                        return ValueTask.FromResult(new PluginCommandResult($"tokenCleared={token is null}|digestCleared={digest is null}"));
+                    }
+                }
+            }
+            """;
+
+        await PluginPackageBuilder.BuildCompiledPluginDirectoryAsync(
+            pluginDir,
+            new PluginManifestSpec
+            {
+                Id = "e2e.oop.hostexit",
+                Name = "OOP HostExit",
+                EntryAssembly = "E2eOopHostExit.dll",
+                EntryType = "E2eOopHostExit.HungStopPlugin",
+                Capabilities = [PluginCapabilities.EditorCommands]
+            },
+            source,
+            cancellationToken: Token);
+
+        await using var discovery = new IsolatedPluginSupervisor(
+            CreateHostInfo(),
+            ResolveWorkerLaunchSpec(),
+            PluginExecutionPolicy.OutOfProcessDefault with { BindWorkerToJobObject = false });
+        Assert.True((await discovery.RefreshAsync([pluginsRoot], Token)).Succeeded);
+        string expectedDigest = Assert.Single(discovery.Plugins).Package!.Digest;
+
+        // Launch a real worker WITHOUT any Windows Job Object and point HelloRequest.HostProcessId at a dummy host process.
+        using var dummyHost = Process.Start(new ProcessStartInfo
+        {
+            FileName = OperatingSystem.IsWindows() ? "cmd.exe" : "/bin/sh",
+            Arguments = OperatingSystem.IsWindows() ? "/c ping -n 30 127.0.0.1 >nul" : "-c \"sleep 30\"",
+            UseShellExecute = false,
+            CreateNoWindow = true
+        }) ?? throw new InvalidOperationException("Failed to start dummy host process.");
+
+        string pipeName = PluginIpcChannel.CreateUniquePipeName("e2e-host-exit");
+        string authToken = "host-exit-secret-token";
+        await using var server = PluginIpcChannel.CreateServer(pipeName);
+
+        var launch = ResolveWorkerLaunchSpec();
+        var psi = new ProcessStartInfo
+        {
+            FileName = launch.FileName,
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            WorkingDirectory = launch.WorkingDirectory ?? Environment.CurrentDirectory
+        };
+        foreach (string arg in launch.BaseArguments)
+            psi.ArgumentList.Add(arg);
+        psi.ArgumentList.Add(PluginIpcProtocol.WorkerSwitch);
+        psi.ArgumentList.Add(PluginIpcProtocol.PipeNameArg);
+        psi.ArgumentList.Add(pipeName);
+        psi.Environment[PluginIpcProtocol.AuthTokenEnvVar] = authToken;
+        psi.Environment[PluginIpcProtocol.ExpectedDigestEnvVar] = expectedDigest;
+
+        using var workerProc = Process.Start(psi) ?? throw new InvalidOperationException("Failed to start worker process.");
+        try
+        {
+            await server.WaitForConnectionAsync(TimeSpan.FromSeconds(10), Token);
+            await server.SendAsync(
+                PluginIpcProtocol.CreateEnvelope(PluginIpcMessageKind.HelloRequest, "h1", new HelloRequestPayload(authToken, dummyHost.Id)),
+                Token);
+            var helloReply = await server.ReceiveAsync(Token);
+            Assert.NotNull(helloReply);
+            Assert.True(PluginIpcProtocol.DeserializePayload<HelloResponsePayload>(helloReply!).Accepted);
+
+            await server.SendAsync(
+                PluginIpcProtocol.CreateEnvelope(
+                    PluginIpcMessageKind.StartPluginRequest,
+                    "s1",
+                    new StartPluginRequestPayload("e2e.oop.hostexit", pluginDir, expectedDigest, "1.0.0", PluginHostInfo.CurrentApiVersion, "en", [PluginCapabilities.EditorCommands])),
+                Token);
+            var startReply = await server.ReceiveAsync(Token);
+            Assert.NotNull(startReply);
+            var startPayload = PluginIpcProtocol.DeserializePayload<StartPluginResponsePayload>(startReply!);
+            Assert.True(startPayload.Succeeded, startPayload.Diagnostic);
+
+            // Confirm auth token and expected digest env vars were cleared before plugin execution.
+            await server.SendAsync(
+                PluginIpcProtocol.CreateEnvelope(
+                    PluginIpcMessageKind.ExecuteCommandRequest,
+                    "c1",
+                    new ExecuteCommandRequestPayload("envcheck", "en", WorkspaceSelectionDto.FromSummary(WorkspaceSelectionSummary.Empty))),
+                Token);
+            var cmdReply = await server.ReceiveAsync(Token);
+            Assert.NotNull(cmdReply);
+            var cmdPayload = PluginIpcProtocol.DeserializePayload<ExecuteCommandResponsePayload>(cmdReply!);
+            Assert.True(cmdPayload.Succeeded, cmdPayload.ErrorMessage);
+            Assert.Equal("tokenCleared=True|digestCleared=True", cmdPayload.Message);
+
+            Assert.False(workerProc.HasExited);
+
+            // Kill the dummy host while keeping the pipe open: worker must self-exit via hostPid monitor
+            // and bounded forced-exit fallback despite StopAsync hanging indefinitely.
+            dummyHost.Kill(entireProcessTree: true);
+            await dummyHost.WaitForExitAsync(Token);
+
+            await workerProc.WaitForExitAsync(Token).WaitAsync(TimeSpan.FromSeconds(10), Token);
+            Assert.Equal(IsolatedPluginWorkerHost.ExitCodeHostExited, workerProc.ExitCode);
+        }
+        finally
+        {
+            if (!dummyHost.HasExited)
+                dummyHost.Kill(entireProcessTree: true);
+            if (!workerProc.HasExited)
+                workerProc.Kill(entireProcessTree: true);
         }
     }
 

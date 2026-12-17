@@ -74,7 +74,8 @@ public sealed class WindowsJobObjectGuard : IDisposable
     public bool TryAssignProcess(Process process, out string? diagnostic)
     {
         ArgumentNullException.ThrowIfNull(process);
-        if (!IsActive || _handle is null)
+        SafeJobObjectHandle? handle = Volatile.Read(ref _handle);
+        if (Volatile.Read(ref _disposed) != 0 || handle is null || handle.IsInvalid || handle.IsClosed)
         {
             diagnostic = "The Windows Job Object guard is not active.";
             return false;
@@ -88,7 +89,7 @@ public sealed class WindowsJobObjectGuard : IDisposable
                 return false;
             }
 
-            if (!AssignProcessToJobObject(_handle, process.Handle))
+            if (!AssignProcessToJobObject(handle, process.Handle))
             {
                 int error = Marshal.GetLastWin32Error();
                 diagnostic = $"AssignProcessToJobObject failed: {new Win32Exception(error).Message} (Win32 {error}).";
@@ -98,7 +99,7 @@ public sealed class WindowsJobObjectGuard : IDisposable
             diagnostic = null;
             return true;
         }
-        catch (Exception ex) when (ex is InvalidOperationException or Win32Exception)
+        catch (Exception ex) when (ex is InvalidOperationException or Win32Exception or ObjectDisposedException)
         {
             diagnostic = $"AssignProcessToJobObject failed: {ex.Message}";
             return false;
@@ -107,10 +108,18 @@ public sealed class WindowsJobObjectGuard : IDisposable
 
     public bool TryTerminateAll(uint exitCode = 1)
     {
-        if (!IsActive || _handle is null)
+        SafeJobObjectHandle? handle = Volatile.Read(ref _handle);
+        if (Volatile.Read(ref _disposed) != 0 || handle is null || handle.IsInvalid || handle.IsClosed)
             return false;
 
-        return TerminateJobObject(_handle, exitCode);
+        try
+        {
+            return TerminateJobObject(handle, exitCode);
+        }
+        catch (ObjectDisposedException)
+        {
+            return false;
+        }
     }
 
     public void Dispose()

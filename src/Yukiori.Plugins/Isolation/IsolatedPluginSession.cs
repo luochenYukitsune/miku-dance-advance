@@ -233,6 +233,9 @@ public sealed class IsolatedPluginSession : IAsyncDisposable
     private readonly ConcurrentDictionary<string, TaskCompletionSource<PluginIpcEnvelope>> _pendingRequests = new(StringComparer.Ordinal);
     private readonly CancellationTokenSource _sessionCts = new();
     private readonly SemaphoreSlim _stopGate = new(1, 1);
+    private readonly SemaphoreSlim _cleanupGate = new(1, 1);
+    private readonly object _faultSync = new();
+    private readonly object _disposeSync = new();
 
     private PluginIpcChannel? _channel;
     private Process? _process;
@@ -241,9 +244,10 @@ public sealed class IsolatedPluginSession : IAsyncDisposable
     private Task? _stderrTask;
     private Task? _stdoutTask;
     private Task? _exitMonitorTask;
+    private Task? _disposeTask;
     private long _requestCounter;
     private int _proxiesWithdrawn;
-    private int _faultNotified;
+    private bool _faultHandled;
     private int? _workerProcessId;
     private int? _exitCode;
     private string? _faultDiagnostic;
@@ -286,6 +290,8 @@ public sealed class IsolatedPluginSession : IAsyncDisposable
     public int? WorkerProcessId => _workerProcessId;
     public int? ExitCode => _exitCode;
     public bool ProxiesWithdrawn => Volatile.Read(ref _proxiesWithdrawn) != 0;
+    public bool IsBoundToJobObject { get; private set; }
+    public string? JobObjectDiagnostic { get; private set; }
     public bool StderrWasTruncated => _stderr.WasTruncated;
     public long StderrBytesReceived => _stderr.TotalBytesReceived;
     internal IReadOnlyList<ExtensionRegistration> CommandRegistrations => _registrations;
@@ -305,11 +311,35 @@ public sealed class IsolatedPluginSession : IAsyncDisposable
         {
             _channel = PluginIpcChannel.CreateServer(pipeName, _policy.MaxIpcFrameBytes);
             if (_policy.BindWorkerToJobObject && WindowsJobObjectGuard.IsSupported)
-                _jobGuard = WindowsJobObjectGuard.TryCreate(out _);
+            {
+                _jobGuard = WindowsJobObjectGuard.TryCreate(out string? createDiag);
+                if (_jobGuard is null && !string.IsNullOrWhiteSpace(createDiag))
+                {
+                    JobObjectDiagnostic = createDiag;
+                    EmitHostWarning($"Windows Job Object creation failed for plugin '{_pluginId}'; relying on host-PID worker exit monitor. {createDiag}");
+                }
+            }
 
             _process = StartWorkerProcess(pipeName, authToken);
             _workerProcessId = _process.Id;
-            _jobGuard?.TryAssignProcess(_process, out _);
+            if (_jobGuard is not null)
+            {
+                if (_jobGuard.TryAssignProcess(_process, out string? assignDiag))
+                {
+                    IsBoundToJobObject = true;
+                    JobObjectDiagnostic = null;
+                }
+                else
+                {
+                    IsBoundToJobObject = false;
+                    JobObjectDiagnostic = assignDiag;
+                    Interlocked.Exchange(ref _jobGuard, null)?.Dispose();
+                    if (!_process.HasExited && !string.IsNullOrWhiteSpace(assignDiag))
+                    {
+                        EmitHostWarning($"Windows Job Object assignment failed for plugin '{_pluginId}' (pid={_workerProcessId}); relying on host-PID worker exit monitor. {assignDiag}");
+                    }
+                }
+            }
 
             _stdoutTask = DrainStreamAsync(_process.StandardOutput.BaseStream);
             _stderrTask = CaptureStderrAsync(_process.StandardError.BaseStream);
@@ -329,7 +359,7 @@ public sealed class IsolatedPluginSession : IAsyncDisposable
             {
                 await AwaitStderrBrieflyAsync().ConfigureAwait(false);
                 string diag = BuildProcessExitDiagnostic("Worker exited before establishing IPC connection.");
-                FailStartup(diag);
+                await FailStartupAsync(diag).ConfigureAwait(false);
                 return new PluginOperationResult(false, diag);
             }
 
@@ -347,7 +377,7 @@ public sealed class IsolatedPluginSession : IAsyncDisposable
             {
                 await AwaitStderrBrieflyAsync().ConfigureAwait(false);
                 string diag = BuildProcessExitDiagnostic("Worker closed connection or sent an invalid HelloResponse.");
-                FailStartup(diag);
+                await FailStartupAsync(diag).ConfigureAwait(false);
                 return new PluginOperationResult(false, diag);
             }
 
@@ -355,7 +385,7 @@ public sealed class IsolatedPluginSession : IAsyncDisposable
             if (!helloPayload.Accepted)
             {
                 string diag = $"Worker rejected handshake: {helloPayload.Error ?? "authentication failed"}";
-                FailStartup(diag);
+                await FailStartupAsync(diag).ConfigureAwait(false);
                 return new PluginOperationResult(false, diag);
             }
 
@@ -363,7 +393,7 @@ public sealed class IsolatedPluginSession : IAsyncDisposable
                 || helloPayload.WorkerProcessId != _workerProcessId)
             {
                 string diag = $"Worker handshake identity mismatch (protocol={helloPayload.ProtocolVersion}, pid={helloPayload.WorkerProcessId}, expectedPid={_workerProcessId}).";
-                FailStartup(diag);
+                await FailStartupAsync(diag).ConfigureAwait(false);
                 return new PluginOperationResult(false, diag);
             }
 
@@ -388,7 +418,7 @@ public sealed class IsolatedPluginSession : IAsyncDisposable
             if (startReply.Kind != PluginIpcMessageKind.StartPluginResponse)
             {
                 string diag = $"Unexpected response kind '{startReply.Kind}' during plugin startup.";
-                FailStartup(diag);
+                await FailStartupAsync(diag).ConfigureAwait(false);
                 return new PluginOperationResult(false, diag);
             }
 
@@ -396,7 +426,7 @@ public sealed class IsolatedPluginSession : IAsyncDisposable
             if (!startResponse.Succeeded)
             {
                 string diag = startResponse.Diagnostic ?? "Plugin failed to start in isolated worker.";
-                FailStartup(diag);
+                await FailStartupAsync(diag).ConfigureAwait(false);
                 return new PluginOperationResult(false, diag);
             }
 
@@ -418,26 +448,26 @@ public sealed class IsolatedPluginSession : IAsyncDisposable
         catch (TimeoutException ex)
         {
             string diag = $"Plugin '{_pluginId}' startup timed out after {_policy.StartupTimeout.TotalMilliseconds:F0} ms: {ex.Message}";
-            FailStartup(diag);
+            await FailStartupAsync(diag).ConfigureAwait(false);
             return new PluginOperationResult(false, diag);
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
             string diag = $"Plugin '{_pluginId}' startup timed out after {_policy.StartupTimeout.TotalMilliseconds:F0} ms.";
-            FailStartup(diag);
+            await FailStartupAsync(diag).ConfigureAwait(false);
             return new PluginOperationResult(false, diag);
         }
         catch (OperationCanceledException)
         {
             string diag = $"Plugin '{_pluginId}' startup was canceled.";
-            FailStartup(diag);
+            await FailStartupAsync(diag).ConfigureAwait(false);
             return new PluginOperationResult(false, diag);
         }
         catch (Exception ex)
         {
             await AwaitStderrBrieflyAsync().ConfigureAwait(false);
             string diag = BuildProcessExitDiagnostic($"Plugin '{_pluginId}' failed to start in isolated worker: {ex.GetBaseException().Message}");
-            FailStartup(diag);
+            await FailStartupAsync(diag).ConfigureAwait(false);
             return new PluginOperationResult(false, diag);
         }
     }
@@ -799,34 +829,62 @@ public sealed class IsolatedPluginSession : IAsyncDisposable
         FaultAndTerminate(BuildProcessExitDiagnostic(reason));
     }
 
-    private void FailStartup(string diagnostic)
+    private async Task FailStartupAsync(string diagnostic)
     {
         WithdrawProxies();
         _faultDiagnostic ??= diagnostic;
         _stateMachine.TryTransitionTo(IsolatedPluginSessionState.Faulted, out _);
         TerminateWorkerProcessTree();
         FailAllPendingRequests(diagnostic);
-        _ = CleanupResourcesAsync();
+        await CleanupResourcesAsync().ConfigureAwait(false);
     }
 
     private void FaultAndTerminate(string diagnostic)
     {
         WithdrawProxies();
-        _faultDiagnostic ??= diagnostic;
-        _stateMachine.TryTransitionTo(IsolatedPluginSessionState.Faulted, out _);
-        TerminateWorkerProcessTree();
-        FailAllPendingRequests(diagnostic);
 
-        if (Interlocked.Exchange(ref _faultNotified, 1) == 0)
+        string effectiveDiagnostic;
+        lock (_faultSync)
         {
-            try
+            _faultDiagnostic ??= diagnostic;
+            _stateMachine.TryTransitionTo(IsolatedPluginSessionState.Faulted, out _);
+            if (!_faultHandled)
             {
-                _onFaulted?.Invoke(this, _faultDiagnostic, _exitCode);
+                _faultHandled = true;
+                TerminateWorkerProcessTree();
+                effectiveDiagnostic = _faultDiagnostic;
+                try
+                {
+                    _onFaulted?.Invoke(this, effectiveDiagnostic, _exitCode);
+                }
+                catch
+                {
+                    // Fault observer errors must never break host containment.
+                }
             }
-            catch
+            else
             {
-                // Fault observer errors must never break host containment.
+                effectiveDiagnostic = _faultDiagnostic;
             }
+        }
+
+        // Wake pending callers strictly after host-side proxy withdrawal and Failed state transition.
+        FailAllPendingRequests(effectiveDiagnostic);
+    }
+
+    private void EmitHostWarning(string message)
+    {
+        var sink = _logSink;
+        if (sink is null)
+            return;
+
+        try
+        {
+            sink(new PluginLogEntry(_pluginId, PluginLogLevel.Warning, message, null, null, DateTimeOffset.UtcNow));
+        }
+        catch
+        {
+            // Log sink failures must never interfere with session lifecycle.
         }
     }
 
@@ -874,10 +932,10 @@ public sealed class IsolatedPluginSession : IAsyncDisposable
 
     private void TerminateWorkerProcessTree()
     {
-        try { _jobGuard?.TryTerminateAll(exitCode: 1); }
+        try { Volatile.Read(ref _jobGuard)?.TryTerminateAll(exitCode: 1); }
         catch { }
 
-        var process = _process;
+        var process = Volatile.Read(ref _process);
         if (process is not null)
         {
             try
@@ -972,35 +1030,61 @@ public sealed class IsolatedPluginSession : IAsyncDisposable
 
     private async Task CleanupResourcesAsync()
     {
-        try { _sessionCts.Cancel(); }
-        catch (ObjectDisposedException) { }
-
-        if (_channel is not null)
+        await _cleanupGate.WaitAsync(CancellationToken.None).ConfigureAwait(false);
+        try
         {
-            await _channel.DisposeAsync().ConfigureAwait(false);
-            _channel = null;
+            try { _sessionCts.Cancel(); }
+            catch (ObjectDisposedException) { }
+
+            var channel = Interlocked.Exchange(ref _channel, null);
+            if (channel is not null)
+                await channel.DisposeAsync().ConfigureAwait(false);
+
+            var jobGuard = Interlocked.Exchange(ref _jobGuard, null);
+            jobGuard?.Dispose();
+
+            var readLoopTask = Interlocked.Exchange(ref _readLoopTask, null);
+            if (readLoopTask is not null)
+            {
+                try { await readLoopTask.WaitAsync(TimeSpan.FromMilliseconds(500)).ConfigureAwait(false); }
+                catch { }
+            }
+
+            var exitMonitorTask = Interlocked.Exchange(ref _exitMonitorTask, null);
+            if (exitMonitorTask is not null)
+            {
+                try { await exitMonitorTask.WaitAsync(TimeSpan.FromMilliseconds(500)).ConfigureAwait(false); }
+                catch { }
+            }
+
+            await AwaitStderrBrieflyAsync().ConfigureAwait(false);
+
+            var process = Interlocked.Exchange(ref _process, null);
+            if (process is not null)
+            {
+                try { process.Dispose(); }
+                catch { }
+            }
         }
-
-        _jobGuard?.Dispose();
-        _jobGuard = null;
-
-        if (_readLoopTask is not null)
+        finally
         {
-            try { await _readLoopTask.WaitAsync(TimeSpan.FromMilliseconds(500)).ConfigureAwait(false); }
-            catch { }
-        }
-
-        await AwaitStderrBrieflyAsync().ConfigureAwait(false);
-
-        if (_process is not null)
-        {
-            try { _process.Dispose(); }
-            catch { }
-            _process = null;
+            _cleanupGate.Release();
         }
     }
 
-    public async ValueTask DisposeAsync()
+    public ValueTask DisposeAsync()
+    {
+        Task disposeTask;
+        lock (_disposeSync)
+        {
+            _disposeTask ??= DisposeCoreAsync();
+            disposeTask = _disposeTask;
+        }
+
+        return new ValueTask(disposeTask);
+    }
+
+    private async Task DisposeCoreAsync()
     {
         WithdrawProxies();
         if (_stateMachine.Current == IsolatedPluginSessionState.Running)
