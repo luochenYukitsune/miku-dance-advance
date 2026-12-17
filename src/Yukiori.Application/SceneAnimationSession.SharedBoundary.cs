@@ -157,7 +157,7 @@ public sealed partial class SceneAnimationSession
                     // normally. Never skip crossing an actor's end: later frozen parent
                     // rebasing requires a successfully completed tail, including PMM
                     // slots first activated after that local animation has ended.
-                    if (previewWorking is not null) previewWorking[entry.Object.Id] = local;
+                    previewLeaves.SetWorking(entry.Object.Id, local);
                     continue;
                 }
                 if (!coupledSoftBodies && !initializing && !reset && !interactiveObjectId.HasValue
@@ -168,7 +168,7 @@ public sealed partial class SceneAnimationSession
                     // local result also supplies the exact stable bones to descendants;
                     // retain both products while advancing the controller's cache clock.
                     if (hasBindings) poses.NonPhysicalAttachments![index] = new(local, sampleFrozen, deferFrozenSkin, overrides);
-                    if (!deferRigidSkinning) previewWorking?.Remove(entry.Object.Id);
+                    if (!deferRigidSkinning) previewLeaves.RemoveWorking(entry.Object.Id);
                     continue;
                 }
                 if (controller.SoftBodiesEnabled && hasBindings && !interactiveObjectId.HasValue)
@@ -212,7 +212,7 @@ public sealed partial class SceneAnimationSession
                 else if (SampleNonPhysicalRigidBoundary(entry, local, sampleFrozen, reset, attached, publishedFrozenDisplay, deferRigidSkinning) is { } rigidFrame)
                     source[index] = entry with { LocalFrame = rigidFrame };
                 if (hasBindings) poses.NonPhysicalAttachments![index] = new(local, sampleFrozen, deferFrozenSkin, overrides);
-                if (!deferRigidSkinning) previewWorking?.Remove(entry.Object.Id);
+                if (!deferRigidSkinning) previewLeaves.RemoveWorking(entry.Object.Id);
                 continue;
             }
             var disabled = boundaryGraph?.DisabledByIndex[index] ?? (pmmControls is null ? EmptyDisabledBones : ControlDisabled(entry.Object.Id, frame));
@@ -227,7 +227,7 @@ public sealed partial class SceneAnimationSession
                 // Only this actor's terminal skin is delayed. The existing middle-boundary
                 // flag also affects nonphysical parents, so it must not be widened here.
                 // Children consume its before-physics bones above; rigid worlds do not read its skin.
-                bool deferPreview = previewWorking is not null && !deferRigidSkinning && !initializing && !reset
+                bool deferPreview = previewLeaves.IsWorking && !deferRigidSkinning && !initializing && !reset
                     && !interactiveObjectId.HasValue && !frozen && !attached && local < controller.DurationFrames
                     && requiredParents is not null
                     && AppContext.TryGetSwitch(PhysicalPreviewSwitch, out bool enabled) && enabled;
@@ -457,7 +457,7 @@ public sealed partial class SceneAnimationSession
                 var info = poses.NonPhysicalAttachments![index]!.Value;
                 var localFrame = EvaluateNonPhysicalAfterPhysics(entry, info, afterParents, interactiveObjectId, deferRigidSkinning);
                 if (localFrame is not null) source[index] = entry with { LocalFrame = localFrame };
-                if (!deferRigidSkinning) previewWorking?.Remove(entry.Object.Id);
+                if (!deferRigidSkinning) previewLeaves.RemoveWorking(entry.Object.Id);
             }
             if (afterParents is not null) updatedInPhase3[index] = true;
         }

@@ -4,7 +4,6 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-using System.Diagnostics;
 using System.Net;
 using System.Net.Http.Headers;
 
@@ -40,10 +39,20 @@ public sealed class StartupUpdateMirrorSelector
     private readonly TimeSpan probeTimeout;
     private readonly TimeSpan earlyExitGrace;
     private readonly int sampleBytes;
+    private readonly TimeProvider timeProvider;
 
     public StartupUpdateMirrorSelector(HttpClient httpClient, StartupUpdateOptions? options = null)
+        : this(httpClient, options, TimeProvider.System)
+    {
+    }
+
+    internal StartupUpdateMirrorSelector(
+        HttpClient httpClient,
+        StartupUpdateOptions? options,
+        TimeProvider timeProvider)
     {
         ArgumentNullException.ThrowIfNull(httpClient);
+        ArgumentNullException.ThrowIfNull(timeProvider);
         var resolved = options ?? StartupUpdateConfiguration.DefaultOptions;
         var timeout = resolved.MirrorProbeTimeout == default ? DefaultProbeTimeout : resolved.MirrorProbeTimeout;
         var grace = resolved.MirrorProbeEarlyExitGrace;
@@ -60,6 +69,7 @@ public sealed class StartupUpdateMirrorSelector
         probeTimeout = timeout;
         earlyExitGrace = grace;
         sampleBytes = bytes;
+        this.timeProvider = timeProvider;
     }
 
     public StartupUpdateMirrorSelector(
@@ -67,12 +77,22 @@ public sealed class StartupUpdateMirrorSelector
         TimeSpan probeTimeout,
         TimeSpan earlyExitGrace,
         int sampleBytes = DefaultSampleBytes)
+        : this(httpClient, probeTimeout, earlyExitGrace, sampleBytes, TimeProvider.System)
+    {
+    }
+
+    internal StartupUpdateMirrorSelector(
+        HttpClient httpClient,
+        TimeSpan probeTimeout,
+        TimeSpan earlyExitGrace,
+        int sampleBytes,
+        TimeProvider timeProvider)
         : this(httpClient, new StartupUpdateOptions
         {
             MirrorProbeTimeout = probeTimeout,
             MirrorProbeEarlyExitGrace = earlyExitGrace,
             MirrorProbeSampleBytes = sampleBytes
-        })
+        }, timeProvider)
     {
     }
 
@@ -98,9 +118,9 @@ public sealed class StartupUpdateMirrorSelector
             ? expectedPackageSize.Value
             : sampleBytes;
 
-        using var probeCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        probeCts.CancelAfter(probeTimeout);
-        long batchStartTick = Stopwatch.GetTimestamp();
+        using var timerCts = new CancellationTokenSource(probeTimeout, timeProvider);
+        using var probeCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timerCts.Token);
+        long batchStartTick = timeProvider.GetTimestamp();
         int earlyExitTriggered = 0;
 
         void TriggerEarlyExit()
@@ -108,7 +128,7 @@ public sealed class StartupUpdateMirrorSelector
             if (Interlocked.Exchange(ref earlyExitTriggered, 1) != 0)
                 return;
 
-            var remaining = probeTimeout - Stopwatch.GetElapsedTime(batchStartTick);
+            var remaining = probeTimeout - timeProvider.GetElapsedTime(batchStartTick);
             if (remaining <= TimeSpan.Zero)
                 return;
 
@@ -116,11 +136,11 @@ public sealed class StartupUpdateMirrorSelector
             {
                 if (earlyExitGrace == TimeSpan.Zero)
                 {
-                    probeCts.Cancel();
+                    timerCts.Cancel();
                 }
                 else if (remaining > earlyExitGrace)
                 {
-                    probeCts.CancelAfter(earlyExitGrace);
+                    timerCts.CancelAfter(earlyExitGrace);
                 }
             }
             catch (ObjectDisposedException)
@@ -166,10 +186,11 @@ public sealed class StartupUpdateMirrorSelector
         CancellationToken callerToken,
         Action onCompletedSample)
     {
-        long startTick = Stopwatch.GetTimestamp();
+        long startTick = timeProvider.GetTimestamp();
         long bytesRead = 0;
         bool truncated = false;
         bool completedSample = false;
+        TimeSpan? completedElapsed = null;
 
         try
         {
@@ -227,6 +248,7 @@ public sealed class StartupUpdateMirrorSelector
             else if (bytesRead >= targetBytes)
             {
                 completedSample = true;
+                completedElapsed = timeProvider.GetElapsedTime(startTick);
                 onCompletedSample();
             }
         }
@@ -242,7 +264,7 @@ public sealed class StartupUpdateMirrorSelector
             return (index, FailedSample(candidateUri, startTick));
         }
 
-        var elapsed = Stopwatch.GetElapsedTime(startTick);
+        var elapsed = completedElapsed ?? timeProvider.GetElapsedTime(startTick);
         bool reachable = bytesRead > 0 && !truncated;
         double bytesPerSecond = reachable
             ? bytesRead / Math.Max(elapsed.TotalSeconds, 0.0001)
@@ -257,8 +279,8 @@ public sealed class StartupUpdateMirrorSelector
             completedSample));
     }
 
-    private static MirrorSpeedProbeSample FailedSample(Uri candidateUri, long startTick) =>
-        new(candidateUri, false, 0, Stopwatch.GetElapsedTime(startTick), 0d, false);
+    private MirrorSpeedProbeSample FailedSample(Uri candidateUri, long startTick) =>
+        new(candidateUri, false, 0, timeProvider.GetElapsedTime(startTick), 0d, false);
 
     private static bool IsDisallowedContentType(string? mediaType) =>
         string.Equals(mediaType, "text/html", StringComparison.OrdinalIgnoreCase)

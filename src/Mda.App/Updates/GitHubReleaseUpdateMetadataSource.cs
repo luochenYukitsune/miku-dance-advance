@@ -119,18 +119,20 @@ public sealed class GitHubReleaseUpdateMetadataSource : IStartupUpdateMetadataSo
     private readonly StartupUpdateOptions options;
     private readonly Uri atomEndpoint;
     private readonly string architecture;
+    private readonly TimeProvider timeProvider;
 
     public GitHubReleaseUpdateMetadataSource(
         HttpClient httpClient,
         StartupUpdateOptions? options = null,
         string? architecture = null)
-        : this(httpClient, options, null, architecture) { }
+        : this(httpClient, options, null, architecture, TimeProvider.System) { }
 
     internal GitHubReleaseUpdateMetadataSource(
         HttpClient httpClient,
         StartupUpdateOptions? options,
         Uri? atomEndpoint,
-        string? architecture = null)
+        string? architecture = null,
+        TimeProvider? timeProvider = null)
     {
         ArgumentNullException.ThrowIfNull(httpClient);
         this.httpClient = httpClient;
@@ -139,6 +141,7 @@ public sealed class GitHubReleaseUpdateMetadataSource : IStartupUpdateMetadataSo
             ? atomEndpoint
             : StartupUpdateConfiguration.GitHubReleasesAtomEndpoint;
         this.architecture = NormalizeArchitecture(architecture);
+        this.timeProvider = timeProvider ?? TimeProvider.System;
     }
 
     public static IReadOnlyList<Uri> ResolveReleaseDownloadCandidates(
@@ -168,8 +171,8 @@ public sealed class GitHubReleaseUpdateMetadataSource : IStartupUpdateMetadataSo
 
         var overallTimeout = options.CheckTimeout > TimeSpan.Zero ? options.CheckTimeout : TimeSpan.FromSeconds(12);
         var attemptTimeout = options.PerAttemptTimeout > TimeSpan.Zero ? options.PerAttemptTimeout : TimeSpan.FromSeconds(4);
-        using var overallCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        overallCts.CancelAfter(overallTimeout);
+        using var overallTimerCts = new CancellationTokenSource(overallTimeout, timeProvider);
+        using var overallCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, overallTimerCts.Token);
         var token = overallCts.Token;
 
         Exception? lastFailure = null;
@@ -281,7 +284,7 @@ public sealed class GitHubReleaseUpdateMetadataSource : IStartupUpdateMetadataSo
                         return bestRelease;
                     }
 
-                    comparisonWindowTask ??= Task.Delay(comparisonWindow, raceCts.Token);
+                    comparisonWindowTask ??= Task.Delay(comparisonWindow, timeProvider, raceCts.Token);
                     continue;
                 }
 
@@ -724,8 +727,8 @@ public sealed class GitHubReleaseUpdateMetadataSource : IStartupUpdateMetadataSo
         foreach (var uri in candidates)
         {
             overallToken.ThrowIfCancellationRequested();
-            using var attemptCts = CancellationTokenSource.CreateLinkedTokenSource(overallToken);
-            attemptCts.CancelAfter(attemptTimeout);
+            using var attemptTimerCts = new CancellationTokenSource(attemptTimeout, timeProvider);
+            using var attemptCts = CancellationTokenSource.CreateLinkedTokenSource(overallToken, attemptTimerCts.Token);
             try
             {
                 using var request = new HttpRequestMessage(HttpMethod.Head, uri);
@@ -759,8 +762,8 @@ public sealed class GitHubReleaseUpdateMetadataSource : IStartupUpdateMetadataSo
         CancellationToken overallToken,
         CancellationToken callerToken)
     {
-        using var attemptCts = CancellationTokenSource.CreateLinkedTokenSource(overallToken);
-        attemptCts.CancelAfter(attemptTimeout);
+        using var attemptTimerCts = new CancellationTokenSource(attemptTimeout, timeProvider);
+        using var attemptCts = CancellationTokenSource.CreateLinkedTokenSource(overallToken, attemptTimerCts.Token);
 
         try
         {
