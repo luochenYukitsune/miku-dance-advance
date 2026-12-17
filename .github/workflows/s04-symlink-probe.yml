@@ -55,13 +55,14 @@ jobs:
           fetch-depth: 1
           persist-credentials: false
           sparse-checkout: |
+            /.gitattributes
             scripts/audit/s04-symlink-probe
           sparse-checkout-cone-mode: false
 
-      - name: 准备隔离 Python 3.10.13（不改系统权限/注册表/开发者模式）
+      - name: 准备隔离 Python 3.12（不改系统权限/注册表/开发者模式）
         uses: actions/setup-python@v5
         with:
-          python-version: '3.10.13'
+          python-version: '3.12'
 
       - name: 校验封存输入并运行 Mode A 只读符号链接探针与 C1-C4 拒绝验证
         id: probe
