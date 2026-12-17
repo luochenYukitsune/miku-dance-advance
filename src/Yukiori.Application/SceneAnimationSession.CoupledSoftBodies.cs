@@ -30,7 +30,7 @@ public sealed partial class SceneAnimationSession
                 throw new InvalidOperationException("A coupled seek requires a newly owned backend; the active world cannot be reused.");
             return backend;
         }
-        using var candidate = new SceneAnimationSession(entries.Select(entry => entry.Object), null,
+        using var candidate = new SceneAnimationSession(entries.Select(entry => RequireEditorObject(entry.EditorObject)), null,
             entries.Where(entry => entry.Motion is not null).Select(entry => entry.Motion!), Independent, lighting,
             token, frame, outsideBindings, sceneMotion, sharedPhysicsFactory is null ? null : Shared,
             null, sharedWorldGravity, pmmControls, coupledSoftBodies: true, modelRoles: modelRoles,

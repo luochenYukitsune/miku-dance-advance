@@ -997,7 +997,7 @@ public sealed partial class SceneAnimationSession
 
     private void BindSharedMotion(int index, SceneActorMotion motion, CancellationToken token)
     {
-        var previous = entries[index]; var candidate = PrepareEntry(previous.Object, motion, CurrentFrame, token);
+        var previous = entries[index]; var candidate = PrepareEntry(previous.Object, motion, CurrentFrame, token, editorObject: previous.EditorObject);
         CharacterAnimationController.SharedPreparedPhysicsSample? initial = null;
         try
         {

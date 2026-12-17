@@ -130,7 +130,7 @@ public sealed partial class SceneAnimationSession
     {
         RequireProjectControlEdit();
         var byId = motions.ToDictionary(item => item.ObjectId);
-        var next = entries.Select(entry => new Entry(entry.Object, byId.GetValueOrDefault(entry.Object.Id), null, null, entry.Object.Source)).ToArray();
+        var next = entries.Select(entry => new Entry(entry.Object, byId.GetValueOrDefault(entry.Object.Id), null, null, entry.Object.Source, EditorObject: entry.EditorObject)).ToArray();
         int[] order = ValidateOutsideParents(bindings, next);
         SharedCharacterPhysicsSession? candidateShared = null;
         var previousStatus = sharedStatus; double previousAccumulator = sharedAccumulator, previousSampleFrame = sharedSampleFrame;
@@ -141,7 +141,7 @@ public sealed partial class SceneAnimationSession
                 token.ThrowIfCancellationRequested(); var entry = next[index];
                 if (entry.Motion is null) continue;
                 next[index] = PrepareEntry(entry.Object, entry.Motion, CurrentFrame, token,
-                    EffectiveOutsideParents(entry.Object.Id, next, bindings), next);
+                    EffectiveOutsideParents(entry.Object.Id, next, bindings), next, editorObject: entry.EditorObject);
             }
             if (sharedPhysicsFactory is not null) candidateShared = CreateSharedWorld(next, CurrentFrame);
             validateCandidate?.Invoke(next);

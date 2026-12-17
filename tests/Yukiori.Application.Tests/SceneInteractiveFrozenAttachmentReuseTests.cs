@@ -125,8 +125,11 @@ public sealed class SceneInteractiveFrozenAttachmentReuseTests
     {
         var entries = (Array)typeof(SceneAnimationSession).GetField("entries", Hidden)!.GetValue(Animation(owner))!;
         foreach (object entry in entries)
-            if (((EditableSceneObject)entry.GetType().GetProperty("Object")!.GetValue(entry)!).Id == id)
+        {
+            var actor = entry.GetType().GetProperty("Object")!.GetValue(entry)!;
+            if ((Guid)actor.GetType().GetProperty("Id")!.GetValue(actor)! == id)
                 return (CharacterAnimationController)entry.GetType().GetProperty("Controller")!.GetValue(entry)!;
+        }
         throw new InvalidOperationException("Missing test actor.");
     }
 

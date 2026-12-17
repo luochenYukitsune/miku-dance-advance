@@ -235,13 +235,7 @@ public sealed class SceneLightingEditor
         && left.Roles.All(pair => right.Roles.TryGetValue(pair.Key, out var purpose) && purpose == pair.Value);
 
     internal static void ValidatePurpose(string stableKey, ModelRole role, bool? environmentIndoor, bool physicalStage = false)
-    {
-        ArgumentException.ThrowIfNullOrWhiteSpace(stableKey);
-        if (physicalStage && (role != ModelRole.Environment || environmentIndoor.HasValue))
-            throw new ArgumentException("A physical stage must be an Environment without a legacy indoor/outdoor selection.", nameof(physicalStage));
-        if (!Enum.IsDefined(role) || (environmentIndoor.HasValue && role != ModelRole.Environment))
-            throw new ArgumentException("Indoor/outdoor is an optional tag for Environment; a supported explicit role is required.", nameof(role));
-    }
+        => SceneModelShadingPolicy.ValidatePurpose(stableKey, role, environmentIndoor, physicalStage);
 
     public static string GetSidecarPath(string projectPath)
     {

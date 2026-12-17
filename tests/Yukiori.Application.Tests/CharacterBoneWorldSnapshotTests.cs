@@ -112,8 +112,8 @@ public sealed class CharacterBoneWorldSnapshotTests
         foreach (object entry in entries)
         {
             var type = entry.GetType();
-            var actor = (EditableSceneObject)type.GetProperty("Object")!.GetValue(entry)!;
-            if (actor.Id == objectId)
+            var actor = type.GetProperty("Object")!.GetValue(entry)!;
+            if ((Guid)actor.GetType().GetProperty("Id")!.GetValue(actor)! == objectId)
                 return (CharacterAnimationController)type.GetProperty("Controller")!.GetValue(entry)!;
         }
         throw new InvalidOperationException("The requested actor has no animation controller.");

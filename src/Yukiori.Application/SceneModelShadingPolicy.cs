@@ -11,17 +11,35 @@ namespace Yukiori.Application;
 /// <summary>Maps explicit project purpose to neutral rendering metadata without changing source assets or saved roles.</summary>
 public static class SceneModelShadingPolicy
 {
+    internal static void ValidatePurpose(string stableKey, ModelRole role, bool? environmentIndoor, bool physicalStage = false)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(stableKey);
+        if (physicalStage && (role != ModelRole.Environment || environmentIndoor.HasValue))
+            throw new ArgumentException("A physical stage must be an Environment without a legacy indoor/outdoor selection.", nameof(physicalStage));
+        if (!Enum.IsDefined(role) || (environmentIndoor.HasValue && role != ModelRole.Environment))
+            throw new ArgumentException("Indoor/outdoor is an optional tag for Environment; a supported explicit role is required.", nameof(role));
+    }
+
+    internal static ModelRole ResolveRole(RuntimeSceneObject item, IReadOnlyDictionary<string, ModelPurpose>? modelRoles = null)
+        => ResolvePurpose(item, modelRoles).Role;
+
+    internal static ModelPurpose ResolvePurpose(RuntimeSceneObject item, IReadOnlyDictionary<string, ModelPurpose>? modelRoles = null)
+    {
+        ArgumentNullException.ThrowIfNull(item);
+        // Presence matters: an explicit Unspecified purpose overrides an older object role too.
+        var resolved = modelRoles is not null && modelRoles.TryGetValue(item.Key, out var purpose) ? purpose : new ModelPurpose(item.Role);
+        if (!Enum.IsDefined(resolved.Role)) throw new ArgumentOutOfRangeException(nameof(modelRoles));
+        ValidatePurpose(item.Key, resolved.Role, resolved.EnvironmentIndoor, resolved.PhysicalStage);
+        return resolved;
+    }
+
     public static ModelRole ResolveRole(EditableSceneObject item, IReadOnlyDictionary<string, ModelPurpose>? modelRoles = null)
         => ResolvePurpose(item, modelRoles).Role;
 
     public static ModelPurpose ResolvePurpose(EditableSceneObject item, IReadOnlyDictionary<string, ModelPurpose>? modelRoles = null)
     {
         ArgumentNullException.ThrowIfNull(item);
-        // Presence matters: an explicit Unspecified purpose overrides an older object role too.
-        var resolved = modelRoles is not null && modelRoles.TryGetValue(item.Key, out var purpose) ? purpose : new ModelPurpose(item.Role);
-        if (!Enum.IsDefined(resolved.Role)) throw new ArgumentOutOfRangeException(nameof(modelRoles));
-        SceneLightingEditor.ValidatePurpose(item.Key, resolved.Role, resolved.EnvironmentIndoor, resolved.PhysicalStage);
-        return resolved;
+        return ResolvePurpose(item.ToRuntimeObject(), modelRoles);
     }
 
     public static OriginalFrameScene Apply(OriginalFrameScene frame, ModelRole role)
@@ -33,7 +51,7 @@ public static class SceneModelShadingPolicy
         ArgumentNullException.ThrowIfNull(purpose);
         var role = purpose.Role;
         if (!Enum.IsDefined(role)) throw new ArgumentOutOfRangeException(nameof(role));
-        SceneLightingEditor.ValidatePurpose("render-purpose", role, purpose.EnvironmentIndoor, purpose.PhysicalStage);
+        ValidatePurpose("render-purpose", role, purpose.EnvironmentIndoor, purpose.PhysicalStage);
         bool sceneLighting = role == ModelRole.Environment && purpose.EnvironmentIndoor == true;
         bool directPalette = role == ModelRole.Character;
         bool useMipmaps = role is ModelRole.Environment or ModelRole.Prop;

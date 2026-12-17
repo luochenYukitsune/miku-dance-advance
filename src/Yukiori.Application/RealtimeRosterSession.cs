@@ -17,7 +17,7 @@ namespace Yukiori.Application;
 /// Capture Current when preparing a command and submit that exact revision. Membership edits
 /// honor cancellation up to the live slot change. A faulted world must be closed.
 /// </summary>
-public sealed class RealtimeRosterSession : IDisposable
+public sealed partial class RealtimeRosterSession : IDisposable
 {
     /// <summary>One live incarnation. Rejoining with the same object ID creates a different member.</summary>
     public sealed class Member
@@ -36,15 +36,16 @@ public sealed class RealtimeRosterSession : IDisposable
     private readonly List<Exception> worldCleanupFailures = [];
     private bool busy, disposed;
 
-    public RealtimeRosterSession(EditableSceneObject resident, SceneActorMotion motion,
+    public RealtimeRosterSession(RealtimeRosterActor resident,
         Func<ICharacterPhysicsMutableBackend> sharedPhysicsFactory, Vector3 gravity, double initialFrame = 0,
         CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
         ArgumentNullException.ThrowIfNull(sharedPhysicsFactory);
-        ValidateMember(resident, motion);
-        Resident = new(resident.Id);
-        scene = new([resident], [motion], sharedPhysicsFactory, gravity, initialFrame,
+        ValidateActor(resident);
+        var (runtimeObject, actorMotion) = resident.ToRuntimePair();
+        Resident = new(runtimeObject.Id);
+        scene = new([runtimeObject], [actorMotion], sharedPhysicsFactory, gravity, initialFrame,
             cancellationToken, worldCleanupFailures.Add)
             { ContinueAfterMotionEnd = true, EnableSharedActorClocks = true };
     }
@@ -69,15 +70,21 @@ public sealed class RealtimeRosterSession : IDisposable
 
     /// <summary>Publish at the current scene time. The guest participates in the next full tick,
     /// including any time already accumulated. Clear independent clocks before editing membership.</summary>
-    public Member Join(Revision source, EditableSceneObject item, SceneActorMotion motion,
+    public Member Join(Revision source, RealtimeRosterActor actor,
         CancellationToken cancellationToken = default)
+        => JoinCore(source, () => actor, cancellationToken);
+
+    private Member JoinCore(Revision source, Func<RealtimeRosterActor> resolveActor,
+        CancellationToken cancellationToken)
     {
         Execute(source, cancellationToken, () =>
         {
             if (Guest is not null) throw new InvalidOperationException("A guest is already present.");
-            ValidateMember(item, motion);
-            var next = new Member(item.Id);
-            scene.JoinGuest(item, motion, cancellationToken);
+            var actor = resolveActor();
+            ValidateActor(actor);
+            var (runtimeObject, actorMotion) = actor.ToRuntimePair();
+            var next = new Member(runtimeObject.Id);
+            scene.JoinGuest(runtimeObject, actorMotion, cancellationToken);
             Guest = next;
         });
         return Guest!;
@@ -118,14 +125,21 @@ public sealed class RealtimeRosterSession : IDisposable
         CancellationToken cancellationToken = default) =>
         Execute(source, cancellationToken, () => scene.ApplyReplayImpulse(RequireMember(member), localBodyIndex, linear, angular));
 
-    private static void ValidateMember(EditableSceneObject item, SceneActorMotion motion)
+    private static void ValidateActor(RealtimeRosterActor actor)
     {
-        ArgumentNullException.ThrowIfNull(item);
-        ArgumentNullException.ThrowIfNull(motion);
-        if (item.Role != ModelRole.Character || motion.ObjectId != item.Id || !motion.PhysicsEnabled ||
-            motion.Motion is null || motion.Model is null || motion.Model.RigidBodies.Count == 0 || motion.Model.SoftBodies.Count != 0)
-            throw new ArgumentException("Expected a motion-bound rigid character with a matching object ID.");
-        PhysicsMath.ValidateRigid(item.World, nameof(item));
+        ArgumentNullException.ThrowIfNull(actor);
+        if (actor.Id == Guid.Empty || actor.Model is null || actor.Motion is null
+            || actor.Model.RigidBodies.Count == 0 || actor.Model.SoftBodies.Count != 0)
+            throw new ArgumentException("Expected a motion-bound rigid character with a non-empty object ID.");
+        if (actor.Source is { } source)
+        {
+            if (source.Outline is null)
+                throw new ArgumentException("A realtime roster actor source frame requires outline geometry.", nameof(actor));
+            if (source.Surface.Snapshot.HasDynamicVertices)
+                throw new ArgumentException("Animation requires static source assets, not a previously sampled pose.", nameof(actor));
+        }
+        RuntimeSceneObject.ValidateTransform(actor.Position, actor.Rotation, actor.Scale);
+        PhysicsMath.ValidateRigid(actor.World, nameof(actor));
     }
 
     private Guid RequireMember(Member member)

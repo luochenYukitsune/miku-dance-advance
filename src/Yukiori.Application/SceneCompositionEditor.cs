@@ -64,10 +64,7 @@ public sealed partial class SceneCompositionEditor
         if(updated==objects[index])return;Save();objects[index]=updated;cached=null;
     }
     internal static void ValidateTransform(Vector3 position,Quaternion rotation,float scale)
-    {
-        if(!float.IsFinite(position.X)||!float.IsFinite(position.Y)||!float.IsFinite(position.Z)||!float.IsFinite(scale)||scale<=0
-            ||!float.IsFinite(rotation.LengthSquared())||MathF.Abs(rotation.LengthSquared()-1)>1e-4f)throw new ArgumentOutOfRangeException(nameof(position));
-    }
+        =>RuntimeSceneObject.ValidateTransform(position,rotation,scale);
     public void Remove(Guid id)
     {
         int index=Index(id);if(objects.Count==1)throw new InvalidOperationException("The scene must keep at least one object.");

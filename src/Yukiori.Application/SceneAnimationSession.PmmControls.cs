@@ -101,7 +101,7 @@ public sealed partial class SceneAnimationSession
     private static Matrix4x4 GroundOutsideParentTransform(PmxModel model, int boneIndex, Matrix4x4 inverseObjectWorld)
         => AffineProduct(Matrix4x4.CreateTranslation(model.Bones[boneIndex].Position) * inverseObjectWorld);
 
-    private static Dictionary<int, Matrix4x4>? CombineWithGroundParents(EditableSceneObject item, PmxModel model,
+    private static Dictionary<int, Matrix4x4>? CombineWithGroundParents(RuntimeSceneObject item, PmxModel model,
         IReadOnlyDictionary<int, Matrix4x4>? parents, IReadOnlyList<ScenePmmGroundOutsideParent> groundParents)
     {
         if (groundParents.Count == 0) return parents is null ? null : new Dictionary<int, Matrix4x4>(parents);
@@ -144,7 +144,7 @@ public sealed partial class SceneAnimationSession
                 var entry = source[i];
                 if (entry.Motion is not { PhysicsEnabled: true } || entry.Controller is not { } controller
                     || !(controller.SupportsPhysics || coupledSoftBodies && controller.SupportsSoftBodies)) continue;
-                var backend = physicsFactory(entry.Object) ?? throw new InvalidOperationException("PMM control physics factory returned no backend.");
+                var backend = physicsFactory(RequireEditorObject(entry.EditorObject)) ?? throw new InvalidOperationException("PMM control physics factory returned no backend.");
                 if (!allocated.Add(backend)) throw new InvalidOperationException("Independent PMM control actors require distinct backend instances.");
                 if (backend is not ICharacterPhysicsMutableBackend mutable)
                 { backend.Dispose(); throw new NotSupportedException("PMM dynamic controls require an incremental mutable physics backend."); }
