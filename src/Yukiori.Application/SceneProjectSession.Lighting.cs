@@ -4,10 +4,19 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+using System.Numerics;
+using Yukiori.Core;
+
 namespace Yukiori.Application;
 
 public sealed partial class SceneProjectSession
 {
+    public Matrix4x4 ResolveLightParentTransform(SceneLightParent parent)
+    {
+        RequireIdle();
+        return animation.ResolveLightParentTransform(parent);
+    }
+
     // Model deletion leaves its lights at the displayed world transform. Keeping a dangling
     // bone ID, or interpreting local coordinates as world coordinates, would silently move them.
     private void DetachLightsFromRemovedParents(SceneProjectEdit edit)

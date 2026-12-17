@@ -370,28 +370,11 @@ public sealed class MotionEditor
             .Concat(motion.MorphKeyframes.Select(k => KeyframeAddress.Morph(k.MorphName, k.Frame)))
             .Concat(motion.IkKeyframes.Select(k => KeyframeAddress.Ik(k.Frame)));
 
-    private static VmdBoneKeyframe Copy(VmdBoneKeyframe key, uint frame) => new()
-    { BoneName = key.BoneName, OriginalName = key.OriginalName, Frame = frame, Translation = key.Translation, Rotation = key.Rotation, Interpolation = key.Interpolation };
+    private static VmdBoneKeyframe Copy(VmdBoneKeyframe key, uint frame) => VmdMotionSnapshot.Copy(key, frame);
 
-    private static VmdMorphKeyframe Copy(VmdMorphKeyframe key, uint frame) => new()
-    { MorphName = key.MorphName, OriginalName = key.OriginalName, Frame = frame, Weight = key.Weight };
+    private static VmdMorphKeyframe Copy(VmdMorphKeyframe key, uint frame) => VmdMotionSnapshot.Copy(key, frame);
 
-    private static VmdIkKeyframe Copy(VmdIkKeyframe key, uint frame) => new()
-    { Frame = frame, Visible = key.Visible, Switches = key.Switches };
+    private static VmdIkKeyframe Copy(VmdIkKeyframe key, uint frame) => VmdMotionSnapshot.Copy(key, frame);
 
-    private static VmdMotion Snapshot(VmdMotion motion) => new()
-    {
-        ModelName = motion.ModelName, OriginalModelName = motion.OriginalModelName,
-        BoneKeyframes = Array.AsReadOnly(motion.BoneKeyframes.Select(k => Copy(k, k.Frame)).ToArray()),
-        MorphKeyframes = Array.AsReadOnly(motion.MorphKeyframes.Select(k => Copy(k, k.Frame)).ToArray()),
-        IkKeyframes = Array.AsReadOnly(motion.IkKeyframes.Select(k => Copy(k, k.Frame)).ToArray()),
-        CameraKeyframes = Array.AsReadOnly(motion.CameraKeyframes.Select(k => new VmdCameraKeyframe
-        { Frame = k.Frame, Distance = k.Distance, Interest = k.Interest, Rotation = k.Rotation,
-            Interpolation = k.Interpolation, ViewAngle = k.ViewAngle, Perspective = k.Perspective }).ToArray()),
-        LightKeyframes = Array.AsReadOnly(motion.LightKeyframes.Select(k => new VmdLightKeyframe
-        { Frame = k.Frame, Color = k.Color, Direction = k.Direction }).ToArray()),
-        SelfShadowKeyframes = Array.AsReadOnly(motion.SelfShadowKeyframes.Select(k => new VmdSelfShadowKeyframe
-        { Frame = k.Frame, Mode = k.Mode, Distance = k.Distance }).ToArray()),
-        Diagnostics = Array.AsReadOnly(motion.Diagnostics.ToArray())
-    };
+    private static VmdMotion Snapshot(VmdMotion motion) => VmdMotionSnapshot.Clone(motion);
 }
