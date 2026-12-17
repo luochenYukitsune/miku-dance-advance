@@ -1,30 +1,31 @@
 # MikuDance Advance
 
-**MikuDance Advance（MDA）** 是运行在 **Windows 10/11 64 位（x64）** 上的 MMD 动画制作与渲染编辑器；**Yukiori** 是它底层的 C# / .NET 10 动画与角色运行时库。
+**Yukiori（雪织）**是面向虚拟角色与场景的通用技术底座（C# / .NET 10，首批面向 **Windows 10/11 64 位 x64**），支持**时间轴驱动**与**运行时驱动**；**MikuDance Advance（MDA）**是基于该底座的首个落地产品——MMD 动画制作与渲染编辑器。
 
 按你的目标直接选路线：
 
-- **做动画、摆灯光、出视频（创作者）**：去 [GitHub Releases](https://github.com/luochenYukitsune/miku-dance-advance/releases) 下载 `MDA-<版本>-win-x64-setup.exe`（标 `Pre-release` 的是预发布版），再跟着 [5 分钟做出第一段动画](docs/guide/first-animation.md) 走一遍。
+- **做动画、摆灯光、出视频（创作者 · MDA）**：去 [GitHub Releases](https://github.com/luochenYukitsune/miku-dance-advance/releases) 下载 `MDA-<版本>-win-x64-setup.exe`（标 `Pre-release` 的是预发布版；注意基于当前主线标准 `MPL-2.0` 不附 Exhibit B 的正式公开 Release 尚未放行，既有历史版本维持其发布时的功能范围与 `AGPL-3.0-only` 许可不追溯），再跟着 [5 分钟做出第一段动画](docs/guide/first-animation.md) 走一遍。
 - **把 PMX/VMD 角色接入自己的程序，或写插件、改源码（开发者）**：直接看 [用 Yukiori 接入第一个角色](docs/development/first-character.md)、[Plugin API 3 插件手册](docs/development/plugins.md) 或 [从源码构建](docs/development/build.md)。
 
 - **在线文档站**：<https://luochenyukitsune.github.io/miku-dance-advance/>
-- **常用入口**：[5 分钟做出第一段动画](docs/guide/first-animation.md) ｜ [完整用户指南](docs/guide/index.md) ｜ [用 Yukiori 接入第一个角色](docs/development/first-character.md) ｜ [插件开发手册](docs/development/plugins.md) ｜ [从源码构建](docs/development/build.md) ｜ [文档首页](docs/index.md)
+- **常用入口**：[5 分钟做出第一段动画](docs/guide/first-animation.md) ｜ [完整用户指南](docs/guide/index.md) ｜ [用 Yukiori 接入第一个角色](docs/development/first-character.md) ｜ [插件开发手册](docs/development/plugins.md) ｜ [从源码构建](docs/development/build.md) ｜ [在线文档首页](https://luochenyukitsune.github.io/miku-dance-advance/)
 
 ---
 
-## 一眼看懂：MDA 编辑器与 Yukiori 运行时的关系
+## 一眼看懂：Yukiori 底座、两种驱动与 MDA 编辑器
 
-| 部分 | 面向谁 | 负责什么 | 怎么开始 |
+| 层次 / 驱动方式 | 面向谁 | 负责什么 | 怎么开始 |
 |---|---|---|---|
-| **MDA 编辑器**（`Mda.*` / `Mda.App.exe`） | 动画创作者、灯光与出片用户 | 桌面界面、多人场景、时间轴与插值、镜头与多灯、现代卡通 V2 / 传统 MME 渲染、撤销恢复、`.pma`/`.pmc` 工程与视频导出 | 从 [GitHub Releases](https://github.com/luochenYukitsune/miku-dance-advance/releases) 下载安装包即可，不用自己编译 |
-| **Yukiori 运行时**（`Yukiori.*`） | C# / .NET 10 开发者、插件作者 | 模型/动作格式读写、骨骼 IK 与表情求值、刚体/软体物理求解、单角色动画控制器，以及中立插件契约 `Yukiori.Plugins.Contracts` | 独立接角色看 [用 Yukiori 接入第一个角色](docs/development/first-character.md)；写扩展看 [插件开发手册](docs/development/plugins.md) |
+| **Yukiori 通用技术底座**（`Yukiori.*`） | C# / .NET 10 开发者、插件作者与上层宿主 | 提供模型/动作格式读写、骨骼 IK 与表情求值、刚体/软体物理求解、现代渲染与中立插件契约 `Yukiori.Plugins.Contracts`；两种驱动共用同一套底层求值、物理、渲染与资产实现 | 独立接入看 [用 Yukiori 接入第一个角色](docs/development/first-character.md)；写扩展看 [插件开发手册](docs/development/plugins.md) |
+| **时间轴驱动 → MDA 编辑器**（`Mda.*` / `Mda.App.exe`） | 动画创作者、灯光与出片用户 | 首个落地产品：按目标帧/时刻求值并处理拖动、回跳与有历史依据的恢复（普通定位不保证还原物理历史）；由 MDA 负责桌面界面、`.pma`/`.pmc`/`.pmm` 工程读写、轨道编辑、撤销恢复、多灯与导出调度 | 可体验 [GitHub Releases](https://github.com/luochenYukitsune/miku-dance-advance/releases) 既有历史安装包（维持 `AGPL-3.0-only` 不追溯），或按[从源码构建](docs/development/build.md)编译当前主线（正式公开 Release 尚未放行） |
+| **运行时驱动（实时宿主）** | 实时交互应用与独立 .NET 10 宿主开发者 | 由实时宿主自管主循环、外部时钟、输入与事件，按时间增量连续推进并控制角色进出场；**无需启动 MDA 编辑器，也无需建立编辑器时间轴或工程文件** | 跟着 [用 Yukiori 接入第一个角色](docs/development/first-character.md) 打包并验证本地单角色 SDK（`1.0.0` 契约） |
 
-两者同在仓库根目录的统一解决方案 **`Yukiori.slnx`** 中（同时包含 `Yukiori.*` 共享库与 `Mda.*` 编辑器、传统兼容层、随附画风插件及测试）。实时程序接入 Yukiori 单角色控制器时，主循环、输入、时钟与对象寿命都归宿主自己管，**无需启动 MDA 编辑器或创建工程**。
+`Yukiori.*` 技术底座与 `Mda.*` 编辑器、传统兼容层、随附画风插件及测试同在仓库根目录的统一解决方案 **`Yukiori.slnx`** 中。两种驱动共用同一套底层求值、物理、渲染与资产实现，具体已支持边界以 [1.0.0 契约](scripts/sdk/CONTRACT.md) 与实际测试验收为准。
 
 ### 当前状态速览
 
-- **已发布安装包（Releases）**：Windows x64 安装向导默认带齐 MDA 编辑器、现代引擎（现代卡通 V2、`dxc.exe` 与超分运行库）、三套默认启用的官方 V2 画风插件（`星穹铁道`、`鸣潮`、`终末地`）和内置 **FFmpeg / ffprobe**。仅当需要运行老式 `.fx` / `.emm` 特效，或显卡不支持现代引擎 D3D12 基线时，才需在安装向导勾选可选的**传统引擎（D3D9 / MME）**。
-- **当前源码能力**：本地可按 `global.json` 指定的 `.NET SDK 10.0.102`（`rollForward: latestPatch`）编译全仓与示例插件，也可从源码生成**本地验证用**的 Yukiori 单角色 SDK（契约 `1.0.0`，**尚未公开发布 NuGet 包**）；公开源码快照不含 FFmpeg、DXC、超分运行库、D3DX9 或原版 MMD Toon 等第三方二进制，需按构建脚本或各自条款另行获取。
+- **已发布安装包（Releases）**：**基于当前主线（`Yukiori.*` / `Mda.App.exe` / 标准 `MPL-2.0` 不附 Exhibit B）的正式公开 Release 尚未放行**；[GitHub Releases](https://github.com/luochenYukitsune/miku-dance-advance/releases) 中已有的历史版本与预发布版维持其发布时的功能范围与 `AGPL-3.0-only` 许可（不追溯）。当前主线的 Windows x64 安装向导默认带齐 MDA 编辑器、现代引擎（现代卡通 V2、`dxc.exe` 与可选 AMD FSR / Intel XeSS 超分运行库）、三套默认启用的官方 V2 画风插件（`星穹铁道`、`鸣潮`、`终末地`）、内置 **FFmpeg / ffprobe** 及完整第三方/运行期 NuGet 许可声明；仅当需要运行老式 `.fx` / `.emm` 特效，或显卡不支持现代引擎 D3D12 基线时，才需在安装向导勾选可选的**传统引擎（D3D9 / MME）**。
+- **当前源码能力**：本地可按 `global.json` 指定的 `.NET SDK 10.0.102`（`rollForward: latestPatch`）编译全仓与示例插件，也可从源码生成**本地验证用**的 Yukiori 单角色 SDK（契约 `1.0.0`，**尚未公开发布 NuGet 包**）；公开源码快照不含 FFmpeg、DXC、AMD FSR / Intel XeSS 超分运行库、D3DX9 或原版 MMD Toon 等第三方二进制，需按构建脚本或各自条款另行获取（运行期 NuGet 缺失嵌入式许可原件已归档于 `third_party/nuget-notices/`，打包时随附分发）。
 - **当前限制与未定型事项**：最低硬件配置尚未完成官方全量测试；现代引擎不执行 `.fx` / `.emm` 且不再保留旧 V1 回退，传统引擎对 MMD/MME 为有范围支持；导入原版 `.pmm` 暂不支持普通 `.x` 附件动画与混合绘制；视频导出仅支持单条启用状态的 `PCM WAV` 音轨，透明背景仅支持 PNG 导出。本文不预设未定型版本号、发布排期或性能承诺。
 
 ---
@@ -113,7 +114,7 @@
 > **实测性能参考（如实记录，不做满帧承诺）**：
 > - 实际帧率高度取决于模型面数、刚柔体数量、贴图尺寸与分辨率，任何配置都无法保证所有复杂工程满帧。
 > - 开发参考机之一为 **Intel Core i7-10875H（8 核 16 线程）+ 32 GB 内存 + RTX 2080 SUPER Max-Q（8 GB 显存）**，在特别复杂的工程里预览仍会低于 `30 FPS`——此时切到“流畅”预设或调低预览分辨率编舞，正式导出再切回高画质即可。
-> - 720p 同抗锯齿实测对照中，现代卡通 V2 搭配随附画风在 `4× MSAA` 下平均约 `7.90 ms / 126.7 FPS`（`MMD 原版` `8.32 ms / 120.2 FPS`，对比旧 V1 前向 `13.00 ms / 77.0 FPS`）；在 `SMAA 1×` 下平均约 `9.45 ms / 105.8 FPS`（`MMD 原版` `9.59 ms / 104.3 FPS`，对比旧 V1 `11.82 ms / 84.6 FPS`）。
+> - 以下 720p 同抗锯齿数据为单机开发样本参考（实际帧率随模型与硬件变化，不代表跨版本正式 ABBA 性能基准）：现代卡通 V2 搭配随附画风在 `4× MSAA` 下平均约 `7.90 ms / 126.7 FPS`（`MMD 原版` `8.32 ms / 120.2 FPS`，对比旧 V1 前向 `13.00 ms / 77.0 FPS`）；在 `SMAA 1×` 下平均约 `9.45 ms / 105.8 FPS`（`MMD 原版` `9.59 ms / 104.3 FPS`，对比旧 V1 `11.82 ms / 84.6 FPS`）。
 
 ---
 
@@ -128,6 +129,6 @@
 ## 特别鸣谢与开源许可
 
 - **特别鸣谢**：浅忆QanYi（[LyaQanYi (浅忆QanYi)](https://github.com/LyaQanYi)）为本项目提供技术支持。
-- **许可说明**：原创代码与文档采用标准 **MPL-2.0** 许可（不附 Exhibit B；历史已发布版本维持 AGPL-3.0-only，详见 [LICENSE](LICENSE) 与 [LICENSING.md](LICENSING.md)）；第三方组件各自保留其原有许可条款（详见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)）；你导入的模型、动作、音频和贴图权利归原作者或权利人所有。
+- **许可说明**：当前主线原创代码与文档采用标准 **MPL-2.0** 许可（不附 Exhibit B；换证前历史已发布版本维持 `AGPL-3.0-only` 不追溯，详见 [LICENSE](LICENSE) 与 [LICENSING.md](LICENSING.md)；正式公开 Release 尚未放行）；第三方组件各自保留其原有许可条款（详见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)）；你导入的模型、动作、音频和贴图权利归原作者或权利人所有。
 
 Copyright (c) 2026 luochen Yukitsune

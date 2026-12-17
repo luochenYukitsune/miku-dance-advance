@@ -38,3 +38,4 @@ exclude:
   - development/performance-measurements-2026-11-19.md
   - development/performance-plan-2026-11-18.md
   - development/style-enhancement-2026-11-17.md
+  - development/yukiori-runtime-boundaries.md

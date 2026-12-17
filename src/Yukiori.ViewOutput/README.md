@@ -10,7 +10,7 @@ Neutral C# orchestration, independent of GUI and concrete GPU bindings. `Preview
 - `CreateProjectAsync` / `ForProject` carry `SceneProjectSession`'s stable object/style/material-range metadata alongside its existing evaluated frame. `CreatePmaAsync` / `ForPma` additionally retain extracted resources until the renderer closes. These factories own their project; never reuse the live preview owner for export.
 - A renderer implementing `IViewRenderingStylePreflight` validates effective selections before preview advances or export begins writing/seeking. Backend-specific replacement inspection and explicit confirmation stay in the adapter; the neutral module neither opens a preset library nor chooses a fallback.
 
-Adapters: [D3D12](../Yukiori.ViewOutput.D3D12/README.md), [FFmpeg](../Yukiori.ViewOutput.FFmpeg/README.md). Scope and evidence: [plan](../../docs/VIEW_OUTPUT_PLAN.md), [current work](../../docs/CURRENT_WORK.md). Formal GUI, audio, HDR and other renderer adapters remain separate work.
+Adapters: [D3D12](../Yukiori.ViewOutput.D3D12/README.md), [FFmpeg](../Yukiori.ViewOutput.FFmpeg/README.md). Module boundaries: [runtime boundaries](../../docs/development/yukiori-runtime-boundaries.md). Audio muxing, HDR and additional renderer adapters remain separate from this neutral module.
 
 `Presets/ViewOutputPresetDefinition` stores independent preview and final-output configuration, with rational FPS and existing GI/AA/upscaling options. `ViewOutputPresetJson` is a strict bounded portable JSON codec; `ViewOutputPresetStore` saves new identities to an explicit local directory and returns detached catalogs with per-file statuses. These presets stay local and are not embedded in PMA. Copy the preset files separately to migrate them.
 

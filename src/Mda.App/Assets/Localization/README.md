@@ -1,13 +1,14 @@
 # Editor localization
 
 The local UTF-8 catalogs have matching keys in `zh-CN.json`, `en.json` and `ja.json`.
-The November 2026 rewrite covers all 1,223 current editor entries in each language,
+The initial November 2026 rewrite covered 1,223 editor entries in each language,
 including diagnostics, camera mouse controls and timeline prefixes. Keep useful short labels;
 write instructions and errors in clear, natural language that describes the actual action or
 next step. Do not invent controls, causes, automatic searches, persistence or performance
 guarantees. Distinguish applying an edit from saving the project file, preserve byte-based
 format limits, and match quoted button names to their actual localized labels. Authoring
 review must preserve copyright text, placeholder counts, and concatenated spaces/newlines.
+For the live catalog key count and parity verification, run `scripts/check-localization.py`.
 
 `manifest.json` keeps a read-only legacy directory of original source literals to stable keys and
 lists the formal AXAML views, including startup, covered by the static migration. Generated keys
