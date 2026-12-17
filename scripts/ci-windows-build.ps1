@@ -33,8 +33,10 @@ if (-not [string]::IsNullOrWhiteSpace($Version)) {
         "-p:MdaAppInformationalVersion=$infoVersion"
     )
 }
+$repo = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
+. (Join-Path $PSScriptRoot 'ci-cache-helpers.ps1')
 & (Join-Path $PSScriptRoot 'ci-bullet.ps1') -OutputDirectory "$work/native"
-./native/Mmd.Modern.Mikktspace/build.ps1 -UseCMake -OutputDirectory "$work/native/mikk" -BuildDirectory "$work/mikk-build"
+Invoke-CachedMikktspaceBuild -RepoRoot $repo -OutputDirectory "$work/native/mikk" -BuildDirectory "$work/mikk-build"
 dotnet restore src/Mda.App/Mda.App.csproj --locked-mode
 if ($LASTEXITCODE) { throw 'Windows locked restore failed.' }
 dotnet publish src/Mda.App -c Release -r win-x64 --self-contained true -o $output -p:PublishReadyToRun=false -p:PublishSingleFile=false "-p:BulletNativeLibrary=$work/native/rigid/mmd_bullet.dll" "-p:SoftBodyNativeLibrary=$work/native/soft/mmd_bullet_soft.dll" "-p:MikktspaceNativeLibrary=$work/native/mikk/mmd_mikktspace.dll" @publishVersionArgs
@@ -44,23 +46,26 @@ if ($LASTEXITCODE) { throw 'Windows publish failed.' }
 New-Item -ItemType Directory -Path "$output/tools/ffmpeg","$output/licenses/FFmpeg" -Force | Out-Null
 Copy-Item "$work/ffmpeg/bin/*" "$output/tools/ffmpeg"
 Copy-Item "$work/ffmpeg/LICENSE","$work/ffmpeg/manifest.json" "$output/licenses/FFmpeg"
-$pin = Get-Content tools/dxc/manifest.json -Raw | ConvertFrom-Json
-$dxcZip = "$work/dxc.zip"
-for ($attempt = 1; ; $attempt++) {
-    try {
-        Invoke-WebRequest $pin.assetUrl -OutFile $dxcZip -UseBasicParsing
-        break
-    } catch {
-        Remove-Item -LiteralPath $dxcZip -Force -ErrorAction SilentlyContinue
-        if ($attempt -ge 3) { throw }
-        Write-Warning "下载 DXC 失败（第 $attempt 次），$(5 * $attempt) 秒后重试：$($_.Exception.Message)"
-        Start-Sleep -Seconds (5 * $attempt)
-    }
-}
-if ((Get-FileHash $dxcZip).Hash -ine $pin.assetSha256) { throw 'DXC archive hash mismatch' }
-Expand-Archive $dxcZip "$work/dxc"
 . (Join-Path $PSScriptRoot 'distribution-notices.ps1')
-Copy-DxcDistribution "$work/dxc" "$output/tools/dxc"
+if (-not (Restore-CachedDxcDistribution -CacheDirectory $env:MDA_DXC_CACHE_DIR -Destination "$output/tools/dxc")) {
+    $pin = Get-Content tools/dxc/manifest.json -Raw | ConvertFrom-Json
+    $dxcZip = "$work/dxc.zip"
+    for ($attempt = 1; ; $attempt++) {
+        try {
+            Invoke-WebRequest $pin.assetUrl -OutFile $dxcZip -UseBasicParsing
+            break
+        } catch {
+            Remove-Item -LiteralPath $dxcZip -Force -ErrorAction SilentlyContinue
+            if ($attempt -ge 3) { throw }
+            Write-Warning "下载 DXC 失败（第 $attempt 次），$(5 * $attempt) 秒后重试：$($_.Exception.Message)"
+            Start-Sleep -Seconds (5 * $attempt)
+        }
+    }
+    if ((Get-FileHash $dxcZip).Hash -ine $pin.assetSha256) { throw 'DXC archive hash mismatch' }
+    Expand-Archive $dxcZip "$work/dxc"
+    Copy-DxcDistribution "$work/dxc" "$output/tools/dxc"
+    Save-CachedDxcDistribution -SourceDirectory "$output/tools/dxc" -CacheDirectory $env:MDA_DXC_CACHE_DIR
+}
 Assert-BulletNotices $output
 # The SDK copies a synthetic fixture by default; development packages don't need it.
 $fixturePath = Join-Path $output 'fixtures'

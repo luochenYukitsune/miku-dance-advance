@@ -130,14 +130,82 @@ jobs:
           restore-keys: nuget-${{ runner.os }}-
       # 物理、切线和着色器测试要用真实的原生库；先编好，再随编译结果一起交给测试任务。
       - uses: ./.github/actions/bullet-cache
+      - uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/mda-cache/dxc
+          key: dxc-v1-${{ runner.os }}-${{ hashFiles('tools/dxc/manifest.json', 'scripts/distribution-notices.ps1', 'scripts/ci-cache-helpers.ps1') }}
+      - uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/mda-cache/mikktspace
+          key: mikktspace-v1-${{ runner.os }}-${{ hashFiles('native/Mmd.Modern.Mikktspace/**', 'scripts/ci-cache-helpers.ps1') }}
       - name: 编译原生依赖（Bullet 刚体／软体、MikkTSpace）并取得 DXC
         shell: pwsh
+        env:
+          MDA_DXC_CACHE_DIR: ${{ runner.temp }}/mda-cache/dxc
+          MDA_MIKKTSPACE_CACHE_DIR: ${{ runner.temp }}/mda-cache/mikktspace
         run: ./scripts/ci-native-deps.ps1 -OutputDirectory "${{ github.workspace }}/.modern/native"
       - name: 按锁定版本还原依赖并编译全部项目
         shell: pwsh
         run: |
           dotnet restore Yukiori.slnx --locked-mode
           dotnet build Yukiori.slnx -c Release --no-restore $env:MDA_NATIVE_PROPERTIES.Split(' ')
+      - name: 校验中转包、Bullet 署名与超分清单
+        shell: pwsh
+        run: ./scripts/test-distribution-notices.ps1 -DxcDirectory "$env:ModernCacheRoot/native/dxc" -AppDirectory "$env:ModernCacheRoot/bin/Mda.App/Release/net10.0"
+      - name: 打包编译结果给测试任务
+        shell: pwsh
+        run: |
+          $handoff = [ordered]@{
+            workspace = [IO.Path]::GetFullPath($env:GITHUB_WORKSPACE)
+            modernCacheRoot = [IO.Path]::GetFullPath($env:ModernCacheRoot)
+            nugetPackages = [IO.Path]::GetFullPath($env:NUGET_PACKAGES)
+          }
+          [IO.File]::WriteAllText((Join-Path $env:ModernCacheRoot '.handoff-paths.json'), ($handoff | ConvertTo-Json), [Text.UTF8Encoding]::new($false))
+          tar -cf build-output.tar -C "$env:ModernCacheRoot" `
+            --exclude="obj/*/Release" `
+            --exclude="obj/*/Debug" `
+            --exclude="bin/Yukiori.ViewOutput.Stage" `
+            --exclude="bin/*/*/*/runtimes/linux-*" `
+            --exclude="bin/*/*/*/runtimes/osx" `
+            --exclude="bin/*/*/*/runtimes/osx-*" `
+            --exclude="bin/*/*/*/runtimes/win-x86" `
+            --exclude="bin/*/*/*/runtimes/win-arm64" `
+            bin obj native/dxc .handoff-paths.json
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: build-output
+          path: build-output.tar
+          retention-days: 1
+
+  sdk-verify:
+    name: SDK 仓外契约验证
+    needs: build
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.102
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/cache@v4
+        id: nuget-cache
+        with:
+          path: ${{ github.workspace }}/.nuget/packages
+          key: nuget-${{ runner.os }}-${{ hashFiles('**/packages.lock.json') }}
+          restore-keys: nuget-${{ runner.os }}-
+      - uses: ./.github/actions/bullet-cache
+      - name: 准备 Bullet 原生库与离线 NuGet 包源
+        shell: pwsh
+        run: |
+          if ('${{ steps.nuget-cache.outputs.cache-hit }}' -ne 'true') {
+            dotnet restore Yukiori.slnx --locked-mode
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
+          ./scripts/ci-bullet.ps1 -OutputDirectory "${{ github.workspace }}/.modern/native"
       - name: 仓外验证单角色 SDK 契约、刚体后端与插件示例
         shell: pwsh
         run: |
@@ -150,17 +218,6 @@ jobs:
           Set-Location $kit
           python -B -X utf8 -S ./verify.py (Join-Path $run "check") --also Bepu Bullet Plugin
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-      - name: 校验中转包、Bullet 署名与超分清单
-        shell: pwsh
-        run: ./scripts/test-distribution-notices.ps1 -DxcDirectory "$env:ModernCacheRoot/native/dxc" -AppDirectory "$env:ModernCacheRoot/bin/Mda.App/Release/net10.0"
-      - name: 打包编译结果给测试任务
-        shell: pwsh
-        run: tar -czf build-output.tgz -C "$env:ModernCacheRoot" bin obj native/dxc
-      - uses: actions/upload-artifact@v4
-        with:
-          name: build-output
-          path: build-output.tgz
-          retention-days: 1
 
   # 云端机器没有显卡：跳过 Category=Gpu 的测试，留给下面的真机验收。
   # “编辑器与渲染”额外跳过标记为 SlowShaderCompile 的慢速多宏组合着色器编译测试（改着色器时在本地跑），将测试耗时控制在数分钟内。
@@ -212,6 +269,7 @@ jobs:
         with:
           dotnet-version: 10.0.102
       - uses: actions/cache@v4
+        id: nuget-cache
         with:
           path: ${{ github.workspace }}/.nuget/packages
           key: nuget-${{ runner.os }}-${{ hashFiles('**/packages.lock.json') }}
@@ -225,14 +283,35 @@ jobs:
           $workRoot = "${{ runner.temp }}\w"
           $dxcTestCache = "${{ runner.temp }}\dxc-test-cache"
           New-Item -ItemType Directory -Force -Path $env:ModernCacheRoot, $workRoot, $dxcTestCache | Out-Null
-          tar -xzf build-output.tgz -C "$env:ModernCacheRoot"
+          tar -xf build-output.tar -C "$env:ModernCacheRoot"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           "MDA_WORK_ROOT=$workRoot" >> $env:GITHUB_ENV
           "MMD_DXC_PATH=$env:ModernCacheRoot\native\dxc\dxc.exe" >> $env:GITHUB_ENV
           "MMD_DXC_TEST_CACHE=$dxcTestCache" >> $env:GITHUB_ENV
-          dotnet restore Yukiori.slnx --locked-mode
+          $handoffFile = Join-Path $env:ModernCacheRoot '.handoff-paths.json'
+          $pathsMatch = $false
+          if (Test-Path -LiteralPath $handoffFile -PathType Leaf) {
+            $handoff = Get-Content -LiteralPath $handoffFile -Raw -Encoding UTF8 | ConvertFrom-Json
+            $pathsMatch = ([IO.Path]::GetFullPath($env:GITHUB_WORKSPACE) -ieq [string]$handoff.workspace) -and
+                          ([IO.Path]::GetFullPath($env:ModernCacheRoot) -ieq [string]$handoff.modernCacheRoot) -and
+                          ([IO.Path]::GetFullPath($env:NUGET_PACKAGES) -ieq [string]$handoff.nugetPackages)
+          }
+          $nugetCacheHit = '${{ steps.nuget-cache.outputs.cache-hit }}' -eq 'true'
+          if (-not $pathsMatch -or -not $nugetCacheHit) {
+            Write-Output 'Runner 路径不一致或未精确命中 NuGet 缓存，回退执行锁定还原。'
+            dotnet restore Yukiori.slnx --locked-mode
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
+      - uses: actions/cache@v4
+        if: contains(matrix.projects, 'FFmpeg')
+        with:
+          path: ${{ runner.temp }}/mda-cache/ffmpeg
+          key: ffmpeg-v1-${{ runner.os }}-${{ hashFiles('tools/ffmpeg/manifest.json', 'scripts/fetch-ffmpeg.ps1') }}
       - name: 取得固定版本 FFmpeg（真实编码测试用）
         if: contains(matrix.projects, 'FFmpeg')
         shell: pwsh
+        env:
+          MDA_FFMPEG_CACHE_DIR: ${{ runner.temp }}/mda-cache/ffmpeg
         run: |
           $bin = ./scripts/fetch-ffmpeg.ps1 -Destination "${{ runner.temp }}/ffmpeg"
           "MMD_FFMPEG_PATH=$bin\ffmpeg.exe" >> $env:GITHUB_ENV
@@ -271,13 +350,42 @@ jobs:
       - uses: actions/cache@v4
         with:
           path: ${{ github.workspace }}/.nuget/packages
-          key: nuget-${{ runner.os }}-${{ hashFiles('**/packages.lock.json') }}
-          restore-keys: nuget-${{ runner.os }}-
+          key: nuget-win-app-${{ runner.os }}-${{ hashFiles('src/**/packages.lock.json') }}
+          restore-keys: |
+            nuget-win-app-${{ runner.os }}-
+            nuget-${{ runner.os }}-
       - uses: ./.github/actions/bullet-cache
+      - uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/mda-cache/dxc
+          key: dxc-v1-${{ runner.os }}-${{ hashFiles('tools/dxc/manifest.json', 'scripts/distribution-notices.ps1', 'scripts/ci-cache-helpers.ps1') }}
+      - uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/mda-cache/ffmpeg
+          key: ffmpeg-v1-${{ runner.os }}-${{ hashFiles('tools/ffmpeg/manifest.json', 'scripts/fetch-ffmpeg.ps1') }}
+      - uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/mda-cache/mikktspace
+          key: mikktspace-v1-${{ runner.os }}-${{ hashFiles('native/Mmd.Modern.Mikktspace/**', 'scripts/ci-cache-helpers.ps1') }}
+      - uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/mda-cache/upscalers
+          key: upscalers-v1-${{ runner.os }}-${{ hashFiles('tools/upscaling/manifest.json', 'scripts/fetch-upscalers.ps1', 'scripts/ci-stage-upscalers.ps1') }}
+      - uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/mda-cache/classic-native
+          key: classic-native-v1-${{ runner.os }}-${{ hashFiles('compatibility/d3d9-mme-host/**', 'native/Mmd.Modern.D3D9.Compatibility/**', 'scripts/ci-stage-classic.ps1', 'scripts/ci-cache-helpers.ps1') }}
+      - uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/mda-cache/d3dx9
+          key: d3dx9-v1-${{ runner.os }}-9.29.952.8-${{ hashFiles('scripts/ci-stage-classic.ps1') }}
       - name: 编译 Windows x64 版（含原生物理库和固定版本 FFmpeg）
         shell: pwsh
         env:
           RESOLVED_VERSION: ${{ needs.lint.outputs.release_version }}
+          MDA_DXC_CACHE_DIR: ${{ runner.temp }}/mda-cache/dxc
+          MDA_FFMPEG_CACHE_DIR: ${{ runner.temp }}/mda-cache/ffmpeg
+          MDA_MIKKTSPACE_CACHE_DIR: ${{ runner.temp }}/mda-cache/mikktspace
         run: |
           $ver = if ($env:RESOLVED_VERSION) { $env:RESOLVED_VERSION } else { '0.2.0' }
           ./scripts/ci-windows-build.ps1 -OutputDirectory "${{ runner.temp }}/mda-windows" -WorkDirectory "${{ runner.temp }}/mda-build" -Version $ver -CommitSha $env:GITHUB_SHA
@@ -285,6 +393,9 @@ jobs:
       # 外加在这里用 MSVC 现编的 MDA DLSS 桥接库。能否使用仍由用户的显卡决定。
       - name: 加入 FSR / XeSS / DLSS 超分
         shell: pwsh
+        env:
+          MDA_UPSCALERS_CACHE_DIR: ${{ runner.temp }}/mda-cache/upscalers
+          MDA_VCRUNTIME_CACHE_DIR: ${{ runner.temp }}/mda-cache/upscalers/vc-runtime
         run: ./scripts/ci-stage-upscalers.ps1 -PublishedDirectory "${{ runner.temp }}/mda-windows" -WorkDirectory "${{ runner.temp }}/mda-upscalers"
       - name: 核对超分提供方子集、许可和 DLSS 编译记录
         shell: pwsh
@@ -293,6 +404,9 @@ jobs:
           ./scripts/test-distribution-notices.ps1 -DxcDirectory "$app/tools/dxc" -AppDirectory $app -UpscalingDirectory "$app/tools/upscaling" -CheckProviderSubsets
       - name: 加入传统（Classic）渲染引擎
         shell: pwsh
+        env:
+          MDA_CLASSIC_CACHE_DIR: ${{ runner.temp }}/mda-cache/classic-native
+          MDA_D3DX9_CACHE_DIR: ${{ runner.temp }}/mda-cache/d3dx9
         run: ./scripts/ci-stage-classic.ps1 -PublishedDirectory "${{ runner.temp }}/mda-windows" -WorkDirectory "${{ runner.temp }}/mda-classic"
       - name: 检查可选运行库的安装路径（不需要显卡）
         shell: pwsh
@@ -341,6 +455,7 @@ jobs:
           foreach ($f in $installed.files) { $lines += "| ``$($f.path)`` | $([math]::Round($f.bytes / 1MB, 2)) MB | ``$($f.sha256.Substring(0, 16))…`` |" }
           $lines -join "`n" >> $env:GITHUB_STEP_SUMMARY
       - uses: actions/upload-artifact@v4
+        if: github.event_name != 'pull_request'
         with:
           name: MDA-modern-development-win-x64
           path: ${{ runner.temp }}/mda-windows/
@@ -349,7 +464,7 @@ jobs:
   publish-release:
     name: 推送 GitHub Release
     if: github.event_name == 'workflow_dispatch' && inputs.publish_release
-    needs: [lint, test, windows-build]
+    needs: [lint, test, sdk-verify, windows-build]
     runs-on: ubuntu-latest
     timeout-minutes: 25
     permissions:

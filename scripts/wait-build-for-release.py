@@ -131,7 +131,7 @@ def main() -> None:
                         print(f'Could not read running jobs: {error}', flush=True)
                     else:
                         for job in jobs:
-                            required = job['name'] in ('文案与清单检查', '编译', 'Windows 构建包') or job['name'].startswith('测试（')
+                            required = job['name'] in ('文案与清单检查', '编译', 'SDK 仓外契约验证', 'Windows 构建包') or job['name'].startswith('测试（')
                             if required and job['conclusion'] in ('failure', 'timed_out'):
                                 raise SystemExit(f"CI failed: {job['name']} ({job['conclusion']}): {job['html_url']}")
                 print(f"Waiting for source build {latest.get('id')} ({status}) of {checked_commit}", flush=True)

@@ -25,18 +25,32 @@ $root = [IO.Path]::GetFullPath($OutputDirectory)
 New-Item -ItemType Directory -Force -Path $root | Out-Null
 $repo = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 
+. (Join-Path $PSScriptRoot 'ci-cache-helpers.ps1')
 & (Join-Path $PSScriptRoot 'ci-bullet.ps1') -OutputDirectory "$root"
-& (Join-Path $repo 'native/Mmd.Modern.Mikktspace/build.ps1') -UseCMake -OutputDirectory "$root/mikk" -BuildDirectory "$root/mikk-build"
+Invoke-CachedMikktspaceBuild -RepoRoot $repo -OutputDirectory "$root/mikk" -BuildDirectory "$root/mikk-build"
 $mikk = Get-ChildItem -LiteralPath "$root/mikk" -Recurse -Filter mmd_mikktspace.dll | Select-Object -First 1
 if (-not $mikk) { throw 'MikkTSpace 编译没有产出 mmd_mikktspace.dll。' }
 
-$pin = Get-Content -LiteralPath (Join-Path $repo 'tools/dxc/manifest.json') -Raw | ConvertFrom-Json
-$zip = Join-Path $root 'dxc.zip'
-Invoke-WebRequest -Uri $pin.assetUrl -OutFile $zip -UseBasicParsing
-if ((Get-FileHash -LiteralPath $zip).Hash -ine $pin.assetSha256) { throw 'DXC 压缩包哈希不符。' }
-Expand-Archive -LiteralPath $zip -DestinationPath "$root/dxc-archive"
 . (Join-Path $PSScriptRoot 'distribution-notices.ps1')
-Copy-DxcDistribution "$root/dxc-archive" "$root/dxc"
+if (-not (Restore-CachedDxcDistribution -CacheDirectory $env:MDA_DXC_CACHE_DIR -Destination "$root/dxc")) {
+    $pin = Get-Content -LiteralPath (Join-Path $repo 'tools/dxc/manifest.json') -Raw | ConvertFrom-Json
+    $zip = Join-Path $root 'dxc.zip'
+    for ($attempt = 1; ; $attempt++) {
+        try {
+            Invoke-WebRequest -Uri $pin.assetUrl -OutFile $zip -UseBasicParsing
+            break
+        } catch {
+            Remove-Item -LiteralPath $zip -Force -ErrorAction SilentlyContinue
+            if ($attempt -ge 3) { throw }
+            Write-Warning "下载 DXC 失败（第 $attempt 次），$(5 * $attempt) 秒后重试：$($_.Exception.Message)"
+            Start-Sleep -Seconds (5 * $attempt)
+        }
+    }
+    if ((Get-FileHash -LiteralPath $zip).Hash -ine $pin.assetSha256) { throw 'DXC 压缩包哈希不符。' }
+    Expand-Archive -LiteralPath $zip -DestinationPath "$root/dxc-archive"
+    Copy-DxcDistribution "$root/dxc-archive" "$root/dxc"
+    Save-CachedDxcDistribution -SourceDirectory "$root/dxc" -CacheDirectory $env:MDA_DXC_CACHE_DIR
+}
 
 $properties = "-p:BulletNativeLibrary=$root\rigid\mmd_bullet.dll -p:SoftBodyNativeLibrary=$root\soft\mmd_bullet_soft.dll -p:MikktspaceNativeLibrary=$($mikk.FullName)"
 if ($env:GITHUB_ENV) {

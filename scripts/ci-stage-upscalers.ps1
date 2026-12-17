@@ -72,19 +72,43 @@ $vc = if ($vcProperty) { $vcProperty.Value } else { $null }
 if (-not $vc) { throw 'tools/upscaling/manifest.json 缺少 vcRuntime 下载信息。' }
 $redist = Join-Path $work 'vc-redist.vsix'
 $license = Join-Path $work 'Visual-C-V14-Runtime-2026-License.docx'
+$vcCacheDir = if (-not [string]::IsNullOrWhiteSpace($env:MDA_VCRUNTIME_CACHE_DIR)) {
+    $env:MDA_VCRUNTIME_CACHE_DIR
+} elseif (-not [string]::IsNullOrWhiteSpace($env:MDA_UPSCALERS_CACHE_DIR)) {
+    Join-Path $env:MDA_UPSCALERS_CACHE_DIR 'vc-runtime'
+} else { '' }
 foreach ($download in @(
-    @{ Url = $vc.redistUrl; Out = $redist; Label = 'VC 运行库压缩包' },
-    @{ Url = $vc.licenseUrl; Out = $license; Label = 'VC 运行库许可证' }
+    @{ Url = $vc.redistUrl; Out = $redist; Sha256 = $vc.redistSha256; CacheName = 'vc-redist.vsix'; Label = 'VC 运行库压缩包' },
+    @{ Url = $vc.licenseUrl; Out = $license; Sha256 = $vc.licenseSha256; CacheName = 'Visual-C-V14-Runtime-2026-License.docx'; Label = 'VC 运行库许可证' }
 )) {
-    for ($attempt = 1; ; $attempt++) {
-        try {
-            Invoke-WebRequest -Uri $download.Url -OutFile $download.Out -UseBasicParsing
-            break
-        } catch {
-            Remove-Item -LiteralPath $download.Out -Force -ErrorAction SilentlyContinue
-            if ($attempt -ge 3) { throw }
-            Write-Warning "下载$($download.Label)失败（第 $attempt 次），$(5 * $attempt) 秒后重试：$($_.Exception.Message)"
-            Start-Sleep -Seconds (5 * $attempt)
+    $cachedItem = if ($vcCacheDir) { Join-Path $vcCacheDir $download.CacheName } else { '' }
+    $restored = $false
+    if ($cachedItem -and (Test-Path -LiteralPath $cachedItem -PathType Leaf)) {
+        if ((Get-FileHash -LiteralPath $cachedItem -Algorithm SHA256).Hash -ieq $download.Sha256) {
+            Copy-Item -LiteralPath $cachedItem -Destination $download.Out -Force
+            $restored = $true
+        } else {
+            Write-Warning "$($download.Label)缓存哈希不符，将重新下载。"
+        }
+    }
+    if (-not $restored) {
+        for ($attempt = 1; ; $attempt++) {
+            try {
+                Invoke-WebRequest -Uri $download.Url -OutFile $download.Out -UseBasicParsing
+                break
+            } catch {
+                Remove-Item -LiteralPath $download.Out -Force -ErrorAction SilentlyContinue
+                if ($attempt -ge 3) { throw }
+                Write-Warning "下载$($download.Label)失败（第 $attempt 次），$(5 * $attempt) 秒后重试：$($_.Exception.Message)"
+                Start-Sleep -Seconds (5 * $attempt)
+            }
+        }
+        if ((Get-FileHash -LiteralPath $download.Out -Algorithm SHA256).Hash -ine $download.Sha256) {
+            throw "$($download.Label)哈希不符。"
+        }
+        if ($cachedItem) {
+            New-Item -ItemType Directory -Force -Path $vcCacheDir | Out-Null
+            Copy-Item -LiteralPath $download.Out -Destination $cachedItem -Force
         }
     }
 }
