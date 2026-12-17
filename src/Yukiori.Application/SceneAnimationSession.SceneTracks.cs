@@ -31,7 +31,9 @@ public sealed partial class SceneAnimationSession
     public PmmLightPose? LightPose { get { RequireAlive(); return sceneTracks?.LightAt(CurrentFrame); } }
     public VmdSelfShadowPose? SelfShadowPose { get { RequireAlive(); return sceneTracks?.SelfShadowAt(CurrentFrame); } }
 
-    /// <summary>Validates a candidate before publishing it; neither actor solvers nor render settings are changed.</summary>
+    /// <summary>Validates a candidate scene VMD track before publishing it. Does not advance time, modify actor solvers,
+    /// or change render settings; if <see cref="HasPendingPreviewLeaves"/> is true, completes pending preview leaves
+    /// (with cancellation support) before committing the new scene tracks and <see cref="DurationFrames"/>.</summary>
     public void BindSceneMotion(SceneMotionAsset? asset, CancellationToken cancellationToken = default)
     {
         RequireHealthyWithoutPreviewCompletion(); cancellationToken.ThrowIfCancellationRequested();

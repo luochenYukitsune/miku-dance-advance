@@ -11,7 +11,11 @@ namespace Yukiori.Application;
 
 public sealed partial class SceneAnimationSession
 {
-    /// <summary>Uses the current solved pose without seeking or advancing a second clock.</summary>
+    /// <summary>Resolves a light parent transform from the latest solved pose without advancing time or stepping
+    /// physics. Throws if <see cref="IsFaulted"/> is true. If <see cref="HasPendingPreviewLeaves"/> is true,
+    /// completes pending preview leaves and publishes the updated snapshot, which may throw deferred sampling
+    /// exceptions and set <see cref="IsFaulted"/>. Call <see cref="FlushPendingPreviewLeaves"/> first for explicit
+    /// completion timing or cancellation.</summary>
     public Matrix4x4 ResolveLightParentTransform(SceneLightParent parent)
     {
         RequireHealthy();
