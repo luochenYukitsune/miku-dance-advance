@@ -1,6 +1,6 @@
 # 用本地 NuGet 包运行单角色示例
 
-适用于 Windows x64、.NET SDK 10 与 Python 3.10+ 标准库。示例用内存生成的 PMX、VMD。默认只引用 `Yukiori.Application`，不启动编辑器、图形设备或物理求解器。所有包仅供本地验证；当前主线自有代码与文档采用标准 MPL-2.0（不附 Exhibit B；历史已发布版本维持 AGPL-3.0-only），第三方组件保留各自原有条款。不要上传到包源或用作发行附件。
+适用于 Windows x64、.NET SDK 10 与 Python 3.10+ 标准库。示例用内存生成的 PMX、VMD。默认只引用 `Yukiori.Application`，不启动编辑器、图形设备或物理求解器。所有包仅供本地验证；当前主线自有代码与文档采用标准 MPL-2.0（不附 Exhibit B；历史已发布版本维持 AGPL-3.0-only 不追溯，正式公开 Release 尚未放行），第三方组件保留各自原有条款。不要上传到包源或用作发行附件。
 
 已有 kit 时，直接阅读随附的[单角色契约与快速入门](CONTRACT.md)。[最小 C# 示例](sample/Quickstart.cs)使用外部时钟读取根骨、显隐和材质表情。插件作者另见 [API 3 迁移与排错](../../docs/development/plugins/migration-and-troubleshooting.md)。
 
@@ -51,7 +51,7 @@ python -B -X utf8 -S scripts/sdk/test_delivery.py (Join-Path $kit "feed") (Join-
 
 ## 兼容检查
 
-[构建工作流](../../.github/workflows/build.yml)在 Windows 编译任务中选跑 CPU、Bepu、Bullet 和 Plugin。生产者从锁定还原取得原始依赖，另外打包。消费项目在运行器临时目录创建，只读本地源。每个部署副本在独立进程启动，核对实际加载的映像。工作流不上传 kit，也不运行 Modern 硬件示例。
+[构建工作流](../../.github/workflows/build.yml)在独立的 `SDK 仓外契约验证` 并行作业中运行通知与发布溯源单测（`test_notices.py`、`test_pack_release.py`）并选跑 CPU、Bepu、Bullet 和 Plugin。生产者从锁定还原取得原始依赖，另外打包。消费项目在运行器临时目录创建，只读本地源。每个部署副本在独立进程启动，核对实际加载的映像。工作流不上传 kit，也不运行 Modern 硬件示例（正式公开 Release 与公开发包仍未放行）。
 
 - P01–P09 检查流、时间、变形、失败与快照，H01–H06 检查宿主换片、重试和实例隔离。固定夹具摘要和手算预期保存在 [Cpu.cs](sample/Cpu.cs)。
 - C01 用[手写的 1.0.0 基线](sample/ContractV1.cs)检查公共方法、属性读取、参数名和默认值。比如把 `Advance` 的 `applyImpulses` 默认值改为 `false`，旧调用仍可能编译，但 C01 必须失败。禁止从待验 DLL 自动刷新预期。C02 实际运行入门示例。

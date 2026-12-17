@@ -16,7 +16,7 @@ title: 做出第一段动画
 
 去 [GitHub Releases](https://github.com/luochenYukitsune/miku-dance-advance/releases) 下载对应版本的 `MDA-<版本>-win-x64-setup.exe`（列表里标着 `Pre-release` 的是预发布版），一路下一步装完就行。
 
-> **版本与许可说明**：基于当前主线（`Yukiori.*` / `Mda.App.exe` / 标准 `MPL-2.0`）的新公开 Release **尚未放行**；GitHub Releases 中已有的历史版本与预发布版沿用其发布时的功能范围与 `AGPL-3.0-only` 许可（如需体验当前主线源码能力，可参阅[从源码构建](../development/build.md)）。
+> **版本与许可说明**：基于当前主线（`Yukiori.*` / `Mda.App.exe` / 标准 `MPL-2.0` 不附 Exhibit B）的正式公开 Release **尚未放行**；GitHub Releases 中已有的历史版本与预发布版维持其发布时的功能范围与 `AGPL-3.0-only` 许可不追溯（如需体验当前主线源码能力，可参阅[从源码构建](../development/build.md)）。
 
 - 安装包**默认带齐**现代渲染引擎、三套官方画风插件（`星穹铁道`、`鸣潮`、`终末地`）和内置的 **FFmpeg / ffprobe**，装完就能直接导视频，不需要自己配环境变量。
 - 只有你手头有必须跑老式 `.fx` / `.emm` 特效的 MMD 工程，或者显卡不支持现代引擎的 D3D12 基线时，才需要在安装向导的组件页多勾一项 **“传统 MMD / MME 渲染引擎”**。
