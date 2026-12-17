@@ -282,7 +282,7 @@ public sealed partial class EditorProjectWorkspace
         if (BeforeMaterialReloadCommitHook is { } beforeCommitHook)
             await beforeCommitHook().ConfigureAwait(false);
 
-        await editGate.WaitAsync(token);
+        await pluginCoordinator.WaitEditGateAsync(token);
         try
         {
             token.ThrowIfCancellationRequested();
@@ -385,7 +385,7 @@ public sealed partial class EditorProjectWorkspace
         }
         finally
         {
-            editGate.Release();
+            pluginCoordinator.ReleaseEditGate();
         }
 
         int reloadedAccessoryCount = reloadedAccessoryIds?.Count ?? 0;
