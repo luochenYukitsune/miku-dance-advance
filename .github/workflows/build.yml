@@ -83,6 +83,11 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+      - name: 正式版发布前置硬门禁（快速失败）
+        if: github.event_name == 'workflow_dispatch' && inputs.publish_release && !inputs.prerelease
+        run: |
+          echo "::error::正式版发布（prerelease=false）禁止由云端 ci-prerelease 占位回执放行，必须通过真机验收并绑定 payload.files 凭据及通过 gpu-acceptance 门禁。"
+          exit 1
       - name: 解析发布版本号
         id: resolve-tag
         if: github.event_name == 'workflow_dispatch' && inputs.publish_release
@@ -95,9 +100,29 @@ jobs:
         run: python scripts/check-localization.py
       - name: 固定版本清单是合法 JSON
         run: |
-          for f in tools/ffmpeg/manifest.json tools/dxc/manifest.json tools/upscaling/manifest.json; do
+          for f in tools/ffmpeg/manifest.json tools/dxc/manifest.json tools/upscaling/manifest.json tools/dotnet-runtime/manifest.json; do
             python -c "import json,sys; json.load(open(sys.argv[1], encoding='utf-8-sig'))" "$f" && echo "通过 $f"
           done
+      - name: 校验 global.json、dotnet-runtime 清单与工作流 SDK 版本一致
+        run: |
+          python -B -X utf8 - <<'PY'
+          import json, pathlib, re
+          g = json.loads(pathlib.Path('global.json').read_text(encoding='utf-8-sig'))
+          m = json.loads(pathlib.Path('tools/dotnet-runtime/manifest.json').read_text(encoding='utf-8-sig'))
+          expected = g['sdk']['version']
+          assert m['sdkVersion'] == expected, f"manifest sdkVersion mismatch: {m['sdkVersion']} != {expected}"
+          yml = pathlib.Path('.github/workflows/build.yml').read_text(encoding='utf-8')
+          found = re.findall(r'dotnet-version:\s*([0-9]+\.[0-9]+\.[0-9]+)', yml)
+          assert len(found) >= 4, f"Expected >=4 dotnet-version entries in build.yml, got {len(found)}"
+          assert set(found) == {expected}, f"build.yml dotnet-version drift: {found} vs {expected}"
+          print(f"SDK 版本一致：{expected}（build.yml 共 {len(found)} 处全部命中）")
+          PY
+      - name: 运行发布硬门禁、FFmpeg 材料与 S04 探针离线单测
+        run: |
+          python -B -X utf8 scripts/test-ci-publish-release.py -v
+          python -B -X utf8 scripts/test-ffmpeg-materials.py -v
+          bash -n tools/ffmpeg/corresponding-source/build-from-source.sh
+          python -B -X utf8 scripts/audit/s04-symlink-probe/test_s04_probe.py -v
       - name: 仓库文本中没有凭据
         run: |
           if git grep -nIE '(gh[pousr]_[A-Za-z0-9]{25,}|github_pat_[A-Za-z0-9_]{25,}|-----BEGIN (RSA |EC |OPENSSH )?PRIVATE KEY-----)' -- . ':!*.lock.json'; then
@@ -152,6 +177,11 @@ jobs:
       - name: 校验中转包、Bullet 署名与超分清单
         shell: pwsh
         run: ./scripts/test-distribution-notices.ps1 -DxcDirectory "$env:ModernCacheRoot/native/dxc" -AppDirectory "$env:ModernCacheRoot/bin/Mda.App/Release/net10.0"
+      - name: 运行 Windows S04 符号链接探针回归测试
+        shell: pwsh
+        run: |
+          python -B -X utf8 scripts/audit/s04-symlink-probe/test_s04_probe.py -v
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: 打包编译结果给测试任务
         shell: pwsh
         run: |
@@ -427,17 +457,24 @@ jobs:
         shell: pwsh
         env:
           RESOLVED_VERSION: ${{ needs.lint.outputs.release_version }}
+          IS_FORMAL_RELEASE: ${{ github.event_name == 'workflow_dispatch' && inputs.publish_release && !inputs.prerelease }}
         run: |
           $ver = if ($env:RESOLVED_VERSION) { $env:RESOLVED_VERSION } else { '0.2.0' }
+          $formalArgs = @()
+          if ($env:IS_FORMAL_RELEASE -eq 'true') {
+            $formalArgs += '-RequireFormalAcceptance'
+          }
           ./scripts/ci-package-installer.ps1 `
             -PublishedDirectory "${{ runner.temp }}/mda-windows" `
             -Version $ver `
             -StageDirectory "${{ runner.temp }}/mda-stage-check" `
             -InstallerOutputDirectory "${{ runner.temp }}/mda-installer-out" `
-            -NugetPackages "${{ github.workspace }}/.nuget/packages"
+            -MetadataOutputDirectory "${{ runner.temp }}/mda-installer-out" `
+            -NugetPackages "${{ github.workspace }}/.nuget/packages" `
+            @formalArgs
           Remove-Item -LiteralPath "${{ runner.temp }}/mda-stage-check" -Recurse -Force -ErrorAction SilentlyContinue
           "setup=$env:RUNNER_TEMP/mda-installer-out/MDA-$ver-win-x64-setup.exe" >> $env:GITHUB_OUTPUT
-      - name: 实装验证简体中文、文件关联与画风插件
+      - name: 实装验证简体中文、文件关联、画风插件与展开清单对账
         shell: pwsh
         env:
           RESOLVED_VERSION: ${{ needs.lint.outputs.release_version }}
@@ -446,12 +483,28 @@ jobs:
           ./scripts/ci-check-installer-associations.ps1 `
             -Installer "${{ steps.installer.outputs.setup }}" `
             -WorkDirectory "${{ runner.temp }}/mda-associations" `
-            -ExpectedVersion $ver
+            -ExpectedVersion $ver `
+            -PackageManifest "${{ runner.temp }}/mda-installer-out/package-manifest.json" `
+            -InstalledManifestOutput "${{ runner.temp }}/mda-installer-out/installed-manifest.json"
       - uses: actions/upload-artifact@v4
         if: github.event_name == 'workflow_dispatch' && inputs.publish_release
         with:
           name: MDA-installer-win-x64
-          path: ${{ runner.temp }}/mda-installer-out/*.exe
+          path: |
+            ${{ runner.temp }}/mda-installer-out/*.exe
+            ${{ runner.temp }}/mda-installer-out/release-acceptance.json
+            ${{ runner.temp }}/mda-installer-out/package-manifest.json
+            ${{ runner.temp }}/mda-installer-out/installer-meta.json
+            ${{ runner.temp }}/mda-installer-out/installed-manifest.json
+          retention-days: 7
+      - uses: actions/upload-artifact@v4
+        if: github.event_name != 'workflow_dispatch' || !inputs.publish_release
+        with:
+          name: MDA-installer-audit-manifests-win-x64
+          path: |
+            ${{ runner.temp }}/mda-installer-out/package-manifest.json
+            ${{ runner.temp }}/mda-installer-out/installed-manifest.json
+            ${{ runner.temp }}/mda-installer-out/installer-meta.json
           retention-days: 7
       - name: 在摘要中列出超分文件
         shell: pwsh
@@ -469,8 +522,16 @@ jobs:
 
   publish-release:
     name: 推送 GitHub Release
-    if: github.event_name == 'workflow_dispatch' && inputs.publish_release
-    needs: [lint, test, sdk-verify, windows-build]
+    if: >-
+      always() &&
+      github.event_name == 'workflow_dispatch' &&
+      inputs.publish_release &&
+      needs.lint.result == 'success' &&
+      needs.test.result == 'success' &&
+      needs.sdk-verify.result == 'success' &&
+      needs.windows-build.result == 'success' &&
+      (inputs.prerelease || needs.gpu-acceptance.result == 'success')
+    needs: [lint, test, sdk-verify, windows-build, gpu-acceptance]
     runs-on: ubuntu-latest
     timeout-minutes: 25
     permissions:
@@ -501,7 +562,7 @@ jobs:
             --target-ref "$GITHUB_SHA" \
             --output "${{ runner.temp }}/release-notes.md"
           cat "${{ runner.temp }}/release-notes.md" >> "$GITHUB_STEP_SUMMARY"
-      - name: 校验附件哈希并推送到 GitHub Releases
+      - name: 校验正式版门禁、附件哈希并推送到 GitHub Releases
         run: |
           python scripts/ci-publish-release.py \
             --repo "$GITHUB_REPOSITORY" \
@@ -510,7 +571,10 @@ jobs:
             --installer "${{ runner.temp }}/mda-installer/MDA-${RELEASE_VERSION}-win-x64-setup.exe" \
             --notes "${{ runner.temp }}/release-notes.md" \
             --staging-dir "${{ runner.temp }}/release-upload" \
-            --prerelease "$IS_PRERELEASE"
+            --prerelease "$IS_PRERELEASE" \
+            --acceptance "${{ runner.temp }}/mda-installer/release-acceptance.json" \
+            --package-manifest "${{ runner.temp }}/mda-installer/package-manifest.json" \
+            --installer-meta "${{ runner.temp }}/mda-installer/installer-meta.json"
 
   gpu-acceptance:
     name: 真机 GPU 验收

@@ -1,0 +1,115 @@
+# Copyright (c) 2026 luochen Yukitsune.
+# SPDX-License-Identifier: MPL-2.0
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+#
+# Read-only Mode A NTFS symlink re-verification workflow for 2F-APP-45 S04.
+# Governance & scope baseline (post PR #110 / PR #118):
+#   - Own code license: MPL-2.0 (no Exhibit B); historical releases remain AGPL-3.0-only.
+#   - Third-party & proprietary components (incl. FSR/XeSS, zero DLSS): retain all under
+#     original terms with maintainer declaration confirmation; release remains unauthorized.
+#   - `scripts/audit/s04-symlink-probe/` contains ONLY zero-privacy Mode A files:
+#       - `s04_symlink_probe.py`
+#       - `test_s04_probe.py`
+#       - `check.py`      (sealed SHA-256: 4A24253E43C18A42BC79C3E69E735356419D3802EDADACC94833A44812D39FEE)
+#       - `generated.tsv` (sealed SHA-256: DD512EFDDA9F39B7CBE7991C40D07DC440AB69CB6CEB8DCEA0443596D8D1E1A7)
+#   - Strict security invariants: never elevate, never run secedit/reg/Developer Mode toggles,
+#     never mutate sealed inputs, and never treat S04 pass as license regrant or release approval.
+
+name: 2F-APP-45 S04 只读符号链接复测（Mode A）
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: 复测模式（固定为仅双封存件的 mode-a）
+        required: true
+        type: choice
+        default: mode-a
+        options:
+          - mode-a
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  s04-symlink-readonly-probe:
+    name: Windows 隔离环境 S04 符号链接只读复测（Mode A）
+    runs-on: windows-latest
+    timeout-minutes: 10
+    env:
+      PYTHONDONTWRITEBYTECODE: '1'
+      PYTHONUTF8: '1'
+      PROBE_DIR: scripts/audit/s04-symlink-probe
+      EXPECTED_CHECK_SHA256: 4A24253E43C18A42BC79C3E69E735356419D3802EDADACC94833A44812D39FEE
+      EXPECTED_TABLE_SHA256: DD512EFDDA9F39B7CBE7991C40D07DC440AB69CB6CEB8DCEA0443596D8D1E1A7
+    steps:
+      - name: 只读稀疏检出复测目录（无凭据持久化）
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+          sparse-checkout: |
+            scripts/audit/s04-symlink-probe
+          sparse-checkout-cone-mode: false
+
+      - name: 准备隔离 Python 3.10.13（不改系统权限/注册表/开发者模式）
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.10.13'
+
+      - name: 校验封存输入并运行 Mode A 只读符号链接探针与 C1-C4 拒绝验证
+        id: probe
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $probeDir = Join-Path $env:GITHUB_WORKSPACE $env:PROBE_DIR
+          $scriptPath = Join-Path $probeDir 's04_symlink_probe.py'
+          $checkPath = Join-Path $probeDir 'check.py'
+          $tablePath = Join-Path $probeDir 'generated.tsv'
+
+          $runId = [guid]::NewGuid().ToString('N')
+          $leaf = Join-Path $env:RUNNER_TEMP ("s04-trial-$runId")
+          $outDir = Join-Path $env:RUNNER_TEMP ("s04-out-$runId")
+          New-Item -ItemType Directory -Path $outDir -Force | Out-Null
+          $outJson = Join-Path $outDir 's04-symlink-result.json'
+
+          # 严禁在工作流中提权、修改注册表、启用开发者模式或更改本地安全策略。
+          python -I -B -S -X utf8 -u $scriptPath `
+            --leaf $leaf `
+            --check-script $checkPath `
+            --expected-check-sha256 $env:EXPECTED_CHECK_SHA256 `
+            --table $tablePath `
+            --expected-table-sha256 $env:EXPECTED_TABLE_SHA256 `
+            --out $outJson
+          $rc = $LASTEXITCODE
+
+          if (Test-Path -LiteralPath $outJson) {
+            $hash = (Get-FileHash -LiteralPath $outJson -Algorithm SHA256).Hash.ToUpperInvariant()
+            $sumsPath = Join-Path $outDir 'SHA256SUMS.txt'
+            [System.IO.File]::WriteAllText($sumsPath, "$hash  s04-symlink-result.json`n", (New-Object System.Text.UTF8Encoding($false)))
+          }
+
+          if ($rc -eq 3) {
+            Write-Output 'Runner 缺少文件符号链接权限（status=blocked_1314）；已按安全红线干净退出且未改任何系统设置。'
+            exit 3
+          }
+          if ($rc -ne 0) {
+            Write-Output "S04 只读复测未通过或输入预检失败（rc=$rc）。"
+            exit $rc
+          }
+          Write-Output 'S04 Mode A 只读复测全部通过（C1-C4 均拒绝且封存输入 SHA-256 100% 不变）。'
+
+      - name: 上传脱敏复测证据（7 天留存）
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: p2f-45-s04-mode-a-evidence
+          path: ${{ runner.temp }}/s04-out-*/*
+          if-no-files-found: warn
+          retention-days: 7

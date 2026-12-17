@@ -17,12 +17,17 @@ param(
     [Parameter(Mandatory = $true)][string]$InstallerOutputDirectory,
     [string]$NugetPackages,
     [string]$IsccPath,
-    [switch]$ModernOnly
+    [switch]$ModernOnly,
+    [string]$ReleaseEvidence = '',
+    [switch]$RequireFormalAcceptance,
+    [string]$MetadataOutputDirectory = ''
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'installer-components.ps1')
+. (Join-Path $PSScriptRoot 'distribution-notices.ps1')
 $includeClassic = -not $ModernOnly
+$isFormalMode = $RequireFormalAcceptance -or (-not [string]::IsNullOrWhiteSpace($ReleaseEvidence))
 
 $repo = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 $published = (Resolve-Path -LiteralPath $PublishedDirectory).Path.TrimEnd('\', '/')
@@ -38,27 +43,29 @@ function Copy-CleanFile([string]$Source, [string]$Destination) {
     Copy-Item -LiteralPath $Source -Destination $Destination -Force
 }
 
-$requiredExactFiles = @(
-    'Mda.App.exe', 'Mda.App.dll', 'Mda.App.deps.json',
-    'Mda.App.runtimeconfig.json', 'coreclr.dll', 'hostfxr.dll', 'hostpolicy.dll',
-    'System.Private.CoreLib.dll', 'Yukiori.Rendering.D3D12.dll', 'Yukiori.ViewOutput.D3D12.dll',
+function Test-CiExcludedPublishFile([string]$RelativePath) {
+    $fileName = [IO.Path]::GetFileName($RelativePath)
+    $component = Get-InstallerFileComponent $RelativePath
+    return $RelativePath -match '(^|/)(fixtures|tests|artifacts)(/|$)' -or
+        [IO.Path]::GetExtension($RelativePath) -ieq '.pdb' -or
+        $component -eq 'LooseClassicNative' -or
+        (-not $includeClassic -and $component -in @('ClassicRuntime', 'ClassicHost')) -or
+        (Test-ExcludedEditorBinary $fileName)
+}
+
+$publishInfo = Assert-SelfContainedWinX64Publish $published
+$deps = $publishInfo.Deps
+$runtime = $publishInfo.RuntimeConfig
+
+$requiredToolFiles = @(
     'tools/dxc/dxc.exe', 'tools/dxc/dxcompiler.dll', 'tools/dxc/dxil.dll',
     'tools/ffmpeg/ffmpeg.exe', 'tools/ffmpeg/ffprobe.exe',
     'tools/upscaling/installed.json'
 )
-foreach ($rel in $requiredExactFiles) {
+foreach ($rel in $requiredToolFiles) {
     $candidate = Join-Path $published $rel
     if (-not (Test-Path -LiteralPath $candidate -PathType Leaf)) {
         throw "自包含发布目录缺少必要组件：$rel"
-    }
-}
-
-$requiredNativeRidFiles = @('mmd_bullet.dll', 'mmd_bullet_soft.dll', 'mmd_mikktspace.dll')
-foreach ($name in $requiredNativeRidFiles) {
-    $candidate1 = Join-Path $published $name
-    $candidate2 = Join-Path $published ("runtimes/win-x64/native/" + $name)
-    if (-not (Test-Path -LiteralPath $candidate1 -PathType Leaf) -and -not (Test-Path -LiteralPath $candidate2 -PathType Leaf)) {
-        throw "自包含发布目录缺少必要原生库：$name"
     }
 }
 
@@ -66,7 +73,27 @@ $publishedFiles = @(Get-ChildItem -LiteralPath $published -Recurse -File)
 foreach ($file in $publishedFiles) {
     $null = Get-InstallerFileComponent ($file.FullName.Substring($published.Length + 1))
 }
-if ($includeClassic) { Assert-ClassicPayload $published $true }
+$classicReady = Get-ClassicRuntimeReadiness $published $includeClassic
+Assert-UpscalingCrtProvenance $published
+Assert-NativeBuildProvenance $published
+
+$releasePayloadIdentities = @()
+$acceptanceMode = 'ci-prerelease'
+if ($isFormalMode) {
+    if ([string]::IsNullOrWhiteSpace($ReleaseEvidence)) {
+        throw '正式发行安装包禁止使用 ci-prerelease 占位回执，必须传入经真机验收并绑定 payload.files 的 -ReleaseEvidence。'
+    }
+    $acceptanceObj = Assert-ReleaseAcceptanceEvidence $ReleaseEvidence
+    $releasePayloadIdentities = @(Assert-ReleasePayloadBinding -PublishedDir $published -BoundFiles @($acceptanceObj.payload.files) -ExcludePredicate { param($rel) Test-CiExcludedPublishFile $rel })
+    if ($includeClassic -and -not $classicReady) {
+        throw '正式发行安装包启用 Classic 组件时，classic-runtime.json 的 productionReady 必须为 true。'
+    }
+    $acceptanceMode = if ($acceptanceObj.PSObject.Properties.Match('mode').Count -gt 0 -and -not [string]::IsNullOrWhiteSpace([string]$acceptanceObj.mode)) {
+        ([string]$acceptanceObj.mode).Trim()
+    } else {
+        'formal'
+    }
+}
 
 & (Join-Path $PSScriptRoot 'verify-bundled-plugins.ps1') -AppDirectory $published -SkipRuntimeLoad
 
@@ -96,12 +123,7 @@ New-Item -ItemType Directory -Force -Path $payload | Out-Null
 $excluded = [Collections.Generic.List[string]]::new()
 foreach ($file in $publishedFiles) {
     $rel = $file.FullName.Substring($published.Length + 1).Replace('\', '/')
-    $component = Get-InstallerFileComponent $rel
-    if ($rel -match '(^|/)(fixtures|tests|artifacts)(/|$)' -or
-        $file.Extension -ieq '.pdb' -or
-        $component -eq 'LooseClassicNative' -or
-        (-not $includeClassic -and $component -in @('ClassicRuntime', 'ClassicHost')) -or
-        (Test-ExcludedEditorBinary $file.Name)) {
+    if (Test-CiExcludedPublishFile $rel) {
         $excluded.Add($rel)
         continue
     }
@@ -112,35 +134,22 @@ foreach ($file in $publishedFiles) {
 }
 
 Copy-CleanFile (Join-Path $repo 'tools/dxc/manifest.json') (Join-Path $payload 'tools/dxc/upstream-manifest.json')
-. (Join-Path $PSScriptRoot 'distribution-notices.ps1')
+Copy-CoreLegalAndFfmpegNotices `
+    -RepoRoot $repo `
+    -PublishedDir $published `
+    -PayloadDir $payload `
+    -MikuDanceStudioNotice $mikuDanceStudioNotice
 
-foreach ($doc in @('LICENSE', 'LICENSING.md', 'THIRD_PARTY_NOTICES.md', 'CHANGELOG.md')) {
-    $src = Join-Path $repo $doc
-    if (Test-Path -LiteralPath $src -PathType Leaf) {
-        Copy-CleanFile $src (Join-Path $payload $doc)
-    }
-}
-
-$sourceNotices = @(
-    'third_party/smaa/LICENSE.txt', 'third_party/fsr1/LICENSE.txt', 'third_party/fsr-api/LICENSE.md',
-    'third_party/xess-api/LICENSE.txt', 'third_party/saba/LICENCE.txt',
-    'third_party/nanoem-pmm/LICENSE.MIT', 'third_party/nanoem-pmm/LICENSE.md', 'third_party/nanoem-pmm/LICENSE.MPL',
-    'third_party/bullet-2.75/BulletLicense.txt', 'src/Yukiori.Physics.Bullet/GIMPACT-LICENSE-ZLIB.TXT',
-    'src/Yukiori.Formats/LICENSE.unicode.txt', $mikuDanceStudioNotice, 'src/Yukiori.Formats/Resources/README.md',
-    'src/Mda.App/Assets/Icons/LICENSE-Phosphor.txt', 'src/Mda.App/Assets/Icons/LICENSE-SukiUI.txt'
-)
-foreach ($rel in $sourceNotices) {
-    Copy-CleanFile (Join-Path $repo $rel) (Join-Path $payload ('licenses/source/' + $rel))
-}
-
-$deps = Get-Content -LiteralPath (Join-Path $published 'Mda.App.deps.json') -Raw -Encoding UTF8 | ConvertFrom-Json
 if (-not $NugetPackages) { $NugetPackages = $env:NUGET_PACKAGES }
 $null = Export-NuGetPackageNotices -Deps $deps -NugetPackages $NugetPackages -PayloadRoot $payload -RepoRoot $repo
-
-$runtimeNotices = @(Get-ChildItem -LiteralPath $published -File | Where-Object { $_.Name -match '^(LICENSE|THIRD-PARTY-NOTICES)(\.txt|\.md)?$' })
-foreach ($f in $runtimeNotices) {
-    Copy-CleanFile $f.FullName (Join-Path $payload ('licenses/dotnet-runtime/' + $f.Name))
-}
+$dotnetRuntimeCollection = Export-DotNetRuntimeNotices `
+    -Deps $deps `
+    -RuntimeConfig $runtime `
+    -NugetPackages $NugetPackages `
+    -PublishedRoot $published `
+    -PayloadRoot $payload `
+    -RepoRoot $repo `
+    -RequirePinnedPatch:$isFormalMode
 
 Assert-ClassicPayload $payload $includeClassic
 Assert-NuGetUpstreamNotices $payload $repo
@@ -153,22 +162,38 @@ $stagedFiles = @(Get-ChildItem -LiteralPath $payload -Recurse -File | Sort-Objec
     }
 })
 
-Write-JsonUtf8 ([ordered]@{
-    schemaVersion = 1
-    mode = 'ci-prerelease'
-    status = 'passed'
-    generatedUtc = [DateTime]::UtcNow.ToString('O')
-    commit = if ($env:GITHUB_SHA) { $env:GITHUB_SHA } else { '' }
-    payload = [ordered]@{ fileCount = $stagedFiles.Count }
-}) (Join-Path $payload 'release-acceptance.json')
+$payloadAcceptancePath = Join-Path $payload 'release-acceptance.json'
+if ($isFormalMode) {
+    Copy-CleanFile (Resolve-Path -LiteralPath $ReleaseEvidence).Path $payloadAcceptancePath
+    $null = @(Assert-ReleasePayloadBinding -PublishedDir $published -BoundFiles $releasePayloadIdentities -ExcludePredicate { param($rel) Test-CiExcludedPublishFile $rel })
+    foreach ($identity in $releasePayloadIdentities) {
+        if (Test-CiExcludedPublishFile $identity.path) { continue }
+        $boundPath = Join-Path $payload $identity.path
+        if (-not (Test-Path -LiteralPath $boundPath -PathType Leaf) -or
+            (Get-PackagingSha256 $boundPath) -ine $identity.sha256) {
+            throw "正式验收载荷在暂存期间发生变更：$($identity.path)"
+        }
+    }
+} else {
+    Write-JsonUtf8 ([ordered]@{
+        schemaVersion = 1
+        mode = 'ci-prerelease'
+        formalReleaseEligible = $false
+        status = 'passed'
+        generatedUtc = [DateTime]::UtcNow.ToString('O')
+        commit = if ($env:GITHUB_SHA) { $env:GITHUB_SHA } else { '' }
+        payload = [ordered]@{ fileCount = $stagedFiles.Count }
+    }) $payloadAcceptancePath
+}
 # Include the receipt itself in the installed payload identity, as in package-editor.
-$acceptance = Get-Item -LiteralPath (Join-Path $payload 'release-acceptance.json')
+$acceptance = Get-Item -LiteralPath $payloadAcceptancePath
 $stagedFiles += [ordered]@{
     path = $acceptance.Name
     bytes = $acceptance.Length
     sha256 = (Get-FileHash -LiteralPath $acceptance.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
 }
 
+$payloadManifestPath = Join-Path $payload 'package-manifest.json'
 Write-JsonUtf8 ([ordered]@{
     schemaVersion = 1
     product = 'MDA'
@@ -178,12 +203,14 @@ Write-JsonUtf8 ([ordered]@{
     installerCompiled = $true
     generatedUtc = [DateTime]::UtcNow.ToString('O')
     ffmpegLicense = 'GPL-3.0-or-later'
+    releaseEvidencePayloadBound = $isFormalMode
+    acceptanceMode = $acceptanceMode
     classicComponentIncluded = $includeClassic
-    classicProductionReady = $includeClassic
+    classicProductionReady = $classicReady
     bundledStylePlugins = @('mda.style.star-rail', 'mda.style.wuthering-waves', 'mda.style.endfield')
     excludedDevelopmentFiles = @($excluded)
     files = $stagedFiles
-}) (Join-Path $payload 'package-manifest.json')
+}) $payloadManifestPath
 
 if (-not $IsccPath) {
     $cmd = Get-Command ISCC.exe -ErrorAction SilentlyContinue
@@ -211,5 +238,36 @@ $setupExe = Join-Path $installerOut "MDA-$Version-win-x64-setup.exe"
 if (-not (Test-Path -LiteralPath $setupExe -PathType Leaf)) {
     throw "未找到产出的安装程序：$setupExe"
 }
-$sizeMb = [math]::Round((Get-Item -LiteralPath $setupExe).Length / 1MB, 2)
+
+$metaOut = if ([string]::IsNullOrWhiteSpace($MetadataOutputDirectory)) {
+    $installerOut
+} else {
+    New-Item -ItemType Directory -Force -Path $MetadataOutputDirectory | Out-Null
+    (Resolve-Path -LiteralPath $MetadataOutputDirectory).Path
+}
+$sidecarAcceptance = Join-Path $metaOut 'release-acceptance.json'
+$sidecarManifest = Join-Path $metaOut 'package-manifest.json'
+Copy-CleanFile $payloadAcceptancePath $sidecarAcceptance
+Copy-CleanFile $payloadManifestPath $sidecarManifest
+
+$installerItem = Get-Item -LiteralPath $setupExe
+$installerMeta = [ordered]@{
+    schemaVersion = 1
+    installerFile = $installerItem.Name
+    installerSha256 = Get-PackagingSha256 $setupExe
+    installerBytes = [long]$installerItem.Length
+    version = $Version
+    commit = if ($env:GITHUB_SHA) { $env:GITHUB_SHA } else { '' }
+    acceptanceMode = $acceptanceMode
+    acceptanceSha256 = Get-PackagingSha256 $sidecarAcceptance
+    packageManifestSha256 = Get-PackagingSha256 $sidecarManifest
+    classicComponentIncluded = $includeClassic
+    classicProductionReady = $classicReady
+    runtimePackVersion = [string]$dotnetRuntimeCollection.runtimePackVersion
+    runtimePackPinMatched = [bool]$dotnetRuntimeCollection.pinMatched
+    sdkRootContaminationBlocked = [bool]$dotnetRuntimeCollection.sdkRootContaminationBlocked
+}
+Write-JsonUtf8 $installerMeta (Join-Path $metaOut 'installer-meta.json')
+
+$sizeMb = [math]::Round($installerItem.Length / 1MB, 2)
 Write-Output "安装包编译完成：$setupExe（$sizeMb MB）"

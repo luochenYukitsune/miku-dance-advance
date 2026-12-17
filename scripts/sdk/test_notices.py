@@ -30,9 +30,12 @@ GIMPACT = "src/Yukiori.Physics.Bullet/GIMPACT-LICENSE-ZLIB.TXT"
 SMAA = "third_party/smaa/LICENSE.txt"
 FSR1 = "third_party/fsr1/LICENSE.txt"
 FSR_API = "third_party/fsr-api/LICENSE.md"
+FSR_API_3P = "third_party/fsr-api/3rdpartynotice.md"
 XESS_API = "third_party/xess-api/LICENSE.txt"
+XESS_API_3P = "third_party/xess-api/third-party-programs.txt"
 LINKS = {"Application": [SABA], "Formats": [SABA], "Physics": [SABA], "Animation": [SABA, BABYLON],
-         "Physics.Bullet": [CREDITS, GIMPACT], "Rendering.D3D12": [SMAA, FSR1, FSR_API, XESS_API]}
+         "Physics.Bullet": [CREDITS, GIMPACT],
+         "Rendering.D3D12": [SMAA, FSR1, FSR_API, FSR_API_3P, XESS_API, XESS_API_3P]}
 
 
 class NoticeTests(unittest.TestCase):
@@ -91,7 +94,8 @@ class NoticeTests(unittest.TestCase):
 
     def test_nested_duplicate_entries_compare_every_copy(self):
         for part, path in (("Formats", SABA), ("Animation", BABYLON), ("Physics.Bullet", CREDITS),
-                           ("Physics.Bullet", GIMPACT), ("Rendering.D3D12", FSR1), ("Rendering.D3D12", FSR_API)):
+                           ("Physics.Bullet", GIMPACT), ("Rendering.D3D12", FSR1), ("Rendering.D3D12", FSR_API),
+                           ("Rendering.D3D12", FSR_API_3P), ("Rendering.D3D12", XESS_API_3P)):
             data = (ROOT / path).read_bytes()
             for pair in ((data, data), (data, b"wrong"), (b"wrong", data)):
                 with self.subTest(part=part, identical=pair[0] == pair[1]):
@@ -105,7 +109,7 @@ class NoticeTests(unittest.TestCase):
                             collect_notices(self.feed, [key])
 
     def test_unselected_links_do_not_ship(self):
-        for path in (SMAA, FSR1, FSR_API, XESS_API, CREDITS, GIMPACT,
+        for path in (SMAA, FSR1, FSR_API, FSR_API_3P, XESS_API, XESS_API_3P, CREDITS, GIMPACT,
                      "native/Mmd.Modern.Mikktspace/LICENSE.MikkTSpace.txt"):
             key = self.package("Core", self.files, [(path, (ROOT / path).read_bytes())])
             with self.assertRaisesRegex(RuntimeError, "unexpected notice"):
@@ -116,7 +120,7 @@ class NoticeTests(unittest.TestCase):
                 collect_notices(self.feed, [key])
 
     def test_rendering_d3d12_ships_fsr1_and_vendor_api_notices(self):
-        expected_links = (SMAA, FSR1, FSR_API, XESS_API)
+        expected_links = (SMAA, FSR1, FSR_API, FSR_API_3P, XESS_API, XESS_API_3P)
         key = self.package("Rendering.D3D12", self.files)
         notices = collect_notices(self.feed, [key])
         for path in expected_links:

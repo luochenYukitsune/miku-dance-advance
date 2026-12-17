@@ -143,6 +143,7 @@ internal sealed partial class EditorAboutWindow : Window
             || filename.StartsWith("LICENCE", StringComparison.OrdinalIgnoreCase)
             || filename.StartsWith("COPYING", StringComparison.OrdinalIgnoreCase)
             || filename.StartsWith("GIMPACT-LICENSE-", StringComparison.OrdinalIgnoreCase) && extension == ".txt"
+            || filename.StartsWith("third-party-", StringComparison.OrdinalIgnoreCase) && extension is ".txt" or ".md"
             || filename.Contains("NOTICE", StringComparison.OrdinalIgnoreCase) && extension is ".txt" or ".md" or "");
     }
 

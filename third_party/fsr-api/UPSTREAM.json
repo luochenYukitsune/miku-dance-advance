@@ -7,6 +7,12 @@
     "path": "LICENSE.md",
     "sha256": "6757f2fec461238da6f84f83536ec195e8c036b1773a06f6f34301b9ed8c0963"
   },
+  "thirdPartyNoticeDocument": {
+    "source": "3rdpartynotice.md",
+    "path": "3rdpartynotice.md",
+    "bytes": 2441,
+    "sha256": "94401a90486d1b53b528bb7f845a7b8daf7227b60eb7c0fc3b8c5571ba202a27"
+  },
   "headers": [
     {
       "path": "Kits/FidelityFX/api/include/ffx_api_types.h",

@@ -35,17 +35,21 @@ if (-not [string]::IsNullOrWhiteSpace($Version)) {
 }
 $repo = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 . (Join-Path $PSScriptRoot 'ci-cache-helpers.ps1')
+. (Join-Path $PSScriptRoot 'packaging-common.ps1')
 & (Join-Path $PSScriptRoot 'ci-bullet.ps1') -OutputDirectory "$work/native"
 Invoke-CachedMikktspaceBuild -RepoRoot $repo -OutputDirectory "$work/native/mikk" -BuildDirectory "$work/mikk-build"
 dotnet restore src/Mda.App/Mda.App.csproj --locked-mode
 if ($LASTEXITCODE) { throw 'Windows locked restore failed.' }
 dotnet publish src/Mda.App -c Release -r win-x64 --self-contained true -o $output -p:PublishReadyToRun=false -p:PublishSingleFile=false "-p:BulletNativeLibrary=$work/native/rigid/mmd_bullet.dll" "-p:SoftBodyNativeLibrary=$work/native/soft/mmd_bullet_soft.dll" "-p:MikktspaceNativeLibrary=$work/native/mikk/mmd_mikktspace.dll" @publishVersionArgs
 if ($LASTEXITCODE) { throw 'Windows publish failed.' }
+Copy-NativeBuildProvenance -WorkNativeDirectory "$work/native" -OutputDirectory $output
+Assert-NativeBuildProvenance $output
 & (Join-Path $PSScriptRoot 'verify-bundled-plugins.ps1') -AppDirectory $output -WorkDirectory "$work/plugin-probe" -ExpectedVersion $normalizedVersion
 ./scripts/fetch-ffmpeg.ps1 -Destination "$work/ffmpeg"
 New-Item -ItemType Directory -Path "$output/tools/ffmpeg","$output/licenses/FFmpeg" -Force | Out-Null
 Copy-Item "$work/ffmpeg/bin/*" "$output/tools/ffmpeg"
-Copy-Item "$work/ffmpeg/LICENSE","$work/ffmpeg/manifest.json" "$output/licenses/FFmpeg"
+Copy-Item "$work/ffmpeg/LICENSE" "$output/licenses/FFmpeg/COPYING.GPLv3"
+Copy-Item "$work/ffmpeg/manifest.json" "$output/licenses/FFmpeg/manifest.json"
 . (Join-Path $PSScriptRoot 'distribution-notices.ps1')
 if (-not (Restore-CachedDxcDistribution -CacheDirectory $env:MDA_DXC_CACHE_DIR -Destination "$output/tools/dxc")) {
     $pin = Get-Content tools/dxc/manifest.json -Raw | ConvertFrom-Json

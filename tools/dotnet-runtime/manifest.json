@@ -1,0 +1,32 @@
+{
+  "schemaVersion": 1,
+  "license": "MPL-2.0",
+  "purpose": "Authoritative pin for the self-contained Microsoft.NETCore.App.Runtime.win-x64 runtimepack license/notice files and blocked SDK-root contamination digests.",
+  "sdkVersion": "10.0.102",
+  "runtimePackId": "Microsoft.NETCore.App.Runtime.win-x64",
+  "runtimePackVersion": "10.0.2",
+  "upstreamRepository": "https://github.com/dotnet/dotnet",
+  "upstreamCommit": "44525024595742ebe09023abe709df51de65009b",
+  "expectedLicenseExpression": "MIT",
+  "files": {
+    "LICENSE.TXT": {
+      "bytes": 1139,
+      "sha256": "d7a68596ab69b06f51ca278a6545148e4269a9381c26d597c13df5d88e08cf5b",
+      "requiredMarkers": [
+        "The MIT License (MIT)",
+        ".NET Foundation and Contributors"
+      ],
+      "forbiddenMarkers": [
+        "MICROSOFT SOFTWARE LICENSE TERMS"
+      ]
+    },
+    "THIRD-PARTY-NOTICES.TXT": {
+      "bytes": 78041,
+      "sha256": "6d15e10a101c6bfff2ab4429ed061bf76c456fc4b23ad6b03e0d0f8377148a21"
+    }
+  },
+  "blockedSdkRootDigests": [
+    "7f6839a61ce892b79c6549e2dc5a81fdbd240a0b260f8881216b45b7fda8b45d",
+    "deb4427a295e1ed474b0d81c5a0d972c1b550b9a715cda939cdfa9236b1b418f"
+  ]
+}

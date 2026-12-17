@@ -7,5 +7,8 @@
     "runtimeBundled":  false,
     "runtimeSha256":  "251659dd84a3e84de67c886a4186e01f3eca49b00641906fe38bb6b807e5d5b7",
     "licenseSha256":  "784be42c39a4a4d03cf85d88e15e59d75828fca773ce45b8dbfffbd7eaf208df",
+    "thirdPartyNoticeFile":  "third-party-programs.txt",
+    "thirdPartyNoticeBytes":  35788,
+    "thirdPartyNoticeSha256":  "e8d8899dbfc4de0e8ca25560be9358e03c1405d7c956d20a1838c3c709b9b51c",
     "implementation":  "Independently authored C# ABI and GPU representation conversion; user explicitly supplies the official libxess.dll; no Intel upscaling implementation source copied."
 }
