@@ -1,0 +1,809 @@
+// Copyright (c) 2026 luochen Yukitsune.
+// SPDX-License-Identifier: MPL-2.0
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+using System.Buffers.Binary;
+using System.Text;
+using System.Text.Json.Nodes;
+using Yukiori.Formats.Gltf;
+using Yukiori.Formats.Vrm;
+using Xunit;
+
+namespace Yukiori.Formats.Tests;
+
+public sealed class GltfVrmRoundtripTests
+{
+    private static readonly byte[] MinimalPngBytes =
+    [
+        0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
+        0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52,
+        0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+        0x08, 0x02, 0x00, 0x00, 0x00, 0x90, 0x77, 0x53,
+        0xDE,
+    ];
+
+    [Fact]
+    public void SyntheticRichGlbRoundtripPreservesPrimitivesSkinMorphsTexturesAndUnknownExtensions()
+    {
+        (byte[] rawGlb, float[] expectedPositions, float[] expectedMorphDelta, ushort[] expectedIndices, float[] expectedIbm) =
+            BuildIndependentRichGlb();
+
+        GltfDocument loaded = GltfReader.Read(rawGlb);
+        AssertRichDocumentValues(loaded, expectedPositions, expectedMorphDelta, expectedIndices, expectedIbm);
+
+        using MemoryStream output = new();
+        output.WriteByte(0xAB); // Verify writer respects caller stream position and leaves stream open.
+        GltfWriter.WriteGlb(output, loaded);
+        Assert.True(output.CanWrite);
+
+        byte[] writtenBytes = output.ToArray();
+        Assert.Equal(0xAB, writtenBytes[0]);
+
+        GltfDocument reloaded = GltfReader.Read(writtenBytes.AsMemory(1));
+        AssertRichDocumentValues(reloaded, expectedPositions, expectedMorphDelta, expectedIndices, expectedIbm);
+    }
+
+    [Fact]
+    public void StandaloneGltfJsonWithDataUriRoundtripsLosslessly()
+    {
+        (byte[] rawGlb, float[] expectedPositions, float[] expectedMorphDelta, ushort[] expectedIndices, float[] expectedIbm) =
+            BuildIndependentRichGlb();
+
+        GltfDocument loaded = GltfReader.Read(rawGlb);
+        byte[] jsonBytes = GltfWriter.ToJsonBytes(loaded, new GltfWriteOptions
+        {
+            Format = GltfContainerFormat.Json,
+            WriteIndented = true,
+            EmbedBinaryAsDataUri = true,
+        });
+
+        string jsonText = Encoding.UTF8.GetString(jsonBytes);
+        Assert.Contains("data:application/octet-stream;base64,", jsonText, StringComparison.Ordinal);
+        Assert.Contains("EXT_custom_studio_meta", jsonText, StringComparison.Ordinal);
+
+        using MemoryStream jsonStream = new(jsonBytes);
+        GltfDocument fromJson = GltfReader.ReadJson(jsonStream);
+        AssertRichDocumentValues(fromJson, expectedPositions, expectedMorphDelta, expectedIndices, expectedIbm, expectExtraGlbChunk: false);
+    }
+
+    [Fact]
+    public void SparseAccessorAndMatrixColumnAlignmentMatchSpec()
+    {
+        // Build a buffer with:
+        // 0..15:  2 MAT2 UNSIGNED_BYTE elements (each column is 2 bytes padded to 4 -> 8 bytes per MAT2, total 16 bytes)
+        // 16..19: 2 sparse indices (UNSIGNED_SHORT: [1, 3])
+        // 20..43: 2 sparse VEC3 FLOAT override values
+        byte[] bin = new byte[44];
+        // Matrix 0: col0=[1,2], pad=[0,0], col1=[3,4], pad=[0,0]
+        bin[0] = 1; bin[1] = 2; bin[4] = 3; bin[5] = 4;
+        // Matrix 1: col0=[5,6], pad=[0,0], col1=[7,8], pad=[0,0]
+        bin[8] = 5; bin[9] = 6; bin[12] = 7; bin[13] = 8;
+
+        BinaryPrimitives.WriteUInt16LittleEndian(bin.AsSpan(16, 2), 1);
+        BinaryPrimitives.WriteUInt16LittleEndian(bin.AsSpan(18, 2), 3);
+        WriteFloats(bin.AsSpan(20, 24), [1.5f, -2.5f, 3.0f, 4.0f, 5.25f, -6.75f]);
+
+        string json = """
+        {
+          "asset": { "version": "2.0" },
+          "buffers": [ { "byteLength": 44 } ],
+          "bufferViews": [
+            { "buffer": 0, "byteOffset": 0, "byteLength": 16 },
+            { "buffer": 0, "byteOffset": 16, "byteLength": 4 },
+            { "buffer": 0, "byteOffset": 20, "byteLength": 24 }
+          ],
+          "accessors": [
+            { "bufferView": 0, "componentType": 5121, "count": 2, "type": "MAT2" },
+            {
+              "componentType": 5126,
+              "count": 4,
+              "type": "VEC3",
+              "sparse": {
+                "count": 2,
+                "indices": { "bufferView": 1, "componentType": 5123 },
+                "values": { "bufferView": 2 }
+              }
+            }
+          ]
+        }
+        """;
+
+        byte[] glb = AssembleRawGlb(json, bin);
+        GltfDocument doc = GltfReader.Read(glb);
+
+        int[] matrices = doc.ReadAccessorAsIntArray(0);
+        Assert.Equal([1, 2, 3, 4, 5, 6, 7, 8], matrices);
+
+        float[] sparseVecs = doc.ReadAccessorAsFloatArray(1);
+        Assert.Equal([0f, 0f, 0f, 1.5f, -2.5f, 3.0f, 0f, 0f, 0f, 4.0f, 5.25f, -6.75f], sparseVecs);
+
+        // Roundtrip and re-verify
+        GltfDocument reloaded = GltfReader.Read(GltfWriter.ToGlbBytes(doc));
+        Assert.Equal(matrices, reloaded.ReadAccessorAsIntArray(0));
+        Assert.Equal(sparseVecs, reloaded.ReadAccessorAsFloatArray(1));
+    }
+
+    [Fact]
+    public void MalformedGlbHeadersAndChunksThrowInvalidDataException()
+    {
+        byte[] validGlb = AssembleRawGlb("""{"asset":{"version":"2.0"}}""", null);
+
+        // 1. Bad magic
+        byte[] badMagic = (byte[])validGlb.Clone();
+        badMagic[0] = (byte)'X';
+        Assert.Throws<InvalidDataException>(() => GltfReader.ReadGlb(new MemoryStream(badMagic)));
+
+        // 2. Unsupported GLB version 1
+        byte[] badVersion = (byte[])validGlb.Clone();
+        BinaryPrimitives.WriteUInt32LittleEndian(badVersion.AsSpan(4, 4), 1u);
+        Assert.Throws<InvalidDataException>(() => GltfReader.Read(badVersion));
+
+        // 3. Truncated GLB (declared length > actual bytes)
+        byte[] truncated = validGlb[..^4];
+        Assert.Throws<InvalidDataException>(() => GltfReader.Read(truncated));
+
+        // 4. Unaligned chunk length
+        byte[] unalignedChunk = new byte[12 + 8 + 8];
+        BinaryPrimitives.WriteUInt32LittleEndian(unalignedChunk.AsSpan(0, 4), GltfConstants.GlbMagic);
+        BinaryPrimitives.WriteUInt32LittleEndian(unalignedChunk.AsSpan(4, 4), 2u);
+        BinaryPrimitives.WriteUInt32LittleEndian(unalignedChunk.AsSpan(8, 4), (uint)unalignedChunk.Length);
+        BinaryPrimitives.WriteUInt32LittleEndian(unalignedChunk.AsSpan(12, 4), 5u); // not 4-byte aligned
+        BinaryPrimitives.WriteUInt32LittleEndian(unalignedChunk.AsSpan(16, 4), GltfConstants.GlbJsonChunkType);
+        Assert.Throws<InvalidDataException>(() => GltfReader.Read(unalignedChunk));
+
+        // 5. uint32 chunkLength overflow attack (0xFFFFFFFC + offset wraps in 32-bit math)
+        byte[] overflowChunk = (byte[])validGlb.Clone();
+        BinaryPrimitives.WriteUInt32LittleEndian(overflowChunk.AsSpan(12, 4), 0xFFFFFFFCu);
+        Assert.Throws<InvalidDataException>(() => GltfReader.Read(overflowChunk));
+
+        // 6. First chunk is BIN instead of JSON
+        byte[] binFirst = (byte[])validGlb.Clone();
+        BinaryPrimitives.WriteUInt32LittleEndian(binFirst.AsSpan(16, 4), GltfConstants.GlbBinChunkType);
+        Assert.Throws<InvalidDataException>(() => GltfReader.Read(binFirst));
+
+        // 7. Exceeds MaxInputBytes budget
+        Assert.Throws<InvalidDataException>(() => GltfReader.Read(validGlb, new GltfReadOptions { MaxInputBytes = 16 }));
+
+        // 8. Exceeds MaxJsonBytes budget
+        Assert.Throws<InvalidDataException>(() => GltfReader.Read(validGlb, new GltfReadOptions { MaxJsonBytes = 8 }));
+    }
+
+    [Theory]
+    [InlineData("""{"asset":{"version":"2.0"},"buffers":[{"byteLength":16}],"bufferViews":[{"buffer":0,"byteOffset":12,"byteLength":8}]}""")]
+    [InlineData("""{"asset":{"version":"2.0"},"buffers":[{"byteLength":16}],"bufferViews":[{"buffer":0,"byteOffset":2147483640,"byteLength":16}]}""")]
+    [InlineData("""{"asset":{"version":"2.0"},"buffers":[{"byteLength":16}],"bufferViews":[{"buffer":0,"byteOffset":0,"byteLength":16}],"accessors":[{"bufferView":0,"byteOffset":0,"componentType":5126,"count":2,"type":"VEC3"}]}""")]
+    [InlineData("""{"asset":{"version":"2.0"},"buffers":[{"byteLength":16}],"bufferViews":[{"buffer":0,"byteOffset":0,"byteLength":16}],"accessors":[{"bufferView":0,"byteOffset":2,"componentType":5126,"count":1,"type":"SCALAR"}]}""")]
+    [InlineData("""{"asset":{"version":"2.0"},"buffers":[{"byteLength":16}],"bufferViews":[{"buffer":0,"byteOffset":0,"byteLength":16,"byteStride":8}],"accessors":[{"bufferView":0,"byteOffset":0,"componentType":5126,"count":1,"type":"VEC3"}]}""")]
+    [InlineData("""{"asset":{"version":"2.0"},"buffers":[{"byteLength":16}],"bufferViews":[{"buffer":0,"byteOffset":0,"byteLength":16}],"accessors":[{"bufferView":0,"byteOffset":0,"componentType":5121,"count":3,"type":"MAT2"}]}""")]
+    [InlineData("""{"asset":{"version":"2.0"},"nodes":[{"children":[1]},{"children":[0]}]}""")]
+    [InlineData("""{"asset":{"version":"2.0"},"buffers":[{"byteLength":1048576}]}""")]
+    public void OutOfBoundsOverflowMisalignedCyclicOrOversizedBufferThrowsInvalidDataException(string json)
+    {
+        byte[] bin = new byte[16];
+        byte[] glb = json.Contains("1048576", StringComparison.Ordinal)
+            ? Encoding.UTF8.GetBytes(json)
+            : AssembleRawGlb(json, bin);
+
+        GltfReadOptions options = new() { MaxBufferBytes = 4096 };
+        Assert.Throws<InvalidDataException>(() => GltfReader.Read(glb, options));
+    }
+
+    [Fact]
+    public void Vrm0ExtensionParsingRoundtripAndPreWriteLossClassification()
+    {
+        (byte[] glb, _, _, _, _) = BuildIndependentRichGlb(vrmVariant: "vrm0");
+
+        GltfDocument doc = GltfReader.Read(glb);
+        Assert.True(VrmMetadataReader.TryRead(doc, out VrmDocumentMetadata? vrm));
+        Assert.NotNull(vrm);
+        Assert.Equal(VrmSpecVersion.Vrm0, vrm.SpecVersion);
+        Assert.Equal("0.0", vrm.RawSpecVersion);
+        Assert.Equal("SyntheticVrm0Avatar", vrm.Meta.Title);
+        Assert.Equal(["UnitTestAuthor"], vrm.Meta.Authors);
+        Assert.Equal("OnlyAuthor", vrm.Meta.AvatarPermission);
+        Assert.False(vrm.Meta.AllowExcessivelyViolentUsage);
+        Assert.True(vrm.Meta.AllowExcessivelySexualUsage);
+        Assert.Equal("Disallow", vrm.Meta.CommercialUsage);
+        Assert.Equal("CC0", vrm.Meta.LicenseName);
+        Assert.Equal(0, vrm.Meta.ThumbnailTextureIndex);
+
+        Assert.NotNull(vrm.Humanoid);
+        Assert.Equal(2, vrm.Humanoid.HumanBones.Count);
+        Assert.Equal(0, vrm.Humanoid.HumanBones["hips"].NodeIndex);
+        Assert.Equal(1, vrm.Humanoid.HumanBones["head"].NodeIndex);
+
+        Assert.Single(vrm.Expressions);
+        VrmExpressionInfo joy = vrm.Expressions[0];
+        Assert.Equal("Joy", joy.Name);
+        Assert.Equal("joy", joy.PresetName);
+        Assert.True(joy.IsPreset);
+        Assert.Single(joy.MorphTargetBinds);
+        Assert.Equal(50.0f, joy.MorphTargetBinds[0].RawWeight);
+        Assert.Equal(0.5f, joy.MorphTargetBinds[0].NormalizedWeight, 5);
+        Assert.Single(joy.MaterialColorBinds);
+
+        Assert.Single(vrm.MtoonMaterials);
+        Assert.Equal("VRM/MToon", vrm.MtoonMaterials[0].ShaderName);
+        Assert.Equal("worldCoordinates", vrm.MtoonMaterials[0].OutlineWidthMode);
+        Assert.True(vrm.MtoonMaterials[0].HasUvAnimation);
+
+        Assert.NotNull(vrm.SpringBone);
+        Assert.Single(vrm.SpringBone.Colliders);
+        Assert.Single(vrm.SpringBone.Springs);
+        Assert.Equal(0.75f, vrm.SpringBone.Springs[0].Joints[0].Stiffness, 5);
+
+        Assert.NotNull(vrm.FirstPerson);
+        Assert.NotNull(vrm.LookAt);
+        Assert.Contains("EXT_custom_studio_meta", vrm.UnknownExtensions);
+
+        // Verify GLB roundtrip preserves VRM 0.x payload faithfully.
+        GltfDocument reloaded = GltfReader.Read(GltfWriter.ToGlbBytes(doc));
+        VrmDocumentMetadata reloadedVrm = VrmMetadataReader.Read(reloaded);
+        Assert.Equal(vrm.Meta.Title, reloadedVrm.Meta.Title);
+        Assert.Equal(vrm.Expressions[0].MorphTargetBinds[0].NormalizedWeight, reloadedVrm.Expressions[0].MorphTargetBinds[0].NormalizedWeight, 5);
+
+        // Pre-write loss classification for PMX covers all four severity tiers.
+        VrmPreWriteLossReport pmxReport = VrmMetadataReader.EvaluatePreWriteLoss(doc, vrm, VrmConversionTarget.Pmx);
+        Assert.Equal(VrmSpecVersion.Vrm0, pmxReport.SourceVersion);
+        Assert.Equal(VrmConversionTarget.Pmx, pmxReport.Target);
+        Assert.Contains(pmxReport.Items, i => i.Code == "VRM_EXPRESSION_MORPH_BIND" && i.Severity == VrmConversionLossSeverity.Preserved);
+        Assert.Contains(pmxReport.Items, i => i.Code == "VRM_MTOON_SHADER" && i.Severity == VrmConversionLossSeverity.Approximated);
+        Assert.Contains(pmxReport.Items, i => i.Code == "VRM_SPRING_BONE" && i.Severity == VrmConversionLossSeverity.Approximated);
+        Assert.Contains(pmxReport.Items, i => i.Code == "VRM_EXPRESSION_MATERIAL_BIND" && i.Severity == VrmConversionLossSeverity.Truncated);
+        Assert.Contains(pmxReport.Items, i => i.Code == "VRM_META_RIGHTS" && i.Severity == VrmConversionLossSeverity.Lost);
+        Assert.Contains(pmxReport.Items, i => i.Code == "VRM_MTOON_UV_ANIMATION" && i.Severity == VrmConversionLossSeverity.Lost);
+        Assert.Contains(pmxReport.Items, i => i.Code == "VRM_UNKNOWN_EXTENSION" && i.Severity == VrmConversionLossSeverity.Lost);
+        Assert.True(pmxReport.HasApproximation && pmxReport.HasTruncation && pmxReport.HasLoss);
+    }
+
+    [Fact]
+    public void Vrm1ExtensionParsingRoundtripAndPreWriteLossClassification()
+    {
+        (byte[] glb, _, _, _, _) = BuildIndependentRichGlb(vrmVariant: "vrm1");
+
+        GltfDocument doc = GltfReader.Read(glb);
+        VrmDocumentMetadata vrm = VrmMetadataReader.Read(doc);
+
+        Assert.Equal(VrmSpecVersion.Vrm1, vrm.SpecVersion);
+        Assert.Equal("1.0", vrm.RawSpecVersion);
+        Assert.Equal("SyntheticVrm1Avatar", vrm.Meta.Title);
+        Assert.Equal(["AuthorA", "AuthorB"], vrm.Meta.Authors);
+        Assert.Equal("https://vrm.dev/licenses/1.0/", vrm.Meta.LicenseUrl);
+        Assert.Equal("onlyAuthor", vrm.Meta.AvatarPermission);
+        Assert.Equal("personalNonProfit", vrm.Meta.CommercialUsage);
+        Assert.Equal("required", vrm.Meta.CreditNotation);
+        Assert.False(vrm.Meta.AllowRedistribution);
+        Assert.Equal("prohibited", vrm.Meta.Modification);
+        Assert.Equal(0, vrm.Meta.ThumbnailImageIndex);
+
+        Assert.NotNull(vrm.Humanoid);
+        Assert.Equal(0, vrm.Humanoid.HumanBones["hips"].NodeIndex);
+        Assert.Equal(1, vrm.Humanoid.HumanBones["head"].NodeIndex);
+
+        Assert.Equal(2, vrm.Expressions.Count);
+        VrmExpressionInfo happy = Assert.Single(vrm.Expressions, e => e.Name == "happy");
+        Assert.True(happy.IsPreset);
+        Assert.Equal("block", happy.OverrideBlink);
+        Assert.Single(happy.MorphTargetBinds);
+        Assert.Equal(0.8f, happy.MorphTargetBinds[0].NormalizedWeight, 5);
+        Assert.Single(happy.MaterialColorBinds);
+        Assert.Single(happy.TextureTransformBinds);
+
+        VrmExpressionInfo custom = Assert.Single(vrm.Expressions, e => e.Name == "winkCustom");
+        Assert.False(custom.IsPreset);
+        Assert.True(custom.IsBinary);
+
+        Assert.Single(vrm.MtoonMaterials);
+        VrmMtoonMaterialInfo mtoon = vrm.MtoonMaterials[0];
+        Assert.Equal("1.0", mtoon.SpecVersion);
+        Assert.Equal(0, mtoon.MaterialIndex);
+        Assert.Equal(0, mtoon.ShadeMultiplyTextureIndex);
+        Assert.Equal("worldCoordinates", mtoon.OutlineWidthMode);
+        Assert.Equal(0.015f, mtoon.OutlineWidthFactor!.Value, 5);
+        Assert.True(mtoon.HasUvAnimation);
+
+        Assert.NotNull(vrm.SpringBone);
+        Assert.Equal("1.0", vrm.SpringBone.SpecVersion);
+        Assert.Equal(2, vrm.SpringBone.Colliders.Count);
+        Assert.Contains(vrm.SpringBone.Colliders, c => c.ShapeType == "sphere");
+        Assert.Contains(vrm.SpringBone.Colliders, c => c.ShapeType == "capsule" && c.Tail is not null);
+        Assert.Single(vrm.SpringBone.ColliderGroups);
+        Assert.Single(vrm.SpringBone.Springs);
+
+        // Roundtrip GLB and re-parse VRM 1.0
+        GltfDocument reloaded = GltfReader.Read(GltfWriter.ToGlbBytes(doc));
+        VrmDocumentMetadata reloadedVrm = VrmMetadataReader.Read(reloaded);
+        Assert.Equal(VrmSpecVersion.Vrm1, reloadedVrm.SpecVersion);
+        Assert.Equal(2, reloadedVrm.SpringBone!.Colliders.Count);
+
+        // Evaluate pre-write loss for PMX, GltfStandard, and VRM 0.x downgrade (capsule truncation).
+        VrmPreWriteLossReport pmxReport = VrmMetadataReader.EvaluatePreWriteLoss(doc, vrm, VrmConversionTarget.Pmx);
+        Assert.Contains(pmxReport.Items, i => i.Code == "VRM_EXPRESSION_OVERRIDES" && i.Severity == VrmConversionLossSeverity.Lost);
+        Assert.Contains(pmxReport.Items, i => i.Code == "VRM_EXPRESSION_TEXTURE_TRANSFORM" && i.Severity == VrmConversionLossSeverity.Lost);
+        Assert.Contains(pmxReport.Items, i => i.Code == "VRM_EXPRESSION_MATERIAL_BIND" && i.Severity == VrmConversionLossSeverity.Truncated);
+
+        VrmPreWriteLossReport gltfReport = VrmMetadataReader.EvaluatePreWriteLoss(doc, vrm, VrmConversionTarget.GltfStandard);
+        Assert.Contains(gltfReport.Items, i => i.Code == "VRM_MTOON_SHADER" && i.Severity == VrmConversionLossSeverity.Lost);
+        Assert.Contains(gltfReport.Items, i => i.Code == "VRM_SPRING_BONE" && i.Severity == VrmConversionLossSeverity.Lost);
+        Assert.Contains(gltfReport.Items, i => i.Code == "VRM_UNKNOWN_EXTENSION" && i.Severity == VrmConversionLossSeverity.Preserved);
+
+        VrmPreWriteLossReport vrm0Downgrade = VrmMetadataReader.EvaluatePreWriteLoss(doc, vrm, VrmConversionTarget.Vrm0);
+        Assert.Contains(vrm0Downgrade.Items, i => i.Code == "VRM_SPRING_BONE" && i.Severity == VrmConversionLossSeverity.Truncated);
+    }
+
+    [Fact]
+    public void InvalidOrAbsentVrmExtensionsAreRejectedStrictly()
+    {
+        // 1. Plain glTF without VRM extension
+        GltfDocument plain = GltfReader.Read(AssembleRawGlb("""{"asset":{"version":"2.0"}}""", null));
+        Assert.False(VrmMetadataReader.TryRead(plain, out VrmDocumentMetadata? absent));
+        Assert.Null(absent);
+        Assert.Throws<InvalidDataException>(() => VrmMetadataReader.Read(plain));
+
+        // 2. Simultaneous VRM 0.x and VRM 1.0 root extensions
+        string dualJson = """
+        {
+          "asset": { "version": "2.0" },
+          "extensions": {
+            "VRM": { "specVersion": "0.0" },
+            "VRMC_vrm": { "specVersion": "1.0", "meta": { "name": "x", "licenseUrl": "https://vrm.dev/licenses/1.0/" }, "humanoid": { "humanBones": {} } }
+          }
+        }
+        """;
+        GltfDocument dual = GltfReader.Read(Encoding.UTF8.GetBytes(dualJson));
+        Assert.Throws<InvalidDataException>(() => VrmMetadataReader.Read(dual));
+
+        // 3. Out-of-range humanoid bone node index in VRM 1.0
+        string badBoneJson = """
+        {
+          "asset": { "version": "2.0" },
+          "nodes": [ { "name": "hips" } ],
+          "extensions": {
+            "VRMC_vrm": {
+              "specVersion": "1.0",
+              "meta": { "name": "bad", "licenseUrl": "https://vrm.dev/licenses/1.0/" },
+              "humanoid": { "humanBones": { "hips": { "node": 99 } } }
+            }
+          }
+        }
+        """;
+        GltfDocument badBone = GltfReader.Read(Encoding.UTF8.GetBytes(badBoneJson));
+        Assert.Throws<InvalidDataException>(() => VrmMetadataReader.Read(badBone));
+
+        // 4. Out-of-range springBone collider index in VRM 1.0
+        string badSpringJson = """
+        {
+          "asset": { "version": "2.0" },
+          "nodes": [ { "name": "hips" } ],
+          "extensions": {
+            "VRMC_vrm": {
+              "specVersion": "1.0",
+              "meta": { "name": "bad", "licenseUrl": "https://vrm.dev/licenses/1.0/" },
+              "humanoid": { "humanBones": { "hips": { "node": 0 } } }
+            },
+            "VRMC_springBone": {
+              "specVersion": "1.0",
+              "colliders": [],
+              "colliderGroups": [ { "name": "cg", "colliders": [ 0 ] } ],
+              "springs": []
+            }
+          }
+        }
+        """;
+        GltfDocument badSpring = GltfReader.Read(Encoding.UTF8.GetBytes(badSpringJson));
+        Assert.Throws<InvalidDataException>(() => VrmMetadataReader.Read(badSpring));
+    }
+
+    private static void AssertRichDocumentValues(
+        GltfDocument doc,
+        float[] expectedPositions,
+        float[] expectedMorphDelta,
+        ushort[] expectedIndices,
+        float[] expectedIbm,
+        bool expectExtraGlbChunk = true)
+    {
+        Assert.Equal("2.0", doc.Asset.Version);
+        Assert.Equal("Yukiori.Formats.Tests", doc.Asset.Generator);
+        Assert.Equal(0, doc.Scene);
+        Assert.Single(doc.Scenes);
+        Assert.Equal(3, doc.Nodes.Count);
+        Assert.Single(doc.Meshes);
+        Assert.Equal(2, doc.Meshes[0].Primitives.Count);
+        Assert.Equal(0, doc.Meshes[0].Primitives[0].Material);
+        Assert.Equal(1, doc.Meshes[0].Primitives[1].Material);
+        Assert.Single(doc.Meshes[0].Primitives[0].Targets);
+        Assert.Single(doc.Skins);
+        Assert.Equal([0, 1], doc.Skins[0].Joints);
+        Assert.Equal(2, doc.Materials.Count);
+        Assert.Single(doc.Textures);
+        Assert.Single(doc.Images);
+        Assert.Single(doc.Samplers);
+
+        Assert.Equal(expectedPositions, doc.ReadAccessorAsFloatArray(0));
+        Assert.Equal(expectedMorphDelta, doc.ReadAccessorAsFloatArray(1));
+        Assert.Equal(expectedIndices.Select(static x => (int)x).ToArray(), doc.ReadAccessorAsIntArray(2));
+        Assert.Equal(expectedIbm, doc.ReadAccessorAsFloatArray(5));
+
+        byte[] imgSlice = doc.GetBufferViewSlice(doc.Images[0].BufferView!.Value).ToArray();
+        Assert.Equal(MinimalPngBytes, imgSlice);
+
+        Assert.True(doc.Extensions.TryGetValue("EXT_custom_studio_meta", out JsonNode? rootExt));
+        Assert.Equal(42, rootExt!["revision"]!.GetValue<int>());
+        Assert.Equal("keep-me", doc.Extras!["tag"]!.GetValue<string>());
+        Assert.Equal(123, doc.AdditionalProperties["x_custom_root_flag"]!.GetValue<int>());
+        Assert.True(doc.Materials[1].Extensions.ContainsKey("EXT_custom_mat_hint"));
+
+        if (expectExtraGlbChunk)
+        {
+            GltfGlbChunk extra = Assert.Single(doc.AdditionalGlbChunks);
+            Assert.Equal(0x54534554u, extra.ChunkType); // "TEST"
+            Assert.Equal([1, 2, 3, 4], extra.Data);
+        }
+    }
+
+    private static (byte[] Glb, float[] Positions, float[] MorphDelta, ushort[] Indices, float[] Ibm) BuildIndependentRichGlb(string? vrmVariant = null)
+    {
+        float[] positions =
+        [
+            0.0f, 0.0f, 0.0f,
+            1.0f, 0.0f, 0.0f,
+            0.0f, 1.0f, 0.0f,
+        ];
+        float[] morphDelta =
+        [
+            0.0f, 0.1f, 0.0f,
+            0.0f, 0.2f, 0.0f,
+            0.0f, 0.3f, 0.0f,
+        ];
+        ushort[] indices = [0, 1, 2]; // 6 bytes, padded to 8
+        byte[] joints0 =
+        [
+            0, 1, 0, 0,
+            0, 1, 0, 0,
+            1, 0, 0, 0,
+        ]; // 12 bytes
+        float[] weights0 =
+        [
+            0.75f, 0.25f, 0.0f, 0.0f,
+            0.50f, 0.50f, 0.0f, 0.0f,
+            1.00f, 0.00f, 0.0f, 0.0f,
+        ]; // 48 bytes
+        float[] ibm =
+        [
+            1, 0, 0, 0,  0, 1, 0, 0,  0, 0, 1, 0,  0, 0, 0, 1,
+            1, 0, 0, 0,  0, 1, 0, 0,  0, 0, 1, 0,  0, -1, 0, 1,
+        ]; // 128 bytes
+
+        // Binary layout (all 4-byte aligned):
+        // 0..35:    positions (36)
+        // 36..71:   morphDelta (36)
+        // 72..77:   indices (6) + 2 pad -> 80
+        // 80..91:   joints0 (12)
+        // 92..139:  weights0 (48)
+        // 140..267: ibm (128)
+        // 268..300: png (33)
+        int totalBin = 268 + MinimalPngBytes.Length; // 301 (not 4-byte aligned on purpose to exercise BIN padding!)
+        byte[] bin = new byte[totalBin];
+        WriteFloats(bin.AsSpan(0, 36), positions);
+        WriteFloats(bin.AsSpan(36, 36), morphDelta);
+        for (int i = 0; i < indices.Length; i++)
+            BinaryPrimitives.WriteUInt16LittleEndian(bin.AsSpan(72 + (i * 2), 2), indices[i]);
+        joints0.CopyTo(bin.AsSpan(80, 12));
+        WriteFloats(bin.AsSpan(92, 48), weights0);
+        WriteFloats(bin.AsSpan(140, 128), ibm);
+        MinimalPngBytes.CopyTo(bin.AsSpan(268, MinimalPngBytes.Length));
+
+        string extraRootExtensions = vrmVariant switch
+        {
+            "vrm0" => """
+              ,
+              "VRM": {
+                "specVersion": "0.0",
+                "exporterVersion": "YukioriTest-0.0",
+                "meta": {
+                  "title": "SyntheticVrm0Avatar",
+                  "version": "1.0",
+                  "author": "UnitTestAuthor",
+                  "contactInformation": "test@example.invalid",
+                  "reference": "https://example.invalid/ref",
+                  "texture": 0,
+                  "allowedUserName": "OnlyAuthor",
+                  "violentUssageName": "Disallow",
+                  "sexualUssageName": "Allow",
+                  "commercialUssageName": "Disallow",
+                  "licenseName": "CC0"
+                },
+                "humanoid": {
+                  "humanBones": [
+                    { "bone": "hips", "node": 0, "useDefaultValues": true },
+                    { "bone": "head", "node": 1, "useDefaultValues": true }
+                  ]
+                },
+                "firstPerson": {
+                  "firstPersonBone": 1,
+                  "firstPersonBoneOffset": { "x": 0.0, "y": 0.06, "z": 0.0 },
+                  "meshAnnotations": [ { "mesh": 0, "firstPersonFlag": "Auto" } ],
+                  "lookAtTypeName": "Bone",
+                  "lookAtHorizontalInner": { "curve": [0,0,0,1,1,1,1,0], "xRange": 90, "yRange": 10 }
+                },
+                "blendShapeMaster": {
+                  "blendShapeGroups": [
+                    {
+                      "name": "Joy",
+                      "presetName": "joy",
+                      "isBinary": false,
+                      "binds": [ { "mesh": 0, "index": 0, "weight": 50.0 } ],
+                      "materialValues": [ { "materialName": "BodyMat", "propertyName": "_Color", "targetValue": [1, 0.8, 0.8, 1] } ]
+                    }
+                  ]
+                },
+                "secondaryAnimation": {
+                  "colliderGroups": [
+                    { "node": 1, "colliders": [ { "offset": { "x": 0, "y": 0.1, "z": 0 }, "radius": 0.12 } ] }
+                  ],
+                  "boneGroups": [
+                    {
+                      "comment": "HairChain",
+                      "stiffiness": 0.75,
+                      "gravityPower": 0.2,
+                      "gravityDir": { "x": 0, "y": -1, "z": 0 },
+                      "dragForce": 0.4,
+                      "center": 0,
+                      "hitRadius": 0.03,
+                      "bones": [ 1 ],
+                      "colliderGroups": [ 0 ]
+                    }
+                  ]
+                },
+                "materialProperties": [
+                  {
+                    "name": "BodyMat",
+                    "shader": "VRM/MToon",
+                    "renderQueue": 2000,
+                    "floatProperties": {
+                      "_ShadeShift": -0.1,
+                      "_ShadeToony": 0.9,
+                      "_OutlineWidthMode": 1,
+                      "_OutlineWidth": 0.2,
+                      "_UvAnimScrollX": 0.5
+                    },
+                    "vectorProperties": {
+                      "_ShadeColor": [0.8, 0.75, 0.85, 1.0],
+                      "_OutlineColor": [0.1, 0.1, 0.1, 1.0]
+                    },
+                    "textureProperties": {
+                      "_ShadeTexture": 0
+                    }
+                  }
+                ]
+              }
+            """,
+            "vrm1" => """
+              ,
+              "VRMC_vrm": {
+                "specVersion": "1.0",
+                "meta": {
+                  "name": "SyntheticVrm1Avatar",
+                  "version": "2.1",
+                  "authors": ["AuthorA", "AuthorB"],
+                  "copyrightInformation": "(c) Synthetic",
+                  "thumbnailImage": 0,
+                  "licenseUrl": "https://vrm.dev/licenses/1.0/",
+                  "avatarPermission": "onlyAuthor",
+                  "allowExcessivelyViolentUsage": false,
+                  "allowExcessivelySexualUsage": false,
+                  "commercialUsage": "personalNonProfit",
+                  "creditNotation": "required",
+                  "allowRedistribution": false,
+                  "modification": "prohibited"
+                },
+                "humanoid": {
+                  "humanBones": {
+                    "hips": { "node": 0 },
+                    "head": { "node": 1 }
+                  }
+                },
+                "firstPerson": {
+                  "meshAnnotations": [ { "node": 2, "type": "both" } ]
+                },
+                "lookAt": {
+                  "type": "bone",
+                  "offsetFromHeadBone": [0.0, 0.05, 0.0],
+                  "rangeMapHorizontalInner": { "inputMaxValue": 90.0, "outputScale": 10.0 }
+                },
+                "expressions": {
+                  "preset": {
+                    "happy": {
+                      "isBinary": false,
+                      "overrideBlink": "block",
+                      "morphTargetBinds": [ { "node": 2, "index": 0, "weight": 0.8 } ],
+                      "materialColorBinds": [ { "material": 0, "type": "color", "targetValue": [1.0, 0.9, 0.9, 1.0] } ],
+                      "textureTransformBinds": [ { "material": 0, "scale": [1.0, 1.0], "offset": [0.25, 0.0] } ]
+                    }
+                  },
+                  "custom": {
+                    "winkCustom": {
+                      "isBinary": true,
+                      "morphTargetBinds": [ { "node": 2, "index": 0, "weight": 1.0 } ]
+                    }
+                  }
+                }
+              },
+              "VRMC_springBone": {
+                "specVersion": "1.0",
+                "colliders": [
+                  { "node": 0, "shape": { "sphere": { "offset": [0.0, 0.1, 0.0], "radius": 0.15 } } },
+                  { "node": 1, "shape": { "capsule": { "offset": [0.0, 0.0, 0.0], "radius": 0.08, "tail": [0.0, 0.2, 0.0] } } }
+                ],
+                "colliderGroups": [
+                  { "name": "BodyColliders", "colliders": [0, 1] }
+                ],
+                "springs": [
+                  {
+                    "name": "HairSpring",
+                    "center": 0,
+                    "colliderGroups": [0],
+                    "joints": [
+                      { "node": 1, "hitRadius": 0.02, "stiffness": 1.2, "gravityPower": 0.3, "gravityDir": [0.0, -1.0, 0.0], "dragForce": 0.5 }
+                    ]
+                  }
+                ]
+              }
+            """,
+            _ => string.Empty,
+        };
+
+        string mat0Extensions = vrmVariant == "vrm1"
+            ? """
+              ,
+              "extensions": {
+                "VRMC_materials_mtoon": {
+                  "specVersion": "1.0",
+                  "transparentWithZWrite": false,
+                  "renderQueueOffsetNumber": 0,
+                  "shadeColorFactor": [0.85, 0.8, 0.9],
+                  "shadeMultiplyTexture": { "index": 0 },
+                  "shadingShiftFactor": -0.1,
+                  "shadingToonyFactor": 0.9,
+                  "outlineWidthMode": "worldCoordinates",
+                  "outlineWidthFactor": 0.015,
+                  "outlineColorFactor": [0.1, 0.1, 0.15],
+                  "uvAnimationScrollXSpeedFactor": 0.25
+                }
+              }
+            """
+            : string.Empty;
+
+        string json = $$"""
+        {
+          "asset": { "version": "2.0", "generator": "Yukiori.Formats.Tests" },
+          "scene": 0,
+          "scenes": [ { "name": "Main", "nodes": [0, 2] } ],
+          "nodes": [
+            { "name": "hips", "children": [1], "translation": [0.0, 1.0, 0.0] },
+            { "name": "head", "translation": [0.0, 0.5, 0.0] },
+            { "name": "avatarMesh", "mesh": 0, "skin": 0 }
+          ],
+          "meshes": [
+            {
+              "name": "Body",
+              "weights": [0.0],
+              "primitives": [
+                {
+                  "attributes": { "POSITION": 0, "JOINTS_0": 3, "WEIGHTS_0": 4 },
+                  "indices": 2,
+                  "material": 0,
+                  "targets": [ { "POSITION": 1 } ]
+                },
+                {
+                  "attributes": { "POSITION": 0 },
+                  "indices": 2,
+                  "material": 1
+                }
+              ]
+            }
+          ],
+          "skins": [
+            { "name": "Armature", "inverseBindMatrices": 5, "skeleton": 0, "joints": [0, 1] }
+          ],
+          "materials": [
+            {
+              "name": "BodyMat",
+              "pbrMetallicRoughness": {
+                "baseColorFactor": [1.0, 1.0, 1.0, 1.0],
+                "baseColorTexture": { "index": 0 },
+                "metallicFactor": 0.0,
+                "roughnessFactor": 0.8
+              }{{mat0Extensions}}
+            },
+            {
+              "name": "AccentMat",
+              "doubleSided": true,
+              "extensions": { "EXT_custom_mat_hint": { "outline": true } }
+            }
+          ],
+          "textures": [ { "sampler": 0, "source": 0 } ],
+          "samplers": [ { "magFilter": 9729, "minFilter": 9987 } ],
+          "images": [ { "name": "Tex0", "bufferView": 6, "mimeType": "image/png" } ],
+          "buffers": [ { "byteLength": {{totalBin}} } ],
+          "bufferViews": [
+            { "buffer": 0, "byteOffset": 0, "byteLength": 36, "target": 34962 },
+            { "buffer": 0, "byteOffset": 36, "byteLength": 36, "target": 34962 },
+            { "buffer": 0, "byteOffset": 72, "byteLength": 6, "target": 34963 },
+            { "buffer": 0, "byteOffset": 80, "byteLength": 12, "target": 34962 },
+            { "buffer": 0, "byteOffset": 92, "byteLength": 48, "target": 34962 },
+            { "buffer": 0, "byteOffset": 140, "byteLength": 128 },
+            { "buffer": 0, "byteOffset": 268, "byteLength": {{MinimalPngBytes.Length}} }
+          ],
+          "accessors": [
+            { "bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3", "min": [0, 0, 0], "max": [1, 1, 0] },
+            { "bufferView": 1, "componentType": 5126, "count": 3, "type": "VEC3" },
+            { "bufferView": 2, "componentType": 5123, "count": 3, "type": "SCALAR" },
+            { "bufferView": 3, "componentType": 5121, "count": 3, "type": "VEC4" },
+            { "bufferView": 4, "componentType": 5126, "count": 3, "type": "VEC4" },
+            { "bufferView": 5, "componentType": 5126, "count": 2, "type": "MAT4" }
+          ],
+          "extensions": {
+            "EXT_custom_studio_meta": { "revision": 42, "nested": { "flag": true } }{{extraRootExtensions}}
+          },
+          "extras": { "tag": "keep-me" },
+          "x_custom_root_flag": 123
+        }
+        """;
+
+        byte[] glb = AssembleRawGlb(json, bin, extraChunk: (0x54534554u, [1, 2, 3, 4]));
+        return (glb, positions, morphDelta, indices, ibm);
+    }
+
+    private static byte[] AssembleRawGlb(string json, byte[]? bin, (uint ChunkType, byte[] Data)? extraChunk = null)
+    {
+        byte[] jsonBytes = Encoding.UTF8.GetBytes(json);
+        int jsonPad = (4 - (jsonBytes.Length % 4)) % 4;
+        int jsonChunkLen = jsonBytes.Length + jsonPad;
+
+        int binPad = bin is null ? 0 : (4 - (bin.Length % 4)) % 4;
+        int binChunkLen = bin is null ? 0 : bin.Length + binPad;
+
+        int totalLen = 12 + 8 + jsonChunkLen + (bin is null ? 0 : 8 + binChunkLen) + (extraChunk is null ? 0 : 8 + extraChunk.Value.Data.Length);
+        using MemoryStream ms = new(totalLen);
+        Span<byte> hdr = stackalloc byte[12];
+        BinaryPrimitives.WriteUInt32LittleEndian(hdr[0..4], GltfConstants.GlbMagic);
+        BinaryPrimitives.WriteUInt32LittleEndian(hdr[4..8], 2u);
+        BinaryPrimitives.WriteUInt32LittleEndian(hdr[8..12], (uint)totalLen);
+        ms.Write(hdr);
+
+        Span<byte> chdr = stackalloc byte[8];
+        BinaryPrimitives.WriteUInt32LittleEndian(chdr[0..4], (uint)jsonChunkLen);
+        BinaryPrimitives.WriteUInt32LittleEndian(chdr[4..8], GltfConstants.GlbJsonChunkType);
+        ms.Write(chdr);
+        ms.Write(jsonBytes);
+        for (int i = 0; i < jsonPad; i++) ms.WriteByte(0x20);
+
+        if (bin is not null)
+        {
+            BinaryPrimitives.WriteUInt32LittleEndian(chdr[0..4], (uint)binChunkLen);
+            BinaryPrimitives.WriteUInt32LittleEndian(chdr[4..8], GltfConstants.GlbBinChunkType);
+            ms.Write(chdr);
+            ms.Write(bin);
+            for (int i = 0; i < binPad; i++) ms.WriteByte(0x00);
+        }
+
+        if (extraChunk is { } ec)
+        {
+            BinaryPrimitives.WriteUInt32LittleEndian(chdr[0..4], (uint)ec.Data.Length);
+            BinaryPrimitives.WriteUInt32LittleEndian(chdr[4..8], ec.ChunkType);
+            ms.Write(chdr);
+            ms.Write(ec.Data);
+        }
+
+        return ms.ToArray();
+    }
+
+    private static void WriteFloats(Span<byte> destination, ReadOnlySpan<float> values)
+    {
+        for (int i = 0; i < values.Length; i++)
+            BinaryPrimitives.WriteSingleLittleEndian(destination.Slice(i * 4, 4), values[i]);
+    }
+}
