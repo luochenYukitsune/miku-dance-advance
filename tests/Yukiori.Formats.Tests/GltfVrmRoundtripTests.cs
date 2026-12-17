@@ -5,6 +5,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 using System.Buffers.Binary;
+using System.Diagnostics;
 using System.Text;
 using System.Text.Json.Nodes;
 using Yukiori.Formats.Gltf;
@@ -394,6 +395,464 @@ public sealed class GltfVrmRoundtripTests
         """;
         GltfDocument badSpring = GltfReader.Read(Encoding.UTF8.GetBytes(badSpringJson));
         Assert.Throws<InvalidDataException>(() => VrmMetadataReader.Read(badSpring));
+    }
+
+    [Theory]
+    [InlineData("""{"asset":{"version":"2.0"},"nodes":[{"translation":[1e39,0.0,0.0]}]}""")]
+    [InlineData("""{"asset":{"version":"2.0"},"nodes":[{"translation":[-1e39,0.0,0.0]}]}""")]
+    [InlineData("""{"asset":{"version":"2.0"},"nodes":[{"scale":[1e308,1.0,1.0]}]}""")]
+    [InlineData("""{"asset":{"version":"2.0"},"materials":[{"pbrMetallicRoughness":{"metallicFactor":1e39}}]}""")]
+    [InlineData("""{"asset":{"version":"2.0"},"meshes":[{"primitives":[{"attributes":{"POSITION":0}}],"weights":[-1e308]}],"buffers":[{"byteLength":12}],"bufferViews":[{"buffer":0,"byteLength":12}],"accessors":[{"bufferView":0,"componentType":5126,"count":1,"type":"VEC3"}]}""")]
+    public void DoubleToSingleOverflowThrowsInvalidDataException(string json)
+    {
+        Assert.Throws<InvalidDataException>(() => GltfReader.Read(Encoding.UTF8.GetBytes(json)));
+    }
+
+    [Fact]
+    public void FiniteFloatExtremesRoundtripAndNonFiniteProgrammaticDocumentIsRejected()
+    {
+        string finiteJson = """{"asset":{"version":"2.0"},"nodes":[{"translation":[3.4028234e38,-3.4028234e38,0.0]}]}""";
+        GltfDocument doc = GltfReader.Read(Encoding.UTF8.GetBytes(finiteJson));
+        Assert.Equal(3.4028234e38f, doc.Nodes[0].Translation![0]);
+        Assert.Equal(-3.4028234e38f, doc.Nodes[0].Translation![1]);
+
+        GltfDocument reloaded = GltfReader.Read(GltfWriter.ToGlbBytes(doc));
+        Assert.Equal(doc.Nodes[0].Translation, reloaded.Nodes[0].Translation);
+
+        GltfDocument badDoc = new()
+        {
+            Asset = new GltfAsset { Version = "2.0" },
+            Nodes = [new GltfNode { Translation = [float.PositiveInfinity, 0f, 0f] }],
+        };
+        Assert.Throws<InvalidDataException>(() => badDoc.Validate());
+        Assert.Throws<InvalidDataException>(() => GltfWriter.ToGlbBytes(badDoc));
+
+        GltfDocument nanMaterialDoc = new()
+        {
+            Asset = new GltfAsset { Version = "2.0" },
+            Materials = [new GltfMaterial { AlphaCutoff = float.NaN }],
+        };
+        Assert.Throws<InvalidDataException>(() => nanMaterialDoc.Validate());
+    }
+
+    [Fact]
+    public void BufferlessAccessorAmplificationAndCumulativeBufferBudgetAreRejected()
+    {
+        // 1. 140-byte OOM amplification JSON (FLOAT MAT4, ~8.59 GB) rejected under default options.
+        string oomFloatJson = """{"asset":{"version":"2.0"},"accessors":[{"componentType":5126,"count":134217724,"type":"MAT4"}]}""";
+        Assert.Throws<InvalidDataException>(() => GltfReader.Read(Encoding.UTF8.GetBytes(oomFloatJson)));
+
+        // 2. UNSIGNED_BYTE MAT4 expansion (~8.59 GB as int[]/float[]) rejected under default options.
+        string oomByteJson = """{"asset":{"version":"2.0"},"accessors":[{"componentType":5121,"count":134217724,"type":"MAT4"}]}""";
+        Assert.Throws<InvalidDataException>(() => GltfReader.Read(Encoding.UTF8.GetBytes(oomByteJson)));
+
+        // 3. UNSIGNED_BYTE SCALAR whose packed size (300 B) fits budget but 4-byte expanded size (1200 B) exceeds MaxLogicalAccessorBytes (1024 B).
+        string expandedByteJson = """{"asset":{"version":"2.0"},"accessors":[{"componentType":5121,"count":300,"type":"SCALAR"}]}""";
+        Assert.Throws<InvalidDataException>(() => GltfReader.Read(
+            Encoding.UTF8.GetBytes(expandedByteJson),
+            new GltfReadOptions { MaxLogicalAccessorBytes = 1024, MaxTotalLogicalAccessorBytes = 4096 }));
+
+        // 4. Bufferless sparse accessor with tiny sparse override but huge logical accessor.count.
+        byte[] sparseBin = new byte[16];
+        string sparseOomJson = """
+        {
+          "asset": { "version": "2.0" },
+          "buffers": [ { "byteLength": 16 } ],
+          "bufferViews": [
+            { "buffer": 0, "byteOffset": 0, "byteLength": 4 },
+            { "buffer": 0, "byteOffset": 4, "byteLength": 12 }
+          ],
+          "accessors": [
+            {
+              "componentType": 5126,
+              "count": 134217724,
+              "type": "VEC3",
+              "sparse": {
+                "count": 1,
+                "indices": { "bufferView": 0, "componentType": 5125 },
+                "values": { "bufferView": 1 }
+              }
+            }
+          ]
+        }
+        """;
+        Assert.Throws<InvalidDataException>(() => GltfReader.Read(AssembleRawGlb(sparseOomJson, sparseBin)));
+
+        // 5. Multiple bufferless accessors each under per-accessor budget (1024 B) but cumulatively over MaxTotalLogicalAccessorBytes (1536 B).
+        string multiAccessorJson = """
+        {
+          "asset": { "version": "2.0" },
+          "accessors": [
+            { "componentType": 5126, "count": 200, "type": "SCALAR" },
+            { "componentType": 5126, "count": 200, "type": "SCALAR" }
+          ]
+        }
+        """;
+        Assert.Throws<InvalidDataException>(() => GltfReader.Read(
+            Encoding.UTF8.GetBytes(multiAccessorJson),
+            new GltfReadOptions { MaxLogicalAccessorBytes = 1024, MaxTotalLogicalAccessorBytes = 1536 }));
+
+        // 6. Programmatically constructed bufferless oversized accessor rejected directly on ReadAccessorAsFloatArray / ReadAccessorAsIntArray.
+        GltfDocument programmaticOom = new()
+        {
+            Asset = new GltfAsset { Version = "2.0" },
+            Accessors =
+            [
+                new GltfAccessor { ComponentType = GltfComponentType.Float, Count = 134217724, Type = GltfConstants.AccessorTypeMat4 },
+                new GltfAccessor { ComponentType = GltfComponentType.UnsignedByte, Count = 134217724, Type = GltfConstants.AccessorTypeMat4 },
+            ],
+        };
+        Assert.Throws<InvalidDataException>(() => programmaticOom.ReadAccessorAsFloatArray(0));
+        Assert.Throws<InvalidDataException>(() => programmaticOom.ReadAccessorAsIntArray(1));
+
+        // 7. Multiple data-URI buffers within single MaxBufferBytes (128) but exceeding MaxTotalBufferBytes (150).
+        string b64_64 = Convert.ToBase64String(new byte[64]);
+        string multiDataUriJson = $$"""
+        {
+          "asset": { "version": "2.0" },
+          "buffers": [
+            { "byteLength": 64, "uri": "data:application/octet-stream;base64,{{b64_64}}" },
+            { "byteLength": 64, "uri": "data:application/octet-stream;base64,{{b64_64}}" },
+            { "byteLength": 64, "uri": "data:application/octet-stream;base64,{{b64_64}}" }
+          ]
+        }
+        """;
+        Assert.Throws<InvalidDataException>(() => GltfReader.Read(
+            Encoding.UTF8.GetBytes(multiDataUriJson),
+            new GltfReadOptions { MaxBufferBytes = 128, MaxTotalBufferBytes = 150 }));
+
+        // 8. Repeated external buffer references exceeding MaxTotalBufferBytes.
+        string tempRoot = Path.Combine(Path.GetTempPath(), "yukiori-gltf-bufbudget-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempRoot);
+        try
+        {
+            File.WriteAllBytes(Path.Combine(tempRoot, "shared.bin"), new byte[64]);
+            string repeatedExtJson = """
+            {
+              "asset": { "version": "2.0" },
+              "buffers": [
+                { "byteLength": 64, "uri": "shared.bin" },
+                { "byteLength": 64, "uri": "shared.bin" },
+                { "byteLength": 64, "uri": "shared.bin" }
+              ]
+            }
+            """;
+            Assert.Throws<InvalidDataException>(() => GltfReader.Read(
+                Encoding.UTF8.GetBytes(repeatedExtJson),
+                new GltfReadOptions
+                {
+                    ResolveExternalBuffers = true,
+                    BaseDirectory = tempRoot,
+                    MaxBufferBytes = 128,
+                    MaxTotalBufferBytes = 150,
+                }));
+
+            GltfDocument allowed = GltfReader.Read(
+                Encoding.UTF8.GetBytes(repeatedExtJson),
+                new GltfReadOptions
+                {
+                    ResolveExternalBuffers = true,
+                    BaseDirectory = tempRoot,
+                    MaxBufferBytes = 128,
+                    MaxTotalBufferBytes = 192,
+                });
+            Assert.Equal(3, allowed.Buffers.Count);
+            Assert.All(allowed.Buffers, b => Assert.Equal(64, b.Data!.Length));
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+                Directory.Delete(tempRoot, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void ExternalBufferRejectsTraversalDangerousUrisAndAncestorJunctions()
+    {
+        string tempRoot = Path.Combine(Path.GetTempPath(), "yukiori-gltf-ext-" + Guid.NewGuid().ToString("N"));
+        string baseDir = Path.Combine(tempRoot, "base");
+        string safeSub = Path.Combine(baseDir, "safe");
+        string nestedDir = Path.Combine(baseDir, "nested");
+        string outsideDir = Path.Combine(tempRoot, "outside");
+        string directJunction = Path.Combine(baseDir, "junc");
+        string deepJunction = Path.Combine(nestedDir, "deep_junc");
+
+        Directory.CreateDirectory(safeSub);
+        Directory.CreateDirectory(nestedDir);
+        Directory.CreateDirectory(outsideDir);
+
+        byte[] safeBytes = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16];
+        byte[] secretBytes = [0xDE, 0xAD, 0xBE, 0xEF, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11];
+        File.WriteAllBytes(Path.Combine(safeSub, "data.bin"), safeBytes);
+        File.WriteAllBytes(Path.Combine(safeSub, "my data.bin"), safeBytes);
+        File.WriteAllBytes(Path.Combine(outsideDir, "secret.bin"), secretBytes);
+
+        GltfReadOptions extOptions = new()
+        {
+            ResolveExternalBuffers = true,
+            BaseDirectory = baseDir,
+        };
+
+        try
+        {
+            // Valid relative paths (including percent-encoded space) succeed.
+            GltfDocument ok1 = GltfReader.Read(
+                Encoding.UTF8.GetBytes("""{"asset":{"version":"2.0"},"buffers":[{"byteLength":16,"uri":"safe/data.bin"}]}"""),
+                extOptions);
+            Assert.Equal(safeBytes, ok1.Buffers[0].Data);
+
+            GltfDocument ok2 = GltfReader.Read(
+                Encoding.UTF8.GetBytes("""{"asset":{"version":"2.0"},"buffers":[{"byteLength":16,"uri":"safe/my%20data.bin"}]}"""),
+                extOptions);
+            Assert.Equal(safeBytes, ok2.Buffers[0].Data);
+
+            // Disallowed traversal, URI schemes, control characters, NTFS ADS colons, backslashes, queries/fragments.
+            string[] dangerousUris =
+            [
+                "../outside/secret.bin",
+                "safe/../../outside/secret.bin",
+                "%2e%2e/outside/secret.bin",
+                "safe/./data.bin",
+                "safe//data.bin",
+                "file:///outside/secret.bin",
+                "http://example.invalid/secret.bin",
+                "ftp://example.invalid/secret.bin",
+                "safe/data.bin:ads",
+                "safe/data.bin%3Aads",
+                "C:/outside/secret.bin",
+                "safe\\data.bin",
+                "safe%5Cdata.bin",
+                "/outside/secret.bin",
+                "safe/data.bin?query=1",
+                "safe/data.bin#fragment",
+                "safe/data\u0000.bin",
+                "safe/data\u000A.bin",
+                "safe/data%00.bin",
+                "safe/data%0a.bin",
+            ];
+
+            foreach (string badUri in dangerousUris)
+            {
+                JsonObject root = new()
+                {
+                    ["asset"] = new JsonObject { ["version"] = "2.0" },
+                    ["buffers"] = new JsonArray
+                    {
+                        new JsonObject
+                        {
+                            ["byteLength"] = 16,
+                            ["uri"] = badUri,
+                        },
+                    },
+                };
+                byte[] jsonBytes = Encoding.UTF8.GetBytes(root.ToJsonString());
+                Assert.Throws<InvalidDataException>(() => GltfReader.Read(jsonBytes, extOptions));
+            }
+
+            if (OperatingSystem.IsWindows())
+            {
+                CreateNtfsJunction(directJunction, outsideDir);
+                CreateNtfsJunction(deepJunction, outsideDir);
+
+                Assert.True((File.GetAttributes(directJunction) & FileAttributes.ReparsePoint) != 0);
+                Assert.True((File.GetAttributes(deepJunction) & FileAttributes.ReparsePoint) != 0);
+
+                // Direct child junction escape must be rejected.
+                byte[] juncDirectJson = Encoding.UTF8.GetBytes("""{"asset":{"version":"2.0"},"buffers":[{"byteLength":16,"uri":"junc/secret.bin"}]}""");
+                Assert.Throws<InvalidDataException>(() => GltfReader.Read(juncDirectJson, extOptions));
+
+                // Deep intermediate ancestor junction escape must be rejected.
+                byte[] juncDeepJson = Encoding.UTF8.GetBytes("""{"asset":{"version":"2.0"},"buffers":[{"byteLength":16,"uri":"nested/deep_junc/secret.bin"}]}""");
+                Assert.Throws<InvalidDataException>(() => GltfReader.Read(juncDeepJson, extOptions));
+            }
+        }
+        finally
+        {
+            if (Directory.Exists(deepJunction))
+                Directory.Delete(deepJunction, recursive: false);
+            if (Directory.Exists(directJunction))
+                Directory.Delete(directJunction, recursive: false);
+            if (Directory.Exists(tempRoot))
+                Directory.Delete(tempRoot, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void UnsignedIntValuesAtOrAboveInt32SignBitThrowInvalidDataException()
+    {
+        // Buffer layout:
+        // 0..3:   UNSIGNED_INT sparse index = 0x80000000
+        // 4..7:   UNSIGNED_INT sparse index = 0xFFFFFFFF
+        // 8..11:  FLOAT sparse value = 1.0f
+        // 12..15: UNSIGNED_INT accessor element = 0x7FFFFFFF (valid Int32.MaxValue)
+        // 16..19: UNSIGNED_INT accessor element = 0x80000000 (exceeds Int32.MaxValue)
+        // 20..23: UNSIGNED_INT accessor element = 0xFFFFFFFF (exceeds Int32.MaxValue)
+        byte[] bin = new byte[24];
+        BinaryPrimitives.WriteUInt32LittleEndian(bin.AsSpan(0, 4), 0x80000000u);
+        BinaryPrimitives.WriteUInt32LittleEndian(bin.AsSpan(4, 4), 0xFFFFFFFFu);
+        BinaryPrimitives.WriteSingleLittleEndian(bin.AsSpan(8, 4), 1.0f);
+        BinaryPrimitives.WriteUInt32LittleEndian(bin.AsSpan(12, 4), 0x7FFFFFFFu);
+        BinaryPrimitives.WriteUInt32LittleEndian(bin.AsSpan(16, 4), 0x80000000u);
+        BinaryPrimitives.WriteUInt32LittleEndian(bin.AsSpan(20, 4), 0xFFFFFFFFu);
+
+        string json = """
+        {
+          "asset": { "version": "2.0" },
+          "buffers": [ { "byteLength": 24 } ],
+          "bufferViews": [
+            { "buffer": 0, "byteOffset": 0, "byteLength": 4 },
+            { "buffer": 0, "byteOffset": 4, "byteLength": 4 },
+            { "buffer": 0, "byteOffset": 8, "byteLength": 4 },
+            { "buffer": 0, "byteOffset": 12, "byteLength": 4 },
+            { "buffer": 0, "byteOffset": 16, "byteLength": 4 },
+            { "buffer": 0, "byteOffset": 20, "byteLength": 4 }
+          ],
+          "accessors": [
+            {
+              "componentType": 5126,
+              "count": 4,
+              "type": "SCALAR",
+              "sparse": {
+                "count": 1,
+                "indices": { "bufferView": 0, "componentType": 5125 },
+                "values": { "bufferView": 2 }
+              }
+            },
+            {
+              "componentType": 5125,
+              "count": 4,
+              "type": "SCALAR",
+              "sparse": {
+                "count": 1,
+                "indices": { "bufferView": 1, "componentType": 5125 },
+                "values": { "bufferView": 3 }
+              }
+            },
+            { "bufferView": 3, "componentType": 5125, "count": 1, "type": "SCALAR" },
+            { "bufferView": 4, "componentType": 5125, "count": 1, "type": "SCALAR" },
+            { "bufferView": 5, "componentType": 5125, "count": 1, "type": "SCALAR" }
+          ]
+        }
+        """;
+
+        GltfDocument doc = GltfReader.Read(AssembleRawGlb(json, bin));
+
+        // Sparse indices >= 0x80000000u must throw InvalidDataException (never raw OverflowException).
+        Assert.Throws<InvalidDataException>(() => doc.ReadAccessorAsFloatArray(0));
+        Assert.Throws<InvalidDataException>(() => doc.ReadAccessorAsIntArray(1));
+
+        // Regular UNSIGNED_INT accessor: 0x7FFFFFFF succeeds, >= 0x80000000 throws InvalidDataException.
+        Assert.Equal([int.MaxValue], doc.ReadAccessorAsIntArray(2));
+        Assert.Throws<InvalidDataException>(() => doc.ReadAccessorAsIntArray(3));
+        Assert.Throws<InvalidDataException>(() => doc.ReadAccessorAsIntArray(4));
+    }
+
+    [Fact]
+    public void DataUriValidationEnforcesHeaderMediaTypeAndTrailingByteBounds()
+    {
+        byte[] payload4 = [0x11, 0x22, 0x33, 0x44];
+        string b64_4 = Convert.ToBase64String(payload4);
+        string b64_7 = Convert.ToBase64String([0x11, 0x22, 0x33, 0x44, 0x00, 0x00, 0x00]); // +3 pad bytes allowed
+        string b64_8 = Convert.ToBase64String([0x11, 0x22, 0x33, 0x44, 0x00, 0x00, 0x00, 0x00]); // +4 trailing bytes rejected
+        string b64_1024 = Convert.ToBase64String(new byte[1024]);
+        string b64_2 = Convert.ToBase64String([0x11, 0x22]);
+
+        // Permitted media types & <= 3 padding bytes succeed.
+        string[] validUris =
+        [
+            $"data:application/octet-stream;base64,{b64_4}",
+            $"data:application/gltf-buffer;base64,{b64_4}",
+            $"data:;base64,{b64_4}",
+            $"data:application/octet-stream;base64,{b64_7}",
+        ];
+        foreach (string okUri in validUris)
+        {
+            string json = $$"""{"asset":{"version":"2.0"},"buffers":[{"byteLength":4,"uri":"{{okUri}}"}]}""";
+            GltfDocument doc = GltfReader.Read(Encoding.UTF8.GetBytes(json));
+            Assert.Equal(payload4, doc.Buffers[0].Data);
+        }
+
+        // Malformed headers, disallowed media types, truncated payload, and >3 trailing bytes are rejected.
+        string[] invalidUris =
+        [
+            $"data:text/plain;x=;base64foo,{b64_4}",
+            $"data:text/plain;base64,{b64_4}",
+            $"data:application/octet-stream;charset=utf-8;base64,{b64_4}",
+            $"data:application/octet-stream,{b64_4}",
+            $"data:application/octet-stream;base64,{b64_8}",
+            $"data:application/octet-stream;base64,{b64_1024}",
+            $"data:application/octet-stream;base64,{b64_2}",
+        ];
+        foreach (string badUri in invalidUris)
+        {
+            string json = $$"""{"asset":{"version":"2.0"},"buffers":[{"byteLength":4,"uri":"{{badUri}}"}]}""";
+            Assert.Throws<InvalidDataException>(() => GltfReader.Read(Encoding.UTF8.GetBytes(json)));
+        }
+    }
+
+    [Fact]
+    public void WriteGlbHandlesSecondaryMemoryBuffersExplicitlyWithoutSilentDataLoss()
+    {
+        byte[] buf0 = [1, 2, 3, 4, 5, 6, 7, 8];
+        byte[] buf1 = [9, 10, 11, 12, 13, 14, 15, 16];
+
+        GltfDocument multiBufferDoc = new()
+        {
+            Asset = new GltfAsset { Version = "2.0" },
+            Buffers =
+            [
+                new GltfBuffer { ByteLength = buf0.Length, Data = buf0 },
+                new GltfBuffer { ByteLength = buf1.Length, Data = buf1 },
+            ],
+            BufferViews =
+            [
+                new GltfBufferView { Buffer = 0, ByteLength = buf0.Length },
+                new GltfBufferView { Buffer = 1, ByteLength = buf1.Length },
+            ],
+        };
+
+        // 1. Default EmbedBinaryAsDataUri=true embeds buffers[1+] as data URI and preserves both buffers losslessly.
+        byte[] glbBytes = GltfWriter.ToGlbBytes(multiBufferDoc);
+        GltfDocument reloaded = GltfReader.Read(glbBytes);
+        Assert.Equal(2, reloaded.Buffers.Count);
+        Assert.Null(reloaded.Buffers[0].Uri);
+        Assert.Equal(buf0, reloaded.Buffers[0].Data);
+        Assert.StartsWith("data:application/octet-stream;base64,", reloaded.Buffers[1].Uri, StringComparison.Ordinal);
+        Assert.Equal(buf1, reloaded.Buffers[1].Data);
+
+        // 2. EmbedBinaryAsDataUri=false must fail explicitly instead of dropping buffers[1] data silently.
+        Assert.Throws<InvalidDataException>(() =>
+            GltfWriter.ToGlbBytes(multiBufferDoc, new GltfWriteOptions { EmbedBinaryAsDataUri = false }));
+
+        // 3. Secondary buffer with neither URI nor Data must also fail explicitly.
+        GltfDocument missingSecondaryData = multiBufferDoc with
+        {
+            Buffers =
+            [
+                multiBufferDoc.Buffers[0],
+                new GltfBuffer { ByteLength = 8, Uri = null, Data = null },
+            ],
+        };
+        Assert.Throws<InvalidDataException>(() => GltfWriter.ToGlbBytes(missingSecondaryData));
+    }
+
+    private static void CreateNtfsJunction(string junctionPath, string targetDirectory)
+    {
+        ProcessStartInfo psi = new()
+        {
+            FileName = "cmd.exe",
+            Arguments = $"/c mklink /J \"{junctionPath}\" \"{targetDirectory}\"",
+            UseShellExecute = false,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            CreateNoWindow = true,
+        };
+        using Process process = Process.Start(psi)
+            ?? throw new InvalidOperationException("Failed to start cmd.exe for mklink /J.");
+        string stdout = process.StandardOutput.ReadToEnd();
+        string stderr = process.StandardError.ReadToEnd();
+        process.WaitForExit();
+        Assert.True(process.ExitCode == 0, $"mklink /J failed (exit={process.ExitCode}): {stdout} {stderr}");
     }
 
     private static void AssertRichDocumentValues(

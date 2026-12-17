@@ -353,9 +353,15 @@ public static class GltfReader
             Extras = CloneOptionalNode(root, "extras"),
             AdditionalProperties = additionalProperties,
             AdditionalGlbChunks = additionalChunks,
+            EffectiveMaxLogicalAccessorBytes = options.MaxLogicalAccessorBytes,
+            EffectiveMaxTotalLogicalAccessorBytes = options.MaxTotalLogicalAccessorBytes,
         };
 
-        GltfDocumentValidator.Validate(document, options.ValidateBufferBounds);
+        GltfDocumentValidator.Validate(
+            document,
+            options.ValidateBufferBounds,
+            options.MaxLogicalAccessorBytes,
+            options.MaxTotalLogicalAccessorBytes);
         return document;
     }
 
@@ -652,6 +658,7 @@ public static class GltfReader
             throw new InvalidDataException("glTF root.buffers must be an array.");
 
         List<GltfBuffer> buffers = new(arr.Count);
+        long totalBufferBytes = 0;
         for (int i = 0; i < arr.Count; i++)
         {
             string path = $"buffers[{i}]";
@@ -663,6 +670,13 @@ public static class GltfReader
                 throw new InvalidDataException($"glTF {path}.byteLength ({byteLength}) must be positive.");
             if (byteLength > options.MaxBufferBytes)
                 throw new InvalidDataException($"glTF {path}.byteLength ({byteLength}) exceeds MaxBufferBytes budget {options.MaxBufferBytes}.");
+
+            long remainingTotalBudget = options.MaxTotalBufferBytes - totalBufferBytes;
+            if (byteLength > remainingTotalBudget)
+                throw new InvalidDataException($"glTF total buffer byteLength exceeds MaxTotalBufferBytes budget {options.MaxTotalBufferBytes} at {path}.");
+
+            int effectiveMaxBufferBytes = (int)Math.Min(options.MaxBufferBytes, remainingTotalBudget);
+            totalBufferBytes += byteLength;
 
             string? uri = GetOptionalString(obj, "uri", path);
             byte[]? data = null;
@@ -683,11 +697,11 @@ public static class GltfReader
             }
             else if (uri.StartsWith("data:", StringComparison.OrdinalIgnoreCase))
             {
-                data = DecodeDataUri(uri, byteLength, options.MaxBufferBytes, path);
+                data = DecodeDataUri(uri, byteLength, effectiveMaxBufferBytes, path);
             }
             else if (options.ResolveExternalBuffers && !string.IsNullOrWhiteSpace(options.BaseDirectory))
             {
-                data = ReadExternalBuffer(uri, byteLength, options.BaseDirectory, options.MaxBufferBytes, path);
+                data = ReadExternalBuffer(uri, byteLength, options.BaseDirectory, effectiveMaxBufferBytes, path);
             }
 
             buffers.Add(new GltfBuffer
@@ -706,39 +720,58 @@ public static class GltfReader
 
     private static byte[] DecodeDataUri(string uri, int expectedByteLength, int maxBufferBytes, string path)
     {
+        const string Base64Suffix = ";base64";
         int commaIndex = uri.IndexOf(',');
-        if (commaIndex < 0)
+        if (commaIndex < 5)
             throw new InvalidDataException($"glTF {path}.uri is not a valid data URI.");
 
         string header = uri[5..commaIndex];
-        if (!header.Contains(";base64", StringComparison.OrdinalIgnoreCase))
-            throw new InvalidDataException($"glTF {path}.uri data URI must be base64-encoded.");
+        if (!header.EndsWith(Base64Suffix, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidDataException($"glTF {path}.uri data URI header must end with ';base64'.");
+
+        string mediaType = header[..^Base64Suffix.Length];
+        if (mediaType.Length > 0 &&
+            !mediaType.Equals("application/octet-stream", StringComparison.OrdinalIgnoreCase) &&
+            !mediaType.Equals("application/gltf-buffer", StringComparison.OrdinalIgnoreCase))
+        {
+            throw new InvalidDataException($"glTF {path}.uri data URI media type '{mediaType}' is not permitted for glTF buffers.");
+        }
+
+        if (expectedByteLength > maxBufferBytes)
+            throw new InvalidDataException($"glTF {path} declared byteLength ({expectedByteLength}) exceeds buffer budget {maxBufferBytes}.");
 
         string payload = uri[(commaIndex + 1)..];
-        long estimatedMaxBytes = ((long)payload.Length * 3L) / 4L + 4L;
-        if (estimatedMaxBytes > maxBufferBytes + 4L)
-            throw new InvalidDataException($"glTF {path} base64 data URI exceeds MaxBufferBytes budget {maxBufferBytes}.");
+        long maxAllowedDecoded = Math.Min((long)maxBufferBytes, (long)expectedByteLength + 3L);
+        long upperEstimate = ((long)payload.Length * 3L) / 4L + 3L;
+        int allocSize = (int)Math.Min(maxAllowedDecoded, upperEstimate);
+        byte[] decoded = new byte[allocSize];
 
-        byte[] decoded;
-        try
-        {
-            decoded = Convert.FromBase64String(payload);
-        }
-        catch (FormatException ex)
-        {
-            throw new InvalidDataException($"glTF {path}.uri contains invalid base64 data.", ex);
-        }
+        if (!Convert.TryFromBase64String(payload, decoded, out int bytesWritten))
+            throw new InvalidDataException($"glTF {path}.uri contains invalid base64 data or exceeds permitted byteLength ({expectedByteLength}) / buffer budget ({maxBufferBytes}).");
 
-        if (decoded.Length > maxBufferBytes)
-            throw new InvalidDataException($"glTF {path} decoded data URI length ({decoded.Length}) exceeds MaxBufferBytes budget {maxBufferBytes}.");
-        if (decoded.Length < expectedByteLength)
-            throw new InvalidDataException($"glTF {path} decoded data URI length ({decoded.Length}) is smaller than declared byteLength ({expectedByteLength}).");
+        if (bytesWritten > maxBufferBytes)
+            throw new InvalidDataException($"glTF {path} decoded data URI length ({bytesWritten}) exceeds buffer budget {maxBufferBytes}.");
+        if (bytesWritten < expectedByteLength)
+            throw new InvalidDataException($"glTF {path} decoded data URI length ({bytesWritten}) is smaller than declared byteLength ({expectedByteLength}).");
+        if (bytesWritten - expectedByteLength > 3)
+            throw new InvalidDataException($"glTF {path} decoded data URI length ({bytesWritten}) has excessive trailing bytes beyond declared byteLength ({expectedByteLength}).");
 
-        return decoded.Length == expectedByteLength ? decoded : decoded[..expectedByteLength];
+        return bytesWritten == expectedByteLength && decoded.Length == expectedByteLength
+            ? decoded
+            : decoded[..expectedByteLength];
     }
 
     private static byte[] ReadExternalBuffer(string uri, int expectedByteLength, string baseDirectory, int maxBufferBytes, string path)
     {
+        if (string.IsNullOrWhiteSpace(uri))
+            throw new InvalidDataException($"glTF {path}.uri must not be empty.");
+        if (ContainsControlChars(uri))
+            throw new InvalidDataException($"glTF {path}.uri must not contain control characters.");
+        if (uri.IndexOfAny([':', '\\', '?', '#']) >= 0 || uri.StartsWith('/'))
+            throw new InvalidDataException($"glTF {path}.uri must be a safe relative path without URI schemes, drive letters, ADS colons, backslashes, queries, or fragments.");
+        if (Uri.TryCreate(uri, UriKind.Absolute, out _))
+            throw new InvalidDataException($"glTF {path}.uri must not specify an absolute URI or scheme.");
+
         string decoded;
         try
         {
@@ -749,19 +782,48 @@ public static class GltfReader
             throw new InvalidDataException($"glTF {path}.uri could not be unescaped.", ex);
         }
 
-        if (Path.IsPathRooted(decoded) || decoded.Contains('\0'))
+        if (string.IsNullOrWhiteSpace(decoded) || ContainsControlChars(decoded))
+            throw new InvalidDataException($"glTF {path}.uri contains invalid or control characters.");
+        if (decoded.IndexOfAny([':', '\\', '?', '#']) >= 0 || Path.IsPathRooted(decoded) || decoded.StartsWith('/'))
             throw new InvalidDataException($"glTF {path}.uri must be a safe relative path.");
 
-        string rootFull = Path.GetFullPath(baseDirectory).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
-        string candidate = Path.GetFullPath(Path.Combine(rootFull, decoded));
-        if (!candidate.StartsWith(rootFull, StringComparison.OrdinalIgnoreCase))
+        string[] segments = decoded.Split('/');
+        for (int i = 0; i < segments.Length; i++)
+        {
+            string segment = segments[i];
+            if (segment.Length == 0 || segment == "." || segment == "..")
+                throw new InvalidDataException($"glTF {path}.uri contains disallowed path segment '{segment}'.");
+        }
+
+        string rootFullPath = Path.GetFullPath(baseDirectory);
+        if (!Directory.Exists(rootFullPath))
+            throw new InvalidDataException($"glTF {path} base directory does not exist.");
+
+        string rootFull = rootFullPath.EndsWith(Path.DirectorySeparatorChar)
+            ? rootFullPath
+            : rootFullPath + Path.DirectorySeparatorChar;
+
+        string candidate = Path.GetFullPath(Path.Combine(rootFull, Path.Combine(segments)));
+        StringComparison pathComparison = OperatingSystem.IsWindows()
+            ? StringComparison.OrdinalIgnoreCase
+            : StringComparison.Ordinal;
+        if (!candidate.StartsWith(rootFull, pathComparison))
             throw new InvalidDataException($"glTF {path}.uri escapes base directory.");
 
+        string currentPath = rootFull;
+        for (int i = 0; i < segments.Length - 1; i++)
+        {
+            currentPath = Path.Combine(currentPath, segments[i]);
+            DirectoryInfo dirInfo = new(currentPath);
+            ValidateNoReparsePointOrLink(dirInfo, $"glTF {path} external buffer ancestor directory");
+            if (!dirInfo.Exists)
+                throw new InvalidDataException($"glTF {path} external buffer directory does not exist.");
+        }
+
         FileInfo info = new(candidate);
+        ValidateNoReparsePointOrLink(info, $"glTF {path} external buffer path");
         if (!info.Exists)
             throw new InvalidDataException($"glTF {path} external buffer file does not exist.");
-        if ((info.Attributes & FileAttributes.ReparsePoint) != 0)
-            throw new InvalidDataException($"glTF {path} external buffer path must not be a reparse point.");
         if (info.Length > maxBufferBytes)
             throw new InvalidDataException($"glTF {path} external buffer size ({info.Length}) exceeds MaxBufferBytes budget {maxBufferBytes}.");
         if (info.Length < expectedByteLength)
@@ -771,6 +833,38 @@ public static class GltfReader
         using FileStream fs = File.OpenRead(candidate);
         fs.ReadExactly(bytes);
         return bytes;
+    }
+
+    private static bool ContainsControlChars(string value)
+    {
+        foreach (char c in value)
+        {
+            if (c < 0x20 || c == 0x7F)
+                return true;
+        }
+        return false;
+    }
+
+    private static void ValidateNoReparsePointOrLink(FileSystemInfo fsi, string description)
+    {
+        FileAttributes attrs = fsi.Attributes;
+        if (attrs != (FileAttributes)(-1) && (attrs & FileAttributes.ReparsePoint) != 0)
+            throw new InvalidDataException($"{description} must not be a symbolic link or reparse point.");
+        if (fsi.LinkTarget is not null)
+            throw new InvalidDataException($"{description} must not be a symbolic link.");
+        try
+        {
+            if (fsi.ResolveLinkTarget(returnFinalTarget: true) is not null)
+                throw new InvalidDataException($"{description} must not resolve through a symbolic link or reparse point.");
+        }
+        catch (IOException)
+        {
+            // Non-existent path is handled by the caller's Exists check.
+        }
+        catch (UnauthorizedAccessException ex)
+        {
+            throw new InvalidDataException($"{description} cannot be inspected for link targets.", ex);
+        }
     }
 
     private static GltfAnimation ParseAnimation(JsonObject obj, int index)
@@ -933,8 +1027,12 @@ public static class GltfReader
     private static float ReadFiniteFloat(JsonNode node, string path)
     {
         if (node is JsonValue val && val.TryGetValue(out double d) && double.IsFinite(d))
-            return (float)d;
-        throw new InvalidDataException($"glTF '{path}' must be a finite number.");
+        {
+            float f = (float)d;
+            if (float.IsFinite(f))
+                return f;
+        }
+        throw new InvalidDataException($"glTF '{path}' must be a finite 32-bit float.");
     }
 
     private static IReadOnlyList<string> ParseStringArray(JsonObject obj, string name, string path)

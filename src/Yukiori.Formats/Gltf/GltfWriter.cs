@@ -75,7 +75,21 @@ public static class GltfWriter
 
     private static void WriteGlbCore(Stream stream, GltfDocument document, GltfWriteOptions options)
     {
-        JsonObject root = BuildRootJson(document, isGlb: true, embedBinaryAsDataUri: false);
+        for (int i = 1; i < document.Buffers.Count; i++)
+        {
+            GltfBuffer secondary = document.Buffers[i];
+            if (secondary.Uri is null)
+            {
+                if (!options.EmbedBinaryAsDataUri)
+                    throw new InvalidDataException($"GLB buffers[{i}] has no URI; only buffers[0] may use the GLB BIN chunk when EmbedBinaryAsDataUri is false.");
+                if (secondary.Data is null)
+                    throw new InvalidDataException($"GLB buffers[{i}] has no URI and no binary data to embed as a data URI.");
+                if (secondary.Data.Length < secondary.ByteLength)
+                    throw new InvalidDataException($"GLB buffers[{i}] data length {secondary.Data.Length} is smaller than byteLength {secondary.ByteLength}.");
+            }
+        }
+
+        JsonObject root = BuildRootJson(document, isGlb: true, embedBinaryAsDataUri: options.EmbedBinaryAsDataUri);
         byte[] jsonBytes = SerializeJsonUtf8(root, writeIndented: false);
         int jsonPadding = GetPadding4(jsonBytes.Length);
         long jsonChunkLength = checked((long)jsonBytes.Length + jsonPadding);

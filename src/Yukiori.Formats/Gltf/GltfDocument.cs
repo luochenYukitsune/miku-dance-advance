@@ -56,6 +56,10 @@ public static class GltfConstants
     public const int GlbHeaderLength = 12;
     public const int GlbChunkHeaderLength = 8;
 
+    public const long DefaultMaxTotalBufferBytes = 512L * 1024 * 1024;
+    public const long DefaultMaxLogicalAccessorBytes = 64L * 1024 * 1024;
+    public const long DefaultMaxTotalLogicalAccessorBytes = 256L * 1024 * 1024;
+
     public const string AccessorTypeScalar = "SCALAR";
     public const string AccessorTypeVec2 = "VEC2";
     public const string AccessorTypeVec3 = "VEC3";
@@ -136,6 +140,9 @@ public sealed record GltfReadOptions
     public long MaxInputBytes { get; init; } = 512L * 1024 * 1024;
     public int MaxJsonBytes { get; init; } = 64 * 1024 * 1024;
     public int MaxBufferBytes { get; init; } = 256 * 1024 * 1024;
+    public long MaxTotalBufferBytes { get; init; } = GltfConstants.DefaultMaxTotalBufferBytes;
+    public long MaxLogicalAccessorBytes { get; init; } = GltfConstants.DefaultMaxLogicalAccessorBytes;
+    public long MaxTotalLogicalAccessorBytes { get; init; } = GltfConstants.DefaultMaxTotalLogicalAccessorBytes;
     public int MaxJsonDepth { get; init; } = 64;
     public bool ValidateBufferBounds { get; init; } = true;
     public bool ResolveExternalBuffers { get; init; }
@@ -146,6 +153,9 @@ public sealed record GltfReadOptions
         if (MaxInputBytes < 1) throw new ArgumentOutOfRangeException(nameof(MaxInputBytes), "MaxInputBytes must be positive.");
         if (MaxJsonBytes < 1) throw new ArgumentOutOfRangeException(nameof(MaxJsonBytes), "MaxJsonBytes must be positive.");
         if (MaxBufferBytes < 1) throw new ArgumentOutOfRangeException(nameof(MaxBufferBytes), "MaxBufferBytes must be positive.");
+        if (MaxTotalBufferBytes < 1) throw new ArgumentOutOfRangeException(nameof(MaxTotalBufferBytes), "MaxTotalBufferBytes must be positive.");
+        if (MaxLogicalAccessorBytes < 1) throw new ArgumentOutOfRangeException(nameof(MaxLogicalAccessorBytes), "MaxLogicalAccessorBytes must be positive.");
+        if (MaxTotalLogicalAccessorBytes < 1) throw new ArgumentOutOfRangeException(nameof(MaxTotalLogicalAccessorBytes), "MaxTotalLogicalAccessorBytes must be positive.");
         if (MaxJsonDepth < 4) throw new ArgumentOutOfRangeException(nameof(MaxJsonDepth), "MaxJsonDepth must be at least 4.");
     }
 }
@@ -408,9 +418,12 @@ public sealed record GltfDocument : GltfExtensibleObject
     public IReadOnlyList<GltfCamera> Cameras { get; init; } = [];
     public IReadOnlyDictionary<string, JsonNode?> AdditionalProperties { get; init; } = EmptyExtensions;
     public IReadOnlyList<GltfGlbChunk> AdditionalGlbChunks { get; init; } = [];
+    internal long EffectiveMaxLogicalAccessorBytes { get; init; } = GltfConstants.DefaultMaxLogicalAccessorBytes;
+    internal long EffectiveMaxTotalLogicalAccessorBytes { get; init; } = GltfConstants.DefaultMaxTotalLogicalAccessorBytes;
 
     /// <summary>Validates structural references, alignment, and overflow-safe bufferView/accessor bounds.</summary>
-    public void Validate(bool validateBufferBounds = true) => GltfDocumentValidator.Validate(this, validateBufferBounds);
+    public void Validate(bool validateBufferBounds = true) =>
+        GltfDocumentValidator.Validate(this, validateBufferBounds, EffectiveMaxLogicalAccessorBytes, EffectiveMaxTotalLogicalAccessorBytes);
 
     /// <summary>Returns a bounds-checked slice for the specified bufferView.</summary>
     public ReadOnlyMemory<byte> GetBufferViewSlice(int bufferViewIndex)
@@ -441,6 +454,12 @@ public sealed record GltfDocument : GltfExtensibleObject
         long totalComponents = checked((long)accessor.Count * componentCount);
         if (totalComponents > Array.MaxLength)
             throw new InvalidDataException($"glTF accessor[{accessorIndex}] component count {totalComponents} exceeds supported array size.");
+        if (accessor.BufferView is null)
+        {
+            long expandedBytes = checked(totalComponents * sizeof(float));
+            if (expandedBytes > EffectiveMaxLogicalAccessorBytes)
+                throw new InvalidDataException($"glTF accessor[{accessorIndex}] logical expanded size ({expandedBytes} bytes) exceeds MaxLogicalAccessorBytes budget {EffectiveMaxLogicalAccessorBytes}.");
+        }
 
         float[] result = new float[(int)totalComponents];
         if (accessor.BufferView is int viewIndex)
@@ -482,6 +501,12 @@ public sealed record GltfDocument : GltfExtensibleObject
         long totalComponents = checked((long)accessor.Count * componentCount);
         if (totalComponents > Array.MaxLength)
             throw new InvalidDataException($"glTF accessor[{accessorIndex}] component count {totalComponents} exceeds supported array size.");
+        if (accessor.BufferView is null)
+        {
+            long expandedBytes = checked(totalComponents * sizeof(int));
+            if (expandedBytes > EffectiveMaxLogicalAccessorBytes)
+                throw new InvalidDataException($"glTF accessor[{accessorIndex}] logical expanded size ({expandedBytes} bytes) exceeds MaxLogicalAccessorBytes budget {EffectiveMaxLogicalAccessorBytes}.");
+        }
 
         int[] result = new int[(int)totalComponents];
         if (accessor.BufferView is int viewIndex)
@@ -516,7 +541,7 @@ public sealed record GltfDocument : GltfExtensibleObject
         if ((uint)accessorIndex >= (uint)Accessors.Count)
             throw new InvalidDataException($"glTF accessor index {accessorIndex} is out of range [0, {Accessors.Count}).");
         GltfAccessor accessor = Accessors[accessorIndex];
-        GltfDocumentValidator.ValidateAccessor(this, accessorIndex, accessor, validateBufferBounds: true);
+        GltfDocumentValidator.ValidateAccessor(this, accessorIndex, accessor, validateBufferBounds: true, EffectiveMaxLogicalAccessorBytes);
         return accessor;
     }
 
@@ -589,13 +614,23 @@ public sealed record GltfDocument : GltfExtensibleObject
         return indices;
     }
 
-    private static int ReadUnsignedIndex(ReadOnlySpan<byte> slice, GltfComponentType componentType, string path) => componentType switch
+    private static int ReadUnsignedIndex(ReadOnlySpan<byte> slice, GltfComponentType componentType, string path)
     {
-        GltfComponentType.UnsignedByte => slice[0],
-        GltfComponentType.UnsignedShort => BinaryPrimitives.ReadUInt16LittleEndian(slice),
-        GltfComponentType.UnsignedInt => checked((int)BinaryPrimitives.ReadUInt32LittleEndian(slice)),
-        _ => throw new InvalidDataException($"glTF {path} sparse index componentType {componentType} is invalid."),
-    };
+        switch (componentType)
+        {
+            case GltfComponentType.UnsignedByte:
+                return slice[0];
+            case GltfComponentType.UnsignedShort:
+                return BinaryPrimitives.ReadUInt16LittleEndian(slice);
+            case GltfComponentType.UnsignedInt:
+                uint raw = BinaryPrimitives.ReadUInt32LittleEndian(slice);
+                if (raw > int.MaxValue)
+                    throw new InvalidDataException($"glTF {path}.sparse.indices value {raw} exceeds maximum supported Int32 index {int.MaxValue}.");
+                return (int)raw;
+            default:
+                throw new InvalidDataException($"glTF {path} sparse index componentType {componentType} is invalid.");
+        }
+    }
 
     private static void ReadElementAsFloats(
         ReadOnlySpan<byte> elementBytes,
@@ -681,15 +716,27 @@ public sealed record GltfDocument : GltfExtensibleObject
         }
     }
 
-    private static int ReadComponentAsInt(ReadOnlySpan<byte> slice, GltfComponentType componentType) => componentType switch
+    private static int ReadComponentAsInt(ReadOnlySpan<byte> slice, GltfComponentType componentType)
     {
-        GltfComponentType.Byte => (sbyte)slice[0],
-        GltfComponentType.UnsignedByte => slice[0],
-        GltfComponentType.Short => BinaryPrimitives.ReadInt16LittleEndian(slice),
-        GltfComponentType.UnsignedShort => BinaryPrimitives.ReadUInt16LittleEndian(slice),
-        GltfComponentType.UnsignedInt => checked((int)BinaryPrimitives.ReadUInt32LittleEndian(slice)),
-        _ => throw new InvalidDataException($"ComponentType {componentType} cannot be read as integer."),
-    };
+        switch (componentType)
+        {
+            case GltfComponentType.Byte:
+                return (sbyte)slice[0];
+            case GltfComponentType.UnsignedByte:
+                return slice[0];
+            case GltfComponentType.Short:
+                return BinaryPrimitives.ReadInt16LittleEndian(slice);
+            case GltfComponentType.UnsignedShort:
+                return BinaryPrimitives.ReadUInt16LittleEndian(slice);
+            case GltfComponentType.UnsignedInt:
+                uint raw = BinaryPrimitives.ReadUInt32LittleEndian(slice);
+                if (raw > int.MaxValue)
+                    throw new InvalidDataException($"glTF UNSIGNED_INT accessor component value {raw} exceeds Int32.MaxValue and cannot be read as signed 32-bit integer.");
+                return (int)raw;
+            default:
+                throw new InvalidDataException($"ComponentType {componentType} cannot be read as integer.");
+        }
+    }
 
     internal static long ValidateSliceRange(int byteOffset, int byteLength, int containerLength, string path)
     {
@@ -732,7 +779,11 @@ public sealed record GltfDocument : GltfExtensibleObject
 /// <summary>Single-owner structural and bounds validator shared by GltfReader, GltfWriter, and GltfDocument.</summary>
 internal static class GltfDocumentValidator
 {
-    public static void Validate(GltfDocument document, bool validateBufferBounds)
+    public static void Validate(
+        GltfDocument document,
+        bool validateBufferBounds,
+        long maxLogicalAccessorBytes = GltfConstants.DefaultMaxLogicalAccessorBytes,
+        long maxTotalLogicalAccessorBytes = GltfConstants.DefaultMaxTotalLogicalAccessorBytes)
     {
         ArgumentNullException.ThrowIfNull(document);
         if (document.Asset is null || string.IsNullOrWhiteSpace(document.Asset.Version))
@@ -744,8 +795,24 @@ internal static class GltfDocumentValidator
 
         ValidateBuffers(document, validateBufferBounds);
         ValidateBufferViews(document, validateBufferBounds);
+        long totalLogicalAccessorBytes = 0;
         for (int i = 0; i < document.Accessors.Count; i++)
-            ValidateAccessor(document, i, document.Accessors[i], validateBufferBounds);
+        {
+            long logicalBytes = ValidateAccessor(document, i, document.Accessors[i], validateBufferBounds, maxLogicalAccessorBytes);
+            if (logicalBytes > 0)
+            {
+                try
+                {
+                    totalLogicalAccessorBytes = checked(totalLogicalAccessorBytes + logicalBytes);
+                }
+                catch (OverflowException ex)
+                {
+                    throw new InvalidDataException($"glTF total logical accessor size overflowed at accessors[{i}].", ex);
+                }
+                if (totalLogicalAccessorBytes > maxTotalLogicalAccessorBytes)
+                    throw new InvalidDataException($"glTF total logical accessor size ({totalLogicalAccessorBytes} bytes) exceeds MaxTotalLogicalAccessorBytes budget {maxTotalLogicalAccessorBytes}.");
+            }
+        }
 
         ValidateImagesAndTextures(document);
         ValidateMaterials(document);
@@ -788,7 +855,12 @@ internal static class GltfDocumentValidator
         }
     }
 
-    public static void ValidateAccessor(GltfDocument document, int index, GltfAccessor accessor, bool validateBufferBounds)
+    public static long ValidateAccessor(
+        GltfDocument document,
+        int index,
+        GltfAccessor accessor,
+        bool validateBufferBounds,
+        long maxLogicalAccessorBytes = GltfConstants.DefaultMaxLogicalAccessorBytes)
     {
         string path = $"accessors[{index}]";
         if (accessor.Count < 1)
@@ -803,11 +875,20 @@ internal static class GltfDocumentValidator
         if (accessor.Normalized && (accessor.ComponentType == GltfComponentType.Float || accessor.ComponentType == GltfComponentType.UnsignedInt))
             throw new InvalidDataException($"glTF {path}.normalized is invalid for componentType {accessor.ComponentType}.");
 
-        if (accessor.Min is not null && accessor.Min.Count != componentCount)
-            throw new InvalidDataException($"glTF {path}.min length {accessor.Min.Count} does not match component count {componentCount}.");
-        if (accessor.Max is not null && accessor.Max.Count != componentCount)
-            throw new InvalidDataException($"glTF {path}.max length {accessor.Max.Count} does not match component count {componentCount}.");
+        if (accessor.Min is not null)
+        {
+            if (accessor.Min.Count != componentCount)
+                throw new InvalidDataException($"glTF {path}.min length {accessor.Min.Count} does not match component count {componentCount}.");
+            ValidateFiniteDoubles(accessor.Min, $"{path}.min");
+        }
+        if (accessor.Max is not null)
+        {
+            if (accessor.Max.Count != componentCount)
+                throw new InvalidDataException($"glTF {path}.max length {accessor.Max.Count} does not match component count {componentCount}.");
+            ValidateFiniteDoubles(accessor.Max, $"{path}.max");
+        }
 
+        long logicalExpandedBytes = 0;
         if (accessor.BufferView is int viewIndex)
         {
             if ((uint)viewIndex >= (uint)document.BufferViews.Count)
@@ -843,14 +924,39 @@ internal static class GltfDocumentValidator
             if (validateBufferBounds)
                 GltfDocument.ValidateAccessorSpan(accessor, view, elementSize, effectiveStride, path);
         }
-        else if (accessor.ByteOffset != 0)
+        else
         {
-            throw new InvalidDataException($"glTF {path}.byteOffset ({accessor.ByteOffset}) must be 0 when bufferView is omitted.");
+            if (accessor.ByteOffset != 0)
+                throw new InvalidDataException($"glTF {path}.byteOffset ({accessor.ByteOffset}) must be 0 when bufferView is omitted.");
+
+            logicalExpandedBytes = ComputeLogicalAccessorByteSize(accessor, componentCount, elementSize, path);
+            if (logicalExpandedBytes > maxLogicalAccessorBytes)
+                throw new InvalidDataException($"glTF {path} logical expanded size ({logicalExpandedBytes} bytes) exceeds MaxLogicalAccessorBytes budget {maxLogicalAccessorBytes}.");
         }
 
         if (accessor.Sparse is { } sparse)
         {
             ValidateSparse(document, accessor, sparse, componentSize, elementSize, path, validateBufferBounds);
+        }
+
+        return logicalExpandedBytes;
+    }
+
+    private static long ComputeLogicalAccessorByteSize(
+        GltfAccessor accessor,
+        int componentCount,
+        int elementSize,
+        string path)
+    {
+        try
+        {
+            long packedBytes = checked((long)accessor.Count * elementSize);
+            long expandedWordBytes = checked((long)accessor.Count * componentCount * 4L);
+            return Math.Max(packedBytes, expandedWordBytes);
+        }
+        catch (OverflowException ex)
+        {
+            throw new InvalidDataException($"glTF {path} logical byte size calculation overflowed.", ex);
         }
     }
 
@@ -953,9 +1059,16 @@ internal static class GltfDocumentValidator
             GltfMaterial mat = document.Materials[i];
             if (mat.PbrMetallicRoughness is { } pbr)
             {
+                ValidateFiniteFloats(pbr.BaseColorFactor, $"materials[{i}].pbrMetallicRoughness.baseColorFactor");
+                ValidateFiniteFloat(pbr.MetallicFactor, $"materials[{i}].pbrMetallicRoughness.metallicFactor");
+                ValidateFiniteFloat(pbr.RoughnessFactor, $"materials[{i}].pbrMetallicRoughness.roughnessFactor");
                 ValidateTextureRef(document, pbr.BaseColorTexture?.Index, $"materials[{i}].pbrMetallicRoughness.baseColorTexture");
                 ValidateTextureRef(document, pbr.MetallicRoughnessTexture?.Index, $"materials[{i}].pbrMetallicRoughness.metallicRoughnessTexture");
             }
+            ValidateFiniteFloat(mat.NormalTexture?.Scale, $"materials[{i}].normalTexture.scale");
+            ValidateFiniteFloat(mat.OcclusionTexture?.Strength, $"materials[{i}].occlusionTexture.strength");
+            ValidateFiniteFloats(mat.EmissiveFactor, $"materials[{i}].emissiveFactor");
+            ValidateFiniteFloat(mat.AlphaCutoff, $"materials[{i}].alphaCutoff");
             ValidateTextureRef(document, mat.NormalTexture?.Index, $"materials[{i}].normalTexture");
             ValidateTextureRef(document, mat.OcclusionTexture?.Index, $"materials[{i}].occlusionTexture");
             ValidateTextureRef(document, mat.EmissiveTexture?.Index, $"materials[{i}].emissiveTexture");
@@ -973,6 +1086,7 @@ internal static class GltfDocumentValidator
         for (int i = 0; i < document.Meshes.Count; i++)
         {
             GltfMesh mesh = document.Meshes[i];
+            ValidateFiniteFloats(mesh.Weights, $"meshes[{i}].weights");
             for (int p = 0; p < mesh.Primitives.Count; p++)
             {
                 GltfMeshPrimitive prim = mesh.Primitives[p];
@@ -1053,12 +1167,17 @@ internal static class GltfDocumentValidator
                 throw new InvalidDataException($"glTF nodes[{i}].camera index {camIdx} is out of range.");
             if (node.Matrix is not null && node.Matrix.Count != 16)
                 throw new InvalidDataException($"glTF nodes[{i}].matrix must have 16 elements.");
+            ValidateFiniteFloats(node.Matrix, $"nodes[{i}].matrix");
             if (node.Translation is not null && node.Translation.Count != 3)
                 throw new InvalidDataException($"glTF nodes[{i}].translation must have 3 elements.");
+            ValidateFiniteFloats(node.Translation, $"nodes[{i}].translation");
             if (node.Rotation is not null && node.Rotation.Count != 4)
                 throw new InvalidDataException($"glTF nodes[{i}].rotation must have 4 elements.");
+            ValidateFiniteFloats(node.Rotation, $"nodes[{i}].rotation");
             if (node.Scale is not null && node.Scale.Count != 3)
                 throw new InvalidDataException($"glTF nodes[{i}].scale must have 3 elements.");
+            ValidateFiniteFloats(node.Scale, $"nodes[{i}].scale");
+            ValidateFiniteFloats(node.Weights, $"nodes[{i}].weights");
             if (node.Matrix is not null && (node.Translation is not null || node.Rotation is not null || node.Scale is not null))
                 throw new InvalidDataException($"glTF nodes[{i}] cannot specify both matrix and TRS properties.");
 
@@ -1141,6 +1260,32 @@ internal static class GltfDocumentValidator
                 if (string.IsNullOrWhiteSpace(channel.Target.Path))
                     throw new InvalidDataException($"glTF animations[{i}].channels[{c}].target.path is required.");
             }
+        }
+    }
+
+    private static void ValidateFiniteFloat(float? value, string path)
+    {
+        if (value is float f && !float.IsFinite(f))
+            throw new InvalidDataException($"glTF '{path}' must be a finite 32-bit float.");
+    }
+
+    private static void ValidateFiniteFloats(IReadOnlyList<float>? values, string path)
+    {
+        if (values is null)
+            return;
+        for (int i = 0; i < values.Count; i++)
+        {
+            if (!float.IsFinite(values[i]))
+                throw new InvalidDataException($"glTF '{path}[{i}]' must be a finite 32-bit float.");
+        }
+    }
+
+    private static void ValidateFiniteDoubles(IReadOnlyList<double> values, string path)
+    {
+        for (int i = 0; i < values.Count; i++)
+        {
+            if (!double.IsFinite(values[i]))
+                throw new InvalidDataException($"glTF '{path}[{i}]' must be a finite number.");
         }
     }
 }
