@@ -19,7 +19,8 @@ CI 用：编译传统（Classic）D3D9/MME 兼容层并放入已发布的 Window
 param(
     [Parameter(Mandatory = $true)][string]$PublishedDirectory,
     [Parameter(Mandatory = $true)][string]$WorkDirectory,
-    [string]$ZigPath
+    [string]$ZigPath,
+    [string]$ClassicReleaseEvidence = ''
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -45,6 +46,32 @@ $expectedZigHash = [string]$upstreamConfig.build.zigSha256
 $pinnedHostManifestHash = '257bbd0113c7a57458881d3918d18671fa4918128d6837a7038536c933a45956'
 . (Join-Path $PSScriptRoot 'ci-cache-helpers.ps1')
 
+function Get-VerifiedClassicHostInfo([string]$RepoRoot, [string]$HostOutDir, [string]$ExpectedZigHash) {
+    $manifestHash = (Get-FileHash -LiteralPath (Join-Path $RepoRoot 'compatibility/d3d9-mme-host/manifest.json') -Algorithm SHA256).Hash.ToLowerInvariant()
+    $summaryPath = Join-Path $HostOutDir 'summary.json'
+    if (-not (Test-Path -LiteralPath $summaryPath -PathType Leaf)) {
+        throw 'Classic MME 宿主静态库摘要缺失：summary.json'
+    }
+    $summary = Get-Content -LiteralPath $summaryPath -Raw -Encoding UTF8 | ConvertFrom-Json
+    $archivePath = Join-Path $HostOutDir 'MMEffectResearch.a'
+    if (-not (Test-Path -LiteralPath $archivePath -PathType Leaf)) {
+        throw 'Classic MME 宿主静态库产物缺失：MMEffectResearch.a'
+    }
+    $archiveSha256 = (Get-FileHash -LiteralPath $archivePath -Algorithm SHA256).Hash.ToLowerInvariant()
+    if ($summary.manifestSha256 -ine $manifestHash -or $summary.archiveSha256 -ine $archiveSha256) {
+        throw 'Classic MME 宿主静态库摘要与实际文件哈希不符。'
+    }
+    $toolSha256 = ([string]$summary.toolSha256).ToLowerInvariant()
+    if ($toolSha256 -cnotmatch '^[0-9a-f]{64}$' -or $toolSha256 -ine $ExpectedZigHash) {
+        throw "Classic MME 宿主静态库摘要中的 Zig 哈希与固定版本不符（实际 $toolSha256，期望 $ExpectedZigHash）。"
+    }
+    return [pscustomobject]@{
+        ManifestSha256 = $manifestHash
+        ArchiveSha256 = $archiveSha256
+        ToolSha256 = $toolSha256
+    }
+}
+
 $hostOut = Join-Path $work 'host'
 $dllOut = Join-Path $work 'session'
 $nativeHash = Restore-CachedClassicNative `
@@ -64,7 +91,7 @@ if ($ZigPath -and (Test-Path -LiteralPath $ZigPath -PathType Leaf)) {
 if (-not $zig) {
     $pyZig = $null
     try {
-        $pyOut = & python -c "import pathlib,ziglang; p=pathlib.Path(ziglang.__file__).parent/'zig.exe'; print(p if p.is_file() else '')" 2>$null
+        $pyOut = & python -B -c "import pathlib,ziglang; p=pathlib.Path(ziglang.__file__).parent/'zig.exe'; print(p if p.is_file() else '')" 2>$null
         $pyZig = if ($null -ne $pyOut) { ($pyOut | Out-String).Trim() } else { '' }
     } catch {
         Write-Warning "从 Python ziglang 包探测 Zig 0.16.0 失败，将回退到官方下载：$($_.Exception.Message)"
@@ -94,9 +121,16 @@ if (-not $zig) {
     }
     $zig = $downloadedZig.FullName
 }
+$actualZigHash = (Get-FileHash -LiteralPath $zig -Algorithm SHA256).Hash.ToLowerInvariant()
+if ($actualZigHash -ine $expectedZigHash) {
+    throw "实际使用的 Zig 可执行文件哈希与固定版本不符（实际 $actualZigHash，期望 $expectedZigHash）。"
+}
 
-python -X utf8 (Join-Path $repo 'compatibility/d3d9-mme-host/build.py') --zig $zig --output $hostOut
+python -B -X utf8 (Join-Path $repo 'compatibility/d3d9-mme-host/build.py') --zig $zig --output $hostOut
 if ($LASTEXITCODE -ne 0) { throw 'Classic MME 宿主静态库编译失败。' }
+$hostInfo = Get-VerifiedClassicHostInfo $repo $hostOut $actualZigHash
+$hostManifestHash = $hostInfo.ManifestSha256
+$hostArchiveSha256 = $hostInfo.ArchiveSha256
 
 New-Item -ItemType Directory -Force -Path $dllOut | Out-Null
 
@@ -181,7 +215,7 @@ print(sha256(dll))
 '@
 $compileScriptPath = Join-Path $work 'build_classic_dll.py'
 [IO.File]::WriteAllText($compileScriptPath, $compileScript, [Text.UTF8Encoding]::new($false))
-$nativeHash = (python -X utf8 $compileScriptPath $repo $zig $hostOut $dllOut).Trim()
+$nativeHash = (python -B -X utf8 $compileScriptPath $repo $zig $hostOut $dllOut).Trim()
 if ($LASTEXITCODE -ne 0 -or $nativeHash -notmatch '^[0-9a-f]{64}$') {
     throw 'Mda.D3D9.Compatibility.dll 编译失败。'
 }
@@ -192,6 +226,11 @@ Save-CachedClassicNative `
     -HostOutputDirectory $hostOut `
     -SessionOutputDirectory $dllOut `
     -NativeDllSha256 $nativeHash
+} else {
+    $hostInfo = Get-VerifiedClassicHostInfo $repo $hostOut $expectedZigHash
+    $hostManifestHash = $hostInfo.ManifestSha256
+    $hostArchiveSha256 = $hostInfo.ArchiveSha256
+    $actualZigHash = $hostInfo.ToolSha256
 }
 
 $dxZip = Join-Path $work 'dxsdk-d3dx.zip'
@@ -272,6 +311,72 @@ foreach ($entry in $copyEntries) {
     Copy-Item -LiteralPath $entry.Source -Destination $destPath
 }
 
+$nativeSourceDir = Join-Path $repo 'native/Mmd.Modern.D3D9.Compatibility'
+$nativeSourceInputs = @(Get-ChildItem -LiteralPath $nativeSourceDir -File |
+    Where-Object { $_.Extension -ine '.pyc' } |
+    Sort-Object Name |
+    ForEach-Object {
+        [ordered]@{
+            path = 'native/Mmd.Modern.D3D9.Compatibility/' + $_.Name
+            sha256 = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+        }
+    })
+foreach ($requiredSource in @('mda_d3d9_session.h', 'session.cpp', 'dependency.cpp', 'dependency_roots.cpp', 'frame_packet.hpp', 'visual_packet.hpp', 'surface.fx', 'build.py')) {
+    $expectedRel = 'native/Mmd.Modern.D3D9.Compatibility/' + $requiredSource
+    if (-not ($nativeSourceInputs | Where-Object { $_.path -ceq $expectedRel })) {
+        throw "缺少 Classic 原生源文件：$expectedRel"
+    }
+}
+
+function Test-ClassicAcceptanceEvidence($Value) {
+    if ($null -eq $Value) { return $false }
+    if ($Value -is [string]) { return -not [string]::IsNullOrWhiteSpace($Value) }
+    if ($Value -is [bool]) { return $Value }
+    if ($Value -is [System.Collections.IEnumerable]) { return @($Value).Count -gt 0 }
+    if ($Value -is [pscustomobject]) { return @($Value.PSObject.Properties).Count -gt 0 }
+    return $true
+}
+
+$appSha256 = (Get-FileHash -LiteralPath $appDll -Algorithm SHA256).Hash.ToLowerInvariant()
+$classicReady = $false
+$classicAcceptanceRecord = $null
+if (-not [string]::IsNullOrWhiteSpace($ClassicReleaseEvidence)) {
+    if (-not (Test-Path -LiteralPath $ClassicReleaseEvidence -PathType Leaf)) {
+        throw "未找到指定的 Classic 验收凭据文件：$ClassicReleaseEvidence"
+    }
+    $classicAcceptance = Get-Content -LiteralPath $ClassicReleaseEvidence -Raw -Encoding UTF8 | ConvertFrom-Json
+    if ($classicAcceptance.schemaVersion -ne 1 -or [string]$classicAcceptance.status -cne 'passed' -or
+        $classicAcceptance.payload.appSha256 -ine $appSha256 -or
+        $classicAcceptance.payload.nativeSha256 -ine $nativeHash) {
+        throw 'Classic 验收凭据无效，或未绑定当前 Mda.App.dll 与 Mda.D3D9.Compatibility.dll。'
+    }
+    $allChecks = @($classicAcceptance.checks)
+    if ($allChecks.Count -eq 0 -or @($allChecks | Where-Object {
+        $null -eq $_ -or
+        $_.PSObject.Properties.Match('status').Count -eq 0 -or
+        [string]$_.status -cne 'passed'
+    }).Count -ne 0) {
+        throw 'Classic 验收凭据存在未通过或状态非 passed 的检查项。'
+    }
+    foreach ($checkId in @('previewExport', 'realProject', 'portableProject', 'runtimeDeployment')) {
+        $matchedChecks = @($allChecks | Where-Object {
+            $_.PSObject.Properties.Match('id').Count -gt 0 -and
+            ([string]$_.id -ceq $checkId) -and
+            ([string]$_.status -ceq 'passed') -and
+            $_.PSObject.Properties.Match('evidence').Count -gt 0 -and
+            (Test-ClassicAcceptanceEvidence $_.evidence)
+        })
+        if ($matchedChecks.Count -ne 1) {
+            throw "Classic 验收凭据缺少带证据的通过项：$checkId"
+        }
+    }
+    $classicReady = $true
+    $classicAcceptanceRecord = [ordered]@{
+        sha256 = (Get-FileHash -LiteralPath $ClassicReleaseEvidence -Algorithm SHA256).Hash.ToLowerInvariant()
+        checks = @($allChecks | ForEach-Object { [ordered]@{ id = $_.id; status = $_.status } })
+    }
+}
+
 $provenance = [ordered]@{
     schemaVersion = 1
     component = 'MDA.Classic'
@@ -281,18 +386,25 @@ $provenance = [ordered]@{
         revision = 'bfb6297aa63a37770efcd3f7a599de5dd39be12b'
         license = 'MIT'
         linkage = 'static in project native DLL'
+        manifestSha256 = $hostManifestHash
+        archiveSha256 = $hostArchiveSha256
     }
     native = [ordered]@{
         sha256 = $nativeHash
-        zigSha256 = $expectedZigHash
+        sourceInputs = $nativeSourceInputs
+        toolSha256 = $actualZigHash
+        zigSha256 = $actualZigHash
     }
     microsoft = [ordered]@{
         id = 'Microsoft.DXSDK.D3DX'
         version = '9.29.952.8'
+        source = $dxUrl
         packageSha256 = $expectedDxPkgHash
+        deployment = 'unmodified release x64, Windows application-local'
         license = 'Microsoft proprietary; excluded from project MPL-2.0 license'
         licenseAcceptanceRequired = $true
     }
+    acceptance = $classicAcceptanceRecord
 }
 [IO.File]::WriteAllText(
     (Join-Path $classicDest 'provenance.json'),
@@ -310,14 +422,13 @@ if ($classicFiles.Count -ne 9) {
     throw "Classic 运行库清单文件数量异常：$($classicFiles.Count)（期望 9 项）。"
 }
 
-$appSha256 = (Get-FileHash -LiteralPath $appDll -Algorithm SHA256).Hash.ToLowerInvariant()
 $runtimeManifest = [ordered]@{
     schemaVersion = 1
     component = 'MDA.Classic'
     architecture = 'win-x64'
     abiVersion = 1
     hostRevision = 'bfb6297aa63a37770efcd3f7a599de5dd39be12b'
-    productionReady = $true
+    productionReady = $classicReady
     appSha256 = $appSha256
     files = $classicFiles
 }
