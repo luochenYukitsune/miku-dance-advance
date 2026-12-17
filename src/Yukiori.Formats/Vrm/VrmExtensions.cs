@@ -88,6 +88,7 @@ public sealed record VrmMetaInfo
     public string? LicenseName { get; init; }
     public string? LicenseUrl { get; init; }
     public string? OtherLicenseUrl { get; init; }
+    public string? OtherPermissionUrl { get; init; }
     public string? AvatarPermission { get; init; }
     public bool? AllowExcessivelyViolentUsage { get; init; }
     public bool? AllowExcessivelySexualUsage { get; init; }
@@ -100,9 +101,12 @@ public sealed record VrmMetaInfo
     public JsonObject? RawMeta { get; init; }
 
     public bool HasRightsMetadata =>
+        !string.IsNullOrWhiteSpace(CopyrightInformation) ||
+        !string.IsNullOrWhiteSpace(ThirdPartyLicenses) ||
         !string.IsNullOrWhiteSpace(LicenseName) ||
         !string.IsNullOrWhiteSpace(LicenseUrl) ||
         !string.IsNullOrWhiteSpace(OtherLicenseUrl) ||
+        !string.IsNullOrWhiteSpace(OtherPermissionUrl) ||
         !string.IsNullOrWhiteSpace(AvatarPermission) ||
         !string.IsNullOrWhiteSpace(CommercialUsage) ||
         !string.IsNullOrWhiteSpace(CreditNotation) ||
@@ -279,6 +283,18 @@ public sealed record VrmLookAtInfo
     public bool HasRangeMapCurves { get; init; }
 }
 
+/// <summary>Parsed VRM 1.0 VRMC_node_constraint attached to a glTF node.</summary>
+public sealed record VrmNodeConstraintInfo
+{
+    public required int NodeIndex { get; init; }
+    public required string SpecVersion { get; init; }
+    public required string ConstraintType { get; init; }
+    public required int SourceNodeIndex { get; init; }
+    public float Weight { get; init; } = 1f;
+    public string? Axis { get; init; }
+    public JsonObject? RawExtension { get; init; }
+}
+
 /// <summary>Complete parsed semantic view of a VRM 0.x or VRM 1.0 document.</summary>
 public sealed record VrmDocumentMetadata
 {
@@ -290,6 +306,7 @@ public sealed record VrmDocumentMetadata
     public IReadOnlyList<VrmExpressionInfo> Expressions { get; init; } = [];
     public IReadOnlyList<VrmMtoonMaterialInfo> MtoonMaterials { get; init; } = [];
     public VrmSpringBoneInfo? SpringBone { get; init; }
+    public IReadOnlyList<VrmNodeConstraintInfo> NodeConstraints { get; init; } = [];
     public VrmFirstPersonInfo? FirstPerson { get; init; }
     public VrmLookAtInfo? LookAt { get; init; }
     public IReadOnlyList<string> UnknownExtensions { get; init; } = [];

@@ -12,12 +12,17 @@ namespace Yukiori.Formats.Vrm;
 /// <summary>Semantic reader and pre-write loss classifier for VRM 0.x and VRM 1.0 extensions.</summary>
 public static class VrmMetadataReader
 {
-    private static readonly HashSet<string> KnownCoreVrmExtensions = new(StringComparer.Ordinal)
+    private static readonly HashSet<string> KnownVrm0CoreExtensions = new(StringComparer.Ordinal)
     {
         VrmExtensionNames.Vrm0,
+    };
+
+    private static readonly HashSet<string> KnownVrm1CoreExtensions = new(StringComparer.Ordinal)
+    {
         VrmExtensionNames.Vrm1,
         VrmExtensionNames.Vrm1MaterialsMtoon,
         VrmExtensionNames.Vrm1SpringBone,
+        VrmExtensionNames.Vrm1NodeConstraint,
     };
 
     /// <summary>Attempts to parse VRM 0.x or VRM 1.0 metadata from a loaded glTF document.</summary>
@@ -50,7 +55,9 @@ public static class VrmMetadataReader
         if (!hasVrm0 && !hasVrm1)
             throw new InvalidDataException("glTF document does not contain a VRM 0.x or VRM 1.0 root extension.");
 
-        IReadOnlyList<string> unknownExtensions = CollectUnknownExtensions(document);
+        IReadOnlyList<string> unknownExtensions = CollectUnknownExtensions(
+            document,
+            hasVrm0 ? KnownVrm0CoreExtensions : KnownVrm1CoreExtensions);
 
         if (hasVrm0)
         {
@@ -87,6 +94,7 @@ public static class VrmMetadataReader
         EvaluateExpressionLoss(metadata, target, items);
         EvaluateMtoonLoss(metadata, target, items);
         EvaluateSpringBoneLoss(metadata, target, items);
+        EvaluateNodeConstraintLoss(metadata, target, items);
         EvaluateFirstPersonAndLookAtLoss(metadata, target, items);
         EvaluateUnknownExtensionLoss(metadata, target, items);
 
@@ -128,9 +136,23 @@ public static class VrmMetadataReader
                     ValidateNodeIndex(doc, boneIdx, "VRM.firstPerson.firstPersonBone");
             }
 
-            int meshAnnotCount = fpObj.TryGetPropertyValue("meshAnnotations", out JsonNode? annNode) && annNode is JsonArray annArr
-                ? annArr.Count
-                : 0;
+            int meshAnnotCount = 0;
+            if (fpObj.TryGetPropertyValue("meshAnnotations", out JsonNode? annNode) && annNode is not null)
+            {
+                if (annNode is not JsonArray annArr)
+                    throw new InvalidDataException("VRM.firstPerson.meshAnnotations must be an array.");
+                for (int a = 0; a < annArr.Count; a++)
+                {
+                    string annPath = $"VRM.firstPerson.meshAnnotations[{a}]";
+                    if (annArr[a] is not JsonObject annObj)
+                        throw new InvalidDataException($"{annPath} must be an object.");
+                    int meshIdx = GetRequiredInt(annObj, "mesh", annPath);
+                    if ((uint)meshIdx >= (uint)doc.Meshes.Count)
+                        throw new InvalidDataException($"{annPath}.mesh index {meshIdx} is out of range [0, {doc.Meshes.Count}).");
+                    _ = GetOptionalString(annObj, "firstPersonFlag", annPath);
+                }
+                meshAnnotCount = annArr.Count;
+            }
 
             firstPerson = new VrmFirstPersonInfo
             {
@@ -139,11 +161,11 @@ public static class VrmMetadataReader
             };
 
             string? lookAtType = GetOptionalString(fpObj, "lookAtTypeName", "VRM.firstPerson");
-            bool hasCurves =
-                fpObj.ContainsKey("lookAtHorizontalInner") ||
-                fpObj.ContainsKey("lookAtHorizontalOuter") ||
-                fpObj.ContainsKey("lookAtVerticalDown") ||
-                fpObj.ContainsKey("lookAtVerticalUp");
+            bool hasHorizontalInner = GetOptionalObject(fpObj, "lookAtHorizontalInner", "VRM.firstPerson") is not null;
+            bool hasHorizontalOuter = GetOptionalObject(fpObj, "lookAtHorizontalOuter", "VRM.firstPerson") is not null;
+            bool hasVerticalDown = GetOptionalObject(fpObj, "lookAtVerticalDown", "VRM.firstPerson") is not null;
+            bool hasVerticalUp = GetOptionalObject(fpObj, "lookAtVerticalUp", "VRM.firstPerson") is not null;
+            bool hasCurves = hasHorizontalInner || hasHorizontalOuter || hasVerticalDown || hasVerticalUp;
             if (lookAtType is not null || hasCurves)
             {
                 lookAt = new VrmLookAtInfo
@@ -187,12 +209,20 @@ public static class VrmMetadataReader
                 ValidateTextureIndex(doc, texIdx, "VRM.meta.texture");
         }
 
-        string? violent = GetOptionalString(metaObj, "violentUssageName", "VRM.meta")
-            ?? GetOptionalString(metaObj, "violentUsageName", "VRM.meta");
-        string? sexual = GetOptionalString(metaObj, "sexualUssageName", "VRM.meta")
-            ?? GetOptionalString(metaObj, "sexualUsageName", "VRM.meta");
-        string? commercial = GetOptionalString(metaObj, "commercialUssageName", "VRM.meta")
-            ?? GetOptionalString(metaObj, "commercialUsageName", "VRM.meta");
+        string? violentPrimary = GetOptionalString(metaObj, "violentUssageName", "VRM.meta");
+        string? violentFallback = GetOptionalString(metaObj, "violentUsageName", "VRM.meta");
+        string? violent = !string.IsNullOrWhiteSpace(violentPrimary) ? violentPrimary : violentFallback;
+
+        string? sexualPrimary = GetOptionalString(metaObj, "sexualUssageName", "VRM.meta");
+        string? sexualFallback = GetOptionalString(metaObj, "sexualUsageName", "VRM.meta");
+        string? sexual = !string.IsNullOrWhiteSpace(sexualPrimary) ? sexualPrimary : sexualFallback;
+
+        string? commercialPrimary = GetOptionalString(metaObj, "commercialUssageName", "VRM.meta");
+        string? commercialFallback = GetOptionalString(metaObj, "commercialUsageName", "VRM.meta");
+        string? commercial = !string.IsNullOrWhiteSpace(commercialPrimary) ? commercialPrimary : commercialFallback;
+
+        string? otherLicenseUrl = GetOptionalString(metaObj, "otherLicenseUrl", "VRM.meta");
+        string? otherPermissionUrl = GetOptionalString(metaObj, "otherPermissionUrl", "VRM.meta");
 
         return new VrmMetaInfo
         {
@@ -203,8 +233,8 @@ public static class VrmMetadataReader
             References = string.IsNullOrEmpty(reference) ? [] : [reference],
             ThumbnailTextureIndex = thumbTex,
             LicenseName = GetOptionalString(metaObj, "licenseName", "VRM.meta"),
-            OtherLicenseUrl = GetOptionalString(metaObj, "otherLicenseUrl", "VRM.meta")
-                ?? GetOptionalString(metaObj, "otherPermissionUrl", "VRM.meta"),
+            OtherLicenseUrl = string.IsNullOrWhiteSpace(otherLicenseUrl) ? null : otherLicenseUrl,
+            OtherPermissionUrl = string.IsNullOrWhiteSpace(otherPermissionUrl) ? null : otherPermissionUrl,
             AvatarPermission = GetOptionalString(metaObj, "allowedUserName", "VRM.meta"),
             AllowExcessivelyViolentUsage = ParseVrm0AllowFlag(violent),
             AllowExcessivelySexualUsage = ParseVrm0AllowFlag(sexual),
@@ -237,7 +267,7 @@ public static class VrmMetadataReader
                 if (arr[i] is not JsonObject boneObj)
                     throw new InvalidDataException($"VRM.humanoid.humanBones[{i}] must be an object.");
 
-                string boneName = GetRequiredString(boneObj, "bone", $"VRM.humanoid.humanBones[{i}]");
+                string boneName = GetRequiredNonEmptyString(boneObj, "bone", $"VRM.humanoid.humanBones[{i}]");
                 int nodeIndex = GetRequiredInt(boneObj, "node", $"VRM.humanoid.humanBones[{i}]");
                 if (nodeIndex == -1)
                     continue;
@@ -288,12 +318,8 @@ public static class VrmMetadataReader
                         throw new InvalidDataException($"{path}.binds[{b}] must be an object.");
 
                     int meshIdx = GetRequiredInt(bindObj, "mesh", $"{path}.binds[{b}]");
-                    if ((uint)meshIdx >= (uint)doc.Meshes.Count)
-                        throw new InvalidDataException($"{path}.binds[{b}].mesh index {meshIdx} is out of range [0, {doc.Meshes.Count}).");
-
                     int targetIdx = GetRequiredInt(bindObj, "index", $"{path}.binds[{b}]");
-                    if (targetIdx < 0)
-                        throw new InvalidDataException($"{path}.binds[{b}].index ({targetIdx}) must be non-negative.");
+                    ValidateMorphTargetIndex(doc, meshIdx, targetIdx, $"{path}.binds[{b}]");
 
                     float rawWeight = GetOptionalFloat(bindObj, "weight", $"{path}.binds[{b}]") ?? 0f;
                     morphBinds.Add(new VrmMorphTargetBind
@@ -347,6 +373,7 @@ public static class VrmMetadataReader
             throw new InvalidDataException("VRM.materialProperties must be an array.");
 
         List<VrmMtoonMaterialInfo> results = [];
+        Dictionary<string, int>? materialNameToIndex = null;
         for (int i = 0; i < arr.Count; i++)
         {
             string path = $"VRM.materialProperties[{i}]";
@@ -361,15 +388,22 @@ public static class VrmMetadataReader
             int matIndex = i < doc.Materials.Count ? i : -1;
             if (matIndex < 0 && name is not null)
             {
-                for (int m = 0; m < doc.Materials.Count; m++)
+                if (materialNameToIndex is null)
                 {
-                    if (string.Equals(doc.Materials[m].Name, name, StringComparison.Ordinal))
+                    materialNameToIndex = new Dictionary<string, int>(doc.Materials.Count, StringComparer.Ordinal);
+                    for (int m = 0; m < doc.Materials.Count; m++)
                     {
-                        matIndex = m;
-                        break;
+                        if (doc.Materials[m].Name is string matName)
+                            materialNameToIndex.TryAdd(matName, m);
                     }
                 }
+
+                if (materialNameToIndex.TryGetValue(name, out int mappedIndex))
+                    matIndex = mappedIndex;
             }
+
+            if (matIndex < 0)
+                throw new InvalidDataException($"{path} index {i} is out of range [0, {doc.Materials.Count}) and material name '{name ?? "<unnamed>"}' could not be mapped to any glTF material.");
 
             JsonObject? floats = GetOptionalObject(matObj, "floatProperties", path);
             JsonObject? vectors = GetOptionalObject(matObj, "vectorProperties", path);
@@ -378,11 +412,12 @@ public static class VrmMetadataReader
             string? outlineMode = null;
             if (floats is not null && GetOptionalFloat(floats, "_OutlineWidthMode", $"{path}.floatProperties") is float modeVal)
             {
-                outlineMode = (int)MathF.Round(modeVal) switch
+                float rounded = MathF.Round(modeVal);
+                outlineMode = rounded switch
                 {
-                    0 => "none",
-                    1 => "worldCoordinates",
-                    2 => "screenCoordinates",
+                    0f => "none",
+                    1f => "worldCoordinates",
+                    2f => "screenCoordinates",
                     _ => modeVal.ToString(System.Globalization.CultureInfo.InvariantCulture),
                 };
             }
@@ -390,17 +425,17 @@ public static class VrmMetadataReader
             results.Add(new VrmMtoonMaterialInfo
             {
                 MaterialIndex = matIndex,
-                MaterialName = name ?? (matIndex >= 0 ? doc.Materials[matIndex].Name : null),
+                MaterialName = name ?? doc.Materials[matIndex].Name,
                 ShaderName = shader,
                 SpecVersion = "0.0",
                 RenderQueueOffsetNumber = GetOptionalInt(matObj, "renderQueue", path) ?? 0,
-                ShadeColorFactor = vectors is not null ? ParseOptionalFloatArray(vectors, "_ShadeColor", $"{path}.vectorProperties") : null,
+                ShadeColorFactor = vectors is not null ? ParseOptionalFixedFloatArray(vectors, "_ShadeColor", $"{path}.vectorProperties", 4) : null,
                 ShadeMultiplyTextureIndex = textures is not null ? ReadValidatedOptionalTextureIndex(doc, textures, "_ShadeTexture", $"{path}.textureProperties") : null,
                 ShadingShiftFactor = floats is not null ? GetOptionalFloat(floats, "_ShadeShift", $"{path}.floatProperties") : null,
                 ShadingToonyFactor = floats is not null ? GetOptionalFloat(floats, "_ShadeToony", $"{path}.floatProperties") : null,
                 GiEqualizationFactor = floats is not null ? GetOptionalFloat(floats, "_IndirectLightIntensity", $"{path}.floatProperties") : null,
                 MatcapTextureIndex = textures is not null ? ReadValidatedOptionalTextureIndex(doc, textures, "_SphereAdd", $"{path}.textureProperties") : null,
-                ParametricRimColorFactor = vectors is not null ? ParseOptionalFloatArray(vectors, "_RimColor", $"{path}.vectorProperties") : null,
+                ParametricRimColorFactor = vectors is not null ? ParseOptionalFixedFloatArray(vectors, "_RimColor", $"{path}.vectorProperties", 4) : null,
                 ParametricRimFresnelPowerFactor = floats is not null ? GetOptionalFloat(floats, "_RimFresnelPower", $"{path}.floatProperties") : null,
                 ParametricRimLiftFactor = floats is not null ? GetOptionalFloat(floats, "_RimLift", $"{path}.floatProperties") : null,
                 RimLightingMixFactor = floats is not null ? GetOptionalFloat(floats, "_RimLightingMix", $"{path}.floatProperties") : null,
@@ -408,7 +443,7 @@ public static class VrmMetadataReader
                 OutlineWidthMode = outlineMode,
                 OutlineWidthFactor = floats is not null ? GetOptionalFloat(floats, "_OutlineWidth", $"{path}.floatProperties") : null,
                 OutlineWidthMultiplyTextureIndex = textures is not null ? ReadValidatedOptionalTextureIndex(doc, textures, "_OutlineWidthTexture", $"{path}.textureProperties") : null,
-                OutlineColorFactor = vectors is not null ? ParseOptionalFloatArray(vectors, "_OutlineColor", $"{path}.vectorProperties") : null,
+                OutlineColorFactor = vectors is not null ? ParseOptionalFixedFloatArray(vectors, "_OutlineColor", $"{path}.vectorProperties", 4) : null,
                 OutlineLightingMixFactor = floats is not null ? GetOptionalFloat(floats, "_OutlineLightingMix", $"{path}.floatProperties") : null,
                 UvAnimationMaskTextureIndex = textures is not null ? ReadValidatedOptionalTextureIndex(doc, textures, "_UvAnimMaskTexture", $"{path}.textureProperties") : null,
                 UvAnimationScrollXSpeedFactor = floats is not null ? GetOptionalFloat(floats, "_UvAnimScrollX", $"{path}.floatProperties") : null,
@@ -450,7 +485,7 @@ public static class VrmMetadataReader
                         if (colsArr[c] is not JsonObject colObj)
                             throw new InvalidDataException($"{path}.colliders[{c}] must be an object.");
                         float[] offset = ParseOptionalVector3Object(colObj, "offset", $"{path}.colliders[{c}]") ?? [0f, 0f, 0f];
-                        float radius = GetOptionalFloat(colObj, "radius", $"{path}.colliders[{c}]") ?? 0f;
+                        float radius = ValidateNonNegative(GetOptionalFloat(colObj, "radius", $"{path}.colliders[{c}]") ?? 0f, $"{path}.colliders[{c}].radius");
 
                         indices.Add(colliders.Count);
                         colliders.Add(new VrmSpringBoneCollider
@@ -483,13 +518,13 @@ public static class VrmMetadataReader
                 if (bgArr[i] is not JsonObject bgObj)
                     throw new InvalidDataException($"{path} must be an object.");
 
-                float stiffness = GetOptionalFloat(bgObj, "stiffiness", path)
-                    ?? GetOptionalFloat(bgObj, "stiffness", path)
-                    ?? 1f;
-                float gravityPower = GetOptionalFloat(bgObj, "gravityPower", path) ?? 0f;
+                float? stiffinessTypo = GetOptionalFloat(bgObj, "stiffiness", path);
+                float? stiffnessStandard = GetOptionalFloat(bgObj, "stiffness", path);
+                float stiffness = ValidateNonNegative(stiffinessTypo ?? stiffnessStandard ?? 1f, $"{path}.stiffness");
+                float gravityPower = ValidateNonNegative(GetOptionalFloat(bgObj, "gravityPower", path) ?? 0f, $"{path}.gravityPower");
                 float[] gravityDir = ParseOptionalVector3Object(bgObj, "gravityDir", path) ?? [0f, -1f, 0f];
-                float dragForce = GetOptionalFloat(bgObj, "dragForce", path) ?? 0.4f;
-                float hitRadius = GetOptionalFloat(bgObj, "hitRadius", path) ?? 0.02f;
+                float dragForce = ValidateUnitRange(GetOptionalFloat(bgObj, "dragForce", path) ?? 0.4f, $"{path}.dragForce");
+                float hitRadius = ValidateNonNegative(GetOptionalFloat(bgObj, "hitRadius", path) ?? 0.02f, $"{path}.hitRadius");
 
                 int? center = GetOptionalInt(bgObj, "center", path);
                 if (center is int centerIdx)
@@ -515,7 +550,7 @@ public static class VrmMetadataReader
                             HitRadius = hitRadius,
                             Stiffness = stiffness,
                             GravityPower = gravityPower,
-                            GravityDir = gravityDir,
+                            GravityDir = [.. gravityDir],
                             DragForce = dragForce,
                         });
                     }
@@ -569,22 +604,37 @@ public static class VrmMetadataReader
         VrmFirstPersonInfo? firstPerson = null;
         if (GetOptionalObject(vrmObj, "firstPerson", VrmExtensionNames.Vrm1) is { } fpObj)
         {
-            int count = fpObj.TryGetPropertyValue("meshAnnotations", out JsonNode? annNode) && annNode is JsonArray arr ? arr.Count : 0;
+            int count = 0;
+            if (fpObj.TryGetPropertyValue("meshAnnotations", out JsonNode? annNode) && annNode is not null)
+            {
+                if (annNode is not JsonArray arr)
+                    throw new InvalidDataException("VRMC_vrm.firstPerson.meshAnnotations must be an array.");
+                for (int a = 0; a < arr.Count; a++)
+                {
+                    string annPath = $"VRMC_vrm.firstPerson.meshAnnotations[{a}]";
+                    if (arr[a] is not JsonObject annObj)
+                        throw new InvalidDataException($"{annPath} must be an object.");
+                    int nodeIdx = GetRequiredInt(annObj, "node", annPath);
+                    ValidateNodeIndex(doc, nodeIdx, $"{annPath}.node");
+                    _ = GetRequiredNonEmptyString(annObj, "type", annPath);
+                }
+                count = arr.Count;
+            }
             firstPerson = new VrmFirstPersonInfo { MeshAnnotationCount = count };
         }
 
         VrmLookAtInfo? lookAt = null;
         if (GetOptionalObject(vrmObj, "lookAt", VrmExtensionNames.Vrm1) is { } lookObj)
         {
+            bool hasHorizontalInner = GetOptionalObject(lookObj, "rangeMapHorizontalInner", "VRMC_vrm.lookAt") is not null;
+            bool hasHorizontalOuter = GetOptionalObject(lookObj, "rangeMapHorizontalOuter", "VRMC_vrm.lookAt") is not null;
+            bool hasVerticalDown = GetOptionalObject(lookObj, "rangeMapVerticalDown", "VRMC_vrm.lookAt") is not null;
+            bool hasVerticalUp = GetOptionalObject(lookObj, "rangeMapVerticalUp", "VRMC_vrm.lookAt") is not null;
             lookAt = new VrmLookAtInfo
             {
                 Type = GetOptionalString(lookObj, "type", "VRMC_vrm.lookAt"),
-                OffsetFromHeadBone = ParseOptionalFloatArray(lookObj, "offsetFromHeadBone", "VRMC_vrm.lookAt"),
-                HasRangeMapCurves =
-                    lookObj.ContainsKey("rangeMapHorizontalInner") ||
-                    lookObj.ContainsKey("rangeMapHorizontalOuter") ||
-                    lookObj.ContainsKey("rangeMapVerticalDown") ||
-                    lookObj.ContainsKey("rangeMapVerticalUp"),
+                OffsetFromHeadBone = ParseOptionalFixedFloatArray(lookObj, "offsetFromHeadBone", "VRMC_vrm.lookAt", 3),
+                HasRangeMapCurves = hasHorizontalInner || hasHorizontalOuter || hasVerticalDown || hasVerticalUp,
             };
         }
 
@@ -596,6 +646,7 @@ public static class VrmMetadataReader
                 throw new InvalidDataException("VRMC_springBone extension must be a JSON object.");
             springBone = ParseVrm1SpringBone(doc, sbObj);
         }
+        IReadOnlyList<VrmNodeConstraintInfo> nodeConstraints = ParseVrm1NodeConstraints(doc);
 
         return new VrmDocumentMetadata
         {
@@ -606,6 +657,7 @@ public static class VrmMetadataReader
             Expressions = expressions,
             MtoonMaterials = mtoonMaterials,
             SpringBone = springBone,
+            NodeConstraints = nodeConstraints,
             FirstPerson = firstPerson,
             LookAt = lookAt,
             UnknownExtensions = unknownExtensions,
@@ -621,15 +673,15 @@ public static class VrmMetadataReader
 
         return new VrmMetaInfo
         {
-            Title = GetRequiredString(metaObj, "name", path),
+            Title = GetRequiredNonEmptyString(metaObj, "name", path),
             Version = GetOptionalString(metaObj, "version", path),
-            Authors = ParseStringArray(metaObj, "authors", path),
+            Authors = ParseRequiredNonEmptyStringArray(metaObj, "authors", path),
             CopyrightInformation = GetOptionalString(metaObj, "copyrightInformation", path),
             ContactInformation = GetOptionalString(metaObj, "contactInformation", path),
             References = ParseStringArray(metaObj, "references", path),
             ThirdPartyLicenses = GetOptionalString(metaObj, "thirdPartyLicenses", path),
             ThumbnailImageIndex = thumbImg,
-            LicenseUrl = GetRequiredString(metaObj, "licenseUrl", path),
+            LicenseUrl = GetRequiredNonEmptyString(metaObj, "licenseUrl", path),
             OtherLicenseUrl = GetOptionalString(metaObj, "otherLicenseUrl", path),
             AvatarPermission = GetOptionalString(metaObj, "avatarPermission", path),
             AllowExcessivelyViolentUsage = GetOptionalBool(metaObj, "allowExcessivelyViolentUsage", path),
@@ -651,6 +703,8 @@ public static class VrmMetadataReader
 
         foreach ((string boneName, JsonNode? val) in bonesObj)
         {
+            if (string.IsNullOrWhiteSpace(boneName))
+                throw new InvalidDataException("VRMC_vrm.humanoid.humanBones contains an empty or whitespace bone name.");
             if (val is not JsonObject entry)
                 throw new InvalidDataException($"VRMC_vrm.humanoid.humanBones.{boneName} must be an object.");
 
@@ -675,6 +729,8 @@ public static class VrmMetadataReader
         {
             foreach ((string presetName, JsonNode? val) in presetObj)
             {
+                if (string.IsNullOrWhiteSpace(presetName))
+                    throw new InvalidDataException("VRMC_vrm.expressions.preset contains an empty or whitespace key.");
                 if (val is not JsonObject itemObj)
                     throw new InvalidDataException($"VRMC_vrm.expressions.preset.{presetName} must be an object.");
                 results.Add(ParseVrm1ExpressionItem(doc, presetName, presetName, isPreset: true, itemObj, $"VRMC_vrm.expressions.preset.{presetName}"));
@@ -685,6 +741,8 @@ public static class VrmMetadataReader
         {
             foreach ((string customName, JsonNode? val) in customObj)
             {
+                if (string.IsNullOrWhiteSpace(customName))
+                    throw new InvalidDataException("VRMC_vrm.expressions.custom contains an empty or whitespace key.");
                 if (val is not JsonObject itemObj)
                     throw new InvalidDataException($"VRMC_vrm.expressions.custom.{customName} must be an object.");
                 results.Add(ParseVrm1ExpressionItem(doc, customName, presetName: null, isPreset: false, itemObj, $"VRMC_vrm.expressions.custom.{customName}"));
@@ -713,15 +771,17 @@ public static class VrmMetadataReader
                     throw new InvalidDataException($"{path}.morphTargetBinds[{i}] must be an object.");
                 int nodeIdx = GetRequiredInt(bindObj, "node", $"{path}.morphTargetBinds[{i}]");
                 ValidateNodeIndex(doc, nodeIdx, $"{path}.morphTargetBinds[{i}].node");
+                int? nodeMesh = doc.Nodes[nodeIdx].Mesh;
+                if (nodeMesh is not int meshIdx || (uint)meshIdx >= (uint)doc.Meshes.Count)
+                    throw new InvalidDataException($"{path}.morphTargetBinds[{i}].node ({nodeIdx}) does not reference a valid mesh.");
                 int targetIdx = GetRequiredInt(bindObj, "index", $"{path}.morphTargetBinds[{i}]");
-                if (targetIdx < 0)
-                    throw new InvalidDataException($"{path}.morphTargetBinds[{i}].index ({targetIdx}) must be non-negative.");
+                ValidateMorphTargetIndex(doc, meshIdx, targetIdx, $"{path}.morphTargetBinds[{i}]");
                 float weight = GetOptionalFloat(bindObj, "weight", $"{path}.morphTargetBinds[{i}]") ?? 0f;
 
                 morphBinds.Add(new VrmMorphTargetBind
                 {
                     NodeIndex = nodeIdx,
-                    MeshIndex = doc.Nodes[nodeIdx].Mesh,
+                    MeshIndex = meshIdx,
                     MorphTargetIndex = targetIdx,
                     NormalizedWeight = weight,
                     RawWeight = weight,
@@ -746,7 +806,7 @@ public static class VrmMetadataReader
                     MaterialIndex = matIdx,
                     MaterialName = doc.Materials[matIdx].Name,
                     PropertyType = GetRequiredString(bindObj, "type", $"{path}.materialColorBinds[{i}]"),
-                    TargetValue = ParseOptionalFloatArray(bindObj, "targetValue", $"{path}.materialColorBinds[{i}]") ?? [],
+                    TargetValue = ParseRequiredFixedFloatArray(bindObj, "targetValue", $"{path}.materialColorBinds[{i}]", 4),
                 });
             }
         }
@@ -766,8 +826,8 @@ public static class VrmMetadataReader
                 texBinds.Add(new VrmTextureTransformBind
                 {
                     MaterialIndex = matIdx,
-                    Scale = ParseOptionalFloatArray(bindObj, "scale", $"{path}.textureTransformBinds[{i}]"),
-                    Offset = ParseOptionalFloatArray(bindObj, "offset", $"{path}.textureTransformBinds[{i}]"),
+                    Scale = ParseOptionalFixedFloatArray(bindObj, "scale", $"{path}.textureTransformBinds[{i}]", 2),
+                    Offset = ParseOptionalFixedFloatArray(bindObj, "offset", $"{path}.textureTransformBinds[{i}]", 2),
                 });
             }
         }
@@ -812,14 +872,14 @@ public static class VrmMetadataReader
                 SpecVersion = specVersion,
                 TransparentWithZWrite = GetOptionalBool(ext, "transparentWithZWrite", path) ?? false,
                 RenderQueueOffsetNumber = GetOptionalInt(ext, "renderQueueOffsetNumber", path) ?? 0,
-                ShadeColorFactor = ParseOptionalFloatArray(ext, "shadeColorFactor", path),
+                ShadeColorFactor = ParseOptionalFixedFloatArray(ext, "shadeColorFactor", path, 3),
                 ShadeMultiplyTextureIndex = ReadValidatedTextureInfoIndex(doc, ext, "shadeMultiplyTexture", path),
                 ShadingShiftFactor = GetOptionalFloat(ext, "shadingShiftFactor", path),
                 ShadingToonyFactor = GetOptionalFloat(ext, "shadingToonyFactor", path),
                 GiEqualizationFactor = GetOptionalFloat(ext, "giEqualizationFactor", path),
-                MatcapFactor = ParseOptionalFloatArray(ext, "matcapFactor", path),
+                MatcapFactor = ParseOptionalFixedFloatArray(ext, "matcapFactor", path, 3),
                 MatcapTextureIndex = ReadValidatedTextureInfoIndex(doc, ext, "matcapTexture", path),
-                ParametricRimColorFactor = ParseOptionalFloatArray(ext, "parametricRimColorFactor", path),
+                ParametricRimColorFactor = ParseOptionalFixedFloatArray(ext, "parametricRimColorFactor", path, 3),
                 ParametricRimFresnelPowerFactor = GetOptionalFloat(ext, "parametricRimFresnelPowerFactor", path),
                 ParametricRimLiftFactor = GetOptionalFloat(ext, "parametricRimLiftFactor", path),
                 RimLightingMixFactor = GetOptionalFloat(ext, "rimLightingMixFactor", path),
@@ -827,7 +887,7 @@ public static class VrmMetadataReader
                 OutlineWidthMode = GetOptionalString(ext, "outlineWidthMode", path),
                 OutlineWidthFactor = GetOptionalFloat(ext, "outlineWidthFactor", path),
                 OutlineWidthMultiplyTextureIndex = ReadValidatedTextureInfoIndex(doc, ext, "outlineWidthMultiplyTexture", path),
-                OutlineColorFactor = ParseOptionalFloatArray(ext, "outlineColorFactor", path),
+                OutlineColorFactor = ParseOptionalFixedFloatArray(ext, "outlineColorFactor", path, 3),
                 OutlineLightingMixFactor = GetOptionalFloat(ext, "outlineLightingMixFactor", path),
                 UvAnimationMaskTextureIndex = ReadValidatedTextureInfoIndex(doc, ext, "uvAnimationMaskTexture", path),
                 UvAnimationScrollXSpeedFactor = GetOptionalFloat(ext, "uvAnimationScrollXSpeedFactor", path),
@@ -863,30 +923,33 @@ public static class VrmMetadataReader
                 ValidateNodeIndex(doc, nodeIdx, $"{path}.node");
                 JsonObject shapeObj = GetRequiredObject(colObj, "shape", path);
 
-                if (GetOptionalObject(shapeObj, "sphere", $"{path}.shape") is { } sphereObj)
+                JsonObject? sphereObj = GetOptionalObject(shapeObj, "sphere", $"{path}.shape");
+                JsonObject? capsuleObj = GetOptionalObject(shapeObj, "capsule", $"{path}.shape");
+                if (sphereObj is not null && capsuleObj is not null)
+                    throw new InvalidDataException($"{path}.shape cannot define both 'sphere' and 'capsule'.");
+                if (sphereObj is null && capsuleObj is null)
+                    throw new InvalidDataException($"{path}.shape must define either 'sphere' or 'capsule'.");
+
+                if (sphereObj is not null)
                 {
                     colliders.Add(new VrmSpringBoneCollider
                     {
                         NodeIndex = nodeIdx,
                         ShapeType = "sphere",
-                        Offset = ParseOptionalFloatArray(sphereObj, "offset", $"{path}.shape.sphere") ?? [0f, 0f, 0f],
-                        Radius = GetOptionalFloat(sphereObj, "radius", $"{path}.shape.sphere") ?? 0f,
+                        Offset = ParseOptionalFixedFloatArray(sphereObj, "offset", $"{path}.shape.sphere", 3) ?? [0f, 0f, 0f],
+                        Radius = ValidateNonNegative(GetOptionalFloat(sphereObj, "radius", $"{path}.shape.sphere") ?? 0f, $"{path}.shape.sphere.radius"),
                     });
                 }
-                else if (GetOptionalObject(shapeObj, "capsule", $"{path}.shape") is { } capsuleObj)
+                else
                 {
                     colliders.Add(new VrmSpringBoneCollider
                     {
                         NodeIndex = nodeIdx,
                         ShapeType = "capsule",
-                        Offset = ParseOptionalFloatArray(capsuleObj, "offset", $"{path}.shape.capsule") ?? [0f, 0f, 0f],
-                        Radius = GetOptionalFloat(capsuleObj, "radius", $"{path}.shape.capsule") ?? 0f,
-                        Tail = ParseOptionalFloatArray(capsuleObj, "tail", $"{path}.shape.capsule") ?? [0f, 0f, 0f],
+                        Offset = ParseOptionalFixedFloatArray(capsuleObj!, "offset", $"{path}.shape.capsule", 3) ?? [0f, 0f, 0f],
+                        Radius = ValidateNonNegative(GetOptionalFloat(capsuleObj!, "radius", $"{path}.shape.capsule") ?? 0f, $"{path}.shape.capsule.radius"),
+                        Tail = ParseOptionalFixedFloatArray(capsuleObj!, "tail", $"{path}.shape.capsule", 3) ?? [0f, 0f, 0f],
                     });
-                }
-                else
-                {
-                    throw new InvalidDataException($"{path}.shape must define either 'sphere' or 'capsule'.");
                 }
             }
         }
@@ -957,11 +1020,11 @@ public static class VrmMetadataReader
                         joints.Add(new VrmSpringBoneJoint
                         {
                             NodeIndex = boneNode,
-                            HitRadius = GetOptionalFloat(jObj, "hitRadius", jPath) ?? 0f,
-                            Stiffness = GetOptionalFloat(jObj, "stiffness", jPath) ?? 1f,
-                            GravityPower = GetOptionalFloat(jObj, "gravityPower", jPath) ?? 0f,
-                            GravityDir = ParseOptionalFloatArray(jObj, "gravityDir", jPath) ?? [0f, -1f, 0f],
-                            DragForce = GetOptionalFloat(jObj, "dragForce", jPath) ?? 0.5f,
+                            HitRadius = ValidateNonNegative(GetOptionalFloat(jObj, "hitRadius", jPath) ?? 0f, $"{jPath}.hitRadius"),
+                            Stiffness = ValidateNonNegative(GetOptionalFloat(jObj, "stiffness", jPath) ?? 1f, $"{jPath}.stiffness"),
+                            GravityPower = ValidateNonNegative(GetOptionalFloat(jObj, "gravityPower", jPath) ?? 0f, $"{jPath}.gravityPower"),
+                            GravityDir = ParseOptionalFixedFloatArray(jObj, "gravityDir", jPath, 3) ?? [0f, -1f, 0f],
+                            DragForce = ValidateUnitRange(GetOptionalFloat(jObj, "dragForce", jPath) ?? 0.5f, $"{jPath}.dragForce"),
                         });
                     }
                 }
@@ -997,6 +1060,84 @@ public static class VrmMetadataReader
             ColliderGroups = colliderGroups,
             Springs = springs,
         };
+    }
+
+    private static IReadOnlyList<VrmNodeConstraintInfo> ParseVrm1NodeConstraints(GltfDocument doc)
+    {
+        List<VrmNodeConstraintInfo> results = [];
+        for (int i = 0; i < doc.Nodes.Count; i++)
+        {
+            GltfNode gltfNode = doc.Nodes[i];
+            if (!gltfNode.Extensions.TryGetValue(VrmExtensionNames.Vrm1NodeConstraint, out JsonNode? extNode))
+                continue;
+
+            string path = $"nodes[{i}].extensions.{VrmExtensionNames.Vrm1NodeConstraint}";
+            if (extNode is not JsonObject ext)
+                throw new InvalidDataException($"{path} must be a JSON object.");
+
+            string specVersion = GetRequiredString(ext, "specVersion", path);
+            if (!specVersion.StartsWith("1.", StringComparison.Ordinal))
+                throw new InvalidDataException($"{path}.specVersion '{specVersion}' is invalid; expected 1.x.");
+
+            JsonObject constraintObj = GetRequiredObject(ext, "constraint", path);
+            JsonObject? rollObj = GetOptionalObject(constraintObj, "roll", $"{path}.constraint");
+            JsonObject? aimObj = GetOptionalObject(constraintObj, "aim", $"{path}.constraint");
+            JsonObject? rotationObj = GetOptionalObject(constraintObj, "rotation", $"{path}.constraint");
+
+            int definedCount = (rollObj is not null ? 1 : 0) + (aimObj is not null ? 1 : 0) + (rotationObj is not null ? 1 : 0);
+            if (definedCount != 1)
+                throw new InvalidDataException($"{path}.constraint must define exactly one of 'roll', 'aim', or 'rotation'.");
+
+            string constraintType;
+            JsonObject chosenObj;
+            string chosenPath;
+            string? axis = null;
+            if (rollObj is not null)
+            {
+                constraintType = "roll";
+                chosenObj = rollObj;
+                chosenPath = $"{path}.constraint.roll";
+                string rollAxis = GetRequiredString(rollObj, "rollAxis", chosenPath);
+                if (rollAxis is not ("X" or "Y" or "Z"))
+                    throw new InvalidDataException($"{chosenPath}.rollAxis '{rollAxis}' is invalid; expected 'X', 'Y', or 'Z'.");
+                axis = rollAxis;
+            }
+            else if (aimObj is not null)
+            {
+                constraintType = "aim";
+                chosenObj = aimObj;
+                chosenPath = $"{path}.constraint.aim";
+                string aimAxis = GetRequiredString(aimObj, "aimAxis", chosenPath);
+                if (aimAxis is not ("PositiveX" or "NegativeX" or "PositiveY" or "NegativeY" or "PositiveZ" or "NegativeZ"))
+                    throw new InvalidDataException($"{chosenPath}.aimAxis '{aimAxis}' is invalid; expected Positive/Negative X/Y/Z.");
+                axis = aimAxis;
+            }
+            else
+            {
+                constraintType = "rotation";
+                chosenObj = rotationObj!;
+                chosenPath = $"{path}.constraint.rotation";
+            }
+
+            int sourceNode = GetRequiredInt(chosenObj, "source", chosenPath);
+            ValidateNodeIndex(doc, sourceNode, $"{chosenPath}.source");
+            if (sourceNode == i)
+                throw new InvalidDataException($"{chosenPath}.source ({sourceNode}) cannot reference the constrained node itself.");
+            float weight = ValidateUnitRange(GetOptionalFloat(chosenObj, "weight", chosenPath) ?? 1f, $"{chosenPath}.weight");
+
+            results.Add(new VrmNodeConstraintInfo
+            {
+                NodeIndex = i,
+                SpecVersion = specVersion,
+                ConstraintType = constraintType,
+                SourceNodeIndex = sourceNode,
+                Weight = weight,
+                Axis = axis,
+                RawExtension = ext.DeepClone().AsObject(),
+            });
+        }
+
+        return results;
     }
 
     private static void EvaluateMetaLoss(VrmDocumentMetadata metadata, VrmConversionTarget target, List<VrmSemanticLossItem> items)
@@ -1232,6 +1373,32 @@ public static class VrmMetadataReader
         });
     }
 
+    private static void EvaluateNodeConstraintLoss(VrmDocumentMetadata metadata, VrmConversionTarget target, List<VrmSemanticLossItem> items)
+    {
+        if (metadata.NodeConstraints.Count == 0)
+            return;
+
+        VrmConversionLossSeverity severity = target == VrmConversionTarget.Vrm1
+            ? VrmConversionLossSeverity.Preserved
+            : VrmConversionLossSeverity.Lost;
+
+        items.Add(new VrmSemanticLossItem
+        {
+            Code = "VRM_NODE_CONSTRAINT",
+            Category = "Constraint",
+            Severity = severity,
+            Feature = "VRM 1.0 Node Constraints (VRMC_node_constraint)",
+            Summary = target switch
+            {
+                VrmConversionTarget.Vrm1 => "VRM 1.0 node constraints (roll/aim/rotation) are preserved.",
+                VrmConversionTarget.Vrm0 => "VRM 0.x does not support VRMC_node_constraint (roll/aim/rotation); node constraints will be lost.",
+                VrmConversionTarget.GltfStandard => "Standard glTF 2.0 does not support VRMC_node_constraint; node constraints will be lost.",
+                _ => "PMX does not natively represent VRMC_node_constraint (roll/aim/rotation) semantics; node constraints will be lost.",
+            },
+            AffectedCount = metadata.NodeConstraints.Count,
+        });
+    }
+
     private static void EvaluateFirstPersonAndLookAtLoss(VrmDocumentMetadata metadata, VrmConversionTarget target, List<VrmSemanticLossItem> items)
     {
         if (metadata.FirstPerson is not null && target is VrmConversionTarget.Pmx or VrmConversionTarget.GltfStandard)
@@ -1283,29 +1450,67 @@ public static class VrmMetadataReader
         });
     }
 
-    private static IReadOnlyList<string> CollectUnknownExtensions(GltfDocument doc)
+    private static IReadOnlyList<string> CollectUnknownExtensions(GltfDocument doc, HashSet<string> knownCoreExtensions)
     {
         SortedSet<string> unknown = new(StringComparer.Ordinal);
         void AddKeys(IReadOnlyDictionary<string, JsonNode?> extensions)
         {
             foreach (string key in extensions.Keys)
             {
-                if (!KnownCoreVrmExtensions.Contains(key))
+                if (!knownCoreExtensions.Contains(key))
                     unknown.Add(key);
             }
         }
 
         AddKeys(doc.Extensions);
+        foreach (GltfScene s in doc.Scenes) AddKeys(s.Extensions);
         foreach (GltfNode n in doc.Nodes) AddKeys(n.Extensions);
         foreach (GltfMesh m in doc.Meshes)
         {
             AddKeys(m.Extensions);
             foreach (GltfMeshPrimitive p in m.Primitives) AddKeys(p.Extensions);
         }
+        foreach (GltfSkin sk in doc.Skins) AddKeys(sk.Extensions);
         foreach (GltfMaterial mat in doc.Materials) AddKeys(mat.Extensions);
         foreach (GltfTexture tex in doc.Textures) AddKeys(tex.Extensions);
         foreach (GltfImage img in doc.Images) AddKeys(img.Extensions);
+        foreach (GltfSampler smp in doc.Samplers) AddKeys(smp.Extensions);
+        foreach (GltfAccessor acc in doc.Accessors) AddKeys(acc.Extensions);
+        foreach (GltfBufferView bv in doc.BufferViews) AddKeys(bv.Extensions);
+        foreach (GltfBuffer buf in doc.Buffers) AddKeys(buf.Extensions);
+        foreach (GltfAnimation anim in doc.Animations) AddKeys(anim.Extensions);
+        foreach (GltfCamera cam in doc.Cameras) AddKeys(cam.Extensions);
         return unknown.ToList();
+    }
+
+    private static void ValidateMorphTargetIndex(GltfDocument doc, int meshIndex, int targetIndex, string path)
+    {
+        if ((uint)meshIndex >= (uint)doc.Meshes.Count)
+            throw new InvalidDataException($"{path}.mesh index {meshIndex} is out of range [0, {doc.Meshes.Count}).");
+
+        int targetCount = 0;
+        foreach (GltfMeshPrimitive prim in doc.Meshes[meshIndex].Primitives)
+        {
+            if (prim.Targets.Count > targetCount)
+                targetCount = prim.Targets.Count;
+        }
+
+        if ((uint)targetIndex >= (uint)targetCount)
+            throw new InvalidDataException($"{path}.index ({targetIndex}) is out of range [0, {targetCount}) for mesh {meshIndex}.");
+    }
+
+    private static float ValidateNonNegative(float value, string path)
+    {
+        if (value < 0f)
+            throw new InvalidDataException($"VRM '{path}' ({value}) must be non-negative.");
+        return value;
+    }
+
+    private static float ValidateUnitRange(float value, string path)
+    {
+        if (value < 0f || value > 1f)
+            throw new InvalidDataException($"VRM '{path}' ({value}) must be within [0, 1].");
+        return value;
     }
 
     private static void ValidateNodeIndex(GltfDocument doc, int nodeIndex, string path)
@@ -1331,7 +1536,7 @@ public static class VrmMetadataReader
         int? idx = GetOptionalInt(obj, name, path);
         if (idx is int i)
         {
-            if (i < 0)
+            if (i == -1)
                 return null;
             ValidateTextureIndex(doc, i, $"{path}.{name}");
         }
@@ -1374,6 +1579,14 @@ public static class VrmMetadataReader
         return value;
     }
 
+    private static string GetRequiredNonEmptyString(JsonObject obj, string name, string path)
+    {
+        string value = GetRequiredString(obj, name, path);
+        if (string.IsNullOrWhiteSpace(value))
+            throw new InvalidDataException($"VRM '{path}.{name}' must not be empty or whitespace.");
+        return value;
+    }
+
     private static string? GetOptionalString(JsonObject obj, string name, string path)
     {
         if (!obj.TryGetPropertyValue(name, out JsonNode? node) || node is null)
@@ -1409,23 +1622,43 @@ public static class VrmMetadataReader
 
     private static int ReadRequiredIntNode(JsonNode? node, string path)
     {
-        if (node is JsonValue val)
-        {
-            if (val.TryGetValue(out int i))
-                return i;
-            if (val.TryGetValue(out long l) && l >= int.MinValue && l <= int.MaxValue)
-                return (int)l;
-        }
+        if (GltfDocumentValidator.TryReadInt32(node, out int value))
+            return value;
         throw new InvalidDataException($"VRM '{path}' must be an integer.");
+    }
+
+    private static float ReadFiniteFloatNode(JsonNode? node, string path)
+    {
+        if (GltfDocumentValidator.TryReadFiniteFloat(node, out float value))
+            return value;
+        throw new InvalidDataException($"VRM '{path}' must be a finite 32-bit float.");
     }
 
     private static float? GetOptionalFloat(JsonObject obj, string name, string path)
     {
         if (!obj.TryGetPropertyValue(name, out JsonNode? node) || node is null)
             return null;
-        if (node is JsonValue val && val.TryGetValue(out double d) && double.IsFinite(d))
-            return (float)d;
-        throw new InvalidDataException($"VRM '{path}.{name}' must be a finite number.");
+        return ReadFiniteFloatNode(node, $"{path}.{name}");
+    }
+
+    private static IReadOnlyList<string> ParseRequiredNonEmptyStringArray(JsonObject obj, string name, string path)
+    {
+        if (!obj.TryGetPropertyValue(name, out JsonNode? node) || node is null)
+            throw new InvalidDataException($"Missing required VRM array '{path}.{name}'.");
+        if (node is not JsonArray arr)
+            throw new InvalidDataException($"VRM '{path}.{name}' must be an array.");
+        if (arr.Count == 0)
+            throw new InvalidDataException($"VRM '{path}.{name}' must contain at least one non-empty string.");
+
+        List<string> list = new(arr.Count);
+        for (int i = 0; i < arr.Count; i++)
+        {
+            if (arr[i] is JsonValue val && val.TryGetValue(out string? s) && !string.IsNullOrWhiteSpace(s))
+                list.Add(s);
+            else
+                throw new InvalidDataException($"VRM '{path}.{name}[{i}]' must be a non-empty string.");
+        }
+        return list;
     }
 
     private static IReadOnlyList<string> ParseStringArray(JsonObject obj, string name, string path)
@@ -1455,12 +1688,23 @@ public static class VrmMetadataReader
 
         float[] values = new float[arr.Count];
         for (int i = 0; i < arr.Count; i++)
-        {
-            if (arr[i] is JsonValue val && val.TryGetValue(out double d) && double.IsFinite(d))
-                values[i] = (float)d;
-            else
-                throw new InvalidDataException($"VRM '{path}.{name}[{i}]' must be a finite number.");
-        }
+            values[i] = ReadFiniteFloatNode(arr[i], $"{path}.{name}[{i}]");
+        return values;
+    }
+
+    private static float[]? ParseOptionalFixedFloatArray(JsonObject obj, string name, string path, int expectedLength)
+    {
+        float[]? values = ParseOptionalFloatArray(obj, name, path);
+        if (values is not null && values.Length != expectedLength)
+            throw new InvalidDataException($"VRM '{path}.{name}' must have exactly {expectedLength} elements (got {values.Length}).");
+        return values;
+    }
+
+    private static float[] ParseRequiredFixedFloatArray(JsonObject obj, string name, string path, int expectedLength)
+    {
+        float[]? values = ParseOptionalFixedFloatArray(obj, name, path, expectedLength);
+        if (values is null)
+            throw new InvalidDataException($"Missing required VRM array '{path}.{name}'.");
         return values;
     }
 

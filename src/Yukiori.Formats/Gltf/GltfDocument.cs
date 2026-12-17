@@ -5,6 +5,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 using System.Buffers.Binary;
+using System.Text.Json;
 using System.Text.Json.Nodes;
 
 namespace Yukiori.Formats.Gltf;
@@ -454,22 +455,34 @@ public sealed record GltfDocument : GltfExtensibleObject
         long totalComponents = checked((long)accessor.Count * componentCount);
         if (totalComponents > Array.MaxLength)
             throw new InvalidDataException($"glTF accessor[{accessorIndex}] component count {totalComponents} exceeds supported array size.");
-        if (accessor.BufferView is null)
+
+        long expandedBytes = checked(totalComponents * sizeof(float));
+        if (expandedBytes > EffectiveMaxLogicalAccessorBytes)
+            throw new InvalidDataException($"glTF accessor[{accessorIndex}] logical expanded size ({expandedBytes} bytes) exceeds MaxLogicalAccessorBytes budget {EffectiveMaxLogicalAccessorBytes}.");
+
+        ReadOnlyMemory<byte> viewMemory = default;
+        int elementSize = 0;
+        int stride = 0;
+        bool hasBufferView = accessor.BufferView is int;
+        if (accessor.BufferView is int viewIndex)
         {
-            long expandedBytes = checked(totalComponents * sizeof(float));
-            if (expandedBytes > EffectiveMaxLogicalAccessorBytes)
-                throw new InvalidDataException($"glTF accessor[{accessorIndex}] logical expanded size ({expandedBytes} bytes) exceeds MaxLogicalAccessorBytes budget {EffectiveMaxLogicalAccessorBytes}.");
+            viewMemory = GetBufferViewSlice(viewIndex);
+            GltfBufferView view = BufferViews[viewIndex];
+            elementSize = GltfConstants.GetPackedElementByteSize(accessor.Type, accessor.ComponentType);
+            stride = view.ByteStride ?? elementSize;
+            ValidateAccessorSpan(accessor, view, elementSize, stride, $"accessor[{accessorIndex}]");
+        }
+
+        if (accessor.Sparse is { } sparseCheck)
+        {
+            _ = GetBufferViewSlice(sparseCheck.Indices.BufferView);
+            _ = GetBufferViewSlice(sparseCheck.Values.BufferView);
         }
 
         float[] result = new float[(int)totalComponents];
-        if (accessor.BufferView is int viewIndex)
+        if (hasBufferView)
         {
-            ReadOnlySpan<byte> viewBytes = GetBufferViewSlice(viewIndex).Span;
-            GltfBufferView view = BufferViews[viewIndex];
-            int elementSize = GltfConstants.GetPackedElementByteSize(accessor.Type, accessor.ComponentType);
-            int stride = view.ByteStride ?? elementSize;
-            ValidateAccessorSpan(accessor, view, elementSize, stride, $"accessor[{accessorIndex}]");
-
+            ReadOnlySpan<byte> viewBytes = viewMemory.Span;
             for (int i = 0; i < accessor.Count; i++)
             {
                 int elementOffset = checked(accessor.ByteOffset + checked(i * stride));
@@ -501,22 +514,34 @@ public sealed record GltfDocument : GltfExtensibleObject
         long totalComponents = checked((long)accessor.Count * componentCount);
         if (totalComponents > Array.MaxLength)
             throw new InvalidDataException($"glTF accessor[{accessorIndex}] component count {totalComponents} exceeds supported array size.");
-        if (accessor.BufferView is null)
+
+        long expandedBytes = checked(totalComponents * sizeof(int));
+        if (expandedBytes > EffectiveMaxLogicalAccessorBytes)
+            throw new InvalidDataException($"glTF accessor[{accessorIndex}] logical expanded size ({expandedBytes} bytes) exceeds MaxLogicalAccessorBytes budget {EffectiveMaxLogicalAccessorBytes}.");
+
+        ReadOnlyMemory<byte> viewMemory = default;
+        int elementSize = 0;
+        int stride = 0;
+        bool hasBufferView = accessor.BufferView is int;
+        if (accessor.BufferView is int viewIndex)
         {
-            long expandedBytes = checked(totalComponents * sizeof(int));
-            if (expandedBytes > EffectiveMaxLogicalAccessorBytes)
-                throw new InvalidDataException($"glTF accessor[{accessorIndex}] logical expanded size ({expandedBytes} bytes) exceeds MaxLogicalAccessorBytes budget {EffectiveMaxLogicalAccessorBytes}.");
+            viewMemory = GetBufferViewSlice(viewIndex);
+            GltfBufferView view = BufferViews[viewIndex];
+            elementSize = GltfConstants.GetPackedElementByteSize(accessor.Type, accessor.ComponentType);
+            stride = view.ByteStride ?? elementSize;
+            ValidateAccessorSpan(accessor, view, elementSize, stride, $"accessor[{accessorIndex}]");
+        }
+
+        if (accessor.Sparse is { } sparseCheck)
+        {
+            _ = GetBufferViewSlice(sparseCheck.Indices.BufferView);
+            _ = GetBufferViewSlice(sparseCheck.Values.BufferView);
         }
 
         int[] result = new int[(int)totalComponents];
-        if (accessor.BufferView is int viewIndex)
+        if (hasBufferView)
         {
-            ReadOnlySpan<byte> viewBytes = GetBufferViewSlice(viewIndex).Span;
-            GltfBufferView view = BufferViews[viewIndex];
-            int elementSize = GltfConstants.GetPackedElementByteSize(accessor.Type, accessor.ComponentType);
-            int stride = view.ByteStride ?? elementSize;
-            ValidateAccessorSpan(accessor, view, elementSize, stride, $"accessor[{accessorIndex}]");
-
+            ReadOnlySpan<byte> viewBytes = viewMemory.Span;
             for (int i = 0; i < accessor.Count; i++)
             {
                 int elementOffset = checked(accessor.ByteOffset + checked(i * stride));
@@ -820,6 +845,7 @@ internal static class GltfDocumentValidator
         ValidateSkins(document);
         ValidateNodesAndScenes(document);
         ValidateAnimations(document);
+        ValidateCameras(document);
     }
 
     private static void ValidateBuffers(GltfDocument document, bool validateBufferBounds)
@@ -888,7 +914,10 @@ internal static class GltfDocumentValidator
             ValidateFiniteDoubles(accessor.Max, $"{path}.max");
         }
 
-        long logicalExpandedBytes = 0;
+        long logicalExpandedBytes = ComputeLogicalAccessorByteSize(accessor, componentCount, elementSize, path);
+        if (logicalExpandedBytes > maxLogicalAccessorBytes)
+            throw new InvalidDataException($"glTF {path} logical expanded size ({logicalExpandedBytes} bytes) exceeds MaxLogicalAccessorBytes budget {maxLogicalAccessorBytes}.");
+
         if (accessor.BufferView is int viewIndex)
         {
             if ((uint)viewIndex >= (uint)document.BufferViews.Count)
@@ -928,10 +957,6 @@ internal static class GltfDocumentValidator
         {
             if (accessor.ByteOffset != 0)
                 throw new InvalidDataException($"glTF {path}.byteOffset ({accessor.ByteOffset}) must be 0 when bufferView is omitted.");
-
-            logicalExpandedBytes = ComputeLogicalAccessorByteSize(accessor, componentCount, elementSize, path);
-            if (logicalExpandedBytes > maxLogicalAccessorBytes)
-                throw new InvalidDataException($"glTF {path} logical expanded size ({logicalExpandedBytes} bytes) exceeds MaxLogicalAccessorBytes budget {maxLogicalAccessorBytes}.");
         }
 
         if (accessor.Sparse is { } sparse)
@@ -1261,6 +1286,146 @@ internal static class GltfDocumentValidator
                     throw new InvalidDataException($"glTF animations[{i}].channels[{c}].target.path is required.");
             }
         }
+    }
+
+    private static void ValidateCameras(GltfDocument document)
+    {
+        for (int i = 0; i < document.Cameras.Count; i++)
+        {
+            GltfCamera camera = document.Cameras[i];
+            string path = $"cameras[{i}]";
+            if (string.Equals(camera.Type, "perspective", StringComparison.Ordinal))
+            {
+                if (camera.Perspective is null)
+                    throw new InvalidDataException($"glTF {path}.perspective is required when type is 'perspective'.");
+                if (camera.Orthographic is not null)
+                    throw new InvalidDataException($"glTF {path} cannot specify both perspective and orthographic properties.");
+
+                float yfov = ReadRequiredFiniteCameraFloat(camera.Perspective, "yfov", $"{path}.perspective");
+                if (yfov <= 0f)
+                    throw new InvalidDataException($"glTF {path}.perspective.yfov ({yfov}) must be positive.");
+                float znear = ReadRequiredFiniteCameraFloat(camera.Perspective, "znear", $"{path}.perspective");
+                if (znear <= 0f)
+                    throw new InvalidDataException($"glTF {path}.perspective.znear ({znear}) must be positive.");
+                if (ReadOptionalFiniteCameraFloat(camera.Perspective, "aspectRatio", $"{path}.perspective") is float aspectRatio && aspectRatio <= 0f)
+                    throw new InvalidDataException($"glTF {path}.perspective.aspectRatio ({aspectRatio}) must be positive.");
+                if (ReadOptionalFiniteCameraFloat(camera.Perspective, "zfar", $"{path}.perspective") is float zfar && (zfar <= 0f || zfar <= znear))
+                    throw new InvalidDataException($"glTF {path}.perspective.zfar ({zfar}) must be greater than znear ({znear}).");
+            }
+            else if (string.Equals(camera.Type, "orthographic", StringComparison.Ordinal))
+            {
+                if (camera.Orthographic is null)
+                    throw new InvalidDataException($"glTF {path}.orthographic is required when type is 'orthographic'.");
+                if (camera.Perspective is not null)
+                    throw new InvalidDataException($"glTF {path} cannot specify both orthographic and perspective properties.");
+
+                _ = ReadRequiredFiniteCameraFloat(camera.Orthographic, "xmag", $"{path}.orthographic");
+                _ = ReadRequiredFiniteCameraFloat(camera.Orthographic, "ymag", $"{path}.orthographic");
+                float znear = ReadRequiredFiniteCameraFloat(camera.Orthographic, "znear", $"{path}.orthographic");
+                if (znear < 0f)
+                    throw new InvalidDataException($"glTF {path}.orthographic.znear ({znear}) must be non-negative.");
+                float zfar = ReadRequiredFiniteCameraFloat(camera.Orthographic, "zfar", $"{path}.orthographic");
+                if (zfar <= 0f || zfar <= znear)
+                    throw new InvalidDataException($"glTF {path}.orthographic.zfar ({zfar}) must be greater than znear ({znear}).");
+            }
+            else
+            {
+                throw new InvalidDataException($"glTF {path}.type '{camera.Type}' is invalid; expected 'perspective' or 'orthographic'.");
+            }
+        }
+    }
+
+    private static float ReadRequiredFiniteCameraFloat(JsonObject obj, string name, string path)
+    {
+        float? value = ReadOptionalFiniteCameraFloat(obj, name, path);
+        if (value is null)
+            throw new InvalidDataException($"Missing required glTF camera property '{path}.{name}'.");
+        return value.Value;
+    }
+
+    private static float? ReadOptionalFiniteCameraFloat(JsonObject obj, string name, string path)
+    {
+        if (!obj.TryGetPropertyValue(name, out JsonNode? node) || node is null)
+            return null;
+        if (!TryReadFiniteFloat(node, out float value))
+            throw new InvalidDataException($"glTF '{path}.{name}' must be a finite 32-bit float.");
+        return value;
+    }
+
+    internal static bool TryReadFiniteFloat(JsonNode? node, out float value)
+    {
+        value = default;
+        if (node is not JsonValue val)
+            return false;
+
+        if (val.TryGetValue(out float f))
+        {
+            if (!float.IsFinite(f))
+                return false;
+            value = f;
+            return true;
+        }
+
+        if (val.TryGetValue(out double d))
+        {
+            if (!double.IsFinite(d))
+                return false;
+            float converted = (float)d;
+            if (!float.IsFinite(converted))
+                return false;
+            value = converted;
+            return true;
+        }
+
+        if (val.TryGetValue(out int i)) { value = i; return true; }
+        if (val.TryGetValue(out long l)) { value = l; return true; }
+        if (val.TryGetValue(out decimal m))
+        {
+            float converted = (float)m;
+            if (!float.IsFinite(converted))
+                return false;
+            value = converted;
+            return true;
+        }
+        if (val.TryGetValue(out uint ui)) { value = ui; return true; }
+        if (val.TryGetValue(out ulong ul)) { value = ul; return true; }
+        if (val.TryGetValue(out short s)) { value = s; return true; }
+        if (val.TryGetValue(out ushort us)) { value = us; return true; }
+        if (val.TryGetValue(out sbyte sb)) { value = sb; return true; }
+        if (val.TryGetValue(out byte b)) { value = b; return true; }
+        if (val.TryGetValue(out JsonElement elem) && elem.ValueKind == JsonValueKind.Number && elem.TryGetDouble(out double ed) && double.IsFinite(ed))
+        {
+            float converted = (float)ed;
+            if (!float.IsFinite(converted))
+                return false;
+            value = converted;
+            return true;
+        }
+
+        return false;
+    }
+
+    internal static bool TryReadInt32(JsonNode? node, out int value)
+    {
+        value = default;
+        if (node is not JsonValue val)
+            return false;
+
+        if (val.TryGetValue(out int i)) { value = i; return true; }
+        if (val.TryGetValue(out long l) && l >= int.MinValue && l <= int.MaxValue) { value = (int)l; return true; }
+        if (val.TryGetValue(out short s)) { value = s; return true; }
+        if (val.TryGetValue(out ushort us)) { value = us; return true; }
+        if (val.TryGetValue(out sbyte sb)) { value = sb; return true; }
+        if (val.TryGetValue(out byte b)) { value = b; return true; }
+        if (val.TryGetValue(out uint ui) && ui <= int.MaxValue) { value = (int)ui; return true; }
+        if (val.TryGetValue(out ulong ul) && ul <= int.MaxValue) { value = (int)ul; return true; }
+        if (val.TryGetValue(out JsonElement elem) && elem.ValueKind == JsonValueKind.Number && elem.TryGetInt32(out int ei))
+        {
+            value = ei;
+            return true;
+        }
+
+        return false;
     }
 
     private static void ValidateFiniteFloat(float? value, string path)

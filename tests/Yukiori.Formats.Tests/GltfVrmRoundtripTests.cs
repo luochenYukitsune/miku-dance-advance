@@ -364,7 +364,7 @@ public sealed class GltfVrmRoundtripTests
           "extensions": {
             "VRMC_vrm": {
               "specVersion": "1.0",
-              "meta": { "name": "bad", "licenseUrl": "https://vrm.dev/licenses/1.0/" },
+              "meta": { "name": "bad", "authors": ["UnitTest"], "licenseUrl": "https://vrm.dev/licenses/1.0/" },
               "humanoid": { "humanBones": { "hips": { "node": 99 } } }
             }
           }
@@ -381,7 +381,7 @@ public sealed class GltfVrmRoundtripTests
           "extensions": {
             "VRMC_vrm": {
               "specVersion": "1.0",
-              "meta": { "name": "bad", "licenseUrl": "https://vrm.dev/licenses/1.0/" },
+              "meta": { "name": "bad", "authors": ["UnitTest"], "licenseUrl": "https://vrm.dev/licenses/1.0/" },
               "humanoid": { "humanBones": { "hips": { "node": 0 } } }
             },
             "VRMC_springBone": {
@@ -665,6 +665,22 @@ public sealed class GltfVrmRoundtripTests
                 byte[] juncDeepJson = Encoding.UTF8.GetBytes("""{"asset":{"version":"2.0"},"buffers":[{"byteLength":16,"uri":"nested/deep_junc/secret.bin"}]}""");
                 Assert.Throws<InvalidDataException>(() => GltfReader.Read(juncDeepJson, extOptions));
             }
+            else
+            {
+                Directory.CreateSymbolicLink(directJunction, outsideDir);
+                Directory.CreateSymbolicLink(deepJunction, outsideDir);
+                string leafLink = Path.Combine(safeSub, "leaf_link.bin");
+                File.CreateSymbolicLink(leafLink, Path.Combine(outsideDir, "secret.bin"));
+
+                byte[] symDirectJson = Encoding.UTF8.GetBytes("""{"asset":{"version":"2.0"},"buffers":[{"byteLength":16,"uri":"junc/secret.bin"}]}""");
+                Assert.Throws<InvalidDataException>(() => GltfReader.Read(symDirectJson, extOptions));
+
+                byte[] symDeepJson = Encoding.UTF8.GetBytes("""{"asset":{"version":"2.0"},"buffers":[{"byteLength":16,"uri":"nested/deep_junc/secret.bin"}]}""");
+                Assert.Throws<InvalidDataException>(() => GltfReader.Read(symDeepJson, extOptions));
+
+                byte[] symLeafJson = Encoding.UTF8.GetBytes("""{"asset":{"version":"2.0"},"buffers":[{"byteLength":16,"uri":"safe/leaf_link.bin"}]}""");
+                Assert.Throws<InvalidDataException>(() => GltfReader.Read(symLeafJson, extOptions));
+            }
         }
         finally
         {
@@ -834,6 +850,799 @@ public sealed class GltfVrmRoundtripTests
             ],
         };
         Assert.Throws<InvalidDataException>(() => GltfWriter.ToGlbBytes(missingSecondaryData));
+    }
+
+    [Fact]
+    public void BufferViewBackedAccessorAmplificationAndUnloadedBufferPreAllocationAreRejected()
+    {
+        // 1. ~195 B JSON with bufferView-backed 256 MiB UNSIGNED_BYTE SCALAR (1.0 GiB expanded) rejected at Read under default options.
+        string amplificationJson = """{"asset":{"version":"2.0"},"buffers":[{"byteLength":268435456}],"bufferViews":[{"buffer":0,"byteLength":268435456}],"accessors":[{"bufferView":0,"componentType":5121,"count":268435456,"type":"SCALAR"}]}""";
+        Assert.Throws<InvalidDataException>(() => GltfReader.Read(Encoding.UTF8.GetBytes(amplificationJson)));
+
+        // 2. Programmatically constructed bufferView-backed accessor with unloaded buffer.Data must fail BEFORE allocating large arrays.
+        GltfDocument unloadedDoc = new()
+        {
+            Asset = new GltfAsset { Version = "2.0" },
+            Buffers = [new GltfBuffer { ByteLength = 16 * 1024 * 1024, Data = null }],
+            BufferViews = [new GltfBufferView { Buffer = 0, ByteLength = 16 * 1024 * 1024 }],
+            Accessors = [new GltfAccessor { BufferView = 0, ComponentType = GltfComponentType.UnsignedByte, Count = 16 * 1024 * 1024, Type = GltfConstants.AccessorTypeScalar }],
+        };
+        long beforeFloatAlloc = GC.GetAllocatedBytesForCurrentThread();
+        Assert.Throws<InvalidDataException>(() => unloadedDoc.ReadAccessorAsFloatArray(0));
+        long floatDelta = GC.GetAllocatedBytesForCurrentThread() - beforeFloatAlloc;
+        Assert.True(floatDelta < 1024 * 1024, $"Expected pre-allocation guard before 64 MiB float[], allocated {floatDelta} bytes.");
+
+        long beforeIntAlloc = GC.GetAllocatedBytesForCurrentThread();
+        Assert.Throws<InvalidDataException>(() => unloadedDoc.ReadAccessorAsIntArray(0));
+        long intDelta = GC.GetAllocatedBytesForCurrentThread() - beforeIntAlloc;
+        Assert.True(intDelta < 1024 * 1024, $"Expected pre-allocation guard before 64 MiB int[], allocated {intDelta} bytes.");
+
+        // 3. Programmatically constructed bufferView-backed accessor exceeding EffectiveMaxLogicalAccessorBytes fails directly on ReadAccessor.
+        GltfDocument oversizedBackedDoc = new()
+        {
+            Asset = new GltfAsset { Version = "2.0" },
+            Buffers = [new GltfBuffer { ByteLength = 268435456, Data = null }],
+            BufferViews = [new GltfBufferView { Buffer = 0, ByteLength = 268435456 }],
+            Accessors = [new GltfAccessor { BufferView = 0, ComponentType = GltfComponentType.UnsignedByte, Count = 268435456, Type = GltfConstants.AccessorTypeScalar }],
+        };
+        Assert.Throws<InvalidDataException>(() => oversizedBackedDoc.ReadAccessorAsFloatArray(0));
+        Assert.Throws<InvalidDataException>(() => oversizedBackedDoc.ReadAccessorAsIntArray(0));
+
+        // 4. Small loaded buffer referenced by overlapping bufferView-backed accessors exceeding single and cumulative logical budgets.
+        byte[] smallBin = new byte[256];
+        string singleOverBudgetJson = """
+        {
+          "asset": { "version": "2.0" },
+          "buffers": [ { "byteLength": 256 } ],
+          "bufferViews": [ { "buffer": 0, "byteLength": 256 } ],
+          "accessors": [ { "bufferView": 0, "componentType": 5121, "count": 256, "type": "SCALAR" } ]
+        }
+        """;
+        Assert.Throws<InvalidDataException>(() => GltfReader.Read(
+            AssembleRawGlb(singleOverBudgetJson, smallBin),
+            new GltfReadOptions { MaxLogicalAccessorBytes = 512, MaxTotalLogicalAccessorBytes = 4096 }));
+
+        string overlappingCumulativeJson = """
+        {
+          "asset": { "version": "2.0" },
+          "buffers": [ { "byteLength": 256 } ],
+          "bufferViews": [ { "buffer": 0, "byteLength": 256 } ],
+          "accessors": [
+            { "bufferView": 0, "componentType": 5121, "count": 256, "type": "SCALAR" },
+            { "bufferView": 0, "componentType": 5121, "count": 256, "type": "SCALAR" },
+            { "bufferView": 0, "componentType": 5121, "count": 256, "type": "SCALAR" }
+          ]
+        }
+        """;
+        Assert.Throws<InvalidDataException>(() => GltfReader.Read(
+            AssembleRawGlb(overlappingCumulativeJson, smallBin),
+            new GltfReadOptions { MaxLogicalAccessorBytes = 1024, MaxTotalLogicalAccessorBytes = 2048 }));
+
+        // Within cumulative budget (3 * 1024 = 3072 <= 3072) succeeds.
+        GltfDocument allowed = GltfReader.Read(
+            AssembleRawGlb(overlappingCumulativeJson, smallBin),
+            new GltfReadOptions { MaxLogicalAccessorBytes = 1024, MaxTotalLogicalAccessorBytes = 3072 });
+        Assert.Equal(3, allowed.Accessors.Count);
+    }
+
+    [Fact]
+    public void CameraValidationRejectsNonFiniteOverflowAndMalformedCameras()
+    {
+        // Valid perspective and orthographic cameras roundtrip cleanly.
+        string validCamJson = """
+        {
+          "asset": { "version": "2.0" },
+          "cameras": [
+            { "name": "Persp", "type": "perspective", "perspective": { "aspectRatio": 1.777, "yfov": 0.785, "znear": 0.1, "zfar": 100.0 } },
+            { "name": "Ortho", "type": "orthographic", "orthographic": { "xmag": 1.0, "ymag": 1.0, "znear": 0.0, "zfar": 50.0 } }
+          ]
+        }
+        """;
+        GltfDocument validDoc = GltfReader.Read(Encoding.UTF8.GetBytes(validCamJson));
+        Assert.Equal(2, validDoc.Cameras.Count);
+        GltfDocument reloaded = GltfReader.Read(GltfWriter.ToGlbBytes(validDoc));
+        Assert.Equal(2, reloaded.Cameras.Count);
+
+        // JSON double-to-float overflow in camera parameter is rejected.
+        string overflowPerspJson = """
+        {
+          "asset": { "version": "2.0" },
+          "cameras": [
+            { "type": "perspective", "perspective": { "yfov": 1e39, "znear": 0.1 } }
+          ]
+        }
+        """;
+        Assert.Throws<InvalidDataException>(() => GltfReader.Read(Encoding.UTF8.GetBytes(overflowPerspJson)));
+
+        string overflowOrthoJson = """
+        {
+          "asset": { "version": "2.0" },
+          "cameras": [
+            { "type": "orthographic", "orthographic": { "xmag": 1.0, "ymag": -1e308, "znear": 0.0, "zfar": 10.0 } }
+          ]
+        }
+        """;
+        Assert.Throws<InvalidDataException>(() => GltfReader.Read(Encoding.UTF8.GetBytes(overflowOrthoJson)));
+
+        // Programmatic NaN / Infinity / invalid bounds / dual camera objects are rejected.
+        GltfDocument nanPerspDoc = new()
+        {
+            Asset = new GltfAsset { Version = "2.0" },
+            Cameras =
+            [
+                new GltfCamera
+                {
+                    Type = "perspective",
+                    Perspective = new JsonObject { ["yfov"] = float.NaN, ["znear"] = 0.1f },
+                },
+            ],
+        };
+        Assert.Throws<InvalidDataException>(() => nanPerspDoc.Validate());
+        Assert.Throws<InvalidDataException>(() => GltfWriter.ToGlbBytes(nanPerspDoc));
+
+        GltfDocument infOrthoDoc = new()
+        {
+            Asset = new GltfAsset { Version = "2.0" },
+            Cameras =
+            [
+                new GltfCamera
+                {
+                    Type = "orthographic",
+                    Orthographic = new JsonObject { ["xmag"] = 1.0f, ["ymag"] = 1.0f, ["znear"] = 0.0f, ["zfar"] = float.PositiveInfinity },
+                },
+            ],
+        };
+        Assert.Throws<InvalidDataException>(() => infOrthoDoc.Validate());
+
+        GltfDocument dualCameraDoc = new()
+        {
+            Asset = new GltfAsset { Version = "2.0" },
+            Cameras =
+            [
+                new GltfCamera
+                {
+                    Type = "perspective",
+                    Perspective = new JsonObject { ["yfov"] = 0.7f, ["znear"] = 0.1f },
+                    Orthographic = new JsonObject { ["xmag"] = 1.0f, ["ymag"] = 1.0f, ["znear"] = 0.0f, ["zfar"] = 10.0f },
+                },
+            ],
+        };
+        Assert.Throws<InvalidDataException>(() => dualCameraDoc.Validate());
+
+        GltfDocument badZRangeDoc = new()
+        {
+            Asset = new GltfAsset { Version = "2.0" },
+            Cameras =
+            [
+                new GltfCamera
+                {
+                    Type = "orthographic",
+                    Orthographic = new JsonObject { ["xmag"] = 1.0f, ["ymag"] = 1.0f, ["znear"] = 5.0f, ["zfar"] = 5.0f },
+                },
+            ],
+        };
+        Assert.Throws<InvalidDataException>(() => badZRangeDoc.Validate());
+    }
+
+    [Fact]
+    public void VrmRejectsSinglePrecisionOverflowAndAcceptsDirectConstructedJsonValuePrimitives()
+    {
+        // 1. VRM 0.x double-to-float overflow in weight / radius / _OutlineWidthMode / _ShadeColor rejected.
+        string vrm0OverflowWeight = """
+        {
+          "asset": { "version": "2.0" },
+          "buffers": [ { "byteLength": 12 } ],
+          "bufferViews": [ { "buffer": 0, "byteLength": 12 } ],
+          "accessors": [ { "bufferView": 0, "componentType": 5126, "count": 1, "type": "VEC3" } ],
+          "meshes": [ { "primitives": [ { "attributes": { "POSITION": 0 }, "targets": [ { "POSITION": 0 } ] } ] } ],
+          "extensions": {
+            "VRM": {
+              "specVersion": "0.0",
+              "blendShapeMaster": {
+                "blendShapeGroups": [ { "name": "Over", "binds": [ { "mesh": 0, "index": 0, "weight": 1e39 } ] } ]
+              }
+            }
+          }
+        }
+        """;
+        GltfDocument doc0 = GltfReader.Read(AssembleRawGlb(vrm0OverflowWeight, new byte[12]));
+        Assert.Throws<InvalidDataException>(() => VrmMetadataReader.Read(doc0));
+
+        string vrm0OverflowOutline = """
+        {
+          "asset": { "version": "2.0" },
+          "materials": [ { "name": "M0" } ],
+          "extensions": {
+            "VRM": {
+              "specVersion": "0.0",
+              "materialProperties": [
+                { "name": "M0", "shader": "VRM/MToon", "floatProperties": { "_OutlineWidthMode": 1e39 } }
+              ]
+            }
+          }
+        }
+        """;
+        Assert.Throws<InvalidDataException>(() => VrmMetadataReader.Read(GltfReader.Read(Encoding.UTF8.GetBytes(vrm0OverflowOutline))));
+
+        // Large finite float for _OutlineWidthMode (beyond Int32.MaxValue) does not throw OverflowException.
+        string vrm0LargeFiniteOutline = """
+        {
+          "asset": { "version": "2.0" },
+          "materials": [ { "name": "M0" } ],
+          "extensions": {
+            "VRM": {
+              "specVersion": "0.0",
+              "materialProperties": [
+                { "name": "M0", "shader": "VRM/MToon", "floatProperties": { "_OutlineWidthMode": 1e20 } }
+              ]
+            }
+          }
+        }
+        """;
+        VrmDocumentMetadata parsedLargeFinite = VrmMetadataReader.Read(GltfReader.Read(Encoding.UTF8.GetBytes(vrm0LargeFiniteOutline)));
+        Assert.Single(parsedLargeFinite.MtoonMaterials);
+        Assert.NotNull(parsedLargeFinite.MtoonMaterials[0].OutlineWidthMode);
+
+        // 2. VRM 1.0 double-to-float overflow in radius / shadeColorFactor rejected.
+        string vrm1OverflowRadius = """
+        {
+          "asset": { "version": "2.0" },
+          "nodes": [ { "name": "hips" } ],
+          "extensions": {
+            "VRMC_vrm": {
+              "specVersion": "1.0",
+              "meta": { "name": "Over", "authors": ["A"], "licenseUrl": "https://vrm.dev/licenses/1.0/" },
+              "humanoid": { "humanBones": { "hips": { "node": 0 } } }
+            },
+            "VRMC_springBone": {
+              "specVersion": "1.0",
+              "colliders": [ { "node": 0, "shape": { "sphere": { "radius": -1e308 } } } ]
+            }
+          }
+        }
+        """;
+        Assert.Throws<InvalidDataException>(() => VrmMetadataReader.Read(GltfReader.Read(Encoding.UTF8.GetBytes(vrm1OverflowRadius))));
+
+        // 3. Direct-constructed GltfDocument with JsonValuePrimitive<float/int/long/decimal/byte/short/uint> succeeds cleanly.
+        GltfDocument directDoc = new()
+        {
+            Asset = new GltfAsset { Version = "2.0" },
+            Nodes = [new GltfNode { Name = "hips", Mesh = 0 }],
+            Meshes =
+            [
+                new GltfMesh
+                {
+                    Primitives =
+                    [
+                        new GltfMeshPrimitive
+                        {
+                            Attributes = new Dictionary<string, int> { ["POSITION"] = 0 },
+                            Targets = [new Dictionary<string, int> { ["POSITION"] = 0 }],
+                        },
+                    ],
+                },
+            ],
+            Materials =
+            [
+                new GltfMaterial
+                {
+                    Name = "M0",
+                    Extensions = new Dictionary<string, JsonNode?>
+                    {
+                        [VrmExtensionNames.Vrm1MaterialsMtoon] = new JsonObject
+                        {
+                            ["specVersion"] = "1.0",
+                            ["shadeColorFactor"] = new JsonArray(JsonValue.Create(0.5f), JsonValue.Create(1), JsonValue.Create(0.25m)),
+                            ["shadingShiftFactor"] = JsonValue.Create(-0.2f),
+                            ["shadingToonyFactor"] = JsonValue.Create(1L),
+                        },
+                    },
+                },
+            ],
+            Extensions = new Dictionary<string, JsonNode?>
+            {
+                [VrmExtensionNames.Vrm1] = new JsonObject
+                {
+                    ["specVersion"] = "1.0",
+                    ["meta"] = new JsonObject
+                    {
+                        ["name"] = "DirectModel",
+                        ["authors"] = new JsonArray("AuthorDirect"),
+                        ["licenseUrl"] = "https://vrm.dev/licenses/1.0/",
+                    },
+                    ["humanoid"] = new JsonObject
+                    {
+                        ["humanBones"] = new JsonObject
+                        {
+                            ["hips"] = new JsonObject { ["node"] = JsonValue.Create((byte)0) },
+                        },
+                    },
+                    ["expressions"] = new JsonObject
+                    {
+                        ["preset"] = new JsonObject
+                        {
+                            ["happy"] = new JsonObject
+                            {
+                                ["morphTargetBinds"] = new JsonArray(
+                                    new JsonObject
+                                    {
+                                        ["node"] = JsonValue.Create((short)0),
+                                        ["index"] = JsonValue.Create(0u),
+                                        ["weight"] = JsonValue.Create(0.5f),
+                                    }),
+                            },
+                        },
+                    },
+                },
+                [VrmExtensionNames.Vrm1SpringBone] = new JsonObject
+                {
+                    ["specVersion"] = "1.0",
+                    ["springs"] = new JsonArray(
+                        new JsonObject
+                        {
+                            ["joints"] = new JsonArray(
+                                new JsonObject
+                                {
+                                    ["node"] = JsonValue.Create(0),
+                                    ["stiffness"] = JsonValue.Create(1),
+                                    ["dragForce"] = JsonValue.Create(0.5m),
+                                    ["gravityPower"] = JsonValue.Create(0L),
+                                    ["hitRadius"] = JsonValue.Create(0.05f),
+                                }),
+                        }),
+                },
+            },
+        };
+        VrmDocumentMetadata directMeta = VrmMetadataReader.Read(directDoc);
+        Assert.Equal(0.5f, directMeta.Expressions[0].MorphTargetBinds[0].NormalizedWeight, 5);
+        Assert.Equal(1f, directMeta.SpringBone!.Springs[0].Joints[0].Stiffness, 5);
+        Assert.Equal(0.5f, directMeta.SpringBone.Springs[0].Joints[0].DragForce, 5);
+        Assert.Equal([0.5f, 1f, 0.25f], directMeta.MtoonMaterials[0].ShadeColorFactor);
+
+        // 4. Direct-constructed NaN / Infinity float primitive is rejected.
+        GltfDocument directNan = directDoc with
+        {
+            Extensions = new Dictionary<string, JsonNode?>
+            {
+                [VrmExtensionNames.Vrm1] = directDoc.Extensions[VrmExtensionNames.Vrm1]!.DeepClone(),
+                [VrmExtensionNames.Vrm1SpringBone] = new JsonObject
+                {
+                    ["specVersion"] = "1.0",
+                    ["springs"] = new JsonArray(
+                        new JsonObject
+                        {
+                            ["joints"] = new JsonArray(
+                                new JsonObject
+                                {
+                                    ["node"] = 0,
+                                    ["stiffness"] = JsonValue.Create(float.PositiveInfinity),
+                                }),
+                        }),
+                },
+            },
+        };
+        Assert.Throws<InvalidDataException>(() => VrmMetadataReader.Read(directNan));
+    }
+
+    [Fact]
+    public void VrmMorphTargetBindsValidateMeshPresenceAndTargetUpperBounds()
+    {
+        byte[] bin = new byte[12];
+
+        // 1. VRM 0.x morph target index out of upper bound (mesh has 1 target; index=1 and 99999 must fail).
+        string vrm0OutOfBounds = """
+        {
+          "asset": { "version": "2.0" },
+          "buffers": [ { "byteLength": 12 } ],
+          "bufferViews": [ { "buffer": 0, "byteLength": 12 } ],
+          "accessors": [ { "bufferView": 0, "componentType": 5126, "count": 1, "type": "VEC3" } ],
+          "meshes": [ { "primitives": [ { "attributes": { "POSITION": 0 }, "targets": [ { "POSITION": 0 } ] } ] } ],
+          "extensions": {
+            "VRM": {
+              "specVersion": "0.0",
+              "blendShapeMaster": {
+                "blendShapeGroups": [ { "name": "Bad", "binds": [ { "mesh": 0, "index": 1, "weight": 50 } ] } ]
+              }
+            }
+          }
+        }
+        """;
+        Assert.Throws<InvalidDataException>(() => VrmMetadataReader.Read(GltfReader.Read(AssembleRawGlb(vrm0OutOfBounds, bin))));
+
+        // 2. VRM 1.0 morphTargetBinds referencing node with Mesh == null must fail.
+        string vrm1NodeNoMesh = """
+        {
+          "asset": { "version": "2.0" },
+          "nodes": [ { "name": "emptyNode" } ],
+          "extensions": {
+            "VRMC_vrm": {
+              "specVersion": "1.0",
+              "meta": { "name": "NoMesh", "authors": ["A"], "licenseUrl": "https://vrm.dev/licenses/1.0/" },
+              "humanoid": { "humanBones": { "hips": { "node": 0 } } },
+              "expressions": {
+                "preset": {
+                  "happy": { "morphTargetBinds": [ { "node": 0, "index": 0, "weight": 1.0 } ] }
+                }
+              }
+            }
+          }
+        }
+        """;
+        Assert.Throws<InvalidDataException>(() => VrmMetadataReader.Read(GltfReader.Read(Encoding.UTF8.GetBytes(vrm1NodeNoMesh))));
+
+        // 3. VRM 1.0 morphTargetBinds referencing mesh with 1 target using index=99999 must fail.
+        string vrm1TargetOob = """
+        {
+          "asset": { "version": "2.0" },
+          "buffers": [ { "byteLength": 12 } ],
+          "bufferViews": [ { "buffer": 0, "byteLength": 12 } ],
+          "accessors": [ { "bufferView": 0, "componentType": 5126, "count": 1, "type": "VEC3" } ],
+          "nodes": [ { "name": "meshNode", "mesh": 0 } ],
+          "meshes": [ { "primitives": [ { "attributes": { "POSITION": 0 }, "targets": [ { "POSITION": 0 } ] } ] } ],
+          "extensions": {
+            "VRMC_vrm": {
+              "specVersion": "1.0",
+              "meta": { "name": "TargetOob", "authors": ["A"], "licenseUrl": "https://vrm.dev/licenses/1.0/" },
+              "humanoid": { "humanBones": { "hips": { "node": 0 } } },
+              "expressions": {
+                "preset": {
+                  "happy": { "morphTargetBinds": [ { "node": 0, "index": 99999, "weight": 1.0 } ] }
+                }
+              }
+            }
+          }
+        }
+        """;
+        Assert.Throws<InvalidDataException>(() => VrmMetadataReader.Read(GltfReader.Read(AssembleRawGlb(vrm1TargetOob, bin))));
+
+        // 4. Programmatically constructed VRM 1.0 document where Node.Mesh is out-of-range must fail.
+        GltfDocument danglingMeshDoc = new()
+        {
+            Asset = new GltfAsset { Version = "2.0" },
+            Nodes = [new GltfNode { Name = "dangling", Mesh = 5 }],
+            Extensions = new Dictionary<string, JsonNode?>
+            {
+                [VrmExtensionNames.Vrm1] = new JsonObject
+                {
+                    ["specVersion"] = "1.0",
+                    ["meta"] = new JsonObject
+                    {
+                        ["name"] = "Dangling",
+                        ["authors"] = new JsonArray("A"),
+                        ["licenseUrl"] = "https://vrm.dev/licenses/1.0/",
+                    },
+                    ["humanoid"] = new JsonObject { ["humanBones"] = new JsonObject { ["hips"] = new JsonObject { ["node"] = 0 } } },
+                    ["expressions"] = new JsonObject
+                    {
+                        ["preset"] = new JsonObject
+                        {
+                            ["happy"] = new JsonObject
+                            {
+                                ["morphTargetBinds"] = new JsonArray(new JsonObject { ["node"] = 0, ["index"] = 0, ["weight"] = 1.0 }),
+                            },
+                        },
+                    },
+                },
+            },
+        };
+        Assert.Throws<InvalidDataException>(() => VrmMetadataReader.Read(danglingMeshDoc));
+    }
+
+    [Fact]
+    public void VrmFirstPersonMeshAnnotationsAndLookAtCurvesValidateTypesAndIndices()
+    {
+        // 1. VRM 0.x malformed meshAnnotations (string, null element, out-of-range mesh, non-string flag) and malformed lookAt curve.
+        string[] badVrm0Payloads =
+        [
+            """{"asset":{"version":"2.0"},"extensions":{"VRM":{"specVersion":"0.0","firstPerson":{"meshAnnotations":"invalid"}}}}""",
+            """{"asset":{"version":"2.0"},"extensions":{"VRM":{"specVersion":"0.0","firstPerson":{"meshAnnotations":[null]}}}}""",
+            """{"asset":{"version":"2.0"},"extensions":{"VRM":{"specVersion":"0.0","firstPerson":{"meshAnnotations":[{"mesh":5,"firstPersonFlag":"Auto"}]}}}}""",
+            """{"asset":{"version":"2.0"},"extensions":{"VRM":{"specVersion":"0.0","firstPerson":{"lookAtHorizontalInner":123}}}}""",
+            """{"asset":{"version":"2.0"},"extensions":{"VRM":{"specVersion":"0.0","firstPerson":{"lookAtHorizontalInner":{},"lookAtHorizontalOuter":"bad"}}}}""",
+        ];
+        foreach (string json in badVrm0Payloads)
+            Assert.Throws<InvalidDataException>(() => VrmMetadataReader.Read(GltfReader.Read(Encoding.UTF8.GetBytes(json))));
+
+        // VRM 0.x null lookAt curves do NOT trigger HasRangeMapCurves = true.
+        string vrm0NullCurves = """{"asset":{"version":"2.0"},"extensions":{"VRM":{"specVersion":"0.0","firstPerson":{"lookAtTypeName":"Bone","lookAtHorizontalInner":null}}}}""";
+        VrmDocumentMetadata vrm0Meta = VrmMetadataReader.Read(GltfReader.Read(Encoding.UTF8.GetBytes(vrm0NullCurves)));
+        Assert.NotNull(vrm0Meta.LookAt);
+        Assert.False(vrm0Meta.LookAt.HasRangeMapCurves);
+
+        // 2. VRM 1.0 malformed meshAnnotations and lookAt rangeMap*.
+        string[] badVrm1Payloads =
+        [
+            """{"asset":{"version":"2.0"},"nodes":[{"name":"n"}],"extensions":{"VRMC_vrm":{"specVersion":"1.0","meta":{"name":"A","authors":["B"],"licenseUrl":"https://vrm.dev/licenses/1.0/"},"humanoid":{"humanBones":{"hips":{"node":0}}},"firstPerson":{"meshAnnotations":"invalid"}}}}""",
+            """{"asset":{"version":"2.0"},"nodes":[{"name":"n"}],"extensions":{"VRMC_vrm":{"specVersion":"1.0","meta":{"name":"A","authors":["B"],"licenseUrl":"https://vrm.dev/licenses/1.0/"},"humanoid":{"humanBones":{"hips":{"node":0}}},"firstPerson":{"meshAnnotations":[null,{"node":-5,"type":"both"}]}}}}""",
+            """{"asset":{"version":"2.0"},"nodes":[{"name":"n"}],"extensions":{"VRMC_vrm":{"specVersion":"1.0","meta":{"name":"A","authors":["B"],"licenseUrl":"https://vrm.dev/licenses/1.0/"},"humanoid":{"humanBones":{"hips":{"node":0}}},"firstPerson":{"meshAnnotations":[{"node":0,"type":""}]}}}}""",
+            """{"asset":{"version":"2.0"},"nodes":[{"name":"n"}],"extensions":{"VRMC_vrm":{"specVersion":"1.0","meta":{"name":"A","authors":["B"],"licenseUrl":"https://vrm.dev/licenses/1.0/"},"humanoid":{"humanBones":{"hips":{"node":0}}},"lookAt":{"rangeMapHorizontalInner":123}}}}""",
+            """{"asset":{"version":"2.0"},"nodes":[{"name":"n"}],"extensions":{"VRMC_vrm":{"specVersion":"1.0","meta":{"name":"A","authors":["B"],"licenseUrl":"https://vrm.dev/licenses/1.0/"},"humanoid":{"humanBones":{"hips":{"node":0}}},"lookAt":{"rangeMapHorizontalInner":{},"rangeMapVerticalUp":456}}}}""",
+        ];
+        foreach (string json in badVrm1Payloads)
+            Assert.Throws<InvalidDataException>(() => VrmMetadataReader.Read(GltfReader.Read(Encoding.UTF8.GetBytes(json))));
+
+        // VRM 1.0 null rangeMap does NOT trigger HasRangeMapCurves = true.
+        string vrm1NullCurves = """{"asset":{"version":"2.0"},"nodes":[{"name":"n"}],"extensions":{"VRMC_vrm":{"specVersion":"1.0","meta":{"name":"A","authors":["B"],"licenseUrl":"https://vrm.dev/licenses/1.0/"},"humanoid":{"humanBones":{"hips":{"node":0}}},"lookAt":{"type":"bone","rangeMapHorizontalInner":null}}}}""";
+        VrmDocumentMetadata vrm1Meta = VrmMetadataReader.Read(GltfReader.Read(Encoding.UTF8.GetBytes(vrm1NullCurves)));
+        Assert.NotNull(vrm1Meta.LookAt);
+        Assert.False(vrm1Meta.LookAt.HasRangeMapCurves);
+    }
+
+    [Fact]
+    public void VrmFixedVectorDimensionsSpringBoneBoundsAndShapeMutualExclusionAreEnforced()
+    {
+        // Fixed vector/color/UV dimension violations & physics negative/range violations & dual shape.
+        string[] badVrm1Cases =
+        [
+            // offsetFromHeadBone wrong length (2 != 3)
+            """{"asset":{"version":"2.0"},"nodes":[{"name":"n"}],"extensions":{"VRMC_vrm":{"specVersion":"1.0","meta":{"name":"A","authors":["B"],"licenseUrl":"https://vrm.dev/licenses/1.0/"},"humanoid":{"humanBones":{"hips":{"node":0}}},"lookAt":{"offsetFromHeadBone":[0,1]}}}}""",
+            // materialColorBinds.targetValue missing
+            """{"asset":{"version":"2.0"},"nodes":[{"name":"n"}],"materials":[{"name":"M"}],"extensions":{"VRMC_vrm":{"specVersion":"1.0","meta":{"name":"A","authors":["B"],"licenseUrl":"https://vrm.dev/licenses/1.0/"},"humanoid":{"humanBones":{"hips":{"node":0}}},"expressions":{"preset":{"happy":{"materialColorBinds":[{"material":0,"type":"color"}]}}}}}}""",
+            // materialColorBinds.targetValue wrong length (3 != 4)
+            """{"asset":{"version":"2.0"},"nodes":[{"name":"n"}],"materials":[{"name":"M"}],"extensions":{"VRMC_vrm":{"specVersion":"1.0","meta":{"name":"A","authors":["B"],"licenseUrl":"https://vrm.dev/licenses/1.0/"},"humanoid":{"humanBones":{"hips":{"node":0}}},"expressions":{"preset":{"happy":{"materialColorBinds":[{"material":0,"type":"color","targetValue":[1,1,1]}]}}}}}}""",
+            // textureTransformBinds.scale wrong length (1 != 2)
+            """{"asset":{"version":"2.0"},"nodes":[{"name":"n"}],"materials":[{"name":"M"}],"extensions":{"VRMC_vrm":{"specVersion":"1.0","meta":{"name":"A","authors":["B"],"licenseUrl":"https://vrm.dev/licenses/1.0/"},"humanoid":{"humanBones":{"hips":{"node":0}}},"expressions":{"preset":{"happy":{"textureTransformBinds":[{"material":0,"scale":[1]}]}}}}}}""",
+            // MToon shadeColorFactor wrong length (4 != 3)
+            """{"asset":{"version":"2.0"},"nodes":[{"name":"n"}],"materials":[{"name":"M","extensions":{"VRMC_materials_mtoon":{"specVersion":"1.0","shadeColorFactor":[1,1,1,1]}}}],"extensions":{"VRMC_vrm":{"specVersion":"1.0","meta":{"name":"A","authors":["B"],"licenseUrl":"https://vrm.dev/licenses/1.0/"},"humanoid":{"humanBones":{"hips":{"node":0}}}}}}""",
+            // SpringBone collider dual shape (sphere + capsule object)
+            """{"asset":{"version":"2.0"},"nodes":[{"name":"n"}],"extensions":{"VRMC_vrm":{"specVersion":"1.0","meta":{"name":"A","authors":["B"],"licenseUrl":"https://vrm.dev/licenses/1.0/"},"humanoid":{"humanBones":{"hips":{"node":0}}}},"VRMC_springBone":{"specVersion":"1.0","colliders":[{"node":0,"shape":{"sphere":{"radius":0.1},"capsule":{"radius":0.1}}}]}}}""",
+            // SpringBone collider dual shape with malformed capsule (sphere + capsule: 123)
+            """{"asset":{"version":"2.0"},"nodes":[{"name":"n"}],"extensions":{"VRMC_vrm":{"specVersion":"1.0","meta":{"name":"A","authors":["B"],"licenseUrl":"https://vrm.dev/licenses/1.0/"},"humanoid":{"humanBones":{"hips":{"node":0}}}},"VRMC_springBone":{"specVersion":"1.0","colliders":[{"node":0,"shape":{"sphere":{"offset":[0,0,0],"radius":0.1},"capsule":123}}]}}}""",
+            // SpringBone sphere offset wrong length ([])
+            """{"asset":{"version":"2.0"},"nodes":[{"name":"n"}],"extensions":{"VRMC_vrm":{"specVersion":"1.0","meta":{"name":"A","authors":["B"],"licenseUrl":"https://vrm.dev/licenses/1.0/"},"humanoid":{"humanBones":{"hips":{"node":0}}}},"VRMC_springBone":{"specVersion":"1.0","colliders":[{"node":0,"shape":{"sphere":{"offset":[],"radius":0.1}}}]}}}""",
+            // SpringBone negative radius
+            """{"asset":{"version":"2.0"},"nodes":[{"name":"n"}],"extensions":{"VRMC_vrm":{"specVersion":"1.0","meta":{"name":"A","authors":["B"],"licenseUrl":"https://vrm.dev/licenses/1.0/"},"humanoid":{"humanBones":{"hips":{"node":0}}}},"VRMC_springBone":{"specVersion":"1.0","colliders":[{"node":0,"shape":{"sphere":{"radius":-1.0}}}]}}}""",
+            // SpringBone joint negative hitRadius / stiffness / gravityPower / out-of-range dragForce / bad gravityDir
+            """{"asset":{"version":"2.0"},"nodes":[{"name":"n"}],"extensions":{"VRMC_vrm":{"specVersion":"1.0","meta":{"name":"A","authors":["B"],"licenseUrl":"https://vrm.dev/licenses/1.0/"},"humanoid":{"humanBones":{"hips":{"node":0}}}},"VRMC_springBone":{"specVersion":"1.0","springs":[{"joints":[{"node":0,"hitRadius":-0.5}]}]}}}""",
+            """{"asset":{"version":"2.0"},"nodes":[{"name":"n"}],"extensions":{"VRMC_vrm":{"specVersion":"1.0","meta":{"name":"A","authors":["B"],"licenseUrl":"https://vrm.dev/licenses/1.0/"},"humanoid":{"humanBones":{"hips":{"node":0}}}},"VRMC_springBone":{"specVersion":"1.0","springs":[{"joints":[{"node":0,"stiffness":-1.0}]}]}}}""",
+            """{"asset":{"version":"2.0"},"nodes":[{"name":"n"}],"extensions":{"VRMC_vrm":{"specVersion":"1.0","meta":{"name":"A","authors":["B"],"licenseUrl":"https://vrm.dev/licenses/1.0/"},"humanoid":{"humanBones":{"hips":{"node":0}}}},"VRMC_springBone":{"specVersion":"1.0","springs":[{"joints":[{"node":0,"gravityPower":-2.0}]}]}}}""",
+            """{"asset":{"version":"2.0"},"nodes":[{"name":"n"}],"extensions":{"VRMC_vrm":{"specVersion":"1.0","meta":{"name":"A","authors":["B"],"licenseUrl":"https://vrm.dev/licenses/1.0/"},"humanoid":{"humanBones":{"hips":{"node":0}}}},"VRMC_springBone":{"specVersion":"1.0","springs":[{"joints":[{"node":0,"dragForce":1.5}]}]}}}""",
+            """{"asset":{"version":"2.0"},"nodes":[{"name":"n"}],"extensions":{"VRMC_vrm":{"specVersion":"1.0","meta":{"name":"A","authors":["B"],"licenseUrl":"https://vrm.dev/licenses/1.0/"},"humanoid":{"humanBones":{"hips":{"node":0}}}},"VRMC_springBone":{"specVersion":"1.0","springs":[{"joints":[{"node":0,"gravityDir":[1]}]}]}}}""",
+        ];
+        foreach (string json in badVrm1Cases)
+            Assert.Throws<InvalidDataException>(() => VrmMetadataReader.Read(GltfReader.Read(Encoding.UTF8.GetBytes(json))));
+
+        // VRM 0.x vectorProperties wrong length & negative SpringBone physics bounds.
+        string[] badVrm0Cases =
+        [
+            """{"asset":{"version":"2.0"},"materials":[{"name":"M"}],"extensions":{"VRM":{"specVersion":"0.0","materialProperties":[{"name":"M","shader":"VRM/MToon","vectorProperties":{"_ShadeColor":[1,1]}}]}}}""",
+            """{"asset":{"version":"2.0"},"nodes":[{"name":"n"}],"extensions":{"VRM":{"specVersion":"0.0","secondaryAnimation":{"colliderGroups":[{"node":0,"colliders":[{"radius":-0.1}]}]}}}}""",
+            """{"asset":{"version":"2.0"},"nodes":[{"name":"n"}],"extensions":{"VRM":{"specVersion":"0.0","secondaryAnimation":{"boneGroups":[{"stiffiness":-0.5,"bones":[0]}]}}}}""",
+            """{"asset":{"version":"2.0"},"nodes":[{"name":"n"}],"extensions":{"VRM":{"specVersion":"0.0","secondaryAnimation":{"boneGroups":[{"dragForce":2.0,"bones":[0]}]}}}}""",
+            """{"asset":{"version":"2.0"},"nodes":[{"name":"n"}],"extensions":{"VRM":{"specVersion":"0.0","secondaryAnimation":{"boneGroups":[{"hitRadius":-0.01,"bones":[0]}]}}}}""",
+        ];
+        foreach (string json in badVrm0Cases)
+            Assert.Throws<InvalidDataException>(() => VrmMetadataReader.Read(GltfReader.Read(Encoding.UTF8.GetBytes(json))));
+    }
+
+    [Fact]
+    public void Vrm1NodeConstraintIsParsedValidatedAndEvaluatedAsLostOutsideVrm1()
+    {
+        // 1. Valid roll / aim / rotation constraints parsed cleanly and excluded from UnknownExtensions.
+        string validConstraintJson = """
+        {
+          "asset": { "version": "2.0" },
+          "nodes": [
+            { "name": "hips" },
+            {
+              "name": "twist",
+              "extensions": {
+                "VRMC_node_constraint": {
+                  "specVersion": "1.0",
+                  "constraint": { "roll": { "source": 0, "rollAxis": "Y", "weight": 0.5 } }
+                }
+              }
+            },
+            {
+              "name": "aimNode",
+              "extensions": {
+                "VRMC_node_constraint": {
+                  "specVersion": "1.0",
+                  "constraint": { "aim": { "source": 0, "aimAxis": "PositiveZ", "weight": 0.75 } }
+                }
+              }
+            },
+            {
+              "name": "rotNode",
+              "extensions": {
+                "VRMC_node_constraint": {
+                  "specVersion": "1.0",
+                  "constraint": { "rotation": { "source": 1 } }
+                }
+              }
+            }
+          ],
+          "extensions": {
+            "VRMC_vrm": {
+              "specVersion": "1.0",
+              "meta": { "name": "Constrained", "authors": ["A"], "licenseUrl": "https://vrm.dev/licenses/1.0/" },
+              "humanoid": { "humanBones": { "hips": { "node": 0 } } }
+            }
+          }
+        }
+        """;
+        GltfDocument validDoc = GltfReader.Read(Encoding.UTF8.GetBytes(validConstraintJson));
+        VrmDocumentMetadata meta = VrmMetadataReader.Read(validDoc);
+
+        Assert.DoesNotContain(VrmExtensionNames.Vrm1NodeConstraint, meta.UnknownExtensions);
+        Assert.Equal(3, meta.NodeConstraints.Count);
+        Assert.Equal("roll", meta.NodeConstraints[0].ConstraintType);
+        Assert.Equal("Y", meta.NodeConstraints[0].Axis);
+        Assert.Equal(0.5f, meta.NodeConstraints[0].Weight, 5);
+        Assert.Equal("aim", meta.NodeConstraints[1].ConstraintType);
+        Assert.Equal("PositiveZ", meta.NodeConstraints[1].Axis);
+        Assert.Equal("rotation", meta.NodeConstraints[2].ConstraintType);
+        Assert.Equal(1.0f, meta.NodeConstraints[2].Weight, 5);
+
+        // Pre-write loss evaluation: Preserved only for Vrm1; Lost for Vrm0, GltfStandard, and Pmx.
+        VrmPreWriteLossReport vrm1Report = VrmMetadataReader.EvaluatePreWriteLoss(validDoc, meta, VrmConversionTarget.Vrm1);
+        Assert.Contains(vrm1Report.Items, i => i.Code == "VRM_NODE_CONSTRAINT" && i.Severity == VrmConversionLossSeverity.Preserved && i.AffectedCount == 3);
+
+        VrmPreWriteLossReport vrm0Report = VrmMetadataReader.EvaluatePreWriteLoss(validDoc, meta, VrmConversionTarget.Vrm0);
+        Assert.Contains(vrm0Report.Items, i => i.Code == "VRM_NODE_CONSTRAINT" && i.Severity == VrmConversionLossSeverity.Lost && i.AffectedCount == 3);
+
+        VrmPreWriteLossReport gltfReport = VrmMetadataReader.EvaluatePreWriteLoss(validDoc, meta, VrmConversionTarget.GltfStandard);
+        Assert.Contains(gltfReport.Items, i => i.Code == "VRM_NODE_CONSTRAINT" && i.Severity == VrmConversionLossSeverity.Lost && i.AffectedCount == 3);
+
+        VrmPreWriteLossReport pmxReport = VrmMetadataReader.EvaluatePreWriteLoss(validDoc, meta, VrmConversionTarget.Pmx);
+        Assert.Contains(pmxReport.Items, i => i.Code == "VRM_NODE_CONSTRAINT" && i.Severity == VrmConversionLossSeverity.Lost && i.AffectedCount == 3);
+
+        // 2. Malformed VRMC_node_constraint payloads rejected strictly.
+        string[] badConstraintPayloads =
+        [
+            """{"asset":{"version":"2.0"},"nodes":[{"name":"a","extensions":{"VRMC_node_constraint":"malformed"}}],"extensions":{"VRMC_vrm":{"specVersion":"1.0","meta":{"name":"A","authors":["B"],"licenseUrl":"https://vrm.dev/licenses/1.0/"},"humanoid":{"humanBones":{"hips":{"node":0}}}}}}""",
+            """{"asset":{"version":"2.0"},"nodes":[{"name":"a"},{"name":"b","extensions":{"VRMC_node_constraint":{"specVersion":"0.0","constraint":{"rotation":{"source":0}}}}}],"extensions":{"VRMC_vrm":{"specVersion":"1.0","meta":{"name":"A","authors":["B"],"licenseUrl":"https://vrm.dev/licenses/1.0/"},"humanoid":{"humanBones":{"hips":{"node":0}}}}}}""",
+            """{"asset":{"version":"2.0"},"nodes":[{"name":"a","extensions":{"VRMC_node_constraint":{"specVersion":"1.0","constraint":{"rotation":{"source":999}}}}}],"extensions":{"VRMC_vrm":{"specVersion":"1.0","meta":{"name":"A","authors":["B"],"licenseUrl":"https://vrm.dev/licenses/1.0/"},"humanoid":{"humanBones":{"hips":{"node":0}}}}}}""",
+            """{"asset":{"version":"2.0"},"nodes":[{"name":"a","extensions":{"VRMC_node_constraint":{"specVersion":"1.0","constraint":{"rotation":{"source":0}}}}}],"extensions":{"VRMC_vrm":{"specVersion":"1.0","meta":{"name":"A","authors":["B"],"licenseUrl":"https://vrm.dev/licenses/1.0/"},"humanoid":{"humanBones":{"hips":{"node":0}}}}}}""",
+            """{"asset":{"version":"2.0"},"nodes":[{"name":"a"},{"name":"b","extensions":{"VRMC_node_constraint":{"specVersion":"1.0","constraint":{"roll":{"source":0,"rollAxis":"Y"},"rotation":{"source":0}}}}}],"extensions":{"VRMC_vrm":{"specVersion":"1.0","meta":{"name":"A","authors":["B"],"licenseUrl":"https://vrm.dev/licenses/1.0/"},"humanoid":{"humanBones":{"hips":{"node":0}}}}}}""",
+            """{"asset":{"version":"2.0"},"nodes":[{"name":"a"},{"name":"b","extensions":{"VRMC_node_constraint":{"specVersion":"1.0","constraint":{"roll":{"source":0,"rollAxis":"W"}}}}}],"extensions":{"VRMC_vrm":{"specVersion":"1.0","meta":{"name":"A","authors":["B"],"licenseUrl":"https://vrm.dev/licenses/1.0/"},"humanoid":{"humanBones":{"hips":{"node":0}}}}}}""",
+            """{"asset":{"version":"2.0"},"nodes":[{"name":"a"},{"name":"b","extensions":{"VRMC_node_constraint":{"specVersion":"1.0","constraint":{"aim":{"source":0,"aimAxis":"Up"}}}}}],"extensions":{"VRMC_vrm":{"specVersion":"1.0","meta":{"name":"A","authors":["B"],"licenseUrl":"https://vrm.dev/licenses/1.0/"},"humanoid":{"humanBones":{"hips":{"node":0}}}}}}""",
+            """{"asset":{"version":"2.0"},"nodes":[{"name":"a"},{"name":"b","extensions":{"VRMC_node_constraint":{"specVersion":"1.0","constraint":{"rotation":{"source":0,"weight":1.5}}}}}],"extensions":{"VRMC_vrm":{"specVersion":"1.0","meta":{"name":"A","authors":["B"],"licenseUrl":"https://vrm.dev/licenses/1.0/"},"humanoid":{"humanBones":{"hips":{"node":0}}}}}}""",
+        ];
+        foreach (string json in badConstraintPayloads)
+            Assert.Throws<InvalidDataException>(() => VrmMetadataReader.Read(GltfReader.Read(Encoding.UTF8.GetBytes(json))));
+    }
+
+    [Fact]
+    public void VrmP1MetaUrlsRequiredAuthorsMaterialMappingNegativeTexturesAndCrossVersionExtensions()
+    {
+        // P1-1a: VRM 0.x empty otherLicenseUrl does NOT hide otherPermissionUrl; malformed otherPermissionUrl is not skipped.
+        string vrm0PermUrl = """
+        {
+          "asset": { "version": "2.0" },
+          "extensions": {
+            "VRM": {
+              "specVersion": "0.0",
+              "meta": {
+                "otherLicenseUrl": "",
+                "otherPermissionUrl": "https://example.invalid/perm"
+              }
+            }
+          }
+        }
+        """;
+        VrmDocumentMetadata permMeta = VrmMetadataReader.Read(GltfReader.Read(Encoding.UTF8.GetBytes(vrm0PermUrl)));
+        Assert.Null(permMeta.Meta.OtherLicenseUrl);
+        Assert.Equal("https://example.invalid/perm", permMeta.Meta.OtherPermissionUrl);
+        Assert.True(permMeta.Meta.HasRightsMetadata);
+
+        string vrm0BadPermType = """
+        {
+          "asset": { "version": "2.0" },
+          "extensions": {
+            "VRM": {
+              "specVersion": "0.0",
+              "meta": {
+                "otherLicenseUrl": "https://example.invalid/lic",
+                "otherPermissionUrl": 123
+              }
+            }
+          }
+        }
+        """;
+        Assert.Throws<InvalidDataException>(() => VrmMetadataReader.Read(GltfReader.Read(Encoding.UTF8.GetBytes(vrm0BadPermType))));
+
+        // HasRightsMetadata includes CopyrightInformation and ThirdPartyLicenses.
+        Assert.True(new VrmMetaInfo { CopyrightInformation = "(c) Synthetic" }.HasRightsMetadata);
+        Assert.True(new VrmMetaInfo { ThirdPartyLicenses = "MIT" }.HasRightsMetadata);
+
+        // P1-1b: VRM 1.0 meta.authors required (>= 1 non-empty), name & licenseUrl non-empty.
+        string[] badVrm1MetaCases =
+        [
+            """{"asset":{"version":"2.0"},"nodes":[{"name":"n"}],"extensions":{"VRMC_vrm":{"specVersion":"1.0","meta":{"name":"A","licenseUrl":"https://vrm.dev/licenses/1.0/"},"humanoid":{"humanBones":{"hips":{"node":0}}}}}}""",
+            """{"asset":{"version":"2.0"},"nodes":[{"name":"n"}],"extensions":{"VRMC_vrm":{"specVersion":"1.0","meta":{"name":"A","authors":[],"licenseUrl":"https://vrm.dev/licenses/1.0/"},"humanoid":{"humanBones":{"hips":{"node":0}}}}}}""",
+            """{"asset":{"version":"2.0"},"nodes":[{"name":"n"}],"extensions":{"VRMC_vrm":{"specVersion":"1.0","meta":{"name":"A","authors":["   "],"licenseUrl":"https://vrm.dev/licenses/1.0/"},"humanoid":{"humanBones":{"hips":{"node":0}}}}}}""",
+            """{"asset":{"version":"2.0"},"nodes":[{"name":"n"}],"extensions":{"VRMC_vrm":{"specVersion":"1.0","meta":{"name":"","authors":["A"],"licenseUrl":"https://vrm.dev/licenses/1.0/"},"humanoid":{"humanBones":{"hips":{"node":0}}}}}}""",
+            """{"asset":{"version":"2.0"},"nodes":[{"name":"n"}],"extensions":{"VRMC_vrm":{"specVersion":"1.0","meta":{"name":"A","authors":["A"],"licenseUrl":"  "},"humanoid":{"humanBones":{"hips":{"node":0}}}}}}""",
+        ];
+        foreach (string json in badVrm1MetaCases)
+            Assert.Throws<InvalidDataException>(() => VrmMetadataReader.Read(GltfReader.Read(Encoding.UTF8.GetBytes(json))));
+
+        // P1-2: VRM 0.x out-of-range materialProperties maps via name dictionary when matched, and throws instead of MaterialIndex=-1 when unmapped.
+        string vrm0NameMappedMat = """
+        {
+          "asset": { "version": "2.0" },
+          "materials": [ { "name": "BodyMat" } ],
+          "extensions": {
+            "VRM": {
+              "specVersion": "0.0",
+              "materialProperties": [
+                { "name": "BodyMat", "shader": "Standard" },
+                { "name": "BodyMat", "shader": "VRM/MToon" }
+              ]
+            }
+          }
+        }
+        """;
+        VrmDocumentMetadata mappedMatMeta = VrmMetadataReader.Read(GltfReader.Read(Encoding.UTF8.GetBytes(vrm0NameMappedMat)));
+        Assert.Single(mappedMatMeta.MtoonMaterials);
+        Assert.Equal(0, mappedMatMeta.MtoonMaterials[0].MaterialIndex);
+
+        string vrm0UnmappedMat = """
+        {
+          "asset": { "version": "2.0" },
+          "materials": [ { "name": "BodyMat" } ],
+          "extensions": {
+            "VRM": {
+              "specVersion": "0.0",
+              "materialProperties": [
+                { "name": "BodyMat", "shader": "Standard" },
+                { "name": "GhostMat", "shader": "VRM/MToon" }
+              ]
+            }
+          }
+        }
+        """;
+        Assert.Throws<InvalidDataException>(() => VrmMetadataReader.Read(GltfReader.Read(Encoding.UTF8.GetBytes(vrm0UnmappedMat))));
+
+        // P1-3a: VRM 0.x textureProperties accepts -1 as unset sentinel, but rejects < -1 (e.g. -2, -999).
+        string vrm0UnsetTex = """
+        {
+          "asset": { "version": "2.0" },
+          "materials": [ { "name": "M0" } ],
+          "extensions": {
+            "VRM": {
+              "specVersion": "0.0",
+              "materialProperties": [
+                { "name": "M0", "shader": "VRM/MToon", "textureProperties": { "_ShadeTexture": -1 } }
+              ]
+            }
+          }
+        }
+        """;
+        VrmDocumentMetadata unsetTexMeta = VrmMetadataReader.Read(GltfReader.Read(Encoding.UTF8.GetBytes(vrm0UnsetTex)));
+        Assert.Null(unsetTexMeta.MtoonMaterials[0].ShadeMultiplyTextureIndex);
+
+        string vrm0BadNegTex = """
+        {
+          "asset": { "version": "2.0" },
+          "materials": [ { "name": "M0" } ],
+          "extensions": {
+            "VRM": {
+              "specVersion": "0.0",
+              "materialProperties": [
+                { "name": "M0", "shader": "VRM/MToon", "textureProperties": { "_ShadeTexture": -2 } }
+              ]
+            }
+          }
+        }
+        """;
+        Assert.Throws<InvalidDataException>(() => VrmMetadataReader.Read(GltfReader.Read(Encoding.UTF8.GetBytes(vrm0BadNegTex))));
+
+        // P1-3b: Cross-version extension filtering does NOT hide VRM 1.0 extensions inside a VRM 0.x document.
+        string vrm0WithCrossVersionExt = """
+        {
+          "asset": { "version": "2.0" },
+          "materials": [ { "name": "M0", "extensions": { "VRMC_materials_mtoon": { "specVersion": "1.0" } } } ],
+          "extensions": {
+            "VRM": { "specVersion": "0.0" },
+            "VRMC_springBone": { "specVersion": "1.0" }
+          }
+        }
+        """;
+        VrmDocumentMetadata crossVerMeta = VrmMetadataReader.Read(GltfReader.Read(Encoding.UTF8.GetBytes(vrm0WithCrossVersionExt)));
+        Assert.Contains(VrmExtensionNames.Vrm1SpringBone, crossVerMeta.UnknownExtensions);
+        Assert.Contains(VrmExtensionNames.Vrm1MaterialsMtoon, crossVerMeta.UnknownExtensions);
     }
 
     private static void CreateNtfsJunction(string junctionPath, string targetDirectory)
