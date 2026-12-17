@@ -4,6 +4,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -48,6 +49,7 @@ public sealed class ProjectHistoryStore
     private readonly Dictionary<CheckpointId, CheckpointId[]> checkpointParents = [];
     private string activeBranchName;
     private long nextSequence = 1;
+    private IndexFileStamp lastSyncedIndexStamp = IndexFileStamp.Missing;
 
     private ProjectHistoryStore(string rootDirectory, ProjectHistoryStoreOptions options)
     {
@@ -82,10 +84,10 @@ public sealed class ProjectHistoryStore
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(rootDirectory);
         var effectiveOptions = ValidateOptions(options ?? new ProjectHistoryStoreOptions());
-        string fullRoot = Path.GetFullPath(rootDirectory);
+        string fullRoot = Path.TrimEndingDirectorySeparator(Path.GetFullPath(rootDirectory));
 
         var store = new ProjectHistoryStore(fullRoot, effectiveOptions);
-        store.InitializeAndLoad(out recoveryReport);
+        store.InitializeAndLoadWithLock(out recoveryReport);
         store.LastRecoveryReport = recoveryReport;
         return store;
     }
@@ -269,15 +271,19 @@ public sealed class ProjectHistoryStore
         ArgumentException.ThrowIfNullOrWhiteSpace(message);
         ArgumentNullException.ThrowIfNull(entries);
         HistoryValidation.ValidateOptionalText(author, 256, nameof(author));
+        if (branchName is not null)
+        {
+            HistoryValidation.ValidateBranchName(branchName);
+        }
 
         var inputList = entries.ToList();
         lock (gate)
         {
+            using var storeLock = AcquireStoreLock(cancellationToken);
+            SynchronizeWithDiskLocked();
+
             string targetBranch = branchName ?? activeBranchName;
             HistoryValidation.ValidateBranchName(targetBranch);
-
-            using var storeLock = AcquireStoreLock(cancellationToken);
-            EnsureStoreDirectoriesSafe();
 
             CheckpointId[] parentIds;
             DateTimeOffset branchCreatedUtc;
@@ -328,7 +334,7 @@ public sealed class ProjectHistoryStore
         lock (gate)
         {
             using var storeLock = AcquireStoreLock(cancellationToken);
-            EnsureStoreDirectoriesSafe();
+            SynchronizeWithDiskLocked();
 
             if (branches.ContainsKey(branchName))
             {
@@ -383,7 +389,7 @@ public sealed class ProjectHistoryStore
         lock (gate)
         {
             using var storeLock = AcquireStoreLock(cancellationToken);
-            EnsureStoreDirectoriesSafe();
+            SynchronizeWithDiskLocked();
 
             if (!branches.TryGetValue(branchName, out var branch))
             {
@@ -409,7 +415,7 @@ public sealed class ProjectHistoryStore
         lock (gate)
         {
             using var storeLock = AcquireStoreLock(cancellationToken);
-            EnsureStoreDirectoriesSafe();
+            SynchronizeWithDiskLocked();
 
             if (StringComparer.Ordinal.Equals(branchName, activeBranchName))
             {
@@ -441,13 +447,18 @@ public sealed class ProjectHistoryStore
             throw new ArgumentException("Target checkpoint ID cannot be empty.", nameof(targetCheckpointId));
         }
 
+        if (branchName is not null)
+        {
+            HistoryValidation.ValidateBranchName(branchName);
+        }
+
         lock (gate)
         {
+            using var storeLock = AcquireStoreLock(cancellationToken);
+            SynchronizeWithDiskLocked();
+
             string targetBranch = branchName ?? activeBranchName;
             HistoryValidation.ValidateBranchName(targetBranch);
-
-            using var storeLock = AcquireStoreLock(cancellationToken);
-            EnsureStoreDirectoriesSafe();
 
             if (!branches.TryGetValue(targetBranch, out var existingBranch))
             {
@@ -500,14 +511,18 @@ public sealed class ProjectHistoryStore
 
         HistoryValidation.ValidateDomain(domain);
         HistoryValidation.ValidateEntryKey(key);
+        if (branchName is not null)
+        {
+            HistoryValidation.ValidateBranchName(branchName);
+        }
 
         lock (gate)
         {
+            using var storeLock = AcquireStoreLock(cancellationToken);
+            SynchronizeWithDiskLocked();
+
             string targetBranch = branchName ?? activeBranchName;
             HistoryValidation.ValidateBranchName(targetBranch);
-
-            using var storeLock = AcquireStoreLock(cancellationToken);
-            EnsureStoreDirectoriesSafe();
 
             if (!branches.TryGetValue(targetBranch, out var existingBranch))
             {
@@ -603,13 +618,18 @@ public sealed class ProjectHistoryStore
             throw new HistoryMergeConflictException(plan.UnresolvedConflicts);
         }
 
+        if (targetBranchName is not null)
+        {
+            HistoryValidation.ValidateBranchName(targetBranchName);
+        }
+
         lock (gate)
         {
+            using var storeLock = AcquireStoreLock(cancellationToken);
+            SynchronizeWithDiskLocked();
+
             string branchName = targetBranchName ?? activeBranchName;
             HistoryValidation.ValidateBranchName(branchName);
-
-            using var storeLock = AcquireStoreLock(cancellationToken);
-            EnsureStoreDirectoriesSafe();
 
             if (!branches.TryGetValue(branchName, out var targetBranch))
             {
@@ -685,7 +705,7 @@ public sealed class ProjectHistoryStore
             throw new FileNotFoundException($"Content-addressed object '{blobSha256}' was not found.", path);
         }
 
-        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
         if (stream.Length > options.MaxBlobBytes || stream.Length > int.MaxValue)
         {
             throw new InvalidDataException($"Blob '{blobSha256}' exceeds the in-memory read size limit.");
@@ -717,7 +737,7 @@ public sealed class ProjectHistoryStore
             throw new FileNotFoundException($"Content-addressed object '{blobSha256}' was not found.", path);
         }
 
-        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
         if (stream.Length > options.MaxBlobBytes)
         {
             throw new InvalidDataException($"Blob '{blobSha256}' exceeds configured MaxBlobBytes.");
@@ -817,14 +837,31 @@ public sealed class ProjectHistoryStore
         lock (gate)
         {
             using var storeLock = AcquireStoreLock(cancellationToken);
-            InitializeAndLoad(out var report);
+            InitializeAndLoadLocked(out var report);
             PersistIndexLocked(activeBranchName, nextSequence, branches, checkpointParents, cancellationToken);
             LastRecoveryReport = report;
             return report;
         }
     }
 
-    private void InitializeAndLoad(out HistoryRecoveryReport report)
+    private void InitializeAndLoadWithLock(out HistoryRecoveryReport report)
+    {
+        using var storeLock = AcquireStoreLock(CancellationToken.None);
+        InitializeAndLoadLocked(out report);
+    }
+
+    private void SynchronizeWithDiskLocked()
+    {
+        EnsureStoreDirectoriesSafe();
+        var currentStamp = ReadPrimaryIndexStamp(out _);
+        if (!currentStamp.IsReadable || !lastSyncedIndexStamp.IsReadable || currentStamp != lastSyncedIndexStamp)
+        {
+            InitializeAndLoadLocked(out var syncReport);
+            LastRecoveryReport = syncReport;
+        }
+    }
+
+    private void InitializeAndLoadLocked(out HistoryRecoveryReport report)
     {
         EnsureStoreDirectoriesSafe();
 
@@ -841,7 +878,12 @@ public sealed class ProjectHistoryStore
         string backupIndexPath = Path.Combine(RootDirectory, BackupIndexFileName);
         string checkpointsDir = GetCheckpointsDirectory();
 
-        bool hasPrimary = File.Exists(primaryIndexPath);
+        EnsureSafeStorePath(primaryIndexPath);
+        EnsureSafeStorePath(backupIndexPath);
+
+        var primaryStamp = ReadPrimaryIndexStamp(out byte[]? primaryBytes);
+        lastSyncedIndexStamp = primaryStamp;
+        bool hasPrimary = primaryStamp.Exists;
         bool hasBackup = File.Exists(backupIndexPath);
         bool hasCheckpointFiles = Directory.Exists(checkpointsDir)
             && Directory.EnumerateFiles(checkpointsDir, "*.json").Any();
@@ -855,7 +897,12 @@ public sealed class ProjectHistoryStore
         StoreIndexDocument? primaryIndex = null;
         if (hasPrimary)
         {
-            if (!TryLoadIndexDocument(primaryIndexPath, out primaryIndex, out string? primaryError))
+            if (primaryBytes is null)
+            {
+                recoveredFromFallback = true;
+                warnings.Add($"Primary index '{PrimaryIndexFileName}' is corrupted or unreadable.");
+            }
+            else if (!TryParseIndexDocument(primaryBytes, out primaryIndex, out string? primaryError))
             {
                 recoveredFromFallback = true;
                 warnings.Add($"Primary index '{PrimaryIndexFileName}' is corrupted or unreadable: {primaryError}");
@@ -1330,7 +1377,7 @@ public sealed class ProjectHistoryStore
         try
         {
             EnsureSafeStorePath(tempPath);
-            using (var stream = new FileStream(tempPath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            using (var stream = new FileStream(tempPath, FileMode.CreateNew, FileAccess.Write, FileShare.Delete))
             {
                 stream.Write(data.Span);
                 stream.Flush(flushToDisk: true);
@@ -1374,7 +1421,7 @@ public sealed class ProjectHistoryStore
             string sha256;
             long byteLength;
 
-            using (var input = new FileStream(fullSource, FileMode.Open, FileAccess.Read, FileShare.Read))
+            using (var input = new FileStream(fullSource, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete))
             {
                 if (input.Length > options.MaxBlobBytes)
                 {
@@ -1396,7 +1443,7 @@ public sealed class ProjectHistoryStore
 
                     input.Position = 0;
                     EnsureSafeStorePath(stagedPath);
-                    using var output = new FileStream(stagedPath, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+                    using var output = new FileStream(stagedPath, FileMode.CreateNew, FileAccess.Write, FileShare.Delete);
                     string verifiedCopyHash = HashAndCopyStream(input, output, options.MaxBlobBytes, cancellationToken);
                     if (!StringComparer.Ordinal.Equals(verifiedCopyHash, sha256) || output.Length != byteLength)
                     {
@@ -1408,7 +1455,7 @@ public sealed class ProjectHistoryStore
                 else
                 {
                     EnsureSafeStorePath(stagedPath);
-                    using var output = new FileStream(stagedPath, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+                    using var output = new FileStream(stagedPath, FileMode.CreateNew, FileAccess.Write, FileShare.Delete);
                     sha256 = HashAndCopyStream(input, output, options.MaxBlobBytes, cancellationToken);
                     byteLength = output.Length;
                     output.Flush(flushToDisk: true);
@@ -1505,7 +1552,7 @@ public sealed class ProjectHistoryStore
                 return new FileInfo(path).Length == expectedLength.Value;
             }
 
-            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
             if (stream.Length > options.MaxBlobBytes)
             {
                 return false;
@@ -1593,7 +1640,8 @@ public sealed class ProjectHistoryStore
                 || doc.Message is null
                 || doc.ParentIds is null
                 || doc.Entries is null
-                || doc.Metadata is null)
+                || doc.Metadata is null
+                || !IsValidUtcTicks(doc.CreatedUtcTicks))
             {
                 return false;
             }
@@ -1606,13 +1654,22 @@ public sealed class ProjectHistoryStore
             var parents = new CheckpointId[doc.ParentIds.Length];
             for (int i = 0; i < doc.ParentIds.Length; i++)
             {
-                parents[i] = CheckpointId.Parse(doc.ParentIds[i]);
+                string? rawParentId = doc.ParentIds[i];
+                if (rawParentId is null || !CheckpointId.TryParse(rawParentId, out parents[i]))
+                {
+                    return false;
+                }
             }
 
             var entries = new HistoryAssetEntry[doc.Entries.Length];
             for (int i = 0; i < doc.Entries.Length; i++)
             {
                 var item = doc.Entries[i];
+                if (item is null || item.Key is null || item.BlobSha256 is null || item.Attributes is null)
+                {
+                    return false;
+                }
+
                 entries[i] = new HistoryAssetEntry(
                     item.Domain,
                     item.Key,
@@ -1669,8 +1726,26 @@ public sealed class ProjectHistoryStore
         {
             EnsureSafeStorePath(path);
             byte[] bytes = ReadBoundedBytes(path, options.MaxIndexBytes);
+            return TryParseIndexDocument(bytes, out document, out error);
+        }
+        catch (Exception ex) when (IsRecoverableCorruptionException(ex))
+        {
+            error = ex.Message;
+            return false;
+        }
+    }
+
+    private static bool TryParseIndexDocument(byte[] bytes, out StoreIndexDocument? document, out string? error)
+    {
+        document = null;
+        error = null;
+        try
+        {
             var parsed = JsonSerializer.Deserialize<StoreIndexDocument>(bytes, JsonOptions);
-            if (parsed is null || parsed.Branches is null || parsed.CheckpointParents is null)
+            if (parsed is null
+                || parsed.ActiveBranch is null
+                || parsed.Branches is null
+                || parsed.CheckpointParents is null)
             {
                 error = "Index JSON is missing required fields.";
                 return false;
@@ -1692,6 +1767,12 @@ public sealed class ProjectHistoryStore
             var seenBranches = new HashSet<string>(StringComparer.Ordinal);
             foreach (var b in parsed.Branches)
             {
+                if (b is null)
+                {
+                    error = "Index contains a null branch entry.";
+                    return false;
+                }
+
                 HistoryValidation.ValidateBranchName(b.Name);
                 if (!seenBranches.Add(b.Name))
                 {
@@ -1705,7 +1786,38 @@ public sealed class ProjectHistoryStore
                     return false;
                 }
 
+                if (!IsValidUtcTicks(b.CreatedUtcTicks) || !IsValidUtcTicks(b.UpdatedUtcTicks))
+                {
+                    error = $"Branch '{b.Name}' has out-of-range UTC ticks.";
+                    return false;
+                }
+
                 HistoryValidation.ValidateOptionalText(b.Description, 1024, nameof(b.Description));
+            }
+
+            foreach (var (childHex, parentHexes) in parsed.CheckpointParents)
+            {
+                if (!CheckpointId.TryParse(childHex, out _))
+                {
+                    error = "Index checkpointParents contains an invalid child checkpoint ID.";
+                    return false;
+                }
+
+                if (parentHexes is null)
+                {
+                    error = $"Index checkpointParents entry for '{childHex}' has a null parent list.";
+                    return false;
+                }
+
+                for (int i = 0; i < parentHexes.Length; i++)
+                {
+                    string? parentHex = parentHexes[i];
+                    if (parentHex is null || !CheckpointId.TryParse(parentHex, out _))
+                    {
+                        error = $"Index checkpointParents entry for '{childHex}' contains an invalid or null parent checkpoint ID.";
+                        return false;
+                    }
+                }
             }
 
             document = parsed;
@@ -1717,6 +1829,34 @@ public sealed class ProjectHistoryStore
             return false;
         }
     }
+
+    private IndexFileStamp ReadPrimaryIndexStamp(out byte[]? primaryBytes)
+    {
+        primaryBytes = null;
+        string primaryIndexPath = Path.Combine(RootDirectory, PrimaryIndexFileName);
+        EnsureSafeStorePath(primaryIndexPath);
+        if (!File.Exists(primaryIndexPath))
+        {
+            return IndexFileStamp.Missing;
+        }
+
+        try
+        {
+            primaryBytes = ReadBoundedBytes(primaryIndexPath, options.MaxIndexBytes);
+            return ComputeIndexStamp(primaryBytes);
+        }
+        catch (Exception ex) when (IsRecoverableCorruptionException(ex))
+        {
+            primaryBytes = null;
+            return IndexFileStamp.Unreadable;
+        }
+    }
+
+    private static IndexFileStamp ComputeIndexStamp(byte[] bytes)
+        => new(true, true, bytes.Length, Convert.ToHexStringLower(SHA256.HashData(bytes)));
+
+    private static bool IsValidUtcTicks(long ticks)
+        => ticks >= DateTimeOffset.MinValue.Ticks && ticks <= DateTimeOffset.MaxValue.Ticks;
 
     private void PersistIndexLocked(
         string newActiveBranch,
@@ -1759,14 +1899,21 @@ public sealed class ProjectHistoryStore
         string primaryPath = Path.Combine(RootDirectory, PrimaryIndexFileName);
         string backupPath = Path.Combine(RootDirectory, BackupIndexFileName);
 
-        // Preserve the last known valid primary index atomically as backup before replacing it.
-        if (File.Exists(primaryPath) && TryLoadIndexDocument(primaryPath, out _, out _))
+        var currentDiskStamp = ReadPrimaryIndexStamp(out byte[]? existingPrimary);
+        if (currentDiskStamp != lastSyncedIndexStamp)
         {
-            byte[] existingPrimary = ReadBoundedBytes(primaryPath, options.MaxIndexBytes);
+            throw new IOException(
+                "History store index changed on disk while preparing commit; refusing to overwrite concurrent update.");
+        }
+
+        // Preserve the last known valid primary index atomically as backup before replacing it.
+        if (existingPrimary is not null && TryParseIndexDocument(existingPrimary, out _, out _))
+        {
             WriteFileAtomically(backupPath, existingPrimary, overwrite: true, cancellationToken);
         }
 
         WriteFileAtomically(primaryPath, indexBytes, overwrite: true, cancellationToken);
+        lastSyncedIndexStamp = ComputeIndexStamp(indexBytes);
     }
 
     private CheckpointManifest EnsureCheckpointLoadedCore(CheckpointId id)
@@ -1937,7 +2084,7 @@ public sealed class ProjectHistoryStore
         try
         {
             EnsureSafeStorePath(tempPath);
-            using (var stream = new FileStream(tempPath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            using (var stream = new FileStream(tempPath, FileMode.CreateNew, FileAccess.Write, FileShare.Delete))
             {
                 stream.Write(content, 0, content.Length);
                 stream.Flush(flushToDisk: true);
@@ -1956,7 +2103,7 @@ public sealed class ProjectHistoryStore
     private byte[] ReadBoundedBytes(string path, int maxBytes)
     {
         EnsureSafeStorePath(path);
-        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
         if (stream.Length > maxBytes)
         {
             throw new InvalidDataException($"File exceeds maximum allowed size of {maxBytes} bytes.");
@@ -1990,6 +2137,7 @@ public sealed class ProjectHistoryStore
     {
         EnsureStoreDirectoriesSafe();
         string lockPath = Path.Combine(RootDirectory, StoreLockFileName);
+        long startTimestamp = Stopwatch.GetTimestamp();
 
         while (true)
         {
@@ -1999,12 +2147,35 @@ public sealed class ProjectHistoryStore
             {
                 return new FileStream(lockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
             }
-            catch (IOException ex) when ((ex.HResult & 0xffff) is 11 or 32 or 33)
+            catch (IOException ex) when (IsLockContentionException(ex))
             {
-                Thread.Sleep(15);
+                TimeSpan elapsed = Stopwatch.GetElapsedTime(startTimestamp);
+                if (elapsed >= options.LockTimeout)
+                {
+                    throw new TimeoutException(
+                        $"Timed out after {options.LockTimeout} waiting to acquire history store lock.");
+                }
+
+                TimeSpan remaining = options.LockTimeout - elapsed;
+                int delayMs = (int)Math.Min(15, Math.Max(1, remaining.TotalMilliseconds));
+                if (cancellationToken.CanBeCanceled)
+                {
+                    if (cancellationToken.WaitHandle.WaitOne(delayMs))
+                    {
+                        cancellationToken.ThrowIfCancellationRequested();
+                    }
+                }
+                else
+                {
+                    Thread.Sleep(delayMs);
+                }
             }
         }
     }
+
+    private static bool IsLockContentionException(IOException ex)
+        => !ex.Data.Contains(ReparsePointMarkerKey)
+            && (ex.HResult & 0xffff) is 11 or 32 or 33 or 35;
 
     private void EnsureStoreDirectoriesSafe()
     {
@@ -2112,6 +2283,11 @@ public sealed class ProjectHistoryStore
         if (options.MaxIndexBytes <= 0)
         {
             throw new ArgumentOutOfRangeException(nameof(options), "MaxIndexBytes must be positive.");
+        }
+
+        if (options.LockTimeout <= TimeSpan.Zero)
+        {
+            throw new ArgumentOutOfRangeException(nameof(options), "LockTimeout must be positive.");
         }
 
         HistoryValidation.ValidateBranchName(options.DefaultBranchName);
@@ -2232,4 +2408,14 @@ public sealed class ProjectHistoryStore
         long ByteLength,
         string? ContentType,
         SortedDictionary<string, string> Attributes);
+
+    private readonly record struct IndexFileStamp(
+        bool Exists,
+        bool IsReadable,
+        long ByteLength,
+        string? ContentSha256)
+    {
+        public static readonly IndexFileStamp Missing = new(false, true, 0, null);
+        public static readonly IndexFileStamp Unreadable = new(true, false, -1, null);
+    }
 }

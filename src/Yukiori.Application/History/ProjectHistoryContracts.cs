@@ -759,12 +759,15 @@ public sealed record ProjectHistoryStoreOptions
     public const long DefaultMaxBlobBytes = 10L * 1024 * 1024 * 1024;
     public const int DefaultMaxManifestBytes = 16 * 1024 * 1024;
     public const int DefaultMaxIndexBytes = 16 * 1024 * 1024;
+    public static readonly TimeSpan DefaultLockTimeout = TimeSpan.FromSeconds(30);
 
     public long MaxBlobBytes { get; init; } = DefaultMaxBlobBytes;
 
     public int MaxManifestBytes { get; init; } = DefaultMaxManifestBytes;
 
     public int MaxIndexBytes { get; init; } = DefaultMaxIndexBytes;
+
+    public TimeSpan LockTimeout { get; init; } = DefaultLockTimeout;
 
     public string DefaultBranchName { get; init; } = "main";
 

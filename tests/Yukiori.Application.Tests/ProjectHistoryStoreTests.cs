@@ -7,6 +7,7 @@
 using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json.Nodes;
 using Yukiori.Application.History;
 using Xunit;
 
@@ -659,6 +660,347 @@ public sealed class ProjectHistoryStoreTests : IDisposable
         // Invalid CheckpointId rejected.
         Assert.Throws<FormatException>(() => CheckpointId.Parse("not-a-sha256"));
         Assert.Throws<FormatException>(() => CheckpointId.Parse(new string('A', 64)));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void TrailingDirectorySeparatorRoot_SupportsFullWriteAndReopenWorkflow(bool useAltSeparator)
+    {
+        string baseDir = Path.Combine(workRoot, "repo-trailing-sep-" + (useAltSeparator ? "alt" : "primary"));
+        char separator = useAltSeparator ? Path.AltDirectorySeparatorChar : Path.DirectorySeparatorChar;
+        string rootWithTrailingSeparator = baseDir + separator;
+
+        var store = ProjectHistoryStore.Open(rootWithTrailingSeparator, out var initialReport);
+        Assert.False(initialReport.RecoveredFromFallback);
+        Assert.Equal(Path.TrimEndingDirectorySeparator(Path.GetFullPath(baseDir)), store.RootDirectory);
+        Assert.False(Path.EndsInDirectorySeparator(store.RootDirectory));
+
+        byte[] lightV1 = Encoding.UTF8.GetBytes("light-v1");
+        byte[] lightV2 = Encoding.UTF8.GetBytes("light-v2");
+        byte[] motionV2 = Encoding.UTF8.GetBytes("motion-v2");
+
+        var c1 = store.CreateCheckpoint(
+            "Initial commit with trailing separator root",
+            [
+                HistoryEntryInput.FromBytes(ProjectHistoryDomain.Lighting, "stage/light", lightV1),
+                HistoryEntryInput.FromBytes(ProjectHistoryDomain.Motion, "motion/hero", Encoding.UTF8.GetBytes("motion-v1")),
+            ],
+            cancellationToken: Token);
+
+        var altBranch = store.CreateBranch("alt", cancellationToken: Token);
+        Assert.Equal(c1.Id, altBranch.Head);
+
+        store.SwitchBranch("alt", Token);
+        var cAlt = store.CreateCheckpoint(
+            "Alt lighting",
+            [
+                HistoryEntryInput.FromBytes(ProjectHistoryDomain.Lighting, "stage/light", lightV2),
+                HistoryEntryInput.FromEntry(c1.Entries.Single(e => e.Domain == ProjectHistoryDomain.Motion)),
+            ],
+            cancellationToken: Token);
+
+        store.SwitchBranch("main", Token);
+        var cMain2 = store.CreateCheckpoint(
+            "Main motion",
+            [
+                HistoryEntryInput.FromEntry(c1.Entries.Single(e => e.Domain == ProjectHistoryDomain.Lighting)),
+                HistoryEntryInput.FromBytes(ProjectHistoryDomain.Motion, "motion/hero", motionV2),
+            ],
+            cancellationToken: Token);
+
+        var plan = store.PlanSelectiveMerge(cMain2.Id, cAlt.Id, MergeSelection.ForDomains(ProjectHistoryDomain.Lighting));
+        var merged = store.CommitMerge(plan, "Merge alt lighting", cancellationToken: Token);
+        var restored = store.RestoreEntryFromCheckpoint(c1.Id, ProjectHistoryDomain.Lighting, "stage/light", cancellationToken: Token);
+        var rolledBack = store.RollbackTo(c1.Id, "Rollback on trailing separator root", cancellationToken: Token);
+        store.DeleteBranch("alt", Token);
+
+        var recoveryReport = store.RecoverAndPersist(Token);
+        Assert.False(recoveryReport.RecoveredFromFallback);
+        Assert.Equal(rolledBack.Id, recoveryReport.ActiveHead);
+
+        var reopened = ProjectHistoryStore.Open(rootWithTrailingSeparator, out var reopenReport);
+        Assert.False(reopenReport.RecoveredFromFallback);
+        Assert.Equal(rolledBack.Id, reopened.GetBranch("main").Head);
+        Assert.False(reopened.TryGetBranch("alt", out _));
+        Assert.Equal(lightV1, reopened.ReadBlobBytes(restored.Entries.Single(e => e.Domain == ProjectHistoryDomain.Lighting).BlobSha256, Token));
+        Assert.Equal(motionV2, reopened.ReadBlobBytes(merged.Entries.Single(e => e.Domain == ProjectHistoryDomain.Motion).BlobSha256, Token));
+    }
+
+    [Theory]
+    [InlineData("null-branch-element")]
+    [InlineData("negative-created-ticks")]
+    [InlineData("overflow-updated-ticks")]
+    [InlineData("null-parent-list")]
+    [InlineData("null-parent-element")]
+    public void CorruptedIndexWithNullElementsOrOutOfRangeTicks_FallsBackToBackupIndexWithoutThrowing(string corruptionKind)
+    {
+        string storeDir = Path.Combine(workRoot, "repo-corrupt-index-" + corruptionKind);
+        var store = ProjectHistoryStore.Open(storeDir);
+
+        byte[] payload1 = Encoding.UTF8.GetBytes("index-recovery-v1");
+        byte[] payload2 = Encoding.UTF8.GetBytes("index-recovery-v2");
+        var c1 = store.CreateCheckpoint(
+            "v1",
+            [HistoryEntryInput.FromBytes(ProjectHistoryDomain.Lighting, "stage/light", payload1)],
+            cancellationToken: Token);
+        var c2 = store.CreateCheckpoint(
+            "v2",
+            [HistoryEntryInput.FromBytes(ProjectHistoryDomain.Lighting, "stage/light", payload2)],
+            cancellationToken: Token);
+
+        string primaryIndexPath = Path.Combine(storeDir, "index.json");
+        var rootNode = JsonNode.Parse(File.ReadAllText(primaryIndexPath, Encoding.UTF8))!.AsObject();
+        switch (corruptionKind)
+        {
+            case "null-branch-element":
+                rootNode["branches"] = new JsonArray { (JsonNode?)null };
+                break;
+            case "negative-created-ticks":
+                rootNode["branches"]!.AsArray()[0]!.AsObject()["createdUtcTicks"] = -1L;
+                break;
+            case "overflow-updated-ticks":
+                rootNode["branches"]!.AsArray()[0]!.AsObject()["updatedUtcTicks"] = long.MaxValue;
+                break;
+            case "null-parent-list":
+                rootNode["checkpointParents"]!.AsObject()[c2.Id.Value] = null;
+                break;
+            case "null-parent-element":
+                rootNode["checkpointParents"]!.AsObject()[c2.Id.Value] = new JsonArray { (JsonNode?)null };
+                break;
+            default:
+                throw new ArgumentOutOfRangeException(nameof(corruptionKind));
+        }
+
+        File.WriteAllText(primaryIndexPath, rootNode.ToJsonString(), Encoding.UTF8);
+
+        var reopened = ProjectHistoryStore.Open(storeDir, out var report);
+        Assert.True(report.RecoveredFromFallback);
+        Assert.NotEmpty(report.Warnings);
+        Assert.Equal("main", reopened.ActiveBranchName);
+        Assert.Equal(c1.Id, reopened.GetBranch("main").Head);
+        Assert.Equal(payload1, reopened.ReadBlobBytes(c1.Entries[0].BlobSha256, Token));
+
+        reopened.RecoverAndPersist(Token);
+        var clean = ProjectHistoryStore.Open(storeDir, out var cleanReport);
+        Assert.False(cleanReport.RecoveredFromFallback);
+        Assert.Equal(c1.Id, clean.GetBranch("main").Head);
+    }
+
+    [Theory]
+    [InlineData("null-entry-element")]
+    [InlineData("null-parent-element")]
+    [InlineData("negative-created-ticks")]
+    [InlineData("overflow-created-ticks")]
+    public void CorruptedManifestWithNullElementsOrOutOfRangeTicks_FallsBackToLastValidAncestor(string corruptionKind)
+    {
+        string storeDir = Path.Combine(workRoot, "repo-corrupt-manifest-" + corruptionKind);
+        var store = ProjectHistoryStore.Open(storeDir);
+
+        byte[] payload1 = Encoding.UTF8.GetBytes("manifest-recovery-v1");
+        byte[] payload2 = Encoding.UTF8.GetBytes("manifest-recovery-v2");
+        var c1 = store.CreateCheckpoint(
+            "v1",
+            [HistoryEntryInput.FromBytes(ProjectHistoryDomain.Character, "char/hero", payload1)],
+            cancellationToken: Token);
+        var c2 = store.CreateCheckpoint(
+            "v2",
+            [HistoryEntryInput.FromBytes(ProjectHistoryDomain.Character, "char/hero", payload2)],
+            cancellationToken: Token);
+
+        string c2Path = Path.Combine(storeDir, "checkpoints", c2.Id.Value + ".json");
+        var docNode = JsonNode.Parse(File.ReadAllText(c2Path, Encoding.UTF8))!.AsObject();
+        switch (corruptionKind)
+        {
+            case "null-entry-element":
+                docNode["entries"] = new JsonArray { (JsonNode?)null };
+                break;
+            case "null-parent-element":
+                docNode["parentIds"] = new JsonArray { (JsonNode?)null };
+                break;
+            case "negative-created-ticks":
+                docNode["createdUtcTicks"] = -1L;
+                break;
+            case "overflow-created-ticks":
+                docNode["createdUtcTicks"] = long.MaxValue;
+                break;
+            default:
+                throw new ArgumentOutOfRangeException(nameof(corruptionKind));
+        }
+
+        File.WriteAllText(c2Path, docNode.ToJsonString(), Encoding.UTF8);
+
+        Assert.False(store.VerifyCheckpointIntegrity(c2.Id, Token));
+        Assert.True(store.VerifyCheckpointIntegrity(c1.Id, Token));
+
+        var reopened = ProjectHistoryStore.Open(storeDir, out var report);
+        Assert.True(report.RecoveredFromFallback);
+        Assert.NotEmpty(report.Warnings);
+        Assert.Equal(c1.Id, reopened.GetBranch("main").Head);
+        Assert.Equal(payload1, reopened.ReadBlobBytes(c1.Entries[0].BlobSha256, Token));
+
+        var c3 = reopened.CreateCheckpoint(
+            "Recovered v3",
+            [HistoryEntryInput.FromBytes(ProjectHistoryDomain.Character, "char/hero", Encoding.UTF8.GetBytes("manifest-recovery-v3"))],
+            cancellationToken: Token);
+        Assert.Equal(new[] { c1.Id }, c3.ParentIds);
+    }
+
+    [Fact]
+    public async Task MultiInstanceConcurrentWritesAndOpens_PreserveAllCommitsAndRejectStaleMerge()
+    {
+        string storeDir = Path.Combine(workRoot, "repo-multi-instance");
+        var storeA = ProjectHistoryStore.Open(storeDir);
+        var storeB = ProjectHistoryStore.Open(storeDir);
+
+        // 1. Interleaved writes starting from two stale instances on an empty store.
+        var c1 = storeA.CreateCheckpoint(
+            "c1 from A",
+            [HistoryEntryInput.FromBytes(ProjectHistoryDomain.Lighting, "stage/light", Encoding.UTF8.GetBytes("v1"))],
+            cancellationToken: Token);
+        var c2 = storeB.CreateCheckpoint(
+            "c2 from B",
+            [HistoryEntryInput.FromBytes(ProjectHistoryDomain.Lighting, "stage/light", Encoding.UTF8.GetBytes("v2"))],
+            cancellationToken: Token);
+
+        Assert.Equal(1, c1.Sequence);
+        Assert.Equal(2, c2.Sequence);
+        Assert.Equal(new[] { c1.Id }, c2.ParentIds);
+
+        // 2. Interleaved branch creation and concurrent branch commits preserve both branches.
+        storeA.CreateBranch("branch-b", cancellationToken: Token);
+        var cMain3 = storeA.CreateCheckpoint(
+            "c3 main from A",
+            [HistoryEntryInput.FromBytes(ProjectHistoryDomain.Lighting, "stage/light", Encoding.UTF8.GetBytes("v3-main"))],
+            branchName: "main",
+            cancellationToken: Token);
+        var cBranchB4 = storeB.CreateCheckpoint(
+            "c4 branch-b from B",
+            [
+                HistoryEntryInput.FromEntry(c2.Entries[0]),
+                HistoryEntryInput.FromBytes(ProjectHistoryDomain.Motion, "motion/alt", Encoding.UTF8.GetBytes("v4-b")),
+            ],
+            branchName: "branch-b",
+            cancellationToken: Token);
+
+        Assert.Equal(3, cMain3.Sequence);
+        Assert.Equal(4, cBranchB4.Sequence);
+        Assert.Equal(new[] { c2.Id }, cMain3.ParentIds);
+        Assert.Equal(new[] { c2.Id }, cBranchB4.ParentIds);
+
+        // 3. Stale merge plan created by storeA is rejected after storeB advances main.
+        var mergePlan = storeA.PlanSelectiveMerge(cMain3.Id, cBranchB4.Id);
+        Assert.True(mergePlan.CanCommit);
+        var cMain5 = storeB.CreateCheckpoint(
+            "c5 main from B",
+            [HistoryEntryInput.FromBytes(ProjectHistoryDomain.Lighting, "stage/light", Encoding.UTF8.GetBytes("v5-main"))],
+            branchName: "main",
+            cancellationToken: Token);
+        Assert.Equal(new[] { cMain3.Id }, cMain5.ParentIds);
+        Assert.Throws<InvalidOperationException>(() => storeA.CommitMerge(mergePlan, "stale merge across instances", cancellationToken: Token));
+
+        // 4. Parallel multi-instance stress: separate store instances writing concurrently + concurrent Open() readers.
+        int writerCount = Math.Clamp(Environment.ProcessorCount, 2, 4);
+        const int commitsPerWriter = 6;
+        for (int w = 0; w < writerCount; w++)
+        {
+            storeA.CreateBranch($"worker-{w}", cancellationToken: Token);
+        }
+
+        using var startGate = new ManualResetEventSlim(false);
+        var committedByWorkers = new System.Collections.Concurrent.ConcurrentBag<CheckpointManifest>();
+
+        var writerTasks = Enumerable.Range(0, writerCount).Select(w => Task.Run(() =>
+        {
+            var instance = ProjectHistoryStore.Open(storeDir);
+            startGate.Wait(Token);
+            for (int i = 0; i < commitsPerWriter; i++)
+            {
+                string branch = (i % 2 == 0) ? "main" : $"worker-{w}";
+                byte[] payload = Encoding.UTF8.GetBytes($"worker-{w}-iter-{i}");
+                var cp = instance.CreateCheckpoint(
+                    $"worker {w} commit {i}",
+                    [HistoryEntryInput.FromBytes(ProjectHistoryDomain.Material, $"mat/w{w}/i{i}", payload)],
+                    branchName: branch,
+                    cancellationToken: Token);
+                committedByWorkers.Add(cp);
+            }
+        }, Token)).ToArray();
+
+        var openerTask = Task.Run(() =>
+        {
+            startGate.Wait(Token);
+            for (int i = 0; i < writerCount * commitsPerWriter; i++)
+            {
+                var snapshot = ProjectHistoryStore.Open(storeDir, out var openReport);
+                Assert.False(openReport.RecoveredFromFallback);
+                Assert.True(snapshot.TryGetBranch("main", out _));
+            }
+        }, Token);
+
+        startGate.Set();
+        await Task.WhenAll(writerTasks.Append(openerTask));
+
+        int expectedWorkerCommits = writerCount * commitsPerWriter;
+        Assert.Equal(expectedWorkerCommits, committedByWorkers.Count);
+
+        var finalStore = ProjectHistoryStore.Open(storeDir, out var finalReport);
+        Assert.False(finalReport.RecoveredFromFallback);
+        Assert.Empty(finalReport.Warnings);
+
+        int expectedTotalCommits = 5 + expectedWorkerCommits;
+        var allCheckpoints = finalStore.ListCheckpoints();
+        Assert.Equal(expectedTotalCommits, allCheckpoints.Count);
+
+        // Every sequence number from 1..expectedTotalCommits must appear exactly once.
+        var sequences = allCheckpoints.Select(static c => c.Sequence).OrderBy(static s => s).ToArray();
+        Assert.Equal(Enumerable.Range(1, expectedTotalCommits).Select(static i => (long)i).ToArray(), sequences);
+
+        foreach (var cp in committedByWorkers)
+        {
+            Assert.True(finalStore.VerifyCheckpointIntegrity(cp.Id, Token));
+        }
+    }
+
+    [Fact]
+    public void StoreLockContention_ThrowsTimeoutExceptionWithinBoundedDurationAndValidatesLockTimeout()
+    {
+        string storeDir = Path.Combine(workRoot, "repo-lock-timeout");
+
+        Assert.Throws<ArgumentOutOfRangeException>(() => ProjectHistoryStore.Open(
+            storeDir,
+            new ProjectHistoryStoreOptions { LockTimeout = TimeSpan.Zero }));
+        Assert.Throws<ArgumentOutOfRangeException>(() => ProjectHistoryStore.Open(
+            storeDir,
+            new ProjectHistoryStoreOptions { LockTimeout = TimeSpan.FromMilliseconds(-5) }));
+
+        var shortTimeoutOptions = new ProjectHistoryStoreOptions { LockTimeout = TimeSpan.FromMilliseconds(120) };
+        var store = ProjectHistoryStore.Open(storeDir, shortTimeoutOptions);
+        var c1 = store.CreateCheckpoint(
+            "Initial",
+            [HistoryEntryInput.FromBytes(ProjectHistoryDomain.Lighting, "stage/light", new byte[] { 1 })],
+            cancellationToken: Token);
+
+        string lockPath = Path.Combine(storeDir, "store.lock");
+        using (var heldLock = new FileStream(lockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None))
+        {
+            var sw = Stopwatch.StartNew();
+            Assert.Throws<TimeoutException>(() => store.CreateCheckpoint(
+                "Should time out while lock held",
+                [HistoryEntryInput.FromBytes(ProjectHistoryDomain.Lighting, "stage/light", new byte[] { 2 })],
+                cancellationToken: Token));
+            sw.Stop();
+            Assert.True(sw.Elapsed < TimeSpan.FromSeconds(5), $"Lock wait took unexpectedly long: {sw.Elapsed}");
+
+            Assert.Throws<TimeoutException>(() => ProjectHistoryStore.Open(storeDir, shortTimeoutOptions));
+        }
+
+        // Once the lock is released, writes succeed immediately.
+        var c2 = store.CreateCheckpoint(
+            "After lock release",
+            [HistoryEntryInput.FromBytes(ProjectHistoryDomain.Lighting, "stage/light", new byte[] { 3 })],
+            cancellationToken: Token);
+        Assert.Equal(new[] { c1.Id }, c2.ParentIds);
     }
 
     private void CreateDirectoryReparsePoint(string linkPath, string targetPath)
