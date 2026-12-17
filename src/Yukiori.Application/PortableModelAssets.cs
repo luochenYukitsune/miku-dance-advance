@@ -267,7 +267,7 @@ internal static class PortableModelAssets
     }
 
     private static string Relative(string hash, string name) => $"assets/models/{hash}/{name}";
-    private static bool IsHash(string? value) => value is { Length: 64 } && value.All(c => c is >= '0' and <= '9' or >= 'a' and <= 'f');
+    private static bool IsHash(string? value) => AssetContentFingerprint.IsValidSha256Hex(value);
     private static string Hash(ReadOnlySpan<byte> bytes) => Convert.ToHexStringLower(SHA256.HashData(bytes));
 
     private static void Store(string directory, string name, Resource resource, CancellationToken token)
@@ -319,30 +319,23 @@ internal static class PortableModelAssets
 
     private static Resource SnapshotFile(string path, long maximum, CancellationToken token)
     {
-        token.ThrowIfCancellationRequested();
-        using var input = OpenInput(path, maximum);
-        long length = input.Length;
-        string hash = Transfer(input, null, length, token);
-        RejectRedirects(path);
-        return new(path, null, length, hash);
+        var fingerprint = AssetContentHasher.ComputeFile(path, CreateHashOptions(maximum, expectedLength: null), token);
+        return new(path, null, fingerprint.Length, fingerprint.Digest);
     }
 
-    // Reuses the framework incremental SHA256 implementation (dotnet/runtime, MIT); no file-sized byte array.
     private static string Transfer(Stream input, Stream? output, long length, CancellationToken token)
+        => AssetContentHasher.ComputeAndCopy(input, output, CreateHashOptions(length, expectedLength: length), token).Digest;
+
+    private static AssetHashOptions CreateHashOptions(long maximum, long? expectedLength)
     {
-        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-        byte[] buffer = new byte[64 * 1024]; long copied = 0;
-        while (true)
+        if (maximum < 0)
+            throw new InvalidDataException("Portable model resources exceed the configured byte budget.");
+        return new AssetHashOptions
         {
-            token.ThrowIfCancellationRequested();
-            int count = input.Read(buffer);
-            if (count == 0) break;
-            if (copied > length - count) throw new InvalidDataException("Portable input grew beyond its declared length.");
-            copied += count; hash.AppendData(buffer, 0, count); output?.Write(buffer, 0, count);
-        }
-        if (copied != length) throw new InvalidDataException("Portable input length changed.");
-        token.ThrowIfCancellationRequested();
-        return Convert.ToHexStringLower(hash.GetHashAndReset());
+            MaxBytes = Math.Max(maximum, 1),
+            ExpectedLength = expectedLength ?? (maximum == 0 ? 0 : null),
+            RejectReparsePoints = true,
+        };
     }
 
     private static byte[] Read(string path, int maximum, CancellationToken token)
@@ -362,18 +355,7 @@ internal static class PortableModelAssets
         RejectRedirects(path); token.ThrowIfCancellationRequested(); return output.ToArray();
     }
 
-    private static void RejectRedirects(string path)
-    {
-        for (string? current = Path.GetFullPath(path); current is not null; current = Path.GetDirectoryName(current))
-        {
-            FileAttributes attributes;
-            try { attributes = File.GetAttributes(current); }
-            catch (FileNotFoundException) { continue; }
-            catch (DirectoryNotFoundException) { continue; }
-            if ((attributes & FileAttributes.ReparsePoint) != 0)
-                throw new IOException($"Portable model paths must not redirect through reparse points: {current}");
-        }
-    }
+    private static void RejectRedirects(string path) => AssetContentHasher.RejectReparsePoints(path);
 
     private sealed class Manifest
     {
