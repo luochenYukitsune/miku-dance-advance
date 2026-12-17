@@ -45,12 +45,12 @@ on:
         type: string
         default: ''
       run_gpu:
-        description: 在标记为 gpu 的自托管 Windows 机器上做真机验收（含 FSR / XeSS / DLSS）
+        description: 在标记为 gpu 的自托管 Windows 机器上做真机验收（含 FSR / XeSS）
         required: false
         type: boolean
         default: false
       gpu_required_providers:
-        description: 真机上必须能初始化的超分（空格分隔，如 "Fsr XeSs Dlss"；留空只记录结果）
+        description: 真机上必须能初始化的超分（空格分隔，如 "Fsr XeSs"；留空只记录结果）
         required: false
         type: string
         default: ''
@@ -396,15 +396,14 @@ jobs:
         run: |
           $ver = if ($env:RESOLVED_VERSION) { $env:RESOLVED_VERSION } else { '0.2.0' }
           ./scripts/ci-windows-build.ps1 -OutputDirectory "${{ runner.temp }}/mda-windows" -WorkDirectory "${{ runner.temp }}/mda-build" -Version $ver -CommitSha $env:GITHUB_SHA
-      # FSR（AMD FidelityFX）、XeSS（Intel）、DLSS（NVIDIA）：固定版本、带厂商签名的运行库，
-      # 外加在这里用 MSVC 现编的 MDA DLSS 桥接库。能否使用仍由用户的显卡决定。
-      - name: 加入 FSR / XeSS / DLSS 超分
+      # FSR（AMD FidelityFX）、XeSS（Intel）：固定版本、带厂商签名的运行库。能否使用仍由用户的显卡决定。
+      - name: 加入 FSR / XeSS 超分
         shell: pwsh
         env:
           MDA_UPSCALERS_CACHE_DIR: ${{ runner.temp }}/mda-cache/upscalers
           MDA_VCRUNTIME_CACHE_DIR: ${{ runner.temp }}/mda-cache/upscalers/vc-runtime
         run: ./scripts/ci-stage-upscalers.ps1 -PublishedDirectory "${{ runner.temp }}/mda-windows" -WorkDirectory "${{ runner.temp }}/mda-upscalers"
-      - name: 核对超分提供方子集、许可和 DLSS 编译记录
+      - name: 核对超分提供方子集与许可
         shell: pwsh
         run: |
           $app = "${{ runner.temp }}/mda-windows"
@@ -531,7 +530,7 @@ jobs:
       - name: 真机渲染与 Bepu 物理验收
         shell: pwsh
         run: ./scripts/verify.ps1
-      - name: 真机上检查 FSR / XeSS / DLSS
+      - name: 真机上检查 FSR / XeSS
         shell: pwsh
         run: |
           $required = '${{ inputs.gpu_required_providers }}'.Split(' ', [StringSplitOptions]::RemoveEmptyEntries)

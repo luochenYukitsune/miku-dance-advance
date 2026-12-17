@@ -40,14 +40,23 @@ public sealed class PreviewQualityResourceEstimatorTests
         Assert.Equal(960, fsr1Est.RenderWidth);
         Assert.Equal(540, fsr1Est.RenderHeight);
 
-        var dlss = new ViewQualityOptions(TemporalUpscaling: new ViewTemporalUpscalingOptions
+        var fsr = new ViewQualityOptions(TemporalUpscaling: new ViewTemporalUpscalingOptions
         {
-            Mode = ViewTemporalUpscalingMode.Dlss,
-            DlssQuality = ViewDlssQuality.Quality
+            Mode = ViewTemporalUpscalingMode.Fsr,
+            QualityPreset = ViewTemporalQualityPreset.Quality
         });
-        var dlssEst = PreviewQualityResourceEstimator.Estimate(dlss, 1920, 1080);
-        Assert.Equal(1280, dlssEst.RenderWidth);
-        Assert.Equal(720, dlssEst.RenderHeight);
+        var fsrEst = PreviewQualityResourceEstimator.Estimate(fsr, 1920, 1080);
+        Assert.Equal(1280, fsrEst.RenderWidth);
+        Assert.Equal(720, fsrEst.RenderHeight);
+
+        var xess = new ViewQualityOptions(TemporalUpscaling: new ViewTemporalUpscalingOptions
+        {
+            Mode = ViewTemporalUpscalingMode.XeSs,
+            XeSsQuality = ViewXeSsQuality.Quality
+        });
+        var xessEst = PreviewQualityResourceEstimator.Estimate(xess, 1920, 1080);
+        Assert.Equal(1280, xessEst.RenderWidth);
+        Assert.Equal(720, xessEst.RenderHeight);
     }
 
     [Fact]

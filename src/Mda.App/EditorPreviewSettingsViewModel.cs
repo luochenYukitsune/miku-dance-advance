@@ -84,6 +84,7 @@ public sealed partial class EditorPreviewSettingsViewModel : INotifyPropertyChan
     private bool refreshingLocalization, suppressCustomPresetLoad, pendingUltraGiFallback;
     private bool hasExplicitShadow, hasExplicitShadowFilter, hasExplicitShadowSoftness, hasExplicitAnisotropicFiltering, hasExplicitSharpening, hasExplicitSsao, hasExplicitPathTracing, hasExplicitModernV2, hasExplicitBloom, hasExplicitAutoEmissive;
     private ViewTemporalUpscalingOptions loadedTemporalBaseline = ViewTemporalUpscalingOptions.Off;
+    private ViewOutputPresetMigrationInfo? pendingDlssMigration;
     private bool isProbingCapabilities, canRefreshCapabilities;
     private Exception? validationError;
     private string validationMessage = "";
@@ -102,7 +103,8 @@ public sealed partial class EditorPreviewSettingsViewModel : INotifyPropertyChan
         Func<ViewQualityOptions?>? getExportQuality = null,
         Action<ViewQualityOptions>? copyToExportQuality = null,
         bool persistCustomPresets = true,
-        bool hasPhysicalStageMaterial = false)
+        bool hasPhysicalStageMaterial = false,
+        ViewOutputPresetMigrationInfo? previewMigration = null)
     {
         appliedOptions = current ?? new();
         appliedOptions.Validate();
@@ -115,10 +117,13 @@ public sealed partial class EditorPreviewSettingsViewModel : INotifyPropertyChan
         this.copyToExportQuality = copyToExportQuality;
         this.persistCustomPresets = persistCustomPresets;
         this.hasPhysicalStageMaterial = hasPhysicalStageMaterial;
+        pendingDlssMigration = previewMigration is { RetiredDlssInPreview: true } ? previewMigration : null;
         isProbingCapabilities = capabilitiesPending;
         giValues = [];
         temporalValues = [];
         LoadFromOptions(appliedOptions, resetCustomSelection: true);
+        if (pendingDlssMigration is not null && !capabilitiesPending)
+            ApplyCapabilities(this.capabilities);
         if (persistCustomPresets)
         {
             foreach (var preset in EditorPreferences.LoadCustomPreviewPresets(out _, customPresetsPath))
@@ -284,7 +289,6 @@ public sealed partial class EditorPreviewSettingsViewModel : INotifyPropertyChan
         var temporal = new List<ViewTemporalUpscalingMode> { ViewTemporalUpscalingMode.Off };
         if (caps.FsrAvailable) temporal.Add(ViewTemporalUpscalingMode.Fsr);
         if (caps.XeSsAvailable) temporal.Add(ViewTemporalUpscalingMode.XeSs);
-        if (caps.DlssAvailable) temporal.Add(ViewTemporalUpscalingMode.Dlss);
         foreach (var extra in preserve)
             if (!temporal.Contains(extra)) temporal.Add(extra);
         return temporal.ToArray();
@@ -342,6 +346,48 @@ public sealed partial class EditorPreviewSettingsViewModel : INotifyPropertyChan
         int selectedTemporalQuality = temporalQualityIndex >= 0 && temporalQualityIndex < priorQualities.Length
             ? priorQualities[temporalQualityIndex] : BaselineTemporalQuality;
         bool selectedFsr1 = !IsTemporal && upscalingIndex == 1;
+        bool resetAa = false, resetSpatial = false, resetScale = false;
+
+        if (pendingDlssMigration is { RetiredDlssInPreview: true } dlssMigration)
+        {
+            pendingDlssMigration = null;
+            var fallback = EditorPreferences.ResolveRetiredDlssFallback(baseline, dlssMigration, updatedCapabilities, out var resolvedMode);
+            if (resolvedMode != ViewTemporalUpscalingMode.Off)
+            {
+                loadedTemporalBaseline = fallback.EffectiveTemporalUpscaling;
+                selectedTemporal = resolvedMode;
+                selectedTemporalQuality = resolvedMode == ViewTemporalUpscalingMode.XeSs
+                    ? (int)loadedTemporalBaseline.XeSsQuality
+                    : (int)loadedTemporalBaseline.QualityPreset;
+                selectedFsr1 = false;
+                int offAaIdx = Array.IndexOf(AntialiasingValues, FrameAntialiasing.Off);
+                if (offAaIdx >= 0 && antialiasingIndex != offAaIdx)
+                {
+                    antialiasingIndex = offAaIdx;
+                    resetAa = true;
+                }
+                if (spatialIndex != 1)
+                {
+                    spatialIndex = 1;
+                    resetSpatial = true;
+                }
+                if (renderScale != 1m)
+                {
+                    renderScale = 1m;
+                    resetScale = true;
+                }
+                SetStatus("Mda.Text.Preview.Notice.DlssRetiredFallback",
+                    resolvedMode == ViewTemporalUpscalingMode.Fsr ? "FSR" : "XeSS");
+            }
+            else if (CurrentPipelineMode == RenderPipelineMode.PathTracing)
+            {
+                SetStatus("Mda.Text.Preview.Notice.DlssRetiredPathTracing");
+            }
+            else
+            {
+                SetStatus("Mda.Text.Preview.Notice.DlssRetiredOff");
+            }
+        }
 
         capabilities = updatedCapabilities;
         isProbingCapabilities = false;
@@ -359,6 +405,9 @@ public sealed partial class EditorPreviewSettingsViewModel : INotifyPropertyChan
             ? 1 : 0;
 
         NotifyCapabilitiesUpdated();
+        if (resetAa) Changed(nameof(AntialiasingIndex));
+        if (resetSpatial) Changed(nameof(SpatialIndex));
+        if (resetScale) Changed(nameof(RenderScale));
     }
 
     private void NotifyCapabilitiesUpdated()
@@ -464,7 +513,6 @@ public sealed partial class EditorPreviewSettingsViewModel : INotifyPropertyChan
                 int value = TemporalQualityIndex >= 0 && TemporalQualityIndex < values.Length ? values[TemporalQualityIndex] : BaselineTemporalQuality;
                 temporal = CurrentTemporalMode switch
                 { ViewTemporalUpscalingMode.XeSs => temporal with { XeSsQuality = (ViewXeSsQuality)value },
-                  ViewTemporalUpscalingMode.Dlss => temporal with { DlssQuality = (ViewDlssQuality)value },
                   _ => temporal with { QualityPreset = (ViewTemporalQualityPreset)value } };
             }
 

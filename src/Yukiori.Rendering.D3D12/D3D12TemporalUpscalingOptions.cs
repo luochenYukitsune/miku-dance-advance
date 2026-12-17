@@ -9,7 +9,7 @@ using Yukiori.Core;
 
 namespace Yukiori.Rendering.D3D12;
 
-public enum D3D12TemporalUpscalingMode { Off = 0, Fsr = 1, XeSs = 2, Dlss = 3 }
+public enum D3D12TemporalUpscalingMode { Off = 0, Fsr = 1, XeSs = 2 }
 public enum D3D12FsrQualityPreset { NativeAa, Quality, Balanced, Performance, UltraPerformance }
 
 /// <summary>Optional vendor temporal reconstruction. The loader is an explicitly installed SDK component.
@@ -19,21 +19,18 @@ public sealed record D3D12TemporalUpscalingOptions
     public D3D12TemporalUpscalingMode Mode { get; init; }
     public D3D12FsrQualityPreset QualityPreset { get; init; } = D3D12FsrQualityPreset.NativeAa;
     public D3D12XeSsQuality XeSsQuality { get; init; } = D3D12XeSsQuality.AntiAliasing;
-    public D3D12DlssQuality DlssQuality { get; init; } = D3D12DlssQuality.NativeAa;
     public string? LoaderPath { get; init; }
-    /// <summary>Directory containing the optional official nvngx_dlss.dll. Otherwise MMD_DLSS_SDK_DIRECTORY is used.</summary>
-    public string? DlssSdkDirectory { get; init; }
     public float FrameTimeMilliseconds { get; init; } = 1000f / 60;
     public bool ResetHistory { get; init; }
     public long HistoryGeneration { get; init; }
     public long CameraCutKey { get; init; }
     public static D3D12TemporalUpscalingOptions Off { get; } = new();
 
-    /// <summary>FSR ratios are fixed. XeSS and DLSS dimensions require their initialized native device query.</summary>
+    /// <summary>FSR ratios are fixed. XeSS dimensions require its initialized native device query.</summary>
     public D3D12SpatialUpscalingDimensions GetDimensions(int displayWidth, int displayHeight)
     {
         Validate(displayWidth, displayHeight);
-        if (Mode is D3D12TemporalUpscalingMode.XeSs or D3D12TemporalUpscalingMode.Dlss)
+        if (Mode == D3D12TemporalUpscalingMode.XeSs)
             throw new InvalidOperationException($"{Mode} input dimensions require its native SDK device query; use submitted frame statistics.");
         return FsrDimensions(displayWidth, displayHeight);
     }
@@ -46,14 +43,7 @@ public sealed record D3D12TemporalUpscalingOptions
         if (!Enum.IsDefined(QualityPreset)) throw new ArgumentOutOfRangeException(nameof(QualityPreset));
         if (!float.IsFinite(FrameTimeMilliseconds) || FrameTimeMilliseconds <= 0) throw new ArgumentOutOfRangeException(nameof(FrameTimeMilliseconds));
         if (!Enum.IsDefined(XeSsQuality)) throw new ArgumentOutOfRangeException(nameof(XeSsQuality));
-        if (!Enum.IsDefined(DlssQuality)) throw new ArgumentOutOfRangeException(nameof(DlssQuality));
     }
-
-    internal (string Bridge, string SdkDirectory) ResolveDlssPaths()
-        => (LoaderPath ?? Environment.GetEnvironmentVariable("MMD_DLSS_BRIDGE_PATH")
-                ?? throw new InvalidOperationException("Set LoaderPath or MMD_DLSS_BRIDGE_PATH to the separately compiled mmd_dlss.dll before enabling DLSS."),
-            DlssSdkDirectory ?? Environment.GetEnvironmentVariable("MMD_DLSS_SDK_DIRECTORY")
-                ?? throw new InvalidOperationException("Set DlssSdkDirectory or MMD_DLSS_SDK_DIRECTORY to the optional official nvngx_dlss.dll directory before enabling DLSS."));
 
     private D3D12SpatialUpscalingDimensions FsrDimensions(int displayWidth, int displayHeight)
     {
@@ -73,7 +63,6 @@ public sealed record D3D12TemporalUpscalingStatistics(string ProviderName, ulong
     public string ResetReason { get; init; } = "None";
     public D3D12TemporalUpscalingMode Mode { get; init; } = D3D12TemporalUpscalingMode.Fsr;
     public D3D12XeSsDeviceQuery? XeSsDeviceQuery { get; init; }
-    public D3D12DlssDeviceQuery? DlssDeviceQuery { get; init; }
 }
 
 /// <summary>CPU history commits only after the owning command list reaches Submit.</summary>

@@ -28,7 +28,7 @@ MDA 面向 Windows x64 平台开发，托管部分使用 C# / .NET 10 与 Avalon
 
 - `ffmpeg.exe` 与 `ffprobe.exe`（Releases 安装包已内置；本地可通过 `scripts/fetch-ffmpeg.ps1` 按 `tools/ffmpeg/manifest.json` 下载并校验 SHA-256，上游支持基线为 Windows 10 22H2）；
 - DirectX 着色器编译器 `dxc.exe`（通过 `scripts/setup-dxc.ps1` 按 `tools/dxc/manifest.json` 拉取并校验）；
-- AMD FSR、Intel XeSS、NVIDIA DLSS 超分运行库（按 `tools/upscaling/manifest.json` 拉取固定版本并校验，`mmd_dlss` 桥接库使用 MSVC 编译）；
+- AMD FSR、Intel XeSS 超分运行库（按 `tools/upscaling/manifest.json` 拉取固定版本并校验）；
 - DirectX D3DX9 运行库二进制与原版 MMD Toon 贴图资源。
 
 ---
@@ -87,10 +87,10 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/verify-bundled-plugi
 
 `Mda.Integration.Tests` 和 `Mda.Plugins.E2E.Tests` 在加载测试程序集时就隔离编辑器数据。请通过 `scripts/dotnet.ps1` 运行，或在还原、编译和测试进程中设置相同的绝对路径 `ModernCacheRoot`。程序集须位于该目录的 `bin/<项目名>/` 下。若设置了 `MDA_WORKSPACE`，缓存还须位于其 `.dev-cache/` 内。缺值、路径不匹配或经过重解析点都会中止初始化。
 
-每个工作进程将编辑器默认数据、默认输出、着色器缓存和 DLSS 日志放在 `<ModernCacheRoot>/editor-tests/<进程号>-<随机值>/`。此约定仅适用于上述测试宿主。显式指定的测试输出、临时目录和其他工具仍需由调用方隔离。正常编辑器启动继续使用原有的个人目录与迁移规则。
+每个工作进程将编辑器默认数据、默认输出和着色器缓存放在 `<ModernCacheRoot>/editor-tests/<进程号>-<随机值>/`。此约定仅适用于上述测试宿主。显式指定的测试输出、临时目录和其他工具仍需由调用方隔离。正常编辑器启动继续使用原有的个人目录与迁移规则。
 
 - **非 GPU 单元测试（可多项目并行）**：不带 `Category=Gpu` 的测试（如 `Yukiori.Plugins.Tests`、`Yukiori.Application.Tests`、`Yukiori.ViewOutput.Tests` 以及 `Mda.Plugins.E2E.Tests` 的 `--filter "Category!=Gpu"`）支持多项目并行跑，能大幅缩短回归时间；PR CI 对 `Mda.Integration.Tests` 会额外跳过 `[Trait("Category", "SlowShaderCompile")]` 慢速着色器变体编译测试（`Category!=Gpu&Category!=SlowShaderCompile`）。
-- **GPU 测试（必须静默串行）**：新增或修改任何涉及 D3D12 设备的测试都须标注 `[Trait("Category", "Gpu")]`（避免无显卡 CI 运行器报错）。注意 `Mda.Integration.Tests` 中部分 GPU 测试类未加入串行集合，本地直接跑 `Mda.Integration.Tests` 的 GPU 套件时须显式传 `-parallel none`（如 `Mda.Integration.Tests.exe -parallel none -trait "Category=Gpu"`），同时不要多个进程同时抢同一张显卡。若本机未配置可选厂商超分运行库（FSR／XeSS／DLSS）或无 Windows 符号链接权限，对应已知基线项会在结果中单独报错，可与基线对比确认。
+- **GPU 测试（必须静默串行）**：新增或修改任何涉及 D3D12 设备的测试都须标注 `[Trait("Category", "Gpu")]`（避免无显卡 CI 运行器报错）。注意 `Mda.Integration.Tests` 中部分 GPU 测试类未加入串行集合，本地直接跑 `Mda.Integration.Tests` 的 GPU 套件时须显式传 `-parallel none`（如 `Mda.Integration.Tests.exe -parallel none -trait "Category=Gpu"`），同时不要多个进程同时抢同一张显卡。若本机未配置可选厂商超分运行库（FSR／XeSS）或无 Windows 符号链接权限，对应已知基线项会在结果中单独报错，可与基线对比确认。
 
 ---
 
@@ -117,7 +117,7 @@ python scripts/build-bullet-soft.py --compiler <path-to-zig>/zig.exe --output ..
 
 - `scripts/ci-native-deps.ps1`：一次编译 Bullet 刚体／软体、MikkTSpace（静态链接 CRT）并下载校验 DXC；
 - `scripts/ci-windows-build.ps1`：构建包含原生物理库、DXC、固定版本 FFmpeg 与 .NET 自包含运行时的 Windows x64 发布目录；
-- `scripts/ci-stage-upscalers.ps1` 与 `scripts/ci-stage-classic.ps1`：向发布目录装配 FSR／XeSS／DLSS 超分组件（需 MSVC 环境编译 `mmd_dlss.dll`）与传统引擎组件（见 [Classic 原生目录](https://github.com/luochenYukitsune/miku-dance-advance/tree/main/native/Mmd.Modern.D3D9.Compatibility) 和 [MikkTSpace 目录](https://github.com/luochenYukitsune/miku-dance-advance/tree/main/native/Mmd.Modern.Mikktspace)）；
+- `scripts/ci-stage-upscalers.ps1` 与 `scripts/ci-stage-classic.ps1`：向发布目录装配 FSR／XeSS 超分组件与传统引擎组件（见 [Classic 原生目录](https://github.com/luochenYukitsune/miku-dance-advance/tree/main/native/Mmd.Modern.D3D9.Compatibility) 和 [MikkTSpace 目录](https://github.com/luochenYukitsune/miku-dance-advance/tree/main/native/Mmd.Modern.Mikktspace)）；
 - `scripts/ci-package-installer.ps1`：先调用 `scripts/check-native-portability.py` 检查发布目录内所有原生库的依赖与 x86-64 基线指令集，通过后调用 Inno Setup 编译 `installer/MDA.iss` 生成 `MDA-<版本>-win-x64-setup.exe`。
 
 ---
@@ -133,7 +133,7 @@ python scripts/build-bullet-soft.py --compiler <path-to-zig>/zig.exe --output ..
 1. **文案与清单检查**（Linux）：运行 `scripts/check-localization.py` 检查三语文案键、占位符与界面引用一致，验证 `tools/*/manifest.json` 格式并扫描潜在凭据文本。
 2. **编译与一致性校验**（Windows）：运行 `scripts/check-ci-test-matrix.ps1` 校验 CI 测试矩阵覆盖所有测试项目，执行只读的 `scripts/update-source-index.ps1 -Check` 验证 `src/SOURCE_INDEX.json` 无漂移，编译 Bullet 刚体／软体与 MikkTSpace，拉取 DXC，并按 `--locked-mode` 还原与编译整个 `Yukiori.slnx`。
 3. **非 GPU 测试门禁**（Windows）：分组并行运行测试（含格式·插件、应用与物理、输出与编码、传统引擎兼容、编辑器与渲染，以及 `Mda.Plugins.E2E.Tests` API 3 端到端等非 GPU 用例），作为必过门禁。由于托管运行器没有硬件显卡，`Category=Gpu` 用例不在此阶段运行；`Mda.Integration.Tests` 同时通过 `Category!=Gpu&Category!=SlowShaderCompile` 跳过耗时的多宏组合着色器编译测试。
-4. **Windows 构建包与安装验证**：完整打包双引擎、FFmpeg、DXC 和三种超分，校验原生库可移植性并编译 Inno Setup 安装包，随后通过 `scripts/ci-check-installer-associations.ps1` 实装验证安装向导与文件关联逻辑。
+4. **Windows 构建包与安装验证**：完整打包双引擎、FFmpeg、DXC 和 FSR／XeSS 两种超分，校验原生库可移植性并编译 Inno Setup 安装包，随后通过 `scripts/ci-check-installer-associations.ps1` 实装验证安装向导与文件关联逻辑。
 5. **手动发版与真机 GPU 验收**（可选）：手动触发时勾选 `publish_release` 可发布双引擎安装包；勾选 `run_gpu` 则在带 `gpu` 标签的自托管机器上执行真机渲染验收。
 
 ### 5.2 发布 GitHub Release（`.github/workflows/release.yml`）

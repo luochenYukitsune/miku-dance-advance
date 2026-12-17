@@ -410,7 +410,7 @@ internal sealed class ModernV2Renderer : IDisposable
             pcsmActive, csmCascadeCount, hairDepthActive,
             effectiveGiOcclusion, effectiveGiComposition, effectiveGiToonResponse);
 
-        // If an external Linear HDR Temporal AA / FSR2 / XeSS / DLSS / RenderScale callback or BeforePostProcess/BeforeBloom
+        // If an external Linear HDR Temporal AA / FSR2 / XeSS / RenderScale callback or BeforePostProcess/BeforeBloom
         // plugin hook is active, split into Graph 1 (Render-Res HDR) -> External Hooks/AA/Scale -> Graph 2 (Display-Res Bloom + ToneMap).
         // Otherwise run everything in ONE unified DAG RenderGraph for maximum intra-frame Placed Resource aliasing!
         bool splitForExternal = hdrUpscaleOrTaa is not null || beforePostProcessHook is not null || beforeBloomHook is not null;
@@ -1623,7 +1623,7 @@ internal sealed class ModernV2Renderer : IDisposable
                 () => activeFrameCbv, d => localPostDraws += d, finalOutputOverride: rgExportHdr);
         }
 
-        // Extract typed R8_UNorm Reactive Mask + R32_Float DeviceDepth for TAA / FSR2 / XeSS / DLSS / BeforePostProcess depth hooks.
+        // Extract typed R8_UNorm Reactive Mask + R32_Float DeviceDepth for TAA / FSR2 / XeSS / BeforePostProcess depth hooks.
         if (needDepthExport && exportReactive is not null && exportDepthR32 is not null)
         {
             var rgExportReactive = renderGraph.ImportTexture(exportReactive.Name, exportReactive.Resource, exportReactive.State, D3D12TemporalInputs.ShaderReadState,
@@ -1668,7 +1668,7 @@ internal sealed class ModernV2Renderer : IDisposable
                 context.Transition(exportDepthR32, D3D12TemporalInputs.ShaderReadState);
         }
 
-        // --- External Linear FP16 HDR TAA / FSR2 / XeSS / DLSS / RenderScale ---
+        // --- External Linear FP16 HDR TAA / FSR2 / XeSS / RenderScale ---
         if (hdrUpscaleOrTaa is not null)
         {
             var temporalInputs = new D3D12TemporalInputs(exportDepthR32!.Resource, exportVel!.Resource, renderWidth, renderHeight)

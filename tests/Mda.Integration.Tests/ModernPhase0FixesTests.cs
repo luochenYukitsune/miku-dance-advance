@@ -206,34 +206,28 @@ public sealed class ModernPhase0FixesTests
     }
 
     [Fact]
-    public void PostProcessPluginAdapter_ResolveRenderDimensions_ReturnsSdkInputSizeForXeSsAndDlss()
+    public void PostProcessPluginAdapter_ResolveRenderDimensions_ReturnsSdkInputSizeForXeSs()
     {
         var frame = CreateSingleQuadScene(doubleSided: true, diffuseAlpha: 1f, texture: null);
         var xess = new D3D12TemporalUpscalingOptions { Mode = D3D12TemporalUpscalingMode.XeSs, XeSsQuality = D3D12XeSsQuality.Quality };
-        var dlss = new D3D12TemporalUpscalingOptions { Mode = D3D12TemporalUpscalingMode.Dlss, DlssQuality = D3D12DlssQuality.Performance };
 
         var xessDims = D3D12PostProcessPluginAdapter.ResolveRenderDimensions(
             frame, 1920, 1080, D3D12SpatialUpscalingOptions.Off, xess,
             sdkInputDimensionsResolver: (_, _, opt) => opt.Mode == D3D12TemporalUpscalingMode.XeSs ? (1280, 720) : null);
         Assert.Equal((1280, 720), xessDims);
 
-        var dlssDims = D3D12PostProcessPluginAdapter.ResolveRenderDimensions(
-            frame, 1920, 1080, D3D12SpatialUpscalingOptions.Off, dlss,
-            sdkInputDimensionsResolver: (_, _, opt) => opt.Mode == D3D12TemporalUpscalingMode.Dlss ? (960, 540) : null);
-        Assert.Equal((960, 540), dlssDims);
-
         // Out-of-bounds or unavailable SDK probe safely falls back to display dimensions.
         Assert.Equal((1920, 1080), D3D12PostProcessPluginAdapter.ResolveRenderDimensions(
             frame, 1920, 1080, D3D12SpatialUpscalingOptions.Off, xess,
             sdkInputDimensionsResolver: (_, _, _) => null));
         Assert.Equal((1920, 1080), D3D12PostProcessPluginAdapter.ResolveRenderDimensions(
-            frame, 1920, 1080, D3D12SpatialUpscalingOptions.Off, dlss,
+            frame, 1920, 1080, D3D12SpatialUpscalingOptions.Off, xess,
             sdkInputDimensionsResolver: (_, _, _) => (0, 540)));
         Assert.Equal((1920, 1080), D3D12PostProcessPluginAdapter.ResolveRenderDimensions(
-            frame, 1920, 1080, D3D12SpatialUpscalingOptions.Off, dlss,
+            frame, 1920, 1080, D3D12SpatialUpscalingOptions.Off, xess,
             sdkInputDimensionsResolver: (_, _, _) => (2560, 1440)));
 
-        // FSR uses its own deterministic GetDimensions without invoking the XeSS/DLSS SDK resolver.
+        // FSR uses its own deterministic GetDimensions without invoking the XeSS SDK resolver.
         bool resolverInvoked = false;
         var fsr = new D3D12TemporalUpscalingOptions { Mode = D3D12TemporalUpscalingMode.Fsr, QualityPreset = D3D12FsrQualityPreset.Performance };
         var fsrDims = D3D12PostProcessPluginAdapter.ResolveRenderDimensions(

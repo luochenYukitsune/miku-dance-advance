@@ -139,7 +139,7 @@ jobs:
       - name: 编译现代引擎与内置 FFmpeg / DXC
         shell: pwsh
         run: ./scripts/ci-windows-build.ps1 -OutputDirectory "${{ runner.temp }}/mda-windows" -WorkDirectory "${{ runner.temp }}/mda-build" -Version $env:RELEASE_VERSION -CommitSha $env:GITHUB_SHA
-      - name: 加入 FSR / XeSS / DLSS 超分
+      - name: 加入 FSR / XeSS 超分
         shell: pwsh
         run: ./scripts/ci-stage-upscalers.ps1 -PublishedDirectory "${{ runner.temp }}/mda-windows" -WorkDirectory "${{ runner.temp }}/mda-upscalers"
       - name: 加入传统（Classic）渲染引擎

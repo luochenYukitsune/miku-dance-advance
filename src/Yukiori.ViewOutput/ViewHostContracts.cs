@@ -136,12 +136,10 @@ public sealed record ViewPreviewCapabilitiesSnapshot(
     ViewFsrRuntimeStatus? FsrStatus,
     bool FsrAvailable,
     ViewTemporalUpscalerProbeResult XeSs,
-    ViewTemporalUpscalerProbeResult Dlss,
     string? DeviceUnavailableReason = null,
     string? GiUnavailableReason = null,
     string? FsrUnavailableReason = null,
-    string? XeSsUnavailableReason = null,
-    string? DlssUnavailableReason = null);
+    string? XeSsUnavailableReason = null);
 
 /// <summary>GPU-neutral device/memory capability probing and exception classification service.</summary>
 public interface IViewDeviceCapabilitiesService
@@ -153,8 +151,6 @@ public interface IViewDeviceCapabilitiesService
         int height,
         string? fsrLoaderPath,
         string? xessLibraryPath,
-        string? dlssBridgePath,
-        string? dlssSdkDirectory,
         CancellationToken cancellationToken = default);
 
     ViewAdapterMemoryInfo QueryLocalVideoMemory(ViewRendererDeviceInfo device);

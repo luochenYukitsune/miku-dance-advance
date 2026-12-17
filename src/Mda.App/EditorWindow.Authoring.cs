@@ -21,6 +21,8 @@ public partial class EditorWindow
 {
     private EditorLightViewportController? lightController;
     private EditorBoneViewportController? boneController;
+    internal Func<EditorPreviewRuntimeInfo, bool, CancellationToken, Task<EditorPreviewCapabilities>>? PreviewCapabilitiesQueryOverride { get; set; }
+    internal Task StartupPreviewMigrationTask => _startupPreviewMigrationTask;
 
     private async void OpenRigSettings(object? sender, RoutedEventArgs args)
     {
@@ -91,14 +93,14 @@ public partial class EditorWindow
             getExportQuality: GetExportQuality,
             copyToExportQuality: CopyToExportQuality,
             persistCustomPresets: _persistPreferences,
-            hasPhysicalStageMaterial: HasPhysicalStageMaterial(shell.Workspace.Session))
+            hasPhysicalStageMaterial: HasPhysicalStageMaterial(shell.Workspace.Session),
+            previewMigration: isClassic ? null : _previewQualityMigration)
         {
             InheritedAntialiasing = inheritedAa,
             InheritedSpatialSamples = inheritedSpatial
         };
         var dialog = new EditorPreviewSettingsWindow(viewModel,
-            (forceRefresh, token) => Task.Run(() =>
-                EditorPreviewCapabilities.QueryInstalledCached(runtime.Width, runtime.Height, runtime.AdapterName, forceRefresh, token), token));
+            (forceRefresh, token) => QueryPreviewCapabilitiesAsync(runtime, forceRefresh, token));
         var quality = await dialog.ShowDialog<ViewQualityOptions?>(owner);
         if (quality is null)
         {
@@ -108,7 +110,14 @@ public partial class EditorWindow
         try
         {
             if (_persistPreferences && !isClassic)
+            {
                 EditorPreferences.SavePreviewQuality(quality);
+                ClearPreviewQualityMigration();
+            }
+            else if (!isClassic)
+            {
+                ClearPreviewQualityMigration();
+            }
             ApplyPreviewQuality(viewport, quality);
         }
         catch (Exception error) { await ShowErrorAsync(error, owner); }
@@ -203,9 +212,113 @@ public partial class EditorWindow
             viewport.Quality, hasPhysicalStage, ptAvailable, inheritedAa, inheritedSpatial);
     }
 
-    private static EditorPreviewCapabilities? ObservedPreviewCapabilities(string? adapterName)
-        => EditorPreviewCapabilities.TryGetCached(EditorOptionalRuntimePaths.Resolve(), adapterName, out var capabilities)
-            ? capabilities : null;
+    private EditorPreviewCapabilities? ObservedPreviewCapabilities(string? adapterName)
+        => PreviewCapabilitiesQueryOverride is not null
+            ? _overrideCachedCapabilities
+            : EditorPreviewCapabilities.TryGetCached(EditorOptionalRuntimePaths.Resolve(), adapterName, out var capabilities)
+                ? capabilities : null;
+
+    private async Task<EditorPreviewCapabilities> QueryPreviewCapabilitiesAsync(
+        EditorPreviewRuntimeInfo runtime, bool forceRefresh, CancellationToken token)
+    {
+        if (PreviewCapabilitiesQueryOverride is { } queryOverride)
+        {
+            if (!forceRefresh && _overrideCachedCapabilities is { } cachedOverride)
+                return cachedOverride;
+            var resolved = await queryOverride(runtime, forceRefresh, token);
+            if (!token.IsCancellationRequested)
+                _overrideCachedCapabilities = resolved;
+            return resolved;
+        }
+        return await Task.Run(() =>
+            EditorPreviewCapabilities.QueryInstalledCached(runtime.Width, runtime.Height, runtime.AdapterName, forceRefresh, token), token);
+    }
+
+    private void ClearPreviewQualityMigration()
+    {
+        _previewQualityMigration = ViewOutputPresetMigrationInfo.None;
+        CancelStartupPreviewMigrationProbe();
+    }
+
+    private void CancelStartupPreviewMigrationProbe()
+    {
+        var cts = Interlocked.Exchange(ref _startupPreviewMigrationProbeCts, null);
+        if (cts is null) return;
+        try { cts.Cancel(); }
+        catch (ObjectDisposedException) { }
+        finally { cts.Dispose(); }
+    }
+
+    private void BeginStartupRetiredDlssFallback(
+        EditorViewportHost viewport,
+        EditorShellViewModel shell,
+        ViewQualityOptions loadedQuality,
+        ViewOutputPresetMigrationInfo previewMigration)
+    {
+        if (ObservedPreviewCapabilities(viewport.AdapterName) is { } cached)
+        {
+            ApplyStartupRetiredDlssFallback(viewport, shell, loadedQuality, previewMigration, cached);
+            _startupPreviewMigrationTask = Task.CompletedTask;
+            return;
+        }
+        CancelStartupPreviewMigrationProbe();
+        var cts = new CancellationTokenSource();
+        _startupPreviewMigrationProbeCts = cts;
+        var runtime = CapturePreviewRuntimeInfo();
+        _startupPreviewMigrationTask = ProbeStartupRetiredDlssFallbackAsync(viewport, shell, loadedQuality, previewMigration, runtime, cts);
+    }
+
+    private async Task ProbeStartupRetiredDlssFallbackAsync(
+        EditorViewportHost viewport,
+        EditorShellViewModel shell,
+        ViewQualityOptions loadedQuality,
+        ViewOutputPresetMigrationInfo previewMigration,
+        EditorPreviewRuntimeInfo runtime,
+        CancellationTokenSource cts)
+    {
+        var token = cts.Token;
+        try
+        {
+            var capabilities = await QueryPreviewCapabilitiesAsync(runtime, forceRefresh: false, token);
+            if (token.IsCancellationRequested || !ReferenceEquals(_startupPreviewMigrationProbeCts, cts))
+                return;
+            if (Dispatcher.UIThread.CheckAccess())
+            {
+                ApplyStartupRetiredDlssFallback(viewport, shell, loadedQuality, previewMigration, capabilities);
+                return;
+            }
+            await Dispatcher.UIThread.InvokeAsync(() =>
+            {
+                if (token.IsCancellationRequested || !ReferenceEquals(_startupPreviewMigrationProbeCts, cts))
+                    return;
+                ApplyStartupRetiredDlssFallback(viewport, shell, loadedQuality, previewMigration, capabilities);
+            });
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception error) when (error is not OutOfMemoryException)
+        {
+            System.Diagnostics.Trace.WriteLine(error);
+        }
+    }
+
+    private void ApplyStartupRetiredDlssFallback(
+        EditorViewportHost viewport,
+        EditorShellViewModel shell,
+        ViewQualityOptions loadedQuality,
+        ViewOutputPresetMigrationInfo previewMigration,
+        EditorPreviewCapabilities capabilities)
+    {
+        if (!ReferenceEquals(_shell, shell) || !_previewQualityMigration.RetiredDlssInPreview)
+            return;
+        if (viewport.Quality != loadedQuality)
+            return;
+        var fallback = EditorPreferences.ResolveRetiredDlssFallback(loadedQuality, previewMigration, capabilities, out _);
+        if (fallback != viewport.Quality)
+        {
+            viewport.Quality = fallback;
+            RefreshPhysicalStageConflictBanner();
+        }
+    }
 
     private void RefreshPhysicalStageConflictBanner()
     {
@@ -229,7 +342,10 @@ public partial class EditorWindow
         try
         {
             if (_persistPreferences && EditorRenderEngineOptions.UsesModernQualityPreferences(shell.Workspace.RenderEngine))
+            {
                 EditorPreferences.SavePreviewQuality(resolved);
+                ClearPreviewQualityMigration();
+            }
             ApplyPreviewQuality(viewport, resolved);
         }
         catch (Exception error)

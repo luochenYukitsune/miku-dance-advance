@@ -266,7 +266,13 @@ internal sealed class EditorModernRenderEngine : IEditorRenderEngine
         {
             try
             {
-                var quality = EditorPreferences.LoadPreviewQuality();
+                var quality = EditorPreferences.LoadPreviewQuality(out var previewMigration);
+                if (previewMigration.RetiredDlssInPreview
+                    && EditorPreviewCapabilities.TryGetCached(EditorOptionalRuntimePaths.Resolve(), null, out var cachedCapabilities)
+                    && cachedCapabilities is not null)
+                {
+                    quality = EditorPreferences.ResolveRetiredDlssFallback(quality, previewMigration, cachedCapabilities, out _);
+                }
                 var gi = quality.EffectiveGi;
                 if (snapshot.HasPaletteReceiver && gi.Enabled && gi.Strength > 0 && gi.Composition == RayGiComposition.Additive)
                     quality = quality with { Gi = gi with { Composition = RayGiComposition.ToonPalette } };
@@ -489,7 +495,6 @@ internal sealed class EditorModernRenderEngine : IEditorRenderEngine
         public IEditorViewportRenderer CreatePreview(nint window, ViewRenderRequest request)
             => new EditorViewportRenderer(D3D12ViewRendererHost.CreateRealtimeRenderer(window, request,
                 fsrLoaderPath: paths.FsrLoaderPath, xessLibraryPath: paths.XessLibraryPath,
-                dlssBridgePath: paths.DlssBridgePath, dlssSdkDirectory: paths.DlssSdkDirectory,
                 styleCatalog: styleCatalog, characterMaterials: characterMaterials,
                 pluginBindings: pluginBindings, outlineWidths: outlineWidths,
                 styleGlobalParameters: styleGlobalParameters,
@@ -504,7 +509,6 @@ internal sealed class EditorModernRenderEngine : IEditorRenderEngine
         public IViewRenderer CreateCapture(ViewRenderRequest request, Vector4 background)
             => new OutputRenderer(D3D12ViewRendererHost.CreateCaptureRenderer(request,
                 fsrLoaderPath: paths.FsrLoaderPath, xessLibraryPath: paths.XessLibraryPath,
-                dlssBridgePath: paths.DlssBridgePath, dlssSdkDirectory: paths.DlssSdkDirectory,
                 styleCatalog: styleCatalog, characterMaterials: characterMaterials,
                 pluginBindings: pluginBindings, outlineWidths: outlineWidths,
                 styleGlobalParameters: styleGlobalParameters,

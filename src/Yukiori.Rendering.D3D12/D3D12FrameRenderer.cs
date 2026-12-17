@@ -49,7 +49,6 @@ public sealed partial class D3D12FrameRenderer : IDisposable
     private D3D12LightGizmoPass? lightGizmoPass;
     private D3D12FsrTemporalPass? temporalPass;
     private D3D12XeSsTemporalPass? xeSsTemporalPass;
-    private D3D12DlssTemporalPass? dlssTemporalPass;
     private readonly D3D12TemporalHistory temporalHistory = new();
     private readonly D3D12TemporalHistory nativeTaaHistory = new();
     private readonly MipmapTextureCache mipmapCache = new();
@@ -59,7 +58,7 @@ public sealed partial class D3D12FrameRenderer : IDisposable
     private ModernV2.IModernV2PluginStyleProvider? lastSubmittedModernV2PluginStyles;
     private ModernV2.IModernV2PluginStyleProvider? lastSubmittedNativeTaaModernV2PluginStyles;
     private (int DisplayWidth, int DisplayHeight, string Loader, D3D12TemporalUpscalingMode Mode, D3D12FsrQualityPreset Quality,
-        D3D12XeSsQuality XeSsQuality, D3D12DlssQuality DlssQuality, string? DlssSdkDirectory, bool HdrInput)? temporalConfiguration;
+        D3D12XeSsQuality XeSsQuality, bool HdrInput)? temporalConfiguration;
     public D3D12TemporalUpscalingStatistics? TemporalUpscalingStatistics { get; private set; }
     public D3D12CaptureMemoryStatistics? CaptureMemoryStatistics { get; private set; }
     private ID3D12Device device=>runtime.Device;
@@ -106,17 +105,6 @@ public sealed partial class D3D12FrameRenderer : IDisposable
         string loader = options.LoaderPath ?? Environment.GetEnvironmentVariable("MMD_XESS_RUNTIME_PATH")
             ?? throw new InvalidOperationException("Set LoaderPath to the installed official libxess.dll before querying XeSS.");
         return D3D12XeSsTemporalPass.Query(runtime, loader, displayWidth, displayHeight, options.XeSsQuality, responsivePixelMask: true);
-    }
-    /// <summary>Queries and initializes the explicitly selected NGX quality on this device, then releases the probe.
-    /// This may submit feature initialization work; it does not submit an application frame or claim evaluation.</summary>
-    public D3D12DlssDeviceQuery QueryDlssCapabilities(int displayWidth, int displayHeight, D3D12TemporalUpscalingOptions? options = null)
-    {
-        ObjectDisposedException.ThrowIf(disposed, this);
-        options ??= new() { Mode = D3D12TemporalUpscalingMode.Dlss };
-        options.Validate(displayWidth, displayHeight);
-        if (options.Mode != D3D12TemporalUpscalingMode.Dlss) throw new ArgumentException("Select DLSS for its device query.", nameof(options));
-        var paths = options.ResolveDlssPaths();
-        return D3D12DlssTemporalPass.Query(runtime, paths.Bridge, paths.SdkDirectory, displayWidth, displayHeight, options.DlssQuality);
     }
 
     public D3D12FrameRenderer():this(new D3D12GpuRuntime(),true) {}
@@ -255,8 +243,6 @@ public sealed partial class D3D12FrameRenderer : IDisposable
             // XeSS consumes device depth for motion dilation and receives no projection parameters.
             if (temporalMode == D3D12TemporalUpscalingMode.Fsr && camera.VerticalFovDegrees is null)
                 throw new NotSupportedException("Temporal FSR currently requires a perspective camera; its installed provider has no orthographic projection contract.");
-            if (temporalMode == D3D12TemporalUpscalingMode.Dlss && camera.VerticalFovDegrees is null)
-                throw new NotSupportedException("Temporal DLSS currently requires a perspective camera; orthographic reconstruction has not been validated.");
             if (camera.ProjectionJitterPixels != Vector2.Zero)
                 throw new NotSupportedException("Temporal reconstruction owns the camera jitter sequence; supply an unjittered effective camera.");
         }
@@ -443,7 +429,6 @@ public sealed partial class D3D12FrameRenderer : IDisposable
     private void DisposeTemporalPasses()
     {
         temporalPass?.Dispose();temporalPass=null;xeSsTemporalPass?.Dispose();xeSsTemporalPass=null;
-        dlssTemporalPass?.Dispose();dlssTemporalPass=null;
     }
     public void Dispose()
     {
@@ -454,7 +439,7 @@ public sealed partial class D3D12FrameRenderer : IDisposable
         targetRecorder.Clear();
         // Native upscalers may report a teardown error after device loss. Release
         // independent pools and the owning device before reporting those failures.
-        IDisposable?[] resources = [temporalPass, xeSsTemporalPass, dlssTemporalPass, nativeTaaPass,
+        IDisposable?[] resources = [temporalPass, xeSsTemporalPass, nativeTaaPass,
             rayGiRenderer, pathTracingRenderer, frameDescriptors, cache, ownsRuntime ? runtime : null];
         List<Exception>? failures = null;
         foreach (var resource in resources)

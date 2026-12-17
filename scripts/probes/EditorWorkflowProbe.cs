@@ -1151,7 +1151,7 @@ internal static class EditorWorkflowProbe
         var source = viewport.Quality;
         var capabilities = Await(Task.Run(() => EditorPreviewCapabilities.QueryInstalled(640, 480)), "query installed preview SDK/device capabilities", 90);
         var plan = EditorRuntimeProbePlan.Create(capabilities, 640, 480, []);
-        Assert((plan.XeSs.Length > 0) == capabilities.XeSsAvailable && (plan.Dlss.Length > 0) == capabilities.DlssAvailable,
+        Assert((plan.XeSs.Length > 0) == capabilities.XeSsAvailable,
             "preview capability choices come from actual device initialization at the requested display dimensions");
         File.WriteAllText(Path.Combine(output, "workflow-preview-capabilities.json"), JsonSerializer.Serialize(capabilities, Json));
         string localPath = Path.Combine(output, "probe-local-preview-quality.json");

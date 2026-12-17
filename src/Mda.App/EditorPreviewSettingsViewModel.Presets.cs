@@ -55,6 +55,7 @@ public sealed partial class EditorPreviewSettingsViewModel
                 var chosen = customPresets[value];
                 CustomPresetName = chosen.Name;
                 pendingUltraGiFallback = false;
+                pendingDlssMigration = null;
                 LoadFromOptions(chosen.Quality, resetCustomSelection: false);
                 ClearStatusAndValidation();
                 NotifyAllChanged();
@@ -153,6 +154,7 @@ public sealed partial class EditorPreviewSettingsViewModel
     public void ApplyBuiltInPreset(BuiltInPreviewPresetKind kind)
     {
         if (IsClassicEngine) return;
+        pendingDlssMigration = null;
         ClearStatusAndValidation();
         if (kind == BuiltInPreviewPresetKind.UltraRayTraced)
         {
@@ -336,6 +338,7 @@ public sealed partial class EditorPreviewSettingsViewModel
             return false;
         }
         pendingUltraGiFallback = false;
+        pendingDlssMigration = null;
         LoadFromOptions(exportQuality, resetCustomSelection: true);
         SetValidationMessage("");
         SetStatus("Mda.Text.Preview.LoadedFromExport");

@@ -61,8 +61,6 @@ public sealed class D3D12FrameSession:IDisposable
     public D3D12RayGiCapabilities QueryRayGiCapabilities()=>renderer.QueryRayGiCapabilities();
     public D3D12XeSsDeviceQuery QueryXeSsCapabilities(int displayWidth,int displayHeight,D3D12TemporalUpscalingOptions? options=null)
         =>renderer.QueryXeSsCapabilities(displayWidth,displayHeight,options);
-    public D3D12DlssDeviceQuery QueryDlssCapabilities(int displayWidth,int displayHeight,D3D12TemporalUpscalingOptions? options=null)
-        =>renderer.QueryDlssCapabilities(displayWidth,displayHeight,options);
     public IReadOnlyList<PostEffectPassRecord> LastPasses=>renderer.LastPasses;
     public IReadOnlyList<PostEffectTargetRecord> LastTargets=>renderer.LastTargets;
     public IReadOnlyList<D3D12RecordingRecord> LastRecordings=>renderer.LastRecordings;

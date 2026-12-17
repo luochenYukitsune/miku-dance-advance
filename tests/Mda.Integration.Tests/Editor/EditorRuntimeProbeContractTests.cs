@@ -57,43 +57,42 @@ public sealed class EditorRuntimeProbeContractTests
         }
     }
 
-    private static EditorPreviewCapabilities Snapshot => new(XeSs: new(false, []), Dlss: new(false, []))
+    private static EditorPreviewCapabilities Snapshot => new(XeSs: new(false, []))
     {
         AdapterName = "test adapter", QueryWidth = 640, QueryHeight = 480
     };
 
     [Fact]
-    public void ViewIdsPreferQualityAndIncludeNativeAaForBothProviders()
+    public void ViewIdsPreferQualityAndIncludeNativeAaForSupportedProviders()
     {
         var snapshot = Snapshot with
         {
             FsrStatus = ViewFsrRuntimeStatus.ContextCreated,
-            XeSs = new(true, [1, 6, 3]),
-            Dlss = new(true, [5, 2, 0])
+            XeSs = new(true, [1, 6, 3])
         };
-        var plan = EditorRuntimeProbePlan.Create(snapshot, 640, 480, ["Fsr", "XeSs", "Dlss"]);
+        var plan = EditorRuntimeProbePlan.Create(snapshot, 640, 480, ["Fsr", "XeSs"]);
         Assert.Equal([ViewXeSsQuality.Quality, ViewXeSsQuality.NativeAa], plan.XeSs);
-        Assert.Equal([ViewDlssQuality.Quality, ViewDlssQuality.NativeAa], plan.Dlss);
     }
 
     [Fact]
     public void FallbackUsesFirstInitializedQualityAndDoesNotRepeatNativeAa()
     {
-        var snapshot = Snapshot with { XeSs = new(true, [5, 0]), Dlss = new(true, [5]) };
+        var snapshot = Snapshot with { XeSs = new(true, [5, 0]) };
         var plan = EditorRuntimeProbePlan.Create(snapshot, 640, 480, []);
         Assert.Equal(ViewXeSsQuality.UltraQualityPlus, Assert.Single(plan.XeSs));
-        Assert.Equal(ViewDlssQuality.NativeAa, Assert.Single(plan.Dlss));
+
+        var nativeOnly = Snapshot with { XeSs = new(true, [6]) };
+        var nativePlan = EditorRuntimeProbePlan.Create(nativeOnly, 640, 480, []);
+        Assert.Equal(ViewXeSsQuality.NativeAa, Assert.Single(nativePlan.XeSs));
     }
 
     [Theory]
     [InlineData("fsr")]
     [InlineData("XESS")]
-    [InlineData("Dlss")]
     public void UnavailableProvidersMayOnlyBeSkippedWhenOptional(string provider)
     {
         var plan = EditorRuntimeProbePlan.Create(Snapshot, 640, 480, []);
         Assert.Empty(plan.XeSs);
-        Assert.Empty(plan.Dlss);
         Assert.Throws<InvalidOperationException>(() => EditorRuntimeProbePlan.Create(Snapshot, 640, 480, [provider]));
     }
 
@@ -103,9 +102,21 @@ public sealed class EditorRuntimeProbeContractTests
         var snapshot = Snapshot with { XeSs = new(true, [3]) };
         var plan = EditorRuntimeProbePlan.Create(snapshot, 640, 480, ["XESS"]);
         Assert.Equal(ViewXeSsQuality.Quality, Assert.Single(plan.XeSs));
-        Assert.Empty(plan.Dlss);
-        Assert.Throws<InvalidOperationException>(() => EditorRuntimeProbePlan.Create(snapshot, 640, 480, ["XeSs", "Dlss"]));
+        Assert.Throws<InvalidOperationException>(() => EditorRuntimeProbePlan.Create(snapshot, 640, 480, ["XeSs", "Fsr"]));
         Assert.Throws<ArgumentException>(() => EditorRuntimeProbePlan.Create(snapshot, 640, 480, ["unknown"]));
+    }
+
+    [Theory]
+    [InlineData("Dlss")]
+    [InlineData("dlss")]
+    public void RetiredDlssProviderIsExplicitlyRejectedByProbePlan(string provider)
+    {
+        var snapshot = Snapshot with
+        {
+            FsrStatus = ViewFsrRuntimeStatus.ContextCreated,
+            XeSs = new(true, [3, 6])
+        };
+        Assert.Throws<ArgumentException>(() => EditorRuntimeProbePlan.Create(snapshot, 640, 480, [provider]));
     }
 
     [Fact]
@@ -124,7 +135,6 @@ public sealed class EditorRuntimeProbeContractTests
         foreach (var result in new ViewTemporalUpscalerProbeResult?[] { null, new(true, []), new(false, [1]), new(true, [3, 103]) })
         {
             Assert.Throws<InvalidOperationException>(() => EditorRuntimeProbePlan.Create(Snapshot with { XeSs = result }, 640, 480, []));
-            Assert.Throws<InvalidOperationException>(() => EditorRuntimeProbePlan.Create(Snapshot with { Dlss = result }, 640, 480, []));
         }
     }
 }

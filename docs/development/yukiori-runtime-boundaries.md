@@ -69,7 +69,7 @@
 | --- | --- | --- |
 | 角色与格式 | `Core` 无项目或包引用。`Formats` 直接引用 SharpZipLib 1.4.2，嵌入 `Resources/cp932-duplicates.bin` | `Application` 及其消费者传递引入压缩库。`InteractionDiagnostics` 有 Windows 线程诊断调用，CPU 路径依然以 Windows 为目标 |
 | 物理 | `Physics.Bepu` 引用 BepuPhysics 2.4.0，传递引入 BepuUtilities 2.4.0。`Physics.Bullet` 按 `BulletNativeLibrary`、`SoftBodyNativeLibrary` 条件复制 `mmd_bullet.dll` 和 `mmd_bullet_soft.dll` | `Physics.Runtime` 引用两个托管实现。BepuMmd 可独立运行，Bullet 刚体、软体和旧 Bepu 的独立软体路径按需调用相应原生桥接 |
-| Modern | `Rendering.D3D12` 引用 Vortice.Direct3D12 和 Vortice.D3DCompiler 2.3.0，传递到 Vortice.DXGI、DirectX、Mathematics、SharpGen 等 | 反射使用 `d3dcompiler_47.dll`，DXC 由 `tools/dxc` 提供。`MikktspaceNativeLibrary` 指定 `mmd_mikktspace.dll`，供求值后 UV 的切线生成使用。可选 FSR、XeSS、DLSS 从 `tools/upscaling` 加载，DLSS 另需 `mmd_dlss.dll` |
+| Modern | `Rendering.D3D12` 引用 Vortice.Direct3D12 和 Vortice.D3DCompiler 2.3.0，传递到 Vortice.DXGI、DirectX、Mathematics、SharpGen 等 | 反射使用 `d3dcompiler_47.dll`，DXC 由 `tools/dxc` 提供。`MikktspaceNativeLibrary` 指定 `mmd_mikktspace.dll`，供求值后 UV 的切线生成使用。可选 FSR、XeSS 从 `tools/upscaling` 加载 |
 | Classic | [EditorClassicCompatHost](../../src/Mda.App/EditorClassicCompatHost.cs) 检查 `classic-host/` 中的两项 D3D9 托管 DLL 和输出项目的 `.deps.json`，[ClassicCompatRuntimeLoader](../../src/Yukiori.ViewOutput/ClassicCompatRuntimeLoader.cs) 经默认加载上下文取得工厂 | `tools/classic/` 放置 `Mda.D3D9.Compatibility.dll` 原生桥、`d3dx9_43.dll` 和 `d3dcompiler_43.dll`。兼容层独立处理 MME/FX，不读取 Modern 着色器 |
 | 宿主与输出 | `Mda.App` 引用 Avalonia.Desktop、Avalonia.Themes.Fluent、SukiUI、Pfim，传递引入 SkiaSharp 等。`ViewOutput.Stage` 直接引用 SkiaSharp | `ViewOutput` 的 Windows 音频经 `winmm.dll`。`ViewOutput.FFmpeg` 通过子进程调用外部工具。插件由 `Plugins/PluginLoadContext.cs` 解析共享契约、私有程序集和原生依赖 |
 

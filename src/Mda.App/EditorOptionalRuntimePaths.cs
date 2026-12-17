@@ -14,14 +14,12 @@ public sealed record EditorOptionalRuntimePaths
 {
     public string? FsrLoaderPath { get; private init; }
     public string? XessLibraryPath { get; private init; }
-    public string? DlssBridgePath { get; private init; }
-    public string? DlssSdkDirectory { get; private init; }
     /// <summary>Native installation diagnostics, keyed by the explicit environment override.
     /// Invalid overrides are retained here and never replaced with app-local components.</summary>
     public IReadOnlyDictionary<string, string> Failures { get; private init; }
         = new ReadOnlyDictionary<string, string>(new Dictionary<string, string>());
 
-    /// <summary>Environment overrides take priority over tools/upscaling/{fsr,xess,dlss}
+    /// <summary>Environment overrides take priority over tools/upscaling/{fsr,xess}
     /// beneath the executable directory. No PATH, working directory or workspace search is performed.</summary>
     public static EditorOptionalRuntimePaths Resolve(string? baseDirectory = null, Func<string, string?>? readEnvironment = null)
     {
@@ -35,8 +33,6 @@ public sealed record EditorOptionalRuntimePaths
         {
             FsrLoaderPath = FilePath("MMD_FSR_LOADER_PATH", "fsr", "amd_fidelityfx_loader_dx12.dll"),
             XessLibraryPath = FilePath("MMD_XESS_RUNTIME_PATH", "xess", "libxess.dll"),
-            DlssBridgePath = FilePath("MMD_DLSS_BRIDGE_PATH", "dlss", "mmd_dlss.dll"),
-            DlssSdkDirectory = FilePath("MMD_DLSS_SDK_DIRECTORY", "dlss", "nvngx_dlss.dll", directory: true),
             Failures = new ReadOnlyDictionary<string, string>(failures)
         };
 

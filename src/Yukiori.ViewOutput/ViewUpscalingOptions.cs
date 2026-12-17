@@ -11,7 +11,7 @@ public enum ViewUpscalingMode { Off, Fsr1 }
 public enum ViewFsr1QualityPreset { UltraQuality, Quality, Balanced, Performance }
 
 /// <summary>Per-view spatial fallback request. Render and output dimensions are resolved by the backend.
-/// RCAS sharpness uses stops: zero is strongest, two is weakest. Latest FSR and DLSS require separate integration.</summary>
+/// RCAS sharpness uses stops: zero is strongest, two is weakest. Latest FSR and XeSS require separate integration.</summary>
 public sealed record ViewUpscalingOptions
 {
     public ViewUpscalingMode Mode { get; init; }

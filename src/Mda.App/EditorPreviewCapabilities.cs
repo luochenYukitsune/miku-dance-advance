@@ -47,12 +47,10 @@ public sealed record EditorPreviewCapabilities(
     ViewRayGiCapabilitiesSnapshot? Gi = null,
     bool SpatialUpscalingAvailable = false,
     ViewFsrRuntimeStatus? FsrStatus = null,
-    ViewTemporalUpscalerProbeResult? XeSs = null,
-    ViewTemporalUpscalerProbeResult? Dlss = null)
+    ViewTemporalUpscalerProbeResult? XeSs = null)
 {
     public bool FsrAvailable => FsrStatus is ViewFsrRuntimeStatus.ContextCreated or ViewFsrRuntimeStatus.Executed;
     public bool XeSsAvailable => XeSs is { Available: true };
-    public bool DlssAvailable => Dlss is { Available: true };
     public EditorCapabilityAvailability PathTracingSoftwareAvailability
         => DeviceUnavailableReason is not null ? EditorCapabilityAvailability.Unavailable
             : Gi is { } gi ? (gi.SoftwareAvailable ? EditorCapabilityAvailability.Available : EditorCapabilityAvailability.Unavailable)
@@ -67,17 +65,14 @@ public sealed record EditorPreviewCapabilities(
     public string? GiUnavailableReason { get; init; }
     public string? FsrUnavailableReason { get; init; }
     public string? XeSsUnavailableReason { get; init; }
-    public string? DlssUnavailableReason { get; init; }
     /// <summary>Source templates, translated by the UI when read; native diagnostics remain in their query records.</summary>
-    public IReadOnlyList<string> Reasons => new[] { DeviceUnavailableReason, GiUnavailableReason, FsrUnavailableReason, XeSsUnavailableReason, DlssUnavailableReason }
+    public IReadOnlyList<string> Reasons => new[] { DeviceUnavailableReason, GiUnavailableReason, FsrUnavailableReason, XeSsUnavailableReason }
         .Where(reason => !string.IsNullOrWhiteSpace(reason)).Select(reason => reason!).ToArray();
     public string UnavailableReason => string.Join(Environment.NewLine, Reasons);
 
     private readonly record struct CapabilityCacheKey(
         string FsrPath,
         string XessPath,
-        string DlssBridge,
-        string DlssSdkDirectory,
         string AdapterName);
 
     private static readonly ConcurrentDictionary<CapabilityCacheKey, EditorPreviewCapabilities> CapabilityCache = new();
@@ -88,8 +83,6 @@ public sealed record EditorPreviewCapabilities(
     private static CapabilityCacheKey MakeCacheKey(EditorOptionalRuntimePaths paths, string? adapterName) => new(
         NormalizeKeyPart(paths.FsrLoaderPath),
         NormalizeKeyPart(paths.XessLibraryPath),
-        NormalizeKeyPart(paths.DlssBridgePath),
-        NormalizeKeyPart(paths.DlssSdkDirectory),
         NormalizeKeyPart(adapterName));
 
     /// <summary>Returns cached hardware/component capability probe results for the current runtime paths and adapter.</summary>
@@ -104,7 +97,7 @@ public sealed record EditorPreviewCapabilities(
     internal static void CacheObserved(EditorOptionalRuntimePaths paths, string? adapterName, EditorPreviewCapabilities result)
     {
         if (result.PathTracingSoftwareAvailability == EditorCapabilityAvailability.Unknown &&
-            !result.SpatialUpscalingAvailable && result.FsrStatus is null && result.XeSs is null && result.Dlss is null)
+            !result.SpatialUpscalingAvailable && result.FsrStatus is null && result.XeSs is null)
             return;
 
         CapabilityCache[MakeCacheKey(paths, adapterName)] = result;
@@ -152,8 +145,6 @@ public sealed record EditorPreviewCapabilities(
                 displayHeight,
                 paths.FsrLoaderPath,
                 paths.XessLibraryPath,
-                paths.DlssBridgePath,
-                paths.DlssSdkDirectory,
                 cancellationToken)
             .GetAwaiter()
             .GetResult();
@@ -161,8 +152,7 @@ public sealed record EditorPreviewCapabilities(
             Gi: snapshot.Gi,
             SpatialUpscalingAvailable: snapshot.DeviceUnavailableReason is null,
             FsrStatus: snapshot.FsrStatus,
-            XeSs: snapshot.XeSs,
-            Dlss: snapshot.Dlss)
+            XeSs: snapshot.XeSs)
         {
             QueryWidth = displayWidth,
             QueryHeight = displayHeight,
@@ -173,8 +163,7 @@ public sealed record EditorPreviewCapabilities(
             DeviceUnavailableReason = snapshot.DeviceUnavailableReason,
             GiUnavailableReason = snapshot.GiUnavailableReason,
             FsrUnavailableReason = snapshot.FsrUnavailableReason,
-            XeSsUnavailableReason = snapshot.XeSsUnavailableReason,
-            DlssUnavailableReason = snapshot.DlssUnavailableReason
+            XeSsUnavailableReason = snapshot.XeSsUnavailableReason
         };
     }
 

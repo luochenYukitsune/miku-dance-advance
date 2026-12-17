@@ -198,16 +198,6 @@ public static class PreviewQualityResourceEstimator
                     ViewXeSsQuality.UltraPerformance => 2.3,
                     _ => 1.0,
                 },
-                ViewTemporalUpscalingMode.Dlss => t.DlssQuality switch
-                {
-                    ViewDlssQuality.NativeAa => 1.0,
-                    ViewDlssQuality.UltraQuality => 1.3,
-                    ViewDlssQuality.Quality => 1.5,
-                    ViewDlssQuality.Balanced => 1.7,
-                    ViewDlssQuality.Performance => 2.0,
-                    ViewDlssQuality.UltraPerformance => 3.0,
-                    _ => 1.0,
-                },
                 _ => 1.0,
             };
             return (Math.Max(1, (int)Math.Floor(displayWidth / scale)),

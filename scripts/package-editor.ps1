@@ -124,7 +124,6 @@ foreach ($name in $required) {
 $crtProviders = @{
     fsr = 'amd_fidelityfx_loader_dx12.dll'
     xess = 'libxess.dll'
-    dlss = 'mmd_dlss.dll'
 }
 $includedCrtProviders = @($crtProviders.Keys | Where-Object {
     Test-Path -LiteralPath (Join-Path $published ('tools/upscaling/' + $_ + '/' + $crtProviders[$_])) -PathType Leaf
@@ -438,7 +437,7 @@ if ($FfmpegSourceDirectory) {
 
 Copy-One (Join-Path $projectRoot 'THIRD_PARTY_NOTICES.md') (Join-Path $payload 'THIRD_PARTY_NOTICES.md')
 $notices = @('third_party/smaa/LICENSE.txt', 'third_party/fsr1/LICENSE.txt', 'third_party/fsr-api/LICENSE.md',
-    'third_party/xess-api/LICENSE.txt', 'third_party/dlss-api/LICENSE.txt', 'third_party/saba/LICENCE.txt',
+    'third_party/xess-api/LICENSE.txt', 'third_party/saba/LICENCE.txt',
     'third_party/nanoem-pmm/LICENSE.MIT', 'third_party/nanoem-pmm/LICENSE.md', 'third_party/nanoem-pmm/LICENSE.MPL',
     'third_party/bullet-2.75/BulletLicense.txt', 'src/Yukiori.Physics.Bullet/GIMPACT-LICENSE-ZLIB.TXT',
     'src/Yukiori.Formats/LICENSE.unicode.txt', $mikuDanceStudioNotice, 'src/Yukiori.Formats/Resources/README.md',

@@ -23,8 +23,6 @@ public sealed class D3D12RealtimeViewRenderer : IViewRealtimeViewportRenderer, I
     private ViewRenderRequest request;
     private readonly string? fsrLoaderPath;
     private readonly string? xessLibraryPath;
-    private readonly string? dlssBridgePath;
-    private readonly string? dlssSdkDirectory;
     private readonly D3D12ViewStyleCatalog styleCatalog;
     private readonly D3D12StylePresetCatalog stylePresets;
     private readonly IReadOnlyList<D3D12ViewCharacterMaterial> characterMaterials;
@@ -111,8 +109,6 @@ public sealed class D3D12RealtimeViewRenderer : IViewRealtimeViewportRenderer, I
         ViewRenderRequest request,
         string? fsrLoaderPath = null,
         string? xessLibraryPath = null,
-        string? dlssBridgePath = null,
-        string? dlssSdkDirectory = null,
         D3D12StylePresetCatalog? stylePresets = null,
         IEnumerable<D3D12ViewCharacterMaterial>? characterMaterials = null,
         IEnumerable<D3D12ViewPluginMaterialBinding>? pluginBindings = null,
@@ -133,16 +129,10 @@ public sealed class D3D12RealtimeViewRenderer : IViewRealtimeViewportRenderer, I
             throw new ArgumentException("The optional FSR loader path must be absolute.", nameof(fsrLoaderPath));
         if (xessLibraryPath is not null && !Path.IsPathFullyQualified(xessLibraryPath))
             throw new ArgumentException("The optional XeSS library path must be absolute.", nameof(xessLibraryPath));
-        if (dlssBridgePath is not null && !Path.IsPathFullyQualified(dlssBridgePath))
-            throw new ArgumentException("The optional DLSS bridge path must be absolute.", nameof(dlssBridgePath));
-        if (dlssSdkDirectory is not null && !Path.IsPathFullyQualified(dlssSdkDirectory))
-            throw new ArgumentException("The optional DLSS component directory must be absolute.", nameof(dlssSdkDirectory));
 
         this.request = request;
         this.fsrLoaderPath = fsrLoaderPath;
         this.xessLibraryPath = xessLibraryPath;
-        this.dlssBridgePath = dlssBridgePath;
-        this.dlssSdkDirectory = dlssSdkDirectory;
         this.styleCatalog = styleCatalog ?? D3D12ViewStyleCatalog.Empty;
         this.stylePresets = D3D12ViewRenderingStyles.MergePresetCatalog(stylePresets ?? D3D12StylePresetCatalog.BuiltIn, this.styleCatalog);
         this.outlineWidths = D3D12ViewOutlineWidths.Detach(outlineWidths);
@@ -219,7 +209,7 @@ public sealed class D3D12RealtimeViewRenderer : IViewRealtimeViewportRenderer, I
                             prepared.Materials, prepared.Lighting, prepared.EditorOverlay);
                     var gi = D3D12ViewQuality.Gi(quality, frame.TemporalState, allowPreviewAcceleration: true);
                     var upscaling = D3D12ViewQuality.Upscaling(quality);
-                    var temporal = D3D12ViewQuality.Temporal(quality, frame.TemporalState, fsrLoaderPath, xessLibraryPath, dlssBridgePath, dlssSdkDirectory);
+                    var temporal = D3D12ViewQuality.Temporal(quality, frame.TemporalState, fsrLoaderPath, xessLibraryPath);
                     var diffusion = D3D12ViewQuality.Diffusion(quality);
                     var sharpening = D3D12ViewQuality.Sharpening(quality);
                     var (renderWidth, renderHeight) = D3D12PostProcessPluginAdapter.ResolveRenderDimensions(

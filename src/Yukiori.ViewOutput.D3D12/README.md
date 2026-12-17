@@ -19,5 +19,5 @@
 
 ## Image Quality, AA, Upscaling & Temporal State
 
-- `D3D12ViewQuality`: Maps `ViewQualityOptions` (SMAA presets, spatial sample counts 1..32, FSR1 spatial upscaling + RCAS sharpness, temporal FSR / XeSS / DLSS upscaling) independently of the source scene.
+- `D3D12ViewQuality`: Maps `ViewQualityOptions` (SMAA presets, spatial sample counts 1..32, FSR1 spatial upscaling + RCAS sharpness, temporal FSR / XeSS upscaling) independently of the source scene.
 - `D3D12ViewTemporalClock`: Tracks independent capture/preview temporal history, resetting only on time discontinuity, camera cuts, seeks, or explicit resets.

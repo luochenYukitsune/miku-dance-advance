@@ -63,7 +63,7 @@ class Dotnet:
         for key in ("ProgramFiles(x86)", "ProgramFiles", "ProgramData", "TEMP", "TMP", "HOME", "USERPROFILE",
                     "LOCALAPPDATA", "APPDATA", "DOTNET_CLI_HOME",
                     "NUGET_HTTP_CACHE_PATH", "NUGET_PLUGINS_CACHE_PATH", "NUGET_SCRATCH",
-                    "MMD_DXC_CACHE", "MMD_DLSS_LOG_DIRECTORY"):
+                    "MMD_DXC_CACHE"):
             folder = self.root / key
             folder.mkdir()
             self.env[key] = str(folder)

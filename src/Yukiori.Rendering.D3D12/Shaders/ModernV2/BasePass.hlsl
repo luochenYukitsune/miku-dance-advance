@@ -477,7 +477,7 @@ MdaV2SurfaceOutput EvaluateBuiltInModernV2Surface(MdaV2SurfaceInput sIn)
 
     float3 finalHdr = max(directColor + specContrib + multiLightContrib + emission, 0.0);
 
-    // Explicit Reactive Mask for TAA / FSR / XeSS / DLSS:
+    // Explicit Reactive Mask for TAA / FSR / XeSS:
     // Flag sharp toon terminators, eyes, and translucent surfaces so temporal filters never ghost them.
     float terminatorReactivity = (isCharacter && !isStage) ? saturate(1.0 - abs(litFactor - 0.5) * 6.0) * 0.45 : 0.0;
     float reactive = saturate(max(g_Draw.ReactiveAndPolicy.x, terminatorReactivity));

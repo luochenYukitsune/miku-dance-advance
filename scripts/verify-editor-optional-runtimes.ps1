@@ -8,7 +8,7 @@
 param(
     [Parameter(Mandatory=$true)][string]$PublishedDirectory,
     [string]$OutputDirectory,
-    [ValidateSet('Fsr','XeSs','Dlss')][string[]]$RequiredProviders = @(),
+    [ValidateSet('Fsr','XeSs')][string[]]$RequiredProviders = @(),
     [switch]$PathsOnly
 )
 $ErrorActionPreference = 'Stop'
@@ -96,7 +96,7 @@ $($taskReferences -join [Environment]::NewLine)
 $taskReportPath = Join-Path $taskOutput 'published-runtime-harness-report.json'
 $taskReport = [ordered]@{ schemaVersion = 1; publishedDirectory = $taskPublished; isolatedPayloadDirectory = $taskPayload;
     mode = 'exact published DLL references'; harnessProject = $taskProject; productProjectsEvaluated = $false; productAssembliesRebuilt = $false;
-    managedReferenceCount = $taskReferences.Count; requiredProviders = $RequiredProviders; sdkEnvironmentOverrides = 'four overrides removed from child process only';
+    managedReferenceCount = $taskReferences.Count; requiredProviders = $RequiredProviders; sdkEnvironmentOverrides = 'two overrides removed from child process only';
     pathsOnly = $PathsOnly.IsPresent; harnessCompiled = $false;
     sourcePayloadUnchanged = $false; copiedPayloadMatches = $false; copiedPayloadUnchangedAfterRun = $false;
     scope = 'app-local QueryInstalled plus actual capture frames and NativeAA when supported; normal EXE and HWND presentation remain separate';
@@ -127,7 +127,7 @@ try {
     $taskStart.CreateNoWindow = $true
     $taskStart.RedirectStandardOutput = $true
     $taskStart.RedirectStandardError = $true
-    foreach ($taskVariable in 'MMD_FSR_LOADER_PATH','MMD_XESS_RUNTIME_PATH','MMD_DLSS_BRIDGE_PATH','MMD_DLSS_SDK_DIRECTORY') { $taskStart.EnvironmentVariables.Remove($taskVariable) }
+    foreach ($taskVariable in 'MMD_FSR_LOADER_PATH','MMD_XESS_RUNTIME_PATH') { $taskStart.EnvironmentVariables.Remove($taskVariable) }
     # ProcessStartInfo.ArgumentList is unavailable in Windows PowerShell's .NET Framework.
     $taskArguments = @('exec','--runtimeconfig',(Join-Path $taskPayload 'Mda.App.runtimeconfig.json'),'--depsfile',
         (Join-Path $taskPayload 'Mda.App.deps.json'),$taskHarness,$taskOutput,$taskPayload) + $RequiredProviders

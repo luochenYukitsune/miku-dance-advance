@@ -122,7 +122,7 @@ public sealed class D3D12SubTextureTests
             Assert.Equal(1UL,session.RayGiStatistics.TemporalHistoryFrames);
         }
         // This fixture has transparent output. Opening UV1 coverage must not open transparent reconstruction.
-        foreach(var vendor in new[]{D3D12TemporalUpscalingMode.Fsr,D3D12TemporalUpscalingMode.XeSs,D3D12TemporalUpscalingMode.Dlss})
+        foreach(var vendor in new[]{D3D12TemporalUpscalingMode.Fsr,D3D12TemporalUpscalingMode.XeSs})
             Assert.Throws<NotSupportedException>(()=>session.Render(frame,Width,Height,temporalUpscaling:new(){Mode=vendor}));
         Assert.False(RayGiScene.FromOriginal(frame).SubTextureUvs.IsEmpty);
         using var image=session.Render(frame,Width,Height);Assert.Equal(1,image.Statistics.SubmissionCount);

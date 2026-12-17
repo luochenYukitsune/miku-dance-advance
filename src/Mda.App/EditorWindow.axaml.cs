@@ -30,6 +30,10 @@ public partial class EditorWindow : Window
     private long _mappedRevision = -1;
     private long _mappedBindingRevision = -1;
     private SceneProjectSession? _mappedSession;
+    private ViewOutputPresetMigrationInfo _previewQualityMigration = ViewOutputPresetMigrationInfo.None;
+    private CancellationTokenSource? _startupPreviewMigrationProbeCts;
+    private Task _startupPreviewMigrationTask = Task.CompletedTask;
+    private EditorPreviewCapabilities? _overrideCachedCapabilities;
 
     public EditorWindow() : this(true) { }
     public EditorWindow(bool persistPreferences) : this(persistPreferences, null) { }
@@ -65,6 +69,7 @@ public partial class EditorWindow : Window
         DataContextChanged += (_, _) => AttachShell(DataContext as EditorShellViewModel);
         Closed += async (_, _) =>
         {
+            CancelStartupPreviewMigrationProbe();
             var old = _shell;
             AttachShell(null);
             this.FindControl<EditorViewportHost>("SceneViewport")!.Dispose();
@@ -113,6 +118,8 @@ public partial class EditorWindow : Window
             _shell.AttachPluginService(null);
         }
         if (lightController is not null) lightController.Changed -= LightToolsChanged;
+        ClearPreviewQualityMigration();
+        _overrideCachedCapabilities = null;
         _shell = shell;
         RefreshClassicEffectsMenu();
         var viewport = this.FindControl<EditorViewportHost>("SceneViewport")!;
@@ -162,7 +169,11 @@ public partial class EditorWindow : Window
             ApplyPreferences(_preferences);
             if (EditorRenderEngineOptions.UsesModernQualityPreferences(shell.Workspace.RenderEngine))
             {
-                viewport.Quality = EditorPreferences.LoadPreviewQuality();
+                var loadedQuality = EditorPreferences.LoadPreviewQuality(out var previewMigration);
+                _previewQualityMigration = previewMigration;
+                viewport.Quality = loadedQuality;
+                if (previewMigration.RetiredDlssInPreview)
+                    BeginStartupRetiredDlssFallback(viewport, shell, loadedQuality, previewMigration);
                 var output = EditorPreferences.LoadOutputSettings(out var diagnostic);
                 if (output is not null) _shell.ApplyOutputSettings(output);
                 if (diagnostic is not null) _shell.OperationStatus = diagnostic;

@@ -100,7 +100,7 @@ public static class D3D12PostProcessPluginAdapter
         temporal ??= D3D12TemporalUpscalingOptions.Off;
         if (temporal.Mode != D3D12TemporalUpscalingMode.Off)
         {
-            if (temporal.Mode is D3D12TemporalUpscalingMode.XeSs or D3D12TemporalUpscalingMode.Dlss)
+            if (temporal.Mode == D3D12TemporalUpscalingMode.XeSs)
             {
                 var queried = sdkInputDimensionsResolver is not null
                     ? sdkInputDimensionsResolver(displayWidth, displayHeight, temporal)
@@ -157,45 +157,6 @@ public static class D3D12PostProcessPluginAdapter
             {
                 using var session = new D3D12FrameSession();
                 var query = session.QueryXeSsCapabilities(displayWidth, displayHeight, temporal);
-                if (query.Initialized && query.InputWidth >= 1 && query.InputHeight >= 1
-                    && query.InputWidth <= displayWidth && query.InputHeight <= displayHeight)
-                {
-                    var result = (query.InputWidth, query.InputHeight);
-                    if (TemporalSdkDimensionCache.Count >= 256)
-                        TemporalSdkDimensionCache.Clear();
-                    TemporalSdkDimensionCache[key] = result;
-                    return result;
-                }
-            }
-            catch (Exception error) when (error is InvalidOperationException or ArgumentException or FileNotFoundException or DllNotFoundException or PlatformNotSupportedException)
-            {
-                return null;
-            }
-            return null;
-        }
-
-        if (temporal.Mode == D3D12TemporalUpscalingMode.Dlss)
-        {
-            string? bridgePath = temporal.LoaderPath ?? Environment.GetEnvironmentVariable("MMD_DLSS_BRIDGE_PATH");
-            string? sdkDir = temporal.DlssSdkDirectory ?? Environment.GetEnvironmentVariable("MMD_DLSS_SDK_DIRECTORY");
-            if (string.IsNullOrWhiteSpace(bridgePath) || string.IsNullOrWhiteSpace(sdkDir)
-                || !Path.IsPathFullyQualified(bridgePath) || !Path.IsPathFullyQualified(sdkDir)
-                || !File.Exists(bridgePath) || !Directory.Exists(sdkDir)
-                || !File.Exists(Path.Combine(sdkDir, "nvngx_dlss.dll")))
-                return null;
-            var key = new TemporalSdkDimensionKey(
-                D3D12TemporalUpscalingMode.Dlss,
-                displayWidth,
-                displayHeight,
-                (int)temporal.DlssQuality,
-                Path.GetFullPath(bridgePath),
-                Path.GetFullPath(sdkDir));
-            if (TemporalSdkDimensionCache.TryGetValue(key, out var cached))
-                return cached;
-            try
-            {
-                using var session = new D3D12FrameSession();
-                var query = session.QueryDlssCapabilities(displayWidth, displayHeight, temporal);
                 if (query.Initialized && query.InputWidth >= 1 && query.InputHeight >= 1
                     && query.InputWidth <= displayWidth && query.InputHeight <= displayHeight)
                 {
