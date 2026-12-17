@@ -1,6 +1,6 @@
 ﻿{
     "schemaVersion":  1,
-    "generatedAtUtc":  "2026-12-17T21:07:53.0310862Z",
+    "generatedAtUtc":  "2026-12-17T21:40:11.1481910Z",
     "repositoryRoot":  ".",
     "productModules":  [
                            "MMD核心",
@@ -58,16 +58,16 @@
                      "cache":  "../.dev-cache"
                  },
     "coverage":  {
-                     "expectedCsharpAndProjectFiles":  1800,
-                     "indexedCsharpAndProjectFiles":  1800,
+                     "expectedCsharpAndProjectFiles":  1810,
+                     "indexedCsharpAndProjectFiles":  1810,
                      "missing":  [
 
                                  ],
                      "extra":  [
 
                                ],
-                     "srcCsharpAndProjectFiles":  849,
-                     "testCsharpAndProjectFiles":  932,
+                     "srcCsharpAndProjectFiles":  856,
+                     "testCsharpAndProjectFiles":  935,
                      "sourceProjectCount":  20,
                      "testProjectCount":  11,
                      "toolProjectCount":  2,
@@ -587,7 +587,7 @@
                                                    ],
                          "purpose":  "插件清单／版本／依赖与加载、启停、注册回滚",
                          "status":  "implemented; scoped CPU and headless verification",
-                         "sourceAndProjectFileCount":  13,
+                         "sourceAndProjectFileCount":  20,
                          "projectReferences":  [
                                                    "src/Yukiori.Plugins.Contracts/Yukiori.Plugins.Contracts.csproj"
                                                ],
@@ -606,7 +606,7 @@
                                                    ],
                          "purpose":  "插件实际DLL与依赖、生命周期和版本校验CPU测试",
                          "status":  "implemented; scoped CPU and headless verification",
-                         "sourceAndProjectFileCount":  14,
+                         "sourceAndProjectFileCount":  15,
                          "projectReferences":  [
                                                    "src/Yukiori.Plugins/Yukiori.Plugins.csproj",
                                                    "tests/Yukiori.PluginFixture/Yukiori.PluginFixture.csproj",
@@ -810,7 +810,7 @@
                                                    ],
                          "purpose":  "插件 API 2 端到端集成与 GPU 场景验证测试",
                          "status":  "implemented; evidence-is-scoped",
-                         "sourceAndProjectFileCount":  55,
+                         "sourceAndProjectFileCount":  57,
                          "projectReferences":  [
                                                    "src/Yukiori.Core/Yukiori.Core.csproj",
                                                    "src/Yukiori.Formats/Yukiori.Formats.csproj",
@@ -4056,8 +4056,8 @@
                                                     "GUI"
                                                 ],
                       "kind":  "csharp",
-                      "bytes":  831,
-                      "sha256":  "2017ee1a0da1d085e4b69c1e63e66cb8b9a7cf2ffd57f7806db3acc3bd618a16",
+                      "bytes":  999,
+                      "sha256":  "85843198377f85735d9f3e1d722731315205a61b151fd06e07f8c1c5d87dd0e9",
                       "verificationStatus":  "source-hash-recorded; see-current-stage-for-tested-scope"
                   },
                   {
@@ -9307,6 +9307,97 @@
                       "kind":  "project",
                       "bytes":  482,
                       "sha256":  "2667149fdc9cd6bf65a2759f8ef082d2a1b6170fc193c8180398279d1f0bda5b",
+                      "verificationStatus":  "evidence-is-scoped-see-current-stage"
+                  },
+                  {
+                      "path":  "src/Yukiori.Plugins/Isolation/IsolatedPluginSession.cs",
+                      "project":  "Yukiori.Plugins",
+                      "role":  "product",
+                      "productModule":  "插件加载器",
+                      "relatedProductModules":  [
+                                                    "插件加载器"
+                                                ],
+                      "kind":  "csharp",
+                      "bytes":  39409,
+                      "sha256":  "c9e146448ee7cc4f0eba48463023e4405ca692ca03797859f1626a09aabb90a4",
+                      "verificationStatus":  "evidence-is-scoped-see-current-stage"
+                  },
+                  {
+                      "path":  "src/Yukiori.Plugins/Isolation/IsolatedPluginSupervisor.cs",
+                      "project":  "Yukiori.Plugins",
+                      "role":  "product",
+                      "productModule":  "插件加载器",
+                      "relatedProductModules":  [
+                                                    "插件加载器"
+                                                ],
+                      "kind":  "csharp",
+                      "bytes":  28470,
+                      "sha256":  "d42e5d2a515de76f334eaafd5186d4093b86aa1d9bf535362116937d217466f7",
+                      "verificationStatus":  "evidence-is-scoped-see-current-stage"
+                  },
+                  {
+                      "path":  "src/Yukiori.Plugins/Isolation/IsolatedPluginWorkerHost.cs",
+                      "project":  "Yukiori.Plugins",
+                      "role":  "product",
+                      "productModule":  "插件加载器",
+                      "relatedProductModules":  [
+                                                    "插件加载器"
+                                                ],
+                      "kind":  "csharp",
+                      "bytes":  30682,
+                      "sha256":  "1996c240d5daf448cdfe6fdd6705685c19a0824109ba62171f9d18beffe71656",
+                      "verificationStatus":  "evidence-is-scoped-see-current-stage"
+                  },
+                  {
+                      "path":  "src/Yukiori.Plugins/Isolation/PluginExecutionPolicy.cs",
+                      "project":  "Yukiori.Plugins",
+                      "role":  "product",
+                      "productModule":  "插件加载器",
+                      "relatedProductModules":  [
+                                                    "插件加载器"
+                                                ],
+                      "kind":  "csharp",
+                      "bytes":  10473,
+                      "sha256":  "afbc42a0c131c187a30e310da41f0270d4633da6b55131360b5dc5f24b3c225e",
+                      "verificationStatus":  "evidence-is-scoped-see-current-stage"
+                  },
+                  {
+                      "path":  "src/Yukiori.Plugins/Isolation/PluginIpcChannel.cs",
+                      "project":  "Yukiori.Plugins",
+                      "role":  "product",
+                      "productModule":  "插件加载器",
+                      "relatedProductModules":  [
+                                                    "插件加载器"
+                                                ],
+                      "kind":  "csharp",
+                      "bytes":  7426,
+                      "sha256":  "4ea68c1266ea9a4ea7537e7cb42925ddaa802531d0cc9d7a74e102d26e34739d",
+                      "verificationStatus":  "evidence-is-scoped-see-current-stage"
+                  },
+                  {
+                      "path":  "src/Yukiori.Plugins/Isolation/PluginIpcProtocol.cs",
+                      "project":  "Yukiori.Plugins",
+                      "role":  "product",
+                      "productModule":  "插件加载器",
+                      "relatedProductModules":  [
+                                                    "插件加载器"
+                                                ],
+                      "kind":  "csharp",
+                      "bytes":  14457,
+                      "sha256":  "22776011c3b47f65fef1f4c033765cf62547abe7385eb167eec423537405744b",
+                      "verificationStatus":  "evidence-is-scoped-see-current-stage"
+                  },
+                  {
+                      "path":  "src/Yukiori.Plugins/Isolation/WindowsJobObjectGuard.cs",
+                      "project":  "Yukiori.Plugins",
+                      "role":  "product",
+                      "productModule":  "插件加载器",
+                      "relatedProductModules":  [
+                                                    "插件加载器"
+                                                ],
+                      "kind":  "csharp",
+                      "bytes":  6454,
+                      "sha256":  "d74fb28ec4fe25032bad67ce999fecb690636dcce9ccdec2d387657932661b03",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
@@ -21697,6 +21788,21 @@
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
+                      "path":  "tests/Mda.Plugins.E2E.Tests/Tier1/T1_F18_OutOfProcessIsolationTests.cs",
+                      "project":  "Mda.Plugins.E2E.Tests",
+                      "role":  "test",
+                      "productModule":  null,
+                      "relatedProductModules":  [
+                                                    "插件加载器",
+                                                    "现代渲染引擎",
+                                                    "GUI"
+                                                ],
+                      "kind":  "csharp",
+                      "bytes":  22823,
+                      "sha256":  "1c51329c8d4e399a2af120d2e62d9eb2b0c573a266d226c09330dd6b7697609a",
+                      "verificationStatus":  "evidence-is-scoped-see-current-stage"
+                  },
+                  {
                       "path":  "tests/Mda.Plugins.E2E.Tests/Tier2/T2_F01_ContractsNegativeTests.cs",
                       "project":  "Mda.Plugins.E2E.Tests",
                       "role":  "test",
@@ -21934,6 +22040,21 @@
                       "kind":  "csharp",
                       "bytes":  71967,
                       "sha256":  "490acf66bc83fdd08ac30ee49ad21cfb358ca6b84653e5408be0ff9f2132ef72",
+                      "verificationStatus":  "evidence-is-scoped-see-current-stage"
+                  },
+                  {
+                      "path":  "tests/Mda.Plugins.E2E.Tests/Tier2/T2_F18_OutOfProcessIsolationNegativeTests.cs",
+                      "project":  "Mda.Plugins.E2E.Tests",
+                      "role":  "test",
+                      "productModule":  null,
+                      "relatedProductModules":  [
+                                                    "插件加载器",
+                                                    "现代渲染引擎",
+                                                    "GUI"
+                                                ],
+                      "kind":  "csharp",
+                      "bytes":  27144,
+                      "sha256":  "ecf75b854d523b91a1506ca300bf34a811065e11a07b128ad8d8d33235125060",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
@@ -25533,6 +25654,19 @@
                       "kind":  "csharp",
                       "bytes":  22882,
                       "sha256":  "6380965fe0cc763b04ea2689c85e7c950faf827f696702b8780a710a4a7e1eab",
+                      "verificationStatus":  "evidence-is-scoped-see-current-stage"
+                  },
+                  {
+                      "path":  "tests/Yukiori.Plugins.Tests/IsolatedPluginProtocolAndStateMachineTests.cs",
+                      "project":  "Yukiori.Plugins.Tests",
+                      "role":  "test",
+                      "productModule":  null,
+                      "relatedProductModules":  [
+                                                    "插件加载器"
+                                                ],
+                      "kind":  "csharp",
+                      "bytes":  15045,
+                      "sha256":  "e403c51487e2a68049b6ecd9ac48fda6c15969059a47cc55bc4f25ef16ca136f",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {

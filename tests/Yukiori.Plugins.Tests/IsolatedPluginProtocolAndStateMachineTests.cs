@@ -1,0 +1,298 @@
+// Copyright (c) 2026 luochen Yukitsune.
+// SPDX-License-Identifier: MPL-2.0
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+using System.Buffers.Binary;
+using System.Diagnostics;
+using System.Reflection;
+using System.Text;
+using Yukiori.Plugins.Contracts;
+using Yukiori.Plugins.Isolation;
+using Xunit;
+
+namespace Yukiori.Plugins.Tests;
+
+public sealed class IsolatedPluginProtocolAndStateMachineTests
+{
+    private static CancellationToken Token => TestContext.Current.CancellationToken;
+
+    [Fact(Timeout = 15_000)]
+    public async Task Protocol_roundtrips_all_v1_envelopes_and_localized_payloads()
+    {
+        var selection = new WorkspaceSelectionSummary(
+            Guid.Parse("11111111-2222-3333-4444-555555555555"),
+            "ModelA",
+            [1, 5, 9],
+            3,
+            2,
+            [Guid.Parse("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee")],
+            42);
+
+        var startResp = new StartPluginResponsePayload(
+            true,
+            null,
+            [
+                new PluginCommandDescriptorDto(
+                    "probe",
+                    PluginLocalizedTextDto.FromLocalizedText(LocalizedText.From("Probe", zhCn: "探针", en: "Probe", ja: "プローブ")),
+                    PluginLocalizedTextDto.FromLocalizedText(LocalizedText.From("Desc", zhCn: "说明")))
+            ]);
+
+        var envelopes = new[]
+        {
+            PluginIpcProtocol.CreateEnvelope(PluginIpcMessageKind.HelloRequest, "req-1", new HelloRequestPayload("secret-token", 1234)),
+            PluginIpcProtocol.CreateEnvelope(PluginIpcMessageKind.HelloResponse, "req-1", new HelloResponsePayload(true, 5678, 1, null)),
+            PluginIpcProtocol.CreateEnvelope(PluginIpcMessageKind.StartPluginRequest, "req-2", new StartPluginRequestPayload("demo.cmd", "/tmp/demo", new string('A', 64), "1.0.0", 3, "zh-CN", [PluginCapabilities.EditorCommands])),
+            PluginIpcProtocol.CreateEnvelope(PluginIpcMessageKind.StartPluginResponse, "req-2", startResp),
+            PluginIpcProtocol.CreateEnvelope(PluginIpcMessageKind.ExecuteCommandRequest, "req-3", new ExecuteCommandRequestPayload("probe", "zh-CN", WorkspaceSelectionDto.FromSummary(selection), new Dictionary<string, string> { ["k"] = "v" })),
+            PluginIpcProtocol.CreateEnvelope(PluginIpcMessageKind.ExecuteCommandResponse, "req-3", new ExecuteCommandResponsePayload(true, "ok-msg")),
+            PluginIpcProtocol.CreateEnvelope(PluginIpcMessageKind.CancelRequest, "req-4", new CancelRequestPayload("req-3")),
+            PluginIpcProtocol.CreateEnvelope(PluginIpcMessageKind.StopPluginRequest, "req-5", new StopPluginRequestPayload("demo.cmd")),
+            PluginIpcProtocol.CreateEnvelope(PluginIpcMessageKind.StopPluginResponse, "req-5", new StopPluginResponsePayload(true, null)),
+            PluginIpcProtocol.CreateEnvelope(PluginIpcMessageKind.ShutdownRequest, "req-6", new ShutdownRequestPayload("done")),
+            PluginIpcProtocol.CreateEnvelope(PluginIpcMessageKind.ShutdownResponse, "req-6", new ShutdownResponsePayload(true)),
+            PluginIpcProtocol.CreateEnvelope(PluginIpcMessageKind.LogNotification, "log-1", LogNotificationPayload.FromLogEntry(new PluginLogEntry("demo.cmd", PluginLogLevel.Warning, "hello", null, null, DateTimeOffset.UtcNow))),
+            PluginIpcProtocol.CreateEnvelope(PluginIpcMessageKind.ErrorResponse, "req-7", new ErrorResponsePayload("bad", "invalid"))
+        };
+
+        using var ms = new MemoryStream();
+        foreach (var env in envelopes)
+            await PluginIpcProtocol.WriteFrameAsync(ms, env, Token);
+
+        ms.Position = 0;
+        using var singleByteStream = new SingleByteReadStream(ms);
+        for (int i = 0; i < envelopes.Length; i++)
+        {
+            var decoded = await PluginIpcProtocol.ReadFrameAsync(singleByteStream, Token);
+            Assert.NotNull(decoded);
+            Assert.Equal(PluginIpcProtocol.ProtocolVersion, decoded!.Version);
+            Assert.Equal(envelopes[i].RequestId, decoded.RequestId);
+            Assert.Equal(envelopes[i].Kind, decoded.Kind);
+
+            if (decoded.Kind == PluginIpcMessageKind.StartPluginResponse)
+            {
+                var payload = PluginIpcProtocol.DeserializePayload<StartPluginResponsePayload>(decoded);
+                var cmd = Assert.Single(payload.Commands);
+                Assert.Equal("探针", cmd.Title.ToLocalizedText().Resolve("zh-CN"));
+                Assert.Equal("プローブ", cmd.Title.ToLocalizedText().Resolve("ja"));
+            }
+            else if (decoded.Kind == PluginIpcMessageKind.ExecuteCommandRequest)
+            {
+                var payload = PluginIpcProtocol.DeserializePayload<ExecuteCommandRequestPayload>(decoded);
+                var roundTripped = payload.Selection.ToSummary();
+                Assert.Equal(selection.SelectedObjectId, roundTripped.SelectedObjectId);
+                Assert.Equal(selection.CurrentFrame, roundTripped.CurrentFrame);
+                Assert.Equal(selection.SelectedBoneIndices, roundTripped.SelectedBoneIndices);
+            }
+        }
+
+        // Clean EOF at frame boundary returns null.
+        Assert.Null(await PluginIpcProtocol.ReadFrameAsync(singleByteStream, Token));
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(-1)]
+    [InlineData(PluginIpcProtocol.MaxFrameBytes + 1)]
+    public async Task Protocol_rejects_non_positive_or_oversized_length_prefix_without_overallocating(int declaredLength)
+    {
+        byte[] headerOnly = new byte[PluginIpcProtocol.LengthPrefixBytes];
+        BinaryPrimitives.WriteInt32LittleEndian(headerOnly, declaredLength);
+
+        using var ms = new MemoryStream(headerOnly);
+        await Assert.ThrowsAsync<InvalidDataException>(() => PluginIpcProtocol.ReadFrameAsync(ms, Token));
+    }
+
+    [Fact(Timeout = 15_000)]
+    public async Task Protocol_rejects_oversized_write_mismatched_version_and_truncated_stream()
+    {
+        var oversized = PluginIpcProtocol.CreateEnvelope(
+            PluginIpcMessageKind.ExecuteCommandResponse,
+            "req-big",
+            new ExecuteCommandResponsePayload(true, new string('x', 8192)));
+
+        using var writeStream = new MemoryStream();
+        await Assert.ThrowsAsync<InvalidDataException>(() =>
+            PluginIpcProtocol.WriteFrameAsync(writeStream, oversized, Token, maxFrameBytes: 4096));
+
+        byte[] badVersionPayload = Encoding.UTF8.GetBytes("""{"version":2,"requestId":"r1","kind":"shutdownResponse"}""");
+        byte[] badVersionFrame = new byte[4 + badVersionPayload.Length];
+        BinaryPrimitives.WriteInt32LittleEndian(badVersionFrame, badVersionPayload.Length);
+        badVersionPayload.CopyTo(badVersionFrame.AsSpan(4));
+        Assert.Throws<InvalidDataException>(() => PluginIpcProtocol.DecodeFrame(badVersionFrame));
+
+        byte[] truncated = new byte[4 + 5];
+        BinaryPrimitives.WriteInt32LittleEndian(truncated, 32);
+        using var truncatedStream = new MemoryStream(truncated);
+        await Assert.ThrowsAsync<EndOfStreamException>(() => PluginIpcProtocol.ReadFrameAsync(truncatedStream, Token));
+    }
+
+    [Fact(Timeout = 15_000)]
+    public void Policy_declares_honest_non_os_security_boundary_and_uses_no_sandbox_naming()
+    {
+        var policy = PluginExecutionPolicy.OutOfProcessDefault;
+        policy.Validate();
+
+        Assert.Equal(PluginExecutionMode.OutOfProcess, policy.Mode);
+        Assert.True(policy.SecurityBoundary.ProvidesProcessFaultIsolation);
+        Assert.False(policy.SecurityBoundary.ProvidesOsSecurityBoundary);
+        Assert.True(policy.SecurityBoundary.SharesHostUserIdentity);
+        Assert.False(policy.SecurityBoundary.EnforcesFilesystemRestriction);
+        Assert.False(policy.SecurityBoundary.EnforcesNetworkRestriction);
+        Assert.True(policy.SecurityBoundary.UsesCurrentUserPipeAcl);
+        Assert.True(policy.IsCapabilitySupported(PluginCapabilities.EditorCommands));
+        Assert.False(policy.IsCapabilitySupported(PluginCapabilities.RenderingStyles));
+
+        var dishonest = policy with
+        {
+            SecurityBoundary = policy.SecurityBoundary with { ProvidesOsSecurityBoundary = true }
+        };
+        Assert.Throws<InvalidOperationException>(() => dishonest.Validate());
+
+        var badTimeout = policy with { CommandTimeout = TimeSpan.Zero };
+        Assert.Throws<ArgumentOutOfRangeException>(() => badTimeout.Validate());
+
+        var isolationTypes = typeof(PluginExecutionPolicy).Assembly
+            .GetTypes()
+            .Where(t => string.Equals(t.Namespace, "Yukiori.Plugins.Isolation", StringComparison.Ordinal))
+            .ToArray();
+        Assert.NotEmpty(isolationTypes);
+
+        foreach (var type in isolationTypes)
+        {
+            Assert.DoesNotContain("Sandbox", type.Name, StringComparison.OrdinalIgnoreCase);
+            foreach (var member in type.GetMembers(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.Static | BindingFlags.DeclaredOnly))
+                Assert.DoesNotContain("Sandbox", member.Name, StringComparison.OrdinalIgnoreCase);
+        }
+    }
+
+    [Fact(Timeout = 15_000)]
+    public void Session_state_machine_enforces_valid_and_invalid_transitions()
+    {
+        var happy = new IsolatedPluginSessionStateMachine();
+        Assert.Equal(IsolatedPluginSessionState.Created, happy.Current);
+        happy.TransitionTo(IsolatedPluginSessionState.Starting);
+        happy.TransitionTo(IsolatedPluginSessionState.Running);
+        happy.TransitionTo(IsolatedPluginSessionState.Stopping);
+        happy.TransitionTo(IsolatedPluginSessionState.Stopped);
+        happy.TransitionTo(IsolatedPluginSessionState.Disposed);
+        Assert.Throws<InvalidOperationException>(() => happy.TransitionTo(IsolatedPluginSessionState.Starting));
+
+        var faultPath = new IsolatedPluginSessionStateMachine();
+        Assert.Throws<InvalidOperationException>(() => faultPath.TransitionTo(IsolatedPluginSessionState.Running));
+        faultPath.TransitionTo(IsolatedPluginSessionState.Starting);
+        faultPath.TransitionTo(IsolatedPluginSessionState.Faulted);
+        Assert.Throws<InvalidOperationException>(() => faultPath.TransitionTo(IsolatedPluginSessionState.Running));
+        faultPath.TransitionTo(IsolatedPluginSessionState.Disposed);
+    }
+
+    [Fact(Timeout = 15_000)]
+    public void Bounded_stderr_buffer_caps_at_16KiB_and_preserves_valid_utf8()
+    {
+        var buffer = new BoundedStderrBuffer(PluginExecutionPolicy.DefaultMaxStderrBytes);
+        Assert.Equal(16 * 1024, buffer.MaxBytes);
+
+        // Append > 32 KiB of 3-byte UTF-8 CJK characters to verify cap and multi-byte boundary safety.
+        string chunk = new('界', 4000); // 12,000 bytes per chunk
+        buffer.AppendText(chunk);
+        buffer.AppendText(chunk);
+        buffer.AppendText(chunk);
+
+        Assert.True(buffer.WasTruncated);
+        Assert.Equal(36_000, buffer.TotalBytesReceived);
+        Assert.Equal(16 * 1024, buffer.StoredBytes);
+
+        string text = buffer.GetText();
+        int utf8Bytes = Encoding.UTF8.GetByteCount(text);
+        Assert.True(utf8Bytes <= 16 * 1024, $"Expected <= 16384 UTF-8 bytes, got {utf8Bytes}.");
+        Assert.DoesNotContain('\uFFFD', text);
+    }
+
+    [Fact(Timeout = 15_000)]
+    public async Task CurrentUserOnly_named_pipe_channel_and_worker_auth_rejection()
+    {
+        string pipeName = PluginIpcChannel.CreateUniquePipeName("test-auth");
+        await using var server = PluginIpcChannel.CreateServer(pipeName);
+        Assert.True(server.UsesCurrentUserOnlyAcl);
+
+        var workerTask = IsolatedPluginWorkerHost.RunNamedPipeAsync(
+            pipeName,
+            expectedAuthToken: "expected-secret-token",
+            expectedEnvDigest: null,
+            Token);
+
+        await server.WaitForConnectionAsync(TimeSpan.FromSeconds(5), Token);
+
+        // Send a wrong token and confirm rejection with non-zero exit code.
+        await server.SendAsync(
+            PluginIpcProtocol.CreateEnvelope(
+                PluginIpcMessageKind.HelloRequest,
+                "hello-1",
+                new HelloRequestPayload("wrong-token", Environment.ProcessId)),
+            Token);
+
+        var reply = await server.ReceiveAsync(Token);
+        Assert.NotNull(reply);
+        Assert.Equal(PluginIpcMessageKind.HelloResponse, reply!.Kind);
+        var helloResp = PluginIpcProtocol.DeserializePayload<HelloResponsePayload>(reply);
+        Assert.False(helloResp.Accepted);
+        Assert.Contains("mismatch", helloResp.Error, StringComparison.OrdinalIgnoreCase);
+
+        int workerExitCode = await workerTask;
+        Assert.Equal(IsolatedPluginWorkerHost.ExitCodeAuthenticationFailed, workerExitCode);
+    }
+
+    [Fact(Timeout = 15_000)]
+    public void Windows_job_object_guard_initializes_with_kill_on_job_close_and_terminates_assigned_process()
+    {
+        if (!WindowsJobObjectGuard.IsSupported)
+            return;
+
+        using var guard = WindowsJobObjectGuard.TryCreate(out string? createDiag);
+        Assert.Null(createDiag);
+        Assert.NotNull(guard);
+        Assert.True(guard!.IsActive);
+
+        using var proc = Process.Start(new ProcessStartInfo
+        {
+            FileName = "cmd.exe",
+            Arguments = "/c ping -n 30 127.0.0.1 >nul",
+            UseShellExecute = false,
+            CreateNoWindow = true
+        });
+        Assert.NotNull(proc);
+        try
+        {
+            Assert.True(guard.TryAssignProcess(proc!, out string? assignDiag), assignDiag);
+            guard.Dispose();
+            Assert.False(guard.IsActive);
+            Assert.True(proc!.WaitForExit(5000), "Expected KILL_ON_JOB_CLOSE to terminate assigned process when job handle closed.");
+        }
+        finally
+        {
+            if (!proc!.HasExited)
+                proc.Kill(entireProcessTree: true);
+        }
+    }
+
+    private sealed class SingleByteReadStream(Stream inner) : Stream
+    {
+        public override bool CanRead => inner.CanRead;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => inner.Length;
+        public override long Position { get => inner.Position; set => throw new NotSupportedException(); }
+        public override void Flush() => inner.Flush();
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+
+        public override int Read(byte[] buffer, int offset, int count) =>
+            inner.Read(buffer, offset, Math.Min(count, 1));
+
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default) =>
+            inner.ReadAsync(buffer.Length > 1 ? buffer[..1] : buffer, cancellationToken);
+    }
+}
