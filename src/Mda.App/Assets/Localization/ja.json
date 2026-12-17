@@ -2287,5 +2287,7 @@
   "Mda.Text.Context.Lighting.Global.RegeneratePhysicalStageLights": "物理ステージ頂灯を再生成",
   "Mda.Text.Context.Lighting.Global.RegeneratePhysicalStageLightsHint": "以前自動生成された物理ステージ頂灯（手動ライトは保持）を置き換え、現在のステージ形状と注視点から再配置します。",
   "Mda.Text.Context.Lighting.Global.RegeneratedPhysicalStageLightsStatus": "{0} 灯の物理ステージ頂灯を再生成しました。",
-  "Mda.Text.Context.Lighting.Global.RegeneratedPhysicalStageLightsNone": "物理ステージ頂灯を生成できませんでした（ライト上限またはステージ形状を確認してください）。"
+  "Mda.Text.Context.Lighting.Global.RegeneratedPhysicalStageLightsNone": "物理ステージ頂灯を生成できませんでした（ライト上限またはステージ形状を確認してください）。",
+  "Mda.Text.Vpd.EncodingTitle": "VPD ファイルの文字コードを選択",
+  "Mda.Text.Vpd.EncodingPrompt": "文字コードによってポーズの各項目とボーンやモーフの対応が変わります。一致した数と例を確認して選択してください。\nUTF-8：ボーン {0} 件、モーフ {1} 件。{2}\nCP932：ボーン {3} 件、モーフ {4} 件。{5}"
 }

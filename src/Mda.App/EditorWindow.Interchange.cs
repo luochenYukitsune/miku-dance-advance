@@ -104,6 +104,15 @@ public partial class EditorWindow
         shell.StopPlayback();
         shell.SynchronizePendingScrub();
         if (!await CheckPoseDraftsAsync()) return false;
+        var session = shell.Workspace.Session;
+        var actor = shell.Workspace.Motions.SingleOrDefault(item => item.ObjectId == selected.ObjectId);
+        if (session is null || actor is null) return false;
+        uint frame = (uint)shell.CurrentFrame;
+        bool IsCurrent() => ReferenceEquals(_shell, shell) && ReferenceEquals(session, shell.Workspace.Session)
+            && frame == (uint)shell.CurrentFrame && shell.Browser.SelectedModel is { } current
+            && current.ObjectId == selected.ObjectId && ReferenceEquals(current.PmxModel, selected.PmxModel)
+            && ReferenceEquals(actor.Motion, shell.Workspace.Motions.SingleOrDefault(item => item.ObjectId == actor.ObjectId)?.Motion);
+        if (!IsCurrent()) return false;
         string? path = requestedPath;
         if (path is null)
         {
@@ -111,30 +120,43 @@ public partial class EditorWindow
                 FileTypeFilter = [new("VPD") { Patterns = ["*.vpd"] }] });
             path = files.FirstOrDefault()?.TryGetLocalPath();
         }
-        if (path is null) return false;
+        if (path is null || !IsCurrent()) return false;
         bool committed = false;
         try
         {
-            var actor = shell.Workspace.Motions.Single(value => value.ObjectId == selected.ObjectId);
-            var session = shell.Workspace.Session;
-            uint frame = (uint)shell.CurrentFrame;
             await ExecuteAsync(Text("正在载入动作…"), async token =>
             {
-                var records = await Task.Run(() => EditorProjectInterchange.PrepareVpd(path, selected.PmxModel, frame, token: token), token);
+                var prepared = await Task.Run(() => EditorVpdImport.Prepare(path, selected.PmxModel, frame, token), token);
+                token.ThrowIfCancellationRequested();
+                if (!IsCurrent()) { shell.MarkOperationCancelled(); return; }
+                var records = await ChoosePoseEncodingAsync(prepared);
+                token.ThrowIfCancellationRequested();
+                if (records is null || !IsCurrent()) { shell.MarkOperationCancelled(); return; }
                 var staged = new MotionEditor(actor.Motion); var plan = staged.PrepareRegister(records);
                 if (plan.Conflicts.Count != 0 && !await EditorDialogs.ConfirmAsync(this, "覆盖关键帧",
                     Format("目标位置已有 {0} 个关键帧。覆盖后可以撤销。", plan.Conflicts.Count), Text("覆盖")))
                 { shell.MarkOperationCancelled(); return; }
                 token.ThrowIfCancellationRequested();
-                if (!ReferenceEquals(session, shell.Workspace.Session) || frame != (uint)shell.CurrentFrame
-                    || !ReferenceEquals(actor.Motion, shell.Workspace.Motions.Single(item => item.ObjectId == selected.ObjectId).Motion))
-                { shell.MarkOperationCancelled(); return; }
+                if (!IsCurrent()) { shell.MarkOperationCancelled(); return; }
                 staged.Apply(plan, confirmOverwrite: true); shell.Workspace.CommitMotion(actor.ObjectId, staged.ExportMotion());
                 committed = true;
             });
         }
         catch (Exception error) { await ShowErrorAsync(error); }
         return committed;
+    }
+
+    private async Task<VmdMotion?> ChoosePoseEncodingAsync(EditorVpdImport prepared)
+    {
+        if (prepared.Alternative is not { } cp932) return prepared.Automatic;
+        var utf8 = prepared.Automatic;
+        string message = Format("Mda.Text.Vpd.EncodingPrompt",
+            utf8?.BoneKeyframes.Count ?? 0, utf8?.MorphKeyframes.Count ?? 0, prepared.Utf8Example ?? "—",
+            cp932.BoneKeyframes.Count, cp932.MorphKeyframes.Count, prepared.Cp932Example ?? "—");
+        int choice = await EditorDialogs.ChooseAsync(this, Text("Mda.Text.Vpd.EncodingTitle"), message,
+            utf8 is null ? [Text("取消"), "CP932"] : [Text("取消"), "UTF-8", "CP932"]);
+        if (choice == 1) return utf8 ?? cp932;
+        return choice == 2 && utf8 is not null ? cp932 : null;
     }
 
     private async void ImportSceneMotion(object? sender, RoutedEventArgs args)

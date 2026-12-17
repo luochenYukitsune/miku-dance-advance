@@ -367,21 +367,24 @@ public static class EditorProjectInterchange
     }
 
     internal static byte[] ReadPmmImportBytes(string path, long maximumBytes, CancellationToken token)
+        => ReadImportBytes(path, maximumBytes, token, "PMM");
+
+    internal static byte[] ReadImportBytes(string path, long maximumBytes, CancellationToken token, string format)
     {
         if (maximumBytes is < 1 or > int.MaxValue) throw new ArgumentOutOfRangeException(nameof(maximumBytes));
         token.ThrowIfCancellationRequested();
         using var input = File.OpenRead(path);
-        if (input.Length > maximumBytes) throw new InvalidDataException("PMM import resource exceeds its byte limit: " + path);
+        if (input.Length > maximumBytes) throw new InvalidDataException(format + " import resource exceeds its byte limit: " + path);
         var bytes = new byte[checked((int)input.Length)];
         int offset = 0;
         while (offset < bytes.Length)
         {
             token.ThrowIfCancellationRequested();
             int count = input.Read(bytes, offset, Math.Min(16 * 1024, bytes.Length - offset));
-            if (count == 0) throw new EndOfStreamException("PMM import resource changed while freezing its original bytes.");
+            if (count == 0) throw new EndOfStreamException(format + " import resource changed while freezing its original bytes.");
             offset += count;
         }
-        if (input.ReadByte() != -1) throw new InvalidDataException("PMM import resource changed while freezing its original bytes.");
+        if (input.ReadByte() != -1) throw new InvalidDataException(format + " import resource changed while freezing its original bytes.");
         token.ThrowIfCancellationRequested();
         return bytes;
     }

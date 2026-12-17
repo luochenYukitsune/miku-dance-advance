@@ -2287,5 +2287,7 @@
   "Mda.Text.Context.Lighting.Global.RegeneratePhysicalStageLights": "Regenerate Stage Area Lights",
   "Mda.Text.Context.Lighting.Global.RegeneratePhysicalStageLightsHint": "Replaces previously auto-generated physical stage area lights (preserving manual lights) based on the current stage geometry and focus.",
   "Mda.Text.Context.Lighting.Global.RegeneratedPhysicalStageLightsStatus": "Regenerated {0} physical stage area light(s).",
-  "Mda.Text.Context.Lighting.Global.RegeneratedPhysicalStageLightsNone": "No physical stage area lights were created (check light capacity or stage geometry)."
+  "Mda.Text.Context.Lighting.Global.RegeneratedPhysicalStageLightsNone": "No physical stage area lights were created (check light capacity or stage geometry).",
+  "Mda.Text.Vpd.EncodingTitle": "Choose VPD file encoding",
+  "Mda.Text.Vpd.EncodingPrompt": "The encoding changes how pose records map to bones or morphs. Check the match counts and examples before choosing.\nUTF-8 matches {0} bones and {1} morphs. {2}\nCP932 matches {3} bones and {4} morphs. {5}"
 }
