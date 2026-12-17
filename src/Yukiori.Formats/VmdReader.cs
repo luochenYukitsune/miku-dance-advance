@@ -1,6 +1,10 @@
 // Ported from saba (https://github.com/benikabocha/saba) @ 29b8efa8b31c8e746f9a88020fb0ad9dcdcf3332, MIT License, Copyright (c) 2016-2017 benikabocha
 // VMDFile.cpp/.h section ordering and record layouts. This port validates input,
 // preserves raw records, and reports non-playback sections explicitly.
+// -----------------------------------------------------------------------------
+// Local MDA/Yukiori original additions and adaptations:
+// Copyright (c) 2026 luochen Yukitsune. SPDX-License-Identifier: MPL-2.0
+// (Subject to the retained upstream license and copyright terms above.)
 
 using System.Buffers.Binary;
 using System.Numerics;

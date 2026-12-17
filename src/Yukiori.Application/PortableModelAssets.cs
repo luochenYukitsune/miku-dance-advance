@@ -1,3 +1,9 @@
+// Copyright (c) 2026 luochen Yukitsune.
+// SPDX-License-Identifier: MPL-2.0
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 // Texture resolution reference: Saba PMXModel.cpp:494-549 / PMDModel.cpp:349-429,
 // @29b8efa8b31c8e746f9a88020fb0ad9dcdcf3332, MIT (c) 2016-2017 benikabocha.
 using System.Globalization;

@@ -1,3 +1,9 @@
+// Copyright (c) 2026 luochen Yukitsune.
+// SPDX-License-Identifier: MPL-2.0
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 // Managed PMX 2.1 impulse sampler. Field layout follows Saba PMXFile.h
 // @29b8efa8b31c8e746f9a88020fb0ad9dcdcf3332 (MIT; third_party/saba/LICENCE.txt).
 using System.Collections.ObjectModel;

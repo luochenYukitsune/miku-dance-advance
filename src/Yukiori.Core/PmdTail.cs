@@ -1,5 +1,9 @@
 // PMD layout reference: saba @29b8efa8b31c8e746f9a88020fb0ad9dcdcf3332,
 // PMDFile.h/cpp, Copyright (c) 2016-2017 benikabocha, MIT License.
+// -----------------------------------------------------------------------------
+// Local MDA/Yukiori original additions and adaptations:
+// Copyright (c) 2026 luochen Yukitsune. SPDX-License-Identifier: MPL-2.0
+// (Subject to the retained upstream license and copyright terms above.)
 using System.Numerics;
 using System.Text;
 

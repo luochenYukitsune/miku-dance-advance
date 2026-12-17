@@ -7,6 +7,10 @@
 //     what saba's PMXModel does at skinning time;
 //   * saba's QDEF weight read indexes weights[4] (out of bounds); this port
 //     reads the four QDEF weights defined by the PMX format.
+// -----------------------------------------------------------------------------
+// Local MDA/Yukiori original additions and adaptations:
+// Copyright (c) 2026 luochen Yukitsune. SPDX-License-Identifier: MPL-2.0
+// (Subject to the retained upstream license and copyright terms above.)
 
 using System.Buffers.Binary;
 using System.Numerics;

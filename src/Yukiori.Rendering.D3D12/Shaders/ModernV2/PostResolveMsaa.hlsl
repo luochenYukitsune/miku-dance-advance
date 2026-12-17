@@ -1,3 +1,9 @@
+// Copyright (c) 2026 luochen Yukitsune.
+// SPDX-License-Identifier: MPL-2.0
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 #include "Common.hlsli"
 
 // Real MSAA (2x/4x/8x) linear HDR + closest-depth G-Buffer & Depth resolve pass (SM6.0+ Global Root Signature 1.1).

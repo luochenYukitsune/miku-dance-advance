@@ -2,6 +2,10 @@
 // Source: third_party/mmeffect/src/mmeffect/emm_manager.{cpp,h}, commit
 // bfb6297aa63a37770efcd3f7a599de5dd39be12b. See LICENSE.MikuDanceStudio.txt.
 // This is a third-party reconstruction contract, not a claim of original MME equivalence.
+// -----------------------------------------------------------------------------
+// Local MDA/Yukiori original additions and adaptations:
+// Copyright (c) 2026 luochen Yukitsune. SPDX-License-Identifier: MPL-2.0
+// (Subject to the retained upstream license and copyright terms above.)
 using System.Globalization;
 using System.Text;
 using System.Text.RegularExpressions;

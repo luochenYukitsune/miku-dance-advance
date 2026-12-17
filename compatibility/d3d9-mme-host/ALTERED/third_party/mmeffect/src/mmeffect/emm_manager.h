@@ -1,3 +1,10 @@
+// Upstream origin: jstzwj/MikuDanceStudio @ bfb6297aa63a37770efcd3f7a599de5dd39be12b
+// Retained license: MIT (LICENSE.MikuDanceStudio.txt)
+// -----------------------------------------------------------------------------
+// Local MDA/Yukiori original additions and adaptations:
+// Copyright (c) 2026 luochen Yukitsune. SPDX-License-Identifier: MPL-2.0
+// (Subject to the retained upstream license and copyright terms above.)
+
 // ALTERED emm518: share legacy parsed EMM application with explicit current-registry
 // identities and caller-frozen root decisions. Upstream MIT notices retained.
 // emm_manager.h - the EMM/EMD effect-mapping manager of MMEffect.dll.

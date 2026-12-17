@@ -1,4 +1,10 @@
-﻿#pragma once
+﻿// Copyright (c) 2026 luochen Yukitsune.
+// SPDX-License-Identifier: MPL-2.0
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+#pragma once
 #include <array>
 // Project-owned parser extracted from visual225/frame_packet.hpp. This version
 // parses borrowed frozen byte spans; no file paths or user assets are loaded.

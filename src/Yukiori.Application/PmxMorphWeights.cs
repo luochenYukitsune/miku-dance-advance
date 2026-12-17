@@ -3,6 +3,10 @@
 // Full license: third_party/saba/LICENCE.txt. Local adaptation validates the graph, traverses
 // iteratively and bounds expansion. Flip morph selection is independently implemented
 // from the public PMX 2.1 discrete-slot specification without incorporating external source.
+// -----------------------------------------------------------------------------
+// Local MDA/Yukiori original additions and adaptations:
+// Copyright (c) 2026 luochen Yukitsune. SPDX-License-Identifier: MPL-2.0
+// (Subject to the retained upstream license and copyright terms above.)
 using Yukiori.Formats;
 
 namespace Yukiori.Application;

@@ -5,8 +5,8 @@
   "files": [
     {
       "path": "ALTERED/third_party/mmeffect/include/mda_mme_bridge_v1.h",
-      "bytes": 6890,
-      "sha256": "44b96d097da5bc77d7da6b69c7f5a6f82d4537e552de319379b6ab87044b9fb8",
+      "bytes": 7324,
+      "sha256": "19b6800a827264d29d4e60f6f2eec5a27eab231df3d7f9331e6bbab003dd5fa7",
       "category": "project-owned-bridge",
       "origin": {
         "researchRecord": "native212"
@@ -17,8 +17,8 @@
     },
     {
       "path": "ALTERED/third_party/mmeffect/src/mda_mme_bridge_v1.cpp",
-      "bytes": 7370,
-      "sha256": "3dd82064e099a93d683a40ea0ab61c207e3ea09e4f4ece6e1fe0eb22a5d74ca6",
+      "bytes": 7804,
+      "sha256": "c139769605f85803fa7cbdb4b92b60a0a9140dbdd80c6cfeda64fe39d968174c",
       "category": "project-owned-bridge",
       "origin": {
         "researchRecord": "native212"
@@ -29,8 +29,8 @@
     },
     {
       "path": "ALTERED/third_party/mmeffect/src/mme_host.cpp",
-      "bytes": 36217,
-      "sha256": "657f250a348f85b2868ec7fff294f2432306acaaf102b6a49bc476dca5b1b395",
+      "bytes": 36651,
+      "sha256": "0eaadca4c2f14466caf938639e1fd5744cb59f41df4294f552684fb676afb67b",
       "category": "altered-upstream",
       "origin": {
         "researchRecord": "reset244"
@@ -45,8 +45,8 @@
     },
     {
       "path": "ALTERED/third_party/mmeffect/src/mmeffect/callbacks.cpp",
-      "bytes": 44900,
-      "sha256": "e89db268cdb8aaccba4467448c4dc5ccf8f21d8e18b4cea20e003cde2c501a8d",
+      "bytes": 45334,
+      "sha256": "e4d03889d6d6c5663610a88779575349605fd6371fd397b9f5424190a14e9982",
       "category": "altered-upstream",
       "origin": {
         "researchRecord": "reset244"
@@ -61,8 +61,8 @@
     },
     {
       "path": "ALTERED/third_party/mmeffect/src/mmeffect/effect_engine.cpp",
-      "bytes": 30971,
-      "sha256": "ba495c175a037e78c94f75c3b21fd442031b9a85525bb8b512e4892f28ca8c25",
+      "bytes": 31398,
+      "sha256": "f8e2e6675cde2702fedb57f505504c10186edcd6c9a7384b705be710b87e5ca6",
       "category": "altered-upstream",
       "origin": {
         "researchRecord": "reset244"
@@ -77,8 +77,8 @@
     },
     {
       "path": "ALTERED/third_party/mmeffect/src/mmeffect/effect_engine.h",
-      "bytes": 10356,
-      "sha256": "164fe1feab4adb60f180e211335e9c0a70a5df315f853f3095d9b6eae7a51b64",
+      "bytes": 10783,
+      "sha256": "95b31423ded7dd067c08a3acdd26f7e7d0c66f7897be172e1f5e2e58d0c6725a",
       "category": "altered-upstream",
       "origin": {
         "researchRecord": "reset244"
@@ -105,8 +105,8 @@
         "path": "upstream/third_party/mmeffect/src/mmeffect/emm_manager.cpp",
         "sha256": "537218a8fc71a04f2237e6e90e027e008577f73f761f5bee4140a47bdd9500b6"
       },
-      "bytes": 92115,
-      "sha256": "8511855fd8d678e95b2e8a0d5abc69b70b192930aa110ed273f0983fe50a0070"
+      "bytes": 92542,
+      "sha256": "f551237b7a2ce4919f29f3e8b4ba093f02209fcb8fa7e58ce891d997bcdb64b1"
     },
     {
       "path": "ALTERED/third_party/mmeffect/src/mmeffect/emm_manager.h",
@@ -122,8 +122,8 @@
         "path": "upstream/third_party/mmeffect/src/mmeffect/emm_manager.h",
         "sha256": "c0cd12f63507824608ca036ee47261ea3d4b8d9cc0e8695cd2a9b890139fbbba"
       },
-      "bytes": 30663,
-      "sha256": "a01789830de4077efa98d54185c8d502200b4cdbb52252b252ecc16612da976f"
+      "bytes": 31090,
+      "sha256": "a3410975361b7e0466eeba92c4056f95bbaf28d378199303486280a92031921e"
     },
     {
       "path": "ALTERED/third_party/mmeffect/src/mmeffect/mda_effect_dependency.hpp",
@@ -138,8 +138,8 @@
         "path": "upstream/third_party/mmeffect/src/mmeffect/sas_interpreter.cpp",
         "sha256": "d2f490494e86c9b1aceb176caf9e3370c4f01f25a61d8cf513ea71639d56a3cb"
       },
-      "bytes": 12389,
-      "sha256": "d7eb9fd0a0dcd5dc48a8b558e5d3d51652d21a252679fed05d36321a34eca719"
+      "bytes": 12816,
+      "sha256": "308ec8823a7674f99b14b43803d6495eb3d767e6f34be10f453bb515fcc972b3"
     },
     {
       "path": "ALTERED/third_party/mmeffect/src/mmeffect/mda_effect_dependency_semantics.hpp",
@@ -154,8 +154,8 @@
         "path": "upstream/third_party/mmeffect/src/mmeffect/sas_interpreter.cpp",
         "sha256": "d2f490494e86c9b1aceb176caf9e3370c4f01f25a61d8cf513ea71639d56a3cb"
       },
-      "bytes": 10400,
-      "sha256": "c6f20d30b6fb0821e7c65f4bb1c31416bda7ec638ee45655f542cfd0b7e9a83b"
+      "bytes": 10827,
+      "sha256": "ccdb12e735b58516b5f35cfc55724322fba5a96f4d6094de72192d3391b81f63"
     },
     {
       "path": "ALTERED/third_party/mmeffect/src/mmeffect/mda_effect_root_discovery.hpp",
@@ -170,8 +170,8 @@
         "path": "upstream/third_party/mmeffect/src/mmeffect/emm_manager.cpp",
         "sha256": "537218a8fc71a04f2237e6e90e027e008577f73f761f5bee4140a47bdd9500b6"
       },
-      "bytes": 2410,
-      "sha256": "164cc339e5f2f5ca074864f6108cbae429f4fb3363747ba9b4ed8c123e75da9d"
+      "bytes": 2837,
+      "sha256": "dea4146abfa750e7d09a05d62c250023824fa69e7e917389167c59d8905fded7"
     },
     {
       "path": "ALTERED/third_party/mmeffect/src/mmeffect/mda_object_fx_policy.hpp",
@@ -182,8 +182,8 @@
       "modification": "Finite explicit object/subset FX; upstream original bytes preserved",
       "reuseLicense": "MIT (upstream portions); project-owned local modifications",
       "licensePath": "upstream/LICENSE",
-      "bytes": 5687,
-      "sha256": "080ee6f35ec81077206dfce9b9916e20c20c3edd2a4f932fac041b6a3ce9519a"
+      "bytes": 6114,
+      "sha256": "7ece2cf79dbffc0b5d9c84a62600e813a9af64a44979c47e468b7ca93b46ffcf"
     },
     {
       "path": "ALTERED/third_party/mmeffect/src/mmeffect/mda_resource_paths.hpp",
@@ -194,8 +194,8 @@
       "modification": "Bounded immutable package resource resolution; upstream file remains unchanged",
       "reuseLicense": "Project-owned local integration source",
       "licensePath": null,
-      "bytes": 10281,
-      "sha256": "1c647c9e0d423d42c5ee0ab9205bf398769b18ce43724e16457481bd1487d8fd"
+      "bytes": 10708,
+      "sha256": "73266573a73c31e8e1a8c6cebaa9dffa74a51110f965a17f8aa3e2abe15375fb"
     },
     {
       "path": "ALTERED/third_party/mmeffect/src/mmeffect/mme_context.cpp",
@@ -210,13 +210,13 @@
         "path": "upstream/third_party/mmeffect/src/mmeffect/mme_context.cpp",
         "sha256": "dd2044feffcb3c0bb9985ae014bc0dd062095d5eed94dd37d91e566233451992"
       },
-      "bytes": 22209,
-      "sha256": "26d994ad143e095107deeed50ff65c793950efb922841e8a21150d6c803c7155"
+      "bytes": 22636,
+      "sha256": "dfe70b18a5d8b01cf7b7c8c4d2cc5942abcef968901065fea48438fc8cc476d8"
     },
     {
       "path": "ALTERED/third_party/mmeffect/src/mmeffect/pass_planner.cpp",
-      "bytes": 124761,
-      "sha256": "f60e1518557c63116c83bb9ca8c088af744ff1b32bdd8453b91f853a4570ba9f",
+      "bytes": 125195,
+      "sha256": "6c2c51964f603149680f7c78dfacc827a299a503b9c4392110e390dd3cf65937",
       "category": "validation-only-instrumentation-overlay",
       "origin": {
         "researchRecord": "visual225"
@@ -242,13 +242,13 @@
         "path": "upstream/third_party/mmeffect/src/mmeffect/sas_interpreter.cpp",
         "sha256": "d2f490494e86c9b1aceb176caf9e3370c4f01f25a61d8cf513ea71639d56a3cb"
       },
-      "bytes": 128312,
-      "sha256": "0a7a3512f721d6c0d2dd8e3241d658842fb26cbb251a46ac1c4c1ad9aebe5966"
+      "bytes": 128739,
+      "sha256": "d3b33db655a5e055673601fea76a093f5d7a1beb558da99d29951893a7d911d0"
     },
     {
       "path": "ALTERED/third_party/mmeffect/src/mmhack/mmhack_getters.cpp",
-      "bytes": 6405,
-      "sha256": "bc7dc8fc6d665e6fb56e11ea23c3f099a007fb3fcb8a2ac74468bf881ce67a90",
+      "bytes": 6839,
+      "sha256": "7e1dbfddee2b6146c22c4fc8bef26301e03ab5aad2554c1a57359eeefb728d83",
       "category": "altered-upstream",
       "origin": {
         "researchRecord": "native212"
@@ -283,8 +283,8 @@
     },
     {
       "path": "build.py",
-      "bytes": 9682,
-      "sha256": "2e7109ce82bf23ba0789b909edd99e001bbc1ebb3ed735ccddfc1cef0a8a1840",
+      "bytes": 9958,
+      "sha256": "3dfa795649d60c6b8ee06c8b06d54ff00280f978e9be7467417c7fcb1e7e5a5e",
       "category": "local-build-metadata",
       "origin": {
         "kind": "project-owned-build-script"
@@ -1303,8 +1303,8 @@
     },
     {
       "path": "validation_only/headless_ui_seam.cpp",
-      "bytes": 886,
-      "sha256": "dad6a05b5b49d8213d123bdaa10ce75e5f13305dffc908f30825140f4df1f95d",
+      "bytes": 1167,
+      "sha256": "142ccb39e2fad548b5b9dea95eb237e4570750514055261459073521fef34941",
       "category": "validation-only-support",
       "origin": {
         "researchRecord": "native205"
@@ -1313,8 +1313,8 @@
     },
     {
       "path": "validation_only/no_ui.cpp",
-      "bytes": 781,
-      "sha256": "a714f676ad703fce181f81726e337826e2c803ea328cde7893c37f9f2e56cb1f",
+      "bytes": 1068,
+      "sha256": "84bcdf1276d488fc126edbf1dd242ec0e6bbf81cfc996e04666b08b0a297db0b",
       "category": "validation-only-support",
       "origin": {
         "researchRecord": "visual225"
@@ -1323,8 +1323,8 @@
     },
     {
       "path": "validation_only/no_ui.h",
-      "bytes": 176,
-      "sha256": "d4dff22e7f0c597a81a53105fed338ee394363d7d75e7970dcaaec7602d1d027",
+      "bytes": 457,
+      "sha256": "52ff1f682b4ff95dfcbac840b14bb1dccb8e1365519149fa47709f330bd5d4cd",
       "category": "validation-only-support",
       "origin": {
         "researchRecord": "visual225"
@@ -1333,8 +1333,8 @@
     },
     {
       "path": "validation_only/probe_metrics.h",
-      "bytes": 285,
-      "sha256": "3ced8e496d3a00f1e91b33bf664ba5eebf57c514627fa4f9b42a3c3b186b7895",
+      "bytes": 572,
+      "sha256": "32199ae09abbffb38b4d56c10f3286174d198e738a909c2087f7f0a95001e60d",
       "category": "validation-only-support",
       "origin": {
         "researchRecord": "visual225"

@@ -1,5 +1,9 @@
 // VPD grammar referenced from saba VPDFile.cpp @ 29b8efa8b31c8e746f9a88020fb0ad9dcdcf3332.
 // MIT License, Copyright (c) 2016-2017 benikabocha. Serializer and validation are local implementations.
+// -----------------------------------------------------------------------------
+// Local MDA/Yukiori original additions and adaptations:
+// Copyright (c) 2026 luochen Yukitsune. SPDX-License-Identifier: MPL-2.0
+// (Subject to the retained upstream license and copyright terms above.)
 using System.Globalization;
 using System.Text;
 

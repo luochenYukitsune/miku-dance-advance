@@ -2,6 +2,10 @@
 // @29b8efa8b31c8e746f9a88020fb0ad9dcdcf3332, MIT, (c) 2016-2017 benikabocha.
 // Legacy rotation inheritance mapping also follows nanoem.c (MIT component),
 // @30acffaa29f5d2eb9e997d69418f2e4b97b5894f, (c) 2015-2023 hkrn.
+// -----------------------------------------------------------------------------
+// Local MDA/Yukiori original additions and adaptations:
+// Copyright (c) 2026 luochen Yukitsune. SPDX-License-Identifier: MPL-2.0
+// (Subject to the retained upstream license and copyright terms above.)
 using System.Numerics;
 using Yukiori.Core;
 

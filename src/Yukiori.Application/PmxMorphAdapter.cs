@@ -2,6 +2,10 @@
 // Position and UV accumulation follow Saba PMXModel.cpp's MorphPosition / MorphUV / UpdatePositions.
 // Copyright (c) 2016-2017 benikabocha. Full license: third_party/saba/LICENCE.txt.
 // Bone rotation accumulation follows original MMD BD770's weighted quaternion multiplication.
+// -----------------------------------------------------------------------------
+// Local MDA/Yukiori original additions and adaptations:
+// Copyright (c) 2026 luochen Yukitsune. SPDX-License-Identifier: MPL-2.0
+// (Subject to the retained upstream license and copyright terms above.)
 using System.Collections.ObjectModel;
 using System.Numerics;
 using System.Threading;
