@@ -42,8 +42,8 @@ public sealed class SceneActorAnimationException(Guid objectId, string operation
 public sealed partial class SceneAnimationSession : IDisposable
 {
     public const double FramesPerSecond = 30;
-    private sealed record Entry(EditableSceneObject Object, SceneActorMotion? Motion, CharacterAnimationController? Controller,
-        ICharacterPhysicsBackend? Backend, OriginalFrameScene LocalFrame, ActorClock? Clock = null)
+    private sealed record Entry(RuntimeSceneObject Object, SceneActorMotion? Motion, CharacterAnimationController? Controller,
+        ICharacterPhysicsBackend? Backend, OriginalFrameScene LocalFrame, ActorClock? Clock = null, EditableSceneObject? EditorObject = null)
     {
         public double MotionFrame(double sceneFrame) =>
             Math.Clamp(Clock?.At(sceneFrame) ?? sceneFrame, 0, Controller!.DurationFrames);
@@ -56,7 +56,7 @@ public sealed partial class SceneAnimationSession : IDisposable
     private readonly IReadOnlyDictionary<string, ModelPurpose>? modelRoles;
     private OriginalFrameScene published = null!;
     private readonly ProjectSceneAssembler.CompositionCache compositionCache;
-    private readonly Dictionary<Guid, (EditableSceneObject Object, OriginalFrameScene Local, OriginalFrameScene Placed)> placedFrames = [];
+    private readonly Dictionary<Guid, (RuntimeSceneObject Object, OriginalFrameScene Local, OriginalFrameScene Placed)> placedFrames = [];
     private static readonly IReadOnlyList<string> EmptyPlaybackDiagnostics = Array.AsReadOnly(Array.Empty<string>());
     private static readonly IReadOnlyDictionary<SceneLightParent, Matrix4x4> EmptyLightParents = new Dictionary<SceneLightParent, Matrix4x4>();
     private readonly List<Guid> composeIds = [];
@@ -118,6 +118,15 @@ public sealed partial class SceneAnimationSession : IDisposable
             deferVertexSkinning: false, reportWorldCleanup)
     { }
 
+    internal SceneAnimationSession(IEnumerable<RuntimeSceneObject> objects, IEnumerable<SceneActorMotion> motions,
+        Func<ICharacterPhysicsMutableBackend> sharedPhysicsFactory, Vector3 gravity, double initialFrame,
+        CancellationToken token, Action<Exception> reportWorldCleanup)
+        : this(null, null, motions, _ => throw new InvalidOperationException(), null, token, initialFrame, null,
+            sceneMotion: null, sharedPhysicsFactory, softPhysicsFactory: null, gravity, pmmControls: null,
+            coupledSoftBodies: false, modelRoles: null, deferInitialComposition: false, initialTextureSource: null,
+            deferVertexSkinning: false, reportWorldCleanup, runtimeObjects: objects)
+    { }
+
     private SceneAnimationSession(IEnumerable<EditableSceneObject>? objects, ValidatedSceneLayout? validatedLayout,
         IEnumerable<SceneActorMotion> motions, Func<EditableSceneObject, ICharacterPhysicsBackend> physicsFactory,
         SceneLightingSnapshot? lighting, CancellationToken cancellationToken, double initialFrame,
@@ -125,11 +134,11 @@ public sealed partial class SceneAnimationSession : IDisposable
         Func<ICharacterPhysicsMutableBackend>? sharedPhysicsFactory, Func<EditableSceneObject, ISoftBodyBackend>? softPhysicsFactory,
         Vector3? sharedWorldGravity, ScenePmmControlState? pmmControls, bool coupledSoftBodies,
         IReadOnlyDictionary<string, ModelPurpose>? modelRoles, bool deferInitialComposition, SceneSnapshot? initialTextureSource,
-        bool deferVertexSkinning, Action<Exception>? reportWorldCleanup = null)
+        bool deferVertexSkinning, Action<Exception>? reportWorldCleanup = null, IEnumerable<RuntimeSceneObject>? runtimeObjects = null)
     {
         this.reportWorldCleanup = reportWorldCleanup;
         this.deferVertexSkinning = deferVertexSkinning;
-        if (validatedLayout is null) ArgumentNullException.ThrowIfNull(objects);
+        if (validatedLayout is null && runtimeObjects is null) ArgumentNullException.ThrowIfNull(objects);
         ArgumentNullException.ThrowIfNull(motions);
         compositionCache = new(initialTextureSource);
         this.physicsFactory = physicsFactory ?? throw new ArgumentNullException(nameof(physicsFactory));
@@ -153,13 +162,14 @@ public sealed partial class SceneAnimationSession : IDisposable
         this.sceneMotion = sceneMotion;
         // Only frozen project content can supply this proof. Public callers still validate the full
         // source layout before numerical backends exist; mutable binding.Model is checked below on every PrepareEntry.
-        var layout = validatedLayout ?? ValidatedSceneLayout.Create(objects!);
-        var staticObjects = layout.Objects;
+        var layout = validatedLayout
+            ?? (runtimeObjects is not null ? ValidatedSceneLayout.CreateRuntime(runtimeObjects) : ValidatedSceneLayout.Create(objects!));
+        var staticObjects = layout.Items;
         entries = new Entry[staticObjects.Length];
         for (int index = 0; index < staticObjects.Length; index++)
         {
             var item = staticObjects[index];
-            entries[index] = new(item, null, null, null, item.Source);
+            entries[index] = new(item.Runtime, null, null, null, item.Runtime.Source, EditorObject: item.Editor);
         }
         var bindings = motions.ToArray();
         if (bindings.Any(binding => binding is null) || bindings.Select(binding => binding.ObjectId).Distinct().Count() != bindings.Length)
@@ -184,7 +194,7 @@ public sealed partial class SceneAnimationSession : IDisposable
                 var entryParents = CombineWithGroundParents(entries[index].Object, binding.Model,
                     EffectiveOutsideParents(binding.ObjectId, entries, initialParents), ControlGroundParents(binding.ObjectId, initialFrame));
                 entries[index] = PrepareEntry(entries[index].Object, binding, initialFrame, cancellationToken,
-                    entryParents, entries, preparedControllers?[index]);
+                    entryParents, entries, preparedControllers?[index], entries[index].EditorObject);
             }
             using (PoseEvaluationMetrics.Measure("session.constructor.create-worlds"))
                 sharedWorld = CreateSessionWorlds(entries, initialFrame);
@@ -239,10 +249,13 @@ public sealed partial class SceneAnimationSession : IDisposable
     internal SaveSnapshot CaptureSaveSnapshot()
     {
         RequireHealthyWithoutPreviewCompletion();
-        return new(Array.AsReadOnly(entries.Select(entry => entry.Object).ToArray()),
+        return new(Array.AsReadOnly(entries.Select(entry => RequireEditorObject(entry.EditorObject)).ToArray()),
             Array.AsReadOnly(entries.Where(entry => entry.Motion is not null).Select(entry => entry.Motion!).ToArray()), lighting, CurrentFrame, OutsideParents, sceneMotion, pmmControls,
             coupledSoftBodies, sharedPhysicsFactory is not null);
     }
+
+    private static EditableSceneObject RequireEditorObject(EditableSceneObject? editorObject)
+        => editorObject ?? throw new InvalidOperationException("This operation requires an editable scene object.");
 
     /// <summary>Absolute integer-frame seek; each bound actor restarts physical state at its clamped pose.</summary>
     public OriginalFrameScene Seek(double frame, CancellationToken cancellationToken = default)
@@ -410,7 +423,7 @@ public sealed partial class SceneAnimationSession : IDisposable
     private void BindIndependentMotion(int index, SceneActorMotion motion, CancellationToken cancellationToken)
     {
         var previous = entries[index];
-        var candidate = PrepareEntry(previous.Object, motion, CurrentFrame, cancellationToken);
+        var candidate = PrepareEntry(previous.Object, motion, CurrentFrame, cancellationToken, editorObject: previous.EditorObject);
         try
         {
             var next = (Entry[])entries.Clone(); next[index] = candidate;
@@ -430,7 +443,7 @@ public sealed partial class SceneAnimationSession : IDisposable
             throw new InvalidOperationException("Remove outside-parent relationships before clearing this model's motion.");
         if (previous.Motion is null) return;
         CompletePreviewLeaves(); previous = entries[index];
-        var next = (Entry[])entries.Clone(); next[index] = new(previous.Object, null, null, null, previous.Object.Source);
+        var next = (Entry[])entries.Clone(); next[index] = new(previous.Object, null, null, null, previous.Object.Source, EditorObject: previous.EditorObject);
         var frame = Compose(next, null); var nextStates = CaptureStates(next, CurrentFrame);
         if (sharedWorld?.ContainsActor(objectId) == true)
         {
@@ -622,9 +635,9 @@ public sealed partial class SceneAnimationSession : IDisposable
         return localFrame is not null;
     }
 
-    private Entry PrepareEntry(EditableSceneObject item, SceneActorMotion binding, double frame, CancellationToken token,
+    private Entry PrepareEntry(RuntimeSceneObject item, SceneActorMotion binding, double frame, CancellationToken token,
         IReadOnlyDictionary<int, Matrix4x4>? parents = null, IReadOnlyList<Entry>? candidates = null,
-        PreparedController? prepared = null)
+        PreparedController? prepared = null, EditableSceneObject? editorObject = null)
     {
         token.ThrowIfCancellationRequested(); CharacterAnimationController? controller = null;
         try
@@ -655,7 +668,7 @@ public sealed partial class SceneAnimationSession : IDisposable
             ICharacterPhysicsBackend? backend = null; double local = Math.Min(frame, controller.DurationFrames);
             if (binding.PhysicsEnabled && (controller.SupportsPhysics || coupledSoftBodies && controller.SupportsSoftBodies) && sharedPhysicsFactory is null && pmmControls is null)
             {
-                backend = physicsFactory(item) ?? throw new InvalidOperationException("Physics factory returned no backend.");
+                backend = physicsFactory(RequireEditorObject(editorObject)) ?? throw new InvalidOperationException("Physics factory returned no backend.");
                 if (entries.Any(entry => ReferenceEquals(entry.Backend, backend)) || candidates?.Any(entry => ReferenceEquals(entry.Backend, backend)) == true)
                     throw new InvalidOperationException("Each actor requires a newly owned physics backend; sharing an active world is invalid.");
                 if (coupledSoftBodies && controller.SupportsSoftBodies)
@@ -667,7 +680,7 @@ public sealed partial class SceneAnimationSession : IDisposable
                 pose = backend is null ? controller.SampleAt(local, binding.IkEnabled, binding.MorphsEnabled) : controller.CurrentSample;
             if(binding.PhysicsEnabled&&controller.SupportsSoftBodies&&!coupledSoftBodies)
             {
-                var softBackend=softPhysicsFactory?.Invoke(item)??throw new NotSupportedException("PMX soft bodies require an explicit soft-physics backend factory.");
+                var softBackend=softPhysicsFactory?.Invoke(RequireEditorObject(editorObject))??throw new NotSupportedException("PMX soft bodies require an explicit soft-physics backend factory.");
                 if(entries.Any(entry=>entry.Controller?.UsesSoftBodyBackend(softBackend)==true)
                     ||candidates?.Any(entry=>entry.Controller?.UsesSoftBodyBackend(softBackend)==true)==true)
                     throw new InvalidOperationException("Each actor requires a newly owned soft backend; sharing an active soft world is invalid.");
@@ -677,7 +690,8 @@ public sealed partial class SceneAnimationSession : IDisposable
             }
             var candidate = new Entry(item, binding, controller, backend,
                 new(pose.Surface, pose.Outline, item.Source.OutlineOptions,
-                    materials: PmxOriginalFrameAdapter.FromEvaluatedMaterials(model, pose.Surface, pose.Outline)));
+                    materials: PmxOriginalFrameAdapter.FromEvaluatedMaterials(model, pose.Surface, pose.Outline)),
+                EditorObject: editorObject);
             token.ThrowIfCancellationRequested();
             return candidate;
         }

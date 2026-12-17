@@ -13,11 +13,11 @@ public sealed partial class SceneAnimationSession
 {
     // Only the realtime roster owner calls these operations. It never exposes the mutable
     // scene, binds project tracks, starts preview work or installs outside parents.
-    internal void JoinGuest(EditableSceneObject item, SceneActorMotion motion, CancellationToken token)
+    internal void JoinGuest(RuntimeSceneObject item, SceneActorMotion motion, CancellationToken token)
     {
         RequireProjectControlEdit();
         RequireHealthy();
-        _ = ValidatedSceneLayout.Create([entries[0].Object, item]);
+        _ = ValidatedSceneLayout.CreateRuntime([entries[0].Object, item]);
         var guest = PrepareEntry(item, motion, CurrentFrame, token);
         try
         {

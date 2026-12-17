@@ -153,7 +153,7 @@ public sealed partial class SceneAnimationSession
             }
     }
 
-    private static void ValidateControllerModel(EditableSceneObject item, SceneActorMotion binding)
+    private static void ValidateControllerModel(RuntimeSceneObject item, SceneActorMotion binding)
     {
         ControllerPreparationObserverForTesting?.Invoke(item.Id);
         ArgumentNullException.ThrowIfNull(binding.Model); ArgumentNullException.ThrowIfNull(binding.Motion);
@@ -173,7 +173,7 @@ public sealed partial class SceneAnimationSession
         }
     }
 
-    private static CharacterAnimationController ConstructController(EditableSceneObject item, SceneActorMotion binding)
+    private static CharacterAnimationController ConstructController(RuntimeSceneObject item, SceneActorMotion binding)
     {
         using var measure = PoseEvaluationMetrics.Measure("entry.controller.construct", binding.ObjectId);
         return PmxCharacterLoader.Bind(binding.Model, binding.Motion, item.Source.Surface, item.Source.Outline!, binding.Detachment);
