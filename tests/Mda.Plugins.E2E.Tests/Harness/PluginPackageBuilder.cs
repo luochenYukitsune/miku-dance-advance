@@ -35,8 +35,9 @@ public sealed class PluginManifestSpec
 
 public static class PluginPackageBuilder
 {
-    private static readonly Lazy<(string DotnetExe, string CscDll, string RefDir)> CachedCompilerToolchain =
-        new(ResolveCompilerToolchainCore, LazyThreadSafetyMode.ExecutionAndPublication);
+    private static readonly object CompilerToolchainCacheGate = new();
+    private static readonly Dictionary<string, (string DotnetExe, string CscDll, string RefDir)> CachedCompilerToolchains =
+        new(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
 
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
@@ -258,15 +259,27 @@ public static class PluginPackageBuilder
         return destDir;
     }
 
-    private static (string DotnetExe, string CscDll, string RefDir) ResolveCompilerToolchain()
+    internal static (string DotnetExe, string CscDll, string RefDir) ResolveCompilerToolchain()
     {
-        return CachedCompilerToolchain.Value;
+        string? configuredDotnetRoot = Environment.GetEnvironmentVariable("DOTNET_ROOT");
+        string cacheKey = string.IsNullOrWhiteSpace(configuredDotnetRoot) ? string.Empty : configuredDotnetRoot;
+        lock (CompilerToolchainCacheGate)
+        {
+            if (CachedCompilerToolchains.TryGetValue(cacheKey, out var cached))
+            {
+                return cached;
+            }
+
+            var resolved = ResolveCompilerToolchainCore(configuredDotnetRoot);
+            CachedCompilerToolchains[cacheKey] = resolved;
+            return resolved;
+        }
     }
 
-    private static (string DotnetExe, string CscDll, string RefDir) ResolveCompilerToolchainCore()
+    private static (string DotnetExe, string CscDll, string RefDir) ResolveCompilerToolchainCore(string? configuredDotnetRoot)
     {
         string dotnetExeName = OperatingSystem.IsWindows() ? "dotnet.exe" : "dotnet";
-        string? dotnetRoot = Environment.GetEnvironmentVariable("DOTNET_ROOT");
+        string? dotnetRoot = configuredDotnetRoot;
         if (string.IsNullOrWhiteSpace(dotnetRoot) || !Directory.Exists(Path.Combine(dotnetRoot, "sdk")))
         {
             dotnetRoot = null;

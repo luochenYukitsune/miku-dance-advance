@@ -130,9 +130,13 @@ public sealed class T1_F17_ModernV2StylePluginOitCompileTests
         var surfaceEntries = await LoadAllBundledSurfaceSpecsAsync();
         Assert.Equal(26, surfaceEntries.Count);
 
+        var seenUniqueSpecIds = new HashSet<string>(StringComparer.Ordinal);
         var jobs = new List<OitCompileJob>(surfaceEntries.Count * 4);
         foreach (var entry in surfaceEntries)
         {
+            Assert.True(seenUniqueSpecIds.Add(entry.Spec.ModuleId),
+                $"Duplicate unique PSO key '{entry.Spec.ModuleId}' across bundled V2 style plugins.");
+
             foreach (bool hasVertexExtras in new[] { true, false })
             {
                 foreach (int sampleCount in new[] { 1, 4 })
@@ -152,7 +156,7 @@ public sealed class T1_F17_ModernV2StylePluginOitCompileTests
         var compiledByKey = new ConcurrentDictionary<(string StyleId, string SourceModuleId, bool HasExtras, int SampleCount), DxcCompilationResult>();
         var parallelOptions = new ParallelOptions
         {
-            MaxDegreeOfParallelism = DxcShaderCompiler.DefaultPrewarmParallelism,
+            MaxDegreeOfParallelism = Math.Max(1, Environment.ProcessorCount),
             CancellationToken = TestContext.Current.CancellationToken,
         };
 
@@ -164,6 +168,7 @@ public sealed class T1_F17_ModernV2StylePluginOitCompileTests
                 hasVertexExtras: job.HasVertexExtras,
                 entryPoint: OitGatherEntryPoint);
 
+            Assert.NotEmpty(result.Dxil);
             Assert.True(result.Dxil.Length > 32,
                 $"Expected valid DXIL (>32 bytes) for {job.StyleId}:{job.SourceModuleId} (extras={job.HasVertexExtras}, samples={job.SampleCount}).");
             Assert.Equal("DXBC"u8.ToArray(), result.Dxil[..4]);
