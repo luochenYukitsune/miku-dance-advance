@@ -98,6 +98,95 @@ public sealed class EditorScrubSeekTests : IAsyncDisposable
     }, Token);
 
     [Fact]
+    public async Task PostedSeekForSameFrameCannotSettleOrReplaceNewerRequest() => await session.Dispatch(async () =>
+    {
+        var factory = new BlockingPhysicsFactory(120);
+        await using var harness = await CreateHarnessAsync(factory.CreateProvider);
+        Guid actorId = harness.AddActorAndMotion(endFrame: 15, translationX: 18);
+        var project = harness.Shell.Workspace.Session!;
+        var original = factory.Worlds.Last();
+        var witness = project.TryCaptureSeekRequest(15)!;
+        var published = new List<SceneProjectRenderSnapshot>();
+        var failures = new List<Exception>();
+        int settled = 0;
+        var coordinator = new EditorScrubSeekCoordinator(
+            () => harness.Shell.Workspace.Session,
+            s => published.Add(s.CaptureRenderSnapshot([new SceneObjectRenderRequest(actorId, boneIndices: [0, 1])])),
+            failures.Add);
+        coordinator.SeekSettled += (_, _) => settled++;
+
+        try
+        {
+            // Keep the first callback queued. The worker only posts to the UI and can finish
+            // independently. A publish-post trace alone would precede the actual Post call.
+            coordinator.RequestSeek(project, 15);
+            var first = coordinator.WaitForWorkerIdleAsync();
+            using (Dispatcher.UIThread.DisableProcessing())
+            {
+                Assert.Equal(0, WaitHandle.WaitAny(
+                    [((IAsyncResult)first).AsyncWaitHandle, Token.WaitHandle], TimeSpan.FromSeconds(10)));
+            }
+            Assert.True(first.IsCompletedSuccessfully);
+            var stale = factory.Worlds.Last();
+            Assert.NotSame(original, stale);
+            Assert.Equal(120, stale.StepSeconds.Count);
+            Assert.False(stale.Disposed);
+            Assert.True(coordinator.HasPendingSeek);
+
+            factory.GateWorkerStep();
+            coordinator.RequestSeek(project, 15);
+            Assert.False(stale.Disposed);
+            var second = coordinator.WaitForWorkerIdleAsync();
+            await factory.WaitForWorkerEntryAsync(Token);
+            Dispatcher.UIThread.RunJobs();
+
+            // Only the generation changed. The stale callback must retire its candidate
+            // without publishing, or even settling the request as a failed publication.
+            Assert.True(stale.Disposed);
+            Assert.False(original.Disposed);
+            Assert.True(witness.IsCurrent(harness.Shell.Workspace.Session!));
+            Assert.Equal(0, project.CurrentFrame);
+            Assert.True(coordinator.HasPendingSeek);
+            Assert.Equal(15, coordinator.PendingTargetFrame);
+            Assert.Empty(published);
+            Assert.Empty(failures);
+            Assert.Equal(0, settled);
+
+            Assert.False(second.IsCompleted);
+            factory.OpenGate();
+            await second.WaitAsync(TimeSpan.FromSeconds(10), Token);
+            Dispatcher.UIThread.RunJobs();
+
+            Assert.False(coordinator.HasPendingSeek);
+            Assert.Null(coordinator.PendingTargetFrame);
+            Assert.Empty(failures);
+            Assert.Equal(1, settled);
+            Assert.True(original.Disposed);
+            var current = factory.Worlds.Last();
+            Assert.False(current.Disposed);
+            Assert.Equal(120, current.StepSeconds.Count);
+            var snapshot = Assert.Single(published);
+            Assert.Equal(15, project.CurrentFrame);
+            Assert.Equal(15, snapshot.SourceFrame);
+            var bones = snapshot.SceneInputs[actorId].BoneWorldMatrices;
+            Assert.Equal(18f, bones[0].Translation.X);
+            Assert.Equal(18f, bones[1].Translation.X);
+            float height = 2f;
+            for (int i = 0; i < 120; i++) height -= 1f / 120;
+            Assert.Equal(height, bones[1].Translation.Y);
+        }
+        finally
+        {
+            factory.OpenGate();
+            coordinator.Dispose();
+            Dispatcher.UIThread.RunJobs();
+        }
+        await harness.DisposeAsync();
+        Assert.All(factory.Worlds, world => Assert.True(world.Disposed));
+        return true;
+    }, Token);
+
+    [Fact]
     public async Task EditUndoRedoAndPoseDraftDuringPendingScrubNeverAllowStaleOverwrite() => await session.Dispatch(async () =>
     {
         var factory = new BlockingPhysicsFactory(16);
