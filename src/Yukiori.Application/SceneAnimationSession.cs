@@ -218,12 +218,48 @@ public sealed partial class SceneAnimationSession : IDisposable
         catch (Exception error) { PhysicsCleanup.DisposeAfterFailure(this, error); throw; }
         finally { ReleasePreparedControllers(preparedControllers, order); }
     }
+    /// <summary>Latest complete published frame. Does not advance time. When healthy and
+    /// <see cref="HasPendingPreviewLeaves"/> is true, implicitly completes deferred preview leaves and publishes
+    /// the updated frame and actor states; deferred sampling failures set <see cref="IsFaulted"/>, retain the last
+    /// complete snapshot until <see cref="Seek"/> recovers, and throw the deferred exception. When
+    /// <see cref="IsFaulted"/> is true, returns the last complete snapshot without completing preview leaves.
+    /// Call <see cref="FlushPendingPreviewLeaves"/> first for explicit completion timing or cancellation.</summary>
     public OriginalFrameScene Frame { get { RequireAlive(); if (!IsFaulted) CompletePreviewLeaves(); return published; } }
-    // A seek only needs the last published textures. Reading Frame would also finish any pending pose.
+
+    /// <summary>Explicitly skips preview leaf completion and returns the last published texture snapshot without
+    /// advancing time or publishing a new frame. Used by seek paths that only reuse existing textures.</summary>
     internal SceneSnapshot PublishedTextureSource => published.Surface.Snapshot;
+
+    /// <summary>Latest complete published frame with cancellation support. Does not advance time; throws if
+    /// <see cref="IsFaulted"/> is true. When <see cref="HasPendingPreviewLeaves"/> is true, completes deferred
+    /// preview leaves and publishes the updated frame and actor states; evaluation failures or cancellation after
+    /// sampling starts set <see cref="IsFaulted"/>, preserve the last complete snapshot until <see cref="Seek"/>
+    /// recovers, and throw the deferred exception.</summary>
     internal OriginalFrameScene GetFrame(CancellationToken token)
     { RequireHealthyWithoutPreviewCompletion(); CompletePreviewLeaves(token); return published; }
+
+    /// <summary>Latest complete per-actor playback states. Does not advance time. When healthy and
+    /// <see cref="HasPendingPreviewLeaves"/> is true, implicitly completes deferred preview leaves, composes and
+    /// publishes the updated frame and actor states; deferred sampling failures set <see cref="IsFaulted"/>, retain
+    /// the last complete states until <see cref="Seek"/> recovers, and throw the deferred exception. When
+    /// <see cref="IsFaulted"/> is true, returns the last complete states without completing preview leaves.
+    /// Call <see cref="FlushPendingPreviewLeaves"/> first for explicit completion timing or cancellation.</summary>
     public IReadOnlyList<SceneActorPlaybackState> Actors { get { RequireAlive(); if (!IsFaulted) CompletePreviewLeaves(); return states; } }
+
+    /// <summary>Reports whether <see cref="AdvancePreview"/> left deferred preview leaves waiting for completion.
+    /// Does not advance time, complete preview leaves, or publish a snapshot.</summary>
+    public bool HasPendingPreviewLeaves { get { RequireAlive(); return previewLeaves.HasPending; } }
+
+    /// <summary>Explicitly completes any deferred preview leaves from <see cref="AdvancePreview"/> and publishes the
+    /// resulting frame and actor states, clearing <see cref="HasPendingPreviewLeaves"/>. Does not advance time.
+    /// Throws <see cref="InvalidOperationException"/> if <see cref="IsFaulted"/> is true. If deferred sampling fails,
+    /// or if cancellation occurs after sampling has started, sets <see cref="IsFaulted"/>, preserves the last complete
+    /// published snapshot and actor states until <see cref="Seek"/> recovers, and throws the deferred exception.</summary>
+    public void FlushPendingPreviewLeaves(CancellationToken cancellationToken = default)
+    {
+        RequireHealthyWithoutPreviewCompletion();
+        CompletePreviewLeaves(cancellationToken);
+    }
     /// <summary>Maximum imported motion length. Seek may inspect a later integer frame; actor poses still clamp.</summary>
     public uint DurationFrames { get; private set; }
     /// <summary>Absolute source frame, including fractional playback and any nonzero start.
@@ -246,6 +282,9 @@ public sealed partial class SceneAnimationSession : IDisposable
     internal sealed record SaveSnapshot(IReadOnlyList<EditableSceneObject> Objects, IReadOnlyList<SceneActorMotion> Motions,
         SceneLightingSnapshot Lighting, double CurrentFrame, IReadOnlyList<SceneOutsideParentBinding> OutsideParents, SceneMotionAsset? SceneMotion, ScenePmmControlState? PmmControls,
         bool CoupledSoftBodies, bool SharedPhysicsWorld);
+    /// <summary>Captures static scene objects, bindings, lighting, clock, and configuration metadata for persistence.
+    /// Does not advance time, explicitly skips pending preview leaf completion, and does not publish a snapshot.
+    /// Throws <see cref="InvalidOperationException"/> if <see cref="IsFaulted"/> is true.</summary>
     internal SaveSnapshot CaptureSaveSnapshot()
     {
         RequireHealthyWithoutPreviewCompletion();
@@ -257,7 +296,9 @@ public sealed partial class SceneAnimationSession : IDisposable
     private static EditableSceneObject RequireEditorObject(EditableSceneObject? editorObject)
         => editorObject ?? throw new InvalidOperationException("This operation requires an editable scene object.");
 
-    /// <summary>Absolute integer-frame seek; each bound actor restarts physical state at its clamped pose.</summary>
+    /// <summary>Advances or rewinds to an absolute integer VMD frame, clears any pending preview leaves, restarts
+    /// each bound actor's physical state at its clamped pose, and publishes a complete snapshot. This is the sole
+    /// recovery path that clears <see cref="IsFaulted"/> upon success.</summary>
     public OriginalFrameScene Seek(double frame, CancellationToken cancellationToken = default)
     {
         RequireAlive();
@@ -267,13 +308,17 @@ public sealed partial class SceneAnimationSession : IDisposable
         return Evaluate(frame, 0, true, cancellationToken, default);
     }
 
-    /// <summary>Advances all actors by elapsed seconds on the shared 30 fps source clock.
-    /// Pause by retaining the last sample or passing zero. Use Seek to restart solver history.
-    /// With ContinueAfterMotionEnd the clock can advance up to the maximum VMD frame.</summary>
+    /// <summary>Completes any pending preview leaves first, then advances all actors by elapsed seconds on the
+    /// shared 30 fps source clock and immediately publishes a complete snapshot. Pause by retaining the last sample
+    /// or passing zero. Use <see cref="Seek"/> to restart solver history or recover from <see cref="IsFaulted"/>.
+    /// With <see cref="ContinueAfterMotionEnd"/> the clock can advance up to the maximum VMD frame.</summary>
     public OriginalFrameScene Advance(double elapsedSeconds, CancellationToken cancellationToken = default)
         => AdvanceCore(elapsedSeconds, preview: false, cancellationToken);
 
-    // Several advances may precede a render capture. Only shared rigid/PMM playback can defer visual leaves.
+    /// <summary>Advances the shared 30 fps source clock and physics for interactive playback. For shared rigid/PMM
+    /// graphs without soft bodies, defers eligible preview leaves into <see cref="HasPendingPreviewLeaves"/> and
+    /// retains the last complete published snapshot until <see cref="FlushPendingPreviewLeaves"/> or a completing
+    /// read runs; all other graphs flush pending leaves first and publish immediately.</summary>
     internal void AdvancePreview(double elapsedSeconds, CancellationToken cancellationToken = default)
         => AdvanceCore(elapsedSeconds, preview: true, cancellationToken);
 
@@ -296,9 +341,8 @@ public sealed partial class SceneAnimationSession : IDisposable
         if (preview && hasWorld && !coupledSoftBodies
             && !entries.Any(entry => entry.Controller?.SoftBodiesEnabled == true || entry.Motion?.Model.SoftBodies.Count is > 0))
         {
-            previewWorking = new(previewLeaves);
-            try { return EvaluateShared(target, elapsed, false, cancellationToken, remainder); }
-            finally { previewWorking = null; }
+            using (previewLeaves.BeginWorking())
+                return EvaluateShared(target, elapsed, false, cancellationToken, remainder);
         }
         if (preview) CompletePreviewLeaves(cancellationToken);
         // Reject unsupported soft catch-up before any actor can mutate its existing solver.
@@ -908,7 +952,7 @@ public sealed partial class SceneAnimationSession : IDisposable
     private void RequireHealthy()
     { RequireHealthyWithoutPreviewCompletion(); CompletePreviewLeaves(); }
     public void Dispose()
-    { if (disposed) return; disposed = true; compositionCache.Clear(); placedFrames.Clear(); foreach (var entry in entries) Release(entry); DisposeSessionWorlds(); }
+    { if (disposed) return; disposed = true; previewLeaves.Clear(); compositionCache.Clear(); placedFrames.Clear(); foreach (var entry in entries) Release(entry); DisposeSessionWorlds(); }
     private void Release(Entry entry) => Release(entry.Object.Id, entry.Controller);
     private void Release(Guid id, CharacterAnimationController? controller)
     {

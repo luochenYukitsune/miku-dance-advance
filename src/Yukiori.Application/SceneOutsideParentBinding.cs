@@ -21,7 +21,11 @@ public sealed partial class SceneAnimationSession
     public bool CanUndoOutsideParent => outsideUndo.Count != 0;
     public bool CanRedoOutsideParent => outsideRedo.Count != 0;
 
-    /// <summary>Stable immutable snapshot of the latest bone transforms in composed scene space.</summary>
+    /// <summary>Stable immutable snapshot of the latest bone transforms in composed scene space. Does not advance
+    /// time; throws if <see cref="IsFaulted"/> is true. If <see cref="HasPendingPreviewLeaves"/> is true, completes
+    /// pending preview leaves and publishes the updated snapshot, which may throw deferred sampling exceptions and
+    /// set <see cref="IsFaulted"/>. Call <see cref="FlushPendingPreviewLeaves"/> first for explicit completion timing
+    /// or cancellation.</summary>
     public IReadOnlyList<Matrix4x4> GetBoneWorldMatrices(Guid objectId)
     {
         RequireHealthyWithoutPreviewCompletion(); int index = Index(objectId);
@@ -151,6 +155,7 @@ public sealed partial class SceneAnimationSession
             var oldShared = sharedWorld;
             if (candidateShared is not null) { sharedWorld = candidateShared; candidateShared = null; }
             published = frame; states = nextStates; DurationFrames = Duration(next);
+            previewLeaves.Clear();
             foreach (var entry in old) Release(entry);
             try { oldShared?.Dispose(); }
             catch (Exception exception) { cleanupDiagnostics.Add($"Old shared-world cleanup failed: {exception.Message}"); }
