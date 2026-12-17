@@ -1,6 +1,6 @@
 ﻿{
     "schemaVersion":  1,
-    "generatedAtUtc":  "2026-12-17T19:29:29.7567457Z",
+    "generatedAtUtc":  "2026-12-17T20:20:57.7531626Z",
     "repositoryRoot":  ".",
     "productModules":  [
                            "MMD核心",
@@ -58,15 +58,15 @@
                      "cache":  "../.dev-cache"
                  },
     "coverage":  {
-                     "expectedCsharpAndProjectFiles":  1799,
-                     "indexedCsharpAndProjectFiles":  1799,
+                     "expectedCsharpAndProjectFiles":  1797,
+                     "indexedCsharpAndProjectFiles":  1797,
                      "missing":  [
 
                                  ],
                      "extra":  [
 
                                ],
-                     "srcCsharpAndProjectFiles":  849,
+                     "srcCsharpAndProjectFiles":  847,
                      "testCsharpAndProjectFiles":  931,
                      "sourceProjectCount":  20,
                      "testProjectCount":  11,
@@ -181,7 +181,7 @@
                                                    ],
                          "purpose":  "角色/工程会话、格式到动画/物理适配、外亲与光源编辑事务",
                          "status":  "partial-implementation; evidence-is-scoped",
-                         "sourceAndProjectFileCount":  153,
+                         "sourceAndProjectFileCount":  151,
                          "projectReferences":  [
                                                    "src/Yukiori.Core/Yukiori.Core.csproj",
                                                    "src/Yukiori.Formats/Yukiori.Formats.csproj",
@@ -5405,35 +5405,9 @@
                                                     "MMD核心"
                                                 ],
                       "kind":  "csharp",
-                      "bytes":  37415,
-                      "sha256":  "9420ce79248b012525fcbccadbc2f4b65a08c5615594aa602356cbdbbdc3783e",
+                      "bytes":  44931,
+                      "sha256":  "b75f4e3e177329dfbc49c73f550d10c71b72a823232b9a0df36094692310276f",
                       "verificationStatus":  "source-hash-recorded; see-current-stage-for-tested-scope"
-                  },
-                  {
-                      "path":  "src/Yukiori.Application/CharacterAnimationController.Expression.cs",
-                      "project":  "Yukiori.Application",
-                      "role":  "product",
-                      "productModule":  "MMD核心",
-                      "relatedProductModules":  [
-                                                    "MMD核心"
-                                                ],
-                      "kind":  "csharp",
-                      "bytes":  4636,
-                      "sha256":  "36e077a2cbcfb243bacf72f317cb3d09643971f4245a638e10880d0f92806acc",
-                      "verificationStatus":  "evidence-is-scoped-see-current-stage"
-                  },
-                  {
-                      "path":  "src/Yukiori.Application/CharacterAnimationController.Gaze.cs",
-                      "project":  "Yukiori.Application",
-                      "role":  "product",
-                      "productModule":  "MMD核心",
-                      "relatedProductModules":  [
-                                                    "MMD核心"
-                                                ],
-                      "kind":  "csharp",
-                      "bytes":  3066,
-                      "sha256":  "fb473e34dcecac3d071a265dba72beb631ab053b0d7b0a6f92928d398c533366",
-                      "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
                       "path":  "src/Yukiori.Application/CharacterAnimationController.Initialization.cs",
@@ -5459,19 +5433,6 @@
                       "kind":  "csharp",
                       "bytes":  1664,
                       "sha256":  "cfbb7aced2499da5304b5dd3d5d418ba80a9e5bc6f255b9fe0b3bbb7174cac30",
-                      "verificationStatus":  "evidence-is-scoped-see-current-stage"
-                  },
-                  {
-                      "path":  "src/Yukiori.Application/CharacterAnimationController.Markers.cs",
-                      "project":  "Yukiori.Application",
-                      "role":  "product",
-                      "productModule":  "MMD核心",
-                      "relatedProductModules":  [
-                                                    "MMD核心"
-                                                ],
-                      "kind":  "csharp",
-                      "bytes":  6135,
-                      "sha256":  "fd69546d1c491ffd8b5bc4908cf591fd5c187b444bb92d16dc2767f6c752bd12",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
@@ -5514,19 +5475,6 @@
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
-                      "path":  "src/Yukiori.Application/CharacterAnimationController.Transition.cs",
-                      "project":  "Yukiori.Application",
-                      "role":  "product",
-                      "productModule":  "MMD核心",
-                      "relatedProductModules":  [
-                                                    "MMD核心"
-                                                ],
-                      "kind":  "csharp",
-                      "bytes":  12341,
-                      "sha256":  "7bc3242e59d794eb0019242024a3c6a8458a4c1e26d35310b6476e4454024a1d",
-                      "verificationStatus":  "evidence-is-scoped-see-current-stage"
-                  },
-                  {
                       "path":  "src/Yukiori.Application/CharacterDiagnosticsAggregator.cs",
                       "project":  "Yukiori.Application",
                       "role":  "product",
@@ -5537,6 +5485,19 @@
                       "kind":  "csharp",
                       "bytes":  6619,
                       "sha256":  "df786a39323bcfa0dc1c0ebbd525555405d2820af611630d3eb9f0d60473404d",
+                      "verificationStatus":  "evidence-is-scoped-see-current-stage"
+                  },
+                  {
+                      "path":  "src/Yukiori.Application/CharacterMarkerTracker.cs",
+                      "project":  "Yukiori.Application",
+                      "role":  "product",
+                      "productModule":  "MMD核心",
+                      "relatedProductModules":  [
+                                                    "MMD核心"
+                                                ],
+                      "kind":  "csharp",
+                      "bytes":  4744,
+                      "sha256":  "9fbcdb02891227d481aa5df9adfacc12f4f3f0c2c9e074631f75345e60cb8724",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
@@ -5563,6 +5524,19 @@
                       "kind":  "csharp",
                       "bytes":  10670,
                       "sha256":  "70194aeaadbdf05d26dc1649fd969c09bdd4934db50b324db21c5acc38e5c069",
+                      "verificationStatus":  "evidence-is-scoped-see-current-stage"
+                  },
+                  {
+                      "path":  "src/Yukiori.Application/CharacterMotionMixer.cs",
+                      "project":  "Yukiori.Application",
+                      "role":  "product",
+                      "productModule":  "MMD核心",
+                      "relatedProductModules":  [
+                                                    "MMD核心"
+                                                ],
+                      "kind":  "csharp",
+                      "bytes":  20968,
+                      "sha256":  "c128a1c1e31ba2a48e236c54ad61128c2d924dedc4c3a6e3892209b10cab96e4",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
