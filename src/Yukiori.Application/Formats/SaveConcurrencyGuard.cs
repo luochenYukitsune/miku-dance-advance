@@ -6,7 +6,7 @@
 
 using System.Security.Cryptography;
 
-namespace Yukiori.Application;
+namespace Yukiori.Application.Formats;
 
 /// <summary>Computes a 64-character lowercase hexadecimal SHA-256 digest for an existing file.</summary>
 public delegate string SaveContentHashReader(string fullPath, CancellationToken cancellationToken);
@@ -57,7 +57,8 @@ public sealed record SavePreflightOptions
     public bool RequireExactWriteTimestamp { get; init; }
 }
 
-/// <summary>Immutable optimistic concurrency token capturing the expected disk state of a save target.</summary>
+/// <summary>Immutable optimistic concurrency token capturing the expected disk state of a save target.
+/// Belongs to the MDA project management and asset safety subdomain (non-SDK contract; not part of the single-character 1.0.0 SDK stability guarantee, scheduled for gradual extraction from Yukiori.Application under 3E).</summary>
 public sealed record SaveTargetToken
 {
     private const int StreamBufferSize = 64 * 1024;
@@ -497,7 +498,8 @@ public sealed class SaveGuardLease : IDisposable
 }
 
 /// <summary>Coordinates optimistic concurrency verification and uncertain-commit anti-overwrite protection for project saves.
-/// Thread-safe and independent of GUI, GPU, or package format details.</summary>
+/// Thread-safe and independent of GUI, GPU, or package format details.
+/// Belongs to the MDA project management and asset safety subdomain (non-SDK contract; not part of the single-character 1.0.0 SDK stability guarantee, scheduled for gradual extraction from Yukiori.Application under 3E).</summary>
 public sealed class SaveConcurrencyGuard
 {
     private readonly object gate = new();

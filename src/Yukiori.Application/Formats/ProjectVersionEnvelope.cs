@@ -8,7 +8,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
-namespace Yukiori.Application;
+namespace Yukiori.Application.Formats;
 
 /// <summary>Independent version dimensions tracked by <see cref="ProjectVersionEnvelope"/>.</summary>
 public enum ProjectVersionDimension
@@ -246,7 +246,8 @@ public sealed class ProjectVersionIncompatibleException : NotSupportedException
     }
 }
 
-/// <summary>Independent per-dimension forward/backward compatibility matrix for project envelopes.</summary>
+/// <summary>Independent per-dimension forward/backward compatibility matrix for project envelopes.
+/// Belongs to the MDA project management and asset safety subdomain (non-SDK contract; not part of the single-character 1.0.0 SDK stability guarantee, scheduled for gradual extraction from Yukiori.Application under 3E).</summary>
 public sealed class ProjectVersionCompatibilityMatrix
 {
     public ProjectDimensionSupport Package { get; }
@@ -366,7 +367,8 @@ public sealed class ProjectVersionCompatibilityMatrix
 }
 
 /// <summary>Four-dimensional version envelope explicitly separating container package version,
-/// animation document version, logical scene layout version, and optional editor UI layout version.</summary>
+/// animation document version, logical scene layout version, and optional editor UI layout version.
+/// Belongs to the MDA project management and asset safety subdomain (non-SDK contract; not part of the single-character 1.0.0 SDK stability guarantee, scheduled for gradual extraction from Yukiori.Application under 3E).</summary>
 public sealed record ProjectVersionEnvelope
 {
     public const string ExtensionName = "org.mda.version-envelope";

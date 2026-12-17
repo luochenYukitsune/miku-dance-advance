@@ -154,7 +154,8 @@ public sealed record AssetRelocationCommitResult(
     IReadOnlyList<AssetRelocationCommitFailure> Failures,
     string DiagnosticMessage);
 
-/// <summary>Two-phase external asset relocation planner with controlled directory scanning, contention/ambiguity detection, explicit user confirmation, and anti-TOCTOU re-verification on commit.</summary>
+/// <summary>Two-phase external asset relocation planner with controlled directory scanning, contention/ambiguity detection, explicit user confirmation, and anti-TOCTOU re-verification on commit.
+/// Belongs to the MDA project management and asset safety subdomain (non-SDK contract; not part of the single-character 1.0.0 SDK stability guarantee, scheduled for gradual extraction from Yukiori.Application under 3E).</summary>
 public sealed class AssetRelocationPlanner
 {
     private readonly AssetChangeDetector detector;

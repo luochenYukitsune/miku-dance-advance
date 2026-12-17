@@ -8,6 +8,7 @@ using System.Reflection;
 using System.Security.Cryptography;
 using System.Text;
 using Xunit;
+using Yukiori.Application.Formats;
 
 namespace Yukiori.Application.Tests;
 

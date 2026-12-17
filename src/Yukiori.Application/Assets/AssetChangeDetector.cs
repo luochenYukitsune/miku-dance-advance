@@ -5,7 +5,6 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 using System.Buffers;
-using System.Security.Cryptography;
 
 namespace Yukiori.Application.Assets;
 
@@ -97,10 +96,16 @@ public sealed class ExternalAssetVerificationException : IOException
     }
 }
 
-/// <summary>Detects local modifications, missing files, and substituted mismatches for externally referenced assets using an injected streaming hash delegate.</summary>
+/// <summary>Detects local modifications, missing files, and substituted mismatches for externally referenced assets using an injected streaming hash delegate.
+/// Belongs to the MDA project management and asset safety subdomain (non-SDK contract; not part of the single-character 1.0.0 SDK stability guarantee, scheduled for gradual extraction from Yukiori.Application under 3E).</summary>
 public sealed class AssetChangeDetector
 {
-    private const int StreamBufferSize = 64 * 1024;
+    private static readonly AssetHashOptions StreamingHashOptions = new()
+    {
+        MaxBytes = long.MaxValue,
+        BufferSize = AssetHashOptions.DefaultBufferSize,
+    };
+
     private readonly AssetStreamFingerprintDelegate streamHasher;
     private readonly AssetChangeDetectionOptions options;
 
@@ -116,35 +121,15 @@ public sealed class AssetChangeDetector
             throw new ArgumentOutOfRangeException(nameof(options), "MaxFileBytes must be positive.");
     }
 
-    /// <summary>Default streaming SHA-256 fingerprinter using IncrementalHash with bounded pooled buffer allocation.</summary>
+    /// <summary>Default streaming SHA-256 fingerprinter delegating to <see cref="AssetContentHasher.Compute"/> with bounded pooled buffer allocation.</summary>
     public static AssetFingerprintRecord ComputeStreamingSha256(Stream stream, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(stream);
         if (!stream.CanRead)
             throw new ArgumentException("Asset fingerprint stream must be readable.", nameof(stream));
 
-        using var incremental = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-        byte[] buffer = ArrayPool<byte>.Shared.Rent(StreamBufferSize);
-        try
-        {
-            long totalBytes = 0;
-            while (true)
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-                int read = stream.Read(buffer, 0, buffer.Length);
-                if (read == 0)
-                    break;
-                incremental.AppendData(buffer, 0, read);
-                totalBytes += read;
-            }
-            cancellationToken.ThrowIfCancellationRequested();
-            string sha256 = Convert.ToHexStringLower(incremental.GetHashAndReset());
-            return AssetFingerprintRecord.FromSha256(totalBytes, sha256);
-        }
-        finally
-        {
-            ArrayPool<byte>.Shared.Return(buffer);
-        }
+        AssetContentFingerprint fingerprint = AssetContentHasher.Compute(stream, StreamingHashOptions, cancellationToken);
+        return AssetFingerprintRecord.FromSha256(fingerprint.Length, fingerprint.Digest);
     }
 
     public AssetFingerprintRecord ComputeFileFingerprint(string path, CancellationToken cancellationToken = default)

@@ -301,7 +301,8 @@ public sealed record ExternalAssetBinding
     }
 }
 
-/// <summary>Strictly validated manifest of externally referenced assets and their expected content fingerprints.</summary>
+/// <summary>Strictly validated manifest of externally referenced assets and their expected content fingerprints.
+/// Belongs to the MDA project management and asset safety subdomain (non-SDK contract; not part of the single-character 1.0.0 SDK stability guarantee, scheduled for gradual extraction from Yukiori.Application under 3E).</summary>
 public sealed record ExternalAssetManifest
 {
     public const string FormatId = "yukiori-external-asset-manifest";

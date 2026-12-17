@@ -1249,6 +1249,39 @@ public sealed class AssetRelocationPlannerTests : IDisposable
         }
     }
 
+    [Fact]
+    public void ComputeStreamingSha256DelegatesToAssetContentHasherAndPreservesContracts()
+    {
+        byte[] payload = new byte[(AssetHashOptions.DefaultBufferSize * 2) + 123];
+        for (int i = 0; i < payload.Length; i++)
+            payload[i] = (byte)((i * 37 + 11) & 0xFF);
+
+        using var detectorStream = new MemoryStream(payload, writable: false);
+        AssetFingerprintRecord record = AssetChangeDetector.ComputeStreamingSha256(detectorStream, Token);
+
+        using var hasherStream = new MemoryStream(payload, writable: false);
+        AssetContentFingerprint expected = AssetContentHasher.Compute(hasherStream, cancellationToken: Token);
+
+        Assert.Equal(AssetFingerprintRecord.Sha256Algorithm, record.Algorithm);
+        Assert.Equal(payload.LongLength, record.Length);
+        Assert.Equal(expected.Length, record.Length);
+        Assert.Equal(expected.Digest, record.Sha256);
+        Assert.Equal(IndependentSha256(payload), record);
+
+        var nullError = Assert.Throws<ArgumentNullException>(() => AssetChangeDetector.ComputeStreamingSha256(null!, Token));
+        Assert.Equal("stream", nullError.ParamName);
+
+        using var closedStream = new MemoryStream(payload, writable: false);
+        closedStream.Dispose();
+        var unreadableError = Assert.Throws<ArgumentException>(() => AssetChangeDetector.ComputeStreamingSha256(closedStream, Token));
+        Assert.Equal("stream", unreadableError.ParamName);
+
+        using var canceledSource = new CancellationTokenSource();
+        canceledSource.Cancel();
+        using var cancelStream = new MemoryStream(payload, writable: false);
+        Assert.Throws<OperationCanceledException>(() => AssetChangeDetector.ComputeStreamingSha256(cancelStream, canceledSource.Token));
+    }
+
     private static bool TryCreateDirectoryReparsePoint(string linkPath, string targetPath)
     {
         if (OperatingSystem.IsWindows())
