@@ -37,12 +37,12 @@ public sealed partial class SharedRigidPlaybackTests
             var bones = controller.BoneWorldMatrices;
             var sampledField = typeof(CharacterAnimationController).GetField("sampledFrame", BindingFlags.NonPublic | BindingFlags.Instance)!;
             var deferredField = typeof(CharacterAnimationController).GetField("deferredRigidPose", BindingFlags.NonPublic | BindingFlags.Instance)!;
-            var recipeFrameField = typeof(CharacterAnimationController).GetField("preparedMorphsFrame", BindingFlags.NonPublic | BindingFlags.Instance)!;
+            var recipeFrameProperty = typeof(CharacterAnimationController).GetProperty("PreparedMorphsFrame", BindingFlags.NonPublic | BindingFlags.Instance)!;
             var sampled = sampledField.GetValue(controller); var deferred = deferredField.GetValue(controller);
             var pending = (Dictionary<Guid, double>)typeof(SceneAnimationSession).GetField("previewLeaves", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(animation)!;
             Assert.Equal(1, pending[leaf.Id]);
             if (physicalLeaf) Assert.NotNull(deferred);
-            else { Assert.Null(deferred); Assert.NotEqual(1.0, (double)recipeFrameField.GetValue(controller)!); }
+            else { Assert.Null(deferred); Assert.NotEqual(1.0, (double)recipeFrameProperty.GetValue(controller)!); }
             var observer = typeof(SceneAnimationSession).GetField("PreviewLeafObserverForTesting", BindingFlags.NonPublic | BindingFlags.Instance)!;
             var backend = Assert.Single(actualFactory.Worlds);
             var boundaries = backend.Boundaries.ToArray(); var targets = backend.Targets.ToArray();

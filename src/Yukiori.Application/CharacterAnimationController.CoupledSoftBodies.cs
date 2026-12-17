@@ -36,11 +36,11 @@ public sealed partial class CharacterAnimationController
             var pose = candidate.ResetAt(frame, Evaluation(frame, enableIk, enableMorphs));
             var scene = CreateScene(pose, prepared, candidate.CoupledSoftBodies!.Apply(pose.Vertices));
             var previous = physics; var previousSoft = softBodies;
-            physics = candidate; candidate = null; physicsBackend = backend; physicsDiagnostics = adapted.Diagnostics;
+            physics = candidate; candidate = null; physicsBackend = backend; diagnostics.SetPhysicsDiagnostics(adapted.Diagnostics);
             softBodies = null; softBackend = null; softBackendName = null;
             StorePreparedScene(pose, frame, enableIk, enableMorphs, prepared, scene, atReset: true);
-            Retire(previous, "Retired coupled world cleanup failed");
-            Retire(previousSoft, "Retired standalone soft cleanup failed");
+            diagnostics.Retire(previous, "Retired coupled world cleanup failed");
+            diagnostics.Retire(previousSoft, "Retired standalone soft cleanup failed");
         }
         catch (Exception error)
         {

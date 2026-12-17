@@ -38,12 +38,7 @@ public sealed partial class CharacterAnimationController
     }
 
     private MmdMorphMotionAdapter BindMorphs(VmdMotion motion)
-    {
-        var morphNames = morphs.SupportedMorphIndices.Concat(materialMorphs.SupportedMorphIndices)
-            .Concat(extendedMorphs.SupportedMorphIndices).Concat(impulseMorphs.SupportedMorphIndices)
-            .DistinctBy(p => p.Key, StringComparer.Ordinal).ToDictionary(p => p.Key, p => p.Value, StringComparer.Ordinal);
-        return new(morphNames, motion);
-    }
+        => morphPreparation.BindMorphs(motion);
 
     private sealed record FrozenBase(BoneLocalTransform[] Bones, bool WasBlending,
         IReadOnlyDictionary<int, float> Weights, IReadOnlyDictionary<int, bool>? Ik, bool Visible);
@@ -104,7 +99,7 @@ public sealed partial class CharacterAnimationController
 
     private Transition? transition;
     private bool[]? discreteMorphRoots;
-    private bool[] DiscreteMorphRoots => discreteMorphRoots ??= morphs.DiscreteRoots();
+    private bool[] DiscreteMorphRoots => discreteMorphRoots ??= morphPreparation.CreateDiscreteRoots();
 
     /// <summary>Experimental. Schedules one full-body transition from the originally loaded motion.
     /// All times are source frames. Pass null to return to the original motion.</summary>
@@ -183,8 +178,7 @@ public sealed partial class CharacterAnimationController
     {
         sampledFrame = null;
         completedEnd = null;
-        preparedMorphsCache = null;
-        preparedMorphsWeights = null;
+        morphPreparation.Invalidate();
     }
 
     private (BoundMotion Motion, uint Frame) DiscreteAt(double frame)
