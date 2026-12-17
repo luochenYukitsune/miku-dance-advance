@@ -18,7 +18,8 @@ Existing published files, including an earlier CRT staging, are never overwritte
 param(
     [Parameter(Mandatory = $true)][string]$PublishDirectory,
     [Parameter(Mandatory = $true)][string]$RedistArchivePath,
-    [Parameter(Mandatory = $true)][string]$LicensePath
+    [Parameter(Mandatory = $true)][string]$LicensePath,
+    [ValidateSet('fsr', 'xess', 'dlss')][string[]]$Providers = @('fsr', 'xess', 'dlss')
 )
 
 Set-StrictMode -Version Latest
@@ -41,7 +42,13 @@ $dllSpecifications = @(
     [pscustomobject]@{ Name = 'VCRUNTIME140.dll'; EntryName = 'vcruntime140.dll'; Bytes = 178616L },
     [pscustomobject]@{ Name = 'VCRUNTIME140_1.dll'; EntryName = 'vcruntime140_1.dll'; Bytes = 50112L }
 )
-$providers = @('fsr', 'xess', 'dlss')
+$selectedProviders = @($Providers | ForEach-Object { $_.ToLowerInvariant() })
+if ($selectedProviders.Count -eq 0) {
+    throw 'At least one upscaling provider is required.'
+}
+if (@($selectedProviders | Select-Object -Unique).Count -ne $selectedProviders.Count) {
+    throw "Duplicate upscaling providers are not accepted: $($selectedProviders -join ', ')"
+}
 
 function Assert-NoReparsePath([string]$Path) {
     # Inspect existing ancestors too: checking only the leaf misses directory junctions.
@@ -138,7 +145,7 @@ $publishPrefix = $published + [IO.Path]::DirectorySeparatorChar
 $archivePath = Get-ExistingFileSystemPath $RedistArchivePath $false
 $licenseFile = Get-ExistingFileSystemPath $LicensePath $false
 $destinations = [Collections.Generic.List[object]]::new()
-foreach ($provider in $providers) {
+foreach ($provider in $selectedProviders) {
     foreach ($specification in $dllSpecifications) {
         $relative = 'tools/upscaling/' + $provider + '/' + $specification.Name
         $destination = Get-ChildPublishPath $relative
@@ -234,6 +241,7 @@ try {
         minimumFileVersion = $minimumRuntimeVersion.ToString()
         architecture = 'AMD64'
         unmodified = $true
+        providers = @($selectedProviders)
         source = [ordered]@{ url = $archiveUrl; sha256 = $archiveSha256; bytes = $archiveBytes; archiveEntryDirectory = $entryPrefix }
         license = [ordered]@{ name = 'Microsoft Visual C++ v14 Runtime 2026 proprietary license terms'; openSource = $false;
             url = $licenseUrl; termsUrl = $runtimeLicenseTermsUrl; redistributionListUrl = $redistTermsUrl;
@@ -266,7 +274,7 @@ try {
         Assert-NoReparsePath $write.Path
         Write-NewBytes $write.Path $write.Content
     }
-    Write-Output "Staged unmodified Microsoft CRT ${commonVersion}: 3 DLLs beside each of fsr/xess/dlss."
+    Write-Output "Staged unmodified Microsoft CRT ${commonVersion}: 3 DLLs beside each of $($selectedProviders -join '/')."
     Write-Output "License and provenance: $(Get-ChildPublishPath 'tools/upscaling/licenses/vc-runtime')"
 }
 finally {

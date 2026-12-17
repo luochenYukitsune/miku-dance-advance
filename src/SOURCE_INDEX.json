@@ -1,6 +1,6 @@
 ﻿{
     "schemaVersion":  1,
-    "generatedAtUtc":  "2026-12-17T05:51:35.7509332Z",
+    "generatedAtUtc":  "2026-12-17T08:02:12.0527463Z",
     "repositoryRoot":  ".",
     "productModules":  [
                            "MMD核心",
@@ -26233,8 +26233,8 @@
                                 "project":  "Yukiori.Rendering.D3D12",
                                 "role":  "optional-native-runtime",
                                 "productModule":  "现代渲染引擎",
-                                "bytes":  3563,
-                                "sha256":  "5b1ff3e9687133df2b36ecfab0687500c5a4b92a3c91011ac38c83b35f773079",
+                                "bytes":  9494,
+                                "sha256":  "76cbee0b33a206240006c5b9aec520ed009a99912ac4e6896303b28630d87291",
                                 "relatedProductModules":  [
                                                               "视图模块"
                                                           ],
@@ -26337,16 +26337,16 @@
                                 "project":  "Yukiori.Physics.Bullet",
                                 "role":  "product",
                                 "productModule":  "MMD核心",
-                                "bytes":  5617,
-                                "sha256":  "214d49468cd36bd949d05b6b46efa80f7a89d01dbca1f8c96eba8ff96ff74786"
+                                "bytes":  6017,
+                                "sha256":  "c66906a453093b04eadeb07808249bf38a4142931090ffb4dc3bec833266454c"
                             },
                             {
                                 "path":  "scripts/build-bullet-soft.py",
                                 "project":  "Yukiori.Physics.Bullet",
                                 "role":  "product-support",
                                 "productModule":  "MMD核心",
-                                "bytes":  4530,
-                                "sha256":  "94cd2cda97ee829273c752f027b300c04dad634e9757af937e1aa9c26d01a532"
+                                "bytes":  5013,
+                                "sha256":  "84c625f939891f52e8c8e605f001745df668d2fb5a7e877c6e08a9a93f999d44"
                             },
                             {
                                 "path":  "scripts/build-dlss.ps1",
@@ -26361,8 +26361,8 @@
                                 "project":  "Yukiori.Physics.Bullet",
                                 "role":  "product-support",
                                 "productModule":  "MMD核心",
-                                "bytes":  28507,
-                                "sha256":  "e6b786839bd991929d640a5b7cea4063d3a4da85b86e0b236870d1b2be7f9123"
+                                "bytes":  31651,
+                                "sha256":  "5ff8403e8ffcdc4cda379c7c2355cf26028f85be9cdf83f9d2a6d4ac3b4d819a"
                             },
                             {
                                 "path":  "scripts/distribution-notices.ps1",
@@ -26624,8 +26624,8 @@
                                 "project":  "Mda.App",
                                 "role":  "product-support",
                                 "productModule":  "GUI",
-                                "bytes":  16030,
-                                "sha256":  "937b209c66a3a2eb9d301189c79a3d0f4055445f2bc2e5a785096ceb359b6ba2"
+                                "bytes":  16507,
+                                "sha256":  "995754b53fb56bce3192fa8e461f91febed2b2eee7a4d2849f2957aa9947db04"
                             },
                             {
                                 "path":  "scripts/test-distribution-notices.ps1",

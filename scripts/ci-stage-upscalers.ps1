@@ -26,6 +26,9 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
+$Providers = @($Providers | ForEach-Object { $_.ToLowerInvariant() })
+if ($Providers.Count -eq 0) { throw '至少需要指定一个超分提供方（fsr / xess / dlss）。' }
+if (@($Providers | Select-Object -Unique).Count -ne $Providers.Count) { throw "超分提供方参数存在重复：$($Providers -join ', ')" }
 $published = (Resolve-Path -LiteralPath $PublishedDirectory).Path.TrimEnd('\', '/')
 New-Item -ItemType Directory -Force -Path $WorkDirectory | Out-Null
 $workRoot = (Resolve-Path -LiteralPath $WorkDirectory).Path
@@ -114,11 +117,7 @@ foreach ($download in @(
 }
 if ((Get-FileHash -LiteralPath $redist -Algorithm SHA256).Hash -ine $vc.redistSha256) { throw 'VC 运行库压缩包哈希不符。' }
 if ((Get-FileHash -LiteralPath $license -Algorithm SHA256).Hash -ine $vc.licenseSha256) { throw 'VC 运行库许可证哈希不符。' }
-if ($Providers.Count -eq 3) {
-    & (Join-Path $PSScriptRoot 'stage-editor-crt.ps1') -PublishDirectory $published -RedistArchivePath $redist -LicensePath $license
-} else {
-    Write-Warning 'stage-editor-crt.ps1 要求三种超分齐全；只装了部分，已跳过。'
-}
+& (Join-Path $PSScriptRoot 'stage-editor-crt.ps1') -PublishDirectory $published -RedistArchivePath $redist -LicensePath $license -Providers $Providers
 
 . (Join-Path $PSScriptRoot 'upscaling-manifest.ps1')
 $count = Write-UpscalingManifest $published $Providers

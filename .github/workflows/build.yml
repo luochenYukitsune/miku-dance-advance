@@ -206,6 +206,13 @@ jobs:
             if ($LASTEXITCODE) { exit $LASTEXITCODE }
           }
           ./scripts/ci-bullet.ps1 -OutputDirectory "${{ github.workspace }}/.modern/native"
+      - name: 校验 SDK 随包通知契约与离线链接防回归
+        shell: pwsh
+        run: |
+          python -B -X utf8 scripts/sdk/test_notices.py -v
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -B -X utf8 scripts/sdk/test_pack_release.py -v
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: 仓外验证单角色 SDK 契约、刚体后端与插件示例
         shell: pwsh
         run: |

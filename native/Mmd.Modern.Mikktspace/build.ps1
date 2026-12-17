@@ -25,15 +25,130 @@ foreach ($name in $expected.Keys) {
     }
 }
 if ($UseCMake) {
-    $configure = @('-S', $PSScriptRoot, '-B', $BuildDirectory, '-DCMAKE_BUILD_TYPE=Release')
-    if ($Generator) { $configure += @('-G', $Generator) }
-    if ($CCompiler) { $configure += "-DCMAKE_C_COMPILER=$CCompiler" }
-    & cmake @configure
-    if ($LASTEXITCODE -ne 0) { throw 'MikkTSpace CMake configuration failed.' }
-    & cmake --build $BuildDirectory --config Release
-    if ($LASTEXITCODE -ne 0) { throw 'MikkTSpace native build failed.' }
-    & cmake --install $BuildDirectory --config Release --prefix $OutputDirectory
-    if ($LASTEXITCODE -ne 0) { throw 'MikkTSpace installation failed.' }
+    $nativeBuildPath = [System.IO.Path]::GetFullPath($BuildDirectory).TrimEnd('\', '/')
+    $nativeOutputPath = [System.IO.Path]::GetFullPath($OutputDirectory).TrimEnd('\', '/')
+    $cmakeCommand = Get-Command -Name cmake -CommandType Application -ErrorAction Stop | Select-Object -First 1
+    $cmakeVersionOutput = @(& $cmakeCommand.Source --version)
+    if ($LASTEXITCODE -ne 0 -or $cmakeVersionOutput.Count -eq 0 -or [string]::IsNullOrWhiteSpace([string]$cmakeVersionOutput[0])) {
+        throw 'Failed to query cmake version.'
+    }
+    $cmakeVersion = ([string]$cmakeVersionOutput[0]).Trim()
+    $cmakeSha256 = (Get-FileHash -LiteralPath $cmakeCommand.Source -Algorithm SHA256).Hash.ToLowerInvariant()
+
+    $configure = @('-S', $PSScriptRoot, '-B', $nativeBuildPath, '-DCMAKE_BUILD_TYPE=Release')
+    $sanitizedConfigure = @($cmakeCommand.Name, '-S', 'native/Mmd.Modern.Mikktspace', '-B', 'build', '-DCMAKE_BUILD_TYPE=Release')
+    if ($Generator) {
+        $configure += @('-G', $Generator)
+        $sanitizedConfigure += @('-G', $Generator)
+    }
+    if ($CCompiler) {
+        $configure += "-DCMAKE_C_COMPILER=$CCompiler"
+        $sanitizedConfigure += "-DCMAKE_C_COMPILER=$([IO.Path]::GetFileName($CCompiler))"
+    }
+    & $cmakeCommand.Source @configure
+    $configureExit = $LASTEXITCODE
+    if ($configureExit -ne 0) { throw 'MikkTSpace CMake configuration failed.' }
+    & $cmakeCommand.Source --build $nativeBuildPath --config Release
+    $buildExit = $LASTEXITCODE
+    if ($buildExit -ne 0) { throw 'MikkTSpace native build failed.' }
+    & $cmakeCommand.Source --install $nativeBuildPath --config Release --prefix $nativeOutputPath
+    $installExit = $LASTEXITCODE
+    if ($installExit -ne 0) { throw 'MikkTSpace installation failed.' }
+
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'LICENSE.MikkTSpace.txt') -Destination (Join-Path $nativeOutputPath 'LICENSE.MikkTSpace.txt') -Force
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'UPSTREAM.json') -Destination (Join-Path $nativeOutputPath 'UPSTREAM.json') -Force
+
+    $installedLibrary = Get-ChildItem -LiteralPath $nativeOutputPath -Recurse -File |
+        Where-Object { $_.Name -in @('mmd_mikktspace.dll', 'libmmd_mikktspace.so', 'libmmd_mikktspace.dylib') } |
+        Select-Object -First 1
+    if (-not $installedLibrary) { throw 'MikkTSpace CMake install did not produce mmd_mikktspace library.' }
+    $libraryRel = 'out/' + $installedLibrary.FullName.Substring($nativeOutputPath.Length + 1).Replace('\', '/')
+    $librarySha256 = (Get-FileHash -LiteralPath $installedLibrary.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+
+    $detectedGenerator = $Generator
+    $detectedCompilerPath = $CCompiler
+    $detectedCompilerId = ''
+    $detectedCompilerVersion = ''
+    $cmakeCachePath = Join-Path $nativeBuildPath 'CMakeCache.txt'
+    if (Test-Path -LiteralPath $cmakeCachePath -PathType Leaf) {
+        foreach ($line in Get-Content -LiteralPath $cmakeCachePath -Encoding UTF8) {
+            if (-not $detectedGenerator -and $line -match '^CMAKE_GENERATOR:INTERNAL=(.+)$') {
+                $detectedGenerator = $Matches[1].Trim()
+            } elseif (-not $detectedCompilerPath -and $line -match '^CMAKE_C_COMPILER:FILEPATH=(.+)$') {
+                $detectedCompilerPath = $Matches[1].Trim()
+            } elseif (-not $detectedCompilerId -and $line -match '^CMAKE_C_COMPILER_ID:[^=]+=(.+)$') {
+                $detectedCompilerId = $Matches[1].Trim()
+            } elseif (-not $detectedCompilerVersion -and $line -match '^CMAKE_C_COMPILER_VERSION:[^=]+=(.+)$') {
+                $detectedCompilerVersion = $Matches[1].Trim()
+            }
+        }
+    }
+    $compilerName = if ($detectedCompilerPath) { [IO.Path]::GetFileName($detectedCompilerPath) } else { '' }
+    $compilerSha256 = ''
+    if ($detectedCompilerPath -and (Test-Path -LiteralPath $detectedCompilerPath -PathType Leaf)) {
+        $compilerSha256 = (Get-FileHash -LiteralPath $detectedCompilerPath -Algorithm SHA256).Hash.ToLowerInvariant()
+    }
+
+    $sourceRelativePaths = @(
+        'CMakeLists.txt',
+        'LICENSE.MikkTSpace.txt',
+        'UPSTREAM.json',
+        'build.ps1',
+        'mmd_mikktspace.c',
+        'upstream/mikktspace.c',
+        'upstream/mikktspace.h'
+    )
+    $sourceFiles = @(foreach ($rel in $sourceRelativePaths) {
+        $srcPath = Join-Path $PSScriptRoot $rel
+        [ordered]@{
+            path = 'native/Mmd.Modern.Mikktspace/' + $rel
+            sha256 = (Get-FileHash -LiteralPath $srcPath -Algorithm SHA256).Hash.ToLowerInvariant()
+        }
+    })
+    $notices = @(foreach ($noticeName in @('LICENSE.MikkTSpace.txt', 'UPSTREAM.json')) {
+        $dstNotice = Join-Path $nativeOutputPath $noticeName
+        [ordered]@{
+            path = 'out/' + $noticeName
+            sha256 = (Get-FileHash -LiteralPath $dstNotice -Algorithm SHA256).Hash.ToLowerInvariant()
+        }
+    })
+
+    $manifest = [ordered]@{
+        schemaVersion = 1
+        component = 'mmd_mikktspace'
+        buildMode = 'cmake'
+        exitCode = 0
+        toolchain = [ordered]@{
+            cmake = $cmakeCommand.Name
+            cmakeVersion = $cmakeVersion
+            cmakeSha256 = $cmakeSha256
+            generator = $detectedGenerator
+            cCompiler = $compilerName
+            cCompilerId = $detectedCompilerId
+            cCompilerVersion = $detectedCompilerVersion
+            cCompilerSha256 = $compilerSha256
+        }
+        steps = @(
+            [ordered]@{ name = 'configure'; command = $sanitizedConfigure; exitCode = $configureExit },
+            [ordered]@{ name = 'build'; command = @($cmakeCommand.Name, '--build', 'build', '--config', 'Release'); exitCode = $buildExit },
+            [ordered]@{ name = 'install'; command = @($cmakeCommand.Name, '--install', 'build', '--config', 'Release', '--prefix', 'out'); exitCode = $installExit }
+        )
+        sourceFiles = $sourceFiles
+        output = $libraryRel
+        bytes = $installedLibrary.Length
+        sha256 = $librarySha256
+        notices = $notices
+    }
+    $manifestJson = ($manifest | ConvertTo-Json -Depth 8) + "`n"
+    if ($manifestJson -match '(?:^|[^A-Za-z0-9_])[A-Za-z]:[\\/]' -or
+        $manifestJson -match '(?:^|["\s=])/(?:home|Users|tmp|var|opt|root|mnt|private)/' -or
+        $manifestJson.Contains('\\\\')) {
+        throw 'Host path leaked into mmd_mikktspace-build-manifest.json.'
+    }
+    [IO.File]::WriteAllText(
+        (Join-Path $nativeOutputPath 'mmd_mikktspace-build-manifest.json'),
+        $manifestJson,
+        [Text.UTF8Encoding]::new($false))
     return
 }
 if ($Generator -or $CCompiler) { throw '-Generator and -CCompiler require -UseCMake.' }

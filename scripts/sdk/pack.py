@@ -6,9 +6,15 @@
 
 """Produce a local-only NuGet feed and copy a source-only consumer next to it."""
 import argparse
+import base64
+import hashlib
+import json
 import os
 from pathlib import Path
+import platform
+import re
 import shutil
+import subprocess
 from xml.etree import ElementTree as ET
 from zipfile import ZipFile
 
@@ -18,6 +24,12 @@ from offline import Dotnet, digest, read, require, save
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[1]
 CPU = ["Core", "Animation", "Formats", "Physics", "Application"]
+SEMVER_RE = re.compile(r"^\d+\.\d+\.\d+(?:-[0-9A-Za-z][0-9A-Za-z.-]*)?$")
+SHA40_RE = re.compile(r"^[0-9a-f]{40}$")
+WINDOWS_DRIVE_RE = re.compile(r"(?:^|[^A-Za-z0-9_])[A-Za-z]:[\\/]")
+UNIX_HOST_ROOT_RE = re.compile(r'(?:^|["\s=])/(?:home|Users|tmp|var|opt|root|mnt|private)/')
+LOCAL_ONLY_DESCRIPTION = "Local-verification-only"
+DEFAULT_RELEASE_DESCRIPTION = "Yukiori SDK package"
 
 
 def seed(projects, packages, source):
@@ -83,18 +95,148 @@ def write_notice_import(tool, project):
     return output
 
 
-def produce(tool, projects, feed):
+def validate_release_options(options):
+    if not options.release:
+        require(options.version is None, "--version requires --release")
+        require(options.description is None, "--description requires --release")
+        require(options.commit is None, "--commit requires --release")
+        return None
+    require(bool(options.version) and bool(SEMVER_RE.match(options.version)),
+            "invalid or missing --version for --release (expected SemVer X.Y.Z[-prerelease])")
+    description = options.description if options.description is not None else DEFAULT_RELEASE_DESCRIPTION
+    description = description.strip()
+    require(bool(description), "--description must not be empty")
+    require(LOCAL_ONLY_DESCRIPTION.lower() not in description.lower(),
+            "release mode description must not reference Local-verification-only")
+    commit = options.commit.strip().lower() if options.commit else resolve_git_commit(REPO)
+    require(bool(SHA40_RE.match(commit)), "invalid --commit (expected 40-character hex SHA)")
+    return dict(version=options.version, description=description, commit=commit)
+
+
+def resolve_git_commit(repo_root):
+    result = subprocess.run(
+        ["git", "-C", str(repo_root), "rev-parse", "HEAD"],
+        capture_output=True, text=True, timeout=30
+    )
+    require(result.returncode == 0, f"failed to resolve git HEAD commit (exit {result.returncode})")
+    commit = result.stdout.strip().lower()
+    require(bool(SHA40_RE.match(commit)), "unexpected git HEAD commit format")
+    return commit
+
+
+def read_nuspec_metadata(archive):
+    nuspecs = [name for name in archive.namelist() if name.endswith(".nuspec") and "/" not in name]
+    require(len(nuspecs) == 1, f"expected 1 root .nuspec in package, found {len(nuspecs)}")
+    root = ET.fromstring(archive.read(nuspecs[0]))
+    ns = ""
+    if root.tag.startswith("{") and "}" in root.tag:
+        ns = root.tag[:root.tag.index("}") + 1]
+    metadata = root.find(ns + "metadata")
+    require(metadata is not None, "missing <metadata> in .nuspec")
+
+    def field(tag):
+        node = metadata.find(ns + tag)
+        return node.text.strip() if node is not None and node.text else ""
+
+    return dict(id=field("id"), version=field("version"), description=field("description"))
+
+
+def assert_no_host_paths(text, forbidden_roots=()):
+    require(WINDOWS_DRIVE_RE.search(text) is None, "host Windows path leaked into sdk-provenance.json")
+    require(UNIX_HOST_ROOT_RE.search(text) is None, "host POSIX path leaked into sdk-provenance.json")
+    require("\\\\\\\\" not in text, "host UNC path leaked into sdk-provenance.json")
+    lowered = text.lower()
+    for root_path in forbidden_roots:
+        if not root_path:
+            continue
+        raw = str(Path(root_path).resolve())
+        for variant in (raw, raw.replace("\\", "/"), raw.replace("\\", "\\\\")):
+            if variant:
+                require(variant.lower() not in lowered, "host root path leaked into sdk-provenance.json")
+
+
+def build_provenance(tool, feed, yukiori_names, options, release_cfg):
+    yukiori_set = set(yukiori_names)
+    packages = []
+    for path in sorted(feed.glob("*.nupkg")):
+        raw = path.read_bytes()
+        sha512_raw = hashlib.sha512(raw).digest()
+        with ZipFile(path) as archive:
+            meta = read_nuspec_metadata(archive)
+        packages.append(dict(
+            file=path.name,
+            id=meta["id"],
+            version=meta["version"],
+            kind="yukiori" if meta["id"] in yukiori_set else "dependency",
+            bytes=len(raw),
+            sha256=hashlib.sha256(raw).hexdigest(),
+            sha512=sha512_raw.hex(),
+            nupkgSha512Base64=base64.b64encode(sha512_raw).decode("ascii"),
+        ))
+    dotnet_version = tool.run(REPO, "--version").strip().splitlines()[0].strip()
+    return dict(
+        schemaVersion=1,
+        mode="release",
+        version=release_cfg["version"],
+        commitSha=release_cfg["commit"],
+        description=release_cfg["description"],
+        deterministic=True,
+        continuousIntegrationBuild=True,
+        selection=dict(
+            bepu=bool(options.bepu),
+            bullet=bool(options.bullet),
+            dxc=bool(options.dxc),
+            plugin=bool(options.plugin),
+        ),
+        toolchain=dict(
+            dotnetExe=tool.exe.name,
+            dotnetVersion=dotnet_version,
+            pythonVersion=platform.python_version(),
+        ),
+        packages=packages,
+    )
+
+
+def produce(tool, projects, feed, *, release_cfg=None):
     for project in projects:
         notice_import = write_notice_import(tool, project)
         tool.restore(REPO, project, locked=True)
-        tool.build(REPO, project, "--output", feed, "-p:Authors=Yukiori",
-                   "-p:Description=Local-verification-only",
-                   f"-p:CustomAfterMicrosoftCommonTargets={HERE / 'LocalPack.targets'}", pack=True)
+        pack_args = [
+            "--output", feed,
+            "-p:Authors=Yukiori",
+            f"-p:CustomAfterMicrosoftCommonTargets={HERE / 'LocalPack.targets'}",
+        ]
+        if release_cfg is not None:
+            ver = release_cfg["version"]
+            commit = release_cfg["commit"]
+            pack_args.extend([
+                f"-p:Description={release_cfg['description']}",
+                f"-p:PackageVersion={ver}",
+                f"-p:Version={ver}",
+                f"-p:InformationalVersion={ver}+{commit[:12]}",
+                f"-p:RepositoryCommit={commit}",
+                "-p:ContinuousIntegrationBuild=true",
+                "-p:Deterministic=true",
+                f"-p:PathMap={REPO}=/_/",
+            ])
+        else:
+            pack_args.append(f"-p:Description={LOCAL_ONLY_DESCRIPTION}")
+        tool.build(REPO, project, *pack_args, pack=True)
         name = project.stem
         dll = name + ".dll"
         built = tool.root / "bin" / name / "Release/net10.0" / dll
-        package, = feed.glob(name + ".[0-9]*.nupkg")
+        if release_cfg is not None:
+            package = feed / f"{name}.{release_cfg['version']}.nupkg"
+            require(package.is_file(), f"{name} expected release package {package.name}")
+        else:
+            package, = feed.glob(name + ".[0-9]*.nupkg")
         with ZipFile(package) as archive:
+            if release_cfg is not None:
+                meta = read_nuspec_metadata(archive)
+                require(meta["version"] == release_cfg["version"], f"{name} nuspec version mismatch")
+                require(meta["description"] == release_cfg["description"], f"{name} nuspec description mismatch")
+                require(LOCAL_ONLY_DESCRIPTION.lower() not in meta["description"].lower(),
+                        f"{name} release package carries local-only description")
             notices = package_notices(archive, name)
             for path in linked_notices(name):
                 require(notices[path] == (REPO / path).read_bytes(), name + " packed notice " + path)
@@ -120,7 +262,16 @@ def main():
     parser.add_argument("--bullet", type=Path, help="locally built rigid bridge DLL")
     parser.add_argument("--dxc", type=Path, help="enable Modern using the pinned extracted DXC release")
     parser.add_argument("--plugin", action="store_true")
+    parser.add_argument("--release", action="store_true",
+                        help="produce deterministic versioned packages with sdk-provenance.json (never local-only)")
+    parser.add_argument("--version", type=str, default=None,
+                        help="explicit SemVer package version (required with --release)")
+    parser.add_argument("--description", type=str, default=None,
+                        help="optional release package description (requires --release)")
+    parser.add_argument("--commit", type=str, default=None,
+                        help="explicit 40-char git commit SHA (optional with --release; defaults to git HEAD)")
     options = parser.parse_args()
+    release_cfg = validate_release_options(options)
     kit = options.kit.resolve()
     cache = Path(os.environ["ModernCacheRoot"]).resolve() / "producer"
     require(not kit.is_relative_to(REPO) and not cache.is_relative_to(REPO)
@@ -143,11 +294,18 @@ def main():
     stage_native(options, cache)
     feed = kit / "feed"
     shutil.copytree(tool.feed, feed)
-    produce(tool, projects, feed)
+    produce(tool, projects, feed, release_cfg=release_cfg)
     copy_sample(kit, options.plugin)
     files = {p.name: digest(p) for p in sorted(feed.glob("*.nupkg"))}
     save(kit / "packages.json", files)
-    print("Local verification only:", len(files), "packages", kit)
+    if release_cfg is not None:
+        provenance = build_provenance(tool, feed, names, options, release_cfg)
+        provenance_text = json.dumps(provenance, indent=2, sort_keys=True) + "\n"
+        assert_no_host_paths(provenance_text, forbidden_roots=(REPO, kit, cache))
+        (kit / "sdk-provenance.json").write_text(provenance_text, encoding="utf-8")
+        print(f"Release SDK kit {release_cfg['version']}:", len(files), "packages", kit)
+    else:
+        print("Local verification only:", len(files), "packages", kit)
 
 
 def copy_sample(kit, plugin):

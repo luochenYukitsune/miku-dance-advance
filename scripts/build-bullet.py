@@ -7,7 +7,15 @@
 """Build the vendored Bullet 2.75 core and the project's C ABI; no upstream scripts run."""
 import argparse, hashlib, json, os, shutil, subprocess, time
 from pathlib import Path
-from bullet_soft_sources import prepare_soft_sources, prepared_compile_files, source_identity
+from bullet_soft_sources import (
+    assert_no_host_paths,
+    compiler_identity,
+    portable_path,
+    prepare_soft_sources,
+    prepared_compile_files,
+    sanitize_command,
+    source_identity,
+)
 
 def default_output_path(repo_root: Path) -> Path:
     cache_root = os.environ.get('ModernCacheRoot', '').strip()
@@ -64,12 +72,16 @@ with (output.parent/'compile.stdout.log').open('w',encoding='utf-8') as stdout, 
     result = subprocess.run(command,env=env,stdout=stdout,stderr=stderr,timeout=900)
 input_after=source_identity(root,soft_compat)
 input_stable=input_before==input_after
-manifest = dict(compilerExitCode=result.returncode,buildInputStable=input_stable,inputBefore=input_before,inputAfter=input_after,compiler=str(compiler),sourceFiles=[dict(path=str(p.relative_to(root)).replace('\\','/'),sha256=hashlib.sha256(p.read_bytes()).hexdigest()) for p in files+[soft_native/'mmd_soft_plane_collision.h',soft_native/'mmd_soft_attachment.h',root/'native/Mmd.Modern.Bullet/mmd_bullet.h',root/'native/Mmd.Modern.Bullet/mmd_bullet_parallel.h']],command=command,exitCode=result.returncode if input_stable else 1,elapsedSeconds=time.monotonic()-start,output=str(output),target='x86_64-windows-gnu',cpu='baseline',bulletVersion='2.75',scalarPrecision='float32',upstreamModified=False,coupledSoftBodies=True,**patches)
-manifest['compiledSourceFiles']=[dict(path=str(p.resolve()),sha256=hashlib.sha256(p.read_bytes()).hexdigest()) for p in compile_files]
+comp_info = compiler_identity(compiler)
+sanitized_command = sanitize_command(command, compiler, root, output.parent)
+manifest = dict(compilerExitCode=result.returncode,buildInputStable=input_stable,inputBefore=input_before,inputAfter=input_after,**comp_info,sourceFiles=[dict(path=str(p.relative_to(root)).replace('\\','/'),sha256=hashlib.sha256(p.read_bytes()).hexdigest()) for p in files+[soft_native/'mmd_soft_plane_collision.h',soft_native/'mmd_soft_attachment.h',root/'native/Mmd.Modern.Bullet/mmd_bullet.h',root/'native/Mmd.Modern.Bullet/mmd_bullet_parallel.h']],command=sanitized_command,exitCode=result.returncode if input_stable else 1,elapsedSeconds=time.monotonic()-start,output=portable_path(output,root,output.parent),target='x86_64-windows-gnu',cpu='baseline',bulletVersion='2.75',scalarPrecision='float32',upstreamModified=False,coupledSoftBodies=True,**patches)
+manifest['compiledSourceFiles']=[dict(path=portable_path(p,root,output.parent),sha256=hashlib.sha256(p.read_bytes()).hexdigest()) for p in compile_files]
 manifest['profilerDisabled']=True
 if result.returncode == 0 and input_stable:
     manifest['sha256'] = hashlib.sha256(output.read_bytes()).hexdigest()
-(output.parent/'build-manifest.json').write_text(json.dumps(manifest,indent=2),encoding='utf-8')
+manifest_text = json.dumps(manifest,indent=2) + '\n'
+assert_no_host_paths(manifest_text, forbidden_roots=(root, output.parent, compiler.parent))
+(output.parent/'build-manifest.json').write_text(manifest_text,encoding='utf-8')
 print(json.dumps({k:v for k,v in manifest.items() if k not in ('sourceFiles','command','inputBefore','inputAfter')},indent=2))
 if result.returncode:
     print((output.parent/'compile.stderr.log').read_text(encoding='utf-8',errors='replace')[-8000:])

@@ -8,7 +8,82 @@
 from pathlib import Path
 import hashlib
 import os
+import re
 import shutil
+import subprocess
+
+_WINDOWS_DRIVE_RE = re.compile(r'(?:^|[^A-Za-z0-9_])[A-Za-z]:[\\/]')
+_UNIX_HOST_ROOT_RE = re.compile(r'(?:^|["\s=])/(?:home|Users|tmp|var|opt|root|mnt|private)/')
+
+
+def portable_path(path, repo_root, output_dir):
+    """Return a host-independent POSIX relative path under repo_root or output_dir."""
+    resolved = Path(path).resolve()
+    repo = Path(repo_root).resolve()
+    out = Path(output_dir).resolve()
+    try:
+        return resolved.relative_to(repo).as_posix()
+    except ValueError:
+        pass
+    try:
+        rel = resolved.relative_to(out).as_posix()
+        return 'out' if rel == '.' else 'out/' + rel
+    except ValueError:
+        pass
+    raise ValueError(f'Path escapes repo and build output roots: {resolved.name}')
+
+
+def compiler_identity(compiler):
+    """Return host-independent compiler identity: basename, version, and SHA-256."""
+    exe = Path(compiler).resolve()
+    version = subprocess.run([str(exe), 'version'], capture_output=True, text=True, timeout=30)
+    if version.returncode != 0 or not version.stdout.strip():
+        raise RuntimeError(f'Failed to query Zig compiler version (exit {version.returncode}).')
+    return dict(
+        compiler=exe.name,
+        compilerVersion=version.stdout.strip().splitlines()[0].strip(),
+        compilerSha256=hashlib.sha256(exe.read_bytes()).hexdigest(),
+    )
+
+
+def sanitize_command(command, compiler, repo_root, output_dir):
+    """Replace host absolute paths in compiler arguments with portable relative paths."""
+    exe = Path(compiler).resolve()
+    sanitized = []
+    for index, token in enumerate(command):
+        if index == 0:
+            sanitized.append(exe.name)
+            continue
+        if token.startswith(('-I', '-o')) and len(token) > 2 and os.path.isabs(token[2:]):
+            sanitized.append(token[:2] + portable_path(Path(token[2:]), repo_root, output_dir))
+            continue
+        if token.startswith('-'):
+            sanitized.append(token)
+            continue
+        candidate = Path(token)
+        if candidate.is_absolute():
+            sanitized.append(portable_path(candidate, repo_root, output_dir))
+        else:
+            sanitized.append(token.replace('\\', '/'))
+    return sanitized
+
+
+def assert_no_host_paths(text, forbidden_roots=()):
+    """Fail if serialized manifest JSON leaks any host absolute or UNC path."""
+    if _WINDOWS_DRIVE_RE.search(text):
+        raise RuntimeError('Host Windows drive path leaked into build-manifest.json.')
+    if _UNIX_HOST_ROOT_RE.search(text):
+        raise RuntimeError('Host POSIX path leaked into build-manifest.json.')
+    if '\\\\\\\\' in text:
+        raise RuntimeError('Host UNC path leaked into build-manifest.json.')
+    lowered = text.lower()
+    for root_path in forbidden_roots:
+        if not root_path:
+            continue
+        raw = str(Path(root_path).resolve())
+        for variant in (raw, raw.replace('\\', '/'), raw.replace('\\', '\\\\')):
+            if variant and variant.lower() in lowered:
+                raise RuntimeError('Host root path leaked into build-manifest.json.')
 
 
 def _replace_once(data, old, new, label):
@@ -380,9 +455,10 @@ def prepare_soft_sources(n, output_directory):
     for header_file in solver.parent.glob('*.h'):
         (compiled_solver.parent/header_file.name).write_bytes(header_file.read_bytes())
     compiled_solver.write_bytes(b'// ALTERED VERSION: MMD native binary32 contact positional-error evaluation order and thread_local counter.\n'+solver_compiled_data)
+    repo_root = n.parents[1]
     patches = dict(buildCompatibilityPatch=dict(file='btSoftBodyInternals.h',before=before.decode(),after=after.decode(),originalSha256=hashlib.sha256(original).hexdigest(),compiledSha256=hashlib.sha256((compat_soft/header.name).read_bytes()).hexdigest()),planeSignedDistanceFix=dict(file='btSparseSDF.h',before=sdf_before.decode(),after=sdf_after.decode(),originalSha256=hashlib.sha256(sdf_original).hexdigest(),compiledSha256=hashlib.sha256((compat_soft/sdf.name).read_bytes()).hexdigest()))
-    patches['contactPositionEvaluationOrderFix']=dict(file='BulletDynamics/ConstraintSolver/'+solver.name,before=solver_before.decode(),after=solver_after.decode(),originalSha256=hashlib.sha256(solver_original).hexdigest(),compiledSha256=hashlib.sha256(compiled_solver.read_bytes()).hexdigest(),compiledPath=str(compiled_solver.resolve()),evidence='Original 9.32 RVA 1140E5/114103/11410E; retained bullet_source_review/overlay_audit.json and physics-original/arithmetic-regression.json')
-    patches['clusterSeedIndexOverflowFix']=dict(file='BulletSoftBody/'+soft_body.name,before=seed_before.decode(),after=seed_after.decode(),originalSha256=hashlib.sha256(soft_body_original).hexdigest(),compiledSha256=hashlib.sha256(compiled_soft_body.read_bytes()).hexdigest(),compiledPath=str(compiled_soft_body.resolve()),evidence='P1 input-boundary review: 71888*29873 exceeds signed int32 before modulo; positive cluster count alone does not bound node count.')
+    patches['contactPositionEvaluationOrderFix']=dict(file='BulletDynamics/ConstraintSolver/'+solver.name,before=solver_before.decode(),after=solver_after.decode(),originalSha256=hashlib.sha256(solver_original).hexdigest(),compiledSha256=hashlib.sha256(compiled_solver.read_bytes()).hexdigest(),compiledPath=portable_path(compiled_solver,repo_root,out.parent),evidence='Original 9.32 RVA 1140E5/114103/11410E; retained bullet_source_review/overlay_audit.json and physics-original/arithmetic-regression.json')
+    patches['clusterSeedIndexOverflowFix']=dict(file='BulletSoftBody/'+soft_body.name,before=seed_before.decode(),after=seed_after.decode(),originalSha256=hashlib.sha256(soft_body_original).hexdigest(),compiledSha256=hashlib.sha256(compiled_soft_body.read_bytes()).hexdigest(),compiledPath=portable_path(compiled_soft_body,repo_root,out.parent),evidence='P1 input-boundary review: 71888*29873 exceeds signed int32 before modulo; positive cluster count alone does not bound node count.')
     # The retained rotating box/capsule fixture first diverges in the EPA GJK
     # triangle projection (original RVA 100670): shared reciprocal then multiply.
     # The same original expression tree is present for tetrahedron weights
@@ -409,7 +485,7 @@ def prepare_soft_sources(n, output_directory):
     for header_file in epa.parent.glob('*.h'):
         (compiled_epa.parent/header_file.name).write_bytes(header_file.read_bytes())
     compiled_epa.write_bytes(b'// ALTERED VERSION: MMD binary32 GJK/EPA shared-reciprocal evaluation order.\n'+epa_compiled)
-    patches['gjkEpaEvaluationOrderFix']=dict(file='BulletCollision/NarrowPhaseCollision/'+epa.name,expressions=epa_rules,originalSha256=hashlib.sha256(epa_original).hexdigest(),compiledSha256=hashlib.sha256(compiled_epa.read_bytes()).hexdigest(),compiledPath=str(compiled_epa.resolve()),evidence='artifacts/stage-20261021-contact-precision/triangle-projection.json; original RVA 100670/100B90/1024A0/103550')
+    patches['gjkEpaEvaluationOrderFix']=dict(file='BulletCollision/NarrowPhaseCollision/'+epa.name,expressions=epa_rules,originalSha256=hashlib.sha256(epa_original).hexdigest(),compiledSha256=hashlib.sha256(compiled_epa.read_bytes()).hexdigest(),compiledPath=portable_path(compiled_epa,repo_root,out.parent),evidence='artifacts/stage-20261021-contact-precision/triangle-projection.json; original RVA 100670/100B90/1024A0/103550')
     return compat_upstream, compat_soft, patches
 
 def prepared_compile_files(files, native, compat_upstream, compat_soft):
@@ -436,10 +512,8 @@ def source_identity(root, compat_soft):
     for directory in (root/'third_party/bullet-2.75/src', root/'native/Mmd.Modern.Bullet', root/'native/Mmd.Modern.Bullet.SoftBody', compat_soft.parent):
         paths.update(p for p in directory.rglob('*') if p.suffix in ('.cpp', '.h'))
     paths.update(root/'scripts'/name for name in ('build-bullet.py', 'build-bullet-soft.py', 'bullet_soft_sources.py'))
-    def label(p):
-        try: return p.relative_to(root).as_posix()
-        except ValueError: return str(p.resolve())
-    return [dict(path=label(p),sha256=hashlib.sha256(p.read_bytes()).hexdigest()) for p in sorted(paths)]
+    output_root = compat_soft.parents[2]
+    return [dict(path=portable_path(p, root, output_root),sha256=hashlib.sha256(p.read_bytes()).hexdigest()) for p in sorted(paths)]
 
 if __name__ == '__main__':
     import argparse
