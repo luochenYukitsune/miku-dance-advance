@@ -414,6 +414,131 @@ public sealed class RealtimeMotionBoundaryTests
     }
 
     [Theory]
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public void ContactUpdatesOutsideParentBeforeDisplayAndBeforeNextTarget(bool attached, bool collide)
+    {
+        const double h = CharacterPhysicsSession.FixedStepSeconds;
+        const float spacing = .575f;
+        var layout = new SceneCompositionEditor();
+        // Register the follower first. Its marker is attached, its free ball is a separate root.
+        var b = ContactActor(layout, parent: false, collide, spacing);
+        var a = ContactActor(layout, parent: true, collide, spacing);
+        var world = new ObservedWorld(ProjectPhysicsRuntime.CreateRigid(ProjectPhysicsBackend.BepuMmd, Vector3.Zero, null));
+        using var scene = new SceneAnimationSession(layout.Objects, [b, a], _ => throw new InvalidOperationException(),
+            outsideParents: attached ? [new(b.ObjectId, 0, a.ObjectId, 1, Matrix4x4.Identity)] : [],
+            sharedPhysicsFactory: () => world, sharedWorldGravity: Vector3.Zero, initialFrame: .75, cancellationToken: Token)
+        { ContinueAfterMotionEnd = true };
+
+        int Slot(float x) => Assert.Single(world.AddedBodies, body => body.X == x).Slot;
+        int slotA = Slot(0), slotB = Slot(spacing), marker = Slot(1);
+        Assert.Equal(3, new[] { slotA, slotB, marker }.Distinct().Count());
+        var targets = new List<(int BeforeStep, float X)>();
+        var solved = new List<(float A, float B)>();
+        world.TargetObserved = (slot, x) =>
+        {
+            if (slot == marker) targets.Add((world.Steps.Count, x));
+        };
+        world.AfterStep = () => solved.Add((world.GetBodyWorldTransform(slotA).M41, world.GetBodyWorldTransform(slotB).M41));
+        Assert.Empty(world.Steps);
+        Assert.Equal(0, world.ImpulseCount);
+
+        // In units of h, A travels 3 per tick until the gap closes at tick 3.
+        // Elastic impact of masses 2 and 1 changes (3, 0) to (1, 4).
+        Advance(1, 3, 0, 0);
+        Advance(2, 6, 0, 3);
+        Advance(3, 9, 0, 6);
+        var old = scene.Frame.Surface.Snapshot;
+        var oldBones = scene.GetBoneWorldMatrices(b.ObjectId);
+        var oldMarker = oldBones[0];
+        var oldPoint = old.GetVertex(0).Position;
+        var oldBall = old.GetVertex(1).Position;
+        int fourthA = collide ? 10 : 12;
+        Advance(4, fourthA, collide ? 4 : 0, 9);
+        scene.Advance(h / 2, Token);
+        CheckDisplay(1.875, 4, fourthA, collide ? 4 : 0);
+        Advance(5, collide ? 11 : 15, collide ? 8 : 0, fourthA, h / 2);
+
+        scene.Dispose();
+        Assert.Equal(1, world.Initializations);
+        Assert.Equal(1, world.DisposeCount);
+        Assert.Equal(new[] { slotA, slotB, marker }.Order(), world.RemovedBodies.Order());
+        Assert.Empty(scene.CleanupDiagnostics);
+        Assert.Equal(oldMarker, oldBones[0]);
+        Assert.Equal(oldPoint, old.GetVertex(0).Position);
+        Assert.Equal(oldBall, old.GetVertex(1).Position);
+
+        void Advance(int tick, int xA, int xB, int previousA, double seconds = h)
+        {
+            scene.Advance(seconds, Token);
+            CheckDisplay(.75 + tick / 4d, tick, xA, xB);
+            Assert.Equal(tick - 1, targets[^1].BeforeStep);
+            Near(1 + (attached ? previousA * h : 0), targets[^1].X);
+            Assert.Equal(slotA, world.ImpulseBody);
+            Assert.Equal(tick == 1 ? 6f : 0f, world.Steps[^1].Impulse);
+            Near(xA * h, solved[^1].A);
+            Near(spacing + xB * h, solved[^1].B);
+            Near(6 * tick * h, 2 * solved[^1].A + (solved[^1].B - spacing));
+        }
+
+        void CheckDisplay(double frame, int ticks, int xA, int xB)
+        {
+            Assert.Equal(frame, scene.CurrentFrame);
+            Assert.Equal(1, scene.Actors.Single(actor => actor.ObjectId == a.ObjectId).LocalFrame);
+            Assert.Equal(frame, scene.Actors.Single(actor => actor.ObjectId == b.ObjectId).LocalFrame);
+            Assert.Equal((long)ticks, scene.SharedPhysicsStepCount);
+            Assert.Equal(ticks, world.Steps.Count);
+            Assert.Equal(ticks, solved.Count);
+            Assert.Equal(ticks, targets.Count);
+            Assert.Equal(1, world.ImpulseCount);
+            var parent = scene.GetBoneWorldMatrices(a.ObjectId);
+            var child = scene.GetBoneWorldMatrices(b.ObjectId);
+            var shown = scene.Frame.Surface.Snapshot;
+            Near(xA * h, parent[0].M41);
+            Near(xA * h, parent[1].M41);
+            Near(xA * h, shown.GetVertex(b.Model.Vertices.Count).Position.X);
+            Near(spacing + xB * h, child[1].M41);
+            Near(spacing + xB * h, shown.GetVertex(1).Position.X);
+            Near(attached ? xA * h : 0, child[0].M41);
+            Near(attached ? xA * h : 0, shown.GetVertex(0).Position.X);
+        }
+
+        static void Near(double expected, float actual) => Assert.InRange(Math.Abs(expected - actual), 0, 1e-6);
+    }
+
+    private static SceneActorMotion ContactActor(SceneCompositionEditor layout, bool parent, bool collide, float spacing)
+    {
+        const byte groupA = 2, groupB = 5;
+        var center = parent ? Vector3.Zero : new Vector3(spacing, 0, 0);
+        var sphere = new PmxRigidBody
+        {
+            Name = "sphere", EnglishName = "", BoneIndex = parent ? 0 : 1, Group = parent ? groupA : groupB,
+            CollisionGroup = (ushort)(parent && !collide ? 0 : 1 << (parent ? groupB : groupA)),
+            Shape = PmxRigidBodyShape.Sphere, ShapeSize = new(.25f), Translation = center, Rotation = default,
+            Mass = parent ? 2 : 1, TranslationDamping = 0, RotationDamping = 0, Repulsion = 1, Friction = 0,
+            Operation = PmxRigidBodyOperation.Dynamic
+        };
+        var source = BepuWorkflowFixture.Model();
+        var vertices = BallVertices(Vector3.Zero, 0);
+        if (!parent) vertices[1] = BallVertex(center, 1);
+        var model = new PmxModel
+        {
+            Header = source.Header, Name = parent ? "parent" : "child", EnglishName = "", Comment = "", EnglishComment = "",
+            Faces = source.Faces, Materials = source.Materials, Textures = [], DisplayFrames = [], SoftBodies = [], Joints = [],
+            Bones = [source.Bones[0], new() { Name = parent ? "late" : "free", EnglishName = "", Position = center,
+                ParentIndex = parent ? 0 : -1, DeformDepth = parent ? 1 : 0,
+                Flags = parent ? PmxBoneFlags.DeformAfterPhysics : PmxBoneFlags.None }],
+            Vertices = vertices,
+            Morphs = parent ? [new() { Name = "push", EnglishName = "", ControlPanel = 0, Type = PmxMorphType.Impulse,
+                ImpulseOffsets = [new(0, false, new(6, 0, 0), Vector3.Zero)] }] : [],
+            RigidBodies = parent ? [sphere] : [Ball(0, new(1, 2, 0), PmxRigidBodyOperation.Static, 0), sphere]
+        };
+        var actor = layout.Add(model.Name, model.Name + ".pmx", ModelRole.Character, Rest(model));
+        return new(actor.Id, model, parent ? new Travel(0, 1, 0, Ramp: true).Motion(true) : new Travel(0, 4, 0).Motion(false));
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public void ReboundDisplayJustBeforeTheFinalIkKeyKeepsTheEarlierPose(bool attached)
@@ -679,11 +804,14 @@ public sealed class RealtimeMotionBoundaryTests
     }
 
     internal static PmxVertex[] BallVertices(Vector3 center, int bone)
-        => new[] { center, center + Vector3.UnitX, center + Vector3.UnitZ }.Select(p => new PmxVertex
+        => [BallVertex(center, bone), BallVertex(center + Vector3.UnitX, bone), BallVertex(center + Vector3.UnitZ, bone)];
+
+    private static PmxVertex BallVertex(Vector3 p, int bone)
+        => new()
         {
             Position = p, Normal = Vector3.UnitY, Uv = Vector2.Zero, AdditionalUvs = [], WeightType = PmxVertexWeightType.Bdef1,
             BoneIndices = [bone, -1, -1, -1], BoneWeights = [1, 0, 0, 0], EdgeScale = 1
-        }).ToArray();
+        };
 
     internal static PmxRigidBody Ball(int bone, Vector3 position, PmxRigidBodyOperation operation,
         ushort collisionGroup = ushort.MaxValue) => new()
@@ -702,6 +830,7 @@ public sealed class RealtimeMotionBoundaryTests
         internal Vector3 DynamicBodyPosition => world.GetBodyWorldTransform(free ?? throw new InvalidOperationException()).Translation;
         internal List<(Vector3 Tip, float FreeX)> ContactSteps { get; } = [];
         internal List<(float Target, float Impulse)> Steps { get; } = [];
+        internal Action<int, float>? TargetObserved { get; set; }
         internal Action? AfterStep { get; set; }
         internal int ImpulseCount { get; private set; }
         internal List<(int Slot, float X)> AddedBodies { get; } = [];
@@ -743,16 +872,21 @@ public sealed class RealtimeMotionBoundaryTests
         public void SetBodyKinematic(int index, bool kinematic) => world.SetBodyKinematic(index, kinematic);
         public void SetGravity(Vector3 value) => world.SetGravity(gravity = value);
         public Matrix4x4 GetBodyWorldTransform(int index) => world.GetBodyWorldTransform(index);
+        private void ObserveTarget(int index, float x)
+        {
+            if (index == 0) target = x;
+            TargetObserved?.Invoke(index, x);
+        }
         public void SetKinematicTarget(int index, Matrix4x4 pose, float seconds)
         {
-            if (index == 0) target = pose.M41;
+            ObserveTarget(index, pose.M41);
             world.SetKinematicTarget(index, pose, seconds);
         }
         public void ApplyKinematicTargetsBatch(ReadOnlySpan<PhysicsKinematicTargetBatchItem> targets, float seconds)
         {
             UsedBatch = true;
             foreach (var item in targets)
-                if (item.BodyIndex == 0) target = item.WorldTransform.M41;
+                ObserveTarget(item.BodyIndex, item.WorldTransform.M41);
             ((ICharacterPhysicsBatchedBackend)world).ApplyKinematicTargetsBatch(targets, seconds);
         }
         public void CorrectJointsAndGetBodyTransforms(ReadOnlySpan<PhysicsJointPullBatchItem> joints, ReadOnlySpan<int> ids, Span<Matrix4x4> poses)

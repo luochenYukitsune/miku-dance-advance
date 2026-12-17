@@ -404,6 +404,7 @@ public sealed class SceneActorClockTests
         Guid a = scene.Actors[0].ObjectId, b = scene.Actors[1].ObjectId;
         scene.SetActorOptions(a, true, true, true, Token);
         Assert.False(scene.Actors[0].PhysicsEnabled); // No bodies, but the binding requested a solver.
+        Assert.Throws<InvalidOperationException>(() => scene.SetPairedActorClock(b, 0, cancellationToken: Token));
         Assert.Throws<InvalidOperationException>(() => scene.SetActorClock(b, 0, cancellationToken: Token));
         scene.SetActorOptions(a, true, true, false, Token);
         scene.ClearMotion(a);
@@ -442,6 +443,7 @@ public sealed class SceneActorClockTests
     public void EditorClockAndOutsideParentsCannotEnterIndependentPlayback()
     {
         using var editor = Pair(realtime: false);
+        Assert.Throws<InvalidOperationException>(() => editor.SetPairedActorClock(editor.Actors[0].ObjectId, 0, cancellationToken: Token));
         Assert.Throws<InvalidOperationException>(() => editor.SetActorClock(editor.Actors[0].ObjectId, 0, cancellationToken: Token));
         editor.Advance(1, Token);
         Pose(editor, 8, 8, 8);
@@ -563,6 +565,7 @@ public sealed class SceneActorClockTests
             softPhysicsFactory: soft ? _ => throw new InvalidOperationException() : null, cancellationToken: Token)
             { ContinueAfterMotionEnd = true, EnableSharedActorClocks = true };
         var frame = scene.Frame;
+        Assert.Throws<InvalidOperationException>(() => scene.SetPairedActorClock(a.Id, 0, cancellationToken: Token));
         Assert.Throws<InvalidOperationException>(() => scene.SetActorClock(a.Id, 0, cancellationToken: Token));
         Assert.Same(frame, scene.Frame);
         Assert.Equal(0, backend.Steps);
@@ -595,6 +598,85 @@ public sealed class SceneActorClockTests
     }
 
     [Fact]
+    public void PairedClockRequiresAnOrdinaryPartnerAndRetainsBothAnchorsOnRejectedEdits()
+    {
+        var model = SharedPhysicsFixture.Model();
+        var (layout, a, b) = SharedPhysicsFixture.Layout(model);
+        var backend = new TrackingSharedBackend();
+        var motion = SharedPhysicsFixture.Motion(4);
+        using var scene = new SceneAnimationSession(layout.Objects,
+            [new(a.Id, model, motion), new(b.Id, model, motion)], _ => throw new InvalidOperationException(),
+            sharedPhysicsFactory: () => backend, cancellationToken: Token)
+            { ContinueAfterMotionEnd = true, EnableSharedActorClocks = true };
+
+        Assert.Throws<InvalidOperationException>(() => scene.SetPairedActorClock(a.Id, 1, cancellationToken: Token));
+        scene.SetActorLoop(b.Id, 0, 2, 1, cancellationToken: Token);
+        var loop = scene.Frame;
+        Assert.Throws<InvalidOperationException>(() => scene.SetPairedActorClock(a.Id, 0, cancellationToken: Token));
+        Assert.Same(loop, scene.Frame);
+        scene.SetActorClock(b.Id, .5, 1, Token);
+        Assert.Throws<InvalidOperationException>(() => scene.SetPairedActorClock(b.Id, 0, cancellationToken: Token));
+        scene.Advance(1d / 240, Token);
+        scene.SetPairedActorClock(a.Id, 2, cancellationToken: Token);
+        var frame = scene.Frame;
+        var actors = scene.Actors;
+        Assert.Equal(.125, actors[0].LocalFrame);
+        Assert.Equal(1.0625, actors[1].LocalFrame);
+        Assert.Throws<InvalidOperationException>(() => scene.SetActorClock(a.Id, 1, cancellationToken: Token));
+        Assert.Throws<InvalidOperationException>(() => scene.SetActorLoop(b.Id, 0, 2, 1, cancellationToken: Token));
+        Assert.Throws<InvalidOperationException>(() => scene.ClearMotion(b.Id));
+        Assert.Throws<ArgumentOutOfRangeException>(() => scene.SetPairedActorClock(a.Id, -1, cancellationToken: Token));
+        Assert.Throws<ArgumentOutOfRangeException>(() => scene.SetPairedActorClock(b.Id, double.NaN, cancellationToken: Token));
+        Assert.Throws<ArgumentOutOfRangeException>(() => scene.SetPairedActorClock(a.Id, 1, Math.BitIncrement(4), Token));
+        var cancelled = new CancellationToken(true);
+        Assert.Equal(cancelled, Assert.Throws<OperationCanceledException>(
+            () => scene.SetPairedActorClock(b.Id, 0, 2, cancelled)).CancellationToken);
+        Assert.Same(frame, scene.Frame);
+        Assert.Same(actors, scene.Actors);
+        Assert.False(scene.IsFaulted);
+        Assert.Equal(0, backend.Steps);
+        scene.Advance(1d / 240, Token);
+        Assert.Equal(1, backend.Steps);
+        Assert.Equal(.375, scene.Actors[0].LocalFrame);
+        Assert.Equal(1.125, scene.Actors[1].LocalFrame);
+
+        // A failed edit faults the world, but seek uses the two last published mappings.
+        frame = scene.Frame;
+        backend.Bodies[0].Removed = true;
+        var cause = Assert.Throws<ArgumentOutOfRangeException>(() => scene.SetPairedActorClock(b.Id, 0, 3, Token));
+        Assert.True(scene.IsFaulted);
+        Assert.Same(cause, scene.FaultCause);
+        Assert.Same(frame, scene.Frame);
+        Assert.Throws<InvalidOperationException>(() => scene.SetPairedActorClock(a.Id, 1, cancellationToken: Token));
+        scene.Seek(1, Token);
+        Assert.Equal(1.875, scene.Actors[0].LocalFrame);
+        Assert.Equal(1.5, scene.Actors[1].LocalFrame);
+        scene.Seek(0, Token);
+        Assert.Equal(0, scene.Actors[0].LocalFrame);
+        Assert.Equal(1, scene.Actors[1].LocalFrame);
+        scene.ClearActorClock(a.Id, Token);
+        Assert.Throws<InvalidOperationException>(() => scene.SetPairedActorClock(b.Id, 2, cancellationToken: Token));
+        scene.SetActorClock(b.Id, 0, cancellationToken: Token);
+        scene.Advance(1d / 120, Token);
+        Assert.Equal(.25, scene.Actors[0].LocalFrame);
+        Assert.Equal(1, scene.Actors[1].LocalFrame);
+    }
+
+    [Fact]
+    public void PairedClockDoesNotReplaceTheExistingNonphysicalPair()
+    {
+        using var scene = Pair();
+        Guid a = scene.Actors[0].ObjectId, b = scene.Actors[1].ObjectId;
+        scene.SetActorClock(a, .5, 1, Token);
+        var frame = scene.Frame;
+        Assert.Throws<InvalidOperationException>(() => scene.SetPairedActorClock(b, 2, 3, Token));
+        Assert.Same(frame, scene.Frame);
+        scene.SetActorClock(b, 2, 3, Token);
+        scene.Advance(1d / 120, Token);
+        Pose(scene, .25, 1.125, 3.5);
+    }
+
+    [Fact]
     public void SharedWorldRejectsClocksWithoutConsumingAPhysicsStep()
     {
         var model = SharedPhysicsFixture.Model();
@@ -607,6 +689,7 @@ public sealed class SceneActorClockTests
         Assert.True(scene.UsesSharedPhysicsWorld);
         scene.Advance(1d / 120, Token);
         var held = scene.Frame;
+        Assert.Throws<InvalidOperationException>(() => scene.SetPairedActorClock(b.Id, 0, cancellationToken: Token));
         Assert.Throws<InvalidOperationException>(() => scene.SetActorClock(b.Id, 0, cancellationToken: Token));
         Assert.Same(held, scene.Frame);
         Assert.Equal(1, backend.Steps);

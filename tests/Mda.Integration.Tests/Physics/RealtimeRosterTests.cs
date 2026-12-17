@@ -334,6 +334,8 @@ public sealed class RealtimeRosterTests
         public int Disposals { get; private set; }
         public Exception? Failure { get; set; }
         public Action? AfterAdd { get; set; }
+        public Action? AfterImpulse { get; set; }
+        public Action<int, Matrix4x4>? AfterRead { get; set; }
         public string Name => inner.Name;
         public IReadOnlyList<string> Diagnostics => inner.Diagnostics;
         public void Initialize(CharacterPhysicsDefinition definition, ReadOnlySpan<Matrix4x4> poses)
@@ -367,6 +369,7 @@ public sealed class RealtimeRosterTests
         {
             inner.ApplyImpulse(slot, linear, angular);
             Kicks.Add((Ticks.Count + 1, slot, linear.X));
+            AfterImpulse?.Invoke();
         }
         public void Step(float seconds)
         {
@@ -377,7 +380,12 @@ public sealed class RealtimeRosterTests
         public void SetGravity(Vector3 gravity) => inner.SetGravity(gravity);
         public void SetBodyKinematic(int slot, bool kinematic) => inner.SetBodyKinematic(slot, kinematic);
         public void SetKinematicTarget(int slot, Matrix4x4 pose, float seconds) => inner.SetKinematicTarget(slot, pose, seconds);
-        public Matrix4x4 GetBodyWorldTransform(int slot) => inner.GetBodyWorldTransform(slot);
+        public Matrix4x4 GetBodyWorldTransform(int slot)
+        {
+            var pose = inner.GetBodyWorldTransform(slot);
+            AfterRead?.Invoke(slot, pose);
+            return pose;
+        }
         public void ResetBody(int slot, Matrix4x4 pose) => inner.ResetBody(slot, pose);
         public int AddJoint(PhysicsJointDefinition joint, Matrix4x4 a, Matrix4x4 b) => inner.AddJoint(joint, a, b);
         public void RemoveJoint(int slot) => inner.RemoveJoint(slot);
