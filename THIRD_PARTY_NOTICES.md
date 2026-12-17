@@ -138,7 +138,7 @@ Local adaptations: bounded CP932 reader with raw records; format-neutral immutab
 ```
 
 - Local adaptations: bounded reads with field/offset errors, preserved ANSI raw bytes, per-reference CP936/CP932 resolution, sparse object-ID link validation, atomic project preparation and existing C# animation/renderer integration. Native nanoem's dense-index name getter is not used to resolve track ownership.
-- Unmodified pinned C source is compiled only for the independent test oracle under `artifacts/stage-20261019-pmm/oracle/`; provenance and verification hashes are recorded there. Its results validate file parsing, not all original MMD runtime behavior.
+- Unmodified pinned C source is archived in `third_party/nanoem-pmm/`; it was compiled only for an independent historical local test oracle (previously recorded under `artifacts/stage-20261019-pmm/oracle/`, outside this public source repository and not distributed with MDA). Its results validate file parsing, not all original MMD runtime behavior.
 - `PmmSceneTracks.cs` also adapts Saba's pinned `MMDCamera.cpp` / `VMDCameraAnimation.cpp` camera convention; Saba's MIT notice above applies.
 
 ## .NET / Avalonia / BepuPhysics / Vortice
@@ -181,7 +181,19 @@ PMA package contracts and limits are implemented in
 `src/Yukiori.Application/Formats/PmaProjectStore.cs`.
 
 NuGet packages retain their own licenses; exact resolved versions and content
-hashes are recorded in `artifacts/dependency-audit.json` and `packages.lock.json`.
+hashes are pinned in the repository `packages.lock.json` files (notably
+`src/Mda.App/packages.lock.json`; historical local audit snapshots such as
+`artifacts/dependency-audit.json` are outside this public source repository).
+For runtime NuGet packages whose `.nupkg` archives omit embedded license texts
+(`Avalonia` 11.3.22, `Avalonia` 11.0.5, `Material.Icons.Avalonia` 2.0.1,
+`Material.Icons` 2.0.3, `MicroCom.Runtime` 0.11.0, `SharpGen.Runtime` /
+`SharpGen.Runtime.COM` 2.0.0-beta.13, `System.Reactive` 6.0.0 including
+`AUTHORS.txt`, `Tmds.DBus.Protocol` 0.21.3 `COPYING`, `Vortice.Windows` 2.3.0,
+and `Vortice.Mathematics` 1.4.25), verbatim upstream license and notice originals
+are archived under [`third_party/nuget-notices/`](third_party/nuget-notices/manifest.json)
+(with pinned upstream anchors and SHA-256 digests in
+`third_party/nuget-notices/manifest.json`) and staged to
+`licenses/NuGet-upstream/` in packaged editor distributions.
 
 ## AMD FidelityFX FSR1 spatial fallback (2026-10-22)
 
@@ -211,7 +223,7 @@ The optional D3D12 runtime probe/temporal pass uses the public C API field layou
 
 ## Formal editor shell (2026-10-24)
 
-- Compact TextBox, ComboBox and Expander templates in `EditorWindow.axaml` and `OutputSettingsWindow.axaml` are adapted from Avalonia 11.3.22 Simple/Fluent control contracts, with local sizing, color and state changes. Source: https://github.com/AvaloniaUI/Avalonia/tree/11.3.22/src/Avalonia.Themes.Simple/Controls . The upstream MIT notice follows:
+- Compact TextBox, ComboBox and Expander templates in `EditorWindow.axaml` and `OutputSettingsWindow.axaml` are adapted from Avalonia 11.3.22 Simple/Fluent control contracts, with local sizing, color and state changes. Source: https://github.com/AvaloniaUI/Avalonia/tree/11.3.22/src/Avalonia.Themes.Simple/Controls . Verbatim upstream `licence.md` and root `NOTICE.md` for Avalonia 11.3.22 (commit `627ae9ef921621e27e7aa58df2796fbadb50af88`) are archived at [`third_party/nuget-notices/UP-08/licence.md`](third_party/nuget-notices/UP-08/licence.md) and [`third_party/nuget-notices/UP-08/NOTICE.md`](third_party/nuget-notices/UP-08/NOTICE.md) and distributed under `licenses/NuGet-upstream/UP-08/`. The Avalonia 11.3.22 upstream MIT notice follows:
 
 The MIT License (MIT)
 
@@ -233,6 +245,9 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+- `Avalonia.Controls.DataGrid` 11.0.5 and `Avalonia.Themes.Simple` 11.0.5 (pulled transitively by `SukiUI` 5.3.0; source: https://github.com/AvaloniaUI/Avalonia/tree/11.0.5, commit `31bbdb22a3c9020a725181badd944fb21509e5e1`) carry a distinct upstream MIT copyright notice (`Copyright (c) .NET Foundation and Contributors`, different from Avalonia 11.3.22's `Copyright (c) AvaloniaUI OÜ`). The verbatim upstream `licence.md` (SHA-256 `dafb7de77796bf6adf2544f7b27560f41b11b5be4391b2324e5a6fb335888ecd`) is archived at [`third_party/nuget-notices/UP-09/licence.md`](third_party/nuget-notices/UP-09/licence.md) and distributed under `licenses/NuGet-upstream/UP-09/licence.md`.
+- **Avalonia upstream `NOTICE.md` attribution**: both Avalonia 11.3.22 and Avalonia 11.0.5 ship a byte-identical 364-line root `NOTICE.md` (SHA-256 `0e1ecea8b94eaacec8ade631994149d678940d05163b21d6f4be3d5dccb0a08d`) recording 13 upstream sub-components — including **MS-PL** (`Silverlight Toolkit`), **Apache-2.0** (`RichTextKit`), **BSD-3-Clause** (`Metsys.Bson`, `EllipticalArc.java`, `Chromium`, `Flutter`), and **MIT** (`WPF`, `SharpDX`, `wayland-protocols`, `Mono`, `Collections.Pooled`, `WinUI`, `Reactive Extensions`). The verbatim `NOTICE.md` is archived at [`third_party/nuget-notices/UP-08/NOTICE.md`](third_party/nuget-notices/UP-08/NOTICE.md), distributed under `licenses/NuGet-upstream/UP-08/NOTICE.md`, and readable in the About dialog.
 
 - SukiUI 5.3.0, MIT, Copyright (c) 2022 kikipoulet. The existing Avalonia 11.3.22 / Skia 2.88 dependency line is retained. Full notice is embedded at `src/Mda.App/Assets/Icons/LICENSE-SukiUI.txt`; package identity and transitive dependencies are in the App lock file. Upstream: https://github.com/kikipoulet/SukiUI . Local dense toolbar templates are authored for this editor.
 - Phosphor Regular icon paths, MIT, Copyright (c) 2023 Phosphor Icons, from https://github.com/phosphor-icons/core at `2b75f3ad12b420c9504ef05df8d2564a28f8500e`. Twelve unmodified path geometries are embedded in `Assets/Icons/PhosphorRegular.axaml`, with full notice in `LICENSE-Phosphor.txt` beside it.

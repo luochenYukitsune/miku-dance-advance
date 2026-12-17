@@ -1,0 +1,360 @@
+{
+  "schemaVersion": 1,
+  "copyright": "Copyright (c) 2026 luochen Yukitsune.",
+  "spdxLicenseIdentifier": "MPL-2.0",
+  "licenseNotice": "This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0. If a copy of the MPL was not distributed with this file, You can obtain one at https://mozilla.org/MPL/2.0/. This manifest metadata is MPL-2.0; each archived upstream notice file under third_party/nuget-notices/UP-*/ retains its original upstream copyright and license verbatim.",
+  "scope": "Verbatim upstream license and notice originals for runtime NuGet packages whose .nupkg archives omit embedded license texts.",
+  "entries": [
+    {
+      "id": "UP-05",
+      "component": "Material.Icons.Avalonia 2.0.1",
+      "spdx": "MIT",
+      "copyrightHolder": "SKProCH",
+      "repository": "https://github.com/SKProCH/Material.Icons",
+      "anchorType": "version-window-commit (commit unpinned in nuspec; repo migrated back from AvaloniaUtils/Material.Icons.Avalonia on 2022-09-26)",
+      "tag": null,
+      "commit": "8236eeaf49c6260c1fd9c10ac65b4e527225dc12",
+      "packages": [
+        {
+          "id": "Material.Icons.Avalonia",
+          "version": "2.0.1"
+        }
+      ],
+      "files": [
+        {
+          "path": "UP-05/LICENSE",
+          "repoPath": "LICENSE",
+          "kind": "license",
+          "bytes": 1064,
+          "sha256": "b4ced122a34fcbb3ef1cfe3e81a9ad1e486f8fe96c836a63c87629a568ad07e9",
+          "gitBlobSha1": "da9f97e62c6ef6193cbd5cdd8b33ff4dbb9ccb79"
+        }
+      ],
+      "note": "Repo migrated from AvaloniaUtils/Material.Icons.Avalonia (archived at e3004a5b092ac687c39461daba6567ccb84d9fbf, byte-identical LICENSE) back to SKProCH/Material.Icons; .nuspec does not pin commit SHA; LICENSE invariant across full history with 0 NOTICE files.",
+      "legacyRepository": "https://github.com/AvaloniaUtils/Material.Icons.Avalonia",
+      "legacyCommit": "e3004a5b092ac687c39461daba6567ccb84d9fbf"
+    },
+    {
+      "id": "UP-06",
+      "component": "Material.Icons 2.0.3",
+      "spdx": "MIT",
+      "copyrightHolder": "SKProCH",
+      "repository": "https://github.com/SKProCH/Material.Icons",
+      "anchorType": "version-window-commit (commit unpinned in nuspec)",
+      "tag": null,
+      "commit": "8236eeaf49c6260c1fd9c10ac65b4e527225dc12",
+      "packages": [
+        {
+          "id": "Material.Icons",
+          "version": "2.0.3"
+        }
+      ],
+      "files": [
+        {
+          "path": "UP-06/LICENSE",
+          "repoPath": "LICENSE",
+          "kind": "license",
+          "bytes": 1064,
+          "sha256": "b4ced122a34fcbb3ef1cfe3e81a9ad1e486f8fe96c836a63c87629a568ad07e9",
+          "gitBlobSha1": "da9f97e62c6ef6193cbd5cdd8b33ff4dbb9ccb79"
+        }
+      ],
+      "note": ".nuspec does not pin commit SHA; commit sets <Version>2.0.3</Version>; LICENSE invariant across full history with 0 NOTICE files."
+    },
+    {
+      "id": "UP-07",
+      "component": "MicroCom.Runtime 0.11.0",
+      "spdx": "MIT",
+      "copyrightHolder": "Nikita Tsukanov",
+      "repository": "https://github.com/kekekeks/MicroCom",
+      "anchorType": "version-window-commit (commit unpinned in nuspec; 0 tags in repo)",
+      "tag": null,
+      "commit": "7e773759cfc1012a5d080d4129c4718a662884b0",
+      "packages": [
+        {
+          "id": "MicroCom.Runtime",
+          "version": "0.11.0"
+        }
+      ],
+      "files": [
+        {
+          "path": "UP-07/LICENSE",
+          "repoPath": "LICENSE",
+          "kind": "license",
+          "bytes": 1072,
+          "sha256": "6ee769c9ac4dac9abb16b98b1341e9528ff9f4ab685481410d3376d14148f3a9",
+          "gitBlobSha1": "6bcf96f0b4029b873c3d9b55d4c1117bbd157e28"
+        }
+      ],
+      "note": ".nuspec does not pin commit SHA and repo has 0 tags; Directory.Build.props sets <Version>0.11.0</Version> at this commit; LICENSE invariant across full history with 0 NOTICE files."
+    },
+    {
+      "id": "UP-08",
+      "component": "Avalonia 11.3.22",
+      "spdx": "MIT",
+      "copyrightHolder": "AvaloniaUI OÜ",
+      "repository": "https://github.com/AvaloniaUI/Avalonia",
+      "anchorType": "git-commit + tag-exact-match",
+      "tag": "11.3.22",
+      "commit": "627ae9ef921621e27e7aa58df2796fbadb50af88",
+      "packages": [
+        {
+          "id": "Avalonia",
+          "version": "11.3.22"
+        },
+        {
+          "id": "Avalonia.Desktop",
+          "version": "11.3.22"
+        },
+        {
+          "id": "Avalonia.FreeDesktop",
+          "version": "11.3.22"
+        },
+        {
+          "id": "Avalonia.Native",
+          "version": "11.3.22"
+        },
+        {
+          "id": "Avalonia.Remote.Protocol",
+          "version": "11.3.22"
+        },
+        {
+          "id": "Avalonia.Skia",
+          "version": "11.3.22"
+        },
+        {
+          "id": "Avalonia.Themes.Fluent",
+          "version": "11.3.22"
+        },
+        {
+          "id": "Avalonia.Win32",
+          "version": "11.3.22"
+        },
+        {
+          "id": "Avalonia.X11",
+          "version": "11.3.22"
+        }
+      ],
+      "files": [
+        {
+          "path": "UP-08/licence.md",
+          "repoPath": "licence.md",
+          "kind": "license",
+          "bytes": 1096,
+          "sha256": "213814d306090074d234d760239ff0f67eb9b8d20eefb4d5631bb39dbe0b769b",
+          "gitBlobSha1": "41951805ac6a5cdb91373db7725fbaa9c004d912"
+        },
+        {
+          "path": "UP-08/NOTICE.md",
+          "repoPath": "NOTICE.md",
+          "kind": "notice",
+          "bytes": 18076,
+          "sha256": "0e1ecea8b94eaacec8ade631994149d678940d05163b21d6f4be3d5dccb0a08d",
+          "gitBlobSha1": "7083706c3ead793f34a29908e921233ecb5e2fef"
+        }
+      ],
+      "note": "Includes verbatim 364-line root NOTICE.md covering 13 upstream sub-components (MS-PL Silverlight Toolkit, Apache-2.0 RichTextKit, BSD-3-Clause Metsys.Bson / EllipticalArc.java / Chromium / Flutter, and 7 MIT components)."
+    },
+    {
+      "id": "UP-09",
+      "component": "Avalonia 11.0.5",
+      "spdx": "MIT",
+      "copyrightHolder": ".NET Foundation and Contributors",
+      "repository": "https://github.com/AvaloniaUI/Avalonia",
+      "anchorType": "git-commit + tag-exact-match",
+      "tag": "11.0.5",
+      "commit": "31bbdb22a3c9020a725181badd944fb21509e5e1",
+      "packages": [
+        {
+          "id": "Avalonia.Controls.DataGrid",
+          "version": "11.0.5"
+        },
+        {
+          "id": "Avalonia.Themes.Simple",
+          "version": "11.0.5"
+        }
+      ],
+      "files": [
+        {
+          "path": "UP-09/licence.md",
+          "repoPath": "licence.md",
+          "kind": "license",
+          "bytes": 1114,
+          "sha256": "dafb7de77796bf6adf2544f7b27560f41b11b5be4391b2324e5a6fb335888ecd",
+          "gitBlobSha1": "d18aef99ad720dd1b650760eddceed8044509839"
+        }
+      ],
+      "note": "Pulled transitively by SukiUI 5.3.0; copyright holder (.NET Foundation and Contributors) differs from Avalonia 11.3.22 (AvaloniaUI OÜ); shares byte-identical root NOTICE.md with UP-08.",
+      "sharedFiles": [
+        {
+          "path": "UP-08/NOTICE.md",
+          "repoPath": "NOTICE.md",
+          "kind": "notice",
+          "bytes": 18076,
+          "sha256": "0e1ecea8b94eaacec8ade631994149d678940d05163b21d6f4be3d5dccb0a08d",
+          "gitBlobSha1": "7083706c3ead793f34a29908e921233ecb5e2fef",
+          "note": "Byte-identical to Avalonia 11.0.5 root NOTICE.md at commit 31bbdb22a3c9020a725181badd944fb21509e5e1; archived once at UP-08/NOTICE.md."
+        }
+      ]
+    },
+    {
+      "id": "UP-10",
+      "component": "SharpGen.Runtime & SharpGen.Runtime.COM 2.0.0-beta.13",
+      "spdx": "MIT",
+      "copyrightHolder": "Alexandre Mutel, Jeremy Koritzinsky",
+      "repository": "https://github.com/SharpGenTools/SharpGenTools",
+      "anchorType": "git-commit + tag-exact-match",
+      "tag": "v2.0.0-beta.13",
+      "commit": "461a942deb05c6f82489d11eccfb3c05b2d85def",
+      "packages": [
+        {
+          "id": "SharpGen.Runtime",
+          "version": "2.0.0-beta.13"
+        },
+        {
+          "id": "SharpGen.Runtime.COM",
+          "version": "2.0.0-beta.13"
+        }
+      ],
+      "files": [
+        {
+          "path": "UP-10/LICENSE.txt",
+          "repoPath": "LICENSE.txt",
+          "kind": "license",
+          "bytes": 1101,
+          "sha256": "1cc7abd1e97575838535484bef6e4ab14e81681ddf7837672acede5fca1d4e30",
+          "gitBlobSha1": "79650e8328873caf2474c61b58409a8966e40b3f"
+        }
+      ],
+      "note": "Root contains no NOTICE file; subdirectory CastXML/VSSetup licenses apply to build-time tools only."
+    },
+    {
+      "id": "UP-11",
+      "component": "System.Reactive 6.0.0",
+      "spdx": "MIT",
+      "copyrightHolder": ".NET Foundation and Contributors",
+      "repository": "https://github.com/dotnet/reactive",
+      "anchorType": "git-commit + tag-exact-match",
+      "tag": "rxnet-v6.0.0.1",
+      "commit": "e29c7a50db88513a87651c366088da8b7f40b1f0",
+      "packages": [
+        {
+          "id": "System.Reactive",
+          "version": "6.0.0"
+        }
+      ],
+      "files": [
+        {
+          "path": "UP-11/LICENSE",
+          "repoPath": "LICENSE",
+          "kind": "license",
+          "bytes": 1116,
+          "sha256": "cfc21f5e8bd655ae997eec916138b707b1d290b83272c02a95c9f821b8c87310",
+          "gitBlobSha1": "984713a49622a96da110443c15477613bc12656b"
+        },
+        {
+          "path": "UP-11/AUTHORS.txt",
+          "repoPath": "AUTHORS.txt",
+          "kind": "authors",
+          "bytes": 608,
+          "sha256": "04e67eee81826512da055448593107f1b9c974b2c09cc18777791dd32d37394d",
+          "gitBlobSha1": "a55dfbab6e8cfbe58cab575cb3dad89d13d74e3c"
+        }
+      ],
+      "note": "Root contains LICENSE and AUTHORS.txt; no NOTICE file."
+    },
+    {
+      "id": "UP-12",
+      "component": "Tmds.DBus.Protocol 0.21.3",
+      "spdx": "MIT",
+      "copyrightHolder": "Alp Toker, Other Contributors, Tom Deseyn",
+      "repository": "https://github.com/tmds/Tmds.DBus",
+      "anchorType": "git-commit + tag-exact-match",
+      "tag": "rel/0.21.3",
+      "commit": "8cb04f66c330b64244e996ff68f685f27f7381a0",
+      "packages": [
+        {
+          "id": "Tmds.DBus.Protocol",
+          "version": "0.21.3"
+        }
+      ],
+      "files": [
+        {
+          "path": "UP-12/COPYING",
+          "repoPath": "COPYING",
+          "kind": "license",
+          "bytes": 1151,
+          "sha256": "aca3b49277abcc7886ccb2f115603a9f5b15fc3f96019a10c00f2974098b210c",
+          "gitBlobSha1": "d1060c2f634ad623ba500dff09ac3044c9747c82"
+        }
+      ],
+      "note": "Upstream license file is named COPYING (UTF-8 BOM preserved verbatim) and contains 3 copyright lines; no root NOTICE file."
+    },
+    {
+      "id": "UP-13",
+      "component": "Vortice.Windows 2.3.0",
+      "spdx": "MIT",
+      "copyrightHolder": "Amer Koleci and Contributors",
+      "repository": "https://github.com/amerkoleci/Vortice.Windows",
+      "anchorType": "git-commit",
+      "tag": null,
+      "commit": "ce24a30b0198edeea5a1e1f7ef7ef0e4b6e9fe62",
+      "packages": [
+        {
+          "id": "Vortice.D3DCompiler",
+          "version": "2.3.0"
+        },
+        {
+          "id": "Vortice.Direct3D12",
+          "version": "2.3.0"
+        },
+        {
+          "id": "Vortice.DirectX",
+          "version": "2.3.0"
+        },
+        {
+          "id": "Vortice.DXGI",
+          "version": "2.3.0"
+        }
+      ],
+      "files": [
+        {
+          "path": "UP-13/LICENSE",
+          "repoPath": "LICENSE",
+          "kind": "license",
+          "bytes": 1090,
+          "sha256": "82bd4e84d144bebbb519ed05899f0ceaeaf2e0f95160ac32fd8cc388710c76d0",
+          "gitBlobSha1": "15fd3b8dd0e0f4474555ad0d248ecb68a278b7d1"
+        }
+      ],
+      "note": "Locked directly to .nuspec repository commit; root contains no NOTICE file (unused DirectML/DirectStorage subpackages excluded)."
+    },
+    {
+      "id": "UP-14",
+      "component": "Vortice.Mathematics 1.4.25",
+      "spdx": "MIT",
+      "copyrightHolder": "Amer Koleci and contributors.",
+      "repository": "https://github.com/amerkoleci/Vortice.Mathematics",
+      "anchorType": "git-commit",
+      "tag": null,
+      "commit": "d5728c1c41b854cb75814005f16e9078c09a91d3",
+      "packages": [
+        {
+          "id": "Vortice.Mathematics",
+          "version": "1.4.25"
+        }
+      ],
+      "files": [
+        {
+          "path": "UP-14/LICENSE",
+          "repoPath": "LICENSE",
+          "kind": "license",
+          "bytes": 1091,
+          "sha256": "67b43fad882eac66cca5fda0f331790744e4d36286a52bd64190cb7bf72f4eb0",
+          "gitBlobSha1": "ab50182d0fffd7bad83153b5c867b4df15a137be"
+        }
+      ],
+      "note": "Locked directly to .nuspec repository commit; full tree (75 files) contains no NOTICE file."
+    }
+  ]
+}

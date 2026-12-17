@@ -19,3 +19,4 @@ compatibility/d3d9-mme-host/patches/*.patch -whitespace
 src/Mda.App/Assets/Fonts/LICENSE_Fonts -whitespace
 src/Yukiori.Physics.Bullet/GIMPACT-LICENSE-ZLIB.TXT -whitespace
 third_party/nanoem-pmm/LICENSE.MPL -whitespace
+third_party/nuget-notices/UP-*/** -whitespace

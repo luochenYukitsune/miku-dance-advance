@@ -69,6 +69,71 @@ Copy-Item -LiteralPath (Join-Path $AppDirectory 'GIMPACT-LICENSE-ZLIB.TXT') -Des
 
 Assert-DistributionNotices $payload
 
+# Exercise NuGet upstream notice staging and Avalonia NOTICE.md / dual-licence pins.
+$depsPath = Join-Path $AppDirectory 'Mda.App.deps.json'
+if (-not (Test-Path -LiteralPath $depsPath -PathType Leaf)) { throw "Missing Mda.App.deps.json: $depsPath" }
+$deps = Get-Content -LiteralPath $depsPath -Raw -Encoding UTF8 | ConvertFrom-Json
+$exportedNotices = @(Export-NuGetPackageNotices -Deps $deps -NugetPackages $env:NUGET_PACKAGES -PayloadRoot $payload)
+Assert-NuGetUpstreamNotices $payload
+Assert-DistributionNotices $payload
+
+$noticeByPkg = @{}
+foreach ($row in $exportedNotices) {
+    $noticeByPkg[($row.id.ToLowerInvariant() + '/' + $row.version)] = $row
+}
+$avalonia113 = $noticeByPkg['avalonia/11.3.22']
+if ($null -eq $avalonia113 -or $avalonia113.upstreamSupplementId -cne 'UP-08' -or
+    $avalonia113.upstreamLicenseFiles -ne 1 -or $avalonia113.upstreamNoticeFiles -ne 1 -or
+    $avalonia113.missingLicenseText) {
+    throw 'Avalonia 11.3.22 dual-column upstream notice check failed.'
+}
+foreach ($pkgKey in 'avalonia.controls.datagrid/11.0.5', 'avalonia.themes.simple/11.0.5') {
+    $row = $noticeByPkg[$pkgKey]
+    if ($null -eq $row -or $row.upstreamSupplementId -cne 'UP-09' -or
+        $row.upstreamLicenseFiles -ne 1 -or $row.upstreamNoticeFiles -ne 1 -or
+        $row.missingLicenseText) {
+        throw "Avalonia 11.0.5 dual-column upstream notice check failed for $pkgKey."
+    }
+}
+$repoBundledPackages = @{
+    'bepuphysics/2.4.0' = (Join-Path $AppDirectory 'LICENSE.Bepu.txt')
+    'bepuutilities/2.4.0' = (Join-Path $AppDirectory 'LICENSE.Bepu.txt')
+    'pfim/0.11.4' = (Join-Path $AppDirectory 'LICENSE.Pfim.txt')
+    'sharpziplib/1.4.2' = (Join-Path $AppDirectory 'LICENSE.SharpZipLib.txt')
+    'sukiui/5.3.0' = (Join-Path $PSScriptRoot '../src/Mda.App/Assets/Icons/LICENSE-SukiUI.txt')
+}
+foreach ($row in $exportedNotices) {
+    if ($row.publishedLibraryType -ne 'package' -or $row.packageCacheMissing -or -not $row.missingLicenseText) { continue }
+    $pkgKey = $row.id.ToLowerInvariant() + '/' + $row.version
+    if (-not $repoBundledPackages.ContainsKey($pkgKey) -or
+        -not (Test-Path -LiteralPath $repoBundledPackages[$pkgKey] -PathType Leaf)) {
+        throw "Runtime NuGet package lacks both in-package and NuGet-upstream license text: $($row.id)/$($row.version)"
+    }
+}
+
+$upstreamStage = Join-Path $payload 'licenses/NuGet-upstream'
+$upstreamSource = Join-Path $PSScriptRoot '../third_party/nuget-notices'
+foreach ($rel in 'UP-08/NOTICE.md', 'UP-08/licence.md', 'UP-09/licence.md') {
+    $stagedFile = Join-Path $upstreamStage $rel
+    $escaped = [regex]::Escape($rel)
+    Remove-Item -LiteralPath $stagedFile
+    Assert-Rejected { Assert-DistributionNotices $payload } "Missing distribution file: .*$escaped"
+    if ($rel -ceq 'UP-09/licence.md') {
+        # Ensure Avalonia 11.3.22 (AvaloniaUI OU) cannot substitute for 11.0.5 (.NET Foundation).
+        Copy-Item -LiteralPath (Join-Path $upstreamSource 'UP-08/licence.md') -Destination $stagedFile
+    } else {
+        [IO.File]::WriteAllText($stagedFile, 'tampered')
+    }
+    Assert-Rejected { Assert-DistributionNotices $payload } "SHA256 mismatch: .*$escaped"
+    Copy-Item -LiteralPath (Join-Path $upstreamSource $rel) -Destination $stagedFile -Force
+}
+$strayFile = Join-Path $upstreamStage 'UP-08/stray.txt'
+[IO.File]::WriteAllText($strayFile, 'unlisted')
+Assert-Rejected { Assert-DistributionNotices $payload } 'Unlisted file in licenses/NuGet-upstream'
+Remove-Item -LiteralPath $strayFile
+Assert-DistributionNotices $payload
+Write-Output 'NuGet upstream notices and Avalonia NOTICE.md checks passed.'
+
 # The relay job has no vendor binaries. Exercise the bridge recipe in isolation.
 $root = Join-Path $payload 'tools/upscaling'
 $bridge = Join-Path $root 'dlss/mmd_dlss.dll'

@@ -451,59 +451,7 @@ foreach ($relative in $notices) { Copy-One (Join-Path $projectRoot $relative) (J
 # This material collection does not establish an exhaustive distribution compliance review.
 if (-not $NugetPackages) { $NugetPackages = if ($env:NUGET_PACKAGES) { $env:NUGET_PACKAGES } elseif ($env:ModernCacheRoot) { Join-Path $cacheBase 'packages' } else { Join-Path $workspaceRoot '.dev-cache/modern-dotnet/packages' } }
 $NugetPackages = [IO.Path]::GetFullPath($NugetPackages)
-$packageNotices = foreach ($entry in $deps.libraries.PSObject.Properties | Sort-Object Name) {
-    if ($entry.Value.type -notin @('package', 'runtimepack')) { continue }
-    $separator = $entry.Name.LastIndexOf('/')
-    if ($separator -lt 1) { throw "Invalid published package identity: $($entry.Name)" }
-    $packageId = $entry.Name.Substring(0, $separator) -replace '^runtimepack\.', ''
-    $packageVersion = $entry.Name.Substring($separator + 1)
-    $directory = Join-Path $NugetPackages ($packageId.ToLowerInvariant() + '/' + $packageVersion)
-    $licenses = @()
-    $notices = @()
-    $metadata = @()
-    $declaredLicenseType = $null
-    $declaredLicenseValue = $null
-    if (Test-Path -LiteralPath $directory -PathType Container) {
-        $files = @(Get-ChildItem -LiteralPath $directory -File -Recurse)
-        $licenses = @($files | Where-Object { $_.Name -match '^(licen[cs]e|copying)' -and $_.Extension -ne '.nuspec' })
-        $notices = @($files | Where-Object { $_.Name -match '^(notice|third[._ -]?party)' -and $_.Extension -ne '.nuspec' })
-        $metadata = @($files | Where-Object { $_.Extension -eq '.nuspec' })
-        foreach ($file in $metadata) {
-            [xml]$specification = Get-Content -LiteralPath $file.FullName -Raw -Encoding UTF8
-            $licenseElement = $specification.SelectSingleNode('/*[local-name()="package"]/*[local-name()="metadata"]/*[local-name()="license"]')
-            if ($licenseElement) {
-                $declaredLicenseType = $licenseElement.GetAttribute('type')
-                $declaredLicenseValue = $licenseElement.InnerText
-                if ($declaredLicenseType -eq 'file') {
-                    $licensePath = [IO.Path]::GetFullPath((Join-Path $directory $declaredLicenseValue))
-                    if ($licensePath.StartsWith($directory + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase) -and
-                        (Test-Path -LiteralPath $licensePath -PathType Leaf)) {
-                        $licenses = @($licenses) + @(Get-Item -LiteralPath $licensePath)
-                    }
-                }
-            }
-            Copy-One $file.FullName (Join-Path $payload ('licenses/NuGet/' + $packageId + '/' + $packageVersion + '/metadata/' + $file.FullName.Substring($directory.Length + 1)))
-        }
-        $licenses = @($licenses | Sort-Object FullName -Unique)
-        $licensePaths = @($licenses | ForEach-Object { $_.FullName })
-        $notices = @($notices | Sort-Object FullName -Unique | Where-Object { $_.FullName -notin $licensePaths })
-        foreach ($file in @($licenses) + @($notices)) {
-            Copy-One $file.FullName (Join-Path $payload ('licenses/NuGet/' + $packageId + '/' + $packageVersion + '/texts/' + $file.FullName.Substring($directory.Length + 1)))
-        }
-    }
-    $contentHash = if ($entry.Value.PSObject.Properties.Name -contains 'sha512') { $entry.Value.sha512 } else { $null }
-    [pscustomobject]@{ id = $packageId; version = $packageVersion; publishedLibraryType = $entry.Value.type;
-        inventorySource = 'Mda.App.deps.json'; runtimeTarget = $deps.runtimeTarget.name; contentHash = $contentHash;
-        collectedLicenseFiles = $licenses.Count; collectedNoticeFiles = $notices.Count; collectedMetadataFiles = $metadata.Count;
-        missingLicenseText = ($licenses.Count -eq 0); packageCacheMissing = -not (Test-Path -LiteralPath $directory -PathType Container);
-        declaredLicenseType = $declaredLicenseType; declaredLicenseValue = $declaredLicenseValue;
-        licenseFiles = @($licenses | ForEach-Object { $_.FullName.Substring($directory.Length + 1).Replace('\', '/') });
-        noticeFiles = @($notices | ForEach-Object { $_.FullName.Substring($directory.Length + 1).Replace('\', '/') });
-        metadataFiles = @($metadata | ForEach-Object { $_.FullName.Substring($directory.Length + 1).Replace('\', '/') }) }
-}
-New-Item -ItemType Directory -Force -Path (Join-Path $payload 'licenses/NuGet') | Out-Null
-Write-JsonFile @($packageNotices) (Join-Path $payload 'licenses/NuGet/package-notices.json')
-Copy-One (Join-Path $projectRoot 'src/Mda.App/packages.lock.json') (Join-Path $payload 'licenses/NuGet/packages.lock.json')
+$null = Export-NuGetPackageNotices -Deps $deps -NugetPackages $NugetPackages -PayloadRoot $payload -RepoRoot $projectRoot
 # Self-contained runtime publications may carry these independently of NuGet's package texts.
 $runtimeNotices = @(Get-ChildItem -LiteralPath $published -File | Where-Object { $_.Name -match '^(LICENSE|THIRD-PARTY-NOTICES)(\.txt|\.md)?$' })
 New-Item -ItemType Directory -Force -Path (Join-Path $payload 'licenses/dotnet-runtime') | Out-Null
@@ -517,6 +465,7 @@ if (-not (Test-Path -LiteralPath $releaseNotesSource -PathType Leaf)) { $release
 Copy-One $releaseNotesSource (Join-Path $payload 'RELEASE_NOTES.md')
 if ($CompileInstaller) { Copy-One (Resolve-Path -LiteralPath $ReleaseEvidence).Path (Join-Path $payload 'release-acceptance.json') }
 Assert-ClassicPayload $payload $includeClassic
+Assert-NuGetUpstreamNotices $payload $projectRoot
 Assert-DistributionNotices $payload
 $files = @(Get-ChildItem -LiteralPath $payload -Recurse -File | Sort-Object FullName | ForEach-Object {
     [pscustomobject]@{ path = $_.FullName.Substring($payload.Length + 1).Replace('\', '/'); bytes = $_.Length; sha256 = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant() }

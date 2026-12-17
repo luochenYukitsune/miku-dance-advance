@@ -1,6 +1,6 @@
 ﻿{
     "schemaVersion":  1,
-    "generatedAtUtc":  "2026-12-17T04:14:47.9460909Z",
+    "generatedAtUtc":  "2026-12-17T05:35:00.9679474Z",
     "repositoryRoot":  ".",
     "productModules":  [
                            "MMD核心",
@@ -71,7 +71,7 @@
                      "sourceProjectCount":  20,
                      "testProjectCount":  11,
                      "toolProjectCount":  2,
-                     "supportingFileCount":  213
+                     "supportingFileCount":  214
                  },
     "projects":  [
                      {
@@ -9057,8 +9057,8 @@
                                                     "MMD核心"
                                                 ],
                       "kind":  "project",
-                      "bytes":  693,
-                      "sha256":  "26df77107c56e261828d9e937a12a9c3a5b311ccc53a3210317535f74bf7b132",
+                      "bytes":  733,
+                      "sha256":  "85b0eb757a37ef2087cff82bac4c22548e46da98f39bcaaf45abec241b1e3508",
                       "verificationStatus":  "source-hash-recorded; see-current-stage-for-tested-scope"
                   },
                   {
@@ -12756,8 +12756,8 @@
                                                     "GUI"
                                                 ],
                       "kind":  "csharp",
-                      "bytes":  15631,
-                      "sha256":  "cda8e8b52e9ea9be211947503f2a55ac123c70a8cf73a6432154a143ccc77b92",
+                      "bytes":  18766,
+                      "sha256":  "6c76b1892e10de3b2257eb02c91c887f61d31d54b2ac548d15c9e177edbb6052",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
@@ -26369,8 +26369,8 @@
                                 "project":  "Mda.App",
                                 "role":  "product-support",
                                 "productModule":  "GUI",
-                                "bytes":  2820,
-                                "sha256":  "014b9c16036610945929f2c9e2bb5f5a144b2fdd160fff5e46e7ee9eef85fd46"
+                                "bytes":  3013,
+                                "sha256":  "a42b8e346bf7d818a1ebabd45014cce39c852d5fedc6bd220afeec3ac25a511e"
                             },
                             {
                                 "path":  "scripts/dotnet.ps1",
@@ -26412,12 +26412,20 @@
                                 "sha256":  "6cfa47fc2318946ee554c0d7857bd34298ad13a71983f25bda41565e713a017a"
                             },
                             {
+                                "path":  "scripts/nuget-upstream-notices.ps1",
+                                "project":  "Mda.App",
+                                "role":  "product-support",
+                                "productModule":  "GUI",
+                                "bytes":  21347,
+                                "sha256":  "c426550255f62b0af5b80737e5ebff44895874bc1c95e29b6e9a2190d31e0d88"
+                            },
+                            {
                                 "path":  "scripts/package-editor.ps1",
                                 "project":  "Mda.App",
                                 "role":  "product-support",
                                 "productModule":  "GUI",
-                                "bytes":  39562,
-                                "sha256":  "8f7e66ba75469373b9ac44c145f4fb90579aa9eff5d6cc56176257ad1c07ebbc"
+                                "bytes":  35555,
+                                "sha256":  "b4084305afec3eb4660275e3ff4f1c1939f9c396b9126bd60ffbc9027c7e0b1d"
                             },
                             {
                                 "path":  "scripts/package-source.ps1",
@@ -26624,8 +26632,8 @@
                                 "project":  "Mda.App",
                                 "role":  "verification-only",
                                 "productModule":  "GUI",
-                                "bytes":  11057,
-                                "sha256":  "62dd2766a232b4395c8c9dbc3598bcd0227199a4536986f616259605514ad10b"
+                                "bytes":  14650,
+                                "sha256":  "ad985e4ebcfae7efa79966f819c27da03bbe26b2eb9f83414a6bf03e4eae54d9"
                             },
                             {
                                 "path":  "scripts/test-installer-transfer.ps1",
@@ -26640,8 +26648,8 @@
                                 "project":  "Mda.App",
                                 "role":  "product-support",
                                 "productModule":  "GUI",
-                                "bytes":  21902,
-                                "sha256":  "155ebaedb58767452897644ae8b4dabef2dbb9a8730d0e4e78934bff77782f6d"
+                                "bytes":  21940,
+                                "sha256":  "c9e841f79bd08a6679bcd83ed39c134b0e0c421783222d1fb68b87aafb25da44"
                             },
                             {
                                 "path":  "scripts/upscaling-manifest.ps1",
