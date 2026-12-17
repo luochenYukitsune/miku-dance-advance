@@ -5,7 +5,13 @@
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 # Run on the disposable Windows packaging runner, using the setup just built.
-param([Parameter(Mandatory)][string]$Installer, [Parameter(Mandatory)][string]$WorkDirectory, [string]$ExpectedVersion = '')
+param(
+    [Parameter(Mandatory)][string]$Installer,
+    [Parameter(Mandatory)][string]$WorkDirectory,
+    [string]$ExpectedVersion = '',
+    [string]$PackageManifest = '',
+    [string]$InstalledManifestOutput = ''
+)
 $ErrorActionPreference = 'Stop'
 if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted') {
     throw '文件关联安装测试需要 GitHub 托管的临时 Windows 运行器。'
@@ -71,6 +77,80 @@ foreach ($suffix in 'exe','dll','deps.json','runtimeconfig.json') {
 }
 if (-not (Test-Path -LiteralPath $editor -PathType Leaf)) { throw "缺少已安装的编辑器：$editor" }
 & (Join-Path $PSScriptRoot 'verify-bundled-plugins.ps1') -AppDirectory $app -WorkDirectory (Join-Path $work 'plugin-probe') -ExpectedVersion $ExpectedVersion
+
+. (Join-Path $PSScriptRoot 'installer-components.ps1')
+$installedFiles = @(Get-ChildItem -LiteralPath $app -Recurse -File |
+    Where-Object { $_.Name -inotmatch '^unins\d{3}\.(exe|dat)$' } |
+    Sort-Object FullName |
+    ForEach-Object {
+        [ordered]@{
+            path = $_.FullName.Substring($app.Length + 1).Replace('\', '/')
+            bytes = [long]$_.Length
+            sha256 = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+        }
+    })
+$installedIndex = @{}
+foreach ($item in $installedFiles) {
+    $installedIndex[$item.path] = $item
+}
+
+if (-not [string]::IsNullOrWhiteSpace($PackageManifest)) {
+    if (-not (Test-Path -LiteralPath $PackageManifest -PathType Leaf)) {
+        throw "未找到待对账的 package-manifest.json：$PackageManifest"
+    }
+    $manifest = Get-Content -LiteralPath $PackageManifest -Raw -Encoding UTF8 | ConvertFrom-Json
+    $expectedCount = 0
+    foreach ($entry in @($manifest.files)) {
+        $rel = ([string]$entry.path).Replace('\', '/')
+        $component = Get-InstallerFileComponent $rel
+        if ($component -in @('ClassicRuntime', 'ClassicHost', 'LooseClassicNative')) {
+            continue
+        }
+        $expectedCount++
+        if (-not $installedIndex.ContainsKey($rel)) {
+            throw "实装目录缺少 package-manifest.json 中的文件：$rel"
+        }
+        $actual = $installedIndex[$rel]
+        if ([long]$actual.bytes -ne [long]$entry.bytes -or [string]$actual.sha256 -ine [string]$entry.sha256) {
+            throw "实装目录文件与 package-manifest.json 哈希或大小不符：$rel"
+        }
+    }
+    foreach ($requiredNotice in @(
+        'LICENSE', 'LICENSING.md', 'THIRD_PARTY_NOTICES.md',
+        'licenses/FFmpeg/COPYING.GPLv3',
+        'licenses/dotnet-runtime/collection.json',
+        'licenses/dotnet-runtime/LICENSE.TXT',
+        'licenses/dotnet-runtime/THIRD-PARTY-NOTICES.TXT',
+        'licenses/NuGet-upstream/manifest.json',
+        'licenses/provenance/mmd_bullet-build-manifest.json',
+        'licenses/provenance/mmd_bullet_soft-build-manifest.json',
+        'licenses/provenance/mmd_mikktspace-build-manifest.json'
+    )) {
+        if (-not $installedIndex.ContainsKey($requiredNotice)) {
+            throw "实装目录缺少关键合规或溯源文件：$requiredNotice"
+        }
+    }
+    Write-Output "实装展开对账通过：共核对 $expectedCount 项 editor+d3d12 文件（0 漂移）。"
+}
+
+if (-not [string]::IsNullOrWhiteSpace($InstalledManifestOutput)) {
+    $manifestOutDir = [IO.Path]::GetDirectoryName([IO.Path]::GetFullPath($InstalledManifestOutput))
+    if ($manifestOutDir) { New-Item -ItemType Directory -Force -Path $manifestOutDir | Out-Null }
+    $installedRecord = [ordered]@{
+        schemaVersion = 1
+        product = 'MDA'
+        expectedVersion = $ExpectedVersion
+        selectedComponents = @('editor', 'd3d12')
+        fileCount = $installedFiles.Count
+        generatedUtc = [DateTime]::UtcNow.ToString('O')
+        files = $installedFiles
+    }
+    [IO.File]::WriteAllText(
+        $InstalledManifestOutput,
+        (($installedRecord | ConvertTo-Json -Depth 10) + "`n"),
+        [Text.UTF8Encoding]::new($false)
+    )
+}
 foreach ($ext in '.pma', '.pmc') {
     $id = if ($ext -eq '.pma') { 'MDA.AdvanceProject' } else { 'MDA.ClassicProject' }
     $icon = [Microsoft.Win32.Registry]::GetValue("$classes\$id\DefaultIcon", '', '')

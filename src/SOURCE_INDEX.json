@@ -1,6 +1,6 @@
 ﻿{
     "schemaVersion":  1,
-    "generatedAtUtc":  "2026-12-17T14:10:24.8536737Z",
+    "generatedAtUtc":  "2026-12-17T15:26:54.3953172Z",
     "repositoryRoot":  ".",
     "productModules":  [
                            "MMD核心",
@@ -71,7 +71,7 @@
                      "sourceProjectCount":  20,
                      "testProjectCount":  11,
                      "toolProjectCount":  2,
-                     "supportingFileCount":  210
+                     "supportingFileCount":  218
                  },
     "projects":  [
                      {
@@ -1196,8 +1196,8 @@
                                                     "GUI"
                                                 ],
                       "kind":  "csharp",
-                      "bytes":  9775,
-                      "sha256":  "a1b23f2073d68980f06edc47d98e0bec2e7526fa1f70bec2395ff5a612274d88",
+                      "bytes":  9894,
+                      "sha256":  "37645cfc14dc35c7233d6ed9ce7873edb751e5a9dc0800660e4d16ac56f7c6aa",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
@@ -10917,8 +10917,8 @@
                                                     "现代渲染引擎"
                                                 ],
                       "kind":  "project",
-                      "bytes":  3131,
-                      "sha256":  "16f8a967d61bb6a5e7ede4cb48e96e08a9dc289fae5e98ed1e3c336c67244fa1",
+                      "bytes":  3523,
+                      "sha256":  "6ded20a30951c376e6ab9a5a8742a5f68e9e34cca5ea9c674c71251532086a1f",
                       "verificationStatus":  "source-hash-recorded; see-current-stage-for-tested-scope"
                   },
                   {
@@ -12757,8 +12757,8 @@
                                                     "GUI"
                                                 ],
                       "kind":  "csharp",
-                      "bytes":  18766,
-                      "sha256":  "6c76b1892e10de3b2257eb02c91c887f61d31d54b2ac548d15c9e177edbb6052",
+                      "bytes":  21301,
+                      "sha256":  "b30311d3e62e5ed0bdebf454acfbfff76d87799016e72fe439865d8364729292",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
@@ -26345,6 +26345,22 @@
                                 "verificationStatus":  "evidence-is-scoped-see-current-stage"
                             },
                             {
+                                "path":  "scripts/audit/s04-symlink-probe/s04_symlink_probe.py",
+                                "project":  "Mda.App",
+                                "role":  "verification-only",
+                                "productModule":  "GUI",
+                                "bytes":  28621,
+                                "sha256":  "ced865e8fb887dc62a650185803f2e43a187738231bf582162c4b13159847ddf"
+                            },
+                            {
+                                "path":  "scripts/audit/s04-symlink-probe/test_s04_probe.py",
+                                "project":  "Mda.App",
+                                "role":  "verification-only",
+                                "productModule":  "GUI",
+                                "bytes":  26037,
+                                "sha256":  "a59328ed77572c5f1e90d95a343df1a07dddaa023a7dfaec5b138e07005cc739"
+                            },
+                            {
                                 "path":  "scripts/build-bullet.py",
                                 "project":  "Yukiori.Physics.Bullet",
                                 "role":  "product",
@@ -26369,12 +26385,20 @@
                                 "sha256":  "b1aafefcd53764e756d70ada3af27ec531935523f159fe2b37b701641fbe50c2"
                             },
                             {
+                                "path":  "scripts/ci-refresh-ffmpeg-materials.py",
+                                "project":  "Mda.App",
+                                "role":  "product-support",
+                                "productModule":  "GUI",
+                                "bytes":  12748,
+                                "sha256":  "196a0ce2e681073ab952b669fa6754642376f76f9bbba91deaad9e3bba937d0b"
+                            },
+                            {
                                 "path":  "scripts/distribution-notices.ps1",
                                 "project":  "Mda.App",
                                 "role":  "product-support",
                                 "productModule":  "GUI",
-                                "bytes":  3013,
-                                "sha256":  "a42b8e346bf7d818a1ebabd45014cce39c852d5fedc6bd220afeec3ac25a511e"
+                                "bytes":  3409,
+                                "sha256":  "db5ca0822660403a1a0c6cfc616cc442403132c1d538f172349f9bfdce337589"
                             },
                             {
                                 "path":  "scripts/dotnet.ps1",
@@ -26390,6 +26414,14 @@
                                                           ],
                                 "bytes":  3433,
                                 "sha256":  "25437120fec895d9f23f22b1555e4a5219a3e150a50c1b524be7781f899b9ac9"
+                            },
+                            {
+                                "path":  "scripts/dotnet-runtime-notices.ps1",
+                                "project":  "Mda.App",
+                                "role":  "product-support",
+                                "productModule":  "GUI",
+                                "bytes":  17897,
+                                "sha256":  "60ac9512e693c6047e5ed2760f94fae4942db0c190ccc4fae6fa3b9cead7f613"
                             },
                             {
                                 "path":  "scripts/extract-brand-alpha.py",
@@ -26428,8 +26460,8 @@
                                 "project":  "Mda.App",
                                 "role":  "product-support",
                                 "productModule":  "GUI",
-                                "bytes":  35493,
-                                "sha256":  "8659206a3f8957b3c812062be6c71cc2eb7a34b70658ea8962720c84086ef347"
+                                "bytes":  28606,
+                                "sha256":  "eb922df8b55a3196b63df0af40265f65968f76821ff47a265534732421b84a38"
                             },
                             {
                                 "path":  "scripts/package-source.ps1",
@@ -26438,6 +26470,14 @@
                                 "productModule":  "GUI",
                                 "bytes":  3202,
                                 "sha256":  "5d26b4a6015c38653713c5a3374a8bd6dda30b5445427f103d7a5424a3f53124"
+                            },
+                            {
+                                "path":  "scripts/packaging-common.ps1",
+                                "project":  "Mda.App",
+                                "role":  "product-support",
+                                "productModule":  "GUI",
+                                "bytes":  25016,
+                                "sha256":  "9225323ff5c21640e039f2f8df3451fa525cf3c5bcdb780df8b9d2796e75e5d1"
                             },
                             {
                                 "path":  "scripts/probes/EditorBoneEditingProbe.cs",
@@ -26632,12 +26672,28 @@
                                 "sha256":  "7ec6d01c432c77c407e1324f4261dfa6f6bb03a73e4e434d1f83c783780057b6"
                             },
                             {
+                                "path":  "scripts/test-ci-publish-release.py",
+                                "project":  "Mda.App",
+                                "role":  "verification-only",
+                                "productModule":  "GUI",
+                                "bytes":  15514,
+                                "sha256":  "26f9346af57f6f68ddfe2454ec6662a88d2f21d8e9fb7412882f97b48759166c"
+                            },
+                            {
                                 "path":  "scripts/test-distribution-notices.ps1",
                                 "project":  "Mda.App",
                                 "role":  "verification-only",
                                 "productModule":  "GUI",
-                                "bytes":  14770,
-                                "sha256":  "766dca812ee21bbef2d5652454f9e800a745c611e788ae4edcc0ffa5288cfafa"
+                                "bytes":  32445,
+                                "sha256":  "2d3f6fad5b7a2da1670fe95ce044b385f5b5ef39b2765dd8d41edf4362571771"
+                            },
+                            {
+                                "path":  "scripts/test-ffmpeg-materials.py",
+                                "project":  "Mda.App",
+                                "role":  "verification-only",
+                                "productModule":  "GUI",
+                                "bytes":  9831,
+                                "sha256":  "dc568b96ceeced614b3c0508c0393cf7e457aa9f42b135ba5745e1bc3cb49846"
                             },
                             {
                                 "path":  "scripts/test-installer-transfer.ps1",
@@ -26652,8 +26708,8 @@
                                 "project":  "Mda.App",
                                 "role":  "product-support",
                                 "productModule":  "GUI",
-                                "bytes":  21940,
-                                "sha256":  "c9e841f79bd08a6679bcd83ed39c134b0e0c421783222d1fb68b87aafb25da44"
+                                "bytes":  22325,
+                                "sha256":  "3a421fca967ce94aad76d5b59efdce4ad8b9c1d466144873aa951fbdc5613f26"
                             },
                             {
                                 "path":  "scripts/upscaling-manifest.ps1",
@@ -27572,8 +27628,8 @@
                                 "project":  "Yukiori.Rendering.D3D12",
                                 "role":  "product",
                                 "productModule":  "现代渲染引擎",
-                                "bytes":  594,
-                                "sha256":  "e50669fe132fbeebaed2639b0f3b1767f039b2b9cfeea34a98064042e116c8da"
+                                "bytes":  805,
+                                "sha256":  "fd8ee46d7236e608754f769b4b91effb314b43200dc4957a4a63fac30eef6728"
                             },
                             {
                                 "path":  "third_party/xess-api/LICENSE.txt",
@@ -27588,8 +27644,16 @@
                                 "project":  "Yukiori.Rendering.D3D12",
                                 "role":  "product",
                                 "productModule":  "现代渲染引擎",
-                                "bytes":  717,
-                                "sha256":  "648cd636079b8bd664fa1efbc5a4276e5f92acf24106fdee0054eed856bdb2bc"
+                                "bytes":  913,
+                                "sha256":  "61b847559a287343ba827bd191088d4b4b80406e8b1559889821c4d4a5ad5d24"
+                            },
+                            {
+                                "path":  "tools/dotnet-runtime/manifest.json",
+                                "project":  "Mda.App",
+                                "role":  "product-support",
+                                "productModule":  "GUI",
+                                "bytes":  1168,
+                                "sha256":  "46e5aad7febf1cb8d57456751412647796d5c3c80f6d4c28f2a48950000b3ecd"
                             },
                             {
                                 "path":  "tools/Yukiori.ViewOutput.Stage/packages.lock.json",

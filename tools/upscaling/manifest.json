@@ -27,6 +27,13 @@
           "path": "LICENSE.md",
           "bytes": 60891,
           "sha256": "6757f2fec461238da6f84f83536ec195e8c036b1773a06f6f34301b9ed8c0963"
+        },
+        {
+          "role": "license",
+          "url": "https://raw.githubusercontent.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/60f4ea81909200d8542eca14dccb2628b763a9a3/3rdpartynotice.md",
+          "path": "3rdpartynotice.md",
+          "bytes": 2441,
+          "sha256": "94401a90486d1b53b528bb7f845a7b8daf7227b60eb7c0fc3b8c5571ba202a27"
         }
       ]
     },
@@ -48,6 +55,13 @@
           "path": "LICENSE.txt",
           "bytes": 4194,
           "sha256": "784be42c39a4a4d03cf85d88e15e59d75828fca773ce45b8dbfffbd7eaf208df"
+        },
+        {
+          "role": "license",
+          "url": "https://raw.githubusercontent.com/intel/xess/de0fb9c1c510661c571164e1418ceca8101dab69/third-party-programs.txt",
+          "path": "third-party-programs.txt",
+          "bytes": 35788,
+          "sha256": "e8d8899dbfc4de0e8ca25560be9358e03c1405d7c956d20a1838c3c709b9b51c"
         }
       ]
     }

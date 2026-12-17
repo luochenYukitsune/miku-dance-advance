@@ -20,3 +20,8 @@ src/Mda.App/Assets/Fonts/LICENSE_Fonts -whitespace
 src/Yukiori.Physics.Bullet/GIMPACT-LICENSE-ZLIB.TXT -whitespace
 third_party/nanoem-pmm/LICENSE.MPL -whitespace
 third_party/nuget-notices/UP-*/** -text -whitespace
+third_party/fsr-api/3rdpartynotice.md -text -whitespace
+third_party/xess-api/third-party-programs.txt -text -whitespace
+scripts/audit/s04-symlink-probe/check.py -text -whitespace
+scripts/audit/s04-symlink-probe/generated.tsv -text -whitespace
+tools/ffmpeg/corresponding-source/** text eol=lf

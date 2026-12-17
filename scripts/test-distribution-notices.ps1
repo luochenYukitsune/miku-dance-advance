@@ -14,6 +14,7 @@ param(
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'installer-components.ps1')
 . (Join-Path $PSScriptRoot 'distribution-notices.ps1')
 
 function Assert-Rejected([scriptblock]$Action, [string]$Diagnostic) {
@@ -134,6 +135,282 @@ Remove-Item -LiteralPath $strayFile
 Assert-DistributionNotices $payload
 Write-Output 'NuGet upstream notices and Avalonia NOTICE.md checks passed.'
 
+# Offline dual-anchor check: tools/upscaling/manifest.json license pins <-> third_party/ <-> AppDirectory.
+$repoRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
+$upscalingManifest = Get-Content -LiteralPath (Join-Path $repoRoot 'tools/upscaling/manifest.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+$providerSourceDirs = @{
+    fsr = 'third_party/fsr-api'
+    xess = 'third_party/xess-api'
+}
+foreach ($provider in 'fsr', 'xess') {
+    $providerPin = $upscalingManifest.providers.$provider
+    if ($null -eq $providerPin) { throw "Missing provider pin in tools/upscaling/manifest.json: $provider" }
+    $licensePins = @($providerPin.files | Where-Object { $_.role -eq 'license' })
+    if ($licensePins.Count -lt 2) { throw "Expected at least 2 license/notice pins for $provider in tools/upscaling/manifest.json." }
+    foreach ($entry in $licensePins) {
+        $repoFile = Join-Path (Join-Path $repoRoot $providerSourceDirs[$provider]) $entry.path
+        if (-not (Test-Path -LiteralPath $repoFile -PathType Leaf)) {
+            throw "Missing repo upscaling license/notice original: $($providerSourceDirs[$provider])/$($entry.path)"
+        }
+        $actualBytes = (Get-Item -LiteralPath $repoFile).Length
+        if ($actualBytes -ne [long]$entry.bytes) {
+            throw "Byte size mismatch between manifest.json and repo file: $($providerSourceDirs[$provider])/$($entry.path)"
+        }
+        Assert-DistributionFile $repoFile $entry.sha256
+    }
+}
+foreach ($appNoticePair in @(
+    @{ AppName = 'LICENSE.FidelityFXApi.md'; RepoRel = 'third_party/fsr-api/LICENSE.md' },
+    @{ AppName = 'NOTICE.FidelityFXApi.3rdpartynotice.md'; RepoRel = 'third_party/fsr-api/3rdpartynotice.md' },
+    @{ AppName = 'LICENSE.XeSS.txt'; RepoRel = 'third_party/xess-api/LICENSE.txt' },
+    @{ AppName = 'NOTICE.XeSS.third-party-programs.txt'; RepoRel = 'third_party/xess-api/third-party-programs.txt' }
+)) {
+    $repoHash = (Get-FileHash -LiteralPath (Join-Path $repoRoot $appNoticePair.RepoRel) -Algorithm SHA256).Hash
+    Assert-DistributionFile (Join-Path $AppDirectory $appNoticePair.AppName) $repoHash
+}
+Write-Output 'AMD FidelityFX and Intel XeSS dual-anchor third-party notice checks passed.'
+
+# Exercise .NET 10.0.2 win-x64 runtimepack isolation and 4 SDK-root / pin negative checks.
+$dotnetManifest = Get-DotNetRuntimeNoticeManifest $repoRoot
+$pinnedVer = [string]$dotnetManifest.runtimePackVersion
+$runtimePackIdLower = ([string]$dotnetManifest.runtimePackId).ToLowerInvariant()
+$dotnetTestDir = Join-Path $work 'dotnet-runtime-test'
+$dotnetPublished = Join-Path $dotnetTestDir 'published'
+$dotnetPayload = Join-Path $dotnetTestDir 'payload'
+New-Item -ItemType Directory -Force -Path $dotnetPublished, $dotnetPayload | Out-Null
+
+$hasRealPublishRuntimePack = @($deps.libraries.PSObject.Properties | Where-Object {
+    $null -ne $_.Value -and $_.Value.PSObject.Properties.Match('type').Count -gt 0 -and
+    [string]$_.Value.type -ceq 'runtimepack' -and
+    $_.Name -cmatch '^runtimepack\.Microsoft\.NETCore\.App\.Runtime\.win-x64/(.+)$'
+}).Count -eq 1
+$realNugetRoot = if ($env:NUGET_PACKAGES) { $env:NUGET_PACKAGES } else { '' }
+$realPackDir = if ($realNugetRoot) { Join-Path (Join-Path $realNugetRoot $runtimePackIdLower) $pinnedVer } else { '' }
+
+if ($hasRealPublishRuntimePack -and $realPackDir -and (Test-Path -LiteralPath $realPackDir -PathType Container)) {
+    $runtimeCfg = Get-Content -LiteralPath (Join-Path $AppDirectory 'Mda.App.runtimeconfig.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+    $exportedRuntime = Export-DotNetRuntimeNotices `
+        -Deps $deps -RuntimeConfig $runtimeCfg -NugetPackages $realNugetRoot `
+        -PublishedRoot $AppDirectory -PayloadRoot $dotnetPayload -RepoRoot $repoRoot -RequirePinnedPatch
+    if (-not $exportedRuntime.pinMatched) { throw 'Expected pinMatched=true for pinned .NET 10.0.2 publish.' }
+    $null = Assert-DotNetRuntimeNotices -Directory $dotnetPayload -RepoRoot $repoRoot -RequirePinnedPatch
+} elseif ($realPackDir -and (Test-Path -LiteralPath $realPackDir -PathType Container)) {
+    $syntheticDeps = [pscustomobject]@{
+        libraries = [pscustomobject]@{
+            ("runtimepack.Microsoft.NETCore.App.Runtime.win-x64/$pinnedVer") = [pscustomobject]@{ type = 'runtimepack' }
+        }
+    }
+    $syntheticRuntimeCfg = [pscustomobject]@{
+        runtimeOptions = [pscustomobject]@{
+            includedFrameworks = @([pscustomobject]@{ name = 'Microsoft.NETCore.App'; version = $pinnedVer })
+        }
+    }
+    $exportedRuntime = Export-DotNetRuntimeNotices `
+        -Deps $syntheticDeps -RuntimeConfig $syntheticRuntimeCfg -NugetPackages $realNugetRoot `
+        -PublishedRoot $dotnetPublished -PayloadRoot $dotnetPayload -RepoRoot $repoRoot -RequirePinnedPatch
+    if (-not $exportedRuntime.pinMatched) { throw 'Expected pinMatched=true for real cached .NET 10.0.2 runtimepack.' }
+    $null = Assert-DotNetRuntimeNotices -Directory $dotnetPayload -RepoRoot $repoRoot -RequirePinnedPatch
+} else {
+    $syntheticNuget = Join-Path $dotnetTestDir 'synthetic-nuget'
+    $synPack = Join-Path $syntheticNuget "$runtimePackIdLower/$pinnedVer"
+    New-Item -ItemType Directory -Force -Path $synPack | Out-Null
+    [IO.File]::WriteAllText((Join-Path $synPack "$runtimePackIdLower.nuspec"),
+        '<?xml version="1.0" encoding="utf-8"?><package><metadata><license type="expression">MIT</license><repository commit="44525024595742ebe09023abe709df51de65009b" /></metadata></package>',
+        [Text.UTF8Encoding]::new($false))
+    [IO.File]::WriteAllText((Join-Path $synPack 'LICENSE.TXT'),
+        "The MIT License (MIT)`nCopyright (c) .NET Foundation and Contributors`n",
+        [Text.UTF8Encoding]::new($false))
+    [IO.File]::WriteAllText((Join-Path $synPack 'THIRD-PARTY-NOTICES.TXT'),
+        "Synthetic .NET runtime third-party notices`n",
+        [Text.UTF8Encoding]::new($false))
+    $syntheticDeps = [pscustomobject]@{
+        libraries = [pscustomobject]@{
+            ("runtimepack.Microsoft.NETCore.App.Runtime.win-x64/$pinnedVer") = [pscustomobject]@{ type = 'runtimepack' }
+        }
+    }
+    $syntheticRuntimeCfg = [pscustomobject]@{
+        runtimeOptions = [pscustomobject]@{
+            includedFrameworks = @([pscustomobject]@{ name = 'Microsoft.NETCore.App'; version = $pinnedVer })
+        }
+    }
+    $null = Export-DotNetRuntimeNotices `
+        -Deps $syntheticDeps -RuntimeConfig $syntheticRuntimeCfg -NugetPackages $syntheticNuget `
+        -PublishedRoot $dotnetPublished -PayloadRoot $dotnetPayload -RepoRoot $repoRoot
+    $null = Assert-DotNetRuntimeNotices -Directory $dotnetPayload -RepoRoot $repoRoot
+}
+
+$stagedRuntimeLicense = Join-Path $dotnetPayload 'licenses/dotnet-runtime/LICENSE.TXT'
+$stagedRuntimeNotice = Join-Path $dotnetPayload 'licenses/dotnet-runtime/THIRD-PARTY-NOTICES.TXT'
+$origRuntimeLicenseBytes = [IO.File]::ReadAllBytes($stagedRuntimeLicense)
+$origRuntimeNoticeBytes = [IO.File]::ReadAllBytes($stagedRuntimeNotice)
+
+# Negative 1: SDK-root 9,519-byte MICROSOFT SOFTWARE LICENSE TERMS contamination.
+$sdkContamText = ('MICROSOFT SOFTWARE LICENSE TERMS' + "`n" + ('X' * (9519 - 33)))
+[IO.File]::WriteAllText($stagedRuntimeLicense, $sdkContamText, [Text.UTF8Encoding]::new($false))
+Assert-Rejected { Assert-DotNetRuntimeNotices -Directory $dotnetPayload -RepoRoot $repoRoot } 'Forbidden SDK license marker'
+[IO.File]::WriteAllBytes($stagedRuntimeLicense, $origRuntimeLicenseBytes)
+
+# Negative 2: Conflicting forged LICENSE.txt dropped into app root.
+$rootConflict = Join-Path $dotnetPayload 'LICENSE.txt'
+[IO.File]::WriteAllText($rootConflict, 'Forged conflicting root LICENSE.txt', [Text.UTF8Encoding]::new($false))
+Assert-Rejected { Assert-DotNetRuntimeNotices -Directory $dotnetPayload -RepoRoot $repoRoot } 'conflicting or SDK-root \.NET LICENSE'
+Remove-Item -LiteralPath $rootConflict -Force
+
+# Negative 3: Tampered THIRD-PARTY-NOTICES.TXT and blocked SDK-root digest rejection.
+[IO.File]::WriteAllText($stagedRuntimeNotice, 'tampered third-party notices', [Text.UTF8Encoding]::new($false))
+Assert-Rejected { Assert-DotNetRuntimeNotices -Directory $dotnetPayload -RepoRoot $repoRoot } 'THIRD-PARTY-NOTICES\.TXT does not match'
+[IO.File]::WriteAllBytes($stagedRuntimeNotice, $origRuntimeNoticeBytes)
+$mockBlockedManifest = [pscustomobject]@{
+    files = [pscustomobject]@{
+        'LICENSE.TXT' = [pscustomobject]@{
+            requiredMarkers = @('The MIT License (MIT)', '.NET Foundation and Contributors')
+            forbiddenMarkers = @('MICROSOFT SOFTWARE LICENSE TERMS')
+        }
+    }
+    blockedSdkRootDigests = @((Get-FileHash -LiteralPath $stagedRuntimeNotice -Algorithm SHA256).Hash.ToLowerInvariant())
+}
+Assert-Rejected { Assert-DotNetRuntimeNoticeContent -LicensePath $stagedRuntimeLicense -NoticePath $stagedRuntimeNotice -Manifest $mockBlockedManifest } 'Blocked \.NET SDK-root ThirdPartyNotices'
+
+# Negative 4: Rolled-forward unpinned runtimePackVersion 10.0.99 under -RequirePinnedPatch.
+$unpinnedNuget = Join-Path $dotnetTestDir 'unpinned-nuget'
+$unpinnedPack = Join-Path $unpinnedNuget "$runtimePackIdLower/10.0.99"
+New-Item -ItemType Directory -Force -Path $unpinnedPack | Out-Null
+[IO.File]::WriteAllText((Join-Path $unpinnedPack "$runtimePackIdLower.nuspec"),
+    '<?xml version="1.0" encoding="utf-8"?><package><metadata><license type="expression">MIT</license><repository commit="0000000000000000000000000000000000000000" /></metadata></package>',
+    [Text.UTF8Encoding]::new($false))
+[IO.File]::WriteAllBytes((Join-Path $unpinnedPack 'LICENSE.TXT'), $origRuntimeLicenseBytes)
+[IO.File]::WriteAllBytes((Join-Path $unpinnedPack 'THIRD-PARTY-NOTICES.TXT'), $origRuntimeNoticeBytes)
+$unpinnedDeps = [pscustomobject]@{
+    libraries = [pscustomobject]@{
+        'runtimepack.Microsoft.NETCore.App.Runtime.win-x64/10.0.99' = [pscustomobject]@{ type = 'runtimepack' }
+    }
+}
+$unpinnedRuntimeCfg = [pscustomobject]@{
+    runtimeOptions = [pscustomobject]@{
+        includedFrameworks = @([pscustomobject]@{ name = 'Microsoft.NETCore.App'; version = '10.0.99' })
+    }
+}
+Assert-Rejected {
+    Export-DotNetRuntimeNotices `
+        -Deps $unpinnedDeps -RuntimeConfig $unpinnedRuntimeCfg -NugetPackages $unpinnedNuget `
+        -PublishedRoot $dotnetPublished -PayloadRoot (Join-Path $dotnetTestDir 'payload-unpinned') `
+        -RepoRoot $repoRoot -RequirePinnedPatch
+} 'Formal release requires pinned \.NET runtimepack'
+Write-Output '.NET runtimepack isolation and 4 negative anti-contamination checks passed.'
+
+# Exercise native build provenance validation (positive + 3 negative checks).
+$nativeTestDir = Join-Path $work 'native-provenance-test'
+$provDir = Join-Path $nativeTestDir 'licenses/provenance'
+$mikkNoticeDir = Join-Path $nativeTestDir 'licenses/source/native/Mmd.Modern.Mikktspace'
+New-Item -ItemType Directory -Force -Path $provDir, $mikkNoticeDir | Out-Null
+[IO.File]::WriteAllText((Join-Path $mikkNoticeDir 'LICENSE.MikkTSpace.txt'), 'MikkTSpace license', [Text.UTF8Encoding]::new($false))
+$nativeEntries = @(
+    @{ Dll = 'mmd_bullet.dll'; Manifest = 'mmd_bullet-build-manifest.json'; Body = 'bullet-rigid-bin' },
+    @{ Dll = 'mmd_bullet_soft.dll'; Manifest = 'mmd_bullet_soft-build-manifest.json'; Body = 'bullet-soft-bin' },
+    @{ Dll = 'mmd_mikktspace.dll'; Manifest = 'mmd_mikktspace-build-manifest.json'; Body = 'mikktspace-bin' }
+)
+$validManifestJson = @{}
+foreach ($ne in $nativeEntries) {
+    $dllPath = Join-Path $nativeTestDir $ne.Dll
+    [IO.File]::WriteAllText($dllPath, $ne.Body, [Text.UTF8Encoding]::new($false))
+    $dllHash = (Get-FileHash -LiteralPath $dllPath -Algorithm SHA256).Hash.ToLowerInvariant()
+    $jsonText = (@{ schemaVersion = 1; exitCode = 0; compilerExitCode = 0; sha256 = $dllHash; command = @('zig', 'c++') } | ConvertTo-Json -Depth 5) + "`n"
+    $validManifestJson[$ne.Manifest] = $jsonText
+    [IO.File]::WriteAllText((Join-Path $provDir $ne.Manifest), $jsonText, [Text.UTF8Encoding]::new($false))
+}
+Assert-NativeBuildProvenance $nativeTestDir
+
+# Native Negative 1: Host path leak.
+$bulletManifestPath = Join-Path $provDir 'mmd_bullet-build-manifest.json'
+[IO.File]::WriteAllText($bulletManifestPath, ($validManifestJson['mmd_bullet-build-manifest.json'] -replace '"zig"', '"C:/Users/dev/zig.exe"'), [Text.UTF8Encoding]::new($false))
+Assert-Rejected { Assert-NativeBuildProvenance $nativeTestDir } 'host absolute path'
+[IO.File]::WriteAllText($bulletManifestPath, $validManifestJson['mmd_bullet-build-manifest.json'], [Text.UTF8Encoding]::new($false))
+
+# Native Negative 2: Non-zero exitCode.
+$softManifestPath = Join-Path $provDir 'mmd_bullet_soft-build-manifest.json'
+[IO.File]::WriteAllText($softManifestPath, ($validManifestJson['mmd_bullet_soft-build-manifest.json'] -replace '"exitCode":\s*0', '"exitCode": 1'), [Text.UTF8Encoding]::new($false))
+Assert-Rejected { Assert-NativeBuildProvenance $nativeTestDir } 'exitCode is not 0'
+[IO.File]::WriteAllText($softManifestPath, $validManifestJson['mmd_bullet_soft-build-manifest.json'], [Text.UTF8Encoding]::new($false))
+
+# Native Negative 3: DLL SHA-256 mismatch.
+$mikkManifestPath = Join-Path $provDir 'mmd_mikktspace-build-manifest.json'
+[IO.File]::WriteAllText($mikkManifestPath, ($validManifestJson['mmd_mikktspace-build-manifest.json'] -replace '[0-9a-f]{64}', ('0' * 64)), [Text.UTF8Encoding]::new($false))
+Assert-Rejected { Assert-NativeBuildProvenance $nativeTestDir } 'SHA-256 mismatch'
+[IO.File]::WriteAllText($mikkManifestPath, $validManifestJson['mmd_mikktspace-build-manifest.json'], [Text.UTF8Encoding]::new($false))
+Assert-NativeBuildProvenance $nativeTestDir
+Write-Output 'Native build provenance positive and 3 negative checks passed.'
+
+# Exercise Classic readiness and Modern-only cropping from a full publish directory.
+$classicCropWork = Join-Path $work 'classic-modern-only-crop'
+$classicFullPublish = Join-Path $classicCropWork 'full-publish'
+$classicStagedPayload = Join-Path $classicCropWork 'staged-payload'
+New-Item -ItemType Directory -Force -Path $classicFullPublish, $classicStagedPayload | Out-Null
+[IO.File]::WriteAllText((Join-Path $classicFullPublish 'Mda.App.dll'), 'app-dll-body', [Text.UTF8Encoding]::new($false))
+foreach ($hostFile in $classicHostFiles) {
+    $hostPath = Join-Path $classicFullPublish ($classicHostDirectory + '/' + $hostFile)
+    New-Item -ItemType Directory -Force -Path (Split-Path $hostPath) | Out-Null
+    [IO.File]::WriteAllText($hostPath, "host-$hostFile", [Text.UTF8Encoding]::new($false))
+}
+$classicRuntimeRoot = Join-Path $classicFullPublish $classicRuntimeDirectory
+foreach ($runtimeRel in ($classicNativeFiles + @(
+    'licenses/Microsoft.DXSDK.D3DX/LICENSE.txt',
+    'licenses/Microsoft.DXSDK.D3DX/NOTICE.md',
+    'licenses/Microsoft.DXSDK.D3DX/README.md',
+    'licenses/Microsoft.DXSDK.D3DX/Microsoft.DXSDK.D3DX.nuspec',
+    'licenses/MikuDanceStudio/LICENSE'
+))) {
+    $runtimeFilePath = Join-Path $classicRuntimeRoot $runtimeRel
+    New-Item -ItemType Directory -Force -Path (Split-Path $runtimeFilePath) | Out-Null
+    [IO.File]::WriteAllText($runtimeFilePath, "classic-$runtimeRel", [Text.UTF8Encoding]::new($false))
+}
+$classicNativeSha = (Get-FileHash -LiteralPath (Join-Path $classicRuntimeRoot 'Mda.D3D9.Compatibility.dll') -Algorithm SHA256).Hash.ToLowerInvariant()
+[IO.File]::WriteAllText(
+    (Join-Path $classicRuntimeRoot 'provenance.json'),
+    (@{
+        schemaVersion = 1
+        component = 'MDA.Classic'
+        originalMmdOrMmeBinariesIncluded = $false
+        native = @{ sha256 = $classicNativeSha }
+    } | ConvertTo-Json -Depth 5),
+    [Text.UTF8Encoding]::new($false)
+)
+$classicRuntimeEntries = @(Get-ChildItem -LiteralPath $classicRuntimeRoot -Recurse -File | Sort-Object FullName | ForEach-Object {
+    [ordered]@{
+        path = $_.FullName.Substring($classicRuntimeRoot.Length + 1).Replace('\', '/')
+        bytes = $_.Length
+        sha256 = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+    }
+})
+$classicAppSha = (Get-FileHash -LiteralPath (Join-Path $classicFullPublish 'Mda.App.dll') -Algorithm SHA256).Hash.ToLowerInvariant()
+[IO.File]::WriteAllText(
+    (Join-Path $classicRuntimeRoot $classicRuntimeMarker),
+    (@{
+        schemaVersion = 1
+        component = 'MDA.Classic'
+        architecture = 'win-x64'
+        productionReady = $true
+        appSha256 = $classicAppSha
+        files = $classicRuntimeEntries
+    } | ConvertTo-Json -Depth 6),
+    [Text.UTF8Encoding]::new($false)
+)
+if ((Get-ClassicRuntimeReadiness $classicFullPublish $false) -ne $false) {
+    throw 'Expected Modern-only Get-ClassicRuntimeReadiness to return false for a full publish containing Classic directories.'
+}
+if ((Get-ClassicRuntimeReadiness $classicFullPublish $true) -ne $true) {
+    throw 'Expected full Get-ClassicRuntimeReadiness to return true for a valid Classic publish.'
+}
+Assert-ClassicPayload $classicStagedPayload $false
+foreach ($classicSubdir in $classicRuntimeDirectory, $classicHostDirectory) {
+    $leakedDir = Join-Path $classicStagedPayload $classicSubdir
+    New-Item -ItemType Directory -Force -Path $leakedDir | Out-Null
+    [IO.File]::WriteAllText((Join-Path $leakedDir 'leaked.bin'), 'leaked', [Text.UTF8Encoding]::new($false))
+    Assert-Rejected { Assert-ClassicPayload $classicStagedPayload $false } "Unselected Classic component is present: $([regex]::Escape($classicSubdir))"
+    Remove-Item -LiteralPath $leakedDir -Recurse -Force
+}
+Assert-ClassicPayload $classicStagedPayload $false
+Write-Output 'Classic readiness and Modern-only staging absence checks passed.'
+
 # The relay job has no vendor binaries. Verify retired provider dlss is hard-rejected.
 $root = Join-Path $payload 'tools/upscaling'
 $inventory = Join-Path $root 'installed.json'
@@ -161,8 +438,17 @@ if (-not $UpscalingDirectory) {
 
 # Use explicit fixtures so a missing pin cannot remove its own test case.
 $fixtures = @{
-    fsr = @('fsr/amd_fidelityfx_loader_dx12.dll', 'fsr/amd_fidelityfx_upscaler_dx12.dll', 'licenses/fsr/LICENSE.md')
-    xess = @('xess/libxess.dll', 'licenses/xess/LICENSE.txt')
+    fsr = @(
+        'fsr/amd_fidelityfx_loader_dx12.dll',
+        'fsr/amd_fidelityfx_upscaler_dx12.dll',
+        'licenses/fsr/LICENSE.md',
+        'licenses/fsr/3rdpartynotice.md'
+    )
+    xess = @(
+        'xess/libxess.dll',
+        'licenses/xess/LICENSE.txt',
+        'licenses/xess/third-party-programs.txt'
+    )
 }
 function Assert-InvalidPayload([string]$Diagnostic, [string[]]$Providers) {
     $original = [IO.File]::ReadAllBytes($inventory)

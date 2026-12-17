@@ -293,5 +293,45 @@ public sealed class EditorAboutWindowTests : IAsyncDisposable
         return true;
     }, Token);
 
+    [Fact]
+    public async Task UpscalingThirdPartyNoticesIncludingThirdPartyProgramsAreReadableInAboutDialog() => await session.Dispatch(() =>
+    {
+        string directory = Path.Combine(Path.GetTempPath(), "mda-about-upscaling-3p-" + Guid.NewGuid().ToString("N"));
+        string fsrNotices = Path.Combine(directory, "tools", "upscaling", "licenses", "fsr");
+        string xessNotices = Path.Combine(directory, "tools", "upscaling", "licenses", "xess");
+        Directory.CreateDirectory(fsrNotices);
+        Directory.CreateDirectory(xessNotices);
+        string fsrNoticeText = "# AMD FSR SDK 2.3.0\ndxheaders MIT";
+        string xessNoticeText = "THIRD-PARTY-PROGRAMS\nZstandard BSD-3-Clause";
+        File.WriteAllText(Path.Combine(fsrNotices, "3rdpartynotice.md"), fsrNoticeText);
+        File.WriteAllText(Path.Combine(xessNotices, "third-party-programs.txt"), xessNoticeText);
+        File.WriteAllBytes(Path.Combine(xessNotices, "third-party-ignored.docx"), [0x50, 0x4b, 0x03, 0x04]);
+        File.WriteAllText(Path.Combine(directory, "THIRD_PARTY_NOTICES.md"), "Installation notices");
+        string before = EditorLocalization.CurrentLanguage; EditorLocalization.SetLanguage("en");
+        var window = new EditorAboutWindow(new("1.2.3", null, ".NET test runtime"), directory);
+        try
+        {
+            window.Show(); window.UpdateLayout();
+            window.FindControl<Button>("AboutLicensesButton")!.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            var files = window.FindControl<ComboBox>("AboutLicenseFiles")!;
+            var items = files.Items.OfType<ComboBoxItem>().ToArray();
+            Assert.DoesNotContain(items, item => ((TextBlock)item.Content!).Text!.EndsWith(".docx", StringComparison.OrdinalIgnoreCase));
+
+            var expected = new (string Label, string Content)[]
+            {
+                ("tools/upscaling/licenses/fsr/3rdpartynotice.md", fsrNoticeText),
+                ("tools/upscaling/licenses/xess/third-party-programs.txt", xessNoticeText),
+            };
+            foreach (var (label, content) in expected)
+            {
+                var item = Assert.Single(items, candidate => ((TextBlock)candidate.Content!).Text == label);
+                files.SelectedItem = item;
+                Assert.Equal(content, window.FindControl<SelectableTextBlock>("AboutLicenseText")!.Text);
+            }
+        }
+        finally { window.Close(); EditorLocalization.SetLanguage(before); Directory.Delete(directory, true); }
+        return true;
+    }, Token);
+
     public async ValueTask DisposeAsync() => await Task.Run(session.Dispose).ConfigureAwait(false);
 }

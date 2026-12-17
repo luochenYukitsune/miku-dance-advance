@@ -150,7 +150,9 @@ BULLET_GIMPACT = "src/Yukiori.Physics.Bullet/GIMPACT-LICENSE-ZLIB.TXT"
 SMAA = "third_party/smaa/LICENSE.txt"
 FSR1 = "third_party/fsr1/LICENSE.txt"
 FSR_API = "third_party/fsr-api/LICENSE.md"
+FSR_API_3P = "third_party/fsr-api/3rdpartynotice.md"
 XESS_API = "third_party/xess-api/LICENSE.txt"
+XESS_API_3P = "third_party/xess-api/third-party-programs.txt"
 LINK_DIGESTS = {
     **PMM_NOTICES,
     "LICENSING.md": "14ccf76e214b9c6d505c15b30faa19bc17ce64a2832757a4b1b4e156a418616e",
@@ -161,13 +163,15 @@ LINK_DIGESTS = {
     SMAA: "2b848b67ba50ac40b53e11cf1ccdaee2a190ca83b4652cba695a5f1ce81f52ae",
     FSR1: "db089274ce766da70f5b7d791029c3486f9f9e27c8c79c652689603d3192e802",
     FSR_API: "6757f2fec461238da6f84f83536ec195e8c036b1773a06f6f34301b9ed8c0963",
+    FSR_API_3P: "94401a90486d1b53b528bb7f845a7b8daf7227b60eb7c0fc3b8c5571ba202a27",
     XESS_API: "784be42c39a4a4d03cf85d88e15e59d75828fca773ce45b8dbfffbd7eaf208df",
+    XESS_API_3P: "e8d8899dbfc4de0e8ca25560be9358e03c1405d7c956d20a1838c3c709b9b51c",
 }
 # Formats includes Saba ports even though it has no flat LICENSE.Saba.txt.
 COMPONENT_LINKS = {
     APP: (SABA,), "Yukiori.Formats": (SABA,), "Yukiori.Physics": (SABA,),
     "Yukiori.Animation": (SABA, BABYLON), BULLET: (BULLET_CREDITS, BULLET_GIMPACT),
-    RENDER: (SMAA, FSR1, FSR_API, XESS_API),
+    RENDER: (SMAA, FSR1, FSR_API, FSR_API_3P, XESS_API, XESS_API_3P),
 }
 
 

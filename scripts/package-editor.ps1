@@ -39,6 +39,7 @@ param(
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 . (Join-Path $PSScriptRoot 'installer-components.ps1')
+. (Join-Path $PSScriptRoot 'distribution-notices.ps1')
 $includeClassic = [bool]$ClassicNativeBuildDirectory -and [bool]$ClassicDirectXPackageDirectory
 $projectRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 $workspaceRoot = [IO.Path]::GetFullPath((Join-Path $projectRoot '..'))
@@ -56,8 +57,7 @@ function Copy-One([string]$Source, [string]$Destination) {
     Copy-Item -LiteralPath $Source -Destination $Destination
 }
 function Find-PayloadFile([string]$Name) {
-    $candidates = @((Join-Path $published $Name), (Join-Path $published "runtimes/win-x64/native/$Name"))
-    return @($candidates | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1)
+    return @(Find-PublishedPayloadFile $published $Name)
 }
 function Test-ExcludedPublishFile([string]$RelativePath) {
     $fileName = [IO.Path]::GetFileName($RelativePath)
@@ -69,94 +69,20 @@ function Test-ExcludedPublishFile([string]$RelativePath) {
         [IO.Path]::GetExtension($RelativePath) -eq '.pdb' -or
         (Test-ExcludedEditorBinary $fileName)
 }
-function Assert-ReleasePayloadBinding([object[]]$BoundFiles) {
-    $publishFiles = @{}
-    $requiredBindings = @{}
-    foreach ($file in Get-ChildItem -LiteralPath $published -Recurse -File) {
-        $relative = $file.FullName.Substring($published.Length + 1).Replace('\', '/')
-        $publishFiles[$relative] = $file
-        if (-not (Test-ExcludedPublishFile $relative)) { $requiredBindings[$relative] = $true }
-    }
-    $seenBindings = @{}
-    $normalizedBindings = [Collections.Generic.List[object]]::new()
-    foreach ($identity in $BoundFiles) {
-        if ($null -eq $identity -or $identity.PSObject.Properties.Name -notcontains 'path' -or
-            $identity.PSObject.Properties.Name -notcontains 'sha256' -or
-            $identity.path -isnot [string] -or [string]::IsNullOrWhiteSpace($identity.path) -or
-            $identity.sha256 -isnot [string] -or $identity.sha256 -notmatch '^[A-Fa-f0-9]{64}$' -or
-            [IO.Path]::IsPathRooted($identity.path)) {
-            throw 'Release evidence payload binding has an invalid relative path/SHA256.'
-        }
-        $boundPath = [IO.Path]::GetFullPath((Join-Path $published $identity.path))
-        if (-not $boundPath.StartsWith($published + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase)) {
-            throw "Release evidence payload binding escapes PublishDirectory: $($identity.path)"
-        }
-        $relative = $boundPath.Substring($published.Length + 1).Replace('\', '/')
-        if ($seenBindings.ContainsKey($relative)) { throw "Release evidence payload binding has a duplicate path: $relative" }
-        if (-not $publishFiles.ContainsKey($relative) -or
-            (Get-FileHash -LiteralPath $boundPath -Algorithm SHA256).Hash -ne $identity.sha256) {
-            throw "Release evidence no longer matches this publish: $($identity.path)"
-        }
-        $seenBindings[$relative] = $true
-        $requiredBindings.Remove($relative)
-        $normalizedBindings.Add([pscustomobject]@{ path = $relative; sha256 = $identity.sha256.ToLowerInvariant() })
-    }
-    if ($requiredBindings.Count -ne 0) {
-        throw "Release evidence payload binding is missing published files: $(@($requiredBindings.Keys | Sort-Object) -join ', ')"
-    }
-    return $normalizedBindings.ToArray()
+
+# Validate misplaced Classic managed assemblies before self-contained completeness checks
+# to keep publish-layout diagnostics consistent with ci-package-installer.ps1.
+foreach ($file in Get-ChildItem -LiteralPath $published -Recurse -File) {
+    $null = Get-InstallerFileComponent ($file.FullName.Substring($published.Length + 1))
 }
 
 # A normal framework-dependent bin folder is intentionally rejected. RID-specific publishing is
 # necessary for Avalonia/Skia native assets; a runtimeconfig alone does not establish portability.
-$required = @('Mda.App.exe', 'Mda.App.dll', 'Mda.App.deps.json',
-    'Mda.App.runtimeconfig.json', 'coreclr.dll', 'hostfxr.dll', 'hostpolicy.dll',
-    'System.Private.CoreLib.dll', 'Yukiori.Rendering.D3D12.dll', 'Yukiori.ViewOutput.D3D12.dll',
-    'mmd_bullet.dll', 'mmd_bullet_soft.dll', 'mmd_mikktspace.dll',
-    'libSkiaSharp.dll', 'libHarfBuzzSharp.dll', 'av_libglesv2.dll')
-foreach ($name in $required) {
-    if (@(Find-PayloadFile $name).Count -eq 0) { throw "Not a complete win-x64 self-contained publish: missing $name" }
-}
+$publishInfo = Assert-SelfContainedWinX64Publish $published
+$deps = $publishInfo.Deps
+$runtime = $publishInfo.RuntimeConfig
 & (Join-Path $PSScriptRoot 'verify-bundled-plugins.ps1') -AppDirectory $published -SkipRuntimeLoad
-# These vendor DLLs use the dynamic VC runtime. The explicit DLL_LOAD_DIR loader policy
-# resolves dependencies beside each entry DLL; an installed developer runtime is not a
-# deployable prerequisite. Keep this check separate from the self-contained .NET check.
-$crtProviders = @{
-    fsr = 'amd_fidelityfx_loader_dx12.dll'
-    xess = 'libxess.dll'
-}
-$includedCrtProviders = @($crtProviders.Keys | Where-Object {
-    Test-Path -LiteralPath (Join-Path $published ('tools/upscaling/' + $_ + '/' + $crtProviders[$_])) -PathType Leaf
-})
-if ($includedCrtProviders.Count -gt 0) {
-    $crtNoticeRoot = Join-Path $published 'tools/upscaling/licenses/vc-runtime'
-    $crtProvenancePath = Join-Path $crtNoticeRoot 'provenance.json'
-    if (-not (Test-Path -LiteralPath $crtProvenancePath -PathType Leaf)) {
-        throw 'Vendor runtime payload needs the VC runtime provenance and license. Run scripts/stage-editor-crt.ps1 first.'
-    }
-    $crtProvenance = Get-Content -LiteralPath $crtProvenancePath -Raw -Encoding UTF8 | ConvertFrom-Json
-    if ($crtProvenance.schemaVersion -ne 1 -or $crtProvenance.unmodified -ne $true -or
-        $crtProvenance.architecture -ne 'AMD64' -or
-        [version]$crtProvenance.fileVersion -lt [version]'14.44.35229.0') { throw 'Invalid or outdated VC runtime provenance.' }
-    $crtLicensePath = Join-Path $crtNoticeRoot 'Visual-C-V14-Runtime-2026-License.docx'
-    if (-not (Test-Path -LiteralPath $crtLicensePath -PathType Leaf) -or
-        (Get-FileHash -LiteralPath $crtLicensePath -Algorithm SHA256).Hash -ne $crtProvenance.license.sha256) {
-        throw 'The complete VC runtime license is missing or differs from provenance.'
-    }
-    foreach ($crtName in 'msvcp140.dll','vcruntime140.dll','vcruntime140_1.dll') {
-        $crtIdentity = @($crtProvenance.files | Where-Object { $_.name -eq $crtName })
-        if ($crtIdentity.Count -ne 1 -or $crtIdentity[0].sha256 -notmatch '^[A-Fa-f0-9]{64}$') {
-            throw "VC runtime provenance needs one identity: $crtName"
-        }
-        foreach ($provider in $includedCrtProviders) {
-            $crtPath = Join-Path $published ('tools/upscaling/' + $provider + '/' + $crtName)
-            if (-not (Test-Path -LiteralPath $crtPath -PathType Leaf) -or
-                (Get-FileHash -LiteralPath $crtPath -Algorithm SHA256).Hash -ne $crtIdentity[0].sha256) {
-                throw "Vendor runtime dependency is missing or changed: $provider/$crtName"
-            }
-        }
-    }
-}
+Assert-UpscalingCrtProvenance $published
 $nativeCandidates = @{
     'mmd_bullet.dll' = @(
         $BulletNativeLibrary,
@@ -176,6 +102,7 @@ $nativeCandidates = @{
         (Join-Path $workspaceRoot '.dev-cache/mikktspace-native/mmd_mikktspace.dll')
     )
 }
+$verifiedNativePaths = @{}
 foreach ($name in $nativeCandidates.Keys) {
     $verified = $nativeCandidates[$name] | Where-Object { $_ -and (Test-Path -LiteralPath $_ -PathType Leaf) } | Select-Object -First 1
     if (-not $verified) {
@@ -184,14 +111,8 @@ foreach ($name in $nativeCandidates.Keys) {
     if ((Get-FileHash -LiteralPath (Find-PayloadFile $name) -Algorithm SHA256).Hash -ne (Get-FileHash -LiteralPath $verified -Algorithm SHA256).Hash) {
         throw "Native publish does not match the current verified runtime: $name ($verified). Do not package a mismatched native DLL."
     }
+    $verifiedNativePaths[$name] = $verified
 }
-$runtime = Get-Content -LiteralPath (Join-Path $published 'Mda.App.runtimeconfig.json') -Raw -Encoding UTF8 | ConvertFrom-Json
-if ($runtime.runtimeOptions.PSObject.Properties.Name -contains 'framework' -or
-    $runtime.runtimeOptions.PSObject.Properties.Name -contains 'frameworks') {
-    throw 'Framework-dependent runtimeconfig is not accepted. Publish with --self-contained true.'
-}
-$deps = Get-Content -LiteralPath (Join-Path $published 'Mda.App.deps.json') -Raw -Encoding UTF8 | ConvertFrom-Json
-if ($deps.runtimeTarget.name -notmatch '/win-x64$') { throw 'The publish runtime target must be win-x64.' }
 
 # Optional Classic inputs are assembled independently of the common managed adapters. Only
 # this allowlist is copied: the project DLL statically contains the pinned MIT host; the two
@@ -286,19 +207,11 @@ if ($includeClassic) {
 $releasePayloadIdentities = @()
 if ($CompileInstaller) {
     if (-not $ReleaseEvidence) { throw 'Complete release acceptance checks and supply -ReleaseEvidence before compiling the installer.' }
-    $acceptance = Get-Content -LiteralPath $ReleaseEvidence -Raw -Encoding UTF8 | ConvertFrom-Json
-    if ($acceptance.schemaVersion -ne 1 -or $acceptance.status -ne 'passed') { throw 'Release evidence must have schemaVersion 1 and status passed.' }
-    foreach ($id in @('editorWorkflow', 'gpuAndVisual', 'saveReopen', 'imageAndVideoExport', 'localizationAndKeyboard', 'outsideWorkspace')) {
-        $check = @($acceptance.checks | Where-Object { $_.id -eq $id -and $_.status -eq 'passed' -and $_.evidence })
-        if ($check.Count -ne 1) { throw "Release evidence needs one passed check with evidence: $id" }
-    }
+    $acceptance = Assert-ReleaseAcceptanceEvidence $ReleaseEvidence
     # Bind every included publish file, including the app host/configuration, CLR, managed and
     # native/vendor runtimes. Stage-generated notices stay outside this publish binding;
     # the separately bundled DXC/FFmpeg tools are checked against their fixed identities.
-    if ($acceptance.PSObject.Properties.Name -notcontains 'payload') { throw 'Release evidence needs a complete payload.files identity binding before installer compilation.' }
-    $binding = $acceptance.payload
-    if ($null -eq $binding -or $binding.PSObject.Properties.Name -notcontains 'files') { throw 'Release evidence payload binding needs a files array of path/sha256 values.' }
-    $releasePayloadIdentities = @(Assert-ReleasePayloadBinding -BoundFiles @($binding.files))
+    $releasePayloadIdentities = @(Assert-ReleasePayloadBinding -PublishedDir $published -BoundFiles @($acceptance.payload.files) -ExcludePredicate { param($rel) Test-ExcludedPublishFile $rel })
     if (-not $IsccPath) {
         $compiler = Get-Command ISCC.exe -ErrorAction SilentlyContinue
         if ($compiler) { $IsccPath = $compiler.Source }
@@ -327,7 +240,6 @@ if (-not $DxcDirectory) {
         Where-Object { $_ -and (Test-Path -LiteralPath (Join-Path $_ 'dxc.exe') -PathType Leaf) } | Select-Object -First 1
 }
 if (-not $DxcDirectory) { throw 'Pinned DXC missing. Prepare it separately with scripts/setup-dxc.ps1.' }
-. (Join-Path $PSScriptRoot 'distribution-notices.ps1')
 $dxcFiles = @(Get-DxcDistributionFiles $DxcDirectory (Join-Path $projectRoot 'tools/dxc/licenses'))
 
 $ffmpegEvidence = if ($FfmpegEvidenceDirectory) { (Resolve-Path -LiteralPath $FfmpegEvidenceDirectory).Path } else { $null }
@@ -425,7 +337,6 @@ if ($ffmpegEvidence) {
     Copy-One (Join-Path $projectRoot 'tools/ffmpeg/README.md') (Join-Path $payload 'licenses/FFmpeg/README.md')
 }
 $ffmpegFullLicense = Join-Path ([IO.Path]::GetDirectoryName($FfmpegDirectory)) 'LICENSE'
-if (Test-Path -LiteralPath $ffmpegFullLicense -PathType Leaf) { Copy-One $ffmpegFullLicense (Join-Path $payload 'licenses/FFmpeg/COPYING.GPLv3') }
 $ffmpegSourceMaterialFileCount = 0
 if ($FfmpegSourceDirectory) {
     $ffmpegSources = (Resolve-Path -LiteralPath $FfmpegSourceDirectory).Path.TrimEnd('\', '/')
@@ -435,14 +346,33 @@ if ($FfmpegSourceDirectory) {
     }
 }
 
-Copy-One (Join-Path $projectRoot 'THIRD_PARTY_NOTICES.md') (Join-Path $payload 'THIRD_PARTY_NOTICES.md')
-$notices = @('third_party/smaa/LICENSE.txt', 'third_party/fsr1/LICENSE.txt', 'third_party/fsr-api/LICENSE.md',
-    'third_party/xess-api/LICENSE.txt', 'third_party/saba/LICENCE.txt',
-    'third_party/nanoem-pmm/LICENSE.MIT', 'third_party/nanoem-pmm/LICENSE.md', 'third_party/nanoem-pmm/LICENSE.MPL',
-    'third_party/bullet-2.75/BulletLicense.txt', 'src/Yukiori.Physics.Bullet/GIMPACT-LICENSE-ZLIB.TXT',
-    'src/Yukiori.Formats/LICENSE.unicode.txt', $mikuDanceStudioNotice, 'src/Yukiori.Formats/Resources/README.md',
-    'src/Mda.App/Assets/Icons/LICENSE-Phosphor.txt', 'src/Mda.App/Assets/Icons/LICENSE-SukiUI.txt')
-foreach ($relative in $notices) { Copy-One (Join-Path $projectRoot $relative) (Join-Path $payload ('licenses/source/' + $relative)) }
+$nativeManifestMap = @(
+    @{ Dll = 'mmd_bullet.dll'; SourceName = 'build-manifest.json'; TargetName = 'mmd_bullet-build-manifest.json' },
+    @{ Dll = 'mmd_bullet_soft.dll'; SourceName = 'build-manifest.json'; TargetName = 'mmd_bullet_soft-build-manifest.json' },
+    @{ Dll = 'mmd_mikktspace.dll'; SourceName = 'mmd_mikktspace-build-manifest.json'; TargetName = 'mmd_mikktspace-build-manifest.json' }
+)
+$allNativeManifestsPresent = $true
+foreach ($entry in $nativeManifestMap) {
+    $destManifest = Join-Path $payload ('licenses/provenance/' + $entry.TargetName)
+    if (Test-Path -LiteralPath $destManifest -PathType Leaf) { continue }
+    $candidateManifest = Join-Path ([IO.Path]::GetDirectoryName($verifiedNativePaths[$entry.Dll])) $entry.SourceName
+    if (Test-Path -LiteralPath $candidateManifest -PathType Leaf) {
+        Copy-One $candidateManifest $destManifest
+    } else {
+        $allNativeManifestsPresent = $false
+    }
+}
+
+Copy-CoreLegalAndFfmpegNotices `
+    -RepoRoot $projectRoot `
+    -PublishedDir $published `
+    -PayloadDir $payload `
+    -MikuDanceStudioNotice $mikuDanceStudioNotice `
+    -FfmpegLicenseSource $ffmpegFullLicense
+
+if ($allNativeManifestsPresent -and (Test-Path -LiteralPath (Join-Path $payload 'licenses/provenance') -PathType Container)) {
+    Assert-NativeBuildProvenance $payload
+}
 
 # Keep actual license/notice texts separate from package metadata. A nuspec with an SPDX
 # expression or license URL does not count as collecting the corresponding full license text.
@@ -451,17 +381,14 @@ foreach ($relative in $notices) { Copy-One (Join-Path $projectRoot $relative) (J
 if (-not $NugetPackages) { $NugetPackages = if ($env:NUGET_PACKAGES) { $env:NUGET_PACKAGES } elseif ($env:ModernCacheRoot) { Join-Path $cacheBase 'packages' } else { Join-Path $workspaceRoot '.dev-cache/modern-dotnet/packages' } }
 $NugetPackages = [IO.Path]::GetFullPath($NugetPackages)
 $null = Export-NuGetPackageNotices -Deps $deps -NugetPackages $NugetPackages -PayloadRoot $payload -RepoRoot $projectRoot
-# Self-contained runtime publications may carry these independently of NuGet's package texts.
-$runtimeNotices = @(Get-ChildItem -LiteralPath $published -File | Where-Object { $_.Name -match '^(LICENSE|THIRD-PARTY-NOTICES)(\.txt|\.md)?$' })
-New-Item -ItemType Directory -Force -Path (Join-Path $payload 'licenses/dotnet-runtime') | Out-Null
-foreach ($file in $runtimeNotices) { Copy-One $file.FullName (Join-Path $payload ('licenses/dotnet-runtime/' + $file.Name)) }
-Write-JsonFile ([ordered]@{ inventorySource = 'published directory'; collectedFiles = @($runtimeNotices | ForEach-Object { $_.Name });
-    missingPublishedRuntimeNotice = (@($runtimeNotices | Where-Object { $_.Name -match '^THIRD-PARTY-NOTICES(\.|$)' }).Count -eq 0);
-    missingPublishedRuntimeLicense = (@($runtimeNotices | Where-Object { $_.Name -match '^LICENSE(\.|$)' }).Count -eq 0);
-    complianceReviewComplete = $false }) (Join-Path $payload 'licenses/dotnet-runtime/collection.json')
-$releaseNotesSource = Join-Path $projectRoot 'docs/RELEASE_NOTES_V1.md'
-if (-not (Test-Path -LiteralPath $releaseNotesSource -PathType Leaf)) { $releaseNotesSource = Join-Path $projectRoot 'CHANGELOG.md' }
-Copy-One $releaseNotesSource (Join-Path $payload 'RELEASE_NOTES.md')
+$null = Export-DotNetRuntimeNotices `
+    -Deps $deps `
+    -RuntimeConfig $runtime `
+    -NugetPackages $NugetPackages `
+    -PublishedRoot $published `
+    -PayloadRoot $payload `
+    -RepoRoot $projectRoot `
+    -RequirePinnedPatch:$CompileInstaller
 if ($CompileInstaller) { Copy-One (Resolve-Path -LiteralPath $ReleaseEvidence).Path (Join-Path $payload 'release-acceptance.json') }
 Assert-ClassicPayload $payload $includeClassic
 Assert-NuGetUpstreamNotices $payload $projectRoot
@@ -482,7 +409,7 @@ Write-JsonFile ([ordered]@{ schemaVersion = 1; product = 'MDA'; version = $Versi
 
 if ($CompileInstaller) {
     # Re-enumerate as well as re-hash, so files added after the acceptance check cannot slip in.
-    $null = @(Assert-ReleasePayloadBinding -BoundFiles $releasePayloadIdentities)
+    $null = @(Assert-ReleasePayloadBinding -PublishedDir $published -BoundFiles $releasePayloadIdentities -ExcludePredicate { param($rel) Test-ExcludedPublishFile $rel })
     foreach ($identity in $releasePayloadIdentities) {
         if (Test-ExcludedPublishFile $identity.path) { continue }
         $boundPath = Join-Path $payload $identity.path

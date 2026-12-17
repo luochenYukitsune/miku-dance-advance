@@ -7,6 +7,8 @@
 # Shared checks for the test relay, Windows publish and installer staging.
 . (Join-Path $PSScriptRoot 'upscaling-manifest.ps1')
 . (Join-Path $PSScriptRoot 'nuget-upstream-notices.ps1')
+. (Join-Path $PSScriptRoot 'dotnet-runtime-notices.ps1')
+. (Join-Path $PSScriptRoot 'packaging-common.ps1')
 function Assert-DistributionFile([string]$Path, [string]$Sha256) {
     if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { throw "Missing distribution file: $Path" }
     if ((Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash -ine $Sha256) {
@@ -55,5 +57,11 @@ function Assert-DistributionNotices([string]$Directory) {
     }
     if (Test-Path -LiteralPath (Join-Path $Directory 'licenses/NuGet-upstream')) {
         Assert-NuGetUpstreamNotices $Directory
+    }
+    if (Test-Path -LiteralPath (Join-Path $Directory 'licenses/dotnet-runtime')) {
+        $null = Assert-DotNetRuntimeNotices -Directory $Directory
+    }
+    if (Test-Path -LiteralPath (Join-Path $Directory 'licenses/provenance')) {
+        Assert-NativeBuildProvenance $Directory
     }
 }
