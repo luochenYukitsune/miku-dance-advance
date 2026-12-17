@@ -17,17 +17,27 @@ namespace Yukiori.Application.Commands;
 public sealed class CanonicalJsonOptions
 {
     public const int DefaultMaxDepth = 64;
+
+    /// <summary>
+    /// Upper bound for <see cref="MaxDepth"/> to prevent recursive parser/serializer stack overflow
+    /// and guarantee <c>MaxDepth + 1</c> remains safely representable for <see cref="JsonReaderOptions"/>.
+    /// </summary>
+    public const int MaxAllowedDepth = 512;
+
     public const int DefaultMaxPayloadBytes = 1024 * 1024;
 
     public static CanonicalJsonOptions Default { get; } = new();
 
+    /// <summary>
+    /// Maximum allowed JSON container nesting depth (between 1 and <see cref="MaxAllowedDepth"/>).
+    /// </summary>
     public int MaxDepth { get; }
     public int MaxPayloadBytes { get; }
 
     public CanonicalJsonOptions(int maxDepth = DefaultMaxDepth, int maxPayloadBytes = DefaultMaxPayloadBytes)
     {
-        if (maxDepth < 1)
-            throw new ArgumentOutOfRangeException(nameof(maxDepth), maxDepth, "MaxDepth must be at least 1.");
+        if (maxDepth < 1 || maxDepth > MaxAllowedDepth)
+            throw new ArgumentOutOfRangeException(nameof(maxDepth), maxDepth, $"MaxDepth must be between 1 and {MaxAllowedDepth}.");
         if (maxPayloadBytes < 2)
             throw new ArgumentOutOfRangeException(nameof(maxPayloadBytes), maxPayloadBytes, "MaxPayloadBytes must be at least 2.");
 
@@ -45,6 +55,13 @@ public readonly record struct CanonicalJsonDigest(string CanonicalJson, string S
 /// Deterministic RFC 8259 JSON canonicalizer and SHA-256 hasher that sorts object keys,
 /// normalizes numbers, rejects duplicate keys, and enforces depth and byte-size bounds.
 /// </summary>
+/// <remarks>
+/// Cross-language canonicalization profile (intentional differences from RFC 8785 JCS):
+/// object keys are sorted by UTF-16 code unit order (<see cref="StringComparer.Ordinal"/>) with strict
+/// duplicate-key rejection; decimal numbers are normalized exactly without IEEE-754 rounding, using
+/// fixed-point notation for scientific exponents in <c>[-6, 21)</c> and lowercase <c>e</c> without a
+/// leading <c>+</c> for positive exponents outside that range (e.g. <c>1.25e23</c>, <c>5e-8</c>).
+/// </remarks>
 public static class CanonicalJsonHasher
 {
     private static readonly UTF8Encoding StrictUtf8 = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
@@ -110,11 +127,14 @@ public static class CanonicalJsonHasher
             return false;
         }
 
+        // JsonReaderOptions.MaxDepth == 0 defaults to 64 in System.Text.Json.
+        // Configure MaxDepth + 1 so Utf8JsonReader can read the first container token that exceeds
+        // effective.MaxDepth and TryReadNode deterministically reports PayloadDepthLimitExceeded.
         var readerOptions = new JsonReaderOptions
         {
             AllowTrailingCommas = false,
             CommentHandling = JsonCommentHandling.Disallow,
-            MaxDepth = 0
+            MaxDepth = effective.MaxDepth + 1
         };
 
         var reader = new Utf8JsonReader(utf8Json, readerOptions);
@@ -148,6 +168,11 @@ public static class CanonicalJsonHasher
         catch (JsonException ex)
         {
             error = new CommandError(CommandErrorCode.InvalidPayload, "Command payload is not valid JSON.", ex.Message);
+            return false;
+        }
+        catch (InvalidOperationException ex)
+        {
+            error = new CommandError(CommandErrorCode.InvalidPayload, "Command payload contains invalid JSON text.", ex.Message);
             return false;
         }
     }
@@ -235,7 +260,17 @@ public static class CanonicalJsonHasher
                         return false;
                     }
 
-                    string key = reader.GetString()!;
+                    if (!TryGetValidatedString(ref reader, out string key, out error))
+                        return false;
+
+                    if (properties.ContainsKey(key))
+                    {
+                        error = new CommandError(
+                            CommandErrorCode.DuplicateJsonKey,
+                            $"Duplicate JSON object key '{key}' is not allowed.");
+                        return false;
+                    }
+
                     if (!reader.Read())
                     {
                         error = new CommandError(CommandErrorCode.InvalidPayload, $"Unexpected end of JSON after property '{key}'.");
@@ -245,13 +280,7 @@ public static class CanonicalJsonHasher
                     if (!TryReadNode(ref reader, nextDepth, maxDepth, out CanonicalNode? valueNode, out error))
                         return false;
 
-                    if (!properties.TryAdd(key, valueNode!))
-                    {
-                        error = new CommandError(
-                            CommandErrorCode.DuplicateJsonKey,
-                            $"Duplicate JSON object key '{key}' is not allowed.");
-                        return false;
-                    }
+                    properties.Add(key, valueNode!);
                 }
 
                 error = new CommandError(CommandErrorCode.InvalidPayload, "Unterminated JSON object.");
@@ -289,7 +318,10 @@ public static class CanonicalJsonHasher
             }
 
             case JsonTokenType.String:
-                node = CanonicalNode.CreateString(reader.GetString()!);
+                if (!TryGetValidatedString(ref reader, out string stringValue, out error))
+                    return false;
+
+                node = CanonicalNode.CreateString(stringValue);
                 return true;
 
             case JsonTokenType.Number:
@@ -317,6 +349,25 @@ public static class CanonicalJsonHasher
             default:
                 error = new CommandError(CommandErrorCode.InvalidPayload, $"Unexpected JSON token '{reader.TokenType}'.");
                 return false;
+        }
+    }
+
+    private static bool TryGetValidatedString(ref Utf8JsonReader reader, out string value, out CommandError? error)
+    {
+        try
+        {
+            value = reader.GetString()!;
+            error = null;
+            return true;
+        }
+        catch (InvalidOperationException ex)
+        {
+            value = string.Empty;
+            error = new CommandError(
+                CommandErrorCode.InvalidPayload,
+                "Command payload contains invalid UTF-8 or unpaired UTF-16 surrogate text.",
+                ex.Message);
+            return false;
         }
     }
 

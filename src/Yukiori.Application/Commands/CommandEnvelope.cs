@@ -244,9 +244,21 @@ public sealed class CommandEnvelope
             return false;
         }
 
+        if (ContainsUnpairedSurrogate(CommandId))
+        {
+            error = new CommandError(CommandErrorCode.InvalidEnvelope, "CommandId contains an unpaired UTF-16 surrogate.");
+            return false;
+        }
+
         if (string.IsNullOrWhiteSpace(CommandName))
         {
             error = new CommandError(CommandErrorCode.InvalidEnvelope, "CommandName must not be empty.");
+            return false;
+        }
+
+        if (ContainsUnpairedSurrogate(CommandName))
+        {
+            error = new CommandError(CommandErrorCode.InvalidEnvelope, "CommandName contains an unpaired UTF-16 surrogate.");
             return false;
         }
 
@@ -256,9 +268,21 @@ public sealed class CommandEnvelope
             return false;
         }
 
+        if (ContainsUnpairedSurrogate(CallerId))
+        {
+            error = new CommandError(CommandErrorCode.InvalidEnvelope, "CallerId contains an unpaired UTF-16 surrogate.");
+            return false;
+        }
+
         if (DocumentId is not null && string.IsNullOrWhiteSpace(DocumentId))
         {
             error = new CommandError(CommandErrorCode.InvalidEnvelope, "DocumentId cannot be whitespace when provided.");
+            return false;
+        }
+
+        if (DocumentId is not null && ContainsUnpairedSurrogate(DocumentId))
+        {
+            error = new CommandError(CommandErrorCode.InvalidEnvelope, "DocumentId contains an unpaired UTF-16 surrogate.");
             return false;
         }
 
@@ -270,6 +294,26 @@ public sealed class CommandEnvelope
 
         error = null;
         return true;
+    }
+
+    private static bool ContainsUnpairedSurrogate(string value)
+    {
+        for (int i = 0; i < value.Length; i++)
+        {
+            char c = value[i];
+            if (char.IsHighSurrogate(c))
+            {
+                if (i + 1 >= value.Length || !char.IsLowSurrogate(value[i + 1]))
+                    return true;
+                i++;
+            }
+            else if (char.IsLowSurrogate(c))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 }
 

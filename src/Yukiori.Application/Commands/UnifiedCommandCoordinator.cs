@@ -189,6 +189,7 @@ public sealed class UnifiedCommandCoordinator : IDisposable
         bool gateAcquired = false;
         CommandExecutionContext? context = null;
         bool targetInvoked = false;
+        bool committed = false;
 
         try
         {
@@ -231,6 +232,7 @@ public sealed class UnifiedCommandCoordinator : IDisposable
             // Commit Completed receipt strictly before publishing any event so subscribers observe
             // the completed receipt immediately upon receiving the notification.
             _ledger.Complete(envelope.CommandId, leaseId, frozenReceipt);
+            committed = true;
 
             if (outcome.EmitEvent)
             {
@@ -245,7 +247,7 @@ public sealed class UnifiedCommandCoordinator : IDisposable
 
             return frozenReceipt;
         }
-        catch (OperationCanceledException ex)
+        catch (OperationCanceledException ex) when (!committed)
         {
             string? rollbackNote = targetInvoked && context is not null
                 ? await SafeRollbackAsync(context, ex).ConfigureAwait(false)
@@ -261,7 +263,7 @@ public sealed class UnifiedCommandCoordinator : IDisposable
             _ledger.AbandonInFlight(envelope.CommandId, leaseId, cancelledReceipt);
             return cancelledReceipt;
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!committed)
         {
             string? rollbackNote = targetInvoked && context is not null
                 ? await SafeRollbackAsync(context, ex).ConfigureAwait(false)

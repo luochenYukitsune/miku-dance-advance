@@ -141,4 +141,124 @@ public sealed class CanonicalJsonHasherTests
         Assert.NotNull(error);
         Assert.Equal(CommandErrorCode.InvalidPayload, error.Code);
     }
+
+    [Fact]
+    public void EnforcesDefaultMaxDepth64BoundaryForObjectsAndArrays()
+    {
+        string obj64 = BuildNestedObject(CanonicalJsonOptions.DefaultMaxDepth);
+        string obj65 = BuildNestedObject(CanonicalJsonOptions.DefaultMaxDepth + 1);
+        string arr64 = BuildNestedArray(CanonicalJsonOptions.DefaultMaxDepth);
+        string arr65 = BuildNestedArray(CanonicalJsonOptions.DefaultMaxDepth + 1);
+
+        Assert.True(CanonicalJsonHasher.TryCanonicalizeAndHash(obj64, out _, out CommandError? obj64Err));
+        Assert.Null(obj64Err);
+
+        Assert.True(CanonicalJsonHasher.TryCanonicalizeAndHash(arr64, out _, out CommandError? arr64Err));
+        Assert.Null(arr64Err);
+
+        Assert.False(CanonicalJsonHasher.TryCanonicalizeAndHash(obj65, out _, out CommandError? obj65Err));
+        Assert.NotNull(obj65Err);
+        Assert.Equal(CommandErrorCode.PayloadDepthLimitExceeded, obj65Err.Code);
+
+        Assert.False(CanonicalJsonHasher.TryCanonicalizeAndHash(arr65, out _, out CommandError? arr65Err));
+        Assert.NotNull(arr65Err);
+        Assert.Equal(CommandErrorCode.PayloadDepthLimitExceeded, arr65Err.Code);
+    }
+
+    [Fact]
+    public void EnforcesCustomMaxDepthAbove64AndUpperBoundValidation()
+    {
+        var options = new CanonicalJsonOptions(maxDepth: 70);
+
+        Assert.True(CanonicalJsonHasher.TryCanonicalizeAndHash(BuildNestedObject(68), out _, out CommandError? obj68Err, options));
+        Assert.Null(obj68Err);
+        Assert.True(CanonicalJsonHasher.TryCanonicalizeAndHash(BuildNestedArray(68), out _, out CommandError? arr68Err, options));
+        Assert.Null(arr68Err);
+
+        Assert.True(CanonicalJsonHasher.TryCanonicalizeAndHash(BuildNestedObject(70), out _, out CommandError? obj70Err, options));
+        Assert.Null(obj70Err);
+        Assert.True(CanonicalJsonHasher.TryCanonicalizeAndHash(BuildNestedArray(70), out _, out CommandError? arr70Err, options));
+        Assert.Null(arr70Err);
+
+        Assert.False(CanonicalJsonHasher.TryCanonicalizeAndHash(BuildNestedObject(71), out _, out CommandError? obj71Err, options));
+        Assert.NotNull(obj71Err);
+        Assert.Equal(CommandErrorCode.PayloadDepthLimitExceeded, obj71Err.Code);
+
+        Assert.False(CanonicalJsonHasher.TryCanonicalizeAndHash(BuildNestedArray(71), out _, out CommandError? arr71Err, options));
+        Assert.NotNull(arr71Err);
+        Assert.Equal(CommandErrorCode.PayloadDepthLimitExceeded, arr71Err.Code);
+
+        Assert.Throws<ArgumentOutOfRangeException>(() => new CanonicalJsonOptions(maxDepth: 0));
+        Assert.Throws<ArgumentOutOfRangeException>(() => new CanonicalJsonOptions(maxDepth: CanonicalJsonOptions.MaxAllowedDepth + 1));
+
+        var maxAllowedOptions = new CanonicalJsonOptions(maxDepth: CanonicalJsonOptions.MaxAllowedDepth);
+        Assert.Equal(CanonicalJsonOptions.MaxAllowedDepth, maxAllowedOptions.MaxDepth);
+    }
+
+    [Theory]
+    [InlineData("{\"a\":\"\\uD800\"}")]
+    [InlineData("{\"a\":\"\\uDC00\"}")]
+    [InlineData("{\"\\uD800\":1}")]
+    [InlineData("{\"\\uDC00\":1}")]
+    [InlineData("{\"a\":\"\\uDC00\\uD800\"}")]
+    public void RejectsUnpairedUtf16SurrogateEscapesAsInvalidPayloadWithoutThrowing(string json)
+    {
+        Assert.False(CanonicalJsonHasher.TryCanonicalizeAndHash(json, out _, out CommandError? stringError));
+        Assert.NotNull(stringError);
+        Assert.Equal(CommandErrorCode.InvalidPayload, stringError.Code);
+
+        byte[] utf8 = Encoding.UTF8.GetBytes(json);
+        Assert.False(CanonicalJsonHasher.TryCanonicalizeAndHash(utf8, out _, out CommandError? bytesError));
+        Assert.NotNull(bytesError);
+        Assert.Equal(CommandErrorCode.InvalidPayload, bytesError.Code);
+    }
+
+    [Fact]
+    public void RejectsInvalidUtf8BytesAndRawUnpairedSurrogateStringAsInvalidPayload()
+    {
+        byte[] invalidValueBytes = [(byte)'{', (byte)'"', (byte)'a', (byte)'"', (byte)':', (byte)'"', 0xFF, (byte)'"', (byte)'}'];
+        Assert.False(CanonicalJsonHasher.TryCanonicalizeAndHash(invalidValueBytes, out _, out CommandError? valueErr));
+        Assert.NotNull(valueErr);
+        Assert.Equal(CommandErrorCode.InvalidPayload, valueErr.Code);
+
+        byte[] invalidKeyBytes = [(byte)'{', (byte)'"', 0xFF, (byte)'"', (byte)':', (byte)'1', (byte)'}'];
+        Assert.False(CanonicalJsonHasher.TryCanonicalizeAndHash(invalidKeyBytes, out _, out CommandError? keyErr));
+        Assert.NotNull(keyErr);
+        Assert.Equal(CommandErrorCode.InvalidPayload, keyErr.Code);
+
+        string rawSurrogateString = "{\"a\":\"" + '\uD800' + "\"}";
+        Assert.False(CanonicalJsonHasher.TryCanonicalizeAndHash(rawSurrogateString, out _, out CommandError? rawErr));
+        Assert.NotNull(rawErr);
+        Assert.Equal(CommandErrorCode.InvalidPayload, rawErr.Code);
+    }
+
+    [Fact]
+    public void RejectsDuplicateKeyBeforeRecursingIntoDuplicateValueSubtree()
+    {
+        var options = new CanonicalJsonOptions(maxDepth: 2);
+        string payload = "{\"a\":1,\"a\":{\"b\":{\"c\":2}}}";
+
+        Assert.False(CanonicalJsonHasher.TryCanonicalizeAndHash(payload, out _, out CommandError? error, options));
+        Assert.NotNull(error);
+        Assert.Equal(CommandErrorCode.DuplicateJsonKey, error.Code);
+    }
+
+    private static string BuildNestedObject(int depth)
+    {
+        var sb = new StringBuilder(depth * 6 + 1);
+        for (int i = 0; i < depth; i++)
+            sb.Append("{\"a\":");
+        sb.Append('1');
+        sb.Append('}', depth);
+        return sb.ToString();
+    }
+
+    private static string BuildNestedArray(int depth)
+    {
+        var sb = new StringBuilder(depth * 2 + 1);
+        sb.Append('[', depth);
+        sb.Append('1');
+        sb.Append(']', depth);
+        return sb.ToString();
+    }
 }
