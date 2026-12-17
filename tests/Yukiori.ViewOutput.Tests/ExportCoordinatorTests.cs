@@ -129,6 +129,42 @@ public sealed class ExportCoordinatorTests
     }
 
     [Fact]
+    public async Task CancellationOnLastWrittenFramePreventsPublication()
+    {
+        using var cancel = CancellationTokenSource.CreateLinkedTokenSource(Token);
+        var fixture = new OutputFixture();
+        var coordinator = fixture.Coordinator();
+        var sink = new TestSink();
+        var plan = new OfflineFramePlan(2, 2, new(2), 15, 30, physicsPreRollFrames: 15);
+        var last = new ExportTaskProgress(ExportTaskState.Running, 2, 2, 120, new(1, 2));
+        var progress = new ProgressSink(value =>
+        {
+            if (value.State != ExportTaskState.Running || value.CompletedFrames != plan.FrameCount) return;
+            Assert.Equal(last, value);
+            Assert.Equal(new[] { plan.GetSample(0), plan.GetSample(1) }, sink.Samples);
+            Assert.False(coordinator.OutputPublished);
+            Assert.False(sink.Completed);
+            cancel.Cancel();
+        });
+
+        var error = await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            coordinator.RunAsync(new(plan), sink, progress, cancel.Token));
+
+        Assert.Equal(last, progress.Values[^2]);
+        Assert.Equal(last with { State = ExportTaskState.Cancelled }, progress.Values[^1]);
+        Assert.Equal(ExportTaskState.Cancelled, coordinator.State);
+        Assert.False(coordinator.OutputPublished);
+        Assert.Equal(false, error.Data[ExportCoordinator.OutputPublishedDataKey]);
+        Assert.False(sink.Completed);
+        Assert.True(sink.Aborted);
+        Assert.False(sink.AbortTokenWasCancelled);
+        Assert.True(sink.Disposed);
+        Assert.Equal(plan.FrameCount, fixture.Renderer.Releases);
+        Assert.Equal(1, fixture.Renderer.Disposals);
+        Assert.Throws<ObjectDisposedException>(() => fixture.Session!.Frame);
+    }
+
+    [Fact]
     public async Task FinalProgressFailurePreservesThePublishedOutputAndOriginalError()
     {
         var fixture = new OutputFixture();

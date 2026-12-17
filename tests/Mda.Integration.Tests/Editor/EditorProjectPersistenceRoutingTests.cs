@@ -574,6 +574,116 @@ public sealed partial class EditorProjectPersistenceRoutingTests : IAsyncDisposa
         }, Token);
 
     [Fact]
+    public async Task MotionDigestFailurePreservesDocumentUntilNextOpenPublishesTargetFrame()
+        => await dispatcher.Dispatch(() =>
+        {
+            using var files = new Fixture();
+
+            (Guid Actor, string Digest) SaveProject(string path, int frame, float offset)
+            {
+                using var source = new EditorProjectWorkspace { PackageCacheDirectory = files.Path("writer-cache") };
+                var id = files.AddModel(source, role: ModelRole.Character);
+                var motion = SceneMotionAsset.FromMotion(new VmdMotion
+                {
+                    ModelName = "dancer",
+                    BoneKeyframes = new uint[] { 0, 1, 15, 16 }.Select(f => new VmdBoneKeyframe
+                    {
+                        BoneName = "root", Frame = f, Translation = new(offset + f, 0, 0)
+                    }).ToArray()
+                });
+                source.BindMotion(id, motion);
+                source.Session!.Seek(frame, Token);
+                source.Save(path, Token);
+                return (id, motion.Sha256);
+            }
+
+            static void CheckFrame(SceneProjectRenderSnapshot frame, Guid actor, int number, float x)
+            {
+                Assert.Equal(number, frame.SourceFrame);
+                var input = Assert.Single(frame.SceneInputs).Value;
+                Assert.Equal(actor, input.ObjectId);
+                Assert.Equal(Matrix4x4.CreateTranslation(x, 0, 0), input.BoneWorldMatrices[0]);
+                var points = frame.Scene.Surface.Snapshot.Vertices;
+                Assert.Equal(3, points.Length);
+                Assert.Equal(new Vector3(x, 0, 0), points[0].Position);
+                Assert.Equal(new Vector3(x + 1, 0, 0), points[1].Position);
+                Assert.Equal(new Vector3(x, 1, 0), points[2].Position);
+            }
+
+            string a = files.Path("a.pma"), b = files.Path("b.pma"), bad = files.Path("bad.pma");
+            var original = SaveProject(a, 0, -4);
+            var target = SaveProject(b, 15, 8);
+            Assert.NotEqual(original.Actor, target.Actor);
+            File.Copy(b, bad);
+            using (var zip = ZipFile.Open(bad, ZipArchiveMode.Update))
+            {
+                // Change one ASCII byte of the VMD model name without breaking the format or length.
+                using var blob = zip.GetEntry("blobs/" + target.Digest)!.Open();
+                using var bytes = new MemoryStream();
+                blob.CopyTo(bytes);
+                int name = bytes.ToArray().AsSpan().IndexOf("dancer"u8);
+                Assert.True(name >= 0);
+                blob.Position = name;
+                blob.WriteByte((byte)'D');
+            }
+
+            using var workspace = new EditorProjectWorkspace { PackageCacheDirectory = files.Path("reader-cache") };
+            workspace.Open(a, Token);
+            workspace.Edit(e => e.Settings = e.Settings with { Width = 1600 });
+            workspace.Edit(e => e.Settings = e.Settings with { Width = 1280 });
+            Assert.True(workspace.Undo());
+            var old = workspace.Session!;
+            var document = workspace.DocumentId;
+            var before = old.CaptureRenderSnapshot([new(original.Actor, [0])]);
+            CheckFrame(before, original.Actor, 0, -4);
+
+            Assert.Contains("SHA256", Assert.Throws<InvalidDataException>(() => workspace.Open(bad, Token)).Message);
+            Assert.Same(old, workspace.Session);
+            Assert.Equal(document, workspace.DocumentId);
+            Assert.Equal(a, workspace.ProjectPath);
+            Assert.Same(before.Scene, old.Frame);
+            Assert.True(workspace.IsDirty);
+            Assert.Equal(1600, old.Settings.Width);
+            Assert.True(workspace.CanUndo);
+            Assert.True(workspace.CanRedo);
+            Assert.True(workspace.Redo());
+            Assert.Equal(1280, old.Settings.Width);
+            Assert.True(workspace.Undo());
+            Assert.Equal(1600, old.Settings.Width);
+            Assert.Same(old, workspace.Session);
+            Assert.Equal(document, workspace.DocumentId);
+            old.Advance(1d / 30, Token);
+            var last = old.CaptureRenderSnapshot([new(original.Actor, [0])]);
+            CheckFrame(last, original.Actor, 1, -3);
+
+            // Inspect the first notification synchronously, before any corrective seek or advance.
+            SceneProjectSession? announced = null;
+            Guid opened = Guid.Empty;
+            void OnChanged(object? sender, EventArgs args)
+            {
+                workspace.Changed -= OnChanged;
+                announced = workspace.Session!;
+                opened = workspace.DocumentId;
+                Assert.Equal(b, workspace.ProjectPath);
+                Assert.NotEqual(document, opened);
+                Assert.True(old.IsDisposed);
+                CheckFrame(announced.CaptureRenderSnapshot([new(target.Actor, [0])]), target.Actor, 15, 23);
+            }
+            workspace.Changed += OnChanged;
+            workspace.Open(b, Token);
+            Assert.NotNull(announced);
+            Assert.Same(announced, workspace.Session);
+            Assert.Equal(opened, workspace.DocumentId);
+            Assert.False(workspace.CanUndo);
+            Assert.False(workspace.CanRedo);
+            announced.Advance(1d / 30, Token);
+            CheckFrame(announced.CaptureRenderSnapshot([new(target.Actor, [0])]), target.Actor, 16, 24);
+            CheckFrame(last, original.Actor, 1, -3);
+            CheckFrame(before, original.Actor, 0, -4);
+            return true;
+        }, Token);
+
+    [Fact]
     public async Task ForeignPackageOrWrongSuffixLeavesTheCurrentDocumentUntouched()
         => await dispatcher.Dispatch(() =>
         {

@@ -75,6 +75,77 @@ public sealed class SceneProjectScrubSeekTests : IDisposable
         Assert.Equal(1, candidateWorld.Disposals);
     }
 
+    [Fact]
+    public async Task ForeignPreparedSeekIsRejectedWithoutInvalidatingLocalSeek()
+    {
+        const int substeps = 12;
+        const int target = 15;
+        var f = Fixture();
+        var sourceFactory = new BackendFactory();
+        var receiverFactory = new BackendFactory();
+        using var source = new SceneProjectSession(
+            f.Layout, new(), f.Motions, sourceFactory.Provider(substeps), Settings(shared: true), cancellationToken: Token);
+        using var receiver = new SceneProjectSession(
+            f.Layout, new(), f.Motions, receiverFactory.Provider(substeps), Settings(shared: true), cancellationToken: Token);
+        var sourceFrame = source.Frame;
+        var receiverFrame = receiver.Frame;
+        var sourceLive = Assert.Single(sourceFactory.Worlds);
+        var receiverLive = Assert.Single(receiverFactory.Worlds);
+
+        var foreignRequest = source.TryCaptureSeekRequest(target)!;
+        var localRequest = receiver.TryCaptureSeekRequest(target)!;
+        using var foreign = await Task.Run(() => foreignRequest.Prepare(Token), Token);
+        using var local = await Task.Run(() => localRequest.Prepare(Token), Token);
+        var foreignWorld = sourceFactory.Worlds.Last();
+        var localWorld = receiverFactory.Worlds.Last();
+        Assert.Same(foreignRequest, foreign.Request);
+        Assert.Same(localRequest, local.Request);
+        Assert.True(foreignRequest.IsCurrent(source));
+        Assert.False(foreignRequest.IsCurrent(receiver));
+        Assert.True(localRequest.IsCurrent(receiver));
+        Assert.All(new[] { sourceLive, receiverLive, foreignWorld, localWorld }, world =>
+        {
+            Assert.Equal(0, world.Disposals);
+            Assert.Equal(substeps, world.StepSeconds.Count);
+        });
+
+        Assert.False(receiver.TryPublishSeek(foreign));
+        Assert.Equal(1, foreignWorld.Disposals);
+        foreign.Dispose();
+        Assert.Equal(1, foreignWorld.Disposals);
+        Assert.Same(sourceFrame, source.Frame);
+        Assert.Same(receiverFrame, receiver.Frame);
+        Assert.Equal(0, source.CurrentFrame);
+        Assert.Equal(0, receiver.CurrentFrame);
+        Assert.True(foreignRequest.IsCurrent(source));
+        Assert.True(localRequest.IsCurrent(receiver));
+        Assert.Equal(0, sourceLive.Disposals);
+        Assert.Equal(0, receiverLive.Disposals);
+        Assert.Equal(0, localWorld.Disposals);
+
+        Assert.True(receiver.TryPublishSeek(local));
+        Assert.Equal(target, receiver.CurrentFrame);
+        Assert.Equal(1, receiverLive.Disposals);
+        local.Dispose();
+        Assert.Equal(0, localWorld.Disposals);
+        Assert.Equal(substeps, localWorld.StepSeconds.Count);
+        receiver.Advance(1d / 30, Token);
+        Assert.Equal(target + 1, receiver.CurrentFrame);
+        Assert.Equal(substeps + 4, localWorld.StepSeconds.Count);
+        Assert.Same(sourceFrame, source.Frame);
+        Assert.All(new[] { sourceLive, receiverLive, foreignWorld },
+            world => Assert.Equal(substeps, world.StepSeconds.Count));
+
+        Assert.Equal(0, localWorld.Disposals);
+        receiver.Dispose();
+        Assert.Equal(1, localWorld.Disposals);
+        Assert.Equal(0, sourceLive.Disposals);
+        source.Dispose();
+        Assert.Equal(2, sourceFactory.Worlds.Count);
+        Assert.Equal(2, receiverFactory.Worlds.Count);
+        Assert.All(sourceFactory.Worlds.Concat(receiverFactory.Worlds), world => Assert.Equal(1, world.Disposals));
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -159,6 +230,67 @@ public sealed class SceneProjectScrubSeekTests : IDisposable
         ["edit-rendering-styles"],
         ["dispose"]
     ];
+
+    [Fact]
+    public async Task UndoingStyleEditDoesNotRevivePreparedSeek()
+    {
+        const int substeps = 12;
+        var f = Fixture();
+        var factory = new BackendFactory();
+        using var project = new SceneProjectSession(
+            f.Layout, new(), f.Motions, factory.Provider(substeps), Settings(shared: true), cancellationToken: Token);
+        var live = Assert.Single(factory.Worlds);
+        var frame = project.Frame;
+        var actor = f.Motions[0].ObjectId;
+        Assert.Equal<RenderingPresetReference>(RenderingStyleId.Mmd, project.GetRenderingStyle(actor));
+
+        var request = project.TryCaptureSeekRequest(15)!;
+        using var stale = await Task.Run(() => request.Prepare(Token), Token);
+        var staleWorld = factory.Worlds.Last();
+        Assert.True(request.IsCurrent(project));
+        Assert.Equal(substeps, staleWorld.StepSeconds.Count);
+
+        project.SetDefaultRenderingStyle(RenderingStyleId.StarRail, Token);
+        Assert.Equal<RenderingPresetReference>(RenderingStyleId.StarRail, project.GetRenderingStyle(actor));
+        Assert.True(project.Undo(Token));
+        Assert.Equal<RenderingPresetReference>(RenderingStyleId.Mmd, project.GetRenderingStyle(actor));
+        Assert.Same(frame, project.Frame);
+        Assert.Equal(0, project.CurrentFrame);
+        Assert.False(request.IsCurrent(project));
+
+        var retry = project.TryCaptureSeekRequest(request.TargetFrame)!;
+        using var fresh = await Task.Run(() => retry.Prepare(Token), Token);
+        var freshWorld = factory.Worlds.Last();
+        Assert.Equal(3, factory.Worlds.Count);
+        Assert.Equal(substeps, freshWorld.StepSeconds.Count);
+        Assert.False(staleWorld.Disposed);
+        Assert.True(retry.IsCurrent(project));
+
+        Assert.False(project.TryPublishSeek(stale));
+        Assert.Equal(1, staleWorld.Disposals);
+        stale.Dispose();
+        Assert.False(live.Disposed);
+        Assert.False(freshWorld.Disposed);
+        Assert.Same(frame, project.Frame);
+        Assert.Equal(0, project.CurrentFrame);
+        Assert.True(project.CanRedo);
+        Assert.True(retry.IsCurrent(project));
+
+        Assert.True(project.TryPublishSeek(fresh));
+        fresh.Dispose();
+        Assert.Equal(1, live.Disposals);
+        Assert.False(freshWorld.Disposed);
+        Assert.Equal(15, project.CurrentFrame);
+        project.Advance(1d / 30, Token);
+        Assert.Equal(16, project.CurrentFrame);
+        Assert.Equal(substeps + 4, freshWorld.StepSeconds.Count);
+        Assert.True(project.Redo(Token));
+        Assert.Equal<RenderingPresetReference>(RenderingStyleId.StarRail, project.GetRenderingStyle(actor));
+
+        Assert.Equal(3, factory.Worlds.Count);
+        project.Dispose();
+        Assert.All(factory.Worlds, world => Assert.Equal(1, world.Disposals));
+    }
 
     [Theory]
     [InlineData(false)]
