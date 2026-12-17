@@ -35,6 +35,9 @@ public sealed class PluginManifestSpec
 
 public static class PluginPackageBuilder
 {
+    private static readonly Lazy<(string DotnetExe, string CscDll, string RefDir)> CachedCompilerToolchain =
+        new(ResolveCompilerToolchainCore, LazyThreadSafetyMode.ExecutionAndPublication);
+
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
@@ -257,42 +260,84 @@ public static class PluginPackageBuilder
 
     private static (string DotnetExe, string CscDll, string RefDir) ResolveCompilerToolchain()
     {
+        return CachedCompilerToolchain.Value;
+    }
+
+    private static (string DotnetExe, string CscDll, string RefDir) ResolveCompilerToolchainCore()
+    {
+        string dotnetExeName = OperatingSystem.IsWindows() ? "dotnet.exe" : "dotnet";
         string? dotnetRoot = Environment.GetEnvironmentVariable("DOTNET_ROOT");
         if (string.IsNullOrWhiteSpace(dotnetRoot) || !Directory.Exists(Path.Combine(dotnetRoot, "sdk")))
+        {
             dotnetRoot = null;
+        }
 
         if (string.IsNullOrWhiteSpace(dotnetRoot) && Environment.ProcessPath is { } procPath)
         {
             string? dir = Path.GetDirectoryName(procPath);
             if (!string.IsNullOrEmpty(dir)
-                && File.Exists(Path.Combine(dir, OperatingSystem.IsWindows() ? "dotnet.exe" : "dotnet"))
+                && File.Exists(Path.Combine(dir, dotnetExeName))
                 && Directory.Exists(Path.Combine(dir, "sdk")))
+            {
                 dotnetRoot = dir;
+            }
         }
+
         if (string.IsNullOrWhiteSpace(dotnetRoot))
         {
             string runtimeDir = Path.GetDirectoryName(typeof(object).Assembly.Location)!;
-            var candidate = Directory.GetParent(runtimeDir)?.Parent?.Parent?.FullName;
+            string? candidate = Directory.GetParent(runtimeDir)?.Parent?.Parent?.FullName;
             if (!string.IsNullOrEmpty(candidate) && Directory.Exists(Path.Combine(candidate, "sdk")))
+            {
                 dotnetRoot = candidate;
+            }
         }
-        if (string.IsNullOrWhiteSpace(dotnetRoot))
-            throw new DirectoryNotFoundException("Unable to locate DOTNET_ROOT for Roslyn csc.dll.");
 
-        string dotnetExe = Path.Combine(dotnetRoot, OperatingSystem.IsWindows() ? "dotnet.exe" : "dotnet");
+        if (string.IsNullOrWhiteSpace(dotnetRoot))
+        {
+            throw new DirectoryNotFoundException("Unable to locate DOTNET_ROOT for Roslyn csc.dll.");
+        }
+
+        string dotnetExe = Path.Combine(dotnetRoot, dotnetExeName);
         string sdkRoot = Path.Combine(dotnetRoot, "sdk");
-        string cscDll = SelectHighestToolchainPath(
-                sdkRoot,
-                Directory.EnumerateFiles(sdkRoot, "csc.dll", SearchOption.AllDirectories))
+        IEnumerable<string> cscCandidates = EnumerateTopLevelToolchainPaths(
+            sdkRoot,
+            static versionDir => Path.Combine(versionDir, "Roslyn", "bincore", "csc.dll"),
+            File.Exists);
+        string cscDll = SelectHighestToolchainPath(sdkRoot, cscCandidates)
             ?? throw new FileNotFoundException($"csc.dll not found under '{sdkRoot}'.");
 
         string refBase = Path.Combine(dotnetRoot, "packs", "Microsoft.NETCore.App.Ref");
-        string refDir = SelectHighestToolchainPath(
-                refBase,
-                Directory.EnumerateDirectories(refBase, "net10.0", SearchOption.AllDirectories))
-            ?? throw new DirectoryNotFoundException($"Microsoft.NETCore.App.Ref net10.0 not found under '{refBase}'.");
+        if (!Directory.Exists(refBase))
+        {
+            throw new DirectoryNotFoundException(
+                $"Microsoft.NETCore.App.Ref net10.0 not found under '{refBase}'.");
+        }
+
+        IEnumerable<string> refDirCandidates = EnumerateTopLevelToolchainPaths(
+            refBase,
+            static versionDir => Path.Combine(versionDir, "ref", "net10.0"),
+            Directory.Exists);
+        string refDir = SelectHighestToolchainPath(refBase, refDirCandidates)
+            ?? throw new DirectoryNotFoundException(
+                $"Microsoft.NETCore.App.Ref net10.0 not found under '{refBase}'.");
 
         return (dotnetExe, cscDll, refDir);
+    }
+
+    private static IEnumerable<string> EnumerateTopLevelToolchainPaths(
+        string rootDirectory,
+        Func<string, string> buildCandidatePath,
+        Func<string, bool> candidateExists)
+    {
+        foreach (string versionDirectory in Directory.EnumerateDirectories(rootDirectory))
+        {
+            string candidatePath = buildCandidatePath(versionDirectory);
+            if (candidateExists(candidatePath))
+            {
+                yield return candidatePath;
+            }
+        }
     }
 
     private static string? SelectHighestToolchainPath(string root, IEnumerable<string> candidates)
