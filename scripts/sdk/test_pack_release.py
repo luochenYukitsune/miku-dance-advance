@@ -4,7 +4,7 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-"""Unit tests for scripts/sdk/pack.py optional release mode and sdk-provenance.json."""
+"""Unit tests for scripts/sdk/pack.py release mode, sdk-provenance.json and verify.py version resolution."""
 from argparse import Namespace
 import base64
 import hashlib
@@ -17,12 +17,15 @@ from zipfile import ZipFile
 
 from pack import (
     DEFAULT_RELEASE_DESCRIPTION,
+    SEMVER_RE,
+    SHA40_RE,
     assert_no_host_paths,
     build_provenance,
     produce,
     validate_release_options,
     write_notice_import,
 )
+import verify
 
 ROOT = Path(__file__).resolve().parents[2]
 COMMIT_40 = "0123456789abcdef0123456789abcdef01234567"
@@ -103,7 +106,7 @@ class PackReleaseModeTests(unittest.TestCase):
     def test_release_requires_valid_semver_and_commit_and_non_local_description(self):
         with self.assertRaisesRegex(RuntimeError, "--version"):
             validate_release_options(make_options(release=True))
-        for bad_ver in ("1.2", "v1.2.3", "1.2.3+meta", "1.2.3 "):
+        for bad_ver in ("1.2", "v1.2.3", "1.2.3+meta", "1.2.3 ", "1.2.3\n", "0.2.0-rc.1\n"):
             with self.subTest(bad_ver=bad_ver):
                 with self.assertRaisesRegex(RuntimeError, "--version"):
                     validate_release_options(make_options(release=True, version=bad_ver, commit=COMMIT_40))
@@ -116,12 +119,15 @@ class PackReleaseModeTests(unittest.TestCase):
                     commit=COMMIT_40,
                 )
             )
-        for bad_commit in ("", "   ", "deadbeef"):
+        for bad_commit in ("", "   ", "deadbeef", COMMIT_40 + "\n", " " + COMMIT_40):
             with self.subTest(bad_commit=bad_commit):
                 with self.assertRaisesRegex(RuntimeError, "--commit"):
                     validate_release_options(
                         make_options(release=True, version="1.2.3", commit=bad_commit)
                     )
+        self.assertIsNone(SEMVER_RE.match("1.2.3\n"))
+        self.assertIsNone(SEMVER_RE.match("0.2.0-rc.1\n"))
+        self.assertIsNone(SHA40_RE.match(COMMIT_40 + "\n"))
         cfg = validate_release_options(
             make_options(release=True, version="1.2.3-rc.1", commit=COMMIT_40.upper())
         )
@@ -276,6 +282,224 @@ class PackReleaseModeTests(unittest.TestCase):
                     )
                     with self.assertRaisesRegex(RuntimeError, pattern):
                         produce(tool, [project], feed, release_cfg=release_cfg)
+
+
+def make_provenance_data(
+    version="0.2.0-rc.1",
+    *,
+    bepu=False,
+    bullet=False,
+    dxc=False,
+    plugin=False,
+    dep_versions=None,
+):
+    deps = {
+        "SharpZipLib": "1.4.2",
+        "BepuPhysics": "2.4.0",
+        "BepuUtilities": "2.4.0",
+        "Vortice.Direct3D12": "2.3.0",
+        "Vortice.D3DCompiler": "2.3.0",
+        "Vortice.DirectX": "2.3.0",
+        "Vortice.DXGI": "2.3.0",
+        "Vortice.Mathematics": "1.4.25",
+        "SharpGen.Runtime": "2.0.0-beta.13",
+        "SharpGen.Runtime.COM": "2.0.0-beta.13",
+        "PolySharp": "1.10.0",
+    }
+    if dep_versions:
+        deps.update(dep_versions)
+    ids = set(verify.ALLOWED["Cpu"])
+    if bepu:
+        ids |= verify.ALLOWED["Bepu"]
+    if bullet:
+        ids |= verify.ALLOWED["Bullet"]
+    if dxc:
+        ids |= verify.ALLOWED["Modern"]
+    if plugin:
+        ids |= verify.ALLOWED["Plugin"]
+    packages = []
+    feed_packages = {}
+    for pkg_id in sorted(ids):
+        is_yukiori = pkg_id.startswith("Yukiori.")
+        pkg_ver = version if is_yukiori else deps[pkg_id]
+        filename = f"{pkg_id}.{pkg_ver}.nupkg" if is_yukiori else f"{pkg_id.lower()}.{pkg_ver}.nupkg"
+        raw = f"{pkg_id}/{pkg_ver}".encode("utf-8")
+        sha256 = hashlib.sha256(raw).hexdigest()
+        sha512_raw = hashlib.sha512(raw).digest()
+        packages.append(dict(
+            file=filename,
+            id=pkg_id,
+            version=pkg_ver,
+            kind="yukiori" if is_yukiori else "dependency",
+            bytes=len(raw),
+            sha256=sha256,
+            sha512=sha512_raw.hex(),
+            nupkgSha512Base64=base64.b64encode(sha512_raw).decode("ascii"),
+        ))
+        feed_packages[filename] = sha256
+    data = dict(
+        schemaVersion=1,
+        mode="release",
+        version=version,
+        commitSha=COMMIT_40,
+        description=DEFAULT_RELEASE_DESCRIPTION,
+        deterministic=True,
+        continuousIntegrationBuild=True,
+        selection=dict(bepu=bepu, bullet=bullet, dxc=dxc, plugin=plugin),
+        toolchain=dict(dotnetExe="dotnet.exe", dotnetVersion="10.0.102", pythonVersion="3.13.0"),
+        packages=packages,
+    )
+    return data, feed_packages
+
+
+def stage_sample_kit(kit, *, plugin=False):
+    sample = kit / "sample"
+    sample.mkdir(parents=True, exist_ok=True)
+    (kit / "Host.cs").write_text("// host\n", encoding="utf-8")
+    sources = {name for names in verify.SOURCE.values() for name in names}
+    for name in sources:
+        if name == "HelloPlugin" and not plugin:
+            continue
+        (sample / f"{name}.cs").write_text(f"// {name}\n", encoding="utf-8")
+
+
+class VerifyProvenanceResolutionTests(unittest.TestCase):
+    def test_release_provenance_resolves_non_default_versions_including_plugin(self):
+        for release_version in ("1.2.3", "0.2.0-rc.1"):
+            with self.subTest(release_version=release_version), TemporaryDirectory() as tmp:
+                base = Path(tmp)
+                kit = base / "kit"
+                stage_sample_kit(kit, plugin=True)
+                provenance, feed_packages = make_provenance_data(
+                    release_version, bepu=True, bullet=True, plugin=True
+                )
+                (kit / verify.PROVENANCE).write_text(
+                    json.dumps(provenance, indent=2) + "\n", encoding="utf-8"
+                )
+                versions = verify.load_package_versions(kit, feed_packages=feed_packages)
+                self.assertEqual(versions["Yukiori.Application"], release_version)
+                self.assertEqual(versions["Yukiori.Physics.Bepu"], release_version)
+                self.assertEqual(versions["Yukiori.Physics.Bullet"], release_version)
+                self.assertEqual(versions["Yukiori.Plugins"], release_version)
+                self.assertEqual(versions["Yukiori.Plugins.Contracts"], release_version)
+                self.assertEqual(versions["SharpZipLib"], "1.4.2")
+                self.assertEqual(versions["BepuPhysics"], "2.4.0")
+                self.assertEqual(versions["BepuUtilities"], "2.4.0")
+
+                with patch.object(verify, "KIT", kit), patch.object(verify, "SAMPLE", kit / "sample"):
+                    for profile, expected_refs in (
+                        ("Cpu", {"Yukiori.Application": release_version}),
+                        ("Bepu", {"Yukiori.Application": release_version, "Yukiori.Physics.Bepu": release_version}),
+                        ("Bullet", {"Yukiori.Application": release_version, "Yukiori.Physics.Bullet": release_version}),
+                        ("Plugin", {"Yukiori.Plugins": release_version}),
+                        (verify.HELLO, {"Yukiori.Plugins.Contracts": release_version}),
+                    ):
+                        csproj, direct = verify.project(base / "proj" / profile, profile, versions=versions)
+                        self.assertEqual(direct, expected_refs)
+                        xml = csproj.read_text(encoding="utf-8")
+                        for pkg_id, pkg_ver in expected_refs.items():
+                            self.assertIn(f'<PackageReference Include="{pkg_id}" Version="[{pkg_ver}]" />', xml)
+
+    def test_local_mode_without_provenance_falls_back_to_default_versions(self):
+        with TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            kit = base / "kit"
+            stage_sample_kit(kit, plugin=True)
+            self.assertIsNone(verify.load_package_versions(kit))
+            with patch.object(verify, "KIT", kit), patch.object(verify, "SAMPLE", kit / "sample"):
+                for profile, expected_refs in (
+                    ("Cpu", {"Yukiori.Application": "1.0.0"}),
+                    ("Plugin", {"Yukiori.Plugins": "1.0.0"}),
+                    (verify.HELLO, {"Yukiori.Plugins.Contracts": "3.0.0"}),
+                ):
+                    csproj, direct = verify.project(base / "proj" / profile, profile, versions=None)
+                    self.assertEqual(direct, expected_refs)
+                    xml = csproj.read_text(encoding="utf-8")
+                    for pkg_id, pkg_ver in expected_refs.items():
+                        self.assertIn(f'<PackageReference Include="{pkg_id}" Version="[{pkg_ver}]" />', xml)
+
+    def test_corrupt_missing_or_mismatched_provenance_is_rejected(self):
+        with TemporaryDirectory() as tmp:
+            base = Path(tmp)
+
+            # 1. Corrupt / invalid JSON
+            bad_json_kit = base / "bad-json"
+            bad_json_kit.mkdir()
+            (bad_json_kit / verify.PROVENANCE).write_text("{not-json", encoding="utf-8")
+            with self.assertRaisesRegex(RuntimeError, "invalid sdk-provenance.json"):
+                verify.load_package_versions(bad_json_kit)
+
+            # 2. Duplicate JSON key
+            dup_key_kit = base / "dup-key"
+            dup_key_kit.mkdir()
+            (dup_key_kit / verify.PROVENANCE).write_text(
+                '{"schemaVersion": 1, "schemaVersion": 1}', encoding="utf-8"
+            )
+            with self.assertRaisesRegex(RuntimeError, "duplicate JSON key"):
+                verify.load_package_versions(dup_key_kit)
+
+            # 3. Unsupported schemaVersion (including bool True) & invalid mode / version
+            for label, mutator, pattern in (
+                ("bool-schema", lambda d: d.__setitem__("schemaVersion", True), "unsupported schemaVersion"),
+                ("bad-mode", lambda d: d.__setitem__("mode", "local"), "mode must be release"),
+                ("newline-version", lambda d: d.__setitem__("version", "1.2.3\n"), "invalid release version"),
+                ("bad-selection", lambda d: d.__setitem__("selection", {"bepu": False}), "invalid selection"),
+                ("empty-packages", lambda d: d.__setitem__("packages", []), "non-empty list"),
+            ):
+                with self.subTest(case=label):
+                    kit = base / label
+                    kit.mkdir()
+                    data, _ = make_provenance_data("1.2.3")
+                    mutator(data)
+                    (kit / verify.PROVENANCE).write_text(json.dumps(data), encoding="utf-8")
+                    with self.assertRaisesRegex(RuntimeError, pattern):
+                        verify.load_package_versions(kit)
+
+            # 4. Missing Yukiori package & missing dependency package
+            for missing_id in ("Yukiori.Plugins.Contracts", "SharpZipLib"):
+                with self.subTest(missing_id=missing_id):
+                    kit = base / ("missing-" + missing_id)
+                    kit.mkdir()
+                    data, _ = make_provenance_data("0.2.0-rc.1", plugin=True)
+                    data["packages"] = [item for item in data["packages"] if item["id"] != missing_id]
+                    (kit / verify.PROVENANCE).write_text(json.dumps(data), encoding="utf-8")
+                    with self.assertRaisesRegex(RuntimeError, f"missing package.*{missing_id}"):
+                        verify.load_package_versions(kit)
+
+            # 5. Version mismatch between Yukiori package and top-level release version
+            for bad_pkg in ("Yukiori.Core", "Yukiori.Plugins.Contracts"):
+                with self.subTest(mismatch_pkg=bad_pkg):
+                    kit = base / ("mismatch-" + bad_pkg)
+                    kit.mkdir()
+                    data, _ = make_provenance_data("0.2.0-rc.1", plugin=True)
+                    for item in data["packages"]:
+                        if item["id"] == bad_pkg:
+                            item["version"] = "3.0.0" if bad_pkg == verify.CONTRACT else "1.0.0"
+                            item["file"] = f"{bad_pkg}.{item['version']}.nupkg"
+                    (kit / verify.PROVENANCE).write_text(json.dumps(data), encoding="utf-8")
+                    with self.assertRaisesRegex(RuntimeError, f"version mismatch.*{bad_pkg}"):
+                        verify.load_package_versions(kit)
+
+            # 6. Feed manifest (packages.json) mismatch against provenance
+            drift_kit = base / "feed-drift"
+            drift_kit.mkdir()
+            data, feed_packages = make_provenance_data("1.2.3")
+            (drift_kit / verify.PROVENANCE).write_text(json.dumps(data), encoding="utf-8")
+            tampered_feed = dict(feed_packages)
+            tampered_feed["Yukiori.Core.1.2.3.nupkg"] = "0" * 64
+            with self.assertRaisesRegex(RuntimeError, "does not match packages.json"):
+                verify.load_package_versions(drift_kit, feed_packages=tampered_feed)
+
+            # 7. Requesting profile not included in provenance selection (e.g. Plugin when plugin=False)
+            cpu_only_kit = base / "cpu-only"
+            cpu_only_kit.mkdir()
+            data, feed_packages = make_provenance_data("1.2.3", plugin=False)
+            (cpu_only_kit / verify.PROVENANCE).write_text(json.dumps(data), encoding="utf-8")
+            versions = verify.load_package_versions(cpu_only_kit, feed_packages=feed_packages)
+            with self.assertRaisesRegex(RuntimeError, "missing package.*Yukiori.Plugins"):
+                verify.resolve_direct_references("Plugin", versions)
+            with self.assertRaisesRegex(RuntimeError, "missing package.*Yukiori.Plugins.Contracts"):
+                verify.resolve_direct_references(verify.HELLO, versions)
 
 
 if __name__ == "__main__":

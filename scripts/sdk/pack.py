@@ -24,8 +24,8 @@ from offline import Dotnet, digest, read, require, save
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[1]
 CPU = ["Core", "Animation", "Formats", "Physics", "Application"]
-SEMVER_RE = re.compile(r"^\d+\.\d+\.\d+(?:-[0-9A-Za-z][0-9A-Za-z.-]*)?$")
-SHA40_RE = re.compile(r"^[0-9a-f]{40}$")
+SEMVER_RE = re.compile(r"^\d+\.\d+\.\d+(?:-[0-9A-Za-z][0-9A-Za-z.-]*)?\Z")
+SHA40_RE = re.compile(r"^[0-9a-f]{40}\Z")
 WINDOWS_DRIVE_RE = re.compile(r"(?:^|[^A-Za-z0-9_])[A-Za-z]:[\\/]")
 UNIX_HOST_ROOT_RE = re.compile(r'(?:^|["\s=])/(?:home|Users|tmp|var|opt|root|mnt|private)/')
 LOCAL_ONLY_DESCRIPTION = "Local-verification-only"
@@ -108,7 +108,7 @@ def validate_release_options(options):
     require(bool(description), "--description must not be empty")
     require(LOCAL_ONLY_DESCRIPTION.lower() not in description.lower(),
             "release mode description must not reference Local-verification-only")
-    commit = options.commit.strip().lower() if options.commit is not None else resolve_git_commit(REPO)
+    commit = options.commit.lower() if options.commit is not None else resolve_git_commit(REPO)
     require(bool(SHA40_RE.match(commit)), "invalid --commit (expected 40-character hex SHA)")
     return dict(version=options.version, description=description, commit=commit)
 
