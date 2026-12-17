@@ -1,9 +1,8 @@
-# GUI：Avalonia与视口编排
+# GUI：MDA Avalonia 桌面编辑器与视口编排
 
-正式入口为[EditorWindow](EditorWindow.axaml)与[EditorShellViewModel](EditorShellViewModel.cs)，启动脚本`scripts/run-editor.ps1`。当前先完整前端，再接既有Application／ViewOutput；原MMD白色世界、黑白主题、IDE蓝灰操作带、上下文属性与就近操作遵循用户已选方向。[EditorTimeline](Controls/EditorTimeline.cs)管理前端帧尺、游标和输入；[OutputSettingsWindow](OutputSettingsWindow.axaml)编辑独立输出草稿并复用既有验证，不启动实际导出。真实模型／关键帧／播放／保存等业务接线仍待完成；不得将以下旧视口工具能力当成正式GUI已接通。
+`Mda.App` 是 MDA 的正式 Avalonia 桌面编辑器入口（[项目](Mda.App.csproj)），主窗口为 [EditorWindow](EditorWindow.axaml)，核心壳层与动画状态由 [EditorShellViewModel](EditorShellViewModel.cs) 与 [EditorAnimationViewModel](EditorAnimationViewModel.cs) 编排。通过 `scripts/run-editor.ps1` 从源码启动编辑器，完整用户操作与构建前置条件见[完整用户指南](../../docs/guide/index.md) 与[从源码构建](../../docs/development/build.md)。
 
-原生验证入口为`scripts/verify-editor-shell.ps1`，输出到外围`deliverables/GUI/`。当前实现与验证边界见[工作台阶段](../../docs/stages/2026-10-25-gui-workbench.md)与[当前工作](../../docs/CURRENT_WORK.md)。
-
-[EditorExportRange](EditorExportRange.cs)复用工程实际轨道最大帧；EditorShellViewModel可借用宿主SceneProjectSession，在打开输出草稿时读取。新范围默认0至末关键帧、空工程0；自动范围重开更新，手动范围保留。该接入口不代表模型导入或实际输出已连到正式工作台。
-
-[项目](Mda.App.csproj) 的 Program／App.axaml 只启动正式编辑器，不再附带开发用帧查看器或演示入口；离线与视口验证工具见 [Yukiori.ViewOutput.Stage](../../tools/Yukiori.ViewOutput.Stage/README.md) 与 [源码入口](../README.md)。视口辅助 [LightViewportInteraction](LightViewportInteraction.cs)、[ViewportFrameDispatch](ViewportFrameDispatch.cs) 保留在本项目供编辑器使用。
+- **工作台与时间轴**：[Controls/EditorTimeline.cs](Controls/EditorTimeline.cs) 管理帧尺、关键帧选择、游标与时间轴交互；视口交互与帧分发由 [LightViewportInteraction](LightViewportInteraction.cs) 与 [ViewportFrameDispatch](ViewportFrameDispatch.cs) 协作完成。
+- **渲染与兼容宿主**：现代 D3D12 视口经 `Yukiori.ViewOutput` / `Yukiori.ViewOutput.D3D12` 接入；传统 D3D9/MME 兼容路径经 [EditorClassicCompatHost](EditorClassicCompatHost.cs) 在应用层独立装配，与 `Yukiori.*` 中立运行时保持解耦（边界说明见[运行时与包边界](../../docs/development/yukiori-runtime-boundaries.md)）。
+- **导出与本地化**：[OutputSettingsWindow](OutputSettingsWindow.axaml) 与 [EditorExportRange](EditorExportRange.cs) 管理图像序列/视频导出范围与预设；三语界面文案（`zh-CN` / `en` / `ja`）与校验规则见 [Assets/Localization/README.md](Assets/Localization/README.md)。
+- **验证入口**：壳层与工作流验证脚本位于 `scripts/verify-editor-shell.ps1` 与 `scripts/verify-editor-workflow.ps1`；独立离屏与视口诊断工具见 [Yukiori.ViewOutput.Stage](../../tools/Yukiori.ViewOutput.Stage/README.md) 与[源码入口](../README.md)。

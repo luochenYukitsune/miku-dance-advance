@@ -3,7 +3,7 @@
 `scripts/setup-dxc.ps1` reuses a compiler only after every pinned x64 executable,
 native library and license hash matches `manifest.json`. If none is available it
 downloads the fixed official archive, checks its official size/SHA-256 and checks
-all archive paths before extracting into the workspace's D: cache. It installs no
+all archive paths before extracting into the workspace cache. It installs no
 Windows SDK, changes no system/user PATH and preserves existing directories.
 `-ForceInstall` skips the pre-existing shared compiler and exercises extraction
 into the selected new controlled directory. It does not overwrite any directory.

@@ -1,6 +1,6 @@
 ﻿{
     "schemaVersion":  1,
-    "generatedAtUtc":  "2026-12-17T12:10:02.6853554Z",
+    "generatedAtUtc":  "2026-12-17T13:11:11.3393288Z",
     "repositoryRoot":  ".",
     "productModules":  [
                            "MMD核心",
@@ -25863,8 +25863,8 @@
                                 "project":  "Yukiori.Physics.Bullet",
                                 "role":  "product-support",
                                 "productModule":  "MMD核心",
-                                "bytes":  8466,
-                                "sha256":  "83bc05c41ca79c13bc5dc104acfadff6dbe66281983d1408aa182bd503c06c6d"
+                                "bytes":  8524,
+                                "sha256":  "28f6365f49f3345c476a88fb3372bdd6ae15a4e7cce6a3d71f03d7d1f57d591b"
                             },
                             {
                                 "path":  "native/Mmd.Modern.Bullet.SoftBody/UPSTREAM.json",
@@ -26766,8 +26766,8 @@
                                 "project":  "Mda.App",
                                 "role":  "product-support",
                                 "productModule":  "GUI",
-                                "bytes":  5903,
-                                "sha256":  "baf700d8e512b3ed06706f7ddefe148c1333f03c345d8ad0b0b2435b2b655005"
+                                "bytes":  5994,
+                                "sha256":  "e3a07c7e5bf44e5ae6a30b771de1194032b798341ebb819c97435c5bd34ad7a8"
                             },
                             {
                                 "path":  "src/Mda.App/Assets/Localization/zh-CN.json",
@@ -27182,8 +27182,8 @@
                                 "project":  "Yukiori.ViewOutput.FFmpeg",
                                 "role":  "product",
                                 "productModule":  "视图模块",
-                                "bytes":  2618,
-                                "sha256":  "572d8f82da61ff5c78691672dd57278b80133d96ae6a0c0140b3cf77b8f8eaaa"
+                                "bytes":  2738,
+                                "sha256":  "01321d5eaaae50caa880cf0b3e8afe8ee5c7a50aae05e991b9c25ceda8ef55ac"
                             },
                             {
                                 "path":  "src/Yukiori.ViewOutput/packages.lock.json",
@@ -27198,8 +27198,8 @@
                                 "project":  "Yukiori.ViewOutput",
                                 "role":  "product",
                                 "productModule":  "视图模块",
-                                "bytes":  3237,
-                                "sha256":  "5b633cf85fddba2c2a5cc72ce58aa41923e120c0a93808109004f2f31102ba02"
+                                "bytes":  3248,
+                                "sha256":  "fa16b89f5127f78886a126a66c5ad9e3fdfbbe38cc5577fa67fe4143c5b41205"
                             },
                             {
                                 "path":  "tests/Mda.Integration.Tests/packages.lock.json",
@@ -27270,8 +27270,8 @@
                                 "project":  "Mda.Rendering.D3D9.Compatibility.Tests",
                                 "role":  "verification-only",
                                 "productModule":  "传统渲染引擎",
-                                "bytes":  5432,
-                                "sha256":  "6b34f6c3ab03c2a86ff6fa7c05309b4ca80b1d100bbe1ed8ed3a6cc443ce8153"
+                                "bytes":  5429,
+                                "sha256":  "e2f94d56d20fd7aff61d84d282bcc1f78e2077d4b0a1a52e553e2b8f08201cea"
                             },
                             {
                                 "path":  "tests/native/d3d9_session/sas_policy_lifetime.cpp",

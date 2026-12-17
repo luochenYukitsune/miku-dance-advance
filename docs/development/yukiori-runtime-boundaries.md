@@ -82,7 +82,7 @@
 
 1. [global.json](../../global.json) 指定 SDK 10.0.102，允许同系列补丁。[Directory.Build.props](../../Directory.Build.props) 统一 `net10.0`、锁文件与 `ModernCacheRoot`。在 [.github/workflows/build.yml](../../.github/workflows/build.yml) 中，`scripts/ci-native-deps.ps1` 准备 Bullet、MikkTSpace 和 DXC，随后运行 `dotnet restore Yukiori.slnx --locked-mode` 与 `dotnet build Yukiori.slnx -c Release --no-restore`，构建同时传入原生库路径属性。
 2. [App 项目](../../src/Mda.App/Mda.App.csproj) 的 `StageBundledStylePlugins`、`StageClassicHost` 及对应的 `ForPublish` 目标默认分别生成 `plugins/<id>/`、`classic-host/`。插件目录只含清单、DLL、`.deps.json`。这两组 MSBuild 目标独立于上表的项目引用。
-3. `scripts/ci-windows-build.ps1` 自包含发布 `src/Mda.App`，目标 `win-x64`，带入 FFmpeg 和 DXC。`ci-stage-upscalers.ps1` 装配可选超分，`ci-stage-classic.ps1` 构建 `compatibility/d3d9-mme-host` 与 `native/Yukiori.D3D9.Compatibility` 并装配 Classic 原生运行库。`ci-package-installer.ps1` 检查原生可移植性，再调用 `installer/MDA.iss`。另见 [发布工作流](../../.github/workflows/release.yml) 和 [构建文档](build.md)。仅运行托管构建无法证明这些文件可用。
+3. `scripts/ci-windows-build.ps1` 自包含发布 `src/Mda.App`，目标 `win-x64`，带入 FFmpeg 和 DXC。`ci-stage-upscalers.ps1` 装配可选超分，`ci-stage-classic.ps1` 构建 `compatibility/d3d9-mme-host` 与 `native/Mmd.Modern.D3D9.Compatibility` 并装配 Classic 原生运行库。`ci-package-installer.ps1` 检查原生可移植性，再调用 `installer/MDA.iss`。另见 [发布工作流](../../.github/workflows/release.yml) 和 [构建文档](build.md)。仅运行托管构建无法证明这些文件可用。
 
 ## 按调用者迁移与回退
 

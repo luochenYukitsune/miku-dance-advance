@@ -26,8 +26,8 @@ workers serially, each with its own hidden device.
 
 ```powershell
 python tests/native/d3d9_session/verify_uv.py --phase full --output ../.dev-cache/validation/new-uv-pixels `
-    --dll ../.dev-cache/validation/uv/Mmd.Modern.D3D9.Compatibility.dll `
-    --legacy-dll ../.dev-cache/validation/legacy/Mmd.Modern.D3D9.Compatibility.dll `
+    --dll ../.dev-cache/validation/uv/Mda.D3D9.Compatibility.dll `
+    --legacy-dll ../.dev-cache/validation/legacy/Mda.D3D9.Compatibility.dll `
     --runtime ../.dev-cache/validation/runtime/x64 --legacy-fixtures ../.dev-cache/validation/historical/fixtures
 ```
 
@@ -42,7 +42,7 @@ rendering or configured MME execution. All images are purpose-labelled
 original diagnostic triangles, with no normal-model or preview claim.
 
 ```powershell
-python tests/native/d3d9_session/verify.py --dll C:/validation/Mmd.Modern.D3D9.Compatibility.dll --output C:/validation/new-session-run
+python tests/native/d3d9_session/verify.py --dll <validation-dir>/Mda.D3D9.Compatibility.dll --output <validation-dir>/new-session-run
 ```
 
 `--output` must be a new directory. The run generates six tiny original fixtures
@@ -63,21 +63,21 @@ Reports retain raw call statuses/errors, capture results, script/DLL/fixture
 hashes, counts and failures, including cleanup failures.
 
 An independently built existing probe can be requested explicitly with both
-`--reference-exe C:/validation/frame-probe.exe` and
-`--reference-shader C:/validation/surface.fx`. Its CLI must support
+`--reference-exe <validation-dir>/frame-probe.exe` and
+`--reference-shader <validation-dir>/surface.fx`. Its CLI must support
 `--surface-auto FRAME RGBA REPORT VISUAL SHADER`. The default run has no baseline
 executable or historical evidence dependency.
 
 For CPU-only fixture serialization/readback without loading any DLL:
 
 ```powershell
-python tests/native/d3d9_session/generate.py --output C:/validation/new-tiny-fixtures
+python tests/native/d3d9_session/generate.py --output <validation-dir>/new-tiny-fixtures
 ```
 
 For the hidden window ownership CPU contract, using the pinned Zig executable:
 
 ```powershell
-python tests/native/d3d9_session/verify_window.py --zig C:/tools/zig/zig.exe --output C:/validation/new-window-owner-run --global-cache C:/validation/zig-global-cache
+python tests/native/d3d9_session/verify_window.py --zig <zig-dir>/zig.exe --output <validation-dir>/new-window-owner-run --global-cache <validation-dir>/zig-global-cache
 ```
 
 All three paths must be absolute; `--output` must be new, and output/cache must

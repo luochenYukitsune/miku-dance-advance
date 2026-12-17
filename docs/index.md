@@ -41,7 +41,7 @@ title: MDA 使用文档
 
 | 你想做什么 | 对应部分 | 怎么开始 | 当前状态边界 |
 |---|---|---|---|
-| **做 MMD 动画、摆灯、出视频** | **MDA 编辑器**（`Mda.*` / `Mda.App.exe`） | 去 [GitHub Releases](https://github.com/luochenYukitsune/miku-dance-advance/releases) 下载 `MDA-<版本>-win-x64-setup.exe` 安装，再看[做出第一段动画](guide/first-animation.md) | 已有 Releases 安装包（含 `Pre-release`），默认现代引擎、可选传统引擎 |
+| **做 MMD 动画、摆灯、出视频** | **MDA 编辑器**（`Mda.*` / `Mda.App.exe`） | 去 [GitHub Releases](https://github.com/luochenYukitsune/miku-dance-advance/releases) 获取既有历史安装包，或[从源码构建](development/build.md)体验当前主线，再看[做出第一段动画](guide/first-animation.md) | **基于当前主线（`Yukiori.*` / `Mda.App.exe` / 标准 `MPL-2.0`）的新公开 Release 尚未放行**；Releases 中已有历史版本（含 `Pre-release`）沿用其发布时的功能范围与 `AGPL-3.0-only` 许可 |
 | **把单角色接入自己的 .NET 10 程序** | **Yukiori 运行时**（`Yukiori.*`） | 看[用 Yukiori 接入第一个角色](development/first-character.md)，从源码生成本地验证包并集成到宿主工程 | 当前源码可生成本地 `1.0.0` 契约验证包（含可选独立 Bepu / Bullet 刚体）；**尚未公开发布 NuGet 包**，D3D12 硬件离屏示例、软体 SDK 与多角色共享世界不在单角色兼容范围内 |
 | **给 MDA 写画风、面板或导出插件** | **Plugin API 3**（`Yukiori.Plugins.Contracts`） | 看[插件开发总览](development/plugins.md)与[快速上手与打包](development/plugins/quickstart.md) | 仅支持 `apiVersion: 3`（不加载 API 1、2）；插件与主程序同进程无沙箱，请只启用信任来源 |
 
@@ -49,7 +49,9 @@ title: MDA 使用文档
 
 ## 安装包与电脑配置要求速览
 
-创作者前往 [GitHub Releases](https://github.com/luochenYukitsune/miku-dance-advance/releases) 下载 `MDA-<版本>-win-x64-setup.exe` 安装即可（带 `Pre-release` 标签的是预发布版）。安装包默认带齐现代渲染引擎（现代卡通 V2、`dxc.exe` 着色器编译器、超分运行库）、内置 **FFmpeg / ffprobe** 和默认启用的三套官方 V2 画风插件（`星穹铁道`、`鸣潮`、`终末地`）；仅当需要运行老式 `.fx` / `.emm` 特效，或显卡不支持现代引擎 D3D12 基线时，才需在安装向导额外勾选“传统 MMD / MME 渲染引擎”。
+> **发布状态提醒**：基于当前主线（`Yukiori.*` / `Mda.App.exe` / 标准 `MPL-2.0`）的新公开 Release **尚未放行**；[GitHub Releases](https://github.com/luochenYukitsune/miku-dance-advance/releases) 中已有的历史版本与 `Pre-release` 预发布版沿用其发布时的功能范围与 `AGPL-3.0-only` 许可。
+
+Windows x64 安装向导（`MDA-<版本>-win-x64-setup.exe`）默认带齐现代渲染引擎（现代卡通 V2、`dxc.exe` 着色器编译器、超分运行库）、内置 **FFmpeg / ffprobe** 和默认启用的三套官方 V2 画风插件（`星穹铁道`、`鸣潮`、`终末地`）；仅当需要运行老式 `.fx` / `.emm` 特效，或显卡不支持现代引擎 D3D12 基线时，才需在安装向导额外勾选“传统 MMD / MME 渲染引擎”。
 
 > 目前 MDA 尚未完成最低配置全量测试，下面三档按程序实际的硬件能力检测门槛与日常经验整理：
 

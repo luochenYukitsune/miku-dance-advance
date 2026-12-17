@@ -4,11 +4,11 @@
 
 按你的目标直接选路线：
 
-- **做动画、摆灯光、出视频（创作者）**：去 [GitHub Releases](https://github.com/luochenYukitsune/miku-dance-advance/releases) 下载 `MDA-<版本>-win-x64-setup.exe`（标 `Pre-release` 的是预发布版），再跟着 [5 分钟做出第一段动画](docs/guide/first-animation.md) 走一遍。
+- **做动画、摆灯光、出视频（创作者）**：去 [GitHub Releases](https://github.com/luochenYukitsune/miku-dance-advance/releases) 下载 `MDA-<版本>-win-x64-setup.exe`（标 `Pre-release` 的是预发布版；注意基于当前主线标准 `MPL-2.0` 的新公开 Release 尚未放行，既有历史版本沿用其发布时的功能范围与 `AGPL-3.0-only` 许可），再跟着 [5 分钟做出第一段动画](docs/guide/first-animation.md) 走一遍。
 - **把 PMX/VMD 角色接入自己的程序，或写插件、改源码（开发者）**：直接看 [用 Yukiori 接入第一个角色](docs/development/first-character.md)、[Plugin API 3 插件手册](docs/development/plugins.md) 或 [从源码构建](docs/development/build.md)。
 
 - **在线文档站**：<https://luochenyukitsune.github.io/miku-dance-advance/>
-- **常用入口**：[5 分钟做出第一段动画](docs/guide/first-animation.md) ｜ [完整用户指南](docs/guide/index.md) ｜ [用 Yukiori 接入第一个角色](docs/development/first-character.md) ｜ [插件开发手册](docs/development/plugins.md) ｜ [从源码构建](docs/development/build.md) ｜ [文档首页](docs/index.md)
+- **常用入口**：[5 分钟做出第一段动画](docs/guide/first-animation.md) ｜ [完整用户指南](docs/guide/index.md) ｜ [用 Yukiori 接入第一个角色](docs/development/first-character.md) ｜ [插件开发手册](docs/development/plugins.md) ｜ [从源码构建](docs/development/build.md) ｜ [在线文档首页](https://luochenyukitsune.github.io/miku-dance-advance/)
 
 ---
 
@@ -16,14 +16,14 @@
 
 | 部分 | 面向谁 | 负责什么 | 怎么开始 |
 |---|---|---|---|
-| **MDA 编辑器**（`Mda.*` / `Mda.App.exe`） | 动画创作者、灯光与出片用户 | 桌面界面、多人场景、时间轴与插值、镜头与多灯、现代卡通 V2 / 传统 MME 渲染、撤销恢复、`.pma`/`.pmc` 工程与视频导出 | 从 [GitHub Releases](https://github.com/luochenYukitsune/miku-dance-advance/releases) 下载安装包即可，不用自己编译 |
+| **MDA 编辑器**（`Mda.*` / `Mda.App.exe`） | 动画创作者、灯光与出片用户 | 桌面界面、多人场景、时间轴与插值、镜头与多灯、现代卡通 V2 / 传统 MME 渲染、撤销恢复、`.pma`/`.pmc` 工程与视频导出 | 可体验 [GitHub Releases](https://github.com/luochenYukitsune/miku-dance-advance/releases) 既有历史安装包（沿用 `AGPL-3.0-only`），或按[从源码构建](docs/development/build.md)编译当前主线（新公开 Release 尚未放行） |
 | **Yukiori 运行时**（`Yukiori.*`） | C# / .NET 10 开发者、插件作者 | 模型/动作格式读写、骨骼 IK 与表情求值、刚体/软体物理求解、单角色动画控制器，以及中立插件契约 `Yukiori.Plugins.Contracts` | 独立接角色看 [用 Yukiori 接入第一个角色](docs/development/first-character.md)；写扩展看 [插件开发手册](docs/development/plugins.md) |
 
 两者同在仓库根目录的统一解决方案 **`Yukiori.slnx`** 中（同时包含 `Yukiori.*` 共享库与 `Mda.*` 编辑器、传统兼容层、随附画风插件及测试）。实时程序接入 Yukiori 单角色控制器时，主循环、输入、时钟与对象寿命都归宿主自己管，**无需启动 MDA 编辑器或创建工程**。
 
 ### 当前状态速览
 
-- **已发布安装包（Releases）**：Windows x64 安装向导默认带齐 MDA 编辑器、现代引擎（现代卡通 V2、`dxc.exe` 与超分运行库）、三套默认启用的官方 V2 画风插件（`星穹铁道`、`鸣潮`、`终末地`）和内置 **FFmpeg / ffprobe**。仅当需要运行老式 `.fx` / `.emm` 特效，或显卡不支持现代引擎 D3D12 基线时，才需在安装向导勾选可选的**传统引擎（D3D9 / MME）**。
+- **已发布安装包（Releases）**：**基于当前主线（`Yukiori.*` / `Mda.App.exe` / 标准 `MPL-2.0`）的新公开 Release 尚未放行**；[GitHub Releases](https://github.com/luochenYukitsune/miku-dance-advance/releases) 中已有的历史版本与预发布版沿用其发布时的功能范围与 `AGPL-3.0-only` 许可。当前主线的 Windows x64 安装向导默认带齐 MDA 编辑器、现代引擎（现代卡通 V2、`dxc.exe` 与超分运行库）、三套默认启用的官方 V2 画风插件（`星穹铁道`、`鸣潮`、`终末地`）和内置 **FFmpeg / ffprobe**；仅当需要运行老式 `.fx` / `.emm` 特效，或显卡不支持现代引擎 D3D12 基线时，才需在安装向导勾选可选的**传统引擎（D3D9 / MME）**。
 - **当前源码能力**：本地可按 `global.json` 指定的 `.NET SDK 10.0.102`（`rollForward: latestPatch`）编译全仓与示例插件，也可从源码生成**本地验证用**的 Yukiori 单角色 SDK（契约 `1.0.0`，**尚未公开发布 NuGet 包**）；公开源码快照不含 FFmpeg、DXC、超分运行库、D3DX9 或原版 MMD Toon 等第三方二进制，需按构建脚本或各自条款另行获取。
 - **当前限制与未定型事项**：最低硬件配置尚未完成官方全量测试；现代引擎不执行 `.fx` / `.emm` 且不再保留旧 V1 回退，传统引擎对 MMD/MME 为有范围支持；导入原版 `.pmm` 暂不支持普通 `.x` 附件动画与混合绘制；视频导出仅支持单条启用状态的 `PCM WAV` 音轨，透明背景仅支持 PNG 导出。本文不预设未定型版本号、发布排期或性能承诺。
 
@@ -113,7 +113,7 @@
 > **实测性能参考（如实记录，不做满帧承诺）**：
 > - 实际帧率高度取决于模型面数、刚柔体数量、贴图尺寸与分辨率，任何配置都无法保证所有复杂工程满帧。
 > - 开发参考机之一为 **Intel Core i7-10875H（8 核 16 线程）+ 32 GB 内存 + RTX 2080 SUPER Max-Q（8 GB 显存）**，在特别复杂的工程里预览仍会低于 `30 FPS`——此时切到“流畅”预设或调低预览分辨率编舞，正式导出再切回高画质即可。
-> - 720p 同抗锯齿实测对照中，现代卡通 V2 搭配随附画风在 `4× MSAA` 下平均约 `7.90 ms / 126.7 FPS`（`MMD 原版` `8.32 ms / 120.2 FPS`，对比旧 V1 前向 `13.00 ms / 77.0 FPS`）；在 `SMAA 1×` 下平均约 `9.45 ms / 105.8 FPS`（`MMD 原版` `9.59 ms / 104.3 FPS`，对比旧 V1 `11.82 ms / 84.6 FPS`）。
+> - 以下 720p 同抗锯齿数据为单机开发样本参考（实际帧率随模型与硬件变化，不代表跨版本正式 ABBA 性能基准）：现代卡通 V2 搭配随附画风在 `4× MSAA` 下平均约 `7.90 ms / 126.7 FPS`（`MMD 原版` `8.32 ms / 120.2 FPS`，对比旧 V1 前向 `13.00 ms / 77.0 FPS`）；在 `SMAA 1×` 下平均约 `9.45 ms / 105.8 FPS`（`MMD 原版` `9.59 ms / 104.3 FPS`，对比旧 V1 `11.82 ms / 84.6 FPS`）。
 
 ---
 

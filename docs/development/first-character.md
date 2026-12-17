@@ -179,12 +179,12 @@ dotnet publish -c Release
 无需运行 Python 脚本或手工拷贝，两个输出目录下都会自动生成一个 **`Licenses/Yukiori/`** 文件夹，里面带齐了：
 
 - 包内原文的 `LICENSE`、`LICENSING.md` 与 `THIRD_PARTY_NOTICES.md`（不碰你项目自己的根许可）；
-- 按你实际引用组件自动汇入的第三方声明（例如默认 CPU 组合共 `13` 个文件；含 Bullet 的 CPU 组合共 `17` 个文件，额外带出 Bullet 与 nanoem 署名；总声明里的两份 PMM 链接指向 `third_party/nanoem-pmm/` 子目录，分发时须保留相对目录结构）。
+- 按你实际引用组件自动汇入的第三方声明（例如默认 CPU 组合共 `14` 个文件，直接引用 Formats 时共 `11` 个文件；含 Bullet 的 CPU 组合共 `20` 个文件，额外带出 `LICENSE.Bullet.txt`、`LICENSE.BulletCredits.txt`、`LICENSE.Nanoem.txt`、`GIMPACT-LICENSE-ZLIB.TXT` 及 `src/Yukiori.Physics.Bullet/` 下对应原件；总声明里的 `3` 份 PMM 链接指向 `third_party/nanoem-pmm/` 子目录下的 `LICENSE.MIT`、`LICENSE.md` 与 `LICENSE.MPL`，分发时须保留相对目录结构）。
 
 几点务必留意：
 
 - **切换组件组合或版本时换一个空输出目录**：构建任务不会帮你清理旧输出目录里残留的通知或无关宿主文件；如果缺件、摘要不符或同路径内容冲突，构建会直接失败，不要拿失败目录交付。
-- **自动带出通知 ≠ 取得发行授权**：原创代码与文档受 **MPL-2.0** 约束（历史已发布版本维持 AGPL-3.0-only），第三方组件各自保留原有条款；带出通知不替代对应源码交付义务，且当前本地验证包**禁止公开再分发**。
+- **自动带出通知 ≠ 取得发行授权**：原创代码与文档采用标准 **MPL-2.0**（不附 Exhibit B；历史已发布版本维持 AGPL-3.0-only），第三方组件各自保留原有条款；带出通知不替代对应源码交付义务，且当前本地验证包**禁止公开再分发**。
 
 ---
 

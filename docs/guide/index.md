@@ -50,7 +50,7 @@ MDA 把视口分成了两种看画面的方式，用起来很顺手：
 
 ### 安装与组件
 
-去 [GitHub Releases](https://github.com/luochenYukitsune/miku-dance-advance/releases) 下载 `MDA-<版本>-win-x64-setup.exe`（标有 `Pre-release` 的为预发布版）。
+去 [GitHub Releases](https://github.com/luochenYukitsune/miku-dance-advance/releases) 下载 `MDA-<版本>-win-x64-setup.exe`（标有 `Pre-release` 的为预发布版）。**注意**：基于当前主线（`Yukiori.*` / `Mda.App.exe` / 标准 `MPL-2.0`）的新公开 Release 尚未放行；GitHub Releases 中已有的历史版本与预发布版沿用其发布时的功能范围与 `AGPL-3.0-only` 许可（体验当前主线源码可参阅[从源码构建](../development/build.md)）。
 
 - 支持 **Windows 10 x64 及以上**系统（内置 FFmpeg 的上游基线为 **Windows 10 22H2**，日常推荐 **Windows 11 x64**）。
 - 安装包默认带齐：编辑器、内置 **FFmpeg / ffprobe**、现代引擎（含 `dxc.exe` 着色器编译器、FSR / XeSS 超分运行库）以及默认启用的三套官方画风插件（`星穹铁道`、`鸣潮`、`终末地`）。
@@ -122,7 +122,7 @@ MDA 把视口分成了两种看画面的方式，用起来很顺手：
 | **想加一点梦幻光晕** | **后期与柔光 → 启用柔光（Bloom）** | 让强光和高光散出一圈柔和光晕；骨骼线和地面网格不受影响，照样清晰。 |
 
 > **实测速度参考与硬件门槛**：
-> - 现代卡通 V2 在底层拆开了着色器模块并用统一渲染图复用显存，切画风不卡顿。720p 同抗锯齿实测对照中，V2 搭配随附画风在 `4× MSAA` 下平均约 `7.90 ms / 126.7 FPS`（`MMD 原版` `8.32 ms / 120.2 FPS`，比 V1 前向 `13.00 ms / 77.0 FPS` 快约 `65%`）；在 `SMAA 1×` 下平均约 `9.45 ms / 105.8 FPS`（`MMD 原版` `9.59 ms / 104.3 FPS`，比 V1 `11.82 ms / 84.6 FPS` 快约 `25%`）。
+> - 现代卡通 V2 在底层拆开了着色器模块并用统一渲染图复用显存，切画风不卡顿。以下 720p 同抗锯齿数据为单机开发样本参考（实际帧率随模型与硬件变化，不代表跨版本正式 ABBA 性能基准）：V2 搭配随附画风在 `4× MSAA` 下平均约 `7.90 ms / 126.7 FPS`（`MMD 原版` `8.32 ms / 120.2 FPS`，比 V1 前向 `13.00 ms / 77.0 FPS` 快约 `65%`）；在 `SMAA 1×` 下平均约 `9.45 ms / 105.8 FPS`（`MMD 原版` `9.59 ms / 104.3 FPS`，比 V1 `11.82 ms / 84.6 FPS` 快约 `25%`）。
 > - V2 需要支持 `Shader Model 6.0+`、`ResourceBindingTier 2+` 与 `Root Signature 1.1` 的显卡与 DXC 编译器（约 RTX 20 系及同代或更新硬件）；现代引擎不再提供回退到老 V1 的路径，旧显卡请使用可选装的传统引擎（D3D9）。
 
 ### 3.3 画风、描边与材质重载
