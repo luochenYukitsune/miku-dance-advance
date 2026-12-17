@@ -1,8 +1,11 @@
-// Project-owned package resource adapter. Upstream sources remain unchanged.
+// Upstream origin: jstzwj/MikuDanceStudio @ bfb6297aa63a37770efcd3f7a599de5dd39be12b
+// Retained license: MIT (LICENSE.MikuDanceStudio.txt)
 // -----------------------------------------------------------------------------
 // Local MDA/Yukiori original additions and adaptations:
 // Copyright (c) 2026 luochen Yukitsune. SPDX-License-Identifier: MPL-2.0
 // (Subject to the retained upstream license and copyright terms above.)
+
+// Project-owned package resource adapter. Upstream sources remain unchanged.
 #ifndef MDA_MME_RESOURCE_PATHS_HPP
 #define MDA_MME_RESOURCE_PATHS_HPP
 

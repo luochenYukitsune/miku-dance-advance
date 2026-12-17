@@ -1,3 +1,10 @@
+// Upstream origin: jstzwj/MikuDanceStudio @ bfb6297aa63a37770efcd3f7a599de5dd39be12b
+// Retained license: MIT (LICENSE.MikuDanceStudio.txt)
+// -----------------------------------------------------------------------------
+// Local MDA/Yukiori original additions and adaptations:
+// Copyright (c) 2026 luochen Yukitsune. SPDX-License-Identifier: MPL-2.0
+// (Subject to the retained upstream license and copyright terms above.)
+
 // ALTERED reset244: release DEFAULT geometry ownership on lost device,
 // retaining logical model/effect bindings until safe post-reset reacquisition.
 // mme_host.cpp - MmeHost* integration layer: rehost the original MMHack.dll device interception logic
@@ -9,10 +16,6 @@
 // DrawIndexedPrimitive, [FUN_180001db0] device destruction, plus hook-side standard-effect registration,
 // PMM tracking and texture records) unchanged into exports the host can call directly. State capture still uses
 // device-state inspection + Exp* host queries, matching the original.
-// -----------------------------------------------------------------------------
-// Local MDA/Yukiori original additions and adaptations:
-// Copyright (c) 2026 luochen Yukitsune. SPDX-License-Identifier: MPL-2.0
-// (Subject to the retained upstream license and copyright terms above.)
 #include "mme_host_api.h"
 
 #include <cstdio>

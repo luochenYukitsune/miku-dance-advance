@@ -1,8 +1,11 @@
-// pass_planner.cpp - see pass_planner.h
+// Upstream origin: jstzwj/MikuDanceStudio @ bfb6297aa63a37770efcd3f7a599de5dd39be12b
+// Retained license: MIT (LICENSE.MikuDanceStudio.txt)
 // -----------------------------------------------------------------------------
 // Local MDA/Yukiori original additions and adaptations:
 // Copyright (c) 2026 luochen Yukitsune. SPDX-License-Identifier: MPL-2.0
 // (Subject to the retained upstream license and copyright terms above.)
+
+// pass_planner.cpp - see pass_planner.h
 #include "pass_planner.h"
 
 #include <algorithm>

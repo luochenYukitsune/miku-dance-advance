@@ -1,3 +1,10 @@
+// Upstream origin: jstzwj/MikuDanceStudio @ bfb6297aa63a37770efcd3f7a599de5dd39be12b
+// Retained license: MIT (LICENSE.MikuDanceStudio.txt)
+// -----------------------------------------------------------------------------
+// Local MDA/Yukiori original additions and adaptations:
+// Copyright (c) 2026 luochen Yukitsune. SPDX-License-Identifier: MPL-2.0
+// (Subject to the retained upstream license and copyright terms above.)
+
 // ALTERED reset244: retain live effect source identity across device loss.
 // callbacks.cpp - the 11 MMEffect.dll exports (ABI: include/mme_abi.h,
 // export table: src/MMEffect/MMEffect.def, ordinals 1..11 alphabetical).
@@ -17,10 +24,6 @@
 // (The former "GetMaterial at a +0x10 shift" special case was a misread of
 // 0x180056bd5/0x18005753c `call [vtable+0x180]`: on the standard interface
 // slot 0x180 IS GetViewport, which is what the original calls there.)
-// -----------------------------------------------------------------------------
-// Local MDA/Yukiori original additions and adaptations:
-// Copyright (c) 2026 luochen Yukitsune. SPDX-License-Identifier: MPL-2.0
-// (Subject to the retained upstream license and copyright terms above.)
 #include "mme_abi.h"     // fixed ABI (include/)
 
 #include <d3dx9.h>

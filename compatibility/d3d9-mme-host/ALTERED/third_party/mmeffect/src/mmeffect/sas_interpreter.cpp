@@ -1,3 +1,10 @@
+// Upstream origin: jstzwj/MikuDanceStudio @ bfb6297aa63a37770efcd3f7a599de5dd39be12b
+// Retained license: MIT (LICENSE.MikuDanceStudio.txt)
+// -----------------------------------------------------------------------------
+// Local MDA/Yukiori original additions and adaptations:
+// Copyright (c) 2026 luochen Yukitsune. SPDX-License-Identifier: MPL-2.0
+// (Subject to the retained upstream license and copyright terms above.)
+
 // ALTERED package resources: resolve all annotations from the top-level FX;
 // keep the legacy CWD path and shader flags unchanged when no map is bound.
 // sas_interpreter.cpp - the MMEffect SAS interpreter: STANDARDSGLOBAL scan,
@@ -14,10 +21,6 @@
 //   FUN_1800143d0 [0x1800143d0]  texture creation + capability checks
 //   FUN_1800169d0 [0x1800169d0]  technique scan (MmdPass/Use*/Subset/Script)
 //   FUN_180017a80 [0x180017a80]  pass scan (shader version mix, PSIZE15)
-// -----------------------------------------------------------------------------
-// Local MDA/Yukiori original additions and adaptations:
-// Copyright (c) 2026 luochen Yukitsune. SPDX-License-Identifier: MPL-2.0
-// (Subject to the retained upstream license and copyright terms above.)
 #include "sas_exec.h"
 #include "mda_resource_paths.hpp"
 #include "mda_effect_dependency.hpp"

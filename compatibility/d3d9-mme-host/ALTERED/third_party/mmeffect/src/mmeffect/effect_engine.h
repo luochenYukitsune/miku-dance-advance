@@ -1,3 +1,10 @@
+// Upstream origin: jstzwj/MikuDanceStudio @ bfb6297aa63a37770efcd3f7a599de5dd39be12b
+// Retained license: MIT (LICENSE.MikuDanceStudio.txt)
+// -----------------------------------------------------------------------------
+// Local MDA/Yukiori original additions and adaptations:
+// Copyright (c) 2026 luochen Yukitsune. SPDX-License-Identifier: MPL-2.0
+// (Subject to the retained upstream license and copyright terms above.)
+
 // ALTERED reset244: retain live effect source identity across device loss.
 // effect_engine.h - the D3DX effect engine integration of MMEffect.dll.
 //
@@ -30,10 +37,6 @@
 //   - DXEffectCache / DXTextureCache RTTI (TD 0x1800D7220 / 0x1800D7190): the
 //     engine keeps shared_ptr-style caches keyed by file. The original used
 //     boost::shared_ptr; this port uses std::shared_ptr (documented divergence).
-// -----------------------------------------------------------------------------
-// Local MDA/Yukiori original additions and adaptations:
-// Copyright (c) 2026 luochen Yukitsune. SPDX-License-Identifier: MPL-2.0
-// (Subject to the retained upstream license and copyright terms above.)
 #pragma once
 
 #include <memory>

@@ -1,11 +1,14 @@
-// ALTERED MDA: no-device extraction of this fixed MIT host's existing
-// MmeFindEffectFileForModel filename lookup. Preserve narrow CRT buffers,
-// byte bracket searches and candidate order; callers supply readability and
-// the already selected EMM default. No host/model/global state is accessed.
+// Upstream origin: jstzwj/MikuDanceStudio @ bfb6297aa63a37770efcd3f7a599de5dd39be12b
+// Retained license: MIT (LICENSE.MikuDanceStudio.txt)
 // -----------------------------------------------------------------------------
 // Local MDA/Yukiori original additions and adaptations:
 // Copyright (c) 2026 luochen Yukitsune. SPDX-License-Identifier: MPL-2.0
 // (Subject to the retained upstream license and copyright terms above.)
+
+// ALTERED MDA: no-device extraction of this fixed MIT host's existing
+// MmeFindEffectFileForModel filename lookup. Preserve narrow CRT buffers,
+// byte bracket searches and candidate order; callers supply readability and
+// the already selected EMM default. No host/model/global state is accessed.
 #pragma once
 
 #include <cstdlib>

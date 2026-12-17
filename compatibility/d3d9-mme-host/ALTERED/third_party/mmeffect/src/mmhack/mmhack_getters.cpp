@@ -1,11 +1,14 @@
-// mmhack_getters.cpp - the 22 exported state-query functions.
-//
-// In the original binary every getter is a tiny reader over MMHack's .data
-// state block; the per-export evidence address is cited above each function.
+// Upstream origin: jstzwj/MikuDanceStudio @ bfb6297aa63a37770efcd3f7a599de5dd39be12b
+// Retained license: MIT (LICENSE.MikuDanceStudio.txt)
 // -----------------------------------------------------------------------------
 // Local MDA/Yukiori original additions and adaptations:
 // Copyright (c) 2026 luochen Yukitsune. SPDX-License-Identifier: MPL-2.0
 // (Subject to the retained upstream license and copyright terms above.)
+
+// mmhack_getters.cpp - the 22 exported state-query functions.
+//
+// In the original binary every getter is a tiny reader over MMHack's .data
+// state block; the per-export evidence address is cited above each function.
 #include "mmhack_state.h"
 #include "mmhack_api.h"
 
