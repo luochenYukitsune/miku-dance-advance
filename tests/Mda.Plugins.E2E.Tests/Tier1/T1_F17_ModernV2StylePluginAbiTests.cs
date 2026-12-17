@@ -129,13 +129,17 @@ public sealed class T1_F17_ModernV2StylePluginAbiTests
         var parallelOptions = new ParallelOptions
         {
             MaxDegreeOfParallelism = Math.Max(1, Environment.ProcessorCount),
+            CancellationToken = TestContext.Current.CancellationToken,
         };
 
         Parallel.ForEach(compileWorkItems, parallelOptions, item =>
         {
             if (item.IsOutline)
             {
-                var outlineResult = ModernV2ShaderAbi.CompilePluginOutlinePixel(compiler, item.Spec);
+                var outlineResult = ModernV2ShaderAbi.CompilePluginOutlinePixel(
+                    compiler,
+                    item.Spec,
+                    entryPoint: item.EntryPoint);
                 Assert.NotEmpty(outlineResult.Dxil);
                 Interlocked.Increment(ref compiledOutlineModules);
             }
