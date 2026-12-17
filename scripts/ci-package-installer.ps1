@@ -113,7 +113,6 @@ foreach ($file in $publishedFiles) {
 
 Copy-CleanFile (Join-Path $repo 'tools/dxc/manifest.json') (Join-Path $payload 'tools/dxc/upstream-manifest.json')
 . (Join-Path $PSScriptRoot 'distribution-notices.ps1')
-Assert-DistributionNotices $payload
 
 foreach ($doc in @('LICENSE', 'LICENSING.md', 'THIRD_PARTY_NOTICES.md', 'CHANGELOG.md')) {
     $src = Join-Path $repo $doc
@@ -137,7 +136,6 @@ foreach ($rel in $sourceNotices) {
 $deps = Get-Content -LiteralPath (Join-Path $published 'Mda.App.deps.json') -Raw -Encoding UTF8 | ConvertFrom-Json
 if (-not $NugetPackages) { $NugetPackages = $env:NUGET_PACKAGES }
 $null = Export-NuGetPackageNotices -Deps $deps -NugetPackages $NugetPackages -PayloadRoot $payload -RepoRoot $repo
-Assert-NuGetUpstreamNotices $payload $repo
 
 $runtimeNotices = @(Get-ChildItem -LiteralPath $published -File | Where-Object { $_.Name -match '^(LICENSE|THIRD-PARTY-NOTICES)(\.txt|\.md)?$' })
 foreach ($f in $runtimeNotices) {
@@ -145,6 +143,8 @@ foreach ($f in $runtimeNotices) {
 }
 
 Assert-ClassicPayload $payload $includeClassic
+Assert-NuGetUpstreamNotices $payload $repo
+Assert-DistributionNotices $payload
 $stagedFiles = @(Get-ChildItem -LiteralPath $payload -Recurse -File | Sort-Object FullName | ForEach-Object {
     [ordered]@{
         path = $_.FullName.Substring($payload.Length + 1).Replace('\', '/')

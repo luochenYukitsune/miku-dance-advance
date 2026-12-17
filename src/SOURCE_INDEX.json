@@ -1,6 +1,6 @@
 ﻿{
     "schemaVersion":  1,
-    "generatedAtUtc":  "2026-12-17T05:35:00.9679474Z",
+    "generatedAtUtc":  "2026-12-17T05:51:35.7509332Z",
     "repositoryRoot":  ".",
     "productModules":  [
                            "MMD核心",
@@ -26416,8 +26416,8 @@
                                 "project":  "Mda.App",
                                 "role":  "product-support",
                                 "productModule":  "GUI",
-                                "bytes":  21347,
-                                "sha256":  "c426550255f62b0af5b80737e5ebff44895874bc1c95e29b6e9a2190d31e0d88"
+                                "bytes":  22191,
+                                "sha256":  "dc428efee7e4f4a1f6396b9aff5fc1e4f90bee5b5c22d7705b1747e6b673932a"
                             },
                             {
                                 "path":  "scripts/package-editor.ps1",

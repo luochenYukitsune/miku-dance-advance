@@ -37,9 +37,19 @@ $script:NuGetUpstreamMandatoryPins = @(
     }
 )
 
+function Resolve-NuGetNormalizedPath([string]$Path) {
+    if ([string]::IsNullOrWhiteSpace($Path)) { return $null }
+    $resolved = if ([IO.Path]::IsPathRooted($Path)) {
+        $Path
+    } else {
+        $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Path)
+    }
+    return [IO.Path]::GetFullPath($resolved).TrimEnd('\', '/')
+}
+
 function Get-NuGetUpstreamRepoRoot([string]$RepoRoot) {
-    if ($RepoRoot) { return [IO.Path]::GetFullPath($RepoRoot) }
-    return [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
+    if ($RepoRoot) { return Resolve-NuGetNormalizedPath $RepoRoot }
+    return [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..')).TrimEnd('\', '/')
 }
 
 function Get-NuGetUpstreamNoticeManifest([string]$RepoRoot) {
@@ -65,9 +75,10 @@ function Get-NuGetUpstreamNoticeManifest([string]$RepoRoot) {
 
 function Get-NuGetUpstreamNoticeFiles([string]$RepoRoot) {
     $root = Get-NuGetUpstreamRepoRoot $RepoRoot
-    $archiveRoot = Join-Path $root 'third_party/nuget-notices'
+    $archiveRoot = [IO.Path]::GetFullPath((Join-Path $root 'third_party/nuget-notices')).TrimEnd('\', '/')
     $manifest = Get-NuGetUpstreamNoticeManifest $root
     $seenPaths = @{}
+    $seenExact = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
     $records = [Collections.Generic.List[object]]::new()
 
     foreach ($entry in @($manifest.entries)) {
@@ -101,6 +112,7 @@ function Get-NuGetUpstreamNoticeFiles([string]$RepoRoot) {
                 Sha256 = $actualHash
             }
             $seenPaths[$rel] = $record
+            $null = $seenExact.Add($rel)
             $records.Add($record)
         }
     }
@@ -133,7 +145,7 @@ function Get-NuGetUpstreamNoticeFiles([string]$RepoRoot) {
     foreach ($diskFile in Get-ChildItem -LiteralPath $archiveRoot -File -Recurse) {
         $rel = $diskFile.FullName.Substring($archiveRoot.Length + 1).Replace('\', '/')
         if ($rel -ceq 'manifest.json') { continue }
-        if (-not $seenPaths.ContainsKey($rel)) {
+        if (-not $seenExact.Contains($rel)) {
             throw "Unlisted file in third_party/nuget-notices: $rel"
         }
     }
@@ -220,7 +232,7 @@ function Export-NuGetPackageNotices {
     $upstreamIndex = Get-NuGetUpstreamPackageIndex $manifest
 
     $pkgRoot = if ($NugetPackages -and (Test-Path -LiteralPath $NugetPackages -PathType Container)) {
-        [IO.Path]::GetFullPath($NugetPackages)
+        Resolve-NuGetNormalizedPath $NugetPackages
     } else {
         $null
     }
@@ -238,7 +250,11 @@ function Export-NuGetPackageNotices {
         if ($separator -lt 1) { throw "Invalid published package identity: $($entry.Name)" }
         $packageId = $entry.Name.Substring(0, $separator) -replace '^runtimepack\.', ''
         $packageVersion = $entry.Name.Substring($separator + 1)
-        $directory = if ($pkgRoot) { Join-Path $pkgRoot ($packageId.ToLowerInvariant() + '/' + $packageVersion) } else { $null }
+        $directory = if ($pkgRoot) {
+            [IO.Path]::GetFullPath((Join-Path (Join-Path $pkgRoot $packageId.ToLowerInvariant()) $packageVersion)).TrimEnd('\', '/')
+        } else {
+            $null
+        }
         $licenses = @()
         $notices = @()
         $metadata = @()
@@ -326,7 +342,8 @@ function Assert-NuGetUpstreamNotices([string]$Directory, [string]$RepoRoot) {
     $root = Get-NuGetUpstreamRepoRoot $RepoRoot
     $expectedFiles = @(Get-NuGetUpstreamNoticeFiles $root)
     $manifest = Get-NuGetUpstreamNoticeManifest $root
-    $stagedRoot = Join-Path $Directory 'licenses/NuGet-upstream'
+    $resolvedDirectory = Resolve-NuGetNormalizedPath $Directory
+    $stagedRoot = [IO.Path]::GetFullPath((Join-Path $resolvedDirectory 'licenses/NuGet-upstream')).TrimEnd('\', '/')
     if (-not (Test-Path -LiteralPath $stagedRoot -PathType Container)) {
         throw "Missing NuGet-upstream notices directory: $stagedRoot"
     }
@@ -341,9 +358,9 @@ function Assert-NuGetUpstreamNotices([string]$Directory, [string]$RepoRoot) {
         throw "Distribution SHA256 mismatch: $stagedManifest"
     }
 
-    $expectedSet = @{}
+    $expectedSet = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
     foreach ($file in $expectedFiles) {
-        $expectedSet[$file.RelativePath] = $file
+        $null = $expectedSet.Add($file.RelativePath)
         $stagedPath = Join-Path $stagedRoot $file.RelativePath
         if (-not (Test-Path -LiteralPath $stagedPath -PathType Leaf)) {
             throw "Missing distribution file: licenses/NuGet-upstream/$($file.RelativePath)"
@@ -376,12 +393,12 @@ function Assert-NuGetUpstreamNotices([string]$Directory, [string]$RepoRoot) {
     foreach ($diskFile in Get-ChildItem -LiteralPath $stagedRoot -File -Recurse) {
         $rel = $diskFile.FullName.Substring($stagedRoot.Length + 1).Replace('\', '/')
         if ($rel -ceq 'manifest.json') { continue }
-        if (-not $expectedSet.ContainsKey($rel)) {
+        if (-not $expectedSet.Contains($rel)) {
             throw "Unlisted file in licenses/NuGet-upstream: $rel"
         }
     }
 
-    $packageNoticesPath = Join-Path $Directory 'licenses/NuGet/package-notices.json'
+    $packageNoticesPath = Join-Path $resolvedDirectory 'licenses/NuGet/package-notices.json'
     if (Test-Path -LiteralPath $packageNoticesPath -PathType Leaf) {
         $records = @(Get-Content -LiteralPath $packageNoticesPath -Raw -Encoding UTF8 | ConvertFrom-Json)
         $upstreamIndex = Get-NuGetUpstreamPackageIndex $manifest
@@ -401,14 +418,14 @@ function Assert-NuGetUpstreamNotices([string]$Directory, [string]$RepoRoot) {
             $recordedLicenses = @($row.upstreamLicensePaths)
             foreach ($expectedPath in $expected.LicensePaths) {
                 if ($recordedLicenses -cnotcontains $expectedPath -or
-                    -not (Test-Path -LiteralPath (Join-Path $Directory $expectedPath) -PathType Leaf)) {
+                    -not (Test-Path -LiteralPath (Join-Path $resolvedDirectory $expectedPath) -PathType Leaf)) {
                     throw "package-notices.json missing staged upstream license path ($expectedPath) for $($row.id)/$($row.version)"
                 }
             }
             $recordedNotices = @($row.upstreamNoticePaths)
             foreach ($expectedPath in $expected.NoticePaths) {
                 if ($recordedNotices -cnotcontains $expectedPath -or
-                    -not (Test-Path -LiteralPath (Join-Path $Directory $expectedPath) -PathType Leaf)) {
+                    -not (Test-Path -LiteralPath (Join-Path $resolvedDirectory $expectedPath) -PathType Leaf)) {
                     throw "package-notices.json missing staged upstream notice path ($expectedPath) for $($row.id)/$($row.version)"
                 }
             }
