@@ -234,7 +234,7 @@ foreach ($selection in @('fsr'), @('xess'), @('fsr', 'xess')) {
 
     if ($selection.Count -ne 2) { continue }
 
-    foreach ($pair in @(,@('fsr', 'xess'), ,@('xess', 'fsr'))) {
+    foreach ($pair in @('fsr', 'xess'), @('xess', 'fsr')) {
         $stale, $keep = $pair
         $diagnostic = "Unlisted upscaling provider: $stale"
         Assert-InvalidPayload $diagnostic @($keep)

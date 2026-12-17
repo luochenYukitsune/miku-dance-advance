@@ -1,6 +1,6 @@
 ﻿{
     "schemaVersion":  1,
-    "generatedAtUtc":  "2026-12-17T11:17:09.6056870Z",
+    "generatedAtUtc":  "2026-12-17T12:10:02.6853554Z",
     "repositoryRoot":  ".",
     "productModules":  [
                            "MMD核心",
@@ -26542,8 +26542,8 @@
                                 "project":  "Mda.App",
                                 "role":  "verification-only",
                                 "productModule":  "GUI",
-                                "bytes":  14775,
-                                "sha256":  "36b2122439809870c7f28488911c332f33e18b7435f1159a80f951b4f178b98f"
+                                "bytes":  14770,
+                                "sha256":  "766dca812ee21bbef2d5652454f9e800a745c611e788ae4edcc0ffa5288cfafa"
                             },
                             {
                                 "path":  "scripts/test-installer-transfer.ps1",
