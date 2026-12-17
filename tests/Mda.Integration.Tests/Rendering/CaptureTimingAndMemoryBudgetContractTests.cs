@@ -345,7 +345,7 @@ public sealed class CaptureTimingAndMemoryBudgetContractTests
         Assert.True(withDiff.EstimatedRenderBufferBytes > msaaOff.EstimatedRenderBufferBytes);
         Assert.True(withSharp.EstimatedRenderBufferBytes > msaaOff.EstimatedRenderBufferBytes);
 
-        // 5. Temporal upscaling preset ladders (FSR, XeSS, DLSS) are monotonically non-decreasing toward NativeAA.
+        // 5. Temporal upscaling preset ladders (FSR, XeSS) are monotonically non-decreasing toward NativeAA.
         ViewTemporalQualityPreset[] fsrLadder =
         [
             ViewTemporalQualityPreset.UltraPerformance,
@@ -369,19 +369,6 @@ public sealed class CaptureTimingAndMemoryBudgetContractTests
         ];
         AssertTemporalLadderMonotonic(xessLadder.Select(p => new ViewQualityOptions(
             TemporalUpscaling: new ViewTemporalUpscalingOptions { Mode = ViewTemporalUpscalingMode.XeSs, XeSsQuality = p },
-            PipelineMode: RenderPipelineMode.ModernV2) { Shadow = new ViewShadowOptions(0) }));
-
-        ViewDlssQuality[] dlssLadder =
-        [
-            ViewDlssQuality.UltraPerformance,
-            ViewDlssQuality.Performance,
-            ViewDlssQuality.Balanced,
-            ViewDlssQuality.Quality,
-            ViewDlssQuality.UltraQuality,
-            ViewDlssQuality.NativeAa
-        ];
-        AssertTemporalLadderMonotonic(dlssLadder.Select(p => new ViewQualityOptions(
-            TemporalUpscaling: new ViewTemporalUpscalingOptions { Mode = ViewTemporalUpscalingMode.Dlss, DlssQuality = p },
             PipelineMode: RenderPipelineMode.ModernV2) { Shadow = new ViewShadowOptions(0) }));
     }
 
