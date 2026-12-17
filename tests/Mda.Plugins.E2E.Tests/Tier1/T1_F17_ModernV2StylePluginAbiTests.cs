@@ -79,6 +79,8 @@ public sealed class T1_F17_ModernV2StylePluginAbiTests
         int compiledSurfaceModules = 0;
         int compiledOutlineModules = 0;
         var seenUniqueModuleIds = new HashSet<string>(StringComparer.Ordinal);
+        var compileWorkItems = new List<StyleShaderCompileItem>();
+        int surfaceModuleCount = 0;
 
         foreach (var rawStyle in styles)
         {
@@ -91,25 +93,67 @@ public sealed class T1_F17_ModernV2StylePluginAbiTests
 
                 if (string.Equals(module.EntryPoint, StyleV2ShaderAbi.DefaultOutlineColorEntryPoint, StringComparison.Ordinal))
                 {
-                    var outlineResult = ModernV2ShaderAbi.CompilePluginOutlinePixel(compiler, spec);
-                    Assert.NotEmpty(outlineResult.Dxil);
-                    compiledOutlineModules++;
+                    compileWorkItems.Add(new StyleShaderCompileItem(
+                        spec,
+                        IsOutline: true,
+                        SurfaceModuleIndex: -1,
+                        HasVertexExtras: false,
+                        EntryPoint: ModernV2ShaderAbi.DefaultOutlinePixelEntry));
                 }
                 else
                 {
-                    var extResult = ModernV2ShaderAbi.CompilePluginPixel(compiler, spec, hasVertexExtras: true);
-                    Assert.NotEmpty(extResult.Dxil);
-
-                    var stdResult = ModernV2ShaderAbi.CompilePluginPixel(compiler, spec, hasVertexExtras: false);
-                    Assert.NotEmpty(stdResult.Dxil);
-
-                    var eyeOverHairResult = ModernV2ShaderAbi.CompilePluginPixel(
-                        compiler, spec, hasVertexExtras: true, entryPoint: ModernV2ShaderAbi.DefaultEyeOverHairEntry);
-                    Assert.NotEmpty(eyeOverHairResult.Dxil);
-                    compiledSurfaceModules++;
+                    int surfaceModuleIndex = surfaceModuleCount++;
+                    compileWorkItems.Add(new StyleShaderCompileItem(
+                        spec,
+                        IsOutline: false,
+                        SurfaceModuleIndex: surfaceModuleIndex,
+                        HasVertexExtras: true,
+                        EntryPoint: ModernV2ShaderAbi.DefaultPixelEntry));
+                    compileWorkItems.Add(new StyleShaderCompileItem(
+                        spec,
+                        IsOutline: false,
+                        SurfaceModuleIndex: surfaceModuleIndex,
+                        HasVertexExtras: false,
+                        EntryPoint: ModernV2ShaderAbi.DefaultPixelEntry));
+                    compileWorkItems.Add(new StyleShaderCompileItem(
+                        spec,
+                        IsOutline: false,
+                        SurfaceModuleIndex: surfaceModuleIndex,
+                        HasVertexExtras: true,
+                        EntryPoint: ModernV2ShaderAbi.DefaultEyeOverHairEntry));
                 }
             }
         }
+
+        int[] surfaceVariantCompletions = new int[surfaceModuleCount];
+        var parallelOptions = new ParallelOptions
+        {
+            MaxDegreeOfParallelism = Math.Max(1, Environment.ProcessorCount),
+        };
+
+        Parallel.ForEach(compileWorkItems, parallelOptions, item =>
+        {
+            if (item.IsOutline)
+            {
+                var outlineResult = ModernV2ShaderAbi.CompilePluginOutlinePixel(compiler, item.Spec);
+                Assert.NotEmpty(outlineResult.Dxil);
+                Interlocked.Increment(ref compiledOutlineModules);
+            }
+            else
+            {
+                var surfaceResult = ModernV2ShaderAbi.CompilePluginPixel(
+                    compiler,
+                    item.Spec,
+                    hasVertexExtras: item.HasVertexExtras,
+                    entryPoint: item.EntryPoint);
+                Assert.NotEmpty(surfaceResult.Dxil);
+
+                if (Interlocked.Increment(ref surfaceVariantCompletions[item.SurfaceModuleIndex]) == 3)
+                {
+                    Interlocked.Increment(ref compiledSurfaceModules);
+                }
+            }
+        });
 
         Assert.Equal(26, compiledSurfaceModules); // StarRail(5) + WutheringWaves(4) + Endfield(2 + 15) = 26
         Assert.Equal(3, compiledOutlineModules);  // StarRail + WutheringWaves + Endfield outline evaluators
@@ -400,6 +444,13 @@ public sealed class T1_F17_ModernV2StylePluginAbiTests
         Assert.NotNull(gpuDraw.Textures);
         Assert.Equal(8, gpuDraw.Textures.Count);
     }
+
+    private readonly record struct StyleShaderCompileItem(
+        ModernV2PluginSurfaceShaderSpec Spec,
+        bool IsOutline,
+        int SurfaceModuleIndex,
+        bool HasVertexExtras,
+        string EntryPoint);
 
     private static string StripLineComments(string hlsl)
         => string.Join('\n', hlsl.Split('\n').Select(static line =>
