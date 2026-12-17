@@ -21,6 +21,12 @@ def portable_path(path, repo_root, output_dir):
     resolved = Path(path).resolve()
     repo = Path(repo_root).resolve()
     out = Path(output_dir).resolve()
+    if out != repo and not repo.is_relative_to(out):
+        try:
+            rel = resolved.relative_to(out).as_posix()
+            return 'out' if rel == '.' else 'out/' + rel
+        except ValueError:
+            pass
     try:
         return resolved.relative_to(repo).as_posix()
     except ValueError:

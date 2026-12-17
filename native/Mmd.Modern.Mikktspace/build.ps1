@@ -15,6 +15,9 @@ param(
     [string]$CCompiler = ''
 )
 $ErrorActionPreference = 'Stop'
+function Resolve-ProviderPath([string]$Path) {
+    return $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Path)
+}
 $expected = @{
     'mikktspace.h' = '17fc433894f24c73753d548086cc4d8c5c0379f4a6edfb98b5da243e4f0bc3d0'
     'mikktspace.c' = 'de87e74107df766ce68108801262bd8d53899414236b59810509a8fc2a51e288'
@@ -25,8 +28,8 @@ foreach ($name in $expected.Keys) {
     }
 }
 if ($UseCMake) {
-    $nativeBuildPath = [System.IO.Path]::GetFullPath($BuildDirectory).TrimEnd('\', '/')
-    $nativeOutputPath = [System.IO.Path]::GetFullPath($OutputDirectory).TrimEnd('\', '/')
+    $nativeBuildPath = (Resolve-ProviderPath $BuildDirectory).TrimEnd('\', '/')
+    $nativeOutputPath = (Resolve-ProviderPath $OutputDirectory).TrimEnd('\', '/')
     $cmakeCommand = Get-Command -Name cmake -CommandType Application -ErrorAction Stop | Select-Object -First 1
     $cmakeVersionOutput = @(& $cmakeCommand.Source --version)
     if ($LASTEXITCODE -ne 0 -or $cmakeVersionOutput.Count -eq 0 -or [string]::IsNullOrWhiteSpace([string]$cmakeVersionOutput[0])) {
@@ -58,10 +61,13 @@ if ($UseCMake) {
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'LICENSE.MikkTSpace.txt') -Destination (Join-Path $nativeOutputPath 'LICENSE.MikkTSpace.txt') -Force
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'UPSTREAM.json') -Destination (Join-Path $nativeOutputPath 'UPSTREAM.json') -Force
 
-    $installedLibrary = Get-ChildItem -LiteralPath $nativeOutputPath -Recurse -File |
-        Where-Object { $_.Name -in @('mmd_mikktspace.dll', 'libmmd_mikktspace.so', 'libmmd_mikktspace.dylib') } |
-        Select-Object -First 1
-    if (-not $installedLibrary) { throw 'MikkTSpace CMake install did not produce mmd_mikktspace library.' }
+    $installedLibraries = @(Get-ChildItem -LiteralPath $nativeOutputPath -Recurse -File |
+        Where-Object { $_.Name -in @('mmd_mikktspace.dll', 'libmmd_mikktspace.so', 'libmmd_mikktspace.dylib') })
+    if ($installedLibraries.Count -eq 0) { throw 'MikkTSpace CMake install did not produce mmd_mikktspace library.' }
+    if ($installedLibraries.Count -ne 1) {
+        throw "MikkTSpace CMake install matched $($installedLibraries.Count) libraries in output directory; expected exactly 1."
+    }
+    $installedLibrary = $installedLibraries[0]
     $libraryRel = 'out/' + $installedLibrary.FullName.Substring($nativeOutputPath.Length + 1).Replace('\', '/')
     $librarySha256 = (Get-FileHash -LiteralPath $installedLibrary.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
 
@@ -74,13 +80,45 @@ if ($UseCMake) {
         foreach ($line in Get-Content -LiteralPath $cmakeCachePath -Encoding UTF8) {
             if (-not $detectedGenerator -and $line -match '^CMAKE_GENERATOR:INTERNAL=(.+)$') {
                 $detectedGenerator = $Matches[1].Trim()
-            } elseif (-not $detectedCompilerPath -and $line -match '^CMAKE_C_COMPILER:FILEPATH=(.+)$') {
-                $detectedCompilerPath = $Matches[1].Trim()
+            } elseif ((-not $detectedCompilerPath -or -not (Test-Path -LiteralPath $detectedCompilerPath -PathType Leaf)) -and $line -match '^CMAKE_C_COMPILER:FILEPATH=(.+)$') {
+                $candidate = $Matches[1].Trim()
+                if ($candidate) { $detectedCompilerPath = $candidate }
             } elseif (-not $detectedCompilerId -and $line -match '^CMAKE_C_COMPILER_ID:[^=]+=(.+)$') {
                 $detectedCompilerId = $Matches[1].Trim()
             } elseif (-not $detectedCompilerVersion -and $line -match '^CMAKE_C_COMPILER_VERSION:[^=]+=(.+)$') {
                 $detectedCompilerVersion = $Matches[1].Trim()
             }
+        }
+    }
+    $cmakeFilesDir = Join-Path $nativeBuildPath 'CMakeFiles'
+    if (Test-Path -LiteralPath $cmakeFilesDir -PathType Container) {
+        $cmakeCompilerFiles = @(Get-ChildItem -LiteralPath $cmakeFilesDir -Directory |
+            ForEach-Object { Join-Path $_.FullName 'CMakeCCompiler.cmake' } |
+            Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } |
+            ForEach-Object { Get-Item -LiteralPath $_ } |
+            Sort-Object LastWriteTimeUtc -Descending)
+        foreach ($compilerFile in $cmakeCompilerFiles) {
+            foreach ($line in Get-Content -LiteralPath $compilerFile.FullName -Encoding UTF8) {
+                if ((-not $detectedCompilerPath -or -not (Test-Path -LiteralPath $detectedCompilerPath -PathType Leaf)) -and
+                    $line -match '^\s*set\(\s*CMAKE_C_COMPILER\s+(?:"([^"]*)"|([^\s)]+))\s*\)$') {
+                    $candidate = if ($Matches.ContainsKey(1) -and $Matches[1]) { $Matches[1].Trim() } elseif ($Matches.ContainsKey(2) -and $Matches[2]) { $Matches[2].Trim() } else { '' }
+                    if ($candidate) { $detectedCompilerPath = $candidate }
+                } elseif (-not $detectedCompilerId -and
+                    $line -match '^\s*set\(\s*CMAKE_C_COMPILER_ID\s+(?:"([^"]*)"|([^\s)]+))\s*\)$') {
+                    $candidate = if ($Matches.ContainsKey(1) -and $Matches[1]) { $Matches[1].Trim() } elseif ($Matches.ContainsKey(2) -and $Matches[2]) { $Matches[2].Trim() } else { '' }
+                    if ($candidate) { $detectedCompilerId = $candidate }
+                } elseif (-not $detectedCompilerVersion -and
+                    $line -match '^\s*set\(\s*CMAKE_C_COMPILER_VERSION\s+(?:"([^"]*)"|([^\s)]+))\s*\)$') {
+                    $candidate = if ($Matches.ContainsKey(1) -and $Matches[1]) { $Matches[1].Trim() } elseif ($Matches.ContainsKey(2) -and $Matches[2]) { $Matches[2].Trim() } else { '' }
+                    if ($candidate) { $detectedCompilerVersion = $candidate }
+                }
+            }
+        }
+    }
+    if ($detectedCompilerPath -and -not (Test-Path -LiteralPath $detectedCompilerPath -PathType Leaf)) {
+        $resolvedCompiler = Get-Command -Name $detectedCompilerPath -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+        if ($resolvedCompiler -and $resolvedCompiler.Source) {
+            $detectedCompilerPath = $resolvedCompiler.Source
         }
     }
     $compilerName = if ($detectedCompilerPath) { [IO.Path]::GetFileName($detectedCompilerPath) } else { '' }
@@ -158,16 +196,16 @@ if (-not $nativeCompiler) {
     if (-not $compilerCommand) { throw 'MSVC cl.exe is not on PATH. Pass -Compiler with its exact file and the required -IncludeDirectories/-LibraryDirectories, or select -UseCMake.' }
     $nativeCompiler = $compilerCommand.Source
 }
-$nativeBuildPath = [System.IO.Path]::GetFullPath($BuildDirectory)
-$nativeOutputPath = [System.IO.Path]::GetFullPath($OutputDirectory)
+$nativeBuildPath = Resolve-ProviderPath $BuildDirectory
+$nativeOutputPath = Resolve-ProviderPath $OutputDirectory
 New-Item -ItemType Directory -Force -Path $nativeBuildPath, $nativeOutputPath | Out-Null
 $objectDirectory = $nativeBuildPath + [System.IO.Path]::DirectorySeparatorChar
 $compileArguments = @('/nologo', '/LD', '/MT', '/O2', '/fp:precise', '/W4', '/TC', '/std:c11',
     "/Fo$objectDirectory", "/Fe$(Join-Path $nativeOutputPath 'mmd_mikktspace.dll')")
-foreach ($includeDirectory in $IncludeDirectories) { $compileArguments += "/I$([System.IO.Path]::GetFullPath($includeDirectory))" }
+foreach ($includeDirectory in $IncludeDirectories) { $compileArguments += "/I$(Resolve-ProviderPath $includeDirectory)" }
 $compileArguments += @((Join-Path $PSScriptRoot 'mmd_mikktspace.c'), (Join-Path $PSScriptRoot 'upstream/mikktspace.c'),
     '/link', '/INCREMENTAL:NO', "/IMPLIB:$(Join-Path $nativeBuildPath 'mmd_mikktspace.lib')", "/PDB:$(Join-Path $nativeBuildPath 'mmd_mikktspace.pdb')")
-foreach ($libraryDirectory in $LibraryDirectories) { $compileArguments += "/LIBPATH:$([System.IO.Path]::GetFullPath($libraryDirectory))" }
+foreach ($libraryDirectory in $LibraryDirectories) { $compileArguments += "/LIBPATH:$(Resolve-ProviderPath $libraryDirectory)" }
 & $nativeCompiler @compileArguments
 if ($LASTEXITCODE -ne 0) { throw 'MikkTSpace direct MSVC native build failed.' }
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'LICENSE.MikkTSpace.txt') -Destination $nativeOutputPath

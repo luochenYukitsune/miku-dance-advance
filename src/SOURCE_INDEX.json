@@ -1,6 +1,6 @@
 ﻿{
     "schemaVersion":  1,
-    "generatedAtUtc":  "2026-12-17T08:02:12.0527463Z",
+    "generatedAtUtc":  "2026-12-17T08:07:37.8862577Z",
     "repositoryRoot":  ".",
     "productModules":  [
                            "MMD核心",
@@ -26233,8 +26233,8 @@
                                 "project":  "Yukiori.Rendering.D3D12",
                                 "role":  "optional-native-runtime",
                                 "productModule":  "现代渲染引擎",
-                                "bytes":  9494,
-                                "sha256":  "76cbee0b33a206240006c5b9aec520ed009a99912ac4e6896303b28630d87291",
+                                "bytes":  12326,
+                                "sha256":  "89e9db4c94e9da20d20287d642857000e55cee164ee55a464bd9e80c84bfc694",
                                 "relatedProductModules":  [
                                                               "视图模块"
                                                           ],
@@ -26361,8 +26361,8 @@
                                 "project":  "Yukiori.Physics.Bullet",
                                 "role":  "product-support",
                                 "productModule":  "MMD核心",
-                                "bytes":  31651,
-                                "sha256":  "5ff8403e8ffcdc4cda379c7c2355cf26028f85be9cdf83f9d2a6d4ac3b4d819a"
+                                "bytes":  31873,
+                                "sha256":  "b1aafefcd53764e756d70ada3af27ec531935523f159fe2b37b701641fbe50c2"
                             },
                             {
                                 "path":  "scripts/distribution-notices.ps1",

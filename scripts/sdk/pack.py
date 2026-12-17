@@ -108,7 +108,7 @@ def validate_release_options(options):
     require(bool(description), "--description must not be empty")
     require(LOCAL_ONLY_DESCRIPTION.lower() not in description.lower(),
             "release mode description must not reference Local-verification-only")
-    commit = options.commit.strip().lower() if options.commit else resolve_git_commit(REPO)
+    commit = options.commit.strip().lower() if options.commit is not None else resolve_git_commit(REPO)
     require(bool(SHA40_RE.match(commit)), "invalid --commit (expected 40-character hex SHA)")
     return dict(version=options.version, description=description, commit=commit)
 
@@ -138,7 +138,14 @@ def read_nuspec_metadata(archive):
         node = metadata.find(ns + tag)
         return node.text.strip() if node is not None and node.text else ""
 
-    return dict(id=field("id"), version=field("version"), description=field("description"))
+    repo_node = metadata.find(ns + "repository")
+    repo_commit = (repo_node.attrib.get("commit") or "").strip().lower() if repo_node is not None else ""
+    return dict(
+        id=field("id"),
+        version=field("version"),
+        description=field("description"),
+        repositoryCommit=repo_commit,
+    )
 
 
 def assert_no_host_paths(text, forbidden_roots=()):
@@ -235,6 +242,7 @@ def produce(tool, projects, feed, *, release_cfg=None):
                 meta = read_nuspec_metadata(archive)
                 require(meta["version"] == release_cfg["version"], f"{name} nuspec version mismatch")
                 require(meta["description"] == release_cfg["description"], f"{name} nuspec description mismatch")
+                require(meta["repositoryCommit"] == release_cfg["commit"], f"{name} nuspec repository commit mismatch")
                 require(LOCAL_ONLY_DESCRIPTION.lower() not in meta["description"].lower(),
                         f"{name} release package carries local-only description")
             notices = package_notices(archive, name)
