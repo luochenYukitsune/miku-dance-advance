@@ -31,7 +31,7 @@ public sealed class YukioriThreeEBoundaryTests
 
     private static readonly string[] TimelineFiles =
     [
-        "SceneMotionSession.cs",
+        "SceneAnimationSession.SceneTracks.cs",
         "VmdSceneTracks.cs",
         "SceneMediaClock.cs",
         "PmmProjectPlayback.cs",
@@ -82,7 +82,7 @@ public sealed class YukioriThreeEBoundaryTests
 
     private static readonly string[] TimelineIdentifiers =
     [
-        "SceneMotionSession",
+        "BindSceneMotion",
         "VmdSceneTracks",
         "SceneMediaClock",
         "PmmProjectPlayback",

@@ -17,13 +17,21 @@ public sealed partial class SceneAnimationSession
         get { RequireAlive(); return pmmControls?.CameraParentAt(CurrentFrame); }
     }
 
-    /// <summary>Latest solved bone transform including object placement. Does not seek, advance, or reset physics.</summary>
+    /// <summary>Latest solved camera-parent bone transform including object placement. Does not advance time or
+    /// step physics; throws if <see cref="IsFaulted"/> is true. If <see cref="HasPendingPreviewLeaves"/> is true,
+    /// completes pending preview leaves and publishes the updated snapshot, which may throw deferred sampling
+    /// exceptions and set <see cref="IsFaulted"/>. Call <see cref="FlushPendingPreviewLeaves"/> first for explicit
+    /// completion timing or cancellation.</summary>
     public Matrix4x4? CameraParentTransform
     {
         get { RequireHealthy(); return CameraPose is { } pose ? ResolveCameraParentTransform(pose) : null; }
     }
 
-    /// <summary>Resolves an explicit saved/draft parent against the current already solved actor poses.</summary>
+    /// <summary>Resolves an explicit saved/draft camera parent against the latest solved actor poses. Does not
+    /// advance time or step physics; throws if <see cref="IsFaulted"/> is true. If
+    /// <see cref="HasPendingPreviewLeaves"/> is true, completes pending preview leaves and publishes the updated
+    /// snapshot, which may throw deferred sampling exceptions and set <see cref="IsFaulted"/>. Call
+    /// <see cref="FlushPendingPreviewLeaves"/> first for explicit completion timing or cancellation.</summary>
     public Matrix4x4? ResolveCameraParentTransform(PmmCameraPose pose)
     {
         RequireHealthy();
@@ -38,6 +46,12 @@ public sealed partial class SceneAnimationSession
         return AffineProduct(worlds[parent.BoneIndex] * entry.Object.World);
     }
 
-    /// <summary>Effective world camera; authored CameraPose remains parent-local for editing and persistence.</summary>
+    /// <summary>Effective world camera; authored <see cref="CameraPose"/> remains parent-local for editing and
+    /// persistence. Does not advance time. Short-circuits to <c>null</c> without completing preview leaves when
+    /// <see cref="CameraPose"/> is <c>null</c>; otherwise queries <see cref="CameraParentTransform"/>, which throws
+    /// if <see cref="IsFaulted"/> is true and completes pending preview leaves (publishing the updated snapshot and
+    /// possibly throwing deferred sampling exceptions that set <see cref="IsFaulted"/>) when
+    /// <see cref="HasPendingPreviewLeaves"/> is true. Call <see cref="FlushPendingPreviewLeaves"/> first for explicit
+    /// completion timing or cancellation.</summary>
     public SceneCamera? Camera => CameraPose?.CreateCamera(CameraParentTransform);
 }
