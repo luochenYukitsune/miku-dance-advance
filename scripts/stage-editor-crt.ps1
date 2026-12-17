@@ -19,7 +19,7 @@ param(
     [Parameter(Mandatory = $true)][string]$PublishDirectory,
     [Parameter(Mandatory = $true)][string]$RedistArchivePath,
     [Parameter(Mandatory = $true)][string]$LicensePath,
-    [ValidateSet('fsr', 'xess', 'dlss')][string[]]$Providers = @('fsr', 'xess', 'dlss')
+    [ValidateSet('fsr', 'xess')][string[]]$Providers = @('fsr', 'xess')
 )
 
 Set-StrictMode -Version Latest

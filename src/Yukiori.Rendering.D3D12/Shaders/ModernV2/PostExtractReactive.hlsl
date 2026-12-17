@@ -7,7 +7,7 @@
 #include "Common.hlsli"
 
 // Extracts explicit Reactive Mask (SemanticMask.b -> R8_UNorm) and typed DeviceDepth (R32_Float)
-// for zero-re-rasterization Linear HDR TAA / FSR2 / XeSS / DLSS consumption.
+// for zero-re-rasterization Linear HDR TAA / FSR2 / XeSS consumption.
 
 cbuffer PostCB : register(b2, space0)
 {

@@ -44,7 +44,6 @@ internal static class EditorTestHost
 
         // Do not let the renderer fall back to Windows known folders in a test worker.
         Environment.SetEnvironmentVariable("MMD_DXC_CACHE", Path.Combine(directory, "Dxc"));
-        Environment.SetEnvironmentVariable("MMD_DLSS_LOG_DIRECTORY", Path.Combine(directory, "Logs", "Dlss"));
     }
 
     internal static string ValidateCache(string? cacheRoot, string? workspace, string location, string assemblyName)

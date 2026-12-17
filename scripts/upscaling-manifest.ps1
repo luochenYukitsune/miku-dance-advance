@@ -4,38 +4,9 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-# One argument list for compilation and the portable record. In the record, paths
-# are relative to the repository, a staged SDK and a separate output directory.
-function Get-DlssArguments([string]$Sdk, [string]$Source, [string]$OutputDirectory) {
-    '/nologo', '/LD', '/MD', '/O2', '/EHsc', '/std:c++17', "/I$Sdk", $Source,
-    "/Fo$OutputDirectory/mmd_dlss.obj", '/link', "/OUT:$OutputDirectory/mmd_dlss.dll",
-    "/IMPLIB:$OutputDirectory/mmd_dlss.lib", "$Sdk/nvsdk_ngx_d.lib",
-    'advapi32.lib', 'user32.lib', 'shell32.lib', 'ole32.lib', 'version.lib', 'wintrust.lib', 'crypt32.lib'
-}
-
 function Get-UpscalingProviders {
     $pin = Get-Content -LiteralPath (Join-Path $PSScriptRoot '../tools/upscaling/manifest.json') -Raw -Encoding UTF8 | ConvertFrom-Json
     return $pin.providers
-}
-
-function New-DlssBuildRecord([string]$Dll, [string]$Compiler) {
-    $sdk = (Get-UpscalingProviders).dlss
-    $library = @($sdk.files | Where-Object { $_.role -eq 'sdk' -and $_.path -eq 'nvsdk_ngx_d.lib' })
-    if ($library.Count -ne 1) { throw 'Missing or ambiguous DLSS library pin.' }
-    $source = 'native/Mmd.Modern.Dlss/mmd_dlss.cpp'
-    $name = [IO.Path]::GetFileName($Compiler)
-    if ($name -notmatch '^[a-z0-9_+-][a-z0-9_.+-]*$') { throw 'Invalid compiler name.' }
-    [ordered]@{
-        source = $source
-        sourceSha256 = (Get-FileHash -LiteralPath (Join-Path $PSScriptRoot "../$source") -Algorithm SHA256).Hash.ToLowerInvariant()
-        sdkLibrary = 'sdk/dlss/nvsdk_ngx_d.lib'
-        sdkLibrarySha256 = $library[0].sha256
-        sdkCommit = $sdk.commit
-        compiler = $name
-        arguments = @(Get-DlssArguments 'sdk/dlss' $source 'out')
-        output = 'out/mmd_dlss.dll'
-        sha256 = (Get-FileHash -LiteralPath $Dll -Algorithm SHA256).Hash.ToLowerInvariant()
-    }
 }
 
 function Get-UpscalingFiles([string]$Directory) {
@@ -52,22 +23,26 @@ function Get-UpscalingFiles([string]$Directory) {
     }
 }
 
-function Assert-DlssBuildRecord([string]$Root) {
-    $receipt = Join-Path $Root 'licenses/dlss/mmd_dlss-build-manifest.json'
-    if (-not (Test-Path -LiteralPath $receipt -PathType Leaf)) { throw 'Missing DLSS build record.' }
-    $record = Get-Content -LiteralPath $receipt -Raw -Encoding UTF8 | ConvertFrom-Json
-    $canonical = New-DlssBuildRecord (Join-Path $Root 'dlss/mmd_dlss.dll') $record.compiler
-    # Match the whole portable recipe, including paths embedded in argument switches.
-    if (($record | ConvertTo-Json -Depth 5 -Compress) -cne ($canonical | ConvertTo-Json -Depth 5 -Compress)) {
-        throw 'DLSS build record differs from the portable recipe or pinned hashes.'
-    }
-}
-
 function Assert-UpscalingProviderFiles([string]$Root, $Providers, [hashtable]$Actual) {
     $pins = Get-UpscalingProviders
     foreach ($provider in $Providers) {
         if ($provider -isnot [string] -or -not $pins.PSObject.Properties[$provider]) {
             throw "Unknown upscaling provider: $provider"
+        }
+    }
+
+    # Reject any unlisted or retired provider directory (runtime or notices), even if empty.
+    foreach ($dir in Get-ChildItem -LiteralPath $Root -Directory -ErrorAction SilentlyContinue) {
+        if ($dir.Name -ne 'licenses' -and $Providers -notcontains $dir.Name) {
+            throw "Unlisted upscaling provider: $($dir.Name)"
+        }
+    }
+    $licensesRoot = Join-Path $Root 'licenses'
+    if (Test-Path -LiteralPath $licensesRoot -PathType Container) {
+        foreach ($dir in Get-ChildItem -LiteralPath $licensesRoot -Directory -ErrorAction SilentlyContinue) {
+            if ($dir.Name -ne 'vc-runtime' -and $Providers -notcontains $dir.Name) {
+                throw "Unlisted upscaling provider: $($dir.Name)"
+            }
         }
     }
 
@@ -117,8 +92,6 @@ function Assert-UpscalingManifest([string]$Directory, $Index) {
         $expected.Remove($row.path)
     }
     if ($expected.Count) { throw 'Unlisted upscaling files.' }
-
-    if ($Index.providers -contains 'dlss') { Assert-DlssBuildRecord $root }
 }
 
 function Write-UpscalingManifest([string]$Directory, [string[]]$Providers) {

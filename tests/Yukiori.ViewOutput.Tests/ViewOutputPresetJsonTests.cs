@@ -72,9 +72,9 @@ public sealed class ViewOutputPresetJsonTests
             Upscaling: new() { Mode = ViewUpscalingMode.Fsr1, QualityPreset = ViewFsr1QualityPreset.UltraQuality,
                 EnableRcas = false, RcasSharpness = 1.75f }));
         var export = new ViewExportPreset(3840, 2160, new(30000, 1001), new(Antialiasing: FrameAntialiasing.Off,
-            SpatialSamples: 1, TemporalUpscaling: new() { Mode = ViewTemporalUpscalingMode.Dlss,
+            SpatialSamples: 1, TemporalUpscaling: new() { Mode = ViewTemporalUpscalingMode.XeSs,
                 QualityPreset = ViewTemporalQualityPreset.Balanced, XeSsQuality = ViewXeSsQuality.UltraQualityPlus,
-                DlssQuality = ViewDlssQuality.Quality, FrameTimeMilliseconds = 47.5f }));
+                FrameTimeMilliseconds = 47.5f }));
         var copy = RoundTrip(new("video", "Video", preview, export));
         Assert.Equal(preview, copy.Preview); Assert.Equal(export, copy.Export);
         var request = copy.Export.CreateRequest(45, 90, 30);
@@ -89,12 +89,10 @@ public sealed class ViewOutputPresetJsonTests
 
     [Theory]
     [InlineData(ViewTemporalUpscalingMode.Fsr)] [InlineData(ViewTemporalUpscalingMode.XeSs)]
-    [InlineData(ViewTemporalUpscalingMode.Dlss)]
     public void EveryTemporalProviderRetainsItsOwnNondefaultSettings(ViewTemporalUpscalingMode mode)
     {
         var options = new ViewTemporalUpscalingOptions { Mode = mode, QualityPreset = ViewTemporalQualityPreset.Performance,
-            XeSsQuality = ViewXeSsQuality.UltraQuality, DlssQuality = ViewDlssQuality.UltraPerformance,
-            FrameTimeMilliseconds = 12.5f };
+            XeSsQuality = ViewXeSsQuality.UltraQuality, FrameTimeMilliseconds = 12.5f };
         var copy = RoundTrip(new("temporal", "Temporal", new(1280, 720, new(TemporalUpscaling: options)),
             new(1920, 1080, new(24))));
         Assert.Equal(options, copy.Preview.Quality!.TemporalUpscaling);
@@ -263,6 +261,150 @@ public sealed class ViewOutputPresetJsonTests
         Assert.Throws<ArgumentOutOfRangeException>(() => new ViewOutputPresetDefinition("id", "Name", new(1, 1), new(1, 1, new(30), new(SmaaQuality: (SmaaQuality)99))));
         Assert.Throws<NotSupportedException>(() => new ViewOutputPresetDefinition("id", "Name", new(1, 1,
             new(Antialiasing: FrameAntialiasing.Smaa1X, TemporalUpscaling: new() { Mode = ViewTemporalUpscalingMode.Fsr })), new(1, 1, new(30))));
+    }
+
+    [Theory]
+    [InlineData("\"Dlss\"", "Performance")]
+    [InlineData("\"Dlss\"", "Balanced")]
+    [InlineData("\"Dlss\"", "Quality")]
+    [InlineData("\"Dlss\"", "UltraPerformance")]
+    [InlineData("\"Dlss\"", "UltraQuality")]
+    [InlineData("\"Dlss\"", "NativeAa")]
+    [InlineData("3", "Quality")]
+    [InlineData("3", "NativeAa")]
+    public void LegacyRetiredDlssModeAndQualityDeserializeCleanlyAndPreserveAllOtherFields(string legacyModeJson, string legacyDlssQuality)
+    {
+        var baseline = new ViewOutputPresetDefinition(
+            "legacy.temporal",
+            "Legacy Temporal",
+            new ViewRenderRequest(1280, 720, new ViewQualityOptions(
+                Gi: new RayGiOptions(LightingMode.SoftwareRayTracing, Strength: 2.5f),
+                Antialiasing: FrameAntialiasing.Off,
+                SpatialSamples: 1,
+                TemporalUpscaling: new()
+                {
+                    Mode = ViewTemporalUpscalingMode.Off,
+                    QualityPreset = ViewTemporalQualityPreset.Balanced,
+                    XeSsQuality = ViewXeSsQuality.UltraQuality,
+                    FrameTimeMilliseconds = 16.5f
+                })
+            {
+                Shadow = new ViewShadowOptions(4096),
+                ModernV2 = ViewModernV2Options.Default with { ExposureEv = -0.35f },
+                Bloom = new BloomOptions(Enabled: true, Threshold: 1.2f, Intensity: 0.4f, Scatter: 0.7f),
+            }),
+            new ViewExportPreset(1920, 1080, new(60), new ViewQualityOptions(
+                Antialiasing: FrameAntialiasing.Off,
+                SpatialSamples: 1,
+                TemporalUpscaling: new()
+                {
+                    Mode = ViewTemporalUpscalingMode.Off,
+                    QualityPreset = ViewTemporalQualityPreset.Performance,
+                    XeSsQuality = ViewXeSsQuality.Balanced,
+                    FrameTimeMilliseconds = 33.3f
+                })));
+
+        var root = JsonNode.Parse(ViewOutputPresetJson.Serialize(baseline))!.AsObject();
+        foreach (string section in new[] { "preview", "export" })
+        {
+            var temporal = root[section]!["quality"]!["temporalUpscaling"]!.AsObject();
+            temporal["mode"] = JsonNode.Parse(legacyModeJson);
+            temporal["dlssQuality"] = legacyDlssQuality;
+        }
+
+        var migrated = ViewOutputPresetJson.Deserialize(Encoding.UTF8.GetBytes(root.ToJsonString()), out var migration);
+        Assert.Equal(ViewTemporalUpscalingMode.Off, migrated.Preview.EffectiveQuality.EffectiveTemporalUpscaling.Mode);
+        Assert.Equal(ViewTemporalUpscalingMode.Off, migrated.Export.Quality!.EffectiveTemporalUpscaling.Mode);
+        Assert.True(migration.RetiredDlssInPreview);
+        Assert.True(migration.RetiredDlssInExport);
+        Assert.True(migration.HasRetiredDlss);
+        Assert.True(migration.StrippedLegacyDlssFields);
+        Assert.Equal(legacyDlssQuality, migration.LegacyPreviewDlssQuality);
+        Assert.Equal(legacyDlssQuality, migration.LegacyExportDlssQuality);
+        Assert.Equal(ViewTemporalQualityPreset.Balanced, migrated.Preview.EffectiveQuality.EffectiveTemporalUpscaling.QualityPreset);
+        Assert.Equal(ViewXeSsQuality.UltraQuality, migrated.Preview.EffectiveQuality.EffectiveTemporalUpscaling.XeSsQuality);
+        Assert.Equal(2.5f, migrated.Preview.EffectiveQuality.EffectiveGi.Strength);
+        Assert.Equal(4096, migrated.Preview.EffectiveQuality.EffectiveShadow.Resolution);
+        Assert.Equal(-0.35f, migrated.Preview.EffectiveQuality.EffectiveModernV2.ExposureEv);
+        Assert.True(migrated.Preview.EffectiveQuality.EffectiveBloom.Enabled);
+
+        byte[] reserialized = ViewOutputPresetJson.Serialize(migrated);
+        string text = Encoding.UTF8.GetString(reserialized);
+        Assert.DoesNotContain("Dlss", text, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("dlssQuality", text, StringComparison.Ordinal);
+
+        var roundTripped = ViewOutputPresetJson.Deserialize(reserialized, out var secondMigration);
+        Assert.Equal(ViewOutputPresetMigrationInfo.None, secondMigration);
+        Assert.Equal(reserialized, ViewOutputPresetJson.Serialize(roundTripped));
+    }
+
+    [Theory]
+    [InlineData(ViewTemporalUpscalingMode.Off)]
+    [InlineData(ViewTemporalUpscalingMode.Fsr)]
+    [InlineData(ViewTemporalUpscalingMode.XeSs)]
+    public void NonDlssLegacyPresetsWithResidualDlssQualityFieldPreserveModeAndStripLegacyField(ViewTemporalUpscalingMode mode)
+    {
+        var baseline = new ViewOutputPresetDefinition(
+            "legacy.non-dlss",
+            "Legacy Non-DLSS",
+            new ViewRenderRequest(1280, 720, new ViewQualityOptions(
+                Antialiasing: FrameAntialiasing.Off,
+                SpatialSamples: 1,
+                TemporalUpscaling: new()
+                {
+                    Mode = mode,
+                    QualityPreset = ViewTemporalQualityPreset.Quality,
+                    XeSsQuality = ViewXeSsQuality.UltraQualityPlus,
+                })),
+            new ViewExportPreset(1920, 1080, new(30)));
+
+        var root = JsonNode.Parse(ViewOutputPresetJson.Serialize(baseline))!.AsObject();
+        root["preview"]!["quality"]!["temporalUpscaling"]!.AsObject()["dlssQuality"] = "NativeAa";
+
+        var migrated = ViewOutputPresetJson.Deserialize(Encoding.UTF8.GetBytes(root.ToJsonString()), out var migration);
+        Assert.Equal(mode, migrated.Preview.EffectiveQuality.EffectiveTemporalUpscaling.Mode);
+        Assert.Equal(ViewTemporalQualityPreset.Quality, migrated.Preview.EffectiveQuality.EffectiveTemporalUpscaling.QualityPreset);
+        Assert.Equal(ViewXeSsQuality.UltraQualityPlus, migrated.Preview.EffectiveQuality.EffectiveTemporalUpscaling.XeSsQuality);
+        Assert.False(migration.HasRetiredDlss);
+        Assert.False(migration.RetiredDlssInPreview);
+        Assert.False(migration.RetiredDlssInExport);
+        Assert.True(migration.StrippedLegacyDlssFields);
+        Assert.Equal("NativeAa", migration.LegacyPreviewDlssQuality);
+
+        string reserialized = Encoding.UTF8.GetString(ViewOutputPresetJson.Serialize(migrated));
+        Assert.DoesNotContain("dlssQuality", reserialized, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("3")]
+    [InlineData("true")]
+    [InlineData("null")]
+    [InlineData("{}")]
+    [InlineData("\"quality\"")]
+    [InlineData("\"Super\"")]
+    public void LegacyDlssQualityRejectsMalformedValues(string badDlssQualityJson)
+    {
+        var root = RichJson();
+        root["preview"]!["quality"]!["temporalUpscaling"]!.AsObject()["dlssQuality"] = JsonNode.Parse(badDlssQualityJson);
+        Assert.Throws<InvalidDataException>(() => Read(root));
+    }
+
+    [Theory]
+    [InlineData("\"dlss\"")]
+    [InlineData("\"DLSS\"")]
+    [InlineData("0")]
+    [InlineData("1")]
+    [InlineData("2")]
+    [InlineData("4")]
+    [InlineData("99")]
+    public void LegacyTemporalModeRejectsNonExactStringsAndUnsupportedNumbers(string badModeJson)
+    {
+        var root = RichJson();
+        root["preview"]!["quality"]!["temporalUpscaling"]!.AsObject()["mode"] = JsonNode.Parse(badModeJson);
+        Assert.Throws<InvalidDataException>(() => Read(root));
+
+        root["preview"]!["quality"]!["temporalUpscaling"]!.AsObject()["dlssQuality"] = "Quality";
+        Assert.Throws<InvalidDataException>(() => Read(root));
     }
 
     private static ViewOutputPresetDefinition RoundTrip(ViewOutputPresetDefinition source) =>

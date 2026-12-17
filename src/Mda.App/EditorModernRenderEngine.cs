@@ -489,7 +489,6 @@ internal sealed class EditorModernRenderEngine : IEditorRenderEngine
         public IEditorViewportRenderer CreatePreview(nint window, ViewRenderRequest request)
             => new EditorViewportRenderer(D3D12ViewRendererHost.CreateRealtimeRenderer(window, request,
                 fsrLoaderPath: paths.FsrLoaderPath, xessLibraryPath: paths.XessLibraryPath,
-                dlssBridgePath: paths.DlssBridgePath, dlssSdkDirectory: paths.DlssSdkDirectory,
                 styleCatalog: styleCatalog, characterMaterials: characterMaterials,
                 pluginBindings: pluginBindings, outlineWidths: outlineWidths,
                 styleGlobalParameters: styleGlobalParameters,
@@ -504,7 +503,6 @@ internal sealed class EditorModernRenderEngine : IEditorRenderEngine
         public IViewRenderer CreateCapture(ViewRenderRequest request, Vector4 background)
             => new OutputRenderer(D3D12ViewRendererHost.CreateCaptureRenderer(request,
                 fsrLoaderPath: paths.FsrLoaderPath, xessLibraryPath: paths.XessLibraryPath,
-                dlssBridgePath: paths.DlssBridgePath, dlssSdkDirectory: paths.DlssSdkDirectory,
                 styleCatalog: styleCatalog, characterMaterials: characterMaterials,
                 pluginBindings: pluginBindings, outlineWidths: outlineWidths,
                 styleGlobalParameters: styleGlobalParameters,

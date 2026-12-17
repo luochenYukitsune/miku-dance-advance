@@ -161,13 +161,97 @@ public sealed record EditorPreferences
     };
 
     public static ViewQualityOptions LoadPreviewQuality(string? path = null)
+        => LoadPreviewQuality(out _, path);
+
+    public static ViewQualityOptions LoadPreviewQuality(out ViewOutputPresetMigrationInfo migration, string? path = null)
     {
+        migration = ViewOutputPresetMigrationInfo.None;
         try
         {
             var bytes = ReadBounded(path ?? Path.Combine(DirectoryPath, "editor-preview.json"));
-            return bytes is null ? DefaultPreviewQuality : ViewOutputPresetJson.Deserialize(bytes).Preview.EffectiveQuality;
+            if (bytes is null) return DefaultPreviewQuality;
+            var preset = ViewOutputPresetJson.Deserialize(bytes, out migration);
+            return preset.Preview.EffectiveQuality;
         }
-        catch (Exception error) when (IsStorageFailure(error)) { return DefaultPreviewQuality; }
+        catch (Exception error) when (IsStorageFailure(error))
+        {
+            migration = ViewOutputPresetMigrationInfo.None;
+            return DefaultPreviewQuality;
+        }
+    }
+
+    /// <summary>Smooth capability-aware fallback (FSR -> XeSS -> Off) for legacy preview configs that used retired DLSS.</summary>
+    public static ViewQualityOptions ResolveRetiredDlssFallback(
+        ViewQualityOptions quality,
+        ViewOutputPresetMigrationInfo migration,
+        EditorPreviewCapabilities? capabilities,
+        out ViewTemporalUpscalingMode resolvedMode)
+    {
+        ArgumentNullException.ThrowIfNull(quality);
+        ArgumentNullException.ThrowIfNull(migration);
+        var temporal = quality.EffectiveTemporalUpscaling;
+        resolvedMode = temporal.Mode;
+        if (!migration.RetiredDlssInPreview
+            || quality.PipelineMode == RenderPipelineMode.PathTracing
+            || temporal.Mode != ViewTemporalUpscalingMode.Off)
+            return quality;
+
+        if (capabilities is null)
+            return quality;
+
+        if (capabilities.FsrAvailable)
+        {
+            var preset = migration.LegacyPreviewDlssQuality switch
+            {
+                "NativeAa" => ViewTemporalQualityPreset.NativeAa,
+                "UltraQuality" or "Quality" => ViewTemporalQualityPreset.Quality,
+                "Balanced" => ViewTemporalQualityPreset.Balanced,
+                "Performance" => ViewTemporalQualityPreset.Performance,
+                "UltraPerformance" => ViewTemporalQualityPreset.UltraPerformance,
+                _ => ViewTemporalQualityPreset.Quality,
+            };
+            resolvedMode = ViewTemporalUpscalingMode.Fsr;
+            return quality with
+            {
+                TemporalUpscaling = temporal with
+                {
+                    Mode = ViewTemporalUpscalingMode.Fsr,
+                    QualityPreset = preset,
+                }
+            };
+        }
+
+        if (capabilities.XeSsAvailable && capabilities.XeSs is { SupportedQualities.Count: > 0 } xess)
+        {
+            var desired = migration.LegacyPreviewDlssQuality switch
+            {
+                "NativeAa" => ViewXeSsQuality.NativeAa,
+                "UltraQuality" => ViewXeSsQuality.UltraQuality,
+                "Quality" => ViewXeSsQuality.Quality,
+                "Balanced" => ViewXeSsQuality.Balanced,
+                "Performance" => ViewXeSsQuality.Performance,
+                "UltraPerformance" => ViewXeSsQuality.UltraPerformance,
+                _ => ViewXeSsQuality.Quality,
+            };
+            ViewXeSsQuality chosen = xess.SupportedQualities.Contains((int)desired)
+                ? desired
+                : xess.SupportedQualities.Contains((int)ViewXeSsQuality.Quality)
+                    ? ViewXeSsQuality.Quality
+                    : xess.SupportedQualities.Contains((int)ViewXeSsQuality.NativeAa)
+                        ? ViewXeSsQuality.NativeAa
+                        : (ViewXeSsQuality)xess.SupportedQualities[0];
+            resolvedMode = ViewTemporalUpscalingMode.XeSs;
+            return quality with
+            {
+                TemporalUpscaling = temporal with
+                {
+                    Mode = ViewTemporalUpscalingMode.XeSs,
+                    XeSsQuality = chosen,
+                }
+            };
+        }
+
+        return quality;
     }
 
     public static void SavePreviewQuality(ViewQualityOptions quality, string? path = null)

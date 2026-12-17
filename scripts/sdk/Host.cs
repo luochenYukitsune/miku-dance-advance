@@ -33,7 +33,7 @@ internal static class Host
             throw new PlatformNotSupportedException("Requires Windows x64 and .NET 10.");
         var prefix = Path.GetFullPath(cache) + Path.DirectorySeparatorChar;
         foreach (var key in new[] { "TEMP", "TMP", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "DOTNET_CLI_HOME",
-                                    "NUGET_PACKAGES", "MMD_DXC_CACHE", "MMD_DLSS_LOG_DIRECTORY" })
+                                    "NUGET_PACKAGES", "MMD_DXC_CACHE" })
         {
             var folder = Environment.GetEnvironmentVariable(key);
             if (folder != Path.Combine(prefix, key == "NUGET_PACKAGES" ? "packages" : key) || !Directory.Exists(folder))
@@ -72,7 +72,6 @@ internal static class Host
                 notices.Add(root + "third_party/fsr1/LICENSE.txt");
                 notices.Add(root + "third_party/fsr-api/LICENSE.md");
                 notices.Add(root + "third_party/xess-api/LICENSE.txt");
-                notices.Add(root + "third_party/dlss-api/LICENSE.txt");
             }
             foreach (var notice in notices)
             {

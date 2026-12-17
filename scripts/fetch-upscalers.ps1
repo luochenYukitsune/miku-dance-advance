@@ -7,17 +7,16 @@
 
 <#
 .SYNOPSIS
-下载固定版本的 FSR、XeSS、DLSS 运行库，以及编译 DLSS 桥接库所需的 NGX SDK。
+下载固定版本的 FSR、XeSS 运行库。
 .DESCRIPTION
 tools/upscaling/manifest.json 中的每个文件都来自厂商官方仓库的固定提交，SHA-256 一致才保留，不做任何修改。输出结构：
-  <Destination>/runtime/{fsr,xess,dlss}/...   应用目录 tools/upscaling 下的布局
-  <Destination>/licenses/{fsr,xess,dlss}/...  厂商许可证
-  <Destination>/sdk/dlss/            供 scripts/build-dlss.ps1 使用的 NGX 头文件和 nvsdk_ngx_d.lib
+  <Destination>/runtime/{fsr,xess}/...   应用目录 tools/upscaling 下的布局
+  <Destination>/licenses/{fsr,xess}/...  厂商许可证
 #>
 [CmdletBinding()]
 param(
     [Parameter(Mandatory = $true)][string]$Destination,
-    [ValidateSet('fsr', 'xess', 'dlss')][string[]]$Providers = @('fsr', 'xess', 'dlss')
+    [ValidateSet('fsr', 'xess')][string[]]$Providers = @('fsr', 'xess')
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -36,7 +35,6 @@ foreach ($provider in $Providers) {
         $folder = switch ($file.role) {
             'runtime' { "runtime/$provider" }
             'license' { "licenses/$provider" }
-            'sdk' { "sdk/$provider" }
             default { throw "未知的文件类型：$($file.role)" }
         }
         $target = Join-Path $root (Join-Path $folder $file.path)

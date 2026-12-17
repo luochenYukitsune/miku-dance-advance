@@ -25,7 +25,7 @@ internal static class EditorPublishedRuntimeProbe
 {
     private const int Width = 640, Height = 480;
     private static readonly string[] CrtNames = ["msvcp140.dll", "vcruntime140.dll", "vcruntime140_1.dll"];
-    private static readonly string[] Variables = ["MMD_FSR_LOADER_PATH", "MMD_XESS_RUNTIME_PATH", "MMD_DLSS_BRIDGE_PATH", "MMD_DLSS_SDK_DIRECTORY"];
+    private static readonly string[] Variables = ["MMD_FSR_LOADER_PATH", "MMD_XESS_RUNTIME_PATH"];
     private static readonly List<object> Cases = [];
     private static readonly List<string> Checks = [];
     private static readonly JsonSerializerOptions Json = new() { WriteIndented = true, IncludeFields = true, Converters = { new JsonStringEnumConverter() } };
@@ -102,10 +102,8 @@ internal static class EditorPublishedRuntimeProbe
 
         Check(paths.FsrLoaderPath, "fsr", "amd_fidelityfx_loader_dx12.dll");
         Check(paths.XessLibraryPath, "xess", "libxess.dll");
-        Check(paths.DlssBridgePath, "dlss", "mmd_dlss.dll");
-        Check(paths.DlssSdkDirectory, "dlss", "nvngx_dlss.dll", directory: true);
         Require(File.Exists(Path.Combine(root, "fsr", "amd_fidelityfx_upscaler_dx12.dll")), "FSR upscaler is beside its loader");
-        foreach (string provider in new[] { "fsr", "xess", "dlss" })
+        foreach (string provider in new[] { "fsr", "xess" })
             foreach (string crt in CrtNames)
                 Require(File.Exists(Path.Combine(root, provider, crt)), $"Published {provider} includes app-local {crt}");
     }
@@ -128,9 +126,6 @@ internal static class EditorPublishedRuntimeProbe
         foreach (var quality in plan.XeSs)
             await Capture("XeSs-" + quality, new() { Mode = ViewTemporalUpscalingMode.XeSs, XeSsQuality = quality }, paths, scene);
         if (!capabilities.XeSsAvailable) Cases.Add(new { name = "XeSs", skipped = true, reason = capabilities.XeSsUnavailableReason });
-        foreach (var quality in plan.Dlss)
-            await Capture("Dlss-" + quality, new() { Mode = ViewTemporalUpscalingMode.Dlss, DlssQuality = quality }, paths, scene);
-        if (!capabilities.DlssAvailable) Cases.Add(new { name = "Dlss", skipped = true, reason = capabilities.DlssUnavailableReason });
     }
 
     private static async Task Capture(string name, ViewTemporalUpscalingOptions temporal, EditorOptionalRuntimePaths paths, OriginalFrameScene scene)
@@ -139,7 +134,7 @@ internal static class EditorPublishedRuntimeProbe
         try
         {
             var quality = new ViewQualityOptions(Antialiasing: FrameAntialiasing.Off, SpatialSamples: 1, TemporalUpscaling: temporal);
-            await using var renderer = new D3D12ViewRenderer(new(Width, Height, quality), paths.FsrLoaderPath, paths.XessLibraryPath, paths.DlssBridgePath, paths.DlssSdkDirectory);
+            await using var renderer = new D3D12ViewRenderer(new(Width, Height, quality), paths.FsrLoaderPath, paths.XessLibraryPath);
             Require(!renderer.IsWarp, $"{name} executes on hardware");
             var plan = new OfflineFramePlan(Width, Height, new(30), 0, 1);
             var frames = new List<object>();
@@ -160,8 +155,7 @@ internal static class EditorPublishedRuntimeProbe
                     Require((int)executed.Mode == (int)temporal.Mode && executed.SubmittedFrames >= i + 1, $"{name} frame {i} executes selected provider");
                     Require(executed.ResetHistory == (i == 0), $"{name} frame {i} has expected temporal history");
                     bool nativeAa = temporal.Mode switch { ViewTemporalUpscalingMode.Fsr => temporal.QualityPreset == ViewTemporalQualityPreset.NativeAa,
-                        ViewTemporalUpscalingMode.XeSs => temporal.XeSsQuality == ViewXeSsQuality.NativeAa,
-                        _ => temporal.DlssQuality == ViewDlssQuality.NativeAa };
+                        _ => temporal.XeSsQuality == ViewXeSsQuality.NativeAa };
                     if (nativeAa) Require(executed.RenderWidth == Width && executed.RenderHeight == Height, $"{name} uses native input dimensions");
                 }
                 string file = Path.Combine(output, name + "-" + i + ".rgba");
@@ -169,8 +163,11 @@ internal static class EditorPublishedRuntimeProbe
                 frames.Add(new { index = i, rgba = Identity(file), coloredPixels = colored, statistics });
             }
             var modules = Modules();
+            Require(!modules.Any(m => Path.GetFileName(m.path).Equals("mmd_dlss.dll", StringComparison.OrdinalIgnoreCase)
+                || Path.GetFileName(m.path).StartsWith("nvngx", StringComparison.OrdinalIgnoreCase)),
+                $"{name} never loads retired DLSS/NGX modules");
             string? entry = temporal.Mode switch { ViewTemporalUpscalingMode.Fsr => paths.FsrLoaderPath,
-                ViewTemporalUpscalingMode.XeSs => paths.XessLibraryPath, ViewTemporalUpscalingMode.Dlss => paths.DlssBridgePath, _ => null };
+                ViewTemporalUpscalingMode.XeSs => paths.XessLibraryPath, _ => null };
             if (temporal.Mode != ViewTemporalUpscalingMode.Off)
             {
                 Require(entry is not null && modules.Any(m => m.path.Equals(entry, StringComparison.OrdinalIgnoreCase)), $"{name} loads the selected app-local entry DLL");

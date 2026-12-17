@@ -41,35 +41,29 @@ internal static class EditorOptionalRuntimeProbe
         var environment = new Dictionary<string, string?>(StringComparer.Ordinal);
         string? Read(string name) => environment.GetValueOrDefault(name);
         var missing = EditorOptionalRuntimePaths.Resolve(app, Read);
-        Require(missing.FsrLoaderPath is null && missing.XessLibraryPath is null
-            && missing.DlssBridgePath is null && missing.DlssSdkDirectory is null, "Absent optional SDKs remain unavailable");
+        Require(missing.FsrLoaderPath is null && missing.XessLibraryPath is null, "Absent optional SDKs remain unavailable");
         Require(missing.Failures.Count == 0, "An installation without optional SDKs has no invalid overrides");
 
         // Root files deliberately do not count: only the documented provider subdirectory is searched.
         Put(app, "amd_fidelityfx_loader_dx12.dll"); Put(app, "libxess.dll");
-        Put(app, "mmd_dlss.dll"); Put(app, "nvngx_dlss.dll");
         var rootOnly = EditorOptionalRuntimePaths.Resolve(app, Read);
-        Require(rootOnly.FsrLoaderPath is null && rootOnly.XessLibraryPath is null
-            && rootOnly.DlssBridgePath is null && rootOnly.DlssSdkDirectory is null, "No executable-root or recursive SDK fallback");
+        Require(rootOnly.FsrLoaderPath is null && rootOnly.XessLibraryPath is null, "No executable-root or recursive SDK fallback");
 
         string localFsr = Put(Path.Combine(app, "tools", "upscaling", "fsr"), "amd_fidelityfx_loader_dx12.dll");
         string localXess = Put(Path.Combine(app, "tools", "upscaling", "xess"), "libxess.dll");
-        string localDlss = Path.Combine(app, "tools", "upscaling", "dlss");
-        string localBridge = Put(localDlss, "mmd_dlss.dll"); Put(localDlss, "nvngx_dlss.dll");
+        // Retired DLSS directory must never affect FSR/XeSS resolution or report failures.
+        Put(Path.Combine(app, "tools", "upscaling", "dlss"), "nvngx_dlss.dll");
         var local = EditorOptionalRuntimePaths.Resolve(app, Read);
-        Require(local.FsrLoaderPath == localFsr && local.XessLibraryPath == localXess
-            && local.DlssBridgePath == localBridge && local.DlssSdkDirectory == localDlss, "Documented app-local SDK layout resolves absolute paths");
+        Require(local.FsrLoaderPath == localFsr && local.XessLibraryPath == localXess && local.Failures.Count == 0,
+            "Documented app-local SDK layout resolves absolute paths");
 
         string external = Path.Combine(root, "external");
         environment["MMD_FSR_LOADER_PATH"] = Put(external, "amd_fidelityfx_loader_dx12.dll");
         environment["MMD_XESS_RUNTIME_PATH"] = Put(external, "libxess.dll");
-        environment["MMD_DLSS_BRIDGE_PATH"] = Put(external, "mmd_dlss.dll");
-        Put(external, "nvngx_dlss.dll"); environment["MMD_DLSS_SDK_DIRECTORY"] = external;
         var overridden = EditorOptionalRuntimePaths.Resolve(app, Read);
         Require(overridden.FsrLoaderPath == environment["MMD_FSR_LOADER_PATH"]
-            && overridden.XessLibraryPath == environment["MMD_XESS_RUNTIME_PATH"]
-            && overridden.DlssBridgePath == environment["MMD_DLSS_BRIDGE_PATH"]
-            && overridden.DlssSdkDirectory == external, "Explicit installed components take priority over app-local SDKs");
+            && overridden.XessLibraryPath == environment["MMD_XESS_RUNTIME_PATH"],
+            "Explicit installed components take priority over app-local SDKs");
 
         foreach (string variable in environment.Keys.ToArray())
         {
@@ -84,7 +78,7 @@ internal static class EditorOptionalRuntimeProbe
             environment[variable] = original;
         }
 
-        foreach (string variable in new[] { "MMD_FSR_LOADER_PATH", "MMD_XESS_RUNTIME_PATH", "MMD_DLSS_BRIDGE_PATH" })
+        foreach (string variable in new[] { "MMD_FSR_LOADER_PATH", "MMD_XESS_RUNTIME_PATH" })
         {
             string? original = environment[variable];
             environment[variable] = Put(external, "renamed.dll");
@@ -92,11 +86,6 @@ internal static class EditorOptionalRuntimeProbe
             Require(Selected(rejected, variable) is null && rejected.Failures.ContainsKey(variable), $"Exact SDK filename required by {variable}");
             environment[variable] = original;
         }
-        string incomplete = Path.Combine(root, "incomplete-dlss"); Directory.CreateDirectory(incomplete);
-        environment["MMD_DLSS_SDK_DIRECTORY"] = incomplete;
-        var incompleteSdk = EditorOptionalRuntimePaths.Resolve(app, Read);
-        Require(incompleteSdk.DlssSdkDirectory is null && incompleteSdk.Failures.ContainsKey("MMD_DLSS_SDK_DIRECTORY"),
-            "An explicit DLSS directory requires its official component and cannot borrow the local SDK");
         Require(local.FsrLoaderPath == localFsr && local.Failures.Count == 0, "Resolved path snapshots remain stable after later queries");
         bool rejectedRelativeBase = false;
         try { _ = EditorOptionalRuntimePaths.Resolve("relative/app", Read); }
@@ -107,7 +96,6 @@ internal static class EditorOptionalRuntimeProbe
     private static string? Selected(EditorOptionalRuntimePaths paths, string variable) => variable switch
     {
         "MMD_FSR_LOADER_PATH" => paths.FsrLoaderPath, "MMD_XESS_RUNTIME_PATH" => paths.XessLibraryPath,
-        "MMD_DLSS_BRIDGE_PATH" => paths.DlssBridgePath, "MMD_DLSS_SDK_DIRECTORY" => paths.DlssSdkDirectory,
         _ => throw new ArgumentOutOfRangeException(nameof(variable))
     };
     private static string Put(string directory, string filename)

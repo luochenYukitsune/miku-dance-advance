@@ -13,6 +13,18 @@ using Yukiori.Core;
 
 namespace Yukiori.ViewOutput;
 
+/// <summary>Metadata describing read-only legacy migrations applied while deserializing a preset.</summary>
+public sealed record ViewOutputPresetMigrationInfo(
+    bool RetiredDlssInPreview = false,
+    bool RetiredDlssInExport = false,
+    string? LegacyPreviewDlssQuality = null,
+    string? LegacyExportDlssQuality = null,
+    bool StrippedLegacyDlssFields = false)
+{
+    public static ViewOutputPresetMigrationInfo None { get; } = new();
+    public bool HasRetiredDlss => RetiredDlssInPreview || RetiredDlssInExport;
+}
+
 /// <summary>Strict, bounded portable JSON. Only explicitly listed configuration fields cross this boundary.</summary>
 public static class ViewOutputPresetJson
 {
@@ -32,7 +44,13 @@ public static class ViewOutputPresetJson
     }
 
     public static ViewOutputPresetDefinition Deserialize(ReadOnlySpan<byte> bytes)
+        => Deserialize(bytes, out _);
+
+    public static ViewOutputPresetDefinition Deserialize(
+        ReadOnlySpan<byte> bytes,
+        out ViewOutputPresetMigrationInfo migration)
     {
+        migration = ViewOutputPresetMigrationInfo.None;
         if (bytes.Length is < 1 or > MaxBytes)
             throw new InvalidDataException("View/output preset exceeds the supported byte budget.");
         try
@@ -48,12 +66,14 @@ public static class ViewOutputPresetJson
                 throw new InvalidDataException("A view/output preset requires an integer schemaVersion.");
             if (version != ViewOutputPresetDefinition.CurrentSchemaVersion)
                 throw new NotSupportedException($"View/output preset schema {version} is not supported.");
-            var dto = DeserializePresetDto(root) ?? throw new InvalidDataException("A view/output preset must be an object.");
+            var dto = DeserializePresetDto(root, out var detectedMigration) ?? throw new InvalidDataException("A view/output preset must be an object.");
             if (dto.Format != Format) throw new InvalidDataException("Unknown view/output preset format.");
             try
             {
-                return new(dto.StableId, dto.Name, dto.Preview.ToRequest(), dto.Export.ToPreset(),
+                var definition = new ViewOutputPresetDefinition(dto.StableId, dto.Name, dto.Preview.ToRequest(), dto.Export.ToPreset(),
                     dto.Encoding?.ToPreset(), dto.SchemaVersion);
+                migration = detectedMigration;
+                return definition;
             }
             catch (NotSupportedException error)
             { throw new InvalidDataException("The view/output preset contains an unsupported quality combination.", error); }
@@ -62,17 +82,37 @@ public static class ViewOutputPresetJson
         { throw new InvalidDataException("Invalid view/output preset data.", error); }
     }
 
-    private static PresetDto? DeserializePresetDto(JsonElement root)
+    private struct MigrationAccumulator
+    {
+        public bool RetiredDlssInPreview;
+        public bool RetiredDlssInExport;
+        public string? LegacyPreviewDlssQuality;
+        public string? LegacyExportDlssQuality;
+        public bool StrippedLegacyDlssFields;
+
+        public readonly ViewOutputPresetMigrationInfo Build()
+            => RetiredDlssInPreview || RetiredDlssInExport || StrippedLegacyDlssFields
+                ? new(RetiredDlssInPreview, RetiredDlssInExport, LegacyPreviewDlssQuality, LegacyExportDlssQuality, StrippedLegacyDlssFields)
+                : ViewOutputPresetMigrationInfo.None;
+    }
+
+    private static PresetDto? DeserializePresetDto(JsonElement root, out ViewOutputPresetMigrationInfo migration)
     {
         if (!NeedsLegacyMigration(root))
+        {
+            migration = ViewOutputPresetMigrationInfo.None;
             return root.Deserialize<PresetDto>(Options);
+        }
 
         var buffer = new ArrayBufferWriter<byte>();
+        MigrationAccumulator acc = default;
         using (var writer = new Utf8JsonWriter(buffer, new JsonWriterOptions { SkipValidation = false }))
         {
-            WriteMigratedRoot(writer, root);
+            WriteMigratedRoot(writer, root, ref acc);
         }
-        return JsonSerializer.Deserialize<PresetDto>(buffer.WrittenSpan, Options);
+        var dto = JsonSerializer.Deserialize<PresetDto>(buffer.WrittenSpan, Options);
+        migration = acc.Build();
+        return dto;
     }
 
     private static bool NeedsLegacyMigration(JsonElement root)
@@ -87,6 +127,10 @@ public static class ViewOutputPresetJson
                 if (quality.TryGetProperty("modernV2", out var v2) && v2.ValueKind == JsonValueKind.Object
                     && v2.TryGetProperty("allowV1FallbackOnUnsupportedHardware", out _))
                     return true;
+                if (quality.TryGetProperty("temporalUpscaling", out var temporal) && temporal.ValueKind == JsonValueKind.Object
+                    && ((temporal.TryGetProperty("mode", out var tMode) && IsLegacyDlssMode(tMode))
+                        || temporal.TryGetProperty("dlssQuality", out _)))
+                    return true;
             }
         }
         return false;
@@ -96,7 +140,14 @@ public static class ViewOutputPresetJson
         (value.ValueKind == JsonValueKind.String && value.GetString() is ("Forward" or "ClusteredForward"))
         || (value.ValueKind == JsonValueKind.Number && value.TryGetInt32(out int raw) && raw is 0 or 1);
 
-    private static void WriteMigratedRoot(Utf8JsonWriter writer, JsonElement root)
+    private static bool IsLegacyDlssMode(JsonElement value) =>
+        (value.ValueKind == JsonValueKind.String && value.GetString() == "Dlss")
+        || (value.ValueKind == JsonValueKind.Number && value.TryGetInt32(out int raw) && raw == 3);
+
+    private static bool IsValidLegacyDlssQuality(string? value) =>
+        value is ("Performance" or "Balanced" or "Quality" or "UltraPerformance" or "UltraQuality" or "NativeAa");
+
+    private static void WriteMigratedRoot(Utf8JsonWriter writer, JsonElement root, ref MigrationAccumulator acc)
     {
         writer.WriteStartObject();
         foreach (var prop in root.EnumerateObject())
@@ -104,7 +155,7 @@ public static class ViewOutputPresetJson
             if (prop.Name is ("preview" or "export") && prop.Value.ValueKind == JsonValueKind.Object)
             {
                 writer.WritePropertyName(prop.Name);
-                WriteMigratedViewSection(writer, prop.Value);
+                WriteMigratedViewSection(writer, prop.Value, isPreview: prop.Name == "preview", ref acc);
             }
             else
             {
@@ -115,7 +166,7 @@ public static class ViewOutputPresetJson
         writer.WriteEndObject();
     }
 
-    private static void WriteMigratedViewSection(Utf8JsonWriter writer, JsonElement section)
+    private static void WriteMigratedViewSection(Utf8JsonWriter writer, JsonElement section, bool isPreview, ref MigrationAccumulator acc)
     {
         writer.WriteStartObject();
         foreach (var prop in section.EnumerateObject())
@@ -123,7 +174,7 @@ public static class ViewOutputPresetJson
             if (prop.Name == "quality" && prop.Value.ValueKind == JsonValueKind.Object)
             {
                 writer.WritePropertyName("quality");
-                WriteMigratedQuality(writer, prop.Value);
+                WriteMigratedQuality(writer, prop.Value, isPreview, ref acc);
             }
             else
             {
@@ -134,7 +185,7 @@ public static class ViewOutputPresetJson
         writer.WriteEndObject();
     }
 
-    private static void WriteMigratedQuality(Utf8JsonWriter writer, JsonElement quality)
+    private static void WriteMigratedQuality(Utf8JsonWriter writer, JsonElement quality, bool isPreview, ref MigrationAccumulator acc)
     {
         writer.WriteStartObject();
         foreach (var prop in quality.EnumerateObject())
@@ -148,11 +199,44 @@ public static class ViewOutputPresetJson
                 writer.WritePropertyName("modernV2");
                 WriteMigratedModernV2(writer, prop.Value);
             }
+            else if (prop.Name == "temporalUpscaling" && prop.Value.ValueKind == JsonValueKind.Object)
+            {
+                writer.WritePropertyName("temporalUpscaling");
+                WriteMigratedTemporalUpscaling(writer, prop.Value, isPreview, ref acc);
+            }
             else
             {
                 writer.WritePropertyName(prop.Name);
                 writer.WriteRawValue(prop.Value.GetRawText(), skipInputValidation: true);
             }
+        }
+        writer.WriteEndObject();
+    }
+
+    private static void WriteMigratedTemporalUpscaling(Utf8JsonWriter writer, JsonElement temporal, bool isPreview, ref MigrationAccumulator acc)
+    {
+        writer.WriteStartObject();
+        foreach (var prop in temporal.EnumerateObject())
+        {
+            if (prop.Name == "mode" && IsLegacyDlssMode(prop.Value))
+            {
+                writer.WriteString("mode", nameof(ViewTemporalUpscalingMode.Off));
+                if (isPreview) acc.RetiredDlssInPreview = true;
+                else acc.RetiredDlssInExport = true;
+                continue;
+            }
+            if (prop.Name == "dlssQuality")
+            {
+                string? qualityName = prop.Value.ValueKind == JsonValueKind.String ? prop.Value.GetString() : null;
+                if (!IsValidLegacyDlssQuality(qualityName))
+                    throw new JsonException("Legacy dlssQuality must be a known DLSS quality name.");
+                if (isPreview) acc.LegacyPreviewDlssQuality = qualityName;
+                else acc.LegacyExportDlssQuality = qualityName;
+                acc.StrippedLegacyDlssFields = true;
+                continue;
+            }
+            writer.WritePropertyName(prop.Name);
+            writer.WriteRawValue(prop.Value.GetRawText(), skipInputValidation: true);
         }
         writer.WriteEndObject();
     }
@@ -203,7 +287,6 @@ public static class ViewOutputPresetJson
         options.Converters.Add(new ExactEnumConverter<ViewTemporalUpscalingMode>());
         options.Converters.Add(new ExactEnumConverter<ViewTemporalQualityPreset>());
         options.Converters.Add(new ExactEnumConverter<ViewXeSsQuality>());
-        options.Converters.Add(new ExactEnumConverter<ViewDlssQuality>());
         options.Converters.Add(new ExactEnumConverter<RenderPipelineMode>());
         options.Converters.Add(new ExactEnumConverter<ModernV2ToneMappingMode>());
         options.Converters.Add(new ExactEnumConverter<PathTracingShadingMode>());
@@ -453,11 +536,11 @@ public static class ViewOutputPresetJson
     }
 
     private sealed record TemporalDto(ViewTemporalUpscalingMode Mode, ViewTemporalQualityPreset QualityPreset,
-        ViewXeSsQuality XeSsQuality, ViewDlssQuality DlssQuality, float FrameTimeMilliseconds)
+        ViewXeSsQuality XeSsQuality, float FrameTimeMilliseconds)
     {
         internal static TemporalDto? From(ViewTemporalUpscalingOptions? value) => value is null ? null :
-            new(value.Mode, value.QualityPreset, value.XeSsQuality, value.DlssQuality, value.FrameTimeMilliseconds);
+            new(value.Mode, value.QualityPreset, value.XeSsQuality, value.FrameTimeMilliseconds);
         internal ViewTemporalUpscalingOptions ToOptions() => new()
-        { Mode = Mode, QualityPreset = QualityPreset, XeSsQuality = XeSsQuality, DlssQuality = DlssQuality, FrameTimeMilliseconds = FrameTimeMilliseconds };
+        { Mode = Mode, QualityPreset = QualityPreset, XeSsQuality = XeSsQuality, FrameTimeMilliseconds = FrameTimeMilliseconds };
     }
 }

@@ -151,7 +151,6 @@ SMAA = "third_party/smaa/LICENSE.txt"
 FSR1 = "third_party/fsr1/LICENSE.txt"
 FSR_API = "third_party/fsr-api/LICENSE.md"
 XESS_API = "third_party/xess-api/LICENSE.txt"
-DLSS_API = "third_party/dlss-api/LICENSE.txt"
 LINK_DIGESTS = {
     **PMM_NOTICES,
     "LICENSING.md": "14ccf76e214b9c6d505c15b30faa19bc17ce64a2832757a4b1b4e156a418616e",
@@ -163,13 +162,12 @@ LINK_DIGESTS = {
     FSR1: "db089274ce766da70f5b7d791029c3486f9f9e27c8c79c652689603d3192e802",
     FSR_API: "6757f2fec461238da6f84f83536ec195e8c036b1773a06f6f34301b9ed8c0963",
     XESS_API: "784be42c39a4a4d03cf85d88e15e59d75828fca773ce45b8dbfffbd7eaf208df",
-    DLSS_API: "d4216e39ebef5f9b50a6712ebb37beeb5379862a67733a9999c651f21592aaf0",
 }
 # Formats includes Saba ports even though it has no flat LICENSE.Saba.txt.
 COMPONENT_LINKS = {
     APP: (SABA,), "Yukiori.Formats": (SABA,), "Yukiori.Physics": (SABA,),
     "Yukiori.Animation": (SABA, BABYLON), BULLET: (BULLET_CREDITS, BULLET_GIMPACT),
-    RENDER: (SMAA, FSR1, FSR_API, XESS_API, DLSS_API),
+    RENDER: (SMAA, FSR1, FSR_API, XESS_API),
 }
 
 

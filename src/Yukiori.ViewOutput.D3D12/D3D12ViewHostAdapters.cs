@@ -68,8 +68,6 @@ public static class D3D12ViewRendererHost
         ViewRenderRequest request,
         string? fsrLoaderPath = null,
         string? xessLibraryPath = null,
-        string? dlssBridgePath = null,
-        string? dlssSdkDirectory = null,
         D3D12ViewStyleCatalog? styleCatalog = null,
         IEnumerable<D3D12ViewCharacterMaterial>? characterMaterials = null,
         IEnumerable<D3D12ViewPluginMaterialBinding>? pluginBindings = null,
@@ -88,8 +86,6 @@ public static class D3D12ViewRendererHost
             request,
             fsrLoaderPath,
             xessLibraryPath,
-            dlssBridgePath,
-            dlssSdkDirectory,
             catalog.ToD3D12PresetCatalog(),
             characterMaterials,
             pluginBindings,
@@ -111,8 +107,6 @@ public static class D3D12ViewRendererHost
         ViewRenderRequest request,
         string? fsrLoaderPath = null,
         string? xessLibraryPath = null,
-        string? dlssBridgePath = null,
-        string? dlssSdkDirectory = null,
         D3D12ViewStyleCatalog? styleCatalog = null,
         IEnumerable<D3D12ViewCharacterMaterial>? characterMaterials = null,
         IEnumerable<D3D12ViewPluginMaterialBinding>? pluginBindings = null,
@@ -132,8 +126,6 @@ public static class D3D12ViewRendererHost
             request,
             fsrLoaderPath,
             xessLibraryPath,
-            dlssBridgePath,
-            dlssSdkDirectory,
             catalog.ToD3D12PresetCatalog(),
             characterMaterials,
             pluginBindings,
@@ -362,12 +354,10 @@ public sealed class D3D12ViewDeviceCapabilitiesService : IViewDeviceCapabilities
         int height,
         string? fsrLoaderPath,
         string? xessLibraryPath,
-        string? dlssBridgePath,
-        string? dlssSdkDirectory,
         CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        return Task.FromResult(ProbeSync(width, height, fsrLoaderPath, xessLibraryPath, dlssBridgePath, dlssSdkDirectory, cancellationToken));
+        return Task.FromResult(ProbeSync(width, height, fsrLoaderPath, xessLibraryPath, cancellationToken));
     }
 
     private ViewPreviewCapabilitiesSnapshot ProbeSync(
@@ -375,8 +365,6 @@ public sealed class D3D12ViewDeviceCapabilitiesService : IViewDeviceCapabilities
         int displayHeight,
         string? fsrPath,
         string? xessPath,
-        string? dlssBridge,
-        string? dlssDirectory,
         CancellationToken cancellationToken)
     {
         string adapterName = "";
@@ -387,22 +375,19 @@ public sealed class D3D12ViewDeviceCapabilitiesService : IViewDeviceCapabilities
         ViewFsrRuntimeStatus? fsrStatus = null;
         bool fsrAvailable = false;
         var xessResult = new ViewTemporalUpscalerProbeResult(false, []);
-        var dlssResult = new ViewTemporalUpscalerProbeResult(false, []);
         string? deviceReason = null;
         string? giReason = null;
         string? fsrReason = fsrPath is null ? "FSR：未配置完整的可选运行时组件。" : null;
         string? xessReason = xessPath is null ? "XeSS：未配置可选运行时组件。" : null;
-        bool dlssComponentsPresent = dlssBridge is not null && dlssDirectory is not null;
-        string? dlssReason = dlssComponentsPresent ? null : "DLSS：未配置完整的可选桥接与运行时组件。";
 
         if (!OperatingSystem.IsWindows() || !Environment.Is64BitProcess)
         {
             return new(
                 adapterName, isWarp, adapterLuid, vramBudget, giSnap, fsrStatus, fsrAvailable,
-                xessResult, dlssResult,
+                xessResult,
                 DeviceUnavailableReason: "设备检查需要 Windows 64 位 D3D12 运行环境。",
                 GiUnavailableReason: giReason, FsrUnavailableReason: fsrReason,
-                XeSsUnavailableReason: xessReason, DlssUnavailableReason: dlssReason);
+                XeSsUnavailableReason: xessReason);
         }
 
         try
@@ -462,43 +447,6 @@ public sealed class D3D12ViewDeviceCapabilitiesService : IViewDeviceCapabilities
                 xessReason = xessAvail ? null : "XeSS：安装的组件未通过当前设备与画质检查。";
                 xessResult = new(xessAvail, Array.AsReadOnly(supported.Distinct().ToArray()), xessReason);
             }
-
-            cancellationToken.ThrowIfCancellationRequested();
-
-            if (dlssComponentsPresent)
-            {
-                var supported = new List<int>();
-                bool needsDriver = false;
-                foreach (var quality in Enum.GetValues<D3D12DlssQuality>())
-                {
-                    cancellationToken.ThrowIfCancellationRequested();
-                    try
-                    {
-                        var query = renderer.QueryDlssCapabilities(displayWidth, displayHeight, new()
-                        {
-                            Mode = D3D12TemporalUpscalingMode.Dlss,
-                            LoaderPath = dlssBridge,
-                            DlssSdkDirectory = dlssDirectory,
-                            DlssQuality = quality,
-                        });
-                        if (query.NeedsUpdatedDriver)
-                            needsDriver = true;
-                        if (query.Available && query.Initialized && query.Failure is null)
-                            supported.Add((int)quality);
-                        if (!query.Available || query.NeedsUpdatedDriver)
-                            break;
-                    }
-                    catch (Exception error) when (RecoverableProbeError(error))
-                    {
-                        // Ignore per-quality failures.
-                    }
-                }
-                bool dlssAvail = supported.Count > 0;
-                dlssReason = dlssAvail
-                    ? null
-                    : needsDriver ? "DLSS：当前驱动需要更新。" : "DLSS：安装的组件未通过当前设备与画质检查。";
-                dlssResult = new(dlssAvail, Array.AsReadOnly(supported.Distinct().ToArray()), dlssReason, needsDriver);
-            }
         }
         catch (Exception error) when (RecoverableProbeError(error))
         {
@@ -539,12 +487,10 @@ public sealed class D3D12ViewDeviceCapabilitiesService : IViewDeviceCapabilities
             fsrStatus,
             fsrAvailable,
             xessResult,
-            dlssResult,
             DeviceUnavailableReason: deviceReason,
             GiUnavailableReason: giReason,
             FsrUnavailableReason: fsrReason,
-            XeSsUnavailableReason: xessReason,
-            DlssUnavailableReason: dlssReason);
+            XeSsUnavailableReason: xessReason);
     }
 
     public ViewAdapterMemoryInfo QueryLocalVideoMemory(ViewRendererDeviceInfo device)

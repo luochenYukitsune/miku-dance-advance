@@ -26,7 +26,7 @@ public sealed class ViewOutputPresetStoreTests : IDisposable
             Upscaling: new() { Mode = ViewUpscalingMode.Fsr1, RcasSharpness = .7f }));
         var export = new ViewExportPreset(3840, 2160, new OfflineFrameRate(60000, 1001),
             new(Gi: new(Strength: 7, SamplesPerPixel: 32), Antialiasing: FrameAntialiasing.Off,
-                TemporalUpscaling: new() { Mode = ViewTemporalUpscalingMode.Dlss, DlssQuality = ViewDlssQuality.Quality }));
+                TemporalUpscaling: new() { Mode = ViewTemporalUpscalingMode.XeSs, XeSsQuality = ViewXeSsQuality.Quality }));
         var encoding = new ViewOutputEncodingPreset("example-provider", 3,
             "{\"comment\":\"日本語／中文\",\"padding\":\"" + new string('x', 12000) + "\"}");
         var first = store.SaveAsNew("预览与导出", preview, export, encoding, TestContext.Current.CancellationToken);
@@ -217,6 +217,44 @@ public sealed class ViewOutputPresetStoreTests : IDisposable
         Assert.Throws<ArgumentException>(() => store.Find(invalid, TestContext.Current.CancellationToken));
         Assert.Throws<ArgumentException>(() => store.List(TestContext.Current.CancellationToken).Find(invalid));
         Assert.False(Directory.Exists(directory));
+    }
+
+    [Fact]
+    public void LegacyDlssPresetFileLoadsAsAvailableAndRemainsByteIdenticalOnDisk()
+    {
+        var baseline = new ViewOutputPresetDefinition(
+            "custom-legacydlss",
+            "Legacy DLSS Preset",
+            new ViewRenderRequest(1280, 720, new ViewQualityOptions(
+                Antialiasing: FrameAntialiasing.Off,
+                SpatialSamples: 1,
+                TemporalUpscaling: ViewTemporalUpscalingOptions.Off)),
+            new ViewExportPreset(1920, 1080, new(30), new ViewQualityOptions(
+                Antialiasing: FrameAntialiasing.Off,
+                SpatialSamples: 1,
+                TemporalUpscaling: ViewTemporalUpscalingOptions.Off)));
+        var root = System.Text.Json.Nodes.JsonNode.Parse(ViewOutputPresetJson.Serialize(baseline))!.AsObject();
+        var previewTemporal = root["preview"]!["quality"]!["temporalUpscaling"]!.AsObject();
+        previewTemporal["mode"] = "Dlss";
+        previewTemporal["dlssQuality"] = "Balanced";
+        byte[] legacyBytes = Encoding.UTF8.GetBytes(root.ToJsonString());
+        Write("custom-legacydlss", legacyBytes);
+
+        string filePath = Path.Combine(directory, "custom-legacydlss.json");
+        byte[] hashBefore = System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(filePath));
+
+        var store = new ViewOutputPresetStore(directory);
+        var catalog = store.List(TestContext.Current.CancellationToken);
+        var fromList = catalog.Find("custom-legacydlss");
+        var fromFind = store.Find("custom-legacydlss", TestContext.Current.CancellationToken);
+
+        Assert.Equal(ViewOutputPresetStatus.Available, fromList.Status);
+        Assert.Equal(ViewOutputPresetStatus.Available, fromFind.Status);
+        Assert.Equal(ViewTemporalUpscalingMode.Off, fromList.Definition!.Preview.EffectiveQuality.EffectiveTemporalUpscaling.Mode);
+        Assert.Equal(ViewTemporalUpscalingMode.Off, fromFind.Definition!.Preview.EffectiveQuality.EffectiveTemporalUpscaling.Mode);
+
+        byte[] hashAfter = System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(filePath));
+        Assert.Equal(hashBefore, hashAfter);
     }
 
     private static byte[] Bytes(string id) => ViewOutputPresetJson.Serialize(

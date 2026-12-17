@@ -59,12 +59,6 @@ internal static class D3D12RuntimePaths
         return null;
     }
 
-    internal static string ResolveDlssLogDirectory(string? environmentLogDirectory, string? localApplicationData)
-    {
-        if (environmentLogDirectory is not null) return Path.GetFullPath(environmentLogDirectory);
-        return Path.Combine(LocalDataRoot(localApplicationData, "MMD_DLSS_LOG_DIRECTORY"), "Logs", "Dlss");
-    }
-
     private static string LocalDataRoot(string? localApplicationData, string overrideVariable)
     {
         if (string.IsNullOrWhiteSpace(localApplicationData) || !Path.IsPathFullyQualified(localApplicationData))

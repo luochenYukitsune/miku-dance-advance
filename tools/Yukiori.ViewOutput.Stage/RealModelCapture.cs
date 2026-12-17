@@ -79,7 +79,7 @@ internal static class RealModelCapture
                 captures.Add(new { file, quality, renderer.AdapterName, renderer.IsWarp, renderer.Statistics,
                     rgbaSha256 = Convert.ToHexString(SHA256.HashData(pixels.Pixels.Span)) });
             }
-            spatialComparison = new { captures, scope = "Explicit FSR1 spatial fallback comparison only; no FSR3/4 or DLSS execution claim." };
+            spatialComparison = new { captures, scope = "Explicit FSR1 spatial fallback comparison only; no FSR3/4 or XeSS execution claim." };
         }
         VideoValidation? video = null;
         if (tools is not null)

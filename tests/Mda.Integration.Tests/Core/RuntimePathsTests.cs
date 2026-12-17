@@ -55,26 +55,6 @@ public sealed class RuntimePathsTests
     }
 
     [Fact]
-    public void DlssEnvironmentLogsPrecedeLocalData()
-    {
-        string environmentLogs = Path.Combine(Root, "environment", "..", "logs");
-
-        string result = D3D12RuntimePaths.ResolveDlssLogDirectory(environmentLogs, null);
-
-        Assert.Equal(Path.GetFullPath(environmentLogs), result);
-    }
-
-    [Fact]
-    public void DlssDefaultLogsUseLocalApplicationData()
-    {
-        string localData = Path.Combine(Root, "local-data");
-
-        string result = D3D12RuntimePaths.ResolveDlssLogDirectory(null, localData);
-
-        Assert.Equal(Path.Combine(localData, "MDA", "Logs", "Dlss"), result);
-    }
-
-    [Fact]
     public void RelativeExplicitOverridesRetainFullPathNormalization()
     {
         const string relative = "mda-explicit-runtime-path";
@@ -82,7 +62,6 @@ public sealed class RuntimePathsTests
 
         Assert.Equal(expected, D3D12RuntimePaths.ResolveDxcCacheDirectory(relative, null, null, null));
         Assert.Equal(expected, D3D12RuntimePaths.ResolveDxcCacheDirectory(null, relative, null, null));
-        Assert.Equal(expected, D3D12RuntimePaths.ResolveDlssLogDirectory(relative, null));
     }
 
     [Theory]
@@ -99,20 +78,6 @@ public sealed class RuntimePathsTests
         Assert.Contains("MMD_DXC_CACHE", error.Message, StringComparison.Ordinal);
     }
 
-    [Theory]
-    [InlineData(null)]
-    [InlineData("")]
-    [InlineData(" ")]
-    [InlineData("relative-local-data")]
-    public void DlssUnavailableLocalDataRequiresAnExplicitOverride(string? localData)
-    {
-        var error = Assert.Throws<InvalidOperationException>(() =>
-            D3D12RuntimePaths.ResolveDlssLogDirectory(null, localData));
-
-        Assert.Contains("LocalApplicationData", error.Message, StringComparison.Ordinal);
-        Assert.Contains("MMD_DLSS_LOG_DIRECTORY", error.Message, StringComparison.Ordinal);
-    }
-
     [Fact]
     public void InvalidDxcExplicitCacheDoesNotFallThroughToEnvironment()
     {
@@ -125,12 +90,6 @@ public sealed class RuntimePathsTests
     {
         Assert.Throws<ArgumentException>(() => D3D12RuntimePaths.ResolveDxcCacheDirectory(
             null, "", Path.Combine(Root, "workspace"), Root));
-    }
-
-    [Fact]
-    public void InvalidDlssEnvironmentLogsDoNotFallThroughToLocalData()
-    {
-        Assert.Throws<ArgumentException>(() => D3D12RuntimePaths.ResolveDlssLogDirectory("", Root));
     }
 
     private static string Root => Path.GetFullPath(Path.Combine(Path.GetTempPath(), "mda-runtime-paths-tests"));

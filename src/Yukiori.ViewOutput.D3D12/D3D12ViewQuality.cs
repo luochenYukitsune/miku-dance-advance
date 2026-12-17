@@ -175,8 +175,7 @@ internal static class D3D12ViewQuality
     }
 
     internal static D3D12TemporalUpscalingOptions Temporal(ViewQualityOptions quality,
-        ViewTemporalFrameState? state = null, string? loaderPath = null, string? xessLibraryPath = null,
-        string? dlssBridgePath = null, string? dlssSdkDirectory = null)
+        ViewTemporalFrameState? state = null, string? loaderPath = null, string? xessLibraryPath = null)
     {
         quality.Validate(); state ??= new(); state.Validate();
         var options = quality.EffectiveTemporalUpscaling;
@@ -187,7 +186,6 @@ internal static class D3D12ViewQuality
                 ViewTemporalUpscalingMode.Off => D3D12TemporalUpscalingMode.Off,
                 ViewTemporalUpscalingMode.Fsr => D3D12TemporalUpscalingMode.Fsr,
                 ViewTemporalUpscalingMode.XeSs => D3D12TemporalUpscalingMode.XeSs,
-                ViewTemporalUpscalingMode.Dlss => D3D12TemporalUpscalingMode.Dlss,
                 _ => throw new ArgumentOutOfRangeException(nameof(options.Mode))
             },
             QualityPreset = options.QualityPreset switch
@@ -210,25 +208,13 @@ internal static class D3D12ViewQuality
                 ViewXeSsQuality.NativeAa => D3D12XeSsQuality.AntiAliasing,
                 _ => throw new ArgumentOutOfRangeException(nameof(options.XeSsQuality))
             },
-            DlssQuality = options.DlssQuality switch
-            {
-                ViewDlssQuality.Performance => D3D12DlssQuality.Performance,
-                ViewDlssQuality.Balanced => D3D12DlssQuality.Balanced,
-                ViewDlssQuality.Quality => D3D12DlssQuality.Quality,
-                ViewDlssQuality.UltraPerformance => D3D12DlssQuality.UltraPerformance,
-                ViewDlssQuality.UltraQuality => D3D12DlssQuality.UltraQuality,
-                ViewDlssQuality.NativeAa => D3D12DlssQuality.NativeAa,
-                _ => throw new ArgumentOutOfRangeException(nameof(options.DlssQuality))
-            },
             // Leave an unspecified provider path null so its own backend environment setting is used.
             // Each explicit component path belongs only to its selected provider.
             LoaderPath = options.Mode switch
             {
                 ViewTemporalUpscalingMode.XeSs => xessLibraryPath,
-                ViewTemporalUpscalingMode.Dlss => dlssBridgePath,
                 _ => loaderPath
             },
-            DlssSdkDirectory = options.Mode == ViewTemporalUpscalingMode.Dlss ? dlssSdkDirectory : null,
             FrameTimeMilliseconds = state.FrameTimeMilliseconds ?? options.FrameTimeMilliseconds,
             ResetHistory = state.ResetHistory,
             HistoryGeneration = state.HistoryGeneration,

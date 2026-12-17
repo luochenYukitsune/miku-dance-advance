@@ -381,7 +381,7 @@ public sealed partial class EditorPreviewSettingsViewModel
         : [Text("Mda.Text.Context.OptionOff")];
     public IReadOnlyList<string> Fsr1Qualities => [Text("超画质"), Text("画质"), Text("均衡"), Text("性能")];
     public IReadOnlyList<string> TemporalModes => temporalValues.Select(mode => WithAvailability(mode switch
-    { ViewTemporalUpscalingMode.Off => Text("Mda.Text.Context.OptionOff"), ViewTemporalUpscalingMode.Fsr => "FSR", ViewTemporalUpscalingMode.XeSs => "XeSS", _ => "DLSS" }, TemporalAvailable(mode))).ToArray();
+    { ViewTemporalUpscalingMode.Off => Text("Mda.Text.Context.OptionOff"), ViewTemporalUpscalingMode.Fsr => "FSR", _ => "XeSS" }, TemporalAvailable(mode))).ToArray();
     public IReadOnlyList<string> TemporalQualities => CurrentTemporalQualityValues.Select(value => WithAvailability(TemporalQualityName(value), TemporalQualityAvailable(value))).ToArray();
 
     // Editable Properties
@@ -928,7 +928,6 @@ public sealed partial class EditorPreviewSettingsViewModel
             IEnumerable<int> values = CurrentTemporalMode switch
             {
                 ViewTemporalUpscalingMode.XeSs => capabilities.XeSs is { Available: true } xess ? xess.SupportedQualities : [],
-                ViewTemporalUpscalingMode.Dlss => capabilities.Dlss is { Available: true } dlss ? dlss.SupportedQualities : [],
                 _ => Enum.GetValues<ViewTemporalQualityPreset>().Select(value => (int)value)
             };
             var result = values.Distinct().Order().ToList();
@@ -939,7 +938,6 @@ public sealed partial class EditorPreviewSettingsViewModel
     }
     private int BaselineTemporalQuality => CurrentTemporalMode switch
     { ViewTemporalUpscalingMode.XeSs => (int)loadedTemporalBaseline.XeSsQuality,
-      ViewTemporalUpscalingMode.Dlss => (int)loadedTemporalBaseline.DlssQuality,
       _ => (int)loadedTemporalBaseline.QualityPreset };
     private int InitialTemporalQualityIndex => Math.Max(0, Array.IndexOf(CurrentTemporalQualityValues, BaselineTemporalQuality));
     private int InitialTemporalQualityIndexFrom(ViewQualityOptions options)
@@ -947,7 +945,6 @@ public sealed partial class EditorPreviewSettingsViewModel
         int value = options.EffectiveTemporalUpscaling.Mode switch
         {
             ViewTemporalUpscalingMode.XeSs => (int)options.EffectiveTemporalUpscaling.XeSsQuality,
-            ViewTemporalUpscalingMode.Dlss => (int)options.EffectiveTemporalUpscaling.DlssQuality,
             _ => (int)options.EffectiveTemporalUpscaling.QualityPreset
         };
         return Math.Max(0, Array.IndexOf(CurrentTemporalQualityValues, value));
@@ -956,12 +953,11 @@ public sealed partial class EditorPreviewSettingsViewModel
     { LightingMode.Legacy => true, LightingMode.SoftwareRayTracing => capabilities.Gi?.SoftwareAvailable == true, _ => capabilities.Gi?.HardwareAvailable == true };
     private bool GiAvailable(LightingMode mode) => ActualGiAvailable(mode) || (isProbingCapabilities && (mode == appliedOptions.EffectiveGi.Mode || mode == baseline.EffectiveGi.Mode)) || (isProbingCapabilities && pendingUltraGiFallback && mode == LightingMode.HardwareRayTracing);
     private bool ActualTemporalAvailable(ViewTemporalUpscalingMode mode) => mode switch
-    { ViewTemporalUpscalingMode.Off => true, ViewTemporalUpscalingMode.Fsr => capabilities.FsrAvailable, ViewTemporalUpscalingMode.XeSs => capabilities.XeSsAvailable, _ => capabilities.DlssAvailable };
+    { ViewTemporalUpscalingMode.Off => true, ViewTemporalUpscalingMode.Fsr => capabilities.FsrAvailable, ViewTemporalUpscalingMode.XeSs => capabilities.XeSsAvailable, _ => false };
     private bool TemporalAvailable(ViewTemporalUpscalingMode mode) => ActualTemporalAvailable(mode) || (isProbingCapabilities && (mode == appliedOptions.EffectiveTemporalUpscaling.Mode || mode == baseline.EffectiveTemporalUpscaling.Mode || mode == loadedTemporalBaseline.Mode));
     private bool ActualTemporalQualityAvailable(int value) => CurrentTemporalMode switch
     {
         ViewTemporalUpscalingMode.XeSs => capabilities.XeSs is { Available: true } xess && xess.SupportedQualities.Contains(value),
-        ViewTemporalUpscalingMode.Dlss => capabilities.Dlss is { Available: true } dlss && dlss.SupportedQualities.Contains(value),
         _ => true
     };
     private bool TemporalQualityAvailable(int value) => ActualTemporalQualityAvailable(value)
@@ -970,8 +966,6 @@ public sealed partial class EditorPreviewSettingsViewModel
     {
         ViewTemporalUpscalingMode.XeSs => Text(((ViewXeSsQuality)value) switch
         { ViewXeSsQuality.UltraPerformance => "极限性能", ViewXeSsQuality.Performance => "性能", ViewXeSsQuality.Balanced => "均衡", ViewXeSsQuality.Quality => "画质", ViewXeSsQuality.UltraQuality => "超画质", ViewXeSsQuality.UltraQualityPlus => "超画质+", _ => "原生抗锯齿" }),
-        ViewTemporalUpscalingMode.Dlss => Text(((ViewDlssQuality)value) switch
-        { ViewDlssQuality.UltraPerformance => "极限性能", ViewDlssQuality.Performance => "性能", ViewDlssQuality.Balanced => "均衡", ViewDlssQuality.Quality => "画质", ViewDlssQuality.UltraQuality => "超画质", _ => "原生抗锯齿" }),
         _ => Text(((ViewTemporalQualityPreset)value) switch
         { ViewTemporalQualityPreset.UltraPerformance => "极限性能", ViewTemporalQualityPreset.Performance => "性能", ViewTemporalQualityPreset.Balanced => "均衡", ViewTemporalQualityPreset.Quality => "画质", _ => "原生抗锯齿" })
     };

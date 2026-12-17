@@ -721,6 +721,156 @@ public sealed class EditorPreviewSettingsUiRedesignTests : IAsyncDisposable
         return true;
     }, Token).WaitAsync(TimeSpan.FromSeconds(15), Token);
 
+    [Fact]
+    public void LoadPreviewQualityMigratesLegacyDlssFileReadOnlyAndPreservesOtherSettings()
+    {
+        string path = Path.Combine(Path.GetTempPath(), "mda-legacy-preview-dlss-" + Guid.NewGuid().ToString("N") + ".json");
+        try
+        {
+            var seedQuality = new ViewQualityOptions(
+                Antialiasing: FrameAntialiasing.Off,
+                SpatialSamples: 1,
+                TemporalUpscaling: ViewTemporalUpscalingOptions.Off,
+                PipelineMode: RenderPipelineMode.ModernV2)
+            {
+                ModernV2 = ViewModernV2Options.Default with { ExposureEv = 0.75f },
+                Bloom = new BloomOptions(Enabled: true, Threshold: 1.15f, Intensity: 0.35f, Scatter: 0.6f),
+            };
+            EditorPreferences.SavePreviewQuality(seedQuality, path);
+
+            var root = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(path))!.AsObject();
+            var temporal = root["preview"]!["quality"]!["temporalUpscaling"]!.AsObject();
+            temporal["mode"] = "Dlss";
+            temporal["dlssQuality"] = "Quality";
+            byte[] legacyBytes = System.Text.Encoding.UTF8.GetBytes(root.ToJsonString());
+            File.WriteAllBytes(path, legacyBytes);
+
+            var loaded = EditorPreferences.LoadPreviewQuality(out var migration, path);
+            Assert.NotEqual(EditorPreferences.DefaultPreviewQuality, loaded);
+            Assert.Equal(0.75f, loaded.EffectiveModernV2.ExposureEv);
+            Assert.True(loaded.EffectiveBloom.Enabled);
+            Assert.Equal(0.35f, loaded.EffectiveBloom.Intensity);
+            Assert.Equal(ViewTemporalUpscalingMode.Off, loaded.EffectiveTemporalUpscaling.Mode);
+            Assert.True(migration.RetiredDlssInPreview);
+            Assert.Equal("Quality", migration.LegacyPreviewDlssQuality);
+            Assert.Equal(legacyBytes, File.ReadAllBytes(path));
+        }
+        finally { if (File.Exists(path)) File.Delete(path); }
+    }
+
+    [Fact]
+    public void LoadCustomPreviewPresetsMigratesLegacyDlssAndResidualDlssQualityEntries()
+    {
+        string path = Path.Combine(Path.GetTempPath(), "mda-legacy-custom-presets-" + Guid.NewGuid().ToString("N") + ".json");
+        try
+        {
+            var fsrQuality = new ViewQualityOptions(
+                Antialiasing: FrameAntialiasing.Off,
+                SpatialSamples: 1,
+                TemporalUpscaling: new() { Mode = ViewTemporalUpscalingMode.Fsr, QualityPreset = ViewTemporalQualityPreset.Balanced });
+            var dlssSeed = new ViewQualityOptions(
+                Antialiasing: FrameAntialiasing.Off,
+                SpatialSamples: 1,
+                TemporalUpscaling: ViewTemporalUpscalingOptions.Off);
+            EditorPreferences.SaveCustomPreviewPresets(
+                [
+                    new EditorPreviewCustomPreset("custom-fsr", "Legacy FSR", fsrQuality),
+                    new EditorPreviewCustomPreset("custom-dlss", "Legacy DLSS", dlssSeed)
+                ],
+                path);
+
+            var doc = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(path))!.AsObject();
+            var list = doc["presets"]!.AsArray();
+
+            var fsrPresetJson = System.Text.Json.Nodes.JsonNode.Parse(list[0]!["presetJson"]!.GetValue<string>())!.AsObject();
+            fsrPresetJson["preview"]!["quality"]!["temporalUpscaling"]!.AsObject()["dlssQuality"] = "NativeAa";
+            list[0]!["presetJson"] = fsrPresetJson.ToJsonString();
+
+            var dlssPresetJson = System.Text.Json.Nodes.JsonNode.Parse(list[1]!["presetJson"]!.GetValue<string>())!.AsObject();
+            var dlssTemporal = dlssPresetJson["preview"]!["quality"]!["temporalUpscaling"]!.AsObject();
+            dlssTemporal["mode"] = "Dlss";
+            dlssTemporal["dlssQuality"] = "Balanced";
+            list[1]!["presetJson"] = dlssPresetJson.ToJsonString();
+
+            byte[] legacyBytes = System.Text.Encoding.UTF8.GetBytes(doc.ToJsonString());
+            File.WriteAllBytes(path, legacyBytes);
+
+            var restored = EditorPreferences.LoadCustomPreviewPresets(out string? diagnostic, path);
+            Assert.Null(diagnostic);
+            Assert.Equal(2, restored.Count);
+            Assert.Equal(ViewTemporalUpscalingMode.Fsr, restored[0].Quality.EffectiveTemporalUpscaling.Mode);
+            Assert.Equal(ViewTemporalQualityPreset.Balanced, restored[0].Quality.EffectiveTemporalUpscaling.QualityPreset);
+            Assert.Equal(ViewTemporalUpscalingMode.Off, restored[1].Quality.EffectiveTemporalUpscaling.Mode);
+            Assert.Equal(legacyBytes, File.ReadAllBytes(path));
+        }
+        finally { if (File.Exists(path)) File.Delete(path); }
+    }
+
+    [Fact]
+    public void ResolveRetiredDlssFallbackFollowsFsrThenXeSsThenOffWithSupportedQualityClamping()
+    {
+        var baseQuality = new ViewQualityOptions(
+            Antialiasing: FrameAntialiasing.Off,
+            SpatialSamples: 1,
+            TemporalUpscaling: ViewTemporalUpscalingOptions.Off);
+
+        // 1. Both FSR and XeSS available -> chooses FSR and maps all 6 legacy DLSS quality tiers.
+        var bothCaps = new EditorPreviewCapabilities(
+            FsrStatus: ViewFsrRuntimeStatus.ContextCreated,
+            XeSs: new ViewTemporalUpscalerProbeResult(true, [(int)ViewXeSsQuality.Quality, (int)ViewXeSsQuality.NativeAa]));
+        (string? Legacy, ViewTemporalQualityPreset Expected)[] fsrCases =
+        [
+            ("NativeAa", ViewTemporalQualityPreset.NativeAa),
+            ("UltraQuality", ViewTemporalQualityPreset.Quality),
+            ("Quality", ViewTemporalQualityPreset.Quality),
+            ("Balanced", ViewTemporalQualityPreset.Balanced),
+            ("Performance", ViewTemporalQualityPreset.Performance),
+            ("UltraPerformance", ViewTemporalQualityPreset.UltraPerformance),
+            (null, ViewTemporalQualityPreset.Quality),
+        ];
+        foreach (var (legacy, expected) in fsrCases)
+        {
+            var migration = new ViewOutputPresetMigrationInfo(RetiredDlssInPreview: true, LegacyPreviewDlssQuality: legacy, StrippedLegacyDlssFields: true);
+            var resolved = EditorPreferences.ResolveRetiredDlssFallback(baseQuality, migration, bothCaps, out var mode);
+            Assert.Equal(ViewTemporalUpscalingMode.Fsr, mode);
+            Assert.Equal(ViewTemporalUpscalingMode.Fsr, resolved.EffectiveTemporalUpscaling.Mode);
+            Assert.Equal(expected, resolved.EffectiveTemporalUpscaling.QualityPreset);
+        }
+
+        // 2. Only XeSS available and desired quality is supported -> chooses matching XeSS quality.
+        var xessExactCaps = new EditorPreviewCapabilities(
+            FsrStatus: ViewFsrRuntimeStatus.NotInstalled,
+            XeSs: new ViewTemporalUpscalerProbeResult(true, [(int)ViewXeSsQuality.Balanced, (int)ViewXeSsQuality.Quality]));
+        var balancedMigration = new ViewOutputPresetMigrationInfo(RetiredDlssInPreview: true, LegacyPreviewDlssQuality: "Balanced", StrippedLegacyDlssFields: true);
+        var xessExact = EditorPreferences.ResolveRetiredDlssFallback(baseQuality, balancedMigration, xessExactCaps, out var xessExactMode);
+        Assert.Equal(ViewTemporalUpscalingMode.XeSs, xessExactMode);
+        Assert.Equal(ViewXeSsQuality.Balanced, xessExact.EffectiveTemporalUpscaling.XeSsQuality);
+
+        // 3. Only XeSS available and desired quality is NOT supported -> clamps to Quality -> NativeAa -> first supported.
+        var xessFallbackToQuality = new EditorPreviewCapabilities(
+            XeSs: new ViewTemporalUpscalerProbeResult(true, [(int)ViewXeSsQuality.Performance, (int)ViewXeSsQuality.Quality]));
+        var ultraMigration = new ViewOutputPresetMigrationInfo(RetiredDlssInPreview: true, LegacyPreviewDlssQuality: "UltraQuality", StrippedLegacyDlssFields: true);
+        var clampedToQuality = EditorPreferences.ResolveRetiredDlssFallback(baseQuality, ultraMigration, xessFallbackToQuality, out var clampedMode1);
+        Assert.Equal(ViewTemporalUpscalingMode.XeSs, clampedMode1);
+        Assert.Equal(ViewXeSsQuality.Quality, clampedToQuality.EffectiveTemporalUpscaling.XeSsQuality);
+
+        var xessFallbackToFirst = new EditorPreviewCapabilities(
+            XeSs: new ViewTemporalUpscalerProbeResult(true, [(int)ViewXeSsQuality.Performance]));
+        var clampedToFirst = EditorPreferences.ResolveRetiredDlssFallback(baseQuality, ultraMigration, xessFallbackToFirst, out var clampedMode2);
+        Assert.Equal(ViewTemporalUpscalingMode.XeSs, clampedMode2);
+        Assert.Equal(ViewXeSsQuality.Performance, clampedToFirst.EffectiveTemporalUpscaling.XeSsQuality);
+
+        // 4. Neither available or capabilities == null -> remains Off.
+        var noneCaps = new EditorPreviewCapabilities(FsrStatus: ViewFsrRuntimeStatus.NotInstalled, XeSs: new ViewTemporalUpscalerProbeResult(false, []));
+        var stayedOff1 = EditorPreferences.ResolveRetiredDlssFallback(baseQuality, ultraMigration, noneCaps, out var offMode1);
+        Assert.Equal(ViewTemporalUpscalingMode.Off, offMode1);
+        Assert.Equal(ViewTemporalUpscalingMode.Off, stayedOff1.EffectiveTemporalUpscaling.Mode);
+
+        var stayedOff2 = EditorPreferences.ResolveRetiredDlssFallback(baseQuality, ultraMigration, null, out var offMode2);
+        Assert.Equal(ViewTemporalUpscalingMode.Off, offMode2);
+        Assert.Equal(ViewTemporalUpscalingMode.Off, stayedOff2.EffectiveTemporalUpscaling.Mode);
+    }
+
     public async ValueTask DisposeAsync() => await Task.Run(session.Dispose).ConfigureAwait(false);
 }
 

@@ -31,9 +31,8 @@ SMAA = "third_party/smaa/LICENSE.txt"
 FSR1 = "third_party/fsr1/LICENSE.txt"
 FSR_API = "third_party/fsr-api/LICENSE.md"
 XESS_API = "third_party/xess-api/LICENSE.txt"
-DLSS_API = "third_party/dlss-api/LICENSE.txt"
 LINKS = {"Application": [SABA], "Formats": [SABA], "Physics": [SABA], "Animation": [SABA, BABYLON],
-         "Physics.Bullet": [CREDITS, GIMPACT], "Rendering.D3D12": [SMAA, FSR1, FSR_API, XESS_API, DLSS_API]}
+         "Physics.Bullet": [CREDITS, GIMPACT], "Rendering.D3D12": [SMAA, FSR1, FSR_API, XESS_API]}
 
 
 class NoticeTests(unittest.TestCase):
@@ -106,14 +105,18 @@ class NoticeTests(unittest.TestCase):
                             collect_notices(self.feed, [key])
 
     def test_unselected_links_do_not_ship(self):
-        for path in (SMAA, FSR1, FSR_API, XESS_API, DLSS_API, CREDITS, GIMPACT,
+        for path in (SMAA, FSR1, FSR_API, XESS_API, CREDITS, GIMPACT,
                      "native/Mmd.Modern.Mikktspace/LICENSE.MikkTSpace.txt"):
             key = self.package("Core", self.files, [(path, (ROOT / path).read_bytes())])
             with self.assertRaisesRegex(RuntimeError, "unexpected notice"):
                 collect_notices(self.feed, [key])
+        for part in ("Core", "Rendering.D3D12"):
+            key = self.package(part, self.files, [("third_party/dlss-api/LICENSE.txt", b"retired dlss notice")])
+            with self.assertRaisesRegex(RuntimeError, "unexpected notice"):
+                collect_notices(self.feed, [key])
 
     def test_rendering_d3d12_ships_fsr1_and_vendor_api_notices(self):
-        expected_links = (SMAA, FSR1, FSR_API, XESS_API, DLSS_API)
+        expected_links = (SMAA, FSR1, FSR_API, XESS_API)
         key = self.package("Rendering.D3D12", self.files)
         notices = collect_notices(self.feed, [key])
         for path in expected_links:
@@ -125,7 +128,8 @@ class NoticeTests(unittest.TestCase):
         xml_text = targets.read_text(encoding="utf-8")
         for path in expected_links:
             self.assertIn(f'TargetPath="Licenses/Yukiori/{path}"', xml_text)
-        for binary in ("amd_fidelityfx", "libxess.dll", "nvngx_dlss.dll"):
+        self.assertNotIn("dlss-api", xml_text.lower())
+        for binary in ("amd_fidelityfx", "libxess.dll", "nvngx_dlss.dll", "mmd_dlss.dll"):
             self.assertNotIn(binary, xml_text.lower())
 
     def test_one_package_cannot_supply_another_packages_saba_link(self):

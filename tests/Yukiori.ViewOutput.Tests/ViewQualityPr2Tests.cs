@@ -250,7 +250,8 @@ public sealed class ViewQualityPr2Tests
     {
         Assert.Throws<NotSupportedException>(() => new ViewQualityOptions(Antialiasing: msaa, SpatialSamples: 2).Validate());
         Assert.Throws<NotSupportedException>(() => new ViewQualityOptions(Antialiasing: msaa, Upscaling: new() { Mode = ViewUpscalingMode.Fsr1 }).Validate());
-        Assert.Throws<NotSupportedException>(() => new ViewQualityOptions(Antialiasing: msaa, TemporalUpscaling: new() { Mode = ViewTemporalUpscalingMode.Dlss }).Validate());
+        Assert.Throws<NotSupportedException>(() => new ViewQualityOptions(Antialiasing: msaa, TemporalUpscaling: new() { Mode = ViewTemporalUpscalingMode.Fsr }).Validate());
+        Assert.Throws<NotSupportedException>(() => new ViewQualityOptions(Antialiasing: msaa, TemporalUpscaling: new() { Mode = ViewTemporalUpscalingMode.XeSs }).Validate());
 
         var scene = new OriginalFrameOptions(OriginalAlphaBlendMode.Normal, true, false, Antialiasing: msaa, SpatialSamples: 2);
         Assert.Throws<NotSupportedException>(() => OriginalFrameMath.Validate(scene));

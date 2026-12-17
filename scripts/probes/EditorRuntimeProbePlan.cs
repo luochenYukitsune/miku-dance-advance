@@ -11,7 +11,7 @@ using Mda.App;
 using Yukiori.ViewOutput;
 
 /// <summary>Both probes consume the view host's successfully initialized quality IDs, not native SDK values.</summary>
-internal sealed record EditorRuntimeProbePlan(ViewXeSsQuality[] XeSs, ViewDlssQuality[] Dlss)
+internal sealed record EditorRuntimeProbePlan(ViewXeSsQuality[] XeSs)
 {
     public static EditorRuntimeProbePlan Create(EditorPreviewCapabilities snapshot, int width, int height, IEnumerable<string> required)
     {
@@ -25,14 +25,12 @@ internal sealed record EditorRuntimeProbePlan(ViewXeSsQuality[] XeSs, ViewDlssQu
             {
                 "fsr" => snapshot.FsrAvailable,
                 "xess" => snapshot.XeSsAvailable,
-                "dlss" => snapshot.DlssAvailable,
                 _ => throw new ArgumentException($"Unknown required provider {provider}")
             };
             if (!available) throw new InvalidOperationException($"Required {provider} failed device initialization.");
         }
         return new(
-            Select(snapshot.XeSs, ViewXeSsQuality.Quality, ViewXeSsQuality.NativeAa),
-            Select(snapshot.Dlss, ViewDlssQuality.Quality, ViewDlssQuality.NativeAa));
+            Select(snapshot.XeSs, ViewXeSsQuality.Quality, ViewXeSsQuality.NativeAa));
     }
 
     private static T[] Select<T>(ViewTemporalUpscalerProbeResult? result, T preferred, T nativeAa) where T : struct, Enum

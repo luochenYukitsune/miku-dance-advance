@@ -20,7 +20,6 @@ public sealed class D3D12SubTextureTemporalProductTests
     [Theory]
     [InlineData(D3D12TemporalUpscalingMode.Fsr)]
     [InlineData(D3D12TemporalUpscalingMode.XeSs)]
-    [InlineData(D3D12TemporalUpscalingMode.Dlss)]
     public void ActualNativeAaConsumesSharedUv1CoverageAndResetsOnUvAndTechniqueAlphaEdits(D3D12TemporalUpscalingMode mode)
     {
         using var session = new D3D12FrameSession(); var options = Options(mode); var frame = Perspective(Fixture(new(.25f)));
@@ -45,7 +44,6 @@ public sealed class D3D12SubTextureTemporalProductTests
     [Theory]
     [InlineData(D3D12TemporalUpscalingMode.Fsr)]
     [InlineData(D3D12TemporalUpscalingMode.XeSs)]
-    [InlineData(D3D12TemporalUpscalingMode.Dlss)]
     public void ResizeAbortOffAndVendorChangesRetireResourcesAndRestoreOrdinaryColor(D3D12TemporalUpscalingMode mode)
     {
         using var session = new D3D12FrameSession(); var options = Options(mode); var source = Perspective(Fixture(new(.25f)));
@@ -84,7 +82,6 @@ public sealed class D3D12SubTextureTemporalProductTests
     [Theory]
     [InlineData(D3D12TemporalUpscalingMode.Fsr)]
     [InlineData(D3D12TemporalUpscalingMode.XeSs)]
-    [InlineData(D3D12TemporalUpscalingMode.Dlss)]
     public void TransparentOutputAndSsaaTemporalRemainRejectedBeforeSubmission(D3D12TemporalUpscalingMode mode)
     {
         using var session = new D3D12FrameSession(); var source = Perspective(Fixture(new(.25f)));
@@ -120,10 +117,9 @@ public sealed class D3D12SubTextureTemporalProductTests
 
     private static D3D12TemporalUpscalingOptions Options(D3D12TemporalUpscalingMode mode)
     {
-        string variable = mode switch { D3D12TemporalUpscalingMode.Fsr => "MMD_FSR_LOADER_PATH",
-            D3D12TemporalUpscalingMode.XeSs => "MMD_XESS_RUNTIME_PATH", _ => "MMD_DLSS_BRIDGE_PATH" };
+        string variable = mode == D3D12TemporalUpscalingMode.Fsr
+            ? "MMD_FSR_LOADER_PATH" : "MMD_XESS_RUNTIME_PATH";
         return new() { Mode = mode, LoaderPath = Environment.GetEnvironmentVariable(variable)
-            ?? throw new InvalidOperationException($"Set {variable} for actual SDK tests."),
-            DlssSdkDirectory = Environment.GetEnvironmentVariable("MMD_DLSS_SDK_DIRECTORY") };
+            ?? throw new InvalidOperationException($"Set {variable} for actual SDK tests.") };
     }
 }

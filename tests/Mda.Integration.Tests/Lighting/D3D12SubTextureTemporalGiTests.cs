@@ -94,7 +94,7 @@ public sealed class D3D12SubTextureTemporalGiTests
         // Mode 3 now has shared temporal coverage. Retain this rejection/rollback check
         // against the still unsupported transparent-background combination, before SDK lookup.
         var transparentBackground=Copy(source,options:source.Options! with {BackgroundColor=new(0,0,0,.5f)});
-        foreach(var vendor in new[]{D3D12TemporalUpscalingMode.Fsr,D3D12TemporalUpscalingMode.XeSs,D3D12TemporalUpscalingMode.Dlss})
+        foreach(var vendor in new[]{D3D12TemporalUpscalingMode.Fsr,D3D12TemporalUpscalingMode.XeSs})
             Assert.Contains("opaque composited background",Assert.Throws<NotSupportedException>(()=>session.Render(transparentBackground,Width,Height,options,
                 temporalUpscaling:new(){Mode=vendor,LoaderPath=Path.Combine(Path.GetTempPath(),"missing-subtexture-runtime.dll")})).Message);
         foreach(var invalid in new[]{Copy(source,options:source.Options! with {Transp=true}),Copy(source,options:source.Options! with {WriteDepth=false})})

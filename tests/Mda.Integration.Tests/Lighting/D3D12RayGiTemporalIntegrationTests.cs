@@ -49,8 +49,6 @@ public sealed class D3D12RayGiTemporalIntegrationTests(ITestOutputHelper output)
     [InlineData(D3D12TemporalUpscalingMode.Fsr, LightingMode.HardwareRayTracing)]
     [InlineData(D3D12TemporalUpscalingMode.XeSs, LightingMode.SoftwareRayTracing)]
     [InlineData(D3D12TemporalUpscalingMode.XeSs, LightingMode.HardwareRayTracing)]
-    [InlineData(D3D12TemporalUpscalingMode.Dlss, LightingMode.SoftwareRayTracing)]
-    [InlineData(D3D12TemporalUpscalingMode.Dlss, LightingMode.HardwareRayTracing)]
     public void ActualNativeAaAndTemporalGiRetainBothHistoriesAndRecoverFromCutsAndSeeks(
         D3D12TemporalUpscalingMode vendor, LightingMode mode)
     {
@@ -75,7 +73,7 @@ public sealed class D3D12RayGiTemporalIntegrationTests(ITestOutputHelper output)
             Assert.Equal(Width, aa.DisplayWidth); Assert.Equal(Height, aa.DisplayHeight);
             Assert.Equal(vendor, aa.Mode);
             Assert.Contains(session.LastRecordings, p => p.Channel == (vendor switch
-                { D3D12TemporalUpscalingMode.Fsr => "modern-v2:fsr-hdr", D3D12TemporalUpscalingMode.XeSs => "modern-v2:xess-hdr", _ => "modern-v2:dlss-hdr" }));
+                { D3D12TemporalUpscalingMode.Fsr => "modern-v2:fsr-hdr", _ => "modern-v2:xess-hdr" }));
         }
         Write(session, "native-aa-accumulated");
         var reconstructed = session.Capture(frame, Width, Height, gi, temporalUpscaling: temporal);
@@ -123,7 +121,7 @@ public sealed class D3D12RayGiTemporalIntegrationTests(ITestOutputHelper output)
         long frameId = session.Runtime.FrameId, submissions = session.Runtime.Submissions;
         long compilations = session.Runtime.ShaderCompilations;
         // A nonexistent DLL proves the combination is rejected before trying the vendor loader.
-        foreach (var vendor in new[] { D3D12TemporalUpscalingMode.Fsr, D3D12TemporalUpscalingMode.XeSs, D3D12TemporalUpscalingMode.Dlss })
+        foreach (var vendor in new[] { D3D12TemporalUpscalingMode.Fsr, D3D12TemporalUpscalingMode.XeSs })
         {
             var invalidLoader = new D3D12TemporalUpscalingOptions
             {
@@ -180,10 +178,9 @@ public sealed class D3D12RayGiTemporalIntegrationTests(ITestOutputHelper output)
     private static D3D12TemporalUpscalingOptions Temporal(D3D12TemporalUpscalingMode mode) => new()
     {
         Mode = mode, QualityPreset = D3D12FsrQualityPreset.NativeAa, XeSsQuality = D3D12XeSsQuality.AntiAliasing,
-        LoaderPath = Environment.GetEnvironmentVariable(mode switch
-            { D3D12TemporalUpscalingMode.Fsr => "MMD_FSR_LOADER_PATH", D3D12TemporalUpscalingMode.XeSs => "MMD_XESS_RUNTIME_PATH", _ => "MMD_DLSS_BRIDGE_PATH" })
-            ?? throw new InvalidOperationException("Set the installed official vendor runtime path for the actual GPU integration test."),
-        DlssSdkDirectory = mode == D3D12TemporalUpscalingMode.Dlss ? Environment.GetEnvironmentVariable("MMD_DLSS_SDK_DIRECTORY") : null
+        LoaderPath = Environment.GetEnvironmentVariable(mode == D3D12TemporalUpscalingMode.Fsr
+            ? "MMD_FSR_LOADER_PATH" : "MMD_XESS_RUNTIME_PATH")
+            ?? throw new InvalidOperationException("Set the installed official vendor runtime path for the actual GPU integration test.")
     };
 
     private static RayGiOptions Gi(LightingMode mode) => new(mode, Strength: 4, SamplesPerPixel: 16, Seed: 17,

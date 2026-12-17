@@ -177,7 +177,6 @@ public sealed class D3D12SubTextureNativeLightsTests
         }
         Assert.Throws<NotSupportedException>(()=>session.Render(frame,Width,Height,temporalUpscaling:new(){Mode=D3D12TemporalUpscalingMode.Fsr}));
         Assert.Throws<NotSupportedException>(()=>session.Render(frame,Width,Height,temporalUpscaling:new(){Mode=D3D12TemporalUpscalingMode.XeSs}));
-        Assert.Throws<NotSupportedException>(()=>session.Render(frame,Width,Height,temporalUpscaling:new(){Mode=D3D12TemporalUpscalingMode.Dlss}));
         Assert.False(RayGiScene.FromOriginal(frame).SubTextureUvs.IsEmpty);
         Assert.Equal(baseline.Rgba,session.Capture(frame,Width,Height).Rgba);
         Assert.False(session.NativeLightStatistics!.NativeLightsContributeToGi);

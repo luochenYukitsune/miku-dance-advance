@@ -239,7 +239,7 @@ public sealed partial class D3D12FrameRenderer
         state.TemporalUpscaling ??= D3D12TemporalUpscalingOptions.Off;
         if (state.SurfaceStyleChanged) state.TemporalUpscaling = state.TemporalUpscaling with { ResetHistory = true };
         state.TemporalUpscaling.Validate(state.Width, state.Height);
-        var temporalDimensions = state.TemporalUpscaling.Mode is D3D12TemporalUpscalingMode.XeSs or D3D12TemporalUpscalingMode.Dlss
+        var temporalDimensions = state.TemporalUpscaling.Mode == D3D12TemporalUpscalingMode.XeSs
             ? new D3D12SpatialUpscalingDimensions(state.Width, state.Height, state.Width, state.Height) : state.TemporalUpscaling.GetDimensions(state.Width, state.Height);
         state.Temporal = state.TemporalUpscaling.Mode != D3D12TemporalUpscalingMode.Off;
         state.RenderScale = state.Frame.Options?.RenderScale ?? 1f;
@@ -289,31 +289,28 @@ public sealed partial class D3D12FrameRenderer
         if (state.Temporal)
         {
             bool xess = temporalUpscaling.Mode == D3D12TemporalUpscalingMode.XeSs;
-            bool dlss = temporalUpscaling.Mode == D3D12TemporalUpscalingMode.Dlss;
-            var dlssPaths = dlss ? temporalUpscaling.ResolveDlssPaths() : default;
-            string loader = dlss ? dlssPaths.Bridge : temporalUpscaling.LoaderPath ?? Environment.GetEnvironmentVariable(xess ? "MMD_XESS_RUNTIME_PATH" : "MMD_FSR_LOADER_PATH")
+            string loader = temporalUpscaling.LoaderPath ?? Environment.GetEnvironmentVariable(xess ? "MMD_XESS_RUNTIME_PATH" : "MMD_FSR_LOADER_PATH")
                 ?? throw new InvalidOperationException(xess
                     ? "Set LoaderPath to the installed official libxess.dll before enabling XeSS."
                     : "Set LoaderPath to the installed amd_fidelityfx_loader_dx12.dll before enabling temporal FSR.");
             bool hdrInput = !state.PathTracing;
             var configuration = (state.DisplayWidth, state.DisplayHeight, Path.GetFullPath(loader), temporalUpscaling.Mode, temporalUpscaling.QualityPreset,
-                temporalUpscaling.XeSsQuality, temporalUpscaling.DlssQuality, dlss ? Path.GetFullPath(dlssPaths.SdkDirectory) : null, hdrInput);
-            bool needsRecreation = temporalPass?.RequiresRecreation == true || xeSsTemporalPass?.RequiresRecreation == true || dlssTemporalPass?.RequiresRecreation == true;
-            if ((dlss ? dlssTemporalPass is null : xess ? xeSsTemporalPass is null : temporalPass is null) || needsRecreation || temporalConfiguration != configuration)
+                temporalUpscaling.XeSsQuality, hdrInput);
+            bool needsRecreation = temporalPass?.RequiresRecreation == true || xeSsTemporalPass?.RequiresRecreation == true;
+            if ((xess ? xeSsTemporalPass is null : temporalPass is null) || needsRecreation || temporalConfiguration != configuration)
             {
                 string reason = needsRecreation ? "AbortedFrame" : temporalConfiguration is null ? temporalHistory.InvalidationReason
                     : temporalConfiguration.Value.Mode != temporalUpscaling.Mode ? "ModeChanged" : "ConfigurationChanged";
                 DisposeTemporalPasses();
                 temporalConfiguration = null; temporalHistory.Invalidate(reason);
-                if (dlss) dlssTemporalPass = new(runtime, loader, dlssPaths.SdkDirectory, state.DisplayWidth, state.DisplayHeight, temporalUpscaling.DlssQuality, hdrInput);
-                else if (xess) xeSsTemporalPass = new(runtime, loader, state.DisplayWidth, state.DisplayHeight, temporalUpscaling.XeSsQuality, responsivePixelMask: true, hdrInput: hdrInput);
+                if (xess) xeSsTemporalPass = new(runtime, loader, state.DisplayWidth, state.DisplayHeight, temporalUpscaling.XeSsQuality, responsivePixelMask: true, hdrInput: hdrInput);
                 else temporalPass = new(runtime, loader, state.Width, state.Height, state.DisplayWidth, state.DisplayHeight, hdrInput: hdrInput);
                 temporalConfiguration = configuration;
             }
-            if (xess || dlss)
+            if (xess)
             {
-                state.Width = dlss ? dlssTemporalPass!.InputWidth : xeSsTemporalPass!.InputWidth;
-                state.Height = dlss ? dlssTemporalPass!.InputHeight : xeSsTemporalPass!.InputHeight;
+                state.Width = xeSsTemporalPass!.InputWidth;
+                state.Height = xeSsTemporalPass!.InputHeight;
                 state.Dimensions = new(state.Width, state.Height, state.DisplayWidth, state.DisplayHeight);
             }
             state.TemporalReset = temporalHistory.ShouldReset(state.Frame, temporalUpscaling, state.HistoryRayGiOptions);
@@ -333,7 +330,7 @@ public sealed partial class D3D12FrameRenderer
                     null, state.Frame.Materials, state.Frame.Lighting, state.Frame.EditorOverlay);
             }
         }
-        else if (temporalPass is not null || xeSsTemporalPass is not null || dlssTemporalPass is not null)
+        else if (temporalPass is not null || xeSsTemporalPass is not null)
         { DisposeTemporalPasses(); temporalConfiguration = null; temporalHistory.Invalidate("ModeChanged"); }
         state.NativeTaa = state.Antialiasing == FrameAntialiasing.Taa;
         if (state.NativeTaa)
@@ -711,12 +708,10 @@ public sealed partial class D3D12FrameRenderer
                     var camera = state.Frame.Options?.CameraOverride ?? state.Frame.Surface.Snapshot.Camera;
                     var tu = state.TemporalUpscaling!;
                     bool xess = tu.Mode == D3D12TemporalUpscalingMode.XeSs;
-                    bool dlss = tu.Mode == D3D12TemporalUpscalingMode.Dlss;
-                    var rec = dlss ? dlssTemporalPass!.Record(state.Context, hdrColor, inputs, state.TemporalJitter, tu.FrameTimeMilliseconds, state.TemporalReset)
-                        : xess ? xeSsTemporalPass!.Record(state.Context, hdrColor, inputs, state.TemporalJitter, 1, state.TemporalReset)
+                    var rec = xess ? xeSsTemporalPass!.Record(state.Context, hdrColor, inputs, state.TemporalJitter, 1, state.TemporalReset)
                         : temporalPass!.Record(state.Context, hdrColor, inputs, state.TemporalJitter, tu.FrameTimeMilliseconds,
                             state.TemporalReset, camera.Near, camera.Far, camera.VerticalFovDegrees!.Value * MathF.PI / 180f);
-                    string vendor = dlss ? "dlss" : xess ? "xess" : "fsr";
+                    string vendor = xess ? "xess" : "fsr";
                     Recorded(state, $"modern-v2:{vendor}-hdr", rec, state.DefaultDepth);
                     targetRecorder.Add(rec);
                     state.UpscalingDrawCalls = 1;
@@ -1015,7 +1010,7 @@ public sealed partial class D3D12FrameRenderer
     private void RecordModernV2PostTonemapLdrPasses(FrameExecutionState state)
     {
         // Modern V2 already ran Linear HDR Sky -> Opaque -> ContactShadow -> Translucent -> Semantic SSAO/DepthRim ->
-        // Linear HDR TAA/FSR2/XeSS/DLSS/RenderScale -> Linear HDR Diffusion/Bloom -> Exposure -> Color-Preserving ToneMapping -> sRGB.
+        // Linear HDR TAA/FSR2/XeSS/RenderScale -> Linear HDR Diffusion/Bloom -> Exposure -> Color-Preserving ToneMapping -> sRGB.
         // Remaining LDR post-tonemap order: optional FSR1 -> optional LDR SMAA/FXAA -> AfterToneCurve hook -> RCAS -> FinalOutput -> Editor Overlay.
         // When FSR1 or LDR SMAA/FXAA run after ToneMap under StraightAlpha, PostToneMap keeps premultiplied sRGB
         // so edge AA blends cleanly without dark halo fringes, then alphaResolvePass performs a single straight unpremultiply.
@@ -1153,13 +1148,10 @@ public sealed partial class D3D12FrameRenderer
         {
             temporalHistory.Commit(state.Frame, temporalUpscaling, state.TemporalPhase, state.TemporalPhaseCount, state.HistoryRayGiOptions);
             bool xess = temporalUpscaling.Mode == D3D12TemporalUpscalingMode.XeSs;
-            bool dlss = temporalUpscaling.Mode == D3D12TemporalUpscalingMode.Dlss;
-            TemporalUpscalingStatistics = new(dlss ? "DLSS " + dlssTemporalPass!.DeviceQuery.ComponentFileVersion
-                    : xess ? "XeSS " + xeSsTemporalPass!.DeviceQuery.RuntimeVersion : temporalPass!.ProviderName,
-                xess || dlss ? 0 : temporalPass!.ProviderId, dlss ? dlssTemporalPass!.LastReset : xess ? xeSsTemporalPass!.LastReset : temporalPass!.LastReset,
+            TemporalUpscalingStatistics = new(xess ? "XeSS " + xeSsTemporalPass!.DeviceQuery.RuntimeVersion : temporalPass!.ProviderName,
+                xess ? 0 : temporalPass!.ProviderId, xess ? xeSsTemporalPass!.LastReset : temporalPass!.LastReset,
                 temporalHistory.SubmittedFrames, state.TemporalPhase, state.TemporalJitter, state.Width, state.Height, state.DisplayWidth, state.DisplayHeight)
-                { ResetReason = state.TemporalResetReason, Mode = temporalUpscaling.Mode, XeSsDeviceQuery = xess ? xeSsTemporalPass!.DeviceQuery : null,
-                    DlssDeviceQuery = dlss ? dlssTemporalPass!.DeviceQuery : null };
+                { ResetReason = state.TemporalResetReason, Mode = temporalUpscaling.Mode, XeSsDeviceQuery = xess ? xeSsTemporalPass!.DeviceQuery : null };
         }
         if (state.Capture)
         {

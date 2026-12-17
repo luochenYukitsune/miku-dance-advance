@@ -69,7 +69,6 @@ public sealed partial class EditorPreviewSettingsViewModel
         {
             ViewTemporalUpscalingMode.Fsr => "Mda.Text.Preview.Help.Temporal.Fsr",
             ViewTemporalUpscalingMode.XeSs => "Mda.Text.Preview.Help.Temporal.XeSs",
-            ViewTemporalUpscalingMode.Dlss => "Mda.Text.Preview.Help.Temporal.Dlss",
             _ => "Mda.Text.Preview.Help.Temporal.Off"
         },
         "fsr1.mode" => upscalingIndex == 1 ? "Mda.Text.Preview.Help.Fsr1.On" : "Mda.Text.Preview.Help.Fsr1.Off",

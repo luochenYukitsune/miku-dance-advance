@@ -184,6 +184,77 @@ public sealed class EditorPreviewSettingsAsyncTests : IAsyncDisposable
         return true;
     }, Token).WaitAsync(TimeSpan.FromSeconds(15), Token);
 
+    [Fact]
+    public async Task TemporalModesOmitDlssAndRetiredDlssMigrationShowsLocalizedFallbackNotice() => await session.Dispatch(() =>
+    {
+        string priorLanguage = EditorLocalization.CurrentLanguage;
+        try
+        {
+            var bothCaps = new EditorPreviewCapabilities(
+                SpatialUpscalingAvailable: true,
+                FsrStatus: ViewFsrRuntimeStatus.ContextCreated,
+                XeSs: new ViewTemporalUpscalerProbeResult(true, [(int)ViewXeSsQuality.Quality, (int)ViewXeSsQuality.NativeAa]));
+            var noneCaps = new EditorPreviewCapabilities(
+                SpatialUpscalingAvailable: true,
+                FsrStatus: ViewFsrRuntimeStatus.NotInstalled,
+                XeSs: new ViewTemporalUpscalerProbeResult(false, []));
+            var migration = new ViewOutputPresetMigrationInfo(
+                RetiredDlssInPreview: true,
+                LegacyPreviewDlssQuality: "Quality",
+                StrippedLegacyDlssFields: true);
+            var baseQuality = new ViewQualityOptions(
+                Antialiasing: FrameAntialiasing.Off,
+                SpatialSamples: 1,
+                TemporalUpscaling: ViewTemporalUpscalingOptions.Off);
+
+            var vmFallback = new EditorPreviewSettingsViewModel(
+                baseQuality,
+                capabilities: null,
+                capabilitiesPending: true,
+                persistCustomPresets: false,
+                previewMigration: migration);
+            vmFallback.ApplyCapabilities(bothCaps);
+
+            Assert.Equal(3, vmFallback.TemporalModes.Count);
+            Assert.DoesNotContain(vmFallback.TemporalModes, mode => mode.Contains("DLSS", StringComparison.OrdinalIgnoreCase));
+            Assert.Contains(vmFallback.TemporalModes, mode => mode.Contains("FSR", StringComparison.Ordinal));
+            Assert.Contains(vmFallback.TemporalModes, mode => mode.Contains("XeSS", StringComparison.Ordinal));
+            Assert.True(vmFallback.HasStatusMessage);
+            Assert.True(vmFallback.TryCreate(out var fallbackQuality), vmFallback.ValidationMessage);
+            Assert.Equal(ViewTemporalUpscalingMode.Fsr, fallbackQuality!.EffectiveTemporalUpscaling.Mode);
+            Assert.Equal(ViewTemporalQualityPreset.Quality, fallbackQuality.EffectiveTemporalUpscaling.QualityPreset);
+
+            var vmOff = new EditorPreviewSettingsViewModel(
+                baseQuality,
+                capabilities: null,
+                capabilitiesPending: true,
+                persistCustomPresets: false,
+                previewMigration: migration);
+            vmOff.ApplyCapabilities(noneCaps);
+            Assert.True(vmOff.HasStatusMessage);
+            Assert.True(vmOff.TryCreate(out var offQuality), vmOff.ValidationMessage);
+            Assert.Equal(ViewTemporalUpscalingMode.Off, offQuality!.EffectiveTemporalUpscaling.Mode);
+
+            foreach (string lang in new[] { "zh-CN", "en", "ja" })
+            {
+                EditorLocalization.SetLanguage(lang);
+                Assert.False(string.IsNullOrWhiteSpace(vmFallback.StatusMessage));
+                Assert.DoesNotContain("Mda.Text.", vmFallback.StatusMessage, StringComparison.Ordinal);
+                Assert.Contains("FSR", vmFallback.StatusMessage, StringComparison.Ordinal);
+                Assert.False(string.IsNullOrWhiteSpace(vmOff.StatusMessage));
+                Assert.DoesNotContain("Mda.Text.", vmOff.StatusMessage, StringComparison.Ordinal);
+            }
+
+            vmFallback.SelectHelpTopic("temporal.mode");
+            Assert.DoesNotContain("Dlss", vmFallback.ActiveHelpTopicId, StringComparison.OrdinalIgnoreCase);
+        }
+        finally
+        {
+            EditorLocalization.SetLanguage(priorLanguage);
+        }
+        return true;
+    }, Token).WaitAsync(TimeSpan.FromSeconds(15), Token);
+
     private static async Task UntilAsync(Func<bool> condition)
     {
         for (int i = 0; i < 60 && !condition(); i++)

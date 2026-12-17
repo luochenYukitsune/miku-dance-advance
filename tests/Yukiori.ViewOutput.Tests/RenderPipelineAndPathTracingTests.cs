@@ -211,9 +211,6 @@ public sealed class RenderPipelineAndPathTracingTests
         Assert.Throws<NotSupportedException>(() => new ViewQualityOptions(
             TemporalUpscaling: new() { Mode = ViewTemporalUpscalingMode.XeSs },
             PipelineMode: RenderPipelineMode.PathTracing).Validate());
-        Assert.Throws<NotSupportedException>(() => new ViewQualityOptions(
-            TemporalUpscaling: new() { Mode = ViewTemporalUpscalingMode.Dlss },
-            PipelineMode: RenderPipelineMode.PathTracing).Validate());
 
         // Inherited scene SMAA / SSAA must also be rejected when PathTracing leaves overrides null.
         var sceneWithSmaa = new OriginalFrameOptions(OriginalAlphaBlendMode.Normal, true, false,
@@ -501,6 +498,85 @@ public sealed class RenderPipelineAndPathTracingTests
             wrongSchema["schemaVersion"] = unsupportedVersion;
             wrongSchema["preview"]!["quality"]!.AsObject()["pipelineMode"] = "ClusteredForward";
             wrongSchema["preview"]!["quality"]!["modernV2"]!.AsObject()["allowV1FallbackOnUnsupportedHardware"] = true;
+            Assert.Throws<NotSupportedException>(() =>
+                ViewOutputPresetJson.Deserialize(Encoding.UTF8.GetBytes(wrongSchema.ToJsonString())));
+        }
+    }
+
+    [Fact]
+    public void LegacySchema1CombinedPipelineAndRetiredDlssMigrateTogetherCleanly()
+    {
+        var baseline = new ViewOutputPresetDefinition(
+            "legacy.combined-dlss",
+            "Legacy Combined DLSS",
+            new ViewRenderRequest(1280, 720, new ViewQualityOptions(
+                Antialiasing: FrameAntialiasing.Off,
+                SpatialSamples: 1,
+                TemporalUpscaling: new() { Mode = ViewTemporalUpscalingMode.Off, QualityPreset = ViewTemporalQualityPreset.Balanced, XeSsQuality = ViewXeSsQuality.UltraQuality },
+                PipelineMode: RenderPipelineMode.ModernV2)
+            {
+                ModernV2 = ViewModernV2Options.Default with { ExposureEv = 0.5f }
+            }),
+            new ViewExportPreset(1920, 1080, new(30), new ViewQualityOptions(
+                Antialiasing: FrameAntialiasing.Off,
+                SpatialSamples: 1,
+                TemporalUpscaling: new() { Mode = ViewTemporalUpscalingMode.Off },
+                PipelineMode: RenderPipelineMode.ModernV2)
+            {
+                ModernV2 = ViewModernV2Options.Default
+            }));
+
+        var root = JsonNode.Parse(ViewOutputPresetJson.Serialize(baseline))!.AsObject();
+        var previewQuality = root["preview"]!["quality"]!.AsObject();
+        previewQuality["pipelineMode"] = "ClusteredForward";
+        previewQuality["modernV2"]!.AsObject()["allowV1FallbackOnUnsupportedHardware"] = true;
+        var previewTemporal = previewQuality["temporalUpscaling"]!.AsObject();
+        previewTemporal["mode"] = "Dlss";
+        previewTemporal["dlssQuality"] = "Quality";
+
+        var migrated = ViewOutputPresetJson.Deserialize(Encoding.UTF8.GetBytes(root.ToJsonString()), out var migration);
+        Assert.Equal(RenderPipelineMode.ModernV2, migrated.Preview.EffectiveQuality.PipelineMode);
+        Assert.Equal(0.5f, migrated.Preview.EffectiveQuality.EffectiveModernV2.ExposureEv);
+        Assert.Equal(ViewTemporalUpscalingMode.Off, migrated.Preview.EffectiveQuality.EffectiveTemporalUpscaling.Mode);
+        Assert.Equal(ViewTemporalQualityPreset.Balanced, migrated.Preview.EffectiveQuality.EffectiveTemporalUpscaling.QualityPreset);
+        Assert.Equal(ViewXeSsQuality.UltraQuality, migrated.Preview.EffectiveQuality.EffectiveTemporalUpscaling.XeSsQuality);
+        Assert.True(migration.RetiredDlssInPreview);
+        Assert.False(migration.RetiredDlssInExport);
+        Assert.Equal("Quality", migration.LegacyPreviewDlssQuality);
+        Assert.True(migration.StrippedLegacyDlssFields);
+    }
+
+    [Fact]
+    public void LegacyDlssMigrationStillRejectsUnknownFieldsAndUnsupportedSchemas()
+    {
+        var baseline = new ViewOutputPresetDefinition(
+            "legacy.dlss-strict",
+            "Legacy DLSS Strict",
+            new ViewRenderRequest(1280, 720, new ViewQualityOptions(
+                Antialiasing: FrameAntialiasing.Off,
+                SpatialSamples: 1,
+                TemporalUpscaling: ViewTemporalUpscalingOptions.Off)),
+            new ViewExportPreset(1920, 1080, new(30), new ViewQualityOptions(
+                Antialiasing: FrameAntialiasing.Off,
+                SpatialSamples: 1,
+                TemporalUpscaling: ViewTemporalUpscalingOptions.Off)));
+        string cleanJson = Encoding.UTF8.GetString(ViewOutputPresetJson.Serialize(baseline));
+
+        var withUnknownTemporal = JsonNode.Parse(cleanJson)!.AsObject();
+        var temporal = withUnknownTemporal["preview"]!["quality"]!["temporalUpscaling"]!.AsObject();
+        temporal["mode"] = "Dlss";
+        temporal["dlssQuality"] = "Quality";
+        temporal["unknownField"] = 123;
+        Assert.Throws<InvalidDataException>(() =>
+            ViewOutputPresetJson.Deserialize(Encoding.UTF8.GetBytes(withUnknownTemporal.ToJsonString())));
+
+        foreach (int unsupportedVersion in new[] { 0, 2, 99 })
+        {
+            var wrongSchema = JsonNode.Parse(cleanJson)!.AsObject();
+            wrongSchema["schemaVersion"] = unsupportedVersion;
+            var t = wrongSchema["preview"]!["quality"]!["temporalUpscaling"]!.AsObject();
+            t["mode"] = "Dlss";
+            t["dlssQuality"] = "Quality";
             Assert.Throws<NotSupportedException>(() =>
                 ViewOutputPresetJson.Deserialize(Encoding.UTF8.GetBytes(wrongSchema.ToJsonString())));
         }
