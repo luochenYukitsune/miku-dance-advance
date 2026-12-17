@@ -1,0 +1,401 @@
+// Copyright (c) 2026 luochen Yukitsune.
+// SPDX-License-Identifier: MPL-2.0
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+using System.Reflection;
+using Xunit;
+using Yukiori.Application.Commands;
+
+namespace Yukiori.Application.Tests.Commands;
+
+public sealed class UnifiedCommandCoordinatorTests
+{
+    [Fact]
+    public async Task CommitsCompletedReceiptStrictlyBeforePublishingEventInsideSerialGate()
+    {
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        var target = new RecordingTarget();
+        var revisions = new ProjectRevisionState("doc-1", 0);
+        var ledger = new CommandIdempotencyLedger();
+        var stream = new CommandEventStream();
+        using var coordinator = new UnifiedCommandCoordinator(target, revisions, ledger, stream);
+
+        bool ledgerWasCompletedDuringEvent = false;
+        CommandResultEnvelope? receiptObservedInEvent = null;
+        var scopes = CommandScopeSet.Of("scene.write");
+
+        using IDisposable sub = stream.Subscribe(evt =>
+        {
+            ledgerWasCompletedDuringEvent =
+                ledger.TryGetState(evt.CommandId, out CommandLedgerEntryState state) &&
+                state == CommandLedgerEntryState.Completed;
+
+            ledger.TryGetReceipt(evt.CommandId, "caller-1", scopes, out receiptObservedInEvent, out _);
+        });
+
+        var envelope = new CommandEnvelope(
+            CommandProtocolVersion.V1,
+            "cmd-order-1",
+            "scene.move",
+            "caller-1",
+            scopes,
+            documentId: "doc-1",
+            expectedRevision: 0,
+            payloadJson: "{\"x\": 1.0, \"a\": 2}");
+
+        CommandResultEnvelope result = await coordinator.SubmitAsync(envelope, ct);
+
+        Assert.True(result.Succeeded);
+        Assert.False(result.ReplayedFromLedger);
+        Assert.Equal(new ProjectRevision("doc-1", 1), result.Revision);
+        Assert.True(ledgerWasCompletedDuringEvent);
+        Assert.NotNull(receiptObservedInEvent);
+        Assert.True(receiptObservedInEvent.ReplayedFromLedger);
+        Assert.True(result.HasSameReceiptPayload(receiptObservedInEvent));
+        Assert.Equal("{\"a\":2,\"x\":1}", target.LastCanonicalPayload);
+    }
+
+    [Fact]
+    public async Task SerializesDistinctCommandsAndCoalescesConcurrentSingleFlight()
+    {
+        var releaseFirst = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var enteredFirst = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        int activeExecutions = 0;
+        int maxConcurrentExecutions = 0;
+        int executionCount = 0;
+
+        var target = new DelegateTarget(
+            executeAsync: async (ctx, ct) =>
+            {
+                int current = Interlocked.Increment(ref activeExecutions);
+                int observedMax;
+                do
+                {
+                    observedMax = Volatile.Read(ref maxConcurrentExecutions);
+                    if (current <= observedMax)
+                        break;
+                }
+                while (Interlocked.CompareExchange(ref maxConcurrentExecutions, current, observedMax) != observedMax);
+
+                try
+                {
+                    Interlocked.Increment(ref executionCount);
+                    if (ctx.Envelope.CommandId == "cmd-a")
+                    {
+                        enteredFirst.TrySetResult();
+                        await releaseFirst.Task.WaitAsync(ct);
+                    }
+
+                    return new CommandTargetOutcome($"{{\"cmd\":\"{ctx.Envelope.CommandId}\"}}");
+                }
+                finally
+                {
+                    Interlocked.Decrement(ref activeExecutions);
+                }
+            },
+            rollbackAsync: (_, _, _) => ValueTask.CompletedTask);
+
+        CancellationToken testCt = TestContext.Current.CancellationToken;
+        using var coordinator = new UnifiedCommandCoordinator(target, new ProjectRevisionState("doc-1", 0));
+        var scopes = CommandScopeSet.Of("scene.write");
+
+        var cmdA1 = new CommandEnvelope(CommandProtocolVersion.V1, "cmd-a", "scene.edit", "caller-1", scopes, "doc-1", payloadJson: "{\"b\":1.0,\"a\":2}");
+        var cmdA2Equivalent = new CommandEnvelope(CommandProtocolVersion.V1, "cmd-a", "scene.edit", "caller-1", scopes, "doc-1", payloadJson: "{\"a\":2,\"b\":1}");
+        var cmdB = new CommandEnvelope(CommandProtocolVersion.V1, "cmd-b", "scene.edit", "caller-1", scopes, "doc-1", payloadJson: "{\"c\":3}");
+
+        Task<CommandResultEnvelope> taskA1 = coordinator.SubmitAsync(cmdA1, testCt);
+        await enteredFirst.Task.WaitAsync(TimeSpan.FromSeconds(5), testCt);
+
+        Task<CommandResultEnvelope> taskA2 = coordinator.SubmitAsync(cmdA2Equivalent, testCt);
+        Task<CommandResultEnvelope> taskB = coordinator.SubmitAsync(cmdB, testCt);
+
+        releaseFirst.TrySetResult();
+        CommandResultEnvelope[] results = await Task.WhenAll(taskA1, taskA2, taskB);
+
+        Assert.Equal(1, maxConcurrentExecutions);
+        Assert.Equal(2, executionCount);
+        Assert.True(results[0].Succeeded);
+        Assert.False(results[0].ReplayedFromLedger);
+        Assert.True(results[1].Succeeded);
+        Assert.True(results[1].ReplayedFromLedger);
+        Assert.True(results[0].HasSameReceiptPayload(results[1]));
+        Assert.True(results[2].Succeeded);
+        Assert.Equal(new ProjectRevision("doc-1", 2), coordinator.RevisionState.Current);
+        Assert.Equal(2, coordinator.EventStream.LatestSequence);
+    }
+
+    [Fact]
+    public async Task TargetExceptionRollsBackStateEmitsZeroEventsAndAllowsCleanRetry()
+    {
+        int committedValue = 10;
+        int workingValue = 10;
+        int rollbackCalls = 0;
+        bool shouldThrow = true;
+
+        var target = new DelegateTarget(
+            executeAsync: (_, _) =>
+            {
+                workingValue = 99;
+                if (shouldThrow)
+                    throw new InvalidOperationException("simulated target fault");
+
+                committedValue = workingValue;
+                return ValueTask.FromResult(new CommandTargetOutcome("{\"value\":99}"));
+            },
+            rollbackAsync: (_, _, _) =>
+            {
+                rollbackCalls++;
+                workingValue = committedValue;
+                return ValueTask.CompletedTask;
+            });
+
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        using var coordinator = new UnifiedCommandCoordinator(target, new ProjectRevisionState("doc-1", 0));
+        var scopes = CommandScopeSet.Of("scene.write");
+        var envelope = new CommandEnvelope(CommandProtocolVersion.V1, "cmd-rollback", "scene.set", "caller-1", scopes, "doc-1", 0, "{\"value\":99}");
+
+        CommandResultEnvelope failed = await coordinator.SubmitAsync(envelope, ct);
+
+        Assert.False(failed.Succeeded);
+        Assert.Equal(CommandErrorCode.ExecutionFailed, failed.Error?.Code);
+        Assert.Equal(1, rollbackCalls);
+        Assert.Equal(10, workingValue);
+        Assert.Equal(10, committedValue);
+        Assert.Equal(new ProjectRevision("doc-1", 0), coordinator.RevisionState.Current);
+        Assert.Equal(0, coordinator.EventStream.LatestSequence);
+        Assert.Equal(0, coordinator.Ledger.InFlightCount);
+        Assert.False(coordinator.Ledger.TryGetState("cmd-rollback", out _));
+
+        shouldThrow = false;
+        CommandResultEnvelope retried = await coordinator.SubmitAsync(envelope, ct);
+
+        Assert.True(retried.Succeeded);
+        Assert.Equal(99, committedValue);
+        Assert.Equal(new ProjectRevision("doc-1", 1), retried.Revision);
+        Assert.Equal(1, coordinator.EventStream.LatestSequence);
+    }
+
+    [Fact]
+    public async Task CancellationRollsBackStateEmitsZeroEventsAndClearsInFlight()
+    {
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        int rollbackCalls = 0;
+        string state = "clean";
+
+        var target = new DelegateTarget(
+            executeAsync: async (_, ct) =>
+            {
+                state = "dirty";
+                entered.TrySetResult();
+                await Task.Delay(Timeout.InfiniteTimeSpan, ct);
+                return new CommandTargetOutcome("{}");
+            },
+            rollbackAsync: (_, _, _) =>
+            {
+                rollbackCalls++;
+                state = "clean";
+                return ValueTask.CompletedTask;
+            });
+
+        using var coordinator = new UnifiedCommandCoordinator(target, new ProjectRevisionState("doc-1", 3));
+        var envelope = new CommandEnvelope(CommandProtocolVersion.V1, "cmd-cancel", "scene.edit", "caller-1", CommandScopeSet.Of("scene.write"), "doc-1", 3, "{}");
+
+        CancellationToken testCt = TestContext.Current.CancellationToken;
+        using var cts = new CancellationTokenSource();
+        Task<CommandResultEnvelope> submitTask = coordinator.SubmitAsync(envelope, cts.Token);
+        await entered.Task.WaitAsync(TimeSpan.FromSeconds(5), testCt);
+        cts.Cancel();
+
+        CommandResultEnvelope cancelled = await submitTask;
+
+        Assert.False(cancelled.Succeeded);
+        Assert.Equal(CommandErrorCode.Cancelled, cancelled.Error?.Code);
+        Assert.Equal(1, rollbackCalls);
+        Assert.Equal("clean", state);
+        Assert.Equal(new ProjectRevision("doc-1", 3), coordinator.RevisionState.Current);
+        Assert.Equal(0, coordinator.EventStream.LatestSequence);
+        Assert.Equal(0, coordinator.Ledger.InFlightCount);
+    }
+
+    [Fact]
+    public async Task RejectsDuplicateKeysUnsupportedVersionRevisionConflictAndIdempotencyConflictWithZeroSideEffects()
+    {
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        var target = new RecordingTarget();
+        using var coordinator = new UnifiedCommandCoordinator(target, new ProjectRevisionState("doc-1", 2));
+        var scopes = CommandScopeSet.Of("scene.write");
+
+        CommandResultEnvelope badVersion = await coordinator.SubmitAsync(new CommandEnvelope(
+            new CommandProtocolVersion(2, 0), "cmd-v2", "scene.edit", "caller-1", scopes, "doc-1", 2, "{}"), ct);
+        Assert.False(badVersion.Succeeded);
+        Assert.Equal(CommandErrorCode.UnsupportedProtocolVersion, badVersion.Error?.Code);
+
+        CommandResultEnvelope dupKey = await coordinator.SubmitAsync(new CommandEnvelope(
+            CommandProtocolVersion.V1, "cmd-dup", "scene.edit", "caller-1", scopes, "doc-1", 2, "{\"a\":1,\"a\":2}"), ct);
+        Assert.False(dupKey.Succeeded);
+        Assert.Equal(CommandErrorCode.DuplicateJsonKey, dupKey.Error?.Code);
+
+        CommandResultEnvelope revConflict = await coordinator.SubmitAsync(new CommandEnvelope(
+            CommandProtocolVersion.V1, "cmd-rev", "scene.edit", "caller-1", scopes, "doc-1", 1, "{}"), ct);
+        Assert.False(revConflict.Succeeded);
+        Assert.Equal(CommandErrorCode.RevisionConflict, revConflict.Error?.Code);
+
+        Assert.Equal(0, target.ExecutionCount);
+        Assert.Equal(0, coordinator.EventStream.LatestSequence);
+        Assert.Equal(new ProjectRevision("doc-1", 2), coordinator.RevisionState.Current);
+
+        CommandResultEnvelope first = await coordinator.SubmitAsync(new CommandEnvelope(
+            CommandProtocolVersion.V1, "cmd-ok", "scene.edit", "caller-1", scopes, "doc-1", 2, "{\"x\":1}"), ct);
+        Assert.True(first.Succeeded);
+        Assert.Equal(1, target.ExecutionCount);
+
+        CommandResultEnvelope conflict = await coordinator.SubmitAsync(new CommandEnvelope(
+            CommandProtocolVersion.V1, "cmd-ok", "scene.edit", "caller-1", scopes, "doc-1", 2, "{\"x\":2}"), ct);
+        Assert.False(conflict.Succeeded);
+        Assert.Equal(CommandErrorCode.IdempotencyConflict, conflict.Error?.Code);
+        Assert.Equal(1, target.ExecutionCount);
+        Assert.Equal(1, coordinator.EventStream.LatestSequence);
+    }
+
+    [Fact]
+    public async Task DisconnectedRetryEnforcesCallerAndScopeAuthorizationWithoutReExecuting()
+    {
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        var target = new RecordingTarget();
+        using var coordinator = new UnifiedCommandCoordinator(target, new ProjectRevisionState("doc-1", 0));
+        var writeScopes = CommandScopeSet.Of("scene.write", "timeline.write");
+        var supersetScopes = CommandScopeSet.Of("scene.write", "timeline.write", "export.run");
+        var narrowerScopes = CommandScopeSet.Of("scene.write");
+
+        CommandResultEnvelope initial = await coordinator.SubmitAsync(new CommandEnvelope(
+            CommandProtocolVersion.V1, "cmd-retry-auth", "scene.edit", "caller-a", writeScopes, "doc-1", 0, "{\"v\":1}"), ct);
+        Assert.True(initial.Succeeded);
+        Assert.Equal(1, target.ExecutionCount);
+
+        CommandResultEnvelope wrongCaller = await coordinator.SubmitAsync(new CommandEnvelope(
+            CommandProtocolVersion.V1, "cmd-retry-auth", "scene.edit", "caller-b", writeScopes, "doc-1", 0, "{\"v\":1}"), ct);
+        Assert.False(wrongCaller.Succeeded);
+        Assert.Equal(CommandErrorCode.Unauthorized, wrongCaller.Error?.Code);
+
+        CommandResultEnvelope narrowScope = await coordinator.SubmitAsync(new CommandEnvelope(
+            CommandProtocolVersion.V1, "cmd-retry-auth", "scene.edit", "caller-a", narrowerScopes, "doc-1", 0, "{\"v\":1}"), ct);
+        Assert.False(narrowScope.Succeeded);
+        Assert.Equal(CommandErrorCode.Unauthorized, narrowScope.Error?.Code);
+
+        CommandResultEnvelope authorizedRetry = await coordinator.SubmitAsync(new CommandEnvelope(
+            CommandProtocolVersion.V1, "cmd-retry-auth", "scene.edit", "caller-a", supersetScopes, "doc-1", 0, "{\"v\":1.0}"), ct);
+        Assert.True(authorizedRetry.Succeeded);
+        Assert.True(authorizedRetry.ReplayedFromLedger);
+        Assert.True(initial.HasSameReceiptPayload(authorizedRetry));
+        Assert.Equal(1, target.ExecutionCount);
+
+        Assert.False(coordinator.TryGetCompletedReceipt("cmd-retry-auth", "caller-b", writeScopes, out _, out CommandError? err));
+        Assert.Equal(CommandErrorCode.Unauthorized, err?.Code);
+
+        Assert.True(coordinator.TryGetCompletedReceipt("cmd-retry-auth", "caller-a", supersetScopes, out CommandResultEnvelope? lookedUp, out CommandError? okErr));
+        Assert.Null(okErr);
+        Assert.NotNull(lookedUp);
+        Assert.True(initial.HasSameReceiptPayload(lookedUp));
+    }
+
+    [Fact]
+    public async Task UndoRedoAdvanceMonotonicallyAndReplayViaEventStream()
+    {
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        var target = new DelegateTarget(
+            executeAsync: (ctx, _) =>
+            {
+                RevisionMutationKind kind = ctx.Envelope.CommandName switch
+                {
+                    "history.undo" => RevisionMutationKind.Undo,
+                    "history.redo" => RevisionMutationKind.Redo,
+                    _ => RevisionMutationKind.Apply
+                };
+                return ValueTask.FromResult(new CommandTargetOutcome(ctx.CanonicalPayloadJson, MutationKind: kind));
+            },
+            rollbackAsync: (_, _, _) => ValueTask.CompletedTask);
+
+        using var coordinator = new UnifiedCommandCoordinator(
+            target,
+            new ProjectRevisionState("doc-1", 0),
+            eventStream: new CommandEventStream(ringBufferCapacity: 2));
+        var scopes = CommandScopeSet.Of("scene.write");
+
+        CommandResultEnvelope r1 = await coordinator.SubmitAsync(new CommandEnvelope(CommandProtocolVersion.V1, "c1", "scene.edit", "u1", scopes, "doc-1", 0, "{}"), ct);
+        CommandResultEnvelope r2 = await coordinator.SubmitAsync(new CommandEnvelope(CommandProtocolVersion.V1, "c2", "history.undo", "u1", scopes, "doc-1", 1, "{}"), ct);
+        CommandResultEnvelope r3 = await coordinator.SubmitAsync(new CommandEnvelope(CommandProtocolVersion.V1, "c3", "history.redo", "u1", scopes, "doc-1", 2, "{}"), ct);
+
+        Assert.Equal(new ProjectRevision("doc-1", 1), r1.Revision);
+        Assert.Equal(new ProjectRevision("doc-1", 2), r2.Revision);
+        Assert.Equal(new ProjectRevision("doc-1", 3), r3.Revision);
+
+        CommandEventReplayResult delta = coordinator.EventStream.ReadSince(1);
+        Assert.False(delta.RequiresSnapshotResync);
+        Assert.Equal([2L, 3L], delta.Events.Select(e => e.Sequence).ToArray());
+        Assert.Equal([RevisionMutationKind.Undo, RevisionMutationKind.Redo], delta.Events.Select(e => e.MutationKind).ToArray());
+
+        CommandEventReplayResult gap = coordinator.EventStream.ReadSince(0);
+        Assert.True(gap.RequiresSnapshotResync);
+        Assert.Equal(CommandErrorCode.SnapshotResyncRequired, gap.Error?.Code);
+    }
+
+    [Fact]
+    public void CommandProtocolBoundaryHasZeroAvaloniaAndPluginsDependencies()
+    {
+        Assembly assembly = typeof(UnifiedCommandCoordinator).Assembly;
+        string[] referencedAssemblyNames = assembly.GetReferencedAssemblies()
+            .Select(name => name.Name ?? string.Empty)
+            .ToArray();
+
+        Assert.DoesNotContain(referencedAssemblyNames, n => n.StartsWith("Avalonia", StringComparison.OrdinalIgnoreCase));
+        Assert.DoesNotContain(referencedAssemblyNames, n => n.StartsWith("Yukiori.Plugins", StringComparison.OrdinalIgnoreCase));
+
+        Type[] commandTypes = assembly.GetTypes()
+            .Where(t => string.Equals(t.Namespace, "Yukiori.Application.Commands", StringComparison.Ordinal))
+            .ToArray();
+
+        Assert.NotEmpty(commandTypes);
+        foreach (Type type in commandTypes)
+        {
+            foreach (MemberInfo member in type.GetMembers(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.Static | BindingFlags.DeclaredOnly))
+            {
+                string? signature = member.ToString();
+                if (signature is null)
+                    continue;
+
+                Assert.DoesNotContain("Avalonia", signature, StringComparison.OrdinalIgnoreCase);
+                Assert.DoesNotContain("Yukiori.Plugins", signature, StringComparison.OrdinalIgnoreCase);
+            }
+        }
+    }
+
+    private sealed class RecordingTarget : ICommandExecutionTarget
+    {
+        public int ExecutionCount { get; private set; }
+        public string? LastCanonicalPayload { get; private set; }
+
+        public ValueTask<CommandTargetOutcome> ExecuteAsync(CommandExecutionContext context, CancellationToken cancellationToken)
+        {
+            ExecutionCount++;
+            LastCanonicalPayload = context.CanonicalPayloadJson;
+            return ValueTask.FromResult(new CommandTargetOutcome(context.CanonicalPayloadJson));
+        }
+
+        public ValueTask RollbackAsync(CommandExecutionContext context, Exception? failure, CancellationToken cancellationToken) =>
+            ValueTask.CompletedTask;
+    }
+
+    private sealed class DelegateTarget(
+        Func<CommandExecutionContext, CancellationToken, ValueTask<CommandTargetOutcome>> executeAsync,
+        Func<CommandExecutionContext, Exception?, CancellationToken, ValueTask> rollbackAsync)
+        : ICommandExecutionTarget
+    {
+        public ValueTask<CommandTargetOutcome> ExecuteAsync(CommandExecutionContext context, CancellationToken cancellationToken) =>
+            executeAsync(context, cancellationToken);
+
+        public ValueTask RollbackAsync(CommandExecutionContext context, Exception? failure, CancellationToken cancellationToken) =>
+            rollbackAsync(context, failure, cancellationToken);
+    }
+}

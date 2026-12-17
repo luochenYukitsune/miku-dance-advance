@@ -1,0 +1,311 @@
+// Copyright (c) 2026 luochen Yukitsune.
+// SPDX-License-Identifier: MPL-2.0
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+namespace Yukiori.Application.Commands;
+
+/// <summary>
+/// Context passed to <see cref="ICommandExecutionTarget"/> inside the serialized command execution gate.
+/// </summary>
+public sealed record CommandExecutionContext(
+    CommandEnvelope Envelope,
+    string CanonicalPayloadJson,
+    ProjectRevision CurrentRevision);
+
+/// <summary>
+/// Target execution output returned before the coordinator commits the revision, ledger receipt, and event.
+/// </summary>
+public sealed record CommandTargetOutcome(
+    string? ResultJson,
+    RevisionMutationKind MutationKind = RevisionMutationKind.Apply,
+    string? EventPayloadJson = null,
+    bool AdvancesRevision = true,
+    bool EmitEvent = true,
+    string? NewDocumentId = null,
+    long NewDocumentInitialRevision = 0);
+
+/// <summary>
+/// Single-owner execution target invoked serially by <see cref="UnifiedCommandCoordinator"/>.
+/// </summary>
+public interface ICommandExecutionTarget
+{
+    ValueTask<CommandTargetOutcome> ExecuteAsync(
+        CommandExecutionContext context,
+        CancellationToken cancellationToken);
+
+    ValueTask RollbackAsync(
+        CommandExecutionContext context,
+        Exception? failure,
+        CancellationToken cancellationToken);
+}
+
+/// <summary>
+/// Serialized cross-language command coordinator that validates envelopes and canonical JSON,
+/// enforces idempotency/single-flight semantics, executes targets under a single serial gate,
+/// commits <see cref="CommandLedgerEntryState.Completed"/> receipts strictly before publishing events,
+/// and rolls back state with zero emitted events on exceptions or cancellation.
+/// </summary>
+public sealed class UnifiedCommandCoordinator : IDisposable
+{
+    private readonly ICommandExecutionTarget _target;
+    private readonly ProjectRevisionState _revisionState;
+    private readonly CommandIdempotencyLedger _ledger;
+    private readonly CommandEventStream _eventStream;
+    private readonly CanonicalJsonOptions _jsonOptions;
+    private readonly TimeProvider _timeProvider;
+    private readonly SemaphoreSlim _executionGate = new(1, 1);
+    private int _disposed;
+
+    public UnifiedCommandCoordinator(
+        ICommandExecutionTarget target,
+        ProjectRevisionState revisionState,
+        CommandIdempotencyLedger? ledger = null,
+        CommandEventStream? eventStream = null,
+        CanonicalJsonOptions? jsonOptions = null,
+        TimeProvider? timeProvider = null)
+    {
+        _target = target ?? throw new ArgumentNullException(nameof(target));
+        _revisionState = revisionState ?? throw new ArgumentNullException(nameof(revisionState));
+        _ledger = ledger ?? new CommandIdempotencyLedger();
+        _eventStream = eventStream ?? new CommandEventStream();
+        _jsonOptions = jsonOptions ?? CanonicalJsonOptions.Default;
+        _timeProvider = timeProvider ?? TimeProvider.System;
+    }
+
+    public ProjectRevisionState RevisionState => _revisionState;
+    public CommandIdempotencyLedger Ledger => _ledger;
+    public CommandEventStream EventStream => _eventStream;
+
+    public async Task<CommandResultEnvelope> SubmitAsync(
+        CommandEnvelope envelope,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(envelope);
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+
+        if (!envelope.TryValidate(out CommandError? validationError))
+        {
+            return CommandResultEnvelope.Failure(
+                envelope.ProtocolVersion,
+                envelope.CommandId,
+                validationError!,
+                _revisionState.Current,
+                _timeProvider.GetUtcNow());
+        }
+
+        if (!CanonicalJsonHasher.TryCanonicalizeAndHash(
+            envelope.PayloadJson,
+            out CanonicalJsonDigest payloadDigest,
+            out CommandError? payloadError,
+            _jsonOptions))
+        {
+            return CommandResultEnvelope.Failure(
+                envelope.ProtocolVersion,
+                envelope.CommandId,
+                payloadError!,
+                _revisionState.Current,
+                _timeProvider.GetUtcNow());
+        }
+
+        string requestHash = CanonicalJsonHasher.ComputeCommandRequestHash(envelope, payloadDigest.CanonicalJson);
+        CommandLedgerAcquisition acquisition = _ledger.Acquire(
+            envelope.CommandId,
+            requestHash,
+            envelope.CallerId,
+            envelope.Scopes);
+
+        switch (acquisition.Kind)
+        {
+            case CommandLedgerAcquisitionKind.ReplayedCompleted:
+                return acquisition.FrozenResult!;
+
+            case CommandLedgerAcquisitionKind.RejectedUnauthorized:
+            case CommandLedgerAcquisitionKind.RejectedConflict:
+                return CommandResultEnvelope.Failure(
+                    envelope.ProtocolVersion,
+                    envelope.CommandId,
+                    acquisition.Error!,
+                    _revisionState.Current,
+                    _timeProvider.GetUtcNow());
+
+            case CommandLedgerAcquisitionKind.JoinedInFlight:
+                return await WaitForJoinedInFlightAsync(envelope, acquisition.InFlightTask!, cancellationToken)
+                    .ConfigureAwait(false);
+
+            case CommandLedgerAcquisitionKind.AcquiredAsLeader:
+                return await ExecuteAsLeaderAsync(
+                    envelope,
+                    payloadDigest.CanonicalJson,
+                    acquisition.LeaseId,
+                    cancellationToken).ConfigureAwait(false);
+
+            default:
+                throw new InvalidOperationException($"Unsupported ledger acquisition kind '{acquisition.Kind}'.");
+        }
+    }
+
+    public bool TryGetCompletedReceipt(
+        string commandId,
+        string callerId,
+        CommandScopeSet callerScopes,
+        out CommandResultEnvelope? receipt,
+        out CommandError? error) =>
+        _ledger.TryGetReceipt(commandId, callerId, callerScopes, out receipt, out error);
+
+    public void Dispose()
+    {
+        if (Interlocked.Exchange(ref _disposed, 1) == 0)
+            _executionGate.Dispose();
+    }
+
+    private async Task<CommandResultEnvelope> WaitForJoinedInFlightAsync(
+        CommandEnvelope envelope,
+        Task<CommandResultEnvelope> inFlightTask,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await inFlightTask.WaitAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            return CommandResultEnvelope.Failure(
+                envelope.ProtocolVersion,
+                envelope.CommandId,
+                new CommandError(CommandErrorCode.Cancelled, "Caller cancelled while waiting for in-flight command."),
+                _revisionState.Current,
+                _timeProvider.GetUtcNow());
+        }
+    }
+
+    private async Task<CommandResultEnvelope> ExecuteAsLeaderAsync(
+        CommandEnvelope envelope,
+        string canonicalPayloadJson,
+        long leaseId,
+        CancellationToken cancellationToken)
+    {
+        bool gateAcquired = false;
+        CommandExecutionContext? context = null;
+        bool targetInvoked = false;
+
+        try
+        {
+            await _executionGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+            gateAcquired = true;
+
+            ProjectRevision currentRevision = _revisionState.Current;
+            if (!_revisionState.MatchesExpected(envelope.DocumentId, envelope.ExpectedRevision))
+            {
+                var conflictReceipt = CommandResultEnvelope.Failure(
+                    envelope.ProtocolVersion,
+                    envelope.CommandId,
+                    new CommandError(
+                        CommandErrorCode.RevisionConflict,
+                        $"Expected document/revision ({envelope.DocumentId ?? "*"}@{envelope.ExpectedRevision?.ToString() ?? "*"}) does not match current state ({currentRevision})."),
+                    currentRevision,
+                    _timeProvider.GetUtcNow());
+
+                _ledger.Complete(envelope.CommandId, leaseId, conflictReceipt);
+                return conflictReceipt;
+            }
+
+            cancellationToken.ThrowIfCancellationRequested();
+
+            context = new CommandExecutionContext(envelope, canonicalPayloadJson, currentRevision);
+            targetInvoked = true;
+            CommandTargetOutcome outcome = await _target.ExecuteAsync(context, cancellationToken).ConfigureAwait(false);
+
+            cancellationToken.ThrowIfCancellationRequested();
+
+            ProjectRevision updatedRevision = ApplyRevisionTransition(outcome, currentRevision);
+            DateTimeOffset completedAtUtc = _timeProvider.GetUtcNow();
+            CommandResultEnvelope frozenReceipt = CommandResultEnvelope.Success(
+                envelope.ProtocolVersion,
+                envelope.CommandId,
+                updatedRevision,
+                outcome.ResultJson,
+                completedAtUtc);
+
+            // Commit Completed receipt strictly before publishing any event so subscribers observe
+            // the completed receipt immediately upon receiving the notification.
+            _ledger.Complete(envelope.CommandId, leaseId, frozenReceipt);
+
+            if (outcome.EmitEvent)
+            {
+                _eventStream.Publish(
+                    envelope.CommandId,
+                    envelope.CommandName,
+                    updatedRevision,
+                    outcome.MutationKind,
+                    outcome.EventPayloadJson ?? outcome.ResultJson,
+                    completedAtUtc);
+            }
+
+            return frozenReceipt;
+        }
+        catch (OperationCanceledException ex)
+        {
+            string? rollbackNote = targetInvoked && context is not null
+                ? await SafeRollbackAsync(context, ex).ConfigureAwait(false)
+                : null;
+
+            var cancelledReceipt = CommandResultEnvelope.Failure(
+                envelope.ProtocolVersion,
+                envelope.CommandId,
+                new CommandError(CommandErrorCode.Cancelled, "Command execution was cancelled and rolled back.", rollbackNote),
+                _revisionState.Current,
+                _timeProvider.GetUtcNow());
+
+            _ledger.AbandonInFlight(envelope.CommandId, leaseId, cancelledReceipt);
+            return cancelledReceipt;
+        }
+        catch (Exception ex)
+        {
+            string? rollbackNote = targetInvoked && context is not null
+                ? await SafeRollbackAsync(context, ex).ConfigureAwait(false)
+                : null;
+
+            string details = rollbackNote is null ? ex.Message : $"{ex.Message}; rollback error: {rollbackNote}";
+            var failedReceipt = CommandResultEnvelope.Failure(
+                envelope.ProtocolVersion,
+                envelope.CommandId,
+                new CommandError(CommandErrorCode.ExecutionFailed, "Command execution failed and was rolled back.", details),
+                _revisionState.Current,
+                _timeProvider.GetUtcNow());
+
+            _ledger.AbandonInFlight(envelope.CommandId, leaseId, failedReceipt);
+            return failedReceipt;
+        }
+        finally
+        {
+            if (gateAcquired)
+                _executionGate.Release();
+        }
+    }
+
+    private ProjectRevision ApplyRevisionTransition(CommandTargetOutcome outcome, ProjectRevision currentRevision)
+    {
+        if (outcome.NewDocumentId is not null)
+            return _revisionState.SwitchDocument(outcome.NewDocumentId, outcome.NewDocumentInitialRevision);
+
+        if (!outcome.AdvancesRevision)
+            return currentRevision;
+
+        return _revisionState.Advance(outcome.MutationKind);
+    }
+
+    private async ValueTask<string?> SafeRollbackAsync(CommandExecutionContext context, Exception failure)
+    {
+        try
+        {
+            await _target.RollbackAsync(context, failure, CancellationToken.None).ConfigureAwait(false);
+            return null;
+        }
+        catch (Exception rollbackEx)
+        {
+            return rollbackEx.Message;
+        }
+    }
+}
