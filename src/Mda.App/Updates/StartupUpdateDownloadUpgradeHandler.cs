@@ -31,6 +31,7 @@ public sealed class StartupUpdateDownloadUpgradeHandler : IStartupUpdateUpgradeH
     private readonly TimeSpan idleTimeout;
     private readonly Func<Uri, IReadOnlyList<Uri>>? resolveCandidateUrls;
     private readonly Func<Uri, CancellationToken, Task<IReadOnlyList<Uri>>>? resolveCandidateUrlsAsync;
+    private readonly TimeProvider timeProvider;
 
     public StartupUpdateDownloadUpgradeHandler(HttpClient client,
         Func<VerifiedStartupUpdateInstaller, CancellationToken, Task<bool>> confirmInstaller,
@@ -39,10 +40,24 @@ public sealed class StartupUpdateDownloadUpgradeHandler : IStartupUpdateUpgradeH
         TimeSpan? downloadTimeout = null, Func<Uri, IReadOnlyList<Uri>>? resolveCandidateUrls = null,
         TimeSpan? idleTimeout = null,
         Func<Uri, CancellationToken, Task<IReadOnlyList<Uri>>>? resolveCandidateUrlsAsync = null)
+        : this(client, confirmInstaller, launchInstaller, downloadDirectory, maximumPackageBytes,
+            downloadTimeout, resolveCandidateUrls, idleTimeout, resolveCandidateUrlsAsync, TimeProvider.System)
+    {
+    }
+
+    internal StartupUpdateDownloadUpgradeHandler(HttpClient client,
+        Func<VerifiedStartupUpdateInstaller, CancellationToken, Task<bool>> confirmInstaller,
+        Func<VerifiedStartupUpdateInstaller, CancellationToken, Task<bool>> launchInstaller,
+        string? downloadDirectory, long maximumPackageBytes,
+        TimeSpan? downloadTimeout, Func<Uri, IReadOnlyList<Uri>>? resolveCandidateUrls,
+        TimeSpan? idleTimeout,
+        Func<Uri, CancellationToken, Task<IReadOnlyList<Uri>>>? resolveCandidateUrlsAsync,
+        TimeProvider timeProvider)
     {
         ArgumentNullException.ThrowIfNull(client);
         ArgumentNullException.ThrowIfNull(confirmInstaller);
         ArgumentNullException.ThrowIfNull(launchInstaller);
+        ArgumentNullException.ThrowIfNull(timeProvider);
         if (maximumPackageBytes <= 0) throw new ArgumentOutOfRangeException(nameof(maximumPackageBytes));
         var timeout = downloadTimeout ?? TimeSpan.FromMinutes(10);
         if (timeout <= TimeSpan.Zero || timeout > TimeSpan.FromHours(1))
@@ -60,6 +75,7 @@ public sealed class StartupUpdateDownloadUpgradeHandler : IStartupUpdateUpgradeH
         this.idleTimeout = perCandidateIdle;
         this.resolveCandidateUrls = resolveCandidateUrls;
         this.resolveCandidateUrlsAsync = resolveCandidateUrlsAsync;
+        this.timeProvider = timeProvider;
     }
 
     public async Task<StartupUpdateUpgradeResult> UpgradeAsync(StartupUpdateRelease release,
@@ -77,8 +93,8 @@ public sealed class StartupUpdateDownloadUpgradeHandler : IStartupUpdateUpgradeH
         var installerStarted = false;
         try
         {
-            using var overallTimeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            overallTimeout.CancelAfter(downloadTimeout);
+            using var overallTimerCts = new CancellationTokenSource(downloadTimeout, timeProvider);
+            using var overallTimeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, overallTimerCts.Token);
             var candidates = await BuildCandidateUrisAsync(package.Url, overallTimeout.Token).ConfigureAwait(false);
             if (candidates.Count == 0)
                 return new(false, "The update has no valid installer package.");
@@ -225,8 +241,8 @@ public sealed class StartupUpdateDownloadUpgradeHandler : IStartupUpdateUpgradeH
     private async Task DownloadAsync(Uri candidateUrl, StartupUpdatePackage package, FileStream destination,
         IProgress<StartupUpdateProgress>? progress, CancellationToken overallToken)
     {
-        using var stallCts = CancellationTokenSource.CreateLinkedTokenSource(overallToken);
-        stallCts.CancelAfter(idleTimeout);
+        using var stallTimerCts = new CancellationTokenSource(idleTimeout, timeProvider);
+        using var stallCts = CancellationTokenSource.CreateLinkedTokenSource(overallToken, stallTimerCts.Token);
         var token = stallCts.Token;
 
         using var response = await client.GetAsync(candidateUrl, HttpCompletionOption.ResponseHeadersRead,
@@ -247,7 +263,7 @@ public sealed class StartupUpdateDownloadUpgradeHandler : IStartupUpdateUpgradeH
         {
             var count = await input.ReadAsync(buffer, token).ConfigureAwait(false);
             if (count == 0) break;
-            stallCts.CancelAfter(idleTimeout);
+            stallTimerCts.CancelAfter(idleTimeout);
             if (count > limit - downloaded) throw new InvalidDataException("The installer exceeds its size limit.");
             await destination.WriteAsync(buffer.AsMemory(0, count), overallToken).ConfigureAwait(false);
             hash.AppendData(buffer, 0, count);

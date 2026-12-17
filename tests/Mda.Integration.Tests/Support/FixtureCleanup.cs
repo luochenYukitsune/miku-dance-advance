@@ -12,12 +12,28 @@ namespace Mda.Integration.Tests;
 /// <summary>A failed wait does not transfer ownership of the operation to its waiter.</summary>
 internal sealed class FixtureCleanup
 {
+    private static readonly TimeSpan DefaultGraceTimeout = TimeSpan.FromSeconds(1);
+
     // Different scopes can observe the same exception while an earlier owner is still unwinding.
     private static readonly object DataLock = new();
     private readonly object sync = new();
     private readonly List<string> trace = [];
+    private readonly TimeProvider timeProvider;
+    private readonly TimeSpan graceTimeout;
     private Task retirement = Task.CompletedTask;
     private ExceptionDispatchInfo? first;
+
+    internal FixtureCleanup()
+        : this(TimeProvider.System, DefaultGraceTimeout)
+    {
+    }
+
+    internal FixtureCleanup(TimeProvider timeProvider, TimeSpan? graceTimeout = null)
+    {
+        ArgumentNullException.ThrowIfNull(timeProvider);
+        this.timeProvider = timeProvider;
+        this.graceTimeout = graceTimeout ?? DefaultGraceTimeout;
+    }
 
     internal void Record(string phase, Exception error)
     {
@@ -84,7 +100,7 @@ internal sealed class FixtureCleanup
         {
             if (allowGrace)
             {
-                try { await retirement.WaitAsync(TimeSpan.FromSeconds(1), CancellationToken.None); }
+                try { await retirement.WaitAsync(graceTimeout, timeProvider, CancellationToken.None); }
                 catch (TimeoutException error) { Record("cleanup still pending", error); }
             }
             if (!retirement.IsCompleted)

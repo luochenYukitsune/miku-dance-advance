@@ -173,26 +173,41 @@ public sealed class StartupUpdateDownloadTests
     [Fact]
     public async Task DownloadTimeoutNeverOffersInstallerAndCleansPartial()
     {
-        var fixture = new DownloadFixture();
-        fixture.Http.Content = () => new StreamContent(new BlockingStream());
-        await CheckTimeoutAsync(fixture, TestToken, TimeSpan.FromMilliseconds(50), new FixtureCleanup());
+        var clock = new ManualTimeProvider();
+        var readStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var fixture = new DownloadFixture(clock);
+        fixture.Http.Content = () => new StreamContent(new BlockingStream(readStarted));
+
+        var checkTask = CheckTimeoutAsync(fixture, TestToken, TimeSpan.FromMilliseconds(50), new FixtureCleanup(clock));
+        await readStarted.Task.WaitAsync(ManualTimeProvider.SafeWaitTimeout, TestToken);
+        clock.Advance(TimeSpan.FromMilliseconds(50));
+        await checkTask;
     }
 
     [Fact]
     public async Task LockedFileKeepsTheFileAssertionAheadOfCleanupFailures()
     {
         if (!OperatingSystem.IsWindows()) { Assert.Skip("Windows sharing violations are required for this check."); return; }
-        var fixture = new DownloadFixture();
-        fixture.Http.Content = () => new StreamContent(new BlockingStream());
-        await CheckHeldFileAsync(fixture, TestToken);
+        var clock = new ManualTimeProvider();
+        var readStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var fixture = new DownloadFixture(clock);
+        fixture.Http.Content = () => new StreamContent(new BlockingStream(readStarted));
+
+        var checkTask = CheckHeldFileAsync(fixture, TestToken, clock);
+        await readStarted.Task.WaitAsync(ManualTimeProvider.SafeWaitTimeout, TestToken);
+        clock.Advance(TimeSpan.FromMilliseconds(50));
+        await checkTask;
         Assert.False(Directory.Exists(fixture.Directory));
     }
 
-    private static async Task CheckHeldFileAsync(DownloadFixture fixture, CancellationToken token)
+    private static async Task CheckHeldFileAsync(
+        DownloadFixture fixture,
+        CancellationToken token,
+        TimeProvider? innerCleanupClock = null)
     {
         Directory.CreateDirectory(fixture.Directory);
         string path = Path.Combine(fixture.Directory, "held.partial");
-        var inner = new FixtureCleanup();
+        var inner = innerCleanupClock is null ? new FixtureCleanup() : new FixtureCleanup(innerCleanupClock);
         var cleanup = new FixtureCleanup();
         try
         {
@@ -219,14 +234,20 @@ public sealed class StartupUpdateDownloadTests
     [Fact]
     public async Task HeldFileReaderClosesButDirectoryWaitsForWrappedCancellation()
     {
+        var downloadClock = new ManualTimeProvider();
+        var cleanupClock = new ManualTimeProvider();
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(TestToken);
-        var fixture = new DownloadFixture();
+        var fixture = new DownloadFixture(downloadClock);
         var stream = new DeferredRead(stop);
         fixture.Http.Content = () => new StreamContent(stream);
         Task retirement;
         try
         {
-            var wrapper = await Assert.ThrowsAsync<Xunit.Sdk.ThrowsException>(() => CheckHeldFileAsync(fixture, stop.Token));
+            var checkTask = CheckHeldFileAsync(fixture, stop.Token, cleanupClock);
+            await cleanupClock.WaitForActiveTimerCountAsync(1, TestToken).WaitAsync(ManualTimeProvider.SafeWaitTimeout, TestToken);
+            cleanupClock.Advance(TimeSpan.FromSeconds(1));
+
+            var wrapper = await Assert.ThrowsAsync<Xunit.Sdk.ThrowsException>(() => checkTask);
             var cancelled = Assert.IsAssignableFrom<OperationCanceledException>(wrapper.InnerException);
             Assert.Equal(stop.Token, cancelled.CancellationToken);
             Assert.IsType<TimeoutException>(Assert.Single(Errors(cancelled)));
@@ -238,7 +259,7 @@ public sealed class StartupUpdateDownloadTests
         }
         finally { stream.Resume.TrySetResult(); }
 
-        await retirement.WaitAsync(TimeSpan.FromSeconds(3), TestToken);
+        await retirement.WaitAsync(ManualTimeProvider.SafeWaitTimeout, TestToken);
         Assert.False(Directory.Exists(fixture.Directory));
         Assert.Equal(0, fixture.LaunchCalls);
     }
@@ -249,17 +270,22 @@ public sealed class StartupUpdateDownloadTests
     [Fact]
     public async Task NestedCleanupKeepsPriorAndLateFailuresOnTheOriginalException()
     {
+        var clock = new ManualTimeProvider();
         var primary = new IOException();
-        var inner = new FixtureCleanup();
-        var outer = new FixtureCleanup();
+        var inner = new FixtureCleanup(clock);
+        var outer = new FixtureCleanup(clock);
         var prior = new IOException();
         var next = new IOException();
         var late = new IOException();
         var owner = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         inner.Record("body", primary);
         inner.Record("previous", prior);
-        Assert.Same(primary, await Assert.ThrowsAsync<IOException>(() =>
-            inner.FinishAsync(owner.Task, () => throw late)));
+
+        var innerFinish = inner.FinishAsync(owner.Task, () => throw late);
+        await clock.WaitForActiveTimerCountAsync(1, TestToken).WaitAsync(ManualTimeProvider.SafeWaitTimeout, TestToken);
+        clock.Advance(TimeSpan.FromSeconds(1));
+
+        Assert.Same(primary, await Assert.ThrowsAsync<IOException>(() => innerFinish));
         var pending = Assert.IsAssignableFrom<Task>(primary.Data["FixtureRetirement"]);
         try
         {
@@ -269,7 +295,7 @@ public sealed class StartupUpdateDownloadTests
         }
         finally { owner.TrySetResult(); }
 
-        await pending.WaitAsync(TimeSpan.FromSeconds(3), TestToken);
+        await pending.WaitAsync(ManualTimeProvider.SafeWaitTimeout, TestToken);
         Assert.Collection(Errors(primary), e => Assert.Same(prior, e), e => Assert.IsType<TimeoutException>(e),
             e => Assert.Same(next, e), e => Assert.Same(late, e));
     }
@@ -297,8 +323,9 @@ public sealed class StartupUpdateDownloadTests
     [Fact]
     public async Task LateCompletionCannotReplaceWaitFailureOrReleaseFilesEarly()
     {
+        var clock = new ManualTimeProvider();
         var fixture = new DownloadFixture();
-        var cleanup = new FixtureCleanup();
+        var cleanup = new FixtureCleanup(clock);
         Directory.CreateDirectory(fixture.Directory);
         string path = Path.Combine(fixture.Directory, "pending.partial");
         var owner = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -315,11 +342,12 @@ public sealed class StartupUpdateDownloadTests
                 fixture.Dispose();
                 return Task.CompletedTask;
             });
+            await clock.WaitForActiveTimerCountAsync(1, TestToken).WaitAsync(ManualTimeProvider.SafeWaitTimeout, TestToken);
             Assert.Equal(0, releases);
             Assert.True(File.Exists(path));
         }
         finally { owner.TrySetResult(); }
-        Assert.Same(original, await Assert.ThrowsAsync<TimeoutException>(() => finishing));
+        Assert.Same(original, await Assert.ThrowsAsync<TimeoutException>(() => finishing.WaitAsync(ManualTimeProvider.SafeWaitTimeout, TestToken)));
         Assert.Equal(1, releases);
         Assert.False(Directory.Exists(fixture.Directory));
     }
@@ -327,15 +355,20 @@ public sealed class StartupUpdateDownloadTests
     [Fact]
     public async Task CancelledWaitLeavesThePendingHandlerInChargeOfItsPartialFile()
     {
+        var downloadClock = new ManualTimeProvider();
+        var cleanupClock = new ManualTimeProvider();
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(TestToken);
-        var fixture = new DownloadFixture();
+        var fixture = new DownloadFixture(downloadClock);
         var stream = new DeferredRead(stop);
         fixture.Http.Content = () => new StreamContent(stream);
         Task retirement;
         try
         {
-            var failure = await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
-                CheckTimeoutAsync(fixture, stop.Token, TimeSpan.FromSeconds(3), new FixtureCleanup()));
+            var checkTask = CheckTimeoutAsync(fixture, stop.Token, TimeSpan.FromSeconds(3), new FixtureCleanup(cleanupClock));
+            await cleanupClock.WaitForActiveTimerCountAsync(1, TestToken).WaitAsync(ManualTimeProvider.SafeWaitTimeout, TestToken);
+            cleanupClock.Advance(TimeSpan.FromSeconds(1));
+
+            var failure = await Assert.ThrowsAnyAsync<OperationCanceledException>(() => checkTask);
             Assert.Equal(stop.Token, failure.CancellationToken);
             retirement = Assert.IsAssignableFrom<Task>(failure.Data["FixtureRetirement"]);
             Assert.False(retirement.IsCompleted);
@@ -345,7 +378,7 @@ public sealed class StartupUpdateDownloadTests
         }
         finally { stream.Resume.TrySetResult(); }
 
-        await retirement.WaitAsync(TimeSpan.FromSeconds(3), TestToken);
+        await retirement.WaitAsync(ManualTimeProvider.SafeWaitTimeout, TestToken);
         Assert.False(Directory.Exists(fixture.Directory));
         Assert.Equal(0, fixture.LaunchCalls);
     }
@@ -373,7 +406,7 @@ public sealed class StartupUpdateDownloadTests
         {
             var handler = fixture.Create(downloadTimeout: downloadTimeout);
             download = handler.UpgradeAsync(Release(), cancellationToken: stop.Token);
-            wait = download.WaitAsync(TimeSpan.FromSeconds(3), token);
+            wait = download.WaitAsync(ManualTimeProvider.SafeWaitTimeout, token);
             Assert.False((await wait).InstallerStarted);
 
             fixture.AssertNoFiles();
@@ -464,19 +497,26 @@ public sealed class StartupUpdateDownloadTests
 
     private sealed class DownloadFixture : IDisposable
     {
+        private readonly TimeProvider timeProvider;
         internal string Directory { get; } = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "mda-download-tests-" + Guid.NewGuid().ToString("N"));
         internal StubHttpHandler Http { get; } = new();
         internal HttpClient Client { get; }
         internal int ConsentCalls { get; private set; }
         internal int LaunchCalls { get; private set; }
-        internal DownloadFixture() => Client = new(Http);
+        internal DownloadFixture(TimeProvider? timeProvider = null)
+        {
+            this.timeProvider = timeProvider ?? TimeProvider.System;
+            Client = new(Http);
+        }
         internal StartupUpdateDownloadUpgradeHandler Create(
             Func<VerifiedStartupUpdateInstaller, CancellationToken, Task<bool>>? consent = null,
             Func<VerifiedStartupUpdateInstaller, CancellationToken, Task<bool>>? launch = null,
             long maximumBytes = 1024, TimeSpan? downloadTimeout = null) => new(Client,
                 consent ?? ((_, _) => { ConsentCalls++; return Task.FromResult(false); }),
                 launch ?? ((_, _) => { LaunchCalls++; return Task.FromResult(true); }),
-                Directory, maximumBytes, downloadTimeout);
+                Directory, maximumBytes, downloadTimeout,
+                resolveCandidateUrls: null, idleTimeout: null, resolveCandidateUrlsAsync: null,
+                timeProvider: timeProvider);
         internal void AssertNoFiles() => Assert.True(!System.IO.Directory.Exists(Directory) ||
             System.IO.Directory.GetFiles(Directory).Length == 0);
         public void Dispose() => Close(static (_, action) => action());
@@ -528,10 +568,11 @@ public sealed class StartupUpdateDownloadTests
         protected override void Dispose(bool disposing) { if (disposing) input.Dispose(); base.Dispose(disposing); }
     }
 
-    private sealed class BlockingStream() : UnknownLengthStream([])
+    private sealed class BlockingStream(TaskCompletionSource? onReadStarted = null) : UnknownLengthStream([])
     {
         public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
         {
+            onReadStarted?.TrySetResult();
             await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
             return 0;
         }
@@ -652,10 +693,12 @@ public sealed class StartupUpdateDownloadTests
         var mirror = new Uri($"https://ghfast.top/{primary.AbsoluteUri}");
         var requested = new List<Uri>();
 
+        var clock = new ManualTimeProvider();
+        var primaryStalled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         using var client = new HttpClient(new DelegateHandler(req =>
         {
             requested.Add(req.RequestUri!);
-            if (req.RequestUri == primary) return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StreamContent(new BlockingStream()) };
+            if (req.RequestUri == primary) return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StreamContent(new BlockingStream(primaryStalled)) };
             if (req.RequestUri == mirror) return new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(payload) };
             return new HttpResponseMessage(HttpStatusCode.NotFound);
         }));
@@ -669,9 +712,12 @@ public sealed class StartupUpdateDownloadTests
                 (_, _) => Task.FromResult(true),
                 (_, _) => { launched = true; return Task.FromResult(true); },
                 downloadDir,
+                StartupUpdateDownloadUpgradeHandler.DefaultMaximumPackageBytes,
                 downloadTimeout: TimeSpan.FromSeconds(5),
                 resolveCandidateUrls: _ => [primary, mirror],
-                idleTimeout: TimeSpan.FromMilliseconds(50));
+                idleTimeout: TimeSpan.FromMilliseconds(50),
+                resolveCandidateUrlsAsync: null,
+                timeProvider: clock);
 
             var release = new StartupUpdateRelease(
                 "0.6.0-Inside",
@@ -679,7 +725,11 @@ public sealed class StartupUpdateDownloadTests
                 new Uri("https://github.com/luochenYukitsune/miku-dance-advance/releases/tag/v0.6.0-Inside"),
                 new StartupUpdatePackage(primary, sha256, payload.Length));
 
-            var result = await sut.UpgradeAsync(release, cancellationToken: TestContext.Current.CancellationToken);
+            var upgradeTask = sut.UpgradeAsync(release, cancellationToken: TestContext.Current.CancellationToken);
+            await primaryStalled.Task.WaitAsync(ManualTimeProvider.SafeWaitTimeout, TestToken);
+            clock.Advance(TimeSpan.FromMilliseconds(50));
+
+            var result = await upgradeTask.WaitAsync(ManualTimeProvider.SafeWaitTimeout, TestToken);
 
             Assert.True(result.InstallerStarted);
             Assert.True(launched);
@@ -792,6 +842,8 @@ public sealed class StartupUpdateDownloadTests
         byte[] payload = "unused"u8.ToArray();
         string sha256 = Convert.ToHexStringLower(SHA256.HashData(payload));
         var primary = new Uri("https://github.com/luochenYukitsune/miku-dance-advance/releases/download/v0.6.0-Inside/MDA-0.6.0-Inside-win-x64-setup.exe");
+        var clock = new ManualTimeProvider();
+        var resolverStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var pending = new TaskCompletionSource<IReadOnlyList<Uri>>(TaskCreationOptions.RunContinuationsAsynchronously);
 
         using var client = new HttpClient(new DelegateHandler(_ => new HttpResponseMessage(HttpStatusCode.OK)));
@@ -803,8 +855,16 @@ public sealed class StartupUpdateDownloadTests
                 (_, _) => Task.FromResult(true),
                 (_, _) => Task.FromResult(true),
                 downloadDir,
+                StartupUpdateDownloadUpgradeHandler.DefaultMaximumPackageBytes,
                 downloadTimeout: TimeSpan.FromMilliseconds(80),
-                resolveCandidateUrlsAsync: (_, _) => pending.Task);
+                resolveCandidateUrls: null,
+                idleTimeout: null,
+                resolveCandidateUrlsAsync: (_, _) =>
+                {
+                    resolverStarted.TrySetResult();
+                    return pending.Task;
+                },
+                timeProvider: clock);
 
             var release = new StartupUpdateRelease(
                 "0.6.0-Inside",
@@ -812,8 +872,11 @@ public sealed class StartupUpdateDownloadTests
                 new Uri("https://github.com/luochenYukitsune/miku-dance-advance/releases/tag/v0.6.0-Inside"),
                 new StartupUpdatePackage(primary, sha256, payload.Length));
 
-            var result = await sut.UpgradeAsync(release, cancellationToken: TestToken)
-                .WaitAsync(TimeSpan.FromSeconds(3), TestToken);
+            var upgradeTask = sut.UpgradeAsync(release, cancellationToken: TestToken);
+            await resolverStarted.Task.WaitAsync(ManualTimeProvider.SafeWaitTimeout, TestToken);
+            clock.Advance(TimeSpan.FromMilliseconds(80));
+
+            var result = await upgradeTask.WaitAsync(ManualTimeProvider.SafeWaitTimeout, TestToken);
 
             Assert.False(result.InstallerStarted);
             Assert.Contains("timed out", result.Message, StringComparison.OrdinalIgnoreCase);

@@ -12,19 +12,29 @@ public sealed class StartupUpdateService
     private readonly string currentVersion;
     private readonly Func<IStartupUpdateMetadataSource> sourceFactory;
     private readonly IStartupUpdateSkipStore? skipStore;
+    private readonly TimeProvider timeProvider;
     public bool IsConfigured => options.Endpoint is not null;
 
     public StartupUpdateService(StartupUpdateOptions options, string currentVersion,
         Func<IStartupUpdateMetadataSource>? sourceFactory = null, IStartupUpdateSkipStore? skipStore = null)
+        : this(options, currentVersion, sourceFactory, skipStore, TimeProvider.System)
+    {
+    }
+
+    internal StartupUpdateService(StartupUpdateOptions options, string currentVersion,
+        Func<IStartupUpdateMetadataSource>? sourceFactory, IStartupUpdateSkipStore? skipStore,
+        TimeProvider timeProvider)
     {
         ArgumentNullException.ThrowIfNull(options);
         ArgumentNullException.ThrowIfNull(currentVersion);
+        ArgumentNullException.ThrowIfNull(timeProvider);
         if (options.CheckTimeout <= TimeSpan.Zero || options.CheckTimeout > TimeSpan.FromSeconds(30))
             throw new ArgumentOutOfRangeException(nameof(options), "Update checks require a timeout of at most 30 seconds.");
         this.options = options;
         this.currentVersion = currentVersion;
         this.sourceFactory = sourceFactory ?? (() => new JsonStartupUpdateMetadataSource(DefaultHttpClient.Instance.Value));
         this.skipStore = skipStore;
+        this.timeProvider = timeProvider;
     }
 
     public async Task<StartupUpdateCheckResult> CheckAsync(CancellationToken cancellationToken = default)
@@ -33,12 +43,12 @@ public sealed class StartupUpdateService
         if (options.Endpoint is null) return new(StartupUpdateStatus.Disabled);
         if (!IsHttps(options.Endpoint) || !UpdateVersion.TryParse(currentVersion, out _))
             return new(StartupUpdateStatus.InvalidMetadata);
-        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        timeout.CancelAfter(options.CheckTimeout);
+        using var timerCts = new CancellationTokenSource(options.CheckTimeout, timeProvider);
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timerCts.Token);
         // Isolate a provider that blocks before returning its Task as well as one ignoring cancellation.
         var token = timeout.Token;
         var operation = Task.Run(() => CheckCoreAsync(token), CancellationToken.None);
-        try { return await operation.WaitAsync(options.CheckTimeout, cancellationToken).ConfigureAwait(false); }
+        try { return await operation.WaitAsync(options.CheckTimeout, timeProvider, cancellationToken).ConfigureAwait(false); }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
             CancelAndObserve(timeout, operation);
