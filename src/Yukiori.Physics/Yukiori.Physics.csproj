@@ -13,5 +13,5 @@
     <InternalsVisibleTo Include="Yukiori.Physics.Bepu" />
     <InternalsVisibleTo Include="Yukiori.Physics.Bullet" />
   </ItemGroup>
-  <ItemGroup><None Include="LICENSE.Saba.txt" CopyToOutputDirectory="PreserveNewest" /></ItemGroup>
+  <ItemGroup><None Include="LICENSE.Saba.txt" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" /></ItemGroup>
 </Project>

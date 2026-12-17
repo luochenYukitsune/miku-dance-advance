@@ -113,7 +113,6 @@ foreach ($file in $publishedFiles) {
 
 Copy-CleanFile (Join-Path $repo 'tools/dxc/manifest.json') (Join-Path $payload 'tools/dxc/upstream-manifest.json')
 . (Join-Path $PSScriptRoot 'distribution-notices.ps1')
-Assert-DistributionNotices $payload
 
 foreach ($doc in @('LICENSE', 'LICENSING.md', 'THIRD_PARTY_NOTICES.md', 'CHANGELOG.md')) {
     $src = Join-Path $repo $doc
@@ -136,27 +135,7 @@ foreach ($rel in $sourceNotices) {
 
 $deps = Get-Content -LiteralPath (Join-Path $published 'Mda.App.deps.json') -Raw -Encoding UTF8 | ConvertFrom-Json
 if (-not $NugetPackages) { $NugetPackages = $env:NUGET_PACKAGES }
-if ($NugetPackages -and (Test-Path -LiteralPath $NugetPackages -PathType Container)) {
-    $pkgRoot = (Resolve-Path -LiteralPath $NugetPackages).Path
-    foreach ($entry in $deps.libraries.PSObject.Properties | Sort-Object Name) {
-        if ($entry.Value.type -notin @('package', 'runtimepack')) { continue }
-        $sep = $entry.Name.LastIndexOf('/')
-        if ($sep -lt 1) { continue }
-        $pkgId = $entry.Name.Substring(0, $sep) -replace '^runtimepack\.', ''
-        $pkgVer = $entry.Name.Substring($sep + 1)
-        $dir = Join-Path $pkgRoot ($pkgId.ToLowerInvariant() + '/' + $pkgVer)
-        if (-not (Test-Path -LiteralPath $dir -PathType Container)) { continue }
-        foreach ($f in Get-ChildItem -LiteralPath $dir -File -Recurse) {
-            $relInPkg = $f.FullName.Substring($dir.Length + 1)
-            if ($f.Extension -ieq '.nuspec') {
-                Copy-CleanFile $f.FullName (Join-Path $payload ("licenses/NuGet/$pkgId/$pkgVer/metadata/$relInPkg"))
-            } elseif ($f.Name -match '^(licen[cs]e|copying|notice|third[._ -]?party)') {
-                Copy-CleanFile $f.FullName (Join-Path $payload ("licenses/NuGet/$pkgId/$pkgVer/texts/$relInPkg"))
-            }
-        }
-    }
-}
-Copy-CleanFile (Join-Path $repo 'src/Mda.App/packages.lock.json') (Join-Path $payload 'licenses/NuGet/packages.lock.json')
+$null = Export-NuGetPackageNotices -Deps $deps -NugetPackages $NugetPackages -PayloadRoot $payload -RepoRoot $repo
 
 $runtimeNotices = @(Get-ChildItem -LiteralPath $published -File | Where-Object { $_.Name -match '^(LICENSE|THIRD-PARTY-NOTICES)(\.txt|\.md)?$' })
 foreach ($f in $runtimeNotices) {
@@ -164,6 +143,8 @@ foreach ($f in $runtimeNotices) {
 }
 
 Assert-ClassicPayload $payload $includeClassic
+Assert-NuGetUpstreamNotices $payload $repo
+Assert-DistributionNotices $payload
 $stagedFiles = @(Get-ChildItem -LiteralPath $payload -Recurse -File | Sort-Object FullName | ForEach-Object {
     [ordered]@{
         path = $_.FullName.Substring($payload.Length + 1).Replace('\', '/')

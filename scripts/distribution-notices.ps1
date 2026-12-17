@@ -6,6 +6,7 @@
 
 # Shared checks for the test relay, Windows publish and installer staging.
 . (Join-Path $PSScriptRoot 'upscaling-manifest.ps1')
+. (Join-Path $PSScriptRoot 'nuget-upstream-notices.ps1')
 function Assert-DistributionFile([string]$Path, [string]$Sha256) {
     if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { throw "Missing distribution file: $Path" }
     if ((Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash -ine $Sha256) {
@@ -51,5 +52,8 @@ function Assert-DistributionNotices([string]$Directory) {
     $null = Get-DxcDistributionFiles $dxc $dxc
     if (Test-Path -LiteralPath (Join-Path $Directory 'tools/upscaling')) {
         Assert-UpscalingManifest $Directory
+    }
+    if (Test-Path -LiteralPath (Join-Path $Directory 'licenses/NuGet-upstream')) {
+        Assert-NuGetUpstreamNotices $Directory
     }
 }
