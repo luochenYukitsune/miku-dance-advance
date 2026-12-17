@@ -106,17 +106,40 @@ function Restore-CachedDxcDistribution {
         return $false
     }
     . (Join-Path $PSScriptRoot 'distribution-notices.ps1')
+    $writtenTargets = New-Object System.Collections.Generic.List[string]
+    $createdDestination = $false
     try {
         $files = @(Get-DxcDistributionFiles $CacheDirectory $CacheDirectory)
-        New-Item -ItemType Directory -Force -Path $Destination | Out-Null
+        foreach ($file in $files) {
+            Assert-DistributionFile $file.Source $file.Sha256
+        }
+        if (-not (Test-Path -LiteralPath $Destination -PathType Container)) {
+            New-Item -ItemType Directory -Force -Path $Destination | Out-Null
+            $createdDestination = $true
+        }
         foreach ($file in $files) {
             $target = Join-Path $Destination $file.Name
+            if (Test-Path -LiteralPath $target -PathType Container) {
+                throw "DXC destination path is a directory: $target"
+            }
+            $writtenTargets.Add($target)
             Copy-Item -LiteralPath $file.Source -Destination $target -Force
             Assert-DistributionFile $target $file.Sha256
         }
         Write-Host "DXC 缓存命中并通过全量 SHA-256 校验（$($files.Count) 项）。"
         return $true
     } catch {
+        foreach ($written in $writtenTargets) {
+            if (Test-Path -LiteralPath $written -PathType Leaf) {
+                Remove-Item -LiteralPath $written -Force -ErrorAction SilentlyContinue
+            }
+        }
+        if ($createdDestination -and (Test-Path -LiteralPath $Destination -PathType Container)) {
+            $remaining = @(Get-ChildItem -LiteralPath $Destination -Force -ErrorAction SilentlyContinue)
+            if ($remaining.Count -eq 0) {
+                Remove-Item -LiteralPath $Destination -Force -ErrorAction SilentlyContinue
+            }
+        }
         Write-Warning "DXC 缓存校验未通过，将回退重新下载：$($_.Exception.Message)"
         return $false
     }
@@ -208,8 +231,9 @@ function Invoke-CachedMikktspaceBuild {
         }
     }
 
+    $global:LASTEXITCODE = 0
     & (Join-Path $mikkRoot 'build.ps1') -UseCMake -OutputDirectory $OutputDirectory -BuildDirectory $BuildDirectory
-    if ($LASTEXITCODE -ne 0) { throw 'MikkTSpace native build failed.' }
+    if ((Test-Path -Path Variable:LASTEXITCODE) -and ($LASTEXITCODE -ne 0)) { throw 'MikkTSpace native build failed.' }
     $builtOutputs = @(Get-CiDirectoryInventory -Root $OutputDirectory)
     $builtDll = $builtOutputs | Where-Object { ([IO.Path]::GetFileName([string]$_.path)) -ieq 'mmd_mikktspace.dll' } | Select-Object -First 1
     if (-not $builtDll) { throw 'MikkTSpace build did not produce mmd_mikktspace.dll.' }

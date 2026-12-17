@@ -269,6 +269,7 @@ jobs:
         with:
           dotnet-version: 10.0.102
       - uses: actions/cache@v4
+        id: nuget-cache
         with:
           path: ${{ github.workspace }}/.nuget/packages
           key: nuget-${{ runner.os }}-${{ hashFiles('**/packages.lock.json') }}
@@ -295,8 +296,9 @@ jobs:
                           ([IO.Path]::GetFullPath($env:ModernCacheRoot) -ieq [string]$handoff.modernCacheRoot) -and
                           ([IO.Path]::GetFullPath($env:NUGET_PACKAGES) -ieq [string]$handoff.nugetPackages)
           }
-          if (-not $pathsMatch) {
-            Write-Output 'Runner 路径与编译作业不一致，回退执行锁定还原。'
+          $nugetCacheHit = '${{ steps.nuget-cache.outputs.cache-hit }}' -eq 'true'
+          if (-not $pathsMatch -or -not $nugetCacheHit) {
+            Write-Output 'Runner 路径不一致或未精确命中 NuGet 缓存，回退执行锁定还原。'
             dotnet restore Yukiori.slnx --locked-mode
             if ($LASTEXITCODE) { exit $LASTEXITCODE }
           }
@@ -348,8 +350,10 @@ jobs:
       - uses: actions/cache@v4
         with:
           path: ${{ github.workspace }}/.nuget/packages
-          key: nuget-${{ runner.os }}-${{ hashFiles('**/packages.lock.json') }}
-          restore-keys: nuget-${{ runner.os }}-
+          key: nuget-win-app-${{ runner.os }}-${{ hashFiles('src/**/packages.lock.json') }}
+          restore-keys: |
+            nuget-win-app-${{ runner.os }}-
+            nuget-${{ runner.os }}-
       - uses: ./.github/actions/bullet-cache
       - uses: actions/cache@v4
         with:
