@@ -110,6 +110,7 @@ public sealed class YukioriThreeEBoundaryTests
         string[] coreFiles =
         [
             "RealtimeRosterSession.cs",
+            "SharedReplaySession.cs",
             "RuntimeSceneObject.cs",
             "RealtimeRosterActor.cs",
             "SceneAnimationSession.Roster.cs"
@@ -176,7 +177,7 @@ public sealed class YukioriThreeEBoundaryTests
                 Assert.DoesNotContain(p.ParameterType, forbidden);
         }
 
-        // RealtimeRosterSession must expose direct neutral entry points accepting RealtimeRosterActor.
+        // RealtimeRosterSession and SharedReplaySession must expose direct neutral entry points accepting RealtimeRosterActor.
         var sessionType = typeof(RealtimeRosterSession);
         Assert.Contains(sessionType.GetConstructors(BindingFlags.Public | BindingFlags.Instance),
             c => c.GetParameters() is [var first, ..] && first.ParameterType == typeof(RealtimeRosterActor));
@@ -184,6 +185,25 @@ public sealed class YukioriThreeEBoundaryTests
             m => m.Name == nameof(RealtimeRosterSession.Join)
                 && m.GetParameters() is [_, var second, ..]
                 && second.ParameterType == typeof(RealtimeRosterActor));
+
+        var replayType = typeof(SharedReplaySession);
+        Assert.Contains(replayType.GetConstructors(BindingFlags.Public | BindingFlags.Instance),
+            c => c.GetParameters() is [var first, var second, ..]
+                && first.ParameterType == typeof(RealtimeRosterActor)
+                && second.ParameterType == typeof(RealtimeRosterActor));
+        Assert.Contains(replayType.GetConstructors(BindingFlags.Public | BindingFlags.Instance),
+            c => c.GetParameters() is [var first, ..]
+                && first.ParameterType == typeof(IEnumerable<RealtimeRosterActor>));
+    }
+
+    [Fact]
+    public void SharedReplayCoreHasZeroEditableSceneObjectOccurrences()
+    {
+        string path = Path.Combine(ApplicationSourceDir(), "SharedReplaySession.cs");
+        string raw = File.ReadAllText(path);
+        Assert.DoesNotContain("EditableSceneObject", raw, StringComparison.Ordinal);
+        string stripped = StripCommentsAndStrings(raw);
+        AssertNoForbiddenIdentifiers("SharedReplaySession.cs", stripped, ForbiddenEditorAndProjectTypes);
     }
 
     private static string ApplicationSourceDir()
