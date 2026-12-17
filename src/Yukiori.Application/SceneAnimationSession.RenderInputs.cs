@@ -12,8 +12,10 @@ namespace Yukiori.Application;
 
 public sealed partial class SceneAnimationSession
 {
-    /// <summary>Captures only material metadata for this owner's accepted CurrentFrame. It does not
-    /// complete preview leaves or publish a geometry frame; recipe-only preparation reuses the normal morph path.</summary>
+    /// <summary>Captures only material metadata for this owner's accepted <see cref="CurrentFrame"/>. Does not advance
+    /// time, explicitly skips pending preview leaf completion (validating pending leaf clock consistency instead), and
+    /// does not publish a geometry snapshot; recipe-only preparation reuses the normal morph path. Throws
+    /// <see cref="InvalidOperationException"/> if <see cref="IsFaulted"/> is true.</summary>
     internal SceneObjectMaterialInputs CaptureMaterialInputs(Guid objectId, CancellationToken cancellationToken = default)
     {
         RequireHealthyWithoutPreviewCompletion(); cancellationToken.ThrowIfCancellationRequested();
@@ -26,7 +28,7 @@ public sealed partial class SceneAnimationSession
         {
             var motion = entry.Motion ?? throw new InvalidOperationException("A material controller requires its owned motion.");
             double local = entry.MotionFrame(CurrentFrame);
-            bool pending = previewLeaves.TryGetValue(objectId, out double pendingFrame);
+            bool pending = previewLeaves.TryGetPending(objectId, out double pendingFrame);
             if (pending && pendingFrame != local)
                 throw new InvalidOperationException("Material inputs do not match the accepted preview leaf clock.");
             var captured = controller.CaptureMaterialPreparation(local, motion.MorphsEnabled, pending);
@@ -39,8 +41,11 @@ public sealed partial class SceneAnimationSession
         return result;
     }
 
-    /// <summary>Reads the current immutable local pose, retaining its World before scene assembly
-    /// normalizes/bakes normals. Completes deferred visual leaves without advancing the physical clock.</summary>
+    /// <summary>Reads the current immutable local pose, retaining its World before scene assembly normalizes/bakes
+    /// normals. Does not advance time; throws if <see cref="IsFaulted"/> is true. If
+    /// <see cref="HasPendingPreviewLeaves"/> is true, completes pending preview leaves and publishes the updated
+    /// snapshot, which may throw deferred sampling exceptions and set <see cref="IsFaulted"/>. Call
+    /// <see cref="FlushPendingPreviewLeaves"/> first for explicit completion timing or cancellation.</summary>
     internal (SceneSnapshot Geometry, OriginalOutlineData? Outline, OriginalOutlineOptions? OutlineOptions) CaptureSourceFrame(Guid objectId)
     {
         RequireHealthyWithoutPreviewCompletion(); int index = Index(objectId);
@@ -50,9 +55,12 @@ public sealed partial class SceneAnimationSession
             entry.LocalFrame.Outline, entry.LocalFrame.OutlineOptions);
     }
 
-    /// <summary>Reads only the requested already solved matrices. Unlike the public diagnostic full-skeleton
-    /// accessor, this does not enumerate/copy unrequested bones or allocate a controller.
-    /// Any deferred visual leaves are completed before the requested transforms are copied.</summary>
+    /// <summary>Reads only the requested already solved bone matrices without enumerating unrequested bones or
+    /// allocating a controller. Does not advance time; throws if <see cref="IsFaulted"/> is true. After validating
+    /// indices, completes any pending preview leaves and publishes the updated snapshot (even when
+    /// <paramref name="boneIndices"/> is empty), which may throw deferred sampling exceptions and set
+    /// <see cref="IsFaulted"/>. Call <see cref="FlushPendingPreviewLeaves"/> first for explicit completion timing or
+    /// cancellation.</summary>
     internal Dictionary<int, Matrix4x4> CaptureSelectedBoneWorldMatrices(Guid objectId, IReadOnlyList<int> boneIndices)
     {
         RequireHealthyWithoutPreviewCompletion(); int entryIndex = Index(objectId); var entry = entries[entryIndex];
@@ -76,8 +84,11 @@ public sealed partial class SceneAnimationSession
         return result;
     }
 
-    /// <summary>Opt-in snapshot of evaluated bone world matrices and morph weights across all scene actors
-    /// for offline export frame processors.</summary>
+    /// <summary>Captures evaluated bone world matrices and morph weights across all scene actors for offline export
+    /// frame processors. Does not advance time; throws if <see cref="IsFaulted"/> is true. If
+    /// <see cref="HasPendingPreviewLeaves"/> is true, completes pending preview leaves and publishes the updated
+    /// snapshot, which may throw deferred sampling exceptions and set <see cref="IsFaulted"/>. Call
+    /// <see cref="FlushPendingPreviewLeaves"/> first for explicit completion timing or cancellation.</summary>
     internal IReadOnlyList<OfflineExportModelPose> CaptureExportModelPoses(IReadOnlyDictionary<string, ModelPurpose>? explicitModelRoles = null)
     {
         RequireHealthy();
@@ -119,12 +130,28 @@ public sealed partial class SceneAnimationSession
         return Array.AsReadOnly(poses);
     }
 
+    /// <summary>Returns extra PMX morph channels from the actor's latest evaluated pose. Does not advance time;
+    /// throws if <see cref="IsFaulted"/> is true. If <see cref="HasPendingPreviewLeaves"/> is true, completes pending
+    /// preview leaves and publishes the updated snapshot, which may throw deferred sampling exceptions and set
+    /// <see cref="IsFaulted"/>. Call <see cref="FlushPendingPreviewLeaves"/> first for explicit completion timing or
+    /// cancellation.</summary>
+    public CharacterMorphChannels GetMorphChannels(Guid objectId)
+    {
+        RequireHealthy();
+        return (entries[Index(objectId)].Controller ?? throw new InvalidOperationException("Bind a motion before querying morph channels.")).MorphChannels;
+    }
+
     public readonly record struct ActorPluginEvaluation(
         IReadOnlyList<Matrix4x4> BoneWorlds,
         IReadOnlyDictionary<int, Matrix4x4>? OutsideParents,
         IReadOnlyDictionary<int, float> MorphWeights,
         IReadOnlyDictionary<int, bool> IkOverrides);
 
+    /// <summary>Captures evaluated bone, outside-parent, morph, and IK state for plugin snapshot builders. Does not
+    /// advance time. Returns <c>false</c> without completing preview leaves when <see cref="IsFaulted"/> is true;
+    /// when healthy and <see cref="HasPendingPreviewLeaves"/> is true, completes pending preview leaves and publishes
+    /// the updated snapshot, which may throw deferred sampling exceptions and set <see cref="IsFaulted"/>. Call
+    /// <see cref="FlushPendingPreviewLeaves"/> first for explicit completion timing or cancellation.</summary>
     internal bool TryCaptureActorPluginEvaluation(Guid objectId, out ActorPluginEvaluation evaluation)
     {
         RequireAlive();
@@ -149,9 +176,12 @@ public sealed partial class SceneAnimationSession
         return true;
     }
 
+    /// <summary>Resolves the active camera parent object and bone identity from <see cref="CameraPose"/> and PMM
+    /// control metadata only. Does not advance time, explicitly skips pending preview leaf completion, and does not
+    /// publish a snapshot. Throws <see cref="InvalidOperationException"/> if <see cref="IsFaulted"/> is true.</summary>
     internal (Guid? ObjectId, int? BoneIndex) ResolveCameraParentIdentity()
     {
-        RequireHealthy();
+        RequireHealthyWithoutPreviewCompletion();
         if (CameraPose is { } pose && pose.ParentModelIndex >= 0 && pmmControls is not null)
         {
             var resolved = pmmControls.ResolveCameraParent(pose);
