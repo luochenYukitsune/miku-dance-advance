@@ -19,6 +19,7 @@ public sealed class PluginIpcChannel : IAsyncDisposable
     private readonly int _maxFrameBytes;
     private readonly SemaphoreSlim _writeGate = new(1, 1);
     private readonly SemaphoreSlim _readGate = new(1, 1);
+    private int _writeFaulted;
     private int _disposed;
 
     private PluginIpcChannel(
@@ -66,6 +67,7 @@ public sealed class PluginIpcChannel : IAsyncDisposable
         int maxFrameBytes = PluginIpcProtocol.MaxFrameBytes)
     {
         ValidatePipeName(pipeName);
+        PluginIpcProtocol.ValidateFrameCap(maxFrameBytes);
         var server = new NamedPipeServerStream(
             pipeName,
             PipeDirection.InOut,
@@ -82,6 +84,7 @@ public sealed class PluginIpcChannel : IAsyncDisposable
         int maxFrameBytes = PluginIpcProtocol.MaxFrameBytes)
     {
         ValidatePipeName(pipeName);
+        PluginIpcProtocol.ValidateFrameCap(maxFrameBytes);
         if (timeout <= TimeSpan.Zero || timeout == Timeout.InfiniteTimeSpan)
             throw new ArgumentOutOfRangeException(nameof(timeout), "Pipe connection timeout must be positive and finite.");
 
@@ -116,6 +119,7 @@ public sealed class PluginIpcChannel : IAsyncDisposable
         int maxFrameBytes = PluginIpcProtocol.MaxFrameBytes)
     {
         ArgumentNullException.ThrowIfNull(stream);
+        PluginIpcProtocol.ValidateFrameCap(maxFrameBytes);
         return new PluginIpcChannel(stream, name, isServer, maxFrameBytes);
     }
 
@@ -142,11 +146,25 @@ public sealed class PluginIpcChannel : IAsyncDisposable
     public async Task SendAsync(PluginIpcEnvelope envelope, CancellationToken cancellationToken)
     {
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+        if (Volatile.Read(ref _writeFaulted) != 0)
+            throw new IOException($"IPC channel '{PipeName}' is faulted after an incomplete frame write.");
+
         await _writeGate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
             ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
-            await PluginIpcProtocol.WriteFrameAsync(_stream, envelope, cancellationToken, _maxFrameBytes).ConfigureAwait(false);
+            if (Volatile.Read(ref _writeFaulted) != 0)
+                throw new IOException($"IPC channel '{PipeName}' is faulted after an incomplete frame write.");
+
+            try
+            {
+                await PluginIpcProtocol.WriteFrameAsync(_stream, envelope, cancellationToken, _maxFrameBytes).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is not InvalidDataException and not ArgumentException)
+            {
+                Interlocked.Exchange(ref _writeFaulted, 1);
+                throw;
+            }
         }
         finally
         {
@@ -184,10 +202,14 @@ public sealed class PluginIpcChannel : IAsyncDisposable
         }
     }
 
-    private static void ValidatePipeName(string pipeName)
+    internal static bool IsValidPipeName(string? pipeName) =>
+        !string.IsNullOrWhiteSpace(pipeName)
+        && pipeName.Length <= 128
+        && !pipeName.Any(static c => !char.IsAsciiLetterOrDigit(c) && c is not ('-' or '_' or '.'));
+
+    internal static void ValidatePipeName(string pipeName)
     {
-        if (string.IsNullOrWhiteSpace(pipeName) || pipeName.Length > 128 ||
-            pipeName.Any(static c => !char.IsAsciiLetterOrDigit(c) && c is not ('-' or '_' or '.')))
+        if (!IsValidPipeName(pipeName))
         {
             throw new ArgumentException(
                 "Pipe name must be a non-empty ASCII identifier of letters, digits, '-', '_' or '.' (max 128 chars).",

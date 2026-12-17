@@ -195,13 +195,7 @@ public sealed class PluginIpcProtocol
 
     public PluginIpcProtocol(int maxFrameBytes = MaxFrameBytes)
     {
-        if (maxFrameBytes is < PluginExecutionPolicy.MinIpcFrameBytes or > MaxFrameBytes)
-        {
-            throw new ArgumentOutOfRangeException(
-                nameof(maxFrameBytes),
-                $"maxFrameBytes must be between {PluginExecutionPolicy.MinIpcFrameBytes} and {MaxFrameBytes}.");
-        }
-
+        ValidateFrameCap(maxFrameBytes);
         _maxFrameBytes = maxFrameBytes;
     }
 
@@ -371,10 +365,14 @@ public sealed class PluginIpcProtocol
             throw new InvalidDataException($"Unknown IPC message kind '{envelope.Kind}'.");
     }
 
-    private static void ValidateFrameCap(int maxFrameBytes)
+    internal static void ValidateFrameCap(int maxFrameBytes)
     {
-        if (maxFrameBytes is <= 0 or > MaxFrameBytes)
-            throw new ArgumentOutOfRangeException(nameof(maxFrameBytes), $"maxFrameBytes must be between 1 and {MaxFrameBytes}.");
+        if (maxFrameBytes is < PluginExecutionPolicy.MinIpcFrameBytes or > MaxFrameBytes)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(maxFrameBytes),
+                $"maxFrameBytes must be between {PluginExecutionPolicy.MinIpcFrameBytes} and {MaxFrameBytes}.");
+        }
     }
 
     private static void ValidateDeclaredLength(int length, int maxFrameBytes)

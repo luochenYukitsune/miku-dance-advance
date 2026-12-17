@@ -415,6 +415,117 @@ public sealed class IsolatedPluginProtocolAndStateMachineTests
         }
     }
 
+    [Fact(Timeout = 15_000)]
+    public void Worker_cli_rejects_duplicate_pipe_and_invalid_pipe_names_with_exit_code_2()
+    {
+        // Duplicate --pipe must fail argument parsing with ExitCodeInvalidArguments (2).
+        string[] duplicateArgs = [PluginIpcProtocol.WorkerSwitch, PluginIpcProtocol.PipeNameArg, "pipe-a", PluginIpcProtocol.PipeNameArg, "pipe-b"];
+        Assert.False(IsolatedPluginWorkerHost.TryParsePipeArgument(duplicateArgs, out _, out string? dupErr));
+        Assert.Contains("Duplicate", dupErr, StringComparison.OrdinalIgnoreCase);
+        Assert.True(IsolatedPluginWorkerHost.TryRunFromArgs(duplicateArgs, out int dupExitCode));
+        Assert.Equal(IsolatedPluginWorkerHost.ExitCodeInvalidArguments, dupExitCode);
+
+        // Invalid pipe names (path traversal, whitespace, slashes, >128 chars) must fail with ExitCodeInvalidArguments (2).
+        string[] invalidPipes = ["../escape", "bad pipe", "bad/pipe", @"bad\pipe", new string('a', 129)];
+        foreach (string badPipe in invalidPipes)
+        {
+            string[] badArgs = [PluginIpcProtocol.WorkerSwitch, PluginIpcProtocol.PipeNameArg, badPipe];
+            Assert.False(IsolatedPluginWorkerHost.TryParsePipeArgument(badArgs, out _, out string? badErr));
+            Assert.Contains("Invalid", badErr, StringComparison.OrdinalIgnoreCase);
+            Assert.True(IsolatedPluginWorkerHost.TryRunFromArgs(badArgs, out int badExitCode));
+            Assert.Equal(IsolatedPluginWorkerHost.ExitCodeInvalidArguments, badExitCode);
+        }
+
+        // Valid ASCII pipe name succeeds parsing.
+        string[] validArgs = [PluginIpcProtocol.WorkerSwitch, PluginIpcProtocol.PipeNameArg, "valid_pipe-1.0"];
+        Assert.True(IsolatedPluginWorkerHost.TryParsePipeArgument(validArgs, out string? parsedPipe, out string? validErr));
+        Assert.Null(validErr);
+        Assert.Equal("valid_pipe-1.0", parsedPipe);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(-1)]
+    [InlineData(PluginExecutionPolicy.MinIpcFrameBytes - 1)]
+    [InlineData(PluginIpcProtocol.MaxFrameBytes + 1)]
+    public async Task Channel_factories_fail_fast_on_invalid_max_frame_bytes(int invalidMaxFrameBytes)
+    {
+        string pipeName = PluginIpcChannel.CreateUniquePipeName("test-frame-cap");
+        Assert.Throws<ArgumentOutOfRangeException>(() =>
+            PluginIpcChannel.CreateServer(pipeName, invalidMaxFrameBytes));
+
+        await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() =>
+            PluginIpcChannel.ConnectClientAsync(pipeName, TimeSpan.FromSeconds(1), Token, invalidMaxFrameBytes));
+
+        using var ms = new MemoryStream();
+        Assert.Throws<ArgumentOutOfRangeException>(() =>
+            PluginIpcChannel.FromStream(ms, maxFrameBytes: invalidMaxFrameBytes));
+    }
+
+    [Fact(Timeout = 15_000)]
+    public async Task Worker_returns_invalid_data_response_when_execute_command_registration_id_is_null_or_blank()
+    {
+        string pipeName = PluginIpcChannel.CreateUniquePipeName("test-null-regid");
+        await using var server = PluginIpcChannel.CreateServer(pipeName);
+
+        var workerTask = IsolatedPluginWorkerHost.RunNamedPipeAsync(
+            pipeName,
+            expectedAuthToken: "null-regid-token",
+            expectedEnvDigest: null,
+            Token);
+
+        await server.WaitForConnectionAsync(TimeSpan.FromSeconds(5), Token);
+        await server.SendAsync(
+            PluginIpcProtocol.CreateEnvelope(
+                PluginIpcMessageKind.HelloRequest,
+                "h1",
+                new HelloRequestPayload("null-regid-token", Environment.ProcessId)),
+            Token);
+
+        var helloReply = await server.ReceiveAsync(Token);
+        Assert.NotNull(helloReply);
+        Assert.True(PluginIpcProtocol.DeserializePayload<HelloResponsePayload>(helloReply!).Accepted);
+
+        // 1. Null RegistrationId must return InvalidDataException response promptly instead of hanging.
+        await server.SendAsync(
+            PluginIpcProtocol.CreateEnvelope(
+                PluginIpcMessageKind.ExecuteCommandRequest,
+                "cmd-null",
+                new ExecuteCommandRequestPayload(null!, "en", WorkspaceSelectionDto.FromSummary(WorkspaceSelectionSummary.Empty))),
+            Token);
+
+        var nullReply = await server.ReceiveAsync(Token).WaitAsync(TimeSpan.FromSeconds(5), Token);
+        Assert.NotNull(nullReply);
+        Assert.Equal(PluginIpcMessageKind.ExecuteCommandResponse, nullReply!.Kind);
+        Assert.Equal("cmd-null", nullReply.RequestId);
+        var nullResp = PluginIpcProtocol.DeserializePayload<ExecuteCommandResponsePayload>(nullReply);
+        Assert.False(nullResp.Succeeded);
+        Assert.Equal(nameof(InvalidDataException), nullResp.ErrorType);
+        Assert.Contains("registrationId", nullResp.ErrorMessage, StringComparison.OrdinalIgnoreCase);
+
+        // 2. Whitespace RegistrationId must likewise return InvalidDataException response promptly.
+        await server.SendAsync(
+            PluginIpcProtocol.CreateEnvelope(
+                PluginIpcMessageKind.ExecuteCommandRequest,
+                "cmd-blank",
+                new ExecuteCommandRequestPayload("   ", "en", WorkspaceSelectionDto.FromSummary(WorkspaceSelectionSummary.Empty))),
+            Token);
+
+        var blankReply = await server.ReceiveAsync(Token).WaitAsync(TimeSpan.FromSeconds(5), Token);
+        Assert.NotNull(blankReply);
+        Assert.Equal("cmd-blank", blankReply!.RequestId);
+        var blankResp = PluginIpcProtocol.DeserializePayload<ExecuteCommandResponsePayload>(blankReply);
+        Assert.False(blankResp.Succeeded);
+        Assert.Equal(nameof(InvalidDataException), blankResp.ErrorType);
+
+        // Clean shutdown still returns ExitCodeSuccess (0).
+        await server.SendAsync(
+            PluginIpcProtocol.CreateEnvelope(PluginIpcMessageKind.ShutdownRequest, "q1", new ShutdownRequestPayload("done")),
+            Token);
+        _ = await server.ReceiveAsync(Token);
+        Assert.Equal(IsolatedPluginWorkerHost.ExitCodeSuccess, await workerTask.WaitAsync(TimeSpan.FromSeconds(5), Token));
+    }
+
     private sealed class SingleByteReadStream(Stream inner) : Stream
     {
         public override bool CanRead => inner.CanRead;

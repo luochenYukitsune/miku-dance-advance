@@ -213,7 +213,16 @@ public sealed class IsolatedPluginWorkerHost
                 if (envelope is null)
                     break;
 
-                bool keepRunning = await DispatchEnvelopeAsync(envelope).ConfigureAwait(false);
+                bool keepRunning;
+                try
+                {
+                    keepRunning = await DispatchEnvelopeAsync(envelope).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (_workerCts.IsCancellationRequested)
+                {
+                    break;
+                }
+
                 if (!keepRunning)
                     break;
             }
@@ -222,20 +231,26 @@ public sealed class IsolatedPluginWorkerHost
         }
         finally
         {
-            CancelAllInFlightCommands();
-            await DisposeActiveRuntimeAsync().ConfigureAwait(false);
-            _loopCompleted.TrySetResult();
-
-            try { _hostMonitorCts.Cancel(); }
-            catch (ObjectDisposedException) { }
-
-            if (_hostMonitorTask is not null)
+            try
             {
-                try { await _hostMonitorTask.WaitAsync(TimeSpan.FromSeconds(1)).ConfigureAwait(false); }
-                catch { }
+                CancelAllInFlightCommands();
+                await DisposeActiveRuntimeAsync().ConfigureAwait(false);
             }
+            finally
+            {
+                _loopCompleted.TrySetResult();
 
-            _hostMonitorCts.Dispose();
+                try { _hostMonitorCts.Cancel(); }
+                catch (Exception) { }
+
+                if (_hostMonitorTask is not null)
+                {
+                    try { await _hostMonitorTask.WaitAsync(TimeSpan.FromSeconds(1)).ConfigureAwait(false); }
+                    catch { }
+                }
+
+                _hostMonitorCts.Dispose();
+            }
         }
     }
 
@@ -366,9 +381,14 @@ public sealed class IsolatedPluginWorkerHost
             return;
 
         Interlocked.Exchange(ref _hostExited, 1);
-        CancelAllInFlightCommands();
+        try { CancelAllInFlightCommands(); }
+        catch (Exception) { }
+
         try { _workerCts.Cancel(); }
-        catch (ObjectDisposedException) { }
+        catch (Exception)
+        {
+            // Faulty plugin cancellation callbacks must never bypass the bounded grace wait and forced exit.
+        }
 
         if (_forceExitOnHostGone is not null)
         {
@@ -601,8 +621,7 @@ public sealed class IsolatedPluginWorkerHost
                     }
                 }
 
-                _activeRuntime = new ActivePluginRuntime(manifest.Id, plugin, loadContext, services);
-                _commands = commandMap;
+                var runtime = new ActivePluginRuntime(manifest.Id, plugin, loadContext, services);
 
                 await _channel.SendAsync(
                     PluginIpcProtocol.CreateEnvelope(
@@ -610,9 +629,14 @@ public sealed class IsolatedPluginWorkerHost
                         envelope.RequestId,
                         new StartPluginResponsePayload(true, null, descriptors)),
                     _workerCts.Token).ConfigureAwait(false);
+
+                _activeRuntime = runtime;
+                _commands = commandMap;
             }
             catch (Exception ex)
             {
+                _activeRuntime = null;
+                _commands = new Dictionary<string, IPluginCommand>(StringComparer.Ordinal);
                 context?.Close(keepRegistrations: false);
                 string? cleanupDiag = await CleanupPluginRuntimeAsync(plugin, loadContext, services).ConfigureAwait(false);
                 await FlushPendingLogsAsync(CancellationToken.None).ConfigureAwait(false);
@@ -668,6 +692,17 @@ public sealed class IsolatedPluginWorkerHost
                     PluginIpcMessageKind.ExecuteCommandResponse,
                     envelope.RequestId,
                     new ExecuteCommandResponsePayload(false, ErrorType: nameof(InvalidDataException), ErrorMessage: ex.Message)),
+                _workerCts.Token).ConfigureAwait(false);
+            return;
+        }
+
+        if (string.IsNullOrWhiteSpace(request.RegistrationId))
+        {
+            await SendSafeAsync(
+                PluginIpcProtocol.CreateEnvelope(
+                    PluginIpcMessageKind.ExecuteCommandResponse,
+                    envelope.RequestId,
+                    new ExecuteCommandResponsePayload(false, ErrorType: nameof(InvalidDataException), ErrorMessage: "ExecuteCommandRequest requires a non-empty registrationId.")),
                 _workerCts.Token).ConfigureAwait(false);
             return;
         }
@@ -742,7 +777,7 @@ public sealed class IsolatedPluginWorkerHost
                 && _inFlightCommands.TryGetValue(payload.TargetRequestId, out var cts))
             {
                 try { cts.Cancel(); }
-                catch (ObjectDisposedException) { }
+                catch (Exception) { }
             }
         }
         catch
@@ -841,7 +876,7 @@ public sealed class IsolatedPluginWorkerHost
         foreach (var pair in _inFlightCommands)
         {
             try { pair.Value.Cancel(); }
-            catch (ObjectDisposedException) { }
+            catch (Exception) { }
         }
     }
 
@@ -944,7 +979,7 @@ public sealed class IsolatedPluginWorkerHost
         return result;
     }
 
-    private static bool TryParsePipeArgument(string[] args, out string? pipeName, out string? error)
+    internal static bool TryParsePipeArgument(string[] args, out string? pipeName, out string? error)
     {
         pipeName = null;
         error = null;
@@ -952,6 +987,12 @@ public sealed class IsolatedPluginWorkerHost
         {
             if (string.Equals(args[i], PluginIpcProtocol.PipeNameArg, StringComparison.Ordinal))
             {
+                if (pipeName is not null)
+                {
+                    error = $"Duplicate worker argument '{PluginIpcProtocol.PipeNameArg}'.";
+                    return false;
+                }
+
                 if (i + 1 >= args.Length || string.IsNullOrWhiteSpace(args[i + 1]))
                 {
                     error = $"Missing value for '{PluginIpcProtocol.PipeNameArg}'.";
@@ -970,6 +1011,12 @@ public sealed class IsolatedPluginWorkerHost
         if (string.IsNullOrWhiteSpace(pipeName))
         {
             error = $"Missing required worker argument '{PluginIpcProtocol.PipeNameArg} <pipe-name>'.";
+            return false;
+        }
+
+        if (!PluginIpcChannel.IsValidPipeName(pipeName))
+        {
+            error = $"Invalid worker pipe name '{pipeName}'. Pipe name must be a non-empty ASCII identifier of letters, digits, '-', '_' or '.' (max 128 chars).";
             return false;
         }
 

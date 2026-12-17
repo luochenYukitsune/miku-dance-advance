@@ -31,7 +31,7 @@ public sealed class WindowsJobObjectGuard : IDisposable
     public static bool IsSupported => OperatingSystem.IsWindows();
 
     public bool IsActive =>
-        Volatile.Read(ref _disposed) == 0 && _handle is { IsInvalid: false, IsClosed: false };
+        Volatile.Read(ref _disposed) == 0 && Volatile.Read(ref _handle) is { IsInvalid: false, IsClosed: false };
 
     public static WindowsJobObjectGuard? TryCreate(out string? diagnostic)
     {

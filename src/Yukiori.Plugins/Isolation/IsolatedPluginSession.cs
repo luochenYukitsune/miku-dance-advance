@@ -362,6 +362,11 @@ public sealed class IsolatedPluginSession : IAsyncDisposable
                 await FailStartupAsync(diag).ConfigureAwait(false);
                 return new PluginOperationResult(false, diag);
             }
+            finally
+            {
+                try { connectLinkedCts.Cancel(); }
+                catch (ObjectDisposedException) { }
+            }
 
             // Perform Hello handshake before starting the multiplexed read loop.
             string helloId = NextRequestId("hello");
@@ -589,6 +594,12 @@ public sealed class IsolatedPluginSession : IAsyncDisposable
 
         try
         {
+            if (ProxiesWithdrawn || _stateMachine.Current != IsolatedPluginSessionState.Running)
+            {
+                throw CreateSessionInactiveException(
+                    $"Isolated plugin '{_pluginId}' is no longer active (state={_stateMachine.Current}); command proxy '{registrationId}' has been withdrawn.");
+            }
+
             var payload = new ExecuteCommandRequestPayload(
                 registrationId,
                 context.Language ?? "en",
@@ -664,11 +675,24 @@ public sealed class IsolatedPluginSession : IAsyncDisposable
                 {
                     throw new OperationCanceledException("Plugin worker faulted during cancellation.", cancellationToken);
                 }
+                catch (InvalidOperationException) when (IsExpectedShutdownState())
+                {
+                    throw new OperationCanceledException("Plugin session stopped during cancellation.", cancellationToken);
+                }
             }
+
+            if (IsExpectedShutdownState())
+                throw new OperationCanceledException($"Isolated plugin '{_pluginId}' stopped while command was canceling.", cancellationToken);
 
             string cancelDiag = $"Plugin '{_pluginId}' did not honor cancellation within {_policy.CancellationGracePeriod.TotalMilliseconds:F0} ms; worker process tree terminated.";
             FaultAndTerminate(cancelDiag);
             throw new OperationCanceledException(cancelDiag, cancellationToken);
+        }
+
+        if (IsExpectedShutdownState())
+        {
+            throw CreateSessionInactiveException(
+                $"Isolated plugin '{_pluginId}' was stopped or disposed while a command was in flight (state={_stateMachine.Current}).");
         }
 
         string timeoutDiag = $"Plugin '{_pluginId}' command timed out after {_policy.CommandTimeout.TotalMilliseconds:F0} ms; worker process tree terminated.";
@@ -702,7 +726,15 @@ public sealed class IsolatedPluginSession : IAsyncDisposable
     {
         var channel = _channel;
         if (channel is null)
+        {
+            if (IsExpectedShutdownState())
+            {
+                throw CreateSessionInactiveException(
+                    $"Isolated plugin '{_pluginId}' IPC channel is closed (state={_stateMachine.Current}).");
+            }
+
             throw CreateFaultException("IPC channel is not open.");
+        }
 
         try
         {
@@ -710,6 +742,12 @@ public sealed class IsolatedPluginSession : IAsyncDisposable
         }
         catch (Exception ex) when (ex is IOException or ObjectDisposedException)
         {
+            if (IsExpectedShutdownState())
+            {
+                throw CreateSessionInactiveException(
+                    $"Isolated plugin '{_pluginId}' IPC channel closed during shutdown (state={_stateMachine.Current}): {ex.Message}");
+            }
+
             FaultAndTerminate($"Worker IPC channel disconnected: {ex.Message}");
             throw CreateFaultException(_faultDiagnostic ?? ex.Message);
         }
@@ -900,6 +938,28 @@ public sealed class IsolatedPluginSession : IAsyncDisposable
             pair.Value.TrySetException(fault);
     }
 
+    private void CompletePendingRequestsOnCleanup()
+    {
+        if (_pendingRequests.IsEmpty)
+            return;
+
+        Exception terminationError = _stateMachine.Current == IsolatedPluginSessionState.Faulted
+            ? CreateFaultException(_faultDiagnostic ?? $"Isolated plugin '{_pluginId}' faulted.")
+            : CreateSessionInactiveException(
+                $"Isolated plugin '{_pluginId}' was stopped or disposed while a request was in flight (state={_stateMachine.Current}).");
+
+        foreach (var pair in _pendingRequests)
+            pair.Value.TrySetException(terminationError);
+    }
+
+    private bool IsExpectedShutdownState() =>
+        _stateMachine.Current is IsolatedPluginSessionState.Stopping
+            or IsolatedPluginSessionState.Stopped
+            or IsolatedPluginSessionState.Disposed;
+
+    private static InvalidOperationException CreateSessionInactiveException(string message) =>
+        new(message);
+
     private IsolatedPluginFaultException CreateFaultException(string message) =>
         new(_pluginId, _workerProcessId, _exitCode, message, _stderr.GetText());
 
@@ -1050,6 +1110,8 @@ public sealed class IsolatedPluginSession : IAsyncDisposable
                 catch { }
             }
 
+            CompletePendingRequestsOnCleanup();
+
             var exitMonitorTask = Interlocked.Exchange(ref _exitMonitorTask, null);
             if (exitMonitorTask is not null)
             {
@@ -1074,25 +1136,60 @@ public sealed class IsolatedPluginSession : IAsyncDisposable
 
     public ValueTask DisposeAsync()
     {
+        TaskCompletionSource? createdTcs = null;
         Task disposeTask;
         lock (_disposeSync)
         {
-            _disposeTask ??= DisposeCoreAsync();
+            if (_disposeTask is null)
+            {
+                createdTcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                _disposeTask = createdTcs.Task;
+            }
+
             disposeTask = _disposeTask;
         }
 
+        if (createdTcs is not null)
+            return new ValueTask(RunDisposeCoreAsync(createdTcs));
+
         return new ValueTask(disposeTask);
+    }
+
+    private async Task RunDisposeCoreAsync(TaskCompletionSource completion)
+    {
+        try
+        {
+            await DisposeCoreAsync().ConfigureAwait(false);
+            completion.TrySetResult();
+        }
+        catch (Exception ex)
+        {
+            completion.TrySetException(ex);
+            throw;
+        }
     }
 
     private async Task DisposeCoreAsync()
     {
         WithdrawProxies();
-        if (_stateMachine.Current == IsolatedPluginSessionState.Running)
+        var state = _stateMachine.Current;
+        if (state is IsolatedPluginSessionState.Running or IsolatedPluginSessionState.Stopping)
+        {
             await StopAsync(CancellationToken.None).ConfigureAwait(false);
+        }
         else
         {
-            TerminateWorkerProcessTree();
-            await CleanupResourcesAsync().ConfigureAwait(false);
+            await _stopGate.WaitAsync(CancellationToken.None).ConfigureAwait(false);
+            try
+            {
+                if (_stateMachine.Current is not (IsolatedPluginSessionState.Stopped or IsolatedPluginSessionState.Disposed))
+                    TerminateWorkerProcessTree();
+                await CleanupResourcesAsync().ConfigureAwait(false);
+            }
+            finally
+            {
+                _stopGate.Release();
+            }
         }
 
         _stateMachine.TryTransitionTo(IsolatedPluginSessionState.Disposed, out _);

@@ -21,8 +21,7 @@ internal static class Program
             if (args.ExceptionObject is Exception error) EditorFailureLog.Write("crash", error);
         };
         WindowsAppIdentity.Initialize();
-        BuildAvaloniaApp().StartWithClassicDesktopLifetime(args);
-        return 0;
+        return BuildAvaloniaApp().StartWithClassicDesktopLifetime(args);
     }
     public static AppBuilder BuildAvaloniaApp() => AppBuilder.Configure<App>().UsePlatformDetect().LogToTrace();
 }
