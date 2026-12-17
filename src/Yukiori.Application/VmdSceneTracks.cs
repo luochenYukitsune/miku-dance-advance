@@ -6,7 +6,6 @@
 // (Subject to the retained upstream license and copyright terms above.)
 using System.Numerics;
 using Yukiori.Animation;
-using Yukiori.Application.MotionEditing;
 using Yukiori.Formats;
 
 namespace Yukiori.Application;
@@ -108,23 +107,14 @@ internal static class SceneTrackRecords
                 throw new ArgumentException("Shadow keys require finite distance and mode 0, 1 or 2.", nameof(motion));
     }
 
-    internal static SceneKeyframeAddress Address(object key) => key switch
-    {
-        VmdCameraKeyframe k => new(SceneTrackKind.Camera, k.Frame),
-        VmdLightKeyframe k => new(SceneTrackKind.Light, k.Frame),
-        VmdSelfShadowKeyframe k => new(SceneTrackKind.SelfShadow, k.Frame),
-        _ => throw new ArgumentException("Unknown scene track record.", nameof(key))
-    };
-
     internal static IEnumerable<object> Keys(VmdMotion motion) => motion.CameraKeyframes.Cast<object>()
         .Concat(motion.LightKeyframes).Concat(motion.SelfShadowKeyframes);
 
     internal static object Copy(object key, uint frame) => key switch
     {
-        VmdCameraKeyframe k => new VmdCameraKeyframe { Frame = frame, Distance = k.Distance, Interest = k.Interest,
-            Rotation = k.Rotation, ViewAngle = k.ViewAngle, Perspective = k.Perspective, Interpolation = k.Interpolation },
-        VmdLightKeyframe k => new VmdLightKeyframe { Frame = frame, Color = k.Color, Direction = k.Direction },
-        VmdSelfShadowKeyframe k => new VmdSelfShadowKeyframe { Frame = frame, Mode = k.Mode, Distance = k.Distance },
+        VmdCameraKeyframe k => VmdMotionSnapshot.Copy(k, frame),
+        VmdLightKeyframe k => VmdMotionSnapshot.Copy(k, frame),
+        VmdSelfShadowKeyframe k => VmdMotionSnapshot.Copy(k, frame),
         _ => throw new ArgumentException("Unknown scene track record.", nameof(key))
     };
 
@@ -141,5 +131,5 @@ internal static class SceneTrackRecords
         };
     }
 
-    internal static VmdMotion Snapshot(VmdMotion source) => new MotionEditor(source).ExportMotion();
+    internal static VmdMotion Snapshot(VmdMotion source) => VmdMotionSnapshot.Clone(source);
 }

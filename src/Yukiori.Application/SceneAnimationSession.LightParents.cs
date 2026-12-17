@@ -49,12 +49,3 @@ public sealed partial class SceneAnimationSession
         return lights.ResolveParents(parent => ResolveLightParentTransform(input, parent));
     }
 }
-
-public sealed partial class SceneProjectSession
-{
-    public Matrix4x4 ResolveLightParentTransform(SceneLightParent parent)
-    {
-        RequireIdle();
-        return animation.ResolveLightParentTransform(parent);
-    }
-}

@@ -31,7 +31,7 @@ public sealed class SceneTrackClipboard
     public uint? SourceStartFrame { get; }
     public bool IsEmpty => SourceStartFrame is null;
     internal SceneTrackClipboard(VmdMotion content)
-    { Content = SceneTrackRecords.Snapshot(content); SourceStartFrame = SceneTrackRecords.Keys(Content).Select(k => (uint?)SceneTrackRecords.Address(k).Frame).Min(); }
+    { Content = SceneTrackRecords.Snapshot(content); SourceStartFrame = SceneTrackRecords.Keys(Content).Select(k => (uint?)SceneTrackEditor.AddressOf(k).Frame).Min(); }
 }
 
 /// <summary>Scene-only transactions preserve all character records, raw names and original order. Duplicate addresses select every record.</summary>
@@ -58,7 +58,7 @@ public sealed class SceneTrackEditor
     public SceneTrackClipboard CopySelection(IEnumerable<SceneKeyframeAddress> selection)
     {
         var selected = Selection(selection);
-        return new(SceneTrackRecords.WithKeys(new(), SceneTrackRecords.Keys(current).Where(k => selected.Contains(SceneTrackRecords.Address(k)))));
+        return new(SceneTrackRecords.WithKeys(new(), SceneTrackRecords.Keys(current).Where(k => selected.Contains(AddressOf(k)))));
     }
 
     public SceneTrackEditPlan PreparePaste(SceneTrackClipboard clipboard, uint targetFrame)
@@ -66,7 +66,7 @@ public sealed class SceneTrackEditor
         ArgumentNullException.ThrowIfNull(clipboard);
         if (clipboard.SourceStartFrame is not { } first) return Plan(current, [], false);
         long delta = (long)targetFrame - first;
-        return Insert(SceneTrackRecords.Keys(clipboard.Content).Select(k => SceneTrackRecords.Copy(k, Shift(SceneTrackRecords.Address(k).Frame, delta))), []);
+        return Insert(SceneTrackRecords.Keys(clipboard.Content).Select(k => SceneTrackRecords.Copy(k, Shift(AddressOf(k).Frame, delta))), []);
     }
 
     /// <summary>Registers scene records; character records are rejected, preventing accidental partial registration.</summary>
@@ -83,15 +83,15 @@ public sealed class SceneTrackEditor
     {
         var selected = Selection(selection);
         if (frameDelta == 0 || selected.Count == 0) return Plan(current, [], false);
-        var shifted = SceneTrackRecords.Keys(current).Where(k => selected.Contains(SceneTrackRecords.Address(k)))
-            .Select(k => SceneTrackRecords.Copy(k, Shift(SceneTrackRecords.Address(k).Frame, frameDelta))).ToArray();
+        var shifted = SceneTrackRecords.Keys(current).Where(k => selected.Contains(AddressOf(k)))
+            .Select(k => SceneTrackRecords.Copy(k, Shift(AddressOf(k).Frame, frameDelta))).ToArray();
         return Insert(shifted, selected);
     }
 
     public SceneTrackEditPlan PrepareDelete(IEnumerable<SceneKeyframeAddress> selection)
     {
         var selected = Selection(selection);
-        return Plan(SceneTrackRecords.WithKeys(current, SceneTrackRecords.Keys(current).Where(k => !selected.Contains(SceneTrackRecords.Address(k)))), [], selected.Count != 0);
+        return Plan(SceneTrackRecords.WithKeys(current, SceneTrackRecords.Keys(current).Where(k => !selected.Contains(AddressOf(k)))), [], selected.Count != 0);
     }
 
     /// <summary>VMD camera keys own the incoming curves from the previous key. Stored order is x1,x2,y1,y2 for each channel.</summary>
@@ -103,7 +103,7 @@ public sealed class SceneTrackEditor
         bool changes = false;
         var records = SceneTrackRecords.Keys(current).Select(key =>
         {
-            if (key is not VmdCameraKeyframe camera || !selected.Contains(SceneTrackRecords.Address(key))) return key;
+            if (key is not VmdCameraKeyframe camera || !selected.Contains(AddressOf(key))) return key;
             byte[] bytes = camera.Interpolation.ToArray();
             byte[] values = [curve.X1, curve.X2, curve.Y1, curve.Y2];
             int index = (int)channel * 4;
@@ -144,11 +144,11 @@ public sealed class SceneTrackEditor
     SceneTrackEditPlan Insert(IEnumerable<object> records, HashSet<SceneKeyframeAddress> remove)
     {
         object[] incoming = records.ToArray();
-        var targets = incoming.Select(SceneTrackRecords.Address).ToHashSet();
-        var remaining = SceneTrackRecords.Keys(current).Where(k => !remove.Contains(SceneTrackRecords.Address(k))).ToArray();
-        var conflicts = remaining.GroupBy(SceneTrackRecords.Address).Where(g => targets.Contains(g.Key))
+        var targets = incoming.Select(AddressOf).ToHashSet();
+        var remaining = SceneTrackRecords.Keys(current).Where(k => !remove.Contains(AddressOf(k))).ToArray();
+        var conflicts = remaining.GroupBy(AddressOf).Where(g => targets.Contains(g.Key))
             .OrderBy(g => g.Key.Kind).ThenBy(g => g.Key.Frame).Select(g => new SceneTrackConflict(g.Key, g.Count()));
-        var candidate = SceneTrackRecords.WithKeys(current, remaining.Where(k => !targets.Contains(SceneTrackRecords.Address(k))).Concat(incoming));
+        var candidate = SceneTrackRecords.WithKeys(current, remaining.Where(k => !targets.Contains(AddressOf(k))).Concat(incoming));
         return Plan(candidate, conflicts, incoming.Length != 0);
     }
 
@@ -157,11 +157,19 @@ public sealed class SceneTrackEditor
     HashSet<SceneKeyframeAddress> Selection(IEnumerable<SceneKeyframeAddress> selection)
     {
         ArgumentNullException.ThrowIfNull(selection);
-        var selected = selection.ToHashSet(); var existing = SceneTrackRecords.Keys(current).Select(SceneTrackRecords.Address).ToHashSet();
+        var selected = selection.ToHashSet(); var existing = SceneTrackRecords.Keys(current).Select(AddressOf).ToHashSet();
         foreach (var key in selected)
             if (!Enum.IsDefined(key.Kind) || !existing.Contains(key)) throw new ArgumentException($"Scene keyframe does not exist: {key}.", nameof(selection));
         return selected;
     }
+
+    internal static SceneKeyframeAddress AddressOf(object key) => key switch
+    {
+        VmdCameraKeyframe k => new(SceneTrackKind.Camera, k.Frame),
+        VmdLightKeyframe k => new(SceneTrackKind.Light, k.Frame),
+        VmdSelfShadowKeyframe k => new(SceneTrackKind.SelfShadow, k.Frame),
+        _ => throw new ArgumentException("Unknown scene track record.", nameof(key))
+    };
 
     static uint Shift(uint frame, long delta)
     {
