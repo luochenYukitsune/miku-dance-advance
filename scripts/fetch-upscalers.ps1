@@ -28,6 +28,7 @@ $root = [IO.Path]::GetFullPath($Destination)
 if (Test-Path -LiteralPath $root) { throw "输出目录必须是新目录：$root" }
 New-Item -ItemType Directory -Path $root | Out-Null
 
+$cacheRoot = $env:MDA_UPSCALERS_CACHE_DIR
 foreach ($provider in $Providers) {
     $entry = $pin.providers.$provider
     if (-not $entry) { throw "清单中没有这个超分：$provider" }
@@ -40,12 +41,28 @@ foreach ($provider in $Providers) {
         }
         $target = Join-Path $root (Join-Path $folder $file.path)
         New-Item -ItemType Directory -Force -Path (Split-Path $target -Parent) | Out-Null
-        for ($attempt = 1; ; $attempt++) {
-            try { Invoke-WebRequest -Uri $file.url -OutFile $target -UseBasicParsing; break }
-            catch { if ($attempt -ge 3) { throw }; Start-Sleep -Seconds (5 * $attempt) }
+        $cached = if (-not [string]::IsNullOrWhiteSpace($cacheRoot)) { Join-Path $cacheRoot (Join-Path $folder $file.path) } else { '' }
+        $restoredFromCache = $false
+        if ($cached -and (Test-Path -LiteralPath $cached -PathType Leaf)) {
+            if ((Get-FileHash -LiteralPath $cached -Algorithm SHA256).Hash -ieq $file.sha256) {
+                Copy-Item -LiteralPath $cached -Destination $target -Force
+                $restoredFromCache = $true
+            } else {
+                Write-Warning "超分缓存文件哈希不符，将重新下载：$provider/$($file.path)"
+            }
+        }
+        if (-not $restoredFromCache) {
+            for ($attempt = 1; ; $attempt++) {
+                try { Invoke-WebRequest -Uri $file.url -OutFile $target -UseBasicParsing; break }
+                catch { if ($attempt -ge 3) { throw }; Start-Sleep -Seconds (5 * $attempt) }
+            }
         }
         $actual = (Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash
         if ($actual -ine $file.sha256) { throw "SHA-256 不符：$provider/$($file.path)（实际 $actual）" }
+        if ($cached -and -not $restoredFromCache) {
+            New-Item -ItemType Directory -Force -Path (Split-Path $cached -Parent) | Out-Null
+            Copy-Item -LiteralPath $target -Destination $cached -Force
+        }
     }
     # 厂商 DLL 都带 Authenticode 签名；这里列出签名结果，供人工核对。
     foreach ($dll in Get-ChildItem -LiteralPath (Join-Path $root "runtime/$provider") -Filter *.dll -ErrorAction SilentlyContinue) {

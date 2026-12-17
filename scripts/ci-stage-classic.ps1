@@ -42,7 +42,19 @@ New-Item -ItemType Directory -Force -Path $work | Out-Null
 
 $upstreamConfig = Get-Content -LiteralPath (Join-Path $repo 'compatibility/d3d9-mme-host/UPSTREAM.json') -Raw -Encoding UTF8 | ConvertFrom-Json
 $expectedZigHash = [string]$upstreamConfig.build.zigSha256
+$pinnedHostManifestHash = '257bbd0113c7a57458881d3918d18671fa4918128d6837a7038536c933a45956'
+. (Join-Path $PSScriptRoot 'ci-cache-helpers.ps1')
 
+$hostOut = Join-Path $work 'host'
+$dllOut = Join-Path $work 'session'
+$nativeHash = Restore-CachedClassicNative `
+    -RepoRoot $repo `
+    -PinnedHostManifestSha256 $pinnedHostManifestHash `
+    -ExpectedZigSha256 $expectedZigHash `
+    -HostOutputDirectory $hostOut `
+    -SessionOutputDirectory $dllOut
+
+if (-not $nativeHash) {
 $zig = $null
 if ($ZigPath -and (Test-Path -LiteralPath $ZigPath -PathType Leaf)) {
     if ((Get-FileHash -LiteralPath $ZigPath -Algorithm SHA256).Hash -ieq $expectedZigHash) {
@@ -83,11 +95,9 @@ if (-not $zig) {
     $zig = $downloadedZig.FullName
 }
 
-$hostOut = Join-Path $work 'host'
 python -X utf8 (Join-Path $repo 'compatibility/d3d9-mme-host/build.py') --zig $zig --output $hostOut
 if ($LASTEXITCODE -ne 0) { throw 'Classic MME 宿主静态库编译失败。' }
 
-$dllOut = Join-Path $work 'session'
 New-Item -ItemType Directory -Force -Path $dllOut | Out-Null
 
 $compileScript = @'
@@ -175,26 +185,62 @@ $nativeHash = (python -X utf8 $compileScriptPath $repo $zig $hostOut $dllOut).Tr
 if ($LASTEXITCODE -ne 0 -or $nativeHash -notmatch '^[0-9a-f]{64}$') {
     throw 'Mda.D3D9.Compatibility.dll 编译失败。'
 }
+Save-CachedClassicNative `
+    -RepoRoot $repo `
+    -PinnedHostManifestSha256 $pinnedHostManifestHash `
+    -ExpectedZigSha256 $expectedZigHash `
+    -HostOutputDirectory $hostOut `
+    -SessionOutputDirectory $dllOut `
+    -NativeDllSha256 $nativeHash
+}
 
 $dxZip = Join-Path $work 'dxsdk-d3dx.zip'
 $dxUrl = 'https://api.nuget.org/v3-flatcontainer/microsoft.dxsdk.d3dx/9.29.952.8/microsoft.dxsdk.d3dx.9.29.952.8.nupkg'
 $expectedDxPkgHash = 'ead0906ae8a26c18a7525da7490127a2110f7c58f18293738283e30e97c6ea4b'
-for ($attempt = 1; ; $attempt++) {
-    try {
-        Invoke-WebRequest -Uri $dxUrl -OutFile $dxZip -UseBasicParsing
-        break
-    } catch {
-        Remove-Item -LiteralPath $dxZip -Force -ErrorAction SilentlyContinue
-        if ($attempt -ge 3) { throw }
-        Write-Warning "下载 Microsoft.DXSDK.D3DX 失败（第 $attempt 次），$(5 * $attempt) 秒后重试：$($_.Exception.Message)"
-        Start-Sleep -Seconds (5 * $attempt)
+$dxCacheDir = $env:MDA_D3DX9_CACHE_DIR
+$cachedDxZip = if (-not [string]::IsNullOrWhiteSpace($dxCacheDir)) { Join-Path $dxCacheDir 'dxsdk-d3dx.zip' } else { '' }
+$dxFromCache = $false
+if ($cachedDxZip -and (Test-Path -LiteralPath $cachedDxZip -PathType Leaf)) {
+    if ((Get-FileHash -LiteralPath $cachedDxZip -Algorithm SHA256).Hash -ieq $expectedDxPkgHash) {
+        $dxZip = $cachedDxZip
+        $dxFromCache = $true
+        Write-Output 'D3DX9 缓存命中并通过 NuGet 包 SHA-256 校验。'
+    } else {
+        Write-Warning 'D3DX9 缓存包哈希不符，将重新下载。'
+    }
+}
+if (-not $dxFromCache) {
+    for ($attempt = 1; ; $attempt++) {
+        try {
+            Invoke-WebRequest -Uri $dxUrl -OutFile $dxZip -UseBasicParsing
+            break
+        } catch {
+            Remove-Item -LiteralPath $dxZip -Force -ErrorAction SilentlyContinue
+            if ($attempt -ge 3) { throw }
+            Write-Warning "下载 Microsoft.DXSDK.D3DX 失败（第 $attempt 次），$(5 * $attempt) 秒后重试：$($_.Exception.Message)"
+            Start-Sleep -Seconds (5 * $attempt)
+        }
+    }
+    if ((Get-FileHash -LiteralPath $dxZip -Algorithm SHA256).Hash -ine $expectedDxPkgHash) {
+        throw 'Microsoft.DXSDK.D3DX 9.29.952.8 NuGet 包哈希校验失败。'
+    }
+    if ($cachedDxZip) {
+        New-Item -ItemType Directory -Force -Path $dxCacheDir | Out-Null
+        Copy-Item -LiteralPath $dxZip -Destination $cachedDxZip -Force
     }
 }
 if ((Get-FileHash -LiteralPath $dxZip -Algorithm SHA256).Hash -ine $expectedDxPkgHash) {
     throw 'Microsoft.DXSDK.D3DX 9.29.952.8 NuGet 包哈希校验失败。'
 }
 $dxDir = Join-Path $work 'dxsdk'
-Expand-Archive -LiteralPath $dxZip -DestinationPath $dxDir
+Expand-CiZipSelectedEntries -ArchivePath $dxZip -EntryMap @{
+    'build/native/release/bin/x64/D3DX9_43.dll' = (Join-Path $dxDir 'build/native/release/bin/x64/D3DX9_43.dll')
+    'build/native/release/bin/x64/D3DCompiler_43.dll' = (Join-Path $dxDir 'build/native/release/bin/x64/D3DCompiler_43.dll')
+    'LICENSE.txt' = (Join-Path $dxDir 'LICENSE.txt')
+    'NOTICE.md' = (Join-Path $dxDir 'NOTICE.md')
+    'README.md' = (Join-Path $dxDir 'README.md')
+    'Microsoft.DXSDK.D3DX.nuspec' = (Join-Path $dxDir 'Microsoft.DXSDK.D3DX.nuspec')
+}
 
 $classicDest = Join-Path $published 'tools/classic'
 if (Test-Path -LiteralPath $classicDest) {
