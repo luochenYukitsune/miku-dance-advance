@@ -14,6 +14,7 @@ param(
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'installer-components.ps1')
 . (Join-Path $PSScriptRoot 'distribution-notices.ps1')
 
 function Assert-Rejected([scriptblock]$Action, [string]$Diagnostic) {
@@ -338,6 +339,77 @@ Assert-Rejected { Assert-NativeBuildProvenance $nativeTestDir } 'SHA-256 mismatc
 [IO.File]::WriteAllText($mikkManifestPath, $validManifestJson['mmd_mikktspace-build-manifest.json'], [Text.UTF8Encoding]::new($false))
 Assert-NativeBuildProvenance $nativeTestDir
 Write-Output 'Native build provenance positive and 3 negative checks passed.'
+
+# Exercise Classic readiness and Modern-only cropping from a full publish directory.
+$classicCropWork = Join-Path $work 'classic-modern-only-crop'
+$classicFullPublish = Join-Path $classicCropWork 'full-publish'
+$classicStagedPayload = Join-Path $classicCropWork 'staged-payload'
+New-Item -ItemType Directory -Force -Path $classicFullPublish, $classicStagedPayload | Out-Null
+[IO.File]::WriteAllText((Join-Path $classicFullPublish 'Mda.App.dll'), 'app-dll-body', [Text.UTF8Encoding]::new($false))
+foreach ($hostFile in $classicHostFiles) {
+    $hostPath = Join-Path $classicFullPublish ($classicHostDirectory + '/' + $hostFile)
+    New-Item -ItemType Directory -Force -Path (Split-Path $hostPath) | Out-Null
+    [IO.File]::WriteAllText($hostPath, "host-$hostFile", [Text.UTF8Encoding]::new($false))
+}
+$classicRuntimeRoot = Join-Path $classicFullPublish $classicRuntimeDirectory
+foreach ($runtimeRel in ($classicNativeFiles + @(
+    'licenses/Microsoft.DXSDK.D3DX/LICENSE.txt',
+    'licenses/Microsoft.DXSDK.D3DX/NOTICE.md',
+    'licenses/Microsoft.DXSDK.D3DX/README.md',
+    'licenses/Microsoft.DXSDK.D3DX/Microsoft.DXSDK.D3DX.nuspec',
+    'licenses/MikuDanceStudio/LICENSE'
+))) {
+    $runtimeFilePath = Join-Path $classicRuntimeRoot $runtimeRel
+    New-Item -ItemType Directory -Force -Path (Split-Path $runtimeFilePath) | Out-Null
+    [IO.File]::WriteAllText($runtimeFilePath, "classic-$runtimeRel", [Text.UTF8Encoding]::new($false))
+}
+$classicNativeSha = (Get-FileHash -LiteralPath (Join-Path $classicRuntimeRoot 'Mda.D3D9.Compatibility.dll') -Algorithm SHA256).Hash.ToLowerInvariant()
+[IO.File]::WriteAllText(
+    (Join-Path $classicRuntimeRoot 'provenance.json'),
+    (@{
+        schemaVersion = 1
+        component = 'MDA.Classic'
+        originalMmdOrMmeBinariesIncluded = $false
+        native = @{ sha256 = $classicNativeSha }
+    } | ConvertTo-Json -Depth 5),
+    [Text.UTF8Encoding]::new($false)
+)
+$classicRuntimeEntries = @(Get-ChildItem -LiteralPath $classicRuntimeRoot -Recurse -File | Sort-Object FullName | ForEach-Object {
+    [ordered]@{
+        path = $_.FullName.Substring($classicRuntimeRoot.Length + 1).Replace('\', '/')
+        bytes = $_.Length
+        sha256 = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+    }
+})
+$classicAppSha = (Get-FileHash -LiteralPath (Join-Path $classicFullPublish 'Mda.App.dll') -Algorithm SHA256).Hash.ToLowerInvariant()
+[IO.File]::WriteAllText(
+    (Join-Path $classicRuntimeRoot $classicRuntimeMarker),
+    (@{
+        schemaVersion = 1
+        component = 'MDA.Classic'
+        architecture = 'win-x64'
+        productionReady = $true
+        appSha256 = $classicAppSha
+        files = $classicRuntimeEntries
+    } | ConvertTo-Json -Depth 6),
+    [Text.UTF8Encoding]::new($false)
+)
+if ((Get-ClassicRuntimeReadiness $classicFullPublish $false) -ne $false) {
+    throw 'Expected Modern-only Get-ClassicRuntimeReadiness to return false for a full publish containing Classic directories.'
+}
+if ((Get-ClassicRuntimeReadiness $classicFullPublish $true) -ne $true) {
+    throw 'Expected full Get-ClassicRuntimeReadiness to return true for a valid Classic publish.'
+}
+Assert-ClassicPayload $classicStagedPayload $false
+foreach ($classicSubdir in $classicRuntimeDirectory, $classicHostDirectory) {
+    $leakedDir = Join-Path $classicStagedPayload $classicSubdir
+    New-Item -ItemType Directory -Force -Path $leakedDir | Out-Null
+    [IO.File]::WriteAllText((Join-Path $leakedDir 'leaked.bin'), 'leaked', [Text.UTF8Encoding]::new($false))
+    Assert-Rejected { Assert-ClassicPayload $classicStagedPayload $false } "Unselected Classic component is present: $([regex]::Escape($classicSubdir))"
+    Remove-Item -LiteralPath $leakedDir -Recurse -Force
+}
+Assert-ClassicPayload $classicStagedPayload $false
+Write-Output 'Classic readiness and Modern-only staging absence checks passed.'
 
 # The relay job has no vendor binaries. Verify retired provider dlss is hard-rejected.
 $root = Join-Path $payload 'tools/upscaling'

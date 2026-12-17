@@ -332,12 +332,15 @@ function Copy-CoreLegalAndFfmpegNotices {
 }
 
 function Get-ClassicRuntimeReadiness([string]$RootDir, [bool]$IncludeClassic) {
+    # Modern-only packaging may crop a full publish directory containing classic-host/ or
+    # tools/classic/; staging filters exclude them and Assert-ClassicPayload enforces absence
+    # on the staged payload directory instead.
+    if (-not $IncludeClassic) { return $false }
     if (-not (Get-Command -Name 'Assert-ClassicPayload' -CommandType Function -ErrorAction SilentlyContinue)) {
         throw 'Get-ClassicRuntimeReadiness requires scripts/installer-components.ps1 to be dot-sourced first (missing Assert-ClassicPayload).'
     }
     $root = [IO.Path]::GetFullPath($RootDir).TrimEnd('\', '/')
-    Assert-ClassicPayload $root $IncludeClassic
-    if (-not $IncludeClassic) { return $false }
+    Assert-ClassicPayload $root $true
 
     $classicRoot = Join-Path $root 'tools/classic'
     $runtimePath = Join-Path $classicRoot 'classic-runtime.json'

@@ -70,6 +70,12 @@ function Test-ExcludedPublishFile([string]$RelativePath) {
         (Test-ExcludedEditorBinary $fileName)
 }
 
+# Validate misplaced Classic managed assemblies before self-contained completeness checks
+# to keep publish-layout diagnostics consistent with ci-package-installer.ps1.
+foreach ($file in Get-ChildItem -LiteralPath $published -Recurse -File) {
+    $null = Get-InstallerFileComponent ($file.FullName.Substring($published.Length + 1))
+}
+
 # A normal framework-dependent bin folder is intentionally rejected. RID-specific publishing is
 # necessary for Avalonia/Skia native assets; a runtimeconfig alone does not establish portability.
 $publishInfo = Assert-SelfContainedWinX64Publish $published

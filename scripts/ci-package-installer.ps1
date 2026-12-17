@@ -31,6 +31,9 @@ $isFormalMode = $RequireFormalAcceptance -or (-not [string]::IsNullOrWhiteSpace(
 
 $repo = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 $published = (Resolve-Path -LiteralPath $PublishedDirectory).Path.TrimEnd('\', '/')
+if (-not (Test-Path -LiteralPath $published -PathType Container)) {
+    throw "PublishedDirectory must be an existing directory: $PublishedDirectory"
+}
 
 function Write-JsonUtf8($Value, [string]$Path) {
     New-Item -ItemType Directory -Force -Path ([IO.Path]::GetDirectoryName($Path)) | Out-Null
@@ -55,6 +58,13 @@ function Test-CiExcludedPublishFile([string]$RelativePath) {
         (Test-ExcludedEditorBinary $fileName)
 }
 
+# Validate misplaced Classic managed assemblies before self-contained completeness checks
+# so root/native layout violations surface directly even on minimal fixtures.
+$publishedFiles = @(Get-ChildItem -LiteralPath $published -Recurse -File)
+foreach ($file in $publishedFiles) {
+    $null = Get-InstallerFileComponent ($file.FullName.Substring($published.Length + 1))
+}
+
 $publishInfo = Assert-SelfContainedWinX64Publish $published
 $deps = $publishInfo.Deps
 $runtime = $publishInfo.RuntimeConfig
@@ -71,10 +81,6 @@ foreach ($rel in $requiredToolFiles) {
     }
 }
 
-$publishedFiles = @(Get-ChildItem -LiteralPath $published -Recurse -File)
-foreach ($file in $publishedFiles) {
-    $null = Get-InstallerFileComponent ($file.FullName.Substring($published.Length + 1))
-}
 $classicReady = Get-ClassicRuntimeReadiness $published $includeClassic
 Assert-UpscalingCrtProvenance $published
 Assert-NativeBuildProvenance $published

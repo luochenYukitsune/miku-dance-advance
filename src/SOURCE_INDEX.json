@@ -1,6 +1,6 @@
 ﻿{
     "schemaVersion":  1,
-    "generatedAtUtc":  "2026-12-17T14:49:58.1400577Z",
+    "generatedAtUtc":  "2026-12-17T15:26:54.3953172Z",
     "repositoryRoot":  ".",
     "productModules":  [
                            "MMD核心",
@@ -26460,8 +26460,8 @@
                                 "project":  "Mda.App",
                                 "role":  "product-support",
                                 "productModule":  "GUI",
-                                "bytes":  28271,
-                                "sha256":  "c1c10743efc134cde06baee15608b3ff617e10e7d75bd567400c66330a690c47"
+                                "bytes":  28606,
+                                "sha256":  "eb922df8b55a3196b63df0af40265f65968f76821ff47a265534732421b84a38"
                             },
                             {
                                 "path":  "scripts/package-source.ps1",
@@ -26476,8 +26476,8 @@
                                 "project":  "Mda.App",
                                 "role":  "product-support",
                                 "productModule":  "GUI",
-                                "bytes":  24795,
-                                "sha256":  "d7d254d4e44c7631e9fd756d60a5d51211fe8524e74130aced17c1f82461f2dd"
+                                "bytes":  25016,
+                                "sha256":  "9225323ff5c21640e039f2f8df3451fa525cf3c5bcdb780df8b9d2796e75e5d1"
                             },
                             {
                                 "path":  "scripts/probes/EditorBoneEditingProbe.cs",
@@ -26684,8 +26684,8 @@
                                 "project":  "Mda.App",
                                 "role":  "verification-only",
                                 "productModule":  "GUI",
-                                "bytes":  28526,
-                                "sha256":  "22c8f1baf949b9178e4d0a62afb4b04f1b6dda4cb963225b2c3571a75b7402a6"
+                                "bytes":  32445,
+                                "sha256":  "2d3f6fad5b7a2da1670fe95ce044b385f5b5ef39b2765dd8d41edf4362571771"
                             },
                             {
                                 "path":  "scripts/test-ffmpeg-materials.py",
