@@ -161,22 +161,12 @@ public sealed class T2_F01_ContractsNegativeTests
         string fakeCs = Path.Combine(fakeContractsDir, "ContractsV1.cs");
         File.WriteAllText(fakeCs, v1ContractsSource.Replace("1.0.0.0", $"{major}.0.0.0", StringComparison.Ordinal));
 
-        string? dotnetRoot = Environment.GetEnvironmentVariable("DOTNET_ROOT");
-        if (string.IsNullOrWhiteSpace(dotnetRoot))
-        {
-            string runtimeDir = Path.GetDirectoryName(typeof(object).Assembly.Location)!;
-            dotnetRoot = Directory.GetParent(runtimeDir)?.Parent?.Parent?.FullName
-                ?? Path.GetDirectoryName(Environment.ProcessPath!)!;
-        }
-        string cscDll = Directory.EnumerateFiles(Path.Combine(dotnetRoot, "sdk"), "csc.dll", SearchOption.AllDirectories)
-            .OrderByDescending(static p => p, StringComparer.OrdinalIgnoreCase).First();
-        string refDir = Directory.EnumerateDirectories(Path.Combine(dotnetRoot, "packs", "Microsoft.NETCore.App.Ref"), "net10.0", SearchOption.AllDirectories)
-            .OrderByDescending(static p => p, StringComparer.OrdinalIgnoreCase).First();
+        var (dotnetExe, cscDll, refDir) = PluginPackageBuilder.ResolveCompilerToolchain();
 
-        var refs = Directory.EnumerateFiles(refDir, "*.dll").Select(static p => $"-r:\"{p}\"");
+        string[] refs = Directory.EnumerateFiles(refDir, "*.dll").Select(static p => $"-r:\"{p}\"").ToArray();
         string rsp1 = Path.Combine(fakeContractsDir, "v1c.rsp");
         File.WriteAllLines(rsp1, ["-nologo", "-target:library", $"-out:\"{fakeDll}\"", $"\"{fakeCs}\"", .. refs]);
-        using (var p1 = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(Path.Combine(dotnetRoot, "dotnet.exe"), $"exec \"{cscDll}\" @\"{rsp1}\"") { UseShellExecute = false, CreateNoWindow = true })!)
+        using (var p1 = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(dotnetExe, $"exec \"{cscDll}\" @\"{rsp1}\"") { UseShellExecute = false, CreateNoWindow = true })!)
         {
             await p1.WaitForExitAsync(Token);
             Assert.Equal(0, p1.ExitCode);
@@ -200,7 +190,7 @@ public sealed class T2_F01_ContractsNegativeTests
         string pluginDll = Path.Combine(pluginDir, "E2E.V1Compiled.dll");
         string rsp2 = Path.Combine(fakeContractsDir, "v1p.rsp");
         File.WriteAllLines(rsp2, ["-nologo", "-target:library", $"-out:\"{pluginDll}\"", $"\"{pluginCs}\"", $"-r:\"{fakeDll}\"", .. refs]);
-        using (var p2 = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(Path.Combine(dotnetRoot, "dotnet.exe"), $"exec \"{cscDll}\" @\"{rsp2}\"") { UseShellExecute = false, CreateNoWindow = true })!)
+        using (var p2 = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(dotnetExe, $"exec \"{cscDll}\" @\"{rsp2}\"") { UseShellExecute = false, CreateNoWindow = true })!)
         {
             await p2.WaitForExitAsync(Token);
             Assert.Equal(0, p2.ExitCode);
