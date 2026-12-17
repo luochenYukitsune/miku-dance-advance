@@ -1,6 +1,6 @@
 ﻿{
     "schemaVersion":  1,
-    "generatedAtUtc":  "2026-12-17T18:26:47.3025533Z",
+    "generatedAtUtc":  "2026-12-17T19:02:01.1481852Z",
     "repositoryRoot":  ".",
     "productModules":  [
                            "MMD核心",
@@ -58,8 +58,8 @@
                      "cache":  "../.dev-cache"
                  },
     "coverage":  {
-                     "expectedCsharpAndProjectFiles":  1792,
-                     "indexedCsharpAndProjectFiles":  1792,
+                     "expectedCsharpAndProjectFiles":  1797,
+                     "indexedCsharpAndProjectFiles":  1797,
                      "missing":  [
 
                                  ],
@@ -67,7 +67,7 @@
 
                                ],
                      "srcCsharpAndProjectFiles":  847,
-                     "testCsharpAndProjectFiles":  926,
+                     "testCsharpAndProjectFiles":  931,
                      "sourceProjectCount":  20,
                      "testProjectCount":  11,
                      "toolProjectCount":  2,
@@ -252,7 +252,7 @@
                                                    ],
                          "purpose":  "跨模块核心、物理、效果、D3D12 GPU、App和集成测试",
                          "status":  "partial-implementation; evidence-is-scoped",
-                         "sourceAndProjectFileCount":  571,
+                         "sourceAndProjectFileCount":  573,
                          "projectReferences":  [
                                                    "src/Yukiori.Core/Yukiori.Core.csproj",
                                                    "src/Yukiori.Animation/Yukiori.Animation.csproj",
@@ -425,7 +425,7 @@
                                                    ],
                          "purpose":  "视图生命周期、背压、时间与PNG事务验证",
                          "status":  "first-milestone-verified; limited scope",
-                         "sourceAndProjectFileCount":  22,
+                         "sourceAndProjectFileCount":  23,
                          "projectReferences":  [
                                                    "src/Yukiori.ViewOutput/Yukiori.ViewOutput.csproj"
                                                ],
@@ -546,7 +546,7 @@
                                                    ],
                          "purpose":  "兼容编码/取消/释放与60fps单一120Hz求值CPUfake回归，不自动使用GPU",
                          "status":  "experimental-isolated-surface-only; native-GPU-integration-pending",
-                         "sourceAndProjectFileCount":  31,
+                         "sourceAndProjectFileCount":  32,
                          "projectReferences":  [
                                                    "src/Mda.ViewOutput.D3D9.Compatibility/Mda.ViewOutput.D3D9.Compatibility.csproj"
                                                ],
@@ -810,7 +810,7 @@
                                                    ],
                          "purpose":  "插件 API 2 端到端集成与 GPU 场景验证测试",
                          "status":  "implemented; evidence-is-scoped",
-                         "sourceAndProjectFileCount":  54,
+                         "sourceAndProjectFileCount":  55,
                          "projectReferences":  [
                                                    "src/Yukiori.Core/Yukiori.Core.csproj",
                                                    "src/Yukiori.Formats/Yukiori.Formats.csproj",
@@ -17621,6 +17621,22 @@
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
+                      "path":  "tests/Mda.Integration.Tests/Rendering/CaptureTimingAndMemoryBudgetContractTests.cs",
+                      "project":  "Mda.Integration.Tests",
+                      "role":  "test",
+                      "productModule":  null,
+                      "relatedProductModules":  [
+                                                    "MMD核心",
+                                                    "现代渲染引擎",
+                                                    "传统渲染引擎",
+                                                    "GUI"
+                                                ],
+                      "kind":  "csharp",
+                      "bytes":  39555,
+                      "sha256":  "4cda321833809e037cb62e630aef9072a6e6398d27c26c3fa1e36a37a2316405",
+                      "verificationStatus":  "evidence-is-scoped-see-current-stage"
+                  },
+                  {
                       "path":  "tests/Mda.Integration.Tests/Rendering/CharacterOutlineGpuTests.cs",
                       "project":  "Mda.Integration.Tests",
                       "role":  "test",
@@ -18466,6 +18482,22 @@
                       "kind":  "csharp",
                       "bytes":  20294,
                       "sha256":  "4a0d3d090e17b6f8fbd1962c47253ad5f1e59cbba52a8cdf32d71392003c9f25",
+                      "verificationStatus":  "evidence-is-scoped-see-current-stage"
+                  },
+                  {
+                      "path":  "tests/Mda.Integration.Tests/Rendering/ModernV2ShaderContractStaticTests.cs",
+                      "project":  "Mda.Integration.Tests",
+                      "role":  "test",
+                      "productModule":  null,
+                      "relatedProductModules":  [
+                                                    "MMD核心",
+                                                    "现代渲染引擎",
+                                                    "传统渲染引擎",
+                                                    "GUI"
+                                                ],
+                      "kind":  "csharp",
+                      "bytes":  37489,
+                      "sha256":  "df98948cb8547e24564eab77d32da42fd248147d631e21cdf3bd1ebfe226c75c",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
@@ -21608,6 +21640,21 @@
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
+                      "path":  "tests/Mda.Plugins.E2E.Tests/Tier1/T1_F17_ModernV2StylePluginOitCompileTests.cs",
+                      "project":  "Mda.Plugins.E2E.Tests",
+                      "role":  "test",
+                      "productModule":  null,
+                      "relatedProductModules":  [
+                                                    "插件加载器",
+                                                    "现代渲染引擎",
+                                                    "GUI"
+                                                ],
+                      "kind":  "csharp",
+                      "bytes":  11863,
+                      "sha256":  "fda633d2d02334b91d826b51cf0fabd749e1ebd156a754afdc751f12d96e64be",
+                      "verificationStatus":  "evidence-is-scoped-see-current-stage"
+                  },
+                  {
                       "path":  "tests/Mda.Plugins.E2E.Tests/Tier2/T2_F01_ContractsNegativeTests.cs",
                       "project":  "Mda.Plugins.E2E.Tests",
                       "role":  "test",
@@ -22337,6 +22384,20 @@
                       "kind":  "csharp",
                       "bytes":  36975,
                       "sha256":  "163ef5dcb6183e7d2cb74e95b6fa09433ba1c6bcc4e3143847d8195df1c79b48",
+                      "verificationStatus":  "evidence-is-scoped-see-current-stage"
+                  },
+                  {
+                      "path":  "tests/Mda.ViewOutput.D3D9.Compatibility.Tests/ClassicToModernIsolationBoundaryTests.cs",
+                      "project":  "Mda.ViewOutput.D3D9.Compatibility.Tests",
+                      "role":  "test",
+                      "productModule":  null,
+                      "relatedProductModules":  [
+                                                    "视图模块",
+                                                    "传统渲染引擎"
+                                                ],
+                      "kind":  "csharp",
+                      "bytes":  14641,
+                      "sha256":  "2b9c7f2420f948a138e9c1b31c7b329d779fbdde4431b0ea56e94b665e70de4b",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
@@ -25677,6 +25738,19 @@
                       "kind":  "csharp",
                       "bytes":  2825,
                       "sha256":  "98f53df14aebf73b148cbc4d46a30cdc1c233bf446ff16e48e3f24342a9bfa9f",
+                      "verificationStatus":  "evidence-is-scoped-see-current-stage"
+                  },
+                  {
+                      "path":  "tests/Yukiori.ViewOutput.Tests/ExportPipelineParityAndLeaseTests.cs",
+                      "project":  "Yukiori.ViewOutput.Tests",
+                      "role":  "test",
+                      "productModule":  "视图模块",
+                      "relatedProductModules":  [
+                                                    "视图模块"
+                                                ],
+                      "kind":  "csharp",
+                      "bytes":  32941,
+                      "sha256":  "84ea5791bd59f156a3bb08a6d92705f11c75a3a71169377d547eb8a8396d8f39",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
