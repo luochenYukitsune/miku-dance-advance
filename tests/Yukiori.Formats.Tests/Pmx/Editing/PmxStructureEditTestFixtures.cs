@@ -6,6 +6,7 @@
 
 using System.Numerics;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 
 namespace Yukiori.Formats.Tests.Pmx.Editing;
 
@@ -353,5 +354,11 @@ internal static class PmxStructureEditTestFixtures
         };
     }
 
-    public static string SerializeJson(PmxModel model) => JsonSerializer.Serialize(model);
+    private static readonly JsonSerializerOptions SnapshotJsonOptions = new()
+    {
+        IncludeFields = true,
+        NumberHandling = JsonNumberHandling.AllowNamedFloatingPointLiterals,
+    };
+
+    public static string SerializeJson(PmxModel model) => JsonSerializer.Serialize(model, SnapshotJsonOptions);
 }

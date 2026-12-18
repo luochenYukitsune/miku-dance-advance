@@ -275,11 +275,11 @@ public sealed record PmxPhysicsEditPatch : IPmxStructurePatch
             finalJoints[jointCursor++] = PmxStructureEditValidation.CloneJoint(added);
         }
 
-        IReadOnlyList<PmxMorph> finalMorphs = removedRbSet.Count == 0
-            ? source.Morphs
+        IReadOnlyList<PmxMorph>? finalMorphs = removedRbSet.Count == 0
+            ? null
             : RemapImpulseMorphs(source.Morphs, rbOldToNew);
-        IReadOnlyList<PmxSoftBody> finalSoftBodies = removedRbSet.Count == 0
-            ? source.SoftBodies
+        IReadOnlyList<PmxSoftBody>? finalSoftBodies = removedRbSet.Count == 0
+            ? null
             : RemapSoftBodyAnchors(source.SoftBodies, rbOldToNew);
 
         return new FinalPhysicsSections(finalRigidBodies, finalJoints, finalMorphs, finalSoftBodies);
@@ -490,6 +490,6 @@ public sealed record PmxPhysicsEditPatch : IPmxStructurePatch
     private readonly record struct FinalPhysicsSections(
         PmxRigidBody[] RigidBodies,
         PmxJoint[] Joints,
-        IReadOnlyList<PmxMorph> Morphs,
-        IReadOnlyList<PmxSoftBody> SoftBodies);
+        IReadOnlyList<PmxMorph>? Morphs,
+        IReadOnlyList<PmxSoftBody>? SoftBodies);
 }

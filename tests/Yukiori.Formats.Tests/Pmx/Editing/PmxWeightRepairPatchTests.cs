@@ -17,6 +17,7 @@ public sealed class PmxWeightRepairPatchTests
     {
         PmxModel source = PmxStructureEditTestFixtures.CreateSyntheticModel();
         byte[] originalBytes = PmxWriter.ToBytes(source);
+        string originalJson = PmxStructureEditTestFixtures.SerializeJson(source);
 
         // Apply unnormalized raw edits across all 4 skinning types:
         // v0 (BDEF1): bone 2, raw weight 3.5 -> expected [1, 0, 0, 0]
@@ -96,9 +97,12 @@ public sealed class PmxWeightRepairPatchTests
         Assert.Equal(new Vector3(0.25f, 1f, 0f), reloaded.Vertices[3].SdefR0);
         Assert.Equal(new Vector3(0.75f, 1f, 0f), reloaded.Vertices[3].SdefR1);
 
-        // Undo restores original bytes.
+        // Source remains unmutated, Undo restores original bytes, and ApplyWithSummary matches Engine.Apply byte-for-byte.
+        Assert.Equal(originalJson, PmxStructureEditTestFixtures.SerializeJson(source));
+        Assert.Equal(originalBytes, PmxWriter.ToBytes(source));
         Assert.Equal(originalBytes, PmxWriter.ToBytes(PmxStructureEditEngine.Undo(snapshot)));
         Assert.Equal(PmxStructureEditTestFixtures.SerializeJson(repaired), PmxStructureEditTestFixtures.SerializeJson(snapshot.After));
+        Assert.Equal(PmxWriter.ToBytes(repaired), PmxWriter.ToBytes(snapshot.After));
     }
 
     [Fact]
@@ -325,5 +329,159 @@ public sealed class PmxWeightRepairPatchTests
 
         Assert.Equal(1f - reloaded.Vertices[1].BoneWeights[0], reloaded.Vertices[1].BoneWeights[1]);
         Assert.Equal(1f - reloaded.Vertices[3].BoneWeights[0], reloaded.Vertices[3].BoneWeights[1]);
+    }
+
+    [Fact]
+    public void HandlesIsEmptyPrecedenceTwoBoneNegativeWeightFallbackDuplicateSdefQdefSubsetAndRejectBoundaries()
+    {
+        PmxModel pmx21 = PmxStructureEditTestFixtures.CreateSyntheticModel(version: 2.1f);
+
+        // IsEmpty consistency: non-null empty TargetVertexIndices overrides RepairAllVertices=true
+        var emptyTargetOverride = new PmxWeightRepairPatch
+        {
+            RepairAllVertices = true,
+            TargetVertexIndices = Array.Empty<int>(),
+        };
+        Assert.True(emptyTargetOverride.IsEmpty);
+        (_, PmxWeightRepairSummary emptySummary) = emptyTargetOverride.ApplyWithSummary(pmx21);
+        Assert.Equal(0, emptySummary.InspectedVertices);
+        Assert.Equal(0, emptySummary.ModifiedVertices);
+
+        // Two-bone negative weight fallback counting + SDEF duplicate bone (b0 == b1) downgrade + PMX 2.1 QDEF normalization
+        var repairPatch = new PmxWeightRepairPatch
+        {
+            RepairAllVertices = false,
+            InvalidBonePolicy = PmxInvalidBonePolicy.FallbackToBone,
+            FallbackBoneIndex = 0,
+            VertexWeightEdits =
+            [
+                // Valid bone 1 but negative weight on slot 1 -> downgrades to BDEF1(bone 0) and counts as FallbackVertices
+                new PmxVertexWeightChange
+                {
+                    VertexIndex = 1,
+                    WeightType = PmxVertexWeightType.Bdef2,
+                    BoneIndices = [0, 1, -1, -1],
+                    BoneWeights = [0.75f, -0.25f, 0f, 0f],
+                },
+                // PMX 2.1 QDEF normalization
+                new PmxVertexWeightChange
+                {
+                    VertexIndex = 2,
+                    WeightType = PmxVertexWeightType.Qdef,
+                    BoneIndices = [0, 1, 2, 3],
+                    BoneWeights = [2f, 2f, 4f, 8f],
+                },
+                // SDEF duplicate bone b0 == b1 -> downgrades to BDEF1 with zeroed SDEF vectors
+                new PmxVertexWeightChange
+                {
+                    VertexIndex = 3,
+                    WeightType = PmxVertexWeightType.Sdef,
+                    BoneIndices = [2, 2, -1, -1],
+                    BoneWeights = [0.4f, 0.6f, 0f, 0f],
+                    SdefC = new Vector3(0.5f, 0.5f, 0f),
+                    SdefR0 = new Vector3(0.25f, 0.5f, 0f),
+                    SdefR1 = new Vector3(0.75f, 0.5f, 0f),
+                },
+            ],
+        };
+
+        (PmxModel repaired, PmxWeightRepairSummary summary) = repairPatch.ApplyWithSummary(pmx21);
+        Assert.Equal(3, summary.InspectedVertices);
+        Assert.Equal(1, summary.FallbackVertices);
+        Assert.Equal(1, summary.DowngradedSdefVertices);
+
+        PmxModel reloaded = PmxStructureEditEngine.RoundTripPmx(repaired);
+        Assert.Equal(PmxVertexWeightType.Bdef1, reloaded.Vertices[1].WeightType);
+        Assert.Equal([0, -1, -1, -1], reloaded.Vertices[1].BoneIndices);
+        Assert.Equal([1f, 0f, 0f, 0f], reloaded.Vertices[1].BoneWeights);
+
+        Assert.Equal(PmxVertexWeightType.Qdef, reloaded.Vertices[2].WeightType);
+        Assert.Equal([0.125f, 0.125f, 0.25f, 0.5f], reloaded.Vertices[2].BoneWeights);
+
+        Assert.Equal(PmxVertexWeightType.Bdef1, reloaded.Vertices[3].WeightType);
+        Assert.Equal([2, -1, -1, -1], reloaded.Vertices[3].BoneIndices);
+        Assert.Equal([1f, 0f, 0f, 0f], reloaded.Vertices[3].BoneWeights);
+        Assert.Equal(Vector3.Zero, reloaded.Vertices[3].SdefC);
+        Assert.Equal(Vector3.Zero, reloaded.Vertices[3].SdefR0);
+        Assert.Equal(Vector3.Zero, reloaded.Vertices[3].SdefR1);
+
+        // TargetVertexIndices subset filtering inspects only targeted vertices
+        var subsetPatch = new PmxWeightRepairPatch
+        {
+            RepairAllVertices = true,
+            TargetVertexIndices = [0, 2],
+        };
+        Assert.False(subsetPatch.IsEmpty);
+        (_, PmxWeightRepairSummary subsetSummary) = subsetPatch.ApplyWithSummary(pmx21);
+        Assert.Equal(2, subsetSummary.InspectedVertices);
+
+        // All-slots-invalid fallback across BDEF2/SDEF/BDEF4 -> FallbackBoneIndex=1
+        var allInvalidFallback = new PmxWeightRepairPatch
+        {
+            RepairAllVertices = false,
+            InvalidBonePolicy = PmxInvalidBonePolicy.FallbackToBone,
+            FallbackBoneIndex = 1,
+            VertexWeightEdits =
+            [
+                new PmxVertexWeightChange { VertexIndex = 1, WeightType = PmxVertexWeightType.Bdef2, BoneIndices = [99, 98, -1, -1], BoneWeights = [0.5f, 0.5f, 0f, 0f] },
+                new PmxVertexWeightChange { VertexIndex = 2, WeightType = PmxVertexWeightType.Bdef4, BoneIndices = [99, 98, 97, 96], BoneWeights = [1f, 1f, 1f, 1f] },
+                new PmxVertexWeightChange { VertexIndex = 3, WeightType = PmxVertexWeightType.Sdef, BoneIndices = [99, 98, -1, -1], BoneWeights = [0.5f, 0.5f, 0f, 0f], SdefC = Vector3.One },
+            ],
+        };
+        (PmxModel allFallbacksModel, PmxWeightRepairSummary allFallbacksSummary) = allInvalidFallback.ApplyWithSummary(pmx21);
+        Assert.Equal(3, allFallbacksSummary.FallbackVertices);
+        Assert.Equal(1, allFallbacksSummary.DowngradedSdefVertices);
+        for (int vi = 1; vi <= 3; vi++)
+        {
+            Assert.Equal(PmxVertexWeightType.Bdef1, allFallbacksModel.Vertices[vi].WeightType);
+            Assert.Equal([1, -1, -1, -1], allFallbacksModel.Vertices[vi].BoneIndices);
+            Assert.Equal([1f, 0f, 0f, 0f], allFallbacksModel.Vertices[vi].BoneWeights);
+        }
+
+        // Zero-bone model fallback throws InvalidOperationException
+        var zeroBoneModel = new PmxModel
+        {
+            Header = pmx21.Header,
+            Name = "NoBones",
+            EnglishName = "NoBones",
+            Comment = "",
+            EnglishComment = "",
+            Vertices = pmx21.Vertices,
+            Faces = pmx21.Faces,
+            Textures = pmx21.Textures,
+            Materials = pmx21.Materials,
+            Bones = Array.Empty<PmxBone>(),
+            Morphs = Array.Empty<PmxMorph>(),
+            DisplayFrames = Array.Empty<PmxDisplayFrame>(),
+            RigidBodies = Array.Empty<PmxRigidBody>(),
+            Joints = Array.Empty<PmxJoint>(),
+            SoftBodies = Array.Empty<PmxSoftBody>(),
+        };
+        Assert.Throws<InvalidOperationException>(() => PmxStructureEditEngine.Apply(zeroBoneModel, new PmxWeightRepairPatch
+        {
+            RepairAllVertices = true,
+            InvalidBonePolicy = PmxInvalidBonePolicy.FallbackToBone,
+            FallbackBoneIndex = 0,
+        }));
+
+        // Reject fine-grained boundaries: BDEF1 out-of-range bone, BDEF1 zero weight, BDEF4 boneIndex == -1 with positive weight
+        Assert.Throws<ArgumentOutOfRangeException>(() => PmxStructureEditEngine.Apply(pmx21, new PmxWeightRepairPatch
+        {
+            RepairAllVertices = false,
+            InvalidBonePolicy = PmxInvalidBonePolicy.Reject,
+            VertexWeightEdits = [new PmxVertexWeightChange { VertexIndex = 0, WeightType = PmxVertexWeightType.Bdef1, BoneIndices = [99, -1, -1, -1], BoneWeights = [1f, 0f, 0f, 0f] }],
+        }));
+        Assert.Throws<ArgumentException>(() => PmxStructureEditEngine.Apply(pmx21, new PmxWeightRepairPatch
+        {
+            RepairAllVertices = false,
+            InvalidBonePolicy = PmxInvalidBonePolicy.Reject,
+            VertexWeightEdits = [new PmxVertexWeightChange { VertexIndex = 0, WeightType = PmxVertexWeightType.Bdef1, BoneIndices = [0, -1, -1, -1], BoneWeights = [0f, 0f, 0f, 0f] }],
+        }));
+        Assert.Throws<ArgumentException>(() => PmxStructureEditEngine.Apply(pmx21, new PmxWeightRepairPatch
+        {
+            RepairAllVertices = false,
+            InvalidBonePolicy = PmxInvalidBonePolicy.Reject,
+            VertexWeightEdits = [new PmxVertexWeightChange { VertexIndex = 2, WeightType = PmxVertexWeightType.Bdef4, BoneIndices = [0, -1, -1, -1], BoneWeights = [0.5f, 0.5f, 0f, 0f] }],
+        }));
     }
 }

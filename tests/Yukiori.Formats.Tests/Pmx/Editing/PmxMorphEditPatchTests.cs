@@ -17,6 +17,7 @@ public sealed class PmxMorphEditPatchTests
     {
         PmxModel source = PmxStructureEditTestFixtures.CreateSyntheticModel();
         byte[] originalBytes = PmxWriter.ToBytes(source);
+        string originalJson = PmxStructureEditTestFixtures.SerializeJson(source);
 
         // Source morphs: 0=SmilePos(Pos), 1=ArmLift(Bone), 2=DimBody(Mat), 3=ComboGroup(Group -> 0, 1)
         // Remove index 2 (DimBody) => surviving indices: 0->0, 1->1, 3->2.
@@ -96,6 +97,10 @@ public sealed class PmxMorphEditPatchTests
         };
 
         PmxStructureEditSnapshot snapshot = PmxStructureEditEngine.Apply(source, patch);
+        // Source model remains completely unmutated.
+        Assert.Equal(originalJson, PmxStructureEditTestFixtures.SerializeJson(source));
+        Assert.Equal(originalBytes, PmxWriter.ToBytes(source));
+
         PmxModel reloaded = PmxStructureEditEngine.RoundTripPmx(snapshot.After);
 
         Assert.Equal(5, reloaded.Morphs.Count);
@@ -171,6 +176,27 @@ public sealed class PmxMorphEditPatchTests
         Assert.Throws<ArgumentOutOfRangeException>(() => PmxStructureEditEngine.Apply(source, badBone));
 
         // Material morph out-of-range material index (-2 and 2 >= 2)
+        var badMaterialLow = new PmxMorphEditPatch
+        {
+            AddedMorphs =
+            [
+                new PmxMorph
+                {
+                    Name = "BadMatLow",
+                    EnglishName = "",
+                    ControlPanel = 1,
+                    Type = PmxMorphType.Material,
+                    MaterialOffsets =
+                    [
+                        new PmxMorph.MaterialOffset(
+                            -2, PmxMaterialMorphOperation.Add, Vector4.Zero, Vector3.Zero, 0f, Vector3.Zero,
+                            Vector4.Zero, 0f, Vector4.Zero, Vector4.Zero, Vector4.Zero),
+                    ],
+                },
+            ],
+        };
+        Assert.Throws<ArgumentOutOfRangeException>(() => PmxStructureEditEngine.Apply(source, badMaterialLow));
+
         var badMaterial = new PmxMorphEditPatch
         {
             AddedMorphs =
@@ -334,8 +360,8 @@ public sealed class PmxMorphEditPatchTests
         };
         Assert.Throws<ArgumentException>(() => PmxStructureEditEngine.Apply(source, flipOn20));
 
-        // Adding morphs past 128 widens MorphIndexSize from 1 to 2 and round-trips.
-        var manyMorphs = Enumerable.Range(0, 126)
+        // Adding morphs: exact boundary 4 + 124 = 128 stays 1-byte; 4 + 125 = 129 widens to 2-byte and round-trips.
+        static PmxMorph[] MakeManyMorphs(int count) => Enumerable.Range(0, count)
             .Select(i => new PmxMorph
             {
                 Name = $"M_{i}",
@@ -346,11 +372,113 @@ public sealed class PmxMorphEditPatchTests
             })
             .ToArray();
 
-        PmxStructureEditSnapshot widened = PmxStructureEditEngine.Apply(source, new PmxMorphEditPatch { AddedMorphs = manyMorphs });
-        Assert.Equal(130, widened.After.Morphs.Count);
-        Assert.Equal(2, widened.After.Header.MorphIndexSize);
-        PmxModel reloaded = PmxStructureEditEngine.RoundTripPmx(widened.After);
-        Assert.Equal(130, reloaded.Morphs.Count);
-        Assert.Equal("M_125", reloaded.Morphs[129].Name);
+        PmxStructureEditSnapshot at128 = PmxStructureEditEngine.Apply(source, new PmxMorphEditPatch { AddedMorphs = MakeManyMorphs(124) });
+        Assert.Equal(128, at128.After.Morphs.Count);
+        Assert.Equal(1, at128.After.Header.MorphIndexSize);
+        PmxModel reloaded128 = PmxStructureEditEngine.RoundTripPmx(at128.After);
+        Assert.Equal(128, reloaded128.Morphs.Count);
+        Assert.Equal("M_123", reloaded128.Morphs[127].Name);
+
+        PmxStructureEditSnapshot at129 = PmxStructureEditEngine.Apply(source, new PmxMorphEditPatch { AddedMorphs = MakeManyMorphs(125) });
+        Assert.Equal(129, at129.After.Morphs.Count);
+        Assert.Equal(2, at129.After.Header.MorphIndexSize);
+        PmxModel reloaded129 = PmxStructureEditEngine.RoundTripPmx(at129.After);
+        Assert.Equal(129, reloaded129.Morphs.Count);
+        Assert.Equal("M_124", reloaded129.Morphs[128].Name);
+    }
+
+    [Fact]
+    public void AutoRemapsUntouchedSurvivingGroupAndFlipMorphsAndSupportsPmx21FlipImpulseUvAndTypeSwitch()
+    {
+        PmxModel pmx21 = PmxStructureEditTestFixtures.CreateSyntheticModel(version: 2.1f);
+
+        // Step 1: Add PMX 2.1 Flip (targets morph 2 DimBody), Impulse (targets rigid body 0),
+        // UV morph, and a Group morph targeting morph 2 (DimBody) so we can delete preceding morph 0 or 1.
+        // First add a standalone morph (4: UvMorph), a Group (5 -> [2, 4]), a Flip (6 -> [2, 4]), and an Impulse (7 -> rb 0).
+        PmxStructureEditSnapshot step1 = PmxStructureEditEngine.Apply(pmx21, new PmxMorphEditPatch
+        {
+            AddedMorphs =
+            [
+                new PmxMorph
+                {
+                    Name = "UvShift",
+                    EnglishName = "UvShift",
+                    ControlPanel = 4,
+                    Type = PmxMorphType.Uv,
+                    UvOffsets = [new PmxMorph.UvOffset(0, new Vector4(0.25f, -0.5f, 0f, 0f))],
+                },
+                new PmxMorph
+                {
+                    Name = "AutoRemapGroup",
+                    EnglishName = "AutoRemapGroup",
+                    ControlPanel = 2,
+                    Type = PmxMorphType.Group,
+                    GroupOffsets = [new PmxMorph.GroupOffset(2, 0.75f), new PmxMorph.GroupOffset(4, 0.25f)],
+                },
+                new PmxMorph
+                {
+                    Name = "AutoRemapFlip",
+                    EnglishName = "AutoRemapFlip",
+                    ControlPanel = 4,
+                    Type = PmxMorphType.Flip,
+                    FlipOffsets = [new PmxMorph.GroupOffset(2, 0.5f), new PmxMorph.GroupOffset(4, 1.0f)],
+                },
+                new PmxMorph
+                {
+                    Name = "KickImpulse",
+                    EnglishName = "KickImpulse",
+                    ControlPanel = 4,
+                    Type = PmxMorphType.Impulse,
+                    ImpulseOffsets = [new PmxMorph.ImpulseOffset(0, true, new Vector3(1f, 2f, 3f), new Vector3(0.5f, 0f, 0f))],
+                },
+            ],
+        });
+
+        // Step 2: Remove morph 3 (ComboGroup) AND morph 0 (SmilePos, now unreferenced after removing ComboGroup).
+        // Surviving indices: 1->0, 2->1, 4->2, 5->3 (AutoRemapGroup), 6->4 (AutoRemapFlip), 7->5 (KickImpulse).
+        // Leave AutoRemapGroup (5) and AutoRemapFlip (6) UNTOUCHED in UpdatedMorphs to exercise RemapSurvivingMorph!
+        // Also switch morph 1 (Bone -> Position) to verify Type switch automatically clears old BoneOffsets.
+        PmxStructureEditSnapshot step2 = PmxStructureEditEngine.Apply(step1.After, new PmxMorphEditPatch
+        {
+            RemovedMorphIndices = [0, 3],
+            UpdatedMorphs =
+            [
+                new PmxMorphUpdate
+                {
+                    MorphIndex = 1,
+                    Type = PmxMorphType.Position,
+                    PositionOffsets = [new PmxMorph.PositionOffset(2, new Vector3(0f, 0.125f, 0f))],
+                },
+            ],
+        });
+
+        PmxModel reloaded = PmxStructureEditEngine.RoundTripPmx(step2.After);
+        Assert.Equal(6, reloaded.Morphs.Count);
+
+        // Morph 1 (now index 0) switched from Bone -> Position and cleared BoneOffsets
+        Assert.Equal(PmxMorphType.Position, reloaded.Morphs[0].Type);
+        Assert.Empty(reloaded.Morphs[0].BoneOffsets);
+        Assert.Single(reloaded.Morphs[0].PositionOffsets);
+        Assert.Equal(new Vector3(0f, 0.125f, 0f), reloaded.Morphs[0].PositionOffsets[0].Position);
+
+        // Untouched UV morph (old 4 -> new 2) preserved
+        Assert.Equal(PmxMorphType.Uv, reloaded.Morphs[2].Type);
+        Assert.Equal(new Vector4(0.25f, -0.5f, 0f, 0f), reloaded.Morphs[2].UvOffsets[0].Uv);
+
+        // Untouched surviving Group morph (old 5 -> new 3) auto-remapped targets (2->1, 4->2)
+        Assert.Equal("AutoRemapGroup", reloaded.Morphs[3].Name);
+        Assert.Equal(
+            [new PmxMorph.GroupOffset(1, 0.75f), new PmxMorph.GroupOffset(2, 0.25f)],
+            reloaded.Morphs[3].GroupOffsets);
+
+        // Untouched surviving Flip morph (old 6 -> new 4) auto-remapped targets (2->1, 4->2)
+        Assert.Equal("AutoRemapFlip", reloaded.Morphs[4].Name);
+        Assert.Equal(
+            [new PmxMorph.GroupOffset(1, 0.5f), new PmxMorph.GroupOffset(2, 1.0f)],
+            reloaded.Morphs[4].FlipOffsets);
+
+        // Impulse morph (old 7 -> new 5) preserved across PMX 2.1 round-trip
+        Assert.Equal(PmxMorphType.Impulse, reloaded.Morphs[5].Type);
+        Assert.Equal(new Vector3(1f, 2f, 3f), reloaded.Morphs[5].ImpulseOffsets[0].TranslationVelocity);
     }
 }

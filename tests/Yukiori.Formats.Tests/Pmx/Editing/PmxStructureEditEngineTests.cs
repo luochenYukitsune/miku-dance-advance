@@ -87,8 +87,9 @@ public sealed class PmxStructureEditEngineTests
 
         PmxStructureEditSnapshot snapshot = PmxStructureEditEngine.ApplyBatch(rich, batch);
 
-        // Input model was never mutated.
+        // Input model was never mutated (verified via both IncludeFields JSON and PMX bytes).
         Assert.Equal(originalJson, PmxStructureEditTestFixtures.SerializeJson(rich));
+        Assert.Equal(originalBytes, PmxWriter.ToBytes(rich));
 
         // Round-trip the edited PMX 2.1 model through PmxWriter -> PmxReader.
         PmxModel reloaded = PmxStructureEditEngine.RoundTripPmx(snapshot.After);
@@ -111,15 +112,17 @@ public sealed class PmxStructureEditEngineTests
         PmxModel undone = PmxStructureEditEngine.Undo(snapshot);
         Assert.Equal(originalBytes, PmxWriter.ToBytes(undone));
 
-        // Redo matches the edited model again.
+        // Redo matches the edited model again at both JSON (with Vector/Quaternion fields) and binary level.
         PmxModel redone = PmxStructureEditEngine.Redo(snapshot);
         Assert.Equal(PmxStructureEditTestFixtures.SerializeJson(snapshot.After), PmxStructureEditTestFixtures.SerializeJson(redone));
+        Assert.Equal(PmxWriter.ToBytes(snapshot.After), PmxWriter.ToBytes(redone));
     }
 
     [Fact]
     public void ApplyBatchIsAtomicWhenALaterPatchFailsAndSupportsUtf16LeEncoding()
     {
         PmxModel source = PmxStructureEditTestFixtures.CreateSyntheticModel(version: 2.0f, encoding: PmxTextEncoding.Utf16LittleEndian);
+        byte[] originalBytes = PmxWriter.ToBytes(source);
         string originalJson = PmxStructureEditTestFixtures.SerializeJson(source);
 
         IPmxStructurePatch[] failingBatch =
@@ -136,6 +139,7 @@ public sealed class PmxStructureEditEngineTests
 
         Assert.Throws<ArgumentException>(() => PmxStructureEditEngine.ApplyBatch(source, failingBatch));
         Assert.Equal(originalJson, PmxStructureEditTestFixtures.SerializeJson(source));
+        Assert.Equal(originalBytes, PmxWriter.ToBytes(source));
 
         // Valid UTF-16LE edit preserves text encoding through round-trip.
         PmxStructureEditSnapshot ok = PmxStructureEditEngine.Apply(source, failingBatch[0]);
@@ -202,5 +206,135 @@ public sealed class PmxStructureEditEngineTests
         // Earlier immutable history state h2 is unaffected by branching.
         Assert.Equal(4.5f, h2.Current.RigidBodies[1].Mass);
         Assert.Equal("SmilePos", h2.Current.Morphs[0].Name);
+    }
+
+    [Fact]
+    public void SerializeJsonIncludesVectorAndQuaternionStructFields()
+    {
+        PmxModel a = PmxStructureEditTestFixtures.CreateSyntheticModel();
+        PmxModel b = PmxStructureEditEngine.Apply(a, new PmxBoneEditPatch
+        {
+            BoneChanges = [new PmxBoneChange { BoneIndex = 1, Position = new Vector3(0f, 1.5f, 0f) }],
+        }).After;
+        PmxModel c = PmxStructureEditEngine.Apply(a, new PmxMorphEditPatch
+        {
+            UpdatedMorphs =
+            [
+                new PmxMorphUpdate
+                {
+                    MorphIndex = 1,
+                    BoneOffsets = [new PmxMorph.BoneOffset(2, new Vector3(0f, 0.5f, 0f), Quaternion.CreateFromAxisAngle(Vector3.UnitZ, 0.75f))],
+                },
+            ],
+        }).After;
+
+        string jsonA = PmxStructureEditTestFixtures.SerializeJson(a);
+        string jsonB = PmxStructureEditTestFixtures.SerializeJson(b);
+        string jsonC = PmxStructureEditTestFixtures.SerializeJson(c);
+
+        Assert.Contains("\"X\":", jsonA, StringComparison.Ordinal);
+        Assert.Contains("\"W\":", jsonA, StringComparison.Ordinal);
+        Assert.NotEqual(jsonA, jsonB);
+        Assert.NotEqual(jsonA, jsonC);
+    }
+
+    [Fact]
+    public void EngineIsolatesSourceAndSnapshotBeforeFromMisbehavingExternalPatchAndProtectsAppliedPatches()
+    {
+        PmxModel source = PmxStructureEditTestFixtures.CreateSyntheticModel();
+        byte[] originalBytes = PmxWriter.ToBytes(source);
+        string originalJson = PmxStructureEditTestFixtures.SerializeJson(source);
+
+        var mutatingPatch = new MutatingExternalTestPatch();
+
+        PmxStructureEditSnapshot single = PmxStructureEditEngine.Apply(source, mutatingPatch);
+        Assert.Equal(originalJson, PmxStructureEditTestFixtures.SerializeJson(source));
+        Assert.Equal(originalBytes, PmxWriter.ToBytes(source));
+        Assert.Equal(originalJson, PmxStructureEditTestFixtures.SerializeJson(single.Before));
+        Assert.Equal(originalBytes, PmxWriter.ToBytes(single.Before));
+        Assert.Equal("MutatedOutput", single.After.Bones[0].Name);
+        Assert.False(single.AppliedPatches is IPmxStructurePatch[]);
+
+        PmxStructureEditSnapshot batch = PmxStructureEditEngine.ApplyBatch(source, [mutatingPatch]);
+        Assert.Equal(originalJson, PmxStructureEditTestFixtures.SerializeJson(source));
+        Assert.Equal(originalBytes, PmxWriter.ToBytes(source));
+        Assert.Equal(originalJson, PmxStructureEditTestFixtures.SerializeJson(batch.Before));
+        Assert.Equal(originalBytes, PmxWriter.ToBytes(batch.Before));
+    }
+
+    [Fact]
+    public void HistoryApplyBatchEmptyBatchNullElementAndDirectValidateIsEmptyContractsWork()
+    {
+        PmxModel source = PmxStructureEditTestFixtures.CreateSyntheticModel();
+        byte[] originalBytes = PmxWriter.ToBytes(source);
+
+        // IsEmpty contracts across all 4 patches
+        var emptyBone = new PmxBoneEditPatch();
+        var emptyMorph = new PmxMorphEditPatch();
+        var emptyPhysics = new PmxPhysicsEditPatch();
+        var emptyWeight = new PmxWeightRepairPatch { RepairAllVertices = false };
+        Assert.True(emptyBone.IsEmpty);
+        Assert.True(emptyMorph.IsEmpty);
+        Assert.True(emptyPhysics.IsEmpty);
+        Assert.True(emptyWeight.IsEmpty);
+        emptyBone.Validate(source);
+        emptyMorph.Validate(source);
+        emptyPhysics.Validate(source);
+        emptyWeight.Validate(source);
+
+        // Empty batch is a valid no-op snapshot
+        PmxStructureEditSnapshot emptyBatch = PmxStructureEditEngine.ApplyBatch(source, Array.Empty<IPmxStructurePatch>());
+        Assert.Empty(emptyBatch.AppliedPatches);
+        Assert.Equal(originalBytes, PmxWriter.ToBytes(emptyBatch.After));
+
+        // Batch containing null element throws ArgumentException
+        Assert.Throws<ArgumentException>(() => PmxStructureEditEngine.ApplyBatch(source, [emptyBone, null!]));
+
+        // History.ApplyBatch records a single atomic undo step
+        IPmxStructurePatch[] steps =
+        [
+            new PmxBoneEditPatch { BoneChanges = [new PmxBoneChange { BoneIndex = 1, Name = "BatchTorso" }] },
+            new PmxPhysicsEditPatch { RigidBodyChanges = [new PmxRigidBodyChange { RigidBodyIndex = 1, Mass = 3.25f }] },
+        ];
+        PmxStructureEditHistory h0 = PmxStructureEditHistory.Create(source);
+        PmxStructureEditHistory h1 = h0.ApplyBatch(steps);
+        Assert.Equal(1, h1.UndoCount);
+        Assert.Equal(0, h1.RedoCount);
+        Assert.Equal("BatchTorso", h1.Current.Bones[1].Name);
+        Assert.Equal(3.25f, h1.Current.RigidBodies[1].Mass);
+
+        PmxStructureEditHistory undone = h1.Undo();
+        Assert.Equal(originalBytes, PmxWriter.ToBytes(undone.Current));
+        PmxStructureEditHistory redone = undone.Redo();
+        Assert.Equal(PmxWriter.ToBytes(h1.Current), PmxWriter.ToBytes(redone.Current));
+    }
+
+    private sealed class MutatingExternalTestPatch : IPmxStructurePatch
+    {
+        public bool IsEmpty => false;
+
+        public void Validate(PmxModel source) => ArgumentNullException.ThrowIfNull(source);
+
+        public PmxModel Apply(PmxModel source)
+        {
+            // Deliberately violate IPmxStructurePatch purity by mutating the received array slot in place.
+            if (source.Bones is PmxBone[] mutableBones)
+            {
+                mutableBones[0] = new PmxBone
+                {
+                    Name = "CorruptedInPlace",
+                    EnglishName = "CorruptedInPlace",
+                    Position = new Vector3(99f, 99f, 99f),
+                    ParentIndex = -1,
+                    DeformDepth = 0,
+                    Flags = PmxBoneFlags.AllowRotate,
+                };
+            }
+
+            return new PmxBoneEditPatch
+            {
+                BoneChanges = [new PmxBoneChange { BoneIndex = 0, Name = "MutatedOutput" }],
+            }.Apply(source);
+        }
     }
 }

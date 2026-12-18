@@ -241,7 +241,8 @@ public sealed class PmxPhysicsEditPatchTests
     public void AddingRigidBodiesBeyondSignedByteLimitWidensHeaderRigidBodyIndexSize()
     {
         PmxModel source = PmxStructureEditTestFixtures.CreateSyntheticModel(rigidBodyIndexSize: 1);
-        var extraBodies = Enumerable.Range(0, 128)
+
+        static PmxRigidBody[] MakeExtraBodies(int count) => Enumerable.Range(0, count)
             .Select(i => new PmxRigidBody
             {
                 Name = $"RB_{i}",
@@ -262,13 +263,134 @@ public sealed class PmxPhysicsEditPatchTests
             })
             .ToArray();
 
-        PmxStructureEditSnapshot snapshot = PmxStructureEditEngine.Apply(source, new PmxPhysicsEditPatch { AddedRigidBodies = extraBodies });
-        Assert.Equal(130, snapshot.After.RigidBodies.Count);
-        Assert.Equal(2, snapshot.After.Header.RigidBodyIndexSize);
+        // Exact boundary: 2 + 126 = 128 rigid bodies stays 1-byte index width.
+        PmxStructureEditSnapshot at128 = PmxStructureEditEngine.Apply(source, new PmxPhysicsEditPatch { AddedRigidBodies = MakeExtraBodies(126) });
+        Assert.Equal(128, at128.After.RigidBodies.Count);
+        Assert.Equal(1, at128.After.Header.RigidBodyIndexSize);
+        PmxModel reloaded128 = PmxStructureEditEngine.RoundTripPmx(at128.After);
+        Assert.Equal(128, reloaded128.RigidBodies.Count);
+        Assert.Equal("RB_125", reloaded128.RigidBodies[127].Name);
 
-        PmxModel reloaded = PmxStructureEditEngine.RoundTripPmx(snapshot.After);
-        Assert.Equal(130, reloaded.RigidBodies.Count);
-        Assert.Equal("RB_127", reloaded.RigidBodies[129].Name);
+        // Exact widening boundary: 2 + 127 = 129 rigid bodies widens to 2-byte index width.
+        PmxStructureEditSnapshot at129 = PmxStructureEditEngine.Apply(source, new PmxPhysicsEditPatch { AddedRigidBodies = MakeExtraBodies(127) });
+        Assert.Equal(129, at129.After.RigidBodies.Count);
+        Assert.Equal(2, at129.After.Header.RigidBodyIndexSize);
+        PmxModel reloaded129 = PmxStructureEditEngine.RoundTripPmx(at129.After);
+        Assert.Equal(129, reloaded129.RigidBodies.Count);
+        Assert.Equal("RB_126", reloaded129.RigidBodies[128].Name);
+    }
+
+    [Fact]
+    public void DirectApplyWithoutRigidBodyRemovalDeepClonesMorphsSoftBodiesAndAllSections()
+    {
+        PmxModel rich = PmxStructureEditTestFixtures.LoadRichPmx21Fixture(out byte[] originalBytes);
+        string originalJson = PmxStructureEditTestFixtures.SerializeJson(rich);
+
+        var patch = new PmxPhysicsEditPatch
+        {
+            RigidBodyChanges = [new PmxRigidBodyChange { RigidBodyIndex = 0, Mass = 2.5f }],
+        };
+
+        // Call IPmxStructurePatch.Apply directly (bypassing PmxStructureEditEngine outer cloning).
+        PmxModel applied = patch.Apply(rich);
+
+        Assert.NotSame(rich, applied);
+        Assert.NotSame(rich.Morphs, applied.Morphs);
+        Assert.NotSame(rich.Morphs[0], applied.Morphs[0]);
+        Assert.NotSame(rich.SoftBodies, applied.SoftBodies);
+        Assert.NotSame(rich.SoftBodies[0], applied.SoftBodies[0]);
+        Assert.NotSame(rich.SoftBodies[0].Anchors, applied.SoftBodies[0].Anchors);
+        Assert.NotSame(rich.RigidBodies, applied.RigidBodies);
+        Assert.NotSame(rich.Joints, applied.Joints);
+        Assert.Equal(2.5f, applied.RigidBodies[0].Mass);
+
+        // Source remains completely untouched.
+        Assert.Equal(originalJson, PmxStructureEditTestFixtures.SerializeJson(rich));
+        Assert.Equal(originalBytes, PmxWriter.ToBytes(rich));
+    }
+
+    [Fact]
+    public void IndependentlyRejectsSoftBodyOnlyAnchorReferenceAndRemapsImpulseAndSoftBodyAnchorsNonTrivially()
+    {
+        PmxModel rich = PmxStructureEditTestFixtures.LoadRichPmx21Fixture(out _);
+
+        // Case 1: Remove Impulse morph (index 6) and Joint[0] so RigidBody[0] is referenced ONLY by SoftBody[0].Anchors.
+        PmxModel softBodyOnly = PmxStructureEditEngine.ApplyBatch(rich,
+        [
+            new PmxMorphEditPatch { RemovedMorphIndices = [6] },
+            new PmxPhysicsEditPatch { RemovedJointIndices = [0] },
+        ]).After;
+
+        var ex = Assert.Throws<ArgumentException>(() => PmxStructureEditEngine.Apply(softBodyOnly, new PmxPhysicsEditPatch
+        {
+            RemovedRigidBodyIndices = [0],
+        }));
+        Assert.Contains("softBodies[0].Anchors[0]", ex.Message, StringComparison.Ordinal);
+
+        // Case 2: Non-identity remapping (1 -> 0) for BOTH Impulse morph and SoftBody anchor when removing leading unused RigidBody[0].
+        PmxSoftBody shiftedAnchorSoftBody = new()
+        {
+            Name = rich.SoftBodies[0].Name,
+            EnglishName = rich.SoftBodies[0].EnglishName,
+            Type = rich.SoftBodies[0].Type,
+            MaterialIndex = rich.SoftBodies[0].MaterialIndex,
+            Group = rich.SoftBodies[0].Group,
+            CollisionGroup = rich.SoftBodies[0].CollisionGroup,
+            Flags = rich.SoftBodies[0].Flags,
+            BLinkLength = rich.SoftBodies[0].BLinkLength,
+            ClusterCount = rich.SoftBodies[0].ClusterCount,
+            TotalMass = rich.SoftBodies[0].TotalMass,
+            CollisionMargin = rich.SoftBodies[0].CollisionMargin,
+            AeroModel = rich.SoftBodies[0].AeroModel,
+            Config = rich.SoftBodies[0].Config,
+            ClusterConfig = rich.SoftBodies[0].ClusterConfig,
+            Iterations = rich.SoftBodies[0].Iterations,
+            MaterialConfig = rich.SoftBodies[0].MaterialConfig,
+            Anchors = [rich.SoftBodies[0].Anchors[0] with { RigidBodyIndex = 1 }],
+            PinVertexIndices = rich.SoftBodies[0].PinVertexIndices.ToArray(),
+        };
+
+        PmxModel modelTargetingRb1 = new()
+        {
+            Header = rich.Header,
+            Name = rich.Name,
+            EnglishName = rich.EnglishName,
+            Comment = rich.Comment,
+            EnglishComment = rich.EnglishComment,
+            Vertices = rich.Vertices,
+            Faces = rich.Faces,
+            Textures = rich.Textures,
+            Materials = rich.Materials,
+            Bones = rich.Bones,
+            Morphs = rich.Morphs,
+            DisplayFrames = rich.DisplayFrames,
+            RigidBodies = rich.RigidBodies,
+            Joints = Array.Empty<PmxJoint>(),
+            SoftBodies = [shiftedAnchorSoftBody],
+        };
+
+        // Retarget Impulse morph[6] from RigidBody 0 -> RigidBody 1 so RigidBody 0 is completely unreferenced.
+        modelTargetingRb1 = PmxStructureEditEngine.Apply(modelTargetingRb1, new PmxMorphEditPatch
+        {
+            UpdatedMorphs =
+            [
+                new PmxMorphUpdate
+                {
+                    MorphIndex = 6,
+                    ImpulseOffsets = [rich.Morphs[6].ImpulseOffsets[0] with { RigidBodyIndex = 1 }],
+                },
+            ],
+        }).After;
+
+        PmxStructureEditSnapshot shifted = PmxStructureEditEngine.Apply(modelTargetingRb1, new PmxPhysicsEditPatch
+        {
+            RemovedRigidBodyIndices = [0],
+        });
+        PmxModel reloaded = PmxStructureEditEngine.RoundTripPmx(shifted.After);
+        Assert.Single(reloaded.RigidBodies);
+        Assert.Equal(rich.RigidBodies[1].Name, reloaded.RigidBodies[0].Name);
+        Assert.Equal(0, reloaded.Morphs[6].ImpulseOffsets[0].RigidBodyIndex);
+        Assert.Equal(0, reloaded.SoftBodies[0].Anchors[0].RigidBodyIndex);
     }
 
     [Fact]

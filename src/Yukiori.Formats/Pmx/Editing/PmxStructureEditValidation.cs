@@ -139,7 +139,11 @@ internal static class PmxStructureEditValidation
             throw new ArgumentOutOfRangeException(field, index, $"{field} index {index} is outside [{min}, {count}).");
     }
 
-    public static void RequireNoDirectedCycle(int nodeCount, Func<int, IEnumerable<int>> neighbors, string graphName)
+    public static void RequireNoDirectedCycle(
+        int nodeCount,
+        Func<int, IEnumerable<int>> neighbors,
+        string graphName,
+        Func<int, bool>? shouldStartAt = null)
     {
         // 0 = unvisited, 1 = visiting (on current recursion stack), 2 = visited
         var state = new byte[nodeCount];
@@ -147,7 +151,7 @@ internal static class PmxStructureEditValidation
 
         for (int start = 0; start < nodeCount; start++)
         {
-            if (state[start] != 0)
+            if (state[start] != 0 || (shouldStartAt is not null && !shouldStartAt(start)))
                 continue;
 
             state[start] = 1;

@@ -418,7 +418,7 @@ public sealed record PmxBoneEditPatch : IPmxStructurePatch
                 throw new ArgumentException($"{prefix}.AppendBoneIndex cannot reference itself ({boneIndex}).", prefix);
             PmxStructureEditValidation.RequireFinite(bone.AppendWeight, prefix + ".AppendWeight");
         }
-        else if (bone.AppendBoneIndex != -1 || bone.AppendWeight != 0f)
+        else if ((bone.Flags & PmxBoneFlags.AppendLocal) != 0 || bone.AppendBoneIndex != -1 || bone.AppendWeight != 0f)
         {
             throw new ArgumentException($"{prefix} has inactive append data without AppendRotate/AppendTranslate flags.", prefix);
         }
@@ -440,6 +440,9 @@ public sealed record PmxBoneEditPatch : IPmxStructurePatch
 
         if ((bone.Flags & PmxBoneFlags.DeformOuterParent) == 0 && bone.ExternalParentKey != 0)
             throw new ArgumentException($"{prefix}.ExternalParentKey must be zero when DeformOuterParent flag is clear.", prefix);
+
+        if (bone.IkLinks is null)
+            throw new ArgumentException($"{prefix}.IkLinks must not be null.", prefix + ".IkLinks");
 
         if ((bone.Flags & PmxBoneFlags.Ik) != 0)
         {
@@ -520,67 +523,52 @@ public sealed record PmxBoneEditPatch : IPmxStructurePatch
         if (dependencyEditedBones.Count == 0)
             return;
 
-        // Verify that no edited/added IK solver (or IK solver whose parent/append ancestry was edited)
-        // depends on its own IK target or IK links via parent/append transforms.
-        for (int i = 0; i < count; i++)
+        // Build unified bone dependency graph (dependent -> dependency):
+        //   child    -> parent
+        //   bone     -> appendBone
+        //   ikTarget -> ikSolver
+        //   ikLink   -> ikSolver
+        // Every newly introduced or modified feedback cycle (including multi-IK solver loops coupled
+        // through parent/append transforms) contains at least one bone in dependencyEditedBones, while
+        // standard hierarchical IK rigs (e.g. ToeIK parented under LegIK) remain acyclic DAGs.
+        var ikSolversByDrivenBone = new List<int>?[count];
+        for (int solverIndex = 0; solverIndex < count; solverIndex++)
         {
-            PmxBone bone = bones[i];
-            if ((bone.Flags & PmxBoneFlags.Ik) == 0)
+            PmxBone solver = bones[solverIndex];
+            if ((solver.Flags & PmxBoneFlags.Ik) == 0)
                 continue;
 
-            var ancestors = CollectAncestors(bones, i);
-            bool touchesEditedAncestry = dependencyEditedBones.Contains(i);
-            if (!touchesEditedAncestry)
-            {
-                foreach (int ancestor in ancestors)
-                {
-                    if (dependencyEditedBones.Contains(ancestor))
-                    {
-                        touchesEditedAncestry = true;
-                        break;
-                    }
-                }
-            }
-
-            if (!touchesEditedAncestry)
-                continue;
-
-            if (bone.IkTargetBoneIndex >= 0 && ancestors.Contains(bone.IkTargetBoneIndex))
-            {
-                throw new ArgumentException(
-                    $"IK cycle detected: bone {i} depends on its own IK target bone {bone.IkTargetBoneIndex} via parent/append hierarchy.",
-                    "bone IK/parent/append graph");
-            }
-
-            for (int j = 0; j < bone.IkLinks.Count; j++)
-            {
-                int linkBone = bone.IkLinks[j].BoneIndex;
-                if (ancestors.Contains(linkBone))
-                {
-                    throw new ArgumentException(
-                        $"IK cycle detected: bone {i} depends on its own IK link bone {linkBone} via parent/append hierarchy.",
-                        "bone IK/parent/append graph");
-                }
-            }
+            AddReverseIkEdge(ikSolversByDrivenBone, solver.IkTargetBoneIndex, solverIndex);
+            for (int j = 0; j < solver.IkLinks.Count; j++)
+                AddReverseIkEdge(ikSolversByDrivenBone, solver.IkLinks[j].BoneIndex, solverIndex);
         }
+
+        PmxStructureEditValidation.RequireNoDirectedCycle(
+            count,
+            i => EnumerateUnifiedDependencies(bones[i], ikSolversByDrivenBone[i]),
+            "bone unified parent/append/IK dependency graph",
+            shouldStartAt: dependencyEditedBones.Contains);
     }
 
-    private static HashSet<int> CollectAncestors(PmxBone[] bones, int startIndex)
+    private static void AddReverseIkEdge(List<int>?[] map, int drivenBoneIndex, int solverBoneIndex)
     {
-        var visited = new HashSet<int>();
-        var queue = new Queue<int>();
-        queue.Enqueue(startIndex);
-        while (queue.Count > 0)
-        {
-            int current = queue.Dequeue();
-            foreach (int next in EnumerateParentAndAppend(bones[current]))
-            {
-                if (next >= 0 && next < bones.Length && visited.Add(next))
-                    queue.Enqueue(next);
-            }
-        }
+        if (drivenBoneIndex < 0 || drivenBoneIndex >= map.Length)
+            return;
 
-        return visited;
+        (map[drivenBoneIndex] ??= new List<int>(2)).Add(solverBoneIndex);
+    }
+
+    private static IEnumerable<int> EnumerateUnifiedDependencies(PmxBone bone, List<int>? drivingIkSolvers)
+    {
+        if (bone.ParentIndex >= 0)
+            yield return bone.ParentIndex;
+        if (HasActiveAppend(bone))
+            yield return bone.AppendBoneIndex;
+        if (drivingIkSolvers is not null)
+        {
+            for (int i = 0; i < drivingIkSolvers.Count; i++)
+                yield return drivingIkSolvers[i];
+        }
     }
 
     private static bool HasActiveAppend(PmxBone bone)

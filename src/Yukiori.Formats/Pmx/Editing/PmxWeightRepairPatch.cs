@@ -53,12 +53,18 @@ public sealed record PmxWeightRepairSummary
 /// <summary>
 /// Immutable structural patch for PMX vertex skinning weights (BDEF1/BDEF2/BDEF4/SDEF, plus PMX 2.1 QDEF):
 /// normalizes weights to sum to 1, enforces PMX conditional slot invariants, validates bone indices,
-/// and optionally falls back invalid/degenerate vertices to a valid fallback bone.
+/// downgrades geometrically degenerate SDEF vertices (non-finite SDEF vectors or duplicate bone indices
+/// <c>b0 == b1</c>) with zeroed SDEF vectors, and optionally falls back invalid/degenerate vertices to a
+/// valid fallback bone.
 /// </summary>
 public sealed record PmxWeightRepairPatch : IPmxStructurePatch
 {
     public bool RepairAllVertices { get; init; } = true;
 
+    /// <summary>
+    /// Optional explicit subset of vertex indices to inspect. When non-<see langword="null"/>,
+    /// takes precedence over <see cref="RepairAllVertices"/>.
+    /// </summary>
     public IReadOnlyList<int>? TargetVertexIndices { get; init; }
 
     public IReadOnlyList<PmxVertexWeightChange> VertexWeightEdits { get; init; } = Array.Empty<PmxVertexWeightChange>();
@@ -69,8 +75,7 @@ public sealed record PmxWeightRepairPatch : IPmxStructurePatch
 
     public float WeightZeroTolerance { get; init; } = 1e-6f;
 
-    public bool IsEmpty => !RepairAllVertices
-        && (TargetVertexIndices is null || TargetVertexIndices.Count == 0)
+    public bool IsEmpty => (TargetVertexIndices is not null ? TargetVertexIndices.Count == 0 : !RepairAllVertices)
         && VertexWeightEdits.Count == 0;
 
     public void Validate(PmxModel source)
@@ -310,6 +315,21 @@ public sealed record PmxWeightRepairPatch : IPmxStructurePatch
         if (b0Valid && b1Valid && w0FiniteNonNeg && w1FiniteNonNeg && (double)w0 + w1 > WeightZeroTolerance)
         {
             double sum = (double)w0 + w1;
+            if (isSdef && b0 == b1)
+            {
+                // Geometrically degenerate SDEF (same bone on both slots): collapse cleanly to BDEF1 with zeroed SDEF vectors.
+                return new RepairedWeight(
+                    PmxVertexWeightType.Bdef1,
+                    [b0, -1, -1, -1],
+                    [1f, 0f, 0f, 0f],
+                    default,
+                    default,
+                    default,
+                    WasNormalized: MathF.Abs((float)sum - 1f) > 1e-6f,
+                    UsedFallback: false,
+                    DowngradedSdef: true);
+            }
+
             float nw0 = Math.Clamp((float)(w0 / sum), 0f, 1f);
             float nw1 = 1f - nw0;
             bool wasNormalized = MathF.Abs(nw0 - w0) > 1e-6f || MathF.Abs(nw1 - w1) > 1e-6f;
@@ -353,7 +373,7 @@ public sealed record PmxWeightRepairPatch : IPmxStructurePatch
                 default,
                 default,
                 WasNormalized: true,
-                UsedFallback: !b1Valid,
+                UsedFallback: !b1Valid || !w1FiniteNonNeg,
                 DowngradedSdef: isSdef);
         }
 
@@ -367,7 +387,7 @@ public sealed record PmxWeightRepairPatch : IPmxStructurePatch
                 default,
                 default,
                 WasNormalized: true,
-                UsedFallback: !b0Valid,
+                UsedFallback: !b0Valid || !w0FiniteNonNeg,
                 DowngradedSdef: isSdef);
         }
 

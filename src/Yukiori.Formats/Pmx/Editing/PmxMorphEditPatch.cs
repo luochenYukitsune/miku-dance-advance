@@ -7,9 +7,14 @@
 namespace Yukiori.Formats.Pmx.Editing;
 
 /// <summary>
-/// Non-destructive update targeting an existing PMX morph by source index.
+/// Non-destructive update targeting an existing PMX morph by pre-edit source index (<see cref="MorphIndex"/>).
 /// Unspecified (<see langword="null"/>) properties retain the source morph's values unless
 /// <see cref="Type"/> changes, in which case inactive offset lists are cleared automatically.
+/// When <see cref="PmxMorphEditPatch.RemovedMorphIndices"/> is also used, explicitly supplied
+/// <see cref="GroupOffsets"/> and <see cref="FlipOffsets"/> reference post-removal final morph indices
+/// (compacted surviving morphs followed by <see cref="PmxMorphEditPatch.AddedMorphs"/>), whereas omitted
+/// (<see langword="null"/>) <see cref="GroupOffsets"/>/<see cref="FlipOffsets"/> are automatically remapped
+/// from source indices to final indices.
 /// </summary>
 public sealed record PmxMorphUpdate
 {
@@ -42,6 +47,9 @@ public sealed record PmxMorphUpdate
 /// Immutable structural patch for PMX morph definitions (add, modify, remove) covering
 /// Position (vertex), Bone, Material, and Group morphs (plus safe preservation/remapping of
 /// UV, Flip, Impulse, and DisplayFrame references), rejecting out-of-range references and group cycles.
+/// <see cref="RemovedMorphIndices"/> and <see cref="PmxMorphUpdate.MorphIndex"/> use pre-edit source indices;
+/// sub-morph references in <see cref="AddedMorphs"/> and explicitly supplied <see cref="PmxMorphUpdate.GroupOffsets"/>/
+/// <see cref="PmxMorphUpdate.FlipOffsets"/> use post-removal final morph indices.
 /// </summary>
 public sealed record PmxMorphEditPatch : IPmxStructurePatch
 {
@@ -62,7 +70,7 @@ public sealed record PmxMorphEditPatch : IPmxStructurePatch
     public PmxModel Apply(PmxModel source)
     {
         ArgumentNullException.ThrowIfNull(source);
-        (PmxMorph[] finalMorphs, PmxDisplayFrame[] finalDisplayFrames) = BuildFinalSections(source);
+        (PmxMorph[] finalMorphs, PmxDisplayFrame[]? finalDisplayFrames) = BuildFinalSections(source);
         PmxHeader updatedHeader = PmxStructureEditValidation.WidenHeaderIndexSizes(
             source.Header,
             morphCount: finalMorphs.Length);
@@ -73,7 +81,7 @@ public sealed record PmxMorphEditPatch : IPmxStructurePatch
             displayFrames: finalDisplayFrames);
     }
 
-    private (PmxMorph[] Morphs, PmxDisplayFrame[] DisplayFrames) BuildFinalSections(PmxModel source)
+    private (PmxMorph[] Morphs, PmxDisplayFrame[]? DisplayFrames) BuildFinalSections(PmxModel source)
     {
         if (AddedMorphs is null)
             throw new ArgumentException("AddedMorphs must not be null.", nameof(AddedMorphs));
@@ -150,7 +158,9 @@ public sealed record PmxMorphEditPatch : IPmxStructurePatch
         }
 
         ValidateMorphCycles(finalMorphs);
-        PmxDisplayFrame[] finalDisplayFrames = RemapDisplayFrames(source.DisplayFrames, oldToNew);
+        PmxDisplayFrame[]? finalDisplayFrames = removedSet.Count == 0
+            ? null
+            : RemapDisplayFrames(source.DisplayFrames, oldToNew);
         return (finalMorphs, finalDisplayFrames);
     }
 
@@ -227,15 +237,14 @@ public sealed record PmxMorphEditPatch : IPmxStructurePatch
 
     private static PmxMorph RemapSurvivingMorph(PmxMorph original, int oldIndex, int[] oldToNew)
     {
-        PmxMorph cloned = PmxStructureEditValidation.CloneMorph(original);
         if (original.Type == PmxMorphType.Group)
         {
             return new PmxMorph
             {
-                Name = cloned.Name,
-                EnglishName = cloned.EnglishName,
-                ControlPanel = cloned.ControlPanel,
-                Type = cloned.Type,
+                Name = original.Name,
+                EnglishName = original.EnglishName,
+                ControlPanel = original.ControlPanel,
+                Type = original.Type,
                 GroupOffsets = RemapGroupOffsets(original.GroupOffsets, oldIndex, oldToNew, "groupOffsets"),
             };
         }
@@ -244,15 +253,15 @@ public sealed record PmxMorphEditPatch : IPmxStructurePatch
         {
             return new PmxMorph
             {
-                Name = cloned.Name,
-                EnglishName = cloned.EnglishName,
-                ControlPanel = cloned.ControlPanel,
-                Type = cloned.Type,
+                Name = original.Name,
+                EnglishName = original.EnglishName,
+                ControlPanel = original.ControlPanel,
+                Type = original.Type,
                 FlipOffsets = RemapGroupOffsets(original.FlipOffsets, oldIndex, oldToNew, "flipOffsets"),
             };
         }
 
-        return cloned;
+        return PmxStructureEditValidation.CloneMorph(original);
     }
 
     private static PmxMorph.GroupOffset[] RemapGroupOffsets(

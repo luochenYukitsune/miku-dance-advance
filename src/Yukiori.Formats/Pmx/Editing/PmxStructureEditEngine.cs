@@ -30,12 +30,17 @@ public sealed class PmxStructureEditSnapshot
     internal PmxStructureEditSnapshot(
         PmxModel before,
         PmxModel after,
-        IReadOnlyList<IPmxStructurePatch> appliedPatches)
+        IReadOnlyList<IPmxStructurePatch> appliedPatches,
+        bool alreadyCloned = false)
     {
-        _before = PmxStructureEditValidation.CloneModel(before);
-        _after = PmxStructureEditValidation.CloneModel(after);
-        AppliedPatches = appliedPatches.ToArray();
+        _before = alreadyCloned ? before : PmxStructureEditValidation.CloneModel(before);
+        _after = alreadyCloned ? after : PmxStructureEditValidation.CloneModel(after);
+        AppliedPatches = Array.AsReadOnly(appliedPatches.ToArray());
     }
+
+    internal PmxModel InternalBefore => _before;
+
+    internal PmxModel InternalAfter => _after;
 
     public PmxModel Before => PmxStructureEditValidation.CloneModel(_before);
 
@@ -55,9 +60,10 @@ public static class PmxStructureEditEngine
         ArgumentNullException.ThrowIfNull(source);
         ArgumentNullException.ThrowIfNull(patch);
 
-        PmxModel before = PmxStructureEditValidation.CloneModel(source);
-        PmxModel after = patch.Apply(before);
-        return new PmxStructureEditSnapshot(before, after, [patch]);
+        // Keep snapshot.Before isolated from both caller mutations and any misbehaving external patch
+        // that mutates its input argument in place.
+        PmxModel beforeSnapshot = PmxStructureEditValidation.CloneModel(source);
+        return ApplyOwned(beforeSnapshot, patch);
     }
 
     public static PmxStructureEditSnapshot ApplyBatch(
@@ -67,18 +73,41 @@ public static class PmxStructureEditEngine
         ArgumentNullException.ThrowIfNull(source);
         ArgumentNullException.ThrowIfNull(patches);
 
+        ValidateBatch(patches);
+
+        PmxModel beforeSnapshot = PmxStructureEditValidation.CloneModel(source);
+        return ApplyBatchOwned(beforeSnapshot, patches);
+    }
+
+    internal static PmxStructureEditSnapshot ApplyOwned(PmxModel ownedBefore, IPmxStructurePatch patch)
+    {
+        PmxModel patchInput = PmxStructureEditValidation.CloneModel(ownedBefore);
+        PmxModel rawAfter = patch.Apply(patchInput);
+        PmxModel afterSnapshot = PmxStructureEditValidation.CloneModel(rawAfter);
+        return new PmxStructureEditSnapshot(ownedBefore, afterSnapshot, [patch], alreadyCloned: true);
+    }
+
+    internal static PmxStructureEditSnapshot ApplyBatchOwned(
+        PmxModel ownedBefore,
+        IReadOnlyList<IPmxStructurePatch> patches)
+    {
+        ValidateBatch(patches);
+
+        PmxModel current = PmxStructureEditValidation.CloneModel(ownedBefore);
+        for (int i = 0; i < patches.Count; i++)
+            current = patches[i].Apply(current);
+
+        PmxModel afterSnapshot = PmxStructureEditValidation.CloneModel(current);
+        return new PmxStructureEditSnapshot(ownedBefore, afterSnapshot, patches, alreadyCloned: true);
+    }
+
+    private static void ValidateBatch(IReadOnlyList<IPmxStructurePatch> patches)
+    {
         for (int i = 0; i < patches.Count; i++)
         {
             if (patches[i] is null)
                 throw new ArgumentException($"patches[{i}] must not be null.", nameof(patches));
         }
-
-        PmxModel before = PmxStructureEditValidation.CloneModel(source);
-        PmxModel current = before;
-        for (int i = 0; i < patches.Count; i++)
-            current = patches[i].Apply(current);
-
-        return new PmxStructureEditSnapshot(before, current, patches);
     }
 
     public static PmxModel Undo(PmxStructureEditSnapshot snapshot)
@@ -118,9 +147,10 @@ public sealed class PmxStructureEditHistory
     private PmxStructureEditHistory(
         PmxModel current,
         PmxStructureEditSnapshot[] undoStack,
-        PmxStructureEditSnapshot[] redoStack)
+        PmxStructureEditSnapshot[] redoStack,
+        bool alreadyCloned = false)
     {
-        _current = PmxStructureEditValidation.CloneModel(current);
+        _current = alreadyCloned ? current : PmxStructureEditValidation.CloneModel(current);
         _undoStack = undoStack;
         _redoStack = redoStack;
     }
@@ -144,21 +174,21 @@ public sealed class PmxStructureEditHistory
     public PmxStructureEditHistory Apply(IPmxStructurePatch patch)
     {
         ArgumentNullException.ThrowIfNull(patch);
-        PmxStructureEditSnapshot snapshot = PmxStructureEditEngine.Apply(_current, patch);
+        PmxStructureEditSnapshot snapshot = PmxStructureEditEngine.ApplyOwned(_current, patch);
         var nextUndo = new PmxStructureEditSnapshot[_undoStack.Length + 1];
         Array.Copy(_undoStack, nextUndo, _undoStack.Length);
         nextUndo[^1] = snapshot;
-        return new PmxStructureEditHistory(snapshot.After, nextUndo, Array.Empty<PmxStructureEditSnapshot>());
+        return new PmxStructureEditHistory(snapshot.InternalAfter, nextUndo, Array.Empty<PmxStructureEditSnapshot>(), alreadyCloned: true);
     }
 
     public PmxStructureEditHistory ApplyBatch(IReadOnlyList<IPmxStructurePatch> patches)
     {
         ArgumentNullException.ThrowIfNull(patches);
-        PmxStructureEditSnapshot snapshot = PmxStructureEditEngine.ApplyBatch(_current, patches);
+        PmxStructureEditSnapshot snapshot = PmxStructureEditEngine.ApplyBatchOwned(_current, patches);
         var nextUndo = new PmxStructureEditSnapshot[_undoStack.Length + 1];
         Array.Copy(_undoStack, nextUndo, _undoStack.Length);
         nextUndo[^1] = snapshot;
-        return new PmxStructureEditHistory(snapshot.After, nextUndo, Array.Empty<PmxStructureEditSnapshot>());
+        return new PmxStructureEditHistory(snapshot.InternalAfter, nextUndo, Array.Empty<PmxStructureEditSnapshot>(), alreadyCloned: true);
     }
 
     public PmxStructureEditHistory Undo()
@@ -174,7 +204,7 @@ public sealed class PmxStructureEditHistory
         Array.Copy(_redoStack, nextRedo, _redoStack.Length);
         nextRedo[^1] = last;
 
-        return new PmxStructureEditHistory(last.Before, nextUndo, nextRedo);
+        return new PmxStructureEditHistory(last.InternalBefore, nextUndo, nextRedo, alreadyCloned: true);
     }
 
     public PmxStructureEditHistory Redo()
@@ -190,6 +220,6 @@ public sealed class PmxStructureEditHistory
         Array.Copy(_undoStack, nextUndo, _undoStack.Length);
         nextUndo[^1] = next;
 
-        return new PmxStructureEditHistory(next.After, nextUndo, nextRedo);
+        return new PmxStructureEditHistory(next.InternalAfter, nextUndo, nextRedo, alreadyCloned: true);
     }
 }

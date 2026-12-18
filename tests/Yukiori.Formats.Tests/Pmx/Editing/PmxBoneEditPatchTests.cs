@@ -218,6 +218,259 @@ public sealed class PmxBoneEditPatchTests
         Assert.Throws<ArgumentException>(() => PmxStructureEditEngine.Apply(source, badLimits));
     }
 
+    [Fact]
+    public void RejectsMultiIkFeedbackCyclesCoupledThroughParentOrAppendAndAllowsValidChainedIk()
+    {
+        PmxModel source = PmxStructureEditTestFixtures.CreateSyntheticModel();
+
+        // Multi-IK feedback via parent chain:
+        //   Bone 4 (HandIK, parent=6) --IK--> Bone 2 (Arm) <--parent-- Bone 5 (SecondIK, target=4, links=[6]) --IK--> Bone 6 <--parent-- Bone 4
+        var multiIkParentCycle = new PmxBoneEditPatch
+        {
+            BoneChanges = [new PmxBoneChange { BoneIndex = 4, ParentIndex = 6 }],
+            AddedBones =
+            [
+                new PmxBone
+                {
+                    Name = "SecondIK",
+                    EnglishName = "SecondIK",
+                    Position = new Vector3(1.5f, 1.5f, 0f),
+                    ParentIndex = 2,
+                    DeformDepth = 1,
+                    Flags = PmxBoneFlags.AllowRotate | PmxBoneFlags.Visible | PmxBoneFlags.Ik,
+                    PositionOffset = new Vector3(0f, 0.25f, 0f),
+                    IkTargetBoneIndex = 4,
+                    IkIterationCount = 10,
+                    IkLimit = 0.5f,
+                    IkLinks = [new PmxIkLink(6, false, default, default)],
+                },
+                new PmxBone
+                {
+                    Name = "Bridge",
+                    EnglishName = "Bridge",
+                    Position = new Vector3(0f, 0.5f, 0f),
+                    ParentIndex = 0,
+                    DeformDepth = 0,
+                    Flags = PmxBoneFlags.AllowRotate | PmxBoneFlags.Visible,
+                    PositionOffset = new Vector3(0f, 0.25f, 0f),
+                },
+            ],
+        };
+        Assert.Throws<ArgumentException>(() => PmxStructureEditEngine.Apply(source, multiIkParentCycle));
+
+        // Shorter multi-IK feedback via target driving solver directly:
+        //   Bone 4 (HandIK) drives Bone 2 (Arm) <-parent- Bone 5 (SecondIK, target=4, links=[]) -IK-> Bone 4
+        var multiIkTargetCycle = new PmxBoneEditPatch
+        {
+            AddedBones =
+            [
+                new PmxBone
+                {
+                    Name = "DirectFeedbackIK",
+                    EnglishName = "DirectFeedbackIK",
+                    Position = new Vector3(1.5f, 1.5f, 0f),
+                    ParentIndex = 2,
+                    DeformDepth = 1,
+                    Flags = PmxBoneFlags.AllowRotate | PmxBoneFlags.Visible | PmxBoneFlags.Ik,
+                    PositionOffset = new Vector3(0f, 0.25f, 0f),
+                    IkTargetBoneIndex = 4,
+                    IkIterationCount = 10,
+                    IkLimit = 0.5f,
+                    IkLinks = Array.Empty<PmxIkLink>(),
+                },
+            ],
+        };
+        Assert.Throws<ArgumentException>(() => PmxStructureEditEngine.Apply(source, multiIkTargetCycle));
+
+        // Multi-IK feedback via append transform:
+        //   Bone 4 (HandIK) --IK--> Bone 2 (Arm) <--append-- Bone 5 <--parent-- Bone 6 (SecondIK) --IK--> Bone 7 <--append-- Bone 4
+        var multiIkAppendCycle = new PmxBoneEditPatch
+        {
+            BoneChanges = [new PmxBoneChange { BoneIndex = 4, Append = PmxBoneAppendChange.Set(7, 0.5f) }],
+            AddedBones =
+            [
+                new PmxBone
+                {
+                    Name = "AppendBridge",
+                    EnglishName = "AppendBridge",
+                    Position = new Vector3(1f, 0f, 0f),
+                    ParentIndex = 0,
+                    DeformDepth = 0,
+                    Flags = PmxBoneFlags.AllowRotate | PmxBoneFlags.Visible | PmxBoneFlags.AppendRotate,
+                    PositionOffset = new Vector3(0f, 0.1f, 0f),
+                    AppendBoneIndex = 2,
+                    AppendWeight = 0.5f,
+                },
+                new PmxBone
+                {
+                    Name = "AppendSecondIK",
+                    EnglishName = "AppendSecondIK",
+                    Position = new Vector3(1.5f, 0f, 0f),
+                    ParentIndex = 5,
+                    DeformDepth = 1,
+                    Flags = PmxBoneFlags.AllowRotate | PmxBoneFlags.Visible | PmxBoneFlags.Ik,
+                    PositionOffset = new Vector3(0f, 0.1f, 0f),
+                    IkTargetBoneIndex = 7,
+                    IkIterationCount = 10,
+                    IkLimit = 0.5f,
+                    IkLinks = Array.Empty<PmxIkLink>(),
+                },
+                new PmxBone
+                {
+                    Name = "DrivenAnchor",
+                    EnglishName = "DrivenAnchor",
+                    Position = new Vector3(0f, 0.2f, 0f),
+                    ParentIndex = 0,
+                    DeformDepth = 0,
+                    Flags = PmxBoneFlags.AllowRotate | PmxBoneFlags.Visible,
+                    PositionOffset = new Vector3(0f, 0.1f, 0f),
+                },
+            ],
+        };
+        Assert.Throws<ArgumentException>(() => PmxStructureEditEngine.Apply(source, multiIkAppendCycle));
+
+        // Valid hierarchical chained IK (standard MMD LegIK + ToeIK pattern):
+        //   Bone 5 (FingerTip, parent=3 Hand) + Bone 6 (TipIK, parent=4 HandIK, target=5 FingerTip, links=[3 Hand])
+        var validChainedIk = new PmxBoneEditPatch
+        {
+            AddedBones =
+            [
+                new PmxBone
+                {
+                    Name = "FingerTip",
+                    EnglishName = "FingerTip",
+                    Position = new Vector3(2.5f, 1f, 0f),
+                    ParentIndex = 3,
+                    DeformDepth = 0,
+                    Flags = PmxBoneFlags.AllowRotate | PmxBoneFlags.Visible,
+                    PositionOffset = new Vector3(0.25f, 0f, 0f),
+                },
+                new PmxBone
+                {
+                    Name = "TipIK",
+                    EnglishName = "TipIK",
+                    Position = new Vector3(2.5f, 1f, 0f),
+                    ParentIndex = 4,
+                    DeformDepth = 1,
+                    Flags = PmxBoneFlags.AllowRotate | PmxBoneFlags.AllowTranslate | PmxBoneFlags.Visible | PmxBoneFlags.Ik,
+                    PositionOffset = new Vector3(0f, 0.1f, 0f),
+                    IkTargetBoneIndex = 5,
+                    IkIterationCount = 12,
+                    IkLimit = 0.5f,
+                    IkLinks = [new PmxIkLink(3, false, default, default)],
+                },
+            ],
+        };
+        PmxStructureEditSnapshot chainedSnapshot = PmxStructureEditEngine.Apply(source, validChainedIk);
+        PmxModel reloaded = PmxStructureEditEngine.RoundTripPmx(chainedSnapshot.After);
+        Assert.Equal(7, reloaded.Bones.Count);
+        Assert.Equal(4, reloaded.Bones[6].ParentIndex);
+        Assert.Equal(5, reloaded.Bones[6].IkTargetBoneIndex);
+        Assert.Equal(3, reloaded.Bones[6].IkLinks[0].BoneIndex);
+    }
+
+    [Fact]
+    public void ValidatesConnectionOffsetAppendClearIsolatedAppendLocalNullIkLinksAndOutOfRangeIndices()
+    {
+        PmxModel source = PmxStructureEditTestFixtures.CreateSyntheticModel();
+
+        // Connection.Offset + Append.Clear round-trip cleanly
+        PmxStructureEditSnapshot setAppend = PmxStructureEditEngine.Apply(source, new PmxBoneEditPatch
+        {
+            BoneChanges =
+            [
+                new PmxBoneChange
+                {
+                    BoneIndex = 2,
+                    Connection = PmxBoneConnectionChange.LinkBone(3),
+                    Append = PmxBoneAppendChange.Set(1, 0.5f, appendRotate: true, appendLocal: true),
+                },
+            ],
+        });
+        PmxStructureEditSnapshot cleared = PmxStructureEditEngine.Apply(setAppend.After, new PmxBoneEditPatch
+        {
+            BoneChanges =
+            [
+                new PmxBoneChange
+                {
+                    BoneIndex = 2,
+                    Connection = PmxBoneConnectionChange.Offset(new Vector3(0.25f, 0.5f, 0.75f)),
+                    Append = PmxBoneAppendChange.Clear(),
+                },
+            ],
+        });
+        PmxModel reloaded = PmxStructureEditEngine.RoundTripPmx(cleared.After);
+        Assert.False((reloaded.Bones[2].Flags & PmxBoneFlags.TargetShowMode) != 0);
+        Assert.Equal(-1, reloaded.Bones[2].LinkBoneIndex);
+        Assert.Equal(new Vector3(0.25f, 0.5f, 0.75f), reloaded.Bones[2].PositionOffset);
+        Assert.False((reloaded.Bones[2].Flags & (PmxBoneFlags.AppendRotate | PmxBoneFlags.AppendTranslate | PmxBoneFlags.AppendLocal)) != 0);
+        Assert.Equal(-1, reloaded.Bones[2].AppendBoneIndex);
+        Assert.Equal(0f, reloaded.Bones[2].AppendWeight);
+
+        // Added bone with isolated AppendLocal (without AppendRotate/AppendTranslate) must be rejected
+        var isolatedAppendLocal = new PmxBoneEditPatch
+        {
+            AddedBones =
+            [
+                new PmxBone
+                {
+                    Name = "BadAppendLocal",
+                    EnglishName = "",
+                    Position = Vector3.Zero,
+                    ParentIndex = 0,
+                    DeformDepth = 0,
+                    Flags = PmxBoneFlags.AllowRotate | PmxBoneFlags.AppendLocal,
+                },
+            ],
+        };
+        Assert.Throws<ArgumentException>(() => PmxStructureEditEngine.Apply(source, isolatedAppendLocal));
+
+        // Added bone with Ik flag clear and IkLinks == null must throw ArgumentException (not NullReferenceException)
+        var nullIkLinks = new PmxBoneEditPatch
+        {
+            AddedBones =
+            [
+                new PmxBone
+                {
+                    Name = "NullLinks",
+                    EnglishName = "",
+                    Position = Vector3.Zero,
+                    ParentIndex = 0,
+                    DeformDepth = 0,
+                    Flags = PmxBoneFlags.AllowRotate,
+                    IkLinks = null!,
+                },
+            ],
+        };
+        Assert.Throws<ArgumentException>(() => PmxStructureEditEngine.Apply(source, nullIkLinks));
+
+        // Out-of-range bone indices across BoneIndex, ParentIndex, LinkBoneIndex, AppendBoneIndex, IkTarget, IkLinks
+        Assert.Throws<ArgumentOutOfRangeException>(() => PmxStructureEditEngine.Apply(source, new PmxBoneEditPatch
+        {
+            BoneChanges = [new PmxBoneChange { BoneIndex = 5, Name = "Oob" }],
+        }));
+        Assert.Throws<ArgumentOutOfRangeException>(() => PmxStructureEditEngine.Apply(source, new PmxBoneEditPatch
+        {
+            BoneChanges = [new PmxBoneChange { BoneIndex = 1, ParentIndex = 5 }],
+        }));
+        Assert.Throws<ArgumentOutOfRangeException>(() => PmxStructureEditEngine.Apply(source, new PmxBoneEditPatch
+        {
+            BoneChanges = [new PmxBoneChange { BoneIndex = 1, Connection = PmxBoneConnectionChange.LinkBone(5) }],
+        }));
+        Assert.Throws<ArgumentOutOfRangeException>(() => PmxStructureEditEngine.Apply(source, new PmxBoneEditPatch
+        {
+            BoneChanges = [new PmxBoneChange { BoneIndex = 1, Append = PmxBoneAppendChange.Set(5, 1f) }],
+        }));
+        Assert.Throws<ArgumentOutOfRangeException>(() => PmxStructureEditEngine.Apply(source, new PmxBoneEditPatch
+        {
+            BoneChanges = [new PmxBoneChange { BoneIndex = 4, Ik = PmxBoneIkChange.Set(5, 10, 0.5f, Array.Empty<PmxIkLink>()) }],
+        }));
+        Assert.Throws<ArgumentOutOfRangeException>(() => PmxStructureEditEngine.Apply(source, new PmxBoneEditPatch
+        {
+            BoneChanges = [new PmxBoneChange { BoneIndex = 4, Ik = PmxBoneIkChange.Set(3, 10, 0.5f, [new PmxIkLink(5, false, default, default)]) }],
+        }));
+    }
+
     [Theory]
     [InlineData("empty")]
     [InlineData("whitespace")]
@@ -271,7 +524,7 @@ public sealed class PmxBoneEditPatchTests
         PmxModel source = PmxStructureEditTestFixtures.CreateSyntheticModel(boneIndexSize: 1);
         Assert.Equal(1, source.Header.BoneIndexSize);
 
-        var extraBones = Enumerable.Range(0, 125)
+        static PmxBone[] MakeExtraBones(int count) => Enumerable.Range(0, count)
             .Select(i => new PmxBone
             {
                 Name = $"Extra_{i}",
@@ -284,12 +537,20 @@ public sealed class PmxBoneEditPatchTests
             })
             .ToArray();
 
-        PmxStructureEditSnapshot snapshot = PmxStructureEditEngine.Apply(source, new PmxBoneEditPatch { AddedBones = extraBones });
-        Assert.Equal(130, snapshot.After.Bones.Count);
-        Assert.Equal(2, snapshot.After.Header.BoneIndexSize);
+        // Exact boundary: 5 + 123 = 128 bones (max index 127 fits signed sbyte) stays 1-byte index width.
+        PmxStructureEditSnapshot at128 = PmxStructureEditEngine.Apply(source, new PmxBoneEditPatch { AddedBones = MakeExtraBones(123) });
+        Assert.Equal(128, at128.After.Bones.Count);
+        Assert.Equal(1, at128.After.Header.BoneIndexSize);
+        PmxModel reloaded128 = PmxStructureEditEngine.RoundTripPmx(at128.After);
+        Assert.Equal(128, reloaded128.Bones.Count);
+        Assert.Equal("Extra_122", reloaded128.Bones[127].Name);
 
-        PmxModel reloaded = PmxStructureEditEngine.RoundTripPmx(snapshot.After);
-        Assert.Equal(130, reloaded.Bones.Count);
-        Assert.Equal("Extra_124", reloaded.Bones[129].Name);
+        // Exact widening boundary: 5 + 124 = 129 bones (max index 128 overflows signed sbyte) widens to 2-byte index width.
+        PmxStructureEditSnapshot at129 = PmxStructureEditEngine.Apply(source, new PmxBoneEditPatch { AddedBones = MakeExtraBones(124) });
+        Assert.Equal(129, at129.After.Bones.Count);
+        Assert.Equal(2, at129.After.Header.BoneIndexSize);
+        PmxModel reloaded129 = PmxStructureEditEngine.RoundTripPmx(at129.After);
+        Assert.Equal(129, reloaded129.Bones.Count);
+        Assert.Equal("Extra_123", reloaded129.Bones[128].Name);
     }
 }
