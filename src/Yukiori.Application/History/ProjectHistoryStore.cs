@@ -5,9 +5,13 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 using System.Diagnostics;
+using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+
+// Expose the additive AsyncLocal reparse-point test seam to Yukiori.Application.Tests without altering project files.
+[assembly: InternalsVisibleTo("Yukiori.Application.Tests")]
 
 namespace Yukiori.Application.History;
 
@@ -33,6 +37,26 @@ public sealed class ProjectHistoryStore
     private static readonly StringComparison PathComparison = OperatingSystem.IsWindows()
         ? StringComparison.OrdinalIgnoreCase
         : StringComparison.Ordinal;
+
+    private static readonly AsyncLocal<Func<string, bool>?> AdditionalReparsePointDetector = new();
+
+    internal static StringComparer PathComparer { get; } = OperatingSystem.IsWindows()
+        ? StringComparer.OrdinalIgnoreCase
+        : StringComparer.Ordinal;
+
+    /// <summary>
+    /// Additive-only test seam that marks additional existing paths as reparse points within the current
+    /// async flow without ever suppressing real OS <see cref="FileAttributes.ReparsePoint"/> detection.
+    /// </summary>
+    internal static IDisposable PushAdditionalReparsePointDetectorForTests(Func<string, bool> detector)
+    {
+        ArgumentNullException.ThrowIfNull(detector);
+        Func<string, bool>? previous = AdditionalReparsePointDetector.Value;
+        AdditionalReparsePointDetector.Value = previous is null
+            ? detector
+            : path => previous(path) || detector(path);
+        return new ReparsePointDetectorScope(previous);
+    }
 
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
@@ -2220,7 +2244,8 @@ public sealed class ProjectHistoryStore
         {
             try
             {
-                if ((File.GetAttributes(current) & FileAttributes.ReparsePoint) != 0)
+                if ((File.GetAttributes(current) & FileAttributes.ReparsePoint) != 0
+                    || AdditionalReparsePointDetector.Value?.Invoke(current) == true)
                 {
                     var exception = new IOException("History store refuses to follow symbolic links, junctions, or reparse points.");
                     exception.Data[ReparsePointMarkerKey] = true;
@@ -2363,6 +2388,19 @@ public sealed class ProjectHistoryStore
                 or UnauthorizedAccessException
                 or NotSupportedException
                 or OverflowException;
+
+    private sealed class ReparsePointDetectorScope(Func<string, bool>? previous) : IDisposable
+    {
+        private int disposed;
+
+        public void Dispose()
+        {
+            if (Interlocked.Exchange(ref disposed, 1) == 0)
+            {
+                AdditionalReparsePointDetector.Value = previous;
+            }
+        }
+    }
 
     private sealed record StoreIndexDocument(
         int SchemaVersion,

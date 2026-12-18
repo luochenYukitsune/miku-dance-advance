@@ -19,7 +19,7 @@ public sealed class ProjectHistoryStoreTests : IDisposable
         Path.GetTempPath(),
         "yukiori-history-store-tests-" + Guid.NewGuid().ToString("N"));
 
-    private readonly List<string> createdJunctions = [];
+    private readonly List<string> createdSymlinks = [];
 
     private static CancellationToken Token => TestContext.Current.CancellationToken;
 
@@ -27,14 +27,14 @@ public sealed class ProjectHistoryStoreTests : IDisposable
 
     public void Dispose()
     {
-        for (int i = createdJunctions.Count - 1; i >= 0; i--)
+        for (int i = createdSymlinks.Count - 1; i >= 0; i--)
         {
-            string junction = createdJunctions[i];
-            if (Directory.Exists(junction))
+            string link = createdSymlinks[i];
+            if (Directory.Exists(link))
             {
                 try
                 {
-                    Directory.Delete(junction, recursive: false);
+                    Directory.Delete(link, recursive: false);
                 }
                 catch (IOException)
                 {
@@ -568,42 +568,108 @@ public sealed class ProjectHistoryStoreTests : IDisposable
     [Fact]
     public void ReparsePointProtection_RejectsStoreRootSubdirectoriesAndInputFiles()
     {
+        // All platforms: exercise all four reparse-point rejection paths via the additive AsyncLocal test seam
+        // without spawning shell subprocesses or requiring elevated Windows symlink privileges.
+
         // 1. Reparse point at store root.
-        string realTarget = Path.Combine(workRoot, "real-store-target");
-        Directory.CreateDirectory(realTarget);
-        string rootJunction = Path.Combine(workRoot, "junction-store-root");
-        CreateDirectoryReparsePoint(rootJunction, realTarget);
-        Assert.Throws<IOException>(() => ProjectHistoryStore.Open(rootJunction));
+        string simulatedStoreRoot = Path.Combine(workRoot, "simulated-reparse-store-root");
+        Directory.CreateDirectory(simulatedStoreRoot);
+        using (SimulateReparsePoints(simulatedStoreRoot))
+        {
+            var ex = Assert.Throws<IOException>(() => ProjectHistoryStore.Open(simulatedStoreRoot));
+            Assert.Contains("reparse points", ex.Message, StringComparison.OrdinalIgnoreCase);
+
+            // Additive-only guarantee: a nested detector returning false must never suppress an outer detection.
+            using (ProjectHistoryStore.PushAdditionalReparsePointDetectorForTests(static _ => false))
+            {
+                Assert.Throws<IOException>(() => ProjectHistoryStore.Open(simulatedStoreRoot));
+            }
+        }
+
+        // Disposing the AsyncLocal scope cleanly restores normal validation.
+        var restoredRootStore = ProjectHistoryStore.Open(simulatedStoreRoot);
+        Assert.Equal("main", restoredRootStore.ActiveBranchName);
 
         // 2. Reparse point at objects/ subdirectory.
         string storeWithBadObjects = Path.Combine(workRoot, "store-bad-objects");
-        Directory.CreateDirectory(storeWithBadObjects);
-        string externalObjects = Path.Combine(workRoot, "external-objects");
-        Directory.CreateDirectory(externalObjects);
-        CreateDirectoryReparsePoint(Path.Combine(storeWithBadObjects, "objects"), externalObjects);
-        Assert.Throws<IOException>(() => ProjectHistoryStore.Open(storeWithBadObjects));
+        string badObjectsDir = Path.Combine(storeWithBadObjects, "objects");
+        Directory.CreateDirectory(badObjectsDir);
+        using (SimulateReparsePoints(badObjectsDir))
+        {
+            Assert.Throws<IOException>(() => ProjectHistoryStore.Open(storeWithBadObjects));
+        }
 
         // 3. Reparse point at checkpoints/ subdirectory.
         string storeWithBadCheckpoints = Path.Combine(workRoot, "store-bad-checkpoints");
-        Directory.CreateDirectory(storeWithBadCheckpoints);
-        string externalCheckpoints = Path.Combine(workRoot, "external-checkpoints");
-        Directory.CreateDirectory(externalCheckpoints);
-        CreateDirectoryReparsePoint(Path.Combine(storeWithBadCheckpoints, "checkpoints"), externalCheckpoints);
-        Assert.Throws<IOException>(() => ProjectHistoryStore.Open(storeWithBadCheckpoints));
+        string badCheckpointsDir = Path.Combine(storeWithBadCheckpoints, "checkpoints");
+        Directory.CreateDirectory(badCheckpointsDir);
+        using (SimulateReparsePoints(badCheckpointsDir))
+        {
+            Assert.Throws<IOException>(() => ProjectHistoryStore.Open(storeWithBadCheckpoints));
+        }
 
         // 4. Reparse point in source file directory passed to HistoryEntryInput.FromFile.
         string cleanStoreDir = Path.Combine(workRoot, "store-clean-reparse-input");
         var store = ProjectHistoryStore.Open(cleanStoreDir);
-        string realInputDir = Path.Combine(workRoot, "real-input-dir");
-        Directory.CreateDirectory(realInputDir);
-        File.WriteAllBytes(Path.Combine(realInputDir, "asset.bin"), [1, 2, 3, 4]);
-        string junctionInputDir = Path.Combine(workRoot, "junction-input-dir");
-        CreateDirectoryReparsePoint(junctionInputDir, realInputDir);
+        string simulatedInputDir = Path.Combine(workRoot, "simulated-reparse-input-dir");
+        Directory.CreateDirectory(simulatedInputDir);
+        string inputAssetPath = Path.Combine(simulatedInputDir, "asset.bin");
+        File.WriteAllBytes(inputAssetPath, [1, 2, 3, 4]);
 
-        Assert.Throws<IOException>(() => store.CreateCheckpoint(
-            "Reject reparse input",
-            [HistoryEntryInput.FromFile(ProjectHistoryDomain.Character, "char/a", Path.Combine(junctionInputDir, "asset.bin"))],
-            cancellationToken: Token));
+        using (SimulateReparsePoints(simulatedInputDir))
+        {
+            Assert.Throws<IOException>(() => store.CreateCheckpoint(
+                "Reject reparse input",
+                [HistoryEntryInput.FromFile(ProjectHistoryDomain.Character, "char/a", inputAssetPath)],
+                cancellationToken: Token));
+        }
+
+        // After releasing the simulated reparse point, committing the exact same file succeeds.
+        var committed = store.CreateCheckpoint(
+            "Accept normal input after scope disposal",
+            [HistoryEntryInput.FromFile(ProjectHistoryDomain.Character, "char/a", inputAssetPath)],
+            cancellationToken: Token);
+        Assert.Single(committed.Entries);
+
+        // Non-Windows platforms: additionally exercise real OS symlink detection via Directory.CreateSymbolicLink.
+        if (!OperatingSystem.IsWindows())
+        {
+            string realTarget = Path.Combine(workRoot, "os-real-store-target");
+            Directory.CreateDirectory(realTarget);
+            string rootLink = Path.Combine(workRoot, "os-symlink-store-root");
+            CreateNonWindowsDirectorySymlink(rootLink, realTarget);
+            Assert.Throws<IOException>(() => ProjectHistoryStore.Open(rootLink));
+
+            // Additive-only guarantee against real OS reparse points: a false-returning hook must not suppress OS detection.
+            using (ProjectHistoryStore.PushAdditionalReparsePointDetectorForTests(static _ => false))
+            {
+                Assert.Throws<IOException>(() => ProjectHistoryStore.Open(rootLink));
+            }
+
+            string osStoreWithBadObjects = Path.Combine(workRoot, "os-store-bad-objects");
+            Directory.CreateDirectory(osStoreWithBadObjects);
+            string externalObjects = Path.Combine(workRoot, "os-external-objects");
+            Directory.CreateDirectory(externalObjects);
+            CreateNonWindowsDirectorySymlink(Path.Combine(osStoreWithBadObjects, "objects"), externalObjects);
+            Assert.Throws<IOException>(() => ProjectHistoryStore.Open(osStoreWithBadObjects));
+
+            string osStoreWithBadCheckpoints = Path.Combine(workRoot, "os-store-bad-checkpoints");
+            Directory.CreateDirectory(osStoreWithBadCheckpoints);
+            string externalCheckpoints = Path.Combine(workRoot, "os-external-checkpoints");
+            Directory.CreateDirectory(externalCheckpoints);
+            CreateNonWindowsDirectorySymlink(Path.Combine(osStoreWithBadCheckpoints, "checkpoints"), externalCheckpoints);
+            Assert.Throws<IOException>(() => ProjectHistoryStore.Open(osStoreWithBadCheckpoints));
+
+            string realInputDir = Path.Combine(workRoot, "os-real-input-dir");
+            Directory.CreateDirectory(realInputDir);
+            File.WriteAllBytes(Path.Combine(realInputDir, "asset.bin"), [1, 2, 3, 4]);
+            string symlinkInputDir = Path.Combine(workRoot, "os-symlink-input-dir");
+            CreateNonWindowsDirectorySymlink(symlinkInputDir, realInputDir);
+            Assert.Throws<IOException>(() => store.CreateCheckpoint(
+                "Reject OS symlink input",
+                [HistoryEntryInput.FromFile(ProjectHistoryDomain.Character, "char/b", Path.Combine(symlinkInputDir, "asset.bin"))],
+                cancellationToken: Token));
+        }
     }
 
     [Fact]
@@ -1003,32 +1069,22 @@ public sealed class ProjectHistoryStoreTests : IDisposable
         Assert.Equal(new[] { c1.Id }, c2.ParentIds);
     }
 
-    private void CreateDirectoryReparsePoint(string linkPath, string targetPath)
+    private static IDisposable SimulateReparsePoints(params string[] reparsePaths)
     {
-        if (OperatingSystem.IsWindows())
+        var targets = new HashSet<string>(ProjectHistoryStore.PathComparer);
+        foreach (string path in reparsePaths)
         {
-            var psi = new ProcessStartInfo
-            {
-                FileName = "cmd.exe",
-                Arguments = $"/c mklink /J \"{linkPath}\" \"{targetPath}\"",
-                UseShellExecute = false,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-                CreateNoWindow = true,
-            };
-            using var proc = Process.Start(psi) ?? throw new InvalidOperationException("Failed to start cmd.exe.");
-            proc.WaitForExit();
-            if (proc.ExitCode != 0)
-            {
-                throw new InvalidOperationException($"mklink /J failed: {proc.StandardError.ReadToEnd()}");
-            }
-        }
-        else
-        {
-            Directory.CreateSymbolicLink(linkPath, targetPath);
+            targets.Add(Path.TrimEndingDirectorySeparator(Path.GetFullPath(path)));
         }
 
-        createdJunctions.Add(linkPath);
+        return ProjectHistoryStore.PushAdditionalReparsePointDetectorForTests(
+            candidate => targets.Contains(Path.TrimEndingDirectorySeparator(candidate)));
+    }
+
+    private void CreateNonWindowsDirectorySymlink(string linkPath, string targetPath)
+    {
+        Directory.CreateSymbolicLink(linkPath, targetPath);
+        createdSymlinks.Add(linkPath);
         Assert.True((File.GetAttributes(linkPath) & FileAttributes.ReparsePoint) != 0);
     }
 
