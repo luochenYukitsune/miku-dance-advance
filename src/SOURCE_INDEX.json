@@ -1,6 +1,6 @@
 ﻿{
     "schemaVersion":  1,
-    "generatedAtUtc":  "2026-12-18T08:26:13.6094742Z",
+    "generatedAtUtc":  "2026-12-18T09:17:15.2835958Z",
     "repositoryRoot":  ".",
     "productModules":  [
                            "MMD核心",
@@ -58,16 +58,16 @@
                      "cache":  "../.dev-cache"
                  },
     "coverage":  {
-                     "expectedCsharpAndProjectFiles":  1818,
-                     "indexedCsharpAndProjectFiles":  1818,
+                     "expectedCsharpAndProjectFiles":  1822,
+                     "indexedCsharpAndProjectFiles":  1822,
                      "missing":  [
 
                                  ],
                      "extra":  [
 
                                ],
-                     "srcCsharpAndProjectFiles":  857,
-                     "testCsharpAndProjectFiles":  942,
+                     "srcCsharpAndProjectFiles":  859,
+                     "testCsharpAndProjectFiles":  944,
                      "sourceProjectCount":  20,
                      "testProjectCount":  11,
                      "toolProjectCount":  2,
@@ -181,7 +181,7 @@
                                                    ],
                          "purpose":  "角色/工程会话、格式到动画/物理适配、外亲与光源编辑事务",
                          "status":  "partial-implementation; evidence-is-scoped",
-                         "sourceAndProjectFileCount":  160,
+                         "sourceAndProjectFileCount":  161,
                          "projectReferences":  [
                                                    "src/Yukiori.Core/Yukiori.Core.csproj",
                                                    "src/Yukiori.Formats/Yukiori.Formats.csproj",
@@ -252,7 +252,7 @@
                                                    ],
                          "purpose":  "跨模块核心、物理、效果、D3D12 GPU、App和集成测试",
                          "status":  "partial-implementation; evidence-is-scoped",
-                         "sourceAndProjectFileCount":  578,
+                         "sourceAndProjectFileCount":  580,
                          "projectReferences":  [
                                                    "src/Yukiori.Core/Yukiori.Core.csproj",
                                                    "src/Yukiori.Animation/Yukiori.Animation.csproj",
@@ -686,7 +686,7 @@
                                                    ],
                          "purpose":  "核心内部统一物理构造入口；Bullet正式默认，Bepu冻结保留",
                          "status":  "implemented; evidence-is-scoped",
-                         "sourceAndProjectFileCount":  3,
+                         "sourceAndProjectFileCount":  4,
                          "projectReferences":  [
                                                    "src/Yukiori.Application/Yukiori.Application.csproj",
                                                    "src/Yukiori.Physics.Bullet/Yukiori.Physics.Bullet.csproj",
@@ -6606,6 +6606,19 @@
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
+                      "path":  "src/Yukiori.Application/ProjectPhysicsSettings.cs",
+                      "project":  "Yukiori.Application",
+                      "role":  "product",
+                      "productModule":  "MMD核心",
+                      "relatedProductModules":  [
+                                                    "MMD核心"
+                                                ],
+                      "kind":  "csharp",
+                      "bytes":  2931,
+                      "sha256":  "53467d0839ce8733d5bfffb701cfdb6039c9e1cc7f77ce87a54586eae4d9c756",
+                      "verificationStatus":  "evidence-is-scoped-see-current-stage"
+                  },
+                  {
                       "path":  "src/Yukiori.Application/ProjectSceneAssembler.cs",
                       "project":  "Yukiori.Application",
                       "role":  "product",
@@ -6627,8 +6640,8 @@
                                                     "MMD核心"
                                                 ],
                       "kind":  "csharp",
-                      "bytes":  7024,
-                      "sha256":  "84f98c8a8adec5912074dde402cdd0dd0b75f0cf045070397a431615b9e86ef9",
+                      "bytes":  4636,
+                      "sha256":  "2f9ac189a7afbb1a341ea62de73bc2af3bc71b3a9892f857f634fd9b43dda94a",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
@@ -9149,8 +9162,21 @@
                                                     "MMD核心"
                                                 ],
                       "kind":  "csharp",
-                      "bytes":  3608,
-                      "sha256":  "89fe33806d98be784865cc31353b19a8fbba23da783e17d7a7bfe419fd1b60f5",
+                      "bytes":  3449,
+                      "sha256":  "45e9e21f8875c1a1e2e159a812e99151a7e48d4df3897475fde252f2ab6f6b02",
+                      "verificationStatus":  "evidence-is-scoped-see-current-stage"
+                  },
+                  {
+                      "path":  "src/Yukiori.Physics.Runtime/ProjectPhysicsRuntime.ProjectProvider.cs",
+                      "project":  "Yukiori.Physics.Runtime",
+                      "role":  "product",
+                      "productModule":  "MMD核心",
+                      "relatedProductModules":  [
+                                                    "MMD核心"
+                                                ],
+                      "kind":  "csharp",
+                      "bytes":  1197,
+                      "sha256":  "4ac1496c574d32f2e92da08d47aa4dcdf43d9099ae85f3489a61721f374f7438",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
@@ -12631,6 +12657,38 @@
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
+                      "path":  "tests/Mda.Integration.Tests/Architecture/CSharpBoundaryScanner.cs",
+                      "project":  "Mda.Integration.Tests",
+                      "role":  "test",
+                      "productModule":  null,
+                      "relatedProductModules":  [
+                                                    "MMD核心",
+                                                    "现代渲染引擎",
+                                                    "传统渲染引擎",
+                                                    "GUI"
+                                                ],
+                      "kind":  "csharp",
+                      "bytes":  31700,
+                      "sha256":  "582b9140b2ec7dacd25ec6fd4c7cd96c1eb947ed36abf5ec42035c6e04bbedc7",
+                      "verificationStatus":  "evidence-is-scoped-see-current-stage"
+                  },
+                  {
+                      "path":  "tests/Mda.Integration.Tests/Architecture/CSharpBoundaryScannerTests.cs",
+                      "project":  "Mda.Integration.Tests",
+                      "role":  "test",
+                      "productModule":  null,
+                      "relatedProductModules":  [
+                                                    "MMD核心",
+                                                    "现代渲染引擎",
+                                                    "传统渲染引擎",
+                                                    "GUI"
+                                                ],
+                      "kind":  "csharp",
+                      "bytes":  11956,
+                      "sha256":  "fa824f79b53fbe06a8acf54cac8342d84c32c16b7a5dcb8b1827156665d4abe2",
+                      "verificationStatus":  "evidence-is-scoped-see-current-stage"
+                  },
+                  {
                       "path":  "tests/Mda.Integration.Tests/Architecture/YukioriThreeEBoundaryTests.cs",
                       "project":  "Mda.Integration.Tests",
                       "role":  "test",
@@ -12642,8 +12700,8 @@
                                                     "GUI"
                                                 ],
                       "kind":  "csharp",
-                      "bytes":  16706,
-                      "sha256":  "b128c3813b0ca03220bafbdfc7a4ad2a4bd49fad3def1d87c429f8dec6055a15",
+                      "bytes":  53448,
+                      "sha256":  "0a8aecc460431a712b927e27b531de14133c55408b27b5c4e11e8fbc7dcf9470",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
@@ -12658,8 +12716,8 @@
                                                     "GUI"
                                                 ],
                       "kind":  "csharp",
-                      "bytes":  6624,
-                      "sha256":  "ee9f49313a0c8ad21e9cc1ee0e7f57385f7e53a61939b0bb32db2708541390b2",
+                      "bytes":  4259,
+                      "sha256":  "bab11b7cf398d18afe9a49167dedce846b3bdf11a5a1d7bd5feae4ec1ee38adb",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
@@ -17314,8 +17372,8 @@
                                                     "GUI"
                                                 ],
                       "kind":  "csharp",
-                      "bytes":  10417,
-                      "sha256":  "5623d2ba67812b1158cd82697b50055b0ff696a8454258db5c3e29ba058f9b93",
+                      "bytes":  13391,
+                      "sha256":  "04bd32beda467093555c7c7889fc46b1678ae07369d88704a6d476f59ca9e615",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
