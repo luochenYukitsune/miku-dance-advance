@@ -4,7 +4,6 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-using System.Diagnostics;
 using System.IO.Compression;
 using System.Runtime.CompilerServices;
 using System.Runtime.Loader;
@@ -71,9 +70,11 @@ public sealed class EditorPluginServiceHardeningTests : IDisposable
         string bundle = Path.Combine(_root, "corrupt-recover", "bundle");
         string grants = Path.Combine(_root, "corrupt-recover", "grants.json");
         StageFixturePlugin(packages, "user.probe");
+        StageFixturePlugin(packages, "failing.start", entryType: "Yukiori.PluginFixture.FailingStartPlugin");
         StageBundledStylePlugin(bundle, "mda.style.star-rail");
         Directory.CreateDirectory(Path.GetDirectoryName(grants)!);
-        File.WriteAllText(grants, "{ corrupt json");
+        const string corruptPayload = "{ corrupt json";
+        File.WriteAllText(grants, corruptPayload);
 
         await using var service = CreateService(packages, grants, [bundle],
             PluginPackage.CreateBundlePolicy(typeof(EditorPluginService).Assembly, bundle));
@@ -85,6 +86,23 @@ public sealed class EditorPluginServiceHardeningTests : IDisposable
         // While preferencesBlocked is true, RefreshAsync must still refuse auto-starting bundled defaults.
         var blockedRefresh = await service.RefreshAsync(Token);
         Assert.True(blockedRefresh.Succeeded, blockedRefresh.Diagnostic);
+        Assert.Equal(PluginState.Disabled, service.Manager.Plugins.Single(p => p.Id == "mda.style.star-rail").State);
+
+        // B2: Failed EnablePluginAsync while preferencesBlocked == true must NEVER overwrite grants.json
+        // or reset preferencesBlocked (covering both failing StartAsync and unknown plugin IDs).
+        var failedStart = await service.EnablePluginAsync("failing.start", Token);
+        Assert.False(failedStart.Succeeded);
+        Assert.Equal(corruptPayload, File.ReadAllText(grants));
+        Assert.NotNull(service.Diagnostic);
+        Assert.True(service.GetPluginUnloadToken("failing.start").IsCancellationRequested);
+
+        var failedMissing = await service.EnablePluginAsync("does.not.exist", Token);
+        Assert.False(failedMissing.Succeeded);
+        Assert.Equal(corruptPayload, File.ReadAllText(grants));
+        Assert.NotNull(service.Diagnostic);
+
+        var stillBlockedRefresh = await service.RefreshAsync(Token);
+        Assert.True(stillBlockedRefresh.Succeeded, stillBlockedRefresh.Diagnostic);
         Assert.Equal(PluginState.Disabled, service.Manager.Plugins.Single(p => p.Id == "mda.style.star-rail").State);
 
         // Explicit user enable writes a fresh valid grants.json and resets preferencesBlocked = false.
@@ -125,32 +143,47 @@ public sealed class EditorPluginServiceHardeningTests : IDisposable
             Assert.Empty(Directory.EnumerateFiles(case1, ".enabled-*.tmp"));
         }
 
-        // Part 2: Reparse point (Windows NTFS directory junction) on preferences parent directory is rejected.
-        if (OperatingSystem.IsWindows())
+        // Part 2: Reparse point on preferences parent directory is rejected across all platforms
+        // via the additive AsyncLocal test seam (no hidden shell subprocesses or sensitive P/Invokes).
+        string case2 = Path.Combine(_root, "reparse-grants");
+        string packages2 = Path.Combine(case2, "packages");
+        string simulatedReparseDir = Directory.CreateDirectory(Path.Combine(case2, "prefs-reparse")).FullName;
+        StageFixturePlugin(packages2, "reparse.probe");
+        string trimmedReparseDir = Path.TrimEndingDirectorySeparator(Path.GetFullPath(simulatedReparseDir));
+
+        using (PluginPaths.PushAdditionalReparsePointDetectorForTests(
+            candidate => PluginPaths.Comparer.Equals(Path.TrimEndingDirectorySeparator(candidate), trimmedReparseDir)))
         {
-            string case2 = Path.Combine(_root, "reparse-grants");
-            string packages2 = Path.Combine(case2, "packages");
-            string realOutside = Directory.CreateDirectory(Path.Combine(case2, "outside")).FullName;
-            string junction = Path.Combine(case2, "prefs-junction");
-            StageFixturePlugin(packages2, "junction.probe");
-            CreateDirectoryJunction(junction, realOutside);
+            string reparseGrants = Path.Combine(simulatedReparseDir, "grants.json");
+            await using var service = CreateService(packages2, reparseGrants);
+            await service.InitializeAsync(Token);
+            Assert.Contains("reparse", service.Diagnostic, StringComparison.OrdinalIgnoreCase);
 
-            try
-            {
-                string junctionGrants = Path.Combine(junction, "grants.json");
-                await using var service = CreateService(packages2, junctionGrants);
-                await service.InitializeAsync(Token);
-                Assert.Contains("reparse", service.Diagnostic, StringComparison.OrdinalIgnoreCase);
+            var enable = await service.EnablePluginAsync("reparse.probe", Token);
+            Assert.False(enable.Succeeded);
+            Assert.Contains("reparse", enable.Diagnostic, StringComparison.OrdinalIgnoreCase);
+            Assert.False(File.Exists(reparseGrants));
+        }
 
-                var enable = await service.EnablePluginAsync("junction.probe", Token);
-                Assert.False(enable.Succeeded);
-                Assert.Contains("reparse", enable.Diagnostic, StringComparison.OrdinalIgnoreCase);
-                Assert.False(File.Exists(Path.Combine(realOutside, "grants.json")));
-            }
-            finally
-            {
-                TryDeleteDirectoryJunction(junction);
-            }
+        // On non-Windows platforms, also exercise real OS symlink detection via Directory.CreateSymbolicLink.
+        if (!OperatingSystem.IsWindows())
+        {
+            string case3 = Path.Combine(_root, "symlink-grants");
+            string packages3 = Path.Combine(case3, "packages");
+            string realOutside = Directory.CreateDirectory(Path.Combine(case3, "outside")).FullName;
+            string symlinkDir = Path.Combine(case3, "prefs-symlink");
+            StageFixturePlugin(packages3, "symlink.probe");
+            Directory.CreateSymbolicLink(symlinkDir, realOutside);
+
+            string symlinkGrants = Path.Combine(symlinkDir, "grants.json");
+            await using var service = CreateService(packages3, symlinkGrants);
+            await service.InitializeAsync(Token);
+            Assert.Contains("reparse", service.Diagnostic, StringComparison.OrdinalIgnoreCase);
+
+            var enable = await service.EnablePluginAsync("symlink.probe", Token);
+            Assert.False(enable.Succeeded);
+            Assert.Contains("reparse", enable.Diagnostic, StringComparison.OrdinalIgnoreCase);
+            Assert.False(File.Exists(Path.Combine(realOutside, "grants.json")));
         }
     }
 
@@ -219,6 +252,9 @@ public sealed class EditorPluginServiceHardeningTests : IDisposable
         await using var service = CreateService(packages, Path.Combine(caseDir, "grants.json"));
         service.SetUiServiceFactory(_ => gateUi);
         await service.InitializeAsync(Token);
+        // B1: Inactive and unknown plugins must return already-canceled tokens without creating CTS entries.
+        Assert.True(service.GetPluginUnloadToken("d2.base").IsCancellationRequested);
+        Assert.True(service.GetPluginUnloadToken("never.loaded").IsCancellationRequested);
         var enableConsumer = await service.EnablePluginAsync("d2.consumer", Token);
         Assert.True(enableConsumer.Succeeded, enableConsumer.Diagnostic);
 
@@ -251,6 +287,8 @@ public sealed class EditorPluginServiceHardeningTests : IDisposable
         var disableBase = await service.DisablePluginAsync("d2.base", Token);
         Assert.True(disableBase.Succeeded, disableBase.Diagnostic);
         Assert.True(unloadTokenBefore.IsCancellationRequested);
+        // B1: Re-querying GetPluginUnloadToken after disable must return an already-canceled token.
+        Assert.True(service.GetPluginUnloadToken("d2.base").IsCancellationRequested);
 
         var cmdResult = await cmdTask1.WaitAsync(TimeSpan.FromSeconds(5), Token);
         Assert.Equal("canceled=True", cmdResult.Message);
@@ -315,6 +353,10 @@ public sealed class EditorPluginServiceHardeningTests : IDisposable
         Assert.Empty(releasedService.CurrentStyleCatalog.Styles);
         Assert.Empty(releasedService.CurrentPostProcessCatalog.Effects);
         Assert.Empty(releasedService.CurrentSkyCatalog.Environments);
+        // NB1: Explicit BuildActive*Catalog calls after DisposeAsync must return empty catalogs and never re-pin ALCs.
+        Assert.Empty(releasedService.BuildActiveStyleCatalog().Styles);
+        Assert.Empty(releasedService.BuildActivePostProcessCatalog().Effects);
+        Assert.Empty(releasedService.BuildActiveSkyCatalog().Environments);
 
         bool allCollected = WaitForAllCollected(alcWeakRefs, maxRounds: 30, keepAliveTarget: releasedService);
         Assert.True(allCollected, "All 3 bundled style plugin collectible ALCs must be GC-collected after DisposeAsync even while EditorPluginService remains referenced.");
@@ -426,33 +468,6 @@ public sealed class EditorPluginServiceHardeningTests : IDisposable
         foreach (string file in Directory.EnumerateFiles(source))
             File.Copy(file, Path.Combine(dest, Path.GetFileName(file)), overwrite: true);
         return dest;
-    }
-
-    private static void CreateDirectoryJunction(string linkPath, string targetPath)
-    {
-        var psi = new ProcessStartInfo("cmd.exe", $"/c mklink /J \"{linkPath}\" \"{targetPath}\"")
-        {
-            UseShellExecute = false,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            CreateNoWindow = true
-        };
-        using var proc = Process.Start(psi) ?? throw new InvalidOperationException("Failed to start cmd.exe for mklink /J.");
-        string stdout = proc.StandardOutput.ReadToEnd();
-        string stderr = proc.StandardError.ReadToEnd();
-        proc.WaitForExit();
-        if (proc.ExitCode != 0)
-            throw new IOException($"mklink /J failed ({proc.ExitCode}): {stdout} {stderr}");
-    }
-
-    private static void TryDeleteDirectoryJunction(string linkPath)
-    {
-        try
-        {
-            if (Directory.Exists(linkPath))
-                Directory.Delete(linkPath, recursive: false);
-        }
-        catch { }
     }
 
     public void Dispose()

@@ -24,6 +24,11 @@ internal sealed class WorkspacePluginStorageBackend : ITransactionalPluginProjec
     private readonly Dictionary<string, byte[]> writtenResources = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> removedResources = new(StringComparer.OrdinalIgnoreCase);
 
+    /// <summary>
+    /// Invoked outside <see cref="sync"/> after a mutation commits. Callbacks must not synchronously
+    /// re-enter <see cref="ScopedPluginProjectStorage"/> write/remove methods because callers may hold
+    /// the per-backend manifest gate across backend mutations.
+    /// </summary>
     internal Action? OnMutated { get; set; }
 
     internal void Reset()

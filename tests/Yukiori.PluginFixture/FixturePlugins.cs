@@ -258,15 +258,41 @@ public sealed class NativeProbePlugin : CommandPlugin
     [DllImport("yukiori_native_probe", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
     private static extern int yukiori_probe_add(int a, int b);
 
+    private ProbeSafeHandle? _deferredSafeHandle;
+
     public override ValueTask StartAsync(IPluginContext context, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
         Mark("started.txt", context.PluginId);
-        context.RegisterExtension(PluginCapabilities.EditorCommands, "native-add", new NativeAddCommand());
+        context.RegisterExtension(PluginCapabilities.EditorCommands, "native-add", new NativeAddCommand(this));
         return ValueTask.CompletedTask;
     }
 
-    private sealed class NativeAddCommand : IPluginCommand
+    public override ValueTask DisposeAsync()
+    {
+        // Intentionally do NOT call _deferredSafeHandle.Dispose() here so tests exercising
+        // finalizer-driven SafeHandle.ReleaseHandle() can verify UnmanagedLibraryTracker defers
+        // NativeLibrary.Free until after plugin SafeHandles complete during ALC reclamation.
+        _deferredSafeHandle = null;
+        return base.DisposeAsync();
+    }
+
+    private sealed class ProbeSafeHandle(string markerPath) : SafeHandle(nint.Zero, ownsHandle: true)
+    {
+        public override bool IsInvalid => handle == nint.Zero;
+
+        public void Arm() => SetHandle(new nint(1));
+
+        protected override bool ReleaseHandle()
+        {
+            int sum = yukiori_probe_add(20, 22);
+            File.WriteAllText(markerPath, sum.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            SetHandle(nint.Zero);
+            return true;
+        }
+    }
+
+    private sealed class NativeAddCommand(NativeProbePlugin owner) : IPluginCommand
     {
         public LocalizedText Title { get; } = LocalizedText.From("Native Probe Add");
         public LocalizedText? Description => null;
@@ -275,10 +301,51 @@ public sealed class NativeProbePlugin : CommandPlugin
         {
             ArgumentNullException.ThrowIfNull(context);
             cancellationToken.ThrowIfCancellationRequested();
-            int a = context.TargetMetadata is not null && context.TargetMetadata.TryGetValue("a", out var rawA) && int.TryParse(rawA, out var parsedA) ? parsedA : 19;
-            int b = context.TargetMetadata is not null && context.TargetMetadata.TryGetValue("b", out var rawB) && int.TryParse(rawB, out var parsedB) ? parsedB : 23;
-            int sum = yukiori_probe_add(a, b);
-            return ValueTask.FromResult(new PluginCommandResult(sum.ToString(System.Globalization.CultureInfo.InvariantCulture)));
+            string mode = context.TargetMetadata is not null && context.TargetMetadata.TryGetValue("mode", out var rawMode)
+                ? rawMode
+                : "pinvoke";
+            int a = context.TargetMetadata is not null &&
+                context.TargetMetadata.TryGetValue("a", out var rawA) &&
+                int.TryParse(rawA, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out var parsedA)
+                ? parsedA : 19;
+            int b = context.TargetMetadata is not null &&
+                context.TargetMetadata.TryGetValue("b", out var rawB) &&
+                int.TryParse(rawB, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out var parsedB)
+                ? parsedB : 23;
+
+            if (string.Equals(mode, "explicit-load-free", StringComparison.Ordinal))
+            {
+                nint lib = NativeLibrary.Load("yukiori_native_probe", typeof(NativeProbePlugin).Assembly, searchPath: null);
+                try
+                {
+                    nint sym = NativeLibrary.GetExport(lib, "yukiori_probe_add");
+                    var fn = Marshal.GetDelegateForFunctionPointer<AddDelegate>(sym);
+                    int sum = fn(a, b);
+                    return ValueTask.FromResult(new PluginCommandResult(sum.ToString(System.Globalization.CultureInfo.InvariantCulture)));
+                }
+                finally
+                {
+                    NativeLibrary.Free(lib);
+                }
+            }
+
+            if (string.Equals(mode, "arm-safehandle", StringComparison.Ordinal))
+            {
+                int sum = yukiori_probe_add(a, b);
+                var marker = context.TargetMetadata is not null && context.TargetMetadata.TryGetValue("marker", out var path)
+                    ? path
+                    : owner.PluginDirectory + ".safehandle-released.txt";
+                var safeHandle = new ProbeSafeHandle(marker);
+                safeHandle.Arm();
+                owner._deferredSafeHandle = safeHandle;
+                return ValueTask.FromResult(new PluginCommandResult(sum.ToString(System.Globalization.CultureInfo.InvariantCulture)));
+            }
+
+            int pinvokeSum = yukiori_probe_add(a, b);
+            return ValueTask.FromResult(new PluginCommandResult(pinvokeSum.ToString(System.Globalization.CultureInfo.InvariantCulture)));
         }
+
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        private delegate int AddDelegate(int a, int b);
     }
 }

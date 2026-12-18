@@ -177,7 +177,8 @@ public sealed class PluginProjectStorageBatch
             foreach (var (path, data) in resourcesToWrite)
             {
                 ArgumentException.ThrowIfNullOrWhiteSpace(path);
-                resWrite[path] = data.ToArray();
+                if (!resWrite.TryAdd(path, data.ToArray()))
+                    throw new ArgumentException($"Duplicate resource path '{path}' in storage batch (case-insensitive collision).", nameof(resourcesToWrite));
             }
         }
 

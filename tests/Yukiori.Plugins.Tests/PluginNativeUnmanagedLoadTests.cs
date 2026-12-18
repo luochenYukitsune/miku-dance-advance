@@ -20,7 +20,7 @@ public sealed class PluginNativeUnmanagedLoadTests : IDisposable
 {
     private const string NativeLibBaseName = "yukiori_native_probe";
     private const string NativeEntryType = "Yukiori.PluginFixture.NativeProbePlugin";
-    private static readonly Lazy<CompiledNativeLibrary?> CompiledProbe = new(CompileTemporaryNativeLibrary);
+    private static readonly Lazy<Task<CompiledNativeLibrary?>> CompiledProbe = new(CompileTemporaryNativeLibraryAsync);
     private readonly string _root = Path.Combine(Path.GetTempPath(), "yukiori-native-probe-tests-" + Guid.NewGuid().ToString("N"));
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
@@ -29,7 +29,7 @@ public sealed class PluginNativeUnmanagedLoadTests : IDisposable
     [Fact(Timeout = 60_000)]
     public async Task Native_dll_compiled_at_test_time_loads_via_PluginLoadContext_and_executes_PInvoke()
     {
-        var nativeLib = RequireCompiledNativeLibrary();
+        var nativeLib = await RequireCompiledNativeLibraryAsync();
         string relPath = GetRelativeNativePath(nativeLib.FileName);
         string pluginDir = StageNativePlugin(Path.Combine(_root, "happy"), "native.happy", nativeLib, relPath);
 
@@ -54,7 +54,7 @@ public sealed class PluginNativeUnmanagedLoadTests : IDisposable
     [Fact(Timeout = 60_000)]
     public async Task Tampered_native_dll_is_rejected_both_before_enable_and_during_lazy_LoadUnmanagedDll()
     {
-        var nativeLib = RequireCompiledNativeLibrary();
+        var nativeLib = await RequireCompiledNativeLibraryAsync();
         string relPath = GetRelativeNativePath(nativeLib.FileName);
 
         // Case 1: Tamper after RefreshAsync before EnableAsync -> rejected by PluginPackage.Verify.
@@ -91,7 +91,7 @@ public sealed class PluginNativeUnmanagedLoadTests : IDisposable
     [Fact(Timeout = 60_000)]
     public async Task Escaping_native_deps_path_and_reparse_point_junction_are_rejected()
     {
-        var nativeLib = RequireCompiledNativeLibrary();
+        var nativeLib = await RequireCompiledNativeLibraryAsync();
         string relPath = GetRelativeNativePath(nativeLib.FileName);
 
         // Case 1: .deps.json native entry escapes the plugin directory ("../outside/...").
@@ -111,54 +111,81 @@ public sealed class PluginNativeUnmanagedLoadTests : IDisposable
             Assert.Contains("escapes its plugin directory", ex.Message, StringComparison.OrdinalIgnoreCase);
         }
 
-        // Case 2: Windows NTFS directory junction (reparse point) rejected both at discovery and on post-discovery TOCTOU swap.
-        if (OperatingSystem.IsWindows())
+        // Case 2: Reparse point rejected both at discovery and on post-discovery TOCTOU swap
+        // via the additive AsyncLocal test seam (all platforms, zero hidden shell subprocesses).
+        string nativeSubdirRel = Path.GetDirectoryName(relPath.Replace('/', Path.DirectorySeparatorChar))!;
+
+        // 2a: Discovery-time reparse point inside plugin directory -> Incompatible.
+        string rootScanReparse = Path.Combine(_root, "reparse-scan");
+        string pluginScanDir = StageNativePlugin(rootScanReparse, "native.reparse.scan", nativeLib, relPath, writeNativeFile: true);
+        string scanNativeDir = Path.TrimEndingDirectorySeparator(Path.GetFullPath(Path.Combine(pluginScanDir, nativeSubdirRel)));
+        using (PluginPaths.PushAdditionalReparsePointDetectorForTests(
+            candidate => PluginPaths.Comparer.Equals(Path.TrimEndingDirectorySeparator(candidate), scanNativeDir)))
         {
-            string junctionTarget = Directory.CreateDirectory(Path.Combine(_root, "junction-target")).FullName;
-            File.WriteAllBytes(Path.Combine(junctionTarget, nativeLib.FileName), nativeLib.Bytes);
-            string nativeSubdirRel = Path.GetDirectoryName(relPath.Replace('/', Path.DirectorySeparatorChar))!;
+            await using var manager = CreateManager();
+            Assert.True((await manager.RefreshAsync([rootScanReparse], Ct)).Succeeded);
+            var rejected = Assert.Single(manager.Plugins);
+            Assert.Equal(PluginState.Incompatible, rejected.State);
+            Assert.Contains("reparse", rejected.Diagnostic, StringComparison.OrdinalIgnoreCase);
+        }
 
-            // 2a: Discovery-time junction inside plugin directory -> Incompatible.
-            string rootScanJunction = Path.Combine(_root, "junction-scan");
-            string pluginScanDir = StageNativePlugin(rootScanJunction, "native.junc.scan", nativeLib, relPath, writeNativeFile: false);
-            string scanNativeLink = Path.Combine(pluginScanDir, nativeSubdirRel);
-            Directory.CreateDirectory(Path.GetDirectoryName(scanNativeLink)!);
-            CreateDirectoryJunction(scanNativeLink, junctionTarget);
-            try
+        // 2b: Post-discovery TOCTOU reparse swap with byte-identical native DLL -> rejected by LoadUnmanagedDll.
+        string rootLazyReparse = Path.Combine(_root, "reparse-lazy");
+        string pluginLazyDir = StageNativePlugin(rootLazyReparse, "native.reparse.lazy", nativeLib, relPath, writeNativeFile: true);
+        string lazyNativeDir = Path.TrimEndingDirectorySeparator(Path.GetFullPath(Path.Combine(pluginLazyDir, nativeSubdirRel)));
+        await using (var manager = CreateManager())
+        {
+            Assert.True((await manager.RefreshAsync([rootLazyReparse], Ct)).Succeeded);
+            var enable = await manager.EnableAsync("native.reparse.lazy", Ct);
+            Assert.True(enable.Succeeded, enable.Diagnostic);
+
+            using (PluginPaths.PushAdditionalReparsePointDetectorForTests(
+                candidate => PluginPaths.Comparer.Equals(Path.TrimEndingDirectorySeparator(candidate), lazyNativeDir)))
             {
-                await using var manager = CreateManager();
-                Assert.True((await manager.RefreshAsync([rootScanJunction], Ct)).Succeeded);
-                var rejected = Assert.Single(manager.Plugins);
-                Assert.Equal(PluginState.Incompatible, rejected.State);
-                Assert.Contains("reparse", rejected.Diagnostic, StringComparison.OrdinalIgnoreCase);
-            }
-            finally
-            {
-                TryDeleteDirectoryJunction(scanNativeLink);
-            }
-
-            // 2b: Post-discovery TOCTOU junction swap with byte-identical native DLL -> rejected by LoadUnmanagedDll.
-            string rootLazyJunction = Path.Combine(_root, "junction-lazy");
-            string pluginLazyDir = StageNativePlugin(rootLazyJunction, "native.junc.lazy", nativeLib, relPath, writeNativeFile: true);
-            string lazyNativeDir = Path.Combine(pluginLazyDir, nativeSubdirRel);
-            try
-            {
-                await using var manager = CreateManager();
-                Assert.True((await manager.RefreshAsync([rootLazyJunction], Ct)).Succeeded);
-                var enable = await manager.EnableAsync("native.junc.lazy", Ct);
-                Assert.True(enable.Succeeded, enable.Diagnostic);
-
-                Directory.Delete(lazyNativeDir, recursive: true);
-                CreateDirectoryJunction(lazyNativeDir, junctionTarget);
-
                 var command = Assert.Single(manager.Extensions.GetExtensions<IPluginCommand>(PluginCapabilities.EditorCommands));
                 var ex = await Assert.ThrowsAsync<InvalidDataException>(async () =>
                     await command.Value.ExecuteAsync(new PluginCommandContext("en", WorkspaceSelectionSummary.Empty, null), Ct));
                 Assert.Contains("reparse", ex.Message, StringComparison.OrdinalIgnoreCase);
             }
-            finally
+        }
+
+        // On non-Windows platforms, also exercise real OS symlink detection via Directory.CreateSymbolicLink.
+        if (!OperatingSystem.IsWindows())
+        {
+            string symlinkTarget = Directory.CreateDirectory(Path.Combine(_root, "symlink-target")).FullName;
+            File.WriteAllBytes(Path.Combine(symlinkTarget, nativeLib.FileName), nativeLib.Bytes);
+
+            string rootScanSymlink = Path.Combine(_root, "symlink-scan");
+            string pluginScanSymlinkDir = StageNativePlugin(rootScanSymlink, "native.symlink.scan", nativeLib, relPath, writeNativeFile: false);
+            string scanNativeLink = Path.Combine(pluginScanSymlinkDir, nativeSubdirRel);
+            Directory.CreateDirectory(Path.GetDirectoryName(scanNativeLink)!);
+            Directory.CreateSymbolicLink(scanNativeLink, symlinkTarget);
+
+            await using (var manager = CreateManager())
             {
-                TryDeleteDirectoryJunction(lazyNativeDir);
+                Assert.True((await manager.RefreshAsync([rootScanSymlink], Ct)).Succeeded);
+                var rejected = Assert.Single(manager.Plugins);
+                Assert.Equal(PluginState.Incompatible, rejected.State);
+                Assert.Contains("reparse", rejected.Diagnostic, StringComparison.OrdinalIgnoreCase);
+            }
+
+            string rootLazySymlink = Path.Combine(_root, "symlink-lazy");
+            string pluginLazySymlinkDir = StageNativePlugin(rootLazySymlink, "native.symlink.lazy", nativeLib, relPath, writeNativeFile: true);
+            string lazyNativeLink = Path.Combine(pluginLazySymlinkDir, nativeSubdirRel);
+
+            await using (var manager = CreateManager())
+            {
+                Assert.True((await manager.RefreshAsync([rootLazySymlink], Ct)).Succeeded);
+                var enable = await manager.EnableAsync("native.symlink.lazy", Ct);
+                Assert.True(enable.Succeeded, enable.Diagnostic);
+
+                Directory.Delete(lazyNativeLink, recursive: true);
+                Directory.CreateSymbolicLink(lazyNativeLink, symlinkTarget);
+
+                var command = Assert.Single(manager.Extensions.GetExtensions<IPluginCommand>(PluginCapabilities.EditorCommands));
+                var ex = await Assert.ThrowsAsync<InvalidDataException>(async () =>
+                    await command.Value.ExecuteAsync(new PluginCommandContext("en", WorkspaceSelectionSummary.Empty, null), Ct));
+                Assert.Contains("reparse", ex.Message, StringComparison.OrdinalIgnoreCase);
             }
         }
     }
@@ -167,7 +194,7 @@ public sealed class PluginNativeUnmanagedLoadTests : IDisposable
     public async Task Native_dll_stays_os_locked_while_alc_pinned_and_becomes_deletable_after_gc_collection()
     {
         Assert.SkipUnless(OperatingSystem.IsWindows(), "OS file-handle locking of mapped native DLLs is Windows-specific.");
-        var nativeLib = RequireCompiledNativeLibrary();
+        var nativeLib = await RequireCompiledNativeLibraryAsync();
         string relPath = GetRelativeNativePath(nativeLib.FileName);
 
         // Arm A (Pinned): Holding a strong reference after DisableAsync keeps ALC alive and OS file lock held.
@@ -226,12 +253,90 @@ public sealed class PluginNativeUnmanagedLoadTests : IDisposable
         }
 
         Assert.True(collected, "Collectible ALC hosting the native probe plugin must be GC-collected after DisableAsync.");
-        // Drain finalizers enqueued on the GC cycle that reclaimed the ALC (releasing tracked native library handles).
-        GC.WaitForPendingFinalizers();
-        GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, blocking: true, compacting: true);
+        // Drain deferred CriticalFinalizerObject cleanup cycles after the owning ALC is reclaimed.
+        DrainDeferredFinalizers(manager);
         File.Delete(releasedDllPath);
         Assert.False(File.Exists(releasedDllPath));
         GC.KeepAlive(manager);
+    }
+
+    [Fact(Timeout = 60_000)]
+    public async Task Explicit_NativeLibrary_load_free_and_plugin_SafeHandle_finalization_do_not_double_free_or_unload_early()
+    {
+        var nativeLib = await RequireCompiledNativeLibraryAsync();
+        string relPath = GetRelativeNativePath(nativeLib.FileName);
+
+        // Arm 1: Explicit NativeLibrary.Load + NativeLibrary.Free is caller-owned; ALC tracker must not double-free.
+        string explicitRoot = Path.Combine(_root, "explicit-load-free");
+        string explicitDir = StageNativePlugin(explicitRoot, "native.explicit", nativeLib, relPath);
+        string explicitDllPath = Path.Combine(explicitDir, relPath.Replace('/', Path.DirectorySeparatorChar));
+        await using (var manager = CreateManager())
+        {
+            var (alcWeakRef, output) = RunNativePluginCommandNoInlining(
+                manager,
+                explicitRoot,
+                "native.explicit",
+                new Dictionary<string, string> { ["mode"] = "explicit-load-free", ["a"] = "17", ["b"] = "25" });
+            Assert.Equal("42", output);
+            Assert.True(WaitForCollected(alcWeakRef, manager), "Collectible ALC after explicit NativeLibrary.Load/Free must be GC-collected.");
+            DrainDeferredFinalizers(manager);
+            if (OperatingSystem.IsWindows())
+            {
+                File.Delete(explicitDllPath);
+                Assert.False(File.Exists(explicitDllPath));
+            }
+            GC.KeepAlive(manager);
+        }
+
+        // Arm 2: Plugin SafeHandle (CriticalFinalizerObject) calling P/Invoke in ReleaseHandle() must execute
+        // while the native library is still mapped, and the ALC tracker must free the library afterward.
+        string safeHandleRoot = Path.Combine(_root, "safehandle-order");
+        string safeHandleDir = StageNativePlugin(safeHandleRoot, "native.safehandle", nativeLib, relPath);
+        string safeHandleDllPath = Path.Combine(safeHandleDir, relPath.Replace('/', Path.DirectorySeparatorChar));
+        string safeHandleMarker = Path.Combine(_root, "safehandle-release-marker.txt");
+        await using (var manager = CreateManager())
+        {
+            var (alcWeakRef, output) = RunNativePluginCommandNoInlining(
+                manager,
+                safeHandleRoot,
+                "native.safehandle",
+                new Dictionary<string, string> { ["mode"] = "arm-safehandle", ["marker"] = safeHandleMarker });
+            Assert.Equal("42", output);
+            Assert.True(WaitForCollected(alcWeakRef, manager), "Collectible ALC hosting SafeHandle probe plugin must be GC-collected.");
+            DrainDeferredFinalizers(manager);
+            Assert.True(File.Exists(safeHandleMarker), "Plugin SafeHandle.ReleaseHandle() must run while native DLL is still loaded.");
+            Assert.Equal("42", File.ReadAllText(safeHandleMarker));
+            if (OperatingSystem.IsWindows())
+            {
+                File.Delete(safeHandleDllPath);
+                Assert.False(File.Exists(safeHandleDllPath));
+            }
+            GC.KeepAlive(manager);
+        }
+    }
+
+    private static bool WaitForCollected(WeakReference alcWeakRef, object keepAliveTarget)
+    {
+        for (int round = 0; round < 30; round++)
+        {
+            GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, blocking: true, compacting: true);
+            GC.WaitForPendingFinalizers();
+            GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, blocking: true, compacting: true);
+            GC.KeepAlive(keepAliveTarget);
+            if (!alcWeakRef.IsAlive)
+                return true;
+        }
+        return !alcWeakRef.IsAlive;
+    }
+
+    private static void DrainDeferredFinalizers(object keepAliveTarget)
+    {
+        for (int round = 0; round < 3; round++)
+        {
+            GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, blocking: true, compacting: true);
+            GC.WaitForPendingFinalizers();
+            GC.KeepAlive(keepAliveTarget);
+        }
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
@@ -239,13 +344,21 @@ public sealed class PluginNativeUnmanagedLoadTests : IDisposable
         PluginManager manager,
         string root,
         string pluginId)
+        => RunNativePluginCommandNoInlining(manager, root, pluginId, targetMetadata: null);
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static (WeakReference AlcWeakRef, string Output) RunNativePluginCommandNoInlining(
+        PluginManager manager,
+        string root,
+        string pluginId,
+        IReadOnlyDictionary<string, string>? targetMetadata)
     {
         Assert.True(manager.RefreshAsync([root]).GetAwaiter().GetResult().Succeeded);
         var enable = manager.EnableAsync(pluginId).GetAwaiter().GetResult();
         Assert.True(enable.Succeeded, enable.Diagnostic);
 
         var command = Assert.Single(manager.Extensions.GetExtensions<IPluginCommand>(PluginCapabilities.EditorCommands)).Value;
-        var output = command.ExecuteAsync(new PluginCommandContext("en", WorkspaceSelectionSummary.Empty, null), CancellationToken.None)
+        var output = command.ExecuteAsync(new PluginCommandContext("en", WorkspaceSelectionSummary.Empty, null, targetMetadata), CancellationToken.None)
             .GetAwaiter().GetResult().Message;
         var alc = AssemblyLoadContext.GetLoadContext(command.GetType().Assembly)
             ?? throw new InvalidOperationException("Native probe plugin must belong to a load context.");
@@ -347,14 +460,16 @@ public sealed class PluginNativeUnmanagedLoadTests : IDisposable
         stream.WriteByte(0x00);
     }
 
-    private static CompiledNativeLibrary RequireCompiledNativeLibrary()
+    private static async Task<CompiledNativeLibrary> RequireCompiledNativeLibraryAsync()
     {
-        var compiled = CompiledProbe.Value;
+        var compiled = await CompiledProbe.Value.ConfigureAwait(false);
+        if (compiled is null && string.Equals(Environment.GetEnvironmentVariable("MDA_REQUIRE_NATIVE_PROBE"), "1", StringComparison.Ordinal))
+            Assert.Fail("MDA_REQUIRE_NATIVE_PROBE=1 is set, but no portable Zig or C compiler (clang/gcc) was found.");
         Assert.SkipWhen(compiled is null, "No portable Zig or C compiler (clang/gcc) found to compile temporary native probe DLL.");
         return compiled!;
     }
 
-    private static CompiledNativeLibrary? CompileTemporaryNativeLibrary()
+    private static async Task<CompiledNativeLibrary?> CompileTemporaryNativeLibraryAsync()
     {
         var compiler = FindNativeCompiler();
         if (compiler is null)
@@ -404,12 +519,23 @@ public sealed class PluginNativeUnmanagedLoadTests : IDisposable
             psi.ArgumentList.Add(sourcePath);
 
             using var proc = Process.Start(psi) ?? throw new InvalidOperationException($"Failed to launch '{compiler.Executable}'.");
-            string stdout = proc.StandardOutput.ReadToEnd();
-            string stderr = proc.StandardError.ReadToEnd();
-            if (!proc.WaitForExit(50_000))
+            using var timeoutCts = new CancellationTokenSource(TimeSpan.FromSeconds(50));
+            Task<string> stdoutTask = proc.StandardOutput.ReadToEndAsync(timeoutCts.Token);
+            Task<string> stderrTask = proc.StandardError.ReadToEndAsync(timeoutCts.Token);
+            string stdout;
+            string stderr;
+            try
+            {
+                await proc.WaitForExitAsync(timeoutCts.Token).ConfigureAwait(false);
+                stdout = await stdoutTask.ConfigureAwait(false);
+                stderr = await stderrTask.ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (timeoutCts.IsCancellationRequested)
             {
                 try { proc.Kill(entireProcessTree: true); } catch { }
-                throw new TimeoutException($"Native probe compiler timed out: {compiler.Executable}");
+                try { await proc.WaitForExitAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false); } catch { }
+                try { await Task.WhenAll(stdoutTask, stderrTask).WaitAsync(TimeSpan.FromSeconds(2)).ConfigureAwait(false); } catch { }
+                throw new TimeoutException($"Native probe compiler timed out after 50s: {compiler.Executable}");
             }
             if (proc.ExitCode != 0 || !File.Exists(outputPath))
                 throw new InvalidOperationException($"Native probe compilation failed ({proc.ExitCode}): {stdout} {stderr}");
@@ -437,7 +563,7 @@ public sealed class PluginNativeUnmanagedLoadTests : IDisposable
             {
                 string toolsDir = Path.Combine(current.FullName, ".tools");
                 if (!Directory.Exists(toolsDir)) continue;
-                foreach (string zigDir in Directory.EnumerateDirectories(toolsDir, "zig*"))
+                foreach (string zigDir in Directory.EnumerateDirectories(toolsDir, "zig*").OrderBy(static d => d, StringComparer.OrdinalIgnoreCase))
                 {
                     string candidate = Path.Combine(zigDir, zigExeName);
                     if (File.Exists(candidate))
@@ -468,33 +594,6 @@ public sealed class PluginNativeUnmanagedLoadTests : IDisposable
         }
 
         return null;
-    }
-
-    private static void CreateDirectoryJunction(string linkPath, string targetPath)
-    {
-        var psi = new ProcessStartInfo("cmd.exe", $"/c mklink /J \"{linkPath}\" \"{targetPath}\"")
-        {
-            UseShellExecute = false,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            CreateNoWindow = true
-        };
-        using var proc = Process.Start(psi) ?? throw new InvalidOperationException("Failed to start cmd.exe for mklink /J.");
-        string stdout = proc.StandardOutput.ReadToEnd();
-        string stderr = proc.StandardError.ReadToEnd();
-        proc.WaitForExit();
-        if (proc.ExitCode != 0)
-            throw new IOException($"mklink /J failed ({proc.ExitCode}): {stdout} {stderr}");
-    }
-
-    private static void TryDeleteDirectoryJunction(string linkPath)
-    {
-        try
-        {
-            if (Directory.Exists(linkPath))
-                Directory.Delete(linkPath, recursive: false);
-        }
-        catch { }
     }
 
     public void Dispose()

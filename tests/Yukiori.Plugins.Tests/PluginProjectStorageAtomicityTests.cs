@@ -227,11 +227,63 @@ public sealed class PluginProjectStorageAtomicityTests
             resourcesToWrite: new Dictionary<string, ReadOnlyMemory<byte>> { ["render-resources/plugins/a/f.bin"] = new byte[] { 1 } },
             resourcesToRemove: ["RENDER-RESOURCES/PLUGINS/A/F.BIN"]));
 
+        Assert.Throws<ArgumentException>(() => new PluginProjectStorageBatch(
+            resourcesToWrite: new Dictionary<string, ReadOnlyMemory<byte>>(StringComparer.Ordinal)
+            {
+                ["render-resources/plugins/a/f.bin"] = new byte[] { 1 },
+                ["RENDER-RESOURCES/PLUGINS/A/F.BIN"] = new byte[] { 2 }
+            }));
+
         var source = new byte[] { 1, 2, 3 };
         var batch = new PluginProjectStorageBatch(
             resourcesToWrite: new Dictionary<string, ReadOnlyMemory<byte>> { ["render-resources/plugins/a/f.bin"] = source });
         source[0] = 99;
         Assert.Equal(new byte[] { 1, 2, 3 }, batch.ResourcesToWrite["render-resources/plugins/a/f.bin"].ToArray());
+    }
+
+    [Fact(Timeout = 15_000)]
+    public void PluginPaths_normalizes_extended_paths_validates_arguments_and_applies_additive_reparse_seam()
+    {
+        string tempDir = Directory.CreateDirectory(Path.Combine(Path.GetTempPath(), "yukiori-paths-" + Guid.NewGuid().ToString("N"))).FullName;
+        try
+        {
+            string nestedDir = Directory.CreateDirectory(Path.Combine(tempDir, "sub")).FullName;
+            string childFile = Path.Combine(nestedDir, "plugin.dll");
+            File.WriteAllBytes(childFile, [1, 2, 3]);
+
+            Assert.Throws<ArgumentNullException>(() => PluginPaths.RequireContainedFile(null!, childFile));
+            Assert.Throws<ArgumentNullException>(() => PluginPaths.RequireContainedFile(tempDir, null!));
+            Assert.Throws<ArgumentException>(() => PluginPaths.RequireContainedFile("   ", childFile));
+            Assert.Throws<InvalidDataException>(() => PluginPaths.RequireContainedFile(tempDir, tempDir));
+
+            string rootPath = Path.GetPathRoot(tempDir)!;
+            Assert.Equal(childFile, PluginPaths.RequireContainedFile(rootPath, childFile));
+            Assert.Throws<InvalidDataException>(() => PluginPaths.RequireContainedFile(rootPath, rootPath));
+
+            if (OperatingSystem.IsWindows())
+            {
+                string extDir = @"\\?\" + tempDir;
+                string extFile = @"\\?\" + childFile;
+                Assert.Equal(childFile, PluginPaths.RequireContainedFile(extDir, extFile));
+                PluginPaths.RequireNoReparsePoints(extFile);
+            }
+
+            string trimmedNested = Path.TrimEndingDirectorySeparator(nestedDir);
+            using (PluginPaths.PushAdditionalReparsePointDetectorForTests(
+                p => PluginPaths.Comparer.Equals(Path.TrimEndingDirectorySeparator(p), trimmedNested)))
+            {
+                Assert.Throws<InvalidDataException>(() => PluginPaths.RequireContainedFile(tempDir, childFile));
+                Assert.Throws<InvalidDataException>(() => PluginPaths.RequireNoReparsePoints(childFile));
+            }
+
+            // Disposing the AsyncLocal scope cleanly restores normal validation.
+            Assert.Equal(childFile, PluginPaths.RequireContainedFile(tempDir, childFile));
+            PluginPaths.RequireNoReparsePoints(childFile);
+        }
+        finally
+        {
+            try { Directory.Delete(tempDir, recursive: true); } catch { }
+        }
     }
 
     private static string[] ReadTrackedKeys(InMemoryPluginProjectStorageBackend backend)

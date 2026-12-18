@@ -69,6 +69,7 @@ internal sealed class EditorPluginService : IAsyncDisposable
     private int gateDepth;
     private bool pendingPluginsChanged;
     private bool preferencesBlocked;
+    private bool lastDiagnosticFromPreferences;
     private bool initialized, disposed;
     private D3D12ViewStyleCatalog cachedStyleCatalog = D3D12ViewStyleCatalog.Empty;
     private string? cachedCatalogLanguage;
@@ -321,6 +322,8 @@ internal sealed class EditorPluginService : IAsyncDisposable
 
     public D3D12ViewStyleCatalog BuildActiveStyleCatalog(string? language = null)
     {
+        if (Volatile.Read(ref disposed))
+            return D3D12ViewStyleCatalog.Empty;
         string effectiveLanguage = string.IsNullOrWhiteSpace(language) ? CurrentLanguage : language;
         var seen = new HashSet<string>(StringComparer.Ordinal);
         var definitions = new List<IRenderingStyleDefinition>();
@@ -355,15 +358,19 @@ internal sealed class EditorPluginService : IAsyncDisposable
         {
             lock (catalogLock)
             {
+                if (Volatile.Read(ref disposed))
+                    return D3D12ViewStyleCatalog.Empty;
                 cachedStyleCatalog = catalog;
                 cachedCatalogLanguage = effectiveLanguage;
             }
         }
-        return catalog;
+        return Volatile.Read(ref disposed) ? D3D12ViewStyleCatalog.Empty : catalog;
     }
 
     public D3D12ViewPostProcessCatalog BuildActivePostProcessCatalog(string? language = null)
     {
+        if (Volatile.Read(ref disposed))
+            return D3D12ViewPostProcessCatalog.Empty;
         string effectiveLanguage = string.IsNullOrWhiteSpace(language) ? CurrentLanguage : language;
         var seen = new HashSet<string>(StringComparer.Ordinal);
         var definitions = new List<IPostProcessEffectDefinition>();
@@ -398,15 +405,19 @@ internal sealed class EditorPluginService : IAsyncDisposable
         {
             lock (catalogLock)
             {
+                if (Volatile.Read(ref disposed))
+                    return D3D12ViewPostProcessCatalog.Empty;
                 cachedPostProcessCatalog = catalog;
                 cachedPostProcessCatalogLanguage = effectiveLanguage;
             }
         }
-        return catalog;
+        return Volatile.Read(ref disposed) ? D3D12ViewPostProcessCatalog.Empty : catalog;
     }
 
     public D3D12ViewSkyCatalog BuildActiveSkyCatalog(string? language = null)
     {
+        if (Volatile.Read(ref disposed))
+            return D3D12ViewSkyCatalog.Empty;
         string effectiveLanguage = string.IsNullOrWhiteSpace(language) ? CurrentLanguage : language;
         var seen = new HashSet<string>(StringComparer.Ordinal);
         var definitions = new List<ISkyEnvironmentDefinition>();
@@ -441,11 +452,13 @@ internal sealed class EditorPluginService : IAsyncDisposable
         {
             lock (catalogLock)
             {
+                if (Volatile.Read(ref disposed))
+                    return D3D12ViewSkyCatalog.Empty;
                 cachedSkyCatalog = catalog;
                 cachedSkyCatalogLanguage = effectiveLanguage;
             }
         }
-        return catalog;
+        return Volatile.Read(ref disposed) ? D3D12ViewSkyCatalog.Empty : catalog;
     }
 
     private void BuildAllActiveCatalogs()
@@ -544,6 +557,7 @@ internal sealed class EditorPluginService : IAsyncDisposable
             catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException or InvalidDataException)
             {
                 preferencesBlocked = true;
+                lastDiagnosticFromPreferences = true;
                 Diagnostic = error.Message;
                 initialized = true;
                 return;
@@ -579,8 +593,20 @@ internal sealed class EditorPluginService : IAsyncDisposable
             if (plugin.State != PluginState.Disabled || !MayStart(plugin)) continue;
             token.ThrowIfCancellationRequested();
             EnsureActivePluginUnloadToken(plugin.Id);
-            var result = await Task.Run(() => Manager.EnableApprovedAsync(plugin.Id, MayStart, token), token);
-            if (!result.Succeeded) Diagnostic = result.Diagnostic;
+            try
+            {
+                var result = await Task.Run(() => Manager.EnableApprovedAsync(plugin.Id, MayStart, token), token);
+                if (!result.Succeeded)
+                {
+                    Diagnostic = result.Diagnostic;
+                    SyncPluginUnloadTokensAfterChange();
+                }
+            }
+            catch
+            {
+                SyncPluginUnloadTokensAfterChange();
+                throw;
+            }
         }
     }
 
@@ -645,7 +671,10 @@ internal sealed class EditorPluginService : IAsyncDisposable
             catch
             {
                 if (!committed)
-                    await RollbackImportAndRefreshAsync(installed.Directory);
+                {
+                    try { await RollbackImportAndRefreshAsync(installed.Directory); }
+                    catch { }
+                }
                 throw;
             }
         }
@@ -671,7 +700,8 @@ internal sealed class EditorPluginService : IAsyncDisposable
             return null;
         try
         {
-            var verified = PluginPaths.RequireContainedFile(InstallationDirectory, installedDirectory);
+            var verified = Path.TrimEndingDirectorySeparator(
+                PluginPaths.RequireContainedFile(InstallationDirectory, installedDirectory));
             var root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(InstallationDirectory));
             var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
             if (!string.Equals(Path.GetDirectoryName(verified), root, comparison))
@@ -712,40 +742,62 @@ internal sealed class EditorPluginService : IAsyncDisposable
         try
         {
             ObjectDisposedException.ThrowIf(disposed, this);
+            bool wasActive = Manager.Plugins.Any(plugin => plugin.Id == id && plugin.State == PluginState.Active);
             if (enabled)
                 EnsureActivePluginUnloadToken(id);
             // Defer unload token cancellation until Manager.DisableAsync completes so an
             // active-dependent rejection never cancels in-flight tokens of a still-active plugin.
-            var result = await Task.Run(() => enabled ? Manager.EnableAsync(id, token) : Manager.DisableAsync(id, token), token);
+            // Contract: plugin StopAsync implementations must not block waiting on this host
+            // unload token; it fires immediately after Manager.DisableAsync removes the plugin.
+            PluginOperationResult result;
+            try
+            {
+                result = await Task.Run(() => enabled ? Manager.EnableAsync(id, token) : Manager.DisableAsync(id, token), token);
+            }
+            catch
+            {
+                SyncPluginUnloadTokensAfterChange();
+                throw;
+            }
             // Explicit enablement includes dependencies. Only reconcile defaults after the
             // entire activation succeeds, so rollback cannot erase a user's opt-out.
+            bool isActiveAfter = Manager.Plugins.Any(plugin => plugin.Id == id && plugin.State == PluginState.Active);
             if (enabled && result.Succeeded && disabledDefaults.Count != 0)
             {
                 foreach (var plugin in Manager.Plugins)
                     if (plugin.State == PluginState.Active && IsBundled(plugin))
                         disabledDefaults.Remove(plugin.Id);
             }
-            else if (!enabled && IsBundledDefaultPlugin(id) &&
-                !Manager.Plugins.Any(plugin => plugin.Id == id && plugin.State == PluginState.Active))
+            else if (!enabled && IsBundledDefaultPlugin(id) && !isActiveAfter)
             {
                 disabledDefaults.Add(id);
             }
             SyncPluginUnloadTokensAfterChange();
             BuildAllActiveCatalogs();
-            // Even a failed Stop can withdraw registrations. Persist the actual remaining
-            // active set, so a failed plugin is not silently reactivated at next startup.
-            bool wasBlocked = preferencesBlocked;
-            try
+            // Never overwrite grants.json or clear preferencesBlocked when an operation failed
+            // under a blocked preference state, and avoid pointless writes on failed enables or
+            // rejected disables. Even a failed Stop can withdraw registrations when !preferencesBlocked;
+            // persist the remaining active set only when deactivation actually removed the active plugin.
+            bool shouldSave = result.Succeeded || (!preferencesBlocked && !enabled && wasActive && !isActiveAfter);
+            if (shouldSave)
             {
-                SaveEnabled();
-                if (wasBlocked && result.Succeeded)
-                    Diagnostic = null;
-            }
-            catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidDataException)
-            {
-                var combined = CombineDiagnostics(result.Succeeded ? null : result.Diagnostic, error.Message);
-                Diagnostic = combined;
-                return new(false, combined);
+                bool wasBlocked = preferencesBlocked;
+                try
+                {
+                    SaveEnabled();
+                    if (result.Succeeded && (wasBlocked || lastDiagnosticFromPreferences))
+                    {
+                        Diagnostic = null;
+                        lastDiagnosticFromPreferences = false;
+                    }
+                }
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidDataException)
+                {
+                    var combined = CombineDiagnostics(result.Succeeded ? null : result.Diagnostic, error.Message);
+                    Diagnostic = combined;
+                    lastDiagnosticFromPreferences = true;
+                    return new(false, combined);
+                }
             }
             return result;
         }
@@ -790,12 +842,9 @@ internal sealed class EditorPluginService : IAsyncDisposable
         {
             if (Volatile.Read(ref disposed))
                 return new CancellationToken(canceled: true);
-            if (!pluginUnloadTokens.TryGetValue(pluginId, out var cts))
-            {
-                cts = new CancellationTokenSource();
-                pluginUnloadTokens[pluginId] = cts;
-            }
-            return cts.Token;
+            return pluginUnloadTokens.TryGetValue(pluginId, out var cts)
+                ? cts.Token
+                : new CancellationToken(canceled: true);
         }
     }
 
@@ -1040,12 +1089,21 @@ internal sealed class EditorPluginService : IAsyncDisposable
                 try { cts.Dispose(); } catch { }
             }
             Manager.PluginsChanged -= OnManagerPluginsChanged;
-            await Task.Run(async () => await Manager.DisposeAsync());
-            ClearCachedCatalogs();
-            await EventBus.DisposeAsync();
-            lock (notifySync)
+            try
             {
-                pendingPluginsChanged = false;
+                await Task.Run(async () => await Manager.DisposeAsync());
+            }
+            finally
+            {
+                ClearCachedCatalogs();
+                try { await EventBus.DisposeAsync(); }
+                finally
+                {
+                    lock (notifySync)
+                    {
+                        pendingPluginsChanged = false;
+                    }
+                }
             }
         }
         finally
