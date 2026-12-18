@@ -186,6 +186,7 @@ public sealed class InstallerComponentTests
                 subject = dn.Name,
                 rawBase64 = Convert.ToBase64String(dn.RawData),
                 expectPass = c.ExpectPass,
+                expectedErrorPattern = c.ExpectPass ? string.Empty : "提取组织 (?!DER 解析失败)",
             };
         }).ToArray();
 
@@ -207,6 +208,40 @@ public sealed class InstallerComponentTests
             Encoding.BigEndianUnicode.GetBytes("Intel Corporation"));
         byte[] validIntelUniversal = BuildSingleRdnDer("2.5.4.10", UniversalTagNumber.UniversalString,
             new UTF32Encoding(bigEndian: true, byteOrderMark: false).GetBytes("Intel Corporation"));
+        // Commercial-style DN >= 128 bytes exercising canonical DER long-form length (0x81 <len>).
+        byte[] longFormValidIntel = BuildNameDer(
+            [
+                [("2.5.4.6", UniversalTagNumber.PrintableString, Encoding.ASCII.GetBytes("US"))],
+                [("2.5.4.8", UniversalTagNumber.UTF8String, Encoding.UTF8.GetBytes("California"))],
+                [("2.5.4.7", UniversalTagNumber.UTF8String, Encoding.UTF8.GetBytes("Santa Clara"))],
+                [("2.5.4.11", UniversalTagNumber.UTF8String, Encoding.UTF8.GetBytes("Graphics Software Engineering And Release Signing Division"))],
+                [("2.5.4.3", UniversalTagNumber.UTF8String, Encoding.UTF8.GetBytes("Intel Corporation Graphics Driver Signing Certificate Authority"))],
+                [("2.5.4.10", UniversalTagNumber.UTF8String, Encoding.UTF8.GetBytes("Intel Corporation"))],
+            ]);
+        Assert.True(longFormValidIntel.Length >= 128, $"Expected long-form DER length >= 128, got {longFormValidIntel.Length}.");
+        Assert.Equal((byte)0x81, longFormValidIntel[1]);
+        // Non-O attribute carrying a canonical high-tag-number primitive value (context-specific tag 31: 0x9F 0x1F)
+        // alongside a valid O=Intel Corporation RDN.
+        byte[] nonOrgHighTagValid;
+        {
+            var writer = new AsnWriter(AsnEncodingRules.DER);
+            using (writer.PushSequence())
+            {
+                using (writer.PushSetOf())
+                using (writer.PushSequence())
+                {
+                    writer.WriteObjectIdentifier("2.5.4.13");
+                    writer.WriteEncodedValue([0x9F, 0x1F, 0x04, 0x74, 0x65, 0x73, 0x74]);
+                }
+                using (writer.PushSetOf())
+                using (writer.PushSequence())
+                {
+                    writer.WriteObjectIdentifier("2.5.4.10");
+                    writer.WriteCharacterString(UniversalTagNumber.UTF8String, "Intel Corporation");
+                }
+            }
+            nonOrgHighTagValid = writer.Encode();
+        }
 
         // Multi-valued RDN containing both CN and O alongside another O=Attacker RDN.
         byte[] multiValuedRdnDualO = BuildNameDer(
@@ -233,6 +268,23 @@ public sealed class InstallerComponentTests
         // Unsupported value tag (OCTET STRING) for OID 2.5.4.10.
         byte[] wrongTagOctetString = BuildSingleRdnDer("2.5.4.10", UniversalTagNumber.OctetString,
             Encoding.UTF8.GetBytes("Intel Corporation"));
+        // Constructed UTF8String tag (0x2C = 0x0C | 0x20) must be rejected by strict primitive tag matching.
+        byte[] constructedUtf8Org;
+        {
+            var writer = new AsnWriter(AsnEncodingRules.BER);
+            using (writer.PushSequence())
+            using (writer.PushSetOf())
+            using (writer.PushSequence())
+            {
+                writer.WriteObjectIdentifier("2.5.4.10");
+                byte[] innerUtf8 = EncodePrimitiveTlv((byte)UniversalTagNumber.UTF8String,
+                    Encoding.UTF8.GetBytes("Intel Corporation"));
+                writer.WriteEncodedValue(EncodePrimitiveTlv(0x2C, innerUtf8));
+            }
+            constructedUtf8Org = writer.Encode();
+        }
+        // Empty organizationName (O="") must be rejected.
+        byte[] emptyOrgValue = BuildSingleRdnDer("2.5.4.10", UniversalTagNumber.UTF8String, []);
         // Invalid UTF-8 bytes in UTF8String.
         byte[] invalidUtf8Org = BuildSingleRdnDer("2.5.4.10", UniversalTagNumber.UTF8String, [0xFF, 0xFE]);
         // Non-ASCII byte in PrintableString.
@@ -253,42 +305,51 @@ public sealed class InstallerComponentTests
         byte[] leadingZeroLength = [0x30, 0x82, 0x00, 0x80];
         // Empty RDN SET.
         byte[] emptyRdnSet = [0x30, 0x02, 0x31, 0x00];
-        // Extra trailing element inside AttributeTypeAndValue SEQUENCE.
-        byte[] extraAtvElement =
-        [
-            0x30, 0x1F,
-            0x31, 0x1D,
-            0x30, 0x1B,
-            0x06, 0x03, 0x55, 0x04, 0x0A,
-            0x0C, 0x11, .. Encoding.UTF8.GetBytes("Intel Corporation"),
-            0x05, 0x00,
-        ];
+        // Extra trailing element inside AttributeTypeAndValue SEQUENCE (OID + UTF8String + NULL).
+        // Constructed via AsnWriter so DER lengths (0x1E / 0x1C / 0x1A) are exact and hit the ATV extra-element check.
+        byte[] extraAtvElement;
+        {
+            var writer = new AsnWriter(AsnEncodingRules.DER);
+            using (writer.PushSequence())
+            using (writer.PushSetOf())
+            using (writer.PushSequence())
+            {
+                writer.WriteObjectIdentifier("2.5.4.10");
+                writer.WriteCharacterString(UniversalTagNumber.UTF8String, "Intel Corporation");
+                writer.WriteNull();
+            }
+            extraAtvElement = writer.Encode();
+        }
 
         var payload = new object[]
         {
-            new { name = "utf8-valid", provider = "xess", dll = "libxess.dll", subject = "O=Intel Corporation", rawBase64 = Convert.ToBase64String(validIntelUtf8), expectPass = true },
-            new { name = "printable-valid", provider = "xess", dll = "libxess.dll", subject = "O=Intel Corporation", rawBase64 = Convert.ToBase64String(validIntelPrintable), expectPass = true },
-            new { name = "ia5-valid", provider = "xess", dll = "libxess.dll", subject = "O=Intel Corporation", rawBase64 = Convert.ToBase64String(validIntelIa5), expectPass = true },
-            new { name = "teletex-valid", provider = "xess", dll = "libxess.dll", subject = "O=Intel Corporation", rawBase64 = Convert.ToBase64String(validIntelTeletex), expectPass = true },
-            new { name = "bmp-valid", provider = "xess", dll = "libxess.dll", subject = "O=Intel Corporation", rawBase64 = Convert.ToBase64String(validIntelBmp), expectPass = true },
-            new { name = "universal-valid", provider = "xess", dll = "libxess.dll", subject = "O=Intel Corporation", rawBase64 = Convert.ToBase64String(validIntelUniversal), expectPass = true },
-            new { name = "multivalued-rdn-dual-o", provider = "xess", dll = "libxess.dll", subject = "CN=Fake+O=Intel Corporation, O=Attacker", rawBase64 = Convert.ToBase64String(multiValuedRdnDualO), expectPass = false },
-            new { name = "single-set-two-o", provider = "xess", dll = "libxess.dll", subject = "O=Intel Corporation+O=Attacker", rawBase64 = Convert.ToBase64String(singleSetTwoO), expectPass = false },
-            new { name = "raw-der-spoof-in-cn", provider = "xess", dll = "libxess.dll", subject = "CN=<raw-der>, O=Attacker", rawBase64 = Convert.ToBase64String(rawDerSpoofInCn), expectPass = false },
-            new { name = "sub-oid-spoof", provider = "xess", dll = "libxess.dll", subject = "2.5.4.10.1=Intel Corporation", rawBase64 = Convert.ToBase64String(subOidSpoof), expectPass = false },
-            new { name = "wrong-tag-octet-string", provider = "xess", dll = "libxess.dll", subject = "O=<octet>", rawBase64 = Convert.ToBase64String(wrongTagOctetString), expectPass = false },
-            new { name = "invalid-utf8-org", provider = "xess", dll = "libxess.dll", subject = "O=<bad-utf8>", rawBase64 = Convert.ToBase64String(invalidUtf8Org), expectPass = false },
-            new { name = "non-ascii-printable-org", provider = "xess", dll = "libxess.dll", subject = "O=<bad-printable>", rawBase64 = Convert.ToBase64String(nonAsciiPrintableOrg), expectPass = false },
-            new { name = "odd-bmp-org", provider = "xess", dll = "libxess.dll", subject = "O=<odd-bmp>", rawBase64 = Convert.ToBase64String(oddBmpOrg), expectPass = false },
-            new { name = "unaligned-universal-org", provider = "xess", dll = "libxess.dll", subject = "O=<bad-utf32>", rawBase64 = Convert.ToBase64String(unalignedUniversalOrg), expectPass = false },
-            new { name = "trailing-garbage", provider = "xess", dll = "libxess.dll", subject = "O=Intel Corporation", rawBase64 = Convert.ToBase64String(trailingGarbage), expectPass = false },
-            new { name = "truncated-der", provider = "xess", dll = "libxess.dll", subject = "O=Intel Corporation", rawBase64 = Convert.ToBase64String(truncatedDer), expectPass = false },
-            new { name = "indefinite-length", provider = "xess", dll = "libxess.dll", subject = "<indefinite>", rawBase64 = Convert.ToBase64String(indefiniteLength), expectPass = false },
-            new { name = "non-minimal-length", provider = "xess", dll = "libxess.dll", subject = "<non-minimal>", rawBase64 = Convert.ToBase64String(nonMinimalLength), expectPass = false },
-            new { name = "leading-zero-length", provider = "xess", dll = "libxess.dll", subject = "<leading-zero>", rawBase64 = Convert.ToBase64String(leadingZeroLength), expectPass = false },
-            new { name = "empty-rdn-set", provider = "xess", dll = "libxess.dll", subject = "<empty-set>", rawBase64 = Convert.ToBase64String(emptyRdnSet), expectPass = false },
-            new { name = "extra-atv-element", provider = "xess", dll = "libxess.dll", subject = "O=Intel Corporation", rawBase64 = Convert.ToBase64String(extraAtvElement), expectPass = false },
-            new { name = "empty-raw-data", provider = "xess", dll = "libxess.dll", subject = "O=Intel Corporation", rawBase64 = string.Empty, expectPass = false },
+            new { name = "utf8-valid", provider = "xess", dll = "libxess.dll", subject = "O=Intel Corporation", rawBase64 = Convert.ToBase64String(validIntelUtf8), expectPass = true, expectedErrorPattern = string.Empty },
+            new { name = "printable-valid", provider = "xess", dll = "libxess.dll", subject = "O=Intel Corporation", rawBase64 = Convert.ToBase64String(validIntelPrintable), expectPass = true, expectedErrorPattern = string.Empty },
+            new { name = "ia5-valid", provider = "xess", dll = "libxess.dll", subject = "O=Intel Corporation", rawBase64 = Convert.ToBase64String(validIntelIa5), expectPass = true, expectedErrorPattern = string.Empty },
+            new { name = "teletex-valid", provider = "xess", dll = "libxess.dll", subject = "O=Intel Corporation", rawBase64 = Convert.ToBase64String(validIntelTeletex), expectPass = true, expectedErrorPattern = string.Empty },
+            new { name = "bmp-valid", provider = "xess", dll = "libxess.dll", subject = "O=Intel Corporation", rawBase64 = Convert.ToBase64String(validIntelBmp), expectPass = true, expectedErrorPattern = string.Empty },
+            new { name = "universal-valid", provider = "xess", dll = "libxess.dll", subject = "O=Intel Corporation", rawBase64 = Convert.ToBase64String(validIntelUniversal), expectPass = true, expectedErrorPattern = string.Empty },
+            new { name = "long-form-der-valid", provider = "xess", dll = "libxess.dll", subject = "O=Intel Corporation (long-form)", rawBase64 = Convert.ToBase64String(longFormValidIntel), expectPass = true, expectedErrorPattern = string.Empty },
+            new { name = "non-org-high-tag-valid", provider = "xess", dll = "libxess.dll", subject = "O=Intel Corporation (high-tag)", rawBase64 = Convert.ToBase64String(nonOrgHighTagValid), expectPass = true, expectedErrorPattern = string.Empty },
+            new { name = "multivalued-rdn-dual-o", provider = "xess", dll = "libxess.dll", subject = "CN=Fake+O=Intel Corporation, O=Attacker", rawBase64 = Convert.ToBase64String(multiValuedRdnDualO), expectPass = false, expectedErrorPattern = @"提取组织 Intel Corporation \| Attacker）" },
+            new { name = "single-set-two-o", provider = "xess", dll = "libxess.dll", subject = "O=Intel Corporation+O=Attacker", rawBase64 = Convert.ToBase64String(singleSetTwoO), expectPass = false, expectedErrorPattern = @"提取组织 Attacker \| Intel Corporation）" },
+            new { name = "raw-der-spoof-in-cn", provider = "xess", dll = "libxess.dll", subject = "CN=<raw-der>, O=Attacker", rawBase64 = Convert.ToBase64String(rawDerSpoofInCn), expectPass = false, expectedErrorPattern = "提取组织 Attacker）" },
+            new { name = "sub-oid-spoof", provider = "xess", dll = "libxess.dll", subject = "2.5.4.10.1=Intel Corporation", rawBase64 = Convert.ToBase64String(subOidSpoof), expectPass = false, expectedErrorPattern = "提取组织 <none>）" },
+            new { name = "wrong-tag-octet-string", provider = "xess", dll = "libxess.dll", subject = "O=<octet>", rawBase64 = Convert.ToBase64String(wrongTagOctetString), expectPass = false, expectedErrorPattern = @"DER 解析失败：ASN\.1 DER organizationName 不支持的 DirectoryString 标签：0x04）" },
+            new { name = "constructed-utf8-org", provider = "xess", dll = "libxess.dll", subject = "O=<constructed-utf8>", rawBase64 = Convert.ToBase64String(constructedUtf8Org), expectPass = false, expectedErrorPattern = @"DER 解析失败：ASN\.1 DER organizationName 不支持的 DirectoryString 标签：0x2C）" },
+            new { name = "empty-org-value", provider = "xess", dll = "libxess.dll", subject = "O=", rawBase64 = Convert.ToBase64String(emptyOrgValue), expectPass = false, expectedErrorPattern = "提取组织 ）" },
+            new { name = "invalid-utf8-org", provider = "xess", dll = "libxess.dll", subject = "O=<bad-utf8>", rawBase64 = Convert.ToBase64String(invalidUtf8Org), expectPass = false, expectedErrorPattern = @"DER 解析失败：.*\[FF\]" },
+            new { name = "non-ascii-printable-org", provider = "xess", dll = "libxess.dll", subject = "O=<bad-printable>", rawBase64 = Convert.ToBase64String(nonAsciiPrintableOrg), expectPass = false, expectedErrorPattern = @"DER 解析失败：.*\[80\]" },
+            new { name = "odd-bmp-org", provider = "xess", dll = "libxess.dll", subject = "O=<odd-bmp>", rawBase64 = Convert.ToBase64String(oddBmpOrg), expectPass = false, expectedErrorPattern = @"DER 解析失败：ASN\.1 DER BMPString 字节长度必须为偶数）" },
+            new { name = "unaligned-universal-org", provider = "xess", dll = "libxess.dll", subject = "O=<bad-utf32>", rawBase64 = Convert.ToBase64String(unalignedUniversalOrg), expectPass = false, expectedErrorPattern = @"DER 解析失败：ASN\.1 DER UniversalString 字节长度必须为 4 的倍数）" },
+            new { name = "trailing-garbage", provider = "xess", dll = "libxess.dll", subject = "O=Intel Corporation", rawBase64 = Convert.ToBase64String(trailingGarbage), expectPass = false, expectedErrorPattern = @"DER 解析失败：ASN\.1 DER SubjectName 根元素不是完整的 SEQUENCE）" },
+            new { name = "truncated-der", provider = "xess", dll = "libxess.dll", subject = "O=Intel Corporation", rawBase64 = Convert.ToBase64String(truncatedDer), expectPass = false, expectedErrorPattern = @"DER 解析失败：ASN\.1 DER 内容长度越界" },
+            new { name = "indefinite-length", provider = "xess", dll = "libxess.dll", subject = "<indefinite>", rawBase64 = Convert.ToBase64String(indefiniteLength), expectPass = false, expectedErrorPattern = @"DER 解析失败：ASN\.1 DER 长度编码无效：0x80）" },
+            new { name = "non-minimal-length", provider = "xess", dll = "libxess.dll", subject = "<non-minimal>", rawBase64 = Convert.ToBase64String(nonMinimalLength), expectPass = false, expectedErrorPattern = @"DER 解析失败：ASN\.1 DER 长格式长度非规范或溢出：2）" },
+            new { name = "leading-zero-length", provider = "xess", dll = "libxess.dll", subject = "<leading-zero>", rawBase64 = Convert.ToBase64String(leadingZeroLength), expectPass = false, expectedErrorPattern = @"DER 解析失败：ASN\.1 DER 长格式长度包含非规范前导零）" },
+            new { name = "empty-rdn-set", provider = "xess", dll = "libxess.dll", subject = "<empty-set>", rawBase64 = Convert.ToBase64String(emptyRdnSet), expectPass = false, expectedErrorPattern = @"DER 解析失败：ASN\.1 DER RDN 不是非空 SET）" },
+            new { name = "extra-atv-element", provider = "xess", dll = "libxess.dll", subject = "O=Intel Corporation", rawBase64 = Convert.ToBase64String(extraAtvElement), expectPass = false, expectedErrorPattern = @"DER 解析失败：ASN\.1 DER AttributeTypeAndValue 包含多余元素）" },
+            new { name = "empty-raw-data", provider = "xess", dll = "libxess.dll", subject = "O=Intel Corporation", rawBase64 = string.Empty, expectPass = false, expectedErrorPattern = "提取组织 <none>）" },
         };
 
         RunUpscalerSignatureCases(payload);
@@ -430,6 +491,10 @@ public sealed class InstallerComponentTests
                     if ($null -eq $failure) {
                         throw "Expected REJECT for '$($case.name)' ($($case.subject)), but signature was accepted."
                     }
+                    $expectedPattern = if ($null -ne $case.PSObject.Properties['expectedErrorPattern']) { [string]$case.expectedErrorPattern } else { '' }
+                    if (-not [string]::IsNullOrEmpty($expectedPattern) -and $failure -notmatch $expectedPattern) {
+                        throw "Expected REJECT for '$($case.name)' matching '$expectedPattern', got error: $failure"
+                    }
                 }
             }
             """, ("MDA_TEST_SIGNER_CASES", json));
@@ -441,6 +506,9 @@ public sealed class InstallerComponentTests
         const string prelude = """
             $ErrorActionPreference = 'Stop'
             Set-StrictMode -Version Latest
+            $utf8NoBom = [System.Text.UTF8Encoding]::new($false)
+            $OutputEncoding = $utf8NoBom
+            try { [Console]::OutputEncoding = $utf8NoBom } catch { }
             $scripts = Join-Path $env:MDA_TEST_REPO 'scripts'
             $shared = Join-Path $scripts 'installer-components.ps1'
             if (Test-Path -LiteralPath $shared) { . $shared }
@@ -461,6 +529,7 @@ public sealed class InstallerComponentTests
         var start = new ProcessStartInfo("powershell")
         {
             UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true,
+            StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8,
             CreateNoWindow = true, WorkingDirectory = root,
         };
         start.Environment.Remove("PSModulePath");
