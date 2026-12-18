@@ -21,8 +21,7 @@ public sealed partial class SharedRigidPlaybackTests
     [InlineData(true)]
     public void CurrentMaterialCaptureDoesNotCompleteVisualOrPhysicalPreviewLeaves(bool physicalLeaf)
     {
-        AppContext.SetSwitch(PhysicalPreviewSwitch, true);
-        try
+        WithPhysicalPreview(() =>
         {
             var model = MaterialDemandModel(); var rest = SharedPhysicsFixture.Rest(model); var layout = new SceneCompositionEditor();
             var driver = layout.Add("driver", "material-driver.pmx", ModelRole.Character, rest);
@@ -73,15 +72,13 @@ public sealed partial class SharedRigidPlaybackTests
             Assert.Equal(boundaries, backend.Boundaries); Assert.Equal(impulses, backend.Impulses);
 
             SceneProjectSession Create(Factory factory) => new(layout, new(), motions, factory.Provider(), settings, cancellationToken: Token);
-        }
-        finally { AppContext.SetSwitch(PhysicalPreviewSwitch, false); }
+        });
     }
 
     [Fact]
     public void CurrentMaterialCaptureRejectsCancelledFaultedAndMismatchedDeferredBoundaries()
     {
-        AppContext.SetSwitch(PhysicalPreviewSwitch, true);
-        try
+        WithPhysicalPreview(() =>
         {
             var model = MaterialDemandModel(); var layout = new SceneCompositionEditor();
             var actor = layout.Add("physical", "material-fault.pmx", ModelRole.Character, SharedPhysicsFixture.Rest(model));
@@ -105,8 +102,7 @@ public sealed partial class SharedRigidPlaybackTests
             Assert.Throws<InvalidOperationException>(() => CaptureCurrentMaterialInputs(animation, actor.Id));
             backend.BeforeStep = null; project.Seek(0, Token);
             Assert.Equal(old.Materials, CaptureCurrentMaterialInputs(PreviewAnimation(project), actor.Id).Materials);
-        }
-        finally { AppContext.SetSwitch(PhysicalPreviewSwitch, false); }
+        });
     }
 
     private static Dictionary<Guid, double> PendingPreviewLeaves(SceneAnimationSession animation)

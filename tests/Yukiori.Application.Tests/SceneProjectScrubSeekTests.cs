@@ -14,6 +14,7 @@ using Xunit;
 
 namespace Yukiori.Application.Tests;
 
+[Collection("PreviewAppContextSwitches")]
 public sealed class SceneProjectScrubSeekTests : IDisposable
 {
     private static CancellationToken Token => TestContext.Current.CancellationToken;
