@@ -50,13 +50,16 @@ internal sealed partial class EditorStartupApplication
     private readonly EditorStartupConfiguration? configuration;
     private readonly TimeProvider clock;
     private readonly EditorStartupMetricsRecorder metrics;
+    private readonly TaskCompletionSource lifetimeExitedSignal = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private EditorWindow? editor;
     private EditorWindow? observedEditor;
     private EditorViewportHost? observedViewport;
     private EditorShellViewModel? workspace;
-    private bool workspaceAttached, completed, closed, lifetimeExited;
-    private int metricsExported;
+    private bool workspaceAttached, completed, closed;
+    private volatile bool lifetimeExited;
+    private int metricsExported, shutdownScheduled, shutdownInvoked;
     private volatile Task metricsExportTask = Task.CompletedTask;
+    private volatile Task shutdownTask = Task.CompletedTask;
 
     private EditorStartupApplication(IEditorStartupLifetime desktop, EditorStartupConfiguration? configuration = null)
     {
@@ -82,6 +85,7 @@ internal sealed partial class EditorStartupApplication
         desktop.MainWindow = startup;
     }
 
+    internal static readonly TimeSpan DefaultMetricsExportShutdownTimeout = TimeSpan.FromSeconds(2);
     internal static EditorStartupApplication? Current { get; private set; }
     internal EditorStartupPhase Phase { get; private set; } = EditorStartupPhase.WaitingForStartupFrame;
     internal Exception? LastError { get; private set; }
@@ -89,7 +93,9 @@ internal sealed partial class EditorStartupApplication
     internal EditorWindow? EditorWindow => editor;
     internal EditorStartupMetricsSnapshot Metrics => metrics.Snapshot();
     internal Task MetricsExportTask => metricsExportTask;
+    internal Task ShutdownCoordinationTask => shutdownTask;
     internal Func<string, EditorStartupMetricsSnapshot, bool>? MetricsWriterForTesting { get; set; }
+    internal TimeSpan MetricsExportShutdownTimeoutForTesting { get; set; } = DefaultMetricsExportShutdownTimeout;
     internal event EventHandler? Changed;
 
     internal static void Start(IClassicDesktopStyleApplicationLifetime desktop, EditorStartupConfiguration? configuration = null) =>
@@ -333,13 +339,65 @@ internal sealed partial class EditorStartupApplication
         catch (Exception error) { LastError ??= error; }
         finally
         {
-            // If a platform shutdown is already closing windows, Exit runs before this
-            // queued callback. Avoid recursively shutting down an exiting lifetime.
-            Dispatcher.UIThread.Post(() =>
-            {
-                if (!lifetimeExited) desktop.Shutdown(LastError is null ? 0 : 1);
-            }, DispatcherPriority.Background);
+            ScheduleShutdownAfterMetricsExport();
         }
+    }
+
+    private void ScheduleShutdownAfterMetricsExport()
+    {
+        if (lifetimeExited) return;
+        if (Interlocked.Exchange(ref shutdownScheduled, 1) != 0) return;
+
+        var exportTask = metricsExportTask;
+        var timeout = MetricsExportShutdownTimeoutForTesting;
+        if (exportTask.IsCompleted || timeout <= TimeSpan.Zero)
+        {
+            PostShutdown();
+            return;
+        }
+
+        shutdownTask = WaitForMetricsExportThenShutdownAsync(exportTask, timeout);
+    }
+
+    private async Task WaitForMetricsExportThenShutdownAsync(Task exportTask, TimeSpan timeout)
+    {
+        using var timeoutCts = new CancellationTokenSource();
+        try
+        {
+            var delayTask = Task.Delay(timeout, timeoutCts.Token);
+            var completedTask = await Task.WhenAny(exportTask, lifetimeExitedSignal.Task, delayTask).ConfigureAwait(false);
+            if (completedTask.IsFaulted) _ = completedTask.Exception;
+        }
+        catch (Exception error)
+        {
+            Trace.TraceWarning("MDA startup shutdown wait skipped: {0}", error.GetType().Name);
+        }
+        finally
+        {
+            timeoutCts.Cancel();
+        }
+
+        if (lifetimeExited) return;
+        try
+        {
+            PostShutdown();
+        }
+        catch (Exception error)
+        {
+            Trace.TraceWarning("MDA startup shutdown dispatch skipped: {0}", error.GetType().Name);
+        }
+    }
+
+    private void PostShutdown()
+    {
+        // If a platform shutdown is already closing windows, Exit runs before this
+        // queued callback. Avoid recursively shutting down an exiting lifetime.
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (lifetimeExited) return;
+            if (Interlocked.Exchange(ref shutdownInvoked, 1) != 0) return;
+            desktop.Shutdown(LastError is null ? 0 : 1);
+        }, DispatcherPriority.Background);
     }
 
     private void ClosePreparedEditor()
@@ -358,6 +416,7 @@ internal sealed partial class EditorStartupApplication
     private void OnLifetimeExit(object? sender, ControlledApplicationLifetimeExitEventArgs args)
     {
         lifetimeExited = true;
+        lifetimeExitedSignal.TrySetResult();
         cancellation.Cancel();
         desktop.Exit -= OnLifetimeExit;
         startup.Opened -= OnStartupOpened;

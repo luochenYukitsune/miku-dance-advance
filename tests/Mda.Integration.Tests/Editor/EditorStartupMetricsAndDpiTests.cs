@@ -946,6 +946,20 @@ public sealed class EditorStartupMetricsAndDpiTests : IAsyncDisposable
 
                 EditorStartupApplication.Start(desktop, configuration);
                 app = EditorStartupApplication.Current!;
+                Assert.Equal(EditorStartupApplication.DefaultMetricsExportShutdownTimeout, app.MetricsExportShutdownTimeoutForTesting);
+                app.MetricsExportShutdownTimeoutForTesting = PumpTimeout;
+                bool shutdownOnUiThread = false;
+                bool exportCompletedAtShutdown = false;
+                bool metricsFileExistedAtShutdown = false;
+                string? metricsJsonAtShutdown = null;
+                desktop.OnShutdown = _ =>
+                {
+                    shutdownOnUiThread = Dispatcher.UIThread.CheckAccess();
+                    exportCompletedAtShutdown = app.MetricsExportTask.IsCompletedSuccessfully;
+                    metricsFileExistedAtShutdown = File.Exists(metricsPath);
+                    if (metricsFileExistedAtShutdown)
+                        metricsJsonAtShutdown = File.ReadAllText(metricsPath);
+                };
                 app.MetricsWriterForTesting = (destination, snapshot) =>
                 {
                     Interlocked.Increment(ref writeCallCount);
@@ -981,22 +995,45 @@ public sealed class EditorStartupMetricsAndDpiTests : IAsyncDisposable
                 {
                     Assert.Same(app.EditorWindow, desktop.MainWindow);
                     Assert.False(app.StartupWindow.IsVisible);
+                    Assert.Equal(0, desktop.ShutdownCount);
                 }
                 else if (expectedPhase == EditorStartupPhase.Failed)
                 {
                     Assert.True(app.StartupWindow.FindControl<StackPanel>("FailureContent")!.IsVisible);
-                    // Closing the failure dialog afterward must remain idempotent and never export twice.
+                    // Closing the failure dialog while export is still running must stay responsive,
+                    // never export twice, and defer shutdown until the in-flight export completes.
                     app.StartupWindow.Close();
                     Dispatcher.UIThread.RunJobs();
+                    bool uiResponsiveAfterFailureClose = false;
+                    await Dispatcher.UIThread.InvokeAsync(() => uiResponsiveAfterFailureClose = true);
+                    Assert.True(uiResponsiveAfterFailureClose);
+                    Assert.Equal(0, desktop.ShutdownCount);
                 }
                 else
                 {
                     Assert.False(app.StartupWindow.IsVisible);
-                    await PumpUntilAsync(() => desktop.ShutdownCount == 1, app.StartupWindow);
+                    Dispatcher.UIThread.RunJobs();
+                    bool uiResponsiveAfterCancel = false;
+                    await Dispatcher.UIThread.InvokeAsync(() => uiResponsiveAfterCancel = true);
+                    Assert.True(uiResponsiveAfterCancel);
+                    Assert.Equal(0, desktop.ShutdownCount);
                 }
 
                 allowWriteFinish.TrySetResult();
                 await app.MetricsExportTask.WaitAsync(PumpTimeout, Token);
+                if (expectedPhase != EditorStartupPhase.Ready)
+                {
+                    await PumpUntilAsync(() => desktop.ShutdownCount == 1, app.StartupWindow);
+                    await app.ShutdownCoordinationTask.WaitAsync(PumpTimeout, Token);
+                    Assert.Equal(1, desktop.ShutdownCount);
+                    Assert.Equal(expectedPhase == EditorStartupPhase.Failed ? 1 : 0, desktop.LastExitCode);
+                    Assert.True(shutdownOnUiThread);
+                    Assert.True(exportCompletedAtShutdown);
+                    Assert.True(metricsFileExistedAtShutdown);
+                    Assert.NotNull(metricsJsonAtShutdown);
+                    using var docAtShutdown = AssertSanitizedDiagnosticJson(metricsJsonAtShutdown!, tempRoot);
+                    Assert.Equal(terminalPhaseName, docAtShutdown.RootElement.GetProperty("finalPhase").GetString());
+                }
 
                 Assert.Equal(TaskStatus.RanToCompletion, app.MetricsExportTask.Status);
                 Assert.Equal(1, Volatile.Read(ref writeCallCount));
@@ -1012,7 +1049,11 @@ public sealed class EditorStartupMetricsAndDpiTests : IAsyncDisposable
             finally
             {
                 allowWriteFinish.TrySetResult();
-                if (app is not null) await app.MetricsExportTask.WaitAsync(PumpTimeout, Token);
+                if (app is not null)
+                {
+                    await app.MetricsExportTask.WaitAsync(PumpTimeout, Token);
+                    await app.ShutdownCoordinationTask.WaitAsync(PumpTimeout, Token);
+                }
                 CleanupStartup(app, desktop);
                 DeleteTempDirectory(tempRoot);
             }
@@ -1101,6 +1142,216 @@ public sealed class EditorStartupMetricsAndDpiTests : IAsyncDisposable
             {
                 if (app is not null) await app.MetricsExportTask.WaitAsync(PumpTimeout, Token);
                 TaskScheduler.UnobservedTaskException -= OnUnobserved;
+                CleanupStartup(app, desktop);
+                DeleteTempDirectory(tempRoot);
+            }
+        }, Token);
+
+    [Theory]
+    [InlineData("Cancelled")]
+    [InlineData("Failed")]
+    public async Task SlowMetricsExportHitsBoundedTimeoutAndShutsDownWithoutBlockingUi(string terminalPhaseName) =>
+        await session.Dispatch(async () =>
+        {
+            Assert.InRange(
+                EditorStartupApplication.DefaultMetricsExportShutdownTimeout,
+                TimeSpan.FromMilliseconds(250),
+                TimeSpan.FromSeconds(5));
+
+            var expectedPhase = Enum.Parse<EditorStartupPhase>(terminalPhaseName);
+            string tempRoot = CreateTempDirectory($"slow-export-timeout-{terminalPhaseName.ToLowerInvariant()}");
+            string metricsPath = Path.Combine(tempRoot, "slow-metrics.json");
+            var clock = new StartupFrameClock();
+            var desktop = new TestDesktopLifetime();
+            var viewportGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var writerStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var allowWriteFinish = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            int writeCallCount = 0;
+            bool shutdownOnUiThread = false;
+            var unobservedErrors = new List<Exception>();
+            void OnUnobserved(object? sender, UnobservedTaskExceptionEventArgs args)
+            {
+                lock (unobservedErrors) unobservedErrors.Add(args.Exception);
+                args.SetObserved();
+            }
+
+            TaskScheduler.UnobservedTaskException += OnUnobserved;
+            EditorStartupApplication? app = null;
+            try
+            {
+                var preferences = new EditorPreferences
+                {
+                    Language = "zh-CN",
+                    ThemeIndex = 0,
+                    AutoCheckUpdates = false,
+                    RecoveryDirectory = Path.Combine(tempRoot, "recovery")
+                };
+                var configuration = new EditorStartupConfiguration(preferences, Path.Combine(tempRoot, "cache"))
+                {
+                    Clock = clock,
+                    MetricsOutputPath = metricsPath,
+                    PrepareEditorForHost = preparedEditor =>
+                        preparedEditor.FindControl<EditorViewportHost>("SceneViewport")!.IsSuspended = true,
+                    ViewportPresentationAwaiter = async (_, _, cancellationToken) =>
+                    {
+                        await viewportGate.Task.WaitAsync(cancellationToken);
+                        if (expectedPhase == EditorStartupPhase.Failed)
+                            throw new InvalidOperationException("Simulated viewport failure for slow export timeout test.");
+                    }
+                };
+
+                EditorStartupApplication.Start(desktop, configuration);
+                app = EditorStartupApplication.Current!;
+                app.MetricsExportShutdownTimeoutForTesting = TimeSpan.FromMilliseconds(100);
+                desktop.OnShutdown = _ => shutdownOnUiThread = Dispatcher.UIThread.CheckAccess();
+                app.MetricsWriterForTesting = (destination, snapshot) =>
+                {
+                    Interlocked.Increment(ref writeCallCount);
+                    writerStarted.TrySetResult();
+                    Assert.True(allowWriteFinish.Task.Wait(PumpTimeout), "Timed out waiting to release blocked slow writer.");
+                    return EditorStartupMetricsRecorder.TryWriteDiagnosticJson(destination, snapshot);
+                };
+
+                app.StartupWindow.Show();
+                clock.Milliseconds = 60;
+                PumpFrames(app.StartupWindow);
+
+                await PumpUntilAsync(() => app.Phase == EditorStartupPhase.InitializingViewport, app.StartupWindow);
+                clock.Milliseconds = 240;
+
+                if (expectedPhase == EditorStartupPhase.Cancelled)
+                {
+                    app.StartupWindow.KeyPress(Key.Escape, RawInputModifiers.None, PhysicalKey.None, null);
+                    await PumpUntilAsync(() => app.Phase == EditorStartupPhase.Cancelled, app.StartupWindow);
+                    await writerStarted.Task.WaitAsync(PumpTimeout, Token);
+                }
+                else
+                {
+                    viewportGate.TrySetResult();
+                    await PumpUntilAsync(() => app.Phase == EditorStartupPhase.Failed, app.StartupWindow);
+                    await writerStarted.Task.WaitAsync(PumpTimeout, Token);
+                    app.StartupWindow.Close();
+                    Dispatcher.UIThread.RunJobs();
+                }
+
+                // UI thread stays responsive and shutdown proceeds after the bounded timeout without waiting forever.
+                bool uiResponsive = false;
+                await Dispatcher.UIThread.InvokeAsync(() => uiResponsive = true);
+                Assert.True(uiResponsive);
+
+                await PumpUntilAsync(() => desktop.ShutdownCount == 1, app.StartupWindow);
+                await app.ShutdownCoordinationTask.WaitAsync(PumpTimeout, Token);
+
+                Assert.False(app.MetricsExportTask.IsCompleted);
+                Assert.Equal(1, desktop.ShutdownCount);
+                Assert.Equal(expectedPhase == EditorStartupPhase.Failed ? 1 : 0, desktop.LastExitCode);
+                Assert.True(shutdownOnUiThread);
+                Assert.Equal(TaskStatus.RanToCompletion, app.ShutdownCoordinationTask.Status);
+
+                // Completing the slow writer after timeout must never trigger a second shutdown or unobserved errors.
+                allowWriteFinish.TrySetResult();
+                await app.MetricsExportTask.WaitAsync(PumpTimeout, Token);
+                Dispatcher.UIThread.RunJobs();
+                Assert.Equal(1, desktop.ShutdownCount);
+                Assert.Equal(1, Volatile.Read(ref writeCallCount));
+
+                GC.Collect();
+                GC.WaitForPendingFinalizers();
+                GC.Collect();
+                lock (unobservedErrors) Assert.Empty(unobservedErrors);
+                return true;
+            }
+            finally
+            {
+                allowWriteFinish.TrySetResult();
+                if (app is not null)
+                {
+                    await app.MetricsExportTask.WaitAsync(PumpTimeout, Token);
+                    await app.ShutdownCoordinationTask.WaitAsync(PumpTimeout, Token);
+                }
+                TaskScheduler.UnobservedTaskException -= OnUnobserved;
+                CleanupStartup(app, desktop);
+                DeleteTempDirectory(tempRoot);
+            }
+        }, Token);
+
+    [Fact]
+    public async Task ExternalLifetimeExitCancelsPendingMetricsExportShutdownWaitWithoutDuplicateShutdown() =>
+        await session.Dispatch(async () =>
+        {
+            string tempRoot = CreateTempDirectory("external-exit-wait");
+            string metricsPath = Path.Combine(tempRoot, "external-exit.json");
+            var clock = new StartupFrameClock();
+            var desktop = new TestDesktopLifetime();
+            var viewportGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var writerStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var allowWriteFinish = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            int writeCallCount = 0;
+            EditorStartupApplication? app = null;
+
+            try
+            {
+                var preferences = new EditorPreferences
+                {
+                    Language = "zh-CN",
+                    ThemeIndex = 0,
+                    AutoCheckUpdates = false,
+                    RecoveryDirectory = Path.Combine(tempRoot, "recovery")
+                };
+                var configuration = new EditorStartupConfiguration(preferences, Path.Combine(tempRoot, "cache"))
+                {
+                    Clock = clock,
+                    MetricsOutputPath = metricsPath,
+                    PrepareEditorForHost = preparedEditor =>
+                        preparedEditor.FindControl<EditorViewportHost>("SceneViewport")!.IsSuspended = true,
+                    ViewportPresentationAwaiter = (_, _, cancellationToken) =>
+                        viewportGate.Task.WaitAsync(cancellationToken)
+                };
+
+                EditorStartupApplication.Start(desktop, configuration);
+                app = EditorStartupApplication.Current!;
+                app.MetricsExportShutdownTimeoutForTesting = PumpTimeout;
+                app.MetricsWriterForTesting = (destination, snapshot) =>
+                {
+                    Interlocked.Increment(ref writeCallCount);
+                    writerStarted.TrySetResult();
+                    Assert.True(allowWriteFinish.Task.Wait(PumpTimeout), "Timed out waiting to release blocked writer.");
+                    return EditorStartupMetricsRecorder.TryWriteDiagnosticJson(destination, snapshot);
+                };
+
+                app.StartupWindow.Show();
+                clock.Milliseconds = 50;
+                PumpFrames(app.StartupWindow);
+
+                await PumpUntilAsync(() => app.Phase == EditorStartupPhase.InitializingViewport, app.StartupWindow);
+                app.StartupWindow.KeyPress(Key.Escape, RawInputModifiers.None, PhysicalKey.None, null);
+                await PumpUntilAsync(() => app.Phase == EditorStartupPhase.Cancelled, app.StartupWindow);
+                await writerStarted.Task.WaitAsync(PumpTimeout, Token);
+
+                Assert.Equal(0, desktop.ShutdownCount);
+                Assert.False(app.ShutdownCoordinationTask.IsCompleted);
+
+                // Platform exit terminates the pending wait promptly and prevents a redundant Shutdown call.
+                desktop.RaiseExternalExit(0);
+                await app.ShutdownCoordinationTask.WaitAsync(TimeSpan.FromSeconds(2), Token);
+                Assert.Equal(TaskStatus.RanToCompletion, app.ShutdownCoordinationTask.Status);
+
+                allowWriteFinish.TrySetResult();
+                await app.MetricsExportTask.WaitAsync(PumpTimeout, Token);
+                Dispatcher.UIThread.RunJobs();
+
+                Assert.Equal(0, desktop.ShutdownCount);
+                Assert.Equal(1, Volatile.Read(ref writeCallCount));
+                return true;
+            }
+            finally
+            {
+                allowWriteFinish.TrySetResult();
+                if (app is not null)
+                {
+                    await app.MetricsExportTask.WaitAsync(PumpTimeout, Token);
+                    await app.ShutdownCoordinationTask.WaitAsync(PumpTimeout, Token);
+                }
                 CleanupStartup(app, desktop);
                 DeleteTempDirectory(tempRoot);
             }
@@ -1581,12 +1832,17 @@ public sealed class EditorStartupMetricsAndDpiTests : IAsyncDisposable
         public event EventHandler<ControlledApplicationLifetimeExitEventArgs>? Exit;
         internal int ShutdownCount { get; private set; }
         internal int LastExitCode { get; private set; }
+        internal Action<int>? OnShutdown { get; set; }
 
         public void Shutdown(int exitCode = 0)
         {
             ShutdownCount++;
             LastExitCode = exitCode;
+            OnShutdown?.Invoke(exitCode);
             Exit?.Invoke(this, new ControlledApplicationLifetimeExitEventArgs(exitCode));
         }
+
+        internal void RaiseExternalExit(int exitCode = 0) =>
+            Exit?.Invoke(this, new ControlledApplicationLifetimeExitEventArgs(exitCode));
     }
 }
