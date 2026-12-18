@@ -20,13 +20,14 @@ namespace Yukiori.Application;
 /// Dispose attempts every owner and rethrows the first close error.</remarks>
 public sealed partial class CharacterAnimationController : IDisposable
 {
-    private static IReadOnlyDictionary<int, float> EmptyMorphWeights => CharacterMorphPreparationCache.EmptyMorphWeights;
     private static readonly IReadOnlyDictionary<int, bool> EmptyIkOverrides = new Dictionary<int, bool>();
     private readonly PmxModel model;
     private readonly CharacterAnimator animator;
-    private readonly BoundMotion baseMotion;
     private readonly CharacterMorphPreparationCache morphPreparation;
+    private readonly CharacterMotionMixer motionMixer;
+    private readonly CharacterMarkerTracker markerTracker;
     private readonly CharacterDiagnosticsAggregator diagnostics;
+    private readonly CharacterFrozenAttachmentReprojector frozenReprojector;
     private readonly int[] defaultDrivenBoneIndices;
     /// <summary>Cleanup failures after replacement or disable never invalidate the new solver.</summary>
     public IReadOnlyList<string> CleanupDiagnostics => diagnostics.CleanupDiagnostics;
@@ -36,7 +37,6 @@ public sealed partial class CharacterAnimationController : IDisposable
     private CharacterSample? sampledPose;
     private bool disposed;
     private double? sampledFrame;
-    private (BoneMotionLayer Layer, float Weight)? boneLayer;
     // A completed display pose can include solver history, even when no full step ran.
     private bool sampledAtReset;
     private bool sampledIk=true;
@@ -49,27 +49,26 @@ public sealed partial class CharacterAnimationController : IDisposable
     internal bool HasOutsideParentTrack { get; set; }
     private bool NeedsAttachmentPose => HasOutsideParentTrack || outsideParents is not null;
     private FrozenAttachmentPose? attachmentPose;
-    private Matrix4x4[]? frozenBoneWorlds;
-    private IReadOnlyDictionary<int,Matrix4x4>? frozenOutsideParents;
     /// <summary>Worlds from the latest successful sample, including physics. Each snapshot remains stable.</summary>
     public IReadOnlyList<Matrix4x4> BoneWorldMatrices {get;private set;}=Array.Empty<Matrix4x4>();
     internal IReadOnlyDictionary<int, Matrix4x4>? OutsideParents => outsideParents;
+    internal bool HasAnyOutsideParents => outsideParents is { Count: > 0 };
     internal IReadOnlyDictionary<int, bool> EvaluateIkOverridesAt(double frame)
     {
         ObjectDisposedException.ThrowIf(disposed, this);
         ValidateFrame(frame);
         frame = Math.Min(frame, DurationFrames);
-        return IkAt(frame) ?? EmptyIkOverrides;
+        return motionMixer.IkAt(frame) ?? EmptyIkOverrides;
     }
     internal IReadOnlyDictionary<int, float> EvaluatedMorphWeights => morphPreparation.EvaluatedMorphWeights;
     internal double PreparedMorphsFrame => morphPreparation.PreparedFrame;
     public CharacterMorphChannels MorphChannels {get;private set;} = new(Array.Empty<PmxAdditionalUvVertex>(), Array.Empty<PmxMaterialTextureFactors>());
-    public uint DurationFrames => transition?.EndFrame ?? baseMotion.Duration;
+    public uint DurationFrames => motionMixer.DurationFrames;
     /// <summary>Latest successfully sampled model visibility. Hidden models continue animation and physics.</summary>
     public bool IsVisible {get;private set;}=true;
     public bool SupportsMorphs=>SupportedMorphCount>0;
     public int SupportedMorphCount {get;}
-    public int MatchedMorphTrackCount=>baseMotion.Morphs.MatchedTrackCount;
+    public int MatchedMorphTrackCount => motionMixer.MatchedMorphTrackCount;
     public IReadOnlyList<string> Diagnostics
         => diagnostics.GetDiagnostics(
             physics,
@@ -103,15 +102,16 @@ public sealed partial class CharacterAnimationController : IDisposable
         var rig=PmxCharacterRigAdapter.Convert(model,surface.Snapshot);
         morphPreparation = new CharacterMorphPreparationCache(model, surface, outline, MorphWeightsAt);
         SupportedMorphCount = morphPreparation.SupportedMorphCount;
-        (baseMotion, var clip) = BindMotion(motion, allowEmptyMotion);
-        IsVisible = baseMotion.Visibility.Evaluate(0);
+        (motionMixer, var clip) = CharacterMotionMixer.Create(model, motion, morphPreparation, allowEmptyMotion);
+        markerTracker = new CharacterMarkerTracker(motionMixer);
+        IsVisible = motionMixer.VisibleAt(0);
         animator = new(rig, clip);
+        frozenReprojector = new CharacterFrozenAttachmentReprojector(model, animator);
         var initialDiagnostics = new List<string>(motion.Diagnostics);
         initialDiagnostics.AddRange(animator.Diagnostics);
-        initialDiagnostics.AddRange(
-            baseMotion.Ik.Diagnostics.Where(d => !d.StartsWith("VMD model visibility is retained", StringComparison.Ordinal)));
+        motionMixer.AppendBaseIkDiagnostics(initialDiagnostics);
         morphPreparation.AppendInitialDiagnostics(initialDiagnostics);
-        initialDiagnostics.AddRange(baseMotion.Morphs.Diagnostics);
+        motionMixer.AppendBaseMorphDiagnostics(initialDiagnostics);
         if (model.Bones.Any(b => (b.Flags & (PmxBoneFlags.FixedAxis | PmxBoneFlags.LocalAxis)) != 0))
         {
             initialDiagnostics.Add("固定轴IK约束与局部轴编辑已实现；原函数单骨VMD／骨表情采样已验证这些标志不附加旋转约束或基底变换，IK／追加／物理等组合的完整原版一致性仍未全验。");
@@ -147,12 +147,6 @@ public sealed partial class CharacterAnimationController : IDisposable
         }
     }
 
-    private static void ValidateLayerWeight(float weight)
-    {
-        if (!float.IsFinite(weight) || weight < 0 || weight > 1)
-            throw new ArgumentOutOfRangeException(nameof(weight));
-    }
-
     /// <summary>Experimental. Sets one local bone layer for subsequent samples, resets and advances.</summary>
     /// <remarks>Use a finite weight in [0, 1]. Both motions use the base motion's clamped frame.
     /// Weight 1 takes matching override tracks directly. BoneMotionLayer.CreateAdditive instead
@@ -170,24 +164,157 @@ public sealed partial class CharacterAnimationController : IDisposable
     public void SetBoneLayer(BoneMotionLayer? layer, float weight = 1)
     {
         ObjectDisposedException.ThrowIf(disposed, this);
-        ValidateLayerWeight(weight);
-
-        (BoneMotionLayer Layer, float Weight)? next = null;
-        if (layer is not null && weight > 0 && (layer == boneLayer?.Layer || animator.HasMatchingTrack(layer)))
-            next = (layer, weight);
-        if (next == boneLayer) return;
-
-        if (next?.Layer != boneLayer?.Layer)
-            motionMarkers?.RemoveAll(m => m.Source == MotionMarkerSource.BoneLayer);
-        boneLayer = next;
-        InvalidateBoneInputs();
+        ApplyMotionMixUpdate(motionMixer.SetBoneLayer(layer, weight, animator));
     }
 
-    private void InvalidateBoneInputs()
+    /// <summary>Experimental. Schedules one full-body transition from the originally loaded motion.
+    /// All times are source frames. Pass null to return to the original motion.</summary>
+    /// <remarks>
+    /// At startFrame the incoming motion starts at targetStartFrame. The original keeps its own clock.
+    /// A targetStartFrame beyond the target's final frame is rejected without replacing the schedule.
+    /// Both hold their endpoints. The blend uses smoothstep over durationFrames, or cuts immediately for zero.
+    /// DurationFrames ends when both the blend and the remaining target motion have finished.
+    /// Missing base tracks fade to rest. The optional bone layer runs once on the resulting pose.
+    /// IK switches, visibility and morph roots reaching a Flip or impulse change sides at the midpoint.
+    /// Advance applies impulses only through the selected motion's last frame, even if its
+    /// final pose and displayed impulse commands are held longer.
+    /// Other morph roots blend before expansion. Diagnostics and MatchedMorphTrackCount describe the original binding.
+    /// Replacing the schedule does not freeze an interrupted blend or change the current display.
+    /// SampleAt seeks and resets physics. Advance keeps history and requires forward playback with rigid physics.
+    /// </remarks>
+    public void SetMotionTransition(VmdMotion? target, uint startFrame = 0, uint durationFrames = 0, uint targetStartFrame = 0)
     {
+        ObjectDisposedException.ThrowIf(disposed, this);
+        ApplyMotionMixUpdate(motionMixer.SetMotionTransition(target, startFrame, durationFrames, targetStartFrame));
+    }
+
+    /// <summary>Experimental. Fade from the current schedule's raw base at startFrame into a new motion.</summary>
+    /// <remarks>
+    /// The splice must lie within the current schedule, from its start through DurationFrames.
+    /// Pass the original motion with targetStartFrame zero to restart it. A zero duration cuts immediately.
+    /// Fractional splice times are allowed. DurationFrames rounds the new end up to a whole frame.
+    /// Only one splice is retained. Seeking earlier evaluates the original motion, not the retired schedule.
+    /// The held source preserves IK, visibility and base morphs but never replays impulses.
+    /// Layers and constraints still run at evaluation time. Configuration does not seek or step physics.
+    /// Use Advance to continue forward, or SampleAt to seek and reset physical history.
+    /// </remarks>
+    public void InterruptMotionTransition(VmdMotion target, double startFrame, uint durationFrames, uint targetStartFrame = 0)
+    {
+        ObjectDisposedException.ThrowIf(disposed, this);
+        ApplyMotionMixUpdate(
+            motionMixer.InterruptMotionTransition(
+                target,
+                startFrame,
+                durationFrames,
+                targetStartFrame,
+                animator,
+                outsideParentTrackWindows));
+    }
+
+    /// <summary>Experimental. Sets one independent layer of continuous VMD morph roots.</summary>
+    /// <remarks>
+    /// Pass null to clear. Otherwise supply an exact-name mask and a finite weight in [0, 1].
+    /// Only selected morph tracks are read, at the same clamped absolute frame as the bone layer.
+    /// Missing tracks pass through. Empty selections and zero weight clear the layer.
+    /// By default the layer overrides the blended base. A reference frame within the selected
+    /// tracks' duration instead adds the weighted difference from that frame, without clamping.
+    /// A root reaching a Flip or impulse is invalid even if it has no keys.
+    /// The layer runs before PMX expansion, respects enableMorphs and is never frozen at a splice.
+    /// Changing it does not seek, advance physics, change duration or replace the last display.
+    /// A missing base root starts at zero. Each call snapshots the selected keys.
+    /// </remarks>
+    /// <example>
+    /// <code>
+    /// actor.SetExpressionLayer(smile, ["smile"], .5f);
+    /// actor.SampleAt(2.25);
+    /// actor.SetExpressionLayer(null);
+    /// </code>
+    /// </example>
+    public void SetExpressionLayer(VmdMotion? motion, IEnumerable<string>? morphMask = null,
+        float weight = 1, double? referenceFrame = null)
+    {
+        ObjectDisposedException.ThrowIf(disposed, this);
+        ApplyMotionInvalidation(motionMixer.SetExpressionLayer(motion, morphMask, weight, referenceFrame));
+    }
+
+    /// <summary>Experimental. Sets absolute parent-space local rotations for one eye control
+    /// or two independent eye bones, returning diagnostics for missing names.</summary>
+    /// <remarks>
+    /// Names are exact. An unmatched bone receives no override. Use null, an empty map or zero
+    /// weight to clear. The finite weight in [0, 1] blends from the current raw bone animation,
+    /// including the bone layer. Translation is preserved. Two targets must not inherit rotation
+    /// from one another through the rig's parents or rotation grants.
+    /// Interactive overrides take precedence. Bone morphs, grants, IK and physics can change
+    /// the resulting directions. This does not solve for a world-space target.
+    /// Setting a layer neither advances physics nor replaces the last published display.
+    /// </remarks>
+    public IReadOnlyList<string> SetGazeLayer(IReadOnlyDictionary<string, Quaternion>? rotations, float weight = 1)
+    {
+        ObjectDisposedException.ThrowIf(disposed, this);
+        var (gazeDiagnostics, invalidation) = motionMixer.SetGazeLayer(rotations, weight, animator);
+        ApplyMotionInvalidation(invalidation);
+        return gazeDiagnostics;
+    }
+
+    /// <summary>Experimental. Replace the single actor's in-memory marker table. Null clears it.</summary>
+    /// <remarks>
+    /// Supply only the selected markers for each source, for example original footsteps and
+    /// bone-layer gestures. Ids are case sensitive. Ties retain input order.
+    /// A target skips markers at or before its entry phase and takes ownership at the midpoint.
+    /// Bind after configuring the sources. Replacing a transition retires its target markers.
+    /// Removing or replacing the bone layer retires its markers, including removal by zero weight.
+    /// Changing a positive weight on the same layer keeps them. No configuration change emits markers.
+    /// </remarks>
+    public void SetMotionMarkers(IEnumerable<MotionMarker>? markers)
+    {
+        ObjectDisposedException.ThrowIf(disposed, this);
+        markerTracker.SetMarkers(markers);
+    }
+
+    /// <summary>Experimental. Advance this actor and return only markers crossed by this successful call.
+    /// Read the resulting pose via CurrentSample.</summary>
+    /// <remarks>
+    /// The interval is (previous frame, frame], starting at zero. Source frames, not solver steps,
+    /// determine crossings. A stationary frame emits nothing. SampleAt, reset and ordinary Advance
+    /// move the cursor silently. Absolute seeks anchor at the clamped pose, continuous advances
+    /// retain the requested frame even past the end. Seek before wrapping. Advance to a command boundary
+    /// before changing sources. Frozen transition poses never emit markers.
+    /// </remarks>
+    public IReadOnlyList<MotionMarker> AdvanceWithMarkers(double frame, double elapsedSeconds,
+        bool enableIk = true, bool enableMorphs = true, bool applyImpulses = true)
+    {
+        double previous = markerTracker.CursorFrame;
+        Advance(frame, elapsedSeconds, enableIk, enableMorphs, applyImpulses);
+        return markerTracker.CollectCrossed(previous, Math.Min(frame, DurationFrames));
+    }
+
+    private void ApplyMotionMixUpdate(MotionMixUpdate update)
+    {
+        if (update.RetiredMarkerSource is { } retiredSource)
+        {
+            markerTracker.RetireSource(retiredSource);
+        }
+
+        ApplyMotionInvalidation(update.Invalidation);
+    }
+
+    private void ApplyMotionInvalidation(MotionMixInvalidation invalidation)
+    {
+        if (invalidation == MotionMixInvalidation.None)
+        {
+            return;
+        }
+
         sampledFrame = null;
         completedEnd = null;
+        if (invalidation == MotionMixInvalidation.MorphInputs)
+        {
+            morphPreparation.Invalidate();
+        }
     }
+
+    private IReadOnlyDictionary<int, float> MorphWeightsAt(double frame)
+        => motionMixer.MorphWeightsAt(frame);
 
     /// <summary>Samples an absolute integer frame. Use CurrentSample to read a paused pose.</summary>
     public (OriginalStyleScene Surface,OriginalOutlineData Outline) Sample(uint frame,bool enableIk=true,bool enableMorphs=true)
@@ -201,7 +328,7 @@ public sealed partial class CharacterAnimationController : IDisposable
         if(sampledFrame==frame&&sampledIk==enableIk&&sampledMorphs==enableMorphs
             && (!PhysicsEnabled || sampledAtReset && !PhysicsFaulted))
         {
-            markerFrame = frame;
+            markerTracker.SetCursor(frame);
             return sampled;
         }
         return ResetAt(frame,enableIk,enableMorphs);
@@ -236,7 +363,7 @@ public sealed partial class CharacterAnimationController : IDisposable
         StoreCompletedBones(frame,worlds);
         sampledFrame=null;sampledPose=null;sampledMorphsPreparation=null;
         sharedRigidBoneFrame=frame;
-        frozenBoneWorlds=null;frozenOutsideParents=null;frozenSoftVertices=null;
+        frozenReprojector.Clear();
     }
 
     // Only a full stateless pose with proven time-invariant bone input can move its
@@ -245,15 +372,15 @@ public sealed partial class CharacterAnimationController : IDisposable
     // ordinary evaluator, even if its latest values happen to compare equal.
     internal bool TryRetainCompleteRigidPlaybackPose(double frame,bool enableIk,bool enableMorphs)
     {
-        if(disposed||PhysicsEnabled||model.SoftBodies.Count!=0||boneLayer is not null||gazeLayer is not null||transition is not null||!baseMotion.InvariantBones||baseMotion.Ik.HasMatchedSwitches
+        if(disposed||PhysicsEnabled||model.SoftBodies.Count!=0||!motionMixer.HasInvariantBoneInputs
             ||outsideParentTrackWindows is {Count:>0}||sampledFrame is null||sampledPose is null||sharedRigidBoneFrame is not null
             ||sampledIk!=enableIk||sampledMorphs!=enableMorphs||BoneWorldMatrices.Count!=model.Bones.Count
-            ||frozenBoneWorlds is not null||frozenOutsideParents is not null||frozenSoftVertices is not null)return false;
+            ||frozenReprojector.HasAnyFrozenState)return false;
         ValidateFrame(frame);frame=Math.Min(frame,DurationFrames);
         var prepared=PrepareMorphs(frame,enableMorphs);
         if(!ReferenceEquals(sampledMorphsPreparation,prepared))return false;
         if(frame==DurationFrames && sampledFrame!=frame && NeedsAttachmentPose)return false;
-        sampledFrame=frame;IsVisible=VisibleAt(frame);RecordCompletion(frame);
+        sampledFrame=frame;IsVisible=motionMixer.VisibleAt(frame);RecordCompletion(frame);
         return true;
     }
     internal static bool OutsideParentsEqual(IReadOnlyDictionary<int,Matrix4x4>? left,IReadOnlyDictionary<int,Matrix4x4>? right)
@@ -278,7 +405,7 @@ public sealed partial class CharacterAnimationController : IDisposable
         ObjectDisposedException.ThrowIf(disposed,this);
         var copy=CopyOutsideParents(parents);
         if(OutsideParentsEqual(outsideParents,copy))return;
-        outsideParents=copy;attachmentPose=null;completedEnd=null;sampledFrame=null;frozenBoneWorlds=null;frozenOutsideParents=null;frozenSoftVertices=null;
+        outsideParents=copy;attachmentPose=null;completedEnd=null;sampledFrame=null;frozenReprojector.Clear();
     }
     internal bool SetOutsideParentTrackWindows(IReadOnlyDictionary<int,OutsideParentTrackWindow>? windows)
     {
@@ -289,7 +416,7 @@ public sealed partial class CharacterAnimationController : IDisposable
                 if(index<0||index>=model.Bones.Count)
                     throw new ArgumentException("Outside-parent track window subject is outside the model.",nameof(windows));
         if(TrackWindowsEqual(outsideParentTrackWindows,copy))return false;
-        outsideParentTrackWindows=copy;sampledFrame=null;frozenBoneWorlds=null;frozenOutsideParents=null;frozenSoftVertices=null;
+        outsideParentTrackWindows=copy;sampledFrame=null;frozenReprojector.Clear();
         return true;
     }
     private Dictionary<int,Matrix4x4>? CopyOutsideParents(IReadOnlyDictionary<int,Matrix4x4>? parents)
@@ -324,6 +451,42 @@ public sealed partial class CharacterAnimationController : IDisposable
         if(next.All(pair=>outsideParents[pair.Key]==pair.Value))return sampled;
         return RefreshFrozenPose(next);
     }
+
+    private (OriginalStyleScene Surface, OriginalOutlineData Outline) RefreshFrozenPose(Dictionary<int, Matrix4x4>? next, CharacterSample? replacement = null)
+    {
+        var anchor = frozenReprojector.ResolveAnchor(BoneWorldMatrices, outsideParents);
+        var worlds = replacement?.BoneWorldMatrices ?? frozenReprojector.FrozenWorlds(anchor, next, attachmentPose, DurationFrames);
+        var coupledDelta = frozenReprojector.CoupledFrozenDelta(CoupledSoftBodies, BoneWorldMatrices, worlds);
+        var prepared = PrepareMorphs(DurationFrames, sampledMorphs);
+        var pose = replacement ?? SkinFrozenWorlds(worlds, prepared.Pose);
+        var baseline = SoftBodiesEnabled ? frozenReprojector.ResolveSoftBaseline(sampled.Surface.Snapshot.Vertices) : null;
+        var vertices = baseline is not null
+            ? frozenReprojector.ReprojectFrozenSoftVertices(anchor.BoneWorlds, pose, baseline)
+            : pose.Deformation is not null && !SoftBodiesEnabled && CoupledSoftBodies is null
+                ? null
+                : pose.Vertices;
+        var collisionSurface = CoupledSoftBodies is { SupportsFrozenCollisionSurface: true } soft
+            ? soft.PrepareFrozenSurface(vertices!) : ((SceneVertex[] Vertices, Vector3[] Targets)?)null;
+        // Scene construction and all node maps must succeed before changing the borrowed solver history.
+        var scene = CreateScene(pose, prepared, vertices);
+        if (collisionSurface is { } surface) CoupledSoftBodies!.PublishFrozenSurface(surface);
+        else if (coupledDelta is { } delta && delta != Matrix4x4.Identity) CoupledSoftBodies!.Rebase(delta);
+        var result = StorePreparedScene(pose, DurationFrames, sampledIk, sampledMorphs, prepared, scene);
+        outsideParents = next;
+        // A new slot layout establishes a fresh palette and vertex baseline.
+        if (replacement is null)
+        {
+            frozenReprojector.CommitAnchor(anchor, baseline);
+        }
+        return result;
+    }
+
+    private CharacterSample SkinFrozenWorlds(Matrix4x4[] worlds, MorphPose? morphs)
+    {
+        var sample = animator.SkinWorldPose(worlds, morphs);
+        sample.Attachments = attachmentPose;
+        return sample;
+    }
     /// <summary>Transfers backend ownership. Prepare the physical pose before replacing a valid active timeline.</summary>
     public void EnablePhysics(ICharacterPhysicsBackend backend,uint frame,bool enableIk=true,bool enableMorphs=true)
         =>EnablePhysicsAt(backend,frame,enableIk,enableMorphs);
@@ -344,7 +507,7 @@ public sealed partial class CharacterAnimationController : IDisposable
             if(softBodies is not null)
             {
                 if(!softBodies.SupportsRigidProxyUpdates)throw new NotSupportedException("The active soft backend cannot atomically replace rigid proxy poses while preserving soft history.");
-                if(frozenBoneWorlds is not null || sampledFrame!=frame || sampledIk!=enableIk || sampledMorphs!=enableMorphs)
+                if(frozenReprojector.HasFrozenAnchor || sampledFrame!=frame || sampledIk!=enableIk || sampledMorphs!=enableMorphs)
                     throw new InvalidOperationException("Sample or reset the soft actor at the requested frame and options before replacing rigid physics.");
             }
             var prepared=PrepareMorphs(frame,enableMorphs);
@@ -374,7 +537,7 @@ public sealed partial class CharacterAnimationController : IDisposable
         ObjectDisposedException.ThrowIf(disposed,this);
         var old = physics;
         physics=null;physicsBackend=null;diagnostics.ClearPhysicsDiagnostics();sampledFrame=null;completedEnd=null;
-        frozenBoneWorlds=null;frozenOutsideParents=null;frozenSoftVertices=null;
+        frozenReprojector.Clear();
         diagnostics.Retire(old, "Disabled rigid backend cleanup failed");
     }
     /// <summary>Changes live acceleration without resetting the physical pose or solver timeline.</summary>
@@ -400,7 +563,7 @@ public sealed partial class CharacterAnimationController : IDisposable
         ObjectDisposedException.ThrowIf(disposed,this);
         var scene = AdvanceCore(frame, elapsedSeconds, enableIk, enableMorphs, applyImpulses);
         // Preserve the requested time even past the end, in case a later plan extends it.
-        markerFrame = frame;
+        markerTracker.SetCursor(frame);
         return scene;
     }
 
@@ -410,8 +573,8 @@ public sealed partial class CharacterAnimationController : IDisposable
         if(!double.IsFinite(frame)||frame<0)throw new ArgumentOutOfRangeException(nameof(frame));
         if(!double.IsFinite(elapsedSeconds)||elapsedSeconds<0||elapsedSeconds>(softBodies is null?86400:10))throw new ArgumentOutOfRangeException(nameof(elapsedSeconds));
         RequireHealthyPhysics();
-        if(frozenBoneWorlds is not null)throw new InvalidOperationException("Seek or reset the actor before resuming physics after a frozen attachment refresh.");
-        applyImpulses &= transition?.CanApplyImpulse(frame, baseMotion) ?? true;
+        if(frozenReprojector.HasFrozenAnchor)throw new InvalidOperationException("Seek or reset the actor before resuming physics after a frozen attachment refresh.");
+        applyImpulses &= motionMixer.CanApplyImpulse(frame);
         frame=Math.Min(frame,DurationFrames);
         if(physics is null)
         {
@@ -463,12 +626,12 @@ public sealed partial class CharacterAnimationController : IDisposable
     }
     private CharacterEvaluationOptions Evaluation(double frame,bool enableIk,bool enableMorphs)
     {
-        return new(enableIk, IkAt(frame), PrepareMorphs(frame, enableMorphs).Pose,
+        return new(enableIk, motionMixer.IkAt(frame), PrepareMorphs(frame, enableMorphs).Pose,
             outsideParents, OutsideParentTrackWindows: outsideParentTrackWindows)
         {
-            BaseTransition = transition?.BonesAt(frame),
-            BoneLayer = boneLayer,
-            GazeLayer = gazeLayer,
+            BaseTransition = motionMixer.BonesAt(frame),
+            BoneLayer = motionMixer.BoneLayer,
+            GazeLayer = motionMixer.GazeLayer,
             CaptureFrozenAttachments = frame == DurationFrames && NeedsAttachmentPose
         };
     }
@@ -504,12 +667,12 @@ public sealed partial class CharacterAnimationController : IDisposable
         sampled=scene;MorphChannels=prepared.Channels;sampledFrame=frame;sampledIk=enableIk;sampledMorphs=enableMorphs;
         sampledMorphsPreparation=prepared;
         sharedRigidBoneFrame=null;
-        IsVisible=VisibleAt(frame);
-        frozenBoneWorlds=null;frozenOutsideParents=null;frozenSoftVertices=null;
+        IsVisible = motionMixer.VisibleAt(frame);
+        frozenReprojector.Clear();
         attachmentPose=pose.Attachments;
         StoreCompletedBones(frame,pose.BoneWorldMatrices);
         sampledPose=pose;
-        markerFrame = frame;
+        markerTracker.SetCursor(frame);
         return sampled;
     }
     internal sealed record PreparedMorphs(OriginalStyleScene Surface,OriginalOutlineData Outline,CharacterMorphChannels Channels,MorphPose? Pose);
@@ -539,7 +702,7 @@ public sealed partial class CharacterAnimationController : IDisposable
                 throw new InvalidOperationException("Material inputs require a completed sample or the current deferred visual leaf.");
             prepared = PrepareMorphs(frame, enableMorphs);
         }
-        return (prepared, VisibleAt(frame));
+        return (prepared, motionMixer.VisibleAt(frame));
     }
     private PreparedMorphs PrepareMorphs(double frame, bool enabled)
         => morphPreparation.Prepare(frame, enabled);
@@ -595,11 +758,8 @@ public sealed partial class CharacterAnimationController : IDisposable
     {
         if (disposed) return;
         disposed = true;
-        motionMarkers = null;
-        boneLayer = null;
-        gazeLayer = null;
-        expressionLayer = null;
-        transition = null;
+        markerTracker.Clear();
+        motionMixer.ClearLayers();
         var shared = sharedCoupledSoftBodies;
         var rigid = physics;
         var soft = softBodies;
