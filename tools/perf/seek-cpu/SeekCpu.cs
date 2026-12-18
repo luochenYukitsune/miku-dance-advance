@@ -58,6 +58,18 @@ internal sealed partial class SeekCpu
         if (!ok) throw new InvalidOperationException(stage);
     }
 
+    internal static string HexBits(float value) => BitConverter.SingleToUInt32Bits(value).ToString("X8");
+
+    internal static SceneVertex BallVertex(float x, float y, float offset) =>
+        new(new(x, y + offset, 0), Vector3.UnitZ, Vector2.Zero);
+
+    internal static void RequireClosed(Action probe, string stage)
+    {
+        try { probe(); }
+        catch (ObjectDisposedException) { return; }
+        throw new InvalidOperationException(stage + " still usable after disposal");
+    }
+
     private ICharacterPhysicsMutableBackend Shared(ProjectPhysicsSettings physics)
     {
         Require(physics == settings.Physics, "Unexpected physics settings");

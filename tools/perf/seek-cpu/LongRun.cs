@@ -24,6 +24,7 @@ internal static class LongRun
     private const int Windows = 4;
     private const int WindowFrames = 300;
     private const long MaxHeapDriftBytes = 256L * 1024;
+    private const long MinMonotonicGrowthBytes = 4L * 1024;
 
     private static readonly ProjectPhysicsSettings Physics = new()
     {
@@ -43,18 +44,11 @@ internal static class LongRun
         return GC.GetTotalMemory(forceFullCollection: true);
     }
 
-    private static void RequireClosed(Action read, string stage)
-    {
-        try { read(); }
-        catch (ObjectDisposedException) { return; }
-        throw new InvalidOperationException(stage + " still usable after disposal");
-    }
-
     private static Matrix4x4 VerifyDeferredFrame(
         SceneAnimationSession session, Observed probe, Guid actorId, int frame,
-        OriginalFrameScene scene, long materializationsStart, bool stabilized)
+        OriginalFrameScene scene, long materializationsStart)
     {
-        int expectedSteps = stabilized ? StabilizationSteps + 4 * frame : 0;
+        int expectedSteps = StabilizationSteps + 4 * frame;
         if (session.SharedPhysicsStepCount != expectedSteps)
             throw new InvalidOperationException($"Long-run frame {frame} step count mismatch.");
         probe.CheckJoint(expectedSteps, closed: false);
@@ -130,6 +124,7 @@ internal static class LongRun
         var windowHeapDrift = new long[Windows];
         var windowSummaries = new object[Windows];
         long baselineHeapBytes;
+        bool monotonicAllocationBloat;
         int totalFrames = WarmFrames + Windows * WindowFrames;
         int totalSteps = StabilizationSteps + 4 * totalFrames;
 
@@ -144,13 +139,13 @@ internal static class LongRun
                     session.DeferVertexSkinningToRenderer, "Long-run actor configuration");
 
             var settled = session.StabilizePhysicsAtCurrentFrame(StabilizationSteps);
-            Matrix4x4 previousTip = VerifyDeferredFrame(session, probe!, item.Id, 0, settled, materializationsStart, stabilized: true);
+            Matrix4x4 previousTip = VerifyDeferredFrame(session, probe!, item.Id, 0, settled, materializationsStart);
 
             bool warmShifted = false, warmRotated = false, warmChanged = false;
             for (int f = 1; f <= WarmFrames; f++)
             {
                 var frameScene = session.Advance(1d / 30);
-                var tip = VerifyDeferredFrame(session, probe!, item.Id, f, frameScene, materializationsStart, stabilized: true);
+                var tip = VerifyDeferredFrame(session, probe!, item.Id, f, frameScene, materializationsStart);
                 warmShifted |= tip.M41 != RootX(f);
                 warmRotated |= tip.M12 != 0 || tip.M21 != 0;
                 warmChanged |= tip != previousTip;
@@ -166,22 +161,22 @@ internal static class LongRun
                 int endFrame = startFrame + WindowFrames - 1;
                 bool shifted = false, rotated = false, changed = false;
 
-                long allocBefore = GC.GetAllocatedBytesForCurrentThread();
+                long allocBefore = GC.GetTotalAllocatedBytes(precise: true);
                 for (int f = startFrame; f <= endFrame; f++)
                 {
                     var frameScene = session.Advance(1d / 30);
-                    var tip = VerifyDeferredFrame(session, probe!, item.Id, f, frameScene, materializationsStart, stabilized: true);
+                    var tip = VerifyDeferredFrame(session, probe!, item.Id, f, frameScene, materializationsStart);
                     shifted |= tip.M41 != RootX(f);
                     rotated |= tip.M12 != 0 || tip.M21 != 0;
                     changed |= tip != previousTip;
                     previousTip = tip;
                 }
-                long allocated = GC.GetAllocatedBytesForCurrentThread() - allocBefore;
+                long allocated = GC.GetTotalAllocatedBytes(precise: true) - allocBefore;
                 long heapAfter = MeasureLiveHeapBytes();
                 long drift = heapAfter - baselineHeapBytes;
 
                 Require(shifted && rotated && changed, "No joint motion in steady-state window");
-                Require(allocated >= 0, "Negative thread allocation delta");
+                Require(allocated >= 0, "Negative process allocation delta");
                 Require(Math.Abs(drift) <= MaxHeapDriftBytes,
                     $"Long-run window {w} FullGC heap drift {drift} exceeded {MaxHeapDriftBytes} bytes.");
                 Require(SceneDeformation.CpuMaterializations == materializationsStart,
@@ -204,12 +199,19 @@ internal static class LongRun
                 };
             }
 
-            bool strictlyIncreasingAlloc =
-                windowAllocated[0] < windowAllocated[1] &&
-                windowAllocated[1] < windowAllocated[2] &&
-                windowAllocated[2] < windowAllocated[3];
-            Require(!strictlyIncreasingAlloc, "Long-run per-window allocations grew monotonically");
-            long allocCeiling = windowAllocated[0] + Math.Max(64L * 1024, windowAllocated[0] / 10);
+            bool fullIncreasing = windowAllocated[Windows - 1] - windowAllocated[0] >= MinMonotonicGrowthBytes;
+            for (int w = 1; w < Windows; w++)
+                fullIncreasing &= windowAllocated[w - 1] < windowAllocated[w];
+            bool tailIncreasing = Windows >= 3 &&
+                windowAllocated[Windows - 1] - windowAllocated[1] >= MinMonotonicGrowthBytes;
+            for (int w = 2; w < Windows; w++)
+                tailIncreasing &= windowAllocated[w - 1] < windowAllocated[w];
+            monotonicAllocationBloat = fullIncreasing || tailIncreasing;
+            Require(!monotonicAllocationBloat,
+                $"Long-run per-window allocations grew monotonically: [{string.Join(", ", windowAllocated)}]");
+
+            long allocBaseline = Math.Min(windowAllocated[0], windowAllocated[1]);
+            long allocCeiling = allocBaseline + Math.Max(64L * 1024, allocBaseline / 10);
             for (int w = 1; w < Windows; w++)
                 Require(windowAllocated[w] <= allocCeiling,
                     $"Long-run window {w} allocation {windowAllocated[w]} exceeded ceiling {allocCeiling}.");
@@ -240,7 +242,7 @@ internal static class LongRun
             baselineHeapBytes,
             maxAbsHeapDriftBytes,
             heapDriftLimitBytes = MaxHeapDriftBytes,
-            monotonicAllocationBloat = false,
+            monotonicAllocationBloat,
             windowStats = windowSummaries,
             calls = probe.Calls
         };

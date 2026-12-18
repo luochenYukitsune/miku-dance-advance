@@ -35,14 +35,15 @@ internal static class Open
         }
     };
 
-    private static string Bits(float value) => BitConverter.SingleToUInt32Bits(value).ToString("X8");
-
     private static bool IsUnder(string candidate, string directory)
     {
         string prefix = Path.GetFullPath(directory)
             .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
             + Path.DirectorySeparatorChar;
-        return Path.GetFullPath(candidate).StartsWith(prefix, StringComparison.OrdinalIgnoreCase);
+        var comparison = OperatingSystem.IsWindows()
+            ? StringComparison.OrdinalIgnoreCase
+            : StringComparison.Ordinal;
+        return Path.GetFullPath(candidate).StartsWith(prefix, comparison);
     }
 
     private static string CreateIsolatedRoot()
@@ -57,9 +58,6 @@ internal static class Open
         return root;
     }
 
-    private static SceneVertex Point(float x, float y, float offset) =>
-        new(new(x, y + offset, 0), Vector3.UnitZ, Vector2.Zero);
-
     private static object CheckFrame(string stage, OriginalFrameScene scene, Matrix4x4 bone, int steps, uint expectedBits)
     {
         float height = Height(steps);
@@ -69,23 +67,16 @@ internal static class Open
         float offset = height - 8f;
         var vertices = scene.Surface.Snapshot.Vertices.ToArray();
         Require(vertices.Length == 3 &&
-                vertices[0] == Point(0, 8, offset) &&
-                vertices[1] == Point(1, 8, offset) &&
-                vertices[2] == Point(0, 9, offset), stage + " vertices");
+                vertices[0] == BallVertex(0, 8, offset) &&
+                vertices[1] == BallVertex(1, 8, offset) &&
+                vertices[2] == BallVertex(0, 9, offset), stage + " vertices");
         Require(scene.Surface.Snapshot.Vertices.SequenceEqual(vertices), stage + " repeat read");
         return new
         {
             steps,
-            boneY = Bits(bone.M42),
-            vertexY = vertices.Select(v => Bits(v.Position.Y)).ToArray()
+            boneY = HexBits(bone.M42),
+            vertexY = vertices.Select(v => HexBits(v.Position.Y)).ToArray()
         };
-    }
-
-    private static void RequireDisposed(Action probe, string stage)
-    {
-        try { probe(); }
-        catch (ObjectDisposedException) { return; }
-        throw new InvalidOperationException(stage + " still usable after disposal");
     }
 
     private static object LoadAndVerify(string pmaPath, string loadCache, Guid expectedActorId, bool tracked)
@@ -177,7 +168,7 @@ internal static class Open
 
         Require(!Directory.Exists(extractedDir), route + " extracted cache cleanup");
         Require(session.CleanupDiagnostics.Count == 0, route + " cleanup diagnostics");
-        RequireDisposed(() => _ = session.Frame, route + " session frame");
+        RequireClosed(() => _ = session.Frame, route + " session frame");
         _ = CheckFrame(route + " post-close first", firstScene, firstBone, Warm, ExpectedFirstYBits);
         if (owners != null)
         {
@@ -215,6 +206,7 @@ internal static class Open
         string pmaSha256;
         object direct;
         object tracked;
+        bool completed = false;
         try
         {
             string srcDir = Path.Combine(root, "src");
@@ -236,12 +228,14 @@ internal static class Open
             var motionAsset = SceneMotionAsset.FromBytes(vmdBytes, "ball.vmd");
             var track = new SceneActorMotion(item.Id, model, motionAsset.Motion, Asset: motionAsset);
 
-            using (var sourceSession = new SceneProjectSession(layout, new(), [track],
-                ProjectPhysicsRuntime.CreateProjectProvider(Warm), Settings, initialFrame: 0))
+            var sourceSession = new SceneProjectSession(layout, new(), [track],
+                ProjectPhysicsRuntime.CreateProjectProvider(Warm), Settings, initialFrame: 0);
+            using (sourceSession)
             {
                 PmaProjectStore.Save(pmaPath, sourceSession, new PmaSaveOptions { CacheDirectory = saveCache });
-                Require(sourceSession.CleanupDiagnostics.Count == 0, "Source session cleanup");
             }
+            Require(sourceSession.CleanupDiagnostics.Count == 0, "Source session cleanup");
+            RequireClosed(() => _ = sourceSession.Frame, "Source session frame");
             Require(Directory.GetFileSystemEntries(saveCache).Length == 0, "PMA save stage left files behind");
 
             byte[] archiveBytes = File.ReadAllBytes(pmaPath);
@@ -254,10 +248,23 @@ internal static class Open
             direct = LoadAndVerify(pmaPath, loadCache, item.Id, tracked: false);
             tracked = LoadAndVerify(pmaPath, loadCache, item.Id, tracked: true);
             Require(Directory.GetFileSystemEntries(loadCache).Length == 0, "PMA load cache left files behind");
+            completed = true;
         }
         finally
         {
-            if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
+            if (Directory.Exists(root))
+            {
+                if (completed)
+                {
+                    Directory.Delete(root, recursive: true);
+                }
+                else
+                {
+                    try { Directory.Delete(root, recursive: true); }
+                    catch (IOException) { }
+                    catch (UnauthorizedAccessException) { }
+                }
+            }
         }
 
         Require(!Directory.Exists(root), "Isolated temp root was not removed");

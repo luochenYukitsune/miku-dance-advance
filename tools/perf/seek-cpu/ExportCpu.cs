@@ -47,14 +47,19 @@ internal static class ExportCpu
 
     private sealed class SyncProgress : IProgress<OfflineFrameProgress>
     {
-        public List<OfflineFrameProgress> Events { get; } = [];
-        public void Report(OfflineFrameProgress value) => Events.Add(value);
+        private readonly object gate = new();
+        private readonly List<OfflineFrameProgress> events = [];
+
+        public void Report(OfflineFrameProgress value)
+        {
+            lock (gate) events.Add(value);
+        }
+
+        public OfflineFrameProgress[] Snapshot()
+        {
+            lock (gate) return events.ToArray();
+        }
     }
-
-    private static string Bits(float value) => BitConverter.SingleToUInt32Bits(value).ToString("X8");
-
-    private static SceneVertex Point(float x, float y, float offset) =>
-        new(new(x, y + offset, 0), Vector3.UnitZ, Vector2.Zero);
 
     private static string VerifyAndHashVertices(OriginalFrameScene scene, int steps, string stage)
     {
@@ -63,9 +68,9 @@ internal static class ExportCpu
         var snapshot = scene.Surface.Snapshot;
         Require(snapshot.VertexCount == 3, stage + " vertex count");
         snapshot.CopyVertices(0, buffer);
-        Require(buffer[0] == Point(0, 8, offset) &&
-                buffer[1] == Point(1, 8, offset) &&
-                buffer[2] == Point(0, 9, offset), stage + " vertices");
+        Require(buffer[0] == BallVertex(0, 8, offset) &&
+                buffer[1] == BallVertex(1, 8, offset) &&
+                buffer[2] == BallVertex(0, 9, offset), stage + " vertices");
         return Convert.ToHexString(SHA256.HashData(MemoryMarshal.AsBytes<SceneVertex>(buffer)));
     }
 
@@ -95,28 +100,25 @@ internal static class ExportCpu
         return (session, item.Id, owners);
     }
 
-    private static void RequireDisposed(Action probe, string stage)
-    {
-        try { probe(); }
-        catch (ObjectDisposedException) { return; }
-        throw new InvalidOperationException(stage + " still usable after disposal");
-    }
-
     private static (FrameRow[] Rows, Observed.Counts[] Calls, int ProgressCount) RunExport(
         PmxModel model, VmdMotion motion, OfflineFramePlan plan, bool overlap)
     {
         string route = overlap ? "overlap" : "serial";
         var (session, actorId, owners) = CreateSession(model, motion);
+        var captureGate = new object();
         var rows = new List<FrameRow>((int)ExpectedFrameCount);
         var retained = new List<(OriginalFrameScene Scene, int Steps, string Sha256)>();
         var progress = new SyncProgress();
 
-        ValueTask Capture(OfflineFrame frame, CancellationToken token)
+        async ValueTask Capture(OfflineFrame frame, CancellationToken token)
         {
             token.ThrowIfCancellationRequested();
+            if (overlap) await Task.Yield();
+            token.ThrowIfCancellationRequested();
+
             long index = frame.Sample.Index;
             string stage = $"{route}[{index}]";
-            Require(index == rows.Count && frame.Width == Width && frame.Height == HeightPx, stage + " dimensions");
+            Require(frame.Width == Width && frame.Height == HeightPx, stage + " dimensions");
             Require(frame.Sample.PresentationTime == new OfflineFrameTime(index, Fps), stage + " pts");
             var expectedSource = new OfflineFrameTime(StartFrame * 2 + index, 2);
             Require(frame.Sample.RequestedSourceFrame == expectedSource &&
@@ -128,12 +130,16 @@ internal static class ExportCpu
             Require(bone == Matrix4x4.CreateTranslation(0, height, 0), stage + " bone");
 
             string sha256 = VerifyAndHashVertices(frame.Scene, steps, stage);
-            rows.Add(new(index, frame.Sample.SampledSourceFrame.ToDouble(), steps, Bits(bone.M42), sha256));
-            if (index == 0 || index == ExpectedFrameCount - 1)
-                retained.Add((frame.Scene, steps, sha256));
-            return ValueTask.CompletedTask;
+            lock (captureGate)
+            {
+                Require(index == rows.Count, stage + " capture order");
+                rows.Add(new(index, frame.Sample.SampledSourceFrame.ToDouble(), steps, HexBits(bone.M42), sha256));
+                if (index == 0 || index == ExpectedFrameCount - 1)
+                    retained.Add((frame.Scene, steps, sha256));
+            }
         }
 
+        OfflineFrameProgress[] progressEvents;
         using (session)
         {
             var result = OfflineFrameRunner.RunProjectAsync(
@@ -143,16 +149,20 @@ internal static class ExportCpu
 
             Require(result.CompletedFrames == ExpectedFrameCount &&
                     result.SimulationTicks == ExpectedSimulationTicks, route + " run result");
-            Require(rows.Count == ExpectedFrameCount && retained.Count == 2, route + " frame count");
-            Require(session.CurrentFrame == EndFrame && !session.IsFaulted, route + " final clock");
-            Require(progress.Events.Count == ExpectedFrameCount + 1, route + " progress count");
-            for (int i = 0; i < progress.Events.Count; i++)
+            lock (captureGate)
             {
-                var ev = progress.Events[i];
+                Require(rows.Count == ExpectedFrameCount && retained.Count == 2, route + " frame count");
+            }
+            Require(session.CurrentFrame == EndFrame && !session.IsFaulted, route + " final clock");
+            progressEvents = progress.Snapshot();
+            Require(progressEvents.Length == ExpectedFrameCount + 1, route + " progress count");
+            for (int i = 0; i < progressEvents.Length; i++)
+            {
+                var ev = progressEvents[i];
                 Require(ev.CompletedFrames == i && ev.TotalFrames == ExpectedFrameCount, route + " progress order");
             }
-            Require(progress.Events[^1].SimulationTicks == ExpectedSimulationTicks &&
-                    progress.Events[^1].PresentationTime == new OfflineFrameTime(ExpectedFrameCount - 1, Fps),
+            Require(progressEvents[^1].SimulationTicks == ExpectedSimulationTicks &&
+                    progressEvents[^1].PresentationTime == new OfflineFrameTime(ExpectedFrameCount - 1, Fps),
                     route + " final progress");
 
             Require(owners.Count == 2 &&
@@ -165,7 +175,7 @@ internal static class ExportCpu
         }
 
         Require(session.CleanupDiagnostics.Count == 0, route + " cleanup diagnostics");
-        RequireDisposed(() => _ = session.Frame, route + " session frame");
+        RequireClosed(() => _ = session.Frame, route + " session frame");
         foreach (var owner in owners) owner.CheckReleased();
         var calls = owners.Select(o => o.Calls).ToArray();
         Require(calls.Length == 2 &&
@@ -176,13 +186,15 @@ internal static class ExportCpu
             Require(VerifyAndHashVertices(item.Scene, item.Steps, route + " post-close") == item.Sha256,
                     route + " post-close hash");
 
-        return (rows.ToArray(), calls, progress.Events.Count);
+        return (rows.ToArray(), calls, progressEvents.Length);
     }
 
     private static object CheckOutOfRangeEndFrame(PmxModel model, VmdMotion motion)
     {
         var (session, actorId, owners) = CreateSession(model, motion);
-        uint badEndFrame = session.DurationFrames + 1;
+        uint durationFrames = session.DurationFrames;
+        Require(durationFrames == EndFrame, "Unexpected export duration");
+        uint badEndFrame = durationFrames + 1;
         var invalidPlan = new OfflineFramePlan(Width, HeightPx, new OfflineFrameRate(Fps, 1),
             StartFrame, badEndFrame, physicsPreRollFrames: PreRollFrames, includeEndFrame: true);
         int captureCalls = 0;
@@ -211,7 +223,7 @@ internal static class ExportCpu
         return new
         {
             rejected,
-            durationFrames = EndFrame,
+            durationFrames,
             requestedEndFrame = badEndFrame,
             captureCalls,
             calls = owners.Single().Calls
