@@ -114,6 +114,13 @@ public sealed partial class EditorProjectWorkspace
     internal Task<T> ExecuteOnUiOwnerAsync<T>(Func<Task<T>> work, CancellationToken cancellationToken = default)
         => pluginCoordinator.ExecuteOnUiOwnerAsync(work, cancellationToken);
 
+    internal int PluginEditRevision => pluginCoordinator.PluginEditRevision;
+    internal long HistoryVersion => history.Version;
+    internal long TopUndoEntryId => history.TopUndoEntryId;
+    internal long TopRedoEntryId => history.TopRedoEntryId;
+    internal void AttachActivePluginEditCommitObserver(Action<PluginEditCommitSnapshot> observer)
+        => pluginCoordinator.AttachActiveEditCommitObserver(observer);
+
     internal static SelectionSnapshot ApplySelectionUpdate(SelectionSnapshot current, SelectionUpdate update)
         => WorkspacePluginTransactionCoordinator.ApplySelectionUpdate(current, update);
 
@@ -253,6 +260,10 @@ public sealed partial class EditorProjectWorkspace
 
         public WorkspaceHistoryCheckpoint CaptureHistoryCheckpoint()
             => workspace.history.CaptureCheckpoint();
+
+        public long HistoryVersion => workspace.history.Version;
+        public long TopUndoEntryId => workspace.history.TopUndoEntryId;
+        public long TopRedoEntryId => workspace.history.TopRedoEntryId;
 
         public void RecordPluginHistory(PluginTransactionStep step)
             => workspace.history.Record(step);

@@ -23,11 +23,25 @@ public interface IExportCommandRunner
 }
 
 /// <summary>
-/// Read-only workspace edit baseline sampled on the UI owner thread immediately before
-/// <see cref="IWorkspaceService.EditAsync"/> to determine whether the transaction committed
-/// a new undo step on the same document.
+/// Exact document and history-stack token captured atomically on the UI owner thread
+/// immediately upon commit (edit, undo, or redo) so cancellation rollback can verify
+/// that no intervening document switch or history mutation occurred before replaying.
 /// </summary>
-public readonly record struct CommandHostEditBaseline(Guid DocumentId, int PluginEditRevision);
+public readonly record struct CommandHostHistoryToken(
+    Guid DocumentId,
+    long HistoryVersion,
+    long TopUndoEntryId,
+    long TopRedoEntryId,
+    bool HasExactHistoryIdentity = true);
+
+/// <summary>
+/// Live workspace edit baseline captured atomically inside an active <see cref="IWorkspaceService.EditAsync"/>
+/// transaction on the UI owner thread before the command's mutation delegate executes.
+/// </summary>
+public readonly record struct CommandHostEditBaseline(
+    Guid DocumentId,
+    int PluginEditRevision,
+    CommandHostHistoryToken HistoryToken);
 
 /// <summary>
 /// Read-only document identity and history stack availability captured on the UI owner thread.
@@ -36,18 +50,25 @@ public readonly record struct CommandHostHistoryState(Guid DocumentId, bool CanU
 
 /// <summary>
 /// Result of an atomic UI-thread history replay step (<see cref="ICommandHostAdapter.UndoAsync"/>
-/// or <see cref="ICommandHostAdapter.RedoAsync"/>) together with the resulting history state.
+/// or <see cref="ICommandHostAdapter.RedoAsync"/>) together with the resulting history state and rollback token.
 /// </summary>
-public readonly record struct CommandHostHistoryStepResult(bool Applied, Guid DocumentId, bool CanUndo, bool CanRedo);
+public readonly record struct CommandHostHistoryStepResult(
+    bool Applied,
+    Guid DocumentId,
+    bool CanUndo,
+    bool CanRedo,
+    CommandHostHistoryToken HistoryToken = default);
 
 /// <summary>
-/// Result of an atomic single-step rollback conditioned on an unchanged document identity.
+/// Result of an atomic single-step rollback conditioned on an unchanged document identity
+/// and exact top-of-stack history entry identity.
 /// </summary>
 public enum CommandHostRollbackStatus
 {
     Applied = 0,
     SkippedDocumentChanged = 1,
-    Failed = 2
+    Failed = 2,
+    SkippedHistoryChanged = 3
 }
 
 /// <summary>
@@ -62,15 +83,17 @@ public interface ICommandHostAdapter
 
     IWorkspaceService CreateScopedWorkspaceService(string callerId, IReadOnlySet<string> capabilities);
 
-    Task<CommandHostEditBaseline> CaptureEditBaselineAsync(CancellationToken cancellationToken);
+    CommandHostEditBaseline CaptureActiveEditBaseline(
+        IWorkspaceTransaction transaction,
+        Action<CommandHostHistoryToken>? onCommitted = null);
     Task<CommandHostHistoryState> CaptureHistoryStateAsync(CancellationToken cancellationToken);
 
-    Task<CommandHostHistoryStepResult> UndoAsync(CancellationToken cancellationToken);
-    Task<CommandHostHistoryStepResult> RedoAsync(CancellationToken cancellationToken);
+    Task<CommandHostHistoryStepResult> UndoAsync(Guid expectedDocumentId, CancellationToken cancellationToken);
+    Task<CommandHostHistoryStepResult> RedoAsync(Guid expectedDocumentId, CancellationToken cancellationToken);
     Task<CommandHostHistoryState> NewProjectAsync(CancellationToken cancellationToken);
 
-    Task<CommandHostRollbackStatus> TryRollbackUndoOneStepAsync(Guid expectedDocumentId, CancellationToken cancellationToken);
-    Task<CommandHostRollbackStatus> TryRollbackRedoOneStepAsync(Guid expectedDocumentId, CancellationToken cancellationToken);
+    Task<CommandHostRollbackStatus> TryRollbackUndoOneStepAsync(CommandHostHistoryToken expectedToken, CancellationToken cancellationToken);
+    Task<CommandHostRollbackStatus> TryRollbackRedoOneStepAsync(CommandHostHistoryToken expectedToken, CancellationToken cancellationToken);
 
     Task<ExportResult> RunExportAsync(
         OutputSettingsDraft draft,

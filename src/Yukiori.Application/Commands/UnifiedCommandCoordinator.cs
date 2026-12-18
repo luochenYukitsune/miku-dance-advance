@@ -24,7 +24,8 @@ public sealed record CommandTargetOutcome(
     bool AdvancesRevision = true,
     bool EmitEvent = true,
     string? NewDocumentId = null,
-    long NewDocumentInitialRevision = 0);
+    long NewDocumentInitialRevision = 0,
+    bool IrreversibleCommit = false);
 
 /// <summary>
 /// Checked exception thrown by an <see cref="ICommandExecutionTarget"/> to reject a command with a specific
@@ -319,7 +320,11 @@ public sealed class UnifiedCommandCoordinator : IDisposable
             targetInvoked = true;
             CommandTargetOutcome outcome = await _target.ExecuteAsync(context, cancellationToken).ConfigureAwait(false);
 
-            cancellationToken.ThrowIfCancellationRequested();
+            // Once a target crosses an irreversible commit boundary (such as scene.new resetting
+            // the live workspace document), commit the coordinator transition atomically even if
+            // cancellation arrived after the irreversible host mutation took effect.
+            if (!outcome.IrreversibleCommit)
+                cancellationToken.ThrowIfCancellationRequested();
 
             ProjectRevision updatedRevision = ApplyRevisionTransition(outcome, currentRevision);
             DateTimeOffset completedAtUtc = _timeProvider.GetUtcNow();

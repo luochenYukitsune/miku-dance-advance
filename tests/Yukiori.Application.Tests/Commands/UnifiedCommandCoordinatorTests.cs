@@ -900,6 +900,56 @@ public sealed class UnifiedCommandCoordinatorTests
         Assert.Equal(1, stream.LatestSequence);
     }
 
+    [Fact]
+    public async Task IrreversibleCommitOutcome_CommitsSwitchDocumentEvenWhenCancelledAfterTargetApplies()
+    {
+        using var cts = new CancellationTokenSource();
+        int rollbackCalls = 0;
+
+        var target = new DelegateTarget(
+            executeAsync: (_, ct) =>
+            {
+                ct.ThrowIfCancellationRequested();
+                // Simulate cancellation arriving after an irreversible document reset already occurred.
+                cts.Cancel();
+                return ValueTask.FromResult(new CommandTargetOutcome(
+                    ResultJson: "{\"documentId\":\"doc-2\"}",
+                    MutationKind: RevisionMutationKind.SwitchDocument,
+                    AdvancesRevision: true,
+                    EmitEvent: true,
+                    NewDocumentId: "doc-2",
+                    NewDocumentInitialRevision: 0,
+                    IrreversibleCommit: true));
+            },
+            rollbackAsync: (_, _, _) =>
+            {
+                rollbackCalls++;
+                return ValueTask.CompletedTask;
+            });
+
+        var revisions = new ProjectRevisionState("doc-1", 4);
+        var ledger = new CommandIdempotencyLedger();
+        var stream = new CommandEventStream();
+        using var coordinator = new UnifiedCommandCoordinator(target, revisions, ledger, stream);
+
+        CommandResultEnvelope result = await coordinator.SubmitAsync(new CommandEnvelope(
+            CommandProtocolVersion.V1,
+            "cmd-irreversible-switch",
+            "scene.new",
+            "caller-1",
+            CommandScopeSet.Of("scene.write"),
+            documentId: "doc-1",
+            expectedRevision: 4,
+            payloadJson: "{}"), cts.Token);
+
+        Assert.True(result.Succeeded, result.Error?.ToString());
+        Assert.Equal(new ProjectRevision("doc-2", 0), result.Revision);
+        Assert.Equal(new ProjectRevision("doc-2", 0), coordinator.RevisionState.Current);
+        Assert.Equal(0, rollbackCalls);
+        Assert.Equal(1, stream.LatestSequence);
+        Assert.Equal(1, ledger.CompletedCount);
+    }
+
     private static string BuildNestedArray(int depth)
     {
         var sb = new StringBuilder(depth * 2 + 1);

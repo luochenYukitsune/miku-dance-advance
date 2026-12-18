@@ -29,34 +29,49 @@ public sealed class HostCommandExecution
 {
     private readonly ICommandHostAdapter _host;
 
-    internal HostCommandExecution(string commandId, ICommandHostAdapter host)
+    internal HostCommandExecution(string commandId, string expectedDocumentId, ICommandHostAdapter host)
     {
         CommandId = commandId;
+        ExpectedDocumentId = expectedDocumentId;
         _host = host;
     }
 
     public string CommandId { get; }
+    public string ExpectedDocumentId { get; }
     public ICommandHostAdapter Host => _host;
     internal HostCommandRollbackKind RollbackKind { get; private set; }
-    internal Guid DocumentIdAtCommit { get; private set; }
+    internal CommandHostHistoryToken CommitToken { get; private set; }
 
     public IWorkspaceService CreateScopedWorkspace(string callerId, IReadOnlySet<string> capabilities)
         => _host.CreateScopedWorkspaceService(callerId, capabilities);
 
-    internal void MarkCommittedUndoStep(Guid documentIdAtCommit)
+    internal Guid RequireExpectedDocumentGuid()
+    {
+        if (!Guid.TryParseExact(ExpectedDocumentId, "D", out Guid parsed)
+            && !Guid.TryParse(ExpectedDocumentId, out parsed))
+        {
+            throw new CommandRejectedException(new CommandError(
+                CommandErrorCode.RevisionConflict,
+                $"Command target document '{ExpectedDocumentId}' is not a valid host document identifier."));
+        }
+
+        return parsed;
+    }
+
+    internal void MarkCommittedUndoStep(CommandHostHistoryToken commitToken)
     {
         if (RollbackKind != HostCommandRollbackKind.None)
             throw new InvalidOperationException($"Command '{CommandId}' attempted to record multiple workspace rollback steps.");
         RollbackKind = HostCommandRollbackKind.UndoOneStep;
-        DocumentIdAtCommit = documentIdAtCommit;
+        CommitToken = commitToken;
     }
 
-    internal void MarkCommittedRedoRollback(Guid documentIdAtCommit)
+    internal void MarkCommittedRedoRollback(CommandHostHistoryToken commitToken)
     {
         if (RollbackKind != HostCommandRollbackKind.None)
             throw new InvalidOperationException($"Command '{CommandId}' attempted to record multiple workspace rollback steps.");
         RollbackKind = HostCommandRollbackKind.RedoOneStep;
-        DocumentIdAtCommit = documentIdAtCommit;
+        CommitToken = commitToken;
     }
 
     public async ValueTask<TResult> ExecuteWorkspaceEditAsync<TResult>(
@@ -66,10 +81,15 @@ public sealed class HostCommandExecution
         Func<IWorkspaceTransaction, ValueTask<TResult>> action,
         CancellationToken cancellationToken)
     {
-        CommandHostEditBaseline baseline = await _host.CaptureEditBaselineAsync(cancellationToken).ConfigureAwait(false);
+        if (RollbackKind != HostCommandRollbackKind.None)
+            throw new InvalidOperationException($"Command '{CommandId}' attempted to record multiple workspace rollback steps.");
+
         IWorkspaceService service = _host.CreateScopedWorkspaceService(callerId, capabilities);
         TResult captured = default!;
         bool actionCompleted = false;
+        CommandHostEditBaseline baseline = default;
+        bool baselineCaptured = false;
+        CommandHostHistoryToken? committedToken = null;
         ExceptionDispatchInfo? callbackException = null;
 
         WorkspaceEditResult editResult = await service.EditAsync(
@@ -78,6 +98,26 @@ public sealed class HostCommandExecution
             {
                 try
                 {
+                    // Atomically capture DocumentId, revision, and history stack top inside the live
+                    // UI-owner EditAsync transaction BEFORE invoking the command's mutation delegate.
+                    // Record the rollback token synchronously upon commit before editGate releases.
+                    baseline = _host.CaptureActiveEditBaseline(tx, token =>
+                    {
+                        committedToken = token;
+                        MarkCommittedUndoStep(token);
+                    });
+                    baselineCaptured = true;
+
+                    if (!string.Equals(
+                        baseline.DocumentId.ToString("D"),
+                        ExpectedDocumentId,
+                        StringComparison.OrdinalIgnoreCase))
+                    {
+                        throw new CommandRejectedException(new CommandError(
+                            CommandErrorCode.RevisionConflict,
+                            $"Active workspace document '{baseline.DocumentId:D}' no longer matches command target document '{ExpectedDocumentId}'."));
+                    }
+
                     captured = await action(tx).ConfigureAwait(false);
                     actionCompleted = true;
                 }
@@ -98,10 +138,20 @@ public sealed class HostCommandExecution
             throw new InvalidOperationException(editResult.ErrorMessage ?? $"Workspace edit '{undoDescription}' failed.");
         }
 
-        // Only record UndoOneStep when this EditAsync actually advanced the live workspace edit revision
-        // relative to the pre-edit baseline captured on the same document.
-        if (actionCompleted && editResult.Revision > baseline.PluginEditRevision)
-            MarkCommittedUndoStep(baseline.DocumentId);
+        // Fallback for custom ICommandHostAdapter implementations that do not invoke onCommitted:
+        // record UndoOneStep only when this EditAsync advanced the edit revision on the same document.
+        if (!committedToken.HasValue
+            && actionCompleted
+            && baselineCaptured
+            && editResult.Revision > baseline.PluginEditRevision)
+        {
+            MarkCommittedUndoStep(new CommandHostHistoryToken(
+                baseline.DocumentId,
+                HistoryVersion: baseline.HistoryToken.HistoryVersion,
+                TopUndoEntryId: 0,
+                TopRedoEntryId: 0,
+                HasExactHistoryIdentity: false));
+        }
 
         return captured;
     }
@@ -401,7 +451,7 @@ public sealed class HostCommandDispatcher : ICommandExecutionTarget
                 $"Caller '{context.Envelope.CallerId}' lacks required scope '{registration.RequiredScope}' for command '{registration.CommandName}'."));
         }
 
-        var execution = new HostCommandExecution(context.Envelope.CommandId, _host);
+        var execution = new HostCommandExecution(context.Envelope.CommandId, context.CurrentRevision.DocumentId, _host);
         _activeExecution = execution;
 
         try
@@ -437,14 +487,14 @@ public sealed class HostCommandDispatcher : ICommandExecutionTarget
         if (active.RollbackKind == HostCommandRollbackKind.None)
             return;
 
-        // Atomically verify DocumentId and roll back exactly 1 undo/redo step on the UI owner thread.
+        // Atomically verify DocumentId and exact history entry identity before rolling back 1 step on the UI owner thread.
         CommandHostRollbackStatus status = active.RollbackKind switch
         {
             HostCommandRollbackKind.UndoOneStep => await _host.TryRollbackUndoOneStepAsync(
-                active.DocumentIdAtCommit,
+                active.CommitToken,
                 CancellationToken.None).ConfigureAwait(false),
             HostCommandRollbackKind.RedoOneStep => await _host.TryRollbackRedoOneStepAsync(
-                active.DocumentIdAtCommit,
+                active.CommitToken,
                 CancellationToken.None).ConfigureAwait(false),
             _ => CommandHostRollbackStatus.Applied
         };
@@ -452,7 +502,7 @@ public sealed class HostCommandDispatcher : ICommandExecutionTarget
         if (status == CommandHostRollbackStatus.Failed)
         {
             throw new InvalidOperationException(
-                $"Failed to roll back command '{active.CommandId}' via '{active.RollbackKind}' on document '{active.DocumentIdAtCommit:D}'.");
+                $"Failed to roll back command '{active.CommandId}' via '{active.RollbackKind}' on document '{active.CommitToken.DocumentId:D}'.");
         }
     }
 }

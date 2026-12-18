@@ -71,10 +71,20 @@ internal interface IEditorWorkspacePluginHost
     void StartShaderPrewarm();
 
     WorkspaceHistoryCheckpoint CaptureHistoryCheckpoint();
+    long HistoryVersion { get; }
+    long TopUndoEntryId { get; }
+    long TopRedoEntryId { get; }
     void RecordPluginHistory(PluginTransactionStep step);
     void RollbackRecordedPluginHistory(WorkspaceHistoryCheckpoint checkpoint);
     void MarkChanged(bool preservePoseDrafts, bool preserveRenderBinding, bool suppressSelectionEvent);
 }
+
+internal readonly record struct PluginEditCommitSnapshot(
+    Guid DocumentId,
+    int PluginEditRevision,
+    long HistoryVersion,
+    long TopUndoEntryId,
+    long TopRedoEntryId);
 
 /// <summary>
 /// Independent coordinator for plugin workspace access, UI-owner marshaling, snapshot caching,
@@ -112,6 +122,7 @@ internal sealed class WorkspacePluginTransactionCoordinator : IDisposable
     private WorkspaceSnapshot? cachedWorkspaceSnapshot;
     private long snapshotGeneration;
     private int pluginEditRevision;
+    private Action<PluginEditCommitSnapshot>? activeEditCommitObserver;
 
     private SelectionSnapshot headlessSelection = DefaultHeadlessSelection;
     private double headlessCurrentFrame;
@@ -128,6 +139,16 @@ internal sealed class WorkspacePluginTransactionCoordinator : IDisposable
 
     internal bool HasActivePluginTransaction =>
         Volatile.Read(ref activePluginTransactions) > 0 && !inPluginCommitOrRollback.Value;
+
+    internal int PluginEditRevision => pluginEditRevision;
+
+    internal void AttachActiveEditCommitObserver(Action<PluginEditCommitSnapshot> observer)
+    {
+        ArgumentNullException.ThrowIfNull(observer);
+        if (!inPluginTransaction.Value)
+            throw new InvalidOperationException("Edit commit observer can only be attached inside an active EditAsync transaction.");
+        activeEditCommitObserver = observer;
+    }
 
     internal SelectionSnapshot HeadlessSelection => headlessSelection;
     internal double HeadlessCurrentFrame => headlessCurrentFrame;
@@ -636,6 +657,7 @@ internal sealed class WorkspacePluginTransactionCoordinator : IDisposable
                 {
                     cancellationToken.ThrowIfCancellationRequested();
                     coordinator.inPluginTransaction.Value = true;
+                    coordinator.activeEditCommitObserver = null;
                     Interlocked.Increment(ref coordinator.activePluginTransactions);
                     pluginTransactionActive = true;
 
@@ -883,6 +905,12 @@ internal sealed class WorkspacePluginTransactionCoordinator : IDisposable
                         historyRecorded = true;
 
                         coordinator.pluginEditRevision++;
+                        var committedSnapshot = new PluginEditCommitSnapshot(
+                            Host.DocumentId,
+                            coordinator.pluginEditRevision,
+                            Host.HistoryVersion,
+                            Host.TopUndoEntryId,
+                            Host.TopRedoEntryId);
                         markChangedFired = true;
                         Host.MarkChanged(
                             preservePoseDrafts: preservePoseDrafts,
@@ -923,6 +951,7 @@ internal sealed class WorkspacePluginTransactionCoordinator : IDisposable
                             tx.LastAnimationChangeKind,
                             selectionMutated);
 
+                        coordinator.activeEditCommitObserver?.Invoke(committedSnapshot);
                         return new WorkspaceEditResult(true, null, coordinator.pluginEditRevision);
                     }
                     catch (Exception commitError)
@@ -1043,6 +1072,7 @@ internal sealed class WorkspacePluginTransactionCoordinator : IDisposable
                 }
                 finally
                 {
+                    coordinator.activeEditCommitObserver = null;
                     coordinator.inPluginCommitOrRollback.Value = false;
                     if (pluginTransactionActive)
                         Interlocked.Decrement(ref coordinator.activePluginTransactions);

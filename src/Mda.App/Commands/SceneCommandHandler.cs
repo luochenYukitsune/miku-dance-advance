@@ -267,9 +267,10 @@ public sealed class SceneCommandHandler : IHostCommandDomainHandler
         CancellationToken cancellationToken)
     {
         HostCommandJson.EnsureEmptyObject(context.CanonicalPayloadJson);
-        CommandHostHistoryStepResult step = await execution.Host.UndoAsync(cancellationToken).ConfigureAwait(false);
+        Guid expectedDocId = execution.RequireExpectedDocumentGuid();
+        CommandHostHistoryStepResult step = await execution.Host.UndoAsync(expectedDocId, cancellationToken).ConfigureAwait(false);
         if (step.Applied)
-            execution.MarkCommittedRedoRollback(step.DocumentId);
+            execution.MarkCommittedRedoRollback(step.HistoryToken);
 
         string resultJson = HostCommandJson.Serialize(new
         {
@@ -291,9 +292,10 @@ public sealed class SceneCommandHandler : IHostCommandDomainHandler
         CancellationToken cancellationToken)
     {
         HostCommandJson.EnsureEmptyObject(context.CanonicalPayloadJson);
-        CommandHostHistoryStepResult step = await execution.Host.RedoAsync(cancellationToken).ConfigureAwait(false);
+        Guid expectedDocId = execution.RequireExpectedDocumentGuid();
+        CommandHostHistoryStepResult step = await execution.Host.RedoAsync(expectedDocId, cancellationToken).ConfigureAwait(false);
         if (step.Applied)
-            execution.MarkCommittedUndoStep(step.DocumentId);
+            execution.MarkCommittedUndoStep(step.HistoryToken);
 
         string resultJson = HostCommandJson.Serialize(new
         {
@@ -315,7 +317,7 @@ public sealed class SceneCommandHandler : IHostCommandDomainHandler
         CancellationToken cancellationToken)
     {
         HostCommandJson.EnsureEmptyObject(context.CanonicalPayloadJson);
-        // Reject already-cancelled callers before executing the irreversible document reset.
+        // Reject already-cancelled callers before crossing the irreversible document-reset boundary.
         cancellationToken.ThrowIfCancellationRequested();
         CommandHostHistoryState state = await execution.Host.NewProjectAsync(cancellationToken).ConfigureAwait(false);
         string newDocIdString = state.DocumentId.ToString("D");
@@ -333,7 +335,8 @@ public sealed class SceneCommandHandler : IHostCommandDomainHandler
             AdvancesRevision: true,
             EmitEvent: true,
             NewDocumentId: newDocIdString,
-            NewDocumentInitialRevision: 0);
+            NewDocumentInitialRevision: 0,
+            IrreversibleCommit: true);
     }
 
     private sealed record SettingsUpdatePayload
