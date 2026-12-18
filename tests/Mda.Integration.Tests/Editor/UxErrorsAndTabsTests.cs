@@ -54,12 +54,40 @@ public sealed class UxErrorsAndTabsTests : IAsyncDisposable
                     Assert.NotEqual(genericFallback, summary);
                 }
 
-                // Dynamic re-localization on language switch.
+                // Dynamic re-localization on language switch (both IEditorLocalizedException and attached InvalidData).
                 var mismatch = EditorLocalization.NotSupported("Mda.Text.FileOpen.EngineMismatch");
+                var foreignFormat = EditorLocalization.InvalidData("Mda.Text.Recovery.ForeignFormat", ".pmc");
+                string zhForeignFormat = EditorShellViewModel.DescribeActivityFailure(foreignFormat, previewFailure: false);
                 EditorLocalization.SetLanguage("en");
                 Assert.Equal(EditorLocalization.Text("Mda.Text.FileOpen.EngineMismatch"),
                     EditorShellViewModel.DescribeActivityFailure(mismatch, previewFailure: false));
+                string enForeignFormat = EditorShellViewModel.DescribeActivityFailure(foreignFormat, previewFailure: false);
+                Assert.Equal(EditorLocalization.Format("Mda.Text.Recovery.ForeignFormat", ".pmc"), enForeignFormat);
+                Assert.NotEqual(zhForeignFormat, enForeignFormat);
                 EditorLocalization.SetLanguage("zh-CN");
+                Assert.Equal(zhForeignFormat,
+                    EditorShellViewModel.DescribeActivityFailure(foreignFormat, previewFailure: false));
+
+                // Blank localized template must fall back rather than surface whitespace.
+                var blankLocalized = EditorLocalization.InvalidData("   ");
+                Assert.Null(EditorLocalization.TryGetLocalizedMessage(blankLocalized));
+                Assert.Equal(genericFallback, EditorShellViewModel.DescribeActivityFailure(blankLocalized, previewFailure: false));
+
+                // Strict whitelist: TryGetLocalizedMessageArg never falls back to raw Exception.Message.
+                Assert.False(EditorLocalization.TryGetLocalizedMessageArg(new IOException("private/path/access denied"), out object? unannotatedArg));
+                Assert.Null(unannotatedArg);
+
+                // Preserved domain exception classifications: PmaTextureAliasException and PmxFormatException.
+                var aliasError = new PmaTextureAliasException("model.pmx", "tex/body.png", "body.png");
+                string expectedAlias = EditorLocalization.Format("Mda.Text.Project.TextureShortName", "model.pmx", "tex/body.png", "body.png");
+                Assert.Equal(expectedAlias, EditorShellViewModel.DescribeActivityFailure(aliasError, previewFailure: false));
+                Assert.Equal(expectedAlias, EditorShellViewModel.DescribeActivityFailure(aliasError, previewFailure: true));
+
+                var pmxError = new PmxFormatException("header.magic", 0, "invalid magic");
+                Assert.Equal(EditorLocalization.Text("无法读取模型文件。"),
+                    EditorShellViewModel.DescribeActivityFailure(pmxError, previewFailure: false));
+                Assert.Equal(previewFallback,
+                    EditorShellViewModel.DescribeActivityFailure(pmxError, previewFailure: true));
 
                 // Unknown system exceptions must keep the generic fallback and never leak internal details.
                 Exception[] unknownErrors =
@@ -68,7 +96,7 @@ public sealed class UxErrorsAndTabsTests : IAsyncDisposable
                     new InvalidDataException("raw decoder offset 0x1234"),
                     new NotSupportedException("internal unsupported codec"),
                     new ArgumentException("raw parameter detail"),
-                    new IOException("C:\\private\\path\\access denied"),
+                    new IOException("private/path/access denied"),
                     new AggregateException(
                         EditorLocalization.InvalidOperation("Mda.Text.SceneVmd.NoTracks"),
                         new InvalidOperationException("secondary unknown"))
@@ -140,6 +168,74 @@ public sealed class UxErrorsAndTabsTests : IAsyncDisposable
                     EditorExportService.ExportAsync(workspace, videoDraft, "relative\\ffmpeg.exe", null, token: Token));
                 Assert.Equal(EditorLocalization.Format("请在设置中选择 {0} 的完整可执行文件路径。", "FFmpeg"),
                     EditorShellViewModel.DescribeActivityFailure(toolError, previewFailure: false));
+
+                return true;
+            }
+            finally
+            {
+                EditorLocalization.SetLanguage(previousLanguage);
+            }
+        }, Token);
+
+    [Fact]
+    public async Task TextureLoaderDecodeKeepsUnknownExceptionsSafeAndLocalizesTgaRleTruncation()
+        => await session.Dispatch(() =>
+        {
+            string previousLanguage = EditorLocalization.CurrentLanguage;
+            try
+            {
+                EditorLocalization.SetLanguage("zh-CN");
+                string genericFallback = EditorLocalization.Text("操作未完成。请查看技术详情。");
+                string previewFallback = EditorLocalization.Text("预览暂不可用。请重试，或查看技术详情。");
+
+                // 1. Unknown IOException with private path must NOT be promoted to localized UI summary.
+                using var ioStream = new ThrowingReadStream(new IOException("private/vault/texture-secret.png: access denied"));
+                var ioDecodeError = Assert.Throws<InvalidDataException>(() =>
+                    EditorTextureLoader.Decode(ioStream, "secret.png", Token));
+                Assert.IsType<IOException>(ioDecodeError.InnerException);
+                Assert.Null(EditorLocalization.TryGetLocalizedMessage(ioDecodeError));
+                string ioSummary = EditorShellViewModel.DescribeActivityFailure(ioDecodeError, previewFailure: false);
+                Assert.Equal(genericFallback, ioSummary);
+                Assert.DoesNotContain("private/vault", ioSummary, StringComparison.Ordinal);
+                Assert.DoesNotContain("access denied", ioSummary, StringComparison.Ordinal);
+                Assert.Equal(previewFallback, EditorShellViewModel.DescribeActivityFailure(ioDecodeError, previewFailure: true));
+
+                // 2. Other unknown system exceptions (e.g. OverflowException) must also fall back safely.
+                using var overflowStream = new ThrowingReadStream(new OverflowException("internal arithmetic overflow"));
+                var overflowDecodeError = Assert.Throws<InvalidDataException>(() =>
+                    EditorTextureLoader.Decode(overflowStream, "overflow.png", Token));
+                Assert.IsType<OverflowException>(overflowDecodeError.InnerException);
+                Assert.Null(EditorLocalization.TryGetLocalizedMessage(overflowDecodeError));
+                Assert.Equal(genericFallback, EditorShellViewModel.DescribeActivityFailure(overflowDecodeError, previewFailure: false));
+
+                // 3. Truncated TGA RLE packet header (EOF before packet byte) carries localized carrier and re-localizes on language switch.
+                byte[] rleHeaderOnly = BuildRle32BitTgaHeader(width: 2, height: 1);
+                var rlePacketEof = Assert.Throws<InvalidDataException>(() =>
+                    EditorTextureLoader.Decode(rleHeaderOnly, "rle-packet-eof.tga", Token));
+                Assert.IsType<EndOfStreamException>(rlePacketEof.InnerException);
+                string zhPacketSummary = EditorShellViewModel.DescribeActivityFailure(rlePacketEof, previewFailure: false);
+                Assert.Equal(EditorLocalization.Format("无法载入贴图“{0}”：{1}", "rle-packet-eof.tga", EditorLocalization.Text("TGA RLE 数据不完整。")),
+                    zhPacketSummary);
+                EditorLocalization.SetLanguage("en");
+                string enPacketSummary = EditorShellViewModel.DescribeActivityFailure(rlePacketEof, previewFailure: false);
+                Assert.Equal(EditorLocalization.Format("无法载入贴图“{0}”：{1}", "rle-packet-eof.tga", EditorLocalization.Text("TGA RLE 数据不完整。")),
+                    enPacketSummary);
+                Assert.NotEqual(zhPacketSummary, enPacketSummary);
+                EditorLocalization.SetLanguage("zh-CN");
+
+                // 4. Truncated TGA RLE pixel payload (EOF mid-packet) carries localized carrier and re-localizes on language switch.
+                byte[] rleTruncatedPixel = [.. rleHeaderOnly, 0x81, 0x11, 0x22]; // RLE repeat 2 pixels (needs 4 bytes), only 2 present.
+                var rlePixelEof = Assert.Throws<InvalidDataException>(() =>
+                    EditorTextureLoader.Decode(rleTruncatedPixel, "rle-pixel-eof.tga", Token));
+                Assert.IsType<EndOfStreamException>(rlePixelEof.InnerException);
+                string zhPixelSummary = EditorShellViewModel.DescribeActivityFailure(rlePixelEof, previewFailure: false);
+                Assert.Equal(EditorLocalization.Format("无法载入贴图“{0}”：{1}", "rle-pixel-eof.tga", EditorLocalization.Text("TGA RLE 像素数据不完整。")),
+                    zhPixelSummary);
+                EditorLocalization.SetLanguage("en");
+                string enPixelSummary = EditorShellViewModel.DescribeActivityFailure(rlePixelEof, previewFailure: false);
+                Assert.Equal(EditorLocalization.Format("无法载入贴图“{0}”：{1}", "rle-pixel-eof.tga", EditorLocalization.Text("TGA RLE 像素数据不完整。")),
+                    enPixelSummary);
+                Assert.NotEqual(zhPixelSummary, enPixelSummary);
 
                 return true;
             }
@@ -471,6 +567,34 @@ public sealed class UxErrorsAndTabsTests : IAsyncDisposable
                 Dispatcher.UIThread.RunJobs();
             }
         }, Token);
+
+    private static byte[] BuildRle32BitTgaHeader(ushort width, ushort height)
+    {
+        byte[] header = new byte[18];
+        header[2] = 10; // RunLengthTrueColor
+        header[12] = (byte)(width & 0xff);
+        header[13] = (byte)(width >> 8);
+        header[14] = (byte)(height & 0xff);
+        header[15] = (byte)(height >> 8);
+        header[16] = 32; // 32-bit BGRA
+        header[17] = 0x08; // 8 alpha bits, bottom-left, non-interleaved
+        return header;
+    }
+
+    private sealed class ThrowingReadStream(Exception exception) : Stream
+    {
+        public override bool CanRead => true;
+        public override bool CanSeek => true;
+        public override bool CanWrite => false;
+        public override long Length => 64;
+        public override long Position { get; set; }
+        public override void Flush() { }
+        public override int Read(byte[] buffer, int offset, int count) => throw exception;
+        public override int Read(Span<byte> buffer) => throw exception;
+        public override long Seek(long offset, SeekOrigin origin) => Position = offset;
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+    }
 
     private static OutputSettingsDraft CreateImageDraft(string destination, uint endFrame)
     {

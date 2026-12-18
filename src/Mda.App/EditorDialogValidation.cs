@@ -6,7 +6,6 @@
 
 using Avalonia;
 using Avalonia.Controls;
-using Avalonia.Controls.Presenters;
 using Avalonia.LogicalTree;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
@@ -67,7 +66,7 @@ internal static class EditorDialogValidation
                 if (!currentControl.IsEnabled)
                     return false;
                 if (!currentControl.IsVisible
-                    && currentControl is not ContentPresenter { TemplatedParent: Expander }
+                    && currentControl.TemplatedParent is not Expander
                     && canRevealHiddenAncestor?.Invoke(currentControl) != true)
                     return false;
             }

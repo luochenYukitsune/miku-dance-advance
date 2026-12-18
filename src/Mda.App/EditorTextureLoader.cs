@@ -47,7 +47,7 @@ public static class EditorTextureLoader
             : "贴图路径必须是模型目录内的相对路径：{0}", relative);
     }
 
-    private static SceneTexture Decode(Stream input, string relative, CancellationToken token)
+    internal static SceneTexture Decode(Stream input, string relative, CancellationToken token = default)
     {
         try
         {
@@ -78,7 +78,9 @@ public static class EditorTextureLoader
         }
         catch (Exception error) when (error is not (OperationCanceledException or OutOfMemoryException))
         {
-            throw EditorLocalization.InvalidData(error, "无法载入贴图“{0}”：{1}", relative, EditorLocalization.MessageArg(error));
+            if (EditorLocalization.TryGetLocalizedMessageArg(error, out object? reason))
+                throw EditorLocalization.InvalidData(error, "无法载入贴图“{0}”：{1}", relative, reason);
+            throw new InvalidDataException(EditorLocalization.Format("无法载入贴图“{0}”：{1}", relative, error.Message), error);
         }
     }
 
@@ -94,7 +96,7 @@ public static class EditorTextureLoader
             // then compensate during the BGRA/RGBA copy without modifying source bytes.
             input.Position = 17;
             int descriptor = input.ReadByte();
-            if (descriptor < 0) throw new EndOfStreamException(EditorLocalization.Text("TGA 文件头不完整。"));
+            if (descriptor < 0) throw EditorLocalization.EndOfStream("TGA 文件头不完整。");
             input.Position = 0;
             var header = new TargaHeader(input, config);
             ValidateDimensions(header.Width, header.Height);
@@ -216,7 +218,7 @@ public static class EditorTextureLoader
             payload += blockBytes > 0 ? (long)((width + 3) / 4) * ((height + 3) / 4) * blockBytes : (long)width * height * bytes;
             width = Math.Max(1, width / 2); height = Math.Max(1, height / 2);
         }
-        if (input.Length - input.Position < payload) throw new EndOfStreamException(EditorLocalization.Text("DDS 像素或 mipmap 数据不完整。"));
+        if (input.Length - input.Position < payload) throw EditorLocalization.EndOfStream("DDS 像素或 mipmap 数据不完整。");
         return opaque;
     }
 
@@ -227,7 +229,7 @@ public static class EditorTextureLoader
         if (!rle)
         {
             if (input.Length - input.Position < (long)width * height * bytes)
-                throw new EndOfStreamException(EditorLocalization.Text("TGA 像素数据不完整。"));
+                throw EditorLocalization.EndOfStream("TGA 像素数据不完整。");
             return;
         }
         for (int row = 0; row < height; row++)
@@ -237,11 +239,11 @@ public static class EditorTextureLoader
             while (remaining > 0)
             {
                 int packet = input.ReadByte();
-                if (packet < 0) throw new EndOfStreamException(EditorLocalization.Text("TGA RLE 数据不完整。"));
+                if (packet < 0) throw EditorLocalization.EndOfStream("TGA RLE 数据不完整。");
                 int count = (packet & 127) + 1;
                 if (count > remaining) throw EditorLocalization.InvalidData("TGA RLE 数据包超出当前行。");
                 long length = (packet < 128 ? count : 1) * bytes;
-                if (input.Length - input.Position < length) throw new EndOfStreamException(EditorLocalization.Text("TGA RLE 像素数据不完整。"));
+                if (input.Length - input.Position < length) throw EditorLocalization.EndOfStream("TGA RLE 像素数据不完整。");
                 input.Position += length;
                 remaining -= count;
             }
