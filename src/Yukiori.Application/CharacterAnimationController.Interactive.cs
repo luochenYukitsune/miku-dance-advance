@@ -20,7 +20,7 @@ public sealed partial class CharacterAnimationController
         ValidateFrame(frame);
         if (!double.IsFinite(elapsed) || elapsed < 0 || elapsed > (softBodies is null ? 86400 : 10))
             throw new ArgumentOutOfRangeException(nameof(elapsed));
-        if (frozenBoneWorlds is not null)
+        if (frozenReprojector.HasFrozenAnchor)
             throw new InvalidOperationException("Seek or reset the actor before editing after a frozen attachment refresh.");
         frame = Math.Min(frame, DurationFrames);
         var prepared = PrepareMorphs(frame, morphsEnabled);
