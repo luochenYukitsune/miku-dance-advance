@@ -36,8 +36,10 @@ public sealed class ExportCommandHandler : IHostCommandDomainHandler
         CancellationToken cancellationToken)
     {
         ExportPayload payload = HostCommandJson.Deserialize<ExportPayload>(context.CanonicalPayloadJson);
+        Guid expectedDocId = execution.RequireExpectedDocumentGuid();
         OutputSettingsDraft draft = await BuildValidatedDraftAsync(
             context.Envelope.CallerId,
+            expectedDocId,
             execution,
             payload,
             cancellationToken).ConfigureAwait(false);
@@ -67,13 +69,16 @@ public sealed class ExportCommandHandler : IHostCommandDomainHandler
         CancellationToken cancellationToken)
     {
         ExportPayload payload = HostCommandJson.Deserialize<ExportPayload>(context.CanonicalPayloadJson);
+        Guid expectedDocId = execution.RequireExpectedDocumentGuid();
         OutputSettingsDraft draft = await BuildValidatedDraftAsync(
             context.Envelope.CallerId,
+            expectedDocId,
             execution,
             payload,
             cancellationToken).ConfigureAwait(false);
 
         ExportResult result = await execution.Host.RunExportAsync(
+            expectedDocId,
             draft,
             payload.FfmpegPath,
             payload.FfprobePath,
@@ -98,6 +103,7 @@ public sealed class ExportCommandHandler : IHostCommandDomainHandler
 
     private static async ValueTask<OutputSettingsDraft> BuildValidatedDraftAsync(
         string callerId,
+        Guid expectedDocumentId,
         HostCommandExecution execution,
         ExportPayload payload,
         CancellationToken cancellationToken)
@@ -111,6 +117,13 @@ public sealed class ExportCommandHandler : IHostCommandDomainHandler
 
         IWorkspaceService ws = execution.CreateScopedWorkspace(callerId, CommandDomainScopes.ReadOnlyCapabilities);
         WorkspaceSnapshot snapshot = await ws.GetSnapshotAsync(cancellationToken).ConfigureAwait(false);
+        if (snapshot.DocumentId != expectedDocumentId)
+        {
+            throw new CommandRejectedException(new CommandError(
+                CommandErrorCode.RevisionConflict,
+                $"Active workspace document '{snapshot.DocumentId:D}' no longer matches command target document '{expectedDocumentId:D}'."));
+        }
+
         if (!snapshot.HasProject)
             throw HostCommandJson.RejectInvalidPayload("Cannot export while no project model is loaded.");
 

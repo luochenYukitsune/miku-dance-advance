@@ -21,6 +21,12 @@ public static partial class EditorExportService
         CancellationToken token = default)
         => ExportCoreAsync(workspace, draft, ffmpegPath, ffprobePath, progress, null, token, null);
 
+    internal static Task<ExportResult> ExportWithDocumentGuardAsync(EditorProjectWorkspace workspace, OutputSettingsDraft draft,
+        string? ffmpegPath, string? ffprobePath, Action<Guid> validateDocumentId,
+        IProgress<ExportTaskProgress>? progress = null, CancellationToken token = default)
+        => ExportCoreAsync(workspace, draft, ffmpegPath, ffprobePath, progress, null, token, null,
+            validateDocumentId ?? throw new ArgumentNullException(nameof(validateDocumentId)));
+
     internal static Task<ExportResult> ExportWithResourcesAsync(EditorProjectWorkspace workspace, OutputSettingsDraft draft,
         string? ffmpegPath, string? ffprobePath, IProgress<ExportTaskProgress>? progress,
         IProgress<ViewRendererDeviceInfo>? devices, CancellationToken token, ExportDiagnosticSession? diagnostics = null)
@@ -28,14 +34,17 @@ public static partial class EditorExportService
 
     private static async Task<ExportResult> ExportCoreAsync(EditorProjectWorkspace workspace, OutputSettingsDraft draft,
         string? ffmpegPath, string? ffprobePath, IProgress<ExportTaskProgress>? progress,
-        IProgress<ViewRendererDeviceInfo>? devices, CancellationToken token, ExportDiagnosticSession? diagnostics)
+        IProgress<ViewRendererDeviceInfo>? devices, CancellationToken token, ExportDiagnosticSession? diagnostics,
+        Action<Guid>? validateDocumentId = null)
     {
         ArgumentNullException.ThrowIfNull(workspace);
         ArgumentNullException.ThrowIfNull(draft);
+        validateDocumentId?.Invoke(workspace.DocumentId);
         bool ownsDiagnostics = diagnostics is null;
         diagnostics ??= ExportDiagnosticSession.Start(workspace, draft);
         EditorRenderCleanupLedger.ExportLease? cleanupLease = null;
         Exception? failure = null;
+        bool rejectedBeforeStart = false;
         try
         {
             diagnostics.ReportPhase("request.validate");
@@ -46,6 +55,11 @@ public static partial class EditorExportService
             var (tools, binding, effectiveRequest, snapshot, audioTrack, runHooks, pluginSinkProvider, pluginService) =
                 await workspace.CaptureExportInputsAsync(() =>
                 {
+                    if (validateDocumentId is not null)
+                    {
+                        try { validateDocumentId(workspace.DocumentId); }
+                        catch { rejectedBeforeStart = true; throw; }
+                    }
                     var source = workspace.Session ?? throw new InvalidOperationException(EditorLocalization.Text("请先载入模型。"));
                     if (draft.Request.Plan.EndFrame > source.DurationFrames)
                         throw new ArgumentOutOfRangeException(nameof(draft), EditorLocalization.Text("输出区间超出工程的最后关键帧。"));
@@ -158,15 +172,18 @@ public static partial class EditorExportService
         {
             failure = error;
             diagnostics.RecordFailure(error);
-            var stage = error is OperationCanceledException && token.IsCancellationRequested
-                ? PluginExportStage.Canceled
-                : PluginExportStage.Failed;
-            workspace.PluginService?.EventBus.Publish(new ExportLifecycleEvent(
-                DateTimeOffset.UtcNow,
-                stage,
-                draft.Destination,
-                draft.Request.Plan.FrameCount,
-                error.Message));
+            if (!rejectedBeforeStart)
+            {
+                var stage = error is OperationCanceledException && token.IsCancellationRequested
+                    ? PluginExportStage.Canceled
+                    : PluginExportStage.Failed;
+                workspace.PluginService?.EventBus.Publish(new ExportLifecycleEvent(
+                    DateTimeOffset.UtcNow,
+                    stage,
+                    draft.Destination,
+                    draft.Request.Plan.FrameCount,
+                    error.Message));
+            }
             throw;
         }
         finally

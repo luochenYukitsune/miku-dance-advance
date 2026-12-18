@@ -80,12 +80,8 @@ public sealed class EditorWorkspaceCommandHostAdapter : ICommandHostAdapter
         {
             cancellationToken.ThrowIfCancellationRequested();
             Guid documentIdBefore = _workspace.DocumentId;
-            if (expectedDocumentId != Guid.Empty && documentIdBefore != expectedDocumentId)
-            {
-                throw new CommandRejectedException(new CommandError(
-                    CommandErrorCode.RevisionConflict,
-                    $"Active workspace document '{documentIdBefore:D}' no longer matches command target document '{expectedDocumentId:D}'."));
-            }
+            if (expectedDocumentId != Guid.Empty)
+                ThrowIfDocumentMismatch(documentIdBefore, expectedDocumentId);
 
             bool applied = _workspace.Undo();
             CommandHostHistoryToken token = CaptureCurrentHistoryToken();
@@ -105,12 +101,8 @@ public sealed class EditorWorkspaceCommandHostAdapter : ICommandHostAdapter
         {
             cancellationToken.ThrowIfCancellationRequested();
             Guid documentIdBefore = _workspace.DocumentId;
-            if (expectedDocumentId != Guid.Empty && documentIdBefore != expectedDocumentId)
-            {
-                throw new CommandRejectedException(new CommandError(
-                    CommandErrorCode.RevisionConflict,
-                    $"Active workspace document '{documentIdBefore:D}' no longer matches command target document '{expectedDocumentId:D}'."));
-            }
+            if (expectedDocumentId != Guid.Empty)
+                ThrowIfDocumentMismatch(documentIdBefore, expectedDocumentId);
 
             bool applied = _workspace.Redo();
             CommandHostHistoryToken token = CaptureCurrentHistoryToken();
@@ -126,24 +118,14 @@ public sealed class EditorWorkspaceCommandHostAdapter : ICommandHostAdapter
     public Task<CommandHostHistoryState> NewProjectAsync(Guid expectedDocumentId, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        if (expectedDocumentId == Guid.Empty)
-        {
-            throw new CommandRejectedException(new CommandError(
-                CommandErrorCode.RevisionConflict,
-                $"Command target document '{expectedDocumentId:D}' is not a valid host document identifier."));
-        }
+        ThrowIfEmptyExpectedDocumentId(expectedDocumentId);
 
         return _workspace.ExecuteOnUiOwnerAsync(() =>
         {
             // Last cancellation and target-document checks before crossing the irreversible _workspace.New() boundary.
             cancellationToken.ThrowIfCancellationRequested();
             Guid documentIdBefore = _workspace.DocumentId;
-            if (documentIdBefore != expectedDocumentId)
-            {
-                throw new CommandRejectedException(new CommandError(
-                    CommandErrorCode.RevisionConflict,
-                    $"Active workspace document '{documentIdBefore:D}' no longer matches command target document '{expectedDocumentId:D}'."));
-            }
+            ThrowIfDocumentMismatch(documentIdBefore, expectedDocumentId);
 
             try
             {
@@ -157,6 +139,24 @@ public sealed class EditorWorkspaceCommandHostAdapter : ICommandHostAdapter
 
             return Task.FromResult(new CommandHostHistoryState(_workspace.DocumentId, _workspace.CanUndo, _workspace.CanRedo));
         }, cancellationToken);
+    }
+
+    public async Task<CommandHostPlaybackState> SeekAsync(
+        Guid expectedDocumentId,
+        double frame,
+        bool runPhysicsPreRoll,
+        CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        ThrowIfEmptyExpectedDocumentId(expectedDocumentId);
+
+        WorkspaceSeekResult result = await _workspace.SeekPlaybackAsync(
+            frame,
+            runPhysicsPreRoll,
+            activeDocumentId => ThrowIfDocumentMismatch(activeDocumentId, expectedDocumentId),
+            cancellationToken).ConfigureAwait(false);
+
+        return new CommandHostPlaybackState(result.CurrentFrame, result.DurationFrames, result.IsPlaying);
     }
 
     public Task<CommandHostRollbackStatus> TryRollbackUndoOneStepAsync(
@@ -216,24 +216,55 @@ public sealed class EditorWorkspaceCommandHostAdapter : ICommandHostAdapter
             HasExactHistoryIdentity: true);
 
     public Task<ExportResult> RunExportAsync(
+        Guid expectedDocumentId,
         OutputSettingsDraft draft,
         string? ffmpegPath,
         string? ffprobePath,
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(draft);
-        return _exportRunner.ExportAsync(draft, ffmpegPath, ffprobePath, cancellationToken);
+        cancellationToken.ThrowIfCancellationRequested();
+        ThrowIfEmptyExpectedDocumentId(expectedDocumentId);
+        return _exportRunner.ExportAsync(expectedDocumentId, draft, ffmpegPath, ffprobePath, cancellationToken);
+    }
+
+    private static void ThrowIfEmptyExpectedDocumentId(Guid expectedDocumentId)
+    {
+        if (expectedDocumentId == Guid.Empty)
+        {
+            throw new CommandRejectedException(new CommandError(
+                CommandErrorCode.RevisionConflict,
+                $"Command target document '{expectedDocumentId:D}' is not a valid host document identifier."));
+        }
+    }
+
+    private static void ThrowIfDocumentMismatch(Guid activeDocumentId, Guid expectedDocumentId)
+    {
+        if (activeDocumentId != expectedDocumentId)
+        {
+            throw new CommandRejectedException(new CommandError(
+                CommandErrorCode.RevisionConflict,
+                $"Active workspace document '{activeDocumentId:D}' no longer matches command target document '{expectedDocumentId:D}'."));
+        }
     }
 
     private sealed class EditorExportServiceCommandRunner(EditorProjectWorkspace workspace) : IExportCommandRunner
     {
         public Task<ExportResult> ExportAsync(
+            Guid expectedDocumentId,
             OutputSettingsDraft draft,
             string? ffmpegPath,
             string? ffprobePath,
             CancellationToken cancellationToken)
             => workspace.ExecuteOnUiOwnerAsync(
-                () => EditorExportService.ExportAsync(workspace, draft, ffmpegPath, ffprobePath, progress: null, token: cancellationToken),
+                () => EditorExportService.ExportWithDocumentGuardAsync(
+                    workspace,
+                    draft,
+                    ffmpegPath,
+                    ffprobePath,
+                    activeDocumentId => ThrowIfDocumentMismatch(activeDocumentId, expectedDocumentId),
+                    progress: null,
+                    token: cancellationToken),
                 cancellationToken);
     }
 }

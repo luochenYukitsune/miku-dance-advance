@@ -86,6 +86,11 @@ internal readonly record struct PluginEditCommitSnapshot(
     long TopUndoEntryId,
     long TopRedoEntryId);
 
+internal readonly record struct WorkspaceSeekResult(
+    double CurrentFrame,
+    uint DurationFrames,
+    bool IsPlaying);
+
 /// <summary>
 /// Independent coordinator for plugin workspace access, UI-owner marshaling, snapshot caching,
 /// headless fallback state, and serialized asynchronous <see cref="IWorkspaceTransaction"/> commit/rollback.
@@ -316,6 +321,89 @@ internal sealed class WorkspacePluginTransactionCoordinator : IDisposable
                 var session = host.Session ?? throw new InvalidOperationException("No project is currently open.");
                 var authored = session.CaptureAuthoredContent();
                 return WorkspaceSnapshotBuilder.BuildSceneTracksSnapshot(authored.SceneMotion?.Motion, session.PmmControls);
+            }
+            finally
+            {
+                editGate.Release();
+            }
+        }, cancellationToken);
+    }
+
+    internal Task<WorkspaceSeekResult> SeekPlaybackAsync(
+        double frame,
+        bool runPhysicsPreRoll = true,
+        Action<Guid>? validateDocumentId = null,
+        CancellationToken cancellationToken = default)
+    {
+        host.ThrowIfDisposed();
+        if (!double.IsFinite(frame) || frame < 0 || frame > uint.MaxValue)
+            throw new ArgumentOutOfRangeException(nameof(frame), "Seek frame must be finite and nonnegative.");
+
+        return ExecuteOnUiOwnerAsync(async () =>
+        {
+            await editGate.WaitAsync(cancellationToken);
+            try
+            {
+                // Last cancellation and target-document checks before mutating the live playhead.
+                cancellationToken.ThrowIfCancellationRequested();
+                validateDocumentId?.Invoke(host.DocumentId);
+
+                double frameBefore = ResolveCurrentFrame();
+                bool seekApplied = false;
+                try
+                {
+                    if (host.HostBridge is { } bridge)
+                    {
+                        await bridge.SeekAsync(frame, runPhysicsPreRoll, cancellationToken);
+                        seekApplied = true;
+                    }
+                    else
+                    {
+                        double targetFrame = Math.Floor(frame);
+                        double previousFrame = headlessCurrentFrame;
+                        if (host.Session is { } session)
+                        {
+                            if (!runPhysicsPreRoll && session.RequiresPhysicsPreRoll)
+                                session.SeekWithoutPhysicsPreRoll(targetFrame, cancellationToken);
+                            else
+                                session.Seek(targetFrame, cancellationToken);
+                        }
+
+                        double actualFrame = host.Session?.CurrentFrame ?? targetFrame;
+                        headlessCurrentFrame = actualFrame;
+                        seekApplied = true;
+                        if (Math.Abs(actualFrame - previousFrame) >= 1e-6)
+                            ClearHeadlessSceneDrafts();
+
+                        host.PluginService?.EventBus.Publish(new FrameChangedEvent(
+                            DateTimeOffset.UtcNow,
+                            actualFrame,
+                            host.Session?.DurationFrames ?? 0,
+                            headlessIsPlaying));
+                    }
+                }
+                catch (OperationCanceledException) when (seekApplied || Math.Abs(ResolveCurrentFrame() - frameBefore) >= 1e-6)
+                {
+                    // The live playhead already moved (for example cancellation arrived inside a post-seek
+                    // event subscriber); finish publication atomically so host state and command receipt align.
+                    if (host.HostBridge is null)
+                    {
+                        double actualFrame = host.Session?.CurrentFrame ?? headlessCurrentFrame;
+                        headlessCurrentFrame = actualFrame;
+                        if (Math.Abs(actualFrame - frameBefore) >= 1e-6)
+                            ClearHeadlessSceneDrafts();
+                    }
+                }
+
+                InvalidateWorkspaceSnapshot();
+                double committedFrame = ResolveCurrentFrame();
+                bool isPlaying = host.HostBridge?.IsPlaying ?? headlessIsPlaying;
+                uint durationFrames = host.Session?.DurationFrames ?? 0;
+                host.PluginService?.EventBus.Publish(new PlaybackStateChangedEvent(
+                    DateTimeOffset.UtcNow,
+                    isPlaying,
+                    committedFrame));
+                return new WorkspaceSeekResult(committedFrame, durationFrames, isPlaying);
             }
             finally
             {
@@ -585,55 +673,8 @@ internal sealed class WorkspacePluginTransactionCoordinator : IDisposable
         {
             Host.ThrowIfDisposed();
             RequireCapability(PluginCapabilities.WorkspaceAnimation);
-            if (!double.IsFinite(frame) || frame < 0 || frame > uint.MaxValue)
-                throw new ArgumentOutOfRangeException(nameof(frame), "Seek frame must be finite and nonnegative.");
-
-            await coordinator.ExecuteOnUiOwnerAsync<object?>(async () =>
-            {
-                await coordinator.editGate.WaitAsync(cancellationToken);
-                try
-                {
-                    cancellationToken.ThrowIfCancellationRequested();
-                    if (Host.HostBridge is { } bridge)
-                    {
-                        await bridge.SeekAsync(frame, runPhysicsPreRoll, cancellationToken);
-                    }
-                    else
-                    {
-                        double targetFrame = Math.Floor(frame);
-                        double previousFrame = coordinator.headlessCurrentFrame;
-                        if (Host.Session is { } session)
-                        {
-                            if (!runPhysicsPreRoll && session.RequiresPhysicsPreRoll)
-                                session.SeekWithoutPhysicsPreRoll(targetFrame, cancellationToken);
-                            else
-                                session.Seek(targetFrame, cancellationToken);
-                        }
-
-                        double actualFrame = Host.Session?.CurrentFrame ?? targetFrame;
-                        coordinator.headlessCurrentFrame = actualFrame;
-                        if (Math.Abs(actualFrame - previousFrame) >= 1e-6)
-                            coordinator.ClearHeadlessSceneDrafts();
-
-                        Host.PluginService?.EventBus.Publish(new FrameChangedEvent(
-                            DateTimeOffset.UtcNow,
-                            actualFrame,
-                            Host.Session?.DurationFrames ?? 0,
-                            coordinator.headlessIsPlaying));
-                    }
-
-                    coordinator.InvalidateWorkspaceSnapshot();
-                    Host.PluginService?.EventBus.Publish(new PlaybackStateChangedEvent(
-                        DateTimeOffset.UtcNow,
-                        Host.HostBridge?.IsPlaying ?? coordinator.headlessIsPlaying,
-                        Host.HostBridge?.CurrentFrame ?? coordinator.headlessCurrentFrame));
-                    return null;
-                }
-                finally
-                {
-                    coordinator.editGate.Release();
-                }
-            }, cancellationToken).ConfigureAwait(false);
+            _ = await coordinator.SeekPlaybackAsync(frame, runPhysicsPreRoll, validateDocumentId: null, cancellationToken)
+                .ConfigureAwait(false);
         }
 
         public Task<WorkspaceEditResult> EditAsync(

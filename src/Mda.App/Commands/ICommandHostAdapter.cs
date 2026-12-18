@@ -16,6 +16,7 @@ namespace Mda.App.Commands;
 public interface IExportCommandRunner
 {
     Task<ExportResult> ExportAsync(
+        Guid expectedDocumentId,
         OutputSettingsDraft draft,
         string? ffmpegPath,
         string? ffprobePath,
@@ -47,6 +48,11 @@ public readonly record struct CommandHostEditBaseline(
 /// Read-only document identity and history stack availability captured on the UI owner thread.
 /// </summary>
 public readonly record struct CommandHostHistoryState(Guid DocumentId, bool CanUndo, bool CanRedo);
+
+/// <summary>
+/// Live timeline playback state captured atomically on the UI owner thread after a seek completes.
+/// </summary>
+public readonly record struct CommandHostPlaybackState(double CurrentFrame, uint DurationFrames, bool IsPlaying);
 
 /// <summary>
 /// Result of an atomic UI-thread history replay step (<see cref="ICommandHostAdapter.UndoAsync"/>
@@ -91,11 +97,17 @@ public interface ICommandHostAdapter
     Task<CommandHostHistoryStepResult> UndoAsync(Guid expectedDocumentId, CancellationToken cancellationToken);
     Task<CommandHostHistoryStepResult> RedoAsync(Guid expectedDocumentId, CancellationToken cancellationToken);
     Task<CommandHostHistoryState> NewProjectAsync(Guid expectedDocumentId, CancellationToken cancellationToken);
+    Task<CommandHostPlaybackState> SeekAsync(
+        Guid expectedDocumentId,
+        double frame,
+        bool runPhysicsPreRoll,
+        CancellationToken cancellationToken);
 
     Task<CommandHostRollbackStatus> TryRollbackUndoOneStepAsync(CommandHostHistoryToken expectedToken, CancellationToken cancellationToken);
     Task<CommandHostRollbackStatus> TryRollbackRedoOneStepAsync(CommandHostHistoryToken expectedToken, CancellationToken cancellationToken);
 
     Task<ExportResult> RunExportAsync(
+        Guid expectedDocumentId,
         OutputSettingsDraft draft,
         string? ffmpegPath,
         string? ffprobePath,

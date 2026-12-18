@@ -1188,9 +1188,11 @@ public sealed class HostCommandSixDomainsTests : IDisposable
     private sealed class StubExportRunner : IExportCommandRunner
     {
         public int CallCount { get; private set; }
+        public Guid LastExpectedDocumentId { get; private set; }
         public OutputSettingsDraft? LastDraft { get; private set; }
 
         public Task<ExportResult> ExportAsync(
+            Guid expectedDocumentId,
             OutputSettingsDraft draft,
             string? ffmpegPath,
             string? ffprobePath,
@@ -1198,6 +1200,7 @@ public sealed class HostCommandSixDomainsTests : IDisposable
         {
             cancellationToken.ThrowIfCancellationRequested();
             CallCount++;
+            LastExpectedDocumentId = expectedDocumentId;
             LastDraft = draft;
             long frames = draft.Request.Plan.FrameCount;
             long ticks = (draft.Request.Plan.EndFrame - draft.Request.Plan.StartFrame) * 4 + 1;

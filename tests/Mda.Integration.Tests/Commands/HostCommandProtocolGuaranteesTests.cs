@@ -1360,6 +1360,355 @@ public sealed class HostCommandProtocolGuaranteesTests : IDisposable
         Assert.Empty((await ReadSnapshotAsync(host)).Scene.Models);
     }
 
+    [Fact]
+    public async Task MotionSeek_DocumentSwitchedBeforeSeekRunsOnUiThread_RejectsRevisionConflictWithoutSeekingNewDocument()
+    {
+        using var workspace = CreateWorkspace();
+        var host = new EditorWorkspaceCommandHostAdapter(workspace);
+        using UnifiedCommandCoordinator coordinator = HostCommandDispatcher.CreateCoordinator(host);
+
+        Guid docAModelId = await AddModelAsync(coordinator, WriteTestPmx("seek-doc-a.pmx"));
+        await SubmitAndAssertOkAsync(coordinator, coordinator.RevisionState.DocumentId, "seek-doc-a-kf",
+            MotionCommandHandler.BoneSetCommand,
+            JsonSerializer.Serialize(new
+            {
+                objectId = docAModelId,
+                keyframes = new[] { new { boneName = "root", frame = 20u, translation = new[] { 1f, 0f, 0f } } }
+            }));
+
+        Guid docAGuid = workspace.DocumentId;
+        string docAId = coordinator.RevisionState.DocumentId;
+        long revBefore = coordinator.RevisionState.Revision;
+        long seqBefore = coordinator.EventStream.LatestSequence;
+
+        string docBPmxPath = WriteTestPmx("seek-doc-b.pmx");
+        Guid docBGuid = Guid.Empty;
+        int uiDispatches = 0;
+
+        // Intercept the SINGLE UI-owner dispatch of motion.seek after coordinator revision check passes:
+        // switch the workspace to document B at frame 12 right before SeekAsync executes on the UI thread.
+        workspace.UiThreadMarshaler = async work =>
+        {
+            int dispatchIndex = Interlocked.Increment(ref uiDispatches);
+            if (dispatchIndex == 1)
+            {
+                workspace.New();
+                docBGuid = workspace.DocumentId;
+                SceneAnimationModelAsset asset = EditorProjectWorkspace.LoadModelAsset(docBPmxPath, Ct);
+                Guid docBModelId = workspace.AddModel(docBPmxPath, asset, ModelRole.Character);
+                workspace.Edit(edit =>
+                {
+                    int idx = edit.Motions.FindIndex(m => m.ObjectId == docBModelId);
+                    Assert.True(idx >= 0);
+                    var docBMotion = new VmdMotion
+                    {
+                        BoneKeyframes =
+                        [
+                            new VmdBoneKeyframe
+                            {
+                                BoneName = "root",
+                                Frame = 30,
+                                Translation = new Vector3(2f, 0f, 0f),
+                                Rotation = Quaternion.Identity
+                            }
+                        ]
+                    };
+                    SceneMotionAsset docBAsset = SceneMotionAsset.FromMotion(docBMotion, "doc-b.vmd");
+                    edit.Motions[idx] = edit.Motions[idx] with
+                    {
+                        Motion = docBAsset.Motion,
+                        Asset = docBAsset
+                    };
+                });
+                workspace.Session!.Seek(12, Ct);
+            }
+
+            await work().ConfigureAwait(false);
+        };
+
+        CommandResultEnvelope rejected;
+        try
+        {
+            rejected = await coordinator.SubmitAsync(new CommandEnvelope(
+                CommandProtocolVersion.V1,
+                "cmd-motion-seek-doc-switch",
+                MotionCommandHandler.SeekCommand,
+                "caller-a",
+                CommandDomainScopes.All,
+                documentId: docAId,
+                payloadJson: JsonSerializer.Serialize(new { frame = 5d, runPhysicsPreRoll = false })), Ct);
+        }
+        finally
+        {
+            workspace.UiThreadMarshaler = null;
+        }
+
+        Assert.Equal(1, uiDispatches);
+        Assert.NotEqual(Guid.Empty, docBGuid);
+        Assert.NotEqual(docAGuid, docBGuid);
+        Assert.Equal(docBGuid, workspace.DocumentId);
+
+        Assert.False(rejected.Succeeded);
+        Assert.Equal(CommandErrorCode.RevisionConflict, rejected.Error!.Code);
+        Assert.Equal(docAId, coordinator.RevisionState.DocumentId);
+        Assert.Equal(revBefore, coordinator.RevisionState.Revision);
+        Assert.Equal(seqBefore, coordinator.EventStream.LatestSequence);
+
+        // Document B's playhead must remain untouched at frame 12.
+        Assert.Equal(12d, workspace.Session!.CurrentFrame);
+        WorkspaceSnapshot docBSnap = await ReadSnapshotAsync(host);
+        Assert.Equal(docBGuid, docBSnap.DocumentId);
+        Assert.Equal(12d, docBSnap.Playback.CurrentFrame);
+
+        // Empty expectedDocumentId must also be rejected immediately without touching document B.
+        CommandRejectedException emptyIdRejection = await Assert.ThrowsAsync<CommandRejectedException>(
+            () => host.SeekAsync(Guid.Empty, 3d, runPhysicsPreRoll: false, Ct));
+        Assert.Equal(CommandErrorCode.RevisionConflict, emptyIdRejection.Error.Code);
+        Assert.Equal(12d, workspace.Session!.CurrentFrame);
+    }
+
+    [Fact]
+    public async Task MotionSeek_CancellationCommitBoundary_PreApplyCancelsCleanlyAndPostApplyCommitsAtomically()
+    {
+        using var workspace = CreateWorkspace();
+        var innerHost = new EditorWorkspaceCommandHostAdapter(workspace);
+        var spyHost = new DocumentSwitchSpyHostAdapter(innerHost);
+        var dispatcher = new HostCommandDispatcher(spyHost);
+        using var coordinator = new UnifiedCommandCoordinator(dispatcher, new ProjectRevisionState(spyHost.DocumentId.ToString("D"), 0));
+
+        Guid modelId = await AddModelAsync(coordinator, WriteTestPmx("seek-cancel-boundary.pmx"));
+        string docId = coordinator.RevisionState.DocumentId;
+        await SubmitAndAssertOkAsync(coordinator, docId, "seek-cb-kf",
+            MotionCommandHandler.BoneSetCommand,
+            JsonSerializer.Serialize(new
+            {
+                objectId = modelId,
+                keyframes = new[] { new { boneName = "root", frame = 20u, translation = new[] { 1f, 0f, 0f } } }
+            }));
+
+        long revBeforePreCancel = coordinator.RevisionState.Revision;
+        long seqBeforePreCancel = coordinator.EventStream.LatestSequence;
+
+        // 1) Pre-apply cancellation (arriving while queued for UI dispatch, before playback mutates)
+        //    MUST cancel cleanly with unchanged playhead, revision, and zero emitted events.
+        using (var preCancelCts = new CancellationTokenSource())
+        {
+            bool cancelledBeforeSeek = false;
+            workspace.UiThreadMarshaler = async work =>
+            {
+                if (!cancelledBeforeSeek)
+                {
+                    cancelledBeforeSeek = true;
+                    preCancelCts.Cancel();
+                }
+
+                await work().ConfigureAwait(false);
+            };
+
+            try
+            {
+                CommandResultEnvelope preCancelled = await coordinator.SubmitAsync(new CommandEnvelope(
+                    CommandProtocolVersion.V1,
+                    "cmd-seek-precancel",
+                    MotionCommandHandler.SeekCommand,
+                    "caller-a",
+                    CommandDomainScopes.All,
+                    documentId: docId,
+                    payloadJson: JsonSerializer.Serialize(new { frame = 9d, runPhysicsPreRoll = false })), preCancelCts.Token);
+
+                Assert.False(preCancelled.Succeeded);
+                Assert.Equal(CommandErrorCode.Cancelled, preCancelled.Error!.Code);
+                Assert.Equal(0d, workspace.Session!.CurrentFrame);
+                Assert.Equal(revBeforePreCancel, coordinator.RevisionState.Revision);
+                Assert.Equal(seqBeforePreCancel, coordinator.EventStream.LatestSequence);
+            }
+            finally
+            {
+                workspace.UiThreadMarshaler = null;
+            }
+        }
+
+        // 2) Post-apply cancellation (arriving AFTER SeekAsync already mutated the live playhead
+        //    but BEFORE the coordinator commits the outcome) MUST commit atomically so receipt,
+        //    revision, event stream, and live playhead never diverge.
+        var observedEvents = new List<CommandEvent>();
+        using IDisposable sub = coordinator.EventStream.Subscribe(observedEvents.Add);
+
+        using var postCancelCts = new CancellationTokenSource();
+        spyHost.OnAfterSeek = () =>
+        {
+            postCancelCts.Cancel();
+            return Task.CompletedTask;
+        };
+
+        var postApplyEnvelope = new CommandEnvelope(
+            CommandProtocolVersion.V1,
+            "cmd-seek-postapply-cancel",
+            MotionCommandHandler.SeekCommand,
+            "caller-a",
+            CommandDomainScopes.All,
+            documentId: docId,
+            payloadJson: JsonSerializer.Serialize(new { frame = 7d, runPhysicsPreRoll = false }));
+
+        CommandResultEnvelope postApplyResult = await coordinator.SubmitAsync(postApplyEnvelope, postCancelCts.Token);
+
+        Assert.True(postApplyResult.Succeeded, postApplyResult.Error?.ToString());
+        Assert.Equal(new ProjectRevision(docId, revBeforePreCancel + 1), postApplyResult.Revision);
+        Assert.Equal(new ProjectRevision(docId, revBeforePreCancel + 1), coordinator.RevisionState.Current);
+        Assert.Equal(7d, workspace.Session!.CurrentFrame);
+        Assert.Equal(7d, (await ReadSnapshotAsync(innerHost)).Playback.CurrentFrame);
+
+        using (JsonDocument resultDoc = JsonDocument.Parse(postApplyResult.ResultJson!))
+        {
+            Assert.Equal(7d, resultDoc.RootElement.GetProperty("currentFrame").GetDouble());
+        }
+
+        CommandEvent seekEvent = Assert.Single(observedEvents);
+        Assert.Equal(MotionCommandHandler.SeekCommand, seekEvent.CommandName);
+        Assert.Equal(postApplyResult.Revision, seekEvent.Revision);
+
+        // Idempotent replay must return the exact same frozen success receipt.
+        CommandResultEnvelope replay = await coordinator.SubmitAsync(postApplyEnvelope, Ct);
+        Assert.True(replay.Succeeded);
+        Assert.Equal(postApplyResult.Revision, replay.Revision);
+        Assert.Equal(postApplyResult.ResultJson, replay.ResultJson);
+    }
+
+    [Fact]
+    public async Task ExportRun_DocumentSwitchedBeforeExportInputCapture_RejectsRevisionConflictWithoutExportingNewDocument()
+    {
+        using var workspace = CreateWorkspace();
+        // Production default runner (EditorExportServiceCommandRunner -> EditorExportService.ExportCoreAsync).
+        var host = new EditorWorkspaceCommandHostAdapter(workspace);
+        using UnifiedCommandCoordinator coordinator = HostCommandDispatcher.CreateCoordinator(host);
+
+        _ = await AddModelAsync(coordinator, WriteTestPmx("export-doc-a.pmx"));
+        Guid docAGuid = workspace.DocumentId;
+        string docAId = coordinator.RevisionState.DocumentId;
+        long revBefore = coordinator.RevisionState.Revision;
+        long seqBefore = coordinator.EventStream.LatestSequence;
+
+        string docBPmxPath = WriteTestPmx("export-doc-b.pmx");
+        string dest1 = Path.Combine(_tempDir, "doc-a-export-ui-switch.png");
+        Guid docBGuid = Guid.Empty;
+        int uiDispatches = 0;
+
+        // Window 1: BuildValidatedDraftAsync (dispatch 1) reads document A's snapshot and succeeds;
+        // right before RunExportAsync executes on the UI owner (dispatch 2), user opens document B.
+        workspace.UiThreadMarshaler = async work =>
+        {
+            int dispatchIndex = Interlocked.Increment(ref uiDispatches);
+            if (dispatchIndex == 2)
+            {
+                workspace.New();
+                docBGuid = workspace.DocumentId;
+                SceneAnimationModelAsset asset = EditorProjectWorkspace.LoadModelAsset(docBPmxPath, Ct);
+                Guid docBModelId = workspace.AddModel(docBPmxPath, asset, ModelRole.Character);
+                workspace.Edit(edit => edit.Composition.SetObjectMetadata(docBModelId, "DocBExportIsolated", ModelRole.Character));
+            }
+
+            await work().ConfigureAwait(false);
+        };
+
+        CommandResultEnvelope rejectedUiWindow;
+        try
+        {
+            rejectedUiWindow = await coordinator.SubmitAsync(new CommandEnvelope(
+                CommandProtocolVersion.V1,
+                "cmd-export-doc-switch-ui",
+                ExportCommandHandler.RunCommand,
+                "caller-a",
+                CommandDomainScopes.All,
+                documentId: docAId,
+                payloadJson: JsonSerializer.Serialize(new
+                {
+                    mediaKind = "PngImage",
+                    destination = dest1,
+                    startFrame = 0u
+                })), Ct);
+        }
+        finally
+        {
+            workspace.UiThreadMarshaler = null;
+        }
+
+        Assert.Equal(2, uiDispatches);
+        Assert.NotEqual(Guid.Empty, docBGuid);
+        Assert.NotEqual(docAGuid, docBGuid);
+        Assert.Equal(docBGuid, workspace.DocumentId);
+        Assert.False(rejectedUiWindow.Succeeded);
+        Assert.Equal(CommandErrorCode.RevisionConflict, rejectedUiWindow.Error!.Code);
+        Assert.Equal(docAId, coordinator.RevisionState.DocumentId);
+        Assert.Equal(revBefore, coordinator.RevisionState.Revision);
+        Assert.Equal(seqBefore, coordinator.EventStream.LatestSequence);
+        Assert.False(File.Exists(dest1));
+        Assert.Equal("DocBExportIsolated", Assert.Single((await ReadSnapshotAsync(host)).Scene.Models).Name);
+
+        // Window 2: Document switch occurs AFTER ExportCoreAsync enters RenderCleanup.EnterExportAsync
+        // and BEFORE CaptureExportInputsAsync freezes workspace.Session.
+        string docBId = docBGuid.ToString("D");
+        var docBCoordinator = new UnifiedCommandCoordinator(
+            new HostCommandDispatcher(host),
+            new ProjectRevisionState(docBId, 0));
+        using (docBCoordinator)
+        {
+            string dest2 = Path.Combine(_tempDir, "doc-b-export-capture-switch.png");
+            string docCPmxPath = WriteTestPmx("export-doc-c.pmx");
+            var blockingCleanup = new BlockingRenderCleanup();
+            workspace.RenderCleanup.Retain(blockingCleanup);
+
+            Task<CommandResultEnvelope> inFlightExport = docBCoordinator.SubmitAsync(new CommandEnvelope(
+                CommandProtocolVersion.V1,
+                "cmd-export-doc-switch-capture",
+                ExportCommandHandler.RunCommand,
+                "caller-a",
+                CommandDomainScopes.All,
+                documentId: docBId,
+                payloadJson: JsonSerializer.Serialize(new
+                {
+                    mediaKind = "PngImage",
+                    destination = dest2,
+                    startFrame = 0u
+                })), Ct);
+
+            await blockingCleanup.DrainStarted.WaitAsync(Ct);
+
+            // Switch to document C while ExportCoreAsync is paused inside EnterExportAsync, right before CaptureExportInputsAsync.
+            workspace.New();
+            Guid docCGuid = workspace.DocumentId;
+            SceneAnimationModelAsset docCAsset = EditorProjectWorkspace.LoadModelAsset(docCPmxPath, Ct);
+            _ = workspace.AddModel(docCPmxPath, docCAsset, ModelRole.Character);
+
+            blockingCleanup.ReleaseDrain();
+
+            CommandResultEnvelope rejectedCaptureWindow = await inFlightExport.WaitAsync(Ct);
+
+            Assert.NotEqual(docBGuid, docCGuid);
+            Assert.Equal(docCGuid, workspace.DocumentId);
+            Assert.False(rejectedCaptureWindow.Succeeded);
+            Assert.Equal(CommandErrorCode.RevisionConflict, rejectedCaptureWindow.Error!.Code);
+            Assert.Equal(0, docBCoordinator.RevisionState.Revision);
+            Assert.Equal(0, docBCoordinator.EventStream.LatestSequence);
+            Assert.False(File.Exists(dest2));
+            Assert.Equal("export-doc-c", Assert.Single((await ReadSnapshotAsync(host)).Scene.Models).Name);
+        }
+
+        // Empty expectedDocumentId must also be rejected immediately without invoking export.
+        var dummyPlan = new OfflineFramePlan(64, 64, new OfflineFrameRate(30, 1), 0, 0, 0, true);
+        var dummyDraft = new OutputSettingsDraft(
+            new ViewOutputPresetDefinition("test", "Test", new ViewRenderRequest(64, 64), new ViewExportPreset(64, 64, dummyPlan.FrameRate)),
+            new ExportRequest(dummyPlan),
+            OutputMediaKind.PngImage,
+            Path.Combine(_tempDir, "empty-doc-export.png"),
+            false,
+            new Vector4(0f, 0f, 0f, 1f),
+            null);
+        CommandRejectedException emptyIdRejection = await Assert.ThrowsAsync<CommandRejectedException>(
+            () => host.RunExportAsync(Guid.Empty, dummyDraft, null, null, Ct));
+        Assert.Equal(CommandErrorCode.RevisionConflict, emptyIdRejection.Error.Code);
+        Assert.False(File.Exists(dummyDraft.Destination));
+    }
+
     // ==================== Helpers ====================
 
     private EditorProjectWorkspace CreateWorkspace()
@@ -1511,11 +1860,27 @@ public sealed class HostCommandProtocolGuaranteesTests : IDisposable
         return path;
     }
 
+    private sealed class BlockingRenderCleanup : IEditorRenderInitializationCleanup
+    {
+        private readonly TaskCompletionSource _drainStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly TaskCompletionSource _allowFinish = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public Task DrainStarted => _drainStarted.Task;
+        public void ReleaseDrain() => _allowFinish.TrySetResult();
+
+        public async ValueTask DisposeAsync()
+        {
+            _drainStarted.TrySetResult();
+            await _allowFinish.Task.ConfigureAwait(false);
+        }
+    }
+
     private sealed class CountingExportRunner : IExportCommandRunner
     {
         public int InvocationCount { get; private set; }
 
         public Task<ExportResult> ExportAsync(
+            Guid expectedDocumentId,
             OutputSettingsDraft draft,
             string? ffmpegPath,
             string? ffprobePath,
@@ -1530,6 +1895,7 @@ public sealed class HostCommandProtocolGuaranteesTests : IDisposable
     private sealed class CancelingExportRunner(CancellationTokenSource cts) : IExportCommandRunner
     {
         public Task<ExportResult> ExportAsync(
+            Guid expectedDocumentId,
             OutputSettingsDraft draft,
             string? ffmpegPath,
             string? ffprobePath,
@@ -1577,12 +1943,14 @@ public sealed class HostCommandProtocolGuaranteesTests : IDisposable
             => inner.RedoAsync(expectedDocumentId, cancellationToken);
         public Task<CommandHostHistoryState> NewProjectAsync(Guid expectedDocumentId, CancellationToken cancellationToken)
             => inner.NewProjectAsync(expectedDocumentId, cancellationToken);
+        public Task<CommandHostPlaybackState> SeekAsync(Guid expectedDocumentId, double frame, bool runPhysicsPreRoll, CancellationToken cancellationToken)
+            => inner.SeekAsync(expectedDocumentId, frame, runPhysicsPreRoll, cancellationToken);
         public Task<CommandHostRollbackStatus> TryRollbackUndoOneStepAsync(CommandHostHistoryToken expectedToken, CancellationToken cancellationToken)
             => inner.TryRollbackUndoOneStepAsync(expectedToken, cancellationToken);
         public Task<CommandHostRollbackStatus> TryRollbackRedoOneStepAsync(CommandHostHistoryToken expectedToken, CancellationToken cancellationToken)
             => inner.TryRollbackRedoOneStepAsync(expectedToken, cancellationToken);
-        public Task<ExportResult> RunExportAsync(OutputSettingsDraft draft, string? ffmpegPath, string? ffprobePath, CancellationToken cancellationToken)
-            => inner.RunExportAsync(draft, ffmpegPath, ffprobePath, cancellationToken);
+        public Task<ExportResult> RunExportAsync(Guid expectedDocumentId, OutputSettingsDraft draft, string? ffmpegPath, string? ffprobePath, CancellationToken cancellationToken)
+            => inner.RunExportAsync(expectedDocumentId, draft, ffmpegPath, ffprobePath, cancellationToken);
     }
 
     private sealed class DocumentSwitchSpyHostAdapter(ICommandHostAdapter inner) : ICommandHostAdapter
@@ -1590,6 +1958,7 @@ public sealed class HostCommandProtocolGuaranteesTests : IDisposable
         public Func<Task>? OnAfterWorkspaceEdit { get; set; }
         public Func<Task>? OnAfterUndo { get; set; }
         public Func<Task>? OnAfterRedo { get; set; }
+        public Func<Task>? OnAfterSeek { get; set; }
         public int RollbackUndoCalls { get; private set; }
         public int RollbackRedoCalls { get; private set; }
         public Guid? LastRollbackExpectedDocumentId { get; private set; }
@@ -1640,6 +2009,23 @@ public sealed class HostCommandProtocolGuaranteesTests : IDisposable
         public Task<CommandHostHistoryState> NewProjectAsync(Guid expectedDocumentId, CancellationToken cancellationToken)
             => inner.NewProjectAsync(expectedDocumentId, cancellationToken);
 
+        public async Task<CommandHostPlaybackState> SeekAsync(
+            Guid expectedDocumentId,
+            double frame,
+            bool runPhysicsPreRoll,
+            CancellationToken cancellationToken)
+        {
+            CommandHostPlaybackState res = await inner.SeekAsync(expectedDocumentId, frame, runPhysicsPreRoll, cancellationToken).ConfigureAwait(false);
+            Func<Task>? callback = OnAfterSeek;
+            if (callback is not null)
+            {
+                OnAfterSeek = null;
+                await callback().ConfigureAwait(false);
+            }
+
+            return res;
+        }
+
         public async Task<CommandHostRollbackStatus> TryRollbackUndoOneStepAsync(CommandHostHistoryToken expectedToken, CancellationToken cancellationToken)
         {
             RollbackUndoCalls++;
@@ -1658,8 +2044,8 @@ public sealed class HostCommandProtocolGuaranteesTests : IDisposable
             return status;
         }
 
-        public Task<ExportResult> RunExportAsync(OutputSettingsDraft draft, string? ffmpegPath, string? ffprobePath, CancellationToken cancellationToken)
-            => inner.RunExportAsync(draft, ffmpegPath, ffprobePath, cancellationToken);
+        public Task<ExportResult> RunExportAsync(Guid expectedDocumentId, OutputSettingsDraft draft, string? ffmpegPath, string? ffprobePath, CancellationToken cancellationToken)
+            => inner.RunExportAsync(expectedDocumentId, draft, ffmpegPath, ffprobePath, cancellationToken);
 
         private sealed class InterceptingWorkspaceService(IWorkspaceService innerSvc, DocumentSwitchSpyHostAdapter owner) : IWorkspaceService
         {
@@ -1740,6 +2126,9 @@ public sealed class HostCommandProtocolGuaranteesTests : IDisposable
             return res;
         }
 
+        public Task<CommandHostPlaybackState> SeekAsync(Guid expectedDocumentId, double frame, bool runPhysicsPreRoll, CancellationToken cancellationToken)
+            => inner.SeekAsync(expectedDocumentId, frame, runPhysicsPreRoll, cancellationToken);
+
         public async Task<CommandHostRollbackStatus> TryRollbackUndoOneStepAsync(CommandHostHistoryToken expectedToken, CancellationToken cancellationToken)
         {
             CommandHostRollbackStatus status = await inner.TryRollbackUndoOneStepAsync(expectedToken, cancellationToken).ConfigureAwait(false);
@@ -1756,8 +2145,8 @@ public sealed class HostCommandProtocolGuaranteesTests : IDisposable
             return status;
         }
 
-        public Task<ExportResult> RunExportAsync(OutputSettingsDraft draft, string? ffmpegPath, string? ffprobePath, CancellationToken cancellationToken)
-            => inner.RunExportAsync(draft, ffmpegPath, ffprobePath, cancellationToken);
+        public Task<ExportResult> RunExportAsync(Guid expectedDocumentId, OutputSettingsDraft draft, string? ffmpegPath, string? ffprobePath, CancellationToken cancellationToken)
+            => inner.RunExportAsync(expectedDocumentId, draft, ffmpegPath, ffprobePath, cancellationToken);
 
         private sealed class ResettingWorkspaceService(IWorkspaceService innerSvc, ResettingRevisionHostAdapter owner) : IWorkspaceService
         {
@@ -1805,12 +2194,14 @@ public sealed class HostCommandProtocolGuaranteesTests : IDisposable
             => inner.RedoAsync(expectedDocumentId, cancellationToken);
         public Task<CommandHostHistoryState> NewProjectAsync(Guid expectedDocumentId, CancellationToken cancellationToken)
             => inner.NewProjectAsync(expectedDocumentId, cancellationToken);
+        public Task<CommandHostPlaybackState> SeekAsync(Guid expectedDocumentId, double frame, bool runPhysicsPreRoll, CancellationToken cancellationToken)
+            => inner.SeekAsync(expectedDocumentId, frame, runPhysicsPreRoll, cancellationToken);
         public Task<CommandHostRollbackStatus> TryRollbackUndoOneStepAsync(CommandHostHistoryToken expectedToken, CancellationToken cancellationToken)
             => inner.TryRollbackUndoOneStepAsync(expectedToken, cancellationToken);
         public Task<CommandHostRollbackStatus> TryRollbackRedoOneStepAsync(CommandHostHistoryToken expectedToken, CancellationToken cancellationToken)
             => inner.TryRollbackRedoOneStepAsync(expectedToken, cancellationToken);
-        public Task<ExportResult> RunExportAsync(OutputSettingsDraft draft, string? ffmpegPath, string? ffprobePath, CancellationToken cancellationToken)
-            => inner.RunExportAsync(draft, ffmpegPath, ffprobePath, cancellationToken);
+        public Task<ExportResult> RunExportAsync(Guid expectedDocumentId, OutputSettingsDraft draft, string? ffmpegPath, string? ffprobePath, CancellationToken cancellationToken)
+            => inner.RunExportAsync(expectedDocumentId, draft, ffmpegPath, ffprobePath, cancellationToken);
 
         private sealed class SwallowingWorkspaceService(IWorkspaceService innerSvc) : IWorkspaceService
         {
@@ -1856,12 +2247,14 @@ public sealed class HostCommandProtocolGuaranteesTests : IDisposable
             => inner.RedoAsync(expectedDocumentId, cancellationToken);
         public Task<CommandHostHistoryState> NewProjectAsync(Guid expectedDocumentId, CancellationToken cancellationToken)
             => inner.NewProjectAsync(expectedDocumentId, cancellationToken);
+        public Task<CommandHostPlaybackState> SeekAsync(Guid expectedDocumentId, double frame, bool runPhysicsPreRoll, CancellationToken cancellationToken)
+            => inner.SeekAsync(expectedDocumentId, frame, runPhysicsPreRoll, cancellationToken);
         public Task<CommandHostRollbackStatus> TryRollbackUndoOneStepAsync(CommandHostHistoryToken expectedToken, CancellationToken cancellationToken)
             => Task.FromResult(CommandHostRollbackStatus.Failed);
         public Task<CommandHostRollbackStatus> TryRollbackRedoOneStepAsync(CommandHostHistoryToken expectedToken, CancellationToken cancellationToken)
             => Task.FromResult(CommandHostRollbackStatus.Failed);
-        public Task<ExportResult> RunExportAsync(OutputSettingsDraft draft, string? ffmpegPath, string? ffprobePath, CancellationToken cancellationToken)
-            => inner.RunExportAsync(draft, ffmpegPath, ffprobePath, cancellationToken);
+        public Task<ExportResult> RunExportAsync(Guid expectedDocumentId, OutputSettingsDraft draft, string? ffmpegPath, string? ffprobePath, CancellationToken cancellationToken)
+            => inner.RunExportAsync(expectedDocumentId, draft, ffmpegPath, ffprobePath, cancellationToken);
     }
 
     private sealed class NoPhysicsProvider : IProjectPhysicsBackendProvider

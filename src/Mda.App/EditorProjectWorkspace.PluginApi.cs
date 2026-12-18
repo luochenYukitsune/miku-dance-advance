@@ -108,6 +108,13 @@ public sealed partial class EditorProjectWorkspace
     internal Task<SceneTracksSnapshot> CaptureSceneTracksAsync(CancellationToken cancellationToken = default)
         => pluginCoordinator.CaptureSceneTracksAsync(cancellationToken);
 
+    internal Task<WorkspaceSeekResult> SeekPlaybackAsync(
+        double frame,
+        bool runPhysicsPreRoll = true,
+        Action<Guid>? validateDocumentId = null,
+        CancellationToken cancellationToken = default)
+        => pluginCoordinator.SeekPlaybackAsync(frame, runPhysicsPreRoll, validateDocumentId, cancellationToken);
+
     internal Task<T> CaptureExportInputsAsync<T>(Func<T> capture, CancellationToken cancellationToken)
         => pluginCoordinator.CaptureExportInputsAsync(capture, cancellationToken);
 

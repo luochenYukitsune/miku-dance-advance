@@ -93,21 +93,28 @@ public sealed class MotionCommandHandler : IHostCommandDomainHandler
             throw HostCommandJson.RejectInvalidPayload("Field 'frame' must be between 0 and 4294967295.");
 
         bool runPhysicsPreRoll = payload.RunPhysicsPreRoll ?? true;
-        IWorkspaceService ws = execution.CreateScopedWorkspace(
-            context.Envelope.CallerId,
-            CommandDomainScopes.MotionWriteCapabilities);
+        Guid expectedDocId = execution.RequireExpectedDocumentGuid();
+        // Reject already-cancelled callers before mutating the live playback head.
+        cancellationToken.ThrowIfCancellationRequested();
 
         // Intentionally advances coordinator revision so listeners observe the new playback head
-        // without pushing a transient playhead move onto the document Undo stack.
-        await ws.SeekAsync(frame, runPhysicsPreRoll, cancellationToken).ConfigureAwait(false);
-        WorkspaceSnapshot snapshot = await ws.GetSnapshotAsync(CancellationToken.None).ConfigureAwait(false);
+        // without pushing a transient playhead move onto the document Undo stack. Once SeekAsync
+        // mutates playback on the UI owner, commit atomically even if post-apply cancellation arrives
+        // so receipt, revision, and playhead remain strictly consistent.
+        CommandHostPlaybackState playback = await execution.Host.SeekAsync(
+            expectedDocId,
+            frame,
+            runPhysicsPreRoll,
+            cancellationToken).ConfigureAwait(false);
 
-        return new CommandTargetOutcome(HostCommandJson.Serialize(new
-        {
-            currentFrame = snapshot.Playback.CurrentFrame,
-            durationFrames = snapshot.Playback.DurationFrames,
-            isPlaying = snapshot.Playback.IsPlaying
-        }));
+        return new CommandTargetOutcome(
+            HostCommandJson.Serialize(new
+            {
+                currentFrame = playback.CurrentFrame,
+                durationFrames = playback.DurationFrames,
+                isPlaying = playback.IsPlaying
+            }),
+            IrreversibleCommit: true);
     }
 
     private static async ValueTask<CommandTargetOutcome> HandleBoneSetAsync(
