@@ -103,19 +103,32 @@ jobs:
           for f in tools/ffmpeg/manifest.json tools/dxc/manifest.json tools/upscaling/manifest.json tools/dotnet-runtime/manifest.json; do
             python -c "import json,sys; json.load(open(sys.argv[1], encoding='utf-8-sig'))" "$f" && echo "通过 $f"
           done
-      - name: 校验 global.json、dotnet-runtime 清单与工作流 SDK 版本一致
+      - name: 校验 global.json、dotnet-runtime 清单、Mda.App 运行时绑定与工作流 SDK 版本一致
         run: |
           python -B -X utf8 - <<'PY'
           import json, pathlib, re
+          import xml.etree.ElementTree as ET
           g = json.loads(pathlib.Path('global.json').read_text(encoding='utf-8-sig'))
           m = json.loads(pathlib.Path('tools/dotnet-runtime/manifest.json').read_text(encoding='utf-8-sig'))
           expected = g['sdk']['version']
+          expected_rt = m['runtimePackVersion']
           assert m['sdkVersion'] == expected, f"manifest sdkVersion mismatch: {m['sdkVersion']} != {expected}"
           yml = pathlib.Path('.github/workflows/build.yml').read_text(encoding='utf-8')
           found = re.findall(r'dotnet-version:\s*([0-9]+\.[0-9]+\.[0-9]+)', yml)
           assert len(found) >= 4, f"Expected >=4 dotnet-version entries in build.yml, got {len(found)}"
           assert set(found) == {expected}, f"build.yml dotnet-version drift: {found} vs {expected}"
-          print(f"SDK 版本一致：{expected}（build.yml 共 {len(found)} 处全部命中）")
+          csproj = ET.fromstring(pathlib.Path('src/Mda.App/Mda.App.csproj').read_text(encoding='utf-8-sig'))
+          pinned_groups = [
+              pg for pg in csproj.findall('PropertyGroup')
+              if "'$(SelfContained)' == 'true'" in pg.attrib.get('Condition', '')
+              and "'$(RuntimeIdentifier)' == 'win-x64'" in pg.attrib.get('Condition', '')
+          ]
+          assert len(pinned_groups) == 1, f"Expected 1 self-contained win-x64 runtime pin PropertyGroup in Mda.App.csproj, got {len(pinned_groups)}"
+          rfv = pinned_groups[0].findtext('RuntimeFrameworkVersion')
+          tlrp = pinned_groups[0].findtext('TargetLatestRuntimePatch')
+          assert rfv == expected_rt, f"Mda.App.csproj RuntimeFrameworkVersion mismatch: {rfv} != {expected_rt}"
+          assert tlrp == 'false', f"Mda.App.csproj TargetLatestRuntimePatch must be false, got {tlrp}"
+          print(f"SDK 与自包含运行时版本一致：SDK={expected}（build.yml 共 {len(found)} 处），RuntimePack={expected_rt}")
           PY
       - name: 运行发布硬门禁、FFmpeg 材料与 S04 探针离线单测
         run: |
