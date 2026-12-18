@@ -24,6 +24,20 @@ public interface IExportCommandRunner
 }
 
 /// <summary>
+/// Opaque pre-command workspace and history checkpoint captured for a committed transactional edit,
+/// enabling atomic restoration of both live state and pre-command undo/redo stacks upon cancellation.
+/// </summary>
+public sealed class CommandHostEditRollbackCheckpoint
+{
+    internal CommandHostEditRollbackCheckpoint(PluginEditRollbackCheckpoint checkpoint)
+    {
+        Checkpoint = checkpoint ?? throw new ArgumentNullException(nameof(checkpoint));
+    }
+
+    internal PluginEditRollbackCheckpoint Checkpoint { get; }
+}
+
+/// <summary>
 /// Exact document and history-stack token captured atomically on the UI owner thread
 /// immediately upon commit (edit, undo, or redo) so cancellation rollback can verify
 /// that no intervening document switch or history mutation occurred before replaying.
@@ -33,7 +47,8 @@ public readonly record struct CommandHostHistoryToken(
     long HistoryVersion,
     long TopUndoEntryId,
     long TopRedoEntryId,
-    bool HasExactHistoryIdentity = true);
+    bool HasExactHistoryIdentity = true,
+    CommandHostEditRollbackCheckpoint? EditRollbackCheckpoint = null);
 
 /// <summary>
 /// Live workspace edit baseline captured atomically inside an active <see cref="IWorkspaceService.EditAsync"/>

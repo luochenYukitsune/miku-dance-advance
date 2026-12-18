@@ -79,12 +79,127 @@ internal interface IEditorWorkspacePluginHost
     void MarkChanged(bool preservePoseDrafts, bool preserveRenderBinding, bool suppressSelectionEvent);
 }
 
+internal enum PluginEditRollbackStatus
+{
+    Applied = 0,
+    SkippedDocumentChanged = 1,
+    SkippedHistoryChanged = 2,
+    Failed = 3
+}
+
+/// <summary>
+/// Pre-command workspace, session, and history checkpoint captured atomically for a committed
+/// plugin transaction so cancellation rollback can restore both state and exact pre-command
+/// undo/redo stacks without polluting the redo stack.
+/// </summary>
+internal sealed class PluginEditRollbackCheckpoint
+{
+    internal PluginEditRollbackCheckpoint(
+        WorkspacePluginTransactionCoordinator coordinator,
+        Guid committedDocumentId,
+        long committedHistoryVersion,
+        long committedTopUndoEntryId,
+        long committedTopRedoEntryId,
+        SceneProjectSession? committedSession,
+        SceneProjectSession? beforeSession,
+        bool sessionEdited,
+        SceneProjectSession.EditRollbackToken? sessionRollbackToken,
+        bool standaloneAdded,
+        WorkspaceHistoryCheckpoint historyCheckpoint,
+        Dictionary<Guid, D3D12MaterialBindingProfile> beforeMappings,
+        IEditorProjectMetadata? beforeMetadata,
+        bool beforeGuessMaterialRoles,
+        Dictionary<string, StyleMaterialBindingData> beforeStyleGlobals,
+        PostProcessEntryConfig[] beforePostProcess,
+        SkyEnvironmentConfig beforeSky,
+        EditorPoseDraftPackage beforeHeadlessDrafts,
+        CameraSnapshot? beforeHeadlessCameraDraft,
+        LightSnapshot? beforeHeadlessMainLightDraft,
+        SelfShadowSnapshot? beforeHeadlessSelfShadowDraft,
+        List<Action<bool>> executedDraftReplay,
+        bool selectionApplied,
+        SelectionSnapshot beforeSelection,
+        bool preservePoseDrafts,
+        bool preserveRenderBinding,
+        bool beforeDirty,
+        long beforeEditVersion,
+        bool afterDirty,
+        long afterEditVersion)
+    {
+        Coordinator = coordinator;
+        CommittedDocumentId = committedDocumentId;
+        CommittedHistoryVersion = committedHistoryVersion;
+        CommittedTopUndoEntryId = committedTopUndoEntryId;
+        CommittedTopRedoEntryId = committedTopRedoEntryId;
+        CommittedSession = committedSession;
+        BeforeSession = beforeSession;
+        SessionEdited = sessionEdited;
+        SessionRollbackToken = sessionRollbackToken;
+        StandaloneAdded = standaloneAdded;
+        HistoryCheckpoint = historyCheckpoint;
+        BeforeMappings = beforeMappings;
+        BeforeMetadata = beforeMetadata;
+        BeforeGuessMaterialRoles = beforeGuessMaterialRoles;
+        BeforeStyleGlobals = beforeStyleGlobals;
+        BeforePostProcess = beforePostProcess;
+        BeforeSky = beforeSky;
+        BeforeHeadlessDrafts = beforeHeadlessDrafts;
+        BeforeHeadlessCameraDraft = beforeHeadlessCameraDraft;
+        BeforeHeadlessMainLightDraft = beforeHeadlessMainLightDraft;
+        BeforeHeadlessSelfShadowDraft = beforeHeadlessSelfShadowDraft;
+        ExecutedDraftReplay = executedDraftReplay;
+        SelectionApplied = selectionApplied;
+        BeforeSelection = beforeSelection;
+        PreservePoseDrafts = preservePoseDrafts;
+        PreserveRenderBinding = preserveRenderBinding;
+        BeforeDirty = beforeDirty;
+        BeforeEditVersion = beforeEditVersion;
+        AfterDirty = afterDirty;
+        AfterEditVersion = afterEditVersion;
+    }
+
+    internal WorkspacePluginTransactionCoordinator Coordinator { get; }
+    internal Guid CommittedDocumentId { get; }
+    internal long CommittedHistoryVersion { get; }
+    internal long CommittedTopUndoEntryId { get; }
+    internal long CommittedTopRedoEntryId { get; }
+    internal SceneProjectSession? CommittedSession { get; }
+    internal SceneProjectSession? BeforeSession { get; }
+    internal bool SessionEdited { get; }
+    internal SceneProjectSession.EditRollbackToken? SessionRollbackToken { get; }
+    internal bool StandaloneAdded { get; }
+    internal WorkspaceHistoryCheckpoint HistoryCheckpoint { get; }
+    internal Dictionary<Guid, D3D12MaterialBindingProfile> BeforeMappings { get; }
+    internal IEditorProjectMetadata? BeforeMetadata { get; }
+    internal bool BeforeGuessMaterialRoles { get; }
+    internal Dictionary<string, StyleMaterialBindingData> BeforeStyleGlobals { get; }
+    internal PostProcessEntryConfig[] BeforePostProcess { get; }
+    internal SkyEnvironmentConfig BeforeSky { get; }
+    internal EditorPoseDraftPackage BeforeHeadlessDrafts { get; }
+    internal CameraSnapshot? BeforeHeadlessCameraDraft { get; }
+    internal LightSnapshot? BeforeHeadlessMainLightDraft { get; }
+    internal SelfShadowSnapshot? BeforeHeadlessSelfShadowDraft { get; }
+    internal List<Action<bool>> ExecutedDraftReplay { get; }
+    internal bool SelectionApplied { get; }
+    internal SelectionSnapshot BeforeSelection { get; }
+    internal bool PreservePoseDrafts { get; }
+    internal bool PreserveRenderBinding { get; }
+    internal bool BeforeDirty { get; }
+    internal long BeforeEditVersion { get; }
+    internal bool AfterDirty { get; }
+    internal long AfterEditVersion { get; }
+    internal bool Consumed { get; private set; }
+
+    internal void MarkConsumed() => Consumed = true;
+}
+
 internal readonly record struct PluginEditCommitSnapshot(
     Guid DocumentId,
     int PluginEditRevision,
     long HistoryVersion,
     long TopUndoEntryId,
-    long TopRedoEntryId);
+    long TopRedoEntryId,
+    PluginEditRollbackCheckpoint? RollbackCheckpoint = null);
 
 internal readonly record struct WorkspaceSeekResult(
     double CurrentFrame,
@@ -518,6 +633,127 @@ internal sealed class WorkspacePluginTransactionCoordinator : IDisposable
         return new SelectionSnapshot(objId, bones, morph, material, lights, groups, page);
     }
 
+    internal Task<PluginEditRollbackStatus> TryRollbackCommittedEditAsync(
+        PluginEditRollbackCheckpoint checkpoint,
+        Guid expectedDocumentId,
+        long expectedHistoryVersion,
+        long expectedTopUndoEntryId,
+        long expectedTopRedoEntryId,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(checkpoint);
+        host.ThrowIfDisposed();
+
+        return ExecuteOnUiOwnerAsync(async () =>
+        {
+            await editGate.WaitAsync(cancellationToken);
+            bool rollbackTransactionActive = false;
+            try
+            {
+                host.ThrowIfDisposed();
+
+                if (!ReferenceEquals(checkpoint.Coordinator, this))
+                    return PluginEditRollbackStatus.Failed;
+
+                if (host.DocumentId != expectedDocumentId
+                    || checkpoint.CommittedDocumentId != expectedDocumentId)
+                {
+                    return PluginEditRollbackStatus.SkippedDocumentChanged;
+                }
+
+                if (checkpoint.Consumed
+                    || host.HistoryVersion != expectedHistoryVersion
+                    || checkpoint.CommittedHistoryVersion != expectedHistoryVersion
+                    || expectedTopUndoEntryId == 0
+                    || host.TopUndoEntryId != expectedTopUndoEntryId
+                    || checkpoint.CommittedTopUndoEntryId != expectedTopUndoEntryId
+                    || host.TopRedoEntryId != expectedTopRedoEntryId
+                    || checkpoint.CommittedTopRedoEntryId != expectedTopRedoEntryId
+                    || !ReferenceEquals(host.Session, checkpoint.CommittedSession)
+                    || (checkpoint.SessionEdited
+                        && (checkpoint.BeforeSession is null
+                            || !checkpoint.BeforeSession.CanUndo
+                            || checkpoint.BeforeSession.CanRedo)))
+                {
+                    return PluginEditRollbackStatus.SkippedHistoryChanged;
+                }
+
+                inPluginCommitOrRollback.Value = true;
+                Interlocked.Increment(ref activePluginTransactions);
+                rollbackTransactionActive = true;
+
+                // Roll back SceneProjectSession FIRST so any preparation failure leaves
+                // workspace fields and history stacks untouched and consistent.
+                if (checkpoint.SessionEdited)
+                    checkpoint.BeforeSession!.RollbackLastEdit(checkpoint.SessionRollbackToken!, CancellationToken.None);
+
+                var (currentDirty, currentEditVersion) = host.CaptureDirtyVersion();
+                bool canRestoreDirtyVersion = currentDirty == checkpoint.AfterDirty
+                    && currentEditVersion == checkpoint.AfterEditVersion;
+
+                // Atomically restore WorkspaceHistoryLedger (popping the cancelled step
+                // and restoring the exact pre-command redo stack).
+                host.RollbackRecordedPluginHistory(checkpoint.HistoryCheckpoint);
+                checkpoint.MarkConsumed();
+
+                host.Session = checkpoint.BeforeSession;
+                host.ProjectMetadata = checkpoint.BeforeMetadata;
+                host.RestoreMappings(checkpoint.BeforeMappings);
+                host.GuessMaterialRoles = checkpoint.BeforeGuessMaterialRoles;
+                host.SetPluginRenderingState(
+                    checkpoint.BeforeStyleGlobals,
+                    checkpoint.BeforePostProcess,
+                    checkpoint.BeforeSky);
+                host.OpenedPoseDrafts = checkpoint.BeforeHeadlessDrafts;
+                headlessCameraDraft = checkpoint.BeforeHeadlessCameraDraft;
+                headlessMainLightDraft = checkpoint.BeforeHeadlessMainLightDraft;
+                headlessSelfShadowDraft = checkpoint.BeforeHeadlessSelfShadowDraft;
+                if (checkpoint.SelectionApplied && host.HostBridge is null)
+                    headlessSelection = checkpoint.BeforeSelection;
+
+                if (checkpoint.StandaloneAdded && checkpoint.CommittedSession is not null)
+                {
+                    host.RemoveStandaloneSession(checkpoint.CommittedSession);
+                    try { checkpoint.CommittedSession.Dispose(); } catch { }
+                }
+
+                host.MarkChanged(
+                    preservePoseDrafts: checkpoint.PreservePoseDrafts,
+                    preserveRenderBinding: checkpoint.PreserveRenderBinding,
+                    suppressSelectionEvent: true);
+
+                for (int i = checkpoint.ExecutedDraftReplay.Count - 1; i >= 0; i--)
+                    checkpoint.ExecutedDraftReplay[i](true);
+
+                if (checkpoint.SelectionApplied)
+                    RestoreSelection(checkpoint.BeforeSelection, publishEvent: true);
+
+                if (canRestoreDirtyVersion)
+                {
+                    host.RestoreDirtyVersion(checkpoint.BeforeDirty, checkpoint.BeforeEditVersion);
+                    InvalidateWorkspaceSnapshot();
+                }
+
+                if (checkpoint.BeforeSession is not null || checkpoint.CommittedSession is not null)
+                {
+                    host.PluginService?.EventBus.Publish(new SceneChangedEvent(
+                        DateTimeOffset.UtcNow,
+                        host.DocumentId,
+                        "undo"));
+                }
+
+                return PluginEditRollbackStatus.Applied;
+            }
+            finally
+            {
+                inPluginCommitOrRollback.Value = false;
+                if (rollbackTransactionActive)
+                    Interlocked.Decrement(ref activePluginTransactions);
+                editGate.Release();
+            }
+        }, cancellationToken);
+    }
+
     internal Task WaitEditGateAsync(CancellationToken cancellationToken)
         => editGate.WaitAsync(cancellationToken);
 
@@ -946,12 +1182,10 @@ internal sealed class WorkspacePluginTransactionCoordinator : IDisposable
                         historyRecorded = true;
 
                         coordinator.pluginEditRevision++;
-                        var committedSnapshot = new PluginEditCommitSnapshot(
-                            Host.DocumentId,
-                            coordinator.pluginEditRevision,
-                            Host.HistoryVersion,
-                            Host.TopUndoEntryId,
-                            Host.TopRedoEntryId);
+                        Guid committedDocumentId = Host.DocumentId;
+                        long committedHistoryVersion = Host.HistoryVersion;
+                        long committedTopUndoEntryId = Host.TopUndoEntryId;
+                        long committedTopRedoEntryId = Host.TopRedoEntryId;
                         markChangedFired = true;
                         Host.MarkChanged(
                             preservePoseDrafts: preservePoseDrafts,
@@ -992,7 +1226,49 @@ internal sealed class WorkspacePluginTransactionCoordinator : IDisposable
                             tx.LastAnimationChangeKind,
                             selectionMutated);
 
-                        coordinator.activeEditCommitObserver?.Invoke(committedSnapshot);
+                        if (coordinator.activeEditCommitObserver is { } commitObserver)
+                        {
+                            var (afterDirty, afterEditVersion) = Host.CaptureDirtyVersion();
+                            var rollbackCheckpoint = new PluginEditRollbackCheckpoint(
+                                coordinator: coordinator,
+                                committedDocumentId: committedDocumentId,
+                                committedHistoryVersion: committedHistoryVersion,
+                                committedTopUndoEntryId: committedTopUndoEntryId,
+                                committedTopRedoEntryId: committedTopRedoEntryId,
+                                committedSession: nextSession,
+                                beforeSession: beforeSession,
+                                sessionEdited: sessionEdited,
+                                sessionRollbackToken: sessionRollbackToken,
+                                standaloneAdded: standaloneAdded,
+                                historyCheckpoint: historyCheckpoint,
+                                beforeMappings: beforeMappings,
+                                beforeMetadata: beforeMetadata,
+                                beforeGuessMaterialRoles: beforeGuess,
+                                beforeStyleGlobals: beforeStyleGlobals,
+                                beforePostProcess: beforePostProcess,
+                                beforeSky: beforeSky,
+                                beforeHeadlessDrafts: beforeHeadlessDrafts,
+                                beforeHeadlessCameraDraft: beforeHeadlessCam,
+                                beforeHeadlessMainLightDraft: beforeHeadlessLight,
+                                beforeHeadlessSelfShadowDraft: beforeHeadlessShadow,
+                                executedDraftReplay: executedDraftReplay,
+                                selectionApplied: selectionApplied,
+                                beforeSelection: beforeSelection,
+                                preservePoseDrafts: preservePoseDrafts,
+                                preserveRenderBinding: preserveRenderBinding,
+                                beforeDirty: beforeDirty,
+                                beforeEditVersion: beforeEditVersion,
+                                afterDirty: afterDirty,
+                                afterEditVersion: afterEditVersion);
+
+                            commitObserver(new PluginEditCommitSnapshot(
+                                committedDocumentId,
+                                coordinator.pluginEditRevision,
+                                committedHistoryVersion,
+                                committedTopUndoEntryId,
+                                committedTopRedoEntryId,
+                                rollbackCheckpoint));
+                        }
                         return new WorkspaceEditResult(true, null, coordinator.pluginEditRevision);
                     }
                     catch (Exception commitError)

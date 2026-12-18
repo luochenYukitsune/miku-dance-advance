@@ -1709,6 +1709,272 @@ public sealed class HostCommandProtocolGuaranteesTests : IDisposable
         Assert.False(File.Exists(dummyDraft.Destination));
     }
 
+    [Fact]
+    public async Task CancellationRollback_CancelledTransactionalEdit_RestoresPreCommandRedoStackWithoutPollutingRedo()
+    {
+        using var workspace = CreateWorkspace();
+        var host = new EditorWorkspaceCommandHostAdapter(workspace);
+        using UnifiedCommandCoordinator coordinator = HostCommandDispatcher.CreateCoordinator(host);
+
+        string pmxPath = WriteTestPmx("origin.pmx");
+        Guid modelId = await AddModelAsync(coordinator, pmxPath);
+        string docId = coordinator.RevisionState.DocumentId;
+
+        // 1) Multi-level session redo stack: RenameA -> RenameB, then undo both so [RenameA, RenameB] sit on redo stack.
+        await SubmitAndAssertOkAsync(coordinator, docId, "r4-rename-a", CharacterCommandHandler.RenameCommand,
+            JsonSerializer.Serialize(new { objectId = modelId, name = "RenameA" }));
+        await SubmitAndAssertOkAsync(coordinator, docId, "r4-rename-b", CharacterCommandHandler.RenameCommand,
+            JsonSerializer.Serialize(new { objectId = modelId, name = "RenameB" }));
+        await SubmitAndAssertOkAsync(coordinator, docId, "r4-undo-b", SceneCommandHandler.UndoCommand, "{}");
+        await SubmitAndAssertOkAsync(coordinator, docId, "r4-undo-a", SceneCommandHandler.UndoCommand, "{}");
+
+        Assert.Equal("origin", Assert.Single((await ReadSnapshotAsync(host)).Scene.Models).Name);
+        Assert.True(workspace.CanUndo);
+        Assert.True(workspace.CanRedo);
+        long revBefore = coordinator.RevisionState.Revision;
+        long seqBefore = coordinator.EventStream.LatestSequence;
+
+        // Codex R4 exact scenario: submit another rename and cancel it from workspace.Changed after commit.
+        CommandResultEnvelope cancelledRename = await SubmitWithCancelOnWorkspaceChangeAsync(
+            workspace,
+            coordinator,
+            docId,
+            "r4-cancel-rename",
+            CharacterCommandHandler.RenameCommand,
+            JsonSerializer.Serialize(new { objectId = modelId, name = "CancelledRename" }));
+
+        Assert.False(cancelledRename.Succeeded);
+        Assert.Equal(CommandErrorCode.Cancelled, cancelledRename.Error!.Code);
+        Assert.Null(cancelledRename.Error.Details);
+        Assert.Equal(revBefore, coordinator.RevisionState.Revision);
+        Assert.Equal(seqBefore, coordinator.EventStream.LatestSequence);
+        Assert.Equal("origin", Assert.Single((await ReadSnapshotAsync(host)).Scene.Models).Name);
+        Assert.True(workspace.CanUndo);
+        Assert.True(workspace.CanRedo);
+
+        // 2) Cancel a non-session transactional edit (scene.selection.set) while [RenameA, RenameB] are still on redo stack.
+        CommandResultEnvelope cancelledSelection = await SubmitWithCancelOnWorkspaceChangeAsync(
+            workspace,
+            coordinator,
+            docId,
+            "r4-cancel-selection",
+            SceneCommandHandler.SelectionSetCommand,
+            JsonSerializer.Serialize(new { selectedObjectId = modelId, activeInspectorPage = "Lighting" }));
+
+        Assert.False(cancelledSelection.Succeeded);
+        Assert.Equal(CommandErrorCode.Cancelled, cancelledSelection.Error!.Code);
+        Assert.Null(cancelledSelection.Error.Details);
+        WorkspaceSnapshot snapAfterSelCancel = await ReadSnapshotAsync(host);
+        Assert.Null(snapAfterSelCancel.Selection.SelectedObjectId);
+        Assert.Equal("Style", snapAfterSelCancel.Selection.ActiveInspectorPage);
+        Assert.True(workspace.CanRedo);
+
+        // 3) Cancel an empty-scene transition (character.remove last model) while [RenameA, RenameB] are still on redo stack.
+        CommandResultEnvelope cancelledRemove = await SubmitWithCancelOnWorkspaceChangeAsync(
+            workspace,
+            coordinator,
+            docId,
+            "r4-cancel-remove",
+            CharacterCommandHandler.RemoveCommand,
+            JsonSerializer.Serialize(new { objectId = modelId }));
+
+        Assert.False(cancelledRemove.Succeeded);
+        Assert.Equal(CommandErrorCode.Cancelled, cancelledRemove.Error!.Code);
+        Assert.Null(cancelledRemove.Error.Details);
+        Assert.Equal("origin", Assert.Single((await ReadSnapshotAsync(host)).Scene.Models).Name);
+        Assert.True(workspace.CanRedo);
+
+        // 4) Verify Redo replays RenameA then RenameB in exact order and NEVER applies CancelledRename/Selection/Remove.
+        await SubmitAndAssertOkAsync(coordinator, docId, "r4-redo-a", SceneCommandHandler.RedoCommand, "{}");
+        Assert.Equal("RenameA", Assert.Single((await ReadSnapshotAsync(host)).Scene.Models).Name);
+        Assert.True(workspace.CanRedo);
+
+        await SubmitAndAssertOkAsync(coordinator, docId, "r4-redo-b", SceneCommandHandler.RedoCommand, "{}");
+        Assert.Equal("RenameB", Assert.Single((await ReadSnapshotAsync(host)).Scene.Models).Name);
+        Assert.False(workspace.CanRedo);
+        Assert.False(workspace.Redo());
+
+        // Session and ledger remain aligned for subsequent Undo back to "origin" and back to empty workspace.
+        Assert.True(workspace.Undo());
+        Assert.Equal("RenameA", Assert.Single((await ReadSnapshotAsync(host)).Scene.Models).Name);
+        Assert.True(workspace.Undo());
+        Assert.Equal("origin", Assert.Single((await ReadSnapshotAsync(host)).Scene.Models).Name);
+        Assert.True(workspace.Undo());
+        Assert.Empty((await ReadSnapshotAsync(host)).Scene.Models);
+        Assert.False(workspace.CanUndo);
+        Assert.True(workspace.CanRedo);
+
+        // 5) Cancel character.add on an empty workspace when an undone add sits on the redo stack:
+        //    workspace returns to empty, cancelled add is not redoable, and Redo restores the original model.
+        string cancelledPmxPath = WriteTestPmx("cancelled-add.pmx");
+        CommandResultEnvelope cancelledAdd = await SubmitWithCancelOnWorkspaceChangeAsync(
+            workspace,
+            coordinator,
+            docId,
+            "r4-cancel-add-empty",
+            CharacterCommandHandler.AddCommand,
+            JsonSerializer.Serialize(new { sourcePath = cancelledPmxPath }));
+
+        Assert.False(cancelledAdd.Succeeded);
+        Assert.Equal(CommandErrorCode.Cancelled, cancelledAdd.Error!.Code);
+        Assert.Null(cancelledAdd.Error.Details);
+        Assert.Empty((await ReadSnapshotAsync(host)).Scene.Models);
+        Assert.False(workspace.CanUndo);
+        Assert.True(workspace.CanRedo);
+
+        Assert.True(workspace.Redo());
+        ModelSnapshot restoredModel = Assert.Single((await ReadSnapshotAsync(host)).Scene.Models);
+        Assert.Equal(modelId, restoredModel.ObjectId);
+        Assert.Equal("origin", restoredModel.Name);
+    }
+
+    [Fact]
+    public async Task CancellationRollback_CancelledTransactionalEdit_GuardsAgainstDocumentSwitchAndInterveningEdits()
+    {
+        using var workspace = CreateWorkspace();
+        var innerHost = new EditorWorkspaceCommandHostAdapter(workspace);
+        var spyHost = new DocumentSwitchSpyHostAdapter(innerHost);
+        var dispatcher = new HostCommandDispatcher(spyHost);
+        using var coordinator = new UnifiedCommandCoordinator(dispatcher, new ProjectRevisionState(spyHost.DocumentId.ToString("D"), 0));
+
+        Guid modelId = await AddModelAsync(coordinator, WriteTestPmx("guard-orig.pmx"));
+        string docId = coordinator.RevisionState.DocumentId;
+
+        // Populate redo stack with "RedoOriginal".
+        await SubmitAndAssertOkAsync(coordinator, docId, "guard-rename-1", CharacterCommandHandler.RenameCommand,
+            JsonSerializer.Serialize(new { objectId = modelId, name = "RedoOriginal" }));
+        await SubmitAndAssertOkAsync(coordinator, docId, "guard-undo-1", SceneCommandHandler.UndoCommand, "{}");
+        Assert.Equal("guard-orig", Assert.Single((await ReadSnapshotAsync(innerHost)).Scene.Models).Name);
+        Assert.True(workspace.CanRedo);
+
+        // A) Intervening edit on the SAME document after commit -> rollback must refuse destructive checkpoint restore.
+        using (var cts = new CancellationTokenSource())
+        {
+            spyHost.OnAfterWorkspaceEdit = () =>
+            {
+                workspace.Edit(edit => edit.Composition.SetObjectMetadata(modelId, "InterveningUiEdit", ModelRole.Character));
+                cts.Cancel();
+                return Task.CompletedTask;
+            };
+
+            CommandResultEnvelope cancelled = await coordinator.SubmitAsync(new CommandEnvelope(
+                CommandProtocolVersion.V1,
+                "guard-cancel-interleaved",
+                CharacterCommandHandler.RenameCommand,
+                "caller-a",
+                CommandDomainScopes.All,
+                documentId: docId,
+                payloadJson: JsonSerializer.Serialize(new { objectId = modelId, name = "CancelledWithInterleave" })), cts.Token);
+
+            Assert.False(cancelled.Succeeded);
+            Assert.Equal(CommandErrorCode.Cancelled, cancelled.Error!.Code);
+            Assert.Null(cancelled.Error.Details);
+            Assert.Equal(CommandHostRollbackStatus.SkippedHistoryChanged, spyHost.LastRollbackUndoStatus);
+            Assert.Equal("InterveningUiEdit", Assert.Single((await ReadSnapshotAsync(innerHost)).Scene.Models).Name);
+            Assert.False(workspace.CanRedo);
+        }
+
+        // Re-populate redo stack before testing cross-document switch guard.
+        Assert.True(workspace.Undo());
+        Assert.True(workspace.CanRedo);
+        Guid originalDocGuid = workspace.DocumentId;
+
+        // B) Document switch before rollback -> rollback must refuse cross-document checkpoint restore.
+        using (var cts = new CancellationTokenSource())
+        {
+            Guid switchedDocId = Guid.Empty;
+            string docBPmx = WriteTestPmx("guard-doc-b.pmx");
+            spyHost.OnAfterWorkspaceEdit = async () =>
+            {
+                (switchedDocId, Guid docBModelId) = await SwitchWorkspaceToNewDocumentWithModelAsync(
+                    workspace,
+                    innerHost,
+                    docBPmx,
+                    "doc-b-editor");
+                workspace.Edit(edit => edit.Composition.SetObjectMetadata(docBModelId, "DocBEdited", ModelRole.Character));
+                cts.Cancel();
+            };
+
+            CommandResultEnvelope cancelled = await coordinator.SubmitAsync(new CommandEnvelope(
+                CommandProtocolVersion.V1,
+                "guard-cancel-doc-switch",
+                CharacterCommandHandler.RenameCommand,
+                "caller-a",
+                CommandDomainScopes.All,
+                documentId: docId,
+                payloadJson: JsonSerializer.Serialize(new { objectId = modelId, name = "CancelledOnOldDoc" })), cts.Token);
+
+            Assert.False(cancelled.Succeeded);
+            Assert.Equal(CommandErrorCode.Cancelled, cancelled.Error!.Code);
+            Assert.Null(cancelled.Error.Details);
+            Assert.NotEqual(Guid.Empty, switchedDocId);
+            Assert.NotEqual(originalDocGuid, switchedDocId);
+            Assert.Equal(switchedDocId, workspace.DocumentId);
+            Assert.Equal(CommandHostRollbackStatus.SkippedDocumentChanged, spyHost.LastRollbackUndoStatus);
+            Assert.Equal("DocBEdited", Assert.Single((await ReadSnapshotAsync(innerHost)).Scene.Models).Name);
+
+            Assert.True(workspace.Undo());
+            Assert.Equal("guard-doc-b", Assert.Single((await ReadSnapshotAsync(innerHost)).Scene.Models).Name);
+        }
+    }
+
+    [Fact]
+    public async Task CancellationRollback_SceneUndoAndRedoCancelledWithPopulatedStacks_PreservesInverseReplaySemantics()
+    {
+        using var workspace = CreateWorkspace();
+        var host = new EditorWorkspaceCommandHostAdapter(workspace);
+        using UnifiedCommandCoordinator coordinator = HostCommandDispatcher.CreateCoordinator(host);
+
+        Guid modelId = await AddModelAsync(coordinator, WriteTestPmx("inv-replay.pmx"));
+        string docId = coordinator.RevisionState.DocumentId;
+
+        await SubmitAndAssertOkAsync(coordinator, docId, "inv-step-1", CharacterCommandHandler.RenameCommand,
+            JsonSerializer.Serialize(new { objectId = modelId, name = "Step1" }));
+        await SubmitAndAssertOkAsync(coordinator, docId, "inv-step-2", CharacterCommandHandler.RenameCommand,
+            JsonSerializer.Serialize(new { objectId = modelId, name = "Step2" }));
+        await SubmitAndAssertOkAsync(coordinator, docId, "inv-step-3", CharacterCommandHandler.RenameCommand,
+            JsonSerializer.Serialize(new { objectId = modelId, name = "Step3" }));
+
+        // Move to Step2 so undo stack has [Add, Step1, Step2] and redo stack has [Step3].
+        await SubmitAndAssertOkAsync(coordinator, docId, "inv-undo-3", SceneCommandHandler.UndoCommand, "{}");
+        Assert.Equal("Step2", Assert.Single((await ReadSnapshotAsync(host)).Scene.Models).Name);
+        long revAtStep2 = coordinator.RevisionState.Revision;
+
+        // Cancel scene.undo -> inverse replay (Redo) restores Step2 and keeps Step3 on redo stack.
+        CommandResultEnvelope cancelledUndo = await SubmitWithCancelOnWorkspaceChangeAsync(
+            workspace, coordinator, docId, "inv-cancel-undo", SceneCommandHandler.UndoCommand, "{}");
+        Assert.False(cancelledUndo.Succeeded);
+        Assert.Equal(CommandErrorCode.Cancelled, cancelledUndo.Error!.Code);
+        Assert.Null(cancelledUndo.Error.Details);
+        Assert.Equal(revAtStep2, coordinator.RevisionState.Revision);
+        Assert.Equal("Step2", Assert.Single((await ReadSnapshotAsync(host)).Scene.Models).Name);
+        Assert.True(workspace.CanUndo);
+        Assert.True(workspace.CanRedo);
+
+        // Real Undo to Step1 so redo stack has [Step2, Step3].
+        await SubmitAndAssertOkAsync(coordinator, docId, "inv-undo-2", SceneCommandHandler.UndoCommand, "{}");
+        Assert.Equal("Step1", Assert.Single((await ReadSnapshotAsync(host)).Scene.Models).Name);
+        long revAtStep1 = coordinator.RevisionState.Revision;
+
+        // Cancel scene.redo -> inverse replay (Undo) restores Step1 and preserves both Step2 and Step3 on redo stack.
+        CommandResultEnvelope cancelledRedo = await SubmitWithCancelOnWorkspaceChangeAsync(
+            workspace, coordinator, docId, "inv-cancel-redo", SceneCommandHandler.RedoCommand, "{}");
+        Assert.False(cancelledRedo.Succeeded);
+        Assert.Equal(CommandErrorCode.Cancelled, cancelledRedo.Error!.Code);
+        Assert.Null(cancelledRedo.Error.Details);
+        Assert.Equal(revAtStep1, coordinator.RevisionState.Revision);
+        Assert.Equal("Step1", Assert.Single((await ReadSnapshotAsync(host)).Scene.Models).Name);
+        Assert.True(workspace.CanUndo);
+        Assert.True(workspace.CanRedo);
+
+        // Both Step2 and Step3 remain redoable in order.
+        await SubmitAndAssertOkAsync(coordinator, docId, "inv-redo-2", SceneCommandHandler.RedoCommand, "{}");
+        Assert.Equal("Step2", Assert.Single((await ReadSnapshotAsync(host)).Scene.Models).Name);
+        await SubmitAndAssertOkAsync(coordinator, docId, "inv-redo-3", SceneCommandHandler.RedoCommand, "{}");
+        Assert.Equal("Step3", Assert.Single((await ReadSnapshotAsync(host)).Scene.Models).Name);
+        Assert.False(workspace.CanRedo);
+    }
+
     // ==================== Helpers ====================
 
     private EditorProjectWorkspace CreateWorkspace()

@@ -59,7 +59,10 @@ public sealed class EditorWorkspaceCommandHostAdapter : ICommandHostAdapter
                     snapshot.HistoryVersion,
                     snapshot.TopUndoEntryId,
                     snapshot.TopRedoEntryId,
-                    HasExactHistoryIdentity: true)));
+                    HasExactHistoryIdentity: true,
+                    EditRollbackCheckpoint: snapshot.RollbackCheckpoint is { } checkpoint
+                        ? new CommandHostEditRollbackCheckpoint(checkpoint)
+                        : null)));
         }
 
         return new CommandHostEditBaseline(
@@ -159,10 +162,29 @@ public sealed class EditorWorkspaceCommandHostAdapter : ICommandHostAdapter
         return new CommandHostPlaybackState(result.CurrentFrame, result.DurationFrames, result.IsPlaying);
     }
 
-    public Task<CommandHostRollbackStatus> TryRollbackUndoOneStepAsync(
+    public async Task<CommandHostRollbackStatus> TryRollbackUndoOneStepAsync(
         CommandHostHistoryToken expectedToken,
         CancellationToken cancellationToken)
-        => _workspace.ExecuteOnUiOwnerAsync(() =>
+    {
+        if (expectedToken.EditRollbackCheckpoint is { } editCheckpoint)
+        {
+            PluginEditRollbackStatus status = await _workspace.TryRollbackCommittedPluginEditAsync(
+                editCheckpoint.Checkpoint,
+                expectedToken.DocumentId,
+                expectedToken.HistoryVersion,
+                expectedToken.TopUndoEntryId,
+                expectedToken.TopRedoEntryId,
+                cancellationToken).ConfigureAwait(false);
+            return status switch
+            {
+                PluginEditRollbackStatus.Applied => CommandHostRollbackStatus.Applied,
+                PluginEditRollbackStatus.SkippedDocumentChanged => CommandHostRollbackStatus.SkippedDocumentChanged,
+                PluginEditRollbackStatus.SkippedHistoryChanged => CommandHostRollbackStatus.SkippedHistoryChanged,
+                _ => CommandHostRollbackStatus.Failed
+            };
+        }
+
+        return await _workspace.ExecuteOnUiOwnerAsync(() =>
         {
             if (_workspace.DocumentId != expectedToken.DocumentId)
                 return Task.FromResult(CommandHostRollbackStatus.SkippedDocumentChanged);
@@ -172,7 +194,8 @@ public sealed class EditorWorkspaceCommandHostAdapter : ICommandHostAdapter
                 CommandHostHistoryToken current = CaptureCurrentHistoryToken();
                 if (current.HistoryVersion != expectedToken.HistoryVersion
                     || expectedToken.TopUndoEntryId == 0
-                    || current.TopUndoEntryId != expectedToken.TopUndoEntryId)
+                    || current.TopUndoEntryId != expectedToken.TopUndoEntryId
+                    || current.TopRedoEntryId != expectedToken.TopRedoEntryId)
                 {
                     return Task.FromResult(CommandHostRollbackStatus.SkippedHistoryChanged);
                 }
@@ -181,7 +204,8 @@ public sealed class EditorWorkspaceCommandHostAdapter : ICommandHostAdapter
             return Task.FromResult(_workspace.Undo()
                 ? CommandHostRollbackStatus.Applied
                 : CommandHostRollbackStatus.Failed);
-        }, cancellationToken);
+        }, cancellationToken).ConfigureAwait(false);
+    }
 
     public Task<CommandHostRollbackStatus> TryRollbackRedoOneStepAsync(
         CommandHostHistoryToken expectedToken,
@@ -196,7 +220,8 @@ public sealed class EditorWorkspaceCommandHostAdapter : ICommandHostAdapter
                 CommandHostHistoryToken current = CaptureCurrentHistoryToken();
                 if (current.HistoryVersion != expectedToken.HistoryVersion
                     || expectedToken.TopRedoEntryId == 0
-                    || current.TopRedoEntryId != expectedToken.TopRedoEntryId)
+                    || current.TopRedoEntryId != expectedToken.TopRedoEntryId
+                    || current.TopUndoEntryId != expectedToken.TopUndoEntryId)
                 {
                     return Task.FromResult(CommandHostRollbackStatus.SkippedHistoryChanged);
                 }

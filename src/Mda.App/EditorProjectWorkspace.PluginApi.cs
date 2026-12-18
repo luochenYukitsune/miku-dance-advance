@@ -128,6 +128,21 @@ public sealed partial class EditorProjectWorkspace
     internal void AttachActivePluginEditCommitObserver(Action<PluginEditCommitSnapshot> observer)
         => pluginCoordinator.AttachActiveEditCommitObserver(observer);
 
+    internal Task<PluginEditRollbackStatus> TryRollbackCommittedPluginEditAsync(
+        PluginEditRollbackCheckpoint checkpoint,
+        Guid expectedDocumentId,
+        long expectedHistoryVersion,
+        long expectedTopUndoEntryId,
+        long expectedTopRedoEntryId,
+        CancellationToken cancellationToken = default)
+        => pluginCoordinator.TryRollbackCommittedEditAsync(
+            checkpoint,
+            expectedDocumentId,
+            expectedHistoryVersion,
+            expectedTopUndoEntryId,
+            expectedTopRedoEntryId,
+            cancellationToken);
+
     internal static SelectionSnapshot ApplySelectionUpdate(SelectionSnapshot current, SelectionUpdate update)
         => WorkspacePluginTransactionCoordinator.ApplySelectionUpdate(current, update);
 
