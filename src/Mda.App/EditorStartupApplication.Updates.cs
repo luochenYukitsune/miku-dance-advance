@@ -22,7 +22,7 @@ internal sealed partial class EditorStartupApplication
         StartupUpdateService updates, IStartupUpdateUpgradeHandler? upgrade = null)
     {
         ArgumentNullException.ThrowIfNull(updates);
-        Current = new EditorStartupApplication(desktop)
+        Current = new EditorStartupApplication(new ClassicDesktopLifetimeAdapter(desktop))
         {
             updateService = updates,
             upgradeHandler = upgrade,
@@ -133,6 +133,7 @@ internal sealed partial class EditorStartupApplication
                     .RankCandidatesAsync(defaultCandidates, availablePackage.Size, probeCts.Token);
             }
 
+            metrics.RecordFirstInteractive(EditorStartupInteractiveSource.StartupUpdateReview);
             var choice = await startup.ReviewUpdateAsync(release, activeHandler is not null, token);
             token.ThrowIfCancellationRequested();
             if (choice != EditorStartupUpdateDecision.Upgrade)

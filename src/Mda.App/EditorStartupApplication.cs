@@ -11,6 +11,15 @@ using Avalonia.Threading;
 
 namespace Mda.App;
 
+internal interface IEditorStartupLifetime
+{
+    string[]? Args { get; }
+    ShutdownMode ShutdownMode { get; set; }
+    Window? MainWindow { get; set; }
+    event EventHandler<ControlledApplicationLifetimeExitEventArgs>? Exit;
+    void Shutdown(int exitCode = 0);
+}
+
 internal enum EditorStartupPhase
 {
     WaitingForStartupFrame,
@@ -32,24 +41,33 @@ internal enum EditorStartupPhase
 /// </summary>
 internal sealed partial class EditorStartupApplication
 {
-    private readonly IClassicDesktopStyleApplicationLifetime desktop;
+    private readonly IEditorStartupLifetime desktop;
     private readonly ShutdownMode originalShutdownMode;
     private readonly CancellationTokenSource cancellation = new();
     private readonly CancellationToken token;
     private readonly EditorStartupWindow startup;
     private readonly EditorStartupConfiguration? configuration;
+    private readonly TimeProvider clock;
+    private readonly EditorStartupMetricsRecorder metrics;
     private EditorWindow? editor;
     private EditorShellViewModel? workspace;
-    private bool workspaceAttached, completed, closed, lifetimeExited;
+    private bool workspaceAttached, completed, closed, lifetimeExited, metricsExported;
 
-    private EditorStartupApplication(IClassicDesktopStyleApplicationLifetime desktop, EditorStartupConfiguration? configuration = null)
+    private EditorStartupApplication(IEditorStartupLifetime desktop, EditorStartupConfiguration? configuration = null)
     {
+        ArgumentNullException.ThrowIfNull(desktop);
         configuration?.Validate();
         this.configuration = configuration;
         this.desktop = desktop;
+        clock = configuration?.Clock ?? TimeProvider.System;
         token = cancellation.Token;
         originalShutdownMode = desktop.ShutdownMode;
-        startup = new EditorStartupWindow();
+        startup = new EditorStartupWindow(clock);
+        metrics = new EditorStartupMetricsRecorder(clock, startup.RenderScaling);
+        startup.FirstPaintCommitted += OnStartupFirstPaintCommitted;
+        startup.ScalingChanged += OnStartupScalingChanged;
+        startup.BrandMotion.Started += OnBrandMotionStarted;
+        startup.BrandMotion.Finished += OnBrandMotionFinished;
         startup.Opened += OnStartupOpened;
         startup.Closed += OnStartupClosed;
         desktop.Exit += OnLifetimeExit;
@@ -63,9 +81,13 @@ internal sealed partial class EditorStartupApplication
     internal Exception? LastError { get; private set; }
     internal EditorStartupWindow StartupWindow => startup;
     internal EditorWindow? EditorWindow => editor;
+    internal EditorStartupMetricsSnapshot Metrics => metrics.Snapshot();
     internal event EventHandler? Changed;
 
     internal static void Start(IClassicDesktopStyleApplicationLifetime desktop, EditorStartupConfiguration? configuration = null) =>
+        Start(new ClassicDesktopLifetimeAdapter(desktop), configuration);
+
+    internal static void Start(IEditorStartupLifetime desktop, EditorStartupConfiguration? configuration = null) =>
         Current = new EditorStartupApplication(desktop, configuration);
 
     private async void OnStartupOpened(object? sender, EventArgs args)
@@ -74,7 +96,9 @@ internal sealed partial class EditorStartupApplication
         EditorPluginService? preparedPlugins = null;
         try
         {
+            metrics.RecordReducedMotion(startup.IsReducedMotionActive);
             await YieldToStartupFrameAsync();
+            metrics.RecordFirstPaint();
             // Controlled hosts/tests supply their own storage and never initialize real user data.
             if (configuration is null) await Task.Run(EditorUserDataPaths.InitializeProduction, token);
             SetPhase(EditorStartupPhase.LoadingPreferences);
@@ -95,7 +119,16 @@ internal sealed partial class EditorStartupApplication
             var openRequest = await Task.Run(() => EditorFileOpenRequest.Prepare(desktop.Args ?? [], preferences, token), token);
 
             SetPhase(EditorStartupPhase.ChoosingRenderEngine);
-            var renderEngine = await ChooseRenderEngineAsync(configuration, ShowRenderEngineSelectionAsync, token,
+            Func<IReadOnlyList<EditorRenderEngineChoice>, CancellationToken, Task<string?>> selectEngine =
+                configuration?.RenderEngineSelector is { } customSelector
+                    ? async (choices, ct) =>
+                    {
+                        metrics.RecordFirstInteractive(EditorStartupInteractiveSource.RenderEngineSelection);
+                        startup.StopAnimation();
+                        return await customSelector(choices, ct);
+                    }
+                    : ShowRenderEngineSelectionAsync;
+            var renderEngine = await ChooseRenderEngineAsync(configuration, selectEngine, token,
                 selectClassicResources: cancellation => EditorClassicToonResourcePicker.ChooseForStartupAsync(startup, cancellation),
                 requiredProjectFormat: openRequest?.ProjectFormat);
             if (renderEngine is null) { startup.Close(); return; }
@@ -104,6 +137,7 @@ internal sealed partial class EditorStartupApplication
             token.ThrowIfCancellationRequested();
             editor = configuration is null ? new EditorWindow()
                 : new EditorWindow(configuration.PersistPreferences, preferences);
+            configuration?.PrepareEditorForHost?.Invoke(editor);
             editor.ShowActivated = false;
             editor.ShowInTaskbar = false;
             editor.WindowStartupLocation = WindowStartupLocation.Manual;
@@ -131,7 +165,9 @@ internal sealed partial class EditorStartupApplication
             if (configuration is null) viewport.LogFailure = (error, lights) => EditorFailureLog.Write("viewport", error, lights);
             SetPhase(EditorStartupPhase.InitializingViewport);
             token.ThrowIfCancellationRequested();
+            metrics.RecordGpuInitializationTrigger(Phase);
             await AwaitFirstPresentationAsync(viewport);
+            metrics.RecordViewportFirstPresentation();
             token.ThrowIfCancellationRequested();
 
             if (preparedPlugins is not null)
@@ -149,9 +185,12 @@ internal sealed partial class EditorStartupApplication
             startup.Closed -= OnStartupClosed;
             completed = true;
             startup.StopAnimation();
+            metrics.RecordEditorReady();
             SetPhase(EditorStartupPhase.Ready);
+            DetachMetricsHooks();
             editor.Activate();
             startup.Close();
+            TryExportMetrics();
             // Recovery choices belong to the visible, fully initialized editor. Errors here
             // retain the editor and its copies rather than re-entering startup failure cleanup.
             await editor.ReviewRecoveryAsync();
@@ -164,7 +203,9 @@ internal sealed partial class EditorStartupApplication
             LastError = error;
             try { ClosePreparedEditor(); }
             catch (Exception cleanupError) { error.Data["StartupCleanupError"] = cleanupError; }
+            metrics.RecordFirstInteractive(EditorStartupInteractiveSource.StartupFailure);
             SetPhase(EditorStartupPhase.Failed);
+            TryExportMetrics();
             if (closed || lifetimeExited) return;
             startup.ShowFailure(error);
             startup.Activate();
@@ -193,13 +234,18 @@ internal sealed partial class EditorStartupApplication
     }
 
     private Task AwaitFirstPresentationAsync(EditorViewportHost viewport)
-        => AwaitFirstPresentationAsync(viewport, () =>
+    {
+        Action requestPresentation = () =>
         {
             // NativeControlHost needs a shown HWND. Preparing beyond the desktop avoids
             // exposing the white native child before the renderer has supplied its first frame.
             editor!.Show();
             viewport.RequestRender();
-        }, token);
+        };
+        return configuration?.ViewportPresentationAwaiter is { } awaiter
+            ? awaiter(viewport, requestPresentation, token)
+            : AwaitFirstPresentationAsync(viewport, requestPresentation, token);
+    }
 
     internal static async Task AwaitFirstPresentationAsync(EditorViewportHost viewport, Action requestPresentation,
         CancellationToken cancellationToken)
@@ -230,13 +276,18 @@ internal sealed partial class EditorStartupApplication
     {
         var screen = startup.Screens.ScreenFromWindow(startup) ?? startup.Screens.Primary;
         if (screen is null || editor is null) return;
-        var area = screen.WorkingArea;
-        var size = editor.FrameSize ?? editor.ClientSize;
-        int width = (int)Math.Round(size.Width * screen.Scaling);
-        int height = (int)Math.Round(size.Height * screen.Scaling);
-        editor.Position = new PixelPoint(area.X + Math.Max(0, (area.Width - width) / 2),
-            area.Y + Math.Max(0, (area.Height - height) / 2));
+        editor.Position = ComputeCenteredPosition(screen.WorkingArea, editor.FrameSize ?? editor.ClientSize, screen.Scaling);
         editor.WindowStartupLocation = WindowStartupLocation.CenterScreen;
+    }
+
+    internal static PixelPoint ComputeCenteredPosition(PixelRect workingArea, Size logicalSize, double scaling)
+    {
+        double normalizedScaling = scaling > 0 && double.IsFinite(scaling) ? scaling : 1d;
+        int width = (int)Math.Round(Math.Max(0d, logicalSize.Width) * normalizedScaling);
+        int height = (int)Math.Round(Math.Max(0d, logicalSize.Height) * normalizedScaling);
+        return new PixelPoint(
+            workingArea.X + Math.Max(0, (workingArea.Width - width) / 2),
+            workingArea.Y + Math.Max(0, (workingArea.Height - height) / 2));
     }
 
     private void OnPreparedEditorClosed(object? sender, EventArgs args)
@@ -251,7 +302,13 @@ internal sealed partial class EditorStartupApplication
         if (completed || closed) return;
         closed = true;
         cancellation.Cancel();
-        if (Phase != EditorStartupPhase.Failed) SetPhase(EditorStartupPhase.Cancelled);
+        if (Phase != EditorStartupPhase.Failed)
+        {
+            metrics.RecordFirstInteractive(EditorStartupInteractiveSource.Cancelled);
+            SetPhase(EditorStartupPhase.Cancelled);
+        }
+        DetachMetricsHooks();
+        TryExportMetrics();
         try { ClosePreparedEditor(); }
         catch (Exception error) { LastError ??= error; }
         finally
@@ -285,13 +342,51 @@ internal sealed partial class EditorStartupApplication
         desktop.Exit -= OnLifetimeExit;
         startup.Opened -= OnStartupOpened;
         startup.Closed -= OnStartupClosed;
+        DetachMetricsHooks();
         cancellation.Dispose();
         if (ReferenceEquals(Current, this)) Current = null;
+    }
+
+    private void OnStartupFirstPaintCommitted() => metrics.RecordFirstPaint();
+    private void OnStartupScalingChanged(object? sender, EventArgs args) => metrics.RecordScalingChanged(startup.RenderScaling);
+    private void OnBrandMotionStarted() => metrics.RecordBrandAnimationStarted();
+    private void OnBrandMotionFinished(bool interruptedBeforeEntranceComplete) =>
+        metrics.RecordBrandAnimationFinished(interruptedBeforeEntranceComplete);
+
+    private void DetachMetricsHooks()
+    {
+        startup.FirstPaintCommitted -= OnStartupFirstPaintCommitted;
+        startup.ScalingChanged -= OnStartupScalingChanged;
+        startup.BrandMotion.Started -= OnBrandMotionStarted;
+        startup.BrandMotion.Finished -= OnBrandMotionFinished;
+    }
+
+    private void TryExportMetrics()
+    {
+        if (metricsExported) return;
+        metricsExported = true;
+        string? destination = configuration?.MetricsOutputPath
+            ?? Environment.GetEnvironmentVariable(EditorStartupMetricsRecorder.EnvironmentOutputPathVariable);
+        EditorStartupMetricsRecorder.TryWriteDiagnosticJson(destination, metrics.Snapshot());
     }
 
     private void SetPhase(EditorStartupPhase phase)
     {
         Phase = phase;
+        metrics.RecordPhase(phase);
         Changed?.Invoke(this, EventArgs.Empty);
+    }
+
+    private sealed class ClassicDesktopLifetimeAdapter(IClassicDesktopStyleApplicationLifetime desktop) : IEditorStartupLifetime
+    {
+        public string[]? Args => desktop.Args;
+        public ShutdownMode ShutdownMode { get => desktop.ShutdownMode; set => desktop.ShutdownMode = value; }
+        public Window? MainWindow { get => desktop.MainWindow; set => desktop.MainWindow = value; }
+        public event EventHandler<ControlledApplicationLifetimeExitEventArgs>? Exit
+        {
+            add => desktop.Exit += value;
+            remove => desktop.Exit -= value;
+        }
+        public void Shutdown(int exitCode = 0) => desktop.Shutdown(exitCode);
     }
 }

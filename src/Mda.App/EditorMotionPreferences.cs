@@ -15,9 +15,27 @@ namespace Mda.App;
 internal static class EditorMotionPreferences
 {
     private static readonly ConditionalWeakTable<TopLevel, SurfaceObserver> observers = new();
+    private static Func<TopLevel, bool>? clientAnimationsOverride;
 
-    internal static bool ClientAnimationsEnabled(TopLevel surface) => !UsesWindowsPreferences(surface) ||
-        !SystemParametersInfoW(0x1042 /* SPI_GETCLIENTAREAANIMATION */, 0, out int enabled, 0) || enabled != 0;
+    internal static bool ClientAnimationsEnabled(TopLevel surface) =>
+        clientAnimationsOverride is { } overridePredicate
+            ? overridePredicate(surface)
+            : !UsesWindowsPreferences(surface) ||
+              !SystemParametersInfoW(0x1042 /* SPI_GETCLIENTAREAANIMATION */, 0, out int enabled, 0) || enabled != 0;
+
+    internal static IDisposable OverrideClientAnimationsForTesting(Func<TopLevel, bool> predicate)
+    {
+        ArgumentNullException.ThrowIfNull(predicate);
+        var previous = clientAnimationsOverride;
+        clientAnimationsOverride = predicate;
+        return new OverrideScope(previous);
+    }
+
+    internal static void NotifySettingsChangedForTesting(TopLevel surface)
+    {
+        ArgumentNullException.ThrowIfNull(surface);
+        if (observers.TryGetValue(surface, out var observer)) observer.Refresh();
+    }
 
     private static bool UsesWindowsPreferences(TopLevel surface) =>
         OperatingSystem.IsWindows() && surface.TryGetPlatformHandle()?.HandleDescriptor == "HWND";
@@ -68,6 +86,8 @@ internal static class EditorMotionPreferences
 
         private void WindowActivated(object? sender, EventArgs args) => changed?.Invoke(IsMotionAllowed());
 
+        internal void Refresh() => changed?.Invoke(IsMotionAllowed());
+
         private IntPtr SettingsChanged(IntPtr hwnd, uint message, IntPtr wParam, IntPtr lParam, ref bool handled)
         {
             if (message == 0x001A /* WM_SETTINGCHANGE */) changed?.Invoke(IsMotionAllowed());
@@ -89,6 +109,17 @@ internal static class EditorMotionPreferences
         {
             private SurfaceObserver? owner = observer;
             public void Dispose() => Interlocked.Exchange(ref owner, null)?.Unsubscribe(listener);
+        }
+    }
+
+    private sealed class OverrideScope(Func<TopLevel, bool>? previous) : IDisposable
+    {
+        private bool disposed;
+        public void Dispose()
+        {
+            if (disposed) return;
+            disposed = true;
+            clientAnimationsOverride = previous;
         }
     }
 }

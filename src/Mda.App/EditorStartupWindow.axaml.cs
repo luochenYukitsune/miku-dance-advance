@@ -22,7 +22,15 @@ public sealed partial class EditorStartupWindow : Window
     private readonly DispatcherTimer copyFeedbackTimer;
     private string technicalDetails = string.Empty;
     private bool windowClosed;
+    private bool firstPaintCommitted;
     private string copyFeedback = "复制详情";
+
+    internal StartupBrandMotion BrandMotion => brandMotion;
+    internal bool IsFirstPaintCommitted => firstPaintCommitted;
+    internal bool IsReducedMotionActive =>
+        !EditorMotionPreferences.ClientAnimationsEnabled(this) ||
+        !this.FindControl<LoadingDots>("StartupDots")!.AnimationsEnabled;
+    internal event Action? FirstPaintCommitted;
 
     public EditorStartupWindow() : this(TimeProvider.System) { }
 
@@ -137,6 +145,14 @@ public sealed partial class EditorStartupWindow : Window
         }
         RefreshLocalizedText();
         copyFeedbackTimer.Start();
+    }
+
+    public override void Render(Avalonia.Media.DrawingContext context)
+    {
+        base.Render(context);
+        if (firstPaintCommitted) return;
+        firstPaintCommitted = true;
+        FirstPaintCommitted?.Invoke();
     }
 
     internal void StopAnimation()
