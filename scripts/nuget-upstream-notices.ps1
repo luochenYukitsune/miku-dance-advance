@@ -14,9 +14,16 @@ $script:NuGetUpstreamRequiredIds = @(
     'UP-10', 'UP-11', 'UP-12', 'UP-13', 'UP-14'
 )
 
-# Hard-pinned Avalonia notice invariants so a truncated manifest cannot silently
-# drop NOTICE.md (MS-PL / BSD-3-Clause sub-components) or either copyright holder.
+# Hard-pinned upstream notice invariants so a truncated manifest cannot silently
+# drop Avalonia NOTICE.md (MS-PL / BSD-3-Clause sub-components), either Avalonia
+# copyright holder, or the Pictogrammers Material Design Icons Apache-2.0 notice.
 $script:NuGetUpstreamMandatoryPins = @(
+    @{
+        Path = 'UP-06/LICENSE.MaterialDesignIcons'
+        Bytes = 1012
+        Sha256 = 'f3bc8715bad84b26396bb42d2abd11f919cf58163be158eab79ecbaabf84cdf2'
+        RequiredMarkers = @('Pictogrammers Free License', 'Icons: Apache 2.0', 'Code: MIT')
+    },
     @{
         Path = 'UP-08/NOTICE.md'
         Bytes = 18076
@@ -134,11 +141,11 @@ function Get-NuGetUpstreamNoticeFiles([string]$RepoRoot) {
 
     foreach ($pin in $script:NuGetUpstreamMandatoryPins) {
         if (-not $seenPaths.ContainsKey($pin.Path)) {
-            throw "Mandatory Avalonia upstream notice missing from manifest: $($pin.Path)"
+            throw "Mandatory upstream notice missing from manifest: $($pin.Path)"
         }
         $pinned = $seenPaths[$pin.Path]
         if ($pinned.Bytes -ne $pin.Bytes -or $pinned.Sha256 -ine $pin.Sha256) {
-            throw "Mandatory Avalonia upstream notice digest mismatch: $($pin.Path)"
+            throw "Mandatory upstream notice digest mismatch: $($pin.Path)"
         }
     }
 
@@ -377,15 +384,15 @@ function Assert-NuGetUpstreamNotices([string]$Directory, [string]$RepoRoot) {
     foreach ($pin in $script:NuGetUpstreamMandatoryPins) {
         $stagedPath = Join-Path $stagedRoot $pin.Path
         if (-not (Test-Path -LiteralPath $stagedPath -PathType Leaf)) {
-            throw "Missing mandatory Avalonia notice: licenses/NuGet-upstream/$($pin.Path)"
+            throw "Missing mandatory upstream notice: licenses/NuGet-upstream/$($pin.Path)"
         }
         if ((Get-FileHash -LiteralPath $stagedPath -Algorithm SHA256).Hash -ine $pin.Sha256) {
-            throw "Mandatory Avalonia notice SHA256 mismatch: licenses/NuGet-upstream/$($pin.Path)"
+            throw "Mandatory upstream notice SHA256 mismatch: licenses/NuGet-upstream/$($pin.Path)"
         }
         $text = Get-Content -LiteralPath $stagedPath -Raw -Encoding UTF8
         foreach ($marker in $pin.RequiredMarkers) {
             if (-not $text.Contains($marker)) {
-                throw "Mandatory Avalonia notice content marker missing ($marker): licenses/NuGet-upstream/$($pin.Path)"
+                throw "Mandatory upstream notice content marker missing ($marker): licenses/NuGet-upstream/$($pin.Path)"
             }
         }
     }
