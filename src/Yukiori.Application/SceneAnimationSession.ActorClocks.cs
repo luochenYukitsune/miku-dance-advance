@@ -39,7 +39,7 @@ public sealed partial class SceneAnimationSession
         }
     }
 
-    private bool HasActorClocks => entries.Length == 2 && (entries[0].Clock is not null || entries[1].Clock is not null);
+    private bool HasActorClocks => Array.Exists(entries, static entry => entry.Clock is not null);
 
     /// <summary>Experimental session-only opt-in. With ContinueAfterMotionEnd, allow an
     /// independent motion clock in a shared world of exactly two rigid characters.
@@ -142,12 +142,14 @@ public sealed partial class SceneAnimationSession
     private void RequireActorClockSupport(int index, bool paired)
     {
         if (!ContinueAfterMotionEnd || pmmControls is not null || coupledSoftBodies ||
-            softPhysicsFactory is not null || outsideBindings.Length != 0 || entries.Length != 2 ||
+            softPhysicsFactory is not null || outsideBindings.Length != 0 || entries.Length < 2 ||
             entries.Any(e => e.Object.Role != ModelRole.Character || e.Motion is null))
-            throw new InvalidOperationException("Independent clocks require two realtime characters without PMM controls, soft physics or outside parents.");
+            throw new InvalidOperationException("Independent clocks require at least two realtime characters without PMM controls, soft physics or outside parents.");
 
         if (sharedPhysicsFactory is null && !paired)
         {
+            if (entries.Length != 2)
+                throw new InvalidOperationException("Independent clocks require two realtime characters without PMM controls, soft physics or outside parents.");
             if (entries.Any(e => e.Motion!.PhysicsEnabled))
                 throw new InvalidOperationException("Independent physics worlds do not support actor clocks.");
             return;
@@ -155,14 +157,20 @@ public sealed partial class SceneAnimationSession
 
         if (!EnableSharedActorClocks || sharedWorld is null || entries.Any(e =>
             !e.Motion!.PhysicsEnabled || e.Motion.Model.SoftBodies.Count != 0 || !sharedWorld.ContainsActor(e.Object.Id)))
-            throw new InvalidOperationException("Shared actor clocks require explicit opt-in and two active rigid characters.");
+            throw new InvalidOperationException("Shared actor clocks require explicit opt-in and active rigid characters.");
         if (paired)
         {
+            if (entries.Length != 2)
+                throw new InvalidOperationException("Paired clocks require exactly two active rigid characters.");
             if (entries[index].Clock?.Loop is not null || entries[1 - index].Clock is not { Loop: null })
                 throw new InvalidOperationException("Paired clocks require a non-looping clock on the other character and no loops.");
         }
-        else if (entries[1 - index].Clock is not null)
-            throw new InvalidOperationException("Clear the other character's clock before changing this one.");
+        else
+        {
+            for (int i = 0; i < entries.Length; i++)
+                if (i != index && entries[i].Clock is not null)
+                    throw new InvalidOperationException("Clear the other character's clock before changing this one.");
+        }
     }
 
     // Pause holds authored input only. The body stays dynamic, and the shared solver

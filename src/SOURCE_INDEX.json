@@ -1,6 +1,6 @@
 ﻿{
     "schemaVersion":  1,
-    "generatedAtUtc":  "2026-12-18T01:58:09.7243944Z",
+    "generatedAtUtc":  "2026-12-18T03:09:57.3372430Z",
     "repositoryRoot":  ".",
     "productModules":  [
                            "MMD核心",
@@ -58,8 +58,8 @@
                      "cache":  "../.dev-cache"
                  },
     "coverage":  {
-                     "expectedCsharpAndProjectFiles":  1813,
-                     "indexedCsharpAndProjectFiles":  1813,
+                     "expectedCsharpAndProjectFiles":  1814,
+                     "indexedCsharpAndProjectFiles":  1814,
                      "missing":  [
 
                                  ],
@@ -67,7 +67,7 @@
 
                                ],
                      "srcCsharpAndProjectFiles":  856,
-                     "testCsharpAndProjectFiles":  938,
+                     "testCsharpAndProjectFiles":  939,
                      "sourceProjectCount":  20,
                      "testProjectCount":  11,
                      "toolProjectCount":  2,
@@ -252,7 +252,7 @@
                                                    ],
                          "purpose":  "跨模块核心、物理、效果、D3D12 GPU、App和集成测试",
                          "status":  "partial-implementation; evidence-is-scoped",
-                         "sourceAndProjectFileCount":  575,
+                         "sourceAndProjectFileCount":  576,
                          "projectReferences":  [
                                                    "src/Yukiori.Core/Yukiori.Core.csproj",
                                                    "src/Yukiori.Animation/Yukiori.Animation.csproj",
@@ -6640,8 +6640,8 @@
                                                     "MMD核心"
                                                 ],
                       "kind":  "csharp",
-                      "bytes":  8769,
-                      "sha256":  "e688a2a831767b096066a29d4f9ad60a9e36c99cde1d1e691ba334e6922c62ea",
+                      "bytes":  9658,
+                      "sha256":  "7b87cf8d37dfcce94ab03b3432b7ad1d2774d898912bf476e6f36faea9c729be",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
@@ -6692,8 +6692,8 @@
                                                     "MMD核心"
                                                 ],
                       "kind":  "csharp",
-                      "bytes":  10736,
-                      "sha256":  "8bfecb705c354c350820ea47140b80bd3d7c8beac8d85cd9406e4a4228c276fb",
+                      "bytes":  11171,
+                      "sha256":  "1cef26e2ec0ea81b5e7b734f15979973bc05d5bedc1a979f3c1e613f908cb4b2",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
@@ -6848,8 +6848,8 @@
                                                     "MMD核心"
                                                 ],
                       "kind":  "csharp",
-                      "bytes":  3169,
-                      "sha256":  "5ce8b0a0752c7b9d29724c06f476eba2c75da01f2a98191e3e489bb106c44ef3",
+                      "bytes":  3866,
+                      "sha256":  "9d2f8f84c5fb7dc3d9097891ace68e448b2fadf4f94e39701068901d7f623f8b",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
@@ -17306,6 +17306,22 @@
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
+                      "path":  "tests/Mda.Integration.Tests/Physics/RealtimeRosterMultiActorTests.cs",
+                      "project":  "Mda.Integration.Tests",
+                      "role":  "test",
+                      "productModule":  null,
+                      "relatedProductModules":  [
+                                                    "MMD核心",
+                                                    "现代渲染引擎",
+                                                    "传统渲染引擎",
+                                                    "GUI"
+                                                ],
+                      "kind":  "csharp",
+                      "bytes":  24978,
+                      "sha256":  "39860aacfadf7b32dc042fe3c1ad52a6be461e3a4fc588784453aa329c539849",
+                      "verificationStatus":  "evidence-is-scoped-see-current-stage"
+                  },
+                  {
                       "path":  "tests/Mda.Integration.Tests/Physics/RealtimeRosterNeutralInputTests.cs",
                       "project":  "Mda.Integration.Tests",
                       "role":  "test",
@@ -17333,8 +17349,8 @@
                                                     "GUI"
                                                 ],
                       "kind":  "csharp",
-                      "bytes":  18114,
-                      "sha256":  "e2b9131453526339364ba3efd57eab70d937254c1355cb5fd6b3a4916084288c",
+                      "bytes":  18217,
+                      "sha256":  "25f0c9afb3f0ad80ccf1fd6115367d1a210220d9e3e3c9ef42a4800c70e84fe9",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
