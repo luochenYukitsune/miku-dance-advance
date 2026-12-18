@@ -22,33 +22,6 @@ internal readonly record struct WorkspaceHeadlessSceneDrafts(
     SelfShadowSnapshot? SelfShadow);
 
 /// <summary>
-/// Self-contained history payload recorded by a committed (or partially rolled-back) plugin transaction.
-/// Keeps <see cref="EditorProjectWorkspace"/>'s internal undo/redo ledger encapsulated from the plugin coordinator.
-/// </summary>
-internal sealed record WorkspacePluginHistoryRecord(
-    SceneProjectSession? BeforeSession,
-    SceneProjectSession? AfterSession,
-    bool SessionEdit,
-    Dictionary<Guid, D3D12MaterialBindingProfile> BeforeMappings,
-    Dictionary<Guid, D3D12MaterialBindingProfile> AfterMappings,
-    IEditorProjectMetadata? BeforeMetadata,
-    IEditorProjectMetadata? AfterMetadata,
-    bool PreservePoseDrafts,
-    bool PreserveRenderBinding,
-    (bool Before, bool After)? GuessMaterialRolesChange,
-    Action<bool>? PoseDraftHistory,
-    Dictionary<string, StyleMaterialBindingData>? BeforeStyleGlobals,
-    Dictionary<string, StyleMaterialBindingData>? AfterStyleGlobals,
-    IReadOnlyList<PostProcessEntryConfig>? BeforePostProcessStack,
-    IReadOnlyList<PostProcessEntryConfig>? AfterPostProcessStack,
-    SkyEnvironmentConfig? BeforeSkyEnvironment,
-    SkyEnvironmentConfig? AfterSkyEnvironment,
-    string? UndoDescription,
-    Action? ExtraUndo = null,
-    Action? ExtraRedo = null,
-    Action<bool>? PostRefreshDraftHistory = null);
-
-/// <summary>
 /// Minimal internal host contract bridging <see cref="WorkspacePluginTransactionCoordinator"/>
 /// and <see cref="WorkspacePluginStagedTransaction"/> with <see cref="EditorProjectWorkspace"/>
 /// without exposing private workspace fields or history stack internals.
@@ -97,9 +70,9 @@ internal interface IEditorWorkspacePluginHost
     void RemoveStandaloneSession(SceneProjectSession session);
     void StartShaderPrewarm();
 
-    object CaptureHistoryCheckpoint();
-    void RecordPluginHistory(WorkspacePluginHistoryRecord record);
-    void RollbackRecordedPluginHistory(object checkpoint);
+    WorkspaceHistoryCheckpoint CaptureHistoryCheckpoint();
+    void RecordPluginHistory(PluginTransactionStep step);
+    void RollbackRecordedPluginHistory(WorkspaceHistoryCheckpoint checkpoint);
     void MarkChanged(bool preservePoseDrafts, bool preserveRenderBinding, bool suppressSelectionEvent);
 }
 
@@ -790,6 +763,28 @@ internal sealed class WorkspacePluginTransactionCoordinator : IDisposable
                     SelectionSnapshot? afterSelection = null;
                     Action<bool>? poseDraftHistory = null;
 
+                    PluginTransactionStep CreatePluginHistoryStep(WorkspaceHistoryLifecycleHooks? hooks) => new(
+                        state: new WorkspaceSessionStateDelta(
+                            beforeSession: beforeSession,
+                            afterSession: nextSession,
+                            sessionEdit: sessionEdited,
+                            beforeMappings: beforeMappings,
+                            afterMappings: Host.SnapshotMappings(),
+                            beforeMetadata: beforeMetadata,
+                            afterMetadata: nextMetadata,
+                            guessMaterialRolesChange: beforeGuess == Host.GuessMaterialRoles ? null : (beforeGuess, Host.GuessMaterialRoles)),
+                        renderPlugin: new WorkspaceRenderPluginDelta(
+                            BeforeStyleGlobals: beforeStyleGlobals,
+                            AfterStyleGlobals: Host.SnapshotStyleGlobals(),
+                            BeforePostProcessStack: beforePostProcess,
+                            AfterPostProcessStack: Host.SnapshotPostProcessStack(),
+                            BeforeSkyEnvironment: beforeSky,
+                            AfterSkyEnvironment: Host.SkyEnvironment),
+                        preservePoseDrafts: preservePoseDrafts,
+                        preserveRenderBinding: preserveRenderBinding,
+                        hooks: hooks,
+                        undoDescription: undoDescription);
+
                     coordinator.inPluginCommitOrRollback.Value = true;
                     try
                     {
@@ -880,28 +875,11 @@ internal sealed class WorkspacePluginTransactionCoordinator : IDisposable
                         if (preparedHostDraftApplies is { Count: > 0 })
                             tx.CommitPreparedHostDraftActions(preparedHostDraftApplies, executedDraftReplay);
 
-                        Host.RecordPluginHistory(new WorkspacePluginHistoryRecord(
-                            BeforeSession: beforeSession,
-                            AfterSession: nextSession,
-                            SessionEdit: sessionEdited,
-                            BeforeMappings: beforeMappings,
-                            AfterMappings: Host.SnapshotMappings(),
-                            BeforeMetadata: beforeMetadata,
-                            AfterMetadata: nextMetadata,
-                            PreservePoseDrafts: preservePoseDrafts,
-                            PreserveRenderBinding: preserveRenderBinding,
-                            GuessMaterialRolesChange: beforeGuess == Host.GuessMaterialRoles ? null : (beforeGuess, Host.GuessMaterialRoles),
-                            PoseDraftHistory: poseDraftHistory,
-                            BeforeStyleGlobals: beforeStyleGlobals,
-                            AfterStyleGlobals: Host.SnapshotStyleGlobals(),
-                            BeforePostProcessStack: beforePostProcess,
-                            AfterPostProcessStack: Host.SnapshotPostProcessStack(),
-                            BeforeSkyEnvironment: beforeSky,
-                            AfterSkyEnvironment: Host.SkyEnvironment,
-                            UndoDescription: undoDescription,
-                            ExtraUndo: extraUndo,
-                            ExtraRedo: extraRedo,
-                            PostRefreshDraftHistory: postRefreshDraftHistory));
+                        Host.RecordPluginHistory(CreatePluginHistoryStep(new WorkspaceHistoryLifecycleHooks(
+                            BeforeMarkChanged: poseDraftHistory,
+                            AfterMarkChanged: postRefreshDraftHistory,
+                            AfterRefreshUndo: extraUndo,
+                            AfterRefreshRedo: extraRedo)));
                         historyRecorded = true;
 
                         coordinator.pluginEditRevision++;
@@ -993,25 +971,8 @@ internal sealed class WorkspacePluginTransactionCoordinator : IDisposable
                         {
                             if (!sessionRolledBack && !historyRecorded)
                             {
-                                Host.RecordPluginHistory(new WorkspacePluginHistoryRecord(
-                                    BeforeSession: beforeSession,
-                                    AfterSession: nextSession,
-                                    SessionEdit: sessionEdited,
-                                    BeforeMappings: beforeMappings,
-                                    AfterMappings: Host.SnapshotMappings(),
-                                    BeforeMetadata: beforeMetadata,
-                                    AfterMetadata: nextMetadata,
-                                    PreservePoseDrafts: preservePoseDrafts,
-                                    PreserveRenderBinding: preserveRenderBinding,
-                                    GuessMaterialRolesChange: beforeGuess == Host.GuessMaterialRoles ? null : (beforeGuess, Host.GuessMaterialRoles),
-                                    PoseDraftHistory: poseDraftHistory,
-                                    BeforeStyleGlobals: beforeStyleGlobals,
-                                    AfterStyleGlobals: Host.SnapshotStyleGlobals(),
-                                    BeforePostProcessStack: beforePostProcess,
-                                    AfterPostProcessStack: Host.SnapshotPostProcessStack(),
-                                    BeforeSkyEnvironment: beforeSky,
-                                    AfterSkyEnvironment: Host.SkyEnvironment,
-                                    UndoDescription: undoDescription));
+                                Host.RecordPluginHistory(CreatePluginHistoryStep(
+                                    poseDraftHistory is null ? null : new WorkspaceHistoryLifecycleHooks(BeforeMarkChanged: poseDraftHistory)));
                             }
 
                             try

@@ -38,12 +38,14 @@ public sealed partial class EditorProjectWorkspace : IDisposable
         if (string.IsNullOrWhiteSpace(renderEngine.Id)) throw new ArgumentException("A render engine requires a stable identity.", nameof(renderEngine));
         RenderEngine = renderEngine;
         persistence = EditorProjectPersistence.Require(renderEngine, renderEngine.Persistence);
+        history = new WorkspaceHistoryLedger(new HistoryHostAdapter(this));
         pluginCoordinator = new WorkspacePluginTransactionCoordinator(new PluginHostAdapter(this));
         PluginStorageBackend.OnMutated = () => { lock (dirtySync) { editVersion++; IsDirty = true; } };
     }
 
     internal IEditorRenderEngine RenderEngine { get; }
     private readonly IEditorProjectPersistence persistence;
+    private readonly WorkspaceHistoryLedger history;
     private readonly WorkspacePluginTransactionCoordinator pluginCoordinator;
     public EditorProjectFormat ProjectFormat => persistence.Format;
     internal IEditorProjectMetadata? ProjectMetadata { get; private set; }
@@ -90,23 +92,6 @@ public sealed partial class EditorProjectWorkspace : IDisposable
         if (HasActivePluginTransaction)
             throw new InvalidOperationException("Cannot mutate the workspace synchronously while an asynchronous plugin EditAsync transaction is in progress.");
     }
-    private sealed record HistoryStep(SceneProjectSession? Before, SceneProjectSession? After, bool SessionEdit,
-        Dictionary<Guid, D3D12MaterialBindingProfile> BeforeMappings, Dictionary<Guid, D3D12MaterialBindingProfile> AfterMappings,
-        IEditorProjectMetadata? BeforeMetadata, IEditorProjectMetadata? AfterMetadata,
-        bool PreservePoseDrafts = false, bool PreserveRenderBinding = false,
-        (bool Before, bool After)? GuessMaterialRolesChange = null, Action<bool>? PoseDraftHistory = null,
-        EditorNumberHistory? NumberEdit = null,
-        Dictionary<string, StyleMaterialBindingData>? BeforeStyleGlobals = null,
-        Dictionary<string, StyleMaterialBindingData>? AfterStyleGlobals = null,
-        IReadOnlyList<PostProcessEntryConfig>? BeforePostProcessStack = null,
-        IReadOnlyList<PostProcessEntryConfig>? AfterPostProcessStack = null,
-        SkyEnvironmentConfig? BeforeSkyEnvironment = null,
-        SkyEnvironmentConfig? AfterSkyEnvironment = null,
-        string? UndoDescription = null,
-        Action? ExtraUndo = null,
-        Action? ExtraRedo = null,
-        Action<bool>? PostRefreshDraftHistory = null);
-    private readonly Stack<HistoryStep> undo = [], redo = [];
     private readonly HashSet<SceneProjectSession> standaloneSessions = [];
     private readonly Dictionary<Guid, int> importedMotionCodePages = [];
     public SceneProjectSession? Session { get; private set; }
@@ -114,11 +99,10 @@ public sealed partial class EditorProjectWorkspace : IDisposable
     internal Guid DocumentId { get { lock (dirtySync) return documentId; } }
     public string? ProjectPath { get; private set; }
     public bool IsDirty { get; private set; }
-    public bool CanUndo => undo.Any(step => step.NumberEdit?.CanReplay(true) != false);
-    public bool CanRedo => redo.Any(step => step.NumberEdit?.CanReplay(false) != false);
+    public bool CanUndo => history.CanUndo;
+    public bool CanRedo => history.CanRedo;
     internal event Action? NumberHistoryChanged;
-    internal bool HasNumberHistory => undo.TryPeek(out var previous) && previous.NumberEdit is not null
-        || redo.TryPeek(out var next) && next.NumberEdit is not null;
+    internal bool HasNumberHistory => history.HasNumberHistory;
     public bool GuessMaterialRoles { get; private set; } = true;
     public Dictionary<Guid, D3D12MaterialBindingProfile> MaterialBindings { get; private set; } = [];
     public EditorPreferences Preferences { get; set; } = new();
@@ -193,19 +177,7 @@ public sealed partial class EditorProjectWorkspace : IDisposable
             StyleGlobalParameters[styleId] = D3D12ViewRendererHost.DetachBindingData(parameters);
         var after = SnapshotStyleGlobals();
         pluginRenderRevision++;
-        RecordHistory(new HistoryStep(
-            Session,
-            Session,
-            false,
-            SnapshotMappings(),
-            SnapshotMappings(),
-            ProjectMetadata,
-            ProjectMetadata,
-            PreservePoseDrafts: true,
-            PreserveRenderBinding: true,
-            BeforeStyleGlobals: before,
-            AfterStyleGlobals: after,
-            UndoDescription: undoDescription));
+        history.Record(RenderPluginStep.ForStyleGlobals(before, after, Session is not null, undoDescription));
         MarkChanged(preservePoseDrafts: true, preserveRenderBinding: true);
         PluginService?.EventBus.Publish(new MaterialChangedEvent(
             DateTimeOffset.UtcNow,
@@ -226,19 +198,7 @@ public sealed partial class EditorProjectWorkspace : IDisposable
         RestorePostProcessStack(entries);
         var after = postProcessStack.Select(WorkspaceSnapshotBuilder.DetachPostProcessEntry).ToArray();
         pluginRenderRevision++;
-        RecordHistory(new HistoryStep(
-            Session,
-            Session,
-            false,
-            SnapshotMappings(),
-            SnapshotMappings(),
-            ProjectMetadata,
-            ProjectMetadata,
-            PreservePoseDrafts: true,
-            PreserveRenderBinding: true,
-            BeforePostProcessStack: before,
-            AfterPostProcessStack: after,
-            UndoDescription: undoDescription));
+        history.Record(RenderPluginStep.ForPostProcessStack(before, after, Session is not null, undoDescription));
         MarkChanged(preservePoseDrafts: true, preserveRenderBinding: true);
         PluginService?.EventBus.Publish(new MaterialChangedEvent(
             DateTimeOffset.UtcNow,
@@ -260,19 +220,7 @@ public sealed partial class EditorProjectWorkspace : IDisposable
         skyEnvironment = WorkspaceSnapshotBuilder.DetachSkyEnvironment(config);
         var after = WorkspaceSnapshotBuilder.DetachSkyEnvironment(skyEnvironment);
         pluginRenderRevision++;
-        RecordHistory(new HistoryStep(
-            Session,
-            Session,
-            false,
-            SnapshotMappings(),
-            SnapshotMappings(),
-            ProjectMetadata,
-            ProjectMetadata,
-            PreservePoseDrafts: true,
-            PreserveRenderBinding: true,
-            BeforeSkyEnvironment: before,
-            AfterSkyEnvironment: after,
-            UndoDescription: undoDescription));
+        history.Record(RenderPluginStep.ForSkyEnvironment(before, after, Session is not null, undoDescription));
         MarkChanged(preservePoseDrafts: true, preserveRenderBinding: true);
         PluginService?.EventBus.Publish(new LightingChangedEvent(
             DateTimeOffset.UtcNow,
@@ -426,7 +374,7 @@ public sealed partial class EditorProjectWorkspace : IDisposable
             var beforeMetadata = ProjectMetadata;
             Session = candidate; ProjectMetadata = metadata;
             standaloneSessions.Add(Session);
-            RecordHistory(new(null, Session, false, [], SnapshotMappings(), beforeMetadata, metadata));
+            history.Record(new EmptySceneTransitionStep(null, Session, [], SnapshotMappings(), beforeMetadata, metadata));
             MarkChanged();
         }
         else { Edit(edit => Add(edit.Composition, edit.Lighting, edit.Motions)); }
@@ -524,8 +472,8 @@ public sealed partial class EditorProjectWorkspace : IDisposable
         else session.Edit(Prepare);
         commitMappings?.Invoke();
         ProjectMetadata = preparedMetadata;
-        RecordHistory(new(session, session, true, before, SnapshotMappings(), beforeMetadata, preparedMetadata,
-            preservePoseDrafts, preserveRenderBinding, PoseDraftHistory: poseDraftHistory, PostRefreshDraftHistory: postRefreshDraftHistory));
+        history.Record(new SessionStep(session, before, SnapshotMappings(), beforeMetadata, preparedMetadata,
+            preservePoseDrafts, preserveRenderBinding, beforeMarkChanged: poseDraftHistory, afterMarkChanged: postRefreshDraftHistory));
         MarkChanged(preservePoseDrafts, preserveRenderBinding);
     }
 
@@ -663,8 +611,8 @@ public sealed partial class EditorProjectWorkspace : IDisposable
     {
         var mappings = SnapshotMappings();
         apply();
-        RecordHistory(new(session, session, true, mappings, mappings, ProjectMetadata, ProjectMetadata,
-            PreservePoseDrafts: true));
+        history.Record(new SessionStep(session, mappings, mappings, ProjectMetadata, ProjectMetadata,
+            preservePoseDrafts: true));
         StartShaderPrewarm();
         MarkChanged(preservePoseDrafts: true);
     }
@@ -708,8 +656,8 @@ public sealed partial class EditorProjectWorkspace : IDisposable
         }
 
         GuessMaterialRoles = enabled;
-        RecordHistory(new(session, session, false, before, SnapshotMappings(), ProjectMetadata, ProjectMetadata,
-            PreservePoseDrafts: true, GuessMaterialRolesChange: (beforeGuess, enabled)));
+        history.Record(new WorkspaceStateStep(session, before, SnapshotMappings(), ProjectMetadata, ProjectMetadata,
+            preservePoseDrafts: true, guessMaterialRolesChange: (beforeGuess, enabled)));
         MarkChanged(preservePoseDrafts: true, preserveRenderBinding: false);
         return true;
     }
@@ -764,9 +712,9 @@ public sealed partial class EditorProjectWorkspace : IDisposable
         // empty-scene transitions (matching EditAsync RemoveAllModels); only CloseContent() resets them.
         Session = null; MaterialBindings.Clear(); ProjectMetadata = null; GuessMaterialRoles = true;
         pluginCoordinator.ClearHeadlessSceneDrafts();
-        RecordHistory(new(session, null, false, before, [], beforeMetadata, null,
-            GuessMaterialRolesChange: (beforeGuess, true),
-            PostRefreshDraftHistory: undoing =>
+        history.Record(new EmptySceneTransitionStep(session, null, before, [], beforeMetadata, null,
+            guessMaterialRolesChange: (beforeGuess, true),
+            afterMarkChanged: undoing =>
             {
                 if (undoing)
                     pluginCoordinator.RestoreHeadlessSceneDrafts(beforeHeadlessDrafts);
@@ -1062,59 +1010,73 @@ public sealed partial class EditorProjectWorkspace : IDisposable
             ProjectFormat == EditorProjectFormat.Modern ? "Modern" : "Classic"));
     }
 
-    private void RecordHistory(HistoryStep step)
-    {
-        undo.Push(step);
-        redo.Clear();
-    }
-
     internal void RecordNumberEdit(EditorNumberHistory edit)
     {
         RequireNoActivePluginTransaction();
-        RecordHistory(new(null, null, false, [], [], null, null, NumberEdit: edit));
+        history.Record(new NumberEditStep(edit));
         NumberHistoryChanged?.Invoke();
     }
 
-    public bool Undo() => ReplayHistory(undo, redo, undoing: true);
-    public bool Redo() => ReplayHistory(redo, undo, undoing: false);
+    public bool Undo() => history.Undo();
+    public bool Redo() => history.Redo();
 
-    private bool ReplayHistory(Stack<HistoryStep> from, Stack<HistoryStep> to, bool undoing)
+    private sealed class HistoryHostAdapter(EditorProjectWorkspace workspace) : IWorkspaceHistoryHost
     {
-        RequireNoActivePluginTransaction();
-        // A scene seek can discard its transient draft. Never replay that old field into the new frame.
-        while (from.TryPeek(out var obsolete) && obsolete.NumberEdit?.CanReplay(undoing) == false) from.Pop();
-        if (!from.TryPeek(out var step)) return false;
-        if (step.SessionEdit && (undoing ? step.After?.Undo() : step.After?.Redo()) != true) return false;
-        from.Pop(); to.Push(step);
-        if (step.NumberEdit is { } edit)
+        public void RequireNoActivePluginTransaction()
+            => workspace.RequireNoActivePluginTransaction();
+
+        public bool TryReplaySessionEdit(SceneProjectSession session, bool undoing)
+            => undoing ? session.Undo() : session.Redo();
+
+        public SceneProjectSession? Session
         {
-            edit.Replay(undoing);
-            NumberHistoryChanged?.Invoke();
-            return true;
+            set => workspace.Session = value;
         }
-        Session = undoing ? step.Before : step.After;
-        ProjectMetadata = undoing ? step.BeforeMetadata : step.AfterMetadata;
-        if (step.GuessMaterialRolesChange is { } change) GuessMaterialRoles = undoing ? change.Before : change.After;
-        RestoreMappings(undoing ? step.BeforeMappings : step.AfterMappings);
-        if ((undoing ? step.BeforeStyleGlobals : step.AfterStyleGlobals) is { } styleGlobals)
-        { RestoreStyleGlobals(styleGlobals); pluginRenderRevision++; }
-        if ((undoing ? step.BeforePostProcessStack : step.AfterPostProcessStack) is { } postStack)
-        { RestorePostProcessStack(postStack); pluginRenderRevision++; }
-        if ((undoing ? step.BeforeSkyEnvironment : step.AfterSkyEnvironment) is { } skyEnv)
-        { skyEnvironment = WorkspaceSnapshotBuilder.DetachSkyEnvironment(skyEnv); pluginRenderRevision++; }
-        step.PoseDraftHistory?.Invoke(undoing);
-        MarkChanged(step.PreservePoseDrafts, step.PreserveRenderBinding, suppressSelectionEvent: step.ExtraUndo is not null);
-        step.PostRefreshDraftHistory?.Invoke(undoing);
-        if (undoing) step.ExtraUndo?.Invoke();
-        else step.ExtraRedo?.Invoke();
-        if (step.Before is not null || step.After is not null)
+
+        public IEditorProjectMetadata? ProjectMetadata
         {
-            PluginService?.EventBus.Publish(new SceneChangedEvent(
+            set => workspace.ProjectMetadata = value;
+        }
+
+        public bool GuessMaterialRoles
+        {
+            set => workspace.GuessMaterialRoles = value;
+        }
+
+        public void RestoreMappings(Dictionary<Guid, D3D12MaterialBindingProfile> values)
+            => workspace.RestoreMappings(values);
+
+        public void RestoreStyleGlobals(IReadOnlyDictionary<string, StyleMaterialBindingData> values)
+        {
+            workspace.RestoreStyleGlobals(values);
+            workspace.pluginRenderRevision++;
+        }
+
+        public void RestorePostProcessStack(IReadOnlyList<PostProcessEntryConfig> entries)
+        {
+            workspace.RestorePostProcessStack(entries);
+            workspace.pluginRenderRevision++;
+        }
+
+        public void RestoreSkyEnvironment(SkyEnvironmentConfig config)
+        {
+            workspace.skyEnvironment = WorkspaceSnapshotBuilder.DetachSkyEnvironment(config);
+            workspace.pluginRenderRevision++;
+        }
+
+        public void MarkChanged(bool preservePoseDrafts, bool preserveRenderBinding, bool suppressSelectionEvent)
+            => workspace.MarkChanged(preservePoseDrafts, preserveRenderBinding, suppressSelectionEvent);
+
+        public void NotifyNumberHistoryChanged()
+            => workspace.NumberHistoryChanged?.Invoke();
+
+        public void PublishSceneChanged(bool undoing)
+        {
+            workspace.PluginService?.EventBus.Publish(new SceneChangedEvent(
                 DateTimeOffset.UtcNow,
-                DocumentId,
+                workspace.DocumentId,
                 undoing ? "undo" : "redo"));
         }
-        return true;
     }
     private void ValidateProjectMetadata(IEditorProjectMetadata? metadata, SceneProjectSession session)
     {
@@ -1188,7 +1150,7 @@ public sealed partial class EditorProjectWorkspace : IDisposable
         // Keep the ownership set until the current-session check, so the active standalone owner
         // (also retained by workspace Undo) is disposed exactly once.
         standaloneSessions.Clear();
-        undo.Clear(); redo.Clear();
+        history.Clear();
         OpenedPoseDrafts = EditorPoseDraftPackage.Empty;
         portableUnbackedAccessories.Clear();
         package = null; Session = null; MaterialBindings.Clear(); StyleGlobalParameters.Clear();
