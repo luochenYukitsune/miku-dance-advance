@@ -183,6 +183,7 @@ public sealed partial class EditorShellViewModel : INotifyPropertyChanged
     }
 
     public string ProjectTitle => ((Workspace.ProjectPath ?? Workspace.UpgradeSourcePath) is { } path ? System.IO.Path.GetFileName(path) : Text("未命名工程")) + (Workspace.IsDirty ? " *" : "");
+    public string WindowTitle => $"{ProjectTitle} — MDA · MikuDance Advance";
     public string Status => OperationStatus;
     public string UnavailableReason => Text("请先载入模型并选择要操作的对象。");
     public string AnimationSelectionLabel => Animation.SelectionLabel;
@@ -226,6 +227,7 @@ public sealed partial class EditorShellViewModel : INotifyPropertyChanged
             OnPropertyChanged(nameof(IsWorldInspector));
             OnPropertyChanged(nameof(IsCameraInspector));
             OnPropertyChanged(nameof(IsLightInspector));
+            RefreshRegisterKeyframeCommand();
         }
     }
 
@@ -243,6 +245,7 @@ public sealed partial class EditorShellViewModel : INotifyPropertyChanged
             OnPropertyChanged(nameof(IsBoneInspector));
             OnPropertyChanged(nameof(IsMorphInspector));
             SceneSelectionIndex = -1;
+            RefreshRegisterKeyframeCommand();
         }
     }
 

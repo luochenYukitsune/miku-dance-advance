@@ -36,6 +36,80 @@ public sealed class EditorFileDropPlanTests : IAsyncDisposable
     }
 
     [Fact]
+    public void InspectSelectionClassifiesAllValidAndRejectedBranchesWithoutReadingDisk()
+    {
+        var project = EditorFileDropPlan.InspectSelection([Path.Combine(directory, "scene.pma"), Path.Combine(directory, ".", "scene.pma")]);
+        Assert.True(project.CanAccept);
+        Assert.Equal(EditorFileDropIssue.None, project.Issue);
+        Assert.True(project.HasProject);
+        Assert.Equal(1, project.AcceptedCount);
+        Assert.Equal(EditorLocalization.Text("Mda.Text.FileDrop.Hint.OpenProject"), project.FormatMessage());
+
+        var models = EditorFileDropPlan.InspectSelection([Path.Combine(directory, "a.pmx"), Path.Combine(directory, "b.pmd")]);
+        Assert.True(models.CanAccept);
+        Assert.True(models.HasModel && !models.HasMotionOrPose);
+        Assert.Equal(2, models.AcceptedCount);
+        Assert.Equal(EditorLocalization.Format("Mda.Text.FileDrop.Hint.ImportModels", 2), models.FormatMessage());
+
+        var motions = EditorFileDropPlan.InspectSelection([Path.Combine(directory, "a.vmd"), Path.Combine(directory, "b.vpd")]);
+        Assert.True(motions.CanAccept);
+        Assert.True(!motions.HasModel && motions.HasMotionOrPose);
+        Assert.Equal(EditorLocalization.Format("Mda.Text.FileDrop.Hint.ImportMotions", 2), motions.FormatMessage());
+
+        var mixed = EditorFileDropPlan.InspectSelection([Path.Combine(directory, "a.pmx"), Path.Combine(directory, "b.vmd")]);
+        Assert.True(mixed.CanAccept);
+        Assert.True(mixed.HasModel && mixed.HasMotionOrPose);
+        Assert.Equal(EditorLocalization.Format("Mda.Text.FileDrop.Hint.ImportModelsAndMotions", 2), mixed.FormatMessage());
+
+        var blocked = EditorFileDropPlan.InspectSelection(["a.pmx"], blockedByDialogOrBusy: true);
+        Assert.False(blocked.CanAccept);
+        Assert.Equal(EditorFileDropIssue.BlockedByDialogOrBusy, blocked.Issue);
+        Assert.Equal(EditorLocalization.Text("Mda.Text.FileDrop.BlockedByDialog"), blocked.FormatMessage());
+
+        var folder = EditorFileDropPlan.InspectSelection(["a.pmx"], containsFolder: true);
+        Assert.False(folder.CanAccept);
+        Assert.Equal(EditorFileDropIssue.ContainsFolder, folder.Issue);
+        Assert.Equal(EditorLocalization.Text("Mda.Text.FileDrop.FolderNotSupported"), folder.FormatMessage());
+
+        var tooMany = EditorFileDropPlan.InspectSelection(Enumerable.Repeat("a.pmx", 33).ToArray());
+        Assert.False(tooMany.CanAccept);
+        Assert.Equal(EditorFileDropIssue.TooManyFiles, tooMany.Issue);
+        Assert.Equal(EditorLocalization.Text("Mda.Text.FileDrop.TooManyFiles"), tooMany.FormatMessage());
+
+        var tooManyFlag = EditorFileDropPlan.InspectSelection(null, exceedsLimit: true);
+        Assert.False(tooManyFlag.CanAccept);
+        Assert.Equal(EditorFileDropIssue.TooManyFiles, tooManyFlag.Issue);
+
+        var empty = EditorFileDropPlan.InspectSelection([]);
+        Assert.False(empty.CanAccept);
+        Assert.Equal(EditorFileDropIssue.Empty, empty.Issue);
+        Assert.Equal(EditorLocalization.Text("Mda.Text.FileDrop.InvalidSelection"), empty.FormatMessage());
+
+        var unsupported = EditorFileDropPlan.InspectSelection(["model.pmx", "archive.zip"]);
+        Assert.False(unsupported.CanAccept);
+        Assert.Equal(EditorFileDropIssue.UnsupportedExtension, unsupported.Issue);
+        Assert.Equal(".zip", unsupported.RejectedExample);
+        Assert.Equal(EditorLocalization.Format("Mda.Text.FileDrop.UnsupportedExtension", ".zip"), unsupported.FormatMessage());
+
+        var noExt = EditorFileDropPlan.InspectSelection(["README"]);
+        Assert.False(noExt.CanAccept);
+        Assert.Equal(EditorFileDropIssue.UnsupportedExtension, noExt.Issue);
+        Assert.Equal("README", noExt.RejectedExample);
+
+        var blank = EditorFileDropPlan.InspectSelection([" "]);
+        Assert.False(blank.CanAccept);
+        Assert.Equal(EditorFileDropIssue.UnsupportedExtension, blank.Issue);
+        Assert.Equal(EditorLocalization.Text("Mda.Text.FileDrop.InvalidSelection"), blank.FormatMessage());
+
+        var projectCombo = EditorFileDropPlan.InspectSelection([Path.Combine(directory, "scene.pma"), Path.Combine(directory, "model.pmx")]);
+        Assert.False(projectCombo.CanAccept);
+        Assert.Equal(EditorFileDropIssue.ProjectMustBeAlone, projectCombo.Issue);
+        Assert.Equal(EditorLocalization.Text("Mda.Text.FileDrop.ProjectAlone"), projectCombo.FormatMessage());
+
+        Assert.False(Directory.Exists(directory));
+    }
+
+    [Fact]
     public void AssetBatchDeduplicatesNormalizedPathsAndMovesModelsBeforeMotionAndPose()
     {
         string motion = Asset("first.vmd"), model = Asset("second.pmx"), pose = Asset("third.vpd"), otherModel = Asset("fourth.pmd"), otherMotion = Asset("fifth.vmd");

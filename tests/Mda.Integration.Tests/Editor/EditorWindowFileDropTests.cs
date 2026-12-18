@@ -490,6 +490,107 @@ public sealed class EditorWindowFileDropTests : IAsyncDisposable
             return true;
         }, Token).WaitAsync(TimeSpan.FromSeconds(25), Token);
 
+    [Fact]
+    public async Task DragHoverBannerShowsAndClearsOnDragLeaveAndRejectedDropsEchoStatus()
+        => await session.Dispatch(async () =>
+        {
+            var (window, shell) = CreateEditor();
+            using (shell)
+            try
+            {
+                var banner = window.FindControl<Border>("FileDropHintBanner")!;
+                var hintText = window.FindControl<TextBlock>("FileDropHintText")!;
+                Assert.False(banner.IsHitTestVisible);
+                Assert.False(banner.IsVisible);
+
+                string modelPath = WriteModel("hover.pmx");
+                string textPath = Path.Combine(directory, "notes.txt");
+                File.WriteAllText(textPath, "unsupported");
+                string projectPath = CreatePackage();
+                string folderPath = Path.Combine(directory, "sub-folder");
+                Directory.CreateDirectory(folderPath);
+
+                using var modelFile = await window.StorageProvider.TryGetFileFromPathAsync(new Uri(modelPath));
+                using var textFile = await window.StorageProvider.TryGetFileFromPathAsync(new Uri(textPath));
+                using var projectFile = await window.StorageProvider.TryGetFileFromPathAsync(new Uri(projectPath));
+                using var folder = await window.StorageProvider.TryGetFolderFromPathAsync(new Uri(folderPath));
+                Assert.NotNull(modelFile);
+                Assert.NotNull(textFile);
+                Assert.NotNull(projectFile);
+                Assert.NotNull(folder);
+
+                // Valid hover shows accent banner, DragLeave clears it.
+                var validData = new DataTransfer();
+                validData.Add(DataTransferItem.Create(DataFormat.File, modelFile));
+                Point point = DropTargetPoint(window);
+                window.DragDrop(point, RawDragEventType.DragEnter, validData, DragDropEffects.Copy);
+                Assert.True(banner.IsVisible);
+                Assert.DoesNotContain("rejected", banner.Classes);
+                Assert.Equal(EditorLocalization.Format("Mda.Text.FileDrop.Hint.ImportModels", 1), hintText.Text);
+                window.DragDrop(point, RawDragEventType.DragLeave, validData, DragDropEffects.Copy);
+                Assert.False(banner.IsVisible);
+
+                // Unsupported extension: rejected hover banner + status echo on drop.
+                var badExtData = new DataTransfer();
+                badExtData.Add(DataTransferItem.Create(DataFormat.File, textFile));
+                window.DragDrop(point, RawDragEventType.DragEnter, badExtData, DragDropEffects.Copy);
+                Assert.True(banner.IsVisible);
+                Assert.Contains("rejected", banner.Classes);
+                Assert.Equal(EditorLocalization.Format("Mda.Text.FileDrop.UnsupportedExtension", ".txt"), hintText.Text);
+                window.DragDrop(point, RawDragEventType.Drop, badExtData, DragDropEffects.Copy);
+                Assert.False(banner.IsVisible);
+                Assert.Equal(EditorLocalization.Format("Mda.Text.FileDrop.UnsupportedExtension", ".txt"), shell.OperationStatus);
+
+                // Folder drop echoes folder rejection.
+                var folderData = new DataTransfer();
+                folderData.Add(DataTransferItem.Create(DataFormat.File, folder));
+                SendRawDrop(window, folderData);
+                Assert.False(banner.IsVisible);
+                Assert.Equal(EditorLocalization.Text("Mda.Text.FileDrop.FolderNotSupported"), shell.OperationStatus);
+
+                // Project combined with model echoes ProjectAlone.
+                var comboData = new DataTransfer();
+                comboData.Add(DataTransferItem.Create(DataFormat.File, projectFile));
+                comboData.Add(DataTransferItem.Create(DataFormat.File, modelFile));
+                SendRawDrop(window, comboData);
+                Assert.False(banner.IsVisible);
+                Assert.Equal(EditorLocalization.Text("Mda.Text.FileDrop.ProjectAlone"), shell.OperationStatus);
+
+                // Over 32 files echoes TooManyFiles.
+                var tooManyData = new DataTransfer();
+                for (int i = 0; i < 33; i++)
+                    tooManyData.Add(DataTransferItem.Create(DataFormat.File, modelFile));
+                SendRawDrop(window, tooManyData);
+                Assert.False(banner.IsVisible);
+                Assert.Equal(EditorLocalization.Text("Mda.Text.FileDrop.TooManyFiles"), shell.OperationStatus);
+
+                // Modal owned dialog open blocks drop and echoes BlockedByDialog.
+                var modal = new Window { Width = 200, Height = 120 };
+                modal.Show(window);
+                Dispatcher.UIThread.RunJobs();
+                try
+                {
+                    window.DragDrop(point, RawDragEventType.DragEnter, validData, DragDropEffects.Copy);
+                    Assert.True(banner.IsVisible);
+                    Assert.Contains("rejected", banner.Classes);
+                    Assert.Equal(EditorLocalization.Text("Mda.Text.FileDrop.BlockedByDialog"), hintText.Text);
+                    window.DragDrop(point, RawDragEventType.Drop, validData, DragDropEffects.Copy);
+                    Assert.False(banner.IsVisible);
+                    Assert.Equal(EditorLocalization.Text("Mda.Text.FileDrop.BlockedByDialog"), shell.OperationStatus);
+                }
+                finally { modal.Close(); Dispatcher.UIThread.RunJobs(); }
+            }
+            finally { CloseEditor(window); }
+            return true;
+        }, Token).WaitAsync(TimeSpan.FromSeconds(25), Token);
+
+    private static Point DropTargetPoint(EditorWindow window)
+    {
+        window.UpdateLayout();
+        var surface = window.FindControl<Button>("SettingsButton")!;
+        return surface.TranslatePoint(new Point(surface.Bounds.Width / 2, surface.Bounds.Height / 2), window)!.Value;
+    }
+
     private (EditorWindow Window, EditorShellViewModel Shell) CreateEditor()
     {
         Directory.CreateDirectory(directory);
