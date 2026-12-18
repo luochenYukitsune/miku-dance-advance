@@ -1,6 +1,6 @@
 ﻿{
     "schemaVersion":  1,
-    "generatedAtUtc":  "2026-12-18T09:47:10.7954352Z",
+    "generatedAtUtc":  "2026-12-18T16:42:26.4621046Z",
     "repositoryRoot":  ".",
     "productModules":  [
                            "MMD核心",
@@ -58,8 +58,8 @@
                      "cache":  "../.dev-cache"
                  },
     "coverage":  {
-                     "expectedCsharpAndProjectFiles":  1824,
-                     "indexedCsharpAndProjectFiles":  1824,
+                     "expectedCsharpAndProjectFiles":  1825,
+                     "indexedCsharpAndProjectFiles":  1825,
                      "missing":  [
 
                                  ],
@@ -67,7 +67,7 @@
 
                                ],
                      "srcCsharpAndProjectFiles":  860,
-                     "testCsharpAndProjectFiles":  945,
+                     "testCsharpAndProjectFiles":  946,
                      "sourceProjectCount":  20,
                      "testProjectCount":  11,
                      "toolProjectCount":  2,
@@ -252,7 +252,7 @@
                                                    ],
                          "purpose":  "跨模块核心、物理、效果、D3D12 GPU、App和集成测试",
                          "status":  "partial-implementation; evidence-is-scoped",
-                         "sourceAndProjectFileCount":  581,
+                         "sourceAndProjectFileCount":  582,
                          "projectReferences":  [
                                                    "src/Yukiori.Core/Yukiori.Core.csproj",
                                                    "src/Yukiori.Animation/Yukiori.Animation.csproj",
@@ -3068,8 +3068,8 @@
                                                     "GUI"
                                                 ],
                       "kind":  "csharp",
-                      "bytes":  34995,
-                      "sha256":  "84b68659cd8d678696c78c7988cb5a62e9520228a95c815cfdb250102366bb64",
+                      "bytes":  42514,
+                      "sha256":  "a1d3a13e6f3c8dc18bdcddb104f9120e1832ec848ac5015ca4e695955f8be4a6",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
@@ -3146,8 +3146,8 @@
                                                     "GUI"
                                                 ],
                       "kind":  "csharp",
-                      "bytes":  13303,
-                      "sha256":  "fd24ca342a2e841201012200b0bcfd42ac9983fb856007e0bcea6442acf3e8a3",
+                      "bytes":  13475,
+                      "sha256":  "b128f56ac4f4247be1fa33e83e919c6309fa3361a613a5179a2cc7b4ad3726f3",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
@@ -3172,8 +3172,8 @@
                                                     "GUI"
                                                 ],
                       "kind":  "csharp",
-                      "bytes":  26181,
-                      "sha256":  "84657b4100bf500587ca4fd694436dfb1d09453b9997d3b3a1959cea5f03f618",
+                      "bytes":  26541,
+                      "sha256":  "349b678e51fc69219c632c99409d8940c7b1571bf203013f7a3642fc3b16d809",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
@@ -3653,8 +3653,8 @@
                                                     "GUI"
                                                 ],
                       "kind":  "csharp",
-                      "bytes":  8602,
-                      "sha256":  "cce4bcb1861510b08d82e14a686bbfd843116b1c24719717437a33e46a290476",
+                      "bytes":  9683,
+                      "sha256":  "f510e236623b0d72301a873ad83f0a9e32e6f81835645ecd268285f47f2acec1",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
@@ -3835,8 +3835,8 @@
                                                     "GUI"
                                                 ],
                       "kind":  "csharp",
-                      "bytes":  9037,
-                      "sha256":  "f303eede83a75f04123f3a5003665e854fa663e443d4da2fdf4dfa68aca18ec7",
+                      "bytes":  10424,
+                      "sha256":  "ac756bbbc82da6daea424b1eabb4bcb71e3c76ad134dd0be9ba970c6b7e01022",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
@@ -14283,6 +14283,22 @@
                       "kind":  "csharp",
                       "bytes":  6077,
                       "sha256":  "b2208f3ecc66d1172920adaffd6d7fcb6f7a70cd194207a0a4c1d3e55172a777",
+                      "verificationStatus":  "evidence-is-scoped-see-current-stage"
+                  },
+                  {
+                      "path":  "tests/Mda.Integration.Tests/Editor/EditorSceneTrackEditingTests.cs",
+                      "project":  "Mda.Integration.Tests",
+                      "role":  "test",
+                      "productModule":  null,
+                      "relatedProductModules":  [
+                                                    "MMD核心",
+                                                    "现代渲染引擎",
+                                                    "传统渲染引擎",
+                                                    "GUI"
+                                                ],
+                      "kind":  "csharp",
+                      "bytes":  23529,
+                      "sha256":  "48fc01fd08f11084c0fd04fc5bff02ea960c0f3a152e1e017596fa492ec71960",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
@@ -27514,16 +27530,16 @@
                                 "project":  "Mda.App",
                                 "role":  "product-support",
                                 "productModule":  "GUI",
-                                "bytes":  198067,
-                                "sha256":  "91e1f1ab47b1fcc81e2aa51451c29eccd3ac8b248dad4d4f1dcbab984a2eb39e"
+                                "bytes":  198699,
+                                "sha256":  "9e274f2eb20ff069148cc8dde3f0a0bddf8e345e1df06fc4b940e48f1369d943"
                             },
                             {
                                 "path":  "src/Mda.App/Assets/Localization/ja.json",
                                 "project":  "Mda.App",
                                 "role":  "product-support",
                                 "productModule":  "GUI",
-                                "bytes":  245846,
-                                "sha256":  "22b62e30ae1aef673c5ed30619bca186bed4a2f9484669ec1522008a8b5490cd"
+                                "bytes":  246728,
+                                "sha256":  "f479c2185869f928309eec63c76b56c836e6e6361413c5d62cd8cbd372ad7fe1"
                             },
                             {
                                 "path":  "src/Mda.App/Assets/Localization/manifest.json",
@@ -27546,8 +27562,8 @@
                                 "project":  "Mda.App",
                                 "role":  "product-support",
                                 "productModule":  "GUI",
-                                "bytes":  193639,
-                                "sha256":  "a6417480cee7537b8814dcbc5d80f60a4f88eb86d26cdc84dc224be02585cf8f"
+                                "bytes":  194233,
+                                "sha256":  "fbbb7e9b70c9c9c42aa3c8b114bdfbb1a21e67fc05ae64e820fd75e5d7a142dc"
                             },
                             {
                                 "path":  "src/Mda.App/EditorAboutWindow.axaml",
@@ -27698,8 +27714,8 @@
                                 "project":  "Mda.App",
                                 "role":  "product",
                                 "productModule":  "GUI",
-                                "bytes":  147175,
-                                "sha256":  "d2ceefc729456649801f8587ffaa9f80d5af94721d34a27f05fc9a2de78d1ca2"
+                                "bytes":  148194,
+                                "sha256":  "4bd98ecd65a86461ac3728c81619162f4ee6c421b81856cfd06268ca09bd8604"
                             },
                             {
                                 "path":  "src/Mda.App/ExportRenderStatusWindow.axaml",

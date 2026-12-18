@@ -129,6 +129,12 @@ public partial class EditorWindow
             (Key.C, true, false) when shell.IsAnimationInspector && (fromViewport || !TextInputHasFocus()) => shell.Animation.CopyKeyframesCommand,
             (Key.V, true, false) when shell.IsAnimationInspector && (fromViewport || !TextInputHasFocus()) => shell.Animation.PasteKeyframesCommand,
             (Key.Delete, false, false) when shell.IsAnimationInspector && (fromViewport || !TextInputHasFocus()) => shell.Animation.DeleteKeyframesCommand,
+            (Key.C, true, false) when shell.IsCameraInspector && (fromViewport || !TextInputHasFocus()) => shell.SceneInspector.CopyCameraKeyframeCommand,
+            (Key.V, true, false) when shell.IsCameraInspector && (fromViewport || !TextInputHasFocus()) => shell.SceneInspector.PasteCameraKeyframeCommand,
+            (Key.Delete, false, false) when shell.IsCameraInspector && !fromViewport && !TextInputHasFocus() => shell.SceneInspector.DeleteCameraKeyframeCommand,
+            (Key.C, true, false) when shell.IsLightInspector && shell.SceneInspector.ShowsPrimaryLightTrack && (fromViewport || !TextInputHasFocus()) => shell.SceneInspector.CopyLightKeyframeCommand,
+            (Key.V, true, false) when shell.IsLightInspector && shell.SceneInspector.ShowsPrimaryLightTrack && (fromViewport || !TextInputHasFocus()) => shell.SceneInspector.PasteLightKeyframeCommand,
+            (Key.Delete, false, false) when shell.IsLightInspector && shell.SceneInspector.ShowsPrimaryLightTrack && !fromViewport && !TextInputHasFocus() => shell.SceneInspector.DeleteLightKeyframeCommand,
             _ => null
         };
         if (command?.CanExecute(null) != true) return false;
