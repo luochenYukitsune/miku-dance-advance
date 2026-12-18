@@ -41,14 +41,16 @@ public sealed partial class SceneAnimationSession
 
     private bool HasActorClocks => Array.Exists(entries, static entry => entry.Clock is not null);
 
-    /// <summary>Experimental session-only opt-in. With ContinueAfterMotionEnd, allow an
-    /// independent motion clock in a shared world of exactly two rigid characters.
-    /// Use SetPairedActorClock for a second clock. The solver stays on scene time.</summary>
+    /// <summary>Experimental session-only opt-in. With ContinueAfterMotionEnd, allow one
+    /// independent motion clock in a shared world of at least two rigid characters.
+    /// Use SetPairedActorClock for a second clock in a two-character shared world.
+    /// The solver stays on scene time.</summary>
     public bool EnableSharedActorClocks { get; init; }
 
-    /// <summary>Experimental, session-only playback for two motion-bound characters with
-    /// ContinueAfterMotionEnd enabled. Both must have physics off, or both must belong to
-    /// the rigid world selected by EnableSharedActorClocks with no clock on the other actor.
+    /// <summary>Experimental, session-only playback for motion-bound characters with
+    /// ContinueAfterMotionEnd enabled. Without a shared rigid world, exactly two characters
+    /// with physics off are supported; with EnableSharedActorClocks, at least two active rigid
+    /// characters in the shared world are supported when no other character holds a clock.
     /// No PMM controls, soft physics or outside parents. Clear clocks before changing bindings.
     /// A paused motion contributes no impulses, but its bodies still participate in every
     /// shared physics step.</summary>
@@ -81,12 +83,13 @@ public sealed partial class SceneAnimationSession
         ChangeActorClock(index, new(CurrentFrame, start, speed), cancellationToken);
     }
 
-    /// <summary>Loop one motion in an explicitly enabled shared rigid pair. The half-open
-    /// interval [startFrame, endFrame) must lie within the clip. Omit localFrame to start at
-    /// startFrame or, for the same interval, continue from the published local frame.
-    /// Speed is nonnegative. Zero holds the motion without impulses. Each active solver tick
-    /// samples once, even across multiple periods. Seek resets physics and evaluates the latest
-    /// anchor in either direction. SetActorClock replaces the loop with a clamped clock.</summary>
+    /// <summary>Loop one motion in an explicitly enabled shared rigid world of at least two
+    /// active rigid characters. The half-open interval [startFrame, endFrame) must lie within
+    /// the clip. Omit localFrame to start at startFrame or, for the same interval, continue
+    /// from the published local frame. Speed is nonnegative. Zero holds the motion without
+    /// impulses. Each active solver tick samples once, even across multiple periods. Seek resets
+    /// physics and evaluates the latest anchor in either direction. SetActorClock replaces the
+    /// loop with a clamped clock.</summary>
     public void SetActorLoop(Guid objectId, double startFrame, double endFrame, double speed,
         double? localFrame = null, CancellationToken cancellationToken = default)
     {
@@ -114,7 +117,12 @@ public sealed partial class SceneAnimationSession
         if (entries[index].Clock is not null) ChangeActorClock(index, null, cancellationToken);
     }
 
-    internal void RequireReplayPair() => RequireActorClockSupport(0, paired: false);
+    internal void RequireReplayPair()
+    {
+        RequireActorClockSupport(0, paired: false);
+        if (entries.Length != 2)
+            throw new InvalidOperationException("Shared replay requires exactly two active rigid characters.");
+    }
 
     internal void ApplyReplayImpulse(Guid actorId, int localBodyIndex, Vector3 linear, Vector3 angular)
     {
@@ -149,7 +157,7 @@ public sealed partial class SceneAnimationSession
         if (sharedPhysicsFactory is null && !paired)
         {
             if (entries.Length != 2)
-                throw new InvalidOperationException("Independent clocks require two realtime characters without PMM controls, soft physics or outside parents.");
+                throw new InvalidOperationException("Independent clocks without a shared rigid world require exactly two realtime characters without PMM controls, soft physics or outside parents.");
             if (entries.Any(e => e.Motion!.PhysicsEnabled))
                 throw new InvalidOperationException("Independent physics worlds do not support actor clocks.");
             return;
@@ -169,7 +177,7 @@ public sealed partial class SceneAnimationSession
         {
             for (int i = 0; i < entries.Length; i++)
                 if (i != index && entries[i].Clock is not null)
-                    throw new InvalidOperationException("Clear the other character's clock before changing this one.");
+                    throw new InvalidOperationException("Clear the active character clock before changing another character's clock.");
         }
     }
 

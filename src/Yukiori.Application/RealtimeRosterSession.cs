@@ -56,6 +56,10 @@ public sealed partial class RealtimeRosterSession : IDisposable
 
     public Member Resident { get; }
     public IReadOnlyList<Member> Members => membersSnapshot;
+    /// <summary>Compatibility accessor for a single non-resident member. Returns <see langword="null"/>
+    /// when only <see cref="Resident"/> is active, returns the lone guest when two members are active,
+    /// and throws <see cref="InvalidOperationException"/> when more than two members are active;
+    /// prefer <see cref="Members"/> for multi-actor rosters.</summary>
     public Member? Guest => members.Count switch
     {
         1 => null,
@@ -124,8 +128,8 @@ public sealed partial class RealtimeRosterSession : IDisposable
         CancellationToken cancellationToken = default) =>
         Execute(source, cancellationToken, () => scene.SetActorClock(RequireMember(member), speed, localFrame, cancellationToken));
 
-    /// <summary>Loop one live member's motion over [startFrame, endFrame) while both members
-    /// keep simulating. Omit localFrame to continue the same interval or begin at startFrame.
+    /// <summary>Loop one live member's motion over [startFrame, endFrame) while all active
+    /// members keep simulating. Omit localFrame to continue the same interval or begin at startFrame.
     /// Zero speed pauses the motion. Clear its clock before changing membership.</summary>
     public void SetActorLoop(Revision source, Member member, double startFrame, double endFrame, double speed,
         double? localFrame = null, CancellationToken cancellationToken = default) =>

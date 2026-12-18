@@ -173,6 +173,9 @@ public sealed class RealtimeRosterMultiActorTests
         Assert.Throws<InvalidOperationException>(() => host.SetActorClock(liveRev, bGen1, 0, cancellationToken: Token));
         Assert.Throws<InvalidOperationException>(() => host.SetActorClock(liveRev, foreignB, 0, cancellationToken: Token));
         Assert.Throws<InvalidOperationException>(() => host.SetActorLoop(liveRev, bGen1, 0, 2, 1, cancellationToken: Token));
+        Assert.Throws<InvalidOperationException>(() => host.ClearActorClock(liveRev, bGen1, Token));
+        Assert.Throws<InvalidOperationException>(() => host.ClearActorClock(liveRev, foreignB, Token));
+        Assert.Throws<InvalidOperationException>(() => host.ClearActorClock(liveRev, null!, Token));
         Assert.Throws<InvalidOperationException>(() => host.GetBoneWorldMatrices(bGen1));
         Assert.Throws<InvalidOperationException>(() => host.GetBoneWorldMatrices(foreignB));
         Assert.Throws<OperationCanceledException>(() => host.Leave(liveRev, bGen2, new(true)));
@@ -180,10 +183,21 @@ public sealed class RealtimeRosterMultiActorTests
         Assert.True(host.IsCurrent(liveRev));
         Assert.Empty(world.Kicks);
 
+        // An active clock on the live second generation cannot be cleared by stale, foreign, or null handles.
+        host.SetActorClock(liveRev, bGen2, 0, cancellationToken: Token);
+        var clockedRev = host.Current;
+        Assert.Throws<InvalidOperationException>(() => host.ClearActorClock(clockedRev, bGen1, Token));
+        Assert.Throws<InvalidOperationException>(() => host.ClearActorClock(clockedRev, foreignB, Token));
+        Assert.Throws<InvalidOperationException>(() => host.ClearActorClock(clockedRev, null!, Token));
+        Assert.Throws<InvalidOperationException>(() => host.Leave(clockedRev, memberC, Token));
+        Assert.True(host.IsCurrent(clockedRev));
+        host.ClearActorClock(clockedRev, bGen2, Token);
+
         // Live second-generation handle accepts impulse and advances in the next tick.
-        host.ApplyImpulse(liveRev, bGen2, 0, new(4f, 0, 0), Vector3.Zero, Token);
-        Assert.False(host.IsCurrent(liveRev));
-        Assert.Throws<InvalidOperationException>(() => host.ApplyImpulse(liveRev, bGen2, 0, new(4f, 0, 0), Vector3.Zero, Token));
+        var impulseRev = host.Current;
+        host.ApplyImpulse(impulseRev, bGen2, 0, new(4f, 0, 0), Vector3.Zero, Token);
+        Assert.False(host.IsCurrent(impulseRev));
+        Assert.Throws<InvalidOperationException>(() => host.ApplyImpulse(impulseRev, bGen2, 0, new(4f, 0, 0), Vector3.Zero, Token));
 
         host.Advance(host.Current, H, Token);
         int slotA = world.Added[0], slotB1 = world.Added[1], slotC = world.Added[2], slotB2 = world.Added[3];
@@ -350,6 +364,124 @@ public sealed class RealtimeRosterMultiActorTests
         Assert.Throws<InvalidOperationException>(() => scene.ClearMotion(aObj.Id));
         scene.ClearActorClock(cObj.Id, Token);
         Assert.Equal(0, scene.Actors[2].LocalFrame);
+
+        scene.Dispose();
+        Assert.Equal(world.Added.Order(), world.Removed.Order());
+        Assert.Equal(1, world.Disposals);
+    }
+
+    [Fact]
+    public void SharedReplaySessionRejectsThreeRigidActorsAndRetiresBackendCleanly()
+    {
+        var a = CreateNeutralBall("a", 0f, group: 2, mask: 0, mass: 1f);
+        var b = CreateNeutralBall("b", 240f * (float)H, group: 5, mask: 0, mass: 1f);
+        var c = CreateNeutralBall("c", 480f * (float)H, group: 6, mask: 0, mass: 1f);
+        var (aObj, aMotion) = ToEditable(a);
+        var (bObj, bMotion) = ToEditable(b);
+        var (cObj, cMotion) = ToEditable(c);
+
+        // Editable-compatibility overload delegates count enforcement to SceneAnimationSession.RequireReplayPair().
+        var editableWorld = new TraceWorld();
+        Assert.Throws<InvalidOperationException>(() => new SharedReplaySession(
+            [aObj, bObj, cObj],
+            [aMotion, bMotion, cMotion],
+            () => editableWorld,
+            Vector3.Zero,
+            0,
+            Token));
+        Assert.Equal(3, editableWorld.Added.Count);
+        Assert.Equal(editableWorld.Added.Order(), editableWorld.Removed.Order());
+        Assert.Equal(1, editableWorld.Disposals);
+
+        // Runtime-neutral collection overload rejects >2 actors before allocating a backend.
+        int neutralFactoryCalls = 0;
+        Assert.Throws<ArgumentException>(() => new SharedReplaySession(
+            [a, b, c],
+            () =>
+            {
+                neutralFactoryCalls++;
+                return new TraceWorld();
+            },
+            Vector3.Zero,
+            0,
+            Token));
+        Assert.Equal(0, neutralFactoryCalls);
+    }
+
+    [Fact]
+    public void FourActorMiddleSlotLeavePreservesThreeActorOrderGuestAmbiguityAndMomentum()
+    {
+        var a = CreateNeutralBall("a", 0f, group: 2, mask: 0, mass: 1f);
+        var b = CreateNeutralBall("b", 240f * (float)H, group: 5, mask: 0, mass: 1f);
+        var c = CreateNeutralBall("c", 480f * (float)H, group: 6, mask: 0, mass: 1f);
+        var d = CreateNeutralBall("d", 720f * (float)H, group: 7, mask: 0, mass: 1f);
+        int verts = a.Model.Vertices.Count;
+
+        var world = new TraceWorld();
+        using var host = new RealtimeRosterSession(a, () => world, Vector3.Zero, 0, Token);
+        var memberB = host.Join(host.Current, b, Token);
+        var memberC = host.Join(host.Current, c, Token);
+        var memberD = host.Join(host.Current, d, Token);
+        var quadMembers = host.Members;
+        Assert.Equal([host.Resident, memberB, memberC, memberD], quadMembers);
+        Assert.Equal([a.Id, b.Id, c.Id, d.Id], host.Actors.Select(s => s.ObjectId));
+        Assert.Throws<InvalidOperationException>(() => host.Guest);
+
+        // Apply distinct world impulses (m=1): vA=+1, vB=-2, vC=+3, vD=+4.
+        host.ApplyImpulse(host.Current, host.Resident, 0, new(1f, 0, 0), Vector3.Zero, Token);
+        host.ApplyImpulse(host.Current, memberB, 0, new(-2f, 0, 0), Vector3.Zero, Token);
+        host.ApplyImpulse(host.Current, memberC, 0, new(3f, 0, 0), Vector3.Zero, Token);
+        host.ApplyImpulse(host.Current, memberD, 0, new(4f, 0, 0), Vector3.Zero, Token);
+
+        // Advance 1.5H: pays tick 1 ([A,B,C,D]) and retains 0.5H remainder.
+        host.Advance(host.Current, 1.5 * H, Token);
+        Assert.Equal(1, host.SharedPhysicsStepCount);
+        Assert.Equal(0.375, host.CurrentFrame);
+        int slotA = world.Added[0], slotB = world.Added[1], slotC = world.Added[2], slotD = world.Added[3];
+        Assert.Equal([slotA, slotB, slotC, slotD], world.Ticks[0]);
+        Near(1 * H, BoneX(host, host.Resident, 0));
+        Near(238 * H, BoneX(host, memberB, verts));
+        Near(483 * H, BoneX(host, memberC, verts * 2));
+        Near(724 * H, BoneX(host, memberD, verts * 3));
+
+        // Middle-slot leave of B leaves 3 active members [A, C, D]; Guest must remain ambiguous.
+        host.Leave(host.Current, memberB, Token);
+        Assert.Equal([host.Resident, memberC, memberD], host.Members);
+        Assert.Equal([a.Id, c.Id, d.Id], host.Actors.Select(s => s.ObjectId));
+        Assert.Throws<InvalidOperationException>(() => host.Guest);
+        Assert.Equal(4, quadMembers.Count);
+        Assert.Equal(1, host.SharedPhysicsStepCount);
+        Assert.Equal(0.375, host.CurrentFrame);
+        Assert.Equal(verts * 3, host.Frame.Surface.Snapshot.VertexCount);
+        Assert.Equal([slotB], world.Removed);
+        Assert.Throws<InvalidOperationException>(() => host.GetBoneWorldMatrices(memberB));
+
+        // Advance remaining 0.5H: triggers tick 2 with [A, C, D] and preserves C/D momentum.
+        host.Advance(host.Current, 0.5 * H, Token);
+        Assert.Equal(2, host.SharedPhysicsStepCount);
+        Assert.Equal(0.5, host.CurrentFrame);
+        Assert.Equal([slotA, slotC, slotD], world.Ticks[1]);
+        Near(2 * H, BoneX(host, host.Resident, 0));
+        Near(486 * H, BoneX(host, memberC, verts));
+        Near(728 * H, BoneX(host, memberD, verts * 2));
+
+        // Removing middle slot C collapses to [A, D], restoring Guest == D without stepping.
+        host.Leave(host.Current, memberC, Token);
+        Assert.Equal([host.Resident, memberD], host.Members);
+        Assert.Equal([a.Id, d.Id], host.Actors.Select(s => s.ObjectId));
+        Assert.Same(memberD, host.Guest);
+        Assert.Equal([slotB, slotC], world.Removed);
+
+        host.Advance(host.Current, H, Token);
+        Assert.Equal(3, host.SharedPhysicsStepCount);
+        Assert.Equal(0.75, host.CurrentFrame);
+        Assert.Equal([slotA, slotD], world.Ticks[2]);
+        Near(3 * H, BoneX(host, host.Resident, 0));
+        Near(732 * H, BoneX(host, memberD, verts));
+
+        host.Dispose();
+        Assert.Equal(world.Added.Order(), world.Removed.Order());
+        Assert.Equal(1, world.Disposals);
     }
 
     private sealed record ThreeBodySummary(
