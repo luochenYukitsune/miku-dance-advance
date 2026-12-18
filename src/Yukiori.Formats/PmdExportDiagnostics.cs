@@ -18,7 +18,7 @@ public enum PmdExportDiagnosticSeverity
     /// <summary>PMX feature or encoding cannot be represented in PMD 1.0 and would be dropped or truncated.</summary>
     DataLoss = 1,
 
-    /// <summary>Model exceeds a hard PMD 1.0 binary capacity limit and cannot be written without structural splitting.</summary>
+    /// <summary>Model exceeds a hard PMD 1.0 binary capacity limit or contains invalid numeric/enum values rejected by PmdWriter/PmdTailReader.</summary>
     LimitExceeded = 2,
 }
 
@@ -40,6 +40,7 @@ public enum PmdExportDiagnosticCode
     JointCountExceeded,
     AdditionalUvChannelsUnsupported,
     UnsupportedVertexWeightType,
+    VertexWeightOutOfRange,
     VertexWeightQuantization,
     VertexEdgeScaleQuantization,
     UnsupportedMorphType,
@@ -57,6 +58,11 @@ public enum PmdExportDiagnosticCode
     TextByteLengthExceeded,
     TextNotCp932Encodable,
     TextContainsNul,
+    NonFiniteNumericValue,
+    DegenerateVertexNormal,
+    InvalidRigidBodyParameters,
+    InvalidIkParameters,
+    MissingBonesForVertices,
 }
 
 /// <summary>Structured diagnostic entry describing a single PMX-to-PMD downgrade issue or capacity overflow.</summary>
@@ -77,11 +83,14 @@ public sealed class PmdExportDiagnosticReport
     public PmdExportDiagnosticReport(IReadOnlyList<PmdExportDiagnostic> diagnostics)
     {
         ArgumentNullException.ThrowIfNull(diagnostics);
-        Diagnostics = diagnostics;
+        var copy = new PmdExportDiagnostic[diagnostics.Count];
         int limitExceeded = 0, dataLoss = 0, approximation = 0;
         for (int i = 0; i < diagnostics.Count; i++)
         {
-            switch (diagnostics[i].Severity)
+            var entry = diagnostics[i]
+                ?? throw new ArgumentException("Diagnostics list cannot contain null entries.", nameof(diagnostics));
+            copy[i] = entry;
+            switch (entry.Severity)
             {
                 case PmdExportDiagnosticSeverity.LimitExceeded:
                     limitExceeded++;
@@ -94,6 +103,7 @@ public sealed class PmdExportDiagnosticReport
                     break;
             }
         }
+        Diagnostics = Array.AsReadOnly(copy);
         LimitExceededCount = limitExceeded;
         DataLossCount = dataLoss;
         ApproximationCount = approximation;
@@ -140,6 +150,7 @@ public static class PmdExportDiagnostics
     public const int MaxBoneCount = 65_535;
     public const int MaxIkChainCount = 65_535;
     public const int MaxIkLinkCount = 255;
+    public const int MaxIkIterationCount = ushort.MaxValue;
     public const int MaxMorphCount = 65_535;
     /// <summary>PMD reserves morph slot 0 for the mandatory base morph, leaving at most 65,534 expression morphs.</summary>
     public const int MaxExpressionMorphCount = 65_534;
@@ -207,7 +218,9 @@ public static class PmdExportDiagnostics
 
     private static void AnalyzeVertices(PmxModel model, List<PmdExportDiagnostic> diagnostics)
     {
-        int vertexCount = model.Vertices.Count;
+        var vertices = model.Vertices ?? [];
+        var bones = model.Bones ?? [];
+        int vertexCount = vertices.Count;
         if (vertexCount > MaxVertexCount)
         {
             diagnostics.Add(new(
@@ -222,7 +235,21 @@ public static class PmdExportDiagnostics
                 $"Vertex count {vertexCount} exceeds PMD 1.0 limit {MaxVertexCount}."));
         }
 
-        int maxAdditionalUvs = Math.Max(0, model.Header.AdditionalUvCount);
+        if (vertexCount > 0 && bones.Count == 0)
+        {
+            diagnostics.Add(new(
+                PmdExportDiagnosticCode.MissingBonesForVertices,
+                PmdExportDiagnosticSeverity.LimitExceeded,
+                "Vertices",
+                "Vertices.BoneReferences",
+                vertexCount,
+                1,
+                0,
+                Array.Empty<int>(),
+                $"Model has {vertexCount} vertex(es) but zero bones; PMD 1.0 requires valid bone indices [0, Bones.Length - 1] for every vertex."));
+        }
+
+        int maxAdditionalUvs = Math.Max(0, model.Header?.AdditionalUvCount ?? 0);
         var additionalUvSamples = new List<int>();
         int additionalUvAffected = 0;
 
@@ -230,12 +257,32 @@ public static class PmdExportDiagnostics
         var sdef = new IssueBucket();
         var qdef = new IssueBucket();
         var unknownWeight = new IssueBucket();
+        var weightOutOfRange = new IssueBucket();
         var weightQuant = new IssueBucket();
         var edgeScaleQuant = new IssueBucket();
+        var nonFiniteVertices = new IssueBucket();
+        var degenerateNormals = new IssueBucket();
 
         for (int i = 0; i < vertexCount; i++)
         {
-            var vertex = model.Vertices[i];
+            var vertex = vertices[i];
+            if (vertex is null)
+                continue;
+
+            bool finitePosNormalUv = IsFinite(vertex.Position) && IsFinite(vertex.Normal) && IsFinite(vertex.Uv);
+            bool finiteEdgeScale = float.IsFinite(vertex.EdgeScale);
+            if (!finitePosNormalUv || !finiteEdgeScale)
+            {
+                nonFiniteVertices.Record(i);
+            }
+
+            if (IsFinite(vertex.Normal))
+            {
+                float normalLenSq = vertex.Normal.LengthSquared();
+                if (!float.IsFinite(normalLenSq) || normalLenSq < 1e-12f)
+                    degenerateNormals.Record(i);
+            }
+
             int vertexAdditionalUvs = vertex.AdditionalUvs?.Count ?? 0;
             if (vertexAdditionalUvs > 0)
             {
@@ -251,8 +298,18 @@ public static class PmdExportDiagnostics
                 case PmxVertexWeightType.Bdef1:
                     break;
                 case PmxVertexWeightType.Bdef2:
-                    if (vertex.BoneWeights is { Count: > 0 } weights && !IsExactPmdPercent(weights[0]))
-                        weightQuant.Record(i);
+                    if (vertex.BoneWeights is not { Count: > 0 } weights)
+                    {
+                        weightOutOfRange.Record(i);
+                    }
+                    else
+                    {
+                        float w0 = weights[0];
+                        if (!float.IsFinite(w0) || w0 < 0f || w0 > 1f)
+                            weightOutOfRange.Record(i);
+                        else if (!IsExactPmdPercent(w0))
+                            weightQuant.Record(i);
+                    }
                     break;
                 case PmxVertexWeightType.Bdef4:
                     bdef4.Record(i);
@@ -268,11 +325,40 @@ public static class PmdExportDiagnostics
                     break;
             }
 
-            if (!float.IsFinite(vertex.EdgeScale)
-                || (MathF.Abs(vertex.EdgeScale) > 1e-6f && MathF.Abs(vertex.EdgeScale - 1f) > 1e-6f))
+            if (finiteEdgeScale
+                && MathF.Abs(vertex.EdgeScale) > 1e-6f
+                && MathF.Abs(vertex.EdgeScale - 1f) > 1e-6f)
             {
                 edgeScaleQuant.Record(i);
             }
+        }
+
+        if (nonFiniteVertices.Count > 0)
+        {
+            diagnostics.Add(new(
+                PmdExportDiagnosticCode.NonFiniteNumericValue,
+                PmdExportDiagnosticSeverity.LimitExceeded,
+                "Vertices",
+                "Vertices.NumericFields",
+                nonFiniteVertices.Count,
+                null,
+                null,
+                nonFiniteVertices.Samples,
+                $"{nonFiniteVertices.Count} vertex(es) contain non-finite floating-point values (Position/Normal/Uv/EdgeScale) rejected by PMD 1.0 writer."));
+        }
+
+        if (degenerateNormals.Count > 0)
+        {
+            diagnostics.Add(new(
+                PmdExportDiagnosticCode.DegenerateVertexNormal,
+                PmdExportDiagnosticSeverity.LimitExceeded,
+                "Vertices",
+                "Vertices.Normal",
+                degenerateNormals.Count,
+                null,
+                null,
+                degenerateNormals.Samples,
+                $"{degenerateNormals.Count} vertex(es) have degenerate or overflowing normals (LengthSquared < 1e-12 or non-finite) rejected by PMD 1.0 writer."));
         }
 
         if (maxAdditionalUvs > 0)
@@ -286,7 +372,7 @@ public static class PmdExportDiagnostics
                 affected,
                 0,
                 maxAdditionalUvs,
-                additionalUvSamples,
+                Array.AsReadOnly(additionalUvSamples.ToArray()),
                 $"PMD 1.0 supports only one UV channel; {maxAdditionalUvs} additional UV channel(s) would be dropped."));
         }
 
@@ -294,6 +380,20 @@ public static class PmdExportDiagnostics
         EmitVertexWeightBucket(sdef, "Sdef", "SDEF spherical deform parameters are unsupported in PMD 1.0", diagnostics);
         EmitVertexWeightBucket(qdef, "Qdef", "QDEF dual-quaternion skinning is unsupported in PMD 1.0", diagnostics);
         EmitVertexWeightBucket(unknownWeight, "UnknownWeightType", "unrecognized vertex weight type is unsupported in PMD 1.0", diagnostics);
+
+        if (weightOutOfRange.Count > 0)
+        {
+            diagnostics.Add(new(
+                PmdExportDiagnosticCode.VertexWeightOutOfRange,
+                PmdExportDiagnosticSeverity.DataLoss,
+                "Vertices",
+                "Vertices.Bdef2Weight.OutOfRange",
+                weightOutOfRange.Count,
+                100,
+                null,
+                weightOutOfRange.Samples,
+                $"{weightOutOfRange.Count} BDEF2 vertex weight(s) are missing, non-finite, or outside [0, 1] and cannot be represented in PMD 1.0."));
+        }
 
         if (weightQuant.Count > 0)
         {
@@ -347,7 +447,8 @@ public static class PmdExportDiagnostics
 
     private static void AnalyzeFaces(PmxModel model, List<PmdExportDiagnostic> diagnostics)
     {
-        long indexCount = (long)model.Faces.Count * 3L;
+        var faces = model.Faces ?? [];
+        long indexCount = (long)faces.Count * 3L;
         if (indexCount > MaxIndexCount)
         {
             diagnostics.Add(new(
@@ -355,7 +456,7 @@ public static class PmdExportDiagnostics
                 PmdExportDiagnosticSeverity.LimitExceeded,
                 "Faces",
                 "Faces.IndexCount",
-                model.Faces.Count,
+                faces.Count,
                 MaxIndexCount,
                 indexCount,
                 Array.Empty<int>(),
@@ -365,7 +466,9 @@ public static class PmdExportDiagnostics
 
     private static void AnalyzeMaterials(PmxModel model, List<PmdExportDiagnostic> diagnostics)
     {
-        int materialCount = model.Materials.Count;
+        var materials = model.Materials ?? [];
+        var textures = model.Textures ?? [];
+        int materialCount = materials.Count;
         if (materialCount > MaxMaterialCount)
         {
             diagnostics.Add(new(
@@ -381,9 +484,12 @@ public static class PmdExportDiagnostics
         }
 
         var subTextureSphere = new IssueBucket();
+        var invalidSphereMode = new IssueBucket();
         var unsupportedDrawFlags = new IssueBucket();
         var edgeStyleApprox = new IssueBucket();
         var textureIncompatible = new IssueBucket();
+        var invalidCommonToon = new IssueBucket();
+        var nonFiniteMaterials = new IssueBucket();
         var textureText = new TextIssueGroup("Materials", "Materials.Texture", MaxMaterialTextureBytes);
         var toonText = new TextIssueGroup("Materials", "ToonTextures", MaxToonTextureBytes);
 
@@ -392,10 +498,22 @@ public static class PmdExportDiagnostics
 
         for (int i = 0; i < materialCount; i++)
         {
-            var material = model.Materials[i];
+            var material = materials[i];
+            if (material is null)
+                continue;
+
+            if (!IsFinite(material.Diffuse)
+                || !IsFinite(material.Specular)
+                || !float.IsFinite(material.SpecularPower)
+                || !IsFinite(material.Ambient))
+            {
+                nonFiniteMaterials.Record(i);
+            }
 
             if (material.SphereMode == PmxSphereMode.SubTexture)
                 subTextureSphere.Record(i);
+            else if (!Enum.IsDefined(material.SphereMode))
+                invalidSphereMode.Record(i);
 
             if ((material.DrawMode & (PmxDrawModeFlags.VertexColor | PmxDrawModeFlags.DrawPoint | PmxDrawModeFlags.DrawLine)) != 0)
                 unsupportedDrawFlags.Record(i);
@@ -408,14 +526,18 @@ public static class PmdExportDiagnostics
                     edgeStyleApprox.Record(i);
             }
 
-            string diffusePath = ResolveTexturePath(model.Textures, material.TextureIndex);
+            string diffusePath = ResolveTexturePath(textures, material.TextureIndex);
             string spherePath = material.SphereMode is PmxSphereMode.Multiply or PmxSphereMode.Add
-                ? ResolveTexturePath(model.Textures, material.SphereTextureIndex)
+                ? ResolveTexturePath(textures, material.SphereTextureIndex)
                 : string.Empty;
 
             if (!ValidateCombinedPmdTexture(diffusePath, spherePath, material.SphereMode))
             {
                 textureIncompatible.Record(i);
+                if (diffusePath.Length > 0)
+                    textureText.Check(diffusePath, i);
+                if (spherePath.Length > 0)
+                    textureText.Check(spherePath, i);
             }
             else
             {
@@ -428,10 +550,12 @@ public static class PmdExportDiagnostics
             {
                 if (material.ToonTextureIndex is >= 0 and < MaxToonTextureCount)
                     commonSlotsUsed.Add(material.ToonTextureIndex);
+                else if (material.ToonTextureIndex is not (-1 or 255))
+                    invalidCommonToon.Record(i);
             }
             else
             {
-                string toonPath = ResolveTexturePath(model.Textures, material.ToonTextureIndex);
+                string toonPath = ResolveTexturePath(textures, material.ToonTextureIndex);
                 if (!string.IsNullOrWhiteSpace(toonPath))
                 {
                     int commonSlot = Array.FindIndex(CommonToons, candidate => candidate.Equals(toonPath, StringComparison.OrdinalIgnoreCase));
@@ -447,6 +571,20 @@ public static class PmdExportDiagnostics
             }
         }
 
+        if (nonFiniteMaterials.Count > 0)
+        {
+            diagnostics.Add(new(
+                PmdExportDiagnosticCode.NonFiniteNumericValue,
+                PmdExportDiagnosticSeverity.LimitExceeded,
+                "Materials",
+                "Materials.Lighting",
+                nonFiniteMaterials.Count,
+                null,
+                null,
+                nonFiniteMaterials.Samples,
+                $"{nonFiniteMaterials.Count} material(s) contain non-finite lighting values (Diffuse/Specular/SpecularPower/Ambient) rejected by PMD 1.0 writer."));
+        }
+
         if (subTextureSphere.Count > 0)
         {
             diagnostics.Add(new(
@@ -459,6 +597,20 @@ public static class PmdExportDiagnostics
                 null,
                 subTextureSphere.Samples,
                 $"{subTextureSphere.Count} material(s) use SubTexture sphere mode, which is unsupported in PMD 1.0."));
+        }
+
+        if (invalidSphereMode.Count > 0)
+        {
+            diagnostics.Add(new(
+                PmdExportDiagnosticCode.UnsupportedSphereMode,
+                PmdExportDiagnosticSeverity.DataLoss,
+                "Materials",
+                "Materials.SphereMode.Invalid",
+                invalidSphereMode.Count,
+                null,
+                null,
+                invalidSphereMode.Samples,
+                $"{invalidSphereMode.Count} material(s) use an undefined PMX SphereMode value unsupported in PMD 1.0."));
         }
 
         if (unsupportedDrawFlags.Count > 0)
@@ -503,6 +655,20 @@ public static class PmdExportDiagnostics
                 $"{textureIncompatible.Count} material(s) have texture paths incompatible with PMD 'diffuse*sphere' (.sph/.spa) packing."));
         }
 
+        if (invalidCommonToon.Count > 0)
+        {
+            diagnostics.Add(new(
+                PmdExportDiagnosticCode.MaterialTextureFormatIncompatible,
+                PmdExportDiagnosticSeverity.DataLoss,
+                "Materials",
+                "Materials.CommonToonIndex",
+                invalidCommonToon.Count,
+                MaxToonTextureCount - 1,
+                null,
+                invalidCommonToon.Samples,
+                $"{invalidCommonToon.Count} material(s) reference a Common toon index outside PMD 1.0 range [0, 9] (or -1/255 for none)."));
+        }
+
         int totalToonSlotsRequired = commonSlotsUsed.Count + customSeparateToons.Count;
         if (totalToonSlotsRequired > MaxToonTextureCount)
         {
@@ -524,7 +690,8 @@ public static class PmdExportDiagnostics
 
     private static void AnalyzeBones(PmxModel model, List<PmdExportDiagnostic> diagnostics)
     {
-        int boneCount = model.Bones.Count;
+        var bones = model.Bones ?? [];
+        int boneCount = bones.Count;
         if (boneCount > MaxBoneCount)
         {
             diagnostics.Add(new(
@@ -545,6 +712,12 @@ public static class PmdExportDiagnostics
         var unsupportedIkLimits = new IssueBucket();
         var appendWeightLoss = new IssueBucket();
         var appendWeightQuant = new IssueBucket();
+        var nonFiniteBonePos = new IssueBucket();
+        var nonFiniteIkLimit = new IssueBucket();
+        var negativeIkLimit = new IssueBucket();
+        var invalidIkIterations = new IssueBucket();
+        long extremeIkIterations = 0;
+        bool hasExtremeIkIterations = false;
 
         var flagBuckets = new IssueBucket[UnsupportedBoneFlagList.Length];
         for (int f = 0; f < flagBuckets.Length; f++)
@@ -555,9 +728,15 @@ public static class PmdExportDiagnostics
 
         for (int i = 0; i < boneCount; i++)
         {
-            var bone = model.Bones[i];
+            var bone = bones[i];
+            if (bone is null)
+                continue;
+
             boneNameText.Check(bone.Name, i);
             boneEnglishNameText.Check(bone.EnglishName, i);
+
+            if (!IsFinite(bone.Position))
+                nonFiniteBonePos.Record(i);
 
             for (int f = 0; f < UnsupportedBoneFlagList.Length; f++)
             {
@@ -577,6 +756,21 @@ public static class PmdExportDiagnostics
             if (bone.Flags.HasFlag(PmxBoneFlags.Ik))
             {
                 ikChainCount++;
+                if (!float.IsFinite(bone.IkLimit))
+                    nonFiniteIkLimit.Record(i);
+                else if (bone.IkLimit < 0f)
+                    negativeIkLimit.Record(i);
+
+                if (bone.IkIterationCount < 0 || bone.IkIterationCount > MaxIkIterationCount)
+                {
+                    invalidIkIterations.Record(i);
+                    if (!hasExtremeIkIterations || Math.Abs((long)bone.IkIterationCount) > Math.Abs(extremeIkIterations))
+                    {
+                        extremeIkIterations = bone.IkIterationCount;
+                        hasExtremeIkIterations = true;
+                    }
+                }
+
                 int linkCount = bone.IkLinks?.Count ?? 0;
                 if (linkCount > MaxIkLinkCount)
                 {
@@ -590,7 +784,8 @@ public static class PmdExportDiagnostics
                     for (int linkIdx = 0; linkIdx < bone.IkLinks.Count; linkIdx++)
                     {
                         var link = bone.IkLinks[linkIdx];
-                        if (link.EnableLimit && !IsDefaultPmdKneeLimit(model.Bones, link))
+                        if ((link.EnableLimit && !IsDefaultPmdKneeLimit(bones, link))
+                            || (!link.EnableLimit && IsPmdKneeBone(bones, link.BoneIndex)))
                         {
                             unsupportedIkLimits.Record(i);
                             break;
@@ -598,6 +793,62 @@ public static class PmdExportDiagnostics
                     }
                 }
             }
+        }
+
+        if (nonFiniteBonePos.Count > 0)
+        {
+            diagnostics.Add(new(
+                PmdExportDiagnosticCode.NonFiniteNumericValue,
+                PmdExportDiagnosticSeverity.LimitExceeded,
+                "Bones",
+                "Bones.Position",
+                nonFiniteBonePos.Count,
+                null,
+                null,
+                nonFiniteBonePos.Samples,
+                $"{nonFiniteBonePos.Count} bone(s) have non-finite Position coordinates rejected by PMD 1.0 writer."));
+        }
+
+        if (nonFiniteIkLimit.Count > 0)
+        {
+            diagnostics.Add(new(
+                PmdExportDiagnosticCode.NonFiniteNumericValue,
+                PmdExportDiagnosticSeverity.LimitExceeded,
+                "Bones",
+                "Bones.IkLimit",
+                nonFiniteIkLimit.Count,
+                null,
+                null,
+                nonFiniteIkLimit.Samples,
+                $"{nonFiniteIkLimit.Count} IK chain(s) have non-finite IkLimit rejected by PMD 1.0 writer."));
+        }
+
+        if (negativeIkLimit.Count > 0)
+        {
+            diagnostics.Add(new(
+                PmdExportDiagnosticCode.InvalidIkParameters,
+                PmdExportDiagnosticSeverity.LimitExceeded,
+                "Bones",
+                "Bones.IkLimit",
+                negativeIkLimit.Count,
+                0,
+                null,
+                negativeIkLimit.Samples,
+                $"{negativeIkLimit.Count} IK chain(s) have negative IkLimit (< 0) rejected by PMD 1.0 writer."));
+        }
+
+        if (invalidIkIterations.Count > 0)
+        {
+            diagnostics.Add(new(
+                PmdExportDiagnosticCode.InvalidIkParameters,
+                PmdExportDiagnosticSeverity.LimitExceeded,
+                "Bones",
+                "Bones.IkIterationCount",
+                invalidIkIterations.Count,
+                MaxIkIterationCount,
+                extremeIkIterations,
+                invalidIkIterations.Samples,
+                $"{invalidIkIterations.Count} IK chain(s) have IkIterationCount outside PMD 1.0 uint16 range [0, {MaxIkIterationCount}]."));
         }
 
         if (ikChainCount > MaxIkChainCount)
@@ -694,15 +945,20 @@ public static class PmdExportDiagnostics
 
     private static void AnalyzeMorphs(PmxModel model, List<PmdExportDiagnostic> diagnostics)
     {
+        var morphs = model.Morphs ?? [];
         var unsupportedByType = new Dictionary<PmxMorphType, IssueBucket>();
         var invalidControlPanel = new IssueBucket();
+        var nonFiniteMorphOffsets = new IssueBucket();
         var morphNameText = new TextIssueGroup("Morphs", "Morphs.Name", MaxNameBytes);
         var morphEnglishNameText = new TextIssueGroup("Morphs", "Morphs.EnglishName", MaxNameBytes);
         int positionMorphCount = 0;
 
-        for (int i = 0; i < model.Morphs.Count; i++)
+        for (int i = 0; i < morphs.Count; i++)
         {
-            var morph = model.Morphs[i];
+            var morph = morphs[i];
+            if (morph is null)
+                continue;
+
             if (morph.Type == PmxMorphType.Position)
             {
                 positionMorphCount++;
@@ -710,6 +966,18 @@ public static class PmdExportDiagnostics
                     invalidControlPanel.Record(i);
                 morphNameText.Check(morph.Name, i);
                 morphEnglishNameText.Check(morph.EnglishName, i);
+
+                if (morph.PositionOffsets is not null)
+                {
+                    for (int o = 0; o < morph.PositionOffsets.Count; o++)
+                    {
+                        if (!IsFinite(morph.PositionOffsets[o].Position))
+                        {
+                            nonFiniteMorphOffsets.Record(i);
+                            break;
+                        }
+                    }
+                }
             }
             else
             {
@@ -720,6 +988,20 @@ public static class PmdExportDiagnostics
                 }
                 bucket.Record(i);
             }
+        }
+
+        if (nonFiniteMorphOffsets.Count > 0)
+        {
+            diagnostics.Add(new(
+                PmdExportDiagnosticCode.NonFiniteNumericValue,
+                PmdExportDiagnosticSeverity.LimitExceeded,
+                "Morphs",
+                "Morphs.PositionOffsets",
+                nonFiniteMorphOffsets.Count,
+                null,
+                null,
+                nonFiniteMorphOffsets.Samples,
+                $"{nonFiniteMorphOffsets.Count} Position morph(s) contain non-finite vertex offset coordinates rejected by PMD 1.0 writer."));
         }
 
         if (positionMorphCount > MaxExpressionMorphCount)
@@ -771,7 +1053,8 @@ public static class PmdExportDiagnostics
 
     private static void AnalyzeDisplayFrames(PmxModel model, List<PmdExportDiagnostic> diagnostics)
     {
-        int morphDisplayCount = 0;
+        var displayFrames = model.DisplayFrames ?? [];
+        long morphDisplayCount = 0;
         long displayBoneCount = 0;
         int customBoneFrameCount = 0;
         bool consumedImplicitCenterFrame = false;
@@ -779,9 +1062,12 @@ public static class PmdExportDiagnostics
         var frameNameText = new TextIssueGroup("DisplayFrames", "DisplayFrames.Name", MaxDisplayFrameNameBytes);
         var frameEnglishNameText = new TextIssueGroup("DisplayFrames", "DisplayFrames.EnglishName", MaxDisplayFrameNameBytes);
 
-        for (int i = 0; i < model.DisplayFrames.Count; i++)
+        for (int i = 0; i < displayFrames.Count; i++)
         {
-            var frame = model.DisplayFrames[i];
+            var frame = displayFrames[i];
+            if (frame is null)
+                continue;
+
             bool hasMorphTarget = false;
             bool hasBoneTarget = false;
 
@@ -832,7 +1118,7 @@ public static class PmdExportDiagnostics
                 PmdExportDiagnosticSeverity.LimitExceeded,
                 "DisplayFrames",
                 "DisplayFrames.MorphDisplay",
-                morphDisplayCount,
+                (int)Math.Min(int.MaxValue, morphDisplayCount),
                 MaxMorphDisplayCount,
                 morphDisplayCount,
                 Array.Empty<int>(),
@@ -873,7 +1159,8 @@ public static class PmdExportDiagnostics
 
     private static void AnalyzePhysics(PmxModel model, List<PmdExportDiagnostic> diagnostics)
     {
-        int rigidBodyCount = model.RigidBodies.Count;
+        var rigidBodies = model.RigidBodies ?? [];
+        int rigidBodyCount = rigidBodies.Count;
         if (rigidBodyCount > MaxRigidBodyCount)
         {
             diagnostics.Add(new(
@@ -890,17 +1177,48 @@ public static class PmdExportDiagnostics
 
         var groupExceeded = new IssueBucket();
         byte maxGroup = 0;
+        var nonFiniteBodies = new IssueBucket();
+        var invalidBodyParams = new IssueBucket();
         var rigidBodyNameText = new TextIssueGroup("Physics", "RigidBodies.Name", MaxNameBytes);
 
         for (int i = 0; i < rigidBodyCount; i++)
         {
-            var body = model.RigidBodies[i];
+            var body = rigidBodies[i];
+            if (body is null)
+                continue;
+
             if (body.Group > MaxRigidBodyGroup)
             {
                 groupExceeded.Record(i);
                 if (body.Group > maxGroup)
                     maxGroup = body.Group;
             }
+
+            bool finiteBody = IsFinite(body.ShapeSize)
+                && IsFinite(body.Translation)
+                && IsFinite(body.Rotation)
+                && float.IsFinite(body.Mass)
+                && float.IsFinite(body.TranslationDamping)
+                && float.IsFinite(body.RotationDamping)
+                && float.IsFinite(body.Repulsion)
+                && float.IsFinite(body.Friction);
+            if (!finiteBody)
+                nonFiniteBodies.Record(i);
+
+            if ((byte)body.Shape > 2
+                || (byte)body.Operation > 2
+                || body.ShapeSize.X < 0f
+                || body.ShapeSize.Y < 0f
+                || body.ShapeSize.Z < 0f
+                || body.Mass < 0f
+                || body.TranslationDamping < 0f
+                || body.RotationDamping < 0f
+                || body.Repulsion < 0f
+                || body.Friction < 0f)
+            {
+                invalidBodyParams.Record(i);
+            }
+
             rigidBodyNameText.Check(body.Name, i);
         }
 
@@ -918,9 +1236,38 @@ public static class PmdExportDiagnostics
                 $"{groupExceeded.Count} rigid body(ies) have Group > {MaxRigidBodyGroup} (max {maxGroup})."));
         }
 
+        if (nonFiniteBodies.Count > 0)
+        {
+            diagnostics.Add(new(
+                PmdExportDiagnosticCode.NonFiniteNumericValue,
+                PmdExportDiagnosticSeverity.LimitExceeded,
+                "Physics",
+                "RigidBodies.NumericFields",
+                nonFiniteBodies.Count,
+                null,
+                null,
+                nonFiniteBodies.Samples,
+                $"{nonFiniteBodies.Count} rigid body(ies) contain non-finite floating-point parameters rejected by PMD 1.0 writer."));
+        }
+
+        if (invalidBodyParams.Count > 0)
+        {
+            diagnostics.Add(new(
+                PmdExportDiagnosticCode.InvalidRigidBodyParameters,
+                PmdExportDiagnosticSeverity.LimitExceeded,
+                "Physics",
+                "RigidBodies.Parameters",
+                invalidBodyParams.Count,
+                null,
+                null,
+                invalidBodyParams.Samples,
+                $"{invalidBodyParams.Count} rigid body(ies) have negative physical parameters or out-of-range Shape/Operation enum values rejected by PMD 1.0 reader/writer."));
+        }
+
         rigidBodyNameText.EmitTo(diagnostics);
 
-        int jointCount = model.Joints.Count;
+        var joints = model.Joints ?? [];
+        int jointCount = joints.Count;
         if (jointCount > MaxJointCount)
         {
             diagnostics.Add(new(
@@ -936,11 +1283,27 @@ public static class PmdExportDiagnostics
         }
 
         var unsupportedJointsByType = new Dictionary<PmxJointType, IssueBucket>();
+        var nonFiniteJoints = new IssueBucket();
         var jointNameText = new TextIssueGroup("Physics", "Joints.Name", MaxNameBytes);
 
         for (int i = 0; i < jointCount; i++)
         {
-            var joint = model.Joints[i];
+            var joint = joints[i];
+            if (joint is null)
+                continue;
+
+            if (!IsFinite(joint.Translation)
+                || !IsFinite(joint.Rotation)
+                || !IsFinite(joint.TranslationLowerLimit)
+                || !IsFinite(joint.TranslationUpperLimit)
+                || !IsFinite(joint.RotationLowerLimit)
+                || !IsFinite(joint.RotationUpperLimit)
+                || !IsFinite(joint.SpringTranslationFactor)
+                || !IsFinite(joint.SpringRotationFactor))
+            {
+                nonFiniteJoints.Record(i);
+            }
+
             if (joint.Type != PmxJointType.SpringDof6)
             {
                 if (!unsupportedJointsByType.TryGetValue(joint.Type, out var bucket))
@@ -951,6 +1314,20 @@ public static class PmdExportDiagnostics
                 bucket.Record(i);
             }
             jointNameText.Check(joint.Name, i);
+        }
+
+        if (nonFiniteJoints.Count > 0)
+        {
+            diagnostics.Add(new(
+                PmdExportDiagnosticCode.NonFiniteNumericValue,
+                PmdExportDiagnosticSeverity.LimitExceeded,
+                "Physics",
+                "Joints.NumericFields",
+                nonFiniteJoints.Count,
+                null,
+                null,
+                nonFiniteJoints.Samples,
+                $"{nonFiniteJoints.Count} joint(s) contain non-finite floating-point parameters rejected by PMD 1.0 writer."));
         }
 
         foreach (var type in unsupportedJointsByType.Keys.OrderBy(static t => (byte)t))
@@ -970,21 +1347,31 @@ public static class PmdExportDiagnostics
 
         jointNameText.EmitTo(diagnostics);
 
-        if (model.SoftBodies.Count > 0)
+        var softBodies = model.SoftBodies ?? [];
+        if (softBodies.Count > 0)
         {
-            var samples = Enumerable.Range(0, Math.Min(MaxSampleIndices, model.SoftBodies.Count)).ToArray();
+            var samples = Array.AsReadOnly(Enumerable.Range(0, Math.Min(MaxSampleIndices, softBodies.Count)).ToArray());
             diagnostics.Add(new(
                 PmdExportDiagnosticCode.SoftBodiesUnsupported,
                 PmdExportDiagnosticSeverity.DataLoss,
                 "Physics",
                 "SoftBodies",
-                model.SoftBodies.Count,
+                softBodies.Count,
                 0,
-                model.SoftBodies.Count,
+                softBodies.Count,
                 samples,
-                $"{model.SoftBodies.Count} soft body(ies) cannot be exported because PMD 1.0 has no soft body section."));
+                $"{softBodies.Count} soft body(ies) cannot be exported because PMD 1.0 has no soft body section."));
         }
     }
+
+    private static bool IsFinite(Vector2 value)
+        => float.IsFinite(value.X) && float.IsFinite(value.Y);
+
+    private static bool IsFinite(Vector3 value)
+        => float.IsFinite(value.X) && float.IsFinite(value.Y) && float.IsFinite(value.Z);
+
+    private static bool IsFinite(Vector4 value)
+        => float.IsFinite(value.X) && float.IsFinite(value.Y) && float.IsFinite(value.Z) && float.IsFinite(value.W);
 
     private static bool IsExactPmdPercent(float weight)
     {
@@ -994,12 +1381,17 @@ public static class PmdExportDiagnostics
         return scaled >= 0f && scaled <= 100f && MathF.Abs(scaled - MathF.Round(scaled)) <= 1e-4f;
     }
 
+    private static bool IsPmdKneeBone(IReadOnlyList<PmxBone> bones, int boneIndex)
+    {
+        if ((uint)boneIndex >= (uint)bones.Count)
+            return false;
+        var bone = bones[boneIndex];
+        return bone?.Name is { } name && name.Contains("ひざ", StringComparison.Ordinal);
+    }
+
     private static bool IsDefaultPmdKneeLimit(IReadOnlyList<PmxBone> bones, PmxIkLink link)
     {
-        if ((uint)link.BoneIndex >= (uint)bones.Count)
-            return false;
-        string name = bones[link.BoneIndex].Name;
-        if (name is null || !name.Contains("ひざ", StringComparison.Ordinal))
+        if (!IsPmdKneeBone(bones, link.BoneIndex))
             return false;
         var expectedMin = new Vector3(-MathF.PI, 0f, 0f);
         var expectedMax = new Vector3(-MathF.PI / 360f, 0f, 0f);
@@ -1010,6 +1402,9 @@ public static class PmdExportDiagnostics
     private static string ResolveTexturePath(IReadOnlyList<string> textures, int index)
         => (uint)index < (uint)textures.Count ? textures[index] ?? string.Empty : string.Empty;
 
+    private static string GetNormalizedExtension(string path)
+        => Path.GetExtension(path.Replace('\\', '/'));
+
     private static bool ValidateCombinedPmdTexture(string diffusePath, string spherePath, PmxSphereMode sphereMode)
     {
         if (diffusePath.Contains('*') || spherePath.Contains('*'))
@@ -1017,14 +1412,14 @@ public static class PmdExportDiagnostics
 
         if (diffusePath.Length > 0)
         {
-            string ext = Path.GetExtension(diffusePath);
+            string ext = GetNormalizedExtension(diffusePath);
             if (ext.Equals(".sph", StringComparison.OrdinalIgnoreCase) || ext.Equals(".spa", StringComparison.OrdinalIgnoreCase))
                 return false;
         }
 
         if (spherePath.Length > 0)
         {
-            string ext = Path.GetExtension(spherePath);
+            string ext = GetNormalizedExtension(spherePath);
             if (sphereMode == PmxSphereMode.Multiply && !ext.Equals(".sph", StringComparison.OrdinalIgnoreCase))
                 return false;
             if (sphereMode == PmxSphereMode.Add && !ext.Equals(".spa", StringComparison.OrdinalIgnoreCase))
@@ -1065,7 +1460,6 @@ public static class PmdExportDiagnostics
                 null,
                 Array.Empty<int>(),
                 $"{subject} contains an embedded NUL character forbidden by PMD 1.0 fixed-width strings."));
-            return;
         }
 
         int byteCount;
@@ -1109,7 +1503,7 @@ public static class PmdExportDiagnostics
 
         public int Count { get; private set; }
 
-        public IReadOnlyList<int> Samples => samples;
+        public IReadOnlyList<int> Samples => Array.AsReadOnly(samples.ToArray());
 
         public void Record(int index)
         {
@@ -1134,7 +1528,6 @@ public static class PmdExportDiagnostics
             if (value.Contains('\0'))
             {
                 containsNul.Record(index);
-                return;
             }
 
             int byteCount;

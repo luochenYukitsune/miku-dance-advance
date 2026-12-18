@@ -58,11 +58,15 @@ public sealed class PmdIkAppendGoldenTests
 
         // Deterministic DeformDepth golden contract:
         //   IK link stays pre-IK (0), IK controller is at Bones.Length (5),
-        //   append recipient of IK link is strictly after controller (6).
+        //   append recipient of IK link is strictly after controller (6),
+        //   and ordinary child grantChild inherits DeformDepth >= grant (6) so it evaluates after IK and grant.
         Assert.Equal(0, pmx.Bones[jointIndex].DeformDepth);
         Assert.Equal(5, pmx.Bones[goalIndex].DeformDepth);
         Assert.Equal(6, pmx.Bones[grantIndex].DeformDepth);
+        Assert.Equal(6, pmx.Bones[grantChildIndex].DeformDepth);
         Assert.True(pmx.Bones[grantIndex].DeformDepth > pmx.Bones[goalIndex].DeformDepth);
+        Assert.True(pmx.Bones[grantChildIndex].DeformDepth >= pmx.Bones[grantIndex].DeformDepth);
+        Assert.True(pmx.Bones[grantChildIndex].DeformDepth > pmx.Bones[goalIndex].DeformDepth);
 
         float expectedWeight = appendType == 5 ? 1f : percent * 0.01f;
         var grantBone = pmx.Bones[grantIndex];
@@ -74,8 +78,9 @@ public sealed class PmdIkAppendGoldenTests
         Assert.Equal(appendType == 5, grantBone.Flags.HasFlag(PmxBoneFlags.TargetShowMode));
         Assert.Equal(appendType == 5 ? grantChildIndex : -1, grantBone.LinkBoneIndex);
 
-        // Independent first-principles evaluation by (DeformDepth, BoneIndex):
-        // IK rotates joint by exact +pi/2 around +Z; grant inherits expectedWeight * pi/2 around +Z.
+        // Independent first-principles single-pass evaluation by (DeformDepth, BoneIndex):
+        // IK rotates joint by exact +pi/2 around +Z; grant inherits expectedWeight * pi/2 around +Z;
+        // grantChild evaluates after grant in a single pass with no post-loop global refresh.
         var worlds = EvaluateByDeformOrder(pmx, animatedRotations: null);
         AssertNear(Vector3.UnitY, worlds[tipIndex].Translation);
 
@@ -87,7 +92,74 @@ public sealed class PmdIkAppendGoldenTests
         var reloaded = PmxReader.Read(new MemoryStream(PmxWriter.ToBytes(pmx)));
         Assert.Equal(pmx.Bones[goalIndex].DeformDepth, reloaded.Bones[goalIndex].DeformDepth);
         Assert.Equal(pmx.Bones[grantIndex].DeformDepth, reloaded.Bones[grantIndex].DeformDepth);
+        Assert.Equal(pmx.Bones[grantChildIndex].DeformDepth, reloaded.Bones[grantChildIndex].DeformDepth);
         Assert.Equal(expectedWeight, reloaded.Bones[grantIndex].AppendWeight, 6);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void PostIkAppendMultiHopDescendantsPropagateDeformDepthAndPoseInBothOrders(bool reverseDescendantIndices)
+    {
+        // 7 bones total:
+        //   joint -> tip (IK link + effector), goal (IK controller -> +90 deg around +Z)
+        //   grant (Type 5 from joint) -> grantChild (+1 X) -> grantGrandChild (+1 X) -> grantGreatGrandChild (+1 X)
+        // When reverseDescendantIndices is true, every child has a LOWER bone index than its parent,
+        // forcing strict DeformDepth increments along the Parent chain.
+        int greatGrandChildIndex = reverseDescendantIndices ? 0 : 6;
+        int grandChildIndex = reverseDescendantIndices ? 1 : 5;
+        int childIndex = reverseDescendantIndices ? 2 : 4;
+        int grantIndex = reverseDescendantIndices ? 3 : 3;
+        int jointIndex = reverseDescendantIndices ? 4 : 0;
+        int tipIndex = reverseDescendantIndices ? 5 : 1;
+        int goalIndex = reverseDescendantIndices ? 6 : 2;
+
+        var bones = new ModelBone[7];
+        bones[jointIndex] = new("joint", -1, Vector3.Zero) { Type = 4, TailIndex = tipIndex };
+        bones[tipIndex] = new("tip", jointIndex, Vector3.UnitX) { Type = 6, TailIndex = -1 };
+        bones[goalIndex] = new("goal", -1, Vector3.UnitY) { Type = 2, TailIndex = -1 };
+        bones[grantIndex] = new("grant", -1, Vector3.Zero) { Type = 5, TailIndex = childIndex, IkParent = (ushort)jointIndex };
+        bones[childIndex] = new("grantChild", grantIndex, new(1f, 0f, 0f)) { Type = 0, TailIndex = grandChildIndex };
+        bones[grandChildIndex] = new("grantGrandChild", childIndex, new(2f, 0f, 0f)) { Type = 0, TailIndex = greatGrandChildIndex };
+        bones[greatGrandChildIndex] = new("grantGreatGrandChild", grandChildIndex, new(3f, 0f, 0f)) { Type = 0, TailIndex = -1 };
+
+        var source = MinimalPmd(bones, [new PmdIkChain(goalIndex, tipIndex, 16, 0.5f, [jointIndex])]);
+        var pmx = PmdPmxAdapter.Convert(source);
+
+        Assert.Equal(0, pmx.Bones[jointIndex].DeformDepth);
+        Assert.Equal(7, pmx.Bones[goalIndex].DeformDepth);
+        Assert.Equal(8, pmx.Bones[grantIndex].DeformDepth);
+        if (reverseDescendantIndices)
+        {
+            Assert.Equal(9, pmx.Bones[childIndex].DeformDepth);
+            Assert.Equal(10, pmx.Bones[grandChildIndex].DeformDepth);
+            Assert.Equal(11, pmx.Bones[greatGrandChildIndex].DeformDepth);
+        }
+        else
+        {
+            Assert.Equal(8, pmx.Bones[childIndex].DeformDepth);
+            Assert.Equal(8, pmx.Bones[grandChildIndex].DeformDepth);
+            Assert.Equal(8, pmx.Bones[greatGrandChildIndex].DeformDepth);
+        }
+
+        // Verify strict (DeformDepth, BoneIndex) ordering: goal < grant < child < grandChild < greatGrandChild.
+        (int Depth, int Index) Key(int i) => (pmx.Bones[i].DeformDepth, i);
+        Assert.True(Key(goalIndex).CompareTo(Key(grantIndex)) < 0);
+        Assert.True(Key(grantIndex).CompareTo(Key(childIndex)) < 0);
+        Assert.True(Key(childIndex).CompareTo(Key(grandChildIndex)) < 0);
+        Assert.True(Key(grandChildIndex).CompareTo(Key(greatGrandChildIndex)) < 0);
+
+        // Single-pass evaluation must rotate the entire 3-hop chain along +Y.
+        var worlds = EvaluateByDeformOrder(pmx, animatedRotations: null);
+        AssertNear(Vector3.UnitY, worlds[tipIndex].Translation);
+        AssertNear(new Vector3(0f, 1f, 0f), worlds[childIndex].Translation);
+        AssertNear(new Vector3(0f, 2f, 0f), worlds[grandChildIndex].Translation);
+        AssertNear(new Vector3(0f, 3f, 0f), worlds[greatGrandChildIndex].Translation);
+
+        var reloaded = PmxReader.Read(new MemoryStream(PmxWriter.ToBytes(pmx)));
+        Assert.Equal(pmx.Bones[childIndex].DeformDepth, reloaded.Bones[childIndex].DeformDepth);
+        Assert.Equal(pmx.Bones[grandChildIndex].DeformDepth, reloaded.Bones[grandChildIndex].DeformDepth);
+        Assert.Equal(pmx.Bones[greatGrandChildIndex].DeformDepth, reloaded.Bones[greatGrandChildIndex].DeformDepth);
     }
 
     [Fact]
@@ -116,7 +188,7 @@ public sealed class PmdIkAppendGoldenTests
         // Exact hand-calculated DeformDepth table:
         Assert.Equal(0, pmx.Bones[0].DeformDepth); // driver
         Assert.Equal(1, pmx.Bones[1].DeformDepth); // link (pre-IK append)
-        Assert.Equal(0, pmx.Bones[2].DeformDepth); // tip
+        Assert.Equal(1, pmx.Bones[2].DeformDepth); // tip (child of pre-IK link, stays strictly below IK)
         Assert.Equal(6, pmx.Bones[3].DeformDepth); // ikController (= Bones.Length + 0)
         Assert.Equal(7, pmx.Bones[4].DeformDepth); // follow1 (= ikController + 1)
         Assert.Equal(8, pmx.Bones[5].DeformDepth); // follow2 (= follow1 + 1)
@@ -137,15 +209,25 @@ public sealed class PmdIkAppendGoldenTests
         float expectedRad = 22.5f * MathF.PI / 180f;
         AssertNear(new Vector3(MathF.Cos(expectedRad), MathF.Sin(expectedRad), 0f),
             Vector3.TransformNormal(Vector3.UnitX, worlds[5]));
+
+        // Single-iteration capped IK (IkLimit = 0.35 * 4 = 1.4 rad ~= 80.21 deg) directly distinguishes
+        // both pre-IK append execution and pre-IK tip world update (70 deg < 80.21 deg < 90 deg):
+        //   - With pre-IK (+20 deg) + updated tip: remaining angle is 70 deg <= 1.4 rad -> exact +90 deg (0, 1, 0).
+        //   - Without pre-IK (0 deg): remaining 90 deg clamps to 80.21 deg (short of +Y).
+        //   - With stale tip at (1, 0, 0): local angle is 90 deg -> overshoots to +100.21 deg.
+        var cappedPmx = PmdPmxAdapter.Convert(MinimalPmd(bones, [new PmdIkChain(3, 2, 1, 0.35f, [1])]));
+        var cappedWorlds = EvaluateByDeformOrder(cappedPmx, animated);
+        AssertNear(Vector3.UnitY, cappedWorlds[2].Translation);
+        AssertNear(Vector3.UnitY, Vector3.TransformNormal(Vector3.UnitX, cappedWorlds[4]));
     }
 
     [Fact]
     public void MultipleIkChainsPreserveIkListOrderOverReversedBoneIndicesAndStayAfterPreIkAppends()
     {
         // 7 bones:
-        //   0 -> 1 -> 2 is a pure pre-IK append chain (Type 5, then Type 9)
-        //   3 = linkA, 4 = targetA, 5 = ikFirst (BoneIndex 5, listed FIRST in IkChains)
-        //   6 = ikSecond? Put ikSecond at index 2? Keep pre-IK chain on 0, 1, 6 so ikSecond has LOWER index (2) than ikFirst (5).
+        //   0 -> 1 -> 6 is a pure pre-IK append chain (Type 5, then Type 9)
+        //   3 = link, 4 = target, 5 = ikFirst (higher bone index, FIRST in IkChains)
+        //   2 = ikSecond (lower bone index, SECOND in IkChains)
         ModelBone[] bones =
         [
             new("base", -1, Vector3.Zero) { Type = 0 },
@@ -276,6 +358,8 @@ public sealed class PmdIkAppendGoldenTests
     }
 
     [Theory]
+    [InlineData("ik-null")]
+    [InlineData("ik-links-null")]
     [InlineData("ik-controller-negative")]
     [InlineData("ik-controller-overflow")]
     [InlineData("ik-controller-duplicate")]
@@ -286,9 +370,13 @@ public sealed class PmdIkAppendGoldenTests
     [InlineData("ik-angle-negative")]
     [InlineData("ik-angle-nan")]
     [InlineData("ik-angle-inf")]
+    [InlineData("ik-angle-neg-inf")]
+    [InlineData("ik-angle-4x-overflow")]
     [InlineData("bone-parent-underflow")]
     [InlineData("bone-parent-overflow")]
     [InlineData("bone-parent-self")]
+    [InlineData("bone-parent-cycle-2")]
+    [InlineData("bone-parent-cycle-3")]
     [InlineData("append5-overflow")]
     [InlineData("append5-self")]
     [InlineData("append9-negative")]
@@ -309,6 +397,8 @@ public sealed class PmdIkAppendGoldenTests
 
         PmdModel model = scenario switch
         {
+            "ik-null" => MinimalPmd(baseBones, [null!]),
+            "ik-links-null" => MinimalPmd(baseBones, [new(2, 1, 4, 0.25f, null!)]),
             "ik-controller-negative" => MinimalPmd(baseBones, [new(-1, 1, 4, 0.25f, [0])]),
             "ik-controller-overflow" => MinimalPmd(baseBones, [new(3, 1, 4, 0.25f, [0])]),
             "ik-controller-duplicate" => MinimalPmd(baseBones, [new(2, 1, 4, 0.25f, [0]), new(2, 1, 4, 0.25f, [1])]),
@@ -319,9 +409,13 @@ public sealed class PmdIkAppendGoldenTests
             "ik-angle-negative" => MinimalPmd(baseBones, [new(2, 1, 4, -0.1f, [0])]),
             "ik-angle-nan" => MinimalPmd(baseBones, [new(2, 1, 4, float.NaN, [0])]),
             "ik-angle-inf" => MinimalPmd(baseBones, [new(2, 1, 4, float.PositiveInfinity, [0])]),
+            "ik-angle-neg-inf" => MinimalPmd(baseBones, [new(2, 1, 4, float.NegativeInfinity, [0])]),
+            "ik-angle-4x-overflow" => MinimalPmd(baseBones, [new(2, 1, 4, float.MaxValue / 2f, [0])]),
             "bone-parent-underflow" => MinimalPmd([baseBones[0] with { Parent = -2 }, baseBones[1], baseBones[2]], []),
             "bone-parent-overflow" => MinimalPmd([baseBones[0], baseBones[1] with { Parent = 3 }, baseBones[2]], []),
             "bone-parent-self" => MinimalPmd([baseBones[0], baseBones[1] with { Parent = 1 }, baseBones[2]], []),
+            "bone-parent-cycle-2" => MinimalPmd([baseBones[0] with { Parent = 1 }, baseBones[1] with { Parent = 0 }, baseBones[2]], []),
+            "bone-parent-cycle-3" => MinimalPmd([baseBones[0] with { Parent = 2 }, baseBones[1] with { Parent = 0 }, baseBones[2] with { Parent = 1 }], []),
             "append5-overflow" => MinimalPmd([baseBones[0] with { Type = 5, IkParent = 3 }, baseBones[1], baseBones[2]], []),
             "append5-self" => MinimalPmd([baseBones[0] with { Type = 5, IkParent = 0 }, baseBones[1], baseBones[2]], []),
             "append9-negative" => MinimalPmd([baseBones[0] with { Type = 9, TailIndex = -1, IkParent = 50 }, baseBones[1], baseBones[2]], []),
@@ -471,8 +565,10 @@ public sealed class PmdIkAppendGoldenTests
         };
     }
 
-    /// <summary>Independent first-principles reference evaluator scheduled strictly by (DeformDepth, BoneIndex)
-    /// to verify that PmdPmxAdapter's DeformDepth ordering produces exact hand-calculated IK + Append poses.</summary>
+    /// <summary>Independent first-principles single-pass reference evaluator scheduled strictly by
+    /// (DeformDepth, BoneIndex) without any post-pass global refresh. Each bone computes its world
+    /// transform once in its scheduled layer from its parent's current world matrix; IK iterations
+    /// refresh only the active IK link prefix and effector, so any out-of-order descendant fails.</summary>
     private static Matrix4x4[] EvaluateByDeformOrder(PmxModel model, Quaternion[]? animatedRotations)
     {
         int n = model.Bones.Count;
@@ -485,33 +581,17 @@ public sealed class PmdIkAppendGoldenTests
             var r = animatedRotations is not null ? animatedRotations[i] : Quaternion.Identity;
             baseRotations[i] = r;
             locals[i] = r;
+            worlds[i] = Matrix4x4.CreateTranslation(model.Bones[i].Position);
         }
 
-        void RefreshWorld()
+        void ComputeWorldSingle(int index)
         {
-            var computed = new bool[n];
-            void Compute(int index)
-            {
-                if (computed[index]) return;
-                var b = model.Bones[index];
-                Vector3 restOffset = b.ParentIndex >= 0 ? b.Position - model.Bones[b.ParentIndex].Position : b.Position;
-                var localMatrix = Matrix4x4.CreateFromQuaternion(Quaternion.Normalize(locals[index]))
-                    * Matrix4x4.CreateTranslation(restOffset);
-                if (b.ParentIndex >= 0)
-                {
-                    Compute(b.ParentIndex);
-                    worlds[index] = localMatrix * worlds[b.ParentIndex];
-                }
-                else
-                {
-                    worlds[index] = localMatrix;
-                }
-                computed[index] = true;
-            }
-            for (int i = 0; i < n; i++) Compute(i);
+            var b = model.Bones[index];
+            Vector3 restOffset = b.ParentIndex >= 0 ? b.Position - model.Bones[b.ParentIndex].Position : b.Position;
+            var localMatrix = Matrix4x4.CreateFromQuaternion(Quaternion.Normalize(locals[index]))
+                * Matrix4x4.CreateTranslation(restOffset);
+            worlds[index] = b.ParentIndex >= 0 ? localMatrix * worlds[b.ParentIndex] : localMatrix;
         }
-
-        RefreshWorld();
 
         var order = Enumerable.Range(0, n)
             .OrderBy(i => model.Bones[i].DeformDepth)
@@ -527,16 +607,18 @@ public sealed class PmdIkAppendGoldenTests
                 var srcRot = Quaternion.Normalize(locals[bone.AppendBoneIndex]);
                 var scaled = ScaleRotation(srcRot, bone.AppendWeight);
                 locals[index] = Quaternion.Normalize(baseRotations[index] * scaled);
-                RefreshWorld();
             }
+
+            ComputeWorldSingle(index);
 
             if (bone.Flags.HasFlag(PmxBoneFlags.Ik))
             {
                 Vector3 targetPos = worlds[index].Translation;
                 for (int iter = 0; iter < bone.IkIterationCount; iter++)
                 {
-                    foreach (var link in bone.IkLinks)
+                    for (int ordinal = 0; ordinal < bone.IkLinks.Count; ordinal++)
                     {
+                        var link = bone.IkLinks[ordinal];
                         Vector3 linkPos = worlds[link.BoneIndex].Translation;
                         Vector3 effPos = worlds[bone.IkTargetBoneIndex].Translation;
                         Vector3 toEff = effPos - linkPos;
@@ -560,14 +642,16 @@ public sealed class PmdIkAppendGoldenTests
 
                         float clampedAngle = MathF.Min(angle, bone.IkLimit);
                         var delta = Quaternion.CreateFromAxisAngle(axis, clampedAngle);
-                        locals[link.BoneIndex] = Quaternion.Normalize(delta * locals[link.BoneIndex]);
-                        RefreshWorld();
+                        locals[link.BoneIndex] = Quaternion.Normalize(locals[link.BoneIndex] * delta);
+
+                        for (int prior = ordinal; prior >= 0; prior--)
+                            ComputeWorldSingle(bone.IkLinks[prior].BoneIndex);
+                        ComputeWorldSingle(bone.IkTargetBoneIndex);
                     }
                 }
             }
         }
 
-        RefreshWorld();
         return worlds;
     }
 
