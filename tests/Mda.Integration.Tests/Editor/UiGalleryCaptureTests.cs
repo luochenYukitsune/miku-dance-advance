@@ -244,10 +244,9 @@ public sealed class UiGalleryCaptureTests : IAsyncDisposable
             [new(id, model, new VmdMotion { ModelName = model.Name }, PhysicsEnabled: false)], new NoPhysics());
         var document = EmmReader.Read(System.Text.Encoding.UTF8.GetBytes($"[Info]\nVersion=3\n[Object]\nPmd0={path}\n[Effect]\nDefault=none\n[Effect@GlowRT]\nOwner=Pmd0\n"));
         var plan = EmmImportPlan.Create(document, Path.Combine(scratch, "draft.emm"), [new(id, true, path, 0)]);
-        var emm = D3D9EmmPma.Capture(plan, []);
-        var constructor = typeof(EditorClassicDocumentState).GetConstructors(BindingFlags.NonPublic | BindingFlags.Instance)
-            .Single(value => value.GetParameters()[0].ParameterType == typeof(SceneProjectSession));
-        var metadata = (EditorClassicDocumentState)constructor.Invoke([project, emm, null, null, null, null, false]);
+        var effects = D3D9ClassicCompatRuntimeFactory.WrapEffects(
+            D3D9ClassicEffectsPreparation.Capture(plan, _ => null, new NoopEffectInspector(), cancellationToken: Token).Preparation!);
+        var metadata = EditorClassicDocumentState.Capture(project, effects, compatFactory: new D3D9ClassicCompatRuntimeFactory());
         var workspace = new EditorProjectWorkspace();
         typeof(EditorProjectWorkspace).GetProperty("Session")!.SetValue(workspace, project);
         typeof(EditorProjectWorkspace).GetProperty("ProjectMetadata", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(workspace, metadata);
@@ -266,9 +265,7 @@ public sealed class UiGalleryCaptureTests : IAsyncDisposable
         composition.ReplaceMaterialSource(id, toons.Apply(id, asset, path, Token).Source);
         var project = new SceneProjectSession(composition, new(),
             [new(id, model, new VmdMotion { ModelName = model.Name }, PhysicsEnabled: false)], new NoPhysics());
-        var constructor = typeof(EditorClassicDocumentState).GetConstructors(BindingFlags.NonPublic | BindingFlags.Instance)
-            .Single(value => value.GetParameters()[0].ParameterType == typeof(SceneProjectSession));
-        var metadata = ((EditorClassicDocumentState)constructor.Invoke([project, null, null, null, null, null, false])).WithToons(project, toons);
+        var metadata = EditorClassicDocumentState.CreateEmptyForTests(project).WithToons(project, toons);
         string[] names = ["Mda.D3D9.Compatibility.dll", "d3dx9_43.dll", "d3dcompiler_43.dll"];
         foreach (string name in names) File.WriteAllBytes(Path.Combine(scratch, name), [1]);
         var engine = new EditorClassicRenderEngine(new(Path.Combine(scratch, names[0]), Path.Combine(scratch, names[1]), Path.Combine(scratch, names[2])), scratch);
@@ -297,6 +294,13 @@ public sealed class UiGalleryCaptureTests : IAsyncDisposable
     {
         public ICharacterPhysicsBackend CreateIndependent(ProjectPhysicsSettings settings, EditableSceneObject actor) => throw new InvalidOperationException();
         public ICharacterPhysicsMutableBackend CreateShared(ProjectPhysicsSettings settings) => throw new InvalidOperationException();
+    }
+
+    private sealed class NoopEffectInspector : ID3D9EffectDependencyInspector
+    {
+        public D3D9EffectDependencyInspection Inspect(D3D9EffectDependencySnapshot topFx,
+            Func<D3D9EffectDependencyIncludeRequest, D3D9EffectDependencySnapshot> captureInclude, CancellationToken cancellationToken)
+            => throw new NotSupportedException();
     }
 
     public async ValueTask DisposeAsync() => await Task.Run(session.Dispose).ConfigureAwait(false);
