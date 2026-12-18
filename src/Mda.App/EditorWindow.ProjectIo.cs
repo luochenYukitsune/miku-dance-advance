@@ -224,21 +224,48 @@ public partial class EditorWindow
         if (path is null || shell.Workspace.DocumentId != document || shell.Workspace.NeedsUpgradeCopy != upgrade) return;
         if (!await CheckPoseDraftsAsync(preserveModelDrafts: true, preserveLoneLightDraft: true) || !await EnsureMotionHeadersAsync()) return;
         if (shell.SceneInspector.HasLightDraft && !await shell.SceneInspector.TryRegisterLightKeyframeAsync()) return;
+        var missing = await SaveProjectToAsync(shell, path, document, upgrade, leaveMissingModelDependenciesEmpty: false);
+        if (missing is null || shell.Workspace.DocumentId != document || shell.Workspace.NeedsUpgradeCopy != upgrade) return;
+        // A texture inside a model's folder disappeared after loading. The default save stays strict (the previous
+        // project file is untouched); only this explicit manual choice keeps such textures as empty slots.
+        string message = EditorLocalization.Format("Mda.Text.Project.MissingTextureMessage",
+            Path.GetFileName(missing.ModelPath), missing.TextureReference, Path.GetDirectoryName(missing.ModelPath));
+        int answer = await EditorDialogs.ChooseAsync(this, EditorLocalization.Text("Mda.Text.Project.MissingTextureTitle"), message,
+            [EditorLocalization.Text("取消"), EditorLocalization.Text("Mda.Text.Project.MissingTextureSaveAnyway")]);
+        if (answer != 1 || shell.Workspace.DocumentId != document || shell.Workspace.NeedsUpgradeCopy != upgrade) return;
+        await SaveProjectToAsync(shell, path, document, upgrade, leaveMissingModelDependenciesEmpty: true);
+    }
+
+    /// <summary>Runs one manual save. Returns the missing in-folder texture that stopped a strict save, so the
+    /// caller can ask the user; any other failure goes through the regular error dialog.</summary>
+    private async Task<MissingModelDependencyException?> SaveProjectToAsync(EditorShellViewModel shell, string path,
+        Guid document, bool upgrade, bool leaveMissingModelDependenciesEmpty)
+    {
+        MissingModelDependencyException? missing = null;
         await ExecuteAsync(EditorLocalization.Text("正在保存工程…"), async token =>
         {
             try
             {
                 if (shell.Workspace.DocumentId != document || shell.Workspace.NeedsUpgradeCopy != upgrade)
                     throw new InvalidOperationException(EditorLocalization.Text("Mda.Text.Project.StaleUpgrade"));
-                using var snapshot = shell.Workspace.CaptureRecoverySnapshot(token);
+                using var snapshot = shell.Workspace.CaptureManualSaveSnapshot(leaveMissingModelDependenciesEmpty, token);
                 await Task.Run(() => shell.Workspace.SaveCaptured(path, snapshot, token, release: true), token);
-                shell.OperationStatus = EditorLocalization.Text("工程已保存。");
+                shell.OperationStatus = EditorLocalization.Text(leaveMissingModelDependenciesEmpty
+                    ? "Mda.Text.Project.SavedWithMissingTexturesEmpty"
+                    : "工程已保存。");
             }
             catch (PmaSaveCommittedException error)
             {
                 shell.OperationStatus = EditorLocalization.Format("Mda.Text.Project.SavedCleanupFailed", error.InnerException?.Message ?? error.Message);
             }
+            catch (IOException error) when (!leaveMissingModelDependenciesEmpty && MissingModelDependencyException.Find(error) is { } cause)
+            {
+                // Nothing was written; the caller asks whether to save anyway.
+                missing = cause;
+                shell.OperationStatus = EditorLocalization.Text("Mda.Text.Project.NotSavedMissingTexture");
+            }
         });
+        return missing;
     }
 
     private async Task NewProjectAsync()

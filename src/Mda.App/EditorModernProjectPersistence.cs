@@ -55,6 +55,18 @@ internal sealed class EditorModernProjectPersistence(IEditorRenderEngine engine)
             ? new HashSet<string>(prepared.RemovedOptionalExtensions, StringComparer.Ordinal)
             : new HashSet<string>(StringComparer.Ordinal);
 
+        // When all material mappings are cleared (or the mapped model was deleted), explicitly omit any
+        // retained mapping index from the opened package so stale mappings cannot reappear or break reopen.
+        if (workspace.MaterialBindings.Count > 0)
+        {
+            removed.Remove(D3D12MaterialBindingPma.ExtensionName);
+        }
+        else
+        {
+            extensions.Remove(D3D12MaterialBindingPma.ExtensionName);
+            removed.Add(D3D12MaterialBindingPma.ExtensionName);
+        }
+
         if (workspace.StyleGlobalParameters.Count > 0)
         {
             var doc = new PmaStyleGlobalParametersDocument(

@@ -147,6 +147,60 @@ public sealed partial class EditorProjectPersistenceRoutingTests : IAsyncDisposa
     }
 
     [Fact]
+    public async Task ClearingTheLastMaterialMappingIsSavedAndReopensWithoutIt()
+        => await dispatcher.Dispatch(async () =>
+        {
+            using var files = new Fixture();
+            using var workspace = new EditorProjectWorkspace { PackageCacheDirectory = files.Path("modern-cache") };
+            Guid id = files.AddModel(workspace);
+            var profile = new D3D12MaterialBindingProfile("route.mapping", "Route mapping",
+                D3D12MaterialBindingLayout.Capture(workspace.Session!.Objects.Single().Source).Fingerprint, []);
+            workspace.MaterialBindings.Add(id, profile);
+            string path = files.Path("mapping.pma");
+            workspace.Save(path, Token);
+            await Task.Run(() => workspace.Open(path, Token), Token);
+            Assert.Single(workspace.MaterialBindings);
+
+            // Clearing the last mapping must omit the retained mapping index from the saved package.
+            workspace.MaterialBindings.Clear();
+            string cleared = files.Path("cleared.pma");
+            workspace.Save(cleared, Token);
+            await Task.Run(() => workspace.Open(cleared, Token), Token);
+            Assert.Empty(workspace.MaterialBindings);
+
+            // Removing the mapped model while keeping another model must also reopen without InvalidDataException.
+            await Task.Run(() => workspace.Open(path, Token), Token);
+            Guid mappedId = Assert.Single(workspace.MaterialBindings).Key;
+            files.AddModel(workspace);
+            workspace.RemoveModel(mappedId);
+            Assert.Empty(workspace.MaterialBindings);
+            string removed = files.Path("removed-mapped.pma");
+            workspace.Save(removed, Token);
+            await Task.Run(() => workspace.Open(removed, Token), Token);
+            Assert.Empty(workspace.MaterialBindings);
+            Assert.Single(workspace.Session!.Objects);
+            return true;
+        }, Token);
+
+    [Theory]
+    [InlineData(SceneMediaKind.Audio, "bgm.wav", true)]
+    [InlineData(SceneMediaKind.Audio, "BGM.WAV", true)]
+    [InlineData(SceneMediaKind.Audio, "secret.txt", false)]
+    [InlineData(SceneMediaKind.Audio, "id_rsa", false)]
+    [InlineData(SceneMediaKind.Audio, "clip.mp4", false)]
+    [InlineData(SceneMediaKind.Video, "bg.mp4", true)]
+    [InlineData(SceneMediaKind.Video, "bg.avi", true)]
+    [InlineData(SceneMediaKind.Video, "secrets.json", false)]
+    [InlineData(SceneMediaKind.BackgroundImage, "bg.png", true)]
+    [InlineData(SceneMediaKind.BackgroundImage, "bg.bmp", true)]
+    [InlineData(SceneMediaKind.BackgroundImage, "bg.wav", false)]
+    [InlineData(SceneMediaKind.BackgroundImage, "private.key", false)]
+    public void PmmMediaAllowlistAcceptsOnlyMatchingMediaExtensions(SceneMediaKind kind, string fileName, bool expected)
+    {
+        Assert.Equal(expected, EditorProjectInterchange.IsAllowedMedia(kind, fileName));
+    }
+
+    [Fact]
     public async Task ConversionMenuTargetsTheOtherFormatAndRequiresAnOpenDocument()
         => await dispatcher.Dispatch(() =>
         {

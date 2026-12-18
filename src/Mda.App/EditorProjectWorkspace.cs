@@ -725,11 +725,16 @@ public sealed partial class EditorProjectWorkspace : IDisposable
         PublishRemoval();
     }
 
-    public void Save(string path, CancellationToken token = default)
+    public void Save(string path, CancellationToken token = default) => Save(path, false, token);
+
+    /// <summary>Manual save. <paramref name="leaveMissingModelDependenciesEmpty"/> is the user's explicit
+    /// "save anyway" after a <see cref="MissingModelDependencyException"/>: such textures become empty slots.
+    /// Autosave and recovery copies never pass it.</summary>
+    public void Save(string path, bool leaveMissingModelDependenciesEmpty, CancellationToken token = default)
     {
         RequireNoActivePluginTransaction();
         string destination = ProjectFormat.RequirePath(path);
-        using var snapshot = CaptureRecoverySnapshot(token);
+        using var snapshot = CaptureManualSaveSnapshot(leaveMissingModelDependenciesEmpty, token);
         SaveCaptured(destination, snapshot, token, release: true);
     }
 
@@ -823,14 +828,20 @@ public sealed partial class EditorProjectWorkspace : IDisposable
         persistence.Save(destination, this, CreateSaveOptions(token), token);
     }
 
-    /// <summary>Capture on the document owner thread; only the detached package is written in the background.</summary>
+    /// <summary>Capture on the document owner thread; only the detached package is written in the background.
+    /// Autosave and recovery always keep missing-dependency checks strict.</summary>
     internal PmaSaveSnapshot CaptureRecoverySnapshot(CancellationToken token = default)
+        => CaptureManualSaveSnapshot(leaveMissingModelDependenciesEmpty: false, token);
+
+    internal PmaSaveSnapshot CaptureManualSaveSnapshot(bool leaveMissingModelDependenciesEmpty, CancellationToken token = default)
     {
         ObjectDisposedException.ThrowIf(disposed, this);
         RequireNoActivePluginTransaction();
         SnapshotOrigin origin;
         lock (dirtySync) origin = new(documentId, editVersion, pendingUpgrade);
-        var snapshot = persistence.CaptureSnapshot(this, CreateSaveOptions(token), token);
+        var options = CreateSaveOptions(token);
+        if (leaveMissingModelDependenciesEmpty) options = options with { LeaveMissingModelDependenciesEmpty = true };
+        var snapshot = persistence.CaptureSnapshot(this, options, token);
         snapshotOrigins.AddOrUpdate(snapshot, origin);
         return snapshot;
     }

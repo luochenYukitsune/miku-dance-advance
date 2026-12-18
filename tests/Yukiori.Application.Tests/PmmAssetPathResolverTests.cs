@@ -69,6 +69,27 @@ public sealed class PmmAssetPathResolverTests : IDisposable
         }
     }
 
+    [Theory]
+    [InlineData(@"\\attacker\share\model.pmx")]
+    [InlineData("//attacker/share/model.pmx")]
+    [InlineData(@"\\?\C:\Windows\win.ini")]
+    [InlineData(@"\\.\pipe\mda-probe")]
+    public void NetworkAndDevicePathsAreSkippedWithoutProbing(string unsafePath)
+    {
+        string project = FileAt("project/scene.pmm");
+        var resolver = new PmmAssetPathResolver(project);
+
+        var fromReference = resolver.Resolve([unsafePath]);
+        Assert.Equal(PmmAssetResolutionStatus.Missing, fromReference.Status);
+        Assert.Null(fromReference.Path);
+        Assert.Contains(fromReference.Diagnostics, line => line.Contains("network or device path", StringComparison.OrdinalIgnoreCase));
+
+        var fromOverride = resolver.Resolve(["model.pmx"], unsafePath);
+        Assert.Equal(PmmAssetResolutionStatus.Missing, fromOverride.Status);
+        Assert.Null(fromOverride.Path);
+        Assert.Contains(fromOverride.Diagnostics, line => line.Contains("network or device path", StringComparison.OrdinalIgnoreCase));
+    }
+
     public void Dispose()
     {
         if (Directory.Exists(root)) Directory.Delete(root, true);

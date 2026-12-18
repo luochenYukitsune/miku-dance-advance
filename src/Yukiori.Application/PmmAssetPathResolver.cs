@@ -39,6 +39,9 @@ public sealed class PmmAssetPathResolver
         this.options = options ?? new();
     }
 
+    internal static bool IsNetworkOrDevicePath(string path)
+        => path.StartsWith(@"\\", StringComparison.Ordinal) || path.StartsWith("//", StringComparison.Ordinal);
+
     public PmmAssetResolution Resolve(PmmString reference, string? overridePath = null)
         => Resolve(DecodeCandidates(reference), overridePath);
 
@@ -50,9 +53,22 @@ public sealed class PmmAssetPathResolver
         var existing = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         void Add(string candidate)
         {
+            // A crafted PMM can name \\attacker\share\x or //attacker/share/x; probing it with File.Exists
+            // makes Windows open an SMB session and send the user's NTLM credentials. Check before and after
+            // normalization so UNC/device paths are never probed or folded into local paths.
+            if (IsNetworkOrDevicePath(candidate))
+            {
+                diagnostics.Add($"Skipped network or device path candidate '{candidate}'.");
+                return;
+            }
             try
             {
                 string path = Path.GetFullPath(candidate);
+                if (IsNetworkOrDevicePath(path))
+                {
+                    diagnostics.Add($"Skipped network or device path candidate '{candidate}'.");
+                    return;
+                }
                 if (File.Exists(path)) existing.Add(path);
             }
             catch (Exception e) when (e is ArgumentException or NotSupportedException or PathTooLongException)
@@ -68,6 +84,11 @@ public sealed class PmmAssetPathResolver
         if (overridePath is not null) { Add(overridePath); return Result(); }
         foreach (string reference in names)
         {
+            if (IsNetworkOrDevicePath(reference))
+            {
+                diagnostics.Add($"Skipped network or device path candidate '{reference}'.");
+                continue;
+            }
             string normalized = reference.Replace('\\', Path.DirectorySeparatorChar).Replace('/', Path.DirectorySeparatorChar);
             if (Path.IsPathFullyQualified(normalized)) Add(normalized);
             else
