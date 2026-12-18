@@ -109,8 +109,18 @@ public partial class EditorPreviewSettingsWindow : Window
             cts.Dispose();
         }
         if (closed || cts.IsCancellationRequested || generation != probeGeneration) return false;
-        if (paths is not null)
-            EditorPreviewCapabilities.CacheObserved(paths, runtime?.AdapterName, capabilities);
+        if (paths is not null && runtime is not null)
+        {
+            int width = runtime.Width > 0 ? runtime.Width : capabilities.QueryWidth;
+            int height = runtime.Height > 0 ? runtime.Height : capabilities.QueryHeight;
+            EditorPreviewCapabilities.CacheObserved(
+                paths,
+                runtime.AdapterName,
+                width,
+                height,
+                capabilities,
+                invalidateOtherResolutions: forceRefresh);
+        }
         ViewModel.ApplyCapabilities(capabilities);
         return true;
     }

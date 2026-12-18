@@ -75,7 +75,7 @@ public partial class EditorWindow
         var viewport = this.FindControl<EditorViewportHost>("SceneViewport")!;
         var runtime = CapturePreviewRuntimeInfo();
         bool isClassic = !EditorRenderEngineOptions.UsesModernQualityPreferences(shell.Workspace.RenderEngine);
-        var cached = ObservedPreviewCapabilities(runtime.AdapterName);
+        var cached = ObservedPreviewCapabilities(runtime);
         ViewQualityOptions? GetExportQuality() =>
             shell.OutputSettings?.Preset.Export.Quality
             ?? (_persistPreferences ? EditorPreferences.LoadOutputSettings(out _)?.Preset.Export.Quality : null)
@@ -214,8 +214,15 @@ public partial class EditorWindow
 
     private EditorPreviewCapabilities? ObservedPreviewCapabilities(string? adapterName)
         => PreviewCapabilitiesQueryOverride is not null
-            ? _overrideCachedCapabilities
+            ? _overrideCachedCapabilities?.Capabilities
             : EditorPreviewCapabilities.TryGetCached(EditorOptionalRuntimePaths.Resolve(), adapterName, out var capabilities)
+                ? capabilities : null;
+
+    private EditorPreviewCapabilities? ObservedPreviewCapabilities(EditorPreviewRuntimeInfo runtime)
+        => PreviewCapabilitiesQueryOverride is not null
+            ? (_overrideCachedCapabilities is { } cached && cached.Width == runtime.Width && cached.Height == runtime.Height
+                ? cached.Capabilities : null)
+            : EditorPreviewCapabilities.TryGetCached(EditorOptionalRuntimePaths.Resolve(), runtime.AdapterName, runtime.Width, runtime.Height, out var capabilities)
                 ? capabilities : null;
 
     private async Task<EditorPreviewCapabilities> QueryPreviewCapabilitiesAsync(
@@ -223,11 +230,12 @@ public partial class EditorWindow
     {
         if (PreviewCapabilitiesQueryOverride is { } queryOverride)
         {
-            if (!forceRefresh && _overrideCachedCapabilities is { } cachedOverride)
-                return cachedOverride;
+            if (!forceRefresh && _overrideCachedCapabilities is { } cachedOverride
+                && cachedOverride.Width == runtime.Width && cachedOverride.Height == runtime.Height)
+                return cachedOverride.Capabilities;
             var resolved = await queryOverride(runtime, forceRefresh, token);
             if (!token.IsCancellationRequested)
-                _overrideCachedCapabilities = resolved;
+                _overrideCachedCapabilities = (resolved, runtime.Width, runtime.Height);
             return resolved;
         }
         return await Task.Run(() =>
@@ -255,7 +263,8 @@ public partial class EditorWindow
         ViewQualityOptions loadedQuality,
         ViewOutputPresetMigrationInfo previewMigration)
     {
-        if (ObservedPreviewCapabilities(viewport.AdapterName) is { } cached)
+        var runtime = CapturePreviewRuntimeInfo();
+        if (ObservedPreviewCapabilities(runtime) is { } cached)
         {
             ApplyStartupRetiredDlssFallback(viewport, shell, loadedQuality, previewMigration, cached);
             _startupPreviewMigrationTask = Task.CompletedTask;
@@ -264,7 +273,6 @@ public partial class EditorWindow
         CancelStartupPreviewMigrationProbe();
         var cts = new CancellationTokenSource();
         _startupPreviewMigrationProbeCts = cts;
-        var runtime = CapturePreviewRuntimeInfo();
         _startupPreviewMigrationTask = ProbeStartupRetiredDlssFallbackAsync(viewport, shell, loadedQuality, previewMigration, runtime, cts);
     }
 
