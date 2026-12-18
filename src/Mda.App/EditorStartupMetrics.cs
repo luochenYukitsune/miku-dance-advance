@@ -41,7 +41,6 @@ internal sealed record EditorStartupMetricsSnapshot(
     bool BrandAnimationStarted,
     double? BrandAnimationFinishedAtMilliseconds,
     bool BrandAnimationInterruptedBeforeEntranceComplete,
-    bool StartupWindowCreatedGpuRenderer,
     int GpuInitializationTriggerCount,
     bool GpuInitializedBeforeViewportPhase,
     bool ReducedMotionActive,
@@ -75,6 +74,7 @@ internal sealed class EditorStartupMetricsRecorder
     private EditorStartupInteractiveSource firstInteractiveSource;
     private double? viewportFirstPresentationMs;
     private double? editorReadyMs;
+    private double? terminalElapsedMs;
     private bool brandAnimationStarted;
     private double? brandAnimationFinishedAtMs;
     private bool brandAnimationInterruptedBeforeEntranceComplete;
@@ -97,11 +97,51 @@ internal sealed class EditorStartupMetricsRecorder
         phases.Add(new PhaseEntry(EditorStartupPhase.WaitingForStartupFrame, 0d));
     }
 
+    internal static bool IsTerminalPhase(EditorStartupPhase phase) =>
+        phase is EditorStartupPhase.Ready or EditorStartupPhase.Failed or EditorStartupPhase.Cancelled;
+
     internal void RecordPhase(EditorStartupPhase phase)
     {
         lock (gate)
         {
+            if (terminalElapsedMs is not null) return;
             double nowMs = ElapsedMillisecondsLocked();
+            if (IsTerminalPhase(phase))
+            {
+                double terminalMs = Math.Max(nowMs, MaxRecordedTimestampLocked());
+                CloseCurrentPhaseLocked(terminalMs);
+                currentPhase = phase;
+                if (phase == EditorStartupPhase.Ready)
+                {
+                    editorReadyMs ??= terminalMs;
+                    if (firstInteractiveMs is null)
+                    {
+                        firstInteractiveMs = terminalMs;
+                        firstInteractiveSource = EditorStartupInteractiveSource.EditorReady;
+                    }
+                }
+                else if (phase == EditorStartupPhase.Failed)
+                {
+                    if (firstInteractiveMs is null)
+                    {
+                        firstInteractiveMs = terminalMs;
+                        firstInteractiveSource = EditorStartupInteractiveSource.StartupFailure;
+                    }
+                }
+                else if (phase == EditorStartupPhase.Cancelled)
+                {
+                    if (firstInteractiveMs is null)
+                    {
+                        firstInteractiveMs = terminalMs;
+                        firstInteractiveSource = EditorStartupInteractiveSource.Cancelled;
+                    }
+                }
+
+                phases.Add(new PhaseEntry(phase, terminalMs, terminalMs));
+                terminalElapsedMs = terminalMs;
+                return;
+            }
+
             CloseCurrentPhaseLocked(nowMs);
             currentPhase = phase;
             phases.Add(new PhaseEntry(phase, nowMs));
@@ -112,6 +152,7 @@ internal sealed class EditorStartupMetricsRecorder
     {
         lock (gate)
         {
+            if (terminalElapsedMs is not null) return;
             firstPaintMs ??= ElapsedMillisecondsLocked();
         }
     }
@@ -121,7 +162,7 @@ internal sealed class EditorStartupMetricsRecorder
         if (source == EditorStartupInteractiveSource.None) return;
         lock (gate)
         {
-            if (firstInteractiveMs is not null) return;
+            if (terminalElapsedMs is not null || firstInteractiveMs is not null) return;
             firstInteractiveMs = ElapsedMillisecondsLocked();
             firstInteractiveSource = source;
         }
@@ -131,6 +172,7 @@ internal sealed class EditorStartupMetricsRecorder
     {
         lock (gate)
         {
+            if (terminalElapsedMs is not null) return;
             brandAnimationStarted = true;
         }
     }
@@ -139,7 +181,7 @@ internal sealed class EditorStartupMetricsRecorder
     {
         lock (gate)
         {
-            if (brandAnimationFinishedAtMs is not null) return;
+            if (terminalElapsedMs is not null || brandAnimationFinishedAtMs is not null) return;
             brandAnimationFinishedAtMs = ElapsedMillisecondsLocked();
             brandAnimationInterruptedBeforeEntranceComplete = interruptedBeforeEntranceComplete;
         }
@@ -149,6 +191,7 @@ internal sealed class EditorStartupMetricsRecorder
     {
         lock (gate)
         {
+            if (terminalElapsedMs is not null) return;
             if (active) reducedMotionActive = true;
         }
     }
@@ -158,18 +201,19 @@ internal sealed class EditorStartupMetricsRecorder
         double normalized = NormalizeScaling(scaling);
         lock (gate)
         {
-            if (Math.Abs(normalized - finalScaling) <= 0.0001) return;
+            if (terminalElapsedMs is not null || Math.Abs(normalized - finalScaling) <= 0.0001) return;
             finalScaling = normalized;
             scalingChangeCount++;
         }
     }
 
-    internal void RecordGpuInitializationTrigger(EditorStartupPhase phase)
+    internal void RecordGpuInitializationTrigger()
     {
         lock (gate)
         {
+            if (terminalElapsedMs is not null) return;
             gpuInitializationTriggerCount++;
-            if (phase != EditorStartupPhase.InitializingViewport)
+            if (currentPhase != EditorStartupPhase.InitializingViewport)
                 gpuInitializedBeforeViewportPhase = true;
         }
     }
@@ -178,22 +222,8 @@ internal sealed class EditorStartupMetricsRecorder
     {
         lock (gate)
         {
+            if (terminalElapsedMs is not null) return;
             viewportFirstPresentationMs ??= ElapsedMillisecondsLocked();
-        }
-    }
-
-    internal void RecordEditorReady()
-    {
-        lock (gate)
-        {
-            double nowMs = ElapsedMillisecondsLocked();
-            editorReadyMs ??= nowMs;
-            if (firstInteractiveMs is null)
-            {
-                firstInteractiveMs = nowMs;
-                firstInteractiveSource = EditorStartupInteractiveSource.EditorReady;
-            }
-            CloseCurrentPhaseLocked(nowMs);
         }
     }
 
@@ -201,12 +231,12 @@ internal sealed class EditorStartupMetricsRecorder
     {
         lock (gate)
         {
-            double nowMs = ElapsedMillisecondsLocked();
+            double effectiveNowMs = terminalElapsedMs ?? ElapsedMillisecondsLocked();
             var phaseTimings = new EditorStartupPhaseTiming[phases.Count];
             for (int i = 0; i < phases.Count; i++)
             {
                 var entry = phases[i];
-                double endMs = entry.ExitedAtMs ?? nowMs;
+                double endMs = entry.ExitedAtMs ?? effectiveNowMs;
                 phaseTimings[i] = new EditorStartupPhaseTiming(
                     entry.Phase,
                     entry.EnteredAtMs,
@@ -219,12 +249,11 @@ internal sealed class EditorStartupMetricsRecorder
                 FirstInteractiveSource: firstInteractiveSource,
                 ViewportFirstPresentationMilliseconds: viewportFirstPresentationMs,
                 EditorReadyMilliseconds: editorReadyMs,
-                TotalElapsedMilliseconds: Math.Max(nowMs, editorReadyMs ?? 0d),
+                TotalElapsedMilliseconds: Math.Max(effectiveNowMs, editorReadyMs ?? 0d),
                 FinalPhase: currentPhase,
                 BrandAnimationStarted: brandAnimationStarted,
                 BrandAnimationFinishedAtMilliseconds: brandAnimationFinishedAtMs,
                 BrandAnimationInterruptedBeforeEntranceComplete: brandAnimationInterruptedBeforeEntranceComplete,
-                StartupWindowCreatedGpuRenderer: false,
                 GpuInitializationTriggerCount: gpuInitializationTriggerCount,
                 GpuInitializedBeforeViewportPhase: gpuInitializedBeforeViewportPhase,
                 ReducedMotionActive: reducedMotionActive,
@@ -257,6 +286,22 @@ internal sealed class EditorStartupMetricsRecorder
 
     private double ElapsedMillisecondsLocked() =>
         Math.Max(0d, clock.GetElapsedTime(startedTimestamp).TotalMilliseconds);
+
+    private double MaxRecordedTimestampLocked()
+    {
+        double max = 0d;
+        if (firstPaintMs is { } fp) max = Math.Max(max, fp);
+        if (firstInteractiveMs is { } fi) max = Math.Max(max, fi);
+        if (viewportFirstPresentationMs is { } vp) max = Math.Max(max, vp);
+        if (editorReadyMs is { } er) max = Math.Max(max, er);
+        if (brandAnimationFinishedAtMs is { } bf) max = Math.Max(max, bf);
+        if (phases.Count > 0)
+        {
+            var last = phases[^1];
+            max = Math.Max(max, last.ExitedAtMs ?? last.EnteredAtMs);
+        }
+        return max;
+    }
 
     private void CloseCurrentPhaseLocked(double nowMs)
     {

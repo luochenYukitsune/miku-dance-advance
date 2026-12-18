@@ -50,6 +50,8 @@ internal sealed partial class EditorStartupApplication
     private readonly TimeProvider clock;
     private readonly EditorStartupMetricsRecorder metrics;
     private EditorWindow? editor;
+    private EditorWindow? observedEditor;
+    private EditorViewportHost? observedViewport;
     private EditorShellViewModel? workspace;
     private bool workspaceAttached, completed, closed, lifetimeExited, metricsExported;
 
@@ -66,6 +68,7 @@ internal sealed partial class EditorStartupApplication
         metrics = new EditorStartupMetricsRecorder(clock, startup.RenderScaling);
         startup.FirstPaintCommitted += OnStartupFirstPaintCommitted;
         startup.ScalingChanged += OnStartupScalingChanged;
+        startup.ReducedMotionChanged += OnStartupReducedMotionChanged;
         startup.BrandMotion.Started += OnBrandMotionStarted;
         startup.BrandMotion.Finished += OnBrandMotionFinished;
         startup.Opened += OnStartupOpened;
@@ -137,6 +140,7 @@ internal sealed partial class EditorStartupApplication
             token.ThrowIfCancellationRequested();
             editor = configuration is null ? new EditorWindow()
                 : new EditorWindow(configuration.PersistPreferences, preferences);
+            AttachViewportMetricsHook(editor);
             configuration?.PrepareEditorForHost?.Invoke(editor);
             editor.ShowActivated = false;
             editor.ShowInTaskbar = false;
@@ -165,7 +169,6 @@ internal sealed partial class EditorStartupApplication
             if (configuration is null) viewport.LogFailure = (error, lights) => EditorFailureLog.Write("viewport", error, lights);
             SetPhase(EditorStartupPhase.InitializingViewport);
             token.ThrowIfCancellationRequested();
-            metrics.RecordGpuInitializationTrigger(Phase);
             await AwaitFirstPresentationAsync(viewport);
             metrics.RecordViewportFirstPresentation();
             token.ThrowIfCancellationRequested();
@@ -185,12 +188,11 @@ internal sealed partial class EditorStartupApplication
             startup.Closed -= OnStartupClosed;
             completed = true;
             startup.StopAnimation();
-            metrics.RecordEditorReady();
             SetPhase(EditorStartupPhase.Ready);
             DetachMetricsHooks();
             editor.Activate();
             startup.Close();
-            TryExportMetrics();
+            TryExportMetrics(deferUntilAfterRender: true);
             // Recovery choices belong to the visible, fully initialized editor. Errors here
             // retain the editor and its copies rather than re-entering startup failure cleanup.
             await editor.ReviewRecoveryAsync();
@@ -203,12 +205,21 @@ internal sealed partial class EditorStartupApplication
             LastError = error;
             try { ClosePreparedEditor(); }
             catch (Exception cleanupError) { error.Data["StartupCleanupError"] = cleanupError; }
-            metrics.RecordFirstInteractive(EditorStartupInteractiveSource.StartupFailure);
+            startup.StopAnimation();
+            if (!closed && !lifetimeExited)
+            {
+                startup.ShowFailure(error);
+                startup.Activate();
+            }
+            if (closed || lifetimeExited)
+            {
+                DetachMetricsHooks();
+                TryExportMetrics();
+                return;
+            }
             SetPhase(EditorStartupPhase.Failed);
-            TryExportMetrics();
-            if (closed || lifetimeExited) return;
-            startup.ShowFailure(error);
-            startup.Activate();
+            DetachMetricsHooks();
+            TryExportMetrics(deferUntilAfterRender: true);
         }
         finally
         {
@@ -283,11 +294,15 @@ internal sealed partial class EditorStartupApplication
     internal static PixelPoint ComputeCenteredPosition(PixelRect workingArea, Size logicalSize, double scaling)
     {
         double normalizedScaling = scaling > 0 && double.IsFinite(scaling) ? scaling : 1d;
-        int width = (int)Math.Round(Math.Max(0d, logicalSize.Width) * normalizedScaling);
-        int height = (int)Math.Round(Math.Max(0d, logicalSize.Height) * normalizedScaling);
-        return new PixelPoint(
-            workingArea.X + Math.Max(0, (workingArea.Width - width) / 2),
-            workingArea.Y + Math.Max(0, (workingArea.Height - height) / 2));
+        double logicalWidth = double.IsFinite(logicalSize.Width) ? Math.Max(0d, logicalSize.Width) : 0d;
+        double logicalHeight = double.IsFinite(logicalSize.Height) ? Math.Max(0d, logicalSize.Height) : 0d;
+        double scaledWidth = logicalWidth * normalizedScaling;
+        double scaledHeight = logicalHeight * normalizedScaling;
+        int width = double.IsFinite(scaledWidth) ? (int)Math.Min(int.MaxValue, Math.Round(scaledWidth)) : int.MaxValue;
+        int height = double.IsFinite(scaledHeight) ? (int)Math.Min(int.MaxValue, Math.Round(scaledHeight)) : int.MaxValue;
+        int offsetX = (int)Math.Max(0L, ((long)workingArea.Width - width) / 2L);
+        int offsetY = (int)Math.Max(0L, ((long)workingArea.Height - height) / 2L);
+        return new PixelPoint(workingArea.X + offsetX, workingArea.Y + offsetY);
     }
 
     private void OnPreparedEditorClosed(object? sender, EventArgs args)
@@ -302,9 +317,9 @@ internal sealed partial class EditorStartupApplication
         if (completed || closed) return;
         closed = true;
         cancellation.Cancel();
+        startup.StopAnimation();
         if (Phase != EditorStartupPhase.Failed)
         {
-            metrics.RecordFirstInteractive(EditorStartupInteractiveSource.Cancelled);
             SetPhase(EditorStartupPhase.Cancelled);
         }
         DetachMetricsHooks();
@@ -349,25 +364,74 @@ internal sealed partial class EditorStartupApplication
 
     private void OnStartupFirstPaintCommitted() => metrics.RecordFirstPaint();
     private void OnStartupScalingChanged(object? sender, EventArgs args) => metrics.RecordScalingChanged(startup.RenderScaling);
+    private void OnStartupReducedMotionChanged(bool active) => metrics.RecordReducedMotion(active);
     private void OnBrandMotionStarted() => metrics.RecordBrandAnimationStarted();
     private void OnBrandMotionFinished(bool interruptedBeforeEntranceComplete) =>
         metrics.RecordBrandAnimationFinished(interruptedBeforeEntranceComplete);
+    private void OnViewportRendererInitializationStarted() => metrics.RecordGpuInitializationTrigger();
+
+    private void OnPreparedEditorOpened(object? sender, EventArgs args)
+    {
+        if (observedViewport is not { IsSuspended: false } viewport) return;
+        if (viewport.HasCaptureSurface) return;
+        if (sender is TopLevel topLevel && topLevel.TryGetPlatformHandle()?.HandleDescriptor == "HWND") return;
+        metrics.RecordGpuInitializationTrigger();
+    }
+
+    private void AttachViewportMetricsHook(EditorWindow preparedEditor)
+    {
+        DetachViewportMetricsHook();
+        observedEditor = preparedEditor;
+        observedViewport = preparedEditor.FindControl<EditorViewportHost>("SceneViewport");
+        observedEditor.Opened += OnPreparedEditorOpened;
+        if (observedViewport is not null)
+            observedViewport.RendererInitializationStarted += OnViewportRendererInitializationStarted;
+    }
+
+    private void DetachViewportMetricsHook()
+    {
+        if (observedEditor is not null)
+        {
+            observedEditor.Opened -= OnPreparedEditorOpened;
+            observedEditor = null;
+        }
+        if (observedViewport is not null)
+        {
+            observedViewport.RendererInitializationStarted -= OnViewportRendererInitializationStarted;
+            observedViewport = null;
+        }
+    }
 
     private void DetachMetricsHooks()
     {
         startup.FirstPaintCommitted -= OnStartupFirstPaintCommitted;
         startup.ScalingChanged -= OnStartupScalingChanged;
+        startup.ReducedMotionChanged -= OnStartupReducedMotionChanged;
         startup.BrandMotion.Started -= OnBrandMotionStarted;
         startup.BrandMotion.Finished -= OnBrandMotionFinished;
+        DetachViewportMetricsHook();
     }
 
-    private void TryExportMetrics()
+    internal static string? ResolveMetricsOutputPath(EditorStartupConfiguration? configuration) =>
+        configuration is not null
+            ? configuration.MetricsOutputPath
+            : Environment.GetEnvironmentVariable(EditorStartupMetricsRecorder.EnvironmentOutputPathVariable);
+
+    private void TryExportMetrics(bool deferUntilAfterRender = false)
     {
         if (metricsExported) return;
         metricsExported = true;
-        string? destination = configuration?.MetricsOutputPath
-            ?? Environment.GetEnvironmentVariable(EditorStartupMetricsRecorder.EnvironmentOutputPathVariable);
-        EditorStartupMetricsRecorder.TryWriteDiagnosticJson(destination, metrics.Snapshot());
+        string? destination = ResolveMetricsOutputPath(configuration);
+        if (string.IsNullOrWhiteSpace(destination)) return;
+        var snapshot = metrics.Snapshot();
+        if (deferUntilAfterRender)
+        {
+            Dispatcher.UIThread.Post(
+                () => EditorStartupMetricsRecorder.TryWriteDiagnosticJson(destination, snapshot),
+                DispatcherPriority.Background);
+            return;
+        }
+        EditorStartupMetricsRecorder.TryWriteDiagnosticJson(destination, snapshot);
     }
 
     private void SetPhase(EditorStartupPhase phase)

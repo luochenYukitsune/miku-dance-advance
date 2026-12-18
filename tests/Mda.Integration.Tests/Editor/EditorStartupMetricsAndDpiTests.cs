@@ -12,6 +12,7 @@ using Avalonia.Controls;
 using Avalonia.Controls.ApplicationLifetimes;
 using Avalonia.Headless;
 using Avalonia.Input;
+using Avalonia.Interactivity;
 using Avalonia.Media;
 using Avalonia.Media.Imaging;
 using Avalonia.Platform;
@@ -19,6 +20,9 @@ using Avalonia.Styling;
 using Avalonia.Threading;
 using Mda.App;
 using Mda.App.Controls;
+using Mda.App.Updates;
+using Yukiori.Application;
+using Yukiori.ViewOutput;
 using Xunit;
 
 namespace Mda.Integration.Tests;
@@ -63,7 +67,6 @@ public sealed class EditorStartupMetricsAndDpiTests : IAsyncDisposable
                         var snap = app!.Metrics;
                         gpuCleanBeforeViewport = snap.GpuInitializationTriggerCount == 0
                             && !snap.GpuInitializedBeforeViewportPhase
-                            && !snap.StartupWindowCreatedGpuRenderer
                             && (host.Statistics is null || host.Statistics.PresentCount == 0);
                     },
                     ViewportPresentationAwaiter = async (viewport, _, cancellationToken) =>
@@ -115,9 +118,8 @@ public sealed class EditorStartupMetricsAndDpiTests : IAsyncDisposable
                 Assert.False(app.StartupWindow.IsVisible);
                 Assert.Same(app.EditorWindow, desktop.MainWindow);
 
-                // GPU initialization triggered strictly once, only inside InitializingViewport.
-                Assert.False(metrics.StartupWindowCreatedGpuRenderer);
-                Assert.Equal(1, metrics.GpuInitializationTriggerCount);
+                // Headless suspended test did not invoke requestPresentation or initialize a GPU renderer.
+                Assert.Equal(0, metrics.GpuInitializationTriggerCount);
                 Assert.False(metrics.GpuInitializedBeforeViewportPhase);
 
                 var recordedPhases = metrics.Phases.Select(p => p.Phase).ToList();
@@ -130,16 +132,31 @@ public sealed class EditorStartupMetricsAndDpiTests : IAsyncDisposable
                 Assert.Contains(EditorStartupPhase.InitializingViewport, recordedPhases);
                 Assert.Contains(EditorStartupPhase.Ready, recordedPhases);
 
-                // Verify sanitized diagnostic JSON output (no local paths or usernames).
-                Assert.True(File.Exists(metricsPath));
+                // InitializingViewport exit, Ready entry, EditorReady, and TotalElapsed share one monotonic timestamp.
+                var viewportPhase = Assert.Single(metrics.Phases, p => p.Phase == EditorStartupPhase.InitializingViewport);
+                var readyPhase = Assert.Single(metrics.Phases, p => p.Phase == EditorStartupPhase.Ready);
+                Assert.Equal(viewportPhase.EnteredAtMilliseconds + viewportPhase.DurationMilliseconds, readyPhase.EnteredAtMilliseconds, 6);
+                Assert.Equal(0d, readyPhase.DurationMilliseconds, 6);
+                Assert.Equal(metrics.EditorReadyMilliseconds.Value, readyPhase.EnteredAtMilliseconds, 6);
+                Assert.Equal(metrics.EditorReadyMilliseconds.Value, metrics.TotalElapsedMilliseconds, 6);
+
+                // Terminal Ready phase freezes TotalElapsedMilliseconds and phase durations with zero clock drift.
+                int clockReadsAfterReady = clock.Reads;
+                clock.Milliseconds = 60_000;
+                var laterMetrics = app.Metrics;
+                Assert.Equal(clockReadsAfterReady, clock.Reads);
+                Assert.Equal(metrics.TotalElapsedMilliseconds, laterMetrics.TotalElapsedMilliseconds);
+                Assert.Equal(metrics.Phases, laterMetrics.Phases);
+
+                // Verify sanitized diagnostic JSON output against strict allow-list schema (no paths/usernames/hardcoded fields).
+                await PumpUntilAsync(() => File.Exists(metricsPath), app.StartupWindow);
                 string jsonText = File.ReadAllText(metricsPath);
-                Assert.DoesNotContain(tempRoot, jsonText, StringComparison.OrdinalIgnoreCase);
-                Assert.DoesNotContain(Environment.UserName, jsonText, StringComparison.OrdinalIgnoreCase);
-                using var doc = JsonDocument.Parse(jsonText);
+                using var doc = AssertSanitizedDiagnosticJson(jsonText, tempRoot);
                 Assert.Equal("Ready", doc.RootElement.GetProperty("finalPhase").GetString());
-                Assert.Equal(1, doc.RootElement.GetProperty("gpuInitializationTriggerCount").GetInt32());
+                Assert.Equal(0, doc.RootElement.GetProperty("gpuInitializationTriggerCount").GetInt32());
                 Assert.False(doc.RootElement.GetProperty("gpuInitializedBeforeViewportPhase").GetBoolean());
                 Assert.True(doc.RootElement.GetProperty("brandAnimationInterruptedBeforeEntranceComplete").GetBoolean());
+                Assert.False(doc.RootElement.TryGetProperty("startupWindowCreatedGpuRenderer", out _));
                 return true;
             }
             finally
@@ -208,6 +225,15 @@ public sealed class EditorStartupMetricsAndDpiTests : IAsyncDisposable
                 Assert.Equal(0, cancelled.GpuInitializationTriggerCount);
                 Assert.Null(cancelled.ViewportFirstPresentationMilliseconds);
                 Assert.Null(cancelled.EditorReadyMilliseconds);
+                Assert.Equal(0d, Assert.Single(cancelled.Phases, p => p.Phase == EditorStartupPhase.Cancelled).DurationMilliseconds, 6);
+
+                // Cancelled terminal state must freeze snapshot with zero clock reads or drift.
+                int readsAfterCancel = clock.Reads;
+                clock.Milliseconds = 15_000;
+                var laterCancelled = app.Metrics;
+                Assert.Equal(readsAfterCancel, clock.Reads);
+                Assert.Equal(cancelled.TotalElapsedMilliseconds, laterCancelled.TotalElapsedMilliseconds);
+                Assert.Equal(cancelled.Phases, laterCancelled.Phases);
                 return true;
             }
             finally
@@ -337,17 +363,23 @@ public sealed class EditorStartupMetricsAndDpiTests : IAsyncDisposable
                 app.StartupWindow.KeyPress(Key.Escape, RawInputModifiers.None, PhysicalKey.None, null);
                 await PumpUntilAsync(() => app.Phase == EditorStartupPhase.Cancelled, app.StartupWindow);
 
+                var cancelled = app.Metrics;
                 Assert.False(app.StartupWindow.IsVisible);
                 Assert.False(app.StartupWindow.BrandMotion.IsPlaying);
                 Assert.False(app.StartupWindow.FindControl<LoadingDots>("StartupDots")!.IsActive);
-                Assert.Equal(EditorStartupInteractiveSource.Cancelled, app.Metrics.FirstInteractiveSource);
+                Assert.Equal(EditorStartupInteractiveSource.Cancelled, cancelled.FirstInteractiveSource);
+                Assert.NotNull(cancelled.BrandAnimationFinishedAtMilliseconds);
+                Assert.True(cancelled.BrandAnimationInterruptedBeforeEntranceComplete);
 
                 int readsAfterCancel = clock.Reads;
                 clock.Milliseconds = 5000;
                 Dispatcher.UIThread.RunJobs();
                 AvaloniaHeadlessPlatform.ForceRenderTimerTick();
                 Dispatcher.UIThread.RunJobs();
+                var laterCancelled = app.Metrics;
                 Assert.Equal(readsAfterCancel, clock.Reads);
+                Assert.Equal(cancelled.TotalElapsedMilliseconds, laterCancelled.TotalElapsedMilliseconds);
+                Assert.Equal(cancelled.Phases, laterCancelled.Phases);
                 return true;
             }
             finally
@@ -564,6 +596,435 @@ public sealed class EditorStartupMetricsAndDpiTests : IAsyncDisposable
         Assert.True(position.Y >= areaY);
     }
 
+    [Theory]
+    [InlineData(0, 0, 1920, 1040, 1280, 760, 0.0, 320, 140)]
+    [InlineData(0, 0, 1920, 1040, 1280, 760, -1.5, 320, 140)]
+    [InlineData(0, 0, 1920, 1040, 1280, 760, double.NaN, 320, 140)]
+    [InlineData(0, 0, 1920, 1040, 1280, 760, double.PositiveInfinity, 320, 140)]
+    [InlineData(0, 0, 1920, 1040, 1280, 760, double.NegativeInfinity, 320, 140)]
+    [InlineData(100, 50, 1920, 1040, double.NaN, double.PositiveInfinity, 1.25, 1060, 570)]
+    [InlineData(100, 50, 1920, 1040, double.NegativeInfinity, -200d, 1.5, 1060, 570)]
+    [InlineData(-1920, 0, 1920, 1080, double.MaxValue, double.MaxValue, 2.0, -1920, 0)]
+    public void MultiMonitorMixedDpiPositioningHandlesNonFiniteSizeAndInvalidScalingSafely(
+        int areaX, int areaY, int areaW, int areaH,
+        double logicalW, double logicalH, double scaling,
+        int expectedX, int expectedY)
+    {
+        var position = EditorStartupApplication.ComputeCenteredPosition(
+            new PixelRect(areaX, areaY, areaW, areaH),
+            new Size(logicalW, logicalH),
+            scaling);
+
+        Assert.Equal(new PixelPoint(expectedX, expectedY), position);
+        Assert.InRange(position.X, areaX, areaX + areaW);
+        Assert.InRange(position.Y, areaY, areaY + areaH);
+    }
+
+    [Theory]
+    [InlineData("Ready")]
+    [InlineData("Failed")]
+    [InlineData("Cancelled")]
+    public async Task TerminalPhasesFreezeMetricsUnderRealMonotonicClock(string terminalPhaseName)
+    {
+        var terminalPhase = Enum.Parse<EditorStartupPhase>(terminalPhaseName);
+        var recorder = new EditorStartupMetricsRecorder(TimeProvider.System, 1.25);
+        recorder.RecordFirstPaint();
+        recorder.RecordPhase(EditorStartupPhase.InitializingViewport);
+        if (terminalPhase == EditorStartupPhase.Ready)
+            recorder.RecordViewportFirstPresentation();
+        recorder.RecordPhase(terminalPhase);
+
+        var immediatelyAfter = recorder.Snapshot();
+        await Task.Delay(25, Token);
+
+        // Late events after terminal freeze must be ignored and elapsed times must remain identical.
+        recorder.RecordPhase(EditorStartupPhase.CreatingEditor);
+        recorder.RecordScalingChanged(2.0);
+        recorder.RecordGpuInitializationTrigger();
+        var afterDelay = recorder.Snapshot();
+
+        Assert.Equal(terminalPhase, immediatelyAfter.FinalPhase);
+        Assert.Equal(terminalPhase, afterDelay.FinalPhase);
+        Assert.Equal(immediatelyAfter.TotalElapsedMilliseconds, afterDelay.TotalElapsedMilliseconds);
+        Assert.Equal(immediatelyAfter.EditorReadyMilliseconds, afterDelay.EditorReadyMilliseconds);
+        Assert.Equal(immediatelyAfter.Phases, afterDelay.Phases);
+        Assert.Equal(0d, Assert.Single(afterDelay.Phases, p => p.Phase == terminalPhase).DurationMilliseconds);
+        Assert.Equal(0, afterDelay.GpuInitializationTriggerCount);
+        Assert.Equal(1.25, afterDelay.FinalScaling, 4);
+    }
+
+    [Fact]
+    public async Task StartupFailureShowsFailureSurfaceBeforeDeferredExportAndCapturesBrandStopAndFreezesMetrics() =>
+        await session.Dispatch(async () =>
+        {
+            string tempRoot = CreateTempDirectory("failure");
+            string metricsPath = Path.Combine(tempRoot, "failure-metrics.json");
+            var clock = new StartupFrameClock();
+            var desktop = new TestDesktopLifetime();
+            var failGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            EditorStartupApplication? app = null;
+
+            try
+            {
+                var preferences = new EditorPreferences
+                {
+                    Language = "zh-CN",
+                    ThemeIndex = 0,
+                    AutoCheckUpdates = false,
+                    RecoveryDirectory = Path.Combine(tempRoot, "recovery")
+                };
+                var configuration = new EditorStartupConfiguration(preferences, Path.Combine(tempRoot, "cache"))
+                {
+                    Clock = clock,
+                    MetricsOutputPath = metricsPath,
+                    PrepareEditorForHost = preparedEditor =>
+                        preparedEditor.FindControl<EditorViewportHost>("SceneViewport")!.IsSuspended = true,
+                    ViewportPresentationAwaiter = async (_, _, cancellationToken) =>
+                    {
+                        await failGate.Task.WaitAsync(cancellationToken);
+                        throw new InvalidOperationException("Simulated viewport failure");
+                    }
+                };
+
+                EditorStartupApplication.Start(desktop, configuration);
+                app = EditorStartupApplication.Current!;
+                app.StartupWindow.Show();
+                clock.Milliseconds = 70;
+                PumpFrames(app.StartupWindow);
+
+                await PumpUntilAsync(() => app.Phase == EditorStartupPhase.InitializingViewport, app.StartupWindow);
+                Assert.True(app.StartupWindow.BrandMotion.IsPlaying);
+
+                // Trigger failure mid-entrance (< 3.2 s).
+                clock.Milliseconds = 620;
+                failGate.TrySetResult();
+                await PumpUntilAsync(() => app.Phase == EditorStartupPhase.Failed, app.StartupWindow);
+
+                Assert.True(app.StartupWindow.FindControl<StackPanel>("FailureContent")!.IsVisible);
+                Assert.False(app.StartupWindow.FindControl<StackPanel>("BrandContent")!.IsVisible);
+                Assert.False(app.StartupWindow.BrandMotion.IsPlaying);
+                Assert.False(app.StartupWindow.FindControl<LoadingDots>("StartupDots")!.IsActive);
+
+                var failedMetrics = app.Metrics;
+                Assert.Equal(EditorStartupPhase.Failed, failedMetrics.FinalPhase);
+                Assert.Equal(EditorStartupInteractiveSource.StartupFailure, failedMetrics.FirstInteractiveSource);
+                Assert.NotNull(failedMetrics.FirstInteractiveMilliseconds);
+                Assert.True(failedMetrics.BrandAnimationStarted);
+                Assert.NotNull(failedMetrics.BrandAnimationFinishedAtMilliseconds);
+                Assert.True(failedMetrics.BrandAnimationInterruptedBeforeEntranceComplete);
+                Assert.Null(failedMetrics.EditorReadyMilliseconds);
+                Assert.Equal(0d, Assert.Single(failedMetrics.Phases, p => p.Phase == EditorStartupPhase.Failed).DurationMilliseconds, 6);
+
+                // Deferred export runs after failure UI presentation and includes brand stop milestones.
+                await PumpUntilAsync(() => File.Exists(metricsPath), app.StartupWindow);
+                string jsonText = File.ReadAllText(metricsPath);
+                using var doc = AssertSanitizedDiagnosticJson(jsonText, tempRoot);
+                Assert.Equal("Failed", doc.RootElement.GetProperty("finalPhase").GetString());
+                Assert.Equal("StartupFailure", doc.RootElement.GetProperty("firstInteractiveSource").GetString());
+                Assert.Equal(JsonValueKind.Number, doc.RootElement.GetProperty("brandAnimationFinishedAtMilliseconds").ValueKind);
+                Assert.True(doc.RootElement.GetProperty("brandAnimationInterruptedBeforeEntranceComplete").GetBoolean());
+
+                // Terminal Failed state freezes snapshot with zero clock reads or drift.
+                int readsAfterFail = clock.Reads;
+                clock.Milliseconds = 30_000;
+                var laterMetrics = app.Metrics;
+                Assert.Equal(readsAfterFail, clock.Reads);
+                Assert.Equal(failedMetrics.TotalElapsedMilliseconds, laterMetrics.TotalElapsedMilliseconds);
+                Assert.Equal(failedMetrics.Phases, laterMetrics.Phases);
+
+                // Closing the failure dialog afterward must preserve Failed state and metrics.
+                app.StartupWindow.Close();
+                Dispatcher.UIThread.RunJobs();
+                Assert.Equal(EditorStartupPhase.Failed, app.Phase);
+                Assert.Equal(EditorStartupPhase.Failed, app.Metrics.FinalPhase);
+                return true;
+            }
+            finally
+            {
+                CleanupStartup(app, desktop);
+                DeleteTempDirectory(tempRoot);
+            }
+        }, Token);
+
+    [Fact]
+    public async Task NonSuspendedViewportPresentationRecordsSingleGpuTriggerAndDetectsEarlyPhaseTrigger() =>
+        await session.Dispatch(async () =>
+        {
+            // Case 1: Non-suspended headless startup invokes requestPresentation inside InitializingViewport -> count=1, early=false.
+            string tempRoot1 = CreateTempDirectory("gpu-viewport-phase");
+            var desktop1 = new TestDesktopLifetime();
+            EditorStartupApplication? app1 = null;
+            try
+            {
+                var clock1 = new StartupFrameClock();
+                var preferences = new EditorPreferences
+                {
+                    Language = "zh-CN",
+                    ThemeIndex = 0,
+                    AutoCheckUpdates = false,
+                    RecoveryDirectory = Path.Combine(tempRoot1, "recovery")
+                };
+                var configuration = new EditorStartupConfiguration(preferences, Path.Combine(tempRoot1, "cache"))
+                {
+                    Clock = clock1,
+                    ViewportPresentationAwaiter = (viewport, requestPresentation, _) =>
+                    {
+                        Assert.False(viewport.IsSuspended);
+                        Assert.Equal(EditorStartupPhase.InitializingViewport, app1!.Phase);
+                        clock1.Milliseconds = 150;
+                        requestPresentation();
+                        return Task.CompletedTask;
+                    }
+                };
+
+                EditorStartupApplication.Start(desktop1, configuration);
+                app1 = EditorStartupApplication.Current!;
+                app1.StartupWindow.Show();
+                clock1.Milliseconds = 40;
+                PumpFrames(app1.StartupWindow);
+                await PumpUntilAsync(() => app1.Phase == EditorStartupPhase.Ready, app1.StartupWindow);
+
+                var metrics1 = app1.Metrics;
+                Assert.Equal(1, metrics1.GpuInitializationTriggerCount);
+                Assert.False(metrics1.GpuInitializedBeforeViewportPhase);
+            }
+            finally
+            {
+                CleanupStartup(app1, desktop1);
+                DeleteTempDirectory(tempRoot1);
+            }
+
+            // Case 2: Premature non-suspended editor Show() during CreatingEditor must flag GpuInitializedBeforeViewportPhase=true.
+            string tempRoot2 = CreateTempDirectory("gpu-early-phase");
+            var desktop2 = new TestDesktopLifetime();
+            EditorStartupApplication? app2 = null;
+            try
+            {
+                var clock2 = new StartupFrameClock();
+                var preferences = new EditorPreferences
+                {
+                    Language = "zh-CN",
+                    ThemeIndex = 0,
+                    AutoCheckUpdates = false,
+                    RecoveryDirectory = Path.Combine(tempRoot2, "recovery")
+                };
+                var configuration = new EditorStartupConfiguration(preferences, Path.Combine(tempRoot2, "cache"))
+                {
+                    Clock = clock2,
+                    PrepareEditorForHost = preparedEditor =>
+                    {
+                        Assert.Equal(EditorStartupPhase.CreatingEditor, app2!.Phase);
+                        preparedEditor.Show();
+                    },
+                    ViewportPresentationAwaiter = (_, _, _) => Task.CompletedTask
+                };
+
+                EditorStartupApplication.Start(desktop2, configuration);
+                app2 = EditorStartupApplication.Current!;
+                app2.StartupWindow.Show();
+                clock2.Milliseconds = 40;
+                PumpFrames(app2.StartupWindow);
+                await PumpUntilAsync(() => app2.Phase == EditorStartupPhase.Ready, app2.StartupWindow);
+
+                var metrics2 = app2.Metrics;
+                Assert.Equal(1, metrics2.GpuInitializationTriggerCount);
+                Assert.True(metrics2.GpuInitializedBeforeViewportPhase);
+            }
+            finally
+            {
+                CleanupStartup(app2, desktop2);
+                DeleteTempDirectory(tempRoot2);
+            }
+
+            // Case 3: Direct EditorViewportHost.RendererInitializationStarted observation catches both early and in-phase renderer creation.
+            foreach (EditorStartupPhase phase in new[] { EditorStartupPhase.CreatingEditor, EditorStartupPhase.InitializingViewport })
+            {
+                var clock = new StartupFrameClock();
+                var recorder = new EditorStartupMetricsRecorder(clock, 1.0);
+                recorder.RecordPhase(phase);
+                var initialized = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                using var host = new EditorViewportHost(() => (128, 128), _ => new MinimalViewportRenderer());
+                host.RendererInitializationStarted += () =>
+                {
+                    recorder.RecordGpuInitializationTrigger();
+                    initialized.TrySetResult();
+                };
+                host.RequestRender();
+                await PumpUntilAsync(() => initialized.Task.IsCompleted, new Window());
+
+                var snapshot = recorder.Snapshot();
+                Assert.Equal(1, snapshot.GpuInitializationTriggerCount);
+                Assert.Equal(phase != EditorStartupPhase.InitializingViewport, snapshot.GpuInitializedBeforeViewportPhase);
+            }
+            return true;
+        }, Token);
+
+    [Fact]
+    public void ControlledConfigurationIgnoresMetricsEnvironmentVariableAndExportAbsorbsWriteFailures()
+    {
+        string tempRoot = CreateTempDirectory("env-isolation");
+        string envPath = Path.Combine(tempRoot, "env-metrics.json");
+        string? previousEnv = Environment.GetEnvironmentVariable(EditorStartupMetricsRecorder.EnvironmentOutputPathVariable);
+        try
+        {
+            Environment.SetEnvironmentVariable(EditorStartupMetricsRecorder.EnvironmentOutputPathVariable, envPath);
+
+            var preferences = new EditorPreferences
+            {
+                AutoCheckUpdates = false,
+                RecoveryDirectory = Path.Combine(tempRoot, "recovery")
+            };
+            var controlledWithoutPath = new EditorStartupConfiguration(preferences, Path.Combine(tempRoot, "cache"));
+            Assert.Null(EditorStartupApplication.ResolveMetricsOutputPath(controlledWithoutPath));
+
+            string explicitPath = Path.Combine(tempRoot, "explicit.json");
+            var controlledWithPath = controlledWithoutPath with { MetricsOutputPath = explicitPath };
+            Assert.Equal(explicitPath, EditorStartupApplication.ResolveMetricsOutputPath(controlledWithPath));
+
+            Assert.Equal(envPath, EditorStartupApplication.ResolveMetricsOutputPath(configuration: null));
+
+            // Writing to an existing directory path must be absorbed cleanly without throwing.
+            var snapshot = new EditorStartupMetricsRecorder(new StartupFrameClock(), 1.0).Snapshot();
+            Assert.False(EditorStartupMetricsRecorder.TryWriteDiagnosticJson(tempRoot, snapshot));
+            Assert.False(EditorStartupMetricsRecorder.TryWriteDiagnosticJson("   ", snapshot));
+            Assert.False(File.Exists(envPath));
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable(EditorStartupMetricsRecorder.EnvironmentOutputPathVariable, previousEnv);
+            DeleteTempDirectory(tempRoot);
+        }
+    }
+
+    [Fact]
+    public async Task LiveReducedMotionToggleDuringStartupUpdatesMetricsSnapshot() =>
+        await session.Dispatch(async () =>
+        {
+            string tempRoot = CreateTempDirectory("live-reduced-motion");
+            var clock = new StartupFrameClock();
+            var desktop = new TestDesktopLifetime();
+            var presentGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            EditorStartupApplication? app = null;
+
+            try
+            {
+                var preferences = new EditorPreferences
+                {
+                    Language = "zh-CN",
+                    ThemeIndex = 0,
+                    AutoCheckUpdates = false,
+                    RecoveryDirectory = Path.Combine(tempRoot, "recovery")
+                };
+                var configuration = new EditorStartupConfiguration(preferences, Path.Combine(tempRoot, "cache"))
+                {
+                    Clock = clock,
+                    PrepareEditorForHost = preparedEditor =>
+                        preparedEditor.FindControl<EditorViewportHost>("SceneViewport")!.IsSuspended = true,
+                    ViewportPresentationAwaiter = (_, _, cancellationToken) =>
+                        presentGate.Task.WaitAsync(cancellationToken)
+                };
+
+                EditorStartupApplication.Start(desktop, configuration);
+                app = EditorStartupApplication.Current!;
+                bool clientAnimationsAllowed = true;
+                using var overrideScope = EditorMotionPreferences.OverrideClientAnimationsForTesting(
+                    app.StartupWindow, _ => clientAnimationsAllowed);
+
+                app.StartupWindow.Show();
+                clock.Milliseconds = 60;
+                PumpFrames(app.StartupWindow);
+
+                await PumpUntilAsync(() => app.Phase == EditorStartupPhase.InitializingViewport, app.StartupWindow);
+                Assert.False(app.Metrics.ReducedMotionActive);
+                Assert.True(app.StartupWindow.BrandMotion.IsPlaying);
+
+                // Toggle reduced motion on mid-startup -> metrics reflect active reduced motion immediately.
+                clock.Milliseconds = 240;
+                clientAnimationsAllowed = false;
+                EditorMotionPreferences.NotifySettingsChangedForTesting(app.StartupWindow);
+
+                Assert.True(app.StartupWindow.IsReducedMotionActive);
+                Assert.False(app.StartupWindow.BrandMotion.IsPlaying);
+                Assert.True(app.Metrics.ReducedMotionActive);
+
+                clock.Milliseconds = 400;
+                presentGate.TrySetResult();
+                await PumpUntilAsync(() => app.Phase == EditorStartupPhase.Ready, app.StartupWindow);
+                Assert.True(app.Metrics.ReducedMotionActive);
+                return true;
+            }
+            finally
+            {
+                CleanupStartup(app, desktop);
+                DeleteTempDirectory(tempRoot);
+            }
+        }, Token);
+
+    [Fact]
+    public async Task StartupUpdateReviewRecordsFirstInteractiveBeforeEditorReady() =>
+        await session.Dispatch(async () =>
+        {
+            string tempRoot = CreateTempDirectory("update-review");
+            var clock = new StartupFrameClock();
+            var desktop = new TestDesktopLifetime();
+            EditorStartupApplication? app = null;
+
+            try
+            {
+                var preferences = new EditorPreferences
+                {
+                    Language = "zh-CN",
+                    ThemeIndex = 0,
+                    AutoCheckUpdates = true,
+                    RecoveryDirectory = Path.Combine(tempRoot, "recovery")
+                };
+                var configuration = new EditorStartupConfiguration(preferences, Path.Combine(tempRoot, "cache"))
+                {
+                    Clock = clock,
+                    PrepareEditorForHost = preparedEditor =>
+                        preparedEditor.FindControl<EditorViewportHost>("SceneViewport")!.IsSuspended = true,
+                    ViewportPresentationAwaiter = (_, _, _) =>
+                    {
+                        clock.Milliseconds = 320;
+                        return Task.CompletedTask;
+                    }
+                };
+                var updates = new StartupUpdateService(
+                    new StartupUpdateOptions { Endpoint = new Uri("https://updates.test.invalid/feed.json") },
+                    "0.1.8",
+                    () => new StubUpdateMetadataSource(new StartupUpdateRelease("0.2.0", "Release notes")));
+
+                EditorStartupApplication.StartWithUpdates(desktop, updates, configuration);
+                app = EditorStartupApplication.Current!;
+                app.StartupWindow.Show();
+                clock.Milliseconds = 110;
+                PumpFrames(app.StartupWindow);
+
+                var continueButton = app.StartupWindow.FindControl<Button>("StartupUpdateContinue")!;
+                await PumpUntilAsync(() => app.StartupWindow.FindControl<Grid>("StartupUpdateContent")!.IsVisible, app.StartupWindow);
+
+                var duringReview = app.Metrics;
+                Assert.Equal(EditorStartupInteractiveSource.StartupUpdateReview, duringReview.FirstInteractiveSource);
+                Assert.NotNull(duringReview.FirstInteractiveMilliseconds);
+                Assert.Equal(0, duringReview.GpuInitializationTriggerCount);
+
+                continueButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                await PumpUntilAsync(() => app.Phase == EditorStartupPhase.Ready, app.StartupWindow);
+
+                var finalMetrics = app.Metrics;
+                Assert.Equal(EditorStartupPhase.Ready, finalMetrics.FinalPhase);
+                Assert.Equal(EditorStartupInteractiveSource.StartupUpdateReview, finalMetrics.FirstInteractiveSource);
+                Assert.Equal(duringReview.FirstInteractiveMilliseconds, finalMetrics.FirstInteractiveMilliseconds);
+                Assert.True(finalMetrics.FirstInteractiveMilliseconds!.Value < finalMetrics.EditorReadyMilliseconds!.Value);
+                return true;
+            }
+            finally
+            {
+                CleanupStartup(app, desktop);
+                DeleteTempDirectory(tempRoot);
+            }
+        }, Token);
+
     [Fact]
     public async Task SystemReducedMotionPreferenceStartsStaticAndLiveToggleInterruptsMotionWithoutReplay() =>
         await session.Dispatch(() =>
@@ -678,7 +1139,83 @@ public sealed class EditorStartupMetricsAndDpiTests : IAsyncDisposable
     {
         string fullName = type.FullName ?? type.Name;
         foreach (string fragment in forbidden)
-            Assert.DoesNotContain(fragment, fullName, StringComparison.Ordinal);
+            Assert.False(fullName.Contains(fragment, StringComparison.Ordinal),
+                $"{member} unexpectedly referenced GPU type {fullName} (matched '{fragment}').");
+    }
+
+    private static JsonDocument AssertSanitizedDiagnosticJson(string jsonText, string forbiddenPath)
+    {
+        Assert.DoesNotContain(forbiddenPath, jsonText, StringComparison.OrdinalIgnoreCase);
+        var doc = JsonDocument.Parse(jsonText);
+        var allowedRootProperties = new HashSet<string>(StringComparer.Ordinal)
+        {
+            "firstPaintMilliseconds",
+            "firstInteractiveMilliseconds",
+            "firstInteractiveSource",
+            "viewportFirstPresentationMilliseconds",
+            "editorReadyMilliseconds",
+            "totalElapsedMilliseconds",
+            "finalPhase",
+            "brandAnimationStarted",
+            "brandAnimationFinishedAtMilliseconds",
+            "brandAnimationInterruptedBeforeEntranceComplete",
+            "gpuInitializationTriggerCount",
+            "gpuInitializedBeforeViewportPhase",
+            "reducedMotionActive",
+            "initialScaling",
+            "finalScaling",
+            "scalingChangeCount",
+            "phases"
+        };
+        var allowedPhaseProperties = new HashSet<string>(StringComparer.Ordinal)
+        {
+            "phase",
+            "enteredAtMilliseconds",
+            "durationMilliseconds"
+        };
+
+        var root = doc.RootElement;
+        Assert.Equal(JsonValueKind.Object, root.ValueKind);
+        var seenRoot = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var prop in root.EnumerateObject())
+        {
+            Assert.Contains(prop.Name, allowedRootProperties);
+            seenRoot.Add(prop.Name);
+            switch (prop.Name)
+            {
+                case "finalPhase":
+                    Assert.True(Enum.TryParse<EditorStartupPhase>(prop.Value.GetString(), out _));
+                    break;
+                case "firstInteractiveSource":
+                    Assert.True(Enum.TryParse<EditorStartupInteractiveSource>(prop.Value.GetString(), out _));
+                    break;
+                case "phases":
+                    Assert.Equal(JsonValueKind.Array, prop.Value.ValueKind);
+                    foreach (var phaseElement in prop.Value.EnumerateArray())
+                    {
+                        Assert.Equal(JsonValueKind.Object, phaseElement.ValueKind);
+                        var seenPhase = new HashSet<string>(StringComparer.Ordinal);
+                        foreach (var phaseProp in phaseElement.EnumerateObject())
+                        {
+                            Assert.Contains(phaseProp.Name, allowedPhaseProperties);
+                            seenPhase.Add(phaseProp.Name);
+                            if (phaseProp.Name == "phase")
+                                Assert.True(Enum.TryParse<EditorStartupPhase>(phaseProp.Value.GetString(), out _));
+                            else
+                                Assert.Equal(JsonValueKind.Number, phaseProp.Value.ValueKind);
+                        }
+                        Assert.Equal(allowedPhaseProperties.Count, seenPhase.Count);
+                    }
+                    break;
+                default:
+                    Assert.True(
+                        prop.Value.ValueKind is JsonValueKind.Number or JsonValueKind.True or JsonValueKind.False or JsonValueKind.Null,
+                        $"Unexpected non-scalar/string value for '{prop.Name}': {prop.Value.ValueKind}");
+                    break;
+            }
+        }
+        Assert.Equal(allowedRootProperties.Count, seenRoot.Count);
+        return doc;
     }
 
     private static void AssertGeometryInsideClientArea(
@@ -805,6 +1342,25 @@ public sealed class EditorStartupMetricsAndDpiTests : IAsyncDisposable
             AvaloniaHeadlessPlatform.ForceRenderTimerTick();
             Dispatcher.UIThread.RunJobs();
         }
+    }
+
+    private sealed class MinimalViewportRenderer : IEditorViewportRenderer
+    {
+        public string AdapterName => "Headless observation stub";
+        public bool IsWarp => false;
+        public EditorViewportPresentationStatistics Statistics => new(0, 0, 0, 0, 128, 128, 1, null);
+        public IReadOnlyList<SceneObjectRenderRequest> SceneInputRequests => [];
+        public ViewRendererCapabilities Capabilities => new("test.startup-metrics", 4096, 4096, false, true);
+        public ValueTask PresentAsync(PreviewFrame frame, CancellationToken cancellationToken = default) => ValueTask.CompletedTask;
+        public ValueTask ResizeAsync(int width, int height, CancellationToken cancellationToken = default) => ValueTask.CompletedTask;
+        public ValueTask UpdateQualityAsync(ViewQualityOptions quality, CancellationToken cancellationToken = default) => ValueTask.CompletedTask;
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+    }
+
+    private sealed class StubUpdateMetadataSource(StartupUpdateRelease? release) : IStartupUpdateMetadataSource
+    {
+        public Task<StartupUpdateRelease?> GetLatestAsync(Uri endpoint, CancellationToken cancellationToken) =>
+            Task.FromResult(release);
     }
 
     private sealed class TestDesktopLifetime : IEditorStartupLifetime

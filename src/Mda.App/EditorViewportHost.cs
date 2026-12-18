@@ -119,7 +119,7 @@ public sealed partial class EditorViewportHost : NativeControlHost, IDisposable
         RestartRenderer();
     }
 
-    private bool HasCaptureSurface => childWindow != nint.Zero || captureSizeProvider is not null;
+    internal bool HasCaptureSurface => childWindow != nint.Zero || captureSizeProvider is not null;
 
     private bool TryGetCaptureSize(out int width, out int height)
     {
@@ -241,6 +241,7 @@ public sealed partial class EditorViewportHost : NativeControlHost, IDisposable
     public event Action<PmmCameraPose>? CameraPoseChanged;
     public event Action<bool>? CameraPilotModeChanged;
     public event Action<EditorViewportPresentationStatistics>? FramePresented;
+    internal event Action? RendererInitializationStarted;
     public event EventHandler<EditorViewportKeyEventArgs>? EditorKeyPressed;
     public Func<IReadOnlyList<SceneObjectRenderRequest>, SceneProjectRenderSnapshot>? SnapshotProvider { get; set; }
     // Read only after SnapshotProvider has requested the latest raw pose input on the UI thread.

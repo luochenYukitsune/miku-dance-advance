@@ -384,6 +384,7 @@ public sealed partial class EditorViewportHost
                 if (renderer is null || rendererRevision != work.Revision)
                 {
                     await ReleaseRendererAsync().ConfigureAwait(false);
+                    RendererInitializationStarted?.Invoke();
                     try
                     {
                         renderer = headlessRendererFactory is { } factory

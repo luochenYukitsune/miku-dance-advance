@@ -15,20 +15,34 @@ namespace Mda.App;
 internal static class EditorMotionPreferences
 {
     private static readonly ConditionalWeakTable<TopLevel, SurfaceObserver> observers = new();
-    private static Func<TopLevel, bool>? clientAnimationsOverride;
+    private static readonly ConditionalWeakTable<TopLevel, Func<TopLevel, bool>> surfaceOverrides = new();
+    private static readonly AsyncLocal<Func<TopLevel, bool>?> asyncLocalOverride = new();
 
-    internal static bool ClientAnimationsEnabled(TopLevel surface) =>
-        clientAnimationsOverride is { } overridePredicate
-            ? overridePredicate(surface)
-            : !UsesWindowsPreferences(surface) ||
-              !SystemParametersInfoW(0x1042 /* SPI_GETCLIENTAREAANIMATION */, 0, out int enabled, 0) || enabled != 0;
+    internal static bool ClientAnimationsEnabled(TopLevel surface)
+    {
+        if (surfaceOverrides.TryGetValue(surface, out var surfacePredicate))
+            return surfacePredicate(surface);
+        if (asyncLocalOverride.Value is { } scopedPredicate)
+            return scopedPredicate(surface);
+        return !UsesWindowsPreferences(surface) ||
+            !SystemParametersInfoW(0x1042 /* SPI_GETCLIENTAREAANIMATION */, 0, out int enabled, 0) || enabled != 0;
+    }
 
     internal static IDisposable OverrideClientAnimationsForTesting(Func<TopLevel, bool> predicate)
     {
         ArgumentNullException.ThrowIfNull(predicate);
-        var previous = clientAnimationsOverride;
-        clientAnimationsOverride = predicate;
-        return new OverrideScope(previous);
+        var previous = asyncLocalOverride.Value;
+        asyncLocalOverride.Value = predicate;
+        return new AsyncLocalOverrideScope(previous);
+    }
+
+    internal static IDisposable OverrideClientAnimationsForTesting(TopLevel surface, Func<TopLevel, bool> predicate)
+    {
+        ArgumentNullException.ThrowIfNull(surface);
+        ArgumentNullException.ThrowIfNull(predicate);
+        surfaceOverrides.TryGetValue(surface, out var previous);
+        surfaceOverrides.AddOrUpdate(surface, predicate);
+        return new SurfaceOverrideScope(surface, previous);
     }
 
     internal static void NotifySettingsChangedForTesting(TopLevel surface)
@@ -112,14 +126,26 @@ internal static class EditorMotionPreferences
         }
     }
 
-    private sealed class OverrideScope(Func<TopLevel, bool>? previous) : IDisposable
+    private sealed class AsyncLocalOverrideScope(Func<TopLevel, bool>? previous) : IDisposable
     {
         private bool disposed;
         public void Dispose()
         {
             if (disposed) return;
             disposed = true;
-            clientAnimationsOverride = previous;
+            asyncLocalOverride.Value = previous;
+        }
+    }
+
+    private sealed class SurfaceOverrideScope(TopLevel surface, Func<TopLevel, bool>? previous) : IDisposable
+    {
+        private bool disposed;
+        public void Dispose()
+        {
+            if (disposed) return;
+            disposed = true;
+            if (previous is null) surfaceOverrides.Remove(surface);
+            else surfaceOverrides.AddOrUpdate(surface, previous);
         }
     }
 }

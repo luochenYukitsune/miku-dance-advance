@@ -19,10 +19,14 @@ internal sealed partial class EditorStartupApplication
     private bool explicitUpdateServiceSupplied;
 
     internal static void StartWithUpdates(Avalonia.Controls.ApplicationLifetimes.IClassicDesktopStyleApplicationLifetime desktop,
-        StartupUpdateService updates, IStartupUpdateUpgradeHandler? upgrade = null)
+        StartupUpdateService updates, IStartupUpdateUpgradeHandler? upgrade = null) =>
+        StartWithUpdates(new ClassicDesktopLifetimeAdapter(desktop), updates, configuration: null, upgrade);
+
+    internal static void StartWithUpdates(IEditorStartupLifetime desktop, StartupUpdateService updates,
+        EditorStartupConfiguration? configuration, IStartupUpdateUpgradeHandler? upgrade = null)
     {
         ArgumentNullException.ThrowIfNull(updates);
-        Current = new EditorStartupApplication(new ClassicDesktopLifetimeAdapter(desktop))
+        Current = new EditorStartupApplication(desktop, configuration)
         {
             updateService = updates,
             upgradeHandler = upgrade,
