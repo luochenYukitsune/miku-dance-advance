@@ -6,6 +6,7 @@
 
 """Exercise SDK notice staging with local sources and miniature archives only."""
 from itertools import count
+import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
@@ -13,7 +14,18 @@ from unittest.mock import Mock
 import warnings
 from zipfile import ZipFile
 
-from assets import check_notices, collect_notices
+from assets import (
+    ALLOWED,
+    BUILD_ONLY_PACKAGES,
+    EXTERNAL_RUNTIME_NOTICES,
+    LINK_DIGESTS,
+    SHARPGEN,
+    VORTICE_MATH,
+    VORTICE_WINDOWS,
+    check_external_runtime_notices,
+    check_notices,
+    collect_notices,
+)
 from pack import produce, write_notice_import
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -35,7 +47,8 @@ XESS_API = "third_party/xess-api/LICENSE.txt"
 XESS_API_3P = "third_party/xess-api/third-party-programs.txt"
 LINKS = {"Application": [SABA], "Formats": [SABA], "Physics": [SABA], "Animation": [SABA, BABYLON],
          "Physics.Bullet": [CREDITS, GIMPACT],
-         "Rendering.D3D12": [SMAA, FSR1, FSR_API, FSR_API_3P, XESS_API, XESS_API_3P]}
+         "Rendering.D3D12": [SMAA, FSR1, FSR_API, FSR_API_3P, XESS_API, XESS_API_3P,
+                             SHARPGEN, VORTICE_WINDOWS, VORTICE_MATH]}
 
 
 class NoticeTests(unittest.TestCase):
@@ -95,7 +108,9 @@ class NoticeTests(unittest.TestCase):
     def test_nested_duplicate_entries_compare_every_copy(self):
         for part, path in (("Formats", SABA), ("Animation", BABYLON), ("Physics.Bullet", CREDITS),
                            ("Physics.Bullet", GIMPACT), ("Rendering.D3D12", FSR1), ("Rendering.D3D12", FSR_API),
-                           ("Rendering.D3D12", FSR_API_3P), ("Rendering.D3D12", XESS_API_3P)):
+                           ("Rendering.D3D12", FSR_API_3P), ("Rendering.D3D12", XESS_API_3P),
+                           ("Rendering.D3D12", SHARPGEN), ("Rendering.D3D12", VORTICE_WINDOWS),
+                           ("Rendering.D3D12", VORTICE_MATH)):
             data = (ROOT / path).read_bytes()
             for pair in ((data, data), (data, b"wrong"), (b"wrong", data)):
                 with self.subTest(part=part, identical=pair[0] == pair[1]):
@@ -109,7 +124,8 @@ class NoticeTests(unittest.TestCase):
                             collect_notices(self.feed, [key])
 
     def test_unselected_links_do_not_ship(self):
-        for path in (SMAA, FSR1, FSR_API, FSR_API_3P, XESS_API, XESS_API_3P, CREDITS, GIMPACT,
+        for path in (SMAA, FSR1, FSR_API, FSR_API_3P, XESS_API, XESS_API_3P,
+                     SHARPGEN, VORTICE_WINDOWS, VORTICE_MATH, CREDITS, GIMPACT,
                      "native/Mmd.Modern.Mikktspace/LICENSE.MikkTSpace.txt"):
             key = self.package("Core", self.files, [(path, (ROOT / path).read_bytes())])
             with self.assertRaisesRegex(RuntimeError, "unexpected notice"):
@@ -120,7 +136,8 @@ class NoticeTests(unittest.TestCase):
                 collect_notices(self.feed, [key])
 
     def test_rendering_d3d12_ships_fsr1_and_vendor_api_notices(self):
-        expected_links = (SMAA, FSR1, FSR_API, FSR_API_3P, XESS_API, XESS_API_3P)
+        expected_links = (SMAA, FSR1, FSR_API, FSR_API_3P, XESS_API, XESS_API_3P,
+                          SHARPGEN, VORTICE_WINDOWS, VORTICE_MATH)
         key = self.package("Rendering.D3D12", self.files)
         notices = collect_notices(self.feed, [key])
         for path in expected_links:
@@ -135,6 +152,71 @@ class NoticeTests(unittest.TestCase):
         self.assertNotIn("dlss-api", xml_text.lower())
         for binary in ("amd_fidelityfx", "libxess.dll", "nvngx_dlss.dll", "mmd_dlss.dll"):
             self.assertNotIn(binary, xml_text.lower())
+
+    def test_all_allowed_external_runtime_packages_have_mapped_notices(self):
+        allowed_external = {
+            pkg
+            for pkgs in ALLOWED.values()
+            for pkg in pkgs
+            if not pkg.startswith("Yukiori.") and pkg not in BUILD_ONLY_PACKAGES
+        }
+        self.assertEqual(set(EXTERNAL_RUNTIME_NOTICES), allowed_external)
+        # Cross-check every SDK project packages.lock.json so a newly added external runtime NuGet package cannot slip by.
+        sdk_projects = {
+            pkg for pkgs in ALLOWED.values() for pkg in pkgs if pkg.startswith("Yukiori.")
+        }
+        lock_external = set()
+        for proj in sorted(sdk_projects):
+            lock_file = ROOT / "src" / proj / "packages.lock.json"
+            self.assertTrue(lock_file.is_file(), f"missing lockfile {lock_file}")
+            deps = json.loads(lock_file.read_text(encoding="utf-8-sig"))["dependencies"]["net10.0"]
+            for pkg_id, meta in deps.items():
+                if meta["type"] == "Project" or pkg_id in BUILD_ONLY_PACKAGES:
+                    continue
+                lock_external.add(pkg_id)
+        self.assertEqual(lock_external, allowed_external)
+        for pkg_id, (owner, notice_path) in EXTERNAL_RUNTIME_NOTICES.items():
+            with self.subTest(pkg_id=pkg_id):
+                if notice_path.startswith("notices/"):
+                    source = ROOT / "src" / owner / Path(notice_path).name
+                else:
+                    source = ROOT / notice_path
+                    self.assertIn(notice_path, LINK_DIGESTS)
+                self.assertTrue(source.is_file() and source.stat().st_size > 0, f"missing notice source {source}")
+
+    def test_sdk_upstream_digests_match_nuget_notices_manifest(self):
+        manifest = json.loads((ROOT / "third_party/nuget-notices/manifest.json").read_text(encoding="utf-8-sig"))
+        by_rel = {}
+        for entry in manifest["entries"]:
+            for file_info in entry["files"]:
+                by_rel["third_party/nuget-notices/" + file_info["path"]] = file_info["sha256"].lower()
+        for path in (SHARPGEN, VORTICE_WINDOWS, VORTICE_MATH):
+            with self.subTest(path=path):
+                self.assertIn(path, by_rel)
+                self.assertEqual(LINK_DIGESTS[path], by_rel[path])
+
+    def test_external_runtime_notice_guard_rejects_unmapped_or_missing_notice(self):
+        key = self.package("Rendering.D3D12", self.files)
+        notices = collect_notices(self.feed, [key])
+        modern_pkgs = [
+            key,
+            "Vortice.Direct3D12/2.3.0",
+            "Vortice.D3DCompiler/2.3.0",
+            "Vortice.DirectX/2.3.0",
+            "Vortice.DXGI/2.3.0",
+            "Vortice.Mathematics/1.4.25",
+            "SharpGen.Runtime/2.0.0-beta.13",
+            "SharpGen.Runtime.COM/2.0.0-beta.13",
+            "PolySharp/1.10.0",
+        ]
+        check_external_runtime_notices(modern_pkgs, notices)
+        with self.assertRaisesRegex(RuntimeError, "unmapped external runtime package"):
+            check_external_runtime_notices([*modern_pkgs, "Unmapped.ThirdParty/1.0.0"], notices)
+        for drop_path in (SHARPGEN, VORTICE_WINDOWS, VORTICE_MATH):
+            with self.subTest(drop_path=drop_path):
+                partial = {k: v for k, v in notices.items() if k != drop_path}
+                with self.assertRaisesRegex(RuntimeError, "missing external runtime notice"):
+                    check_external_runtime_notices(modern_pkgs, partial)
 
     def test_one_package_cannot_supply_another_packages_saba_link(self):
         good = self.package("Physics", self.files)

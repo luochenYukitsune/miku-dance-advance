@@ -1,6 +1,6 @@
 ﻿{
     "schemaVersion":  1,
-    "generatedAtUtc":  "2026-12-18T01:58:09.7243944Z",
+    "generatedAtUtc":  "2026-12-18T03:04:13.0044310Z",
     "repositoryRoot":  ".",
     "productModules":  [
                            "MMD核心",
@@ -3926,8 +3926,8 @@
                                                     "GUI"
                                                 ],
                       "kind":  "project",
-                      "bytes":  15766,
-                      "sha256":  "63c14abf3f6ceaf7d0f688d55caad7fed27f3684d7646561f4fd90fdca045957",
+                      "bytes":  16447,
+                      "sha256":  "6b8be6045d5f9d5c061e9caca9ba679c4357cd7eb3b3f012807f8831d29b6365",
                       "verificationStatus":  "source-hash-recorded; see-current-stage-for-tested-scope"
                   },
                   {
@@ -12997,8 +12997,8 @@
                                                     "GUI"
                                                 ],
                       "kind":  "csharp",
-                      "bytes":  21301,
-                      "sha256":  "b30311d3e62e5ed0bdebf454acfbfff76d87799016e72fe439865d8364729292",
+                      "bytes":  21697,
+                      "sha256":  "71da40cd4be5ff8e8285373da923f8e39588d45e67ae28498d41e2ec2305b3cb",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
@@ -26873,8 +26873,8 @@
                                 "project":  "Mda.App",
                                 "role":  "product-support",
                                 "productModule":  "GUI",
-                                "bytes":  17897,
-                                "sha256":  "60ac9512e693c6047e5ed2760f94fae4942db0c190ccc4fae6fa3b9cead7f613"
+                                "bytes":  20823,
+                                "sha256":  "4b244cae5dba469a311c2cde3590d9d83a5fe540c68129eecdb8ecffd41f3fc1"
                             },
                             {
                                 "path":  "scripts/extract-brand-alpha.py",
@@ -26905,8 +26905,8 @@
                                 "project":  "Mda.App",
                                 "role":  "product-support",
                                 "productModule":  "GUI",
-                                "bytes":  22191,
-                                "sha256":  "dc428efee7e4f4a1f6396b9aff5fc1e4f90bee5b5c22d7705b1747e6b673932a"
+                                "bytes":  22515,
+                                "sha256":  "34d846dfdff6850600e783d22597bec583191318408768a9f044cd390becc10e"
                             },
                             {
                                 "path":  "scripts/package-editor.ps1",
@@ -27137,8 +27137,8 @@
                                 "project":  "Mda.App",
                                 "role":  "verification-only",
                                 "productModule":  "GUI",
-                                "bytes":  32445,
-                                "sha256":  "2d3f6fad5b7a2da1670fe95ce044b385f5b5ef39b2765dd8d41edf4362571771"
+                                "bytes":  35511,
+                                "sha256":  "3a147fe8ea650ebc7b8a03714a6944c892ecf67cb237f81d089e9c5326ff4bba"
                             },
                             {
                                 "path":  "scripts/test-ffmpeg-materials.py",
