@@ -4,48 +4,88 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-using System.Collections.Immutable;
 using System.Collections.ObjectModel;
 using System.Numerics;
 using Yukiori.Application;
 using Yukiori.Core;
 using Yukiori.Formats;
-using Yukiori.Plugins;
 using Yukiori.Plugins.Contracts;
 using Yukiori.ViewOutput.D3D12;
 using ContractSceneSnapshot = Yukiori.Plugins.Contracts.SceneSnapshot;
 
 namespace Mda.App;
 
-public sealed partial class EditorProjectWorkspace
+/// <summary>
+/// Explicit scene draft override for camera, main light, or self-shadow evaluation.
+/// Distinguishes "no override" (<see cref="HasOverride"/> == false) from "explicitly cleared"
+/// (<see cref="HasOverride"/> == true and <see cref="Value"/> == null).
+/// </summary>
+internal readonly record struct WorkspaceDraftOverride<T>(bool HasOverride, T? Value)
+    where T : class
 {
-    private static WorkspaceSnapshot BuildWorkspaceSnapshotCore(
-        Guid docId,
-        string? projectPath,
-        bool isDirty,
-        SceneProjectSession? session,
-        string engineMode,
-        IReadOnlyDictionary<Guid, D3D12MaterialBindingProfile> mappings,
-        bool guessMaterialRoles,
-        IReadOnlyDictionary<string, StyleMaterialBindingData> styleGlobals,
-        IReadOnlyList<PostProcessEntryConfig> postProcess,
-        SkyEnvironmentConfig sky,
-        SelectionSnapshot selection,
-        double currentFrame,
-        bool isPlaying,
-        EditorPoseDraftPackage headlessDrafts,
-        IWorkspaceHostBridge? hostBridge,
-        EditorPluginService? pluginService,
-        SceneProjectEdit? stagedEdit = null,
-        CameraSnapshot? cameraDraftOverride = null,
-        bool hasCameraDraftOverride = false,
-        LightSnapshot? lightDraftOverride = null,
-        bool hasLightDraftOverride = false,
-        SelfShadowSnapshot? shadowDraftOverride = null,
-        bool hasShadowDraftOverride = false,
-        IReadOnlyDictionary<(Guid ObjectId, int BoneIndex), (bool Clear, Vector3 Translation, Quaternion Rotation)>? stagedHostBoneDrafts = null,
-        IReadOnlyDictionary<(Guid ObjectId, int MorphIndex), (bool Clear, float Weight)>? stagedHostMorphDrafts = null)
+    internal static WorkspaceDraftOverride<T> None => default;
+
+    internal static WorkspaceDraftOverride<T> From(T? value) => new(true, value);
+}
+
+/// <summary>
+/// Staged host-bridge bone and morph draft overlays captured during an active plugin transaction.
+/// </summary>
+internal sealed record WorkspaceStagedHostDrafts(
+    IReadOnlyDictionary<(Guid ObjectId, int BoneIndex), (bool Clear, Vector3 Translation, Quaternion Rotation)>? Bones = null,
+    IReadOnlyDictionary<(Guid ObjectId, int MorphIndex), (bool Clear, float Weight)>? Morphs = null);
+
+/// <summary>
+/// Immutable, named input bundle for constructing a plugin <see cref="WorkspaceSnapshot"/>
+/// from live session state, staged transaction state, or headless fallback drafts.
+/// </summary>
+internal sealed record WorkspaceSnapshotInput(
+    Guid DocumentId,
+    string? ProjectPath,
+    bool IsDirty,
+    SceneProjectSession? Session,
+    string EngineMode,
+    IReadOnlyDictionary<Guid, D3D12MaterialBindingProfile> MaterialBindings,
+    bool GuessMaterialRoles,
+    IReadOnlyDictionary<string, StyleMaterialBindingData> StyleGlobals,
+    IReadOnlyList<PostProcessEntryConfig> PostProcessStack,
+    SkyEnvironmentConfig SkyEnvironment,
+    SelectionSnapshot Selection,
+    double CurrentFrame,
+    bool IsPlaying,
+    EditorPoseDraftPackage HeadlessDrafts,
+    IWorkspaceHostBridge? HostBridge,
+    EditorPluginService? PluginService,
+    SceneProjectEdit? StagedEdit = null,
+    WorkspaceDraftOverride<CameraSnapshot> CameraDraft = default,
+    WorkspaceDraftOverride<LightSnapshot> MainLightDraft = default,
+    WorkspaceDraftOverride<SelfShadowSnapshot> SelfShadowDraft = default,
+    WorkspaceStagedHostDrafts? StagedHostDrafts = null);
+
+/// <summary>
+/// Pure, stateless builder that materializes plugin-facing immutable snapshots
+/// (<see cref="WorkspaceSnapshot"/>, <see cref="ActorMotionSnapshot"/>, <see cref="SceneTracksSnapshot"/>)
+/// and detached rendering-config copies.
+/// </summary>
+internal static class WorkspaceSnapshotBuilder
+{
+    private static readonly IReadOnlyDictionary<int, float> EmptyPluginMorphWeights = new Dictionary<int, float>();
+    private static readonly IReadOnlyDictionary<int, bool> EmptyPluginIkOverrides = new Dictionary<int, bool>();
+
+    internal static WorkspaceSnapshot Build(WorkspaceSnapshotInput input)
     {
+        ArgumentNullException.ThrowIfNull(input);
+
+        var stagedEdit = input.StagedEdit;
+        var session = input.Session;
+        var mappings = input.MaterialBindings;
+        var currentFrame = input.CurrentFrame;
+        var isPlaying = input.IsPlaying;
+        var hostBridge = input.HostBridge;
+        var pluginService = input.PluginService;
+        var stagedHostBoneDrafts = input.StagedHostDrafts?.Bones;
+        var stagedHostMorphDrafts = input.StagedHostDrafts?.Morphs;
+
         IReadOnlyList<EditableSceneObject> objects;
         IReadOnlyList<SceneActorMotion> motions;
         SceneLightingSnapshot lighting;
@@ -107,7 +147,7 @@ public sealed partial class EditorProjectWorkspace
         var hostDrafts = hostBridge is not null
             ? hostBridge.CapturePoseDrafts(motions, activeDraftFrame)
             : null;
-        var headlessDraftMap = headlessDrafts.Actors.ToDictionary(static a => a.ObjectId);
+        var headlessDraftMap = input.HeadlessDrafts.Actors.ToDictionary(static a => a.ObjectId);
         bool canUseLiveEvaluation = stagedEdit is null && session is not null && Math.Abs(session.CurrentFrame - currentFrame) < 1e-6;
 
         ScenePmmControlSample? pmmSample = null;
@@ -117,14 +157,23 @@ public sealed partial class EditorProjectWorkspace
 
         void EnsureOutsideParentTables()
         {
-            if (pmmSampled) return;
+            if (pmmSampled)
+                return;
             pmmSampled = true;
+
             if (pmmControls is not null)
             {
                 double clampedFrame = double.IsFinite(currentFrame) ? Math.Clamp(currentFrame, 0, uint.MaxValue) : 0;
-                try { pmmSample = pmmControls.Sample(clampedFrame); }
-                catch (ArgumentOutOfRangeException) { pmmSample = null; }
+                try
+                {
+                    pmmSample = pmmControls.Sample(clampedFrame);
+                }
+                catch (ArgumentOutOfRangeException)
+                {
+                    pmmSample = null;
+                }
             }
+
             int cap = staticOutsideParents.Count + (pmmSample?.OutsideParents.Count ?? 0);
             if (cap > 0)
             {
@@ -135,6 +184,7 @@ public sealed partial class EditorProjectWorkspace
                         bindingsByChild[b.ObjectId] = list = [];
                     list.Add(b);
                 }
+
                 if (pmmSample?.OutsideParents is { Count: > 0 } dyn)
                 {
                     foreach (var b in dyn)
@@ -145,6 +195,7 @@ public sealed partial class EditorProjectWorkspace
                     }
                 }
             }
+
             if (pmmSample?.GroundOutsideParents is { Count: > 0 } gpList)
             {
                 groundByChild = new Dictionary<Guid, List<ScenePmmGroundOutsideParent>>();
@@ -226,7 +277,10 @@ public sealed partial class EditorProjectWorkspace
                             if (parentWorlds is null || (uint)binding.ParentBoneIndex >= (uint)parentWorlds.Count)
                                 continue;
                             var m = binding.Offset * parentWorlds[binding.ParentBoneIndex] * parentObj.World * inverseWorld;
-                            m.M14 = 0f; m.M24 = 0f; m.M34 = 0f; m.M44 = 1f;
+                            m.M14 = 0f;
+                            m.M24 = 0f;
+                            m.M34 = 0f;
+                            m.M44 = 1f;
                             if (IsFiniteAffineInvertible(m))
                             {
                                 resolvedOutsideParents ??= new Dictionary<int, Matrix4x4>();
@@ -234,6 +288,7 @@ public sealed partial class EditorProjectWorkspace
                             }
                         }
                     }
+
                     if (hasGround)
                     {
                         foreach (var gp in groundByChild![objectId])
@@ -241,7 +296,10 @@ public sealed partial class EditorProjectWorkspace
                             if ((uint)gp.BoneIndex >= (uint)targetPmx.Bones.Count)
                                 continue;
                             var g = Matrix4x4.CreateTranslation(targetPmx.Bones[gp.BoneIndex].Position) * inverseWorld;
-                            g.M14 = 0f; g.M24 = 0f; g.M34 = 0f; g.M44 = 1f;
+                            g.M14 = 0f;
+                            g.M24 = 0f;
+                            g.M34 = 0f;
+                            g.M44 = 1f;
                             if (IsFiniteAffineInvertible(g))
                             {
                                 resolvedOutsideParents ??= new Dictionary<int, Matrix4x4>();
@@ -314,13 +372,15 @@ public sealed partial class EditorProjectWorkspace
             {
                 foreach (var draftSnap in drafts)
                 {
-                    if (draftSnap.Frame != activeDraftFrame) continue;
+                    if (draftSnap.Frame != activeDraftFrame)
+                        continue;
                     if (draftSnap.Bones.Count > 0)
                     {
                         activeBoneDrafts ??= new Dictionary<int, BonePoseDraft>(draftSnap.Bones.Count);
                         foreach (var bd in draftSnap.Bones)
                             activeBoneDrafts[bd.BoneIndex] = bd;
                     }
+
                     if (draftSnap.Morphs.Count > 0)
                     {
                         activeMorphDrafts ??= new Dictionary<int, float>(draftSnap.Morphs.Count);
@@ -340,7 +400,7 @@ public sealed partial class EditorProjectWorkspace
                 (boneWorlds, outsideParents, morphWeights, ikOverrides) = ResolveActorEvaluation(obj.Id);
             }
 
-            var matSnapshots = BuildMaterialSnapshots(obj, pmx, profile, guessMaterialRoles);
+            var matSnapshots = BuildMaterialSnapshots(obj, pmx, profile, input.GuessMaterialRoles);
             var boneSnapshots = BuildBoneSnapshots(pmx, actor, boneWorlds, outsideParents, ikOverrides, activeBoneDrafts);
             var morphSnapshots = BuildMorphSnapshots(pmx, actor, morphWeights, activeMorphDrafts);
 
@@ -364,14 +424,14 @@ public sealed partial class EditorProjectWorkspace
                 drafts);
         }
 
-        CameraSnapshot? activeCamDraft = !isPlaying && hasCameraDraftOverride
-            ? cameraDraftOverride
+        CameraSnapshot? activeCamDraft = !isPlaying && input.CameraDraft.HasOverride
+            ? input.CameraDraft.Value
             : (!isPlaying && hostBridge is not null ? hostBridge.CaptureCameraDraft() : null);
-        LightSnapshot? activeLightDraft = !isPlaying && hasLightDraftOverride
-            ? lightDraftOverride
+        LightSnapshot? activeLightDraft = !isPlaying && input.MainLightDraft.HasOverride
+            ? input.MainLightDraft.Value
             : (!isPlaying && hostBridge is not null ? hostBridge.CaptureMainLightDraft() : null);
-        SelfShadowSnapshot? activeShadowDraft = !isPlaying && hasShadowDraftOverride
-            ? shadowDraftOverride
+        SelfShadowSnapshot? activeShadowDraft = !isPlaying && input.SelfShadowDraft.HasOverride
+            ? input.SelfShadowDraft.Value
             : (!isPlaying && hostBridge is not null ? hostBridge.CaptureSelfShadowDraft() : null);
 
         var (cameraSnap, mainLightSnap, shadowSnap) = EvaluateScenePoses(
@@ -416,17 +476,17 @@ public sealed partial class EditorProjectWorkspace
         var styleOverridesDict = new ReadOnlyDictionary<Guid, string>(
             styles.ModelOverrides.ToDictionary(static p => p.Key, static p => p.Value.StableId));
         var styleGlobalsDict = new ReadOnlyDictionary<string, StyleMaterialBindingData>(
-            styleGlobals.ToDictionary(
+            input.StyleGlobals.ToDictionary(
                 static p => p.Key,
                 static p => D3D12ViewRendererHost.DetachBindingData(p.Value),
                 StringComparer.Ordinal));
         var styleState = new StyleStateSnapshot(
             styles.DefaultStyle.StableId,
-            guessMaterialRoles,
+            input.GuessMaterialRoles,
             styleOverridesDict,
             styleGlobalsDict);
 
-        var postEntries = postProcess.Select(entry =>
+        var postEntries = input.PostProcessStack.Select(entry =>
         {
             bool missing = !string.IsNullOrWhiteSpace(entry.EffectId)
                 && (pluginService is null || !pluginService.HasPostProcessEffect(entry.EffectId));
@@ -437,6 +497,7 @@ public sealed partial class EditorProjectWorkspace
                 missing);
         }).ToArray();
 
+        var sky = input.SkyEnvironment;
         bool skyMissing = sky.Enabled && !string.IsNullOrWhiteSpace(sky.EnvironmentId)
             && (pluginService is null || !pluginService.HasSkyEnvironment(sky.EnvironmentId));
         var skySnap = new SkyEnvironmentStateSnapshot(
@@ -480,15 +541,106 @@ public sealed partial class EditorProjectWorkspace
             settings.FpsDenominator);
 
         return new WorkspaceSnapshot(
-            docId,
-            projectPath,
-            isDirty,
+            input.DocumentId,
+            input.ProjectPath,
+            input.IsDirty,
             session is not null || stagedEdit is not null,
-            engineMode,
+            input.EngineMode,
             sceneSnap,
             settingsSnap,
-            selection,
+            input.Selection,
             playbackSnap);
+    }
+
+    internal static ActorMotionSnapshot BuildActorMotionSnapshot(SceneActorMotion actor)
+    {
+        var bones = actor.Motion.BoneKeyframes.Select(static k => new BoneKeyframeData(
+            k.BoneName,
+            k.Frame,
+            k.Translation,
+            k.Rotation,
+            k.Interpolation.ToArray())).ToArray();
+
+        var morphs = actor.Motion.MorphKeyframes.Select(static k => new MorphKeyframeData(
+            k.MorphName,
+            k.Frame,
+            k.Weight)).ToArray();
+
+        var iks = actor.Motion.IkKeyframes.Select(static k => new IkKeyframeData(
+            k.Frame,
+            k.Visible,
+            k.Switches.Count == 0
+                ? null
+                : new ReadOnlyDictionary<string, bool>(k.Switches.ToDictionary(static s => s.BoneName, static s => s.Enabled, StringComparer.Ordinal)))).ToArray();
+
+        return new ActorMotionSnapshot(
+            actor.ObjectId,
+            actor.Model.Name,
+            Array.AsReadOnly(bones),
+            Array.AsReadOnly(morphs),
+            Array.AsReadOnly(iks));
+    }
+
+    internal static SceneTracksSnapshot BuildSceneTracksSnapshot(VmdMotion? sceneMotion, ScenePmmControlState? pmmControls)
+    {
+        if (sceneMotion is null)
+        {
+            return new SceneTracksSnapshot(
+                Array.Empty<CameraKeyframeData>(),
+                Array.Empty<LightKeyframeData>(),
+                Array.Empty<SelfShadowKeyframeData>());
+        }
+
+        var cams = sceneMotion.CameraKeyframes.Select(k =>
+        {
+            var parent = pmmControls?.CameraParentAt(k.Frame);
+            return new CameraKeyframeData(
+                k.Frame,
+                k.Interest,
+                k.Rotation,
+                k.Distance,
+                k.ViewAngle,
+                k.Perspective,
+                parent?.ObjectId,
+                parent?.BoneIndex,
+                false,
+                Vector2.Zero,
+                k.Interpolation.ToArray());
+        }).ToArray();
+
+        var lights = sceneMotion.LightKeyframes.Select(static k => new LightKeyframeData(
+            k.Frame,
+            k.Color,
+            k.Direction)).ToArray();
+
+        var shadows = sceneMotion.SelfShadowKeyframes.Select(static k => new SelfShadowKeyframeData(
+            k.Frame,
+            k.Mode,
+            k.Distance)).ToArray();
+
+        return new SceneTracksSnapshot(
+            Array.AsReadOnly(cams),
+            Array.AsReadOnly(lights),
+            Array.AsReadOnly(shadows));
+    }
+
+    internal static PostProcessEntryConfig DetachPostProcessEntry(PostProcessEntryConfig entry)
+    {
+        ArgumentNullException.ThrowIfNull(entry);
+        ArgumentException.ThrowIfNullOrWhiteSpace(entry.EffectId);
+        return new PostProcessEntryConfig(
+            entry.EffectId,
+            entry.Enabled,
+            entry.Parameters is null ? null : D3D12ViewRendererHost.DetachBindingData(entry.Parameters));
+    }
+
+    internal static SkyEnvironmentConfig DetachSkyEnvironment(SkyEnvironmentConfig config)
+    {
+        ArgumentNullException.ThrowIfNull(config);
+        return new SkyEnvironmentConfig(
+            config.Enabled,
+            config.EnvironmentId,
+            config.Parameters is null ? null : D3D12ViewRendererHost.DetachBindingData(config.Parameters));
     }
 
     private static uint ComputeDurationFrames(IReadOnlyList<SceneActorMotion> motions, VmdMotion? sceneMotion, ScenePmmControlState? pmm)
@@ -496,16 +648,24 @@ public sealed partial class EditorProjectWorkspace
         uint max = pmm?.DurationFrames ?? 0;
         if (sceneMotion is not null)
         {
-            foreach (var k in sceneMotion.CameraKeyframes) max = Math.Max(max, k.Frame);
-            foreach (var k in sceneMotion.LightKeyframes) max = Math.Max(max, k.Frame);
-            foreach (var k in sceneMotion.SelfShadowKeyframes) max = Math.Max(max, k.Frame);
+            foreach (var k in sceneMotion.CameraKeyframes)
+                max = Math.Max(max, k.Frame);
+            foreach (var k in sceneMotion.LightKeyframes)
+                max = Math.Max(max, k.Frame);
+            foreach (var k in sceneMotion.SelfShadowKeyframes)
+                max = Math.Max(max, k.Frame);
         }
+
         foreach (var actor in motions)
         {
-            foreach (var k in actor.Motion.BoneKeyframes) max = Math.Max(max, k.Frame);
-            foreach (var k in actor.Motion.MorphKeyframes) max = Math.Max(max, k.Frame);
-            foreach (var k in actor.Motion.IkKeyframes) max = Math.Max(max, k.Frame);
+            foreach (var k in actor.Motion.BoneKeyframes)
+                max = Math.Max(max, k.Frame);
+            foreach (var k in actor.Motion.MorphKeyframes)
+                max = Math.Max(max, k.Frame);
+            foreach (var k in actor.Motion.IkKeyframes)
+                max = Math.Max(max, k.Frame);
         }
+
         return max;
     }
 
@@ -528,6 +688,7 @@ public sealed partial class EditorProjectWorkspace
                 found = true;
             }
         }
+
         return visible;
     }
 
@@ -586,6 +747,7 @@ public sealed partial class EditorProjectWorkspace
                     faceEye,
                     outlineOverride);
             }
+
             return Array.AsReadOnly(result);
         }
 
@@ -624,6 +786,7 @@ public sealed partial class EditorProjectWorkspace
                 explicitRole,
                 Array.Empty<StyleMaterialBindingData>());
         }
+
         return Array.AsReadOnly(fallback);
     }
 
@@ -658,7 +821,8 @@ public sealed partial class EditorProjectWorkspace
         {
             foreach (var (key, entry) in stagedBones!)
             {
-                if (key.ObjectId != objectId) continue;
+                if (key.ObjectId != objectId)
+                    continue;
                 if (entry.Clear)
                 {
                     activeBucket.Bones.Remove(key.BoneIndex);
@@ -677,7 +841,8 @@ public sealed partial class EditorProjectWorkspace
         {
             foreach (var (key, entry) in stagedMorphs!)
             {
-                if (key.ObjectId != objectId) continue;
+                if (key.ObjectId != objectId)
+                    continue;
                 if (entry.Clear)
                 {
                     activeBucket.Morphs.Remove(key.MorphIndex);
@@ -695,13 +860,15 @@ public sealed partial class EditorProjectWorkspace
         var result = new List<PoseDraftSnapshot>(byFrame.Count);
         foreach (var (frame, bucket) in byFrame.OrderBy(static p => p.Key))
         {
-            if (bucket.Bones.Count == 0 && bucket.Morphs.Count == 0) continue;
+            if (bucket.Bones.Count == 0 && bucket.Morphs.Count == 0)
+                continue;
             result.Add(new PoseDraftSnapshot(
                 objectId,
                 frame,
                 Array.AsReadOnly(bucket.Bones.Values.OrderBy(static b => b.BoneIndex).ToArray()),
                 Array.AsReadOnly(bucket.Morphs.Values.OrderBy(static m => m.MorphIndex).ToArray())));
         }
+
         return Array.AsReadOnly(result.ToArray());
     }
 
@@ -723,16 +890,22 @@ public sealed partial class EditorProjectWorkspace
             if (pmx.Bones[b].Flags.HasFlag(PmxBoneFlags.Ik))
                 ikMap.TryAdd(pmx.Bones[b].Name, b);
         }
+
         var ikAdapter = new MmdIkMotionAdapter(ikMap, motion);
         var morphs = new PmxMorphAdapter(pmx);
         var materialMorphs = new PmxMaterialMorphAdapter(pmx);
         var extendedMorphs = new PmxExtendedMorphAdapter(pmx);
         var impulseMorphs = new PmxImpulseMorphAdapter(pmx);
         var morphNames = new Dictionary<string, int>(StringComparer.Ordinal);
-        foreach (var pair in morphs.SupportedMorphIndices) morphNames.TryAdd(pair.Key, pair.Value);
-        foreach (var pair in materialMorphs.SupportedMorphIndices) morphNames.TryAdd(pair.Key, pair.Value);
-        foreach (var pair in extendedMorphs.SupportedMorphIndices) morphNames.TryAdd(pair.Key, pair.Value);
-        foreach (var pair in impulseMorphs.SupportedMorphIndices) morphNames.TryAdd(pair.Key, pair.Value);
+        foreach (var pair in morphs.SupportedMorphIndices)
+            morphNames.TryAdd(pair.Key, pair.Value);
+        foreach (var pair in materialMorphs.SupportedMorphIndices)
+            morphNames.TryAdd(pair.Key, pair.Value);
+        foreach (var pair in extendedMorphs.SupportedMorphIndices)
+            morphNames.TryAdd(pair.Key, pair.Value);
+        foreach (var pair in impulseMorphs.SupportedMorphIndices)
+            morphNames.TryAdd(pair.Key, pair.Value);
+
         var morphMotion = new MmdMorphMotionAdapter(morphNames, motion);
         var clip = MmdBoneMotionAdapter.Convert(motion);
         uint duration = Math.Max(Math.Max(clip.DurationFrames, ikAdapter.DurationFrames), morphMotion.DurationFrames);
@@ -772,6 +945,7 @@ public sealed partial class EditorProjectWorkspace
                         ik,
                         bone.Flags.HasFlag(PmxBoneFlags.FixedAxis) ? bone.FixedAxis : null);
                 }
+
                 var rig = new Yukiori.Animation.CharacterRig(
                     rigBones,
                     Array.Empty<SceneVertex>(),
@@ -826,7 +1000,9 @@ public sealed partial class EditorProjectWorkspace
         IReadOnlyDictionary<int, bool>? ikOverrides,
         IReadOnlyDictionary<int, BonePoseDraft>? activeBoneDrafts)
     {
-        if (pmx is null) return Array.Empty<BoneSnapshot>();
+        if (pmx is null)
+            return Array.Empty<BoneSnapshot>();
+
         var keyCounts = actor?.Motion.BoneKeyframes
             .GroupBy(static k => k.BoneName, StringComparer.Ordinal)
             .ToDictionary(static g => g.Key, static g => g.Count(), StringComparer.Ordinal);
@@ -905,6 +1081,7 @@ public sealed partial class EditorProjectWorkspace
                 ikOverride,
                 count);
         }
+
         return Array.AsReadOnly(result);
     }
 
@@ -914,7 +1091,9 @@ public sealed partial class EditorProjectWorkspace
         IReadOnlyDictionary<int, float>? morphWeights,
         IReadOnlyDictionary<int, float>? activeMorphDrafts)
     {
-        if (pmx is null) return Array.Empty<MorphSnapshot>();
+        if (pmx is null)
+            return Array.Empty<MorphSnapshot>();
+
         var keyCounts = actor?.Motion.MorphKeyframes
             .GroupBy(static k => k.MorphName, StringComparer.Ordinal)
             .ToDictionary(static g => g.Key, static g => g.Count(), StringComparer.Ordinal);
@@ -935,6 +1114,7 @@ public sealed partial class EditorProjectWorkspace
                 weight,
                 count);
         }
+
         return Array.AsReadOnly(result);
     }
 
@@ -956,6 +1136,7 @@ public sealed partial class EditorProjectWorkspace
                 : bone.SampledRotation;
             bucket.Bones.Add(new BonePoseDraft(bone.Index, name, trans, rot));
         }
+
         foreach (var morph in state.Morphs)
         {
             int frame = morph.Frame ?? 0;
@@ -1015,100 +1196,12 @@ public sealed partial class EditorProjectWorkspace
             shadowSnap = shadow is { } s ? new SelfShadowSnapshot(s.Mode, s.Distance) : new SelfShadowSnapshot(0, 0f);
         }
 
-        if (cameraDraft is not null) camSnap = cameraDraft;
-        if (lightDraft is not null) lightSnap = lightDraft;
-        if (shadowDraft is not null) shadowSnap = shadowDraft;
+        if (cameraDraft is not null)
+            camSnap = cameraDraft;
+        if (lightDraft is not null)
+            lightSnap = lightDraft;
+        if (shadowDraft is not null)
+            shadowSnap = shadowDraft;
         return (camSnap, lightSnap, shadowSnap);
-    }
-
-    private static ActorMotionSnapshot BuildActorMotionSnapshot(SceneActorMotion actor)
-    {
-        var bones = actor.Motion.BoneKeyframes.Select(static k => new BoneKeyframeData(
-            k.BoneName,
-            k.Frame,
-            k.Translation,
-            k.Rotation,
-            k.Interpolation.ToArray())).ToArray();
-
-        var morphs = actor.Motion.MorphKeyframes.Select(static k => new MorphKeyframeData(
-            k.MorphName,
-            k.Frame,
-            k.Weight)).ToArray();
-
-        var iks = actor.Motion.IkKeyframes.Select(static k => new IkKeyframeData(
-            k.Frame,
-            k.Visible,
-            k.Switches.Count == 0
-                ? null
-                : new ReadOnlyDictionary<string, bool>(k.Switches.ToDictionary(static s => s.BoneName, static s => s.Enabled, StringComparer.Ordinal)))).ToArray();
-
-        return new ActorMotionSnapshot(
-            actor.ObjectId,
-            actor.Model.Name,
-            Array.AsReadOnly(bones),
-            Array.AsReadOnly(morphs),
-            Array.AsReadOnly(iks));
-    }
-
-    private static SceneTracksSnapshot BuildSceneTracksSnapshot(VmdMotion? sceneMotion, ScenePmmControlState? pmmControls)
-    {
-        if (sceneMotion is null)
-        {
-            return new SceneTracksSnapshot(
-                Array.Empty<CameraKeyframeData>(),
-                Array.Empty<LightKeyframeData>(),
-                Array.Empty<SelfShadowKeyframeData>());
-        }
-
-        var cams = sceneMotion.CameraKeyframes.Select(k =>
-        {
-            var parent = pmmControls?.CameraParentAt(k.Frame);
-            return new CameraKeyframeData(
-                k.Frame,
-                k.Interest,
-                k.Rotation,
-                k.Distance,
-                k.ViewAngle,
-                k.Perspective,
-                parent?.ObjectId,
-                parent?.BoneIndex,
-                false,
-                Vector2.Zero,
-                k.Interpolation.ToArray());
-        }).ToArray();
-
-        var lights = sceneMotion.LightKeyframes.Select(static k => new LightKeyframeData(
-            k.Frame,
-            k.Color,
-            k.Direction)).ToArray();
-
-        var shadows = sceneMotion.SelfShadowKeyframes.Select(static k => new SelfShadowKeyframeData(
-            k.Frame,
-            k.Mode,
-            k.Distance)).ToArray();
-
-        return new SceneTracksSnapshot(
-            Array.AsReadOnly(cams),
-            Array.AsReadOnly(lights),
-            Array.AsReadOnly(shadows));
-    }
-
-    private static PostProcessEntryConfig DetachPostProcessEntry(PostProcessEntryConfig entry)
-    {
-        ArgumentNullException.ThrowIfNull(entry);
-        ArgumentException.ThrowIfNullOrWhiteSpace(entry.EffectId);
-        return new PostProcessEntryConfig(
-            entry.EffectId,
-            entry.Enabled,
-            entry.Parameters is null ? null : D3D12ViewRendererHost.DetachBindingData(entry.Parameters));
-    }
-
-    private static SkyEnvironmentConfig DetachSkyEnvironment(SkyEnvironmentConfig config)
-    {
-        ArgumentNullException.ThrowIfNull(config);
-        return new SkyEnvironmentConfig(
-            config.Enabled,
-            config.EnvironmentId,
-            config.Parameters is null ? null : D3D12ViewRendererHost.DetachBindingData(config.Parameters));
     }
 }

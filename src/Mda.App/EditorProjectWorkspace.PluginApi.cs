@@ -4,10 +4,8 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-using System.Collections.ObjectModel;
 using System.Numerics;
 using Yukiori.Application;
-using Yukiori.Core;
 using Yukiori.Formats;
 using Yukiori.Plugins;
 using Yukiori.Plugins.Contracts;
@@ -53,36 +51,8 @@ internal interface IWorkspaceHostBridge
 
 public sealed partial class EditorProjectWorkspace
 {
-    private static readonly IReadOnlyDictionary<int, float> EmptyPluginMorphWeights = new Dictionary<int, float>();
-    private static readonly IReadOnlyDictionary<int, bool> EmptyPluginIkOverrides = new Dictionary<int, bool>();
-    private readonly SemaphoreSlim editGate = new(1, 1);
-    private readonly AsyncLocal<bool> inPluginTransaction = new();
     private readonly List<PostProcessEntryConfig> postProcessStack = [];
     private SkyEnvironmentConfig skyEnvironment = new(Enabled: false);
-    private SelectionSnapshot headlessSelection = new(
-        null,
-        Array.Empty<int>(),
-        null,
-        null,
-        Array.Empty<Guid>(),
-        Array.Empty<Guid>(),
-        "Style");
-    private double headlessCurrentFrame;
-    private bool headlessIsPlaying;
-    private CameraSnapshot? headlessCameraDraft;
-    private LightSnapshot? headlessMainLightDraft;
-    private SelfShadowSnapshot? headlessSelfShadowDraft;
-    private readonly object snapshotSync = new();
-    private WorkspaceSnapshot? cachedWorkspaceSnapshot;
-    private long snapshotGeneration;
-    private int pluginEditRevision;
-
-    private void ClearHeadlessSceneDrafts()
-    {
-        headlessCameraDraft = null;
-        headlessMainLightDraft = null;
-        headlessSelfShadowDraft = null;
-    }
 
     internal IReadOnlyList<PostProcessEntryConfig> PostProcessStack => Array.AsReadOnly(postProcessStack.ToArray());
     internal SkyEnvironmentConfig SkyEnvironment => skyEnvironment;
@@ -106,350 +76,46 @@ public sealed partial class EditorProjectWorkspace
         if (postProcess is not null)
         {
             foreach (var entry in postProcess)
-                postProcessStack.Add(DetachPostProcessEntry(entry));
+                postProcessStack.Add(WorkspaceSnapshotBuilder.DetachPostProcessEntry(entry));
         }
 
         skyEnvironment = sky is null
             ? new SkyEnvironmentConfig(Enabled: false)
-            : DetachSkyEnvironment(sky);
+            : WorkspaceSnapshotBuilder.DetachSkyEnvironment(sky);
 
         pluginRenderRevision++;
         InvalidateWorkspaceSnapshot();
     }
 
     internal IWorkspaceService CreateScopedWorkspaceService(PluginServiceScope scope)
-    {
-        ArgumentNullException.ThrowIfNull(scope);
-        return new ScopedWorkspaceService(this, scope);
-    }
+        => pluginCoordinator.CreateScopedWorkspaceService(scope);
 
     internal WorkspaceSelectionSummary CaptureSelectionSummary()
-    {
-        var snap = GetOrBuildWorkspaceSnapshot();
-        var selectedName = snap.Selection.SelectedObjectId is { } id
-            ? snap.Scene.Models.FirstOrDefault(m => m.ObjectId == id)?.Name
-            : null;
-        return new WorkspaceSelectionSummary(
-            snap.Selection.SelectedObjectId,
-            selectedName,
-            snap.Selection.SelectedBoneIndices,
-            snap.Selection.SelectedMorphIndex,
-            snap.Selection.SelectedMaterialIndex,
-            snap.Selection.SelectedLightIds,
-            (uint)Math.Max(0, (long)Math.Floor(snap.Playback.CurrentFrame)));
-    }
+        => pluginCoordinator.CaptureSelectionSummary();
 
     internal void InvalidateWorkspaceSnapshot()
-    {
-        lock (snapshotSync)
-        {
-            snapshotGeneration++;
-            cachedWorkspaceSnapshot = null;
-        }
-    }
+        => pluginCoordinator.InvalidateWorkspaceSnapshot();
 
     internal WorkspaceSnapshot GetOrBuildWorkspaceSnapshot()
-    {
-        long observedGeneration;
-        lock (snapshotSync)
-        {
-            if (cachedWorkspaceSnapshot is not null && HostBridge is null)
-                return cachedWorkspaceSnapshot;
-            observedGeneration = snapshotGeneration;
-        }
-
-        var built = BuildWorkspaceSnapshotFromLive();
-
-        lock (snapshotSync)
-        {
-            if (snapshotGeneration == observedGeneration && HostBridge is null)
-                cachedWorkspaceSnapshot = built;
-        }
-
-        return built;
-    }
+        => pluginCoordinator.GetOrBuildWorkspaceSnapshot();
 
     internal Task<WorkspaceSnapshot> CaptureWorkspaceSnapshotAsync(CancellationToken cancellationToken = default)
-    {
-        ObjectDisposedException.ThrowIf(disposed, this);
-        cancellationToken.ThrowIfCancellationRequested();
-        if (inPluginTransaction.Value)
-            throw new InvalidOperationException("Cannot call GetSnapshotAsync inside an active EditAsync transaction; read tx.Snapshot instead.");
-        return ExecuteOnUiOwnerAsync(async () =>
-        {
-            await editGate.WaitAsync(cancellationToken);
-            try
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-                return GetOrBuildWorkspaceSnapshot();
-            }
-            finally
-            {
-                editGate.Release();
-            }
-        }, cancellationToken);
-    }
+        => pluginCoordinator.CaptureWorkspaceSnapshotAsync(cancellationToken);
 
     internal Task<ActorMotionSnapshot> CaptureActorMotionAsync(Guid objectId, CancellationToken cancellationToken = default)
-    {
-        ObjectDisposedException.ThrowIf(disposed, this);
-        cancellationToken.ThrowIfCancellationRequested();
-        if (inPluginTransaction.Value)
-            throw new InvalidOperationException("Cannot call GetActorMotionAsync inside an active EditAsync transaction.");
-        return ExecuteOnUiOwnerAsync(async () =>
-        {
-            await editGate.WaitAsync(cancellationToken);
-            try
-            {
-                var session = Session ?? throw new InvalidOperationException("No project is currently open.");
-                var authored = session.CaptureAuthoredContent();
-                var actor = authored.Motions.FirstOrDefault(m => m.ObjectId == objectId)
-                    ?? throw new KeyNotFoundException($"Model '{objectId:D}' was not found in the active project.");
-                return BuildActorMotionSnapshot(actor);
-            }
-            finally
-            {
-                editGate.Release();
-            }
-        }, cancellationToken);
-    }
+        => pluginCoordinator.CaptureActorMotionAsync(objectId, cancellationToken);
 
     internal Task<SceneTracksSnapshot> CaptureSceneTracksAsync(CancellationToken cancellationToken = default)
-    {
-        ObjectDisposedException.ThrowIf(disposed, this);
-        cancellationToken.ThrowIfCancellationRequested();
-        if (inPluginTransaction.Value)
-            throw new InvalidOperationException("Cannot call GetSceneTracksAsync inside an active EditAsync transaction.");
-        return ExecuteOnUiOwnerAsync(async () =>
-        {
-            await editGate.WaitAsync(cancellationToken);
-            try
-            {
-                var session = Session ?? throw new InvalidOperationException("No project is currently open.");
-                var authored = session.CaptureAuthoredContent();
-                return BuildSceneTracksSnapshot(authored.SceneMotion?.Motion, session.PmmControls);
-            }
-            finally
-            {
-                editGate.Release();
-            }
-        }, cancellationToken);
-    }
+        => pluginCoordinator.CaptureSceneTracksAsync(cancellationToken);
 
-    internal async Task<T> CaptureExportInputsAsync<T>(Func<T> capture, CancellationToken cancellationToken)
-    {
-        ObjectDisposedException.ThrowIf(disposed, this);
-        ArgumentNullException.ThrowIfNull(capture);
-        await editGate.WaitAsync(cancellationToken);
-        try
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            return capture();
-        }
-        finally
-        {
-            editGate.Release();
-        }
-    }
+    internal Task<T> CaptureExportInputsAsync<T>(Func<T> capture, CancellationToken cancellationToken)
+        => pluginCoordinator.CaptureExportInputsAsync(capture, cancellationToken);
 
     internal Task<T> ExecuteOnUiOwnerAsync<T>(Func<Task<T>> work, CancellationToken cancellationToken = default)
-    {
-        ArgumentNullException.ThrowIfNull(work);
-        cancellationToken.ThrowIfCancellationRequested();
-
-        if (UiThreadMarshaler is { } marshaler)
-        {
-            var tcs = new TaskCompletionSource<T>(TaskCreationOptions.RunContinuationsAsynchronously);
-            Task marshalerTask;
-            try
-            {
-                marshalerTask = marshaler(async () =>
-                {
-                    try
-                    {
-                        var value = await work();
-                        tcs.TrySetResult(value);
-                    }
-                    catch (OperationCanceledException oce)
-                    {
-                        tcs.TrySetCanceled(oce.CancellationToken);
-                    }
-                    catch (Exception ex)
-                    {
-                        tcs.TrySetException(ex);
-                    }
-                });
-            }
-            catch (OperationCanceledException oce)
-            {
-                tcs.TrySetCanceled(oce.CancellationToken);
-                return tcs.Task;
-            }
-            catch (Exception ex)
-            {
-                tcs.TrySetException(ex);
-                return tcs.Task;
-            }
-
-            _ = marshalerTask.ContinueWith(
-                t =>
-                {
-                    if (t.IsCanceled)
-                        tcs.TrySetCanceled();
-                    else if (t.IsFaulted)
-                        tcs.TrySetException(t.Exception!.InnerExceptions.Count == 1 ? t.Exception.InnerExceptions[0] : t.Exception);
-                },
-                CancellationToken.None,
-                TaskContinuationOptions.NotOnRanToCompletion | TaskContinuationOptions.ExecuteSynchronously,
-                TaskScheduler.Default);
-
-            return tcs.Task;
-        }
-
-        if (Avalonia.Application.Current is not null && !Avalonia.Threading.Dispatcher.UIThread.CheckAccess())
-        {
-            return Avalonia.Threading.Dispatcher.UIThread.InvokeAsync(work);
-        }
-
-        return work();
-    }
-
-    private Task EnsureOnUiOwnerThreadAsync()
-    {
-        if (Avalonia.Application.Current is not null && !Avalonia.Threading.Dispatcher.UIThread.CheckAccess())
-            return Avalonia.Threading.Dispatcher.UIThread.InvokeAsync(() => Task.CompletedTask);
-        if (SynchronizationContext.Current is null && UiThreadMarshaler is { } marshaler)
-            return marshaler(() => Task.CompletedTask);
-        return Task.CompletedTask;
-    }
-
-    private WorkspaceSnapshot BuildWorkspaceSnapshotFromLive()
-    {
-        Guid docId;
-        bool dirty;
-        lock (dirtySync)
-        {
-            docId = documentId;
-            dirty = IsDirty;
-        }
-
-        string engineMode = ProjectFormat == EditorProjectFormat.Modern ? "Modern" : "Classic";
-        var selection = HostBridge?.CaptureSelection() ?? headlessSelection;
-        double currentFrame = HostBridge?.CurrentFrame ?? (Session?.CurrentFrame ?? headlessCurrentFrame);
-        bool isPlaying = HostBridge?.IsPlaying ?? headlessIsPlaying;
-
-        return BuildWorkspaceSnapshotCore(
-            docId,
-            ProjectPath,
-            dirty,
-            Session,
-            engineMode,
-            MaterialBindings,
-            GuessMaterialRoles,
-            StyleGlobalParameters,
-            postProcessStack,
-            skyEnvironment,
-            selection,
-            currentFrame,
-            isPlaying,
-            OpenedPoseDrafts,
-            HostBridge,
-            PluginService,
-            cameraDraftOverride: HostBridge is not null ? HostBridge.CaptureCameraDraft() : headlessCameraDraft,
-            hasCameraDraftOverride: true,
-            lightDraftOverride: HostBridge is not null ? HostBridge.CaptureMainLightDraft() : headlessMainLightDraft,
-            hasLightDraftOverride: true,
-            shadowDraftOverride: HostBridge is not null ? HostBridge.CaptureSelfShadowDraft() : headlessSelfShadowDraft,
-            hasShadowDraftOverride: true);
-    }
-
-    private void PublishPluginEditEvents(
-        Guid docId,
-        bool sceneMutated,
-        Guid? sceneObjectId,
-        string sceneChangeKind,
-        bool materialMutated,
-        Guid? materialObjectId,
-        int? materialIndex,
-        string? styleId,
-        bool lightingMutated,
-        Guid? lightId,
-        Guid? groupId,
-        bool animationMutated,
-        Guid? animObjectId,
-        string animChangeKind,
-        bool selectionMutated)
-    {
-        var bus = PluginService?.EventBus;
-        if (bus is null) return;
-        var now = DateTimeOffset.UtcNow;
-
-        if (sceneMutated)
-            bus.Publish(new SceneChangedEvent(now, docId, sceneChangeKind, sceneObjectId));
-        if (materialMutated)
-            bus.Publish(new MaterialChangedEvent(now, docId, materialObjectId ?? Guid.Empty, materialIndex, styleId));
-        if (lightingMutated)
-            bus.Publish(new LightingChangedEvent(now, docId, lightId, groupId));
-        if (animationMutated)
-            bus.Publish(new AnimationChangedEvent(now, docId, animObjectId, animChangeKind));
-        if (selectionMutated)
-            bus.Publish(new SelectionChangedEvent(now, CaptureSelectionSummary()));
-    }
+        => pluginCoordinator.ExecuteOnUiOwnerAsync(work, cancellationToken);
 
     internal static SelectionSnapshot ApplySelectionUpdate(SelectionSnapshot current, SelectionUpdate update)
-    {
-        Guid? objId = update.ClearSelectedObject ? null : (update.SelectedObjectId ?? current.SelectedObjectId);
-        var bones = update.SelectedBoneIndices is not null
-            ? Array.AsReadOnly(update.SelectedBoneIndices.ToArray())
-            : current.SelectedBoneIndices;
-        int? morph = update.ClearSelectedMorph ? null : (update.SelectedMorphIndex ?? current.SelectedMorphIndex);
-        int? material = update.ClearSelectedMaterial ? null : (update.SelectedMaterialIndex ?? current.SelectedMaterialIndex);
-        var lights = update.SelectedLightIds is not null
-            ? Array.AsReadOnly(update.SelectedLightIds.ToArray())
-            : current.SelectedLightIds;
-        var groups = update.SelectedLightGroupIds is not null
-            ? Array.AsReadOnly(update.SelectedLightGroupIds.ToArray())
-            : current.SelectedLightGroupIds;
-        string page = update.ActiveInspectorPage ?? current.ActiveInspectorPage;
-
-        return new SelectionSnapshot(objId, bones, morph, material, lights, groups, page);
-    }
-
-    private static bool SelectionSnapshotsEqual(SelectionSnapshot a, SelectionSnapshot b)
-        => a.SelectedObjectId == b.SelectedObjectId
-        && a.SelectedMorphIndex == b.SelectedMorphIndex
-        && a.SelectedMaterialIndex == b.SelectedMaterialIndex
-        && string.Equals(a.ActiveInspectorPage, b.ActiveInspectorPage, StringComparison.Ordinal)
-        && a.SelectedBoneIndices.SequenceEqual(b.SelectedBoneIndices)
-        && a.SelectedLightIds.SequenceEqual(b.SelectedLightIds)
-        && a.SelectedLightGroupIds.SequenceEqual(b.SelectedLightGroupIds);
-
-    private void RestoreSelection(SelectionSnapshot selection, bool publishEvent = false)
-    {
-        if (HostBridge is { } bridge)
-        {
-            bridge.ApplySelection(new SelectionUpdate(
-                SelectedObjectId: selection.SelectedObjectId,
-                ClearSelectedObject: selection.SelectedObjectId is null,
-                SelectedBoneIndices: selection.SelectedBoneIndices,
-                SelectedMorphIndex: selection.SelectedMorphIndex,
-                ClearSelectedMorph: selection.SelectedMorphIndex is null,
-                SelectedMaterialIndex: selection.SelectedMaterialIndex,
-                ClearSelectedMaterial: selection.SelectedMaterialIndex is null,
-                SelectedLightIds: selection.SelectedLightIds,
-                SelectedLightGroupIds: selection.SelectedLightGroupIds,
-                ActiveInspectorPage: selection.ActiveInspectorPage),
-                publishEvent: publishEvent);
-        }
-        else
-        {
-            headlessSelection = selection;
-            InvalidateWorkspaceSnapshot();
-            if (publishEvent)
-                PluginService?.EventBus.Publish(new SelectionChangedEvent(DateTimeOffset.UtcNow, CaptureSelectionSummary()));
-        }
-        InvalidateWorkspaceSnapshot();
-    }
+        => WorkspacePluginTransactionCoordinator.ApplySelectionUpdate(current, update);
 
     private Dictionary<string, StyleMaterialBindingData> SnapshotStyleGlobals()
         => StyleGlobalParameters.ToDictionary(
@@ -460,7 +126,8 @@ public sealed partial class EditorProjectWorkspace
     private void RestoreStyleGlobals(Dictionary<string, StyleMaterialBindingData>? values)
     {
         StyleGlobalParameters.Clear();
-        if (values is null) return;
+        if (values is null)
+            return;
         foreach (var pair in values)
             StyleGlobalParameters[pair.Key] = D3D12ViewRendererHost.DetachBindingData(pair.Value);
     }
@@ -468,8 +135,162 @@ public sealed partial class EditorProjectWorkspace
     private void RestorePostProcessStack(IReadOnlyList<PostProcessEntryConfig>? entries)
     {
         postProcessStack.Clear();
-        if (entries is null) return;
+        if (entries is null)
+            return;
         foreach (var entry in entries)
-            postProcessStack.Add(DetachPostProcessEntry(entry));
+            postProcessStack.Add(WorkspaceSnapshotBuilder.DetachPostProcessEntry(entry));
+    }
+
+    private sealed class PluginHostAdapter(EditorProjectWorkspace workspace) : IEditorWorkspacePluginHost
+    {
+        public void ThrowIfDisposed() => ObjectDisposedException.ThrowIf(workspace.disposed, workspace);
+        public Func<Func<Task>, Task>? UiThreadMarshaler => workspace.UiThreadMarshaler;
+        public IWorkspaceHostBridge? HostBridge => workspace.HostBridge;
+        public EditorPluginService? PluginService => workspace.PluginService;
+        public EditorProjectFormat ProjectFormat => workspace.ProjectFormat;
+        public IEditorRenderEngine RenderEngine => workspace.RenderEngine;
+        public EditorPreferences Preferences => workspace.Preferences;
+        public D3D12ViewStyleCatalog StyleCatalog => workspace.StyleCatalog;
+        public Func<IProjectPhysicsBackendProvider> PhysicsProviderFactory => workspace.PhysicsProviderFactory;
+        public string? ProjectPath => workspace.ProjectPath;
+        public Guid DocumentId => workspace.DocumentId;
+        public bool IsDirty => workspace.IsDirty;
+
+        public SceneProjectSession? Session
+        {
+            get => workspace.Session;
+            set => workspace.Session = value;
+        }
+
+        public IEditorProjectMetadata? ProjectMetadata
+        {
+            get => workspace.ProjectMetadata;
+            set => workspace.ProjectMetadata = value;
+        }
+
+        public bool GuessMaterialRoles
+        {
+            get => workspace.GuessMaterialRoles;
+            set => workspace.GuessMaterialRoles = value;
+        }
+
+        public EditorPoseDraftPackage OpenedPoseDrafts
+        {
+            get => workspace.OpenedPoseDrafts;
+            set => workspace.OpenedPoseDrafts = value;
+        }
+
+        public IReadOnlyDictionary<Guid, D3D12MaterialBindingProfile> MaterialBindings => workspace.MaterialBindings;
+        public IReadOnlyDictionary<string, StyleMaterialBindingData> StyleGlobalParameters => workspace.StyleGlobalParameters;
+        public IReadOnlyList<PostProcessEntryConfig> PostProcessStack => workspace.postProcessStack;
+        public SkyEnvironmentConfig SkyEnvironment => workspace.skyEnvironment;
+
+        public (Guid DocumentId, bool IsDirty) CaptureDocumentState()
+        {
+            lock (workspace.dirtySync)
+                return (workspace.documentId, workspace.IsDirty);
+        }
+
+        public (bool IsDirty, long EditVersion) CaptureDirtyVersion()
+        {
+            lock (workspace.dirtySync)
+                return (workspace.IsDirty, workspace.editVersion);
+        }
+
+        public void RestoreDirtyVersion(bool isDirty, long editVersion)
+        {
+            lock (workspace.dirtySync)
+            {
+                workspace.IsDirty = isDirty;
+                workspace.editVersion = editVersion;
+            }
+        }
+
+        public void MarkDirtyAfterFailedRollback()
+        {
+            lock (workspace.dirtySync)
+            {
+                workspace.IsDirty = true;
+                workspace.editVersion++;
+            }
+        }
+
+        public Dictionary<Guid, D3D12MaterialBindingProfile> SnapshotMappings()
+            => workspace.SnapshotMappings();
+
+        public void RestoreMappings(Dictionary<Guid, D3D12MaterialBindingProfile> values)
+            => workspace.RestoreMappings(values);
+
+        public Dictionary<string, StyleMaterialBindingData> SnapshotStyleGlobals()
+            => workspace.SnapshotStyleGlobals();
+
+        public PostProcessEntryConfig[] SnapshotPostProcessStack()
+            => workspace.postProcessStack.ToArray();
+
+        public void SetPluginRenderingState(
+            IReadOnlyDictionary<string, StyleMaterialBindingData>? styleGlobals,
+            IReadOnlyList<PostProcessEntryConfig>? postProcess,
+            SkyEnvironmentConfig? sky)
+            => workspace.SetPluginRenderingState(styleGlobals, postProcess, sky);
+
+        public IEditorProjectMetadata? PrepareInitialModelMetadata(SceneProjectSession candidate)
+            => workspace.PrepareInitialModelMetadata(candidate);
+
+        public IEditorProjectMetadata? PrepareObjectEditMetadata(SceneProjectEdit liveEdit)
+            => workspace.PrepareObjectEditMetadata(liveEdit);
+
+        public SceneActorMotion CaptureActorMotion(SceneActorMotion actor, VmdMotion motion)
+            => workspace.CaptureActorMotion(actor, motion);
+
+        public void AddStandaloneSession(SceneProjectSession session)
+            => workspace.standaloneSessions.Add(session);
+
+        public void RemoveStandaloneSession(SceneProjectSession session)
+            => workspace.standaloneSessions.Remove(session);
+
+        public void StartShaderPrewarm()
+            => workspace.StartShaderPrewarm();
+
+        public object CaptureHistoryCheckpoint()
+            => workspace.redo.ToArray();
+
+        public void RecordPluginHistory(WorkspacePluginHistoryRecord record)
+        {
+            workspace.RecordHistory(new HistoryStep(
+                record.BeforeSession,
+                record.AfterSession,
+                record.SessionEdit,
+                record.BeforeMappings,
+                record.AfterMappings,
+                record.BeforeMetadata,
+                record.AfterMetadata,
+                PreservePoseDrafts: record.PreservePoseDrafts,
+                PreserveRenderBinding: record.PreserveRenderBinding,
+                GuessMaterialRolesChange: record.GuessMaterialRolesChange,
+                PoseDraftHistory: record.PoseDraftHistory,
+                BeforeStyleGlobals: record.BeforeStyleGlobals,
+                AfterStyleGlobals: record.AfterStyleGlobals,
+                BeforePostProcessStack: record.BeforePostProcessStack,
+                AfterPostProcessStack: record.AfterPostProcessStack,
+                BeforeSkyEnvironment: record.BeforeSkyEnvironment,
+                AfterSkyEnvironment: record.AfterSkyEnvironment,
+                UndoDescription: record.UndoDescription,
+                ExtraUndo: record.ExtraUndo,
+                ExtraRedo: record.ExtraRedo,
+                PostRefreshDraftHistory: record.PostRefreshDraftHistory));
+        }
+
+        public void RollbackRecordedPluginHistory(object checkpoint)
+        {
+            var beforeRedoSnapshot = (HistoryStep[])checkpoint;
+            if (workspace.undo.Count > 0)
+                workspace.undo.Pop();
+            workspace.redo.Clear();
+            for (int i = beforeRedoSnapshot.Length - 1; i >= 0; i--)
+                workspace.redo.Push(beforeRedoSnapshot[i]);
+        }
+
+        public void MarkChanged(bool preservePoseDrafts, bool preserveRenderBinding, bool suppressSelectionEvent)
+            => workspace.MarkChanged(preservePoseDrafts, preserveRenderBinding, suppressSelectionEvent);
     }
 }

@@ -48,16 +48,17 @@ public sealed class SceneOutsideParentSessionTests
     public void DefaultKeepWorldPreservesCurrentPoseAndUndoRedoRestoresBinding(bool placed)
     {
         var (_, session, child, parent) = Make(placed); using var owned = session;
+        var history = new SceneOutsideParentHistory(session);
         session.Seek(10, Token); var before = session.GetBoneWorldMatrices(child)[0];
-        session.SetOutsideParent(child, 0, parent, 0, token: Token);
+        history.SetOutsideParent(child, 0, parent, 0, token: Token);
         Near(before, session.GetBoneWorldMatrices(child)[0]); Assert.Single(session.OutsideParents);
         session.Seek(20, Token); var later = session.GetBoneWorldMatrices(child)[0];
         Assert.NotEqual(before.Translation, later.Translation);
-        Assert.True(session.UndoOutsideParent(Token)); Assert.Empty(session.OutsideParents);
-        Assert.True(session.RedoOutsideParent(Token)); Assert.Single(session.OutsideParents);
+        Assert.True(history.Undo(Token)); Assert.Empty(session.OutsideParents);
+        Assert.True(history.Redo(Token)); Assert.Single(session.OutsideParents);
         Near(later, session.GetBoneWorldMatrices(child)[0]);
-        session.RemoveOutsideParent(child, 0, Token); Assert.Empty(session.OutsideParents);
-        Assert.True(session.CanUndoOutsideParent); Assert.False(session.CanRedoOutsideParent);
+        history.RemoveOutsideParent(child, 0, Token); Assert.Empty(session.OutsideParents);
+        Assert.True(history.CanUndo); Assert.False(history.CanRedo);
     }
 
     [Fact]
@@ -164,12 +165,13 @@ public sealed class SceneOutsideParentSessionTests
         using var session = new SceneAnimationSession(layout.Objects,
             [new(child.Id, model, Motion(10, Vector3.Zero)), new(parent.Id, model, Motion(30, Vector3.UnitX), PhysicsEnabled: false)],
             _ => { var backend = new FixtureBackend { InitializeOffset = backends.Count == 0 ? Vector3.Zero : Vector3.UnitY }; backends.Add(backend); return backend; }, cancellationToken: Token);
+        var history = new SceneOutsideParentHistory(session);
         session.Advance(1.0 / 30, Token); // A genuine dynamic displacement cannot be reconstructed by the fresh solver.
         var before = session.Frame; var matrix = session.GetBoneWorldMatrices(child.Id)[0];
-        var error = Assert.Throws<InvalidOperationException>(() => session.SetOutsideParent(child.Id, subject, parent.Id, 0, token: Token));
+        var error = Assert.Throws<InvalidOperationException>(() => history.SetOutsideParent(child.Id, subject, parent.Id, 0, token: Token));
         Assert.Contains("keep-world", error.Message, StringComparison.OrdinalIgnoreCase);
         Assert.Same(before, session.Frame); Near(matrix, session.GetBoneWorldMatrices(child.Id)[0]);
-        Assert.Empty(session.OutsideParents); Assert.False(session.CanUndoOutsideParent); Assert.False(session.IsFaulted);
+        Assert.Empty(session.OutsideParents); Assert.False(history.CanUndo); Assert.False(history.CanRedo); Assert.False(session.IsFaulted);
         Assert.Equal(2, backends.Count); Assert.Equal(0, backends[0].DisposeCount); Assert.Equal(1, backends[1].DisposeCount);
         session.Advance(1.0 / 30, Token); Assert.True(backends[0].Steps > 4);
     }
@@ -257,44 +259,99 @@ public sealed class SceneOutsideParentSessionTests
     {
         var (_, session, child, parent) = Make(shared: shared);
         using var owned = session;
+        var history = new SceneOutsideParentHistory(session);
         Assert.Equal(shared, session.UsesSharedPhysicsWorld);
-        session.SetOutsideParent(child, 0, parent, 0, false, token: Token);
-        session.RemoveOutsideParent(child, 0, Token);
-        Assert.True(session.UndoOutsideParent(Token));
-        Assert.True(session.CanUndoOutsideParent);
-        Assert.True(session.CanRedoOutsideParent);
+        history.SetOutsideParent(child, 0, parent, 0, false, token: Token);
+        history.RemoveOutsideParent(child, 0, Token);
+        Assert.True(history.Undo(Token));
+        Assert.True(history.CanUndo);
+        Assert.True(history.CanRedo);
         var binding = Assert.Single(session.OutsideParents);
 
         var replacementMotion = Motion(30, Vector3.Zero);
         Assert.Throws<SceneActorAnimationException>(() =>
             session.BindMotion(new(parent, EditedMotionProjectTests.Model("other"), replacementMotion, PhysicsEnabled: false), Token));
-        Assert.True(session.CanUndoOutsideParent);
-        Assert.True(session.CanRedoOutsideParent);
+        Assert.True(history.CanUndo);
+        Assert.True(history.CanRedo);
         session.BindMotion(new(parent, EditedMotionProjectTests.Model(), replacementMotion, PhysicsEnabled: false), Token);
         Assert.Equal(binding, Assert.Single(session.OutsideParents));
-        Assert.False(session.CanUndoOutsideParent);
-        Assert.False(session.CanRedoOutsideParent);
+        Assert.False(history.CanUndo);
+        Assert.False(history.CanRedo);
     }
 
     [Fact]
     public void ClearingMotionOrReplacingModelInvalidatesDetachedBindingHistoryOnlyAfterSuccess()
     {
         var (_, session, child, parent) = Make(); using var owned = session;
+        var history = new SceneOutsideParentHistory(session);
         void DetachedHistory()
         {
-            session.SetOutsideParent(child, 0, parent, 0, false, token: Token);
-            session.RemoveOutsideParent(child, 0, Token);
-            Assert.True(session.CanUndoOutsideParent);
+            history.SetOutsideParent(child, 0, parent, 0, false, token: Token);
+            history.RemoveOutsideParent(child, 0, Token);
+            Assert.True(history.CanUndo);
         }
         DetachedHistory(); session.ClearMotion(parent);
-        Assert.False(session.CanUndoOutsideParent); Assert.False(session.CanRedoOutsideParent);
+        Assert.False(history.CanUndo); Assert.False(history.CanRedo);
         session.BindMotion(new(parent, EditedMotionProjectTests.Model(), Motion(30, Vector3.UnitX), PhysicsEnabled: false), Token);
         DetachedHistory();
         var before = session.Frame;
         Assert.Throws<SceneActorAnimationException>(() => session.BindMotion(new(parent, EditedMotionProjectTests.Model("other"), Motion(30, Vector3.Zero), PhysicsEnabled: false), Token));
-        Assert.Same(before, session.Frame); Assert.True(session.CanUndoOutsideParent);
+        Assert.Same(before, session.Frame); Assert.True(history.CanUndo);
         session.BindMotion(new(parent, EditedMotionProjectTests.Model(), Motion(30, Vector3.Zero), PhysicsEnabled: false), Token);
-        Assert.False(session.CanUndoOutsideParent); Assert.False(session.CanRedoOutsideParent);
+        Assert.False(history.CanUndo); Assert.False(history.CanRedo);
+    }
+
+    [Fact]
+    public void ExternalSessionBindingChangesInvalidateHistoryWhileSameModelMotionRebindPreservesIt()
+    {
+        var model = EditedMotionProjectTests.Model(); var rest = EditedMotionProjectTests.Rest(model);
+        var layout = new SceneCompositionEditor();
+        var child = layout.Add("child", "child.pmx", ModelRole.Character, rest);
+        var parent = layout.Add("parent", "parent.pmx", ModelRole.Character, rest);
+        using var session = new SceneAnimationSession(layout.Objects,
+            [new(child.Id, model, Motion(10, new(2, 0, 0)), PhysicsEnabled: false),
+             new(parent.Id, model, Motion(30, new(0, 6, 0)), PhysicsEnabled: false)], NoPhysics, cancellationToken: Token);
+        var history = new SceneOutsideParentHistory(session);
+
+        history.SetOutsideParent(child.Id, 0, parent.Id, 0, keepWorld: false, token: Token);
+        Assert.True(history.CanUndo); Assert.False(history.CanRedo);
+
+        // Rebinding a new motion onto the same PmxModel instance preserves history stacks.
+        session.BindMotion(new(parent.Id, model, Motion(30, new(0, 9, 0)), PhysicsEnabled: false), Token);
+        Assert.True(history.CanUndo);
+
+        // Mutating the runtime session directly invalidates history stacks on the next observation or edit.
+        session.RemoveOutsideParent(child.Id, 0, Token);
+        Assert.False(history.CanUndo); Assert.False(history.CanRedo);
+        Assert.False(history.Undo(Token)); Assert.False(history.Redo(Token));
+
+        // Fresh edits after external divergence record cleanly, and no-op edits do not push duplicate history.
+        history.SetOutsideParent(child.Id, 0, parent.Id, 0, keepWorld: false, token: Token);
+        Assert.True(history.CanUndo);
+        history.SetOutsideParent(child.Id, 0, parent.Id, 0, keepWorld: false, token: Token);
+        Assert.True(history.Undo(Token));
+        Assert.Empty(session.OutsideParents);
+        Assert.False(history.CanUndo); Assert.True(history.CanRedo);
+    }
+
+    [Fact]
+    public void KeepWorldPreservationEnforcesTwoTenThousandthsTolerance()
+    {
+        var model = PhysicsModel(); var layout = new SceneCompositionEditor(); var rest = EditedMotionProjectTests.Rest(model);
+        var child = layout.Add("child", "child.pmx", ModelRole.Character, rest);
+        var parent = layout.Add("parent", "parent.pmx", ModelRole.Character, rest);
+        int created = 0;
+        Vector3 nextOffset = new(2.1e-4f, 0, 0);
+        using var session = new SceneAnimationSession(layout.Objects,
+            [new(child.Id, model, Motion(10, Vector3.Zero)), new(parent.Id, model, Motion(30, Vector3.Zero), PhysicsEnabled: false)],
+            _ => new FixtureBackend { InitializeOffset = created++ == 0 ? Vector3.Zero : nextOffset }, cancellationToken: Token);
+
+        Assert.Throws<InvalidOperationException>(() => session.SetOutsideParent(child.Id, 0, parent.Id, 0, token: Token));
+        Assert.Empty(session.OutsideParents);
+
+        nextOffset = new(1.9e-4f, 0, 0);
+        session.SetOutsideParent(child.Id, 0, parent.Id, 0, token: Token);
+        Assert.Single(session.OutsideParents);
     }
 
     private static PmxModel PhysicsModel(bool secondary = false)
