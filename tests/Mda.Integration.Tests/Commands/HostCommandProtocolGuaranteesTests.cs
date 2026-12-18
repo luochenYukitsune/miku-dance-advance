@@ -476,13 +476,24 @@ public sealed class HostCommandProtocolGuaranteesTests : IDisposable
         using var coordinator = new UnifiedCommandCoordinator(dispatcher, revisions);
 
         Guid modelId = await AddModelAsync(coordinator, WriteTestPmx("rb-doc.pmx"));
+        Guid originalDocId = workspace.DocumentId;
         string docId = coordinator.RevisionState.DocumentId;
+        long revBefore = coordinator.RevisionState.Revision;
+        long seqBefore = coordinator.EventStream.LatestSequence;
 
         using var cts = new CancellationTokenSource();
-        mutatingDocHost.OnAfterWorkspaceEdit = () =>
+        Guid switchedDocId = Guid.Empty;
+        string newDocPmxPath = WriteTestPmx("new-doc.pmx");
+        mutatingDocHost.OnAfterWorkspaceEdit = async () =>
         {
-            // Simulate DocumentId rotating before RollbackAsync executes.
-            mutatingDocHost.OverrideDocumentId = Guid.NewGuid();
+            // Switch the real EditorProjectWorkspace to a new document and commit a real edit on it
+            // before RollbackAsync runs, exercising EditorWorkspaceCommandHostAdapter.TryRollbackUndoOneStepAsync.
+            (switchedDocId, Guid newDocModelId) = await SwitchWorkspaceToNewDocumentWithModelAsync(
+                workspace,
+                innerHost,
+                newDocPmxPath,
+                "new-doc-editor");
+            workspace.Edit(edit => edit.Composition.SetObjectMetadata(newDocModelId, "NewDocEdited", ModelRole.Character));
             cts.Cancel();
         };
 
@@ -497,7 +508,97 @@ public sealed class HostCommandProtocolGuaranteesTests : IDisposable
 
         Assert.False(res.Succeeded);
         Assert.Equal(CommandErrorCode.Cancelled, res.Error!.Code);
-        Assert.Equal(0, mutatingDocHost.UndoCalls);
+        Assert.Null(res.Error.Details);
+        Assert.Equal(revBefore, coordinator.RevisionState.Revision);
+        Assert.Equal(seqBefore, coordinator.EventStream.LatestSequence);
+
+        Assert.NotEqual(Guid.Empty, switchedDocId);
+        Assert.NotEqual(originalDocId, switchedDocId);
+        Assert.Equal(switchedDocId, workspace.DocumentId);
+        Assert.Equal(1, mutatingDocHost.RollbackUndoCalls);
+        Assert.Equal(0, mutatingDocHost.RollbackRedoCalls);
+        Assert.Equal(originalDocId, mutatingDocHost.LastRollbackExpectedDocumentId);
+        Assert.Equal(CommandHostRollbackStatus.SkippedDocumentChanged, mutatingDocHost.LastRollbackUndoStatus);
+
+        // The real edit committed on the new document must remain intact and still undoable.
+        Assert.True(workspace.CanUndo);
+        WorkspaceSnapshot newDocSnap = await ReadSnapshotAsync(innerHost);
+        Assert.Equal("NewDocEdited", Assert.Single(newDocSnap.Scene.Models).Name);
+
+        Assert.True(workspace.Undo());
+        WorkspaceSnapshot afterNewDocUndo = await ReadSnapshotAsync(innerHost);
+        Assert.Equal("new-doc", Assert.Single(afterNewDocUndo.Scene.Models).Name);
+    }
+
+    [Fact]
+    public async Task CancellationRollback_DocumentIdChanged_RefusesCrossDocumentRedo()
+    {
+        using var workspace = CreateWorkspace();
+        var innerHost = new EditorWorkspaceCommandHostAdapter(workspace);
+        var mutatingDocHost = new DocumentSwitchSpyHostAdapter(innerHost);
+        var dispatcher = new HostCommandDispatcher(mutatingDocHost);
+
+        var revisions = new ProjectRevisionState(mutatingDocHost.DocumentId.ToString("D"), 0);
+        using var coordinator = new UnifiedCommandCoordinator(dispatcher, revisions);
+
+        Guid modelId = await AddModelAsync(coordinator, WriteTestPmx("rb-doc-redo.pmx"));
+        string docId = coordinator.RevisionState.DocumentId;
+        await SubmitAndAssertOkAsync(coordinator, docId, "rb-doc-redo-prep", CharacterCommandHandler.RenameCommand,
+            JsonSerializer.Serialize(new { objectId = modelId, name = "Prepared" }));
+
+        Guid originalDocId = workspace.DocumentId;
+        long revBefore = coordinator.RevisionState.Revision;
+        long seqBefore = coordinator.EventStream.LatestSequence;
+
+        using var cts = new CancellationTokenSource();
+        Guid switchedDocId = Guid.Empty;
+        string newDocPmxPath = WriteTestPmx("new-doc-redo.pmx");
+        mutatingDocHost.OnAfterUndo = async () =>
+        {
+            // Switch the real EditorProjectWorkspace to a new document with live Undo and Redo entries
+            // before RollbackAsync runs, exercising EditorWorkspaceCommandHostAdapter.TryRollbackRedoOneStepAsync.
+            (switchedDocId, Guid newDocModelId) = await SwitchWorkspaceToNewDocumentWithModelAsync(
+                workspace,
+                innerHost,
+                newDocPmxPath,
+                "new-doc-redo-editor");
+            workspace.Edit(edit => edit.Composition.SetObjectMetadata(newDocModelId, "NewDocStep2", ModelRole.Character));
+            Assert.True(workspace.Undo());
+            cts.Cancel();
+        };
+
+        CommandResultEnvelope res = await coordinator.SubmitAsync(new CommandEnvelope(
+            CommandProtocolVersion.V1,
+            "cmd-doc-changed-redo",
+            SceneCommandHandler.UndoCommand,
+            "caller-a",
+            CommandDomainScopes.All,
+            documentId: docId,
+            payloadJson: "{}"), cts.Token);
+
+        Assert.False(res.Succeeded);
+        Assert.Equal(CommandErrorCode.Cancelled, res.Error!.Code);
+        Assert.Null(res.Error.Details);
+        Assert.Equal(revBefore, coordinator.RevisionState.Revision);
+        Assert.Equal(seqBefore, coordinator.EventStream.LatestSequence);
+
+        Assert.NotEqual(Guid.Empty, switchedDocId);
+        Assert.NotEqual(originalDocId, switchedDocId);
+        Assert.Equal(switchedDocId, workspace.DocumentId);
+        Assert.Equal(0, mutatingDocHost.RollbackUndoCalls);
+        Assert.Equal(1, mutatingDocHost.RollbackRedoCalls);
+        Assert.Equal(originalDocId, mutatingDocHost.LastRollbackExpectedDocumentId);
+        Assert.Equal(CommandHostRollbackStatus.SkippedDocumentChanged, mutatingDocHost.LastRollbackRedoStatus);
+
+        // Neither the new document's applied edit nor its pending redo step may be touched by cross-document rollback.
+        Assert.True(workspace.CanUndo);
+        Assert.True(workspace.CanRedo);
+        WorkspaceSnapshot newDocSnap = await ReadSnapshotAsync(innerHost);
+        Assert.Equal("new-doc-redo", Assert.Single(newDocSnap.Scene.Models).Name);
+
+        Assert.True(workspace.Redo());
+        WorkspaceSnapshot afterNewDocRedo = await ReadSnapshotAsync(innerHost);
+        Assert.Equal("NewDocStep2", Assert.Single(afterNewDocRedo.Scene.Models).Name);
     }
 
     [Fact]
@@ -769,6 +870,12 @@ public sealed class HostCommandProtocolGuaranteesTests : IDisposable
         using var coordinator = new UnifiedCommandCoordinator(dispatcher, new ProjectRevisionState(host.DocumentId.ToString("D"), 0));
 
         _ = await AddModelAsync(coordinator, WriteTestPmx("multi-step.pmx"));
+        long revBefore = coordinator.RevisionState.Revision;
+        long seqBefore = coordinator.EventStream.LatestSequence;
+        WorkspaceSnapshot snapBefore = await ReadSnapshotAsync(host);
+        Assert.True(snapBefore.Settings.OutlineEnabled);
+        Assert.True(snapBefore.Settings.GroundEnabled);
+
         CommandResultEnvelope res = await coordinator.SubmitAsync(new CommandEnvelope(
             CommandProtocolVersion.V1,
             "cmd-multi-step",
@@ -782,6 +889,17 @@ public sealed class HostCommandProtocolGuaranteesTests : IDisposable
         Assert.Equal(CommandErrorCode.ExecutionFailed, res.Error!.Code);
         Assert.NotNull(res.Error.Details);
         Assert.Contains("multiple workspace rollback steps", res.Error.Details, StringComparison.Ordinal);
+        Assert.DoesNotContain("rollback error:", res.Error.Details, StringComparison.Ordinal);
+        Assert.Equal(revBefore, coordinator.RevisionState.Revision);
+        Assert.Equal(seqBefore, coordinator.EventStream.LatestSequence);
+
+        // Under the current production contract (MarkCommittedUndoStep enforces the invariant after step 2 commits),
+        // single-step RollbackAsync cleanly undoes step 2 (GroundEnabled returns to true) while step 1 (OutlineEnabled)
+        // remains on the workspace undo stack until ExecuteWorkspaceEditAsync pre-validates RollbackKind.
+        WorkspaceSnapshot snapAfter = await ReadSnapshotAsync(host);
+        Assert.True(snapAfter.Settings.GroundEnabled);
+        Assert.False(snapAfter.Settings.OutlineEnabled);
+        Assert.True(workspace.CanUndo);
     }
 
     [Fact]
@@ -929,6 +1047,30 @@ public sealed class HostCommandProtocolGuaranteesTests : IDisposable
         return ws.GetSnapshotAsync(Ct);
     }
 
+    private static async Task<(Guid SwitchedDocId, Guid NewDocModelId)> SwitchWorkspaceToNewDocumentWithModelAsync(
+        EditorProjectWorkspace workspace,
+        ICommandHostAdapter innerHost,
+        string pmxPath,
+        string callerId)
+    {
+        workspace.New();
+        Guid switchedDocId = workspace.DocumentId;
+        IWorkspaceService newDocService = innerHost.CreateScopedWorkspaceService(
+            callerId,
+            CommandDomainScopes.CharacterWriteCapabilities);
+        Guid newDocModelId = Guid.Empty;
+        WorkspaceEditResult newDocAdd = await newDocService.EditAsync(
+            "Add model on new document",
+            async tx =>
+            {
+                ModelSnapshot added = await tx.AddModelAsync(new WorkspaceAddModelRequest(pmxPath), Ct);
+                newDocModelId = added.ObjectId;
+            },
+            Ct);
+        Assert.True(newDocAdd.Succeeded);
+        return (switchedDocId, newDocModelId);
+    }
+
     private string WriteTestPmx(string fileName)
     {
         var model = new PmxModel
@@ -1044,33 +1186,38 @@ public sealed class HostCommandProtocolGuaranteesTests : IDisposable
 
     private sealed class DocumentSwitchSpyHostAdapter(ICommandHostAdapter inner) : ICommandHostAdapter
     {
-        public Guid? OverrideDocumentId { get; set; }
-        public Action? OnAfterWorkspaceEdit { get; set; }
-        public int UndoCalls { get; private set; }
+        public Func<Task>? OnAfterWorkspaceEdit { get; set; }
+        public Func<Task>? OnAfterUndo { get; set; }
+        public int RollbackUndoCalls { get; private set; }
+        public int RollbackRedoCalls { get; private set; }
+        public Guid? LastRollbackExpectedDocumentId { get; private set; }
+        public CommandHostRollbackStatus? LastRollbackUndoStatus { get; private set; }
+        public CommandHostRollbackStatus? LastRollbackRedoStatus { get; private set; }
 
-        public Guid DocumentId => OverrideDocumentId ?? inner.DocumentId;
+        public Guid DocumentId => inner.DocumentId;
         public bool CanUndo => inner.CanUndo;
         public bool CanRedo => inner.CanRedo;
 
         public IWorkspaceService CreateScopedWorkspaceService(string callerId, IReadOnlySet<string> capabilities)
             => new InterceptingWorkspaceService(inner.CreateScopedWorkspaceService(callerId, capabilities), this);
 
-        public async Task<CommandHostEditBaseline> CaptureEditBaselineAsync(CancellationToken cancellationToken)
-        {
-            CommandHostEditBaseline baseline = await inner.CaptureEditBaselineAsync(cancellationToken).ConfigureAwait(false);
-            return baseline with { DocumentId = DocumentId };
-        }
+        public Task<CommandHostEditBaseline> CaptureEditBaselineAsync(CancellationToken cancellationToken)
+            => inner.CaptureEditBaselineAsync(cancellationToken);
 
-        public async Task<CommandHostHistoryState> CaptureHistoryStateAsync(CancellationToken cancellationToken)
-        {
-            CommandHostHistoryState state = await inner.CaptureHistoryStateAsync(cancellationToken).ConfigureAwait(false);
-            return state with { DocumentId = DocumentId };
-        }
+        public Task<CommandHostHistoryState> CaptureHistoryStateAsync(CancellationToken cancellationToken)
+            => inner.CaptureHistoryStateAsync(cancellationToken);
 
-        public Task<CommandHostHistoryStepResult> UndoAsync(CancellationToken cancellationToken)
+        public async Task<CommandHostHistoryStepResult> UndoAsync(CancellationToken cancellationToken)
         {
-            UndoCalls++;
-            return inner.UndoAsync(cancellationToken);
+            CommandHostHistoryStepResult res = await inner.UndoAsync(cancellationToken).ConfigureAwait(false);
+            Func<Task>? callback = OnAfterUndo;
+            if (callback is not null)
+            {
+                OnAfterUndo = null;
+                await callback().ConfigureAwait(false);
+            }
+
+            return res;
         }
 
         public Task<CommandHostHistoryStepResult> RedoAsync(CancellationToken cancellationToken)
@@ -1079,19 +1226,22 @@ public sealed class HostCommandProtocolGuaranteesTests : IDisposable
         public Task<CommandHostHistoryState> NewProjectAsync(CancellationToken cancellationToken)
             => inner.NewProjectAsync(cancellationToken);
 
-        public Task<CommandHostRollbackStatus> TryRollbackUndoOneStepAsync(Guid expectedDocumentId, CancellationToken cancellationToken)
+        public async Task<CommandHostRollbackStatus> TryRollbackUndoOneStepAsync(Guid expectedDocumentId, CancellationToken cancellationToken)
         {
-            if (DocumentId != expectedDocumentId)
-                return Task.FromResult(CommandHostRollbackStatus.SkippedDocumentChanged);
-            UndoCalls++;
-            return inner.TryRollbackUndoOneStepAsync(expectedDocumentId, cancellationToken);
+            RollbackUndoCalls++;
+            LastRollbackExpectedDocumentId = expectedDocumentId;
+            CommandHostRollbackStatus status = await inner.TryRollbackUndoOneStepAsync(expectedDocumentId, cancellationToken).ConfigureAwait(false);
+            LastRollbackUndoStatus = status;
+            return status;
         }
 
-        public Task<CommandHostRollbackStatus> TryRollbackRedoOneStepAsync(Guid expectedDocumentId, CancellationToken cancellationToken)
+        public async Task<CommandHostRollbackStatus> TryRollbackRedoOneStepAsync(Guid expectedDocumentId, CancellationToken cancellationToken)
         {
-            if (DocumentId != expectedDocumentId)
-                return Task.FromResult(CommandHostRollbackStatus.SkippedDocumentChanged);
-            return inner.TryRollbackRedoOneStepAsync(expectedDocumentId, cancellationToken);
+            RollbackRedoCalls++;
+            LastRollbackExpectedDocumentId = expectedDocumentId;
+            CommandHostRollbackStatus status = await inner.TryRollbackRedoOneStepAsync(expectedDocumentId, cancellationToken).ConfigureAwait(false);
+            LastRollbackRedoStatus = status;
+            return status;
         }
 
         public Task<ExportResult> RunExportAsync(OutputSettingsDraft draft, string? ffmpegPath, string? ffprobePath, CancellationToken cancellationToken)
@@ -1111,7 +1261,13 @@ public sealed class HostCommandProtocolGuaranteesTests : IDisposable
             public async Task<WorkspaceEditResult> EditAsync(string undoDescription, Func<IWorkspaceTransaction, ValueTask> action, CancellationToken cancellationToken = default)
             {
                 WorkspaceEditResult res = await innerSvc.EditAsync(undoDescription, action, cancellationToken).ConfigureAwait(false);
-                owner.OnAfterWorkspaceEdit?.Invoke();
+                Func<Task>? callback = owner.OnAfterWorkspaceEdit;
+                if (callback is not null)
+                {
+                    owner.OnAfterWorkspaceEdit = null;
+                    await callback().ConfigureAwait(false);
+                }
+
                 return res;
             }
         }
