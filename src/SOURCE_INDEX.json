@@ -1,6 +1,6 @@
 ﻿{
     "schemaVersion":  1,
-    "generatedAtUtc":  "2026-12-18T09:47:10.7954352Z",
+    "generatedAtUtc":  "2026-12-18T12:47:34.2116464Z",
     "repositoryRoot":  ".",
     "productModules":  [
                            "MMD核心",
@@ -58,8 +58,8 @@
                      "cache":  "../.dev-cache"
                  },
     "coverage":  {
-                     "expectedCsharpAndProjectFiles":  1824,
-                     "indexedCsharpAndProjectFiles":  1824,
+                     "expectedCsharpAndProjectFiles":  1826,
+                     "indexedCsharpAndProjectFiles":  1826,
                      "missing":  [
 
                                  ],
@@ -67,7 +67,7 @@
 
                                ],
                      "srcCsharpAndProjectFiles":  860,
-                     "testCsharpAndProjectFiles":  945,
+                     "testCsharpAndProjectFiles":  947,
                      "sourceProjectCount":  20,
                      "testProjectCount":  11,
                      "toolProjectCount":  2,
@@ -252,7 +252,7 @@
                                                    ],
                          "purpose":  "跨模块核心、物理、效果、D3D12 GPU、App和集成测试",
                          "status":  "partial-implementation; evidence-is-scoped",
-                         "sourceAndProjectFileCount":  581,
+                         "sourceAndProjectFileCount":  583,
                          "projectReferences":  [
                                                    "src/Yukiori.Core/Yukiori.Core.csproj",
                                                    "src/Yukiori.Animation/Yukiori.Animation.csproj",
@@ -13054,6 +13054,22 @@
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
+                      "path":  "tests/Mda.Integration.Tests/Editor/CreatorWorkflowAcceptanceTests.cs",
+                      "project":  "Mda.Integration.Tests",
+                      "role":  "test",
+                      "productModule":  null,
+                      "relatedProductModules":  [
+                                                    "MMD核心",
+                                                    "现代渲染引擎",
+                                                    "传统渲染引擎",
+                                                    "GUI"
+                                                ],
+                      "kind":  "csharp",
+                      "bytes":  33495,
+                      "sha256":  "7974a8872972637cbb3e7ed53f6212a7569f746c4be051502b29c1d1152be82b",
+                      "verificationStatus":  "evidence-is-scoped-see-current-stage"
+                  },
+                  {
                       "path":  "tests/Mda.Integration.Tests/Editor/EditorAboutInfoTests.cs",
                       "project":  "Mda.Integration.Tests",
                       "role":  "test",
@@ -14921,8 +14937,8 @@
                                                     "GUI"
                                                 ],
                       "kind":  "csharp",
-                      "bytes":  19589,
-                      "sha256":  "427c70630ed26f357fb5f6624a577ee93bda172a733f12aeb2f83f15ba8ba645",
+                      "bytes":  28116,
+                      "sha256":  "4384831f14b5797881f0a6e1310d1646b8aa30254f9e1453d9103d4a79f1568c",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
@@ -21051,6 +21067,22 @@
                       "kind":  "csharp",
                       "bytes":  3064,
                       "sha256":  "6ef7cf90f52f326f2c8edfdd3470ef974a20d3e4d632cf18060f21c45dd166fe",
+                      "verificationStatus":  "evidence-is-scoped-see-current-stage"
+                  },
+                  {
+                      "path":  "tests/Mda.Integration.Tests/Support/SyntheticCreatorCorpus.cs",
+                      "project":  "Mda.Integration.Tests",
+                      "role":  "test",
+                      "productModule":  null,
+                      "relatedProductModules":  [
+                                                    "MMD核心",
+                                                    "现代渲染引擎",
+                                                    "传统渲染引擎",
+                                                    "GUI"
+                                                ],
+                      "kind":  "csharp",
+                      "bytes":  64173,
+                      "sha256":  "f21ab5bd1fbea3f96b8a4bdb81553002c3675e81b4cdf026273eec894a973ecb",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
