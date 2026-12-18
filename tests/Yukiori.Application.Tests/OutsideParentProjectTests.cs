@@ -36,7 +36,8 @@ public sealed class OutsideParentProjectTests : IDisposable
         var asset = SceneMotionAsset.FromMotion(new() { BoneKeyframes = [new() { BoneName = "root" }, new() { BoneName = "root", Frame = 30, Translation = Vector3.UnitY }] });
         using var session = new SceneAnimationSession(layout.Objects,
             [new(child.Id, model, asset.Motion, PhysicsEnabled: false, Asset: asset), new(parent.Id, model, asset.Motion, PhysicsEnabled: false, Asset: asset)], NoPhysics, lighting.Snapshot, Token);
-        session.Seek(10, Token); session.SetOutsideParent(child.Id, bone, parent.Id, 0, token: Token);
+        var outsideHistory = new SceneOutsideParentHistory(session);
+        session.Seek(10, Token); outsideHistory.SetOutsideParent(child.Id, bone, parent.Id, 0, token: Token);
         session.Seek(20, Token); var expected = session.Frame.Surface.Snapshot.Vertices.ToArray();
         string path = Path.Combine(directory, "outside.mmdscene");
         SceneAnimationProjectStore.Save(path, layout, lighting, session, ExternalAssets, Token);
@@ -46,7 +47,7 @@ public sealed class OutsideParentProjectTests : IDisposable
         using var reopened = SceneAnimationProjectStore.Load(path, (_, _) => new(model, rest), NoPhysics, Token);
         Assert.Equal(expected, reopened.Animation.Frame.Surface.Snapshot.Vertices);
         Assert.Equal(session.OutsideParents, reopened.Animation.OutsideParents);
-        session.RemoveOutsideParent(child.Id, bone, Token); Assert.True(session.UndoOutsideParent(Token));
+        outsideHistory.RemoveOutsideParent(child.Id, bone, Token); Assert.True(outsideHistory.Undo(Token));
         Assert.Equal(expected, session.Frame.Surface.Snapshot.Vertices);
     }
 

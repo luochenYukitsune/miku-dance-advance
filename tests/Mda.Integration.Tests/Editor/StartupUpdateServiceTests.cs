@@ -6,6 +6,7 @@
 
 using System.Collections.Concurrent;
 using System.Net;
+using System.Net.Http.Headers;
 using System.Text;
 using Mda.App.Updates;
 using Xunit;
@@ -71,10 +72,26 @@ public sealed class StartupUpdateServiceTests
     [Fact]
     public async Task NonCooperativeSourceTimesOutAndLateFailureDoesNotEscape()
     {
+        var clock = new ManualTimeProvider();
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var pending = new TaskCompletionSource<StartupUpdateRelease?>(TaskCreationOptions.RunContinuationsAsynchronously);
-        var service = new StartupUpdateService(new() { Endpoint = Feed, CheckTimeout = TimeSpan.FromMilliseconds(30) },
-            "0.1.8", () => new StubSource(_ => pending.Task), new MemorySkipStore());
-        var result = await service.CheckAsync(TestToken).WaitAsync(TimeSpan.FromSeconds(3), TestToken);
+        var service = new StartupUpdateService(
+            new() { Endpoint = Feed, CheckTimeout = TimeSpan.FromMilliseconds(30) },
+            "0.1.8",
+            () => new StubSource(_ =>
+            {
+                started.TrySetResult();
+                return pending.Task;
+            }),
+            new MemorySkipStore(),
+            clock);
+
+        var check = service.CheckAsync(TestToken);
+        await started.Task.WaitAsync(ManualTimeProvider.SafeWaitTimeout, TestToken);
+        await clock.WaitForActiveTimerCountAsync(2, TestToken).WaitAsync(ManualTimeProvider.SafeWaitTimeout, TestToken);
+        clock.Advance(TimeSpan.FromMilliseconds(30));
+
+        var result = await check.WaitAsync(ManualTimeProvider.SafeWaitTimeout, TestToken);
         Assert.Equal(StartupUpdateStatus.TimedOut, result.Status);
         pending.SetException(new HttpRequestException("late failure"));
     }
@@ -82,38 +99,58 @@ public sealed class StartupUpdateServiceTests
     [Fact]
     public async Task SourceBlockingBeforeReturningItsTaskCannotBlockStartup()
     {
+        var clock = new ManualTimeProvider();
         using var release = new ManualResetEventSlim();
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var returned = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var service = new StartupUpdateService(new() { Endpoint = Feed, CheckTimeout = TimeSpan.FromMilliseconds(30) },
-            "0.1.8", () => new StubSource(_ =>
+        var service = new StartupUpdateService(
+            new() { Endpoint = Feed, CheckTimeout = TimeSpan.FromMilliseconds(30) },
+            "0.1.8",
+            () => new StubSource(_ =>
             {
+                entered.TrySetResult();
                 release.Wait(TestToken);
                 returned.TrySetResult();
                 return Task.FromResult<StartupUpdateRelease?>(null);
-            }), new MemorySkipStore());
+            }),
+            new MemorySkipStore(),
+            clock);
         try
         {
             Assert.True(service.IsConfigured);
+            var check = service.CheckAsync(TestToken);
+            await entered.Task.WaitAsync(ManualTimeProvider.SafeWaitTimeout, TestToken);
+            await clock.WaitForActiveTimerCountAsync(2, TestToken).WaitAsync(ManualTimeProvider.SafeWaitTimeout, TestToken);
+            Assert.False(check.IsCompleted);
+
+            clock.Advance(TimeSpan.FromMilliseconds(30));
+
             Assert.Equal(StartupUpdateStatus.TimedOut,
-                (await service.CheckAsync(TestToken).WaitAsync(TimeSpan.FromSeconds(3), TestToken)).Status);
+                (await check.WaitAsync(ManualTimeProvider.SafeWaitTimeout, TestToken)).Status);
         }
         finally { release.Set(); }
-        await returned.Task.WaitAsync(TimeSpan.FromSeconds(3), TestToken);
+        await returned.Task.WaitAsync(ManualTimeProvider.SafeWaitTimeout, TestToken);
     }
 
     [Fact]
     public async Task ClosingStartupCancelsEvenWhenSourceIgnoresCancellation()
     {
+        var clock = new ManualTimeProvider();
         var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var pending = new TaskCompletionSource<StartupUpdateRelease?>(TaskCreationOptions.RunContinuationsAsynchronously);
         using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(TestToken);
-        var service = new StartupUpdateService(new() { Endpoint = Feed }, "0.1.8", () => new StubSource(_ =>
-        {
-            started.SetResult();
-            return pending.Task;
-        }), new MemorySkipStore());
+        var service = new StartupUpdateService(
+            new() { Endpoint = Feed },
+            "0.1.8",
+            () => new StubSource(_ =>
+            {
+                started.SetResult();
+                return pending.Task;
+            }),
+            new MemorySkipStore(),
+            clock);
         var check = service.CheckAsync(cancellation.Token);
-        await started.Task.WaitAsync(TimeSpan.FromSeconds(3), TestToken);
+        await started.Task.WaitAsync(ManualTimeProvider.SafeWaitTimeout, TestToken);
         cancellation.Cancel();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => check);
         pending.SetResult(new("0.1.9", "late"));
@@ -515,12 +552,24 @@ public sealed class StartupUpdateServiceTests
             </feed>
             """;
 
+        var clock = new ManualTimeProvider();
+        var primaryStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var primaryCanceled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var handler = new AsyncRoutingHandler(async (request, ct) =>
         {
             var url = request.RequestUri!.AbsoluteUri;
             if (url.Equals("https://github.com/luochenYukitsune/miku-dance-advance/releases.atom", StringComparison.OrdinalIgnoreCase))
             {
-                await Task.Delay(Timeout.InfiniteTimeSpan, ct);
+                primaryStarted.TrySetResult();
+                try
+                {
+                    await Task.Delay(Timeout.InfiniteTimeSpan, ct);
+                }
+                catch (OperationCanceledException)
+                {
+                    primaryCanceled.TrySetResult();
+                    throw;
+                }
                 return new HttpResponseMessage(HttpStatusCode.RequestTimeout);
             }
             if (url.Equals("https://gh-proxy.org/https://github.com/luochenYukitsune/miku-dance-advance/releases.atom", StringComparison.OrdinalIgnoreCase))
@@ -547,13 +596,21 @@ public sealed class StartupUpdateServiceTests
         var service = new StartupUpdateService(
             options,
             "0.5.1-Inside",
-            () => new GitHubReleaseUpdateMetadataSource(client, options, "x64"));
+            () => new GitHubReleaseUpdateMetadataSource(client, options, null, "x64", clock),
+            skipStore: null,
+            clock);
 
-        var sw = System.Diagnostics.Stopwatch.StartNew();
-        var result = await service.CheckAsync(TestToken).WaitAsync(TimeSpan.FromSeconds(3), TestToken);
-        sw.Stop();
+        var checkTask = service.CheckAsync(TestToken);
+        await primaryStarted.Task.WaitAsync(ManualTimeProvider.SafeWaitTimeout, TestToken);
+        await clock.WaitForTimerAsync(delay => delay == TimeSpan.FromMilliseconds(450), TestToken)
+            .WaitAsync(ManualTimeProvider.SafeWaitTimeout, TestToken);
+        Assert.False(checkTask.IsCompleted);
 
-        Assert.True(sw.Elapsed < TimeSpan.FromSeconds(2), $"Expected parallel Atom race to avoid waiting for hung primary, took {sw.Elapsed}.");
+        clock.Advance(TimeSpan.FromMilliseconds(450));
+        var result = await checkTask.WaitAsync(ManualTimeProvider.SafeWaitTimeout, TestToken);
+        await primaryCanceled.Task.WaitAsync(ManualTimeProvider.SafeWaitTimeout, TestToken);
+
+        Assert.True(clock.Elapsed < TimeSpan.FromSeconds(2), $"Expected parallel Atom race to avoid waiting for hung primary, took {clock.Elapsed}.");
         Assert.Equal(StartupUpdateStatus.Available, result.Status);
         Assert.Equal("0.6.0-Inside", result.Release?.Version);
     }
@@ -579,24 +636,31 @@ public sealed class StartupUpdateServiceTests
             </feed>
             """;
 
-        using var mirrorSentGate = new SemaphoreSlim(0, 2);
+        var clock = new ManualTimeProvider();
+        var primaryStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var staleMirrorStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var allowStaleMirror = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var emptyMirrorConsumed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var allowPrimary = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var handler = new AsyncRoutingHandler(async (request, ct) =>
         {
             var url = request.RequestUri!.AbsoluteUri;
             if (url.Equals("https://edgeone.gh-proxy.org/https://github.com/luochenYukitsune/miku-dance-advance/releases.atom", StringComparison.OrdinalIgnoreCase))
             {
-                mirrorSentGate.Release();
-                return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(emptyAtom, Encoding.UTF8, "application/atom+xml") };
+                var content = new StreamContent(new SignalingMemoryStream(Encoding.UTF8.GetBytes(emptyAtom), emptyMirrorConsumed));
+                content.Headers.ContentType = new MediaTypeHeaderValue("application/atom+xml") { CharSet = "utf-8" };
+                return new HttpResponseMessage(HttpStatusCode.OK) { Content = content };
             }
             if (url.Equals("https://gh-proxy.org/https://github.com/luochenYukitsune/miku-dance-advance/releases.atom", StringComparison.OrdinalIgnoreCase))
             {
-                mirrorSentGate.Release();
+                staleMirrorStarted.TrySetResult();
+                await allowStaleMirror.Task.WaitAsync(ct);
                 return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(AtomFor("v0.5.1-Inside"), Encoding.UTF8, "application/atom+xml") };
             }
             if (url.Equals("https://github.com/luochenYukitsune/miku-dance-advance/releases.atom", StringComparison.OrdinalIgnoreCase))
             {
-                await mirrorSentGate.WaitAsync(ct);
-                await Task.Delay(60, ct);
+                primaryStarted.TrySetResult();
+                await allowPrimary.Task.WaitAsync(ct);
                 return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(AtomFor("v0.6.0-Inside"), Encoding.UTF8, "application/atom+xml") };
             }
             if (url.Contains("/v0.5.1-Inside/", StringComparison.OrdinalIgnoreCase) && url.EndsWith("/SHA256SUMS.txt", StringComparison.OrdinalIgnoreCase))
@@ -629,9 +693,28 @@ public sealed class StartupUpdateServiceTests
         var service = new StartupUpdateService(
             options,
             "0.5.1-Inside",
-            () => new GitHubReleaseUpdateMetadataSource(client, options, "x64"));
+            () => new GitHubReleaseUpdateMetadataSource(client, options, null, "x64", clock),
+            skipStore: null,
+            clock);
 
-        var result = await service.CheckAsync(TestToken);
+        var checkTask = service.CheckAsync(TestToken);
+        await Task.WhenAll(primaryStarted.Task, staleMirrorStarted.Task, emptyMirrorConsumed.Task)
+            .WaitAsync(ManualTimeProvider.SafeWaitTimeout, TestToken);
+        await clock.WaitForTimerCountAsync(delay => delay == TimeSpan.FromSeconds(4), 2, TestToken)
+            .WaitAsync(ManualTimeProvider.SafeWaitTimeout, TestToken);
+        Assert.False(checkTask.IsCompleted);
+
+        allowStaleMirror.TrySetResult();
+        await clock.WaitForTimerAsync(delay => delay == TimeSpan.FromMilliseconds(450), TestToken)
+            .WaitAsync(ManualTimeProvider.SafeWaitTimeout, TestToken);
+        await clock.WaitForTimerCountAsync(delay => delay == TimeSpan.FromSeconds(4), 1, TestToken)
+            .WaitAsync(ManualTimeProvider.SafeWaitTimeout, TestToken);
+        Assert.False(checkTask.IsCompleted);
+
+        clock.Advance(TimeSpan.FromMilliseconds(60));
+        allowPrimary.TrySetResult();
+
+        var result = await checkTask.WaitAsync(ManualTimeProvider.SafeWaitTimeout, TestToken);
 
         Assert.Equal(StartupUpdateStatus.Available, result.Status);
         Assert.Equal("0.6.0-Inside", result.Release?.Version);
@@ -719,16 +802,18 @@ public sealed class StartupUpdateServiceTests
             </feed>
             """;
 
+        var clock = new ManualTimeProvider();
+        var allowPrimary = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var handler = new AsyncRoutingHandler(async (request, ct) =>
         {
             var url = request.RequestUri!.AbsoluteUri;
             if (url.Equals("https://github.com/luochenYukitsune/miku-dance-advance/releases.atom", StringComparison.OrdinalIgnoreCase))
-                return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(untrustedPrimaryAtomXml, Encoding.UTF8, "application/atom+xml") };
-            if (url.EndsWith("/releases.atom", StringComparison.OrdinalIgnoreCase))
             {
-                await Task.Delay(50, ct);
-                return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(validMirrorAtomXml, Encoding.UTF8, "application/atom+xml") };
+                await allowPrimary.Task.WaitAsync(ct);
+                return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(untrustedPrimaryAtomXml, Encoding.UTF8, "application/atom+xml") };
             }
+            if (url.EndsWith("/releases.atom", StringComparison.OrdinalIgnoreCase))
+                return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(validMirrorAtomXml, Encoding.UTF8, "application/atom+xml") };
             if (url.EndsWith("/SHA256SUMS.txt", StringComparison.OrdinalIgnoreCase))
                 return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent($"{hash} *MDA-0.6.0-Inside-win-x64-setup.exe\n", Encoding.UTF8, "text/plain") };
             if (request.Method == HttpMethod.Head && url.EndsWith("/MDA-0.6.0-Inside-win-x64-setup.exe", StringComparison.OrdinalIgnoreCase))
@@ -751,9 +836,17 @@ public sealed class StartupUpdateServiceTests
         var service = new StartupUpdateService(
             options,
             "0.5.1-Inside",
-            () => new GitHubReleaseUpdateMetadataSource(client, options, "x64"));
+            () => new GitHubReleaseUpdateMetadataSource(client, options, null, "x64", clock),
+            skipStore: null,
+            clock);
 
-        var result = await service.CheckAsync(TestToken);
+        var checkTask = service.CheckAsync(TestToken);
+        await clock.WaitForTimerAsync(delay => delay == TimeSpan.FromMilliseconds(450), TestToken)
+            .WaitAsync(ManualTimeProvider.SafeWaitTimeout, TestToken);
+        Assert.False(checkTask.IsCompleted);
+
+        allowPrimary.TrySetResult();
+        var result = await checkTask.WaitAsync(ManualTimeProvider.SafeWaitTimeout, TestToken);
 
         Assert.Equal(StartupUpdateStatus.InvalidMetadata, result.Status);
     }
@@ -768,5 +861,26 @@ public sealed class StartupUpdateServiceTests
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
             Task.FromResult(responder(request));
+    }
+
+    private sealed class SignalingMemoryStream(byte[] buffer, TaskCompletionSource onConsumed)
+        : MemoryStream(buffer, writable: false)
+    {
+        private bool disposed;
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing && !disposed)
+            {
+                disposed = true;
+                bool consumed = Position >= Length;
+                base.Dispose(true);
+                if (consumed)
+                    onConsumed.TrySetResult();
+                return;
+            }
+
+            base.Dispose(disposing);
+        }
     }
 }
