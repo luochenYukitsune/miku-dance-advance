@@ -28,6 +28,9 @@ FSR_API = Path("third_party/fsr-api/LICENSE.md")
 FSR_API_3P = Path("third_party/fsr-api/3rdpartynotice.md")
 XESS_API = Path("third_party/xess-api/LICENSE.txt")
 XESS_API_3P = Path("third_party/xess-api/third-party-programs.txt")
+SHARPGEN = Path("third_party/nuget-notices/UP-10/LICENSE.txt")
+VORTICE_WINDOWS = Path("third_party/nuget-notices/UP-13/LICENSE")
+VORTICE_MATH = Path("third_party/nuget-notices/UP-14/LICENSE")
 PMM = Path("third_party/nanoem-pmm/LICENSE.MIT")
 APP = "Yukiori.Application"
 BEPU = "Yukiori.Physics.Bepu"
@@ -51,7 +54,8 @@ def expected_files(parts):
     if "Physics.Bullet" in parts:
         links.extend([CREDITS, GIMPACT])
     if "Rendering.D3D12" in parts:
-        links.extend([SMAA, FSR1, FSR_API, FSR_API_3P, XESS_API, XESS_API_3P])
+        links.extend([SMAA, FSR1, FSR_API, FSR_API_3P, XESS_API, XESS_API_3P,
+                      SHARPGEN, VORTICE_WINDOWS, VORTICE_MATH])
     declaration = Path("THIRD_PARTY_NOTICES.md")
     files = {path: (REPO / path).read_bytes() for path in [declaration, *links]}
     for path in links:

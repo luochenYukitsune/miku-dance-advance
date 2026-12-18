@@ -37,7 +37,10 @@ from assets import (  # noqa: E402
     PMM_LICENSE,
     PMM_MPL,
     SABA,
+    SHARPGEN,
     SMAA,
+    VORTICE_MATH,
+    VORTICE_WINDOWS,
     XESS_API,
     XESS_API_3P,
 )
@@ -279,7 +282,10 @@ def verify_repo_source_and_dependency_integrity(repo_root: Path = REPO) -> dict[
             require(len(raw) == file_rec["bytes"], f"byte size mismatch: {file_rec['path']}")
             require(hashlib.sha256(raw).hexdigest() == file_rec["sha256"], f"sha256 mismatch: {file_rec['path']}")
             verified_nuget_files += 1
-    require(verified_nuget_files == 12, f"expected 12 archived NuGet notice files, found {verified_nuget_files}")
+    require(verified_nuget_files == 13, f"expected 13 archived NuGet notice files, found {verified_nuget_files}")
+    mdi_notice = (nuget_root / "UP-06/LICENSE.MaterialDesignIcons").read_text(encoding="utf-8")
+    for required_marker in ("Pictogrammers Free License", "Icons: Apache 2.0", "Code: MIT"):
+        require(required_marker in mdi_notice, f"UP-06 LICENSE.MaterialDesignIcons missing marker: {required_marker}")
     av_113 = (nuget_root / "UP-08/licence.md").read_text(encoding="utf-8")
     av_110 = (nuget_root / "UP-09/licence.md").read_text(encoding="utf-8")
     av_notice = (nuget_root / "UP-08/NOTICE.md").read_text(encoding="utf-8")
@@ -374,6 +380,9 @@ def build_expected_notices_for_parts(parts: tuple[str, ...]) -> dict[Path, bytes
             Path(FSR_API_3P),
             Path(XESS_API),
             Path(XESS_API_3P),
+            Path(SHARPGEN),
+            Path(VORTICE_WINDOWS),
+            Path(VORTICE_MATH),
         ])
     result = {path: (REPO / path).read_bytes() for path in [Path("THIRD_PARTY_NOTICES.md"), *links]}
     for part in parts:
@@ -390,7 +399,7 @@ class CorrespondingSourceAndDependencyIntegrityTests(unittest.TestCase):
     def test_repo_lockfiles_notices_runtimepack_ffmpeg_and_upscalers_are_intact(self):
         summary = verify_repo_source_and_dependency_integrity(REPO)
         self.assertEqual(summary["lockfiles"], 39)
-        self.assertEqual(summary["nugetUpstreamFiles"], 12)
+        self.assertEqual(summary["nugetUpstreamFiles"], 13)
         self.assertGreaterEqual(summary["thirdPartyLinks"], 20)
 
 
@@ -434,17 +443,26 @@ class SimulatedClosedSourceGameAuditTests(unittest.TestCase):
 
     def test_valid_closed_source_game_with_plugin_and_notices_passes(self):
         with TemporaryDirectory() as tmp:
-            game_dir = Path(tmp) / "StarlightClosedGame"
-            expected = self._stage_game_tree(game_dir)
-            result = audit_distribution_tree(
-                game_dir,
-                expected_notices=expected,
-                host_license_bytes=self.GAME_LICENSE,
-                required_plugins=("mda.hello",),
-                expected_assets={"Data/scene.pak": self.GAME_ASSET},
-            )
-            self.assertEqual(result["pluginsAudited"], ["mda.hello"])
-            self.assertEqual(result["noticesAudited"], len(expected))
+            base = Path(tmp)
+            for label, parts in (
+                ("cpu-bepu-plugin", self.CPU_BEPU_PLUGIN),
+                ("modern-bepu-plugin", (*self.CPU_BEPU_PLUGIN, "Rendering.D3D12")),
+            ):
+                with self.subTest(profile=label):
+                    game_dir = base / f"StarlightClosedGame-{label}"
+                    expected = self._stage_game_tree(game_dir, parts=parts)
+                    if "Rendering.D3D12" in parts:
+                        for rel in (SHARPGEN, VORTICE_WINDOWS, VORTICE_MATH):
+                            self.assertIn(Path(rel), expected)
+                    result = audit_distribution_tree(
+                        game_dir,
+                        expected_notices=expected,
+                        host_license_bytes=self.GAME_LICENSE,
+                        required_plugins=("mda.hello",),
+                        expected_assets={"Data/scene.pak": self.GAME_ASSET},
+                    )
+                    self.assertEqual(result["pluginsAudited"], ["mda.hello"])
+                    self.assertEqual(result["noticesAudited"], len(expected))
 
     def test_rejects_overwritten_proprietary_license_and_tampered_notices(self):
         with TemporaryDirectory() as tmp:

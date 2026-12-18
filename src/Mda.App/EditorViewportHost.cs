@@ -73,6 +73,7 @@ public sealed partial class EditorViewportHost : NativeControlHost, IDisposable
     private EditorModernPluginRenderState? pluginRenderState;
     private long appliedPluginRenderRevision = -1;
     private uint dragButton;
+    private bool interactiveScrubbing;
     private readonly ViewportContextGesture rightClick;
     internal event Action<Avalonia.Point>? ContextClick;
 
@@ -139,8 +140,8 @@ public sealed partial class EditorViewportHost : NativeControlHost, IDisposable
         {
             Dispatcher.UIThread.VerifyAccess();
             if (ReferenceEquals(project, value)) return;
-            CancelMainLightDrag();
-            CancelCameraGizmoDrag();
+            CancelMainLightDrag(resumePathTracing: false);
+            CancelCameraGizmoDrag(resumePathTracing: false);
             project = value; manualCameraPose = sampledCameraPose = freeEditorCameraPose = null;
             renderBinding = EditorRenderEngineBinding.Require(renderEngine, renderEngine.EmptyBinding);
             historyGeneration++; cameraCutKey++;
@@ -260,6 +261,7 @@ public sealed partial class EditorViewportHost : NativeControlHost, IDisposable
         if (!enabled && bones.HasPointerGesture && bones.EndDrag(finishClick: false) && childWindow != nint.Zero && GetCapture() == childWindow)
             ReleaseCapture();
         bones.IsEnabled = enabled;
+        if (!enabled) ResumePathTracingAfterInteractionIfNeeded();
     }
     public bool RotateLightHandle { get; set; }
     private EditorMainLightViewport? mainLightViewport;
@@ -299,7 +301,8 @@ public sealed partial class EditorViewportHost : NativeControlHost, IDisposable
     public void SetCameraPilotMode(bool pilot, bool initializeFreeViewOffset = true)
     {
         Dispatcher.UIThread.VerifyAccess();
-        if (dragButton != 0)
+        bool wasCameraDragging = dragButton != 0;
+        if (wasCameraDragging)
         {
             dragButton = 0;
             if (childWindow != nint.Zero && GetCapture() == childWindow) ReleaseCapture();
@@ -308,6 +311,7 @@ public sealed partial class EditorViewportHost : NativeControlHost, IDisposable
         if (isPilotingCamera == pilot)
         {
             if (cameraController is not null) cameraController.IsPiloting = pilot;
+            if (wasCameraDragging) ResumePathTracingAfterInteractionIfNeeded();
             return;
         }
         if (!pilot && (freeEditorCameraPose is null || initializeFreeViewOffset))
@@ -329,20 +333,34 @@ public sealed partial class EditorViewportHost : NativeControlHost, IDisposable
         RequestRender();
     }
 
-    private void CancelMainLightDrag()
+    private void ReleaseMainLightCapture()
     {
-        MainLightViewport?.Cancel();
         if (!mainLightCaptured) return;
         mainLightCaptured = false;
         if (childWindow != nint.Zero && GetCapture() == childWindow) ReleaseCapture();
     }
 
-    private void CancelCameraGizmoDrag()
+    private void CancelMainLightDrag(bool resumePathTracing = true)
     {
-        CameraController?.CancelDrag();
+        bool wasDragging = mainLightCaptured || MainLightViewport?.IsDragging == true;
+        MainLightViewport?.Cancel();
+        ReleaseMainLightCapture();
+        if (wasDragging && resumePathTracing) ResumePathTracingAfterInteractionIfNeeded();
+    }
+
+    private void ReleaseCameraGizmoCapture()
+    {
         if (!cameraGizmoCaptured) return;
         cameraGizmoCaptured = false;
         if (childWindow != nint.Zero && GetCapture() == childWindow) ReleaseCapture();
+    }
+
+    private void CancelCameraGizmoDrag(bool resumePathTracing = true)
+    {
+        bool wasDragging = cameraGizmoCaptured || CameraController?.IsDragging == true;
+        CameraController?.CancelDrag();
+        ReleaseCameraGizmoCapture();
+        if (wasDragging && resumePathTracing) ResumePathTracingAfterInteractionIfNeeded();
     }
     private bool isSuspended;
     private bool requireCurrentPoseInput;
@@ -360,7 +378,7 @@ public sealed partial class EditorViewportHost : NativeControlHost, IDisposable
         set
         {
             if (isSuspended == value) return;
-            if (value) CancelMainLightDrag();
+            if (value) CancelMainLightDrag(resumePathTracing: false);
             isSuspended = value;
             lock (workerGate)
             {
@@ -447,15 +465,33 @@ public sealed partial class EditorViewportHost : NativeControlHost, IDisposable
     internal void SetPlaybackActive(bool active)
     {
         Dispatcher.UIThread.VerifyAccess();
-        bool requestRender;
+        bool startPacedPlayback;
         lock (workerGate)
         {
             if (playbackActive == active) return;
             playbackActive = active;
             if (!active) InvalidateRecordingAheadLocked();
-            requestRender = !active || (PlaybackAdvance is not null && rendererReady && presentationPaced);
+            startPacedPlayback = active && PlaybackAdvance is not null && rendererReady && presentationPaced;
         }
-        if (requestRender) RequestRender();
+        if (startPacedPlayback)
+        {
+            RequestRender();
+        }
+        else if (!active)
+        {
+            // Stopping playback always requests a non-interactive frame so cancelled record-ahead
+            // work and downsampled/unconverged path tracing recover even without an in-flight frame
+            // or paced presentation.
+            RequestRender();
+        }
+    }
+
+    internal void SetInteractiveScrubbing(bool active)
+    {
+        Dispatcher.UIThread.VerifyAccess();
+        if (interactiveScrubbing == active) return;
+        interactiveScrubbing = active;
+        if (!active) ResumePathTracingAfterInteractionIfNeeded();
     }
 
     protected override IPlatformHandle CreateNativeControlCore(IPlatformHandle parent)

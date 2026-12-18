@@ -82,6 +82,12 @@ $noticeByPkg = @{}
 foreach ($row in $exportedNotices) {
     $noticeByPkg[($row.id.ToLowerInvariant() + '/' + $row.version)] = $row
 }
+$materialIcons = $noticeByPkg['material.icons/2.0.3']
+if ($null -eq $materialIcons -or $materialIcons.upstreamSupplementId -cne 'UP-06' -or
+    $materialIcons.upstreamLicenseFiles -ne 1 -or $materialIcons.upstreamNoticeFiles -ne 1 -or
+    $materialIcons.missingLicenseText) {
+    throw 'Material.Icons 2.0.3 dual-column upstream license + Pictogrammers MDI notice check failed.'
+}
 $avalonia113 = $noticeByPkg['avalonia/11.3.22']
 if ($null -eq $avalonia113 -or $avalonia113.upstreamSupplementId -cne 'UP-08' -or
     $avalonia113.upstreamLicenseFiles -ne 1 -or $avalonia113.upstreamNoticeFiles -ne 1 -or
@@ -114,7 +120,7 @@ foreach ($row in $exportedNotices) {
 
 $upstreamStage = Join-Path $payload 'licenses/NuGet-upstream'
 $upstreamSource = Join-Path $PSScriptRoot '../third_party/nuget-notices'
-foreach ($rel in 'UP-08/NOTICE.md', 'UP-08/licence.md', 'UP-09/licence.md') {
+foreach ($rel in 'UP-06/LICENSE.MaterialDesignIcons', 'UP-08/NOTICE.md', 'UP-08/licence.md', 'UP-09/licence.md') {
     $stagedFile = Join-Path $upstreamStage $rel
     $escaped = [regex]::Escape($rel)
     Remove-Item -LiteralPath $stagedFile
@@ -296,7 +302,39 @@ Assert-Rejected {
         -PublishedRoot $dotnetPublished -PayloadRoot (Join-Path $dotnetTestDir 'payload-unpinned') `
         -RepoRoot $repoRoot -RequirePinnedPatch
 } 'Formal release requires pinned \.NET runtimepack'
-Write-Output '.NET runtimepack isolation and 4 negative anti-contamination checks passed.'
+
+# Positive & Negative 5: Mda.App.csproj self-contained win-x64 pin and Assert-PublishedDotNetRuntimePin.
+[xml]$appCsproj = Get-Content -LiteralPath (Join-Path $repoRoot 'src/Mda.App/Mda.App.csproj') -Raw -Encoding UTF8
+$pinGroup = @($appCsproj.SelectNodes('/Project/PropertyGroup') | Where-Object {
+    $cond = $_.GetAttribute('Condition')
+    $cond.Contains("'`$(SelfContained)' == 'true'") -and $cond.Contains("'`$(RuntimeIdentifier)' == 'win-x64'")
+})
+$rfvNode = if ($pinGroup.Count -eq 1) { $pinGroup[0].SelectSingleNode('RuntimeFrameworkVersion') } else { $null }
+$tlrpNode = if ($pinGroup.Count -eq 1) { $pinGroup[0].SelectSingleNode('TargetLatestRuntimePatch') } else { $null }
+if ($pinGroup.Count -ne 1 -or
+    $null -eq $rfvNode -or $rfvNode.InnerText.Trim() -cne $pinnedVer -or
+    $null -eq $tlrpNode -or $tlrpNode.InnerText.Trim() -cne 'false') {
+    throw "src/Mda.App/Mda.App.csproj must pin RuntimeFrameworkVersion=$pinnedVer and TargetLatestRuntimePatch=false for self-contained win-x64."
+}
+$pinCheckGood = Join-Path $dotnetTestDir 'pin-check-good'
+$pinCheckDrift = Join-Path $dotnetTestDir 'pin-check-drift'
+New-Item -ItemType Directory -Force -Path $pinCheckGood, $pinCheckDrift | Out-Null
+[IO.File]::WriteAllText((Join-Path $pinCheckGood 'Mda.App.deps.json'),
+    (@{ libraries = @{ "runtimepack.Microsoft.NETCore.App.Runtime.win-x64/$pinnedVer" = @{ type = 'runtimepack' } } } | ConvertTo-Json -Depth 5),
+    [Text.UTF8Encoding]::new($false))
+[IO.File]::WriteAllText((Join-Path $pinCheckGood 'Mda.App.runtimeconfig.json'),
+    (@{ runtimeOptions = @{ includedFrameworks = @(@{ name = 'Microsoft.NETCore.App'; version = $pinnedVer }) } } | ConvertTo-Json -Depth 5),
+    [Text.UTF8Encoding]::new($false))
+$pinResult = Assert-PublishedDotNetRuntimePin -PublishedDirectory $pinCheckGood -RepoRoot $repoRoot
+if ($pinResult.RuntimePackVersion -cne $pinnedVer) { throw 'Assert-PublishedDotNetRuntimePin returned unexpected version.' }
+[IO.File]::WriteAllText((Join-Path $pinCheckDrift 'Mda.App.deps.json'),
+    (@{ libraries = @{ 'runtimepack.Microsoft.NETCore.App.Runtime.win-x64/10.0.16' = @{ type = 'runtimepack' } } } | ConvertTo-Json -Depth 5),
+    [Text.UTF8Encoding]::new($false))
+[IO.File]::WriteAllText((Join-Path $pinCheckDrift 'Mda.App.runtimeconfig.json'),
+    (@{ runtimeOptions = @{ includedFrameworks = @(@{ name = 'Microsoft.NETCore.App'; version = '10.0.16' }) } } | ConvertTo-Json -Depth 5),
+    [Text.UTF8Encoding]::new($false))
+Assert-Rejected { Assert-PublishedDotNetRuntimePin -PublishedDirectory $pinCheckDrift -RepoRoot $repoRoot } 'Published \.NET runtimepack version mismatch'
+Write-Output '.NET runtimepack isolation, Mda.App.csproj pin alignment, and 5 negative anti-contamination checks passed.'
 
 # Exercise native build provenance validation (positive + 3 negative checks).
 $nativeTestDir = Join-Path $work 'native-provenance-test'
