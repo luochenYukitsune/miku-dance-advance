@@ -123,7 +123,7 @@ public sealed partial class EditorProjectWorkspace
             static p => D3D12ViewRendererHost.DetachBindingData(p.Value),
             StringComparer.Ordinal);
 
-    private void RestoreStyleGlobals(Dictionary<string, StyleMaterialBindingData>? values)
+    private void RestoreStyleGlobals(IReadOnlyDictionary<string, StyleMaterialBindingData>? values)
     {
         StyleGlobalParameters.Clear();
         if (values is null)
@@ -251,44 +251,14 @@ public sealed partial class EditorProjectWorkspace
         public void StartShaderPrewarm()
             => workspace.StartShaderPrewarm();
 
-        public object CaptureHistoryCheckpoint()
-            => workspace.redo.ToArray();
+        public WorkspaceHistoryCheckpoint CaptureHistoryCheckpoint()
+            => workspace.history.CaptureCheckpoint();
 
-        public void RecordPluginHistory(WorkspacePluginHistoryRecord record)
-        {
-            workspace.RecordHistory(new HistoryStep(
-                record.BeforeSession,
-                record.AfterSession,
-                record.SessionEdit,
-                record.BeforeMappings,
-                record.AfterMappings,
-                record.BeforeMetadata,
-                record.AfterMetadata,
-                PreservePoseDrafts: record.PreservePoseDrafts,
-                PreserveRenderBinding: record.PreserveRenderBinding,
-                GuessMaterialRolesChange: record.GuessMaterialRolesChange,
-                PoseDraftHistory: record.PoseDraftHistory,
-                BeforeStyleGlobals: record.BeforeStyleGlobals,
-                AfterStyleGlobals: record.AfterStyleGlobals,
-                BeforePostProcessStack: record.BeforePostProcessStack,
-                AfterPostProcessStack: record.AfterPostProcessStack,
-                BeforeSkyEnvironment: record.BeforeSkyEnvironment,
-                AfterSkyEnvironment: record.AfterSkyEnvironment,
-                UndoDescription: record.UndoDescription,
-                ExtraUndo: record.ExtraUndo,
-                ExtraRedo: record.ExtraRedo,
-                PostRefreshDraftHistory: record.PostRefreshDraftHistory));
-        }
+        public void RecordPluginHistory(PluginTransactionStep step)
+            => workspace.history.Record(step);
 
-        public void RollbackRecordedPluginHistory(object checkpoint)
-        {
-            var beforeRedoSnapshot = (HistoryStep[])checkpoint;
-            if (workspace.undo.Count > 0)
-                workspace.undo.Pop();
-            workspace.redo.Clear();
-            for (int i = beforeRedoSnapshot.Length - 1; i >= 0; i--)
-                workspace.redo.Push(beforeRedoSnapshot[i]);
-        }
+        public void RollbackRecordedPluginHistory(WorkspaceHistoryCheckpoint checkpoint)
+            => workspace.history.Rollback(checkpoint);
 
         public void MarkChanged(bool preservePoseDrafts, bool preserveRenderBinding, bool suppressSelectionEvent)
             => workspace.MarkChanged(preservePoseDrafts, preserveRenderBinding, suppressSelectionEvent);

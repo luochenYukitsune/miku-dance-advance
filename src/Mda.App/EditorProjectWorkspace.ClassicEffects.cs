@@ -30,7 +30,7 @@ public sealed partial class EditorProjectWorkspace
             throw new InvalidOperationException("The project changed while effect dependencies were being prepared. Reopen the assignment window.");
         var candidate = before.WithEffects(session, prepared);
         var mappings = SnapshotMappings();
-        RecordHistory(new(session, session, false, mappings, SnapshotMappings(), before, candidate, true));
+        history.Record(new WorkspaceStateStep(session, mappings, SnapshotMappings(), before, candidate, preservePoseDrafts: true));
         ProjectMetadata = candidate; MarkChanged(true);
     }
 }
