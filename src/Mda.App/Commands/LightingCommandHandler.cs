@@ -136,7 +136,7 @@ public sealed class LightingCommandHandler : IHostCommandDomainHandler
             color = HostCommandJson.ToArray(color),
             direction = HostCommandJson.ToArray(direction),
             registeredKeyframe = registerKeyframe,
-            frame = payload.Frame
+            frame = registerKeyframe ? payload.Frame : null
         }));
     }
 
@@ -168,7 +168,7 @@ public sealed class LightingCommandHandler : IHostCommandDomainHandler
             mode = pose.Mode,
             distance = pose.Distance,
             registeredKeyframe = registerKeyframe,
-            frame = payload.Frame
+            frame = registerKeyframe ? payload.Frame : null
         }));
     }
 
@@ -198,6 +198,10 @@ public sealed class LightingCommandHandler : IHostCommandDomainHandler
         float outerCone = payload.OuterConeRadians.HasValue
             ? HostCommandJson.RequireNonNegativeFiniteFloat(payload.OuterConeRadians, "outerConeRadians")
             : 0.7f;
+        if (innerCone > MathF.PI)
+            throw HostCommandJson.RejectInvalidPayload("Field 'innerConeRadians' cannot exceed PI radians.");
+        if (outerCone > MathF.PI)
+            throw HostCommandJson.RejectInvalidPayload("Field 'outerConeRadians' cannot exceed PI radians.");
         if (outerCone < innerCone)
             throw HostCommandJson.RejectInvalidPayload("Field 'outerConeRadians' must be greater than or equal to 'innerConeRadians'.");
 
@@ -266,7 +270,17 @@ public sealed class LightingCommandHandler : IHostCommandDomainHandler
         float? outerCone = payload.OuterConeRadians.HasValue
             ? HostCommandJson.RequireNonNegativeFiniteFloat(payload.OuterConeRadians, "outerConeRadians")
             : null;
+        if (innerCone.HasValue && innerCone.Value > MathF.PI)
+            throw HostCommandJson.RejectInvalidPayload("Field 'innerConeRadians' cannot exceed PI radians.");
+        if (outerCone.HasValue && outerCone.Value > MathF.PI)
+            throw HostCommandJson.RejectInvalidPayload("Field 'outerConeRadians' cannot exceed PI radians.");
+        if (innerCone.HasValue && outerCone.HasValue && outerCone.Value < innerCone.Value)
+            throw HostCommandJson.RejectInvalidPayload("Field 'outerConeRadians' must be greater than or equal to 'innerConeRadians'.");
+
         Guid? groupId = HostCommandJson.OptionalGuid(payload.GroupId, "groupId");
+        bool clearGroup = payload.ClearGroup ?? false;
+        if (groupId.HasValue && clearGroup)
+            throw HostCommandJson.RejectInvalidPayload("Fields 'groupId' and 'clearGroup=true' cannot be combined.");
 
         if (payload.Name is null
             && !payload.Kind.HasValue
@@ -279,7 +293,8 @@ public sealed class LightingCommandHandler : IHostCommandDomainHandler
             && !outerCone.HasValue
             && !payload.Enabled.HasValue
             && !payload.CastShadows.HasValue
-            && !groupId.HasValue)
+            && !groupId.HasValue
+            && !clearGroup)
         {
             throw HostCommandJson.RejectInvalidPayload("At least one mutable light property must be provided.");
         }
@@ -312,7 +327,7 @@ public sealed class LightingCommandHandler : IHostCommandDomainHandler
                     OuterConeRadians = mergedOuter,
                     Enabled = payload.Enabled ?? current.Enabled,
                     CastShadows = payload.CastShadows ?? current.CastShadows,
-                    GroupId = groupId ?? current.GroupId
+                    GroupId = clearGroup ? null : (groupId ?? current.GroupId)
                 };
 
                 tx.UpdateNativeLight(merged);
@@ -477,6 +492,7 @@ public sealed class LightingCommandHandler : IHostCommandDomainHandler
         public bool? Enabled { get; init; }
         public bool? CastShadows { get; init; }
         public Guid? GroupId { get; init; }
+        public bool? ClearGroup { get; init; }
     }
 
     private sealed record LightIdPayload

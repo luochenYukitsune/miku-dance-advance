@@ -792,6 +792,114 @@ public sealed class UnifiedCommandCoordinatorTests
         Assert.Equal(0, ledger.CompletedCount);
     }
 
+    [Fact]
+    public void CommandRejectedException_NullError_ThrowsArgumentNullException()
+    {
+        Assert.Throws<ArgumentNullException>(() => new CommandRejectedException(null!));
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("existing-detail")]
+    public async Task TargetCommandRejectedException_WhenRollbackThrows_AppendsRollbackErrorToDetails(string? initialDetails)
+    {
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        var target = new DelegateTarget(
+            executeAsync: (_, _) => throw new CommandRejectedException(
+                new CommandError(CommandErrorCode.InvalidPayload, "Rejected payload.", initialDetails)),
+            rollbackAsync: (_, _, _) => throw new InvalidOperationException("undo stack broken"));
+
+        var revisions = new ProjectRevisionState("doc-rb-err", 4);
+        var ledger = new CommandIdempotencyLedger();
+        var stream = new CommandEventStream();
+        using var coordinator = new UnifiedCommandCoordinator(target, revisions, ledger, stream);
+
+        CommandResultEnvelope result = await coordinator.SubmitAsync(new CommandEnvelope(
+            CommandProtocolVersion.V1,
+            $"cmd-reject-rb-{(initialDetails is null ? "null" : "nonnull")}",
+            "host.reject",
+            "caller-1",
+            CommandScopeSet.Of("scene.write"),
+            documentId: "doc-rb-err",
+            expectedRevision: 4,
+            payloadJson: "{}"), ct);
+
+        Assert.False(result.Succeeded);
+        Assert.NotNull(result.Error);
+        Assert.Equal(CommandErrorCode.InvalidPayload, result.Error.Code);
+        Assert.Equal("Rejected payload.", result.Error.Message);
+        Assert.NotNull(result.Error.Details);
+        Assert.Contains("rollback error", result.Error.Details, StringComparison.Ordinal);
+        Assert.Contains("undo stack broken", result.Error.Details, StringComparison.Ordinal);
+        if (initialDetails is not null)
+            Assert.Contains(initialDetails, result.Error.Details, StringComparison.Ordinal);
+        Assert.Equal(new ProjectRevision("doc-rb-err", 4), revisions.Current);
+        Assert.Equal(0, stream.LatestSequence);
+        Assert.Equal(0, ledger.InFlightCount);
+        Assert.Equal(0, ledger.CompletedCount);
+    }
+
+    [Fact]
+    public async Task TargetCommandRejectedException_WakesSingleFlightJoinerAndAllowsSubsequentRetry()
+    {
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        int attempt = 0;
+
+        var target = new DelegateTarget(
+            executeAsync: async (_, _) =>
+            {
+                int current = Interlocked.Increment(ref attempt);
+                if (current == 1)
+                {
+                    started.TrySetResult();
+                    await release.Task;
+                    throw new CommandRejectedException(new CommandError(CommandErrorCode.Unauthorized, "Scope missing."));
+                }
+
+                return new CommandTargetOutcome("{\"ok\":true}");
+            },
+            rollbackAsync: (_, _, _) => ValueTask.CompletedTask);
+
+        var revisions = new ProjectRevisionState("doc-sf-reject", 1);
+        var ledger = new CommandIdempotencyLedger();
+        var stream = new CommandEventStream();
+        using var coordinator = new UnifiedCommandCoordinator(target, revisions, ledger, stream);
+
+        var envelope = new CommandEnvelope(
+            CommandProtocolVersion.V1,
+            "cmd-sf-reject",
+            "host.op",
+            "caller-1",
+            CommandScopeSet.Of("scene.write"),
+            documentId: "doc-sf-reject",
+            payloadJson: "{}");
+
+        Task<CommandResultEnvelope> first = coordinator.SubmitAsync(envelope, ct);
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+        Task<CommandResultEnvelope> joiner = coordinator.SubmitAsync(envelope, ct);
+        release.TrySetResult();
+
+        CommandResultEnvelope[] results = await Task.WhenAll(first, joiner).WaitAsync(TimeSpan.FromSeconds(5), ct);
+        Assert.All(results, r =>
+        {
+            Assert.False(r.Succeeded);
+            Assert.Equal(CommandErrorCode.Unauthorized, r.Error!.Code);
+        });
+        Assert.Equal(1, Volatile.Read(ref attempt));
+        Assert.Equal(0, ledger.InFlightCount);
+        Assert.Equal(0, ledger.CompletedCount);
+        Assert.Equal(1, revisions.Revision);
+
+        // Because the rejected execution was abandoned (not cached as completed), retrying succeeds cleanly.
+        CommandResultEnvelope retry = await coordinator.SubmitAsync(envelope, ct);
+        Assert.True(retry.Succeeded, retry.Error?.ToString());
+        Assert.False(retry.ReplayedFromLedger);
+        Assert.Equal(2, revisions.Revision);
+        Assert.Equal(1, stream.LatestSequence);
+    }
+
     private static string BuildNestedArray(int depth)
     {
         var sb = new StringBuilder(depth * 2 + 1);

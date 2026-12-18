@@ -23,6 +23,34 @@ public interface IExportCommandRunner
 }
 
 /// <summary>
+/// Read-only workspace edit baseline sampled on the UI owner thread immediately before
+/// <see cref="IWorkspaceService.EditAsync"/> to determine whether the transaction committed
+/// a new undo step on the same document.
+/// </summary>
+public readonly record struct CommandHostEditBaseline(Guid DocumentId, int PluginEditRevision);
+
+/// <summary>
+/// Read-only document identity and history stack availability captured on the UI owner thread.
+/// </summary>
+public readonly record struct CommandHostHistoryState(Guid DocumentId, bool CanUndo, bool CanRedo);
+
+/// <summary>
+/// Result of an atomic UI-thread history replay step (<see cref="ICommandHostAdapter.UndoAsync"/>
+/// or <see cref="ICommandHostAdapter.RedoAsync"/>) together with the resulting history state.
+/// </summary>
+public readonly record struct CommandHostHistoryStepResult(bool Applied, Guid DocumentId, bool CanUndo, bool CanRedo);
+
+/// <summary>
+/// Result of an atomic single-step rollback conditioned on an unchanged document identity.
+/// </summary>
+public enum CommandHostRollbackStatus
+{
+    Applied = 0,
+    SkippedDocumentChanged = 1,
+    Failed = 2
+}
+
+/// <summary>
 /// Minimal host seam bridging <see cref="HostCommandDispatcher"/> and the 6 domain handlers
 /// to the editor workspace, scoped plugin workspace services, history actions, and export runner.
 /// </summary>
@@ -34,9 +62,15 @@ public interface ICommandHostAdapter
 
     IWorkspaceService CreateScopedWorkspaceService(string callerId, IReadOnlySet<string> capabilities);
 
-    Task<bool> UndoAsync(CancellationToken cancellationToken);
-    Task<bool> RedoAsync(CancellationToken cancellationToken);
-    Task<Guid> NewProjectAsync(CancellationToken cancellationToken);
+    Task<CommandHostEditBaseline> CaptureEditBaselineAsync(CancellationToken cancellationToken);
+    Task<CommandHostHistoryState> CaptureHistoryStateAsync(CancellationToken cancellationToken);
+
+    Task<CommandHostHistoryStepResult> UndoAsync(CancellationToken cancellationToken);
+    Task<CommandHostHistoryStepResult> RedoAsync(CancellationToken cancellationToken);
+    Task<CommandHostHistoryState> NewProjectAsync(CancellationToken cancellationToken);
+
+    Task<CommandHostRollbackStatus> TryRollbackUndoOneStepAsync(Guid expectedDocumentId, CancellationToken cancellationToken);
+    Task<CommandHostRollbackStatus> TryRollbackRedoOneStepAsync(Guid expectedDocumentId, CancellationToken cancellationToken);
 
     Task<ExportResult> RunExportAsync(
         OutputSettingsDraft draft,

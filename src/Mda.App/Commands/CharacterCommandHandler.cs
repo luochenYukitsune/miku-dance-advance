@@ -236,14 +236,15 @@ public sealed class CharacterCommandHandler : IHostCommandDomainHandler
             throw HostCommandJson.RejectInvalidPayload("Field 'role' must be a valid WorkspaceModelRole.");
         WorkspaceModelRole role = payload.Role.Value;
 
-        await execution.ExecuteWorkspaceEditAsync(
+        bool? effectiveIndoor = await execution.ExecuteWorkspaceEditAsync(
             context.Envelope.CallerId,
             CommandDomainScopes.CharacterWriteCapabilities,
             $"Command: {PurposeCommand}",
             tx =>
             {
+                bool? priorIndoor = tx.Snapshot.Scene.Models.FirstOrDefault(m => m.ObjectId == objectId)?.EnvironmentIndoor;
                 tx.SetModelPurpose(objectId, role, payload.EnvironmentIndoor);
-                return ValueTask.FromResult(true);
+                return ValueTask.FromResult(payload.EnvironmentIndoor ?? priorIndoor);
             },
             cancellationToken).ConfigureAwait(false);
 
@@ -251,7 +252,7 @@ public sealed class CharacterCommandHandler : IHostCommandDomainHandler
         {
             objectId,
             role,
-            environmentIndoor = payload.EnvironmentIndoor
+            environmentIndoor = effectiveIndoor
         }));
     }
 

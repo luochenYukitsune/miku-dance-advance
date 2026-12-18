@@ -44,6 +44,7 @@ public sealed class SceneCommandHandler : IHostCommandDomainHandler
             CommandDomainScopes.ReadOnlyCapabilities);
 
         WorkspaceSnapshot snapshot = await ws.GetSnapshotAsync(cancellationToken).ConfigureAwait(false);
+        CommandHostHistoryState history = await execution.Host.CaptureHistoryStateAsync(cancellationToken).ConfigureAwait(false);
         string resultJson = HostCommandJson.Serialize(new
         {
             documentId = snapshot.DocumentId,
@@ -53,8 +54,8 @@ public sealed class SceneCommandHandler : IHostCommandDomainHandler
             modelCount = snapshot.Scene.Models.Count,
             nativeLightCount = snapshot.Scene.NativeLights.Count,
             lightGroupCount = snapshot.Scene.LightGroups.Count,
-            canUndo = execution.Host.CanUndo,
-            canRedo = execution.Host.CanRedo,
+            canUndo = history.CanUndo,
+            canRedo = history.CanRedo,
             settings = new
             {
                 width = snapshot.Settings.Width,
@@ -77,6 +78,8 @@ public sealed class SceneCommandHandler : IHostCommandDomainHandler
                 selectedBoneIndices = snapshot.Selection.SelectedBoneIndices,
                 selectedMorphIndex = snapshot.Selection.SelectedMorphIndex,
                 selectedMaterialIndex = snapshot.Selection.SelectedMaterialIndex,
+                selectedLightIds = snapshot.Selection.SelectedLightIds,
+                selectedLightGroupIds = snapshot.Selection.SelectedLightGroupIds,
                 activeInspectorPage = snapshot.Selection.ActiveInspectorPage
             },
             playback = new
@@ -167,6 +170,8 @@ public sealed class SceneCommandHandler : IHostCommandDomainHandler
             fpsNumerator = updated.FpsNumerator,
             fpsDenominator = updated.FpsDenominator,
             physicsBackend = updated.PhysicsBackend,
+            sharedPhysicsWorld = updated.SharedPhysicsWorld,
+            coupledSoftBodies = updated.CoupledSoftBodies,
             gravity = HostCommandJson.ToArray(updated.Gravity),
             groundEnabled = updated.GroundEnabled,
             selfShadowEnabled = updated.SelfShadowEnabled,
@@ -186,6 +191,13 @@ public sealed class SceneCommandHandler : IHostCommandDomainHandler
         bool clearSelectedObject = payload.ClearSelectedObject ?? false;
         bool clearSelectedMorph = payload.ClearSelectedMorph ?? false;
         bool clearSelectedMaterial = payload.ClearSelectedMaterial ?? false;
+
+        if (selectedObjectId.HasValue && clearSelectedObject)
+            throw HostCommandJson.RejectInvalidPayload("Fields 'selectedObjectId' and 'clearSelectedObject=true' cannot be combined.");
+        if (payload.SelectedMorphIndex.HasValue && clearSelectedMorph)
+            throw HostCommandJson.RejectInvalidPayload("Fields 'selectedMorphIndex' and 'clearSelectedMorph=true' cannot be combined.");
+        if (payload.SelectedMaterialIndex.HasValue && clearSelectedMaterial)
+            throw HostCommandJson.RejectInvalidPayload("Fields 'selectedMaterialIndex' and 'clearSelectedMaterial=true' cannot be combined.");
 
         if (payload.SelectedBoneIndices is not null && payload.SelectedBoneIndices.Any(static i => i < 0))
             throw HostCommandJson.RejectInvalidPayload("Field 'selectedBoneIndices' cannot contain negative indices.");
@@ -255,23 +267,22 @@ public sealed class SceneCommandHandler : IHostCommandDomainHandler
         CancellationToken cancellationToken)
     {
         HostCommandJson.EnsureEmptyObject(context.CanonicalPayloadJson);
-        Guid documentIdBefore = execution.Host.DocumentId;
-        bool applied = await execution.Host.UndoAsync(cancellationToken).ConfigureAwait(false);
-        if (applied)
-            execution.MarkCommittedRedoRollback(documentIdBefore);
+        CommandHostHistoryStepResult step = await execution.Host.UndoAsync(cancellationToken).ConfigureAwait(false);
+        if (step.Applied)
+            execution.MarkCommittedRedoRollback(step.DocumentId);
 
         string resultJson = HostCommandJson.Serialize(new
         {
-            applied,
-            canUndo = execution.Host.CanUndo,
-            canRedo = execution.Host.CanRedo
+            applied = step.Applied,
+            canUndo = step.CanUndo,
+            canRedo = step.CanRedo
         });
 
         return new CommandTargetOutcome(
             resultJson,
             MutationKind: RevisionMutationKind.Undo,
-            AdvancesRevision: applied,
-            EmitEvent: applied);
+            AdvancesRevision: step.Applied,
+            EmitEvent: step.Applied);
     }
 
     private static async ValueTask<CommandTargetOutcome> HandleRedoAsync(
@@ -280,23 +291,22 @@ public sealed class SceneCommandHandler : IHostCommandDomainHandler
         CancellationToken cancellationToken)
     {
         HostCommandJson.EnsureEmptyObject(context.CanonicalPayloadJson);
-        Guid documentIdBefore = execution.Host.DocumentId;
-        bool applied = await execution.Host.RedoAsync(cancellationToken).ConfigureAwait(false);
-        if (applied)
-            execution.MarkCommittedUndoStep(documentIdBefore);
+        CommandHostHistoryStepResult step = await execution.Host.RedoAsync(cancellationToken).ConfigureAwait(false);
+        if (step.Applied)
+            execution.MarkCommittedUndoStep(step.DocumentId);
 
         string resultJson = HostCommandJson.Serialize(new
         {
-            applied,
-            canUndo = execution.Host.CanUndo,
-            canRedo = execution.Host.CanRedo
+            applied = step.Applied,
+            canUndo = step.CanUndo,
+            canRedo = step.CanRedo
         });
 
         return new CommandTargetOutcome(
             resultJson,
             MutationKind: RevisionMutationKind.Redo,
-            AdvancesRevision: applied,
-            EmitEvent: applied);
+            AdvancesRevision: step.Applied,
+            EmitEvent: step.Applied);
     }
 
     private static async ValueTask<CommandTargetOutcome> HandleNewAsync(
@@ -305,14 +315,16 @@ public sealed class SceneCommandHandler : IHostCommandDomainHandler
         CancellationToken cancellationToken)
     {
         HostCommandJson.EnsureEmptyObject(context.CanonicalPayloadJson);
-        Guid newDocumentId = await execution.Host.NewProjectAsync(cancellationToken).ConfigureAwait(false);
-        string newDocIdString = newDocumentId.ToString("D");
+        // Reject already-cancelled callers before executing the irreversible document reset.
+        cancellationToken.ThrowIfCancellationRequested();
+        CommandHostHistoryState state = await execution.Host.NewProjectAsync(cancellationToken).ConfigureAwait(false);
+        string newDocIdString = state.DocumentId.ToString("D");
 
         string resultJson = HostCommandJson.Serialize(new
         {
-            documentId = newDocumentId,
-            canUndo = execution.Host.CanUndo,
-            canRedo = execution.Host.CanRedo
+            documentId = state.DocumentId,
+            canUndo = state.CanUndo,
+            canRedo = state.CanRedo
         });
 
         return new CommandTargetOutcome(

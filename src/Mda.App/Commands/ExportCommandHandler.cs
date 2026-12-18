@@ -133,7 +133,10 @@ public sealed class ExportCommandHandler : IHostCommandDomainHandler
         Vector4 backgroundColor;
         if (payload.BackgroundColor is not null)
         {
-            backgroundColor = HostCommandJson.RequireVector4(payload.BackgroundColor, "backgroundColor");
+            Vector4 color = HostCommandJson.RequireVector4(payload.BackgroundColor, "backgroundColor");
+            if (color.X is < 0f or > 1f || color.Y is < 0f or > 1f || color.Z is < 0f or > 1f || color.W is < 0f or > 1f)
+                throw HostCommandJson.RejectInvalidPayload("Field 'backgroundColor' components must be within [0, 1].");
+            backgroundColor = color;
         }
         else
         {
@@ -166,7 +169,7 @@ public sealed class ExportCommandHandler : IHostCommandDomainHandler
             draft.Validate();
             return draft;
         }
-        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or OverflowException)
+        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or NotSupportedException or OverflowException)
         {
             throw new CommandRejectedException(
                 new CommandError(CommandErrorCode.InvalidPayload, "Export settings failed validation.", ex.Message),

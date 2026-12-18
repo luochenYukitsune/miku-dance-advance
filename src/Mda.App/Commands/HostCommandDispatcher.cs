@@ -6,6 +6,7 @@
 
 using System.Collections.Frozen;
 using System.Numerics;
+using System.Runtime.ExceptionServices;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Yukiori.Application.Commands;
@@ -28,30 +29,32 @@ public sealed class HostCommandExecution
 {
     private readonly ICommandHostAdapter _host;
 
-    internal HostCommandExecution(string commandId, ICommandHostAdapter host, int? lastObservedPluginRevision)
+    internal HostCommandExecution(string commandId, ICommandHostAdapter host)
     {
         CommandId = commandId;
         _host = host;
-        ObservedPluginRevision = lastObservedPluginRevision;
     }
 
     public string CommandId { get; }
     public ICommandHostAdapter Host => _host;
     internal HostCommandRollbackKind RollbackKind { get; private set; }
     internal Guid DocumentIdAtCommit { get; private set; }
-    internal int? ObservedPluginRevision { get; private set; }
 
     public IWorkspaceService CreateScopedWorkspace(string callerId, IReadOnlySet<string> capabilities)
         => _host.CreateScopedWorkspaceService(callerId, capabilities);
 
     internal void MarkCommittedUndoStep(Guid documentIdAtCommit)
     {
+        if (RollbackKind != HostCommandRollbackKind.None)
+            throw new InvalidOperationException($"Command '{CommandId}' attempted to record multiple workspace rollback steps.");
         RollbackKind = HostCommandRollbackKind.UndoOneStep;
         DocumentIdAtCommit = documentIdAtCommit;
     }
 
     internal void MarkCommittedRedoRollback(Guid documentIdAtCommit)
     {
+        if (RollbackKind != HostCommandRollbackKind.None)
+            throw new InvalidOperationException($"Command '{CommandId}' attempted to record multiple workspace rollback steps.");
         RollbackKind = HostCommandRollbackKind.RedoOneStep;
         DocumentIdAtCommit = documentIdAtCommit;
     }
@@ -63,11 +66,11 @@ public sealed class HostCommandExecution
         Func<IWorkspaceTransaction, ValueTask<TResult>> action,
         CancellationToken cancellationToken)
     {
+        CommandHostEditBaseline baseline = await _host.CaptureEditBaselineAsync(cancellationToken).ConfigureAwait(false);
         IWorkspaceService service = _host.CreateScopedWorkspaceService(callerId, capabilities);
-        Guid documentIdBefore = _host.DocumentId;
         TResult captured = default!;
         bool actionCompleted = false;
-        CommandError? rejectedError = null;
+        ExceptionDispatchInfo? callbackException = null;
 
         WorkspaceEditResult editResult = await service.EditAsync(
             undoDescription,
@@ -78,27 +81,27 @@ public sealed class HostCommandExecution
                     captured = await action(tx).ConfigureAwait(false);
                     actionCompleted = true;
                 }
-                catch (CommandRejectedException rejected)
+                catch (Exception ex)
                 {
-                    rejectedError = rejected.Error;
+                    callbackException = ExceptionDispatchInfo.Capture(ex);
                     throw;
                 }
             },
             cancellationToken).ConfigureAwait(false);
 
-        if (rejectedError is not null)
-            throw new CommandRejectedException(rejectedError);
+        if (callbackException is not null)
+            callbackException.Throw();
 
         if (!editResult.Succeeded)
-            throw new InvalidOperationException(editResult.ErrorMessage ?? $"Workspace edit '{undoDescription}' failed.");
-
-        int previousRevision = ObservedPluginRevision ?? 0;
-        if (editResult.Revision > previousRevision)
         {
-            ObservedPluginRevision = editResult.Revision;
-            if (actionCompleted)
-                MarkCommittedUndoStep(documentIdBefore);
+            cancellationToken.ThrowIfCancellationRequested();
+            throw new InvalidOperationException(editResult.ErrorMessage ?? $"Workspace edit '{undoDescription}' failed.");
         }
+
+        // Only record UndoOneStep when this EditAsync actually advanced the live workspace edit revision
+        // relative to the pre-edit baseline captured on the same document.
+        if (actionCompleted && editResult.Revision > baseline.PluginEditRevision)
+            MarkCommittedUndoStep(baseline.DocumentId);
 
         return captured;
     }
@@ -305,7 +308,6 @@ public sealed class HostCommandDispatcher : ICommandExecutionTarget
     private readonly ICommandHostAdapter _host;
     private readonly FrozenDictionary<string, HostCommandRegistration> _registrations;
     private HostCommandExecution? _activeExecution;
-    private int? _lastObservedPluginRevision;
 
     public HostCommandDispatcher(ICommandHostAdapter host)
         : this(host, CreateDefaultHandlers())
@@ -321,12 +323,18 @@ public sealed class HostCommandDispatcher : ICommandExecutionTarget
         foreach (IHostCommandDomainHandler handler in domainHandlers)
         {
             ArgumentNullException.ThrowIfNull(handler);
-            foreach (HostCommandRegistration registration in handler.GetRegistrations())
+            IReadOnlyList<HostCommandRegistration> registrations = handler.GetRegistrations()
+                ?? throw new ArgumentException($"Domain handler '{handler.GetType().FullName}' returned null registrations.", nameof(domainHandlers));
+            foreach (HostCommandRegistration registration in registrations)
             {
+                if (registration is null)
+                    throw new ArgumentException($"Domain handler '{handler.GetType().FullName}' returned a null command registration.", nameof(domainHandlers));
                 if (string.IsNullOrWhiteSpace(registration.CommandName))
                     throw new ArgumentException("Registered command name must not be blank.", nameof(domainHandlers));
                 if (string.IsNullOrWhiteSpace(registration.RequiredScope))
                     throw new ArgumentException($"Command '{registration.CommandName}' must specify a required scope.", nameof(domainHandlers));
+                if (registration.ExecuteAsync is null)
+                    throw new ArgumentException($"Command '{registration.CommandName}' must specify an executor delegate.", nameof(domainHandlers));
                 if (!map.TryAdd(registration.CommandName, registration))
                     throw new ArgumentException($"Duplicate host command registration '{registration.CommandName}'.", nameof(domainHandlers));
             }
@@ -393,7 +401,7 @@ public sealed class HostCommandDispatcher : ICommandExecutionTarget
                 $"Caller '{context.Envelope.CallerId}' lacks required scope '{registration.RequiredScope}' for command '{registration.CommandName}'."));
         }
 
-        var execution = new HostCommandExecution(context.Envelope.CommandId, _host, _lastObservedPluginRevision);
+        var execution = new HostCommandExecution(context.Envelope.CommandId, _host);
         _activeExecution = execution;
 
         try
@@ -413,11 +421,6 @@ public sealed class HostCommandDispatcher : ICommandExecutionTarget
                 new CommandError(CommandErrorCode.InvalidPayload, "Command payload failed JSON schema validation.", ex.Message),
                 ex);
         }
-        finally
-        {
-            if (execution.ObservedPluginRevision.HasValue)
-                _lastObservedPluginRevision = execution.ObservedPluginRevision;
-        }
     }
 
     public async ValueTask RollbackAsync(
@@ -434,17 +437,22 @@ public sealed class HostCommandDispatcher : ICommandExecutionTarget
         if (active.RollbackKind == HostCommandRollbackKind.None)
             return;
 
-        // Roll back exactly 1 undo/redo step ONLY when this command committed it on the same DocumentId.
-        if (_host.DocumentId != active.DocumentIdAtCommit)
-            return;
+        // Atomically verify DocumentId and roll back exactly 1 undo/redo step on the UI owner thread.
+        CommandHostRollbackStatus status = active.RollbackKind switch
+        {
+            HostCommandRollbackKind.UndoOneStep => await _host.TryRollbackUndoOneStepAsync(
+                active.DocumentIdAtCommit,
+                CancellationToken.None).ConfigureAwait(false),
+            HostCommandRollbackKind.RedoOneStep => await _host.TryRollbackRedoOneStepAsync(
+                active.DocumentIdAtCommit,
+                CancellationToken.None).ConfigureAwait(false),
+            _ => CommandHostRollbackStatus.Applied
+        };
 
-        if (active.RollbackKind == HostCommandRollbackKind.UndoOneStep)
+        if (status == CommandHostRollbackStatus.Failed)
         {
-            await _host.UndoAsync(CancellationToken.None).ConfigureAwait(false);
-        }
-        else if (active.RollbackKind == HostCommandRollbackKind.RedoOneStep)
-        {
-            await _host.RedoAsync(CancellationToken.None).ConfigureAwait(false);
+            throw new InvalidOperationException(
+                $"Failed to roll back command '{active.CommandId}' via '{active.RollbackKind}' on document '{active.DocumentIdAtCommit:D}'.");
         }
     }
 }

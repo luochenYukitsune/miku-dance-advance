@@ -44,17 +44,74 @@ public sealed class EditorWorkspaceCommandHostAdapter : ICommandHostAdapter
         return _workspace.CreateScopedWorkspaceService(new PluginServiceScope(callerId, _hostInfo, capabilities));
     }
 
-    public Task<bool> UndoAsync(CancellationToken cancellationToken)
-        => _workspace.ExecuteOnUiOwnerAsync(() => Task.FromResult(_workspace.Undo()), cancellationToken);
+    public async Task<CommandHostEditBaseline> CaptureEditBaselineAsync(CancellationToken cancellationToken)
+    {
+        Guid documentId = default;
+        IWorkspaceService probe = _workspace.CreateScopedWorkspaceService(
+            new PluginServiceScope("mda.host.baseline-probe", _hostInfo, CommandDomainScopes.ReadOnlyCapabilities));
+        WorkspaceEditResult probeResult = await probe.EditAsync(
+            "Probe workspace edit revision",
+            _ =>
+            {
+                documentId = _workspace.DocumentId;
+                return ValueTask.CompletedTask;
+            },
+            cancellationToken).ConfigureAwait(false);
+        if (!probeResult.Succeeded)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            throw new InvalidOperationException(probeResult.ErrorMessage ?? "Failed to capture workspace edit baseline.");
+        }
 
-    public Task<bool> RedoAsync(CancellationToken cancellationToken)
-        => _workspace.ExecuteOnUiOwnerAsync(() => Task.FromResult(_workspace.Redo()), cancellationToken);
+        return new CommandHostEditBaseline(documentId, probeResult.Revision);
+    }
 
-    public Task<Guid> NewProjectAsync(CancellationToken cancellationToken)
+    public Task<CommandHostHistoryState> CaptureHistoryStateAsync(CancellationToken cancellationToken)
+        => _workspace.ExecuteOnUiOwnerAsync(
+            () => Task.FromResult(new CommandHostHistoryState(_workspace.DocumentId, _workspace.CanUndo, _workspace.CanRedo)),
+            cancellationToken);
+
+    public Task<CommandHostHistoryStepResult> UndoAsync(CancellationToken cancellationToken)
+        => _workspace.ExecuteOnUiOwnerAsync(() =>
+        {
+            Guid documentIdBefore = _workspace.DocumentId;
+            bool applied = _workspace.Undo();
+            return Task.FromResult(new CommandHostHistoryStepResult(applied, documentIdBefore, _workspace.CanUndo, _workspace.CanRedo));
+        }, cancellationToken);
+
+    public Task<CommandHostHistoryStepResult> RedoAsync(CancellationToken cancellationToken)
+        => _workspace.ExecuteOnUiOwnerAsync(() =>
+        {
+            Guid documentIdBefore = _workspace.DocumentId;
+            bool applied = _workspace.Redo();
+            return Task.FromResult(new CommandHostHistoryStepResult(applied, documentIdBefore, _workspace.CanUndo, _workspace.CanRedo));
+        }, cancellationToken);
+
+    public Task<CommandHostHistoryState> NewProjectAsync(CancellationToken cancellationToken)
         => _workspace.ExecuteOnUiOwnerAsync(() =>
         {
             _workspace.New();
-            return Task.FromResult(_workspace.DocumentId);
+            return Task.FromResult(new CommandHostHistoryState(_workspace.DocumentId, _workspace.CanUndo, _workspace.CanRedo));
+        }, cancellationToken);
+
+    public Task<CommandHostRollbackStatus> TryRollbackUndoOneStepAsync(Guid expectedDocumentId, CancellationToken cancellationToken)
+        => _workspace.ExecuteOnUiOwnerAsync(() =>
+        {
+            if (_workspace.DocumentId != expectedDocumentId)
+                return Task.FromResult(CommandHostRollbackStatus.SkippedDocumentChanged);
+            return Task.FromResult(_workspace.Undo()
+                ? CommandHostRollbackStatus.Applied
+                : CommandHostRollbackStatus.Failed);
+        }, cancellationToken);
+
+    public Task<CommandHostRollbackStatus> TryRollbackRedoOneStepAsync(Guid expectedDocumentId, CancellationToken cancellationToken)
+        => _workspace.ExecuteOnUiOwnerAsync(() =>
+        {
+            if (_workspace.DocumentId != expectedDocumentId)
+                return Task.FromResult(CommandHostRollbackStatus.SkippedDocumentChanged);
+            return Task.FromResult(_workspace.Redo()
+                ? CommandHostRollbackStatus.Applied
+                : CommandHostRollbackStatus.Failed);
         }, cancellationToken);
 
     public Task<ExportResult> RunExportAsync(

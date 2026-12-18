@@ -97,8 +97,10 @@ public sealed class MotionCommandHandler : IHostCommandDomainHandler
             context.Envelope.CallerId,
             CommandDomainScopes.MotionWriteCapabilities);
 
+        // Intentionally advances coordinator revision so listeners observe the new playback head
+        // without pushing a transient playhead move onto the document Undo stack.
         await ws.SeekAsync(frame, runPhysicsPreRoll, cancellationToken).ConfigureAwait(false);
-        WorkspaceSnapshot snapshot = await ws.GetSnapshotAsync(cancellationToken).ConfigureAwait(false);
+        WorkspaceSnapshot snapshot = await ws.GetSnapshotAsync(CancellationToken.None).ConfigureAwait(false);
 
         return new CommandTargetOutcome(HostCommandJson.Serialize(new
         {
@@ -302,24 +304,24 @@ public sealed class MotionCommandHandler : IHostCommandDomainHandler
         if (!payload.IkEnabled.HasValue && !payload.MorphsEnabled.HasValue && !payload.PhysicsEnabled.HasValue)
             throw HostCommandJson.RejectInvalidPayload("At least one of 'ikEnabled', 'morphsEnabled', or 'physicsEnabled' must be provided.");
 
-        ModelSnapshot? updatedModel = await execution.ExecuteWorkspaceEditAsync(
+        ModelSnapshot? priorModel = await execution.ExecuteWorkspaceEditAsync(
             context.Envelope.CallerId,
             CommandDomainScopes.MotionWriteCapabilities,
             $"Command: {FlagsSetCommand}",
             tx =>
             {
+                ModelSnapshot? current = tx.Snapshot.Scene.Models.FirstOrDefault(m => m.ObjectId == objectId);
                 tx.SetModelAnimationFlags(objectId, payload.IkEnabled, payload.MorphsEnabled, payload.PhysicsEnabled);
-                ModelSnapshot? model = tx.Snapshot.Scene.Models.FirstOrDefault(m => m.ObjectId == objectId);
-                return ValueTask.FromResult(model);
+                return ValueTask.FromResult(current);
             },
             cancellationToken).ConfigureAwait(false);
 
         return new CommandTargetOutcome(HostCommandJson.Serialize(new
         {
             objectId,
-            ikEnabled = updatedModel?.IkEnabled ?? payload.IkEnabled,
-            morphsEnabled = updatedModel?.MorphsEnabled ?? payload.MorphsEnabled,
-            physicsEnabled = updatedModel?.PhysicsEnabled ?? payload.PhysicsEnabled
+            ikEnabled = payload.IkEnabled ?? priorModel?.IkEnabled,
+            morphsEnabled = payload.MorphsEnabled ?? priorModel?.MorphsEnabled,
+            physicsEnabled = payload.PhysicsEnabled ?? priorModel?.PhysicsEnabled
         }));
     }
 

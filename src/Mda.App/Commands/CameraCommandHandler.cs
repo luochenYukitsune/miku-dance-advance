@@ -79,6 +79,8 @@ public sealed class CameraCommandHandler : IHostCommandDomainHandler
         Guid? parentObjectId = HostCommandJson.OptionalGuid(payload.ParentObjectId, "parentObjectId");
         if (payload.ParentBoneIndex.HasValue && payload.ParentBoneIndex.Value < 0)
             throw HostCommandJson.RejectInvalidPayload("Field 'parentBoneIndex' cannot be negative.");
+        if (payload.ParentBoneIndex.HasValue && !parentObjectId.HasValue)
+            throw HostCommandJson.RejectInvalidPayload("Field 'parentBoneIndex' requires 'parentObjectId'.");
 
         Vector2 viewOffset = payload.ViewOffset is null
             ? Vector2.Zero
@@ -114,9 +116,12 @@ public sealed class CameraCommandHandler : IHostCommandDomainHandler
             distance,
             fovDegrees,
             perspective,
+            parentObjectId,
+            parentBoneIndex = payload.ParentBoneIndex,
+            ignoreParentRotation = pose.IgnoreParentRotation,
             viewOffset = HostCommandJson.ToArray(viewOffset),
             registeredKeyframe = registerKeyframe,
-            frame = payload.Frame
+            frame = registerKeyframe ? payload.Frame : null
         }));
     }
 

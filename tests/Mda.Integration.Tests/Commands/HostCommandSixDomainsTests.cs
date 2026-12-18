@@ -68,6 +68,10 @@ public sealed class HostCommandSixDomainsTests : IDisposable
         Guid addedId = addDoc.RootElement.GetProperty("objectId").GetGuid();
         Assert.NotEqual(Guid.Empty, addedId);
         Assert.Equal("HeroUnit", addDoc.RootElement.GetProperty("name").GetString());
+        Assert.Equal(0f, addDoc.RootElement.GetProperty("rotation")[0].GetSingle(), 1e-5f);
+        Assert.Equal(halfSqrt2, addDoc.RootElement.GetProperty("rotation")[1].GetSingle(), 1e-5f);
+        Assert.Equal(0f, addDoc.RootElement.GetProperty("rotation")[2].GetSingle(), 1e-5f);
+        Assert.Equal(halfSqrt2, addDoc.RootElement.GetProperty("rotation")[3].GetSingle(), 1e-5f);
         Assert.Equal(2.5f, addDoc.RootElement.GetProperty("scale").GetSingle(), 1e-5f);
 
         CommandResultEnvelope listRes = await harness.SubmitAsync(
@@ -94,6 +98,10 @@ public sealed class HostCommandSixDomainsTests : IDisposable
         Assert.Equal(1.5f, m.GetProperty("position")[0].GetSingle(), 1e-5f);
         Assert.Equal(2.25f, m.GetProperty("position")[1].GetSingle(), 1e-5f);
         Assert.Equal(-3.5f, m.GetProperty("position")[2].GetSingle(), 1e-5f);
+        Assert.Equal(0f, m.GetProperty("rotation")[0].GetSingle(), 1e-5f);
+        Assert.Equal(halfSqrt2, m.GetProperty("rotation")[1].GetSingle(), 1e-5f);
+        Assert.Equal(0f, m.GetProperty("rotation")[2].GetSingle(), 1e-5f);
+        Assert.Equal(halfSqrt2, m.GetProperty("rotation")[3].GetSingle(), 1e-5f);
         Assert.Equal(2.5f, m.GetProperty("scale").GetSingle(), 1e-5f);
     }
 
@@ -183,6 +191,20 @@ public sealed class HostCommandSixDomainsTests : IDisposable
         ModelSnapshot model = Assert.Single((await harness.CaptureSnapshotAsync()).Scene.Models);
         Assert.Equal(WorkspaceModelRole.Environment, model.Role);
         Assert.True(model.EnvironmentIndoor);
+
+        // Omitting environmentIndoor preserves and reports the effective boolean value (not null).
+        CommandResultEnvelope roleOnlyRes = await harness.SubmitAsync(
+            "cmd-char-purpose-role-only",
+            CharacterCommandHandler.PurposeCommand,
+            JsonSerializer.Serialize(new
+            {
+                objectId = modelId,
+                role = "Prop"
+            }));
+        Assert.True(roleOnlyRes.Succeeded, roleOnlyRes.Error?.ToString());
+        using JsonDocument roleOnlyDoc = JsonDocument.Parse(roleOnlyRes.ResultJson!);
+        Assert.Equal("Prop", roleOnlyDoc.RootElement.GetProperty("role").GetString());
+        Assert.True(roleOnlyDoc.RootElement.GetProperty("environmentIndoor").GetBoolean());
     }
 
     [Fact]
@@ -360,10 +382,39 @@ public sealed class HostCommandSixDomainsTests : IDisposable
             }));
 
         Assert.True(res.Succeeded, res.Error?.ToString());
+        using (JsonDocument resDoc = JsonDocument.Parse(res.ResultJson!))
+        {
+            Assert.False(resDoc.RootElement.GetProperty("ikEnabled").GetBoolean());
+            Assert.False(resDoc.RootElement.GetProperty("morphsEnabled").GetBoolean());
+            Assert.False(resDoc.RootElement.GetProperty("physicsEnabled").GetBoolean());
+        }
+
         ModelSnapshot model = Assert.Single((await harness.CaptureSnapshotAsync()).Scene.Models);
         Assert.False(model.IkEnabled);
         Assert.False(model.MorphsEnabled);
         Assert.False(model.PhysicsEnabled);
+
+        // Partial single-flag update must return accurate merged values in ResultJson and workspace.
+        CommandResultEnvelope partialRes = await harness.SubmitAsync(
+            "cmd-flags-partial",
+            MotionCommandHandler.FlagsSetCommand,
+            JsonSerializer.Serialize(new
+            {
+                objectId = modelId,
+                physicsEnabled = true
+            }));
+        Assert.True(partialRes.Succeeded, partialRes.Error?.ToString());
+        using (JsonDocument partialDoc = JsonDocument.Parse(partialRes.ResultJson!))
+        {
+            Assert.False(partialDoc.RootElement.GetProperty("ikEnabled").GetBoolean());
+            Assert.False(partialDoc.RootElement.GetProperty("morphsEnabled").GetBoolean());
+            Assert.True(partialDoc.RootElement.GetProperty("physicsEnabled").GetBoolean());
+        }
+
+        ModelSnapshot partialModel = Assert.Single((await harness.CaptureSnapshotAsync()).Scene.Models);
+        Assert.False(partialModel.IkEnabled);
+        Assert.False(partialModel.MorphsEnabled);
+        Assert.True(partialModel.PhysicsEnabled);
     }
 
     [Fact]
@@ -391,6 +442,10 @@ public sealed class HostCommandSixDomainsTests : IDisposable
         using JsonDocument doc = JsonDocument.Parse(seekRes.ResultJson!);
         Assert.Equal(24d, doc.RootElement.GetProperty("currentFrame").GetDouble(), 1e-6);
         Assert.Equal(60u, doc.RootElement.GetProperty("durationFrames").GetUInt32());
+
+        WorkspaceSnapshot afterSeek = await harness.CaptureSnapshotAsync();
+        Assert.Equal(24d, afterSeek.Playback.CurrentFrame, 1e-6);
+        Assert.Equal(60u, afterSeek.Playback.DurationFrames);
     }
 
     // ==================== Domain 3: Camera ====================
@@ -538,6 +593,15 @@ public sealed class HostCommandSixDomainsTests : IDisposable
         using var harness = CreateHarness();
         _ = await harness.AddModelAsync(WriteRiggedPmx("light-native.pmx"));
 
+        CommandResultEnvelope grpRes = await harness.SubmitAsync(
+            "cmd-light-nat-grp",
+            LightingCommandHandler.GroupAddCommand,
+            JsonSerializer.Serialize(new { name = "SpotGroup" }));
+        Assert.True(grpRes.Succeeded, grpRes.Error?.ToString());
+        Guid groupId;
+        using (JsonDocument doc = JsonDocument.Parse(grpRes.ResultJson!))
+            groupId = doc.RootElement.GetProperty("groupId").GetGuid();
+
         CommandResultEnvelope addRes = await harness.SubmitAsync(
             "cmd-light-add",
             LightingCommandHandler.NativeAddCommand,
@@ -550,7 +614,8 @@ public sealed class HostCommandSixDomainsTests : IDisposable
                 intensity = 2.5f,
                 range = 16f,
                 innerConeRadians = 0.2f,
-                outerConeRadians = 0.6f
+                outerConeRadians = 0.6f,
+                groupId
             }));
         Assert.True(addRes.Succeeded, addRes.Error?.ToString());
 
@@ -566,7 +631,8 @@ public sealed class HostCommandSixDomainsTests : IDisposable
             {
                 lightId,
                 intensity = 4.25f,
-                enabled = false
+                enabled = false,
+                clearGroup = true
             }));
         Assert.True(updRes.Succeeded, updRes.Error?.ToString());
 
@@ -580,9 +646,19 @@ public sealed class HostCommandSixDomainsTests : IDisposable
                 .EnumerateArray()
                 .Single(e => e.GetProperty("lightId").GetGuid() == lightId);
             Assert.Equal("RimSpot", light.GetProperty("name").GetString());
+            Assert.Equal("Spot", light.GetProperty("kind").GetString());
+            Assert.Equal(3f, light.GetProperty("position")[0].GetSingle(), 1e-5f);
+            Assert.Equal(8f, light.GetProperty("position")[1].GetSingle(), 1e-5f);
+            Assert.Equal(-4f, light.GetProperty("position")[2].GetSingle(), 1e-5f);
+            Assert.Equal(1f, light.GetProperty("color")[0].GetSingle(), 1e-5f);
+            Assert.Equal(0.75f, light.GetProperty("color")[1].GetSingle(), 1e-5f);
+            Assert.Equal(0.5f, light.GetProperty("color")[2].GetSingle(), 1e-5f);
+            Assert.Equal(0.2f, light.GetProperty("innerConeRadians").GetSingle(), 1e-5f);
+            Assert.Equal(0.6f, light.GetProperty("outerConeRadians").GetSingle(), 1e-5f);
             Assert.Equal(4.25f, light.GetProperty("intensity").GetSingle(), 1e-5f);
             Assert.Equal(16f, light.GetProperty("range").GetSingle(), 1e-5f);
             Assert.False(light.GetProperty("enabled").GetBoolean());
+            Assert.False(light.TryGetProperty("groupId", out _));
         }
 
         CommandResultEnvelope rmRes = await harness.SubmitAsync(
@@ -674,6 +750,7 @@ public sealed class HostCommandSixDomainsTests : IDisposable
             }));
         Assert.True(selRes.Succeeded, selRes.Error?.ToString());
         long revBeforeSnap = selRes.Revision!.Value.Revision;
+        long seqBeforeSnap = harness.Coordinator.EventStream.LatestSequence;
 
         CommandResultEnvelope snapRes = await harness.SubmitAsync(
             "cmd-scene-snap",
@@ -682,6 +759,7 @@ public sealed class HostCommandSixDomainsTests : IDisposable
             scopes: CommandScopeSet.Of(CommandDomainScopes.SceneRead));
         Assert.True(snapRes.Succeeded, snapRes.Error?.ToString());
         Assert.Equal(revBeforeSnap, snapRes.Revision!.Value.Revision);
+        Assert.Equal(seqBeforeSnap, harness.Coordinator.EventStream.LatestSequence);
 
         using JsonDocument doc = JsonDocument.Parse(snapRes.ResultJson!);
         Assert.True(doc.RootElement.GetProperty("hasProject").GetBoolean());
@@ -690,13 +768,21 @@ public sealed class HostCommandSixDomainsTests : IDisposable
         Assert.Equal(1920, settings.GetProperty("width").GetInt32());
         Assert.Equal(1080, settings.GetProperty("height").GetInt32());
         Assert.Equal(60, settings.GetProperty("fpsNumerator").GetInt32());
+        Assert.Equal(1, settings.GetProperty("fpsDenominator").GetInt32());
         Assert.Equal(-9.8f, settings.GetProperty("gravity")[1].GetSingle(), 1e-4f);
         Assert.False(settings.GetProperty("outlineEnabled").GetBoolean());
+        Assert.Equal(0.1f, settings.GetProperty("backgroundColor")[0].GetSingle(), 1e-5f);
+        Assert.Equal(0.2f, settings.GetProperty("backgroundColor")[1].GetSingle(), 1e-5f);
+        Assert.Equal(0.3f, settings.GetProperty("backgroundColor")[2].GetSingle(), 1e-5f);
+        Assert.Equal(1.0f, settings.GetProperty("backgroundColor")[3].GetSingle(), 1e-5f);
 
         JsonElement sel = doc.RootElement.GetProperty("selection");
         Assert.Equal(modelId, sel.GetProperty("selectedObjectId").GetGuid());
         Assert.Equal("Motion", sel.GetProperty("activeInspectorPage").GetString());
-        Assert.Equal(2, sel.GetProperty("selectedBoneIndices").GetArrayLength());
+        int[] boneIndices = sel.GetProperty("selectedBoneIndices").EnumerateArray().Select(static e => e.GetInt32()).ToArray();
+        Assert.Equal([0, 1], boneIndices);
+        Assert.True(sel.TryGetProperty("selectedLightIds", out _));
+        Assert.True(sel.TryGetProperty("selectedLightGroupIds", out _));
     }
 
     [Fact]
@@ -779,6 +865,7 @@ public sealed class HostCommandSixDomainsTests : IDisposable
         long revBeforeExport = boneRes.Revision!.Value.Revision;
         long seqBeforeExport = harness.Coordinator.EventStream.LatestSequence;
 
+        WorkspaceSnapshot snapBeforeExport = await harness.CaptureSnapshotAsync();
         string pngPath = Path.Combine(_tempDir, "frame5.png");
         CommandResultEnvelope validateRes = await harness.SubmitAsync(
             "cmd-exp-validate",
@@ -790,11 +877,23 @@ public sealed class HostCommandSixDomainsTests : IDisposable
                 width = 640,
                 height = 360,
                 startFrame = 5u
-            }));
+            }),
+            scopes: CommandScopeSet.Of(CommandDomainScopes.ExportRun));
         Assert.True(validateRes.Succeeded, validateRes.Error?.ToString());
         Assert.Equal(0, stubRunner.CallCount);
         Assert.Equal(revBeforeExport, validateRes.Revision!.Value.Revision);
         Assert.Equal(seqBeforeExport, harness.Coordinator.EventStream.LatestSequence);
+        using (JsonDocument valDoc = JsonDocument.Parse(validateRes.ResultJson!))
+        {
+            Assert.True(valDoc.RootElement.GetProperty("valid").GetBoolean());
+            Assert.Equal("PngImage", valDoc.RootElement.GetProperty("mediaKind").GetString());
+            Assert.Equal(pngPath, valDoc.RootElement.GetProperty("destination").GetString());
+            Assert.Equal(640, valDoc.RootElement.GetProperty("width").GetInt32());
+            Assert.Equal(360, valDoc.RootElement.GetProperty("height").GetInt32());
+            Assert.Equal(5u, valDoc.RootElement.GetProperty("startFrame").GetUInt32());
+            Assert.Equal(5u, valDoc.RootElement.GetProperty("endFrame").GetUInt32());
+            Assert.Equal(1L, valDoc.RootElement.GetProperty("frameCount").GetInt64());
+        }
 
         string seqDir = Path.Combine(_tempDir, "seq-out");
         CommandResultEnvelope runRes = await harness.SubmitAsync(
@@ -810,7 +909,8 @@ public sealed class HostCommandSixDomainsTests : IDisposable
                 fpsDenominator = 1,
                 startFrame = 0u,
                 endFrame = 10u
-            }));
+            }),
+            scopes: CommandScopeSet.Of(CommandDomainScopes.ExportRun));
         Assert.True(runRes.Succeeded, runRes.Error?.ToString());
         Assert.Equal(1, stubRunner.CallCount);
         Assert.NotNull(stubRunner.LastDraft);
@@ -819,9 +919,14 @@ public sealed class HostCommandSixDomainsTests : IDisposable
         Assert.Equal(640, stubRunner.LastDraft.Request.Plan.Width);
         Assert.Equal(360, stubRunner.LastDraft.Request.Plan.Height);
 
-        // Export never mutates live workspace revision, while still publishing completion event.
+        // Export never mutates live workspace revision or session state, while still publishing completion event.
         Assert.Equal(revBeforeExport, runRes.Revision!.Value.Revision);
         Assert.Equal(seqBeforeExport + 1, harness.Coordinator.EventStream.LatestSequence);
+        WorkspaceSnapshot snapAfterExport = await harness.CaptureSnapshotAsync();
+        Assert.Equal(snapBeforeExport.DocumentId, snapAfterExport.DocumentId);
+        Assert.Equal(snapBeforeExport.Playback.CurrentFrame, snapAfterExport.Playback.CurrentFrame);
+        Assert.Equal(snapBeforeExport.Playback.DurationFrames, snapAfterExport.Playback.DurationFrames);
+        Assert.Equal(snapBeforeExport.Scene.Models.Count, snapAfterExport.Scene.Models.Count);
 
         using JsonDocument runDoc = JsonDocument.Parse(runRes.ResultJson!);
         Assert.Equal(11, runDoc.RootElement.GetProperty("completedFrames").GetInt64());
@@ -867,6 +972,94 @@ public sealed class HostCommandSixDomainsTests : IDisposable
         }
 
         Assert.Equal(0, stubRunner.CallCount);
+        Assert.Equal(revBefore, harness.Coordinator.RevisionState.Revision);
+        Assert.Equal(seqBefore, harness.Coordinator.EventStream.LatestSequence);
+    }
+
+    [Fact]
+    public async Task CleanWorkspace_ReadOnlyQueriesAndEmptyUndo_NeverDirtyWorkspaceOrAdvanceRevision()
+    {
+        using var harness = CreateHarness();
+        Assert.False(harness.Workspace.IsDirty);
+
+        CommandResultEnvelope snapRes = await harness.SubmitAsync(
+            "cmd-clean-snap", SceneCommandHandler.SnapshotCommand, "{}",
+            scopes: CommandScopeSet.Of(CommandDomainScopes.SceneRead));
+        Assert.True(snapRes.Succeeded, snapRes.Error?.ToString());
+
+        CommandResultEnvelope listRes = await harness.SubmitAsync(
+            "cmd-clean-list", CharacterCommandHandler.ListCommand, "{}",
+            scopes: CommandScopeSet.Of(CommandDomainScopes.CharacterRead));
+        Assert.True(listRes.Succeeded, listRes.Error?.ToString());
+
+        CommandResultEnvelope undoNoop = await harness.SubmitAsync(
+            "cmd-clean-undo-noop", SceneCommandHandler.UndoCommand, "{}");
+        Assert.True(undoNoop.Succeeded, undoNoop.Error?.ToString());
+        using (JsonDocument doc = JsonDocument.Parse(undoNoop.ResultJson!))
+            Assert.False(doc.RootElement.GetProperty("applied").GetBoolean());
+
+        Assert.False(harness.Workspace.IsDirty);
+        Assert.Equal(0, harness.Coordinator.RevisionState.Revision);
+        Assert.Equal(0, harness.Coordinator.EventStream.LatestSequence);
+    }
+
+    [Fact]
+    public async Task SixDomains_DomainSpecificNegativeValidationAndMissingEntity_ReturnExpectedErrorCodes()
+    {
+        using var harness = CreateHarness();
+        Guid modelId = await harness.AddModelAsync(WriteRiggedPmx("neg.pmx"));
+        long revBefore = harness.Coordinator.RevisionState.Revision;
+        long seqBefore = harness.Coordinator.EventStream.LatestSequence;
+
+        (string Id, string Command, string Payload, CommandErrorCode ExpectedCode)[] cases =
+        [
+            ("neg-cam-fov", CameraCommandHandler.SetCommand,
+                JsonSerializer.Serialize(new { lookAt = new[] { 0f, 10f, 0f }, angleRadians = new[] { 0f, 0f, 0f }, distance = -30f, fovDegrees = 180f }),
+                CommandErrorCode.InvalidPayload),
+            ("neg-cam-bone", CameraCommandHandler.SetCommand,
+                JsonSerializer.Serialize(new { lookAt = new[] { 0f, 10f, 0f }, angleRadians = new[] { 0f, 0f, 0f }, distance = -30f, fovDegrees = 30f, parentBoneIndex = 0 }),
+                CommandErrorCode.InvalidPayload),
+            ("neg-light-dir", LightingCommandHandler.MainSetCommand,
+                JsonSerializer.Serialize(new { color = new[] { 1f, 1f, 1f }, direction = new[] { 0f, 0f, 0f } }),
+                CommandErrorCode.InvalidPayload),
+            ("neg-shadow-mode", LightingCommandHandler.SelfShadowSetCommand,
+                JsonSerializer.Serialize(new { mode = (byte)3, distance = 0.01f }),
+                CommandErrorCode.InvalidPayload),
+            ("neg-cone-order-add", LightingCommandHandler.NativeAddCommand,
+                JsonSerializer.Serialize(new { name = "BadCone", kind = "Spot", position = new[] { 0f, 1f, 0f }, color = new[] { 1f, 1f, 1f }, innerConeRadians = 0.8f, outerConeRadians = 0.4f }),
+                CommandErrorCode.InvalidPayload),
+            ("neg-cone-bound-add", LightingCommandHandler.NativeAddCommand,
+                JsonSerializer.Serialize(new { name = "HugeCone", kind = "Spot", position = new[] { 0f, 1f, 0f }, color = new[] { 1f, 1f, 1f }, innerConeRadians = 0.2f, outerConeRadians = 4.0f }),
+                CommandErrorCode.InvalidPayload),
+            // Pre-validation rejects invalid cone order BEFORE looking up missing lightId.
+            ("neg-cone-order-upd-missing", LightingCommandHandler.NativeUpdateCommand,
+                JsonSerializer.Serialize(new { lightId = Guid.NewGuid(), innerConeRadians = 0.9f, outerConeRadians = 0.2f }),
+                CommandErrorCode.InvalidPayload),
+            ("neg-group-conflict", LightingCommandHandler.NativeUpdateCommand,
+                JsonSerializer.Serialize(new { lightId = Guid.NewGuid(), groupId = Guid.NewGuid(), clearGroup = true }),
+                CommandErrorCode.InvalidPayload),
+            ("neg-missing-light", LightingCommandHandler.NativeUpdateCommand,
+                JsonSerializer.Serialize(new { lightId = Guid.NewGuid(), intensity = 2.0f }),
+                CommandErrorCode.ExecutionFailed),
+            ("neg-flags-empty", MotionCommandHandler.FlagsSetCommand,
+                JsonSerializer.Serialize(new { objectId = modelId }),
+                CommandErrorCode.InvalidPayload),
+            ("neg-sel-conflict", SceneCommandHandler.SelectionSetCommand,
+                JsonSerializer.Serialize(new { selectedObjectId = modelId, clearSelectedObject = true }),
+                CommandErrorCode.InvalidPayload),
+            ("neg-exp-bgcolor", ExportCommandHandler.ValidateCommand,
+                JsonSerializer.Serialize(new { mediaKind = "PngImage", destination = Path.Combine(_tempDir, "bg.png"), startFrame = 0u, backgroundColor = new[] { 1.5f, 0f, 0f, 1f } }),
+                CommandErrorCode.InvalidPayload)
+        ];
+
+        foreach ((string id, string command, string payload, CommandErrorCode expectedCode) in cases)
+        {
+            CommandResultEnvelope res = await harness.SubmitAsync(id, command, payload);
+            Assert.False(res.Succeeded, $"Expected '{id}' to fail.");
+            Assert.NotNull(res.Error);
+            Assert.Equal(expectedCode, res.Error.Code);
+        }
+
         Assert.Equal(revBefore, harness.Coordinator.RevisionState.Revision);
         Assert.Equal(seqBefore, harness.Coordinator.EventStream.LatestSequence);
     }
