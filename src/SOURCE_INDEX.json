@@ -1,6 +1,6 @@
 ﻿{
     "schemaVersion":  1,
-    "generatedAtUtc":  "2026-12-18T01:58:09.7243944Z",
+    "generatedAtUtc":  "2026-12-18T02:43:15.7719119Z",
     "repositoryRoot":  ".",
     "productModules":  [
                            "MMD核心",
@@ -71,7 +71,7 @@
                      "sourceProjectCount":  20,
                      "testProjectCount":  11,
                      "toolProjectCount":  2,
-                     "supportingFileCount":  218
+                     "supportingFileCount":  219
                  },
     "projects":  [
                      {
@@ -25794,8 +25794,8 @@
                                                     "插件加载器"
                                                 ],
                       "kind":  "csharp",
-                      "bytes":  15938,
-                      "sha256":  "509069d972f149a40916a4d02f93a233dd45c23ec085496ed070c7a6eb4068d7",
+                      "bytes":  22801,
+                      "sha256":  "3508c37081d813ce7d8bd46f768da4d51302c284a7bde2ef05b073b506558617",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
@@ -27117,6 +27117,14 @@
                                 "sha256":  "84c7c812fa341b8185011970b5b7a6ec1fbe816f72473358f059aaebf5a354b7"
                             },
                             {
+                                "path":  "scripts/sdk/test_deployment_isolation.py",
+                                "project":  "Mda.App",
+                                "role":  "verification-only",
+                                "productModule":  "GUI",
+                                "bytes":  34558,
+                                "sha256":  "9228710e128bb132a0614977a5f3a907f5b4efb2fa9e8402c900bd6f8cc90f98"
+                            },
+                            {
                                 "path":  "scripts/stage-editor-crt.ps1",
                                 "project":  "Mda.App",
                                 "role":  "product-support",
@@ -27153,16 +27161,16 @@
                                 "project":  "Mda.App",
                                 "role":  "verification-only",
                                 "productModule":  "GUI",
-                                "bytes":  19437,
-                                "sha256":  "6d5027918a111b672c6fa15ddcd2ba6f3f2b8407d821b0f7fbca57f0f40f05c9"
+                                "bytes":  24730,
+                                "sha256":  "e55bdcab75a7281e0441617b85548d73ff101bbc5739a148789fc1367ccf97f0"
                             },
                             {
                                 "path":  "scripts/update-source-index.ps1",
                                 "project":  "Mda.App",
                                 "role":  "product-support",
                                 "productModule":  "GUI",
-                                "bytes":  22325,
-                                "sha256":  "3a421fca967ce94aad76d5b59efdce4ad8b9c1d466144873aa951fbdc5613f26"
+                                "bytes":  22378,
+                                "sha256":  "6428b86ddea1f570aef5313684133964c402af17e976ad4c5e6fb526ded82283"
                             },
                             {
                                 "path":  "scripts/upscaling-manifest.ps1",

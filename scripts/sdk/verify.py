@@ -21,7 +21,7 @@ SAMPLE = KIT / "sample"
 HELLO = "Mda.HelloPlugin"
 PROVENANCE = "sdk-provenance.json"
 SEMVER_RE = re.compile(r"^\d+\.\d+\.\d+(?:-[0-9A-Za-z][0-9A-Za-z.-]*)?\Z")
-DEPENDENCY_VERSION_RE = re.compile(r"^[0-9A-Za-z][0-9A-Za-z.+-]*\Z")
+DEPENDENCY_VERSION_RE = re.compile(r"^[0-9A-Za-z][0-9A-Za-z.-]*(?:\+[0-9A-Za-z.-]+)?\Z")
 SHA256_RE = re.compile(r"^[0-9a-f]{64}\Z")
 SELECTION_PROFILES = (
     ("bepu", "Bepu"),
@@ -107,7 +107,9 @@ def load_package_versions(kit=KIT, feed_packages=None):
                     f"invalid {PROVENANCE}: invalid dependency version for {pkg_id}")
         require(isinstance(pkg_file, str) and bool(pkg_file) and "/" not in pkg_file and "\\" not in pkg_file,
                 f"invalid {PROVENANCE}: invalid package file for {pkg_id}")
-        expected_file = f"{pkg_id}.{pkg_version}.nupkg"
+        # NuGet strips SemVer 2.0 +buildmetadata from .nupkg filenames and resolved lock/assets versions.
+        normalized_version = pkg_version.split("+", 1)[0] if pkg_kind == "dependency" else pkg_version
+        expected_file = f"{pkg_id}.{normalized_version}.nupkg"
         require(pkg_file.lower() == expected_file.lower(),
                 f"invalid {PROVENANCE}: file {pkg_file} does not match {pkg_id}/{pkg_version}")
         lowered_file = pkg_file.lower()
@@ -115,7 +117,7 @@ def load_package_versions(kit=KIT, feed_packages=None):
         seen_files.add(lowered_file)
         require(isinstance(pkg_sha256, str) and bool(SHA256_RE.match(pkg_sha256)),
                 f"invalid {PROVENANCE}: invalid sha256 for {pkg_id}")
-        versions[pkg_id] = pkg_version
+        versions[pkg_id] = normalized_version
         provenance_files[pkg_file] = pkg_sha256
     missing = sorted(expected_packages - versions.keys())
     require(not missing, f"missing package(s) in {PROVENANCE}: {', '.join(missing)}")

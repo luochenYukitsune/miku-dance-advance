@@ -4,8 +4,10 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+using System.Diagnostics;
 using System.IO.Compression;
 using System.Runtime.CompilerServices;
+using System.Runtime.Loader;
 using System.Text.Json;
 using Yukiori.Plugins.Contracts;
 using Xunit;
@@ -259,6 +261,150 @@ public sealed class PluginPackageInstallTests
 
         Assert.False(Directory.Exists(workspace.Installation));
         workspace.AssertNoStagingDirectories();
+    }
+
+    [Fact(Timeout = 15_000)]
+    public async Task Reparse_point_installation_directory_and_target_plugin_directory_are_rejected_without_elevation()
+    {
+        var workspace = new InstallWorkspace();
+        var archive = workspace.CreateFixtureArchive();
+        var externalTarget = Path.Combine(workspace.Root, "external-target");
+        Directory.CreateDirectory(externalTarget);
+        var sentinel = Path.Combine(externalTarget, "sentinel.txt");
+        File.WriteAllText(sentinel, "external-untouched");
+
+        // 1. Installation root itself is a non-elevated directory junction / symlink.
+        CreateNonElevatedDirectoryLink(workspace.Installation, externalTarget);
+        try
+        {
+            var rootResult = await PluginPackageInstaller.InstallAsync(archive, workspace.Installation,
+                TestContext.Current.CancellationToken);
+            Assert.False(rootResult.Succeeded);
+            Assert.Equal("external-untouched", File.ReadAllText(sentinel));
+            Assert.Single(Directory.EnumerateFileSystemEntries(externalTarget));
+            workspace.AssertNoStagingDirectories();
+        }
+        finally
+        {
+            RemoveDirectoryLink(workspace.Installation);
+        }
+
+        // 2. Target plugin folder inside installation root is a non-elevated directory junction / symlink.
+        Directory.CreateDirectory(workspace.Installation);
+        var targetLink = Path.Combine(workspace.Installation, "install-probe");
+        CreateNonElevatedDirectoryLink(targetLink, externalTarget);
+        try
+        {
+            var targetResult = await PluginPackageInstaller.InstallAsync(archive, workspace.Installation,
+                TestContext.Current.CancellationToken);
+            Assert.False(targetResult.Succeeded);
+            Assert.Equal("external-untouched", File.ReadAllText(sentinel));
+            Assert.Single(Directory.EnumerateFileSystemEntries(externalTarget));
+            workspace.AssertNoStagingDirectories();
+        }
+        finally
+        {
+            RemoveDirectoryLink(targetLink);
+        }
+    }
+
+    [Fact(Timeout = 15_000)]
+    public async Task Plugin_deployment_lifecycle_verifies_disabled_discovery_enable_disable_repeat_disable_and_failed_upgrade_rollback()
+    {
+        var workspace = new InstallWorkspace();
+        var source = Path.Combine(AppContext.BaseDirectory, "ExamplePlugin");
+        var archive = workspace.CreateArchive(source);
+
+        var installed = await PluginPackageInstaller.InstallAsync(archive, workspace.Installation,
+            TestContext.Current.CancellationToken);
+        Assert.True(installed.Succeeded, installed.Diagnostic);
+        var deployedAssembly = Path.Combine(installed.Directory!, "Mda.HelloPlugin.dll");
+        var originalBytes = File.ReadAllBytes(deployedAssembly);
+
+        await using (var manager = CreateManager())
+        {
+            Assert.True((await manager.RefreshAsync([workspace.Installation], TestContext.Current.CancellationToken)).Succeeded);
+            Assert.Equal(PluginState.Disabled, Assert.Single(manager.Plugins).State);
+            Assert.Empty(manager.Extensions.GetExtensions<IPluginCommand>("editor.commands"));
+
+            Assert.True((await manager.EnableAsync("mda.hello", TestContext.Current.CancellationToken)).Succeeded);
+            var command = Assert.Single(manager.Extensions.GetExtensions<IPluginCommand>("editor.commands"));
+            var loadContext = AssemblyLoadContext.GetLoadContext(command.Value.GetType().Assembly);
+            Assert.NotNull(loadContext);
+            Assert.True(loadContext.IsCollectible);
+            var unloading = false;
+            loadContext.Unloading += _ => unloading = true;
+
+            var execution = await command.Value.ExecuteAsync(
+                new PluginCommandContext("zh-CN", WorkspaceSelectionSummary.Empty, null),
+                TestContext.Current.CancellationToken);
+            Assert.Equal("hello", command.RegistrationId);
+            Assert.Contains("3", execution.Message, StringComparison.Ordinal);
+
+            Assert.True((await manager.DisableAsync("mda.hello", TestContext.Current.CancellationToken)).Succeeded);
+            Assert.True(unloading);
+            Assert.Empty(manager.Extensions.GetExtensions<IPluginCommand>("editor.commands"));
+
+            // Repeated disable stays safe and idempotent.
+            Assert.True((await manager.DisableAsync("mda.hello", TestContext.Current.CancellationToken)).Succeeded);
+            Assert.Equal(PluginState.Disabled, Assert.Single(manager.Plugins).State);
+        }
+
+        // Failed upgrade attempts (invalid schema or colliding plugin ID) must roll back staging and preserve deployed bytes.
+        var badSchemaUpgrade = workspace.CreateFixtureArchive(schemaVersion: 99);
+        Assert.False((await PluginPackageInstaller.InstallAsync(badSchemaUpgrade, workspace.Installation,
+            TestContext.Current.CancellationToken)).Succeeded);
+        Assert.False((await PluginPackageInstaller.InstallAsync(archive, workspace.Installation,
+            TestContext.Current.CancellationToken)).Succeeded);
+        Assert.Equal(originalBytes, File.ReadAllBytes(deployedAssembly));
+        workspace.AssertNoStagingDirectories();
+    }
+
+    private static void CreateNonElevatedDirectoryLink(string linkPath, string targetDirectory)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            using var process = Process.Start(new ProcessStartInfo
+            {
+                FileName = "cmd.exe",
+                Arguments = $"/c mklink /J \"{linkPath}\" \"{targetDirectory}\"",
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                UseShellExecute = false,
+                CreateNoWindow = true,
+            });
+            Assert.NotNull(process);
+            process.WaitForExit(15_000);
+            Assert.Equal(0, process.ExitCode);
+            Assert.True((File.GetAttributes(linkPath) & FileAttributes.ReparsePoint) != 0);
+        }
+        else
+        {
+            Directory.CreateSymbolicLink(linkPath, targetDirectory);
+        }
+    }
+
+    private static void RemoveDirectoryLink(string linkPath)
+    {
+        if (!Directory.Exists(linkPath))
+            return;
+        if (OperatingSystem.IsWindows())
+        {
+            using var process = Process.Start(new ProcessStartInfo
+            {
+                FileName = "cmd.exe",
+                Arguments = $"/c rmdir \"{linkPath}\"",
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                UseShellExecute = false,
+                CreateNoWindow = true,
+            });
+            process?.WaitForExit(15_000);
+        }
+        else
+        {
+            Directory.Delete(linkPath, recursive: false);
+        }
     }
 
     private static PluginManager CreateManager() => new(new(new Version(0, 1, 22), 3, "zh-CN"),
