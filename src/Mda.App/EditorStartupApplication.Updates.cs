@@ -19,10 +19,14 @@ internal sealed partial class EditorStartupApplication
     private bool explicitUpdateServiceSupplied;
 
     internal static void StartWithUpdates(Avalonia.Controls.ApplicationLifetimes.IClassicDesktopStyleApplicationLifetime desktop,
-        StartupUpdateService updates, IStartupUpdateUpgradeHandler? upgrade = null)
+        StartupUpdateService updates, IStartupUpdateUpgradeHandler? upgrade = null) =>
+        StartWithUpdates(new ClassicDesktopLifetimeAdapter(desktop), updates, configuration: null, upgrade);
+
+    internal static void StartWithUpdates(IEditorStartupLifetime desktop, StartupUpdateService updates,
+        EditorStartupConfiguration? configuration, IStartupUpdateUpgradeHandler? upgrade = null)
     {
         ArgumentNullException.ThrowIfNull(updates);
-        Current = new EditorStartupApplication(desktop)
+        Current = new EditorStartupApplication(desktop, configuration)
         {
             updateService = updates,
             upgradeHandler = upgrade,
@@ -133,6 +137,7 @@ internal sealed partial class EditorStartupApplication
                     .RankCandidatesAsync(defaultCandidates, availablePackage.Size, probeCts.Token);
             }
 
+            metrics.RecordFirstInteractive(EditorStartupInteractiveSource.StartupUpdateReview);
             var choice = await startup.ReviewUpdateAsync(release, activeHandler is not null, token);
             token.ThrowIfCancellationRequested();
             if (choice != EditorStartupUpdateDecision.Upgrade)
