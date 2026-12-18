@@ -11,9 +11,11 @@
       "spdx": "MIT",
       "copyrightHolder": "SKProCH",
       "repository": "https://github.com/SKProCH/Material.Icons",
-      "anchorType": "version-window-commit (commit unpinned in nuspec; repo migrated back from AvaloniaUtils/Material.Icons.Avalonia on 2022-09-26)",
+      "anchorType": "strong-name-and-timestamp-verified-commit (commit unpinned in nuspec; repo migrated back from AvaloniaUtils/Material.Icons.Avalonia on 2022-09-26)",
       "tag": null,
       "commit": "8236eeaf49c6260c1fd9c10ac65b4e527225dc12",
+      "strongNamePublicKeyToken": "34ed5903a64b4509",
+      "nugetPublishedUtc": "2023-06-01T21:34:48.037+00:00",
       "packages": [
         {
           "id": "Material.Icons.Avalonia",
@@ -30,19 +32,31 @@
           "gitBlobSha1": "da9f97e62c6ef6193cbd5cdd8b33ff4dbb9ccb79"
         }
       ],
-      "note": "Repo migrated from AvaloniaUtils/Material.Icons.Avalonia (archived at e3004a5b092ac687c39461daba6567ccb84d9fbf, byte-identical LICENSE) back to SKProCH/Material.Icons; .nuspec does not pin commit SHA; LICENSE invariant across full history with 0 NOTICE files.",
+      "note": "Repo migrated from AvaloniaUtils/Material.Icons.Avalonia (archived at e3004a5b092ac687c39461daba6567ccb84d9fbf, byte-identical LICENSE) back to SKProCH/Material.Icons; .nuspec does not pin commit SHA and upstream publishes no .snupkg/symbol-server PDB, but key.snk PublicKeyToken (34ed5903a64b4509), releaseNotes ('Support for Avalonia 11.0.0-rc1.1'), CodeView path, and commit-to-publish timestamp (21:32:45Z -> 21:34:48Z) match 8236eeaf; LICENSE invariant across full history with 0 NOTICE files.",
       "legacyRepository": "https://github.com/AvaloniaUtils/Material.Icons.Avalonia",
       "legacyCommit": "e3004a5b092ac687c39461daba6567ccb84d9fbf"
     },
     {
       "id": "UP-06",
       "component": "Material.Icons 2.0.3",
-      "spdx": "MIT",
-      "copyrightHolder": "SKProCH",
+      "spdx": "MIT (wrapper) AND Apache-2.0 (Pictogrammers Material Design Icons dataset)",
+      "copyrightHolder": "SKProCH (wrapper); Pictogrammers / Material Design Icons contributors (icon paths)",
       "repository": "https://github.com/SKProCH/Material.Icons",
-      "anchorType": "version-window-commit (commit unpinned in nuspec)",
+      "anchorType": "strong-name-and-payload-verified-commit (commit unpinned in nuspec)",
       "tag": null,
-      "commit": "8236eeaf49c6260c1fd9c10ac65b4e527225dc12",
+      "commit": "29bbaca9f1dce672c15d13fa63b5ecaa3051a944",
+      "strongNamePublicKeyToken": "34ed5903a64b4509",
+      "nugetPublishedUtc": "2023-05-14T00:52:12.263+00:00",
+      "iconDatasetProvenance": {
+        "upstream": "Pictogrammers Material Design Icons (https://github.com/Templarian/MaterialDesign-SVG)",
+        "fetchApi": "https://dev.materialdesignicons.com/api/package/38EF63D0-4744-11E4-B3CF-842B2B6CFE1B",
+        "snapshotUtc": "2023-05-14T00:50:17Z",
+        "boundedTags": ["v7.2.96", "v7.3.67"],
+        "uniqueIconCount": 7334,
+        "enumIdentifierCount": 13473,
+        "canonicalMapSha256": "62aa452c25d9c58f99c380ca103586e91495b1bef7f23f8bac5a8f55c4d28605",
+        "iconLicense": "Pictogrammers Free License (Icons: Apache-2.0, Fonts: Apache-2.0, Code: MIT)"
+      },
       "packages": [
         {
           "id": "Material.Icons",
@@ -57,9 +71,17 @@
           "bytes": 1064,
           "sha256": "b4ced122a34fcbb3ef1cfe3e81a9ad1e486f8fe96c836a63c87629a568ad07e9",
           "gitBlobSha1": "da9f97e62c6ef6193cbd5cdd8b33ff4dbb9ccb79"
+        },
+        {
+          "path": "UP-06/LICENSE.MaterialDesignIcons",
+          "repoPath": "Templarian/MaterialDesign-SVG@v7.2.96..v7.3.67:LICENSE",
+          "kind": "notice",
+          "bytes": 1012,
+          "sha256": "f3bc8715bad84b26396bb42d2abd11f919cf58163be158eab79ecbaabf84cdf2",
+          "gitBlobSha1": "0bc81147ab924149873d16c716c1d2d7146ad271"
         }
       ],
-      "note": ".nuspec does not pin commit SHA; commit sets <Version>2.0.3</Version>; LICENSE invariant across full history with 0 NOTICE files."
+      "note": ".nuspec does not pin commit SHA and upstream publishes no .snupkg/symbol-server PDB, but commit 29bbaca9 sets <Version>2.0.3</Version>, matches PackageReleaseNotes to the second ('Sun, 14 May 2023 00:50:17 GMT'), matches key.snk PublicKeyToken (34ed5903a64b4509), and matches all 7,334/7,334 unique SVG paths in Material.Icons.dll (canonical-map SHA-256 62aa452c...); embedded icon paths are bounded between Templarian/MaterialDesign-SVG v7.2.96 (7,296 icons, +38) and v7.3.67 (7,367 icons, 7,334/7,334 subset), governed by the verbatim Pictogrammers Free License (Icons: Apache-2.0) archived at UP-06/LICENSE.MaterialDesignIcons."
     },
     {
       "id": "UP-07",
@@ -67,9 +89,11 @@
       "spdx": "MIT",
       "copyrightHolder": "Nikita Tsukanov",
       "repository": "https://github.com/kekekeks/MicroCom",
-      "anchorType": "version-window-commit (commit unpinned in nuspec; 0 tags in repo)",
+      "anchorType": "strong-name-and-timestamp-verified-commit (commit unpinned in nuspec; 0 tags in repo)",
       "tag": null,
       "commit": "7e773759cfc1012a5d080d4129c4718a662884b0",
+      "strongNamePublicKeyToken": "b30be05a5f7688e9",
+      "nugetPublishedUtc": "2022-11-02T09:43:43.637+00:00",
       "packages": [
         {
           "id": "MicroCom.Runtime",
@@ -86,7 +110,7 @@
           "gitBlobSha1": "6bcf96f0b4029b873c3d9b55d4c1117bbd157e28"
         }
       ],
-      "note": ".nuspec does not pin commit SHA and repo has 0 tags; Directory.Build.props sets <Version>0.11.0</Version> at this commit; LICENSE invariant across full history with 0 NOTICE files."
+      "note": ".nuspec does not pin commit SHA, repo has 0 tags, and upstream publishes no .snupkg/symbol-server PDB; Directory.Build.props sets <Version>0.11.0</Version> and strong-name signing at 7e773759 (2022-11-02T09:38:44Z), matching both net5.0 and netstandard2.0 DLL sign.snk PublicKeyToken (b30be05a5f7688e9) and NuGet publish timestamp (09:43:43Z); LICENSE invariant across full history with 0 NOTICE files."
     },
     {
       "id": "UP-08",
