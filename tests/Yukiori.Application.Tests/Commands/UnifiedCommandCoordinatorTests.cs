@@ -736,6 +736,62 @@ public sealed class UnifiedCommandCoordinatorTests
         await Assert.ThrowsAsync<ObjectDisposedException>(() => idleCoordinator.SubmitAsync(cmd3, testCt));
     }
 
+    [Theory]
+    [InlineData(CommandErrorCode.CommandNotFound, "Unknown command 'foo.bar'.")]
+    [InlineData(CommandErrorCode.Unauthorized, "Caller lacks required scope 'scene.write'.")]
+    [InlineData(CommandErrorCode.InvalidPayload, "Payload contains unmapped field 'bogus'.")]
+    public async Task TargetCommandRejectedException_PreservesErrorCodeWithoutAdvancingRevisionOrEmittingEvent(
+        CommandErrorCode errorCode,
+        string errorMessage)
+    {
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        int rollbackCalls = 0;
+        Exception? observedFailure = null;
+
+        var target = new DelegateTarget(
+            executeAsync: (_, _) => throw new CommandRejectedException(new CommandError(errorCode, errorMessage, "target-detail")),
+            rollbackAsync: (_, failure, _) =>
+            {
+                rollbackCalls++;
+                observedFailure = failure;
+                return ValueTask.CompletedTask;
+            });
+
+        var revisions = new ProjectRevisionState("doc-reject", 3);
+        var ledger = new CommandIdempotencyLedger();
+        var stream = new CommandEventStream();
+        using var coordinator = new UnifiedCommandCoordinator(target, revisions, ledger, stream);
+
+        int publishedEvents = 0;
+        using IDisposable sub = stream.Subscribe(_ => publishedEvents++);
+
+        var envelope = new CommandEnvelope(
+            CommandProtocolVersion.V1,
+            $"cmd-reject-{errorCode}",
+            "host.reject",
+            "caller-1",
+            CommandScopeSet.Of("scene.write"),
+            documentId: "doc-reject",
+            expectedRevision: 3,
+            payloadJson: "{}");
+
+        CommandResultEnvelope result = await coordinator.SubmitAsync(envelope, ct);
+
+        Assert.False(result.Succeeded);
+        Assert.NotNull(result.Error);
+        Assert.Equal(errorCode, result.Error.Code);
+        Assert.Equal(errorMessage, result.Error.Message);
+        Assert.Equal("target-detail", result.Error.Details);
+        Assert.Equal(new ProjectRevision("doc-reject", 3), result.Revision);
+        Assert.Equal(new ProjectRevision("doc-reject", 3), revisions.Current);
+        Assert.Equal(0, publishedEvents);
+        Assert.Equal(0, stream.LatestSequence);
+        Assert.Equal(1, rollbackCalls);
+        Assert.IsType<CommandRejectedException>(observedFailure);
+        Assert.Equal(0, ledger.InFlightCount);
+        Assert.Equal(0, ledger.CompletedCount);
+    }
+
     private static string BuildNestedArray(int depth)
     {
         var sb = new StringBuilder(depth * 2 + 1);
