@@ -61,9 +61,28 @@ $beforePmm = Get-ShellOpenValue '.pmm' 2
 if ($beforePmm -ne $otherExe) { throw "安装前 PMM 未关联到测试程序：实际=$beforePmm，预期=$otherExe" }
 if ((Get-ShellOpenValue '.vpd' 2) -ne $otherExe) { throw '安装前 VPD 未关联到测试程序' }
 
-$argsList = @('/VERYSILENT', '/SP-', '/SUPPRESSMSGBOXES', '/NORESTART', '/LANG=chinesesimplified',
+$rejectLog = Join-Path $work 'setup-rejected.log'
+$rejectArgs = @('/VERYSILENT', '/SP-', '/SUPPRESSMSGBOXES', '/NORESTART', '/LANG=chinesesimplified',
     '/COMPONENTS=editor,d3d12', '/TASKS=associatepma,associatepmc,associatepmm', "/DIR=`"$app`"",
-    "/USERDATAROOT=`"$work\MDA Data`"", "/SAVEINF=`"$inf`"", "/LOG=`"$work\setup.log`"")
+    "/USERDATAROOT=`"$work\MDA Data`"", "/LOG=`"$rejectLog`"")
+$rejected = Start-Process -FilePath $Installer -ArgumentList $rejectArgs -WindowStyle Hidden -Wait -PassThru
+if ($rejected.ExitCode -ne 7) {
+    Get-Content -LiteralPath $rejectLog -Tail 40 -ErrorAction SilentlyContinue
+    throw "未传入 /ACCEPTTHIRDPARTYLICENSES=yes 时预期被门禁拒绝（退出码 7），实际退出码：$($rejected.ExitCode)"
+}
+if (-not (Test-Path -LiteralPath $rejectLog -PathType Leaf) -or
+    -not (Select-String -LiteralPath $rejectLog -SimpleMatch '/ACCEPTTHIRDPARTYLICENSES=yes' -Quiet)) {
+    throw '第三方专有运行库条款拒绝日志缺少 /ACCEPTTHIRDPARTYLICENSES=yes 提示。'
+}
+if (Test-Path -LiteralPath $app) {
+    $leaked = @(Get-ChildItem -LiteralPath $app -Recurse -Force -ErrorAction SilentlyContinue | Select-Object -First 5 -ExpandProperty FullName)
+    $detail = if ($leaked.Count -gt 0) { "（发现：$($leaked -join ', ')）" } else { '' }
+    throw "第三方专有运行库条款被拒绝后不应创建安装目录或写入任何文件：$app$detail"
+}
+
+$argsList = @('/VERYSILENT', '/SP-', '/SUPPRESSMSGBOXES', '/NORESTART', '/LANG=chinesesimplified',
+    '/COMPONENTS=editor,d3d12', '/ACCEPTTHIRDPARTYLICENSES=yes', '/TASKS=associatepma,associatepmc,associatepmm',
+    "/DIR=`"$app`"", "/USERDATAROOT=`"$work\MDA Data`"", "/SAVEINF=`"$inf`"", "/LOG=`"$work\setup.log`"")
 $install = Start-Process -FilePath $Installer -ArgumentList $argsList -WindowStyle Hidden -Wait -PassThru
 if ($install.ExitCode -ne 0) {
     Get-Content -LiteralPath "$work\setup.log" -Tail 40 -ErrorAction SilentlyContinue
