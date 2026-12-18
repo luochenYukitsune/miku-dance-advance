@@ -157,7 +157,7 @@ $dotnetRuntimeCollection = Export-DotNetRuntimeNotices `
     -PublishedRoot $published `
     -PayloadRoot $payload `
     -RepoRoot $repo `
-    -RequirePinnedPatch:$isFormalMode
+    -RequirePinnedPatch
 
 Assert-ClassicPayload $payload $includeClassic
 Assert-NuGetUpstreamNotices $payload $repo
