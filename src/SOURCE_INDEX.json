@@ -1,6 +1,6 @@
 ﻿{
     "schemaVersion":  1,
-    "generatedAtUtc":  "2026-12-18T01:58:09.7243944Z",
+    "generatedAtUtc":  "2026-12-18T02:51:50.6744541Z",
     "repositoryRoot":  ".",
     "productModules":  [
                            "MMD核心",
@@ -26354,8 +26354,8 @@
                                 "project":  "Mda.App",
                                 "role":  "product-support",
                                 "productModule":  "GUI",
-                                "bytes":  52699,
-                                "sha256":  "6947ab6e68819a7a14953e15d374548a54104988772476b3a97ab5c321eb2f88"
+                                "bytes":  57783,
+                                "sha256":  "af9e2c2c27ce625b0c819b3c288760cb7dea45adc9897241afac76f322e20e50"
                             },
                             {
                                 "path":  "installer/transfer.ps1",
@@ -27193,8 +27193,8 @@
                                 "project":  "Mda.App",
                                 "role":  "verification-only",
                                 "productModule":  "GUI",
-                                "bytes":  48259,
-                                "sha256":  "55b1d61b4cad355d7cf84ca7d52d52721e039bb207e73c2d8924979f73e6b4f6"
+                                "bytes":  50107,
+                                "sha256":  "58b39810183f8dc91d56742dc5ecc8df81fc1ca691fd223d2ba2469641bec987"
                             },
                             {
                                 "path":  "scripts/verify-editor-optional-runtimes.ps1",
