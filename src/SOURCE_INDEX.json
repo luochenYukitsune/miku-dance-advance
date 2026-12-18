@@ -1,6 +1,6 @@
 ﻿{
     "schemaVersion":  1,
-    "generatedAtUtc":  "2026-12-18T04:20:34.8349672Z",
+    "generatedAtUtc":  "2026-12-18T04:57:13.4718939Z",
     "repositoryRoot":  ".",
     "productModules":  [
                            "MMD核心",
@@ -14901,8 +14901,8 @@
                                                     "GUI"
                                                 ],
                       "kind":  "csharp",
-                      "bytes":  9694,
-                      "sha256":  "2def6ce92d21735abc74650d0795de817798bf4447acd9b2bf0e667866d0b24d",
+                      "bytes":  35321,
+                      "sha256":  "15be8c9f22914e7b0052c1b6d54a0605689acee3cc8f633dbe48d340bef21fa6",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
@@ -26370,8 +26370,8 @@
                                 "project":  "Mda.App",
                                 "role":  "product-support",
                                 "productModule":  "GUI",
-                                "bytes":  52699,
-                                "sha256":  "6947ab6e68819a7a14953e15d374548a54104988772476b3a97ab5c321eb2f88"
+                                "bytes":  57880,
+                                "sha256":  "3aed6e8de13d5cd98aa87d6eba5e23efe911205bb53682f005dbca15a3faa652"
                             },
                             {
                                 "path":  "installer/transfer.ps1",
@@ -27209,8 +27209,8 @@
                                 "project":  "Mda.App",
                                 "role":  "verification-only",
                                 "productModule":  "GUI",
-                                "bytes":  48259,
-                                "sha256":  "55b1d61b4cad355d7cf84ca7d52d52721e039bb207e73c2d8924979f73e6b4f6"
+                                "bytes":  50107,
+                                "sha256":  "58b39810183f8dc91d56742dc5ecc8df81fc1ca691fd223d2ba2469641bec987"
                             },
                             {
                                 "path":  "scripts/verify-editor-optional-runtimes.ps1",
