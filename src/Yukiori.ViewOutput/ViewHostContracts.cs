@@ -36,6 +36,25 @@ public sealed record ViewTemporalRenderDimensions(
     int RenderWidth,
     int RenderHeight);
 
+public sealed record ViewPathTracingStatistics(
+    bool Active,
+    bool ProgressiveAccumulation,
+    int AccumulatedFrames,
+    int MaxAccumulatedFrames,
+    int RequestedSamplesPerFrame,
+    int EffectiveSamplesPerFrame,
+    bool HistoryReset,
+    string HistoryResetReason)
+{
+    public bool CanContinueProgressiveAccumulation =>
+        PathTracingHistoryKey.CanContinueProgressiveAccumulation(
+            Active, ProgressiveAccumulation, AccumulatedFrames, MaxAccumulatedFrames, HistoryResetReason);
+
+    public bool CanUpgradeInteractiveSamples =>
+        PathTracingHistoryKey.CanUpgradeInteractiveSamples(
+            Active, RequestedSamplesPerFrame, EffectiveSamplesPerFrame, HistoryResetReason);
+}
+
 public sealed record ViewViewportFrameStatistics
 {
     public long FrameId { get; init; }
@@ -55,6 +74,7 @@ public sealed record ViewViewportFrameStatistics
     public int UpscalingInputWidth { get; init; }
     public int UpscalingInputHeight { get; init; }
     public ViewTemporalRenderDimensions? TemporalUpscaling { get; init; }
+    public ViewPathTracingStatistics? PathTracing { get; init; }
 }
 
 public sealed record ViewPresentationTiming(

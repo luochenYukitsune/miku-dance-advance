@@ -30,6 +30,8 @@ Classic is omitted by default. Select it independently for the base/upgrade inst
 -BaseClassicComponent/-UpgradeClassicComponent, and explicitly use -AcceptClassicLicense after
 reviewing its included terms. -VerifyClassicLicenseRejection checks the unacknowledged silent
 branch first; it does not prove the interactive checkbox branch.
+Silent d3d12 installs pass /ACCEPTTHIRDPARTYLICENSES=yes; use -VerifyThirdPartyLicenseRejection
+to check the unacknowledged silent third-party runtime terms branch first.
 Official references (no copied implementation):
 https://jrsoftware.org/ishelp/topic_setupcmdline.htm
 https://jrsoftware.org/ishelp/topic_setupexitcodes.htm
@@ -49,6 +51,7 @@ param(
     [switch]$UpgradeClassicComponent,
     [switch]$AcceptClassicLicense,
     [switch]$VerifyClassicLicenseRejection,
+    [switch]$VerifyThirdPartyLicenseRejection,
     [ValidateRange(10, 120)][int]$StartupTimeoutSeconds = 30,
     [ValidateRange(60, 3600)][int]$InstallerTimeoutSeconds = 900,
     [switch]$RemoveReinstalledApplication,
@@ -97,8 +100,11 @@ $taskReport = [ordered]@{
     upgradeProjectAssociations = [bool]$UpgradeProjectAssociations; projectAssociationsBefore = @()
     baseClassicComponent = [bool]$BaseClassicComponent; upgradeClassicComponent = [bool]$UpgradeClassicComponent
     acceptClassicLicense = [bool]$AcceptClassicLicense; verifyClassicLicenseRejection = [bool]$VerifyClassicLicenseRejection
+    verifyThirdPartyLicenseRejection = [bool]$VerifyThirdPartyLicenseRejection
     baseInstaller = $null; upgradeInstaller = $null; preferencesBefore = @(); preferencesAfter = @()
-    expectedStepOrder = @('preflight') + $(if ($VerifyClassicLicenseRejection) { @('classic-license-rejection') } else { @() }) +
+    expectedStepOrder = @('preflight') +
+        $(if ($VerifyThirdPartyLicenseRejection) { @('third-party-license-rejection') } else { @() }) +
+        $(if ($VerifyClassicLicenseRejection) { @('classic-license-rejection') } else { @() }) +
         @('fresh-install', 'version-upgrade', 'uninstall') + $(if ($SkipReinstall) { @() } else { @('reinstall') }) +
         $(if ($RemoveReinstalledApplication) { @('final-uninstall') } else { @() })
     steps = $taskSteps; appDataMarkerRemoved = $false; finalRegistrations = @()
@@ -472,12 +478,13 @@ function Invoke-Inno([string]$Executable, [string[]]$Arguments, [string]$LogName
         if (-not (Test-Path -LiteralPath $taskLog -PathType Leaf)) { throw "Inno did not create its requested log: $taskLog" }
     } finally { $taskProcess.Dispose() }
 }
-function Get-InstallArguments([bool]$DesktopIcon, [bool]$ClassicSelected, [bool]$LicenseAccepted, [bool]$ProjectAssociationsSelected = $false) {
+function Get-InstallArguments([bool]$DesktopIcon, [bool]$ClassicSelected, [bool]$LicenseAccepted, [bool]$ProjectAssociationsSelected = $false, [bool]$ThirdPartyLicensesAccepted = $true) {
     $taskTasks = if ($DesktopIcon) { 'desktopicon' } else { '!desktopicon' }
     if ($ProjectAssociationsSelected) { $taskTasks += ',associatepma,associatepmc' }
     $taskComponents = if ($ClassicSelected) { 'editor,d3d12,classic' } else { 'editor,d3d12' }
     @('/SP-', '/NOCLOSEAPPLICATIONS', '/NORESTARTAPPLICATIONS', ('/DIR="' + $taskInstall + '"'),
         ('/TASKS="' + $taskTasks + '"'), ('/COMPONENTS="' + $taskComponents + '"'))
+    if ($ThirdPartyLicensesAccepted) { '/ACCEPTTHIRDPARTYLICENSES=yes' }
     if ($ClassicSelected -and $LicenseAccepted) { '/ACCEPTCLASSICLICENSE=yes' }
 }
 function Invoke-Install([object]$Installer, [bool]$DesktopIcon, [bool]$ClassicSelected, [bool]$ProjectAssociationsSelected = $false) {
@@ -492,6 +499,21 @@ function Invoke-Install([object]$Installer, [bool]$DesktopIcon, [bool]$ClassicSe
             appLocalClrVerified = $false; visualVerified = $false }
     } else {
         $taskActiveStep.startup = Test-InstalledExeStartup
+    }
+    Assert-MarkersPreserved
+    $taskActiveStep.preferences = @(Assert-PreferencesPreserved)
+}
+function Test-ThirdPartyLicenseRejection([object]$Installer) {
+    if ((Get-FileIdentity $Installer.path).sha256 -ne $Installer.sha256) { throw 'Installer changed since preflight.' }
+    $taskLogName = $taskActiveStep.id + '-inno.log'
+    # PrepareToInstall rejects unacknowledged third-party runtime terms before file/registration changes.
+    Invoke-Inno $Installer.path @(Get-InstallArguments $false $false $false $false $false) $taskLogName 7
+    if (-not (Select-String -LiteralPath (Join-Path $taskOutput $taskLogName) -SimpleMatch '/ACCEPTTHIRDPARTYLICENSES=yes' -Quiet)) {
+        throw 'Installer failed without the expected third-party runtime license acknowledgement diagnostic.'
+    }
+    if (@(Get-MdaRegistrations).Count -ne 0 -or (Test-InstalledFilesRemain)) { throw 'Third-party license rejection changed installation files or registration.' }
+    foreach ($taskPath in $taskStartShortcut, $taskDesktopShortcut) {
+        if (Test-Path -LiteralPath $taskPath) { throw "Third-party license rejection created a shortcut: $taskPath" }
     }
     Assert-MarkersPreserved
     $taskActiveStep.preferences = @(Assert-PreferencesPreserved)
@@ -649,6 +671,9 @@ try {
         $taskStream = [IO.File]::Open($taskPath, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::Read)
         try { $taskStream.Write($taskBytes, 0, $taskBytes.Length) } finally { $taskStream.Dispose() }
         $taskMarkerIdentities += Get-FileIdentity $taskPath
+    }
+    if ($VerifyThirdPartyLicenseRejection) {
+        Invoke-LifecycleStep 'third-party-license-rejection' { Test-ThirdPartyLicenseRejection $taskReport.baseInstaller }
     }
     if ($VerifyClassicLicenseRejection) {
         $taskClassicInstaller = if ($UpgradeClassicComponent) { $taskReport.upgradeInstaller } else { $taskReport.baseInstaller }

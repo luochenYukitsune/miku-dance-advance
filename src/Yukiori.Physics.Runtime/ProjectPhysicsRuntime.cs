@@ -9,30 +9,28 @@ using Yukiori.Application;
 
 namespace Yukiori.Physics.Runtime;
 
-/// <summary>Composes the rigid and soft owners for a project's selected physics backend.</summary>
-public static class ProjectPhysicsRuntime
+/// <summary>Resolves validated project physics policy into neutral <see cref="CharacterPhysicsProvider"/>
+/// instances and solver backends, without depending on editor scene objects or project-provider adapters.</summary>
+public static partial class ProjectPhysicsRuntime
 {
-    /// <summary>Creates a provider whose backend calls each return a fresh owner. Pose initialization
-    /// is host policy and does not advance the authored animation clock.</summary>
-    public static IProjectPhysicsBackendProvider CreateProjectProvider(int poseInitializationSubsteps = 120)
-        => new ProjectSettingsBackendProvider(
-            (settings, _) => Resolve(settings).CreateRigid(), settings => Resolve(settings).CreateRigid(),
-            (settings, _) => Resolve(settings).CreateSoftBody(), poseInitializationSubsteps);
-
-    /// <summary>Creates a rigid owner from validated project settings, without initializing a world.</summary>
-    public static ICharacterPhysicsMutableBackend CreateRigid(ProjectPhysicsSettings settings)
+    /// <summary>Resolves validated project physics settings into a reusable neutral solver provider,
+    /// preserving v10+ <see cref="ProjectPhysicsBackend.BepuMmd"/> defaults and inherited legacy selections.</summary>
+    public static CharacterPhysicsProvider ResolveProvider(ProjectPhysicsSettings settings)
     {
         ArgumentNullException.ThrowIfNull(settings);
         settings.Validate();
-        return Resolve(settings).CreateRigid();
+        return Resolve(settings);
     }
+
+    /// <summary>Creates a rigid owner from validated project settings, without initializing a world.</summary>
+    public static ICharacterPhysicsMutableBackend CreateRigid(ProjectPhysicsSettings settings)
+        => ResolveProvider(settings).CreateRigid();
 
     /// <summary>Creates the requested owner. Without a saved project, HostDefault uses the new-project default.</summary>
     public static ICharacterPhysicsMutableBackend CreateRigid(ProjectPhysicsBackend backend,
         Vector3? gravity = null, float? groundY = 0, bool coupledSoftBodies = false)
         => Resolve(backend, gravity, groundY, coupledSoftBodies).CreateRigid();
 
-    // Both the project adapter and the direct settings overload validate before resolving policy.
     private static CharacterPhysicsProvider Resolve(ProjectPhysicsSettings settings)
         => Resolve(settings.EffectiveBackend, settings.Gravity, settings.GroundEnabled ? 0 : null,
             settings.CoupledSoftBodies);

@@ -37,7 +37,7 @@ public sealed partial class EditorProjectWorkspace
             candidate => preparedMetadata = PrepareObjectEditMetadata(candidate, token));
         if (removeIncompatibleMaterialMapping) MaterialBindings.Remove(plan.ObjectId);
         ProjectMetadata = preparedMetadata;
-        RecordHistory(new(session, session, true, before, SnapshotMappings(), beforeMetadata, preparedMetadata));
+        history.Record(new SessionStep(session, before, SnapshotMappings(), beforeMetadata, preparedMetadata));
         MarkChanged();
     }
 
@@ -48,7 +48,7 @@ public sealed partial class EditorProjectWorkspace
         if (plan.RecoverableCount == 0) return;
         var before = SnapshotMappings();
         session.ApplyOrphanRestoration(plan, confirmed: true, token);
-        RecordHistory(new(session, session, true, before, SnapshotMappings(), ProjectMetadata, ProjectMetadata));
+        history.Record(new SessionStep(session, before, SnapshotMappings(), ProjectMetadata, ProjectMetadata));
         MarkChanged();
     }
 }
