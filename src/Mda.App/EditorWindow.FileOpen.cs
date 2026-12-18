@@ -18,7 +18,7 @@ public partial class EditorWindow
             {
                 case EditorFileOpenKind.Project:
                     if (request.ProjectFormat != shell.Workspace.ProjectFormat)
-                        throw new NotSupportedException(EditorLocalization.Text("Mda.Text.FileOpen.EngineMismatch"));
+                        throw EditorLocalization.NotSupported("Mda.Text.FileOpen.EngineMismatch");
                     return await CheckUnsavedAsync() && await OpenProjectPathAsync(request.FullPath);
                 case EditorFileOpenKind.Pmm:
                     return await CheckUnsavedAsync() && await OpenProjectPathAsync(request.FullPath);

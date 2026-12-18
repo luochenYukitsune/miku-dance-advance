@@ -42,9 +42,9 @@ public static class EditorTextureLoader
         ArgumentException.ThrowIfNullOrWhiteSpace(relative);
         string? path = ModelTexturePath.Resolve(modelDirectory, relative);
         if (path is not null) return path;
-        throw new InvalidDataException(ModelTexturePath.IsRelative(relative)
-            ? EditorLocalization.Format("贴图路径超出模型目录：{0}", relative)
-            : EditorLocalization.Format("贴图路径必须是模型目录内的相对路径：{0}", relative));
+        throw EditorLocalization.InvalidData(ModelTexturePath.IsRelative(relative)
+            ? "贴图路径超出模型目录：{0}"
+            : "贴图路径必须是模型目录内的相对路径：{0}", relative);
     }
 
     private static SceneTexture Decode(Stream input, string relative, CancellationToken token)
@@ -61,13 +61,13 @@ public static class EditorTextureLoader
             if (dds) return LoadPfim(input, relative, true, token);
             using var codec = SKCodec.Create(input);
             if (codec is null)
-                throw new NotSupportedException(EditorLocalization.Format("无法识别贴图格式：{0}", relative));
+                throw EditorLocalization.NotSupported("无法识别贴图格式：{0}", relative);
             ValidateDimensions(codec.Info.Width, codec.Info.Height);
             var info = new SKImageInfo(codec.Info.Width, codec.Info.Height, SKColorType.Rgba8888, SKAlphaType.Unpremul);
             using var bitmap = new SKBitmap(info);
-            if (bitmap.GetPixels() == IntPtr.Zero) throw new InvalidDataException(EditorLocalization.Text("无法分配贴图像素。"));
+            if (bitmap.GetPixels() == IntPtr.Zero) throw EditorLocalization.InvalidData("无法分配贴图像素。");
             SKCodecResult result = codec.GetPixels(info, bitmap.GetPixels());
-            if (result != SKCodecResult.Success) throw new InvalidDataException(EditorLocalization.Format("贴图数据不完整或无效（{0}）。", result));
+            if (result != SKCodecResult.Success) throw EditorLocalization.InvalidData("贴图数据不完整或无效（{0}）。", result);
             byte[] rgba = new byte[checked(info.Width * info.Height * 4)];
             for (int row = 0; row < info.Height; row++)
             {
@@ -78,7 +78,7 @@ public static class EditorTextureLoader
         }
         catch (Exception error) when (error is not (OperationCanceledException or OutOfMemoryException))
         {
-            throw new InvalidDataException(EditorLocalization.Format("无法载入贴图“{0}”：{1}", relative, error.Message), error);
+            throw EditorLocalization.InvalidData(error, "无法载入贴图“{0}”：{1}", relative, EditorLocalization.MessageArg(error));
         }
     }
 
@@ -104,8 +104,8 @@ public static class EditorTextureLoader
             if ((!gray && !indexed && !trueColor) || (gray && header.PixelDepthBits != 8)
                 || (indexed && (!header.HasColorMap || header.PixelDepthBits != 8 || header.ColorMapOrigin != 0 || header.ColorMapDepthBits is not (24 or 32)))
                 || (trueColor && header.PixelDepthBits is not (24 or 32)))
-                throw new NotSupportedException(EditorLocalization.Text("TGA 当前支持 8 位灰度／索引色和 24／32 位真彩色；此像素类型不受支持。"));
-            if ((descriptor & 0xc0) != 0) throw new NotSupportedException(EditorLocalization.Text("不支持交错存储的 TGA。"));
+                throw EditorLocalization.NotSupported("TGA 当前支持 8 位灰度／索引色和 24／32 位真彩色；此像素类型不受支持。");
+            if ((descriptor & 0xc0) != 0) throw EditorLocalization.NotSupported("不支持交错存储的 TGA。");
             bool compressed = header.ImageType is TargaHeader.TargaImageType.RunLengthBW
                 or TargaHeader.TargaImageType.RunLengthColorMap or TargaHeader.TargaImageType.RunLengthTrueColor;
             ValidateTargaPayload(input, header.Width, header.Height, header.PixelDepthBytes, compressed, token);
@@ -123,11 +123,11 @@ public static class EditorTextureLoader
             ImageFormat.Rgb8 => 1,
             ImageFormat.Rgb24 => 3,
             ImageFormat.Rgba32 => 4,
-            _ => throw new NotSupportedException(EditorLocalization.Format("不支持此贴图像素类型：{0}。", image.Format))
+            _ => throw EditorLocalization.NotSupported("不支持此贴图像素类型：{0}。", image.Format)
         };
         long required = (long)(image.Height - 1) * image.Stride + image.Width * bytes;
         if (image.Compressed || image.Stride < image.Width * bytes || image.DataLen < required || image.Data.LongLength < required)
-            throw new InvalidDataException(EditorLocalization.Text("解码后的贴图行跨度或像素长度无效。"));
+            throw EditorLocalization.InvalidData("解码后的贴图行跨度或像素长度无效。");
         byte[] rgba = new byte[checked(image.Width * image.Height * 4)];
         bool hasNonZeroAlpha = false, hasNonZeroRgb = false;
         for (int y = 0; y < image.Height; y++)
@@ -167,13 +167,13 @@ public static class EditorTextureLoader
         var header = new DdsHeader(input);
         ValidateDimensions(header.Width, header.Height);
         if (header.Depth > 1 || header.Caps2 != 0 || header.MipMapCount > 13)
-            throw new NotSupportedException(EditorLocalization.Text("DDS 当前只支持普通二维颜色贴图，不支持立方体／体积纹理。"));
+            throw EditorLocalization.NotSupported("DDS 当前只支持普通二维颜色贴图，不支持立方体／体积纹理。");
         int blockBytes = header.PixelFormat.FourCC switch
         {
             CompressionAlgorithm.D3DFMT_DXT1 => 8,
             CompressionAlgorithm.D3DFMT_DXT3 or CompressionAlgorithm.D3DFMT_DXT5 => 16,
             CompressionAlgorithm.None or CompressionAlgorithm.DX10 => 0,
-            _ => throw new NotSupportedException(EditorLocalization.Format("DDS 压缩类型不受支持：{0}。", header.PixelFormat.FourCC))
+            _ => throw EditorLocalization.NotSupported("DDS 压缩类型不受支持：{0}。", header.PixelFormat.FourCC)
         };
         int bytes = checked((int)header.PixelFormat.RGBBitCount / 8);
         bool opaque = header.PixelFormat.ABitMask == 0;
@@ -182,7 +182,7 @@ public static class EditorTextureLoader
             var dx10 = new DdsHeaderDxt10(input);
             if ((uint)dx10.ResourceDimension != 3 || dx10.ArraySize != 1 || (dx10.MiscFlag & 4) != 0
                 || (dx10.MiscFlags2 & 7) is not (0 or 1 or 3))
-                throw new NotSupportedException(EditorLocalization.Text("DDS 数组、立方体或预乘／自定义 Alpha 类型不受支持。"));
+                throw EditorLocalization.NotSupported("DDS 数组、立方体或预乘／自定义 Alpha 类型不受支持。");
             // Only formats whose byte interpretation matches the RGBA8 scene contract.
             uint format = (uint)dx10.DxgiFormat;
             blockBytes = format switch
@@ -190,7 +190,7 @@ public static class EditorTextureLoader
                 71 or 72 => 8, // BC1 UNorm / sRGB
                 74 or 75 or 77 or 78 => 16, // BC2 / BC3 UNorm / sRGB
                 28 or 29 or 87 or 91 or 93 => 0, // RGBA / BGRA / BGRX
-                _ => throw new NotSupportedException(EditorLocalization.Format("DDS DXGI 像素类型不受支持：{0}。", dx10.DxgiFormat))
+                _ => throw EditorLocalization.NotSupported("DDS DXGI 像素类型不受支持：{0}。", dx10.DxgiFormat)
             };
             bytes = 4;
             opaque = format == 93 || (dx10.MiscFlags2 & 7) == 3;
@@ -204,11 +204,11 @@ public static class EditorTextureLoader
                 && pixel.GBitMask == 0xff00
                 && ((pixel.RBitMask == 0xff0000 && pixel.BBitMask == 0xff) || (pixel.RBitMask == 0xff && pixel.BBitMask == 0xff0000))
                 && (pixel.ABitMask == 0 || bytes == 4 && pixel.ABitMask == 0xff000000);
-            if (!gray && !rgb) throw new NotSupportedException(EditorLocalization.Text("DDS 当前支持 8 位灰度及 24／32 位 RGB 颜色像素。"));
+            if (!gray && !rgb) throw EditorLocalization.NotSupported("DDS 当前支持 8 位灰度及 24／32 位 RGB 颜色像素。");
         }
         else opaque = false; // BC1/2/3 alpha is decoded by Pfim, independent of legacy RGB masks.
         if (blockBytes == 0 && header.PitchOrLinearSize != 0 && header.PitchOrLinearSize != header.Width * bytes)
-            throw new NotSupportedException(EditorLocalization.Text("DDS 文件的自定义输入行跨度不受当前解码器支持。"));
+            throw EditorLocalization.NotSupported("DDS 文件的自定义输入行跨度不受当前解码器支持。");
         int width = (int)header.Width, height = (int)header.Height;
         long payload = 0;
         for (int level = 0; level < Math.Max(1, header.MipMapCount); level++)
@@ -239,7 +239,7 @@ public static class EditorTextureLoader
                 int packet = input.ReadByte();
                 if (packet < 0) throw new EndOfStreamException(EditorLocalization.Text("TGA RLE 数据不完整。"));
                 int count = (packet & 127) + 1;
-                if (count > remaining) throw new InvalidDataException(EditorLocalization.Text("TGA RLE 数据包超出当前行。"));
+                if (count > remaining) throw EditorLocalization.InvalidData("TGA RLE 数据包超出当前行。");
                 long length = (packet < 128 ? count : 1) * bytes;
                 if (input.Length - input.Position < length) throw new EndOfStreamException(EditorLocalization.Text("TGA RLE 像素数据不完整。"));
                 input.Position += length;
@@ -251,7 +251,7 @@ public static class EditorTextureLoader
     private static void ValidateDimensions(long width, long height)
     {
         if (width is < 1 or > MaximumDimension || height is < 1 or > MaximumDimension)
-            throw new InvalidDataException(EditorLocalization.Format("贴图尺寸必须在 1..{0} 像素内。", MaximumDimension));
+            throw EditorLocalization.InvalidData("贴图尺寸必须在 1..{0} 像素内。", MaximumDimension);
     }
 
     // Virtualize only the two origin bits in the TGA header. Pfim remains the sole
