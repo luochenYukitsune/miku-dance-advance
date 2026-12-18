@@ -1,0 +1,129 @@
+// Copyright (c) 2026 luochen Yukitsune.
+// SPDX-License-Identifier: MPL-2.0
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+using Xunit;
+using Yukiori.Application.AssetCatalog;
+
+namespace Yukiori.Application.Tests.AssetCatalog;
+
+public sealed class AssetCatalogQueryEngineTests
+{
+    // === Group 10: Multi-term search, category/kind, Unicode NFC tags, favorites, deterministic pagination & facets ===
+
+    [Fact]
+    public void Group10_MultiTermSearchNfcTagsFavoritesDeterministicPaginationAndFacets()
+    {
+        DateTimeOffset t0 = new(2026, 12, 18, 0, 0, 0, TimeSpan.Zero);
+
+        // Deliberately author tags with NFD decomposed Unicode:
+        // "e\u0301tude" (NFD) == "\u00e9tude" (NFC)
+        // "か\u3099" (NFD) == "が" (NFC)
+        string nfdEtude = "e\u0301tude";
+        string nfcEtude = "\u00e9tude";
+        string nfdGa = "\u304B\u3099";
+        string nfcGa = "\u304C";
+
+        AssetRecord MakeAsset(
+            string id,
+            string rootId,
+            string displayName,
+            string relPath,
+            AssetKind kind,
+            AssetCategory cat,
+            long byteLen,
+            bool fav,
+            string[] tags,
+            string? comment = null) => new()
+        {
+            AssetId = id,
+            RootId = rootId,
+            StorageMode = AssetStorageMode.InPlace,
+            RelativePath = relPath,
+            FullPath = "/virtual/" + relPath,
+            FileName = Path.GetFileName(relPath),
+            Extension = Path.GetExtension(relPath),
+            Kind = kind,
+            Category = cat,
+            DisplayName = displayName,
+            Digest = AssetContentDigest.CreateSha256(byteLen, id.PadRight(64, 'a')[..64]),
+            LastWriteTimeUtc = t0,
+            Availability = AssetAvailabilityStatus.Available,
+            Tags = AssetCatalogQueryEngine.NormalizeTags(tags),
+            IsFavorite = fav,
+            AddedAtUtc = t0,
+            UpdatedAtUtc = t0,
+            Metadata = new AssetExtractedMetadata
+            {
+                Kind = kind,
+                Category = cat,
+                DisplayName = displayName,
+                Comment = comment
+            }
+        };
+
+        var assets = new[]
+        {
+            MakeAsset("a001", "r1", "Alpha", "chars/alpha1.pmx", AssetKind.ModelPmx, AssetCategory.Character, 100, true, [nfdEtude, nfdGa, "idol"], "Winter concert"),
+            MakeAsset("a002", "r1", "Alpha", "chars/alpha2.pmx", AssetKind.ModelPmx, AssetCategory.Character, 200, false, [nfcEtude, "idol"], "Summer concert"),
+            MakeAsset("a003", "r2", "Bravo Dance", "motions/bravo.vmd", AssetKind.MotionVmd, AssetCategory.Motion, 150, true, [nfcGa, "concert"]),
+            MakeAsset("a004", "r2", "Stage Hall", "stages/hall.pmx", AssetKind.ModelPmx, AssetCategory.Stage, 500, false, ["concert"]),
+            MakeAsset("a005", "r1", "Portrait Light", "lights/soft.json", AssetKind.LightingPreset, AssetCategory.Lighting, 50, true, ["studio"])
+        };
+
+        // 1. Unicode NFC tag matching (author NFD, query NFC and vice versa)
+        AssetCatalogQueryResult nfcQuery = AssetCatalogQueryEngine.Execute(assets, new AssetCatalogQuery
+        {
+            RequiredTags = [nfcEtude, nfcGa]
+        });
+        Assert.Equal(1, nfcQuery.TotalCount);
+        Assert.Equal("a001", nfcQuery.Items[0].AssetId);
+        Assert.Contains(nfcEtude, nfcQuery.Items[0].Tags);
+        Assert.Contains(nfcGa, nfcQuery.Items[0].Tags);
+
+        // 2. Multi-term AND search across display name + comment + tags
+        AssetCatalogQueryResult multiTerm = AssetCatalogQueryEngine.Execute(assets, new AssetCatalogQuery
+        {
+            SearchText = $"concert {nfcEtude}"
+        });
+        Assert.Equal(2, multiTerm.TotalCount);
+        // Tie-breaking on identical DisplayName ("Alpha") MUST be deterministic by RelativePath then AssetId
+        Assert.Equal(["a001", "a002"], multiTerm.Items.Select(x => x.AssetId).ToArray());
+
+        // 3. Favorites-only + exact hand-calculated facets
+        AssetCatalogQueryResult favs = AssetCatalogQueryEngine.Execute(assets, new AssetCatalogQuery
+        {
+            FavoritesOnly = true,
+            SortField = AssetCatalogSortField.ByteLength,
+            SortDirection = AssetCatalogSortDirection.Descending,
+            PageIndex = 0,
+            PageSize = 2
+        });
+        Assert.Equal(3, favs.TotalCount);
+        Assert.Equal(2, favs.TotalPages);
+        Assert.Equal(2, favs.Items.Count);
+        Assert.Equal(["a003", "a001"], favs.Items.Select(x => x.AssetId).ToArray());
+        Assert.Equal(3, favs.Facets.FavoriteCount);
+        Assert.Equal(3, favs.Facets.TotalMatchingCount);
+        Assert.Equal(1, favs.Facets.CategoryCounts[AssetCategory.Character]);
+        Assert.Equal(1, favs.Facets.CategoryCounts[AssetCategory.Motion]);
+        Assert.Equal(1, favs.Facets.CategoryCounts[AssetCategory.Lighting]);
+        Assert.Equal(2, favs.Facets.RootCounts["r1"]);
+        Assert.Equal(1, favs.Facets.RootCounts["r2"]);
+        Assert.Equal(2, favs.Facets.TagCounts[nfcGa]);
+
+        // Page 1 returns remaining 1 item deterministically
+        AssetCatalogQueryResult favsPage1 = AssetCatalogQueryEngine.Execute(assets, new AssetCatalogQuery
+        {
+            FavoritesOnly = true,
+            SortField = AssetCatalogSortField.ByteLength,
+            SortDirection = AssetCatalogSortDirection.Descending,
+            PageIndex = 1,
+            PageSize = 2
+        });
+        Assert.Single(favsPage1.Items);
+        Assert.Equal("a005", favsPage1.Items[0].AssetId);
+    }
+}

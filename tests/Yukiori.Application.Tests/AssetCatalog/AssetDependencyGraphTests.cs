@@ -1,0 +1,193 @@
+// Copyright (c) 2026 luochen Yukitsune.
+// SPDX-License-Identifier: MPL-2.0
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+using Xunit;
+using Yukiori.Application.AssetCatalog;
+
+namespace Yukiori.Application.Tests.AssetCatalog;
+
+public sealed class AssetDependencyGraphTests
+{
+    // === Group 11: Forward/reverse dependency graph, PMD common toons & EMM reserved keywords ===
+
+    [Fact]
+    public void Group11_ForwardReverseDependenciesPmdCommonToonsAndEmmReservedKeywords()
+    {
+        // Unit verification of classifiers
+        Assert.True(AssetDependencyGraph.IsPmdCommonBuiltinToon("toon01.bmp"));
+        Assert.True(AssetDependencyGraph.IsPmdCommonBuiltinToon("TOON10.BMP"));
+        Assert.False(AssetDependencyGraph.IsPmdCommonBuiltinToon("toon00.bmp"));
+        Assert.False(AssetDependencyGraph.IsPmdCommonBuiltinToon("toon11.bmp"));
+        Assert.False(AssetDependencyGraph.IsPmdCommonBuiltinToon("sub/toon01.bmp"));
+
+        Assert.True(AssetDependencyGraph.IsEmmReservedKeyword("none", isNamedSection: false));
+        Assert.False(AssetDependencyGraph.IsEmmReservedKeyword("hide", isNamedSection: false));
+        Assert.True(AssetDependencyGraph.IsEmmReservedKeyword("hide", isNamedSection: true));
+        Assert.True(AssetDependencyGraph.IsEmmReservedKeyword("main_default", isNamedSection: true));
+        Assert.False(AssetDependencyGraph.IsEmmReservedKeyword("toon.fx", isNamedSection: true));
+
+        using var ws = new TempCatalogWorkspace("graph-g11");
+        string catalogDir = ws.CreateSubDirectory("catalog");
+        string libDir = ws.CreateSubDirectory("lib");
+
+        File.WriteAllBytes(Path.Combine(libDir, "shared_albedo.png"), [10, 20, 30, 40]);
+        File.WriteAllBytes(Path.Combine(libDir, "toon02.bmp"), [77, 88, 99]); // local override for built-in toon02
+        File.WriteAllText(Path.Combine(libDir, "shader.fx"), "// fx");
+
+        // PMX uses shared_albedo.png
+        File.WriteAllBytes(Path.Combine(libDir, "hero.pmx"), AssetCatalogTestFixtures.CreateMinimalPmxBytes(
+            name: "Hero",
+            textures: ["shared_albedo.png"]));
+
+        // PMD uses shared_albedo.png + toon01.bmp (no local file -> OptionalSharedBuiltin) + toon02.bmp (local override -> Resolved)
+        // Use toonIndex=1 (toon02.bmp) and also check toon01 when toonIndex=0 in a second PMD
+        File.WriteAllBytes(Path.Combine(libDir, "retro_builtin.pmd"), AssetCatalogTestFixtures.CreateMinimalPmdBytes(
+            name: "RetroBuiltin",
+            texture: "shared_albedo.png",
+            toonIndex: 0));
+        File.WriteAllBytes(Path.Combine(libDir, "retro_override.pmd"), AssetCatalogTestFixtures.CreateMinimalPmdBytes(
+            name: "RetroOverride",
+            texture: "shared_albedo.png",
+            toonIndex: 1));
+
+        // EMM references hero.pmx, shader.fx, and reserved keywords none/hide/main_default
+        File.WriteAllBytes(Path.Combine(libDir, "look.emm"), AssetCatalogTestFixtures.CreateMinimalEmmBytes(
+            modelPath: "hero.pmx",
+            accessoryPath: "missing_prop.x",
+            shaderPath: "shader.fx"));
+
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        var engine = new LocalAssetCatalogEngine(catalogDir);
+        AssetCatalogRootRecord root = engine.AddLocalRoot(libDir, "Lib", cancellationToken: ct);
+        engine.ScanLocalRoot(root.RootId, cancellationToken: ct);
+
+        AssetCatalogSnapshot snap = engine.LoadSnapshot();
+        AssetDependencyGraph graph = engine.BuildDependencyGraph();
+
+        AssetRecord tex = snap.Assets.Single(a => a.RelativePath == "shared_albedo.png");
+        AssetRecord pmx = snap.Assets.Single(a => a.RelativePath == "hero.pmx");
+        AssetRecord pmdBuiltin = snap.Assets.Single(a => a.RelativePath == "retro_builtin.pmd");
+        AssetRecord pmdOverride = snap.Assets.Single(a => a.RelativePath == "retro_override.pmd");
+        AssetRecord toon2 = snap.Assets.Single(a => a.RelativePath == "toon02.bmp");
+        AssetRecord emm = snap.Assets.Single(a => a.RelativePath == "look.emm");
+        AssetRecord fx = snap.Assets.Single(a => a.RelativePath == "shader.fx");
+
+        // Forward edges
+        IReadOnlyList<AssetDependencyEdge> pmxFwd = graph.GetForwardDependencies(pmx.AssetId);
+        Assert.Single(pmxFwd);
+        Assert.Equal(tex.AssetId, pmxFwd[0].TargetAssetId);
+
+        IReadOnlyList<AssetDependencyEdge> pmdBuiltinFwd = graph.GetForwardDependencies(pmdBuiltin.AssetId);
+        Assert.Contains(pmdBuiltinFwd, e => e.RawReference == "toon01.bmp" && e.Status == AssetDependencyStatus.OptionalSharedBuiltin && e.TargetAssetId is null);
+
+        IReadOnlyList<AssetDependencyEdge> pmdOverrideFwd = graph.GetForwardDependencies(pmdOverride.AssetId);
+        Assert.Contains(pmdOverrideFwd, e => e.RawReference == "toon02.bmp" && e.Status == AssetDependencyStatus.Resolved && e.TargetAssetId == toon2.AssetId);
+
+        IReadOnlyList<AssetDependencyEdge> emmFwd = graph.GetForwardDependencies(emm.AssetId);
+        Assert.Contains(emmFwd, e => e.RawReference == "none" && e.Status == AssetDependencyStatus.ReservedKeyword);
+        Assert.Contains(emmFwd, e => e.RawReference == "hide" && e.Status == AssetDependencyStatus.ReservedKeyword);
+        Assert.Contains(emmFwd, e => e.RawReference == "main_default" && e.Status == AssetDependencyStatus.ReservedKeyword);
+        Assert.Contains(emmFwd, e => e.TargetAssetId == fx.AssetId && e.Status == AssetDependencyStatus.Resolved);
+        Assert.Contains(emmFwd, e => e.RawReference == "missing_prop.x" && e.Status == AssetDependencyStatus.Missing);
+
+        // Reverse dependents of shared_albedo.png MUST include hero.pmx, retro_builtin.pmd, retro_override.pmd
+        IReadOnlyList<string> texDependents = graph.GetReverseDependents(tex.AssetId);
+        Assert.Equal(3, texDependents.Count);
+        Assert.Contains(pmx.AssetId, texDependents);
+        Assert.Contains(pmdBuiltin.AssetId, texDependents);
+        Assert.Contains(pmdOverride.AssetId, texDependents);
+
+        // Reverse dependents of hero.pmx MUST include look.emm
+        Assert.Contains(emm.AssetId, graph.GetReverseDependents(pmx.AssetId));
+    }
+
+    // === Group 12: Directory migration (rejects tampered target) & single-asset relocation ambiguity rejection ===
+
+    [Fact]
+    public void Group12_DirectoryMigrationAndSingleAssetRelocationRejectTamperAndAmbiguity()
+    {
+        using var ws = new TempCatalogWorkspace("graph-g12");
+        string catalogDir = ws.CreateSubDirectory("catalog");
+        string oldLib = ws.CreateSubDirectory("old-lib");
+
+        byte[] goodPmx = AssetCatalogTestFixtures.CreateMinimalPmxBytes(name: "GoodHero", comment: "GOOD");
+        byte[] otherPmx = AssetCatalogTestFixtures.CreateMinimalPmxBytes(name: "SideHero", comment: "SIDE");
+        byte[] wrongSameLen = AssetCatalogTestFixtures.CreateMinimalPmxBytes(name: "FakeHero", comment: "FAKE");
+        Assert.Equal(otherPmx.Length, wrongSameLen.Length);
+
+        File.WriteAllBytes(Path.Combine(oldLib, "good.pmx"), goodPmx);
+        File.WriteAllBytes(Path.Combine(oldLib, "side.pmx"), otherPmx);
+
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        var engine = new LocalAssetCatalogEngine(catalogDir);
+        AssetCatalogRootRecord root = engine.AddLocalRoot(oldLib, "Old", cancellationToken: ct);
+        engine.ScanLocalRoot(root.RootId, cancellationToken: ct);
+
+        AssetRecord goodRecord = engine.LoadSnapshot().Assets.Single(a => a.RelativePath == "good.pmx");
+        AssetRecord sideRecord = engine.LoadSnapshot().Assets.Single(a => a.RelativePath == "side.pmx");
+
+        // Move directory to new-lib, but tamper side.pmx with same-length wrong bytes!
+        string newLib = ws.CreateSubDirectory("new-lib");
+        File.WriteAllBytes(Path.Combine(newLib, "good.pmx"), goodPmx);
+        File.WriteAllBytes(Path.Combine(newLib, "side.pmx"), wrongSameLen);
+
+        DirectoryMigrationResult mig = engine.MigrateDirectory(oldLib, newLib, ct);
+        Assert.Contains(goodRecord.AssetId, mig.RelocatedAssetIds);
+        Assert.Contains(sideRecord.AssetId, mig.MismatchedAssetIds);
+
+        AssetRecord migratedGood = mig.UpdatedSnapshot.Assets.Single(a => a.AssetId == goodRecord.AssetId);
+        AssetRecord rejectedSide = mig.UpdatedSnapshot.Assets.Single(a => a.AssetId == sideRecord.AssetId);
+        Assert.Equal(Path.Combine(newLib, "good.pmx"), migratedGood.FullPath);
+        Assert.Equal(AssetAvailabilityStatus.Available, migratedGood.Availability);
+        // Tampered file was NOT silently rebound to new path
+        Assert.Equal(AssetAvailabilityStatus.Modified, rejectedSide.Availability);
+        Assert.Equal(Path.Combine(oldLib, "side.pmx"), rejectedSide.FullPath);
+
+        // Single-asset relocation:
+        string searchRootA = ws.CreateSubDirectory("searchA");
+        string searchRootB = ws.CreateSubDirectory("searchB");
+
+        // 1. Only wrong same-length candidate -> Missing (never binds wrong content)
+        File.WriteAllBytes(Path.Combine(searchRootA, "side.pmx"), wrongSameLen);
+        AssetRelocationResult miss = engine.RelocateAsset(sideRecord.AssetId, [searchRootA], cancellationToken: ct);
+        Assert.Equal(AssetRelocationStatus.Missing, miss.Status);
+
+        // 2. Unique exact SHA-256 match (even under a new filename!) -> Resolved
+        string uniqueRenamed = Path.Combine(searchRootA, "side_renamed.pmx");
+        File.WriteAllBytes(uniqueRenamed, otherPmx);
+        AssetRelocationResult uniqueRes = engine.RelocateAsset(sideRecord.AssetId, [searchRootA], cancellationToken: ct);
+        Assert.Equal(AssetRelocationStatus.Resolved, uniqueRes.Status);
+        Assert.Equal(uniqueRenamed, uniqueRes.ResolvedPath);
+
+        // 3. Second identical copy in searchRootB -> Ambiguous (MUST NOT pick one silently!)
+        string duplicateCopy = Path.Combine(searchRootB, "side_copy.pmx");
+        File.WriteAllBytes(duplicateCopy, otherPmx);
+        AssetRelocationResult ambiguousRes = engine.RelocateAsset(sideRecord.AssetId, [searchRootA, searchRootB], cancellationToken: ct);
+        Assert.Equal(AssetRelocationStatus.Ambiguous, ambiguousRes.Status);
+        Assert.Null(ambiguousRes.ResolvedPath);
+        Assert.Equal(2, ambiguousRes.Candidates.Count);
+        Assert.Contains(uniqueRenamed, ambiguousRes.Candidates);
+        Assert.Contains(duplicateCopy, ambiguousRes.Candidates);
+
+        // 4. Tight hash-candidate budget triggers BudgetExceeded instead of guessing
+        var tightLimits = new AssetCatalogLimits { MaxHashedCandidates = 1 };
+        AssetRelocationResult budgetRes = AssetDependencyGraph.RelocateSingleAsset(
+            sideRecord,
+            [searchRootA, searchRootB],
+            tightLimits,
+            ct);
+        Assert.Equal(AssetRelocationStatus.BudgetExceeded, budgetRes.Status);
+
+        // 5. Batch relocation flags Contested when two distinct missing assets resolve to the same single physical file
+        AssetRecord cloneAsset = sideRecord with { AssetId = "distinct-missing-asset" };
+        IReadOnlyList<AssetRelocationResult> batchRes = AssetDependencyGraph.RelocateAssetsBatch(
+            [sideRecord, cloneAsset],
+            [searchRootA],
+            cancellationToken: ct);
+        Assert.Equal(2, batchRes.Count);
+        Assert.All(batchRes, r => Assert.Equal(AssetRelocationStatus.Contested, r.Status));
+    }
+}
