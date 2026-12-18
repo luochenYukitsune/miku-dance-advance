@@ -4,8 +4,9 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-using System.Text;
+using System.Reflection;
 using Yukiori.Plugins.Contracts;
+using static Mda.StylePlugin.Internal.BuiltInStylePluginHelpers;
 
 namespace Mda.StylePlugin.WutheringWaves;
 
@@ -18,30 +19,17 @@ internal static class WutheringWavesShaders
     internal const string OutlineModuleId = "outline";
 
     private const string V2CommonVirtualPath = "WutheringV2Common.hlsli";
+    private static readonly Assembly ShaderAssembly = typeof(WutheringWavesShaders).Assembly;
 
-    private static string LoadWithLineDirective(string resourceName)
-    {
-        using var stream = typeof(WutheringWavesShaders).Assembly.GetManifestResourceStream(resourceName)
-            ?? throw new InvalidOperationException($"Missing embedded shader resource '{resourceName}'.");
-        using var reader = new StreamReader(stream, Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
-        return $"#line 1 \"Shaders/{resourceName}\"\n{reader.ReadToEnd().ReplaceLineEndings("\n")}";
-    }
+    private static string Load(string resourceName) => LoadWithLineDirective(ShaderAssembly, resourceName);
+    private static string LoadV2(string fileName) => LoadV2Embedded(ShaderAssembly, fileName);
 
-    private static string LoadV2Embedded(string fileName)
-    {
-        string resourceName = "V2." + fileName;
-        using var stream = typeof(WutheringWavesShaders).Assembly.GetManifestResourceStream(resourceName)
-            ?? throw new InvalidOperationException($"Missing embedded V2 shader resource '{resourceName}'.");
-        using var reader = new StreamReader(stream, Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
-        return reader.ReadToEnd().ReplaceLineEndings("\n");
-    }
-
-    private static readonly string WutheringLightHelper = LoadWithLineDirective("WutheringLightHelper.hlsl");
-    private static readonly string WutheringCommonHlsl = WutheringLightHelper + "\n" + LoadWithLineDirective("WutheringCommon.hlsl");
-    private static readonly string DefaultHlsl = WutheringCommonHlsl + "\n" + LoadWithLineDirective("Default.hlsl");
-    private static readonly string FaceSdfHlsl = WutheringCommonHlsl + "\n" + LoadWithLineDirective("FaceSdf.hlsl");
-    private static readonly string HairHlsl = WutheringLightHelper + "\n" + LoadWithLineDirective("Hair.hlsl");
-    private static readonly string BodyHlsl = WutheringCommonHlsl + "\n" + LoadWithLineDirective("Body.hlsl");
+    private static readonly string WutheringLightHelper = Load("WutheringLightHelper.hlsl");
+    private static readonly string WutheringCommonHlsl = WutheringLightHelper + "\n" + Load("WutheringCommon.hlsl");
+    private static readonly string DefaultHlsl = WutheringCommonHlsl + "\n" + Load("Default.hlsl");
+    private static readonly string FaceSdfHlsl = WutheringCommonHlsl + "\n" + Load("FaceSdf.hlsl");
+    private static readonly string HairHlsl = WutheringLightHelper + "\n" + Load("Hair.hlsl");
+    private static readonly string BodyHlsl = WutheringCommonHlsl + "\n" + Load("Body.hlsl");
 
     internal static IReadOnlyList<StyleShaderModule> CreateModules() =>
     [
@@ -57,7 +45,7 @@ internal static class WutheringWavesShaders
                 | StyleShaderHookMask.RequiresOutlineColorScale
                 | StyleShaderHookMask.RequiresSkinShadeBlend,
             GeometryRequirements: StyleGeometryRequirements.FrontFace,
-            Defines: new Dictionary<string, string> { ["MDA_TOON_PRESERVE_CHROMA"] = "1" }.AsReadOnly(),
+            Defines: CreateV1DefaultDefines(),
             DisableStylizedSphereMaps: true),
         new StyleShaderModule(
             ModuleId: FaceSdfModuleId,
@@ -92,59 +80,16 @@ internal static class WutheringWavesShaders
     {
         IReadOnlyList<StyleV2ShaderIncludeFile> commonIncludes =
         [
-            new StyleV2ShaderIncludeFile(V2CommonVirtualPath, LoadV2Embedded("WutheringV2Common.hlsli")),
+            new StyleV2ShaderIncludeFile(V2CommonVirtualPath, LoadV2("WutheringV2Common.hlsli")),
         ];
 
         return
         [
-            new StyleV2ShaderModule(
-                ModuleId: DefaultModuleId,
-                HlslSource: LoadV2Embedded("WutheringV2Default.hlsli"),
-                EntryPoint: StyleV2ShaderAbi.DefaultSurfaceEntryPoint,
-                Features: StyleV2SurfaceFeatures.CustomSurfaceEval
-                    | StyleV2SurfaceFeatures.ReceivesHairOnFaceShadow
-                    | StyleV2SurfaceFeatures.EyeOverHairStencil
-                    | StyleV2SurfaceFeatures.ExplicitReactiveMask
-                    | StyleV2SurfaceFeatures.PreserveV2AmbientFeedback,
-                GeometryInputs: StyleV2GeometryInputs.FrontFace | StyleV2GeometryInputs.SmoothNormal | StyleV2GeometryInputs.VertexColor,
-                IncludeFiles: commonIncludes),
-            new StyleV2ShaderModule(
-                ModuleId: FaceSdfModuleId,
-                HlslSource: LoadV2Embedded("WutheringV2FaceSdf.hlsli"),
-                EntryPoint: StyleV2ShaderAbi.DefaultSurfaceEntryPoint,
-                Features: StyleV2SurfaceFeatures.CustomSurfaceEval
-                    | StyleV2SurfaceFeatures.FaceSdf
-                    | StyleV2SurfaceFeatures.ReceivesHairOnFaceShadow
-                    | StyleV2SurfaceFeatures.ExplicitReactiveMask
-                    | StyleV2SurfaceFeatures.PreserveV2AmbientFeedback,
-                GeometryInputs: StyleV2GeometryInputs.FrontFace | StyleV2GeometryInputs.VertexColor,
-                IncludeFiles: commonIncludes),
-            new StyleV2ShaderModule(
-                ModuleId: HairModuleId,
-                HlslSource: LoadV2Embedded("WutheringV2Hair.hlsli"),
-                EntryPoint: StyleV2ShaderAbi.DefaultSurfaceEntryPoint,
-                Features: StyleV2SurfaceFeatures.CustomSurfaceEval
-                    | StyleV2SurfaceFeatures.CustomHairSpecular
-                    | StyleV2SurfaceFeatures.ExplicitReactiveMask
-                    | StyleV2SurfaceFeatures.PreserveV2AmbientFeedback,
-                GeometryInputs: StyleV2GeometryInputs.FrontFace | StyleV2GeometryInputs.VertexColor,
-                IncludeFiles: commonIncludes),
-            new StyleV2ShaderModule(
-                ModuleId: BodyModuleId,
-                HlslSource: LoadV2Embedded("WutheringV2Body.hlsli"),
-                EntryPoint: StyleV2ShaderAbi.DefaultSurfaceEntryPoint,
-                Features: StyleV2SurfaceFeatures.CustomSurfaceEval
-                    | StyleV2SurfaceFeatures.CustomRimLight
-                    | StyleV2SurfaceFeatures.ExplicitReactiveMask
-                    | StyleV2SurfaceFeatures.PreserveV2AmbientFeedback,
-                GeometryInputs: StyleV2GeometryInputs.FrontFace | StyleV2GeometryInputs.VertexColor,
-                IncludeFiles: commonIncludes),
-            new StyleV2ShaderModule(
-                ModuleId: OutlineModuleId,
-                HlslSource: LoadV2Embedded("WutheringV2Outline.hlsli"),
-                EntryPoint: StyleV2ShaderAbi.DefaultOutlineColorEntryPoint,
-                Features: StyleV2SurfaceFeatures.CustomOutlineColor,
-                GeometryInputs: StyleV2GeometryInputs.SmoothNormal | StyleV2GeometryInputs.VertexColor),
+            CreateV2DefaultModule(DefaultModuleId, LoadV2("WutheringV2Default.hlsli"), commonIncludes),
+            CreateV2FaceSdfModule(FaceSdfModuleId, LoadV2("WutheringV2FaceSdf.hlsli"), commonIncludes),
+            CreateV2HairModule(HairModuleId, LoadV2("WutheringV2Hair.hlsli"), commonIncludes),
+            CreateV2BodyModule(BodyModuleId, LoadV2("WutheringV2Body.hlsli"), commonIncludes),
+            CreateV2OutlineModule(OutlineModuleId, LoadV2("WutheringV2Outline.hlsli")),
         ];
     }
 }

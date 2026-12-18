@@ -1,6 +1,6 @@
 ﻿{
     "schemaVersion":  1,
-    "generatedAtUtc":  "2026-12-18T09:47:10.7954352Z",
+    "generatedAtUtc":  "2026-12-18T12:48:38.6986245Z",
     "repositoryRoot":  ".",
     "productModules":  [
                            "MMD核心",
@@ -58,15 +58,15 @@
                      "cache":  "../.dev-cache"
                  },
     "coverage":  {
-                     "expectedCsharpAndProjectFiles":  1824,
-                     "indexedCsharpAndProjectFiles":  1824,
+                     "expectedCsharpAndProjectFiles":  1825,
+                     "indexedCsharpAndProjectFiles":  1825,
                      "missing":  [
 
                                  ],
                      "extra":  [
 
                                ],
-                     "srcCsharpAndProjectFiles":  860,
+                     "srcCsharpAndProjectFiles":  861,
                      "testCsharpAndProjectFiles":  945,
                      "sourceProjectCount":  20,
                      "testProjectCount":  11,
@@ -708,7 +708,7 @@
                                                    ],
                          "purpose":  "崩坏：星穹铁道风格现代渲染插件（仅引用中立插件契约）",
                          "status":  "implemented; evidence-is-scoped",
-                         "sourceAndProjectFileCount":  4,
+                         "sourceAndProjectFileCount":  5,
                          "projectReferences":  [
                                                    "src/Yukiori.Plugins.Contracts/Yukiori.Plugins.Contracts.csproj"
                                                ],
@@ -734,7 +734,10 @@
                                                ],
                          "evidence":  [
                                           "docs/development/plugins.md"
-                                      ]
+                                      ],
+                         "linkedSources":  [
+                                               "src/Mda.StylePlugin.StarRail/BuiltInStylePluginHelpers.cs"
+                                           ]
                      },
                      {
                          "name":  "Mda.StylePlugin.Endfield",
@@ -754,7 +757,10 @@
                                                ],
                          "evidence":  [
                                           "docs/development/plugins.md"
-                                      ]
+                                      ],
+                         "linkedSources":  [
+                                               "src/Mda.StylePlugin.StarRail/BuiltInStylePluginHelpers.cs"
+                                           ]
                      },
                      {
                          "name":  "Mda.CustomStylePlugin",
@@ -4525,8 +4531,8 @@
                                                     "现代渲染引擎"
                                                 ],
                       "kind":  "csharp",
-                      "bytes":  9927,
-                      "sha256":  "e9388de9ea10f23678356270e8bef538ec8bf5c0e5141ec88cad0b1466ec1e92",
+                      "bytes":  6908,
+                      "sha256":  "b9ee893a31cb8f58df1d0e808d303a9e886dddcb76c3cfb3984f863547718050",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
@@ -4553,8 +4559,8 @@
                                                     "现代渲染引擎"
                                                 ],
                       "kind":  "csharp",
-                      "bytes":  18651,
-                      "sha256":  "5b744e850c36a96f9371e34280d27823c9218bfad32bda5ee517c2a0cc541819",
+                      "bytes":  17197,
+                      "sha256":  "942d4c70ed6b04ebe407fada05234d93fb79fd949ab1f3e47ed1b6e4141324d6",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
@@ -4567,8 +4573,8 @@
                                                     "现代渲染引擎"
                                                 ],
                       "kind":  "csharp",
-                      "bytes":  18337,
-                      "sha256":  "bafb38c74ac0eadca59a785ea09ddc09900d6afda927c180ed747098d4cd53fe",
+                      "bytes":  15487,
+                      "sha256":  "d674ed66db814398514317cb4aef546d0cda3d41ced7176909f086b74223db80",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
@@ -4581,8 +4587,8 @@
                                                     "现代渲染引擎"
                                                 ],
                       "kind":  "csharp",
-                      "bytes":  27013,
-                      "sha256":  "fd6e4110706827960922d035a6e6a99d35defd7f50003597de00e989c881d567",
+                      "bytes":  22877,
+                      "sha256":  "cbfa26c5f891ca688faa5f4467c2914c837be488da8bfbf5a16cc6df1fb5d1ae",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
@@ -4595,8 +4601,8 @@
                                                     "现代渲染引擎"
                                                 ],
                       "kind":  "csharp",
-                      "bytes":  29957,
-                      "sha256":  "3300d9ae5209f1dcd507645cfdbd5f68ede76138a25ab4df23141f586323b0f2",
+                      "bytes":  21000,
+                      "sha256":  "dfec895027309950e9552e5eb70ff78dcd65e3846bfe9a2b2b0df1e941c4f0ce",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
@@ -4609,8 +4615,8 @@
                                                     "现代渲染引擎"
                                                 ],
                       "kind":  "csharp",
-                      "bytes":  31590,
-                      "sha256":  "8895b02ea2ae5ca6f559be663ecc7e0f16e651dd7c4d24a81d916949bbf9abb3",
+                      "bytes":  28419,
+                      "sha256":  "51cdc58b7fa934afebb22295589e2bd1eb10e82461b64cc996148cec5c82a471",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
@@ -4637,8 +4643,22 @@
                                                     "现代渲染引擎"
                                                 ],
                       "kind":  "project",
-                      "bytes":  985,
-                      "sha256":  "014aa8fb446b032b3076d798571e4ba5fdd4068e49ad2c046a21868e61c82c23",
+                      "bytes":  1104,
+                      "sha256":  "916ee2d1221babe9a54998b9ee6744b44b43f7cfed4394481a617cefa5ee8f44",
+                      "verificationStatus":  "evidence-is-scoped-see-current-stage"
+                  },
+                  {
+                      "path":  "src/Mda.StylePlugin.StarRail/BuiltInStylePluginHelpers.cs",
+                      "project":  "Mda.StylePlugin.StarRail",
+                      "role":  "product",
+                      "productModule":  "插件加载器",
+                      "relatedProductModules":  [
+                                                    "插件加载器",
+                                                    "现代渲染引擎"
+                                                ],
+                      "kind":  "csharp",
+                      "bytes":  42530,
+                      "sha256":  "0634042c095cd7befeec2638f267958428b9831007e995b7012a7d0beda4d143",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
@@ -4665,8 +4685,8 @@
                                                     "现代渲染引擎"
                                                 ],
                       "kind":  "csharp",
-                      "bytes":  9335,
-                      "sha256":  "1bf5a6952b9ddf280d3ca51d8d4c40c5fce23c73c97f78899fcae4564e2a8c04",
+                      "bytes":  5420,
+                      "sha256":  "646b8a67f33b68defd8e39b2e298ac996681c6b34ecaa0308610ef90b5d2c9cf",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
@@ -4679,8 +4699,8 @@
                                                     "现代渲染引擎"
                                                 ],
                       "kind":  "csharp",
-                      "bytes":  87316,
-                      "sha256":  "c7482371108b648dbbecf6e89385e7eb5c95075b0a5d02f32a8bba97bd983a13",
+                      "bytes":  59148,
+                      "sha256":  "0dc62c0fadaf26fad3b20ecf9049ef72e5f969b8d3cf3e3316d9e6603429aa90",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
@@ -4707,8 +4727,8 @@
                                                     "现代渲染引擎"
                                                 ],
                       "kind":  "project",
-                      "bytes":  985,
-                      "sha256":  "014aa8fb446b032b3076d798571e4ba5fdd4068e49ad2c046a21868e61c82c23",
+                      "bytes":  1104,
+                      "sha256":  "916ee2d1221babe9a54998b9ee6744b44b43f7cfed4394481a617cefa5ee8f44",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
@@ -4721,8 +4741,8 @@
                                                     "现代渲染引擎"
                                                 ],
                       "kind":  "csharp",
-                      "bytes":  8111,
-                      "sha256":  "def0613dfd61d299fb742b14767380993d515c68df570a840d446aec4a18fd89",
+                      "bytes":  4679,
+                      "sha256":  "a1e54d5d719d9ea17c0150153e56c595dd740017166e43c45d122735b9742f90",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
@@ -4735,8 +4755,8 @@
                                                     "现代渲染引擎"
                                                 ],
                       "kind":  "csharp",
-                      "bytes":  70489,
-                      "sha256":  "59241eb44f2d9dbe6f4224bf5b14a49061939fee7d0cb22488c3d098d14377de",
+                      "bytes":  38994,
+                      "sha256":  "24089f1b9e7a2516124cd79c9bddc720112edf53645172625bb847f61534e4b5",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {

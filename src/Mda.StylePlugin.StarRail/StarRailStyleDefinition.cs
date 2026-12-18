@@ -7,6 +7,7 @@
 using System.Collections.ObjectModel;
 using System.Numerics;
 using Yukiori.Plugins.Contracts;
+using static Mda.StylePlugin.Internal.BuiltInStylePluginHelpers;
 
 namespace Mda.StylePlugin.StarRail;
 
@@ -77,18 +78,9 @@ public sealed class StarRailStyleDefinition : RenderingStyleDefinitionBase, IMod
             [StyleMaterialRole.Eye] = new(),
         }.AsReadOnly();
 
-    private static readonly Vector3 DefaultBodyShadowColor = new(0.62f, 0.66f, 0.72f);
-    private static readonly Vector3 DefaultBodyRimColor = new(0.85f, 0.9f, 1f);
-
-    private static readonly StyleBoneAxisDefaults FaceBoneDefaults = new(
-        LocalForward: -Vector3.UnitZ,
-        LocalUp: Vector3.UnitY,
-        WorldForward: -Vector3.UnitZ,
-        WorldRight: Vector3.UnitX,
-        DefaultUseSelectedBone: true);
-
     private static readonly IReadOnlyList<StyleMaterialModeDescriptor> ModeDescriptors = BuildModeDescriptors();
-    private static readonly IReadOnlyList<StyleParameterDescriptor> StyleGlobalParameterDescriptors = BuildStyleParameters();
+    private static readonly IReadOnlyList<StyleParameterDescriptor> StyleGlobalParameterDescriptors =
+        BuildGlobalStyleParameters(DefaultStylizedShadingValue, defaultTextIsZhCn: true);
     private static readonly IReadOnlyList<StyleShaderModule> ShaderModules = StarRailShaders.CreateAllModules();
     private static readonly IReadOnlyList<StyleV2ShaderModule> V2ShaderModules = StarRailShaders.CreateV2Modules();
 
@@ -119,28 +111,7 @@ public sealed class StarRailStyleDefinition : RenderingStyleDefinitionBase, IMod
     public StyleV2DrawData? BuildV2MaterialDrawData(StyleDrawContext context, StyleV2SemanticRole semanticRole)
     {
         ArgumentNullException.ThrowIfNull(context);
-
-        StyleMaterialBindingData? face = null;
-        StyleMaterialBindingData? hair = null;
-        StyleMaterialBindingData? body = null;
-        StyleMaterialBindingData? lightmapRamp = null;
-
-        if (context.Bindings is { Count: > 0 })
-        {
-            foreach (var binding in context.Bindings)
-            {
-                if (!string.Equals(binding.StyleId, CanonicalStyleId, StringComparison.Ordinal))
-                    continue;
-                switch (binding.ModeId)
-                {
-                    case ModeFaceSdf: face = binding; break;
-                    case ModeHair: hair = binding; break;
-                    case ModeBody: body = binding; break;
-                    case ModeLightmapRamp: lightmapRamp = binding; break;
-                }
-            }
-        }
-
+        var (face, hair, body, lightmapRamp) = ExtractBindings(context.Bindings);
         var effectiveRole = ResolveEffectiveV2Role(context, semanticRole);
 
         if (face is not null
@@ -162,228 +133,105 @@ public sealed class StarRailStyleDefinition : RenderingStyleDefinitionBase, IMod
         return BuildV2DefaultDrawData(context, effectiveRole);
     }
 
-    private static readonly StyleStylizedShadingParameters InertV2StylizedShading = new(
-        0f, 1f, 0f, Vector3.One, 0f, Vector3.One, 0f, 0f, 0f, 1f, 0f, 1f, 1f, 1f);
-
-    private StyleV2DrawData BuildV2DefaultDrawData(StyleDrawContext context, StyleV2SemanticRole role)
+    private static (StyleMaterialBindingData? Face, StyleMaterialBindingData? Hair, StyleMaterialBindingData? Body, StyleMaterialBindingData? LightmapRamp)
+        ExtractBindings(IReadOnlyList<StyleMaterialBindingData>? bindings)
     {
-        var activeShading = ResolveGlobalStylizedOverride(context) ?? context.StylizedShading;
-        bool hasActiveStylized = activeShading is not null;
-        var shading = activeShading ?? InertV2StylizedShading;
-        var defaultRoleTreatment = DefaultRoleTreatmentsValue.TryGetValue(context.ResolvedRole, out var defaultTreatment) ? defaultTreatment : null;
-        var treatment = context.Treatment ?? (hasActiveStylized ? defaultRoleTreatment : null);
-        float transitionWidth = context.CustomToonResponse?.TransitionWidth
-            ?? (DefaultToonValue.TransitionWidth * ((context.Treatment ?? defaultRoleTreatment)?.TransitionWidthScale ?? 1f));
-        float threshold = context.CustomToonResponse?.Threshold ?? DefaultToonValue.Threshold;
-        float faceNormalStrength = context.FaceEyeDefaults?.FaceNormalShadeStrength ?? DefaultFaceEyeValue.FaceNormalShadeStrength;
-        float shadowValueLinear = SrgbToLinearScalarV2(shading.ShadowValue);
-        float effectiveSaturation = MathF.Min(shading.Saturation * (treatment?.Saturation ?? 1f), 1.18f);
-        float v2Contrast = shading.Contrast * 0.58f;
-        float v2ValueContrast = (treatment?.ValueContrast ?? 0f) * 0.42f;
+        StyleMaterialBindingData? face = null;
+        StyleMaterialBindingData? hair = null;
+        StyleMaterialBindingData? body = null;
+        StyleMaterialBindingData? lightmapRamp = null;
 
-        var cb = new StyleConstantBufferBuilder();
-        cb.Write(new Vector4(shading.ShadowStrength, shadowValueLinear, shading.ShadowHue, shading.WarmStrength));
-        cb.Write(new Vector4(effectiveSaturation, v2Contrast, shading.Brightness, transitionWidth));
-        cb.Write(new Vector4(SrgbToLinearV2(shading.ShadowTint), threshold));
-        cb.Write(new Vector4(SrgbToLinearV2(shading.WarmColor), faceNormalStrength));
-        cb.Write(new Vector4(
-            v2ValueContrast,
-            treatment?.ShadeGamma ?? 1f,
-            treatment?.HairHighlightStrength ?? 0f,
-            treatment?.HairHighlightWidth ?? 0.12f));
+        if (bindings is { Count: > 0 })
+        {
+            foreach (var binding in bindings)
+            {
+                if (!string.Equals(binding.StyleId, CanonicalStyleId, StringComparison.Ordinal))
+                    continue;
+                switch (binding.ModeId)
+                {
+                    case ModeFaceSdf: face = binding; break;
+                    case ModeHair: hair = binding; break;
+                    case ModeBody: body = binding; break;
+                    case ModeLightmapRamp: lightmapRamp = binding; break;
+                }
+            }
+        }
+
+        return (face, hair, body, lightmapRamp);
+    }
+
+    private static StyleV2DrawData BuildV2DefaultDrawData(StyleDrawContext context, StyleV2SemanticRole role)
+    {
+        var inputs = ResolveV2DefaultInputs(
+            context, DefaultStylizedShadingValue, DefaultRoleTreatmentsValue, DefaultToonValue, fallbackTransitionWidthScale: 1f);
+        float faceNormalStrength = context.FaceEyeDefaults?.FaceNormalShadeStrength ?? DefaultFaceEyeValue.FaceNormalShadeStrength;
+        float effectiveSaturation = MathF.Min(inputs.Shading.Saturation * (inputs.Treatment?.Saturation ?? 1f), 1.18f);
+        float v2Contrast = inputs.Shading.Contrast * 0.58f;
+        float v2ValueContrast = (inputs.Treatment?.ValueContrast ?? 0f) * 0.42f;
+
+        var cb = PackV2DefaultConstantBuffer(
+            inputs.Shading,
+            inputs.Treatment,
+            effectiveSaturation,
+            v2Contrast,
+            inputs.TransitionWidth,
+            inputs.Threshold,
+            slot3W: faceNormalStrength,
+            valueContrast: v2ValueContrast,
+            fallbackHairHighlightWidth: 0.12f);
 
         return new StyleV2DrawData(
             ShaderModuleId: StarRailShaders.DefaultModuleId,
-            SurfaceContract: BuildV2SurfaceContract(role, isFaceSdf: false, customRimStrength: 0f),
-            ConstantBufferData: cb.ToArray());
+            SurfaceContract: BuildStarRailV2SurfaceContract(role, isFaceSdf: false, customRimStrength: 0f),
+            ConstantBufferData: cb);
     }
 
     private static StyleV2DrawData BuildV2FaceSdfDrawData(StyleDrawContext context, StyleMaterialBindingData face)
     {
-        var (forward, right) = ResolveFaceBasis(context, face.BoneBinding);
-        float transition = GetFloat(face, "transition", 1f);
-        float offset = GetFloat(face, "offset", 1f);
-        float useAlpha = string.Equals(GetString(face, "encoding", "GrayRed"), "Alpha", StringComparison.Ordinal) ? 1f : 0f;
         float faceNormalWeight = context.FaceEyeDefaults?.FaceNormalShadeStrength ?? 1f;
-
-        var cb = new StyleConstantBufferBuilder();
-        cb.Write(new Vector4(forward, 0f));
-        cb.Write(new Vector4(right, 0f));
-        cb.Write(new Vector4(transition, offset, useAlpha, faceNormalWeight > 0f ? 1f : 0f));
-
-        int primary = ResolveComposedSlot(context, GetRequiredSlot(face, "primary"));
+        var (cb, textures) = BuildFaceSdfPayload(context, face, faceNormalWeight > 0f ? 1f : 0f);
         return new StyleV2DrawData(
             ShaderModuleId: StarRailShaders.FaceSdfModuleId,
-            SurfaceContract: BuildV2SurfaceContract(StyleV2SemanticRole.Face, isFaceSdf: true, customRimStrength: 0f),
-            ConstantBufferData: cb.ToArray(),
-            TextureBindings:
-            [
-                new StyleTextureBinding(0, primary, Encoding: StyleTextureEncoding.Linear, MipRule: StyleTextureMipRule.PointNoMip),
-            ]);
+            SurfaceContract: BuildStarRailV2SurfaceContract(StyleV2SemanticRole.Face, isFaceSdf: true, customRimStrength: 0f),
+            ConstantBufferData: cb,
+            TextureBindings: textures);
     }
 
     private static StyleV2DrawData BuildV2HairDrawData(StyleDrawContext context, StyleMaterialBindingData hair)
     {
-        var cb = new StyleConstantBufferBuilder();
-        cb.Write(new Vector4(
-            GetFloat(hair, "highlightCoefficient", 0f),
-            GetFloat(hair, "highlightBrightness", 2f),
-            GetFloat(hair, "shadowCoefficient", 0.5f),
-            GetFloat(hair, "shadowSoftness", 0.5f)));
-        cb.Write(new Vector4(
-            GetFloat(hair, "intensity", 0.1f),
-            0f,
-            0f,
-            0f));
-
-        int highlight = ResolveComposedSlot(context, GetRequiredSlot(hair, "highlight"));
-        int shadow = ResolveComposedSlot(context, GetRequiredSlot(hair, "shadow"));
-
+        var (cb, textures) = BuildHairDrawPayload(
+            context, hair, allowAlphaChannel: false, strictRequiredSlots: false, filterNonFinite: true);
         return new StyleV2DrawData(
             ShaderModuleId: StarRailShaders.HairModuleId,
-            SurfaceContract: BuildV2SurfaceContract(StyleV2SemanticRole.Hair, isFaceSdf: false, customRimStrength: 0f),
-            ConstantBufferData: cb.ToArray(),
-            TextureBindings:
-            [
-                new StyleTextureBinding(0, highlight, Encoding: StyleTextureEncoding.Linear, MipRule: StyleTextureMipRule.PointNoMip),
-                new StyleTextureBinding(1, shadow, Encoding: StyleTextureEncoding.Linear, MipRule: StyleTextureMipRule.PointNoMip),
-            ]);
+            SurfaceContract: BuildStarRailV2SurfaceContract(StyleV2SemanticRole.Hair, isFaceSdf: false, customRimStrength: 0f),
+            ConstantBufferData: cb,
+            TextureBindings: textures);
     }
 
     private static StyleV2DrawData BuildV2BodyDrawData(StyleDrawContext context, StyleMaterialBindingData body, StyleV2SemanticRole role)
     {
-        var (matcapSrgb, swizzleBgr) = ParseMatcapEncoding(GetString(body, "matcapEncoding", "LinearRgb"));
-        Vector3 shadowColorLinear = SrgbToLinearV2(GetVector3(body, "shadowColor", DefaultBodyShadowColor));
-        Vector3 rimColorLinear = SrgbToLinearV2(GetVector3(body, "rimColor", DefaultBodyRimColor));
-        float rimStrength = GetFloat(body, "rimStrength", 0f);
-
-        var cb = new StyleConstantBufferBuilder();
-        cb.Write(new Vector4(
-            GetFloat(body, "detailStrength", 1f),
-            GetFloat(body, "metallicSaturation", 1f),
-            GetFloat(body, "highlightCoefficient", 0f),
-            GetFloat(body, "highlightStrength", 1f)));
-        cb.Write(new Vector4(
-            GetFloat(body, "shadowCoefficient", 0.5f),
-            GetFloat(body, "shadowSoftness", 0.1f),
-            GetFloat(body, "shadowColorStrength", 1f),
-            GetFloat(body, "warmBandStrength", 0.25f)));
-        cb.Write(new Vector4(shadowColorLinear, swizzleBgr ? 1f : 0f));
-        cb.Write(new Vector4(rimColorLinear, rimStrength));
-        cb.Write(new Vector4(
-            GetFloat(body, "rimSize", 0.75f),
-            GetFloat(body, "rimDirectionRadians", 0f),
-            GetFloat(body, "rotationRadians", 0f),
-            0f));
-
-        int normal = ResolveComposedSlot(context, GetRequiredSlot(body, "normal"));
-        int detail = ResolveComposedSlot(context, GetRequiredSlot(body, "detail"));
-        int mask = ResolveComposedSlot(context, GetRequiredSlot(body, "mask"));
-        int matcap = ResolveComposedSlot(context, GetRequiredSlot(body, "matcap"));
-
+        var inputs = ReadBodyMatcapInputs(
+            context, body, strictRequiredSlots: false, filterNonFinite: true, convertColorsToLinear: true, clampUvChannel: true);
         return new StyleV2DrawData(
             ShaderModuleId: StarRailShaders.BodyModuleId,
-            SurfaceContract: BuildV2SurfaceContract(role, isFaceSdf: false, customRimStrength: rimStrength),
-            ConstantBufferData: cb.ToArray(),
-            TextureBindings:
-            [
-                new StyleTextureBinding(0, normal, Encoding: StyleTextureEncoding.Linear, MipRule: StyleTextureMipRule.PointNoMip),
-                new StyleTextureBinding(1, detail, Encoding: StyleTextureEncoding.Linear, MipRule: StyleTextureMipRule.PointNoMip),
-                new StyleTextureBinding(2, mask, Encoding: StyleTextureEncoding.Linear, MipRule: StyleTextureMipRule.PointNoMip),
-                new StyleTextureBinding(3, matcap, Encoding: matcapSrgb ? StyleTextureEncoding.SrgbColor : StyleTextureEncoding.Linear, MipRule: StyleTextureMipRule.PointNoMip),
-            ]);
+            SurfaceContract: BuildStarRailV2SurfaceContract(role, isFaceSdf: false, customRimStrength: inputs.RimStrength),
+            ConstantBufferData: BuildStarRailBodyConstantBuffer(inputs),
+            TextureBindings: inputs.Textures);
     }
 
     private static StyleV2DrawData BuildV2LightmapRampDrawData(StyleDrawContext context, StyleMaterialBindingData ramp, StyleV2SemanticRole role)
     {
-        int stripCount = Math.Clamp((int)Math.Round(GetDouble(ramp, "stripCount", 8.0)), 1, 16);
-        float rampMix = GetFloat(ramp, "rampMix", 1f);
-        float shadowSoftness = GetFloat(ramp, "shadowSoftness", 1f);
-        float shadowStrength = GetFloat(ramp, "shadowStrength", 1f);
-        float specularStrength = GetFloat(ramp, "specularStrength", 1f);
-        float specularPower = GetFloat(ramp, "specularPower", 10f);
-        float rampIsSrgb = string.Equals(GetString(ramp, "rampEncoding", "Srgb"), "Srgb", StringComparison.Ordinal) ? 1f : 0f;
-        float shadowIsRed = string.Equals(GetString(ramp, "shadowChannel", "Green"), "Red", StringComparison.Ordinal) ? 1f : 0f;
-        float specularIsAlpha = string.Equals(GetString(ramp, "specularChannel", "Blue"), "Alpha", StringComparison.Ordinal) ? 1f : 0f;
-
-        int lightmapLocal = GetRequiredSlot(ramp, "lightmap");
-        int warmLocal = GetRequiredSlot(ramp, "warmRamp");
-        int coolLocal = GetRequiredSlot(ramp, "coolRamp");
-        bool hasCool = coolLocal >= 0;
-
-        var cb = new StyleConstantBufferBuilder();
-        cb.Write(new Vector4(stripCount, rampMix, shadowSoftness, shadowStrength));
-        cb.Write(new Vector4(specularStrength, specularPower, hasCool ? 1f : 0f, rampIsSrgb));
-        cb.Write(new Vector4(shadowIsRed, specularIsAlpha, 0f, 0f));
-
-        var textures = new List<StyleTextureBinding>(3)
-        {
-            new(0, ResolveComposedSlot(context, lightmapLocal), Encoding: StyleTextureEncoding.Linear, MipRule: StyleTextureMipRule.PointNoMip),
-            new(1, ResolveComposedSlot(context, warmLocal), Encoding: StyleTextureEncoding.Linear, MipRule: StyleTextureMipRule.PointNoMip),
-        };
-        if (hasCool)
-            textures.Add(new(2, ResolveComposedSlot(context, coolLocal), Encoding: StyleTextureEncoding.Linear, MipRule: StyleTextureMipRule.PointNoMip));
-
+        var (cb, textures) = BuildLightmapRampPayload(context, ramp);
         return new StyleV2DrawData(
             ShaderModuleId: StarRailShaders.LightmapRampModuleId,
-            SurfaceContract: BuildV2SurfaceContract(role, isFaceSdf: false, customRimStrength: 0f),
-            ConstantBufferData: cb.ToArray(),
+            SurfaceContract: BuildStarRailV2SurfaceContract(role, isFaceSdf: false, customRimStrength: 0f),
+            ConstantBufferData: cb,
             TextureBindings: textures);
     }
 
-    private static StyleV2SemanticRole ResolveEffectiveV2Role(StyleDrawContext context, StyleV2SemanticRole analyzerRole)
-    {
-        if (analyzerRole == StyleV2SemanticRole.Stage)
-            return StyleV2SemanticRole.Stage;
-        return context.ResolvedRole switch
-        {
-            StyleMaterialRole.Face => analyzerRole is StyleV2SemanticRole.Eyebrow or StyleV2SemanticRole.Eyelash ? analyzerRole : StyleV2SemanticRole.Face,
-            StyleMaterialRole.Eye => analyzerRole is StyleV2SemanticRole.Eyebrow or StyleV2SemanticRole.Eyelash ? analyzerRole : StyleV2SemanticRole.Eye,
-            StyleMaterialRole.Hair => StyleV2SemanticRole.Hair,
-            _ => analyzerRole,
-        };
-    }
-
-    private static StyleV2MaterialSurfaceContract BuildV2SurfaceContract(StyleV2SemanticRole role, bool isFaceSdf, float customRimStrength)
-    {
-        bool isFace = role == StyleV2SemanticRole.Face;
-        bool isEye = role == StyleV2SemanticRole.Eye;
-        bool isBrowOrLash = role is StyleV2SemanticRole.Eyebrow or StyleV2SemanticRole.Eyelash;
-        bool isEyeDetail = isEye || isBrowOrLash;
-        bool isHair = role == StyleV2SemanticRole.Hair;
-        bool isStage = role == StyleV2SemanticRole.Stage;
-        bool isTranslucent = role == StyleV2SemanticRole.Translucent;
-
-        float hairReceive = isFace ? 1f : 0f;
-        float sphereBlend = isFace && !isFaceSdf ? 0.94f : 0f;
-        float rimWeight = (isEyeDetail || isStage || isTranslucent)
-            ? 0f
-            : (isFace ? 0.35f : Math.Clamp(0.85f - Math.Clamp(customRimStrength, 0f, 0.85f), 0f, 1f));
-        float ssaoWeight = (isFace || isEyeDetail) ? 0f : (isHair || role == StyleV2SemanticRole.Skin ? 0.55f : (isStage ? 1f : 0.75f));
-        float reactive = isTranslucent ? 0.80f : (isEyeDetail ? 0.65f : (isHair ? 0.35f : 0.20f));
-
-        return new StyleV2MaterialSurfaceContract(
-            SemanticRole: role,
-            AmbientFeedbackStrength: 1f,
-            HairOnFaceShadowReceiveStrength: hairReceive,
-            SphereNormalBlendStrength: sphereBlend,
-            RimMaskWeight: rimWeight,
-            SsaoMaskWeight: ssaoWeight,
-            ReactiveMaskWeight: reactive,
-            EnableEyeOverHairStencil: isBrowOrLash,
-            UseSmoothNormalOutline: true,
-            EnableCharacterMipmaps: true,
-            MipBias: -0.5f);
-    }
-
-    private static float SrgbToLinearScalarV2(float c)
-    {
-        float v = Math.Clamp(c, 0f, 1f);
-        return v <= 0.04045f ? v / 12.92f : MathF.Pow((v + 0.055f) / 1.055f, 2.4f);
-    }
-
-    private static Vector3 SrgbToLinearV2(Vector3 srgb)
-        => new(SrgbToLinearScalarV2(srgb.X), SrgbToLinearScalarV2(srgb.Y), SrgbToLinearScalarV2(srgb.Z));
+    private static StyleV2MaterialSurfaceContract BuildStarRailV2SurfaceContract(
+        StyleV2SemanticRole role, bool isFaceSdf, float customRimStrength)
+        => BuildV2SurfaceContract(role, isFaceSdf, customRimStrength, faceRimWeight: 0.35f, baseRimWeight: 0.85f, maxCustomRimDeduction: 0.85f);
 
     public override StyleMaterialClassification ClassifyMaterial(StyleMaterialInspectionContext context)
     {
@@ -469,23 +317,23 @@ public sealed class StarRailStyleDefinition : RenderingStyleDefinitionBase, IMod
             switch (binding.ModeId)
             {
                 case ModeFaceSdf:
-                    Add(GetRequiredSlot(binding, "primary"), StyleTextureEncoding.Linear);
+                    Add(GetSlotOrDefault(binding, "primary"), StyleTextureEncoding.Linear);
                     break;
                 case ModeHair:
-                    Add(GetRequiredSlot(binding, "highlight"), StyleTextureEncoding.Linear);
-                    Add(GetRequiredSlot(binding, "shadow"), StyleTextureEncoding.Linear);
+                    Add(GetSlotOrDefault(binding, "highlight"), StyleTextureEncoding.Linear);
+                    Add(GetSlotOrDefault(binding, "shadow"), StyleTextureEncoding.Linear);
                     break;
                 case ModeBody:
-                    Add(GetRequiredSlot(binding, "normal"), StyleTextureEncoding.Linear, isOptional: true);
-                    Add(GetRequiredSlot(binding, "detail"), StyleTextureEncoding.Linear, isOptional: true);
-                    Add(GetRequiredSlot(binding, "mask"), StyleTextureEncoding.Linear, isOptional: true);
-                    var (matcapSrgb, _) = ParseMatcapEncoding(GetString(binding, "matcapEncoding", "LinearRgb"));
-                    Add(GetRequiredSlot(binding, "matcap"), matcapSrgb ? StyleTextureEncoding.SrgbColor : StyleTextureEncoding.Linear, isOptional: true);
+                    Add(GetSlotOrDefault(binding, "normal"), StyleTextureEncoding.Linear, isOptional: true);
+                    Add(GetSlotOrDefault(binding, "detail"), StyleTextureEncoding.Linear, isOptional: true);
+                    Add(GetSlotOrDefault(binding, "mask"), StyleTextureEncoding.Linear, isOptional: true);
+                    var matcapEncoding = ParseColorEncoding(GetString(binding, "matcapEncoding", "LinearRgb"), out _);
+                    Add(GetSlotOrDefault(binding, "matcap"), matcapEncoding, isOptional: true);
                     break;
                 case ModeLightmapRamp:
-                    Add(GetRequiredSlot(binding, "lightmap"), StyleTextureEncoding.Linear);
-                    Add(GetRequiredSlot(binding, "warmRamp"), StyleTextureEncoding.Linear);
-                    Add(GetRequiredSlot(binding, "coolRamp"), StyleTextureEncoding.Linear, isOptional: true);
+                    Add(GetSlotOrDefault(binding, "lightmap"), StyleTextureEncoding.Linear);
+                    Add(GetSlotOrDefault(binding, "warmRamp"), StyleTextureEncoding.Linear);
+                    Add(GetSlotOrDefault(binding, "coolRamp"), StyleTextureEncoding.Linear, isOptional: true);
                     break;
             }
         }
@@ -524,14 +372,8 @@ public sealed class StarRailStyleDefinition : RenderingStyleDefinitionBase, IMod
                 || !string.Equals(binding.ModeId, ModeFaceSdf, StringComparison.Ordinal))
                 continue;
 
-            if (binding.BoneBinding is { Mode: StyleBoneTrackingMode.SelectedBone } bone
-                && !string.IsNullOrWhiteSpace(bone.BoneName))
-            {
-                return new StyleBoneTransformRequest(
-                    bone.BoneName.Trim(),
-                    bone.LocalForward ?? FaceBoneDefaults.LocalForward,
-                    bone.LocalUp ?? FaceBoneDefaults.LocalUp);
-            }
+            if (TryCreateSelectedBoneRequest(binding.BoneBinding) is { } request)
+                return request;
         }
 
         return null;
@@ -540,27 +382,7 @@ public sealed class StarRailStyleDefinition : RenderingStyleDefinitionBase, IMod
     public override StyleDrawData? BuildMaterialDrawData(StyleDrawContext context)
     {
         ArgumentNullException.ThrowIfNull(context);
-
-        StyleMaterialBindingData? face = null;
-        StyleMaterialBindingData? hair = null;
-        StyleMaterialBindingData? body = null;
-        StyleMaterialBindingData? lightmapRamp = null;
-
-        if (context.Bindings is { Count: > 0 })
-        {
-            foreach (var binding in context.Bindings)
-            {
-                if (!string.Equals(binding.StyleId, CanonicalStyleId, StringComparison.Ordinal))
-                    continue;
-                switch (binding.ModeId)
-                {
-                    case ModeFaceSdf: face = binding; break;
-                    case ModeHair: hair = binding; break;
-                    case ModeBody: body = binding; break;
-                    case ModeLightmapRamp: lightmapRamp = binding; break;
-                }
-            }
-        }
+        var (face, hair, body, lightmapRamp) = ExtractBindings(context.Bindings);
 
         if (face is not null
             && context.ResolvedRole == StyleMaterialRole.Face
@@ -578,7 +400,7 @@ public sealed class StarRailStyleDefinition : RenderingStyleDefinitionBase, IMod
         if (lightmapRamp is not null && context.ResolvedRole is StyleMaterialRole.Body or StyleMaterialRole.Hair)
             return BuildLightmapRampDrawData(context, lightmapRamp);
 
-        var stylizedOverride = ResolveGlobalStylizedOverride(context);
+        var stylizedOverride = ResolveGlobalStylizedOverride(context, DefaultStylizedShadingValue);
         bool hasDedicatedBinding = face is not null || hair is not null || body is not null || lightmapRamp is not null;
         if (stylizedOverride is null && !hasDedicatedBinding)
             return null;
@@ -588,214 +410,99 @@ public sealed class StarRailStyleDefinition : RenderingStyleDefinitionBase, IMod
             StylizedShadingOverride: stylizedOverride);
     }
 
-    private static StyleDrawData BuildFaceSdfDrawData(StyleDrawContext context, StyleMaterialBindingData face)
+    private static (byte[] ConstantBuffer, StyleTextureBinding[] Textures) BuildFaceSdfPayload(
+        StyleDrawContext context, StyleMaterialBindingData face, float normalWeightFlag)
     {
-        var (forward, right) = ResolveFaceBasis(context, face.BoneBinding);
-        float transition = GetFloat(face, "transition", 1f);
-        float offset = GetFloat(face, "offset", 1f);
+        var (forward, right) = ResolveFaceBasisWithFallback(context, face.BoneBinding);
+        float transition = GetFiniteFloat(face, "transition", 1f);
+        float offset = GetFiniteFloat(face, "offset", 1f);
         float useAlpha = string.Equals(GetString(face, "encoding", "GrayRed"), "Alpha", StringComparison.Ordinal) ? 1f : 0f;
 
-        var cb = new StyleConstantBufferBuilder();
-        cb.Write(new Vector4(forward, 0f));
-        cb.Write(new Vector4(right, 0f));
-        cb.Write(new Vector4(transition, offset, useAlpha, 0f));
+        var cb = new StyleConstantBufferBuilder()
+            .Write(new Vector4(forward, 0f))
+            .Write(new Vector4(right, 0f))
+            .Write(new Vector4(transition, offset, useAlpha, normalWeightFlag))
+            .ToArray();
 
-        int primary = ResolveComposedSlot(context, GetRequiredSlot(face, "primary"));
+        int primary = ResolveComposedTextureIndex(context, GetSlotOrDefault(face, "primary"));
+        return (cb, [PointTexture(0, primary)]);
+    }
 
+    private static StyleDrawData BuildFaceSdfDrawData(StyleDrawContext context, StyleMaterialBindingData face)
+    {
+        var (cb, textures) = BuildFaceSdfPayload(context, face, normalWeightFlag: 0f);
         return new StyleDrawData(
             ShaderModuleId: StarRailShaders.FaceSdfModuleId,
-            ConstantBufferData: cb.ToArray(),
-            TextureBindings:
-            [
-                new StyleTextureBinding(0, primary, Encoding: StyleTextureEncoding.Linear, MipRule: StyleTextureMipRule.PointNoMip),
-            ]);
+            ConstantBufferData: cb,
+            TextureBindings: textures);
     }
 
     private static StyleDrawData BuildHairDrawData(StyleDrawContext context, StyleMaterialBindingData hair)
     {
-        var cb = new StyleConstantBufferBuilder();
-        cb.Write(new Vector4(
-            GetFloat(hair, "highlightCoefficient", 0f),
-            GetFloat(hair, "highlightBrightness", 2f),
-            GetFloat(hair, "shadowCoefficient", 0.5f),
-            GetFloat(hair, "shadowSoftness", 0.5f)));
-        cb.Write(new Vector4(
-            GetFloat(hair, "intensity", 0.1f),
-            0f, // Star Rail consumes Blue channel only.
-            0f,
-            0f));
-
-        int highlight = ResolveComposedSlot(context, GetRequiredSlot(hair, "highlight"));
-        int shadow = ResolveComposedSlot(context, GetRequiredSlot(hair, "shadow"));
-
+        var (cb, textures) = BuildHairDrawPayload(
+            context, hair, allowAlphaChannel: false, strictRequiredSlots: false, filterNonFinite: true);
         return new StyleDrawData(
             ShaderModuleId: StarRailShaders.HairModuleId,
-            ConstantBufferData: cb.ToArray(),
-            TextureBindings:
-            [
-                new StyleTextureBinding(0, highlight, Encoding: StyleTextureEncoding.Linear, MipRule: StyleTextureMipRule.PointNoMip),
-                new StyleTextureBinding(1, shadow, Encoding: StyleTextureEncoding.Linear, MipRule: StyleTextureMipRule.PointNoMip),
-            ]);
+            ConstantBufferData: cb,
+            TextureBindings: textures);
     }
 
     private static StyleDrawData BuildBodyDrawData(StyleDrawContext context, StyleMaterialBindingData body)
     {
-        var (matcapSrgb, swizzleBgr) = ParseMatcapEncoding(GetString(body, "matcapEncoding", "LinearRgb"));
-        int uvChannel = Math.Clamp((int)Math.Round(GetDouble(body, "uvChannel", 0.0)), 0, 4);
-
-        Vector3 shadowColor = GetVector3(body, "shadowColor", DefaultBodyShadowColor);
-        Vector3 rimColor = GetVector3(body, "rimColor", DefaultBodyRimColor);
-
-        var cb = new StyleConstantBufferBuilder();
-        cb.Write(new Vector4(
-            GetFloat(body, "detailStrength", 1f),
-            GetFloat(body, "metallicSaturation", 1f),
-            GetFloat(body, "highlightCoefficient", 0f),
-            GetFloat(body, "highlightStrength", 1f)));
-        cb.Write(new Vector4(
-            GetFloat(body, "shadowCoefficient", 0.5f),
-            GetFloat(body, "shadowSoftness", 0.1f),
-            GetFloat(body, "shadowColorStrength", 1f),
-            GetFloat(body, "warmBandStrength", 0.25f)));
-        cb.Write(new Vector4(shadowColor, swizzleBgr ? 1f : 0f));
-        cb.Write(new Vector4(rimColor, GetFloat(body, "rimStrength", 0f)));
-        cb.Write(new Vector4(
-            GetFloat(body, "rimSize", 0.75f),
-            GetFloat(body, "rimDirectionRadians", 0f),
-            GetFloat(body, "rotationRadians", 0f),
-            0f)); // Star Rail forces NormalStrength = 0 in GeometryAdapter(wuthering: false).
-
-        int normal = ResolveComposedSlot(context, GetRequiredSlot(body, "normal"));
-        int detail = ResolveComposedSlot(context, GetRequiredSlot(body, "detail"));
-        int mask = ResolveComposedSlot(context, GetRequiredSlot(body, "mask"));
-        int matcap = ResolveComposedSlot(context, GetRequiredSlot(body, "matcap"));
-
+        var inputs = ReadBodyMatcapInputs(
+            context, body, strictRequiredSlots: false, filterNonFinite: true, convertColorsToLinear: false, clampUvChannel: true);
         return new StyleDrawData(
             ShaderModuleId: StarRailShaders.BodyModuleId,
-            ConstantBufferData: cb.ToArray(),
-            TextureBindings:
-            [
-                new StyleTextureBinding(0, normal, Encoding: StyleTextureEncoding.Linear, MipRule: StyleTextureMipRule.PointNoMip),
-                new StyleTextureBinding(1, detail, Encoding: StyleTextureEncoding.Linear, MipRule: StyleTextureMipRule.PointNoMip),
-                new StyleTextureBinding(2, mask, Encoding: StyleTextureEncoding.Linear, MipRule: StyleTextureMipRule.PointNoMip),
-                new StyleTextureBinding(3, matcap, Encoding: matcapSrgb ? StyleTextureEncoding.SrgbColor : StyleTextureEncoding.Linear, MipRule: StyleTextureMipRule.PointNoMip),
-            ],
+            ConstantBufferData: BuildStarRailBodyConstantBuffer(inputs),
+            TextureBindings: inputs.Textures,
             BufferBindings:
             [
-                new StyleBufferBinding(0, StyleBufferKind.MikkTangentCorners, $"uv{uvChannel}"),
+                new StyleBufferBinding(0, StyleBufferKind.MikkTangentCorners, $"uv{inputs.UvChannel}"),
             ]);
     }
 
-    private static StyleDrawData BuildLightmapRampDrawData(StyleDrawContext context, StyleMaterialBindingData ramp)
+    private static (byte[] ConstantBuffer, IReadOnlyList<StyleTextureBinding> Textures) BuildLightmapRampPayload(
+        StyleDrawContext context, StyleMaterialBindingData ramp)
     {
-        int stripCount = Math.Clamp((int)Math.Round(GetDouble(ramp, "stripCount", 8.0)), 1, 16);
-        float rampMix = GetFloat(ramp, "rampMix", 1f);
-        float shadowSoftness = GetFloat(ramp, "shadowSoftness", 1f);
-        float shadowStrength = GetFloat(ramp, "shadowStrength", 1f);
-        float specularStrength = GetFloat(ramp, "specularStrength", 1f);
-        float specularPower = GetFloat(ramp, "specularPower", 10f);
+        int stripCount = Math.Clamp((int)Math.Round(GetFiniteDouble(ramp, "stripCount", 8.0)), 1, 16);
+        float rampMix = GetFiniteFloat(ramp, "rampMix", 1f);
+        float shadowSoftness = GetFiniteFloat(ramp, "shadowSoftness", 1f);
+        float shadowStrength = GetFiniteFloat(ramp, "shadowStrength", 1f);
+        float specularStrength = GetFiniteFloat(ramp, "specularStrength", 1f);
+        float specularPower = GetFiniteFloat(ramp, "specularPower", 10f);
         float rampIsSrgb = string.Equals(GetString(ramp, "rampEncoding", "Srgb"), "Srgb", StringComparison.Ordinal) ? 1f : 0f;
         float shadowIsRed = string.Equals(GetString(ramp, "shadowChannel", "Green"), "Red", StringComparison.Ordinal) ? 1f : 0f;
         float specularIsAlpha = string.Equals(GetString(ramp, "specularChannel", "Blue"), "Alpha", StringComparison.Ordinal) ? 1f : 0f;
 
-        int lightmapLocal = GetRequiredSlot(ramp, "lightmap");
-        int warmLocal = GetRequiredSlot(ramp, "warmRamp");
-        int coolLocal = GetRequiredSlot(ramp, "coolRamp");
+        int lightmapLocal = GetSlotOrDefault(ramp, "lightmap");
+        int warmLocal = GetSlotOrDefault(ramp, "warmRamp");
+        int coolLocal = GetSlotOrDefault(ramp, "coolRamp");
         bool hasCool = coolLocal >= 0;
 
-        var cb = new StyleConstantBufferBuilder();
-        cb.Write(new Vector4(stripCount, rampMix, shadowSoftness, shadowStrength));
-        cb.Write(new Vector4(specularStrength, specularPower, hasCool ? 1f : 0f, rampIsSrgb));
-        cb.Write(new Vector4(shadowIsRed, specularIsAlpha, 0f, 0f));
+        var cb = new StyleConstantBufferBuilder()
+            .Write(new Vector4(stripCount, rampMix, shadowSoftness, shadowStrength))
+            .Write(new Vector4(specularStrength, specularPower, hasCool ? 1f : 0f, rampIsSrgb))
+            .Write(new Vector4(shadowIsRed, specularIsAlpha, 0f, 0f))
+            .ToArray();
 
         var textures = new List<StyleTextureBinding>(3)
         {
-            new(0, ResolveComposedSlot(context, lightmapLocal), Encoding: StyleTextureEncoding.Linear, MipRule: StyleTextureMipRule.PointNoMip),
-            new(1, ResolveComposedSlot(context, warmLocal), Encoding: StyleTextureEncoding.Linear, MipRule: StyleTextureMipRule.PointNoMip),
+            PointTexture(0, ResolveComposedTextureIndex(context, lightmapLocal)),
+            PointTexture(1, ResolveComposedTextureIndex(context, warmLocal)),
         };
         if (hasCool)
-            textures.Add(new(2, ResolveComposedSlot(context, coolLocal), Encoding: StyleTextureEncoding.Linear, MipRule: StyleTextureMipRule.PointNoMip));
+            textures.Add(PointTexture(2, ResolveComposedTextureIndex(context, coolLocal)));
 
+        return (cb, textures);
+    }
+
+    private static StyleDrawData BuildLightmapRampDrawData(StyleDrawContext context, StyleMaterialBindingData ramp)
+    {
+        var (cb, textures) = BuildLightmapRampPayload(context, ramp);
         return new StyleDrawData(
             ShaderModuleId: StarRailShaders.LightmapRampModuleId,
-            ConstantBufferData: cb.ToArray(),
+            ConstantBufferData: cb,
             TextureBindings: textures);
-    }
-
-    private StyleStylizedShadingParameters? ResolveGlobalStylizedOverride(StyleDrawContext context)
-    {
-        var global = context.StyleGlobalParameters;
-        if (global is null)
-            return null;
-
-        bool hasNums = global.NumberValues is { Count: > 0 };
-        bool hasVecs = global.VectorValues is { Count: > 0 };
-        if (!hasNums && !hasVecs)
-            return null;
-
-        var b = context.StylizedShading ?? ResolveDefaultShadingForRole(context.ResolvedRole);
-        float shadowStrength = b.ShadowStrength;
-        float shadowValue = b.ShadowValue;
-        float shadowHue = b.ShadowHue;
-        Vector3 shadowTint = b.ShadowTint;
-        float faceFlatten = b.FaceFlatten;
-        Vector3 warmColor = b.WarmColor;
-        float warmStrength = b.WarmStrength;
-        float rimEdge = b.RimEdge;
-        float rimStrength = b.RimStrength;
-        float saturation = b.Saturation;
-        float contrast = b.Contrast;
-        float brightness = b.Brightness;
-        float outlineValue = b.OutlineValue;
-        float outlineSaturation = b.OutlineSaturation;
-
-        bool changed = false;
-        changed |= TryApplyClamped(global, "shadowStrength", 0f, 1f, ref shadowStrength);
-        changed |= TryApplyClamped(global, "shadowValue", 0f, 1f, ref shadowValue);
-        changed |= TryApplyClamped(global, "shadowHue", 0f, 1f, ref shadowHue);
-        changed |= TryApplyClamped(global, "faceFlatten", 0f, 1f, ref faceFlatten);
-        changed |= TryApplyClamped(global, "warmStrength", 0f, 1f, ref warmStrength);
-        changed |= TryApplyClamped(global, "rimEdge", 0f, 1f, ref rimEdge);
-        changed |= TryApplyClamped(global, "rimStrength", 0f, 1f, ref rimStrength);
-        changed |= TryApplyClamped(global, "saturation", 0f, 2f, ref saturation);
-        changed |= TryApplyClamped(global, "contrast", -0.5f, 0.5f, ref contrast);
-        changed |= TryApplyClamped(global, "brightness", 0.5f, 2f, ref brightness);
-        changed |= TryApplyClamped(global, "outlineValue", 0.05f, 1f, ref outlineValue);
-        changed |= TryApplyClamped(global, "outlineSaturation", 0f, 2f, ref outlineSaturation);
-        changed |= TryApplyColor01(global, "shadowTint", ref shadowTint);
-        changed |= TryApplyColor01(global, "warmColor", ref warmColor);
-
-        if (!changed)
-            return null;
-
-        return new StyleStylizedShadingParameters(
-            shadowStrength, shadowValue, shadowHue, shadowTint, faceFlatten,
-            warmColor, warmStrength, rimEdge, rimStrength, saturation, contrast, brightness,
-            outlineValue, outlineSaturation);
-    }
-
-    private static StyleStylizedShadingParameters ResolveDefaultShadingForRole(StyleMaterialRole role) => role switch
-    {
-        StyleMaterialRole.Face => DefaultStylizedShadingValue with { FaceFlatten = 0.85f, RimStrength = 0f, WarmStrength = DefaultStylizedShadingValue.WarmStrength * 0.5f },
-        StyleMaterialRole.Eye => DefaultStylizedShadingValue with { ShadowStrength = 0f, RimStrength = 0f, WarmStrength = 0f },
-        _ => DefaultStylizedShadingValue,
-    };
-
-    private static (Vector3 Forward, Vector3 Right) ResolveFaceBasis(StyleDrawContext context, StyleBoneAxisBinding? boneBinding)
-    {
-        Vector3 rawForward;
-        Vector3 rawRight;
-        if (context.EvaluatedBone is { } evaluated && boneBinding?.Mode == StyleBoneTrackingMode.SelectedBone)
-        {
-            rawForward = evaluated.WorldForward;
-            rawRight = evaluated.WorldRight;
-        }
-        else
-        {
-            rawForward = boneBinding?.FixedWorldForward ?? FaceBoneDefaults.WorldForward;
-            rawRight = boneBinding?.FixedWorldRight ?? FaceBoneDefaults.WorldRight;
-        }
-        return OrthonormalizeBasis(rawForward, rawRight);
     }
 
     private static StyleValidationResult ValidateFaceSdf(StyleMaterialValidationContext context, StyleMaterialBindingData face)
@@ -818,7 +525,7 @@ public sealed class StarRailStyleDefinition : RenderingStyleDefinitionBase, IMod
         numResult = ValidateNumberRange(face, "offset", -2.0, 2.0);
         if (!numResult.IsValid) return numResult;
 
-        return ValidateBoneAxisBinding(face.BoneBinding);
+        return ValidateOptionalFaceBoneBinding(face.BoneBinding);
     }
 
     private static StyleValidationResult ValidateHair(StyleMaterialValidationContext context, StyleMaterialBindingData hair)
@@ -835,15 +542,7 @@ public sealed class StarRailStyleDefinition : RenderingStyleDefinitionBase, IMod
         if (!string.Equals(channel, "Blue", StringComparison.Ordinal))
             return ErrorText($"星穹铁道头发高光通道仅支持 'Blue'，不允许使用 '{channel}'。", $"Star Rail hair requires 'Blue' highlight channel ('{channel}' is not allowed).", $"スターレイルの髪ハイライトチャンネルは 'Blue' のみ対応しています（'{channel}' は不可）。");
 
-        var numResult = ValidateNumberRange(hair, "highlightCoefficient", 0.0, 1.0);
-        if (!numResult.IsValid) return numResult;
-        numResult = ValidateNumberRange(hair, "highlightBrightness", -1.0, 10.0);
-        if (!numResult.IsValid) return numResult;
-        numResult = ValidateNumberRange(hair, "shadowCoefficient", 0.0, 1.0);
-        if (!numResult.IsValid) return numResult;
-        numResult = ValidateNumberRange(hair, "shadowSoftness", 0.1, 1.0);
-        if (!numResult.IsValid) return numResult;
-        return ValidateNumberRange(hair, "intensity", 0.0, 16.0);
+        return ValidateHairNumericRanges(hair);
     }
 
     private static StyleValidationResult ValidateBody(StyleMaterialValidationContext context, StyleMaterialBindingData body)
@@ -858,7 +557,7 @@ public sealed class StarRailStyleDefinition : RenderingStyleDefinitionBase, IMod
         }
 
         string encoding = GetString(body, "matcapEncoding", "LinearRgb");
-        if (encoding is not ("LinearRgb" or "Srgb" or "SrgbRgb" or "LinearBgr" or "SrgbBgr"))
+        if (!IsSupportedMatcapEncoding(encoding))
             return ErrorText($"不支持的 MatCap 颜色编码 '{encoding}'。", $"Unsupported MatCap color encoding '{encoding}'.", $"未対応の MatCap カラーエンコーディング '{encoding}' です。");
 
         string genRev = GetString(body, "generatorRevision", "mikk-v1");
@@ -871,36 +570,7 @@ public sealed class StarRailStyleDefinition : RenderingStyleDefinitionBase, IMod
                 return ErrorText($"参数 'uvChannel' 必须为 [0, 4] 范围内的整数（收到 {uvChan}）。", $"Parameter 'uvChannel' must be an integer in [0, 4] (got {uvChan}).", $"パラメータ 'uvChannel' は [0, 4] の整数である必要があります（値: {uvChan}）。");
         }
 
-        var numResult = ValidateNumberRange(body, "normalStrength", 0.0, 8.0);
-        if (!numResult.IsValid) return numResult;
-        numResult = ValidateNumberRange(body, "detailStrength", 0.0, 1.0);
-        if (!numResult.IsValid) return numResult;
-        numResult = ValidateNumberRange(body, "metallicSaturation", 0.0, 4.0);
-        if (!numResult.IsValid) return numResult;
-        numResult = ValidateNumberRange(body, "highlightCoefficient", -1.0, 1.0);
-        if (!numResult.IsValid) return numResult;
-        numResult = ValidateNumberRange(body, "highlightStrength", 0.0, 1.0);
-        if (!numResult.IsValid) return numResult;
-        numResult = ValidateNumberRange(body, "rotationRadians", -65536.0, 65536.0);
-        if (!numResult.IsValid) return numResult;
-        numResult = ValidateNumberRange(body, "shadowCoefficient", 0.0, 1.0);
-        if (!numResult.IsValid) return numResult;
-        numResult = ValidateNumberRange(body, "shadowSoftness", 0.00001, 1.0);
-        if (!numResult.IsValid) return numResult;
-        numResult = ValidateNumberRange(body, "shadowColorStrength", 0.0, 1.0);
-        if (!numResult.IsValid) return numResult;
-        numResult = ValidateNumberRange(body, "warmBandStrength", 0.0, 1.0);
-        if (!numResult.IsValid) return numResult;
-        numResult = ValidateNumberRange(body, "rimStrength", 0.0, 1.0);
-        if (!numResult.IsValid) return numResult;
-        numResult = ValidateNumberRange(body, "rimSize", 0.0, 4.0);
-        if (!numResult.IsValid) return numResult;
-        numResult = ValidateNumberRange(body, "rimDirectionRadians", -65536.0, 65536.0);
-        if (!numResult.IsValid) return numResult;
-
-        var vecResult = ValidateVector3Range(body, "shadowColor", 0f, 1f);
-        if (!vecResult.IsValid) return vecResult;
-        return ValidateVector3Range(body, "rimColor", 0f, 1f);
+        return ValidateBodyMatcapNumericAndColorRanges(body, requireExactColorLength3: false);
     }
 
     private static StyleValidationResult ValidateLightmapRamp(StyleMaterialValidationContext context, StyleMaterialBindingData ramp)
@@ -944,67 +614,37 @@ public sealed class StarRailStyleDefinition : RenderingStyleDefinitionBase, IMod
         return ValidateNumberRange(ramp, "specularPower", 1.0, 128.0);
     }
 
-    private static (bool IsSrgb, bool SwizzleBgr) ParseMatcapEncoding(string encoding) => encoding switch
+    private static StyleValidationResult ErrorText(string zhCn, string en, string ja) => Error(en, zhCn, ja);
+
+    private static byte[] BuildStarRailBodyConstantBuffer(in BodyMatcapInputs p) => new StyleConstantBufferBuilder()
+        .Write(new Vector4(p.DetailStrength, p.MetallicSaturation, p.HighlightCoefficient, p.HighlightStrength))
+        .Write(new Vector4(p.ShadowCoefficient, p.ShadowSoftness, p.ShadowColorStrength, p.WarmBandStrength))
+        .Write(new Vector4(p.ShadowColor, p.IsBgr ? 1f : 0f))
+        .Write(new Vector4(p.RimColor, p.RimStrength))
+        .Write(new Vector4(p.RimSize, p.RimDirectionRadians, p.RotationRadians, 0f))
+        .ToArray();
+
+    private static (Vector3 Forward, Vector3 Right) ResolveFaceBasisWithFallback(
+        StyleDrawContext context,
+        StyleBoneAxisBinding? boneBinding)
     {
-        "Srgb" or "SrgbRgb" => (true, false),
-        "LinearBgr" => (false, true),
-        "SrgbBgr" => (true, true),
-        _ => (false, false),
-    };
-
-    private static StyleValidationResult ValidateBoneAxisBinding(StyleBoneAxisBinding? boneBinding)
-    {
-        if (boneBinding is null)
-            return StyleValidationResult.Ok;
-
-        if (!Enum.IsDefined(boneBinding.Mode))
-            return ErrorText("未知的骨骼追踪模式。", "Unknown bone tracking mode.", "不明なボーン追従モードです。");
-
-        if (boneBinding.Mode == StyleBoneTrackingMode.SelectedBone)
+        Vector3 rawForward;
+        Vector3 rawRight;
+        if (context.EvaluatedBone is { } evaluated && boneBinding?.Mode == StyleBoneTrackingMode.SelectedBone)
         {
-            if (string.IsNullOrWhiteSpace(boneBinding.BoneName))
-                return ErrorText("SelectedBone 模式需要有效的骨骼名称或索引。", "SelectedBone mode requires a non-empty bone name.", "SelectedBone モードには有効なボーン名が必要です。");
-
-            var forward = boneBinding.LocalForward ?? FaceBoneDefaults.LocalForward;
-            var up = boneBinding.LocalUp ?? FaceBoneDefaults.LocalUp;
-            if (!TryCheckBasisVectors(forward, up, out var err))
-                return err!;
-            return StyleValidationResult.Ok;
+            rawForward = evaluated.WorldForward;
+            rawRight = evaluated.WorldRight;
+        }
+        else
+        {
+            rawForward = boneBinding?.FixedWorldForward ?? DefaultHeadWorldForward;
+            rawRight = boneBinding?.FixedWorldRight ?? DefaultHeadWorldRight;
         }
 
-        var worldForward = boneBinding.FixedWorldForward ?? FaceBoneDefaults.WorldForward;
-        var worldRight = boneBinding.FixedWorldRight ?? FaceBoneDefaults.WorldRight;
-        if (!TryCheckBasisVectors(worldForward, worldRight, out var worldErr))
-            return worldErr!;
-        return StyleValidationResult.Ok;
-    }
-
-    private static bool TryCheckBasisVectors(Vector3 a, Vector3 b, out StyleValidationResult? error)
-    {
-        if (!IsFinite(a) || !IsFinite(b) || !float.IsFinite(a.LengthSquared()) || !float.IsFinite(b.LengthSquared())
-            || a.LengthSquared() < 1e-12f || b.LengthSquared() < 1e-12f)
-        {
-            error = ErrorText("面部 SDF 方向向量必须为有限且非零的向量。", "FaceSDF axis vectors must be finite and non-zero.", "FaceSDF の方向ベクトルは有限かつ非ゼロである必要があります。");
-            return false;
-        }
-        var na = Vector3.Normalize(a);
-        var nb = Vector3.Normalize(b);
-        nb -= na * Vector3.Dot(na, nb);
-        if (nb.LengthSquared() < 1e-8f)
-        {
-            error = ErrorText("面部 SDF 前向与右向向量不能平行。", "FaceSDF forward and right axis vectors cannot be parallel.", "FaceSDF の前方ベクトルと右方向ベクトルは平行にできません。");
-            return false;
-        }
-        error = null;
-        return true;
-    }
-
-    private static (Vector3 Forward, Vector3 Right) OrthonormalizeBasis(Vector3 forward, Vector3 right)
-    {
-        if (!IsFinite(forward) || forward.LengthSquared() < 1e-12f) forward = FaceBoneDefaults.WorldForward;
-        if (!IsFinite(right) || right.LengthSquared() < 1e-12f) right = FaceBoneDefaults.WorldRight;
-        var nf = Vector3.Normalize(forward);
-        var nr = Vector3.Normalize(right);
+        if (!IsFinite(rawForward) || rawForward.LengthSquared() < 1e-12f) rawForward = DefaultHeadWorldForward;
+        if (!IsFinite(rawRight) || rawRight.LengthSquared() < 1e-12f) rawRight = DefaultHeadWorldRight;
+        var nf = Vector3.Normalize(rawForward);
+        var nr = Vector3.Normalize(rawRight);
         nr -= nf * Vector3.Dot(nf, nr);
         if (nr.LengthSquared() < 1e-8f)
         {
@@ -1018,116 +658,45 @@ public sealed class StarRailStyleDefinition : RenderingStyleDefinitionBase, IMod
         return (nf, nr);
     }
 
-    private static StyleValidationResult ValidateTextureSlot(
-        StyleMaterialValidationContext context,
-        StyleMaterialBindingData binding,
-        string slotKey,
-        bool required)
+    private static StyleValidationResult ValidateOptionalFaceBoneBinding(StyleBoneAxisBinding? boneBinding)
     {
-        if (binding.TextureSlots is null || !binding.TextureSlots.TryGetValue(slotKey, out int texIndex))
-        {
-            return required
-                ? ErrorText($"模式 '{binding.ModeId}' 缺少必需的贴图槽位 '{slotKey}'。", $"Mode '{binding.ModeId}' requires texture slot '{slotKey}'.", $"モード '{binding.ModeId}' にはテクスチャスロット '{slotKey}' が必要です。")
-                : StyleValidationResult.Ok;
-        }
-
-        if (texIndex < 0)
-        {
-            return required
-                ? ErrorText($"贴图槽位 '{slotKey}' 未指定有效贴图（索引 {texIndex}）。", $"Required texture slot '{slotKey}' must reference a valid texture (got {texIndex}).", $"必須テクスチャスロット '{slotKey}' に有効なテクスチャが指定されていません（{texIndex}）。")
-                : StyleValidationResult.Ok;
-        }
-
-        if (texIndex >= context.SourceTextureCount)
-            return ErrorText($"贴图槽位 '{slotKey}' 索引 {texIndex} 超出模型贴图数量范围（{context.SourceTextureCount}）。", $"Texture slot '{slotKey}' index {texIndex} is outside the {context.SourceTextureCount}-texture source layout.", $"テクスチャスロット '{slotKey}' のインデックス {texIndex} が範囲外です（最大 {context.SourceTextureCount}）。");
-
-        if (context.SourceTextureDimensions is { } dims && texIndex < dims.Count)
-        {
-            var (w, h) = dims[texIndex];
-            if (w <= 0 || h <= 0)
-                return ErrorText($"贴图槽位 '{slotKey}' 引用了无效尺寸的贴图（{w}x{h}）。", $"Texture slot '{slotKey}' has invalid dimensions {w}x{h}.", $"テクスチャスロット '{slotKey}' のサイズ {w}x{h} が無効です。");
-        }
-
-        return StyleValidationResult.Ok;
-    }
-
-    private static StyleValidationResult ValidateNumberRange(StyleMaterialBindingData binding, string key, double min, double max)
-    {
-        if (binding.NumberValues is null || !binding.NumberValues.TryGetValue(key, out double val))
+        if (boneBinding is null)
             return StyleValidationResult.Ok;
-        if (!double.IsFinite(val) || val < min || val > max)
-            return ErrorText($"参数 '{key}' 必须为 [{min}, {max}] 范围内的有限数值（收到 {val}）。", $"Parameter '{key}' must be finite and in [{min}, {max}] (got {val}).", $"パラメータ '{key}' は [{min}, {max}] の有限値である必要があります（値: {val}）。");
-        return StyleValidationResult.Ok;
+
+        if (!Enum.IsDefined(boneBinding.Mode))
+            return ErrorText("未知的骨骼追踪模式。", "Unknown bone tracking mode.", "不明なボーン追従モードです。");
+
+        if (boneBinding.Mode == StyleBoneTrackingMode.SelectedBone)
+        {
+            if (string.IsNullOrWhiteSpace(boneBinding.BoneName))
+                return ErrorText("SelectedBone 模式需要有效的骨骼名称或索引。", "SelectedBone mode requires a non-empty bone name.", "SelectedBone モードには有効なボーン名が必要です。");
+
+            return CheckFaceSdfBasisVectors(
+                boneBinding.LocalForward ?? DefaultHeadLocalForward,
+                boneBinding.LocalUp ?? DefaultHeadLocalUp);
+        }
+
+        return CheckFaceSdfBasisVectors(
+            boneBinding.FixedWorldForward ?? DefaultHeadWorldForward,
+            boneBinding.FixedWorldRight ?? DefaultHeadWorldRight);
     }
 
-    private static StyleValidationResult ValidateVector3Range(StyleMaterialBindingData binding, string key, float min, float max)
+    private static StyleValidationResult CheckFaceSdfBasisVectors(Vector3 a, Vector3 b)
     {
-        if (binding.VectorValues is null || !binding.VectorValues.TryGetValue(key, out float[]? vec))
-            return StyleValidationResult.Ok;
-        if (vec is null || vec.Length < 3)
-            return ErrorText($"向量参数 '{key}' 必须包含至少 3 个分量。", $"Vector parameter '{key}' must contain at least 3 components.", $"ベクトルパラメータ '{key}' には 3 成分が必要です。");
-        for (int i = 0; i < 3; i++)
+        if (!IsFinite(a) || !IsFinite(b) || !float.IsFinite(a.LengthSquared()) || !float.IsFinite(b.LengthSquared())
+            || a.LengthSquared() < 1e-12f || b.LengthSquared() < 1e-12f)
         {
-            if (!float.IsFinite(vec[i]) || vec[i] < min || vec[i] > max)
-                return ErrorText($"向量参数 '{key}[{i}]' 必须在 [{min}, {max}] 范围内（收到 {vec[i]}）。", $"Vector parameter '{key}[{i}]' must be finite and in [{min}, {max}] (got {vec[i]}).", $"ベクトルパラメータ '{key}[{i}]' は [{min}, {max}] の範囲内である必要があります（値: {vec[i]}）。");
+            return ErrorText("面部 SDF 方向向量必须为有限且非零的向量。", "FaceSDF axis vectors must be finite and non-zero.", "FaceSDF の方向ベクトルは有限かつ非ゼロである必要があります。");
+        }
+        var na = Vector3.Normalize(a);
+        var nb = Vector3.Normalize(b);
+        nb -= na * Vector3.Dot(na, nb);
+        if (nb.LengthSquared() < 1e-8f)
+        {
+            return ErrorText("面部 SDF 前向与右向向量不能平行。", "FaceSDF forward and right axis vectors cannot be parallel.", "FaceSDF の前方ベクトルと右方向ベクトルは平行にできません。");
         }
         return StyleValidationResult.Ok;
     }
-
-    private static int GetRequiredSlot(StyleMaterialBindingData binding, string key)
-        => binding.TextureSlots is not null && binding.TextureSlots.TryGetValue(key, out int slot) ? slot : -1;
-
-    private static double GetDouble(StyleMaterialBindingData binding, string key, double fallback)
-        => binding.NumberValues is not null && binding.NumberValues.TryGetValue(key, out double val) && double.IsFinite(val) ? val : fallback;
-
-    private static float GetFloat(StyleMaterialBindingData binding, string key, float fallback)
-        => binding.NumberValues is not null && binding.NumberValues.TryGetValue(key, out double val) && double.IsFinite(val) ? (float)val : fallback;
-
-    private static string GetString(StyleMaterialBindingData binding, string key, string fallback)
-        => binding.StringValues is not null && binding.StringValues.TryGetValue(key, out string? val) && val is not null ? val : fallback;
-
-    private static Vector3 GetVector3(StyleMaterialBindingData binding, string key, Vector3 fallback)
-        => binding.VectorValues is not null && binding.VectorValues.TryGetValue(key, out float[]? arr) && arr is { Length: >= 3 }
-            ? new Vector3(arr[0], arr[1], arr[2])
-            : fallback;
-
-    private static int ResolveComposedSlot(StyleDrawContext context, int localTextureIndex)
-    {
-        if (localTextureIndex < 0)
-            return -1;
-        if (context.ResolvedTextures is { Count: > 0 } resolved)
-        {
-            for (int i = 0; i < resolved.Count; i++)
-            {
-                if (resolved[i].LocalTextureIndex == localTextureIndex)
-                    return resolved[i].ComposedTextureIndex;
-            }
-        }
-        return localTextureIndex;
-    }
-
-    private static bool TryApplyClamped(StyleMaterialBindingData global, string key, float min, float max, ref float target)
-    {
-        if (global.NumberValues is null || !global.NumberValues.TryGetValue(key, out double val) || !double.IsFinite(val))
-            return false;
-        target = Math.Clamp((float)val, min, max);
-        return true;
-    }
-
-    private static bool TryApplyColor01(StyleMaterialBindingData global, string key, ref Vector3 target)
-    {
-        if (global.VectorValues is null || !global.VectorValues.TryGetValue(key, out float[]? arr) || arr is not { Length: >= 3 })
-            return false;
-        if (!float.IsFinite(arr[0]) || !float.IsFinite(arr[1]) || !float.IsFinite(arr[2]))
-            return false;
-        target = Vector3.Clamp(new Vector3(arr[0], arr[1], arr[2]), Vector3.Zero, Vector3.One);
-        return true;
-    }
-
-    private static bool IsFinite(Vector3 v) => float.IsFinite(v.X) && float.IsFinite(v.Y) && float.IsFinite(v.Z);
-
-    private static StyleValidationResult ErrorText(string zhCn, string en, string ja)
-        => StyleValidationResult.Error(en, LocalizedText.From(en, zhCn: zhCn, en: en, ja: ja));
 
     private static IReadOnlyList<StyleMaterialModeDescriptor> BuildModeDescriptors()
     {
@@ -1175,7 +744,7 @@ public sealed class StarRailStyleDefinition : RenderingStyleDefinitionBase, IMod
                 en: "Honkai: Star Rail FaceSDF lighting driven by single-map Red or Alpha channel and head axes.",
                 ja: "RまたはAlphaチャンネル単体マップと頭部軸によるスターレイルの顔SDFシェーディング。"),
             SupportsBoneTracking: true,
-            BoneAxisDefaults: FaceBoneDefaults);
+            BoneAxisDefaults: DefaultFaceBoneAxes);
 
         var hairMode = new StyleMaterialModeDescriptor(
             ModeId: ModeHair,
@@ -1307,21 +876,4 @@ public sealed class StarRailStyleDefinition : RenderingStyleDefinitionBase, IMod
 
         return [defaultMode, faceSdfMode, hairMode, bodyMode, lightmapRampMode];
     }
-
-    private static IReadOnlyList<StyleParameterDescriptor> BuildStyleParameters() =>
-    [
-        new StyleParameterDescriptor("shadowStrength", LocalizedText.From("风格化阴影强度", zhCn: "风格化阴影强度", en: "Shadow Strength", ja: "シャドウ強度"), StyleParameterKind.Float, DefaultNumber: DefaultStylizedShadingValue.ShadowStrength, MinNumber: 0, MaxNumber: 1, Step: 0.01),
-        new StyleParameterDescriptor("shadowValue", LocalizedText.From("阴影明度", zhCn: "阴影明度", en: "Shadow Value", ja: "シャドウ明度"), StyleParameterKind.Float, DefaultNumber: DefaultStylizedShadingValue.ShadowValue, MinNumber: 0, MaxNumber: 1, Step: 0.01),
-        new StyleParameterDescriptor("shadowHue", LocalizedText.From("阴影色相加深", zhCn: "阴影色相加深", en: "Shadow Hue", ja: "シャドウ色相深化"), StyleParameterKind.Float, DefaultNumber: DefaultStylizedShadingValue.ShadowHue, MinNumber: 0, MaxNumber: 1, Step: 0.01),
-        new StyleParameterDescriptor("shadowTint", LocalizedText.From("阴影色调", zhCn: "阴影色调", en: "Shadow Tint", ja: "シャドウティント"), StyleParameterKind.Color3, DefaultVector: [DefaultStylizedShadingValue.ShadowTint.X, DefaultStylizedShadingValue.ShadowTint.Y, DefaultStylizedShadingValue.ShadowTint.Z], MinNumber: 0, MaxNumber: 1),
-        new StyleParameterDescriptor("warmColor", LocalizedText.From("交界暖带色", zhCn: "交界暖带色", en: "Warm Band Color", ja: "境界暖色バンド"), StyleParameterKind.Color3, DefaultVector: [DefaultStylizedShadingValue.WarmColor.X, DefaultStylizedShadingValue.WarmColor.Y, DefaultStylizedShadingValue.WarmColor.Z], MinNumber: 0, MaxNumber: 1),
-        new StyleParameterDescriptor("warmStrength", LocalizedText.From("交界暖带强度", zhCn: "交界暖带强度", en: "Warm Band Strength", ja: "境界暖色強度"), StyleParameterKind.Float, DefaultNumber: DefaultStylizedShadingValue.WarmStrength, MinNumber: 0, MaxNumber: 1, Step: 0.01),
-        new StyleParameterDescriptor("rimEdge", LocalizedText.From("边缘光阈值", zhCn: "边缘光阈值", en: "Rim Edge", ja: "リム閾値"), StyleParameterKind.Float, DefaultNumber: DefaultStylizedShadingValue.RimEdge, MinNumber: 0, MaxNumber: 1, Step: 0.01),
-        new StyleParameterDescriptor("rimStrength", LocalizedText.From("边缘光强度", zhCn: "边缘光强度", en: "Rim Strength", ja: "リム強度"), StyleParameterKind.Float, DefaultNumber: DefaultStylizedShadingValue.RimStrength, MinNumber: 0, MaxNumber: 1, Step: 0.01),
-        new StyleParameterDescriptor("saturation", LocalizedText.From("饱和度", zhCn: "饱和度", en: "Saturation", ja: "彩度"), StyleParameterKind.Float, DefaultNumber: DefaultStylizedShadingValue.Saturation, MinNumber: 0, MaxNumber: 2, Step: 0.01),
-        new StyleParameterDescriptor("contrast", LocalizedText.From("对比度", zhCn: "对比度", en: "Contrast", ja: "コントラスト"), StyleParameterKind.Float, DefaultNumber: DefaultStylizedShadingValue.Contrast, MinNumber: -0.5, MaxNumber: 0.5, Step: 0.01),
-        new StyleParameterDescriptor("brightness", LocalizedText.From("亮度", zhCn: "亮度", en: "Brightness", ja: "明るさ"), StyleParameterKind.Float, DefaultNumber: DefaultStylizedShadingValue.Brightness, MinNumber: 0.5, MaxNumber: 2, Step: 0.01),
-        new StyleParameterDescriptor("outlineValue", LocalizedText.From("描边明度", zhCn: "描边明度", en: "Outline Value", ja: "輪郭線明度"), StyleParameterKind.Float, DefaultNumber: DefaultStylizedShadingValue.OutlineValue, MinNumber: 0.05, MaxNumber: 1, Step: 0.01),
-        new StyleParameterDescriptor("outlineSaturation", LocalizedText.From("描边饱和度", zhCn: "描边饱和度", en: "Outline Saturation", ja: "輪郭線彩度"), StyleParameterKind.Float, DefaultNumber: DefaultStylizedShadingValue.OutlineSaturation, MinNumber: 0, MaxNumber: 2, Step: 0.01),
-    ];
 }
