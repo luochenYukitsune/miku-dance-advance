@@ -175,7 +175,21 @@ public sealed record PathTracingHistoryKey(
         string? historyResetReason) =>
         active
         && progressiveAccumulation
+        && accumulatedFrames >= 0
+        && maxAccumulatedFrames > 0
         && accumulatedFrames < maxAccumulatedFrames
+        && !string.Equals(historyResetReason, EmptySceneResetReason, StringComparison.Ordinal);
+
+    /// <summary>True when an active non-empty path-traced frame was rendered below its requested
+    /// sample count (for example during interactive downsampling) and can upgrade on idle.</summary>
+    public static bool CanUpgradeInteractiveSamples(
+        bool active,
+        int requestedSamplesPerFrame,
+        int effectiveSamplesPerFrame,
+        string? historyResetReason) =>
+        active
+        && requestedSamplesPerFrame > 0
+        && effectiveSamplesPerFrame < requestedSamplesPerFrame
         && !string.Equals(historyResetReason, EmptySceneResetReason, StringComparison.Ordinal);
 
     /// <summary>Evaluates whether progressive accumulation must reset and returns the reason,

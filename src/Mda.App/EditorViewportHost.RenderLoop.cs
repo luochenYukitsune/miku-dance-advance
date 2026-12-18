@@ -220,6 +220,8 @@ public sealed partial class EditorViewportHost
             SceneProjectRenderSnapshot? origin = null;
             long diagnosticSession = InteractionDiagnostics.SessionId;
             long captureStartedAt = diagnosticSession == 0 ? 0 : Stopwatch.GetTimestamp();
+            if (cameraGizmoCaptured && CameraController?.IsDragging != true) ReleaseCameraGizmoCapture();
+            if (mainLightCaptured && MainLightViewport?.IsDragging != true) ReleaseMainLightCapture();
             bool interactive = playback || IsInteractiveGestureActive();
             var frame = ready ? CaptureFrame(width, height, requests, interactive, out origin) : null;
             if (frame is not null && requireCurrentPoseInput)
@@ -312,10 +314,10 @@ public sealed partial class EditorViewportHost
             TemporalState = new() { HistoryGeneration = historyGeneration, CameraCutKey = cameraCutKey, Interactive = interactive }
         };
         frame = CameraController?.Decorate(frame, currentCamera) ?? frame;
-        if (cameraGizmoCaptured && CameraController?.IsDragging != true) CancelCameraGizmoDrag();
+        if (cameraGizmoCaptured && CameraController?.IsDragging != true) ReleaseCameraGizmoCapture();
         frame = FrameDecorator?.Invoke(frame) ?? frame;
         frame = MainLightViewport?.Decorate(frame, currentCamera) ?? frame;
-        if (mainLightCaptured && MainLightViewport?.IsDragging != true) CancelMainLightDrag();
+        if (mainLightCaptured && MainLightViewport?.IsDragging != true) ReleaseMainLightCapture();
         return frame;
     }
 
@@ -612,11 +614,12 @@ public sealed partial class EditorViewportHost
         || dragButton != 0
         || CameraController?.IsDragging == true
         || BoneController?.IsDragging == true
-        || LightController?.IsInteracting == true
+        || LightController?.IsDragging == true
         || MainLightViewport?.IsDragging == true;
 
     private bool ShouldRequestNextFrameAfterPresent(PreviewFrame presentedFrame, EditorViewportPresentationStatistics statistics)
     {
+        if (disposing || disposed || IsSuspended) return false;
         if (PlaybackAdvance is not null && IsPacedPlayback()) return true;
         if (IsInteractiveGestureActive()) return false;
         lock (workerGate)
@@ -626,7 +629,7 @@ public sealed partial class EditorViewportHost
         if (statistics.Frame?.PathTracing is not { Active: true } pathTracing) return false;
         if (pathTracing.CanContinueProgressiveAccumulation) return true;
         return presentedFrame.TemporalState.Interactive
-            && pathTracing.EffectiveSamplesPerFrame < pathTracing.RequestedSamplesPerFrame;
+            && pathTracing.CanUpgradeInteractiveSamples;
     }
 
     private void ResumePathTracingAfterInteractionIfNeeded()
@@ -638,7 +641,7 @@ public sealed partial class EditorViewportHost
         }
         if (Statistics?.Frame?.PathTracing is not { Active: true } pathTracing) return;
         if (pathTracing.CanContinueProgressiveAccumulation
-            || pathTracing.EffectiveSamplesPerFrame < pathTracing.RequestedSamplesPerFrame)
+            || pathTracing.CanUpgradeInteractiveSamples)
             RequestRender();
     }
 

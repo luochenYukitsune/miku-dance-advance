@@ -58,7 +58,7 @@ public sealed class D3D12RealtimeViewRenderer : IViewRealtimeViewportRenderer, I
     };
     public ViewPresentationStatistics PresentationStatistics => ToViewPresentationStatistics(Statistics);
 
-    private static ViewPresentationStatistics ToViewPresentationStatistics(D3D12PresentationStatistics stats)
+    internal static ViewPresentationStatistics ToViewPresentationStatistics(D3D12PresentationStatistics stats)
     {
         var frame = stats.Frame;
         return new ViewPresentationStatistics(
@@ -206,10 +206,7 @@ public sealed class D3D12RealtimeViewRenderer : IViewRealtimeViewportRenderer, I
                 cancellationToken.ThrowIfCancellationRequested();
                 try
                 {
-                    var prepared = previewSampling.ApplyTo(scene);
-                    if (D3D12ViewQuality.PathTracing(quality, frame.TemporalState, interactive: frame.TemporalState.Interactive, scenePathTracing: prepared.Options?.PathTracing) is { } pathTracing && prepared.Options is not null)
-                        prepared = new(prepared.Surface, prepared.Outline, prepared.OutlineOptions, prepared.Options with { PathTracing = pathTracing },
-                            prepared.Materials, prepared.Lighting, prepared.EditorOverlay);
+                    var prepared = ApplyRealtimePathTracingOptions(previewSampling.ApplyTo(scene), quality, frame.TemporalState);
                     var gi = D3D12ViewQuality.Gi(quality, frame.TemporalState, allowPreviewAcceleration: true);
                     var upscaling = D3D12ViewQuality.Upscaling(quality);
                     var temporal = D3D12ViewQuality.Temporal(quality, frame.TemporalState, fsrLoaderPath, xessLibraryPath);
@@ -243,6 +240,20 @@ public sealed class D3D12RealtimeViewRenderer : IViewRealtimeViewportRenderer, I
             }
         }
         finally { gate.Release(); }
+    }
+
+    internal static OriginalFrameScene ApplyRealtimePathTracingOptions(
+        OriginalFrameScene prepared,
+        ViewQualityOptions quality,
+        ViewTemporalFrameState temporalState)
+    {
+        if (D3D12ViewQuality.PathTracing(quality, temporalState, interactive: temporalState.Interactive, scenePathTracing: prepared.Options?.PathTracing) is { } pathTracing
+            && prepared.Options is not null)
+        {
+            return new(prepared.Surface, prepared.Outline, prepared.OutlineOptions, prepared.Options with { PathTracing = pathTracing },
+                prepared.Materials, prepared.Lighting, prepared.EditorOverlay);
+        }
+        return prepared;
     }
 
     public void ValidateRenderingStyles(OriginalFrameScene scene, IReadOnlyList<SceneRenderingStyleBinding> bindings)

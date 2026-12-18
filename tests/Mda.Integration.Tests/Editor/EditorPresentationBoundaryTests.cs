@@ -85,6 +85,7 @@ public sealed class EditorPresentationBoundaryTests : IAsyncDisposable
         Assert.Equal(false, Read(pathTracing, "HistoryReset"));
         Assert.Equal("None", Read(pathTracing, "HistoryResetReason"));
         Assert.Equal(true, Read(pathTracing, "CanContinueProgressiveAccumulation"));
+        Assert.Equal(true, Read(pathTracing, "CanUpgradeInteractiveSamples"));
         var scene = Read(mappedFrame, "SceneRecordCpu")!;
         Assert.Equal(2.25, Read(Read(scene, "SurfaceBoundsBuild")!, "CpuMilliseconds"));
         Assert.Equal(3.75, Read(Read(scene, "OutlineBoundsBuild")!, "CpuMilliseconds"));

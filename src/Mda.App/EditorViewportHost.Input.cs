@@ -53,10 +53,20 @@ public sealed partial class EditorViewportHost
                 if (message == 0x200)
                 {
                     MainLightViewport.Move(new(x, y));
-                    if (!MainLightViewport.IsDragging) CancelMainLightDrag();
+                    if (!MainLightViewport.IsDragging)
+                    {
+                        ReleaseMainLightCapture();
+                        ResumePathTracingAfterInteractionIfNeeded();
+                    }
                     return nint.Zero;
                 }
-                if (message == 0x202) { MainLightViewport.End(new(x, y)); CancelMainLightDrag(); return nint.Zero; }
+                if (message == 0x202)
+                {
+                    MainLightViewport.End(new(x, y));
+                    ReleaseMainLightCapture();
+                    ResumePathTracingAfterInteractionIfNeeded();
+                    return nint.Zero;
+                }
                 if (message is 0x201 or 0x204 or 0x207 or 0x20a) return nint.Zero;
             }
             if (CameraController?.IsDragging == true)
@@ -66,10 +76,20 @@ public sealed partial class EditorViewportHost
                 if (message == 0x200)
                 {
                     CameraController.MoveDrag(new(x, y));
-                    if (!CameraController.IsDragging) CancelCameraGizmoDrag();
+                    if (!CameraController.IsDragging)
+                    {
+                        ReleaseCameraGizmoCapture();
+                        ResumePathTracingAfterInteractionIfNeeded();
+                    }
                     return nint.Zero;
                 }
-                if (message == 0x202) { CameraController.EndDrag(new(x, y)); CancelCameraGizmoDrag(); return nint.Zero; }
+                if (message == 0x202)
+                {
+                    CameraController.EndDrag(new(x, y));
+                    ReleaseCameraGizmoCapture();
+                    ResumePathTracingAfterInteractionIfNeeded();
+                    return nint.Zero;
+                }
                 if (message is 0x201 or 0x204 or 0x207 or 0x20a) return nint.Zero;
             }
             if ((!IsEffectivelyEnabled || IsSuspended) && message is >= 0x100 and <= 0x20e)
@@ -194,7 +214,16 @@ public sealed partial class EditorViewportHost
                 return nint.Zero;
             }
         }
-        catch (Exception error) { CancelMainLightDrag(); CancelCameraGizmoDrag(); dragButton = 0; ReleaseCapture(); Error?.Invoke(error); }
+        catch (Exception error)
+        {
+            CancelMainLightDrag();
+            CancelCameraGizmoDrag();
+            bool wasCameraDragging = dragButton != 0;
+            dragButton = 0;
+            ReleaseCapture();
+            if (wasCameraDragging) ResumePathTracingAfterInteractionIfNeeded();
+            Error?.Invoke(error);
+        }
         return previous == nint.Zero ? nint.Zero : CallWindowProcW(previous, window, message, wParam, lParam);
     }
 
@@ -237,8 +266,8 @@ public sealed partial class EditorViewportHost
 
     private void DetachInput()
     {
-        CancelMainLightDrag();
-        CancelCameraGizmoDrag();
+        CancelMainLightDrag(resumePathTracing: false);
+        CancelCameraGizmoDrag(resumePathTracing: false);
         rightClick.Cancel();
         if (dragButton != 0) { dragButton = 0; ReleaseCapture(); }
         if (childWindow != nint.Zero && previousWindowProcedure != nint.Zero)

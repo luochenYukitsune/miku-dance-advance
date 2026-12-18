@@ -49,6 +49,10 @@ public sealed record ViewPathTracingStatistics(
     public bool CanContinueProgressiveAccumulation =>
         PathTracingHistoryKey.CanContinueProgressiveAccumulation(
             Active, ProgressiveAccumulation, AccumulatedFrames, MaxAccumulatedFrames, HistoryResetReason);
+
+    public bool CanUpgradeInteractiveSamples =>
+        PathTracingHistoryKey.CanUpgradeInteractiveSamples(
+            Active, RequestedSamplesPerFrame, EffectiveSamplesPerFrame, HistoryResetReason);
 }
 
 public sealed record ViewViewportFrameStatistics

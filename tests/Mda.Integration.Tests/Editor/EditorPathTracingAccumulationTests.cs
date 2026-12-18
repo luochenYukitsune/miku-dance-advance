@@ -26,7 +26,7 @@ public sealed class EditorPathTracingAccumulationTests : IAsyncDisposable
     private readonly HeadlessUnitTestSession dispatcher = HeadlessTestHost.Start(QualityLoadingAppBuilder.BuildAvaloniaApp);
     private static CancellationToken Token => TestContext.Current.CancellationToken;
     private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(10);
-    private const BindingFlags InternalStatic = BindingFlags.NonPublic | BindingFlags.Static;
+    private const BindingFlags InternalInstance = BindingFlags.NonPublic | BindingFlags.Instance;
 
     public async ValueTask DisposeAsync() => await Task.Run(dispatcher.Dispose).ConfigureAwait(false);
 
@@ -353,6 +353,346 @@ public sealed class EditorPathTracingAccumulationTests : IAsyncDisposable
         return true;
     }, Token);
 
+    [Fact]
+    public async Task StopPlaybackWithoutInFlightFrameOrPacingResumesFullSamplesAndAccumulation() => await dispatcher.Dispatch(async () =>
+    {
+        var ptOptions = new PathTracingOptions(
+            ShadingMode: PathTracingShadingMode.Physical,
+            SamplesPerFrame: 4,
+            MaxBounces: 4,
+            ProgressiveAccumulation: true,
+            MaxAccumulatedFrames: 3,
+            InteractiveSamplesPerFrame: 1);
+        var quality = new ViewQualityOptions(
+            Antialiasing: FrameAntialiasing.Off,
+            SpatialSamples: 1,
+            PipelineMode: RenderPipelineMode.PathTracing,
+            PathTracing: ptOptions);
+
+        var sceneOverride = new MutableSceneOverride();
+        // PacesPresentation = false and PlaybackAdvance = null: playback renders 1 spp and stops idle
+        // with zero in-flight frames or frame permits.
+        var renderer = new PathTracingContractRenderer { PacesPresentation = false };
+        using var f = Create(_ => renderer, host =>
+        {
+            host.Quality = quality;
+            host.FrameDecorator = sceneOverride.Decorate;
+        });
+
+        await CollectUntilConvergedAsync(f, expectedFrames: 3);
+        await AssertIdleAsync(f, renderer, expectedPresents: 3);
+
+        // Start playback without pacing; render one downsampled playback frame and verify idle at 1 spp.
+        f.Host.SetPlaybackActive(true);
+        sceneOverride.MoveVertices(1.25f);
+        f.Host.RequestRender();
+        var playStat = await Next(f.Callbacks);
+        Assert.True(renderer.LastFrameInteractive);
+        Assert.Equal(1, playStat.Frame!.PathTracing!.EffectiveSamplesPerFrame);
+        Assert.Equal(1, playStat.Frame!.PathTracing!.AccumulatedFrames);
+        await AssertIdleAsync(f, renderer, expectedPresents: 4);
+
+        // Stop playback while completely idle (no in-flight frame): must upgrade to 4 spp and converge to cap.
+        f.Host.SetPlaybackActive(false);
+        var resumed1 = await Next(f.Callbacks);
+        Assert.False(renderer.LastFrameInteractive);
+        Assert.Equal(4, resumed1.Frame!.PathTracing!.EffectiveSamplesPerFrame);
+        Assert.Equal(2, resumed1.Frame!.PathTracing!.AccumulatedFrames);
+
+        var resumed2 = await Next(f.Callbacks);
+        Assert.False(renderer.LastFrameInteractive);
+        Assert.Equal(4, resumed2.Frame!.PathTracing!.EffectiveSamplesPerFrame);
+        Assert.Equal(3, resumed2.Frame!.PathTracing!.AccumulatedFrames);
+        await AssertIdleAsync(f, renderer, expectedPresents: 6);
+
+        // Same no-in-flight-frame stop in non-progressive mode: upgrades once from 1 spp to 4 spp and stops.
+        f.Host.Quality = quality with { PathTracing = ptOptions with { ProgressiveAccumulation = false } };
+        var nonProgInitial = await Next(f.Callbacks);
+        Assert.Equal(4, nonProgInitial.Frame!.PathTracing!.EffectiveSamplesPerFrame);
+        await AssertIdleAsync(f, renderer, expectedPresents: 7);
+
+        f.Host.SetPlaybackActive(true);
+        sceneOverride.MoveVertices(2.5f);
+        f.Host.RequestRender();
+        var nonProgPlay = await Next(f.Callbacks);
+        Assert.True(renderer.LastFrameInteractive);
+        Assert.Equal(1, nonProgPlay.Frame!.PathTracing!.EffectiveSamplesPerFrame);
+        await AssertIdleAsync(f, renderer, expectedPresents: 8);
+
+        f.Host.SetPlaybackActive(false);
+        var nonProgStopped = await Next(f.Callbacks);
+        Assert.False(renderer.LastFrameInteractive);
+        Assert.Equal(4, nonProgStopped.Frame!.PathTracing!.EffectiveSamplesPerFrame);
+        await AssertIdleAsync(f, renderer, expectedPresents: 9);
+        return true;
+    }, Token);
+
+    [Fact]
+    public async Task ReleasingInteractionWhileInteractiveFrameIsInFlightUpgradesAfterPresent() => await dispatcher.Dispatch(async () =>
+    {
+        var ptOptions = new PathTracingOptions(
+            ShadingMode: PathTracingShadingMode.Physical,
+            SamplesPerFrame: 4,
+            MaxBounces: 4,
+            ProgressiveAccumulation: false,
+            MaxAccumulatedFrames: 4,
+            InteractiveSamplesPerFrame: 1);
+        var quality = new ViewQualityOptions(
+            Antialiasing: FrameAntialiasing.Off,
+            SpatialSamples: 1,
+            PipelineMode: RenderPipelineMode.PathTracing,
+            PathTracing: ptOptions);
+
+        var renderer = new PathTracingContractRenderer { GatePresents = true };
+        using var f = Create(_ => renderer, host => host.Quality = quality);
+        try
+        {
+            // Initial non-interactive 4 spp frame.
+            Assert.Equal(0, await Next(renderer.PresentStarts));
+            renderer.ReleasePresent(0);
+            var initial = await Next(f.Callbacks);
+            Assert.Equal(4, initial.Frame!.PathTracing!.EffectiveSamplesPerFrame);
+            await AssertIdleAsync(f, renderer, expectedPresents: 1);
+
+            // Start interactive scrub and wait until the interactive frame is mid-PresentAsync.
+            f.Host.SetInteractiveScrubbing(true);
+            f.Host.RequestRender();
+            Assert.Equal(1, await Next(renderer.PresentStarts));
+
+            // Release scrub BEFORE PresentAsync completes: old Statistics still reports 4 spp, so
+            // recovery relies on ShouldRequestNextFrameAfterPresent seeing presentedFrame.TemporalState.Interactive.
+            f.Host.SetInteractiveScrubbing(false);
+            renderer.ReleasePresent(1);
+            var inFlightInteractive = await Next(f.Callbacks);
+            Assert.True(renderer.LastFrameInteractive);
+            Assert.Equal(1, inFlightInteractive.Frame!.PathTracing!.EffectiveSamplesPerFrame);
+
+            // Post-present scheduling must automatically request the upgraded 4 spp frame and stop.
+            Assert.Equal(2, await Next(renderer.PresentStarts));
+            renderer.ReleasePresent(2);
+            var upgraded = await Next(f.Callbacks);
+            Assert.False(renderer.LastFrameInteractive);
+            Assert.Equal(4, upgraded.Frame!.PathTracing!.EffectiveSamplesPerFrame);
+            await AssertIdleAsync(f, renderer, expectedPresents: 3);
+        }
+        finally
+        {
+            renderer.ReleaseAll();
+        }
+        return true;
+    }, Token);
+
+    [Fact]
+    public async Task MainLightCameraGizmoPilotModeAndLightControllerReleaseResumePathTracing() => await dispatcher.Dispatch(async () =>
+    {
+        var ptOptions = new PathTracingOptions(
+            ShadingMode: PathTracingShadingMode.Physical,
+            SamplesPerFrame: 4,
+            MaxBounces: 4,
+            ProgressiveAccumulation: true,
+            MaxAccumulatedFrames: 3,
+            InteractiveSamplesPerFrame: 1);
+        var quality = new ViewQualityOptions(
+            Antialiasing: FrameAntialiasing.Off,
+            SpatialSamples: 1,
+            PipelineMode: RenderPipelineMode.PathTracing,
+            PathTracing: ptOptions);
+
+        var scenePose = new PmmCameraPose(new Vector3(0, 10, 0), Vector3.Zero, -45f, 30f, true);
+        var inspector = new EditorSceneInspectorViewModel(scenePose);
+        // Deliberately pass no-op redraw delegates so recovery depends on EditorViewportHost.Input.cs.
+        var mainLight = new EditorMainLightViewport(inspector, () => true, () => { });
+        var cameraCtrl = new EditorCameraViewportController(
+            inspector, _ => null, () => false, () => { }, () => { }, () => { });
+
+        var renderer = new PathTracingContractRenderer();
+        using var f = Create(_ => renderer, host =>
+        {
+            host.Quality = quality;
+            host.MainLightViewport = mainLight;
+            host.CameraController = cameraCtrl;
+            // Passively reflect inspector.LightPose without calling RequestRender, so release recovery
+            // is proven to come solely from EditorViewportHost.Input.cs.
+            host.FrameDecorator = frame => frame with { Light = inspector.LightPose };
+        }, width: 640, height: 480);
+
+        await CollectUntilConvergedAsync(f, expectedFrames: 3);
+        await AssertIdleAsync(f, renderer, expectedPresents: 3);
+
+        // 1) MainLightViewport normal WM_LBUTTONUP (0x202) release resumes path tracing from 1 spp.
+        var rawMainFrame = new PreviewFrame(640, 480, 0,
+            new(new(SceneSnapshot.CreateEmpty(f.Host.CurrentCamera), [])), null, null, null) { ResolvedCamera = f.Host.CurrentCamera };
+        var mainHandlePx = mainLight.Decorate(rawMainFrame, f.Host.CurrentCamera).Scene.EditorOverlay!.Lines
+            .First(line => line.Shape == ViewportOverlayShape.Circle).Start * new Vector2(640, 480);
+        int mainEndX = (int)MathF.Round(mainHandlePx.X) + 18;
+        int mainEndY = (int)MathF.Round(mainHandlePx.Y) - 10;
+        Assert.True(mainLight.TryBegin(mainHandlePx, f.Host.CurrentCamera, 640, 480));
+        Assert.True(mainLight.IsDragging);
+        mainLight.Move(new Vector2(mainEndX, mainEndY));
+        f.Host.RequestRender();
+        var mainDragFrame = await Next(f.Callbacks);
+        Assert.True(renderer.LastFrameInteractive);
+        Assert.Equal(1, mainDragFrame.Frame!.PathTracing!.EffectiveSamplesPerFrame);
+        Assert.Equal(1, mainDragFrame.Frame!.PathTracing!.AccumulatedFrames);
+        await AssertIdleAsync(f, renderer, expectedPresents: 4);
+
+        InvokeWindowMessage(f.Host, 0x202, nint.Zero, PackPoint(mainEndX, mainEndY));
+        Assert.False(mainLight.IsDragging);
+        var mainResumed1 = await Next(f.Callbacks);
+        Assert.False(renderer.LastFrameInteractive);
+        Assert.Equal(4, mainResumed1.Frame!.PathTracing!.EffectiveSamplesPerFrame);
+        Assert.Equal(2, mainResumed1.Frame!.PathTracing!.AccumulatedFrames);
+        var mainResumed2 = await Next(f.Callbacks);
+        Assert.Equal(3, mainResumed2.Frame!.PathTracing!.AccumulatedFrames);
+        await AssertIdleAsync(f, renderer, expectedPresents: 6);
+
+        // 2) CameraController normal WM_LBUTTONUP (0x202) release in free-camera mode resumes path tracing.
+        f.Host.SetCameraPilotMode(false, initializeFreeViewOffset: true);
+        await CollectUntilConvergedAsync(f, expectedFrames: 3);
+        await AssertIdleAsync(f, renderer, expectedPresents: 9);
+
+        Assert.True(LightViewportInteraction.TryProject(
+            scenePose.CreateCamera().Eye, f.Host.CurrentCamera, 640, 480, out var eyePx));
+        Assert.True(cameraCtrl.TryBeginDrag(eyePx, f.Host.CurrentCamera, 640, 480, isDoubleClick: false));
+        Assert.True(cameraCtrl.IsDragging);
+        f.Host.RequestRender();
+        var camDragFrame = await Next(f.Callbacks);
+        Assert.True(renderer.LastFrameInteractive);
+        Assert.Equal(1, camDragFrame.Frame!.PathTracing!.EffectiveSamplesPerFrame);
+        await AssertIdleAsync(f, renderer, expectedPresents: 10);
+
+        InvokeWindowMessage(f.Host, 0x202, nint.Zero, PackPoint((int)eyePx.X, (int)eyePx.Y));
+        Assert.False(cameraCtrl.IsDragging);
+        var camResumed = await Next(f.Callbacks);
+        Assert.False(renderer.LastFrameInteractive);
+        Assert.Equal(4, camResumed.Frame!.PathTracing!.EffectiveSamplesPerFrame);
+        while (camResumed.Frame!.PathTracing!.CanContinueProgressiveAccumulation)
+            camResumed = await Next(f.Callbacks);
+        Assert.Equal(3, camResumed.Frame!.PathTracing!.AccumulatedFrames);
+        int presentsAfterCameraGizmo = renderer.PresentCount;
+        await AssertIdleAsync(f, renderer, expectedPresents: presentsAfterCameraGizmo);
+
+        // 3) SetCameraPilotMode with unchanged pilot mode while dragButton != 0 clears dragButton and recovers.
+        typeof(EditorViewportHost).GetField("dragButton", InternalInstance)!.SetValue(f.Host, 0x201u);
+        f.Host.RequestRender();
+        var orbitDragFrame = await Next(f.Callbacks);
+        Assert.True(renderer.LastFrameInteractive);
+        Assert.Equal(1, orbitDragFrame.Frame!.PathTracing!.EffectiveSamplesPerFrame);
+        await AssertIdleAsync(f, renderer, expectedPresents: presentsAfterCameraGizmo + 1);
+
+        f.Host.SetCameraPilotMode(pilot: false);
+        var pilotRecovered = await Next(f.Callbacks);
+        Assert.False(renderer.LastFrameInteractive);
+        Assert.Equal(4, pilotRecovered.Frame!.PathTracing!.EffectiveSamplesPerFrame);
+        int presentsAfterPilotRecovery = renderer.PresentCount;
+        await AssertIdleAsync(f, renderer, expectedPresents: presentsAfterPilotRecovery);
+
+        // 4) LightController uses unified IsDragging predicate: parameterPreview (IsInteracting && !IsDragging)
+        // never gets stuck in interactive mode, and dragging + WM_LBUTTONUP (0x202) cleanly recovers.
+        using var lightWorkspace = new EditorProjectWorkspace();
+        var dummyModel = MorphApplicationTests.Model([]);
+        string dummyPath = Path.Combine(Path.GetTempPath(), "mda-pt-accum-light-fixture.pmx");
+        lightWorkspace.AddModel(dummyPath, EditorProjectWorkspace.CreateModelAsset(dummyModel, dummyPath, Token), ModelRole.Prop);
+        var pointLight = new NativeSceneLight(Guid.NewGuid(), "key", SceneLightKind.Point, f.Host.CurrentCamera.Target, Quaternion.Identity, Vector3.One);
+        lightWorkspace.EditLighting(new(new([pointLight]), pointLight.Id));
+        var lightCtrl = new EditorLightViewportController(lightWorkspace, lightWorkspace.EditLighting, () => { });
+        lightCtrl.Select(pointLight.Id);
+        f.Host.LightController = lightCtrl;
+        Assert.True(lightCtrl.SetParameterPreview(new(lightWorkspace.Session!.Lighting, pointLight.Id)));
+        Assert.True(lightCtrl.IsInteracting);
+        Assert.False(lightCtrl.IsDragging);
+        f.Host.RequestRender();
+        var previewFrame = await Next(f.Callbacks);
+        Assert.False(renderer.LastFrameInteractive);
+        Assert.Equal(4, previewFrame.Frame!.PathTracing!.EffectiveSamplesPerFrame);
+        Assert.True(lightCtrl.SetParameterPreview(null));
+
+        // Present a frame decorated by LightController so TryBeginDrag can pick the light handle,
+        // then verify WM_LBUTTONUP (0x202) recovers from 1 spp -> 4 spp with a no-op redraw delegate.
+        var lightSnapshot = lightWorkspace.Session!.CaptureRenderSnapshot();
+        var lightDecorated = lightCtrl.DecorateFrame(new PreviewFrame(640, 480, lightSnapshot.SourceFrame, lightSnapshot.Scene,
+            lightSnapshot.Camera, lightSnapshot.Light, lightSnapshot.SelfShadow) { ResolvedCamera = f.Host.CurrentCamera });
+        lightCtrl.FramePresented(lightDecorated);
+        Assert.True(LightViewportInteraction.TryProject(pointLight.Position, f.Host.CurrentCamera, 640, 480, out var lightPx));
+        int lx = (int)MathF.Round(lightPx.X), ly = (int)MathF.Round(lightPx.Y);
+        Assert.True(lightCtrl.TryBeginDrag(lx, ly, 640, 480, f.Host.CurrentCamera));
+        Assert.True(lightCtrl.IsDragging);
+        f.Host.RequestRender();
+        var lightDragFrame = await Next(f.Callbacks);
+        Assert.True(renderer.LastFrameInteractive);
+        Assert.Equal(1, lightDragFrame.Frame!.PathTracing!.EffectiveSamplesPerFrame);
+        int presentsDuringLightDrag = renderer.PresentCount;
+        await AssertIdleAsync(f, renderer, expectedPresents: presentsDuringLightDrag);
+
+        InvokeWindowMessage(f.Host, 0x202, nint.Zero, PackPoint(lx, ly));
+        Assert.False(lightCtrl.IsDragging);
+        var lightResumed = await Next(f.Callbacks);
+        Assert.False(renderer.LastFrameInteractive);
+        Assert.Equal(4, lightResumed.Frame!.PathTracing!.EffectiveSamplesPerFrame);
+        while (lightResumed.Frame!.PathTracing!.CanContinueProgressiveAccumulation)
+            lightResumed = await Next(f.Callbacks);
+        await AssertIdleAsync(f, renderer, expectedPresents: renderer.PresentCount);
+        return true;
+    }, Token);
+
+    [Fact]
+    public async Task EmptySceneInteractionReleaseDoesNotTriggerExtraRenderAndBoundsAreValidated() => await dispatcher.Dispatch(async () =>
+    {
+        // Defensive bounds on PathTracingHistoryKey helpers.
+        Assert.False(PathTracingHistoryKey.CanContinueProgressiveAccumulation(true, true, -1, 256, "None"));
+        Assert.False(PathTracingHistoryKey.CanContinueProgressiveAccumulation(true, true, 0, 0, "None"));
+        Assert.False(PathTracingHistoryKey.CanContinueProgressiveAccumulation(true, true, 1, 256, PathTracingHistoryKey.EmptySceneResetReason));
+        Assert.True(PathTracingHistoryKey.CanContinueProgressiveAccumulation(true, true, 0, 256, "FirstFrame"));
+
+        Assert.False(PathTracingHistoryKey.CanUpgradeInteractiveSamples(false, 4, 1, "None"));
+        Assert.False(PathTracingHistoryKey.CanUpgradeInteractiveSamples(true, 0, 0, "None"));
+        Assert.False(PathTracingHistoryKey.CanUpgradeInteractiveSamples(true, 4, 4, "None"));
+        Assert.False(PathTracingHistoryKey.CanUpgradeInteractiveSamples(true, 4, 1, PathTracingHistoryKey.EmptySceneResetReason));
+        Assert.True(PathTracingHistoryKey.CanUpgradeInteractiveSamples(true, 4, 1, "None"));
+
+        // Empty scene with SamplesPerFrame > InteractiveSamplesPerFrame:
+        // releasing interactive scrub must NOT trigger any redundant empty-scene render.
+        var emptyRenderer = new PathTracingContractRenderer();
+        var ptQuality = new ViewQualityOptions(
+            Antialiasing: FrameAntialiasing.Off,
+            SpatialSamples: 1,
+            PipelineMode: RenderPipelineMode.PathTracing,
+            PathTracing: new PathTracingOptions(
+                SamplesPerFrame: 4,
+                ProgressiveAccumulation: true,
+                MaxAccumulatedFrames: 16,
+                InteractiveSamplesPerFrame: 1));
+        using var emptyFixture = Create(_ => emptyRenderer, host => host.Quality = ptQuality, emptyScene: true);
+
+        var initial = await Next(emptyFixture.Callbacks);
+        Assert.Equal(PathTracingHistoryKey.EmptySceneResetReason, initial.Frame!.PathTracing!.HistoryResetReason);
+        Assert.False(initial.Frame!.PathTracing!.CanUpgradeInteractiveSamples);
+        await AssertIdleAsync(emptyFixture, emptyRenderer, expectedPresents: 1);
+
+        emptyFixture.Host.SetInteractiveScrubbing(true);
+        emptyFixture.Host.RequestRender();
+        var interactiveEmpty = await Next(emptyFixture.Callbacks);
+        Assert.True(emptyRenderer.LastFrameInteractive);
+        Assert.Equal(1, interactiveEmpty.Frame!.PathTracing!.EffectiveSamplesPerFrame);
+        Assert.Equal(4, interactiveEmpty.Frame!.PathTracing!.RequestedSamplesPerFrame);
+        Assert.Equal(PathTracingHistoryKey.EmptySceneResetReason, interactiveEmpty.Frame!.PathTracing!.HistoryResetReason);
+        Assert.False(interactiveEmpty.Frame!.PathTracing!.CanUpgradeInteractiveSamples);
+        await AssertIdleAsync(emptyFixture, emptyRenderer, expectedPresents: 2);
+
+        // Releasing scrub on an empty scene must stay completely idle (no redundant 3rd render).
+        emptyFixture.Host.SetInteractiveScrubbing(false);
+        await AssertIdleAsync(emptyFixture, emptyRenderer, expectedPresents: 2);
+        return true;
+    }, Token);
+
+    private static nint PackPoint(int x, int y) => new((y << 16) | (x & 0xffff));
+
+    private static void InvokeWindowMessage(EditorViewportHost host, uint message, nint wParam, nint lParam)
+    {
+        var method = typeof(EditorViewportHost).GetMethod("OnWindowMessage", InternalInstance)!;
+        method.Invoke(host, [nint.Zero, message, wParam, lParam]);
+    }
+
     private static async Task<List<EditorViewportPresentationStatistics>> CollectUntilConvergedAsync(Fixture f, int expectedFrames)
     {
         var list = new List<EditorViewportPresentationStatistics>(expectedFrames);
@@ -439,7 +779,9 @@ public sealed class EditorPathTracingAccumulationTests : IAsyncDisposable
     private static Fixture Create(
         Func<ViewRenderRequest, IEditorViewportRenderer> factory,
         Action<EditorViewportHost>? configure = null,
-        bool emptyScene = false)
+        bool emptyScene = false,
+        int width = 64,
+        int height = 64)
     {
         SceneProjectSession? project = null;
         if (!emptyScene)
@@ -448,7 +790,7 @@ public sealed class EditorPathTracingAccumulationTests : IAsyncDisposable
             layout.Add("triangle", "triangle.pmx", ModelRole.Character, BuildBaseScene());
             project = new SceneProjectSession(layout, new(), [], new StarMcBodyViewProfileTests.NoPhysics(), cancellationToken: Token);
         }
-        var host = new EditorViewportHost(() => (64, 64), factory);
+        var host = new EditorViewportHost(() => (width, height), factory);
         var f = new Fixture(host, project);
         if (project is not null)
             host.SnapshotProvider = requests => project.CaptureRenderSnapshot(requests);
@@ -469,12 +811,14 @@ public sealed class EditorPathTracingAccumulationTests : IAsyncDisposable
         public void Dispose() { Host.Dispose(); Project?.Dispose(); }
     }
 
-    // Exercises the real D3D12ViewQuality.PathTracing + PathTracingHistoryKey + ToViewPresentationStatistics
-    // + EditorViewportRenderer.ToPresentationStatistics contract without requiring a GPU device.
+    // Exercises the real D3D12RealtimeViewRenderer.ApplyRealtimePathTracingOptions + PathTracingHistoryKey
+    // + D3D12RealtimeViewRenderer.ToViewPresentationStatistics + EditorViewportRenderer.ToPresentationStatistics
+    // contract without requiring a GPU device.
     private sealed class PathTracingContractRenderer : IEditorViewportRenderer
     {
         private readonly object gate = new();
         private readonly List<TaskCompletionSource> permits = [];
+        private readonly List<TaskCompletionSource> presentGates = [];
         private ViewQualityOptions quality = new();
         private PathTracingHistoryKey? committedKey;
         private int accumulatedFrames;
@@ -483,9 +827,11 @@ public sealed class EditorPathTracingAccumulationTests : IAsyncDisposable
 
         public bool PacesPresentation { get; init; }
         public bool GateFramePermits { get; init; }
+        public bool GatePresents { get; init; }
         public bool LastFrameInteractive { get; private set; }
         public int PresentCount => (int)Volatile.Read(ref presents);
         public Channel<int> PermitWaits { get; } = Channel.CreateUnbounded<int>();
+        public Channel<int> PresentStarts { get; } = Channel.CreateUnbounded<int>();
         public string AdapterName => "pt-contract-headless";
         public bool IsWarp => false;
         public ViewRendererCapabilities Capabilities { get; } = new("pt-contract", 4096, 4096, false, true);
@@ -517,14 +863,42 @@ public sealed class EditorPathTracingAccumulationTests : IAsyncDisposable
             lock (gate) foreach (var p in permits) p.TrySetResult();
         }
 
+        public void ReleasePresent(int index)
+        {
+            lock (gate) presentGates[index].TrySetResult();
+        }
+
+        public void ReleaseAll()
+        {
+            lock (gate)
+            {
+                foreach (var p in permits) p.TrySetResult();
+                foreach (var g in presentGates) g.TrySetResult();
+            }
+        }
+
         public ValueTask UpdateQualityAsync(ViewQualityOptions next, CancellationToken cancellationToken = default)
         {
             lock (gate) quality = next;
             return ValueTask.CompletedTask;
         }
 
-        public ValueTask PresentAsync(PreviewFrame frame, CancellationToken cancellationToken = default)
+        public async ValueTask PresentAsync(PreviewFrame frame, CancellationToken cancellationToken = default)
         {
+            if (GatePresents)
+            {
+                TaskCompletionSource signal;
+                int index;
+                lock (gate)
+                {
+                    index = presentGates.Count;
+                    signal = new(TaskCreationOptions.RunContinuationsAsynchronously);
+                    presentGates.Add(signal);
+                }
+                PresentStarts.Writer.TryWrite(index);
+                await signal.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
+            }
+
             ViewQualityOptions currentQuality;
             lock (gate) currentQuality = quality;
 
@@ -532,15 +906,15 @@ public sealed class EditorPathTracingAccumulationTests : IAsyncDisposable
             var resolvedScene = D3D12ViewScene.Resolve(
                 frame.Scene, frame.Camera, frame.Light, frame.SelfShadow, frame.MorphChannels,
                 currentQuality, frame.ResolvedCamera, frame.CameraParentTransform);
+            var preparedScene = D3D12RealtimeViewRenderer.ApplyRealtimePathTracingOptions(
+                resolvedScene, currentQuality, frame.TemporalState);
 
             D3D12PathTracingStatistics? ptStats = null;
-            var ptOptions = D3D12ViewQuality.PathTracing(
-                currentQuality, frame.TemporalState, interactive: frame.TemporalState.Interactive,
-                scenePathTracing: resolvedScene.Options?.PathTracing);
+            var ptOptions = preparedScene.Options?.PathTracing;
 
             if (ptOptions is not null)
             {
-                var currentKey = PathTracingHistoryKey.Create(resolvedScene, frame.Width, frame.Height, ptOptions);
+                var currentKey = PathTracingHistoryKey.Create(preparedScene, frame.Width, frame.Height, ptOptions);
                 string? resetReason = PathTracingHistoryKey.EvaluateResetReason(committedKey, currentKey, ptOptions.ResetHistory);
                 bool resetHistory = resetReason is not null;
                 bool interactiveMotion = ptOptions.Interactive
@@ -549,7 +923,7 @@ public sealed class EditorPathTracingAccumulationTests : IAsyncDisposable
                     ? Math.Min(ptOptions.SamplesPerFrame, ptOptions.InteractiveSamplesPerFrame)
                     : ptOptions.EffectiveSamplesPerFrame;
 
-                if (resolvedScene.Surface.Snapshot.Indices.Length == 0)
+                if (preparedScene.Surface.Snapshot.Indices.Length == 0)
                 {
                     committedKey = currentKey;
                     accumulatedFrames = 1;
@@ -589,18 +963,16 @@ public sealed class EditorPathTracingAccumulationTests : IAsyncDisposable
                 PathTracing = ptStats,
             };
             var nativePresentation = new D3D12PresentationStatistics(count, 0, 0, 0, frame.Width, frame.Height, 2, nativeFrame);
-            var toView = typeof(D3D12RealtimeViewRenderer).GetMethod("ToViewPresentationStatistics", InternalStatic)!;
-            var viewStats = (ViewPresentationStatistics)toView.Invoke(null, [nativePresentation])!;
+            var viewStats = D3D12RealtimeViewRenderer.ToViewPresentationStatistics(nativePresentation);
             var editorStats = EditorViewportRenderer.ToPresentationStatistics(viewStats);
             lock (gate) statistics = editorStats;
-            return ValueTask.CompletedTask;
         }
 
         public ValueTask ResizeAsync(int width, int height, CancellationToken cancellationToken = default) => ValueTask.CompletedTask;
 
         public ValueTask DisposeAsync()
         {
-            ReleaseAllPermits();
+            ReleaseAll();
             return ValueTask.CompletedTask;
         }
     }
