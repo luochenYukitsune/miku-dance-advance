@@ -549,9 +549,12 @@ public sealed class EditorModelBrowserStatusProjectionTests : IAsyncDisposable
     [Fact]
     public async Task EmptySelectionSyncAndApplyStatusProjectionStayEmptyWithoutRedundantNotifications() => await session.Dispatch(() =>
     {
-        var (shell, _) = CreateShellWithFixture();
+        var (shell, actorId) = CreateShellWithFixture();
         try
         {
+            var actorModel = shell.Browser.SelectedModel!.PmxModel;
+            var actorMotion = shell.Workspace.Motions.Single(item => item.ObjectId == actorId).Motion;
+
             shell.CurrentFrame = 5;
             shell.Browser.HierarchyTab = 0;
             shell.Browser.SelectedBoneIndex = 1;
@@ -567,6 +570,21 @@ public sealed class EditorModelBrowserStatusProjectionTests : IAsyncDisposable
             Assert.NotEmpty(activeSnapshot.BoneStatuses);
             Assert.NotEmpty(activeSnapshot.MorphStatuses);
 
+            // Build an independent animation VM bound to an active model/frame/drafts so clearing
+            // shell.Browser.SelectedModel cannot clear detachedAnimation.CurrentModel via shell coupling.
+            var detachedAnimation = new EditorAnimationViewModel();
+            detachedAnimation.SetActor(actorId, actorModel, actorMotion, "DetachedActor");
+            detachedAnimation.CurrentFrame = 5;
+            detachedAnimation.SelectBone(1);
+            detachedAnimation.PositionX = 1.25m;
+            detachedAnimation.SelectMorph(1);
+            detachedAnimation.MorphWeight = 0.65m;
+            Assert.NotNull(detachedAnimation.CurrentModel);
+            Assert.Equal(actorId, detachedAnimation.ObjectId);
+            Assert.NotEmpty(detachedAnimation.SnapshotCurrentFrameBoneDraftIndices());
+            Assert.NotEmpty(detachedAnimation.SnapshotCurrentFrameMorphDraftIndices());
+            Assert.NotEqual(EditorModelBrowserStatusSnapshot.Empty, EditorModelBrowserStatusProjector.Project(detachedAnimation));
+
             int statusNotifications = 0;
             shell.Browser.PropertyChanged += (_, args) =>
             {
@@ -578,8 +596,13 @@ public sealed class EditorModelBrowserStatusProjectionTests : IAsyncDisposable
             shell.Browser.SelectedModel = null;
             Assert.Equal(1, statusNotifications);
             Assert.Equal(EditorModelBrowserStatusSnapshot.Empty, shell.Browser.StatusSnapshot);
+            Assert.NotNull(detachedAnimation.CurrentModel);
 
             // SyncStatusProjection(animation) must NOT fall back to animation.CurrentModel when SelectedModel is null.
+            shell.Browser.SyncStatusProjection(detachedAnimation);
+            Assert.Equal(EditorModelBrowserStatusSnapshot.Empty, shell.Browser.StatusSnapshot);
+            Assert.Equal(1, statusNotifications);
+
             shell.Browser.SyncStatusProjection(shell.Animation);
             Assert.Equal(EditorModelBrowserStatusSnapshot.Empty, shell.Browser.StatusSnapshot);
             Assert.Equal(1, statusNotifications);
@@ -606,6 +629,8 @@ public sealed class EditorModelBrowserStatusProjectionTests : IAsyncDisposable
                 if (args.PropertyName == nameof(EditorModelBrowserViewModel.StatusSnapshot))
                     emptyNotifications++;
             };
+            Assert.NotNull(detachedAnimation.CurrentModel);
+            emptyBrowser.SyncStatusProjection(detachedAnimation);
             emptyBrowser.SyncStatusProjection(shell.Animation);
             emptyBrowser.ApplyStatusProjection(activeSnapshot);
             Assert.Equal(EditorModelBrowserStatusSnapshot.Empty, emptyBrowser.StatusSnapshot);
