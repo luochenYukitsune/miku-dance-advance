@@ -850,6 +850,122 @@ public sealed class EditorPreviewCapabilitiesCacheTests
     }
 
     [Fact]
+    public async Task EvictedScopeRefreshTicketWatermarkStillBlocksInFlightOlderForceRefresh()
+    {
+        EditorPreviewCapabilities.ClearCapabilityCache();
+        try
+        {
+            var paths = EditorOptionalRuntimePaths.Resolve();
+            const string adapter = "CacheTest-GPU-EvictionWatermark";
+            int capacity = EditorPreviewCapabilities.MaxCapabilityCacheEntries;
+
+            var older720 = new EditorPreviewCapabilities(
+                SpatialUpscalingAvailable: true,
+                XeSs: new ViewTemporalUpscalerProbeResult(false, []))
+            {
+                AdapterName = adapter,
+                QueryWidth = 1280,
+                QueryHeight = 720
+            };
+            var newer1080 = new EditorPreviewCapabilities(
+                SpatialUpscalingAvailable: true,
+                XeSs: new ViewTemporalUpscalerProbeResult(true, [(int)ViewXeSsQuality.Quality]))
+            {
+                AdapterName = adapter,
+                QueryWidth = 1920,
+                QueryHeight = 1080
+            };
+            var manualFresh1440 = new EditorPreviewCapabilities(
+                SpatialUpscalingAvailable: true,
+                XeSs: new ViewTemporalUpscalerProbeResult(true, [(int)ViewXeSsQuality.Quality, (int)ViewXeSsQuality.NativeAa]))
+            {
+                AdapterName = adapter,
+                QueryWidth = 2560,
+                QueryHeight = 1440
+            };
+
+            using var olderEntered = new ManualResetEventSlim(false);
+            using var releaseOlder = new ManualResetEventSlim(false);
+
+            var olderTask = Task.Run(() => EditorPreviewCapabilities.QueryInstalledCached(
+                1280, 720, paths, adapter,
+                (_, _, _, ct) =>
+                {
+                    olderEntered.Set();
+                    releaseOlder.Wait(ct);
+                    return older720;
+                },
+                forceRefresh: true,
+                cancellationToken: Token), Token);
+
+            Assert.True(olderEntered.Wait(TimeSpan.FromSeconds(5), Token));
+
+            // A newer forceRefresh for the same scope completes while olderTask is still in flight.
+            var newerReturned = EditorPreviewCapabilities.QueryInstalledCached(
+                1920, 1080, paths, adapter,
+                (_, _, _, _) => newer1080,
+                forceRefresh: true,
+                cancellationToken: Token);
+            Assert.Same(newer1080, newerReturned);
+            Assert.True(EditorPreviewCapabilities.TryGetCached(paths, adapter, 1920, 1080, out var cachedNewerBeforeEviction));
+            Assert.Same(newer1080, cachedNewerBeforeEviction);
+
+            // Trigger 17+ distinct other-scope forceRefreshes to evict the target scope's ticket from the bounded LRU,
+            // while normal cache hits keep newer1080 hot in CapabilityCache without touching ScopeRefreshTickets LRU.
+            int otherScopeRefreshes = capacity + 1;
+            Assert.True(otherScopeRefreshes >= 17);
+            for (int i = 0; i < otherScopeRefreshes; i++)
+            {
+                string otherAdapter = $"CacheTest-GPU-EvictionPeer-{i}";
+                EditorPreviewCapabilities.QueryInstalledCached(
+                    1280, 720, paths, otherAdapter,
+                    (w, h, _, _) => new EditorPreviewCapabilities(SpatialUpscalingAvailable: true)
+                    {
+                        AdapterName = otherAdapter,
+                        QueryWidth = w,
+                        QueryHeight = h
+                    },
+                    forceRefresh: true,
+                    cancellationToken: Token);
+
+                Assert.True(EditorPreviewCapabilities.TryGetCached(paths, adapter, 1920, 1080, out var hotNewer));
+                Assert.Same(newer1080, hotNewer);
+                Assert.True(EditorPreviewCapabilities.ScopeRefreshTicketCount <= capacity);
+                Assert.True(EditorPreviewCapabilities.CapabilityCacheCount <= capacity);
+            }
+
+            // Release the older in-flight forceRefresh after its scope ticket has been evicted.
+            // The monotonic eviction watermark must reject it so newer1080 stays intact and older720 is not cached.
+            releaseOlder.Set();
+            var olderReturned = await olderTask.WaitAsync(TimeSpan.FromSeconds(5), Token);
+            Assert.Same(older720, olderReturned);
+
+            Assert.True(EditorPreviewCapabilities.TryGetCached(paths, adapter, 1920, 1080, out var preservedNewer));
+            Assert.Same(newer1080, preservedNewer);
+            Assert.False(EditorPreviewCapabilities.TryGetCached(paths, adapter, 1280, 720, out _));
+            Assert.True(EditorPreviewCapabilities.ScopeRefreshTicketCount <= capacity);
+            Assert.True(EditorPreviewCapabilities.CapabilityCacheCount <= capacity);
+
+            // Subsequent manual forceRefresh on the same scope still succeeds and replaces newer1080.
+            var manualReturned = EditorPreviewCapabilities.QueryInstalledCached(
+                2560, 1440, paths, adapter,
+                (_, _, _, _) => manualFresh1440,
+                forceRefresh: true,
+                cancellationToken: Token);
+            Assert.Same(manualFresh1440, manualReturned);
+            Assert.True(EditorPreviewCapabilities.TryGetCached(paths, adapter, 2560, 1440, out var cachedManual));
+            Assert.Same(manualFresh1440, cachedManual);
+            Assert.False(EditorPreviewCapabilities.TryGetCached(paths, adapter, 1920, 1080, out _));
+            Assert.True(EditorPreviewCapabilities.ScopeRefreshTicketCount <= capacity);
+            Assert.True(EditorPreviewCapabilities.CapabilityCacheCount <= capacity);
+        }
+        finally
+        {
+            EditorPreviewCapabilities.ClearCapabilityCache();
+        }
+    }
+
+    [Fact]
     public void CacheObservedValidatesParametersAndDimensionsBeforeInvalidation()
     {
         EditorPreviewCapabilities.ClearCapabilityCache();

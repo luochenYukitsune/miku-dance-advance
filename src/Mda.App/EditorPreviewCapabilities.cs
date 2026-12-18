@@ -101,6 +101,7 @@ public sealed record EditorPreviewCapabilities(
     private static long _cacheGeneration;
     private static long _refreshTicketSequence;
     private static long _clearBarrierTicket;
+    private static long _evictedScopeTicketWatermark;
 
     private static string NormalizeKeyPart(string? value)
         => string.IsNullOrWhiteSpace(value) ? "" : value.Trim().ToUpperInvariant();
@@ -208,6 +209,7 @@ public sealed record EditorPreviewCapabilities(
             ScopeRefreshTicketsLru.Clear();
             _cacheGeneration++;
             _clearBarrierTicket = ++_refreshTicketSequence;
+            _evictedScopeTicketWatermark = Math.Max(_evictedScopeTicketWatermark, _clearBarrierTicket);
         }
     }
 
@@ -331,7 +333,7 @@ public sealed record EditorPreviewCapabilities(
         CapabilityRefreshScopeKey requestedScope,
         CapabilityRefreshScopeKey? observedScope)
     {
-        if (ticket <= _clearBarrierTicket)
+        if (ticket <= _clearBarrierTicket || ticket <= _evictedScopeTicketWatermark)
             return true;
         if (ScopeRefreshTickets.TryGetValue(requestedScope, out var requestedNode)
             && ticket <= requestedNode.Value.Ticket)
@@ -365,6 +367,7 @@ public sealed record EditorPreviewCapabilities(
         {
             ScopeRefreshTicketsLru.RemoveLast();
             ScopeRefreshTickets.Remove(oldest.Value.Scope);
+            _evictedScopeTicketWatermark = Math.Max(_evictedScopeTicketWatermark, oldest.Value.Ticket);
         }
     }
 
