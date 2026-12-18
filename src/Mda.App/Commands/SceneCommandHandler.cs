@@ -317,9 +317,10 @@ public sealed class SceneCommandHandler : IHostCommandDomainHandler
         CancellationToken cancellationToken)
     {
         HostCommandJson.EnsureEmptyObject(context.CanonicalPayloadJson);
+        Guid expectedDocId = execution.RequireExpectedDocumentGuid();
         // Reject already-cancelled callers before crossing the irreversible document-reset boundary.
         cancellationToken.ThrowIfCancellationRequested();
-        CommandHostHistoryState state = await execution.Host.NewProjectAsync(cancellationToken).ConfigureAwait(false);
+        CommandHostHistoryState state = await execution.Host.NewProjectAsync(expectedDocId, cancellationToken).ConfigureAwait(false);
         string newDocIdString = state.DocumentId.ToString("D");
 
         string resultJson = HostCommandJson.Serialize(new

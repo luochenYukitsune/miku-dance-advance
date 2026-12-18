@@ -1270,6 +1270,96 @@ public sealed class HostCommandProtocolGuaranteesTests : IDisposable
         Assert.Equal("atomic-doc-b", Assert.Single((await ReadSnapshotAsync(host)).Scene.Models).Name);
     }
 
+    [Fact]
+    public async Task SceneNew_DocumentSwitchedBeforeNewRunsOnUiThread_RejectsRevisionConflictWithoutResettingNewDocument()
+    {
+        using var workspace = CreateWorkspace();
+        var host = new EditorWorkspaceCommandHostAdapter(workspace);
+        using UnifiedCommandCoordinator coordinator = HostCommandDispatcher.CreateCoordinator(host);
+
+        _ = await AddModelAsync(coordinator, WriteTestPmx("scene-new-doc-a.pmx"));
+        Guid docAGuid = workspace.DocumentId;
+        string docAId = coordinator.RevisionState.DocumentId;
+        long revBefore = coordinator.RevisionState.Revision;
+        long seqBefore = coordinator.EventStream.LatestSequence;
+
+        string docBPmxPath = WriteTestPmx("scene-new-doc-b.pmx");
+        Guid docBGuid = Guid.Empty;
+        Guid docBModelId = Guid.Empty;
+        long docBHistoryVersionBefore = 0;
+        long docBTopUndoEntryIdBefore = 0;
+        int uiDispatches = 0;
+
+        // Intercept the SINGLE UI-owner dispatch of scene.new after coordinator revision check passes:
+        // switch the workspace to document B right before _workspace.New() executes on the UI thread.
+        workspace.UiThreadMarshaler = async work =>
+        {
+            int dispatchIndex = Interlocked.Increment(ref uiDispatches);
+            if (dispatchIndex == 1)
+            {
+                workspace.New();
+                docBGuid = workspace.DocumentId;
+                SceneAnimationModelAsset asset = EditorProjectWorkspace.LoadModelAsset(docBPmxPath, Ct);
+                docBModelId = workspace.AddModel(docBPmxPath, asset, ModelRole.Character);
+                workspace.Edit(edit => edit.Composition.SetObjectMetadata(docBModelId, "DocBPreserved", ModelRole.Character));
+                docBHistoryVersionBefore = workspace.HistoryVersion;
+                docBTopUndoEntryIdBefore = workspace.TopUndoEntryId;
+            }
+
+            await work().ConfigureAwait(false);
+        };
+
+        CommandResultEnvelope rejected;
+        try
+        {
+            rejected = await coordinator.SubmitAsync(new CommandEnvelope(
+                CommandProtocolVersion.V1,
+                "cmd-scene-new-doc-switch",
+                SceneCommandHandler.NewCommand,
+                "caller-a",
+                CommandDomainScopes.All,
+                documentId: docAId,
+                payloadJson: "{}"), Ct);
+        }
+        finally
+        {
+            workspace.UiThreadMarshaler = null;
+        }
+
+        Assert.Equal(1, uiDispatches);
+        Assert.NotEqual(Guid.Empty, docBGuid);
+        Assert.NotEqual(docAGuid, docBGuid);
+        Assert.Equal(docBGuid, workspace.DocumentId);
+
+        Assert.False(rejected.Succeeded);
+        Assert.Equal(CommandErrorCode.RevisionConflict, rejected.Error!.Code);
+        Assert.Equal(docAId, coordinator.RevisionState.DocumentId);
+        Assert.Equal(revBefore, coordinator.RevisionState.Revision);
+        Assert.Equal(seqBefore, coordinator.EventStream.LatestSequence);
+
+        // Empty expectedDocumentId must also be rejected immediately without touching document B.
+        CommandRejectedException emptyIdRejection = await Assert.ThrowsAsync<CommandRejectedException>(
+            () => host.NewProjectAsync(Guid.Empty, Ct));
+        Assert.Equal(CommandErrorCode.RevisionConflict, emptyIdRejection.Error.Code);
+        Assert.Equal(docBGuid, workspace.DocumentId);
+
+        // Document B's identity, model name/content, and undo history must remain 100% intact.
+        WorkspaceSnapshot docBSnap = await ReadSnapshotAsync(host);
+        Assert.Equal(docBGuid, docBSnap.DocumentId);
+        ModelSnapshot docBModel = Assert.Single(docBSnap.Scene.Models);
+        Assert.Equal(docBModelId, docBModel.ObjectId);
+        Assert.Equal("DocBPreserved", docBModel.Name);
+        Assert.Equal(docBHistoryVersionBefore, workspace.HistoryVersion);
+        Assert.Equal(docBTopUndoEntryIdBefore, workspace.TopUndoEntryId);
+        Assert.True(workspace.CanUndo);
+        Assert.False(workspace.CanRedo);
+
+        Assert.True(workspace.Undo());
+        Assert.Equal("scene-new-doc-b", Assert.Single((await ReadSnapshotAsync(host)).Scene.Models).Name);
+        Assert.True(workspace.Undo());
+        Assert.Empty((await ReadSnapshotAsync(host)).Scene.Models);
+    }
+
     // ==================== Helpers ====================
 
     private EditorProjectWorkspace CreateWorkspace()
@@ -1485,8 +1575,8 @@ public sealed class HostCommandProtocolGuaranteesTests : IDisposable
             => inner.UndoAsync(expectedDocumentId, cancellationToken);
         public Task<CommandHostHistoryStepResult> RedoAsync(Guid expectedDocumentId, CancellationToken cancellationToken)
             => inner.RedoAsync(expectedDocumentId, cancellationToken);
-        public Task<CommandHostHistoryState> NewProjectAsync(CancellationToken cancellationToken)
-            => inner.NewProjectAsync(cancellationToken);
+        public Task<CommandHostHistoryState> NewProjectAsync(Guid expectedDocumentId, CancellationToken cancellationToken)
+            => inner.NewProjectAsync(expectedDocumentId, cancellationToken);
         public Task<CommandHostRollbackStatus> TryRollbackUndoOneStepAsync(CommandHostHistoryToken expectedToken, CancellationToken cancellationToken)
             => inner.TryRollbackUndoOneStepAsync(expectedToken, cancellationToken);
         public Task<CommandHostRollbackStatus> TryRollbackRedoOneStepAsync(CommandHostHistoryToken expectedToken, CancellationToken cancellationToken)
@@ -1547,8 +1637,8 @@ public sealed class HostCommandProtocolGuaranteesTests : IDisposable
             return res;
         }
 
-        public Task<CommandHostHistoryState> NewProjectAsync(CancellationToken cancellationToken)
-            => inner.NewProjectAsync(cancellationToken);
+        public Task<CommandHostHistoryState> NewProjectAsync(Guid expectedDocumentId, CancellationToken cancellationToken)
+            => inner.NewProjectAsync(expectedDocumentId, cancellationToken);
 
         public async Task<CommandHostRollbackStatus> TryRollbackUndoOneStepAsync(CommandHostHistoryToken expectedToken, CancellationToken cancellationToken)
         {
@@ -1643,9 +1733,9 @@ public sealed class HostCommandProtocolGuaranteesTests : IDisposable
             return res;
         }
 
-        public async Task<CommandHostHistoryState> NewProjectAsync(CancellationToken cancellationToken)
+        public async Task<CommandHostHistoryState> NewProjectAsync(Guid expectedDocumentId, CancellationToken cancellationToken)
         {
-            CommandHostHistoryState res = await inner.NewProjectAsync(cancellationToken).ConfigureAwait(false);
+            CommandHostHistoryState res = await inner.NewProjectAsync(expectedDocumentId, cancellationToken).ConfigureAwait(false);
             _syntheticRevision = 0;
             return res;
         }
@@ -1713,8 +1803,8 @@ public sealed class HostCommandProtocolGuaranteesTests : IDisposable
             => inner.UndoAsync(expectedDocumentId, cancellationToken);
         public Task<CommandHostHistoryStepResult> RedoAsync(Guid expectedDocumentId, CancellationToken cancellationToken)
             => inner.RedoAsync(expectedDocumentId, cancellationToken);
-        public Task<CommandHostHistoryState> NewProjectAsync(CancellationToken cancellationToken)
-            => inner.NewProjectAsync(cancellationToken);
+        public Task<CommandHostHistoryState> NewProjectAsync(Guid expectedDocumentId, CancellationToken cancellationToken)
+            => inner.NewProjectAsync(expectedDocumentId, cancellationToken);
         public Task<CommandHostRollbackStatus> TryRollbackUndoOneStepAsync(CommandHostHistoryToken expectedToken, CancellationToken cancellationToken)
             => inner.TryRollbackUndoOneStepAsync(expectedToken, cancellationToken);
         public Task<CommandHostRollbackStatus> TryRollbackRedoOneStepAsync(CommandHostHistoryToken expectedToken, CancellationToken cancellationToken)
@@ -1764,8 +1854,8 @@ public sealed class HostCommandProtocolGuaranteesTests : IDisposable
             => inner.UndoAsync(expectedDocumentId, cancellationToken);
         public Task<CommandHostHistoryStepResult> RedoAsync(Guid expectedDocumentId, CancellationToken cancellationToken)
             => inner.RedoAsync(expectedDocumentId, cancellationToken);
-        public Task<CommandHostHistoryState> NewProjectAsync(CancellationToken cancellationToken)
-            => inner.NewProjectAsync(cancellationToken);
+        public Task<CommandHostHistoryState> NewProjectAsync(Guid expectedDocumentId, CancellationToken cancellationToken)
+            => inner.NewProjectAsync(expectedDocumentId, cancellationToken);
         public Task<CommandHostRollbackStatus> TryRollbackUndoOneStepAsync(CommandHostHistoryToken expectedToken, CancellationToken cancellationToken)
             => Task.FromResult(CommandHostRollbackStatus.Failed);
         public Task<CommandHostRollbackStatus> TryRollbackRedoOneStepAsync(CommandHostHistoryToken expectedToken, CancellationToken cancellationToken)

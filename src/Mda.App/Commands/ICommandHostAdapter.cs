@@ -90,7 +90,7 @@ public interface ICommandHostAdapter
 
     Task<CommandHostHistoryStepResult> UndoAsync(Guid expectedDocumentId, CancellationToken cancellationToken);
     Task<CommandHostHistoryStepResult> RedoAsync(Guid expectedDocumentId, CancellationToken cancellationToken);
-    Task<CommandHostHistoryState> NewProjectAsync(CancellationToken cancellationToken);
+    Task<CommandHostHistoryState> NewProjectAsync(Guid expectedDocumentId, CancellationToken cancellationToken);
 
     Task<CommandHostRollbackStatus> TryRollbackUndoOneStepAsync(CommandHostHistoryToken expectedToken, CancellationToken cancellationToken);
     Task<CommandHostRollbackStatus> TryRollbackRedoOneStepAsync(CommandHostHistoryToken expectedToken, CancellationToken cancellationToken);

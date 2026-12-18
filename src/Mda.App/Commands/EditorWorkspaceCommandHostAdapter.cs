@@ -123,14 +123,28 @@ public sealed class EditorWorkspaceCommandHostAdapter : ICommandHostAdapter
         }, cancellationToken);
     }
 
-    public Task<CommandHostHistoryState> NewProjectAsync(CancellationToken cancellationToken)
+    public Task<CommandHostHistoryState> NewProjectAsync(Guid expectedDocumentId, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
+        if (expectedDocumentId == Guid.Empty)
+        {
+            throw new CommandRejectedException(new CommandError(
+                CommandErrorCode.RevisionConflict,
+                $"Command target document '{expectedDocumentId:D}' is not a valid host document identifier."));
+        }
+
         return _workspace.ExecuteOnUiOwnerAsync(() =>
         {
-            // Last cancellation check before crossing the irreversible _workspace.New() boundary.
+            // Last cancellation and target-document checks before crossing the irreversible _workspace.New() boundary.
             cancellationToken.ThrowIfCancellationRequested();
             Guid documentIdBefore = _workspace.DocumentId;
+            if (documentIdBefore != expectedDocumentId)
+            {
+                throw new CommandRejectedException(new CommandError(
+                    CommandErrorCode.RevisionConflict,
+                    $"Active workspace document '{documentIdBefore:D}' no longer matches command target document '{expectedDocumentId:D}'."));
+            }
+
             try
             {
                 _workspace.New();
