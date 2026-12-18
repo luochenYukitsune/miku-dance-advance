@@ -349,7 +349,6 @@ begin
   AcceptCheckBox.Top := Result.SurfaceHeight - ScaleY(36);
   AcceptCheckBox.Width := Result.SurfaceWidth;
   AcceptCheckBox.Height := ScaleY(32);
-  AcceptCheckBox.WordWrap := True;
   AcceptCheckBox.Caption := AcceptCaption;
 end;
 

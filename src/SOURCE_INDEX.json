@@ -1,6 +1,6 @@
 ﻿{
     "schemaVersion":  1,
-    "generatedAtUtc":  "2026-12-18T04:16:50.9630639Z",
+    "generatedAtUtc":  "2026-12-18T04:44:08.7425770Z",
     "repositoryRoot":  ".",
     "productModules":  [
                            "MMD核心",
@@ -26354,8 +26354,8 @@
                                 "project":  "Mda.App",
                                 "role":  "product-support",
                                 "productModule":  "GUI",
-                                "bytes":  57915,
-                                "sha256":  "d8553eb2fbdf10ba5ef090a96287e992629bc4389c5052886362af92baa5b379"
+                                "bytes":  57880,
+                                "sha256":  "3aed6e8de13d5cd98aa87d6eba5e23efe911205bb53682f005dbca15a3faa652"
                             },
                             {
                                 "path":  "installer/transfer.ps1",
